@@ -1,4 +1,4 @@
-/** C4 冒烟覆盖：src/lib/novel/eval/eval-corpus-synth.ts（自动生成，核心行为由专项 spec 加深） */
+/** C4 冒烟覆盖：eval-harness/novel-eval/eval-corpus-synth.ts（自动生成，核心行为由专项 spec 加深） */
 import { describe, expect, it } from "vitest"
 import { EVAL_SCENARIOS, SYNTH_CASE_COUNT, SYNTH_HOLDOUT_RATIO, synthCase, synthCorpus } from "./eval-corpus-synth"
 describe("eval-corpus-synth.ts smoke", () => {

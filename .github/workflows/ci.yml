@@ -121,3 +121,36 @@ jobs:
       - name: Check Rust build
         working-directory: src-tauri
         run: cargo build
+
+  desktop-smoke-windows:
+    # Real Tauri WebView2 + Rust IPC smoke E2E (mcp-test feature on Windows runner).
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install protoc (Windows)
+        run: choco install protoc -y
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          save-if: ${{ github.ref == 'refs/heads/master' }}
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run real Windows desktop smoke E2E
+        run: npm run test:desktop-smoke

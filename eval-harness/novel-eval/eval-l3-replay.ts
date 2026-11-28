@@ -7,7 +7,7 @@
  *  - 回放输入：装配期产出的 ContextPack 相关字段（canonRules/timeline/
  *    characterStates/formerFacts），由调用方接线真实 checkContinuity。
  */
-import type { ContinuityFinding } from "../deterministic-continuity-engine"
+import type { ContinuityFinding } from "../../src/lib/novel/deterministic-continuity-engine"
 import type { EvalCase } from "./eval-schema"
 import { isL3CriticalFinding } from "./eval-adapters"
 

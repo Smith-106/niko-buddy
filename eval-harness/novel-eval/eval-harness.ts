@@ -7,8 +7,8 @@
  *    转视图后喂 L1/L2；L3 由调用方提供 findings（复用 checkContinuity）。
  *  - C9: replayOnlyFailed 默认 true（仅重跑失败 case）。
  */
-import type { ContextPack } from "../context-engine"
-import type { ContinuityFinding } from "../deterministic-continuity-engine"
+import type { ContextPack } from "../../src/lib/novel/context-engine"
+import type { ContinuityFinding } from "../../src/lib/novel/deterministic-continuity-engine"
 import type {
   EvalCase,
   EvalRunConfig,

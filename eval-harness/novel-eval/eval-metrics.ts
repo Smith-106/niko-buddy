@@ -7,7 +7,7 @@
  *  - L3: 仅计 ContinuityFinding critical + subtype=consistency_mechanical
  *  - A 门：L2≥0.99 > L1≥0.95 > L3<0.01（阈值由 config 注入，默认值在此）
  */
-import type { ContinuityFinding } from "../deterministic-continuity-engine"
+import type { ContinuityFinding } from "../../src/lib/novel/deterministic-continuity-engine"
 import type { GoldChunk, PoisonChunk, LayerResult, AggregateResult } from "./eval-schema"
 import { layerContainsTriple, isL3CriticalFinding } from "./eval-adapters"
 import type { AssembledContextView } from "./eval-adapters"

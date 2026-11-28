@@ -39,11 +39,11 @@ import { fileURLToPath } from "node:url"
 // C4：直引单一幂等原语（checkpoint-digest.ts 零相对依赖，Node 24 类型剥离安全）。
 import { computeCheckpointDigestOf } from "../src/lib/novel/checkpoint-digest.ts"
 // C8：合成语料唯一真源（仅 import type → strip 后零依赖）。
-import { synthCorpus, EVAL_SCENARIOS } from "../src/lib/novel/eval/eval-corpus-synth.ts"
+import { synthCorpus, EVAL_SCENARIOS } from "../eval-harness/novel-eval/eval-corpus-synth.ts"
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const NIKO_BUDDY_ROOT = resolve(SCRIPT_DIR, "..")
-const DEFAULT_FIXTURES = join(NIKO_BUDDY_ROOT, "src", "lib", "novel", "eval", "fixtures")
+const DEFAULT_FIXTURES = join(NIKO_BUDDY_ROOT, "eval-harness", "novel-eval", "fixtures")
 
 // C1 阈值（与 eval-metrics.ts DEFAULT_THRESHOLDS 同步；PAT-G2 镜像）
 const TH = Object.freeze({ l1Min: 0.95, l2Min: 0.99, l3Max: 0.01 })

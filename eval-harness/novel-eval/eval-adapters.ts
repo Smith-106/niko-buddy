@@ -9,12 +9,12 @@
  *  - digest 复用 computeCheckpointDigestOf（C4）
  *  - L3 信号：ContinuityFinding critical 且 subtype=consistency_mechanical（C3）
  */
-import type { CanonFact } from "../canon-graph-client"
-import type { TemporalFact } from "../temporal-memory"
-import type { ContinuityFinding } from "../deterministic-continuity-engine"
-import { computeCheckpointDigestOf } from "../checkpoint-digest"
-import { resolveCanonicalName } from "../character-cognition"
-import type { ContextPack } from "../context-engine"
+import type { CanonFact } from "../../src/lib/novel/canon-graph-client"
+import type { TemporalFact } from "../../src/lib/novel/temporal-memory"
+import type { ContinuityFinding } from "../../src/lib/novel/deterministic-continuity-engine"
+import { computeCheckpointDigestOf } from "../../src/lib/novel/checkpoint-digest"
+import { resolveCanonicalName } from "../../src/lib/novel/character-cognition"
+import type { ContextPack } from "../../src/lib/novel/context-engine"
 import type {
   GoldChunk,
   PoisonChunk,

@@ -9,11 +9,11 @@ import {
   temporalFactToPoisonChunk,
   tripleKey,
 } from "./eval-adapters"
-import { computeCheckpointDigestOf } from "../checkpoint-digest"
-import type { CanonFact } from "../canon-graph-client"
-import type { TemporalFact } from "../temporal-memory"
-import type { ContinuityFinding } from "../deterministic-continuity-engine"
-import type { ContextPack } from "../context-engine"
+import { computeCheckpointDigestOf } from "../../src/lib/novel/checkpoint-digest"
+import type { CanonFact } from "../../src/lib/novel/canon-graph-client"
+import type { TemporalFact } from "../../src/lib/novel/temporal-memory"
+import type { ContinuityFinding } from "../../src/lib/novel/deterministic-continuity-engine"
+import type { ContextPack } from "../../src/lib/novel/context-engine"
 
 function canonFact(over: Partial<CanonFact> = {}): CanonFact {
   return {

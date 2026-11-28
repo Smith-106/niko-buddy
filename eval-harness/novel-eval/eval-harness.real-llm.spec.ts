@@ -19,10 +19,10 @@ import { describe, it, expect } from "vitest"
 import { readFileSync, existsSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
-import { runContinuityEngine } from "../deterministic-continuity-engine"
+import { runContinuityEngine } from "../../src/lib/novel/deterministic-continuity-engine"
 import { runEvalSuite } from "./eval-harness"
 import { DEFAULT_THRESHOLDS } from "./eval-metrics"
-import type { ContextPack } from "../context-engine"
+import type { ContextPack } from "../../src/lib/novel/context-engine"
 import type { EvalCase } from "./eval-schema"
 
 const EVAL_DIR = dirname(fileURLToPath(import.meta.url))

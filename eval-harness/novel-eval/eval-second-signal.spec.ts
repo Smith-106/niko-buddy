@@ -5,8 +5,8 @@
  * runSecondSignal 显式 SKIP（C7：无义务字段/生成正文缺失不伪造）。
  */
 import { describe, it, expect } from "vitest"
-import type { TemporalFact } from "../temporal-memory"
-import type { CanonFact } from "../canon-graph-client"
+import type { TemporalFact } from "../../src/lib/novel/temporal-memory"
+import type { CanonFact } from "../../src/lib/novel/canon-graph-client"
 import {
   extractObligationsFromTemporalFacts,
   extractObligationsFromCanonFacts,
@@ -15,7 +15,7 @@ import {
   runSecondSignal,
   secondSignalReportSchema,
 } from "./eval-second-signal"
-import type { ContextPack } from "../context-engine"
+import type { ContextPack } from "../../src/lib/novel/context-engine"
 
 function temporalFact(overrides: Partial<TemporalFact> = {}): TemporalFact {
   return {

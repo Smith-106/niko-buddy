@@ -33,7 +33,7 @@ import { computeCheckpointDigestOf } from "../src/lib/novel/checkpoint-digest.ts
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const NIKO_BUDDY_ROOT = resolve(SCRIPT_DIR, "..")
-const DEFAULT_FIXTURES = join(NIKO_BUDDY_ROOT, "src", "lib", "novel", "eval", "fixtures")
+const DEFAULT_FIXTURES = join(NIKO_BUDDY_ROOT, "eval-harness", "novel-eval", "fixtures")
 
 const DECODE_ORDERS = ["utf-8", "gbk"]
 
