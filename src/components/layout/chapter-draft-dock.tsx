@@ -119,6 +119,14 @@ export interface ChapterDraftDockProps {
   readonly onOpenMemory?: () => void
   /** 门控拦截时一键直达「主控 → AI 实况」重跑门控；缺省不渲染按钮。 */
   readonly onOpenGateRerun?: () => void
+  /** S3-PR2：右 Dock 原地生成草稿，无需跳转即可写入 .qm-drafts 并刷新草稿列表。 */
+  readonly onRunInlineGenerate?: (goal: string) => Promise<{ ok: boolean; message: string }>
+  /** S3-PR2：右 Dock 原地运行三门门控复核（Consistency > Anti-AI > Quality），通过即解锁采纳。 */
+  readonly onRunInlineGateReview?: (draft: ChapterDraft) => Promise<{
+    passed: boolean
+    status: DraftGateStatus
+    summary: string
+  }>
 }
 
 interface PendingAdopt {
@@ -135,6 +143,8 @@ export function ChapterDraftDock({
   onGenerateDraft,
   onOpenMemory,
   onOpenGateRerun,
+  onRunInlineGenerate,
+  onRunInlineGateReview,
   listDrafts = listChapterDrafts,
   acceptDraft = acceptChapterDraft,
   discardDraft = discardChapterDraft,
@@ -157,6 +167,10 @@ export function ChapterDraftDock({
   const [noteTone, setNoteTone] = useState<NoteTone>("success")
   const [busy, setBusy] = useState(false)
   const [discardingId, setDiscardingId] = useState<string | null>(null)
+  const [inlineGoal, setInlineGoal] = useState("")
+  const [generating, setGenerating] = useState(false)
+  const [gatingId, setGatingId] = useState<string | null>(null)
+  const [inlineFeedback, setInlineFeedback] = useState<{ tone: NoteTone; text: string } | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [dialogState, setDialogState] = useState<{
     open: boolean
@@ -179,22 +193,34 @@ export function ChapterDraftDock({
   const mountedRef = useRef(true)
   const adoptGuardRef = useRef(createDraftDialogGuard())
   const diffGuardRef = useRef(createDraftDialogGuard())
+  const inlineGenerateGuardRef = useRef(createDraftDialogGuard())
+  const inlineGateGuardRef = useRef(createDraftDialogGuard())
 
   useEffect(() => {
     mountedRef.current = true
     const adoptGuard = adoptGuardRef.current
     const diffGuard = diffGuardRef.current
+    const inlineGenerateGuard = inlineGenerateGuardRef.current
+    const inlineGateGuard = inlineGateGuardRef.current
     return () => {
       mountedRef.current = false
       adoptGuard.invalidate()
       diffGuard.invalidate()
+      inlineGenerateGuard.invalidate()
+      inlineGateGuard.invalidate()
     }
   }, [])
 
   useEffect(() => {
     adoptGuardRef.current.invalidate()
     diffGuardRef.current.invalidate()
+    inlineGenerateGuardRef.current.invalidate()
+    inlineGateGuardRef.current.invalidate()
     setPending(null)
+    setGenerating(false)
+    setGatingId(null)
+    setInlineFeedback(null)
+    setInlineGoal("")
     setDialogState((prev) => (prev.open || prev.loading ? { ...prev, open: false, loading: false } : prev))
   }, [projectPath])
 
@@ -363,7 +389,9 @@ export function ChapterDraftDock({
         setPending(null)
         setSettled(true)
         setNoteTone("success")
-        setNote("已写入正式章。")
+        setNote(
+          t("workspace.draftDock.adoptedFormal", { defaultValue: "已写入正式章。" }),
+        )
         setReloadKey((key) => key + 1)
         bumpDataVersion?.()
         onAdopted?.(result.formalChapterPath)
@@ -382,15 +410,80 @@ export function ChapterDraftDock({
         onAdopted?.(pending.target)
       } else {
         setSettled(false)
-        setNote(error instanceof Error ? error.message : "没有写入正式章")
+        setNote(
+          error instanceof Error
+            ? error.message
+            : t("workspace.draftDock.notAdopted", { defaultValue: "没有写入正式章" }),
+        )
       }
     } finally {
       setBusy(false)
     }
   }
 
+  async function runInlineGenerate(): Promise<void> {
+    if (!onRunInlineGenerate || generating) return
+    const guard = inlineGenerateGuardRef.current
+    const token = guard.begin()
+    setGenerating(true)
+    setInlineFeedback(null)
+    try {
+      const result = await onRunInlineGenerate(inlineGoal.trim())
+      if (!guard.isCurrent(token)) return
+      setInlineFeedback({
+        tone: result.ok ? "success" : "warning",
+        text: result.message,
+      })
+      if (result.ok) {
+        setInlineGoal("")
+        setReloadKey((key) => key + 1)
+        bumpDataVersion?.()
+      }
+    } catch (err) {
+      if (!guard.isCurrent(token)) return
+      setInlineFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : toErrorMessage(err),
+      })
+    } finally {
+      if (guard.isCurrent(token)) setGenerating(false)
+    }
+  }
+
+  async function runInlineGate(draft: ChapterDraft): Promise<void> {
+    if (!onRunInlineGateReview || gatingId) return
+    const guard = inlineGateGuardRef.current
+    const token = guard.begin()
+    setGatingId(draft.id)
+    setInlineFeedback(null)
+    try {
+      const outcome = await onRunInlineGateReview(draft)
+      if (!guard.isCurrent(token)) return
+      setInlineFeedback({
+        tone: outcome.passed ? "success" : outcome.status === "blocked" ? "error" : "warning",
+        text: outcome.summary,
+      })
+      setReloadKey((key) => key + 1)
+      bumpDataVersion?.()
+    } catch (err) {
+      if (!guard.isCurrent(token)) return
+      setInlineFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : toErrorMessage(err),
+      })
+    } finally {
+      if (guard.isCurrent(token)) setGatingId(null)
+    }
+  }
+
   if (!projectPath) {
-    return <p className="p-2 text-xs text-muted-foreground">先打开一本书，才能采纳草稿。</p>
+    return (
+      <p className="p-2 text-xs text-muted-foreground">
+        {t("workspace.draftDock.openBookFirst", {
+          defaultValue: "先打开一本书，才能采纳草稿。",
+        })}
+      </p>
+    )
   }
 
   const NoteToneIcon = NOTE_TONE_ICONS[noteTone]
@@ -407,22 +500,92 @@ export function ChapterDraftDock({
           }
           data-testid="chapter-draft-continuity-alert"
         >
-          {`连续性告警 严重${alerts.critical} · 提示${alerts.warning}`}
+          {t("workspace.draftDock.continuityAlert", {
+            critical: alerts.critical,
+            warning: alerts.warning,
+            defaultValue: `连续性告警 严重${alerts.critical} · 提示${alerts.warning}`,
+          })}
         </p>
       ) : null}
-      <p className="font-medium">本章草稿</p>
+      <p className="font-medium">
+        {t("workspace.draftDock.title", { defaultValue: "本章草稿" })}
+      </p>
+      {onRunInlineGenerate ? (
+        <div
+          className="space-y-1.5 rounded border border-border/60 bg-muted/20 p-2"
+          data-testid="chapter-draft-inline-generate"
+        >
+          <input
+            type="text"
+            value={inlineGoal}
+            disabled={generating}
+            onChange={(e) => setInlineGoal(e.target.value)}
+            placeholder={t("workspace.draftDock.inlineGoalPlaceholder", {
+              defaultValue: "输入本章节拍或剧情目标（留空按当前章续写）…",
+            })}
+            aria-label={t("workspace.draftDock.inlineGoalPlaceholder", {
+              defaultValue: "输入本章节拍或剧情目标（留空按当前章续写）…",
+            })}
+            data-testid="chapter-draft-inline-goal"
+            className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+          />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              disabled={generating}
+              onClick={() => void runInlineGenerate()}
+              data-testid="chapter-draft-inline-generate-btn"
+              className="rounded bg-primary px-2 py-1 font-medium text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
+            >
+              {generating
+                ? t("workspace.draftDock.inlineGenerating", { defaultValue: "正在生成草稿…" })
+                : t("workspace.draftDock.inlineGenerateBtn", { defaultValue: "原地生成草稿" })}
+            </button>
+            {onGenerateDraft ? (
+              <button
+                type="button"
+                className="rounded border border-border px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
+                data-testid="chapter-draft-open-workspace-generate"
+                onClick={onGenerateDraft}
+              >
+                {t("workspace.draftDock.openWorkspaceGenerate", {
+                  defaultValue: "去主控生成",
+                })}
+              </button>
+            ) : null}
+          </div>
+        </div>
+      ) : null}
+      {inlineFeedback ? (
+        <p
+          role="status"
+          aria-live="polite"
+          data-testid="chapter-draft-inline-feedback"
+          data-tone={inlineFeedback.tone}
+          className={`rounded border px-2 py-1 ${NOTE_TONE_CLASS[inlineFeedback.tone]}`}
+        >
+          {inlineFeedback.text}
+        </p>
+      ) : null}
       {drafts.length === 0 ? (
         <div className="space-y-1.5 rounded border border-dashed px-2 py-2 text-muted-foreground" data-testid="chapter-draft-empty">
-          <p>没有待采纳的章节草稿。</p>
-          <p>AI 写的章节会先放在这里，你点「采纳」后才写入正文并更新记忆。可以在主控或 AI 会话里让它写一章。</p>
-          {onGenerateDraft ? (
+          <p>{t("workspace.draftDock.emptyTitle", { defaultValue: "没有待采纳的章节草稿。" })}</p>
+          <p>
+            {t("workspace.draftDock.emptyHint", {
+              defaultValue:
+                "AI 写的章节会先放在这里，你点「采纳」后才写入正文并更新记忆。可以在主控或 AI 会话里让它写一章。",
+            })}
+          </p>
+          {!onRunInlineGenerate && onGenerateDraft ? (
             <button
               type="button"
               className="rounded bg-primary px-2 py-1 font-medium text-primary-foreground hover:bg-primary/90"
               data-testid="chapter-draft-empty-generate"
               onClick={onGenerateDraft}
             >
-              去主控生成
+              {t("workspace.draftDock.openWorkspaceGenerate", {
+                defaultValue: "去主控生成",
+              })}
             </button>
           ) : null}
         </div>
@@ -445,7 +608,11 @@ export function ChapterDraftDock({
                 </span>
               </div>
               <div className="mt-0.5 flex flex-wrap items-center gap-2 text-muted-foreground">
-                <span>{draft.status === "saved" ? "已写入正式章" : "尚未写入正式章"}</span>
+                <span>
+                  {draft.status === "saved"
+                    ? t("workspace.draftDock.statusSaved", { defaultValue: "已写入正式章" })
+                    : t("workspace.draftDock.statusPending", { defaultValue: "尚未写入正式章" })}
+                </span>
                 <span data-testid={`chapter-draft-words-${draft.id}`}>
                   {t("mainControl.draftWords", { count: wordCount })}
                 </span>
@@ -498,7 +665,7 @@ export function ChapterDraftDock({
                     data-testid={`chapter-draft-adopt-${draft.id}`}
                     onClick={() => void askAdopt(draft)}
                   >
-                    采纳
+                    {t("workspace.draftDock.adoptBtn", { defaultValue: "采纳" })}
                   </button>
                 ) : null}
               </div>
@@ -507,16 +674,31 @@ export function ChapterDraftDock({
                   <p className="text-xs text-muted-foreground" data-testid={`chapter-draft-gate-${draft.id}`}>
                     {t("mainControl.draftGateRequired")}
                   </p>
-                  {onOpenGateRerun ? (
-                    <button
-                      type="button"
-                      className="rounded border border-primary/60 px-2 py-1 text-xs text-primary hover:bg-accent"
-                      data-testid={`chapter-draft-gate-go-${draft.id}`}
-                      onClick={onOpenGateRerun}
-                    >
-                      {t("mainControl.draftGateGoRerun")}
-                    </button>
-                  ) : null}
+                  <div className="flex flex-wrap items-center gap-1">
+                    {onRunInlineGateReview ? (
+                      <button
+                        type="button"
+                        disabled={gatingId !== null}
+                        className="rounded border border-primary/60 bg-primary/10 px-2 py-1 text-xs font-medium text-primary hover:bg-primary/20 disabled:opacity-40"
+                        data-testid={`chapter-draft-inline-gate-${draft.id}`}
+                        onClick={() => void runInlineGate(draft)}
+                      >
+                        {gatingId === draft.id
+                          ? t("workspace.draftDock.inlineGateRunning", { defaultValue: "复核中…" })
+                          : t("workspace.draftDock.inlineGateBtn", { defaultValue: "原地复核门控" })}
+                      </button>
+                    ) : null}
+                    {onOpenGateRerun ? (
+                      <button
+                        type="button"
+                        className="rounded border border-primary/60 px-2 py-1 text-xs text-primary hover:bg-accent"
+                        data-testid={`chapter-draft-gate-go-${draft.id}`}
+                        onClick={onOpenGateRerun}
+                      >
+                        {t("mainControl.draftGateGoRerun")}
+                      </button>
+                    ) : null}
+                  </div>
                 </div>
               ) : null}
             </li>
@@ -526,12 +708,24 @@ export function ChapterDraftDock({
       {pending ? (
         <div className="rounded border border-warning/40 bg-warning/10 p-2" data-testid="chapter-draft-confirm">
           <p>
-            确认后才把「{pending.draft.chapterName}」写入 {pending.target}。
-            {pending.occupied ? "这个文件已存在，会覆盖。" : "确认前不会写入。"}
+            {t("workspace.draftDock.confirmTargetPrompt", {
+              chapter: pending.draft.chapterName,
+              target: pending.target,
+              defaultValue: "确认后才把「{{chapter}}」写入 {{target}}。",
+            })}
+            {pending.occupied
+              ? t("workspace.draftDock.confirmOccupiedHint", {
+                  defaultValue: "这个文件已存在，会覆盖。",
+                })
+              : t("workspace.draftDock.confirmSafeHint", {
+                  defaultValue: "确认前不会写入。",
+                })}
           </p>
           {pending.draft.partial ? (
             <p className="mt-1 text-warning-foreground" data-testid="chapter-draft-confirm-partial">
-              这份草稿是截断稿，正文可能不完整；采纳会把不完整正文写进正式章。
+              {t("workspace.draftDock.confirmPartialHint", {
+                defaultValue: "这份草稿是截断稿，正文可能不完整；采纳会把不完整正文写进正式章。",
+              })}
             </p>
           ) : null}
           <div className="mt-1 flex flex-wrap gap-1">
@@ -542,7 +736,7 @@ export function ChapterDraftDock({
               disabled={busy || draftNeedsGateReview(pending.draft)}
               onClick={() => void confirmAdopt()}
             >
-              确认采纳
+              {t("workspace.draftDock.confirmAcceptBtn", { defaultValue: "确认采纳" })}
             </button>
             <button
               type="button"

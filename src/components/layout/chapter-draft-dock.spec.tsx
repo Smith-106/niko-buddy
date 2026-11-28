@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { AcceptDraftAndIngestResult, ChapterDraft } from "@/lib/novel"
 import {
   ChapterDraftDock,
@@ -656,5 +656,135 @@ describe("ChapterDraftDock A01 门禁", () => {
     // partial 截断稿：丢弃走 discardChapterDraft
     fireEvent.click(screen.getByTestId("chapter-draft-discard-d_partial"))
     await waitFor(() => expect(discardDraft).toHaveBeenCalledWith("C:/book", "d_partial"))
+  })
+
+  it("S3-PR2：右 Dock 原地生成草稿后，门控拦截期间不解锁采纳", async () => {
+    const store: ChapterDraft[] = []
+    const onRunInlineGenerate = vi.fn(async (_goal: string) => {
+      store.push({
+        ...draft,
+        id: "d_inline",
+        chapterName: "第02章 起风",
+        adoptionGate: { status: "manual_review" },
+      })
+      return { ok: true, message: "草稿已生成，请在下方运行门控复核后再采纳定稿。" }
+    })
+    const onRunInlineGateReview = vi.fn(async (target: ChapterDraft) => {
+      target.adoptionGate = { status: "blocked" }
+      return { passed: false, status: "blocked" as const, summary: "设定一致性拦截" }
+    })
+
+    render(
+      <ChapterDraftDock
+        projectPath="C:/book"
+        selectedFile="C:/book/正文/第01章.md"
+        listDrafts={async () => [...store]}
+        pathExists={async () => false}
+        onRunInlineGenerate={onRunInlineGenerate}
+        onRunInlineGateReview={onRunInlineGateReview}
+      />,
+    )
+
+    const goalInput = await screen.findByTestId("chapter-draft-inline-goal")
+    fireEvent.change(goalInput, { target: { value: "  让主角进城探访  " } })
+    fireEvent.click(screen.getByTestId("chapter-draft-inline-generate-btn"))
+
+    await waitFor(() => expect(onRunInlineGenerate).toHaveBeenCalledWith("让主角进城探访"))
+    expect(await screen.findByTestId("chapter-draft-d_inline")).toBeTruthy()
+    expect(screen.getByTestId("chapter-draft-inline-feedback").getAttribute("data-tone")).toBe("success")
+    expect(screen.queryByTestId("chapter-draft-adopt-d_inline")).toBeNull()
+
+    fireEvent.click(screen.getByTestId("chapter-draft-inline-gate-d_inline"))
+    await waitFor(() => expect(onRunInlineGateReview).toHaveBeenCalledTimes(1))
+    const feedback = screen.getByTestId("chapter-draft-inline-feedback")
+    expect(feedback.getAttribute("data-tone")).toBe("error")
+    expect(feedback.textContent).toContain("设定一致性拦截")
+    expect(screen.queryByTestId("chapter-draft-adopt-d_inline")).toBeNull()
+  })
+
+  it("S3-PR2：右 Dock 原地门控复核通过后立即解锁采纳并完成二次确认定稿", async () => {
+    const store: ChapterDraft[] = [
+      {
+        ...draft,
+        id: "d_gate_ok",
+        adoptionGate: { status: "manual_review" },
+      },
+    ]
+    const acceptDraft = vi.fn(async () => ({ formalChapterPath: "C:/book/正文/第01章.md" }))
+    const onRunInlineGateReview = vi.fn(async (target: ChapterDraft) => {
+      target.adoptionGate = { status: "passed" }
+      return { passed: true, status: "passed" as const, summary: "全部门控通过" }
+    })
+
+    render(
+      <ChapterDraftDock
+        projectPath="C:/book"
+        selectedFile="C:/book/正文/第01章.md"
+        listDrafts={async () => [...store]}
+        acceptDraft={acceptDraft}
+        pathExists={async () => false}
+        onRunInlineGateReview={onRunInlineGateReview}
+      />,
+    )
+
+    const gateBtn = await screen.findByTestId("chapter-draft-inline-gate-d_gate_ok")
+    expect(screen.queryByTestId("chapter-draft-adopt-d_gate_ok")).toBeNull()
+    fireEvent.click(gateBtn)
+
+    await waitFor(() => expect(onRunInlineGateReview).toHaveBeenCalledTimes(1))
+    expect(screen.getByTestId("chapter-draft-inline-feedback").getAttribute("data-tone")).toBe("success")
+
+    const adoptBtn = await screen.findByTestId("chapter-draft-adopt-d_gate_ok")
+    fireEvent.click(adoptBtn)
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    await waitFor(() =>
+      expect(acceptDraft).toHaveBeenCalledWith(
+        expect.objectContaining({ projectPath: "C:/book", draftId: "d_gate_ok" }),
+      ),
+    )
+  })
+
+  it("S3-PR2：切换 projectPath 时重置进行中的原地起草与反馈，阻止旧书回调污染新书", async () => {
+    let resolveStaleGenerate!: (v: { ok: boolean; message: string }) => void
+    const staleGen = new Promise<{ ok: boolean; message: string }>((resolve) => {
+      resolveStaleGenerate = resolve
+    })
+    const onRunInlineGenerate = vi.fn(async () => staleGen)
+
+    const { rerender } = render(
+      <ChapterDraftDock
+        projectPath="C:/book-a"
+        selectedFile={null}
+        listDrafts={async () => []}
+        onRunInlineGenerate={onRunInlineGenerate}
+      />,
+    )
+
+    fireEvent.change(await screen.findByTestId("chapter-draft-inline-goal"), {
+      target: { value: "旧书草稿" },
+    })
+    fireEvent.click(screen.getByTestId("chapter-draft-inline-generate-btn"))
+    await waitFor(() => expect(onRunInlineGenerate).toHaveBeenCalledTimes(1))
+    expect((screen.getByTestId("chapter-draft-inline-generate-btn") as HTMLButtonElement).disabled).toBe(true)
+
+    // 切换到新书：按钮立即恢复可用，输入框清空
+    rerender(
+      <ChapterDraftDock
+        projectPath="C:/book-b"
+        selectedFile={null}
+        listDrafts={async () => []}
+        onRunInlineGenerate={onRunInlineGenerate}
+      />,
+    )
+    await waitFor(() => {
+      expect((screen.getByTestId("chapter-draft-inline-generate-btn") as HTMLButtonElement).disabled).toBe(false)
+    })
+    expect((screen.getByTestId("chapter-draft-inline-goal") as HTMLInputElement).value).toBe("")
+
+    // 旧书异步完成后不得污染新书界面
+    await act(async () => {
+      resolveStaleGenerate({ ok: true, message: "旧书完成提示" })
+    })
+    expect(screen.queryByTestId("chapter-draft-inline-feedback")).toBeNull()
   })
 })

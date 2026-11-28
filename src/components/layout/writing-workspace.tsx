@@ -11,8 +11,23 @@ import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
 import { splitChapterHeading } from "@/lib/chapter-selection"
 import { getFileName, getRelativePath, normalizePath } from "@/lib/path-utils"
 import { clampChatHeight, clampChatWidth } from "@/lib/workspace-layout"
-import { getFileModifiedTime } from "@/commands/fs"
-import { analyzeForeshadowingDebt, acceptDraftAndIngest, createMainControlAcceptSeam, getForeshadowingWatermark, loadForeshadowingTracker } from "@/lib/novel"
+import { fileExists, getFileModifiedTime } from "@/commands/fs"
+import {
+  analyzeForeshadowingDebt,
+  acceptDraftAndIngest,
+  createMainControlAcceptSeam,
+  createMainControlQualityDeps,
+  getForeshadowingWatermark,
+  loadForeshadowingTracker,
+  rerunMainControlGates,
+  resolveDeepChapterRunner,
+  resolveWikiPath,
+  runMainControlAgent,
+  type ChapterDraft,
+  type DraftGateStatus,
+} from "@/lib/novel"
+import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
+import { formatOperationError } from "@/lib/format-operation-error"
 import { useWikiStore } from "@/stores/wiki-store"
 import { shouldShowRightDockChat, shouldShowWritingChat } from "./chat-layout"
 import { Flame } from "lucide-react"
@@ -73,6 +88,9 @@ export function WritingWorkspace() {
   }, [focusMode])
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setActiveView = useWikiStore((s) => s.setActiveView)
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const novelMode = useWikiStore((s) => s.novelMode ?? true)
+  const aiWorkflowMode = useWikiStore((s) => s.aiWorkflowMode ?? "standard")
   const finalChapterSave = useWikiStore((s) => s.finalChapterSave)
   // G2：采纳后按设置回填记忆所需的配置（判定本身归 accept-draft-with-ingest.ts，这里只透传）。
   const llmConfig = useWikiStore((s) => s.llmConfig)
@@ -158,6 +176,22 @@ export function WritingWorkspace() {
     // 真正离开写作台取消准备态；已经准入的 accept/read 只在实际 I/O 落定后释放。
     return () => { adoptionCoordinator.releaseOwnedAdoptions(owner) }
   }, [adoptionCoordinator])
+  const activeProjectPathRef = useRef(projectPath)
+  activeProjectPathRef.current = projectPath
+  const inlineGenerateAbortRef = useRef<AbortController | null>(null)
+  const inlineGateAbortRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    inlineGenerateAbortRef.current?.abort()
+    inlineGenerateAbortRef.current = null
+    inlineGateAbortRef.current?.abort()
+    inlineGateAbortRef.current = null
+    return () => {
+      inlineGenerateAbortRef.current?.abort()
+      inlineGenerateAbortRef.current = null
+      inlineGateAbortRef.current?.abort()
+      inlineGateAbortRef.current = null
+    }
+  }, [projectPath])
   const pendingDraftCount = usePendingDraftCount(projectPath, `${dataVersion}:${draftReloadKey}`)
   const openMainControlForDraft = useCallback(() => {
     setMainControlGoalHandoff(buildChapterDraftGoal(selectedFile ? chapterTitle : ""))
@@ -167,6 +201,209 @@ export function WritingWorkspace() {
     setMainControlTabHandoff("live")
     setActiveView("mainControl")
   }, [setActiveView])
+
+  const runInlineGenerateDraft = useCallback(
+    async (customGoal: string): Promise<{ ok: boolean; message: string }> => {
+      if (!projectPath) {
+        return {
+          ok: false,
+          message: t("workspace.draftDock.openBookFirst", {
+            defaultValue: "先打开一本书，才能采纳草稿。",
+          }),
+        }
+      }
+      const targetProject = projectPath
+      const goal = customGoal.trim() || buildChapterDraftGoal(selectedFile ? chapterTitle : "")
+      inlineGenerateAbortRef.current?.abort()
+      const controller = new AbortController()
+      inlineGenerateAbortRef.current = controller
+      const isStale = () =>
+        controller.signal.aborted || activeProjectPathRef.current !== targetProject
+      try {
+        const wikiPath = await resolveWikiPath(targetProject, fileExists)
+        if (isStale()) {
+          return {
+            ok: false,
+            message: t("workspace.draftDock.inlineGenerateBlocked", {
+              defaultValue: "草稿生成未完成，请检查模型配置或前往主控查看。",
+            }),
+          }
+        }
+        const quality = createMainControlQualityDeps({
+          projectPath: targetProject,
+          llmConfig,
+          signal: controller.signal,
+        })
+        const runDeepChapterGeneration = novelMode ? await resolveDeepChapterRunner(novelConfig) : undefined
+        if (isStale()) {
+          return {
+            ok: false,
+            message: t("workspace.draftDock.inlineGenerateBlocked", {
+              defaultValue: "草稿生成未完成，请检查模型配置或前往主控查看。",
+            }),
+          }
+        }
+        const out = await runMainControlAgent({
+          projectPath: targetProject,
+          wikiPath,
+          goal,
+          llmConfig,
+          quality,
+          runDeepChapterGeneration,
+          aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),
+          intentToolMask: true,
+          gateIntent: "write_chapter",
+          novelMode,
+          planExecuteActive: false,
+          signal: controller.signal,
+        })
+        if (isStale()) {
+          return {
+            ok: false,
+            message: t("workspace.draftDock.inlineGenerateBlocked", {
+              defaultValue: "草稿生成未完成，请检查模型配置或前往主控查看。",
+            }),
+          }
+        }
+        setDraftReloadKey((key) => key + 1)
+        bumpDataVersion?.()
+        if (out.ok && out.drafts.length > 0) {
+          return {
+            ok: true,
+            message: t("workspace.draftDock.inlineGenerateSuccess", {
+              defaultValue: "草稿已生成，请在下方确认门控后采纳。",
+            }),
+          }
+        }
+        return {
+          ok: false,
+          message:
+            out.error?.trim() ||
+            out.finalText.trim() ||
+            t("workspace.draftDock.inlineGenerateBlocked", {
+              defaultValue: "草稿生成未完成，请检查模型配置或前往主控查看。",
+            }),
+        }
+      } catch (err) {
+        if (isStale()) {
+          return {
+            ok: false,
+            message: t("workspace.draftDock.inlineGenerateBlocked", {
+              defaultValue: "草稿生成未完成，请检查模型配置或前往主控查看。",
+            }),
+          }
+        }
+        return {
+          ok: false,
+          message: formatOperationError(
+            t,
+            err,
+            t("workspace.draftDock.inlineGenerateFailedPrefix", {
+              defaultValue: "生成草稿失败",
+            }),
+          ),
+        }
+      } finally {
+        if (inlineGenerateAbortRef.current === controller) {
+          inlineGenerateAbortRef.current = null
+        }
+      }
+    },
+    [
+      aiWorkflowMode,
+      bumpDataVersion,
+      chapterTitle,
+      llmConfig,
+      novelConfig,
+      novelMode,
+      projectPath,
+      selectedFile,
+      t,
+    ],
+  )
+
+  const runInlineGateReview = useCallback(
+    async (
+      targetDraft: ChapterDraft,
+    ): Promise<{ passed: boolean; status: DraftGateStatus; summary: string }> => {
+      if (!projectPath) {
+        return {
+          passed: false,
+          status: "manual_review",
+          summary: t("workspace.draftDock.openBookFirst", {
+            defaultValue: "先打开一本书，才能采纳草稿。",
+          }),
+        }
+      }
+      const targetProject = projectPath
+      inlineGateAbortRef.current?.abort()
+      const controller = new AbortController()
+      inlineGateAbortRef.current = controller
+      const isStale = () =>
+        controller.signal.aborted || activeProjectPathRef.current !== targetProject
+      try {
+        const outcome = await rerunMainControlGates({
+          projectPath: targetProject,
+          draftId: targetDraft.id,
+          goal: targetDraft.chapterName,
+          novelConfig,
+          llmConfig,
+          signal: controller.signal,
+        })
+        if (isStale()) {
+          return {
+            passed: false,
+            status: "manual_review",
+            summary: t("workspace.draftDock.inlineGateBlocked", {
+              defaultValue: "门控未通过，请先根据问题提示修订草稿后再试。",
+            }),
+          }
+        }
+        const status: DraftGateStatus =
+          outcome.adoptionGate ?? (outcome.overall === "pass" ? "passed" : outcome.overall === "fail" ? "blocked" : "manual_review")
+        const passed = status === "passed"
+        setDraftReloadKey((key) => key + 1)
+        bumpDataVersion?.()
+        return {
+          passed,
+          status,
+          summary: passed
+            ? t("workspace.draftDock.inlineGatePassed", {
+                defaultValue: "三门复核通过，现在可以直接采纳写入正式章。",
+              })
+            : t("workspace.draftDock.inlineGateBlocked", {
+                defaultValue: "门控未通过，请先根据问题提示修订草稿后再试。",
+              }),
+        }
+      } catch (err) {
+        if (isStale()) {
+          return {
+            passed: false,
+            status: "manual_review",
+            summary: t("workspace.draftDock.inlineGateBlocked", {
+              defaultValue: "门控未通过，请先根据问题提示修订草稿后再试。",
+            }),
+          }
+        }
+        return {
+          passed: false,
+          status: "manual_review",
+          summary: formatOperationError(
+            t,
+            err,
+            t("workspace.draftDock.inlineGateFailedPrefix", {
+              defaultValue: "门控复核失败",
+            }),
+          ),
+        }
+      } finally {
+        if (inlineGateAbortRef.current === controller) {
+          inlineGateAbortRef.current = null
+        }
+      }
+    },
+    [bumpDataVersion, llmConfig, novelConfig, projectPath, t],
+  )
   // G2：普通写作台的「采纳即回填」只做装配——accept seam 复用主控同一个装配器
   // （底层仍是 acceptChapterDraft，confirmed 由第二步确认给出），
   // 顺序/降级分类/四态判定全部由组合函数持有，本层不复制业务规则。
@@ -442,6 +679,8 @@ export function WritingWorkspace() {
             onGenerateDraft={openMainControlForDraft}
             onOpenMemory={() => setActiveView("lint")}
             onOpenGateRerun={openMainControlGateRerun}
+            onRunInlineGenerate={runInlineGenerateDraft}
+            onRunInlineGateReview={runInlineGateReview}
             adoptAndIngest={adoptDraftAndIngest}
           />
         ) : null}

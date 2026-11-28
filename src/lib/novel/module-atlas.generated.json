@@ -90,8 +90,8 @@
   "orphan": 179,
   "specOnly": 176,
   "barrelOnly": 0,
-  "edges": 5000,
-  "loc": 336507
+  "edges": 5002,
+  "loc": 337044
  },
  "modules": [
   {
@@ -1579,7 +1579,7 @@
   {
    "p": "src/components/layout/chapter-draft-dock.tsx",
    "s": 16,
-   "l": 616,
+   "l": 810,
    "r": true,
    "o": false,
    "x": false,
@@ -2313,7 +2313,7 @@
   {
    "p": "src/components/layout/writing-workspace.tsx",
    "s": 16,
-   "l": 553,
+   "l": 792,
    "r": true,
    "o": false,
    "x": false,
@@ -2335,8 +2335,10 @@
     311,
     313,
     320,
+    387,
     403,
     405,
+    446,
     790,
     1050,
     1197,
@@ -2544,7 +2546,7 @@
   {
    "p": "src/components/novel/antigravity-acp-view.tsx",
    "s": 16,
-   "l": 2663,
+   "l": 2767,
    "r": true,
    "o": false,
    "x": false,
