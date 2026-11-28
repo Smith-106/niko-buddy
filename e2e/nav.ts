@@ -8,6 +8,10 @@ import type { Page } from "@playwright/test"
  * 「更多 (N)」开关（data-testid=nav-more-<group>）之后，所以两层都要展开。
  */
 export async function expandNavGroups(page: Page): Promise<void> {
+  const modeToggle = page.locator('[data-testid="nav-mode-toggle"][aria-pressed="false"]')
+  if (await modeToggle.count()) {
+    await modeToggle.first().click()
+  }
   // 6 个分组 + 每组的「更多」最多 12 次点击，16 次留余量。
   for (let guard = 0; guard < 16; guard++) {
     const collapsedGroup = page.locator('[data-nav-group] > button[aria-expanded="false"]').first()

@@ -159,8 +159,11 @@ export function AutonomousIncubatorDialog({
       if (controller.signal.aborted) {
         toast.info("全自动孵化已被中止")
       } else {
-        const formatted = formatOperationError(t, err)
-        const msg = `${t("novel.incubator.failedPrefix", "全自动孵化失败")}：${formatted}`
+        const msg = formatOperationError(
+          t,
+          err,
+          t("novel.incubator.failedPrefix", "全自动孵化失败"),
+        )
         setError(msg)
         toast.error(msg)
       }

@@ -9,10 +9,14 @@ import { afterEach, describe, expect, it } from "vitest"
 import {
   DEFAULT_COLLAPSED_GROUPS,
   NAV_COLLAPSED_GROUPS_KEY,
+  NAV_EXPERIENCE_MODE_KEY,
   NAV_ITEMS,
+  WRITER_CORE_VIEWS,
   initialCollapsedGroups,
   isNavPrimaryTier,
+  isWriterCoreView,
   readCollapsedGroups,
+  readNavExperienceMode,
   type NavView,
 } from "./nav-items"
 
@@ -120,5 +124,18 @@ describe("readCollapsedGroups 非法存储", () => {
   it("localStorage 里是非数组 JSON → 返回空数组（不抛）", () => {
     localStorage.setItem(NAV_COLLAPSED_GROUPS_KEY, JSON.stringify({ not: "array" }))
     expect(readCollapsedGroups()).toEqual([])
+  })
+})
+
+describe("作家模式 / 高级模式（S3-PR1）", () => {
+  it("WRITER_CORE_VIEWS 精确露出 6 项核心创作入口，readNavExperienceMode 默认返回 writer", () => {
+    expect(WRITER_CORE_VIEWS).toHaveLength(6)
+    expect(isWriterCoreView("wiki")).toBe(true)
+    expect(isWriterCoreView("mainControl")).toBe(false)
+    expect(readNavExperienceMode()).toBe("writer")
+    localStorage.setItem(NAV_EXPERIENCE_MODE_KEY, "advanced")
+    expect(readNavExperienceMode()).toBe("advanced")
+    localStorage.setItem(NAV_EXPERIENCE_MODE_KEY, "weird")
+    expect(readNavExperienceMode()).toBe("writer")
   })
 })

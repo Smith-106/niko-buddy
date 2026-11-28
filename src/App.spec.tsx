@@ -64,7 +64,11 @@ const mocks = vi.hoisted(() => {
       throw new Error("ENOENT: no owner.json")
     }),
     writeFileAtomic: vi.fn(async () => {}),
-    t: vi.fn((key: string, opts?: { message?: string }) => `${key}::${opts?.message ?? ""}`),
+    t: vi.fn((key: string, opts?: string | { message?: string; error?: string; defaultValue?: string }) => {
+      if (typeof opts === "string") return opts
+      if (opts?.defaultValue) return opts.defaultValue
+      return `${key}::${opts?.message ?? opts?.error ?? ""}`
+    }),
   }
 })
 
@@ -416,6 +420,7 @@ describe("App 组件树渲染与初始化流程", () => {
 
     await clickAndFlush(container.querySelector('[data-testid="welcome-open"]'))
     expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining("打开项目失败"))
+    expect(mocks.toastError).toHaveBeenCalledWith(expect.not.stringContaining("操作失败："))
     cleanup()
   })
 
@@ -436,7 +441,8 @@ describe("App 组件树渲染与初始化流程", () => {
     await flushAsync()
 
     await clickAndFlush(container.querySelector('[data-testid="welcome-recent"]'))
-    expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining("打开项目失败"))
+    expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining("打开项目失败：bad-recent"))
+    expect(mocks.toastError).toHaveBeenCalledWith(expect.not.stringContaining("操作失败："))
     cleanup()
   })
 
@@ -552,6 +558,7 @@ describe("App 组件树渲染与初始化流程", () => {
     await clickAndFlush(container.querySelector('[data-testid="dialog-created"]'))
     expect(mocks.hydrateProjectOnOpen).toHaveBeenCalledWith({ id: "new-1", name: "New", path: "/p/new" }, { fromCreate: true })
     expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining("项目创建后初始化失败"))
+    expect(mocks.toastError).toHaveBeenCalledWith(expect.not.stringContaining("操作失败："))
     cleanup()
   })
 

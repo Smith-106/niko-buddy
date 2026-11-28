@@ -106,6 +106,38 @@ export const NAV_ITEMS: NavItem[] = [
   { view: "help", icon: CircleQuestionMark, labelKey: "novel.nav.help", group: "maint", tier: "secondary" },
 ]
 
+export const NAV_EXPERIENCE_MODE_KEY = "niko-buddy-nav-mode"
+
+export type NavExperienceMode = "writer" | "advanced"
+
+/**
+ * 作家模式（默认首刷）仅露出 6 个核心创作入口，把 5 个重叠中控/维护视图收敛到高级模式：
+ * 开书导演 -> 章节库 -> 大纲设定 -> 审查中心 -> AI 写作助手 -> 备份与恢复。
+ */
+export const WRITER_CORE_VIEWS: readonly NavView[] = [
+  "director",
+  "wiki",
+  "sources",
+  "reviewCenter",
+  "antigravityAcp",
+  "backupExport",
+] as const
+
+const WRITER_CORE_SET: ReadonlySet<NavView> = new Set(WRITER_CORE_VIEWS)
+
+export function isWriterCoreView(view: NavView): boolean {
+  return WRITER_CORE_SET.has(view)
+}
+
+export function readNavExperienceMode(): NavExperienceMode {
+  if (typeof localStorage === "undefined") return "writer"
+  try {
+    return localStorage.getItem(NAV_EXPERIENCE_MODE_KEY) === "advanced" ? "advanced" : "writer"
+  } catch {
+    return "writer"
+  }
+}
+
 /** 是否常驻展示（tier 缺省按 primary 处理，保持旧数据兼容）。 */
 export function isNavPrimaryTier(item: Pick<NavItem, "tier">): boolean {
   return (item.tier ?? "primary") === "primary"

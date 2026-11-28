@@ -20,4 +20,19 @@ describe("format-operation-error.ts", () => {
     expect(formatOperationError(t, circular)).toBe("操作失败：未知错误")
     expect(formatOperationError(t, {})).toBe("操作失败：未知错误")
   })
+
+  it("R2-001: 传入业务前缀时不叠加操作失败双前缀，并去重相同前缀", () => {
+    expect(formatOperationError(t, new Error("ENOENT"), "打开项目失败")).toBe(
+      "打开项目失败：ENOENT",
+    )
+    expect(formatOperationError(t, new Error("操作失败：ENOENT"), "打开项目失败")).toBe(
+      "打开项目失败：ENOENT",
+    )
+    expect(formatOperationError(t, new Error("打开项目失败：目录不可读"), "打开项目失败")).toBe(
+      "打开项目失败：目录不可读",
+    )
+    const circular: Record<string, unknown> = {}
+    circular.self = circular
+    expect(formatOperationError(t, circular, "初始化失败")).toBe("初始化失败：未知错误")
+  })
 })

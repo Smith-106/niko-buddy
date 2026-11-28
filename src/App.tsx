@@ -103,9 +103,18 @@ function App() {
       }
       await hydrateProjectOnOpen(validated)
     } catch (err) {
-      // UX-G3-D4-01: 此前直抛原始串（`打开项目失败：${err}`），用户看不到下一步。
-      // 脱敏 + 行动句：检查路径是否存在/换个目录重试，详情见日志。
-      toast.error(`打开项目失败：${formatOperationError(i18n.t, err)}。请检查目录是否存在且可读，或换个目录重试。`)
+      // R2-001 / UX-G3-D4-01: 业务前缀直接作为第三参传入 formatOperationError，杜绝双前缀与直写中文。
+      const formatted = formatOperationError(
+        i18n.t,
+        err,
+        i18n.t("common.openProjectFailed", "打开项目失败"),
+      )
+      toast.error(
+        i18n.t("common.openProjectFailedHint", {
+          error: formatted,
+          defaultValue: `${formatted}。请检查目录是否存在且可读，或换个目录重试。`,
+        }),
+      )
     }
   }
 
@@ -126,7 +135,17 @@ function App() {
       }
       await hydrateProjectOnOpen(proj)
     } catch (err) {
-      toast.error(`打开项目失败：${formatOperationError(i18n.t, err)}。请检查目录是否存在且可读，或换个目录重试。`)
+      const formatted = formatOperationError(
+        i18n.t,
+        err,
+        i18n.t("common.openProjectFailed", "打开项目失败"),
+      )
+      toast.error(
+        i18n.t("common.openProjectFailedHint", {
+          error: formatted,
+          defaultValue: `${formatted}。请检查目录是否存在且可读，或换个目录重试。`,
+        }),
+      )
     }
   }
 
@@ -142,7 +161,17 @@ function App() {
         ...(options?.landingView ? { landingView: options.landingView } : {}),
       })
     } catch (err) {
-      toast.error(`项目创建后初始化失败：${formatOperationError(i18n.t, err)}。请重新打开该项目，或查看日志后重试。`)
+      const formatted = formatOperationError(
+        i18n.t,
+        err,
+        i18n.t("common.initProjectFailed", "项目创建后初始化失败"),
+      )
+      toast.error(
+        i18n.t("common.initProjectFailedHint", {
+          error: formatted,
+          defaultValue: `${formatted}。请重新打开该项目，或查看日志后重试。`,
+        }),
+      )
     }
   }
 

@@ -15,11 +15,16 @@ import { saveTheme } from "@/lib/project-store"
 import { applyTheme } from "@/lib/theme-utils"
 import {
   NAV_COLLAPSED_GROUPS_KEY,
+  NAV_EXPERIENCE_MODE_KEY,
   NAV_GROUP_ORDER,
   NAV_ITEMS,
   SEARCH_NAV_ITEM,
+  WRITER_CORE_VIEWS,
   initialCollapsedGroups,
   isNavPrimaryTier,
+  isWriterCoreView,
+  readNavExperienceMode,
+  type NavExperienceMode,
   type NavModeGroup,
   type NavView,
 } from "./nav-items"
@@ -48,6 +53,19 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
   const project = useWikiStore((s) => s.project)
   // F-012: 封面 Prompt 工作台入口（独立 dialog，不新增 activeView，不进主链热路径）
   const [coverWorkbenchOpen, setCoverWorkbenchOpen] = useState(false)
+  // UX 大减法（S3-PR1）：默认「作家模式」只露出 6 个核心创作入口，可一键切换「高级模式」。
+  const [navMode, setNavMode] = useState<NavExperienceMode>(() => readNavExperienceMode())
+  const toggleNavMode = () => {
+    setNavMode((prev) => {
+      const next: NavExperienceMode = prev === "writer" ? "advanced" : "writer"
+      try {
+        localStorage.setItem(NAV_EXPERIENCE_MODE_KEY, next)
+      } catch {
+        /* 存储不可用时仅本次会话生效 */
+      }
+      return next
+    })
+  }
   // 有书时只展开写作和审改。没有书时开书组展开。用户点过后以存储为准。
   const [collapsedGroups, setCollapsedGroups] = useState<NavModeGroup[]>(() =>
     initialCollapsedGroups(useWikiStore.getState().project === null),
@@ -172,90 +190,148 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
             overflow-y-auto 把溢出收进本栏，底部操作组保持 shrink-0 永不被挤走。 */}
         <nav
           aria-label={t("novel.nav.railLabel", { defaultValue: "主导航" })}
+          data-nav-mode={navMode}
           className="nav-rail-scroll flex min-h-0 w-full flex-1 flex-col gap-1 overflow-y-auto px-2"
         >
-          {NAV_GROUP_ORDER.map(({ group, labelKey: groupLabelKey }) => {
-            const items = NAV_ITEMS.filter((item) => item.group === group)
-            const collapsed = collapsedGroups.includes(group)
-            const primaryItems = items.filter(isNavPrimaryTier)
-            const secondaryItems = items.filter((item) => !isNavPrimaryTier(item))
-            const moreOpen = expandedMore.includes(group)
-            const activeIsSecondary = secondaryItems.some((item) => item.view === activeView)
-            const showSecondary = moreOpen || activeIsSecondary
-            const visibleItems = collapsed ? [] : showSecondary ? items : primaryItems
-            // PAT-U5（ISS-20260712-006 batch-2）：分组折叠/更多按钮补 aria-controls + region。
-            const groupPanelId = `nav-group-${group}`
-            return (
-              <div key={group} data-nav-group={group}>
-                <button
-                  type="button"
-                  onClick={() => toggleGroup(group)}
-                  aria-expanded={!collapsed}
-                  aria-controls={groupPanelId}
-                  className="flex h-6 w-full items-center gap-1 rounded px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
-                >
-                  <ChevronRight className={`h-3 w-3 shrink-0 transition-transform ${collapsed ? "" : "rotate-90"}`} />
-                  <span className="min-w-0 flex-1 truncate text-left">{t(groupLabelKey)}</span>
-                  <span className="shrink-0 tabular-nums text-xs text-muted-foreground">{items.length}</span>
-                </button>
-                <div id={groupPanelId} role="region" aria-label={t(groupLabelKey)}>
-                {visibleItems.map(({ view, icon: Icon, labelKey }) => (
+          {navMode === "writer" ? (
+            <>
+              {WRITER_CORE_VIEWS.map((view) => {
+                const item = NAV_ITEMS.find((entry) => entry.view === view)
+                if (!item) return null
+                const Icon = item.icon
+                return (
+                  <button
+                    key={item.view}
+                    type="button"
+                    onClick={() => handleNavClick(item.view)}
+                    data-view={item.view}
+                    data-writer-core="true"
+                    title={t(item.labelKey)}
+                    aria-current={activeView === item.view ? "page" : undefined}
+                    className={`soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors ${
+                      activeView === item.view
+                        ? "qm-selected"
+                        : "text-muted-foreground qm-hover"
+                    }`}
+                  >
+                    <Icon className="h-[1.125rem] w-[1.125rem] shrink-0" />
+                    <span className="min-w-0 flex-1 truncate text-sm">{t(item.labelKey)}</span>
+                    {item.view === "reviewCenter" && pendingCount > 0 && (
+                      <span data-testid="nav-badge" className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-xs font-bold text-primary-foreground">
+                        {pendingCount > 99 ? "99+" : pendingCount}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+              {!isWriterCoreView(activeView) &&
+                activeView !== "search" &&
+                activeView !== "settings" &&
+                activeView !== "trash" && (() => {
+                  const activeExtra = NAV_ITEMS.find((entry) => entry.view === activeView)
+                  if (!activeExtra) return null
+                  const ExtraIcon = activeExtra.icon
+                  return (
+                    <div className="mt-1 border-t pt-1">
+                      <button
+                        type="button"
+                        onClick={() => handleNavClick(activeExtra.view)}
+                        data-view={activeExtra.view}
+                        title={t(activeExtra.labelKey)}
+                        aria-current="page"
+                        className="soft-button qm-selected flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors"
+                      >
+                        <ExtraIcon className="h-[1.125rem] w-[1.125rem] shrink-0" />
+                        <span className="min-w-0 flex-1 truncate text-sm">{t(activeExtra.labelKey)}</span>
+                      </button>
+                    </div>
+                  )
+                })()}
+            </>
+          ) : (
+            NAV_GROUP_ORDER.map(({ group, labelKey: groupLabelKey }) => {
+              const items = NAV_ITEMS.filter((item) => item.group === group)
+              const collapsed = collapsedGroups.includes(group)
+              const primaryItems = items.filter(isNavPrimaryTier)
+              const secondaryItems = items.filter((item) => !isNavPrimaryTier(item))
+              const moreOpen = expandedMore.includes(group)
+              const activeIsSecondary = secondaryItems.some((item) => item.view === activeView)
+              const showSecondary = moreOpen || activeIsSecondary
+              const visibleItems = collapsed ? [] : showSecondary ? items : primaryItems
+              // PAT-U5（ISS-20260712-006 batch-2）：分组折叠/更多按钮补 aria-controls + region。
+              const groupPanelId = `nav-group-${group}`
+              return (
+                <div key={group} data-nav-group={group}>
+                  <button
+                    type="button"
+                    onClick={() => toggleGroup(group)}
+                    aria-expanded={!collapsed}
+                    aria-controls={groupPanelId}
+                    className="flex h-6 w-full items-center gap-1 rounded px-2 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    <ChevronRight className={`h-3 w-3 shrink-0 transition-transform ${collapsed ? "" : "rotate-90"}`} />
+                    <span className="min-w-0 flex-1 truncate text-left">{t(groupLabelKey)}</span>
+                    <span className="shrink-0 tabular-nums text-xs text-muted-foreground">{items.length}</span>
+                  </button>
+                  <div id={groupPanelId} role="region" aria-label={t(groupLabelKey)}>
+                  {visibleItems.map(({ view, icon: Icon, labelKey }) => (
+                      <button
+                        key={view}
+                        type="button"
+                        onClick={() => handleNavClick(view)}
+                        data-view={view}
+                        title={t(labelKey)}
+                        aria-current={activeView === view ? "page" : undefined}
+                        className={`soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors ${
+                          activeView === view
+                            ? "qm-selected"
+                            : "text-muted-foreground qm-hover"
+                        }`}
+                      >
+                        <Icon className="h-[1.125rem] w-[1.125rem] shrink-0" />
+                        <span className="min-w-0 flex-1 truncate text-sm">{t(labelKey)}</span>
+                        {view === "reviewCenter" && pendingCount > 0 && (
+                          <span data-testid="nav-badge" className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-xs font-bold text-primary-foreground">
+                            {pendingCount > 99 ? "99+" : pendingCount}
+                          </span>
+                        )}
+                      </button>
+                    ))}
+                  {!collapsed && secondaryItems.length > 0 && !showSecondary ? (
                     <button
-                      key={view}
                       type="button"
-                      onClick={() => handleNavClick(view)}
-                      data-view={view}
-                      title={t(labelKey)}
-                      aria-current={activeView === view ? "page" : undefined}
-                      className={`soft-button flex h-8 w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors ${
-                        activeView === view
-                          ? "qm-selected"
-                          : "text-muted-foreground qm-hover"
-                      }`}
+                      onClick={() => toggleMore(group)}
+                      data-testid={`nav-more-${group}`}
+                      aria-expanded={false}
+                      aria-controls={groupPanelId}
+                      className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
                     >
-                      <Icon className="h-[1.125rem] w-[1.125rem] shrink-0" />
-                      <span className="min-w-0 flex-1 truncate text-sm">{t(labelKey)}</span>
-                      {view === "reviewCenter" && pendingCount > 0 && (
-                        <span data-testid="nav-badge" className="flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full bg-primary px-1 text-xs font-bold text-primary-foreground">
-                          {pendingCount > 99 ? "99+" : pendingCount}
-                        </span>
-                      )}
+                      <span className="min-w-0 flex-1 truncate text-left">
+                        {t("novel.nav.more", { count: secondaryItems.length, defaultValue: `更多 (${secondaryItems.length})` })}
+                      </span>
+                      <ChevronRight className="h-3 w-3 shrink-0" />
                     </button>
-                  ))}
-                {!collapsed && secondaryItems.length > 0 && !showSecondary ? (
-                  <button
-                    type="button"
-                    onClick={() => toggleMore(group)}
-                    data-testid={`nav-more-${group}`}
-                    aria-expanded={false}
-                    aria-controls={groupPanelId}
-                    className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
-                  >
-                    <span className="min-w-0 flex-1 truncate text-left">
-                      {t("novel.nav.more", { count: secondaryItems.length, defaultValue: `更多 (${secondaryItems.length})` })}
-                    </span>
-                    <ChevronRight className="h-3 w-3 shrink-0" />
-                  </button>
-                ) : null}
-                {!collapsed && secondaryItems.length > 0 && showSecondary && !activeIsSecondary ? (
-                  <button
-                    type="button"
-                    onClick={() => toggleMore(group)}
-                    data-testid={`nav-more-${group}`}
-                    aria-expanded={true}
-                    aria-controls={groupPanelId}
-                    className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
-                  >
-                    <span className="min-w-0 flex-1 truncate text-left">
-                      {t("novel.nav.less", { defaultValue: "收起" })}
-                    </span>
-                    <ChevronRight className="h-3 w-3 shrink-0 rotate-90" />
-                  </button>
-                ) : null}
+                  ) : null}
+                  {!collapsed && secondaryItems.length > 0 && showSecondary && !activeIsSecondary ? (
+                    <button
+                      type="button"
+                      onClick={() => toggleMore(group)}
+                      data-testid={`nav-more-${group}`}
+                      aria-expanded={true}
+                      aria-controls={groupPanelId}
+                      className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
+                    >
+                      <span className="min-w-0 flex-1 truncate text-left">
+                        {t("novel.nav.less", { defaultValue: "收起" })}
+                      </span>
+                      <ChevronRight className="h-3 w-3 shrink-0 rotate-90" />
+                    </button>
+                  ) : null}
+                  </div>
                 </div>
-              </div>
-            )
-          })}
+              )
+            })
+          )}
           <button
             type="button"
             onClick={handleSearchClick}
@@ -304,6 +380,16 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
               }`}
             >
               <Trash2 className="h-[1.125rem] w-[1.125rem] shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={toggleNavMode}
+              data-testid="nav-mode-toggle"
+              aria-pressed={navMode === "advanced"}
+              title={t(navMode === "writer" ? "novel.nav.switchToAdvanced" : "novel.nav.switchToWriter")}
+              className="soft-button ml-auto flex h-7 items-center rounded-lg border border-border/60 px-2 text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
+            >
+              <span>{t(navMode === "writer" ? "novel.nav.writerMode" : "novel.nav.advancedMode")}</span>
             </button>
           </div>
           {/* Theme toggle */}

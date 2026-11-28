@@ -20,7 +20,11 @@ import { toErrorMessage } from "@/lib/utils"
  * @param t 组件内的翻译函数
  * @param err 捕获到的异常
  */
-function extractErrorDetail(err: unknown): string {
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function extractErrorDetail(t: TFunction, err: unknown): string {
   if (err instanceof Error) return err.message
   if (typeof err === "object" && err !== null) {
     const rec = err as Record<string, unknown>
@@ -36,12 +40,30 @@ function extractErrorDetail(err: unknown): string {
     } catch {
       // 不可序列化对象回退默认提示，避免输出 [object Object]
     }
-    return "未知错误"
+    return t("common.unknownError", "未知错误")
   }
   return toErrorMessage(err)
 }
 
-export function formatOperationError(t: TFunction, err: unknown): string {
-  const detail = extractErrorDetail(err)
-  return `${t("common.operationFailed", "操作失败")}：${detail}`
+/**
+ * R2-001 根治：统一拼装业务前缀与去重逻辑，避免调用方手拼 `${prefix}：${formatOperationError(...)}`
+ * 产生 `业务失败：操作失败：...` 双前缀或直写中文。
+ */
+export function formatOperationError(
+  t: TFunction,
+  err: unknown,
+  prefix?: string,
+): string {
+  const defaultPrefix = t("common.operationFailed", "操作失败")
+  const effectivePrefix = (prefix?.trim() || defaultPrefix).replace(/[：:]\s*$/, "")
+  let detail = extractErrorDetail(t, err).trim()
+  if (prefix?.trim()) {
+    const defaultPrefixRe = new RegExp(`^(?:${escapeRegExp(defaultPrefix)}|操作失败)\\s*[：:]\\s*`)
+    detail = detail.replace(defaultPrefixRe, "").trim()
+  }
+  const effectivePrefixRe = new RegExp(`^${escapeRegExp(effectivePrefix)}\\s*[：:]`)
+  if (effectivePrefixRe.test(detail)) {
+    return detail
+  }
+  return `${effectivePrefix}：${detail}`
 }
