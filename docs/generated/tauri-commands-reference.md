@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-11-28（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**147**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 注册数：**148**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（147）
+## 注册命令（148）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -38,6 +38,7 @@
 | `canon_query_batch` | canon::commands | ✓ |
 | `canon_query_episodes` | canon::commands | ✓ |
 | `canon_save_divergence_trace` | canon::commands | ✓ |
+| `canon_search` | canon::commands | ✓ |
 | `canon_supersede_edges` | canon::commands | ✓ |
 | `canon_auto_backup` | canon::export | ✓ |
 | `canon_export_project` | canon::export | ✓ |

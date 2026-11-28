@@ -69,13 +69,40 @@ export function createEmptySubplotBoardStore(now = ""): SubplotBoardStore {
   return { items: [], lastUpdated: now }
 }
 
+const SUBPLOT_STATUS_RANK: Record<SubplotStatus, number> = {
+  active: 4,
+  paused: 3,
+  proposed: 2,
+  resolved: 1,
+}
+
+/** 领域留存策略：按活跃状态（active > paused > proposed > resolved > abandoned）与最近活跃章节保留。 */
+export function retainSubplots(items: readonly Subplot[], cap: number): Subplot[] {
+  if (cap <= 0) return []
+  if (items.length <= cap) return items.slice()
+  const ranked = items.map((item, idx) => ({ item, idx }))
+  ranked.sort((a, b) => {
+    const tierA = a.item.abandoned ? 0 : (SUBPLOT_STATUS_RANK[a.item.status] ?? 0)
+    const tierB = b.item.abandoned ? 0 : (SUBPLOT_STATUS_RANK[b.item.status] ?? 0)
+    if (tierB !== tierA) return tierB - tierA
+    const recencyA = a.item.lastSeenChapter ?? a.item.resolvedChapter ?? a.item.startChapter
+    const recencyB = b.item.lastSeenChapter ?? b.item.resolvedChapter ?? b.item.startChapter
+    if (recencyB !== recencyA) return recencyB - recencyA
+    const progDiff = b.item.progress.length - a.item.progress.length
+    if (progDiff !== 0) return progDiff
+    return b.idx - a.idx
+  })
+  const keepIndices = new Set(ranked.slice(0, cap).map((entry) => entry.idx))
+  return items.filter((_, idx) => keepIndices.has(idx))
+}
+
 // MAINT-002: shared atomic JSON store (createDirectory + writeFileAtomic /
 // readFile + JSON.parse with emptyCtor fallback). Replaces duplicated
 // save/load boilerplate.
 const subplotBoardStore = createAtomicJsonStore<SubplotBoardStore>(
   "subplot-board.json",
   createEmptySubplotBoardStore,
-  { arrayFieldCaps: { items: 300 } }
+  { arrayFieldCaps: { items: { cap: 300, retain: retainSubplots } } },
 )
 
 export async function saveSubplotBoard(

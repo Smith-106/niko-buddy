@@ -72,10 +72,45 @@ export function createEmptyStoryCompass(now = ""): StoryCompass {
   }
 }
 
+const CORE_THREAD_TAG_RE = /^\[(主线|核心|终局|P0|MAIN)\]/i
+const CORE_THREAD_KEYWORD_RE = /主线|终局|核心/
+
+/** 领域留存策略：去空、保留最新去重项，优先保留主线/终局/核心锚定长线。 */
+export function retainStoryCompassOpenThreads(
+  items: readonly string[],
+  cap: number,
+): string[] {
+  if (cap <= 0) return []
+  const lastIndexByText = new Map<string, number>()
+  const trimmed: Array<{ text: string; idx: number }> = []
+  for (let i = 0; i < items.length; i++) {
+    const text = items[i].trim()
+    if (!text) continue
+    lastIndexByText.set(text, i)
+    trimmed.push({ text, idx: i })
+  }
+  const deduped = trimmed.filter((entry) => lastIndexByText.get(entry.text) === entry.idx)
+  if (deduped.length <= cap) {
+    return deduped.map((entry) => entry.text)
+  }
+  const ranked = [...deduped].sort((a, b) => {
+    const coreA = Number(CORE_THREAD_TAG_RE.test(a.text) || CORE_THREAD_KEYWORD_RE.test(a.text))
+    const coreB = Number(CORE_THREAD_TAG_RE.test(b.text) || CORE_THREAD_KEYWORD_RE.test(b.text))
+    if (coreB !== coreA) return coreB - coreA
+    return b.idx - a.idx
+  })
+  const keepIndices = new Set(ranked.slice(0, cap).map((entry) => entry.idx))
+  return deduped.filter((entry) => keepIndices.has(entry.idx)).map((entry) => entry.text)
+}
+
 const compassStore = createAtomicJsonStore<StoryCompass>(
   "story-compass.json",
   createEmptyStoryCompass,
-  { arrayFieldCaps: { openThreads: 100 } },
+  {
+    arrayFieldCaps: {
+      openThreads: { cap: 100, retain: retainStoryCompassOpenThreads },
+    },
+  },
 )
 
 export async function saveStoryCompass(

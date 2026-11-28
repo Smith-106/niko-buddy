@@ -90,8 +90,8 @@
   "orphan": 179,
   "specOnly": 176,
   "barrelOnly": 0,
-  "edges": 4998,
-  "loc": 336044
+  "edges": 5000,
+  "loc": 336335
  },
  "modules": [
   {
@@ -7926,7 +7926,7 @@
   {
    "p": "src/lib/composition-root.ts",
    "s": 18,
-   "l": 314,
+   "l": 324,
    "r": true,
    "o": false,
    "x": false,
@@ -10461,7 +10461,7 @@
   {
    "p": "src/lib/novel/canon-graph-client.ts",
    "s": 9,
-   "l": 389,
+   "l": 458,
    "r": true,
    "o": false,
    "x": false,
@@ -10598,7 +10598,7 @@
   {
    "p": "src/lib/novel/chapter-import.ts",
    "s": 6,
-   "l": 727,
+   "l": 736,
    "r": true,
    "o": false,
    "x": false,
@@ -10609,6 +10609,7 @@
     447,
     508,
     547,
+    585,
     586,
     611,
     612,
@@ -11906,7 +11907,7 @@
   {
    "p": "src/lib/novel/context-retrieval.ts",
    "s": 5,
-   "l": 509,
+   "l": 540,
    "r": true,
    "o": false,
    "x": false,
@@ -11914,6 +11915,7 @@
    "i": [
     4,
     456,
+    587,
     648,
     657,
     660,
@@ -14697,7 +14699,7 @@
   {
    "p": "src/lib/novel/narrative-state.ts",
    "s": 18,
-   "l": 253,
+   "l": 363,
    "r": true,
    "o": false,
    "x": false,
@@ -16733,7 +16735,7 @@
   {
    "p": "src/lib/novel/story-compass.ts",
    "s": 14,
-   "l": 426,
+   "l": 461,
    "r": true,
    "o": false,
    "x": false,
@@ -17182,7 +17184,7 @@
   {
    "p": "src/lib/novel/subplot-board.ts",
    "s": 18,
-   "l": 112,
+   "l": 139,
    "r": true,
    "o": false,
    "x": false,

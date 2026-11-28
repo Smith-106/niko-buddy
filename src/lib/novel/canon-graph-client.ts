@@ -28,11 +28,11 @@ import { invoke } from "@tauri-apps/api/core"
  * 调用侧此前无降级。上层（context-engine 三源并发）已对空结果优雅降级，
  * 故此处失败只 warn + 抛由调用方形状决定的空值，不阻断装配。
  *
- * B5 对账说明：本函数是字面量命令名的**唯一中转点**——4 条 canon 命令的字面量
+ * B5 对账说明：本函数是字面量命令名的**唯一中转点**——5 条 canon 命令的字面量
  * 均在本文件调用点逐条写出（对账扫描器以首实参字面量计入 wired），变量 `command`
  * 只是透传，不引入新的动态命令源（见 DYNAMIC_INVOKE_SITES 登记）。
  */
-async function invokeCanon<T>(command: "canon_facts_known_by" | "canon_query" | "canon_query_batch" | "canon_query_episodes", args: Record<string, unknown>, fallback: T): Promise<T> {
+async function invokeCanon<T>(command: "canon_facts_known_by" | "canon_query" | "canon_query_batch" | "canon_query_episodes" | "canon_search", args: Record<string, unknown>, fallback: T): Promise<T> {
   try {
     return await invoke<T>(command, args)
   } catch (err) {
@@ -385,4 +385,73 @@ export function buildCanonEdgeFilter(opts: {
     offset: opts.offset ?? null,
     max_recorded_revision: opts.maxRecordedRevision ?? null,
   }
+}
+
+/** Rust `CanonSearchHit` 的 snake_case 原始返回体。 */
+export interface RawCanonSearchHit {
+  id: string
+  kind: string
+  entity_type: string
+  title: string
+  snippet: string
+  reference_chapter?: number | null
+  score: number
+}
+
+/** Rust `CanonSearchResponse` 的原始返回体。 */
+export interface CanonSearchResponseRaw {
+  hits: RawCanonSearchHit[]
+  cache_hit: boolean
+  max_revision: number
+}
+
+/** 前端消费的 Canon 混合检索投影命中（F-13 边界：无 `known_by`/`digest`）。 */
+export interface CanonSearchHit {
+  id: string
+  kind: string
+  entityType: string
+  title: string
+  snippet: string
+  referenceChapter?: number
+  score: number
+}
+
+/**
+ * 调用 Rust `canon_search`（FTS + LIKE 降级 + 衰减 + 内存缓存）混合检索 Canon。
+ * 非 Tauri 宿主或查询为空时优雅降级返回空数组。
+ */
+export async function searchCanonHybrid(
+  projectPath: string,
+  query: string,
+  options?: {
+    entityType?: string
+    chapterMin?: number
+    chapterMax?: number
+    limit?: number
+  },
+): Promise<CanonSearchHit[]> {
+  if (!projectPath.trim() || !query.trim()) {
+    return []
+  }
+  const resp = await invokeCanon<CanonSearchResponseRaw>(
+    "canon_search",
+    {
+      projectId: projectPath,
+      query: query.trim(),
+      entityType: options?.entityType ?? null,
+      chapterMin: options?.chapterMin ?? null,
+      chapterMax: options?.chapterMax ?? null,
+      limit: options?.limit ?? 8,
+    },
+    { hits: [], cache_hit: false, max_revision: 0 },
+  )
+  return (resp?.hits ?? []).map((h) => ({
+    id: h.id,
+    kind: h.kind,
+    entityType: h.entity_type,
+    title: h.title,
+    snippet: h.snippet,
+    ...(typeof h.reference_chapter === "number" ? { referenceChapter: h.reference_chapter } : {}),
+    score: typeof h.score === "number" ? h.score : 0,
+  }))
 }

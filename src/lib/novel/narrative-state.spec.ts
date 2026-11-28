@@ -6,6 +6,10 @@ import {
   inferLocationVisibility,
   isTemporallyCovering,
   observePublicDeclaration,
+  retainLocatedInRelations,
+  retainNarrativeDeclarations,
+  retainNarrativeEvents,
+  retainVisibilityDeclarations,
   validateTemporalOrder,
   TEMPORAL_OPEN,
   type NarrativeDeclaration,
@@ -243,5 +247,51 @@ describe("narrative-state 激活增量（27 号评估 V5 共识：持久化门�
     // ch1 已知道，但记录在 ch2 闭合；storyTime=ch5 时不再覆盖 → continue
     const view = characterView([decl({})], [vis({ validFrom: "ch1", validTo: "ch2" })], "c1", "ch5")
     expect(view).toHaveLength(0)
+  })
+})
+
+describe("narrative-state 领域 retain 留存策略（S2-PR3）", () => {
+  it("declarations/visibilities/events/locatedInRelations 超限优先淘汰低优旧项并保序", () => {
+    const coreDecl = decl({ declarationId: "open-fact", modality: "fact", validTo: TEMPORAL_OPEN, recordedAt: "t0" })
+    const lowDecls = Array.from({ length: 5 }, (_, i) =>
+      decl({ declarationId: `closed-${i}`, modality: "hypothesis", validTo: `ch${i + 1}`, recordedAt: `t${i + 1}` }),
+    )
+    const keptDecls = retainNarrativeDeclarations([coreDecl, ...lowDecls], 3)
+    expect(keptDecls.map((d) => d.declarationId)).toEqual(["open-fact", "closed-3", "closed-4"])
+
+    const explicitOpen = vis({ declarationId: "exp-open", isExplicit: true, source: "explicit", validTo: TEMPORAL_OPEN })
+    const inferredClosed = Array.from({ length: 4 }, (_, i) =>
+      vis({ declarationId: `inf-${i}`, isExplicit: false, source: "inferred", validTo: `ch${i + 1}` }),
+    )
+    const keptVis = retainVisibilityDeclarations([explicitOpen, ...inferredClosed], 2)
+    expect(keptVis.map((v) => v.declarationId)).toEqual(["exp-open", "inf-3"])
+
+    const deathEv = { eventId: "ev-death", type: "character_death", storyTime: "ch2", entityId: "c1" }
+    const routineEvs = Array.from({ length: 4 }, (_, i) => ({
+      eventId: `ev-chat-${i}`,
+      type: "dialogue",
+      storyTime: `ch${i + 8}`,
+      entityId: "c1",
+    }))
+    const keptEvs = retainNarrativeEvents([deathEv, ...routineEvs], 2)
+    expect(keptEvs.map((e) => e.eventId)).toEqual(["ev-death", "ev-chat-3"])
+
+    const activeLoc = { sourceId: "c1", targetId: "sect", validFrom: "ch1", validTo: TEMPORAL_OPEN }
+    const oldLocs = Array.from({ length: 4 }, (_, i) => ({
+      sourceId: `c${i + 2}`,
+      targetId: "inn",
+      validFrom: `ch${i + 1}`,
+      validTo: `ch${i + 2}`,
+    }))
+    const keptLocs = retainLocatedInRelations([activeLoc, ...oldLocs], 2)
+    expect(keptLocs.map((r) => r.sourceId)).toEqual(["c1", "c5"])
+  })
+
+  it("重复执行严格确定且空 cap 安全返回 []", () => {
+    const items = [decl({ declarationId: "a" }), decl({ declarationId: "b", validTo: "ch2" })]
+    expect(retainNarrativeDeclarations(items, 0)).toEqual([])
+    expect(JSON.stringify(retainNarrativeDeclarations(items, 1))).toBe(
+      JSON.stringify(retainNarrativeDeclarations(items, 1)),
+    )
   })
 })

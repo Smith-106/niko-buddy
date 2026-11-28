@@ -180,6 +180,7 @@ vi.mock("./novel-session-status", () => ({
 }))
 vi.mock("./canon-graph-client", () => ({
   queryCanonEdges: t25.queryCanonEdges,
+  searchCanonHybrid: vi.fn(async () => []),
 }))
 // 技法源：默认透传真实离线编译器（compileFromCommittedSnapshot 纯函数），
 // 失败降级用例可覆写为抛错。

@@ -46,6 +46,8 @@ use std::sync::{Arc, Mutex};
 use tauri::State;
 use tokio::sync::Mutex as AsyncMutex;
 
+use crate::canon::search::{CacheKey, CanonQueryCache};
+use crate::canon::search_scoring::{FusedResult, SearchConfig};
 use crate::canon::store::CanonStore;
 #[cfg(test)]
 use crate::canon::types::{CanonEdge, EdgeKind};
@@ -56,9 +58,10 @@ use crate::canon::types::{CanonEdgeFilter, CanonEpisode, SupersedeRequest};
 pub(crate) use super::commands_core::{
     canon_facts_known_by_impl, canon_get_revision_impl, canon_ingest_episode_impl,
     canon_load_divergence_trace_impl, canon_query_batch_impl, canon_query_episodes_impl,
-    canon_query_impl, canon_save_divergence_trace_impl, canon_supersede_edges_impl,
-    CanonFactsKnownByResponse, CanonQueryBatchResponse, CanonQueryEpisodesResponse,
-    CanonQueryResponse, CanonSupersedeResponse, CanonWriteResponse,
+    canon_query_impl, canon_save_divergence_trace_impl, canon_search_impl,
+    canon_supersede_edges_impl, CanonFactsKnownByResponse, CanonQueryBatchResponse,
+    CanonQueryEpisodesResponse, CanonQueryResponse, CanonSearchHit, CanonSearchResponse,
+    CanonSupersedeResponse, CanonWriteResponse,
 };
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -164,6 +167,50 @@ pub(crate) const COMPACTION_WRITE_THRESHOLD: u64 = 100;
 /// DEBT-20260820-13 偿还：revision 持久化。bump_revision 后自动持久化到
 /// store 的 meta 表；current_revision 在首次访问时从 store 延迟加载。
 /// 进程重启后，TS 侧缓存从持久化 revision 预热。
+/// 单项目检索缓存：组合 `CanonQueryCache`（RRF+revision 契约）与安全投影结果。
+pub(crate) struct ProjectSearchCache {
+    capacity: usize,
+    query_cache: CanonQueryCache,
+    hits_by_key: HashMap<(String, Option<i32>), (u64, Vec<CanonSearchHit>)>,
+}
+
+impl Default for ProjectSearchCache {
+    fn default() -> Self {
+        let capacity = SearchConfig::default().cache_capacity.max(1);
+        Self {
+            capacity,
+            query_cache: CanonQueryCache::new(capacity),
+            hits_by_key: HashMap::new(),
+        }
+    }
+}
+
+impl ProjectSearchCache {
+    fn get(&self, key: &CacheKey) -> Option<Vec<CanonSearchHit>> {
+        self.query_cache.get(key)?;
+        self.hits_by_key
+            .get(&(key.filter_canonical.clone(), key.at_chapter))
+            .and_then(|(rev, hits)| {
+                if *rev == key.canon_revision {
+                    Some(hits.clone())
+                } else {
+                    None
+                }
+            })
+    }
+
+    fn put(&mut self, key: CacheKey, fused: Vec<FusedResult>, hits: Vec<CanonSearchHit>) {
+        let slot = (key.filter_canonical.clone(), key.at_chapter);
+        if !self.hits_by_key.contains_key(&slot) && self.hits_by_key.len() >= self.capacity {
+            self.query_cache.clear();
+            self.hits_by_key.clear();
+        }
+        let rev = key.canon_revision;
+        self.query_cache.put(key, fused);
+        self.hits_by_key.insert(slot, (rev, hits));
+    }
+}
+
 #[derive(Default)]
 pub struct CanonCommandState {
     /// 每项目 canon revision（ingest/supersede 自增）。
@@ -174,6 +221,9 @@ pub struct CanonCommandState {
     project_locks: Mutex<HashMap<String, Arc<AsyncMutex<()>>>>,
     /// 每项目累计成功写入次数（T5 叶锁，仅用于触发周期性 compaction）。
     write_counts: Mutex<HashMap<String, u64>>,
+    /// S2-PR3：每项目混合检索缓存（包装 `CanonQueryCache`，按 `(project, revision)` 自动失效）。
+    /// 独立叶锁，绝不与 `loaded`/`revisions`/`project_locks`/`write_counts` 嵌套或跨 `.await` 持有（守 A8）。
+    query_caches: Mutex<HashMap<String, ProjectSearchCache>>,
     /// 单测用压实阈值覆写（0 表示使用默认 `COMPACTION_WRITE_THRESHOLD`）。
     #[cfg(test)]
     compaction_threshold_override: std::sync::atomic::AtomicU64,
@@ -208,6 +258,35 @@ impl CanonCommandState {
             log::error!("[canon] write_counts lock poisoned; recovering");
             poisoned.into_inner()
         })
+    }
+
+    fn lock_query_caches(&self) -> std::sync::MutexGuard<'_, HashMap<String, ProjectSearchCache>> {
+        self.query_caches.lock().unwrap_or_else(|poisoned| {
+            log::error!("[canon] query_caches lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+    }
+
+    pub(crate) fn get_cached_search(
+        &self,
+        project_id: &str,
+        key: &CacheKey,
+    ) -> Option<Vec<CanonSearchHit>> {
+        let proj = normalize_project_key(project_id);
+        let caches = self.lock_query_caches();
+        caches.get(&proj).and_then(|c| c.get(key))
+    }
+
+    pub(crate) fn put_cached_search(
+        &self,
+        project_id: &str,
+        key: CacheKey,
+        fused: Vec<FusedResult>,
+        hits: Vec<CanonSearchHit>,
+    ) {
+        let proj = normalize_project_key(project_id);
+        let mut caches = self.lock_query_caches();
+        caches.entry(proj).or_default().put(key, fused, hits);
     }
 
     fn compaction_threshold(&self) -> u64 {
@@ -299,8 +378,8 @@ impl CanonCommandState {
         Ok(())
     }
 
-    /// 使指定项目的内存 revision、延迟加载标记与写计数桶失效（如备份恢复替换 LanceDB 后调用）。
-    /// 严守 A8 单向锁序：先锁 `loaded` 再锁 `revisions` 原子清除，释放后再清除独立叶锁 `write_counts`。
+    /// 使指定项目的内存 revision、延迟加载标记、写计数桶与检索缓存失效（如备份恢复替换 LanceDB 后调用）。
+    /// 严守 A8 单向锁序：先锁 `loaded` 再锁 `revisions` 原子清除，释放后再依次清除独立叶锁。
     pub fn invalidate_project(&self, project_id: &str) {
         let key = normalize_project_key(project_id);
         {
@@ -310,26 +389,34 @@ impl CanonCommandState {
             revs.remove(&key);
         }
         self.lock_write_counts().remove(&key);
+        self.lock_query_caches().remove(&key);
     }
 
-    /// 写路径落盘成功后设置内存 revision 并标记已加载。
-    /// 严守 A8 单向锁序：先锁 `loaded` 再锁 `revisions`（短持有，不跨 await）。
+    /// 写路径落盘成功后设置内存 revision 并标记已加载，同时清除该项目旧检索缓存。
+    /// 严守 A8 单向锁序：先锁 `loaded` 再锁 `revisions` 释放，再清理叶锁 `query_caches`。
     pub fn set_revision(&self, project_id: &str, rev: u64) {
         let key = normalize_project_key(project_id);
-        let mut loaded = self.lock_loaded();
-        let mut revs = self.lock_revisions();
-        revs.insert(key.clone(), rev);
-        loaded.insert(key);
+        {
+            let mut loaded = self.lock_loaded();
+            let mut revs = self.lock_revisions();
+            revs.insert(key.clone(), rev);
+            loaded.insert(key.clone());
+        }
+        self.lock_query_caches().remove(&key);
     }
 
     /// 写路径自增并返回新 revision（仅单测辅助；生产写路径已改为落盘后调用 `set_revision`）。
     #[cfg(test)]
     pub fn bump_revision(&self, project_id: &str) -> u64 {
         let key = normalize_project_key(project_id);
-        let mut m = self.lock_revisions();
-        let e = m.entry(key).or_insert(0);
-        *e += 1;
-        *e
+        let next = {
+            let mut m = self.lock_revisions();
+            let e = m.entry(key.clone()).or_insert(0);
+            *e += 1;
+            *e
+        };
+        self.lock_query_caches().remove(&key);
+        next
     }
 
     /// 取（或建）该项目的写锁；首次访问即注册，等价单实例锁。
@@ -440,6 +527,29 @@ pub async fn canon_save_divergence_trace(
 #[tauri::command]
 pub async fn canon_load_divergence_trace(project_id: String) -> Result<String, String> {
     canon_load_divergence_trace_impl(project_id).await
+}
+
+/// 混合全文 + 衰减 + per-(project, revision) 缓存检索命令。
+#[tauri::command]
+pub async fn canon_search(
+    state: State<'_, CanonCommandState>,
+    project_id: String,
+    query: String,
+    entity_type: Option<String>,
+    chapter_min: Option<i32>,
+    chapter_max: Option<i32>,
+    limit: Option<usize>,
+) -> Result<CanonSearchResponse, String> {
+    canon_search_impl(
+        state.inner(),
+        project_id,
+        query,
+        entity_type,
+        chapter_min,
+        chapter_max,
+        limit,
+    )
+    .await
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -1466,5 +1576,202 @@ mod tests {
             0,
             "invalidate_project 必须清除对应项目写计数"
         );
+    }
+
+    #[tokio::test]
+    async fn canon_search_finds_cjk_and_ascii_without_leaking_known_by_or_digest() {
+        let dir = tmp_project();
+        let pid = dir.to_string_lossy().to_string();
+        let state = CanonCommandState::default();
+
+        let store = CanonStore::open(&pid).await.unwrap();
+        let mut ent = crate::canon::types::CanonEntity::new("char-lin", "character", "林渊", 1);
+        ent.wish = vec!["追查玄剑宗失踪长老".into()];
+        store.upsert_entity(ent).await.unwrap();
+
+        canon_ingest_episode_impl(
+            &state,
+            pid.clone(),
+            CanonEpisode {
+                summary: "林渊夜探藏经阁发现密信 secret-cipher-digest".into(),
+                ..CanonEpisode::new("ep-ch3", 3, "char-lin", "digest-must-not-leak")
+            },
+        )
+        .await
+        .unwrap();
+
+        let mut e = edge("edge-sword", Some(2), None, &["pov_hidden_alice"]);
+        e.predicate = "holds_weapon".into();
+        e.target_id = "玄铁重剑".into();
+        e.digest = "edge-digest-must-not-leak".into();
+        store.upsert_edge(e).await.unwrap();
+
+        let resp = canon_search_impl(
+            &state,
+            pid.clone(),
+            "林渊".into(),
+            None,
+            None,
+            None,
+            Some(10),
+        )
+        .await
+        .unwrap();
+        assert!(!resp.cache_hit);
+        assert!(
+            resp.hits
+                .iter()
+                .any(|h| h.kind == "entity" && h.title == "林渊"),
+            "应召回实体 林渊: {:?}",
+            resp.hits
+        );
+        assert!(
+            resp.hits
+                .iter()
+                .any(|h| h.kind == "episode" && h.id == "ep-ch3"),
+            "应召回 episode ep-ch3: {:?}",
+            resp.hits
+        );
+
+        let serialized = serde_json::to_string(&resp).unwrap();
+        assert!(!serialized.contains("known_by"));
+        assert!(!serialized.contains("pov_hidden_alice"));
+        assert!(!serialized.contains("digest-must-not-leak"));
+
+        let edge_resp = canon_search_impl(
+            &state,
+            pid,
+            "holds_weapon".into(),
+            Some("edge".into()),
+            None,
+            None,
+            Some(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(edge_resp.hits.len(), 1);
+        assert_eq!(edge_resp.hits[0].kind, "edge");
+        assert_eq!(edge_resp.hits[0].entity_type, "world_fact");
+        let edge_json = serde_json::to_string(&edge_resp).unwrap();
+        assert!(!edge_json.contains("known_by"));
+        assert!(!edge_json.contains("edge-digest-must-not-leak"));
+    }
+
+    #[tokio::test]
+    async fn canon_search_hits_cache_and_invalidates_on_write() {
+        let dir = tmp_project();
+        let pid = dir.to_string_lossy().to_string();
+        let state = CanonCommandState::default();
+
+        canon_ingest_episode_impl(
+            &state,
+            pid.clone(),
+            CanonEpisode {
+                summary: "青云宗试炼开启".into(),
+                ..CanonEpisode::new("ep-ch1", 1, "hero", "d-1")
+            },
+        )
+        .await
+        .unwrap();
+
+        let first = canon_search_impl(
+            &state,
+            pid.clone(),
+            "青云宗".into(),
+            None,
+            None,
+            None,
+            Some(8),
+        )
+        .await
+        .unwrap();
+        assert!(!first.cache_hit);
+        assert_eq!(first.hits.len(), 1);
+
+        let second = canon_search_impl(
+            &state,
+            pid.clone(),
+            "青云宗".into(),
+            None,
+            None,
+            None,
+            Some(8),
+        )
+        .await
+        .unwrap();
+        assert!(second.cache_hit, "相同查询与 revision 必须命中内存缓存");
+        assert_eq!(second.max_revision, first.max_revision);
+        assert_eq!(second.hits.len(), 1);
+
+        // 写路径推进 revision，旧缓存应自动失效并召回新记录
+        let write_resp = canon_ingest_episode_impl(
+            &state,
+            pid.clone(),
+            CanonEpisode {
+                summary: "青云宗后山禁地坍塌".into(),
+                ..CanonEpisode::new("ep-ch2", 2, "hero", "d-2")
+            },
+        )
+        .await
+        .unwrap();
+        assert!(write_resp.max_revision > first.max_revision);
+
+        let third = canon_search_impl(&state, pid, "青云宗".into(), None, None, None, Some(8))
+            .await
+            .unwrap();
+        assert!(!third.cache_hit, "写后 revision 变更必须令缓存失效");
+        assert_eq!(third.max_revision, write_resp.max_revision);
+        assert_eq!(third.hits.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn canon_search_filters_by_chapter_window_entity_type_and_limit() {
+        let dir = tmp_project();
+        let pid = dir.to_string_lossy().to_string();
+        let state = CanonCommandState::default();
+
+        for (id, ch, summary) in [
+            ("ep-1", 1, "北境防线告警"),
+            ("ep-4", 4, "北境防线失守"),
+            ("ep-8", 8, "北境防线重夺"),
+        ] {
+            canon_ingest_episode_impl(
+                &state,
+                pid.clone(),
+                CanonEpisode {
+                    summary: summary.into(),
+                    ..CanonEpisode::new(id, ch, "general", format!("dig-{id}"))
+                },
+            )
+            .await
+            .unwrap();
+        }
+
+        let filtered = canon_search_impl(
+            &state,
+            pid.clone(),
+            "北境防线".into(),
+            Some("episode".into()),
+            Some(2),
+            Some(6),
+            Some(5),
+        )
+        .await
+        .unwrap();
+        assert_eq!(filtered.hits.len(), 1);
+        assert_eq!(filtered.hits[0].id, "ep-4");
+
+        let limited = canon_search_impl(
+            &state,
+            pid,
+            "北境防线".into(),
+            Some("episode".into()),
+            None,
+            None,
+            Some(2),
+        )
+        .await
+        .unwrap();
+        assert_eq!(limited.hits.len(), 2);
     }
 }
