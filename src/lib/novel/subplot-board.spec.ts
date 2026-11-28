@@ -4,14 +4,16 @@ import { resolve } from "node:path"
 import {
   createEmptySubplotBoardStore,
   loadSubplotBoard,
+  retainSubplots,
   saveSubplotBoard,
   subplotBoardToContextText,
+  type Subplot,
   type SubplotBoardStore,
 } from "./subplot-board"
 
 const fsMocks = vi.hoisted(() => ({
   createDirectory: vi.fn(async () => {}),
-  writeFileAtomic: vi.fn(async () => {}),
+  writeFileAtomic: vi.fn(async (_p: string, _content: string) => {}),
   readFile: vi.fn<(path: string) => Promise<string>>(async () => {
     throw new Error("ENOENT")
   }),
@@ -136,5 +138,42 @@ describe("R4 SubplotBoard projection (S4 / ANL-013)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     fsMocks.readFile.mockRejectedValue(new Error("ENOENT"))
+  })
+
+  it("S2-PR3: retainSubplots 优先保 active > paused > resolved > abandoned 且落盘上限 ≤ 300", async () => {
+    const mk = (overrides: Partial<Subplot>): Subplot => ({
+      id: "sp",
+      title: "支线",
+      status: "resolved",
+      startChapter: 1,
+      relatedCharacters: [],
+      summary: "",
+      progress: [],
+      notes: "",
+      ...overrides,
+    })
+    const earlyActive = mk({ id: "early-active", status: "active", startChapter: 1, lastSeenChapter: 2 })
+    const earlyPaused = mk({ id: "early-paused", status: "paused", startChapter: 2, lastSeenChapter: 3 })
+    const abandonedLate = mk({ id: "abandoned-late", status: "active", abandoned: true, startChapter: 99, lastSeenChapter: 99 })
+    const manyResolved = Array.from({ length: 305 }, (_, i) =>
+      mk({ id: `res-${i}`, status: "resolved", startChapter: 5, resolvedChapter: 10 + i }),
+    )
+
+    const items = [earlyActive, earlyPaused, ...manyResolved, abandonedLate]
+    const retained = retainSubplots(items, 300)
+    expect(retained).toHaveLength(300)
+    expect(retained[0].id).toBe("early-active")
+    expect(retained[1].id).toBe("early-paused")
+    expect(retained.some((s) => s.id === "abandoned-late")).toBe(false)
+
+    let persisted = ""
+    fsMocks.writeFileAtomic.mockImplementationOnce(async (_p: string, json: string) => {
+      persisted = json
+    })
+    await saveSubplotBoard("E:/Novel", { items, lastUpdated: "t" })
+    const parsed = JSON.parse(persisted) as SubplotBoardStore
+    expect(parsed.items).toHaveLength(300)
+    expect(parsed.items[0].id).toBe("early-active")
+    expect(parsed.items.some((s) => s.id === "abandoned-late")).toBe(false)
   })
 })

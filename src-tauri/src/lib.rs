@@ -355,6 +355,7 @@ pub fn run() {
             canon::commands::canon_get_revision,
             canon::commands::canon_save_divergence_trace,
             canon::commands::canon_load_divergence_trace,
+            canon::commands::canon_search,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

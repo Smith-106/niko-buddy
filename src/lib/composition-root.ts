@@ -9,7 +9,7 @@ import { setMetricsFilePath, flushMetrics } from "@/lib/llm-client"
 import { getLastProject, saveLastProject, loadLlmConfig, loadAiChatModel, loadDefaultLlmModel, loadLanguage, loadEmbeddingConfig, loadProviderConfigs, loadActivePresetId, loadProxyConfig, loadScheduledImportConfig, loadSourceWatchConfig, loadNovelMode, loadNovelConfig, loadRevisionFeedbackWindowConfig, loadTheme, loadMaxHistoryMessages, saveLlmConfig, saveProviderConfigs, saveActivePresetId, migratePlaintextApiKeys, loadAiWorkflowMode } from "@/lib/project-store"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { loadReviewItems, loadChatHistory } from "@/lib/persist"
-import { loadTaskSummaries, attachTaskPersistence, loadNovelSessionStatus, applyAntiAiTelemetryConsentOnProjectOpen, shutdownAntiAiTelemetrySink } from "@/lib/novel"
+import { loadTaskSummaries, attachTaskPersistence, loadNovelSessionStatus, applyAntiAiTelemetryConsentOnProjectOpen, shutdownAntiAiTelemetrySink, activateCanonDualMigration } from "@/lib/novel"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { checkForAppUpdate } from "@/lib/app-updater"
 import { initAnalytics } from "@/lib/analytics"
@@ -273,6 +273,16 @@ export async function hydrateProjectOnOpen(
   try {
     const savedChat = await loadChatHistory(proj.path)
     const interruptedStatus = await loadNovelSessionStatus(proj.path).catch(() => null)
+    // S2-PR3: 未显式配置 canon_migration 的小说项目打开时非阻断自动触发双写激活
+    if (
+      isTauri() &&
+      useWikiStore.getState().novelMode &&
+      interruptedStatus?.canon_migration === undefined
+    ) {
+      void activateCanonDualMigration(proj.path).catch((err) => {
+        console.warn("[composition-root] 自动激活 Canon 双写迁移失败（非阻断）:", err)
+      })
+    }
     const hydratedChat = hydrateChatHistoryWithInterruptedDeepChapter(savedChat, interruptedStatus)
     // J10-02: 重启发现 running/paused 残留 → 回写 status.json 标 interrupted 持久态，
     // 防止幽灵 running 跨重启复活（落盘态=读回态=UI语义一致）。

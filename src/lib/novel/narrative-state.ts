@@ -180,10 +180,120 @@ export function createEmptyNarrativeStateStore(): NarrativeStateStore {
   return { declarations: [], visibilities: [], locatedInRelations: [], events: [], lastUpdated: new Date().toISOString() }
 }
 
+function compareStoryTimeDesc(a: string, b: string): number {
+  const ma = /^ch(\d+)$/i.exec(a.trim())
+  const mb = /^ch(\d+)$/i.exec(b.trim())
+  if (ma && mb) {
+    const diff = Number(mb[1]) - Number(ma[1])
+    if (diff !== 0) return diff
+  }
+  if (ma && !mb) return -1
+  if (!ma && mb) return 1
+  return b.localeCompare(a)
+}
+
+function retainByScore<T>(items: readonly T[], cap: number, compareDesc: (a: T, b: T, idxA: number, idxB: number) => number): T[] {
+  if (cap <= 0) return []
+  if (items.length <= cap) return items.slice()
+  const ranked = items.map((item, idx) => ({ item, idx }))
+  ranked.sort((a, b) => compareDesc(a.item, b.item, a.idx, b.idx))
+  const keepIndices = new Set(ranked.slice(0, cap).map((entry) => entry.idx))
+  return items.filter((_, idx) => keepIndices.has(idx))
+}
+
+const MODALITY_RANK: Record<NarrativeModality, number> = {
+  fact: 3,
+  belief: 2,
+  hypothesis: 1,
+}
+
+const CRITICAL_EVENT_TYPE_RE = /death|kill|betray|reveal|oath|breakthrough|死亡|背叛|揭示|立誓|突破/i
+
+/** 领域留存策略：优先保留未闭合（现行有效）与高认识论层级（fact > belief > hypothesis）声明。 */
+export function retainNarrativeDeclarations(
+  items: readonly NarrativeDeclaration[],
+  cap: number,
+): NarrativeDeclaration[] {
+  return retainByScore(items, cap, (a, b, idxA, idxB) => {
+    const openDiff = Number(b.validTo === TEMPORAL_OPEN) - Number(a.validTo === TEMPORAL_OPEN)
+    if (openDiff !== 0) return openDiff
+    const modDiff = (MODALITY_RANK[b.modality] ?? 0) - (MODALITY_RANK[a.modality] ?? 0)
+    if (modDiff !== 0) return modDiff
+    const recDiff = b.recordedAt.localeCompare(a.recordedAt)
+    if (recDiff !== 0) return recDiff
+    const fromDiff = compareStoryTimeDesc(a.validFrom, b.validFrom)
+    if (fromDiff !== 0) return fromDiff
+    return idxB - idxA
+  })
+}
+
+const VISIBILITY_SOURCE_RANK: Record<VisibilityDeclaration["source"], number> = {
+  explicit: 3,
+  witnessed: 2,
+  inferred: 1,
+}
+
+/** 领域留存策略：优先未闭合 + 作者显式声明（保护 POV 知识边界与显式否认），再保目击/推断。 */
+export function retainVisibilityDeclarations(
+  items: readonly VisibilityDeclaration[],
+  cap: number,
+): VisibilityDeclaration[] {
+  return retainByScore(items, cap, (a, b, idxA, idxB) => {
+    const tierA = (a.validTo === TEMPORAL_OPEN ? 2 : 0) + (a.isExplicit ? 1 : 0)
+    const tierB = (b.validTo === TEMPORAL_OPEN ? 2 : 0) + (b.isExplicit ? 1 : 0)
+    if (tierB !== tierA) return tierB - tierA
+    const srcDiff = (VISIBILITY_SOURCE_RANK[b.source] ?? 0) - (VISIBILITY_SOURCE_RANK[a.source] ?? 0)
+    if (srcDiff !== 0) return srcDiff
+    const recDiff = (b.recordedAt ?? "").localeCompare(a.recordedAt ?? "")
+    if (recDiff !== 0) return recDiff
+    const fromDiff = compareStoryTimeDesc(a.validFrom, b.validFrom)
+    if (fromDiff !== 0) return fromDiff
+    return idxB - idxA
+  })
+}
+
+/** 领域留存策略：优先保留带因果链（causedBy）或关键转折事件，再按故事时间倒序。 */
+export function retainNarrativeEvents(
+  items: readonly NarrativeStateStore["events"][number][],
+  cap: number,
+): NarrativeStateStore["events"] {
+  return retainByScore(items, cap, (a, b, idxA, idxB) => {
+    const critA = Number(Boolean(a.causedBy) || CRITICAL_EVENT_TYPE_RE.test(a.type))
+    const critB = Number(Boolean(b.causedBy) || CRITICAL_EVENT_TYPE_RE.test(b.type))
+    if (critB !== critA) return critB - critA
+    const timeDiff = compareStoryTimeDesc(a.storyTime, b.storyTime)
+    if (timeDiff !== 0) return timeDiff
+    return idxB - idxA
+  })
+}
+
+/** 领域留存策略：优先未闭合（现行在位）位置关系，已闭合关系按结束与起点时间倒序。 */
+export function retainLocatedInRelations(
+  items: readonly LocatedInRelation[],
+  cap: number,
+): LocatedInRelation[] {
+  return retainByScore(items, cap, (a, b, idxA, idxB) => {
+    const openDiff = Number(b.validTo === TEMPORAL_OPEN) - Number(a.validTo === TEMPORAL_OPEN)
+    if (openDiff !== 0) return openDiff
+    const toDiff = compareStoryTimeDesc(a.validTo, b.validTo)
+    if (toDiff !== 0) return toDiff
+    const fromDiff = compareStoryTimeDesc(a.validFrom, b.validFrom)
+    if (fromDiff !== 0) return fromDiff
+    return idxB - idxA
+  })
+}
+
 const narrativeStore = createAtomicJsonStore<NarrativeStateStore>(
   "narrative-state.json",
   createEmptyNarrativeStateStore,
-  { arrayFieldCaps: { declarations: 500, visibilities: 500, events: 600, locatedInRelations: 400 } },
+  {
+    arrayFieldCaps: {
+      declarations: { cap: 500, retain: retainNarrativeDeclarations },
+      visibilities: { cap: 500, retain: retainVisibilityDeclarations },
+      events: { cap: 600, retain: retainNarrativeEvents },
+      locatedInRelations: { cap: 400, retain: retainLocatedInRelations },
+    },
+  },
 )
 
 /** 持久化叙事状态（.novel/narrative-state.json，原子写；非第二真源——内容数据层，会话状态仍在 status.json）。 */

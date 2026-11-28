@@ -26,6 +26,7 @@ vi.mock("./novel-session-status", () => ({
 }))
 vi.mock("./canon-graph-client", () => ({
   queryCanonEdges: (...args: unknown[]) => canonMocks.queryCanonEdges(...args),
+  searchCanonHybrid: vi.fn(async () => []),
 }))
 vi.mock("./character-cognition", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./character-cognition")>()

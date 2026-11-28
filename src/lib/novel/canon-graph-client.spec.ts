@@ -11,6 +11,7 @@ import {
   getFactsKnownByPaged,
   queryCanonEdgesBatch,
   queryEpisodesByChapter,
+  searchCanonHybrid,
 } from "./canon-graph-client"
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -210,5 +211,62 @@ describe("queryCanonEdgesBatch（T13 批量投影封装）", () => {
     const out = await queryCanonEdgesBatch("proj-1", filters)
     expect(out).toEqual([])
     expect(invoke).toHaveBeenCalledWith("canon_query_batch", { projectId: "proj-1", filters })
+  })
+})
+
+describe("searchCanonHybrid（S2-PR3 Canon 混合检索）", () => {
+  it("空项目路径或空查询直接返回 [] 且不调用 invoke", async () => {
+    vi.mocked(invoke).mockClear()
+    expect(await searchCanonHybrid("", "林渊")).toEqual([])
+    expect(await searchCanonHybrid("proj-1", "   ")).toEqual([])
+    expect(invoke).not.toHaveBeenCalled()
+  })
+
+  it("正常投影 snake_case 响应为 CanonSearchHit 并透传过滤参数", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      cache_hit: true,
+      max_revision: 4,
+      hits: [
+        {
+          id: "ep-1",
+          kind: "episode",
+          entity_type: "episode",
+          title: "第3章 · 林渊",
+          snippet: "夜探藏经阁",
+          reference_chapter: 3,
+          score: 0.92,
+        },
+      ],
+    })
+    const hits = await searchCanonHybrid("proj-1", "  林渊  ", {
+      entityType: "episode",
+      chapterMin: 1,
+      chapterMax: 5,
+      limit: 6,
+    })
+    expect(invoke).toHaveBeenCalledWith("canon_search", {
+      projectId: "proj-1",
+      query: "林渊",
+      entityType: "episode",
+      chapterMin: 1,
+      chapterMax: 5,
+      limit: 6,
+    })
+    expect(hits).toEqual([
+      {
+        id: "ep-1",
+        kind: "episode",
+        entityType: "episode",
+        title: "第3章 · 林渊",
+        snippet: "夜探藏经阁",
+        referenceChapter: 3,
+        score: 0.92,
+      },
+    ])
+  })
+
+  it("invoke 抛错时优雅降级返回 []", async () => {
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("tauri unavailable"))
+    await expect(searchCanonHybrid("proj-1", "林渊")).resolves.toEqual([])
   })
 })

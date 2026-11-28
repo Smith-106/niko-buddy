@@ -6,6 +6,7 @@ import { makeSafeFileSlug, yamlEscape } from "@/lib/wiki-filename"
 import i18n from "@/i18n"
 import { formatMemoryIngest, readBackMemoryIngest } from "./accept-draft-with-ingest"
 import { splitNovelTextToChapters, type SplitNovelTextChapter } from "./book-analysis/analysis-engine"
+import { activateCanonDualMigration } from "./canon-backfill"
 import { defaultCanonDualWriteDeps } from "./canon-dual-write"
 import type { IngestChapterOptions, IngestResult } from "./chapter-ingest"
 import { parseChapterNumber } from "./chapter-meta"
@@ -719,6 +720,14 @@ export async function runImportedChapterMemoryExtraction({
     } catch (error) {
       failed += 1
       errors.push(`${getFileName(chapterPath)}：${toErrorMessage(error)}`)
+    }
+  }
+
+  if (!signal?.aborted && (completed > 0 || partial > 0)) {
+    try {
+      await activateCanonDualMigration(projectPath)
+    } catch (err) {
+      console.warn("[chapter-import] 导入后自动激活 Canon 双写迁移失败（非阻断）:", err)
     }
   }
 

@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { EmbeddingConfig, RerankConfig } from "@/stores/wiki-store"
+import type { CanonSearchHit } from "./canon-graph-client"
 
 const mocks = vi.hoisted(() => ({
   retrieveDualTrack: vi.fn(),
@@ -7,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   searchWiki: vi.fn(),
   rerankCandidates: vi.fn(),
   runVectorSearchShared: vi.fn(),
+  searchCanonHybrid: vi.fn(async (): Promise<CanonSearchHit[]> => []),
 }))
 
 vi.mock("./search-adapter", async (importOriginal) => {
@@ -39,6 +41,14 @@ vi.mock("./vector-search-core", async (importOriginal) => {
   return {
     ...actual,
     runVectorSearchShared: mocks.runVectorSearchShared,
+  }
+})
+
+vi.mock("./canon-graph-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./canon-graph-client")>()
+  return {
+    ...actual,
+    searchCanonHybrid: mocks.searchCanonHybrid,
   }
 })
 
@@ -166,5 +176,51 @@ describe("searchRelevantContentUnified 双轨分支（E-02 / C-3）与 K-4 回�
     expect(mocks.retrieveDualTrack).toHaveBeenCalledTimes(1)
     expect(out).not.toContain("双轨片段")
     expect(typeof out).toBe("string")
+  })
+
+  it("searchCanonHybrid 返回命中 → 绕过 markdown 路径过滤并合并至上下文", async () => {
+    mocks.novelMixedSearch.mockResolvedValue([
+      { type: "keyword", path: "/p/book/wiki/entities/alice.md", title: "甲", snippet: "甲片段", relevance: 0.9 },
+    ])
+    mocks.searchWiki.mockResolvedValue([])
+    mocks.runVectorSearchShared.mockResolvedValue([])
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      {
+        id: "ep-2",
+        kind: "episode",
+        entityType: "episode",
+        title: "第2章 · 林渊",
+        snippet: "在北境取得玄铁令",
+        referenceChapter: 2,
+        score: 0.85,
+      },
+    ])
+
+    const out = await searchRelevantContentUnified("/p/book", "北境", 5, 4, {
+      novelConfig: DUAL_OFF,
+    })
+
+    expect(mocks.searchCanonHybrid).toHaveBeenCalledWith("/p/book", "北境", {
+      chapterMax: 5,
+      limit: 4,
+    })
+    expect(out).toContain("甲: 甲片段")
+    expect(out).toContain("[Canon·第2章] 第2章 · 林渊: 在北境取得玄铁令")
+  })
+
+  it("searchCanonHybrid 失败时非阻断降级为空，主路结果完整保留", async () => {
+    mocks.novelMixedSearch.mockResolvedValue([
+      { type: "keyword", path: "/p/book/wiki/entities/alice.md", title: "甲", snippet: "甲片段", relevance: 0.9 },
+    ])
+    mocks.searchWiki.mockResolvedValue([])
+    mocks.runVectorSearchShared.mockResolvedValue([])
+    mocks.searchCanonHybrid.mockRejectedValueOnce(new Error("canon ipc down"))
+
+    const out = await searchRelevantContentUnified("/p/book", "北境", 5, 4, {
+      novelConfig: DUAL_OFF,
+    })
+
+    expect(out).toContain("甲: 甲片段")
+    expect(out).not.toContain("[Canon")
   })
 })

@@ -25,7 +25,18 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       readFile: fsMocks.readFile,
       writeFile: fsMocks.writeFile,
       writeFileAtomic: fsMocks.writeFileAtomic,
-    
+  }
+})
+
+const canonBackfillMocks = vi.hoisted(() => ({
+  activateCanonDualMigration: vi.fn(async () => ({ activated: true, reason: "activated" })),
+}))
+
+vi.mock("./canon-backfill", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./canon-backfill")>()
+  return {
+    ...actual,
+    activateCanonDualMigration: canonBackfillMocks.activateCanonDualMigration,
   }
 })
 
@@ -449,6 +460,44 @@ describe("runImportedChapterMemoryExtraction failure paths", () => {
     expect(result).toMatchObject({ completed: 0, failed: 2 })
     expect(result.errors[0]).toContain("boom")
     expect(result.errors[1]).toContain("string failure")
+  })
+
+  it("S2-PR3: 成功或部分摄取后自动激活 Canon 双写迁移；零成功/中止跳过且失败非阻断", async () => {
+    canonBackfillMocks.activateCanonDualMigration.mockClear()
+    const fixture = importedMemoryFixture(1, `${IMPORT_PROJECT}/wiki/chapters/c1.md`)
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      const found = fixture.files.get(p)
+      if (found === undefined) throw new Error(`ENOENT: ${p}`)
+      return found
+    })
+    const okRes = await runImportedChapterMemoryExtraction({
+      projectPath: IMPORT_PROJECT,
+      chapterPaths: [`${IMPORT_PROJECT}/wiki/chapters/c1.md`],
+      ingestChapter: vi.fn(async () => fixture.result),
+    })
+    expect(okRes.completed).toBe(1)
+    expect(canonBackfillMocks.activateCanonDualMigration).toHaveBeenCalledWith(IMPORT_PROJECT)
+
+    // 全败时不触发
+    canonBackfillMocks.activateCanonDualMigration.mockClear()
+    const failRes = await runImportedChapterMemoryExtraction({
+      projectPath: IMPORT_PROJECT,
+      chapterPaths: [`${IMPORT_PROJECT}/wiki/chapters/c1.md`],
+      ingestChapter: vi.fn(async () => ({ snapshot: null, failReason: "no_llm" } as IngestResult)),
+    })
+    expect(failRes.failed).toBe(1)
+    expect(canonBackfillMocks.activateCanonDualMigration).not.toHaveBeenCalled()
+
+    // 激活抛错不阻断返回结果
+    canonBackfillMocks.activateCanonDualMigration.mockRejectedValueOnce(new Error("canon down"))
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const nonBlocking = await runImportedChapterMemoryExtraction({
+      projectPath: IMPORT_PROJECT,
+      chapterPaths: [`${IMPORT_PROJECT}/wiki/chapters/c1.md`],
+      ingestChapter: vi.fn(async () => fixture.result),
+    })
+    expect(nonBlocking.completed).toBe(1)
+    expect(warnSpy).toHaveBeenCalled()
   })
 })
 

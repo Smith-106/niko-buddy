@@ -101,6 +101,7 @@ const mocks = vi.hoisted(() => {
     stopProjectFileSync: vi.fn(),
     loadTaskSummaries: vi.fn(),
     attachTaskPersistence: vi.fn(),
+    activateCanonDualMigration: vi.fn(async () => ({ activated: false, reason: "already_dual" })),
   }
 })
 
@@ -202,6 +203,13 @@ vi.mock("@/lib/novel/anti-ai-telemetry-sink", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/anti-ai-telemetry-sink")>()
   return {
     ...actual, shutdownAntiAiTelemetrySink: mocks.shutdownAntiAiTelemetrySink 
+  }
+})
+vi.mock("@/lib/novel/canon-backfill", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/canon-backfill")>()
+  return {
+    ...actual,
+    activateCanonDualMigration: mocks.activateCanonDualMigration,
   }
 })
 vi.mock("@/lib/llm-client", async (importOriginal) => {
@@ -1140,5 +1148,42 @@ describe("hydrateProjectOnOpen 非致命降级分支", () => {
     // 残留在内存里的 running 会话仍被标记为 interrupted 后再水合（不因回写失败丢历史）
     expect(mocks.hydrateChat).toHaveBeenCalled()
     expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("wiki")
+  })
+
+  function seedTauriHappyPath() {
+    seedHappyPath()
+    mocks.isTauri.mockReturnValue(true)
+    mocks.restoreIngestQueue.mockResolvedValue(undefined)
+    mocks.restoreDedupQueue.mockResolvedValue(undefined)
+    mocks.wikiState.scheduledImportConfig = { enabled: false, path: "C:/projects/test/raw/sources", interval: 60, lastScan: null }
+    mocks.loadSourceWatchConfig.mockResolvedValue({ enabled: false })
+    mocks.stopProjectFileSync.mockResolvedValue(undefined)
+    mocks.wikiState.novelMode = true
+  }
+
+  it("S2-PR3: Tauri + novelMode 且 canon_migration 未配置时自动非阻断激活双写迁移", async () => {
+    seedTauriHappyPath()
+    mocks.loadNovelSessionStatus.mockResolvedValue({ status: "idle" })
+    mocks.activateCanonDualMigration.mockClear()
+
+    await expect(hydrateProjectOnOpen(proj)).resolves.toBeUndefined()
+    await flushDynamicImports()
+
+    expect(mocks.activateCanonDualMigration).toHaveBeenCalledWith(proj.path)
+  })
+
+  it("S2-PR3: canon_migration 已设置 (dual/legacy) 时跳过启动全量回填；激活抛错亦不阻断打开", async () => {
+    seedTauriHappyPath()
+    mocks.activateCanonDualMigration.mockClear()
+    mocks.loadNovelSessionStatus.mockResolvedValueOnce({ status: "idle", canon_migration: "dual" })
+    await expect(hydrateProjectOnOpen(proj)).resolves.toBeUndefined()
+    expect(mocks.activateCanonDualMigration).not.toHaveBeenCalled()
+
+    seedTauriHappyPath()
+    mocks.loadNovelSessionStatus.mockResolvedValueOnce({ status: "idle" })
+    mocks.activateCanonDualMigration.mockRejectedValueOnce(new Error("migration failed"))
+    await expect(hydrateProjectOnOpen(proj)).resolves.toBeUndefined()
+    await flushDynamicImports()
+    expect(mocks.activateCanonDualMigration).toHaveBeenCalledTimes(1)
   })
 })

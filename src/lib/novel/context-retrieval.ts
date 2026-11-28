@@ -36,6 +36,7 @@ import { rerankCandidates } from "@/lib/rerank"
 import { selectRelevantNovelVectorResults } from "./vector-relevance"
 import { reorderByEntityBoost } from "./entity-boost"
 import { logDegradation } from "./context-engine-gaps"
+import { searchCanonHybrid, type CanonSearchHit } from "./canon-graph-client"
 import type { ContextBuildSession, ContextGapReason } from "./context-data-source"
 import type { BuildContextOptions, ContextEntity, ContextGap, ContextPack } from "./context-engine"
 
@@ -181,7 +182,8 @@ export async function searchRelevantContentUnified(
     ...(options.entityNames ?? []),
     ...entityHints,
   ]
-  const [semanticResults, indexResults, vectorResults] = await Promise.all([
+  const canonQuery = task.trim() || entityHints.join(" ")
+  const [semanticResults, indexResults, vectorResults, canonHits] = await Promise.all([
     (async (): Promise<NovelSearchResult[]> => {
       if (novelConfig.dualKbRoutingEnabled) {
         // E-02 (C-3): 写作路径经 dual-track 编排 — canon 不参与 RRF 排名。
@@ -245,6 +247,15 @@ export async function searchRelevantContentUnified(
       recordRetrievalGap(options, "searchResults:vector", "datasource_error")
       return []
     }),
+    typeof searchCanonHybrid === "function"
+      ? searchCanonHybrid(pp, canonQuery, {
+          chapterMax: chapterNumber,
+          limit: Math.max(Math.min(limit, 6), 3),
+        }).catch((err: unknown): CanonSearchHit[] => {
+          logDegradation("canon hybrid search failed, degrading to empty", err)
+          return []
+        })
+      : Promise.resolve<CanonSearchHit[]>([]),
   ])
 
   const candidates = [
@@ -350,7 +361,27 @@ export async function searchRelevantContentUnified(
     merged.push(`- ${result.title}: ${result.snippet}`)
   }
 
-  return merged.slice(0, Math.max(limit * 2, limit)).join("\n")
+  const canonLines: string[] = []
+  for (const hit of canonHits) {
+    if (!hit?.title && !hit?.snippet) continue
+    const label = hit.referenceChapter
+      ? `[Canon·第${hit.referenceChapter}章] ${hit.title}`
+      : `[Canon] ${hit.title}`
+    const snippet = hit.snippet ?? ""
+    const key = `${label}|${snippet.slice(0, 50)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    canonLines.push(`- ${label}: ${snippet}`)
+  }
+
+  const maxTotal = Math.max(limit * 2, limit)
+  if (canonLines.length === 0) {
+    return merged.slice(0, maxTotal).join("\n")
+  }
+  const canonQuota = Math.min(canonLines.length, Math.max(1, Math.min(3, Math.floor(maxTotal / 3))))
+  const primaryBudget = Math.max(0, maxTotal - canonQuota)
+  const combined = [...merged.slice(0, primaryBudget), ...canonLines.slice(0, maxTotal - Math.min(merged.length, primaryBudget))]
+  return combined.slice(0, maxTotal).join("\n")
 }
 
 /**

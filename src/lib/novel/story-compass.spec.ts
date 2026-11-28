@@ -1,4 +1,23 @@
-import { describe, expect, it } from "vitest"
+import { describe, expect, it, vi } from "vitest"
+
+const fsMocks = vi.hoisted(() => ({
+  createDirectory: vi.fn(async () => {}),
+  writeFileAtomic: vi.fn(async (_p: string, _content: string) => {}),
+  readFile: vi.fn(async () => {
+    throw new Error("ENOENT")
+  }),
+}))
+
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    createDirectory: fsMocks.createDirectory,
+    writeFileAtomic: fsMocks.writeFileAtomic,
+    readFile: fsMocks.readFile,
+  }
+})
+
 import {
   COMPLETION_CHECKLIST_IDS,
   FINALE_NO_NEW_HOOKS,
@@ -7,6 +26,8 @@ import {
   checkCompleteBookAllowed,
   createEmptyStoryCompass,
   evaluateCompletionChecklist,
+  retainStoryCompassOpenThreads,
+  saveStoryCompass,
   updateCompass,
   type CompletionChecklistInput,
 } from "./story-compass"
@@ -155,5 +176,30 @@ describe("story-compass 双向陷阱文案", () => {
     expect(PREMATURE_ENDING_TRAP).toContain("稳态")
     expect(PADDING_TRAP).toContain("注水")
     expect(FINALE_NO_NEW_HOOKS).toContain("不埋新钩子")
+  })
+})
+
+describe("story-compass openThreads 领域 retain（S2-PR3）", () => {
+  it("超限优先保留主线/终局/核心长线，去重保序且落盘严格 ≤ 100", async () => {
+    const routine = Array.from({ length: 105 }, (_, i) => `支线杂谈-${i}`)
+    const threads = ["[主线] 古神复苏", "", "终局之约", "[主线] 古神复苏", ...routine]
+    const retained = retainStoryCompassOpenThreads(threads, 100)
+    expect(retained).toHaveLength(100)
+    expect(retained).toContain("[主线] 古神复苏")
+    expect(retained).toContain("终局之约")
+    expect(retained.indexOf("终局之约")).toBeLessThan(retained.indexOf("[主线] 古神复苏"))
+
+    let persisted = ""
+    fsMocks.writeFileAtomic.mockImplementationOnce(async (_p: string, json: string) => {
+      persisted = json
+    })
+    await saveStoryCompass("E:/Novel", {
+      ...createEmptyStoryCompass("T"),
+      openThreads: threads,
+    })
+    const parsed = JSON.parse(persisted) as { openThreads: string[] }
+    expect(parsed.openThreads).toHaveLength(100)
+    expect(parsed.openThreads).toContain("[主线] 古神复苏")
+    expect(parsed.openThreads).toContain("终局之约")
   })
 })
