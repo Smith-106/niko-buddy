@@ -694,7 +694,7 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
         </button>
       </div>
     )
-  }, [handleIgnoreDashItem, handleRestoreRewrite, handleViewRewrite, issueState.rewrites, rewriteBusyId, runAiRewrite, t])
+  }, [handleEditDashItem, handleIgnoreDashItem, handleRestoreRewrite, handleViewRewrite, issueState.rewrites, rewriteBusyId, runAiRewrite, t])
 
   const renderDashCard = useCallback((item: DashItem, config: (typeof SEVERITY_CONFIG)[DashSeverity], key: string) => (
     <article
@@ -738,7 +738,7 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
       )}
       {renderActionBar(item)}
     </article>
-  ), [handleEditDashItem, handleOpenDashItem, renderActionBar, t])
+  ), [handleOpenDashItem, renderActionBar, t])
 
   return (
     <div className="flex h-full flex-col">

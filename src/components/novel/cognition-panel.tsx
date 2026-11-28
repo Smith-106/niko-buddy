@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { X, RefreshCw, MapPin, Swords, Package } from "lucide-react"
 import { loadCognitionState, loadCharacterStates } from "@/lib/novel"
@@ -13,6 +13,8 @@ interface Props {
 
 export function CognitionPanel({ projectPath, onClose }: Props) {
   const { t } = useTranslation()
+  const tRef = useRef(t)
+  tRef.current = t
   const dataVersion = useWikiStore((s) => s.dataVersion)
   const [state, setState] = useState<CognitionState | null>(null)
   // ISS-20260709-008: CharacterProfile 孤儿组件合并进 CognitionPanel。
@@ -37,7 +39,7 @@ export function CognitionPanel({ projectPath, onClose }: Props) {
     } catch (err) {
       setState(null)
       setCharStates(new Map())
-      setError(formatOperationError(t, err))
+      setError(formatOperationError(tRef.current, err))
     } finally {
       setLoading(false)
     }
@@ -64,7 +66,7 @@ export function CognitionPanel({ projectPath, onClose }: Props) {
         if (!cancelled) {
           setState(null)
           setCharStates(new Map())
-          setError(formatOperationError(t, err))
+          setError(formatOperationError(tRef.current, err))
         }
       } finally {
         if (!cancelled) setLoading(false)

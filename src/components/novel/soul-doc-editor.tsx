@@ -16,12 +16,12 @@ export function SoulDocEditor() {
   const [saving, setSaving] = useState(false)
   const [message, setMessage] = useState("")
 
+  const projectPath = project?.path
   useEffect(() => {
-    if (!project) return
+    if (!projectPath) return
     // DEBUG#6：切换项目时，上一项目的 readSoulDoc 晚到会覆盖当前正文（可能随后被保存）。
     let cancelled = false
-    const path = project.path
-    readSoulDoc(path)
+    readSoulDoc(projectPath)
       .then((text) => {
         if (!cancelled) setContent(text)
       })
@@ -31,7 +31,7 @@ export function SoulDocEditor() {
     return () => {
       cancelled = true
     }
-  }, [project?.path])
+  }, [projectPath])
 
   async function handleSave() {
     if (!project) return

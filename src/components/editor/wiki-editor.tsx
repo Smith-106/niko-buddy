@@ -58,15 +58,21 @@ function WritingTextarea({
   const [value, setValue] = useState(initial.body)
   const textareaRef = useRef<HTMLTextAreaElement | null>(null)
   const previousBodyRef = useRef(initial.body)
+  const headingRef = useRef(heading)
+  headingRef.current = heading
+  const valueRef = useRef(value)
+  valueRef.current = value
   const [selection, setSelection] = useState<ChapterBodySelection | null>(null)
   const [toolbarPosition, setToolbarPosition] = useState<FloatingToolbarPosition | null>(null)
 
   useEffect(() => {
     const { heading: h, body: b } = splitChapterHeading(content)
     if (document.activeElement === textareaRef.current) {
-      const normalizedDraft = splitChapterHeading(formatChapterWriting(rebuildChapterBody(heading, value)))
-      if (normalizedDraft.heading === h && normalizedDraft.body === b && (heading !== h || value !== b)) {
-        previousBodyRef.current = value
+      const currentHeading = headingRef.current
+      const currentValue = valueRef.current
+      const normalizedDraft = splitChapterHeading(formatChapterWriting(rebuildChapterBody(currentHeading, currentValue)))
+      if (normalizedDraft.heading === h && normalizedDraft.body === b && (currentHeading !== h || currentValue !== b)) {
+        previousBodyRef.current = currentValue
         return
       }
     }

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { X, MessageCircle, Trash2, Clock, User, ChevronRight, Download } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -51,10 +51,10 @@ export function InterviewHistoryView() {
     }
   }, [showInterviewHistory, projectPath, setSavedInterviews])
 
-  const handleClose = () => {
+  const handleClose = useCallback(() => {
     setShowInterviewHistory(false)
     setViewingInterview(null)
-  }
+  }, [setShowInterviewHistory, setViewingInterview])
 
   const handleDelete = async (interview: SavedInterview) => {
     if (!projectPath) return
@@ -176,7 +176,7 @@ export function InterviewHistoryView() {
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [showInterviewHistory])
+  }, [showInterviewHistory, handleClose])
 
   if (!showInterviewHistory) return null
 

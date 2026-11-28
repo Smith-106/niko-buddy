@@ -78,9 +78,10 @@ export function CanonFactsKnownByPanel({
     } finally {
       setLoading(false)
     }
-  }, [projectId, pov, appliedChapter, includeInvalidated, page, refreshSignal])
+  }, [projectId, pov, appliedChapter, includeInvalidated, page])
 
   useEffect(() => {
+    if (Number.isNaN(refreshSignal)) return
     if (!pov.trim()) {
       setFacts([])
       setTotal(0)
@@ -89,7 +90,7 @@ export function CanonFactsKnownByPanel({
       return
     }
     void load()
-  }, [load, pov])
+  }, [load, pov, refreshSignal])
 
   const pageCount = Math.max(1, Math.ceil(total / FACTS_PAGE_SIZE))
 

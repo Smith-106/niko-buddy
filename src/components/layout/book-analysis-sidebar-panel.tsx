@@ -1,7 +1,7 @@
 // Copyright © Niko Buddy
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
@@ -66,9 +66,11 @@ export function BookAnalysisSidebarPanel() {
     }
   }
 
+  const loadBooksRef = useRef<() => Promise<void>>(async () => {})
+
   useEffect(() => {
-    if (project?.path) {
-      loadBooks()
+    if (project?.path && sidebarRefreshCounter >= 0) {
+      void loadBooksRef.current()
     }
   }, [project?.path, sidebarRefreshCounter])
 
@@ -142,6 +144,7 @@ export function BookAnalysisSidebarPanel() {
       setLoading(false)
     }
   }
+  loadBooksRef.current = loadBooks
 
   async function refreshAuraCounts(items: BookItem[]) {
     /* v8 ignore next */

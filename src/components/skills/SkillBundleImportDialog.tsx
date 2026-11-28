@@ -10,7 +10,7 @@
  *   - 校验结论（拒绝项 / 哈希不匹配）逐条展示，存在任一条即禁用导入按钮。
  */
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   SKILL_BUNDLE_TRUST_UNTRUSTED,
@@ -41,6 +41,8 @@ export function SkillBundleImportDialog({
   onImported,
 }: SkillBundleImportDialogProps) {
   const { t } = useTranslation()
+  const tRef = useRef(t)
+  tRef.current = t
   const [verify, setVerify] = useState<SkillBundleVerifyResult | null>(null)
   const [busy, setBusy] = useState(false)
   /**
@@ -67,7 +69,7 @@ export function SkillBundleImportDialog({
       .catch((cause: unknown) => {
         if (!cancelled)
           setError({
-            message: t("skillbundle.import.verifyFailed"),
+            message: tRef.current("skillbundle.import.verifyFailed"),
             detail: toErrorMessage(cause),
           })
       })

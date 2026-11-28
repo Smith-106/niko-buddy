@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { X, Loader2, Trash2, History } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -33,6 +33,8 @@ export function HistoryResultsModal({
   onClose,
 }: HistoryResultsModalProps) {
   const { t } = useTranslation()
+  const tRef = useRef(t)
+  tRef.current = t
   const [results, setResults] = useState<ResultItem[]>([])
   const [page, setPage] = useState(0)
   const STORY_PAGE_SIZE = PAGINATION_PAGE_SIZE
@@ -55,7 +57,7 @@ export function HistoryResultsModal({
           data.map((r) => ({
             id: r.id,
             createdAt: r.report.createdAt,
-            summary: r.report.recommendation || t("storySimulation.viewResultFallback"),
+            summary: r.report.recommendation || tRef.current("storySimulation.viewResultFallback"),
             hasDraft: !!r.draft,
             status: r.status,
           })),
@@ -64,7 +66,7 @@ export function HistoryResultsModal({
       })
       .catch((err) => {
         if (cancelled) return
-        setError(formatOperationError(t, err))
+        setError(formatOperationError(tRef.current, err))
         setResults([])
       })
       .finally(() => {

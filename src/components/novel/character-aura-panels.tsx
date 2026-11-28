@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Copy, PencilLine, Plus, Save, Trash2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -116,6 +116,10 @@ export function AuraDetails({
   actionsDisabled?: boolean
 }) {
   const { t } = useTranslation()
+  const tRef = useRef(t)
+  tRef.current = t
+  const auraRef = useRef(aura)
+  auraRef.current = aura
   const project = useWikiStore((s) => s.project)
   const [skillDocument, setSkillDocument] = useState("")
   const [skillLoading, setSkillLoading] = useState(false)
@@ -126,17 +130,18 @@ export function AuraDetails({
   const [researchError, setResearchError] = useState("")
 
   useEffect(() => {
+    const currentAura = auraRef.current
     let cancelled = false
     setSkillDocument("")
     setSkillError("")
-    if (!aura.skillFolder) return
+    if (!currentAura.skillFolder) return
     setSkillLoading(true)
-    loadCharacterAuraSkillDocument(aura, project?.path)
+    loadCharacterAuraSkillDocument(currentAura, project?.path)
       .then((document) => {
         if (!cancelled) setSkillDocument(document)
       })
       .catch(() => {
-        if (!cancelled) setSkillError(`灵魂文档读取失败：${aura.skillFolder}/SKILL.md`)
+        if (!cancelled) setSkillError(`灵魂文档读取失败：${currentAura.skillFolder}/SKILL.md`)
       })
       .finally(() => {
         if (!cancelled) setSkillLoading(false)
@@ -147,17 +152,18 @@ export function AuraDetails({
   }, [aura.id, aura.skillFolder, project?.path])
 
   useEffect(() => {
+    const currentAura = auraRef.current
     let cancelled = false
     setResearchDocument("")
     setResearchError("")
-    if (!aura.skillFolder) return
+    if (!currentAura.skillFolder) return
     setResearchLoading(true)
-    loadCharacterAuraResearchDocument(aura, researchFile, project?.path)
+    loadCharacterAuraResearchDocument(currentAura, researchFile, project?.path)
       .then((document) => {
         if (!cancelled) setResearchDocument(document)
       })
       .catch((err) => {
-        if (!cancelled) setResearchError(formatOperationError(t, err))
+        if (!cancelled) setResearchError(formatOperationError(tRef.current, err))
       })
       .finally(() => {
         if (!cancelled) setResearchLoading(false)

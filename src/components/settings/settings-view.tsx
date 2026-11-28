@@ -543,6 +543,7 @@ export function SettingsView() {
     setAiWorkflowMode,
     setMaxHistoryMessages,
     scheduledImportConfig,
+    t,
   ])
 
   const persistInterfaceDomain = useCallback(async () => {

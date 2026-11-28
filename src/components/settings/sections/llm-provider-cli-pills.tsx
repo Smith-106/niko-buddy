@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { CheckCircle2, Loader2, XCircle } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { invoke } from "@tauri-apps/api/core"
@@ -49,9 +49,11 @@ export function ClaudeCliStatusPill() {
       setState("err")
     }
   }
+  const detectRef = useRef<() => Promise<void>>(async () => {})
+  detectRef.current = detect
 
   useEffect(() => {
-    void detect()
+    void detectRef.current()
   }, [])
 
   return (
@@ -157,9 +159,11 @@ export function CodexCliStatusPill() {
       setState("err")
     }
   }
+  const detectRef = useRef<() => Promise<void>>(async () => {})
+  detectRef.current = detect
 
   useEffect(() => {
-    void detect()
+    void detectRef.current()
   }, [])
 
   return (
@@ -260,9 +264,11 @@ export function AntigravityCliStatusPill() {
       setState("err")
     }
   }
+  const detectRef = useRef<() => Promise<void>>(async () => {})
+  detectRef.current = detect
 
   useEffect(() => {
-    void detect()
+    void detectRef.current()
   }, [])
 
   return (

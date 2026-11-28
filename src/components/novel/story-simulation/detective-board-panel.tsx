@@ -98,7 +98,7 @@ export function ClueTimelinePanel({ agents, rumors, events }: ClueTimelinePanelP
       if (a.round !== b.round) return a.round - b.round
       return a.timestamp - b.timestamp
     })
-  }, [events, rumors, agentList, t])
+  }, [agents, agentList, events, rumors, t])
 
   const filteredClues = useMemo(() => {
     return clues.filter((clue) => {

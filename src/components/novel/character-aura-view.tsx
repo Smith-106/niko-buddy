@@ -92,17 +92,26 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
     setSection(nextSection)
   }
 
-  const projectPathRef = useRef(project?.path)
-  projectPathRef.current = project?.path
+  const projectPath = project?.path
+  const projectPathRef = useRef(projectPath)
+  projectPathRef.current = projectPath
+  const refreshRef = useRef(refresh)
+  refreshRef.current = refresh
+  const runActionRef = useRef(runAction)
+  runActionRef.current = runAction
 
   useEffect(() => {
-    if (!project) return
-    void runAction(refresh, "角色灵魂加载失败，请稍后重试")
-  }, [project?.path])
+    if (!projectPath) return
+    void runActionRef.current(refreshRef.current, "角色灵魂加载失败，请稍后重试")
+  }, [projectPath])
+
+  const selectedRef = useRef(selected)
+  selectedRef.current = selected
 
   useEffect(() => {
-    if (!selected || selected.builtIn || mode !== "edit" || !showCustomEditor) return
-    setForm(formFromAura(selected))
+    const currentSelected = selectedRef.current
+    if (!currentSelected || currentSelected.builtIn || mode !== "edit" || !showCustomEditor) return
+    setForm(formFromAura(currentSelected))
   }, [selected?.id, mode, showCustomEditor])
 
   useEffect(() => {

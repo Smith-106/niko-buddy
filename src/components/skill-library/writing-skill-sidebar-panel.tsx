@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { open } from "@tauri-apps/plugin-dialog"
 import { readFile } from "@/commands/fs"
@@ -29,6 +29,9 @@ export function useWritingSkillConfig() {
   const [config, setConfig] = useState<UserSkillConfig | null>(null)
   const [loadError, setLoadError] = useState("")
 
+  const selectedSkillIdRef = useRef(selectedSkillId)
+  selectedSkillIdRef.current = selectedSkillId
+
   useEffect(() => {
     let cancelled = false
     setConfig(null)
@@ -46,7 +49,7 @@ export function useWritingSkillConfig() {
             setConfig(loaded)
           }
         }
-        setSelectedSkillId(resolveInitialSkillId(loaded, selectedSkillId))
+        setSelectedSkillId(resolveInitialSkillId(loaded, selectedSkillIdRef.current))
       })
       .catch(() => {
         if (cancelled) return
@@ -56,7 +59,7 @@ export function useWritingSkillConfig() {
     return () => {
       cancelled = true
     }
-  }, [dataVersion, projectPath])
+  }, [dataVersion, projectPath, setSelectedSkillId])
 
   return { config, setConfig, loadError }
 }

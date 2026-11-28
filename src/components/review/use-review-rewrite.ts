@@ -138,7 +138,7 @@ export function useReviewRewrite({
     } finally {
       setRewriteBusyId(null)
     }
-  }, [generateNovelReviewRewriteEdits, project, showAiRewriteAlert])
+  }, [generateNovelReviewRewriteEdits, project, showAiRewriteAlert, t])
 
   const handleApplyRewrite = useCallback(async () => {
     /* v8 ignore next */
@@ -200,7 +200,7 @@ export function useReviewRewrite({
     })
     setRewriteError(null)
     setRewriteDialog(null)
-  }, [bumpDataVersion, issueState, persistIssueState, rewriteBusyId, rewriteDialog, rewriteError, selectedFile, setFileContent, setPendingEditorHighlight])
+  }, [bumpDataVersion, issueState, persistIssueState, rewriteBusyId, rewriteDialog, rewriteError, selectedFile, setFileContent, setPendingEditorHighlight, t])
 
   const handleRegenerateAllRewrite = useCallback(async () => {
     /* v8 ignore next */
@@ -251,7 +251,7 @@ export function useReviewRewrite({
     } finally {
       setRewriteBusyId(null)
     }
-  }, [generateNovelReviewRewriteEdits, rewriteDialog])
+  }, [generateNovelReviewRewriteEdits, rewriteDialog, t])
 
   const handleRestoreRewrite = useCallback(async (item: NovelReviewActionItem) => {
     const backupEntries = Object.entries(issueState.rewrites)

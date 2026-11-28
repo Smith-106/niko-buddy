@@ -38,6 +38,8 @@ export interface SnapshotTimelineProps {
  */
 export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelineProps) {
   const { t } = useTranslation();
+  const tRef = useRef(t);
+  tRef.current = t;
   const [chain, setChain] = useState<SnapshotChain | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [leftId, setLeftId] = useState<string | null>(null);
@@ -67,7 +69,7 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
         setError(null);
       } catch (e) {
         if (runId !== loadRunRef.current) return;
-        setError(formatOperationError(t, e));
+        setError(formatOperationError(tRef.current, e));
       }
     },
     [projectPath],
@@ -88,7 +90,7 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
         const d = await previewSnapshotPoint(projectPath, leftId);
         if (alive) setDiff(d);
       } catch (e) {
-        if (alive) setError(formatOperationError(t, e));
+        if (alive) setError(formatOperationError(tRef.current, e));
       }
     })();
     return () => {

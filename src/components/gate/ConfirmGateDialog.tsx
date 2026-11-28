@@ -154,8 +154,9 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const acceptRef = useRef<HTMLButtonElement | null>(null);
   const previouslyFocusedRef = useRef<HTMLElement | null>(null);
+  const pendingRequestId = pending?.request_id;
   useEffect(() => {
-    if (!pending) return;
+    if (!pendingRequestId) return;
     previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
     // 同步聚焦：本 effect 在 ref 已挂载后执行，无需 setTimeout(0) 再等一拍。
     // 旧实现的定时器在 jsdom 高负载（全量套件并行）下会被饿死，导致
@@ -166,7 +167,7 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
       previouslyFocusedRef.current?.focus?.();
       previouslyFocusedRef.current = null;
     };
-  }, [pending?.request_id]);
+  }, [pendingRequestId]);
 
   if (!pending) return null;
 

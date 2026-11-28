@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { save } from "@tauri-apps/plugin-dialog"
 import { listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
@@ -148,8 +148,15 @@ export function WritingSkillLibraryView() {
   )
   const canSaveDraft = Boolean(project && config && selectedSkill && draftChanged && !saving)
 
+  const selectedSkillRef = useRef(selectedSkill)
+  selectedSkillRef.current = selectedSkill
+  const selectedSkillSyncKey = selectedSkill
+    ? `${selectedSkill.id}\0${selectedSkill.name}\0${selectedSkill.description}\0${selectedSkill.content}`
+    : ""
+
   useEffect(() => {
-    if (!selectedSkill) {
+    const skill = selectedSkillRef.current
+    if (!skill) {
       setDraftName("")
       setDraftDescription("")
       setDraftContent("")
@@ -162,18 +169,18 @@ export function WritingSkillLibraryView() {
       setDraftDirty(false)
       return
     }
-    setDraftName(selectedSkill.name)
-    setDraftDescription(selectedSkill.description)
-    setDraftContent(selectedSkill.content)
-    setDraftKind(selectedSkill.kind)
-    setDraftStages(selectedSkill.stages)
-    setDraftModes(selectedSkill.modes)
-    setDraftPriority(selectedSkill.priority)
-    setDraftTags(selectedSkill.tags)
-    setDraftCategoryId(selectedSkill.categoryId)
+    setDraftName(skill.name)
+    setDraftDescription(skill.description)
+    setDraftContent(skill.content)
+    setDraftKind(skill.kind)
+    setDraftStages(skill.stages)
+    setDraftModes(skill.modes)
+    setDraftPriority(skill.priority)
+    setDraftTags(skill.tags)
+    setDraftCategoryId(skill.categoryId)
     setDraftDirty(false)
     setMessage("")
-  }, [selectedSkill?.id, selectedSkill?.name, selectedSkill?.description, selectedSkill?.content])
+  }, [selectedSkillSyncKey, setDraftDirty])
 
   function updateDraftDirty(
     name = draftName,

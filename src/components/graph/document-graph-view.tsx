@@ -1,4 +1,4 @@
-import { useEffect, useCallback, useMemo, useState } from "react"
+import { useEffect, useCallback, useMemo, useRef, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -120,15 +120,20 @@ export function DocumentGraphView({
     if (documentNodePage > documentNodePageCount - 1) setDocumentNodePage(0)
   }, [documentNodePage, documentNodePageCount])
 
+  const groupsRef = useRef(groups)
+  groupsRef.current = groups
+  const activeGroupTitleRef = useRef(activeGroupTitle)
+  activeGroupTitleRef.current = activeGroupTitle
+
   // 编辑跳转（两效应流水线）：定位目标节点所在分组与页码，DOM 提交后再滚动，保证跨页/跨分组节点可达。
   // 保存节点会 bumpDataVersion 触发图重载，loading 闪现时本组件会 remount 并重置 activeGroupTitle/
   // expandedNodeIds/页码 —— effect 重跑时一并恢复分组与展开态。visibleNodes/groups/activeGroupTitle
-  // 故意不入 deps：跳转目标在编辑开始时锁定。
+  // 经 ref 读取最新值：跳转目标在编辑开始时锁定。
   useEffect(() => {
     if (!editingNode) return
     setExpandedNodeIds((current) => new Set(current).add(editingNode.id))
-    const ownerGroup = groups.find((group) => group.nodes.some((node) => node.id === editingNode.id))
-    if (ownerGroup && ownerGroup.title !== activeGroupTitle) setActiveGroupTitle(ownerGroup.title)
+    const ownerGroup = groupsRef.current.find((group) => group.nodes.some((node) => node.id === editingNode.id))
+    if (ownerGroup && ownerGroup.title !== activeGroupTitleRef.current) setActiveGroupTitle(ownerGroup.title)
     setPendingScrollNodeId(editingNode.id)
   }, [editingNode])
 
@@ -146,7 +151,7 @@ export function DocumentGraphView({
     if (!el) return // 页尚未提交，等待依赖变化重试
     el.scrollIntoView({ block: "start", behavior: "smooth" })
     setPendingScrollNodeId(null)
-  }, [pendingScrollNodeId, documentNodePage, visibleNodes])
+  }, [pendingScrollNodeId, documentNodePage, visibleNodes, DOCUMENT_NODES_PAGE_SIZE])
 
   const toggleNode = useCallback((nodeId: string) => {
     setExpandedNodeIds((current) => {
