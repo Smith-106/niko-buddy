@@ -342,11 +342,14 @@ fn extract_dir_from_zip(
     let mut written = 0usize;
     let mut total_bytes: u64 = 0;
 
-    // Collect matching entry names up front to avoid borrow issues.
+    // Collect matching entry names up front to avoid borrow issues; reject malformed entry names.
     let names: Vec<String> = archive
         .file_names()
+        .map(|res| res.map(|s| s.into_owned()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("备份归档存在非法条目名，已拒绝恢复: {e}"))?
+        .into_iter()
         .filter(|n| n.starts_with(zip_prefix))
-        .map(|n| n.to_string())
         .collect();
 
     // Single canonicalize call — avoids per-entry TOCTOU overhead.

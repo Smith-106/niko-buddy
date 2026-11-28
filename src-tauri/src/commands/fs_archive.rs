@@ -283,7 +283,12 @@ pub(crate) fn extract_pptx_markdown(
         ));
     }
     let mut slide_names: Vec<String> = (0..archive.len())
-        .filter_map(|i| archive.by_index_raw(i).ok().map(|f| f.name().to_string()))
+        .filter_map(|i| {
+            archive
+                .by_index_raw(i)
+                .ok()
+                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
+        })
         .filter(|n| n.starts_with("ppt/slides/slide") && n.ends_with(".xml"))
         .collect();
 
@@ -509,7 +514,12 @@ pub(crate) fn epub_spine_order(opf_xml: &str) -> Vec<(String, String)> {
 /// (outside META-INF), sorted by name for a deterministic reading order.
 pub(crate) fn epub_sorted_content_paths(archive: &mut zip::ZipArchive<fs::File>) -> Vec<String> {
     let mut names: Vec<String> = (0..archive.len())
-        .filter_map(|i| archive.by_index(i).ok().map(|f| f.name().to_string()))
+        .filter_map(|i| {
+            archive
+                .by_index(i)
+                .ok()
+                .and_then(|f| f.name().ok().map(|n| n.into_owned()))
+        })
         .filter(|n| {
             let lower = n.to_lowercase();
             !n.starts_with("META-INF/") && (lower.ends_with(".xhtml") || lower.ends_with(".html"))
