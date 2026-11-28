@@ -2147,4 +2147,126 @@ describe("AntigravityAcpView", () => {
     const restoredSaveBtn = document.querySelector('[data-testid^="acp-save-draft-msg-"]') as HTMLButtonElement | null
     expect(restoredSaveBtn).toHaveTextContent(/已存入草稿|Saved to drafts/)
   })
+
+  it("status capsule hides ops details behind toggle by default and expands/collapses on click", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "antigravity_cli_detect":
+          return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+        case "antigravity_acp_status":
+          return INITIAL_STATUS
+        case "mcp_server_status":
+          return { running: false, port: null, tool_count: 0, scope: null, endpoint: null }
+        default:
+          return undefined
+      }
+    })
+
+    render(<AntigravityAcpView />)
+    const capsule = await screen.findByTestId("acp-status-capsule")
+    expect(capsule).toBeInTheDocument()
+
+    const toggle = screen.getByTestId("acp-ops-details-toggle")
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(toggle).toHaveAttribute("aria-controls", "acp-ops-panel")
+
+    const panel = screen.getByTestId("acp-ops-panel")
+    expect(panel).toHaveAttribute("hidden")
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "true")
+    expect(panel).not.toHaveAttribute("hidden")
+
+    fireEvent.click(toggle)
+    expect(toggle).toHaveAttribute("aria-expanded", "false")
+    expect(panel).toHaveAttribute("hidden")
+  })
+
+  it("status capsule surfaces attention count and 1-click quick-fix button when MCP is stale", async () => {
+    let sessionCount = 0
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "antigravity_cli_detect":
+          return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+        case "antigravity_acp_status":
+          return sessionCount === 0
+            ? {
+                ...CONNECTED_STATUS,
+                activeSessionId: "sess-cap-stale",
+                httpMcpEnabled: true,
+                attachedLocalMcp: true,
+                localMcpScope: "project",
+                localMcpStale: true,
+                localMcpStaleReason: "token_rotated",
+              }
+            : {
+                ...CONNECTED_STATUS,
+                activeSessionId: "sess-cap-rebuilt",
+                httpMcpEnabled: true,
+                attachedLocalMcp: true,
+                localMcpScope: "project",
+                localMcpStale: false,
+                localMcpStaleReason: null,
+              }
+        case "mcp_server_status":
+          return {
+            running: true,
+            port: 45871,
+            tool_count: 17,
+            scope: "project",
+            endpoint: "http://127.0.0.1:45871/mcp",
+          }
+        case "antigravity_acp_new_session":
+          sessionCount += 1
+          return {
+            sessionId: "sess-cap-rebuilt",
+            cwd: "C:\\books\\demo",
+            attachedLocalMcp: true,
+            localMcpScope: "project",
+            configOptions: [],
+            rawResult: {},
+          }
+        default:
+          return undefined
+      }
+    })
+
+    render(<AntigravityAcpView />)
+    const quickFix = await screen.findByTestId("acp-capsule-quick-fix-btn")
+    expect(screen.getByTestId("acp-ops-panel")).toHaveAttribute("hidden")
+    expect(screen.getByTestId("acp-ops-attention-badge")).toHaveTextContent("1")
+
+    fireEvent.click(quickFix)
+    await waitFor(() => {
+      expect(
+        mocks.invoke.mock.calls.some(([cmd]) => cmd === "antigravity_acp_new_session"),
+      ).toBe(true)
+    })
+  })
+
+  it("status capsule does not double-count stopped local MCP in ops attention badge", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "antigravity_cli_detect":
+          return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+        case "antigravity_acp_status":
+          return {
+            ...CONNECTED_STATUS,
+            activeSessionId: "sess-stopped-single",
+            httpMcpEnabled: true,
+            attachedLocalMcp: true,
+            localMcpScope: "project",
+            localMcpStale: true,
+            localMcpStaleReason: "mcp_server_stopped",
+          }
+        case "mcp_server_status":
+          return { running: false, port: null, tool_count: 0, scope: null, endpoint: null }
+        default:
+          return undefined
+      }
+    })
+
+    render(<AntigravityAcpView />)
+    expect(await screen.findByTestId("acp-ops-attention-badge")).toHaveTextContent("1")
+  })
 })

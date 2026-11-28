@@ -21,6 +21,7 @@ import {
   Bot,
   Check,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Database,
   Download,
@@ -53,6 +54,7 @@ import {
   detectAntigravityMemoryMode,
   listChapterDrafts,
   parseChapterOrdinal,
+  readDraftChapterNumber,
   writeDraft,
 } from "@/lib/novel"
 import { usePendingDraftCount } from "@/components/layout/writing-workspace-widgets"
@@ -189,24 +191,28 @@ function extractPermissionRawInput(perm: AcpPendingPermission): string | null {
   }
 }
 
-function inferDraftChapterName(text: string, fallbackNextChapter: number): string {
+function inferDraftChapterName(
+  text: string,
+  fallbackNextChapter: number,
+  formatDefaultChapter: (chapter: number) => string = (chapter) => `第${chapter}章`,
+): string {
   const firstLines = text.split(/\r?\n/).slice(0, 8)
   for (const rawLine of firstLines) {
     const line = rawLine.replace(/^#+\s*/, "").trim()
     if (!line) continue
     const zhOrdinal = parseChapterOrdinal(line)
     if (zhOrdinal !== null && zhOrdinal > 0) {
-      return `第${zhOrdinal}章`
+      return formatDefaultChapter(zhOrdinal)
     }
     const enMatch = line.match(/^chapter\s+0*(\d+)\b/i)
     if (enMatch?.[1]) {
       const enOrdinal = Number.parseInt(enMatch[1], 10)
       if (Number.isSafeInteger(enOrdinal) && enOrdinal > 0) {
-        return `第${enOrdinal}章`
+        return formatDefaultChapter(enOrdinal)
       }
     }
   }
-  return `第${fallbackNextChapter}章`
+  return formatDefaultChapter(fallbackNextChapter)
 }
 
 const CANONICAL_STALE_REASONS: ReadonlySet<LocalMcpStaleReason> = new Set([
@@ -305,6 +311,7 @@ export function AntigravityAcpView() {
   const [showJumpToLatest, setShowJumpToLatest] = useState(false)
   const [draftDrawerOpen, setDraftDrawerOpen] = useState(false)
   const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
+  const [opsExpanded, setOpsExpanded] = useState(false)
   const [snapshotIngestPreset, setSnapshotIngestPreset] = useState<{
     rawJson: string
     chapterNumber: number | null
@@ -1129,7 +1136,7 @@ export function AntigravityAcpView() {
           const existingDrafts = await listChapterDrafts(projectPath)
           const maxDraftOrdinal = existingDrafts.reduce((max, draft) => {
             if (draft.status === "saved" || draft.status === "failed") return max
-            const ord = parseChapterOrdinal(draft.chapterName)
+            const ord = readDraftChapterNumber(draft.chapterName) ?? null
             return ord !== null && ord > max ? ord : max
           }, 0)
           if (maxDraftOrdinal >= fallbackChapter) {
@@ -1138,7 +1145,9 @@ export function AntigravityAcpView() {
         } catch {
           // Fall back cleanly to inferred nextChapter when listing fails.
         }
-        const chapterName = inferDraftChapterName(body, fallbackChapter)
+        const chapterName = inferDraftChapterName(body, fallbackChapter, (ch) =>
+          t("antigravityAcp.defaultChapterName", { chapter: ch }),
+        )
         await writeDraft(projectPath, chapterName, body, {
           sourceConversationId: activeSessionId ? `acp:${activeSessionId}` : "acp:panel",
           sourceMessageId: msgId,
@@ -1299,6 +1308,23 @@ export function AntigravityAcpView() {
     Boolean(activeSessionId) &&
     Boolean(localMcpProfile) &&
     mcpProfile !== localMcpProfile
+
+  const mcpStale = Boolean(connected && activeSessionId && status?.localMcpStale)
+  const opsAttentionCount = [
+    mcpStale,
+    Boolean(pluginError),
+    profileChangePending,
+    !mcpStale && Boolean(connected && activeSessionId && mcpStatus && !mcpStatus.running),
+    Boolean(detect?.installed === false || acpUnsupported),
+  ].filter(Boolean).length
+
+  const capsuleStatusText = connected
+    ? opsAttentionCount > 0
+      ? t("antigravityAcp.statusCapsule.connectedWithAttention", { count: opsAttentionCount })
+      : t("antigravityAcp.statusCapsule.connectedReady")
+    : opsAttentionCount > 0
+      ? t("antigravityAcp.statusCapsule.attentionRequired", { count: opsAttentionCount })
+      : t("antigravityAcp.statusCapsule.disconnected")
 
   const globalEnableCommand =
     globalInstallResult?.enableCommand || "agy plugin enable niko-buddy-writer"
@@ -1462,8 +1488,84 @@ export function AntigravityAcpView() {
         </div>
       </div>
 
-      {/* CLI detection & connection controls */}
-      <div className="grid gap-3 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs md:grid-cols-2">
+      {/* Collapsible Connection Status Capsule (hides 6-layer ops strips by default) */}
+      <div
+        data-testid="acp-status-capsule"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border/60 bg-muted/20 px-3 py-2 text-xs"
+      >
+        <div className="flex flex-wrap items-center gap-2">
+          <span
+            aria-hidden="true"
+            className={`h-2 w-2 rounded-full ${
+              opsAttentionCount > 0
+                ? "bg-warning"
+                : connected
+                  ? "bg-success"
+                  : "bg-muted-foreground/50"
+            }`}
+          />
+          <span className="font-medium text-foreground">{capsuleStatusText}</span>
+          {opsAttentionCount > 0 && (
+            <span
+              data-testid="acp-ops-attention-badge"
+              className="rounded-full bg-warning/20 px-2 py-0.5 text-[10px] font-medium text-warning-foreground"
+            >
+              {opsAttentionCount}
+            </span>
+          )}
+        </div>
+        <div className="flex flex-wrap items-center gap-1.5">
+          {mcpStale && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              className="h-6 border-warning/50 px-2 text-[11px] text-warning-foreground"
+              disabled={busy || mcpBusy || prompting || !workspacePath.trim()}
+              onClick={() => {
+                if (status?.localMcpStaleReason === "mcp_server_stopped" || !mcpStatus?.running) {
+                  void handleStartMcpAndRebuildSession()
+                } else {
+                  void handleRebuildSessionWithMcp()
+                }
+              }}
+              data-testid="acp-capsule-quick-fix-btn"
+            >
+              {status?.localMcpStaleReason === "mcp_server_stopped" || !mcpStatus?.running
+                ? t("antigravityAcp.mcpStrip.restartMcpAndRebuild")
+                : t("antigravityAcp.mcpStrip.rebuildSession")}
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            className="h-6 gap-1 px-2 text-[11px]"
+            aria-expanded={opsExpanded}
+            aria-controls="acp-ops-panel"
+            onClick={() => setOpsExpanded((prev) => !prev)}
+            data-testid="acp-ops-details-toggle"
+          >
+            <span>
+              {opsExpanded
+                ? t("antigravityAcp.statusCapsule.hideDetails")
+                : opsAttentionCount > 0
+                  ? t("antigravityAcp.statusCapsule.showDetailsWithCount", {
+                      count: opsAttentionCount,
+                    })
+                  : t("antigravityAcp.statusCapsule.showDetails")}
+            </span>
+            <ChevronDown
+              className={`h-3.5 w-3.5 transition-transform ${opsExpanded ? "rotate-180" : ""}`}
+              aria-hidden="true"
+            />
+          </Button>
+        </div>
+      </div>
+
+      <div id="acp-ops-panel" data-testid="acp-ops-panel" hidden={!opsExpanded} className="space-y-3">
+        {/* CLI detection & connection controls */}
+        <div className="grid gap-3 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs md:grid-cols-2">
         <div className="space-y-1">
           <div className="font-medium">{t("antigravityAcp.cliStatusLabel")}</div>
           {!isTauri() ? (
@@ -2065,6 +2167,11 @@ export function AntigravityAcpView() {
         )}
       </div>
 
+        <p className="text-[11px] text-muted-foreground" data-testid="acp-compliance-notice">
+          {t("antigravityAcp.complianceNotice")}
+        </p>
+      </div>
+
       {/* Multi-role ACP slot switcher & non-destructive Reviewer [RO] handoff bar */}
       <AntigravityAcpSlotBar
         activeSlot={activeSlot}
@@ -2637,9 +2744,6 @@ export function AntigravityAcpView() {
             </Button>
           )}
         </div>
-        <p className="text-[11px] text-muted-foreground" data-testid="acp-compliance-notice">
-          {t("antigravityAcp.complianceNotice")}
-        </p>
       </div>
       </div>
 

@@ -141,7 +141,11 @@ vi.mock("@/components/search/search-view", () => ({
 
 // 采纳失败的向外传递面：真实 Dock 会把错误变成「没有写入正式章」的回执，
 // mock 不渲染文案，用这个 spy 观察同一个错误被上抛了。
-const dockMocks = vi.hoisted(() => ({ confirmError: vi.fn() }))
+const dockMocks = vi.hoisted(() => ({
+  confirmError: vi.fn(),
+  inlineGenerateResult: vi.fn(),
+  inlineGateResult: vi.fn(),
+}))
 
 vi.mock("./chapter-draft-dock", () => ({
   ChapterDraftDock: ({
@@ -149,11 +153,15 @@ vi.mock("./chapter-draft-dock", () => ({
     onGenerateDraft,
     onOpenMemory,
     onOpenGateRerun,
+    onRunInlineGenerate,
+    onRunInlineGateReview,
     adoptAndIngest,
   }: {
     onAdopted?: (p: string) => void
     onGenerateDraft?: () => void
     onOpenMemory?: () => void
+    onRunInlineGenerate?: (goal: string) => Promise<unknown>
+    onRunInlineGateReview?: (draft: { id: string; chapterName: string; content: string; createdAt: string; status: "ready" }) => Promise<unknown>
     onOpenGateRerun?: () => void
     adoptAndIngest?: (input: {
       projectPath: string
@@ -182,6 +190,30 @@ vi.mock("./chapter-draft-dock", () => ({
       <button type="button" data-testid="draft-mock-generate" onClick={() => onGenerateDraft?.()}>generate</button>
       <button type="button" data-testid="draft-mock-memory" onClick={() => onOpenMemory?.()}>memory</button>
       <button type="button" data-testid="draft-mock-gate-rerun" onClick={() => onOpenGateRerun?.()}>gate-rerun</button>
+      <button
+        type="button"
+        data-testid="draft-mock-inline-generate"
+        onClick={() => {
+          void onRunInlineGenerate?.("原地写下一章").then((res) => dockMocks.inlineGenerateResult(res))
+        }}
+      >
+        inline-generate
+      </button>
+      <button
+        type="button"
+        data-testid="draft-mock-inline-gate"
+        onClick={() => {
+          void onRunInlineGateReview?.({
+            id: "d-inline-1",
+            chapterName: "第02章 暗潮",
+            content: "正文",
+            createdAt: "2026-11-29T00:00:00Z",
+            status: "ready",
+          }).then((res) => dockMocks.inlineGateResult(res))
+        }}
+      >
+        inline-gate
+      </button>
     </div>
   ),
 }))
@@ -196,10 +228,17 @@ vi.mock("@/components/chat/chat-panel", () => ({
   ChatPanel: () => <div data-testid="chat-panel">chat</div>,
 }))
 
-const fsMocks = vi.hoisted(() => ({ getFileModifiedTime: vi.fn(async (_path: string) => 0) }))
+const fsMocks = vi.hoisted(() => ({
+  fileExists: vi.fn(async (_path: string) => true),
+  getFileModifiedTime: vi.fn(async (_path: string) => 0),
+}))
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
-  return { ...actual, getFileModifiedTime: fsMocks.getFileModifiedTime }
+  return {
+    ...actual,
+    fileExists: fsMocks.fileExists,
+    getFileModifiedTime: fsMocks.getFileModifiedTime,
+  }
 })
 
 const novelMocks = vi.hoisted(() => ({
@@ -209,6 +248,10 @@ const novelMocks = vi.hoisted(() => ({
   // 采纳链：只在「写入次序」用例里替换成可观察的桩，其余用例不触发采纳。
   acceptDraftAndIngest: vi.fn(),
   createMainControlAcceptSeam: vi.fn(),
+  runMainControlAgent: vi.fn(),
+  createMainControlQualityDeps: vi.fn(),
+  resolveDeepChapterRunner: vi.fn(),
+  rerunMainControlGates: vi.fn(),
 }))
 vi.mock("@/lib/novel", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel")>()
@@ -219,6 +262,10 @@ vi.mock("@/lib/novel", async (importOriginal) => {
     analyzeForeshadowingDebt: vi.fn(actual.analyzeForeshadowingDebt),
     acceptDraftAndIngest: novelMocks.acceptDraftAndIngest,
     createMainControlAcceptSeam: novelMocks.createMainControlAcceptSeam,
+    runMainControlAgent: novelMocks.runMainControlAgent,
+    createMainControlQualityDeps: novelMocks.createMainControlQualityDeps,
+    resolveDeepChapterRunner: novelMocks.resolveDeepChapterRunner,
+    rerunMainControlGates: novelMocks.rerunMainControlGates,
   }
 })
 
@@ -255,8 +302,13 @@ beforeEach(() => {
     return { formalChapterPath: input.formalChapterPath, ingest: "skipped-config" }
   })
   novelMocks.createMainControlAcceptSeam.mockImplementation(() => async () => {})
+  novelMocks.createMainControlQualityDeps.mockReturnValue({ scoreChapter: vi.fn(), reviseChapter: vi.fn() })
+  novelMocks.resolveDeepChapterRunner.mockResolvedValue(undefined)
+  novelMocks.runMainControlAgent.mockResolvedValue({ ok: true, finalText: "", steps: [], drafts: [], roundsUsed: 0 })
+  novelMocks.rerunMainControlGates.mockResolvedValue({ overall: "pass", adoptionGate: "passed" })
   gateMock.begin.mockResolvedValue({ status: "idle", lease: null })
   gateMock.abort.mockReset()
+  fsMocks.fileExists.mockResolvedValue(true)
   fsMocks.getFileModifiedTime.mockResolvedValue(0)
   localStorage.clear()
 })
@@ -1166,6 +1218,94 @@ describe("WritingWorkspace — U-5 门控直达与 U-7 单树防卸载/拖拽清
     fireEvent.click(screen.getByTestId("draft-mock-gate-rerun"))
     expect(peekMainControlTabHandoff()).toBe("live")
     expect(setActiveView).toHaveBeenCalledWith("mainControl")
+  })
+
+  it("S3-PR2：右 Dock 原地生成与原地门控复核不切离写作台，透传 AbortSignal 且按 drafts 长度区分成败", async () => {
+    novelMocks.loadForeshadowingTracker.mockResolvedValue({
+      lastUpdated: "2026-01-01T00:00:00.000Z",
+      items: [],
+    })
+    novelMocks.runMainControlAgent.mockResolvedValueOnce({
+      ok: true,
+      finalText: "",
+      steps: [],
+      drafts: [{ id: "d-new", chapterName: "第02章 暗潮" }],
+      roundsUsed: 1,
+    })
+    mocks.wikiState.project = { path: "C:/novels/demo" }
+    const setActiveView = mocks.wikiState.setActiveView as unknown as ReturnType<typeof vi.fn>
+    setActiveView.mockClear()
+
+    render(<WritingWorkspace />)
+    fireEvent.click(screen.getByTestId("workspace-desk-drafts"))
+    expect(await screen.findByTestId("chapter-draft-dock")).toBeInTheDocument()
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("draft-mock-inline-generate"))
+    })
+    await waitFor(() => expect(dockMocks.inlineGenerateResult).toHaveBeenCalledTimes(1))
+    expect(dockMocks.inlineGenerateResult).toHaveBeenLastCalledWith(
+      expect.objectContaining({ ok: true }),
+    )
+    expect(novelMocks.createMainControlQualityDeps).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: "C:/novels/demo",
+        signal: expect.any(AbortSignal),
+      }),
+    )
+    expect(novelMocks.runMainControlAgent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: "C:/novels/demo",
+        wikiPath: "C:/novels/demo/wiki",
+        goal: "原地写下一章",
+        signal: expect.any(AbortSignal),
+      }),
+    )
+
+    // 仅回复文字但未写入草稿时，不应误判为生成成功
+    novelMocks.runMainControlAgent.mockResolvedValueOnce({
+      ok: true,
+      finalText: "请先补充本场戏的冲突目标。",
+      steps: [],
+      drafts: [],
+      roundsUsed: 1,
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("draft-mock-inline-generate"))
+    })
+    await waitFor(() => expect(dockMocks.inlineGenerateResult).toHaveBeenCalledTimes(2))
+    expect(dockMocks.inlineGenerateResult).toHaveBeenLastCalledWith({
+      ok: false,
+      message: "请先补充本场戏的冲突目标。",
+    })
+    expect(setActiveView).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("draft-mock-inline-gate"))
+    })
+    await waitFor(() => expect(dockMocks.inlineGateResult).toHaveBeenCalledTimes(1))
+    expect(dockMocks.inlineGateResult).toHaveBeenLastCalledWith(
+      expect.objectContaining({ passed: true, status: "passed" }),
+    )
+    expect(novelMocks.rerunMainControlGates).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: "C:/novels/demo",
+        draftId: "d-inline-1",
+        goal: "第02章 暗潮",
+        signal: expect.any(AbortSignal),
+      }),
+    )
+
+    // 门控失败分支也能收口返回 manual_review
+    novelMocks.rerunMainControlGates.mockRejectedValueOnce(new Error("gate runner down"))
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("draft-mock-inline-gate"))
+    })
+    await waitFor(() => expect(dockMocks.inlineGateResult).toHaveBeenCalledTimes(2))
+    expect(dockMocks.inlineGateResult).toHaveBeenLastCalledWith(
+      expect.objectContaining({ passed: false, status: "manual_review" }),
+    )
+    expect(setActiveView).not.toHaveBeenCalled()
   })
 
   it("U-7：切换 chatDockPosition（bottom ↔ right）与 focusMode 时 PreviewPanel 零卸载重挂（mount 恒为 1）", async () => {
