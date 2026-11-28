@@ -91,7 +91,7 @@
   "specOnly": 176,
   "barrelOnly": 0,
   "edges": 4998,
-  "loc": 335904
+  "loc": 336044
  },
  "modules": [
   {
@@ -12909,7 +12909,7 @@
   {
    "p": "src/lib/novel/dimension-result-scoring.ts",
    "s": 18,
-   "l": 264,
+   "l": 359,
    "r": true,
    "o": false,
    "x": false,
@@ -12923,7 +12923,7 @@
   {
    "p": "src/lib/novel/dimension-review-adapter.ts",
    "s": 10,
-   "l": 1204,
+   "l": 1249,
    "r": true,
    "o": false,
    "x": false,
