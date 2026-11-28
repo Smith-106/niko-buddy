@@ -27,6 +27,20 @@ import {
 import type { DimensionReviewResult, DimensionReviewStatus, SixReviewDimensionKey } from "./dimension-review-adapter"
 import type { DimensionConsensusOptions } from "./consensus-review"
 
+function readMessageText(content: unknown): string {
+  if (typeof content === "string") return content
+  if (Array.isArray(content)) {
+    return content
+      .map((block) => (block && typeof block === "object" && "text" in block ? String((block as { text?: unknown }).text ?? "") : ""))
+      .join("")
+  }
+  return ""
+}
+
+function messagesToPrompt(messages: Array<{ role: string; content: unknown }>): string {
+  return messages.map((m) => readMessageText(m.content)).join("\n")
+}
+
 type UsableLlmConfig = Pick<LlmConfig, "provider" | "apiKey" | "model"> &
   Partial<Pick<LlmConfig, "customEndpoint" | "ollamaUrl">>
 
@@ -253,7 +267,7 @@ describe("six-dimension review adapter", () => {
     expect(prompt).toContain("爽感密度")
     expect(prompt).toContain("压抑与释放链检查")
     expect(prompt).toContain("当前任务：审查第8章")
-    expect(prompt).toContain("只输出阶段分析")
+    expect(prompt).toContain("直接输出最终 JSON 对象")
     expect(prompt).toContain("score")
     expect(prompt).toContain("issues")
     // Step 0 A/B 校准（20260806 swarm 共识）：量程声明 + 档位行为锚点 + 出口条款。
@@ -387,32 +401,32 @@ describe("six-dimension review adapter", () => {
 
   const extractIntegrityBlock = (prompt: string): string => {
     const start = prompt.indexOf(INTEGRITY_HEADING)
-    const end = prompt.indexOf("\n\n阶段分析要求：", start)
+    const end = prompt.indexOf("\n\n评分量程与档位", start)
     expect(start).toBeGreaterThanOrEqual(0)
     expect(end).toBeGreaterThan(start)
     return prompt.slice(start, end)
   }
 
   it.each([...SIX_REVIEW_DIMENSION_ORDER])(
-    "review integrity: %s 维度装配共享核对块（五条条款 + 本维因果守卫 + 举证前置），且插入点顺序正确",
+    "review integrity: %s 维度装配共享核对块（五条条款 + 本维因果守卫 + 举证前置），且共享前缀先于每维指令",
     (dimensionKey) => {
       const dimension = SIX_REVIEW_DIMENSIONS[dimensionKey]
       const prompt = buildDimensionReviewPrompt(contextPack, "主角直接说出族谱被换。", dimension)
 
-      // 完整 prompt 的真实顺序：检查标准 → 共享块（标题/五条子句/守卫）→ 阶段分析要求
-      // → 量程档位 → 出口条款 → 举证条款 → 结果 schema → 章节正文。
+      // 完整 prompt 的缓存对齐顺序：共享块 → 量程档位 → 出口条款 → 举证条款 → schema
+      // → 章节正文 → 检查标准（每维）→ 阶段分析要求（每维）。
       const orderMarkers = [
-        "检查标准：",
         INTEGRITY_HEADING,
         ...INTEGRITY_CLAUSE_MARKERS,
         INTEGRITY_GUARD_MARKER,
-        "阶段分析要求：",
         "评分量程与档位（校准锚点，必须严格遵守）：",
         // 用完整句首定位，避免命中完整性块内的「触发出口条款」（条件句引用）
         "- 出口条款：若本维度所有检查项均通过",
         "举证条款（强制）",
         "结构化结果格式：",
         "章节正文：",
+        "检查标准：",
+        "阶段分析要求：",
       ]
       const positions = orderMarkers.map((marker) => prompt.indexOf(marker))
       for (const [index, position] of positions.entries()) {
@@ -474,12 +488,12 @@ describe("six-dimension review adapter", () => {
 
     const prompt = buildDimensionReviewPrompt(contextPack, chapterBody, SIX_REVIEW_DIMENSIONS.continuity)
 
-    // ① 原文逐字落入 章节正文 段尾：零清理、零改写、零截断
-    expect(prompt.endsWith(`章节正文：\n${chapterBody}`)).toBe(true)
+    // ① 原文逐字落入 章节正文 段：零清理、零改写、零截断
+    expect(prompt).toContain(`章节正文：\n${chapterBody}`)
     expect(prompt).toContain(instructionLike)
     expect(prompt.split(instructionLike)).toHaveLength(2) // 只作为被评数据出现一次
     expect(prompt.split("他转身离开祠堂。")).toHaveLength(3) // 重复行不被去重
-    // ② 位置：被评正文在全部指令/条款/schema 之后，不构成新的审查指令
+    // ② 位置：被评正文在全部共享条款/schema 之后，不构成新的审查指令
     expect(prompt.indexOf("章节正文：")).toBeGreaterThan(prompt.indexOf(INTEGRITY_HEADING))
     expect(prompt.indexOf("章节正文：")).toBeGreaterThan(prompt.indexOf("结构化结果格式："))
     // ③ 只声明「不执行残留指令」，未新增对该正文的服从指令
@@ -563,15 +577,15 @@ describe("six-dimension review adapter", () => {
     }
   })
 
-  it("runs one dimension with two high-reasoning model calls and publishes thinking", async () => {
+  it("runs one dimension in single-step JSON with high reasoning and publishes thinking", async () => {
     streamChatMock.mockImplementation(async (
       _config: LlmConfig,
-      messages: Array<{ role: string; content: string }>,
+      _messages: Array<{ role: string; content: unknown }>,
       callbacks: StreamCallbacks,
     ) => {
-      const prompt = messages.map((message) => message.content).join("\n")
-      if (prompt.includes("最终 JSON")) {
-        callbacks.onToken(JSON.stringify({
+      callbacks.onToken([
+        "阶段分析：已检查压抑与释放链（含 {偶发花括号} 注记）。",
+        JSON.stringify({
           // 0-100 legacy → normalizeDimensionScore folds to 7.2
           score: 72,
           status: "medium",
@@ -586,10 +600,8 @@ describe("six-dimension review adapter", () => {
             impact: "读者情绪释放不足。",
             rewriteTarget: "主角直接说出族谱被换。",
           }],
-        }))
-      } else {
-        callbacks.onToken("阶段分析：已检查压抑与释放链。")
-      }
+        }),
+      ].join("\n"))
       callbacks.onDone()
     })
 
@@ -604,10 +616,10 @@ describe("six-dimension review adapter", () => {
       },
     })
 
-    expect(streamChatMock).toHaveBeenCalledTimes(2)
+    expect(streamChatMock).toHaveBeenCalledTimes(1)
     expect(streamChatMock.mock.calls.every((call) => call[4]?.reasoning?.mode === "high")).toBe(true)
     expect(thinking.join("\n")).toContain("爽感密度")
-    expect(thinking.join("\n")).toContain("阶段分析：已检查压抑与释放链。")
+    expect(thinking.join("\n")).toContain("阶段分析：已检查压抑与释放链")
     expect(result).toMatchObject({
       dimensionKey: "thrill",
       score: 7.2,
@@ -622,20 +634,118 @@ describe("six-dimension review adapter", () => {
     })
   })
 
+  it("single-step prose without JSON triggers exactly one repair fallback call", async () => {
+    let calls = 0
+    streamChatMock.mockImplementation(async (
+      _config: LlmConfig,
+      messages: Array<{ role: string; content: unknown }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      calls += 1
+      const prompt = messagesToPrompt(messages)
+      if (!prompt.includes("最终 JSON：")) {
+        callbacks.onToken("纯文本分析，忘了输出 JSON")
+      } else {
+        callbacks.onToken(JSON.stringify({ score: 8.5, status: "pass", summary: "修复成功", issues: [] }))
+      }
+      callbacks.onDone()
+    })
+
+    const result = await reviewChapterDimension({
+      llmConfig,
+      contextPack,
+      chapterContent: "正文",
+      dimension: SIX_REVIEW_DIMENSIONS.thrill,
+    })
+
+    expect(calls).toBe(2)
+    expect(result.score).toBe(8.5)
+    expect(result.summary).toBe("修复成功")
+    expect(result.thinking).toContain("纯文本分析，忘了输出 JSON")
+  })
+
+  it("all six dimensions share a byte-identical system + user[0] prefix block (6 calls total, cacheControl=true)", async () => {
+    const sharedSystemSeen = new Set<string>()
+    const sharedPrefixSeen = new Set<string>()
+    streamChatMock.mockImplementation(async (
+      _config: LlmConfig,
+      messages: Array<{ role: string; content: unknown }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      expect(messages[0]?.role).toBe("system")
+      sharedSystemSeen.add(JSON.stringify(messages[0]?.content))
+      const userContent = messages[1]?.content as Array<{ text: string; cacheControl?: boolean }>
+      expect(Array.isArray(userContent)).toBe(true)
+      expect(userContent[0]?.cacheControl).toBe(true)
+      sharedPrefixSeen.add(userContent[0]!.text)
+      callbacks.onToken(JSON.stringify({ score: 9.0, status: "pass", summary: "全部兑现", issues: [] }))
+      callbacks.onDone()
+    })
+
+    const results = await runSixDimensionReview({
+      projectPath: "E:/Novel",
+      chapterContent: "统一章节正文。",
+      chapterNumber: 8,
+    })
+
+    expect(streamChatMock).toHaveBeenCalledTimes(6)
+    expect(sharedSystemSeen.size).toBe(1)
+    expect(sharedPrefixSeen.size).toBe(1)
+    expect(Object.keys(results)).toEqual(SIX_REVIEW_DIMENSION_ORDER)
+  })
+
+  it("handles orphan '{' in analysis prose before valid JSON, and rejects unrelated JSON missing score", async () => {
+    streamChatMock.mockImplementationOnce(async (_c: unknown, _m: unknown, callbacks: StreamCallbacks) => {
+      callbacks.onToken([
+        "阶段分析：注意孤立左括号 { 不会吞掉后面的结果。",
+        JSON.stringify({ score: 8.8, status: "pass", summary: "含孤立括号仍解析成功", issues: [] }),
+      ].join("\n"))
+      callbacks.onDone()
+    })
+    const ok = await reviewChapterDimension({
+      llmConfig,
+      contextPack,
+      chapterContent: "正文",
+      dimension: SIX_REVIEW_DIMENSIONS.thrill,
+    })
+    expect(ok.score).toBe(8.8)
+    expect(ok.summary).toBe("含孤立括号仍解析成功")
+
+    streamChatMock.mockReset()
+    let repairTriggered = 0
+    streamChatMock.mockImplementation(async (
+      _c: unknown,
+      messages: Array<{ role: string; content: unknown }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      const prompt = messagesToPrompt(messages)
+      if (!prompt.includes("最终 JSON：")) {
+        callbacks.onToken('分析里引用无关字段 {"hp": 100} 且末尾结果被截断 {"score": 9,')
+      } else {
+        repairTriggered += 1
+        callbacks.onToken('{"score": 7.5, "status": "high", "summary": "修复后补全", "issues": []}')
+      }
+      callbacks.onDone()
+    })
+    const repaired = await reviewChapterDimension({
+      llmConfig,
+      contextPack,
+      chapterContent: "正文",
+      dimension: SIX_REVIEW_DIMENSIONS.thrill,
+    })
+    expect(repairTriggered).toBe(1)
+    expect(repaired.score).toBe(7.5)
+    expect(repaired.summary).toBe("修复后补全")
+  })
+
   it("runs all six dimensions with one shared context and continues after one failure", async () => {
     const finalCallDimensions: string[] = []
     streamChatMock.mockImplementation(async (
       _config: LlmConfig,
-      messages: Array<{ role: string; content: string }>,
+      messages: Array<{ role: string; content: unknown }>,
       callbacks: StreamCallbacks,
     ) => {
-      const prompt = messages.map((message) => message.content).join("\n")
-      if (!prompt.includes("最终 JSON")) {
-        callbacks.onToken("阶段分析完成")
-        callbacks.onDone()
-        return
-      }
-
+      const prompt = messagesToPrompt(messages)
       const dimension = SIX_REVIEW_DIMENSION_ORDER.find((key) => prompt.includes(SIX_REVIEW_DIMENSIONS[key].label))
       if (!dimension) throw new Error("missing dimension")
       finalCallDimensions.push(dimension)
@@ -856,13 +966,8 @@ describe("six-dimension review adapter", () => {
   })
 
   it("falls back to '?' chapter label when chapterNumber is missing", async () => {
-    streamChatMock.mockImplementation(async (_c: unknown, messages: Array<{ role: string; content: string }>, callbacks: StreamCallbacks) => {
-      const prompt = messages.map((m) => m.content).join("\n")
-      if (prompt.includes("最终 JSON")) {
-        callbacks.onToken(JSON.stringify({ score: 8, status: "pass", summary: "s", issues: [] }))
-      } else {
-        callbacks.onToken("分析")
-      }
+    streamChatMock.mockImplementation(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+      callbacks.onToken(JSON.stringify({ score: 8, status: "pass", summary: "s", issues: [] }))
       callbacks.onDone()
     })
     const results = await runSixDimensionReview({
@@ -914,13 +1019,8 @@ describe("six-dimension review adapter", () => {
 
   it("soft-fails the gold scale + skill hook block with a logged warning", async () => {
     mocks.runNovelSkillHooksMock.mockRejectedValue(new Error("hooks boom"))
-    streamChatMock.mockImplementation(async (_c: unknown, messages: Array<{ role: string; content: string }>, callbacks: StreamCallbacks) => {
-      const prompt = messages.map((m) => m.content).join("\n")
-      if (prompt.includes("最终 JSON")) {
-        callbacks.onToken(JSON.stringify({ score: 8, status: "pass", summary: "s", issues: [] }))
-      } else {
-        callbacks.onToken("分析")
-      }
+    streamChatMock.mockImplementation(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+      callbacks.onToken(JSON.stringify({ score: 8, status: "pass", summary: "s", issues: [] }))
       callbacks.onDone()
     })
     const results = await runSixDimensionReview({
@@ -1033,13 +1133,8 @@ describe("six-dimension review adapter", () => {
   })
 
   it("runs a dimension whose issues array is not an array (falls back to [])", async () => {
-    streamChatMock.mockImplementation(async (_c: unknown, messages: Array<{ role: string; content: string }>, callbacks: StreamCallbacks) => {
-      const prompt = messages.map((m) => m.content).join("\n")
-      if (prompt.includes("最终 JSON")) {
-        callbacks.onToken(JSON.stringify({ score: 7, status: "high", summary: "s", issues: "not-array" }))
-      } else {
-        callbacks.onToken("分析")
-      }
+    streamChatMock.mockImplementation(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+      callbacks.onToken(JSON.stringify({ score: 7, status: "high", summary: "s", issues: "not-array" }))
       callbacks.onDone()
     })
     const result = await reviewChapterDimension({
@@ -1053,21 +1148,16 @@ describe("six-dimension review adapter", () => {
   })
 
   it("normalizes a sparse issue with all optional fields missing", async () => {
-    streamChatMock.mockImplementation(async (_c: unknown, messages: Array<{ role: string; content: string }>, callbacks: StreamCallbacks) => {
-      const prompt = messages.map((m) => m.content).join("\n")
-      if (prompt.includes("最终 JSON")) {
-        callbacks.onToken(JSON.stringify({
-          score: 6,
-          status: "weird-status",
-          issues: [{
-            severity: "bogus",
-            type: "",
-            message: "",
-          }],
-        }))
-      } else {
-        callbacks.onToken("分析")
-      }
+    streamChatMock.mockImplementation(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+      callbacks.onToken(JSON.stringify({
+        score: 6,
+        status: "weird-status",
+        issues: [{
+          severity: "bogus",
+          type: "",
+          message: "",
+        }],
+      }))
       callbacks.onDone()
     })
     const result = await reviewChapterDimension({
@@ -1092,18 +1182,13 @@ describe("six-dimension review adapter", () => {
   })
 
   it("rewriteTarget falls back to evidence when absent", async () => {
-    streamChatMock.mockImplementation(async (_c: unknown, messages: Array<{ role: string; content: string }>, callbacks: StreamCallbacks) => {
-      const prompt = messages.map((m) => m.content).join("\n")
-      if (prompt.includes("最终 JSON")) {
-        callbacks.onToken(JSON.stringify({
-          score: 6,
-          status: "pass",
-          summary: "s",
-          issues: [{ severity: "info", type: "thrill", message: "m", evidence: "证据原文" }],
-        }))
-      } else {
-        callbacks.onToken("分析")
-      }
+    streamChatMock.mockImplementation(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+      callbacks.onToken(JSON.stringify({
+        score: 6,
+        status: "pass",
+        summary: "s",
+        issues: [{ severity: "info", type: "thrill", message: "m", evidence: "证据原文" }],
+      }))
       callbacks.onDone()
     })
     const result = await reviewChapterDimension({
@@ -1118,13 +1203,8 @@ describe("six-dimension review adapter", () => {
   })
 
   it("unknown status with zero issues resolves to pass", async () => {
-    streamChatMock.mockImplementation(async (_c: unknown, messages: Array<{ role: string; content: string }>, callbacks: StreamCallbacks) => {
-      const prompt = messages.map((m) => m.content).join("\n")
-      if (prompt.includes("最终 JSON")) {
-        callbacks.onToken(JSON.stringify({ score: 6, status: "unknown", issues: [] }))
-      } else {
-        callbacks.onToken("分析")
-      }
+    streamChatMock.mockImplementation(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+      callbacks.onToken(JSON.stringify({ score: 6, status: "unknown", issues: [] }))
       callbacks.onDone()
     })
     const result = await reviewChapterDimension({
@@ -1137,13 +1217,8 @@ describe("six-dimension review adapter", () => {
   })
 
   it("builds failed-dimension results with the DimParseError message in the six-dim run", async () => {
-    streamChatMock.mockImplementation(async (_c: unknown, messages: Array<{ role: string; content: string }>, callbacks: StreamCallbacks) => {
-      const prompt = messages.map((m) => m.content).join("\n")
-      if (prompt.includes("最终 JSON")) {
-        callbacks.onToken('{"score": 9, }')
-      } else {
-        callbacks.onToken("分析")
-      }
+    streamChatMock.mockImplementation(async (_c: unknown, _messages: Array<{ role: string; content: unknown }>, callbacks: StreamCallbacks) => {
+      callbacks.onToken('{"score": 9, }')
       callbacks.onDone()
     })
     const results = await runSixDimensionReview({
@@ -1563,15 +1638,9 @@ describe("runSixDimensionReview 软链路降级（hook/指纹/共识）", () => 
     })
     streamChatMock.mockImplementation(async (
       _c: unknown,
-      messages: Array<{ role: string; content: string }>,
+      _messages: Array<{ role: string; content: unknown }>,
       callbacks: { onToken: (t: string) => void; onDone: () => void },
     ) => {
-      const prompt = messages.map((m) => m.content).join("\n")
-      if (!prompt.includes("最终 JSON")) {
-        callbacks.onToken("阶段分析完成")
-        callbacks.onDone()
-        return
-      }
       callbacks.onToken(JSON.stringify({ score: 9.0, status: "pass", summary: "通过", issues: [] }))
       callbacks.onDone()
     })
@@ -1670,15 +1739,10 @@ describe("runSixDimensionReview 软链路降级（hook/指纹/共识）", () => 
     const emptyModel = { ...llmConfig, model: "" }
     streamChatMock.mockImplementation(async (
       _c: unknown,
-      messages: Array<{ role: string; content: string }>,
+      messages: Array<{ role: string; content: unknown }>,
       callbacks: { onToken: (t: string) => void; onDone: () => void },
     ) => {
-      const prompt = messages.map((m) => m.content).join("\n")
-      if (!prompt.includes("最终 JSON")) {
-        callbacks.onToken("t")
-        callbacks.onDone()
-        return
-      }
+      const prompt = messagesToPrompt(messages)
       if (prompt.includes(SIX_REVIEW_DIMENSIONS.pacing.label)) throw new Error("down")
       callbacks.onToken(JSON.stringify({ score: 9.0, status: "pass", summary: "通过", issues: [] }))
       callbacks.onDone()
@@ -1718,15 +1782,9 @@ describe("W1-04 continuity 机械短路守卫：排除 engine_error / audit_erro
     streamChatMock.mockReset()
     streamChatMock.mockImplementation(async (
       _c: unknown,
-      messages: Array<{ role: string; content: string }>,
+      _messages: Array<{ role: string; content: unknown }>,
       callbacks: { onToken: (t: string) => void; onDone: () => void },
     ) => {
-      const prompt = messages.map((m) => m.content).join("\n")
-      if (!prompt.includes("最终 JSON")) {
-        callbacks.onToken("阶段分析：已执行 LLM continuity 兜底审查。")
-        callbacks.onDone()
-        return
-      }
       callbacks.onToken(JSON.stringify({
         score: 7.5,
         status: "medium",
@@ -1753,7 +1811,7 @@ describe("W1-04 continuity 机械短路守卫：排除 engine_error / audit_erro
       }],
     })
 
-    expect(streamChatMock).toHaveBeenCalledTimes(2)
+    expect(streamChatMock).toHaveBeenCalledTimes(1)
     expect(results.continuity?.model).toBe("test-review-model")
     expect(results.continuity?.model).not.toBe(MECHANICAL_SCORER_LABEL)
     expect(results.continuity?.score).toBe(7.5)
@@ -1775,7 +1833,7 @@ describe("W1-04 continuity 机械短路守卫：排除 engine_error / audit_erro
       }],
     })
 
-    expect(streamChatMock).toHaveBeenCalledTimes(2)
+    expect(streamChatMock).toHaveBeenCalledTimes(1)
     expect(results.continuity?.model).toBe("test-review-model")
     expect(results.continuity?.model).not.toBe(MECHANICAL_SCORER_LABEL)
   })
@@ -1807,7 +1865,7 @@ describe("W1-04 continuity 机械短路守卫：排除 engine_error / audit_erro
       ],
     })
 
-    expect(streamChatMock).toHaveBeenCalledTimes(2)
+    expect(streamChatMock).toHaveBeenCalledTimes(1)
     expect(results.continuity?.model).toBe("test-review-model")
     expect(results.continuity?.model).not.toBe(MECHANICAL_SCORER_LABEL)
   })
@@ -1829,7 +1887,7 @@ describe("W1-04 continuity 机械短路守卫：排除 engine_error / audit_erro
       }],
     })
 
-    expect(streamChatMock).toHaveBeenCalledTimes(2)
+    expect(streamChatMock).toHaveBeenCalledTimes(1)
     expect(metaGapResults.continuity?.model).toBe("test-review-model")
 
     streamChatMock.mockClear()
@@ -1848,7 +1906,7 @@ describe("W1-04 continuity 机械短路守卫：排除 engine_error / audit_erro
       }],
     })
 
-    expect(streamChatMock).toHaveBeenCalledTimes(2)
+    expect(streamChatMock).toHaveBeenCalledTimes(1)
     expect(evidenceGapResults.continuity?.model).toBe("test-review-model")
   })
 })
@@ -2169,8 +2227,8 @@ describe("R2-W09 & R2-REV-004: continuity 机械短路严重度分级 / CED 真�
     expect(results.thrill?.model).toBe("review-dedicated")
     expect(mocks.resolveNovelModelMock).toHaveBeenCalledWith(llmConfig, expect.anything(), "review")
     expect(mocks.resolveNovelModelMock).toHaveBeenCalledWith(llmConfig, expect.anything(), "canon_audit")
-    // 每个维度 2 阶段 × 3 维度 = 6 次 streamChat，全部锁定 temperature=0.15
-    expect(streamChatMock).toHaveBeenCalledTimes(6)
+    // 单步结构化 JSON：每个维度 1 次 × 3 维度 = 3 次 streamChat，全部锁定 temperature=0.15
+    expect(streamChatMock).toHaveBeenCalledTimes(3)
     for (const call of streamChatMock.mock.calls) {
       expect(call[4]).toEqual({
         temperature: 0.15,

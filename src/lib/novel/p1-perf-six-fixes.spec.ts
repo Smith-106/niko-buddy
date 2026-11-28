@@ -404,15 +404,10 @@ describe("ISS-20260713-002 runSixDimensionReview 复用 contextPack", () => {
   beforeEach(() => {
     mocks.buildContextPackMock.mockResolvedValue(injectedPack)
     mocks.streamChatMock.mockImplementation(
-      async (_c: unknown, messages: Array<{ content: string }>, callbacks: StreamCallbacks) => {
-        const prompt = messages.map((m) => m.content).join("\n")
-        if (prompt.includes("最终 JSON")) {
-          callbacks.onToken(
-            JSON.stringify({ score: 8, status: "pass", summary: "ok", issues: [] }),
-          )
-        } else {
-          callbacks.onToken("分析")
-        }
+      async (_c: unknown, _messages: Array<{ content: unknown }>, callbacks: StreamCallbacks) => {
+        callbacks.onToken(
+          JSON.stringify({ score: 8, status: "pass", summary: "ok", issues: [] }),
+        )
         callbacks.onDone()
       },
     )
@@ -421,16 +416,20 @@ describe("ISS-20260713-002 runSixDimensionReview 复用 contextPack", () => {
   it("注入包时跳过 buildContextPack 且 prompt 真实消费注入包", async () => {
     const seenPrompts: string[] = []
     mocks.streamChatMock.mockImplementation(
-      async (_c: unknown, messages: Array<{ content: string }>, callbacks: StreamCallbacks) => {
-        const prompt = messages.map((m) => m.content).join("\n")
-        seenPrompts.push(prompt)
-        if (prompt.includes("最终 JSON")) {
-          callbacks.onToken(
-            JSON.stringify({ score: 8, status: "pass", summary: "ok", issues: [] }),
+      async (_c: unknown, messages: Array<{ content: unknown }>, callbacks: StreamCallbacks) => {
+        const prompt = messages
+          .map((m) =>
+            typeof m.content === "string"
+              ? m.content
+              : Array.isArray(m.content)
+                ? m.content.map((b) => (b && typeof b === "object" && "text" in b ? String((b as { text?: unknown }).text ?? "") : "")).join("")
+                : "",
           )
-        } else {
-          callbacks.onToken("分析")
-        }
+          .join("\n")
+        seenPrompts.push(prompt)
+        callbacks.onToken(
+          JSON.stringify({ score: 8, status: "pass", summary: "ok", issues: [] }),
+        )
         callbacks.onDone()
       },
     )

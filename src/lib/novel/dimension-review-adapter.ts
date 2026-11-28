@@ -59,6 +59,7 @@ import {
   DIM_TO_GATE_TYPE,
   DimParseError,
   formatDimensionThinking,
+  isDimensionJsonParseFailure,
   parseDimensionReviewResult,
   validateDimensionScoreBand,
 } from "./dimension-result-scoring"
@@ -558,6 +559,79 @@ const REVIEW_INTEGRITY_BLOCK = `文本完整性与有效增量核对（仅按本
 - 检查明确对白中的缺失或不配对引号是否造成说话归属、对白与叙述边界混乱，并给出对应原文；引证须保留原文标点与破损引号，不得在引用时擅自补齐或修正缺失的引号。合法的单双引号、嵌套引用、自由间接引语及项目采用的排版习惯不是自动错误；审查只报告，不改正文或预先清洗被评文本。
 - 只有当正文中可定位的事故确实破坏本维判据时才记问题或扣分，并说明其对本维的因果影响；与本维无关的排版、重复或其他发现不得作为本维低分理由。`
 
+export function buildSharedDimensionReviewPrefix(
+  pack: ContextPack,
+  chapterContent: string,
+  options?: {
+    hardInjectEnabled?: boolean
+    contextTokenBudget?: number
+  },
+): string {
+  return `${contextPackToPrompt(pack, options?.contextTokenBudget, { hardInjectEnabled: options?.hardInjectEnabled })}
+
+${REVIEW_INTEGRITY_BLOCK}
+
+评分量程与档位（校准锚点，必须严格遵守）：
+- 量程：0-10 分。严禁按先验习惯区间（如 6-8）打分，必须对照下列档位行为定义给出分数。
+  - 0-4 分：存在硬伤级问题（连贯性破坏、主线偏离、明显语病或逻辑错误），属于未完成/失败段。
+  - 5-6 分：及格线——无硬伤但平淡，检查项多数未兑现或兑现力度弱。
+  - 7-8 分：良级——无硬伤，检查项基本兑现，有阅读价值但缺乏出彩点。
+  - 9-10 分：可发表文学质量——检查项全部兑现且有出彩点（强画面感/叙事节奏/情绪冲击/主题升华），达到出版级参照水准。
+- 出口条款：若本维度所有检查项均通过、且 issues 中没有任何 error/warning 级问题，score 必须 ≥8.5；若打出 <8.5，summary 必须明确列出未兑现的检查项。
+- 举证条款（强制）：每个 issue 的 evidence 字段必须是从下方“章节正文”逐字摘出的原文片段（允许只去空白差异），不得编造、概括或转述；无原文可引的问题必须删除。evidence 为空或经系统校验与正文不匹配时，该 issue 将被忽略且本维度 score 按规则扣减——无举证不给高分。
+- 打分理由：summary 必须引用对应档位的行为定义，说明分数落在该档的原因。${buildStyleExemplarBlock(pack.styleExemplars)}
+
+结构化结果格式：
+{
+  "score": 0.0,
+  "status": "error|high|medium|low|pass",
+  "summary": "本维度审查摘要（须引用档位行为定义；score 为 0-10 一位小数）",
+  "issues": [
+    {
+      "severity": "error|warning|info",
+      "type": "thrill|consistency|pacing|character|continuity|pull（或当前维度 key）",
+      "message": "问题描述",
+      "evidence": "正文片段",
+      "relatedMemory": "相关大纲、记忆或设定",
+      "suggestion": "修改建议",
+      "impact": "对本维度的影响",
+      "rewriteTarget": "建议 AI 修改时定位的原文片段"
+    }
+  ]
+}
+
+章节正文：
+${sliceChapterForReview(chapterContent)}`
+}
+
+export function buildDimensionSpecificPromptSuffix(
+  dimension: SixReviewDimensionDefinition,
+  options?: {
+    goldAnchors?: LiteraryGoldAnchor[]
+    goldReadinessHint?: string
+    skillHookPromptFragments?: readonly string[]
+  },
+): string {
+  const goldExtra = buildGoldScaleReviewBlock(dimension.key, options?.goldAnchors, options?.goldReadinessHint)
+  const hookFragments = (options?.skillHookPromptFragments ?? [])
+    .map((fragment) => fragment.trim())
+    .filter((fragment) => fragment.length > 0 && (!goldExtra || !goldExtra.includes(fragment)))
+  const skillHooksExtra = hookFragments.length > 0 ? `\n${hookFragments.join("\n")}` : ""
+  const universalRulesPrompt = loadReviewUniversalRulesPrompt(dimension.key)
+  const universalRulesSection = universalRulesPrompt ? `\n\n${universalRulesPrompt}` : ""
+  return `六维独立审查维度：${dimension.label}
+审查目标：${dimension.objective}
+
+检查标准：
+${dimension.checks.map((check) => `- ${check}`).join("\n")}
+
+阶段分析要求：
+请在同一轮回复中先逐项列出已核对依据与简要结论（必须对应上方章节正文的逐字证据），再在末尾直接输出最终 JSON 对象（严格遵循上文“结构化结果格式”，\`type\` 优先填写 "${dimension.key}"，JSON 合法无注释，不要用无关说明污染 JSON）。${goldExtra}${skillHooksExtra}${universalRulesSection}
+
+专业工作流：
+${dimension.stages.map((stage, index) => `${index + 1}. ${stage}`).join("\n")}`
+}
+
 export function buildDimensionReviewPrompt(
   pack: ContextPack,
   chapterContent: string,
@@ -575,58 +649,16 @@ export function buildDimensionReviewPrompt(
     contextTokenBudget?: number
   },
 ): string {
-  const goldExtra = buildGoldScaleReviewBlock(dimension.key, options?.goldAnchors, options?.goldReadinessHint)
-  const hookFragments = (options?.skillHookPromptFragments ?? [])
-    .map((fragment) => fragment.trim())
-    .filter((fragment) => fragment.length > 0 && (!goldExtra || !goldExtra.includes(fragment)))
-  const skillHooksExtra = hookFragments.length > 0 ? `\n${hookFragments.join("\n")}` : ""
-  return `${contextPackToPrompt(pack, options?.contextTokenBudget, { hardInjectEnabled: options?.hardInjectEnabled })}
-
-六维独立审查维度：${dimension.label}
-审查目标：${dimension.objective}
-
-专业工作流：
-${dimension.stages.map((stage, index) => `${index + 1}. ${stage}`).join("\n")}
-
-检查标准：
-${dimension.checks.map((check) => `- ${check}`).join("\n")}
-
-${REVIEW_INTEGRITY_BLOCK}
-
-阶段分析要求：
-只输出阶段分析，不要输出结构化对象。必须先列已核对依据，再列阶段结论，并明确问题对应的正文证据。
-
-评分量程与档位（校准锚点，必须严格遵守）：
-- 量程：0-10 分。严禁按先验习惯区间（如 6-8）打分，必须对照下列档位行为定义给出分数。
-  - 0-4 分：存在硬伤级问题（连贯性破坏、主线偏离、明显语病或逻辑错误），属于未完成/失败段。
-  - 5-6 分：及格线——无硬伤但平淡，检查项多数未兑现或兑现力度弱。
-  - 7-8 分：良级——无硬伤，检查项基本兑现，有阅读价值但缺乏出彩点。
-  - 9-10 分：可发表文学质量——检查项全部兑现且有出彩点（强画面感/叙事节奏/情绪冲击/主题升华），达到出版级参照水准。
-- 出口条款：若本维度所有检查项均通过、且 issues 中没有任何 error/warning 级问题，score 必须 ≥8.5；若打出 <8.5，summary 必须明确列出未兑现的检查项。
-- 举证条款（强制）：每个 issue 的 evidence 字段必须是从下方“章节正文”逐字摘出的原文片段（允许只去空白差异），不得编造、概括或转述；无原文可引的问题必须删除。evidence 为空或经系统校验与正文不匹配时，该 issue 将被忽略且本维度 score 按规则扣减——无举证不给高分。
-- 打分理由：summary 必须引用对应档位的行为定义，说明分数落在该档的原因。${buildStyleExemplarBlock(pack.styleExemplars)}${goldExtra}${skillHooksExtra}
-
-结构化结果格式：
-{
-  "score": 0.0,
-  "status": "error|high|medium|low|pass",
-  "summary": "本维度审查摘要（须引用档位行为定义；score 为 0-10 一位小数）",
-  "issues": [
-    {
-      "severity": "error|warning|info",
-      "type": "${dimension.key}",
-      "message": "问题描述",
-      "evidence": "正文片段",
-      "relatedMemory": "相关大纲、记忆或设定",
-      "suggestion": "修改建议",
-      "impact": "对本维度的影响",
-      "rewriteTarget": "建议 AI 修改时定位的原文片段"
-    }
-  ]
-}
-
-章节正文：
-${sliceChapterForReview(chapterContent)}`
+  const sharedPrefix = buildSharedDimensionReviewPrefix(pack, chapterContent, {
+    hardInjectEnabled: options?.hardInjectEnabled,
+    contextTokenBudget: options?.contextTokenBudget,
+  })
+  const dimensionSuffix = buildDimensionSpecificPromptSuffix(dimension, {
+    goldAnchors: options?.goldAnchors,
+    goldReadinessHint: options?.goldReadinessHint,
+    skillHookPromptFragments: options?.skillHookPromptFragments,
+  })
+  return `${sharedPrefix}\n\n${dimensionSuffix}`
 }
 
 /**
@@ -709,30 +741,45 @@ export async function reviewChapterDimension({
   promptCacheKey?: string
 }): Promise<DimensionReviewResult> {
   callbacks.onThinking?.(dimension.key, formatDimensionThinking(dimension, "正在读取上下文..."))
-  const analysisPrompt = buildDimensionReviewPrompt(contextPack, chapterContent, dimension, {
-    goldAnchors: goldAnchors,
-    goldReadinessHint: goldReadinessHint,
-    skillHookPromptFragments: skillHookPromptFragments,
-    // P2-IMP-07: hardInject 渲染门穿参（缺省 undefined → flag 默认 false，零行为变化）。
+  const sharedPrefix = buildSharedDimensionReviewPrefix(contextPack, chapterContent, {
     hardInjectEnabled: novelConfig?.hardInjectEnabled,
     contextTokenBudget,
   })
-  const analysis = await runDimensionStage(
+  const dimensionSuffix = buildDimensionSpecificPromptSuffix(dimension, {
+    goldAnchors,
+    goldReadinessHint,
+    skillHookPromptFragments,
+  })
+  const buildUserBlocks = (suffixText: string): ChatMessage["content"] => [
+    { type: "text", text: `${sharedPrefix}\n\n`, cacheControl: true },
+    { type: "text", text: suffixText },
+  ]
+
+  // 单步结构化 JSON 主路径：一次流式调用同时产出分析与最终 JSON（将 6×2 压缩为 6×1）。
+  const singleStepText = await runDimensionStage(
     llmConfig,
     dimension,
-    analysisPrompt,
+    buildUserBlocks(dimensionSuffix),
     callbacks,
     signal,
     novelConfig,
     reviewSkillsPrompt,
     promptCacheKey,
   )
+  try {
+    return parseDimensionReviewResult(dimension, singleStepText, singleStepText)
+  } catch (err) {
+    if (!isDimensionJsonParseFailure(err) || signal?.aborted) {
+      throw err
+    }
+  }
 
-  const finalPrompt = [
-    analysisPrompt,
+  // 单次降级修复：仅在首轮输出纯分析未附有效 JSON 时触发一次补全，绝不循环重试。
+  const repairSuffix = [
+    dimensionSuffix,
     "",
     "阶段分析结果：",
-    analysis,
+    singleStepText,
     "",
     "最终 JSON：",
     "只输出最终 JSON 对象，不要输出解释、标题或 markdown。",
@@ -740,14 +787,14 @@ export async function reviewChapterDimension({
   const finalText = await runDimensionStage(
     llmConfig,
     dimension,
-    finalPrompt,
+    buildUserBlocks(repairSuffix),
     callbacks,
     signal,
     novelConfig,
     reviewSkillsPrompt,
     promptCacheKey,
   )
-  return parseDimensionReviewResult(dimension, finalText, analysis)
+  return parseDimensionReviewResult(dimension, finalText, singleStepText)
 }
 
 const CED_CONTINUITY_TYPES: ReadonlySet<string> = new Set<ContinuityFindingType>([
@@ -1136,24 +1183,22 @@ export async function runSixDimensionReview({
 async function runDimensionStage(
   llmConfig: LlmConfig,
   dimension: SixReviewDimensionDefinition,
-  userPrompt: string,
+  userPrompt: ChatMessage["content"],
   callbacks: DimensionReviewCallbacks,
   signal?: AbortSignal,
   novelConfig?: NovelConfig,
   reviewSkillsPrompt?: string,
   promptCacheKey?: string,
 ): Promise<string> {
-  const universalRulesPrompt = loadReviewUniversalRulesPrompt(dimension.key)
+  // 保持六维共享的 system 消息逐字节一致（通用审稿角色 + review extra + reviewSkillsPrompt），
+  // 避免逐维度 label / universalRules 破坏 Anthropic 与 OpenAI 跨 6 维前缀缓存命中。
   const baseSystemText = appendTaskExtraSection(
-    `你是专业网文审稿编辑，当前只负责“${dimension.label}”这一项审查。输出必须使用中文。`,
+    "你是专业网文审稿编辑，当前负责对指定维度开展独立审查。输出必须使用中文。",
     resolveTaskExtraPrompt(novelConfig, "review"),
   )
-  const baseWithUniversal = universalRulesPrompt
-    ? `${baseSystemText}\n\n${universalRulesPrompt}`
-    : baseSystemText
   const systemContent = reviewSkillsPrompt?.trim()
-    ? [{ type: "text" as const, text: `${baseWithUniversal}\n\n${reviewSkillsPrompt.trim()}`, cacheControl: true }]
-    : baseWithUniversal
+    ? [{ type: "text" as const, text: `${baseSystemText}\n\n${reviewSkillsPrompt.trim()}`, cacheControl: true }]
+    : baseSystemText
   const messages: ChatMessage[] = [
     {
       role: "system",

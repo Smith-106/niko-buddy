@@ -63,6 +63,78 @@ export class DimParseError extends Error {
   }
 }
 
+function findBalancedJsonClose(text: string, openIndex: number): number {
+  let depth = 0
+  let inString = false
+  let escaped = false
+  for (let i = openIndex; i < text.length; i += 1) {
+    const ch = text[i]!
+    if (inString) {
+      if (escaped) {
+        escaped = false
+      } else if (ch === "\\") {
+        escaped = true
+      } else if (ch === "\"") {
+        inString = false
+      }
+      continue
+    }
+    if (ch === "\"") {
+      inString = true
+      continue
+    }
+    if (ch === "{") {
+      depth += 1
+    } else if (ch === "}") {
+      depth -= 1
+      if (depth === 0) return i
+    }
+  }
+  return -1
+}
+
+function extractLastValidDimensionJson(text: string): Record<string, unknown> | undefined {
+  let lastValid: Record<string, unknown> | undefined
+  let i = 0
+  while (i < text.length) {
+    if (text[i] !== "{") {
+      i += 1
+      continue
+    }
+    const closeIdx = findBalancedJsonClose(text, i)
+    if (closeIdx < 0) {
+      // 前文孤立未闭合 '{' 跳过，继续向后匹配真正的 JSON 起点
+      i += 1
+      continue
+    }
+    const slice = text.slice(i, closeIdx + 1)
+    try {
+      const candidate = JSON.parse(slice) as unknown
+      if (
+        candidate
+        && typeof candidate === "object"
+        && !Array.isArray(candidate)
+        && "score" in candidate
+      ) {
+        lastValid = candidate as Record<string, unknown>
+        i = closeIdx + 1
+        continue
+      }
+    } catch (candidateErr) {
+      if (!(candidateErr instanceof SyntaxError)) {
+        throw candidateErr
+      }
+    }
+    i += 1
+  }
+  return lastValid
+}
+
+export function isDimensionJsonParseFailure(error: unknown): boolean {
+  if (error instanceof DimParseError || error instanceof SyntaxError) return true
+  return error instanceof Error && error.message.includes("审查没有返回 JSON")
+}
+
 export function parseDimensionReviewResult(
   dimension: SixReviewDimensionDefinition,
   finalText: string,
@@ -76,22 +148,45 @@ export function parseDimensionReviewResult(
   // trailing prose) — wrap it in DimParseError so callers can distinguish a
   // parse failure from a runtime/stream failure. Non-SyntaxError throwables
   // are re-thrown unchanged.
-  let parsed: Record<string, unknown>
+  let parsed: Record<string, unknown> | undefined
+  let firstSyntaxError: SyntaxError | undefined
   try {
-    parsed = JSON.parse(jsonMatch[0]) as Record<string, unknown>
+    const greedy = JSON.parse(jsonMatch[0]) as unknown
+    if (
+      greedy
+      && typeof greedy === "object"
+      && !Array.isArray(greedy)
+      && "score" in greedy
+    ) {
+      parsed = greedy as Record<string, unknown>
+    }
   } catch (error) {
     /* v8 ignore next */
-    if (error instanceof SyntaxError) {
-      throw new DimParseError(jsonMatch[0], error.message)
+    if (!(error instanceof SyntaxError)) {
+      throw error
     }
-    throw error
+    firstSyntaxError = error
   }
-  const issues = Array.isArray(parsed.issues) ? parsed.issues : []
+
+  // 单步模式下模型先输出分析文本（可能含孤立 '{' 或无关 JSON 片段）再附末尾 JSON：
+  // 贪婪匹配失败或命中缺 `score` 的无关对象时，向后定位含 `score` 字段的最后一个完整平衡 JSON 对象。
+  if (!parsed) {
+    parsed = extractLastValidDimensionJson(finalText)
+    if (!parsed) {
+      throw new DimParseError(
+        jsonMatch[0],
+        firstSyntaxError?.message ?? "JSON object missing required 'score' field",
+      )
+    }
+  }
+
+  const resolved = parsed!
+  const issues = Array.isArray(resolved.issues) ? resolved.issues : []
   return {
     dimensionKey: dimension.key,
-    score: normalizeScore(parsed.score),
-    status: validateStatus(parsed.status, issues.length),
-    summary: String(parsed.summary || ""),
+    score: normalizeScore(resolved.score),
+    status: validateStatus(resolved.status, issues.length),
+    summary: String(resolved.summary || ""),
     thinking: formatDimensionThinking(dimension, thinking),
     issues: issues.map((item) => normalizeIssue(dimension.key, item as Record<string, unknown>)),
   }
