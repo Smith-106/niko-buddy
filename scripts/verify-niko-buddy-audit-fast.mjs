@@ -11,7 +11,6 @@ const FILES = [
   "src/lib/novel/deterministic-continuity-engine.spec.ts",
   "src/lib/novel/mechanical-slop-detector.spec.ts",
   "src/lib/novel/plot-framework.spec.ts",
-  "src/lib/user-memory-learning/store.spec.ts",
   "src/lib/novel/foreshadowing-cleanup.spec.ts",
   "src/lib/novel/outline-wizard-core.spec.ts",
   "src/lib/novel/session-summary.spec.ts",

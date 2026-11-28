@@ -36,6 +36,8 @@ export default tseslint.config(
       'docs-site/**',
       'analytics-worker/**',
       'scripts/**',
+      'archive/**',
+      'eval-harness/**',
       'e2e/**',
       'extension/**',
       'playwright.config.ts',

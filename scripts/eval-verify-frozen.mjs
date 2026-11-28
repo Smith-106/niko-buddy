@@ -1,7 +1,7 @@
 /**
  * eval-verify-frozen.mjs — 冻结语料只读校验（不写盘、不修改任何状态）。
  *
- * 作用：对 `src/lib/novel/eval/fixtures/frozen/<digest>/` 下的每个冻结快照，
+ * 作用：对 `eval-harness/novel-eval/fixtures/frozen/<digest>/` 下的每个冻结快照，
  * 用与 `scripts/eval-extract-real.mjs` 完全相同的归一化原语
  * `computeCheckpointDigestOf({ cases })` 重算 corpusDigest，并校验：
  *   1. 重算 digest === manifest.json 记录的 `corpusDigest`；
@@ -37,7 +37,7 @@ function resolveFrozenRoot() {
   if (idx !== -1 && process.argv[idx + 1]) {
     return resolve(process.cwd(), process.argv[idx + 1])
   }
-  return resolve(__dirname, "../src/lib/novel/eval/fixtures/frozen")
+  return resolve(__dirname, "../eval-harness/novel-eval/fixtures/frozen")
 }
 
 function loadCases(frozenDir) {

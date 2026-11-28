@@ -18,10 +18,10 @@
  *    为机械存在性界，warning 为提示级（非阻塞），允许存在性误报。
  */
 import { z } from "zod"
-import type { ContextPack } from "../context-engine"
-import type { TemporalFact } from "../temporal-memory"
-import type { CanonFact } from "../canon-graph-client"
-import { resolveCanonicalName } from "../character-cognition"
+import type { ContextPack } from "../../src/lib/novel/context-engine"
+import type { TemporalFact } from "../../src/lib/novel/temporal-memory"
+import type { CanonFact } from "../../src/lib/novel/canon-graph-client"
+import { resolveCanonicalName } from "../../src/lib/novel/character-cognition"
 
 /** 义务三元组候选（从快照/ContextPack 义务类字段抽取）。 */
 export interface ObligationTriple {

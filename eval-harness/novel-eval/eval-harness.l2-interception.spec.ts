@@ -18,8 +18,8 @@ import { readFileSync, existsSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import { runEvalCase } from "./eval-harness"
-import type { ContextPack } from "../context-engine"
-import type { TemporalFact } from "../temporal-memory"
+import type { ContextPack } from "../../src/lib/novel/context-engine"
+import type { TemporalFact } from "../../src/lib/novel/temporal-memory"
 import type { EvalCase, PoisonChunk } from "./eval-schema"
 
 const EVAL_DIR = dirname(fileURLToPath(import.meta.url))

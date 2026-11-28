@@ -4,7 +4,7 @@
 import { describe, it, expect } from "vitest"
 import { computeL1, computeL2, computeL3, aggregate, DEFAULT_THRESHOLDS } from "./eval-metrics"
 import type { AssembledContextView } from "./eval-adapters"
-import type { ContinuityFinding } from "../deterministic-continuity-engine"
+import type { ContinuityFinding } from "../../src/lib/novel/deterministic-continuity-engine"
 
 function view(overrides: Partial<AssembledContextView> = {}): AssembledContextView {
   return {

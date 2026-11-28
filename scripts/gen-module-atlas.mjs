@@ -27,6 +27,17 @@ const RESOLVE_EXTS = [".ts", ".tsx", ".mts", ".json"]
 /** 入口根：运行时真正从这里开始执行。 */
 const ENTRY_FILES = ["src/main.tsx", "src/App.tsx"]
 
+/** Vite 构建期静态别名覆盖（vite.config.ts resolve.alias）：运行时必定接入，不误标未接线。 */
+const VITE_ALIAS_ROOTS = [
+  "src/lib/novel/browser-fs-shim.ts",
+  "src/lib/novel/browser-path-shim.ts",
+  "src/lib/novel/browser-url-shim.ts",
+  "src/lib/novel/browser-crypto-shim.ts",
+]
+
+const RUNTIME_ROOTS = [...ENTRY_FILES, ...VITE_ALIAS_ROOTS]
+const RUNTIME_ROOT_SET = new Set(RUNTIME_ROOTS)
+
 /** 阶段泳道（顺序即视图分层顺序）。 */
 const STAGES = [
   { id: "bootstrap", label: "建项与灵感" },
@@ -113,7 +124,7 @@ function walkSourceFiles(dir, out) {
       walkSourceFiles(full, out)
       continue
     }
-    if (entry.endsWith(".d.ts")) continue
+    if (entry.endsWith(".d.ts") || entry.endsWith(".d.mts")) continue
     if (!SOURCE_EXTS.some((ext) => entry.endsWith(ext))) continue
     if (isTestOrHelperFile(full)) continue
     out.push(full)
@@ -612,7 +623,7 @@ function buildAtlas() {
         collectAll(full)
         continue
       }
-      if (entry.endsWith(".d.ts")) continue
+      if (entry.endsWith(".d.ts") || entry.endsWith(".d.mts")) continue
       if (SOURCE_EXTS.some((ext) => entry.endsWith(ext)) || entry.endsWith(".json")) {
         allFiles.push(full)
       }
@@ -666,7 +677,7 @@ function buildAtlas() {
   }
 
   // 入口可达性 BFS（沿真实消费边 bfsOut 推进，避免纯 barrel 重导出扇出污染可达性）
-  const entryIndexes = ENTRY_FILES.map((rel) => ids.get(join(ROOT, rel))).filter((i) => i !== undefined)
+  const entryIndexes = RUNTIME_ROOTS.map((rel) => ids.get(join(ROOT, rel))).filter((i) => i !== undefined)
   const reachable = new Set(entryIndexes)
   const queue = [...entryIndexes]
   while (queue.length > 0) {
@@ -679,14 +690,15 @@ function buildAtlas() {
   }
 
   const outModules = modules.map((mod, index) => {
+    const isRuntimeRoot = RUNTIME_ROOT_SET.has(mod.rel)
     const record = {
       p: mod.rel,
       s: mod.stage,
       l: mod.loc,
       r: reachable.has(index),
-      o: mod.importers.size === 0 && !ENTRY_FILES.includes(mod.rel),
-      x: mod.importers.size === 0 && mod.specImporters.size > 0,
-      b: mod.importers.size === 0 && mod.viaIndex.size > 0 && mod.specImporters.size === 0,
+      o: mod.importers.size === 0 && !isRuntimeRoot,
+      x: !isRuntimeRoot && mod.importers.size === 0 && mod.specImporters.size > 0,
+      b: !isRuntimeRoot && mod.importers.size === 0 && mod.viaIndex.size > 0 && mod.specImporters.size === 0,
       i: [...mod.out].sort((a, b) => a - b),
     }
     if (mod.externals.size > 0) record.e = [...mod.externals].sort()
