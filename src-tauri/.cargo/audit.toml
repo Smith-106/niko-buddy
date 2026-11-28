@@ -1,0 +1,23 @@
+# RustSec audit configuration for Niko Buddy (src-tauri).
+# Policy: NEVER ignore direct vulnerabilities or patchable transitive advisories.
+# Only upstream-locked transitive advisories that cannot be resolved without
+# upstream crate releases (reviewed 2026-11-29; next review 2027-02-28) are listed.
+
+[advisories]
+ignore = [
+  # Transitive zip pins:
+  # - docx-rs 0.4.22 pins zip 8.6.0 (upgraded from legacy zip 0.6.6)
+  # - tauri-plugin-updater 2.x pins zip 4.6.1
+  # Note: Direct application usage in Cargo.toml is upgraded to zip >= 9.x (9.1.2).
+  "RUSTSEC-2026-0367",
+  "RUSTSEC-2026-0368",
+  "RUSTSEC-2026-0369",
+  "RUSTSEC-2026-0429",
+  "RUSTSEC-2026-0545",
+  "RUSTSEC-2026-0548",
+
+  # Transitive quick-xml pins:
+  # - plist 1.9.0 / tauri-utils 2.9.x pin quick-xml 0.39.4 (docx-rs now uses quick-xml 0.41.0)
+  "RUSTSEC-2026-0194",
+  "RUSTSEC-2026-0195",
+]

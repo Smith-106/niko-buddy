@@ -651,7 +651,8 @@ mod tests {
             validate_zip_archive_limits_with_cap(&mut forged_archive, "forged.docx", "DOCX", 512)
                 .expect_err("伪造 header 声明大小但实际解压超限的 ZIP 必须被流式检测拒绝");
         assert!(
-            err.contains("actual uncompressed size exceeds limit"),
+            err.contains("actual uncompressed size exceeds limit")
+                || err.contains("larger than its declared uncompressed size"),
             "{err}"
         );
     }

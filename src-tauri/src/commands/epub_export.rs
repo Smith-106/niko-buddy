@@ -365,7 +365,10 @@ mod tests {
         let file = std::fs::File::open(&path).unwrap();
         let mut zip = zip::ZipArchive::new(file).unwrap();
         assert_eq!(zip.len(), 6); // mimetype + container + opf + nav + 2 章
-        let mut names: Vec<String> = zip.file_names().map(|s| s.to_string()).collect();
+        let mut names: Vec<String> = zip
+            .file_names()
+            .map(|res| res.unwrap().into_owned())
+            .collect();
         assert_eq!(names[0], "mimetype");
         assert_eq!(
             zip.by_index(0).unwrap().compression(),

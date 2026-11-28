@@ -268,8 +268,8 @@ const MAX_TOTAL_OFFICE_UNPACK_BYTES: u64 = 256 * 1024 * 1024;
 
 /// 流式有界读取单个 ZIP 条目：绝不轻信 header 中的 `entry.size()` 预分配，
 /// 同时校验单条目上限与累计解压总字节上限。
-fn read_zip_entry_bounded(
-    entry: &mut zip::read::ZipFile<'_>,
+fn read_zip_entry_bounded<R: Read>(
+    entry: &mut zip::read::ZipFile<'_, R>,
     entry_name: &str,
     per_entry_limit: u64,
     total_read: &mut u64,
@@ -307,11 +307,12 @@ fn build_pptx_media_slide_map(
     // borrow while reading. The clone is cheap (just file names).
     let rels_paths: Vec<String> = archive
         .file_names()
-        .filter(|n| {
-            // ppt/slides/_rels/slide<N>.xml.rels
-            n.starts_with("ppt/slides/_rels/slide") && n.ends_with(".xml.rels")
+        .filter_map(|res| {
+            res.ok()
+                // ppt/slides/_rels/slide<N>.xml.rels
+                .filter(|n| n.starts_with("ppt/slides/_rels/slide") && n.ends_with(".xml.rels"))
+                .map(|n| n.into_owned())
         })
-        .map(String::from)
         .collect();
 
     for rels_path in rels_paths {
@@ -596,9 +597,10 @@ pub fn extract_and_save_office_images(
 
     let mut total_unpacked_bytes: u64 = 0;
 
-    let is_pptx = archive
-        .file_names()
-        .any(|n| n == "ppt/presentation.xml" || n.starts_with("ppt/slides/slide"));
+    let is_pptx = archive.file_names().any(|res| {
+        res.ok()
+            .is_some_and(|n| n == "ppt/presentation.xml" || n.starts_with("ppt/slides/slide"))
+    });
     let media_to_slide = if is_pptx {
         build_pptx_media_slide_map(&mut archive, &mut total_unpacked_bytes)?
     } else {
@@ -610,7 +612,7 @@ pub fn extract_and_save_office_images(
             archive
                 .by_index_raw(*i)
                 .ok()
-                .map(|f| is_media_path(f.name()))
+                .and_then(|f| f.name().ok().map(|n| is_media_path(&n)))
                 .unwrap_or(false)
         })
         .collect();
@@ -628,7 +630,9 @@ pub fn extract_and_save_office_images(
                 continue;
             }
         };
-        let entry_name = entry.name().to_string();
+        let Ok(entry_name) = entry.name().map(|n| n.into_owned()) else {
+            continue;
+        };
         processed += 1;
         // ③-11：每个媒体条目发一次进度（current=已处理条目数, total=媒体条目总数）。
         if let Some(app) = app {

@@ -93,7 +93,10 @@ fn read_bundle_entries(bundle_path: &Path) -> Result<(BundleEntries, u64), Strin
         if entry.is_dir() {
             continue;
         }
-        let raw_name = entry.name().to_string();
+        let raw_name = entry
+            .name()
+            .map_err(|e| format!("[skill_bundle] invalid entry name #{index}: {e}"))?
+            .into_owned();
         validate_entry_name(&raw_name)?;
         let basename = raw_name.rsplit('/').next().unwrap_or(&raw_name);
         if basename.eq_ignore_ascii_case(SKILL_BUNDLE_REVIEW_RECEIPT_FILE) {

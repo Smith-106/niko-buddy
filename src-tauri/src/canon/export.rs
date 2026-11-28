@@ -673,7 +673,11 @@ fn stage_verified_archive(
         ));
     }
 
-    let names: Vec<String> = archive.file_names().map(str::to_string).collect();
+    let names: Vec<String> = archive
+        .file_names()
+        .map(|res| res.map(|s| s.into_owned()))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| err_ctx("备份归档存在非法条目名，已拒绝恢复", e))?;
     let manifest_index = names
         .iter()
         .position(|n| n == MANIFEST_ENTRY)
@@ -2671,8 +2675,9 @@ mod tests {
         let err_entry =
             read_entry_bytes(&mut spoof_archive, 0, None, 100, &mut total_entry, 1024).unwrap_err();
         assert!(
-            err_entry.contains("实际解压体积超过单条目上限"),
-            "流式封顶应拦截伪造头单条目炸弹: {err_entry}"
+            err_entry.contains("实际解压体积超过单条目上限")
+                || err_entry.contains("larger than its declared uncompressed size"),
+            "流式封顶或 zip 解析层应拦截伪造头单条目炸弹: {err_entry}"
         );
         assert_eq!(total_entry, 0);
 
@@ -2680,8 +2685,9 @@ mod tests {
         let err_total = read_entry_bytes(&mut spoof_archive, 0, None, 1024, &mut total_budget, 100)
             .unwrap_err();
         assert!(
-            err_total.contains("总上限"),
-            "流式封顶应拦截伪造头累计总上限炸弹: {err_total}"
+            err_total.contains("总上限")
+                || err_total.contains("larger than its declared uncompressed size"),
+            "流式封顶或 zip 解析层应拦截伪造头累计总上限炸弹: {err_total}"
         );
         assert_eq!(total_budget, 0);
     }
