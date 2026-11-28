@@ -63,6 +63,7 @@ src/test-helpers/*
 !/docs/p5/
 !/docs/generated/
 !/docs/architecture/
+!/docs/uat/
 !/docs/anchors/
 !/docs/history/
 !/docs/.gitkeep
