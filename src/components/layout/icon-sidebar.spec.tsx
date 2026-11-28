@@ -127,7 +127,8 @@ afterEach(() => {
 beforeEach(() => {
   setupDomGlobals()
   vi.clearAllMocks()
-  // 交互用例沿用全展开（批5首刷默认折叠由 nav-items.spec 覆盖，避免 11 个点击用例重写）。
+  // 既有全分组交互用例显式切到高级模式 + 全展开；默认作家模式由下方 S3-PR1 专项用例覆盖。
+  localStorage.setItem("niko-buddy-nav-mode", "advanced")
   localStorage.setItem("niko-buddy-nav-collapsed-groups", JSON.stringify([]))
   mocks.wikiState.activeView = "wiki"
   mocks.wikiState.selectedFile = null
@@ -558,5 +559,44 @@ describe("IconSidebar", () => {
     expect(document.querySelector('[data-fanfic-merge-entry="true"]')).toBeNull()
     fireEvent.click(entry)
     expect(await screen.findByText("novel.coverWorkbench.title")).toBeTruthy()
+  })
+})
+
+describe("作家模式 / 高级模式 视图分层（S3-PR1）", () => {
+  it("默认首刷为作家模式：仅露出 6 项核心入口并可一键切换高级模式", () => {
+    localStorage.clear()
+    mocks.wikiState.activeView = "wiki"
+    renderSidebar()
+
+    const coreButtons = document.querySelectorAll('[data-writer-core="true"]')
+    expect(coreButtons).toHaveLength(6)
+    expect(document.querySelectorAll("[data-nav-group]")).toHaveLength(0)
+
+    for (const view of ["director", "wiki", "sources", "reviewCenter", "antigravityAcp", "backupExport"]) {
+      expect(document.querySelector(`[data-view="${view}"]`), view).toBeTruthy()
+    }
+    expect(document.querySelector('[data-view="workbench"]')).toBeNull()
+    expect(document.querySelector('[data-view="diagnosticsCenter"]')).toBeNull()
+
+    const toggle = screen.getByTestId("nav-mode-toggle")
+    expect(toggle.getAttribute("aria-pressed")).toBe("false")
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute("aria-pressed")).toBe("true")
+    expect(localStorage.getItem("niko-buddy-nav-mode")).toBe("advanced")
+    expect(document.querySelectorAll("[data-nav-group]")).toHaveLength(6)
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute("aria-pressed")).toBe("false")
+    expect(localStorage.getItem("niko-buddy-nav-mode")).toBe("writer")
+    expect(document.querySelectorAll("[data-nav-group]")).toHaveLength(0)
+  })
+
+  it("作家模式下若程序切到高级视图，侧栏补齐当前高亮入口不丢失位置感", () => {
+    localStorage.clear()
+    mocks.wikiState.activeView = "diagnosticsCenter"
+    renderSidebar()
+    expect(document.querySelector('[data-view="diagnosticsCenter"]')).toBeTruthy()
+    mocks.wikiState.activeView = "wiki"
   })
 })

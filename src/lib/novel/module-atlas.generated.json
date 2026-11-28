@@ -91,13 +91,13 @@
   "specOnly": 176,
   "barrelOnly": 0,
   "edges": 5000,
-  "loc": 336335
+  "loc": 336507
  },
  "modules": [
   {
    "p": "src/App.tsx",
    "s": 18,
-   "l": 239,
+   "l": 268,
    "r": true,
    "o": false,
    "x": false,
@@ -1750,7 +1750,7 @@
   {
    "p": "src/components/layout/icon-sidebar.tsx",
    "s": 16,
-   "l": 364,
+   "l": 450,
    "r": true,
    "o": false,
    "x": false,
@@ -1870,7 +1870,7 @@
   {
    "p": "src/components/layout/nav-items.ts",
    "s": 16,
-   "l": 159,
+   "l": 191,
    "r": true,
    "o": false,
    "x": false,
@@ -2647,7 +2647,7 @@
   {
    "p": "src/components/novel/autonomous-incubator-dialog.tsx",
    "s": 16,
-   "l": 489,
+   "l": 492,
    "r": true,
    "o": false,
    "x": false,
@@ -8429,7 +8429,7 @@
   {
    "p": "src/lib/format-operation-error.ts",
    "s": 18,
-   "l": 48,
+   "l": 70,
    "r": true,
    "o": false,
    "x": false,
