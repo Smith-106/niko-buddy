@@ -22,6 +22,8 @@ import type { ForeshadowingStore } from "@/lib/novel"
  */
 export function useGraphData() {
   const { t } = useTranslation()
+  const tRef = useRef(t)
+  tRef.current = t
   const project = useWikiStore((s) => s.project)
   const dataVersion = useWikiStore((s) => s.dataVersion)
   const setRefreshGraph = useWikiStore((s) => s.setRefreshGraph)
@@ -50,7 +52,7 @@ export function useGraphData() {
       setKnowledgeGaps(detectKnowledgeGaps(result.nodes, result.edges, result.communities))
       lastLoadedVersion.current = useWikiStore.getState().dataVersion
     } catch (err) {
-      const message = err instanceof Error ? err.message : t("graph.buildFailed")
+      const message = err instanceof Error ? err.message : tRef.current("graph.buildFailed")
       setError(message)
     } finally {
       setLoading(false)

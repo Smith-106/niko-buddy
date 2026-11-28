@@ -56,8 +56,10 @@ vi.mock("@milkdown/react", async () => {
       React.createElement(React.Fragment, null, children),
     Milkdown: () => React.createElement("div", { "data-testid": "milkdown-root" }),
     useEditor: (factory: (root: HTMLElement) => unknown) => {
+      const factoryRef = React.useRef(factory)
+      factoryRef.current = factory
       React.useEffect(() => {
-        factory(document.createElement("div"))
+        factoryRef.current(document.createElement("div"))
       }, [])
       return { status: "created" }
     },

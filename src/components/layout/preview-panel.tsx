@@ -122,6 +122,8 @@ export interface PreviewPanelProps {
 
 export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "", writeGateRef }: PreviewPanelProps) {
   const { t } = useTranslation()
+  const tRef = useRef(t)
+  tRef.current = t
   const project = useWikiStore((s) => s.project)
   const selectedFile = useWikiStore((s) => s.selectedFile)
   const selectedTrashItem = useWikiStore((s) => s.selectedTrashItem)
@@ -653,7 +655,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
         try {
           content = await readFile(selectedFile)
         } catch (error) {
-          errorMessage = formatOperationError(t, error)
+          errorMessage = formatOperationError(tRef.current, error)
         }
         if (!isCurrentRead()) return
         // 盘上事实先同步 refs/路径快照；恢复输入仍是 dirty，绝不把错误文本当正文。
@@ -686,7 +688,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
       else await install()
     }
     void load().catch((error: unknown) => {
-      if (isCurrentRead()) setSaveStatus(formatOperationError(t, error))
+      if (isCurrentRead()) setSaveStatus(formatOperationError(tRef.current, error))
     })
     return cancelRead
   }, [selectedFile, adoptionRefreshToken, adoptionRefreshPath, recoveryReloadToken, observedSeqFor, setFileContent, setLoadedFilePath, setTitleInput, releaseOwnAdoption, restoreRecovery, writeCoordinator])
@@ -694,6 +696,8 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
   // 真正的卸载清理：依赖必须为空。若挂在 [flushChapterBeforeLeave] 上，任何让该回调换新
   // （例如终稿保存阶段变化）都会把“依赖变化”当成卸载，从而在终稿写入期间意外 flush 脏缓冲。
   useEffect(() => {
+    const adoptionStarts = adoptionStartsRef.current
+    const writeOwner = writeOwnerRef.current
     return () => {
       const currentFile = selectedFileRef.current
       if (currentFile && isChapterPath(currentFile)) {
@@ -705,10 +709,10 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
       for (const waiter of waiters) waiter.resolve()
       // begin 已同步保留快照；不能在成功采纳消费快照后又用旧 cleanup 把旧正文加回来。
       // 先前准入 I/O 落定后才移交/释放准备态 lease；writing/read 则由协调器延后终结。
-      for (const [lease, record] of adoptionStartsRef.current) {
+      for (const [lease, record] of adoptionStarts) {
         record.handedOff = true
         // 真正确认的调用方拥有 lease；布局卸载只终止本实例的输入观察。
-        if (lease.owner === writeOwnerRef.current) {
+        if (lease.owner === writeOwner) {
           void record.admittedTail.then(() => releaseOwnAdoption(undefined, lease))
         }
       }
@@ -1146,9 +1150,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
     chapterHeader,
     chapterNumber,
     chapterDisplayTitle,
-    chapterTitleDraft,
     commitChapter,
-    fileContent,
     normalizeChapterTitleInput,
     observedSeqFor,
     restoreRecovery,
@@ -1350,7 +1352,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
     } finally {
       if (mountedRef.current) setIsSavingFinal(false)
     }
-  }, [chapterFrontmatter, commitChapter, fileContent, observedSeqFor, project, selectedFile, setFinalChapterSave, t, writeCoordinator])
+  }, [chapterFrontmatter, commitChapter, observedSeqFor, project, selectedFile, setFinalChapterSave, t, writeCoordinator])
 
   const handleReingest = useCallback(async () => {
     /* v8 ignore next */
@@ -1477,7 +1479,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
     if (mountedRef.current && selectedFileRef.current !== null && normalizePath(selectedFileRef.current) === normalizePath(path)) {
       setFileContent(formatted)
     }
-  }, [bumpDataVersion, canFormatWriting, clearFinalChapterSaveForPath, fileContent, observedSeqFor, selectedFile, setFileContent, t, writeCoordinator])
+  }, [bumpDataVersion, canFormatWriting, clearFinalChapterSaveForPath, observedSeqFor, selectedFile, setFileContent, t, writeCoordinator])
 
   const handleIngestOutline = useCallback(() => {
     /* v8 ignore next */
@@ -1994,7 +1996,7 @@ export function PreviewPanel({ adoptionRefreshToken = 0, adoptionRefreshPath = "
       selectionActionInFlightRef.current = false
       if (mountedRef.current) setSelectionActionPending(false)
     }
-  }, [project])
+  }, [project, t])
 
   const handleApplySelectionTransform = useCallback(() => {
     if (!selectionTransformSelection || !selectionTransformCandidateContent) return

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { createBlankProjectDeAiSkill, deleteProjectDeAiSkill, getAllDeAiSkills, isDeAiSkillConfigCorruptError, loadDeAiSkillConfig, recreateDeAiSkillConfig, resetBuiltInDeAiSkill, restoreDeAiSkillConfigFromBackup, saveDeAiSkillConfig, setDeAiSkillEnabled, setDefaultDeAiSkill, updateDeAiSkill, deAiSkillToUserSkill, SKILL_KIND_LABELS, SKILL_MODE_LABELS, SKILL_STAGE_LABELS } from "@/lib/novel"
 import type { DeAiSkill, DeAiSkillConfig } from "@/lib/novel"
@@ -47,6 +47,8 @@ function useSkillLibraryConfig(
 ) {
   const [config, setConfig] = useState<DeAiSkillConfig | null>(null)
   const [loadError, setLoadError] = useState("")
+  const selectedSkillIdRef = useRef(selectedSkillId)
+  selectedSkillIdRef.current = selectedSkillId
 
   useEffect(() => {
     let cancelled = false
@@ -56,7 +58,7 @@ function useSkillLibraryConfig(
       .then((loaded) => {
         if (cancelled) return
         setConfig(loaded)
-        setSelectedSkillId(resolveInitialSkillId(loaded, selectedSkillId))
+        setSelectedSkillId(resolveInitialSkillId(loaded, selectedSkillIdRef.current))
       })
       .catch((error) => {
         if (cancelled) return
@@ -66,7 +68,7 @@ function useSkillLibraryConfig(
     return () => {
       cancelled = true
     }
-  }, [dataVersion, projectPath])
+  }, [dataVersion, projectPath, setSelectedSkillId])
 
   return { config, setConfig, loadError, setLoadError }
 }
@@ -246,20 +248,27 @@ export function SkillLibraryView() {
     return () => window.removeEventListener("beforeunload", handleBeforeUnload)
   }, [draftDirty])
 
+  const selectedSkillRef = useRef(selectedSkill)
+  selectedSkillRef.current = selectedSkill
+  const selectedSkillSyncKey = selectedSkill
+    ? `${selectedSkill.id}\0${selectedSkill.name}\0${selectedSkill.description}\0${selectedSkill.content}`
+    : ""
+
   useEffect(() => {
-    if (!selectedSkill) {
+    const skill = selectedSkillRef.current
+    if (!skill) {
       setDraftName("")
       setDraftDescription("")
       setDraftContent("")
       setDraftDirty(false)
       return
     }
-    setDraftName(selectedSkill.name)
-    setDraftDescription(selectedSkill.description)
-    setDraftContent(selectedSkill.content)
+    setDraftName(skill.name)
+    setDraftDescription(skill.description)
+    setDraftContent(skill.content)
     setMessage("")
     setDraftDirty(false)
-  }, [selectedSkill?.id, selectedSkill?.name, selectedSkill?.description, selectedSkill?.content])
+  }, [selectedSkillSyncKey, setDraftDirty])
 
   function updateDraftDirty(name: string, description: string, content: string) {
     setDraftDirty(selectedSkill ? hasSkillDraftChanged(selectedSkill, name, description, content) : false)
@@ -387,17 +396,20 @@ export function SkillLibraryView() {
     }
   }
 
+  const handleSaveSkillRef = useRef(handleSaveSkill)
+  handleSaveSkillRef.current = handleSaveSkill
+
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
       if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return
       event.preventDefault()
       if (canSaveDraft) {
-        void handleSaveSkill()
+        void handleSaveSkillRef.current()
       }
     }
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
-  }, [canSaveDraft, config, draftContent, draftDescription, draftName, selectedSkill?.id])
+  }, [canSaveDraft])
 
   return (
     <div data-testid="skill-library-view" className="flex h-full flex-col overflow-hidden">

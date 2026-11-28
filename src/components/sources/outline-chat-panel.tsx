@@ -245,7 +245,7 @@ export function OutlineChatPanel({ onClose }: { onClose: () => void }) {
   }, [loaded, loadFromDisk])
 
   const activeConv = conversations.find((c) => c.id === activeConversationId)
-  const activeMessages = activeConv?.messages ?? []
+  const activeMessages = useMemo(() => activeConv?.messages ?? [], [activeConv?.messages])
 
   const [saveStatus, setSaveStatus] = useState("")
   const [copied, setCopied] = useState<string | null>(null)

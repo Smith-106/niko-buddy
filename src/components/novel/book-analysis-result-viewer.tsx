@@ -3,7 +3,7 @@
  * 显示提取的角色列表和生成的 Skills
  */
 
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle } from "@radix-ui/react-dialog"
 import { Button } from "@/components/ui/button"
@@ -55,14 +55,18 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
   //   导致"再次提取"后 UI 看不到 personalityProfile 变化。
   //   这里改成：characters / skills 始终从 task 派生（task 是 source of truth），
   //   metadata 优先用 result.metadata（保持旧 UX），其次 task.metadata 兜底。
-  const effectiveResult = task
-    ? {
-        metadata: result?.metadata ?? task.metadata,
-        characters: task.characters ?? [],
-        skills: task.skills ?? [],
-        styleProfile: task.styleProfile ?? result?.styleProfile,
-      }
-    : result
+  const effectiveResult = useMemo(
+    () =>
+      task
+        ? {
+            metadata: result?.metadata ?? task.metadata,
+            characters: task.characters ?? [],
+            skills: task.skills ?? [],
+            styleProfile: task.styleProfile ?? result?.styleProfile,
+          }
+        : result,
+    [result, task],
+  )
 
   useEffect(() => {
     if (effectiveResult) {

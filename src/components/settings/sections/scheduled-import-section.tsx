@@ -53,7 +53,7 @@ export function ScheduledImportSection({ draft, setDraft }: Props) {
     } finally {
       setIsScanning(false)
     }
-  }, [project, draft.scheduledImportPath, isScanning])
+  }, [project, draft.scheduledImportPath, isScanning, t])
 
   const lastScanDate = scheduledImportConfig.lastScan
     ? new Date(scheduledImportConfig.lastScan).toLocaleString()

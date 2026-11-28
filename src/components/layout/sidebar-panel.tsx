@@ -290,6 +290,9 @@ export function SidebarPanel() {
     setInputTitle("")
   }
 
+  const handleCreateNextChapterRef = useRef(handleCreateNextChapter)
+  handleCreateNextChapterRef.current = handleCreateNextChapter
+
   // 空态「新建章节」跨面板触发：nonce +1 即复用已有创建链路（含编号/落盘/选中）。
   useEffect(() => {
     if (chapterCreateSeen.current === chapterCreateNonce) return
@@ -297,7 +300,7 @@ export function SidebarPanel() {
     chapterCreateSeen.current = chapterCreateNonce
     if (!project) return
     if (firstMount && chapterCreateNonce === 0) return
-    void handleCreateNextChapter()
+    void handleCreateNextChapterRef.current()
   }, [chapterCreateNonce, project])
 
   const inputPlaceholder = pendingCreate?.kind === "outline"

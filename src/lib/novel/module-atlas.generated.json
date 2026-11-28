@@ -91,7 +91,7 @@
   "specOnly": 176,
   "barrelOnly": 0,
   "edges": 5002,
-  "loc": 337044
+  "loc": 337135
  },
  "modules": [
   {
@@ -205,7 +205,7 @@
   {
    "p": "src/components/backup/CloudBackupPanel.tsx",
    "s": 16,
-   "l": 894,
+   "l": 896,
    "r": true,
    "o": false,
    "x": false,
@@ -329,7 +329,7 @@
   {
    "p": "src/components/canon-editor/canon-facts-known-by-panel.tsx",
    "s": 16,
-   "l": 304,
+   "l": 305,
    "r": true,
    "o": false,
    "x": false,
@@ -360,7 +360,7 @@
   {
    "p": "src/components/canon-editor/canon-revision-viewer.tsx",
    "s": 16,
-   "l": 365,
+   "l": 366,
    "r": true,
    "o": false,
    "x": false,
@@ -712,7 +712,7 @@
   {
    "p": "src/components/chat/chat-panel.tsx",
    "s": 16,
-   "l": 1332,
+   "l": 1329,
    "r": true,
    "o": false,
    "x": false,
@@ -1097,7 +1097,7 @@
   {
    "p": "src/components/editor/wiki-editor.tsx",
    "s": 16,
-   "l": 548,
+   "l": 554,
    "r": true,
    "o": false,
    "x": false,
@@ -1203,7 +1203,7 @@
   {
    "p": "src/components/gate/ConfirmGateDialog.tsx",
    "s": 16,
-   "l": 319,
+   "l": 320,
    "r": true,
    "o": false,
    "x": false,
@@ -1239,7 +1239,7 @@
   {
    "p": "src/components/graph/document-graph-view.tsx",
    "s": 16,
-   "l": 614,
+   "l": 619,
    "r": true,
    "o": false,
    "x": false,
@@ -1310,7 +1310,7 @@
   {
    "p": "src/components/graph/graph-view.tsx",
    "s": 16,
-   "l": 1426,
+   "l": 1428,
    "r": true,
    "o": false,
    "x": false,
@@ -1424,7 +1424,7 @@
   {
    "p": "src/components/graph/use-graph-data.ts",
    "s": 16,
-   "l": 90,
+   "l": 92,
    "r": false,
    "o": true,
    "x": true,
@@ -1555,7 +1555,7 @@
   {
    "p": "src/components/layout/book-analysis-sidebar-panel.tsx",
    "s": 16,
-   "l": 382,
+   "l": 385,
    "r": true,
    "o": false,
    "x": false,
@@ -1995,7 +1995,7 @@
   {
    "p": "src/components/layout/preview-panel.tsx",
    "s": 16,
-   "l": 2275,
+   "l": 2277,
    "r": true,
    "o": false,
    "x": false,
@@ -2107,7 +2107,7 @@
   {
    "p": "src/components/layout/sidebar-panel.tsx",
    "s": 16,
-   "l": 762,
+   "l": 765,
    "r": true,
    "o": false,
    "x": false,
@@ -2805,7 +2805,7 @@
   {
    "p": "src/components/novel/book-analysis-result-viewer.tsx",
    "s": 16,
-   "l": 995,
+   "l": 999,
    "r": true,
    "o": false,
    "x": false,
@@ -3004,7 +3004,7 @@
   {
    "p": "src/components/novel/character-aura-panels.tsx",
    "s": 16,
-   "l": 464,
+   "l": 470,
    "r": true,
    "o": false,
    "x": false,
@@ -3027,7 +3027,7 @@
   {
    "p": "src/components/novel/character-aura-view.tsx",
    "s": 16,
-   "l": 658,
+   "l": 667,
    "r": true,
    "o": false,
    "x": false,
@@ -3107,7 +3107,7 @@
   {
    "p": "src/components/novel/cognition-panel.tsx",
    "s": 16,
-   "l": 265,
+   "l": 267,
    "r": true,
    "o": false,
    "x": false,
@@ -3376,7 +3376,7 @@
   {
    "p": "src/components/novel/de-ai-skill-editor.tsx",
    "s": 16,
-   "l": 639,
+   "l": 645,
    "r": true,
    "o": false,
    "x": false,
@@ -3941,7 +3941,7 @@
   {
    "p": "src/components/novel/memory-center-view.tsx",
    "s": 16,
-   "l": 741,
+   "l": 742,
    "r": true,
    "o": false,
    "x": false,
@@ -4387,7 +4387,7 @@
   {
    "p": "src/components/novel/story-simulation/history-results-modal.tsx",
    "s": 16,
-   "l": 230,
+   "l": 232,
    "r": true,
    "o": false,
    "x": false,
@@ -5051,7 +5051,7 @@
   {
    "p": "src/components/review/review-view.tsx",
    "s": 16,
-   "l": 1283,
+   "l": 1285,
    "r": true,
    "o": false,
    "x": false,
@@ -5441,7 +5441,7 @@
   {
    "p": "src/components/settings/sections/llm-provider-cli-pills.tsx",
    "s": 16,
-   "l": 475,
+   "l": 481,
    "r": true,
    "o": false,
    "x": false,
@@ -5990,7 +5990,7 @@
   {
    "p": "src/components/settings/settings-view.tsx",
    "s": 16,
-   "l": 764,
+   "l": 765,
    "r": true,
    "o": false,
    "x": false,
@@ -6129,7 +6129,7 @@
   {
    "p": "src/components/skill-library/skill-library-view.tsx",
    "s": 16,
-   "l": 598,
+   "l": 610,
    "r": true,
    "o": false,
    "x": false,
@@ -6201,7 +6201,7 @@
   {
    "p": "src/components/skill-library/writing-skill-library-view.tsx",
    "s": 16,
-   "l": 775,
+   "l": 782,
    "r": true,
    "o": false,
    "x": false,
@@ -6227,7 +6227,7 @@
   {
    "p": "src/components/skill-library/writing-skill-sidebar-panel.tsx",
    "s": 16,
-   "l": 436,
+   "l": 439,
    "r": true,
    "o": false,
    "x": false,
@@ -6268,7 +6268,7 @@
   {
    "p": "src/components/skills/SkillBundleImportDialog.tsx",
    "s": 16,
-   "l": 265,
+   "l": 267,
    "r": true,
    "o": false,
    "x": false,
@@ -6441,7 +6441,7 @@
   {
    "p": "src/components/timemachine/SnapshotTimeline.tsx",
    "s": 16,
-   "l": 306,
+   "l": 308,
    "r": true,
    "o": false,
    "x": false,
@@ -19063,7 +19063,7 @@
   {
    "p": "src/lib/toast.tsx",
    "s": 18,
-   "l": 200,
+   "l": 201,
    "r": true,
    "o": false,
    "x": false,

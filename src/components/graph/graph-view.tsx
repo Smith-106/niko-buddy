@@ -114,6 +114,8 @@ function SigmaThemeSync({ colorsRef, isDark }: { colorsRef: { current: SigmaThem
 
 export function GraphView() {
   const { t } = useTranslation()
+  const tRef = useRef(t)
+  tRef.current = t
   const novelMode = useWikiStore((s) => s.novelMode)
   const project = useWikiStore((s) => s.project)
   const dataVersion = useWikiStore((s) => s.dataVersion)
@@ -281,7 +283,7 @@ export function GraphView() {
     } catch (err) {
       if (loadGraphGenRef.current !== gen) return
       // R4 共识（glm+qwen）: 原错误页直接渲染原始 err.message，未按「本地化引导 + 原始诊断」。
-      setError(`${t("graph.buildFailed")}：${toErrorMessage(err)}`)
+      setError(`${tRef.current("graph.buildFailed")}：${toErrorMessage(err)}`)
     } finally {
       if (loadGraphGenRef.current === gen) setLoading(false)
     }
@@ -382,7 +384,7 @@ export function GraphView() {
       focusCamera(nodeId)
       void handleNodeClick(nodeId)
     },
-    [handleNodeClick],
+    [focusCamera, handleNodeClick],
   )
 
   // 点击画布空白处取消选中，恢复全局视图。
@@ -406,7 +408,7 @@ export function GraphView() {
         console.error("Failed to open wiki page:", err)
       })
     },
-    [nodes, openNodeFile, setHighlightedNodes],
+    [focusCamera, nodes, openNodeFile, setHighlightedNodes],
   )
 
   const handleNodeDoubleClick = useCallback(
@@ -449,7 +451,7 @@ export function GraphView() {
       setEditStatus(null)
       setNodeMenu(null)
     },
-    [project],
+    [project, t],
   )
 
   const handleOpenNodeProfilePage = useCallback(
@@ -544,7 +546,7 @@ export function GraphView() {
     setHighlightedNodes(new Set())
     setNodeMenu(null)
     setSigmaKey((current) => current + 1)
-  }, [graphMode])
+  }, [graphMode, setHighlightedNodes])
 
   // Count nodes by type for legend
   const typeCounts = useMemo(
@@ -743,7 +745,7 @@ export function GraphView() {
   useEffect(() => {
     if (!orphanHighlight) return
     setHighlightedNodes(new Set(orphanNodeIds))
-  }, [orphanHighlight, orphanNodeIds])
+  }, [orphanHighlight, orphanNodeIds, setHighlightedNodes])
   const modePreset = GRAPH_MODE_PRESETS[graphMode]
 
   // P0-2 边计数对齐：统计口径 = 实际渲染口径（展示层节点 + dedupeImportEdges 去重），

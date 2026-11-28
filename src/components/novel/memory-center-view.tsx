@@ -276,11 +276,12 @@ export function MemoryCenterView() {
     } finally {
       setLoading(false)
     }
-  }, [project?.path, selectedMemoryCenterEntry, t, dataVersion])
+  }, [project?.path, selectedMemoryCenterEntry, setSelectedMemoryCenterEntry, t])
 
   useEffect(() => {
+    if (Number.isNaN(dataVersion)) return
     void refresh()
-  }, [refresh])
+  }, [refresh, dataVersion])
 
   useEffect(() => {
     if (detailView || !shouldRestorePosition.current) return

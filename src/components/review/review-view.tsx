@@ -199,6 +199,7 @@ export function ReviewView({
   // R4 共识（deepseek+qwen）: 项目切换后旧响应可覆盖新历史，且失败无捕获（浮空 rejection）。
   const reviewHistoryPathRef = useRef<string | undefined>(undefined)
   reviewHistoryPathRef.current = project?.path
+  const setRewriteErrorRef = useRef<(message: string | null) => void>(() => {})
 
   const loadReviewHistory = useCallback(async () => {
     /* v8 ignore next */
@@ -214,7 +215,7 @@ export function ReviewView({
     } catch (err) {
       if (reviewHistoryPathRef.current !== requestPath) return
       setReviewHistory([])
-      setRewriteError(formatOperationError(t, err))
+      setRewriteErrorRef.current(formatOperationError(t, err))
     }
   }, [project, t])
 
@@ -268,6 +269,7 @@ export function ReviewView({
     setSelectedFile,
     setActiveView,
   })
+  setRewriteErrorRef.current = setRewriteError
 
   const openNovelReviewActionItem = useCallback(async (item: NovelReviewActionItem, highlight = false) => {
     try {
@@ -507,7 +509,7 @@ export function ReviewView({
     })
     setExpandedHistoryId((current) => current === entry.id ? null : current)
     await loadReviewHistory()
-  }, [project, loadReviewHistory, t])
+  }, [project, loadReviewHistory, setRewriteError, t])
 
   const handleNovelReview = useCallback(async () => {
     const reviewFilePath = selectedReviewFilePath || selectedFile

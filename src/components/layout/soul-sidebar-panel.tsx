@@ -30,12 +30,12 @@ export function SoulSidebarPanel() {
   const [auraPage, setAuraPage] = useState(0)
   const AURA_PAGE_SIZE = PAGINATION_PAGE_SIZE
 
+  const projectPath = project?.path
   useEffect(() => {
-    if (!project) return
+    if (!projectPath) return
     // DEBUG#11 / defensive D2：空 catch 把加载失败变成“列表没变”；切换项目时迟到的成功结果也会覆盖当前项目。
     let cancelled = false
-    const path = project.path
-    Promise.all([listCharacterAuras(path), getCharacterAuraBindings(path)])
+    Promise.all([listCharacterAuras(projectPath), getCharacterAuraBindings(projectPath)])
       .then(([loadedAuras, loadedBindings]) => {
         if (cancelled) return
         setAuras(loadedAuras)
@@ -48,7 +48,7 @@ export function SoulSidebarPanel() {
     return () => {
       cancelled = true
     }
-  }, [project?.path, dataVersion])
+  }, [projectPath, dataVersion])
 
   const builtInAuras = useMemo(() => auras.filter((a) => a.builtIn), [auras])
   const customAuras = useMemo(() => auras.filter((a) => !a.builtIn), [auras])

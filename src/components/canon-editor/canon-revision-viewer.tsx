@@ -98,11 +98,12 @@ export function CanonRevisionViewer({
     } finally {
       setLoading(false)
     }
-  }, [projectId, refreshSignal])
+  }, [projectId])
 
   useEffect(() => {
+    if (Number.isNaN(refreshSignal)) return
     void load()
-  }, [load])
+  }, [load, refreshSignal])
 
   const groups = useMemo(() => groupByRecordedRevision(edges), [edges])
 

@@ -65,7 +65,7 @@ export function PresetRow({
   const ids = useId()
   const panelId = `${ids}-panel`
   const fetchedPanelId = `${ids}-fetched`
-  const ov = override ?? {}
+  const ov = useMemo(() => override ?? {}, [override])
   const model = ov.model?.trim() || preset.defaultModel || ""
   const apiKey = ov.apiKey ?? ""
   const apiMode = ov.apiMode ?? preset.apiMode ?? "chat_completions"
@@ -98,7 +98,7 @@ export function PresetRow({
 
   const resolvedConfig = useMemo(
     () => resolveConfig(preset, ov, useWikiStore.getState().llmConfig),
-    [apiKey, apiMode, azureApiVersion, azureModelFamily, baseUrl, context, model, preset, reasoning, ov],
+    [ov, preset],
   )
 
   useEffect(() => {

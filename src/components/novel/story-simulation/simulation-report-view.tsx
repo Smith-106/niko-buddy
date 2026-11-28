@@ -117,7 +117,7 @@ function ReportContent({ report, timelineEvents, framework, onInterviewAgent, on
       }
     }
     return trimmed
-  }, [report.recommendation])
+  }, [report.recommendation, t])
   // 数组型 JSON 建议逐条转 Badge Flow；非数组走 safeRecommendation 纯文本逻辑。
   const recommendationItems = useMemo(() => {
     const raw = report.recommendation

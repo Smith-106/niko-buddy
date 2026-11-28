@@ -1,5 +1,5 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
-import { useEffect, useCallback, useRef, useState } from "react"
+import { useEffect, useCallback, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -97,9 +97,10 @@ export function ChatPanel() {
   const isConversationStreaming = useChatStore((s) => s.isConversationStreaming)
   // Derive active messages via selector to re-render on message changes
   const allMessages = useChatStore((s) => s.messages)
-  const activeMessages = activeConversationId
-    ? allMessages.filter((m) => m.conversationId === activeConversationId)
-    : []
+  const activeMessages = useMemo(
+    () => (activeConversationId ? allMessages.filter((m) => m.conversationId === activeConversationId) : []),
+    [activeConversationId, allMessages],
+  )
 
   // 当前活跃会话的流式内容
   const streamingContent = activeConversationId ? streamingContents[activeConversationId] ?? "" : ""
@@ -117,10 +118,6 @@ export function ChatPanel() {
   const setChatEditModeEnabled = useWikiStore((s) => s.setChatEditModeEnabled)
   const selectedFile = useWikiStore((s) => s.selectedFile)
 
-  const abortControllersRef = sharedAbortControllersRef
-  const streamSessionGuardRef = sharedStreamSessionGuardRef
-  const activeStreamSessionsRef = sharedActiveStreamSessionsRef
-  const novelManagedStopRef = sharedNovelManagedStopRef
   // POLISH-02 (odyssey-ui): scroll-to-bottom FAB visibility + auto-scroll lock
   // 由 useChatAutoScroll 统一管理（单一状态机真源；内联副本已删除）。
   const { scrollContainerRef, bottomRef, showScrollToBottom, scrollToBottom } = useChatAutoScroll({
@@ -354,7 +351,7 @@ export function ChatPanel() {
         return { ...prev, pendingAction: null }
       })
     }
-  }, [getLatestAssistantDraftContext, llmConfig, novelConfig, project, refreshProjectState, requestChapterOverwriteConfirm, t])
+  }, [getLatestAssistantDraftContext, llmConfig, novelConfig, project, requestChapterOverwriteConfirm, t])
 
   const handleSaveAsChapter = useCallback(async (content: string) => {
     await executeSaveDraftAsChapter(content)
@@ -485,26 +482,26 @@ export function ChatPanel() {
 
       addMessage("user", text)
       startStreaming(capturedConvId)
-      const sessionId = streamSessionGuardRef.current.start(capturedConvId)
-      activeStreamSessionsRef.current[capturedConvId] = sessionId
+      const sessionId = sharedStreamSessionGuardRef.current.start(capturedConvId)
+      sharedActiveStreamSessionsRef.current[capturedConvId] = sessionId
       // R2-U01/U06: startStreaming 后立即创建并注册 AbortController，装配期点击停止可即时中止
       const controller = new AbortController()
-      abortControllersRef.current[capturedConvId] = controller
+      sharedAbortControllersRef.current[capturedConvId] = controller
 
       const isStillActive = () =>
-        !controller.signal.aborted && streamSessionGuardRef.current.isActive(capturedConvId, sessionId)
+        !controller.signal.aborted && sharedStreamSessionGuardRef.current.isActive(capturedConvId, sessionId)
       const cleanupCancelled = () => {
-        streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
+        sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
           finalizeStream("已停止生成。", [], capturedConvId)
-          if (activeStreamSessionsRef.current[capturedConvId] === sessionId) {
-            delete activeStreamSessionsRef.current[capturedConvId]
+          if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+            delete sharedActiveStreamSessionsRef.current[capturedConvId]
           }
         })
-        if (abortControllersRef.current[capturedConvId] === controller) {
-          delete abortControllersRef.current[capturedConvId]
+        if (sharedAbortControllersRef.current[capturedConvId] === controller) {
+          delete sharedAbortControllersRef.current[capturedConvId]
         }
-        if (activeStreamSessionsRef.current[capturedConvId] === sessionId) {
-          delete activeStreamSessionsRef.current[capturedConvId]
+        if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+          delete sharedActiveStreamSessionsRef.current[capturedConvId]
         }
       }
 
@@ -575,9 +572,9 @@ export function ChatPanel() {
             controller,
             finalizeStream,
             appendStreamToken,
-            abortControllersRef,
-            activeStreamSessionsRef,
-            streamSessionGuardRef,
+            abortControllersRef: sharedAbortControllersRef,
+            activeStreamSessionsRef: sharedActiveStreamSessionsRef,
+            streamSessionGuardRef: sharedStreamSessionGuardRef,
           })
           return
         }
@@ -612,10 +609,10 @@ export function ChatPanel() {
             setPlanningPlan,
             setStreamingContent,
             finalizeStream,
-            abortControllersRef,
-            activeStreamSessionsRef,
-            streamSessionGuardRef,
-            novelManagedStopRef,
+            abortControllersRef: sharedAbortControllersRef,
+            activeStreamSessionsRef: sharedActiveStreamSessionsRef,
+            streamSessionGuardRef: sharedStreamSessionGuardRef,
+            novelManagedStopRef: sharedNovelManagedStopRef,
             interruptedResumeCheckpoint,
             autoResumedFromStatus: Boolean(interruptedResumeCheckpoint),
             resumeCheckpoint: interruptedResumeCheckpoint,
@@ -643,14 +640,14 @@ export function ChatPanel() {
             return
           }
           if (contextResult.cancelled) {
-            streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
+            sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
               finalizeStream(contextResult.message, undefined, capturedConvId)
-              if (activeStreamSessionsRef.current[capturedConvId] === sessionId) {
-                delete activeStreamSessionsRef.current[capturedConvId]
+              if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+                delete sharedActiveStreamSessionsRef.current[capturedConvId]
               }
             })
-            if (abortControllersRef.current[capturedConvId] === controller) {
-              delete abortControllersRef.current[capturedConvId]
+            if (sharedAbortControllersRef.current[capturedConvId] === controller) {
+              delete sharedAbortControllersRef.current[capturedConvId]
             }
             return
           }
@@ -743,19 +740,19 @@ export function ChatPanel() {
             },
             onReasoningToken: appendReasoning,
             onDone: () => {
-              streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
+              sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
                 closeReasoning()
                 finalizeStream(accumulated, queryRefs, capturedConvId)
-                if (activeStreamSessionsRef.current[capturedConvId] === sessionId) {
-                  delete activeStreamSessionsRef.current[capturedConvId]
+                if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+                  delete sharedActiveStreamSessionsRef.current[capturedConvId]
                 }
-                if (abortControllersRef.current[capturedConvId] === controller) {
-                  delete abortControllersRef.current[capturedConvId]
+                if (sharedAbortControllersRef.current[capturedConvId] === controller) {
+                  delete sharedAbortControllersRef.current[capturedConvId]
                 }
               })
             },
             onError: (err) => {
-              streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
+              sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
                 // F-16 (CWE-532 / PAT-DC1-MSG-UI): err.message from the LLM transport
                 // may carry provider endpoint URL / auth header — strip before surfacing
                 // in the user-visible chat stream. Raw message logged to console only.
@@ -765,11 +762,11 @@ export function ChatPanel() {
                 console.error("[chat] stream error:", raw)
                 const safe = raw.replace(/https?:\/\/[^\s"']+/g, "[url]").replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
                 finalizeStream(`出错：${safe}`, undefined, capturedConvId)
-                if (activeStreamSessionsRef.current[capturedConvId] === sessionId) {
-                  delete activeStreamSessionsRef.current[capturedConvId]
+                if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+                  delete sharedActiveStreamSessionsRef.current[capturedConvId]
                 }
-                if (abortControllersRef.current[capturedConvId] === controller) {
-                  delete abortControllersRef.current[capturedConvId]
+                if (sharedAbortControllersRef.current[capturedConvId] === controller) {
+                  delete sharedAbortControllersRef.current[capturedConvId]
                 }
               })
             },
@@ -792,22 +789,22 @@ export function ChatPanel() {
         const raw = toErrorMessage(err)
         console.error("[chat] send failed:", raw)
         const safe = raw.replace(/https?:\/\/[^\s"']+/g, "[url]").replace(/(Bearer|Authorization|api[-_]?key)\s*[:=]?\s*[^\s"']+/gi, "[redacted]")
-        streamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
+        sharedStreamSessionGuardRef.current.finish(capturedConvId, sessionId, () => {
           finalizeStream(`出错：${safe}`, undefined, capturedConvId)
-          if (activeStreamSessionsRef.current[capturedConvId] === sessionId) {
-            delete activeStreamSessionsRef.current[capturedConvId]
+          if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+            delete sharedActiveStreamSessionsRef.current[capturedConvId]
           }
         })
-        if (abortControllersRef.current[capturedConvId] === controller) {
-          delete abortControllersRef.current[capturedConvId]
+        if (sharedAbortControllersRef.current[capturedConvId] === controller) {
+          delete sharedAbortControllersRef.current[capturedConvId]
         }
-        if (activeStreamSessionsRef.current[capturedConvId] === sessionId) {
-          delete activeStreamSessionsRef.current[capturedConvId]
+        if (sharedActiveStreamSessionsRef.current[capturedConvId] === sessionId) {
+          delete sharedActiveStreamSessionsRef.current[capturedConvId]
         }
         if (rethrowOnError) throw err
       }
     },
-    [aiChatModel, llmConfig, providerConfigs, chatEditModeEnabled, addMessage, startStreaming, setStreamingContent, appendStreamToken, finalizeStream, createConversation, maxHistoryMessages, requestSoulDialog, project, novelMode, novelConfig, selectedFile, planningPlan, setPlanningPlan],
+    [aiChatModel, llmConfig, providerConfigs, chatEditModeEnabled, addMessage, startStreaming, setStreamingContent, appendStreamToken, finalizeStream, createConversation, maxHistoryMessages, requestSoulDialog, project, novelMode, novelConfig, selectedFile, planningChapterRef, planningPlan, setPlanningPlan],
   )
 
   const handleSend = useCallback(
@@ -820,27 +817,27 @@ export function ChatPanel() {
   const handleStop = useCallback(() => {
     const convId = useChatStore.getState().activeConversationId
     if (!convId) return
-    const sessionId = activeStreamSessionsRef.current[convId]
+    const sessionId = sharedActiveStreamSessionsRef.current[convId]
     const currentStreamingContent = useChatStore.getState().getStreamingContent(convId)
-    abortControllersRef.current[convId]?.abort()
-    if (novelManagedStopRef.current[convId] === true) {
+    sharedAbortControllersRef.current[convId]?.abort()
+    if (sharedNovelManagedStopRef.current[convId] === true) {
       return
     }
-    delete abortControllersRef.current[convId]
+    delete sharedAbortControllersRef.current[convId]
     if (sessionId !== undefined) {
-      streamSessionGuardRef.current.stop(convId, sessionId, () => {
+      sharedStreamSessionGuardRef.current.stop(convId, sessionId, () => {
         finalizeStream(`${currentStreamingContent ? `${currentStreamingContent}\n\n` : ""}已停止生成。`, [], convId)
-        delete activeStreamSessionsRef.current[convId]
+        delete sharedActiveStreamSessionsRef.current[convId]
       })
     }
-  }, [finalizeStream, planningPlan])
+  }, [finalizeStream])
 
   // ①-7 审计修复：强制终止（SIGKILL）— 绕过优雅 grace 窗口直接 kill Rust CLI 进程。
   const handleForceStop = useCallback(() => {
     const convId = useChatStore.getState().activeConversationId
     if (!convId) return
     // 先 abort HTTP fetch（同 handleStop）
-    abortControllersRef.current[convId]?.abort()
+    sharedAbortControllersRef.current[convId]?.abort()
     // C2 去猴补：直接调 transport 第一方API（注册表快照），不再手写 invoke；
     // streamId 由 transport onStatus("claude-cli:stream-start:<id>"/"claude-cli:stream-end:<id>")
     // 广播维护，__TAURI_INTERNALS__ 拦截已删除。
@@ -866,16 +863,16 @@ export function ChatPanel() {
         }
       })
     }
-    if (novelManagedStopRef.current[convId] === true) {
+    if (sharedNovelManagedStopRef.current[convId] === true) {
       return
     }
-    delete abortControllersRef.current[convId]
-    const sessionId = activeStreamSessionsRef.current[convId]
+    delete sharedAbortControllersRef.current[convId]
+    const sessionId = sharedActiveStreamSessionsRef.current[convId]
     const currentStreamingContent = useChatStore.getState().getStreamingContent(convId)
     if (sessionId !== undefined) {
-      streamSessionGuardRef.current.stop(convId, sessionId, () => {
+      sharedStreamSessionGuardRef.current.stop(convId, sessionId, () => {
         finalizeStream(`${currentStreamingContent ? `${currentStreamingContent}\n\n` : ""}已强制终止生成。`, [], convId)
-        delete activeStreamSessionsRef.current[convId]
+        delete sharedActiveStreamSessionsRef.current[convId]
       })
     }
   }, [finalizeStream])
@@ -951,10 +948,10 @@ export function ChatPanel() {
       project,
       setReplayContextPack,
       effectiveChatLlmConfig,
-      streamSessionGuardRef,
-      activeStreamSessionsRef,
-      abortControllersRef,
-      novelManagedStopRef,
+      streamSessionGuardRef: sharedStreamSessionGuardRef,
+      activeStreamSessionsRef: sharedActiveStreamSessionsRef,
+      abortControllersRef: sharedAbortControllersRef,
+      novelManagedStopRef: sharedNovelManagedStopRef,
     })
   }, [isStreaming, createConversation, addMessage, startStreaming, setStreamingContent, llmConfig, aiChatModel, providerConfigs, finalizeStream, project])
 
@@ -975,15 +972,15 @@ export function ChatPanel() {
       // R4 共识（deepseek+glm）: 失败必须上屏（原先仅 console.error）。
       setWriteWikiError(formatOperationError(t, err))
     }
-  }, [project, llmConfig, refreshProjectState, t])
+  }, [project, llmConfig, t])
 
   const hasAssistantMessages = activeMessages.some((m) => m.role === "assistant")
   const showWriteButton = mode === "ingest" && !isStreaming && hasAssistantMessages
 
   // 删除会话时 abort 该会话的流式请求
   const abortConversationStream = useCallback((convId: string) => {
-    abortControllersRef.current[convId]?.abort()
-    delete abortControllersRef.current[convId]
+    sharedAbortControllersRef.current[convId]?.abort()
+    delete sharedAbortControllersRef.current[convId]
   }, [])
 
   return (

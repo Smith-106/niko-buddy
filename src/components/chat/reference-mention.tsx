@@ -1,7 +1,7 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
-import { useEffect, useMemo, useRef, useState, forwardRef, useImperativeHandle } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState, forwardRef, useImperativeHandle } from "react"
 import { useTranslation } from "react-i18next"
 import { X } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -97,7 +97,7 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
     })
   }, [value])
 
-  const selectCandidate = (candidate: ReferenceCandidate) => {
+  const selectCandidate = useCallback((candidate: ReferenceCandidate) => {
     // 把 @query 替换为 @候选名（保留在文本中，build-time 重新解析）
     /* v8 ignore next -- 下拉仅在 trigger 存在时打开，守卫不可达 */
     if (!trigger) return
@@ -106,9 +106,9 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
     const next = `${before}@${candidate.name}${after}`
     onRemoveToken(next) // 复用同一 setter 通道（语义：更新文本）
     setOpen(false)
-  }
+  }, [onRemoveToken, trigger, value])
 
-  const handleKeyDown = (e: React.KeyboardEvent): boolean => {
+  const handleKeyDown = useCallback((e: React.KeyboardEvent): boolean => {
     if (!open || candidates.length === 0) return false
     if (isImeComposing(e)) return false
     if (e.key === "ArrowDown") {
@@ -128,9 +128,9 @@ export const ReferenceMention = forwardRef<ReferenceMentionHandle, {
       return true
     }
     return false
-  }
+  }, [activeIndex, candidates, open, selectCandidate])
 
-  useImperativeHandle(ref, () => ({ handleKeyDown }), [open, candidates, activeIndex, trigger, value])
+  useImperativeHandle(ref, () => ({ handleKeyDown }), [handleKeyDown])
 
   if (resolved.length === 0 && !open) return null
 

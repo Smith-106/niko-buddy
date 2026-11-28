@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo } from "react"
+import { useState, useEffect, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -108,11 +108,17 @@ export function DeAiSkillEditor() {
     return result
   }, [entries, filterTier, searchTerm])
 
+  const projectPath = project?.path
+  const loadSkillRef = useRef(loadSkill)
+  loadSkillRef.current = loadSkill
+  const loadTieredOverridesRef = useRef(loadTieredOverrides)
+  loadTieredOverridesRef.current = loadTieredOverrides
+
   useEffect(() => {
-    if (!project) return
-    void loadSkill()
-    void loadTieredOverrides()
-  }, [project?.path])
+    if (!projectPath) return
+    void loadSkillRef.current()
+    void loadTieredOverridesRef.current()
+  }, [projectPath])
 
   async function loadSkill() {
     /* v8 ignore next */
