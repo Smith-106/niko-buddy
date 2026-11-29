@@ -29,3 +29,8 @@
 - **`v2.37.0`（`build.yml #46228450755`）**：`Release CI Gate` 全绿，`Verify protoc`、`Build signed Tauri app`（`WINDOWS_RELEASE_TAURI_KEY` 签名）及 `Prepare Windows updater manifest` 均通过，仅在 `Build Windows portable` 阶段报 `缺少必需文件/目录 pdfium/pdfium.dll` 中止，未创建 Draft 与 Release。
 - **根因**：Windows CI 的 `npx tauri build --bundles nsis` 直接将受版本控制的 `src-tauri/pdfium/pdfium.dll` 打入安装包，未在 `src-tauri/target/release/pdfium/pdfium.dll` 生成副本；`scripts/build-portable.mjs` 原先仅查找 target profile 目录。
 - **Fix-Forward 处理**：遵循 `RELEASING.md`「禁止删除/移动已推送 tag，构建失败不发布」，保留 `v2.37.0` 原状留痕，在 `release/v2.37.1` 为 `resolvePortableSources` 补充 `src-tauri/pdfium/pdfium.dll` 仓库兜底并升号 `v2.37.1` 重新触发签名发布流程（先发 `prerelease`）。
+
+## 五、`v2.37.1` 正式版晋升与 `GATE-CF-DEPLOY` 现网闭环记录
+
+- **GATE-CF-DEPLOY 现网闭环**：在 `PR #48`（`smith/master @ 74052bd5`）及 Cloudflare 账户 `workers.dev` 子域改名为 `niko-buddy` 后，[Deploy Analytics Worker #46246402389](https://github.com/Smith-106/niko-buddy/actions/runs/46246402389)（18s）完成现网部署：D1 数据库 `qmai-analytics-db`（`fc75b68d-c1cc-4f6a-82cf-2cdf69cd2670`）完成 `schema.sql` 迁移，部署地址 `https://niko-buddy-analytics.niko-buddy.workers.dev` 与客户端默认端点精准对齐（`ENDPOINT_MATCHES_DEFAULT=true`），`GET /health` 与 `POST /feedback` 双检均通过。
+- **`v2.37.1` 晋升稳定版（`Latest`）**：用户于 `2026-11-29` 明确下达「发布正式版本」指令，已执行 `gh release edit v2.37.1 --repo Smith-106/niko-buddy --prerelease=false --latest` 完成晋升（4 资产含 `niko-buddy_2.37.1_windows_X64_portable.zip` 58,261,725 B 与 `latest.json` 2,988 B 均实测通过）；同步在 `release-cadence-exemptions.json` 登记用户批准的 `weekly-stable` 与 `thirty-day-stable` 豁免。
