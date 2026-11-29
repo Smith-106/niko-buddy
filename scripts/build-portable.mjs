@@ -25,7 +25,12 @@ export function resolvePortableSources({
   const useDev = argv.includes("--dev") || env.PORTABLE_DEV === "1"
   const profile = useDev ? "portable-dev" : "release"
   const exeCandidates = [...new Set([resolve(root, `src-tauri/target/${profile}/niko-buddy.exe`)])]
-  const pdfiumCandidates = [...new Set([resolve(root, `src-tauri/target/${profile}/pdfium/pdfium.dll`)])]
+  const pdfiumCandidates = [
+    ...new Set([
+      resolve(root, `src-tauri/target/${profile}/pdfium/pdfium.dll`),
+      resolve(root, "src-tauri/pdfium/pdfium.dll"),
+    ]),
+  ]
   const sourceExe = exeCandidates.find((candidate) => exists(candidate)) ?? exeCandidates[0]
   const sourcePdfium = pdfiumCandidates.find((candidate) => exists(candidate)) ?? pdfiumCandidates[0]
   return {

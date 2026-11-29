@@ -6,6 +6,7 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
   const root = resolve("/workspace/QMAI")
   const releaseExe = resolve(root, "src-tauri/target/release/niko-buddy.exe")
   const releasePdfium = resolve(root, "src-tauri/target/release/pdfium/pdfium.dll")
+  const repoPdfium = resolve(root, "src-tauri/pdfium/pdfium.dll")
   const devExe = resolve(root, "src-tauri/target/portable-dev/niko-buddy.exe")
   const devPdfium = resolve(root, "src-tauri/target/portable-dev/pdfium/pdfium.dll")
 
@@ -20,7 +21,7 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
     expect(res.sourceExe).toBe(releaseExe)
     expect(res.sourcePdfium).toBe(releasePdfium)
     expect(res.exeCandidates).toEqual([releaseExe])
-    expect(res.pdfiumCandidates).toEqual([releasePdfium])
+    expect(res.pdfiumCandidates).toEqual([releasePdfium, repoPdfium])
   })
 
   it("selects portable-dev consistently for both exe and pdfium when --dev or PORTABLE_DEV=1 is set", () => {
@@ -33,6 +34,50 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
     expect(byEnv.profile).toBe("portable-dev")
     expect(byEnv.sourceExe).toBe(devExe)
     expect(byEnv.sourcePdfium).toBe(devPdfium)
+  })
+
+  it("falls back to repo src-tauri/pdfium/pdfium.dll when target/release/pdfium/pdfium.dll is absent (CI NSIS build layout)", async () => {
+    const resolved = resolvePortableSources({
+      root,
+      argv: [],
+      env: {},
+      exists: (p) => p === releaseExe || p === repoPdfium,
+    })
+    expect(resolved.sourceExe).toBe(releaseExe)
+    expect(resolved.sourcePdfium).toBe(repoPdfium)
+
+    const outExe = resolve(root, "release-portable/niko-buddy.exe")
+    const outPdfium = resolve(root, "release-portable/pdfium/pdfium.dll")
+    const copiedPairs = []
+    const written = new Map()
+    const code = await buildPortable({
+      root,
+      argv: [],
+      env: {},
+      fsOps: {
+        existsSync: (p) => [releaseExe, repoPdfium].includes(p) || copiedPairs.some(([, d]) => d === p),
+        mkdirSync: vi.fn(),
+        rmSync: vi.fn(),
+        renameSync: vi.fn(),
+        statSync: vi.fn(() => ({ size: 42000 })),
+        cpSync: vi.fn((src, dest) => {
+          copiedPairs.push([src, dest])
+        }),
+        writeFileSync: vi.fn((p, content) => {
+          written.set(p, content)
+        }),
+        readFile: vi.fn(async () => JSON.stringify({ version: "2.37.1" })),
+      },
+      log: () => {},
+      warn: () => {},
+      error: () => {},
+    })
+
+    expect(code).toBe(0)
+    expect(copiedPairs).toContainEqual([releaseExe, outExe])
+    expect(copiedPairs).toContainEqual([repoPdfium, outPdfium])
+    const manifest = JSON.parse(written.get(resolve(root, "release-portable/version-info.json")))
+    expect(manifest.includesPdfium).toBe(true)
   })
 
   it("fails closed (exit 1) when target profile exe does not exist", async () => {

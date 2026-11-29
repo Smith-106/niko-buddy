@@ -7,6 +7,18 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.37.1] - 2026-11-29
+
+> Fix-Forward 内测发布：`v2.37.0` 因 Windows CI 便携版 ZIP 步骤缺少 `src-tauri/target/release/pdfium/pdfium.dll` 回退路径导致构建中止未发布，依 `RELEASING.md` 不移动/删除旧 tag，以 `v2.37.1` 修复后优先签发 `prerelease` 供 5–10 名作者冷启动实测验收。
+
+### Fixed
+
+- **便携版整目录 ZIP `pdfium.dll` 源路径回退修复**：在 `scripts/build-portable.mjs` 的 `resolvePortableSources` 为 `pdfiumCandidates` 补充仓库自带路径 `src-tauri/pdfium/pdfium.dll` 作为 `release` profile 兜底（不跨 profile 混搭），同步补全 `scripts/build-portable.spec.mjs` 回归单测，确保 Windows CI `npx tauri build --bundles nsis` 后 `niko-buddy_2.37.1_windows_X64_portable.zip` 完整打入 `pdfium/pdfium.dll`、`skills/`、`niko-buddy.exe` 与 `version-info.json`。
+
+### 交付与分支说明
+
+- 本版包含 `v2.37.0` 全部三阶段交付内容及上述便携版构建修复，决策日志更新见 `docs/decision-log/20261129-v237-roadmap-release.md`。
+
 ## [2.37.0] - 2026-11-29
 
 > 日期为版本登记日，实际发布时间与安装包资产以 GitHub Releases 回读为准。本版首发先通过 `prerelease` 内测渠道签发，供 5–10 名非程序员网文作者冷启动实测验收后晋升稳定版。
