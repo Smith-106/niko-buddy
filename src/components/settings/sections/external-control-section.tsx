@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { invoke } from "@tauri-apps/api/core"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, Copy, Download, Loader2, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -17,32 +16,23 @@ import {
   type McpToolProfile,
   type WriterPluginStatus,
 } from "@/lib/antigravity-acp-client"
-
-/** 与 `src-tauri/src/mcp_server/mod.rs::McpServerStatus` 一一对应。 */
-interface McpSession {
-  id: string
-  scope: string
-  connected_at: number
-  last_call_at: number
-  calls: number
-  /** 是否被用户逐会话授予了完整写入（full）。 */
-  full_granted: boolean
-  /** 是否被用户逐会话授予了自动编排（auto = settings + project，不含直写正文）。 */
-  auto_granted: boolean
-  /** 客户端在 MCP `initialize` 握手中上报的 `clientInfo.name`（可选）。 */
-  client_name?: string | null
-  /** 客户端在 MCP `initialize` 握手中上报的 `clientInfo.version`（可选）。 */
-  client_version?: string | null
-}
-
-/**
- * 服务端授予外部 Agent 的权限域（启动时可选的部分）。
- *
- * 三项**互斥**，不是累加：`project` 不蕴含 `settings`（见后端 `SessionScope::satisfies`）。
- * 同时要两类写权限的 `auto` 档与直写正文的 `full` 档都不能在启动时授予，只能对
- * 具体会话逐次授权（下方会话列表里的两个按钮）。
- */
-type McpScope = "read" | "settings" | "project"
+import {
+  getMcpServerStatus,
+  getMcpServerTokenStatus,
+  grantMcpSessionAuto,
+  grantMcpSessionFull,
+  isMcpTokenStatus,
+  revokeMcpSessionAuto,
+  revokeMcpSessionFull,
+  rotateMcpServerToken,
+  startMcpServer,
+  stopMcpServer,
+  writeAntigravityMcpConfig,
+  type AntigravityMcpConfigWriteResult,
+  type McpScope,
+  type McpServerStatus,
+  type McpTokenStatus,
+} from "@/commands/mcp-server"
 
 const SCOPES: { value: McpScope; labelKey: string; fallback: string; hintKey: string; hintFallback: string }[] = [
   {
@@ -68,44 +58,6 @@ const SCOPES: { value: McpScope; labelKey: string; fallback: string; hintKey: st
       "Also allows chapter.write, pipeline.run_chapter and gate.run. Output only ever lands in the draft area.",
   },
 ]
-
-interface McpServerStatus {
-  running: boolean
-  port: number | null
-  tool_count: number
-  tools: string[]
-  sessions: McpSession[]
-  endpoint: string
-  scope: McpScope
-}
-
-interface McpTokenStatus {
-  configured: boolean
-  prefix: string
-  maskedPreview: string
-  fingerprint: string
-  length: number
-}
-
-interface AntigravityMcpConfigWriteResult {
-  configPath: string
-  serverName: string
-  endpoint: string
-  profile: string
-  tokenStatus: McpTokenStatus
-}
-
-function isMcpTokenStatus(value: unknown): value is McpTokenStatus {
-  if (!value || typeof value !== "object") return false
-  const obj = value as Partial<McpTokenStatus>
-  return (
-    typeof obj.configured === "boolean" &&
-    typeof obj.prefix === "string" &&
-    typeof obj.maskedPreview === "string" &&
-    typeof obj.fingerprint === "string" &&
-    typeof obj.length === "number"
-  )
-}
 
 const ANTIGRAVITY_PROFILE_META: Record<
   McpToolProfile,
@@ -211,8 +163,8 @@ export function ExternalControlSection() {
   const refresh = useCallback(async (options?: { preserveError?: boolean }) => {
     try {
       const [next, nextTokenStatus] = await Promise.all([
-        invoke<McpServerStatus>("mcp_server_status"),
-        Promise.resolve(invoke<McpTokenStatus>("mcp_server_token_status")).catch(() => null),
+        getMcpServerStatus(),
+        Promise.resolve(getMcpServerTokenStatus()).catch(() => null),
       ])
       if (!mountedRef.current) return
       if (next && typeof next === "object") {
@@ -231,7 +183,7 @@ export function ExternalControlSection() {
 
   useEffect(() => {
     let cancelled = false
-    void invoke<McpServerStatus>("mcp_server_status").then(
+    void getMcpServerStatus().then(
       (next) => {
         if (cancelled || !mountedRef.current) return
         if (next && typeof next === "object") {
@@ -245,7 +197,7 @@ export function ExternalControlSection() {
         setError(toErrorMessage(e))
       },
     )
-    void Promise.resolve(invoke<McpTokenStatus>("mcp_server_token_status")).then(
+    void Promise.resolve(getMcpServerTokenStatus()).then(
       (nextToken) => {
         if (cancelled || !mountedRef.current) return
         if (isMcpTokenStatus(nextToken)) {
@@ -298,10 +250,7 @@ export function ExternalControlSection() {
       setBusy(true)
       setError(null)
       try {
-        await invoke(
-          grant ? "mcp_session_grant_full" : "mcp_session_revoke_full",
-          { sessionId },
-        )
+        await (grant ? grantMcpSessionFull(sessionId) : revokeMcpSessionFull(sessionId))
         await refresh()
       } catch (e) {
         if (mountedRef.current) setError(toErrorMessage(e))
@@ -323,10 +272,7 @@ export function ExternalControlSection() {
       setBusy(true)
       setError(null)
       try {
-        await invoke(
-          grant ? "mcp_session_grant_auto" : "mcp_session_revoke_auto",
-          { sessionId },
-        )
+        await (grant ? grantMcpSessionAuto(sessionId) : revokeMcpSessionAuto(sessionId))
         await refresh()
       } catch (e) {
         if (mountedRef.current) setError(toErrorMessage(e))
@@ -345,9 +291,9 @@ export function ExternalControlSection() {
       setWriteConfigError(null)
       try {
         if (next) {
-          await invoke<number>("mcp_server_start", { scope: wantScope })
+          await startMcpServer(wantScope)
         } else {
-          await invoke("mcp_server_stop")
+          await stopMcpServer()
         }
         await refresh()
       } catch (e) {
@@ -375,7 +321,7 @@ export function ExternalControlSection() {
       setBusy(true)
       setError(null)
       try {
-        await invoke<number>("mcp_server_start", { scope: next })
+        await startMcpServer(next)
         await refresh()
       } catch (e) {
         if (mountedRef.current) setError(toErrorMessage(e))
@@ -393,7 +339,7 @@ export function ExternalControlSection() {
     setWriteConfigResult(null)
     setWriteConfigError(null)
     try {
-      const nextToken = await invoke<McpTokenStatus>("mcp_server_rotate_token")
+      const nextToken = await rotateMcpServerToken()
       if (!mountedRef.current) return
       if (isMcpTokenStatus(nextToken)) {
         setTokenStatus(nextToken)
@@ -546,10 +492,7 @@ export function ExternalControlSection() {
     setWriteConfigResult(null)
     setWriteConfigError(null)
     try {
-      const res = await invoke<AntigravityMcpConfigWriteResult>(
-        "mcp_server_write_antigravity_config",
-        { profile: antigravityProfile },
-      )
+      const res = await writeAntigravityMcpConfig(antigravityProfile)
       if (!mountedRef.current) return
       setWriteConfigResult(res)
       if (isMcpTokenStatus(res?.tokenStatus)) {

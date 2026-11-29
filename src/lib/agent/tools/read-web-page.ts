@@ -1,4 +1,4 @@
-import { invoke } from "@tauri-apps/api/core"
+import { safeFetchWebPageViaRust } from "@/commands/web-fetch"
 import type { Tool } from "../types"
 import { getHttpFetch, isPrivateOrReservedHostname } from "@/lib/tauri-fetch"
 import { toErrorMessage } from "@/lib/utils"
@@ -17,12 +17,6 @@ interface ReadWebPageDeps {
   fetchPage?: (url: string, init?: RequestInit) => Promise<FetchResponseLike>
 }
 
-interface SafeWebPageResponse {
-  status: number
-  finalUrl: string
-  contentType: string
-  body: string
-}
 
 interface ReadWebPageToolResult {
   status: "ok" | "error"
@@ -150,10 +144,10 @@ export function createReadWebPageTool(deps: ReadWebPageDeps = {}): Tool {
 
       try {
         if (!deps.fetchPage && hasTauriBridge()) {
-          const safeResp = await invoke<SafeWebPageResponse>("safe_fetch_web_page", {
-            url: url.toString(),
-            maxRedirects: MAX_WEB_FETCH_REDIRECTS,
-          })
+          const safeResp = await safeFetchWebPageViaRust(
+            url.toString(),
+            MAX_WEB_FETCH_REDIRECTS,
+          )
           if (safeResp.status < 200 || safeResp.status >= 300) {
             return formatErrorResult(
               safeResp.finalUrl || url.toString(),

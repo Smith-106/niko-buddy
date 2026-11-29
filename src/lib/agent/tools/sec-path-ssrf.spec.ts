@@ -15,6 +15,8 @@ import { createReadDeductionTool } from "./read-deduction"
 import { createWriteMemoryTool } from "./write-memory"
 import { readMarkdownResource } from "./read-markdown-resource"
 import { createReadWebPageTool } from "./read-web-page"
+import { createWriteChapterTool } from "./write-chapter"
+import { createWriteOutlineNodeTool } from "./write-outline-node"
 
 const writeMemMocks = vi.hoisted(() => ({
   fileExists: vi.fn(async () => false),
@@ -153,5 +155,34 @@ describe("SEC-PATH-SSRF: tauri-fetch 与 read_web_page 出站防护", () => {
     const redirBlocked = JSON.parse(await tool.execute({ url: "https://example.com/302" }))
     expect(redirBlocked.status).toBe("error")
     expect(redirBlocked.message).toContain("SSRF")
+  })
+
+  it("阻断 IPv4/IPv6 扩展保留段与 write_chapter/write_outline_node 沙箱绕过", async () => {
+    const fetchMock = vi.fn()
+    const tool = createReadWebPageTool({ fetchPage: fetchMock })
+    for (const badUrl of [
+      "https://[::7f00:1]/",
+      "https://[64:ff9b::127.0.0.1]/",
+      "https://[2002:7f00:1::]/",
+      "https://[2001:0000::1]/",
+      "https://[100::1]/",
+      "https://[::ffff:0:127.0.0.1]/",
+      "https://192.0.0.1/",
+      "https://198.18.0.1/",
+      "https://198.51.100.1/",
+      "https://203.0.113.1/",
+      "https://240.0.0.1/",
+    ]) {
+      const blocked = JSON.parse(await tool.execute({ url: badUrl }))
+      expect(blocked.status).toBe("error")
+      expect(blocked.message).toContain("SSRF")
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    const chTool = createWriteChapterTool("/chapters", { draftMode: true, projectPath: "/proj" })
+    expect(await chTool.execute({ name: "%2e%2e", content: "# x" })).toContain("无效的章节名称")
+    expect(await chTool.execute({ name: "CON", content: "# x" })).toContain("无效的章节名称")
+    const outTool = createWriteOutlineNodeTool("/outlines")
+    expect(await outTool.execute({ outlineName: "x.md:ads", nodeTitle: "t", nodeContent: "c" })).toMatch(/^错误：/)
   })
 })

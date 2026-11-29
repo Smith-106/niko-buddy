@@ -282,6 +282,34 @@ describe("createReadWebPageTool 严格公网 SSRF 防护（禁用 LL-1）", () =
     expect(okRes.content).toBe("公网终页")
   })
 
+  it("在 Tauri 桌面桥存在时通过 typed wrapper 处理非 200 状态码并透传错误", async () => {
+    const invokeMock = vi.fn(async () => ({
+      status: 404,
+      finalUrl: "https://example.com/missing",
+      contentType: "text/html",
+      body: "Not Found",
+    }))
+    vi.resetModules()
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} })
+    vi.doMock("@tauri-apps/api/core", () => ({ invoke: invokeMock }))
+
+    try {
+      const mod = await import("./read-web-page")
+      const tool = mod.createReadWebPageTool()
+      const result = JSON.parse(await tool.execute({ url: "https://example.com/missing" }))
+      expect(invokeMock).toHaveBeenCalledWith("safe_fetch_web_page", {
+        url: "https://example.com/missing",
+        maxRedirects: 5,
+      })
+      expect(result.status).toBe("error")
+      expect(result.message).toContain("404")
+    } finally {
+      vi.doUnmock("@tauri-apps/api/core")
+      vi.unstubAllGlobals()
+      vi.resetModules()
+    }
+  })
+
   it("在 Tauri 桌面桥存在时经 safe_fetch_web_page IPC 抓取并校验状态", async () => {
     const invokeMock = vi.fn(async () => ({
       status: 200,

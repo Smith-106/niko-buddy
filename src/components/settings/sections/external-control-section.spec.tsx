@@ -807,6 +807,99 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     expect(screen.queryByRole("alert")).toBeNull()
   })
 
+  it("[UI-observable] 完整控制链路经 typed mcp-server wrapper 联动渲染状态、Token 轮换、会话授权与写入反馈", async () => {
+    let running = true
+    let scope: "read" | "settings" | "project" = "read"
+    let fullGranted = false
+    let autoGranted = false
+    let rotated = false
+
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "mcp_server_stop") {
+        running = false
+        return Promise.resolve(undefined)
+      }
+      if (cmd === "mcp_server_start") {
+        running = true
+        scope = (args?.scope as "read" | "settings" | "project") ?? "read"
+        return Promise.resolve(45871)
+      }
+      if (cmd === "mcp_server_rotate_token") {
+        rotated = true
+        return Promise.resolve(TOKEN_STATUS_ROTATED)
+      }
+      if (cmd === "mcp_session_grant_full") {
+        fullGranted = true
+        return Promise.resolve(undefined)
+      }
+      if (cmd === "mcp_session_grant_auto") {
+        autoGranted = true
+        return Promise.resolve(undefined)
+      }
+      if (cmd === "mcp_server_write_antigravity_config") {
+        rotated = true
+        return Promise.resolve({
+          configPath: "C:\\Users\\alice\\.gemini\\config\\mcp_config.json",
+          serverName: "niko-buddy",
+          endpoint: "http://127.0.0.1:45871/mcp?profile=writer-sub",
+          profile: String(args?.profile ?? "writer-sub"),
+          tokenStatus: TOKEN_STATUS_ROTATED,
+        })
+      }
+      if (cmd === "mcp_server_token_status") {
+        return Promise.resolve(rotated ? TOKEN_STATUS_ROTATED : TOKEN_STATUS_CONFIGURED)
+      }
+      return Promise.resolve({
+        ...RUNNING_STATUS,
+        running,
+        port: running ? 45871 : null,
+        scope,
+        sessions: [
+          {
+            id: "sess-ui-e2e",
+            scope,
+            connected_at: 1700000000,
+            last_call_at: 1700000010,
+            calls: 2,
+            full_granted: fullGranted,
+            auto_granted: autoGranted,
+            client_name: "antigravity-e2e",
+            client_version: "1.0.0",
+          },
+        ],
+      })
+    })
+
+    render(<ExternalControlSection />)
+    expect(await screen.findByTestId("external-control-endpoint")).toHaveTextContent(
+      "http://127.0.0.1:45871/mcp",
+    )
+
+    fireEvent.click(screen.getByTestId("external-control-session-full-toggle"))
+    await screen.findByTestId("external-control-session-full-badge")
+
+    fireEvent.click(screen.getByTestId("external-control-session-auto-toggle"))
+    await screen.findByTestId("external-control-session-auto-badge")
+
+    fireEvent.click(screen.getByTestId("external-control-rotate"))
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-token-status")).toHaveTextContent("cafe1234")
+    })
+
+    fireEvent.click(screen.getByTestId("external-control-write-antigravity-mcp"))
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-antigravity-write-result")).toHaveTextContent(
+        "mcp_config.json",
+      )
+    })
+
+    fireEvent.click(screen.getByTestId("external-control-toggle"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_stop")
+      expect(screen.getByTestId("external-control-toggle")).toHaveAttribute("aria-checked", "false")
+    })
+  })
+
   it("Antigravity 写入全局配置失败时用 role=alert 展示错误并恢复按钮可点", async () => {
     invokeMock.mockImplementation((cmd: string) => {
       if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)

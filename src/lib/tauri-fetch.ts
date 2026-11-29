@@ -32,30 +32,226 @@ const hasTauriBridge = (): boolean =>
 // kept in sync as a second lock; this runtime guard is the primary boundary.
 // ---------------------------------------------------------------------------
 
-const PRIVATE_HOST_PATTERNS = [
+const RESERVED_DOMAIN_PATTERNS = [
   /^localhost$/i,
   /\.localhost$/i,
-  /^127\./,
-  /^10\./,
-  /^172\.(1[6-9]|2\d|3[01])\./,
-  /^192\.168\./,
-  /^169\.254\./,
-  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
-  /^0\./,
-  /^\[::1(?:%[^\]]+)?\]$/i,
-  /^\[::(?:%[^\]]+)?\]$/i,
-  /^\[::ffff:/i,
-  /^\[(?:0{1,4}:){5}ffff:/i,
-  /^\[f[cd][0-9a-f]{2}:/i,
-  /^\[fe[89ab][0-9a-f]:/i,
   /\.local$/i,
+  /\.localdomain$/i,
   /\.internal$/i,
 ]
+
+function parseIpv4Part(token: string): number | null {
+  if (!token) return null
+  let radix = 10
+  if (/^0x[0-9a-f]+$/i.test(token)) {
+    radix = 16
+  } else if (/^0[0-7]+$/.test(token)) {
+    radix = 8
+  } else if (!/^(?:0|[1-9][0-9]*)$/.test(token)) {
+    return null
+  }
+  const value = Number.parseInt(token, radix)
+  return Number.isSafeInteger(value) && value >= 0 ? value : null
+}
+
+/**
+ * 解析标准点分四段与非规范单整数/短段/八进制/十六进制 IPv4，返回 4 字节数组；
+ * 若非数字型 IPv4 主机名则返回 null（交由 IPv6 / 域名分支判定）。
+ */
+function parseIpv4Octets(hostname: string): [number, number, number, number] | null {
+  const parts = hostname.split(".")
+  if (parts.length < 1 || parts.length > 4) return null
+  const values: number[] = []
+  for (const part of parts) {
+    const parsed = parseIpv4Part(part)
+    if (parsed === null) return null
+    values.push(parsed)
+  }
+
+  const last = values[values.length - 1]!
+  if (values.length === 1) {
+    if (last > 0xffff_ffff) return null
+    return [(last >>> 24) & 0xff, (last >>> 16) & 0xff, (last >>> 8) & 0xff, last & 0xff]
+  }
+  for (let i = 0; i < values.length - 1; i += 1) {
+    if (values[i]! > 0xff) return null
+  }
+  if (values.length === 2) {
+    if (last > 0xff_ffff) return null
+    return [values[0]!, (last >>> 16) & 0xff, (last >>> 8) & 0xff, last & 0xff]
+  }
+  if (values.length === 3) {
+    if (last > 0xffff) return null
+    return [values[0]!, values[1]!, (last >>> 8) & 0xff, last & 0xff]
+  }
+  if (last > 0xff) return null
+  return [values[0]!, values[1]!, values[2]!, last]
+}
+
+/** 与 Rust `commands::web_fetch::is_blocked_v4` 保持 1:1 语义一致。 */
+function isBlockedIpv4(octets: [number, number, number, number]): boolean {
+  const [o0, o1, o2] = octets
+  return (
+    // 0.0.0.0/8 ("this network")
+    o0 === 0 ||
+    // 10.0.0.0/8 RFC 1918
+    o0 === 10 ||
+    // 100.64.0.0/10 CGNAT
+    (o0 === 100 && (o1 & 0b1100_0000) === 64) ||
+    // 127.0.0.0/8 Loopback
+    o0 === 127 ||
+    // 169.254.0.0/16 Link-Local / Cloud Metadata
+    (o0 === 169 && o1 === 254) ||
+    // 172.16.0.0/12 RFC 1918
+    (o0 === 172 && o1 >= 16 && o1 <= 31) ||
+    // 192.0.0.0/24 IETF Protocol Assignments
+    (o0 === 192 && o1 === 0 && o2 === 0) ||
+    // 192.0.2.0/24 TEST-NET-1 Documentation
+    (o0 === 192 && o1 === 0 && o2 === 2) ||
+    // 192.168.0.0/16 RFC 1918
+    (o0 === 192 && o1 === 168) ||
+    // 198.18.0.0/15 Benchmarking
+    (o0 === 198 && (o1 === 18 || o1 === 19)) ||
+    // 198.51.100.0/24 TEST-NET-2 Documentation
+    (o0 === 198 && o1 === 51 && o2 === 100) ||
+    // 203.0.113.0/24 TEST-NET-3 Documentation
+    (o0 === 203 && o1 === 0 && o2 === 113) ||
+    // 224.0.0.0/4 Multicast + 240.0.0.0/4 Reserved + 255.255.255.255 Broadcast
+    o0 >= 224
+  )
+}
+
+function parseDottedDecimalIpv4(token: string): [number, number, number, number] | null {
+  if (!/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(token)) return null
+  const octets = token.split(".").map((n) => Number.parseInt(n, 10))
+  if (octets.some((n) => !Number.isSafeInteger(n) || n < 0 || n > 255)) return null
+  return [octets[0]!, octets[1]!, octets[2]!, octets[3]!]
+}
+
+function parseHextets(part: string, allowIpv4: boolean): number[] | null {
+  if (!part) return []
+  const chunks = part.split(":")
+  const hextets: number[] = []
+  for (let i = 0; i < chunks.length; i += 1) {
+    const chunk = chunks[i]!
+    if (!chunk) return null
+    if (chunk.includes(".")) {
+      if (!allowIpv4 || i !== chunks.length - 1) return null
+      const v4 = parseDottedDecimalIpv4(chunk)
+      if (!v4) return null
+      hextets.push(((v4[0] << 8) | v4[1]) & 0xffff, ((v4[2] << 8) | v4[3]) & 0xffff)
+    } else if (/^[0-9a-f]{1,4}$/i.test(chunk)) {
+      hextets.push(Number.parseInt(chunk, 16))
+    } else {
+      return null
+    }
+  }
+  return hextets
+}
+
+function parseIpv6Segments(rawHost: string): number[] | null {
+  const withoutBrackets =
+    rawHost.startsWith("[") && rawHost.endsWith("]") ? rawHost.slice(1, -1) : rawHost
+  const zoneIdx = withoutBrackets.indexOf("%")
+  const addr = zoneIdx >= 0 ? withoutBrackets.slice(0, zoneIdx) : withoutBrackets
+  if (!addr.includes(":")) return null
+
+  const compressionIdx = addr.indexOf("::")
+  if (compressionIdx >= 0) {
+    if (addr.indexOf("::", compressionIdx + 2) >= 0) return null
+    const left = parseHextets(addr.slice(0, compressionIdx), false)
+    const right = parseHextets(addr.slice(compressionIdx + 2), true)
+    if (!left || !right) return null
+    const zeros = 8 - (left.length + right.length)
+    if (zeros < 1) return null
+    return [...left, ...new Array<number>(zeros).fill(0), ...right]
+  }
+
+  const segments = parseHextets(addr, true)
+  return segments && segments.length === 8 ? segments : null
+}
+
+/** 与 Rust `commands::web_fetch::is_blocked_v6` 保持 1:1 语义一致。 */
+function isBlockedIpv6(segments: number[]): boolean {
+  const [s0, s1, s2, s3, s4, s5, s6, s7] = segments as [
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+    number,
+  ]
+  const isLoopback =
+    s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0 && s6 === 0 && s7 === 1
+  const isUnspecified =
+    s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0 && s6 === 0 && s7 === 0
+  const isMulticast = (s0 & 0xff00) === 0xff00
+  // ::ffff:0:0/96 (IPv4-mapped) 與 ::/96 (deprecated IPv4-compatible / ::7f00:1)
+  const isIpv4Mapped = s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0xffff
+  const isIpv4Compatible = s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0
+  // ::ffff:0:0:0/96 IPv4-translated / SIIT (RFC 2765)
+  const isIpv4Translated = s0 === 0 && s1 === 0 && s2 === 0 && s3 === 0 && s4 === 0xffff && s5 === 0
+  // fc00::/7 Unique Local Addresses (ULA)
+  const isUla = (s0 & 0xfe00) === 0xfc00
+  // fe80::/10 Link-Local Unicast
+  const isLinkLocal = (s0 & 0xffc0) === 0xfe80
+  // fec0::/10 Deprecated Site-Local
+  const isSiteLocal = (s0 & 0xffc0) === 0xfec0
+  // 2001:db8::/32 Documentation
+  const isDoc = s0 === 0x2001 && s1 === 0x0db8
+  // 64:ff9b::/96 NAT64 well-known prefix (RFC 6052)
+  const isNat64WellKnown =
+    s0 === 0x0064 && s1 === 0xff9b && s2 === 0 && s3 === 0 && s4 === 0 && s5 === 0
+  // 64:ff9b:1::/48 NAT64 local-use prefix (RFC 8215)
+  const isNat64LocalUse = s0 === 0x0064 && s1 === 0xff9b && s2 === 0x0001
+  // 2002::/16 6to4 (RFC 3056)
+  const is6to4 = s0 === 0x2002
+  // 2001:0000::/32 Teredo (RFC 4380)
+  const isTeredo = s0 === 0x2001 && s1 === 0x0000
+  // 100::/64 Discard-only prefix (RFC 6666)
+  const isDiscardOnly = s0 === 0x0100 && s1 === 0 && s2 === 0 && s3 === 0
+
+  return (
+    isLoopback ||
+    isUnspecified ||
+    isMulticast ||
+    isIpv4Mapped ||
+    isIpv4Compatible ||
+    isIpv4Translated ||
+    isUla ||
+    isLinkLocal ||
+    isSiteLocal ||
+    isDoc ||
+    isNat64WellKnown ||
+    isNat64LocalUse ||
+    is6to4 ||
+    isTeredo ||
+    isDiscardOnly
+  )
+}
 
 export function isPrivateOrReservedHostname(hostname: string): boolean {
   const normalized = hostname.trim().replace(/\.+$/, "")
   if (!normalized) return true
-  return PRIVATE_HOST_PATTERNS.some((pattern) => pattern.test(normalized))
+
+  if (RESERVED_DOMAIN_PATTERNS.some((pattern) => pattern.test(normalized))) {
+    return true
+  }
+
+  if (normalized.startsWith("[") || normalized.includes(":")) {
+    const v6 = parseIpv6Segments(normalized)
+    // 无法解析的方括号/冒号主机名按 fail-closed 拦截
+    return v6 === null ? true : isBlockedIpv6(v6)
+  }
+
+  const v4 = parseIpv4Octets(normalized)
+  if (v4 !== null) {
+    return isBlockedIpv4(v4)
+  }
+
+  return false
 }
 
 /**

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   getHttpFetch,
   isFetchNetworkError,
+  isPrivateOrReservedHostname,
   resetHttpFetchForTests,
   setAllowHttpLoopbackForTests,
 } from "./tauri-fetch"
@@ -246,6 +247,80 @@ describe("getHttpFetch (Tauri bridge present)", () => {
 
     expect(res).toBeInstanceOf(Response)
     expect(fetchStub).toHaveBeenCalledWith("https://api.example.com/x", undefined)
+  })
+})
+
+describe("isPrivateOrReservedHostname IPv4/IPv6 Rust 对齐校验", () => {
+  it("拦截 15 类 IPv4 保留段与八进制/十六进制/单整数绕过编码", () => {
+    const blockedV4 = [
+      "0.0.0.0",
+      "0.1.2.3",
+      "10.0.0.1",
+      "100.64.0.1",
+      "100.127.255.254",
+      "127.0.0.1",
+      "169.254.169.254",
+      "172.16.0.1",
+      "172.31.255.1",
+      "192.0.0.1",
+      "192.0.2.1",
+      "192.168.1.1",
+      "198.18.0.1",
+      "198.19.255.254",
+      "198.51.100.1",
+      "203.0.113.1",
+      "224.0.0.1",
+      "240.0.0.1",
+      "255.255.255.255",
+      "0177.0.0.1",
+      "2130706433",
+      "0x7f.0.0.1",
+      "127.1",
+    ]
+    for (const host of blockedV4) {
+      expect(isPrivateOrReservedHostname(host), `expected blocked: ${host}`).toBe(true)
+    }
+    for (const publicHost of ["1.1.1.1", "8.8.8.8", "100.63.255.1", "172.32.0.1", "198.17.255.1"]) {
+      expect(isPrivateOrReservedHostname(publicHost), `expected public: ${publicHost}`).toBe(false)
+    }
+  })
+
+  it("拦截全部 IPv6 保留/转换前缀并放行合法公网 IPv6 与本地大模型 LL-1", async () => {
+    const blockedV6 = [
+      "[::]",
+      "[::1]",
+      "[::7f00:1]",
+      "[::ffff:127.0.0.1]",
+      "[::ffff:0:127.0.0.1]",
+      "[::ffff:0:7f00:1]",
+      "[64:ff9b::127.0.0.1]",
+      "[64:ff9b:1::1]",
+      "[2002:7f00:1::]",
+      "[2001:0000::1]",
+      "[100::1]",
+      "[fc00::1]",
+      "[fd12:3456::1]",
+      "[fe80::1%eth0]",
+      "[fec0::1]",
+      "[2001:db8::1]",
+      "[ff02::1]",
+      "[malformed:ipv6]",
+      "[2606:4700:127.0.0.1::1]",
+      "[2606:4700::127.1]",
+      "gateway.localdomain",
+    ]
+    for (const host of blockedV6) {
+      expect(isPrivateOrReservedHostname(host), `expected blocked IPv6/host: ${host}`).toBe(true)
+    }
+    expect(isPrivateOrReservedHostname("[2606:4700:4700::1111]")).toBe(false)
+    expect(isPrivateOrReservedHostname("[2001:4860:4860::8888]")).toBe(false)
+
+    // LL-1 本地 plain http 豁免保持可用
+    const fetchStub = vi.fn(async () => new Response("ok"))
+    vi.stubGlobal("fetch", fetchStub)
+    resetHttpFetchForTests()
+    const httpFetch = await getHttpFetch()
+    await expect(httpFetch("http://127.0.0.1:11434/api/tags")).resolves.toBeInstanceOf(Response)
   })
 })
 

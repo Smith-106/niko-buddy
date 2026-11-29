@@ -1,0 +1,124 @@
+// MIT License - Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: MIT
+
+/**
+ * MCP 控制面 IPC wrapper（ExternalControlSection → Rust mcp_server）。
+ *
+ * 遵循 `src/commands/exemplar.ts` 既定边界：每条 Rust IPC 命令暴露为独立强类型函数，
+ * 并在函数体内使用静态字面量 `invoke("...")`，以便一致性与 IPC 契约扫描器静态核对。
+ */
+import { invoke } from "@tauri-apps/api/core"
+
+/** 外部控制面已连接客户端会话快照（与 `src-tauri/src/mcp_server/mod.rs` 对齐）。 */
+export interface McpSession {
+  id: string
+  scope: string
+  connected_at: number
+  last_call_at: number
+  calls: number
+  /** 是否被用户逐会话授予了完整写入（full）。 */
+  full_granted: boolean
+  /** 是否被用户逐会话授予了自动编排（auto = settings + project，不含直写正文）。 */
+  auto_granted: boolean
+  /** 客户端在 MCP `initialize` 握手中上报的 `clientInfo.name`（可选）。 */
+  client_name?: string | null
+  /** 客户端在 MCP `initialize` 握手中上报的 `clientInfo.version`（可选）。 */
+  client_version?: string | null
+}
+
+/**
+ * 服务端授予外部 Agent 的启动权限域（三项互斥，见 Rust `SessionScope::satisfies`）。
+ */
+export type McpScope = "read" | "settings" | "project"
+
+export interface McpServerStatus {
+  running: boolean
+  port: number | null
+  tool_count: number
+  tools: string[]
+  sessions: McpSession[]
+  endpoint: string
+  scope: McpScope
+}
+
+export interface McpTokenStatus {
+  configured: boolean
+  prefix: string
+  maskedPreview: string
+  fingerprint: string
+  length: number
+}
+
+export interface AntigravityMcpConfigWriteResult {
+  configPath: string
+  serverName: string
+  endpoint: string
+  profile: string
+  tokenStatus: McpTokenStatus
+}
+
+export function isMcpTokenStatus(value: unknown): value is McpTokenStatus {
+  if (!value || typeof value !== "object") return false
+  const obj = value as Partial<McpTokenStatus>
+  return (
+    typeof obj.configured === "boolean" &&
+    typeof obj.prefix === "string" &&
+    typeof obj.maskedPreview === "string" &&
+    typeof obj.fingerprint === "string" &&
+    typeof obj.length === "number"
+  )
+}
+
+/** 查询当前 MCP 服务运行态与已连接会话。 */
+export async function getMcpServerStatus(): Promise<McpServerStatus> {
+  return invoke<McpServerStatus>("mcp_server_status")
+}
+
+/** 查询当前 Bearer Token 脱敏状态（不含明文）。 */
+export async function getMcpServerTokenStatus(): Promise<McpTokenStatus> {
+  return invoke<McpTokenStatus>("mcp_server_token_status")
+}
+
+/** 以指定权限域启动（或按新权限域重启）本地 MCP 监听。 */
+export async function startMcpServer(scope: McpScope): Promise<number> {
+  return invoke<number>("mcp_server_start", { scope })
+}
+
+/** 停止本地 MCP 控制面服务并释放端口。 */
+export async function stopMcpServer(): Promise<void> {
+  return invoke<void>("mcp_server_stop")
+}
+
+/** 轮换 Bearer Token（旧值立即失效，仅返回脱敏状态）。 */
+export async function rotateMcpServerToken(): Promise<McpTokenStatus> {
+  return invoke<McpTokenStatus>("mcp_server_rotate_token")
+}
+
+/** 由 Rust 后端从凭据库读取 token 并原子写入 `~/.gemini/config/mcp_config.json`。 */
+export async function writeAntigravityMcpConfig(
+  profile: string,
+): Promise<AntigravityMcpConfigWriteResult> {
+  return invoke<AntigravityMcpConfigWriteResult>("mcp_server_write_antigravity_config", {
+    profile,
+  })
+}
+
+/** 逐会话授予完整写入权限（full）。 */
+export async function grantMcpSessionFull(sessionId: string): Promise<void> {
+  return invoke<void>("mcp_session_grant_full", { sessionId })
+}
+
+/** 逐会话吊销完整写入权限（full）。 */
+export async function revokeMcpSessionFull(sessionId: string): Promise<void> {
+  return invoke<void>("mcp_session_revoke_full", { sessionId })
+}
+
+/** 逐会话授予自动编排权限（auto）。 */
+export async function grantMcpSessionAuto(sessionId: string): Promise<void> {
+  return invoke<void>("mcp_session_grant_auto", { sessionId })
+}
+
+/** 逐会话吊销自动编排权限（auto）。 */
+export async function revokeMcpSessionAuto(sessionId: string): Promise<void> {
+  return invoke<void>("mcp_session_revoke_auto", { sessionId })
+}
