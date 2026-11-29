@@ -1271,7 +1271,7 @@ pub fn build_token_status(token: Option<&str>) -> McpTokenStatus {
 
 /// 同步读取 OS Vault 中 MCP Bearer Token 的非明文脱敏状态。
 pub fn token_status_sync() -> Result<McpTokenStatus, String> {
-    let existing = crate::credential_vault::vault_get_secret(auth::TOKEN_VAULT_KEY.to_string())?;
+    let existing = auth::read_token_locked()?;
     Ok(build_token_status(existing.as_deref()))
 }
 
@@ -1404,19 +1404,35 @@ pub fn write_antigravity_mcp_config_to_path(
     })
 }
 
+async fn write_antigravity_config_with_handle<F>(
+    handle: &McpServerHandle,
+    profile: Option<String>,
+    writer: F,
+) -> Result<AntigravityMcpConfigWriteResult, String>
+where
+    F: FnOnce(u16, session::ToolProfile) -> Result<AntigravityMcpConfigWriteResult, String>
+        + Send
+        + 'static,
+{
+    let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => session::ToolProfile::FullLegacy,
+        Some(raw) => session::ToolProfile::parse(raw)
+            .ok_or_else(|| format!("Unknown MCP tool profile: {raw}"))?,
+    };
+    let _lifecycle = handle.lifecycle.lock().await;
+    let port = handle.port().unwrap_or(DEFAULT_PORT);
+    tauri::async_runtime::spawn_blocking(move || writer(port, parsed_profile))
+        .await
+        .map_err(|e| format!("mcp_server_write_antigravity_config blocking task join error: {e}"))?
+}
+
 /// 由后端从凭据库读取 Bearer Token 并直接写入 `~/.gemini/config/mcp_config.json`（不经 WebView）。
 #[tauri::command]
 pub async fn mcp_server_write_antigravity_config(
     handle: tauri::State<'_, McpServerHandle>,
     profile: Option<String>,
 ) -> Result<AntigravityMcpConfigWriteResult, String> {
-    let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        None => session::ToolProfile::FullLegacy,
-        Some(raw) => session::ToolProfile::parse(raw)
-            .ok_or_else(|| format!("Unknown MCP tool profile: {raw}"))?,
-    };
-    let port = handle.port().unwrap_or(DEFAULT_PORT);
-    tauri::async_runtime::spawn_blocking(move || {
+    write_antigravity_config_with_handle(&handle, profile, |port, parsed_profile| {
         crate::panic_guard::run_guarded("mcp_server_write_antigravity_config", || {
             let home = crate::commands::local_cli_config::resolve_home_dir()
                 .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
@@ -1432,7 +1448,6 @@ pub async fn mcp_server_write_antigravity_config(
         })
     })
     .await
-    .map_err(|e| format!("mcp_server_write_antigravity_config blocking task join error: {e}"))?
 }
 
 /// 轮换 bearer token；若服务端在运行，则用新 token 重启，旧 token 立即失效（仅返回脱敏状态，不返回明文）。
@@ -4145,6 +4160,90 @@ mod tests {
             format!("Bearer {token}")
         );
 
+        let _ = std::fs::remove_dir_all(&temp_home);
+    }
+
+    #[tokio::test]
+    async fn lifecycle_mutex_serializes_config_writer_with_token_rotation() {
+        let handle = Arc::new(McpServerHandle::default());
+        let events = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(std::sync::Condvar::new());
+        let gate_state = Arc::new(std::sync::Mutex::new(false));
+        let temp_home = std::env::temp_dir().join(format!(
+            "nb-mcp-agy-lock-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(temp_home.join(".gemini").join("config")).unwrap();
+
+        let h1 = Arc::clone(&handle);
+        let e1 = Arc::clone(&events);
+        let entered_w = Arc::clone(&entered);
+        let release_w = Arc::clone(&release);
+        let gate_w = Arc::clone(&gate_state);
+        let home_w = temp_home.clone();
+        let writer = tokio::spawn(async move {
+            write_antigravity_config_with_handle(
+                &h1,
+                Some("writer-sub".to_string()),
+                move |port, profile| {
+                    e1.lock().unwrap().push("writer-start");
+                    entered_w.notify_one();
+                    let mut ready = gate_w.lock().unwrap();
+                    while !*ready {
+                        ready = release_w.wait(ready).unwrap();
+                    }
+                    let cfg = home_w.join(".gemini").join("config").join("mcp_config.json");
+                    let res = write_antigravity_mcp_config_to_path(
+                        &home_w,
+                        &cfg,
+                        port,
+                        profile,
+                        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    );
+                    e1.lock().unwrap().push("writer-end");
+                    res
+                },
+            )
+            .await
+            .expect("config write succeeds")
+        });
+
+        entered.notified().await;
+
+        let h2 = Arc::clone(&handle);
+        let e2 = Arc::clone(&events);
+        let rotator_entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rot_flag = Arc::clone(&rotator_entered);
+        let rotator = tokio::spawn(async move {
+            let _guard = h2.lifecycle.lock().await;
+            rot_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            e2.lock().unwrap().push("rotator-start");
+            e2.lock().unwrap().push("rotator-end");
+        });
+
+        tokio::task::yield_now().await;
+        assert!(
+            !rotator_entered.load(std::sync::atomic::Ordering::SeqCst),
+            "rotator must remain blocked while config writer holds handle.lifecycle"
+        );
+
+        {
+            let mut ready = gate_state.lock().unwrap();
+            *ready = true;
+            release.notify_one();
+        }
+
+        let (writer_res, rot_res) = tokio::join!(writer, rotator);
+        rot_res.unwrap();
+        assert_eq!(writer_res.unwrap().profile, "writer-sub");
+        let recorded = events.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec!["writer-start", "writer-end", "rotator-start", "rotator-end"],
+            "handle.lifecycle must strictly serialize config writes and rotation"
+        );
         let _ = std::fs::remove_dir_all(&temp_home);
     }
 }

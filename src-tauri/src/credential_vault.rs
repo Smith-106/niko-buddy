@@ -165,7 +165,7 @@ pub fn vault_put_secret(key: String, secret: String) -> Result<String, String> {
 }
 
 /// 系统保留凭据命名空间前缀（SEC-2）：禁止 WebView IPC 读写，仅限后端内部 Rust 调用访问。
-pub const WEBVIEW_RESERVED_PREFIXES: &[&str] = &["mcp-server:", "applock:", "mcp-remote:"];
+pub const WEBVIEW_RESERVED_PREFIXES: &[&str] = &["mcp-server:", "applock:", "mcp-remote:", "mcp:"];
 
 /// 校验来自 WebView IPC 的凭据键是否触及系统保留命名空间。
 pub fn validate_webview_vault_key(key: &str) -> Result<(), String> {
@@ -426,11 +426,12 @@ mod vault {
     async fn webview_api_blocks_reserved_prefixes_while_internal_rust_callers_still_work() {
         let _guard = Guard::new_async().await;
 
-        // Internal crate-root callers must remain unaffected for all three reserved namespaces.
+        // Internal crate-root callers must remain unaffected for all reserved namespaces.
         for (key, secret) in [
             ("mcp-server:bearer-token", "internal-mcp-token-secret"),
             ("applock:passphrase", "internal-applock-hash"),
             ("mcp-remote:srv1", "internal-remote-token"),
+            ("mcp:github", "internal-mcp-github-pat"),
         ] {
             vault_put_secret(key.to_string(), secret.to_string())
                 .expect("internal crate-root put must succeed");
@@ -446,11 +447,15 @@ mod vault {
             "mcp-server:bearer-token",
             "applock:passphrase",
             "mcp-remote:srv1",
+            "mcp:github",
             "  MCP-SERVER:bearer-token ",
+            "  MCP:github ",
             "AppLock",
+            "mcp",
             "niko-buddy:mcp-server:bearer-token",
             "niko-buddy:applock:passphrase",
             "niko-buddy:mcp-remote:demo",
+            "niko-buddy:mcp:github",
         ] {
             assert!(
                 validate_webview_vault_key(blocked_key).is_err(),
@@ -488,6 +493,12 @@ mod vault {
                 .unwrap()
                 .as_deref(),
             Some("internal-mcp-token-secret")
+        );
+        assert_eq!(
+            vault_get_secret(crate::mcp_remote::credential_key("github"))
+                .unwrap()
+                .as_deref(),
+            Some("internal-mcp-github-pat")
         );
 
         // Non-reserved provider keys continue working over WebView API.

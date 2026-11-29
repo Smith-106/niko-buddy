@@ -105,6 +105,13 @@ fn ssrf_ip_filter_blocks_all_11_cidrs_and_allows_public_ips() {
         "::ffff:127.0.0.1",
         "::ffff:169.254.169.254",
         "::ffff:8.8.8.8",
+        "64:ff9b::127.0.0.1",
+        "64:ff9b::8.8.8.8",
+        "64:ff9b:1::1",
+        "2002:7f00:1::1",
+        "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+        "::ffff:0:127.0.0.1",
+        "100::1",
     ];
     for raw in blocked {
         let ip: IpAddr = raw.parse().unwrap();

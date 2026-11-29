@@ -34,8 +34,8 @@ pub const SECRET_SERVICE_PREFIX: &str = "nb:";
 pub const DEVICE_BINDING_HEX_LEN: usize = 16;
 
 /// 系统保留凭据命名空间（SEC-3）：禁止 secret_store（WebView IPC）触达。
-const RESERVED_SECRET_PREFIXES: &[&str] = &["mcp-server:", "applock:", "mcp-remote:"];
-const RESERVED_SECRET_DOMAINS: &[&str] = &["mcp-server", "applock", "mcp-remote"];
+const RESERVED_SECRET_PREFIXES: &[&str] = &["mcp-server:", "applock:", "mcp-remote:", "mcp:"];
+const RESERVED_SECRET_DOMAINS: &[&str] = &["mcp-server", "applock", "mcp-remote", "mcp"];
 
 fn is_reserved_secret_value(raw: &str) -> bool {
     let mut normalized = raw.trim().to_ascii_lowercase();
@@ -786,14 +786,20 @@ mod tests {
             ("mcp-server:", "bearer-token"),
             ("applock", "passphrase"),
             ("mcp-remote", "srv1"),
+            ("mcp", "github"),
+            ("mcp:", "github"),
             ("  MCP-SERVER  ", "token"),
+            ("  MCP  ", "github"),
             ("webdav", "mcp-server:bearer-token"),
             ("webdav", "nb:mcp-server:bearer-token"),
             ("webdav", "applock:passphrase"),
             ("webdav", "nb:applock:passphrase"),
+            ("webdav", "mcp:github"),
+            ("webdav", "nb:mcp:github"),
             ("github", "nb:mcp-remote:srv1"),
             ("nb:mcp-remote", "srv1"),
             ("niko-buddy:mcp-server", "bearer-token"),
+            ("niko-buddy:mcp", "github"),
         ] {
             let put_err = put_with(&backend, service, account, "secret-value")
                 .expect_err("reserved put must be rejected");

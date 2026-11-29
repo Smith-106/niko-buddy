@@ -274,9 +274,22 @@ pub fn create_project_impl(name: String, path: String) -> Result<WikiProject, St
 
 // ── Implementation: open_project ────────────────────────────────────────────
 
+fn assert_project_open_path_safe(root: &Path) -> Result<(), String> {
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(root, None)
+}
+
+fn assert_file_reveal_path_safe(file_path: &Path) -> Result<(), String> {
+    let active_root = crate::agent_gate::active_gate_project_root();
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(
+        file_path,
+        active_root.as_deref(),
+    )
+}
+
 fn open_project_impl(app: &AppHandle, path: &str) -> Result<WikiProject, String> {
     let root = Path::new(path);
 
+    assert_project_open_path_safe(root)?;
     validate_wiki_project_root(root)?;
     migrate_project_dirs(root)?;
     bind_gate_project_root(root);
@@ -304,6 +317,7 @@ fn open_project_impl(app: &AppHandle, path: &str) -> Result<WikiProject, String>
 
 fn open_project_folder_impl(app: &AppHandle, path: &str) -> Result<(), String> {
     let root = Path::new(path);
+    assert_project_open_path_safe(root)?;
     validate_wiki_project_root(root)?;
 
     let canonical = root
@@ -331,6 +345,7 @@ fn open_project_folder_impl(app: &AppHandle, path: &str) -> Result<(), String> {
 fn open_file_location_impl(app: &AppHandle, path: &str) -> Result<(), String> {
     let resolved = resolve_project_storage_path(path)?;
     let file_path = Path::new(&resolved);
+    assert_file_reveal_path_safe(file_path)?;
     if !file_path.exists() {
         return Err(format!("文件不存在：'{}'", resolved));
     }
@@ -934,11 +949,13 @@ fn bootstrap_novel_status(root: &Path) -> Result<(), String> {
     let status = serde_json::json!({
         "schema_version": "1",
         "session_id": session_id,
+        "source": "deep_chapter_generation",
         "created_at": now_iso,
         "updated_at": now_iso,
         "status": "completed",
         "active_step_index": serde_json::Value::Null,
         "current_task": {
+            "task_id": "tsk-project-bootstrap",
             "conversation_id": "project-bootstrap",
             "user_request": "project initialization",
             "checkpoint_stage": "completed",
@@ -1883,14 +1900,75 @@ mod migration_tests {
         let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
 
         assert_eq!(parsed["schema_version"], "1");
+        assert_eq!(parsed["source"], "deep_chapter_generation");
         assert_eq!(parsed["status"], "completed");
         assert!(parsed["active_step_index"].is_null());
+        assert_eq!(parsed["current_task"]["task_id"], "tsk-project-bootstrap");
         assert_eq!(parsed["current_task"]["status"], "completed");
         assert_eq!(parsed["draft"]["draft_status"], "pending");
         assert_eq!(parsed["canon_migration"], "dual");
         assert!(
             parsed.get("project_path").is_none(),
             "status.json 严禁包含多余 project_path 字段"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn project_open_and_reveal_guards_reject_windows_junction() {
+        struct Cleanup {
+            junction: PathBuf,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir(&self.junction);
+            }
+        }
+
+        let root = TempRoot::new("proj-junction-guard");
+        let outside = root.path().join("outside");
+        let linked_proj = root.path().join("linked_proj");
+        let safe_proj = root.path().join("safe_proj");
+        let reveal_junction = safe_proj.join("linked_sub");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&safe_proj).unwrap();
+        fs::write(outside.join("schema.md"), "# outside").unwrap();
+        fs::write(outside.join("note.md"), "secret").unwrap();
+
+        let _c1 = Cleanup {
+            junction: linked_proj.clone(),
+        };
+        let _c2 = Cleanup {
+            junction: reveal_junction.clone(),
+        };
+
+        let st1 = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&linked_proj)
+            .arg(&outside)
+            .status()
+            .expect("mklink linked_proj");
+        assert!(st1.success());
+
+        let st2 = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&reveal_junction)
+            .arg(&outside)
+            .status()
+            .expect("mklink reveal_junction");
+        assert!(st2.success());
+
+        assert!(
+            assert_project_open_path_safe(&linked_proj).is_err(),
+            "project open guard must reject junction project root"
+        );
+        assert!(
+            assert_file_reveal_path_safe(&reveal_junction.join("note.md")).is_err(),
+            "file reveal guard must reject junction path segment"
+        );
+        assert!(
+            assert_project_open_path_safe(&safe_proj).is_ok(),
+            "clean project root must be allowed"
         );
     }
 }

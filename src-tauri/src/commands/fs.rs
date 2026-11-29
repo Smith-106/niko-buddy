@@ -1304,6 +1304,8 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
                     "Copy directory exceeded maximum depth ({MAX_COPY_DIR_DEPTH})"
                 ));
             }
+            let _ = check_target_not_symlink_or_reparse(src, "copy from")?;
+            let _ = check_target_not_symlink_or_reparse(dest, "copy into")?;
             fs::create_dir_all(dest)
                 .map_err(|e| format!("Failed to create dir '{}': {}", dest.display(), e))?;
 
@@ -1328,6 +1330,7 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
                 }
 
                 if ft.is_dir() {
+                    let _ = check_target_not_symlink_or_reparse(&dest_path, "copy directory into")?;
                     copy_recursive(&path, &dest_path, files, depth + 1)?;
                 } else if ft.is_file() {
                     if files.len() >= MAX_COPY_DIR_FILES {
@@ -1335,6 +1338,7 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
                             "Copy directory exceeded maximum file count ({MAX_COPY_DIR_FILES})"
                         ));
                     }
+                    let _ = check_target_not_symlink_or_reparse(&dest_path, "overwrite")?;
                     fs::copy(&path, &dest_path)
                         .map_err(|e| format!("Failed to copy '{}': {}", path.display(), e))?;
                     file_sync::mark_app_write_path(&dest_path);
@@ -1361,6 +1365,81 @@ pub async fn copy_directory(source: String, destination: String) -> Result<Vec<S
         .map_err(|e| format!("copy_directory blocking task join error: {e}"))?
 }
 
+/// 使用 `symlink_metadata` 检查路径自身是否为符号链接或重解析点（不跟随链接）。
+fn check_target_not_symlink_or_reparse(
+    path: &Path,
+    action: &str,
+) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "Refusing to {action} symlink or reparse point '{}'",
+                    path.display()
+                ));
+            }
+            Ok(Some(meta))
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(format!("Failed to inspect '{}': {}", path.display(), err)),
+    }
+}
+
+fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Result<(), String> {
+    let mut last_err: Option<std::io::Error> = None;
+    let mut was_dir = false;
+    for attempt in 0..4 {
+        let mutation_guard = lock_file_mutations()?;
+        assert_safe_fs_path(p)?;
+        file_sync::mark_app_write_path(p);
+        let is_dir = match check_target_not_symlink_or_reparse(p, "delete")? {
+            Some(meta) => meta.is_dir(),
+            None => {
+                if attempt > 0 {
+                    file_sync::mark_app_write_path(p);
+                    crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
+                    return Ok(());
+                }
+                return Err(format!(
+                    "Failed to delete file '{}': {}",
+                    path_label,
+                    std::io::Error::from(ErrorKind::NotFound)
+                ));
+            }
+        };
+        was_dir = is_dir;
+        let result = if is_dir {
+            fs::remove_dir_all(p)
+        } else {
+            fs::remove_file(p)
+        };
+        match result {
+            Ok(()) => {
+                file_sync::mark_app_write_path(p);
+                crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
+                return Ok(());
+            }
+            Err(err) if attempt > 0 && err.kind() == ErrorKind::NotFound => {
+                file_sync::mark_app_write_path(p);
+                crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
+                return Ok(());
+            }
+            Err(err) if attempt < 3 && is_windows_transient_delete_error(&err) => {
+                drop(mutation_guard);
+                last_err = Some(err);
+                thread::sleep(Duration::from_millis(250 * (1_u64 << attempt)));
+            }
+            Err(err) => {
+                let kind = if is_dir { "directory" } else { "file" };
+                return Err(format!("Failed to delete {kind} '{}': {}", path_label, err));
+            }
+        }
+    }
+    let kind = if was_dir { "directory" } else { "file" };
+    let err = last_err.unwrap_or_else(|| std::io::Error::other("delete failed"));
+    Err(format!("Failed to delete {kind} '{}': {}", path_label, err))
+}
+
 /// Core logic for `delete_file`, callable from both Tauri commands and Axum handlers.
 pub fn do_delete_file(path: &str) -> Result<(), String> {
     run_guarded("delete_file", || {
@@ -1374,44 +1453,7 @@ pub fn do_delete_file(path: &str) -> Result<(), String> {
         if !gate.may_proceed() {
             return Err(crate::agent_gate::gate_error(&gate));
         }
-        let p = Path::new(&path);
-        let mut last_err: Option<std::io::Error> = None;
-        let mut was_dir = false;
-        for attempt in 0..4 {
-            let mutation_guard = lock_file_mutations()?;
-            file_sync::mark_app_write_path(p);
-            let is_dir = p.is_dir();
-            was_dir = is_dir;
-            let result = if is_dir {
-                fs::remove_dir_all(p)
-            } else {
-                fs::remove_file(p)
-            };
-            match result {
-                Ok(()) => {
-                    file_sync::mark_app_write_path(p);
-                    crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
-                    return Ok(());
-                }
-                Err(err) if attempt > 0 && err.kind() == ErrorKind::NotFound => {
-                    file_sync::mark_app_write_path(p);
-                    crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(p));
-                    return Ok(());
-                }
-                Err(err) if attempt < 3 && is_windows_transient_delete_error(&err) => {
-                    drop(mutation_guard);
-                    last_err = Some(err);
-                    thread::sleep(Duration::from_millis(250 * (1_u64 << attempt)));
-                }
-                Err(err) => {
-                    let kind = if is_dir { "directory" } else { "file" };
-                    return Err(format!("Failed to delete {kind} '{}': {}", path, err));
-                }
-            }
-        }
-        let kind = if was_dir { "directory" } else { "file" };
-        let err = last_err.unwrap_or_else(|| std::io::Error::other("delete failed"));
-        Err(format!("Failed to delete {kind} '{}': {}", path, err))
+        delete_path_locked_with_retries(Path::new(&path), &path)
     })
 }
 
@@ -3950,6 +3992,82 @@ mod tests {
         assert!(do_file_exists(&via_junction_str).is_err());
         assert!(do_path_is_directory(&junction_str).is_err());
         assert_eq!(fs::read_to_string(&outside_file).unwrap(), "secret");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_directory_junction_copy_dest_and_delete_are_rejected() {
+        struct Cleanup {
+            junction: PathBuf,
+            base: PathBuf,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir(&self.junction);
+                let _ = std::fs::remove_dir_all(&self.base);
+            }
+        }
+
+        let base = std::env::temp_dir().join(format!(
+            "niko-fs-copy-junction-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let src_dir = base.join("src");
+        let dest_dir = base.join("dest");
+        let outside_dir = base.join("outside");
+        let junction_sub = dest_dir.join("sub");
+        let outside_keep = outside_dir.join("keep.md");
+
+        fs::create_dir_all(src_dir.join("sub")).unwrap();
+        fs::create_dir_all(&dest_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::write(src_dir.join("sub").join("payload.md"), "injected").unwrap();
+        fs::write(&outside_keep, "stay-intact").unwrap();
+
+        let _cleanup = Cleanup {
+            junction: junction_sub.clone(),
+            base: base.clone(),
+        };
+
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction_sub)
+            .arg(&outside_dir)
+            .status()
+            .expect("spawn mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+
+        let copy_err = do_copy_directory(
+            &src_dir.to_string_lossy(),
+            &dest_dir.to_string_lossy(),
+        )
+        .expect_err("copy_recursive must reject junction sub-directory in destination");
+        assert!(
+            copy_err.contains("symlink") || copy_err.contains("reparse"),
+            "unexpected copy error: {copy_err}"
+        );
+        assert!(!outside_dir.join("payload.md").exists());
+
+        assert!(do_delete_file(&junction_sub.to_string_lossy()).is_err());
+        let in_lock_err = delete_path_locked_with_retries(
+            &junction_sub,
+            &junction_sub.to_string_lossy(),
+        )
+        .expect_err("in-lock delete must reject junction/reparse point");
+        assert!(
+            in_lock_err.contains("symlink") || in_lock_err.contains("reparse"),
+            "unexpected in-lock junction delete error: {in_lock_err}"
+        );
+        assert_eq!(fs::read_to_string(&outside_keep).unwrap(), "stay-intact");
+
+        let missing = base.join("missing.md");
+        let missing_err =
+            delete_path_locked_with_retries(&missing, &missing.to_string_lossy())
+                .expect_err("deleting nonexistent file at attempt 0 must return Err");
+        assert!(
+            missing_err.starts_with("Failed to delete file "),
+            "unexpected missing delete error: {missing_err}"
+        );
     }
 }
 

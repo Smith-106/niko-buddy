@@ -6,7 +6,10 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use niko_buddy_lib::credential_vault::{api, validate_webview_vault_key, WEBVIEW_RESERVED_PREFIXES};
+use niko_buddy_lib::credential_vault::{
+    api, validate_webview_vault_key, vault_delete_secret, vault_get_secret, vault_put_secret,
+    WEBVIEW_RESERVED_PREFIXES,
+};
 use niko_buddy_lib::mcp_server::{
     build_token_status, session::SessionScope, start_headless_for_test,
     write_antigravity_mcp_config_to_path, ToolProfile,
@@ -37,19 +40,23 @@ impl Drop for TempDirGuard {
 async fn sec2_webview_vault_api_blocks_all_reserved_namespaces() {
     assert_eq!(
         WEBVIEW_RESERVED_PREFIXES,
-        &["mcp-server:", "applock:", "mcp-remote:"]
+        &["mcp-server:", "applock:", "mcp-remote:", "mcp:"]
     );
 
     for blocked in [
         "mcp-server:bearer-token",
         "applock:passphrase",
         "mcp-remote:srv1",
+        "mcp:github",
         "  MCP-SERVER:bearer-token ",
         "\tAPPLOCK:passphrase",
+        "  MCP:github ",
         "mcp-remote",
+        "mcp",
         "niko-buddy:mcp-server:bearer-token",
         "niko-buddy:applock:passphrase",
         "niko-buddy:mcp-remote:srv1",
+        "niko-buddy:mcp:github",
     ] {
         assert!(
             validate_webview_vault_key(blocked).is_err(),
@@ -74,6 +81,32 @@ async fn sec2_webview_vault_api_blocks_all_reserved_namespaces() {
             "api::vault_delete_secret must reject {blocked}"
         );
     }
+}
+
+#[tokio::test]
+async fn sec2_mcp_remote_credential_key_is_blocked_on_webview_but_works_internally() {
+    let key = niko_buddy_lib::mcp_remote::credential_key("github");
+    assert_eq!(key, "mcp:github");
+    assert!(validate_webview_vault_key(&key).is_err());
+    assert!(api::vault_put_secret(key.clone(), "pat-123".to_string())
+        .await
+        .is_err());
+    assert!(api::vault_get_secret(key.clone()).await.is_err());
+    assert!(api::vault_has_secret(key.clone()).await.is_err());
+    assert!(api::vault_delete_secret(key).await.is_err());
+
+    let unique_server = format!("srv-{}", uuid::Uuid::new_v4().simple());
+    let internal_key = niko_buddy_lib::mcp_remote::credential_key(&unique_server);
+    let secret = "internal-remote-pat-value";
+    vault_put_secret(internal_key.clone(), secret.to_string())
+        .expect("internal mcp_remote credential put must succeed");
+    assert_eq!(
+        vault_get_secret(internal_key.clone())
+            .expect("internal get")
+            .as_deref(),
+        Some(secret)
+    );
+    let _ = vault_delete_secret(internal_key);
 }
 
 #[test]

@@ -74,6 +74,28 @@ fn is_blocked_v6(v6: Ipv6Addr) -> bool {
         || (seg0 & 0xffc0) == 0xfec0
         // 2001:db8::/32 Documentation
         || (seg0 == 0x2001 && segments[1] == 0x0db8)
+        // 64:ff9b::/96 NAT64 well-known prefix (RFC 6052)
+        || (seg0 == 0x0064
+            && segments[1] == 0xff9b
+            && segments[2] == 0
+            && segments[3] == 0
+            && segments[4] == 0
+            && segments[5] == 0)
+        // 64:ff9b:1::/48 NAT64 local-use prefix (RFC 8215)
+        || (seg0 == 0x0064 && segments[1] == 0xff9b && segments[2] == 0x0001)
+        // 2002::/16 6to4 (RFC 3056)
+        || seg0 == 0x2002
+        // 2001:0000::/32 Teredo (RFC 4380)
+        || (seg0 == 0x2001 && segments[1] == 0x0000)
+        // ::ffff:0:0:0/96 IPv4-translated / SIIT (RFC 2765)
+        || (seg0 == 0
+            && segments[1] == 0
+            && segments[2] == 0
+            && segments[3] == 0
+            && segments[4] == 0xffff
+            && segments[5] == 0)
+        // 100::/64 Discard-only prefix (RFC 6666)
+        || (seg0 == 0x0100 && segments[1] == 0 && segments[2] == 0 && segments[3] == 0)
 }
 
 /// Returns `true` when `ip` belongs to a loopback, private, link-local, metadata,
@@ -353,6 +375,13 @@ mod tests {
             "::ffff:127.0.0.1",
             "::ffff:169.254.169.254",
             "::ffff:8.8.8.8",
+            "64:ff9b::127.0.0.1",
+            "64:ff9b::8.8.8.8",
+            "64:ff9b:1::1",
+            "2002:7f00:1::1",
+            "2001:0:4136:e378:8000:63bf:3fff:fdd2",
+            "::ffff:0:127.0.0.1",
+            "100::1",
         ];
         for raw in blocked {
             let ip: IpAddr = raw.parse().unwrap();
@@ -386,6 +415,12 @@ mod tests {
             "https://[::ffff:127.0.0.1]/",
             "https://[fe80::1]/",
             "https://[fd00::1]/",
+            "https://[64:ff9b::127.0.0.1]/",
+            "https://[64:ff9b:1::1]/",
+            "https://[2002:7f00:1::1]/",
+            "https://[2001::1]/",
+            "https://[::ffff:0:127.0.0.1]/",
+            "https://[100::1]/",
         ];
         for raw in bad {
             assert!(
