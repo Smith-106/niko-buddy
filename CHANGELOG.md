@@ -7,6 +7,30 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.37.0] - 2026-11-29
+
+> 日期为版本登记日，实际发布时间与安装包资产以 GitHub Releases 回读为准。本版首发先通过 `prerelease` 内测渠道签发，供 5–10 名非程序员网文作者冷启动实测验收后晋升稳定版。
+
+### Added
+
+- **便携版整目录 ZIP、反馈域对齐与发版文档自动同步**：Windows 便携版升级为包含 `niko-buddy.exe`、`pdfium/pdfium.dll`、`skills/` 与 `version-info.json` 的整目录 ZIP（`niko-buddy_2.37.0_windows_X64_portable.zip`）；对齐 `analytics-worker` 现网域名与防 SOCKS5 代理崩溃的 `deploy-and-verify.mjs` 一键部署验收套件及 GitHub Actions 手动部署工作流；`sync-release-docs.mjs` 与 `check-consistency.mjs` 将 `README.md` 及 `docs-site/src/content/docs/download.md` 纳入单源版本自动门禁。
+- **WeKnora 三库桥接、创作基座整合与「作家模式 / 高级模式」分层**：合入 WeKnora 小说知识三库只读 MCP 桥接器与 99 项 SkillHub 写作/角色技能路由；落地流派工艺预设（`CraftPreset`）、分级去 AI 覆写、`RuntimeSkillResolver` 与上下文诊断回放；推出默认仅露出 6 个核心创作入口的「作家模式 / 高级模式」分层，并在写作台右 Dock 原地闭合「生成草稿 → 门控复核 → 采纳定稿」流程。
+- **Windows 真桌面 WebView2 冒烟 E2E、安全审计与作者冷启动包**：接入 `desktop-smoke-windows` 真 Tauri WebView2 + Rust IPC 7 项端到端冒烟验证与 CI `cargo-audit` 门禁；新增 `docs/uat/cold-start-author-test-kit.md` 与诚实冻结的 Track L9 验收说明。
+
+### Changed
+
+- **Wave 1.2 Prompt Cache 释放与六维审查 45% 降本**：在生产调用链按项目与章节透传 `promptCacheKey`，将深章易变上下文与 `runner.ts` 任务契约下沉首条用户消息并补齐多轮尾断点 BP4，同时对只读工具开启并发调度；将六维文学审查从 13 次串行调用压缩为 7 次单步结构化 JSON 并对齐共享缓存前缀。
+- **百章记忆与 Rust Canon 读链贯通**：向 `context-engine` 暴露 Rust `CanonSearch` + `CanonQueryCache` 读链，导入与初始化阶段自动触发受控 `activateCanonDualMigration` 双写迁移，并为 `narrative-state`、`story-compass`、`subplot-board` 补齐领域级 retain 留存。
+- **工程收敛与单主干清理**：统一 `BookRules` 至 `book-rules.ts` 单一真源并接入 `CanonEditor`；折叠 `antigravity-acp-view.tsx` 6 层运维条至连接状态胶囊并去工程术语；完成 `module-atlas` 未接线模块裁剪归档（`217 -> 94`），正式归档只读 `niko-studio/`。
+
+### Fixed
+
+- **防重前缀与代码质量清零**：根治 `R2-001` 错误双前缀与直写中文问题；清零全仓 72 条 React Hook `exhaustive-deps` 告警并将 ESLint 锁定 `--max-warnings=0`；升级 `zip 9` 与 `calamine 0.38` 修复已知传递依赖告警并消除 `preview-panel` 批量去 AI 味测试异步竞态。
+
+### 交付与分支说明
+
+- 本版汇集 post-`v2.36.0` 三阶段路线图合入（`PR #37`–`#45`）与 `release/v2.37.0` 发版准备，决策日志见 `docs/decision-log/20261129-v237-roadmap-release.md`。
+
 ## [2.36.0] - 2026-11-28
 
 > 日期为版本登记日，实际发布时间与安装包资产以 GitHub Releases 回读为准。
