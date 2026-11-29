@@ -1,0 +1,67 @@
+name: Deploy Analytics Worker
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only run typecheck & wrangler dry-run without deploying"
+        required: false
+        default: false
+        type: boolean
+      endpoint:
+        description: "Live endpoint URL to verify after deploy"
+        required: false
+        default: "https://niko-buddy-analytics.niko-buddy.workers.dev"
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: analytics-worker
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22
+
+      - name: Install worker dependencies
+        run: npm ci
+
+      - name: Typecheck worker
+        run: npm run verify
+
+      - name: Wrangler deploy dry-run
+        if: ${{ inputs.dry_run }}
+        run: npx wrangler deploy --dry-run --outdir /tmp/wrangler-dryrun
+
+      - name: Verify CLOUDFLARE_API_TOKEN secret
+        if: ${{ !inputs.dry_run }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          if [ -z "${CLOUDFLARE_API_TOKEN:-}" ]; then
+            echo "::error::缺少 GitHub Secret CLOUDFLARE_API_TOKEN。请在 Settings -> Secrets and variables -> Actions 中配置 Cloudflare API Token 后重试。"
+            exit 1
+          fi
+
+      - name: Deploy worker to Cloudflare
+        if: ${{ !inputs.dry_run }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: npx wrangler deploy
+
+      - name: Verify live /health and /feedback
+        if: ${{ !inputs.dry_run }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node scripts/deploy-and-verify.mjs --check-only --skip-whoami --smoke-feedback --url "${{ inputs.endpoint }}"

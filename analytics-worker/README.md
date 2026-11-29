@@ -9,19 +9,34 @@
 
 ## 部署与线上验收命令
 
+### 方式 A：本机一键部署并验收（推荐）
+
 需先完成 Cloudflare CLI 登录或配置 `CLOUDFLARE_API_TOKEN` 环境变量：
 
 ```bash
 cd analytics-worker
 npm ci
 npx wrangler login
-npm run deploy
+npm run deploy:verify -- --smoke-feedback
 ```
 
-部署完成后执行健康探针验证：
+仅探测现网端点与凭据状态（不部署）：
+
+```bash
+npm run verify:live -- --smoke-feedback
+```
+
+> **Windows 代理提示**：若系统环境变量包含 `socks5://` 或 `socks5h://` 代理，`wrangler` 底层 `undici` 会报错 `InvalidArgumentError: Invalid URL protocol`。上述 `deploy:verify` / `verify:live` 脚本会自动在子进程中剥离 SOCKS5 代理变量，保留合法 `http(s)://` 代理。
+
+部署完成后也可直接用 `curl` 执行健康探针验证：
 
 ```bash
 curl -fsS https://niko-buddy-analytics.niko-buddy.workers.dev/health
 ```
+
+### 方式 B：通过 GitHub Actions 手动部署（绕开本机代理限制）
+
+1. 在 GitHub 仓库 `Settings -> Secrets and variables -> Actions` 新增 Repository Secret：`CLOUDFLARE_API_TOKEN`（权限需包含 Workers Scripts Edit + D1 Read）。
+2. 打开仓库 `Actions -> Deploy Analytics Worker -> Run workflow` 即可云端执行类型检查、部署及现网 `/health` + `/feedback` 冒烟验收。
 
 若需要覆盖桌面客户端测试端点，可在构建前端时设置环境变量 `VITE_ANALYTICS_URL`。
