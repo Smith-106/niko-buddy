@@ -9,9 +9,9 @@ on:
         default: false
         type: boolean
       endpoint:
-        description: "Live endpoint URL to verify after deploy"
+        description: "Optional live endpoint URL override (leave empty to verify the deployed *.workers.dev URL)"
         required: false
-        default: "https://niko-buddy-analytics.niko-buddy.workers.dev"
+        default: ""
         type: string
 
 permissions:
@@ -54,14 +54,50 @@ jobs:
             exit 1
           fi
 
-      - name: Deploy worker to Cloudflare
+      - name: Ensure D1 database & schema
         if: ${{ !inputs.dry_run }}
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: npx wrangler deploy
+        run: |
+          set -euo pipefail
+          node scripts/ensure-d1-config.mjs
+          npx wrangler d1 execute qmai-analytics-db --remote --file=./schema.sql --yes --config .wrangler.deploy.toml
+
+      - name: Deploy worker to Cloudflare
+        id: deploy
+        if: ${{ !inputs.dry_run }}
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: |
+          set -euo pipefail
+          DEPLOY_LOG="$(mktemp)"
+          npx wrangler deploy --config .wrangler.deploy.toml | tee "$DEPLOY_LOG"
+          DEPLOYED_URL="$(grep -Eo 'https://[A-Za-z0-9.-]+\.workers\.dev' "$DEPLOY_LOG" | head -n 1 || true)"
+          rm -f "$DEPLOY_LOG"
+          if [ -z "$DEPLOYED_URL" ]; then
+            echo "::error::未能从 wrangler deploy 输出解析到 *.workers.dev 地址"
+            exit 1
+          fi
+          echo "DEPLOYED_URL=$DEPLOYED_URL"
+          echo "deployed_url=$DEPLOYED_URL" >> "$GITHUB_OUTPUT"
+
+      - name: Cleanup temporary wrangler config
+        if: always()
+        run: rm -f .wrangler.deploy.toml
 
       - name: Verify live /health and /feedback
         if: ${{ !inputs.dry_run }}
         env:
-          VERIFY_ENDPOINT: ${{ inputs.endpoint }}
-        run: node scripts/deploy-and-verify.mjs --check-only --skip-whoami --smoke-feedback --url "$VERIFY_ENDPOINT"
+          INPUT_ENDPOINT: ${{ inputs.endpoint }}
+          DEPLOYED_URL: ${{ steps.deploy.outputs.deployed_url }}
+        run: |
+          set -euo pipefail
+          DEFAULT_URL="https://niko-buddy-analytics.niko-buddy.workers.dev"
+          VERIFY_ENDPOINT="${INPUT_ENDPOINT:-$DEPLOYED_URL}"
+          echo "VERIFY_ENDPOINT=$VERIFY_ENDPOINT"
+          if [ "$VERIFY_ENDPOINT" = "$DEFAULT_URL" ]; then
+            echo "ENDPOINT_MATCHES_DEFAULT=true"
+          else
+            echo "ENDPOINT_MATCHES_DEFAULT=false (actual=$VERIFY_ENDPOINT, default=$DEFAULT_URL)"
+          fi
+          node scripts/deploy-and-verify.mjs --check-only --skip-whoami --smoke-feedback --url "$VERIFY_ENDPOINT"
