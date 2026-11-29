@@ -5,7 +5,7 @@
 ## 配置说明
 
 - `wrangler.toml`：`name = "niko-buddy-analytics"`（与客户端默认端点 `https://niko-buddy-analytics.niko-buddy.workers.dev` 对齐）
-- 绑定 D1：`database_name = "qmai-analytics-db"`，`database_id = "884bb0bb-c024-4cff-b062-b3b4e783a5cf"`（保持已有实例不变）
+- 绑定 D1：`database_name = "qmai-analytics-db"`，`database_id = "fc75b68d-c1cc-4f6a-82cf-2cdf69cd2670"`（保持已有实例不变）
 
 ## 部署与线上验收命令
 
