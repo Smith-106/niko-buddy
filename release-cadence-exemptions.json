@@ -255,6 +255,16 @@
         "same-day-duplicate",
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.37.1",
+      "reason": "用户于 2026-11-29 明确指令「发布正式版本」将全门禁通过且已通过签名构建（build.yml #46234286054 四资产签名及整目录 portable.zip 校验）与现网反馈域联调验收（GATE-CF-DEPLOY #46246402389：GET /health 200 及 POST /feedback 校验通过）的 v2.37.1 由 prerelease 晋升为 Latest 稳定版。规则事实（UTC 2026-11-29T07:30:28Z）：v2.37.1 与 v2.35.0/v2.36.0（2026-11-28）同属 ISO 周 2026-11-23 且处于 30 天窗口，触发 weekly-stable 与 thirty-day-stable；2026-11-29 当日仅此一个 stable 不触发 same-day-duplicate。未重打任何已发布 tag，全部工程门禁及独立复核均已通过。",
+      "approvedBy": "user",
+      "approvedAt": "2026-11-29",
+      "scope": [
+        "weekly-stable",
+        "thirty-day-stable"
+      ]
     }
   ]
 }
