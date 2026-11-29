@@ -63,5 +63,5 @@ jobs:
       - name: Verify live /health and /feedback
         if: ${{ !inputs.dry_run }}
         env:
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-        run: node scripts/deploy-and-verify.mjs --check-only --skip-whoami --smoke-feedback --url "${{ inputs.endpoint }}"
+          VERIFY_ENDPOINT: ${{ inputs.endpoint }}
+        run: node scripts/deploy-and-verify.mjs --check-only --skip-whoami --smoke-feedback --url "$VERIFY_ENDPOINT"

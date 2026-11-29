@@ -17,12 +17,12 @@ description: 下载 Niko Buddy 最新版本安装包
 
 ### v2.37.0 更新要点
 
-- 便携版整目录打包、反馈域对齐与发版文档自动同步：Windows 便携版升级为含 `niko-buddy.exe`、`pdfium/pdfium.dll`、`skills/` 与 `version-info.json` 的整目录 ZIP（`niko-buddy_2.37.0_windows_X64_portable.zip`），对齐 `analytics-worker` 现网域名与防 SOCKS5 代理崩溃的一键部署验收脚本及手动工作流，并通过 `sync-release-docs.mjs` 将 `README.md` 与文档站 `download.md` 纳入版本一致性机械门禁。
-- 单主干收口与创作能力基座整合：零冲突合入 WeKnora 三库只读 MCP 桥接器与 99 项 SkillHub 写作/角色技能路由；统一 `BookRules` 至 `book-rules.ts` 单一真源并接入 `CanonEditor`，合入流派工艺预设（`CraftPreset`）、分级去 AI 覆写、纯运行时技能解析器与上下文诊断回放，同时正式归档只读 `niko-studio/`。
-- Wave 1.2 真实 Cache 命中释放与审查降本增效：生产链路按项目/章节透传 `promptCacheKey`，深章静态前缀与 `runner.ts` 任务契约下沉首条用户消息并补齐多轮尾断点 BP4，对只读工具启用并发调度；将六维文学审查由 13 次串行调用压缩为 7 次单步结构化 JSON 并对齐共享缓存前缀。
-- 百章记忆与 Rust Canon 读链贯通：向 `context-engine` 暴露 Rust `CanonSearch` + `CanonQueryCache` 读链，导入与初始化流程自动触发受控 `activateCanonDualMigration` 双写迁移，并为 `narrative-state`、`story-compass`、`subplot-board` 补齐领域级 retain 留存。
-- 产品减法、作家模式分层与原地定稿闭环：落地「作家模式 / 高级模式」视图分层（默认仅露出 6 个核心创作入口，收拢中控概念），将 `antigravity-acp-view.tsx` 6 层运维条折叠进连接状态胶囊并去工程术语，根治 `R2-001` 错误双前缀，在写作台右 Dock 原地闭合「生成草稿 → 门控复核 → 采纳定稿」。
-- 真桌面 E2E、安全审计与作者冷启动包：在 Windows CI 落地 7/7 通过的真 Tauri WebView2 + Rust IPC 桌面冒烟 E2E（`desktop-smoke-windows`），清零全仓 72 条 `exhaustive-deps` 告警并锁定 `--max-warnings=0`，升级 `zip 9` / `calamine 0.38` 并接入 CI `cargo-audit`，完成 `module-atlas` 未接线模块裁剪归档（`217 -> 94`），交付非程序员网文作者冷启动实测包与 Track L9 冻结说明。
+- 便携版整目录打包、反馈域对齐与发版文档自动同步：Windows 便携版升级为含 niko-buddy.exe、pdfium/pdfium.dll、skills/ 与 version-info.json 的整目录 ZIP（niko-buddy_2.37.0_windows_X64_portable.zip），对齐 analytics-worker 现网域名与防 SOCKS5 代理崩溃的一键部署验收脚本及手动工作流，并通过 sync-release-docs.mjs 将 README.md 与文档站 download.md 纳入版本一致性机械门禁。
+- 单主干收口与创作能力基座整合：零冲突合入 WeKnora 三库只读 MCP 桥接器与 99 项 SkillHub 写作/角色技能路由；统一 BookRules 至 book-rules.ts 单一真源并接入 CanonEditor，合入流派工艺预设（CraftPreset）、分级去 AI 覆写、纯运行时技能解析器与上下文诊断回放，同时正式归档只读 niko-studio/。
+- Wave 1.2 真实 Cache 命中释放与审查降本增效：生产链路按项目与章节透传 promptCacheKey，深章易变上下文与 runner.ts 任务契约下沉首条用户消息并补齐多轮尾断点 BP4，对只读工具启用并发调度；将六维文学审查由 13 次串行调用压缩为 7 次单步结构化 JSON 并对齐共享缓存前缀。
+- 百章记忆与 Rust Canon 读链贯通：向 context-engine 暴露 Rust CanonSearch + CanonQueryCache 读链，导入与初始化流程自动触发受控 activateCanonDualMigration 双写迁移，并为 narrative-state、story-compass、subplot-board 补齐领域级 retain 留存。
+- 产品减法、作家模式分层与原地定稿闭环：落地「作家模式 / 高级模式」视图分层（默认仅露出 6 个核心创作入口，收拢中控概念），将 antigravity-acp-view.tsx 6 层运维条折叠进连接状态胶囊并去工程术语，根治 R2-001 错误双前缀，在写作台右 Dock 原地闭合「生成草稿 → 门控复核 → 采纳定稿」。
+- 真桌面 E2E、安全审计与作者冷启动包：在 Windows CI 落地 7/7 通过的真 Tauri WebView2 + Rust IPC 桌面冒烟 E2E（desktop-smoke-windows），清零全仓 72 条 exhaustive-deps 告警并锁定 --max-warnings=0，升级 zip 9 / calamine 0.38 并接入 CI cargo-audit，完成 module-atlas 未接线模块裁剪归档（217 -> 94），交付非程序员网文作者冷启动实测包与 Track L9 冻结说明。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.27.1（2026-11-11）**：MCP 自述权限如实回报（`app.status` 不再恒报 `readOnly: true`，改报本次请求的有效 scope）+ `chapter.write` 草稿目录描述纠正（`.novel/drafts` → `.qm-drafts`）；该版的 CI / 验签 / 真实升级证据见下方「v2.27.1 更新要点」。仍可从 Releases 页取该版安装包。

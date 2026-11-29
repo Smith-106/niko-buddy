@@ -41,6 +41,15 @@ function parseArgs(argv) {
       if (!next || next.startsWith("-")) {
         throw new Error("--url 需要提供有效的目标地址")
       }
+      let parsed
+      try {
+        parsed = new URL(next)
+      } catch {
+        throw new Error(`--url 不是合法的 URL: ${next}`)
+      }
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        throw new Error(`--url 仅支持 http/https 协议，当前为: ${parsed.protocol}`)
+      }
       endpoint = next.replace(/\/+$/, "")
       i += 1
     } else if (arg === "--help" || arg === "-h") {
