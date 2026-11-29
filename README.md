@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.36.0-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.37.0-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
@@ -23,14 +23,16 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.36.0（2026-11-28 发布，当前主干版本）
+## v2.37.0（2026-11-29 发布，当前主干版本）
 
-**当前主干版本（2026-11-28 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.36.0_windows_X64.exe`、便携版 `niko-buddy_2.36.0_windows_X64_portable.exe`）。
+**当前主干版本（2026-11-29 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.37.0_windows_X64.exe`、便携版 `niko-buddy_2.37.0_windows_X64_portable.zip`）。
 
-- 优化跨通道 Prompt Cache 协议与命中可观测性：为 Anthropic 末尾工具定义挂载 ephemeral 断点并实现跨 system/tools/messages 严格 4 断点优先级限流；将 stripWireAgnosticOverrides 升级为出站白名单并为 OpenAI Chat Completions 与 Responses API 安全映射 prompt_cache_key；支持 DeepSeek prompt_cache_hit_tokens 兜底解析；在不重开 antigravity-cli 红线的前提下补充隐式前缀描述器；导出只读 getLlmRequestTraceSnapshot() 并在 LlmProviderSection 内接入 LlmCacheStatsCard 命中诊断卡。
-- 收敛工具面并稳定主控意图掩码：从出站 Schema 与可调用列表过滤 virtual 虚拟工具，移除 apply_skill 描述中易变的动态技能名清单以保证逐字节一致；新增按 ASCII 字典序冻结的三档主控工具掩码（read_plan、write_edit、full），由 runMainControlAgent 通过 intentToolMask 内部派生并持续严格排除 write_memory。
-- 修复新手引导断点与零 API Key Antigravity ACP 体验：打通 WelcomeScreen 第 2 步模型配置按钮及有/无项目双分支跳转，支持新建项目弹窗往返设置保留输入草稿、校准 4 步进度与 formatOperationError 统一报错；新增零 Key 创建并直达交互式 Antigravity (ACP) 入口、开书导演受阻分流 CTA、全自动孵化 assessLlmHealth 前置健康守卫以及无项目全局模型配置说明横幅。
-- 精准校准外部控制 4 档 MCP Profile 工具数（full-legacy 50 / writer-sub 36 / architect 28 / reviewer 25）并将 UI 默认推荐档位切换为 writer-sub；同步完成 CLAUDE.md 治理瘦身（20 KB 内）与 verify:fast 快速内环脚本建设。
+- 便携版整目录打包、反馈域对齐与发版文档自动同步：Windows 便携版升级为含 `niko-buddy.exe`、`pdfium/pdfium.dll`、`skills/` 与 `version-info.json` 的整目录 ZIP（`niko-buddy_2.37.0_windows_X64_portable.zip`），对齐 `analytics-worker` 现网域名与防 SOCKS5 代理崩溃的一键部署验收脚本及手动工作流，并通过 `sync-release-docs.mjs` 将 `README.md` 与文档站 `download.md` 纳入版本一致性机械门禁。
+- 单主干收口与创作能力基座整合：零冲突合入 WeKnora 三库只读 MCP 桥接器与 99 项 SkillHub 写作/角色技能路由；统一 `BookRules` 至 `book-rules.ts` 单一真源并接入 `CanonEditor`，合入流派工艺预设（`CraftPreset`）、分级去 AI 覆写、纯运行时技能解析器与上下文诊断回放，同时正式归档只读 `niko-studio/`。
+- Wave 1.2 真实 Cache 命中释放与审查降本增效：生产链路按项目/章节透传 `promptCacheKey`，深章静态前缀与 `runner.ts` 任务契约下沉首条用户消息并补齐多轮尾断点 BP4，对只读工具启用并发调度；将六维文学审查由 13 次串行调用压缩为 7 次单步结构化 JSON 并对齐共享缓存前缀。
+- 百章记忆与 Rust Canon 读链贯通：向 `context-engine` 暴露 Rust `CanonSearch` + `CanonQueryCache` 读链，导入与初始化流程自动触发受控 `activateCanonDualMigration` 双写迁移，并为 `narrative-state`、`story-compass`、`subplot-board` 补齐领域级 retain 留存。
+- 产品减法、作家模式分层与原地定稿闭环：落地「作家模式 / 高级模式」视图分层（默认仅露出 6 个核心创作入口，收拢中控概念），将 `antigravity-acp-view.tsx` 6 层运维条折叠进连接状态胶囊并去工程术语，根治 `R2-001` 错误双前缀，在写作台右 Dock 原地闭合「生成草稿 → 门控复核 → 采纳定稿」。
+- 真桌面 E2E、安全审计与作者冷启动包：在 Windows CI 落地 7/7 通过的真 Tauri WebView2 + Rust IPC 桌面冒烟 E2E（`desktop-smoke-windows`），清零全仓 72 条 `exhaustive-deps` 告警并锁定 `--max-warnings=0`，升级 `zip 9` / `calamine 0.38` 并接入 CI `cargo-audit`，完成 `module-atlas` 未接线模块裁剪归档（`217 -> 94`），交付非程序员网文作者冷启动实测包与 Track L9 冻结说明。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**
