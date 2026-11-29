@@ -67,6 +67,7 @@ import {
   getDraftGateStatus,
   getGenreBaseline,
   hasPersistedDirectorState,
+  isExplicitManualSource,
   listChapterDrafts,
   listScopeFiles,
   loadDirectorPersisted,
@@ -76,6 +77,7 @@ import {
   parseOutlineMarkdownToModel,
   phaseGapHint,
   readDraftChapterNumber,
+  recordDraftAdoptionGate,
   resolveChapterLengthSpec,
   resolveEffectiveDeAiSkill,
   resolveEnabledWritingSkills,
@@ -555,19 +557,17 @@ function projectRoot(projectPath: string): string {
 /** 构造草稿元信息摘要（`draft-list` / `draft-read` 专用，严禁携带正文 `content`）。 */
 function summarizeDraftMetadata(projectPath: string, draft: ChapterDraft) {
   const isPartial = draft.partial === true || draft.adoptionGate?.status === "partial"
-  const adoptionGated = draft.adoptionGate !== undefined || isPartial
-  // 诚实元数据（零死锁）：无采纳门回执的非 partial 外部写入草稿（`mcp:chapter.write`、
-  // `mcp:draft.patch` 与 `acp:*`）如实汇报 `gateStatus: "unassessed"`，同时保持
-  // `needsGateReview: false` 与 `adoptionGated: false`，避免无 API Key 用户在采纳正式章时被锁死。
-  const isUngatedExternalWrite =
-    !isPartial
-    && draft.adoptionGate === undefined
-    && (
-      draft.sourceConversationId === "mcp:chapter.write"
-      || draft.sourceConversationId === "mcp:draft.patch"
-      || (typeof draft.sourceConversationId === "string" && draft.sourceConversationId.startsWith("acp:"))
-    )
-  const gateStatus = isUngatedExternalWrite ? "unassessed" : getDraftGateStatus(draft)
+  const isUngatedManual = draft.adoptionGate === undefined && isExplicitManualSource(draft.sourceConversationId)
+  const effectiveGate =
+    isPartial
+      ? { status: "partial" as const }
+      : draft.adoptionGate ?? (isUngatedManual ? undefined : { status: "unassessed" as const })
+  const adoptionGated = effectiveGate !== undefined || isPartial
+  const effectiveDraft =
+    effectiveGate === draft.adoptionGate
+      ? draft
+      : { ...draft, adoptionGate: effectiveGate }
+  const gateStatus = getDraftGateStatus(effectiveDraft)
   return {
     draftId: draft.id,
     chapterName: draft.chapterName,
@@ -578,7 +578,7 @@ function summarizeDraftMetadata(projectPath: string, draft: ChapterDraft) {
     partial: draft.partial === true,
     adoptionGated,
     gateStatus,
-    needsGateReview: draftNeedsGateReview(draft),
+    needsGateReview: draftNeedsGateReview(effectiveDraft),
     sourceConversationId: draft.sourceConversationId ?? null,
     sourceMessageId: draft.sourceMessageId ?? null,
     parentDraftId: draft.parentDraftId ?? null,
@@ -1793,14 +1793,22 @@ export async function handleStateRequest(
 
       case "draft-record-review": {
         const projectPath = requireProjectPath(deps)
-        const params = payload.params ?? {}
+        const rawParams = payload.params ?? {}
+        const callerProfile =
+          typeof rawParams._trustedCallerProfile === "string"
+            ? rawParams._trustedCallerProfile
+            : undefined
+        const cleanParams: Record<string, unknown> = { ...rawParams }
+        delete cleanParams._trustedCallerProfile
         const runner =
           deps.draftRecordReview
           ?? ((pp: string, p: Record<string, unknown>) =>
             runDraftRecordReview(pp, p, {
               listDrafts: deps.listDrafts ?? defaultDeps.listDrafts!,
+              ...(callerProfile !== undefined ? { callerProfile } : {}),
+              recordAdoptionGate: recordDraftAdoptionGate,
             }))
-        const value = await runner(projectPath, params)
+        const value = await runner(projectPath, cleanParams)
         deps.onDraftWritten?.()
         return { ok: true, value }
       }

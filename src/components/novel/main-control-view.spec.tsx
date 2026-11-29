@@ -1690,7 +1690,7 @@ describe("MainControlView P0-04 切页保活与产出闭环操作", () => {
       "/proj",
       "第8章",
       "需要复核的深章正文",
-      { partial: false, adoptionGate: "blocked" },
+      { partial: false, adoptionGate: "blocked", sourceConversationId: "main-control:deep-chapter" },
     )
     expect(adoptMainControlDraft).not.toHaveBeenCalled()
     expect(bumpDataVersion).toHaveBeenCalledTimes(1)

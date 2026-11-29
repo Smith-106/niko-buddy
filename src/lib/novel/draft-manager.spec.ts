@@ -121,6 +121,7 @@ const DRAFT_PATH = "C:/book/.qm-drafts/draft_1.md"
 const STORED = `---
 draft_id: draft_1
 chapter_name: 第01章
+source_conversation_id: manual
 status: draft
 created_at: 10
 ---
@@ -543,7 +544,7 @@ describe("acceptChapterDraft 守卫分支（confirmed 恒抛不断言之外）",
 
   it("原生批次失败原样上抛，不报告采纳、不走单文件补写或 ingest", async () => {
     const { files, deps } = memoryDeps()
-    files.set(DRAFT_PATH, STORED.replace("status: draft\n", "source_conversation_id: mcp:deep-chapter\nstatus: draft\n"))
+    files.set(DRAFT_PATH, STORED.replace("source_conversation_id: manual", "source_conversation_id: mcp:deep-chapter"))
     const [draft] = await listChapterDrafts("C:/book", deps)
     await recordDraftAdoptionGate("C:/book", draft, "passed", deps)
     const originalDraft = files.get(DRAFT_PATH)
@@ -640,7 +641,7 @@ source_conversation_id: mcp:external-agent
 
   it("既有非 final 正式章表头在普通采纳时自动升级为 final（保留 BOM/CRLF/引号/注释），非章节普通页原样保留", async () => {
     const { files, deps } = memoryDeps()
-    files.set("C:/book/.qm-drafts/draft_1.md", MCP_STORED.replace("mcp:external-agent", "mcp:chapter.write"))
+    files.set("C:/book/.qm-drafts/draft_1.md", MCP_STORED.replace("mcp:external-agent", "manual"))
     const header = "\uFEFF---\r\ntype: chapter\r\nchapter_number: '1'\r\nchapter_status: 'draft' # 保留备注\r\n---\r\n\r\n"
     files.set(TARGET, `${header}旧正文。`)
     await acceptChapterDraft({
@@ -652,7 +653,7 @@ source_conversation_id: mcp:external-agent
     // 非章节普通页（无 type: chapter 且无 chapter_number）保持原 frontmatter 不升级
     const noteTarget = "C:/book/wiki/notes/随笔.md"
     const noteHeader = "---\ntype: note\ntitle: \"随笔\"\n---\n\n"
-    files.set("C:/book/.qm-drafts/draft_note.md", "---\ndraft_id: draft_note\nchapter_name: 随笔\nstatus: draft\ncreated_at: 10\n---\n\n新随笔正文。")
+    files.set("C:/book/.qm-drafts/draft_note.md", "---\ndraft_id: draft_note\nchapter_name: 随笔\nsource_conversation_id: manual\nstatus: draft\ncreated_at: 10\n---\n\n新随笔正文。")
     files.set(noteTarget, `${noteHeader}旧随笔。`)
     await acceptChapterDraft({
       projectPath: "C:/book", draftId: "draft_note",
@@ -855,17 +856,53 @@ source_conversation_id: mcp:external-agent
     expect(files.get(DRAFT_PATH)).toBe(MCP_STORED)
   })
 
-  it("mcp:chapter.write 无回执绑定 — 普通草稿照旧可采纳", async () => {
+  it("mcp:chapter.write / main-control:* / director:* / 缺失 source 的草稿默认 fail-closed 为 unassessed；仅 user:*/manual 免门控且支持首次挂载 passed", async () => {
     const { files, deps } = memoryDeps()
-    files.set("C:/book/.qm-drafts/draft_1.md", MCP_STORED.replace("mcp:external-agent", "mcp:chapter.write"))
-    const drafts = await listChapterDrafts("C:/book", deps)
-    expect(drafts[0].adoptionGate).toBeUndefined()
+    for (const source of [
+      "mcp:chapter.write",
+      "mcp:draft.patch",
+      "main-control:write_chapter",
+      "director:first-chapter",
+      "main-control:deep-chapter",
+      "acp:sess-1",
+    ]) {
+      files.set(DRAFT_PATH, MCP_STORED.replace("mcp:external-agent", source))
+      const drafts = await listChapterDrafts("C:/book", deps)
+      expect(drafts[0]?.adoptionGate).toEqual({ status: "unassessed" })
+      await expect(acceptChapterDraft({
+        projectPath: "C:/book", draftId: "draft_1",
+        formalChapterPath: TARGET, confirmed: true,
+      }, deps)).rejects.toThrow()
+    }
+
+    // 缺少 source_conversation_id 且缺少 adoption_gate 时也严格 fail-closed
+    const noSource = MCP_STORED.replace("source_conversation_id: mcp:external-agent\n", "")
+    files.set(DRAFT_PATH, noSource)
+    const [untagged] = await listChapterDrafts("C:/book", deps)
+    expect(untagged?.adoptionGate).toEqual({ status: "unassessed" })
+    await expect(acceptChapterDraft({
+      projectPath: "C:/book", draftId: "draft_1",
+      formalChapterPath: TARGET, confirmed: true,
+    }, deps)).rejects.toThrow()
+
+    // 经过 recordDraftAdoptionGate 后 mcp:chapter.write 可安全采纳
+    files.set(DRAFT_PATH, MCP_STORED.replace("mcp:external-agent", "mcp:chapter.write"))
+    const [pendingMcp] = await listChapterDrafts("C:/book", deps)
+    await recordDraftAdoptionGate("C:/book", pendingMcp!, "passed", deps)
     const result = await acceptChapterDraft({
       projectPath: "C:/book", draftId: "draft_1",
       formalChapterPath: TARGET, confirmed: true,
     }, deps)
     expect(result.formalChapterPath).toBe(TARGET)
     expect(files.get(TARGET)).toContain("正文。")
+
+    // 显式 user:editor 初始无门控，且 recordDraftAdoptionGate 首次为其写入 passed 不抛 TypeError
+    files.set(DRAFT_PATH, MCP_STORED.replace("mcp:external-agent", "user:editor"))
+    const [userDraft] = await listChapterDrafts("C:/book", deps)
+    expect(userDraft?.adoptionGate).toBeUndefined()
+    await recordDraftAdoptionGate("C:/book", userDraft!, "passed", deps)
+    const [gatedUserDraft] = await listChapterDrafts("C:/book", deps)
+    expect(gatedUserDraft?.adoptionGate?.status).toBe("passed")
   })
   it("passed 回执绑定章节名+正文原样（含前导空白），任一侧改动即降级", async () => {
     fsState.files.clear()
@@ -1164,7 +1201,7 @@ describe("draft revision chain metadata (P2-B1)", () => {
     expect(listed[0]?.id).toBe(created.id)
     expect(listed[0]?.parentDraftId).toBe("draft_root_01")
     expect(listed[0]?.revisionRound).toBe(2)
-    expect(listed[0]?.adoptionGate).toBeUndefined()
+    expect(listed[0]?.adoptionGate).toEqual({ status: "unassessed" })
   })
 
   it("writeDraft 不传 parentDraftId/revisionRound 时输出零新增 frontmatter 行（与既有调用者零 diff）", async () => {

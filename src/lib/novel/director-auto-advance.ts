@@ -296,7 +296,9 @@ async function defaultWriteDraft(
   content: string,
 ): Promise<{ id: string; chars: number }> {
   const { writeDraft } = await import("./draft-manager")
-  const draft = await writeDraft(projectPath, chapterName, content)
+  const draft = await writeDraft(projectPath, chapterName, content, {
+    sourceConversationId: "director:first-chapter",
+  })
   return { id: draft.id, chars: draft.content.length }
 }
 

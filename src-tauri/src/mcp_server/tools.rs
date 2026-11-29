@@ -4400,6 +4400,20 @@ fn build_draft_record_review_query(args: &Value) -> Result<StateQuery, ToolError
     Ok(StateQuery::new("draft-record-review").with_params(params))
 }
 
+fn build_draft_record_review_bridge_query(
+    ctx: &ToolContext,
+    args: &Value,
+) -> Result<StateQuery, ToolError> {
+    let mut query = build_draft_record_review_query(args)?;
+    if let Some(obj) = query.params.as_mut().and_then(Value::as_object_mut) {
+        obj.insert(
+            "_trustedCallerProfile".to_string(),
+            json!(ctx.caller_profile.as_str()),
+        );
+    }
+    Ok(query)
+}
+
 /// `draft.record_review` —— 记录草稿审校结论并在门控通过时最多提升 `pending -> ready`（绝不接受/入库）。
 pub struct DraftRecordReviewTool;
 
@@ -4491,7 +4505,7 @@ impl super::registry::McpTool for DraftRecordReviewTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let query = build_draft_record_review_query(args)?;
+            let query = build_draft_record_review_bridge_query(ctx, args)?;
             ctx.bridge_query(query).await
         })
     }
@@ -9982,6 +9996,8 @@ mod tests {
             json!({ "draftId": "d1", "expectedSha256": sha, "gates": { "consistency": "pass", "anti_ai": "pass" }, "reviewerRole": "bad\nrole" }),
             json!({ "draftId": "d1", "expectedSha256": sha, "gates": { "consistency": "pass", "anti_ai": "pass" }, "reviewerRole": "r".repeat(65) }),
             json!({ "draftId": "d1", "expectedSha256": sha, "gates": { "consistency": "pass", "anti_ai": "pass" }, "autoArmEnabled": "true" }),
+            // 客户端伪造 _trustedCallerProfile 必须被严格未知键拒收
+            json!({ "draftId": "d1", "expectedSha256": sha, "gates": { "consistency": "pass", "anti_ai": "pass" }, "_trustedCallerProfile": "reviewer" }),
         ] {
             let err = DraftRecordReviewTool
                 .call(&ctx, &bad)
@@ -9993,6 +10009,34 @@ mod tests {
                 "bad={bad}: {err:?}"
             );
         }
+
+        // 服务端在校验通过后由 ToolContext.caller_profile 权威注入 _trustedCallerProfile
+        let valid_args = json!({
+            "draftId": "d1",
+            "expectedSha256": sha,
+            "gates": { "consistency": "pass", "anti_ai": "pass" },
+            "reviewerRole": "canon_auditor"
+        });
+        let reviewer_ctx = ctx.for_caller_with_profile(
+            crate::mcp_server::session::SessionScope::Project,
+            crate::mcp_server::session::ToolProfile::Reviewer,
+        );
+        let q_rev = build_draft_record_review_bridge_query(&reviewer_ctx, &valid_args)
+            .expect("reviewer valid");
+        assert_eq!(
+            q_rev.params.expect("params")["_trustedCallerProfile"],
+            json!("reviewer")
+        );
+        let writer_ctx = ctx.for_caller_with_profile(
+            crate::mcp_server::session::SessionScope::Project,
+            crate::mcp_server::session::ToolProfile::WriterSub,
+        );
+        let q_writer = build_draft_record_review_bridge_query(&writer_ctx, &valid_args)
+            .expect("writer valid bridge build");
+        assert_eq!(
+            q_writer.params.expect("params")["_trustedCallerProfile"],
+            json!("writer-sub")
+        );
     }
 
     #[tokio::test]

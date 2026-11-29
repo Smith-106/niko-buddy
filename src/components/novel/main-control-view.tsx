@@ -789,6 +789,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
           const saved = await writeDraft(projectPath, chapterName, out.finalContent, {
             partial: out.partial,
             adoptionGate,
+            sourceConversationId: "main-control:deep-chapter",
           })
           const afterSaveState = useMainControlRuntimeStore.getState()
           if (
@@ -861,6 +862,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
       const saved = await writeDraft(projectPath, chapterName, targetOutput.finalContent, {
         partial: targetOutput.partial,
         adoptionGate,
+        sourceConversationId: "main-control:deep-chapter",
       })
       const currentState = useMainControlRuntimeStore.getState()
       if (currentState.deepOutput === targetOutput) {

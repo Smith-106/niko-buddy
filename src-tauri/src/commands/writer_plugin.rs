@@ -55,7 +55,7 @@ const DISABLE_GLOBAL_COMMAND: &str = "agy plugin disable niko-buddy-writer";
 
 const RULES_AGENTS_MD: &str = r#"# Niko Buddy Writing Workspace Rules
 
-Novel workspace managed by **Niko Buddy** (not a code repo). Stay inside narrative planning, drafting, editing, review.
+Novel workspace managed by **Niko Buddy** (not code). Stay in planning, drafting, editing, review.
 
 ## Boundaries
 - **Draft-first**: `chapter.write`, `draft.patch` (`expectedSha256` via `draft.read`, `HARD_FUSE_LIMIT=5`), `draft.record_review` (`pending->ready`, NEVER accepts; UI accept only). Never overwrite formal chapters/memory.
@@ -65,16 +65,16 @@ Novel workspace managed by **Niko Buddy** (not a code repo). Stay inside narrati
 - **WeKnora & Craft**: `craft|lore|tech` KBs (10% Iceberg); single POV, Beat flips, fair clues.
 
 ## Skills (`skills/*/SKILL.md`)
-- `nb-book-architect` - World, rules, outlines, characters
-- `nb-chapter-draft` - Drafting, patching, gates
-- `nb-consistency-audit` - RO P0 canon audit
-- `nb-de-ai-polish` - Anti-AI prose polish
-- `nb-six-dim-review` - RO six-dim review
-- `nb-story-ops` - Routing, ledgers, `ChapterSnapshot`
+- `nb-book-architect` - Planning
+- `nb-chapter-draft` - Drafting
+- `nb-consistency-audit` - P0 audit
+- `nb-de-ai-polish` - De-AI
+- `nb-six-dim-review` - 6-dim review
+- `nb-story-ops` - Ops & snapshot
 
 ## Playbooks (`agents/*.md`)
 - `novel-architect` (`architect`/`writer-sub`), `novel-writer` / `de-ai-stylist` (`writer-sub`)
-- `canon-auditor` `[RO]`, `literary-critic` `[RO]` (`reviewer` + `SessionScope::Read`; `mcp_config.dual-profile.example.json`)
+- `canon-auditor` `[RO]`, `literary-critic` `[RO]` (`reviewer`, `SessionScope::Read` strict RO / `SessionScope::Project` + `draft.record_review`; `mcp_config.dual-profile.example.json`)
 "#;
 
 const SKILL_BOOK_ARCHITECT: &str = r#"---
@@ -132,14 +132,14 @@ description: Run read-only P0 continuity, canon, and timeline audits on drafts o
 Use this skill to perform a strict P0 continuity and canon verification pass.
 
 ## Recommended MCP Profile
-- `reviewer` (`niko-buddy-reviewer`, `?profile=reviewer`) with `SessionScope::Read` (strictly zero write tools; see `mcp_config.dual-profile.example.json`).
+- `reviewer` (`niko-buddy-reviewer`, `?profile=reviewer`) — zero prose/plan writes (`SessionScope::Project` exposes `draft.record_review` for verified gate persistence; `SessionScope::Read` keeps strict zero writes; see `mcp_config.dual-profile.example.json`).
 
 ## Steps
 1. Call `workflow.next` and locate the target via `draft.list` + `draft.read` (note `bodySha256` and line numbers) or `chapter.list` + `chapter.read`.
 2. Run `gate.check_mechanical(draftId|chapter, detailLevel: "full")` to collect deterministic P0 Continuity preflight and BookRules diagnostics (when auditing raw `text`, always pass `chapterNumber`).
 3. Audit POV cognition isolation via `canon.facts_known_by(pov, atChapter)`, check chapter provenance via `canon.episodes(chapterNumber)`, hydrate relevant review rules on demand via `skills.list` / `skills.get(stage: "review")`, and cross-check ledgers with `character.read`, `foreshadowing.list`, `outline.read`, `canon.query`, `chapter.search`, and `context.inspect` / `context.prepare_write` (reusing `prepareId` + `page`).
-4. Report findings ordered strictly by `Consistency(P0) > Anti-AI(P1) > Quality(P2)` with exact line/quote locations, violated canon facts, and structured patch/gate data for `writer-sub` to apply via `draft.patch` and record via `draft.record_review`.
-5. Never write or modify project files during an audit.
+4. Report findings ordered strictly by `Consistency(P0) > Anti-AI(P1) > Quality(P2)` with exact line/quote locations and violated canon facts, then persist verified gate verdicts directly via `draft.record_review(draftId, expectedSha256, gates, reviewerRole: "canon_auditor", ...)` (promotes at most `pending -> ready`, never accepts or edits prose).
+5. Never edit chapters, drafts, or formal project files during an audit.
 "#;
 
 const SKILL_DE_AI_POLISH: &str = r#"---
@@ -172,14 +172,14 @@ description: Evaluate a chapter or draft across six dimensions (thrill, consiste
 Use this skill to produce a structured diagnostic review across Niko Buddy's six literary dimensions.
 
 ## Recommended MCP Profile
-- `reviewer` (`niko-buddy-reviewer`, `?profile=reviewer`) with `SessionScope::Read` (strictly zero write tools; see `mcp_config.dual-profile.example.json`).
+- `reviewer` (`niko-buddy-reviewer`, `?profile=reviewer`) — zero prose/plan writes (`SessionScope::Project` exposes `draft.record_review` for verified gate persistence; `SessionScope::Read` keeps strict zero writes; see `mcp_config.dual-profile.example.json`).
 
 ## Steps
 1. Run `gate.check_mechanical(draftId|chapter, detailLevel: "compact")` first to establish the Track A hard gate (`Consistency(P0)` and `Anti-AI(P1)`).
 2. Read the chapter or draft via `chapter.read` / `draft.read` (note `bodySha256`) and load dimension prompts via `context.prepare_write` (reuse `prepareId` + `page` across all six dimensions: `thrill`, `consistency`, `pacing`, `character`, `continuity`, `pull`) or `context.inspect`.
 3. Hydrate style/De-AI skill rules on demand via `skills.list` / `skills.get(stage: "review")` and cross-reference author benchmarks, POV cognition, chapter provenance, revision deltas, and narrative ledgers via `canon.facts_known_by`, `canon.episodes`, `style.exemplars`, `draft.diff`, `foreshadowing.list`, `character.read`, `outline.read`, and `chapter.search`.
-4. Score each dimension with grounded textual evidence and return structured `gates`, `overallScore`, `dimensionScores`, `summary`, and `blockingIssues` so `writer-sub` can persist them via `draft.record_review`.
-5. Keep Track A (P0/P1 hard gates) strictly separate from Track B (literary quality scores): a high literary score never overrides a P0 consistency failure. Never modify files during review.
+4. Score each dimension with grounded textual evidence and persist structured `gates`, `overallScore`, `dimensionScores`, `summary`, and `blockingIssues` directly via `draft.record_review` (promotes at most `pending -> ready`, never accepts or edits prose).
+5. Keep Track A (P0/P1 hard gates) strictly separate from Track B (literary quality scores): a high literary score never overrides a P0 consistency failure. Never edit chapters or plans during review.
 "#;
 
 const SKILL_STORY_OPS: &str = r#"---
@@ -244,7 +244,7 @@ const AGENT_CANON_AUDITOR: &str = r#"# Role Playbook: Canon Auditor [RO]
 Strictly **read-only** editorial-room persona for P0 continuity, POV cognition isolation, canon ledger, and timeline verification.
 
 ## Security Enforcement Note
-- `[RO]` write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`, `SessionScope::Read`, zero write tools exposed; see `mcp_config.dual-profile.example.json`). Do not attempt any file or project mutation.
+- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 25 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 25 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
 
 ## Responsibilities
 - Check routing via `workflow.next` and read drafts/chapters via `draft.list`, `draft.read` (recording `bodySha256`), `chapter.list`, `chapter.read`.
@@ -252,7 +252,7 @@ Strictly **read-only** editorial-room persona for P0 continuity, POV cognition i
 - Hydrate relevant writing/review rules on demand via `skills.list` and `skills.get` without loading unused skill bodies.
 - Cross-verify character states, foreshadowing threads, outlines, and past text via `character.read`, `foreshadowing.list`, `outline.read`, `chapter.search`, `audit.longform_health`, and `context.inspect`.
 - Run `gate.check_mechanical(draftId|chapter, detailLevel:"full")` (include `chapterNumber` for raw `text`).
-- Deliver precise P0 continuity findings with line citations and structured repair/gate payloads back to `writer-sub` (do not invoke any write tool from this read-only session).
+- Deliver precise P0 continuity findings with line citations and persist verified gate verdicts directly via `draft.record_review(draftId, expectedSha256, gates, reviewerRole: "canon_auditor", ...)` (promotes at most `pending -> ready`, never accepts or edits prose).
 "#;
 
 const AGENT_DE_AI_STYLIST: &str = r#"# Role Playbook: De-AI Stylist
@@ -278,14 +278,14 @@ const AGENT_LITERARY_CRITIC: &str = r#"# Role Playbook: Literary Critic [RO]
 Strictly **read-only** editorial-room persona for six-dimension literary critique (`thrill`, `consistency`, `pacing`, `character`, `continuity`, `pull`).
 
 ## Security Enforcement Note
-- `[RO]` write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`, `SessionScope::Read`, zero write tools exposed; see `mcp_config.dual-profile.example.json`). Do not attempt any file or project mutation.
+- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 25 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 25 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
 
 ## Responsibilities
 - Verify Track A hard gate status first via `gate.check_mechanical(draftId|chapter, detailLevel:"compact")`.
 - Read chapter/draft text and dimension prompts via `chapter.read`, `draft.read` (`bodySha256`), `context.prepare_write` (reuse `prepareId` + `page` across dimensions), and `context.inspect`.
 - Hydrate style and De-AI review criteria on demand via `skills.list` and `skills.get(stage:"review")`, and verify character cognition and chapter beats via `canon.facts_known_by` and `canon.episodes`.
 - Ground critique in author benchmarks, draft diffs, and story ledgers via `style.exemplars`, `draft.diff`, `foreshadowing.list`, `character.read`, `outline.read`, and `chapter.search`.
-- Score all six dimensions with line-level evidence and hand structured `gates` / `overallScore` / `dimensionScores` / `blockingIssues` back to `writer-sub` (do not invoke any write tool from this read-only session).
+- Score all six dimensions with line-level evidence and persist structured `gates` / `overallScore` / `dimensionScores` / `blockingIssues` directly via `draft.record_review` (promotes at most `pending -> ready`, never accepts or edits prose).
 - Respect gate priority: literary quality scores never override a P0 consistency failure.
 "#;
 
@@ -1369,7 +1369,7 @@ mod tests {
                 "novel-architect missing `{planning_write}`"
             );
         }
-        // [RO] agent playbooks must NEVER mention any write tool.
+        // [RO] agent playbooks must NEVER mention prose/plan/accept write tools, while teaching draft.record_review.
         for ro_agent in [
             ("canon-auditor", AGENT_CANON_AUDITOR),
             ("literary-critic", AGENT_LITERARY_CRITIC),
@@ -1379,7 +1379,6 @@ mod tests {
                 "chapter.write_direct",
                 "draft.write",
                 "draft.patch",
-                "draft.record_review",
                 "draft.accept",
                 "outline.write",
                 "character.upsert",
@@ -1405,6 +1404,7 @@ mod tests {
                 "skills.list",
                 "skills.get",
                 "niko-buddy-reviewer",
+                "draft.record_review",
             ] {
                 assert!(
                     ro_agent.1.contains(ro_read_tool),

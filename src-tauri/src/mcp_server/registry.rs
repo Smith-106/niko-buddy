@@ -21,7 +21,7 @@ impl ToolProfile {
     /// 与 `SessionScope` 取交集：
     /// - `FullLegacy`：全部 50 个已注册工具；
     /// - `WriterSub`（36 个）：零 LLM 读写原语 + Draft-first 写工具 + 6 个零 LLM 规划/治理写工具，隐藏全部内部 API LLM 管线与全量直写工具；
-    /// - `Reviewer`（25 个）：严格全只读工具，零写工具；
+    /// - `Reviewer`（26 个）：25 个全只读工具 + `draft.record_review`（仅记录审校门控，禁止正文/规划写与 accept）；
     /// - `Architect`（28 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划与长篇健康诊断，不含正文写入、草稿修审、行级草稿比对与风格范例工具。
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
@@ -89,6 +89,7 @@ impl ToolProfile {
                     | "style.exemplars"
                     | "chapter.search"
                     | "draft.diff"
+                    | "draft.record_review"
                     | "audit.longform_health"
                     | "skills.list"
                     | "skills.get"
@@ -261,18 +262,9 @@ impl ToolProfile {
                 ),
             },
             "draft.record_review" => match self {
-                Self::Reviewer => (
-                    &[
-                        "draft.read",
-                        "gate.check_mechanical",
-                        "context.inspect",
-                        "workflow.next",
-                    ],
-                    "Recording draft review status is hidden in the read-only reviewer profile to enforce strict read-only isolation. Audit drafts via draft.read, gate.check_mechanical, and context.inspect, then hand structured review findings back to writer-sub to record via draft.record_review.",
-                ),
                 Self::Architect => (
                     &["workflow.next", "director.check", "draft.list"],
-                    "Recording draft review status is hidden in the architect profile. Inspect workflow state via workflow.next, director.check, and draft.list, or switch to writer-sub.",
+                    "Recording draft review status is hidden in the architect profile. Inspect workflow state via workflow.next, director.check, and draft.list, or switch to writer-sub/reviewer.",
                 ),
                 _ => (
                     &["draft.list"],
@@ -656,16 +648,26 @@ mod tests {
 
         let reviewer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Reviewer);
         let reviewer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::Reviewer);
-        assert_eq!(reviewer_full.len(), 25);
+        let reviewer_proj =
+            reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Reviewer);
+        assert_eq!(reviewer_read.len(), 25);
+        assert_eq!(reviewer_full.len(), 26);
         assert_eq!(
-            reviewer_full, reviewer_read,
-            "Reviewer 必须严格全只读：Full 与 Read 下工具集合完全一致"
+            reviewer_full, reviewer_proj,
+            "Reviewer 在 Project/Full 下开放 25 个只读工具 + draft.record_review，严禁暴露 Full 专属工具"
         );
-        for name in &reviewer_full {
+        for name in &reviewer_read {
             assert_eq!(
                 reg.required_scope(name),
                 Some(SessionScope::Read),
-                "Reviewer 严禁包含非 Read 工具: {name}"
+                "Reviewer Read 档严禁包含非 Read 工具: {name}"
+            );
+        }
+        for name in &reviewer_full {
+            let scope = reg.required_scope(name);
+            assert!(
+                scope == Some(SessionScope::Read) || *name == "draft.record_review",
+                "Reviewer 严禁包含非 Read 且非 draft.record_review 的写工具: {name}"
             );
         }
 
@@ -787,18 +789,7 @@ mod tests {
         );
         assert!(rev_patch_msg.contains("read-only") && rev_patch_msg.contains("writer-sub"));
 
-        let (rev_rec_repl, rev_rec_msg) =
-            ToolProfile::Reviewer.blocked_guidance("draft.record_review");
-        assert_eq!(
-            rev_rec_repl,
-            &[
-                "draft.read",
-                "gate.check_mechanical",
-                "context.inspect",
-                "workflow.next",
-            ]
-        );
-        assert!(rev_rec_msg.contains("read-only") && rev_rec_msg.contains("writer-sub"));
+        assert!(ToolProfile::Reviewer.allows("draft.record_review"));
 
         assert_eq!(
             ToolProfile::Architect.blocked_guidance("draft.patch").0,

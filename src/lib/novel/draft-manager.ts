@@ -96,6 +96,9 @@ export async function writeDraft(
   }
   const filePath = `${draftsDir(projectPath)}/${draft.id}.md`
   await writeFileAtomic(filePath, buildDraftContent(draft))
+  if (draft.adoptionGate === undefined && !isExplicitManualSource(meta?.sourceConversationId)) {
+    return { ...draft, adoptionGate: { status: "unassessed" } }
+  }
   return draft
 }
 
@@ -151,10 +154,14 @@ export function draftNeedsGateReview(draft: Pick<ChapterDraft, "partial" | "adop
   return getDraftGateStatus(draft) !== "passed"
 }
 
+export function isExplicitManualSource(source: unknown): boolean {
+  return typeof source === "string" && (source === "manual" || source.startsWith("user:"))
+}
+
 function parseDraftAdoptionGate(raw: Record<string, unknown>): DraftAdoptionGate | undefined {
   const source = raw.source_conversation_id
   const status = raw.adoption_gate
-  if (source !== "mcp:deep-chapter" && source !== "mcp:external-agent" && status === undefined) return undefined
+  if (status === undefined && isExplicitManualSource(source)) return undefined
   if (typeof status !== "string" || !DRAFT_GATE_STATES.has(status)) return { status: "unassessed" }
   if (status !== "passed") return { status: status as DraftGateStatus }
   const bodySha256 = raw.reviewed_body_sha256
@@ -492,16 +499,16 @@ export async function recordDraftAdoptionGate(
   deps: DraftManagerDeps = defaultDeps,
 ): Promise<void> {
   const { id, content, chapterName, partial, adoptionGate: reviewedGate } = reviewed
-  if (!reviewedGate) return
   if (!DRAFT_ID.test(id)) throw new Error("Invalid draft identifier")
-  const { status: previousStatus, bodySha256: previousDigest } = reviewedGate
+  const previousStatus = reviewedGate?.status
+  const previousDigest = reviewedGate?.bodySha256
   const path = `${draftsDir(projectPath)}/${id}.md`
   await withProjectLock(`draft:${path}`, async () => {
     const originalDraft = await readExactMarkdown(path, deps)
     const draft = await validateStoredDraft(originalDraft, id)
-    if (!draft?.adoptionGate || draft.status === "saved" || draft.status === "failed"
+    if (!draft || draft.status === "saved" || draft.status === "failed"
       || draft.content !== content || draft.chapterName !== chapterName || draft.partial !== partial
-      || draft.adoptionGate.status !== previousStatus || draft.adoptionGate.bodySha256 !== previousDigest) {
+      || draft.adoptionGate?.status !== previousStatus || draft.adoptionGate?.bodySha256 !== previousDigest) {
       throw new Error("Draft changed during review; run the checks again")
     }
     if (status === "passed") {

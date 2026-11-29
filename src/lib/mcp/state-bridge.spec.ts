@@ -1815,20 +1815,27 @@ describe("handleStateRequest — R2-B3（诚实草稿元数据 / context-prepare
     tauriInvoke.mockReset()
   })
 
-  it("summarizeDraftMetadata 诚实报告 adoptionGated，且无采纳门回执的 mcp:chapter.write 与 acp:* 草稿返回 gateStatus=unassessed 与 needsGateReview=false（零死锁）", async () => {
-    const acpUngatedDraft: ChapterDraft = {
-      id: "draft_acp_ungated",
-      chapterName: "第4章-风暴",
-      content: "通过 Antigravity ACP 面板保存的草稿正文",
-      createdAt: 1_700_000_400_000,
+  it("summarizeDraftMetadata fail-closed 判别 AI/外部草稿，仅显式 manual/user:* 无门控通过", async () => {
+    const manualDraft: ChapterDraft = {
+      id: "draft_manual",
+      chapterName: "第0章-随笔",
+      content: "作者手工草稿正文",
+      createdAt: 1_700_000_500_000,
       status: "draft",
-      sourceConversationId: "acp:sess-1",
+      sourceConversationId: "manual",
     }
-    // 零 API Key 可直接采纳：draftNeedsGateReview 恒为 false，不死锁 acceptChapterDraft
-    expect(draftNeedsGateReview(acpUngatedDraft)).toBe(false)
+    expect(draftNeedsGateReview(manualDraft)).toBe(false)
 
     const drafts: ChapterDraft[] = [
-      acpUngatedDraft,
+      manualDraft,
+      {
+        id: "draft_acp_ungated",
+        chapterName: "第4章-风暴",
+        content: "通过 Antigravity ACP 面板保存的草稿正文",
+        createdAt: 1_700_000_400_000,
+        status: "draft",
+        sourceConversationId: "acp:sess-1",
+      },
       {
         id: "draft_mcp_ungated",
         chapterName: "第1章-启程",
@@ -1864,25 +1871,32 @@ describe("handleStateRequest — R2-B3（诚实草稿元数据 / context-prepare
     expect(res.ok).toBe(true)
     const list = (res.value as { drafts: Array<Record<string, unknown>> }).drafts
     expect(list[0]).toMatchObject({
-      draftId: "draft_acp_ungated",
+      draftId: "draft_manual",
       adoptionGated: false,
-      gateStatus: "unassessed",
+      gateStatus: "passed",
       needsGateReview: false,
-      sourceConversationId: "acp:sess-1",
+      sourceConversationId: "manual",
     })
     expect(list[1]).toMatchObject({
-      draftId: "draft_mcp_ungated",
-      adoptionGated: false,
+      draftId: "draft_acp_ungated",
+      adoptionGated: true,
       gateStatus: "unassessed",
-      needsGateReview: false,
+      needsGateReview: true,
+      sourceConversationId: "acp:sess-1",
     })
     expect(list[2]).toMatchObject({
+      draftId: "draft_mcp_ungated",
+      adoptionGated: true,
+      gateStatus: "unassessed",
+      needsGateReview: true,
+    })
+    expect(list[3]).toMatchObject({
       draftId: "draft_mcp_partial",
       adoptionGated: true,
       gateStatus: "partial",
       needsGateReview: true,
     })
-    expect(list[3]).toMatchObject({
+    expect(list[4]).toMatchObject({
       draftId: "draft_deep_passed",
       adoptionGated: true,
       gateStatus: "passed",
@@ -2381,7 +2395,7 @@ describe("handleStateRequest — P1-B3（rules-get compact / gate-check-mechanic
 })
 
 describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数据 / prepareId+page 透传)", () => {
-  it("1) draft-list 与 draft-read 将 mcp:draft.patch 归为非门控外部写并透出 parentDraftId 与 revisionRound", async () => {
+  it("1) draft-list 与 draft-read 将 mcp:draft.patch 归为待门控派生草稿（unassessed + needsGateReview=true）并透出 parentDraftId 与 revisionRound", async () => {
     const patchDraft = {
       id: "draft_patch_2",
       chapterName: "第03章",
@@ -2400,9 +2414,9 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     expect(items).toHaveLength(1)
     expect(items[0]).toMatchObject({
       draftId: "draft_patch_2",
-      adoptionGated: false,
+      adoptionGated: true,
       gateStatus: "unassessed",
-      needsGateReview: false,
+      needsGateReview: true,
       parentDraftId: "draft_root_1",
       revisionRound: 2,
     })
@@ -2414,9 +2428,9 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     expect(readRes.ok).toBe(true)
     expect(readRes.value).toMatchObject({
       draftId: "draft_patch_2",
-      adoptionGated: false,
+      adoptionGated: true,
       gateStatus: "unassessed",
-      needsGateReview: false,
+      needsGateReview: true,
       parentDraftId: "draft_root_1",
       revisionRound: 2,
     })
@@ -2527,6 +2541,48 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     expect(rRes.error).toContain("DRAFT_SHA256_MISMATCH")
 
     expect(onDraftWritten).not.toHaveBeenCalled()
+  })
+
+  it("4b) draft-record-review 剥离 _trustedCallerProfile 后校验参数，并仅放行 reviewer/full-legacy 写入 canon_auditor 结论", async () => {
+    const seenParams: Array<Record<string, unknown>> = []
+    const mockBridge = deps({
+      draftRecordReview: async (_pp, p) => {
+        seenParams.push({ ...p })
+        return { draftId: "d1" }
+      },
+    })
+    const okRes = await handleStateRequest(
+      request({
+        op: "draft-record-review",
+        params: {
+          draftId: "d1",
+          _trustedCallerProfile: "reviewer",
+        },
+      }),
+      mockBridge,
+    )
+    expect(okRes.ok).toBe(true)
+    expect(seenParams[0]).toEqual({ draftId: "d1" })
+    expect("_trustedCallerProfile" in (seenParams[0] ?? {})).toBe(false)
+
+    // 不注入 draftRecordReview mock 时，走真实 runDraftRecordReview：writer-sub 伪装 canon_auditor 必被拒绝
+    const denyRes = await handleStateRequest(
+      request({
+        op: "draft-record-review",
+        params: {
+          draftId: "d1",
+          expectedSha256: "a".repeat(64),
+          gates: { consistency: "pass", anti_ai: "pass" },
+          reviewerRole: "canon_auditor",
+          _trustedCallerProfile: "writer-sub",
+        },
+      }),
+      deps({
+        listDrafts: async () => [{ id: "d1", chapterName: "第1章", content: "正文", createdAt: 1, status: "draft" }],
+      }),
+    )
+    expect(denyRes.ok).toBe(false)
+    expect(denyRes.error).toContain("REVIEWER_ROLE_FORBIDDEN")
   })
 
   it("5) context-prepare-start 同步校验 page 与 offset 互斥并透传 prepareId/page", async () => {

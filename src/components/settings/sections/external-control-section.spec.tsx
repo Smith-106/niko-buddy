@@ -1068,7 +1068,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }
   })
 
-  it("Phase 3: Antigravity profile 选择器准确展示 50/36/25/28 工具数与规范能力说明，且 architect 不含 draft.diff、全量零 draft.accept / role=alert 污染与 1:1 zh/en 键对齐", async () => {
+  it("Phase 3: Antigravity profile 选择器准确展示 50/36/26/28 工具数与规范能力说明，且 architect 不含 draft.diff、全量零 draft.accept / role=alert 污染与 1:1 zh/en 键对齐", async () => {
     invokeMock.mockResolvedValueOnce(RUNNING_STATUS)
     render(<ExternalControlSection />)
 
@@ -1119,7 +1119,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "reviewer",
-        count: 25,
+        count: 26,
         mustContain: [
           "workflow.next",
           "foreshadowing.list",
@@ -1129,6 +1129,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           "chapter.search",
           "draft.diff",
           "audit.longform_health",
+          "draft.record_review",
         ],
       },
       {

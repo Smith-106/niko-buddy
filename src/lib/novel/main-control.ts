@@ -466,6 +466,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       wikiPath: options.wikiPath,
       projectPath: options.projectPath,
       draftMode: true,
+      sourceConversationId: "main-control:write_chapter",
       qualityIteration: options.quality,
       runDeepChapterGeneration: options.runDeepChapterGeneration,
       aiWorkflowMode: options.aiWorkflowMode,

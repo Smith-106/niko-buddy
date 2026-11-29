@@ -96,10 +96,10 @@ const ANTIGRAVITY_PROFILE_META: Record<
       "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 36 tools — includes workflow.next, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus draft-safe writes chapter.write, draft.patch, draft.record_review, outline.write, character.upsert, and zero-LLM planning writes.",
   },
   reviewer: {
-    toolCount: 25,
+    toolCount: 26,
     descKey: "settings.sections.externalControl.antigravityProfileDescReviewer",
     descFallback:
-      "Reviewer read-only profile: strictly zero write tools (25 read-only tools) for isolated review — includes workflow.next, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, skills.list, skills.get, canon.facts_known_by, and canon.episodes; outputs structured verdicts for writer-sub to record.",
+      "Reviewer profile: 25 read-only tools + draft.record_review (26 tools total) for isolated review — includes workflow.next, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, and draft.record_review (persists gate verdicts pending -> ready only; never accepts or writes prose/plans).",
   },
   architect: {
     toolCount: 28,

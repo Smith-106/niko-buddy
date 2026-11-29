@@ -8,8 +8,8 @@
  * 严格依赖与安全边界：
  * 1. 所有 novel 域符号均经 `@/lib/novel` 顶层 barrel 导入（零深导入）；
  * 2. `workflow.next` 严格零 LLM / 零磁盘写，纯调用 `routeControlState` + `firstFailedGate`；
- * 3. `draft.patch` 严守 Draft-first：仅对未采纳、非受门保护的 `status="draft"` 派生新草稿，
- *    强制 `expectedSha256` 乐观并发校验与 `HARD_FUSE_LIMIT` 硬熔断，永不直写正式章、永不绕过采纳门；
+ * 3. `draft.patch` 严守 Draft-first：仅对未采纳的 `status="draft"` 派生新草稿（允许对受门保护草稿派生，
+ *    新草稿重置门控为 `unassessed`），强制 `expectedSha256` 乐观并发校验与 `HARD_FUSE_LIMIT` 硬熔断，永不直写正式章、永不绕过采纳门；
  * 4. `draft.record_review` 严守 `Consistency(P0) > Anti-AI(P1) > Quality(P2)` 与
  *    `status.json` 唯一真源：仅可将匹配草稿从 `"pending"` 升至 `"ready"`，绝不写入 `"accepted"`，
  *    绝不在 `status.json` 未初始化时另建第二份状态文件。
@@ -48,6 +48,7 @@ import {
   loadWorldBlueprint,
   parseChapterOrdinal,
   readDraftChapterNumber,
+  recordDraftAdoptionGate,
   routeControlState,
   segmentIndexForChapter,
   syncExternalDraftToSessionStatus,
@@ -63,6 +64,7 @@ import {
   type DirectorPersistedFile,
   type DirectorSnapshot,
   type DraftAutoArmStatus,
+  type DraftGateStatus,
   type ExternalDraftStatusEntry,
   type GateRunStatus,
   type GateVerdict,
@@ -266,13 +268,13 @@ function resolveRecommendedTools(action: RouteAction): string[] {
       return ["context.prepare_write", "chapter.write", "gate.check_mechanical"]
     case "review":
     case "global_review":
-      // reviewer profile 严格只读（不含 draft.record_review），由 reviewer 输出结构化结论后交由 writer-sub 落盘记录。
       return [
         "draft.read",
         "gate.check_mechanical",
         "context.prepare_write",
         "canon.query",
         "foreshadowing.list",
+        "draft.record_review",
       ]
     case "revise":
       return ["draft.read", "draft.patch", "gate.check_mechanical"]
@@ -298,7 +300,7 @@ function buildWorkflowNextHint(input: {
   switch (instruction.action) {
     case "review":
     case "global_review":
-      return `当前推荐以只读 reviewer profile 审阅 ${draftLabel}（仅使用 draft.read / gate.check_mechanical / context.prepare_write / canon.query / foreshadowing.list）；reviewer profile 不含写工具，审阅完成后请将结构化门控结论（gates、blockingIssues、dimensionScores）传递给 writer-sub 调用 draft.record_review 落盘。`
+      return `当前推荐以 reviewer profile 审阅 ${draftLabel}（draft.read / gate.check_mechanical / context.prepare_write / canon.query / foreshadowing.list）；审阅完成后请直接调用 draft.record_review 将结构化门控结论（gates、blockingIssues、dimensionScores）持久化回写至草稿 frontmatter 与 status.json。`
     case "revise":
       return `草稿 ${draftLabel} 存在未通过门控（首要阻塞：${failed ?? "待核查"}，优先级 P0 > P1 > P2）。请由 writer-sub 调用 draft.read 获取 bodySha256 后使用 draft.patch 精准修订，再运行 gate.check_mechanical 复检。`
     case "judge":
@@ -1126,17 +1128,7 @@ export async function runDraftPatch(
       )
     }
 
-    // 严禁对受采纳门保护的草稿派生无门草稿（防止绕过 adoptionGate）
-    if (
-      parent.adoptionGate !== undefined
-      || parent.sourceConversationId === "mcp:deep-chapter"
-      || parent.sourceConversationId === "mcp:external-agent"
-    ) {
-      throw new Error(
-        `GATED_DRAFT_PATCH_FORBIDDEN: 草稿 ${draftId} 受采纳门保护，禁止通过 draft.patch 派生`,
-      )
-    }
-
+    // 门控草稿允许通过 draft.patch 派生新草稿；新草稿重置门控为 unassessed 并继承修订轮次，绝不绕过采纳门。
     // 章节级持久硬熔断保护（HARD_FUSE_LIMIT = 5）：取草稿自身轮次与 status.json 持久计数最大值，
     // 防止回退旧 draftId 或重调 chapter.write 绕过硬熔断。
     const targetKey = externalDraftTargetKey(projectPath, parent.chapterName)
@@ -1163,7 +1155,7 @@ export async function runDraftPatch(
         ? parent.sourceConversationId
         : "mcp:draft.patch"
 
-    // 严禁传 adoptionGate：由 draft.patch 派生的外部修订稿保持诚实无门状态（gateStatus=unassessed, needsGateReview=false）
+    // 不传 adoptionGate：由 draft.patch 派生的外部修订稿重置为 unassessed，必须重新复核并经 draft.record_review 通过后方可采纳。
     const created = await deps.writeDraft(projectPath, parent.chapterName, nextContent, {
       sourceConversationId: nextSourceConversationId,
       parentDraftId: parent.id,
@@ -1235,6 +1227,8 @@ export interface DraftRecordReviewDeps {
   runMechanicalGate?: (
     input: MechanicalGateInput & { detailLevel: "compact" },
   ) => Promise<MechanicalGateCompactReport>
+  recordAdoptionGate?: typeof recordDraftAdoptionGate
+  callerProfile?: string
   nowIso?: () => string
 }
 
@@ -1527,6 +1521,18 @@ export async function runDraftRecordReview(
     reviewerRole = params.reviewerRole.trim()
   }
 
+  const normalizedReviewerRole = reviewerRole.toLowerCase()
+  if (
+    (normalizedReviewerRole === "canon_auditor" || normalizedReviewerRole === "canon-auditor")
+    && typeof depsOverrides?.callerProfile === "string"
+    && depsOverrides.callerProfile !== "reviewer"
+    && depsOverrides.callerProfile !== "full-legacy"
+  ) {
+    throw new Error(
+      `REVIEWER_ROLE_FORBIDDEN: reviewerRole="${reviewerRole}" 仅允许以 reviewer 或 full-legacy MCP 档位写入（当前档位：${depsOverrides.callerProfile}）`,
+    )
+  }
+
   let autoArmEnabled = true
   if (params.autoArmEnabled !== undefined) {
     if (typeof params.autoArmEnabled !== "boolean") {
@@ -1723,6 +1729,27 @@ export async function runDraftRecordReview(
     matchingDraftInStatus: false,
     draftStatusBefore: null,
     draftStatusAfter: null,
+  }
+
+  const nextGateStatus: DraftGateStatus =
+    draft.partial === true
+      ? "partial"
+      : effectiveGates.consistency === "fail"
+        || effectiveGates.anti_ai === "fail"
+        || effectiveGates.quality === "fail"
+        || overallVerdict === "fail"
+        ? "blocked"
+        : effectiveGates.consistency === "pass" && effectiveGates.anti_ai === "pass"
+          ? draftChapterNumber !== undefined
+            ? "passed"
+            : "manual_review"
+          : "unassessed"
+
+  const recordAdoptionGateFn =
+    depsOverrides?.recordAdoptionGate
+    ?? (depsOverrides?.listDrafts === undefined ? recordDraftAdoptionGate : undefined)
+  if (recordAdoptionGateFn) {
+    await recordAdoptionGateFn(projectPath, draft, nextGateStatus)
   }
 
   await deps.updateSessionStatus(projectPath, (existing) => {

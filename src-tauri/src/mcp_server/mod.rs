@@ -3188,7 +3188,7 @@ mod tests {
         let unknown = http_call_tool(&client, &base_url, &sid, "nope.unknown", json!({})).await;
         assert_eq!(unknown["error"]["code"], json!(METHOD_NOT_FOUND));
 
-        // 6) `reviewer` 会话即便在 Project 服务端下也仅可见 25 个 Read 工具，且调写工具报 TOOL_HIDDEN_BY_PROFILE。
+        // 6) `reviewer` 会话在 Project 服务端下可见 26 个工具（25 只读 + draft.record_review），且调其余写工具报 TOOL_HIDDEN_BY_PROFILE。
         let rev_init = client
             .post(format!("{base_url}?profile=reviewer"))
             .bearer_auth("secret-token")
@@ -3220,7 +3220,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(rev_names.len(), 25);
+        assert_eq!(rev_names.len(), 26);
         assert!(rev_names.contains(&"workflow.next"));
         assert!(rev_names.contains(&"style.exemplars"));
         assert!(rev_names.contains(&"draft.diff"));
@@ -3234,12 +3234,11 @@ mod tests {
             assert!(rev_names.contains(&new_read));
         }
         assert!(!rev_names.contains(&"draft.patch"));
-        assert!(!rev_names.contains(&"draft.record_review"));
+        assert!(rev_names.contains(&"draft.record_review"));
 
         for hidden_in_reviewer in [
             "chapter.write",
             "draft.patch",
-            "draft.record_review",
             "director.upsert_world",
             "director.commit_phase",
             "rules.upsert_book_rules",

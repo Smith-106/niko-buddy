@@ -177,7 +177,7 @@ describe("workflow-draft-tools: workflow.next", () => {
       }),
     }
 
-    // 1. 门控未评估 -> review（reviewer profile 仅推荐只读工具，不含 draft.record_review）
+    // 1. 门控未评估 -> review（reviewer profile 开放只读工具 + draft.record_review 直接持久化门控结论）
     const reviewRes = await runWorkflowNext("/proj", {}, {
       ...commonDeps,
       loadStatus: async () => makeStatus(),
@@ -190,9 +190,10 @@ describe("workflow-draft-tools: workflow.next", () => {
       "context.prepare_write",
       "canon.query",
       "foreshadowing.list",
+      "draft.record_review",
     ])
-    expect(reviewRes.recommendedTools).not.toContain("draft.record_review")
-    expect(reviewRes.workflowHint).toContain("writer-sub")
+    expect(reviewRes.recommendedTools).toContain("draft.record_review")
+    expect(reviewRes.workflowHint).toContain("reviewer profile")
     expect(reviewRes.workflowHint).toContain("draft.record_review")
     expect(reviewRes.requiresHumanAccept).toBe(false)
 
@@ -722,19 +723,41 @@ describe("workflow-draft-tools: draft.patch", () => {
     const sha = await computeCheckpointDigest(content)
     const writeDraftSpy = vi.fn()
 
-    // 1. GATED_DRAFT_PATCH_FORBIDDEN
+    // 1. 允许对受采纳门保护草稿安全派生新草稿（不传 adoptionGate -> 读回时 fail-closed 为 unassessed）
+    let patchedIndex = 0
     for (const gatedDraft of [
       { id: "d1", chapterName: "第1章", content, createdAt: 1, status: "draft" as const, adoptionGate: { status: "unassessed" as const } },
       { id: "d1", chapterName: "第1章", content, createdAt: 1, status: "draft" as const, sourceConversationId: "mcp:deep-chapter" },
       { id: "d1", chapterName: "第1章", content, createdAt: 1, status: "draft" as const, sourceConversationId: "mcp:external-agent" },
     ]) {
-      await expect(
-        runDraftPatch(
-          "/proj",
-          { draftId: "d1", expectedSha256: sha, edits: [{ find: "第二行", replace: "新行" }] },
-          { listDrafts: async () => [gatedDraft], writeDraft: writeDraftSpy },
-        ),
-      ).rejects.toThrow(/GATED_DRAFT_PATCH_FORBIDDEN/)
+      patchedIndex += 1
+      let recordedMeta: Record<string, unknown> | undefined
+      const patched = await runDraftPatch(
+        "/proj",
+        { draftId: "d1", expectedSha256: sha, edits: [{ find: "第二行", replace: "新行" }] },
+        {
+          listDrafts: async () => [gatedDraft],
+          loadStatus: async () => null,
+          syncExternalDraft: async () => null,
+          writeDraft: async (_pp, chapterName, nextContent, meta) => {
+            recordedMeta = meta as Record<string, unknown> | undefined
+            return {
+              id: `draft_derived_${patchedIndex}`,
+              chapterName,
+              content: nextContent,
+              createdAt: 2,
+              status: "draft",
+              ...meta,
+              adoptionGate: { status: "unassessed" },
+            }
+          },
+        },
+      )
+      expect(patched.draftId).toBe(`draft_derived_${patchedIndex}`)
+      expect(patched.parentDraftId).toBe("d1")
+      expect(patched.revisionRound).toBe(1)
+      expect(recordedMeta?.sourceConversationId).toBe("mcp:draft.patch")
+      expect(recordedMeta?.adoptionGate).toBeUndefined()
     }
 
     // 2. HARD_FUSE_LIMIT_EXCEEDED
@@ -1563,6 +1586,96 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
     expect(persistedWithStale?.decision_gates.anti_ai.repair_suggestions).toEqual([])
     expect(persistedWithStale?.decision_gates.quality.findings.map((f) => f.message)).toEqual(["保留的质量提示"])
     expect(persistedWithStale?.decision_gates.quality.repair_suggestions).toEqual([])
+  })
+
+  it("TASK-001：canon_auditor 仅允许 reviewer / full-legacy 档位写入，且 recordAdoptionGate 如实写回 passed/blocked/partial", async () => {
+    const sha = await computeCheckpointDigest(draft.content)
+    const updateSessionStatus = vi.fn(async (_pp, mutator) => mutator(makeStatus()))
+
+    for (const forbiddenProfile of ["writer-sub", "architect"]) {
+      await expect(
+        runDraftRecordReview(
+          "/proj",
+          {
+            draftId: "draft_1",
+            expectedSha256: sha,
+            gates: { consistency: "pass", anti_ai: "pass" },
+            reviewerRole: "canon_auditor",
+          },
+          {
+            listDrafts: async () => [draft],
+            updateSessionStatus,
+            callerProfile: forbiddenProfile,
+          },
+        ),
+      ).rejects.toThrow(/REVIEWER_ROLE_FORBIDDEN/)
+    }
+    expect(updateSessionStatus).not.toHaveBeenCalled()
+
+    const gateCalls: Array<string> = []
+    for (const allowedProfile of ["reviewer", "full-legacy"]) {
+      await runDraftRecordReview(
+        "/proj",
+        {
+          draftId: "draft_1",
+          expectedSha256: sha,
+          gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
+          reviewerRole: "canon_auditor",
+        },
+        {
+          listDrafts: async () => [draft],
+          runMechanicalGate: async () => makeCleanMechanicalReport(),
+          updateSessionStatus,
+          callerProfile: allowedProfile,
+          recordAdoptionGate: async (_pp, _d, status) => {
+            gateCalls.push(`${allowedProfile}:${status}`)
+          },
+        },
+      )
+    }
+
+    await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: "draft_1",
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass", quality: "fail" },
+      },
+      {
+        listDrafts: async () => [draft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus,
+        callerProfile: "reviewer",
+        recordAdoptionGate: async (_pp, _d, status) => {
+          gateCalls.push(`quality_fail:${status}`)
+        },
+      },
+    )
+
+    await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: "draft_1",
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
+      },
+      {
+        listDrafts: async () => [{ ...draft, partial: true }],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus,
+        callerProfile: "reviewer",
+        recordAdoptionGate: async (_pp, _d, status) => {
+          gateCalls.push(`partial:${status}`)
+        },
+      },
+    )
+
+    expect(gateCalls).toEqual([
+      "reviewer:passed",
+      "full-legacy:passed",
+      "quality_fail:blocked",
+      "partial:partial",
+    ])
   })
 
   it("辅助导出契约：externalDraftTargetKey 归一与 buildNextStatus 7 项 additive 字段透传", () => {

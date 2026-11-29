@@ -232,7 +232,7 @@ export { buildDismantlingAnalysisPrompt, buildDismantlingWebResearchPrompt, extr
 export type { DismantlingAnalysis, DismantlingChapter, DismantlingLibrary, DismantlingProject } from "./dismantling"
 export { formatDoctorReport, runProjectDoctor } from "./doctor"
 export type { DoctorFinding, DoctorReport, DoctorSeverity } from "./doctor"
-export { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, externalDraftTargetKey, formalChapterPathForDraft, getDraftGateStatus, listChapterDrafts, readDraftChapterNumber, resolveChapterDraftAdoptionTarget, writeDraft } from "./draft-manager"
+export { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, externalDraftTargetKey, formalChapterPathForDraft, getDraftGateStatus, isExplicitManualSource, listChapterDrafts, readDraftChapterNumber, recordDraftAdoptionGate, resolveChapterDraftAdoptionTarget, writeDraft } from "./draft-manager"
 export type { DraftManagerDeps } from "./draft-manager"
 export type { ChapterDraft, DraftAdoptionGate, DraftGateStatus, DraftStatus } from "./lifecycle-types"
 export { DRAFTS_DIR } from "./lifecycle-types"
