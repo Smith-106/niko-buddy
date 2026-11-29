@@ -5,6 +5,8 @@
   "scripts": {
     "dev": "wrangler dev",
     "deploy": "wrangler deploy",
+    "deploy:verify": "node scripts/deploy-and-verify.mjs",
+    "verify:live": "node scripts/deploy-and-verify.mjs --check-only",
     "verify": "tsc --noEmit",
     "db:create": "wrangler d1 create qmai-analytics-db",
     "db:migrate": "wrangler d1 execute qmai-analytics-db --remote --file=./schema.sql"
