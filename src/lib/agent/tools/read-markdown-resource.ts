@@ -1,5 +1,11 @@
 import { listDirectory, readFile } from "@/commands/fs"
-import { isAbsolutePath, isPathInside, normalizePath } from "@/lib/path-utils"
+import {
+  hasUnsafeEncodedPathTokens,
+  isAbsolutePath,
+  isPathInside,
+  normalizeLexicalPath,
+  normalizePath,
+} from "@/lib/path-utils"
 import type { FileNode } from "@/types/wiki"
 
 interface MarkdownCandidate {
@@ -21,18 +27,23 @@ type ReadMarkdownResourceOutcome =
   | { kind: "error"; content: string }
 
 function resolveExplicitResourcePath(baseDir: string, path: string): string | null {
-  const normalizedBase = normalizePath(baseDir).replace(/\/+$/, "")
-  const normalizedPath = normalizePath(path).trim()
-  if (!normalizedBase || !normalizedPath) return null
+  const normalizedBase = normalizeLexicalPath(baseDir)
+  const trimmedPath = normalizePath(path).trim()
+  if (!normalizedBase || !trimmedPath || hasUnsafeEncodedPathTokens(trimmedPath)) return null
+  if (/^[A-Za-z]:(?![/])/.test(trimmedPath)) return null
+  if (trimmedPath.split("/").some((segment) => segment === "..")) return null
 
-  let candidate = normalizedPath
-  if (!isAbsolutePath(normalizedPath)) {
-    const segments = normalizedPath.split("/").filter((segment) => segment && segment !== ".")
-    if (segments.some((segment) => segment === "..")) return null
-    candidate = `${normalizedBase}/${segments.join("/")}`
+  let candidate: string | null
+  if (!isAbsolutePath(trimmedPath)) {
+    if (/^[A-Za-z]:/.test(trimmedPath) || trimmedPath.includes(":")) return null
+    const segments = trimmedPath.split("/").filter((segment) => segment && segment !== ".")
+    if (segments.length === 0) return null
+    candidate = normalizeLexicalPath(`${normalizedBase}/${segments.join("/")}`)
+  } else {
+    candidate = normalizeLexicalPath(trimmedPath)
   }
 
-  return isPathInside(candidate, normalizedBase) ? candidate : null
+  return candidate && isPathInside(candidate, normalizedBase) ? candidate : null
 }
 
 function ensureMarkdownName(name: string): string {
@@ -205,14 +216,23 @@ async function resolveMarkdownResource(
     return { kind: "error", content: `错误：缺少${label}名称或文件路径` }
   }
 
-  const directPath = `${baseDir}/${ensureMarkdownName(queryName)}`
+  const directPath = isAbsolutePath(queryName)
+    ? null
+    : resolveExplicitResourcePath(baseDir, ensureMarkdownName(queryName))
+  if (!directPath) {
+    return {
+      kind: "error",
+      content: `错误：无法读取${label}「${displayName}」，文件路径必须位于${label}目录内`,
+    }
+  }
   try {
     const content = await readTextFile(directPath)
-    return { kind: "file", content, resolvedPath: normalizePath(directPath) }
+    return { kind: "file", content, resolvedPath: directPath }
   } catch {
     // 继续用目录候选纠错。
   }
 
+  const normalizedBase = normalizeLexicalPath(baseDir)
   const { files, directories } = await collectMarkdownCandidates(baseDir)
   const directoryMatch = findDirectoryMatch(queryName, directories)
   if (directoryMatch) {
@@ -227,9 +247,19 @@ async function resolveMarkdownResource(
 
   const singleMatch = pickSingleMatch(queryName, files)
   if (singleMatch) {
+    const normalizedMatch =
+      normalizedBase && isPathInside(singleMatch.path, normalizedBase)
+        ? normalizeLexicalPath(singleMatch.path)
+        : null
+    if (!normalizedMatch) {
+      return {
+        kind: "error",
+        content: `错误：无法读取${label}「${displayName}」，文件路径必须位于${label}目录内`,
+      }
+    }
     try {
-      const content = await readTextFile(singleMatch.path)
-      return { kind: "file", content, resolvedPath: normalizePath(singleMatch.path) }
+      const content = await readTextFile(normalizedMatch)
+      return { kind: "file", content, resolvedPath: normalizedMatch }
     } catch {
       return {
         kind: "error",

@@ -212,11 +212,18 @@ fn lookup_text_extractor(ext: &str) -> Option<TextExtractorFn> {
         .map(|(_, f)| *f)
 }
 
+/// SEC-PATH-SSRF：校验目标路径及作用域内祖先链不包含符号链接或 Windows 名称代理重解析点。
+fn assert_safe_fs_path(path: &Path) -> Result<(), String> {
+    let active_root = crate::agent_gate::active_gate_project_root();
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(path, active_root.as_deref())
+}
+
 /// Core logic for `read_file`, callable from both Tauri commands and Axum handlers.
 pub fn do_read_file(path: &str) -> Result<String, String> {
     run_guarded("read_file", || {
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        assert_safe_fs_path(p)?;
         let ext = p
             .extension()
             .and_then(|e| e.to_str())
@@ -284,6 +291,7 @@ pub async fn read_file(path: String, exact_utf8: Option<bool>) -> Result<String,
         if exact_utf8.unwrap_or(false) {
             run_guarded("read_file_exact_utf8", || {
                 let path = resolve_project_storage_path(&p)?;
+                assert_safe_fs_path(Path::new(&path))?;
                 fs::read_to_string(&path).map_err(|err| match err.kind() {
                     ErrorKind::NotFound => format!("ENOENT: '{path}'"),
                     ErrorKind::InvalidData => format!("INVALID_UTF8: '{path}'"),
@@ -303,6 +311,7 @@ pub fn do_preprocess_file(path: &str) -> Result<String, String> {
     run_guarded("preprocess_file", || {
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        assert_safe_fs_path(p)?;
         let ext = p
             .extension()
             .and_then(|e| e.to_str())
@@ -414,6 +423,7 @@ pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
         let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        assert_safe_fs_path(p)?;
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create parent dirs for '{}': {}", path, e))?;
@@ -442,6 +452,7 @@ pub fn do_write_file_atomic(path: &str, contents: &str) -> Result<(), String> {
         let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        assert_safe_fs_path(p)?;
         // 守卫：正面写权威接线（草稿 accept / 用户回写权威审计）；仅在明确 Deny 时硬拒，
         // 不误拦 user-assets 的 RequireGate。
         if crate::canon::write_authority::may_write(
@@ -637,6 +648,14 @@ fn sha256_bytes(bytes: &[u8]) -> [u8; 32] {
 
 fn batch_file_exists(path: &Path) -> Result<bool, String> {
     match fs::symlink_metadata(path) {
+        Ok(metadata)
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&metadata) =>
+        {
+            Err(format!(
+                "Batch target '{}' is a symlink or reparse point",
+                path.display()
+            ))
+        }
         Ok(metadata) if metadata.is_file() => Ok(true),
         Ok(_) => Err(format!(
             "Batch target '{}' is not a regular file",
@@ -665,11 +684,22 @@ fn read_raw_optional(path: &Path) -> Result<Option<Vec<u8>>, String> {
 }
 
 fn canonicalize_existing_ancestor_readonly(path: &Path) -> Result<PathBuf, String> {
-    let mut existing = path;
+    let normalized = crate::agent_gate_policy::strip_trailing_entry_traversal(path);
+    let mut existing = normalized.as_path();
     let mut missing = Vec::new();
     loop {
         match fs::symlink_metadata(existing) {
-            Ok(_) => break,
+            Ok(meta) => {
+                if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                    && !crate::agent_gate_policy::is_os_canonical_system_symlink(existing)
+                {
+                    return Err(format!(
+                        "Symlink or reparse point rejected in batch ancestor '{}'",
+                        existing.display()
+                    ));
+                }
+                break;
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
                     return Err(format!(
@@ -709,6 +739,7 @@ fn canonicalize_existing_ancestor_readonly(path: &Path) -> Result<PathBuf, Strin
 fn resolve_batch_target_readonly(raw_path: &str) -> Result<PathBuf, String> {
     let resolved = resolve_project_storage_path(raw_path)?;
     let path = Path::new(&resolved);
+    assert_safe_fs_path(path)?;
     let file_name = path
         .file_name()
         .ok_or_else(|| format!("Batch target has no file name: {resolved}"))?;
@@ -929,6 +960,7 @@ pub fn do_list_directory_with_depth(
     run_guarded("list_directory", || {
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        assert_safe_fs_path(p)?;
         if !p.exists() {
             return Err(format!("Path does not exist: '{}'", path));
         }
@@ -1073,7 +1105,9 @@ pub fn do_copy_file(source: &str, destination: &str, exclusive: bool) -> Result<
         let _mutation = lock_file_mutations()?;
         let source = resolve_project_storage_path(source)?;
         let destination = resolve_project_storage_path(destination)?;
+        assert_safe_fs_path(Path::new(&source))?;
         let dest = Path::new(&destination);
+        assert_safe_fs_path(dest)?;
         if dest.file_name().is_none() {
             return Err(format!(
                 "Copy destination has no file name: '{destination}'"
@@ -1231,6 +1265,8 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
         let destination = resolve_project_storage_path(destination)?;
         let src = Path::new(&source);
         let dest = Path::new(&destination);
+        assert_safe_fs_path(src)?;
+        assert_safe_fs_path(dest)?;
 
         let src_meta = fs::symlink_metadata(src)
             .map_err(|e| format!("Failed to inspect source '{}': {}", source, e))?;
@@ -1329,6 +1365,7 @@ pub async fn copy_directory(source: String, destination: String) -> Result<Vec<S
 pub fn do_delete_file(path: &str) -> Result<(), String> {
     run_guarded("delete_file", || {
         let path = resolve_project_storage_path(path)?;
+        assert_safe_fs_path(Path::new(&path))?;
         let gate = crate::agent_gate::gate_authorize(
             "deleteFile",
             &path,
@@ -1384,6 +1421,7 @@ pub fn do_delete_file_if_unchanged(path: &str, expected: &str) -> Result<(), Str
         let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        assert_safe_fs_path(p)?;
         let key = physical_rollback_key(p);
         let digest = sha256_bytes(expected.as_bytes());
         let gate = crate::agent_gate::gate_authorize_rollback_delete(&path, &key, &digest);
@@ -1567,12 +1605,14 @@ pub fn do_find_related_wiki_pages(
     source_name: &str,
 ) -> Result<Vec<String>, String> {
     run_guarded("find_related_wiki_pages", || {
+        assert_safe_fs_path(Path::new(project_path))?;
         let wiki_dir = Path::new(project_path).join(KNOWLEDGE_DIR);
         let wiki_dir = if wiki_dir.is_dir() {
             wiki_dir
         } else {
             Path::new(project_path).join(LEGACY_KNOWLEDGE_DIR)
         };
+        assert_safe_fs_path(&wiki_dir)?;
         if !wiki_dir.is_dir() {
             return Ok(vec![]);
         }
@@ -1750,6 +1790,7 @@ pub fn do_create_directory(path: &str) -> Result<(), String> {
     run_guarded("create_directory", || {
         let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
+        assert_safe_fs_path(Path::new(&path))?;
         fs::create_dir_all(&path)
             .map_err(|e| format!("Failed to create directory '{}': {}", path, e))
     })
@@ -1787,6 +1828,7 @@ pub fn do_read_file_as_base64(path: &str) -> Result<FileBase64, String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     run_guarded("read_file_as_base64", || {
         let path = resolve_project_storage_path(path)?;
+        assert_safe_fs_path(Path::new(&path))?;
         let bytes = fs::read(&path).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
         let p = Path::new(&path);
         let ext = p
@@ -1826,6 +1868,7 @@ pub async fn read_file_as_base64(path: String) -> Result<FileBase64, String> {
 pub fn do_file_exists(path: &str) -> Result<bool, String> {
     run_guarded("file_exists", || {
         let path = resolve_project_storage_path(path)?;
+        assert_safe_fs_path(Path::new(&path))?;
         Ok(Path::new(&path).exists())
     })
 }
@@ -1848,8 +1891,9 @@ pub async fn file_exists(path: String) -> Result<bool, String> {
 pub fn do_path_is_directory(path: &str) -> Result<bool, String> {
     run_guarded("path_is_directory", || {
         let path = resolve_project_storage_path(path)?;
+        assert_safe_fs_path(Path::new(&path))?;
         match fs::metadata(&path) {
-            // 跟随符号链接（与 `Path::is_dir()` / 其余命令语义一致）。
+            // 已先经过 `assert_safe_fs_path` 拒斥作用域内符号链接/重解析点。
             Ok(metadata) => Ok(metadata.file_type().is_dir()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(format!("Failed to stat '{}': {}", path, e)),
@@ -1870,6 +1914,7 @@ pub async fn path_is_directory(path: String) -> Result<bool, String> {
 pub fn do_get_file_modified_time(path: &str) -> Result<u64, String> {
     run_guarded("get_file_modified_time", || {
         let path = resolve_project_storage_path(path)?;
+        assert_safe_fs_path(Path::new(&path))?;
         let metadata = fs::metadata(&path)
             .map_err(|e| format!("Failed to get metadata for '{}': {}", path, e))?;
         let modified = metadata
@@ -1894,6 +1939,7 @@ pub async fn get_file_modified_time(path: String) -> Result<u64, String> {
 pub fn do_get_file_size(path: &str) -> Result<u64, String> {
     run_guarded("get_file_size", || {
         let path = resolve_project_storage_path(path)?;
+        assert_safe_fs_path(Path::new(&path))?;
         let metadata = fs::metadata(&path)
             .map_err(|e| format!("Failed to get metadata for '{}': {}", path, e))?;
         Ok(metadata.len())
@@ -1914,6 +1960,7 @@ pub fn do_get_file_md5(path: &str) -> Result<String, String> {
     use md5::{Digest, Md5};
     run_guarded("get_file_md5", || {
         let path = resolve_project_storage_path(path)?;
+        assert_safe_fs_path(Path::new(&path))?;
         let mut file =
             fs::File::open(&path).map_err(|e| format!("Failed to open file '{}': {}", path, e))?;
         let mut hasher = Md5::new();
@@ -3848,6 +3895,61 @@ mod tests {
             "copy_directory 覆盖后旧内容凭据亦不得有效: {err_v1}"
         );
         assert!(ch.exists());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_directory_junction_is_rejected_across_fs_ops() {
+        struct Cleanup {
+            junction: PathBuf,
+            base: PathBuf,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir(&self.junction);
+                let _ = std::fs::remove_dir_all(&self.base);
+            }
+        }
+
+        let base = std::env::temp_dir().join(format!("niko-fs-junction-{}", uuid::Uuid::new_v4()));
+        let safe_dir = base.join("safe");
+        let outside_dir = base.join("outside");
+        let junction_dir = safe_dir.join("linked_out");
+        let normal_file = safe_dir.join("normal.md");
+        let outside_file = outside_dir.join("secret.md");
+
+        fs::create_dir_all(&safe_dir).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        fs::write(&normal_file, "ok").unwrap();
+        fs::write(&outside_file, "secret").unwrap();
+
+        let _cleanup = Cleanup {
+            junction: junction_dir.clone(),
+            base: base.clone(),
+        };
+
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction_dir)
+            .arg(&outside_dir)
+            .status()
+            .expect("spawn mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+
+        let via_junction = junction_dir.join("secret.md");
+        let via_junction_str = via_junction.to_string_lossy().to_string();
+        let junction_str = junction_dir.to_string_lossy().to_string();
+
+        assert_eq!(do_read_file(&normal_file.to_string_lossy()).unwrap(), "ok");
+        assert!(do_read_file(&via_junction_str).is_err());
+        assert!(do_write_file(&via_junction_str, "pwn").is_err());
+        assert!(do_write_file_atomic(&via_junction_str, "pwn").is_err());
+        assert!(do_delete_file(&via_junction_str).is_err());
+        assert!(do_list_directory(&junction_str).is_err());
+        assert!(do_create_directory(&junction_dir.join("sub").to_string_lossy()).is_err());
+        assert!(do_file_exists(&via_junction_str).is_err());
+        assert!(do_path_is_directory(&junction_str).is_err());
+        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "secret");
     }
 }
 

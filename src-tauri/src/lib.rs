@@ -3,7 +3,7 @@ pub mod agent_gate_policy;
 pub mod app_lock;
 pub mod batch_replace;
 mod canon;
-mod commands;
+pub mod commands;
 pub mod credential_vault;
 pub mod mcp_remote;
 // 对外 MCP 控制面（方案 d23eb1df）：仅回环监听、bearer token、P0 零写入。
@@ -357,6 +357,7 @@ pub fn run() {
             canon::commands::canon_save_divergence_trace,
             canon::commands::canon_load_divergence_trace,
             canon::commands::canon_search,
+            commands::web_fetch::safe_fetch_web_page,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

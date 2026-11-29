@@ -91,7 +91,14 @@ fn body_path(dir: &Path, id: &str) -> PathBuf {
 }
 
 pub(super) fn canonical_project(project: &Path) -> Result<PathBuf, String> {
-    let root = fs::canonicalize(project)
+    let normalized = crate::agent_gate_policy::strip_trailing_entry_traversal(project);
+    if crate::agent_gate_policy::is_symlink_or_reparse_point(&normalized) {
+        return Err(format!(
+            "活动项目根目录不可为符号链接或重解析点：{}",
+            project.display()
+        ));
+    }
+    let root = fs::canonicalize(&normalized)
         .map_err(|e| format!("无法解析活动项目目录 {}: {e}", project.display()))?;
     if !root.is_dir() {
         return Err(format!("活动项目不是目录：{}", root.display()));
@@ -101,11 +108,22 @@ pub(super) fn canonical_project(project: &Path) -> Result<PathBuf, String> {
 
 /// 只把真正缺失的后缀补回已解析的祖先；悬空链接或无法访问的祖先不是缺失路径。
 fn resolve_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
-    let mut existing = path;
+    let normalized = crate::agent_gate_policy::strip_trailing_entry_traversal(path);
+    let mut existing = normalized.as_path();
     let mut missing = Vec::new();
     loop {
         match fs::symlink_metadata(existing) {
-            Ok(_) => break,
+            Ok(meta) => {
+                if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                    && !crate::agent_gate_policy::is_os_canonical_system_symlink(existing)
+                {
+                    return Err(format!(
+                        "路径含符号链接或重解析点，禁止访问：{}",
+                        existing.display()
+                    ));
+                }
+                break;
+            }
             Err(e) if e.kind() == ErrorKind::NotFound => {
                 let (Some(name), Some(parent)) = (existing.file_name(), existing.parent()) else {
                     return Err(format!("找不到 {} 的现存祖先: {e}", path.display()));
@@ -128,7 +146,11 @@ fn resolve_existing_ancestor(path: &Path) -> Result<PathBuf, String> {
 }
 
 fn require_regular_file_if_present(path: &Path) -> Result<(), String> {
-    match fs::symlink_metadata(path) {
+    let normalized = crate::agent_gate_policy::strip_trailing_entry_traversal(path);
+    match fs::symlink_metadata(&normalized) {
+        Ok(meta) if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) => {
+            Err(format!("路径是符号链接或重解析点：{}", path.display()))
+        }
         Ok(meta) if meta.is_file() => Ok(()),
         Ok(_) => Err(format!("不是普通文件：{}", path.display())),
         Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
@@ -156,7 +178,14 @@ pub(super) fn resolve_external_truth_target(root: &Path, target: &Path) -> Resul
     } else {
         root.join(target)
     };
-    let actual = resolve_existing_ancestor(&candidate)?;
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(root, &candidate).map_err(|e| {
+        format!(
+            "目标实际路径不在活动项目内或含符号链接/重解析点（{}）：{e}",
+            target.display()
+        )
+    })?;
+    let actual = resolve_existing_ancestor(&candidate)
+        .map_err(|e| format!("目标实际路径不在活动项目内（{}）：{e}", target.display()))?;
     let relative = actual
         .strip_prefix(root)
         .map_err(|_| format!("目标实际路径不在活动项目内：{}", target.display()))?;
@@ -217,16 +246,19 @@ fn same_anchored_path(a: &Path, b: &Path) -> bool {
 }
 
 /// 快照和 P3 审计只允许在规范项目根下的固定位置，不接受重定向。
-fn anchored_state_path(path: &Path) -> Result<PathBuf, String> {
-    let resolved = resolve_existing_ancestor(path)?;
+fn anchored_state_path(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(root, path)
+        .map_err(|e| format!("项目状态路径不可重定向（{}）：{e}", path.display()))?;
+    let resolved = resolve_existing_ancestor(path)
+        .map_err(|e| format!("项目状态路径不可重定向（{}）：{e}", path.display()))?;
     if !same_anchored_path(resolved.as_path(), path) {
         return Err(format!("项目状态路径不可重定向：{}", path.display()));
     }
     Ok(resolved)
 }
 
-fn state_file(path: &Path) -> Result<PathBuf, String> {
-    let path = anchored_state_path(path)?;
+fn state_file(root: &Path, path: &Path) -> Result<PathBuf, String> {
+    let path = anchored_state_path(root, path)?;
     require_regular_file_if_present(&path)?;
     Ok(path)
 }
@@ -234,6 +266,7 @@ fn state_file(path: &Path) -> Result<PathBuf, String> {
 pub(super) fn external_audit_path(project: &Path) -> Result<PathBuf, String> {
     let root = canonical_project(project)?;
     state_file(
+        &root,
         &root
             .join(".novel")
             .join("audit")
@@ -277,8 +310,10 @@ fn write_new_snapshot_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
 /// 删除，而"删除"这个动作本身也需要有记录才知道该删什么。
 pub fn create_snapshot(project: &Path, target: &Path) -> Result<SnapshotRef, String> {
     let root = canonical_project(project)?;
-    let dir = anchored_state_path(&snapshots_dir(&root))?;
+    let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
     fs::create_dir_all(&dir).map_err(|e| format!("无法创建快照目录 {}: {e}", dir.display()))?;
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(target, Some(&root))?;
+    require_regular_file_if_present(target)?;
     let target_text = target
         .to_str()
         .ok_or_else(|| format!("快照目标无法无损记录为文本：{}", target.display()))?;
@@ -357,8 +392,8 @@ pub fn restore_snapshot(
     }
 
     let root = canonical_project(project)?;
-    let dir = anchored_state_path(&snapshots_dir(&root))?;
-    let meta_file = state_file(&meta_path(&dir, snapshot_id))?;
+    let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
+    let meta_file = state_file(&root, &meta_path(&dir, snapshot_id))?;
     let meta_text = fs::read_to_string(&meta_file)
         .map_err(|e| format!("找不到快照 {}（{}）: {e}", snapshot_id, meta_file.display()))?;
     let meta: SnapshotMetadata = serde_json::from_str(&meta_text)
@@ -378,7 +413,7 @@ pub fn restore_snapshot(
         .to_str()
         .ok_or_else(|| format!("回滚目标无法无损记录为文本：{}", target.display()))?;
 
-    let body = state_file(&body_path(&dir, snapshot_id))?;
+    let body = state_file(&root, &body_path(&dir, snapshot_id))?;
     let bytes = fs::read(&body).map_err(|e| {
         format!(
             "快照 {} 的内容文件缺失或不可读（{}）: {e}",
@@ -456,11 +491,11 @@ pub struct SnapshotEntry {
 /// 列出全部快照，按时间**降序**（最新在前）。
 pub fn list_snapshots(project: &Path) -> Result<Vec<SnapshotEntry>, String> {
     let root = canonical_project(project)?;
-    let dir = anchored_state_path(&snapshots_dir(&root))?;
-    list_snapshot_entries(&dir)
+    let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
+    list_snapshot_entries(&root, &dir)
 }
 
-fn list_snapshot_entries(dir: &Path) -> Result<Vec<SnapshotEntry>, String> {
+fn list_snapshot_entries(root: &Path, dir: &Path) -> Result<Vec<SnapshotEntry>, String> {
     let read = match fs::read_dir(dir) {
         Ok(read) => read,
         Err(e) if e.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
@@ -476,7 +511,7 @@ fn list_snapshot_entries(dir: &Path) -> Result<Vec<SnapshotEntry>, String> {
         else {
             continue;
         };
-        let meta_path = state_file(&entry.path())?;
+        let meta_path = state_file(root, &entry.path())?;
         let text = fs::read_to_string(&meta_path)
             .map_err(|e| format!("无法读取快照元数据 {}: {e}", meta_path.display()))?;
         let ts_ms = serde_json::from_str::<serde_json::Value>(&text)
@@ -498,8 +533,8 @@ fn list_snapshot_entries(dir: &Path) -> Result<Vec<SnapshotEntry>, String> {
 /// **索引 0（最新）永不删除**。
 pub fn prune_snapshots(project: &Path, now_ms: u64) -> Result<Vec<String>, String> {
     let root = canonical_project(project)?;
-    let dir = anchored_state_path(&snapshots_dir(&root))?;
-    let entries = list_snapshot_entries(&dir)?;
+    let dir = anchored_state_path(&root, &snapshots_dir(&root))?;
+    let entries = list_snapshot_entries(&root, &dir)?;
     let mut removed = Vec::new();
     for (rank, entry) in entries.iter().enumerate() {
         if rank == 0 {
@@ -511,8 +546,8 @@ pub fn prune_snapshots(project: &Path, now_ms: u64) -> Result<Vec<String>, Strin
         if !too_many && !too_old {
             continue;
         }
-        let meta = state_file(&meta_path(&dir, &entry.id))?;
-        let body = state_file(&body_path(&dir, &entry.id))?;
+        let meta = state_file(&root, &meta_path(&dir, &entry.id))?;
+        let body = state_file(&root, &body_path(&dir, &entry.id))?;
         for path in [body, meta] {
             match fs::remove_file(&path) {
                 Ok(()) => {}
@@ -1015,8 +1050,56 @@ mod tests {
         assert!(linked, "Windows 测试应能建立目录联接或符号链接");
 
         let root = canonical_project(redirected_proj.path()).unwrap();
-        let err = anchored_state_path(&snapshots_dir(&root)).unwrap_err();
+        let err = anchored_state_path(&root, &snapshots_dir(&root)).unwrap_err();
         assert!(err.contains("项目状态路径不可重定向"), "{err}");
         let _ = std::fs::remove_dir(&snap_link);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn windows_junction_is_rejected_on_project_root_truth_and_internal_redirect() {
+        let project = TempProject::new("junction-sec");
+        let internal_dir = project.path().join("QM").join("reference");
+        let truth_dir = project.path().join("QM").join("chapters");
+        std::fs::create_dir_all(&internal_dir).unwrap();
+        std::fs::create_dir_all(project.path().join("QM")).unwrap();
+        std::fs::write(internal_dir.join("note.md"), b"internal").unwrap();
+
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&truth_dir)
+            .arg(&internal_dir)
+            .status()
+            .expect("spawn mklink /J");
+        assert!(status.success(), "mklink /J failed: {status}");
+
+        let root = canonical_project(project.path()).unwrap();
+        let err = resolve_external_truth_target(&root, Path::new("QM/chapters/note.md")).unwrap_err();
+        assert!(err.contains("不在活动项目内"), "internal junction must be rejected: {err}");
+
+        let proj_junction = TempProject::new("junction-root");
+        let linked_proj = proj_junction.path().join("root_link");
+        let status = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&linked_proj)
+            .arg(project.path())
+            .status()
+            .expect("spawn mklink /J root");
+        assert!(status.success(), "mklink /J root failed: {status}");
+        assert!(canonical_project(&linked_proj).is_err());
+        for suffix in ["/", "\\", "/.", "\\."] {
+            let suffixed = PathBuf::from(format!("{}{suffix}", linked_proj.display()));
+            assert!(
+                canonical_project(&suffixed).is_err(),
+                "trailing suffix '{suffix}' must not bypass canonical_project"
+            );
+            assert!(
+                resolve_existing_ancestor(&suffixed).is_err(),
+                "trailing suffix '{suffix}' must not bypass resolve_existing_ancestor"
+            );
+        }
+
+        let _ = std::fs::remove_dir(&truth_dir);
+        let _ = std::fs::remove_dir(&linked_proj);
     }
 }

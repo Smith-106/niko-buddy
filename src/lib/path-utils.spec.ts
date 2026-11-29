@@ -18,8 +18,11 @@ import {
   getFileStem,
   getRelativePath,
   getUniqueOutlinePath,
+  hasUnsafeEncodedPathTokens,
   isAbsolutePath,
+  isPathInside,
   joinPath,
+  normalizeLexicalPath,
   normalizePath,
   sanitizeFileStem,
 } from "./path-utils"
@@ -120,5 +123,55 @@ describe("getUniqueOutlinePath", () => {
     const now = Date.now()
     vi.spyOn(Date, "now").mockReturnValue(now)
     await expect(getUniqueOutlinePath("/p", "ch.md")).resolves.toBe(`/p/ch-${now}.md`)
+  })
+})
+
+describe("isPathInside / normalizeLexicalPath / hasUnsafeEncodedPathTokens", () => {
+  it("folds ASCII case on Windows drives and UNC shares only", () => {
+    expect(isPathInside("C:\\Proj\\Sub\\a.md", "c:/proj")).toBe(true)
+    expect(isPathInside("C:\\Proj\\a.md", "C:/proj")).toBe(true)
+    expect(isPathInside("D:/proj/a.md", "C:/proj")).toBe(false)
+    expect(isPathInside("\\\\SERVER\\Share\\sub\\a.md", "//server/share/Sub")).toBe(true)
+    expect(isPathInside("\\\\SERVER\\Other\\a.md", "//server/share")).toBe(false)
+  })
+
+  it("keeps POSIX and relative comparisons case-sensitive", () => {
+    expect(isPathInside("/proj/sub/a.md", "/proj")).toBe(true)
+    expect(isPathInside("/proj", "/proj")).toBe(true)
+    expect(isPathInside("/Proj/a.md", "/proj")).toBe(false)
+    expect(isPathInside("/proj/Sub/a.md", "/proj/sub")).toBe(false)
+  })
+
+  it("rejects prefix collisions across POSIX, Windows, and UNC paths", () => {
+    expect(isPathInside("/proj2/a.md", "/proj")).toBe(false)
+    expect(isPathInside("C:/proj2/a.md", "C:/proj")).toBe(false)
+    expect(isPathInside("//server/share2/a.md", "//server/share")).toBe(false)
+  })
+
+  it("normalizes lexical . and .. and blocks root escapes", () => {
+    expect(isPathInside("/proj/a/../b.md", "/proj")).toBe(true)
+    expect(isPathInside("/proj/wiki/../.niko-buddy/simulations/a.json", "/proj/.niko-buddy/simulations")).toBe(true)
+    expect(isPathInside("/proj/a/../../other/b.md", "/proj")).toBe(false)
+    expect(isPathInside("/proj/../../etc/passwd", "/proj")).toBe(false)
+    expect(isPathInside("C:/proj/../../Windows/win.ini", "C:/proj")).toBe(false)
+    expect(isPathInside("//server/share/../other/x.md", "//server/share")).toBe(false)
+    expect(normalizeLexicalPath("/proj/wiki/../.niko-buddy/simulations")).toBe(
+      "/proj/.niko-buddy/simulations",
+    )
+    expect(normalizeLexicalPath("/proj/../../etc/passwd")).toBeNull()
+  })
+
+  it("rejects empty paths, control chars, drive-relative paths, and unsafe encodings", () => {
+    expect(isPathInside("", "/proj")).toBe(false)
+    expect(isPathInside("/proj", "")).toBe(false)
+    expect(isPathInside("/proj/a\0b.md", "/proj")).toBe(false)
+    expect(isPathInside("C:foo.md", "C:/proj")).toBe(false)
+    expect(hasUnsafeEncodedPathTokens("%2e%2e/secret.json")).toBe(true)
+    expect(hasUnsafeEncodedPathTokens("%252e%252e%252fetc/passwd")).toBe(true)
+    expect(hasUnsafeEncodedPathTokens("..%2fsecret.json")).toBe(true)
+    expect(hasUnsafeEncodedPathTokens("a\0.md")).toBe(true)
+    expect(hasUnsafeEncodedPathTokens("%c0%ae/secret")).toBe(true)
+    expect(hasUnsafeEncodedPathTokens("50% done.md")).toBe(false)
+    expect(hasUnsafeEncodedPathTokens("sub/%E7%AC%AC1%E7%AB%A0.md")).toBe(false)
   })
 })

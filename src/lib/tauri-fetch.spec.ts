@@ -111,7 +111,18 @@ describe("getHttpFetch (node runtime)", () => {
       "https://192.168.1.10/x",
       "https://169.254.169.254/latest/meta-data",
       "https://[::1]/x",
+      "https://[::]/x",
+      "https://[fc00::1]/x",
+      "https://[fd12::1]/x",
+      "https://[fe80::1]/x",
+      "https://[febf::1]/x",
+      "https://[::ffff:127.0.0.1]/x",
+      "https://[::ffff:169.254.169.254]/latest/meta-data",
+      "https://100.64.0.1/x",
+      "https://100.127.255.254/x",
       "https://0.0.0.0/x",
+      "https://localhost./x",
+      "https://sub.localhost/x",
       "https://intranet.local/x",
       "https://db.internal/x",
     ]
@@ -119,6 +130,16 @@ describe("getHttpFetch (node runtime)", () => {
       expect(() => httpFetch(url)).toThrow(/private|reserved|SSRF/)
     }
     expect(fetchStub).not.toHaveBeenCalled()
+  })
+
+  it("allows CGNAT non-reserved public boundaries (100.63.0.1 and 100.128.0.1) over HTTPS", async () => {
+    const fetchStub = vi.fn(async () => new Response("ok"))
+    vi.stubGlobal("fetch", fetchStub)
+
+    const httpFetch = await getHttpFetch()
+    await expect(httpFetch("https://100.63.0.1/x")).resolves.toBeInstanceOf(Response)
+    await expect(httpFetch("https://100.128.0.1/x")).resolves.toBeInstanceOf(Response)
+    expect(fetchStub).toHaveBeenCalledTimes(2)
   })
 
   it("throws a descriptive error for unparseable URLs", async () => {

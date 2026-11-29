@@ -113,8 +113,197 @@ export async function getUniqueOutlinePath(dir: string, fileName: string): Promi
   return `${dir}/${stem}-${Date.now()}${extension}`
 }
 
+type ParsedLexicalPath = {
+  kind: "windows-drive" | "unc" | "posix" | "relative"
+  root: string
+  displayRoot: string
+  segments: string[]
+}
+
+function resolveLexicalSegments(
+  rest: string,
+  kind: ParsedLexicalPath["kind"],
+): string[] | null {
+  const segments: string[] = []
+  for (const seg of rest.split("/")) {
+    if (!seg || seg === ".") continue
+    if (seg === "..") {
+      if (kind !== "relative") {
+        if (segments.length === 0) return null
+        segments.pop()
+      } else if (segments.length > 0 && segments[segments.length - 1] !== "..") {
+        segments.pop()
+      } else {
+        segments.push("..")
+      }
+      continue
+    }
+    if ((kind === "windows-drive" || kind === "unc") && seg.includes(":")) {
+      return null
+    }
+    segments.push(seg)
+  }
+  return segments
+}
+
+function parseLexicalPath(raw: string): ParsedLexicalPath | null {
+  if (!raw || raw.trim().length === 0 || /[\x00-\x1f]/.test(raw)) {
+    return null
+  }
+  const normalized = normalizePath(raw)
+
+  const verbatimUnc = normalized.match(/^\/\/\?\/UNC\/([^/]+)\/([^/]+)(?:\/(.*))?$/i)
+  if (verbatimUnc) {
+    const server = verbatimUnc[1]!
+    const share = verbatimUnc[2]!
+    const segments = resolveLexicalSegments(verbatimUnc[3] ?? "", "unc")
+    if (!segments) return null
+    return {
+      kind: "unc",
+      root: `//${server.toLowerCase()}/${share.toLowerCase()}`,
+      displayRoot: `//${server}/${share}`,
+      segments,
+    }
+  }
+  if (/^\/\/\?\/UNC(?:\/|$)/i.test(normalized)) {
+    return null
+  }
+
+  const verbatimDrive = normalized.match(/^\/\/\?\/([A-Za-z]:)(?:\/(.*))?$/)
+  if (verbatimDrive) {
+    if (normalized.length > 6 && normalized[6] !== "/") return null
+    const drive = verbatimDrive[1]!
+    const segments = resolveLexicalSegments(verbatimDrive[2] ?? "", "windows-drive")
+    if (!segments) return null
+    return {
+      kind: "windows-drive",
+      root: drive.toLowerCase(),
+      displayRoot: drive,
+      segments,
+    }
+  }
+  if (normalized.startsWith("//?/")) {
+    return null
+  }
+
+  if (normalized.startsWith("//") && !normalized.startsWith("///")) {
+    const uncMatch = normalized.match(/^\/\/([^/]+)\/([^/]+)(?:\/(.*))?$/)
+    if (!uncMatch) return null
+    const server = uncMatch[1]!
+    const share = uncMatch[2]!
+    const segments = resolveLexicalSegments(uncMatch[3] ?? "", "unc")
+    if (!segments) return null
+    return {
+      kind: "unc",
+      root: `//${server.toLowerCase()}/${share.toLowerCase()}`,
+      displayRoot: `//${server}/${share}`,
+      segments,
+    }
+  }
+
+  if (/^[A-Za-z]:/.test(normalized)) {
+    // Reject drive-relative forms like `C:foo` or bare `C:`.
+    if (normalized.length < 3 || normalized[2] !== "/") return null
+    const drive = normalized.slice(0, 2)
+    const segments = resolveLexicalSegments(normalized.slice(3), "windows-drive")
+    if (!segments) return null
+    return {
+      kind: "windows-drive",
+      root: drive.toLowerCase(),
+      displayRoot: drive,
+      segments,
+    }
+  }
+
+  if (normalized.startsWith("/")) {
+    const segments = resolveLexicalSegments(normalized.replace(/^\/+/, ""), "posix")
+    if (!segments) return null
+    return {
+      kind: "posix",
+      root: "/",
+      displayRoot: "/",
+      segments,
+    }
+  }
+
+  const segments = resolveLexicalSegments(normalized, "relative")
+  if (!segments) return null
+  return {
+    kind: "relative",
+    root: "",
+    displayRoot: "",
+    segments,
+  }
+}
+
+function formatParsedPath(parsed: ParsedLexicalPath): string {
+  const joined = parsed.segments.join("/")
+  if (parsed.kind === "posix") {
+    return joined ? `/${joined}` : "/"
+  }
+  if (parsed.kind === "relative") {
+    return joined || "."
+  }
+  return joined ? `${parsed.displayRoot}/${joined}` : `${parsed.displayRoot}/`
+}
+
+/**
+ * Lexically normalize a path (resolving `.` / `..` without touching the filesystem).
+ * Returns `null` when the path is empty, contains control bytes, or escapes its root.
+ */
+export function normalizeLexicalPath(raw: string): string | null {
+  const parsed = parseLexicalPath(raw)
+  return parsed ? formatParsedPath(parsed) : null
+}
+
+/**
+ * Detect encoded traversal (`%2e`, `%2f`, `%5c`, `%252e`, overlong/malformed `%xx`)
+ * and ASCII control bytes before path sandboxing.
+ */
+export function hasUnsafeEncodedPathTokens(raw: string): boolean {
+  let current = raw
+  for (let pass = 0; pass < 4; pass += 1) {
+    if (/[\x00-\x1f]/.test(current)) return true
+    if (/%(?:0[0-9a-f]|1[0-9a-f]|2e|2f|5c)/i.test(current)) return true
+    let decoded: string
+    try {
+      decoded = decodeURIComponent(current)
+    } catch {
+      return /%[0-9a-f]{2}/i.test(current)
+    }
+    if (decoded === current) break
+    if (/[\x00-\x1f]/.test(decoded)) return true
+    if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(decoded)) return true
+    current = decoded
+  }
+  return /[\x00-\x1f]/.test(current)
+}
+
+/**
+ * Determine whether `child` is lexically identical to or inside `parent`.
+ * Case folding is scoped strictly to Windows drive letters and UNC paths;
+ * POSIX and relative paths remain case-sensitive.
+ */
 export function isPathInside(child: string, parent: string): boolean {
-  const c = normalizePath(child).toLowerCase()
-  const p = normalizePath(parent).toLowerCase()
-  return c === p || c.startsWith(p.replace(/[\/]+$/, "") + "/")
+  const parsedChild = parseLexicalPath(child)
+  const parsedParent = parseLexicalPath(parent)
+  if (!parsedChild || !parsedParent) return false
+  if (parsedChild.kind !== parsedParent.kind || parsedChild.root !== parsedParent.root) {
+    return false
+  }
+  if (parsedChild.segments.length < parsedParent.segments.length) {
+    return false
+  }
+  const caseInsensitive =
+    parsedChild.kind === "windows-drive" || parsedChild.kind === "unc"
+  for (let i = 0; i < parsedParent.segments.length; i += 1) {
+    const cSeg = parsedChild.segments[i]!
+    const pSeg = parsedParent.segments[i]!
+    if (caseInsensitive) {
+      if (cSeg.toLowerCase() !== pSeg.toLowerCase()) return false
+    } else if (cSeg !== pSeg) {
+      return false
+    }
+  }
+  return true
 }

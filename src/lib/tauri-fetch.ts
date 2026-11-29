@@ -34,16 +34,29 @@ const hasTauriBridge = (): boolean =>
 
 const PRIVATE_HOST_PATTERNS = [
   /^localhost$/i,
+  /\.localhost$/i,
   /^127\./,
   /^10\./,
   /^172\.(1[6-9]|2\d|3[01])\./,
   /^192\.168\./,
   /^169\.254\./,
-  /^\[::1\]/,
+  /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./,
   /^0\./,
+  /^\[::1(?:%[^\]]+)?\]$/i,
+  /^\[::(?:%[^\]]+)?\]$/i,
+  /^\[::ffff:/i,
+  /^\[(?:0{1,4}:){5}ffff:/i,
+  /^\[f[cd][0-9a-f]{2}:/i,
+  /^\[fe[89ab][0-9a-f]:/i,
   /\.local$/i,
   /\.internal$/i,
 ]
+
+export function isPrivateOrReservedHostname(hostname: string): boolean {
+  const normalized = hostname.trim().replace(/\.+$/, "")
+  if (!normalized) return true
+  return PRIVATE_HOST_PATTERNS.some((pattern) => pattern.test(normalized))
+}
 
 /**
  * Loopback + RFC 1918 + mDNS hosts that may be used as explicit local
@@ -106,12 +119,10 @@ function assertSafeUrl(raw: string | URL | Request): void {
   }
 
   // Reject private / loopback / link-local / metadata addresses
-  for (const pattern of PRIVATE_HOST_PATTERNS) {
-    if (pattern.test(hostname)) {
-      throw new Error(
-        `[SEC-02] Blocked request to private/reserved address: ${hostname}. SSRF prevention.`,
-      )
-    }
+  if (isPrivateOrReservedHostname(hostname)) {
+    throw new Error(
+      `[SEC-02] Blocked request to private/reserved address: ${hostname}. SSRF prevention.`,
+    )
   }
 }
 

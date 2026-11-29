@@ -1,6 +1,32 @@
 import type { Tool } from "../types"
 import { readFile, writeFileAtomic, fileExists } from "@/commands/fs"
+import {
+  hasUnsafeEncodedPathTokens,
+  isAbsolutePath,
+  isPathInside,
+  normalizeLexicalPath,
+  normalizePath,
+} from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+
+function resolveMemoryPath(memoryDir: string, rawName: unknown): string | null {
+  const normalizedBase = normalizeLexicalPath(memoryDir)
+  if (!normalizedBase) return null
+
+  const name = typeof rawName === "string" ? rawName.trim() : ""
+  if (!name || hasUnsafeEncodedPathTokens(name) || isAbsolutePath(name)) return null
+
+  const normalizedName = normalizePath(name)
+  if (/^[A-Za-z]:/.test(normalizedName) || normalizedName.includes(":")) return null
+  const segments = normalizedName.split("/").filter((segment) => segment && segment !== ".")
+  if (segments.length === 0 || segments.some((segment) => segment === "..")) return null
+
+  const candidate = normalizeLexicalPath(`${normalizedBase}/${segments.join("/")}.md`)
+  if (!candidate || candidate === normalizedBase || !isPathInside(candidate, normalizedBase)) {
+    return null
+  }
+  return candidate
+}
 
 export function createWriteMemoryTool(memoryDir: string): Tool {
   return {
@@ -13,9 +39,12 @@ export function createWriteMemoryTool(memoryDir: string): Tool {
       content: { type: "string", description: "记忆内容", required: true },
     },
     generatePreview: async (params) => {
-      const name = params.name as string
+      const name = typeof params.name === "string" ? params.name.trim() : String(params.name ?? "")
       const content = params.content as string
-      const path = `${memoryDir}/${name}.md`
+      const path = resolveMemoryPath(memoryDir, params.name)
+      if (!path) {
+        return `错误：非法记忆名称「${name}」，文件路径必须位于记忆目录内`
+      }
       let isNew = true
       try {
         if (await fileExists(path)) {
@@ -32,9 +61,12 @@ export function createWriteMemoryTool(memoryDir: string): Tool {
       }
     },
     execute: async (params) => {
-      const name = params.name as string
+      const name = typeof params.name === "string" ? params.name.trim() : String(params.name ?? "")
       const content = params.content as string
-      const path = `${memoryDir}/${name}.md`
+      const path = resolveMemoryPath(memoryDir, params.name)
+      if (!path) {
+        return `错误：非法记忆名称「${name}」，文件路径必须位于记忆目录内`
+      }
       try {
         await writeFileAtomic(path, content)
         const verified = await readFile(path)

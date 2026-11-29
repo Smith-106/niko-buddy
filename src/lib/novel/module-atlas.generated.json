@@ -90,8 +90,8 @@
   "orphan": 72,
   "specOnly": 72,
   "barrelOnly": 0,
-  "edges": 4900,
-  "loc": 328479
+  "edges": 4902,
+  "loc": 328907
  },
  "modules": [
   {
@@ -7179,7 +7179,7 @@
   {
    "p": "src/lib/agent/tools/read-deduction.ts",
    "s": 12,
-   "l": 29,
+   "l": 87,
    "r": true,
    "o": false,
    "x": false,
@@ -7187,13 +7187,14 @@
    "i": [
     4,
     361,
-    376
+    376,
+    1008
    ]
   },
   {
    "p": "src/lib/agent/tools/read-markdown-resource.ts",
    "s": 12,
-   "l": 249,
+   "l": 279,
    "r": true,
    "o": false,
    "x": false,
@@ -7247,7 +7248,7 @@
   {
    "p": "src/lib/agent/tools/read-web-page.ts",
    "s": 12,
-   "l": 143,
+   "l": 251,
    "r": true,
    "o": false,
    "x": false,
@@ -7256,6 +7257,9 @@
     376,
     1051,
     1068
+   ],
+   "e": [
+    "@tauri-apps/api"
    ]
   },
   {
@@ -7376,7 +7380,7 @@
   {
    "p": "src/lib/agent/tools/write-memory.ts",
    "s": 12,
-   "l": 51,
+   "l": 83,
    "r": true,
    "o": false,
    "x": false,
@@ -7384,6 +7388,7 @@
    "i": [
     4,
     376,
+    1008,
     1068
    ]
   },
@@ -17239,7 +17244,7 @@
   {
    "p": "src/lib/path-utils.ts",
    "s": 18,
-   "l": 121,
+   "l": 310,
    "r": true,
    "o": false,
    "x": false,
@@ -17860,7 +17865,7 @@
   {
    "p": "src/lib/tauri-fetch.ts",
    "s": 18,
-   "l": 187,
+   "l": 198,
    "r": true,
    "o": false,
    "x": false,

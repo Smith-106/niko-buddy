@@ -32,4 +32,5 @@ pub mod sync_target;
 pub mod sync_target_decision;
 pub mod vectorstore;
 pub mod vectorstore_reconcile;
+pub mod web_fetch;
 pub mod writer_plugin;
