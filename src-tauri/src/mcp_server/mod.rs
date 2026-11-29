@@ -657,10 +657,9 @@ async fn handle_mcp(
     }
 
     // 会话：`initialize` 新建（并用 Mcp-Session-Id 头下发，同时冻结 ToolProfile），
-    // 其余请求按头更新活跃时间并核验冻结 Profile（禁止中途切换/提权）。
-    // P0 不靠会话做鉴权——鉴权是 bearer token 的事，两者不混。
-    // 调用方权限域：`initialize` 时按服务端授予值新建会话；其余请求按会话 id 查表，
-    // 未知/缺失 id 一律降到最小权限 `Read`（不隐式创建、不默认放行）。
+    // 其余请求必须携带有效 `Mcp-Session-Id` 头（SEC-1 fail-closed）：
+    // - 缺失 / 空白 / 非 UTF-8 一律 401 Unauthorized；
+    // - 未知 / 已过期 / 已吊销一律 404 Not Found（严禁降级到 Read 或隐式建会话）。
     let (session_id, caller_scope, caller_profile) = if req.method == "initialize" {
         let client_info = req.params.as_ref().and_then(|p| p.get("clientInfo"));
         let client_name = sanitize_client_info_field(
@@ -687,48 +686,57 @@ async fn handle_mcp(
             frozen_profile,
         )
     } else {
-        let sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
-        let (scope, profile) = match sid {
-            Some(id) => {
-                // 先驱逐过期会话，避免陈旧冻结 profile 被命中；且把 `touch(id)` 放在
-                // profile 校验通过之后，防止被 400 拒绝的提权尝试刷新活跃时间或计数。
-                state.sessions.evict_expired();
-                if let Some(frozen) = state.sessions.profile_of(id) {
-                    if let Some(req_prof) = requested_profile {
-                        if req_prof != frozen {
-                            return (
-                                StatusCode::BAD_REQUEST,
-                                axum::Json(json!({
-                                    "error": format!(
-                                        "MCP tool profile is frozen for this session: requested `{}` does not match session profile `{}`",
-                                        req_prof.as_str(),
-                                        frozen.as_str()
-                                    )
-                                })),
-                            )
-                                .into_response();
-                        }
-                    }
-                    state.sessions.touch(id);
-                    // 必须走 `effective_scope`（scope 叠加逐会话 full/auto 授权）。
-                    let scope = state
-                        .sessions
-                        .effective_scope(id)
-                        .unwrap_or(session::SessionScope::Read);
-                    (scope, frozen)
-                } else {
-                    (
-                        session::SessionScope::Read,
-                        requested_profile.unwrap_or(session::ToolProfile::FullLegacy),
-                    )
-                }
+        let raw_sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
+        let id = match raw_sid.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => id,
+            None => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({
+                        "error": "missing Mcp-Session-Id header; call initialize first"
+                    })),
+                )
+                    .into_response();
             }
-            None => (
-                session::SessionScope::Read,
-                requested_profile.unwrap_or(session::ToolProfile::FullLegacy),
-            ),
         };
-        (None, scope, profile)
+        // 先驱逐过期会话，避免陈旧冻结 profile 被命中；且把 `touch(id)` 放在
+        // profile 校验通过之后，防止被 400 拒绝的提权尝试刷新活跃时间或计数。
+        state.sessions.evict_expired();
+        let Some(frozen) = state.sessions.profile_of(id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({
+                    "error": "unknown or expired Mcp-Session-Id; call initialize again"
+                })),
+            )
+                .into_response();
+        };
+        if let Some(req_prof) = requested_profile {
+            if req_prof != frozen {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({
+                        "error": format!(
+                            "MCP tool profile is frozen for this session: requested `{}` does not match session profile `{}`",
+                            req_prof.as_str(),
+                            frozen.as_str()
+                        )
+                    })),
+                )
+                    .into_response();
+            }
+        }
+        state.sessions.touch(id);
+        let Some(scope) = state.sessions.effective_scope(id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({
+                    "error": "unknown or expired Mcp-Session-Id; call initialize again"
+                })),
+            )
+                .into_response();
+        };
+        (None, scope, frozen)
     };
 
     let mut resp = match dispatch_as_with_profile(&state, &req, caller_scope, caller_profile).await
@@ -852,6 +860,31 @@ pub async fn start(
         rate_limiter: Mutex::new(RateLimiter::default_policy()),
     };
     serve(state, port).await
+}
+
+/// 仅供集成测试的无头回环启动入口（不暴露任何明文 token IPC）。
+#[doc(hidden)]
+pub async fn start_headless_for_test(
+    token: String,
+    granted_scope: session::SessionScope,
+) -> Result<RunningServer, String> {
+    let state = ServerState {
+        token,
+        port: 0,
+        registry: Arc::new(tools::build_registry()),
+        ctx: Arc::new(ToolContext {
+            app: None,
+            bridge: state_bridge::StateBridgeState::new(),
+            port: 0,
+            caller_scope: session::SessionScope::Read,
+            caller_profile: session::ToolProfile::FullLegacy,
+        }),
+        sessions: Arc::new(session::SessionRegistry::new()),
+        granted_scope,
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: Mutex::new(RateLimiter::default_policy()),
+    };
+    serve(state, 0).await
 }
 
 /// 注册表里是否有**名字像写**的工具（安全断言用）。
@@ -1180,35 +1213,252 @@ pub async fn mcp_server_status(
     })
 }
 
-/// 读取当前 bearer token（设置页默认掩码展示，点「显示」才用这个）。
-#[tauri::command]
-pub async fn mcp_server_token() -> Result<String, String> {
-    auth::ensure_token()
+/// 非明文 Bearer Token 脱敏状态（P0-7：绝不向 WebView 返回完整明文 token）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpTokenStatus {
+    pub configured: bool,
+    pub prefix: String,
+    pub masked_preview: String,
+    pub fingerprint: String,
+    pub length: usize,
 }
 
-/// 轮换 bearer token；若服务端在运行，则用新 token 重启，旧 token 立即失效。
+/// 服务端直写 Antigravity `mcp_config.json` 的结果摘要（不含明文 token）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityMcpConfigWriteResult {
+    pub config_path: String,
+    pub server_name: String,
+    pub endpoint: String,
+    pub profile: String,
+    pub token_status: McpTokenStatus,
+}
+
+/// 从可选 Bearer Token 构建非明文脱敏状态；短于 8 字符时隐藏前缀以防完整泄露。
+pub fn build_token_status(token: Option<&str>) -> McpTokenStatus {
+    let trimmed = token.map(str::trim).filter(|t| !t.is_empty());
+    let Some(tok) = trimmed else {
+        return McpTokenStatus {
+            configured: false,
+            prefix: String::new(),
+            masked_preview: String::new(),
+            fingerprint: String::new(),
+            length: 0,
+        };
+    };
+    let len = tok.chars().count();
+    let prefix: String = if len >= 8 {
+        tok.chars().take(4).collect()
+    } else {
+        String::new()
+    };
+    let masked_preview = if prefix.is_empty() {
+        "••••••••".to_string()
+    } else {
+        format!("{prefix}••••••••")
+    };
+    let full_hash = writes::sha256_hex(tok.as_bytes());
+    let fingerprint: String = full_hash.chars().take(8).collect();
+    McpTokenStatus {
+        configured: true,
+        prefix,
+        masked_preview,
+        fingerprint,
+        length: len,
+    }
+}
+
+/// 同步读取 OS Vault 中 MCP Bearer Token 的非明文脱敏状态。
+pub fn token_status_sync() -> Result<McpTokenStatus, String> {
+    let existing = crate::credential_vault::vault_get_secret(auth::TOKEN_VAULT_KEY.to_string())?;
+    Ok(build_token_status(existing.as_deref()))
+}
+
+/// 查询当前 Bearer Token 脱敏状态（仅返回配置态、前缀/掩码与短指纹，绝不返回明文）。
+#[tauri::command]
+pub async fn mcp_server_token_status() -> Result<McpTokenStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::panic_guard::run_guarded("mcp_server_token_status", token_status_sync)
+    })
+    .await
+    .map_err(|e| format!("mcp_server_token_status blocking task join error: {e}"))?
+}
+
+/// 原子更新 Antigravity `mcp_config.json`（保留其余 top-level 键与其它 `mcpServers` 条目）。
+pub fn write_antigravity_mcp_config_to_path(
+    home_root: &std::path::Path,
+    config_path: &std::path::Path,
+    port: u16,
+    profile: session::ToolProfile,
+    token: &str,
+) -> Result<AntigravityMcpConfigWriteResult, String> {
+    let trimmed_token = token.trim();
+    if trimmed_token.is_empty() {
+        return Err("MCP bearer token is empty; refusing to write Antigravity config".to_string());
+    }
+    let endpoint = match profile {
+        session::ToolProfile::FullLegacy => format!("http://127.0.0.1:{port}/mcp"),
+        _ => format!("http://127.0.0.1:{port}/mcp?profile={}", profile.as_str()),
+    };
+
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, config_path)?;
+    if let Some(parent) = config_path.parent() {
+        crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, parent)?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "Failed to create Antigravity config directory '{}': {e}",
+                parent.display()
+            )
+        })?;
+    }
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, config_path)?;
+
+    let mut root_doc: Value = match std::fs::symlink_metadata(config_path) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "Symlink or reparse point rejected: {}",
+                    config_path.display()
+                ));
+            }
+            if !meta.is_file() {
+                return Err(format!(
+                    "Expected regular file at '{}', refusing to overwrite",
+                    config_path.display()
+                ));
+            }
+            let raw = std::fs::read_to_string(config_path).map_err(|e| {
+                format!(
+                    "Failed to read existing Antigravity mcp_config.json '{}': {e}",
+                    config_path.display()
+                )
+            })?;
+            if raw.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&raw).map_err(|e| {
+                    format!(
+                        "Existing Antigravity mcp_config.json '{}' is malformed JSON (refusing to overwrite): {e}",
+                        config_path.display()
+                    )
+                })?
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => {
+            return Err(format!(
+                "Failed to inspect Antigravity mcp_config.json '{}': {e}",
+                config_path.display()
+            ));
+        }
+    };
+
+    let root_obj = root_doc.as_object_mut().ok_or_else(|| {
+        format!(
+            "Existing Antigravity mcp_config.json '{}' root must be a JSON object (refusing to overwrite)",
+            config_path.display()
+        )
+    })?;
+    let servers_val = root_obj
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| json!({}));
+    let servers_obj = servers_val.as_object_mut().ok_or_else(|| {
+        format!(
+            "Existing Antigravity mcp_config.json '{}' `mcpServers` field must be a JSON object (refusing to overwrite)",
+            config_path.display()
+        )
+    })?;
+    servers_obj.insert(
+        "niko-buddy".to_string(),
+        json!({
+            "serverUrl": endpoint,
+            "headers": {
+                "Authorization": format!("Bearer {trimmed_token}"),
+            },
+            "timeoutSeconds": 600,
+        }),
+    );
+
+    let mut serialized = serde_json::to_string_pretty(&root_doc)
+        .map_err(|e| format!("Failed to serialize Antigravity mcp_config.json: {e}"))?;
+    serialized.push('\n');
+    crate::commands::fs::write_atomic_physical_bytes(config_path, serialized.as_bytes())?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(config_path, std::fs::Permissions::from_mode(0o600)).map_err(
+            |e| format!("Failed to restrict permissions on '{}': {e}", config_path.display()),
+        )?;
+    }
+
+    let raw_display = config_path.to_string_lossy();
+    let clean_path = raw_display.strip_prefix(r"\\?\").unwrap_or(&raw_display).to_string();
+    Ok(AntigravityMcpConfigWriteResult {
+        config_path: clean_path,
+        server_name: "niko-buddy".to_string(),
+        endpoint,
+        profile: profile.as_str().to_string(),
+        token_status: build_token_status(Some(trimmed_token)),
+    })
+}
+
+/// 由后端从凭据库读取 Bearer Token 并直接写入 `~/.gemini/config/mcp_config.json`（不经 WebView）。
+#[tauri::command]
+pub async fn mcp_server_write_antigravity_config(
+    handle: tauri::State<'_, McpServerHandle>,
+    profile: Option<String>,
+) -> Result<AntigravityMcpConfigWriteResult, String> {
+    let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => session::ToolProfile::FullLegacy,
+        Some(raw) => session::ToolProfile::parse(raw)
+            .ok_or_else(|| format!("Unknown MCP tool profile: {raw}"))?,
+    };
+    let port = handle.port().unwrap_or(DEFAULT_PORT);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::panic_guard::run_guarded("mcp_server_write_antigravity_config", || {
+            let home = crate::commands::local_cli_config::resolve_home_dir()
+                .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
+            let config_path = home.join(".gemini").join("config").join("mcp_config.json");
+            let token = auth::ensure_token()?;
+            write_antigravity_mcp_config_to_path(
+                &home,
+                &config_path,
+                port,
+                parsed_profile,
+                &token,
+            )
+        })
+    })
+    .await
+    .map_err(|e| format!("mcp_server_write_antigravity_config blocking task join error: {e}"))?
+}
+
+/// 轮换 bearer token；若服务端在运行，则用新 token 重启，旧 token 立即失效（仅返回脱敏状态，不返回明文）。
 #[tauri::command]
 pub async fn mcp_server_rotate_token(
     app: tauri::AppHandle,
     handle: tauri::State<'_, McpServerHandle>,
     bridge: tauri::State<'_, state_bridge::StateBridgeState>,
-) -> Result<String, String> {
+) -> Result<McpTokenStatus, String> {
     let _lifecycle = handle.lifecycle.lock().await;
     let previous_scope = handle.scope();
     handle.replace(None);
     let token = auth::rotate_token()?;
+    let status = build_token_status(Some(&token));
     if let Some(granted) = previous_scope {
         let server = start(
             app,
             bridge.inner().clone(),
             DEFAULT_PORT,
-            token.clone(),
+            token,
             granted,
         )
         .await?;
         handle.replace(Some(server));
     }
-    Ok(token)
+    Ok(status)
 }
 
 #[cfg(test)]
@@ -1903,23 +2153,75 @@ mod tests {
         server.stop();
     }
 
-    /// 缺失 / 未知 session id 一律最小权限（不隐式创建、不默认放行）。
+    /// 缺失 / 空白 / 未知 / 已删除 session id 一律 fail-closed（401/404，不隐式创建、不降级放行）。
     #[tokio::test]
-    async fn http_app_status_missing_or_unknown_session_is_read_only() {
+    async fn http_non_initialize_missing_or_unknown_session_fails_closed() {
         let server = start_test_server().await;
+        let url = format!("http://127.0.0.1:{}/mcp", server.port);
+        let client = reqwest::Client::new();
 
-        let missing = http_app_status(&server, None).await;
-        assert_eq!(missing["readOnly"], json!(true), "{missing}");
-        assert_eq!(missing["scope"], json!("read"), "{missing}");
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "app.status", "arguments": {} }
+        })
+        .to_string();
 
-        let unknown = http_app_status(&server, Some("no-such-session")).await;
-        assert_eq!(unknown["readOnly"], json!(true), "{unknown}");
-        assert_eq!(unknown["scope"], json!("read"), "{unknown}");
+        let missing = client
+            .post(&url)
+            .bearer_auth("secret-token")
+            .body(body.clone())
+            .send()
+            .await
+            .expect("missing sid");
+        assert_eq!(missing.status(), 401, "missing Mcp-Session-Id must fail closed with 401");
+
+        let blank = client
+            .post(&url)
+            .bearer_auth("secret-token")
+            .header("mcp-session-id", "   ")
+            .body(body.clone())
+            .send()
+            .await
+            .expect("blank sid");
+        assert_eq!(blank.status(), 401, "blank Mcp-Session-Id must fail closed with 401");
+
+        let unknown = client
+            .post(&url)
+            .bearer_auth("secret-token")
+            .header("mcp-session-id", "no-such-session")
+            .body(body)
+            .send()
+            .await
+            .expect("unknown sid");
+        assert_eq!(unknown.status(), 404, "unknown Mcp-Session-Id must fail closed with 404");
         assert_eq!(
             server.state.sessions.len(),
             0,
             "未知 session id 不得被隐式创建"
         );
+
+        let sid = http_initialize(&server).await;
+        let del = client
+            .delete(&url)
+            .bearer_auth("secret-token")
+            .header("mcp-session-id", &sid)
+            .send()
+            .await
+            .expect("delete sid");
+        assert_eq!(del.status(), 204);
+
+        let reused = client
+            .post(&url)
+            .bearer_auth("secret-token")
+            .header("mcp-session-id", &sid)
+            .body(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#)
+            .send()
+            .await
+            .expect("reused deleted sid");
+        assert_eq!(reused.status(), 404, "deleted Mcp-Session-Id must return 404");
+        assert_eq!(server.state.sessions.len(), 0);
 
         server.stop();
     }
@@ -1956,10 +2258,12 @@ mod tests {
     #[tokio::test]
     async fn server_serves_tools_list_with_valid_token() {
         let server = start_test_server().await;
+        let sid = http_initialize(&server).await;
         let url = format!("http://127.0.0.1:{}/mcp", server.port);
         let resp = reqwest::Client::new()
             .post(&url)
             .bearer_auth("secret-token")
+            .header("mcp-session-id", &sid)
             .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
             .send()
             .await
@@ -1974,9 +2278,22 @@ mod tests {
     async fn server_returns_202_for_notification() {
         let server = start_test_server().await;
         let url = format!("http://127.0.0.1:{}/mcp", server.port);
-        let resp = reqwest::Client::new()
+        let client = reqwest::Client::new();
+
+        let missing = client
             .post(&url)
             .bearer_auth("secret-token")
+            .body(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            .send()
+            .await
+            .expect("notification without session");
+        assert_eq!(missing.status(), 401);
+
+        let sid = http_initialize(&server).await;
+        let resp = client
+            .post(&url)
+            .bearer_auth("secret-token")
+            .header("mcp-session-id", &sid)
             .body(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             .send()
             .await
@@ -2096,7 +2413,8 @@ mod tests {
             );
         }
 
-        // 合法 Host 变体（含无端口与匹配端口的回环地址）带合法 token 必须放行 200。
+        // 合法 Host 变体（含无端口与匹配端口的回环地址）与已握手会话带合法 token 必须放行 200。
+        let sid = http_initialize(&server).await;
         for ok_host in [
             format!("127.0.0.1:{}", server.port),
             format!("localhost:{}", server.port),
@@ -2109,6 +2427,7 @@ mod tests {
             let resp = client
                 .post(&url)
                 .header(reqwest::header::HOST, &ok_host)
+                .header("mcp-session-id", &sid)
                 .bearer_auth("secret-token")
                 .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
                 .send()
@@ -2117,7 +2436,7 @@ mod tests {
             assert_eq!(resp.status(), 200, "合法 Host `{ok_host}` 应放行");
         }
 
-        // 合法 Origin（回环与 Tauri WebView 源）带合法 token 必须放行 200。
+        // 合法 Origin（回环与 Tauri WebView 源）与已握手会话带合法 token 必须放行 200。
         for ok_origin in [
             "http://127.0.0.1:1420",
             "http://localhost:2420",
@@ -2129,6 +2448,7 @@ mod tests {
             let resp = client
                 .post(&url)
                 .header(reqwest::header::ORIGIN, ok_origin)
+                .header("mcp-session-id", &sid)
                 .bearer_auth("secret-token")
                 .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
                 .send()
@@ -2229,11 +2549,13 @@ mod tests {
             rate_limiter: Mutex::new(RateLimiter::new(Duration::from_secs(60), 3)),
         };
         let tight_server = serve(tight_state, 0).await.expect("start tight server");
+        let tight_sid = tight_server.state.sessions.create(session::SessionScope::Read);
         let tight_url = format!("http://127.0.0.1:{}/mcp", tight_server.port);
         for _ in 0..3 {
             let resp = client
                 .post(&tight_url)
                 .bearer_auth("secret-token")
+                .header("mcp-session-id", &tight_sid)
                 .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
                 .send()
                 .await
@@ -2243,6 +2565,7 @@ mod tests {
         let limited = client
             .post(&tight_url)
             .bearer_auth("secret-token")
+            .header("mcp-session-id", &tight_sid)
             .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
             .send()
             .await
@@ -3759,5 +4082,69 @@ mod tests {
         );
 
         read_server.stop();
+    }
+
+    #[test]
+    fn token_status_and_antigravity_config_writer_never_expose_plaintext() {
+        let absent = build_token_status(None);
+        assert!(!absent.configured);
+        assert_eq!(absent.length, 0);
+        assert_eq!(absent.masked_preview, "");
+
+        let short = build_token_status(Some("abc123"));
+        assert!(short.configured);
+        assert_eq!(short.prefix, "");
+        assert_eq!(short.masked_preview, "••••••••");
+        assert_eq!(short.length, 6);
+
+        let token = "9f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a3210";
+        let status = build_token_status(Some(token));
+        assert!(status.configured);
+        assert_eq!(status.prefix, "9f8e");
+        assert_eq!(status.masked_preview, "9f8e••••••••");
+        assert_eq!(status.fingerprint.len(), 8);
+        assert_eq!(status.length, 64);
+        assert!(!serde_json::to_string(&status).unwrap().contains(token));
+
+        let temp_home = std::env::temp_dir().join(format!(
+            "nb-mcp-agy-cfg-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&temp_home).unwrap();
+        let cfg_path = temp_home
+            .join(".gemini")
+            .join("config")
+            .join("mcp_config.json");
+        std::fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cfg_path,
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"npx"}}}"#,
+        )
+        .unwrap();
+
+        let written = write_antigravity_mcp_config_to_path(
+            &temp_home,
+            &cfg_path,
+            45871,
+            session::ToolProfile::WriterSub,
+            token,
+        )
+        .expect("write config");
+        assert_eq!(written.server_name, "niko-buddy");
+        assert_eq!(written.endpoint, "http://127.0.0.1:45871/mcp?profile=writer-sub");
+        assert_eq!(written.profile, "writer-sub");
+        assert!(!serde_json::to_string(&written).unwrap().contains(token));
+
+        let disk_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(disk_json["theme"], "dark");
+        assert_eq!(disk_json["mcpServers"]["other"]["command"], "npx");
+        assert_eq!(
+            disk_json["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
+            format!("Bearer {token}")
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_home);
     }
 }

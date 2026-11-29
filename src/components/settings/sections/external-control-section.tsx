@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { useTranslation } from "react-i18next"
-import { AlertTriangle, Copy, Download, Eye, EyeOff, Loader2, RefreshCw } from "lucide-react"
+import { AlertTriangle, Copy, Download, Loader2, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { SettingsSwitch } from "../settings-widgets"
 import { toErrorMessage } from "@/lib/utils"
@@ -79,6 +79,34 @@ interface McpServerStatus {
   scope: McpScope
 }
 
+interface McpTokenStatus {
+  configured: boolean
+  prefix: string
+  maskedPreview: string
+  fingerprint: string
+  length: number
+}
+
+interface AntigravityMcpConfigWriteResult {
+  configPath: string
+  serverName: string
+  endpoint: string
+  profile: string
+  tokenStatus: McpTokenStatus
+}
+
+function isMcpTokenStatus(value: unknown): value is McpTokenStatus {
+  if (!value || typeof value !== "object") return false
+  const obj = value as Partial<McpTokenStatus>
+  return (
+    typeof obj.configured === "boolean" &&
+    typeof obj.prefix === "string" &&
+    typeof obj.maskedPreview === "string" &&
+    typeof obj.fingerprint === "string" &&
+    typeof obj.length === "number"
+  )
+}
+
 const ANTIGRAVITY_PROFILE_META: Record<
   McpToolProfile,
   { toolCount: number; descKey: string; descFallback: string }
@@ -133,17 +161,20 @@ function buildProfiledEndpoint(baseEndpoint: string, profile: McpToolProfile): s
 export function ExternalControlSection() {
   const { t } = useTranslation()
   const [status, setStatus] = useState<McpServerStatus | null>(null)
-  const [token, setToken] = useState<string | null>(null)
-  const [tokenVisible, setTokenVisible] = useState(false)
-  const [tokenBusy, setTokenBusy] = useState(false)
+  const [tokenStatus, setTokenStatus] = useState<McpTokenStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [copiedAntigravity, setCopiedAntigravity] = useState(false)
   const [antigravityProfile, setAntigravityProfile] = useState<McpToolProfile>("writer-sub")
   const [antigravityCopyWarning, setAntigravityCopyWarning] = useState<
-    "stopped_and_masked" | "stopped" | "masked" | null
+    "stopped_and_masked" | "masked" | null
   >(null)
+  const [writeConfigBusy, setWriteConfigBusy] = useState(false)
+  const [writeConfigResult, setWriteConfigResult] = useState<AntigravityMcpConfigWriteResult | null>(
+    null,
+  )
+  const [writeConfigError, setWriteConfigError] = useState<string | null>(null)
   const [writerPluginStatus, setWriterPluginStatus] = useState<WriterPluginStatus | null>(null)
   const [pluginSyncBusy, setPluginSyncBusy] = useState(false)
   const [pluginGlobalBusy, setPluginGlobalBusy] = useState(false)
@@ -152,7 +183,6 @@ export function ExternalControlSection() {
   // 停止状态下先记住用户想要的权限域，下次启动时带上去。
   const [wantScope, setWantScope] = useState<McpScope>("read")
   const mountedRef = useRef(true)
-  const tokenGenRef = useRef(0)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copiedAntigravityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const project = useWikiStore((s) => s.project)
@@ -180,11 +210,17 @@ export function ExternalControlSection() {
 
   const refresh = useCallback(async (options?: { preserveError?: boolean }) => {
     try {
-      const next = await invoke<McpServerStatus>("mcp_server_status")
+      const [next, nextTokenStatus] = await Promise.all([
+        invoke<McpServerStatus>("mcp_server_status"),
+        Promise.resolve(invoke<McpTokenStatus>("mcp_server_token_status")).catch(() => null),
+      ])
       if (!mountedRef.current) return
       if (next && typeof next === "object") {
         setStatus(next)
         if (next.running) setWantScope(next.scope)
+      }
+      if (isMcpTokenStatus(nextTokenStatus)) {
+        setTokenStatus(nextTokenStatus)
       }
       if (!options?.preserveError) setError(null)
     } catch (e) {
@@ -207,6 +243,17 @@ export function ExternalControlSection() {
       (e: unknown) => {
         if (cancelled || !mountedRef.current) return
         setError(toErrorMessage(e))
+      },
+    )
+    void Promise.resolve(invoke<McpTokenStatus>("mcp_server_token_status")).then(
+      (nextToken) => {
+        if (cancelled || !mountedRef.current) return
+        if (isMcpTokenStatus(nextToken)) {
+          setTokenStatus(nextToken)
+        }
+      },
+      () => {
+        // 脱敏凭据状态探测失败不阻塞主状态渲染。
       },
     )
     return () => {
@@ -294,19 +341,13 @@ export function ExternalControlSection() {
     async (next: boolean) => {
       setBusy(true)
       setError(null)
-      if (!next) {
-        tokenGenRef.current += 1
-      }
+      setWriteConfigResult(null)
+      setWriteConfigError(null)
       try {
         if (next) {
           await invoke<number>("mcp_server_start", { scope: wantScope })
         } else {
           await invoke("mcp_server_stop")
-          // 停服后旧 token 不再展示，避免用户以为它还生效。
-          if (mountedRef.current) {
-            setToken(null)
-            setTokenVisible(false)
-          }
         }
         await refresh()
       } catch (e) {
@@ -346,40 +387,20 @@ export function ExternalControlSection() {
     [currentScope, refresh, running],
   )
 
-  const revealToken = useCallback(async () => {
-    if (busy || tokenBusy) return
-    if (token) {
-      setTokenVisible((v) => !v)
-      return
-    }
-    const gen = ++tokenGenRef.current
-    setTokenBusy(true)
-    try {
-      const value = await invoke<string>("mcp_server_token")
-      if (!mountedRef.current || gen !== tokenGenRef.current) return
-      setToken(value)
-      setTokenVisible(true)
-    } catch (e) {
-      if (mountedRef.current && gen === tokenGenRef.current) setError(toErrorMessage(e))
-    } finally {
-      if (mountedRef.current) setTokenBusy(false)
-    }
-  }, [busy, token, tokenBusy])
-
   const rotateToken = useCallback(async () => {
-    const gen = ++tokenGenRef.current
     setBusy(true)
     setError(null)
+    setWriteConfigResult(null)
+    setWriteConfigError(null)
     try {
-      const value = await invoke<string>("mcp_server_rotate_token")
-      if (!mountedRef.current || gen !== tokenGenRef.current) return
-      setToken(value)
-      setTokenVisible(true)
+      const nextToken = await invoke<McpTokenStatus>("mcp_server_rotate_token")
+      if (!mountedRef.current) return
+      if (isMcpTokenStatus(nextToken)) {
+        setTokenStatus(nextToken)
+      }
       await refresh()
     } catch (e) {
-      if (mountedRef.current && gen === tokenGenRef.current) {
-        setToken(null)
-        setTokenVisible(false)
+      if (mountedRef.current) {
         setError(toErrorMessage(e))
       }
       await refresh({ preserveError: true })
@@ -408,14 +429,13 @@ export function ExternalControlSection() {
   const antigravityMcpSnippet = useMemo(() => {
     const baseEndpoint = status?.endpoint ?? "http://127.0.0.1:45871/mcp"
     const endpoint = buildProfiledEndpoint(baseEndpoint, antigravityProfile)
-    const bearer = token && tokenVisible ? token : "<YOUR_BEARER_TOKEN>"
     return JSON.stringify(
       {
         mcpServers: {
           "niko-buddy": {
             serverUrl: endpoint,
             headers: {
-              Authorization: `Bearer ${bearer}`,
+              Authorization: "Bearer <YOUR_BEARER_TOKEN>",
             },
             timeoutSeconds: 600,
           },
@@ -424,7 +444,7 @@ export function ExternalControlSection() {
       null,
       2,
     )
-  }, [antigravityProfile, status?.endpoint, token, tokenVisible])
+  }, [antigravityProfile, status?.endpoint])
 
   const handleSyncProjectWriterPlugin = useCallback(async () => {
     if (!projectPath || pluginSyncBusy) return
@@ -509,17 +529,7 @@ export function ExternalControlSection() {
       await navigator.clipboard.writeText(antigravityMcpSnippet)
       if (!mountedRef.current) return
       setCopiedAntigravity(true)
-      const isMasked = !tokenVisible || !token
-      const isStopped = !running
-      if (isStopped && isMasked) {
-        setAntigravityCopyWarning("stopped_and_masked")
-      } else if (isStopped) {
-        setAntigravityCopyWarning("stopped")
-      } else if (isMasked) {
-        setAntigravityCopyWarning("masked")
-      } else {
-        setAntigravityCopyWarning(null)
-      }
+      setAntigravityCopyWarning(!running ? "stopped_and_masked" : "masked")
       if (copiedAntigravityTimerRef.current !== null) clearTimeout(copiedAntigravityTimerRef.current)
       copiedAntigravityTimerRef.current = setTimeout(() => {
         copiedAntigravityTimerRef.current = null
@@ -528,7 +538,31 @@ export function ExternalControlSection() {
     } catch (e) {
       if (mountedRef.current) setError(toErrorMessage(e))
     }
-  }, [antigravityMcpSnippet, running, token, tokenVisible])
+  }, [antigravityMcpSnippet, running])
+
+  const writeAntigravityConfig = useCallback(async () => {
+    if (writeConfigBusy) return
+    setWriteConfigBusy(true)
+    setWriteConfigResult(null)
+    setWriteConfigError(null)
+    try {
+      const res = await invoke<AntigravityMcpConfigWriteResult>(
+        "mcp_server_write_antigravity_config",
+        { profile: antigravityProfile },
+      )
+      if (!mountedRef.current) return
+      setWriteConfigResult(res)
+      if (isMcpTokenStatus(res?.tokenStatus)) {
+        setTokenStatus(res.tokenStatus)
+      }
+    } catch (e) {
+      if (mountedRef.current) {
+        setWriteConfigError(toErrorMessage(e))
+      }
+    } finally {
+      if (mountedRef.current) setWriteConfigBusy(false)
+    }
+  }, [antigravityProfile, writeConfigBusy])
 
   const sessions = status?.sessions ?? []
 
@@ -676,33 +710,45 @@ export function ExternalControlSection() {
       </div>
 
       <div className="space-y-2">
-        <div className="text-sm font-medium">
-          {t("settings.sections.externalControl.token", { defaultValue: "Bearer token" })}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-medium">
+            {t("settings.sections.externalControl.token", { defaultValue: "Bearer token" })}
+          </div>
+          {tokenStatus ? (
+            <span
+              data-testid="external-control-token-status"
+              className="text-xs text-muted-foreground"
+            >
+              {tokenStatus.configured
+                ? `${t("settings.sections.externalControl.tokenConfigured", {
+                    defaultValue: "Configured (vault)",
+                  })}${
+                    tokenStatus.fingerprint
+                      ? ` · ${t("settings.sections.externalControl.tokenFingerprint", {
+                          defaultValue: "Fingerprint {{fingerprint}}",
+                          fingerprint: tokenStatus.fingerprint,
+                        })}`
+                      : ""
+                  }`
+                : t("settings.sections.externalControl.tokenNotConfigured", {
+                    defaultValue: "Not initialized",
+                  })}
+            </span>
+          ) : null}
         </div>
         <div className="flex items-center gap-2">
           <code
             className="flex-1 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs"
             data-testid="external-control-token"
           >
-            {token && tokenVisible ? token : "••••••••••••••••••••••••••••••••"}
+            {tokenStatus
+              ? tokenStatus.configured
+                ? tokenStatus.maskedPreview || "••••••••••••••••••••••••••••••••"
+                : t("settings.sections.externalControl.tokenNotConfigured", {
+                    defaultValue: "Not initialized",
+                  })
+              : "••••••••••••••••••••••••••••••••"}
           </code>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void revealToken()}
-            disabled={busy || tokenBusy}
-            data-testid="external-control-reveal"
-          >
-            {tokenVisible ? (
-              <EyeOff className="mr-1 h-3.5 w-3.5" />
-            ) : (
-              <Eye className="mr-1 h-3.5 w-3.5" />
-            )}
-            {tokenVisible
-              ? t("settings.sections.externalControl.hide", { defaultValue: "Hide" })
-              : t("settings.sections.externalControl.show", { defaultValue: "Show" })}
-          </Button>
           <Button
             type="button"
             variant="outline"
@@ -724,7 +770,7 @@ export function ExternalControlSection() {
         <p className="text-xs text-muted-foreground">
           {t("settings.sections.externalControl.tokenHint", {
             defaultValue:
-              "Stored in the OS credential vault, never in plain app state. Regenerating revokes every existing client.",
+              "Stored in the OS credential vault and never exposed to the UI. Regenerating revokes every existing client.",
           })}
         </p>
       </div>
@@ -748,6 +794,27 @@ export function ExternalControlSection() {
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              disabled={writeConfigBusy}
+              onClick={() => void writeAntigravityConfig()}
+              data-testid="external-control-write-antigravity-mcp"
+            >
+              {writeConfigBusy ? (
+                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Download className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {writeConfigBusy
+                ? t("settings.sections.externalControl.antigravityMcpWriting", {
+                    defaultValue: "Writing...",
+                  })
+                : t("settings.sections.externalControl.antigravityMcpWrite", {
+                    defaultValue: "Write Global mcp_config.json",
+                  })}
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -884,23 +951,40 @@ export function ExternalControlSection() {
             {antigravityCopyWarning === "stopped_and_masked"
               ? t("settings.sections.externalControl.antigravityCopyWarnStoppedAndMasked", {
                   defaultValue:
-                    "Copied snippet while the server is stopped and the Bearer token is hidden (<YOUR_BEARER_TOKEN>). Start the server and reveal the token above before connecting.",
+                    "Copied snippet with placeholder <YOUR_BEARER_TOKEN> while the server is stopped. Start the server above and use Write Global mcp_config.json so the backend fills the token safely.",
                 })
-              : antigravityCopyWarning === "stopped"
-                ? t("settings.sections.externalControl.antigravityCopyWarnStopped", {
-                    defaultValue:
-                      "Copied snippet, but the External Control server is currently stopped. Enable Allow external control above before connecting from Antigravity.",
-                  })
-                : t("settings.sections.externalControl.antigravityCopyWarnMasked", {
-                    defaultValue:
-                      "Copied snippet with placeholder <YOUR_BEARER_TOKEN> because the Bearer token is hidden. Reveal the token above and copy again, or replace it manually.",
-                  })}
+              : t("settings.sections.externalControl.antigravityCopyWarnMasked", {
+                  defaultValue:
+                    "Copied snippet with placeholder <YOUR_BEARER_TOKEN> (plaintext Bearer tokens stay out of the UI). Use Write Global mcp_config.json so the backend writes the token directly.",
+                })}
+          </p>
+        ) : null}
+        {writeConfigResult ? (
+          <p
+            role="status"
+            data-testid="external-control-antigravity-write-result"
+            className="rounded-md border border-success/40 bg-success/10 px-2.5 py-1.5 text-xs text-success-foreground"
+          >
+            {t("settings.sections.externalControl.antigravityMcpWriteSuccess", {
+              defaultValue: "Wrote Antigravity config ({{profile}}) to {{path}}.",
+              path: writeConfigResult.configPath,
+              profile: writeConfigResult.profile,
+            })}
+          </p>
+        ) : null}
+        {writeConfigError ? (
+          <p
+            role="alert"
+            data-testid="external-control-antigravity-write-error"
+            className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+          >
+            {writeConfigError}
           </p>
         ) : null}
         <p className="text-xs text-muted-foreground">
           {t("settings.sections.externalControl.antigravityMcpPathHint", {
             defaultValue:
-              "Paste into %USERPROFILE%\\.gemini\\config\\mcp_config.json (Windows global), ~/.gemini/config/mcp_config.json (macOS/Linux global), or <workspace>/.agents/mcp_config.json (workspace). Reveal the Bearer token above first to pre-fill it. Never commit a workspace mcp_config.json containing a Bearer token to Git.",
+              "Writes to %USERPROFILE%\\.gemini\\config\\mcp_config.json (Windows global) or ~/.gemini/config/mcp_config.json (macOS/Linux global) directly from backend storage, or paste the snippet manually and replace <YOUR_BEARER_TOKEN>. Never commit a workspace mcp_config.json containing a Bearer token to Git.",
           })}
         </p>
 

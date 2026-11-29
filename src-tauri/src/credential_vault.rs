@@ -164,6 +164,26 @@ pub fn vault_put_secret(key: String, secret: String) -> Result<String, String> {
     Ok(format!("{VAULT_SERVICE}:{}", key.trim()))
 }
 
+/// 系统保留凭据命名空间前缀（SEC-2）：禁止 WebView IPC 读写，仅限后端内部 Rust 调用访问。
+pub const WEBVIEW_RESERVED_PREFIXES: &[&str] = &["mcp-server:", "applock:", "mcp-remote:"];
+
+/// 校验来自 WebView IPC 的凭据键是否触及系统保留命名空间。
+pub fn validate_webview_vault_key(key: &str) -> Result<(), String> {
+    let normalized = key.trim().to_ascii_lowercase();
+    let effective = normalized
+        .strip_prefix("niko-buddy:")
+        .unwrap_or(&normalized);
+    for prefix in WEBVIEW_RESERVED_PREFIXES {
+        let domain = prefix.trim_end_matches(':');
+        if effective.starts_with(prefix) || effective == domain {
+            return Err(format!(
+                "[credential_vault] Access denied: vault key namespace '{prefix}' is reserved for internal backend use"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// 读取凭据；不存在返回 `None`（不报错，便于「未配置」分支）。
 pub fn vault_get_secret(key: String) -> Result<Option<String>, String> {
     let account = account_for(&key)?;
@@ -190,6 +210,7 @@ pub mod api {
 
     #[tauri::command]
     pub async fn vault_put_secret(key: String, secret: String) -> Result<String, String> {
+        super::validate_webview_vault_key(&key)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("vault_put_secret", || super::vault_put_secret(key, secret))
         })
@@ -199,6 +220,7 @@ pub mod api {
 
     #[tauri::command]
     pub async fn vault_get_secret(key: String) -> Result<Option<String>, String> {
+        super::validate_webview_vault_key(&key)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("vault_get_secret", || super::vault_get_secret(key))
         })
@@ -208,6 +230,7 @@ pub mod api {
 
     #[tauri::command]
     pub async fn vault_has_secret(key: String) -> Result<bool, String> {
+        super::validate_webview_vault_key(&key)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("vault_has_secret", || super::vault_has_secret(key))
         })
@@ -217,6 +240,7 @@ pub mod api {
 
     #[tauri::command]
     pub async fn vault_delete_secret(key: String) -> Result<bool, String> {
+        super::validate_webview_vault_key(&key)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("vault_delete_secret", || super::vault_delete_secret(key))
         })
@@ -266,6 +290,12 @@ mod vault {
     impl Guard {
         fn new() -> Guard {
             let lock = vault_test_serial();
+            __set_test_backend(Some(Arc::new(MemoryVault::default())));
+            Guard { _lock: lock }
+        }
+
+        async fn new_async() -> Guard {
+            let lock = vault_test_serial_async().await;
             __set_test_backend(Some(Arc::new(MemoryVault::default())));
             Guard { _lock: lock }
         }
@@ -390,5 +420,92 @@ mod vault {
             !source.contains(&forbidden),
             "opaque fallback must not interpolate raw keyring::Error Display text"
         );
+    }
+
+    #[tokio::test]
+    async fn webview_api_blocks_reserved_prefixes_while_internal_rust_callers_still_work() {
+        let _guard = Guard::new_async().await;
+
+        // Internal crate-root callers must remain unaffected for all three reserved namespaces.
+        for (key, secret) in [
+            ("mcp-server:bearer-token", "internal-mcp-token-secret"),
+            ("applock:passphrase", "internal-applock-hash"),
+            ("mcp-remote:srv1", "internal-remote-token"),
+        ] {
+            vault_put_secret(key.to_string(), secret.to_string())
+                .expect("internal crate-root put must succeed");
+            assert_eq!(
+                vault_get_secret(key.to_string()).unwrap().as_deref(),
+                Some(secret)
+            );
+            assert!(vault_has_secret(key.to_string()).unwrap());
+        }
+
+        // WebView IPC layer (`api::*`) must fail closed on direct, case/whitespace, and `niko-buddy:` variants.
+        for blocked_key in [
+            "mcp-server:bearer-token",
+            "applock:passphrase",
+            "mcp-remote:srv1",
+            "  MCP-SERVER:bearer-token ",
+            "AppLock",
+            "niko-buddy:mcp-server:bearer-token",
+            "niko-buddy:applock:passphrase",
+            "niko-buddy:mcp-remote:demo",
+        ] {
+            assert!(
+                validate_webview_vault_key(blocked_key).is_err(),
+                "expected validate_webview_vault_key to reject {blocked_key}"
+            );
+            assert!(
+                api::vault_put_secret(blocked_key.to_string(), "overwrite".to_string())
+                    .await
+                    .is_err(),
+                "expected api::vault_put_secret to reject {blocked_key}"
+            );
+            assert!(
+                api::vault_get_secret(blocked_key.to_string())
+                    .await
+                    .is_err(),
+                "expected api::vault_get_secret to reject {blocked_key}"
+            );
+            assert!(
+                api::vault_has_secret(blocked_key.to_string())
+                    .await
+                    .is_err(),
+                "expected api::vault_has_secret to reject {blocked_key}"
+            );
+            assert!(
+                api::vault_delete_secret(blocked_key.to_string())
+                    .await
+                    .is_err(),
+                "expected api::vault_delete_secret to reject {blocked_key}"
+            );
+        }
+
+        // Verify internal values were not modified or deleted by blocked WebView attempts.
+        assert_eq!(
+            vault_get_secret("mcp-server:bearer-token".to_string())
+                .unwrap()
+                .as_deref(),
+            Some("internal-mcp-token-secret")
+        );
+
+        // Non-reserved provider keys continue working over WebView API.
+        api::vault_put_secret("provider:openai".to_string(), "sk-test-123".to_string())
+            .await
+            .expect("provider key allowed over WebView");
+        assert!(api::vault_has_secret("provider:openai".to_string())
+            .await
+            .unwrap());
+        assert_eq!(
+            api::vault_get_secret("provider:openai".to_string())
+                .await
+                .unwrap()
+                .as_deref(),
+            Some("sk-test-123")
+        );
+        assert!(api::vault_delete_secret("provider:openai".to_string())
+            .await
+            .unwrap());
     }
 }
