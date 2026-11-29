@@ -22,6 +22,10 @@ import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import type { StageJournalRuntime } from "./stage-output-journal"
 import { recordModuleHit } from "./module-heat"
 import {
+  createMainControlConfirmController,
+  type MainControlConfirmOutcome,
+} from "./main-control-confirm"
+import {
   classifyMainControlIntent,
   routeTask,
   type MainControlToolMaskProfile,
@@ -155,8 +159,9 @@ export interface MainControlStep {
   callId: string
   name: string
   params: Record<string, unknown>
-  status: "running" | "done" | "error"
+  status: "running" | "done" | "error" | "approval_required" | "cancelled"
   result?: string
+  preview?: string
   error?: string
   at: number
   /** 结束时间（分析耗时用；缺省表示未结束）。 */
@@ -176,6 +181,10 @@ export interface MainControlResult {
   drafts: MainControlDraft[]
   roundsUsed: number
   error?: string
+  /** 确认等待态的 confirm 类工具调用批准通道（底层复用 approveConfirmedToolCall）。 */
+  approveToolCall?: (callId: string, signal?: AbortSignal) => Promise<MainControlConfirmOutcome>
+  /** 拒绝/取消等待确认的步骤（状态保持 cancelled，绝不伪装为 done）。 */
+  rejectToolCall?: (callId: string, reason?: string) => boolean
   /**
    * D5=A：阶段过程事件独立通道（不伪造 MainControlStep，不污染 steps/toolCalls 语义）。
    * 仅在本次运行确实收到 onActivityEvent 时出现；缺失时调用方应显示「无阶段事件」而非伪造。
@@ -346,6 +355,20 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   let runError: string | undefined
   let fatal: Error | undefined
 
+  const registry = options.deps?.registry ?? new ToolRegistry()
+  const runner = options.deps?.runner ?? new AgentRunner()
+  const confirmController = createMainControlConfirmController({
+    registry,
+    steps,
+    drafts: [],
+    now,
+    onStep: options.onStep,
+    onActivityEvent: (event) => {
+      activities.push(event)
+    },
+    extractDrafts: parseDraftReceipts,
+  })
+
   const callbacks: AgentRunCallbacks = {
     onText: (chunk) => {
       finalText += chunk
@@ -378,6 +401,51 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       step.finishedAt = now()
       emit(step)
     },
+    onToolEvent: (event) => {
+      if (event.type === "approval_required") {
+        const existing = running.get(event.callId)
+        const step: MainControlStep = existing ?? {
+          callId: event.callId,
+          name: event.name,
+          params: event.params ?? {},
+          status: "approval_required",
+          at: event.timestamp ?? now(),
+        }
+        step.status = "approval_required"
+        step.preview = event.preview ?? event.result
+        step.result = event.result
+        step.finishedAt = event.timestamp ?? now()
+        if (!existing) {
+          running.set(event.callId, step)
+          steps.push(step)
+        }
+        confirmController.registerPendingCall({
+          id: event.callId,
+          name: event.name,
+          arguments: event.params ?? {},
+        })
+        emit(step)
+        return
+      }
+      if (event.type === "cancelled") {
+        const existing = running.get(event.callId)
+        const step: MainControlStep = existing ?? {
+          callId: event.callId,
+          name: event.name,
+          params: event.params ?? {},
+          status: "cancelled",
+          at: event.timestamp ?? now(),
+        }
+        step.status = "cancelled"
+        if (event.result) step.error = event.result
+        step.finishedAt = event.timestamp ?? now()
+        if (!existing) {
+          running.set(event.callId, step)
+          steps.push(step)
+        }
+        emit(step)
+      }
+    },
     // D5=A：阶段事件只收集，不转成 step（toolCalls 语义与热力图统计不得被污染）。
     onActivityEvent: (event) => {
       activities.push(event)
@@ -388,9 +456,6 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       fatal = error
     },
   }
-
-  const registry = options.deps?.registry ?? new ToolRegistry()
-  const runner = options.deps?.runner ?? new AgentRunner()
   const deepTools = options.runDeepChapterGeneration ? [...MAIN_CONTROL_DEEP_TOOLS] : []
   const qualityTools = options.quality ? [...MAIN_CONTROL_QUALITY_TOOLS] : []
   const allowed = new Set<string>(
@@ -541,21 +606,58 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     if (!fatal) runError = toErrorMessage(err)
   }
 
-  const steps2 = record?.toolCalls?.length
-    ? record.toolCalls.map((call) => ({
-        callId: call.id,
-        name: call.name,
-        params: call.params ?? {},
-        status: (call.status === "error" ? "error" : "done") as MainControlStep["status"],
-        result: call.result,
-        at: running.get(call.id)?.at ?? now(),
-        finishedAt: running.get(call.id)?.finishedAt ?? call.finishedAt,
-      }))
-    : steps
+  const mapCallStatus = (status: AgentRunRecord["toolCalls"][number]["status"]): MainControlStep["status"] => {
+    if (
+      status === "error" ||
+      status === "approval_required" ||
+      status === "cancelled" ||
+      status === "running"
+    ) {
+      return status
+    }
+    return "done"
+  }
 
-  const drafts = parseDraftReceipts(steps2.map((s) => s.result ?? ""))
+  const steps2: MainControlStep[] = record?.toolCalls?.length
+    ? record.toolCalls.map((call) => {
+        const prev = running.get(call.id)
+        const baseStatus = mapCallStatus(call.status)
+        const status: MainControlStep["status"] =
+          options.signal?.aborted && (baseStatus === "running" || baseStatus === "approval_required")
+            ? "cancelled"
+            : baseStatus
+        const preview = call.preview ?? prev?.preview
+        return {
+          callId: call.id,
+          name: call.name,
+          params: call.params ?? {},
+          status,
+          result: call.result,
+          ...(prev?.error ? { error: prev.error } : {}),
+          ...(preview !== undefined ? { preview } : {}),
+          at: prev?.at ?? call.startedAt ?? now(),
+          finishedAt: prev?.finishedAt ?? call.finishedAt,
+        }
+      })
+    : steps.map((step) => ({
+        ...step,
+        status:
+          options.signal?.aborted && (step.status === "running" || step.status === "approval_required")
+            ? "cancelled"
+            : step.status,
+      }))
+
+  if (options.signal?.aborted && !runError) {
+    runError = "操作已取消"
+  }
+
+  const drafts = parseDraftReceipts(
+    steps2.filter((s) => s.status === "done").map((s) => s.result ?? ""),
+  )
+  confirmController.syncStepsAndDrafts(steps2, drafts)
+
   const final = (record?.finalText || finalText).trim()
-  const ok = !runError && (final.length > 0 || drafts.length > 0)
+  const ok = !runError && !options.signal?.aborted && (final.length > 0 || drafts.length > 0)
 
   recordModuleHit({
     path: "src/lib/novel/main-control.ts",
@@ -571,6 +673,8 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     drafts,
     roundsUsed: record?.roundsUsed ?? 0,
     error: runError,
+    approveToolCall: confirmController.approveToolCall,
+    rejectToolCall: confirmController.rejectToolCall,
     ...(activities.length > 0 ? { activities } : {}),
   }
 }

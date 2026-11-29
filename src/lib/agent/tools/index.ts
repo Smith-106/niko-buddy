@@ -24,7 +24,7 @@ import { createLoadContextTool } from "./load-context"
 import { createTrimContextTool } from "./trim-context"
 import { createRunChapterWorkflowTool, type RunDeepChapterGeneration, type RunChapterWorkflowFallbackContext } from "./run-chapter-workflow"
 import { createReviseChapterTool, createScoreChapterTool, type QualityToolDeps } from "./score-chapter"
-import type { DeAiSkillConfig, UserSkill, TaskRouteResult, ContextPack, StageJournalRuntime } from "@/lib/novel"
+import type { DeAiSkillConfig, UserSkill, TaskRouteResult, ContextPack, StageJournalRuntime, writeDraft } from "@/lib/novel"
 import type { LlmConfig, SearchApiConfig } from "@/stores/wiki-store"
 import { resolveContextPackTokenBudget } from "@/lib/context-budget"
 
@@ -54,6 +54,7 @@ export interface ToolFactoryOptions {
   maxContextSize?: number
   sourceConversationId?: string
   sourceMessageId?: string
+  writeDraft?: typeof writeDraft
   enabledToolNames?: string[]
   disabledTools?: string[]
   llmConfig?: LlmConfig
@@ -135,6 +136,13 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
       llmConfig: options.chapterWritingLlmConfig || options.llmConfig!,
       aiWorkflowMode: options.aiWorkflowMode,
       runDeepChapterGeneration: options.runDeepChapterGeneration,
+      draftMode: options.draftMode,
+      sourceConversationId:
+        !options.sourceConversationId || options.sourceConversationId === "main-control:write_chapter"
+          ? "main-control:run_chapter_workflow"
+          : options.sourceConversationId,
+      sourceMessageId: options.sourceMessageId,
+      writeDraft: options.writeDraft,
       onToolEvent: options.onToolEvent,
       onActivityEvent: options.onActivityEvent,
       stageJournal: options.stageJournal,

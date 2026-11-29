@@ -39,6 +39,7 @@ import { MainControlAutonomyBar } from "./main-control-autonomy-bar"
 import { MainControlDraftAdoptBlock } from "./main-control-draft-adopt-block"
 import { MainControlGateRerunBlock } from "./main-control-gate-rerun-block"
 import { MainControlSettingsBlock } from "./main-control-settings-block"
+import { MainControlStepsBlock, STEP_STATUS_BADGE, StepIcon } from "./main-control-steps-block"
 import { PipelineMotionView } from "./pipeline-motion-view"
 import { ForeshadowingPanel } from "./foreshadowing-panel"
 import { WorkHeatmapPanel } from "./work-heatmap-panel"
@@ -305,8 +306,12 @@ export function MainControlView(_props: MainControlViewProps = {}) {
     clearMainControlTabHandoff()
   }, [])
   const [steps, setSteps] = useState<MainControlStep[]>([])
+  const stepsRef = useRef<MainControlStep[]>([])
   const [result, setResult] = useState<MainControlResult | null>(null)
+  const resultRef = useRef<MainControlResult | null>(null)
+  const runGoalRef = useRef("")
   const [running, setRunning] = useState(false)
+  const [busyApprovalCallId, setBusyApprovalCallId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [cancelledAt, setCancelledAt] = useState<number | null>(null)
   // 页内分层（IA：跑流程 / 收草稿 / 本章上下文分开，不再上下堆一屏；只切换展示，不碰执行语义）。
@@ -513,7 +518,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
    */
   const start = async (options: { confirmedReplayGoal?: boolean } = {}) => {
     const trimmed = goal.trim()
-    if (!trimmed || running || deepRunning) return
+    if (!trimmed || running || deepRunning || busyApprovalCallId !== null) return
     if (goalFromReplay && !options.confirmedReplayGoal) {
       setConfirmReplayGoal(true)
       return
@@ -523,8 +528,12 @@ export function MainControlView(_props: MainControlViewProps = {}) {
       return
     }
     setError(null)
+    setCancelledAt(null)
     // TASK-005/RVF-08：上一次运行的「带计划」标识不带进这一次（本次读盘结果重新决定）。
     setPlanBlueprintNotice(null)
+    runGoalRef.current = trimmed
+    resultRef.current = null
+    stepsRef.current = []
     setResult(null)
     setSteps([])
     setTrace([])
@@ -605,7 +614,11 @@ export function MainControlView(_props: MainControlViewProps = {}) {
         intentToolMask: true,
         stageJournal,
         signal: controller.signal,
-        onStep: (step) => setSteps((prev) => upsertStep(prev, step)),
+        onStep: (step) => {
+          const nextSteps = upsertStep(stepsRef.current, step)
+          stepsRef.current = nextSteps
+          setSteps(nextSteps)
+        },
         // 装配接口（RV-01/02/03/07/08 四个选项；接口已在 main-control.ts 落地）：
         // - gateIntent：**结构化信号**，绝不用文本正则推断——只有目标确实来自
         //   章节页「生成本章草稿」交接（goalSource）时才要求写章工具，其余不传（undefined）。
@@ -629,10 +642,15 @@ export function MainControlView(_props: MainControlViewProps = {}) {
           ...(planBlueprint ? { planBlueprint } : {}),
         }),
       })
+      stepsRef.current = out.steps
+      resultRef.current = out
       setSteps(out.steps)
       setResult(out)
       setTrace(buildTraceEntries(out.steps))
       setReplay({ status: "idle" })
+      if (out.drafts.length > 0) {
+        bumpDataVersion?.()
+      }
       // RV-002：快照消费同一条 activities 通道（本次运行的 stage_output/consensus；
       // 运行后才发生的 ingest 由下方 effect 追加并重落）。
       persistSnapshot({
@@ -665,12 +683,148 @@ export function MainControlView(_props: MainControlViewProps = {}) {
     }
   }
 
+  const handleApproveStep = async (callId: string) => {
+    if (!resultRef.current?.approveToolCall || busyApprovalCallId || running) return
+    setBusyApprovalCallId(callId)
+    setError(null)
+    const approveController = new AbortController()
+    abortRef.current = approveController
+    try {
+      const outcome = await resultRef.current.approveToolCall(callId, approveController.signal)
+      const updatedSteps = outcome.step ? upsertStep(stepsRef.current, outcome.step) : stepsRef.current
+      stepsRef.current = updatedSteps
+      setSteps(updatedSteps)
+      setTrace(buildTraceEntries(updatedSteps))
+      const currentResult = resultRef.current
+      const hasFailedOrCancelled = updatedSteps.some(
+        (step) => step.status === "error" || step.status === "cancelled",
+      )
+      const nextError = !outcome.ok && outcome.error ? outcome.error : currentResult?.error
+      const nextOk =
+        !nextError &&
+        !hasFailedOrCancelled &&
+        outcome.ok &&
+        Boolean(
+          currentResult?.ok ||
+            outcome.approved ||
+            outcome.drafts.length > 0 ||
+            currentResult?.finalText.trim(),
+        )
+      const nextResult = currentResult
+        ? {
+            ...currentResult,
+            steps: updatedSteps,
+            drafts: outcome.drafts,
+            ok: nextOk,
+            error: nextError,
+          }
+        : null
+      resultRef.current = nextResult
+      if (nextResult) {
+        setResult(nextResult)
+      }
+      persistSnapshot({
+        goal: runGoalRef.current || goal.trim(),
+        ok: nextResult ? nextResult.ok : nextOk,
+        stopReason: nextError,
+        roundsUsed: nextResult?.roundsUsed ?? 0,
+        finalText: nextResult?.finalText ?? "",
+        steps: updatedSteps,
+        activities: extraActivities.length > 0 ? liveActivities : (nextResult?.activities ?? []),
+      })
+      if (outcome.approved && outcome.drafts.length > 0) {
+        bumpDataVersion?.()
+      }
+      if (!outcome.ok && outcome.error && !approveController.signal.aborted) {
+        setError(outcome.error)
+      }
+    } catch (err) {
+      if (!approveController.signal.aborted) {
+        setError(toErrorMessage(err))
+      }
+    } finally {
+      if (abortRef.current === approveController) {
+        abortRef.current = null
+      }
+      setBusyApprovalCallId(null)
+    }
+  }
+
+  const handleRejectStep = (callId: string) => {
+    if (busyApprovalCallId || running || !resultRef.current?.rejectToolCall) return
+    const now = Date.now()
+    const reason = t("mainControl.stepRejectedReason")
+    resultRef.current.rejectToolCall(callId, reason)
+    const nextSteps = stepsRef.current.map((step) =>
+      step.callId === callId
+        ? { ...step, status: "cancelled" as const, error: reason, finishedAt: now }
+        : step,
+    )
+    stepsRef.current = nextSteps
+    setSteps(nextSteps)
+    setTrace(buildTraceEntries(nextSteps))
+    const currentResult = resultRef.current
+    const nextResult = currentResult
+      ? { ...currentResult, steps: nextSteps, ok: false, error: currentResult.error ?? reason }
+      : null
+    resultRef.current = nextResult
+    if (nextResult) {
+      setResult(nextResult)
+    }
+    persistSnapshot({
+      goal: runGoalRef.current || goal.trim(),
+      ok: false,
+      stopReason: nextResult?.error ?? reason,
+      roundsUsed: nextResult?.roundsUsed ?? 0,
+      finalText: nextResult?.finalText ?? "",
+      steps: nextSteps,
+      activities: extraActivities.length > 0 ? liveActivities : (nextResult?.activities ?? []),
+    })
+  }
+
   const stop = () => {
     abortRef.current?.abort()
     // 深章入口与主控 Agent 共用同一个「中止」出口（两条都在跑时一起停）。
     const now = Date.now()
     if (deepRunning) {
       useMainControlRuntimeStore.getState().abortDeepRun(now)
+    }
+    const cancelReason = t("mainControl.stepCancelledReason")
+    let changed = false
+    const nextSteps = stepsRef.current.map((step) => {
+      if (step.status !== "running" && step.status !== "approval_required") {
+        return step
+      }
+      changed = true
+      resultRef.current?.rejectToolCall?.(step.callId, cancelReason)
+      return {
+        ...step,
+        status: "cancelled" as const,
+        error: step.error ?? cancelReason,
+        finishedAt: now,
+      }
+    })
+    if (changed) {
+      stepsRef.current = nextSteps
+      setSteps(nextSteps)
+      setTrace(buildTraceEntries(nextSteps))
+      const currentResult = resultRef.current
+      const nextResult = currentResult
+        ? { ...currentResult, steps: nextSteps, ok: false, error: currentResult.error ?? cancelReason }
+        : null
+      resultRef.current = nextResult
+      if (nextResult) {
+        setResult(nextResult)
+      }
+      persistSnapshot({
+        goal: runGoalRef.current || goal.trim(),
+        ok: false,
+        stopReason: nextResult?.error ?? cancelReason,
+        roundsUsed: nextResult?.roundsUsed ?? 0,
+        finalText: nextResult?.finalText ?? "",
+        steps: nextSteps,
+        activities: extraActivities.length > 0 ? liveActivities : (nextResult?.activities ?? []),
+      })
     }
     setRunning(false)
     setCancelledAt(now)
@@ -691,7 +845,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
    */
   const startDeepChapter = async () => {
     // 防重入：状态位 + 按钮 disabled 双保险（深章跑一次可能几十分钟，重入会双跑同一章）。
-    if (deepRunning || running) return
+    if (deepRunning || running || busyApprovalCallId !== null) return
     if (!projectPath) {
       setError(t("mainControl.noProject"))
       return
@@ -930,8 +1084,9 @@ export function MainControlView(_props: MainControlViewProps = {}) {
   const stuckSeconds = stuckStep ? stuckSecs : deepStuckSecs
   const stuckTimeout = stuckSeconds >= 300
   // 运行摘要（诚实反馈：已运行秒 + 当前步骤 + 完成计数，无百分比假进度）。
+  const hasPendingApproval = steps.some((s) => s.status === "approval_required")
   const runningStep = running ? [...steps].reverse().find((s) => s.status === "running") : undefined
-  const doneCount = steps.filter((s) => s.status !== "running").length
+  const doneCount = steps.filter((s) => s.status !== "running" && s.status !== "approval_required").length
   // RV-13：深章也算「在跑」——已运行秒数同样要有（否则几十分钟里只有 spinner）。
   const activeStartAt = running ? runStartAt : deepRunning ? deepStartAt : null
   const elapsedSecs = activeStartAt ? Math.max(Math.floor((Date.now() - activeStartAt) / 1000), 0) : 0
@@ -1073,7 +1228,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
           </div>
         ) : null}
         <div className="flex items-center gap-2">
-          {running || deepRunning ? (
+          {running || deepRunning || hasPendingApproval || busyApprovalCallId !== null ? (
             <button
               type="button"
               onClick={stop}
@@ -1104,7 +1259,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
             <button
               type="button"
               onClick={() => void startDeepChapter()}
-              disabled={deepRunning || running}
+              disabled={deepRunning || running || busyApprovalCallId !== null}
               title={t("mainControl.deepChapterHint", { chars: novelConfig.chapterTargetChars })}
               data-testid="main-control-deep-run"
               className={cn(
@@ -1374,39 +1529,12 @@ export function MainControlView(_props: MainControlViewProps = {}) {
       ) : null}
 
       {tab === "run" && (
-      <div className="rounded-lg border p-2" data-testid="main-control-steps">
-        <h3 className="mb-1 text-xs font-semibold">
-          {t("mainControl.stepsTitle", { count: steps.length })}
-        </h3>
-        {steps.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{t("mainControl.stepsEmpty")}</p>
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {steps.map((step) => (
-              <li key={step.callId} className="flex flex-col gap-0.5" data-testid={`main-control-step-${step.name}`}>
-                <span className="flex items-center gap-1 text-xs">
-                  {step.status === "running" ? (
-                    <Loader2 className="h-3 w-3 animate-spin text-primary" />
-                  ) : step.status === "error" ? (
-                    <CircleAlert className="h-3 w-3 text-destructive" />
-                  ) : (
-                    <CheckCircle2 className="h-3 w-3 text-success" />
-                  )}
-                  <code className="text-xs">{step.name}</code>
-                  <span className="truncate text-muted-foreground">
-                    {Object.keys(step.params).length > 0 ? JSON.stringify(step.params).slice(0, 120) : ""}
-                  </span>
-                </span>
-                {step.result || step.error ? (
-                  <p className="ml-4 line-clamp-3 whitespace-pre-wrap text-xs text-muted-foreground">
-                    {(step.error ?? step.result ?? "").slice(0, 400)}
-                  </p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+        <MainControlStepsBlock
+          steps={steps}
+          busyApprovalCallId={busyApprovalCallId}
+          onApproveStep={result?.approveToolCall && !running ? (callId) => void handleApproveStep(callId) : undefined}
+          onRejectStep={result?.rejectToolCall && !running ? handleRejectStep : undefined}
+        />
       )}
 
       {tab === "run" && (
@@ -1513,15 +1641,16 @@ export function MainControlView(_props: MainControlViewProps = {}) {
                     data-testid={`main-control-trace-toggle-${entry.name}`}
                     className="flex w-full flex-wrap items-center gap-1.5 text-left text-xs"
                   >
-                    {entry.status === "error" ? (
-                      <CircleAlert className="h-3 w-3 text-destructive" />
-                    ) : entry.status === "running" ? (
-                      <Loader2 className="h-3 w-3 animate-spin text-primary" />
-                    ) : (
-                      <CheckCircle2 className="h-3 w-3 text-success" />
-                    )}
+                    <StepIcon status={entry.status} />
                     <span className="font-medium">{entry.title}</span>
                     <code className="text-xs text-muted-foreground">{entry.name}</code>
+                    <span
+                      data-testid={`main-control-trace-status-${entry.callId}`}
+                      data-status={entry.status}
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${STEP_STATUS_BADGE[entry.status].className}`}
+                    >
+                      {t(STEP_STATUS_BADGE[entry.status].key)}
+                    </span>
                     {entry.durationMs !== undefined ? (
                       <span className="text-xs text-muted-foreground">
                         {t("mainControl.traceDuration", { ms: entry.durationMs })}

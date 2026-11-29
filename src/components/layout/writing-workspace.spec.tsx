@@ -166,6 +166,8 @@ vi.mock("./chapter-draft-dock", () => ({
     adoptAndIngest?: (input: {
       projectPath: string
       draftId: string
+      chapterName?: string
+      chapterNumber?: number
       formalChapterPath: string
       onAcceptSettled?: () => void
     }) => Promise<{ formalChapterPath: string; ingest: string }>
@@ -181,6 +183,7 @@ vi.mock("./chapter-draft-dock", () => ({
           void adoptAndIngest?.({
             projectPath: "C:/novels/demo",
             draftId: "d1",
+            chapterName: "第01章",
             formalChapterPath: "/mock/adopted.md",
           }).then((outcome) => onAdopted?.(outcome.formalChapterPath), (error: unknown) => dockMocks.confirmError(error))
         }}
@@ -812,6 +815,15 @@ describe("WritingWorkspace — W3 剩余分支补齐", () => {
       expect(screen.getByTestId("preview-panel").getAttribute("data-adoption-refresh")).toBe("1")
     })
     expect(screen.getByTestId("preview-panel").getAttribute("data-adoption-path")).toBe("/mock/adopted.md")
+    expect(novelMocks.acceptDraftAndIngest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: "C:/novels/demo",
+        draftId: "d1",
+        chapterName: "第01章",
+        chapterNumber: 1,
+        formalChapterPath: "/mock/adopted.md",
+      }),
+    )
     // 回填之后才到来的 onAdopted 不得再 +1：那时用户可能已经继续写作，再刷新会冲掉新内容。
     await act(async () => { fireEvent.click(screen.getByTestId("draft-mock-adopt")) })
     expect(screen.getByTestId("preview-panel").getAttribute("data-adoption-refresh")).toBe("1")

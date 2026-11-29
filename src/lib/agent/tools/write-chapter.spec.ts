@@ -128,4 +128,22 @@ describe("createWriteChapterTool", () => {
     expect(result).toContain("写入章节失败")
     expect(result).toContain("EACCES")
   })
+
+  it("generatePreview 只返回无副作用预览摘要，不触发任何写盘或草稿写入", async () => {
+    const content = "# 第一章\n\n待确认章节正文。"
+    const draftTool = createWriteChapterTool("/chapters", { draftMode: true, projectPath: "/proj" })
+    const draftPreview = await draftTool.generatePreview?.({ name: "第一章", content })
+    expect(draftPreview).toContain("将写入草稿")
+    expect(draftPreview).toContain("尚未保存，等待确认")
+    expect(draftPreview).toContain("第一章")
+    expect(draftPreview).toContain(`字数：${content.length}字`)
+    expect(novelMocks.writeDraft).not.toHaveBeenCalled()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    const formalTool = createWriteChapterTool("/chapters")
+    const formalPreview = await formalTool.generatePreview?.({ name: "第一章", content })
+    expect(formalPreview).toContain("/chapters/第一章.md")
+    expect(novelMocks.writeDraft).not.toHaveBeenCalled()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
 })

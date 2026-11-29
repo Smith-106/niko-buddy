@@ -1102,4 +1102,111 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
       warnSpy.mockRestore()
     }
   })
+
+  it("TASK-002：draftMode 为 true 且未中止时写入 .qm-drafts 并计算 adoptionGate，回执携带草稿 ID", async () => {
+    const passedGate = {
+      status: "passed" as const,
+      verdict: "pass" as const,
+      findings: [],
+      repair_suggestions: [],
+      retry_count: 0,
+    }
+    const runDeepChapterGeneration = vi.fn(async (_input, callbacks) => {
+      callbacks.onFinalContent?.("第八章真实正文。")
+      return {
+        finalContent: "第八章真实正文。",
+        taskBrief: "任务书",
+        draftContent: "初稿",
+        reviewResults: [],
+        decisionGates: {
+          consistency: passedGate,
+          anti_ai: passedGate,
+          quality: passedGate,
+          overall: "pass" as const,
+        },
+        finalConsistencyReviewed: true,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+        status: "passed",
+        verdict: "pass",
+        findings: [],
+        revised: false,
+      }
+    })
+    const writeDraft = vi.fn(async () => ({ id: "draft_wf_8" }) as never)
+    const onFinalContent = vi.fn()
+    const tool = createRunChapterWorkflowTool({
+      projectPath: "E:/Novel",
+      llmConfig,
+      aiWorkflowMode: "standard",
+      draftMode: true,
+      writeDraft,
+      runDeepChapterGeneration,
+    })
+
+    const res = await tool.execute(
+      { userRequest: "写第8章", chapterNumber: 8 },
+      undefined,
+      { callId: "wf-draft-1", toolName: "run_chapter_workflow", onFinalContent },
+    )
+
+    expect(onFinalContent).toHaveBeenCalledWith("第八章真实正文。")
+    expect(writeDraft).toHaveBeenCalledWith(
+      "E:/Novel",
+      "第8章",
+      "第八章真实正文。",
+      expect.objectContaining({
+        partial: false,
+        adoptionGate: "passed",
+        sourceConversationId: "main-control:run_chapter_workflow",
+      }),
+    )
+    expect(res).toContain("草稿ID: draft_wf_8")
+    expect(res).toContain("字数：8字")
+  })
+
+  it("TASK-002：signal 已中止时绝不交付 onFinalContent 也不写入草稿", async () => {
+    const controller = new AbortController()
+    const writeDraft = vi.fn()
+    const onFinalContent = vi.fn()
+    const runDeepChapterGeneration = vi.fn(async (_input, callbacks) => {
+      controller.abort()
+      callbacks.onFinalContent?.("中止后不应交付的正文")
+      return {
+        finalContent: "中止后不应交付的正文",
+        taskBrief: "任务书",
+        draftContent: "初稿",
+        reviewResults: [],
+        decisionGates: {} as import("@/lib/novel/deep-chapter-generation").DeepChapterDecisionGates,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+        status: "passed",
+        verdict: "pass",
+        findings: [],
+        revised: false,
+      }
+    })
+    const tool = createRunChapterWorkflowTool({
+      projectPath: "E:/Novel",
+      llmConfig,
+      aiWorkflowMode: "standard",
+      draftMode: true,
+      writeDraft,
+      runDeepChapterGeneration,
+    })
+
+    const res = await tool.execute(
+      { userRequest: "写第9章", chapterNumber: 9 },
+      controller.signal,
+      { callId: "wf-abort-1", toolName: "run_chapter_workflow", onFinalContent },
+    )
+
+    expect(onFinalContent).not.toHaveBeenCalled()
+    expect(writeDraft).not.toHaveBeenCalled()
+    expect(res).not.toContain("草稿ID:")
+  })
 })

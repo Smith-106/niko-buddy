@@ -19,6 +19,7 @@ import {
   createMainControlQualityDeps,
   getForeshadowingWatermark,
   loadForeshadowingTracker,
+  readDraftChapterNumber,
   rerunMainControlGates,
   resolveDeepChapterRunner,
   resolveWikiPath,
@@ -408,9 +409,15 @@ export function WritingWorkspace() {
   // （底层仍是 acceptChapterDraft，confirmed 由第二步确认给出），
   // 顺序/降级分类/四态判定全部由组合函数持有，本层不复制业务规则。
   const adoptDraftAndIngest = useCallback<ChapterDraftDockAdoptAndIngest>(
-    async (input) =>
-      acceptDraftAndIngest({
+    async (input) => {
+      const resolvedChapterNumber =
+        input.chapterNumber
+        ?? (input.chapterName ? readDraftChapterNumber(input.chapterName) : undefined)
+      return acceptDraftAndIngest({
         projectPath: input.projectPath,
+        draftId: input.draftId,
+        ...(input.chapterName ? { chapterName: input.chapterName } : {}),
+        ...(resolvedChapterNumber !== undefined ? { chapterNumber: resolvedChapterNumber } : {}),
         formalChapterPath: input.formalChapterPath,
         accept: async (formalChapterPath) => {
           // 正式采纳写入之前先静默同一文件上的编辑器写盘：作废待写盘、确认旧输入已关闭、
@@ -457,7 +464,8 @@ export function WritingWorkspace() {
         },
         novelConfig,
         llmConfig,
-      }),
+      })
+    },
     [novelConfig, llmConfig, adoptionCoordinator],
   )
   const isFinalChapterLoaded = chapterHeader?.status === "final"

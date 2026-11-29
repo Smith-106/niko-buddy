@@ -1837,4 +1837,223 @@ describe("TASK-003：MainControlView 通过 intentToolMask 委托主控派生固
   })
 })
 
+describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止收缩", () => {
+  it("渲染 approval_required 预览与确认/拒绝按钮，点击批准转为 done 并触发数据版本刷新", async () => {
+    bumpDataVersion.mockClear()
+    const approveToolCall = vi.fn(async (callId: string) => ({
+      ok: true,
+      approved: true,
+      step: {
+        callId,
+        name: "write_chapter",
+        params: { name: "第6章" },
+        status: "done" as const,
+        result: "草稿ID: draft_6\n字数：200字",
+        at: 100,
+        finishedAt: 200,
+      },
+      drafts: [{ id: "draft_6", chapterName: "第6章", words: 200 }],
+    }))
+    const rejectToolCall = vi.fn(() => true)
+
+    runMainControlAgent.mockImplementation(async ({ onStep }: { onStep?: (s: unknown) => void }) => {
+      const pendingStep = {
+        callId: "call_w6",
+        name: "write_chapter",
+        params: { name: "第6章" },
+        status: "approval_required",
+        preview: "即将写入草稿「第6章」（200 字）",
+        result: "尚未执行",
+        at: 100,
+        finishedAt: 120,
+      }
+      onStep?.(pendingStep)
+      return {
+        ok: true,
+        finalText: "请确认写入第6章草稿",
+        roundsUsed: 1,
+        steps: [pendingStep],
+        drafts: [],
+        approveToolCall,
+        rejectToolCall,
+      }
+    })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "写第 6 章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(screen.getByTestId("main-control-step-status-call_w6")).toBeTruthy())
+    expect(screen.getByTestId("main-control-step-status-call_w6").getAttribute("data-status")).toBe("approval_required")
+    expect(screen.getByTestId("main-control-trace-status-call_w6").getAttribute("data-status")).toBe("approval_required")
+    expect(screen.getByTestId("main-control-step-approval-call_w6").textContent).toContain("即将写入草稿「第6章」")
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    const snapshotCallsBeforeApprove = saveTraceSnapshot.mock.calls.length
+
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_w6"))
+    await waitFor(() => expect(approveToolCall).toHaveBeenCalledWith("call_w6", expect.any(AbortSignal)))
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-step-status-call_w6").getAttribute("data-status")).toBe("done"),
+    )
+    expect(screen.getByTestId("main-control-trace-status-call_w6").getAttribute("data-status")).toBe("done")
+    expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(snapshotCallsBeforeApprove)
+    expect(bumpDataVersion).toHaveBeenCalledTimes(1)
+  })
+
+  it("点击拒绝按钮或点击停止中止待确认步骤均将其状态设为 cancelled（不伪装 done）", async () => {
+    const rejectToolCall = vi.fn(() => true)
+
+    runMainControlAgent.mockImplementation(async ({ onStep }: { onStep?: (s: unknown) => void }) => {
+      const stepReject = {
+        callId: "call_rej",
+        name: "write_chapter",
+        params: { name: "第7章" },
+        status: "approval_required",
+        preview: "预览7",
+        at: 10,
+      }
+      const stepStop = {
+        callId: "call_stop",
+        name: "write_outline_node",
+        params: { id: "o1" },
+        status: "approval_required",
+        preview: "预览大纲",
+        at: 20,
+      }
+      onStep?.(stepReject)
+      onStep?.(stepStop)
+      return {
+        ok: true,
+        finalText: "等待确认",
+        roundsUsed: 1,
+        steps: [stepReject, stepStop],
+        drafts: [],
+        approveToolCall: vi.fn(),
+        rejectToolCall,
+      }
+    })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "写第 7 章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(screen.getByTestId("main-control-step-reject-call_rej")).toBeTruthy())
+    const snapshotCallsInitial = saveTraceSnapshot.mock.calls.length
+    fireEvent.click(screen.getByTestId("main-control-step-reject-call_rej"))
+    expect(rejectToolCall).toHaveBeenCalledWith("call_rej", expect.any(String))
+    expect(screen.getByTestId("main-control-step-status-call_rej").getAttribute("data-status")).toBe("cancelled")
+    expect(screen.getByTestId("main-control-trace-status-call_rej").getAttribute("data-status")).toBe("cancelled")
+    expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(snapshotCallsInitial)
+
+    // 另一待确认步骤仍在，stop 按钮仍可点；点击停止将其一并收缩为 cancelled
+    const snapshotCallsAfterReject = saveTraceSnapshot.mock.calls.length
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("main-control-stop"))
+    expect(rejectToolCall).toHaveBeenCalledWith("call_stop", expect.any(String))
+    expect(screen.getByTestId("main-control-step-status-call_stop").getAttribute("data-status")).toBe("cancelled")
+    expect(screen.getByTestId("main-control-trace-status-call_stop").getAttribute("data-status")).toBe("cancelled")
+    expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(snapshotCallsAfterReject)
+  })
+
+  it("异步批准执行期间保持 Stop 按钮不回切 Run，且重新执行时清除上次取消横幅", async () => {
+    let resolveApprove: ((v: unknown) => void) | undefined
+    const approveToolCall = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveApprove = resolve
+        }),
+    )
+
+    let runCount = 0
+    runMainControlAgent.mockImplementation(
+      async ({ onStep, signal }: { onStep?: (s: unknown) => void; signal?: AbortSignal }) => {
+        runCount += 1
+        if (runCount === 1) {
+          const step = {
+            callId: "call_async",
+            name: "write_chapter",
+            params: { name: "第8章" },
+            status: "approval_required",
+            preview: "即将写入第8章",
+            at: 100,
+          }
+          onStep?.(step)
+          return {
+            ok: true,
+            finalText: "",
+            steps: [step],
+            drafts: [],
+            roundsUsed: 1,
+            approveToolCall,
+            rejectToolCall: vi.fn(() => true),
+          }
+        }
+        if (runCount === 2) {
+          return new Promise((resolve) => {
+            const finish = () => {
+              resolve({
+                ok: false,
+                finalText: "",
+                steps: [],
+                drafts: [],
+                roundsUsed: 1,
+                error: "已中止",
+              })
+            }
+            if (signal?.aborted) {
+              finish()
+              return
+            }
+            signal?.addEventListener("abort", finish, { once: true })
+          })
+        }
+      return {
+        ok: true,
+        finalText: "第三轮完成",
+        steps: [],
+        drafts: [],
+        roundsUsed: 1,
+      }
+    })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "写第 8 章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(screen.getByTestId("main-control-step-approve-call_async")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_async"))
+
+    // 异步批准期间 busyApprovalCallId !== null，不能闪烁出 Run 按钮
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    expect(screen.queryByTestId("main-control-run")).toBeNull()
+
+    resolveApprove?.({
+      ok: true,
+      approved: true,
+      step: {
+        callId: "call_async",
+        name: "write_chapter",
+        params: { name: "第8章" },
+        status: "done",
+        result: "草稿ID: draft_8",
+        at: 100,
+        finishedAt: 200,
+      },
+      drafts: [{ id: "draft_8", chapterName: "第8章", words: 300 }],
+    })
+
+    await waitFor(() => expect(screen.getByTestId("main-control-run")).toBeTruthy())
+    // 启动第二轮运行并手动点停止产生 cancelled 横幅，再次点 Run 后清除上次取消横幅
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "第二轮将被中止" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() => expect(screen.getByTestId("main-control-stop")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("main-control-stop"))
+    await waitFor(() => expect(screen.getByTestId("main-control-cancelled")).toBeTruthy())
+
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "第三轮任务" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() => expect(screen.queryByTestId("main-control-cancelled")).toBeNull())
+  })
+})
+
 

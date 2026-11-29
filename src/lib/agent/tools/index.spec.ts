@@ -110,4 +110,48 @@ describe("registerAllBuiltInTools", () => {
 
     expect(registry.has("run_chapter_workflow")).toBe(true)
   })
+
+  it("forwards draftMode and writeDraft to run_chapter_workflow when enabled", async () => {
+    const registry = new ToolRegistry()
+    const writeDraft = vi.fn(async () => ({ id: "draft-wired-1" }) as any)
+
+    registerAllBuiltInTools(registry, {
+      ...baseOptions,
+      projectPath: "/project",
+      draftMode: true,
+      writeDraft,
+      llmConfig: {} as any,
+      aiWorkflowMode: "standard",
+      runDeepChapterGeneration: vi.fn(async () => ({
+        finalContent: "深章正文内容",
+        taskBrief: "任务书",
+        draftContent: "初稿",
+        reviewResults: [],
+        decisionGates: {},
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+        status: "passed",
+        verdict: "pass",
+        findings: [],
+        revised: false,
+      })) as any,
+      getUserSkills: () => [],
+      getSearchApiConfig: () => null,
+    })
+
+    const tool = registry.get("run_chapter_workflow")
+    expect(tool).toBeDefined()
+    const out = await tool!.execute({ userRequest: "写第7章", chapterNumber: 7 })
+    expect(writeDraft).toHaveBeenCalledWith(
+      "/project",
+      "第7章",
+      "深章正文内容",
+      expect.objectContaining({
+        sourceConversationId: "main-control:run_chapter_workflow",
+      }),
+    )
+    expect(out).toContain("草稿ID: draft-wired-1")
+  })
 })

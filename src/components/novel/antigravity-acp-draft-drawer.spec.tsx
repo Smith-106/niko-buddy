@@ -158,6 +158,8 @@ describe("AntigravityAcpDraftDrawer", () => {
         projectPath: "C:/books/demo",
         formalChapterPath: "C:/books/demo/wiki/chapters/第4章.md",
         draftId: "draft_acp_1",
+        chapterName: "第4章",
+        chapterNumber: 4,
       }),
     )
 

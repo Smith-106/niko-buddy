@@ -148,22 +148,23 @@ describe("tool-executor 执行路径全覆盖", () => {
     expect(types).toEqual(["call_started", "result"])
   })
 
-  it("write 类无 permission 默认走 confirm 预览（preview 复用 execute，不算真实执行）", async () => {
+  it("write 类无 permission 默认走 confirm 预览（禁止复用 execute，不产生任何真实写入）", async () => {
     const registry = new ToolRegistry()
     const execSpy = vi.fn(async () => "PREVIEW-AS-EXEC")
     registry.register({ ...makeAutoTool(), name: "w1", category: "write", execute: execSpy })
     const res = await executeAgentTool(
-      { id: "w-1", name: "w1", arguments: {} },
+      { id: "w-1", name: "w1", arguments: { chapter: 1 } },
       registry,
       makeCallbacks(),
     )
     expect(res.record.status).toBe("approval_required")
-    // 无 generatePreview 时预览复用 execute 生成：调一次，但状态仍是预览态
-    expect(execSpy).toHaveBeenCalledTimes(1)
-    expect(res.record.preview).toBe("PREVIEW-AS-EXEC")
+    expect(execSpy).not.toHaveBeenCalled()
+    expect(res.record.preview).toContain("未提供预览生成器")
+    expect(res.record.preview).toContain("尚未产生实际写入")
+    expect(res.record.preview).toContain("w1")
   })
 
-  it("confirm 工具无 generatePreview 时用 execute 生成预览", async () => {
+  it("confirm 工具无 generatePreview 时降级为参数摘要且绝不调用 execute", async () => {
     const registry = new ToolRegistry()
     const execSpy = vi.fn(async () => "PREVIEW-VIA-EXECUTE")
     registry.register({
@@ -176,7 +177,9 @@ describe("tool-executor 执行路径全覆盖", () => {
     })
     const res = await executeAgentTool(call, registry, makeCallbacks())
     expect(res.record.status).toBe("approval_required")
-    expect(res.record.preview).toBe("PREVIEW-VIA-EXECUTE")
+    expect(execSpy).not.toHaveBeenCalled()
+    expect(res.record.preview).toContain("未提供预览生成器")
+    expect(res.record.preview).toContain("尚未产生实际写入")
     expect(res.success).toBe(true)
     expect(res.responseText).toContain("尚未执行")
   })

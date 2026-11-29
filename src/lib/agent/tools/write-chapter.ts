@@ -24,6 +24,18 @@ export function createWriteChapterTool(chaptersDir: string, options: WriteChapte
       name: { type: "string", description: "章节名称（不含 .md 后缀）", required: true },
       content: { type: "string", description: "章节完整 Markdown 内容", required: true },
     },
+    generatePreview: async (params) => {
+      const name = typeof params.name === "string" ? params.name : ""
+      const content = typeof params.content === "string" ? params.content : ""
+      if (!name || name.includes("/") || name.includes("\\")) {
+        return `错误：无效的章节名称「${name}」`
+      }
+      const excerpt = content.slice(0, 600)
+      if (draftMode && projectPath) {
+        return `将写入草稿「${name}」（尚未保存，等待确认；字数：${content.length}字）\n\n预览：\n${excerpt}`
+      }
+      return `将写入章节「${name}」（尚未保存，等待确认；路径：${chaptersDir}/${name}.md；字数：${content.length}字）\n\n预览：\n${excerpt}`
+    },
     execute: async (params) => {
       const name = params.name as string
       const content = params.content as string

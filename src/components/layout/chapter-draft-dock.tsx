@@ -10,6 +10,7 @@ import {
   getDraftGateStatus,
   resolveChapterDraftAdoptionTarget,
   listChapterDrafts,
+  readDraftChapterNumber,
   type AcceptDraftAndIngestResult,
   type AcceptDraftIngestStatus,
   type ChapterDraft,
@@ -85,6 +86,10 @@ export interface ChapterDraftDockAdoptAndIngestInput {
   projectPath: string
   draftId: string
   formalChapterPath: string
+  /** 草稿章节名（用于 status.json external_drafts 同步与持久化熔断键计算）。 */
+  chapterName?: string
+  /** 目标章号（透传给 acceptDraftAndIngest 触发 finalizeAcceptedChapter 与章节绑定）。 */
+  chapterNumber?: number
   /** accept 已落盘的回执：此后即便 ingest 抛错也不能再当「采纳失败」（不掩盖已写正文）。 */
   onAcceptSettled?: () => void
   /** A01 绑定草稿复核期正文快照：不一致则 accept 通道拒绝写入。 */
@@ -356,10 +361,13 @@ export function ChapterDraftDock({
     let acceptSettled = false
     try {
       if (adoptAndIngest) {
+        const chapterNumber = readDraftChapterNumber(pending.draft.chapterName)
         const outcome = await adoptAndIngest({
           projectPath,
           draftId: pending.draft.id,
           formalChapterPath: pending.target,
+          chapterName: pending.draft.chapterName,
+          ...(chapterNumber !== undefined ? { chapterNumber } : {}),
           expectedDraftContent: pending.draft.content,
           onAcceptSettled: () => {
             acceptSettled = true

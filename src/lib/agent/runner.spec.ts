@@ -2315,8 +2315,11 @@ describe("Wave 1.2: 静态 system 稳定、滚动尾断点 BP4 与只读工具�
       category: "read",
       permission: "confirm",
       parameters: {},
-      execute: async () => {
+      generatePreview: async () => {
         timeline.push("run:confirm")
+        return "confirm-preview"
+      },
+      execute: async () => {
         return "confirmed"
       },
     }
@@ -2337,5 +2340,39 @@ describe("Wave 1.2: 静态 system 稳定、滚动尾断点 BP4 与只读工具�
     expect(timeline.indexOf("run:confirm")).toBeLessThan(timeline.indexOf("start:r8"))
     const toolMsgs = sentMessages[1].filter((m) => m.role === "tool")
     expect(toolMsgs.map((m) => m.tool_call_id)).toEqual(["r1", "r2", "r3", "r4", "r5", "w1", "c1", "bad", "r6", "r7"])
+  })
+
+  it("abort 后即使已有 deliveredFinalContent 也必须走取消错误处理且绝不触发 onDone", async () => {
+    const controller = new AbortController()
+    const finalTool: Tool = {
+      name: "deliver_draft",
+      description: "交付终稿并中途取消",
+      category: "action",
+      permission: "auto",
+      finalizesRun: true,
+      parameters: {},
+      execute: async (_params, _signal, ctx) => {
+        ctx?.onFinalContent?.("已经产生但被用户中止的正文")
+        controller.abort()
+        return "已交付"
+      },
+    }
+    scriptStream([
+      { toolCalls: [toolCallDelta("deliver_draft", {}, "call_abort_final")] },
+    ])
+    const tools = [finalTool]
+    const registry = createRegistry(tools)
+    const { callbacks, errors, doneCount } = createCallbacks()
+    const runner = new AgentRunner()
+    const record = await runner.run(
+      createConfig(tools),
+      registry,
+      [{ role: "user", content: "写第一章" }],
+      callbacks,
+      controller.signal,
+    )
+    expect(doneCount()).toBe(0)
+    expect(errors.map((e) => e.message)).toContain("操作已取消")
+    expect(record.finalText).toBe("")
   })
 })

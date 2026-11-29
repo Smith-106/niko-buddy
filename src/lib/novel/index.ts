@@ -1541,6 +1541,12 @@ export type {
   MainControlStep,
   RunMainControlOptions,
 } from "./main-control"
+export { createMainControlConfirmController } from "./main-control-confirm"
+export type {
+  MainControlConfirmController,
+  MainControlConfirmControllerOptions,
+  MainControlConfirmOutcome,
+} from "./main-control-confirm"
 
 // 主控 Agent 的真实 LLM 依赖装配（quality deps + 深章流水线）
 export {
@@ -1824,7 +1830,7 @@ export type {
   CorpusSample,
   StatisticalFactorReport,
 } from "./anti-ai-candidate-pool"
-export { buildDecisionGates, emptyDecisionGates } from "./deep-chapter-decision-gates"
+export { buildDecisionGates, decideDraftAdoptionGate, emptyDecisionGates } from "./deep-chapter-decision-gates"
 export type { DeepChapterDecisionGate } from "./deep-chapter-decision-gates"
 
 // ── R2-B1：MCP 上下文回读 / 写作准备门面经 barrel 消费（零深导入）──

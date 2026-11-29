@@ -556,4 +556,33 @@ describe("readBackMemoryIngest reconciliation", () => {
     })
     expect(verifyRebuildOutcome).not.toHaveBeenCalled()
   })
+
+  it("TASK-002：传入 draftId + chapterName/chapterNumber 时，即使文件名无数字也同步状态并执行 finalizeAcceptedChapter", async () => {
+    await acceptDraftAndIngest({
+      projectPath: "/proj",
+      draftId: "draft_custom_7",
+      chapterName: "第7章 破晓",
+      chapterNumber: 7,
+      formalChapterPath: "/proj/wiki/chapters/prologue.md",
+      accept: async () => {},
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+    })
+    expect(markExternalDraftAcceptedInStatus).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: "/proj",
+        draftId: "draft_custom_7",
+        chapterName: "第7章 破晓",
+        chapterNumber: 7,
+        formalChapterPath: "/proj/wiki/chapters/prologue.md",
+      }),
+    )
+    expect(finalizeAcceptedChapter).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: "/proj",
+        chapterNumber: 7,
+        formalChapterPath: "/proj/wiki/chapters/prologue.md",
+      }),
+    )
+  })
 })

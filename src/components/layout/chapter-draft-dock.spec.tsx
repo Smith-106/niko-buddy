@@ -333,6 +333,8 @@ describe("G2 采纳即回填四态", () => {
       expect.objectContaining({
         projectPath: "C:/book",
         draftId: "d1",
+        chapterName: "第01章",
+        chapterNumber: 1,
         formalChapterPath: resolvedPath,
         onAcceptSettled: expect.any(Function),
       }),

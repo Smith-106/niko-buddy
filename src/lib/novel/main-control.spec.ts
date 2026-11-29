@@ -18,6 +18,9 @@ import {
   resolveWikiPath,
   runMainControlAgent,
 } from "./main-control"
+import { toWorkflowToolCalls } from "./main-control-trace"
+import { createMainControlConfirmController } from "./main-control-confirm"
+import { approveConfirmedToolCall, resetApprovedToolCalls } from "@/lib/agent/tool-executor"
 import { MAIN_CONTROL_MCP_TOOL_NAMES } from "./main-control-mcp-tools"
 import type { RunMainControlOptions } from "./main-control"
 import { routeTask } from "./task-router"
@@ -1101,5 +1104,271 @@ describe("TASK-003：3 档固定主控工具掩码与 write_memory 严格排除"
       enabledToolNames: ["read_chapter", "write_memory"],
     })
     expect(overrideNames).toEqual(["read_chapter"])
+  })
+})
+
+describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
+  beforeEach(() => {
+    resetApprovedToolCalls()
+  })
+
+  it("完整保留 approval_required 与 cancelled 状态到 steps 与 toWorkflowToolCalls，且未批准步骤不产出草稿", async () => {
+    const runner = {
+      async run(_cfg: unknown, _reg: unknown, _msgs: unknown, cb: AgentRunCallbacks): Promise<AgentRunRecord> {
+        cb.onToolCall({ id: "call_confirm_1", name: "write_chapter", arguments: { name: "第1章" } })
+        cb.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_confirm_1",
+          name: "write_chapter",
+          params: { name: "第1章" },
+          preview: "即将写入草稿「第1章」（字数：10字）",
+          result: "尚未执行：需要确认",
+          timestamp: 10,
+        })
+        cb.onToolCall({ id: "call_cancel_1", name: "write_outline_node", arguments: { id: "n1" } })
+        cb.onToolEvent?.({
+          type: "cancelled",
+          callId: "call_cancel_1",
+          name: "write_outline_node",
+          params: { id: "n1" },
+          result: "操作已取消",
+          timestamp: 20,
+        })
+        return {
+          roundsUsed: 1,
+          finalText: "等待用户确认。",
+          toolCalls: [
+            {
+              id: "call_confirm_1",
+              name: "write_chapter",
+              params: { name: "第1章" },
+              result: "已生成章节草稿「第1章」，等待确认保存。\n草稿ID: draft_fake_preview\n字数：10字",
+              preview: "即将写入草稿「第1章」（字数：10字）",
+              status: "approval_required",
+              startedAt: 1,
+              finishedAt: 10,
+            },
+            {
+              id: "call_cancel_1",
+              name: "write_outline_node",
+              params: { id: "n1" },
+              result: "操作已取消",
+              status: "cancelled",
+              startedAt: 11,
+              finishedAt: 20,
+            },
+          ],
+        }
+      },
+    }
+
+    const out = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "写第1章",
+      llmConfig: LLM,
+      deps: { runner, registry: new ToolRegistry() },
+    })
+
+    expect(out.steps.map((s) => ({ callId: s.callId, status: s.status, preview: s.preview }))).toEqual([
+      {
+        callId: "call_confirm_1",
+        status: "approval_required",
+        preview: "即将写入草稿「第1章」（字数：10字）",
+      },
+      {
+        callId: "call_cancel_1",
+        status: "cancelled",
+        preview: undefined,
+      },
+    ])
+    expect(out.drafts).toEqual([])
+    const wfCalls = toWorkflowToolCalls(out.steps)
+    expect(wfCalls.map((c) => c.status)).toEqual(["approval_required", "cancelled"])
+  })
+
+  it("approveToolCall 复用 approveConfirmedToolCall 真实执行待确认写入并更新 steps/drafts，rejectToolCall 将步骤转为 cancelled", async () => {
+    const registry = new ToolRegistry()
+    const realWriteExec = vi.fn(async () => "已生成章节草稿「第2章」，等待确认保存。\n草稿ID: draft_approved_2\n字数：88字")
+
+    const runner = {
+      async run(_cfg: unknown, reg: ToolRegistry, _msgs: unknown, cb: AgentRunCallbacks): Promise<AgentRunRecord> {
+        // buildAgentConfig 完成后在 runner 执行期覆盖 write_chapter 以挂接 spy（与生产共用同一 registry 实例）
+        expect(reg.get("write_chapter")?.permission).toBe("confirm")
+        reg.register({
+          name: "write_chapter",
+          description: "写草稿",
+          category: "write",
+          permission: "confirm",
+          parameters: {},
+          generatePreview: async () => "预览第2章",
+          execute: realWriteExec,
+        })
+        cb.onToolCall({ id: "call_ok_2", name: "write_chapter", arguments: { name: "第2章", content: "正文" } })
+        cb.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_ok_2",
+          name: "write_chapter",
+          params: { name: "第2章", content: "正文" },
+          preview: "预览第2章",
+          result: "尚未执行",
+          timestamp: 50,
+        })
+        cb.onToolCall({ id: "call_rej_3", name: "write_chapter", arguments: { name: "第3章", content: "正文" } })
+        cb.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_rej_3",
+          name: "write_chapter",
+          params: { name: "第3章", content: "正文" },
+          preview: "预览第3章",
+          result: "尚未执行",
+          timestamp: 60,
+        })
+        return {
+          roundsUsed: 1,
+          finalText: "待确认",
+          toolCalls: [
+            {
+              id: "call_ok_2",
+              name: "write_chapter",
+              params: { name: "第2章", content: "正文" },
+              result: "尚未执行",
+              preview: "预览第2章",
+              status: "approval_required",
+              startedAt: 40,
+              finishedAt: 50,
+            },
+            {
+              id: "call_rej_3",
+              name: "write_chapter",
+              params: { name: "第3章", content: "正文" },
+              result: "尚未执行",
+              preview: "预览第3章",
+              status: "approval_required",
+              startedAt: 55,
+              finishedAt: 60,
+            },
+          ],
+        }
+      },
+    }
+
+    const out = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "写草稿",
+      llmConfig: LLM,
+      deps: { runner, registry },
+    })
+
+    expect(realWriteExec).not.toHaveBeenCalled()
+    expect(out.drafts).toEqual([])
+
+    const approveOutcome = await out.approveToolCall!("call_ok_2")
+    expect(realWriteExec).toHaveBeenCalledTimes(1)
+    expect(approveOutcome.ok).toBe(true)
+    expect(approveOutcome.approved).toBe(true)
+    expect(approveOutcome.step?.status).toBe("done")
+    expect(approveOutcome.drafts.map((d) => d.id)).toEqual(["draft_approved_2"])
+
+    // 幂等防重：同一 callId 不得重复执行
+    const dupOutcome = await out.approveToolCall!("call_ok_2")
+    expect(dupOutcome.approved).toBe(false)
+    expect(realWriteExec).toHaveBeenCalledTimes(1)
+
+    // 拒绝：变为 cancelled，且不得触发 execute
+    expect(out.rejectToolCall!("call_rej_3", "用户取消")).toBe(true)
+    expect(realWriteExec).toHaveBeenCalledTimes(1)
+    expect(out.steps.find((s) => s.callId === "call_rej_3")?.status).toBe("cancelled")
+  })
+
+  it("signal 已中止时 out.ok 为 false 且未完步骤收敛为 cancelled", async () => {
+    const controller = new AbortController()
+    const runner = {
+      async run(_cfg: unknown, _reg: unknown, _msgs: unknown, cb: AgentRunCallbacks): Promise<AgentRunRecord> {
+        cb.onToolCall({ id: "call_aborted", name: "read_chapter", arguments: { name: "第1章" } })
+        controller.abort()
+        return {
+          roundsUsed: 1,
+          finalText: "中断前残余输出",
+          toolCalls: [
+            {
+              id: "call_aborted",
+              name: "read_chapter",
+              params: {},
+              result: "",
+              status: "running",
+              startedAt: 1,
+              finishedAt: 0,
+            },
+          ],
+        }
+      },
+    }
+
+    const out = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "读第1章",
+      llmConfig: LLM,
+      signal: controller.signal,
+      deps: { runner, registry: new ToolRegistry() },
+    })
+
+    expect(out.ok).toBe(false)
+    expect(out.error).toBe("操作已取消")
+    expect(out.steps[0]?.status).toBe("cancelled")
+  })
+
+  it("approveConfirmedToolCall 幂等返回 null 时步骤状态退化为 error 且不得卡在 running", async () => {
+    const registry = new ToolRegistry()
+    const execSpy = vi.fn(async () => "已写入")
+    registry.register({
+      name: "write_chapter",
+      category: "write",
+      description: "写章",
+      permission: "confirm",
+      parameters: {},
+      execute: execSpy,
+    })
+    const emitted: string[] = []
+    const steps: mainControl.MainControlStep[] = [
+      {
+        callId: "call_dup_ext",
+        name: "write_chapter",
+        params: { name: "第9章" },
+        status: "approval_required",
+        result: "待确认",
+        at: 1,
+      },
+    ]
+    const controller = createMainControlConfirmController({
+      registry,
+      steps,
+      drafts: [],
+      now: () => 42,
+      onStep: (s) => emitted.push(s.status),
+      extractDrafts: () => [],
+    })
+    const call = { id: "call_dup_ext", name: "write_chapter", arguments: { name: "第9章" } }
+    controller.registerPendingCall(call)
+
+    // 先由外部幂等集合消费掉该 callId，使控制器内 approveConfirmedToolCall 返回 null
+    await approveConfirmedToolCall(call, registry, {
+      onText: () => {},
+      onToolCall: () => {},
+      onToolResult: () => {},
+      onToolError: () => {},
+      onDone: () => {},
+      onError: () => {},
+    })
+
+    const outcome = await controller.approveToolCall("call_dup_ext")
+    expect(outcome.ok).toBe(false)
+    expect(outcome.approved).toBe(false)
+    expect(outcome.step?.status).toBe("error")
+    expect(outcome.step?.finishedAt).toBe(42)
+    expect(emitted).toEqual(["running", "error"])
+    expect(execSpy).toHaveBeenCalledTimes(1)
   })
 })

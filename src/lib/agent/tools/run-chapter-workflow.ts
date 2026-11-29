@@ -1,7 +1,16 @@
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-import type { DeepChapterGenerationCallbacks, DeepChapterGenerationDeps, DeepChapterGenerationInput, DeepChapterGenerationResult, StageJournalRuntime } from "@/lib/novel"
-import type { ConsensusTrace } from "@/lib/novel"
+import {
+  decideDraftAdoptionGate,
+  writeDraft as defaultWriteDraft,
+  type ConsensusTrace,
+  type DeepChapterGenerationCallbacks,
+  type DeepChapterGenerationDeps,
+  type DeepChapterGenerationInput,
+  type DeepChapterGenerationResult,
+  type DraftGateStatus,
+  type StageJournalRuntime,
+} from "@/lib/novel"
 import { saveConfirmedPlan } from "@/lib/novel/confirmed-plan-store"
 import { applyWorkflowModeDepth } from "@/lib/novel/workflow-mode-depth"
 import i18n from "@/i18n"
@@ -62,6 +71,10 @@ interface RunChapterWorkflowToolOptions {
   llmConfig: LlmConfig
   aiWorkflowMode: AiWorkflowMode
   runDeepChapterGeneration: RunDeepChapterGeneration
+  draftMode?: boolean
+  sourceConversationId?: string
+  sourceMessageId?: string
+  writeDraft?: typeof defaultWriteDraft
   onToolEvent?: (event: AgentToolEvent) => void
   onActivityEvent?: (event: AgentActivityEvent) => void
   /**
@@ -299,6 +312,7 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
           // 终稿直接交付给会话，避免外层模型再复述一遍正文。
           // 履约修复会再次触发，后一次覆盖前一次。
           onFinalContent: (content) => {
+            if (signal?.aborted) return
             const body = content.trim()
             if (body) context?.onFinalContent?.(body)
           },
@@ -326,8 +340,38 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
         },
       )
 
+      let draftReceipt = ""
+      const finalBody = result.finalContent?.trim() ?? ""
+      if (options.draftMode && options.projectPath && !signal?.aborted && finalBody) {
+        const draftChapterName = effectiveChapterNumber !== undefined
+          ? `第${effectiveChapterNumber}章`
+          : userRequest.slice(0, 30) || "未命名章节"
+        const gates = result.decisionGates
+        let adoptionGate: DraftGateStatus | undefined
+        if (gates?.consistency && gates?.anti_ai && gates?.quality) {
+          adoptionGate = decideDraftAdoptionGate(gates, {
+            reviewed: result.finalConsistencyReviewed === true,
+            partial: result.partial,
+            manualReviewRequired: result.manualReviewRequired,
+          })
+        }
+        const persistDraft = options.writeDraft ?? defaultWriteDraft
+        try {
+          const savedDraft = await persistDraft(options.projectPath, draftChapterName, result.finalContent, {
+            partial: Boolean(result.partial),
+            ...(adoptionGate ? { adoptionGate } : {}),
+            sourceConversationId: options.sourceConversationId ?? "main-control:run_chapter_workflow",
+            ...(options.sourceMessageId ? { sourceMessageId: options.sourceMessageId } : {}),
+          })
+          draftReceipt = `已生成章节草稿「${draftChapterName}」，等待确认保存。\n草稿ID: ${savedDraft.id}\n字数：${result.finalContent.length}字`
+        } catch (draftError) {
+          console.warn("[run-chapter-workflow] 草稿写入失败:", draftError)
+        }
+      }
+
       return [
         "章节工作流完成。",
+        draftReceipt,
         `是否返修：${result.revised ? "是" : "否"}`,
         `任务书：${result.taskBrief}`,
         "executionReport" in result && (result as { executionReport?: string }).executionReport

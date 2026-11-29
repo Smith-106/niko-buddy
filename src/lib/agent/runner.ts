@@ -781,16 +781,7 @@ export class AgentRunner {
         i = end
       }
 
-      // 终结型工具已把终稿交付给用户，再让模型复述一遍只会拖时间并可能改坏正文。
-      if (deliveredFinalContent) {
-        finalText = deliveredFinalContent
-        record.finalText = finalText
-        await clearPersistedBreakpoint()
-        callbacks.onDone()
-        return record
-      }
-
-      // Continue loop
+      // 优先检查取消信号：即使用户中止前工具已产出终稿事件，仍须严格返回中止态，不得伪装为完成态。
       if (signal?.aborted) {
         for (const tc of record.toolCalls) {
           if (tc.status === "running") {
@@ -808,6 +799,17 @@ export class AgentRunner {
         callbacks.onError(new Error("操作已取消"))
         return record
       }
+
+      // 终结型工具已把终稿交付给用户，再让模型复述一遍只会拖时间并可能改坏正文。
+      if (deliveredFinalContent) {
+        finalText = deliveredFinalContent
+        record.finalText = finalText
+        await clearPersistedBreakpoint()
+        callbacks.onDone()
+        return record
+      }
+
+      // Continue loop
     }
 
     // Exceeded max rounds

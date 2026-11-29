@@ -382,6 +382,20 @@ vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
     ...actual, ingestChapter: mocks.ingestChapter 
   }
 })
+vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/novel-session-status")>()
+  return {
+    ...actual,
+    markExternalDraftAcceptedInStatus: vi.fn(async () => null),
+  }
+})
+vi.mock("@/lib/novel/formal-writeback", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/formal-writeback")>()
+  return {
+    ...actual,
+    finalizeAcceptedChapter: vi.fn(async () => undefined),
+  }
+})
 vi.mock("@/lib/workspace-layout", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/workspace-layout")>()
   return {

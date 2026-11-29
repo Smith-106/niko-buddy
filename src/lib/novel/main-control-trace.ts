@@ -75,7 +75,7 @@ export function toWorkflowToolCalls(steps: readonly MainControlStep[]): Workflow
     name: step.name,
     params: step.params,
     result: step.error ?? step.result,
-    status: step.status === "error" ? "error" : step.status === "running" ? "running" : "done",
+    status: step.status,
     startedAt: step.at,
     finishedAt: step.finishedAt,
   }))
