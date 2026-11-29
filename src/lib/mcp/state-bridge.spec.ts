@@ -2768,6 +2768,38 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     ).toEqual([])
   })
 
+  it("7b) workflow-settle-arc op：未打开项目报错、转发 params 并触发 onDraftWritten", async () => {
+    const noProj = deps({ readProjectPath: () => "" })
+    const noProjRes = await handleStateRequest(
+      request({ op: "workflow-settle-arc", params: { chapterNumber: 10, arcReview: true } }),
+      noProj,
+    )
+    expect(noProjRes.ok).toBe(false)
+    expect(noProjRes.error).toContain("未打开项目")
+
+    const onDraftWritten = vi.fn()
+    const called: Array<{ pp: string; params: Record<string, unknown> }> = []
+    const res = await handleStateRequest(
+      request({
+        op: "workflow-settle-arc",
+        params: { chapterNumber: 10, volumeNumber: 1, arcReview: true },
+      }),
+      deps({
+        onDraftWritten,
+        workflowSettleArc: async (pp, params) => {
+          called.push({ pp, params })
+          return { settlementKey: "chapter:10" }
+        },
+      }),
+    )
+    expect(res.ok).toBe(true)
+    expect(res.value).toEqual({ settlementKey: "chapter:10" })
+    expect(called).toEqual([
+      { pp: "/proj", params: { chapterNumber: 10, volumeNumber: 1, arcReview: true } },
+    ])
+    expect(onDraftWritten).toHaveBeenCalledTimes(1)
+  })
+
   it("8) Wave 2 只读 op（skills-list / skills-get）：未打开项目报错、转发 DI 与默认零写盘执行且永不触发 onDraftWritten", async () => {
     const noProj = deps({ readProjectPath: () => "" })
     for (const op of ["skills-list", "skills-get"] as const) {

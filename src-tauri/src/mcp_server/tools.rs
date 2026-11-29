@@ -6074,6 +6074,226 @@ impl super::registry::McpTool for SubplotUpsertTool {
     }
 }
 
+fn validate_optional_non_empty_text(
+    args: &Value,
+    tool: &str,
+    field: &str,
+    max_chars: usize,
+    single_line: bool,
+) -> Result<Option<String>, ToolError> {
+    match validate_optional_text_allow_empty(args, tool, field, max_chars, single_line)? {
+        None => Ok(None),
+        Some(text) => {
+            if text.is_empty() {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `{field}` 不能为空白字符串"
+                )));
+            }
+            Ok(Some(text))
+        }
+    }
+}
+
+fn build_workflow_settle_arc_query(args: &Value) -> Result<StateQuery, ToolError> {
+    let tool = "workflow.settle_arc";
+    let normalized = Value::Object(normalize_strict_object_args(
+        args,
+        tool,
+        &[
+            "chapterNumber",
+            "volumeNumber",
+            "arcLabel",
+            "arcReview",
+            "arcReviewNotes",
+            "arcSummary",
+            "arcSummaryCompleted",
+            "volumeSummary",
+            "volumeSummaryCompleted",
+            "bookCompleted",
+        ],
+        &[],
+    )?);
+
+    let mut params = serde_json::Map::new();
+
+    if let Some(ch) = optional_int_in_range(
+        &normalized,
+        tool,
+        "chapterNumber",
+        1,
+        PLANNING_MAX_CHAPTER_NUM,
+    )? {
+        params.insert("chapterNumber".to_string(), json!(ch));
+    }
+    if let Some(vol) = optional_int_in_range(
+        &normalized,
+        tool,
+        "volumeNumber",
+        1,
+        PLANNING_MAX_VOLUME_NUM,
+    )? {
+        params.insert("volumeNumber".to_string(), json!(vol));
+    }
+    if let Some(label) = validate_optional_non_empty_text(&normalized, tool, "arcLabel", 200, true)?
+    {
+        params.insert("arcLabel".to_string(), json!(label));
+    }
+
+    let arc_review = optional_bool(&normalized, tool, "arcReview")?;
+    let arc_review_notes =
+        validate_optional_non_empty_text(&normalized, tool, "arcReviewNotes", 8_000, false)?;
+    if arc_review == Some(false) && arc_review_notes.is_some() {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: arcReview=false 与 arcReviewNotes 不可同时传入"
+        )));
+    }
+    if let Some(v) = arc_review {
+        params.insert("arcReview".to_string(), json!(v));
+    }
+    if let Some(v) = arc_review_notes {
+        params.insert("arcReviewNotes".to_string(), json!(v));
+    }
+
+    let arc_summary =
+        validate_optional_non_empty_text(&normalized, tool, "arcSummary", 20_000, false)?;
+    let arc_summary_completed = optional_bool(&normalized, tool, "arcSummaryCompleted")?;
+    if arc_summary_completed == Some(false) && arc_summary.is_some() {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: arcSummaryCompleted=false 与 arcSummary 不可同时传入"
+        )));
+    }
+    if let Some(v) = arc_summary {
+        params.insert("arcSummary".to_string(), json!(v));
+    }
+    if let Some(v) = arc_summary_completed {
+        params.insert("arcSummaryCompleted".to_string(), json!(v));
+    }
+
+    let volume_summary =
+        validate_optional_non_empty_text(&normalized, tool, "volumeSummary", 20_000, false)?;
+    let volume_summary_completed = optional_bool(&normalized, tool, "volumeSummaryCompleted")?;
+    if volume_summary_completed == Some(false) && volume_summary.is_some() {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: volumeSummaryCompleted=false 与 volumeSummary 不可同时传入"
+        )));
+    }
+    if let Some(v) = volume_summary {
+        params.insert("volumeSummary".to_string(), json!(v));
+    }
+    if let Some(v) = volume_summary_completed {
+        params.insert("volumeSummaryCompleted".to_string(), json!(v));
+    }
+
+    let book_completed = optional_bool(&normalized, tool, "bookCompleted")?;
+    if let Some(v) = book_completed {
+        params.insert("bookCompleted".to_string(), json!(v));
+    }
+
+    let has_actionable = params.contains_key("arcReview")
+        || params.contains_key("arcReviewNotes")
+        || params.contains_key("arcSummary")
+        || params.contains_key("arcSummaryCompleted")
+        || params.contains_key("volumeSummary")
+        || params.contains_key("volumeSummaryCompleted")
+        || params.contains_key("bookCompleted");
+    if !has_actionable {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: 至少需提供 arcReview / arcReviewNotes / arcSummary / arcSummaryCompleted / volumeSummary / volumeSummaryCompleted / bookCompleted 之一"
+        )));
+    }
+
+    Ok(StateQuery::new("workflow-settle-arc").with_params(Value::Object(params)))
+}
+
+/// `workflow.settle_arc` —— 零 LLM 写入弧末/卷末结算记录与段摘要（`.novel/status.json` + `.novel/segment-summaries.json`）。
+pub struct WorkflowSettleArcTool;
+
+impl super::registry::McpTool for WorkflowSettleArcTool {
+    fn name(&self) -> &'static str {
+        "workflow.settle_arc"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM persist arc/volume settlement milestones (arc_review, arc_summary, volume_summary) into .novel/status.json and optional summaries into .novel/segment-summaries.json, or set bookCompleted=true to mark novel completion. Requires Project scope; never calls LLMs or mutates formal chapters."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "chapterNumber": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": PLANNING_MAX_CHAPTER_NUM,
+                    "description": "Optional boundary chapter ordinal (defaults to latest formal chapter)"
+                },
+                "volumeNumber": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": PLANNING_MAX_VOLUME_NUM,
+                    "description": "Optional volume ordinal (resolved from outline/volume metadata when omitted)"
+                },
+                "arcLabel": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Optional single-line arc label for segment summary keys"
+                },
+                "arcReview": {
+                    "type": "boolean",
+                    "description": "Persist arc_settlement_completed[key].arc_review flag"
+                },
+                "arcReviewNotes": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "Optional arc review notes stored in segment-summaries and implicitly marks arc_review=true"
+                },
+                "arcSummary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000,
+                    "description": "Optional arc summary text stored in segment-summaries and marks arc_summary=true"
+                },
+                "arcSummaryCompleted": {
+                    "type": "boolean",
+                    "description": "Persist arc_settlement_completed[key].arc_summary flag"
+                },
+                "volumeSummary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000,
+                    "description": "Optional volume summary text stored in segment-summaries and marks volume_summary=true"
+                },
+                "volumeSummaryCompleted": {
+                    "type": "boolean",
+                    "description": "Persist arc_settlement_completed[key].volume_summary flag"
+                },
+                "bookCompleted": {
+                    "type": "boolean",
+                    "description": "Persist explicit top-level status.book_completed completion marker"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> super::session::SessionScope {
+        super::session::SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let query = build_workflow_settle_arc_query(args)?;
+            ctx.bridge_query(query).await
+        })
+    }
+}
+
 /// `chapter.batch` —— 一次起多章深章生成。
 ///
 /// 不另写批量逻辑：每个元素都走同一个 `startPipelineTask`（与单章工具同一入口），
@@ -7436,6 +7656,7 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(Arc::new(CompassUpdateTool));
     r.register(Arc::new(ForeshadowingUpsertTool));
     r.register(Arc::new(SubplotUpsertTool));
+    r.register(Arc::new(WorkflowSettleArcTool));
     r.register(Arc::new(ChapterBatchTool));
     r.register(Arc::new(ExportRunTool));
     r.register(Arc::new(MemoryWriteTool));
@@ -7474,6 +7695,7 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
             "chapter.batch",
             "export.run",
             "memory.write",
@@ -7543,6 +7765,7 @@ mod tests {
                 "compass.update",
                 "foreshadowing.upsert",
                 "subplot.upsert",
+                "workflow.settle_arc",
                 "chapter.batch",
                 "export.run",
                 "memory.write",
@@ -8074,6 +8297,7 @@ mod tests {
                 "compass.update",
                 "foreshadowing.upsert",
                 "subplot.upsert",
+                "workflow.settle_arc",
                 "chapter.batch",
                 "export.run",
                 "memory.write",
@@ -9723,8 +9947,8 @@ mod tests {
     #[test]
     fn phase2_eight_tools_have_expected_scopes_descriptions_and_no_draft_accept() {
         let r = build_registry();
-        assert_eq!(r.len(), 50);
-        assert_eq!(r.privileged_tools().len(), 22);
+        assert_eq!(r.len(), 51);
+        assert_eq!(r.privileged_tools().len(), 23);
         assert!(!r.names().contains(&"draft.accept"));
 
         for read_name in [
@@ -10570,7 +10794,7 @@ mod tests {
     #[tokio::test]
     async fn six_planning_write_tools_enforce_strict_schemas_null_tolerance_and_project_scope() {
         let reg = build_registry();
-        assert_eq!(reg.len(), 50, "全量工具注册表应为 50 个");
+        assert_eq!(reg.len(), 51, "全量工具注册表应为 51 个");
         assert!(
             !reg.names().contains(&"draft.accept"),
             "绝不允许注册 draft.accept"
@@ -10770,13 +10994,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workflow_settle_arc_enforces_strict_schema_contradictions_and_project_scope() {
+        let reg = build_registry();
+        assert_eq!(
+            reg.required_scope("workflow.settle_arc"),
+            Some(crate::mcp_server::session::SessionScope::Project),
+            "workflow.settle_arc 必须要求 SessionScope::Project"
+        );
+        let schema = WorkflowSettleArcTool.input_schema();
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert_eq!(
+            schema["properties"]["chapterNumber"]["maximum"],
+            json!(PLANNING_MAX_CHAPTER_NUM)
+        );
+        assert_eq!(
+            schema["properties"]["volumeNumber"]["maximum"],
+            json!(PLANNING_MAX_VOLUME_NUM)
+        );
+
+        let q = build_workflow_settle_arc_query(&json!({
+            "chapterNumber": 10,
+            "volumeNumber": 1,
+            "arcLabel": " 初露锋芒 ",
+            "arcReviewNotes": " 伏笔与节奏收束正常 ",
+            "arcSummary": " 第一弧完结摘要 ",
+            "volumeSummary": null,
+            "bookCompleted": false
+        }))
+        .expect("workflow.settle_arc valid");
+        assert_eq!(q.op, "workflow-settle-arc");
+        let p = q.params.as_ref().unwrap();
+        assert_eq!(p["chapterNumber"], json!(10));
+        assert_eq!(p["arcLabel"], json!("初露锋芒"));
+        assert_eq!(p["arcReviewNotes"], json!("伏笔与节奏收束正常"));
+        assert_eq!(p["arcSummary"], json!("第一弧完结摘要"));
+        assert_eq!(p["bookCompleted"], json!(false));
+        assert!(p.get("volumeSummary").is_none());
+
+        let ctx = ToolContext::for_test();
+        for bad in [
+            json!({}),
+            json!({ "chapterNumber": 10 }),
+            json!({ "chapterNumber": 0, "arcReview": true }),
+            json!({ "volumeNumber": 0, "bookCompleted": true }),
+            json!({ "arcLabel": "   ", "arcReview": true }),
+            json!({ "arcLabel": "bad\nline", "arcReview": true }),
+            json!({ "arcReview": false, "arcReviewNotes": "notes" }),
+            json!({ "arcSummaryCompleted": false, "arcSummary": "sum" }),
+            json!({ "volumeSummaryCompleted": false, "volumeSummary": "vsum" }),
+            json!({ "arcSummary": "   " }),
+            json!({ "arcReview": "true" }),
+            json!({ "unknown": true, "bookCompleted": true }),
+        ] {
+            let err = WorkflowSettleArcTool.call(&ctx, &bad).await.unwrap_err();
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::INVALID_PARAMS,
+                "workflow.settle_arc must reject bad args: {bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_read_scope() {
         let reg = build_registry();
-        assert_eq!(reg.len(), 50, "全量注册表应为 50 个工具");
+        assert_eq!(reg.len(), 51, "全量注册表应为 51 个工具");
         assert_eq!(
             reg.privileged_tools().len(),
-            22,
-            "privileged 工具数必须严格锁定 22"
+            23,
+            "privileged 工具数必须严格锁定 23"
         );
         assert!(
             !reg.names().contains(&"draft.accept"),

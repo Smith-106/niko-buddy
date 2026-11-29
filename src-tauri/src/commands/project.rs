@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::Local;
+use chrono::{Local, SecondsFormat, Utc};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
@@ -46,6 +46,12 @@ pub async fn create_project(
         run_guarded("create_project", || {
             let project = create_project_impl(name, path)?;
             allow_project_asset_scope(&app, Path::new(&project.path));
+            if let Err(e) = crate::status_watcher::start_status_watcher(&app, &project.path) {
+                log::warn!(
+                    "[status-watcher] start failed for '{}': {e}",
+                    project.path
+                );
+            }
             Ok(project)
         })
     })
@@ -253,6 +259,9 @@ pub fn create_project_impl(name: String, path: String) -> Result<WikiProject, St
 
     // .obsidian — compatibility layer for Obsidian users
     bootstrap_obsidian_config(&root)?;
+
+    // .novel/status.json — runtime single truth-source initialized on project creation
+    bootstrap_novel_status(&root)?;
 
     bind_gate_project_root(&root);
 
@@ -902,6 +911,60 @@ fn bootstrap_obsidian_config(root: &Path) -> Result<(), String> {
     write_project_file(root.join(".obsidian/core-plugins.json"), core_plugins_json)?;
 
     Ok(())
+}
+
+fn bootstrap_pending_gate() -> serde_json::Value {
+    serde_json::json!({
+        "status": "pending",
+        "verdict": "pending",
+        "findings": [],
+        "repair_suggestions": [],
+        "retry_count": 0
+    })
+}
+
+fn bootstrap_novel_status(root: &Path) -> Result<(), String> {
+    let status_path = root.join(".novel").join("status.json");
+    if status_path.exists() {
+        return Ok(());
+    }
+    let now_dt = Utc::now();
+    let now_iso = now_dt.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let session_id = format!("ns-{}-bootstrap", now_dt.timestamp_millis());
+    let status = serde_json::json!({
+        "schema_version": "1",
+        "session_id": session_id,
+        "created_at": now_iso,
+        "updated_at": now_iso,
+        "status": "completed",
+        "active_step_index": serde_json::Value::Null,
+        "current_task": {
+            "conversation_id": "project-bootstrap",
+            "user_request": "project initialization",
+            "checkpoint_stage": "completed",
+            "status": "completed"
+        },
+        "draft": {
+            "draft_id": "",
+            "file_path": "",
+            "draft_status": "pending",
+            "content": "",
+            "review_results": [],
+            "created_at": now_iso,
+            "updated_at": now_iso
+        },
+        "decision_gates": {
+            "consistency": bootstrap_pending_gate(),
+            "anti_ai": bootstrap_pending_gate(),
+            "quality": bootstrap_pending_gate(),
+            "overall": "pending"
+        },
+        "evidence_refs": [],
+        "canon_migration": "dual"
+    });
+    let serialized = serde_json::to_string_pretty(&status)
+        .map_err(|e| format!("Failed to serialize initial .novel/status.json: {e}"))?;
+    write_project_file(status_path, &serialized)
 }
 
 // ── Markdown content generators ─────────────────────────────────────────────
@@ -1800,5 +1863,34 @@ mod migration_tests {
             #[cfg(windows)]
             let _ = fs::remove_dir(&link_ancestor);
         }
+    }
+
+    #[test]
+    fn create_project_impl_bootstraps_schema_valid_novel_status_json() {
+        let _serial = crate::agent_gate::gate_test_serial();
+        let parent = TempRoot::new("proj-status-bootstrap");
+        let target = parent.path().join("fresh-novel");
+
+        let project = create_project_impl(
+            "fresh-novel".to_string(),
+            target.to_string_lossy().into(),
+        )
+        .expect("create_project_impl should succeed");
+
+        let status_path = PathBuf::from(&project.path).join(".novel").join("status.json");
+        assert!(status_path.is_file(), ".novel/status.json must be created");
+        let raw = fs::read_to_string(&status_path).expect("read status.json");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
+
+        assert_eq!(parsed["schema_version"], "1");
+        assert_eq!(parsed["status"], "completed");
+        assert!(parsed["active_step_index"].is_null());
+        assert_eq!(parsed["current_task"]["status"], "completed");
+        assert_eq!(parsed["draft"]["draft_status"], "pending");
+        assert_eq!(parsed["canon_migration"], "dual");
+        assert!(
+            parsed.get("project_path").is_none(),
+            "status.json 严禁包含多余 project_path 字段"
+        );
     }
 }

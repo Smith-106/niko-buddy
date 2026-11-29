@@ -16,6 +16,7 @@ import {
   withProjectLock,
   type ChapterDraft,
   type DeepChapterDecisionGates,
+  type DirectorPersistedFile,
   type NovelDraftStatus,
   type NovelSessionStatus,
   type OutlineModel,
@@ -24,6 +25,7 @@ import {
   runDraftPatch,
   runDraftRecordReview,
   runWorkflowNext,
+  runWorkflowSettleArc,
 } from "./workflow-draft-tools"
 import type { MechanicalGateCompactReport } from "./mechanical-gate"
 
@@ -371,6 +373,7 @@ describe("workflow-draft-tools: workflow.next", () => {
     })
     expect(arcReviewRes.instruction.action).toBe("arc_transition")
     expect(arcReviewRes.instruction.arcStep).toBe("arc_review")
+    expect(arcReviewRes.recommendedTools).toContain("workflow.settle_arc")
 
     const volSummaryRes = await runWorkflowNext("/proj", {}, {
       ...baseDeps,
@@ -385,6 +388,7 @@ describe("workflow-draft-tools: workflow.next", () => {
     })
     expect(volSummaryRes.instruction.action).toBe("arc_transition")
     expect(volSummaryRes.instruction.arcStep).toBe("volume_summary")
+    expect(volSummaryRes.recommendedTools).toContain("workflow.settle_arc")
 
     const newVolRes = await runWorkflowNext("/proj", {}, {
       ...baseDeps,
@@ -1704,5 +1708,200 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
     expect(next.last_global_review_chapter).toBe(5)
     expect(next.arc_settlement_completed).toEqual({ "chapter:10": { arc_review: true } })
     expect(next.book_completed).toBe(false)
+  })
+
+  it("TASK-003: 单章/未闭合部分大纲不误触发卷末死锁，且 workflow.settle_arc 正确持久化结算与完本", async () => {
+    const baseDirector = createDirectorPipeline()
+    const readyDirector: DirectorPersistedFile = {
+      fileVersion: 1,
+      state: {
+        ...baseDirector,
+        currentPhase: "chapters",
+        statuses: {
+          idea: "done",
+          world: "done",
+          character: "done",
+          outline: "done",
+          chapters: "done",
+        },
+      },
+      ideaInput: { title: "书名", genre: "奇幻", coreConflict: "主冲突" },
+    }
+    const singleChapterOutline: OutlineModel = {
+      schemaVersion: 2,
+      updatedAt: "2026-11-30T00:00:00Z",
+      volumes: [
+        {
+          number: 1,
+          title: "第一卷",
+          arc: "开篇",
+          chapters: [
+            {
+              id: "v01c001",
+              volume: 1,
+              chapter: 1,
+              title: "第一章",
+              pov: "主角",
+              arc: "开篇",
+              entities: [],
+              foreshadow: { plant: [], payoff: [] },
+              constraints: [],
+              prose: { goal: "开局", scenes: ["场景1"], emotion: "紧张" },
+              updatedAt: "2026-11-30T00:00:00Z",
+            },
+          ],
+        },
+      ],
+    }
+
+    const ch1OnlyNext = await runWorkflowNext("/proj", {}, {
+      loadStatus: async () => makeStatus(),
+      listChapters: async () => [{ name: "chapter-001.md", path: "/proj/QM/chapters/chapter-001.md" }],
+      listDrafts: async () => [],
+      hasPersistedDirectorState: async () => true,
+      loadDirectorPersisted: async () => readyDirector,
+      loadWorldBlueprint: async () => null,
+      collectProjectSnapshot: async (_pp, idea) => ({
+        idea,
+        worldComplete: true,
+        protagonistNamed: true,
+        antagonistNamed: true,
+        frameworkChosen: true,
+        volumesPlanned: true,
+        firstChapterReady: true,
+      }),
+      loadOutlineModel: async () => ({ model: singleChapterOutline, migratedFrom: null }),
+      loadSegmentSummaries: async () => ({}),
+      loadStoryCompass: async () => null,
+      getChapterVolumes: async () => [],
+    })
+    expect(ch1OnlyNext.instruction.action).not.toBe("arc_transition")
+    expect(ch1OnlyNext.controlState.arcBoundary).toBeUndefined()
+    expect(ch1OnlyNext.targetChapter).toBe(2)
+
+    const partialMultiChapterOutline: OutlineModel = {
+      schemaVersion: 2,
+      updatedAt: "2026-11-30T00:00:00Z",
+      volumes: [
+        {
+          number: 1,
+          title: "第一卷",
+          arc: "入局",
+          chapters: [1, 2, 3].map((ch) => ({
+            id: `v01c00${ch}`,
+            volume: 1,
+            chapter: ch,
+            title: `第${ch}章`,
+            pov: "主角",
+            arc: "入局",
+            entities: [],
+            foreshadow: { plant: [], payoff: [] },
+            constraints: [],
+            prose: { goal: "推进", scenes: ["s1"], emotion: "紧凑" },
+            updatedAt: "2026-11-30T00:00:00Z",
+          })),
+        },
+      ],
+    }
+    const ch3OpenRangeNext = await runWorkflowNext("/proj", {}, {
+      loadStatus: async () => makeStatus(),
+      listChapters: async () =>
+        [1, 2, 3].map((ch) => ({ name: `chapter-00${ch}.md`, path: `/proj/QM/chapters/chapter-00${ch}.md` })),
+      listDrafts: async () => [],
+      hasPersistedDirectorState: async () => true,
+      loadDirectorPersisted: async () => readyDirector,
+      loadWorldBlueprint: async () => null,
+      collectProjectSnapshot: async (_pp, idea) => ({
+        idea,
+        worldComplete: true,
+        protagonistNamed: true,
+        antagonistNamed: true,
+        frameworkChosen: true,
+        volumesPlanned: true,
+        firstChapterReady: true,
+      }),
+      loadOutlineModel: async () => ({ model: partialMultiChapterOutline, migratedFrom: null }),
+      loadSegmentSummaries: async () => ({}),
+      loadStoryCompass: async () => null,
+      getChapterVolumes: async () => [
+        {
+          volumeNumber: 1,
+          title: "第一卷",
+          summary: "",
+          chapterRangeStart: 1,
+          chapterRangeEnd: 10,
+        },
+      ],
+    })
+    expect(ch3OpenRangeNext.instruction.action).not.toBe("arc_transition")
+    expect(ch3OpenRangeNext.controlState.arcBoundary).toBeUndefined()
+    expect(ch3OpenRangeNext.targetChapter).toBe(4)
+
+    // workflow.settle_arc DI 验证：保存段摘要与结算记录
+    let savedSummaries: Record<string, string> = {}
+    let recordedInput: Record<string, unknown> | null = null
+    const settleResult = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 10,
+        volumeNumber: 1,
+        arcLabel: "入局篇",
+        arcReview: true,
+        arcSummary: "第1-10章弧总结",
+        volumeSummary: "第一卷卷总结",
+        bookCompleted: true,
+      },
+      {
+        listChapters: async () => [],
+        loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
+        getChapterVolumes: async () => [],
+        loadSegmentSummaries: async () => ({ "0": "旧段摘要" }),
+        saveSegmentSummaries: async (_pp, data) => {
+          savedSummaries = { ...data }
+        },
+        recordArcSettlement: async (input) => {
+          recordedInput = input as unknown as Record<string, unknown>
+          return makeStatus({
+            arc_settlement_completed: {
+              [input.settlementKey]: {
+                arc_review: input.arcReview,
+                arc_summary: input.arcSummary,
+                volume_summary: input.volumeSummary,
+                updated_at: input.now,
+              },
+            },
+            book_completed: input.bookCompleted,
+          })
+        },
+        now: () => "2026-11-30T01:00:00.000Z",
+      },
+    )
+    expect(settleResult.settlementKey).toBe("chapter:10")
+    expect(settleResult.segmentSummariesUpdated).toBe(true)
+    expect(settleResult.statusJsonUpdated).toBe(true)
+    expect(settleResult.bookCompletedState).toBe(true)
+    expect(savedSummaries["chapter:10"]).toBe("第1-10章弧总结")
+    expect(savedSummaries["arc:入局篇"]).toBe("第1-10章弧总结")
+    expect(savedSummaries["volume:1"]).toBe("第一卷卷总结")
+    expect(recordedInput).toMatchObject({
+      settlementKey: "chapter:10",
+      arcReview: true,
+      arcSummary: true,
+      volumeSummary: true,
+      bookCompleted: true,
+    })
+
+    // 校验参数拒绝
+    await expect(runWorkflowSettleArc("/proj", {})).rejects.toThrow("至少需提供")
+    await expect(
+      runWorkflowSettleArc("/proj", { arcReview: false, arcReviewNotes: "矛盾参数" }),
+    ).rejects.toThrow("不可同时传入")
+    await expect(
+      runWorkflowSettleArc("/proj", { chapterNumber: 2, volumeSummary: "缺卷号" }, {
+        listChapters: async () => [],
+        loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
+        getChapterVolumes: async () => [],
+      }),
+    ).rejects.toThrow("volumeNumber")
   })
 })

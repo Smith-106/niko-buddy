@@ -90,8 +90,8 @@
   "orphan": 72,
   "specOnly": 72,
   "barrelOnly": 0,
-  "edges": 4899,
-  "loc": 327896
+  "edges": 4900,
+  "loc": 328395
  },
  "modules": [
   {
@@ -9109,7 +9109,7 @@
   {
    "p": "src/lib/mcp/state-bridge.ts",
    "s": 18,
-   "l": 2047,
+   "l": 2062,
    "r": true,
    "o": false,
    "x": false,
@@ -9174,7 +9174,7 @@
   {
    "p": "src/lib/mcp/workflow-draft-tools.ts",
    "s": 18,
-   "l": 1996,
+   "l": 2341,
    "r": true,
    "o": false,
    "x": false,
@@ -12730,7 +12730,7 @@
   {
    "p": "src/lib/novel/director-auto-advance.ts",
    "s": 1,
-   "l": 546,
+   "l": 570,
    "r": true,
    "o": false,
    "x": false,
@@ -12739,6 +12739,7 @@
     4,
     461,
     717,
+    718,
     719,
     720,
     725,
@@ -12808,7 +12809,7 @@
   {
    "p": "src/lib/novel/director-pipeline-store.ts",
    "s": 1,
-   "l": 72,
+   "l": 100,
    "r": true,
    "o": false,
    "x": false,
@@ -14338,7 +14339,7 @@
   {
    "p": "src/lib/novel/novel-session-status.ts",
    "s": 8,
-   "l": 2901,
+   "l": 2988,
    "r": true,
    "o": false,
    "x": false,

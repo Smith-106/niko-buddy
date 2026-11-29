@@ -1456,6 +1456,7 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
         ] {
             assert!(
                 write_like.contains(&new_write),
@@ -2722,6 +2723,7 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
         ] {
             assert!(all_names.contains(&phase2_project));
             assert_eq!(
@@ -3043,7 +3045,7 @@ mod tests {
             Some(ToolProfile::WriterSub)
         );
 
-        // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 仅返回 36 工具。
+        // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 仅返回 37 工具。
         let list_resp = client
             .post(&base_url)
             .bearer_auth("secret-token")
@@ -3060,7 +3062,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(list_names.len(), 36);
+        assert_eq!(list_names.len(), 37);
         assert!(list_names.contains(&"chapter.write"));
         assert!(list_names.contains(&"workflow.next"));
         assert!(list_names.contains(&"draft.patch"));
@@ -3082,6 +3084,7 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
         ] {
             assert!(list_names.contains(&planning_tool));
         }
@@ -3245,6 +3248,7 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
         ] {
             assert!(!rev_names.contains(&hidden_in_reviewer));
             let rev_hidden =
@@ -3260,7 +3264,7 @@ mod tests {
             assert_eq!(rev_hidden_json["activeProfile"], json!("reviewer"));
         }
 
-        // 7) `architect` 会话可见 28 个工具，放行 audit.longform_health 及 4 项新只读工具，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
+        // 7) `architect` 会话可见 29 个工具，放行 audit.longform_health、4 项新只读工具与 workflow.settle_arc，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
         let arch_init = client
             .post(format!("{base_url}?profile=architect"))
             .bearer_auth("secret-token")
@@ -3292,7 +3296,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(arch_names.len(), 28);
+        assert_eq!(arch_names.len(), 29);
         assert!(arch_names.contains(&"workflow.next"));
         assert!(arch_names.contains(&"outline.read"));
         assert!(arch_names.contains(&"character.read"));
@@ -3312,6 +3316,7 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
         ] {
             assert!(arch_names.contains(&planning_tool));
         }
@@ -3356,7 +3361,7 @@ mod tests {
             }
         }
 
-        // 8) 核对 FullLegacy + Full scope 服务端下全量 tools/list 为 50 个工具。
+        // 8) 核对 FullLegacy + Full scope 服务端下全量 tools/list 为 51 个工具。
         let full_state = ServerState {
             token: "secret-token".into(),
             port: 0,
@@ -3400,7 +3405,8 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(full_names.len(), 50);
+        assert_eq!(full_names.len(), 51);
+        assert!(full_names.contains(&"workflow.settle_arc"));
         for new_read in [
             "skills.list",
             "skills.get",

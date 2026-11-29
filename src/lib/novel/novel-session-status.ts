@@ -2898,3 +2898,90 @@ export async function setCanonMigrationMode(
     }
   })
 }
+
+export interface RecordArcSettlementInput {
+  projectPath: string
+  settlementKey: string
+  arcReview?: boolean
+  arcSummary?: boolean
+  volumeSummary?: boolean
+  bookCompleted?: boolean
+  now?: string
+}
+
+/**
+ * 原子记录 `.novel/status.json` 中的弧末/卷末结算完成状态与完本标记（TASK-003）。
+ *
+ * - 经 `updateNovelSessionStatus` + `buildLifecycleStatus` 锁内完成 RMW，保留全部既有字段；
+ * - 若 `status.json` 尚不存在，经 `createBaseStatus` + `buildLifecycleStatus` 创建合法基线
+ *   （`schema_version: "1"`、`status: "completed"`、`draft_status: "pending"`，绝不写入 `"idle"`）；
+ * - 若 `status.json` 已存在（即使有活跃 Chat 会话），仅增量合并 `arc_settlement_completed[settlementKey]`
+ *   与可选 `book_completed`，不覆盖既有主 `draft` 槽位。
+ */
+export async function recordArcSettlement(
+  input: RecordArcSettlementInput,
+): Promise<NovelSessionStatus | null> {
+  const now = input.now ?? new Date().toISOString()
+  const hasFlagUpdate =
+    input.arcReview !== undefined
+    || input.arcSummary !== undefined
+    || input.volumeSummary !== undefined
+  return updateNovelSessionStatus(input.projectPath, (existing) => {
+    const prevEntry = existing?.arc_settlement_completed?.[input.settlementKey]
+    const nextEntry: ArcSettlementRecord | undefined = hasFlagUpdate
+      ? {
+          ...(prevEntry ?? {}),
+          ...(input.arcReview !== undefined ? { arc_review: input.arcReview } : {}),
+          ...(input.arcSummary !== undefined ? { arc_summary: input.arcSummary } : {}),
+          ...(input.volumeSummary !== undefined ? { volume_summary: input.volumeSummary } : {}),
+          updated_at: now,
+        }
+      : prevEntry
+    const nextSettlementMap =
+      hasFlagUpdate && nextEntry
+        ? {
+            ...(existing?.arc_settlement_completed ?? {}),
+            [input.settlementKey]: nextEntry,
+          }
+        : existing?.arc_settlement_completed
+
+    if (existing === null) {
+      const parsedDate = new Date(now)
+      const sessionId = createNovelSessionId(Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate)
+      const conversationId = "mcp:workflow.settle_arc"
+      const draftPath = novelDraftArtifactPath(input.projectPath, conversationId)
+      const base = createBaseStatus(
+        {
+          projectPath: input.projectPath,
+          conversationId,
+          userRequest: `arc settlement -> ${input.settlementKey}`,
+        },
+        sessionId,
+        now,
+        draftPath,
+      )
+      return buildLifecycleStatus(base, {
+        updated_at: now,
+        status: "completed",
+        active_step_index: stageToActiveStepIndex("completed"),
+        current_task: {
+          checkpoint_stage: "completed",
+          status: "completed",
+        },
+        ...(nextSettlementMap !== undefined ? { arc_settlement_completed: nextSettlementMap } : {}),
+        ...(input.bookCompleted !== undefined ? { book_completed: input.bookCompleted } : {}),
+      })
+    }
+
+    const nextBuilt = buildLifecycleStatus(existing, {
+      updated_at: now,
+      status: existing.status,
+      ...(nextSettlementMap !== undefined ? { arc_settlement_completed: nextSettlementMap } : {}),
+      ...(input.bookCompleted !== undefined ? { book_completed: input.bookCompleted } : {}),
+    })
+    return {
+      ...existing,
+      ...nextBuilt,
+    }
+  })
+}

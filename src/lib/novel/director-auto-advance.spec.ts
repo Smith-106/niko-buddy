@@ -160,8 +160,18 @@ describe("开书导演自动推进 · 门未过 → 生成 → 门过 → 推进
     // 产物存档可用于后续阶段当上游
     const artifacts = JSON.parse(files.get(`${PROJECT}/.novel/director-stage-artifacts.json`) ?? "{}")
     expect(artifacts.stages.idea.title).toBe("身体都是租的")
-    // 状态已原子持久化
-    expect(files.get(`${PROJECT}/.novel/director-pipeline.json`)).toContain("\"currentPhase\": \"world\"")
+    // 状态已通过 director-pipeline-store 包装格式原子持久化
+    const rawPersisted = files.get(`${PROJECT}/.novel/director-pipeline.json`) ?? ""
+    expect(rawPersisted).toContain("\"currentPhase\": \"world\"")
+    const parsedPersisted = JSON.parse(rawPersisted) as {
+      fileVersion: number
+      state: { currentPhase: string; statuses: Record<string, string> }
+      ideaInput: { title: string; genre: string; coreConflict: string }
+    }
+    expect(parsedPersisted.fileVersion).toBe(1)
+    expect(parsedPersisted.state.currentPhase).toBe("world")
+    expect(parsedPersisted.state.statuses.idea).toBe("done")
+    expect(parsedPersisted.ideaInput.title).toBe("身体都是租的")
   })
 
   it("world 阶段走既有蓝图派生（不调四阶段生成器）", async () => {
@@ -236,8 +246,18 @@ describe("开书导演自动推进 · 生成失败 → failed + 可重试", () =
     expect(outcome.state.lastError).toContain("结构不合格")
     expect(outcome.recovery).toMatchObject({ phase: "idea", retryCount: 1 })
     expect(files.has(`${PROJECT}/.novel/director-stage-artifacts.json`)).toBe(false)
-    // 状态也已落盘（面板重启后仍能看到失败与重试次数）
-    expect(files.get(`${PROJECT}/.novel/director-pipeline.json`)).toContain("\"failed\"")
+    // 状态也已以 { fileVersion: 1, state, ideaInput } 包装格式落盘（面板重启后仍能看到失败与重试次数）
+    const failedRaw = files.get(`${PROJECT}/.novel/director-pipeline.json`) ?? ""
+    expect(failedRaw).toContain("\"failed\"")
+    const failedParsed = JSON.parse(failedRaw) as {
+      fileVersion: number
+      state: { statuses: Record<string, string>; retryCount: Record<string, number> }
+      ideaInput: { title: string; genre: string; coreConflict: string }
+    }
+    expect(failedParsed.fileVersion).toBe(1)
+    expect(failedParsed.state.statuses.idea).toBe("failed")
+    expect(failedParsed.state.retryCount.idea).toBe(1)
+    expect(failedParsed.ideaInput).toEqual({ title: "x", genre: "y", coreConflict: "z" })
   })
 
   it("重试会再次生成，成功后清空 lastError 并推进", async () => {

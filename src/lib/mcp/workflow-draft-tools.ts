@@ -48,8 +48,10 @@ import {
   loadWorldBlueprint,
   parseChapterOrdinal,
   readDraftChapterNumber,
+  recordArcSettlement,
   recordDraftAdoptionGate,
   routeControlState,
+  saveSegmentSummaries,
   segmentIndexForChapter,
   syncExternalDraftToSessionStatus,
   updateNovelSessionStatus,
@@ -76,7 +78,6 @@ import {
   type NovelSessionStatusMutator,
   type OutlineModel,
   type OutlineModelLoadResult,
-  type RouteAction,
   type RouteControlState,
   type RouteGates,
   type RouteInstruction,
@@ -181,7 +182,7 @@ export interface WorkflowNextDeps {
   ) => Promise<DirectorSnapshot>
   loadOutlineModel?: (projectPath: string) => Promise<OutlineModelLoadResult>
   loadSegmentSummaries?: (projectPath: string) => Promise<SegmentSummaries>
-  loadStoryCompass?: (projectPath: string) => Promise<StoryCompass>
+  loadStoryCompass?: (projectPath: string) => Promise<StoryCompass | null>
   getChapterVolumes?: (projectPath: string, chapterNumber: number) => Promise<VolumeMeta[]>
 }
 
@@ -255,8 +256,8 @@ function resolveRecommendedProfile(instruction: RouteInstruction): RecommendedMc
   }
 }
 
-function resolveRecommendedTools(action: RouteAction): string[] {
-  switch (action) {
+function resolveRecommendedTools(instruction: RouteInstruction): string[] {
+  switch (instruction.action) {
     case "foundation_fill":
       return ["director.check", "outline.read", "outline.write", "character.upsert"]
     case "context_assembly":
@@ -283,7 +284,9 @@ function resolveRecommendedTools(action: RouteAction): string[] {
     case "arbitrate":
       return ["draft.read", "project.state", "gate.check_mechanical"]
     case "arc_transition":
-      return ["outline.read", "foreshadowing.list", "character.read"]
+      return instruction.arcStep === "expand_arc" || instruction.arcStep === "new_volume"
+        ? ["outline.read", "outline.write", "foreshadowing.list", "character.read", "workflow.settle_arc"]
+        : ["outline.read", "foreshadowing.list", "character.read", "workflow.settle_arc"]
     case "halt":
       return ["project.state"]
   }
@@ -310,7 +313,10 @@ function buildWorkflowNextHint(input: {
     case "foundation_fill":
       return `第${targetChapter}章开写前规划前置存在缺项，请由 architect profile 补齐设定、大纲或角色后再进入正文撰写。`
     case "arc_transition":
-      return `第${targetChapter}章处于卷/弧过渡节点，请先核查大纲、伏笔账本与角色状态后再继续推进。`
+      if (instruction.arcStep === "expand_arc" || instruction.arcStep === "new_volume") {
+        return `第${targetChapter}章处于卷/弧扩展节点（${instruction.arcStep}），请先核查大纲与伏笔并由 architect 调用 outline.write 补充后续卷章规划（或如全书已收束则调用 workflow.settle_arc 提交 bookCompleted: true）。`
+      }
+      return `第${targetChapter}章处于卷/弧过渡结算节点（${instruction.arcStep ?? "arc_review"}），请核查大纲、伏笔账本与角色状态后调用 workflow.settle_arc 回写结算记录与摘要。`
     case "write_draft":
     case "rewrite":
       return `请由 writer-sub 结合 context.prepare_write 产出第${targetChapter}章草稿，通过 chapter.write 写入待审区后再运行 gate.check_mechanical。`
@@ -373,9 +379,27 @@ function resolveArcAndFinaleState(input: {
       if (chIdx === -1) continue
 
       const matchedCh = sortedChapters[chIdx]!
+      const matchedVolMetaForVol =
+        chapterVolumes.find((v) => v.volumeNumber === vol.number)
+        ?? (matchedVolumeMeta?.volumeNumber === vol.number ? matchedVolumeMeta : undefined)
+      const explicitRangeEnd = matchedVolMetaForVol?.chapterRangeEnd
+      const explicitOpenRangeRemaining =
+        explicitRangeEnd !== undefined && lastCompletedChapter < explicitRangeEnd
+      const matchesExplicitRangeEnd = explicitRangeEnd === lastCompletedChapter
+      const isExplicitFinaleVol =
+        storyCompass?.finalVolumeDeclared === true && storyCompass.finalVolumeNumber === vol.number
       currentVolumeNumber = vol.number
-      isVolumeEnd = chIdx === sortedChapters.length - 1
-      hasNextVolume = sortedVolumes.some((v) => v.number > vol.number)
+      hasNextVolume =
+        sortedVolumes.some((v) => v.number > vol.number)
+        || chapterVolumes.some((v) => v.volumeNumber > vol.number)
+      const isClosedMultiChapterTail =
+        chIdx === sortedChapters.length - 1
+        && sortedChapters.length > 1
+        && !explicitOpenRangeRemaining
+      const isExplicitVolClosure =
+        chIdx === sortedChapters.length - 1
+        && (matchesExplicitRangeEnd || hasNextVolume || isExplicitFinaleVol)
+      isVolumeEnd = isClosedMultiChapterTail || isExplicitVolClosure
 
       const currentArc = matchedCh.arc.trim()
       const nextChapterInVol = sortedChapters[chIdx + 1]
@@ -404,7 +428,9 @@ function resolveArcAndFinaleState(input: {
     currentVolumeNumber = matchedVolumeMeta.volumeNumber
     isVolumeEnd = true
     isArcEnd = true
-    hasNextVolume = false
+    hasNextVolume =
+      Boolean(outlineModel?.volumes.some((v) => v.number > matchedVolumeMeta.volumeNumber))
+      || chapterVolumes.some((v) => v.volumeNumber > matchedVolumeMeta.volumeNumber)
     arcLabel = matchedVolumeMeta.title
   }
 
@@ -431,7 +457,10 @@ function resolveArcAndFinaleState(input: {
   const candidateKeys = [
     `chapter:${lastCompletedChapter}`,
     ...(currentVolumeNumber !== undefined && arcLabel ? [`v${currentVolumeNumber}:${arcLabel}`] : []),
-    ...(currentVolumeNumber !== undefined && isVolumeEnd ? [`v${currentVolumeNumber}`] : []),
+    ...(arcLabel ? [`arc:${arcLabel}`] : []),
+    ...(currentVolumeNumber !== undefined && isVolumeEnd
+      ? [`v${currentVolumeNumber}`, `volume:${currentVolumeNumber}`]
+      : []),
     String(lastCompletedChapter),
   ]
   const settlementMap = status?.arc_settlement_completed ?? {}
@@ -450,10 +479,13 @@ function resolveArcAndFinaleState(input: {
   const segHasArcSummary = Boolean(
     segmentSummaries[segKey]?.trim()
     || segmentSummaries[`chapter:${lastCompletedChapter}`]?.trim()
+    || (currentVolumeNumber !== undefined && arcLabel && segmentSummaries[`v${currentVolumeNumber}:${arcLabel}`]?.trim())
     || (arcLabel && segmentSummaries[`arc:${arcLabel}`]?.trim()),
   )
   const segHasVolumeSummary = Boolean(
-    currentVolumeNumber !== undefined && segmentSummaries[`volume:${currentVolumeNumber}`]?.trim(),
+    currentVolumeNumber !== undefined
+      && (segmentSummaries[`volume:${currentVolumeNumber}`]?.trim()
+        || segmentSummaries[`v${currentVolumeNumber}`]?.trim()),
   )
 
   const hasArcReview = settledReview
@@ -787,7 +819,7 @@ export async function runWorkflowNext(
   const instruction = routeControlState(routingControlState)
   const failedGate = firstFailedGate(controlState.gates)
   const recommendedProfile = resolveRecommendedProfile(instruction)
-  const recommendedTools = resolveRecommendedTools(instruction.action)
+  const recommendedTools = resolveRecommendedTools(instruction)
   const requiresHumanAccept =
     instruction.action === "judge" || instruction.action === "arbitrate"
   const workflowHint = buildWorkflowNextHint({
@@ -1991,5 +2023,318 @@ export async function runDraftRecordReview(
     draftStatusAfter: statusOutcome.draftStatusAfter,
     requiresHumanAccept: autoArmDecision.armed,
     workflowHint,
+  }
+}
+
+// ============================================================================
+// 4. workflow.settle_arc（零 LLM 弧末/卷末结算与完本标记持久化，打破零写者死锁）
+// ============================================================================
+
+const WORKFLOW_SETTLE_ARC_KEYS = new Set([
+  "chapterNumber",
+  "volumeNumber",
+  "arcLabel",
+  "arcReview",
+  "arcReviewNotes",
+  "arcSummary",
+  "arcSummaryCompleted",
+  "volumeSummary",
+  "volumeSummaryCompleted",
+  "bookCompleted",
+])
+
+export interface WorkflowSettleArcDeps {
+  listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
+  loadOutlineModel: (projectPath: string) => Promise<OutlineModelLoadResult>
+  getChapterVolumes: (projectPath: string, chapterNumber: number) => Promise<VolumeMeta[]>
+  loadSegmentSummaries: (projectPath: string) => Promise<SegmentSummaries>
+  saveSegmentSummaries: (projectPath: string, data: SegmentSummaries) => Promise<void>
+  recordArcSettlement: typeof recordArcSettlement
+  now: () => string
+}
+
+export interface WorkflowSettleArcResult {
+  projectPath: string
+  settlementKey: string
+  chapterNumber: number | null
+  volumeNumber: number | null
+  arcLabel: string | null
+  recordedAt: string
+  updatedFields: {
+    arcReview?: boolean
+    arcSummary?: boolean
+    volumeSummary?: boolean
+    bookCompleted?: boolean
+  }
+  segmentSummariesUpdated: boolean
+  statusJsonUpdated: boolean
+  arcSettlementCompleted: NovelSessionStatus["arc_settlement_completed"] | null
+  bookCompletedState: boolean | null
+  workflowHint: string
+  meta: {
+    llmCalls: 0
+    formalChaptersMutated: false
+  }
+}
+
+function readOptionalIntParam(
+  params: Record<string, unknown>,
+  field: string,
+  min: number,
+  max: number,
+  toolName: string,
+): number | undefined {
+  const raw = params[field]
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < min || raw > max) {
+    throw new Error(`${toolName} 的 ${field} 必须是 ${min}..=${max} 之间的整数`)
+  }
+  return raw
+}
+
+function readOptionalBoolParam(
+  params: Record<string, unknown>,
+  field: string,
+  toolName: string,
+): boolean | undefined {
+  const raw = params[field]
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== "boolean") {
+    throw new Error(`${toolName} 的 ${field} 必须是 boolean`)
+  }
+  return raw
+}
+
+function readOptionalNonEmptyTextParam(
+  params: Record<string, unknown>,
+  field: string,
+  maxChars: number,
+  singleLine: boolean,
+  toolName: string,
+): string | undefined {
+  const raw = params[field]
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== "string") {
+    throw new Error(`${toolName} 的 ${field} 必须是字符串`)
+  }
+  if (raw.length > maxChars || raw.includes("\0")) {
+    throw new Error(`${toolName} 的 ${field} 长度不能超过 ${maxChars} 且不能包含 NUL 字节`)
+  }
+  if (singleLine && /[\x00-\x1f\x7f]/.test(raw)) {
+    throw new Error(`${toolName} 的 ${field} 不能包含控制字符`)
+  }
+  const trimmed = raw.trim()
+  if (trimmed.length === 0) {
+    throw new Error(`${toolName} 的 ${field} 不能为空白字符串`)
+  }
+  return trimmed
+}
+
+export async function runWorkflowSettleArc(
+  projectPath: string,
+  params: Record<string, unknown> = {},
+  depsOverrides?: Partial<WorkflowSettleArcDeps>,
+): Promise<WorkflowSettleArcResult> {
+  const toolName = "workflow.settle_arc"
+  assertProjectPath(projectPath, toolName)
+  assertObjectParams(params, WORKFLOW_SETTLE_ARC_KEYS, toolName)
+
+  const explicitChapter = readOptionalIntParam(params, "chapterNumber", 1, 100_000, toolName)
+  const explicitVolume = readOptionalIntParam(params, "volumeNumber", 1, 1_000, toolName)
+  const explicitArcLabel = readOptionalNonEmptyTextParam(params, "arcLabel", 200, true, toolName)
+  const arcReviewParam = readOptionalBoolParam(params, "arcReview", toolName)
+  const arcReviewNotes = readOptionalNonEmptyTextParam(params, "arcReviewNotes", 8_000, false, toolName)
+  const arcSummaryText = readOptionalNonEmptyTextParam(params, "arcSummary", 20_000, false, toolName)
+  const arcSummaryCompletedParam = readOptionalBoolParam(params, "arcSummaryCompleted", toolName)
+  const volumeSummaryText = readOptionalNonEmptyTextParam(params, "volumeSummary", 20_000, false, toolName)
+  const volumeSummaryCompletedParam = readOptionalBoolParam(params, "volumeSummaryCompleted", toolName)
+  const bookCompleted = readOptionalBoolParam(params, "bookCompleted", toolName)
+
+  if (arcReviewParam === false && arcReviewNotes !== undefined) {
+    throw new Error(`${toolName}: arcReview=false 与 arcReviewNotes 不可同时传入`)
+  }
+  if (arcSummaryCompletedParam === false && arcSummaryText !== undefined) {
+    throw new Error(`${toolName}: arcSummaryCompleted=false 与 arcSummary 不可同时传入`)
+  }
+  if (volumeSummaryCompletedParam === false && volumeSummaryText !== undefined) {
+    throw new Error(`${toolName}: volumeSummaryCompleted=false 与 volumeSummary 不可同时传入`)
+  }
+
+  const effectiveArcReview = arcReviewParam ?? (arcReviewNotes !== undefined ? true : undefined)
+  const effectiveArcSummary = arcSummaryCompletedParam ?? (arcSummaryText !== undefined ? true : undefined)
+  const effectiveVolumeSummary =
+    volumeSummaryCompletedParam ?? (volumeSummaryText !== undefined ? true : undefined)
+
+  if (
+    effectiveArcReview === undefined
+    && effectiveArcSummary === undefined
+    && effectiveVolumeSummary === undefined
+    && bookCompleted === undefined
+  ) {
+    throw new Error(
+      `${toolName}: 至少需提供 arcReview / arcReviewNotes / arcSummary / arcSummaryCompleted / volumeSummary / volumeSummaryCompleted / bookCompleted 之一`,
+    )
+  }
+
+  const deps: WorkflowSettleArcDeps = {
+    listChapters: depsOverrides?.listChapters ?? ((pp) => listScopeFiles(pp, "chapters")),
+    loadOutlineModel: depsOverrides?.loadOutlineModel ?? loadOutlineModel,
+    getChapterVolumes: depsOverrides?.getChapterVolumes ?? getChapterVolumes,
+    loadSegmentSummaries: depsOverrides?.loadSegmentSummaries ?? loadSegmentSummaries,
+    saveSegmentSummaries: depsOverrides?.saveSegmentSummaries ?? saveSegmentSummaries,
+    recordArcSettlement: depsOverrides?.recordArcSettlement ?? recordArcSettlement,
+    now: depsOverrides?.now ?? (() => new Date().toISOString()),
+  }
+
+  let resolvedChapter = explicitChapter
+  if (resolvedChapter === undefined) {
+    const chapters = await deps.listChapters(projectPath).catch(() => [] as Array<{ name: string; path: string }>)
+    let maxCh = 0
+    for (const ch of chapters) {
+      const n = resolveChapterFileNumber(ch.name)
+      if (n !== undefined && n > maxCh) maxCh = n
+    }
+    if (maxCh > 0) {
+      resolvedChapter = maxCh
+    } else if (chapters.length > 0) {
+      resolvedChapter = chapters.length
+    }
+  }
+
+  let resolvedVolume = explicitVolume
+  let resolvedArcLabel = explicitArcLabel ?? ""
+  if (resolvedVolume === undefined || resolvedArcLabel === "") {
+    const outlineLoad = await deps
+      .loadOutlineModel(projectPath)
+      .catch(() => ({ model: null, migratedFrom: null } as OutlineModelLoadResult))
+    const model = outlineLoad?.model ?? null
+    if (model && resolvedChapter !== undefined) {
+      for (const vol of model.volumes) {
+        const ch = vol.chapters.find((c) => c.chapter === resolvedChapter)
+        if (!ch) continue
+        if (resolvedVolume === undefined) resolvedVolume = vol.number
+        if (!resolvedArcLabel) resolvedArcLabel = ch.arc.trim() || vol.arc.trim()
+        break
+      }
+    }
+    if (resolvedVolume === undefined && resolvedChapter !== undefined) {
+      const metas = await deps.getChapterVolumes(projectPath, resolvedChapter).catch(() => [] as VolumeMeta[])
+      const hit =
+        metas.find((v) => v.chapterRangeEnd === resolvedChapter)
+        ?? metas.find(
+          (v) =>
+            v.chapterRangeStart !== undefined
+            && v.chapterRangeEnd !== undefined
+            && resolvedChapter! >= v.chapterRangeStart
+            && resolvedChapter! <= v.chapterRangeEnd,
+        )
+      if (hit) {
+        resolvedVolume = hit.volumeNumber
+        if (!resolvedArcLabel) resolvedArcLabel = hit.title.trim()
+      }
+    }
+  }
+
+  if (volumeSummaryText !== undefined && resolvedVolume === undefined) {
+    throw new Error(`${toolName}: 写入 volumeSummary 时必须能解析或显式传入 volumeNumber`)
+  }
+
+  const hasSettlementFlags =
+    effectiveArcReview !== undefined
+    || effectiveArcSummary !== undefined
+    || effectiveVolumeSummary !== undefined
+  let settlementKey = "book:complete"
+  if (resolvedChapter !== undefined) {
+    settlementKey = `chapter:${resolvedChapter}`
+  } else if (resolvedVolume !== undefined) {
+    settlementKey = `v${resolvedVolume}`
+  } else if (hasSettlementFlags) {
+    throw new Error(`${toolName}: 记录弧末/卷末结算标志时必须提供 chapterNumber 或 volumeNumber`)
+  }
+
+  let segmentSummariesUpdated = false
+  if (arcSummaryText !== undefined || volumeSummaryText !== undefined || arcReviewNotes !== undefined) {
+    await withProjectLock(`segment-summaries:${normalizePath(projectPath)}`, async () => {
+      const existingSummaries = await deps.loadSegmentSummaries(projectPath).catch(() => ({} as SegmentSummaries))
+      const nextSummaries: SegmentSummaries = { ...existingSummaries }
+      let wroteSummaryKey = false
+      if (arcSummaryText !== undefined) {
+        if (resolvedChapter !== undefined) {
+          nextSummaries[`chapter:${resolvedChapter}`] = arcSummaryText
+          wroteSummaryKey = true
+        }
+        if (resolvedArcLabel) {
+          nextSummaries[`arc:${resolvedArcLabel}`] = arcSummaryText
+          wroteSummaryKey = true
+          if (resolvedVolume !== undefined) {
+            nextSummaries[`v${resolvedVolume}:${resolvedArcLabel}`] = arcSummaryText
+          }
+        }
+        if (resolvedChapter === undefined && !resolvedArcLabel && resolvedVolume !== undefined) {
+          nextSummaries[`arc:v${resolvedVolume}`] = arcSummaryText
+          wroteSummaryKey = true
+        }
+      }
+      if (volumeSummaryText !== undefined && resolvedVolume !== undefined) {
+        nextSummaries[`volume:${resolvedVolume}`] = volumeSummaryText
+        nextSummaries[`v${resolvedVolume}`] = volumeSummaryText
+        wroteSummaryKey = true
+      }
+      if (arcReviewNotes !== undefined) {
+        if (resolvedChapter !== undefined) {
+          nextSummaries[`arc_review:${resolvedChapter}`] = arcReviewNotes
+          wroteSummaryKey = true
+        } else if (resolvedVolume !== undefined) {
+          nextSummaries[`arc_review:v${resolvedVolume}`] = arcReviewNotes
+          wroteSummaryKey = true
+        }
+      }
+      if (wroteSummaryKey) {
+        await deps.saveSegmentSummaries(projectPath, nextSummaries)
+        segmentSummariesUpdated = true
+      }
+    })
+  }
+
+  const recordedAt = deps.now()
+  const updatedStatus = await deps.recordArcSettlement({
+    projectPath,
+    settlementKey,
+    ...(effectiveArcReview !== undefined ? { arcReview: effectiveArcReview } : {}),
+    ...(effectiveArcSummary !== undefined ? { arcSummary: effectiveArcSummary } : {}),
+    ...(effectiveVolumeSummary !== undefined ? { volumeSummary: effectiveVolumeSummary } : {}),
+    ...(bookCompleted !== undefined ? { bookCompleted } : {}),
+    now: recordedAt,
+  })
+
+  const updatedFields: WorkflowSettleArcResult["updatedFields"] = {
+    ...(effectiveArcReview !== undefined ? { arcReview: effectiveArcReview } : {}),
+    ...(effectiveArcSummary !== undefined ? { arcSummary: effectiveArcSummary } : {}),
+    ...(effectiveVolumeSummary !== undefined ? { volumeSummary: effectiveVolumeSummary } : {}),
+    ...(bookCompleted !== undefined ? { bookCompleted } : {}),
+  }
+
+  const workflowHint =
+    bookCompleted === true
+      ? `全书完本结算已持久化至 status.json（settlementKey=${settlementKey}, book_completed=true），后续请调用 workflow.next 验证已进入完结终态。`
+      : `弧/卷末结算已原子持久化至 .novel/status.json（settlementKey=${settlementKey}）${segmentSummariesUpdated ? "并已同步更新段摘要（.novel/segment-summaries.json）" : ""}。请重新调用 workflow.next 获取下一推进步骤。`
+
+  return {
+    projectPath,
+    settlementKey,
+    chapterNumber: resolvedChapter ?? null,
+    volumeNumber: resolvedVolume ?? null,
+    arcLabel: resolvedArcLabel || null,
+    recordedAt,
+    updatedFields,
+    segmentSummariesUpdated,
+    statusJsonUpdated: updatedStatus !== null,
+    arcSettlementCompleted: updatedStatus?.arc_settlement_completed ?? null,
+    bookCompletedState: updatedStatus?.book_completed ?? null,
+    workflowHint,
+    meta: {
+      llmCalls: 0,
+      formalChaptersMutated: false,
+    },
   }
 }

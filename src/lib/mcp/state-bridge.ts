@@ -142,6 +142,7 @@ import {
   runDraftPatch,
   runDraftRecordReview,
   runWorkflowNext,
+  runWorkflowSettleArc,
 } from "./workflow-draft-tools"
 import {
   runAuditLongformHealth,
@@ -212,6 +213,7 @@ export type StateOp =
   | "subplot-upsert"
   | "skills-list"
   | "skills-get"
+  | "workflow-settle-arc"
 
 export interface StateRequestPayload {
   id: string
@@ -375,6 +377,8 @@ export interface StateBridgeDeps {
   /** Wave 2 零 LLM 只读技能工具依赖注入点（缺省走默认实现）。 */
   skillsList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   skillsGet?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  /** Wave 3 零 LLM 弧末/卷末结算写工具依赖注入点（缺省走默认实现）。 */
+  workflowSettleArc?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
 }
 
 const defaultDeps: StateBridgeDeps = {
@@ -2002,6 +2006,17 @@ export async function handleStateRequest(
         const runner =
           deps.subplotUpsert
           ?? ((pp: string, p: Record<string, unknown>) => runSubplotUpsert(pp, p))
+        const value = await runner(projectPath, params)
+        deps.onDraftWritten?.()
+        return { ok: true, value }
+      }
+
+      case "workflow-settle-arc": {
+        const projectPath = requireProjectPath(deps)
+        const params = payload.params ?? {}
+        const runner =
+          deps.workflowSettleArc
+          ?? ((pp: string, p: Record<string, unknown>) => runWorkflowSettleArc(pp, p))
         const value = await runner(projectPath, params)
         deps.onDraftWritten?.()
         return { ok: true, value }

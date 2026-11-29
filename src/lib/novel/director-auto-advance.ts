@@ -23,9 +23,14 @@ import {
 } from "./director-pipeline"
 import {
   collectProjectSnapshot,
-  directorStatePath,
   type DirectorSnapshot,
 } from "./director-orchestrator"
+import {
+  EMPTY_IDEA_INPUT,
+  loadDirectorPersisted,
+  saveDirectorPersisted,
+  type DirectorIdeaInput,
+} from "./director-pipeline-store"
 import {
   generateDirectorStage,
   type DirectorStageGenerationDeps,
@@ -272,10 +277,29 @@ export function recoveryCursor(state: DirectorPipelineState): DirectorRecoveryCu
   return { phase: state.currentPhase, retryCount: state.retryCount[state.currentPhase] ?? 0, lastError: state.lastError }
 }
 
-/** 持久化导演状态（原子写）。 */
-export async function persistDirectorState(projectPath: string, state: DirectorPipelineState): Promise<void> {
-  await createDirectory(`${projectPath}/.novel`)
-  await writeFileAtomic(directorStatePath(projectPath), JSON.stringify(state, null, 2))
+/** 持久化导演状态（经 director-pipeline-store 统一写入 { fileVersion: 1, state, ideaInput }）。 */
+export async function persistDirectorState(
+  projectPath: string,
+  state: DirectorPipelineState,
+  ideaInput?: DirectorIdeaInput,
+): Promise<void> {
+  const existing = await loadDirectorPersisted(projectPath).catch(() => null)
+  const resolvedIdeaInput: DirectorIdeaInput = {
+    title: ideaInput?.title?.trim()
+      ? ideaInput.title
+      : (existing?.ideaInput.title ?? EMPTY_IDEA_INPUT.title),
+    genre: ideaInput?.genre?.trim()
+      ? ideaInput.genre
+      : (existing?.ideaInput.genre ?? EMPTY_IDEA_INPUT.genre),
+    coreConflict: ideaInput?.coreConflict?.trim()
+      ? ideaInput.coreConflict
+      : (existing?.ideaInput.coreConflict ?? EMPTY_IDEA_INPUT.coreConflict),
+  }
+  await saveDirectorPersisted(projectPath, {
+    fileVersion: 1,
+    state,
+    ideaInput: resolvedIdeaInput,
+  })
 }
 
 /** 阶段生成失败：置 failed + retryCount+1 + lastError（不动 currentPhase）。 */
@@ -422,7 +446,7 @@ export async function advanceDirectorAutomatically(
     const result = advanceDirectorPhase(state, gateInput)
     assertIrreversible(state, result.state)
     const nextState = result.advanced ? { ...result.state, lastError: undefined } : result.state
-    await persistDirectorState(projectPath, nextState)
+    await persistDirectorState(projectPath, nextState, effectiveIdea)
     recordModuleHit({
       path: "src/lib/novel/director-auto-advance.ts",
       at: Date.now(),
@@ -444,7 +468,7 @@ export async function advanceDirectorAutomatically(
   } catch (err) {
     const message = toErrorMessage(err)
     const failedState = failDirectorPhase(state, message)
-    await persistDirectorState(projectPath, failedState).catch(() => {})
+    await persistDirectorState(projectPath, failedState, effectiveIdea).catch(() => {})
     const findings = (err as { findings?: StageValidationFinding[] }).findings
     return {
       state: failedState,

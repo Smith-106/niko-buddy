@@ -681,7 +681,7 @@ export async function runCanonDualWriteHookOutcome(
         if (pending.length === 0) {
           await setCanonMigrationMode(projectPath, "dual", {
             onlyIfUnset: true,
-            createIfMissing: false,
+            createIfMissing: true,
             now: new Date(now).toISOString(),
           })
         }

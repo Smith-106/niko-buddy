@@ -844,7 +844,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
       '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"',
     )
-    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("36")
+    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("37")
 
     for (const profile of ["full-legacy", "reviewer", "architect"] as const) {
       fireEvent.change(select, { target: { value: profile } })
@@ -1068,7 +1068,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }
   })
 
-  it("Phase 3: Antigravity profile 选择器准确展示 50/36/26/28 工具数与规范能力说明，且 architect 不含 draft.diff、全量零 draft.accept / role=alert 污染与 1:1 zh/en 键对齐", async () => {
+  it("Phase 3: Antigravity profile 选择器准确展示 51/37/26/29 工具数与规范能力说明，且 architect 不含 draft.diff、全量零 draft.accept / role=alert 污染与 1:1 zh/en 键对齐", async () => {
     invokeMock.mockResolvedValueOnce(RUNNING_STATUS)
     render(<ExternalControlSection />)
 
@@ -1087,9 +1087,10 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }> = [
       {
         profile: "full-legacy",
-        count: 50,
+        count: 51,
         mustContain: [
           "workflow.next",
+          "workflow.settle_arc",
           "foreshadowing.list",
           "character.read",
           "outline.read",
@@ -1103,9 +1104,10 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "writer-sub",
-        count: 36,
+        count: 37,
         mustContain: [
           "workflow.next",
+          "workflow.settle_arc",
           "foreshadowing.list",
           "character.read",
           "outline.read",
@@ -1134,9 +1136,10 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       },
       {
         profile: "architect",
-        count: 28,
+        count: 29,
         mustContain: [
           "workflow.next",
+          "workflow.settle_arc",
           "foreshadowing.list",
           "character.read",
           "outline.read",

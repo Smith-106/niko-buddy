@@ -783,6 +783,35 @@ describe("runCanonDualWriteHook（单点双写钩子）", () => {
     expect(deps.writeCanon).toHaveBeenCalled()
   })
 
+  it("Ch2+ 老项目无 status.json 时，双写晋升传 createIfMissing: true 自动初始化 canon_migration=dual（TASK-003）", async () => {
+    const writtenFiles = new Map<string, string>()
+    fsMocks.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
+      writtenFiles.set(String(path), String(content))
+    })
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      const p = String(path)
+      if (writtenFiles.has(p)) return writtenFiles.get(p)!
+      if (p.endsWith(".wiki-patch.json")) return JSON.stringify({ sharedWiki: true, entries: [] })
+      throw new Error("ENOENT: no such file or directory")
+    })
+
+    const ch2Snap: ChapterSnapshot = {
+      ...snapshotWithFacts(["林澈突破筑基期"]),
+      chapterNumber: 2,
+      chapterId: "chapter-2",
+    }
+    const deps = makeDeps()
+    const outcome = await runCanonDualWriteHookOutcome(deps, PROJECT, { chapter_status: "final" }, ch2Snap, 99_999)
+    expect(outcome.status).toBe("completed")
+
+    const statusRaw = writtenFiles.get("E:/Novel/.novel/status.json")
+    expect(statusRaw).toBeDefined()
+    const parsed = JSON.parse(statusRaw!) as { canon_migration?: string; status?: string; draft?: { draft_status?: string } }
+    expect(parsed.canon_migration).toBe("dual")
+    expect(parsed.status).toBe("completed")
+    expect(parsed.draft?.draft_status).toBe("pending")
+  })
+
   it("shadowWriteCanon 抛非 Error → String(err) 兜底，仍非致命不阻断", async () => {
     const deps = makeDeps({
       writeCanon: vi.fn(async () => ({ ok: false, error: "canon boom" })),

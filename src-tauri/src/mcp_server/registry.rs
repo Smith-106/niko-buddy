@@ -19,10 +19,10 @@ impl ToolProfile {
     /// 判断某个工具名是否在当前 Profile 下可见、可调。
     ///
     /// 与 `SessionScope` 取交集：
-    /// - `FullLegacy`：全部 50 个已注册工具；
-    /// - `WriterSub`（36 个）：零 LLM 读写原语 + Draft-first 写工具 + 6 个零 LLM 规划/治理写工具，隐藏全部内部 API LLM 管线与全量直写工具；
+    /// - `FullLegacy`：全部 51 个已注册工具；
+    /// - `WriterSub`（37 个）：零 LLM 读写原语 + Draft-first 写工具 + 7 个零 LLM 规划/治理与结算写工具，隐藏全部内部 API LLM 管线与全量直写工具；
     /// - `Reviewer`（26 个）：25 个全只读工具 + `draft.record_review`（仅记录审校门控，禁止正文/规划写与 accept）；
-    /// - `Architect`（28 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划与长篇健康诊断，不含正文写入、草稿修审、行级草稿比对与风格范例工具。
+    /// - `Architect`（29 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划、弧末结算与长篇健康诊断，不含正文写入、草稿修审、行级草稿比对与风格范例工具。
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::FullLegacy => true,
@@ -64,6 +64,7 @@ impl ToolProfile {
                     | "compass.update"
                     | "foreshadowing.upsert"
                     | "subplot.upsert"
+                    | "workflow.settle_arc"
             ),
             Self::Reviewer => matches!(
                 tool_name,
@@ -124,6 +125,7 @@ impl ToolProfile {
                     | "compass.update"
                     | "foreshadowing.upsert"
                     | "subplot.upsert"
+                    | "workflow.settle_arc"
             ),
         }
     }
@@ -321,6 +323,15 @@ impl ToolProfile {
                     "project.state",
                 ],
                 "Planning ledger mutations are hidden in the read-only reviewer profile. Inspect foreshadowing, compass, and subplot health via foreshadowing.list, audit.longform_health, rules.get, and project.state, or switch session to architect/writer-sub.",
+            ),
+            "workflow.settle_arc" => (
+                &[
+                    "workflow.next",
+                    "outline.read",
+                    "foreshadowing.list",
+                    "audit.longform_health",
+                ],
+                "Arc settlement mutations are hidden in the read-only reviewer profile. Inspect arc readiness and summaries via workflow.next, outline.read, foreshadowing.list, and audit.longform_health, or switch session to writer-sub/architect.",
             ),
             "context.inspect" | "draft.read" | "gate.check_mechanical" => (
                 &[
@@ -620,7 +631,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 50, "全量注册表应保持 50 个工具");
+        assert_eq!(reg.len(), 51, "全量注册表应保持 51 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -631,16 +642,16 @@ mod tests {
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
         assert_eq!(full_read.len(), 28);
         assert_eq!(full_settings.len(), 29);
-        assert_eq!(full_project.len(), 46);
-        assert_eq!(full_auto.len(), 47);
-        assert_eq!(full_all.len(), 50);
+        assert_eq!(full_project.len(), 47);
+        assert_eq!(full_auto.len(), 48);
+        assert_eq!(full_all.len(), 51);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
         assert_eq!(writer_read.len(), 25);
-        assert_eq!(writer_full.len(), 36);
+        assert_eq!(writer_full.len(), 37);
         assert_eq!(
             writer_full, writer_proj,
             "WriterSub 即使在 Full scope 下也不得暴露任何 Full 专属工具或 Settings 工具"
@@ -678,7 +689,7 @@ mod tests {
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
         assert_eq!(architect_read.len(), 20);
-        assert_eq!(architect_full.len(), 28);
+        assert_eq!(architect_full.len(), 29);
         assert_eq!(architect_full, architect_proj);
 
         // 单调子集不变量：任意 (scope, profile) 必为 names_visible_to(scope) 子集，且 list_for 与 names_visible_to_profile 1:1 对齐。
@@ -838,6 +849,7 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
         ] {
             assert!(ToolProfile::WriterSub.allows(planning_write));
             assert!(ToolProfile::Architect.allows(planning_write));

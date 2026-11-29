@@ -84,16 +84,16 @@ const ANTIGRAVITY_PROFILE_META: Record<
   { toolCount: number; descKey: string; descFallback: string }
 > = {
   "full-legacy": {
-    toolCount: 50,
+    toolCount: 51,
     descKey: "settings.sections.externalControl.antigravityProfileDescFullLegacy",
     descFallback:
-      "Full legacy profile: exposes all 50 registered tools (including internal API pipelines, zero-LLM atomic read & health tools workflow.next, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus draft.patch / draft.record_review and planning writes).",
+      "Full legacy profile: exposes all 51 registered tools (including internal API pipelines, zero-LLM atomic read & health tools workflow.next, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus draft.patch / draft.record_review, workflow.settle_arc, and planning writes).",
   },
   "writer-sub": {
-    toolCount: 36,
+    toolCount: 37,
     descKey: "settings.sections.externalControl.antigravityProfileDescWriterSub",
     descFallback:
-      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 36 tools — includes workflow.next, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus draft-safe writes chapter.write, draft.patch, draft.record_review, outline.write, character.upsert, and zero-LLM planning writes.",
+      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 37 tools — includes workflow.next, workflow.settle_arc, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus draft-safe writes chapter.write, draft.patch, draft.record_review, outline.write, character.upsert, and zero-LLM planning writes.",
   },
   reviewer: {
     toolCount: 26,
@@ -102,10 +102,10 @@ const ANTIGRAVITY_PROFILE_META: Record<
       "Reviewer profile: 25 read-only tools + draft.record_review (26 tools total) for isolated review — includes workflow.next, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, and draft.record_review (persists gate verdicts pending -> ready only; never accepts or writes prose/plans).",
   },
   architect: {
-    toolCount: 28,
+    toolCount: 29,
     descKey: "settings.sections.externalControl.antigravityProfileDescArchitect",
     descFallback:
-      "Architect / outline profile: focused on book setup and arc planning (28 tools) — includes workflow.next, director.check, audit.longform_health, context.prepare_write, foreshadowing.list, character.read, outline.read, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
+      "Architect / outline profile: focused on book setup and arc planning (29 tools) — includes workflow.next, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, foreshadowing.list, character.read, outline.read, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
   },
 }
 
@@ -818,22 +818,22 @@ export function ExternalControlSection() {
           >
             <option value="full-legacy">
               {t("settings.sections.externalControl.antigravityProfileFullLegacy", {
-                defaultValue: "Full legacy (50 tools · bare URL, no ?profile)",
+                defaultValue: "Full legacy (51 tools · bare URL, no ?profile)",
               })}
             </option>
             <option value="writer-sub">
               {t("settings.sections.externalControl.antigravityProfileWriterSub", {
-                defaultValue: "Recommended: Writer compact (36 tools · ?profile=writer-sub)",
+                defaultValue: "Recommended: Writer compact (37 tools · ?profile=writer-sub)",
               })}
             </option>
             <option value="reviewer">
               {t("settings.sections.externalControl.antigravityProfileReviewer", {
-                defaultValue: "Reviewer read-only (25 tools · ?profile=reviewer)",
+                defaultValue: "Reviewer (26 tools · ?profile=reviewer)",
               })}
             </option>
             <option value="architect">
               {t("settings.sections.externalControl.antigravityProfileArchitect", {
-                defaultValue: "Architect / outline (28 tools · ?profile=architect)",
+                defaultValue: "Architect / outline (29 tools · ?profile=architect)",
               })}
             </option>
           </select>
