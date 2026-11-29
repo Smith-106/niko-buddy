@@ -5,7 +5,7 @@ compatibility_date = "2024-12-01"
 [[d1_databases]]
 binding = "DB"
 database_name = "qmai-analytics-db"
-database_id = "884bb0bb-c024-4cff-b062-b3b4e783a5cf"
+database_id = "fc75b68d-c1cc-4f6a-82cf-2cdf69cd2670"
 
 [triggers]
 crons = ["0 * * * *"]
