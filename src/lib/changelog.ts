@@ -15,6 +15,29 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.37.1（2026-11-29）：Fix-Forward 便携版整目录 ZIP 的 pdfium.dll 路径回退修复与三阶段收口发布。
+    version: "2.37.1",
+    date: "2026-11-29",
+    highlights: {
+      en: [
+        "Fixed the Windows CI portable zip pdfium/pdfium.dll fallback path in build-portable.mjs so full-directory archives (niko-buddy_2.37.1_windows_X64_portable.zip) bundle niko-buddy.exe, pdfium/pdfium.dll, skills/, and version-info.json reliably, paired with SOCKS5-safe analytics-worker deploy verification and automated README/download doc sync.",
+        "Consolidated single-trunk development by merging the WeKnora three-library read-only MCP bridge and 99 SkillHub craft/character skill routes without conflict, unifying BookRules into book-rules.ts with CanonEditor, landing CraftPresets, tiered De-AI overrides, the pure-runtime skill resolver, and context replay diagnostics, while formally archiving read-only niko-studio/.",
+        "Unlocked Wave 1.2 production prompt caching and review efficiency: threaded per-project/chapter promptCacheKey across production calls, moved volatile deep-chapter prefixes and runner.ts task contracts into the first user message with multi-turn tail breakpoints (BP4), enabled concurrent read-only tool scheduling, and compressed six-dimension literary review from 13 calls down to 7 structured JSON calls sharing a common cache prefix.",
+        "Completed 100-chapter memory and Rust Canon read integration by exposing Rust CanonSearch and CanonQueryCache to context-engine, triggering controlled activateCanonDualMigration automatically during import and initialization, and adding domain-level memory retention for narrative-state, story-compass, and subplot-board.",
+        "Delivered Writer Mode and Advanced Mode view layering (exposing 6 core creative entries by default and consolidating control-plane concepts), collapsed the 6-tier antigravity-acp-view.tsx ops bar into a connection status capsule with non-technical UI copy, eliminated duplicate R2-001 error prefixes, and closed the in-place generate -> gate -> accept chapter loop inside the right-side editor dock.",
+        "Hardened desktop reliability with a 7/7 passing Windows WebView2 + Rust IPC smoke E2E suite (desktop-smoke-windows), zeroed all 72 exhaustive-deps lint warnings under --max-warnings=0, upgraded zip 9 and calamine 0.38 with CI cargo-audit, trimmed unwired module-atlas entries (217 -> 94), and shipped the non-programmer author cold-start UAT kit alongside the honest Track L9 freeze notice.",
+      ],
+      zh: [
+        "修复便携版整目录 ZIP 路径回退与发版文档对齐：在 build-portable.mjs 中补齐 src-tauri/pdfium/pdfium.dll 仓库路径回退以完整打包 niko-buddy_2.37.1_windows_X64_portable.zip（含 niko-buddy.exe、pdfium/pdfium.dll、skills/ 与 version-info.json），对齐 analytics-worker 现网域名及一键部署验收套件，并将 README.md 与文档站 download.md 纳入版本自动门禁。",
+        "单主干收口与创作能力基座整合：零冲突合入 WeKnora 三库只读 MCP 桥接器与 99 项 SkillHub 写作/角色技能路由；统一 BookRules 至 book-rules.ts 单一真源并接入 CanonEditor，合入流派工艺预设（CraftPreset）、分级去 AI 覆写、纯运行时技能解析器与上下文诊断回放，同时正式归档只读 niko-studio/。",
+        "Wave 1.2 真实 Cache 命中释放与审查降本增效：生产链路按项目与章节透传 promptCacheKey，深章易变上下文与 runner.ts 任务契约下沉首条用户消息并补齐多轮尾断点 BP4，对只读工具启用并发调度；将六维文学审查由 13 次串行调用压缩为 7 次单步结构化 JSON 并对齐共享缓存前缀。",
+        "百章记忆与 Rust Canon 读链贯通：向 context-engine 暴露 Rust CanonSearch + CanonQueryCache 读链，导入与初始化流程自动触发受控 activateCanonDualMigration 双写迁移，并为 narrative-state、story-compass、subplot-board 补齐领域级 retain 留存。",
+        "产品减法、作家模式分层与原地定稿闭环：落地「作家模式 / 高级模式」视图分层（默认仅露出 6 个核心创作入口，收拢中控概念），将 antigravity-acp-view.tsx 6 层运维条折叠进连接状态胶囊并去工程术语，根治 R2-001 错误双前缀，在写作台右 Dock 原地闭合「生成草稿 → 门控复核 → 采纳定稿」。",
+        "真桌面 E2E、安全审计与作者冷启动包：在 Windows CI 落地 7/7 通过的真 Tauri WebView2 + Rust IPC 桌面冒烟 E2E（desktop-smoke-windows），清零全仓 72 条 exhaustive-deps 告警并锁定 --max-warnings=0，升级 zip 9 / calamine 0.38 并接入 CI cargo-audit，完成 module-atlas 未接线模块裁剪归档（217 -> 94），交付非程序员网文作者冷启动实测包与 Track L9 冻结说明。",
+      ],
+    },
+  },
+  {
     // 2.37.0（2026-11-29）：全线三阶段收口发布（便携版整目录 ZIP、单主干 WIP 合流、Wave 1.2 缓存/审查降本、Rust Canon 读链、作家模式大减法与原地定稿、真桌面 E2E 与作者冷启动套件）。
     version: "2.37.0",
     date: "2026-11-29",

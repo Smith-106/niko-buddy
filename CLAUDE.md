@@ -123,7 +123,7 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 
 ## 当前执行视图
 
-- **当前主干版本**：`v2.37.0`（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `src/lib/changelog.ts`、`CHANGELOG.md` 保持单源一致，由 `npm run consistency` 机械校验）。
+- **当前主干版本**：`v2.37.1`（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `src/lib/changelog.ts`、`CHANGELOG.md` 保持单源一致，由 `npm run consistency` 机械校验）。
 - 近期版本演进（`v2.29.0`–`v2.36.0`）与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；路线与交付归档见 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`。
 
 ## 验收与证据

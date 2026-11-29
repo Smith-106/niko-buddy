@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.37.0-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.37.1-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
@@ -23,11 +23,11 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.37.0（2026-11-29 发布，当前主干版本）
+## v2.37.1（2026-11-29 发布，当前主干版本）
 
-**当前主干版本（2026-11-29 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.37.0_windows_X64.exe`、便携版 `niko-buddy_2.37.0_windows_X64_portable.zip`）。
+**当前主干版本（2026-11-29 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.37.1_windows_X64.exe`、便携版 `niko-buddy_2.37.1_windows_X64_portable.zip`）。
 
-- 便携版整目录打包、反馈域对齐与发版文档自动同步：Windows 便携版升级为含 niko-buddy.exe、pdfium/pdfium.dll、skills/ 与 version-info.json 的整目录 ZIP（niko-buddy_2.37.0_windows_X64_portable.zip），对齐 analytics-worker 现网域名与防 SOCKS5 代理崩溃的一键部署验收脚本及手动工作流，并通过 sync-release-docs.mjs 将 README.md 与文档站 download.md 纳入版本一致性机械门禁。
+- 修复便携版整目录 ZIP 路径回退与发版文档对齐：在 build-portable.mjs 中补齐 src-tauri/pdfium/pdfium.dll 仓库路径回退以完整打包 niko-buddy_2.37.1_windows_X64_portable.zip（含 niko-buddy.exe、pdfium/pdfium.dll、skills/ 与 version-info.json），对齐 analytics-worker 现网域名及一键部署验收套件，并将 README.md 与文档站 download.md 纳入版本自动门禁。
 - 单主干收口与创作能力基座整合：零冲突合入 WeKnora 三库只读 MCP 桥接器与 99 项 SkillHub 写作/角色技能路由；统一 BookRules 至 book-rules.ts 单一真源并接入 CanonEditor，合入流派工艺预设（CraftPreset）、分级去 AI 覆写、纯运行时技能解析器与上下文诊断回放，同时正式归档只读 niko-studio/。
 - Wave 1.2 真实 Cache 命中释放与审查降本增效：生产链路按项目与章节透传 promptCacheKey，深章易变上下文与 runner.ts 任务契约下沉首条用户消息并补齐多轮尾断点 BP4，对只读工具启用并发调度；将六维文学审查由 13 次串行调用压缩为 7 次单步结构化 JSON 并对齐共享缓存前缀。
 - 百章记忆与 Rust Canon 读链贯通：向 context-engine 暴露 Rust CanonSearch + CanonQueryCache 读链，导入与初始化流程自动触发受控 activateCanonDualMigration 双写迁移，并为 narrative-state、story-compass、subplot-board 补齐领域级 retain 留存。

@@ -8,16 +8,16 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.37.0**（2026-11-29 发布 —— **当前版本，GitHub Releases**）
+**v2.37.1**（2026-11-29 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.37.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.37.0) 获取 Windows x64 构建资产：
-  - 安装包：`niko-buddy_2.37.0_windows_X64.exe`（配签名 `niko-buddy_2.37.0_windows_X64.exe.sig`）
-  - 便携版：`niko-buddy_2.37.0_windows_X64_portable.zip`
+- 前往 [GitHub Releases v2.37.1](https://github.com/Smith-106/niko-buddy/releases/tag/v2.37.1) 获取 Windows x64 构建资产：
+  - 安装包：`niko-buddy_2.37.1_windows_X64.exe`（配签名 `niko-buddy_2.37.1_windows_X64.exe.sig`）
+  - 便携版：`niko-buddy_2.37.1_windows_X64_portable.zip`
   - 自动更新清单：`latest.json`
 
-### v2.37.0 更新要点
+### v2.37.1 更新要点
 
-- 便携版整目录打包、反馈域对齐与发版文档自动同步：Windows 便携版升级为含 niko-buddy.exe、pdfium/pdfium.dll、skills/ 与 version-info.json 的整目录 ZIP（niko-buddy_2.37.0_windows_X64_portable.zip），对齐 analytics-worker 现网域名与防 SOCKS5 代理崩溃的一键部署验收脚本及手动工作流，并通过 sync-release-docs.mjs 将 README.md 与文档站 download.md 纳入版本一致性机械门禁。
+- 修复便携版整目录 ZIP 路径回退与发版文档对齐：在 build-portable.mjs 中补齐 src-tauri/pdfium/pdfium.dll 仓库路径回退以完整打包 niko-buddy_2.37.1_windows_X64_portable.zip（含 niko-buddy.exe、pdfium/pdfium.dll、skills/ 与 version-info.json），对齐 analytics-worker 现网域名及一键部署验收套件，并将 README.md 与文档站 download.md 纳入版本自动门禁。
 - 单主干收口与创作能力基座整合：零冲突合入 WeKnora 三库只读 MCP 桥接器与 99 项 SkillHub 写作/角色技能路由；统一 BookRules 至 book-rules.ts 单一真源并接入 CanonEditor，合入流派工艺预设（CraftPreset）、分级去 AI 覆写、纯运行时技能解析器与上下文诊断回放，同时正式归档只读 niko-studio/。
 - Wave 1.2 真实 Cache 命中释放与审查降本增效：生产链路按项目与章节透传 promptCacheKey，深章易变上下文与 runner.ts 任务契约下沉首条用户消息并补齐多轮尾断点 BP4，对只读工具启用并发调度；将六维文学审查由 13 次串行调用压缩为 7 次单步结构化 JSON 并对齐共享缓存前缀。
 - 百章记忆与 Rust Canon 读链贯通：向 context-engine 暴露 Rust CanonSearch + CanonQueryCache 读链，导入与初始化流程自动触发受控 activateCanonDualMigration 双写迁移，并为 narrative-state、story-compass、subplot-board 补齐领域级 retain 留存。
@@ -486,13 +486,13 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.37.0**（2026-11-29 发布）。
+当前版本为 **v2.37.1**（2026-11-29 发布）。
 
-下载 [`niko-buddy_2.37.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.37.0/niko-buddy_2.37.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.37.1_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.37.1/niko-buddy_2.37.1_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.37.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.37.0/niko-buddy_2.37.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.37.1_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.37.1/niko-buddy_2.37.1_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 <!-- release-sync:assets:end -->
 
 ## 系统要求

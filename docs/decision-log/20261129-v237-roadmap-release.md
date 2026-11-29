@@ -23,3 +23,9 @@
 - **人工收口待办**：因本机无 Cloudflare 登录会话且仓库 Secret 尚未配置 `CLOUDFLARE_API_TOKEN`，现网 `https://niko-buddy-analytics.niko-buddy.workers.dev/health` 仍待授权账户执行以下任一路径完成真实上线：
   1. 本机运行 `cd analytics-worker && npx wrangler login && npm run deploy:verify -- --smoke-feedback`；
   2. 在 GitHub `Settings -> Secrets and variables -> Actions` 配置 `CLOUDFLARE_API_TOKEN` 后手动触发 `Actions -> Deploy Analytics Worker`。
+
+## 四、`v2.37.0` CI 阻断与 `v2.37.1` Fix-Forward 记录
+
+- **`v2.37.0`（`build.yml #46228450755`）**：`Release CI Gate` 全绿，`Verify protoc`、`Build signed Tauri app`（`WINDOWS_RELEASE_TAURI_KEY` 签名）及 `Prepare Windows updater manifest` 均通过，仅在 `Build Windows portable` 阶段报 `缺少必需文件/目录 pdfium/pdfium.dll` 中止，未创建 Draft 与 Release。
+- **根因**：Windows CI 的 `npx tauri build --bundles nsis` 直接将受版本控制的 `src-tauri/pdfium/pdfium.dll` 打入安装包，未在 `src-tauri/target/release/pdfium/pdfium.dll` 生成副本；`scripts/build-portable.mjs` 原先仅查找 target profile 目录。
+- **Fix-Forward 处理**：遵循 `RELEASING.md`「禁止删除/移动已推送 tag，构建失败不发布」，保留 `v2.37.0` 原状留痕，在 `release/v2.37.1` 为 `resolvePortableSources` 补充 `src-tauri/pdfium/pdfium.dll` 仓库兜底并升号 `v2.37.1` 重新触发签名发布流程（先发 `prerelease`）。
