@@ -1,4 +1,5 @@
 {
+  "identifier": "com.niko-buddy.smoke-test",
   "app": {
     "withGlobalTauri": true,
     "security": {
