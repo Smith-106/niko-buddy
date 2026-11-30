@@ -183,8 +183,9 @@ pub fn run() {
             let trusted_workspaces = match app.path().app_data_dir() {
                 Ok(dir) => {
                     let store_path = dir.join("trusted-workspaces.json");
-                    match mcp_server::trusted_workspaces::TrustedWorkspacesStore::load_or_new(
+                    match mcp_server::trusted_workspaces::TrustedWorkspacesStore::load_or_new_with_protected_dirs(
                         store_path,
+                        vec![dir.clone()],
                     ) {
                         Ok(store) => std::sync::Arc::new(store),
                         Err(e) => {

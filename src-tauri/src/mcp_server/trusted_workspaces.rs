@@ -145,6 +145,139 @@ fn is_component_prefix_path(root: &Path, candidate: &Path) -> Result<bool, Strin
     Ok(is_components_prefix(&root_comps, &cand_comps))
 }
 
+fn is_sensitive_credential_segment(seg: &str) -> bool {
+    matches!(
+        seg.to_ascii_lowercase().as_str(),
+        ".ssh" | ".gnupg" | ".aws" | ".kube" | ".gemini"
+    )
+}
+
+fn assert_not_sensitive_system_or_credential_dir(
+    comps: &[NormComponent],
+    raw_display: &str,
+) -> Result<(), String> {
+    for (idx, comp) in comps.iter().enumerate() {
+        if let NormComponent::Normal(seg) = comp {
+            if is_sensitive_credential_segment(seg) {
+                return Err(format!(
+                    "Refusing credential directory '{seg}' as trusted workspace: '{raw_display}'"
+                ));
+            }
+            if seg.eq_ignore_ascii_case(".config") {
+                if let Some(NormComponent::Normal(next)) = comps.get(idx + 1) {
+                    if next.eq_ignore_ascii_case("gh") {
+                        return Err(format!(
+                            "Refusing credential directory '.config/gh' as trusted workspace: '{raw_display}'"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    // Windows 操作系统关键目录（保留 C:\Users 与 %TEMP% 以便用户项目与烟测正常运行）
+    if matches!(comps.first(), Some(NormComponent::Prefix(_)))
+        && matches!(comps.get(1), Some(NormComponent::Root))
+    {
+        if let Some(NormComponent::Normal(first)) = comps.get(2) {
+            if matches!(
+                first.to_ascii_lowercase().as_str(),
+                "windows"
+                    | "program files"
+                    | "program files (x86)"
+                    | "programdata"
+                    | "system volume information"
+                    | "$recycle.bin"
+                    | "recovery"
+            ) {
+                return Err(format!(
+                    "Refusing Windows OS directory '{first}' as trusted workspace: '{raw_display}'"
+                ));
+            }
+        }
+    }
+
+    // POSIX 操作系统关键目录（保留 /tmp、/var/tmp、/var/folders 与 /private/var/folders）
+    if matches!(comps.first(), Some(NormComponent::Root)) {
+        if let Some(NormComponent::Normal(first)) = comps.get(1) {
+            let first_lower = first.to_ascii_lowercase();
+            if matches!(
+                first_lower.as_str(),
+                "etc"
+                    | "usr"
+                    | "bin"
+                    | "sbin"
+                    | "lib"
+                    | "lib64"
+                    | "proc"
+                    | "sys"
+                    | "dev"
+                    | "boot"
+                    | "root"
+                    | "system"
+                    | "library"
+                    | "applications"
+            ) {
+                return Err(format!(
+                    "Refusing OS directory '/{first}' as trusted workspace: '{raw_display}'"
+                ));
+            }
+            if first_lower == "var" {
+                match comps.get(2) {
+                    None => {
+                        return Err(format!(
+                            "Refusing OS directory '/var' as trusted workspace: '{raw_display}'"
+                        ));
+                    }
+                    Some(NormComponent::Normal(second))
+                        if matches!(
+                            second.to_ascii_lowercase().as_str(),
+                            "log" | "lib" | "run" | "db"
+                        ) =>
+                    {
+                        return Err(format!(
+                            "Refusing OS directory '/var/{second}' as trusted workspace: '{raw_display}'"
+                        ));
+                    }
+                    _ => {}
+                }
+            }
+            if first_lower == "private" {
+                if let Some(NormComponent::Normal(second)) = comps.get(2) {
+                    let second_lower = second.to_ascii_lowercase();
+                    if second_lower == "etc" {
+                        return Err(format!(
+                            "Refusing OS directory '/private/etc' as trusted workspace: '{raw_display}'"
+                        ));
+                    }
+                    if second_lower == "var" {
+                        match comps.get(3) {
+                            None => {
+                                return Err(format!(
+                                    "Refusing OS directory '/private/var' as trusted workspace: '{raw_display}'"
+                                ));
+                            }
+                            Some(NormComponent::Normal(third))
+                                if matches!(
+                                    third.to_ascii_lowercase().as_str(),
+                                    "log" | "lib" | "run" | "db"
+                                ) =>
+                            {
+                                return Err(format!(
+                                    "Refusing OS directory '/private/var/{third}' as trusted workspace: '{raw_display}'"
+                                ));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
 pub(crate) fn validate_basic_absolute_dir_syntax(raw: &str) -> Result<PathBuf, String> {
     if raw.chars().any(|c| c == '\0' || c.is_control()) {
         return Err("Trusted workspace path must not contain control or NUL characters".to_string());
@@ -185,6 +318,7 @@ pub(crate) fn validate_basic_absolute_dir_syntax(raw: &str) -> Result<PathBuf, S
             "Refusing filesystem or drive root as trusted workspace: '{trimmed}'"
         ));
     }
+    assert_not_sensitive_system_or_credential_dir(&comps, trimmed)?;
 
     Ok(strip_trailing_entry_traversal(raw_path))
 }
@@ -243,10 +377,37 @@ fn canonicalize_existing_safe_dir(raw: &str) -> Result<(PathBuf, Vec<NormCompone
             display_path.display()
         ));
     }
+    assert_not_sensitive_system_or_credential_dir(&comps, &display_path.to_string_lossy())?;
     Ok((display_path, comps))
 }
 
-fn deduplicate_loaded_roots(raw_roots: Vec<String>) -> Vec<String> {
+fn normalize_protected_dirs(protected_dirs: &[PathBuf]) -> Vec<Vec<NormComponent>> {
+    let mut keys = Vec::new();
+    for dir in protected_dirs {
+        let raw = dir.to_string_lossy();
+        let key = match canonicalize_existing_safe_dir(&raw) {
+            Ok((_, k)) => Ok(k),
+            Err(_) => normalize_components(&strip_verbatim_prefix(dir)),
+        };
+        if let Ok(k) = key {
+            if has_normal_component(&k) && !keys.iter().any(|existing| existing == &k) {
+                keys.push(k);
+            }
+        }
+    }
+    keys
+}
+
+fn has_protected_dir_conflict(protected_keys: &[Vec<NormComponent>], target_key: &[NormComponent]) -> bool {
+    protected_keys.iter().any(|protected| {
+        is_components_prefix(protected, target_key) || is_components_prefix(target_key, protected)
+    })
+}
+
+fn deduplicate_loaded_roots(
+    raw_roots: Vec<String>,
+    protected_dirs: &[Vec<NormComponent>],
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut seen_keys: Vec<Vec<NormComponent>> = Vec::new();
 
@@ -256,7 +417,9 @@ fn deduplicate_loaded_roots(raw_roots: Vec<String>) -> Vec<String> {
         };
         match canonicalize_existing_safe_dir(&entry) {
             Ok((canon_path, key)) => {
-                if !seen_keys.iter().any(|existing| existing == &key) {
+                if !has_protected_dir_conflict(protected_dirs, &key)
+                    && !seen_keys.iter().any(|existing| existing == &key)
+                {
                     seen_keys.push(key);
                     out.push(clean_display_path(&canon_path));
                 }
@@ -268,6 +431,7 @@ fn deduplicate_loaded_roots(raw_roots: Vec<String>) -> Vec<String> {
                     Err(e) if e.kind() == ErrorKind::NotFound => {
                         if let Ok(key) = normalize_components(&stripped) {
                             if has_normal_component(&key)
+                                && !has_protected_dir_conflict(protected_dirs, &key)
                                 && !seen_keys.iter().any(|existing| existing == &key)
                             {
                                 seen_keys.push(key);
@@ -289,6 +453,7 @@ fn deduplicate_loaded_roots(raw_roots: Vec<String>) -> Vec<String> {
 pub struct TrustedWorkspacesStore {
     config_path: Option<PathBuf>,
     roots: Mutex<Vec<String>>,
+    protected_dirs: Vec<Vec<NormComponent>>,
 }
 
 impl TrustedWorkspacesStore {
@@ -297,15 +462,25 @@ impl TrustedWorkspacesStore {
         Self {
             config_path: None,
             roots: Mutex::new(Vec::new()),
+            protected_dirs: Vec::new(),
         }
     }
 
     /// 从指定 JSON 配置文件加载或初始化存储。
     pub fn load_or_new(config_path: PathBuf) -> Result<Self, String> {
+        Self::load_or_new_with_protected_dirs(config_path, Vec::new())
+    }
+
+    /// 从指定 JSON 配置文件加载或初始化存储，并屏蔽受保护的应用内部目录及其子/祖先范围。
+    pub fn load_or_new_with_protected_dirs(
+        config_path: PathBuf,
+        protected_dirs: Vec<PathBuf>,
+    ) -> Result<Self, String> {
         if config_path.as_os_str().is_empty() {
             return Err("Trusted workspaces config path must not be empty".to_string());
         }
         assert_no_symlink_or_reparse_in_scope(&config_path, None)?;
+        let protected_keys = normalize_protected_dirs(&protected_dirs);
 
         let roots = match fs::symlink_metadata(&config_path) {
             Ok(meta) => {
@@ -340,7 +515,7 @@ impl TrustedWorkspacesStore {
                         PersistedTrustedWorkspaces::Versioned(file) => file.roots,
                         PersistedTrustedWorkspaces::LegacyList(list) => list,
                     };
-                    deduplicate_loaded_roots(loaded)
+                    deduplicate_loaded_roots(loaded, &protected_keys)
                 }
             }
             Err(e) if e.kind() == ErrorKind::NotFound => Vec::new(),
@@ -355,7 +530,17 @@ impl TrustedWorkspacesStore {
         Ok(Self {
             config_path: Some(config_path),
             roots: Mutex::new(roots),
+            protected_dirs: protected_keys,
         })
+    }
+
+    fn assert_not_protected_dir(&self, target_key: &[NormComponent], display: &str) -> Result<(), String> {
+        if has_protected_dir_conflict(&self.protected_dirs, target_key) {
+            return Err(format!(
+                "Refusing protected application directory or encompassing ancestor as trusted workspace: '{display}'"
+            ));
+        }
+        Ok(())
     }
 
     /// 返回当前受信任根目录列表快照。
@@ -367,6 +552,7 @@ impl TrustedWorkspacesStore {
     pub fn add_root(&self, raw_path: &str) -> Result<Vec<String>, String> {
         let (canon_display, target_key) = canonicalize_existing_safe_dir(raw_path)?;
         let display_str = clean_display_path(&canon_display);
+        self.assert_not_protected_dir(&target_key, &display_str)?;
 
         let mut guard = self.lock_roots();
         let mut next = Vec::with_capacity(guard.len() + 1);
@@ -520,17 +706,25 @@ impl TrustedWorkspacesStore {
                 resolved.display()
             ));
         }
+        assert_not_sensitive_system_or_credential_dir(&cand_key, &resolved.to_string_lossy())?;
+        self.assert_not_protected_dir(&cand_key, &resolved.to_string_lossy())?;
 
         let roots_snapshot = self.get_roots();
         Ok(self.matches_verified_roots(&roots_snapshot, &cand_key))
     }
 
     fn matches_verified_roots(&self, roots_snapshot: &[String], cand_key: &[NormComponent]) -> bool {
+        if has_protected_dir_conflict(&self.protected_dirs, cand_key) {
+            return false;
+        }
         for root_entry in roots_snapshot {
             // 每次判定都对持久化的受信任根目录重新做安全校验（防落盘后被外部替换成 Junction/Symlink）。
             let Ok((_, root_key)) = canonicalize_existing_safe_dir(root_entry) else {
                 continue;
             };
+            if has_protected_dir_conflict(&self.protected_dirs, &root_key) {
+                continue;
+            }
             if is_components_prefix(&root_key, cand_key) {
                 return true;
             }
@@ -951,5 +1145,119 @@ mod tests {
             &real_a.to_string_lossy(),
             &format!("{}/../BookOne", real_a.to_string_lossy())
         ));
+    }
+
+    #[test]
+    fn rejects_sensitive_os_and_credential_directories() {
+        let win_system = vec![
+            NormComponent::Prefix("c:".to_string()),
+            NormComponent::Root,
+            NormComponent::Normal("Windows".to_string()),
+            NormComponent::Normal("System32".to_string()),
+        ];
+        assert!(assert_not_sensitive_system_or_credential_dir(&win_system, r"C:\Windows\System32").is_err());
+
+        let win_program_files = vec![
+            NormComponent::Prefix("c:".to_string()),
+            NormComponent::Root,
+            NormComponent::Normal("Program Files (x86)".to_string()),
+        ];
+        assert!(assert_not_sensitive_system_or_credential_dir(&win_program_files, r"C:\Program Files (x86)").is_err());
+
+        let win_user_temp = vec![
+            NormComponent::Prefix("c:".to_string()),
+            NormComponent::Root,
+            NormComponent::Normal("Users".to_string()),
+            NormComponent::Normal("niko".to_string()),
+            NormComponent::Normal("AppData".to_string()),
+            NormComponent::Normal("Local".to_string()),
+            NormComponent::Normal("Temp".to_string()),
+        ];
+        assert!(assert_not_sensitive_system_or_credential_dir(&win_user_temp, r"C:\Users\niko\AppData\Local\Temp").is_ok());
+
+        for posix in ["/etc", "/usr/local", "/System/Library", "/private/etc", "/var", "/var/log", "/private/var/db"] {
+            let comps: Vec<NormComponent> = std::iter::once(NormComponent::Root)
+                .chain(
+                    posix
+                        .split('/')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| NormComponent::Normal(s.to_string())),
+                )
+                .collect();
+            assert!(
+                assert_not_sensitive_system_or_credential_dir(&comps, posix).is_err(),
+                "expected POSIX OS dir '{posix}' to be rejected"
+            );
+        }
+
+        for allowed in ["/tmp/work", "/var/tmp/smoke", "/var/folders/ab/c", "/private/var/folders/ab/c"] {
+            let comps: Vec<NormComponent> = std::iter::once(NormComponent::Root)
+                .chain(
+                    allowed
+                        .split('/')
+                        .filter(|s| !s.is_empty())
+                        .map(|s| NormComponent::Normal(s.to_string())),
+                )
+                .collect();
+            assert!(
+                assert_not_sensitive_system_or_credential_dir(&comps, allowed).is_ok(),
+                "expected temp/workspace dir '{allowed}' to stay allowed"
+            );
+        }
+
+        let tmp = TempDir::new("cred-block");
+        for seg in [".ssh", ".gnupg", ".aws", ".kube", ".gemini"] {
+            let dir = tmp.path().join("home").join(seg);
+            fs::create_dir_all(&dir).unwrap();
+            let err = TrustedWorkspacesStore::in_memory()
+                .add_root(&dir.to_string_lossy())
+                .unwrap_err();
+            assert!(err.contains(seg), "expected '{seg}' in error: {err}");
+        }
+        let gh_dir = tmp.path().join("home").join(".config").join("gh");
+        fs::create_dir_all(&gh_dir).unwrap();
+        let gh_err = TrustedWorkspacesStore::in_memory()
+            .add_root(&gh_dir.to_string_lossy())
+            .unwrap_err();
+        assert!(gh_err.contains(".config/gh"), "expected '.config/gh' in error: {gh_err}");
+    }
+
+    #[test]
+    fn protected_app_data_dir_blocks_self_child_ancestor_and_strips_on_load() {
+        let tmp = TempDir::new("protected-dirs");
+        let app_root = tmp.path().join("outer").join("app_data");
+        let app_child = app_root.join("plugins");
+        let ancestor = tmp.path().join("outer");
+        let sibling_workspace = tmp.path().join("outer_workspace").join("books");
+        fs::create_dir_all(&app_child).unwrap();
+        fs::create_dir_all(&sibling_workspace).unwrap();
+
+        let config_file = app_root.join("trusted-workspaces.json");
+        let preseeded = serde_json::json!({
+            "version": 1,
+            "roots": [
+                app_root.to_string_lossy(),
+                app_child.to_string_lossy(),
+                ancestor.to_string_lossy(),
+                sibling_workspace.to_string_lossy(),
+            ]
+        });
+        fs::write(&config_file, serde_json::to_string_pretty(&preseeded).unwrap()).unwrap();
+
+        let store = TrustedWorkspacesStore::load_or_new_with_protected_dirs(
+            config_file,
+            vec![app_root.clone()],
+        )
+        .unwrap();
+
+        // 从持久化加载时自动剥离受保护目录及其子目录/祖先目录，仅保留安全同级工作区
+        assert_eq!(store.get_roots().len(), 1);
+        assert!(store.is_path_trusted_or_child(&sibling_workspace).unwrap());
+        assert!(!store.is_path_trusted_or_child(&app_root).unwrap());
+
+        for blocked in [&app_root, &app_child, &ancestor] {
+            let err = store.add_root(&blocked.to_string_lossy()).unwrap_err();
+            assert!(err.contains("protected application directory"), "unexpected: {err}");
+        }
     }
 }
