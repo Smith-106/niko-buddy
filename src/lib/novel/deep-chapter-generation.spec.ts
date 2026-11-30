@@ -5860,3 +5860,208 @@ describe("R2-W05 & R2-W03：StateDelta 真阻断 / 容错损坏 JSON / Stage 6.6
     expect(calls[calls.length - 1]).toEqual({ model: "polish-slot-model", temperature: 0.6 })
   })
 })
+
+describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", () => {
+  it("Stage 7.6 终稿复核通过时执行 runSixDimensionReview、更新 dimensionResults 并写入 onCheckpoint", async () => {
+    const draft = chapterText("阶段4稳妥初稿")
+    const polished = chapterText("阶段7去AI味终稿")
+    const stage4Dims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      consistency: {
+        dimensionKey: "consistency",
+        score: 86,
+        status: "pass",
+        summary: "stage4-dims",
+        thinking: "",
+        issues: [],
+      },
+    }
+    const stage76Dims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      consistency: {
+        dimensionKey: "consistency",
+        score: 96,
+        status: "pass",
+        summary: "stage76-dims-updated",
+        thinking: "",
+        issues: [],
+      },
+    }
+
+    const reviewChapter = vi.fn(async (
+      _projectPath: string,
+      _content: string,
+      _chapterNumber?: number,
+      options?: { onSemanticReviewCompleted?: () => void },
+    ) => {
+      options?.onSemanticReviewCompleted?.()
+      return []
+    })
+    const runSixDimensionReview = vi.fn(async (_args?: { chapterContent?: string }) =>
+      runSixDimensionReview.mock.calls.length === 1 ? stage4Dims : stage76Dims,
+    )
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(polished)
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(draft)
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+    const checkpoints: DeepChapterGenerationResumeCheckpoint[] = []
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      { onCheckpoint: (cp) => { checkpoints.push(cp) } },
+      deps,
+    )
+
+    expect(runSixDimensionReview).toHaveBeenCalledTimes(2)
+    expect(runSixDimensionReview.mock.calls[1]?.[0]?.chapterContent).toBe(polished)
+    expect(result.finalContent).toBe(polished)
+    expect(result.dimensionResults).toEqual(stage76Dims)
+    const lastCheckpoint = checkpoints[checkpoints.length - 1]
+    expect(lastCheckpoint?.semanticallyReviewedContent).toBe(polished)
+    expect(lastCheckpoint?.dimensionResults).toEqual(stage76Dims)
+  })
+
+  it("Stage 7.6 复核触发 ReviewParseError 时回滚至 stage45.dimensionResults 与 stage45.currentContent", async () => {
+    const draft = chapterText("阶段4稳妥初稿")
+    const polished = chapterText("阶段7去AI味损坏稿")
+    const stage4Dims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      consistency: {
+        dimensionKey: "consistency",
+        score: 91,
+        status: "pass",
+        summary: "stage4-baseline",
+        thinking: "",
+        issues: [],
+      },
+    }
+    const staleStage76Dims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      pacing: {
+        dimensionKey: "pacing",
+        score: 25,
+        status: "low",
+        summary: "corrupted-stage76-dims",
+        thinking: "",
+        issues: [],
+      },
+    }
+
+    let reviewCalls = 0
+    const reviewChapter = vi.fn(async (
+      _projectPath: string,
+      _content: string,
+      _chapterNumber?: number,
+      options?: { onSemanticReviewCompleted?: () => void },
+    ) => {
+      reviewCalls += 1
+      if (reviewCalls === 1) {
+        options?.onSemanticReviewCompleted?.()
+        return []
+      }
+      throw new ReviewParseError("broken-json", "unexpected token")
+    })
+    const runSixDimensionReview = vi.fn(async () =>
+      runSixDimensionReview.mock.calls.length === 1 ? stage4Dims : staleStage76Dims,
+    )
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(polished)
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(draft)
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+
+    expect(result.finalContent).toBe(draft)
+    expect(result.dimensionResults).toEqual(stage4Dims)
+  })
+
+  it("Stage 5 触发 ReviewParseError 进入 manualHandoff 时保留阶段4既有 dimensionResults", async () => {
+    const draft = chapterText("阶段4待人工接入初稿")
+    const stage4Dims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      character: {
+        dimensionKey: "character",
+        score: 88,
+        status: "pass",
+        summary: "stage4-dims-before-handoff",
+        thinking: "",
+        issues: [],
+      },
+    }
+    const blockingIssue: NovelReviewResult = {
+      severity: "error",
+      type: "plot",
+      message: "需要返修的阻塞剧情问题",
+      evidence: "阶段4待人工接入初稿",
+      relatedMemory: "",
+      suggestion: "调整关键冲突",
+    }
+
+    let reviewCalls = 0
+    const reviewChapter = vi.fn(async (
+      _projectPath: string,
+      _content: string,
+      _chapterNumber?: number,
+      options?: { onSemanticReviewCompleted?: () => void },
+    ) => {
+      reviewCalls += 1
+      if (reviewCalls === 1) {
+        options?.onSemanticReviewCompleted?.()
+        return [blockingIssue]
+      }
+      throw new ReviewParseError("broken-json", "stage5 parse failure")
+    })
+    const runSixDimensionReview = vi.fn(async () => stage4Dims)
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        if (prompt.includes("返修")) {
+          callbacks.onToken(chapterText("返修正文内容"))
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(draft)
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+
+    expect(result.manualReviewRequired).toBe(true)
+    expect(result.dimensionResults).toEqual(stage4Dims)
+  })
+})

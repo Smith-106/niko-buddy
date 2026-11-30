@@ -51,6 +51,10 @@ import type {
 import {
   runFullReviewWithSixDim,
 } from "./deep-chapter-review"
+import type {
+  DimensionReviewResult,
+  SixReviewDimensionKey,
+} from "./dimension-review-adapter"
 import {
   assertNotAborted,
   countChapterChars,
@@ -171,6 +175,8 @@ interface ReviewAndRepairResult {
   manualHandoff: boolean
   /** A01: 最后一次实跑语义审查时送审的确切正文；用于验证最终字节是否经审查。 */
   semanticallyReviewedContent?: string
+  /** DC-2 / W2-1: 最新六维评审结果映射，透传至阶段7.6及 status.json。 */
+  dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
 }
 
 export async function runReviewAndRepair(
@@ -205,6 +211,17 @@ export async function runReviewAndRepair(
   // 累积标记 (OR) 因 stage5.5 复审也可能触发, 任一命中即短路。
   let reviewParseFailedFlag = false
   let semanticallyReviewedContent: string | undefined
+  let latestDimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> | undefined =
+    resumeCheckpoint?.dimensionResults && Object.keys(resumeCheckpoint.dimensionResults).length > 0
+      ? resumeCheckpoint.dimensionResults
+      : undefined
+  const mergeLatestDimensionResults = (
+    next?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>,
+  ) => {
+    if (next && Object.keys(next).length > 0) {
+      latestDimensionResults = next
+    }
+  }
   if (!hasCheckpointReview(resumeCheckpoint) && !hasCheckpointRevision(resumeCheckpoint)) {
     if (!novelConfig.deepChapterReview) {
       if (initialStateDeltaResults.length > 0) {
@@ -237,6 +254,7 @@ export async function runReviewAndRepair(
       )
       const stage4ParseFailed = stage4.reviewParseFailed === true
       const stage4SemanticCompleted = !stage4ParseFailed && stage4.semanticReviewCompleted === true
+      mergeLatestDimensionResults(stage4.dimensionResults)
       semanticallyReviewedContent = stage4SemanticCompleted ? draftContent : undefined
       // R2-W05：将阶段3.7 StateDelta 轻检 findings 合并进 reviewResults / decisionGates（P0 consistency 门），
       // 确保 stateDeltaBlocksTrackA=true 产出的 error 真实阻断并进入返修链。
@@ -334,6 +352,7 @@ export async function runReviewAndRepair(
       )
       const stage55ParseFailed = stage55.reviewParseFailed === true
       const stage55SemanticCompleted = !stage55ParseFailed && stage55.semanticReviewCompleted === true
+      mergeLatestDimensionResults(stage55.dimensionResults)
       semanticallyReviewedContent = stage55SemanticCompleted ? currentContent : undefined
       const stage55StateDelta = recheckStateDelta ? await recheckStateDelta(currentContent) : []
       reviewResults = [
@@ -413,6 +432,7 @@ export async function runReviewAndRepair(
       revised,
       manualHandoff: true,
       semanticallyReviewedContent: undefined,
+      ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
     }
   }
 
@@ -427,6 +447,7 @@ export async function runReviewAndRepair(
       revised,
       manualHandoff: true,
       semanticallyReviewedContent: undefined,
+      ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
     }
   }
 
@@ -449,6 +470,7 @@ export async function runReviewAndRepair(
       taskBrief,
       draftContent,
       reviewResults,
+      ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
       currentContent,
       decisionGates,
       retryCount,
@@ -507,6 +529,7 @@ export async function runReviewAndRepair(
             currentContent,
             revised,
             manualHandoff: true,
+            ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
           }
         }
       } catch {
@@ -553,6 +576,7 @@ export async function runReviewAndRepair(
           currentContent,
           revised,
           manualHandoff: true,
+          ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
         }
       }
     }
@@ -591,6 +615,7 @@ export async function runReviewAndRepair(
         currentContent,
         revised,
         manualHandoff: true,
+        ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
       }
     }
 
@@ -739,6 +764,7 @@ export async function runReviewAndRepair(
       effectiveGenre,
       { novelConfig, llmConfig: input.llmConfig },
     )
+    mergeLatestDimensionResults(stage5.dimensionResults)
     const stage5StateDelta = recheckStateDelta ? await recheckStateDelta(currentContent) : []
     reviewResults = [
       ...stage5StateDelta,
@@ -776,6 +802,7 @@ export async function runReviewAndRepair(
         revised,
         manualHandoff: true,
         semanticallyReviewedContent: undefined,
+        ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
       }
     }
     const stage5SemanticCompleted = stage5.semanticReviewCompleted === true
@@ -1017,6 +1044,7 @@ export async function runReviewAndRepair(
                 revised = true
                 reviewResults = nextReviewResults
                 decisionGates = nextDecisionGates
+                mergeLatestDimensionResults(stage57.dimensionResults)
                 semanticallyReviewedContent = stage57SemanticCompleted ? currentContent : undefined
                 callbacks.onThinking?.(formatStageThinking(
                   "阶段5.7：Track B 多目标通过",
@@ -1026,7 +1054,7 @@ export async function runReviewAndRepair(
                   taskBrief,
                   draftContent,
                   reviewResults,
-                  dimensionResults: stage57.dimensionResults,
+                  dimensionResults: latestDimensionResults ?? stage57.dimensionResults,
                   currentContent,
                   revisionReviewPending: false,
                   decisionGates,
@@ -1063,5 +1091,6 @@ export async function runReviewAndRepair(
     revised,
     manualHandoff: false,
     semanticallyReviewedContent,
+    ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
   }
 }

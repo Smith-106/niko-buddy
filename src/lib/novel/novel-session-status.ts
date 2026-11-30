@@ -360,6 +360,8 @@ interface CompleteDeepChapterSessionInput extends DeepChapterSessionInput {
   contextUsage?: import("@/lib/context-usage").ContextUsage
   decisionGates?: DeepChapterDecisionGates
   finalConsistencyReviewed?: boolean
+  /** W2-1: 最终结果透传的六维评审映射（优先于 checkpoint/base）。 */
+  dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
 }
 
 interface PauseDeepChapterSessionInput extends DeepChapterSessionInput {
@@ -1796,7 +1798,7 @@ async function completeDeepChapterSessionWithinLock(
     // (was inlined ?? base.dimension_results; on fresh-base path the spread
     // yielded undefined and the checkpoint's 6-dim map was dropped on
     // completion — F-003 twin-path omission, now twin-safe via helper).
-    dimension_results: resolveDimensionResults(input.checkpoint, base),
+    dimension_results: resolveDimensionResults(input.checkpoint, base, input.dimensionResults),
     // Wave B: write ready + review queued (never blocks write/accept).
     review_job: markWriteReadyThenQueueReview(
       base.review_job,

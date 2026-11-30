@@ -90,8 +90,8 @@
   "orphan": 72,
   "specOnly": 72,
   "barrelOnly": 0,
-  "edges": 4908,
-  "loc": 329371
+  "edges": 4914,
+  "loc": 329597
  },
  "modules": [
   {
@@ -591,7 +591,7 @@
   {
    "p": "src/components/chat/chat-panel-continue-unfinished.ts",
    "s": 16,
-   "l": 582,
+   "l": 583,
    "r": true,
    "o": false,
    "x": false,
@@ -623,7 +623,7 @@
   {
    "p": "src/components/chat/chat-panel-deep-chapter.ts",
    "s": 16,
-   "l": 381,
+   "l": 382,
    "r": true,
    "o": false,
    "x": false,
@@ -8988,7 +8988,7 @@
   {
    "p": "src/lib/mcp/mechanical-gate.ts",
    "s": 18,
-   "l": 966,
+   "l": 938,
    "r": true,
    "o": false,
    "x": false,
@@ -9354,7 +9354,7 @@
   {
    "p": "src/lib/novel/anti-ai-candidate-pool.ts",
    "s": 7,
-   "l": 864,
+   "l": 915,
    "r": true,
    "o": false,
    "x": false,
@@ -10082,13 +10082,16 @@
   {
    "p": "src/lib/novel/book-rules.ts",
    "s": 18,
-   "l": 442,
+   "l": 536,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    4,
+    621,
     861,
+    886,
     1010
    ]
   },
@@ -12387,7 +12390,7 @@
   {
    "p": "src/lib/novel/deep-chapter-generation.ts",
    "s": 6,
-   "l": 1312,
+   "l": 1357,
    "r": true,
    "o": false,
    "x": false,
@@ -12483,7 +12486,7 @@
   {
    "p": "src/lib/novel/deep-chapter-review-repair.ts",
    "s": 10,
-   "l": 1068,
+   "l": 1097,
    "r": true,
    "o": false,
    "x": false,
@@ -12505,6 +12508,7 @@
     703,
     705,
     707,
+    715,
     730,
     790,
     795,
@@ -12523,7 +12527,7 @@
   {
    "p": "src/lib/novel/deep-chapter-review.ts",
    "s": 10,
-   "l": 223,
+   "l": 229,
    "r": true,
    "o": false,
    "x": false,
@@ -12531,6 +12535,7 @@
    "i": [
     463,
     510,
+    558,
     607,
     652,
     699,
@@ -14371,7 +14376,7 @@
   {
    "p": "src/lib/novel/novel-session-status.ts",
    "s": 8,
-   "l": 2988,
+   "l": 2990,
    "r": true,
    "o": false,
    "x": false,
@@ -14423,7 +14428,7 @@
   {
    "p": "src/lib/novel/novel-status-construction.ts",
    "s": 8,
-   "l": 307,
+   "l": 317,
    "r": true,
    "o": false,
    "x": false,
@@ -15480,7 +15485,7 @@
   {
    "p": "src/lib/novel/review-adapter.ts",
    "s": 10,
-   "l": 1034,
+   "l": 1049,
    "r": true,
    "o": false,
    "x": false,
@@ -15490,6 +15495,7 @@
     452,
     463,
     469,
+    558,
     577,
     596,
     608,

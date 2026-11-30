@@ -1977,3 +1977,122 @@ describe("B1 零 LLM 机械降级与只读预检契约", () => {
     })
   })
 })
+
+describe("W2-1: BookRules P0 机械预检整合", () => {
+  beforeEach(() => {
+    streamChatMock.mockReset()
+    mocks.collectContinuityMetricMock.mockReset()
+    mocks.continuityFindingsOverride = []
+    mocks.actionHitsOverride = []
+    mocks.actionTextOverride = ""
+    mocks.llmUsable = true
+    mocks.slopBlock = false
+  })
+
+  it("prohibitions 命中时返回 consistency_mechanical error（含 chapterNumber=undefined）并先于 LLM 短路", async () => {
+    const prevImpl = mocks.fsReadFileMock.getMockImplementation()
+    mocks.fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "E:/Novel/.novel/book-rules.json") {
+        return JSON.stringify({
+          version: "1.0",
+          prohibitions: ["穿越系统"],
+          allowedDeviations: [],
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    try {
+      mocks.llmUsable = false
+      const offlineResults = await reviewChapter("E:/Novel", "主角激活了穿越系统面板。", undefined, {
+        contextPack,
+        injectedContinuityResults: [],
+      })
+      expect(streamChatMock).not.toHaveBeenCalled()
+      const ruleHit = offlineResults.find(
+        (r) => r.type === "consistency_mechanical" && r.evidence === "prohibition_hit: 穿越系统",
+      )
+      expect(ruleHit).toBeDefined()
+      expect(ruleHit?.severity).toBe("error")
+      expect(ruleHit?.relatedMemory).toBe(".novel/book-rules.json")
+
+      mocks.llmUsable = true
+      const onlineResults = await reviewChapter("E:/Novel", "主角激活了穿越系统面板。", undefined, {
+        contextPack,
+        injectedContinuityResults: [],
+      })
+      expect(streamChatMock).not.toHaveBeenCalled()
+      expect(onlineResults).toEqual(offlineResults)
+    } finally {
+      if (prevImpl) mocks.fsReadFileMock.mockImplementation(prevImpl)
+    }
+  })
+
+  it("novelMode=false 时先于 BookRules preflight 直接返回 [] 且不读取 .novel/book-rules.json", async () => {
+    const prevImpl = mocks.fsReadFileMock.getMockImplementation()
+    let readBookRulesCalled = false
+    mocks.fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "E:/Novel/.novel/book-rules.json") {
+        readBookRulesCalled = true
+        return JSON.stringify({
+          version: "1.0",
+          prohibitions: ["穿越系统"],
+          allowedDeviations: [],
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    try {
+      const results = await reviewChapter("E:/Novel", "主角激活了穿越系统面板。", undefined, {
+        contextPack,
+        novelMode: false,
+      })
+      expect(results).toEqual([])
+      expect(readBookRulesCalled).toBe(false)
+      expect(streamChatMock).not.toHaveBeenCalled()
+    } finally {
+      if (prevImpl) mocks.fsReadFileMock.mockImplementation(prevImpl)
+    }
+  })
+
+  it("透传 injectedBookRulesResults 时复用注入结果而不重复读取 .novel/book-rules.json", async () => {
+    const prevImpl = mocks.fsReadFileMock.getMockImplementation()
+    let readBookRulesCalled = false
+    mocks.fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "E:/Novel/.novel/book-rules.json") {
+        readBookRulesCalled = true
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+    mocks.llmUsable = false
+
+    const injectedBookRule: NovelReviewResult = {
+      severity: "warning",
+      type: "consistency_mechanical",
+      message: "时代约束警告",
+      evidence: "era_anachronism_hit: 智能手机",
+      relatedMemory: ".novel/book-rules.json",
+      suggestion: "请核对时代设定",
+    }
+
+    try {
+      const results = await reviewChapter("E:/Novel", "普通章节正文。", 8, {
+        contextPack,
+        injectedContinuityResults: [],
+        injectedBookRulesResults: [injectedBookRule],
+      })
+      expect(readBookRulesCalled).toBe(false)
+      expect(streamChatMock).not.toHaveBeenCalled()
+      expect(results).toContainEqual(injectedBookRule)
+    } finally {
+      if (prevImpl) mocks.fsReadFileMock.mockImplementation(prevImpl)
+    }
+  })
+})

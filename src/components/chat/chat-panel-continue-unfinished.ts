@@ -317,6 +317,7 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
           reviewResults: generationResult.reviewResults,
           decisionGates: generationResult.decisionGates,
           finalConsistencyReviewed: generationResult.finalConsistencyReviewed,
+          ...(generationResult.dimensionResults ? { dimensionResults: generationResult.dimensionResults } : {}),
           // Wave 5 (v2.5.0): 上下文用量快照落盘（additive，缺省不落盘）。
           contextUsage: generationResult.contextUsage,
         })

@@ -111,6 +111,11 @@ export interface MutationTestResult {
   discriminates: boolean
 }
 
+/** W2-1: 标定/自检 leave-one-out 选项（排除样本自身贡献） */
+export interface AntiAiDetectionOptions {
+  excludeSelfLayer?: "ai" | "human"
+}
+
 // ============================================================================
 // 默认路径 (import.meta.url 兼容 renderer 直连)
 // ============================================================================
@@ -134,16 +139,29 @@ function splitParagraphs(text: string): string[] {
   return text.split(/\n+/).map((p) => p.trim()).filter((p) => p.length > 0)
 }
 
-/** 提取 n-gram (句级词语) — 按标点/空格/换行分割 tokens */
-function tokenize(text: string): string[] {
-  return text.split(/[，。！？、；：""''（）\s\n]+/).filter((t) => t.length > 0)
-}
-
-/** 提取句级 word n-gram */
-function extractWordNGrams(tokens: string[], n: number): string[] {
+/** 提取中文字符 2/3-gram 与英文小写词条（PAT-G2 孪生唯一分词规范） */
+function extractTextNGrams(text: string): string[] {
+  if (!text) return []
   const ngrams: string[] = []
-  for (let i = 0; i <= tokens.length - n; i++) {
-    ngrams.push(tokens.slice(i, i + n).join(""))
+  const segments = text
+    .split(/[，。！？、；：\u201c\u201d\u2018\u2019"'（）《》【】「」『』…—·～\s\n\r,.;:!?()[\]{}-]+/)
+    .filter((seg) => seg.length > 0)
+  for (const seg of segments) {
+    const asciiWords = seg.match(/[a-zA-Z0-9_]+/g)
+    if (asciiWords) {
+      for (const word of asciiWords) ngrams.push(word.toLowerCase())
+    }
+    const cjkRuns = seg.match(/[\u4e00-\u9fff]+/g)
+    if (cjkRuns) {
+      for (const run of cjkRuns) {
+        for (let i = 0; i <= run.length - 2; i++) {
+          ngrams.push(run.slice(i, i + 2))
+        }
+        for (let i = 0; i <= run.length - 3; i++) {
+          ngrams.push(run.slice(i, i + 3))
+        }
+      }
+    }
   }
   return ngrams
 }
@@ -215,10 +233,14 @@ export class AntiAiCandidatePool {
   /** 人写语料 3-gram 总数 */
   private human3GramTotal = 0
 
-  /** AI 语料标点指纹 (均值) */
+  /** AI 语料标点指纹 (均值) 与原始计数 */
   private aiPunctuationFingerprint: Record<string, number> = {}
-  /** 人写语料标点指纹 (均值) */
+  private aiPunctCounts: Record<string, number> = {}
+  private aiPunctTotal = 0
+  /** 人写语料标点指纹 (均值) 与原始计数 */
   private humanPunctuationFingerprint: Record<string, number> = {}
+  private humanPunctCounts: Record<string, number> = {}
+  private humanPunctTotal = 0
 
   constructor(corpusRoot?: string, batchIds: string | string[] = "20260821-001", aiBatchIds?: string | string[]) {
     this.corpusRoot = corpusRoot ?? EMBEDDED_ROOT
@@ -322,42 +344,46 @@ export class AntiAiCandidatePool {
    * 在 loadCorpus 后自动调用。
    */
   private buildIndexes(): void {
-    // AI 3-gram 索引
+    // AI 2/3-gram + 英文词索引
     this.ai3GramIndex = new Map()
     this.ai3GramTotal = 0
     for (const sample of this.aiCorpus) {
-      const tokens = tokenize(sample.text)
-      const ngrams = extractWordNGrams(tokens, 3)
+      const ngrams = extractTextNGrams(sample.text)
       for (const ng of ngrams) {
         this.ai3GramIndex.set(ng, (this.ai3GramIndex.get(ng) || 0) + 1)
         this.ai3GramTotal++
       }
     }
 
-    // 人写 3-gram 索引
+    // 人写 2/3-gram + 英文词索引
     this.human3GramIndex = new Map()
     this.human3GramTotal = 0
     for (const sample of this.humanCorpus) {
-      const tokens = tokenize(sample.text)
-      const ngrams = extractWordNGrams(tokens, 3)
+      const ngrams = extractTextNGrams(sample.text)
       for (const ng of ngrams) {
         this.human3GramIndex.set(ng, (this.human3GramIndex.get(ng) || 0) + 1)
         this.human3GramTotal++
       }
     }
 
-    // 标点指纹
-    this.aiPunctuationFingerprint = this.computeCorpusPunctuationFingerprint(this.aiCorpus)
-    this.humanPunctuationFingerprint = this.computeCorpusPunctuationFingerprint(this.humanCorpus)
+    // 标点指纹（保留计数与总数支持 O(1) LOO）
+    const aiPunctStats = this.computeCorpusPunctuationStats(this.aiCorpus)
+    const humanPunctStats = this.computeCorpusPunctuationStats(this.humanCorpus)
+    this.aiPunctuationFingerprint = aiPunctStats.fingerprint
+    this.aiPunctCounts = aiPunctStats.counts
+    this.aiPunctTotal = aiPunctStats.total
+    this.humanPunctuationFingerprint = humanPunctStats.fingerprint
+    this.humanPunctCounts = humanPunctStats.counts
+    this.humanPunctTotal = humanPunctStats.total
   }
 
   /**
-   * 计算语料库标点指纹 (各标点出现频率)。
+   * 计算语料库标点统计 (原始计数/总标点数/均值频率指纹)。
    * 标点集: , 。！？、；：""''…—·～
    */
-  private computeCorpusPunctuationFingerprint(
+  private computeCorpusPunctuationStats(
     corpus: CorpusSample[],
-  ): Record<string, number> {
+  ): { counts: Record<string, number>; total: number; fingerprint: Record<string, number> } {
     const punctuationChars = "，。！？、；：\u201c\u201d''…—·～"
     const totalCounts: Record<string, number> = {}
     let totalPunct = 0
@@ -375,7 +401,7 @@ export class AntiAiCandidatePool {
     for (const [ch, count] of Object.entries(totalCounts)) {
       fingerprint[ch] = totalPunct > 0 ? count / totalPunct : 0
     }
-    return fingerprint
+    return { counts: totalCounts, total: totalPunct, fingerprint }
   }
 
   // ==========================================================================
@@ -392,40 +418,54 @@ export class AntiAiCandidatePool {
    * 标定 (synthetic-degraded): AI 语料 self-3gram 重合度 ~60-80%,
    * 人写语料对 AI 3-gram 重合度 ~15-30%。阈值 40% 为保守中间值。
    */
-  detectNGramOverlap(text: string): StatisticalFactorReport {
-    const tokens = tokenize(text)
-    const ngrams = extractWordNGrams(tokens, 3)
+  detectNGramOverlap(text: string, options?: AntiAiDetectionOptions): StatisticalFactorReport {
+    const ngoMin = ANTI_AI_THRESHOLDS.nGramOverlap.min
+    const ngrams = extractTextNGrams(text)
     if (ngrams.length === 0) {
       return {
         factor: "nGramOverlap",
         value: 0,
-        threshold: 0.4,
+        threshold: ngoMin,
         warn: false,
         description: "文本过短, 无法计算 n-gram 重合度",
       }
     }
 
+    const excludeSelfLayer = options?.excludeSelfLayer
+    const selfCounts = (excludeSelfLayer === "ai" || excludeSelfLayer === "human") ? new Map<string, number>() : null
+    if (selfCounts) {
+      for (const ng of ngrams) selfCounts.set(ng, (selfCounts.get(ng) || 0) + 1)
+    }
+    const effAiTotal = excludeSelfLayer === "ai" ? Math.max(0, this.ai3GramTotal - ngrams.length) : this.ai3GramTotal
+    const effHumanTotal = excludeSelfLayer === "human" ? Math.max(0, this.human3GramTotal - ngrams.length) : this.human3GramTotal
+
     let hits = 0
+    let humanHits = 0
+    let aiRateSum = 0
+    let humanRateSum = 0
     for (const ng of ngrams) {
-      if (this.ai3GramIndex.has(ng)) hits++
+      const selfCount = selfCounts ? (selfCounts.get(ng) || 0) : 0
+      const aiCount = Math.max(0, (this.ai3GramIndex.get(ng) || 0) - (excludeSelfLayer === "ai" ? selfCount : 0))
+      const humanCount = Math.max(0, (this.human3GramIndex.get(ng) || 0) - (excludeSelfLayer === "human" ? selfCount : 0))
+      if (aiCount > 0) hits++
+      if (humanCount > 0) humanHits++
+      if (effAiTotal > 0) aiRateSum += aiCount / effAiTotal
+      if (effHumanTotal > 0) humanRateSum += humanCount / effHumanTotal
     }
     const overlap = hits / ngrams.length
-
-    // 同时计算人写重合度作为参照
-    let humanHits = 0
-    for (const ng of ngrams) {
-      if (this.human3GramIndex.has(ng)) humanHits++
-    }
     const humanOverlap = humanHits / ngrams.length
+    const aiRate = aiRateSum / ngrams.length
+    const humanRate = humanRateSum / ngrams.length
 
-    const warn = overlap > ANTI_AI_THRESHOLDS.nGramOverlap.min && overlap > humanOverlap * 1.5
+    const rateExceedsHuman = humanRate === 0 ? aiRate > 0 : aiRate > humanRate * 1.5
+    const warn = overlap > ngoMin && rateExceedsHuman
 
     return {
       factor: "nGramOverlap",
       value: overlap,
-      threshold: 0.4,
+      threshold: ngoMin,
       warn,
-      description: `AI 3-gram 重合度 ${(overlap * 100).toFixed(1)}% (人写参照 ${(humanOverlap * 100).toFixed(1)}%), 阈值 >40% 且显著高于人写参照时 warn`,
+      description: `AI n-gram 重合度 ${(overlap * 100).toFixed(1)}% (人写覆盖 ${(humanOverlap * 100).toFixed(1)}%, 归一比率 ${humanRate > 0 ? (aiRate / humanRate).toFixed(2) : aiRate > 0 ? "∞" : "0.00"}x), 阈值 >${(ngoMin * 100).toFixed(0)}% 且频率显著高于人写参照时 warn`,
     }
   }
 
@@ -441,12 +481,13 @@ export class AntiAiCandidatePool {
    * 2026-08-23 三模型共识裁决 A: TS 对齐 .mjs 唯一实现 (修实现缺陷, 非重标定)。
    */
   detectSentenceEntropy(text: string): StatisticalFactorReport {
+    const seT = ANTI_AI_THRESHOLDS.sentenceEntropy
     const sentences = splitSentences(text)
     if (sentences.length < 8) {
       return {
         factor: "sentenceEntropy",
         value: 0,
-        threshold: 0.7,
+        threshold: seT.bound,
         warn: false,
         unit: "normalized",
         rawValue: 0,
@@ -469,18 +510,17 @@ export class AntiAiCandidatePool {
     const normalized = maxEnt > 0 ? ent / maxEnt : 0
 
     // 归一化判定线 —— 与 scripts/lib/anti-ai-factors.mjs 唯一实现同语义（T20 标定：direction/bound）
-    const seT = ANTI_AI_THRESHOLDS.sentenceEntropy
     const warn = seT.direction === "high" ? normalized > seT.bound : normalized < seT.bound
 
     return {
       factor: "sentenceEntropy",
       value: normalized,
-      threshold: 0.7,
+      threshold: seT.bound,
       warn,
       unit: "normalized",
       rawValue: ent,
       bucketCount,
-      description: `句长分布归一化熵 ${normalized.toFixed(3)} (<0.7 触发 warn; 原始熵 ${ent.toFixed(2)} bits / 上限 log2(K=${bucketCount})=${maxEnt.toFixed(2)}, ${sentences.length} 句)`,
+      description: `句长分布归一化熵 ${normalized.toFixed(3)} (<${seT.bound} 触发 warn; 原始熵 ${ent.toFixed(2)} bits / 上限 log2(K=${bucketCount})=${maxEnt.toFixed(2)}, ${sentences.length} 句)`,
     }
   }
 
@@ -494,7 +534,8 @@ export class AntiAiCandidatePool {
    * 标定 (synthetic-degraded): AI 语料 self-指纹余弦 ~0.95-1.0,
    * 人写语料对 AI 指纹余弦 ~0.4-0.7。阈值 0.85 为保守值。
    */
-  detectPunctuationFingerprint(text: string): StatisticalFactorReport {
+  detectPunctuationFingerprint(text: string, options?: AntiAiDetectionOptions): StatisticalFactorReport {
+    const pfMin = ANTI_AI_THRESHOLDS.punctuationFingerprint.min
     const punctuationChars = "，。！？、；：\u201c\u201d''…—·～"
     const punctCounts: Record<string, number> = {}
     let totalPunct = 0
@@ -510,11 +551,17 @@ export class AntiAiCandidatePool {
       return {
         factor: "punctuationFingerprint",
         value: 0,
-        threshold: 0.85,
+        threshold: pfMin,
         warn: false,
         description: "无标点, 无法计算指纹",
       }
     }
+
+    const excludeSelfLayer = options?.excludeSelfLayer
+    const useAiLoo = excludeSelfLayer === "ai" && this.aiPunctTotal > 0
+    const useHumanLoo = excludeSelfLayer === "human" && this.humanPunctTotal > 0
+    const effAiTotal = useAiLoo ? Math.max(0, this.aiPunctTotal - totalPunct) : 0
+    const effHumanTotal = useHumanLoo ? Math.max(0, this.humanPunctTotal - totalPunct) : 0
 
     // 计算余弦相似度 (与 AI 语料指纹)
     const allPunct = punctuationChars.split("")
@@ -523,7 +570,9 @@ export class AntiAiCandidatePool {
     let textMag = 0
 
     for (const ch of allPunct) {
-      const aiFreq = this.aiPunctuationFingerprint[ch] ?? 0
+      const aiFreq = useAiLoo
+        ? (effAiTotal > 0 ? Math.max(0, (this.aiPunctCounts[ch] ?? 0) - (punctCounts[ch] ?? 0)) / effAiTotal : 0)
+        : (this.aiPunctuationFingerprint[ch] ?? 0)
       const textFreq = (punctCounts[ch] ?? 0) / totalPunct
       dotProduct += aiFreq * textFreq
       aiMag += aiFreq * aiFreq
@@ -540,7 +589,9 @@ export class AntiAiCandidatePool {
     let humanDotProduct = 0
     let humanMag = 0
     for (const ch of allPunct) {
-      const humanFreq = this.humanPunctuationFingerprint[ch] ?? 0
+      const humanFreq = useHumanLoo
+        ? (effHumanTotal > 0 ? Math.max(0, (this.humanPunctCounts[ch] ?? 0) - (punctCounts[ch] ?? 0)) / effHumanTotal : 0)
+        : (this.humanPunctuationFingerprint[ch] ?? 0)
       const textFreq = (punctCounts[ch] ?? 0) / totalPunct
       humanDotProduct += humanFreq * textFreq
       humanMag += humanFreq * humanFreq
@@ -551,14 +602,14 @@ export class AntiAiCandidatePool {
       : 0
 
     // warn: 接近 AI 指纹且远于人写指纹
-    const warn = cosineSimilarity > ANTI_AI_THRESHOLDS.punctuationFingerprint.min && cosineSimilarity > humanSimilarity * 1.2
+    const warn = cosineSimilarity > pfMin && cosineSimilarity > humanSimilarity * 1.2
 
     return {
       factor: "punctuationFingerprint",
       value: cosineSimilarity,
-      threshold: 0.85,
+      threshold: pfMin,
       warn,
-      description: `AI 标点指纹余弦相似度 ${cosineSimilarity.toFixed(3)} (人写参照 ${humanSimilarity.toFixed(3)}), 阈值 >0.85 且高于人写参照时 warn`,
+      description: `AI 标点指纹余弦相似度 ${cosineSimilarity.toFixed(3)} (人写参照 ${humanSimilarity.toFixed(3)}), 阈值 >${pfMin} 且高于人写参照时 warn`,
     }
   }
 
@@ -595,12 +646,13 @@ export class AntiAiCandidatePool {
    * 维持 0.30/0.35 不变 (三模型共识裁决, 见 decision-log 2026-08-22-t01b 追记五)。
    */
   detectParagraphLengthDist(text: string): StatisticalFactorReport {
+    const plT = ANTI_AI_THRESHOLDS.paragraphLengthDist
     const paragraphs = splitParagraphs(text)
     if (paragraphs.length < 3) {
       return {
         factor: "paragraphLengthDist",
         value: 0,
-        threshold: 0.3,
+        threshold: plT.shortThreshold,
         warn: false,
         description: "段落数过少, 无法计算分布",
       }
@@ -612,7 +664,6 @@ export class AntiAiCandidatePool {
 
     // 短文本校正: 3-5 段时阈值放宽 —— 与唯一实现 scripts/lib/anti-ai-factors.mjs 对齐
     // (T20 标定: paragraphLengthDist 降级诊断因子, 阈值 0.2/0.2 来自标定扫描)
-    const plT = ANTI_AI_THRESHOLDS.paragraphLengthDist
     const plThreshold = paragraphs.length < 5 ? plT.shortThreshold : plT.longThreshold
     const warn = cv < plThreshold
 
@@ -629,7 +680,7 @@ export class AntiAiCandidatePool {
    * 全量四因子检测。
    * 不阻塞主链, 仅返回 warn 信息。
    */
-  analyze(text: string): AntiAiAnalysisReport {
+  analyze(text: string, options?: AntiAiDetectionOptions): AntiAiAnalysisReport {
     if (!this.loaded) {
       return {
         factors: [],
@@ -641,9 +692,9 @@ export class AntiAiCandidatePool {
     }
 
     const factors: StatisticalFactorReport[] = [
-      this.detectNGramOverlap(text),
+      this.detectNGramOverlap(text, options),
       this.detectSentenceEntropy(text),
-      this.detectPunctuationFingerprint(text),
+      this.detectPunctuationFingerprint(text, options),
       this.detectParagraphLengthDist(text),
       this.detectSelfRepetition(text),
     ]

@@ -10,6 +10,7 @@ import { combineAbortSignals } from "@/lib/llm-client"
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { formatStageThinking } from "./chapter-utils"
 import type { ContextPack } from "./context-engine"
+import { runBookRulesMechanicalPreflight } from "./book-rules"
 import { runContinuityMechanicalPreflight, isReviewParseError, type NovelReviewResult } from "./review-adapter"
 import { dimensionResultsToReviewResults, type SixReviewDimensionKey, type DimensionReviewResult } from "./dimension-review-adapter"
 import { recordAntiAiShadowTelemetry } from "./anti-ai-shadow-telemetry"
@@ -50,14 +51,18 @@ export async function runFullReviewWithSixDim(
   const runSixDim = deps.runSixDimensionReview
   const sixDimController = new AbortController()
   const sixDimSignal = combineAbortSignals(signal, sixDimController.signal)
-  const preflightContinuity = await runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: content })
+  const [preflightContinuity, preflightBookRules] = await Promise.all([
+    runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: content }),
+    runBookRulesMechanicalPreflight(projectPath, { chapterText: content }),
+  ])
+  const priorMechanicalResults = [...preflightContinuity, ...preflightBookRules.reviewResults]
   const sixDimP: Promise<SixDimOutcome> = runSixDim
     ? runSixDim({
         projectPath,
         chapterContent: content,
         chapterNumber,
         signal: sixDimSignal,
-        priorReviewResults: preflightContinuity,
+        priorReviewResults: priorMechanicalResults,
         contextPack,
         ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
         ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
@@ -77,6 +82,7 @@ export async function runFullReviewWithSixDim(
     onThinking: callbacks.onThinking,
     contextPack,
     injectedContinuityResults: preflightContinuity,
+    injectedBookRulesResults: preflightBookRules.reviewResults,
     ...(genre ? { genre } : {}),
     ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
     ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),

@@ -10,6 +10,22 @@ const preflightMock = vi.hoisted(() =>
   ),
 )
 
+const fsReadFileMock = vi.hoisted(() =>
+  vi.fn<(path: string) => Promise<string>>(async () => {
+    const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+    err.code = "ENOENT"
+    throw err
+  }),
+)
+
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    readFile: fsReadFileMock,
+  }
+})
+
 vi.mock("./review-adapter", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./review-adapter")>()
   return {
@@ -28,6 +44,12 @@ describe("deep-chapter-review.ts", () => {
   beforeEach(() => {
     preflightMock.mockReset()
     preflightMock.mockResolvedValue([])
+    fsReadFileMock.mockReset()
+    fsReadFileMock.mockImplementation(async () => {
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
   })
 
   it("exports runFullReviewWithSixDim", () => {
@@ -129,5 +151,78 @@ describe("deep-chapter-review.ts", () => {
         llmConfig: injectedLlm,
       }),
     )
+  })
+
+  it("W2-1: runFullReviewWithSixDim 并发执行 BookRules preflight 并透传 injectedBookRulesResults 与 6-dim priorReviewResults", async () => {
+    const continuityFinding: NovelReviewResult = {
+      severity: "warning",
+      type: "consistency_mechanical",
+      message: "连续性预检命中",
+      evidence: "doesNotKnow:秘宝口诀",
+      relatedMemory: "",
+      suggestion: "删除越界线索",
+    }
+    preflightMock.mockResolvedValueOnce([continuityFinding])
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "/mock/project/.novel/book-rules.json") {
+        return JSON.stringify({
+          version: "1.0",
+          prohibitions: ["现代热武器"],
+          allowedDeviations: [],
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const reviewChapter = vi.fn(async (_projectPath, _content, _chapterNumber, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return [
+        ...(options?.injectedContinuityResults ?? []),
+        ...(options?.injectedBookRulesResults ?? []),
+      ]
+    })
+    const runSixDimensionReview = vi.fn(async () => ({}))
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    const chapterBody = "主角从袖中掏出了一把现代热武器。"
+    const out = await runFullReviewWithSixDim(
+      chapterBody,
+      5,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第5章" } as unknown as ContextPack,
+      {},
+    )
+
+    const expectedBookRule = expect.objectContaining({
+      severity: "error",
+      type: "consistency_mechanical",
+      evidence: "prohibition_hit: 现代热武器",
+      relatedMemory: ".novel/book-rules.json",
+    })
+    expect(reviewChapter).toHaveBeenCalledWith(
+      "/mock/project",
+      chapterBody,
+      5,
+      expect.objectContaining({
+        injectedContinuityResults: [continuityFinding],
+        injectedBookRulesResults: [expectedBookRule],
+      }),
+    )
+    expect(runSixDimensionReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        priorReviewResults: [continuityFinding, expectedBookRule],
+      }),
+    )
+    expect(out.reviewResults).toEqual([continuityFinding, expectedBookRule])
   })
 })

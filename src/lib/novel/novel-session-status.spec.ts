@@ -731,6 +731,86 @@ describe("novel-session-status", () => {
     expect(statusAfterReject.dimension_results).toEqual(dimensionResults)
   })
 
+  it("persists explicit dimensionResults on completeDeepChapterSession without checkpoint (W2-1)", async () => {
+    const session = await startDeepChapterSession({
+      projectPath,
+      conversationId: "conv-w21-complete-dim",
+      userRequest: "generate chapter 6",
+      chapterNumber: 6,
+    })
+    const explicitDims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      consistency: {
+        dimensionKey: "consistency",
+        score: 94,
+        status: "pass",
+        summary: "stage76 passed",
+        thinking: "",
+        issues: [],
+      },
+    }
+    const completed = await completeDeepChapterSession({
+      projectPath,
+      conversationId: "conv-w21-complete-dim",
+      userRequest: "generate chapter 6",
+      chapterNumber: 6,
+      sessionId: session.session_id,
+      finalContent: "final chapter 6 content",
+      dimensionResults: explicitDims,
+    })
+    expect(completed.dimension_results).toEqual(explicitDims)
+    expect(readJson(statusPath).dimension_results).toEqual(explicitDims)
+  })
+
+  it("preserves existing non-empty base dimension_results when explicit dimensionResults is empty (W2-1)", async () => {
+    const existingDims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      continuity: {
+        dimensionKey: "continuity",
+        score: 89,
+        status: "pass",
+        summary: "preserved continuity",
+        thinking: "",
+        issues: [],
+      },
+    }
+    const session = await startDeepChapterSession({
+      projectPath,
+      conversationId: "conv-w21-preserve-dim",
+      userRequest: "generate chapter 7",
+      chapterNumber: 7,
+    })
+    await pauseDeepChapterSession({
+      projectPath,
+      conversationId: "conv-w21-preserve-dim",
+      userRequest: "generate chapter 7",
+      chapterNumber: 7,
+      sessionId: session.session_id,
+      errorMessage: "temporary pause",
+      checkpoint: {
+        version: 1,
+        originalRequest: "generate chapter 7",
+        chapterNumber: 7,
+        stage: "after_review",
+        taskBrief: "brief",
+        draftContent: "draft",
+        reviewResults: [],
+        currentContent: "draft",
+        dimensionResults: existingDims,
+      },
+    })
+
+    const completed = await completeDeepChapterSession({
+      projectPath,
+      conversationId: "conv-w21-preserve-dim",
+      userRequest: "generate chapter 7",
+      chapterNumber: 7,
+      sessionId: session.session_id,
+      finalContent: "final chapter 7 content",
+      dimensionResults: {},
+    })
+    expect(completed.dimension_results).toEqual(existingDims)
+    expect(readJson(statusPath).dimension_results).toEqual(existingDims)
+  })
+
   it("refuses accept/reject when no managed deep chapter draft exists for the conversation", async () => {
     await expect(acceptDeepChapterDraft({
       projectPath,

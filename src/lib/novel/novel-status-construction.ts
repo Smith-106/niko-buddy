@@ -301,6 +301,16 @@ export function mergeEvidenceRefs(...refs: Array<string | undefined>): string[] 
 export function resolveDimensionResults(
   checkpoint: DeepChapterGenerationResumeCheckpoint | undefined,
   base: NovelSessionStatus,
+  explicit?: NovelSessionStatus["dimension_results"],
 ): NovelSessionStatus["dimension_results"] {
-  return checkpoint?.dimensionResults ?? base.dimension_results
+  const nonEmpty = (
+    candidate: NovelSessionStatus["dimension_results"],
+  ): NovelSessionStatus["dimension_results"] =>
+    candidate && Object.keys(candidate).length > 0 ? candidate : undefined
+  return nonEmpty(explicit)
+    ?? nonEmpty(checkpoint?.dimensionResults)
+    ?? nonEmpty(base.dimension_results)
+    ?? explicit
+    ?? checkpoint?.dimensionResults
+    ?? base.dimension_results
 }

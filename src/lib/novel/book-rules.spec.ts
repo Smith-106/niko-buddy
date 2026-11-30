@@ -5,9 +5,12 @@ import {
   bookRulesToPromptFragment,
   bookRulesWithAuDeviations,
   EMPTY_BOOK_RULES,
+  evaluateBookRulesMechanicalPreflight,
   fanficPolicyFromRules,
   loadBookRules,
+  loadBookRulesReadOnly,
   normalizeBookRules,
+  runBookRulesMechanicalPreflight,
   saveBookRules,
   validateAgainstBookRules,
   validateFanficChapter,
@@ -363,5 +366,80 @@ describe("TASK-002: book-rules 规范化与 .novel/book-rules.json 原子持久�
 
     await saveBookRules("proj-v11", v11 ?? EMPTY_BOOK_RULES)
     await expect(loadBookRules("proj-v11")).resolves.toEqual(v11)
+  })
+})
+
+describe("W2-1: BookRules P0 机械预检共享引擎", () => {
+  beforeEach(() => {
+    mem.files.clear()
+  })
+
+  it("loadBookRulesReadOnly 缺失/损坏时优雅降级，存在合法规则时正确加载", async () => {
+    await expect(loadBookRulesReadOnly("proj")).resolves.toEqual({ loaded: false, rules: EMPTY_BOOK_RULES })
+    mem.files.set("proj/.novel/book-rules.json", "{broken")
+    await expect(loadBookRulesReadOnly("proj")).resolves.toEqual({ loaded: false, rules: EMPTY_BOOK_RULES })
+
+    mem.files.set("proj/.novel/book-rules.json", JSON.stringify(RULES))
+    const loaded = await loadBookRulesReadOnly("proj")
+    expect(loaded.loaded).toBe(true)
+    expect(loaded.rules.prohibitions).toEqual(RULES.prohibitions)
+  })
+
+  it("evaluateBookRulesMechanicalPreflight 将禁止项映射为 P0 error、时代词映射为 warning", () => {
+    const res = evaluateBookRulesMechanicalPreflight(
+      RULES,
+      "林澈突然拿出一台智能手机，结局却是主角死亡。",
+      undefined,
+      true,
+    )
+    expect(res.loaded).toBe(true)
+    expect(res.validation.verdict).toBe("violate")
+    expect(res.reviewResults.some((r) => r.severity === "error" && r.type === "consistency_mechanical" && r.relatedMemory === BOOK_RULES_FILE)).toBe(true)
+    expect(res.reviewResults.some((r) => r.severity === "warning" && r.type === "consistency_mechanical")).toBe(true)
+  })
+
+  it("runBookRulesMechanicalPreflight 自动加载同人角色名单并在缺失时优雅降级", async () => {
+    await expect(runBookRulesMechanicalPreflight("missing-proj", { chapterText: "任意文本" })).resolves.toMatchObject({
+      loaded: false,
+      reviewResults: [],
+    })
+
+    mem.files.set("proj-fan/.novel/book-rules.json", JSON.stringify({
+      version: "1.1",
+      prohibitions: ["禁术"],
+      allowedDeviations: [],
+      fanficMode: "cp",
+      pairing: ["林澈", "苏遥"],
+    }))
+    mem.files.set("proj-fan/.novel/character-states.json", JSON.stringify({
+      version: "1.0",
+      characters: [{ characterName: "林澈", traits: [], relationships: [] }],
+    }))
+
+    const fanRes = await runBookRulesMechanicalPreflight("proj-fan", {
+      chapterText: "林澈施展了禁术，独自站在雨夜里。",
+    })
+    expect(fanRes.loaded).toBe(true)
+    expect(fanRes.reviewResults.some((r) => r.severity === "error" && r.evidence === "prohibition_hit: 禁术")).toBe(true)
+    expect(fanRes.reviewResults.some((r) => r.severity === "warning" && r.evidence.includes("fanfic_cp_missing_pair"))).toBe(true)
+
+    mem.files.set("proj-ooc/.novel/book-rules.json", JSON.stringify({
+      version: "1.1",
+      prohibitions: [],
+      allowedDeviations: [],
+      fanficMode: "ooc",
+      oocMarkers: ["【OOC】"],
+      protagonist: {
+        name: "林澈",
+        personalityLock: ["克制"],
+        behavioralConstraints: [],
+      },
+    }))
+    const oocRes = await runBookRulesMechanicalPreflight("proj-ooc", {
+      chapterText: "林澈克制不住情绪，当场失控。",
+      characterNames: ["林澈"],
+    })
+    expect(oocRes.loaded).toBe(true)
+    expect(oocRes.reviewResults.some((r) => r.severity === "error" && r.evidence === "fanfic_ooc_unmarked: 克制")).toBe(true)
   })
 })

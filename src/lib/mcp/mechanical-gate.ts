@@ -20,7 +20,6 @@ import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import {
   AntiAiCandidatePool,
-  EMPTY_BOOK_RULES,
   TIERED_DEAI_TABLE,
   buildDecisionGates,
   cavityPatternPenalty,
@@ -29,10 +28,11 @@ import {
   detectCharacterActions,
   detectChorusSing,
   detectSilentStretch,
+  evaluateBookRulesMechanicalPreflight,
   extractDeAiChapterBody,
+  loadBookRulesReadOnly,
   loadCharacterStates,
   mergeTieredDeAiTable,
-  normalizeBookRules,
   normalizeDeAiTieredOverrides,
   overCorrectionReport,
   overCorrectionToText,
@@ -41,10 +41,7 @@ import {
   runDeAiDetection,
   slopReportToText,
   slopScore,
-  validateAgainstBookRules,
-  validateFanficChapter,
   type AntiAiAnalysisReport,
-  type BookRules,
   type ChapterLengthSpec,
   type CharacterActionHit,
   type ChorusHit,
@@ -375,22 +372,6 @@ export function buildPinpointSnippet(text: string, startIndex: number, endIndex:
   return `${prefix}${raw}${suffix}`
 }
 
-async function loadBookRulesReadOnly(
-  projectPath: string,
-  readFileText: (path: string) => Promise<string>,
-): Promise<{ loaded: boolean; rules: BookRules }> {
-  const root = normalizePath(projectPath).replace(/\/+$/, "")
-  const rulesPath = `${root}/.novel/book-rules.json`
-  try {
-    const raw = await readFileText(rulesPath)
-    const parsed = normalizeBookRules(JSON.parse(raw))
-    if (parsed) return { loaded: true, rules: parsed }
-    return { loaded: false, rules: EMPTY_BOOK_RULES }
-  } catch {
-    return { loaded: false, rules: EMPTY_BOOK_RULES }
-  }
-}
-
 async function loadTieredDeAiTableReadOnly(
   projectPath: string,
   readFileText: (path: string) => Promise<string>,
@@ -589,23 +570,14 @@ export async function runMechanicalGateForMcp(
 
   // ── P0：确定性连续性 + 书籍治理规则（BookRules）────────────────────────────
   const p0ReviewResults: NovelReviewResult[] = [...continuityResults]
-  const bookRulesValidation = bookRulesLoad.rules.fanficMode
-    ? validateFanficChapter(bookRulesLoad.rules, body, characterNames)
-    : validateAgainstBookRules(bookRulesLoad.rules, body)
-
-  for (const finding of bookRulesValidation.findings) {
-    p0ReviewResults.push({
-      severity: finding.severity === "error" ? "error" : "warning",
-      type: "consistency_mechanical",
-      message: finding.message,
-      evidence: `${finding.code}: ${finding.term}`,
-      relatedMemory: ".novel/book-rules.json",
-      suggestion:
-        finding.severity === "error"
-          ? `违反书籍治理约束「${finding.term}」，请修改正文或在 book-rules.json 中显式加入 allowedDeviations`
-          : `疑似违反时代/同人约束「${finding.term}」，请核对设定一致性`,
-    })
-  }
+  const { validation: bookRulesValidation, reviewResults: bookRulesReviewResults } =
+    evaluateBookRulesMechanicalPreflight(
+      bookRulesLoad.rules,
+      body,
+      characterNames,
+      bookRulesLoad.loaded,
+    )
+  p0ReviewResults.push(...bookRulesReviewResults)
 
   const p0Issues: MechanicalGateIssue[] = p0ReviewResults.map((r) => ({
     priority: "P0",

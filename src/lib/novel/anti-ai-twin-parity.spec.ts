@@ -2,7 +2,7 @@ import { describe, expect, it, beforeAll } from "vitest"
 import { resolve } from "node:path"
 import { AntiAiCandidatePool } from "./anti-ai-candidate-pool"
 // PAT-G2 唯一实现（.mjs）—— 生产 TS 池的孪生对拍基准
-import { buildCorpusIndexes, runDetection } from "../../../scripts/lib/anti-ai-factors.mjs"
+import { buildCorpusIndexes, extractTextNGrams, runDetection } from "../../../scripts/lib/anti-ai-factors.mjs"
 
 const CORPUS_ROOT = resolve(__dirname, "../../../../docs/p0/corpus")
 
@@ -167,5 +167,58 @@ describe("anti-ai 孪生奇偶: 熵因子 (裁决A 归一化<0.7)", () => {
     expect(ts.threshold).toBe(0.7)
     expect(ts.unit).toBe("normalized")
     expect(typeof ts.bucketCount).toBe("number")
+  })
+})
+
+describe("W2-1: nGramOverlap 中文 2/3-gram + 语料归一 + O(N) LOO 与标点 LOO 孪生奇偶校验", () => {
+  it("无空格中文与中英混排提取稳定，且短文本展示阈值与 ANTI_AI_THRESHOLDS 对齐", () => {
+    const tokens = extractTextNGrams("夜色沉了下来，SystemAlert闪烁着微光。")
+    expect(tokens).toContain("夜色")
+    expect(tokens).toContain("夜色沉")
+    expect(tokens).toContain("systemalert")
+
+    const emptyPool = new AntiAiCandidatePool("/nonexistent-threshold-align-test")
+    emptyPool.loaded = true
+    expect(emptyPool.detectNGramOverlap("").threshold).toBe(0.5)
+    expect(emptyPool.detectSentenceEntropy("").threshold).toBe(0.7)
+    expect(emptyPool.detectPunctuationFingerprint("").threshold).toBe(0.7)
+    expect(emptyPool.detectParagraphLengthDist("").threshold).toBe(0.2)
+  })
+
+  it("非对称语料篇幅下按词频占比归一，且 excludeSelfLayer O(N) LOO 双方结果一致", () => {
+    const humanSamples = [
+      { file: "h1.txt", genre: "dushi", layer: "human" as const, text: "雨停了，地铁口还在滴水。老街路灯昏黄，行人三三两两走过石板路。茶馆里飘出淡淡的炒青香气。", words: 45, source: "synthetic", batchId: "w21-test" },
+      { file: "h2.txt", genre: "dushi", layer: "human" as const, text: "清晨的码头雾气未散，渔船靠岸时木桨敲打着船帮。卖豆腐的推车沿着青砖墙缓缓拐进巷子。", words: 42, source: "synthetic", batchId: "w21-test" },
+      { file: "h3.txt", genre: "dushi", layer: "human" as const, text: "午后的图书馆安静极了，翻书声偶尔响起，窗外梧桐叶落在石阶上，风吹过又滚动半圈。", words: 40, source: "synthetic", batchId: "w21-test" },
+    ]
+    const aiDoc1 = { file: "a1.txt", genre: "dushi", layer: "ai" as const, text: "空气仿佛凝固了一般。他深吸一口气，眼中闪过一丝复杂的光芒。毫无疑问，这一切才刚刚开始。", words: 44, source: "synthetic", batchId: "w21-test" }
+    const aiDoc2 = { file: "a2.txt", genre: "dushi", layer: "ai" as const, text: "空气仿佛凝固了一般。他深吸一口气，心中五味杂陈。毫无疑问，命运的齿轮开始转动。", words: 40, source: "synthetic", batchId: "w21-test" }
+    const aiUnique = { file: "a3.txt", genre: "dushi", layer: "ai" as const, text: "星海彼端传来低沉的钟鸣。观测站记录下第九号脉冲波形。", words: 27, source: "synthetic", batchId: "w21-test" }
+
+    const pool = new AntiAiCandidatePool("/nonexistent-parity-loo-test")
+    pool.humanCorpus = humanSamples
+    pool.aiCorpus = [aiDoc1, aiDoc2, aiUnique]
+    pool.loaded = true
+    ;(pool as unknown as { buildIndexes: () => void }).buildIndexes()
+
+    const indexes = buildCorpusIndexes(humanSamples, [aiDoc1, aiDoc2, aiUnique])
+
+    // 验证 excludeSelfLayer="ai" 消除单篇独有片段的自重合泄漏
+    const mjsUniqueNoLoo = runDetection(aiUnique.text, indexes)
+    const mjsUniqueLoo = runDetection(aiUnique.text, indexes, undefined, { excludeSelfLayer: "ai" })
+    const tsUniqueNoLoo = pool.analyze(aiUnique.text)
+    const tsUniqueLoo = pool.analyze(aiUnique.text, { excludeSelfLayer: "ai" })
+
+    expect(mjsUniqueNoLoo.nGramOverlap.aiOverlap).toBe(1)
+    expect(mjsUniqueLoo.nGramOverlap.aiOverlap).toBe(0)
+    expect(tsUniqueNoLoo.factors.find((f) => f.factor === "nGramOverlap")?.value).toBeCloseTo(1, 6)
+    expect(tsUniqueLoo.factors.find((f) => f.factor === "nGramOverlap")?.value).toBeCloseTo(0, 6)
+    expect(tsUniqueLoo.factors.find((f) => f.factor === "nGramOverlap")?.warn).toBe(mjsUniqueLoo.warns.nGramOverlap)
+
+    // 共享 AI 句式样本在 LOO 与标点 LOO 下 .mjs ↔ TS 判定一致
+    const mjsAi1Loo = runDetection(aiDoc1.text, indexes, undefined, { excludeSelfLayer: "ai" })
+    const tsAi1Loo = pool.analyze(aiDoc1.text, { excludeSelfLayer: "ai" })
+    expect(tsAi1Loo.factors.find((f) => f.factor === "nGramOverlap")?.warn).toBe(mjsAi1Loo.warns.nGramOverlap)
+    expect(tsAi1Loo.factors.find((f) => f.factor === "punctuationFingerprint")?.warn).toBe(mjsAi1Loo.warns.punctuationFingerprint)
   })
 })

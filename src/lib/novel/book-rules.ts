@@ -325,8 +325,11 @@ export function bookRulesToPromptFragment(rules: BookRules): string {
 // ── 持久化（.novel/book-rules.json 原子 store，单一真源）──────────────
 // 对齐 mechanical-gate.ts 与 state-bridge.ts 的既有读盘路径，
 // 提供单一规范化函数与原子读写接口，零 LLM、Draft-first 治理层。
+import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { loadCharacterStates } from "./character-state"
 import { createAtomicJsonStore } from "./projection-store"
+import type { NovelReviewResult } from "./review-adapter"
 
 export const BOOK_RULES_FILE = ".novel/book-rules.json"
 export const BOOK_RULES_SCHEMA_VERSION = "1.1"
@@ -422,6 +425,97 @@ export function normalizeBookRules(raw: unknown): BookRules | null {
   }
 
   return rules
+}
+
+export interface BookRulesMechanicalPreflightResult {
+  loaded: boolean
+  rules: BookRules
+  validation: BookRulesValidation
+  reviewResults: NovelReviewResult[]
+}
+
+export interface RunBookRulesMechanicalPreflightOptions {
+  chapterText?: string
+  characterNames?: readonly string[]
+  readFileText?: (path: string) => Promise<string>
+}
+
+/** 只读加载并校验 `.novel/book-rules.json` 结构（缺失或损坏时优雅降级）。 */
+export async function loadBookRulesReadOnly(
+  projectPath: string,
+  readFileText: (path: string) => Promise<string> = readFile,
+): Promise<{ loaded: boolean; rules: BookRules }> {
+  const root = normalizePath(projectPath).replace(/\/+$/, "")
+  if (!root) return { loaded: false, rules: EMPTY_BOOK_RULES }
+  const rulesPath = `${root}/${BOOK_RULES_FILE}`
+  try {
+    const raw = await readFileText(rulesPath)
+    if (typeof raw !== "string" || !raw.trim()) return { loaded: false, rules: EMPTY_BOOK_RULES }
+    const parsed = normalizeBookRules(JSON.parse(raw))
+    if (parsed) return { loaded: true, rules: parsed }
+    return { loaded: false, rules: EMPTY_BOOK_RULES }
+  } catch {
+    return { loaded: false, rules: EMPTY_BOOK_RULES }
+  }
+}
+
+/** 基于已加载的书籍治理规则执行纯确定性 P0 检查并映射为审稿结果。 */
+export function evaluateBookRulesMechanicalPreflight(
+  rules: BookRules,
+  chapterText: string,
+  characterNames?: readonly string[],
+  loaded = true,
+): BookRulesMechanicalPreflightResult {
+  const validation = rules.fanficMode
+    ? validateFanficChapter(rules, chapterText, [...(characterNames ?? [])])
+    : validateAgainstBookRules(rules, chapterText)
+
+  const reviewResults: NovelReviewResult[] = validation.findings.map((finding) => ({
+    severity: finding.severity === "error" ? "error" : "warning",
+    type: "consistency_mechanical",
+    message: finding.message,
+    evidence: `${finding.code}: ${finding.term}`,
+    relatedMemory: BOOK_RULES_FILE,
+    suggestion:
+      finding.severity === "error"
+        ? `违反书籍治理约束「${finding.term}」，请修改正文或在 book-rules.json 中显式加入 allowedDeviations`
+        : `疑似违反时代/同人约束「${finding.term}」，请核对设定一致性`,
+  }))
+
+  return { loaded, rules, validation, reviewResults }
+}
+
+/**
+ * 共享 BookRules P0 机械预检：只读加载 `.novel/book-rules.json`，必要时补齐同人角色名单，
+ * 返回与 `mechanical-gate` 一致的 `consistency_mechanical` 审稿结果。
+ */
+export async function runBookRulesMechanicalPreflight(
+  projectPath: string,
+  options: RunBookRulesMechanicalPreflightOptions = {},
+): Promise<BookRulesMechanicalPreflightResult> {
+  const bookRulesLoad = await loadBookRulesReadOnly(projectPath, options.readFileText)
+  if (!bookRulesLoad.loaded) {
+    return evaluateBookRulesMechanicalPreflight(EMPTY_BOOK_RULES, "", options.characterNames, false)
+  }
+
+  let resolvedCharacterNames = options.characterNames
+  if (bookRulesLoad.rules.fanficMode && resolvedCharacterNames === undefined) {
+    try {
+      const charStore = await loadCharacterStates(projectPath)
+      resolvedCharacterNames = (charStore.characters ?? [])
+        .map((c) => c.characterName)
+        .filter((name) => name.trim().length > 0)
+    } catch {
+      resolvedCharacterNames = []
+    }
+  }
+
+  return evaluateBookRulesMechanicalPreflight(
+    bookRulesLoad.rules,
+    options.chapterText ?? "",
+    resolvedCharacterNames,
+    true,
+  )
 }
 
 /** 持久化书籍治理规则（.novel/book-rules.json 原子写）。 */

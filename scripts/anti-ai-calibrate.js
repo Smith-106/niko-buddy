@@ -171,7 +171,7 @@ function runCalibration(humanSamples, aiSamples, indexes) {
     for (const factorName of factorNames) {
       // 实时计算检测结果 (不缓存, 避免 V8 JIT 优化导致的对象属性错位)
       const getWarn = (s) => {
-        const det = runDetection(s.text, indexes)
+        const det = runDetection(s.text, indexes, undefined, { excludeSelfLayer: s.layer })
         return det.warns[factorName]
       }
       const result = calibrateFactor(genre, factorName, genreHuman, genreAi, getWarn)
@@ -209,11 +209,11 @@ function scanFactorThresholds(factor, humanSamples, aiSamples, indexes) {
     const thresholds = { [factor]: combo }
     let fprK = 0, recallK = 0
     for (const s of humanSamples) {
-      const det = runDetection(s.text, indexes, thresholds)
+      const det = runDetection(s.text, indexes, thresholds, { excludeSelfLayer: "human" })
       if (det.warns[factor]) fprK++
     }
     for (const s of aiSamples) {
-      const det = runDetection(s.text, indexes, thresholds)
+      const det = runDetection(s.text, indexes, thresholds, { excludeSelfLayer: "ai" })
       if (det.warns[factor]) recallK++
     }
     const fpr = fprK / humanSamples.length
@@ -248,11 +248,11 @@ const COMBINED_FACTORS = ["nGramOverlap", "punctuationFingerprint"]
 function evaluateCombined(humanSamples, aiSamples, indexes, thresholds) {
   let fprK = 0, recallK = 0
   for (const s of humanSamples) {
-    const det = runDetection(s.text, indexes, thresholds)
+    const det = runDetection(s.text, indexes, thresholds, { excludeSelfLayer: "human" })
     if (COMBINED_FACTORS.some(f => det.warns[f])) fprK++
   }
   for (const s of aiSamples) {
-    const det = runDetection(s.text, indexes, thresholds)
+    const det = runDetection(s.text, indexes, thresholds, { excludeSelfLayer: "ai" })
     if (COMBINED_FACTORS.some(f => det.warns[f])) recallK++
   }
   return {
@@ -502,7 +502,7 @@ function main() {
   console.log("[anti-ai-calibrate] 运行样本级检测 (voice profile 前移)...")
   const allSamples = [...humanSamples, ...aiSamples]
   const sampleProfiles = allSamples.map(s => {
-    const det = runDetection(s.text, indexes)
+    const det = runDetection(s.text, indexes, undefined, { excludeSelfLayer: s.layer })
     return {
       file: s.file, genre: s.genre, layer: s.layer, words: s.words,
       ngo: det.nGramOverlap.aiOverlap,
@@ -599,7 +599,7 @@ function main() {
 
 export const ANTI_AI_THRESHOLDS = ${JSON.stringify(selectedThresholds, null, 2)}
 
-export const ANTI_AI_COMBINED_FACTORS = ["nGramOverlap", "punctuationFingerprint"]
+export const ANTI_AI_COMBINED_FACTORS = ["nGramOverlap", "punctuationFingerprint", "selfRepetition"]
 
 export const ANTI_AI_CALIBRATION_META = {
   corpusHash: "${corpusHash}",

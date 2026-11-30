@@ -170,6 +170,8 @@ export interface DeepChapterGenerationResult {
   retryCount: number
   /** A01: 仅在最后一次实跑语义审查送审正文逐字节等于最终产出时为 true；不表示门禁通过。 */
   finalConsistencyReviewed?: boolean
+  /** W2-1: 最新六维评审结果映射（透传至 status.json.dimension_results）。 */
+  dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
   /**
    * True when any collectModelText stage took the transport-inactivity
    * partial-preserve branch — i.e. finalContent was truncated mid-generation by
@@ -358,7 +360,7 @@ export { trimForThinking } from "./deep-chapter-utils"
 // ── 审查执行子模块（arch-risk W4 god-object 拆分）─────────────────────────
 // runFullReviewWithSixDim 已抽离到 deep-chapter-review.ts；import 供编排使用 +
 // re-export 保持外部 import 路径不变。
-import {  } from "./deep-chapter-review"
+import { runFullReviewWithSixDim } from "./deep-chapter-review"
 export { runFullReviewWithSixDim } from "./deep-chapter-review"
 
 // ── 连贯性预检子模块（arch-risk W4 god-object 拆分）───────────────────────
@@ -379,6 +381,7 @@ import {
   applyChapterContractCheck,
   collectModelText,
   createPartialState,
+  createResumeCheckpoint,
   notePartialState,
   clearPartialState,
   noteDraftPartialState,
@@ -717,6 +720,9 @@ export async function runDeepChapterGeneration(
       partial: partialState.reason !== null,
       partialReason: partialState.reason,
       contextUsage: contextPack.contextUsage,
+      ...(stage45.dimensionResults && Object.keys(stage45.dimensionResults).length > 0
+        ? { dimensionResults: stage45.dimensionResults }
+        : {}),
     }
   }
   assertNotAborted(signal, USER_ABORT_MESSAGE)
@@ -792,12 +798,13 @@ export async function runDeepChapterGeneration(
   let deliveredContent = finalContentNorm
   let finalDecisionGates = stage45.decisionGates
   let finalReviewResults = mergedReviewResults
+  let finalDimensionResults = stage45.dimensionResults
   let finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
 
   // W1-02 / N-2v2 阶段7.6：终稿一致性复核
   // 当阶段7润色/终稿规范化/章节标题处理改动了已通过语义审查的正文时，在交付前补做一致性复核；
   // 若已处于部分超时截断状态（partialState.reason !== null）或最终交付正文为空，则跳过复核；
-  // 若复核引入阻断错误或抛出解析/非取消异常，则完整回滚至阶段4-5已审查版本（用户取消异常继续上抛）。
+  // 若复核引入阻断错误、解析失败或抛出非取消异常，则完整回滚至阶段4-5已审查版本（用户取消异常继续上抛）。
   if (
     novelConfig.deepChapterReview
     && !stage45.manualReviewRequired
@@ -811,74 +818,108 @@ export async function runDeepChapterGeneration(
       "阶段7.6：终稿一致性复核",
       "检测到阶段7润色/规范化/标题处理改动了正文，正在对最终交付稿执行一致性复核。",
     ))
-    let postSemanticCompleted = false
-    const postReviewOptions = {
-      onThinking: callbacks.onThinking,
-      contextPack,
-      novelConfig,
-      llmConfig: input.llmConfig,
-      ...(effectiveGenre ? { genre: effectiveGenre } : {}),
-      onSemanticReviewCompleted: () => { postSemanticCompleted = true },
-    }
     try {
-      const postRaw = signal
-        ? await deps.reviewChapter(input.projectPath, deliveredContent, input.chapterNumber, postReviewOptions, signal)
-        : await deps.reviewChapter(input.projectPath, deliveredContent, input.chapterNumber, postReviewOptions)
-      assertNotAborted(signal, USER_ABORT_MESSAGE)
-      const postStateDelta = await recheckStateDelta(deliveredContent)
-      const postReviewResults = [
-        ...postStateDelta,
-        ...applyChapterContractCheck(taskBrief, deliveredContent, postRaw || []),
-      ]
-      const postDecisionGates = buildDecisionGates(
-        postReviewResults,
-        stage45.retryCount,
-        undefined,
+      const postStage = await runFullReviewWithSixDim(
+        deliveredContent,
+        input.chapterNumber,
+        input.projectPath,
+        deps,
+        signal,
+        contextPack,
+        callbacks,
         effectiveGenre,
-        postSemanticCompleted,
+        { novelConfig, llmConfig: input.llmConfig },
       )
-      const postBlockingIssues = collectBlockingIssues(postDecisionGates)
-      // R2-REV-001：collectBlockingIssues 强制执行 Consistency(P0) > Anti-AI(P1) > Quality(P2)
-      // 仅 error 阻断语义，自动豁免纯 Quality warning 题材阈值升级（isNonBlockingQualityUpgrade），
-      // 与 decideDraftAdoptionGate 保持同源语义，避免误回滚去 AI 味/标题成果。
-      if (postBlockingIssues.length > 0) {
-        logger.warn("Deep Chapter", "Stage 7.6 final review detected blocking issues; rolling back to stage 4-5 reviewed content", {
-          blockingCount: postBlockingIssues.length,
-          overall: postDecisionGates.overall,
-        })
+      assertNotAborted(signal, USER_ABORT_MESSAGE)
+      if (postStage.reviewParseFailed === true) {
+        logger.warn("Deep Chapter", "Stage 7.6 final review parse failed; rolling back to stage 4-5 reviewed content")
         callbacks.onThinking?.(formatStageThinking(
           "阶段7.6：终稿复核回滚",
-          `阶段7修改引入 ${postBlockingIssues.length} 个阻断问题，已自动回滚至阶段4-5已审查正文。`,
+          "终稿复核输出不可解析，已自动回滚至阶段4-5已审查正文。",
         ))
         deliveredContent = stage45.currentContent
         finalDecisionGates = stage45.decisionGates
         finalReviewResults = mergedReviewResults
-        finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
-      } else if (!postSemanticCompleted && stage45.semanticallyReviewedContent === stage45.currentContent) {
-        // R2-W09 防反降级回滚：阶段4-5原稿已完成语义一致性复核，但阶段7.6润色后复检未完成语义核验时，
-        // 禁止用未经语义核验的润色稿覆盖已审原稿，强制回滚保留已审原稿与原门控。
-        logger.warn("Deep Chapter", "Stage 7.6 final review did not complete semantic check; rolling back to stage 4-5 reviewed content")
-        callbacks.onThinking?.(formatStageThinking(
-          "阶段7.6：终稿复核回滚",
-          "润色后语义复核未完成，已回滚保留原已审稿。",
-        ))
-        deliveredContent = stage45.currentContent
-        finalDecisionGates = stage45.decisionGates
-        finalReviewResults = mergedReviewResults
+        finalDimensionResults = stage45.dimensionResults
         finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
       } else {
-        finalDecisionGates = postDecisionGates
-        finalReviewResults = [
-          ...thrilSoftGateReviewResults,
-          ...postReviewResults,
+        const postSemanticCompleted = postStage.semanticReviewCompleted === true
+        const postStateDelta = await recheckStateDelta(deliveredContent)
+        const postReviewResults = [
+          ...postStateDelta,
+          ...applyChapterContractCheck(taskBrief, deliveredContent, postStage.reviewResults || []),
         ]
-        finalSemanticallyReviewedContent = postSemanticCompleted ? deliveredContent : undefined
-        callbacks.onThinking?.(formatStageThinking(
-          "阶段7.6：终稿一致性复核通过",
-          postSemanticCompleted
-            ? "终稿复核未发现阻断问题，最终正文已通过完整语义审查。"
-            : "终稿复核未发现阻断问题，但未完成全量语义审查回调（按 fail-closed 不签发 finalConsistencyReviewed）。",
-        ))
+        const postDecisionGates = buildDecisionGates(
+          postReviewResults,
+          stage45.retryCount,
+          undefined,
+          effectiveGenre,
+          postSemanticCompleted,
+        )
+        const postBlockingIssues = collectBlockingIssues(postDecisionGates)
+        // R2-REV-001：collectBlockingIssues 强制执行 Consistency(P0) > Anti-AI(P1) > Quality(P2)
+        // 仅 error 阻断语义，自动豁免纯 Quality warning 题材阈值升级（isNonBlockingQualityUpgrade），
+        // 与 decideDraftAdoptionGate 保持同源语义，避免误回滚去 AI 味/标题成果。
+        if (postBlockingIssues.length > 0) {
+          logger.warn("Deep Chapter", "Stage 7.6 final review detected blocking issues; rolling back to stage 4-5 reviewed content", {
+            blockingCount: postBlockingIssues.length,
+            overall: postDecisionGates.overall,
+          })
+          callbacks.onThinking?.(formatStageThinking(
+            "阶段7.6：终稿复核回滚",
+            `阶段7修改引入 ${postBlockingIssues.length} 个阻断问题，已自动回滚至阶段4-5已审查正文。`,
+          ))
+          deliveredContent = stage45.currentContent
+          finalDecisionGates = stage45.decisionGates
+          finalReviewResults = mergedReviewResults
+          finalDimensionResults = stage45.dimensionResults
+          finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
+        } else if (!postSemanticCompleted && stage45.semanticallyReviewedContent === stage45.currentContent) {
+          // R2-W09 防反降级回滚：阶段4-5原稿已完成语义一致性复核，但阶段7.6润色后复检未完成语义核验时，
+          // 禁止用未经语义核验的润色稿覆盖已审原稿，强制回滚保留已审原稿与原门控。
+          logger.warn("Deep Chapter", "Stage 7.6 final review did not complete semantic check; rolling back to stage 4-5 reviewed content")
+          callbacks.onThinking?.(formatStageThinking(
+            "阶段7.6：终稿复核回滚",
+            "润色后语义复核未完成，已回滚保留原已审稿。",
+          ))
+          deliveredContent = stage45.currentContent
+          finalDecisionGates = stage45.decisionGates
+          finalReviewResults = mergedReviewResults
+          finalDimensionResults = stage45.dimensionResults
+          finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
+        } else {
+          finalDecisionGates = postDecisionGates
+          finalReviewResults = [
+            ...thrilSoftGateReviewResults,
+            ...postReviewResults,
+          ]
+          if (Object.keys(postStage.dimensionResults).length > 0) {
+            finalDimensionResults = postStage.dimensionResults
+          }
+          finalSemanticallyReviewedContent = postSemanticCompleted ? deliveredContent : undefined
+          await callbacks.onCheckpoint?.(createResumeCheckpoint(
+            input,
+            stage45.revised ? "after_revision" : "after_review",
+            {
+              taskBrief,
+              draftContent,
+              reviewResults: finalReviewResults,
+              ...(finalDimensionResults && Object.keys(finalDimensionResults).length > 0
+                ? { dimensionResults: finalDimensionResults }
+                : {}),
+              ...(stage45.revised ? { currentContent: deliveredContent, revisionReviewPending: false } : {}),
+              decisionGates: finalDecisionGates,
+              retryCount: stage45.retryCount,
+              ...(finalSemanticallyReviewedContent ? { semanticallyReviewedContent: finalSemanticallyReviewedContent } : {}),
+            },
+          ))
+          callbacks.onThinking?.(formatStageThinking(
+            "阶段7.6：终稿一致性复核通过",
+            postSemanticCompleted
+              ? "终稿复核未发现阻断问题，最终正文已通过完整语义审查。"
+              : "终稿复核未发现阻断问题，但未完成全量语义审查回调（按 fail-closed 不签发 finalConsistencyReviewed）。",
+          ))
+        }
       }
     } catch (err) {
       const isAbortError = typeof err === "object" && err !== null && (err as { name?: unknown }).name === "AbortError"
@@ -900,6 +941,7 @@ export async function runDeepChapterGeneration(
       deliveredContent = stage45.currentContent
       finalDecisionGates = stage45.decisionGates
       finalReviewResults = mergedReviewResults
+      finalDimensionResults = stage45.dimensionResults
       finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
     }
   }
@@ -1070,6 +1112,9 @@ export async function runDeepChapterGeneration(
     partialReason: partialState.reason,
     contextUsage: contextPack.contextUsage,
     ...(finalSemanticallyReviewedContent === deliveredContent && !finalManualReviewRequired ? { finalConsistencyReviewed: true } : {}),
+    ...(finalDimensionResults && Object.keys(finalDimensionResults).length > 0
+      ? { dimensionResults: finalDimensionResults }
+      : {}),
   }
 }
 
