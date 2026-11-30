@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   buildRetrievalGraph: vi.fn(),
   getRelatedNodes: vi.fn(),
   getFactsKnownBy: vi.fn(),
+  searchCanonHybrid: vi.fn(),
   visibleInfoFor: vi.fn(),
 }))
 
@@ -106,6 +107,7 @@ vi.mock("./canon-graph-client", async (importOriginal) => {
   return {
     ...actual,
       getFactsKnownBy: (...args: unknown[]) => mocks.getFactsKnownBy(...args),
+      searchCanonHybrid: (...args: unknown[]) => mocks.searchCanonHybrid(...args),
     
   }
 })
@@ -158,6 +160,7 @@ beforeEach(() => {
   })
   mocks.sanitizeEntitySlug.mockImplementation((raw: string) => raw.replace(/[/\\]/g, ""))
   mocks.loadSnapshot.mockResolvedValue(null)
+  mocks.searchCanonHybrid.mockResolvedValue([])
   mocks.listSnapshots.mockResolvedValue([])
   mocks.getFactsKnownBy.mockResolvedValue([])
   mocks.visibleInfoFor.mockResolvedValue("")
@@ -582,6 +585,134 @@ describe("novelMixedSearch", () => {
     mocks.readFile.mockRejectedValue(new Error("ENOENT"))
     const missing = await novelMixedSearch({ projectPath: pp, query: "q", includeCanon: true })
     expect(missing.some((r) => r.type === "canon")).toBe(false)
+  })
+
+  it("canon branch: prefers searchCanonHybrid hits when available", async () => {
+    mocks.searchCanonHybrid.mockResolvedValue([
+      {
+        id: "ent-1",
+        kind: "entity",
+        entityType: "character",
+        title: "林澈",
+        snippet: "剑宗外门弟子，左臂旧伤未愈",
+        score: 0.92,
+      },
+      {
+        id: "edge-2",
+        kind: "edge",
+        entityType: "world_fact",
+        title: "青云观禁令",
+        snippet: "子夜后禁止外人踏入后山",
+        score: 0.81,
+      },
+    ])
+    const results = await novelMixedSearch({
+      projectPath: pp,
+      query: "林澈",
+      includeKeyword: false,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: true,
+    })
+    expect(mocks.searchCanonHybrid).toHaveBeenCalledWith(pp, "林澈", { limit: 8 })
+    expect(mocks.readFile).not.toHaveBeenCalled()
+    const canon = results.filter((r) => r.type === "canon")
+    expect(canon).toHaveLength(2)
+    expect(canon[0]!.title).toBe("林澈")
+    expect(canon[0]!.snippet).toContain("剑宗外门弟子")
+    expect(canon[0]!.path).not.toBe(canon[1]!.path)
+  })
+
+  it("canon branch: searchCanonHybrid hits survive authoritativeOnly: true", async () => {
+    mocks.searchCanonHybrid.mockResolvedValue([
+      {
+        id: "fact-9",
+        kind: "edge",
+        entityType: "world_fact",
+        title: "灵脉规则",
+        snippet: "每十年枯竭一次",
+        score: 0.88,
+      },
+    ])
+    const results = await novelMixedSearch({
+      projectPath: pp,
+      query: "灵脉",
+      includeKeyword: false,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: true,
+      authoritativeOnly: true,
+    })
+    const canon = results.filter((r) => r.type === "canon")
+    expect(canon).toHaveLength(1)
+    expect(canon[0]!.title).toBe("灵脉规则")
+  })
+
+  it("canon branch: falls back to wiki/canon.md when searchCanonHybrid throws", async () => {
+    mocks.searchCanonHybrid.mockRejectedValue(new Error("canon ipc unavailable"))
+    mocks.readFile.mockImplementation(async (path: string) => {
+      if (path === `${pp}/wiki/canon.md`) return "铁律：不得御剑飞入内城"
+      throw new Error("ENOENT")
+    })
+    const results = await novelMixedSearch({
+      projectPath: pp,
+      query: "内城",
+      includeKeyword: false,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: true,
+    })
+    const canon = results.filter((r) => r.type === "canon")
+    expect(canon).toHaveLength(1)
+    expect(canon[0]!.path).toBe(`${pp}/wiki/canon.md`)
+    expect(canon[0]!.snippet).toContain("不得御剑飞入内城")
+  })
+
+  it("canon branch: handles non-array partial mock fallback and missing snippet safely", async () => {
+    mocks.searchCanonHybrid.mockResolvedValueOnce(undefined as any)
+    mocks.readFile.mockImplementation(async (path: string) => {
+      if (path === `${pp}/wiki/canon.md`) return "铁律：partial mock 回退到正史文档"
+      throw new Error("ENOENT")
+    })
+    const fallbackResults = await novelMixedSearch({
+      projectPath: pp,
+      query: "铁律",
+      includeKeyword: false,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: true,
+    })
+    const fallbackCanon = fallbackResults.filter((r) => r.type === "canon")
+    expect(fallbackCanon).toHaveLength(1)
+    expect(fallbackCanon[0]!.path).toBe(`${pp}/wiki/canon.md`)
+    expect(fallbackCanon[0]!.snippet).toContain("partial mock 回退")
+
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      {
+        id: "partial-1",
+        kind: "edge",
+        entityType: "world_fact",
+        title: "无摘要命中",
+        score: 0.77,
+      } as any,
+    ])
+    const partialResults = await novelMixedSearch({
+      projectPath: pp,
+      query: "无摘要",
+      includeKeyword: false,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: true,
+    })
+    const partialCanon = partialResults.filter((r) => r.type === "canon")
+    expect(partialCanon).toHaveLength(1)
+    expect(partialCanon[0]!.title).toBe("无摘要命中")
+    expect(partialCanon[0]!.snippet).toBe("")
   })
 
   it("deduplicates same-path results across sources with RRF fusion", async () => {
@@ -1951,5 +2082,27 @@ describe("K-4 冗余 Embedding 消除与 retrieveDualTrack 全选项透传", () 
         llmConfig: customLlm,
       }),
     )
+  })
+
+  it("retrieveDualTrack 锁死 includeCanon: false，即使误传 includeCanon: true 也不触发 searchCanonHybrid", async () => {
+    mocks.getFactsKnownBy.mockResolvedValue([
+      { id: "f1", sourceId: "林澈", predicate: "持有", targetId: "断剑" },
+    ])
+    mocks.searchWiki.mockResolvedValue([keywordItem({ path: `${pp}/wiki/entities/剑.md` })])
+    const res = await retrieveDualTrack({
+      projectPath: pp,
+      query: "断剑",
+      povCharacter: "林澈",
+      chapterNumber: 3,
+      includeKeyword: true,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      // 显式尝试绕过测试，仍应被 retrieveDualTrack 锁死为 false
+      includeCanon: true,
+    } as never)
+    expect(mocks.searchCanonHybrid).not.toHaveBeenCalled()
+    expect(res.hardInject.some((h) => h.source === "canon")).toBe(true)
+    expect(res.ranked.some((r) => r.type === "canon")).toBe(false)
   })
 })

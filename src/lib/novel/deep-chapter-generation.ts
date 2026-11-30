@@ -1,5 +1,5 @@
 import type { LlmConfig } from "@/stores/wiki-store"
-import { streamChat, getLlmRequestTraceSnapshot, isRequestCancelledError, setMetricsFilePath, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
+import { streamChat, getLlmRequestTraceSnapshot, subscribeLlmRequestTrace, isRequestCancelledError, setMetricsFilePath, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
 import {
   LlmRequestTraceCollector,
   buildLlmRequestCacheTrace,
@@ -254,6 +254,17 @@ export interface DeepChapterGenerationResumeCheckpoint {
   semanticallyReviewedContent?: string
 }
 
+let llmTraceRunSeq = 0
+
+function createLlmTraceRunId(chapterNumber?: number): string {
+  llmTraceRunSeq += 1
+  const suffix =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  return `deep-ch${chapterNumber ?? "?"}-${llmTraceRunSeq}-${suffix}`
+}
+
 export interface DeepChapterGenerationDeps {
   buildContextPack: typeof buildContextPack
   contextPackToPrompt: typeof contextPackToPrompt
@@ -279,6 +290,8 @@ export interface DeepChapterGenerationDeps {
   gateEvidence?: ChapterGateEvidenceDeps
   /** W2-2: 进程级请求缓存追踪快照注入点（测试可桩换；缺省使用 DEFAULT 中的实现）。 */
   getLlmRequestTraceSnapshot?: typeof getLlmRequestTraceSnapshot
+  /** STD-W2-03 / WARN-04: 进程级实时请求追踪订阅注入点（测试可桩换；缺省使用 DEFAULT 中的惰性守卫实现）。 */
+  subscribeLlmRequestTrace?: typeof subscribeLlmRequestTrace
 }
 
 /**
@@ -306,6 +319,15 @@ export const DEFAULT_DEEP_CHAPTER_DEPS: DeepChapterGenerationDeps = {
         : { requests: [], omittedRequestCount: 0 }
     } catch {
       return { requests: [], omittedRequestCount: 0 }
+    }
+  },
+  subscribeLlmRequestTrace: (listener) => {
+    try {
+      return typeof subscribeLlmRequestTrace === "function"
+        ? subscribeLlmRequestTrace(listener)
+        : () => {}
+    } catch {
+      return () => {}
     }
   },
 }
@@ -487,9 +509,24 @@ export async function runDeepChapterGeneration(
   setMetricsTraceId(runTraceId)
   setLogTraceId(runTraceId)
   const snapFn = deps.getLlmRequestTraceSnapshot
-  const beforeSnap = typeof snapFn === "function" ? snapFn() : null
-  const beforeGlobalTotal = beforeSnap ? beforeSnap.omittedRequestCount + beforeSnap.requests.length : 0
-  const runTraceCollector = new LlmRequestTraceCollector()
+  const llmTraceRunId = createLlmTraceRunId(input.chapterNumber)
+  const subscribedCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
+  const localFallbackCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
+  let unsubscribeLlmTrace: (() => void) | undefined
+  if (typeof deps.subscribeLlmRequestTrace === "function") {
+    try {
+      const maybeUnsub = deps.subscribeLlmRequestTrace((trace) => {
+        if (trace.traceRunId === llmTraceRunId) {
+          subscribedCollector.record(trace)
+        }
+      })
+      if (typeof maybeUnsub === "function") {
+        unsubscribeLlmTrace = maybeUnsub
+      }
+    } catch {
+      unsubscribeLlmTrace = undefined
+    }
+  }
   const trackedDeps: DeepChapterGenerationDeps = {
     ...deps,
     streamChat: async (config, messages, streamCallbacks, chatSignal, requestOverrides) => {
@@ -500,6 +537,9 @@ export async function runDeepChapterGeneration(
       let cachedInputTokens: number | undefined
       let cacheWriteInputTokens: number | undefined
       let status: LlmRequestTraceStatus = "success"
+      const overridesWithTrace: RequestOverrides = requestOverrides?.traceRunId
+        ? requestOverrides
+        : { ...requestOverrides, traceRunId: llmTraceRunId }
       const wrappedCallbacks: StreamCallbacks = {
         ...streamCallbacks,
         onToken: (token) => {
@@ -533,7 +573,7 @@ export async function runDeepChapterGeneration(
         },
       }
       try {
-        await deps.streamChat(config, messages, wrappedCallbacks, chatSignal, requestOverrides)
+        await deps.streamChat(config, messages, wrappedCallbacks, chatSignal, overridesWithTrace)
       } catch (err) {
         status = err instanceof Error && isRequestCancelledError(err) ? "cancelled" : "error"
         throw err
@@ -545,9 +585,10 @@ export async function runDeepChapterGeneration(
           || cacheWriteInputTokens !== undefined
         if (hasUsage) {
           try {
-            runTraceCollector.record(
+            localFallbackCollector.record(
               buildLlmRequestCacheTrace({
                 config,
+                ...(overridesWithTrace.traceRunId ? { traceRunId: overridesWithTrace.traceRunId } : {}),
                 startedAt,
                 finishedAt: Date.now(),
                 ...(firstResponseAt !== undefined ? { firstResponseAt } : {}),
@@ -568,27 +609,26 @@ export async function runDeepChapterGeneration(
     },
   }
   const collectRunLlmCacheTelemetry = (): LlmSessionCacheTelemetry | undefined => {
-    const localRequests = runTraceCollector.snapshot().requests
-    const afterSnap = typeof snapFn === "function" ? snapFn() : null
-    const addedCount = afterSnap
-      ? Math.max(0, afterSnap.omittedRequestCount + afterSnap.requests.length - beforeGlobalTotal)
-      : 0
-    const globalRequests =
-      afterSnap && addedCount > 0 && afterSnap.requests.length > 0
-        ? afterSnap.requests.slice(-Math.min(addedCount, afterSnap.requests.length))
+    const subscribedRequests = subscribedCollector.snapshot().requests
+    // 生产主路径：优先独占采用按 llmTraceRunId 订阅到的完整 trace，不再与 localFallbackCollector 叠加，彻底杜绝双倍计数。
+    if (subscribedRequests.length > 0) {
+      return summarizeLlmSessionCacheTelemetry(subscribedRequests)
+    }
+    // 兼容分支（测试注入 getLlmRequestTraceSnapshot 且无订阅命中）：仅精确匹配 traceRunId === llmTraceRunId，禁用全局 32 环 slice 推测。
+    const snapRequests =
+      typeof snapFn === "function"
+        ? snapFn().requests.filter((t) => t.traceRunId === llmTraceRunId)
         : []
-    // 生产链路下 streamChat（含静态导入的 reviewChapter / runSixDimensionReview）
-    // 会将含完整 prefixFingerprint 与状态的全部请求写入全局 trace collector。
-    // 当全局增量不少于本地 wrapper 捕获数时，优先汇总全局增量以避免遗漏评审请求且不重复计数；
-    // 单测仅桩化 deps.streamChat（未写入全局 collector）时回退 localRequests。
-    if (globalRequests.length > 0 && globalRequests.length >= localRequests.length) {
-      return summarizeLlmSessionCacheTelemetry(globalRequests)
+    const localRequests = localFallbackCollector.snapshot().requests
+    if (snapRequests.length > 0 && snapRequests.length >= localRequests.length) {
+      return summarizeLlmSessionCacheTelemetry(snapRequests)
     }
     if (localRequests.length > 0) {
       return summarizeLlmSessionCacheTelemetry(localRequests)
     }
-    return globalRequests.length > 0 ? summarizeLlmSessionCacheTelemetry(globalRequests) : undefined
+    return undefined
   }
+  try {
   // Tracks whether any collectModelText stage took the transport-inactivity
   // partial-preserve branch. The first partial reason wins; later stages
   // (expansion/polish) keep the flag set so the caller routes the result to the
@@ -799,6 +839,7 @@ export async function runDeepChapterGeneration(
     watchdog,
     stateDeltaReviewResults,
     recheckStateDelta,
+    llmTraceRunId,
   )
   // MAX_GATE_RETRY 转人工：原内联此处 callbacks.onFinalContent + 完整 return。
   // 提取后在编排器层构造 result（能访问 partialReason，partial 语义绝对正确）。
@@ -904,6 +945,7 @@ export async function runDeepChapterGeneration(
     signal,
     // 显式绑定生产 LLM 入口（便于审计「谁真的在调 generateChapterTitle」）。
     generateTitle: generateChapterTitle,
+    traceRunId: llmTraceRunId,
   })
   if (titleOutcome.source === "generated" || titleOutcome.source === "content") {
     callbacks.onThinking?.(formatStageThinking(
@@ -956,7 +998,7 @@ export async function runDeepChapterGeneration(
         contextPack,
         callbacks,
         effectiveGenre,
-        { novelConfig, llmConfig: input.llmConfig },
+        { novelConfig, llmConfig: input.llmConfig, traceRunId: llmTraceRunId },
       )
       assertNotAborted(signal, USER_ABORT_MESSAGE)
       if (postStage.reviewParseFailed === true) {
@@ -1245,6 +1287,9 @@ export async function runDeepChapterGeneration(
     ...(finalDimensionResults && Object.keys(finalDimensionResults).length > 0
       ? { dimensionResults: finalDimensionResults }
       : {}),
+  }
+  } finally {
+    unsubscribeLlmTrace?.()
   }
 }
 

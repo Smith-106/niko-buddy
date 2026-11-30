@@ -2095,4 +2095,39 @@ describe("W2-1: BookRules P0 机械预检整合", () => {
       if (prevImpl) mocks.fsReadFileMock.mockImplementation(prevImpl)
     }
   })
+
+  it("STD-W2-03: traceRunId 透传至 streamChat 且重试路径不丢失，未传时不注入多余字段", async () => {
+    vi.useFakeTimers()
+    try {
+      streamChatMock
+        .mockImplementationOnce(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+          callbacks.onToken?.("invalid-non-json")
+          callbacks.onDone?.()
+        })
+        .mockImplementationOnce(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+          callbacks.onToken?.("[]")
+          callbacks.onDone?.()
+        })
+
+      const p = reviewChapter("E:/Novel", "主角推开祠堂木门，雨声落在青石阶上。", 8, {
+        contextPack,
+        novelConfig: {
+          reviewModel: "review-m",
+          canonAuditModel: "canon-m",
+          reviewReasoningEffort: "medium",
+        } as NovelConfig,
+        llmConfig,
+        novelMode: true,
+        traceRunId: "run-review-retry",
+      })
+      await vi.advanceTimersByTimeAsync(2100)
+      await p
+
+      expect(streamChatMock).toHaveBeenCalledTimes(2)
+      expect(streamChatMock.mock.calls[0]?.[4]).toMatchObject({ traceRunId: "run-review-retry" })
+      expect(streamChatMock.mock.calls[1]?.[4]).toMatchObject({ traceRunId: "run-review-retry" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

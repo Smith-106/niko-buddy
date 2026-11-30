@@ -225,4 +225,47 @@ describe("deep-chapter-review.ts", () => {
     )
     expect(out.reviewResults).toEqual([continuityFinding, expectedBookRule])
   })
+
+  it("STD-W2-03: 仅在 runtimeConfig.traceRunId 存在时向 reviewChapter 与 runSixDimensionReview 透传", async () => {
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return []
+    })
+    const runSixDimensionReview = vi.fn(async (_opts?: Record<string, unknown>) => ({}))
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    await runFullReviewWithSixDim(
+      "正文",
+      6,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿" } as unknown as ContextPack,
+      {},
+      undefined,
+      { traceRunId: "run-full-review-6" },
+    )
+    expect(reviewChapter.mock.calls[0]?.[3]).toMatchObject({ traceRunId: "run-full-review-6" })
+    expect(runSixDimensionReview.mock.calls[0]?.[0]).toMatchObject({ traceRunId: "run-full-review-6" })
+
+    reviewChapter.mockClear()
+    runSixDimensionReview.mockClear()
+    await runFullReviewWithSixDim(
+      "正文",
+      6,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿" } as unknown as ContextPack,
+      {},
+    )
+    expect("traceRunId" in (reviewChapter.mock.calls[0]?.[3] ?? {})).toBe(false)
+    expect("traceRunId" in (runSixDimensionReview.mock.calls[0]?.[0] ?? {})).toBe(false)
+  })
 })

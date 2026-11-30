@@ -198,6 +198,7 @@ export async function runReviewAndRepair(
   watchdog?: WatchdogState,
   initialStateDeltaResults: NovelReviewResult[] = [],
   recheckStateDelta?: (content: string) => Promise<NovelReviewResult[]>,
+  traceRunId?: string,
 ): Promise<ReviewAndRepairResult> {
   const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
   const polishConfig = resolveOptionalRoleModel(writingConfig, novelConfig, "polish")
@@ -250,7 +251,7 @@ export async function runReviewAndRepair(
         contextPack,
         callbacks,
         effectiveGenre,
-        { novelConfig, llmConfig: input.llmConfig },
+        { novelConfig, llmConfig: input.llmConfig, ...(traceRunId ? { traceRunId } : {}) },
       )
       const stage4ParseFailed = stage4.reviewParseFailed === true
       const stage4SemanticCompleted = !stage4ParseFailed && stage4.semanticReviewCompleted === true
@@ -348,7 +349,7 @@ export async function runReviewAndRepair(
         contextPack,
         callbacks,
         effectiveGenre,
-        { novelConfig, llmConfig: input.llmConfig },
+        { novelConfig, llmConfig: input.llmConfig, ...(traceRunId ? { traceRunId } : {}) },
       )
       const stage55ParseFailed = stage55.reviewParseFailed === true
       const stage55SemanticCompleted = !stage55ParseFailed && stage55.semanticReviewCompleted === true
@@ -762,7 +763,7 @@ export async function runReviewAndRepair(
       contextPack,
       callbacks,
       effectiveGenre,
-      { novelConfig, llmConfig: input.llmConfig },
+      { novelConfig, llmConfig: input.llmConfig, ...(traceRunId ? { traceRunId } : {}) },
     )
     mergeLatestDimensionResults(stage5.dimensionResults)
     const stage5StateDelta = recheckStateDelta ? await recheckStateDelta(currentContent) : []
@@ -1006,7 +1007,7 @@ export async function runReviewAndRepair(
               contextPack,
               callbacks,
               effectiveGenre,
-              { novelConfig, llmConfig: input.llmConfig },
+              { novelConfig, llmConfig: input.llmConfig, ...(traceRunId ? { traceRunId } : {}) },
             )
             assertNotAborted(signal, USER_ABORT_MESSAGE)
             const prePolishSemanticallyReviewed =

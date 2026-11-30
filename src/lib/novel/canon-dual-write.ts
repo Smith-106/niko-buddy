@@ -24,7 +24,7 @@
  *
  * ## 可测性与依赖注入
  *   所有副作用（旧 view 写、canon 写、队列 IO、时钟）均经 `CanonDualWriteDeps` 注入；
- *   默认实现 `defaultCanonDualWriteDeps()` 走真实 `@tauri-apps/api/core` invoke +
+ *   默认实现 `defaultCanonDualWriteDeps()` 通过 `@/commands/canon` 封装层调用 +
  *   `@/commands/fs` 原子写。单测用 mock deps 覆盖全部分支，运行时路径在 `.novel/`。
  *
  * 遵循 Niko Buddy CLAUDE.md：T15 新增锚点，落 `src/lib/novel/`；运行期队列在 `.novel/`。
@@ -38,7 +38,17 @@
  *   （channel=canon-dual-write，见 shadowWriteCanon 尾部接线）。
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import {
+  canonGetRevision,
+  canonIngestEpisode,
+  canonLoadDivergenceTrace,
+  canonQuery,
+  canonSaveDivergenceTrace,
+  canonSupersedeEdges,
+  canonUpsertEntities,
+  type CanonEpisodeDto,
+  type CanonSupersedeRequestDto,
+} from "@/commands/canon"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -72,9 +82,7 @@ import { logger, toErrorMessage } from "@/lib/utils"
  */
 export async function getCanonRevision(projectPath: string): Promise<number> {
   try {
-    const res = await invoke<{ max_revision: number }>("canon_get_revision", {
-      projectId: projectPath,
-    })
+    const res = await canonGetRevision(projectPath)
     return res.max_revision
   } catch {
     return 0
@@ -112,10 +120,7 @@ export async function saveDivergenceTrace(
   traceJson: string,
 ): Promise<void> {
   try {
-    await invoke("canon_save_divergence_trace", {
-      projectId: projectPath,
-      traceJson,
-    })
+    await canonSaveDivergenceTrace(projectPath, traceJson)
   } catch (err) {
     // divergence trace 是非致命审计操作，写入失败不阻断主流程
     console.warn("[canon] saveDivergenceTrace failed (non-fatal):", toErrorMessage(err))
@@ -128,9 +133,7 @@ export async function saveDivergenceTrace(
  */
 export async function loadDivergenceTrace(projectPath: string): Promise<string> {
   try {
-    return await invoke<string>("canon_load_divergence_trace", {
-      projectId: projectPath,
-    })
+    return await canonLoadDivergenceTrace(projectPath)
   } catch (err) {
     console.warn("[canon] loadDivergenceTrace failed (non-fatal):", toErrorMessage(err))
     return ""
@@ -312,10 +315,7 @@ export async function upsertCanonEntities(
 ): Promise<CanonUpsertEntitiesOutcome> {
   if (entities.length === 0) return { ok: true, upserted: 0 }
   try {
-    const res = await invoke<{ upserted: number; max_revision: number }>("canon_upsert_entities", {
-      projectId: normalizePath(projectPath),
-      entities,
-    })
+    const res = await canonUpsertEntities(normalizePath(projectPath), entities)
     return {
       ok: true,
       upserted: res.upserted,
@@ -552,11 +552,8 @@ export async function resolvePriorEdgesForSupersede(
     predicates,
   }
   try {
-    const res = await invoke<{ edges?: RawCanonEdge[] }>("canon_query", {
-      projectId: projectPath,
-      filter,
-    })
-    return Array.isArray(res?.edges) ? res.edges : []
+    const res = await canonQuery(projectPath, filter)
+    return Array.isArray(res?.edges) ? (res.edges as unknown as RawCanonEdge[]) : []
   } catch {
     return []
   }
@@ -574,18 +571,7 @@ async function queryCandidateEdgesForPreWrite(
 ): Promise<PreWriteGateInput["existingEdges"]> {
   const filter = buildPreWriteCandidateFilter(newEdges)
   try {
-    const res = await invoke<{
-      edges?: Array<{
-        id: string
-        source_id: string
-        target_id: string
-        predicate: string
-        digest?: string
-        valid_at?: number | null
-        invalid_at?: number | null
-        modality?: string | null
-      }>
-    }>("canon_query", { projectId: projectPath, filter })
+    const res = await canonQuery(projectPath, filter)
     return (res?.edges ?? []).map((e) => ({
       id: e.id,
       sourceId: e.source_id,
@@ -615,41 +601,37 @@ export async function canonStoreWriter(
 ): Promise<WriteOutcome> {
   try {
     if (payload.kind === "episode") {
-      const res = await invoke<{ inserted: boolean; max_revision: number }>("canon_ingest_episode", {
-        projectId: projectPath,
-        episode: payload.episode,
-      })
+      const res = await canonIngestEpisode(
+        projectPath,
+        payload.episode as unknown as CanonEpisodeDto,
+      )
       return { ok: true, revision: res.max_revision }
     }
     if (payload.kind === "entities") {
-      if (payload.entities.length === 0) return { ok: true }
-      const res = await invoke<{ upserted: number; max_revision: number }>("canon_upsert_entities", {
-        projectId: normalizePath(projectPath),
-        entities: payload.entities,
-      })
-      return { ok: true, revision: res.max_revision }
+      // 复用 upsertCanonEntities，避免与 canonStoreWriter 重复封装 IPC 调用与路径归一化
+      const res = await upsertCanonEntities(projectPath, payload.entities)
+      if (!res.ok) {
+        return { ok: false, error: res.error }
+      }
+      return res.maxRevision !== undefined
+        ? { ok: true, revision: res.maxRevision }
+        : { ok: true }
     }
     if (payload.kind === "supersede_by_digest") {
       // DEBT-20260621-30b：按 oldDigest 查边，再调 supersede 封顶旧边
       const { oldDigest, capChapter } = payload.request
-      const queryRes = await invoke<{ edges: Array<{ id: string }> }>("canon_query", {
-        projectId: projectPath,
-        filter: { digest: [oldDigest] },
-      })
-      const oldEdgeIds = queryRes.edges.map((e) => e.id)
+      const queryRes = await canonQuery(projectPath, { digest: [oldDigest] })
+      const oldEdgeIds = (queryRes.edges ?? []).map((e) => e.id)
       if (oldEdgeIds.length === 0) {
         // 无边可封顶：幂等跳过（旧边已被前次 supersede 处理或不存在）
         return { ok: true }
       }
-      const res = await invoke<{ result: unknown; max_revision: number }>("canon_supersede_edges", {
-        projectId: projectPath,
-        request: {
-          old_edge_ids: oldEdgeIds,
-          cap_chapter: capChapter,
-          new_edges: [],
-          // §B causedBy：按 digest 回填 supersede 的高审计粒度标记
-          caused_by: "backfill-by-digest",
-        },
+      const res = await canonSupersedeEdges(projectPath, {
+        old_edge_ids: oldEdgeIds,
+        cap_chapter: capChapter,
+        new_edges: [],
+        // §B causedBy：按 digest 回填 supersede 的高审计粒度标记
+        caused_by: "backfill-by-digest",
       })
       return { ok: true, revision: res.max_revision }
     }
@@ -750,19 +732,19 @@ export async function canonStoreWriter(
         }
       }
       // 门控通过/降级/剔重后继续写 (gateHit 由本分支携带)
-      const res = await invoke<{ result: unknown; max_revision: number }>("canon_supersede_edges", {
-        projectId: projectPath,
-        request: effectiveRequest,
-      })
+      const res = await canonSupersedeEdges(
+        projectPath,
+        effectiveRequest as unknown as CanonSupersedeRequestDto,
+      )
       return { ok: true, revision: res.max_revision, ...(gateHit ? { gate: gateHit } : {}) }
     }
     // 未知 kind 兜底 (兼容旧调用方直接传 request; TS 收窄后 payload 为 never,
     // 运行时仅当既有调用方以非 discriminated 形状传入时到达)
     const fallbackReq = (payload as { request: Record<string, unknown> }).request
-    const res = await invoke<{ result: unknown; max_revision: number }>("canon_supersede_edges", {
-      projectId: projectPath,
-      request: fallbackReq,
-    })
+    const res = await canonSupersedeEdges(
+      projectPath,
+      fallbackReq as unknown as CanonSupersedeRequestDto,
+    )
     return { ok: true, revision: res.max_revision }
   } catch (err) {
     return { ok: false, error: toErrorMessage(err) }

@@ -36,7 +36,7 @@ export async function runFullReviewWithSixDim(
   contextPack: ContextPack,
   callbacks: DeepChapterGenerationCallbacks,
   genre?: string,
-  runtimeConfig?: { novelConfig?: NovelConfig; llmConfig?: LlmConfig },
+  runtimeConfig?: { novelConfig?: NovelConfig; llmConfig?: LlmConfig; traceRunId?: string },
 ): Promise<{
   reviewResults: NovelReviewResult[]
   dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
@@ -66,6 +66,7 @@ export async function runFullReviewWithSixDim(
         contextPack,
         ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
         ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
+        ...(runtimeConfig?.traceRunId ? { traceRunId: runtimeConfig.traceRunId } : {}),
       })
         .then((res) => ({
           kind: "success" as const,
@@ -86,6 +87,7 @@ export async function runFullReviewWithSixDim(
     ...(genre ? { genre } : {}),
     ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
     ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
+    ...(runtimeConfig?.traceRunId ? { traceRunId: runtimeConfig.traceRunId } : {}),
     onSemanticReviewCompleted: () => { semanticReviewCompleted = true },
   }
   try {

@@ -580,6 +580,31 @@ async function runCanonSearch(
   pp: string,
   query: string,
 ): Promise<NovelSearchResult[]> {
+  if (typeof searchCanonHybrid === "function") {
+    const hybridHits = await searchCanonHybrid(pp, query, { limit: 8 }).catch(
+      (err: unknown): CanonSearchHit[] => {
+        logger.warn("Novel Search", "[runCanonSearch] searchCanonHybrid failed, falling back to canon.md", {
+          error: toErrorMessage(err),
+        })
+        return []
+      },
+    )
+    if (Array.isArray(hybridHits) && hybridHits.length > 0) {
+      const validHits = hybridHits.filter(
+        (hit): hit is CanonSearchHit => hit !== null && typeof hit === "object",
+      )
+      if (validHits.length > 0) {
+        return validHits.map((hit, index) => ({
+          type: "canon" as const,
+          path: `${pp}/wiki/canon.md#${hit.kind || "canon"}:${hit.id || String(index)}`,
+          title: hit.title || "正史规则",
+          snippet: (typeof hit.snippet === "string" ? hit.snippet : "").slice(0, 300),
+          relevance: Number.isFinite(hit.score) && hit.score > 0 ? hit.score : Math.max(0.1, 1 - index * 0.05),
+        }))
+      }
+    }
+  }
+
   const canonPath = `${pp}/wiki/canon.md`
   try {
     const content = await readFile(canonPath)
@@ -654,7 +679,12 @@ export async function searchPlot(
 
 // M11-3: kbRoutingView 定义（含 P1-IMP-08 消费面注释）已迁至 ./search-strategy，
 // 上已 re-export；`import { z }` 随 KB schema 同迁。以下三行留守（retrieveDualTrack 在用）。
-import { getFactsKnownBy, type CanonFact } from "./canon-graph-client"
+import {
+  getFactsKnownBy,
+  searchCanonHybrid,
+  type CanonFact,
+  type CanonSearchHit,
+} from "./canon-graph-client"
 import { visibleInfoFor } from "./process-library"
 import { trustKeyOfPath, type TrustGrade } from "./trust-grader"
 

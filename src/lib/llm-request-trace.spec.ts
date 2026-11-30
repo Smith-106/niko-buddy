@@ -474,4 +474,36 @@ describe("TASK-002: 隐式前缀描述器与 antigravity-cli 退场约束", () =
       recordedAt: "2026-11-30T00:00:00.000Z",
     })
   })
+
+  it("traceRunId 在 build/copy/isLlmRequestCacheTrace 中保真往返，且不影响无限定收集器", () => {
+    const traced = buildLlmRequestCacheTrace({
+      config: mkConfig("openai"),
+      traceRunId: "run-w2-001",
+      startedAt: 100,
+      finishedAt: 200,
+      usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 60 },
+      status: "success",
+    })
+    expect(traced.traceRunId).toBe("run-w2-001")
+    expect(isLlmRequestCacheTrace(traced)).toBe(true)
+    expect(copyLlmRequestCacheTrace(traced).traceRunId).toBe("run-w2-001")
+    expect(isLlmRequestCacheTrace({ ...traced, traceRunId: "" })).toBe(false)
+    expect(isLlmRequestCacheTrace({ ...traced, traceRunId: 123 })).toBe(false)
+
+    const unlimited = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
+    for (let i = 0; i < 40; i++) {
+      unlimited.record(
+        buildLlmRequestCacheTrace({
+          config: mkConfig("openai"),
+          traceRunId: "run-long",
+          startedAt: 1000 + i * 10,
+          finishedAt: 1005 + i * 10,
+          status: "success",
+        }),
+      )
+    }
+    const snap = unlimited.snapshot()
+    expect(snap.requests).toHaveLength(40)
+    expect(snap.omittedRequestCount).toBe(0)
+  })
 })

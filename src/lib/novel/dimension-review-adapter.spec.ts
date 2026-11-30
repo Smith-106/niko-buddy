@@ -2238,4 +2238,38 @@ describe("R2-W09 & R2-REV-004: continuity 机械短路严重度分级 / CED 真�
     }
     mocks.resolveNovelModelMock.mockImplementation((cfg: LlmConfig) => cfg)
   })
+
+  it("STD-W2-03: runSixDimensionReview 与 reviewChapterDimension 降级修复路径均透传 traceRunId", async () => {
+    streamChatMock
+      .mockImplementationOnce(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+        callbacks.onToken?.("只有分析没有合法JSON输出")
+        callbacks.onDone?.()
+      })
+      .mockImplementationOnce(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+        callbacks.onToken?.(JSON.stringify({ score: 8.2, status: "pass", summary: "补全通过", issues: [] }))
+        callbacks.onDone?.()
+      })
+
+    const results = await runSixDimensionReview({
+      projectPath: "E:/Novel",
+      chapterContent: "主角在雨夜走进祠堂检查族谱。",
+      chapterNumber: 8,
+      dimensionKeys: ["thrill"],
+      novelConfig: {
+        reviewModel: "review-dedicated",
+        canonAuditModel: "canon-dedicated",
+        reviewReasoningEffort: "low",
+        consensusEnabled: false,
+        consensusReviewModels: {},
+      } as never,
+      llmConfig,
+      novelMode: true,
+      traceRunId: "run-6dim-repair",
+    })
+
+    expect(results.thrill?.score).toBe(8.2)
+    expect(streamChatMock).toHaveBeenCalledTimes(2)
+    expect(streamChatMock.mock.calls[0]?.[4]).toMatchObject({ traceRunId: "run-6dim-repair" })
+    expect(streamChatMock.mock.calls[1]?.[4]).toMatchObject({ traceRunId: "run-6dim-repair" })
+  })
 })

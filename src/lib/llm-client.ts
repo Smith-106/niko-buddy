@@ -62,10 +62,12 @@ import { collectLLMMetric } from "./llm-metrics"
 import {
   buildLlmRequestCacheTrace,
   buildLlmRequestPrefixDescriptor,
+  copyLlmRequestCacheTrace,
   LlmRequestTraceCollector,
+  type LlmRequestCacheTrace,
   type LlmRequestTraceSnapshot,
 } from "./llm-request-trace"
-export type { LlmRequestTraceSnapshot } from "./llm-request-trace"
+export type { LlmRequestCacheTrace, LlmRequestTraceSnapshot } from "./llm-request-trace"
 export {
   __clearContinuityMetricsBufferForTest,
   __clearMetricsBufferForTest,
@@ -247,6 +249,20 @@ async function acquireEndpointSlot(endpoint: string, limit: number, signal?: Abo
  * metric 落盘后，命中率才可被区分于过期率。
  */
 const llmRequestTraceCollector = new LlmRequestTraceCollector()
+const llmRequestTraceListeners = new Set<(trace: LlmRequestCacheTrace) => void>()
+
+/**
+ * 订阅进程内实时 LLM 请求缓存追踪；返回幂等退订函数。
+ * 每次派发独立深拷贝，且单个监听器异常被隔离，绝不阻断其它订阅者或主请求流程。
+ */
+export function subscribeLlmRequestTrace(
+  listener: (trace: LlmRequestCacheTrace) => void,
+): () => void {
+  llmRequestTraceListeners.add(listener)
+  return () => {
+    llmRequestTraceListeners.delete(listener)
+  }
+}
 
 /**
  * 测试用：清空模块级 trace 环形缓冲。
@@ -658,6 +674,7 @@ async function streamChatHeld(
     try {
       const trace = buildLlmRequestCacheTrace({
         config: resolvedLocal,
+        ...(requestOverrides?.traceRunId ? { traceRunId: requestOverrides.traceRunId } : {}),
         ...cachePrefix,
         startedAt: metricsStart,
         finishedAt: Date.now(),
@@ -683,6 +700,13 @@ async function streamChatHeld(
       // record 直接返回带 gap 的记录（旧写法要 record → snapshot → 反查，
       // 按 startedAt 匹配在同毫秒并发下会取错）
       const stored = llmRequestTraceCollector.record(trace)
+      for (const listener of [...llmRequestTraceListeners]) {
+        try {
+          listener(copyLlmRequestCacheTrace(stored))
+        } catch {
+          // 单个订阅监听器异常隔离，不影响其它订阅者与指标落盘
+        }
+      }
       cacheDiagnostics = {
         ...(stored.prefixFingerprint ? { prefixFingerprint: stored.prefixFingerprint } : {}),
         ...(stored.prefixEstimatedTokens !== undefined ? { prefixEstimatedTokens: stored.prefixEstimatedTokens } : {}),

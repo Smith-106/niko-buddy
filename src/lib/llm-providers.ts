@@ -73,6 +73,8 @@ export interface RequestOverrides {
   toolChoice?: unknown
   /** Optional OpenAI Prompt Caching routing key (mapped to `prompt_cache_key`). */
   promptCacheKey?: string
+  /** Optional run-scoped telemetry attribution ID; never serialized to provider wire payloads. */
+  traceRunId?: string
 }
 
 

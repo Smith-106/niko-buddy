@@ -186,6 +186,8 @@ export interface ReviewChapterOptions extends NovelReviewCallbacks {
    * P0 机械预检结果（避免 runFullReviewWithSixDim 并行预检重复读盘）。
    */
   injectedBookRulesResults?: NovelReviewResult[]
+  /** 可选：进程内运行期 LLM 请求归因 ID，透传至 RequestOverrides.traceRunId。 */
+  traceRunId?: string
 }
 
 // M10-2：prompt 纯组装块（维度常量/分段/canon 模态/buildReviewPrompt/题材激活段）
@@ -766,6 +768,7 @@ ${langReminder}`
         i,
         reviewStageTimeoutMs,
         buildPromptCacheKey({ projectPath, scope: "review_chapter", chapterNumber }),
+        options.traceRunId,
       )
 
       // ISS-20260711-001: parse now happens inside runReviewStage (with retry),
@@ -865,6 +868,7 @@ async function runReviewStage(
   chunkIndex = 0,
   stageTimeoutMs: number = REVIEW_STAGE_TIMEOUT_DEFAULT_MS,
   promptCacheKey?: string,
+  traceRunId?: string,
 ): Promise<unknown[]> {
   publishReviewStageThinking(stageThinking, callbacks, stageTitle, "正在分析...")
   const messages: ChatMessage[] = [
@@ -937,6 +941,7 @@ async function runReviewStage(
         temperature: getNovelRoleTemperature("canon_audit"),
         reasoning: { mode: reasoningMode },
         ...(promptCacheKey ? { promptCacheKey } : {}),
+        ...(traceRunId ? { traceRunId } : {}),
       },
     )
     clearTimeout(timeoutId)
@@ -963,7 +968,7 @@ async function runReviewStage(
       })
       publishReviewStageThinking(stageThinking, callbacks, stageTitle, "网络波动，正在重试...")
       await new Promise(resolve => setTimeout(resolve, 2000))
-      return runReviewStage(llmConfig, systemPrompt, userPrompt, stageTitle, callbacks, stageThinking, signal, reasoningMode, retryCount + 1, chunkIndex, stageTimeoutMs, promptCacheKey)
+      return runReviewStage(llmConfig, systemPrompt, userPrompt, stageTitle, callbacks, stageThinking, signal, reasoningMode, retryCount + 1, chunkIndex, stageTimeoutMs, promptCacheKey, traceRunId)
     }
     throw err
   }

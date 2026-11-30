@@ -52,6 +52,7 @@ export interface DimensionConsensusOptions {
   /** Phase 1：审查上下文 token 上限（缺省时零行为变化）。 */
   contextTokenBudget?: number
   promptCacheKey?: string
+  traceRunId?: string
 }
 
 const DEBATE_SYSTEM_PROMPT =
@@ -85,6 +86,7 @@ async function debateCall(
   novelConfig: NovelConfig | undefined,
   roleKey: NovelRoleTemperatureKey,
   promptCacheKey?: string,
+  traceRunId?: string,
 ): Promise<string> {
   if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
   const messages: ChatMessage[] = [
@@ -115,6 +117,7 @@ async function debateCall(
       temperature: getNovelRoleTemperature(roleKey),
       reasoning: { mode: (novelConfig ?? useWikiStore.getState().novelConfig).reviewReasoningEffort ?? "high" },
       ...(promptCacheKey ? { promptCacheKey } : {}),
+      ...(traceRunId ? { traceRunId } : {}),
     },
   )
   if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
@@ -147,6 +150,7 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
     reviewSkillsPrompt,
     contextTokenBudget,
     promptCacheKey,
+    traceRunId,
   } = options
   if (signal?.aborted) throw new Error(CONSENSUS_ABORT_MESSAGE)
   const usable = models.filter((m) => hasUsableLlm(m))
@@ -172,6 +176,7 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
         reviewSkillsPrompt,
         contextTokenBudget,
         ...(promptCacheKey ? { promptCacheKey } : {}),
+        ...(traceRunId ? { traceRunId } : {}),
       }),
     ),
   )
@@ -198,7 +203,7 @@ export async function runDimensionConsensus(options: DimensionConsensusOptions):
             contextTokenBudget,
           })
           const debatePrompt = basePrompt + buildDebateSection(ballots, seat, canonDigest)
-          const text = await debateCall(llmConfig, debatePrompt, signal, novelConfig, roleKey, promptCacheKey)
+          const text = await debateCall(llmConfig, debatePrompt, signal, novelConfig, roleKey, promptCacheKey, traceRunId)
           const parsed = parseDimensionReviewResult(dimension, text, `${dimension.label}辩论轮${round + 1}`)
           return { anonymousId: seat, score: parsed.score, status: parsed.status, summary: parsed.summary, issues: parsed.issues }
         } catch (err) {

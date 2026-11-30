@@ -1860,5 +1860,13 @@ describe("W2-2: canonStoreWriter entities 分支与 upsertCanonEntities / buildC
       projectId: "P/proj",
       entities: items,
     })
+
+    expect(await canonStoreWriter("P\\proj", { kind: "entities", entities: [] })).toEqual({ ok: true })
+    expect(invokeMock).toHaveBeenCalledTimes(1)
+
+    invokeMock.mockRejectedValueOnce(new Error("entities writer down"))
+    const errOutcome = await canonStoreWriter("P\\proj", { kind: "entities", entities: items })
+    expect(errOutcome.ok).toBe(false)
+    expect(errOutcome.error).toContain("entities writer down")
   })
 })

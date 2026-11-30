@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 // 要测「标题路径真的被调到 / 失败降级」，只能在模块边界上接管：
 // 默认直通真实实现（其余 160 个用例零影响），用例需要时才装假实现。
 const titleGeneratorStub = vi.hoisted(() => ({
-  impl: undefined as undefined | ((content: string, chapterNumber: number) => Promise<string>),
+  impl: undefined as
+    | undefined
+    | ((content: string, chapterNumber: number, cfg?: LlmConfig, signal?: AbortSignal, traceRunId?: string) => Promise<string>),
   calls: 0,
 }))
 
@@ -12,10 +14,18 @@ vi.mock("./chapter-title-generator", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./chapter-title-generator")>()
   return {
     ...actual,
-    generateChapterTitle: async (content: string, chapterNumber: number, cfg: LlmConfig, signal?: AbortSignal) => {
+    generateChapterTitle: async (
+      content: string,
+      chapterNumber: number,
+      cfg: LlmConfig,
+      signal?: AbortSignal,
+      traceRunId?: string,
+    ) => {
       titleGeneratorStub.calls += 1
-      if (titleGeneratorStub.impl) return titleGeneratorStub.impl(content, chapterNumber)
-      return actual.generateChapterTitle(content, chapterNumber, cfg, signal)
+      if (titleGeneratorStub.impl) return titleGeneratorStub.impl(content, chapterNumber, cfg, signal, traceRunId)
+      return traceRunId
+        ? actual.generateChapterTitle(content, chapterNumber, cfg, signal, traceRunId)
+        : actual.generateChapterTitle(content, chapterNumber, cfg, signal)
     },
   }
 })
@@ -6110,26 +6120,39 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
     expect(result.llmCacheTelemetry?.hitRatePct).toBeCloseTo((2 / 3) * 100, 6)
   })
 
-  it("W2-2: streamChat 未回调 onUsage 但全局 trace snapshot 新增记录时按增量回退汇总 llmCacheTelemetry", async () => {
-    const trace1 = buildLlmRequestCacheTrace({
-      config: llmConfig,
-      startedAt: 10,
-      finishedAt: 20,
-      usage: { inputTokens: 150, outputTokens: 40, cachedInputTokens: 100 },
-      status: "success",
-    })
-    let snapCall = 0
+  it("W2-2: streamChat 未回调 onUsage 但 snapshot 存在匹配 traceRunId 记录时按 run-scoped 精准汇总 llmCacheTelemetry", async () => {
+    let observedTraceRunId: string | undefined
     const deps: DeepChapterGenerationDeps = {
       buildContextPack: vi.fn(async () => contextPack),
       contextPackToPrompt: vi.fn(() => "上下文包内容"),
       reviewChapter: vi.fn(async () => []),
       getLlmRequestTraceSnapshot: vi.fn(() => {
-        snapCall += 1
-        return snapCall === 1
-          ? { requests: [], omittedRequestCount: 0 }
-          : { requests: [trace1], omittedRequestCount: 0 }
+        const requests = [
+          buildLlmRequestCacheTrace({
+            config: llmConfig,
+            traceRunId: "foreign-concurrent-run",
+            startedAt: 5,
+            finishedAt: 9,
+            usage: { inputTokens: 9_999, outputTokens: 999, cachedInputTokens: 0 },
+            status: "success",
+          }),
+        ]
+        if (observedTraceRunId) {
+          requests.push(
+            buildLlmRequestCacheTrace({
+              config: llmConfig,
+              traceRunId: observedTraceRunId,
+              startedAt: 10,
+              finishedAt: 20,
+              usage: { inputTokens: 150, outputTokens: 40, cachedInputTokens: 100 },
+              status: "success",
+            }),
+          )
+        }
+        return { requests, omittedRequestCount: 0 }
       }),
-      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks, _sig?: AbortSignal, overrides?: { traceRunId?: string }) => {
+        observedTraceRunId = observedTraceRunId ?? overrides?.traceRunId
         const prompt = messagesPromptText(messages)
         if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
           callbacks.onToken(chapterText("最终去AI味正文"))
@@ -6147,6 +6170,7 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
       {},
       deps,
     )
+    expect(observedTraceRunId).toBeTruthy()
     expect(result.llmCacheTelemetry).toMatchObject({
       totalRequests: 1,
       requests: 1,
@@ -6169,17 +6193,37 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
     expect(result.llmCacheTelemetry).toBeUndefined()
   })
 
-  it("W2-2: 全局 trace snapshot 增量含静态 review 请求且不少于本地 wrapper 时优先采用全局完整 trace（不丢评审且不重计）", async () => {
-    const globalTraces: ReturnType<typeof buildLlmRequestCacheTrace>[] = []
+  it("W2-2: snapshot 仅按当前 run 的 traceRunId 归因（含 review、隔离并发外来请求、不与本地 wrapper 双倍计数）", async () => {
+    const globalTraces: ReturnType<typeof buildLlmRequestCacheTrace>[] = [
+      // 无 traceRunId 遗留请求与并发其他章节请求必须被完全隔离
+      buildLlmRequestCacheTrace({
+        config: llmConfig,
+        startedAt: 1,
+        finishedAt: 2,
+        usage: { inputTokens: 7_777, outputTokens: 700, cachedInputTokens: 0 },
+        status: "success",
+      }),
+      buildLlmRequestCacheTrace({
+        config: llmConfig,
+        traceRunId: "other-chapter-concurrent-run",
+        startedAt: 3,
+        finishedAt: 4,
+        usage: { inputTokens: 8_888, outputTokens: 800, cachedInputTokens: 0 },
+        status: "success",
+      }),
+    ]
+    let reviewTraceRunId: string | undefined
     let callIdx = 0
     const deps: DeepChapterGenerationDeps = {
       buildContextPack: vi.fn(async () => contextPack),
       contextPackToPrompt: vi.fn(() => "上下文包内容"),
-      reviewChapter: vi.fn(async () => {
+      reviewChapter: vi.fn(async (_pp, _content, _ch, options) => {
+        reviewTraceRunId = options?.traceRunId
         // 模拟 reviewChapter 内部静态调用 streamChat 写入全局 trace collector（绕过 trackedDeps.streamChat）
         globalTraces.push(
           buildLlmRequestCacheTrace({
             config: llmConfig,
+            traceRunId: options?.traceRunId,
             startedAt: 20,
             finishedAt: 30,
             prefixFingerprint: "pf-review-1",
@@ -6193,7 +6237,7 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
         requests: [...globalTraces],
         omittedRequestCount: 0,
       })),
-      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks, _sig?: AbortSignal, overrides?: { traceRunId?: string }) => {
         const prompt = messagesPromptText(messages)
         const currentCall = callIdx++
         if (currentCall === 0) {
@@ -6202,6 +6246,7 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
           globalTraces.push(
             buildLlmRequestCacheTrace({
               config: llmConfig,
+              traceRunId: overrides?.traceRunId,
               startedAt: 1,
               finishedAt: 10,
               prefixFingerprint: "pf-stage-0",
@@ -6217,6 +6262,7 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
           globalTraces.push(
             buildLlmRequestCacheTrace({
               config: llmConfig,
+              traceRunId: overrides?.traceRunId,
               startedAt: 11,
               finishedAt: 19,
               prefixFingerprint: "pf-stage-1",
@@ -6235,6 +6281,7 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
       deps,
     )
 
+    expect(reviewTraceRunId).toBeTruthy()
     expect(result.llmCacheTelemetry).toMatchObject({
       totalRequests: 3,
       requests: 3,
@@ -6248,5 +6295,210 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
     })
     expect(result.llmCacheTelemetry?.byProvider?.[llmConfig.provider]?.requests).toBe(3)
     expect(result.llmCacheTelemetry?.hitRatePct).toBeCloseTo((2 / 3) * 100, 6)
+  })
+
+  it("WARN-04: subscribeLlmRequestTrace 优先采集、防止生产双倍计数、隔离并发 traceRunId 且在异常/正常结束必定退订", async () => {
+    const listeners = new Set<(trace: ReturnType<typeof buildLlmRequestCacheTrace>) => void>()
+    const unsubSpies: Array<ReturnType<typeof vi.fn>> = []
+    const subscribeSpy = vi.fn((listener: (trace: ReturnType<typeof buildLlmRequestCacheTrace>) => void) => {
+      listeners.add(listener)
+      const unsub = vi.fn(() => {
+        listeners.delete(listener)
+      })
+      unsubSpies.push(unsub)
+      return unsub
+    })
+    const emitTrace = (trace: ReturnType<typeof buildLlmRequestCacheTrace>) => {
+      for (const l of [...listeners]) l(trace)
+    }
+
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async () => []),
+      subscribeLlmRequestTrace: subscribeSpy,
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks, _sig?: AbortSignal, overrides?: { traceRunId?: string }) => {
+        const prompt = messagesPromptText(messages)
+        // 同时发送当前 run 与并发外来 run 的订阅事件，并回调 onUsage 填充 localFallbackCollector
+        emitTrace(
+          buildLlmRequestCacheTrace({
+            config: llmConfig,
+            traceRunId: overrides?.traceRunId,
+            startedAt: 100 + listeners.size,
+            finishedAt: 110 + listeners.size,
+            usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 50 },
+            status: "success",
+          }),
+        )
+        emitTrace(
+          buildLlmRequestCacheTrace({
+            config: llmConfig,
+            traceRunId: "concurrent-foreign-run",
+            startedAt: 200,
+            finishedAt: 210,
+            usage: { inputTokens: 9_000, outputTokens: 900, cachedInputTokens: 0 },
+            status: "success",
+          }),
+        )
+        callbacks.onUsage?.({ input: 100, output: 20, cachedInput: 50 })
+        if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(chapterText("最终去AI味正文"))
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(chapterText("初稿正文内容"))
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+
+    expect(subscribeSpy).toHaveBeenCalledTimes(1)
+    expect(unsubSpies[0]).toHaveBeenCalledTimes(1)
+    expect(listeners.size).toBe(0)
+    // 3 次 streamChat（任务书 + 初稿 + 去AI味），必须严格为 3 而非 6（无双倍计数）且不含外来 run
+    expect(result.llmCacheTelemetry).toMatchObject({
+      totalRequests: 3,
+      requests: 3,
+      hits: 3,
+      inputTokens: 300,
+      outputTokens: 60,
+      cachedInputTokens: 150,
+    })
+
+    // 异常退出路径（reviewChapter 抛错上抛）也必须执行退订
+    const failingDeps: DeepChapterGenerationDeps = {
+      ...deps,
+      reviewChapter: vi.fn(async () => {
+        throw new Error("review exploded")
+      }),
+    }
+    await expect(
+      runDeepChapterGeneration(
+        { projectPath: "E:/Novel", userRequest: "生成第4章", chapterNumber: 4, llmConfig, novelConfig },
+        {},
+        failingDeps,
+      ),
+    ).rejects.toThrow("review exploded")
+    expect(unsubSpies[1]).toHaveBeenCalledTimes(1)
+    expect(listeners.size).toBe(0)
+  })
+
+  it("WARN-04: 超过 32 次 LLM 请求无截断采集，且 reviewChapter / runSixDimensionReview / generateChapterTitle / Stage 7.6 共用同一 llmTraceRunId", async () => {
+    const listeners = new Set<(trace: ReturnType<typeof buildLlmRequestCacheTrace>) => void>()
+    const capturedIds: {
+      streamChat: string[]
+      reviewChapter: string[]
+      sixDim: string[]
+      title: string[]
+    } = { streamChat: [], reviewChapter: [], sixDim: [], title: [] }
+    let emitted = 0
+
+    titleGeneratorStub.impl = async (_content, _ch, _cfg, _signal, traceRunId) => {
+      if (traceRunId) capturedIds.title.push(traceRunId)
+      return "第3章 风起青萍"
+    }
+
+    try {
+      const deps: DeepChapterGenerationDeps = {
+        buildContextPack: vi.fn(async () => contextPack),
+        contextPackToPrompt: vi.fn(() => "上下文包内容"),
+        subscribeLlmRequestTrace: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        // 快照刻意只返最后 32 条，验证订阅路径不受 32 条环形缓冲截断影响
+        getLlmRequestTraceSnapshot: vi.fn(() => ({
+          requests: Array.from({ length: 32 }, (_, idx) =>
+            buildLlmRequestCacheTrace({
+              config: llmConfig,
+              traceRunId: capturedIds.streamChat[0],
+              startedAt: idx,
+              finishedAt: idx + 1,
+              usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 0 },
+              status: "success",
+            }),
+          ),
+          omittedRequestCount: 6,
+        })),
+        reviewChapter: vi.fn(async (_pp, _content, _ch, options) => {
+          if (options?.traceRunId) capturedIds.reviewChapter.push(options.traceRunId)
+          options?.onSemanticReviewCompleted?.()
+          return []
+        }),
+        runSixDimensionReview: vi.fn(async (params) => {
+          if (params.traceRunId) capturedIds.sixDim.push(params.traceRunId)
+          return {}
+        }),
+        streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks, _sig?: AbortSignal, overrides?: { traceRunId?: string }) => {
+          const rid = overrides?.traceRunId
+          if (rid) capturedIds.streamChat.push(rid)
+          const prompt = messagesPromptText(messages)
+          if (emitted === 0 && rid) {
+            emitted = 38
+            for (let i = 0; i < 38; i++) {
+              for (const l of [...listeners]) {
+                l(
+                  buildLlmRequestCacheTrace({
+                    config: llmConfig,
+                    traceRunId: rid,
+                    startedAt: 1000 + i * 10,
+                    finishedAt: 1005 + i * 10,
+                    usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 5 },
+                    status: "success",
+                  }),
+                )
+              }
+            }
+          }
+          if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+            callbacks.onToken(chapterText("最终去AI味正文（已润色改写触发7.6）"))
+          } else if (prompt.includes("正文")) {
+            callbacks.onToken(chapterText("初稿正文内容"))
+          } else {
+            callbacks.onToken("写作任务书内容")
+          }
+          callbacks.onDone()
+        }),
+      }
+
+      const result = await runDeepChapterGeneration(
+        {
+          projectPath: "E:/Novel",
+          userRequest: "生成第3章",
+          chapterNumber: 3,
+          llmConfig,
+          novelConfig: { ...novelConfig, autoGenerateChapterTitle: true },
+        },
+        {},
+        deps,
+      )
+
+      const runId = capturedIds.streamChat[0]
+      expect(runId).toBeTruthy()
+      // Stage 4 + Stage 7.6 两次完整复核、6-dim、标题生成及全部 streamChat 均持同一 llmTraceRunId
+      expect(capturedIds.reviewChapter).toEqual([runId, runId])
+      expect(capturedIds.sixDim).toEqual([runId, runId])
+      expect(capturedIds.title).toEqual([runId])
+      expect(capturedIds.streamChat.every((id) => id === runId)).toBe(true)
+
+      // 38 条全部留存，未因全局 32 环截断丢失前 6 条
+      expect(result.llmCacheTelemetry).toMatchObject({
+        totalRequests: 38,
+        requests: 38,
+        hits: 38,
+        inputTokens: 380,
+        outputTokens: 190,
+        cachedInputTokens: 190,
+      })
+    } finally {
+      titleGeneratorStub.impl = undefined
+      titleGeneratorStub.calls = 0
+    }
   })
 })

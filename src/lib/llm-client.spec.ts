@@ -2478,3 +2478,111 @@ describe("TASK-002: getLlmRequestTraceSnapshot 只读快照导出", () => {
     expect(snap2.requests[0].savedTokens).toBe(450)
   })
 })
+
+describe("STD-W2-03: subscribeLlmRequestTrace 订阅归因、异常隔离与 traceRunId 不泄漏到 HTTP body", () => {
+  it("向订阅者派发带 traceRunId 的深拷贝副本，隔离监听抛错并支持超过 32 条无截断采集", async () => {
+    const {
+      subscribeLlmRequestTrace,
+      getLlmRequestTraceSnapshot,
+      __resetRequestTraceCollectorForTest,
+    } = await import("./llm-client")
+    const { LlmRequestTraceCollector } = await import("./llm-request-trace")
+    __resetRequestTraceCollectorForTest()
+
+    const capturedBodies: Array<Record<string, unknown>> = []
+    setupHttpFetch(
+      ((_url: string, init?: RequestInit) => {
+        if (typeof init?.body === "string") {
+          capturedBodies.push(JSON.parse(init.body) as Record<string, unknown>)
+        }
+        return Promise.resolve(
+          streamResponse(sseLines(openAiToken("ok"), openAiUsageWithCache(400, 10, 300))),
+        )
+      }) as unknown as typeof fetch,
+    )
+
+    const runCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
+    const unsubscribeTarget = subscribeLlmRequestTrace((trace) => {
+      if (trace.traceRunId === "run-target") {
+        // 验证深拷贝隔离：修改收到的 trace 不影响兄弟订阅者或全局 snapshot
+        const originalHit = trace.cacheHit
+        runCollector.record(trace)
+        trace.savedTokens = 888_888
+        trace.cacheHit = !originalHit
+      }
+    })
+    const unsubscribeBroken = subscribeLlmRequestTrace(() => {
+      throw new Error("broken subscriber must not abort stream or sibling listeners")
+    })
+
+    const messages = [
+      { role: "system" as const, content: "稳定系统提示" },
+      { role: "user" as const, content: "测试正文" },
+    ]
+    await streamChat(llmConfig(), messages, makeCallbacks() as never, undefined, {
+      traceRunId: "run-target",
+    })
+    const baselineFingerprint = getLlmRequestTraceSnapshot().requests[0]?.prefixFingerprint
+
+    // 发送外来 traceRunId 与其余 35 次 target 请求，检验过滤隔离与 >32 无截断
+    await streamChat(llmConfig(), messages, makeCallbacks() as never, undefined, {
+      traceRunId: "run-other",
+    })
+    for (let i = 0; i < 35; i++) {
+      await streamChat(llmConfig(), messages, makeCallbacks() as never, undefined, {
+        traceRunId: "run-target",
+      })
+    }
+
+    unsubscribeBroken()
+    unsubscribeTarget()
+
+    // 退订后再发一次，runCollector 不再增长
+    await streamChat(llmConfig(), messages, makeCallbacks() as never, undefined, {
+      traceRunId: "run-target",
+    })
+
+    const targetSnap = runCollector.snapshot()
+    expect(targetSnap.requests).toHaveLength(36)
+    expect(targetSnap.omittedRequestCount).toBe(0)
+    expect(targetSnap.requests.every((r) => r.traceRunId === "run-target")).toBe(true)
+    expect(targetSnap.requests[0].savedTokens).toBe(300)
+    expect(targetSnap.requests[0].prefixFingerprint).toBe(baselineFingerprint)
+
+    // 全局 32 条环形缓冲依然封顶 32 且仅存最近 32 条
+    const globalSnap = getLlmRequestTraceSnapshot()
+    expect(globalSnap.requests).toHaveLength(32)
+    expect(globalSnap.omittedRequestCount).toBe(6)
+
+    // 验证 traceRunId 绝不进入任何序列化 HTTP 请求体
+    for (const body of capturedBodies) {
+      expect("traceRunId" in body).toBe(false)
+      expect("trace_run_id" in body).toBe(false)
+      expect(JSON.stringify(body)).not.toContain("run-target")
+      expect(JSON.stringify(body)).not.toContain("run-other")
+    }
+  })
+
+  it("traceRunId 不改变 OpenAI/Anthropic prefixFingerprint", async () => {
+    const { buildLlmRequestPrefixDescriptor } = await import("./llm-request-trace")
+    const messages = [
+      { role: "system" as const, content: "固定系统指令" },
+      { role: "user" as const, content: "第一轮" },
+    ]
+    const openAiCfg = llmConfig()
+    const d1 = await buildLlmRequestPrefixDescriptor(openAiCfg, messages, { temperature: 0.2 })
+    const d2 = await buildLlmRequestPrefixDescriptor(openAiCfg, messages, {
+      temperature: 0.2,
+      traceRunId: "run-fp-check",
+    })
+    expect(d2).toEqual(d1)
+
+    const anthropicCfg = { ...llmConfig(), provider: "anthropic" as const, model: "claude-sonnet-4-6" }
+    const a1 = await buildLlmRequestPrefixDescriptor(anthropicCfg, messages, { max_tokens: 1024 })
+    const a2 = await buildLlmRequestPrefixDescriptor(anthropicCfg, messages, {
+      max_tokens: 1024,
+      traceRunId: "run-fp-check",
+    })
+    expect(a2).toEqual(a1)
+  })
+})
