@@ -1377,4 +1377,46 @@ describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
     expect(emitted).toEqual(["running", "error"])
     expect(execSpy).toHaveBeenCalledTimes(1)
   })
+
+  it("STD-W15-LOW-02：存在 approval_required 或 running 步骤时即使有文本回复 out.ok 仍为 false", async () => {
+    const runner = {
+      async run(_cfg: unknown, _reg: unknown, _msgs: unknown, cb: AgentRunCallbacks): Promise<AgentRunRecord> {
+        cb.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_pending_1",
+          name: "write_chapter",
+          params: { name: "第2章" },
+          result: "等待确认",
+          timestamp: 1,
+        })
+        return {
+          roundsUsed: 1,
+          finalText: "已请求写入审批，等待确认",
+          toolCalls: [
+            {
+              id: "call_pending_1",
+              name: "write_chapter",
+              params: { name: "第2章" },
+              result: "",
+              status: "approval_required",
+              startedAt: 1,
+              finishedAt: 0,
+            },
+          ],
+        }
+      },
+    }
+
+    const out = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "写第2章",
+      llmConfig: LLM,
+      deps: { runner, registry: new ToolRegistry() },
+    })
+
+    expect(out.steps.some((s) => s.status === "approval_required")).toBe(true)
+    expect(out.finalText).toBe("已请求写入审批，等待确认")
+    expect(out.ok).toBe(false)
+  })
 })

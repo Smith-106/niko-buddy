@@ -295,16 +295,20 @@ function resolveRecommendedTools(instruction: RouteInstruction): string[] {
 function buildWorkflowNextHint(input: {
   instruction: RouteInstruction
   activeDraftId: string | null
+  activeDraftPartial?: boolean
   targetChapter: number
   firstFailedGate: (typeof GATE_PRIORITY)[number] | null
 }): string {
-  const { instruction, activeDraftId, targetChapter, firstFailedGate: failed } = input
+  const { instruction, activeDraftId, activeDraftPartial, targetChapter, firstFailedGate: failed } = input
   const draftLabel = activeDraftId ?? `第${targetChapter}章草稿`
   switch (instruction.action) {
     case "review":
     case "global_review":
       return `当前推荐以 reviewer profile 审阅 ${draftLabel}（draft.read / gate.check_mechanical / context.prepare_write / canon.query / foreshadowing.list）；审阅完成后请直接调用 draft.record_review 将结构化门控结论（gates、blockingIssues、dimensionScores）持久化回写至草稿 frontmatter 与 status.json。`
     case "revise":
+      if (activeDraftPartial) {
+        return `草稿 ${draftLabel} 为未完成片段（partial: true），不能触发 ready 或人工终审。请由 writer-sub 调用 draft.read 获取 bodySha256 后使用 draft.patch 补全完整章节内容${failed ? `，并修复阻塞门控（首要阻塞：${failed}，优先级 P0 > P1 > P2）` : ""}，再重新审阅与执行 gate.check_mechanical 复检。`
+      }
       return `草稿 ${draftLabel} 存在未通过门控（首要阻塞：${failed ?? "待核查"}，优先级 P0 > P1 > P2）。请由 writer-sub 调用 draft.read 获取 bodySha256 后使用 draft.patch 精准修订，再运行 gate.check_mechanical 复检。`
     case "judge":
       return `草稿 ${draftLabel} 门控已就绪，请通知用户在 Niko Buddy 应用内人工审阅并采纳（任何自动化路径均不会自动 accept）。`
@@ -744,6 +748,8 @@ export async function runWorkflowNext(
   if (activeDraft) {
     if (activeDraft.status === "saved" || activeDraftArmedReady) {
       stage = "done"
+    } else if (activeDraft.partial === true) {
+      stage = "revision"
     } else if (
       resolvedDecisionGates?.overall === "fail"
       && gates.quality === "fail"
@@ -827,6 +833,7 @@ export async function runWorkflowNext(
   const workflowHint = buildWorkflowNextHint({
     instruction,
     activeDraftId: activeDraft?.id ?? null,
+    activeDraftPartial: activeDraft?.partial === true,
     targetChapter,
     firstFailedGate: failedGate ?? null,
   })
@@ -1758,6 +1765,9 @@ export async function runDraftRecordReview(
     ...(prevEntry?.formal_chapter_path ? { formal_chapter_path: prevEntry.formal_chapter_path } : {}),
   })
 
+  const normalizePartialDraftStatus = (status: NovelDraftStatus): NovelDraftStatus =>
+    draft.partial === true && status === "ready" ? "pending" : status
+
   const statusOutcome: {
     updated: boolean
     reason: DraftRecordReviewStatusJsonReason
@@ -1872,7 +1882,15 @@ export async function runDraftRecordReview(
       }
 
       assertAutoArmPatchNeverAccepts(autoArmPatch)
-      const patched = applyDraftAutoArmPatch(nextBase, autoArmPatch)
+      const patchedRaw = applyDraftAutoArmPatch(nextBase, autoArmPatch)
+      const normalizedDraftStatus = normalizePartialDraftStatus(patchedRaw.draft.draft_status)
+      const patched: NovelSessionStatus =
+        normalizedDraftStatus !== patchedRaw.draft.draft_status
+          ? {
+              ...patchedRaw,
+              draft: { ...patchedRaw.draft, draft_status: normalizedDraftStatus },
+            }
+          : patchedRaw
       patched.external_draft_states = {
         ...(existing.external_draft_states ?? {}),
         [draft.id]: buildExternalStateEntry(
@@ -1902,7 +1920,9 @@ export async function runDraftRecordReview(
         { draft: { draft_status: prevEntryStatus } },
         autoArmPatch,
       )
-      const nextEntryStatus = patchedSlot.draft.draft_status as NovelDraftStatus
+      const nextEntryStatus = normalizePartialDraftStatus(
+        patchedSlot.draft.draft_status as NovelDraftStatus,
+      )
       const nextExternalStates: Record<string, ExternalDraftStatusEntry> = {
         ...(existing.external_draft_states ?? {}),
         [draft.id]: buildExternalStateEntry(
@@ -1968,7 +1988,15 @@ export async function runDraftRecordReview(
       ...nextBuilt,
     }
     assertAutoArmPatchNeverAccepts(autoArmPatch)
-    const patched = applyDraftAutoArmPatch(nextBase, autoArmPatch)
+    const patchedRaw = applyDraftAutoArmPatch(nextBase, autoArmPatch)
+    const normalizedDraftStatus = normalizePartialDraftStatus(patchedRaw.draft.draft_status)
+    const patched: NovelSessionStatus =
+      normalizedDraftStatus !== patchedRaw.draft.draft_status
+        ? {
+            ...patchedRaw,
+            draft: { ...patchedRaw.draft, draft_status: normalizedDraftStatus },
+          }
+        : patchedRaw
     patched.external_draft_states = {
       ...(existing.external_draft_states ?? {}),
       [draft.id]: buildExternalStateEntry(

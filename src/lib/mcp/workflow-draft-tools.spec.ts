@@ -2034,6 +2034,10 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
       ],
     })
     expect(partialNext.controlState.stage).not.toBe("done")
+    expect(partialNext.controlState.stage).toBe("revision")
+    expect(partialNext.instruction.action).toBe("revise")
+    expect(partialNext.requiresHumanAccept).toBe(false)
+    expect(partialNext.workflowHint).toContain("partial: true")
 
     // workflow.settle_arc DI 验证：保存段摘要与结算记录
     let savedSummaries: Record<string, string> = {}
@@ -2130,5 +2134,126 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
         getChapterVolumes: async () => [],
       }),
     ).rejects.toThrow("volumeNumber")
+  })
+
+  it("SPEC-W15-01：partial=true 草稿在 draft.record_review 分支 2/3/4 中将遗留 ready 归一为 pending", async () => {
+    const partialDraft: ChapterDraft = {
+      id: "draft_partial_stale",
+      chapterName: "第2章",
+      content: "残缺开头正文",
+      createdAt: 100,
+      status: "draft",
+      revisionRound: 1,
+      partial: true,
+    }
+    const sha = await computeCheckpointDigest(partialDraft.content)
+
+    // 分支 2：主槽已绑定本草稿且此前误停在 ready
+    let branch2Status: NovelSessionStatus | null = makeStatus({
+      draft: {
+        draft_id: partialDraft.id,
+        file_path: "/proj/.qm-drafts/draft_partial_stale.md",
+        draft_status: "ready",
+        updated_at: "2026-11-26T00:00:00Z",
+      },
+      external_draft_states: {
+        [partialDraft.id]: {
+          draft_id: partialDraft.id,
+          file_path: "/proj/.qm-drafts/draft_partial_stale.md",
+          draft_status: "ready",
+          updated_at: "2026-11-26T00:00:00Z",
+          decision_gates: emptyDecisionGates(),
+        },
+      },
+    })
+    const res2 = await runDraftRecordReview(
+      "/proj",
+      { draftId: partialDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
+      {
+        listDrafts: async () => [partialDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus: async (_pp, mutator) => {
+          branch2Status = await mutator(branch2Status)
+          return branch2Status
+        },
+        nowIso: () => "2026-11-30T01:00:00Z",
+      },
+    )
+    expect(res2.statusJsonReason).toBe("updated_matching_draft")
+    expect(res2.draftStatusAfter).toBe("pending")
+    expect(branch2Status?.draft.draft_status).toBe("pending")
+    expect(branch2Status?.external_draft_states?.[partialDraft.id]?.draft_status).toBe("pending")
+
+    // 分支 3：主槽被运行中 Chat `.novel/drafts/` 占用，外部槽此前误停在 ready
+    let branch3Status: NovelSessionStatus | null = makeStatus({
+      status: "running",
+      draft: {
+        draft_id: "conv-live-chat",
+        file_path: "/proj/.novel/drafts/conv-live-chat.json",
+        draft_status: "pending",
+        updated_at: "2026-11-26T00:00:00Z",
+      },
+      external_draft_states: {
+        [partialDraft.id]: {
+          draft_id: partialDraft.id,
+          file_path: "/proj/.qm-drafts/draft_partial_stale.md",
+          draft_status: "ready",
+          updated_at: "2026-11-26T00:00:00Z",
+          decision_gates: emptyDecisionGates(),
+        },
+      },
+    })
+    const res3 = await runDraftRecordReview(
+      "/proj",
+      { draftId: partialDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
+      {
+        listDrafts: async () => [partialDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus: async (_pp, mutator) => {
+          branch3Status = await mutator(branch3Status)
+          return branch3Status
+        },
+        nowIso: () => "2026-11-30T01:05:00Z",
+      },
+    )
+    expect(res3.statusJsonReason).toBe("updated_external_draft_state")
+    expect(res3.draftStatusAfter).toBe("pending")
+    expect(branch3Status?.external_draft_states?.[partialDraft.id]?.draft_status).toBe("pending")
+
+    // 分支 4：重绑主槽且 external_draft_states 此前误停在 ready
+    let branch4Status: NovelSessionStatus | null = makeStatus({
+      draft: {
+        draft_id: "other_old_draft",
+        file_path: "/proj/.qm-drafts/other_old_draft.md",
+        draft_status: "pending",
+        updated_at: "2026-11-26T00:00:00Z",
+      },
+      external_draft_states: {
+        [partialDraft.id]: {
+          draft_id: partialDraft.id,
+          file_path: "/proj/.qm-drafts/draft_partial_stale.md",
+          draft_status: "ready",
+          updated_at: "2026-11-26T00:00:00Z",
+          decision_gates: emptyDecisionGates(),
+        },
+      },
+    })
+    const res4 = await runDraftRecordReview(
+      "/proj",
+      { draftId: partialDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
+      {
+        listDrafts: async () => [partialDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus: async (_pp, mutator) => {
+          branch4Status = await mutator(branch4Status)
+          return branch4Status
+        },
+        nowIso: () => "2026-11-30T01:10:00Z",
+      },
+    )
+    expect(res4.statusJsonReason).toBe("rebound_external_draft")
+    expect(res4.draftStatusAfter).toBe("pending")
+    expect(branch4Status?.draft.draft_status).toBe("pending")
+    expect(branch4Status?.external_draft_states?.[partialDraft.id]?.draft_status).toBe("pending")
   })
 })

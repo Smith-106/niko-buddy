@@ -13,6 +13,7 @@ import {
 } from "@/lib/novel"
 import { saveConfirmedPlan } from "@/lib/novel/confirmed-plan-store"
 import { applyWorkflowModeDepth } from "@/lib/novel/workflow-mode-depth"
+import { toErrorMessage } from "@/lib/utils"
 import i18n from "@/i18n"
 import type { AgentActivityEvent, AgentToolEvent, Tool, ToolExecutionContext } from "../types"
 
@@ -373,7 +374,7 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
           draftReceipt = `已生成章节草稿「${draftChapterName}」，等待确认保存。\n草稿ID: ${savedDraft.id}\n字数：${result.finalContent.length}字`
         } catch (draftError) {
           throw Object.assign(
-            new Error(`草稿写入失败：${draftError instanceof Error ? draftError.message : String(draftError)}`),
+            new Error(`草稿写入失败：${toErrorMessage(draftError)}`),
             { cause: draftError },
           )
         }

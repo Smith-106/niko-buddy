@@ -656,8 +656,15 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   )
   confirmController.syncStepsAndDrafts(steps2, drafts)
 
+  const hasPendingControlSteps = steps2.some(
+    (step) => step.status === "approval_required" || step.status === "running",
+  )
   const final = (record?.finalText || finalText).trim()
-  const ok = !runError && !options.signal?.aborted && (final.length > 0 || drafts.length > 0)
+  const ok =
+    !runError
+    && !options.signal?.aborted
+    && !hasPendingControlSteps
+    && (final.length > 0 || drafts.length > 0)
 
   recordModuleHit({
     path: "src/lib/novel/main-control.ts",

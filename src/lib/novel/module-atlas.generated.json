@@ -90,8 +90,8 @@
   "orphan": 72,
   "specOnly": 72,
   "barrelOnly": 0,
-  "edges": 4907,
-  "loc": 329335
+  "edges": 4908,
+  "loc": 329371
  },
  "modules": [
   {
@@ -7302,7 +7302,7 @@
   {
    "p": "src/lib/agent/tools/run-chapter-workflow.ts",
    "s": 12,
-   "l": 403,
+   "l": 404,
    "r": true,
    "o": false,
    "x": false,
@@ -7314,6 +7314,7 @@
     636,
     760,
     998,
+    1070,
     1100
    ]
   },
@@ -9205,7 +9206,7 @@
   {
    "p": "src/lib/mcp/workflow-draft-tools.ts",
    "s": 18,
-   "l": 2354,
+   "l": 2382,
    "r": true,
    "o": false,
    "x": false,
@@ -14032,7 +14033,7 @@
   {
    "p": "src/lib/novel/main-control.ts",
    "s": 18,
-   "l": 681,
+   "l": 688,
    "r": true,
    "o": false,
    "x": false,
