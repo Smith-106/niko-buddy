@@ -743,10 +743,10 @@ mod tests {
             .add_root(&proj.to_string_lossy())
             .expect("add proj root");
 
-        assert_eq!(store.is_path_trusted_or_child(&proj).unwrap(), true);
-        assert_eq!(store.is_path_trusted_or_child(&proj_child).unwrap(), true);
-        assert_eq!(store.is_path_trusted_or_child(&proj2).unwrap(), false);
-        assert_eq!(store.is_path_trusted_or_child(&proj2_child).unwrap(), false);
+        assert!(store.is_path_trusted_or_child(&proj).unwrap());
+        assert!(store.is_path_trusted_or_child(&proj_child).unwrap());
+        assert!(!store.is_path_trusted_or_child(&proj2).unwrap());
+        assert!(!store.is_path_trusted_or_child(&proj2_child).unwrap());
 
         // 直接断言 POSIX 与 Windows 风格路径组件边界前缀（/work vs /work2，C:\proj vs C:\proj2）
         assert!(is_component_prefix_path(Path::new("/work"), Path::new("/work")).unwrap());
@@ -793,15 +793,12 @@ mod tests {
                 .add_root(&format!(r"\\?\{upper}"))
                 .expect("dedup case + verbatim");
             assert_eq!(third.len(), 1);
-            assert_eq!(
-                store
-                    .is_path_trusted_or_child(format!(
-                        r"\\?\{}",
-                        root_dir.to_string_lossy().to_lowercase()
-                    ))
-                    .unwrap(),
-                true
-            );
+            assert!(store
+                .is_path_trusted_or_child(format!(
+                    r"\\?\{}",
+                    root_dir.to_string_lossy().to_lowercase()
+                ))
+                .unwrap());
         }
 
         drop(store);
@@ -809,7 +806,7 @@ mod tests {
         let reloaded = TrustedWorkspacesStore::load_or_new(config_file.clone())
             .expect("reload persisted store");
         assert_eq!(reloaded.get_roots(), first);
-        assert_eq!(reloaded.is_path_trusted_or_child(&root_dir).unwrap(), true);
+        assert!(reloaded.is_path_trusted_or_child(&root_dir).unwrap());
 
         let after_remove = reloaded.remove_root(&with_trailing).expect("remove root");
         assert!(after_remove.is_empty());
@@ -832,16 +829,12 @@ mod tests {
         store.add_root(&workspace.to_string_lossy()).unwrap();
 
         let future_child = workspace.join("author-sub").join("novel-1");
-        assert_eq!(
-            store.is_path_or_existing_ancestor_trusted(&future_child).unwrap(),
-            true
-        );
-        assert_eq!(
-            store
-                .is_path_or_existing_ancestor_trusted(sibling.join("novel-2"))
-                .unwrap(),
-            false
-        );
+        assert!(store
+            .is_path_or_existing_ancestor_trusted(&future_child)
+            .unwrap());
+        assert!(!store
+            .is_path_or_existing_ancestor_trusted(sibling.join("novel-2"))
+            .unwrap());
 
         // 删除磁盘目录后仍应能从白名单移除该失效条目
         fs::remove_dir_all(&workspace).unwrap();
@@ -890,7 +883,7 @@ mod tests {
             store.is_path_trusted_or_child(&linked_root).is_err(),
             "junction/symlink root must be rejected"
         );
-        assert_eq!(store.is_path_trusted_or_child(&outside).unwrap(), false);
+        assert!(!store.is_path_trusted_or_child(&outside).unwrap());
 
         #[cfg(windows)]
         {

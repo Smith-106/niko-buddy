@@ -460,12 +460,12 @@ export function AntigravitySnapshotIngestDialog({
       chapterNumber: selectedCandidate.chapterNumber,
       chapterPath: selectedCandidate.path,
       chapterTitle: selectedCandidate.title,
-      lang: i18n.language || "zh",
+      lang: i18n?.language || "zh",
     })
     suppressFocusRestoreRef.current = true
     onPrefillPrompt(prompt)
     onOpenChange(false)
-  }, [committing, i18n.language, onOpenChange, onPrefillPrompt, selectedCandidate])
+  }, [committing, i18n?.language, onOpenChange, onPrefillPrompt, selectedCandidate])
 
   // Step 2: Manual trigger delegating to the shared read-only validation runner.
   const handleValidate = useCallback(async () => {

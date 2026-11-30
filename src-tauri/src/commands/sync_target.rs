@@ -142,6 +142,7 @@ pub const REMOTE_REVISION_PREFIX: &str = "rev-";
 ///
 /// 只保留三原语：列举、读取、写入。没有 delete —— 远端删除不在本能力语义内
 /// （冲突副本与旧版本必须可追溯，「保留两者」是默认裁决）。
+#[allow(async_fn_in_trait)]
 pub trait SyncTarget {
     /// 列举 `path` 前缀下的对象键（相对目标根，POSIX 分隔符）。
     async fn list(&self, path: &str) -> Result<Vec<String>, String>;

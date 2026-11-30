@@ -2508,14 +2508,15 @@ async fn disconnect_inner(
     }
 }
 
+type RunningConnectionFuture<'a> =
+    Pin<Box<dyn Future<Output = Option<(u16, String, LocalMcpBinding)>> + Send + 'a>>;
+
 trait McpAttachmentSource: Sync {
     fn running_binding_fingerprint<'a>(
         &'a self,
     ) -> Pin<Box<dyn Future<Output = Option<LocalMcpBinding>> + Send + 'a>>;
 
-    fn running_connection_info_with_binding<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Option<(u16, String, LocalMcpBinding)>> + Send + 'a>>;
+    fn running_connection_info_with_binding<'a>(&'a self) -> RunningConnectionFuture<'a>;
 }
 
 impl McpAttachmentSource for McpServerHandle {
@@ -2525,9 +2526,7 @@ impl McpAttachmentSource for McpServerHandle {
         Box::pin(McpServerHandle::running_binding_fingerprint(self))
     }
 
-    fn running_connection_info_with_binding<'a>(
-        &'a self,
-    ) -> Pin<Box<dyn Future<Output = Option<(u16, String, LocalMcpBinding)>> + Send + 'a>> {
+    fn running_connection_info_with_binding<'a>(&'a self) -> RunningConnectionFuture<'a> {
         Box::pin(McpServerHandle::running_connection_info_with_binding(self))
     }
 }
@@ -3179,6 +3178,7 @@ async fn perform_session_load_rpc(
     Ok((effective_session_id, config_options, sanitized_raw_result))
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn load_session_on_container<M: McpAttachmentSource>(
     state: &AntigravityAcpState,
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
@@ -3364,6 +3364,7 @@ async fn load_session_on_container<M: McpAttachmentSource>(
     })
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn antigravity_acp_load_session(
     app: AppHandle,
@@ -3426,6 +3427,7 @@ fn emit_local_mcp_stale_event(
     }));
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn prompt_on_container<M: McpAttachmentSource>(
     state: &AntigravityAcpState,
     container: &Arc<SlotConnectionContainer<ActiveAcpConnection>>,
@@ -3639,6 +3641,7 @@ async fn prompt_on_container<M: McpAttachmentSource>(
     Ok(parse_prompt_result(raw_result))
 }
 
+#[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn antigravity_acp_prompt(
     app: AppHandle,
@@ -6514,9 +6517,7 @@ mod tests {
             })
         }
 
-        fn running_connection_info_with_binding<'a>(
-            &'a self,
-        ) -> Pin<Box<dyn Future<Output = Option<(u16, String, LocalMcpBinding)>> + Send + 'a>> {
+        fn running_connection_info_with_binding<'a>(&'a self) -> RunningConnectionFuture<'a> {
             Box::pin(async move { self.state.lock().unwrap().clone() })
         }
     }
@@ -6894,8 +6895,7 @@ mod tests {
             Some("reviewer".to_string()),
         )
         .await
-        .err()
-        .expect("unsupported loadSession must fail closed");
+        .expect_err("unsupported loadSession must fail closed");
         assert!(unsupported_err.contains("loadSession"));
         assert!(
             tokio::time::timeout(
@@ -6930,8 +6930,7 @@ mod tests {
             Some("writer-sub".to_string()),
         )
         .await
-        .err()
-        .expect("reviewer profile lock must fail closed");
+        .expect_err("reviewer profile lock must fail closed");
         assert!(lock_err.contains("hard-locked"));
         task_r2.abort();
 
@@ -7129,8 +7128,7 @@ mod tests {
             None,
         )
         .await
-        .err()
-        .expect("cooldown must block immediate repeat refresh");
+        .expect_err("cooldown must block immediate repeat refresh");
         assert!(cd_err.contains("cooldown"));
         assert_eq!(
             *seen_methods.lock().unwrap(),
@@ -7152,8 +7150,7 @@ mod tests {
             None,
         )
         .await
-        .err()
-        .expect("stopped MCP server must fail closed");
+        .expect_err("stopped MCP server must fail closed");
         assert!(stopped_err.contains("stopped"));
         assert_eq!(
             *seen_methods.lock().unwrap(),
@@ -7193,9 +7190,7 @@ mod tests {
                 })
             }
 
-            fn running_connection_info_with_binding<'a>(
-                &'a self,
-            ) -> Pin<Box<dyn Future<Output = Option<(u16, String, LocalMcpBinding)>> + Send + 'a>> {
+            fn running_connection_info_with_binding<'a>(&'a self) -> RunningConnectionFuture<'a> {
                 Box::pin(async move {
                     Some((
                         7402,
@@ -7266,8 +7261,7 @@ mod tests {
             None,
         )
         .await
-        .err()
-        .expect("recheck drift after session/load must abort before session/prompt");
+        .expect_err("recheck drift after session/load must abort before session/prompt");
         assert!(err.contains("remained stale"));
         assert_eq!(*seen_methods.lock().unwrap(), vec!["session/load".to_string()]);
         let emitted = events.lock().unwrap().clone();

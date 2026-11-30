@@ -911,7 +911,7 @@ impl CanonSearch {
                 }
                 let json = arr.value(i);
                 let needs_safe_filter =
-                    !has_fts_text_col || fts_arr.map_or(true, |col| col.is_null(i));
+                    !has_fts_text_col || fts_arr.is_none_or(|col| col.is_null(i));
                 if needs_safe_filter && !row_matches_safe_fts(table, json, term) {
                     continue;
                 }
