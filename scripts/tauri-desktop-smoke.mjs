@@ -1251,6 +1251,13 @@ async function main() {
       () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="world-library-view"]\'))'),
       "world-library-view mount",
     )
+    await waitUntil(
+      () =>
+        ui.evalJs(
+          'Boolean(!document.querySelector(\'[data-testid="world-library-loading"]\') && (document.querySelector(\'[data-testid="world-library-seed-world-type-input"]\') || document.querySelector(\'[data-testid="world-library-edit-world-type-btn"]\')))',
+        ),
+      "world-library content loaded",
+    )
     const hasSeedInput = await ui.evalJs(
       'Boolean(document.querySelector(\'[data-testid="world-library-seed-world-type-input"]\'))',
     )
