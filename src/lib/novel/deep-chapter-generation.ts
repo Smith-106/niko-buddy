@@ -298,7 +298,16 @@ export const DEFAULT_DEEP_CHAPTER_DEPS: DeepChapterGenerationDeps = {
   reviewChapter,
   runSixDimensionReview,
   streamChat,
-  getLlmRequestTraceSnapshot,
+  // 延迟读取模块导出，避免仅部分 mock `@/lib/llm-client` 的测试套件在模块加载阶段因缺失此具名导出崩溃。
+  getLlmRequestTraceSnapshot: () => {
+    try {
+      return typeof getLlmRequestTraceSnapshot === "function"
+        ? getLlmRequestTraceSnapshot()
+        : { requests: [], omittedRequestCount: 0 }
+    } catch {
+      return { requests: [], omittedRequestCount: 0 }
+    }
+  },
 }
 
 

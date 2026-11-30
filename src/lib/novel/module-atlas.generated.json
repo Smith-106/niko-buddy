@@ -91,7 +91,7 @@
   "specOnly": 72,
   "barrelOnly": 0,
   "edges": 4930,
-  "loc": 331015
+  "loc": 331024
  },
  "modules": [
   {
@@ -12391,7 +12391,7 @@
   {
    "p": "src/lib/novel/deep-chapter-generation.ts",
    "s": 6,
-   "l": 1478,
+   "l": 1487,
    "r": true,
    "o": false,
    "x": false,
