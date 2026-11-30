@@ -761,6 +761,30 @@ describe("TASK-W3-12: 原位 CRUD、abandoned 状态流转与 500 条目容量�
     }
   })
 
+  it("STD-W35-09：校验失败后点击取消关闭表单并清除残留 saveError", async () => {
+    render(<ForeshadowingPanel />)
+    await screen.findByText("玉牌")
+
+    fireEvent.click(screen.getByTestId("foreshadowing-add-btn"))
+    fireEvent.change(screen.getByTestId("foreshadowing-form-name"), {
+      target: { value: "陈旧错误测试" },
+    })
+
+    helperMocks.addForeshadowingToItemsOverride = () => ({
+      ok: false,
+      code: "cannotCreateAbandoned",
+    })
+    try {
+      fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+      await screen.findByTestId("foreshadowing-save-error")
+      fireEvent.click(screen.getByTestId("foreshadowing-form-cancel"))
+      expect(screen.queryByTestId("foreshadowing-editor-form")).not.toBeInTheDocument()
+      expect(screen.queryByTestId("foreshadowing-save-error")).not.toBeInTheDocument()
+    } finally {
+      helperMocks.addForeshadowingToItemsOverride = null
+    }
+  })
+
   it("foreshadowing-helpers 纯函数边界：500 上限断言、状态分桶与 markAbandoned 空 ID/非法跨态守卫", async () => {
     const helpers = await import("./foreshadowing-helpers")
     const items = makeStore().items

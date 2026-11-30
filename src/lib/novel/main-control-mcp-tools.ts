@@ -32,10 +32,7 @@ import type { ChapterSnapshot } from "./chapter-ingest"
 import type { ProjectionStatusLedger } from "./projection-status-ledger"
 import {
   arePathsEqual,
-  hasUnsafeEncodedPathTokens,
-  isAbsolutePath,
-  normalizeLexicalPath,
-  normalizePath,
+  validateLexicalAbsoluteNonRootDirPath,
 } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -803,31 +800,31 @@ function normalizeAndValidateStage2Root(
   toolName: string,
   roleLabel: "projectPath" | "期望项目根路径",
 ): string {
-  if (typeof rawPath !== "string") {
-    throw new Error(`${toolName}: ${roleLabel} 不能为空`)
+  const result = validateLexicalAbsoluteNonRootDirPath(rawPath, {
+    allowOuterWhitespace: true,
+    checkAbsoluteFirst: false,
+  })
+  if (result.ok) {
+    return result.normalizedPath
   }
-  const trimmed = rawPath.trim()
-  if (!trimmed) {
-    throw new Error(`${toolName}: ${roleLabel} 不能为空`)
+  switch (result.code) {
+    case "empty":
+    case "whitespace_padding":
+      throw new Error(`${toolName}: ${roleLabel} 不能为空`)
+    case "control_char":
+    case "encoded_traversal":
+      throw new Error(`${toolName}: ${roleLabel}包含非法控制字符或编码路径穿越`)
+    case "relative_segment":
+      throw new Error(`${toolName}: ${roleLabel}不允许包含相对路径跃迁（. 或 ..）`)
+    case "invalid_format":
+      throw new Error(`${toolName}: ${roleLabel}路径格式非法`)
+    case "not_absolute":
+      throw new Error(`${toolName}: ${roleLabel}必须是绝对路径`)
+    case "filesystem_root":
+      throw new Error(
+        `${toolName}: ${roleLabel}不能指向磁盘根目录或文件系统根目录：${result.normalizedPath ?? rawPath.trim()}`,
+      )
   }
-  if (hasUnsafeEncodedPathTokens(trimmed)) {
-    throw new Error(`${toolName}: ${roleLabel}包含非法控制字符或编码路径穿越`)
-  }
-  const normalized = normalizePath(trimmed).replace(/\/+$/, "")
-  if (!normalized) {
-    throw new Error(`${toolName}: ${roleLabel} 不能为空`)
-  }
-  if (normalized.split("/").some((seg) => seg === ".." || seg === ".")) {
-    throw new Error(`${toolName}: ${roleLabel}不允许包含相对路径跃迁（. 或 ..）`)
-  }
-  const lexical = normalizeLexicalPath(normalized)?.replace(/\/+$/, "")
-  if (!lexical) {
-    throw new Error(`${toolName}: ${roleLabel}路径格式非法`)
-  }
-  if (!isAbsolutePath(lexical)) {
-    throw new Error(`${toolName}: ${roleLabel}必须是绝对路径`)
-  }
-  return lexical
 }
 
 /**

@@ -27,6 +27,7 @@ import {
   normalizeLexicalPath,
   normalizePath,
   sanitizeFileStem,
+  validateLexicalAbsoluteNonRootDirPath,
 } from "./path-utils"
 
 beforeEach(() => {
@@ -202,5 +203,92 @@ describe("arePathsEqual / isFilesystemRootPath", () => {
     expect(isFilesystemRootPath("//server/share/novels")).toBe(false)
     expect(isFilesystemRootPath("")).toBe(false)
     expect(isFilesystemRootPath("   ")).toBe(false)
+  })
+
+  it("rejects device namespace and malformed UNC server/share segments", () => {
+    const malformedInputs: Array<{
+      input: string
+      expectedCode: "relative_segment" | "invalid_format"
+    }> = [
+      { input: "\\\\.\\C:\\Windows", expectedCode: "relative_segment" },
+      { input: "\\\\.\\PhysicalDrive0\\x", expectedCode: "relative_segment" },
+      { input: "//../share", expectedCode: "relative_segment" },
+      { input: "//server/..", expectedCode: "relative_segment" },
+      { input: "//server/C:/x", expectedCode: "invalid_format" },
+      { input: "//server/share?", expectedCode: "invalid_format" },
+      { input: "\\\\?\\UNC\\.\\C:\\Windows", expectedCode: "relative_segment" },
+      { input: "\\\\?\\UNC\\server\\..", expectedCode: "relative_segment" },
+    ]
+
+    for (const { input, expectedCode } of malformedInputs) {
+      expect(normalizeLexicalPath(input)).toBeNull()
+      expect(isFilesystemRootPath(input)).toBe(false)
+      expect(validateLexicalAbsoluteNonRootDirPath(input)).toEqual({
+        ok: false,
+        code: expectedCode,
+      })
+    }
+  })
+
+  it("validates lexical absolute non-root directory paths with configurable checks", () => {
+    expect(validateLexicalAbsoluteNonRootDirPath("/novels/book")).toEqual({
+      ok: true,
+      normalizedPath: "/novels/book",
+    })
+
+    expect(validateLexicalAbsoluteNonRootDirPath("")).toEqual({
+      ok: false,
+      code: "empty",
+    })
+    expect(validateLexicalAbsoluteNonRootDirPath("/novels/\u0000secret")).toEqual({
+      ok: false,
+      code: "control_char",
+    })
+    expect(validateLexicalAbsoluteNonRootDirPath("/novels/%2e%2e/secret")).toEqual({
+      ok: false,
+      code: "encoded_traversal",
+    })
+
+    expect(
+      validateLexicalAbsoluteNonRootDirPath("  /novels/book  ", {
+        allowOuterWhitespace: false,
+      }),
+    ).toEqual({
+      ok: false,
+      code: "whitespace_padding",
+    })
+    expect(
+      validateLexicalAbsoluteNonRootDirPath("  /novels/book  ", {
+        allowOuterWhitespace: true,
+      }),
+    ).toEqual({
+      ok: true,
+      normalizedPath: "/novels/book",
+    })
+
+    expect(
+      validateLexicalAbsoluteNonRootDirPath("relative/../dir", {
+        checkAbsoluteFirst: true,
+      }),
+    ).toEqual({
+      ok: false,
+      code: "not_absolute",
+    })
+    expect(
+      validateLexicalAbsoluteNonRootDirPath("relative/../dir", {
+        checkAbsoluteFirst: false,
+      }),
+    ).toEqual({
+      ok: false,
+      code: "relative_segment",
+    })
+
+    for (const root of ["/", "C:/", "//server/share", "\\\\?\\UNC\\server\\share"]) {
+      const result = validateLexicalAbsoluteNonRootDirPath(root)
+      expect(result.ok).toBe(false)
+      if (!result.ok) {
+        expect(result.code).toBe("filesystem_root")
+      }
+    }
   })
 })

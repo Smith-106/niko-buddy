@@ -236,14 +236,21 @@ export function ForeshadowingPanel({
     setFormMode({ kind: "create" })
   }
 
+  const handleCancelForm = () => {
+    setSaveError(null)
+    setFormMode(null)
+  }
+
   const handleCreateSubmit = async (draft: ForeshadowingFormDraft): Promise<boolean> => {
     if (isForeshadowingAtCapacity(allItems)) {
+      setSaveError(null)
       setCapacityBlocked(true)
       return false
     }
     const result = addForeshadowingToItems(allItems, draft)
     if (!result.ok) {
       if (result.code === "capacityExceeded") {
+        setSaveError(null)
         setCapacityBlocked(true)
       } else {
         setSaveError(t(`novel.foreshadowing.validation.${result.code}`))
@@ -455,7 +462,7 @@ export function ForeshadowingPanel({
                 existingItems={allItems}
                 saving={saving}
                 onSubmit={handleCreateSubmit}
-                onCancel={() => setFormMode(null)}
+                onCancel={handleCancelForm}
               />
             ) : null}
 
@@ -508,7 +515,7 @@ export function ForeshadowingPanel({
                           setSaveError(null)
                           setFormMode({ kind: "edit", itemId: item.id })
                         }}
-                        onCancelEdit={() => setFormMode(null)}
+                        onCancelEdit={handleCancelForm}
                         onSubmitEdit={handleEditSubmit}
                         onResolve={handleResolveItem}
                         onAbandon={handleAbandonItem}
@@ -532,7 +539,7 @@ export function ForeshadowingPanel({
                           setSaveError(null)
                           setFormMode({ kind: "edit", itemId: item.id })
                         }}
-                        onCancelEdit={() => setFormMode(null)}
+                        onCancelEdit={handleCancelForm}
                         onSubmitEdit={handleEditSubmit}
                         onResolve={handleResolveItem}
                         onAbandon={handleAbandonItem}
@@ -557,7 +564,7 @@ export function ForeshadowingPanel({
                           setSaveError(null)
                           setFormMode({ kind: "edit", itemId: item.id })
                         }}
-                        onCancelEdit={() => setFormMode(null)}
+                        onCancelEdit={handleCancelForm}
                         onSubmitEdit={handleEditSubmit}
                         onResolve={handleResolveItem}
                         onAbandon={handleAbandonItem}

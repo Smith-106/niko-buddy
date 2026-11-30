@@ -636,6 +636,20 @@ describe("W2-3 & W3-03: MainControl 阶段 2 opt-in MCP 确认式写门面（cre
     expect(() =>
       assertStage2ProjectPath("D:\\Other\\Book", "subplot_upsert", "C:\\Users\\Niko\\Book"),
     ).toThrow("超出")
+    for (const rootPath of [
+      "/",
+      "C:/",
+      "C:\\",
+      "\\\\?\\C:\\",
+      "\\\\server\\share",
+      "//server/share/",
+      "\\\\?\\UNC\\server\\share",
+    ]) {
+      expect(() => assertStage2ProjectPath(rootPath, "director_commit_phase")).toThrow("根目录")
+    }
+    expect(() => assertStage2ProjectPath("\\\\.\\C:\\Windows", "director_commit_phase")).toThrow(
+      "相对路径跃迁",
+    )
 
     const relativeTools = createMainControlMcpWriteTools("relative/book")
     await expect(

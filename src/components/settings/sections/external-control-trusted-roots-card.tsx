@@ -7,7 +7,7 @@ import {
   getTrustedWorkspaceRoots,
   removeTrustedWorkspaceRoot,
 } from "@/commands/mcp-server"
-import { hasUnsafeEncodedPathTokens, isAbsolutePath, isFilesystemRootPath, normalizeLexicalPath } from "@/lib/path-utils"
+import { validateLexicalAbsoluteNonRootDirPath } from "@/lib/path-utils"
 import { pickDirectory } from "@/lib/platform"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -16,24 +16,13 @@ export interface ExternalControlTrustedRootsCardProps {
   loadEnabled?: boolean
 }
 
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
-
 function validateCandidateRootInput(raw: string): "empty" | "invalid" | null {
-  const trimmed = raw.trim()
-  if (!trimmed) return "empty"
-  if (
-    CONTROL_CHAR_RE.test(raw) ||
-    hasUnsafeEncodedPathTokens(trimmed) ||
-    !isAbsolutePath(trimmed) ||
-    trimmed.split(/[\\/]+/).some((seg) => seg === "." || seg === "..")
-  ) {
-    return "invalid"
-  }
-  const normalized = normalizeLexicalPath(trimmed)
-  if (!normalized || isFilesystemRootPath(normalized)) {
-    return "invalid"
-  }
-  return null
+  const result = validateLexicalAbsoluteNonRootDirPath(raw, {
+    allowOuterWhitespace: true,
+    checkAbsoluteFirst: true,
+  })
+  if (result.ok) return null
+  return result.code === "empty" ? "empty" : "invalid"
 }
 
 /**

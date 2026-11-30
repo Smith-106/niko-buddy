@@ -146,6 +146,13 @@ function resolveLexicalSegments(
   return segments
 }
 
+function isValidUncSegment(seg: string): boolean {
+  if (!seg || seg !== seg.trim()) return false
+  if (seg === "." || seg === "..") return false
+  if (seg.includes(":") || seg.includes("?")) return false
+  return true
+}
+
 function parseLexicalPath(raw: string): ParsedLexicalPath | null {
   if (!raw || raw.trim().length === 0 || /[\x00-\x1f]/.test(raw)) {
     return null
@@ -156,6 +163,9 @@ function parseLexicalPath(raw: string): ParsedLexicalPath | null {
   if (verbatimUnc) {
     const server = verbatimUnc[1]!
     const share = verbatimUnc[2]!
+    if (!isValidUncSegment(server) || !isValidUncSegment(share)) {
+      return null
+    }
     const segments = resolveLexicalSegments(verbatimUnc[3] ?? "", "unc")
     if (!segments) return null
     return {
@@ -191,6 +201,9 @@ function parseLexicalPath(raw: string): ParsedLexicalPath | null {
     if (!uncMatch) return null
     const server = uncMatch[1]!
     const share = uncMatch[2]!
+    if (!isValidUncSegment(server) || !isValidUncSegment(share)) {
+      return null
+    }
     const segments = resolveLexicalSegments(uncMatch[3] ?? "", "unc")
     if (!segments) return null
     return {
@@ -284,6 +297,24 @@ export function hasUnsafeEncodedPathTokens(raw: string): boolean {
  * Case folding is scoped strictly to Windows drive letters and UNC paths;
  * POSIX and relative paths remain case-sensitive.
  */
+function arePathSegmentsEqual(
+  segmentsA: readonly string[],
+  segmentsB: readonly string[],
+  compareCount: number,
+  caseInsensitive: boolean,
+): boolean {
+  for (let i = 0; i < compareCount; i += 1) {
+    const segA = segmentsA[i]!
+    const segB = segmentsB[i]!
+    if (caseInsensitive) {
+      if (segA.toLowerCase() !== segB.toLowerCase()) return false
+    } else if (segA !== segB) {
+      return false
+    }
+  }
+  return true
+}
+
 export function isPathInside(child: string, parent: string): boolean {
   const parsedChild = parseLexicalPath(child)
   const parsedParent = parseLexicalPath(parent)
@@ -296,16 +327,12 @@ export function isPathInside(child: string, parent: string): boolean {
   }
   const caseInsensitive =
     parsedChild.kind === "windows-drive" || parsedChild.kind === "unc"
-  for (let i = 0; i < parsedParent.segments.length; i += 1) {
-    const cSeg = parsedChild.segments[i]!
-    const pSeg = parsedParent.segments[i]!
-    if (caseInsensitive) {
-      if (cSeg.toLowerCase() !== pSeg.toLowerCase()) return false
-    } else if (cSeg !== pSeg) {
-      return false
-    }
-  }
-  return true
+  return arePathSegmentsEqual(
+    parsedChild.segments,
+    parsedParent.segments,
+    parsedParent.segments.length,
+    caseInsensitive,
+  )
 }
 
 /**
@@ -325,16 +352,12 @@ export function arePathsEqual(a: string, b: string): boolean {
   }
   const caseInsensitive =
     parsedA.kind === "windows-drive" || parsedA.kind === "unc"
-  for (let i = 0; i < parsedA.segments.length; i += 1) {
-    const segA = parsedA.segments[i]!
-    const segB = parsedB.segments[i]!
-    if (caseInsensitive) {
-      if (segA.toLowerCase() !== segB.toLowerCase()) return false
-    } else if (segA !== segB) {
-      return false
-    }
-  }
-  return true
+  return arePathSegmentsEqual(
+    parsedA.segments,
+    parsedB.segments,
+    parsedA.segments.length,
+    caseInsensitive,
+  )
 }
 
 /**
@@ -353,4 +376,68 @@ export function isFilesystemRootPath(rawPath: string): boolean {
   if (/^\/\/[^/]+(?:\/[^/]+)?\/?$/.test(normalized)) return true
   if (/^\/\/\?\/UNC\/[^/]+\/[^/]+\/?$/i.test(normalized)) return true
   return false
+}
+
+export type LexicalDirValidationErrorCode =
+  | "empty"
+  | "control_char"
+  | "whitespace_padding"
+  | "encoded_traversal"
+  | "not_absolute"
+  | "relative_segment"
+  | "invalid_format"
+  | "filesystem_root"
+
+export type LexicalDirValidationResult =
+  | { ok: true; normalizedPath: string }
+  | { ok: false; code: LexicalDirValidationErrorCode; normalizedPath?: string }
+
+export interface ValidateLexicalDirOptions {
+  allowOuterWhitespace?: boolean
+  checkAbsoluteFirst?: boolean
+}
+
+const CONTROL_CHAR_PATH_RE = /[\x00-\x1f\x7f]/
+
+/**
+ * Validate and canonically normalize an absolute non-root directory path lexically.
+ * Shared across Stage 1 trusted-workspace tools, Stage 2 write tools, and TrustedRootsCard UI.
+ */
+export function validateLexicalAbsoluteNonRootDirPath(
+  rawPath: unknown,
+  options?: ValidateLexicalDirOptions,
+): LexicalDirValidationResult {
+  if (typeof rawPath !== "string") {
+    return { ok: false, code: "empty" }
+  }
+  if (CONTROL_CHAR_PATH_RE.test(rawPath)) {
+    return { ok: false, code: "control_char" }
+  }
+  const trimmed = rawPath.trim()
+  if (!trimmed) {
+    return { ok: false, code: "empty" }
+  }
+  if (!options?.allowOuterWhitespace && rawPath !== trimmed) {
+    return { ok: false, code: "whitespace_padding" }
+  }
+  if (hasUnsafeEncodedPathTokens(trimmed)) {
+    return { ok: false, code: "encoded_traversal" }
+  }
+  if (options?.checkAbsoluteFirst && !isAbsolutePath(trimmed)) {
+    return { ok: false, code: "not_absolute" }
+  }
+  if (trimmed.split(/[\\/]+/).some((seg) => seg === "." || seg === "..")) {
+    return { ok: false, code: "relative_segment" }
+  }
+  const normalized = normalizeLexicalPath(trimmed)
+  if (!normalized) {
+    return { ok: false, code: "invalid_format" }
+  }
+  if (!options?.checkAbsoluteFirst && !isAbsolutePath(normalized)) {
+    return { ok: false, code: "not_absolute" }
+  }
+  if (isFilesystemRootPath(normalized)) {
+    return { ok: false, code: "filesystem_root", normalizedPath: normalized }
+  }
+  return { ok: true, normalizedPath: normalized.replace(/\/+$/, "") }
 }

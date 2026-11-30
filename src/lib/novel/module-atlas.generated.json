@@ -90,8 +90,8 @@
   "orphan": 72,
   "specOnly": 72,
   "barrelOnly": 0,
-  "edges": 5002,
-  "loc": 338495
+  "edges": 5003,
+  "loc": 338643
  },
  "modules": [
   {
@@ -3698,7 +3698,7 @@
   {
    "p": "src/components/novel/foreshadowing-panel.tsx",
    "s": 16,
-   "l": 577,
+   "l": 584,
    "r": true,
    "o": false,
    "x": false,
@@ -5558,7 +5558,7 @@
   {
    "p": "src/components/settings/sections/external-control-trusted-roots-card.tsx",
    "s": 16,
-   "l": 340,
+   "l": 329,
    "r": true,
    "o": false,
    "x": false,
@@ -14165,7 +14165,7 @@
   {
    "p": "src/lib/novel/main-control-mcp-tools.ts",
    "s": 18,
-   "l": 1389,
+   "l": 1386,
    "r": true,
    "o": false,
    "x": false,
@@ -14192,7 +14192,7 @@
   {
    "p": "src/lib/novel/main-control-project-tools.ts",
    "s": 18,
-   "l": 323,
+   "l": 320,
    "r": true,
    "o": false,
    "x": false,
@@ -17504,7 +17504,7 @@
   {
    "p": "src/lib/path-utils.ts",
    "s": 18,
-   "l": 357,
+   "l": 444,
    "r": true,
    "o": false,
    "x": false,
@@ -17546,7 +17546,7 @@
   {
    "p": "src/lib/project-activation.ts",
    "s": 18,
-   "l": 160,
+   "l": 231,
    "r": true,
    "o": false,
    "x": false,
@@ -17560,6 +17560,7 @@
     1029,
     1031,
     1052,
+    1083,
     1113,
     1114
    ]

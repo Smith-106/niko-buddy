@@ -15,12 +15,13 @@ import { getTrustedWorkspaceRoots } from "@/commands/mcp-server"
 import type { Tool } from "@/lib/agent/types"
 import {
   hasUnsafeEncodedPathTokens,
-  isAbsolutePath,
-  isFilesystemRootPath,
   isPathInside,
-  normalizeLexicalPath,
+  validateLexicalAbsoluteNonRootDirPath,
 } from "@/lib/path-utils"
-import { activateProjectLifecycle } from "@/lib/project-activation"
+import {
+  activateProjectLifecycle,
+  type ProjectLifecycleActivationResult,
+} from "@/lib/project-activation"
 import type { WikiProject } from "@/types/wiki"
 import { toErrorMessage } from "@/lib/utils"
 import { formatMainControlMcpOutput } from "./main-control-mcp-tools"
@@ -34,12 +35,7 @@ export const MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES = [
 export type MainControlProjectLifecycleToolName =
   (typeof MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES)[number]
 
-export interface ProjectLifecycleActivationResult {
-  projectPath: string
-  projectId: string
-  name: string
-  mode: "create" | "open" | "switch"
-}
+export type { ProjectLifecycleActivationResult }
 
 export interface MainControlProjectToolDeps {
   getTrustedWorkspaceRoots: () => Promise<string[]>
@@ -83,43 +79,44 @@ function assertValidLexicalAbsoluteDirPath(rawPath: unknown, label: string): str
   if (typeof rawPath !== "string") {
     throw new Error(`${label} 参数必须为非空字符串`)
   }
-  if (CONTROL_CHAR_RE.test(rawPath)) {
-    throw new Error(`${label} 包含非法控制字符`)
+  const result = validateLexicalAbsoluteNonRootDirPath(rawPath, {
+    allowOuterWhitespace: false,
+    checkAbsoluteFirst: true,
+  })
+  if (result.ok) {
+    return result.normalizedPath
   }
-  if (rawPath.trim() === "" || rawPath !== rawPath.trim()) {
-    throw new Error(`${label} 不能为空或包含首尾空白`)
+  switch (result.code) {
+    case "control_char":
+      throw new Error(`${label} 包含非法控制字符`)
+    case "empty":
+    case "whitespace_padding":
+      throw new Error(`${label} 不能为空或包含首尾空白`)
+    case "encoded_traversal":
+      throw new Error(`${label} 包含非法编码穿越字符`)
+    case "not_absolute":
+      throw new Error(`${label} 必须为绝对路径：${rawPath}`)
+    case "relative_segment":
+      throw new Error(`${label} 包含非法的 '.' 或 '..' 路径穿越段：${rawPath}`)
+    case "invalid_format":
+      throw new Error(`${label} 路径无法安全规范化或越界：${rawPath}`)
+    case "filesystem_root":
+      throw new Error(
+        `${label} 不能指向磁盘根目录或文件系统根目录：${result.normalizedPath ?? rawPath}`,
+      )
   }
-  if (hasUnsafeEncodedPathTokens(rawPath)) {
-    throw new Error(`${label} 包含非法编码穿越字符`)
-  }
-  if (!isAbsolutePath(rawPath)) {
-    throw new Error(`${label} 必须为绝对路径：${rawPath}`)
-  }
-  // 显式拦截任何 "." / ".." 路径段（包含 \\.\ 设备前缀与任意目录穿越），避免词法归并吞掉攻击片段。
-  const segments = rawPath.split(/[\\/]+/)
-  if (segments.some((seg) => seg === "." || seg === "..")) {
-    throw new Error(`${label} 包含非法的 '.' 或 '..' 路径穿越段：${rawPath}`)
-  }
-  const normalized = normalizeLexicalPath(rawPath)
-  if (!normalized) {
-    throw new Error(`${label} 路径无法安全规范化或越界：${rawPath}`)
-  }
-  if (isFilesystemRootPath(normalized)) {
-    throw new Error(`${label} 不能指向磁盘根目录或文件系统根目录：${normalized}`)
-  }
-  return normalized
 }
 
 function normalizeTrustedRoots(roots: readonly string[]): string[] {
   const clean: string[] = []
   for (const root of roots) {
-    if (typeof root !== "string") continue
-    if (CONTROL_CHAR_RE.test(root) || root.trim() === "" || root !== root.trim()) continue
-    if (hasUnsafeEncodedPathTokens(root) || !isAbsolutePath(root)) continue
-    if (root.split(/[\\/]+/).some((seg) => seg === "." || seg === "..")) continue
-    const normalized = normalizeLexicalPath(root)
-    if (!normalized || isFilesystemRootPath(normalized)) continue
-    clean.push(normalized)
+    const result = validateLexicalAbsoluteNonRootDirPath(root, {
+      allowOuterWhitespace: false,
+      checkAbsoluteFirst: true,
+    })
+    if (result.ok) {
+      clean.push(result.normalizedPath)
+    }
   }
   return clean
 }
