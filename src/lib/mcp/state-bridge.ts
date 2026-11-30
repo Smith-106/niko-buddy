@@ -162,6 +162,11 @@ import {
   runSkillsGet,
   runSkillsList,
 } from "./skills-read-tools"
+import {
+  listSimulations,
+  readSimulation,
+  type DeductionReadDeps,
+} from "./deduction-read-tools"
 
 /** Rust → WebView 的请求事件名（与 Rust 侧 `state_bridge::REQUEST_EVENT` 必须一致）。 */
 export const STATE_REQUEST_EVENT = "mcp:state-request"
@@ -214,6 +219,8 @@ export type StateOp =
   | "subplot-upsert"
   | "skills-list"
   | "skills-get"
+  | "deduction-list"
+  | "deduction-read"
   | "workflow-settle-arc"
 
 export interface StateRequestPayload {
@@ -378,6 +385,10 @@ export interface StateBridgeDeps {
   /** Wave 2 零 LLM 只读技能工具依赖注入点（缺省走默认实现）。 */
   skillsList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   skillsGet?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  /** Wave 3 零 LLM 沙箱化推演只读工具依赖注入点（缺省走默认实现）。 */
+  listDirectory?: DeductionReadDeps["listDirectory"]
+  deductionList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  deductionRead?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   /** Wave 3 零 LLM 弧末/卷末结算写工具依赖注入点（缺省走默认实现）。 */
   workflowSettleArc?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   /** Stage 1 项目创建/打开/切换后激活前端工作台状态（缺省走默认实现）。 */
@@ -2036,6 +2047,34 @@ export async function handleStateRequest(
           ?? ((pp: string, p: Record<string, unknown>) =>
             runSkillsGet(pp, p, {
               readFileText: deps.readFileText,
+            }))
+        const value = await runner(projectPath, params)
+        return { ok: true, value }
+      }
+
+      case "deduction-list": {
+        const projectPath = requireProjectPath(deps)
+        const params = payload.params ?? {}
+        const runner =
+          deps.deductionList
+          ?? ((pp: string, p: Record<string, unknown>) =>
+            listSimulations(pp, p, {
+              readFileText: deps.readFileText,
+              listDirectory: deps.listDirectory,
+            }))
+        const value = await runner(projectPath, params)
+        return { ok: true, value }
+      }
+
+      case "deduction-read": {
+        const projectPath = requireProjectPath(deps)
+        const params = payload.params ?? {}
+        const runner =
+          deps.deductionRead
+          ?? ((pp: string, p: Record<string, unknown>) =>
+            readSimulation(pp, p, {
+              readFileText: deps.readFileText,
+              listDirectory: deps.listDirectory,
             }))
         const value = await runner(projectPath, params)
         return { ok: true, value }

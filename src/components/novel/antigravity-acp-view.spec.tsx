@@ -1365,10 +1365,10 @@ describe("AntigravityAcpView", () => {
     const optionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(optionMap["writer-sub"]).toContain("40")
-    expect(optionMap.reviewer).toContain("26")
-    expect(optionMap.architect).toContain("32")
-    expect(optionMap["full-legacy"]).toContain("54")
+    expect(optionMap["writer-sub"]).toContain("42")
+    expect(optionMap.reviewer).toContain("28")
+    expect(optionMap.architect).toContain("34")
+    expect(optionMap["full-legacy"]).toContain("56")
     fireEvent.change(profileSelect, { target: { value: "architect" } })
     expect(screen.getByTestId("acp-profile-pending-hint")).toBeInTheDocument()
 
@@ -2518,14 +2518,14 @@ describe("AntigravityAcpView", () => {
     const profileSelect = (await screen.findByTestId("acp-mcp-profile-select")) as HTMLSelectElement
     await screen.findByTestId("acp-active-profile-badge")
 
-    // Verify 54 / 40 / 32 / 26 tool counts and unlocked writer switching.
+    // Verify 56 / 42 / 34 / 28 tool counts and unlocked writer switching.
     const optionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(optionMap["full-legacy"]).toContain("54")
-    expect(optionMap["writer-sub"]).toContain("40")
-    expect(optionMap.architect).toContain("32")
-    expect(optionMap.reviewer).toContain("26")
+    expect(optionMap["full-legacy"]).toContain("56")
+    expect(optionMap["writer-sub"]).toContain("42")
+    expect(optionMap.architect).toContain("34")
+    expect(optionMap.reviewer).toContain("28")
     expect(profileSelect).not.toBeDisabled()
     expect(profileSelect.value).toBe("writer-sub")
     fireEvent.change(profileSelect, { target: { value: "full-legacy" } })
@@ -2582,7 +2582,7 @@ describe("AntigravityAcpView", () => {
     expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
   })
 
-  it("TASK-W3-09：ACP 抽屉采纳触发 parent onAdopted 刷新与 skipped-no-model 恢复引导且保持 54/40/32/26", async () => {
+  it("TASK-W3-09：ACP 抽屉采纳触发 parent onAdopted 刷新与 skipped-no-model 恢复引导且保持 56/42/34/28", async () => {
     const updatedTree: FileNode[] = [
       {
         name: "wiki",
@@ -2648,15 +2648,15 @@ describe("AntigravityAcpView", () => {
     render(<AntigravityAcpView />)
     expect(await screen.findByTestId("acp-draft-handoff-strip")).toBeInTheDocument()
 
-    // 确认 MCP Tool Profile 仍保持 54 / 40 / 32 / 26
+    // 确认 MCP Tool Profile 仍保持 56 / 42 / 34 / 28
     const profileSelect = screen.getByTestId("acp-mcp-profile-select") as HTMLSelectElement
     const optionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(optionMap["full-legacy"]).toContain("54")
-    expect(optionMap["writer-sub"]).toContain("40")
-    expect(optionMap.architect).toContain("32")
-    expect(optionMap.reviewer).toContain("26")
+    expect(optionMap["full-legacy"]).toContain("56")
+    expect(optionMap["writer-sub"]).toContain("42")
+    expect(optionMap.architect).toContain("34")
+    expect(optionMap.reviewer).toContain("28")
 
     fireEvent.click(screen.getByTestId("acp-toggle-draft-drawer-btn"))
     expect(await screen.findByTestId("acp-draft-drawer")).toBeInTheDocument()

@@ -3062,4 +3062,96 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     expect(filteredSkills.length).toBe(fullSkills.length)
     expect(tauriInvoke).not.toHaveBeenCalled()
   })
+
+  it("9) Wave 3 沙箱推演只读 op（deduction-list / deduction-read）：未打开项目报错、转发 DI 与默认零写盘执行且永不触发 onDraftWritten", async () => {
+    const noProj = deps({ readProjectPath: () => "" })
+    for (const op of ["deduction-list", "deduction-read"] as const) {
+      const res = await handleStateRequest(
+        request({ op, params: op === "deduction-read" ? { relativePath: "frameworks/fw.md" } : {} }),
+        noProj,
+      )
+      expect(res.ok).toBe(false)
+      expect(res.error).toContain("项目")
+    }
+
+    const called: string[] = []
+    const onDraftWritten = vi.fn()
+    const injected = deps({
+      readProjectPath: () => "/proj",
+      onDraftWritten,
+      deductionList: async (pp, params) => {
+        called.push(`deduction-list:${pp}:${String(params.category ?? "all")}`)
+        return { items: [], total: 0 }
+      },
+      deductionRead: async (pp, params) => {
+        called.push(`deduction-read:${pp}:${String(params.relativePath)}`)
+        return { relativePath: params.relativePath, content: "ok" }
+      },
+    })
+
+    const rList = await handleStateRequest(
+      request({ op: "deduction-list", params: { category: "frameworks" } }),
+      injected,
+    )
+    const rRead = await handleStateRequest(
+      request({ op: "deduction-read", params: { relativePath: "frameworks/fw.md" } }),
+      injected,
+    )
+    expect(rList.ok).toBe(true)
+    expect(rRead.ok).toBe(true)
+    expect(called).toEqual([
+      "deduction-list:/proj:frameworks",
+      "deduction-read:/proj:frameworks/fw.md",
+    ])
+    expect(onDraftWritten).not.toHaveBeenCalled()
+
+    // 默认实现走沙箱化 listDirectory / readFileText（无任何写入、拦截越狱路径）
+    const defaultDeps = deps({
+      readProjectPath: () => "/proj",
+      onDraftWritten,
+      listDirectory: async (dir) => [
+        {
+          name: "frameworks",
+          path: `${dir}/frameworks`,
+          is_dir: true,
+          children: [
+            {
+              name: "fw-1.md",
+              path: `${dir}/frameworks/fw-1.md`,
+              is_dir: false,
+            },
+          ],
+        },
+      ],
+      readFileText: async (target) => {
+        if (target === "/proj/.niko-buddy/simulations/frameworks/fw-1.md") {
+          return "# 推演框架"
+        }
+        throw new Error(`ENOENT: ${target}`)
+      },
+    })
+
+    const defList = await handleStateRequest(
+      request({ op: "deduction-list", params: {} }),
+      defaultDeps,
+    )
+    expect(defList.ok).toBe(true)
+    expect((defList.value as { items: { relativePath: string }[] }).items[0]?.relativePath).toBe(
+      "frameworks/fw-1.md",
+    )
+
+    const defRead = await handleStateRequest(
+      request({ op: "deduction-read", params: { relativePath: "frameworks/fw-1.md" } }),
+      defaultDeps,
+    )
+    expect(defRead.ok).toBe(true)
+    expect((defRead.value as { content: string }).content).toBe("# 推演框架")
+
+    const blockedRead = await handleStateRequest(
+      request({ op: "deduction-read", params: { relativePath: "../secret.json" } }),
+      defaultDeps,
+    )
+    expect(blockedRead.ok).toBe(false)
+    expect(onDraftWritten).not.toHaveBeenCalled()
+  })
 })

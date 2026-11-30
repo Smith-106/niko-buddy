@@ -3744,6 +3744,308 @@ fn optional_positive_int(args: &Value, tool: &str, field: &str) -> Result<Option
     }
 }
 
+const DEDUCTION_CATEGORIES: [&str; 6] = [
+    "all",
+    "frameworks",
+    "results",
+    "bindings",
+    "interviews",
+    "exports",
+];
+const DEDUCTION_MAX_QUERY_CHARS: usize = 200;
+const DEDUCTION_LIST_MAX_OFFSET: u64 = 100_000;
+const DEDUCTION_LIST_MAX_LIMIT: u64 = 200;
+const DEDUCTION_READ_MAX_OFFSET: u64 = 10_000_000;
+const DEDUCTION_READ_MAX_LIMIT: u64 = 50_000;
+const DEDUCTION_MAX_REL_PATH_CHARS: usize = 320;
+
+fn has_unsafe_encoded_path_tokens(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = bytes[i + 1];
+            let h2 = bytes[i + 2];
+            if let (Some(d1), Some(d2)) = ((h1 as char).to_digit(16), (h2 as char).to_digit(16)) {
+                let decoded = ((d1 << 4) | d2) as u8;
+                if decoded < 0x20
+                    || decoded == 0x7f
+                    || matches!(decoded, b'.' | b'/' | b'\\' | b'%')
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_windows_reserved_segment(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).to_ascii_lowercase();
+    matches!(
+        stem.as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
+fn validate_safe_simulation_relative_path<'a>(
+    raw: &'a str,
+    tool: &str,
+    field: &str,
+) -> Result<&'a str, ToolError> {
+    if raw.trim().is_empty() {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 不能为空"
+        )));
+    }
+    if raw.trim() != raw {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 首尾不得包含空白字符"
+        )));
+    }
+    if raw.chars().count() > DEDUCTION_MAX_REL_PATH_CHARS {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 长度不得超过 {DEDUCTION_MAX_REL_PATH_CHARS} 字符"
+        )));
+    }
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 不得包含控制字符"
+        )));
+    }
+    if has_unsafe_encoded_path_tokens(raw) {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 不得包含危险 URL 编码路径字符"
+        )));
+    }
+    if raw.contains('\\') || raw.contains(':') || raw.starts_with('/') || raw.starts_with('~') {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 必须是 `.niko-buddy/simulations/` 内的相对正斜杠路径"
+        )));
+    }
+
+    let mut last_seg = "";
+    for seg in raw.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.starts_with('.')
+            || is_windows_reserved_segment(seg)
+        {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: `{field}` 包含非法路径段 `{seg}`"
+            )));
+        }
+        last_seg = seg;
+    }
+
+    let lower = last_seg.to_ascii_lowercase();
+    let valid_ext = (lower.ends_with(".md") && last_seg.len() > 3)
+        || (lower.ends_with(".json") && last_seg.len() > 5);
+    if !valid_ext {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 仅允许 `.md` 或 `.json` 白名单文件"
+        )));
+    }
+
+    Ok(raw)
+}
+
+fn build_deduction_list_query(args: &Value) -> Result<StateQuery, ToolError> {
+    let tool = "deduction.list";
+    let normalized = Value::Object(normalize_strict_object_args(
+        args,
+        tool,
+        &["category", "query", "offset", "limit"],
+        &[],
+    )?);
+    let mut params = serde_json::Map::new();
+    if let Some(category) =
+        optional_enum_str(&normalized, tool, "category", &DEDUCTION_CATEGORIES)?
+    {
+        params.insert("category".into(), json!(category));
+    }
+    if let Some(v) = normalized.get("query") {
+        let raw = v.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `query` 必须是 string"))
+        })?;
+        let valid = validate_single_line_str(raw, tool, "query", 1, DEDUCTION_MAX_QUERY_CHARS)?;
+        params.insert("query".into(), json!(valid.trim()));
+    }
+    if let Some(offset) =
+        optional_int_in_range(&normalized, tool, "offset", 0, DEDUCTION_LIST_MAX_OFFSET)?
+    {
+        params.insert("offset".into(), json!(offset));
+    }
+    if let Some(limit) =
+        optional_int_in_range(&normalized, tool, "limit", 1, DEDUCTION_LIST_MAX_LIMIT)?
+    {
+        params.insert("limit".into(), json!(limit));
+    }
+    Ok(StateQuery::new("deduction-list").with_params(Value::Object(params)))
+}
+
+fn build_deduction_read_query(args: &Value) -> Result<StateQuery, ToolError> {
+    let tool = "deduction.read";
+    let normalized = Value::Object(normalize_strict_object_args(
+        args,
+        tool,
+        &["relativePath", "offset", "limit"],
+        &["relativePath"],
+    )?);
+    let rel_raw = require_str(&normalized, tool, "relativePath")?;
+    let rel = validate_safe_simulation_relative_path(rel_raw, tool, "relativePath")?;
+    let mut params = serde_json::Map::new();
+    params.insert("relativePath".into(), json!(rel));
+    if let Some(offset) =
+        optional_int_in_range(&normalized, tool, "offset", 0, DEDUCTION_READ_MAX_OFFSET)?
+    {
+        params.insert("offset".into(), json!(offset));
+    }
+    if let Some(limit) =
+        optional_int_in_range(&normalized, tool, "limit", 1, DEDUCTION_READ_MAX_LIMIT)?
+    {
+        params.insert("limit".into(), json!(limit));
+    }
+    Ok(StateQuery::new("deduction-read").with_params(Value::Object(params)))
+}
+
+/// `deduction.list` —— 零 LLM、严格沙箱化只读列举 `.niko-buddy/simulations/` 推演产物。
+pub struct DeductionListTool;
+
+impl super::registry::McpTool for DeductionListTool {
+    fn name(&self) -> &'static str {
+        "deduction.list"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM read-only listing of story simulation artifacts strictly inside <projectRoot>/.niko-buddy/simulations/ (frameworks, results, bindings, interviews, exports). Safely returns an empty list if absent and never writes to disk."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string",
+                    "enum": DEDUCTION_CATEGORIES,
+                    "description": "Optional category filter: all, frameworks, results, bindings, interviews, exports"
+                },
+                "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": DEDUCTION_MAX_QUERY_CHARS,
+                    "description": "Optional single-line substring filter matched against relativePath and filename"
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": DEDUCTION_LIST_MAX_OFFSET,
+                    "description": "0-based pagination offset (default 0)"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": DEDUCTION_LIST_MAX_LIMIT,
+                    "description": "Maximum entries per page (1..=200, default 50)"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> super::session::SessionScope {
+        super::session::SessionScope::Read
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let query = build_deduction_list_query(args)?;
+            ctx.bridge_query(query).await
+        })
+    }
+}
+
+/// `deduction.read` —— 零 LLM、严格 SEC-4 沙箱只读单个白名单（`.md` / `.json`）推演产物。
+pub struct DeductionReadTool;
+
+impl super::registry::McpTool for DeductionReadTool {
+    fn name(&self) -> &'static str {
+        "deduction.read"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM read-only reader for a single allowlisted (.md/.json) story simulation file strictly inside <projectRoot>/.niko-buddy/simulations/. Enforces SEC-4 path sandboxing, rejects traversal/symlinks, and supports character window slicing."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "relativePath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": DEDUCTION_MAX_REL_PATH_CHARS,
+                    "description": "Relative forward-slash path inside .niko-buddy/simulations/ ending in .md or .json (e.g. frameworks/fw-1.md)"
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": DEDUCTION_READ_MAX_OFFSET,
+                    "description": "0-based character offset (default 0)"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": DEDUCTION_READ_MAX_LIMIT,
+                    "description": "Maximum characters to return (1..=50000, default 20000)"
+                }
+            },
+            "required": ["relativePath"],
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> super::session::SessionScope {
+        super::session::SessionScope::Read
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let query = build_deduction_read_query(args)?;
+            ctx.bridge_query(query).await
+        })
+    }
+}
+
 /// `pipeline.run_chapter` —— 起一章深章生成，**立刻**返回 taskId。
 ///
 /// 不等待结果：深章管线跑几分钟，同步等必然撞上状态桥 15s 超时，超时后前端还在跑
@@ -7759,6 +8061,8 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(Arc::new(AuditLongformHealthTool));
     r.register(Arc::new(SkillsListTool));
     r.register(Arc::new(SkillsGetTool));
+    r.register(Arc::new(DeductionListTool));
+    r.register(Arc::new(DeductionReadTool));
     r.register(Arc::new(PipelineRunChapterTool));
     r.register(Arc::new(PipelineStatusTool));
     r.register(Arc::new(GateRunTool));
@@ -7873,6 +8177,8 @@ mod tests {
                 "audit.longform_health",
                 "skills.list",
                 "skills.get",
+                "deduction.list",
+                "deduction.read",
                 "pipeline.run_chapter",
                 "pipeline.status",
                 "gate.run",
@@ -10077,7 +10383,7 @@ mod tests {
     #[test]
     fn phase2_eight_tools_have_expected_scopes_descriptions_and_no_draft_accept() {
         let r = build_registry();
-        assert_eq!(r.len(), 54);
+        assert_eq!(r.len(), 56);
         assert_eq!(r.privileged_tools().len(), 26);
         assert!(!r.names().contains(&"draft.accept"));
 
@@ -10924,7 +11230,7 @@ mod tests {
     #[tokio::test]
     async fn six_planning_write_tools_enforce_strict_schemas_null_tolerance_and_project_scope() {
         let reg = build_registry();
-        assert_eq!(reg.len(), 54, "全量工具注册表应为 54 个");
+        assert_eq!(reg.len(), 56, "全量工具注册表应为 56 个");
         assert!(
             !reg.names().contains(&"draft.accept"),
             "绝不允许注册 draft.accept"
@@ -11188,7 +11494,7 @@ mod tests {
     #[tokio::test]
     async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_read_scope() {
         let reg = build_registry();
-        assert_eq!(reg.len(), 54, "全量注册表应为 54 个工具");
+        assert_eq!(reg.len(), 56, "全量注册表应为 56 个工具");
         assert_eq!(
             reg.privileged_tools().len(),
             26,
@@ -11471,6 +11777,132 @@ mod tests {
                 err.code,
                 crate::mcp_server::protocol::INVALID_PARAMS,
                 "canon.episodes must reject bad args: {bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn wave3_deduction_read_tools_enforce_strict_schemas_null_tolerance_and_sec4_sandbox() {
+        let reg = build_registry();
+        assert_eq!(reg.len(), 56, "全量注册表应为 56 个工具");
+        assert_eq!(
+            reg.privileged_tools().len(),
+            26,
+            "privileged 工具数必须严格锁定 26"
+        );
+        for name in ["deduction.list", "deduction.read"] {
+            assert_eq!(
+                reg.required_scope(name),
+                Some(super::super::session::SessionScope::Read),
+                "{name} 必须严格锁定 SessionScope::Read"
+            );
+            assert!(
+                !reg.privileged_tools().contains(&name),
+                "{name} 不得进入 privileged_tools"
+            );
+        }
+
+        // Strict schemas disallow additionalProperties
+        for schema in [
+            DeductionListTool.input_schema(),
+            DeductionReadTool.input_schema(),
+        ] {
+            assert_eq!(schema["additionalProperties"], json!(false));
+        }
+
+        // deduction.list: empty, explicit optional nulls, and full valid params
+        let q_list_empty = build_deduction_list_query(&json!({})).expect("deduction.list empty ok");
+        assert_eq!(q_list_empty.op, "deduction-list");
+        let q_list_nulls = build_deduction_list_query(&json!({
+            "category": null,
+            "query": null,
+            "offset": null,
+            "limit": null
+        }))
+        .expect("deduction.list explicit optional nulls ok");
+        assert_eq!(q_list_nulls.op, "deduction-list");
+        let q_list_full = build_deduction_list_query(&json!({
+            "category": "results",
+            "query": "  alpha  ",
+            "offset": 10,
+            "limit": 25
+        }))
+        .expect("deduction.list full ok");
+        let list_params = q_list_full.params.as_ref().expect("deduction.list params");
+        assert_eq!(list_params["category"], json!("results"));
+        assert_eq!(list_params["query"], json!("alpha"));
+        assert_eq!(list_params["offset"], json!(10));
+        assert_eq!(list_params["limit"], json!(25));
+
+        // deduction.read: valid relative paths and optional slicing
+        let q_read = build_deduction_read_query(&json!({
+            "relativePath": "results/fw-alpha/result-001.json",
+            "offset": 0,
+            "limit": 4096
+        }))
+        .expect("deduction.read valid ok");
+        assert_eq!(q_read.op, "deduction-read");
+        assert_eq!(
+            q_read.params.as_ref().expect("deduction.read params")["relativePath"],
+            json!("results/fw-alpha/result-001.json")
+        );
+        let q_read_nulls = build_deduction_read_query(&json!({
+            "relativePath": "frameworks/fw-1.md",
+            "offset": null,
+            "limit": null
+        }))
+        .expect("deduction.read optional nulls ok");
+        assert_eq!(
+            q_read_nulls.params.as_ref().expect("deduction.read nulls params")["relativePath"],
+            json!("frameworks/fw-1.md")
+        );
+
+        // Reject invalid parameters & SEC-4 attacks before reaching state bridge
+        let ctx = ToolContext::for_test();
+        let bad_cases: Vec<(&dyn McpTool, Value)> = vec![
+            (&DeductionListTool, json!([])),
+            (&DeductionListTool, json!({ "unknown": null })),
+            (&DeductionListTool, json!({ "category": "scripts" })),
+            (&DeductionListTool, json!({ "query": "   " })),
+            (&DeductionListTool, json!({ "query": "a\nb" })),
+            (&DeductionListTool, json!({ "query": "x".repeat(201) })),
+            (&DeductionListTool, json!({ "offset": 100_001 })),
+            (&DeductionListTool, json!({ "limit": 0 })),
+            (&DeductionListTool, json!({ "limit": 201 })),
+            (&DeductionReadTool, json!({})),
+            (&DeductionReadTool, json!({ "relativePath": null })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md", "extra": null })),
+            (&DeductionReadTool, json!({ "relativePath": "" })),
+            (&DeductionReadTool, json!({ "relativePath": " frameworks/fw.md" })),
+            (&DeductionReadTool, json!({ "relativePath": "../secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/../../secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "..\\secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "%2e%2e/secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "%252e%252e/secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks%2ffw.md" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks%5cfw.md" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md\0.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "/etc/passwd.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "C:/secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "C:rel.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "//server/share/x.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/.hidden.json" })),
+            (&DeductionReadTool, json!({ "relativePath": ".niko-buddy/simulations/fw.md" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/CON.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/payload.exe" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks//fw.md" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md", "limit": 0 })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md", "limit": 50_001 })),
+        ];
+
+        for (tool, args) in bad_cases {
+            let err = tool.call(&ctx, &args).await.expect_err("must reject invalid deduction args");
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::INVALID_PARAMS,
+                "{} must return INVALID_PARAMS for {args}, got: {err:?}",
+                tool.name()
             );
         }
     }

@@ -1029,7 +1029,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
       '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"',
     )
-    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("40")
+    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("42")
 
     for (const profile of ["full-legacy", "reviewer", "architect"] as const) {
       fireEvent.change(select, { target: { value: profile } })
@@ -1253,7 +1253,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }
   })
 
-  it("Phase 3: Antigravity profile 选择器准确展示 54/40/26/32 工具数与规范能力说明，且 reviewer 严禁项目生命周期工具、architect 不含 draft.diff、全量零 draft.accept / role=alert 污染与 1:1 zh/en 键对齐", async () => {
+  it("Phase 3: Antigravity profile 选择器准确展示 56/42/28/34 工具数与规范能力说明，且 reviewer 严禁项目生命周期工具、architect 不含 draft.diff、全量零 draft.accept / role=alert 污染与 1:1 zh/en 键对齐", async () => {
     invokeMock.mockResolvedValue(RUNNING_STATUS)
     render(<ExternalControlSection />)
 
@@ -1272,7 +1272,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }> = [
       {
         profile: "full-legacy",
-        count: 54,
+        count: 56,
         mustContain: [
           "project.create",
           "project.open",
@@ -1286,13 +1286,15 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           "chapter.search",
           "draft.diff",
           "audit.longform_health",
+          "deduction.list",
+          "deduction.read",
           "draft.patch",
           "draft.record_review",
         ],
       },
       {
         profile: "writer-sub",
-        count: 40,
+        count: 42,
         mustContain: [
           "project.create",
           "project.open",
@@ -1306,13 +1308,15 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           "chapter.search",
           "draft.diff",
           "audit.longform_health",
+          "deduction.list",
+          "deduction.read",
           "draft.patch",
           "draft.record_review",
         ],
       },
       {
         profile: "reviewer",
-        count: 26,
+        count: 28,
         mustContain: [
           "workflow.next",
           "foreshadowing.list",
@@ -1322,13 +1326,15 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           "chapter.search",
           "draft.diff",
           "audit.longform_health",
+          "deduction.list",
+          "deduction.read",
           "draft.record_review",
         ],
         mustNotContain: ["project.create", "project.open", "project.switch"],
       },
       {
         profile: "architect",
-        count: 32,
+        count: 34,
         mustContain: [
           "project.create",
           "project.open",
@@ -1339,6 +1345,8 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           "character.read",
           "outline.read",
           "chapter.search",
+          "deduction.list",
+          "deduction.read",
           "audit.longform_health",
         ],
         mustNotContain: ["draft.diff"],

@@ -1832,6 +1832,8 @@ mod tests {
             "skills.get",
             "canon.facts_known_by",
             "canon.episodes",
+            "deduction.list",
+            "deduction.read",
         ] {
             assert!(
                 !write_like.contains(&new_read),
@@ -3517,7 +3519,7 @@ mod tests {
             Some(ToolProfile::WriterSub)
         );
 
-        // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 返回 40 工具。
+        // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 返回 42 工具。
         let list_resp = client
             .post(&base_url)
             .bearer_auth("secret-token")
@@ -3534,7 +3536,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(list_names.len(), 40);
+        assert_eq!(list_names.len(), 42);
         assert!(list_names.contains(&"chapter.write"));
         assert!(list_names.contains(&"workflow.next"));
         assert!(list_names.contains(&"draft.patch"));
@@ -3549,6 +3551,8 @@ mod tests {
             "skills.get",
             "canon.facts_known_by",
             "canon.episodes",
+            "deduction.list",
+            "deduction.read",
         ] {
             assert!(list_names.contains(&new_read));
         }
@@ -3666,7 +3670,7 @@ mod tests {
         let unknown = http_call_tool(&client, &base_url, &sid, "nope.unknown", json!({})).await;
         assert_eq!(unknown["error"]["code"], json!(METHOD_NOT_FOUND));
 
-        // 6) `reviewer` 会话在 Project 服务端下可见 26 个工具（25 只读 + draft.record_review），且调其余写工具报 TOOL_HIDDEN_BY_PROFILE。
+        // 6) `reviewer` 会话在 Project 服务端下可见 28 个工具（27 只读 + draft.record_review），且调其余写工具报 TOOL_HIDDEN_BY_PROFILE。
         let rev_init = client
             .post(format!("{base_url}?profile=reviewer"))
             .bearer_auth("secret-token")
@@ -3698,7 +3702,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(rev_names.len(), 26);
+        assert_eq!(rev_names.len(), 28);
         assert!(rev_names.contains(&"workflow.next"));
         assert!(rev_names.contains(&"style.exemplars"));
         assert!(rev_names.contains(&"draft.diff"));
@@ -3708,6 +3712,8 @@ mod tests {
             "skills.get",
             "canon.facts_known_by",
             "canon.episodes",
+            "deduction.list",
+            "deduction.read",
         ] {
             assert!(rev_names.contains(&new_read));
         }
@@ -3742,7 +3748,7 @@ mod tests {
             assert_eq!(rev_hidden_json["activeProfile"], json!("reviewer"));
         }
 
-        // 7) `architect` 会话可见 32 个工具，放行 audit.longform_health、4 项新只读工具、workflow.settle_arc 与 3 项项目生命周期工具，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
+        // 7) `architect` 会话可见 34 个工具，放行 audit.longform_health、6 项新只读工具、workflow.settle_arc 与 3 项项目生命周期工具，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
         let arch_init = client
             .post(format!("{base_url}?profile=architect"))
             .bearer_auth("secret-token")
@@ -3774,7 +3780,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(arch_names.len(), 32);
+        assert_eq!(arch_names.len(), 34);
         assert!(arch_names.contains(&"workflow.next"));
         assert!(arch_names.contains(&"outline.read"));
         assert!(arch_names.contains(&"character.read"));
@@ -3787,6 +3793,8 @@ mod tests {
             "skills.get",
             "canon.facts_known_by",
             "canon.episodes",
+            "deduction.list",
+            "deduction.read",
         ] {
             assert!(arch_names.contains(&new_read));
         }
@@ -3842,7 +3850,7 @@ mod tests {
             }
         }
 
-        // 8) 核对 FullLegacy + Full scope 服务端下全量 tools/list 为 54 个工具。
+        // 8) 核对 FullLegacy + Full scope 服务端下全量 tools/list 为 56 个工具。
         let full_state = ServerState {
             token: "secret-token".into(),
             port: 0,
@@ -3887,7 +3895,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(full_names.len(), 54);
+        assert_eq!(full_names.len(), 56);
         assert!(full_names.contains(&"workflow.settle_arc"));
         assert!(full_names.contains(&"project.create"));
         assert!(full_names.contains(&"project.open"));
@@ -3897,9 +3905,42 @@ mod tests {
             "skills.get",
             "canon.facts_known_by",
             "canon.episodes",
+            "deduction.list",
+            "deduction.read",
         ] {
             assert!(full_names.contains(&new_read));
         }
+
+        // 验证 deduction.read 在 HTTP 路由下直接于协议层拦截 SEC-4 越狱，而合法 deduction.list 可进入桥接调用
+        let bad_deduction_read = http_call_tool(
+            &client,
+            &base_url,
+            &rev_sid,
+            "deduction.read",
+            json!({ "relativePath": "../secret.json" }),
+        )
+        .await;
+        assert_eq!(
+            bad_deduction_read["error"]["code"],
+            json!(crate::mcp_server::protocol::INVALID_PARAMS)
+        );
+        let ok_deduction_list = http_call_tool(
+            &client,
+            &base_url,
+            &rev_sid,
+            "deduction.list",
+            json!({ "category": "frameworks" }),
+        )
+        .await;
+        assert_ne!(
+            ok_deduction_list["error"]["code"],
+            json!(crate::mcp_server::protocol::INVALID_PARAMS)
+        );
+        assert_ne!(
+            ok_deduction_list["error"]["code"],
+            json!(crate::mcp_server::protocol::METHOD_NOT_FOUND)
+        );
+
         full_server.stop();
 
         server.stop();

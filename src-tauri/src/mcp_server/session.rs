@@ -133,13 +133,13 @@ impl SessionScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolProfile {
-    /// 订阅写作主模式（40 工具）：隐藏所有内部 API LLM 管线与全量直写工具，保留零 LLM 上下文/门控、Draft-first 写工具、规划治理/结算写工具与项目生命周期工具。
+    /// 订阅写作主模式（42 工具）：隐藏所有内部 API LLM 管线与全量直写工具，保留零 LLM 上下文/门控、Draft-first 写工具、规划治理/结算写工具与项目生命周期工具。
     WriterSub,
-    /// 只读审查模式（26 工具：25 只读 + `draft.record_review`）：禁止正文/规划/结算写、正式章自动采纳与项目生命周期切换（用于独立上下文复核）。
+    /// 只读审查模式（28 工具：27 只读 + `draft.record_review`）：禁止正文/规划/结算写、正式章自动采纳与项目生命周期切换（用于独立上下文复核）。
     Reviewer,
-    /// 架构规划模式（32 工具）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划、弧末结算、长篇健康诊断与项目生命周期工具，不含章节正文写入与草稿修审工具。
+    /// 架构规划模式（34 工具）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划、弧末结算、长篇健康诊断与项目生命周期工具，不含章节正文写入与草稿修审工具。
     Architect,
-    /// 全量兼容模式（全部 54 工具）：保持既有外部客户端（Claude Code / 旧配置）100% 行为兼容。
+    /// 全量兼容模式（全部 56 工具）：保持既有外部客户端（Claude Code / 旧配置）100% 行为兼容。
     #[default]
     FullLegacy,
 }

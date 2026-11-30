@@ -2198,15 +2198,15 @@
         "antigravityCopyWarnMasked": "Copied snippet with placeholder <YOUR_BEARER_TOKEN> (plaintext Bearer tokens stay out of the UI). Use Write Global mcp_config.json so the backend writes the token directly.",
         "antigravityCopyWarnStoppedAndMasked": "Copied snippet with placeholder <YOUR_BEARER_TOKEN> while the server is stopped. Start the server above and use Write Global mcp_config.json.",
         "antigravityProfileLabel": "MCP tool profile (serverUrl profile)",
-        "antigravityProfileFullLegacy": "Full legacy (54 tools · bare URL, no ?profile)",
-        "antigravityProfileWriterSub": "Recommended: Writer compact (40 tools · ?profile=writer-sub)",
-        "antigravityProfileReviewer": "Reviewer (26 tools · ?profile=reviewer)",
-        "antigravityProfileArchitect": "Architect / outline (32 tools · ?profile=architect)",
+        "antigravityProfileFullLegacy": "Full legacy (56 tools · bare URL, no ?profile)",
+        "antigravityProfileWriterSub": "Recommended: Writer compact (42 tools · ?profile=writer-sub)",
+        "antigravityProfileReviewer": "Reviewer (28 tools · ?profile=reviewer)",
+        "antigravityProfileArchitect": "Architect / outline (34 tools · ?profile=architect)",
         "antigravityProfileToolCount": "{{count}} tools",
-        "antigravityProfileDescFullLegacy": "Full legacy profile: exposes all 54 registered tools (including internal API pipelines, project lifecycle tools project.create / project.open / project.switch, zero-LLM atomic read & health tools workflow.next, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus draft.patch / draft.record_review, workflow.settle_arc, and planning writes).",
-        "antigravityProfileDescWriterSub": "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 40 tools — includes project.create, project.open, project.switch, workflow.next, workflow.settle_arc, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus draft-safe writes chapter.write, draft.patch, draft.record_review, outline.write, character.upsert, and zero-LLM planning writes.",
-        "antigravityProfileDescReviewer": "Reviewer profile (26 tools: 25 read-only + draft.record_review): isolates review without prose, plan writes, or project switching — includes workflow.next, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, and draft.record_review to persist gate verdicts directly.",
-        "antigravityProfileDescArchitect": "Architect / outline profile: focused on book setup and arc planning (32 tools) — includes project.create, project.open, project.switch, workflow.next, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, foreshadowing.list, character.read, outline.read, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
+        "antigravityProfileDescFullLegacy": "Full legacy profile: exposes all 56 registered tools (including internal API pipelines, project lifecycle tools project.create / project.open / project.switch, zero-LLM atomic read & health tools workflow.next, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus draft.patch / draft.record_review, workflow.settle_arc, and planning writes).",
+        "antigravityProfileDescWriterSub": "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 42 tools — includes project.create, project.open, project.switch, workflow.next, workflow.settle_arc, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus draft-safe writes chapter.write, draft.patch, draft.record_review, outline.write, character.upsert, and zero-LLM planning writes.",
+        "antigravityProfileDescReviewer": "Reviewer profile (28 tools: 27 read-only + draft.record_review): isolates review without prose, plan writes, or project switching — includes workflow.next, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, and draft.record_review to persist gate verdicts directly.",
+        "antigravityProfileDescArchitect": "Architect / outline profile: focused on book setup and arc planning (34 tools) — includes project.create, project.open, project.switch, workflow.next, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, foreshadowing.list, character.read, outline.read, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
         "writerPluginTitle": "Declarative Writer Agent Plugin (Project Sync / Disabled Global)",
         "writerPluginStateSynced": "Project synced",
         "writerPluginStateNeedsUpdate": "Update available",
@@ -5493,7 +5493,7 @@
       "promptingBadge": "Generating",
       "pendingPermissionsBadge": "{{count}} pending permission(s)",
       "reviewerLockedHint": "Reviewer slot is protocol-locked to read-only [RO] (read-only review tools only)",
-      "architectLockedHint": "Architect slot is locked to Architect / Outline (architect · 32 tools)"
+      "architectLockedHint": "Architect slot is locked to Architect / Outline (architect · 34 tools)"
     },
     "handoff": {
       "toReviewerBtn": "Hand off to Reviewer Slot",
@@ -5505,10 +5505,10 @@
       "label": "Writer Role / MCP Profile",
       "activeBadge": "Active session profile: {{profile}}",
       "pendingHint": "Switched to {{selected}} (active session still uses {{active}}). Start or rebuild a session to apply.",
-      "writer-sub": "Writer Compact (writer-sub · 40 tools · Recommended)",
-      "reviewer": "Reviewer (reviewer · 26 tools)",
-      "architect": "Architect / Outline (architect · 32 tools)",
-      "full-legacy": "Full Legacy (full-legacy · 54 tools)"
+      "writer-sub": "Writer Compact (writer-sub · 42 tools · Recommended)",
+      "reviewer": "Reviewer (reviewer · 28 tools)",
+      "architect": "Architect / Outline (architect · 34 tools)",
+      "full-legacy": "Full Legacy (full-legacy · 56 tools)"
     },
     "memoryMode": {
       "title": "Long-Term Memory Ingest Mode",
