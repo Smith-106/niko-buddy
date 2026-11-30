@@ -10,6 +10,7 @@ import { getNextChapterNumber } from "@/lib/novel/chapter-utils"
 import { ingestChapter } from "@/lib/novel/chapter-ingest"
 import { logger, todayStamp } from "@/lib/utils"
 import { writeDraft } from "../draft-manager"
+import { syncExternalDraftToSessionStatus } from "../novel-session-status"
 import type { StoryDraft, StoryFramework } from "./types"
 import { importDraftToChapters } from "./draft-importer"
 
@@ -29,10 +30,15 @@ vi.mock("../draft-manager", () => ({
   writeDraft: vi.fn(),
 }))
 
+vi.mock("../novel-session-status", () => ({
+  syncExternalDraftToSessionStatus: vi.fn(async () => null),
+}))
+
 const mockedWriteAtomic = vi.mocked(writeFileAtomic)
 const mockedNext = vi.mocked(getNextChapterNumber)
 const mockedIngest = vi.mocked(ingestChapter)
 const mockedWriteDraft = vi.mocked(writeDraft)
+const mockedSyncExternal = vi.mocked(syncExternalDraftToSessionStatus)
 
 function framework(overrides: Partial<StoryFramework> = {}): StoryFramework {
   return {
@@ -66,13 +72,13 @@ function writtenDraftCalls(): Array<{
   projectPath: string
   chapterName: string
   content: string
-  meta?: { sourceConversationId?: string }
+  meta?: { sourceConversationId?: string; adoptionGate?: string }
 }> {
   return mockedWriteDraft.mock.calls.map(([projectPath, chapterName, content, meta]) => ({
     projectPath: String(projectPath),
     chapterName: String(chapterName),
     content: String(content),
-    meta: meta as { sourceConversationId?: string } | undefined,
+    meta: meta as { sourceConversationId?: string; adoptionGate?: string } | undefined,
   }))
 }
 
@@ -81,6 +87,8 @@ beforeEach(() => {
   mockedWriteAtomic.mockResolvedValue(undefined)
   mockedNext.mockResolvedValue(7)
   mockedIngest.mockResolvedValue({ snapshot: null })
+  mockedSyncExternal.mockReset()
+  mockedSyncExternal.mockResolvedValue(null)
   let seq = 0
   mockedWriteDraft.mockImplementation(async (_pp, chapterName, content, meta) => {
     seq += 1
@@ -120,9 +128,22 @@ describe("importDraftToChapters 全量导入（Draft-first）", () => {
       projectPath: "/proj",
       chapterName: "chapter-007",
       content: "# 第7章 启程\n\n第一章正文\n",
-      meta: { sourceConversationId: `story-simulation-fw-1-${stamp}` },
+      meta: {
+        sourceConversationId: `story-simulation-fw-1-${stamp}`,
+        adoptionGate: "unassessed",
+      },
     })
     expect(calls[0]!.content).not.toContain("---")
+    expect(mockedSyncExternal).toHaveBeenCalledTimes(3)
+    expect(mockedSyncExternal).toHaveBeenNthCalledWith(1, {
+      projectPath: "/proj",
+      draftId: "draft_sim_1",
+      draftPath: "/proj/.qm-drafts/draft_sim_1.md",
+      chapterName: "chapter-007",
+      chapterNumber: 7,
+      targetKey: "chapter:7",
+      sourceConversationId: `story-simulation-fw-1-${stamp}`,
+    })
   })
 
   it("已带「第」前缀的标题不重复加前缀，且剥离正文误带 frontmatter", async () => {
@@ -237,5 +258,25 @@ describe("importDraftToChapters Draft-first 防早摄取与无正式覆写", () 
     expect(result.backedUpPaths).toEqual([])
     expect(mockedWriteAtomic).not.toHaveBeenCalled()
     expect(mockedWriteDraft).toHaveBeenCalledTimes(3)
+  })
+
+  it("W2-3: syncExternalDraftToSessionStatus 单章异常非致命降级，其余章节正常导入", async () => {
+    mockedSyncExternal
+      .mockRejectedValueOnce(new Error("status lock busy"))
+      .mockResolvedValue(null)
+    const result = await importDraftToChapters("/proj", framework(), draft(), { startChapter: 10 })
+    expect(result.importedCount).toBe(3)
+    expect(result.draftIds).toEqual(["draft_sim_1", "draft_sim_2", "draft_sim_3"])
+    expect(mockedSyncExternal).toHaveBeenCalledTimes(3)
+    expect(logger.warn).toHaveBeenCalledWith(
+      "draft-import",
+      expect.stringContaining("non-fatal"),
+      expect.objectContaining({
+        projectPath: "/proj",
+        draftId: "draft_sim_1",
+        chapterNumber: 10,
+        error: "status lock busy",
+      }),
+    )
   })
 })

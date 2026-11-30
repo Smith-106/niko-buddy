@@ -90,8 +90,8 @@
   "orphan": 72,
   "specOnly": 72,
   "barrelOnly": 0,
-  "edges": 4924,
-  "loc": 330349
+  "edges": 4930,
+  "loc": 331015
  },
  "modules": [
   {
@@ -2943,7 +2943,7 @@
   {
    "p": "src/components/novel/campaign-dashboard-dialog.tsx",
    "s": 16,
-   "l": 732,
+   "l": 738,
    "r": true,
    "o": false,
    "x": false,
@@ -3899,7 +3899,7 @@
   {
    "p": "src/components/novel/main-control-view.tsx",
    "s": 16,
-   "l": 1809,
+   "l": 1810,
    "r": true,
    "o": false,
    "x": false,
@@ -7055,7 +7055,7 @@
   {
    "p": "src/lib/agent/tools/index.ts",
    "s": 12,
-   "l": 224,
+   "l": 225,
    "r": true,
    "o": false,
    "x": false,
@@ -7302,7 +7302,7 @@
   {
    "p": "src/lib/agent/tools/run-chapter-workflow.ts",
    "s": 12,
-   "l": 404,
+   "l": 406,
    "r": true,
    "o": false,
    "x": false,
@@ -10190,7 +10190,7 @@
   {
    "p": "src/lib/novel/campaign-runner.ts",
    "s": 6,
-   "l": 931,
+   "l": 1007,
    "r": true,
    "o": false,
    "x": false,
@@ -10212,7 +10212,9 @@
     675,
     697,
     699,
+    727,
     749,
+    770,
     798,
     808,
     825,
@@ -12301,7 +12303,7 @@
   {
    "p": "src/lib/novel/deep-chapter-context-assembly.ts",
    "s": 5,
-   "l": 945,
+   "l": 952,
    "r": true,
    "o": false,
    "x": false,
@@ -12389,7 +12391,7 @@
   {
    "p": "src/lib/novel/deep-chapter-generation.ts",
    "s": 6,
-   "l": 1476,
+   "l": 1478,
    "r": true,
    "o": false,
    "x": false,
@@ -12941,7 +12943,7 @@
   {
    "p": "src/lib/novel/draft-manager.ts",
    "s": 6,
-   "l": 531,
+   "l": 559,
    "r": true,
    "o": false,
    "x": false,
@@ -13412,7 +13414,7 @@
   {
    "p": "src/lib/novel/index.ts",
    "s": 18,
-   "l": 1897,
+   "l": 1902,
    "r": true,
    "o": false,
    "x": false,
@@ -13967,7 +13969,7 @@
   {
    "p": "src/lib/novel/main-control-mcp-tools.ts",
    "s": 18,
-   "l": 716,
+   "l": 1164,
    "r": true,
    "o": false,
    "x": false,
@@ -13977,11 +13979,13 @@
     480,
     484,
     485,
+    487,
     493,
     498,
     572,
     596,
     650,
+    716,
     860,
     974,
     1070
@@ -14039,7 +14043,7 @@
   {
    "p": "src/lib/novel/main-control.ts",
    "s": 18,
-   "l": 698,
+   "l": 763,
    "r": true,
    "o": false,
    "x": false,
@@ -14058,6 +14062,7 @@
     775,
     778,
     798,
+    900,
     917,
     931,
     971,
@@ -16358,7 +16363,7 @@
   {
    "p": "src/lib/novel/story-simulation/draft-importer.ts",
    "s": 14,
-   "l": 127,
+   "l": 152,
    "r": true,
    "o": false,
    "x": false,
@@ -16368,6 +16373,7 @@
     607,
     727,
     770,
+    808,
     960,
     1010,
     1070,

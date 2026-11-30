@@ -431,7 +431,7 @@ describe("createRunChapterWorkflowTool", () => {
     )
   })
 
-  it.skip("passes getSelectedSkillsPrompt into deep chapter generation", async () => {
+  it("passes getSelectedSkillsPrompt into deep chapter generation", async () => {
     const runDeepChapterGeneration = vi.fn(async () => ({
       finalContent: "最终正文",
       taskBrief: "任务书",
@@ -468,6 +468,7 @@ describe("createRunChapterWorkflowTool", () => {
       expect.any(Object),
       undefined,
       undefined,
+      expect.any(Function),
     )
   })
 

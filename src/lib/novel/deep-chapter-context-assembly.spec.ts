@@ -242,6 +242,39 @@ describe("assembleContext", () => {
     expect(out.contextPrompt).not.toContain("任务自定义技能")
   })
 
+  it("W2-3: input.skillsPrompt 拼入稳定前缀 outlinePrompt，并与 resolvedWritingSkills 重复时自动去重", async () => {
+    const skill = { id: "s1", name: "悬念钩子", content: "每章结尾留钩子", source: "uploaded", priority: 60 } as unknown as UserSkill
+    skillStoreMocks.loadUserSkillConfig.mockResolvedValue({
+      version: 1, selectedSkillId: null, disabledSkillIds: [], skills: [skill], categories: [],
+    })
+    const novelConfig = makeNovelConfig({ taskSkillNames: { writing: ["悬念钩子"], outline: [], review: [], summary: [], extract: [] } })
+    const { callbacks } = makeCallbacks()
+
+    const outUnique = await assembleContext(
+      makeDeps(makeStreamChat("x")),
+      { ...makeInput(novelConfig), skillsPrompt: "## 外层注入技能\n保持冷峻叙述" },
+      callbacks,
+      undefined,
+      undefined,
+      "",
+      async () => null,
+    )
+    expect(outUnique.outlinePrompt).toContain("## 外层注入技能\n保持冷峻叙述")
+    expect(outUnique.cachePrefix).toContain("## 外层注入技能\n保持冷峻叙述")
+
+    const outDup = await assembleContext(
+      makeDeps(makeStreamChat("x")),
+      { ...makeInput(novelConfig), skillsPrompt: "### 悬念钩子\n每章结尾留钩子" },
+      callbacks,
+      undefined,
+      undefined,
+      "",
+      async () => null,
+    )
+    const occurrences = outDup.outlinePrompt.split("### 悬念钩子\n每章结尾留钩子").length - 1
+    expect(occurrences).toBe(1)
+  })
+
   it("任务技能装载失败不阻断（catch → 空片段继续）", async () => {
     skillStoreMocks.loadUserSkillConfig.mockRejectedValueOnce(new Error("skill store boom"))
     const novelConfig = makeNovelConfig({ taskSkillNames: { writing: ["悬念钩子"], outline: [], review: [], summary: [], extract: [] } })

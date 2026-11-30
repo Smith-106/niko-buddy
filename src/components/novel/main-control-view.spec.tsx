@@ -2214,6 +2214,52 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
     fireEvent.click(screen.getByTestId("main-control-run"))
     await waitFor(() => expect(screen.queryByTestId("main-control-cancelled")).toBeNull())
   })
+
+  it("W2-3: 启动主控传入 enableStage2WriteTools: true，且批准非草稿写工具时仍触发 bumpDataVersion", async () => {
+    const stepStage2 = {
+      callId: "call_world_2",
+      name: "director_upsert_world",
+      params: { worldType: "悬疑" },
+      status: "approval_required" as const,
+      preview: "即将更新世界观蓝图",
+      at: 100,
+      finishedAt: 110,
+    }
+    const approveToolCall = vi.fn(async () => ({
+      ok: true,
+      approved: true,
+      step: { ...stepStage2, status: "done" as const, result: "已更新", finishedAt: 200 },
+      drafts: [],
+    }))
+    runMainControlAgent.mockImplementationOnce(async ({ onStep }: { onStep?: (s: unknown) => void }) => {
+      onStep?.(stepStage2)
+      return {
+        ok: true,
+        finalText: "等待确认世界观写入",
+        roundsUsed: 1,
+        steps: [stepStage2],
+        drafts: [],
+        approveToolCall,
+        rejectToolCall: vi.fn(() => true),
+      }
+    })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "更新世界观蓝图" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ enableStage2WriteTools: true }),
+      ),
+    )
+    await waitFor(() => expect(screen.getByTestId("main-control-step-approve-call_world_2")).toBeTruthy())
+
+    bumpDataVersion.mockClear()
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_world_2"))
+    await waitFor(() => expect(approveToolCall).toHaveBeenCalledWith("call_world_2", expect.any(AbortSignal)))
+    await waitFor(() => expect(bumpDataVersion).toHaveBeenCalledTimes(1))
+  })
 })
 
 

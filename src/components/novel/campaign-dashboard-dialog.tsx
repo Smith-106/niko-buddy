@@ -217,14 +217,19 @@ export function CampaignDashboardDialog({
       }
 
       const autoAccepted = report.results.filter((r) => r.autoAccepted === true)
-      if (autoAccepted.length > 0) {
-        invalidateChapterCache(project.path)
+      const persistedDrafts = report.results.filter((r) => Boolean(r.draftId))
+      if (autoAccepted.length > 0 || persistedDrafts.length > 0) {
+        if (autoAccepted.length > 0) {
+          invalidateChapterCache(project.path)
+        }
         bumpDataVersion?.()
-        try {
-          const tree = await listDirectory(normalizePath(project.path))
-          setFileTree(tree)
-        } catch (e) {
-          console.warn("巡航落盘后刷新文件树异常:", e)
+        if (autoAccepted.length > 0) {
+          try {
+            const tree = await listDirectory(normalizePath(project.path))
+            setFileTree(tree)
+          } catch (e) {
+            console.warn("巡航落盘后刷新文件树异常:", e)
+          }
         }
       }
 
@@ -310,6 +315,7 @@ export function CampaignDashboardDialog({
       const res = await batchAcceptCampaignDrafts(project.path, readyItems, {
         autoIngest,
         llmConfig,
+        novelConfig,
         onProgress: (current, total, path) => {
           setProgressMessage(`正在落盘: 第 ${current}/${total} 篇 (${path.split("/").pop()})`)
         },

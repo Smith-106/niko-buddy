@@ -6,8 +6,10 @@ import type { ChapterSnapshot } from "./chapter-ingest"
 import type { ProjectionStatusLedger } from "./projection-status-ledger"
 import {
   MAIN_CONTROL_MCP_TOOL_NAMES,
+  MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
   MAX_MAIN_CONTROL_MCP_OUTPUT_CHARS,
   createMainControlMcpTools,
+  createMainControlMcpWriteTools,
   formatMainControlMcpOutput,
 } from "./main-control-mcp-tools"
 
@@ -54,6 +56,8 @@ describe("main-control-mcp-tools（8 个零 LLM 只读 MCP 本地门面）", () 
     expect(source).toContain('await import("@/lib/mcp/atomic-read-tools")')
     expect(source).toContain('await import("@/lib/mcp/workflow-draft-tools")')
     expect(source).toContain('await import("@/lib/mcp/skills-read-tools")')
+    expect(source).toContain('await import("@/lib/mcp/planning-write-tools")')
+    expect(source).toContain('await import("./director-auto-advance")')
   })
 
   it("gate_check_mechanical：默认 compact 模式调用门控并在缺 text 时返回中文错误", async () => {
@@ -444,6 +448,203 @@ describe("main-control-mcp-tools（8 个零 LLM 只读 MCP 本地门面）", () 
     )
     await expect(toolByName(errTools, "skills_get").execute({})).resolves.toBe(
       "错误：skills_get 执行失败 - skills.get 至少需要提供 ids、names 或 stage 之一",
+    )
+  })
+})
+
+describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainControlMcpWriteTools）", () => {
+  it("导出固定 4 项写工具且全部声明 category=write / permission=confirm / generatePreview", () => {
+    expect(MAIN_CONTROL_MCP_WRITE_TOOL_NAMES).toEqual([
+      "director_upsert_world",
+      "character_upsert",
+      "foreshadowing_upsert",
+      "rules_upsert_book_rules",
+    ])
+    const writeTools = createMainControlMcpWriteTools(PROJECT)
+    expect(writeTools.map((t) => t.name)).toEqual([...MAIN_CONTROL_MCP_WRITE_TOOL_NAMES])
+    for (const tool of writeTools) {
+      expect(tool.category).toBe("write")
+      expect(tool.permission).toBe("confirm")
+      expect(typeof tool.generatePreview).toBe("function")
+    }
+  })
+
+  it("4 项写工具 generatePreview 只做只读参数校验与预览，零磁盘写或真实执行", async () => {
+    const runDirectorUpsertWorld = vi.fn()
+    const upsertCharacterEntity = vi.fn()
+    const runForeshadowingUpsert = vi.fn()
+    const runRulesUpsertBookRules = vi.fn()
+
+    const writeTools = createMainControlMcpWriteTools(`${PROJECT}/`, {
+      runDirectorUpsertWorld: runDirectorUpsertWorld as never,
+      upsertCharacterEntity: upsertCharacterEntity as never,
+      runForeshadowingUpsert: runForeshadowingUpsert as never,
+      runRulesUpsertBookRules: runRulesUpsertBookRules as never,
+    })
+
+    const worldPreview = await toolByName(writeTools, "director_upsert_world").generatePreview!({
+      worldType: "东方仙侠",
+      mode: "merge",
+      layers: { axioms: ["灵气潮汐"] },
+      crossRefs: [{ from: "axioms", to: "factions", term: "宗门" }],
+    })
+    expect(worldPreview).toContain(`${PROJECT}/.novel/world-blueprint.json`)
+    expect(worldPreview).toContain("东方仙侠")
+    expect(worldPreview).toContain("尚未写入磁盘")
+    await expect(toolByName(writeTools, "director_upsert_world").generatePreview!({ mode: "merge" })).rejects.toThrow(
+      "至少需提供",
+    )
+    await expect(
+      toolByName(writeTools, "director_upsert_world").generatePreview!({ worldType: "玄幻", mode: "invalid" }),
+    ).rejects.toThrow("mode")
+
+    const charPreview = await toolByName(writeTools, "character_upsert").generatePreview!({
+      name: "沈鸢",
+      role: "protagonist",
+      desire: "查明旧屋真相",
+      flaw: "过度警惕",
+    })
+    expect(charPreview).toContain(`${PROJECT}/wiki/entities/characters/沈鸢.md`)
+    expect(charPreview).toContain("protagonist")
+    await expect(
+      toolByName(writeTools, "character_upsert").generatePreview!({
+        name: "../evil",
+        role: "protagonist",
+        desire: "a",
+        flaw: "b",
+      }),
+    ).rejects.toThrow("路径穿越")
+    await expect(
+      toolByName(writeTools, "character_upsert").generatePreview!({
+        name: "张三",
+        role: "villain",
+        desire: "a",
+        flaw: "b",
+      }),
+    ).rejects.toThrow("role")
+
+    const fsPreview = await toolByName(writeTools, "foreshadowing_upsert").generatePreview!({
+      name: "铜钥匙之谜",
+      status: "planted",
+      plantedChapter: 3,
+    })
+    expect(fsPreview).toContain(`${PROJECT}/.novel/foreshadowing-tracker.json`)
+    expect(fsPreview).toContain("铜钥匙之谜")
+    await expect(toolByName(writeTools, "foreshadowing_upsert").generatePreview!({})).rejects.toThrow("至少需提供")
+
+    const rulesPreview = await toolByName(writeTools, "rules_upsert_book_rules").generatePreview!({
+      mode: "merge",
+      prohibitions: ["严禁机械降神"],
+      fanficMode: "canon",
+    })
+    expect(rulesPreview).toContain(`${PROJECT}/.novel/book-rules.json`)
+    expect(rulesPreview).toContain("禁止项：1 条")
+    await expect(
+      toolByName(writeTools, "rules_upsert_book_rules").generatePreview!({ mode: "merge" }),
+    ).rejects.toThrow("至少需提供一个规则字段")
+
+    // 所有预览调用均零 execute / 零写盘副作用
+    expect(runDirectorUpsertWorld).not.toHaveBeenCalled()
+    expect(upsertCharacterEntity).not.toHaveBeenCalled()
+    expect(runForeshadowingUpsert).not.toHaveBeenCalled()
+    expect(runRulesUpsertBookRules).not.toHaveBeenCalled()
+  })
+
+  it("4 项写工具 execute() 剥离 null/多余字段、精确委托写入并在异常时返回中文错误", async () => {
+    const runDirectorUpsertWorld = vi.fn(async () => ({
+      projectPath: PROJECT,
+      path: `${PROJECT}/.novel/world-blueprint.json`,
+      worldType: "仙侠",
+      summary: "九洲灵脉体系与三界宗门秩序。".repeat(10),
+    }) as any)
+    const upsertCharacterEntity = vi.fn(async (root: string, entry: { name: string }) => {
+      return `${root}/wiki/entities/characters/${entry.name}.md`
+    })
+    const runForeshadowingUpsert = vi.fn(async () => ({
+      projectPath: PROJECT,
+      action: "created",
+      item: { id: "fs_1", name: "铜钥匙" },
+    }) as any)
+    const runRulesUpsertBookRules = vi.fn(async () => ({
+      projectPath: PROJECT,
+      mode: "merge",
+      path: `${PROJECT}/.novel/book-rules.json`,
+    }) as any)
+
+    const tools = createMainControlMcpWriteTools(`${PROJECT}/`, {
+      runDirectorUpsertWorld,
+      upsertCharacterEntity,
+      runForeshadowingUpsert,
+      runRulesUpsertBookRules,
+      maxOutputChars: 140,
+    })
+
+    const worldOut = await toolByName(tools, "director_upsert_world").execute({
+      worldType: "仙侠",
+      mode: null,
+      extraUnknown: "ignored",
+    })
+    expect(runDirectorUpsertWorld).toHaveBeenCalledWith(`${PROJECT}/`, { worldType: "仙侠" })
+    expect(worldOut.length).toBeLessThanOrEqual(140)
+    expect(worldOut).toContain("输出已截断")
+
+    const charOut = await toolByName(tools, "character_upsert").execute({
+      name: "  林玄  ",
+      role: "supporting",
+      desire: "重振宗门",
+      flaw: "孤僻",
+      extra: 1,
+    })
+    expect(upsertCharacterEntity).toHaveBeenCalledWith(PROJECT, {
+      name: "林玄",
+      role: "supporting",
+      desire: "重振宗门",
+      flaw: "孤僻",
+    })
+    expect(charOut).toContain("wiki/entities/characters/林玄.md")
+
+    await toolByName(tools, "foreshadowing_upsert").execute({
+      id: "fs_1",
+      name: "铜钥匙",
+      resolvedChapter: null,
+      unknownKey: true,
+    })
+    expect(runForeshadowingUpsert).toHaveBeenCalledWith(`${PROJECT}/`, {
+      id: "fs_1",
+      name: "铜钥匙",
+    })
+
+    await toolByName(tools, "rules_upsert_book_rules").execute({
+      prohibitions: ["禁重生挂"],
+      fanficMode: null,
+      rogue: 99,
+    })
+    expect(runRulesUpsertBookRules).toHaveBeenCalledWith(`${PROJECT}/`, {
+      prohibitions: ["禁重生挂"],
+    })
+
+    const errTools = createMainControlMcpWriteTools(PROJECT, {
+      runDirectorUpsertWorld: vi.fn(async () => { throw new Error("world io err") }),
+      upsertCharacterEntity: vi.fn(async () => { throw new Error("char io err") }),
+      runForeshadowingUpsert: vi.fn(async () => { throw new Error("fs io err") }),
+      runRulesUpsertBookRules: vi.fn(async () => { throw new Error("rules io err") }),
+    })
+    await expect(toolByName(errTools, "director_upsert_world").execute({ worldType: "x" })).resolves.toBe(
+      "错误：director_upsert_world 执行失败 - world io err",
+    )
+    await expect(
+      toolByName(errTools, "character_upsert").execute({
+        name: "林玄",
+        role: "supporting",
+        desire: "a",
+        flaw: "b",
+      }),
+    ).resolves.toBe("错误：character_upsert 执行失败 - char io err")
+    await expect(toolByName(errTools, "foreshadowing_upsert").execute({ name: "铜钥匙" })).resolves.toBe(
+      "错误：foreshadowing_upsert 执行失败 - fs io err",
+    )
+    await expect(toolByName(errTools, "rules_upsert_book_rules").execute({ prohibitions: ["a"] })).resolves.toBe(
+      "错误：rules_upsert_book_rules 执行失败 - rules io err",
     )
   })
 })

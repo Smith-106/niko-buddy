@@ -1470,4 +1470,55 @@ describe("CampaignDashboardDialog R2-U03 / P1-01 增强", () => {
       expect(mocks.bumpDataVersion).toHaveBeenCalled()
     })
   })
+
+  it("W2-3: 批量验收透传 novelConfig，且非自动晋升但落盘待审草稿（含 draftId）时仍刷新 bumpDataVersion", async () => {
+    const persisted = {
+      ...withReviewedBody({
+        chapterNumber: 5,
+        title: "第五章",
+        content: "待审草稿正文",
+        taskBrief: "t",
+        draftContent: "待审草稿正文",
+        wordCount: 1200,
+        status: "ready" as const,
+        reviewResults: [],
+        revised: false,
+      }),
+      autoAccepted: false,
+      draftId: "draft_camp_5",
+      draftPath: "/mock/project/.qm-drafts/draft_camp_5.md",
+    }
+    mocks.runAutonomousDraftCampaign.mockResolvedValueOnce({
+      projectPath: "/mock/project",
+      startChapter: 5,
+      endChapter: 5,
+      totalChapters: 1,
+      completedChapters: 1,
+      totalWords: 1200,
+      startTime: new Date().toISOString(),
+      endTime: new Date().toISOString(),
+      results: [persisted],
+      summary: { allPassed: true, readyCount: 1, failedCount: 0 },
+    })
+
+    render(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: "启动战役" }))
+
+    await waitFor(() => {
+      expect(mocks.bumpDataVersion).toHaveBeenCalledTimes(1)
+    })
+
+    const acceptBtn = await screen.findByRole("button", { name: /批量验收并写入正文 \(1\)/ })
+    fireEvent.click(acceptBtn)
+
+    await waitFor(() => {
+      expect(mocks.batchAcceptCampaignDrafts).toHaveBeenCalledWith(
+        "/mock/project",
+        [persisted],
+        expect.objectContaining({
+          novelConfig: { chapterTargetChars: 2500 },
+        }),
+      )
+    })
+  })
 })

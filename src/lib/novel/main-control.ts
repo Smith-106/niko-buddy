@@ -36,11 +36,23 @@ import { useOutlineChatStore } from "@/stores/outline-chat-store"
 import { toErrorMessage } from "@/lib/utils"
 import { loadDeAiSkillConfig, type DeAiSkillConfig } from "./de-ai-skill-library"
 import { loadUserSkillConfig, resolveEnabledWritingSkills } from "./user-skill-store"
+import { resolveRuntimeSkillsForStage } from "./runtime-skill-resolver"
 import type { UserSkill } from "./skill-library"
 import {
   MAIN_CONTROL_MCP_TOOL_NAMES,
+  MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
   createMainControlMcpTools,
+  createMainControlMcpWriteTools,
+  type MainControlMcpWriteToolDeps,
+  type MainControlMcpWriteToolName,
 } from "./main-control-mcp-tools"
+
+export {
+  MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
+  createMainControlMcpWriteTools,
+  type MainControlMcpWriteToolDeps,
+  type MainControlMcpWriteToolName,
+}
 
 /** 质量闭环工具（仅在调用方注入 scoreChapter/reviseChapter 时才注册）。 */
 export const MAIN_CONTROL_QUALITY_TOOLS = ["score_chapter", "revise_chapter"] as const
@@ -139,10 +151,29 @@ export const MAIN_CONTROL_TOOL_MASKS: Readonly<Record<MainControlToolMaskProfile
     ]),
   })
 
+export const MAIN_CONTROL_STAGE2_TOOL_MASKS: Readonly<Record<MainControlToolMaskProfile, readonly string[]>> =
+  Object.freeze({
+    read_plan: buildSortedToolMask([
+      ...MAIN_CONTROL_TOOL_MASKS.read_plan,
+      ...MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
+    ]),
+    write_edit: MAIN_CONTROL_TOOL_MASKS.write_edit,
+    full: buildSortedToolMask([
+      ...MAIN_CONTROL_TOOL_MASKS.full,
+      ...MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
+    ]),
+  })
+
 export { classifyMainControlIntent, type MainControlToolMaskProfile }
 
-export function resolveMainControlToolMask(profile: MainControlToolMaskProfile): readonly string[] {
-  return MAIN_CONTROL_TOOL_MASKS[profile] ?? MAIN_CONTROL_TOOL_MASKS.full
+export function resolveMainControlToolMask(
+  profile: MainControlToolMaskProfile,
+  options?: { enableStage2WriteTools?: boolean },
+): readonly string[] {
+  const masks = options?.enableStage2WriteTools
+    ? MAIN_CONTROL_STAGE2_TOOL_MASKS
+    : MAIN_CONTROL_TOOL_MASKS
+  return masks[profile] ?? masks.full
 }
 
 export const MAIN_CONTROL_SYSTEM_PROMPT = `你是 Niko Buddy 的主控 Agent（阶段 1：只读 + 草稿）。
@@ -198,6 +229,8 @@ export interface MainControlDeps {
   runner?: { run: AgentRunner["run"] }
   /** 测试注入：替代真实工具注册（默认动态加载内置工具工厂）。 */
   registry?: ToolRegistry
+  /** 测试注入：阶段 2 opt-in MCP 写门面依赖覆写。 */
+  mcpWriteDeps?: Partial<MainControlMcpWriteToolDeps>
   now?: () => number
 }
 
@@ -272,6 +305,10 @@ export interface RunMainControlOptions {
   novelConfig?: NovelConfig
   /** NEW-3：透传给虚拟工具 load_context 的上下文构建选项。 */
   buildContextOptions?: BuildContextOptions
+  /** W2-3：显式开启阶段 2 确认式 MCP 写工具（默认 false，保持 22 基础工具不变）。 */
+  enableStage2WriteTools?: boolean
+  /** W2-3：运行时激活写作技能提示词回调；缺省且传入 novelConfig 时自动从技能解析器解析。 */
+  getSelectedSkillsPrompt?: () => string | undefined
   deps?: MainControlDeps
 }
 
@@ -335,19 +372,33 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   // 后果（预期收益）：`load_context` 真正注册（依赖 `vtc.taskRoute`），`list_outlines` 的
   // `getDefaultChapterNumber` 也复活（读 `vtc.taskRoute.chapterNumber`）。
   const taskRoute = routeTask(goal)
-  const [outlineConversations, preloadedSkillConfig, preloadedUserSkills] = await Promise.all([
-    loadOutlineConversations(),
-    options.getSkillConfig
-      ? Promise.resolve<DeAiSkillConfig | null>(null)
-      : loadDeAiSkillConfig(options.projectPath).catch(() => null),
-    options.getUserSkills
-      ? Promise.resolve<UserSkill[] | null>(null)
-      : loadUserSkillConfig(options.projectPath)
-          .then(resolveEnabledWritingSkills)
-          .catch(() => [] as UserSkill[]),
-  ])
+  const [outlineConversations, preloadedSkillConfig, preloadedUserSkills, preloadedSelectedSkillsPrompt] =
+    await Promise.all([
+      loadOutlineConversations(),
+      options.getSkillConfig
+        ? Promise.resolve<DeAiSkillConfig | null>(null)
+        : loadDeAiSkillConfig(options.projectPath).catch(() => null),
+      options.getUserSkills
+        ? Promise.resolve<UserSkill[] | null>(null)
+        : loadUserSkillConfig(options.projectPath)
+            .then(resolveEnabledWritingSkills)
+            .catch(() => [] as UserSkill[]),
+      !options.getSelectedSkillsPrompt && options.novelConfig
+        ? resolveRuntimeSkillsForStage({
+            projectPath: options.projectPath,
+            stage: "chat",
+            novelConfig: options.novelConfig,
+            taskIntent: options.gateIntent ?? taskRoute.intent,
+            requestText: goal,
+            windowTokens: options.llmConfig.maxContextSize,
+          })
+            .then((resolved) => resolved.renderedText.trim() || undefined)
+            .catch(() => undefined)
+        : Promise.resolve<string | undefined>(undefined),
+    ])
   const getSkillConfig = options.getSkillConfig ?? (() => preloadedSkillConfig)
   const getUserSkills = options.getUserSkills ?? (() => preloadedUserSkills)
+  const getSelectedSkillsPrompt = options.getSelectedSkillsPrompt ?? (() => preloadedSelectedSkillsPrompt)
   const steps: MainControlStep[] = []
   const running = new Map<string, MainControlStep>()
   const activities: AgentActivityEvent[] = []
@@ -463,15 +514,19 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   }
   const deepTools = options.runDeepChapterGeneration ? [...MAIN_CONTROL_DEEP_TOOLS] : []
   const qualityTools = options.quality ? [...MAIN_CONTROL_QUALITY_TOOLS] : []
+  const stage2WriteTools = options.enableStage2WriteTools ? [...MAIN_CONTROL_MCP_WRITE_TOOL_NAMES] : []
   const allowed = new Set<string>(
-    [...MAIN_CONTROL_TOOLS, ...qualityTools, ...deepTools].filter(
+    [...MAIN_CONTROL_TOOLS, ...qualityTools, ...deepTools, ...stage2WriteTools].filter(
       (name) => !DISALLOWED_MAIN_CONTROL_TOOL_SET.has(name),
     ),
   )
   // 可选收窄（不扩大）：调用方点名要用的工具子集，未注册的依赖工具自动剔除，
   // 因此 Draft-first 边界不会被这个参数放宽。目标写入体较小时能显著降低上下文压力。
   const derivedMask = !options.enabledToolNames && options.intentToolMask
-    ? resolveMainControlToolMask(classifyMainControlIntent(options.goal, { explicitIntent: options.gateIntent }))
+    ? resolveMainControlToolMask(
+        classifyMainControlIntent(options.goal, { explicitIntent: options.gateIntent }),
+        { enableStage2WriteTools: options.enableStage2WriteTools },
+      )
     : undefined
   const requested = (options.enabledToolNames ?? derivedMask)?.filter((name) => allowed.has(name))
   const enabledToolNames = requested && requested.length > 0 ? requested : [...allowed]
@@ -560,9 +615,15 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       ...(forwardedNovelMode !== undefined ? { novelMode: forwardedNovelMode } : {}),
       ...(options.novelConfig ? { novelConfig: options.novelConfig } : {}),
       ...(options.buildContextOptions ? { buildContextOptions: options.buildContextOptions } : {}),
-      mcpTools: createMainControlMcpTools(options.projectPath),
+      mcpTools: [
+        ...createMainControlMcpTools(options.projectPath),
+        ...(options.enableStage2WriteTools
+          ? createMainControlMcpWriteTools(options.projectPath, options.deps?.mcpWriteDeps)
+          : []),
+      ],
       getSkillConfig,
       getUserSkills,
+      getSelectedSkillsPrompt,
       /* v8 ignore start -- 台账 main-control.ts：白名单不含 read_chat_history，该桩无工具实例调用 */
       getChatConversations: () => [],
       /* v8 ignore stop */
@@ -604,9 +665,13 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     )
   }
 
+  const selectedSkillsPrompt = getSelectedSkillsPrompt()?.trim()
   const messages: AgentMessage[] = [
     { role: "system", content: MAIN_CONTROL_SYSTEM_PROMPT },
-    { role: "user", content: goal },
+    {
+      role: "user",
+      content: selectedSkillsPrompt ? `${selectedSkillsPrompt}\n\n${goal}` : goal,
+    },
   ]
 
   let record: AgentRunRecord | undefined

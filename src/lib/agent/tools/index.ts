@@ -158,6 +158,7 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
       getPlanBlueprint: options.getPlanBlueprint,
       getFallbackParams: options.getFallbackParams,
       getSelectedSkillsPrompt: options.getSelectedSkillsPrompt,
+      ...(options.novelConfig ? { getNovelConfig: () => options.novelConfig! } : {}),
     }))
 
   }

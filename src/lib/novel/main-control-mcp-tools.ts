@@ -17,6 +17,11 @@ import type { Tool } from "@/lib/agent/types"
 import type { CharacterReadResult, ForeshadowingListResult } from "@/lib/mcp/atomic-read-tools"
 import type { MechanicalGateAnyReport, MechanicalGateInput } from "@/lib/mcp/mechanical-gate"
 import type { AuditLongformHealthResult } from "@/lib/mcp/phase3-read-tools"
+import type {
+  DirectorUpsertWorldResult,
+  ForeshadowingUpsertResult,
+  RulesUpsertBookRulesResult,
+} from "@/lib/mcp/planning-write-tools"
 import type { SkillsGetResult, SkillsListResult } from "@/lib/mcp/skills-read-tools"
 import type { WorkflowNextResult } from "@/lib/mcp/workflow-draft-tools"
 import type { CanonEdgeFilter, CanonEdgeKind, CanonFact } from "./canon-graph-client"
@@ -36,6 +41,16 @@ export const MAIN_CONTROL_MCP_TOOL_NAMES = [
 ] as const
 
 export type MainControlMcpToolName = (typeof MAIN_CONTROL_MCP_TOOL_NAMES)[number]
+
+/** MainControl 阶段 2 opt-in 确认式规划/设定写门面工具名（严禁暴露 draft.accept）。 */
+export const MAIN_CONTROL_MCP_WRITE_TOOL_NAMES = [
+  "director_upsert_world",
+  "character_upsert",
+  "foreshadowing_upsert",
+  "rules_upsert_book_rules",
+] as const
+
+export type MainControlMcpWriteToolName = (typeof MAIN_CONTROL_MCP_WRITE_TOOL_NAMES)[number]
 
 /** 单次只读门面返回文本上限（字符），超出时截断并附显式提示。 */
 export const MAX_MAIN_CONTROL_MCP_OUTPUT_CHARS = 12_000
@@ -711,5 +726,438 @@ export function createMainControlMcpTools(
     workflowNextTool,
     skillsListTool,
     skillsGetTool,
+  ]
+}
+
+const DIRECTOR_UPSERT_WORLD_ALLOWED_KEYS = [
+  "worldType",
+  "mode",
+  "layers",
+  "crossRefs",
+  "deriveFromEntities",
+  "fillMissingRequired",
+] as const
+
+const CHARACTER_UPSERT_ALLOWED_KEYS = [
+  "name",
+  "role",
+  "desire",
+  "flaw",
+] as const
+
+const FORESHADOWING_UPSERT_ALLOWED_KEYS = [
+  "id",
+  "name",
+  "description",
+  "status",
+  "plantedChapter",
+  "advancedChapters",
+  "resolvedChapter",
+  "relatedCharacters",
+  "relatedEvents",
+  "notes",
+] as const
+
+const RULES_UPSERT_BOOK_RULES_ALLOWED_KEYS = [
+  "mode",
+  "version",
+  "prohibitions",
+  "allowedDeviations",
+  "protagonist",
+  "genreLock",
+  "eraConstraints",
+  "fanficMode",
+] as const
+
+const VALID_CHARACTER_ROLES = new Set<string>(["protagonist", "antagonist", "supporting"])
+const VALID_FORESHADOWING_STATUSES = new Set<string>(["planted", "advanced", "resolved", "abandoned"])
+const VALID_FANFIC_MODES = new Set<string>(["canon", "au", "ooc", "cp"])
+const ASCII_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+
+export interface CharacterUpsertResult {
+  name: string
+  role: "protagonist" | "antagonist" | "supporting"
+  path: string
+  meta: {
+    llmCalls: 0
+    draftFirst: true
+    formalChaptersMutated: false
+  }
+}
+
+export interface MainControlMcpWriteToolDeps {
+  runDirectorUpsertWorld: (
+    projectPath: string,
+    params: Record<string, unknown>,
+  ) => Promise<DirectorUpsertWorldResult>
+  upsertCharacterEntity: (
+    projectPath: string,
+    entry: { name: string; role: string; desire: string; flaw: string },
+  ) => Promise<string>
+  runForeshadowingUpsert: (
+    projectPath: string,
+    params: Record<string, unknown>,
+  ) => Promise<ForeshadowingUpsertResult>
+  runRulesUpsertBookRules: (
+    projectPath: string,
+    params: Record<string, unknown>,
+  ) => Promise<RulesUpsertBookRulesResult>
+  /** 测试覆写：序列化输出字符上限（默认 12000，且始终不超过 12000）。 */
+  maxOutputChars?: number
+}
+
+function assertStage2ProjectPath(projectPath: string, toolName: string): string {
+  const trimmed = projectPath.trim().replace(/\/+$/, "")
+  if (!trimmed) {
+    throw new Error(`${toolName}: projectPath 不能为空`)
+  }
+  return trimmed
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+interface ParsedCharacterUpsertParams {
+  name: string
+  role: "protagonist" | "antagonist" | "supporting"
+  desire: string
+  flaw: string
+  previewPath: string
+}
+
+function parseCharacterUpsertParams(
+  projectRoot: string,
+  params: Record<string, unknown>,
+): ParsedCharacterUpsertParams {
+  const clean = pickDefinedParams(params, CHARACTER_UPSERT_ALLOWED_KEYS)
+  const readText = (field: "name" | "desire" | "flaw"): string => {
+    const raw = clean[field]
+    if (typeof raw !== "string" || raw.trim() === "") {
+      throw new Error(`character_upsert 需要非空字符串参数 ${field}`)
+    }
+    if (CONTROL_CHAR_RE.test(raw)) {
+      throw new Error(`character_upsert 的参数 ${field} 不能包含控制字符`)
+    }
+    return raw.trim()
+  }
+  const name = readText("name")
+  if (name === "." || name === ".." || /(?:^|[\\/])\.\.(?:$|[\\/])/.test(name)) {
+    throw new Error("character_upsert 的角色名不能包含路径穿越段")
+  }
+  const rawRole = typeof clean.role === "string" ? clean.role.trim() : ""
+  if (!VALID_CHARACTER_ROLES.has(rawRole)) {
+    throw new Error(
+      `character_upsert 的 role 仅支持 protagonist / antagonist / supporting，收到 ${String(clean.role ?? "")}`,
+    )
+  }
+  const desire = readText("desire")
+  const flaw = readText("flaw")
+  const safeName = name.replace(/[\\/:*?"<>|]/g, "_")
+  return {
+    name,
+    role: rawRole as ParsedCharacterUpsertParams["role"],
+    desire,
+    flaw,
+    previewPath: `${projectRoot}/wiki/entities/characters/${safeName}.md`,
+  }
+}
+
+/**
+ * 构建 MainControl 阶段 2（opt-in）4 项规划/设定确认式 MCP 写门面工具：
+ * `director_upsert_world`、`character_upsert`、`foreshadowing_upsert`、`rules_upsert_book_rules`。
+ *
+ * 所有工具强制 `category: "write"`、`permission: "confirm"`、零副作用 `generatePreview`
+ * 并在 `execute()` 内按需动态导入底层写入器。
+ */
+export function createMainControlMcpWriteTools(
+  projectPath: string,
+  deps?: Partial<MainControlMcpWriteToolDeps>,
+): Tool[] {
+  const maxOutputChars = resolveOutputCap(deps?.maxOutputChars)
+
+  const directorUpsertWorldTool: Tool = {
+    name: "director_upsert_world",
+    description:
+      "需确认规划写入（对应 MCP director.upsert_world）：按 merge 或 replace 模式创建/更新 .novel/world-blueprint.json 世界观蓝图。执行前强制预览确认，不修改正式章节或正式记忆。",
+    category: "write",
+    permission: "confirm",
+    parameters: {
+      worldType: { type: "string", description: "世界观类型标识（如 修仙/都市悬疑/科幻）" },
+      mode: {
+        type: "string",
+        description: "更新模式（merge 增量合并，默认；replace 整份替换）",
+        enum: ["merge", "replace"],
+      },
+      layers: { type: "object", description: "世界观分层内容映射（层名 -> 条目字符串数组）" },
+      crossRefs: { type: "array", description: "跨层术语关联（{ from, to, term } 数组）" },
+      deriveFromEntities: { type: "boolean", description: "是否结合既有角色/设定实体补全衍生蓝图" },
+      fillMissingRequired: { type: "boolean", description: "是否自动填充缺失必填世界层" },
+    },
+    generatePreview: async (params) => {
+      const root = assertStage2ProjectPath(projectPath, "director_upsert_world")
+      const clean = pickDefinedParams(params, DIRECTOR_UPSERT_WORLD_ALLOWED_KEYS)
+      const mode = "mode" in clean ? clean.mode : "merge"
+      if (mode !== "merge" && mode !== "replace") {
+        throw new Error("director_upsert_world: `mode` 仅支持 merge | replace")
+      }
+      if ("worldType" in clean && (typeof clean.worldType !== "string" || !clean.worldType.trim())) {
+        throw new Error("director_upsert_world: `worldType` 必须为非空单行字符串")
+      }
+      if ("layers" in clean && !isPlainRecord(clean.layers)) {
+        throw new Error("director_upsert_world: `layers` 必须是对象")
+      }
+      if ("crossRefs" in clean && !Array.isArray(clean.crossRefs)) {
+        throw new Error("director_upsert_world: `crossRefs` 必须是数组")
+      }
+      const hasMutation =
+        "worldType" in clean
+        || "layers" in clean
+        || "crossRefs" in clean
+        || clean.deriveFromEntities === true
+        || clean.fillMissingRequired === true
+      if (!hasMutation) {
+        throw new Error(
+          "director_upsert_world: 至少需提供 worldType / layers / crossRefs / deriveFromEntities / fillMissingRequired 之一",
+        )
+      }
+      const layerKeys = isPlainRecord(clean.layers) ? Object.keys(clean.layers) : []
+      const details: string[] = [
+        `目标文件：${root}/.novel/world-blueprint.json`,
+        `模式：${mode}`,
+      ]
+      if (typeof clean.worldType === "string") details.push(`世界类型：${clean.worldType.trim()}`)
+      if (layerKeys.length > 0) details.push(`更新层（${layerKeys.length}）：${layerKeys.join("、")}`)
+      if (Array.isArray(clean.crossRefs)) details.push(`跨层引用：${clean.crossRefs.length} 条`)
+      if (clean.deriveFromEntities === true) details.push("启用实体衍生")
+      if (clean.fillMissingRequired === true) details.push("自动补全必填层")
+      return `即将更新世界观蓝图（尚未写入磁盘）：\n- ${details.join("\n- ")}\n\n确认后执行，仅更新蓝图配置，不直接修改正式章节或正式记忆。`
+    },
+    execute: async (params) => {
+      try {
+        const runUpsert = deps?.runDirectorUpsertWorld
+          ?? (await import("@/lib/mcp/planning-write-tools")).runDirectorUpsertWorld
+        const cleanParams = pickDefinedParams(params, DIRECTOR_UPSERT_WORLD_ALLOWED_KEYS)
+        const result = await runUpsert(projectPath, cleanParams)
+        return formatMainControlMcpOutput(result, maxOutputChars)
+      } catch (err) {
+        return `错误：director_upsert_world 执行失败 - ${toErrorMessage(err)}`
+      }
+    },
+  }
+
+  const characterUpsertTool: Tool = {
+    name: "character_upsert",
+    description:
+      "需确认人物写入（对应 MCP character.upsert）：创建或更新 wiki/entities/characters/<姓名>.md 角色卡，与导演系统共用同一格式。执行前强制预览确认，不写正式章节正文。",
+    category: "write",
+    permission: "confirm",
+    parameters: {
+      name: { type: "string", description: "角色名称（非空且不得包含路径穿越）", required: true },
+      role: {
+        type: "string",
+        description: "角色定位（protagonist | antagonist | supporting）",
+        required: true,
+        enum: ["protagonist", "antagonist", "supporting"],
+      },
+      desire: { type: "string", description: "角色核心欲望/动机", required: true },
+      flaw: { type: "string", description: "角色核心缺陷/弱点", required: true },
+    },
+    generatePreview: async (params) => {
+      const root = assertStage2ProjectPath(projectPath, "character_upsert")
+      const parsed = parseCharacterUpsertParams(root, params)
+      return [
+        `即将创建/更新角色卡「${parsed.name}」（尚未写入磁盘）：`,
+        `- 目标文件：${parsed.previewPath}`,
+        `- 角色定位：${parsed.role}`,
+        `- 核心欲望：${parsed.desire}`,
+        `- 核心缺陷：${parsed.flaw}`,
+        "",
+        "确认后执行，仅写入角色档案，不直接修改正式章节或正式记忆。",
+      ].join("\n")
+    },
+    execute: async (params) => {
+      try {
+        const root = assertStage2ProjectPath(projectPath, "character_upsert")
+        const parsed = parseCharacterUpsertParams(root, params)
+        const upsertCharacter = deps?.upsertCharacterEntity
+          ?? (await import("./director-auto-advance")).upsertCharacterEntity
+        const writtenPath = await upsertCharacter(root, {
+          name: parsed.name,
+          role: parsed.role,
+          desire: parsed.desire,
+          flaw: parsed.flaw,
+        })
+        const output: CharacterUpsertResult = {
+          name: parsed.name,
+          role: parsed.role,
+          path: writtenPath,
+          meta: {
+            llmCalls: 0,
+            draftFirst: true,
+            formalChaptersMutated: false,
+          },
+        }
+        return formatMainControlMcpOutput(output, maxOutputChars)
+      } catch (err) {
+        return `错误：character_upsert 执行失败 - ${toErrorMessage(err)}`
+      }
+    },
+  }
+
+  const foreshadowingUpsertTool: Tool = {
+    name: "foreshadowing_upsert",
+    description:
+      "需确认伏笔写入（对应 MCP foreshadowing.upsert）：创建或更新 .novel/foreshadowing-tracker.json 中的伏笔条目及埋设/推进/回收章节。执行前强制预览确认。",
+    category: "write",
+    permission: "confirm",
+    parameters: {
+      id: { type: "string", description: "既有伏笔 ID（新建时可省略，自动生成确定性 ID）" },
+      name: { type: "string", description: "伏笔名称（新建时必填）" },
+      description: { type: "string", description: "伏笔内容描述" },
+      status: {
+        type: "string",
+        description: "伏笔状态",
+        enum: ["planted", "advanced", "resolved", "abandoned"],
+      },
+      plantedChapter: { type: "integer", description: "埋设章节号（>= 1）" },
+      advancedChapters: { type: "array", description: "推进章节号列表" },
+      resolvedChapter: { type: "integer", description: "回收章节号（>= 1）" },
+      relatedCharacters: { type: "array", description: "关联角色列表" },
+      relatedEvents: { type: "array", description: "关联事件列表" },
+      notes: { type: "string", description: "补充备注" },
+    },
+    generatePreview: async (params) => {
+      const root = assertStage2ProjectPath(projectPath, "foreshadowing_upsert")
+      const clean = pickDefinedParams(params, FORESHADOWING_UPSERT_ALLOWED_KEYS)
+      const id = typeof clean.id === "string" ? clean.id.trim() : undefined
+      const name = typeof clean.name === "string" ? clean.name.trim() : undefined
+      if ("id" in clean && (!id || !ASCII_ID_RE.test(id))) {
+        throw new Error("foreshadowing_upsert: `id` 必须为 1-128 位字母/数字/下划线/连字符")
+      }
+      if ("name" in clean && !name) {
+        throw new Error("foreshadowing_upsert: `name` 不能为空")
+      }
+      if (!id && !name) {
+        throw new Error("foreshadowing_upsert: 至少需提供 `id` 或 `name`")
+      }
+      if ("status" in clean && (typeof clean.status !== "string" || !VALID_FORESHADOWING_STATUSES.has(clean.status))) {
+        throw new Error("foreshadowing_upsert: `status` 仅支持 planted | advanced | resolved | abandoned")
+      }
+      if (
+        "plantedChapter" in clean
+        && (typeof clean.plantedChapter !== "number" || !Number.isInteger(clean.plantedChapter) || clean.plantedChapter < 1)
+      ) {
+        throw new Error("foreshadowing_upsert: `plantedChapter` 必须是大于等于 1 的整数")
+      }
+      if (
+        "resolvedChapter" in clean
+        && (typeof clean.resolvedChapter !== "number" || !Number.isInteger(clean.resolvedChapter) || clean.resolvedChapter < 1)
+      ) {
+        throw new Error("foreshadowing_upsert: `resolvedChapter` 必须是大于等于 1 的整数")
+      }
+      const lines = [
+        `即将写入伏笔追踪表（尚未写入磁盘）：`,
+        `- 目标文件：${root}/.novel/foreshadowing-tracker.json`,
+      ]
+      if (id) lines.push(`- 伏笔 ID：${id}`)
+      if (name) lines.push(`- 伏笔名称：${name}`)
+      if (typeof clean.status === "string") lines.push(`- 目标状态：${clean.status}`)
+      if (typeof clean.plantedChapter === "number") lines.push(`- 埋设章号：第 ${clean.plantedChapter} 章`)
+      if (typeof clean.resolvedChapter === "number") lines.push(`- 回收章号：第 ${clean.resolvedChapter} 章`)
+      lines.push("", "确认后执行，仅更新伏笔账本，不直接修改正式章节或正式记忆。")
+      return lines.join("\n")
+    },
+    execute: async (params) => {
+      try {
+        const runUpsert = deps?.runForeshadowingUpsert
+          ?? (await import("@/lib/mcp/planning-write-tools")).runForeshadowingUpsert
+        const cleanParams = pickDefinedParams(params, FORESHADOWING_UPSERT_ALLOWED_KEYS)
+        const result = await runUpsert(projectPath, cleanParams)
+        return formatMainControlMcpOutput(result, maxOutputChars)
+      } catch (err) {
+        return `错误：foreshadowing_upsert 执行失败 - ${toErrorMessage(err)}`
+      }
+    },
+  }
+
+  const rulesUpsertBookRulesTool: Tool = {
+    name: "rules_upsert_book_rules",
+    description:
+      "需确认书规写入（对应 MCP rules.upsert_book_rules）：更新 .novel/book-rules.json 中的全书铁律、禁区、主角人设锁与题材/时代约束。执行前强制预览确认，不修改正式章节正文。",
+    category: "write",
+    permission: "confirm",
+    parameters: {
+      mode: {
+        type: "string",
+        description: "更新模式（merge 增量合并，默认；replace 整份替换）",
+        enum: ["merge", "replace"],
+      },
+      version: { type: "string", description: "规则版本号" },
+      prohibitions: { type: "array", description: "全书红线/禁止事项列表" },
+      allowedDeviations: { type: "array", description: "显式豁免事项列表" },
+      protagonist: { type: "object", description: "主角人设锁（{ name, personalityLock?, behavioralConstraints? }）" },
+      genreLock: { type: "object", description: "题材锁定（{ primary, forbidden? }）" },
+      eraConstraints: { type: "object", description: "时代与地域约束（{ enabled, anachronismTerms?, period?, region? }）" },
+      fanficMode: {
+        type: "string",
+        description: "同人约束模式（canon | au | ooc | cp）",
+        enum: ["canon", "au", "ooc", "cp"],
+      },
+    },
+    generatePreview: async (params) => {
+      const root = assertStage2ProjectPath(projectPath, "rules_upsert_book_rules")
+      const clean = pickDefinedParams(params, RULES_UPSERT_BOOK_RULES_ALLOWED_KEYS)
+      const mode = "mode" in clean ? clean.mode : "merge"
+      if (mode !== "merge" && mode !== "replace") {
+        throw new Error("rules_upsert_book_rules: `mode` 仅支持 merge | replace")
+      }
+      if ("fanficMode" in clean && (typeof clean.fanficMode !== "string" || !VALID_FANFIC_MODES.has(clean.fanficMode))) {
+        throw new Error("rules_upsert_book_rules: `fanficMode` 仅支持 canon | au | ooc | cp")
+      }
+      const hasRuleField =
+        "version" in clean
+        || "prohibitions" in clean
+        || "allowedDeviations" in clean
+        || "protagonist" in clean
+        || "genreLock" in clean
+        || "eraConstraints" in clean
+        || "fanficMode" in clean
+      if (mode === "merge" && !hasRuleField) {
+        throw new Error("rules_upsert_book_rules: merge 模式下至少需提供一个规则字段")
+      }
+      const lines = [
+        `即将更新全书治理规则（尚未写入磁盘）：`,
+        `- 目标文件：${root}/.novel/book-rules.json`,
+        `- 模式：${mode}`,
+      ]
+      if (Array.isArray(clean.prohibitions)) lines.push(`- 禁止项：${clean.prohibitions.length} 条`)
+      if (Array.isArray(clean.allowedDeviations)) lines.push(`- 豁免项：${clean.allowedDeviations.length} 条`)
+      if (isPlainRecord(clean.protagonist)) lines.push(`- 主角约束：${String(clean.protagonist.name ?? "已提供")}`)
+      if (isPlainRecord(clean.genreLock)) lines.push(`- 题材锁定：${String(clean.genreLock.primary ?? "已提供")}`)
+      if (isPlainRecord(clean.eraConstraints)) lines.push("- 包含时代/地域约束配置")
+      if (typeof clean.fanficMode === "string") lines.push(`- 同人模式：${clean.fanficMode}`)
+      lines.push("", "确认后执行，仅更新治理规则，不直接修改正式章节或正式记忆。")
+      return lines.join("\n")
+    },
+    execute: async (params) => {
+      try {
+        const runUpsert = deps?.runRulesUpsertBookRules
+          ?? (await import("@/lib/mcp/planning-write-tools")).runRulesUpsertBookRules
+        const cleanParams = pickDefinedParams(params, RULES_UPSERT_BOOK_RULES_ALLOWED_KEYS)
+        const result = await runUpsert(projectPath, cleanParams)
+        return formatMainControlMcpOutput(result, maxOutputChars)
+      } catch (err) {
+        return `错误：rules_upsert_book_rules 执行失败 - ${toErrorMessage(err)}`
+      }
+    },
+  }
+
+  return [
+    directorUpsertWorldTool,
+    characterUpsertTool,
+    foreshadowingUpsertTool,
+    rulesUpsertBookRulesTool,
   ]
 }

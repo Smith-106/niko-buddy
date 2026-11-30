@@ -232,7 +232,7 @@ export { buildDismantlingAnalysisPrompt, buildDismantlingWebResearchPrompt, extr
 export type { DismantlingAnalysis, DismantlingChapter, DismantlingLibrary, DismantlingProject } from "./dismantling"
 export { formatDoctorReport, runProjectDoctor } from "./doctor"
 export type { DoctorFinding, DoctorReport, DoctorSeverity } from "./doctor"
-export { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, externalDraftTargetKey, formalChapterPathForDraft, getDraftGateStatus, isExplicitManualSource, listChapterDrafts, readDraftChapterNumber, recordDraftAdoptionGate, resolveChapterDraftAdoptionTarget, writeDraft } from "./draft-manager"
+export { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, externalDraftTargetKey, formalChapterPathForDraft, getDraftGateStatus, isExplicitManualSource, listChapterDrafts, markChapterDraftSaved, readDraftChapterNumber, recordDraftAdoptionGate, resolveChapterDraftAdoptionTarget, writeDraft } from "./draft-manager"
 export type { DraftManagerDeps } from "./draft-manager"
 export type { ChapterDraft, DraftAdoptionGate, DraftGateStatus, DraftStatus } from "./lifecycle-types"
 export { DRAFTS_DIR } from "./lifecycle-types"
@@ -1531,10 +1531,13 @@ export {
 } from "./module-heat-persist"
 export type { ModuleHeatSnapshot } from "./module-heat-persist"
 
-// 主控 Agent（阶段 1：只读 + 草稿写入）
+// 主控 Agent（阶段 1 基础只读 + 草稿写入，阶段 2 opt-in 确认式写门面）
 export {
+  MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
+  MAIN_CONTROL_STAGE2_TOOL_MASKS,
   MAIN_CONTROL_SYSTEM_PROMPT,
   MAIN_CONTROL_TOOLS,
+  createMainControlMcpWriteTools,
   parseDraftReceipts,
   resolveWikiPath,
   runMainControlAgent,
@@ -1542,6 +1545,8 @@ export {
 export type {
   MainControlDeps,
   MainControlDraft,
+  MainControlMcpWriteToolDeps,
+  MainControlMcpWriteToolName,
   MainControlResult,
   MainControlStep,
   RunMainControlOptions,

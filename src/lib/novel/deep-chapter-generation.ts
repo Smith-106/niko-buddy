@@ -88,6 +88,8 @@ export interface DeepChapterGenerationInput {
    * 故缺省 undefined 时生成链行为逐字节不变。
    */
   planBlueprint?: string
+  /** W2-3：外层主控/工具注入的本轮激活写作技能提示词（可选，去重后并入稳定前缀 outlinePrompt）。 */
+  skillsPrompt?: string
   goldenThreeChapter?: GoldenThreeChapterRequest
   dismantlingReferenceDirective?: string
   /**

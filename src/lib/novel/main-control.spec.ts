@@ -8,6 +8,7 @@ import { createDirectory, fileExists, listDirectory, readFile, writeFileAtomic }
 import * as mainControl from "./main-control"
 import {
   DISALLOWED_MAIN_CONTROL_TOOLS,
+  MAIN_CONTROL_STAGE2_TOOL_MASKS,
   MAIN_CONTROL_SYSTEM_PROMPT,
   MAIN_CONTROL_TOOL_MASKS,
   MAIN_CONTROL_TOOLS,
@@ -21,7 +22,10 @@ import {
 import { toWorkflowToolCalls } from "./main-control-trace"
 import { createMainControlConfirmController } from "./main-control-confirm"
 import { approveConfirmedToolCall, resetApprovedToolCalls } from "@/lib/agent/tool-executor"
-import { MAIN_CONTROL_MCP_TOOL_NAMES } from "./main-control-mcp-tools"
+import {
+  MAIN_CONTROL_MCP_TOOL_NAMES,
+  MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
+} from "./main-control-mcp-tools"
 import type { RunMainControlOptions } from "./main-control"
 import { routeTask } from "./task-router"
 // 真实交接文案的生产者（纯字符串函数，无 React 依赖）：用例锁「生产者 → 门控」整条链。
@@ -39,6 +43,14 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     fileExists: vi.fn(),
     createDirectory: vi.fn(),
     writeFileAtomic: vi.fn(),
+  }
+})
+
+vi.mock("@tauri-apps/api/path", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tauri-apps/api/path")>()
+  return {
+    ...actual,
+    join: (...parts: string[]) => Promise.resolve(parts.join("/").replace(/\/+/g, "/")),
   }
 })
 
@@ -1464,5 +1476,209 @@ describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
     } finally {
       spy.mockRestore()
     }
+  })
+
+  it("W2-3: enableStage2WriteTools 为 true 时注册 4 项 confirm 写工具并启用 Stage 2 掩码，默认保持 22 基础工具不变", async () => {
+    expect(resolveMainControlToolMask("read_plan")).toBe(MAIN_CONTROL_TOOL_MASKS.read_plan)
+    expect(resolveMainControlToolMask("read_plan", { enableStage2WriteTools: true })).toBe(
+      MAIN_CONTROL_STAGE2_TOOL_MASKS.read_plan,
+    )
+    expect(MAIN_CONTROL_STAGE2_TOOL_MASKS.write_edit).toBe(MAIN_CONTROL_TOOL_MASKS.write_edit)
+    for (const writeTool of MAIN_CONTROL_MCP_WRITE_TOOL_NAMES) {
+      expect(MAIN_CONTROL_STAGE2_TOOL_MASKS.read_plan).toContain(writeTool)
+      expect(MAIN_CONTROL_STAGE2_TOOL_MASKS.full).toContain(writeTool)
+      expect(MAIN_CONTROL_TOOL_MASKS.full).not.toContain(writeTool)
+    }
+    expect(MAIN_CONTROL_STAGE2_TOOL_MASKS.full).not.toContain("write_memory")
+
+    const registryDefault = new ToolRegistry()
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "审计全书健康与规划设定",
+      llmConfig: LLM,
+      deps: { runner: fakeRunner([]), registry: registryDefault },
+    })
+    expect(registryDefault.list().map((t) => t.name)).toHaveLength(22)
+
+    const registryStage2ReadPlan = new ToolRegistry()
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "审稿并规划第 3 章设定",
+      llmConfig: LLM,
+      intentToolMask: true,
+      enableStage2WriteTools: true,
+      deps: { runner: fakeRunner([]), registry: registryStage2ReadPlan },
+    })
+    for (const writeTool of MAIN_CONTROL_MCP_WRITE_TOOL_NAMES) {
+      const registered = registryStage2ReadPlan.get(writeTool)
+      expect(registered).toBeTruthy()
+      expect(registered?.category).toBe("write")
+      expect(registered?.permission).toBe("confirm")
+    }
+    expect(registryStage2ReadPlan.has("write_memory")).toBe(false)
+
+    // 审批确认 Stage 2 写工具可通过 approveToolCall 执行 mcpWriteDeps 并转为 done
+    const runDirectorUpsertWorld = vi.fn(async () => ({
+      projectPath: "/proj",
+      path: "/proj/.novel/world-blueprint.json",
+      worldType: "悬疑",
+    }) as any)
+    const approvalRunner = {
+      async run(_cfg: unknown, reg: ToolRegistry, _msgs: unknown, callbacks: AgentRunCallbacks) {
+        expect(reg.get("director_upsert_world")?.permission).toBe("confirm")
+        callbacks.onToolCall({
+          id: "call_world_1",
+          name: "director_upsert_world",
+          arguments: { worldType: "悬疑" },
+        })
+        callbacks.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_world_1",
+          name: "director_upsert_world",
+          params: { worldType: "悬疑" },
+          preview: "待确认更新世界观",
+          result: "尚未执行",
+          timestamp: 1,
+        })
+        return {
+          toolCalls: [
+            {
+              id: "call_world_1",
+              name: "director_upsert_world",
+              params: { worldType: "悬疑" },
+              result: "尚未执行",
+              preview: "待确认更新世界观",
+              status: "approval_required" as const,
+              startedAt: 1,
+              finishedAt: 2,
+            },
+          ],
+          roundsUsed: 1,
+          finalText: "请确认世界观更新",
+        }
+      },
+    }
+    const approvalOut = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "更新世界观设定",
+      llmConfig: LLM,
+      enableStage2WriteTools: true,
+      deps: {
+        runner: approvalRunner as never,
+        registry: new ToolRegistry(),
+        mcpWriteDeps: { runDirectorUpsertWorld },
+      },
+    })
+    expect(runDirectorUpsertWorld).not.toHaveBeenCalled()
+    const outcome = await approvalOut.approveToolCall!("call_world_1")
+    expect(outcome.ok).toBe(true)
+    expect(outcome.approved).toBe(true)
+    expect(outcome.step?.status).toBe("done")
+    expect(runDirectorUpsertWorld).toHaveBeenCalledWith("/proj", { worldType: "悬疑" })
+  })
+
+  it("W2-3: getSelectedSkillsPrompt 仅注入首条 user 消息与 run_chapter_workflow，system prompt 保持静态不变", async () => {
+    const capturedMessages: AgentMessage[][] = []
+    const deepRunner = vi.fn(async () => ({
+      finalContent: "正文",
+      taskBrief: "brief",
+      draftContent: "draft",
+      reviewResults: [],
+      revised: false,
+      decisionGates: {} as never,
+      manualReviewRequired: false,
+      retryCount: 0,
+      partial: false,
+      partialReason: null,
+    }))
+    const capturingRunner = {
+      async run(_cfg: AgentConfig, reg: ToolRegistry, messages: AgentMessage[], callbacks: AgentRunCallbacks) {
+        capturedMessages.push(messages)
+        const wfTool = reg.get("run_chapter_workflow")
+        if (wfTool) {
+          await wfTool.execute({ intent: "write_chapter", userRequest: "写第3章", chapterNumber: 3 })
+        }
+        callbacks.onText("完成。")
+        callbacks.onDone()
+        return { toolCalls: [], roundsUsed: 1, finalText: "完成。" }
+      },
+    }
+
+    // 1. 显式回调优先级最高
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "写第 3 章",
+      llmConfig: LLM,
+      aiWorkflowMode: "standard",
+      runDeepChapterGeneration: deepRunner as never,
+      getSelectedSkillsPrompt: () => "## 激活写作技能\n少用形容词",
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    expect(capturedMessages[0]?.[0]).toEqual({
+      role: "system",
+      content: MAIN_CONTROL_SYSTEM_PROMPT,
+    })
+    expect(capturedMessages[0]?.[1]).toEqual({
+      role: "user",
+      content: "## 激活写作技能\n少用形容词\n\n写第 3 章",
+    })
+    expect(deepRunner).toHaveBeenCalledWith(
+      expect.objectContaining({ skillsPrompt: "## 激活写作技能\n少用形容词" }),
+      expect.any(Object),
+      undefined,
+      undefined,
+      expect.any(Function),
+    )
+
+    // 2. 未显式提供 getSelectedSkillsPrompt 但传入 novelConfig 时，按 stage=chat 自动解析写作技能
+    vi.mocked(readFile).mockImplementation(async (filePath: string) => {
+      if (filePath.replace(/\\/g, "/").endsWith(".niko-buddy/writing-skills.json")) {
+        return JSON.stringify({
+          version: 1,
+          selectedSkillId: null,
+          disabledSkillIds: [],
+          skills: [
+            {
+              id: "skill_custom_1",
+              name: "潜行描写",
+              content: "环境细节优先于心理独白。",
+              source: "uploaded",
+              priority: 80,
+            },
+          ],
+          categories: [],
+        })
+      }
+      return ""
+    })
+
+    const { DEFAULT_NOVEL_CONFIG } = await import("@/stores/wiki-store")
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "继续写第 4 章",
+      llmConfig: LLM,
+      novelConfig: {
+        ...DEFAULT_NOVEL_CONFIG,
+        taskSkillNames: {
+          ...DEFAULT_NOVEL_CONFIG.taskSkillNames,
+          writing: ["潜行描写"],
+        },
+      },
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    expect(capturedMessages[1]?.[0]).toEqual({
+      role: "system",
+      content: MAIN_CONTROL_SYSTEM_PROMPT,
+    })
+    expect(capturedMessages[1]?.[1]?.content).toContain("潜行描写")
+    expect(capturedMessages[1]?.[1]?.content).toContain("环境细节优先于心理独白。")
+    expect(capturedMessages[1]?.[1]?.content).toContain("继续写第 4 章")
   })
 })

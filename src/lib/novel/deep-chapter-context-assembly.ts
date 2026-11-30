@@ -268,10 +268,17 @@ export async function assembleContext(
       budgetTokens: resolvedWritingSkills.budgetTokens,
     },
   }
+  const resolvedSkillsText = resolvedWritingSkills.renderedText.trim()
+  const callerSkillsPrompt = input.skillsPrompt?.trim() || ""
+  const extraSkillsPrompt =
+    callerSkillsPrompt && !resolvedSkillsText.includes(callerSkillsPrompt)
+      ? callerSkillsPrompt
+      : ""
   const outlinePrompt = [
     baseOutlinePrompt,
     stableCanonPrefix,
     resolvedWritingSkills.renderedText,
+    extraSkillsPrompt,
   ].filter(Boolean).join("\n\n")
 
   // TASK-003 (ANL-013 S4): pre-generation community-summary generate side.

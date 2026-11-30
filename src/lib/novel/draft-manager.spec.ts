@@ -5,7 +5,7 @@ import type { FileNode } from "@/types/wiki"
 import { acceptDraftAndIngest } from "./accept-draft-with-ingest"
 import { ingestChapter } from "./chapter-ingest"
 import { computeCheckpointDigest } from "./checkpoint-digest"
-import { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, formalChapterPathForDraft, getDraftGateStatus, listChapterDrafts, recordDraftAdoptionGate, writeDraft, type DraftManagerDeps } from "./draft-manager"
+import { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, formalChapterPathForDraft, getDraftGateStatus, listChapterDrafts, markChapterDraftSaved, recordDraftAdoptionGate, writeDraft, type DraftManagerDeps } from "./draft-manager"
 
 vi.mock("./chapter-ingest", () => ({ ingestChapter: vi.fn() }))
 
@@ -1283,5 +1283,65 @@ describe("draft revision chain metadata (P2-B1)", () => {
     const raw = fsState.files.get(draftPath) ?? ""
     expect(raw).not.toContain("parent_draft_id:")
     expect(raw).not.toContain("revision_round:")
+  })
+
+  it("W2-3: markChapterDraftSaved 原位原子更新 status: saved，已保存幂等，已废弃与非法 ID 拒绝", async () => {
+    const files = new Map<string, string>()
+    files.set(
+      "C:/book/.qm-drafts/draft_camp_1.md",
+      [
+        "---",
+        "draft_id: draft_camp_1",
+        "chapter_name: \"第01章\"",
+        "status: draft",
+        "created_at: 100",
+        "adoption_gate: unassessed",
+        "---",
+        "",
+        "正文内容。",
+      ].join("\n"),
+    )
+    const writeFilesAtomic = vi.fn(async (batch: Array<[string, string]>) => {
+      for (const [p, c] of batch) files.set(p, c)
+    })
+    const deps: DraftManagerDeps = {
+      fileExists: async (p) => files.has(p),
+      createDirectory: async () => undefined,
+      writeFile: async (p, c) => { files.set(p, c) },
+      writeFileAtomic: async (p, c) => { files.set(p, c) },
+      readFile: async (p) => {
+        const val = files.get(p)
+        if (val === undefined) throw new Error(`ENOENT: ${p}`)
+        return val
+      },
+      listDirectory: async () => [],
+      readFileAsBase64: async (p) => {
+        const val = files.get(p)
+        if (val === undefined) throw new Error(`ENOENT: ${p}`)
+        return { base64: Buffer.from(val, "utf8").toString("base64"), mimeType: "text/markdown" }
+      },
+      writeFilesAtomic,
+    }
+
+    await markChapterDraftSaved("C:/book", "draft_camp_1", deps)
+    expect(writeFilesAtomic).toHaveBeenCalledTimes(1)
+    expect(files.get("C:/book/.qm-drafts/draft_camp_1.md")).toContain("status: saved")
+
+    // 幂等：已 saved 再次调用不重复写盘
+    await markChapterDraftSaved("C:/book", "draft_camp_1", deps)
+    expect(writeFilesAtomic).toHaveBeenCalledTimes(1)
+
+    // 已标废草稿禁止转为 saved
+    files.set(
+      "C:/book/.qm-drafts/draft_failed.md",
+      files.get("C:/book/.qm-drafts/draft_camp_1.md")!
+        .replace("draft_camp_1", "draft_failed")
+        .replace("status: saved", "status: failed"),
+    )
+    await expect(markChapterDraftSaved("C:/book", "draft_failed", deps)).rejects.toThrow("草稿已丢弃")
+
+    // 缺失草稿与非法 ID 拒绝
+    await expect(markChapterDraftSaved("C:/book", "missing_draft", deps)).rejects.toThrow("找不到草稿")
+    await expect(markChapterDraftSaved("C:/book", "../evil", deps)).rejects.toThrow("Invalid draft identifier")
   })
 })

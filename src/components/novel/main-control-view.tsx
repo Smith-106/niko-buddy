@@ -618,6 +618,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
         runDeepChapterGeneration,
         aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),
         intentToolMask: true,
+        enableStage2WriteTools: true,
         stageJournal,
         signal: controller.signal,
         onStep: (step) => {
@@ -742,7 +743,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
         steps: updatedSteps,
         activities: extraActivities.length > 0 ? liveActivities : (nextResult?.activities ?? []),
       })
-      if (outcome.approved && outcome.drafts.length > 0) {
+      if (outcome.approved) {
         bumpDataVersion?.()
       }
       if (!outcome.ok && outcome.error && !approveController.signal.aborted) {

@@ -295,6 +295,7 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
       // （standard / 未传：原配置引用，行为零变更）。
       const novelConfig = applyWorkflowModeDepth(injectedNovelConfig, params.workflowMode)
       const isDraftMode = Boolean(options.draftMode && options.projectPath)
+      const selectedSkillsPrompt = options.getSelectedSkillsPrompt?.()?.trim()
       let pendingFinalContent = ""
       const result = await options.runDeepChapterGeneration(
         {
@@ -308,6 +309,7 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
           novelConfig,
           // 55 号设计 W1-1 (54⑧ 收尾): 题材透传 (undefined → 生成链零行为变更)。
           genre: novelConfig.genre,
+          ...(selectedSkillsPrompt ? { skillsPrompt: selectedSkillsPrompt } : {}),
           // G3：阶段日志条件展开（缺省不含该键 → chat 路径行为逐字节不变，R-07）。
           ...(options.stageJournal ? { stageJournal: options.stageJournal } : {}),
         },

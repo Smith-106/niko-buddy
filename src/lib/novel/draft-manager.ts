@@ -475,6 +475,34 @@ export async function discardChapterDraft(
   })
 }
 
+/**
+ * 在下游（如 Campaign 批量验收）已通过受管晋升写入正式章后，将 `.qm-drafts/<draftId>.md`
+ * 同步标记为 `status: "saved"`（遵循已废稿拒绝、已保存幂等、锁内原位原子更新）。
+ */
+export async function markChapterDraftSaved(
+  projectPath: string,
+  draftId: string,
+  deps: DraftManagerDeps = defaultDeps,
+): Promise<void> {
+  const root = projectRoot(projectPath)
+  if (!root) throw new Error("没有项目，不能更新草稿状态")
+  if (!DRAFT_ID.test(draftId)) throw new Error("Invalid draft identifier")
+  const draftPath = `${draftsDir(projectPath)}/${draftId}.md`
+  await withProjectLock(`draft:${draftPath}`, async () => {
+    if (!await deps.fileExists(draftPath)) throw new Error("找不到草稿")
+    const originalDraft = await readExactMarkdown(draftPath, deps)
+    const draft = await validateStoredDraft(originalDraft, draftId)
+    if (!draft) throw new Error("找不到草稿")
+    if (draft.status === "saved") return
+    if (draft.status === "failed") {
+      throw new Error("草稿已丢弃，不能标记已采纳")
+    }
+    if (!deps.writeFilesAtomic) throw new Error("Draft status sync requires a verified batch writer")
+    const nextContent = buildDraftContent({ ...draft, status: "saved" })
+    await deps.writeFilesAtomic([[draftPath, nextContent]], [originalDraft])
+  })
+}
+
 export async function resolveChapterDraftAdoptionTarget(
   projectPath: string,
   draft: Pick<ChapterDraft, "chapterName" | "adoptionGate">,

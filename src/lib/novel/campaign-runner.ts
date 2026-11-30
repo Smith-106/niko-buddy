@@ -70,6 +70,8 @@ import { chapterMarkdownHasBody, readManagedChapterHeader } from "./chapter-save
 import { findChapterFileByNumber, invalidateChapterCache } from "./chapter-utils"
 import { resolveChapterTitle } from "./chapter-typography"
 import { decideDraftAdoptionGate } from "./deep-chapter-decision-gates"
+import { markChapterDraftSaved, writeDraft } from "./draft-manager"
+import { DRAFTS_DIR, type DraftGateStatus } from "./lifecycle-types"
 import { buildManagedChapterDocument, commitAcceptedDeepChapterDraft, readManagedChapterForWrite } from "./formal-writeback"
 import {
   appendStageMetric,
@@ -115,10 +117,45 @@ export interface CampaignChapterResult {
   autoAccepted?: boolean
   /** 全自动巡航模式下是否已有可验证的事实库摄取回执 */
   autoIngested?: boolean
+  /** 未自动晋升时落盘到 `.qm-drafts/` 的待审草稿 ID */
+  draftId?: string
+  /** 未自动晋升时落盘到 `.qm-drafts/<draftId>.md` 的完整路径 */
+  draftPath?: string
   /** 本章是否命中弧末结算边界并触发了 arc-settlement 信号 */
   arcSettlementTriggered?: boolean
   /** 本章命中的弧尾章号（未命中时 undefined） */
   arcEndChapter?: number
+}
+
+/**
+ * 解析 Campaign 未自动晋升章写入 `.qm-drafts/` 时的真实门控标记。
+ * 严格约束：仅当 `status === "ready"` 且已计算 `reviewedBodySha256`（通过全量语义审校）时
+ * 才允许标为 `"passed"`；截断/拦截/人工复核/未过审草稿一律诚实标为对应阻塞态或 `"unassessed"`。
+ */
+export function resolveCampaignDraftAdoptionGate(input: {
+  status: CampaignChapterResult["status"]
+  reviewedBodySha256?: string
+  partial?: boolean
+  manualReviewRequired?: boolean
+  finalConsistencyReviewed?: boolean
+  decisionGates?: DeepChapterDecisionGates
+}): DraftGateStatus {
+  const isPartial = Boolean(input.partial || input.status === "partial")
+  if (isPartial) return "partial"
+  if (input.status === "ready" && Boolean(input.reviewedBodySha256)) {
+    return "passed"
+  }
+  if (input.decisionGates) {
+    const decided = decideDraftAdoptionGate(input.decisionGates, {
+      reviewed: input.finalConsistencyReviewed === true,
+      manualReviewRequired: input.manualReviewRequired,
+      partial: isPartial,
+    })
+    return decided === "passed" ? "unassessed" : decided
+  }
+  if (input.manualReviewRequired) return "manual_review"
+  if (input.status === "blocked") return "blocked"
+  return "unassessed"
 }
 
 export interface CampaignRunOptions {
@@ -499,6 +536,36 @@ export async function runAutonomousDraftCampaign(
         }
       }
 
+      let draftId: string | undefined
+      let draftPath: string | undefined
+      const persistableBody = finalTxt.trim().length > 0 ? finalTxt : genResult.draftContent
+      if (!isAutoAccepted && persistableBody.trim().length > 0) {
+        const isPartial = attemptStatus === "partial" || Boolean(genResult.partial)
+        const adoptionGate = resolveCampaignDraftAdoptionGate({
+          status: attemptStatus,
+          reviewedBodySha256,
+          partial: isPartial,
+          manualReviewRequired: genResult.manualReviewRequired,
+          finalConsistencyReviewed: genResult.finalConsistencyReviewed,
+          decisionGates: genResult.decisionGates,
+        })
+        try {
+          const writtenDraft = await writeDraft(pp, `第${currentChapterNum}章`, persistableBody, {
+            sourceConversationId: `autonomous-campaign:chapter-${currentChapterNum}`,
+            partial: isPartial,
+            adoptionGate,
+          })
+          draftId = writtenDraft.id
+          draftPath = `${pp.replace(/\/+$/, "")}/${DRAFTS_DIR}/${writtenDraft.id}.md`
+        } catch (draftErr) {
+          logger.warn("campaign-runner", "persist unaccepted chapter draft failed (non-fatal)", {
+            projectPath: pp,
+            chapterNumber: currentChapterNum,
+            error: toErrorMessage(draftErr),
+          })
+        }
+      }
+
       const realTokenCost =
         genResult.llmCacheTelemetry
         && Number.isFinite(genResult.llmCacheTelemetry.totalTokens)
@@ -521,6 +588,8 @@ export async function runAutonomousDraftCampaign(
         status: attemptStatus,
         autoAccepted: isAutoAccepted,
         autoIngested: isAutoIngested,
+        ...(draftId ? { draftId } : {}),
+        ...(draftPath ? { draftPath } : {}),
       }
     }
 
@@ -881,6 +950,13 @@ export async function batchAcceptCampaignDrafts(
         expectedExistingContent: existingContent,
         ...(replacingSkeleton ? { overwriteExisting: true } : {}),
       })
+      if (ch.draftId) {
+        try {
+          await markChapterDraftSaved(pp, ch.draftId)
+        } catch (draftSyncErr) {
+          console.warn(`[campaign-batch-accept] 同步草稿 ${ch.draftId} 为 saved 失败（非致命）:`, draftSyncErr)
+        }
+      }
       invalidateChapterCache(pp)
       chapterPaths.push(filePath)
       acceptedCount += 1

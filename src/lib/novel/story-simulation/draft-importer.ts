@@ -8,9 +8,10 @@
 
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
-import { logger, todayStamp } from "@/lib/utils"
+import { logger, toErrorMessage, todayStamp } from "@/lib/utils"
 import { getNextChapterNumber } from "@/lib/novel/chapter-utils"
 import { writeDraft } from "../draft-manager"
+import { syncExternalDraftToSessionStatus } from "../novel-session-status"
 import { DRAFTS_DIR } from "../lifecycle-types"
 import type { StoryDraft, StoryFramework } from "./types"
 
@@ -96,9 +97,33 @@ export async function importDraftToChapters(
 
     const writtenDraft = await writeDraft(pp, chapterName, content, {
       sourceConversationId,
+      adoptionGate: "unassessed",
     })
+    const draftPath = `${root}/${DRAFTS_DIR}/${writtenDraft.id}.md`
+    try {
+      await syncExternalDraftToSessionStatus({
+        projectPath: pp,
+        draftId: writtenDraft.id,
+        draftPath,
+        chapterName: writtenDraft.chapterName,
+        chapterNumber: chapterNum,
+        targetKey: `chapter:${chapterNum}`,
+        sourceConversationId,
+      })
+    } catch (syncError) {
+      logger.warn(
+        "draft-import",
+        "Failed to sync imported story draft to session status (non-fatal)",
+        {
+          projectPath: pp,
+          draftId: writtenDraft.id,
+          chapterNumber: chapterNum,
+          error: toErrorMessage(syncError),
+        },
+      )
+    }
     draftIds.push(writtenDraft.id)
-    chapterPaths.push(`${root}/${DRAFTS_DIR}/${writtenDraft.id}.md`)
+    chapterPaths.push(draftPath)
     chapterNumOffset++
   }
 
