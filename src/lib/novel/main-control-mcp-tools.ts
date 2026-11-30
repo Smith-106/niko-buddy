@@ -18,15 +18,24 @@ import type { CharacterReadResult, ForeshadowingListResult } from "@/lib/mcp/ato
 import type { MechanicalGateAnyReport, MechanicalGateInput } from "@/lib/mcp/mechanical-gate"
 import type { AuditLongformHealthResult } from "@/lib/mcp/phase3-read-tools"
 import type {
+  CompassUpdateResult,
+  DirectorCommitPhaseResult,
   DirectorUpsertWorldResult,
   ForeshadowingUpsertResult,
   RulesUpsertBookRulesResult,
+  SubplotUpsertResult,
 } from "@/lib/mcp/planning-write-tools"
 import type { SkillsGetResult, SkillsListResult } from "@/lib/mcp/skills-read-tools"
 import type { WorkflowNextResult } from "@/lib/mcp/workflow-draft-tools"
 import type { CanonEdgeFilter, CanonEdgeKind, CanonFact } from "./canon-graph-client"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import type { ProjectionStatusLedger } from "./projection-status-ledger"
+import {
+  hasUnsafeEncodedPathTokens,
+  isAbsolutePath,
+  normalizeLexicalPath,
+  normalizePath,
+} from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 
 export const MAIN_CONTROL_MCP_TOOL_NAMES = [
@@ -48,6 +57,9 @@ export const MAIN_CONTROL_MCP_WRITE_TOOL_NAMES = [
   "character_upsert",
   "foreshadowing_upsert",
   "rules_upsert_book_rules",
+  "director_commit_phase",
+  "compass_update",
+  "subplot_upsert",
 ] as const
 
 export type MainControlMcpWriteToolName = (typeof MAIN_CONTROL_MCP_WRITE_TOOL_NAMES)[number]
@@ -767,16 +779,81 @@ export interface MainControlMcpWriteToolDeps {
     projectPath: string,
     params: Record<string, unknown>,
   ) => Promise<RulesUpsertBookRulesResult>
+  runDirectorCommitPhase: (
+    projectPath: string,
+    params: Record<string, unknown>,
+  ) => Promise<DirectorCommitPhaseResult>
+  runCompassUpdate: (
+    projectPath: string,
+    params: Record<string, unknown>,
+  ) => Promise<CompassUpdateResult>
+  runSubplotUpsert: (
+    projectPath: string,
+    params: Record<string, unknown>,
+  ) => Promise<SubplotUpsertResult>
+  /** 可选期望项目根路径（用于 Stage 2 路径边界守卫）。 */
+  expectedProjectPath?: string
   /** 测试覆写：序列化输出字符上限（默认 12000，且始终不超过 12000）。 */
   maxOutputChars?: number
 }
 
-function assertStage2ProjectPath(projectPath: string, toolName: string): string {
-  const trimmed = projectPath.trim().replace(/\/+$/, "")
-  if (!trimmed) {
-    throw new Error(`${toolName}: projectPath 不能为空`)
+function normalizeAndValidateStage2Root(
+  rawPath: string,
+  toolName: string,
+  roleLabel: "projectPath" | "期望项目根路径",
+): string {
+  if (typeof rawPath !== "string") {
+    throw new Error(`${toolName}: ${roleLabel} 不能为空`)
   }
-  return trimmed
+  const trimmed = rawPath.trim()
+  if (!trimmed) {
+    throw new Error(`${toolName}: ${roleLabel} 不能为空`)
+  }
+  if (hasUnsafeEncodedPathTokens(trimmed)) {
+    throw new Error(`${toolName}: ${roleLabel}包含非法控制字符或编码路径穿越`)
+  }
+  const normalized = normalizePath(trimmed).replace(/\/+$/, "")
+  if (!normalized) {
+    throw new Error(`${toolName}: ${roleLabel} 不能为空`)
+  }
+  if (normalized.split("/").some((seg) => seg === ".." || seg === ".")) {
+    throw new Error(`${toolName}: ${roleLabel}不允许包含相对路径跃迁（. 或 ..）`)
+  }
+  const lexical = normalizeLexicalPath(normalized)?.replace(/\/+$/, "")
+  if (!lexical) {
+    throw new Error(`${toolName}: ${roleLabel}路径格式非法`)
+  }
+  if (!isAbsolutePath(lexical)) {
+    throw new Error(`${toolName}: ${roleLabel}必须是绝对路径`)
+  }
+  return lexical
+}
+
+/**
+ * 规范化并校验 Stage 2 写工具项目根路径（STD-W25-04）：
+ * - 统一正斜杠并裁剪首尾空白与尾部斜杠；
+ * - 拦截空路径、控制字符、编码路径穿越、`.`/`..` 相对路径跃迁及非绝对路径；
+ * - 当传入 `expectedProjectPath` 时，先同步归一化双方路径再执行大小写无关精确/子路径边界校验。
+ */
+export function assertStage2ProjectPath(
+  projectPath: string,
+  toolName: string,
+  expectedProjectPath?: string,
+): string {
+  const cleanRoot = normalizeAndValidateStage2Root(projectPath, toolName, "projectPath")
+  if (expectedProjectPath !== undefined) {
+    const cleanExpected = normalizeAndValidateStage2Root(
+      expectedProjectPath,
+      toolName,
+      "期望项目根路径",
+    )
+    const lowerInput = cleanRoot.toLowerCase()
+    const lowerExpected = cleanExpected.toLowerCase()
+    if (lowerInput !== lowerExpected && !lowerInput.startsWith(`${lowerExpected}/`)) {
+      throw new Error(`${toolName}: projectPath 超出受信任项目根目录范围`)
+    }
+  }
+  return cleanRoot
 }
 
 interface ParsedCharacterUpsertParams {
@@ -824,18 +901,44 @@ function parseCharacterUpsertParams(
   }
 }
 
+/** 共享 Stage 2 规划写工具执行桥：校验项目路径 + 轻量解析 + 按需懒加载执行器 + 统一截断与中文错误封装。 */
+async function executeStage2PlanningWrite<T extends { cleanParams: Record<string, unknown> }>(
+  projectPath: string,
+  toolName: string,
+  maxOutputChars: number,
+  expectedProjectPath: string | undefined,
+  parseWith: (parsers: typeof import("@/lib/mcp/planning-write-parsers")) => T,
+  injectedRunner: ((root: string, cleanParams: Record<string, unknown>) => Promise<unknown>) | undefined,
+  pickDefaultRunner: (
+    tools: typeof import("@/lib/mcp/planning-write-tools"),
+  ) => (root: string, cleanParams: Record<string, unknown>) => Promise<unknown>,
+): Promise<string> {
+  try {
+    const root = assertStage2ProjectPath(projectPath, toolName, expectedProjectPath)
+    const parsers = await import("@/lib/mcp/planning-write-parsers")
+    const parsed = parseWith(parsers)
+    const runner = injectedRunner ?? pickDefaultRunner(await import("@/lib/mcp/planning-write-tools"))
+    const result = await runner(root, parsed.cleanParams)
+    return formatMainControlMcpOutput(result, maxOutputChars)
+  } catch (err) {
+    return `错误：${toolName} 执行失败 - ${toErrorMessage(err)}`
+  }
+}
+
 /**
- * 构建 MainControl 阶段 2（opt-in）4 项规划/设定确认式 MCP 写门面工具：
- * `director_upsert_world`、`character_upsert`、`foreshadowing_upsert`、`rules_upsert_book_rules`。
+ * 构建 MainControl 阶段 2（opt-in）7 项规划/设定确认式 MCP 写门面工具：
+ * `director_upsert_world`、`character_upsert`、`foreshadowing_upsert`、`rules_upsert_book_rules`、
+ * `director_commit_phase`、`compass_update`、`subplot_upsert`。
  *
  * 所有工具强制 `category: "write"`、`permission: "confirm"`、零副作用 `generatePreview`
- * 并在 `execute()` 内按需动态导入底层写入器。
+ * （仅按需导入零 barrel 叶子 `@/lib/mcp/planning-write-parsers`），并在 `execute()` 内按需动态导入底层写入器。
  */
 export function createMainControlMcpWriteTools(
   projectPath: string,
   deps?: Partial<MainControlMcpWriteToolDeps>,
 ): Tool[] {
   const maxOutputChars = resolveOutputCap(deps?.maxOutputChars)
+  const expectedProjectPath = deps?.expectedProjectPath
 
   const directorUpsertWorldTool: Tool = {
     name: "director_upsert_world",
@@ -856,8 +959,12 @@ export function createMainControlMcpWriteTools(
       fillMissingRequired: { type: "boolean", description: "是否自动填充缺失必填世界层" },
     },
     generatePreview: async (params) => {
-      const root = assertStage2ProjectPath(projectPath, "director_upsert_world")
-      const { parseDirectorUpsertWorldParams } = await import("@/lib/mcp/planning-write-tools")
+      const root = assertStage2ProjectPath(
+        projectPath,
+        "director_upsert_world",
+        expectedProjectPath,
+      )
+      const { parseDirectorUpsertWorldParams } = await import("@/lib/mcp/planning-write-parsers")
       const parsed = parseDirectorUpsertWorldParams(params, {
         toolName: "director_upsert_world",
         stripUnknownKeys: true,
@@ -874,21 +981,20 @@ export function createMainControlMcpWriteTools(
       if (parsed.fillMissingRequired) details.push("自动补全必填层")
       return `即将更新世界观蓝图（尚未写入磁盘）：\n- ${details.join("\n- ")}\n\n确认后执行，仅更新蓝图配置，不直接修改正式章节或正式记忆。`
     },
-    execute: async (params) => {
-      try {
-        const root = assertStage2ProjectPath(projectPath, "director_upsert_world")
-        const mod = await import("@/lib/mcp/planning-write-tools")
-        const parsed = mod.parseDirectorUpsertWorldParams(params, {
-          toolName: "director_upsert_world",
-          stripUnknownKeys: true,
-        })
-        const runUpsert = deps?.runDirectorUpsertWorld ?? mod.runDirectorUpsertWorld
-        const result = await runUpsert(root, parsed.cleanParams)
-        return formatMainControlMcpOutput(result, maxOutputChars)
-      } catch (err) {
-        return `错误：director_upsert_world 执行失败 - ${toErrorMessage(err)}`
-      }
-    },
+    execute: async (params) =>
+      executeStage2PlanningWrite(
+        projectPath,
+        "director_upsert_world",
+        maxOutputChars,
+        expectedProjectPath,
+        (parsers) =>
+          parsers.parseDirectorUpsertWorldParams(params, {
+            toolName: "director_upsert_world",
+            stripUnknownKeys: true,
+          }),
+        deps?.runDirectorUpsertWorld,
+        (tools) => tools.runDirectorUpsertWorld,
+      ),
   }
 
   const characterUpsertTool: Tool = {
@@ -909,7 +1015,7 @@ export function createMainControlMcpWriteTools(
       flaw: { type: "string", description: "角色核心缺陷/弱点", required: true },
     },
     generatePreview: async (params) => {
-      const root = assertStage2ProjectPath(projectPath, "character_upsert")
+      const root = assertStage2ProjectPath(projectPath, "character_upsert", expectedProjectPath)
       const parsed = parseCharacterUpsertParams(root, params)
       return [
         `即将创建/更新角色卡「${parsed.name}」（尚未写入磁盘）：`,
@@ -923,7 +1029,7 @@ export function createMainControlMcpWriteTools(
     },
     execute: async (params) => {
       try {
-        const root = assertStage2ProjectPath(projectPath, "character_upsert")
+        const root = assertStage2ProjectPath(projectPath, "character_upsert", expectedProjectPath)
         const parsed = parseCharacterUpsertParams(root, params)
         const upsertCharacter = deps?.upsertCharacterEntity
           ?? (await import("./director-auto-advance")).upsertCharacterEntity
@@ -973,8 +1079,12 @@ export function createMainControlMcpWriteTools(
       notes: { type: "string", description: "补充备注" },
     },
     generatePreview: async (params) => {
-      const root = assertStage2ProjectPath(projectPath, "foreshadowing_upsert")
-      const { parseForeshadowingUpsertParams } = await import("@/lib/mcp/planning-write-tools")
+      const root = assertStage2ProjectPath(
+        projectPath,
+        "foreshadowing_upsert",
+        expectedProjectPath,
+      )
+      const { parseForeshadowingUpsertParams } = await import("@/lib/mcp/planning-write-parsers")
       const parsed = parseForeshadowingUpsertParams(params, {
         toolName: "foreshadowing_upsert",
         stripUnknownKeys: true,
@@ -991,21 +1101,20 @@ export function createMainControlMcpWriteTools(
       lines.push("", "确认后执行，仅更新伏笔账本，不直接修改正式章节或正式记忆。")
       return lines.join("\n")
     },
-    execute: async (params) => {
-      try {
-        const root = assertStage2ProjectPath(projectPath, "foreshadowing_upsert")
-        const mod = await import("@/lib/mcp/planning-write-tools")
-        const parsed = mod.parseForeshadowingUpsertParams(params, {
-          toolName: "foreshadowing_upsert",
-          stripUnknownKeys: true,
-        })
-        const runUpsert = deps?.runForeshadowingUpsert ?? mod.runForeshadowingUpsert
-        const result = await runUpsert(root, parsed.cleanParams)
-        return formatMainControlMcpOutput(result, maxOutputChars)
-      } catch (err) {
-        return `错误：foreshadowing_upsert 执行失败 - ${toErrorMessage(err)}`
-      }
-    },
+    execute: async (params) =>
+      executeStage2PlanningWrite(
+        projectPath,
+        "foreshadowing_upsert",
+        maxOutputChars,
+        expectedProjectPath,
+        (parsers) =>
+          parsers.parseForeshadowingUpsertParams(params, {
+            toolName: "foreshadowing_upsert",
+            stripUnknownKeys: true,
+          }),
+        deps?.runForeshadowingUpsert,
+        (tools) => tools.runForeshadowingUpsert,
+      ),
   }
 
   const rulesUpsertBookRulesTool: Tool = {
@@ -1033,8 +1142,12 @@ export function createMainControlMcpWriteTools(
       },
     },
     generatePreview: async (params) => {
-      const root = assertStage2ProjectPath(projectPath, "rules_upsert_book_rules")
-      const { parseRulesUpsertBookRulesParams } = await import("@/lib/mcp/planning-write-tools")
+      const root = assertStage2ProjectPath(
+        projectPath,
+        "rules_upsert_book_rules",
+        expectedProjectPath,
+      )
+      const { parseRulesUpsertBookRulesParams } = await import("@/lib/mcp/planning-write-parsers")
       const parsed = parseRulesUpsertBookRulesParams(params, {
         toolName: "rules_upsert_book_rules",
         stripUnknownKeys: true,
@@ -1053,21 +1166,214 @@ export function createMainControlMcpWriteTools(
       lines.push("", "确认后执行，仅更新治理规则，不直接修改正式章节或正式记忆。")
       return lines.join("\n")
     },
-    execute: async (params) => {
-      try {
-        const root = assertStage2ProjectPath(projectPath, "rules_upsert_book_rules")
-        const mod = await import("@/lib/mcp/planning-write-tools")
-        const parsed = mod.parseRulesUpsertBookRulesParams(params, {
-          toolName: "rules_upsert_book_rules",
-          stripUnknownKeys: true,
-        })
-        const runUpsert = deps?.runRulesUpsertBookRules ?? mod.runRulesUpsertBookRules
-        const result = await runUpsert(root, parsed.cleanParams)
-        return formatMainControlMcpOutput(result, maxOutputChars)
-      } catch (err) {
-        return `错误：rules_upsert_book_rules 执行失败 - ${toErrorMessage(err)}`
-      }
+    execute: async (params) =>
+      executeStage2PlanningWrite(
+        projectPath,
+        "rules_upsert_book_rules",
+        maxOutputChars,
+        expectedProjectPath,
+        (parsers) =>
+          parsers.parseRulesUpsertBookRulesParams(params, {
+            toolName: "rules_upsert_book_rules",
+            stripUnknownKeys: true,
+          }),
+        deps?.runRulesUpsertBookRules,
+        (tools) => tools.runRulesUpsertBookRules,
+      ),
+  }
+
+  const directorCommitPhaseTool: Tool = {
+    name: "director_commit_phase",
+    description:
+      "需确认导演阶段提交（对应 MCP director.commit_phase）：基于项目真实产物评估当前开书导演阶段门并推进 .novel/director-pipeline.json（不绕过阶段门，不修改正式章节或正式记忆）。执行前强制预览确认。",
+    category: "write",
+    permission: "confirm",
+    parameters: {
+      idea: {
+        type: "object",
+        description: "可选创意立意补丁（{ title?, genre?, coreConflict? }），在门控评估前合并写入 ideaInput",
+      },
+      expectedPhase: {
+        type: "string",
+        description: "可选乐观阶段守卫（与当前 persisted.state.currentPhase 不一致时拒绝推进）",
+        enum: ["idea", "world", "character", "outline", "chapters"],
+      },
+      retryIfFailed: {
+        type: "boolean",
+        description: "当目标阶段此前处于 failed 状态时是否先复位重试（默认 true）",
+      },
+      persistOnBlocked: {
+        type: "boolean",
+        description: "当阶段门阻断时是否仍将失败状态与重试计数持久化（默认 false）",
+      },
     },
+    generatePreview: async (params) => {
+      const root = assertStage2ProjectPath(
+        projectPath,
+        "director_commit_phase",
+        expectedProjectPath,
+      )
+      const { parseDirectorCommitPhaseParams } = await import("@/lib/mcp/planning-write-parsers")
+      const parsed = parseDirectorCommitPhaseParams(params, {
+        toolName: "director_commit_phase",
+        stripUnknownKeys: true,
+      })
+      const lines = [
+        "即将核验并提交开书导演阶段门（尚未写入磁盘）：",
+        `- 目标文件：${root}/.novel/director-pipeline.json`,
+      ]
+      if (parsed.expectedPhase !== undefined) {
+        lines.push(`- 期望当前阶段：${parsed.expectedPhase}`)
+      }
+      if (parsed.ideaPatch !== undefined) {
+        lines.push(`- 更新创意字段：${Object.keys(parsed.ideaPatch).join("、")}`)
+      }
+      lines.push(`- 失败自动重试：${parsed.retryIfFailed ? "是" : "否"}`)
+      lines.push(`- 阻断时持久化：${parsed.persistOnBlocked ? "是" : "否"}`)
+      lines.push("", "确认后执行，严格走真实阶段门校验，不直接修改正式章节或正式记忆。")
+      return lines.join("\n")
+    },
+    execute: async (params) =>
+      executeStage2PlanningWrite(
+        projectPath,
+        "director_commit_phase",
+        maxOutputChars,
+        expectedProjectPath,
+        (parsers) =>
+          parsers.parseDirectorCommitPhaseParams(params, {
+            toolName: "director_commit_phase",
+            stripUnknownKeys: true,
+          }),
+        deps?.runDirectorCommitPhase,
+        (tools) => tools.runDirectorCommitPhase,
+      ),
+  }
+
+  const compassUpdateTool: Tool = {
+    name: "compass_update",
+    description:
+      "需确认指南针写入（对应 MCP compass.update）：更新 .novel/story-compass.json 中的终局方向、活跃长线（新增/收束）、预计规模区间与收官卷宣告。执行前强制预览确认，不修改正式章节正文。",
+    category: "write",
+    permission: "confirm",
+    parameters: {
+      endingDirection: { type: "string", description: "主题性终局方向描述" },
+      newThreads: { type: "array", description: "新增活跃长线列表（去重追加进 openThreads）" },
+      resolvedThreads: { type: "array", description: "已收束或显式豁免的长线列表（从 openThreads 移除）" },
+      estimatedScale: { type: "string", description: "预计规模区间表达（如 预计 4-6 卷）" },
+      declareFinalVolume: {
+        type: "integer",
+        description: "宣告收官卷卷号（1..=1000，置 finalVolumeDeclared=true）",
+      },
+    },
+    generatePreview: async (params) => {
+      const root = assertStage2ProjectPath(projectPath, "compass_update", expectedProjectPath)
+      const { parseCompassUpdateParams } = await import("@/lib/mcp/planning-write-parsers")
+      const parsed = parseCompassUpdateParams(params, {
+        toolName: "compass_update",
+        stripUnknownKeys: true,
+      })
+      const lines = [
+        "即将更新长篇故事指南针（尚未写入磁盘）：",
+        `- 目标文件：${root}/.novel/story-compass.json`,
+      ]
+      if (parsed.endingDirection !== undefined) {
+        lines.push(`- 终局方向：${parsed.endingDirection || "(清空)"}`)
+      }
+      if (parsed.newThreads !== undefined) {
+        lines.push(`- 新增长线（${parsed.newThreads.length}）：${parsed.newThreads.join("、")}`)
+      }
+      if (parsed.resolvedThreads !== undefined) {
+        lines.push(`- 收束长线（${parsed.resolvedThreads.length}）：${parsed.resolvedThreads.join("、")}`)
+      }
+      if (parsed.estimatedScale !== undefined) {
+        lines.push(`- 规模区间：${parsed.estimatedScale || "(清空)"}`)
+      }
+      if (parsed.declareFinalVolume !== undefined) {
+        lines.push(`- 宣告收官卷：第 ${parsed.declareFinalVolume} 卷`)
+      }
+      lines.push("", "确认后执行，仅更新滚动规划指南针，不直接修改正式章节或正式记忆。")
+      return lines.join("\n")
+    },
+    execute: async (params) =>
+      executeStage2PlanningWrite(
+        projectPath,
+        "compass_update",
+        maxOutputChars,
+        expectedProjectPath,
+        (parsers) =>
+          parsers.parseCompassUpdateParams(params, {
+            toolName: "compass_update",
+            stripUnknownKeys: true,
+          }),
+        deps?.runCompassUpdate,
+        (tools) => tools.runCompassUpdate,
+      ),
+  }
+
+  const subplotUpsertTool: Tool = {
+    name: "subplot_upsert",
+    description:
+      "需确认支线写入（对应 MCP subplot.upsert）：创建或更新 .novel/subplot-board.json 中的支线剧情进度板条目（支持按 id/title 匹配及追加 progressEntry）。执行前强制预览确认，不修改正式章节正文。",
+    category: "write",
+    permission: "confirm",
+    parameters: {
+      id: { type: "string", description: "既有支线 ASCII ID（新建时可省略，自动生成确定性 ID）" },
+      title: { type: "string", description: "支线标题（新建时必填）" },
+      status: {
+        type: "string",
+        description: "支线状态（proposed | active | paused | resolved）",
+        enum: ["proposed", "active", "paused", "resolved"],
+      },
+      startChapter: { type: "integer", description: "起始章节号（>= 1）" },
+      resolvedChapter: { type: "integer", description: "收束章节号（>= 1）" },
+      lastSeenChapter: { type: "integer", description: "最近出场章节号（>= 1）" },
+      targetResolutionChapter: { type: "integer", description: "目标收束章节号（>= 1）" },
+      abandoned: { type: "boolean", description: "是否标记废弃" },
+      relatedCharacters: { type: "array", description: "关联角色列表" },
+      summary: { type: "string", description: "支线概述" },
+      progressEntry: { type: "string", description: "追加单条进度记录（自动去重）" },
+      progress: { type: "array", description: "完整进度日志数组（覆盖替换既有 progress）" },
+      notes: { type: "string", description: "补充备注" },
+    },
+    generatePreview: async (params) => {
+      const root = assertStage2ProjectPath(projectPath, "subplot_upsert", expectedProjectPath)
+      const { parseSubplotUpsertParams } = await import("@/lib/mcp/planning-write-parsers")
+      const parsed = parseSubplotUpsertParams(params, {
+        toolName: "subplot_upsert",
+        stripUnknownKeys: true,
+      })
+      const lines = [
+        "即将写入支线进度板（尚未写入磁盘）：",
+        `- 目标文件：${root}/.novel/subplot-board.json`,
+      ]
+      if (parsed.id !== undefined) lines.push(`- 支线 ID：${parsed.id}`)
+      if (parsed.title !== undefined) lines.push(`- 支线标题：${parsed.title}`)
+      if (parsed.status !== undefined) lines.push(`- 目标状态：${parsed.status}`)
+      if (parsed.startChapter !== undefined) lines.push(`- 起始章号：第 ${parsed.startChapter} 章`)
+      if (parsed.lastSeenChapter !== undefined) lines.push(`- 最近出场：第 ${parsed.lastSeenChapter} 章`)
+      if (parsed.targetResolutionChapter !== undefined) {
+        lines.push(`- 目标收束：第 ${parsed.targetResolutionChapter} 章`)
+      }
+      if (parsed.resolvedChapter !== undefined) lines.push(`- 实际收束：第 ${parsed.resolvedChapter} 章`)
+      if (parsed.abandoned !== undefined) lines.push(`- 标记废弃：${parsed.abandoned ? "是" : "否"}`)
+      if (parsed.progressEntry !== undefined) lines.push(`- 追加进度：${parsed.progressEntry}`)
+      lines.push("", "确认后执行，仅更新支线进度板，不直接修改正式章节或正式记忆。")
+      return lines.join("\n")
+    },
+    execute: async (params) =>
+      executeStage2PlanningWrite(
+        projectPath,
+        "subplot_upsert",
+        maxOutputChars,
+        expectedProjectPath,
+        (parsers) =>
+          parsers.parseSubplotUpsertParams(params, {
+            toolName: "subplot_upsert",
+            stripUnknownKeys: true,
+          }),
+        deps?.runSubplotUpsert,
+        (tools) => tools.runSubplotUpsert,
+      ),
   }
 
   return [
@@ -1075,5 +1381,8 @@ export function createMainControlMcpWriteTools(
     characterUpsertTool,
     foreshadowingUpsertTool,
     rulesUpsertBookRulesTool,
+    directorCommitPhaseTool,
+    compassUpdateTool,
+    subplotUpsertTool,
   ]
 }

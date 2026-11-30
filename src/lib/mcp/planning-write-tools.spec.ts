@@ -19,9 +19,12 @@ import {
   type WorldBlueprint,
 } from "@/lib/novel"
 import {
+  parseCompassUpdateParams,
+  parseDirectorCommitPhaseParams,
   parseDirectorUpsertWorldParams,
   parseForeshadowingUpsertParams,
   parseRulesUpsertBookRulesParams,
+  parseSubplotUpsertParams,
   runCompassUpdate,
   runDirectorCommitPhase,
   runDirectorUpsertWorld,
@@ -589,5 +592,41 @@ describe("planning-write-tools — 6. subplot.upsert", () => {
     await expect(
       runSubplotUpsert("/proj", { title: "支线", status: "invalid" }),
     ).rejects.toThrow("status")
+  })
+})
+
+describe("planning-write-tools — 新增 3 工具 Parser 向后兼容再导出与执行校验同源", () => {
+  it("从 planning-write-tools 再导出的 parseDirectorCommitPhaseParams / parseCompassUpdateParams / parseSubplotUpsertParams 可正常解析与报错", async () => {
+    const commitParsed = parseDirectorCommitPhaseParams(
+      { idea: { title: " 踏天行 " }, expectedPhase: "idea", persistOnBlocked: true },
+      { toolName: "director_commit_phase" },
+    )
+    expect(commitParsed.ideaPatch).toEqual({ title: "踏天行" })
+    expect(commitParsed.expectedPhase).toBe("idea")
+    expect(commitParsed.persistOnBlocked).toBe(true)
+    expect(() =>
+      parseDirectorCommitPhaseParams({ expectedPhase: "invalid" }, { toolName: "director_commit_phase" }),
+    ).toThrow("director_commit_phase: `expectedPhase`")
+
+    const compassParsed = parseCompassUpdateParams(
+      { newThreads: ["线索甲", "线索甲"], declareFinalVolume: 3 },
+      { toolName: "compass_update" },
+    )
+    expect(compassParsed.patch).toEqual({ newThreads: ["线索甲"], declareFinalVolume: 3 })
+    await expect(runCompassUpdate("/proj", { extra: 1 })).rejects.toThrow("未知参数 `extra`")
+
+    const subplotParsed = parseSubplotUpsertParams(
+      { id: "sub_01", title: " 北境暗线 ", status: "active", progressEntry: " 启程 " },
+      { toolName: "subplot_upsert" },
+    )
+    expect(subplotParsed.cleanParams).toEqual({
+      id: "sub_01",
+      title: "北境暗线",
+      status: "active",
+      progressEntry: "启程",
+    })
+    await expect(runSubplotUpsert("/proj", { id: "sub_01", extra: 1 })).rejects.toThrow(
+      "未知参数 `extra`",
+    )
   })
 })

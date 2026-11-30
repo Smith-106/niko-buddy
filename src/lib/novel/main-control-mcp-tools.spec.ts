@@ -8,6 +8,7 @@ import {
   MAIN_CONTROL_MCP_TOOL_NAMES,
   MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
   MAX_MAIN_CONTROL_MCP_OUTPUT_CHARS,
+  assertStage2ProjectPath,
   createMainControlMcpTools,
   createMainControlMcpWriteTools,
   formatMainControlMcpOutput,
@@ -56,8 +57,11 @@ describe("main-control-mcp-tools（8 个零 LLM 只读 MCP 本地门面）", () 
     expect(source).toContain('await import("@/lib/mcp/atomic-read-tools")')
     expect(source).toContain('await import("@/lib/mcp/workflow-draft-tools")')
     expect(source).toContain('await import("@/lib/mcp/skills-read-tools")')
+    expect(source).toContain('await import("@/lib/mcp/planning-write-parsers")')
     expect(source).toContain('await import("@/lib/mcp/planning-write-tools")')
     expect(source).toContain('await import("./director-auto-advance")')
+    // Check #15 单写手守卫：main-control-mcp-tools 严禁直接写磁盘
+    expect(source).not.toMatch(/\b(writeFileAtomic|writeFile|saveDirectorPersisted|saveStoryCompass|saveSubplotBoard|saveWorldBlueprint|saveForeshadowingTracker|saveBookRules)\s*\(/)
   })
 
   it("gate_check_mechanical：默认 compact 模式调用门控并在缺 text 时返回中文错误", async () => {
@@ -452,13 +456,16 @@ describe("main-control-mcp-tools（8 个零 LLM 只读 MCP 本地门面）", () 
   })
 })
 
-describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainControlMcpWriteTools）", () => {
-  it("导出固定 4 项写工具且全部声明 category=write / permission=confirm / generatePreview", () => {
+describe("W2-3 & W3-03: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainControlMcpWriteTools）", () => {
+  it("导出固定 7 项写工具且全部声明 category=write / permission=confirm / generatePreview", () => {
     expect(MAIN_CONTROL_MCP_WRITE_TOOL_NAMES).toEqual([
       "director_upsert_world",
       "character_upsert",
       "foreshadowing_upsert",
       "rules_upsert_book_rules",
+      "director_commit_phase",
+      "compass_update",
+      "subplot_upsert",
     ])
     const writeTools = createMainControlMcpWriteTools(PROJECT)
     expect(writeTools.map((t) => t.name)).toEqual([...MAIN_CONTROL_MCP_WRITE_TOOL_NAMES])
@@ -469,17 +476,99 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
     }
   })
 
-  it("4 项写工具 generatePreview 只做只读参数校验与预览，零磁盘写或真实执行", async () => {
+  it("STD-W25-04: assertStage2ProjectPath 规范化 Windows/UNC/POSIX 绝对路径并拦截相对路径、.. 越权与跨项目越界", async () => {
+    expect(assertStage2ProjectPath("C:/book", "director_commit_phase")).toBe("C:/book")
+    expect(assertStage2ProjectPath("C:\\book", "director_commit_phase")).toBe("C:/book")
+    expect(assertStage2ProjectPath("\\\\server\\share\\book", "director_commit_phase")).toBe(
+      "//server/share/book",
+    )
+    expect(assertStage2ProjectPath("/proj/book", "director_commit_phase")).toBe("/proj/book")
+    expect(assertStage2ProjectPath("C:\\Users\\Niko\\Book\\\\", "director_commit_phase")).toBe(
+      "C:/Users/Niko/Book",
+    )
+    expect(
+      assertStage2ProjectPath(
+        "C:\\Users\\Niko\\Book\\",
+        "compass_update",
+        "c:/users/niko/book/",
+      ),
+    ).toBe("C:/Users/Niko/Book")
+    expect(
+      assertStage2ProjectPath(
+        "C:\\Users\\Niko\\Book\\sub\\",
+        "subplot_upsert",
+        "c:/users/niko/book",
+      ),
+    ).toBe("C:/Users/Niko/Book/sub")
+
+    expect(() => assertStage2ProjectPath("   ", "director_commit_phase")).toThrow("projectPath 不能为空")
+    expect(() => assertStage2ProjectPath("relative/book", "director_commit_phase")).toThrow(
+      "projectPath必须是绝对路径",
+    )
+    expect(() => assertStage2ProjectPath("demo", "compass_update")).toThrow(
+      "projectPath必须是绝对路径",
+    )
+    expect(() =>
+      assertStage2ProjectPath("relative/book", "subplot_upsert", "relative/book"),
+    ).toThrow("projectPath必须是绝对路径")
+    expect(() =>
+      assertStage2ProjectPath("/proj/book", "compass_update", "relative/book"),
+    ).toThrow("期望项目根路径必须是绝对路径")
+    expect(() => assertStage2ProjectPath("./book", "director_commit_phase")).toThrow("相对路径跃迁")
+    expect(() => assertStage2ProjectPath("../book", "compass_update")).toThrow("相对路径跃迁")
+    expect(() => assertStage2ProjectPath("C:foo", "subplot_upsert")).toThrow("路径格式非法")
+    expect(() =>
+      assertStage2ProjectPath("C:\\Users\\Niko\\Book\\..\\Other", "director_commit_phase"),
+    ).toThrow("路径")
+    expect(() =>
+      assertStage2ProjectPath("/proj/demo/../evil", "compass_update"),
+    ).toThrow("路径")
+    expect(() =>
+      assertStage2ProjectPath("/proj/demo/%2e%2e/evil", "subplot_upsert"),
+    ).toThrow("路径")
+    expect(() =>
+      assertStage2ProjectPath("/proj/demo2", "compass_update", "/proj/demo"),
+    ).toThrow("超出")
+    expect(() =>
+      assertStage2ProjectPath("D:\\Other\\Book", "subplot_upsert", "C:\\Users\\Niko\\Book"),
+    ).toThrow("超出")
+
+    const relativeTools = createMainControlMcpWriteTools("relative/book")
+    await expect(
+      toolByName(relativeTools, "director_commit_phase").generatePreview!({ expectedPhase: "idea" }),
+    ).rejects.toThrow("projectPath必须是绝对路径")
+    await expect(
+      toolByName(relativeTools, "compass_update").execute({ estimatedScale: "3-5 卷" }),
+    ).resolves.toContain("projectPath必须是绝对路径")
+
+    const guardedTools = createMainControlMcpWriteTools("C:\\Users\\Niko\\OtherBook", {
+      expectedProjectPath: "c:/users/niko/book",
+    })
+    await expect(
+      toolByName(guardedTools, "director_commit_phase").generatePreview!({ expectedPhase: "idea" }),
+    ).rejects.toThrow("超出")
+    await expect(
+      toolByName(guardedTools, "compass_update").execute({ estimatedScale: "3-5 卷" }),
+    ).resolves.toContain("错误：compass_update 执行失败")
+  })
+
+  it("7 项写工具 generatePreview 只做只读参数校验与预览，零磁盘写或真实执行", async () => {
     const runDirectorUpsertWorld = vi.fn()
     const upsertCharacterEntity = vi.fn()
     const runForeshadowingUpsert = vi.fn()
     const runRulesUpsertBookRules = vi.fn()
+    const runDirectorCommitPhase = vi.fn()
+    const runCompassUpdate = vi.fn()
+    const runSubplotUpsert = vi.fn()
 
-    const writeTools = createMainControlMcpWriteTools(`${PROJECT}/`, {
+    const writeTools = createMainControlMcpWriteTools("C:\\Proj\\Demo\\", {
       runDirectorUpsertWorld: runDirectorUpsertWorld as never,
       upsertCharacterEntity: upsertCharacterEntity as never,
       runForeshadowingUpsert: runForeshadowingUpsert as never,
       runRulesUpsertBookRules: runRulesUpsertBookRules as never,
+      runDirectorCommitPhase: runDirectorCommitPhase as never,
+      runCompassUpdate: runCompassUpdate as never,
+      runSubplotUpsert: runSubplotUpsert as never,
     })
 
     const worldPreview = await toolByName(writeTools, "director_upsert_world").generatePreview!({
@@ -488,7 +577,7 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
       layers: { axioms: ["灵气潮汐"] },
       crossRefs: [{ from: "axioms", to: "factions", term: "宗门" }],
     })
-    expect(worldPreview).toContain(`${PROJECT}/.novel/world-blueprint.json`)
+    expect(worldPreview).toContain("C:/Proj/Demo/.novel/world-blueprint.json")
     expect(worldPreview).toContain("东方仙侠")
     expect(worldPreview).toContain("尚未写入磁盘")
     await expect(toolByName(writeTools, "director_upsert_world").generatePreview!({ mode: "merge" })).rejects.toThrow(
@@ -504,7 +593,7 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
       desire: "查明旧屋真相",
       flaw: "过度警惕",
     })
-    expect(charPreview).toContain(`${PROJECT}/wiki/entities/characters/沈鸢.md`)
+    expect(charPreview).toContain("C:/Proj/Demo/wiki/entities/characters/沈鸢.md")
     expect(charPreview).toContain("protagonist")
     await expect(
       toolByName(writeTools, "character_upsert").generatePreview!({
@@ -528,7 +617,7 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
       status: "planted",
       plantedChapter: 3,
     })
-    expect(fsPreview).toContain(`${PROJECT}/.novel/foreshadowing-tracker.json`)
+    expect(fsPreview).toContain("C:/Proj/Demo/.novel/foreshadowing-tracker.json")
     expect(fsPreview).toContain("铜钥匙之谜")
     await expect(toolByName(writeTools, "foreshadowing_upsert").generatePreview!({})).rejects.toThrow("至少需提供")
 
@@ -537,20 +626,63 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
       prohibitions: ["严禁机械降神"],
       fanficMode: "canon",
     })
-    expect(rulesPreview).toContain(`${PROJECT}/.novel/book-rules.json`)
+    expect(rulesPreview).toContain("C:/Proj/Demo/.novel/book-rules.json")
     expect(rulesPreview).toContain("禁止项：1 条")
     await expect(
       toolByName(writeTools, "rules_upsert_book_rules").generatePreview!({ mode: "merge" }),
     ).rejects.toThrow("至少需提供一个规则字段")
+
+    const commitPreview = await toolByName(writeTools, "director_commit_phase").generatePreview!({
+      idea: { title: "九渊纪", genre: "东方奇幻", coreConflict: "封神遗脉争夺" },
+      expectedPhase: "idea",
+      retryIfFailed: false,
+    })
+    expect(commitPreview).toContain("C:/Proj/Demo/.novel/director-pipeline.json")
+    expect(commitPreview).toContain("idea")
+    await expect(
+      toolByName(writeTools, "director_commit_phase").generatePreview!({ expectedPhase: "bogus" }),
+    ).rejects.toThrow("expectedPhase")
+    await expect(
+      toolByName(writeTools, "director_commit_phase").generatePreview!({ idea: { title: "   " } }),
+    ).rejects.toThrow("idea.title")
+
+    const compassPreview = await toolByName(writeTools, "compass_update").generatePreview!({
+      endingDirection: "重塑天道秩序",
+      newThreads: ["北境异变"],
+      declareFinalVolume: 6,
+    })
+    expect(compassPreview).toContain("C:/Proj/Demo/.novel/story-compass.json")
+    expect(compassPreview).toContain("重塑天道秩序")
+    expect(compassPreview).toContain("第 6 卷")
+    await expect(toolByName(writeTools, "compass_update").generatePreview!({})).rejects.toThrow("至少需提供")
+    await expect(
+      toolByName(writeTools, "compass_update").generatePreview!({ declareFinalVolume: 0 }),
+    ).rejects.toThrow("declareFinalVolume")
+
+    const subplotPreview = await toolByName(writeTools, "subplot_upsert").generatePreview!({
+      title: "药王谷旧怨",
+      status: "active",
+      startChapter: 4,
+      progressEntry: "第4章发现旧药方",
+    })
+    expect(subplotPreview).toContain("C:/Proj/Demo/.novel/subplot-board.json")
+    expect(subplotPreview).toContain("药王谷旧怨")
+    await expect(toolByName(writeTools, "subplot_upsert").generatePreview!({})).rejects.toThrow("至少需提供")
+    await expect(
+      toolByName(writeTools, "subplot_upsert").generatePreview!({ title: "支线", status: "bogus" }),
+    ).rejects.toThrow("status")
 
     // 所有预览调用均零 execute / 零写盘副作用
     expect(runDirectorUpsertWorld).not.toHaveBeenCalled()
     expect(upsertCharacterEntity).not.toHaveBeenCalled()
     expect(runForeshadowingUpsert).not.toHaveBeenCalled()
     expect(runRulesUpsertBookRules).not.toHaveBeenCalled()
+    expect(runDirectorCommitPhase).not.toHaveBeenCalled()
+    expect(runCompassUpdate).not.toHaveBeenCalled()
+    expect(runSubplotUpsert).not.toHaveBeenCalled()
   })
 
-  it("4 项写工具 execute() 剥离 null/多余字段、精确委托写入并在异常时返回中文错误", async () => {
+  it("7 项写工具 execute() 剥离 null/多余字段、精确委托写入并在异常时返回中文错误", async () => {
     const runDirectorUpsertWorld = vi.fn(async () => ({
       projectPath: PROJECT,
       path: `${PROJECT}/.novel/world-blueprint.json`,
@@ -570,12 +702,33 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
       mode: "merge",
       path: `${PROJECT}/.novel/book-rules.json`,
     }) as any)
+    const runDirectorCommitPhase = vi.fn(async () => ({
+      projectPath: PROJECT,
+      path: `${PROJECT}/.novel/director-pipeline.json`,
+      previousPhase: "idea",
+      currentPhase: "world",
+      advanced: true,
+    }) as any)
+    const runCompassUpdate = vi.fn(async () => ({
+      projectPath: PROJECT,
+      path: `${PROJECT}/.novel/story-compass.json`,
+      openThreadCount: 1,
+    }) as any)
+    const runSubplotUpsert = vi.fn(async () => ({
+      projectPath: PROJECT,
+      path: `${PROJECT}/.novel/subplot-board.json`,
+      action: "created",
+      item: { id: "sp_1", title: "药王谷旧怨" },
+    }) as any)
 
     const tools = createMainControlMcpWriteTools(`${PROJECT}/`, {
       runDirectorUpsertWorld,
       upsertCharacterEntity,
       runForeshadowingUpsert,
       runRulesUpsertBookRules,
+      runDirectorCommitPhase,
+      runCompassUpdate,
+      runSubplotUpsert,
       maxOutputChars: 140,
     })
 
@@ -623,11 +776,62 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
       prohibitions: ["禁重生挂"],
     })
 
+    const fullWriteTools = createMainControlMcpWriteTools(`${PROJECT}/`, {
+      runDirectorUpsertWorld,
+      upsertCharacterEntity,
+      runForeshadowingUpsert,
+      runRulesUpsertBookRules,
+      runDirectorCommitPhase,
+      runCompassUpdate,
+      runSubplotUpsert,
+    })
+
+    const commitOut = await toolByName(fullWriteTools, "director_commit_phase").execute({
+      idea: { title: "  九渊纪  ", genre: null },
+      expectedPhase: "idea",
+      persistOnBlocked: null,
+      rogue: "drop",
+    })
+    expect(runDirectorCommitPhase).toHaveBeenCalledWith(PROJECT, {
+      idea: { title: "九渊纪" },
+      expectedPhase: "idea",
+    })
+    expect(JSON.parse(commitOut)).toMatchObject({ currentPhase: "world", advanced: true })
+
+    const compassOut = await toolByName(fullWriteTools, "compass_update").execute({
+      endingDirection: "终极对决",
+      newThreads: [" 线A ", "线A"],
+      declareFinalVolume: null,
+      stray: 1,
+    })
+    expect(runCompassUpdate).toHaveBeenCalledWith(PROJECT, {
+      endingDirection: "终极对决",
+      newThreads: ["线A"],
+    })
+    expect(JSON.parse(compassOut)).toMatchObject({ openThreadCount: 1 })
+
+    const subplotOut = await toolByName(fullWriteTools, "subplot_upsert").execute({
+      id: "  sp_1  ",
+      title: "  药王谷旧怨  ",
+      progressEntry: "  第4章线索引出  ",
+      notes: null,
+      strayField: true,
+    })
+    expect(runSubplotUpsert).toHaveBeenCalledWith(PROJECT, {
+      id: "sp_1",
+      title: "药王谷旧怨",
+      progressEntry: "第4章线索引出",
+    })
+    expect(JSON.parse(subplotOut)).toMatchObject({ action: "created" })
+
     const errTools = createMainControlMcpWriteTools(PROJECT, {
       runDirectorUpsertWorld: vi.fn(async () => { throw new Error("world io err") }),
       upsertCharacterEntity: vi.fn(async () => { throw new Error("char io err") }),
       runForeshadowingUpsert: vi.fn(async () => { throw new Error("fs io err") }),
       runRulesUpsertBookRules: vi.fn(async () => { throw new Error("rules io err") }),
+      runDirectorCommitPhase: vi.fn(async () => { throw new Error("commit io err") }),
+      runCompassUpdate: vi.fn(async () => { throw new Error("compass io err") }),
+      runSubplotUpsert: vi.fn(async () => { throw new Error("subplot io err") }),
     })
     await expect(toolByName(errTools, "director_upsert_world").execute({ worldType: "x" })).resolves.toBe(
       "错误：director_upsert_world 执行失败 - world io err",
@@ -645,6 +849,15 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
     )
     await expect(toolByName(errTools, "rules_upsert_book_rules").execute({ prohibitions: ["a"] })).resolves.toBe(
       "错误：rules_upsert_book_rules 执行失败 - rules io err",
+    )
+    await expect(toolByName(errTools, "director_commit_phase").execute({})).resolves.toBe(
+      "错误：director_commit_phase 执行失败 - commit io err",
+    )
+    await expect(toolByName(errTools, "compass_update").execute({ endingDirection: "x" })).resolves.toBe(
+      "错误：compass_update 执行失败 - compass io err",
+    )
+    await expect(toolByName(errTools, "subplot_upsert").execute({ title: "支线" })).resolves.toBe(
+      "错误：subplot_upsert 执行失败 - subplot io err",
     )
   })
 
@@ -664,14 +877,29 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
       mode: "merge",
       path: `${PROJECT}/.novel/book-rules.json`,
     }) as any)
+    const runDirectorCommitPhase = vi.fn(async () => ({
+      projectPath: PROJECT,
+      path: `${PROJECT}/.novel/director-pipeline.json`,
+    }) as any)
+    const runCompassUpdate = vi.fn(async () => ({
+      projectPath: PROJECT,
+      path: `${PROJECT}/.novel/story-compass.json`,
+    }) as any)
+    const runSubplotUpsert = vi.fn(async () => ({
+      projectPath: PROJECT,
+      path: `${PROJECT}/.novel/subplot-board.json`,
+    }) as any)
 
     const tools = createMainControlMcpWriteTools(`${PROJECT}///`, {
       runDirectorUpsertWorld,
       runForeshadowingUpsert,
       runRulesUpsertBookRules,
+      runDirectorCommitPhase,
+      runCompassUpdate,
+      runSubplotUpsert,
     })
 
-    // 1. foreshadowing id 首尾空格在 preview 与 execute 均统一 trim，且纯空白在两处均拒绝
+    // 1. foreshadowing / subplot id 首尾空格在 preview 与 execute 均统一 trim，且纯空白在两处均拒绝
     const fsPreview = await toolByName(tools, "foreshadowing_upsert").generatePreview!({
       id: "  fs_1  ",
       name: "  铜钥匙  ",
@@ -692,6 +920,21 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
     await expect(
       toolByName(tools, "foreshadowing_upsert").execute({ id: "   ", name: "铜钥匙" }),
     ).resolves.toContain("错误：foreshadowing_upsert 执行失败")
+
+    const spPreview = await toolByName(tools, "subplot_upsert").generatePreview!({
+      id: "  sp_1  ",
+      title: "  支线甲  ",
+    })
+    expect(spPreview).toContain("- 支线 ID：sp_1")
+    expect(spPreview).toContain("- 支线标题：支线甲")
+    await toolByName(tools, "subplot_upsert").execute({
+      id: "  sp_1  ",
+      title: "  支线甲  ",
+    })
+    expect(runSubplotUpsert).toHaveBeenCalledWith(PROJECT, {
+      id: "sp_1",
+      title: "支线甲",
+    })
 
     // 2. 深度非法嵌套参数必须在 generatePreview 即被拦截（不透传至 execute）
     await expect(
@@ -718,8 +961,19 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
         eraConstraints: { enabled: "yes" },
       }),
     ).rejects.toThrow("eraConstraints.enabled")
+    await expect(
+      toolByName(tools, "director_commit_phase").generatePreview!({
+        idea: { title: "书名", rogueNested: 1 },
+      }),
+    ).rejects.toThrow("未知参数")
+    await expect(
+      toolByName(tools, "subplot_upsert").generatePreview!({
+        title: "支线",
+        lastSeenChapter: 0,
+      }),
+    ).rejects.toThrow("lastSeenChapter")
 
-    // 3. 转发给 deps.run* 时仅保留调用方提供字段，不合成 mode / deriveFromEntities 等默认值
+    // 3. 转发给 deps.run* 时仅保留调用方提供字段，不合成 mode / deriveFromEntities / retryIfFailed 等默认值
     await toolByName(tools, "director_upsert_world").execute({
       worldType: "  玄幻  ",
       layers: { axioms: ["  法则A  ", "法则A"] },
@@ -736,6 +990,22 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
     })
     expect(runRulesUpsertBookRules).toHaveBeenCalledWith(PROJECT, {
       protagonist: { name: "沈砚", personalityLock: ["隐忍"] },
+    })
+
+    await toolByName(tools, "director_commit_phase").execute({
+      expectedPhase: "world",
+      unknownKey: true,
+    })
+    expect(runDirectorCommitPhase).toHaveBeenCalledWith(PROJECT, {
+      expectedPhase: "world",
+    })
+
+    await toolByName(tools, "compass_update").execute({
+      resolvedThreads: ["  旧线  ", "旧线"],
+      unknownKey: true,
+    })
+    expect(runCompassUpdate).toHaveBeenCalledWith(PROJECT, {
+      resolvedThreads: ["旧线"],
     })
   })
 })
