@@ -90,8 +90,8 @@
   "orphan": 72,
   "specOnly": 72,
   "barrelOnly": 0,
-  "edges": 4992,
-  "loc": 338098
+  "edges": 4995,
+  "loc": 338270
  },
  "modules": [
   {
@@ -5599,14 +5599,17 @@
   {
    "p": "src/components/settings/sections/interface-section.tsx",
    "s": 16,
-   "l": 130,
+   "l": 207,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     300,
-    327
+    303,
+    327,
+    389,
+    1081
    ],
    "e": [
     "react",
@@ -7624,7 +7627,7 @@
   {
    "p": "src/lib/analytics.ts",
    "s": 18,
-   "l": 119,
+   "l": 214,
    "r": true,
    "o": false,
    "x": false,

@@ -1,9 +1,12 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 
-import { useId } from "react"
+import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Label } from "@/components/ui/label"
+import { isAnalyticsEnabled, setAnalyticsEnabled } from "@/lib/analytics"
+import { toErrorMessage } from "@/lib/utils"
+import { SettingsSwitch } from "../settings-widgets"
 import type { SettingsDraft, DraftSetter } from "../settings-types"
 
 interface Props {
@@ -37,6 +40,44 @@ export function InterfaceSection({ draft, setDraft }: Props) {
   const languageLabelId = `${ids}-language`
   const fontSliderId = `${ids}-font-size`
   const fontHintId = `${ids}-font-hint`
+  const analyticsSwitchId = `${ids}-analytics`
+  const analyticsLabelId = `${ids}-analytics-label`
+  const analyticsHintId = `${ids}-analytics-hint`
+
+  const [analyticsEnabled, setAnalyticsEnabledState] = useState(true)
+  const [analyticsError, setAnalyticsError] = useState<string | null>(null)
+  const hasInteractedAnalyticsRef = useRef(false)
+  const mountedRef = useRef(true)
+  const toggleEpochRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    let cancelled = false
+    void isAnalyticsEnabled().then((enabled) => {
+      if (!cancelled && !hasInteractedAnalyticsRef.current) {
+        setAnalyticsEnabledState(enabled)
+      }
+    })
+    return () => {
+      cancelled = true
+      mountedRef.current = false
+    }
+  }, [])
+
+  const handleToggleAnalytics = async (next: boolean) => {
+    hasInteractedAnalyticsRef.current = true
+    const op = ++toggleEpochRef.current
+    const prev = analyticsEnabled
+    setAnalyticsEnabledState(next)
+    setAnalyticsError(null)
+    try {
+      await setAnalyticsEnabled(next)
+    } catch (error) {
+      if (!mountedRef.current || op !== toggleEpochRef.current) return
+      setAnalyticsEnabledState(prev)
+      setAnalyticsError(toErrorMessage(error))
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -123,6 +164,42 @@ export function InterfaceSection({ draft, setDraft }: Props) {
         <p id={fontHintId} className="text-xs text-muted-foreground">
           {t("settings.sections.interface.fontSizeHint", { defaultValue: "调整整个应用的字号，保存后立即生效。" })}
         </p>
+      </div>
+
+      {/* Anonymous product telemetry opt-out switch (persists & takes effect immediately) */}
+      <div className="space-y-2 rounded-lg border p-4">
+        <div className="flex items-center justify-between gap-4">
+          <div className="space-y-1">
+            <Label id={analyticsLabelId} htmlFor={analyticsSwitchId}>
+              {t("settings.sections.interface.analyticsLabel", {
+                defaultValue: "匿名产品遥测",
+              })}
+            </Label>
+            <p id={analyticsHintId} className="text-xs text-muted-foreground">
+              {t("settings.sections.interface.analyticsHint", {
+                defaultValue:
+                  "仅发送匿名随机设备标识与启动/在线心跳，用于统计活跃规模；不包含任何写作内容、文件名或 API 密钥。关闭后立即停止，无需重启。",
+              })}
+            </p>
+          </div>
+          <SettingsSwitch
+            id={analyticsSwitchId}
+            checked={analyticsEnabled}
+            onCheckedChange={(next) => {
+              void handleToggleAnalytics(next)
+            }}
+            labelledBy={analyticsLabelId}
+            describedBy={analyticsHintId}
+          />
+        </div>
+        {analyticsError ? (
+          <p className="text-xs text-destructive" role="alert">
+            {t("settings.sections.interface.analyticsError", {
+              message: analyticsError,
+              defaultValue: `保存匿名遥测设置失败：${analyticsError}`,
+            })}
+          </p>
+        ) : null}
       </div>
     </div>
   )

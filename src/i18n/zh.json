@@ -1264,7 +1264,10 @@
           "large": "大",
           "extraLarge": "特大"
         },
-        "fontSizeHint": "调整整个应用的字号，保存后立即生效。"
+        "fontSizeHint": "调整整个应用的字号，保存后立即生效。",
+        "analyticsLabel": "匿名产品遥测",
+        "analyticsHint": "仅发送匿名随机设备标识与启动/在线心跳，用于统计活跃规模；不包含任何写作内容、文件名或 API 密钥。关闭后立即停止，无需重启。",
+        "analyticsError": "保存匿名遥测设置失败：{{message}}"
       },
       "novel": {
         "title": "小说",
