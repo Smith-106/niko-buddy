@@ -179,6 +179,32 @@ pub fn run() {
             app.manage(mcp_server::McpServerHandle::default());
             // MCP 控制面的 Rust⇄WebView 状态桥（待决请求表）。
             app.manage(mcp_server::state_bridge::StateBridgeState::new());
+            // 受信任工作区根目录白名单存储（Stage 1 Lifecycle）：持久化至 app_data_dir/trusted-workspaces.json。
+            let trusted_workspaces = match app.path().app_data_dir() {
+                Ok(dir) => {
+                    let store_path = dir.join("trusted-workspaces.json");
+                    match mcp_server::trusted_workspaces::TrustedWorkspacesStore::load_or_new(
+                        store_path,
+                    ) {
+                        Ok(store) => std::sync::Arc::new(store),
+                        Err(e) => {
+                            log::error!(
+                                "[trusted-workspaces] failed to initialize store (falling back to empty in-memory): {e}"
+                            );
+                            std::sync::Arc::new(
+                                mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory(),
+                            )
+                        }
+                    }
+                }
+                Err(e) => {
+                    log::warn!("[trusted-workspaces] could not resolve app_data_dir: {e}");
+                    std::sync::Arc::new(
+                        mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory(),
+                    )
+                }
+            };
+            app.manage(trusted_workspaces);
             // P1-IMP-10：启动向量对账在后台执行，绝不阻塞窗口创建（tokio::spawn
             // 同一运行时；setup 完成后即返回）。setup 阶段 Rust 侧没有任何项目
             // 清单 —— 项目路径与 expected chunk 清单均由前端驱动 —— 因此后台
@@ -223,6 +249,9 @@ pub fn run() {
             mcp_server::mcp_session_grant_auto,
             mcp_server::mcp_session_revoke_auto,
             mcp_server::mcp_server_rotate_token,
+            mcp_server::trusted_workspace_roots_get,
+            mcp_server::trusted_workspace_roots_add,
+            mcp_server::trusted_workspace_roots_remove,
             mcp_server::state_bridge::mcp_state_respond,
             batch_replace::api::batch_replace_preview,
             pdf_export::api::export_pdf,

@@ -24,6 +24,10 @@ export interface McpSession {
   client_name?: string | null
   /** 客户端在 MCP `initialize` 握手中上报的 `clientInfo.version`（可选）。 */
   client_version?: string | null
+  /** 该会话当前绑定的项目根路径（可选）。 */
+  bound_project_path?: string | null
+  /** 项目绑定代际（每次有效打开或切换项目递增 1，初始为 0）。 */
+  project_generation?: number
 }
 
 /**
@@ -121,4 +125,19 @@ export async function grantMcpSessionAuto(sessionId: string): Promise<void> {
 /** 逐会话吊销自动编排权限（auto）。 */
 export async function revokeMcpSessionAuto(sessionId: string): Promise<void> {
   return invoke<void>("mcp_session_revoke_auto", { sessionId })
+}
+
+/** 查询受信任工作区根目录白名单。 */
+export async function getTrustedWorkspaceRoots(): Promise<string[]> {
+  return invoke<string[]>("trusted_workspace_roots_get")
+}
+
+/** 新增受信任工作区根目录并返回更新后的列表（由 Rust 侧执行规范化与安全校验）。 */
+export async function addTrustedWorkspaceRoot(path: string): Promise<string[]> {
+  return invoke<string[]>("trusted_workspace_roots_add", { path })
+}
+
+/** 移除受信任工作区根目录并返回更新后的列表。 */
+export async function removeTrustedWorkspaceRoot(path: string): Promise<string[]> {
+  return invoke<string[]>("trusted_workspace_roots_remove", { path })
 }

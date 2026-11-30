@@ -24,14 +24,16 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use super::protocol::SERVER_VERSION;
 use super::registry::ToolError;
-use super::session::{SessionScope, ToolProfile};
+use super::session::{SessionRegistry, SessionScope, ToolProfile};
 use super::state_bridge::{self, StateBridgeState, StateQuery};
+use super::trusted_workspaces::TrustedWorkspacesStore;
 
 /// boxed future 别名（避免引入 async_trait）。
 pub type ToolFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -54,6 +56,12 @@ pub struct ToolContext {
     pub caller_scope: SessionScope,
     /// **本次请求**调用方冻结的工具曝光 Profile（`app.status` 如实回报它）。
     pub caller_profile: ToolProfile,
+    /// **本次请求**经校验的 MCP 会话 id（供会话级项目绑定一致性与切换使用）。
+    pub session_id: Option<String>,
+    /// MCP 会话注册表共享句柄（与请求局部 `session_id` 配合读取/刷新会话绑定）。
+    pub sessions: Option<Arc<SessionRegistry>>,
+    /// 受信任工作区根目录白名单存储（供 `project.{create,open,switch}` 校验路径边界）。
+    pub trusted_workspaces: Option<Arc<TrustedWorkspacesStore>>,
 }
 
 impl ToolContext {
@@ -66,10 +74,13 @@ impl ToolContext {
             port: 0,
             caller_scope: SessionScope::Read,
             caller_profile: ToolProfile::FullLegacy,
+            session_id: None,
+            sessions: None,
+            trusted_workspaces: None,
         }
     }
 
-    /// 派生一个**请求局部**的上下文：共享同一批运行时资源，只替换调用方 scope（沿用当前 profile）。
+    /// 派生一个**请求局部**的上下文：共享同一批运行时资源，只替换调用方 scope（沿用当前 profile 与会话上下文）。
     ///
     /// `AppHandle` 与 `StateBridgeState` 的克隆不复制状态（桥内部是 `Arc`，克隆
     /// 共享同一张待决表），因此这里只把「谁在调」这一条**请求事实**带进工具，
@@ -78,14 +89,46 @@ impl ToolContext {
         self.for_caller_with_profile(caller, self.caller_profile)
     }
 
-    /// 派生一个带指定 `SessionScope` 与 `ToolProfile` 的请求局部上下文。
+    /// 派生一个带指定 `SessionScope` 与 `ToolProfile` 的请求局部上下文（保留既有会话与工作区上下文）。
     pub fn for_caller_with_profile(&self, caller: SessionScope, profile: ToolProfile) -> Self {
+        self.for_caller_with_session(caller, profile, self.session_id.clone(), self.sessions.clone())
+    }
+
+    /// 派生一个带指定 `SessionScope`、`ToolProfile` 与请求级会话上下文的局部上下文。
+    pub fn for_caller_with_session(
+        &self,
+        caller: SessionScope,
+        profile: ToolProfile,
+        session_id: Option<String>,
+        sessions: Option<Arc<SessionRegistry>>,
+    ) -> Self {
+        self.for_caller_with_request_context(
+            caller,
+            profile,
+            session_id,
+            sessions,
+            self.trusted_workspaces.clone(),
+        )
+    }
+
+    /// 派生完整请求级局部上下文（含 `session_id`、`sessions` 与 `trusted_workspaces`）。
+    pub fn for_caller_with_request_context(
+        &self,
+        caller: SessionScope,
+        profile: ToolProfile,
+        session_id: Option<String>,
+        sessions: Option<Arc<SessionRegistry>>,
+        trusted_workspaces: Option<Arc<TrustedWorkspacesStore>>,
+    ) -> Self {
         Self {
             app: self.app.clone(),
             bridge: self.bridge.clone(),
             port: self.port,
             caller_scope: caller,
             caller_profile: profile,
+            session_id,
+            sessions,
+            trusted_workspaces,
         }
     }
 
@@ -7706,8 +7749,6 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     );
     r
 }
-
-use std::sync::Arc;
 
 #[cfg(test)]
 mod tests {

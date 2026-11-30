@@ -44,15 +44,7 @@ pub async fn create_project(
 ) -> Result<WikiProject, String> {
     tauri::async_runtime::spawn_blocking(move || {
         run_guarded("create_project", || {
-            let project = create_project_impl(name, path)?;
-            allow_project_asset_scope(&app, Path::new(&project.path));
-            if let Err(e) = crate::status_watcher::start_status_watcher(&app, &project.path) {
-                log::warn!(
-                    "[status-watcher] start failed for '{}': {e}",
-                    project.path
-                );
-            }
-            Ok(project)
+            create_project_with_optional_app(Some(&app), name, path)
         })
     })
     .await
@@ -274,7 +266,7 @@ pub fn create_project_impl(name: String, path: String) -> Result<WikiProject, St
 
 // ── Implementation: open_project ────────────────────────────────────────────
 
-fn assert_project_open_path_safe(root: &Path) -> Result<(), String> {
+pub(crate) fn assert_project_open_path_safe(root: &Path) -> Result<(), String> {
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(root, None)
 }
 
@@ -286,20 +278,20 @@ fn assert_file_reveal_path_safe(file_path: &Path) -> Result<(), String> {
     )
 }
 
-fn open_project_impl(app: &AppHandle, path: &str) -> Result<WikiProject, String> {
+/// 无 `AppHandle` 依赖的项目打开前置校验、目录迁移与确认门绑定，供 Tauri 命令与 MCP Server 共享。
+pub(crate) fn prepare_project_open(path: &str) -> Result<WikiProject, String> {
+    if path.trim().is_empty() {
+        return Err("项目路径不能为空".to_string());
+    }
+    if path.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err("项目路径不允许包含控制字符或 NUL".to_string());
+    }
     let root = Path::new(path);
 
     assert_project_open_path_safe(root)?;
     validate_wiki_project_root(root)?;
     migrate_project_dirs(root)?;
     bind_gate_project_root(root);
-    allow_project_asset_scope(app, root);
-
-    // 架构-1：启动（或切换）status.json 独立监听。失败不阻断项目打开
-    // （仅日志降级）——事件监听是增强能力，不是打开项目的硬依赖。
-    if let Err(e) = crate::status_watcher::start_status_watcher(app, path) {
-        log::warn!("[status-watcher] start failed for '{}': {e}", path);
-    }
 
     let name = root
         .file_name()
@@ -311,6 +303,44 @@ fn open_project_impl(app: &AppHandle, path: &str) -> Result<WikiProject, String>
         name,
         path: path.replace('\\', "/"),
     })
+}
+
+/// 应用打开/创建项目后的 Tauri 运行时副作用（资产协议作用域白名单与 `status.json` 监听）。
+pub(crate) fn apply_project_runtime_hooks(app: &AppHandle, project_path: &str) {
+    allow_project_asset_scope(app, Path::new(project_path));
+
+    // 架构-1：启动（或切换）status.json 独立监听。失败不阻断项目打开
+    // （仅日志降级）——事件监听是增强能力，不是打开项目的硬依赖。
+    if let Err(e) = crate::status_watcher::start_status_watcher(app, project_path) {
+        log::warn!("[status-watcher] start failed for '{}': {e}", project_path);
+    }
+}
+
+pub(crate) fn open_project_with_optional_app(
+    app: Option<&AppHandle>,
+    path: &str,
+) -> Result<WikiProject, String> {
+    let project = prepare_project_open(path)?;
+    if let Some(app_handle) = app {
+        apply_project_runtime_hooks(app_handle, &project.path);
+    }
+    Ok(project)
+}
+
+pub(crate) fn create_project_with_optional_app(
+    app: Option<&AppHandle>,
+    name: String,
+    path: String,
+) -> Result<WikiProject, String> {
+    let project = create_project_impl(name, path)?;
+    if let Some(app_handle) = app {
+        apply_project_runtime_hooks(app_handle, &project.path);
+    }
+    Ok(project)
+}
+
+fn open_project_impl(app: &AppHandle, path: &str) -> Result<WikiProject, String> {
+    open_project_with_optional_app(Some(app), path)
 }
 
 // ── Implementation: open_project_folder ─────────────────────────────────────
