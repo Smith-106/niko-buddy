@@ -412,6 +412,18 @@ pub async fn run_startup_reconcile(
     project_path: String,
     expected: Vec<ExpectedChunkInput>,
 ) -> Result<ReconcileReport, String> {
+    run_startup_reconcile_with_post_snapshot_hook(project_path, expected, || {}).await
+}
+
+/// 执行启动对账并在完成 `snapshot_pending_entries` 后立即调用 `post_snapshot` 钩子（生产路径为零开销空闭包）。
+async fn run_startup_reconcile_with_post_snapshot_hook<F>(
+    project_path: String,
+    expected: Vec<ExpectedChunkInput>,
+    post_snapshot: F,
+) -> Result<ReconcileReport, String>
+where
+    F: FnOnce(),
+{
     if expected.is_empty() {
         return Ok(ReconcileReport {
             skipped: true,
@@ -421,6 +433,7 @@ pub async fn run_startup_reconcile(
 
     // 异步 upsert/delete 前先快照待检查的 (page_id, digest)，防止异步期间并发新追加条目被误消费。
     let checked_entries = snapshot_pending_entries(&project_path);
+    post_snapshot();
 
     // Group full payloads by page (ApeRAG: document-scoped atomicity).
     let mut expected_by_page: HashMap<String, Vec<ExpectedChunkInput>> = HashMap::new();
@@ -2260,19 +2273,36 @@ mod tests_v2 {
             .unwrap();
         append_reconcile_pending(&pp, "page-a", "digest-initial");
 
+        let (snapshot_tx, snapshot_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let (first_batch_tx, first_batch_rx) = std::sync::mpsc::sync_channel::<()>(1);
+
         let pp_writer = pp.clone();
         let writer_handle = tokio::task::spawn_blocking(move || {
-            for i in 0..24 {
+            // 严格等待对账完成 pending 快照后再开始并发写入，避免测试启动调度抖动导致在快照前入队。
+            snapshot_rx.recv().unwrap();
+            for i in 0..12 {
+                append_reconcile_pending(&pp_writer, &format!("concurrent-{i}"), &format!("d-{i}"));
+            }
+            // 先让前半批并发条目落盘再放行对账，随后与异步扫描/消费阶段并发写入后半批。
+            let _ = first_batch_tx.send(());
+            for i in 12..24 {
                 append_reconcile_pending(&pp_writer, &format!("concurrent-{i}"), &format!("d-{i}"));
             }
         });
 
-        let report = run_startup_reconcile(pp.clone(), expected_inputs("page-a", 2, 16))
-            .await
-            .unwrap();
+        let report = run_startup_reconcile_with_post_snapshot_hook(
+            pp.clone(),
+            expected_inputs("page-a", 2, 16),
+            move || {
+                let _ = snapshot_tx.send(());
+                first_batch_rx.recv().unwrap();
+            },
+        )
+        .await
+        .unwrap();
         writer_handle.await.unwrap();
 
-        assert!(report.pending_consumed <= 1);
+        assert_eq!(report.pending_consumed, 1);
         let remaining = read_reconcile_pending(&pp);
         let remaining_pages: HashSet<String> = remaining.into_iter().map(|e| e.page_id).collect();
         assert!(!remaining_pages.contains("page-a"));
