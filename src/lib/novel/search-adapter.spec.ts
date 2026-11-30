@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { EmbeddingConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, RerankConfig } from "@/stores/wiki-store"
 
 const mocks = vi.hoisted(() => ({
   searchWiki: vi.fn(),
@@ -559,7 +559,10 @@ describe("novelMixedSearch", () => {
   })
 
   it("canon branch: returns matched line windows merged on shared path", async () => {
-    mocks.readFile.mockResolvedValueOnce("行1\n行2 关键词\n行3\n行4\n行5 关键词\n行6")
+    mocks.readFile.mockImplementation(async (path: string) => {
+      if (path === `${pp}/wiki/canon.md`) return "行1\n行2 关键词\n行3\n行4\n行5 关键词\n行6"
+      throw new Error("ENOENT")
+    })
     const results = await novelMixedSearch({ projectPath: pp, query: "关键词", includeCanon: true })
     const canon = results.filter((r) => r.type === "canon")
     // both matched windows share `${pp}/wiki/canon.md` → deduplicated into one entry
@@ -570,10 +573,13 @@ describe("novelMixedSearch", () => {
   })
 
   it("canon branch: returns empty when canon.md empty or missing", async () => {
-    mocks.readFile.mockResolvedValueOnce("   \n")
+    mocks.readFile.mockImplementation(async (path: string) => {
+      if (path === `${pp}/wiki/canon.md`) return "   \n"
+      throw new Error("ENOENT")
+    })
     const empty = await novelMixedSearch({ projectPath: pp, query: "q", includeCanon: true })
     expect(empty.some((r) => r.type === "canon")).toBe(false)
-    mocks.readFile.mockRejectedValueOnce(new Error("ENOENT"))
+    mocks.readFile.mockRejectedValue(new Error("ENOENT"))
     const missing = await novelMixedSearch({ projectPath: pp, query: "q", includeCanon: true })
     expect(missing.some((r) => r.type === "canon")).toBe(false)
   })
@@ -1079,7 +1085,10 @@ describe("searchPlot", () => {
 
   it("propagates explicit options including includeCanon true", async () => {
     mocks.searchWiki.mockResolvedValue([keywordItem()])
-    mocks.readFile.mockResolvedValueOnce("canon 内容")
+    mocks.readFile.mockImplementation(async (path: string) => {
+      if (path === `${pp}/wiki/canon.md`) return "canon 内容"
+      throw new Error("ENOENT")
+    })
     const results = await searchPlot(pp, "剑", {
       topK: 3,
       includeKeyword: true,
@@ -1842,5 +1851,105 @@ describe("K-4 冗余 Embedding 消除与 retrieveDualTrack 全选项透传", () 
     expect(results[0]!.title).toBe("第2章")
     expect(mocks.loadSnapshot).toHaveBeenCalledTimes(1)
     expect(mocks.loadSnapshot).toHaveBeenCalledWith(pp, 2)
+  })
+
+  it("W2-2: 存在持久 fts-index.json 且命中时优先消费 loadFtsIndex + searchFtsIndex（跳过 searchWiki 全量扫描）", async () => {
+    const { buildFtsIndex } = await import("./fts-index")
+    const entityPath = `${pp}/wiki/entities/玄铁剑.md`
+    const idx = buildFtsIndex([
+      { id: "玄铁剑", title: "玄铁剑", text: "玄铁剑乃百年前剑圣遗物", path: entityPath },
+    ], { now: "2026-11-30T00:00:00Z" })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === `${pp}/.niko-buddy/fts-index.json`) return JSON.stringify(idx)
+      if (p === entityPath) return "# 玄铁剑\n玄铁剑乃百年前剑圣遗物。"
+      throw new Error(`ENOENT ${p}`)
+    })
+    mocks.searchWiki.mockClear()
+
+    const results = await novelMixedSearch({
+      projectPath: pp,
+      query: "玄铁剑",
+      topK: 5,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: false,
+    })
+
+    expect(mocks.searchWiki).not.toHaveBeenCalled()
+    expect(results).toHaveLength(1)
+    expect(results[0]).toMatchObject({
+      type: "keyword",
+      path: entityPath,
+      title: "玄铁剑",
+    })
+    expect(results[0]!.snippet).toContain("玄铁剑乃百年前剑圣遗物")
+  })
+
+  it("W2-2: novelMixedSearch 与 retrieveDualTrack 将 offlineMode / rerankConfig / llmConfig 透传给 rerankCandidates", async () => {
+    mocks.searchWiki.mockResolvedValue([keywordItem()])
+    const customRerank: RerankConfig = {
+      enabled: false,
+      provider: "custom",
+      apiKey: "",
+      model: "",
+      ollamaUrl: "",
+      customEndpoint: "",
+      useMainLlm: false,
+      maxCandidates: 10,
+    }
+    const customLlm: LlmConfig = {
+      provider: "openai",
+      apiKey: "k",
+      model: "m-test",
+      ollamaUrl: "",
+      customEndpoint: "",
+      maxContextSize: 128000,
+    }
+    await novelMixedSearch({
+      projectPath: pp,
+      query: "玄铁剑",
+      topK: 4,
+      offlineMode: true,
+      rerankConfig: customRerank,
+      llmConfig: customLlm,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: false,
+    })
+    expect(mocks.rerankCandidates).toHaveBeenCalledWith(
+      "玄铁剑",
+      expect.any(Array),
+      expect.objectContaining({
+        topK: 4,
+        offlineMode: true,
+        rerankConfig: customRerank,
+        llmConfig: customLlm,
+      }),
+    )
+
+    mocks.rerankCandidates.mockClear()
+    await retrieveDualTrack({
+      projectPath: pp,
+      query: "玄铁剑",
+      topK: 6,
+      offlineMode: true,
+      rerankConfig: customRerank,
+      llmConfig: customLlm,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+    })
+    expect(mocks.rerankCandidates).toHaveBeenCalledWith(
+      "玄铁剑",
+      expect.any(Array),
+      expect.objectContaining({
+        topK: 6,
+        offlineMode: true,
+        rerankConfig: customRerank,
+        llmConfig: customLlm,
+      }),
+    )
   })
 })

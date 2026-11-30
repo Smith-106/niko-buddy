@@ -1,7 +1,11 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import { dropLegacyVectorTable } from "@/lib/embedding"
+import {
+  dropLegacyVectorTable,
+  listExpectedVectorPageIds,
+  vectorReconcilePages,
+} from "@/lib/embedding"
 import { VectorHealthCard } from "./vector-health-card"
 
 // 与项目惯例一致：返回 defaultValue 并做 {{var}} 插值，断言中文可见文案
@@ -23,6 +27,16 @@ vi.mock("@/lib/embedding", () => ({
   legacyVectorRowCount: vi.fn(async () => 0),
   triggerIdleCompaction: vi.fn(async () => ({ chunks_compacted: 1, old_fragments_cleared: 0 })),
   dropLegacyVectorTable: vi.fn(async () => {}),
+  listExpectedVectorPageIds: vi.fn(async () => []),
+  vectorReconcilePages: vi.fn(async () => ({
+    deleted_pages: [],
+    missing_pages: [],
+    unchanged_pages: [],
+    failed_pages: [],
+    drifted: 0,
+    pending_consumed: 0,
+    skipped: true,
+  })),
 }))
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({ skipped: true })) }))
 
@@ -55,6 +69,24 @@ describe("VectorHealthCard", () => {
     render(<VectorHealthCard />)
     fireEvent.click(screen.getAllByRole("button", { name: /对账校验/ })[0])
     expect(await screen.findByText(/已跳过/)).toBeTruthy()
+    expect(vectorReconcilePages).toHaveBeenCalledWith("/p/book", [], { pruneStale: true })
+  })
+
+  it("非空清单对账传递期望页 ID 并展示清理与缺失计数", async () => {
+    vi.mocked(listExpectedVectorPageIds).mockResolvedValueOnce(["ch-001", "role-a"])
+    vi.mocked(vectorReconcilePages).mockResolvedValueOnce({
+      deleted_pages: ["stale-1"],
+      missing_pages: ["role-a"],
+      unchanged_pages: ["ch-001"],
+      failed_pages: [],
+      drifted: 2,
+      pending_consumed: 0,
+      skipped: false,
+    })
+    render(<VectorHealthCard />)
+    fireEvent.click(screen.getAllByRole("button", { name: /对账校验/ })[0])
+    expect(await screen.findByText("对账完成（清理 1 页，缺失 1 页）")).toBeTruthy()
+    expect(vectorReconcilePages).toHaveBeenCalledWith("/p/book", ["ch-001", "role-a"], { pruneStale: true })
   })
 
   it("清理旧版残留：第一次确认取消 → 不删除", async () => {

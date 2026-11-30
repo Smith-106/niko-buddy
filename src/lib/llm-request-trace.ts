@@ -432,3 +432,48 @@ export function summarizeLlmCacheHitsByProvider(
   }
   return result
 }
+
+/** 会话/运行级 LLM 缓存遥测汇总（在 LlmCacheHitStats 口径上补充总量与分 provider 视图）。 */
+export interface LlmSessionCacheTelemetry extends LlmCacheHitStats {
+  /** 采样总请求数（含无 usage 回调的请求）。 */
+  totalRequests: number
+  /** 输出 token 之和。 */
+  outputTokens: number
+  /** 写入前缀缓存的 token 之和。 */
+  cacheWriteTokens: number
+  /** 真实 token 总开销（inputTokens + outputTokens）。 */
+  totalTokens: number
+  /** 按 provider 分组的命中统计。 */
+  byProvider: Record<string, LlmCacheHitStats>
+  /** 汇总时间戳（ISO 8601）。 */
+  recordedAt: string
+}
+
+/**
+ * 汇总一组请求的真实前缀缓存与 token 遥测，供深度生成与会话状态落盘使用。
+ */
+export function summarizeLlmSessionCacheTelemetry(
+  traces: LlmRequestCacheTrace[],
+  recordedAt = new Date().toISOString(),
+): LlmSessionCacheTelemetry {
+  const hitStats = summarizeLlmCacheHits(traces)
+  let outputTokens = 0
+  let cacheWriteTokens = 0
+  for (const trace of traces) {
+    if (typeof trace.outputTokens === "number" && Number.isFinite(trace.outputTokens)) {
+      outputTokens += trace.outputTokens
+    }
+    if (typeof trace.cacheWriteTokens === "number" && Number.isFinite(trace.cacheWriteTokens)) {
+      cacheWriteTokens += trace.cacheWriteTokens
+    }
+  }
+  return {
+    ...hitStats,
+    totalRequests: traces.length,
+    outputTokens,
+    cacheWriteTokens,
+    totalTokens: hitStats.inputTokens + outputTokens,
+    byProvider: summarizeLlmCacheHitsByProvider(traces),
+    recordedAt,
+  }
+}

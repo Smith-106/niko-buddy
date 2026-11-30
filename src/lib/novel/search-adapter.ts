@@ -1,11 +1,12 @@
-import { searchWiki } from "@/lib/search"
+import { searchWiki, type SearchWikiOptions } from "@/lib/search"
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { rerankCandidates } from "@/lib/rerank"
-import { type EmbeddingConfig } from "@/stores/wiki-store"
+import { type EmbeddingConfig, type LlmConfig, type RerankConfig } from "@/stores/wiki-store"
 import { loadSnapshot, listSnapshots } from "./chapter-ingest"
 import { rankByBm25, tokenizeForBm25 } from "./bm25-ranking"
+import { loadFtsIndex, searchFtsIndex } from "./fts-index"
 import { computeQueryHash, createRetrievalTrace } from "./retrieval-trace"
 import type { RetrievalSpanSink } from "./retrieval-span"
 import { applyShardRecall, type ShardRecallSpec } from "./shard-routing"
@@ -113,6 +114,12 @@ export interface NovelSearchParams {
   task?: string
   /** ISS-20260802-004: 检索图谱（测试注入或按需加载）。 */
   graph?: unknown
+  /** W2-2: 显式离线模式开关，透传下游避免读/改全局 store。 */
+  offlineMode?: boolean
+  /** W2-2: 显式重排配置，透传至 rerankCandidates 避免读全局 store。 */
+  rerankConfig?: RerankConfig
+  /** W2-2: 显式 LLM 配置，透传至 rerankCandidates 避免读全局 store。 */
+  llmConfig?: LlmConfig
 }
 
 export interface NovelSearchResult {
@@ -145,55 +152,26 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
   const promises: Promise<void>[] = []
 
   if (params.includeKeyword !== false) {
-    const pKeyword = runSearchBranch("keyword", searchWiki(pp, params.query, { includeVector: false })).then(items => {
-      // 54 号设计 ①: BM25 排序增强 (inkos/mem0 吸收)——只改顺序不改召回集,
-      // RRF 融合输入不变形; 零分文档保持原序 (rankByBm25 稳定排序)。
-      const bm25Order = rankByBm25(
-        params.query,
-        items.map((item) => ({ id: item.path, text: `${item.title ?? ""} ${item.snippet ?? ""}` })),
-      )
-      const byPath = new Map(items.map((item) => [item.path, item]))
-      const ordered = bm25Order
-        .map((r) => byPath.get(r.id))
-        .filter((item): item is NonNullable<typeof item> => item !== undefined)
-      const mapped: NovelSearchResult[] = ordered.map((item) => ({
-        type: "keyword" as const,
-        path: item.path,
-        title: item.title,
-        snippet: item.snippet ?? "",
-        relevance: item.score ?? 0,
-      }))
-      const scoped = authoritativeOnly ? filterAuthoritative(mapped) : mapped
-      results.push(...rankSourceResults(scoped.slice(0, topK)))
+    const pKeyword = runSearchBranch(
+      "keyword",
+      searchKeywordWithFtsFallback(pp, params.query, topK, branchLimit, authoritativeOnly, params.offlineMode),
+    ).then((scoped) => {
+      results.push(...rankSourceResults(scoped))
     })
     promises.push(pKeyword)
   }
 
   if (params.includeVector) {
-    const pVector = runSearchBranch("vector", runVectorSearch(pp, params.query, branchLimit, params.embCfg)).then(items => {
+    const pVector = runSearchBranch("vector", runVectorSearch(pp, params.query, branchLimit, params.embCfg, params.offlineMode)).then(items => {
       const scopedVector = authoritativeOnly ? filterAuthoritative(items).slice(0, topK) : items
       if (scopedVector.length === 0) {
-        // 54 号设计 ①: 向量失败→BM25 降级——keyword 分支未启用时补跑
-        // searchWiki+BM25 作为 lexical 兜底 (标记 keyword, 不新增 type)。
+        // 54 号设计 ①: 向量失败→BM25 降级——keyword 分支未启用时补跑 FTS / searchWiki+BM25 作为 lexical 兜底。
         if (params.includeKeyword === false) {
-          return runSearchBranch("keyword", searchWiki(pp, params.query, { includeVector: false })).then((kwItems) => {
-            const bm25Order = rankByBm25(
-              params.query,
-              kwItems.map((item) => ({ id: item.path, text: `${item.title ?? ""} ${item.snippet ?? ""}` })),
-            )
-            const byPath = new Map(kwItems.map((item) => [item.path, item]))
-            const ordered = bm25Order
-              .map((r) => byPath.get(r.id))
-              .filter((item): item is NonNullable<typeof item> => item !== undefined)
-            const mapped: NovelSearchResult[] = ordered.map((item) => ({
-              type: "keyword" as const,
-              path: item.path,
-              title: item.title,
-              snippet: item.snippet ?? "",
-              relevance: item.score ?? 0,
-            }))
-            const scopedKw = authoritativeOnly ? filterAuthoritative(mapped) : mapped
-            results.push(...rankSourceResults(scopedKw.slice(0, topK)))
+          return runSearchBranch(
+            "keyword",
+            searchKeywordWithFtsFallback(pp, params.query, topK, branchLimit, authoritativeOnly, params.offlineMode),
+          ).then((scopedKw) => {
+            results.push(...rankSourceResults(scopedKw))
           })
         }
         return
@@ -335,6 +313,9 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
     {
       topK,
       purpose: "用于小说剧情搜索，优先返回最能支撑当前剧情推进、设定一致性和记忆调用的结果。",
+      ...(params.offlineMode !== undefined ? { offlineMode: params.offlineMode } : {}),
+      ...(params.rerankConfig !== undefined ? { rerankConfig: params.rerankConfig } : {}),
+      ...(params.llmConfig !== undefined ? { llmConfig: params.llmConfig } : {}),
     },
   )
 
@@ -421,13 +402,95 @@ async function runSearchBranch<T>(label: string, promise: Promise<T>): Promise<T
  * 调用点 novelMixedSearch 一字未动；导出仅供 vector-search-parity.spec 与
  * context-engine 孪生对拍（生产调用方无需改用）。
  */
+function extractFtsSnippet(content: string, query: string): string {
+  const clean = content.replace(/\r?\n+/g, " ").trim()
+  if (!clean) return ""
+  const terms = tokenizeForBm25(query).filter((t) => t.length >= 2)
+  const lower = clean.toLowerCase()
+  for (const term of terms) {
+    const idx = lower.indexOf(term.toLowerCase())
+    if (idx !== -1) {
+      const start = Math.max(0, idx - 80)
+      const end = Math.min(clean.length, idx + 220)
+      return clean.slice(start, end)
+    }
+  }
+  return clean.slice(0, 300)
+}
+
+async function searchKeywordWithFtsFallback(
+  pp: string,
+  query: string,
+  topK: number,
+  branchLimit: number,
+  authoritativeOnly: boolean,
+  offlineMode?: boolean,
+): Promise<NovelSearchResult[]> {
+  try {
+    const ftsIndex = await loadFtsIndex(pp)
+    if (ftsIndex) {
+      const ftsHits = searchFtsIndex(ftsIndex, query, branchLimit)
+      if (ftsHits.length > 0) {
+        const mappedHits = await Promise.all(
+          ftsHits.map(async (hit): Promise<NovelSearchResult | null> => {
+            try {
+              const content = await readFile(hit.path)
+              return {
+                type: "keyword",
+                path: hit.path,
+                title: hit.title,
+                snippet: extractFtsSnippet(content, query),
+                relevance: hit.score,
+              }
+            } catch {
+              return null
+            }
+          }),
+        )
+        const validHits = mappedHits.filter((item): item is NovelSearchResult => item !== null)
+        const scopedFts = authoritativeOnly ? filterAuthoritative(validHits) : validHits
+        if (scopedFts.length > 0) {
+          return scopedFts.slice(0, topK)
+        }
+      }
+    }
+  } catch {
+    // 持久 FTS 读取或检索失败时优雅回退 searchWiki + BM25
+  }
+
+  const wikiOptions: SearchWikiOptions = offlineMode !== undefined
+    ? { includeVector: false, offlineMode }
+    : { includeVector: false }
+  const items = await searchWiki(pp, query, wikiOptions)
+  // 54 号设计 ①: BM25 排序增强 (inkos/mem0 吸收)——只改顺序不改召回集,
+  // RRF 融合输入不变形; 零分文档保持原序 (rankByBm25 稳定排序)。
+  const bm25Order = rankByBm25(
+    query,
+    items.map((item) => ({ id: item.path, text: `${item.title ?? ""} ${item.snippet ?? ""}` })),
+  )
+  const byPath = new Map(items.map((item) => [item.path, item]))
+  const ordered = bm25Order
+    .map((r) => byPath.get(r.id))
+    .filter((item): item is NonNullable<typeof item> => item !== undefined)
+  const mapped: NovelSearchResult[] = ordered.map((item) => ({
+    type: "keyword" as const,
+    path: item.path,
+    title: item.title,
+    snippet: item.snippet ?? "",
+    relevance: item.score ?? 0,
+  }))
+  const scoped = authoritativeOnly ? filterAuthoritative(mapped) : mapped
+  return scoped.slice(0, topK)
+}
+
 export async function runVectorSearch(
   pp: string,
   query: string,
   topK: number,
   embCfg?: EmbeddingConfig,
+  offlineMode?: boolean,
 ): Promise<NovelSearchResult[]> {
-  const hits = await runVectorSearchShared({ pp, query, limit: topK, embCfg, perItemGuard: true })
+  const hits = await runVectorSearchShared({ pp, query, limit: topK, embCfg, offlineMode, perItemGuard: true })
   return hits.map((hit) => ({
     type: "vector" as const,
     path: hit.path,
@@ -722,6 +785,7 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
     ...searchOptions,
     topK: params.topK ?? 8,
     includeCanon: false,
+    ...(params.offlineMode !== undefined ? { offlineMode: params.offlineMode } : {}),
   })
 
   // P1-IMP-13 (A1a / P1-N2 缺口修复): assertNoTechLeak 常驻调用 — 硬注入条目

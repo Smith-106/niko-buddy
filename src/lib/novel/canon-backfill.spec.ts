@@ -1659,4 +1659,36 @@ describe("Finding 2: 多章顺序回填与修订章重回填真实 old_edge_ids 
       useWikiStore.getState().setNovelConfig({ preWriteGateMode: prevMode })
     }
   })
+
+  it("W2-2: 提供 deps.dualWrite.upsertEntities 时同步快照人物等实体（即使无事实）", async () => {
+    const upsertEntities = vi.fn(async () => ({ ok: true, upserted: 2, maxRevision: 2 }))
+    const dualWrite: CanonDualWriteDeps = {
+      writeCanon: async () => ({ ok: true }),
+      writeLegacy: async () => ({ ok: true }),
+      queueRead: async () => "",
+      queueWrite: async () => {},
+      upsertEntities,
+    }
+    const deps = makeFsDeps(
+      {
+        1: JSON.stringify({
+          chapterNumber: 1,
+          newCanonFacts: [],
+          characters: ["林舟", "苏未晞"],
+          locations: ["青云观"],
+        }),
+      },
+      dualWrite,
+    )
+    const report = await backfillCanonHistory(deps, PROJECT, {}, 1_000)
+    expect(report.perChapter).toEqual([{ chapter: 1, status: "no-facts", factCount: 0, written: 0, queued: 0 }])
+    expect(upsertEntities).toHaveBeenCalledWith(
+      PROJECT,
+      expect.arrayContaining([
+        expect.objectContaining({ id: "character:林舟", type: "character", canonical_name: "林舟" }),
+        expect.objectContaining({ id: "character:苏未晞", type: "character", canonical_name: "苏未晞" }),
+        expect.objectContaining({ id: "location:青云观", type: "location", canonical_name: "青云观" }),
+      ]),
+    )
+  })
 })

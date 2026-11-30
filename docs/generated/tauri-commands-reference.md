@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
-> 生成时间：2026-11-29（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**150**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 生成时间：2026-11-30（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
+> 注册数：**152**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（150）
+## 注册命令（152）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -40,6 +40,7 @@
 | `canon_save_divergence_trace` | canon::commands | ✓ |
 | `canon_search` | canon::commands | ✓ |
 | `canon_supersede_edges` | canon::commands | ✓ |
+| `canon_upsert_entities` | canon::commands | ✓ |
 | `canon_auto_backup` | canon::export | ✓ |
 | `canon_export_project` | canon::export | ✓ |
 | `canon_restore_project` | canon::export | ✓ |
@@ -149,6 +150,7 @@
 | `vector_delete_page` | vectorstore | ✓ |
 | `vector_drop_legacy` | vectorstore | ✓ |
 | `vector_legacy_row_count` | vectorstore | ✓ |
+| `vector_reconcile_pages` | vectorstore | ✓ |
 | `vector_run_startup_reconcile` | vectorstore | ✓ |
 | `vector_search_chunks` | vectorstore | ✓ |
 | `vector_trigger_idle_compaction` | vectorstore | ✓ |

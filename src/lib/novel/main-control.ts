@@ -17,8 +17,9 @@ import type { AgentActivityEvent, AgentMessage, AgentRunCallbacks, AgentRunRecor
 import type { QualityToolDeps } from "@/lib/agent/tools/score-chapter"
 import type { RunChapterWorkflowFallbackContext, RunDeepChapterGeneration } from "@/lib/agent/tools/run-chapter-workflow"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
+import type { BuildContextOptions } from "./context-engine-types"
 import type { StageJournalRuntime } from "./stage-output-journal"
 import { recordModuleHit } from "./module-heat"
 import {
@@ -267,6 +268,10 @@ export interface RunMainControlOptions {
   getSkillConfig?: () => DeAiSkillConfig | null
   /** 可选：覆写项目已启用写作 Skill 列表读取；缺省自动预加载项目已启用 Skill。 */
   getUserSkills?: () => UserSkill[] | null
+  /** NEW-3：透传给虚拟工具 load_context 的小说配置。 */
+  novelConfig?: NovelConfig
+  /** NEW-3：透传给虚拟工具 load_context 的上下文构建选项。 */
+  buildContextOptions?: BuildContextOptions
   deps?: MainControlDeps
 }
 
@@ -514,6 +519,8 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   //   工具是否注册与门控是否武装从此同一个信号，不再另读全局 wiki store（两份状态可不一致）。
   // - planExecuteActive（RV-07）：透传调用方给的阶段状态。主控当前无计划确认阶段（缺省 false）；
   //   接线计划链时必须同时接线此字段，否则计划收集阶段会被错误武装。
+  const forwardedNovelMode =
+    options.novelMode ?? (options.runDeepChapterGeneration ? true : undefined)
   const requiredToolsOnce = resolveRequiredToolsOnce({
     novelMode: options.novelMode ?? Boolean(options.runDeepChapterGeneration),
     intent: options.gateIntent ?? taskRoute.intent,
@@ -550,6 +557,9 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       // 表现为「写了永远读不回」且用户无法诊断。
       getFallbackParams: resolveFallbackContext,
       llmConfig: options.llmConfig,
+      ...(forwardedNovelMode !== undefined ? { novelMode: forwardedNovelMode } : {}),
+      ...(options.novelConfig ? { novelConfig: options.novelConfig } : {}),
+      ...(options.buildContextOptions ? { buildContextOptions: options.buildContextOptions } : {}),
       mcpTools: createMainControlMcpTools(options.projectPath),
       getSkillConfig,
       getUserSkills,

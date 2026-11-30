@@ -17,6 +17,7 @@
  */
 
 import { describe, expect, it, vi } from "vitest"
+import { computeContextBudget } from "@/lib/context-budget"
 
 import {
   DEFAULT_PROMPT_PAGE_CHARS,
@@ -405,6 +406,33 @@ describe("context.inspect — includePack 返回真实完整 ContextPack", () =>
     expect(firstResult.packMetadata?.semanticNonempty.chapterContext).toBe(true)
     expect(firstResult.packMetadata?.semanticNonempty.presentFields).toContain("outline")
     expect(firstResult.packMetadata?.semanticNonempty.presentFields).not.toContain("previousChapterEnding")
+  })
+
+  it("packMetadata.contextBudget 与 computeContextBudget 口径一致并透传 contextUsage", async () => {
+    const contextUsage = {
+      memoryChars: 120,
+      retrievalChars: 1_000,
+      graphChars: 500,
+      bodyChars: 20_000,
+      otherChars: 4_000,
+      maxCtx: 128_000,
+    }
+    const cfg = makeConfig({
+      novelConfig: { ...makeConfig().novelConfig, contextTokenBudget: 32_000 },
+      llmConfig: { ...makeConfig().llmConfig, maxContextSize: 128_000 },
+    })
+    const h = harness({
+      config: cfg,
+      pack: makePack({ contextUsage }),
+    })
+    const result = await inspectContext(request({ includePack: true }), h.deps)
+    expect(result.packMetadata?.contextBudget).toEqual({
+      maxContextSize: 128_000,
+      contextTokenBudget: 32_000,
+      chapterNumber: CHAPTER.number,
+      allocated: computeContextBudget(128_000, CHAPTER.number),
+      contextUsage,
+    })
   })
 })
 
@@ -1471,13 +1499,14 @@ describe("context.prepare (runPrepareWriteContext) — P1-B1 retrievalMode & wor
       const result = await runPrepareWriteContext("/proj", { retrievalMode: "local_only" }, h.deps)
 
       expect(PREPARE_RETRIEVAL_MODES).toEqual(["local_only", "configured_network"])
-      expect(observedOffline).toEqual(["pack:true", "plan:true"])
-      // 退出后纯内存恢复，且零 localStorage 写入
+      // W2-2: 纯 DI offlineMode=true，绝不改写全局 useWikiStore.offlineMode
+      expect(observedOffline).toEqual(["pack:false", "plan:false"])
       expect(useWikiStore.getState().offlineMode).toBe(false)
       expect(setItemSpy).not.toHaveBeenCalled()
 
-      // 传给 buildContextPack 的是禁网副本，绝不修改 configAtStart 原对象
+      // 传给 buildContextPack 的是禁网副本与显式 offlineMode: true，绝不修改 configAtStart 原对象
       expect(h.calls).toHaveLength(1)
+      expect(h.calls[0]?.options.offlineMode).toBe(true)
       expect(h.calls[0]?.options.embeddingConfig?.enabled).toBe(false)
       expect(h.calls[0]?.options.rerankConfig?.enabled).toBe(false)
       expect(h.calls[0]?.options.embeddingConfig).not.toBe(config.embeddingConfig)
@@ -1496,12 +1525,13 @@ describe("context.prepare (runPrepareWriteContext) — P1-B1 retrievalMode & wor
         diskWrites: 0,
       })
 
-      // 异常路径同样在 finally 恢复 offlineMode 且零 localStorage 写入
+      // 异常路径同样零全局 store 副作用且零 localStorage 写入
       const failHarness = makePrepareHarness({
         config,
         overrides: {
-          buildContextPack: async () => {
-            expect(useWikiStore.getState().offlineMode).toBe(true)
+          buildContextPack: async (_pp, _task, _ch, buildOptions) => {
+            expect(useWikiStore.getState().offlineMode).toBe(false)
+            expect(buildOptions.offlineMode).toBe(true)
             throw new Error("模拟构建中断")
           },
         },
@@ -1544,6 +1574,7 @@ describe("context.prepare (runPrepareWriteContext) — P1-B1 retrievalMode & wor
         const result = await runPrepareWriteContext("/proj", params, h.deps)
         expect(guardCalls).toBe(0)
         expect(useWikiStore.getState().offlineMode).toBe(false)
+        expect(h.calls[0]?.options.offlineMode).toBeUndefined()
         expect(h.calls[0]?.options.embeddingConfig).toBe(config.embeddingConfig)
         expect(h.calls[0]?.options.rerankConfig).toBe(config.rerankConfig)
         expect(result.buildPolicy).toMatchObject({
@@ -1587,7 +1618,7 @@ describe("context.prepare (runPrepareWriteContext) — P1-B1 retrievalMode & wor
     expect(rerankHarness.calls).toHaveLength(0)
   })
 
-  it("4) runWithLocalOnlyRetrieval 并发引用计数与外部用户切换保护（不踩踏、不写 localStorage）", async () => {
+  it("4) runWithLocalOnlyRetrieval 为纯透传包装，并发调用绝不改写全局 offlineMode 且零 localStorage 写入", async () => {
     const setItemSpy = vi.fn()
     const storageMap = new Map<string, string>()
     vi.stubGlobal("localStorage", {
@@ -1600,56 +1631,48 @@ describe("context.prepare (runPrepareWriteContext) — P1-B1 retrievalMode & wor
     })
 
     const prevOffline = useWikiStore.getState().offlineMode
+    const storeChanges: boolean[] = []
+    const unsub = useWikiStore.subscribe((state, prev) => {
+      if (state.offlineMode !== prev.offlineMode) storeChanges.push(state.offlineMode)
+    })
     try {
-      // A. 并发重叠：先结束的任务不得过早恢复 offlineMode
+      // A. 并发重叠期间 offlineMode 始终保持初始 false（不再抢占全局 store）
       useWikiStore.setState({ offlineMode: false })
+      storeChanges.length = 0
       let releaseA!: () => void
       let releaseB!: () => void
       const waitA = new Promise<void>((r) => { releaseA = r })
       const waitB = new Promise<void>((r) => { releaseB = r })
 
       const taskA = runWithLocalOnlyRetrieval(async () => {
-        expect(useWikiStore.getState().offlineMode).toBe(true)
+        expect(useWikiStore.getState().offlineMode).toBe(false)
         await waitA
         return "A"
       })
       const taskB = runWithLocalOnlyRetrieval(async () => {
-        expect(useWikiStore.getState().offlineMode).toBe(true)
+        expect(useWikiStore.getState().offlineMode).toBe(false)
         await waitB
         return "B"
       })
       releaseA()
       expect(await taskA).toBe("A")
-      // B 仍在途，offlineMode 必须保持 true
-      expect(useWikiStore.getState().offlineMode).toBe(true)
+      expect(useWikiStore.getState().offlineMode).toBe(false)
       releaseB()
       expect(await taskB).toBe("B")
       expect(useWikiStore.getState().offlineMode).toBe(false)
+      expect(storeChanges).toEqual([])
       expect(setItemSpy).not.toHaveBeenCalled()
 
-      // B. 初始已为 offlineMode=true 时，退出后保持 true
+      // B. 初始为 offlineMode=true 时，透传不改变全局值
       useWikiStore.setState({ offlineMode: true })
+      storeChanges.length = 0
       await runWithLocalOnlyRetrieval(async () => {
         expect(useWikiStore.getState().offlineMode).toBe(true)
       })
       expect(useWikiStore.getState().offlineMode).toBe(true)
-
-      // C. 初始 offlineMode=true，期间外部切换为 false -> 退出不得覆盖回 true
-      await runWithLocalOnlyRetrieval(async () => {
-        useWikiStore.setState({ offlineMode: false })
-      })
-      expect(useWikiStore.getState().offlineMode).toBe(false)
-
-      // D. 初始 offlineMode=false，期间用户调用 setOfflineMode(true) -> 退出不得覆盖回 false
-      storageMap.set("niko-buddy-offline-mode", "0")
-      useWikiStore.setState({ offlineMode: false })
-      await runWithLocalOnlyRetrieval(async () => {
-        useWikiStore.getState().setOfflineMode(true)
-      })
-      expect(useWikiStore.getState().offlineMode).toBe(true)
-      // 仅用户显式调用 setOfflineMode 写了一次 localStorage，守卫自身未额外写盘
-      expect(setItemSpy).toHaveBeenCalledTimes(1)
+      expect(storeChanges).toEqual([])
     } finally {
+      unsub()
       useWikiStore.setState({ offlineMode: prevOffline })
       vi.unstubAllGlobals()
     }
@@ -1693,7 +1716,7 @@ describe("context.prepare (runPrepareWriteContext) — P1-B1 retrievalMode & wor
     expect(dimRes.workflowHint).toContain(`offset=${dimRes.dimension?.nextOffset}`)
   })
 
-  it("6) 并发重入 A+B 期间用户先 setOfflineMode(false) 再 setOfflineMode(true) -> 最终保留用户 true 与 storage='1'", async () => {
+  it("6) 并发重入 A+B 期间用户显式切换 setOfflineMode(true) -> 不改写不覆盖用户意图", async () => {
     const storageMap = new Map<string, string>([["niko-buddy-offline-mode", "0"]])
     vi.stubGlobal("localStorage", {
       getItem: (key: string) => (storageMap.has(key) ? storageMap.get(key)! : null),
@@ -1710,30 +1733,25 @@ describe("context.prepare (runPrepareWriteContext) — P1-B1 retrievalMode & wor
       const waitB = new Promise<void>((r) => { releaseB = r })
 
       const taskA = runWithLocalOnlyRetrieval(async () => {
-        expect(useWikiStore.getState().offlineMode).toBe(true)
+        expect(useWikiStore.getState().offlineMode).toBe(false)
         await waitA
         return "A"
       })
 
-      // 用户在 A 期间将 offlineMode 切为 false（storage="0"，memory true->false）
       useWikiStore.getState().setOfflineMode(false)
       expect(useWikiStore.getState().offlineMode).toBe(false)
 
-      // 并发调用 B 进入并再次将内存 offlineMode 拉回 true
       const taskB = runWithLocalOnlyRetrieval(async () => {
-        expect(useWikiStore.getState().offlineMode).toBe(true)
         await waitB
         return "B"
       })
 
-      // 用户在 B 期间再次切换为 true（storage="1"，内存已是 true）
       useWikiStore.getState().setOfflineMode(true)
 
       releaseA()
       releaseB()
       expect(await Promise.all([taskA, taskB])).toEqual(["A", "B"])
 
-      // 两个并发守卫全部退出后，必须尊重用户最新的 true 意图
       expect(useWikiStore.getState().offlineMode).toBe(true)
       expect(storageMap.get("niko-buddy-offline-mode")).toBe("1")
     } finally {
@@ -1759,12 +1777,11 @@ describe("context.prepare (runPrepareWriteContext) — P1-B1 retrievalMode & wor
       const waitB = new Promise<void>((r) => { releaseB = r })
 
       const taskA = runWithLocalOnlyRetrieval(async () => {
-        expect(useWikiStore.getState().offlineMode).toBe(true)
+        expect(useWikiStore.getState().offlineMode).toBe(false)
         await waitA
         return "A"
       })
 
-      // 用户先切为 true（storage="1"）
       useWikiStore.getState().setOfflineMode(true)
 
       const taskB = runWithLocalOnlyRetrieval(async () => {
@@ -1773,7 +1790,6 @@ describe("context.prepare (runPrepareWriteContext) — P1-B1 retrievalMode & wor
         return "B"
       })
 
-      // 用户再切回 false（storage="0"）
       useWikiStore.getState().setOfflineMode(false)
 
       releaseA()
@@ -1788,34 +1804,29 @@ describe("context.prepare (runPrepareWriteContext) — P1-B1 retrievalMode & wor
     }
   })
 
-  it("8) 外部 Zustand 订阅器在 setOfflineModeInMemory(true) 同步抛错时，不泄漏 refCount 且后续调用仍能正常还原 offlineMode", async () => {
+  it("8) runWithLocalOnlyRetrieval 异常原样透传，且绝不触发全局 offlineMode 变更事件", async () => {
     const prevOffline = useWikiStore.getState().offlineMode
     useWikiStore.setState({ offlineMode: false })
-
-    let shouldThrowOnce = true
-    const unsubscribeFaulty = useWikiStore.subscribe((state, prevState) => {
-      if (shouldThrowOnce && state.offlineMode && !prevState.offlineMode) {
-        shouldThrowOnce = false
-        throw new Error("external subscriber boom")
-      }
+    const listener = vi.fn()
+    const unsubscribe = useWikiStore.subscribe((state, prevState) => {
+      if (state.offlineMode !== prevState.offlineMode) listener(state.offlineMode)
     })
 
     try {
-      const fnSpy = vi.fn(async () => "never-reached")
-      await expect(runWithLocalOnlyRetrieval(fnSpy)).rejects.toThrow("external subscriber boom")
-      expect(fnSpy).not.toHaveBeenCalled()
-      // 同步抛错后 finally 必须归零 refCount 并把 offlineMode 还原回 false
+      await expect(
+        runWithLocalOnlyRetrieval(async () => {
+          throw new Error("inner retrieval boom")
+        }),
+      ).rejects.toThrow("inner retrieval boom")
+      expect(listener).not.toHaveBeenCalled()
       expect(useWikiStore.getState().offlineMode).toBe(false)
 
-      // 后续正常调用不得卡在 true，退出后完整还原回 false
-      const nextVal = await runWithLocalOnlyRetrieval(async () => {
-        expect(useWikiStore.getState().offlineMode).toBe(true)
-        return "ok"
-      })
+      const nextVal = await runWithLocalOnlyRetrieval(async () => "ok")
       expect(nextVal).toBe("ok")
+      expect(listener).not.toHaveBeenCalled()
       expect(useWikiStore.getState().offlineMode).toBe(false)
     } finally {
-      unsubscribeFaulty()
+      unsubscribe()
       useWikiStore.setState({ offlineMode: prevOffline })
     }
   })
@@ -2079,5 +2090,22 @@ describe("context.prepare (runPrepareWriteContext) — P2-B4 prepareId 5 分钟�
     expect(page2.prepareCache.hit).toBe(true)
     expect(page2.buildPolicy.retrievalMode).toBe("local_only")
     expect(h.calls).toHaveLength(1)
+  })
+
+  it("7) runPrepareWriteContext 输出 packMetadata.contextBudget（与 computeContextBudget 对齐）", async () => {
+    const h = makePrepareHarness({
+      config: makeConfig({
+        novelConfig: { ...makeConfig().novelConfig, contextTokenBudget: 24_000 },
+        llmConfig: { ...makeConfig().llmConfig, maxContextSize: 64_000 },
+      }),
+      chapters: [{ name: "第01章.md", path: "/proj/wiki/chapters/第01章.md" }],
+    })
+    const res = await runPrepareWriteContext("/proj", { targetChapter: 5 }, h.deps)
+    expect(res.packMetadata.contextBudget).toEqual({
+      maxContextSize: 64_000,
+      contextTokenBudget: 24_000,
+      chapterNumber: 5,
+      allocated: computeContextBudget(64_000, 5),
+    })
   })
 })

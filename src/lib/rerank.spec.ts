@@ -243,6 +243,22 @@ describe("rerankCandidates — 离线模式短路", () => {
     expect(mocks.streamChat).not.toHaveBeenCalled()
     expect(mocks.requestDirectRerank).not.toHaveBeenCalled()
   })
+
+  it("options.offlineMode=true 时即使全局 store offlineMode=false 也直接短路且不改写 store", async () => {
+    mocks.getState.mockReturnValue({
+      llmConfig: baseConfig,
+      rerankConfig,
+      dataVersion: 0,
+      offlineMode: false,
+    })
+    const list = [candidate("a"), candidate("b"), candidate("c")]
+    await expect(rerankCandidates("q", list, { topK: 2, offlineMode: true })).resolves.toEqual([
+      candidate("a"),
+      candidate("b"),
+    ])
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(mocks.requestDirectRerank).not.toHaveBeenCalled()
+  })
 })
 
 describe("rerankCandidates — G8 缓存容量上限 LRU 近似淘汰", () => {

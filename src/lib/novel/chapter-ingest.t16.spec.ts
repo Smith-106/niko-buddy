@@ -1114,4 +1114,22 @@ describe("ingestChapter — 提交点实源绑定与归一化消费者连接", (
     expect(result.canonOutcome).toEqual({ status: "skipped", reason: "no_facts" })
     expect(deps.writeCanon).not.toHaveBeenCalled()
   })
+
+  it("W2-2: 提供 deps.upsertEntities 时同步章节角色等实体，且无事实时仍保持 skipped/no_facts", async () => {
+    mockChapterSource(chapterContent())
+    mockLlmJsonResponse(llmSnapshotJson({ characters: ["阿宁", "沈舟"], newCanonFacts: [], beliefFacts: [], hypothesisFacts: [] }))
+    const upsertEntities = vi.fn(async () => ({ ok: true, upserted: 2, maxRevision: 4 }))
+    const deps = makeDeps({ upsertEntities })
+
+    const result = await ingestChapter(PROJECT, CHAPTER_PATH, undefined, undefined, { canonDualWriteDeps: deps })
+    expect(result.snapshot).not.toBeNull()
+    expect(result.canonOutcome).toEqual({ status: "skipped", reason: "no_facts" })
+    expect(upsertEntities).toHaveBeenCalledWith(
+      PROJECT,
+      expect.arrayContaining([
+        expect.objectContaining({ id: "character:阿宁", type: "character", canonical_name: "阿宁" }),
+        expect.objectContaining({ id: "character:沈舟", type: "character", canonical_name: "沈舟" }),
+      ]),
+    )
+  })
 })

@@ -36,9 +36,12 @@ import {
   retireAfterT5,
   loadDivergenceTrace,
   resolvePreWriteGateMode,
+  buildCanonEntitiesFromSnapshot,
+  upsertCanonEntities,
   type CanonCanonPayload,
   type CanonDualWriteDeps,
   type CanonDualWriteOp,
+  type CanonEntityUpsertInput,
   type CanonPendingRecord,
   type WriteOutcome,
 } from "./canon-dual-write"
@@ -1788,5 +1791,74 @@ describe("R2-M01 / R2-M07 写前门五项修复与 twoPhaseReconcile 自愈补�
       edge_kinds: ["world_fact"],
     })
     expect("predicates" in mixedBlankPred.filter).toBe(false)
+  })
+})
+
+describe("W2-2: canonStoreWriter entities 分支与 upsertCanonEntities / buildCanonEntitiesFromSnapshot", () => {
+  const invokeMock = vi.mocked(invoke)
+
+  beforeEach(() => {
+    invokeMock.mockReset()
+  })
+
+  it("buildCanonEntitiesFromSnapshot 抽取并去重人物/地点/势力/道具", () => {
+    const entities = buildCanonEntitiesFromSnapshot({
+      chapterNumber: 4,
+      characters: ["沈舟", " 沈舟 ", "阿宁"],
+      characterAliases: { 沈舟: ["舟哥"] },
+      characterDetails: { 沈舟: { identity: "剑客", goals: "寻剑" } },
+      locations: ["黑塔"],
+      organizations: ["苍梧盟"],
+      items: ["玄铁剑"],
+    })
+    expect(entities.map((e) => e.id)).toEqual([
+      "character:沈舟",
+      "character:阿宁",
+      "location:黑塔",
+      "faction:苍梧盟",
+      "item:玄铁剑",
+    ])
+    expect(entities[0]).toMatchObject({
+      type: "character",
+      canonical_name: "沈舟",
+      first_seen_chapter: 4,
+      wish: ["寻剑"],
+      significant_details: ["舟哥", "剑客"],
+    })
+  })
+
+  it("upsertCanonEntities 空数组跳过 IPC；非空调用 canon_upsert_entities", async () => {
+    expect(await upsertCanonEntities("P", [])).toEqual({ ok: true, upserted: 0 })
+    expect(invokeMock).not.toHaveBeenCalled()
+
+    invokeMock.mockResolvedValueOnce({ upserted: 2, max_revision: 9 })
+    const items: CanonEntityUpsertInput[] = [
+      { id: "character:林澈", type: "character", canonical_name: "林澈", first_seen_chapter: 1 },
+      { id: "location:青云观", type: "location", canonical_name: "青云观", first_seen_chapter: 1 },
+    ]
+    const okRes = await upsertCanonEntities("P\\book", items)
+    expect(okRes).toEqual({ ok: true, upserted: 2, maxRevision: 9 })
+    expect(invokeMock).toHaveBeenCalledWith("canon_upsert_entities", {
+      projectId: "P/book",
+      entities: items,
+    })
+
+    invokeMock.mockRejectedValueOnce(new Error("upsert down"))
+    const errRes = await upsertCanonEntities("P", items)
+    expect(errRes.ok).toBe(false)
+    expect(errRes.error).toContain("upsert down")
+  })
+
+  it("canonStoreWriter entities 分支转发至 canon_upsert_entities", async () => {
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 12 })
+    const items: CanonEntityUpsertInput[] = [
+      { id: "character:林澈", type: "character", canonical_name: "林澈", first_seen_chapter: 2 },
+    ]
+    const outcome = await canonStoreWriter("P\\proj", { kind: "entities", entities: items })
+    expect(outcome).toEqual({ ok: true, revision: 12 })
+    expect(invokeMock).toHaveBeenCalledWith("canon_upsert_entities", {
+      projectId: "P/proj",
+      entities: items,
+    })
   })
 })

@@ -1419,4 +1419,50 @@ describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
     expect(out.finalText).toBe("已请求写入审批，等待确认")
     expect(out.ok).toBe(false)
   })
+
+  it("W2-2: runMainControlAgent 将 novelMode 透传给 buildAgentConfig（使 headless load_context 不丢失模式标记）", async () => {
+    const agentConfig = await import("@/lib/agent/config")
+    const spy = vi.spyOn(agentConfig, "buildAgentConfig")
+    try {
+      await runMainControlAgent({
+        projectPath: "/proj",
+        wikiPath: "/proj/wiki",
+        goal: "写第3章",
+        llmConfig: LLM,
+        novelMode: true,
+        buildContextOptions: { offlineMode: true },
+        deps: { runner: fakeRunner([]), registry: new ToolRegistry() },
+      })
+      expect(spy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(String),
+        expect.any(ToolRegistry),
+        expect.objectContaining({
+          novelMode: true,
+          buildContextOptions: { offlineMode: true },
+        }),
+      )
+
+      spy.mockClear()
+      await runMainControlAgent({
+        projectPath: "/proj",
+        wikiPath: "/proj/wiki",
+        goal: "写第3章",
+        llmConfig: LLM,
+        novelMode: false,
+        runDeepChapterGeneration: vi.fn(),
+        deps: { runner: fakeRunner([]), registry: new ToolRegistry() },
+      })
+      expect(spy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(String),
+        expect.any(ToolRegistry),
+        expect.objectContaining({
+          novelMode: false,
+        }),
+      )
+    } finally {
+      spy.mockRestore()
+    }
+  })
 })

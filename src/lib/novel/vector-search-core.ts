@@ -77,6 +77,8 @@ export interface VectorSearchSharedOptions {
   limit: number
   /** 显式 embedding 配置（缺省回退 useWikiStore，两侧原语义一致）。 */
   embCfg?: EmbeddingConfig
+  /** 显式离线开关；传入时优先于全局 store，为 true 时直接返回空集。 */
+  offlineMode?: boolean
   /** 候选 wiki 子目录（声明序 = probe 优先级）。 */
   dirs?: readonly string[]
   /** id → 安全 slug（SEC-001, CWE-22 唯一路径穿越边界）。 */
@@ -101,12 +103,17 @@ export async function runVectorSearchShared(
     perItemGuard = false,
   } = options
 
+  const offlineMode = options.offlineMode ?? useWikiStore.getState().offlineMode
+  if (offlineMode) return []
+
   const embCfgResolved = embCfg ?? useWikiStore.getState().embeddingConfig
   if (!embCfgResolved.enabled || !embCfgResolved.model) return []
 
   try {
     const { searchByEmbedding } = await import("@/lib/embedding")
-    const vectorResults = await searchByEmbedding(pp, query, embCfgResolved, Math.max(limit * 2, 10))
+    const vectorResults = options.offlineMode !== undefined
+      ? await searchByEmbedding(pp, query, embCfgResolved, Math.max(limit * 2, 10), { offlineMode })
+      : await searchByEmbedding(pp, query, embCfgResolved, Math.max(limit * 2, 10))
     if (vectorResults.length === 0) return []
 
     const candidates = selectCandidates(vectorResults, limit)

@@ -294,6 +294,8 @@ export interface BuildContextOptions {
   telemetrySink?: RoutingTelemetrySink
   /** ISS-20260802-004: 重排与配方配置（缺省回退 useWikiStore.getState().rerankConfig）。 */
   rerankConfig?: RerankConfig
+  /** 显式离线开关；传入后全链路优先于全局 store offlineMode，禁止修改全局状态。 */
+  offlineMode?: boolean
 }
 
 /** 快照视图（ContextRawData.snapshots 非空收窄结果）。 */

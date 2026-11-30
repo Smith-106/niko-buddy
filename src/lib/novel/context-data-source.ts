@@ -1,6 +1,6 @@
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { ContextBudget } from "@/lib/context-budget"
-import type { EmbeddingConfig, NovelConfig, RerankConfig, RevisionFeedbackWindowConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, NovelConfig, RerankConfig, RevisionFeedbackWindowConfig } from "@/stores/wiki-store"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
 /**
@@ -65,9 +65,11 @@ export interface ContextLoadContext {
    * 供 build 内的二级加载函数（如社区摘要）复用，避免 lib 层再直读 UI store。
    */
   novelConfig?: NovelConfig
-  /** R2-W06：按需透传的 embedding / rerank 配置，避免下游检索数据源漏传回退全局 store。 */
+  /** R2-W06：按需透传的 llm / embedding / rerank 与离线模式配置，避免下游回退全局 store。 */
+  llmConfig?: LlmConfig
   embeddingConfig?: EmbeddingConfig
   rerankConfig?: RerankConfig
+  offlineMode?: boolean
   /** R2-W06：per-build 隔离会话（gaps + budget）。 */
   buildSession?: ContextBuildSession
   /**

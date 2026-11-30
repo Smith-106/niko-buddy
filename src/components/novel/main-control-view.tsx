@@ -613,6 +613,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
         wikiPath,
         goal: trimmed,
         llmConfig,
+        novelConfig,
         quality,
         runDeepChapterGeneration,
         aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),

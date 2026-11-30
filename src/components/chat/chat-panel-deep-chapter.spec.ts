@@ -274,6 +274,42 @@ describe("runDeepChapterSend", () => {
     expect(msg).toContain("CHECKPOINT_PERSIST_FAILED")
     expect(msg).toContain("进度点没能保存：disk full")
   })
+
+  it("W2-2: manualReviewRequired 与 partial 分支均透传 llmCacheTelemetry", async () => {
+    const llmCacheTelemetry = {
+      requests: 2,
+      hits: 1,
+      misses: 1,
+      hitRatePct: 50,
+      inputTokens: 600,
+      cachedInputTokens: 300,
+      savedTokens: 300,
+      savedInputPct: 50,
+      totalRequests: 2,
+      outputTokens: 120,
+      cacheWriteTokens: 0,
+      totalTokens: 720,
+      byProvider: {},
+      recordedAt: "2026-11-30T00:00:00.000Z",
+    }
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(
+      deepGenResult({ manualReviewRequired: true, retryCount: 2, llmCacheTelemetry }),
+    )
+    const first = makeCtx()
+    await runDeepChapterSend(first.ctx)
+    expect(mocks.blockDeepChapterSession).toHaveBeenCalledWith(
+      expect.objectContaining({ llmCacheTelemetry }),
+    )
+
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(
+      deepGenResult({ partial: true, manualReviewRequired: false, finalContent: "半章正文", llmCacheTelemetry }),
+    )
+    const second = makeCtx()
+    await runDeepChapterSend(second.ctx)
+    expect(mocks.pauseDeepChapterSession).toHaveBeenCalledWith(
+      expect.objectContaining({ llmCacheTelemetry }),
+    )
+  })
 })
 
 describe("多模型共识开关（模型组判空）", () => {

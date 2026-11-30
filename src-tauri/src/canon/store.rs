@@ -46,9 +46,9 @@ use lancedb::Table;
 
 // M1-1：零 IO 纯函数层已剥离至 `store_state.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 pub(crate) use super::store_state::{
-    db_path, derive_event_id, edges_batch, edges_schema, entities_batch, entities_schema,
-    episodes_batch, episodes_schema, events_batch, events_schema, meta_batch, meta_schema,
-    read_edges, read_episodes, read_events, sql_str,
+    db_path, derive_event_id, edges_batch, edges_schema, entities_batch, entities_batch_many,
+    entities_schema, episodes_batch, episodes_schema, events_batch, events_schema, meta_batch,
+    meta_schema, read_edges, read_episodes, read_events, sql_str,
 };
 
 // M14-2：确定性冲突分类（classify_conflict / intervals_overlap）已剥离至 `store_memory.rs`（fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化）。
@@ -566,6 +566,48 @@ impl CanonStore {
             .map_err(|x| format!("entities add: {x}"))?;
         self.ingest_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// 批量幂等 upsert 实体：按 id 去重（保留末次），批量 delete 后单批 add，返回写入实体数。
+    pub async fn upsert_entities(&self, entities: &[CanonEntity]) -> Result<usize, String> {
+        if entities.is_empty() {
+            return Ok(0);
+        }
+        let mut by_id: HashMap<&str, usize> = HashMap::new();
+        for (idx, ent) in entities.iter().enumerate() {
+            by_id.insert(ent.id.as_str(), idx);
+        }
+        let mut keep_indices: Vec<usize> = by_id.into_values().collect();
+        keep_indices.sort_unstable();
+        let deduped: Vec<CanonEntity> = keep_indices
+            .into_iter()
+            .map(|i| entities[i].clone())
+            .collect();
+
+        let table = self
+            .db
+            .open_table(CANON_TABLE_ENTITIES)
+            .execute()
+            .await
+            .map_err(|x| format!("open entities: {x}"))?;
+        let id_list = deduped
+            .iter()
+            .map(|e| sql_str(&e.id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        table
+            .delete(&format!("id IN ({id_list})"))
+            .await
+            .map_err(|x| format!("entities delete batch: {x}"))?;
+        let batch = entities_batch_many(&deduped)?;
+        table
+            .add(vec![batch])
+            .execute()
+            .await
+            .map_err(|x| format!("entities add batch: {x}"))?;
+        let count = deduped.len();
+        self.ingest_count.fetch_add(count as u64, Ordering::Relaxed);
+        Ok(count)
     }
 
     /// 幂等 upsert 边：先校验时态不变量并自动填充 bi-temporal `created_at`。
@@ -1717,8 +1759,8 @@ mod tests {
 
     #[test]
     fn canon_migration_definitions_sane() {
-        // v1=base（无迁移），v2/v3/v4 additive
-        assert_eq!(MIGRATIONS.len(), 3);
+        // v1=base（无迁移），v2/v3/v4/v5 additive
+        assert_eq!(MIGRATIONS.len(), 4);
         assert!(MIGRATIONS.iter().all(|m| !m.columns.is_empty()));
         // 所有列保留 null_cast_expr()；archived 列的 add_column_expr() 使用 CAST(false AS boolean)
         for m in MIGRATIONS {
@@ -2036,8 +2078,8 @@ mod tests {
         let t2 = db.open_table(CANON_TABLE_ENTITIES).execute().await.unwrap();
         let after = t2.schema().await.unwrap().fields().len();
         assert_eq!(
-            after, 10,
-            "v1(7) + archived + embedding_model + embedding_version"
+            after, 11,
+            "v1(7) + archived + embedding_model + embedding_version + fts_text"
         );
 
         // rollback → 物理回退到迁移前版本
@@ -2748,8 +2790,8 @@ mod tests {
         let edges_table = db.open_table(CANON_TABLE_EDGES).execute().await.unwrap();
         assert_eq!(
             edges_table.schema().await.unwrap().fields().len(),
-            16,
-            "v1(13) + archived + created_at + expired_at"
+            17,
+            "v1(13) + archived + created_at + expired_at + fts_text"
         );
 
         // 旧边在默认查询下保留可见（archived 由 CAST(false AS boolean) 填充且兼容 NULL）
@@ -2803,6 +2845,7 @@ mod tests {
                 Arc::new(BooleanArray::from(vec![None::<bool>])),
                 Arc::new(Int64Array::from(vec![e_null.created_at])),
                 Arc::new(Int64Array::from(vec![e_null.expired_at])),
+                Arc::new(StringArray::from(vec![None::<&str>])),
                 Arc::new(StringArray::from(vec![Some(e_null_json.as_str())])),
             ],
         )
@@ -3024,7 +3067,7 @@ mod tests {
             7
         );
 
-        // 3) 正常执行 migrate_up 成功升级至 v4，三表列数补齐
+        // 3) 正常执行 migrate_up 成功升级至 v5，三表列数补齐
         store.migrate_up(CURRENT_SCHEMA_VERSION).await.unwrap();
         assert_eq!(store.manifest().version, CURRENT_SCHEMA_VERSION);
         assert_eq!(
@@ -3037,7 +3080,7 @@ mod tests {
                 .unwrap()
                 .fields()
                 .len(),
-            10
+            11
         );
         assert_eq!(
             db.open_table(CANON_TABLE_EDGES)
@@ -3049,7 +3092,7 @@ mod tests {
                 .unwrap()
                 .fields()
                 .len(),
-            16
+            17
         );
         assert_eq!(
             db.open_table(CANON_TABLE_EPISODES)
@@ -3061,7 +3104,7 @@ mod tests {
                 .unwrap()
                 .fields()
                 .len(),
-            10
+            11
         );
     }
 

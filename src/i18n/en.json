@@ -2085,6 +2085,7 @@
           "reconcile": "Reconcile",
           "reconciling": "Reconciling…",
           "reconcileDone": "Reconcile complete",
+          "reconcileDoneStats": "Reconcile complete ({{deleted}} pruned, {{missing}} missing)",
           "reconcileSkipped": "Skipped (no index manifest yet; build the index first)",
           "drop": "Remove legacy data",
           "dropping": "Removing…",

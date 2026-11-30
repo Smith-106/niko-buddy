@@ -276,6 +276,7 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
           sessionId: novelSessionId,
           checkpoint: latestCheckpoint,
           errorMessage: `MANUAL_REVIEW_REQUIRED: retry_count=${generationResult.retryCount}`,
+          ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
         })
         sessionDebug.finalWrite = {
           status: blockedState.status,
@@ -298,6 +299,7 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
           errorMessage: hasFinalContent
             ? "写到一半的正文已留下，可以再次用「继续未完成」接着写。"
             : "模型没有返回可保存的正文。",
+          ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
         })
         sessionDebug.finalWrite = {
           status: pausedState.status,
@@ -318,6 +320,7 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
           decisionGates: generationResult.decisionGates,
           finalConsistencyReviewed: generationResult.finalConsistencyReviewed,
           ...(generationResult.dimensionResults ? { dimensionResults: generationResult.dimensionResults } : {}),
+          ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
           // Wave 5 (v2.5.0): 上下文用量快照落盘（additive，缺省不落盘）。
           contextUsage: generationResult.contextUsage,
         })

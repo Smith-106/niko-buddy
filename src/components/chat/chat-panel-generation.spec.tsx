@@ -298,6 +298,37 @@ describe("ChatPanel — 深度章节生成 (deep chapter)", () => {
     setDeepMode(false)
   })
 
+  it("W2-2: runDeepChapterGeneration 返回 llmCacheTelemetry 时透传给 completeDeepChapterSession", async () => {
+    setupDeepBase()
+    const llmCacheTelemetry = {
+      requests: 2,
+      hits: 1,
+      misses: 1,
+      hitRatePct: 50,
+      inputTokens: 1_000,
+      cachedInputTokens: 500,
+      savedTokens: 500,
+      savedInputPct: 50,
+      totalRequests: 2,
+      outputTokens: 200,
+      cacheWriteTokens: 0,
+      totalTokens: 1_200,
+      byProvider: {},
+      recordedAt: "2026-11-30T00:00:00.000Z",
+    }
+    mocks.runDeepChapterGeneration.mockImplementation(async () =>
+      deepGenResult({ llmCacheTelemetry }),
+    )
+    setConversation("conv-1")
+    renderPanel()
+    setDeepMode(true)
+    await sendText("深度写第3章")
+    expect(mocks.completeDeepChapterSession).toHaveBeenCalledWith(
+      expect.objectContaining({ llmCacheTelemetry }),
+    )
+    setDeepMode(false)
+  })
+
   it("contextUsage 标记 JSON 序列化失败（BigInt 字段）→ 降级无用量标记", async () => {
     setupDeepBase()
     mocks.runDeepChapterGeneration.mockImplementation(async () =>

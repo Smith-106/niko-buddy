@@ -25,6 +25,12 @@ vi.mock("@/commands/fs", async (importOriginal) => ({
   },
 }))
 
+const invokeMock = vi.hoisted(() => vi.fn(async () => ({ upserted: 0, max_revision: 0 })))
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: invokeMock,
+}))
+
 vi.mock("./module-heat", () => ({ recordModuleHit: () => {} }))
 
 // W-覆盖增补缝：默认正文链路（defaultProse）才调 streamChat；
@@ -520,6 +526,27 @@ describe("开书导演自动推进 · 真实落盘 persistStageArtifacts", () =>
   it("idea 等其余阶段：只存档不写实体文件", async () => {
     await persistReal(PROJECT, "idea", { title: "t", genre: "g", coreConflict: "c" })
     expect(files.size).toBe(0)
+  })
+
+  it("W2-2: character 阶段同步调用 canon_upsert_entities（失败非致命，不阻断落盘）", async () => {
+    invokeMock.mockClear()
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 3 })
+    await persistReal(PROJECT, "character", {
+      characters: [{ name: "陈默", role: "protagonist", desire: "赎身", flaw: "撒谎" }],
+    })
+    expect(invokeMock).toHaveBeenCalledWith("canon_upsert_entities", {
+      projectId: PROJECT,
+      entities: [
+        {
+          id: "character:陈默",
+          type: "character",
+          canonical_name: "陈默",
+          first_seen_chapter: 0,
+          wish: ["赎身"],
+          significant_details: ["protagonist", "缺陷：撒谎"],
+        },
+      ],
+    })
   })
 })
 

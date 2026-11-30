@@ -176,9 +176,160 @@ export interface WriteOutcome {
   gate?: "pre_write_block" | "pre_write_warn" | "pre_write_duplicate"
 }
 
+/** 写入 `canon_entities` 的实体输入结构（对齐 Rust `CanonEntity` v5）。 */
+export interface CanonEntityUpsertInput {
+  id: string
+  /** 实体类型（character / location / faction / item / ...），对应 Rust `#[serde(rename = "type")]`。 */
+  type: string
+  canonical_name: string
+  first_seen_chapter: number
+  valid_at?: number | null
+  invalid_at?: number | null
+  wish?: string[]
+  motive?: string[]
+  wma_action?: string[]
+  mckee_ghost?: string | null
+  mckee_conscious_desire?: string | null
+  mckee_unconscious_need?: string | null
+  mckee_empathy_core?: string | null
+  significant_details?: string[]
+  craft_meta?: Record<string, unknown> | null
+  archived?: boolean
+}
+
+export interface CanonEntitySnapshotInput {
+  chapterNumber: number
+  characters?: string[]
+  characterAliases?: Record<string, string[]>
+  characterDetails?: Record<string, { identity?: string; faction?: string; goals?: string; arcChange?: string }>
+  locations?: string[]
+  locationDetails?: Record<string, { region?: string; type?: string; controller?: string; hiddenInfo?: string }>
+  organizations?: string[]
+  organizationDetails?: Record<string, { leader?: string; members?: string; goals?: string; resources?: string }>
+  items?: string[]
+  itemDetails?: Record<string, { holder?: string; previousHolders?: string; abilities?: string }>
+}
+
+export interface CanonUpsertEntitiesOutcome {
+  ok: boolean
+  upserted: number
+  maxRevision?: number
+  error?: string
+}
+
+/**
+ * 从章节快照抽取标准化 `CanonEntityUpsertInput[]`（去重保序），供 `canon_upsert_entities` 入库与 FTS 建索引。
+ */
+export function buildCanonEntitiesFromSnapshot(
+  snapshot: CanonEntitySnapshotInput,
+): CanonEntityUpsertInput[] {
+  const chapter = Number.isFinite(snapshot.chapterNumber) && snapshot.chapterNumber >= 0
+    ? Math.trunc(snapshot.chapterNumber)
+    : 0
+  const byId = new Map<string, CanonEntityUpsertInput>()
+
+  const pushEntity = (
+    type: string,
+    rawName: string,
+    extra: { wish?: string[]; significant_details?: string[] } = {},
+  ): void => {
+    const name = rawName.trim()
+    if (!name) return
+    const id = `${type}:${name}`
+    if (byId.has(id)) return
+    byId.set(id, {
+      id,
+      type,
+      canonical_name: name,
+      first_seen_chapter: chapter,
+      ...(extra.wish && extra.wish.length > 0 ? { wish: extra.wish } : {}),
+      ...(extra.significant_details && extra.significant_details.length > 0
+        ? { significant_details: extra.significant_details }
+        : {}),
+    })
+  }
+
+  for (const name of snapshot.characters ?? []) {
+    const trimmed = name.trim()
+    if (!trimmed) continue
+    const detail = snapshot.characterDetails?.[trimmed] ?? snapshot.characterDetails?.[name]
+    const aliases = snapshot.characterAliases?.[trimmed] ?? snapshot.characterAliases?.[name] ?? []
+    const sigDetails = [
+      ...aliases.map((a) => a.trim()).filter(Boolean),
+      detail?.identity?.trim() ?? "",
+      detail?.faction?.trim() ?? "",
+      detail?.arcChange?.trim() ?? "",
+    ].filter(Boolean)
+    const wish = detail?.goals?.trim() ? [detail.goals.trim()] : undefined
+    pushEntity("character", trimmed, { wish, significant_details: sigDetails })
+  }
+
+  for (const loc of snapshot.locations ?? []) {
+    const trimmed = loc.trim()
+    if (!trimmed) continue
+    const detail = snapshot.locationDetails?.[trimmed] ?? snapshot.locationDetails?.[loc]
+    const sigDetails = detail
+      ? [detail.region, detail.type, detail.controller, detail.hiddenInfo]
+          .map((s) => (typeof s === "string" ? s.trim() : ""))
+          .filter(Boolean)
+      : []
+    pushEntity("location", trimmed, { significant_details: sigDetails })
+  }
+
+  for (const org of snapshot.organizations ?? []) {
+    const trimmed = org.trim()
+    if (!trimmed) continue
+    const detail = snapshot.organizationDetails?.[trimmed] ?? snapshot.organizationDetails?.[org]
+    const sigDetails = detail
+      ? [detail.leader, detail.members, detail.goals, detail.resources]
+          .map((s) => (typeof s === "string" ? s.trim() : ""))
+          .filter(Boolean)
+      : []
+    pushEntity("faction", trimmed, { significant_details: sigDetails })
+  }
+
+  for (const item of snapshot.items ?? []) {
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    const detail = snapshot.itemDetails?.[trimmed] ?? snapshot.itemDetails?.[item]
+    const sigDetails = detail
+      ? [detail.holder, detail.previousHolders, detail.abilities]
+          .map((s) => (typeof s === "string" ? s.trim() : ""))
+          .filter(Boolean)
+      : []
+    pushEntity("item", trimmed, { significant_details: sigDetails })
+  }
+
+  return [...byId.values()]
+}
+
+/**
+ * 批量 upsert `canon_entities` 并刷新 schema v5 `fts_text`。非致命捕获 IPC 异常。
+ */
+export async function upsertCanonEntities(
+  projectPath: string,
+  entities: CanonEntityUpsertInput[],
+): Promise<CanonUpsertEntitiesOutcome> {
+  if (entities.length === 0) return { ok: true, upserted: 0 }
+  try {
+    const res = await invoke<{ upserted: number; max_revision: number }>("canon_upsert_entities", {
+      projectId: normalizePath(projectPath),
+      entities,
+    })
+    return {
+      ok: true,
+      upserted: res.upserted,
+      maxRevision: res.max_revision,
+    }
+  } catch (err) {
+    return { ok: false, upserted: 0, error: toErrorMessage(err) }
+  }
+}
+
 /** 新 canon_store 写负载（与 T13 IPC 命令一一对应）。 */
 export type CanonCanonPayload =
   | { kind: "episode"; episode: Record<string, unknown> }
+  | { kind: "entities"; entities: CanonEntityUpsertInput[] }
   | { kind: "supersede"; request: Record<string, unknown> }
   | { kind: "supersede_by_digest"; request: { oldDigest: string; capChapter: number; newDigest: string; knownBy?: string[]; revealedAt?: number; causedBy?: string } }
 // 注：generic `supersede` 分支的 `request` 为 Record<string, unknown>，调用方注入的
@@ -222,6 +373,8 @@ export interface CanonDualWriteDeps {
   writeLegacyBatch?: (projectPath: string, payloads: unknown[]) => Promise<WriteOutcome[]>
   /** 写新 canon_store（默认 `canonStoreWriter`：IPC）。 */
   writeCanon: (projectPath: string, payload: CanonCanonPayload) => Promise<WriteOutcome>
+  /** 可选：同步实体到 `canon_entities` + `fts_text`（默认 `upsertCanonEntities`）。 */
+  upsertEntities?: (projectPath: string, entities: CanonEntityUpsertInput[]) => Promise<CanonUpsertEntitiesOutcome>
   /** 读待写队列原始文本（不存在/失败返回空串）。 */
   queueRead: (queuePath: string) => Promise<string>
   /** 持久化待写队列（原子写）。 */
@@ -465,6 +618,14 @@ export async function canonStoreWriter(
       const res = await invoke<{ inserted: boolean; max_revision: number }>("canon_ingest_episode", {
         projectId: projectPath,
         episode: payload.episode,
+      })
+      return { ok: true, revision: res.max_revision }
+    }
+    if (payload.kind === "entities") {
+      if (payload.entities.length === 0) return { ok: true }
+      const res = await invoke<{ upserted: number; max_revision: number }>("canon_upsert_entities", {
+        projectId: normalizePath(projectPath),
+        entities: payload.entities,
       })
       return { ok: true, revision: res.max_revision }
     }
@@ -737,6 +898,7 @@ export function defaultCanonDualWriteDeps(): CanonDualWriteDeps {
     writeLegacy: snapshotLegacyWriter,
     writeLegacyBatch: snapshotLegacyBatchWriter,
     writeCanon: canonStoreWriter,
+    upsertEntities: upsertCanonEntities,
     queueRead: async (queuePath: string): Promise<string> => {
       try {
         return await readFile(queuePath)

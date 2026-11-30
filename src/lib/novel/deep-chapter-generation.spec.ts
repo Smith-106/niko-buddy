@@ -163,6 +163,7 @@ vi.mock("./continuity-overrides-store", async () => {
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { useWikiStore, DEFAULT_NOVEL_CONFIG } from "@/stores/wiki-store"
 import type { ChatMessage, StreamCallbacks } from "@/lib/llm-client"
+import { buildLlmRequestCacheTrace } from "@/lib/llm-request-trace"
 import type { ContextPack } from "./context-engine"
 import type { NovelReviewResult } from "./review-adapter"
 import { ReviewParseError } from "./review-adapter"
@@ -6063,5 +6064,189 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
 
     expect(result.manualReviewRequired).toBe(true)
     expect(result.dimensionResults).toEqual(stage4Dims)
+  })
+
+  it("W2-2: streamChat 上报 onUsage 时按单次运行采集并汇总 llmCacheTelemetry", async () => {
+    let callIdx = 0
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async () => []),
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        const currentCall = callIdx++
+        if (currentCall === 0) {
+          callbacks.onToken("写作任务书内容")
+          callbacks.onUsage?.({ input: 200, output: 50, cachedInput: 0 })
+        } else if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(chapterText("最终去AI味正文"))
+          callbacks.onUsage?.({ input: 400, output: 100, cachedInput: 300, cacheWriteInput: 20 })
+        } else {
+          callbacks.onToken(chapterText("初稿正文内容"))
+          callbacks.onUsage?.({ input: 300, output: 80, cachedInput: 200 })
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+
+    expect(result.llmCacheTelemetry).toMatchObject({
+      totalRequests: 3,
+      requests: 3,
+      hits: 2,
+      misses: 1,
+      inputTokens: 900,
+      outputTokens: 230,
+      cachedInputTokens: 500,
+      cacheWriteTokens: 20,
+      savedTokens: 500,
+      totalTokens: 1130,
+    })
+    expect(result.llmCacheTelemetry?.hitRatePct).toBeCloseTo((2 / 3) * 100, 6)
+  })
+
+  it("W2-2: streamChat 未回调 onUsage 但全局 trace snapshot 新增记录时按增量回退汇总 llmCacheTelemetry", async () => {
+    const trace1 = buildLlmRequestCacheTrace({
+      config: llmConfig,
+      startedAt: 10,
+      finishedAt: 20,
+      usage: { inputTokens: 150, outputTokens: 40, cachedInputTokens: 100 },
+      status: "success",
+    })
+    let snapCall = 0
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async () => []),
+      getLlmRequestTraceSnapshot: vi.fn(() => {
+        snapCall += 1
+        return snapCall === 1
+          ? { requests: [], omittedRequestCount: 0 }
+          : { requests: [trace1], omittedRequestCount: 0 }
+      }),
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(chapterText("最终去AI味正文"))
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(chapterText("初稿正文内容"))
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+    expect(result.llmCacheTelemetry).toMatchObject({
+      totalRequests: 1,
+      requests: 1,
+      hits: 1,
+      inputTokens: 150,
+      outputTokens: 40,
+      cachedInputTokens: 100,
+      savedTokens: 100,
+      totalTokens: 190,
+    })
+  })
+
+  it("W2-2: 零 usage 且无全局新增 trace 时省略 llmCacheTelemetry", async () => {
+    const deps = createDeps()
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+    expect(result.llmCacheTelemetry).toBeUndefined()
+  })
+
+  it("W2-2: 全局 trace snapshot 增量含静态 review 请求且不少于本地 wrapper 时优先采用全局完整 trace（不丢评审且不重计）", async () => {
+    const globalTraces: ReturnType<typeof buildLlmRequestCacheTrace>[] = []
+    let callIdx = 0
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async () => {
+        // 模拟 reviewChapter 内部静态调用 streamChat 写入全局 trace collector（绕过 trackedDeps.streamChat）
+        globalTraces.push(
+          buildLlmRequestCacheTrace({
+            config: llmConfig,
+            startedAt: 20,
+            finishedAt: 30,
+            prefixFingerprint: "pf-review-1",
+            usage: { inputTokens: 500, outputTokens: 120, cachedInputTokens: 400 },
+            status: "success",
+          }),
+        )
+        return []
+      }),
+      getLlmRequestTraceSnapshot: vi.fn(() => ({
+        requests: [...globalTraces],
+        omittedRequestCount: 0,
+      })),
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        const currentCall = callIdx++
+        if (currentCall === 0) {
+          callbacks.onToken("写作任务书内容")
+          callbacks.onUsage?.({ input: 200, output: 50, cachedInput: 0 })
+          globalTraces.push(
+            buildLlmRequestCacheTrace({
+              config: llmConfig,
+              startedAt: 1,
+              finishedAt: 10,
+              prefixFingerprint: "pf-stage-0",
+              usage: { inputTokens: 200, outputTokens: 50, cachedInputTokens: 0 },
+              status: "success",
+            }),
+          )
+        } else if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(chapterText("最终去AI味正文"))
+        } else {
+          callbacks.onToken(chapterText("初稿正文内容"))
+          callbacks.onUsage?.({ input: 300, output: 80, cachedInput: 200 })
+          globalTraces.push(
+            buildLlmRequestCacheTrace({
+              config: llmConfig,
+              startedAt: 11,
+              finishedAt: 19,
+              prefixFingerprint: "pf-stage-1",
+              usage: { inputTokens: 300, outputTokens: 80, cachedInputTokens: 200 },
+              status: "success",
+            }),
+          )
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+
+    expect(result.llmCacheTelemetry).toMatchObject({
+      totalRequests: 3,
+      requests: 3,
+      hits: 2,
+      misses: 1,
+      inputTokens: 1_000,
+      outputTokens: 250,
+      cachedInputTokens: 600,
+      savedTokens: 600,
+      totalTokens: 1_250,
+    })
+    expect(result.llmCacheTelemetry?.byProvider?.[llmConfig.provider]?.requests).toBe(3)
+    expect(result.llmCacheTelemetry?.hitRatePct).toBeCloseTo((2 / 3) * 100, 6)
   })
 })

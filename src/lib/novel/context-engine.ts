@@ -283,6 +283,10 @@ async function buildContextPackUnlocked(
           try {
             return await buildReferenceContext(pp, task, {
               chapterNumber: context.chapterNumber,
+              ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+              ...(options.embeddingConfig !== undefined ? { embeddingConfig: options.embeddingConfig } : {}),
+              ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+              ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
             })
           } catch (error) {
             // P1-IMP-13 + R2-W06 IC-02: 显式记录 references 采源失败 gap
@@ -310,6 +314,10 @@ async function buildContextPackUnlocked(
               hardInjectCapChars: session.budget?.hardInjectionBudget.capChars,
               trustFilterEnabled: novelConfig.trustFilterEnabled,
               trustGrades: novelConfig.trustFilterEnabled ? buildTrustGradeMap(kbRoutingView as Parameters<typeof buildTrustGradeMap>[0]) : undefined,
+              ...(options.embeddingConfig !== undefined ? { embCfg: options.embeddingConfig } : {}),
+              ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+              ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+              ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
             })
           } catch (error) {
             // P1-IMP-13: 分级记录（DEGRADED — 检索路径失败，降级不注入，不终止写作）
@@ -510,8 +518,10 @@ function buildLoadContext(
     chapterNumber: chapterNumber ?? extractChapterNumberFromTask(task),
     maxContextSize: llmConfig.maxContextSize,
     novelConfig,
+    llmConfig,
     embeddingConfig: options.embeddingConfig,
     rerankConfig: options.rerankConfig,
+    ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
     buildSession: session,
     config: {
       recentSummaryWindow: novelConfig.recentSummaryWindow > 0 ? novelConfig.recentSummaryWindow : 8,

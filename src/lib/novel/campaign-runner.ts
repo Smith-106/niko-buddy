@@ -26,6 +26,8 @@
 
 import type { LlmConfig } from "@/stores/wiki-store"
 import { DEFAULT_NOVEL_CONFIG, type NovelConfig } from "@/stores/wiki-store"
+import type { LlmSessionCacheTelemetry } from "@/lib/llm-request-trace"
+import { estimateTokens } from "@/lib/token-estimator"
 import { normalizePath } from "@/lib/path-utils"
 import { recordModuleHit } from "./module-heat"
 import { createDirectory } from "@/commands/fs"
@@ -98,6 +100,10 @@ export interface CampaignChapterResult {
   reviewResults: NovelReviewResult[]
   revised: boolean
   wordCount: number
+  /** W2-2: 真实 token 开销（来自 genResult.llmCacheTelemetry.totalTokens）。 */
+  tokenCost?: number
+  /** W2-2: 本章深成运行采集的 LLM 前缀缓存遥测汇总。 */
+  llmCacheTelemetry?: LlmSessionCacheTelemetry
   status: "ready" | "failed" | "blocked" | "partial"
   error?: string
   /**
@@ -234,6 +240,36 @@ function stageLatencyMs(t0: number): number {
  */
 function campaignPartial(status: CampaignChapterResult["status"], skipped?: boolean): boolean {
   return !(status === "ready" && !skipped)
+}
+
+function buildCampaignChapterStageMetric(
+  chapterNumber: number,
+  result: CampaignChapterResult,
+  startedAtMs: number,
+) {
+  const telemetry = result.llmCacheTelemetry
+  const realTokenCost =
+    typeof result.tokenCost === "number" && Number.isFinite(result.tokenCost) && result.tokenCost > 0
+      ? result.tokenCost
+      : undefined
+  const tokenCost = realTokenCost ?? (result.content ? estimateTokens(result.content) : 0)
+  return {
+    stage: "campaign:chapter" as const,
+    chapterId: `chapter-${String(chapterNumber).padStart(3, "0")}`,
+    tokenCost,
+    ...(telemetry
+      ? {
+          inputTokens: telemetry.inputTokens,
+          outputTokens: telemetry.outputTokens,
+          cachedInputTokens: telemetry.cachedInputTokens,
+          cacheHitRatePct: telemetry.hitRatePct,
+          savedTokens: telemetry.savedTokens,
+        }
+      : {}),
+    latencyMs: stageLatencyMs(startedAtMs),
+    partial: campaignPartial(result.status, result.skipped),
+    timestamp: new Date().toISOString(),
+  }
 }
 
 function describeCruisePause(chapter: CampaignChapterResult): string {
@@ -463,6 +499,13 @@ export async function runAutonomousDraftCampaign(
         }
       }
 
+      const realTokenCost =
+        genResult.llmCacheTelemetry
+        && Number.isFinite(genResult.llmCacheTelemetry.totalTokens)
+        && genResult.llmCacheTelemetry.totalTokens > 0
+          ? genResult.llmCacheTelemetry.totalTokens
+          : undefined
+
       return {
         chapterNumber: currentChapterNum,
         content: finalTxt,
@@ -473,6 +516,8 @@ export async function runAutonomousDraftCampaign(
         reviewResults: genResult.reviewResults,
         revised: genResult.revised,
         wordCount: words,
+        ...(realTokenCost !== undefined ? { tokenCost: realTokenCost } : {}),
+        ...(genResult.llmCacheTelemetry ? { llmCacheTelemetry: genResult.llmCacheTelemetry } : {}),
         status: attemptStatus,
         autoAccepted: isAutoAccepted,
         autoIngested: isAutoIngested,
@@ -544,14 +589,10 @@ export async function runAutonomousDraftCampaign(
             stageMetricRecorded = true
             try {
               if (typeof appendStageMetric === "function") {
-                await appendStageMetric(pp, {
-                  stage: "campaign:chapter",
-                  chapterId: `chapter-${String(currentChapterNum).padStart(3, "0")}`,
-                  tokenCost: retryResult.wordCount,
-                  latencyMs: stageLatencyMs(chapterT0),
-                  partial: campaignPartial(retryResult.status, retryResult.skipped),
-                  timestamp: new Date().toISOString(),
-                })
+                await appendStageMetric(
+                  pp,
+                  buildCampaignChapterStageMetric(currentChapterNum, retryResult, chapterT0),
+                )
               }
             } catch {
               /* non-fatal: telemetry never blocks cruise */
@@ -583,14 +624,10 @@ export async function runAutonomousDraftCampaign(
             stageMetricRecorded = true
             try {
               if (typeof appendStageMetric === "function") {
-                await appendStageMetric(pp, {
-                  stage: "campaign:chapter",
-                  chapterId: `chapter-${String(currentChapterNum).padStart(3, "0")}`,
-                  tokenCost: skippedResult.wordCount,
-                  latencyMs: stageLatencyMs(chapterT0),
-                  partial: campaignPartial(skippedResult.status, skippedResult.skipped),
-                  timestamp: new Date().toISOString(),
-                })
+                await appendStageMetric(
+                  pp,
+                  buildCampaignChapterStageMetric(currentChapterNum, skippedResult, chapterT0),
+                )
               }
             } catch {
               /* non-fatal: telemetry never blocks cruise */
@@ -628,14 +665,10 @@ export async function runAutonomousDraftCampaign(
           stageMetricRecorded = true
           try {
             if (typeof appendStageMetric === "function") {
-              await appendStageMetric(pp, {
-                stage: "campaign:chapter",
-                chapterId: `chapter-${String(currentChapterNum).padStart(3, "0")}`,
-                tokenCost: activeResult.wordCount,
-                latencyMs: stageLatencyMs(chapterT0),
-                partial: campaignPartial(activeResult.status, activeResult.skipped),
-                timestamp: new Date().toISOString(),
-              })
+              await appendStageMetric(
+                pp,
+                buildCampaignChapterStageMetric(currentChapterNum, activeResult, chapterT0),
+              )
             }
           } catch {
             /* non-fatal: telemetry never blocks cruise */
@@ -648,14 +681,10 @@ export async function runAutonomousDraftCampaign(
       if (!stageMetricRecorded) {
         try {
           if (typeof appendStageMetric === "function") {
-            await appendStageMetric(pp, {
-              stage: "campaign:chapter",
-              chapterId: `chapter-${String(currentChapterNum).padStart(3, "0")}`,
-              tokenCost: activeResult.wordCount,
-              latencyMs: stageLatencyMs(chapterT0),
-              partial: campaignPartial(activeResult.status, activeResult.skipped),
-              timestamp: new Date().toISOString(),
-            })
+            await appendStageMetric(
+              pp,
+              buildCampaignChapterStageMetric(currentChapterNum, activeResult, chapterT0),
+            )
           }
         } catch {
           /* non-fatal: telemetry never blocks cruise */
@@ -723,14 +752,10 @@ export async function runAutonomousDraftCampaign(
       // R3：catch failed 终局 1 条（wordCount=0，partial:true；吞错永不阻断主链）
       try {
         if (typeof appendStageMetric === "function") {
-          await appendStageMetric(pp, {
-            stage: "campaign:chapter",
-            chapterId: `chapter-${String(currentChapterNum).padStart(3, "0")}`,
-            tokenCost: failedResult.wordCount,
-            latencyMs: stageLatencyMs(chapterT0),
-            partial: campaignPartial(failedResult.status, failedResult.skipped),
-            timestamp: new Date().toISOString(),
-          })
+          await appendStageMetric(
+            pp,
+            buildCampaignChapterStageMetric(currentChapterNum, failedResult, chapterT0),
+          )
         }
       } catch {
         /* non-fatal: telemetry never blocks cruise */

@@ -42,6 +42,7 @@ import {
 import { validateWorldBlueprint, type WorldBlueprintSeed } from "./world-blueprint"
 import type { StageJournalRuntime } from "./stage-output-journal"
 import { recordModuleHit } from "./module-heat"
+import { upsertCanonEntities, type CanonEntityUpsertInput } from "./canon-dual-write"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
@@ -129,8 +130,31 @@ export async function persistStageArtifacts(
 ): Promise<void> {
   if (stage === "character") {
     const characters = (output as DirectorStageOutputMap["character"]).characters
+    const entities: CanonEntityUpsertInput[] = []
     for (const entry of characters) {
       await upsertCharacterEntity(projectPath, entry)
+      const trimmedName = entry.name.trim()
+      if (trimmedName) {
+        const details = [
+          entry.role?.trim() ?? "",
+          entry.flaw?.trim() ? `缺陷：${entry.flaw.trim()}` : "",
+        ].filter(Boolean)
+        entities.push({
+          id: `character:${trimmedName}`,
+          type: "character",
+          canonical_name: trimmedName,
+          first_seen_chapter: 0,
+          ...(entry.desire?.trim() ? { wish: [entry.desire.trim()] } : {}),
+          ...(details.length > 0 ? { significant_details: details } : {}),
+        })
+      }
+    }
+    if (entities.length > 0) {
+      try {
+        await upsertCanonEntities(projectPath, entities)
+      } catch {
+        // 非致命：导演阶段实体同步失败不阻断落盘
+      }
     }
     return
   }

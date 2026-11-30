@@ -18,6 +18,7 @@ import type {
 } from "./deep-chapter-generation"
 import type { NovelReviewResult } from "./review-adapter"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
+import type { LlmSessionCacheTelemetry } from "@/lib/llm-request-trace"
 import {
   markReviewQueued,
   markWriteReady,
@@ -188,6 +189,10 @@ export interface NovelSessionStatus {
    */
   stage_metrics?: StageMetricEntry[]
   /**
+   * W2-2: 会话级真实 LLM 前缀缓存与 token 遥测汇总（additive-optional）。
+   */
+  llm_cache_telemetry?: LlmSessionCacheTelemetry
+  /**
    * Wave B: write/review split job state (additive). Review never blocks write.
    * Lives on status.json sole truth-source — not a second session file.
    */
@@ -297,6 +302,11 @@ export interface StageMetricEntry {
    */
   stage: "scene_breakdown" | (string & {})
   tokenCost?: number
+  inputTokens?: number
+  outputTokens?: number
+  cachedInputTokens?: number
+  cacheHitRatePct?: number
+  savedTokens?: number
   latencyMs?: number
   partial?: boolean
   chapterId?: string
@@ -362,12 +372,16 @@ interface CompleteDeepChapterSessionInput extends DeepChapterSessionInput {
   finalConsistencyReviewed?: boolean
   /** W2-1: 最终结果透传的六维评审映射（优先于 checkpoint/base）。 */
   dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
+  /** W2-2: 最终结果透传的真实 LLM 前缀缓存遥测汇总。 */
+  llmCacheTelemetry?: LlmSessionCacheTelemetry
 }
 
 interface PauseDeepChapterSessionInput extends DeepChapterSessionInput {
   sessionId: string
   checkpoint?: DeepChapterGenerationResumeCheckpoint
   errorMessage: string
+  /** W2-2: 暂停/阻塞阶段透传的真实 LLM 前缀缓存遥测汇总。 */
+  llmCacheTelemetry?: LlmSessionCacheTelemetry
 }
 
 interface DraftDecisionInput extends DeepChapterSessionInput {
@@ -774,6 +788,7 @@ export function buildNextStatus(
     evidence_refs?: string[]
     dimension_results?: NovelSessionStatus["dimension_results"]
     stage_metrics?: StageMetricEntry[]
+    llm_cache_telemetry?: NovelSessionStatus["llm_cache_telemetry"]
     review_job?: NovelSessionStatus["review_job"]
     chase_debt?: NovelSessionStatus["chase_debt"]
     de_ai_batch?: NovelSessionStatus["de_ai_batch"]
@@ -816,6 +831,9 @@ export function buildNextStatus(
   const stageMetrics = "stage_metrics" in overrides
     ? overrides.stage_metrics
     : base.stage_metrics
+  const llmCacheTelemetry = "llm_cache_telemetry" in overrides
+    ? overrides.llm_cache_telemetry
+    : base.llm_cache_telemetry
   const reviewJob = "review_job" in overrides
     ? overrides.review_job
     : base.review_job
@@ -875,6 +893,7 @@ export function buildNextStatus(
     evidence_refs: evidenceRefs,
     dimension_results: dimensionResults,
     stage_metrics: stageMetrics,
+    ...(llmCacheTelemetry !== undefined ? { llm_cache_telemetry: llmCacheTelemetry } : {}),
     review_job: reviewJob,
     chase_debt: chaseDebt,
     de_ai_batch: deAiBatch,
@@ -1368,6 +1387,24 @@ const novelSessionStatusLoadSchema = z
           .passthrough(),
       )
       .optional(),
+    llm_cache_telemetry: z
+      .object({
+        requests: z.number().finite().nonnegative().optional(),
+        hits: z.number().finite().nonnegative().optional(),
+        misses: z.number().finite().nonnegative().optional(),
+        hitRatePct: z.number().finite().nonnegative().optional(),
+        inputTokens: z.number().finite().nonnegative().optional(),
+        cachedInputTokens: z.number().finite().nonnegative().optional(),
+        savedTokens: z.number().finite().nonnegative().optional(),
+        savedInputPct: z.number().finite().nonnegative().optional(),
+        totalRequests: z.number().finite().nonnegative().optional(),
+        outputTokens: z.number().finite().nonnegative().optional(),
+        cacheWriteTokens: z.number().finite().nonnegative().optional(),
+        totalTokens: z.number().finite().nonnegative().optional(),
+        recordedAt: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
     book_completed: z.boolean().optional(),
   })
   .passthrough()
@@ -1799,6 +1836,7 @@ async function completeDeepChapterSessionWithinLock(
     // yielded undefined and the checkpoint's 6-dim map was dropped on
     // completion — F-003 twin-path omission, now twin-safe via helper).
     dimension_results: resolveDimensionResults(input.checkpoint, base, input.dimensionResults),
+    ...(input.llmCacheTelemetry ? { llm_cache_telemetry: input.llmCacheTelemetry } : {}),
     // Wave B: write ready + review queued (never blocks write/accept).
     review_job: markWriteReadyThenQueueReview(
       base.review_job,
@@ -1870,6 +1908,7 @@ async function pauseDeepChapterSessionWithinLock(
     // DC-2: 6-dim review map via centralized helper (was ARCH-006 twin fix,
     // now twin-safe — cannot be omitted by a future lifecycle function).
     dimension_results: resolveDimensionResults(input.checkpoint, base),
+    ...(input.llmCacheTelemetry ? { llm_cache_telemetry: input.llmCacheTelemetry } : {}),
   })
   await persistCheckpointBaseWithinLock(input.projectPath, input.sessionId, next, undefined, draftFiles)
   return next
@@ -1963,6 +2002,7 @@ async function blockDeepChapterSessionWithinLock(
     evidence_refs: mergeEvidenceRefs(...base.evidence_refs, draftPath),
     // DC-2: 6-dim review map via centralized helper (was ARCH-006 twin fix).
     dimension_results: resolveDimensionResults(input.checkpoint, base),
+    ...(input.llmCacheTelemetry ? { llm_cache_telemetry: input.llmCacheTelemetry } : {}),
   })
   await persistCheckpointBaseWithinLock(input.projectPath, input.sessionId, next, undefined, draftFiles)
   return next

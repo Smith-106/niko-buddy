@@ -18,6 +18,7 @@ import {
   isLlmRequestCacheTrace,
   summarizeLlmCacheHits,
   summarizeLlmCacheHitsByProvider,
+  summarizeLlmSessionCacheTelemetry,
 } from "./llm-request-trace"
 import type { LlmConfig } from "@/stores/wiki-store"
 describe("llm-request-trace.ts smoke", () => {
@@ -411,5 +412,66 @@ describe("TASK-002: 隐式前缀描述器与 antigravity-cli 退场约束", () =
         status: "success",
       }),
     ).toBe(false)
+  })
+
+  it("summarizeLlmSessionCacheTelemetry 汇总命中/未命中/无usage请求与分 provider 遥测", () => {
+    const traces = [
+      buildLlmRequestCacheTrace({
+        config: { ...mkConfig("anthropic"), model: "claude-sonnet" },
+        startedAt: 100,
+        finishedAt: 200,
+        usage: { inputTokens: 1_000, outputTokens: 200, cachedInputTokens: 800, cacheWriteInputTokens: 150 },
+        status: "success",
+      }),
+      buildLlmRequestCacheTrace({
+        config: { ...mkConfig("openai"), model: "gpt-4o" },
+        startedAt: 300,
+        finishedAt: 400,
+        usage: { inputTokens: 500, outputTokens: 100, cachedInputTokens: 0 },
+        status: "success",
+      }),
+      buildLlmRequestCacheTrace({
+        config: { ...mkConfig("openai"), model: "gpt-4o" },
+        startedAt: 500,
+        finishedAt: 600,
+        status: "error",
+      }),
+    ]
+    const summary = summarizeLlmSessionCacheTelemetry(traces, "2026-11-30T00:00:00.000Z")
+    expect(summary).toMatchObject({
+      totalRequests: 3,
+      requests: 2,
+      hits: 1,
+      misses: 1,
+      hitRatePct: 50,
+      inputTokens: 1_500,
+      outputTokens: 300,
+      cachedInputTokens: 800,
+      cacheWriteTokens: 150,
+      savedTokens: 800,
+      totalTokens: 1_800,
+      recordedAt: "2026-11-30T00:00:00.000Z",
+    })
+    expect(summary.savedInputPct).toBeCloseTo((800 / 1_500) * 100, 6)
+    expect(summary.byProvider.anthropic?.hits).toBe(1)
+    expect(summary.byProvider.openai?.misses).toBe(1)
+
+    const empty = summarizeLlmSessionCacheTelemetry([], "2026-11-30T00:00:00.000Z")
+    expect(empty).toMatchObject({
+      totalRequests: 0,
+      requests: 0,
+      hits: 0,
+      misses: 0,
+      hitRatePct: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+      savedTokens: 0,
+      savedInputPct: 0,
+      totalTokens: 0,
+      byProvider: {},
+      recordedAt: "2026-11-30T00:00:00.000Z",
+    })
   })
 })

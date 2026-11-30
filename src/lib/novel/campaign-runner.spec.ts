@@ -15,6 +15,7 @@ import { readFrontmatterTitle } from "./chapter-typography"
 import { computeCheckpointDigest } from "./checkpoint-digest"
 import { buildDecisionGates } from "./deep-chapter-decision-gates"
 import type { DeepChapterGenerationResult } from "./deep-chapter-generation"
+import type { LlmSessionCacheTelemetry } from "@/lib/llm-request-trace"
 import type { NovelReviewResult } from "./review-adapter"
 
 const mockLlmConfig: LlmConfig = {
@@ -1942,5 +1943,61 @@ describe("campaign-runner 覆盖率增补第二轮：绑定无视点回退", () 
     expect(ch2Call.dismantlingReferenceDirective).toContain("第一章重跑后门控全绿正文")
     // R3 指标不因 retry 走公共后置路径而双写：2 章严格 2 条
     expect(mocks.appendStageMetric).toHaveBeenCalledTimes(2)
+  })
+
+  it("W2-2: 转发 genResult.llmCacheTelemetry 到 CampaignChapterResult.tokenCost 与 appendStageMetric", async () => {
+    const telemetry: LlmSessionCacheTelemetry = {
+      requests: 3,
+      hits: 2,
+      misses: 1,
+      hitRatePct: (2 / 3) * 100,
+      inputTokens: 900,
+      cachedInputTokens: 600,
+      savedTokens: 600,
+      savedInputPct: (600 / 900) * 100,
+      totalRequests: 3,
+      outputTokens: 300,
+      cacheWriteTokens: 50,
+      totalTokens: 1_200,
+      byProvider: {},
+      recordedAt: "2026-11-30T00:00:00.000Z",
+    }
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce({
+      finalContent: "第一章带缓存遥测正文",
+      taskBrief: "brief1",
+      draftContent: "draft1",
+      reviewResults: [],
+      revised: false,
+      decisionGates: buildDecisionGates([], 0),
+      finalConsistencyReviewed: true,
+      manualReviewRequired: false,
+      retryCount: 0,
+      partial: false,
+      partialReason: null,
+      llmCacheTelemetry: telemetry,
+    })
+
+    const report = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 1,
+      llmConfig: mockLlmConfig,
+      buildChapterRequest: async () => "写第1章",
+    })
+
+    expect(report.results[0].tokenCost).toBe(1_200)
+    expect(report.results[0].llmCacheTelemetry).toEqual(telemetry)
+    expect(mocks.appendStageMetric).toHaveBeenCalledWith(
+      "/mock/project",
+      expect.objectContaining({
+        stage: "campaign:chapter",
+        chapterId: "chapter-001",
+        tokenCost: 1_200,
+        inputTokens: 900,
+        outputTokens: 300,
+        cachedInputTokens: 600,
+        savedTokens: 600,
+      }),
+    )
   })
 })

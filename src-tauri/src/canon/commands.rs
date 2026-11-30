@@ -51,7 +51,7 @@ use crate::canon::search_scoring::{FusedResult, SearchConfig};
 use crate::canon::store::CanonStore;
 #[cfg(test)]
 use crate::canon::types::{CanonEdge, EdgeKind};
-use crate::canon::types::{CanonEdgeFilter, CanonEpisode, SupersedeRequest};
+use crate::canon::types::{CanonEdgeFilter, CanonEntity, CanonEpisode, SupersedeRequest};
 
 // M9-3: 响应 DTO + `*_impl` 已剥离至 `commands_core.rs`
 // (fs_archive: 新文件 + 回引，外部 import 面零变化)。
@@ -59,9 +59,9 @@ pub(crate) use super::commands_core::{
     canon_facts_known_by_impl, canon_get_revision_impl, canon_ingest_episode_impl,
     canon_load_divergence_trace_impl, canon_query_batch_impl, canon_query_episodes_impl,
     canon_query_impl, canon_save_divergence_trace_impl, canon_search_impl,
-    canon_supersede_edges_impl, CanonFactsKnownByResponse, CanonQueryBatchResponse,
-    CanonQueryEpisodesResponse, CanonQueryResponse, CanonSearchHit, CanonSearchResponse,
-    CanonSupersedeResponse, CanonWriteResponse,
+    canon_supersede_edges_impl, canon_upsert_entities_impl, CanonFactsKnownByResponse,
+    CanonQueryBatchResponse, CanonQueryEpisodesResponse, CanonQueryResponse, CanonSearchHit,
+    CanonSearchResponse, CanonSupersedeResponse, CanonUpsertEntitiesResponse, CanonWriteResponse,
 };
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -432,6 +432,15 @@ impl CanonCommandState {
 // ──────────────────────────────────────────────────────────────────────────
 // `#[tauri::command]` 包装（首参 project_id 进签名；JS 侧 camelCase = projectId）
 // ──────────────────────────────────────────────────────────────────────────
+
+#[tauri::command]
+pub async fn canon_upsert_entities(
+    state: State<'_, CanonCommandState>,
+    project_id: String,
+    entities: Vec<CanonEntity>,
+) -> Result<CanonUpsertEntitiesResponse, String> {
+    canon_upsert_entities_impl(state.inner(), project_id, entities).await
+}
 
 #[tauri::command]
 pub async fn canon_query(
@@ -1773,5 +1782,201 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(limited.hits.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn canon_upsert_entities_indexes_cjk_fts_and_enforces_f13_isolation() {
+        let dir = tmp_project();
+        let pid = dir.to_string_lossy().to_string();
+        let state = CanonCommandState::default();
+
+        let mut e1 = CanonEntity::new("ent-lin", "character", "林渊", 1);
+        e1.wish = vec!["追查玄剑宗失踪长老".into()];
+        e1.craft_meta = Some(serde_json::json!({ "aliases": ["阿渊", "青莲剑客"] }));
+        let mut e2 = CanonEntity::new("ent-loc", "location", "藏经阁", 2);
+        e2.significant_details = vec!["封印古剑剑鞘".into()];
+
+        let write = canon_upsert_entities_impl(&state, pid.clone(), vec![e1, e2])
+            .await
+            .unwrap();
+        assert_eq!(write.upserted, 2);
+        assert_eq!(write.max_revision, 1);
+
+        // 3 字 / 2 字 / alias / 单字 CJK 经 fts_text Tantivy 分词召回
+        for q in ["玄剑宗", "青莲剑客", "剑"] {
+            let resp = canon_search_impl(&state, pid.clone(), q.into(), None, None, None, Some(10))
+                .await
+                .unwrap();
+            assert!(
+                !resp.hits.is_empty(),
+                "v5 fts_text 应召回查询 `{q}`"
+            );
+        }
+
+        // F-13 隔离：v5 edge 的 known_by / digest 绝不进入 fts_text，搜索敏感词必返回空
+        let store = CanonStore::open(&pid).await.unwrap();
+        let mut edge_f13 = edge("edge-secret", Some(2), None, &["pov_secret_keeper"]);
+        edge_f13.predicate = "guards".into();
+        edge_f13.target_id = "玄铁剑".into();
+        edge_f13.digest = "digest_never_searchable".into();
+        store.upsert_edge(edge_f13).await.unwrap();
+
+        for leaked_q in ["pov_secret_keeper", "digest_never_searchable"] {
+            let leak_resp = canon_search_impl(
+                &state,
+                pid.clone(),
+                leaked_q.into(),
+                None,
+                None,
+                None,
+                Some(10),
+            )
+            .await
+            .unwrap();
+            assert!(
+                leak_resp.hits.is_empty(),
+                "F-13 敏感词 `{leaked_q}` 禁止经 FTS/LIKE 召回: {:?}",
+                leak_resp.hits
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn canon_search_recalls_both_v5_and_legacy_v4_null_fts_rows_without_f13_leak() {
+        use crate::canon::search::CanonSearch;
+        use crate::canon::store_state::{edges_schema, entities_schema, opt_str};
+        use crate::canon::types::{CANON_TABLE_EDGES, CANON_TABLE_ENTITIES};
+        use arrow_array::{
+            BooleanArray, Float32Array, Int32Array, Int64Array, RecordBatch, StringArray,
+        };
+        use std::sync::Arc;
+
+        let dir = tmp_project();
+        let pid = dir.to_string_lossy().to_string();
+        let state = CanonCommandState::default();
+
+        // 1. 写入带 fts_text 的 v5 新行
+        let mut v5_ent = CanonEntity::new("ent-v5", "character", "玄剑宗新弟子", 1);
+        v5_ent.wish = vec!["修行青莲剑诀".into()];
+        canon_upsert_entities_impl(&state, pid.clone(), vec![v5_ent])
+            .await
+            .unwrap();
+
+        // 2. 向真实 LanceDB 表直接写入 fts_text = NULL 的模拟 v4 迁移遗留行
+        let search = CanonSearch::open(&pid).await.unwrap();
+        let ent_table = search
+            .connection()
+            .open_table(CANON_TABLE_ENTITIES)
+            .execute()
+            .await
+            .unwrap();
+        let mut legacy_ent = CanonEntity::new("ent-v4-null", "character", "玄剑宗遗留长老", 2);
+        legacy_ent.wish = vec!["守护秘阁".into()];
+        let legacy_ent_data = serde_json::to_string(&legacy_ent).unwrap();
+        let legacy_ent_batch = RecordBatch::try_new(
+            entities_schema(),
+            vec![
+                Arc::new(StringArray::from(vec![Some(legacy_ent.id.as_str())])),
+                Arc::new(StringArray::from(vec![Some(legacy_ent.entity_type.as_str())])),
+                Arc::new(StringArray::from(vec![Some(
+                    legacy_ent.canonical_name.as_str(),
+                )])),
+                Arc::new(Int32Array::from(vec![Some(legacy_ent.first_seen_chapter)])),
+                Arc::new(Int32Array::from(vec![legacy_ent.valid_at])),
+                Arc::new(Int32Array::from(vec![legacy_ent.invalid_at])),
+                Arc::new(BooleanArray::from(vec![Some(legacy_ent.archived)])),
+                Arc::new(StringArray::from(vec![opt_str(&legacy_ent.embedding_model)])),
+                Arc::new(StringArray::from(vec![opt_str(&legacy_ent.embedding_version)])),
+                Arc::new(StringArray::from(vec![None::<&str>])),
+                Arc::new(StringArray::from(vec![Some(legacy_ent_data.as_str())])),
+            ],
+        )
+        .unwrap();
+        ent_table.add(vec![legacy_ent_batch]).execute().await.unwrap();
+
+        // 3. 向 edges 表写入 fts_text = NULL 且包含敏感 known_by / digest 的遗留边
+        let edge_table = search
+            .connection()
+            .open_table(CANON_TABLE_EDGES)
+            .execute()
+            .await
+            .unwrap();
+        let mut legacy_edge = edge(
+            "edge-v4-null",
+            Some(2),
+            None,
+            &["legacy_secret_pov"],
+        );
+        legacy_edge.source_id = "ent-v4-null".into();
+        legacy_edge.predicate = "belongs_to".into();
+        legacy_edge.target_id = "玄剑宗".into();
+        legacy_edge.digest = "legacy_secret_digest".into();
+        let legacy_edge_data = serde_json::to_string(&legacy_edge).unwrap();
+        let legacy_edge_batch = RecordBatch::try_new(
+            edges_schema(),
+            vec![
+                Arc::new(StringArray::from(vec![Some(legacy_edge.id.as_str())])),
+                Arc::new(StringArray::from(vec![Some(legacy_edge.source_id.as_str())])),
+                Arc::new(StringArray::from(vec![Some(legacy_edge.target_id.as_str())])),
+                Arc::new(StringArray::from(vec![Some(legacy_edge.predicate.as_str())])),
+                Arc::new(StringArray::from(vec![Some(legacy_edge.edge_kind.as_str())])),
+                Arc::new(Int32Array::from(vec![legacy_edge.valid_at])),
+                Arc::new(Int32Array::from(vec![legacy_edge.invalid_at])),
+                Arc::new(Int32Array::from(vec![legacy_edge.reference_time])),
+                Arc::new(Int32Array::from(vec![legacy_edge.revealed_at])),
+                Arc::new(Float32Array::from(vec![legacy_edge.confidence])),
+                Arc::new(Int32Array::from(vec![legacy_edge.source_chapter])),
+                Arc::new(StringArray::from(vec![Some(legacy_edge.digest.as_str())])),
+                Arc::new(BooleanArray::from(vec![Some(legacy_edge.archived)])),
+                Arc::new(Int64Array::from(vec![legacy_edge.created_at])),
+                Arc::new(Int64Array::from(vec![legacy_edge.expired_at])),
+                Arc::new(StringArray::from(vec![None::<&str>])),
+                Arc::new(StringArray::from(vec![Some(legacy_edge_data.as_str())])),
+            ],
+        )
+        .unwrap();
+        edge_table
+            .add(vec![legacy_edge_batch])
+            .execute()
+            .await
+            .unwrap();
+
+        // 搜索「玄剑宗」：v5 与 v4 NULL 行必须同时被召回，不得静默漏召
+        let resp = canon_search_impl(&state, pid.clone(), "玄剑宗".into(), None, None, None, Some(10))
+            .await
+            .unwrap();
+        let ids: Vec<&str> = resp.hits.iter().map(|h| h.id.as_str()).collect();
+        assert!(
+            ids.contains(&"ent-v5"),
+            "mixed table should still recall v5 row: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"ent-v4-null"),
+            "mixed table should also recall legacy v4 fts_text IS NULL row: {ids:?}"
+        );
+        assert!(
+            ids.contains(&"edge-v4-null"),
+            "mixed table should also recall legacy v4 edge row on safe fields: {ids:?}"
+        );
+
+        // 搜索遗留行敏感字段：必须被 row_matches_safe_fts 拦下
+        for leaked_q in ["legacy_secret_pov", "legacy_secret_digest"] {
+            let leak = canon_search_impl(
+                &state,
+                pid.clone(),
+                leaked_q.into(),
+                None,
+                None,
+                None,
+                Some(10),
+            )
+            .await
+            .unwrap();
+            assert!(
+                leak.hits.is_empty(),
+                "legacy fts_text IS NULL row must never leak `{leaked_q}`: {:?}",
+                leak.hits
+            );
+        }
     }
 }

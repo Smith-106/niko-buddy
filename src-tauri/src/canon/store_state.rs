@@ -26,8 +26,237 @@ pub(crate) fn sql_str(s: &str) -> String {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// arrow schema（full current = v3；create_table 直接建满）
+// arrow schema（full current = v5；create_table 直接建满）
 // ──────────────────────────────────────────────────────────────────────────
+
+fn is_cjk_char(c: char) -> bool {
+    matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}')
+}
+
+fn push_unique_token(tokens: &mut Vec<String>, seen: &mut std::collections::HashSet<String>, tok: String) {
+    if !tok.is_empty() && seen.insert(tok.clone()) {
+        tokens.push(tok);
+    }
+}
+
+/// FTS 索引分词：对 CJK 连续串输出 unigram + bigram，对 ASCII/数字连续串输出小写词元。
+pub(crate) fn tokenize_fts_cjk(raw: &str) -> String {
+    let mut tokens = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cjk_buf: Vec<char> = Vec::new();
+    let mut ascii_buf = String::new();
+
+    let flush_cjk = |buf: &mut Vec<char>,
+                     out: &mut Vec<String>,
+                     seen: &mut std::collections::HashSet<String>| {
+        if buf.is_empty() {
+            return;
+        }
+        for &ch in buf.iter() {
+            push_unique_token(out, seen, ch.to_string());
+        }
+        for pair in buf.windows(2) {
+            let mut bigram = String::with_capacity(pair[0].len_utf8() + pair[1].len_utf8());
+            bigram.push(pair[0]);
+            bigram.push(pair[1]);
+            push_unique_token(out, seen, bigram);
+        }
+        buf.clear();
+    };
+
+    let flush_ascii = |buf: &mut String,
+                       out: &mut Vec<String>,
+                       seen: &mut std::collections::HashSet<String>| {
+        if !buf.is_empty() {
+            push_unique_token(out, seen, std::mem::take(buf));
+        }
+    };
+
+    for ch in raw.chars() {
+        if is_cjk_char(ch) {
+            flush_ascii(&mut ascii_buf, &mut tokens, &mut seen);
+            cjk_buf.push(ch);
+        } else if ch.is_ascii_alphanumeric() {
+            flush_cjk(&mut cjk_buf, &mut tokens, &mut seen);
+            ascii_buf.push(ch.to_ascii_lowercase());
+        } else {
+            flush_cjk(&mut cjk_buf, &mut tokens, &mut seen);
+            flush_ascii(&mut ascii_buf, &mut tokens, &mut seen);
+        }
+    }
+    flush_cjk(&mut cjk_buf, &mut tokens, &mut seen);
+    flush_ascii(&mut ascii_buf, &mut tokens, &mut seen);
+
+    tokens.join(" ")
+}
+
+/// FTS 查询分词：长度 >= 2 的 CJK 连续串输出 bigram（保相邻精度），单字 CJK 输出 unigram，ASCII 输出小写词元。
+pub(crate) fn tokenize_fts_query(raw: &str) -> String {
+    let mut tokens = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cjk_buf: Vec<char> = Vec::new();
+    let mut ascii_buf = String::new();
+
+    let flush_cjk = |buf: &mut Vec<char>,
+                     out: &mut Vec<String>,
+                     seen: &mut std::collections::HashSet<String>| {
+        if buf.is_empty() {
+            return;
+        }
+        if buf.len() == 1 {
+            push_unique_token(out, seen, buf[0].to_string());
+        } else {
+            for pair in buf.windows(2) {
+                let mut bigram = String::with_capacity(pair[0].len_utf8() + pair[1].len_utf8());
+                bigram.push(pair[0]);
+                bigram.push(pair[1]);
+                push_unique_token(out, seen, bigram);
+            }
+        }
+        buf.clear();
+    };
+
+    let flush_ascii = |buf: &mut String,
+                       out: &mut Vec<String>,
+                       seen: &mut std::collections::HashSet<String>| {
+        if !buf.is_empty() {
+            push_unique_token(out, seen, std::mem::take(buf));
+        }
+    };
+
+    for ch in raw.chars() {
+        if is_cjk_char(ch) {
+            flush_ascii(&mut ascii_buf, &mut tokens, &mut seen);
+            cjk_buf.push(ch);
+        } else if ch.is_ascii_alphanumeric() {
+            flush_cjk(&mut cjk_buf, &mut tokens, &mut seen);
+            ascii_buf.push(ch.to_ascii_lowercase());
+        } else {
+            flush_cjk(&mut cjk_buf, &mut tokens, &mut seen);
+            flush_ascii(&mut ascii_buf, &mut tokens, &mut seen);
+        }
+    }
+    flush_cjk(&mut cjk_buf, &mut tokens, &mut seen);
+    flush_ascii(&mut ascii_buf, &mut tokens, &mut seen);
+
+    if tokens.is_empty() {
+        raw.trim().to_ascii_lowercase()
+    } else {
+        tokens.join(" ")
+    }
+}
+
+fn collect_json_strings_safe(val: &serde_json::Value, out: &mut Vec<String>) {
+    match val {
+        serde_json::Value::String(s) => {
+            let trimmed = s.trim();
+            if !trimmed.is_empty() {
+                out.push(trimmed.to_string());
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                collect_json_strings_safe(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (k, v) in map {
+                if matches!(
+                    k.as_str(),
+                    "id" | "digest" | "known_by" | "embedding_model" | "embedding_version"
+                ) {
+                    continue;
+                }
+                collect_json_strings_safe(v, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn push_non_empty(parts: &mut Vec<String>, value: &str) {
+    let trimmed = value.trim();
+    if !trimmed.is_empty() {
+        parts.push(trimmed.to_string());
+    }
+}
+
+pub(crate) fn entity_fts_text(e: &CanonEntity) -> String {
+    let mut parts = Vec::new();
+    push_non_empty(&mut parts, &e.canonical_name);
+    push_non_empty(&mut parts, &e.entity_type);
+    for s in &e.wish {
+        push_non_empty(&mut parts, s);
+    }
+    for s in &e.motive {
+        push_non_empty(&mut parts, s);
+    }
+    for s in &e.wma_action {
+        push_non_empty(&mut parts, s);
+    }
+    if let Some(s) = e.mckee_ghost.as_deref() {
+        push_non_empty(&mut parts, s);
+    }
+    if let Some(s) = e.mckee_conscious_desire.as_deref() {
+        push_non_empty(&mut parts, s);
+    }
+    if let Some(s) = e.mckee_unconscious_need.as_deref() {
+        push_non_empty(&mut parts, s);
+    }
+    if let Some(s) = e.mckee_empathy_core.as_deref() {
+        push_non_empty(&mut parts, s);
+    }
+    if let Some(stage) = e.arc_stage {
+        push_non_empty(&mut parts, stage.as_str());
+    }
+    if let Some(v) = e.arc_fundamentals.as_ref() {
+        collect_json_strings_safe(v, &mut parts);
+    }
+    for s in &e.significant_details {
+        push_non_empty(&mut parts, s);
+    }
+    for v in &e.visible_actions {
+        collect_json_strings_safe(v, &mut parts);
+    }
+    if let Some(meta) = e.craft_meta.as_ref() {
+        collect_json_strings_safe(meta, &mut parts);
+    }
+    tokenize_fts_cjk(&parts.join(" "))
+}
+
+pub(crate) fn edge_fts_text(e: &CanonEdge) -> String {
+    // F-13: 绝不索引 known_by / digest / id
+    let mut parts = Vec::new();
+    push_non_empty(&mut parts, &e.source_id);
+    push_non_empty(&mut parts, &e.predicate);
+    push_non_empty(&mut parts, &e.target_id);
+    push_non_empty(&mut parts, e.edge_kind.as_str());
+    if let Some(s) = e.beat_label.as_deref() {
+        push_non_empty(&mut parts, s);
+    }
+    if let Some(s) = e.hook_type.as_deref() {
+        push_non_empty(&mut parts, s);
+    }
+    tokenize_fts_cjk(&parts.join(" "))
+}
+
+pub(crate) fn episode_fts_text(e: &CanonEpisode) -> String {
+    // 绝不索引 digest / id
+    let mut parts = Vec::new();
+    push_non_empty(&mut parts, &e.summary);
+    push_non_empty(&mut parts, &e.entity_id);
+    push_non_empty(&mut parts, &e.narrative_stage);
+    if let Some(s) = e.hook_type.as_deref() {
+        push_non_empty(&mut parts, s);
+    }
+    for beat in &e.beat_hits {
+        push_non_empty(&mut parts, &beat.beat_type);
+    }
+    if let Some(meta) = e.craft_meta.as_ref() {
+        collect_json_strings_safe(meta, &mut parts);
+    }
+    tokenize_fts_cjk(&parts.join(" "))
+}
 
 pub(crate) fn entities_schema() -> SchemaRef {
     Arc::new(Schema::new(vec![
@@ -40,6 +269,7 @@ pub(crate) fn entities_schema() -> SchemaRef {
         Field::new("archived", DataType::Boolean, true),
         Field::new("embedding_model", DataType::Utf8, true),
         Field::new("embedding_version", DataType::Utf8, true),
+        Field::new("fts_text", DataType::Utf8, true),
         Field::new("data", DataType::Utf8, false),
     ]))
 }
@@ -61,6 +291,7 @@ pub(crate) fn edges_schema() -> SchemaRef {
         Field::new("archived", DataType::Boolean, true),
         Field::new("created_at", DataType::Int64, true),
         Field::new("expired_at", DataType::Int64, true),
+        Field::new("fts_text", DataType::Utf8, true),
         Field::new("data", DataType::Utf8, false),
     ]))
 }
@@ -76,6 +307,7 @@ pub(crate) fn episodes_schema() -> SchemaRef {
         Field::new("archived", DataType::Boolean, true),
         Field::new("embedding_model", DataType::Utf8, true),
         Field::new("embedding_version", DataType::Utf8, true),
+        Field::new("fts_text", DataType::Utf8, true),
         Field::new("data", DataType::Utf8, false),
     ]))
 }
@@ -88,7 +320,7 @@ pub(crate) fn meta_schema() -> SchemaRef {
 }
 
 // ──────────────────────────────────────────────────────────────────────────
-// 行 → arrow RecordBatch（1 行；upsert 用）
+// 行 → arrow RecordBatch（upsert 用）
 // ──────────────────────────────────────────────────────────────────────────
 
 pub(crate) fn opt_str(s: &Option<String>) -> Option<&str> {
@@ -96,21 +328,57 @@ pub(crate) fn opt_str(s: &Option<String>) -> Option<&str> {
 }
 
 pub(crate) fn entities_batch(e: &CanonEntity) -> Result<RecordBatch, String> {
+    entities_batch_many(std::slice::from_ref(e))
+}
+
+pub(crate) fn entities_batch_many(entities: &[CanonEntity]) -> Result<RecordBatch, String> {
     let schema = entities_schema();
-    let data = serde_json::to_string(e).map_err(|x| format!("serde: {x}"))?;
+    let mut ids = Vec::with_capacity(entities.len());
+    let mut entity_types = Vec::with_capacity(entities.len());
+    let mut canonical_names = Vec::with_capacity(entities.len());
+    let mut first_seen = Vec::with_capacity(entities.len());
+    let mut valid_at = Vec::with_capacity(entities.len());
+    let mut invalid_at = Vec::with_capacity(entities.len());
+    let mut archived = Vec::with_capacity(entities.len());
+    let mut emb_models: Vec<Option<&str>> = Vec::with_capacity(entities.len());
+    let mut emb_versions: Vec<Option<&str>> = Vec::with_capacity(entities.len());
+    let mut fts_texts = Vec::with_capacity(entities.len());
+    let mut datas = Vec::with_capacity(entities.len());
+
+    for e in entities {
+        let data = serde_json::to_string(e).map_err(|x| format!("serde: {x}"))?;
+        let fts = entity_fts_text(e);
+        ids.push(Some(e.id.as_str()));
+        entity_types.push(Some(e.entity_type.as_str()));
+        canonical_names.push(Some(e.canonical_name.as_str()));
+        first_seen.push(Some(e.first_seen_chapter));
+        valid_at.push(e.valid_at);
+        invalid_at.push(e.invalid_at);
+        archived.push(Some(e.archived));
+        emb_models.push(opt_str(&e.embedding_model));
+        emb_versions.push(opt_str(&e.embedding_version));
+        fts_texts.push(fts);
+        datas.push(data);
+    }
+
     RecordBatch::try_new(
         schema,
         vec![
-            Arc::new(StringArray::from(vec![Some(e.id.as_str())])),
-            Arc::new(StringArray::from(vec![Some(e.entity_type.as_str())])),
-            Arc::new(StringArray::from(vec![Some(e.canonical_name.as_str())])),
-            Arc::new(Int32Array::from(vec![Some(e.first_seen_chapter)])),
-            Arc::new(Int32Array::from(vec![e.valid_at])),
-            Arc::new(Int32Array::from(vec![e.invalid_at])),
-            Arc::new(BooleanArray::from(vec![Some(e.archived)])),
-            Arc::new(StringArray::from(vec![opt_str(&e.embedding_model)])),
-            Arc::new(StringArray::from(vec![opt_str(&e.embedding_version)])),
-            Arc::new(StringArray::from(vec![Some(data.as_str())])),
+            Arc::new(StringArray::from(ids)),
+            Arc::new(StringArray::from(entity_types)),
+            Arc::new(StringArray::from(canonical_names)),
+            Arc::new(Int32Array::from(first_seen)),
+            Arc::new(Int32Array::from(valid_at)),
+            Arc::new(Int32Array::from(invalid_at)),
+            Arc::new(BooleanArray::from(archived)),
+            Arc::new(StringArray::from(emb_models)),
+            Arc::new(StringArray::from(emb_versions)),
+            Arc::new(StringArray::from(
+                fts_texts.iter().map(|s| Some(s.as_str())).collect::<Vec<_>>(),
+            )),
+            Arc::new(StringArray::from(
+                datas.iter().map(|s| Some(s.as_str())).collect::<Vec<_>>(),
+            )),
         ],
     )
     .map_err(|e| format!("batch: {e}"))
@@ -118,6 +386,7 @@ pub(crate) fn entities_batch(e: &CanonEntity) -> Result<RecordBatch, String> {
 
 pub(crate) fn edges_batch(e: &CanonEdge) -> Result<RecordBatch, String> {
     let schema = edges_schema();
+    let fts = edge_fts_text(e);
     let data = serde_json::to_string(e).map_err(|x| format!("serde: {x}"))?;
     RecordBatch::try_new(
         schema,
@@ -137,6 +406,7 @@ pub(crate) fn edges_batch(e: &CanonEdge) -> Result<RecordBatch, String> {
             Arc::new(BooleanArray::from(vec![Some(e.archived)])),
             Arc::new(Int64Array::from(vec![e.created_at])),
             Arc::new(Int64Array::from(vec![e.expired_at])),
+            Arc::new(StringArray::from(vec![Some(fts.as_str())])),
             Arc::new(StringArray::from(vec![Some(data.as_str())])),
         ],
     )
@@ -145,6 +415,7 @@ pub(crate) fn edges_batch(e: &CanonEdge) -> Result<RecordBatch, String> {
 
 pub(crate) fn episodes_batch(e: &CanonEpisode) -> Result<RecordBatch, String> {
     let schema = episodes_schema();
+    let fts = episode_fts_text(e);
     let data = serde_json::to_string(e).map_err(|x| format!("serde: {x}"))?;
     RecordBatch::try_new(
         schema,
@@ -158,6 +429,7 @@ pub(crate) fn episodes_batch(e: &CanonEpisode) -> Result<RecordBatch, String> {
             Arc::new(BooleanArray::from(vec![Some(e.archived)])),
             Arc::new(StringArray::from(vec![opt_str(&e.embedding_model)])),
             Arc::new(StringArray::from(vec![opt_str(&e.embedding_version)])),
+            Arc::new(StringArray::from(vec![Some(fts.as_str())])),
             Arc::new(StringArray::from(vec![Some(data.as_str())])),
         ],
     )

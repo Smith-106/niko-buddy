@@ -36,7 +36,7 @@ import {
 import { computeContextBudget } from "@/lib/context-budget"
 import { rerankActiveEntitiesByTemporalFacts, type TemporalFact } from "./temporal-memory"
 import { DEFAULT_REVISION_FEEDBACK_WINDOW_CONFIG } from "./revision-feedback"
-import { DEFAULT_NOVEL_CONFIG, useWikiStore, type LlmConfig, type NovelConfig, type EmbeddingConfig } from "@/stores/wiki-store"
+import { DEFAULT_NOVEL_CONFIG, useWikiStore, type LlmConfig, type NovelConfig, type EmbeddingConfig, type RerankConfig } from "@/stores/wiki-store"
 import i18n from "@/i18n"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import type { ReferenceContextResult } from "@/lib/reference/search"
@@ -3955,5 +3955,57 @@ describe("TASK-004 伏笔持久化接线、book-rules 注入与 styleExemplars �
     expect(styleIdx).toBeGreaterThan(-1)
     expect(exemplarIdx).toBeGreaterThan(styleIdx)
     expect(voiceIdx).toBeGreaterThan(exemplarIdx)
+  })
+
+  it("W2-2: buildContextPack 将 offlineMode / embeddingConfig / rerankConfig / llmConfig 透传至 references 与 hardInject", async () => {
+    const refCalls: Array<ReferenceContextOptions | undefined> = []
+    const dualCalls: Array<Record<string, unknown>> = []
+    buildReferenceContextStub.impl = async (_pp, _task, opts) => {
+      refCalls.push(opts)
+      return { text: "REF", truncated: false, omittedSections: 0, cause: "ok" }
+    }
+    retrieveDualTrackStub.impl = async (...args: unknown[]) => {
+      dualCalls.push(args[0] as Record<string, unknown>)
+      return {
+        hardInject: [],
+        ranked: [],
+        gaps: [],
+        usage: { hardInjectChars: 0, capChars: 3072, ratio: 0, truncatedCount: 0 },
+      }
+    }
+    const embeddingConfig = mkEmbeddingConfig(false, "")
+    const rerankConfig = {
+      enabled: false,
+      provider: "custom",
+      apiKey: "",
+      model: "",
+      ollamaUrl: "",
+      customEndpoint: "",
+      useMainLlm: false,
+    } as RerankConfig
+    const llmConfig = mkLlmConfig(128000)
+
+    await buildContextPack("/p", "第3章 @林墨 出场", 3, {
+      novelConfig: mkNovelConfig({ referenceEnabled: true, hardInjectEnabled: true }),
+      embeddingConfig,
+      rerankConfig,
+      llmConfig,
+      offlineMode: true,
+    })
+
+    expect(refCalls).toHaveLength(1)
+    expect(refCalls[0]).toMatchObject({
+      offlineMode: true,
+      embeddingConfig,
+      rerankConfig,
+      llmConfig,
+    })
+    expect(dualCalls).toHaveLength(1)
+    expect(dualCalls[0]).toMatchObject({
+      offlineMode: true,
+      embCfg: embeddingConfig,
+      rerankConfig,
+      llmConfig,
+    })
   })
 })

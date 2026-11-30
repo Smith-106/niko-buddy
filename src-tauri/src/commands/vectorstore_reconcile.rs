@@ -163,6 +163,70 @@ pub(crate) fn chunk_input_to_upsert(c: &ExpectedChunkInput) -> ChunkUpsertInput 
     }
 }
 
+/// Pure page-level reconciliation plan produced by [`reconcile_page_ids`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PageReconcilePlan {
+    /// Pages present on disk whose page_id is expected or exempt.
+    pub unchanged_pages: Vec<String>,
+    /// Stale non-exempt pages present on disk but absent from `expected_page_ids`.
+    pub to_delete_pages: Vec<String>,
+    /// Expected pages absent from the vector table (TS caller should re-embed).
+    pub missing_pages: Vec<String>,
+}
+
+/// Result of one [`super::vectorstore::run_page_reconcile`] execution.
+/// Provides lightweight stale deletion + drift detection without re-embedding.
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PageReconcileReport {
+    pub deleted_pages: Vec<String>,
+    pub missing_pages: Vec<String>,
+    pub unchanged_pages: Vec<String>,
+    pub failed_pages: Vec<String>,
+    pub drifted: usize,
+    pub pending_consumed: usize,
+    pub skipped: bool,
+}
+
+/// Pure page-level reconciliation helper.
+///
+/// Exempt pages (`RECONCILE_EXEMPT_PAGE_PREFIXES`) are never marked stale even
+/// when absent from `expected_page_ids`, mirroring [`reconcile_chunks`].
+pub fn reconcile_page_ids(
+    expected_page_ids: &[String],
+    actual_page_ids: &std::collections::HashSet<String>,
+) -> PageReconcilePlan {
+    let expected_set: std::collections::BTreeSet<&str> = expected_page_ids
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut actual_sorted: Vec<&str> = actual_page_ids
+        .iter()
+        .map(String::as_str)
+        .filter(|s| !s.is_empty())
+        .collect();
+    actual_sorted.sort_unstable();
+    actual_sorted.dedup();
+
+    let mut plan = PageReconcilePlan::default();
+    for page_id in actual_sorted {
+        if expected_set.contains(page_id) || is_reconcile_exempt_page(page_id) {
+            plan.unchanged_pages.push(page_id.to_string());
+        } else {
+            plan.to_delete_pages.push(page_id.to_string());
+        }
+    }
+
+    for &page_id in &expected_set {
+        if !actual_page_ids.contains(page_id) {
+            plan.missing_pages.push(page_id.to_string());
+        }
+    }
+
+    plan
+}
+
 /// Result of one `run_startup_reconcile` execution. Serialized back to the
 /// frontend so the rebuild command's tail call can surface the outcome.
 #[derive(Debug, Clone, Default, Serialize)]

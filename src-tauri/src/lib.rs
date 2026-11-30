@@ -291,6 +291,7 @@ pub fn run() {
             commands::vectorstore::vector_legacy_row_count,
             commands::vectorstore::vector_drop_legacy,
             commands::vectorstore::vector_run_startup_reconcile,
+            commands::vectorstore::vector_reconcile_pages,
             commands::vectorstore::vector_trigger_idle_compaction,
             commands::claude_cli::claude_cli_detect,
             commands::antigravity_cli::antigravity_cli_detect,
@@ -357,6 +358,7 @@ pub fn run() {
             canon::commands::canon_save_divergence_trace,
             canon::commands::canon_load_divergence_trace,
             canon::commands::canon_search,
+            canon::commands::canon_upsert_entities,
             commands::web_fetch::safe_fetch_web_page,
         ])
         .on_window_event(|window, event| {

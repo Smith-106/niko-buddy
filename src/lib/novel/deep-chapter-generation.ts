@@ -1,5 +1,12 @@
 import type { LlmConfig } from "@/stores/wiki-store"
-import { streamChat, isRequestCancelledError, setMetricsFilePath, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
+import { streamChat, getLlmRequestTraceSnapshot, isRequestCancelledError, setMetricsFilePath, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
+import {
+  LlmRequestTraceCollector,
+  buildLlmRequestCacheTrace,
+  summarizeLlmSessionCacheTelemetry,
+  type LlmRequestTraceStatus,
+  type LlmSessionCacheTelemetry,
+} from "@/lib/llm-request-trace"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { logger, setLogTraceId, toErrorMessage } from "@/lib/utils"
 import { resolveTaskExtraPrompt } from "./task-customization"
@@ -189,6 +196,8 @@ export interface DeepChapterGenerationResult {
    * → 完成页不渲染 ring。
    */
   contextUsage?: import("../context-usage").ContextUsage
+  /** W2-2: 本次生成运行采集并汇总的真实 LLM 前缀缓存与 token 遥测。 */
+  llmCacheTelemetry?: LlmSessionCacheTelemetry
 }
 
 export type DeepChapterDecisionGateKey = "consistency" | "anti_ai" | "quality"
@@ -266,6 +275,8 @@ export interface DeepChapterGenerationDeps {
    * 写入口）。缺省 → 生产 fs 账本；测试注入内存实现，非致命失败不影响正文。
    */
   gateEvidence?: ChapterGateEvidenceDeps
+  /** W2-2: 进程级请求缓存追踪快照注入点（测试可桩换；缺省使用 DEFAULT 中的实现）。 */
+  getLlmRequestTraceSnapshot?: typeof getLlmRequestTraceSnapshot
 }
 
 /**
@@ -285,6 +296,7 @@ export const DEFAULT_DEEP_CHAPTER_DEPS: DeepChapterGenerationDeps = {
   reviewChapter,
   runSixDimensionReview,
   streamChat,
+  getLlmRequestTraceSnapshot,
 }
 
 
@@ -463,6 +475,109 @@ export async function runDeepChapterGeneration(
   const runTraceId = `ch${input.chapterNumber ?? "?"}`
   setMetricsTraceId(runTraceId)
   setLogTraceId(runTraceId)
+  const snapFn = deps.getLlmRequestTraceSnapshot
+  const beforeSnap = typeof snapFn === "function" ? snapFn() : null
+  const beforeGlobalTotal = beforeSnap ? beforeSnap.omittedRequestCount + beforeSnap.requests.length : 0
+  const runTraceCollector = new LlmRequestTraceCollector()
+  const trackedDeps: DeepChapterGenerationDeps = {
+    ...deps,
+    streamChat: async (config, messages, streamCallbacks, chatSignal, requestOverrides) => {
+      const startedAt = Date.now()
+      let firstResponseAt: number | undefined
+      let inputTokens: number | undefined
+      let outputTokens: number | undefined
+      let cachedInputTokens: number | undefined
+      let cacheWriteInputTokens: number | undefined
+      let status: LlmRequestTraceStatus = "success"
+      const wrappedCallbacks: StreamCallbacks = {
+        ...streamCallbacks,
+        onToken: (token) => {
+          if (firstResponseAt === undefined) firstResponseAt = Date.now()
+          streamCallbacks.onToken(token)
+        },
+        onReasoningToken: streamCallbacks.onReasoningToken
+          ? (token) => {
+              if (firstResponseAt === undefined) firstResponseAt = Date.now()
+              streamCallbacks.onReasoningToken?.(token)
+            }
+          : undefined,
+        onUsage: (usage) => {
+          if (Number.isFinite(usage.input) && usage.input >= 0) {
+            inputTokens = Math.max(inputTokens ?? 0, usage.input)
+          }
+          if (Number.isFinite(usage.output) && usage.output >= 0) {
+            outputTokens = Math.max(outputTokens ?? 0, usage.output)
+          }
+          if (usage.cachedInput !== undefined && Number.isFinite(usage.cachedInput) && usage.cachedInput >= 0) {
+            cachedInputTokens = Math.max(cachedInputTokens ?? 0, usage.cachedInput)
+          }
+          if (usage.cacheWriteInput !== undefined && Number.isFinite(usage.cacheWriteInput) && usage.cacheWriteInput >= 0) {
+            cacheWriteInputTokens = Math.max(cacheWriteInputTokens ?? 0, usage.cacheWriteInput)
+          }
+          streamCallbacks.onUsage?.(usage)
+        },
+        onError: (err) => {
+          status = isRequestCancelledError(err) ? "cancelled" : "error"
+          streamCallbacks.onError(err)
+        },
+      }
+      try {
+        await deps.streamChat(config, messages, wrappedCallbacks, chatSignal, requestOverrides)
+      } catch (err) {
+        status = err instanceof Error && isRequestCancelledError(err) ? "cancelled" : "error"
+        throw err
+      } finally {
+        const hasUsage =
+          inputTokens !== undefined
+          || outputTokens !== undefined
+          || cachedInputTokens !== undefined
+          || cacheWriteInputTokens !== undefined
+        if (hasUsage) {
+          try {
+            runTraceCollector.record(
+              buildLlmRequestCacheTrace({
+                config,
+                startedAt,
+                finishedAt: Date.now(),
+                ...(firstResponseAt !== undefined ? { firstResponseAt } : {}),
+                usage: {
+                  ...(inputTokens !== undefined ? { inputTokens } : {}),
+                  ...(outputTokens !== undefined ? { outputTokens } : {}),
+                  ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+                  ...(cacheWriteInputTokens !== undefined ? { cacheWriteInputTokens } : {}),
+                },
+                status,
+              }),
+            )
+          } catch {
+            /* non-fatal: trace collection must not fail chapter generation */
+          }
+        }
+      }
+    },
+  }
+  const collectRunLlmCacheTelemetry = (): LlmSessionCacheTelemetry | undefined => {
+    const localRequests = runTraceCollector.snapshot().requests
+    const afterSnap = typeof snapFn === "function" ? snapFn() : null
+    const addedCount = afterSnap
+      ? Math.max(0, afterSnap.omittedRequestCount + afterSnap.requests.length - beforeGlobalTotal)
+      : 0
+    const globalRequests =
+      afterSnap && addedCount > 0 && afterSnap.requests.length > 0
+        ? afterSnap.requests.slice(-Math.min(addedCount, afterSnap.requests.length))
+        : []
+    // 生产链路下 streamChat（含静态导入的 reviewChapter / runSixDimensionReview）
+    // 会将含完整 prefixFingerprint 与状态的全部请求写入全局 trace collector。
+    // 当全局增量不少于本地 wrapper 捕获数时，优先汇总全局增量以避免遗漏评审请求且不重复计数；
+    // 单测仅桩化 deps.streamChat（未写入全局 collector）时回退 localRequests。
+    if (globalRequests.length > 0 && globalRequests.length >= localRequests.length) {
+      return summarizeLlmSessionCacheTelemetry(globalRequests)
+    }
+    if (localRequests.length > 0) {
+      return summarizeLlmSessionCacheTelemetry(localRequests)
+    }
+    return globalRequests.length > 0 ? summarizeLlmSessionCacheTelemetry(globalRequests) : undefined
+  }
   // Tracks whether any collectModelText stage took the transport-inactivity
   // partial-preserve branch. The first partial reason wins; later stages
   // (expansion/polish) keep the flag set so the caller routes the result to the
@@ -551,7 +666,7 @@ export async function runDeepChapterGeneration(
   // 阶段1：上下文装配（Phase 1 统一 De-AI 运行时：优先 de-ai-skills.json → de-ai-skill.txt → 场景 bundle + 分级覆盖）
   const { loadUnifiedDeAiSkillPrompt } = await import("./de-ai-adapter")
   const ctx1 = await assembleContext(
-    deps, input, callbacks, resumeCheckpoint, signal, previousChaptersAnalysis, loadUnifiedDeAiSkillPrompt,
+    trackedDeps, input, callbacks, resumeCheckpoint, signal, previousChaptersAnalysis, loadUnifiedDeAiSkillPrompt,
   )
   const { contextPack, customDeAiSkill, userMemoryStore, outlinePrompt, contextPrompt: rawContextPrompt, cachePrefix } = ctx1
   const contextPackLoadFailed = hasContextPackLoadFailure(contextPack)
@@ -602,7 +717,7 @@ export async function runDeepChapterGeneration(
 
   // 阶段2 + 2.5：任务书生成 + 纠偏
   const taskBrief = await generateTaskBrief(
-    input, plannerConfig, deps, signal, callbacks,
+    input, plannerConfig, trackedDeps, signal, callbacks,
     outlinePrompt, stageContextPrompt, lengthSpec, resumeCheckpoint, contextPack, cachePrefix,
     watchdog,
   )
@@ -615,7 +730,7 @@ export async function runDeepChapterGeneration(
     noteDraftPartialState(partialState, reason)
   }
   const rawDraftContent = await generateDraft(
-    input, writingConfig, deps, signal, callbacks,
+    input, writingConfig, trackedDeps, signal, callbacks,
     outlinePrompt, stageContextPrompt, taskBrief, lengthSpec, resumeCheckpoint, cachePrefix,
     draftNotePartial, clearPartial, watchdog,
     // F07: 用户确认的章节计划原文（原样透传；缺省 undefined → 提示词逐字节不变）。
@@ -667,7 +782,7 @@ export async function runDeepChapterGeneration(
   const recheckStateDelta = (content: string) =>
     runPostDraftStateDeltaLightCheck(input.projectPath, content, input.chapterNumber, novelConfig, callbacks)
   const stage45 = await runReviewAndRepair(
-    input, novelConfig, deps, signal, callbacks,
+    input, novelConfig, trackedDeps, signal, callbacks,
     contextPack, draftContent, resumeCheckpoint,
     writingConfig, outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix, notePartial,
     watchdog,
@@ -697,7 +812,7 @@ export async function runDeepChapterGeneration(
         llmMediated: Boolean((novelConfig as { deepChapterReview?: boolean }).deepChapterReview),
         intent: input.resumeCheckpoint ? "resume" : undefined,
       },
-      deps.gateEvidence,
+      trackedDeps.gateEvidence,
     )
     callbacks.onFinalContent?.(stage45.currentContent)
     // DEBT-20260822-t34-wiring: run-end flush of pending status writes.
@@ -708,6 +823,7 @@ export async function runDeepChapterGeneration(
         logger.warn("deep-chapter", `status flush failed (manualHandoff): ${toErrorMessage(err)}`)
       })
     }
+    const manualLlmCacheTelemetry = collectRunLlmCacheTelemetry()
     return {
       finalContent: stage45.currentContent,
       taskBrief,
@@ -720,6 +836,7 @@ export async function runDeepChapterGeneration(
       partial: partialState.reason !== null,
       partialReason: partialState.reason,
       contextUsage: contextPack.contextUsage,
+      ...(manualLlmCacheTelemetry ? { llmCacheTelemetry: manualLlmCacheTelemetry } : {}),
       ...(stage45.dimensionResults && Object.keys(stage45.dimensionResults).length > 0
         ? { dimensionResults: stage45.dimensionResults }
         : {}),
@@ -739,7 +856,7 @@ export async function runDeepChapterGeneration(
     input,
     contextPack,
     callbacks,
-    deps,
+    trackedDeps,
     signal,
     customDeAiSkill || undefined,
     userMemoryStore ?? undefined,
@@ -823,7 +940,7 @@ export async function runDeepChapterGeneration(
         deliveredContent,
         input.chapterNumber,
         input.projectPath,
-        deps,
+        trackedDeps,
         signal,
         contextPack,
         callbacks,
@@ -968,7 +1085,7 @@ export async function runDeepChapterGeneration(
       llmMediated: Boolean((novelConfig as { deepChapterReview?: boolean }).deepChapterReview),
       intent: input.resumeCheckpoint ? "resume" : undefined,
     },
-    deps.gateEvidence,
+    trackedDeps.gateEvidence,
   )
 
   callbacks.onFinalContent?.(deliveredContent)
@@ -1099,6 +1216,7 @@ export async function runDeepChapterGeneration(
       logger.warn("deep-chapter", `status flush failed (run-end): ${toErrorMessage(err)}`)
     })
   }
+  const runLlmCacheTelemetry = collectRunLlmCacheTelemetry()
   return {
     finalContent: deliveredContent,
     taskBrief,
@@ -1111,6 +1229,7 @@ export async function runDeepChapterGeneration(
     partial: partialState.reason !== null,
     partialReason: partialState.reason,
     contextUsage: contextPack.contextUsage,
+    ...(runLlmCacheTelemetry ? { llmCacheTelemetry: runLlmCacheTelemetry } : {}),
     ...(finalSemanticallyReviewedContent === deliveredContent && !finalManualReviewRequired ? { finalConsistencyReviewed: true } : {}),
     ...(finalDimensionResults && Object.keys(finalDimensionResults).length > 0
       ? { dimensionResults: finalDimensionResults }

@@ -37,6 +37,19 @@ vi.mock("./outline-list-helpers", async (importOriginal) => {
   return { ...actual, listOutlineEntries: outlineMocks.listOutlineEntries }
 })
 
+const loadContextSpy = vi.hoisted(() => vi.fn())
+
+vi.mock("./load-context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./load-context")>()
+  return {
+    ...actual,
+    createLoadContextTool: (...args: Parameters<typeof actual.createLoadContextTool>) => {
+      loadContextSpy(...args)
+      return actual.createLoadContextTool(...args)
+    },
+  }
+})
+
 const baseOptions = {
   wikiPath: "/project/wiki",
   getSkillConfig: () => null,
@@ -191,6 +204,62 @@ describe("registerAllBuiltInTools · virtual_tool_context 装配", () => {
       llmConfig: { maxContextSize: 1024 } as never,
     })
     expect(budgetMocks.resolveContextPackTokenBudget).toHaveBeenCalledWith({ maxContextSize: 1024 })
+  })
+
+  it("W2-2 NEW-3: 将 options.novelConfig 与 buildContextOptions 转发到 load_context", async () => {
+    const { DEFAULT_NOVEL_CONFIG } = await import("@/stores/wiki-store")
+    const { MAIN_CONTROL_TOOLS } = await import("@/lib/novel/main-control")
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    loadContextSpy.mockClear()
+    const registry = new ToolRegistry()
+    const novelConfig = {
+      ...DEFAULT_NOVEL_CONFIG,
+      temporalFactsEnabled: true,
+      hardInjectEnabled: true,
+      layeredRecall: "full" as const,
+    }
+    registerAllBuiltInTools(registry, {
+      ...baseOptions,
+      llmConfig: { maxContextSize: 4096 } as never,
+      novelConfig,
+      buildContextOptions: { offlineMode: true },
+      virtualToolContext: { userMessage: "继续写第4章", projectPath: "/project", taskRoute: taskRoute(4) },
+    })
+    expect(loadContextSpy).toHaveBeenCalledTimes(1)
+    const callOptions = loadContextSpy.mock.calls[0]?.[3] as {
+      buildContextOptions?: { offlineMode?: boolean; novelConfig?: typeof novelConfig }
+      novelConfig?: typeof novelConfig
+    }
+    expect(callOptions.novelConfig).toBe(novelConfig)
+    expect(callOptions.buildContextOptions?.novelConfig).toBe(novelConfig)
+    expect(callOptions.buildContextOptions?.offlineMode).toBe(true)
+  })
+
+  it("W2-2: options.novelMode 透传至 load_context 的 buildContextOptions 且显式 buildContextOptions.novelMode 优先", () => {
+    loadContextSpy.mockClear()
+    const registry = new ToolRegistry()
+    registerAllBuiltInTools(registry, {
+      ...baseOptions,
+      novelMode: true,
+      virtualToolContext: { userMessage: "继续写第4章", projectPath: "/project", taskRoute: taskRoute(4) },
+    })
+    expect(loadContextSpy).toHaveBeenCalledTimes(1)
+    expect(
+      (loadContextSpy.mock.calls[0]?.[3] as { buildContextOptions?: { novelMode?: boolean } })
+        ?.buildContextOptions?.novelMode,
+    ).toBe(true)
+
+    loadContextSpy.mockClear()
+    registerAllBuiltInTools(new ToolRegistry(), {
+      ...baseOptions,
+      novelMode: true,
+      buildContextOptions: { novelMode: false },
+      virtualToolContext: { userMessage: "继续写第4章", projectPath: "/project", taskRoute: taskRoute(4) },
+    })
+    expect(
+      (loadContextSpy.mock.calls[0]?.[3] as { buildContextOptions?: { novelMode?: boolean } })
+        ?.buildContextOptions?.novelMode,
+    ).toBe(false)
   })
 })
 

@@ -90,8 +90,8 @@
   "orphan": 72,
   "specOnly": 72,
   "barrelOnly": 0,
-  "edges": 4914,
-  "loc": 329597
+  "edges": 4924,
+  "loc": 330349
  },
  "modules": [
   {
@@ -591,7 +591,7 @@
   {
    "p": "src/components/chat/chat-panel-continue-unfinished.ts",
    "s": 16,
-   "l": 583,
+   "l": 586,
    "r": true,
    "o": false,
    "x": false,
@@ -623,7 +623,7 @@
   {
    "p": "src/components/chat/chat-panel-deep-chapter.ts",
    "s": 16,
-   "l": 382,
+   "l": 385,
    "r": true,
    "o": false,
    "x": false,
@@ -3899,7 +3899,7 @@
   {
    "p": "src/components/novel/main-control-view.tsx",
    "s": 16,
-   "l": 1808,
+   "l": 1809,
    "r": true,
    "o": false,
    "x": false,
@@ -5882,7 +5882,7 @@
   {
    "p": "src/components/settings/sections/vector-health-card.tsx",
    "s": 16,
-   "l": 136,
+   "l": 143,
    "r": true,
    "o": false,
    "x": false,
@@ -5894,7 +5894,6 @@
     1100
    ],
    "e": [
-    "@tauri-apps/api",
     "react",
     "react-i18next"
    ]
@@ -7056,7 +7055,7 @@
   {
    "p": "src/lib/agent/tools/index.ts",
    "s": 12,
-   "l": 198,
+   "l": 224,
    "r": true,
    "o": false,
    "x": false,
@@ -7150,7 +7149,7 @@
   {
    "p": "src/lib/agent/tools/load-context.ts",
    "s": 12,
-   "l": 83,
+   "l": 104,
    "r": true,
    "o": false,
    "x": false,
@@ -7158,7 +7157,8 @@
    "i": [
     378,
     760,
-    1070
+    1070,
+    1100
    ]
   },
   {
@@ -8120,7 +8120,7 @@
   {
    "p": "src/lib/doctor-extras.ts",
    "s": 18,
-   "l": 140,
+   "l": 141,
    "r": true,
    "o": false,
    "x": false,
@@ -8137,9 +8137,6 @@
     993,
     1010,
     1070
-   ],
-   "e": [
-    "@tauri-apps/api"
    ]
   },
   {
@@ -8155,7 +8152,7 @@
   {
    "p": "src/lib/embedding.ts",
    "s": 18,
-   "l": 966,
+   "l": 1025,
    "r": true,
    "o": false,
    "x": false,
@@ -8789,7 +8786,7 @@
   {
    "p": "src/lib/llm-request-trace.ts",
    "s": 18,
-   "l": 435,
+   "l": 480,
    "r": true,
    "o": false,
    "x": false,
@@ -8959,15 +8956,15 @@
   {
    "p": "src/lib/mcp/context-inspection.ts",
    "s": 18,
-   "l": 2138,
+   "l": 2100,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     4,
+    407,
     760,
-    1099,
     1100
    ]
   },
@@ -10193,13 +10190,14 @@
   {
    "p": "src/lib/novel/campaign-runner.ts",
    "s": 6,
-   "l": 906,
+   "l": 931,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     4,
+    470,
     500,
     515,
     529,
@@ -10224,6 +10222,7 @@
     945,
     993,
     1010,
+    1058,
     1070,
     1100
    ]
@@ -10243,7 +10242,7 @@
   {
    "p": "src/lib/novel/canon-backfill.ts",
    "s": 9,
-   "l": 1177,
+   "l": 1188,
    "r": true,
    "o": false,
    "x": false,
@@ -10265,7 +10264,7 @@
   {
    "p": "src/lib/novel/canon-dual-write.ts",
    "s": 9,
-   "l": 1317,
+   "l": 1479,
    "r": true,
    "o": false,
    "x": false,
@@ -10723,7 +10722,7 @@
   {
    "p": "src/lib/novel/chapter-ingest.ts",
    "s": 8,
-   "l": 1760,
+   "l": 1776,
    "r": true,
    "o": false,
    "x": false,
@@ -11312,7 +11311,7 @@
   {
    "p": "src/lib/novel/community-summary.ts",
    "s": 18,
-   "l": 576,
+   "l": 582,
    "r": true,
    "o": false,
    "x": false,
@@ -11449,7 +11448,7 @@
   {
    "p": "src/lib/novel/context-data-source.ts",
    "s": 5,
-   "l": 262,
+   "l": 264,
    "r": true,
    "o": false,
    "x": false,
@@ -11464,7 +11463,7 @@
   {
    "p": "src/lib/novel/context-data-sources.ts",
    "s": 5,
-   "l": 933,
+   "l": 977,
    "r": true,
    "o": false,
    "x": false,
@@ -11627,7 +11626,7 @@
   {
    "p": "src/lib/novel/context-engine-types.ts",
    "s": 5,
-   "l": 362,
+   "l": 364,
    "r": true,
    "o": false,
    "x": false,
@@ -11650,7 +11649,7 @@
   {
    "p": "src/lib/novel/context-engine.ts",
    "s": 5,
-   "l": 1443,
+   "l": 1453,
    "r": true,
    "o": false,
    "x": false,
@@ -11736,7 +11735,7 @@
   {
    "p": "src/lib/novel/context-retrieval.ts",
    "s": 5,
-   "l": 540,
+   "l": 568,
    "r": true,
    "o": false,
    "x": false,
@@ -12390,7 +12389,7 @@
   {
    "p": "src/lib/novel/deep-chapter-generation.ts",
    "s": 6,
-   "l": 1357,
+   "l": 1476,
    "r": true,
    "o": false,
    "x": false,
@@ -12401,6 +12400,7 @@
     410,
     439,
     463,
+    470,
     501,
     525,
     597,
@@ -12767,7 +12767,7 @@
   {
    "p": "src/lib/novel/director-auto-advance.ts",
    "s": 1,
-   "l": 570,
+   "l": 594,
    "r": true,
    "o": false,
    "x": false,
@@ -12775,6 +12775,7 @@
    "i": [
     4,
     463,
+    571,
     719,
     720,
     721,
@@ -14038,7 +14039,7 @@
   {
    "p": "src/lib/novel/main-control.ts",
    "s": 18,
-   "l": 688,
+   "l": 698,
    "r": true,
    "o": false,
    "x": false,
@@ -14052,6 +14053,7 @@
     370,
     378,
     379,
+    651,
     693,
     775,
     778,
@@ -14376,7 +14378,7 @@
   {
    "p": "src/lib/novel/novel-session-status.ts",
    "s": 8,
-   "l": 2990,
+   "l": 3030,
    "r": true,
    "o": false,
    "x": false,
@@ -14384,6 +14386,7 @@
    "i": [
     4,
     410,
+    470,
     523,
     601,
     623,
@@ -15788,7 +15791,7 @@
   {
    "p": "src/lib/novel/search-adapter.ts",
    "s": 13,
-   "l": 826,
+   "l": 890,
    "r": true,
    "o": false,
    "x": false,
@@ -15799,6 +15802,7 @@
     530,
     572,
     596,
+    751,
     759,
     857,
     881,
@@ -17005,7 +17009,7 @@
   {
    "p": "src/lib/novel/vector-search-core.ts",
    "s": 13,
-   "l": 222,
+   "l": 229,
    "r": true,
    "o": false,
    "x": false,
@@ -17565,7 +17569,7 @@
   {
    "p": "src/lib/reference/search.ts",
    "s": 18,
-   "l": 241,
+   "l": 262,
    "r": true,
    "o": false,
    "x": false,
@@ -17577,18 +17581,21 @@
     1030,
     1032,
     1066,
-    1067
+    1067,
+    1100
    ]
   },
   {
    "p": "src/lib/reference/types.ts",
    "s": 18,
-   "l": 67,
+   "l": 77,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
-   "i": []
+   "i": [
+    1100
+   ]
   },
   {
    "p": "src/lib/rerank-api.ts",
@@ -17606,7 +17613,7 @@
   {
    "p": "src/lib/rerank.ts",
    "s": 18,
-   "l": 248,
+   "l": 257,
    "r": true,
    "o": false,
    "x": false,
@@ -17703,7 +17710,7 @@
   {
    "p": "src/lib/search.ts",
    "s": 18,
-   "l": 706,
+   "l": 720,
    "r": true,
    "o": false,
    "x": false,

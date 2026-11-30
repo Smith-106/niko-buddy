@@ -24,6 +24,12 @@ interface RerankResponse {
 export interface RerankOptions {
   topK?: number
   purpose?: string
+  /** 显式离线开关；传入时优先于全局 useWikiStore.getState().offlineMode。 */
+  offlineMode?: boolean
+  /** 显式 LLM 配置；缺省回退全局 store。 */
+  llmConfig?: LlmConfig
+  /** 显式重排配置；缺省回退全局 store。 */
+  rerankConfig?: RerankConfig
 }
 
 function extractJsonObject(raw: string): RerankResponse {
@@ -118,8 +124,9 @@ export async function rerankCandidates<T extends RerankCandidate>(
 ): Promise<T[]> {
   if (candidates.length <= 1) return candidates.slice(0, options.topK ?? candidates.length)
 
-  // G10 (39 号修复): 统一离线模式短路可选网络依赖
-  if (useWikiStore.getState().offlineMode) {
+  // G10 (39 号修复): 统一离线模式短路可选网络依赖（优先消费 DI offlineMode）
+  const offlineMode = options.offlineMode ?? useWikiStore.getState().offlineMode
+  if (offlineMode) {
     return candidates.slice(0, options.topK ?? candidates.length)
   }
 
@@ -139,7 +146,9 @@ export async function rerankCandidates<T extends RerankCandidate>(
     return (cached.result as T[]).slice(0, options.topK ?? cached.result.length)
   }
 
-  const { llmConfig: rawLlmConfig, rerankConfig } = useWikiStore.getState()
+  const storeState = options.llmConfig && options.rerankConfig ? null : useWikiStore.getState()
+  const rawLlmConfig = options.llmConfig ?? storeState!.llmConfig
+  const rerankConfig = options.rerankConfig ?? storeState!.rerankConfig
   const llmConfig = resolveDefaultModel(rawLlmConfig)
   const modelConfig = resolveRerankModel(llmConfig, rerankConfig)
   if (!modelConfig) {

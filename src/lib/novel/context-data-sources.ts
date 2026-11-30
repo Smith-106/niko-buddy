@@ -5,7 +5,7 @@
 
 import yaml from "js-yaml"
 import { listDirectory, readFile } from "@/commands/fs"
-import { searchWiki } from "@/lib/search"
+import { searchWiki, type SearchWikiOptions } from "@/lib/search"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { normalizePath } from "@/lib/path-utils"
 import { parseChapterMeta } from "./chapter-meta"
@@ -364,13 +364,33 @@ export const recentChapterContentsDataSource: DataSource<string[]> = {
   },
 }
 
+function buildSearchWikiDiOptions(context: ContextLoadContext): SearchWikiOptions | undefined {
+  if (
+    context.offlineMode === undefined
+    && context.embeddingConfig === undefined
+    && context.rerankConfig === undefined
+    && context.llmConfig === undefined
+  ) {
+    return undefined
+  }
+  return {
+    ...(context.offlineMode !== undefined ? { offlineMode: context.offlineMode } : {}),
+    ...(context.embeddingConfig !== undefined ? { embeddingConfig: context.embeddingConfig } : {}),
+    ...(context.rerankConfig !== undefined ? { rerankConfig: context.rerankConfig } : {}),
+    ...(context.llmConfig !== undefined ? { llmConfig: context.llmConfig } : {}),
+  }
+}
+
 export const fallbackRecentSummariesDataSource: DataSource<string[]> = {
   name: "fallbackRecentSummaries",
   priority: 5,
   async load(context: ContextLoadContext): Promise<string[]> {
     const summaries: string[] = []
     try {
-      const results = await searchWiki(context.projectPath, "type:chapter")
+      const wikiOpts = buildSearchWikiDiOptions(context)
+      const results = wikiOpts
+        ? await searchWiki(context.projectPath, "type:chapter", wikiOpts)
+        : await searchWiki(context.projectPath, "type:chapter")
       // PAT-T1 (odyssey sibling): parallelize the per-chapter read+parse —
       // the fallback twin of recentChapterContentsDataSource (PERF-NEW-03
       // fixed the primary; this fallback was still serial). Each iteration is
@@ -606,7 +626,10 @@ export const fallbackCharacterStatesDataSource: DataSource<string> = {
       // 未指定章号时保持原有 structured → wiki 读取顺序。
     }
     try {
-      const results = await searchWiki(context.projectPath, "type:entity character")
+      const wikiOpts = buildSearchWikiDiOptions(context)
+      const results = wikiOpts
+        ? await searchWiki(context.projectPath, "type:entity character", wikiOpts)
+        : await searchWiki(context.projectPath, "type:entity character")
       if (results.length > 0) {
         const contents = await Promise.all(results.slice(0, 5).map(r => readFile(r.path).catch(() => "")))
         const joined = contents.filter(Boolean).join("\n---\n")
@@ -633,7 +656,10 @@ export const fallbackForeshadowingStatesDataSource: DataSource<string> = {
   priority: 8,
   async load(context: ContextLoadContext): Promise<string> {
     try {
-      const results = await searchWiki(context.projectPath, "伏笔 foreshadowing")
+      const wikiOpts = buildSearchWikiDiOptions(context)
+      const results = wikiOpts
+        ? await searchWiki(context.projectPath, "伏笔 foreshadowing", wikiOpts)
+        : await searchWiki(context.projectPath, "伏笔 foreshadowing")
       if (results.length > 0) {
         const contents = await Promise.all(results.slice(0, 3).map(r => readFile(r.path).catch(() => "")))
         return contents.filter(Boolean).join("\n---\n").slice(0, 2000)
@@ -653,7 +679,10 @@ export const fallbackTimelineDataSource: DataSource<string> = {
   priority: 9,
   async load(context: ContextLoadContext): Promise<string> {
     try {
-      const results = await searchWiki(context.projectPath, "timeline 时间线")
+      const wikiOpts = buildSearchWikiDiOptions(context)
+      const results = wikiOpts
+        ? await searchWiki(context.projectPath, "timeline 时间线", wikiOpts)
+        : await searchWiki(context.projectPath, "timeline 时间线")
       if (results.length > 0) {
         const content = await readFile(results[0].path)
         return content.slice(0, 2000)
@@ -673,7 +702,10 @@ export const relatedSettingsDataSource: DataSource<string> = {
   priority: 10,
   async load(context: ContextLoadContext): Promise<string> {
     try {
-      const results = await searchWiki(context.projectPath, "setting 设定 location 地点")
+      const wikiOpts = buildSearchWikiDiOptions(context)
+      const results = wikiOpts
+        ? await searchWiki(context.projectPath, "setting 设定 location 地点", wikiOpts)
+        : await searchWiki(context.projectPath, "setting 设定 location 地点")
       if (results.length > 0) {
         const contents = await Promise.all(results.slice(0, 3).map(r => readFile(r.path).catch(() => "")))
         return contents.filter(Boolean).join("\n---\n").slice(0, 2000)
@@ -693,7 +725,10 @@ export const canonRulesDataSource: DataSource<string> = {
   priority: 11,
   async load(context: ContextLoadContext): Promise<string> {
     try {
-      const results = await searchWiki(context.projectPath, "canon 正史 rule 规则")
+      const wikiOpts = buildSearchWikiDiOptions(context)
+      const results = wikiOpts
+        ? await searchWiki(context.projectPath, "canon 正史 rule 规则", wikiOpts)
+        : await searchWiki(context.projectPath, "canon 正史 rule 规则")
       if (results.length > 0) {
         const content = await readFile(results[0].path)
         return content.slice(0, 2000)
@@ -720,7 +755,10 @@ export const writingStyleDataSource: DataSource<string> = {
     }
 
     try {
-      const results = await searchWiki(context.projectPath, "style 风格 writing 写作")
+      const wikiOpts = buildSearchWikiDiOptions(context)
+      const results = wikiOpts
+        ? await searchWiki(context.projectPath, "style 风格 writing 写作", wikiOpts)
+        : await searchWiki(context.projectPath, "style 风格 writing 写作")
       if (results.length > 0) {
         const content = await readFile(results[0].path)
         return content.slice(0, 1000)
@@ -747,8 +785,10 @@ export const searchResultsDataSource: DataSource<string> = {
         context.config.searchTopK,
         {
           novelConfig: context.novelConfig,
+          llmConfig: context.llmConfig,
           embeddingConfig: context.embeddingConfig,
           rerankConfig: context.rerankConfig,
+          ...(context.offlineMode !== undefined ? { offlineMode: context.offlineMode } : {}),
           recordGap: context.recordGap,
           buildSession: context.buildSession,
         },
@@ -775,6 +815,10 @@ export const graphSearchResultsDataSource: DataSource<string> = {
         {
           recordGap: context.recordGap,
           buildSession: context.buildSession,
+          ...(context.offlineMode !== undefined ? { offlineMode: context.offlineMode } : {}),
+          ...(context.llmConfig !== undefined ? { llmConfig: context.llmConfig } : {}),
+          ...(context.rerankConfig !== undefined ? { rerankConfig: context.rerankConfig } : {}),
+          ...(context.embeddingConfig !== undefined ? { embeddingConfig: context.embeddingConfig } : {}),
         },
       )
     } catch {

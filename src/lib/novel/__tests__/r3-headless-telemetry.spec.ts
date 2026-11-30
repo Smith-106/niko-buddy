@@ -13,6 +13,8 @@ import { computeCheckpointDigest } from "../checkpoint-digest"
 import type { ArbitrationDirective, ArbitrationRequest } from "../cruise-arbitration"
 import { buildDecisionGates } from "../deep-chapter-decision-gates"
 import type { DeepChapterGenerationResult } from "../deep-chapter-generation"
+import type { LlmSessionCacheTelemetry } from "@/lib/llm-request-trace"
+import { estimateTokens } from "@/lib/token-estimator"
 
 const mockLlmConfig: LlmConfig = {
   provider: "openai",
@@ -333,7 +335,7 @@ describe("R3 无头遥测补洞", () => {
       for (let i = 0; i < 3; i++) {
         const entry = calls[i][1] as { stage: string; tokenCost: number; partial: boolean; timestamp: string }
         expect(entry.stage).toBe("campaign:chapter")
-        expect(entry.tokenCost).toBe(report.results[i].wordCount)
+        expect(entry.tokenCost).toBe(estimateTokens(report.results[i].content))
         expect(entry.tokenCost).toBeGreaterThan(0)
         expect(entry.partial).toBe(false)
         expect(Number.isFinite(Date.parse(entry.timestamp))).toBe(true)
@@ -389,6 +391,51 @@ describe("R3 无头遥测补洞", () => {
       const first = mocks.appendStageMetric.mock.calls[0][1] as { partial: boolean; chapterId: string }
       expect(first.partial).toBe(true)
       expect(first.chapterId).toBe("chapter-001")
+    })
+
+    it("genResult 含 llmCacheTelemetry 时，CampaignChapterResult 与 appendStageMetric 落盘真实 totalTokens 及缓存字段", async () => {
+      const telemetry: LlmSessionCacheTelemetry = {
+        requests: 2,
+        hits: 1,
+        misses: 1,
+        hitRatePct: 50,
+        inputTokens: 1_200,
+        cachedInputTokens: 800,
+        savedTokens: 800,
+        savedInputPct: (800 / 1_200) * 100,
+        totalRequests: 2,
+        outputTokens: 350,
+        cacheWriteTokens: 200,
+        totalTokens: 1_550,
+        byProvider: {},
+        recordedAt: "2026-11-30T00:00:00.000Z",
+      }
+      mocks.runDeepChapterGeneration.mockResolvedValueOnce({
+        ...readyGenResult(1, "第1章正文"),
+        llmCacheTelemetry: telemetry,
+      })
+      const report = await runAutonomousDraftCampaign({
+        projectPath: "/mock/project",
+        startChapter: 1,
+        chapterCount: 1,
+        llmConfig: mockLlmConfig,
+        buildChapterRequest: async (n: number) => `写第${n}章`,
+      })
+      expect(report.results[0].tokenCost).toBe(1_550)
+      expect(report.results[0].llmCacheTelemetry).toEqual(telemetry)
+      expect(mocks.appendStageMetric).toHaveBeenCalledWith(
+        "/mock/project",
+        expect.objectContaining({
+          stage: "campaign:chapter",
+          chapterId: "chapter-001",
+          tokenCost: 1_550,
+          inputTokens: 1_200,
+          outputTokens: 350,
+          cachedInputTokens: 800,
+          cacheHitRatePct: 50,
+          savedTokens: 800,
+        }),
+      )
     })
   })
 
@@ -471,7 +518,7 @@ describe("R3 无头遥测补洞", () => {
       }
       expect(first.chapterId).toBe("chapter-001")
       expect(first.partial).toBe(false)
-      expect(first.tokenCost).toBe(report.results[0].wordCount)
+      expect(first.tokenCost).toBe(estimateTokens(report.results[0].content))
     })
   })
 

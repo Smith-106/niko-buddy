@@ -296,8 +296,8 @@ pub(crate) use super::vectorstore_reconcile::{
     write_reconcile_pending,
 };
 pub use super::vectorstore_reconcile::{
-    reconcile_chunks, ActualChunk, ExpectedChunk, ExpectedChunkInput, ReconcilePendingEntry,
-    ReconcilePlan, ReconcileReport,
+    reconcile_chunks, reconcile_page_ids, ActualChunk, ExpectedChunk, ExpectedChunkInput,
+    PageReconcilePlan, PageReconcileReport, ReconcilePendingEntry, ReconcilePlan, ReconcileReport,
 };
 
 /// Scan the current v2 table and return the actual chunk identities
@@ -480,6 +480,91 @@ pub async fn vector_run_startup_reconcile(
     run_guarded_async(
         "vector_run_startup_reconcile",
         run_startup_reconcile(project_path, expected),
+    )
+    .await
+}
+
+/// Lightweight page-level reconciliation: compares `expected_page_ids` against
+/// the distinct `page_id` set currently stored in `wiki_chunks_v2`, deletes stale
+/// non-exempt pages, reports missing pages back to TypeScript without requiring
+/// embeddings up front, and settles matching `reconcile-pending.jsonl` entries.
+pub async fn run_page_reconcile(
+    project_path: String,
+    expected_page_ids: Vec<String>,
+    prune_stale: Option<bool>,
+) -> Result<PageReconcileReport, String> {
+    if expected_page_ids.iter().all(|s| s.trim().is_empty()) {
+        return Ok(PageReconcileReport {
+            skipped: true,
+            ..Default::default()
+        });
+    }
+
+    let should_prune = prune_stale.unwrap_or(true);
+    let actual_chunks = scan_actual_chunks(&project_path).await?;
+    let actual_pages: HashSet<String> = actual_chunks.into_iter().map(|c| c.page_id).collect();
+    let plan = reconcile_page_ids(&expected_page_ids, &actual_pages);
+
+    let mut report = PageReconcileReport {
+        unchanged_pages: plan.unchanged_pages,
+        missing_pages: plan.missing_pages.clone(),
+        ..Default::default()
+    };
+
+    if should_prune {
+        for page_id in &plan.to_delete_pages {
+            match do_vector_delete_page(project_path.clone(), page_id.clone()).await {
+                Ok(()) => report.deleted_pages.push(page_id.clone()),
+                Err(_) => report.failed_pages.push(page_id.clone()),
+            }
+        }
+
+        // prune_stale = false 为只读盘点，不得消费或改写 reconcile-pending.jsonl。
+        let missing_set: HashSet<&str> = report.missing_pages.iter().map(String::as_str).collect();
+        let failed_set: HashSet<&str> = report.failed_pages.iter().map(String::as_str).collect();
+        let pending = read_reconcile_pending(&project_path);
+        if !pending.is_empty() {
+            let mut retained = Vec::new();
+            let mut consumed = 0usize;
+            for entry in pending {
+                if missing_set.contains(entry.page_id.as_str())
+                    || failed_set.contains(entry.page_id.as_str())
+                {
+                    retained.push(entry);
+                } else {
+                    consumed += 1;
+                }
+            }
+            report.pending_consumed = consumed;
+            if let Err(err) = write_reconcile_pending(&project_path, &retained) {
+                log::warn!("[vectorstore] page_reconcile pending write failed: {err}");
+            }
+        }
+    }
+
+    if !should_prune {
+        report.drifted = plan.missing_pages.len() + plan.to_delete_pages.len();
+    } else if !report.deleted_pages.is_empty() || !report.failed_pages.is_empty() {
+        let post_chunks = scan_actual_chunks(&project_path).await?;
+        let post_pages: HashSet<String> = post_chunks.into_iter().map(|c| c.page_id).collect();
+        let post_plan = reconcile_page_ids(&expected_page_ids, &post_pages);
+        report.drifted = post_plan.missing_pages.len() + post_plan.to_delete_pages.len();
+    } else {
+        report.drifted = report.missing_pages.len();
+    }
+
+    Ok(report)
+}
+
+#[tauri::command]
+pub async fn vector_reconcile_pages(
+    project_path: String,
+    expected_page_ids: Vec<String>,
+    prune_stale: Option<bool>,
+) -> Result<PageReconcileReport, String> {
+    run_guarded_async(
+        "vector_reconcile_pages",
+        run_page_reconcile(project_path, expected_page_ids, prune_stale),
     )
     .await
 }
@@ -1969,6 +2054,133 @@ mod tests_v2 {
         assert!(remaining_pages.contains("community:2"));
         assert!(!remaining_pages.contains("page-b"));
         assert_eq!(vector_count_chunks(pp).await.unwrap(), 5);
+    }
+
+    #[tokio::test]
+    async fn page_reconcile_deletes_stale_reports_missing_and_preserves_community() {
+        let p = tmp_project();
+        let pp = p.to_string_lossy().to_string();
+
+        vector_upsert_chunks(pp.clone(), "page-a".into(), make_chunks("page-a", 2, 16))
+            .await
+            .unwrap();
+        vector_upsert_chunks(pp.clone(), "page-stale".into(), make_chunks("page-stale", 2, 16))
+            .await
+            .unwrap();
+        vector_upsert_chunks(
+            pp.clone(),
+            "community-summary-0.1".into(),
+            make_chunks("community-summary-0.1", 1, 16),
+        )
+        .await
+        .unwrap();
+
+        // 空清单保护：skipped = true，零删除。
+        let skipped_report = run_page_reconcile(pp.clone(), vec![], None).await.unwrap();
+        assert!(skipped_report.skipped);
+        assert!(skipped_report.deleted_pages.is_empty());
+
+        // prune_stale = Some(false)：仅盘点漂移，不删除 page-stale。
+        let dry_report = run_page_reconcile(
+            pp.clone(),
+            vec!["page-a".to_string(), "page-missing".to_string()],
+            Some(false),
+        )
+        .await
+        .unwrap();
+        assert!(!dry_report.skipped);
+        assert!(dry_report.deleted_pages.is_empty());
+        assert_eq!(dry_report.missing_pages, vec!["page-missing".to_string()]);
+        assert_eq!(dry_report.drifted, 2);
+
+        // prune_stale = None (默认 true)：删除 page-stale，保留 community-summary-0.1。
+        let report = run_page_reconcile(
+            pp.clone(),
+            vec!["page-a".to_string(), "page-missing".to_string()],
+            None,
+        )
+        .await
+        .unwrap();
+
+        assert_eq!(report.deleted_pages, vec!["page-stale".to_string()]);
+        assert_eq!(report.missing_pages, vec!["page-missing".to_string()]);
+        assert!(report.failed_pages.is_empty());
+        assert_eq!(report.drifted, 1);
+        assert!(!report.skipped);
+        assert!(report.unchanged_pages.contains(&"page-a".to_string()));
+        assert!(report
+            .unchanged_pages
+            .contains(&"community-summary-0.1".to_string()));
+
+        let remaining_pages: HashSet<String> = scan_actual_chunks(&pp)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|c| c.page_id)
+            .collect();
+        assert!(remaining_pages.contains("page-a"));
+        assert!(remaining_pages.contains("community-summary-0.1"));
+        assert!(!remaining_pages.contains("page-stale"));
+    }
+
+    #[tokio::test]
+    async fn page_reconcile_whitespace_skips_and_dry_run_preserves_pending() {
+        let p = tmp_project();
+        let pp = p.to_string_lossy().to_string();
+
+        vector_upsert_chunks(pp.clone(), "page-a".into(), make_chunks("page-a", 2, 16))
+            .await
+            .unwrap();
+
+        // 仅空白串页 ID 必须走空清单保护（skipped = true，零删除）。
+        let ws_report = run_page_reconcile(
+            pp.clone(),
+            vec!["".to_string(), "   \t\n ".to_string()],
+            Some(true),
+        )
+        .await
+        .unwrap();
+        assert!(ws_report.skipped);
+        assert!(ws_report.deleted_pages.is_empty());
+
+        // 预置两条 pending 记录：page-a（实际存在）与 page-missing（仍缺失）。
+        let initial_pending = vec![
+            ReconcilePendingEntry {
+                page_id: "page-a".into(),
+                digest: "d-a".into(),
+                ts: "2026-01-01T00:00:00Z".into(),
+            },
+            ReconcilePendingEntry {
+                page_id: "page-missing".into(),
+                digest: "d-missing".into(),
+                ts: "2026-01-01T00:00:00Z".into(),
+            },
+        ];
+        write_reconcile_pending(&pp, &initial_pending).unwrap();
+
+        // prune_stale = Some(false) 只读盘点：绝不消费或改写 reconcile-pending.jsonl。
+        let dry_report = run_page_reconcile(
+            pp.clone(),
+            vec!["page-a".to_string(), "page-missing".to_string()],
+            Some(false),
+        )
+        .await
+        .unwrap();
+        assert_eq!(dry_report.pending_consumed, 0);
+        assert_eq!(read_reconcile_pending(&pp).len(), 2);
+
+        // prune_stale = Some(true)：仅消费已齐备的 page-a，保留仍缺失的 page-missing。
+        let prune_report = run_page_reconcile(
+            pp.clone(),
+            vec!["page-a".to_string(), "page-missing".to_string()],
+            Some(true),
+        )
+        .await
+        .unwrap();
+        assert_eq!(prune_report.pending_consumed, 1);
+        let remaining_pending = read_reconcile_pending(&pp);
+        assert_eq!(remaining_pending.len(), 1);
+        assert_eq!(remaining_pending[0].page_id, "page-missing");
     }
 }
 

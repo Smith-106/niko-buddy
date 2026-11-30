@@ -1380,6 +1380,7 @@
           "reconcile": "对账校验",
           "reconciling": "对账中…",
           "reconcileDone": "对账完成",
+          "reconcileDoneStats": "对账完成（清理 {{deleted}} 页，缺失 {{missing}} 页）",
           "reconcileSkipped": "已跳过（无预置索引清单，请先触发索引构建）",
           "drop": "清理旧版残留",
           "dropping": "清理中…",

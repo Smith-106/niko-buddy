@@ -6,7 +6,9 @@ import {
   countVectorChunks,
   dropLegacyVectorTable,
   legacyVectorRowCount,
+  listExpectedVectorPageIds,
   triggerIdleCompaction,
+  vectorReconcilePages,
 } from "@/lib/embedding"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -72,15 +74,20 @@ export function VectorHealthCard() {
           await dropLegacyVectorTable(project.path)
           setNote(t(`${K}.dropDone`, { defaultValue: "旧版残留已清理" }))
         } else {
-          const { invoke } = await import("@tauri-apps/api/core")
-          const report = await invoke<{ skipped?: boolean; deleted_pages?: string[] }>(
-            "vector_run_startup_reconcile",
-            { projectPath: project.path, expected: [] },
-          )
+          const expectedPageIds = await listExpectedVectorPageIds(project.path)
+          const report = await vectorReconcilePages(project.path, expectedPageIds, { pruneStale: true })
+          const deletedCount = report.deleted_pages?.length ?? 0
+          const missingCount = report.missing_pages?.length ?? 0
           setNote(
             report?.skipped === true
               ? t(`${K}.reconcileSkipped`, { defaultValue: "已跳过（无预置索引清单，请先触发索引构建）" })
-              : t(`${K}.reconcileDone`, { defaultValue: "对账完成" }),
+              : deletedCount > 0 || missingCount > 0
+                ? t(`${K}.reconcileDoneStats`, {
+                    defaultValue: "对账完成（清理 {{deleted}} 页，缺失 {{missing}} 页）",
+                    deleted: deletedCount,
+                    missing: missingCount,
+                  })
+                : t(`${K}.reconcileDone`, { defaultValue: "对账完成" }),
           )
         }
         await refresh()

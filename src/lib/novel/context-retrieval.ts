@@ -202,6 +202,9 @@ export async function searchRelevantContentUnified(
           includeGraph: true,
           includeRecentChapters: true,
           embCfg: options.embeddingConfig,
+          ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+          ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+          ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
           recipe,
           anchors,
         }).catch((err: unknown) => {
@@ -224,6 +227,9 @@ export async function searchRelevantContentUnified(
         includeRecentChapters: true,
         includeCanon: true,
         embCfg: options.embeddingConfig,
+        ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+        ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+        ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
         recipe,
         anchors,
       }).catch((err: unknown) => {
@@ -237,6 +243,9 @@ export async function searchRelevantContentUnified(
       topK: Math.max(limit, 4),
       rerankPurpose: "用于补充剧情上下文中的索引和记忆条目。",
       includeVector: false,
+      ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+      ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+      ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
     }).catch((err: unknown) => {
       logDegradation("keyword index retrieval failed, degrading to empty", err, { retrievalFailed: true })
       recordRetrievalGap(options, "searchResults:keyword", "datasource_error")
@@ -314,6 +323,9 @@ export async function searchRelevantContentUnified(
   const reranked = await rerankCandidates(query, dedupedCandidates, {
     topK: Math.max(limit * 2, limit),
     purpose: "用于构建小说写作上下文，优先保留最能支撑当前章节任务的记忆、设定、伏笔和正史约束。",
+    ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+    ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+    ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
   }).catch(() => {
     // R0-d：LLM rerank 失败/超时→回退已去重候选（与 rerank 输入同口径，避免重复路径回灌）；账本记账实测耗时。
     budgetLedger.check(RETRIEVAL_BUDGET_PATHS.contextRerank, Date.now() - rerankStartedAt)
@@ -408,6 +420,7 @@ export async function runVectorSearchForContext(
     limit,
     // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store（解析在共享核心内）。
     embCfg: options.embeddingConfig,
+    ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
     selectCandidates: (results, n) => {
       // IC-02: 向量结果按 0.45 相关性门控，低于阈值的视为噪音不进入包装/候选池。
       // 取 matchedChunks 真实命中分（fallback result.score）。被过滤结果记 ContextGap
@@ -438,7 +451,10 @@ export async function searchGraphRelevantContent(
   pp: string,
   task: string,
   _chapterNumber: number | undefined,
-  options?: Pick<ContextRetrievalOptions, "recordGap" | "buildSession">,
+  options?: Pick<
+    ContextRetrievalOptions,
+    "recordGap" | "buildSession" | "offlineMode" | "llmConfig" | "rerankConfig" | "embeddingConfig"
+  >,
 ): Promise<string> {
   try {
     const { buildRetrievalGraph, getRelatedNodes } = await import("@/lib/graph-relevance")
@@ -511,6 +527,9 @@ export async function searchGraphRelevantContent(
       {
         topK: 10,
         purpose: "用于补充图谱关联上下文，优先保留和当前任务最直接相关的关联节点。",
+        ...(options?.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+        ...(options?.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+        ...(options?.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
       },
     ).catch(() => scoredNodes.slice(0, 10))
 
@@ -524,7 +543,16 @@ export async function searchGraphRelevantContent(
     let communityResults = ""
     try {
       const { searchCommunitySummaries } = await import("./community-summary")
-      communityResults = await searchCommunitySummaries(pp, task, 3)
+      communityResults =
+        options?.embeddingConfig !== undefined || options?.offlineMode !== undefined
+          ? await searchCommunitySummaries(
+              pp,
+              task,
+              3,
+              options?.embeddingConfig,
+              options?.offlineMode !== undefined ? { offlineMode: options.offlineMode } : undefined,
+            )
+          : await searchCommunitySummaries(pp, task, 3)
     } catch (err) {
       logDegradation("community summary vector search failed, skipping", err, { retrievalFailed: true })
       recordRetrievalGap(options, "graphSearchResults:community", "datasource_error")

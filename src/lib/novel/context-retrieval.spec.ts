@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { EmbeddingConfig, RerankConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, RerankConfig } from "@/stores/wiki-store"
 import type { CanonSearchHit } from "./canon-graph-client"
 
 const mocks = vi.hoisted(() => ({
@@ -222,5 +222,39 @@ describe("searchRelevantContentUnified 双轨分支（E-02 / C-3）与 K-4 回�
 
     expect(out).toContain("甲: 甲片段")
     expect(out).not.toContain("[Canon")
+  })
+
+  it("W2-2: 双轨与非双轨分支均透传 offlineMode / rerankConfig / llmConfig 到下游检索", async () => {
+    const rerankConfig = { enabled: false, recipe: "default" } as unknown as RerankConfig
+    const llmConfig = { provider: "openai", apiKey: "k", model: "m" } as unknown as LlmConfig
+    mocks.retrieveDualTrack.mockResolvedValue({ ranked: [] })
+
+    await searchRelevantContentUnified("/p/book", "任务目标", 3, 6, {
+      novelConfig: DUAL_ON,
+      offlineMode: true,
+      rerankConfig,
+      llmConfig,
+    })
+    expect(mocks.retrieveDualTrack).toHaveBeenCalledWith(
+      expect.objectContaining({
+        offlineMode: true,
+        rerankConfig,
+        llmConfig,
+      }),
+    )
+
+    await searchRelevantContentUnified("/p/book", "任务目标", 3, 6, {
+      novelConfig: DUAL_OFF,
+      offlineMode: true,
+      rerankConfig,
+      llmConfig,
+    })
+    expect(mocks.novelMixedSearch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        offlineMode: true,
+        rerankConfig,
+        llmConfig,
+      }),
+    )
   })
 })

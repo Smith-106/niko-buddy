@@ -58,7 +58,10 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::EdgeRef;
 
-use crate::canon::types::{CanonEdge, CanonEdgeFilter};
+use crate::canon::store_state::{
+    edge_fts_text, entity_fts_text, episode_fts_text, tokenize_fts_query,
+};
+use crate::canon::types::{CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode};
 
 // M1-2: retrieval scoring pure layer moved to `search_scoring.rs` (fs_archive: new file + re-export, external imports unchanged).
 pub use super::search_scoring::{
@@ -706,21 +709,35 @@ impl CanonSearch {
         limit: usize,
     ) -> Result<Vec<RecallItem>, String> {
         let table_name = table.table_name();
-        self.ensure_fts_index(table_name, "data").await?;
         let db_table = self
             .db
             .open_table(table_name)
             .execute()
             .await
             .map_err(|e| format!("open {table_name}: {e}"))?;
-        let has_archived_col = db_table
+        let schema = db_table
             .schema()
             .await
-            .map_err(|e| format!("schema {table_name}: {e}"))?
-            .field_with_name("archived")
-            .is_ok();
-        let fts = FullTextSearchQuery::new(term.to_string())
-            .with_column("data".to_string())
+            .map_err(|e| format!("schema {table_name}: {e}"))?;
+        let has_archived_col = schema.field_with_name("archived").is_ok();
+        let has_fts_text_col = schema.field_with_name("fts_text").is_ok();
+        let fts_column = if has_fts_text_col { "fts_text" } else { "data" };
+        let fts_query_term = if has_fts_text_col {
+            tokenize_fts_query(term)
+        } else {
+            term.to_string()
+        };
+        drop(db_table);
+
+        self.ensure_fts_index(table_name, fts_column).await?;
+        let db_table = self
+            .db
+            .open_table(table_name)
+            .execute()
+            .await
+            .map_err(|e| format!("open {table_name}: {e}"))?;
+        let fts = FullTextSearchQuery::new(fts_query_term)
+            .with_column(fts_column.to_string())
             .map_err(|e| format!("fts column: {e}"))?;
         let mut query = db_table.query().full_text_search(fts).limit(limit);
         if has_archived_col {
@@ -766,6 +783,56 @@ impl CanonSearch {
                 ));
             }
         }
+        // v4 -> v5 迁移后同表可能并存「带 fts_text 的新行」与「fts_text IS NULL 的遗留行」。
+        // Tantivy 仅索引 fts_text 非空行，因此按 F-13 安全校验补充召回 fts_text IS NULL 遗留行并去重，
+        // 避免新行命中时静默丢弃旧行。
+        if has_fts_text_col && out.len() < limit && !term.trim().is_empty() {
+            let mut seen_ids: HashSet<String> = out.iter().map(|item| item.id.clone()).collect();
+            let like = sql_like(term);
+            let legacy_filter = if has_archived_col {
+                format!(
+                    "(archived = false OR archived IS NULL) AND fts_text IS NULL AND LOWER(data) LIKE LOWER({like})"
+                )
+            } else {
+                format!("fts_text IS NULL AND LOWER(data) LIKE LOWER({like})")
+            };
+            if let Ok(stream) = db_table.query().only_if(legacy_filter).limit(limit).execute().await {
+                if let Ok(legacy_batches) = stream.try_collect::<Vec<_>>().await {
+                    'legacy: for b in &legacy_batches {
+                        let Some(arr) = b
+                            .column_by_name("data")
+                            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+                        else {
+                            continue;
+                        };
+                        for i in 0..arr.len() {
+                            if arr.is_null(i) {
+                                continue;
+                            }
+                            let json = arr.value(i);
+                            let (id, ref_ch, archived) = extract_id_chapter_archived(table, json);
+                            if archived || seen_ids.contains(&id) {
+                                continue;
+                            }
+                            if !row_matches_safe_fts(table, json, term) {
+                                continue;
+                            }
+                            seen_ids.insert(id.clone());
+                            out.push(RecallItem::new(
+                                id,
+                                RecallSource::Fts,
+                                out.len(),
+                                1.0,
+                                ref_ch,
+                            ));
+                            if out.len() >= limit {
+                                break 'legacy;
+                            }
+                        }
+                    }
+                }
+            }
+        }
         Ok(out)
     }
 
@@ -786,17 +853,26 @@ impl CanonSearch {
             .execute()
             .await
             .map_err(|e| format!("open {table_name}: {e}"))?;
-        let has_archived_col = db_table
+        let schema = db_table
             .schema()
             .await
-            .map_err(|e| format!("schema {table_name}: {e}"))?
-            .field_with_name("archived")
-            .is_ok();
+            .map_err(|e| format!("schema {table_name}: {e}"))?;
+        let has_archived_col = schema.field_with_name("archived").is_ok();
+        let has_fts_text_col = schema.field_with_name("fts_text").is_ok();
         let like = sql_like(term);
-        let filter = if has_archived_col {
-            format!("(archived = false OR archived IS NULL) AND LOWER(data) LIKE LOWER({like})")
+        let match_clause = if has_fts_text_col {
+            let tokenized = tokenize_fts_query(term);
+            let token_like = sql_like(&tokenized);
+            format!(
+                "(LOWER(fts_text) LIKE LOWER({like}) OR LOWER(fts_text) LIKE LOWER({token_like}) OR (fts_text IS NULL AND LOWER(data) LIKE LOWER({like})))"
+            )
         } else {
             format!("LOWER(data) LIKE LOWER({like})")
+        };
+        let filter = if has_archived_col {
+            format!("(archived = false OR archived IS NULL) AND {match_clause}")
+        } else {
+            match_clause
         };
         let batches = db_table
             .query()
@@ -816,11 +892,22 @@ impl CanonSearch {
             else {
                 continue;
             };
+            let fts_arr = if has_fts_text_col {
+                b.column_by_name("fts_text")
+                    .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+            } else {
+                None
+            };
             for i in 0..arr.len() {
                 if arr.is_null(i) {
                     continue;
                 }
                 let json = arr.value(i);
+                let is_legacy_null_fts =
+                    has_fts_text_col && fts_arr.map_or(true, |col| col.is_null(i));
+                if is_legacy_null_fts && !row_matches_safe_fts(table, json, term) {
+                    continue;
+                }
                 let (id, ref_ch, archived) = extract_id_chapter_archived(table, json);
                 if archived {
                     continue;
@@ -966,6 +1053,39 @@ fn extract_id_chapter_archived(table: CanonFtsTable, json: &str) -> (String, Opt
 fn extract_id_and_chapter(table: CanonFtsTable, json: &str) -> (String, Option<i32>) {
     let (id, ref_ch, _) = extract_id_chapter_archived(table, json);
     (id, ref_ch)
+}
+
+/// F-13 安全匹配：`fts_text IS NULL` 的 v4 遗留行只允许按安全投影字段匹配，绝不命中 `known_by`/`digest`。
+fn row_matches_safe_fts(table: CanonFtsTable, json: &str, term: &str) -> bool {
+    let term_lower = term.trim().to_lowercase();
+    if term_lower.is_empty() {
+        return false;
+    }
+    let safe_fts = match table {
+        CanonFtsTable::Entities => match serde_json::from_str::<CanonEntity>(json) {
+            Ok(ent) => entity_fts_text(&ent),
+            Err(_) => return true,
+        },
+        CanonFtsTable::Edges => match serde_json::from_str::<CanonEdge>(json) {
+            Ok(edge) => edge_fts_text(&edge),
+            Err(_) => return true,
+        },
+        CanonFtsTable::Episodes => match serde_json::from_str::<CanonEpisode>(json) {
+            Ok(ep) => episode_fts_text(&ep),
+            Err(_) => return true,
+        },
+    };
+    let safe_lower = safe_fts.to_lowercase();
+    if safe_lower.contains(&term_lower) {
+        return true;
+    }
+    let tokenized = tokenize_fts_query(term).to_lowercase();
+    let query_tokens: Vec<&str> = tokenized.split_whitespace().collect();
+    if query_tokens.is_empty() {
+        return false;
+    }
+    let safe_tokens: HashSet<&str> = safe_lower.split_whitespace().collect();
+    query_tokens.into_iter().all(|tok| safe_tokens.contains(tok))
 }
 
 /// SQL LIKE 转义（先转义 `\` → `\\`，再转义 `%` / `_` 与 SQL 单引号 `'` → `''`，最后以 `'%...%'` 包裹）。
