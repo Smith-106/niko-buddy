@@ -25,6 +25,7 @@ import {
   isAcpRoleSlotId,
   isWriterPluginStatus,
   listenAntigravityAcpEvents,
+  loadAntigravityAcpSession,
   parseAcpConfigOptions,
   parseAcpSessionUpdate,
   respondAntigravityAcpPermission,
@@ -694,5 +695,78 @@ describe("antigravity-acp-client", () => {
       },
     ]
     expect(events).toHaveLength(3)
+  })
+
+  it("invokes antigravity_acp_load_session and optional per-slot lifecycle wrappers cleanly", async () => {
+    invokeMock.mockResolvedValue({
+      sessionId: "sess-resumed-1",
+      cwd: "C:\\books\\demo",
+      configOptions: [],
+      attachedLocalMcp: true,
+      rawResult: {},
+      slot: "architect",
+      localMcpProfile: "architect",
+    })
+
+    await loadAntigravityAcpSession("sess-resumed-1", "C:\\books\\demo", true, "architect", "architect")
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "antigravity_acp_load_session", {
+      sessionId: "sess-resumed-1",
+      cwd: "C:\\books\\demo",
+      attachLocalMcp: true,
+      mcpProfile: "architect",
+      slot: "architect",
+    })
+
+    await loadAntigravityAcpSession("sess-resumed-2", "C:\\books\\demo")
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "antigravity_acp_load_session", {
+      sessionId: "sess-resumed-2",
+      cwd: "C:\\books\\demo",
+      attachLocalMcp: false,
+    })
+
+    await connectAntigravityAcp({ cwd: "C:\\books\\demo", enableHttpMcp: true })
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "antigravity_acp_connect", {
+      cwd: "C:\\books\\demo",
+      enableHttpMcp: true,
+    })
+
+    await connectAntigravityAcp({ cwd: "C:\\books\\demo", enableHttpMcp: false, slot: "reviewer" })
+    expect(invokeMock).toHaveBeenNthCalledWith(4, "antigravity_acp_connect", {
+      cwd: "C:\\books\\demo",
+      enableHttpMcp: false,
+      slot: "reviewer",
+    })
+
+    await authenticateAntigravityAcp("oauth-personal", "architect")
+    expect(invokeMock).toHaveBeenNthCalledWith(5, "antigravity_acp_authenticate", {
+      methodId: "oauth-personal",
+      slot: "architect",
+    })
+
+    await disconnectAntigravityAcp()
+    expect(invokeMock).toHaveBeenNthCalledWith(6, "antigravity_acp_disconnect")
+
+    await disconnectAntigravityAcp("reviewer")
+    expect(invokeMock).toHaveBeenNthCalledWith(7, "antigravity_acp_disconnect", {
+      slot: "reviewer",
+    })
+
+    const typedEvents: AcpEventPayload[] = [
+      {
+        kind: "disconnected",
+        reason: "eof",
+        slot: "architect",
+        resumableSessionId: "sess-arch-1",
+        cwd: "C:\\books\\demo",
+      },
+      {
+        kind: "local_mcp_stale",
+        slot: "writer",
+        sessionId: "sess-w-1",
+        reason: "token_rotated",
+        message: "Token rotated",
+      },
+    ]
+    expect(typedEvents).toHaveLength(2)
   })
 })

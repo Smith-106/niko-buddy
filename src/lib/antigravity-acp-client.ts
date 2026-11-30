@@ -123,6 +123,14 @@ export interface AcpSlotStatusSnapshot {
   parentCodeRepoWarning?: string | null
 }
 
+export interface AcpResumableSlotInfo {
+  slot: AcpRoleSlotId
+  sessionId: string
+  cwd: string
+  attachLocalMcp: boolean
+  mcpProfile?: McpToolProfile | null
+}
+
 export interface AcpStatusSnapshot {
   connected: boolean
   binaryPath: string | null
@@ -132,6 +140,7 @@ export interface AcpStatusSnapshot {
   authMethods: AcpAuthMethod[]
   activeSlot?: AcpRoleSlotId
   slots?: Partial<Record<AcpRoleSlotId, AcpSlotStatusSnapshot>>
+  resumableSlots?: Partial<Record<AcpRoleSlotId, AcpResumableSlotInfo>>
   activeSessionId: string | null
   cwd: string | null
   configOptions: unknown[]
@@ -193,8 +202,21 @@ export type AcpEventPayload =
       sessionId?: string | null
       slot?: AcpRoleSlotId | null
     }
-  | { kind: "stderr"; message: string }
-  | { kind: "disconnected"; reason: string }
+  | { kind: "stderr"; message: string; slot?: AcpRoleSlotId | null }
+  | {
+      kind: "disconnected"
+      reason: string
+      slot?: AcpRoleSlotId | null
+      resumableSessionId?: string | null
+      cwd?: string | null
+    }
+  | {
+      kind: "local_mcp_stale"
+      slot?: AcpRoleSlotId | null
+      sessionId?: string | null
+      reason: LocalMcpStaleReason | string
+      message?: string
+    }
   | {
       kind: "protocol_warning"
       code: "oversized_stdout_line" | string
@@ -381,18 +403,37 @@ export async function getAntigravityAcpStatus(): Promise<AcpStatusSnapshot> {
 export async function connectAntigravityAcp(options?: {
   cwd?: string | null
   enableHttpMcp?: boolean
+  slot?: AcpRoleSlotId
 }): Promise<AcpStatusSnapshot> {
-  return invoke<AcpStatusSnapshot>("antigravity_acp_connect", {
+  const payload: {
+    cwd: string | null
+    enableHttpMcp: boolean
+    slot?: AcpRoleSlotId
+  } = {
     cwd: options?.cwd ?? null,
     enableHttpMcp: options?.enableHttpMcp ?? false,
-  })
+  }
+  if (options?.slot !== undefined) {
+    payload.slot = options.slot
+  }
+  return invoke<AcpStatusSnapshot>("antigravity_acp_connect", payload)
 }
 
-export async function disconnectAntigravityAcp(): Promise<void> {
+export async function disconnectAntigravityAcp(slot?: AcpRoleSlotId): Promise<void> {
+  if (slot !== undefined) {
+    await invoke("antigravity_acp_disconnect", { slot })
+    return
+  }
   await invoke("antigravity_acp_disconnect")
 }
 
-export async function authenticateAntigravityAcp(methodId: string): Promise<unknown> {
+export async function authenticateAntigravityAcp(
+  methodId: string,
+  slot?: AcpRoleSlotId,
+): Promise<unknown> {
+  if (slot !== undefined) {
+    return invoke("antigravity_acp_authenticate", { methodId, slot })
+  }
   return invoke("antigravity_acp_authenticate", { methodId })
 }
 
@@ -415,6 +456,29 @@ export async function createAntigravityAcpSession(
     payload.slot = slot
   }
   return invoke<AcpSessionResult>("antigravity_acp_new_session", payload)
+}
+
+export async function loadAntigravityAcpSession(
+  sessionId: string,
+  cwd: string,
+  attachLocalMcp = false,
+  mcpProfile?: McpToolProfile | null,
+  slot?: AcpRoleSlotId,
+): Promise<AcpSessionResult> {
+  const payload: {
+    sessionId: string
+    cwd: string
+    attachLocalMcp: boolean
+    mcpProfile?: McpToolProfile | null
+    slot?: AcpRoleSlotId
+  } = { sessionId, cwd, attachLocalMcp }
+  if (mcpProfile !== undefined) {
+    payload.mcpProfile = mcpProfile
+  }
+  if (slot !== undefined) {
+    payload.slot = slot
+  }
+  return invoke<AcpSessionResult>("antigravity_acp_load_session", payload)
 }
 
 export async function switchAntigravityAcpSlot(

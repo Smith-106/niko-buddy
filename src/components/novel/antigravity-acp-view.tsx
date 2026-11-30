@@ -70,6 +70,7 @@ import {
   installGlobalWriterPlugin,
   isAcpAuthRequiredError,
   isWriterPluginStatus,
+  loadAntigravityAcpSession,
   parseAcpConfigOptions,
   respondAntigravityAcpPermission,
   sendAntigravityAcpPrompt,
@@ -267,6 +268,8 @@ export function AntigravityAcpView() {
   const mcpProfile = useAntigravityAcpStore((s) => s.mcpProfile)
   const localMcpProfile = useAntigravityAcpStore((s) => s.localMcpProfile)
   const parentCodeRepoWarning = useAntigravityAcpStore((s) => s.parentCodeRepoWarning)
+  const resumableSessionId = useAntigravityAcpStore((s) => s.resumableSessionId)
+  const resumableCwd = useAntigravityAcpStore((s) => s.resumableCwd)
 
   const applyStatusSnapshot = useAntigravityAcpStore((s) => s.applyStatusSnapshot)
   const applySessionCreated = useAntigravityAcpStore((s) => s.applySessionCreated)
@@ -757,6 +760,69 @@ export function AntigravityAcpView() {
     status?.activeSlot,
     t,
     transcript,
+    workspacePath,
+  ])
+
+  const handleResumeSession = useCallback(async () => {
+    if (prompting || busy) return
+    const targetSlot = activeSlot
+    const slotState = slots[targetSlot]
+    const targetSid = slotState.resumableSessionId
+    if (!targetSid) return
+    const cwd = slotState.resumableCwd || workspacePath.trim()
+    if (!cwd) {
+      setError(t("antigravityAcp.workspaceRequired"))
+      return
+    }
+    const slotArg = resolveSessionSlotArg(targetSlot, status?.activeSlot)
+    const attachMcp = slotState.resumableAttachLocalMcp || enableHttpMcp
+    const profileArg = resolveEffectiveSlotProfileArg(
+      targetSlot,
+      slotState.resumableMcpProfile ?? mcpProfile,
+    )
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await loadAntigravityAcpSession(targetSid, cwd, attachMcp, profileArg, slotArg)
+      const [latestStatus, latestMcp] = await Promise.all([
+        getAntigravityAcpStatus().catch(() => null),
+        fetchMcpStatus(),
+      ])
+      if (mountedRef.current) {
+        if (latestStatus) {
+          applyStatusSnapshot(latestStatus)
+        }
+        if (latestMcp) {
+          setMcpStatus(latestMcp)
+        }
+      }
+      const sysMsg = t("antigravityAcp.sessionResumed", {
+        sessionId: res.sessionId.slice(0, 8),
+      })
+      applySessionCreated(res, sysMsg, targetSlot, { preserveTranscript: true })
+    } catch (e) {
+      const msg = toErrorMessage(e)
+      if (isAcpAuthRequiredError(msg)) {
+        setAuthRequired(true)
+      }
+      if (mountedRef.current) setError(msg)
+    } finally {
+      if (mountedRef.current) setBusy(false)
+    }
+  }, [
+    activeSlot,
+    applySessionCreated,
+    applyStatusSnapshot,
+    busy,
+    enableHttpMcp,
+    fetchMcpStatus,
+    mcpProfile,
+    prompting,
+    setAuthRequired,
+    setError,
+    slots,
+    status?.activeSlot,
+    t,
     workspacePath,
   ])
 
@@ -2244,6 +2310,49 @@ export function AntigravityAcpView() {
               </select>
             </label>
           ))}
+        </div>
+      )}
+
+      {!activeSessionId && resumableSessionId && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="acp-resume-session-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
+        >
+          <div className="space-y-0.5">
+            <div className="font-medium">
+              {t("antigravityAcp.resumeBannerTitle", {
+                sessionId: resumableSessionId.slice(0, 8),
+              })}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {connected && status?.supportsLoadSession === false
+                ? t("antigravityAcp.resumeUnsupportedHint")
+                : t("antigravityAcp.resumeBannerHint")}
+            </p>
+          </div>
+          <Button
+            id="acp-resume-session-btn"
+            data-testid="acp-resume-session-btn"
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={
+              busy ||
+              prompting ||
+              !(resumableCwd || workspacePath.trim()) ||
+              (connected && status?.supportsLoadSession === false)
+            }
+            onClick={() => void handleResumeSession()}
+          >
+            {busy ? (
+              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {t("antigravityAcp.resumeSession")}
+          </Button>
         </div>
       )}
 

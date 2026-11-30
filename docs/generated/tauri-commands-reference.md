@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-11-30（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**155**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 注册数：**156**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（155）
+## 注册命令（156）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -15,6 +15,7 @@
 | `antigravity_acp_cancel` | antigravity_acp | ✓ |
 | `antigravity_acp_connect` | antigravity_acp | ✓ |
 | `antigravity_acp_disconnect` | antigravity_acp | ✓ |
+| `antigravity_acp_load_session` | antigravity_acp | ✓ |
 | `antigravity_acp_new_session` | antigravity_acp | ✓ |
 | `antigravity_acp_prompt` | antigravity_acp | ✓ |
 | `antigravity_acp_respond_permission` | antigravity_acp | ✓ |

@@ -329,6 +329,7 @@ pub fn run() {
             commands::antigravity_acp::antigravity_acp_disconnect,
             commands::antigravity_acp::antigravity_acp_authenticate,
             commands::antigravity_acp::antigravity_acp_new_session,
+            commands::antigravity_acp::antigravity_acp_load_session,
             commands::antigravity_acp::antigravity_acp_prompt,
             commands::antigravity_acp::antigravity_acp_cancel,
             commands::antigravity_acp::antigravity_acp_set_config_option,

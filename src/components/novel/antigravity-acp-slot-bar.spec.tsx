@@ -39,6 +39,10 @@ function makeSlot(
     localMcpStale: false,
     localMcpStaleReason: null,
     parentCodeRepoWarning: null,
+    resumableSessionId: null,
+    resumableCwd: null,
+    resumableAttachLocalMcp: false,
+    resumableMcpProfile: null,
     ...overrides,
   }
 }

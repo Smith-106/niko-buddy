@@ -2269,4 +2269,142 @@ describe("AntigravityAcpView", () => {
     render(<AntigravityAcpView />)
     expect(await screen.findByTestId("acp-ops-attention-badge")).toHaveTextContent("1")
   })
+
+  it("renders #acp-resume-session-btn on unexpected eof, invokes load_session preserving transcript, and respects unsupported capability & local_mcp_stale", async () => {
+    let loaded = false
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "antigravity_cli_detect":
+          return {
+            installed: true,
+            version: "1.5.14",
+            path: "agy.exe",
+            error: null,
+            acp_supported: true,
+          }
+        case "antigravity_acp_status":
+          return loaded
+            ? {
+                ...CONNECTED_STATUS,
+                httpMcpEnabled: true,
+                supportsHttpMcp: true,
+                supportsLoadSession: true,
+                activeSlot: "writer",
+                activeSessionId: "sess-resume-99",
+                attachedLocalMcp: true,
+                localMcpScope: "project",
+                localMcpProfile: "writer-sub",
+                resumableSlots: {},
+              }
+            : {
+                ...CONNECTED_STATUS,
+                httpMcpEnabled: true,
+                supportsHttpMcp: true,
+                supportsLoadSession: true,
+                activeSlot: "writer",
+                activeSessionId: "sess-resume-99",
+                attachedLocalMcp: true,
+                localMcpScope: "project",
+                localMcpProfile: "writer-sub",
+              }
+        case "antigravity_acp_load_session":
+          loaded = true
+          return {
+            sessionId: "sess-resume-99",
+            cwd: "C:\\books\\demo",
+            configOptions: [],
+            attachedLocalMcp: true,
+            localMcpScope: "project",
+            localMcpProfile: "writer-sub",
+            slot: "writer",
+            rawResult: {},
+          }
+        default:
+          return undefined
+      }
+    })
+
+    useAntigravityAcpStore.getState().applySessionCreated(
+      {
+        sessionId: "sess-resume-99",
+        cwd: "C:\\books\\demo",
+        configOptions: [],
+        attachedLocalMcp: true,
+        localMcpScope: "project",
+        localMcpProfile: "writer-sub",
+        slot: "writer",
+        rawResult: {},
+      },
+      undefined,
+      "writer",
+    )
+    useAntigravityAcpStore.getState().beginPromptTurn("Keep my prior draft context", "writer")
+    useAntigravityAcpStore.getState().finishPromptTurn("end_turn", "writer")
+
+    render(<AntigravityAcpView />)
+    await screen.findByText("Keep my prior draft context")
+
+    // Receive local_mcp_stale event while live -> warning banner and error appear immediately.
+    act(() => {
+      emitEvent?.({
+        kind: "local_mcp_stale",
+        slot: "writer",
+        sessionId: "sess-resume-99",
+        reason: "token_rotated",
+        message: "MCP rotated before prompt",
+      })
+    })
+    expect(await screen.findByTestId("acp-mcp-stale-banner")).toBeInTheDocument()
+    expect(screen.getByTestId("acp-error-banner")).toHaveTextContent("MCP rotated before prompt")
+
+    // Simulate unexpected EOF -> #acp-resume-session-btn appears while prior transcript remains visible.
+    act(() => {
+      emitEvent?.({
+        kind: "disconnected",
+        reason: "eof",
+        slot: "writer",
+        resumableSessionId: "sess-resume-99",
+        cwd: "C:\\books\\demo",
+      })
+    })
+    const resumeBtn = await screen.findByTestId("acp-resume-session-btn")
+    expect(resumeBtn).toHaveAttribute("id", "acp-resume-session-btn")
+    expect(resumeBtn).not.toBeDisabled()
+    expect(screen.getByText("Keep my prior draft context")).toBeInTheDocument()
+
+    // Click resume -> invokes antigravity_acp_load_session and keeps prior transcript intact.
+    fireEvent.click(resumeBtn)
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("antigravity_acp_load_session", {
+        sessionId: "sess-resume-99",
+        cwd: "C:\\books\\demo",
+        attachLocalMcp: true,
+      })
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId("acp-resume-session-btn")).toBeNull()
+    })
+    expect(screen.getByText("Keep my prior draft context")).toBeInTheDocument()
+
+    // When connected with supportsLoadSession=false after an unexpected drop, button disables cleanly.
+    act(() => {
+      useAntigravityAcpStore.getState().applyStatusSnapshot({
+        ...CONNECTED_STATUS,
+        connected: true,
+        supportsLoadSession: false,
+        activeSlot: "writer",
+        activeSessionId: null,
+        resumableSlots: {
+          writer: {
+            slot: "writer",
+            sessionId: "sess-no-cap",
+            cwd: "C:\\books\\demo",
+            attachLocalMcp: false,
+          },
+        },
+      })
+    })
+    const disabledBtn = await screen.findByTestId("acp-resume-session-btn")
+    expect(disabledBtn).toBeDisabled()
+  })
 })

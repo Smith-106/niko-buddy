@@ -796,4 +796,121 @@ describe("useAntigravityAcpStore", () => {
     expect(afterDisc.slots.reviewer.composerText).toBe("Reviewer pre-filled handoff")
     expect(localStorage.length).toBe(0)
   })
+
+  it("isolates per-slot unexpected disconnects, tracks resumable slots, and handles local_mcp_stale events", () => {
+    const store = useAntigravityAcpStore.getState()
+    store.applyStatusSnapshot({
+      connected: true,
+      binaryPath: "agy",
+      agentName: "Antigravity ACP",
+      agentVersion: "1.5.14",
+      protocolVersion: 1,
+      authMethods: [],
+      activeSlot: "writer",
+      activeSessionId: "sess-w-live",
+      cwd: "C:\\books\\demo",
+      configOptions: [],
+      pendingPermissions: [],
+      httpMcpEnabled: true,
+      supportsLoadSession: true,
+      slots: {
+        writer: {
+          slot: "writer",
+          sessionId: "sess-w-live",
+          cwd: "C:\\books\\demo",
+          configOptions: [],
+          attachedLocalMcp: true,
+          localMcpScope: "project",
+          localMcpProfile: "writer-sub",
+          readOnly: false,
+          inFlightPrompt: false,
+          pendingPermissions: [],
+        },
+        architect: {
+          slot: "architect",
+          sessionId: "sess-a-live",
+          cwd: "C:\\books\\demo",
+          configOptions: [],
+          attachedLocalMcp: true,
+          localMcpScope: "project",
+          localMcpProfile: "architect",
+          readOnly: false,
+          inFlightPrompt: false,
+          pendingPermissions: [],
+        },
+      },
+    })
+
+    useAntigravityAcpStore.getState().setActiveSlot("architect")
+    useAntigravityAcpStore.getState().beginPromptTurn("Design arc 2 outline", "architect")
+    useAntigravityAcpStore.getState().finishPromptTurn("end_turn", "architect")
+
+    // Unexpected EOF on architect must preserve writer live and mark architect resumable.
+    useAntigravityAcpStore.getState().handleAcpEvent({
+      kind: "disconnected",
+      reason: "eof",
+      slot: "architect",
+      resumableSessionId: "sess-a-live",
+      cwd: "C:\\books\\demo",
+    })
+    const afterArchEof = useAntigravityAcpStore.getState()
+    expect(afterArchEof.status?.connected).toBe(true)
+    expect(afterArchEof.slots.writer.sessionId).toBe("sess-w-live")
+    expect(afterArchEof.slots.architect.sessionId).toBeNull()
+    expect(afterArchEof.slots.architect.resumableSessionId).toBe("sess-a-live")
+    expect(afterArchEof.resumableSessionId).toBe("sess-a-live")
+    expect(afterArchEof.resumableCwd).toBe("C:\\books\\demo")
+    expect(afterArchEof.status?.resumableSlots?.architect?.sessionId).toBe("sess-a-live")
+    expect(afterArchEof.slots.architect.transcript.map((m) => m.text)).toEqual([
+      "Design arc 2 outline",
+    ])
+
+    // Resuming architect with preserveTranscript keeps prior transcript and clears resumable state.
+    useAntigravityAcpStore.getState().applySessionCreated(
+      {
+        sessionId: "sess-a-live",
+        cwd: "C:\\books\\demo",
+        configOptions: [],
+        attachedLocalMcp: true,
+        rawResult: {},
+        slot: "architect",
+        localMcpProfile: "architect",
+      },
+      "Resumed sess-a-li",
+      "architect",
+      { preserveTranscript: true },
+    )
+    const afterResume = useAntigravityAcpStore.getState()
+    expect(afterResume.slots.architect.sessionId).toBe("sess-a-live")
+    expect(afterResume.slots.architect.resumableSessionId).toBeNull()
+    expect(afterResume.slots.architect.transcript.map((m) => m.text)).toEqual([
+      "Design arc 2 outline",
+      "Resumed sess-a-li",
+    ])
+
+    // local_mcp_stale updates only the targeted slot and sets store error when supplied.
+    useAntigravityAcpStore.getState().setActiveSlot("writer")
+    useAntigravityAcpStore.getState().handleAcpEvent({
+      kind: "local_mcp_stale",
+      slot: "writer",
+      sessionId: "sess-w-live",
+      reason: "token_rotated",
+      message: "Local MCP token rotated; please rebuild or wait cooldown",
+    })
+    const afterStale = useAntigravityAcpStore.getState()
+    expect(afterStale.slots.writer.localMcpStale).toBe(true)
+    expect(afterStale.slots.writer.localMcpStaleReason).toBe("token_rotated")
+    expect(afterStale.status?.localMcpStale).toBe(true)
+    expect(afterStale.slots.architect.localMcpStale).toBe(false)
+    expect(afterStale.error).toContain("token rotated")
+
+    // Explicit disconnect ("closed") clears resumable metadata cleanly.
+    useAntigravityAcpStore.getState().handleAcpEvent({
+      kind: "disconnected",
+      reason: "closed",
+      slot: "architect",
+    })
+    expect(useAntigravityAcpStore.getState().slots.architect.resumableSessionId).toBeNull()
+    expect(useAntigravityAcpStore.getState().status?.resumableSlots?.architect).toBeUndefined()
+  })
 })
