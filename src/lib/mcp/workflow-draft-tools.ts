@@ -1768,6 +1768,18 @@ export async function runDraftRecordReview(
   const normalizePartialDraftStatus = (status: NovelDraftStatus): NovelDraftStatus =>
     draft.partial === true && status === "ready" ? "pending" : status
 
+  const applyNormalizedAutoArm = (base: NovelSessionStatus): NovelSessionStatus => {
+    assertAutoArmPatchNeverAccepts(autoArmPatch)
+    const patchedRaw = applyDraftAutoArmPatch(base, autoArmPatch)
+    const normalizedDraftStatus = normalizePartialDraftStatus(patchedRaw.draft.draft_status)
+    return normalizedDraftStatus !== patchedRaw.draft.draft_status
+      ? {
+          ...patchedRaw,
+          draft: { ...patchedRaw.draft, draft_status: normalizedDraftStatus },
+        }
+      : patchedRaw
+  }
+
   const statusOutcome: {
     updated: boolean
     reason: DraftRecordReviewStatusJsonReason
@@ -1881,16 +1893,7 @@ export async function runDraftRecordReview(
         ...nextBuilt,
       }
 
-      assertAutoArmPatchNeverAccepts(autoArmPatch)
-      const patchedRaw = applyDraftAutoArmPatch(nextBase, autoArmPatch)
-      const normalizedDraftStatus = normalizePartialDraftStatus(patchedRaw.draft.draft_status)
-      const patched: NovelSessionStatus =
-        normalizedDraftStatus !== patchedRaw.draft.draft_status
-          ? {
-              ...patchedRaw,
-              draft: { ...patchedRaw.draft, draft_status: normalizedDraftStatus },
-            }
-          : patchedRaw
+      const patched = applyNormalizedAutoArm(nextBase)
       patched.external_draft_states = {
         ...(existing.external_draft_states ?? {}),
         [draft.id]: buildExternalStateEntry(
@@ -1987,16 +1990,7 @@ export async function runDraftRecordReview(
       ...existing,
       ...nextBuilt,
     }
-    assertAutoArmPatchNeverAccepts(autoArmPatch)
-    const patchedRaw = applyDraftAutoArmPatch(nextBase, autoArmPatch)
-    const normalizedDraftStatus = normalizePartialDraftStatus(patchedRaw.draft.draft_status)
-    const patched: NovelSessionStatus =
-      normalizedDraftStatus !== patchedRaw.draft.draft_status
-        ? {
-            ...patchedRaw,
-            draft: { ...patchedRaw.draft, draft_status: normalizedDraftStatus },
-          }
-        : patchedRaw
+    const patched = applyNormalizedAutoArm(nextBase)
     patched.external_draft_states = {
       ...(existing.external_draft_states ?? {}),
       [draft.id]: buildExternalStateEntry(

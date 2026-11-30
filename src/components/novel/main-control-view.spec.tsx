@@ -87,6 +87,7 @@ const wikiState = vi.hoisted(() => ({
     autoIngestOnSave: false,
   },
   dataVersion: 1,
+  offlineMode: false,
   setSelectedFile: vi.fn(),
 }))
 
@@ -106,6 +107,9 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
     get novelMode() {
       return true
     },
+    get offlineMode() {
+      return wikiState.offlineMode
+    },
     get dataVersion() {
       return wikiState.dataVersion
     },
@@ -124,6 +128,7 @@ afterEach(() => {
   cleanup()
   useMainControlRuntimeStore.getState().reset()
   wikiState.project = { id: "p1", path: "/proj" }
+  wikiState.offlineMode = false
   runMainControlAgent.mockReset()
   resolveDeepChapterRunner.mockReset()
   resolveDeepChapterRunner.mockResolvedValue(runDeepChapterGeneration)
@@ -2259,6 +2264,44 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
     fireEvent.click(screen.getByTestId("main-control-step-approve-call_world_2"))
     await waitFor(() => expect(approveToolCall).toHaveBeenCalledWith("call_world_2", expect.any(AbortSignal)))
     await waitFor(() => expect(bumpDataVersion).toHaveBeenCalledTimes(1))
+  })
+
+  it("[UI-observable] SPEC-W2-03: 订阅 wiki-store.offlineMode 并透传 buildContextOptions.offlineMode 至 runMainControlAgent", async () => {
+    runMainControlAgent.mockResolvedValue({
+      ok: true,
+      finalText: "完成",
+      roundsUsed: 1,
+      steps: [],
+      drafts: [],
+    })
+
+    wikiState.offlineMode = false
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "在线上下文检查" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          buildContextOptions: { offlineMode: false },
+        }),
+      ),
+    )
+
+    cleanup()
+    useMainControlRuntimeStore.getState().reset()
+    runMainControlAgent.mockClear()
+
+    wikiState.offlineMode = true
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "离线上下文检查" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          buildContextOptions: { offlineMode: true },
+        }),
+      ),
+    )
   })
 })
 

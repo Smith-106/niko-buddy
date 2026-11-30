@@ -192,6 +192,7 @@ function normalizeStrictObject(
   requiredKeys: ReadonlySet<string>,
   toolName: string,
   contextLabel = "params",
+  options?: { stripUnknownKeys?: boolean },
 ): Record<string, unknown> {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     throw new Error(`${toolName}: ${contextLabel} 必须是对象`)
@@ -200,6 +201,7 @@ function normalizeStrictObject(
   const out: Record<string, unknown> = {}
   for (const key of Object.keys(src)) {
     if (!allowedKeys.has(key)) {
+      if (options?.stripUnknownKeys) continue
       throw new Error(`${toolName}: 未知参数 \`${key}\``)
     }
     const val = src[key]
@@ -256,10 +258,32 @@ function validateMultilineString(
 }
 
 function validateAsciiId(raw: unknown, toolName: string, field: string): string {
-  if (typeof raw !== "string" || !ASCII_ID_PATTERN.test(raw)) {
+  if (typeof raw !== "string") {
     throw new Error(`${toolName}: \`${field}\` 必须是 1..=128 个 ASCII [a-zA-Z0-9_-] 字符`)
   }
-  return raw
+  const trimmed = raw.trim()
+  if (!ASCII_ID_PATTERN.test(trimmed)) {
+    throw new Error(`${toolName}: \`${field}\` 必须是 1..=128 个 ASCII [a-zA-Z0-9_-] 字符`)
+  }
+  return trimmed
+}
+
+export interface PlanningWriteParseOptions {
+  toolName?: string
+  stripUnknownKeys?: boolean
+}
+
+function parseUpsertMode(
+  clean: Record<string, unknown>,
+  toolName: string,
+): { mode: "merge" | "replace"; explicitMode?: "merge" | "replace" } {
+  if (!("mode" in clean)) {
+    return { mode: "merge" }
+  }
+  if (clean.mode !== "merge" && clean.mode !== "replace") {
+    throw new Error(`${toolName}: \`mode\` 仅支持 merge | replace`)
+  }
+  return { mode: clean.mode, explicitMode: clean.mode }
 }
 
 function validatePositiveInt(
@@ -378,27 +402,33 @@ export interface DirectorUpsertWorldResult {
   meta: typeof PLANNING_WRITE_META
 }
 
-export async function runDirectorUpsertWorld(
-  projectPath: string,
-  params: Record<string, unknown>,
-  deps?: DirectorUpsertWorldDeps,
-): Promise<DirectorUpsertWorldResult> {
-  const toolName = "director.upsert_world"
-  const root = assertProjectPath(projectPath, toolName)
-  const clean = normalizeStrictObject(params, UPSERT_WORLD_KEYS, new Set(), toolName)
+export interface ParsedDirectorUpsertWorldParams {
+  worldType?: string
+  mode: "merge" | "replace"
+  layers?: Partial<Record<WorldLayer, string[]>>
+  crossRefs?: Array<{ from: WorldLayer; to: WorldLayer; term: string }>
+  deriveFromEntities: boolean
+  fillMissingRequired: boolean
+  /** 仅包含调用方显式传入的已规范化字段（不合成 mode/deriveFromEntities 等默认值） */
+  cleanParams: Record<string, unknown>
+}
+
+/**
+ * 同步校验并规范化 `director.upsert_world` / Stage 2 `director_upsert_world` 参数，
+ * 供预览、执行与门面工具共享。
+ */
+export function parseDirectorUpsertWorldParams(
+  params: unknown,
+  options?: PlanningWriteParseOptions,
+): ParsedDirectorUpsertWorldParams {
+  const toolName = options?.toolName ?? "director.upsert_world"
+  const clean = normalizeStrictObject(params, UPSERT_WORLD_KEYS, new Set(), toolName, "params", options)
 
   const worldType =
     "worldType" in clean
       ? validateSingleLineString(clean.worldType, toolName, "worldType", 1, 128)
       : undefined
-
-  let mode: "merge" | "replace" = "merge"
-  if ("mode" in clean) {
-    if (clean.mode !== "merge" && clean.mode !== "replace") {
-      throw new Error(`${toolName}: \`mode\` 仅支持 merge | replace`)
-    }
-    mode = clean.mode
-  }
+  const { mode, explicitMode } = parseUpsertMode(clean, toolName)
 
   let layers: Partial<Record<WorldLayer, string[]>> | undefined
   if ("layers" in clean) {
@@ -449,14 +479,16 @@ export async function runDirectorUpsertWorld(
     })
   }
 
-  const deriveFromEntities =
+  const explicitDeriveFromEntities =
     "deriveFromEntities" in clean
       ? validateBoolean(clean.deriveFromEntities, toolName, "deriveFromEntities")
-      : false
-  const fillMissingRequired =
+      : undefined
+  const explicitFillMissingRequired =
     "fillMissingRequired" in clean
       ? validateBoolean(clean.fillMissingRequired, toolName, "fillMissingRequired")
-      : false
+      : undefined
+  const deriveFromEntities = explicitDeriveFromEntities ?? false
+  const fillMissingRequired = explicitFillMissingRequired ?? false
 
   if (
     worldType === undefined
@@ -469,6 +501,42 @@ export async function runDirectorUpsertWorld(
       `${toolName}: 至少需提供 worldType / layers / crossRefs / deriveFromEntities / fillMissingRequired 之一`,
     )
   }
+
+  const cleanParams: Record<string, unknown> = {
+    ...(worldType !== undefined ? { worldType } : {}),
+    ...(explicitMode !== undefined ? { mode: explicitMode } : {}),
+    ...(layers !== undefined ? { layers } : {}),
+    ...(crossRefs !== undefined ? { crossRefs } : {}),
+    ...(explicitDeriveFromEntities !== undefined ? { deriveFromEntities: explicitDeriveFromEntities } : {}),
+    ...(explicitFillMissingRequired !== undefined ? { fillMissingRequired: explicitFillMissingRequired } : {}),
+  }
+
+  return {
+    worldType,
+    mode,
+    layers,
+    crossRefs,
+    deriveFromEntities,
+    fillMissingRequired,
+    cleanParams,
+  }
+}
+
+export async function runDirectorUpsertWorld(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps?: DirectorUpsertWorldDeps,
+): Promise<DirectorUpsertWorldResult> {
+  const toolName = "director.upsert_world"
+  const root = assertProjectPath(projectPath, toolName)
+  const {
+    worldType,
+    mode,
+    layers,
+    crossRefs,
+    deriveFromEntities,
+    fillMissingRequired,
+  } = parseDirectorUpsertWorldParams(params, { toolName })
 
   const loadBp = deps?.loadWorldBlueprint ?? loadWorldBlueprint
   const saveBp = deps?.saveWorldBlueprint ?? saveWorldBlueprint
@@ -718,23 +786,43 @@ export interface RulesUpsertBookRulesResult {
   meta: typeof PLANNING_WRITE_META
 }
 
-export async function runRulesUpsertBookRules(
-  projectPath: string,
-  params: Record<string, unknown>,
-  deps?: RulesUpsertBookRulesDeps,
-): Promise<RulesUpsertBookRulesResult> {
-  const toolName = "rules.upsert_book_rules"
-  const root = assertProjectPath(projectPath, toolName)
-  const clean = normalizeStrictObject(params, UPSERT_BOOK_RULES_KEYS, new Set(), toolName)
-
-  let mode: "merge" | "replace" = "merge"
-  if ("mode" in clean) {
-    if (clean.mode !== "merge" && clean.mode !== "replace") {
-      throw new Error(`${toolName}: \`mode\` 仅支持 merge | replace`)
-    }
-    mode = clean.mode
+export interface ParsedRulesUpsertBookRulesParams {
+  mode: "merge" | "replace"
+  version?: string
+  prohibitions?: string[]
+  allowedDeviations?: string[]
+  protagonistPatch?: {
+    name: string
+    personalityLock?: string[]
+    behavioralConstraints?: string[]
   }
+  genreLockPatch?: {
+    primary: string
+    forbidden?: string[]
+  }
+  eraConstraintsPatch?: {
+    enabled: boolean
+    anachronismTerms?: string[]
+    period?: string
+    region?: string
+  }
+  fanficMode?: FanficMode
+  /** 仅包含调用方显式传入的已规范化字段（不合成 mode 等默认值） */
+  cleanParams: Record<string, unknown>
+}
 
+/**
+ * 同步校验并规范化 `rules.upsert_book_rules` / Stage 2 `rules_upsert_book_rules` 参数，
+ * 供预览、执行与门面工具共享。
+ */
+export function parseRulesUpsertBookRulesParams(
+  params: unknown,
+  options?: PlanningWriteParseOptions,
+): ParsedRulesUpsertBookRulesParams {
+  const toolName = options?.toolName ?? "rules.upsert_book_rules"
+  const clean = normalizeStrictObject(params, UPSERT_BOOK_RULES_KEYS, new Set(), toolName, "params", options)
+
+  const { mode, explicitMode } = parseUpsertMode(clean, toolName)
   const version =
     "version" in clean
       ? validateSingleLineString(clean.version, toolName, "version", 1, 32)
@@ -871,6 +959,48 @@ export async function runRulesUpsertBookRules(
   if (mode === "merge" && !hasRuleField) {
     throw new Error(`${toolName}: merge 模式下至少需提供一个规则字段`)
   }
+
+  const cleanParams: Record<string, unknown> = {
+    ...(explicitMode !== undefined ? { mode: explicitMode } : {}),
+    ...(version !== undefined ? { version } : {}),
+    ...(prohibitions !== undefined ? { prohibitions } : {}),
+    ...(allowedDeviations !== undefined ? { allowedDeviations } : {}),
+    ...(protagonistPatch !== undefined ? { protagonist: protagonistPatch } : {}),
+    ...(genreLockPatch !== undefined ? { genreLock: genreLockPatch } : {}),
+    ...(eraConstraintsPatch !== undefined ? { eraConstraints: eraConstraintsPatch } : {}),
+    ...(fanficMode !== undefined ? { fanficMode } : {}),
+  }
+
+  return {
+    mode,
+    version,
+    prohibitions,
+    allowedDeviations,
+    protagonistPatch,
+    genreLockPatch,
+    eraConstraintsPatch,
+    fanficMode,
+    cleanParams,
+  }
+}
+
+export async function runRulesUpsertBookRules(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps?: RulesUpsertBookRulesDeps,
+): Promise<RulesUpsertBookRulesResult> {
+  const toolName = "rules.upsert_book_rules"
+  const root = assertProjectPath(projectPath, toolName)
+  const {
+    mode,
+    version,
+    prohibitions,
+    allowedDeviations,
+    protagonistPatch,
+    genreLockPatch,
+    eraConstraintsPatch,
+    fanficMode,
+  } = parseRulesUpsertBookRulesParams(params, { toolName })
 
   const loadRules = deps?.loadBookRules ?? loadBookRules
   const saveRules = deps?.saveBookRules ?? saveBookRules
@@ -1127,14 +1257,31 @@ async function generateStableAsciiId(
   return candidate
 }
 
-export async function runForeshadowingUpsert(
-  projectPath: string,
-  params: Record<string, unknown>,
-  deps?: ForeshadowingUpsertDeps,
-): Promise<ForeshadowingUpsertResult> {
-  const toolName = "foreshadowing.upsert"
-  const root = assertProjectPath(projectPath, toolName)
-  const clean = normalizeStrictObject(params, FORESHADOWING_UPSERT_KEYS, new Set(), toolName)
+export interface ParsedForeshadowingUpsertParams {
+  id?: string
+  name?: string
+  description?: string
+  status?: ForeshadowingStatus
+  plantedChapter?: number
+  advancedChapters?: number[]
+  resolvedChapter?: number
+  relatedCharacters?: string[]
+  relatedEvents?: string[]
+  notes?: string
+  /** 仅包含调用方显式传入的已规范化字段 */
+  cleanParams: Record<string, unknown>
+}
+
+/**
+ * 同步校验并规范化 `foreshadowing.upsert` / Stage 2 `foreshadowing_upsert` 参数，
+ * 供预览、执行与门面工具共享。
+ */
+export function parseForeshadowingUpsertParams(
+  params: unknown,
+  options?: PlanningWriteParseOptions,
+): ParsedForeshadowingUpsertParams {
+  const toolName = options?.toolName ?? "foreshadowing.upsert"
+  const clean = normalizeStrictObject(params, FORESHADOWING_UPSERT_KEYS, new Set(), toolName, "params", options)
 
   const id = "id" in clean ? validateAsciiId(clean.id, toolName, "id") : undefined
   const name =
@@ -1196,6 +1343,54 @@ export async function runForeshadowingUpsert(
       : undefined
   const notes =
     "notes" in clean ? validateMultilineString(clean.notes, toolName, "notes", 0, 2_000) : undefined
+
+  const cleanParams: Record<string, unknown> = {
+    ...(id !== undefined ? { id } : {}),
+    ...(name !== undefined ? { name } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(status !== undefined ? { status } : {}),
+    ...(plantedChapter !== undefined ? { plantedChapter } : {}),
+    ...(advancedChapters !== undefined ? { advancedChapters } : {}),
+    ...(resolvedChapter !== undefined ? { resolvedChapter } : {}),
+    ...(relatedCharacters !== undefined ? { relatedCharacters } : {}),
+    ...(relatedEvents !== undefined ? { relatedEvents } : {}),
+    ...(notes !== undefined ? { notes } : {}),
+  }
+
+  return {
+    id,
+    name,
+    description,
+    status,
+    plantedChapter,
+    advancedChapters,
+    resolvedChapter,
+    relatedCharacters,
+    relatedEvents,
+    notes,
+    cleanParams,
+  }
+}
+
+export async function runForeshadowingUpsert(
+  projectPath: string,
+  params: Record<string, unknown>,
+  deps?: ForeshadowingUpsertDeps,
+): Promise<ForeshadowingUpsertResult> {
+  const toolName = "foreshadowing.upsert"
+  const root = assertProjectPath(projectPath, toolName)
+  const {
+    id,
+    name,
+    description,
+    status,
+    plantedChapter,
+    advancedChapters,
+    resolvedChapter,
+    relatedCharacters,
+    relatedEvents,
+    notes,
+  } = parseForeshadowingUpsertParams(params, { toolName })
 
   const loadTracker = deps?.loadForeshadowingTracker ?? loadForeshadowingTracker
   const saveTracker = deps?.saveForeshadowingTracker ?? saveForeshadowingTracker

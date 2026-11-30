@@ -91,7 +91,7 @@
   "specOnly": 72,
   "barrelOnly": 0,
   "edges": 4931,
-  "loc": 331396
+  "loc": 331539
  },
  "modules": [
   {
@@ -3912,7 +3912,7 @@
   {
    "p": "src/components/novel/main-control-view.tsx",
    "s": 16,
-   "l": 1810,
+   "l": 1812,
    "r": true,
    "o": false,
    "x": false,
@@ -9049,7 +9049,7 @@
   {
    "p": "src/lib/mcp/planning-write-tools.ts",
    "s": 18,
-   "l": 1478,
+   "l": 1673,
    "r": true,
    "o": false,
    "x": false,
@@ -9216,7 +9216,7 @@
   {
    "p": "src/lib/mcp/workflow-draft-tools.ts",
    "s": 18,
-   "l": 2382,
+   "l": 2376,
    "r": true,
    "o": false,
    "x": false,
@@ -10203,7 +10203,7 @@
   {
    "p": "src/lib/novel/campaign-runner.ts",
    "s": 6,
-   "l": 1007,
+   "l": 1043,
    "r": true,
    "o": false,
    "x": false,
@@ -13980,7 +13980,7 @@
   {
    "p": "src/lib/novel/main-control-mcp-tools.ts",
    "s": 18,
-   "l": 1164,
+   "l": 1080,
    "r": true,
    "o": false,
    "x": false,

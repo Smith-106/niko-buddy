@@ -45,6 +45,8 @@ const mocks = vi.hoisted(() => ({
   appendStageMetric: vi.fn(),
   updateNovelSessionStatus: vi.fn(),
   buildNextStatus: vi.fn(),
+  syncExternalDraftToSessionStatus: vi.fn(),
+  markExternalDraftAcceptedInStatus: vi.fn(),
   listBindableNovelCharacters: vi.fn(),
   loadBinding: vi.fn(),
   loadSegmentSummaries: vi.fn(),
@@ -95,6 +97,8 @@ vi.mock("./novel-session-status", async (importOriginal) => ({
   appendStageMetric: mocks.appendStageMetric,
   updateNovelSessionStatus: mocks.updateNovelSessionStatus,
   buildNextStatus: mocks.buildNextStatus,
+  syncExternalDraftToSessionStatus: mocks.syncExternalDraftToSessionStatus,
+  markExternalDraftAcceptedInStatus: mocks.markExternalDraftAcceptedInStatus,
 }))
 
 vi.mock("./emotion-ledger", async (importOriginal) => ({
@@ -262,6 +266,10 @@ describe("Autonomous Draft Campaign Runner (预演式批量战役调度器)", ()
       ...((base ?? {}) as Record<string, unknown>),
       ...((overrides ?? {}) as Record<string, unknown>),
     }))
+    mocks.syncExternalDraftToSessionStatus.mockReset()
+    mocks.syncExternalDraftToSessionStatus.mockResolvedValue(null)
+    mocks.markExternalDraftAcceptedInStatus.mockReset()
+    mocks.markExternalDraftAcceptedInStatus.mockResolvedValue(null)
     mocks.listBindableNovelCharacters.mockReset()
     mocks.listBindableNovelCharacters.mockResolvedValue([])
     mocks.loadBinding.mockReset()
@@ -2134,11 +2142,71 @@ describe("campaign-runner 覆盖率增补第二轮：绑定无视点回退", () 
       }),
     ).toBe("blocked")
 
-    // batchAcceptCampaignDrafts 采纳第 1 章后同步将其 .qm-drafts 文件标记为 saved；
+    expect(mocks.syncExternalDraftToSessionStatus).toHaveBeenCalledTimes(4)
+    expect(mocks.syncExternalDraftToSessionStatus).toHaveBeenNthCalledWith(1, {
+      projectPath: "/mock/project",
+      draftId: report.results[0].draftId,
+      draftPath: report.results[0].draftPath,
+      chapterName: "第1章",
+      chapterNumber: 1,
+      targetKey: "chapter:1",
+      sourceConversationId: "autonomous-campaign:chapter-1",
+    })
+
+    // batchAcceptCampaignDrafts 采纳第 1 章后同步将其 .qm-drafts 文件标记为 saved 并同步 session status；
     // 若传入不存在的 draftId 亦非致命不影响正式章晋升
     const acceptRes = await batchAcceptCampaignDrafts("/mock/project", [report.results[0]])
     expect(acceptRes.acceptedCount).toBe(1)
     const ch1AfterAccept = mocks.files.get(report.results[0].draftPath!)?.toString("utf8") ?? ""
     expect(ch1AfterAccept).toContain("status: saved")
+    expect(mocks.markExternalDraftAcceptedInStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.markExternalDraftAcceptedInStatus).toHaveBeenCalledWith({
+      projectPath: "/mock/project",
+      draftId: report.results[0].draftId,
+      formalChapterPath: "/mock/project/wiki/chapters/chapter-001.md",
+      chapterNumber: 1,
+      chapterName: "第1章",
+      finalChapterContent: expect.stringContaining("第一章过审正文"),
+    })
+  })
+
+  it("SPEC-W2-02: 外部草稿同步与采纳态同步失败均非致命，不阻断草稿落盘或正式章晋升", async () => {
+    const cleanGates = buildDecisionGates([], 0)
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce({
+      finalContent: "非致命同步测试正文",
+      taskBrief: "b1",
+      draftContent: "d1",
+      reviewResults: [],
+      revised: false,
+      decisionGates: cleanGates,
+      finalConsistencyReviewed: true,
+      manualReviewRequired: false,
+      retryCount: 0,
+      partial: false,
+      partialReason: null,
+    })
+    mocks.syncExternalDraftToSessionStatus.mockRejectedValueOnce(new Error("status lock busy"))
+
+    const report = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 1,
+      llmConfig: mockLlmConfig,
+      cruiseMode: false,
+      buildChapterRequest: async () => "写第1章",
+    })
+
+    expect(report.results[0].draftId).toBeTruthy()
+    expect(report.results[0].draftPath).toBe(`/mock/project/.qm-drafts/${report.results[0].draftId}.md`)
+    expect(mocks.files.has(report.results[0].draftPath!)).toBe(true)
+    expect(mocks.syncExternalDraftToSessionStatus).toHaveBeenCalledTimes(1)
+
+    mocks.markExternalDraftAcceptedInStatus.mockRejectedValueOnce(new Error("accept status sync failed"))
+    const acceptRes = await batchAcceptCampaignDrafts("/mock/project", [report.results[0]])
+    expect(acceptRes.acceptedCount).toBe(1)
+    expect(acceptRes.chapterPaths).toEqual(["/mock/project/wiki/chapters/chapter-001.md"])
+    expect(mocks.commitAcceptedDeepChapterDraft).toHaveBeenCalledTimes(1)
+    expect(mocks.markExternalDraftAcceptedInStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.files.get(report.results[0].draftPath!)?.toString("utf8")).toContain("status: saved")
   })
 })

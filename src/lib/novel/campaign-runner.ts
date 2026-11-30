@@ -77,7 +77,9 @@ import {
   appendStageMetric,
   buildNextStatus,
   digestManagedDraftBody,
+  markExternalDraftAcceptedInStatus,
   registerManagedCampaignDraft,
+  syncExternalDraftToSessionStatus,
   updateNovelSessionStatus,
 } from "./novel-session-status"
 
@@ -550,13 +552,32 @@ export async function runAutonomousDraftCampaign(
           decisionGates: genResult.decisionGates,
         })
         try {
+          const sourceConversationId = `autonomous-campaign:chapter-${currentChapterNum}`
           const writtenDraft = await writeDraft(pp, `第${currentChapterNum}章`, persistableBody, {
-            sourceConversationId: `autonomous-campaign:chapter-${currentChapterNum}`,
+            sourceConversationId,
             partial: isPartial,
             adoptionGate,
           })
           draftId = writtenDraft.id
           draftPath = `${pp.replace(/\/+$/, "")}/${DRAFTS_DIR}/${writtenDraft.id}.md`
+          try {
+            await syncExternalDraftToSessionStatus({
+              projectPath: pp,
+              draftId,
+              draftPath,
+              chapterName: writtenDraft.chapterName ?? `第${currentChapterNum}章`,
+              chapterNumber: currentChapterNum,
+              targetKey: `chapter:${currentChapterNum}`,
+              sourceConversationId,
+            })
+          } catch (syncErr) {
+            logger.warn("campaign-runner", "sync external chapter draft to session status failed (non-fatal)", {
+              projectPath: pp,
+              draftId,
+              chapterNumber: currentChapterNum,
+              error: toErrorMessage(syncErr),
+            })
+          }
         } catch (draftErr) {
           logger.warn("campaign-runner", "persist unaccepted chapter draft failed (non-fatal)", {
             projectPath: pp,
@@ -955,6 +976,21 @@ export async function batchAcceptCampaignDrafts(
           await markChapterDraftSaved(pp, ch.draftId)
         } catch (draftSyncErr) {
           console.warn(`[campaign-batch-accept] 同步草稿 ${ch.draftId} 为 saved 失败（非致命）:`, draftSyncErr)
+        }
+        try {
+          await markExternalDraftAcceptedInStatus({
+            projectPath: pp,
+            draftId: ch.draftId,
+            formalChapterPath: filePath,
+            chapterNumber: chapterNum,
+            chapterName: title,
+            finalChapterContent: finalContent,
+          })
+        } catch (statusSyncErr) {
+          console.warn(
+            `[campaign-batch-accept] 同步外部草稿 ${ch.draftId} 至 session status 为 accepted 失败（非致命）:`,
+            statusSyncErr,
+          )
         }
       }
       invalidateChapterCache(pp)

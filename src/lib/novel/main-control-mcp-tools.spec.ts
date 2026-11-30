@@ -584,7 +584,7 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
       mode: null,
       extraUnknown: "ignored",
     })
-    expect(runDirectorUpsertWorld).toHaveBeenCalledWith(`${PROJECT}/`, { worldType: "仙侠" })
+    expect(runDirectorUpsertWorld).toHaveBeenCalledWith(PROJECT, { worldType: "仙侠" })
     expect(worldOut.length).toBeLessThanOrEqual(140)
     expect(worldOut).toContain("输出已截断")
 
@@ -609,7 +609,7 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
       resolvedChapter: null,
       unknownKey: true,
     })
-    expect(runForeshadowingUpsert).toHaveBeenCalledWith(`${PROJECT}/`, {
+    expect(runForeshadowingUpsert).toHaveBeenCalledWith(PROJECT, {
       id: "fs_1",
       name: "铜钥匙",
     })
@@ -619,7 +619,7 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
       fanficMode: null,
       rogue: 99,
     })
-    expect(runRulesUpsertBookRules).toHaveBeenCalledWith(`${PROJECT}/`, {
+    expect(runRulesUpsertBookRules).toHaveBeenCalledWith(PROJECT, {
       prohibitions: ["禁重生挂"],
     })
 
@@ -646,5 +646,96 @@ describe("W2-3: MainControl 阶段 2 opt-in MCP 确认式写门面（createMainC
     await expect(toolByName(errTools, "rules_upsert_book_rules").execute({ prohibitions: ["a"] })).resolves.toBe(
       "错误：rules_upsert_book_rules 执行失败 - rules io err",
     )
+  })
+
+  it("STD-W2-06: 预览与执行共享同步解析校验（id trim、深度嵌套非法参数预览即拦截、干净载荷无默认键注入）", async () => {
+    const runDirectorUpsertWorld = vi.fn(async () => ({
+      projectPath: PROJECT,
+      path: `${PROJECT}/.novel/world-blueprint.json`,
+      worldType: "玄幻",
+    }) as any)
+    const runForeshadowingUpsert = vi.fn(async () => ({
+      projectPath: PROJECT,
+      action: "updated",
+      item: { id: "fs_1", name: "铜钥匙" },
+    }) as any)
+    const runRulesUpsertBookRules = vi.fn(async () => ({
+      projectPath: PROJECT,
+      mode: "merge",
+      path: `${PROJECT}/.novel/book-rules.json`,
+    }) as any)
+
+    const tools = createMainControlMcpWriteTools(`${PROJECT}///`, {
+      runDirectorUpsertWorld,
+      runForeshadowingUpsert,
+      runRulesUpsertBookRules,
+    })
+
+    // 1. foreshadowing id 首尾空格在 preview 与 execute 均统一 trim，且纯空白在两处均拒绝
+    const fsPreview = await toolByName(tools, "foreshadowing_upsert").generatePreview!({
+      id: "  fs_1  ",
+      name: "  铜钥匙  ",
+    })
+    expect(fsPreview).toContain("- 伏笔 ID：fs_1")
+    expect(fsPreview).toContain("- 伏笔名称：铜钥匙")
+    await toolByName(tools, "foreshadowing_upsert").execute({
+      id: "  fs_1  ",
+      name: "  铜钥匙  ",
+    })
+    expect(runForeshadowingUpsert).toHaveBeenCalledWith(PROJECT, {
+      id: "fs_1",
+      name: "铜钥匙",
+    })
+    await expect(
+      toolByName(tools, "foreshadowing_upsert").generatePreview!({ id: "   ", name: "铜钥匙" }),
+    ).rejects.toThrow("ASCII")
+    await expect(
+      toolByName(tools, "foreshadowing_upsert").execute({ id: "   ", name: "铜钥匙" }),
+    ).resolves.toContain("错误：foreshadowing_upsert 执行失败")
+
+    // 2. 深度非法嵌套参数必须在 generatePreview 即被拦截（不透传至 execute）
+    await expect(
+      toolByName(tools, "director_upsert_world").generatePreview!({ layers: { bogusLayer: ["条目"] } }),
+    ).rejects.toThrow("未知世界层")
+    await expect(
+      toolByName(tools, "director_upsert_world").generatePreview!({
+        crossRefs: [{ from: "axioms", to: "not_a_layer", term: "词条" }],
+      }),
+    ).rejects.toThrow("合法世界层")
+    await expect(
+      toolByName(tools, "foreshadowing_upsert").generatePreview!({
+        name: "铜钥匙",
+        advancedChapters: [0],
+      }),
+    ).rejects.toThrow("advancedChapters[0]")
+    await expect(
+      toolByName(tools, "rules_upsert_book_rules").generatePreview!({
+        protagonist: { name: "   " },
+      }),
+    ).rejects.toThrow("protagonist.name")
+    await expect(
+      toolByName(tools, "rules_upsert_book_rules").generatePreview!({
+        eraConstraints: { enabled: "yes" },
+      }),
+    ).rejects.toThrow("eraConstraints.enabled")
+
+    // 3. 转发给 deps.run* 时仅保留调用方提供字段，不合成 mode / deriveFromEntities 等默认值
+    await toolByName(tools, "director_upsert_world").execute({
+      worldType: "  玄幻  ",
+      layers: { axioms: ["  法则A  ", "法则A"] },
+      extraUnknown: "ignored",
+    })
+    expect(runDirectorUpsertWorld).toHaveBeenCalledWith(PROJECT, {
+      worldType: "玄幻",
+      layers: { axioms: ["法则A"] },
+    })
+
+    await toolByName(tools, "rules_upsert_book_rules").execute({
+      protagonist: { name: "  沈砚  ", personalityLock: [" 隐忍 "], behavioralConstraints: null },
+      unknownTopKey: 123,
+    })
+    expect(runRulesUpsertBookRules).toHaveBeenCalledWith(PROJECT, {
+      protagonist: { name: "沈砚", personalityLock: ["隐忍"] },
+    })
   })
 })

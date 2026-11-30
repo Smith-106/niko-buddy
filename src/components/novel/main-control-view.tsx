@@ -259,6 +259,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
   const novelMode = useWikiStore((s) => s.novelMode)
+  const offlineMode = useWikiStore((s) => s.offlineMode)
   // F16：采纳块要拿到「当前打开的文件」，否则「同书同名复用当前章」分支恒不可达
   // （与 writing-workspace.tsx → chapter-draft-dock.tsx 同一数据源，语义对齐）。
   const selectedFile = useWikiStore((s) => s.selectedFile)
@@ -614,6 +615,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
         goal: trimmed,
         llmConfig,
         novelConfig,
+        buildContextOptions: { offlineMode },
         quality,
         runDeepChapterGeneration,
         aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),
