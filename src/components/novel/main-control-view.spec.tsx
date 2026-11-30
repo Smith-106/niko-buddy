@@ -2303,6 +2303,84 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
       ),
     )
   })
+
+  it("W3-4: 项目生命周期工具默认关闭，显式勾选后透传 enableProjectLifecycleTools 并在确认区展示目标工作区路径", async () => {
+    const approveToolCall = vi.fn(async () => ({
+      ok: true,
+      step: {
+        callId: "call_proj_switch_1",
+        name: "project_switch",
+        params: { path: "D:/Trusted/BookB" },
+        status: "done" as const,
+        result: "已切换至 D:/Trusted/BookB",
+      },
+    }))
+    runMainControlAgent
+      .mockResolvedValueOnce({
+        ok: true,
+        finalText: "ok",
+        roundsUsed: 1,
+        steps: [],
+        drafts: [],
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        finalText: "",
+        roundsUsed: 1,
+        steps: [
+          {
+            callId: "call_proj_switch_1",
+            name: "project_switch",
+            params: { path: "D:/Trusted/BookB" },
+            status: "approval_required" as const,
+            preview: "切换并激活项目（需要用户确认后生效）\n目标工作区路径：D:/Trusted/BookB",
+          },
+        ],
+        drafts: [],
+        approveToolCall,
+        rejectToolCall: vi.fn(),
+      })
+
+    render(<MainControlView />)
+    const optInToggle = screen.getByTestId("main-control-project-lifecycle-toggle") as HTMLInputElement
+    expect(optInToggle.checked).toBe(false)
+
+    // 先不勾选运行一次，确认默认关闭
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "检查现状" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ enableProjectLifecycleTools: false }),
+      ),
+    )
+
+    // 勾选 opt-in 开关后再运行
+    runMainControlAgent.mockClear()
+    fireEvent.click(optInToggle)
+    expect(optInToggle.checked).toBe(true)
+
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "切换到 BookB" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ enableProjectLifecycleTools: true }),
+      ),
+    )
+
+    const approvalCard = await waitFor(() =>
+      screen.getByTestId("main-control-step-approval-call_proj_switch_1"),
+    )
+    expect(approvalCard.textContent).toContain("D:/Trusted/BookB")
+    expect(
+      screen.getByTestId("main-control-step-target-workspace-call_proj_switch_1").textContent,
+    ).toContain("D:/Trusted/BookB")
+
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_proj_switch_1"))
+    await waitFor(() =>
+      expect(approveToolCall).toHaveBeenCalledWith("call_proj_switch_1", expect.any(AbortSignal)),
+    )
+  })
 })
+
 
 

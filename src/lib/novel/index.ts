@@ -1534,10 +1534,13 @@ export type { ModuleHeatSnapshot } from "./module-heat-persist"
 // 主控 Agent（阶段 1 基础只读 + 草稿写入，阶段 2 opt-in 确认式写门面）
 export {
   MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
+  MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
   MAIN_CONTROL_STAGE2_TOOL_MASKS,
   MAIN_CONTROL_SYSTEM_PROMPT,
   MAIN_CONTROL_TOOLS,
+  assertTrustedWorkspaceProjectPath,
   createMainControlMcpWriteTools,
+  createMainControlProjectTools,
   parseDraftReceipts,
   resolveWikiPath,
   runMainControlAgent,
@@ -1547,8 +1550,11 @@ export type {
   MainControlDraft,
   MainControlMcpWriteToolDeps,
   MainControlMcpWriteToolName,
+  MainControlProjectLifecycleToolName,
+  MainControlProjectToolDeps,
   MainControlResult,
   MainControlStep,
+  ProjectLifecycleActivationResult,
   RunMainControlOptions,
 } from "./main-control"
 export { createMainControlConfirmController } from "./main-control-confirm"

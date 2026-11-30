@@ -8,6 +8,7 @@ import { createDirectory, fileExists, listDirectory, readFile, writeFileAtomic }
 import * as mainControl from "./main-control"
 import {
   DISALLOWED_MAIN_CONTROL_TOOLS,
+  MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
   MAIN_CONTROL_STAGE2_TOOL_MASKS,
   MAIN_CONTROL_SYSTEM_PROMPT,
   MAIN_CONTROL_TOOL_MASKS,
@@ -1682,3 +1683,153 @@ describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
     expect(capturedMessages[1]?.[1]?.content).toContain("继续写第 4 章")
   })
 })
+
+describe("W3-4 MainControl Opt-in 项目生命周期工具门控", () => {
+  it("保持 MAIN_CONTROL_TOOLS 恒为 22 项，默认及未开启时不挂载 project_create / project_open / project_switch", async () => {
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES).toEqual([
+      "project_create",
+      "project_open",
+      "project_switch",
+    ])
+    for (const toolName of MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES) {
+      expect(MAIN_CONTROL_TOOLS).not.toContain(toolName)
+      expect(MAIN_CONTROL_TOOL_MASKS.read_plan).not.toContain(toolName)
+      expect(MAIN_CONTROL_TOOL_MASKS.write_edit).not.toContain(toolName)
+      expect(MAIN_CONTROL_TOOL_MASKS.full).not.toContain(toolName)
+      expect(MAIN_CONTROL_STAGE2_TOOL_MASKS.full).not.toContain(toolName)
+    }
+
+    expect(resolveMainControlToolMask("full")).not.toContain("project_create")
+    expect(
+      resolveMainControlToolMask("read_plan", { enableProjectLifecycleTools: true }),
+    ).toEqual(expect.arrayContaining([...MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES]))
+
+    let capturedTools: string[] = []
+    const runner = {
+      run: vi.fn(async (config: AgentConfig, _reg: ToolRegistry) => {
+        capturedTools = config.tools.map((tool) => tool.name)
+        return {
+          toolCalls: [],
+          roundsUsed: 1,
+          finalText: "ok",
+        }
+      }),
+    }
+
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "检查当前项目状态",
+      llmConfig: LLM,
+      intentToolMask: true,
+      deps: { runner: runner as never, registry: new ToolRegistry() },
+    })
+
+    for (const toolName of MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES) {
+      expect(capturedTools).not.toContain(toolName)
+    }
+  })
+
+  it("enableProjectLifecycleTools: true 时在运行时动态挂载并严格经 confirm 预览与受信任边界校验后激活", async () => {
+    const createProjectMock = vi.fn(async (name: string, parentDir: string) => ({
+      id: "id_new_book",
+      name,
+      path: `${parentDir}/${name}`,
+    }))
+    const activateProjectMock = vi.fn(async ({ project, mode }) => ({
+      projectPath: project.path,
+      projectId: project.id,
+      name: project.name,
+      mode,
+    }))
+
+    let capturedTools: string[] = []
+    const registry = new ToolRegistry()
+    const runner = {
+      run: vi.fn(async (config: AgentConfig, reg: ToolRegistry, _msgs: AgentMessage[], callbacks: AgentRunCallbacks) => {
+        capturedTools = config.tools.map((tool) => tool.name)
+        expect(capturedTools).toEqual(
+          expect.arrayContaining([...MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES]),
+        )
+        const createTool = reg.get("project_create")!
+        expect(createTool.category).toBe("write")
+        expect(createTool.permission).toBe("confirm")
+
+        const args = { name: "NewWorldBook", parentDir: "D:/TrustedWorkspaces" }
+        const preview = await createTool.generatePreview!(args)
+        expect(preview).toContain("D:/TrustedWorkspaces/NewWorldBook")
+        expect(createProjectMock).not.toHaveBeenCalled()
+
+        callbacks.onToolCall({
+          id: "call_proj_create",
+          name: "project_create",
+          arguments: args,
+        })
+        callbacks.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_proj_create",
+          name: "project_create",
+          params: args,
+          preview,
+          result: preview,
+          timestamp: 1,
+        })
+        return {
+          toolCalls: [
+            {
+              id: "call_proj_create",
+              name: "project_create",
+              params: args,
+              result: preview,
+              preview,
+              status: "approval_required" as const,
+              startedAt: 1,
+              finishedAt: 2,
+            },
+          ],
+          roundsUsed: 1,
+          finalText: "等待用户确认创建项目",
+        }
+      }),
+    }
+
+    const res = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "在受信任目录新建项目 NewWorldBook",
+      llmConfig: LLM,
+      intentToolMask: true,
+      enableProjectLifecycleTools: true,
+      deps: {
+        runner: runner as never,
+        registry,
+        projectToolsDeps: {
+          getTrustedWorkspaceRoots: async () => ["D:/TrustedWorkspaces"],
+          createProject: createProjectMock,
+          activateProject: activateProjectMock,
+        },
+      },
+    })
+
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(capturedTools).toContain("project_create")
+    expect(res.steps[0]?.status).toBe("approval_required")
+    expect(res.steps[0]?.preview).toContain("D:/TrustedWorkspaces/NewWorldBook")
+    expect(createProjectMock).not.toHaveBeenCalled()
+    expect(activateProjectMock).not.toHaveBeenCalled()
+
+    const outcome = await res.approveToolCall!("call_proj_create")
+    expect(outcome.ok).toBe(true)
+    expect(createProjectMock).toHaveBeenCalledWith("NewWorldBook", "D:/TrustedWorkspaces")
+    expect(activateProjectMock).toHaveBeenCalledWith({
+      project: {
+        id: "id_new_book",
+        name: "NewWorldBook",
+        path: "D:/TrustedWorkspaces/NewWorldBook",
+      },
+      mode: "create",
+    })
+  })
+})
+

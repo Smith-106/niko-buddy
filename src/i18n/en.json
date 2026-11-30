@@ -2217,7 +2217,21 @@
         "writerPluginSyncSuccess": "Synced project writer agent config ({{written}} written, {{unchanged}} unchanged).",
         "writerPluginInstallGlobalBtn": "Install Global Plugin (Disabled)",
         "writerPluginInstallingGlobal": "Installing...",
-        "writerPluginGlobalSuccess": "Installed disabled global plugin at {{path}}. Enable: {{enableCmd}}; disable: {{disableCmd}}."
+        "writerPluginGlobalSuccess": "Installed disabled global plugin at {{path}}. Enable: {{enableCmd}}; disable: {{disableCmd}}.",
+        "trustedRootsTitle": "Trusted workspace roots",
+        "trustedRootsHint": "External agents and opt-in MainControl lifecycle tools (project.create / project.open / project.switch) may only create, open, or switch projects inside these directories. Leave empty to stay fail-closed.",
+        "trustedRootsInputPlaceholder": "Enter an absolute directory path, e.g. D:/Novels or /Users/alice/Novels",
+        "trustedRootsBrowse": "Browse folder",
+        "trustedRootsAdd": "Add root",
+        "trustedRootsAdding": "Adding...",
+        "trustedRootsLoading": "Loading trusted workspace roots...",
+        "trustedRootsEmpty": "No trusted workspace root configured. Project lifecycle operations remain fail-closed.",
+        "trustedRootsRemove": "Remove",
+        "trustedRootsRemoveConfirmHint": "Confirm removal?",
+        "trustedRootsRemoveConfirm": "Confirm",
+        "trustedRootsRemoveCancel": "Cancel",
+        "trustedRootsErrorEmpty": "Please enter a directory path before adding.",
+        "trustedRootsErrorInvalid": "Path must be a valid non-root absolute directory without '.', '..', or encoded traversal tokens."
       }
     },
     "feedback": {
@@ -4844,6 +4858,8 @@
     "stepPreviewLabel": "Action preview",
     "stepRejectedReason": "Rejected by user",
     "stepCancelledReason": "Cancelled by user",
+    "projectLifecycleOptIn": "Allow project lifecycle tools (create / open / switch, confirmation required)",
+    "projectLifecycleTargetPath": "Target workspace: {{path}}",
     "traceTitle": "Trace and evidence ({{count}} steps)",
     "traceReplay": "snapshot from last run",
     "traceEmpty": "No trace yet — run once and every tool call plus its evidence replays here",

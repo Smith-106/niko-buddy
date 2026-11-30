@@ -46,12 +46,26 @@ import {
   type MainControlMcpWriteToolDeps,
   type MainControlMcpWriteToolName,
 } from "./main-control-mcp-tools"
+import {
+  MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
+  assertTrustedWorkspaceProjectPath,
+  createMainControlProjectTools,
+  type MainControlProjectLifecycleToolName,
+  type MainControlProjectToolDeps,
+  type ProjectLifecycleActivationResult,
+} from "./main-control-project-tools"
 
 export {
   MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
+  MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
+  assertTrustedWorkspaceProjectPath,
   createMainControlMcpWriteTools,
+  createMainControlProjectTools,
   type MainControlMcpWriteToolDeps,
   type MainControlMcpWriteToolName,
+  type MainControlProjectLifecycleToolName,
+  type MainControlProjectToolDeps,
+  type ProjectLifecycleActivationResult,
 }
 
 /** 质量闭环工具（仅在调用方注入 scoreChapter/reviseChapter 时才注册）。 */
@@ -168,12 +182,16 @@ export { classifyMainControlIntent, type MainControlToolMaskProfile }
 
 export function resolveMainControlToolMask(
   profile: MainControlToolMaskProfile,
-  options?: { enableStage2WriteTools?: boolean },
+  options?: { enableStage2WriteTools?: boolean; enableProjectLifecycleTools?: boolean },
 ): readonly string[] {
   const masks = options?.enableStage2WriteTools
     ? MAIN_CONTROL_STAGE2_TOOL_MASKS
     : MAIN_CONTROL_TOOL_MASKS
-  return masks[profile] ?? masks.full
+  const base = masks[profile] ?? masks.full
+  if (!options?.enableProjectLifecycleTools) {
+    return base
+  }
+  return buildSortedToolMask([...base, ...MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES])
 }
 
 export const MAIN_CONTROL_SYSTEM_PROMPT = `你是 Niko Buddy 的主控 Agent（阶段 1：只读 + 草稿）。
@@ -231,6 +249,8 @@ export interface MainControlDeps {
   registry?: ToolRegistry
   /** 测试注入：阶段 2 opt-in MCP 写门面依赖覆写。 */
   mcpWriteDeps?: Partial<MainControlMcpWriteToolDeps>
+  /** 测试注入：opt-in 项目生命周期工具依赖覆写。 */
+  projectToolsDeps?: Partial<MainControlProjectToolDeps>
   now?: () => number
 }
 
@@ -307,6 +327,8 @@ export interface RunMainControlOptions {
   buildContextOptions?: BuildContextOptions
   /** W2-3：显式开启阶段 2 确认式 MCP 写工具（默认 false，保持 22 基础工具不变）。 */
   enableStage2WriteTools?: boolean
+  /** W3-4：显式开启确认式项目生命周期工具（project_create / project_open / project_switch），默认 false。 */
+  enableProjectLifecycleTools?: boolean
   /** W2-3：运行时激活写作技能提示词回调；缺省且传入 novelConfig 时自动从技能解析器解析。 */
   getSelectedSkillsPrompt?: () => string | undefined
   deps?: MainControlDeps
@@ -515,17 +537,27 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   const deepTools = options.runDeepChapterGeneration ? [...MAIN_CONTROL_DEEP_TOOLS] : []
   const qualityTools = options.quality ? [...MAIN_CONTROL_QUALITY_TOOLS] : []
   const stage2WriteTools = options.enableStage2WriteTools ? [...MAIN_CONTROL_MCP_WRITE_TOOL_NAMES] : []
+  const projectLifecycleTools = options.enableProjectLifecycleTools
+    ? [...MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES]
+    : []
   const allowed = new Set<string>(
-    [...MAIN_CONTROL_TOOLS, ...qualityTools, ...deepTools, ...stage2WriteTools].filter(
-      (name) => !DISALLOWED_MAIN_CONTROL_TOOL_SET.has(name),
-    ),
+    [
+      ...MAIN_CONTROL_TOOLS,
+      ...qualityTools,
+      ...deepTools,
+      ...stage2WriteTools,
+      ...projectLifecycleTools,
+    ].filter((name) => !DISALLOWED_MAIN_CONTROL_TOOL_SET.has(name)),
   )
   // 可选收窄（不扩大）：调用方点名要用的工具子集，未注册的依赖工具自动剔除，
   // 因此 Draft-first 边界不会被这个参数放宽。目标写入体较小时能显著降低上下文压力。
   const derivedMask = !options.enabledToolNames && options.intentToolMask
     ? resolveMainControlToolMask(
         classifyMainControlIntent(options.goal, { explicitIntent: options.gateIntent }),
-        { enableStage2WriteTools: options.enableStage2WriteTools },
+        {
+          enableStage2WriteTools: options.enableStage2WriteTools,
+          enableProjectLifecycleTools: options.enableProjectLifecycleTools,
+        },
       )
     : undefined
   const requested = (options.enabledToolNames ?? derivedMask)?.filter((name) => allowed.has(name))
@@ -619,6 +651,9 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
         ...createMainControlMcpTools(options.projectPath),
         ...(options.enableStage2WriteTools
           ? createMainControlMcpWriteTools(options.projectPath, options.deps?.mcpWriteDeps)
+          : []),
+        ...(options.enableProjectLifecycleTools
+          ? createMainControlProjectTools(options.deps?.projectToolsDeps)
           : []),
       ],
       getSkillConfig,

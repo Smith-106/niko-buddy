@@ -55,6 +55,8 @@ import {
 export interface MainControlViewProps {
   /** 项目 id（与其它视图签名一致；路径取 store 里的 project.path）。 */
   projectId?: string
+  /** W3-4：是否启用确认式项目生命周期工具（默认 false，需显式 opt-in）。 */
+  enableProjectLifecycleTools?: boolean
 }
 
 /**
@@ -253,8 +255,16 @@ const inFlightDeepAutoSaveOutputs = new WeakSet<DeepChapterGenerationResult>()
  * 正式正文不会被直写：写工具走 draftMode，草稿仍需在草稿区确认后才进正式库。
  * 运行轨迹同时进入热力图 session log（`recordModuleHit`）。
  */
-export function MainControlView(_props: MainControlViewProps = {}) {
+export function MainControlView(props: MainControlViewProps = {}) {
   const { t } = useTranslation()
+  const [enableProjectLifecycleTools, setEnableProjectLifecycleTools] = useState(() =>
+    Boolean(props.enableProjectLifecycleTools),
+  )
+  useEffect(() => {
+    if (props.enableProjectLifecycleTools !== undefined) {
+      setEnableProjectLifecycleTools(props.enableProjectLifecycleTools)
+    }
+  }, [props.enableProjectLifecycleTools])
   const projectPath = useWikiStore((s) => s.project?.path ?? "")
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
@@ -621,6 +631,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
         aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),
         intentToolMask: true,
         enableStage2WriteTools: true,
+        enableProjectLifecycleTools,
         stageJournal,
         signal: controller.signal,
         onStep: (step) => {
@@ -1357,6 +1368,23 @@ export function MainControlView(_props: MainControlViewProps = {}) {
         ) : null}
       </div>
       )}
+
+      {tab === "run" ? (
+        <label
+          className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
+          data-testid="main-control-project-lifecycle-optin"
+        >
+          <input
+            type="checkbox"
+            checked={enableProjectLifecycleTools}
+            disabled={running || deepRunning}
+            onChange={(e) => setEnableProjectLifecycleTools(e.target.checked)}
+            data-testid="main-control-project-lifecycle-toggle"
+            className="h-3.5 w-3.5 rounded border-border"
+          />
+          <span>{t("mainControl.projectLifecycleOptIn")}</span>
+        </label>
+      ) : null}
 
       {tab === "run" && <MainControlSettingsBlock />}
 

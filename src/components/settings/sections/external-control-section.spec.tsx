@@ -1400,4 +1400,48 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       }
     }
   })
+
+  it("W3-4: 集成渲染受信任工作区根目录管理卡片，并通过 IPC 读取/新增与确认移除", async () => {
+    let roots = ["D:/Workspaces/Books"]
+    invokeMock.mockImplementation((cmd: string, args?: { path?: string }) => {
+      if (cmd === "mcp_server_status") return Promise.resolve(RUNNING_STATUS)
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      if (cmd === "trusted_workspace_roots_get") return Promise.resolve([...roots])
+      if (cmd === "trusted_workspace_roots_add") {
+        roots = [...roots, String(args?.path ?? "")]
+        return Promise.resolve([...roots])
+      }
+      if (cmd === "trusted_workspace_roots_remove") {
+        roots = roots.filter((item) => item !== args?.path)
+        return Promise.resolve([...roots])
+      }
+      return Promise.resolve(RUNNING_STATUS)
+    })
+
+    render(<ExternalControlSection />)
+
+    expect(screen.getByTestId("trusted-workspace-roots-card")).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByTestId("trusted-root-path-0")).toHaveTextContent("D:/Workspaces/Books")
+    })
+
+    fireEvent.change(screen.getByTestId("trusted-roots-input"), {
+      target: { value: "E:/Novels" },
+    })
+    fireEvent.click(screen.getByTestId("trusted-roots-add"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("trusted_workspace_roots_add", { path: "E:/Novels" })
+      expect(screen.getByTestId("trusted-root-path-1")).toHaveTextContent("E:/Novels")
+    })
+
+    fireEvent.click(screen.getByTestId("trusted-root-remove-0"))
+    fireEvent.click(screen.getByTestId("trusted-root-remove-confirm-0"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("trusted_workspace_roots_remove", {
+        path: "D:/Workspaces/Books",
+      })
+      expect(screen.getByTestId("trusted-root-path-0")).toHaveTextContent("E:/Novels")
+    })
+  })
 })
+

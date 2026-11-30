@@ -1,6 +1,21 @@
 import { useTranslation } from "react-i18next"
 import { Check, CheckCircle2, CircleAlert, Loader2, ShieldAlert, Square, X } from "lucide-react"
-import type { MainControlStep } from "@/lib/novel"
+import { MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES, type MainControlStep } from "@/lib/novel"
+
+const PROJECT_LIFECYCLE_TOOL_SET = new Set<string>(MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES)
+
+function resolveProjectLifecycleTargetWorkspace(step: MainControlStep): string | null {
+  if (!PROJECT_LIFECYCLE_TOOL_SET.has(step.name)) return null
+  if (step.name === "project_create") {
+    const parent = typeof step.params.parentDir === "string" ? step.params.parentDir.trim() : ""
+    const name = typeof step.params.name === "string" ? step.params.name.trim() : ""
+    if (!parent && !name) return null
+    const cleanParent = parent.replace(/\\/g, "/").replace(/\/+$/, "")
+    return cleanParent && name ? `${cleanParent}/${name}` : cleanParent || name
+  }
+  const path = typeof step.params.path === "string" ? step.params.path.trim() : ""
+  return path ? path.replace(/\\/g, "/") : null
+}
 
 export interface MainControlStepsBlockProps {
   steps: readonly MainControlStep[]
@@ -65,6 +80,7 @@ export function MainControlStepsBlock({
             const badge = STEP_STATUS_BADGE[step.status]
             const busyThisStep = busyApprovalCallId === step.callId
             const previewText = step.preview ?? step.result
+            const targetWorkspacePath = resolveProjectLifecycleTargetWorkspace(step)
             return (
               <li
                 key={step.callId}
@@ -94,6 +110,17 @@ export function MainControlStepsBlock({
                     {previewText ? (
                       <p className="line-clamp-4 whitespace-pre-wrap text-muted-foreground">
                         {t("mainControl.stepPreviewLabel")}：{previewText.slice(0, 400)}
+                      </p>
+                    ) : null}
+                    {targetWorkspacePath ? (
+                      <p
+                        className="break-all font-mono text-xs text-foreground"
+                        data-testid={`main-control-step-target-workspace-${step.callId}`}
+                      >
+                        {t("mainControl.projectLifecycleTargetPath", {
+                          path: targetWorkspacePath,
+                          defaultValue: "Target workspace: {{path}}",
+                        })}
                       </p>
                     ) : null}
                     <div className="flex items-center gap-1.5">

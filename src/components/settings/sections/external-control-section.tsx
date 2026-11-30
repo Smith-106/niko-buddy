@@ -33,6 +33,7 @@ import {
   type McpServerStatus,
   type McpTokenStatus,
 } from "@/commands/mcp-server"
+import { ExternalControlTrustedRootsCard } from "./external-control-trusted-roots-card"
 
 const SCOPES: { value: McpScope; labelKey: string; fallback: string; hintKey: string; hintFallback: string }[] = [
   {
@@ -132,6 +133,8 @@ export function ExternalControlSection() {
   const [pluginGlobalBusy, setPluginGlobalBusy] = useState(false)
   const [pluginFeedback, setPluginFeedback] = useState<string | null>(null)
   const [pluginError, setPluginError] = useState<string | null>(null)
+  // 首轮 mcp_server_status 查询完成后再放行受信任根目录加载，确保现有状态错误处理与顺序不变。
+  const [initialStatusSettled, setInitialStatusSettled] = useState(false)
   // 停止状态下先记住用户想要的权限域，下次启动时带上去。
   const [wantScope, setWantScope] = useState<McpScope>("read")
   const mountedRef = useRef(true)
@@ -191,10 +194,12 @@ export function ExternalControlSection() {
           if (next.running) setWantScope(next.scope)
         }
         setError(null)
+        setInitialStatusSettled(true)
       },
       (e: unknown) => {
         if (cancelled || !mountedRef.current) return
         setError(toErrorMessage(e))
+        setInitialStatusSettled(true)
       },
     )
     void Promise.resolve(getMcpServerTokenStatus()).then(
@@ -1072,6 +1077,8 @@ export function ExternalControlSection() {
           ) : null}
         </div>
       </div>
+
+      <ExternalControlTrustedRootsCard loadEnabled={initialStatusSettled} />
 
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
