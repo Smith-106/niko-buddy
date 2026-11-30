@@ -708,7 +708,7 @@ export async function runDeepChapterGeneration(
 
   // 阶段0：前情分析
   const previousChaptersAnalysis = await runPreviousChaptersAnalysis(
-    input, plannerConfig, novelConfig, resumeCheckpoint, callbacks, signal,
+    input, plannerConfig, novelConfig, resumeCheckpoint, callbacks, signal, llmTraceRunId,
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
   pollWatchdogAtBoundary()
@@ -754,7 +754,7 @@ export async function runDeepChapterGeneration(
 
   // 阶段1.5：场景拆解（R2-W06 闭环接线：sceneBreakdownEnabled=true 且拆解非空时注入下游任务书与初稿）
   const sceneBreakdownResult = await runSceneBreakdownStage(
-    input, novelConfig, resumeCheckpoint, contextPack, callbacks, signal, notePartial,
+    input, novelConfig, resumeCheckpoint, contextPack, callbacks, signal, notePartial, llmTraceRunId,
   )
   const sceneBreakdownPrompt = novelConfig.sceneBreakdownEnabled
     ? formatSceneBreakdownForPrompt(sceneBreakdownResult)
@@ -1427,21 +1427,32 @@ async function runPreviousChaptersAnalysis(
   resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
   callbacks: DeepChapterGenerationCallbacks,
   signal?: AbortSignal,
+  traceRunId?: string,
 ): Promise<string> {
   if (!(input.chapterNumber && input.chapterNumber > 1 && !resumeCheckpoint && novelConfig.deepPreviousChaptersAnalysis)) {
     return ""
   }
   callbacks.onThinking?.(formatStageThinking("阶段0：前情分析", "正在读取并分析前3章完整内容..."))
   const { analyzePreviousChapters } = await import("./previous-chapters-analysis")
+  const normalizedTraceRunId = traceRunId?.trim() || undefined
   let previousChaptersAnalysis = ""
   try {
-    previousChaptersAnalysis = await analyzePreviousChapters(
-      input.projectPath,
-      input.chapterNumber,
-      writingConfig,
-      3,
-      signal,
-    )
+    previousChaptersAnalysis = normalizedTraceRunId
+      ? await analyzePreviousChapters(
+          input.projectPath,
+          input.chapterNumber,
+          writingConfig,
+          3,
+          signal,
+          normalizedTraceRunId,
+        )
+      : await analyzePreviousChapters(
+          input.projectPath,
+          input.chapterNumber,
+          writingConfig,
+          3,
+          signal,
+        )
     if (previousChaptersAnalysis) {
       callbacks.onThinking?.(formatStageThinking(
         "阶段0：前情分析",

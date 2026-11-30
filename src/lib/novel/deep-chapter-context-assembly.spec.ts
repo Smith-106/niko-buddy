@@ -529,4 +529,59 @@ describe("runSceneBreakdownStage", () => {
       ),
     ).toBeNull()
   })
+
+  it("SPEC-W25-01: runSceneBreakdownStage 将非空 traceRunId 透传给 runSceneBreakdown，空白则不注入多余字段", async () => {
+    const scenes = [
+      {
+        sceneId: "S1",
+        sceneTitle: "雪夜对峙",
+        location: "古桥栈道",
+        characters: ["沈鸢", "周砚"],
+        goal: "截住密函",
+        tension: "桥头火把逼近",
+        beat: "转折冲突",
+      },
+    ]
+    sceneMocks.runSceneBreakdown.mockClear()
+    sceneMocks.runSceneBreakdown.mockResolvedValue({ scenes })
+    const novelConfig = makeNovelConfig({ sceneBreakdownEnabled: true })
+    const inp = makeInput(novelConfig)
+    const { callbacks } = makeCallbacks()
+
+    await runSceneBreakdownStage(
+      inp,
+      novelConfig as never,
+      undefined,
+      PACK,
+      callbacks,
+      undefined,
+      vi.fn(),
+      "deep-ch3-trace-9",
+    )
+    expect(sceneMocks.runSceneBreakdown).toHaveBeenNthCalledWith(
+      1,
+      inp.userRequest,
+      PACK,
+      undefined,
+      { llmConfig: LLM, novelConfig, traceRunId: "deep-ch3-trace-9" },
+    )
+
+    await runSceneBreakdownStage(
+      inp,
+      novelConfig as never,
+      undefined,
+      PACK,
+      callbacks,
+      undefined,
+      vi.fn(),
+      "   ",
+    )
+    expect(sceneMocks.runSceneBreakdown).toHaveBeenNthCalledWith(
+      2,
+      inp.userRequest,
+      PACK,
+      undefined,
+      { llmConfig: LLM, novelConfig },
+    )
+  })
 })

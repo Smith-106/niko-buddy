@@ -5856,13 +5856,14 @@ describe("R2-W05 & R2-W03：StateDelta 真阻断 / 容错损坏 JSON / Stage 6.6
       deps,
     )
 
-    // 阶段0 前情分析使用 plannerModel
+    // 阶段0 前情分析使用 plannerModel，且透传本次生成的非空 llmTraceRunId
     expect(vi.mocked(analyzePreviousChapters)).toHaveBeenCalledWith(
       "E:/Novel",
       3,
       expect.objectContaining({ model: "planner-slot-model" }),
       3,
       undefined,
+      expect.stringMatching(/^deep-ch3-/),
     )
     // 阶段2 任务书 (planner 0.5) → 阶段3 初稿 (writing 0.8) → 阶段6 润色 (polish 0.6)
     expect(calls.length).toBeGreaterThanOrEqual(3)
@@ -6500,5 +6501,73 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
       titleGeneratorStub.impl = undefined
       titleGeneratorStub.calls = 0
     }
+  })
+
+  it("WARN-05 / SPEC-W25-01: runDeepChapterGeneration 将同一非空 llmTraceRunId 透传给前情分析与场景拆解阶段", async () => {
+    vi.mocked(analyzePreviousChapters).mockClear()
+    vi.mocked(analyzePreviousChapters).mockResolvedValueOnce("前情分析：主线暗潮涌动。")
+    vi.mocked(runSceneBreakdown).mockClear()
+    vi.mocked(runSceneBreakdown).mockResolvedValueOnce({
+      scenes: [
+        {
+          sceneId: "S1",
+          sceneTitle: "雨夜试探",
+          location: "旧宅回廊",
+          characters: ["沈鸢", "周砚"],
+          goal: "试探线索真伪",
+          tension: "门外守卫随时折返",
+          beat: "开场交锋",
+        },
+      ],
+    })
+
+    const streamChatRunIds: string[] = []
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async (_pp, _content, _ch, options) => {
+        options?.onSemanticReviewCompleted?.()
+        return []
+      }),
+      runSixDimensionReview: vi.fn(async () => ({})),
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks, _sig?: AbortSignal, overrides?: { traceRunId?: string }) => {
+        if (overrides?.traceRunId) streamChatRunIds.push(overrides.traceRunId)
+        const prompt = messagesPromptText(messages)
+        if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(chapterText("最终去AI味正文"))
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(chapterText("初稿正文内容"))
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    await runDeepChapterGeneration(
+      {
+        projectPath: "E:/Novel",
+        userRequest: "生成第3章",
+        chapterNumber: 3,
+        llmConfig,
+        novelConfig: {
+          ...novelConfig,
+          deepPreviousChaptersAnalysis: true,
+          sceneBreakdownEnabled: true,
+        },
+      },
+      {},
+      deps,
+    )
+
+    const runId = streamChatRunIds[0]
+    expect(runId).toMatch(/^deep-ch3-/)
+    expect(streamChatRunIds.every((id) => id === runId)).toBe(true)
+    expect(vi.mocked(analyzePreviousChapters)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(analyzePreviousChapters).mock.calls[0]?.[5]).toBe(runId)
+    expect(vi.mocked(runSceneBreakdown)).toHaveBeenCalledTimes(1)
+    expect(
+      (vi.mocked(runSceneBreakdown).mock.calls[0]?.[3] as { traceRunId?: string } | undefined)?.traceRunId,
+    ).toBe(runId)
   })
 })

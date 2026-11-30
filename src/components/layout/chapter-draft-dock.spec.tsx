@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import type { AcceptDraftAndIngestResult, ChapterDraft } from "@/lib/novel"
+import type { AcceptDraftAndIngestResult, ChapterDraft, MainControlStep } from "@/lib/novel"
 import {
   ChapterDraftDock,
   type ChapterDraftDockAdoptAndIngest,
@@ -786,6 +786,95 @@ describe("ChapterDraftDock A01 门禁", () => {
     // 旧书异步完成后不得污染新书界面
     await act(async () => {
       resolveStaleGenerate({ ok: true, message: "旧书完成提示" })
+    })
+    expect(screen.queryByTestId("chapter-draft-inline-feedback")).toBeNull()
+  })
+
+  it("W3-05：展示待确认写入预览，保留现有采纳控制且确认/拒绝分别触发对应回调", async () => {
+    const pendingStep: MainControlStep = {
+      callId: "pending-stage2-1",
+      name: "director_commit_phase",
+      params: { phase: "stage2" },
+      status: "approval_required",
+      preview: "- 目标文件：.novel/director-pipeline.json\n- 推进第二阶段导演节点",
+      at: 100,
+    }
+    const acceptDraft = vi.fn()
+    const onApprovePendingWrite = vi.fn(async () => ({
+      ok: true,
+      message: "已确认并写入目标文件。",
+    }))
+    const onRejectPendingWrite = vi.fn(async () => ({
+      ok: true,
+      message: "已拒绝该写入操作，未修改任何文件。",
+    }))
+
+    const { rerender } = render(
+      <ChapterDraftDock
+        projectPath="C:/book"
+        selectedFile="C:/book/正文/第01章.md"
+        listDrafts={async () => [draft]}
+        acceptDraft={acceptDraft}
+        pathExists={async () => false}
+        pendingApprovals={[pendingStep]}
+        onApprovePendingWrite={onApprovePendingWrite}
+        onRejectPendingWrite={onRejectPendingWrite}
+      />,
+    )
+
+    expect(await screen.findByTestId("chapter-draft-pending-approval")).toBeTruthy()
+    expect(screen.getByTestId("pending-approval-target-pending-stage2-1").textContent).toBe(
+      ".novel/director-pipeline.json",
+    )
+    // 原有草稿采纳控件依然保持可用
+    expect(await screen.findByTestId("chapter-draft-adopt-d1")).toBeTruthy()
+    expect(onApprovePendingWrite).not.toHaveBeenCalled()
+    expect(onRejectPendingWrite).not.toHaveBeenCalled()
+    expect(acceptDraft).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("pending-approval-confirm-pending-stage2-1"))
+    })
+    expect(onApprovePendingWrite).toHaveBeenCalledWith(pendingStep)
+    expect(screen.getByTestId("chapter-draft-inline-feedback").textContent).toContain("已确认并写入目标文件")
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("pending-approval-reject-pending-stage2-1"))
+    })
+    expect(onRejectPendingWrite).toHaveBeenCalledWith(pendingStep)
+    expect(screen.getByTestId("chapter-draft-inline-feedback").textContent).toContain("已拒绝该写入操作")
+
+    // 切换项目时废弃旧书中挂起的审批异步响应
+    let resolveStaleApprove!: (value: { ok: boolean; message: string }) => void
+    const slowApprove = vi.fn(
+      () =>
+        new Promise<{ ok: boolean; message: string }>((resolve) => {
+          resolveStaleApprove = resolve
+        }),
+    )
+    rerender(
+      <ChapterDraftDock
+        projectPath="C:/book-a"
+        selectedFile={null}
+        listDrafts={async () => []}
+        pendingApprovals={[pendingStep]}
+        onApprovePendingWrite={slowApprove}
+      />,
+    )
+    fireEvent.click(await screen.findByTestId("pending-approval-confirm-pending-stage2-1"))
+    await waitFor(() => expect(slowApprove).toHaveBeenCalledTimes(1))
+
+    rerender(
+      <ChapterDraftDock
+        projectPath="C:/book-b"
+        selectedFile={null}
+        listDrafts={async () => []}
+        pendingApprovals={[]}
+        onApprovePendingWrite={slowApprove}
+      />,
+    )
+    await act(async () => {
+      resolveStaleApprove({ ok: true, message: "旧书写入完成" })
     })
     expect(screen.queryByTestId("chapter-draft-inline-feedback")).toBeNull()
   })

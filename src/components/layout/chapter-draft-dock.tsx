@@ -15,6 +15,7 @@ import {
   type AcceptDraftIngestStatus,
   type ChapterDraft,
   type DraftGateStatus,
+  type MainControlStep,
 } from "@/lib/novel"
 import { formatMemoryIngest } from "@/lib/novel"
 import { normalizePath } from "@/lib/path-utils"
@@ -22,6 +23,7 @@ import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import { DraftPreviewDiffDialog } from "@/components/novel/draft-preview-diff-dialog"
 import { createDraftDialogGuard } from "@/components/novel/draft-dialog-guard"
+import { ChapterDraftPendingApproval } from "./chapter-draft-pending-approval"
 
 const GATE_BADGE_KEYS: Record<DraftGateStatus, string> = {
   passed: "mainControl.draftGateBadgePassed",
@@ -132,6 +134,14 @@ export interface ChapterDraftDockProps {
     status: DraftGateStatus
     summary: string
   }>
+  /** W3-05：MainControl 返回的待人工确认写入步骤（Stage 2 规划 / 草稿写入）。 */
+  readonly pendingApprovals?: readonly MainControlStep[]
+  /** W3-05：当前正在审批或拒绝的 callId。 */
+  readonly busyApprovalCallId?: string | null
+  /** W3-05：显式确认写入回调，点击前不会静默落盘。 */
+  readonly onApprovePendingWrite?: (step: MainControlStep) => Promise<{ ok: boolean; message?: string } | void> | void
+  /** W3-05：显式拒绝写入回调。 */
+  readonly onRejectPendingWrite?: (step: MainControlStep) => Promise<{ ok: boolean; message?: string } | void> | void
 }
 
 interface PendingAdopt {
@@ -150,6 +160,10 @@ export function ChapterDraftDock({
   onOpenGateRerun,
   onRunInlineGenerate,
   onRunInlineGateReview,
+  pendingApprovals = [],
+  busyApprovalCallId = null,
+  onApprovePendingWrite,
+  onRejectPendingWrite,
   listDrafts = listChapterDrafts,
   acceptDraft = acceptChapterDraft,
   discardDraft = discardChapterDraft,
@@ -175,6 +189,7 @@ export function ChapterDraftDock({
   const [inlineGoal, setInlineGoal] = useState("")
   const [generating, setGenerating] = useState(false)
   const [gatingId, setGatingId] = useState<string | null>(null)
+  const [localBusyApprovalId, setLocalBusyApprovalId] = useState<string | null>(null)
   const [inlineFeedback, setInlineFeedback] = useState<{ tone: NoteTone; text: string } | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
   const [dialogState, setDialogState] = useState<{
@@ -200,6 +215,7 @@ export function ChapterDraftDock({
   const diffGuardRef = useRef(createDraftDialogGuard())
   const inlineGenerateGuardRef = useRef(createDraftDialogGuard())
   const inlineGateGuardRef = useRef(createDraftDialogGuard())
+  const pendingApprovalGuardRef = useRef(createDraftDialogGuard())
 
   useEffect(() => {
     mountedRef.current = true
@@ -207,12 +223,14 @@ export function ChapterDraftDock({
     const diffGuard = diffGuardRef.current
     const inlineGenerateGuard = inlineGenerateGuardRef.current
     const inlineGateGuard = inlineGateGuardRef.current
+    const pendingApprovalGuard = pendingApprovalGuardRef.current
     return () => {
       mountedRef.current = false
       adoptGuard.invalidate()
       diffGuard.invalidate()
       inlineGenerateGuard.invalidate()
       inlineGateGuard.invalidate()
+      pendingApprovalGuard.invalidate()
     }
   }, [])
 
@@ -221,9 +239,11 @@ export function ChapterDraftDock({
     diffGuardRef.current.invalidate()
     inlineGenerateGuardRef.current.invalidate()
     inlineGateGuardRef.current.invalidate()
+    pendingApprovalGuardRef.current.invalidate()
     setPending(null)
     setGenerating(false)
     setGatingId(null)
+    setLocalBusyApprovalId(null)
     setInlineFeedback(null)
     setInlineGoal("")
     setDialogState((prev) => (prev.open || prev.loading ? { ...prev, open: false, loading: false } : prev))
@@ -484,6 +504,64 @@ export function ChapterDraftDock({
     }
   }
 
+  const effectiveBusyApprovalCallId = busyApprovalCallId ?? localBusyApprovalId
+
+  async function handleApprovePending(step: MainControlStep): Promise<void> {
+    if (!onApprovePendingWrite || effectiveBusyApprovalCallId) return
+    const guard = pendingApprovalGuardRef.current
+    const token = guard.begin()
+    setLocalBusyApprovalId(step.callId)
+    try {
+      const outcome = await onApprovePendingWrite(step)
+      if (!guard.isCurrent(token)) return
+      if (outcome && typeof outcome === "object") {
+        if (outcome.message) {
+          setInlineFeedback({
+            tone: outcome.ok ? "success" : "warning",
+            text: outcome.message,
+          })
+        }
+        if (outcome.ok) {
+          setReloadKey((key) => key + 1)
+          bumpDataVersion?.()
+        }
+      }
+    } catch (err) {
+      if (!guard.isCurrent(token)) return
+      setInlineFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : toErrorMessage(err),
+      })
+    } finally {
+      if (guard.isCurrent(token)) setLocalBusyApprovalId(null)
+    }
+  }
+
+  async function handleRejectPending(step: MainControlStep): Promise<void> {
+    if (!onRejectPendingWrite || effectiveBusyApprovalCallId) return
+    const guard = pendingApprovalGuardRef.current
+    const token = guard.begin()
+    setLocalBusyApprovalId(step.callId)
+    try {
+      const outcome = await onRejectPendingWrite(step)
+      if (!guard.isCurrent(token)) return
+      if (outcome && typeof outcome === "object" && outcome.message) {
+        setInlineFeedback({
+          tone: "warning",
+          text: outcome.message,
+        })
+      }
+    } catch (err) {
+      if (!guard.isCurrent(token)) return
+      setInlineFeedback({
+        tone: "error",
+        text: err instanceof Error ? err.message : toErrorMessage(err),
+      })
+    } finally {
+      if (guard.isCurrent(token)) setLocalBusyApprovalId(null)
+    }
+  }
+
   if (!projectPath) {
     return (
       <p className="p-2 text-xs text-muted-foreground">
@@ -575,6 +653,12 @@ export function ChapterDraftDock({
           {inlineFeedback.text}
         </p>
       ) : null}
+      <ChapterDraftPendingApproval
+        steps={pendingApprovals}
+        busyCallId={effectiveBusyApprovalCallId}
+        onApprove={handleApprovePending}
+        onReject={handleRejectPending}
+      />
       {drafts.length === 0 ? (
         <div className="space-y-1.5 rounded border border-dashed px-2 py-2 text-muted-foreground" data-testid="chapter-draft-empty">
           <p>{t("workspace.draftDock.emptyTitle", { defaultValue: "没有待采纳的章节草稿。" })}</p>

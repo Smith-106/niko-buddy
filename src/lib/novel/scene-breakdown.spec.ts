@@ -408,6 +408,29 @@ describe("EPIC-002 / ADR-30 / TASK-011: runSceneBreakdown", () => {
     expect(mocks.resolveNovelModel).toHaveBeenCalledWith(llmConfig, expect.any(Object), "planner")
   })
 
+  it("WARN-05: forwards non-empty traceRunId from injected store to streamChat and omits blank values", async () => {
+    streamChatMock.mockClear()
+    streamChatMock.mockImplementation(async (_c: unknown, _m: unknown, callbacks: StreamCallbacks) => {
+      streamTokens(sceneArrayJson([makeScene("scene-1", "t")]), callbacks)
+    })
+
+    await runSceneBreakdown("蓝图", contextPack, undefined, {
+      llmConfig,
+      novelConfig: { reviewReasoningEffort: undefined } as unknown as NovelConfig,
+      traceRunId: "trace-scene-88",
+    })
+    const firstOpts = streamChatMock.mock.calls[0]?.[4] as { traceRunId?: string }
+    expect(firstOpts.traceRunId).toBe("trace-scene-88")
+
+    await runSceneBreakdown("蓝图", contextPack, undefined, {
+      llmConfig,
+      novelConfig: { reviewReasoningEffort: undefined } as unknown as NovelConfig,
+      traceRunId: "   ",
+    })
+    const secondOpts = streamChatMock.mock.calls[1]?.[4] as { traceRunId?: string }
+    expect("traceRunId" in secondOpts).toBe(false)
+  })
+
   it("abort mid-stream drops later tokens and throws user-cancelled", async () => {
     const controller = new AbortController()
     streamChatMock.mockImplementation(async (_c: unknown, _m: unknown, callbacks: StreamCallbacks) => {

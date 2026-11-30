@@ -417,6 +417,7 @@ export async function runSceneBreakdownStage(
   callbacks: DeepChapterGenerationCallbacks,
   signal: AbortSignal | undefined,
   notePartial: (reason: string) => void,
+  traceRunId?: string,
 ): Promise<SceneBreakdownResult | null> {
   if (!novelConfig.sceneBreakdownEnabled) {
     return null
@@ -427,6 +428,7 @@ export async function runSceneBreakdownStage(
     return await readPendingSceneBreakdown(input.projectPath, chapterId)
   }
   callbacks.onThinking?.(formatStageThinking("阶段1.5：场景拆解", "正在根据章节蓝图拆解连续场景..."))
+  const normalizedTraceRunId = traceRunId?.trim() || undefined
   let sceneResult: SceneBreakdownResult | null = null
   let lastError: unknown = null
   for (let attempt = 1; attempt <= SCENE_BREAKDOWN_MAX_ATTEMPTS; attempt += 1) {
@@ -436,7 +438,11 @@ export async function runSceneBreakdownStage(
         input.userRequest,
         contextPack,
         signal,
-        { llmConfig: input.llmConfig, novelConfig },
+        {
+          llmConfig: input.llmConfig,
+          novelConfig,
+          ...(normalizedTraceRunId ? { traceRunId: normalizedTraceRunId } : {}),
+        },
       )
       if (attemptResult && attemptResult.scenes.length > 0) {
         sceneResult = attemptResult
