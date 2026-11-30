@@ -11,6 +11,7 @@ import type {
 const storeState = vi.hoisted(() => ({
   project: { id: "p1", name: "proj", path: "C:/proj" } as { id: string; name: string; path: string } | null,
   dataVersion: 1,
+  bumpDataVersion: vi.fn(),
 }))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
@@ -35,6 +36,7 @@ vi.mock("@/lib/novel", async (importOriginal) => {
     loadAssetLibrarySnapshot: vi.fn(async () => ({ libraryId: "relationship_edge", present: false, entryCount: 0, contentHash: null, schemaVersion: null, conserved: false, health: null })),
     loadAssetLibraryArtifact: vi.fn(async () => null),
     loadWorldBlueprint: vi.fn(async () => null),
+    saveWorldBlueprint: vi.fn(async () => undefined),
   }
 })
 
@@ -43,8 +45,17 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   return { ...actual, fileExists: vi.fn(async () => false) }
 })
 
-import { loadAssetLibraryArtifact, loadAssetLibrarySnapshot, loadWorldBlueprint } from "@/lib/novel"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
+import { fireEvent } from "@testing-library/react"
+import { loadAssetLibraryArtifact, loadAssetLibrarySnapshot, loadWorldBlueprint, saveWorldBlueprint } from "@/lib/novel"
 import { fileExists } from "@/commands/fs"
+import {
+  createSeedWorldBlueprint,
+  isCorruptWorldBlueprintError,
+  removeLayerEntryInBlueprint,
+  updateCrossRefInBlueprint,
+} from "./world-library-helpers"
 
 const { WorldLibraryView, loadRelationshipLibrarySnapshot, loadWorldBlueprintSnapshot } = await import("./world-library-view")
 
@@ -444,5 +455,355 @@ describe("WorldLibraryView · 分支补齐：取消守卫与空态变体", () =>
     await waitFor(() => expect(screen.getByTestId("setting-center-cast")).toBeTruthy())
     expect(screen.getByTestId("setting-center-edges-empty")).toBeTruthy()
     expect(screen.queryByTestId("setting-center-edge-0")).toBeNull()
+  })
+})
+
+describe("TASK-W3-11: WorldLibraryView 原位编辑、空态 Seed 与损坏 JSON 两步重置", () => {
+  beforeEach(() => {
+    cleanup()
+    storeState.project = { id: "p1", name: "proj", path: "C:/proj" }
+    storeState.dataVersion = 1
+    storeState.bumpDataVersion.mockReset()
+    vi.mocked(saveWorldBlueprint).mockReset()
+    vi.mocked(saveWorldBlueprint).mockResolvedValue(undefined)
+  })
+  afterEach(cleanup)
+
+  it("损坏 JSON：单次点击请求重置绝不写盘，取消关闭面板，二次确认后写 Seed 并 bumpDataVersion", async () => {
+    render(
+      <WorldLibraryView
+        loader={async () => {
+          throw new Error("世界蓝图存在，但无法解析")
+        }}
+        settingLoader={async () => emptySetting as SettingProjection}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("world-library-corrupt-reset-btn")).toBeTruthy())
+    expect(screen.queryByTestId("world-library-corrupt-reset-confirm-box")).toBeNull()
+
+    // 第 1 步点击：仅展开二次确认面板，禁止直接覆盖磁盘
+    fireEvent.click(screen.getByTestId("world-library-corrupt-reset-btn"))
+    expect(screen.getByTestId("world-library-corrupt-reset-confirm-box")).toBeTruthy()
+    expect(saveWorldBlueprint).not.toHaveBeenCalled()
+    expect(storeState.bumpDataVersion).not.toHaveBeenCalled()
+
+    // 取消路径：退回第一步且不写盘
+    fireEvent.click(screen.getByTestId("world-library-corrupt-reset-cancel-btn"))
+    expect(screen.queryByTestId("world-library-corrupt-reset-confirm-box")).toBeNull()
+    expect(saveWorldBlueprint).not.toHaveBeenCalled()
+    expect(storeState.bumpDataVersion).not.toHaveBeenCalled()
+
+    // 再次请求并第 2 步显式确认：通过 saveWorldBlueprint 写入 Seed 并 bumpDataVersion
+    fireEvent.click(screen.getByTestId("world-library-corrupt-reset-btn"))
+    fireEvent.click(screen.getByTestId("world-library-corrupt-reset-confirm-btn"))
+
+    await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(1))
+    expect(saveWorldBlueprint).toHaveBeenCalledWith(
+      "C:/proj",
+      expect.objectContaining({
+        version: "1.0",
+        worldType: "fantasy",
+        layers: expect.objectContaining({
+          axioms: expect.arrayContaining([expect.any(String)]),
+          background: expect.arrayContaining([expect.any(String)]),
+          geography: expect.arrayContaining([expect.any(String)]),
+          cultures: expect.arrayContaining([expect.any(String)]),
+          conflicts: expect.arrayContaining([expect.any(String)]),
+        }),
+      }),
+    )
+    await waitFor(() => expect(storeState.bumpDataVersion).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByTestId("world-library-verdict").textContent).toBe("novel.worldLibrary.verdictComplete"))
+  })
+
+  it("损坏 JSON 待确认态：切换项目时重置 pending 确认状态，不泄漏到新项目", async () => {
+    const loader = vi.fn(async (pp: string) => {
+      if (pp === "C:/proj") throw new Error("世界蓝图存在，但无法解析")
+      return { blueprint: blueprint as never, validation: { findings: [], verdict: "incomplete" as const } }
+    })
+
+    const { rerender } = render(
+      <WorldLibraryView loader={loader} settingLoader={async () => emptySetting as SettingProjection} />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("world-library-corrupt-reset-btn")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("world-library-corrupt-reset-btn"))
+    expect(screen.getByTestId("world-library-corrupt-reset-confirm-box")).toBeTruthy()
+
+    // 切换项目再切回，pending 状态必须已清零
+    storeState.project = { id: "p2", name: "proj2", path: "C:/proj2" }
+    rerender(<WorldLibraryView loader={loader} settingLoader={async () => emptySetting as SettingProjection} />)
+    await waitFor(() => expect(screen.getByTestId("world-library-layers")).toBeTruthy())
+
+    storeState.project = { id: "p1", name: "proj", path: "C:/proj" }
+    rerender(<WorldLibraryView loader={loader} settingLoader={async () => emptySetting as SettingProjection} />)
+    await waitFor(() => expect(screen.getByTestId("world-library-corrupt-reset-btn")).toBeTruthy())
+    expect(screen.queryByTestId("world-library-corrupt-reset-confirm-box")).toBeNull()
+  })
+
+  it("空态：支持输入世界类型后一键 Seed 初始化，以及创建空白蓝图", async () => {
+    const { unmount } = render(
+      <WorldLibraryView loader={async () => null} settingLoader={async () => emptySetting as SettingProjection} />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("world-library-empty")).toBeTruthy())
+    fireEvent.change(screen.getByTestId("world-library-seed-world-type-input"), { target: { value: "东方玄幻" } })
+    fireEvent.click(screen.getByTestId("world-library-seed-create-btn"))
+
+    await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(1))
+    expect(saveWorldBlueprint).toHaveBeenCalledWith(
+      "C:/proj",
+      expect.objectContaining({
+        version: "1.0",
+        worldType: "东方玄幻",
+        layers: expect.objectContaining({
+          axioms: expect.any(Array),
+          conflicts: expect.any(Array),
+        }),
+      }),
+    )
+    await waitFor(() => expect(storeState.bumpDataVersion).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByTestId("world-library-layers")).toBeTruthy())
+    unmount()
+
+    vi.mocked(saveWorldBlueprint).mockClear()
+    storeState.bumpDataVersion.mockClear()
+    render(<WorldLibraryView loader={async () => null} settingLoader={async () => emptySetting as SettingProjection} />)
+    await waitFor(() => expect(screen.getByTestId("world-library-empty")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("world-library-empty-create-btn"))
+
+    await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(1))
+    expect(saveWorldBlueprint).toHaveBeenCalledWith(
+      "C:/proj",
+      expect.objectContaining({
+        version: "1.0",
+        worldType: "fantasy",
+        layers: {},
+        crossRefs: [],
+      }),
+    )
+    expect(storeState.bumpDataVersion).toHaveBeenCalledTimes(1)
+  })
+
+  it("原位 CRUD 与表单必填/去重校验：worldType、层条目增删改与 crossRefs 增删改", async () => {
+    render(
+      <WorldLibraryView
+        loader={async () => ({ blueprint: blueprint as never, validation: { findings: [], verdict: "incomplete" } })}
+        settingLoader={async () => emptySetting as SettingProjection}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("world-library-layers")).toBeTruthy())
+
+    // 1) worldType 校验拦截空白提交，合法值持久化
+    fireEvent.click(screen.getByTestId("world-library-edit-world-type-btn"))
+    fireEvent.change(screen.getByTestId("world-library-world-type-input"), { target: { value: "   " } })
+    fireEvent.click(screen.getByTestId("world-library-world-type-save-btn"))
+    expect(screen.getByTestId("world-library-world-type-error").textContent).toContain("novel.worldLibrary.validation.worldTypeRequired")
+    expect(saveWorldBlueprint).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByTestId("world-library-world-type-input"), { target: { value: "修真" } })
+    fireEvent.click(screen.getByTestId("world-library-world-type-save-btn"))
+    await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(1))
+    expect(saveWorldBlueprint).toHaveBeenLastCalledWith(
+      "C:/proj",
+      expect.objectContaining({ worldType: "修真" }),
+    )
+    expect(storeState.bumpDataVersion).toHaveBeenCalledTimes(1)
+
+    // 2) 新增层条目：空白与重复均被阻断，合法条目落盘
+    fireEvent.click(screen.getByTestId("world-library-add-entry-btn-geography"))
+    fireEvent.change(screen.getByTestId("world-library-add-entry-input-geography"), { target: { value: "" } })
+    fireEvent.click(screen.getByTestId("world-library-add-entry-submit-geography"))
+    expect(screen.getByTestId("world-library-entry-form-error").textContent).toContain("novel.worldLibrary.validation.entryRequired")
+    expect(saveWorldBlueprint).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(screen.getByTestId("world-library-add-entry-input-geography"), { target: { value: "青石镇" } })
+    fireEvent.click(screen.getByTestId("world-library-add-entry-submit-geography"))
+    expect(screen.getByTestId("world-library-entry-form-error").textContent).toContain("novel.worldLibrary.validation.entryDuplicate")
+    expect(saveWorldBlueprint).toHaveBeenCalledTimes(1)
+
+    fireEvent.change(screen.getByTestId("world-library-add-entry-input-geography"), { target: { value: "落霞峰" } })
+    fireEvent.click(screen.getByTestId("world-library-add-entry-submit-geography"))
+    await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(2))
+    expect(saveWorldBlueprint).toHaveBeenLastCalledWith(
+      "C:/proj",
+      expect.objectContaining({
+        layers: expect.objectContaining({ geography: ["青石镇", "云海", "落霞峰"] }),
+      }),
+    )
+
+    // 3) 编辑与删除层条目
+    fireEvent.click(screen.getByTestId("world-library-edit-entry-geography-1"))
+    fireEvent.change(screen.getByTestId("world-library-entry-input-geography-1"), { target: { value: "云海仙山" } })
+    fireEvent.click(screen.getByTestId("world-library-entry-save-geography-1"))
+    await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(3))
+    expect(saveWorldBlueprint).toHaveBeenLastCalledWith(
+      "C:/proj",
+      expect.objectContaining({
+        layers: expect.objectContaining({ geography: ["青石镇", "云海仙山", "落霞峰"] }),
+      }),
+    )
+
+    fireEvent.click(screen.getByTestId("world-library-delete-entry-geography-2"))
+    await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(4))
+    expect(saveWorldBlueprint).toHaveBeenLastCalledWith(
+      "C:/proj",
+      expect.objectContaining({
+        layers: expect.objectContaining({ geography: ["青石镇", "云海仙山"] }),
+      }),
+    )
+
+    // 4) crossRefs 校验阻断 + 新增 + 删除
+    fireEvent.click(screen.getByTestId("world-library-add-crossref-btn"))
+    fireEvent.change(screen.getByTestId("world-library-crossref-term-input"), { target: { value: "  " } })
+    fireEvent.click(screen.getByTestId("world-library-crossref-save-btn"))
+    expect(screen.getByTestId("world-library-crossref-error").textContent).toContain("novel.worldLibrary.validation.crossRefTermRequired")
+    expect(saveWorldBlueprint).toHaveBeenCalledTimes(4)
+
+    fireEvent.change(screen.getByTestId("world-library-crossref-from-select"), { target: { value: "cultures" } })
+    fireEvent.change(screen.getByTestId("world-library-crossref-to-select"), { target: { value: "geography" } })
+    fireEvent.change(screen.getByTestId("world-library-crossref-term-input"), { target: { value: "青石镇" } })
+    fireEvent.click(screen.getByTestId("world-library-crossref-save-btn"))
+    await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(5))
+    expect(saveWorldBlueprint).toHaveBeenLastCalledWith(
+      "C:/proj",
+      expect.objectContaining({
+        crossRefs: [
+          { from: "magicSystem", to: "geography", term: "灵脉" },
+          { from: "cultures", to: "geography", term: "青石镇" },
+        ],
+      }),
+    )
+
+    fireEvent.click(screen.getByTestId("world-library-delete-crossref-0"))
+    await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(6))
+    expect(saveWorldBlueprint).toHaveBeenLastCalledWith(
+      "C:/proj",
+      expect.objectContaining({
+        crossRefs: [{ from: "cultures", to: "geography", term: "青石镇" }],
+      }),
+    )
+    expect(storeState.bumpDataVersion).toHaveBeenCalledTimes(6)
+  })
+
+  it("异步安全守卫：连点去重 + 保存等待期间切换项目或卸载不触发过期状态写回或 bumpDataVersion", async () => {
+    let resolveSave: (() => void) | null = null
+    const deferredSaver = vi.fn(
+      () =>
+        new Promise<void>((res) => {
+          resolveSave = res
+        }),
+    )
+
+    const { rerender, unmount } = render(
+      <WorldLibraryView
+        loader={async () => null}
+        settingLoader={async () => emptySetting as SettingProjection}
+        saver={deferredSaver}
+      />,
+    )
+
+    await waitFor(() => expect(screen.getByTestId("world-library-seed-create-btn")).toBeTruthy())
+
+    // 连点两次：第二次必须被 in-flight 守卫拦截
+    fireEvent.click(screen.getByTestId("world-library-seed-create-btn"))
+    fireEvent.click(screen.getByTestId("world-library-seed-create-btn"))
+    expect(deferredSaver).toHaveBeenCalledTimes(1)
+
+    // 保存未完成时切换项目，随后旧保存 resolve：不得触发 bumpDataVersion
+    storeState.project = { id: "p2", name: "proj2", path: "C:/proj2" }
+    rerender(
+      <WorldLibraryView
+        loader={async () => null}
+        settingLoader={async () => emptySetting as SettingProjection}
+        saver={deferredSaver}
+      />,
+    )
+    await act(async () => {
+      resolveSave?.()
+      await Promise.resolve()
+    })
+    expect(storeState.bumpDataVersion).not.toHaveBeenCalled()
+
+    // 新项目再次保存并在等待期间卸载：同样不得触发 bumpDataVersion
+    let resolveSecondSave: (() => void) | null = null
+    deferredSaver.mockImplementationOnce(
+      () =>
+        new Promise<void>((res) => {
+          resolveSecondSave = res
+        }),
+    )
+    await waitFor(() => expect(screen.getByTestId("world-library-seed-create-btn")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("world-library-seed-create-btn"))
+    expect(deferredSaver).toHaveBeenCalledTimes(2)
+    unmount()
+    await act(async () => {
+      resolveSecondSave?.()
+      await Promise.resolve()
+    })
+    expect(storeState.bumpDataVersion).not.toHaveBeenCalled()
+  })
+
+  it("Check #15 单写手合规：UI 视图/辅助/子组件源码均严禁直接调用 writeFile 操作 world-blueprint.json", () => {
+    for (const file of ["world-library-view.tsx", "world-library-helpers.ts", "world-library-widgets.tsx"]) {
+      const source = readFileSync(resolve(__dirname, file), "utf8")
+      expect(source).not.toMatch(/\b(writeFile|writeFileAtomic|writeFilesAtomic)\b/)
+    }
+  })
+
+  it("交叉引用原位编辑与去重校验、保存失败回显恢复及非损坏错误重试", async () => {
+    // 1) 非损坏读取失败 → 提供重试且不展开损坏重置
+    const flakyLoader = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("io-timeout"))
+      .mockResolvedValueOnce({ blueprint: blueprint as never, validation: { findings: [], verdict: "incomplete" } })
+    render(<WorldLibraryView loader={flakyLoader} settingLoader={async () => emptySetting as SettingProjection} />)
+
+    await waitFor(() => expect(screen.getByTestId("world-library-retry-btn")).toBeTruthy())
+    expect(screen.queryByTestId("world-library-corrupt-reset-btn")).toBeNull()
+    fireEvent.click(screen.getByTestId("world-library-retry-btn"))
+    await waitFor(() => expect(screen.getByTestId("world-library-layers")).toBeTruthy())
+    expect(saveWorldBlueprint).not.toHaveBeenCalled()
+
+    // 2) 编辑交叉引用时拦截重复项，合法修改保存；保存失败时展示错误并释放锁允许重试
+    fireEvent.click(screen.getByTestId("world-library-edit-crossref-0"))
+    fireEvent.change(screen.getByTestId("world-library-crossref-term-input"), { target: { value: "玄脉" } })
+
+    vi.mocked(saveWorldBlueprint).mockRejectedValueOnce(new Error("disk-full"))
+    fireEvent.click(screen.getByTestId("world-library-crossref-save-btn"))
+    await waitFor(() => expect(screen.getByTestId("world-library-save-error").textContent).toContain("disk-full"))
+    expect(storeState.bumpDataVersion).not.toHaveBeenCalled()
+
+    vi.mocked(saveWorldBlueprint).mockResolvedValueOnce(undefined)
+    fireEvent.click(screen.getByTestId("world-library-crossref-save-btn"))
+    await waitFor(() => expect(saveWorldBlueprint).toHaveBeenCalledTimes(2))
+    expect(saveWorldBlueprint).toHaveBeenLastCalledWith(
+      "C:/proj",
+      expect.objectContaining({
+        crossRefs: [{ from: "magicSystem", to: "geography", term: "玄脉" }],
+      }),
+    )
+    expect(storeState.bumpDataVersion).toHaveBeenCalledTimes(1)
+  })
+
+  it("world-library-helpers 纯函数边界：Seed 构造、损坏错误识别、删除末条清理空键与 crossRef 更新", () => {
+    expect(isCorruptWorldBlueprintError("boom")).toBe(false)
+    expect(isCorruptWorldBlueprintError("SyntaxError: Unexpected token } in JSON")).toBe(true)
+
+    const seed = createSeedWorldBlueprint(" ", "seed")
+    expect(seed.worldType).toBe("fantasy")
+    expect(Object.keys(seed.layers).length).toBe(5)
+
+    const cleaned = removeLayerEntryInBlueprint(blueprint, "magicSystem", 0)
+    expect(cleaned.layers.magicSystem).toBeUndefined()
+
+    const updatedRef = updateCrossRefInBlueprint(blueprint, 0, {
+      from: "magicSystem",
+      to: "geography",
+      term: "云海",
+    })
+    expect(updatedRef.crossRefs).toEqual([{ from: "magicSystem", to: "geography", term: "云海" }])
   })
 })
