@@ -19,6 +19,7 @@
 //! 两者用途不同，不能互相替代，也不共用端口。
 
 pub mod auth;
+pub mod project_lifecycle_tools;
 pub mod protocol;
 pub mod registry;
 pub mod session;
@@ -1842,9 +1843,30 @@ mod tests {
                 "{new_read} 必须严格声明 Read scope"
             );
         }
+        assert!(
+            write_like.contains(&"project.create"),
+            "WRITE_HINTS 必须命中 project.create，实际: {write_like:?}"
+        );
+        for open_or_switch in ["project.open", "project.switch"] {
+            assert!(
+                !write_like.contains(&open_or_switch),
+                "WRITE_HINTS 不得误把 {open_or_switch} 归为 write_like"
+            );
+        }
         let privileged = reg.privileged_tools();
         for name in &write_like {
             assert!(privileged.contains(name), "{name} 名字像写却没声明权限");
+        }
+        for project_lifecycle in ["project.create", "project.open", "project.switch"] {
+            assert_eq!(
+                reg.required_scope(project_lifecycle),
+                Some(session::SessionScope::Project),
+                "{project_lifecycle} 必须严格声明 Project scope"
+            );
+            assert!(
+                privileged.contains(&project_lifecycle),
+                "{project_lifecycle} 必须列入 privileged_tools"
+            );
         }
     }
 
@@ -1894,7 +1916,7 @@ mod tests {
     /// P2：五个项目动作工具在 Read / Settings 下必须全部被拒。
     #[tokio::test]
     async fn project_tools_are_rejected_below_project_scope() {
-        let project_tools: [(&str, Value); 4] = [
+        let project_tools: [(&str, Value); 7] = [
             ("pipeline.run_chapter", json!({"userRequest": "写一章"})),
             ("pipeline.status", json!({"taskId": "ptask_x"})),
             ("gate.run", json!({"taskId": "ptask_x"})),
@@ -1902,6 +1924,12 @@ mod tests {
                 "chapter.write",
                 json!({"chapterName": "第一章", "content": "正文"}),
             ),
+            (
+                "project.create",
+                json!({"name": "book1", "parentDir": "C:/mock-ws"}),
+            ),
+            ("project.open", json!({"path": "C:/mock-ws/book1"})),
+            ("project.switch", json!({"path": "C:/mock-ws/book2"})),
         ];
         for caller in [session::SessionScope::Read, session::SessionScope::Settings] {
             for (name, args) in project_tools.clone() {
@@ -3489,7 +3517,7 @@ mod tests {
             Some(ToolProfile::WriterSub)
         );
 
-        // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 仅返回 37 工具。
+        // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 返回 40 工具。
         let list_resp = client
             .post(&base_url)
             .bearer_auth("secret-token")
@@ -3506,13 +3534,16 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(list_names.len(), 37);
+        assert_eq!(list_names.len(), 40);
         assert!(list_names.contains(&"chapter.write"));
         assert!(list_names.contains(&"workflow.next"));
         assert!(list_names.contains(&"draft.patch"));
         assert!(list_names.contains(&"draft.record_review"));
         assert!(list_names.contains(&"draft.diff"));
         assert!(list_names.contains(&"audit.longform_health"));
+        assert!(list_names.contains(&"project.create"));
+        assert!(list_names.contains(&"project.open"));
+        assert!(list_names.contains(&"project.switch"));
         for new_read in [
             "skills.list",
             "skills.get",
@@ -3693,6 +3724,9 @@ mod tests {
             "foreshadowing.upsert",
             "subplot.upsert",
             "workflow.settle_arc",
+            "project.create",
+            "project.open",
+            "project.switch",
         ] {
             assert!(!rev_names.contains(&hidden_in_reviewer));
             let rev_hidden =
@@ -3708,7 +3742,7 @@ mod tests {
             assert_eq!(rev_hidden_json["activeProfile"], json!("reviewer"));
         }
 
-        // 7) `architect` 会话可见 29 个工具，放行 audit.longform_health、4 项新只读工具与 workflow.settle_arc，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
+        // 7) `architect` 会话可见 32 个工具，放行 audit.longform_health、4 项新只读工具、workflow.settle_arc 与 3 项项目生命周期工具，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
         let arch_init = client
             .post(format!("{base_url}?profile=architect"))
             .bearer_auth("secret-token")
@@ -3740,11 +3774,14 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(arch_names.len(), 29);
+        assert_eq!(arch_names.len(), 32);
         assert!(arch_names.contains(&"workflow.next"));
         assert!(arch_names.contains(&"outline.read"));
         assert!(arch_names.contains(&"character.read"));
         assert!(arch_names.contains(&"audit.longform_health"));
+        assert!(arch_names.contains(&"project.create"));
+        assert!(arch_names.contains(&"project.open"));
+        assert!(arch_names.contains(&"project.switch"));
         for new_read in [
             "skills.list",
             "skills.get",
@@ -3805,7 +3842,7 @@ mod tests {
             }
         }
 
-        // 8) 核对 FullLegacy + Full scope 服务端下全量 tools/list 为 51 个工具。
+        // 8) 核对 FullLegacy + Full scope 服务端下全量 tools/list 为 54 个工具。
         let full_state = ServerState {
             token: "secret-token".into(),
             port: 0,
@@ -3850,8 +3887,11 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(full_names.len(), 51);
+        assert_eq!(full_names.len(), 54);
         assert!(full_names.contains(&"workflow.settle_arc"));
+        assert!(full_names.contains(&"project.create"));
+        assert!(full_names.contains(&"project.open"));
+        assert!(full_names.contains(&"project.switch"));
         for new_read in [
             "skills.list",
             "skills.get",

@@ -72,7 +72,7 @@ pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
-fn clean_display_path(path: &Path) -> String {
+pub(crate) fn clean_display_path(path: &Path) -> String {
     let stripped = strip_verbatim_prefix(path);
     let normalized = strip_trailing_entry_traversal(&stripped);
     normalized.to_string_lossy().into_owned()
@@ -145,7 +145,7 @@ fn is_component_prefix_path(root: &Path, candidate: &Path) -> Result<bool, Strin
     Ok(is_components_prefix(&root_comps, &cand_comps))
 }
 
-fn validate_basic_absolute_dir_syntax(raw: &str) -> Result<PathBuf, String> {
+pub(crate) fn validate_basic_absolute_dir_syntax(raw: &str) -> Result<PathBuf, String> {
     if raw.chars().any(|c| c == '\0' || c.is_control()) {
         return Err("Trusted workspace path must not contain control or NUL characters".to_string());
     }
@@ -580,6 +580,44 @@ impl TrustedWorkspacesStore {
     }
 }
 
+/// 校验并规范化已存在的安全目录为不带 `\\?\` 且统一正斜杠 `/` 的显示路径。
+pub(crate) fn clean_existing_dir_forward(raw: &str) -> Result<String, String> {
+    let (canon_path, _) = canonicalize_existing_safe_dir(raw)?;
+    Ok(clean_display_path(&canon_path).replace('\\', "/"))
+}
+
+/// 归一化待比较的项目路径组件：优先解析已存在安全目录；若路径尚未/未曾落盘（如单测 mock），
+/// 仅在确认为 `NotFound` 时回退至语法合法绝对路径的组件归一化；符号链接、Junction 与 `..` 严禁回退。
+fn normalized_project_key_for_compare(raw: &str) -> Result<(bool, Vec<NormComponent>), String> {
+    match canonicalize_existing_safe_dir(raw) {
+        Ok((_, key)) => Ok((true, key)),
+        Err(canon_err) => {
+            let stripped = validate_basic_absolute_dir_syntax(raw)?;
+            match fs::symlink_metadata(&stripped) {
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                _ => return Err(canon_err),
+            }
+            let key = normalize_components(&stripped)?;
+            if !has_normal_component(&key) {
+                return Err("Refusing filesystem or drive root path".to_string());
+            }
+            Ok((false, key))
+        }
+    }
+}
+
+/// 判断两个项目路径是否指向同一项目（兼容正反斜杠、末尾斜杠、`\\?\` 前缀及 Windows 大小写，
+/// 并对存在性不一致、符号链接/Junction 或遍历语法按 fail-closed 返回 `false`）。
+pub(crate) fn paths_refer_to_same_project(a: &str, b: &str) -> bool {
+    let Ok((exists_a, key_a)) = normalized_project_key_for_compare(a) else {
+        return false;
+    };
+    let Ok((exists_b, key_b)) = normalized_project_key_for_compare(b) else {
+        return false;
+    };
+    exists_a == exists_b && key_a == key_b
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -870,5 +908,55 @@ mod tests {
         let err = TrustedWorkspacesStore::load_or_new(config_file.clone()).unwrap_err();
         assert!(err.contains("Malformed JSON"), "{err}");
         assert_eq!(fs::read_to_string(&config_file).unwrap(), "{ invalid json");
+    }
+
+    #[test]
+    fn paths_refer_to_same_project_handles_slashes_case_verbatim_and_rejects_traversal_or_junctions() {
+        let tmp = TempDir::new("same-project");
+        let real_a = tmp.path().join("BookOne");
+        let real_b = tmp.path().join("BookTwo");
+        fs::create_dir_all(&real_a).unwrap();
+        fs::create_dir_all(&real_b).unwrap();
+
+        let real_a_slash = real_a.to_string_lossy().replace('\\', "/") + "/";
+        assert!(paths_refer_to_same_project(
+            &real_a.to_string_lossy(),
+            &real_a_slash
+        ));
+        assert!(!paths_refer_to_same_project(
+            &real_a.to_string_lossy(),
+            &real_b.to_string_lossy()
+        ));
+
+        #[cfg(windows)]
+        {
+            let upper_mock = r"C:\Work\MockNovel\";
+            let lower_mock = r"\\?\c:/work/mocknovel";
+            assert!(paths_refer_to_same_project(upper_mock, lower_mock));
+            assert!(!paths_refer_to_same_project(
+                r"C:\Work\BookA",
+                r"C:\Work\BookB"
+            ));
+            let verb_real = format!(r"\\?\{}", real_a.to_string_lossy());
+            assert!(paths_refer_to_same_project(
+                &verb_real,
+                &real_a_slash.to_lowercase()
+            ));
+
+            let linked = tmp.path().join("linked_book");
+            if create_dir_junction(&linked, &real_a) {
+                assert!(!paths_refer_to_same_project(
+                    &real_a.to_string_lossy(),
+                    &linked.to_string_lossy()
+                ));
+                let _ = fs::remove_dir(&linked);
+            }
+        }
+
+        assert!(!paths_refer_to_same_project("", "/tmp/a"));
+        assert!(!paths_refer_to_same_project(
+            &real_a.to_string_lossy(),
+            &format!("{}/../BookOne", real_a.to_string_lossy())
+        ));
     }
 }

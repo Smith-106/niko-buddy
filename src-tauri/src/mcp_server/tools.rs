@@ -138,22 +138,98 @@ impl ToolContext {
             .ok_or_else(|| ToolError::internal("状态桥不可用：应用句柄未就绪"))
     }
 
-    /// 经状态桥读 WebView 侧状态。
-    async fn bridge_query(&self, query: StateQuery) -> Result<Value, ToolError> {
+    pub(super) fn ensure_app_ready(&self) -> Result<(), ToolError> {
+        self.app().map(|_| ())
+    }
+
+    pub(super) fn clone_app(&self) -> Option<AppHandle> {
+        self.app.clone()
+    }
+
+    pub(super) fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    pub(super) fn sessions(&self) -> Option<&Arc<SessionRegistry>> {
+        self.sessions.as_ref()
+    }
+
+    pub(super) fn trusted_workspaces(&self) -> Option<&Arc<TrustedWorkspacesStore>> {
+        self.trusted_workspaces.as_ref()
+    }
+
+    async fn ensure_bound_session_not_drifted_with<F, Fut>(&self, fetch_project: F) -> Result<(), ToolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Value, ToolError>>,
+    {
+        let (Some(sid), Some(sessions)) = (&self.session_id, &self.sessions) else {
+            return Ok(());
+        };
+        if sessions.bound_project_of(sid).is_some() {
+            let _ = self.project_path_with(fetch_project).await?;
+        }
+        Ok(())
+    }
+
+    /// 经状态桥读 WebView 侧状态（若当前会话已绑定项目，则先校验跨会话项目未漂移）。
+    pub(super) async fn bridge_query(&self, query: StateQuery) -> Result<Value, ToolError> {
         let app = self.app()?;
+        if !matches!(
+            query.op.as_str(),
+            "schema" | "list" | "get" | "set" | "project" | "project-activate" | "pipeline-status"
+        ) {
+            self.ensure_bound_session_not_drifted_with(|| async {
+                state_bridge::request(app, &self.bridge, StateQuery::new("project"))
+                    .await
+                    .map_err(ToolError::internal)
+            })
+            .await?;
+        }
         state_bridge::request(app, &self.bridge, query)
             .await
             .map_err(ToolError::internal)
     }
 
-    /// 取当前项目路径（状态桥 `project` op）。
+    /// 取当前项目路径（状态桥 `project` op），并校验或初始化会话级项目绑定以阻断跨会话漂移。
     async fn project_path(&self) -> Result<String, ToolError> {
-        let value = self.bridge_query(StateQuery::new("project")).await?;
-        value
+        let app = self.app()?;
+        self.project_path_with(|| async {
+            state_bridge::request(app, &self.bridge, StateQuery::new("project"))
+                .await
+                .map_err(ToolError::internal)
+        })
+        .await
+    }
+
+    async fn project_path_with<F, Fut>(&self, fetch_project: F) -> Result<String, ToolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Value, ToolError>>,
+    {
+        let value = fetch_project().await?;
+        let active_path = value
             .get("projectPath")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
-            .ok_or_else(|| ToolError::internal("状态桥未返回 projectPath"))
+            .ok_or_else(|| ToolError::internal("状态桥未返回 projectPath"))?;
+
+        if active_path.trim().is_empty() {
+            return Err(ToolError::internal("当前未打开项目"));
+        }
+
+        if let (Some(sid), Some(sessions)) = (&self.session_id, &self.sessions) {
+            if let Some((bound, _gen)) = sessions.bind_project_if_unbound(sid, &active_path) {
+                if !super::trusted_workspaces::paths_refer_to_same_project(&bound, &active_path) {
+                    return Err(ToolError::permission(format!(
+                        "会话项目绑定漂移（SESSION_PROJECT_MISMATCH）：当前会话已绑定项目 '{}'，但应用当前激活项目为 '{}'。请调用 project.switch 显式切换项目，或使用绑定对应项目的新会话。",
+                        bound, active_path
+                    )));
+                }
+            }
+        }
+
+        Ok(active_path)
     }
 }
 
@@ -7705,6 +7781,10 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(Arc::new(MemoryWriteTool));
     r.register(Arc::new(ChapterWriteDirectTool));
     r.register(Arc::new(UndoLastTool));
+    // Stage 1 项目生命周期工具（Project scope，对 Reviewer 隐藏）
+    r.register(Arc::new(super::project_lifecycle_tools::ProjectCreateTool));
+    r.register(Arc::new(super::project_lifecycle_tools::ProjectOpenTool));
+    r.register(Arc::new(super::project_lifecycle_tools::ProjectSwitchTool));
     // 编译期自检（两条，缺一不可）：
     // 1. 名字像写的工具**必须**声明高于只读的权限——名字像写但 scope 仍是 Read 是
     //    最危险的组合：客户端以为被拦住了，实际没有。
@@ -7744,6 +7824,9 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "memory.write",
             "chapter.write_direct",
             "undo_last",
+            "project.create",
+            "project.open",
+            "project.switch",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );
@@ -7812,6 +7895,9 @@ mod tests {
                 "memory.write",
                 "chapter.write_direct",
                 "undo_last",
+                "project.create",
+                "project.open",
+                "project.switch",
             ]
         );
     }
@@ -8344,6 +8430,9 @@ mod tests {
                 "memory.write",
                 "chapter.write_direct",
                 "undo_last",
+                "project.create",
+                "project.open",
+                "project.switch",
             ]
         );
         assert_eq!(
@@ -9988,8 +10077,8 @@ mod tests {
     #[test]
     fn phase2_eight_tools_have_expected_scopes_descriptions_and_no_draft_accept() {
         let r = build_registry();
-        assert_eq!(r.len(), 51);
-        assert_eq!(r.privileged_tools().len(), 23);
+        assert_eq!(r.len(), 54);
+        assert_eq!(r.privileged_tools().len(), 26);
         assert!(!r.names().contains(&"draft.accept"));
 
         for read_name in [
@@ -10835,7 +10924,7 @@ mod tests {
     #[tokio::test]
     async fn six_planning_write_tools_enforce_strict_schemas_null_tolerance_and_project_scope() {
         let reg = build_registry();
-        assert_eq!(reg.len(), 51, "全量工具注册表应为 51 个");
+        assert_eq!(reg.len(), 54, "全量工具注册表应为 54 个");
         assert!(
             !reg.names().contains(&"draft.accept"),
             "绝不允许注册 draft.accept"
@@ -11099,11 +11188,11 @@ mod tests {
     #[tokio::test]
     async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_read_scope() {
         let reg = build_registry();
-        assert_eq!(reg.len(), 51, "全量注册表应为 51 个工具");
+        assert_eq!(reg.len(), 54, "全量注册表应为 54 个工具");
         assert_eq!(
             reg.privileged_tools().len(),
-            23,
-            "privileged 工具数必须严格锁定 23"
+            26,
+            "privileged 工具数必须严格锁定 26"
         );
         assert!(
             !reg.names().contains(&"draft.accept"),
@@ -11607,5 +11696,63 @@ mod tests {
         assert_eq!(facts_json["total"], json!(2));
         let ep_json = serde_json::to_value(&ep_r1).expect("serialize episodes response");
         assert_eq!(ep_json["total"], json!(3));
+    }
+
+    #[tokio::test]
+    async fn tool_context_project_path_binds_unbound_session_accepts_path_variants_and_rejects_drift() {
+        let sessions = Arc::new(crate::mcp_server::session::SessionRegistry::new());
+        let sid = sessions.create(SessionScope::Project);
+        let ctx = ToolContext::for_test().for_caller_with_request_context(
+            SessionScope::Project,
+            ToolProfile::WriterSub,
+            Some(sid.clone()),
+            Some(Arc::clone(&sessions)),
+            None,
+        );
+
+        // 1. 首次调用在会话未绑定时自动初始化绑定（generation 0 -> 1）
+        let p1 = ctx
+            .project_path_with(|| async { Ok(json!({ "projectPath": r"C:\Work\NovelOne" })) })
+            .await
+            .expect("unbound session should bind to active project");
+        assert_eq!(p1, r"C:\Work\NovelOne");
+        assert_eq!(
+            sessions.bound_project_of(&sid).as_deref(),
+            Some(r"C:\Work\NovelOne")
+        );
+        assert_eq!(sessions.project_generation_of(&sid), Some(1));
+
+        // 2. 同一项目的等价路径写法（正反斜杠、末尾斜杠、Windows 大小写及 \\?\ 前缀）不得误判漂移
+        #[cfg(windows)]
+        let variant_path = r"\\?\c:/work/novelone/";
+        #[cfg(not(windows))]
+        let variant_path = r"C:\Work\NovelOne";
+        let p2 = ctx
+            .project_path_with(|| async move { Ok(json!({ "projectPath": variant_path })) })
+            .await
+            .expect("normalized path variants must be accepted");
+        assert_eq!(p2, variant_path);
+        assert_eq!(sessions.project_generation_of(&sid), Some(1));
+
+        // 3. 当活动项目切换到另一本小说时，既有会话必须阻断跨会话漂移
+        let err_drift = ctx
+            .project_path_with(|| async { Ok(json!({ "projectPath": r"C:\Work\NovelTwo" })) })
+            .await
+            .expect_err("cross-session drift must fail closed");
+        assert_eq!(err_drift.code, crate::mcp_server::protocol::PERMISSION_DENIED);
+        assert!(err_drift.message.contains("SESSION_PROJECT_MISMATCH"));
+        assert!(err_drift.message.contains("project.switch"));
+
+        // 4. `bridge_query` 前置守卫也必须拦下对已绑定会话的项目级桥查询
+        let err_bridge_guard = ctx
+            .ensure_bound_session_not_drifted_with(|| async {
+                Ok(json!({ "projectPath": r"C:\Work\NovelTwo" }))
+            })
+            .await
+            .expect_err("bound session drift guard must block switched UI project");
+        assert_eq!(
+            err_bridge_guard.code,
+            crate::mcp_server::protocol::PERMISSION_DENIED
+        );
     }
 }

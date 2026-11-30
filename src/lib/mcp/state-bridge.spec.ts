@@ -555,6 +555,91 @@ describe("handleStateRequest — 项目", () => {
     expect(res.ok).toBe(false)
     expect(res.error).toContain("status.json 损坏")
   })
+
+  it("op=project-activate 触发异步激活回调并返回规范化 projectPath", async () => {
+    const activateProject = vi.fn(async (params: { path: string; name?: string; mode: string }) => ({
+      projectPath: params.path,
+      projectId: "proj-1",
+      name: params.name ?? "Demo",
+      mode: params.mode,
+    }))
+    const res = await handleStateRequest(
+      request({
+        op: "project-activate" as never,
+        path: "C:\\work\\demo",
+        params: { name: "Demo", mode: "switch" },
+      }),
+      deps({ activateProject } as never),
+    )
+    expect(res.ok).toBe(true)
+    expect(activateProject).toHaveBeenCalledWith({
+      path: "C:\\work\\demo",
+      name: "Demo",
+      mode: "switch",
+    })
+    expect((res.value as { projectPath: string; mode: string }).projectPath).toBe("C:\\work\\demo")
+    expect((res.value as { mode: string }).mode).toBe("switch")
+  })
+
+  it("op=project-activate 拒绝空路径、.. 越权、非法 mode 及异步激活异常", async () => {
+    const missingPath = await handleStateRequest(
+      request({ op: "project-activate" as never, params: { mode: "open" } }),
+      deps(),
+    )
+    expect(missingPath.ok).toBe(false)
+
+    const traversal = await handleStateRequest(
+      request({ op: "project-activate" as never, path: "C:/work/../escape" }),
+      deps(),
+    )
+    expect(traversal.ok).toBe(false)
+
+    const badMode = await handleStateRequest(
+      request({
+        op: "project-activate" as never,
+        path: "C:/work/demo",
+        params: { mode: "delete" },
+      }),
+      deps(),
+    )
+    expect(badMode.ok).toBe(false)
+
+    const failed = await handleStateRequest(
+      request({
+        op: "project-activate" as never,
+        path: "C:/work/demo",
+        params: { mode: "open" },
+      }),
+      deps({
+        activateProject: async () => {
+          throw new Error("hydrateProjectOnOpen failed")
+        },
+      } as never),
+    )
+    expect(failed.ok).toBe(false)
+    expect(failed.error).toContain("hydrateProjectOnOpen failed")
+  })
+
+  it("op=project-activate 支持经 params.path 透传 create 模式（供 Rust state_bridge 调用）", async () => {
+    const activateProject = vi.fn(async (params: { path: string; name?: string; mode: string }) => ({
+      projectPath: params.path,
+      name: params.name ?? "NewBook",
+      mode: params.mode,
+    }))
+    const res = await handleStateRequest(
+      request({
+        op: "project-activate" as never,
+        params: { path: "C:/trusted/NewBook", name: "NewBook", mode: "create" },
+      }),
+      deps({ activateProject } as never),
+    )
+    expect(res.ok).toBe(true)
+    expect(activateProject).toHaveBeenCalledWith({
+      path: "C:/trusted/NewBook",
+      name: "NewBook",
+      mode: "create",
+    })
+  })
 })
 
 describe("handleStateRequest — 章节", () => {

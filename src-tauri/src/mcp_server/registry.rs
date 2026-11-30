@@ -19,10 +19,10 @@ impl ToolProfile {
     /// 判断某个工具名是否在当前 Profile 下可见、可调。
     ///
     /// 与 `SessionScope` 取交集：
-    /// - `FullLegacy`：全部 51 个已注册工具；
-    /// - `WriterSub`（37 个）：零 LLM 读写原语 + Draft-first 写工具 + 7 个零 LLM 规划/治理与结算写工具，隐藏全部内部 API LLM 管线与全量直写工具；
-    /// - `Reviewer`（26 个）：25 个全只读工具 + `draft.record_review`（仅记录审校门控，禁止正文/规划写与 accept）；
-    /// - `Architect`（29 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划、弧末结算与长篇健康诊断，不含正文写入、草稿修审、行级草稿比对与风格范例工具。
+    /// - `FullLegacy`：全部 54 个已注册工具；
+    /// - `WriterSub`（40 个）：零 LLM 读写原语 + Draft-first 写工具 + 7 个零 LLM 规划/治理与结算写工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
+    /// - `Reviewer`（26 个）：25 个全只读工具 + `draft.record_review`（仅记录审校门控，禁止正文/规划写、accept 与项目切换）；
+    /// - `Architect`（32 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划、弧末结算、长篇健康诊断与项目生命周期，不含正文写入、草稿修审、行级草稿比对与风格范例工具。
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::FullLegacy => true,
@@ -65,6 +65,9 @@ impl ToolProfile {
                     | "foreshadowing.upsert"
                     | "subplot.upsert"
                     | "workflow.settle_arc"
+                    | "project.create"
+                    | "project.open"
+                    | "project.switch"
             ),
             Self::Reviewer => matches!(
                 tool_name,
@@ -126,6 +129,9 @@ impl ToolProfile {
                     | "foreshadowing.upsert"
                     | "subplot.upsert"
                     | "workflow.settle_arc"
+                    | "project.create"
+                    | "project.open"
+                    | "project.switch"
             ),
         }
     }
@@ -345,6 +351,10 @@ impl ToolProfile {
             "settings.schema" | "settings.list" | "settings.get" | "settings.set" => (
                 &["app.status", "rules.get", "project.state"],
                 "App settings tools are hidden in writing profiles to keep context focused. Read writing rules via rules.get or switch to full-legacy for settings administration.",
+            ),
+            "project.create" | "project.open" | "project.switch" => (
+                &["project.state", "app.status"],
+                "Project lifecycle management (create/open/switch) is disabled in the read-only reviewer profile. Inspect the active project via project.state or switch to writer-sub/architect to manage projects.",
             ),
             "export.run" => (
                 &["project.state", "draft.list"],
@@ -631,7 +641,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 51, "全量注册表应保持 51 个工具");
+        assert_eq!(reg.len(), 54, "全量注册表应保持 54 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -642,16 +652,16 @@ mod tests {
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
         assert_eq!(full_read.len(), 28);
         assert_eq!(full_settings.len(), 29);
-        assert_eq!(full_project.len(), 47);
-        assert_eq!(full_auto.len(), 48);
-        assert_eq!(full_all.len(), 51);
+        assert_eq!(full_project.len(), 50);
+        assert_eq!(full_auto.len(), 51);
+        assert_eq!(full_all.len(), 54);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
         assert_eq!(writer_read.len(), 25);
-        assert_eq!(writer_full.len(), 37);
+        assert_eq!(writer_full.len(), 40);
         assert_eq!(
             writer_full, writer_proj,
             "WriterSub 即使在 Full scope 下也不得暴露任何 Full 专属工具或 Settings 工具"
@@ -689,7 +699,7 @@ mod tests {
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
         assert_eq!(architect_read.len(), 20);
-        assert_eq!(architect_full.len(), 29);
+        assert_eq!(architect_full.len(), 32);
         assert_eq!(architect_full, architect_proj);
 
         // 单调子集不变量：任意 (scope, profile) 必为 names_visible_to(scope) 子集，且 list_for 与 names_visible_to_profile 1:1 对齐。
@@ -880,6 +890,30 @@ mod tests {
                     profile.allows(readonly_tool),
                     "{profile:?} 必须放行只读工具 {readonly_tool}"
                 );
+            }
+        }
+
+        // 核对 Stage 1 新增 3 个项目生命周期工具：仅 FullLegacy / WriterSub / Architect 放行，Reviewer 严格隐藏并保留只读引导。
+        for lifecycle_tool in ["project.create", "project.open", "project.switch"] {
+            assert_eq!(
+                reg.required_scope(lifecycle_tool),
+                Some(SessionScope::Project),
+                "{lifecycle_tool} 必须严格声明 SessionScope::Project"
+            );
+            assert!(
+                reg.privileged_tools().contains(&lifecycle_tool),
+                "{lifecycle_tool} 必须进入 privileged 集合"
+            );
+            assert!(ToolProfile::FullLegacy.allows(lifecycle_tool));
+            assert!(ToolProfile::WriterSub.allows(lifecycle_tool));
+            assert!(ToolProfile::Architect.allows(lifecycle_tool));
+            assert!(!ToolProfile::Reviewer.allows(lifecycle_tool));
+            let (repl, msg) = ToolProfile::Reviewer.blocked_guidance(lifecycle_tool);
+            assert!(!repl.is_empty());
+            assert!(msg.contains("read-only"));
+            for alt in repl {
+                assert!(ToolProfile::Reviewer.allows(alt));
+                assert_eq!(reg.required_scope(alt), Some(SessionScope::Read));
             }
         }
     }

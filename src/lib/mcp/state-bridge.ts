@@ -173,6 +173,7 @@ export type StateOp =
   | "schema"
   | "set"
   | "project"
+  | "project-activate"
   | "project-state"
   | "chapter-list"
   | "chapter-read"
@@ -379,6 +380,12 @@ export interface StateBridgeDeps {
   skillsGet?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   /** Wave 3 零 LLM 弧末/卷末结算写工具依赖注入点（缺省走默认实现）。 */
   workflowSettleArc?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  /** Stage 1 项目创建/打开/切换后激活前端工作台状态（缺省走默认实现）。 */
+  activateProject?: (params: {
+    path: string
+    name?: string
+    mode: "create" | "open" | "switch"
+  }) => Promise<unknown>
 }
 
 const defaultDeps: StateBridgeDeps = {
@@ -456,6 +463,59 @@ function requireProjectPath(deps: StateBridgeDeps): string {
     throw new Error("未打开项目：请先在应用中打开一个项目")
   }
   return path
+}
+
+async function defaultActivateProject(params: {
+  path: string
+  name?: string
+  mode: "create" | "open" | "switch"
+}): Promise<{ projectPath: string; projectId: string; name: string; mode: "create" | "open" | "switch" }> {
+  const targetPath = normalizePath(params.path)
+  if (!targetPath) {
+    throw new Error("op=project-activate 需要非空项目路径")
+  }
+
+  const currentProject = useWikiStore.getState().project
+  if (currentProject && normalizePath(currentProject.path) !== targetPath) {
+    await import("@/lib/scheduled-import")
+      .then(({ stopScheduledImport }) => stopScheduledImport())
+      .catch(() => {})
+    await import("@/lib/project-store")
+      .then(({ saveScheduledImportConfig }) =>
+        saveScheduledImportConfig(
+          currentProject.path,
+          useWikiStore.getState().scheduledImportConfig,
+        ),
+      )
+      .catch(() => {})
+    await import("@/lib/project-owner")
+      .then(({ releaseProjectOwnership }) => releaseProjectOwnership(currentProject.path))
+      .catch(() => {})
+  }
+
+  const { claimProjectOwnership } = await import("@/lib/project-owner")
+  const claim = await claimProjectOwnership(targetPath)
+  if (!claim.ok && claim.conflict && claim.occupant) {
+    throw new Error(
+      `项目正被「${claim.occupant.app}」占用（${new Date(claim.occupant.startedAt).toLocaleTimeString()} 起），已拒绝覆盖激活`,
+    )
+  }
+
+  const { ensureProjectId, upsertProjectInfo } = await import("@/lib/project-identity")
+  const { hydrateProjectOnOpen } = await import("@/lib/composition-root")
+  const projectId = await ensureProjectId(targetPath)
+  const fallbackName = targetPath.split("/").filter(Boolean).pop() ?? "Novel"
+  const projectName = params.name && params.name.trim() !== "" ? params.name.trim() : fallbackName
+  const project = { id: projectId, name: projectName, path: targetPath }
+  await upsertProjectInfo(project.id, project.path, project.name).catch(() => {})
+  await hydrateProjectOnOpen(project, params.mode === "create" ? { fromCreate: true } : undefined)
+
+  return {
+    projectPath: project.path,
+    projectId: project.id,
+    name: project.name,
+    mode: params.mode,
+  }
 }
 
 /**
@@ -1286,6 +1346,52 @@ export async function handleStateRequest(
       case "project": {
         const projectPath = requireProjectPath(deps)
         return { ok: true, value: { projectPath } }
+      }
+
+      case "project-activate": {
+        const params = payload.params ?? {}
+        const rawPath =
+          typeof payload.path === "string"
+            ? payload.path
+            : typeof params.path === "string"
+              ? params.path
+              : ""
+        const trimmedPath = rawPath.trim()
+        if (!trimmedPath) {
+          return { ok: false, error: "op=project-activate 需要非空 path" }
+        }
+        if (
+          trimmedPath.includes("\0") ||
+          /[\r\n]/.test(trimmedPath) ||
+          trimmedPath.split(/[\\/]/).includes("..")
+        ) {
+          return {
+            ok: false,
+            error: `op=project-activate 拒绝非法路径（禁止控制字符或 .. 越权）: ${trimmedPath}`,
+          }
+        }
+        const rawMode = params.mode ?? "open"
+        if (rawMode !== "create" && rawMode !== "open" && rawMode !== "switch") {
+          return {
+            ok: false,
+            error: `op=project-activate 不支持的 mode: ${String(rawMode)}（仅允许 create/open/switch）`,
+          }
+        }
+        let name: string | undefined
+        if (params.name !== undefined) {
+          if (typeof params.name !== "string" || params.name.trim() === "") {
+            return { ok: false, error: "op=project-activate 的 params.name 若提供则必须为非空字符串" }
+          }
+          name = params.name.trim()
+        }
+        const runner =
+          deps.activateProject ?? ((arg) => defaultActivateProject(arg))
+        const value = await runner({
+          path: trimmedPath,
+          ...(name !== undefined ? { name } : {}),
+          mode: rawMode,
+        })
+        return { ok: true, value }
       }
 
       case "project-state": {
