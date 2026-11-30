@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ToolRegistry } from "@/lib/agent/registry"
 import { missingRequiredToolsOnce } from "@/lib/agent/required-tools-gate"
 import type { AgentConfig, AgentMessage, AgentRunCallbacks, AgentRunRecord } from "@/lib/agent/types"
-import { useWikiStore, type LlmConfig } from "@/stores/wiki-store"
+import { DEFAULT_NOVEL_CONFIG, useWikiStore, type LlmConfig } from "@/stores/wiki-store"
 import { useOutlineChatStore } from "@/stores/outline-chat-store"
 import { createDirectory, fileExists, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import * as mainControl from "./main-control"
@@ -1832,4 +1832,120 @@ describe("W3-4 MainControl Opt-in 项目生命周期工具门控", () => {
     })
   })
 })
+
+describe("TASK-W3-06：MainControl 使用 DEFAULT_NOVEL_CONFIG 自动注入默认内置技能", () => {
+  it("按 writing / outline / review 任务类型自动注入对应内置技能正文，summary/extract 保持空注入", async () => {
+    const capturedMessages: AgentMessage[][] = []
+    const deepRunner = vi.fn(async () => ({
+      finalContent: "正文",
+      taskBrief: "brief",
+      draftContent: "draft",
+      reviewResults: [],
+      revised: false,
+      decisionGates: {} as never,
+      manualReviewRequired: false,
+      retryCount: 0,
+      partial: false,
+      partialReason: null,
+    }))
+    const capturingRunner = {
+      async run(_cfg: AgentConfig, reg: ToolRegistry, messages: AgentMessage[], callbacks: AgentRunCallbacks) {
+        capturedMessages.push(messages)
+        const wfTool = reg.get("run_chapter_workflow")
+        if (wfTool) {
+          await wfTool.execute({ intent: "write_chapter", userRequest: "写第 3 章", chapterNumber: 3 })
+        }
+        callbacks.onText("完成。")
+        callbacks.onDone()
+        return { toolCalls: [], roundsUsed: 1, finalText: "完成。" }
+      },
+    }
+
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "写第 3 章",
+      llmConfig: LLM,
+      aiWorkflowMode: "standard",
+      novelConfig: DEFAULT_NOVEL_CONFIG,
+      runDeepChapterGeneration: deepRunner as never,
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    const writingUserMsg = String(capturedMessages[0]?.[1]?.content ?? "")
+    expect(capturedMessages[0]?.[0]).toEqual({
+      role: "system",
+      content: MAIN_CONTROL_SYSTEM_PROMPT,
+    })
+    expect(writingUserMsg).toContain("## 任务自定义技能（用户配置）")
+    expect(writingUserMsg).toContain("### 章节承接")
+    expect(writingUserMsg).toContain("确保本章与上一章在人物、情节、情绪、设定四个维度上无缝衔接")
+    expect(writingUserMsg).toContain("### 冲突升级")
+    expect(writingUserMsg).toContain("确保本章有足够的矛盾和张力")
+    expect(writingUserMsg).toContain("### 正文输出协议")
+    expect(writingUserMsg).toContain("确保最终输出给用户的回复只包含纯净的章节正文")
+    expect(writingUserMsg).not.toContain("### 下一章计划")
+    expect(writingUserMsg).not.toContain("### 剧情自检")
+    expect(writingUserMsg.endsWith("写第 3 章")).toBe(true)
+    expect(deepRunner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skillsPrompt: expect.stringContaining("### 章节承接"),
+      }),
+      expect.any(Object),
+      undefined,
+      undefined,
+      expect.any(Function),
+    )
+
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "生成大纲",
+      llmConfig: LLM,
+      novelConfig: DEFAULT_NOVEL_CONFIG,
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    const outlineUserMsg = String(capturedMessages[1]?.[1]?.content ?? "")
+    expect(outlineUserMsg).toContain("### 下一章计划")
+    expect(outlineUserMsg).toContain("在本章正文动笔之前，生成一份结构化、可执行的章节计划")
+    expect(outlineUserMsg).toContain("### 主线检查")
+    expect(outlineUserMsg).toContain("诊断本章内容是否服务于故事主线")
+    expect(outlineUserMsg).toContain("### 设定一致性")
+    expect(outlineUserMsg).toContain("确保新增内容不破坏已建立的规则、能力体系")
+    expect(outlineUserMsg).not.toContain("### 章节承接")
+    expect(outlineUserMsg).not.toContain("### 剧情自检")
+    expect(outlineUserMsg.endsWith("生成大纲")).toBe(true)
+
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "审稿第 3 章",
+      llmConfig: LLM,
+      novelConfig: DEFAULT_NOVEL_CONFIG,
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    const reviewUserMsg = String(capturedMessages[2]?.[1]?.content ?? "")
+    expect(reviewUserMsg).toContain("### 剧情自检")
+    expect(reviewUserMsg).toContain("在正文初稿完成后，对本章进行全面的质量检查")
+    expect(reviewUserMsg).toContain("### 基础去AI味")
+    expect(reviewUserMsg).toContain("输出前进行基础去AI味")
+    expect(reviewUserMsg).not.toContain("### 章节承接")
+    expect(reviewUserMsg).not.toContain("### 下一章计划")
+    expect(reviewUserMsg.endsWith("审稿第 3 章")).toBe(true)
+
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "提取记忆",
+      llmConfig: LLM,
+      novelConfig: DEFAULT_NOVEL_CONFIG,
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    expect(capturedMessages[3]?.[1]?.content).toBe("提取记忆")
+  })
+})
+
 

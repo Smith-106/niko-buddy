@@ -9,7 +9,7 @@
  * 全部 LLM（streamChat 经 deps 注入）与动态导入模块均 mock；纯函数走真实实现。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { DEFAULT_NOVEL_CONFIG, type LlmConfig } from "@/stores/wiki-store"
+import { DEFAULT_NOVEL_CONFIG, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
 import type { ContextPack } from "./context-engine"
 import type { ChatMessage, StreamCallbacks } from "@/lib/llm-client"
 import type {
@@ -27,6 +27,7 @@ import {
   runSceneBreakdownStage,
 } from "./deep-chapter-context-assembly"
 import type { UserSkill } from "./skill-library"
+import { ensureBuiltinSkills } from "./user-skill-store"
 
 // ---- 文件 IO 统一 mock：缺省 ENOENT 空项目 ----
 const fsReadFileMock = vi.hoisted(() => vi.fn<(path: string) => Promise<string>>(async () => {
@@ -90,38 +91,56 @@ const LLM = {
   reasoning: { mode: "high" },
 } satisfies LlmConfig
 
-const PACK: ContextPack = {
-  task: "生成第3章",
-  chapterGoal: "目标",
-  outline: "第3章大纲：雨夜旧屋",
-  recentChapterContents: [],
-  recentSummaries: [],
-  previousChapterEnding: "",
-  characterStates: "",
-  soulDoc: "",
-  characterAuras: "",
-  cognitionStates: "",
-  foreshadowingStates: "",
-  timeline: "",
-  relatedSettings: "",
-  canonRules: "主角不能凭空知道旧屋主人身份。",
-  writingStyle: "",
-  searchResults: "",
-  graphSearchResults: "",
-  mustDo: "",
-  mustAvoid: "",
-  nextChapterAdvice: "",
-  revisionDirectives: "",
-  gaps: [],
-  styleExemplars: [],
-  activeEntities: [],
-} as unknown as ContextPack
-
-function makeNovelConfig(overrides: Record<string, unknown> = {}) {
-  return { ...DEFAULT_NOVEL_CONFIG, autoGenerateChapterTitle: false, sceneBreakdownEnabled: false, ...overrides }
+function createPack(overrides: Partial<ContextPack> = {}): ContextPack {
+  return {
+    task: "生成第3章",
+    chapterGoal: "目标",
+    outline: "第3章大纲：雨夜旧屋",
+    recentChapterContents: [],
+    recentSummaries: [],
+    previousChapterEnding: "",
+    characterStates: "",
+    soulDoc: "",
+    characterAuras: "",
+    cognitionStates: "",
+    foreshadowingStates: "",
+    timeline: "",
+    relatedSettings: "",
+    canonRules: "主角不能凭空知道旧屋主人身份。",
+    writingStyle: "",
+    searchResults: "",
+    graphSearchResults: "",
+    mustDo: "",
+    mustAvoid: "",
+    nextChapterAdvice: "",
+    revisionDirectives: "",
+    gaps: [],
+    styleExemplars: [],
+    activeEntities: [],
+    ...overrides,
+  } as unknown as ContextPack
 }
 
-function makeInput(novelConfig: ReturnType<typeof makeNovelConfig>): DeepChapterGenerationInput {
+const EMPTY_TASK_SKILL_NAMES: NovelConfig["taskSkillNames"] = {
+  writing: [],
+  outline: [],
+  review: [],
+  summary: [],
+  extract: [],
+}
+let currentPack: ContextPack = createPack()
+
+function makeNovelConfig(overrides: Partial<NovelConfig> = {}): NovelConfig {
+  return {
+    ...DEFAULT_NOVEL_CONFIG,
+    autoGenerateChapterTitle: false,
+    sceneBreakdownEnabled: false,
+    taskSkillNames: { ...EMPTY_TASK_SKILL_NAMES },
+    ...overrides,
+  }
+}
+
+function makeInput(novelConfig: NovelConfig): DeepChapterGenerationInput {
   return {
     projectPath: "/P",
     userRequest: "写第3章：雨夜旧屋",
@@ -138,9 +157,9 @@ function makeStreamChat(text: string) {
   })
 }
 
-function makeDeps(streamChat: ReturnType<typeof makeStreamChat>): DeepChapterGenerationDeps {
+function makeDeps(streamChat: ReturnType<typeof makeStreamChat>, pack: ContextPack = currentPack): DeepChapterGenerationDeps {
   return {
-    buildContextPack: vi.fn(async () => PACK),
+    buildContextPack: vi.fn(async () => pack),
     contextPackToPrompt: vi.fn(() => "CTX正文"),
     streamChat,
   } as unknown as DeepChapterGenerationDeps
@@ -162,6 +181,7 @@ function makeCallbacks() {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  currentPack = createPack()
   userMemoryMocks.loadUserMemoryForProject.mockResolvedValue(null)
   skillStoreMocks.loadUserSkillConfig.mockResolvedValue({ version: 1, selectedSkillId: null, disabledSkillIds: [], skills: [], categories: [] })
   sceneMocks.runSceneBreakdown.mockResolvedValue({ scenes: [] })
@@ -181,7 +201,8 @@ describe("assembleContext", () => {
       "",
       async () => null,
     )
-    expect(out.contextPack).toBe(PACK)
+    expect(out.contextPack).toBe(currentPack)
+    expect(out.contextPack.gaps).toEqual([])
     expect(out.customDeAiSkill).toBeNull()
     expect(out.outlinePrompt).toContain("第3章大纲：雨夜旧屋")
     expect(out.contextPrompt).toContain("CTX正文")
@@ -309,6 +330,65 @@ describe("assembleContext", () => {
     expect(out.communitySummaryInjection).toBe("COMM摘要")
     expect(out.contextPrompt).toContain("## 前情分析")
     expect(out.contextPrompt).toContain("## 相关社区摘要")
+    expect(out.contextPack.gaps).toEqual([])
+  })
+
+  it("NB-02 / TASK-W3-06：未覆盖 taskSkillNames 且 mock skills:[] 时仅隔离记录 3 条 unavailable gaps，内置技能池就绪时自动注入默认写作技能", async () => {
+    const defaultWritingCfg = {
+      ...DEFAULT_NOVEL_CONFIG,
+      autoGenerateChapterTitle: false,
+      sceneBreakdownEnabled: false,
+    }
+    const isolatedMissingPack = createPack()
+    const { callbacks: c1 } = makeCallbacks()
+    const missingOut = await assembleContext(
+      makeDeps(makeStreamChat("x"), isolatedMissingPack),
+      makeInput(defaultWritingCfg),
+      c1,
+      undefined,
+      undefined,
+      "",
+      async () => null,
+    )
+    expect(missingOut.contextPack).toBe(isolatedMissingPack)
+    expect(isolatedMissingPack.gaps?.map((g) => `${g.type}:${g.ref}`)).toEqual([
+      "unavailable:runtime_skill:章节承接",
+      "unavailable:runtime_skill:冲突升级",
+      "unavailable:runtime_skill:正文输出协议",
+    ])
+    expect(isolatedMissingPack.runtimeDiagnostics?.runtimeSkills?.missingNames).toEqual([
+      "章节承接",
+      "冲突升级",
+      "正文输出协议",
+    ])
+    // 验证 currentPack 与后续显式空技能夹具完全隔离，不被上一用例污染
+    expect(currentPack.gaps).toEqual([])
+
+    skillStoreMocks.loadUserSkillConfig.mockResolvedValueOnce(
+      ensureBuiltinSkills({ version: 1, selectedSkillId: null, disabledSkillIds: [], skills: [], categories: [] }),
+    )
+    const seededPack = createPack()
+    const { callbacks: c2 } = makeCallbacks()
+    const seededOut = await assembleContext(
+      makeDeps(makeStreamChat("x"), seededPack),
+      makeInput(defaultWritingCfg),
+      c2,
+      undefined,
+      undefined,
+      "",
+      async () => null,
+    )
+    expect(seededOut.outlinePrompt).toContain("## 任务自定义技能（用户配置）")
+    expect(seededOut.outlinePrompt).toContain("### 章节承接")
+    expect(seededOut.outlinePrompt).toContain("### 冲突升级")
+    expect(seededOut.outlinePrompt).toContain("### 正文输出协议")
+    expect(seededOut.cachePrefix).toContain("### 章节承接")
+    expect(seededPack.gaps).toEqual([])
+    expect(seededPack.runtimeDiagnostics?.runtimeSkills?.loadedNames).toEqual([
+      "章节承接",
+      "冲突升级",
+      "正文输出协议",
+    ])
   })
 })
 
@@ -327,7 +407,7 @@ describe("generateTaskBrief 阶段预算播报", () => {
       "上下文".repeat(500),
       DEFAULT_CHAPTER_LENGTH_SPEC,
       undefined,
-      PACK,
+      currentPack,
       "CACHE",
     )
     expect(brief).toBe("任务书正文")
@@ -348,7 +428,7 @@ describe("generateTaskBrief 阶段预算播报", () => {
       "上下文",
       DEFAULT_CHAPTER_LENGTH_SPEC,
       { taskBrief: "  已有任务书  ", stage: "after_task_brief" } as never,
-      PACK,
+      currentPack,
       undefined,
     )
     expect(brief).toBe("已有任务书")
@@ -363,7 +443,7 @@ describe("runSceneBreakdownStage", () => {
       makeInput(makeNovelConfig()),
       makeNovelConfig() as never,
       undefined,
-      PACK,
+      currentPack,
       makeCallbacks().callbacks,
       undefined,
       notePartial,
@@ -381,7 +461,7 @@ describe("runSceneBreakdownStage", () => {
       makeInput(makeNovelConfig({ sceneBreakdownEnabled: true })),
       makeNovelConfig({ sceneBreakdownEnabled: true }) as never,
       { stage: "after_scene_breakdown" } as never,
-      PACK,
+      currentPack,
       makeCallbacks().callbacks,
       undefined,
       notePartial,
@@ -399,7 +479,7 @@ describe("runSceneBreakdownStage", () => {
       makeInput(makeNovelConfig({ sceneBreakdownEnabled: true })),
       makeNovelConfig({ sceneBreakdownEnabled: true }) as never,
       undefined,
-      PACK,
+      currentPack,
       callbacks,
       undefined,
       notePartial,
@@ -413,7 +493,7 @@ describe("runSceneBreakdownStage", () => {
 
   it("R2-W06: assembleContext 启用 G6 稳定前缀（canonRulesBase 进 outlinePrompt + excludeCanonRulesBase=true）并透传 DI", async () => {
     const packWithCanonBase: ContextPack = {
-      ...PACK,
+      ...currentPack,
       canonRulesBase: "主角不能凭空知道旧屋主人身份。",
       canonRules: "主角不能凭空知道旧屋主人身份。\n\n第3章新增时态约束：暴雨封路。",
     }
@@ -475,7 +555,7 @@ describe("runSceneBreakdownStage", () => {
       inp,
       novelConfig as never,
       undefined,
-      PACK,
+      currentPack,
       callbacks,
       undefined,
       vi.fn(),
@@ -483,7 +563,7 @@ describe("runSceneBreakdownStage", () => {
     expect(fresh).toEqual({ scenes })
     expect(sceneMocks.runSceneBreakdown).toHaveBeenCalledWith(
       inp.userRequest,
-      PACK,
+      currentPack,
       undefined,
       { llmConfig: LLM, novelConfig },
     )
@@ -507,7 +587,7 @@ describe("runSceneBreakdownStage", () => {
       inp,
       novelConfig as never,
       { stage: "after_scene_breakdown" } as never,
-      PACK,
+      currentPack,
       callbacks,
       undefined,
       vi.fn(),
@@ -522,7 +602,7 @@ describe("runSceneBreakdownStage", () => {
         inp,
         novelConfig as never,
         { stage: "after_scene_breakdown" } as never,
-        PACK,
+        currentPack,
         callbacks,
         undefined,
         vi.fn(),
@@ -552,7 +632,7 @@ describe("runSceneBreakdownStage", () => {
       inp,
       novelConfig as never,
       undefined,
-      PACK,
+      currentPack,
       callbacks,
       undefined,
       vi.fn(),
@@ -561,7 +641,7 @@ describe("runSceneBreakdownStage", () => {
     expect(sceneMocks.runSceneBreakdown).toHaveBeenNthCalledWith(
       1,
       inp.userRequest,
-      PACK,
+      currentPack,
       undefined,
       { llmConfig: LLM, novelConfig, traceRunId: "deep-ch3-trace-9" },
     )
@@ -570,7 +650,7 @@ describe("runSceneBreakdownStage", () => {
       inp,
       novelConfig as never,
       undefined,
-      PACK,
+      currentPack,
       callbacks,
       undefined,
       vi.fn(),
@@ -579,7 +659,7 @@ describe("runSceneBreakdownStage", () => {
     expect(sceneMocks.runSceneBreakdown).toHaveBeenNthCalledWith(
       2,
       inp.userRequest,
-      PACK,
+      currentPack,
       undefined,
       { llmConfig: LLM, novelConfig },
     )

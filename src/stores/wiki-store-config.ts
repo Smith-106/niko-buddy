@@ -374,7 +374,7 @@ export interface NovelConfig {
   consensusDebateRounds: number
   /** 任务级自定义提示词（追加段，default 空=追加段不存在）。键与 NovelTaskType 语义对齐。 */
   taskPrompts: Record<TaskPromptKey, { extra?: string }>
-  /** 任务级技能名单覆盖（default 空数组=走内置默认选择逻辑）。 */
+  /** 任务级技能名单绑定（默认自动装载写作/大纲/审校内置技能；summary/extract 默认为空数组）。 */
   taskSkillNames: Record<TaskPromptKey, string[]>
   /** Community summary auto-extraction toggle (default on). */
   communitySummaryEnabled: boolean
@@ -483,7 +483,13 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   consensusWritingModels: [],
   consensusDebateRounds: 1,
   taskPrompts: { writing: {}, outline: {}, review: {}, summary: {}, extract: {} },
-  taskSkillNames: { writing: [], outline: [], review: [], summary: [], extract: [] },
+  taskSkillNames: {
+    writing: ["章节承接", "冲突升级", "正文输出协议"],
+    outline: ["下一章计划", "主线检查", "设定一致性"],
+    review: ["剧情自检", "基础去AI味"],
+    summary: [],
+    extract: [],
+  },
   communitySummaryEnabled: true,
   communitySummaryInterval: 5,
   communitySummaryAsync: true,

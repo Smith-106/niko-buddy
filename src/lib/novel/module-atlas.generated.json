@@ -91,7 +91,7 @@
   "specOnly": 72,
   "barrelOnly": 0,
   "edges": 4963,
-  "loc": 333722
+  "loc": 333728
  },
  "modules": [
   {
@@ -18648,7 +18648,7 @@
   {
    "p": "src/stores/wiki-store-config.ts",
    "s": 17,
-   "l": 694,
+   "l": 700,
    "r": true,
    "o": false,
    "x": false,
