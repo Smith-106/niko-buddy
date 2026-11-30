@@ -51,7 +51,7 @@ import {
   recordArcSettlement,
   recordDraftAdoptionGate,
   routeControlState,
-  saveSegmentSummaries,
+  saveSegmentSummariesChecked,
   segmentIndexForChapter,
   syncExternalDraftToSessionStatus,
   updateNovelSessionStatus,
@@ -398,6 +398,7 @@ function resolveArcAndFinaleState(input: {
         && !explicitOpenRangeRemaining
       const isExplicitVolClosure =
         chIdx === sortedChapters.length - 1
+        && !explicitOpenRangeRemaining
         && (matchesExplicitRangeEnd || hasNextVolume || isExplicitFinaleVol)
       isVolumeEnd = isClosedMultiChapterTail || isExplicitVolClosure
 
@@ -723,6 +724,7 @@ export async function runWorkflowNext(
     || resolvedDecisionGates?.overall === "fail"
   const activeDraftArmedReady =
     Boolean(activeDraft)
+    && activeDraft?.partial !== true
     && !hasBlockingGateFailure
     && (resolvedDraftStatus === "ready" || resolvedAutoArm?.armed === true)
   const hasPendingMandatoryGate =
@@ -1553,9 +1555,15 @@ export async function runDraftRecordReview(
     reviewerRole = params.reviewerRole.trim()
   }
 
-  const normalizedReviewerRole = reviewerRole.toLowerCase()
+  const REVIEWER_ROLE_FORBIDDEN = new Set([
+    "canon_auditor",
+    "canon-auditor",
+    "literary_critic",
+    "literary-critic",
+  ])
+  const normalizedReviewerRole = reviewerRole.toLowerCase().replace(/[\s]+/g, "_")
   if (
-    (normalizedReviewerRole === "canon_auditor" || normalizedReviewerRole === "canon-auditor")
+    REVIEWER_ROLE_FORBIDDEN.has(normalizedReviewerRole)
     && typeof depsOverrides?.callerProfile === "string"
     && depsOverrides.callerProfile !== "reviewer"
     && depsOverrides.callerProfile !== "full-legacy"
@@ -1685,9 +1693,10 @@ export async function runDraftRecordReview(
       ? (["consistency", "anti_ai", "quality"] as const)
       : (["consistency", "anti_ai"] as const)
 
+  const effectiveAutoArmEnabled = autoArmEnabled && draft.partial !== true
   const autoArmDecision = evaluateDraftAutoArm({
     policy: {
-      enabled: autoArmEnabled,
+      enabled: effectiveAutoArmEnabled,
       requiredGates,
     },
     gateStatuses: {
@@ -1979,11 +1988,15 @@ export async function runDraftRecordReview(
 
   const baseWorkflowHint = autoArmDecision.armed
     ? `草稿 ${draft.id} 已记录门控通过（P0+P1 PASS，auto-arm 已就绪为 ready）。请通知用户在 Niko Buddy 应用内人工审阅并采纳；任何自动化路径均不会自动 accept。`
-    : blockingGate
-      ? `草稿 ${draft.id} 的 ${blockingGate} 门未通过（P0 > P1 > P2，P2 不可覆盖）。请调用 draft.patch 进行精准修订后重新复检。`
-      : effectiveGates.quality === "fail"
-        ? `草稿 ${draft.id} 的 quality 门显式未通过（overallVerdict=fail），未触发 auto-arm ready。请根据审阅建议调用 draft.patch 修订后重新复检。`
-        : `草稿 ${draft.id} 审阅结论已记录（未触发 auto-arm：${autoArmRecord.reason}）。请补齐未评估门控或继续修订。`
+    : draft.partial === true
+      ? blockingGate
+        ? `草稿 ${draft.id} 为未完成片段（partial=true），已禁止触发 auto-arm ready（仅保持 pending）；同时 ${blockingGate} 门未通过（P0 > P1 > P2，P2 不可覆盖）。请补全完整章节正文并针对失败门控调用 draft.patch 修订后重新复检。`
+        : `草稿 ${draft.id} 为未完成片段（partial=true），已禁止触发 auto-arm ready（仅保持 pending）。请补全完整章节正文后重新审阅。`
+      : blockingGate
+        ? `草稿 ${draft.id} 的 ${blockingGate} 门未通过（P0 > P1 > P2，P2 不可覆盖）。请调用 draft.patch 进行精准修订后重新复检。`
+        : effectiveGates.quality === "fail"
+          ? `草稿 ${draft.id} 的 quality 门显式未通过（overallVerdict=fail），未触发 auto-arm ready。请根据审阅建议调用 draft.patch 修订后重新复检。`
+          : `草稿 ${draft.id} 审阅结论已记录（未触发 auto-arm：${autoArmRecord.reason}）。请补齐未评估门控或继续修订。`
   const overrideSuffix =
     mechanicalOverrideNotes.length > 0
       ? `（确定性机械门控已覆写：${mechanicalOverrideNotes.join("；")}）`
@@ -2010,7 +2023,7 @@ export async function runDraftRecordReview(
     summary,
     blockingIssues: effectiveBlockingIssues,
     autoArm: {
-      enabled: autoArmEnabled,
+      enabled: effectiveAutoArmEnabled,
       armed: autoArmDecision.armed,
       target: autoArmRecord.target,
       reason: autoArmRecord.reason,
@@ -2048,7 +2061,7 @@ export interface WorkflowSettleArcDeps {
   loadOutlineModel: (projectPath: string) => Promise<OutlineModelLoadResult>
   getChapterVolumes: (projectPath: string, chapterNumber: number) => Promise<VolumeMeta[]>
   loadSegmentSummaries: (projectPath: string) => Promise<SegmentSummaries>
-  saveSegmentSummaries: (projectPath: string, data: SegmentSummaries) => Promise<void>
+  saveSegmentSummaries: (projectPath: string, data: SegmentSummaries) => Promise<boolean | void>
   recordArcSettlement: typeof recordArcSettlement
   now: () => string
 }
@@ -2181,7 +2194,7 @@ export async function runWorkflowSettleArc(
     loadOutlineModel: depsOverrides?.loadOutlineModel ?? loadOutlineModel,
     getChapterVolumes: depsOverrides?.getChapterVolumes ?? getChapterVolumes,
     loadSegmentSummaries: depsOverrides?.loadSegmentSummaries ?? loadSegmentSummaries,
-    saveSegmentSummaries: depsOverrides?.saveSegmentSummaries ?? saveSegmentSummaries,
+    saveSegmentSummaries: depsOverrides?.saveSegmentSummaries ?? saveSegmentSummariesChecked,
     recordArcSettlement: depsOverrides?.recordArcSettlement ?? recordArcSettlement,
     now: depsOverrides?.now ?? (() => new Date().toISOString()),
   }
@@ -2290,8 +2303,8 @@ export async function runWorkflowSettleArc(
         }
       }
       if (wroteSummaryKey) {
-        await deps.saveSegmentSummaries(projectPath, nextSummaries)
-        segmentSummariesUpdated = true
+        const saved = await deps.saveSegmentSummaries(projectPath, nextSummaries)
+        segmentSummariesUpdated = saved !== false
       }
     })
   }

@@ -1167,6 +1167,105 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
     expect(res).toContain("字数：8字")
   })
 
+  it("STD-006：draftMode 为 true 时仅在 writeDraft 落盘成功后下发最新 onFinalContent，绝不提前直通", async () => {
+    const events: string[] = []
+    const runDeepChapterGeneration = vi.fn(async (_input, callbacks) => {
+      callbacks.onFinalContent?.("  第一次初稿  ")
+      events.push("deep:emit-1")
+      callbacks.onFinalContent?.("  最终润色稿  ")
+      events.push("deep:emit-2")
+      expect(events).not.toContain("outer:onFinalContent:第一次初稿")
+      expect(events).not.toContain("outer:onFinalContent:最终润色稿")
+      return {
+        finalContent: "  最终润色稿  ",
+        taskBrief: "任务书",
+        draftContent: "初稿",
+        reviewResults: [],
+        decisionGates: {} as import("@/lib/novel/deep-chapter-generation").DeepChapterDecisionGates,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+        status: "passed",
+        verdict: "pass",
+        findings: [],
+        revised: false,
+      }
+    })
+    const writeDraft = vi.fn(async () => {
+      events.push("writeDraft")
+      return { id: "draft_seq_1" } as never
+    })
+    const onFinalContent = vi.fn((text: string) => {
+      events.push(`outer:onFinalContent:${text}`)
+    })
+    const tool = createRunChapterWorkflowTool({
+      projectPath: "E:/Novel",
+      llmConfig,
+      aiWorkflowMode: "standard",
+      draftMode: true,
+      writeDraft,
+      runDeepChapterGeneration,
+    })
+
+    const res = await tool.execute(
+      { userRequest: "写第10章", chapterNumber: 10 },
+      undefined,
+      { callId: "wf-seq", toolName: "run_chapter_workflow", onFinalContent },
+    )
+
+    expect(events).toEqual([
+      "deep:emit-1",
+      "deep:emit-2",
+      "writeDraft",
+      "outer:onFinalContent:最终润色稿",
+    ])
+    expect(onFinalContent).toHaveBeenCalledTimes(1)
+    expect(res).toContain("草稿ID: draft_seq_1")
+  })
+
+  it("STD-006：draftMode 下 persistDraft 失败时显式抛错、不触发 onFinalContent 也不返回完成文案", async () => {
+    const onFinalContent = vi.fn()
+    const runDeepChapterGeneration = vi.fn(async (_input, callbacks) => {
+      callbacks.onFinalContent?.("待落盘正文")
+      return {
+        finalContent: "待落盘正文",
+        taskBrief: "任务书",
+        draftContent: "初稿",
+        reviewResults: [],
+        decisionGates: {} as import("@/lib/novel/deep-chapter-generation").DeepChapterDecisionGates,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+        status: "passed",
+        verdict: "pass",
+        findings: [],
+        revised: false,
+      }
+    })
+    const writeDraft = vi.fn(async () => {
+      throw new Error("磁盘已满")
+    })
+    const tool = createRunChapterWorkflowTool({
+      projectPath: "E:/Novel",
+      llmConfig,
+      aiWorkflowMode: "standard",
+      draftMode: true,
+      writeDraft,
+      runDeepChapterGeneration,
+    })
+
+    await expect(
+      tool.execute(
+        { userRequest: "写第11章", chapterNumber: 11 },
+        undefined,
+        { callId: "wf-fail", toolName: "run_chapter_workflow", onFinalContent },
+      ),
+    ).rejects.toThrow("草稿写入失败：磁盘已满")
+    expect(onFinalContent).not.toHaveBeenCalled()
+  })
+
   it("TASK-002：signal 已中止时绝不交付 onFinalContent 也不写入草稿", async () => {
     const controller = new AbortController()
     const writeDraft = vi.fn()
@@ -1208,5 +1307,55 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
     expect(onFinalContent).not.toHaveBeenCalled()
     expect(writeDraft).not.toHaveBeenCalled()
     expect(res).not.toContain("草稿ID:")
+  })
+
+  it("STD-006：异步 persistDraft 期间中止时不触发 onFinalContent", async () => {
+    const controller = new AbortController()
+    const onFinalContent = vi.fn()
+    const writeDraft = vi.fn(async () => {
+      controller.abort()
+      return {
+        id: "draft_abort_io",
+        chapterName: "第12章",
+        content: "待落盘正文",
+        createdAt: Date.now(),
+        status: "draft" as const,
+      }
+    })
+    const runDeepChapterGeneration = vi.fn(async (_input, callbacks) => {
+      callbacks.onFinalContent?.("待落盘正文")
+      return {
+        finalContent: "待落盘正文",
+        taskBrief: "任务书",
+        draftContent: "初稿",
+        reviewResults: [],
+        decisionGates: {} as import("@/lib/novel/deep-chapter-generation").DeepChapterDecisionGates,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+        status: "passed",
+        verdict: "pass",
+        findings: [],
+        revised: false,
+      }
+    })
+    const tool = createRunChapterWorkflowTool({
+      projectPath: "E:/Novel",
+      llmConfig,
+      aiWorkflowMode: "standard",
+      draftMode: true,
+      writeDraft,
+      runDeepChapterGeneration,
+    })
+
+    await tool.execute(
+      { userRequest: "写第12章", chapterNumber: 12 },
+      controller.signal,
+      { callId: "wf-abort-io", toolName: "run_chapter_workflow", onFinalContent },
+    )
+
+    expect(writeDraft).toHaveBeenCalledTimes(1)
+    expect(onFinalContent).not.toHaveBeenCalled()
   })
 })

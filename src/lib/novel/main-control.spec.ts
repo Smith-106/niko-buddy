@@ -4,7 +4,7 @@ import { missingRequiredToolsOnce } from "@/lib/agent/required-tools-gate"
 import type { AgentConfig, AgentMessage, AgentRunCallbacks, AgentRunRecord } from "@/lib/agent/types"
 import { useWikiStore, type LlmConfig } from "@/stores/wiki-store"
 import { useOutlineChatStore } from "@/stores/outline-chat-store"
-import { listDirectory, readFile } from "@/commands/fs"
+import { createDirectory, fileExists, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import * as mainControl from "./main-control"
 import {
   DISALLOWED_MAIN_CONTROL_TOOLS,
@@ -29,13 +29,16 @@ import { buildChapterDraftGoal } from "@/components/novel/main-control-handoff"
 import { setModuleHeatSink } from "./module-heat"
 
 // F04 断言需要真实大纲目录内容（list_outlines 的默认章号只在非空清单里输出）；
-// 其余文件命令保留原实现，工具注册路径不触碰 fs。
+// RV-03 会执行 run_chapter_workflow 触发 writeDraft，需一并隔离 fileExists/createDirectory/writeFileAtomic。
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
     ...actual,
     listDirectory: vi.fn(),
     readFile: vi.fn(),
+    fileExists: vi.fn(),
+    createDirectory: vi.fn(),
+    writeFileAtomic: vi.fn(),
   }
 })
 
@@ -90,6 +93,9 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(listDirectory).mockResolvedValue([])
   vi.mocked(readFile).mockResolvedValue("")
+  vi.mocked(fileExists).mockResolvedValue(false)
+  vi.mocked(createDirectory).mockResolvedValue(undefined)
+  vi.mocked(writeFileAtomic).mockResolvedValue(undefined)
   // F08 数据源隔离：store 是全局单例，逐个用例重置，避免串味。
   useOutlineChatStore.setState({ conversations: [], activeConversationId: null, loaded: false })
 })

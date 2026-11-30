@@ -469,7 +469,12 @@ export type {
 // §GAP-89-01 收官卷自动完结判定（volume.ts 配套 story-compass）
 export { checkFinaleAutoComplete, getChapterVolumes, parseVolumeMeta } from "./volume"
 export type { FinaleAutoCompleteInput, VolumeMeta } from "./volume"
-export { loadSegmentSummaries, saveSegmentSummaries, segmentIndexForChapter } from "./segment-summary"
+export {
+  loadSegmentSummaries,
+  saveSegmentSummaries,
+  saveSegmentSummariesChecked,
+  segmentIndexForChapter,
+} from "./segment-summary"
 export type { SegmentSummaries } from "./segment-summary"
 // §GAP-89-02 四级上下文压缩 + 恢复包 + 熔断器（ainovel ctxpack 模式吸收）
 export {

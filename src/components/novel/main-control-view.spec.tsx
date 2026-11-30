@@ -1955,6 +1955,166 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
     expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(snapshotCallsAfterReject)
   })
 
+  it("[UI-observable] STD-009：多步审批流程批完首步时其余步骤仍待批且快照不提前置 ok=true，全批完后转 ok=true", async () => {
+    const step1 = {
+      callId: "call_step_1",
+      name: "write_chapter",
+      params: { name: "第1章" },
+      status: "approval_required" as const,
+      preview: "第一步草稿预览",
+      result: "尚未执行",
+      at: 100,
+      finishedAt: 110,
+    }
+    const step2 = {
+      callId: "call_step_2",
+      name: "write_chapter",
+      params: { name: "第2章" },
+      status: "approval_required" as const,
+      preview: "第二步草稿预览",
+      result: "尚未执行",
+      at: 120,
+      finishedAt: 130,
+    }
+    const approveToolCall = vi.fn(async (callId: string) => {
+      if (callId === "call_step_1") {
+        return {
+          ok: true,
+          approved: true,
+          step: { ...step1, status: "done" as const, result: "第一步已落盘", finishedAt: 200 },
+          drafts: [],
+        }
+      }
+      return {
+        ok: true,
+        approved: true,
+        step: { ...step2, status: "done" as const, result: "第二步已落盘", finishedAt: 300 },
+        drafts: [{ id: "draft_s2", chapterName: "第2章", words: 120 }],
+      }
+    })
+
+    runMainControlAgent.mockImplementationOnce(async ({ onStep }: { onStep?: (s: unknown) => void }) => {
+      onStep?.(step1)
+      onStep?.(step2)
+      return {
+        ok: true,
+        finalText: "等待确认两步写入",
+        roundsUsed: 1,
+        steps: [step1, step2],
+        drafts: [],
+        approveToolCall,
+        rejectToolCall: vi.fn(() => true),
+      }
+    })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "写两章草稿" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("main-control-step-approval-call_step_1")).toBeTruthy()
+      expect(screen.getByTestId("main-control-step-approval-call_step_2")).toBeTruthy()
+    })
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    expect(screen.queryByTestId("main-control-run")).toBeNull()
+    expect(screen.getByTestId("main-control-trace-status-call_step_1").getAttribute("data-status")).toBe("approval_required")
+    expect(screen.getByTestId("main-control-trace-status-call_step_2").getAttribute("data-status")).toBe("approval_required")
+    const initialSnap = saveTraceSnapshot.mock.calls[
+      saveTraceSnapshot.mock.calls.length - 1
+    ]?.[1] as { ok?: boolean }
+    expect(initialSnap?.ok).toBe(false)
+
+    const countBeforeFirst = saveTraceSnapshot.mock.calls.length
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_step_1"))
+    await waitFor(() => {
+      expect(screen.getByTestId("main-control-step-status-call_step_1").getAttribute("data-status")).toBe("done")
+      expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(countBeforeFirst)
+    })
+    expect(screen.getByTestId("main-control-trace-status-call_step_1").getAttribute("data-status")).toBe("done")
+    expect(screen.queryByTestId("main-control-step-approval-call_step_1")).toBeNull()
+    expect(
+      screen.getByTestId("main-control-step-status-call_step_2").getAttribute("data-status"),
+    ).toBe("approval_required")
+    expect(
+      screen.getByTestId("main-control-trace-status-call_step_2").getAttribute("data-status"),
+    ).toBe("approval_required")
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    expect(screen.queryByTestId("main-control-run")).toBeNull()
+    const afterFirstSnap = saveTraceSnapshot.mock.calls[
+      saveTraceSnapshot.mock.calls.length - 1
+    ]?.[1] as { ok?: boolean }
+    expect(afterFirstSnap?.ok).toBe(false)
+
+    const countBeforeSecond = saveTraceSnapshot.mock.calls.length
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_step_2"))
+    await waitFor(() => {
+      expect(screen.getByTestId("main-control-step-status-call_step_2").getAttribute("data-status")).toBe("done")
+      expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(countBeforeSecond)
+    })
+    expect(screen.getByTestId("main-control-trace-status-call_step_2").getAttribute("data-status")).toBe("done")
+    expect(screen.queryByTestId("main-control-step-approval-call_step_2")).toBeNull()
+    expect(screen.getByTestId("main-control-run")).toBeTruthy()
+    expect(screen.queryByTestId("main-control-stop")).toBeNull()
+    fireEvent.click(screen.getByTestId("main-control-tab-drafts"))
+    expect(screen.getByTestId("main-control-drafts").textContent).toContain("第2章")
+    const afterSecondSnap = saveTraceSnapshot.mock.calls[
+      saveTraceSnapshot.mock.calls.length - 1
+    ]?.[1] as { ok?: boolean }
+    expect(afterSecondSnap?.ok).toBe(true)
+  })
+
+  it("[UI-observable] STD-009：存在另一 running 步骤时，批完待确认步骤后快照仍保持 ok=false", async () => {
+    const pendingStep = {
+      callId: "call_confirm_run",
+      name: "write_chapter",
+      params: { name: "第3章" },
+      status: "approval_required" as const,
+      preview: "待确认草稿",
+      result: "尚未执行",
+      at: 100,
+    }
+    const runningStep = {
+      callId: "call_bg_running",
+      name: "read_chapter",
+      params: { name: "第2章" },
+      status: "running" as const,
+      result: "",
+      at: 110,
+    }
+    const approveToolCall = vi.fn(async () => ({
+      ok: true,
+      approved: true,
+      step: { ...pendingStep, status: "done" as const, result: "已落盘", finishedAt: 200 },
+      drafts: [{ id: "draft_s3", chapterName: "第3章", words: 150 }],
+    }))
+
+    runMainControlAgent.mockImplementationOnce(async () => ({
+      ok: true,
+      finalText: "执行中",
+      roundsUsed: 1,
+      steps: [pendingStep, runningStep],
+      drafts: [],
+      approveToolCall,
+      rejectToolCall: vi.fn(() => true),
+    }))
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "并发校验" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("main-control-step-approve-call_confirm_run")).toBeTruthy()
+    })
+    const callsBeforeApprove = saveTraceSnapshot.mock.calls.length
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_confirm_run"))
+    await waitFor(() => {
+      expect(screen.getByTestId("main-control-step-status-call_confirm_run").getAttribute("data-status")).toBe("done")
+      expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(callsBeforeApprove)
+    })
+    const snap = saveTraceSnapshot.mock.calls[saveTraceSnapshot.mock.calls.length - 1]?.[1] as { ok?: boolean }
+    expect(snap?.ok).toBe(false)
+  })
+
   it("异步批准执行期间保持 Stop 按钮不回切 Run，且重新执行时清除上次取消横幅", async () => {
     let resolveApprove: ((v: unknown) => void) | undefined
     const approveToolCall = vi.fn(

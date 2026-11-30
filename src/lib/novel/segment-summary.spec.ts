@@ -14,6 +14,7 @@ import {
   groupChapterNumbersBySegment,
   loadSegmentSummaries,
   saveSegmentSummaries,
+  saveSegmentSummariesChecked,
   segmentIndexForChapter,
   segmentRange,
   segmentSummariesFilePath,
@@ -195,5 +196,20 @@ describe("持久层", () => {
     await expect(saveSegmentSummaries("/proj", {})).resolves.toBeUndefined()
     fsMocks.createDirectory.mockRejectedValueOnce(new Error("no perm"))
     await expect(saveSegmentSummaries("/proj", {})).resolves.toBeUndefined()
+  })
+
+  it("saveSegmentSummariesChecked：写入成功返回 true；建目录或原子写失败返回 false", async () => {
+    await expect(saveSegmentSummariesChecked("/proj", { "0": "甲" })).resolves.toBe(true)
+    expect(fsMocks.createDirectory).toHaveBeenCalledWith(expect.stringContaining(".novel"))
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith(
+      segmentSummariesFilePath("/proj"),
+      JSON.stringify({ "0": "甲" }, null, 2),
+    )
+
+    fsMocks.writeFileAtomic.mockRejectedValueOnce(new Error("disk full"))
+    await expect(saveSegmentSummariesChecked("/proj", {})).resolves.toBe(false)
+
+    fsMocks.createDirectory.mockRejectedValueOnce(new Error("no perm"))
+    await expect(saveSegmentSummariesChecked("/proj", {})).resolves.toBe(false)
   })
 })

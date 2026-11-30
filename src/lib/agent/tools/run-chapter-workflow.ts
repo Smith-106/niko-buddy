@@ -293,6 +293,8 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
       // DEBT-20261108-01：档位落到管线真实在读的加厚阶段开关
       // （standard / 未传：原配置引用，行为零变更）。
       const novelConfig = applyWorkflowModeDepth(injectedNovelConfig, params.workflowMode)
+      const isDraftMode = Boolean(options.draftMode && options.projectPath)
+      let pendingFinalContent = ""
       const result = await options.runDeepChapterGeneration(
         {
           projectPath: options.projectPath,
@@ -314,7 +316,12 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
           onFinalContent: (content) => {
             if (signal?.aborted) return
             const body = content.trim()
-            if (body) context?.onFinalContent?.(body)
+            if (!body) return
+            if (isDraftMode) {
+              pendingFinalContent = body
+            } else {
+              context?.onFinalContent?.(body)
+            }
           },
           // G3：深章阶段产出进主控阶段观测（content 截断 240 字，与 trace 同口径，R-08）。
           // 未注入 onActivityEvent 时 optional chaining 直接跳过，零副作用。
@@ -365,7 +372,13 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
           })
           draftReceipt = `已生成章节草稿「${draftChapterName}」，等待确认保存。\n草稿ID: ${savedDraft.id}\n字数：${result.finalContent.length}字`
         } catch (draftError) {
-          console.warn("[run-chapter-workflow] 草稿写入失败:", draftError)
+          throw Object.assign(
+            new Error(`草稿写入失败：${draftError instanceof Error ? draftError.message : String(draftError)}`),
+            { cause: draftError },
+          )
+        }
+        if (pendingFinalContent && !signal?.aborted) {
+          context?.onFinalContent?.(pendingFinalContent)
         }
       }
 

@@ -90,8 +90,8 @@
   "orphan": 72,
   "specOnly": 72,
   "barrelOnly": 0,
-  "edges": 4906,
-  "loc": 329273
+  "edges": 4907,
+  "loc": 329335
  },
  "modules": [
   {
@@ -3899,7 +3899,7 @@
   {
    "p": "src/components/novel/main-control-view.tsx",
    "s": 16,
-   "l": 1799,
+   "l": 1808,
    "r": true,
    "o": false,
    "x": false,
@@ -7302,7 +7302,7 @@
   {
    "p": "src/lib/agent/tools/run-chapter-workflow.ts",
    "s": 12,
-   "l": 390,
+   "l": 403,
    "r": true,
    "o": false,
    "x": false,
@@ -9205,7 +9205,7 @@
   {
    "p": "src/lib/mcp/workflow-draft-tools.ts",
    "s": 18,
-   "l": 2341,
+   "l": 2354,
    "r": true,
    "o": false,
    "x": false,
@@ -13405,7 +13405,7 @@
   {
    "p": "src/lib/novel/index.ts",
    "s": 18,
-   "l": 1892,
+   "l": 1897,
    "r": true,
    "o": false,
    "x": false,
@@ -15833,14 +15833,15 @@
   {
    "p": "src/lib/novel/segment-summary.ts",
    "s": 18,
-   "l": 183,
+   "l": 198,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     4,
-    1010
+    1010,
+    1070
    ]
   },
   {
@@ -17891,7 +17892,7 @@
   {
    "p": "src/lib/tauri-fetch.ts",
    "s": 18,
-   "l": 387,
+   "l": 394,
    "r": true,
    "o": false,
    "x": false,

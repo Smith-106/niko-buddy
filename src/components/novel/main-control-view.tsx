@@ -84,6 +84,11 @@ type PlanBlueprintNotice = {
   savedAt: string
 }
 
+/** 存在仍待人工确认或执行中的步骤时，整控结果与快照均不可提前置 ok=true。 */
+function hasPendingControlSteps(steps: MainControlStep[]): boolean {
+  return steps.some((step) => step.status === "approval_required" || step.status === "running")
+}
+
 /** 读回原因码 → 文案键（固定映射，不用模板字面量拼 key）。 */
 const TRACE_SNAPSHOT_ISSUE_KEYS: Record<TraceSnapshotIssue, string> = {
   not_found: "mainControl.traceIssueNotFound",
@@ -642,25 +647,27 @@ export function MainControlView(_props: MainControlViewProps = {}) {
           ...(planBlueprint ? { planBlueprint } : {}),
         }),
       })
-      stepsRef.current = out.steps
-      resultRef.current = out
-      setSteps(out.steps)
-      setResult(out)
-      setTrace(buildTraceEntries(out.steps))
+      const hasPendingSteps = hasPendingControlSteps(out.steps)
+      const normalizedOut = hasPendingSteps ? { ...out, ok: false } : out
+      stepsRef.current = normalizedOut.steps
+      resultRef.current = normalizedOut
+      setSteps(normalizedOut.steps)
+      setResult(normalizedOut)
+      setTrace(buildTraceEntries(normalizedOut.steps))
       setReplay({ status: "idle" })
-      if (out.drafts.length > 0) {
+      if (normalizedOut.drafts.length > 0) {
         bumpDataVersion?.()
       }
       // RV-002：快照消费同一条 activities 通道（本次运行的 stage_output/consensus；
       // 运行后才发生的 ingest 由下方 effect 追加并重落）。
       persistSnapshot({
         goal: trimmed,
-        ok: out.ok,
-        stopReason: out.error,
-        roundsUsed: out.roundsUsed,
-        finalText: out.finalText,
-        steps: out.steps,
-        activities: out.activities ?? [],
+        ok: normalizedOut.ok,
+        stopReason: normalizedOut.error,
+        roundsUsed: normalizedOut.roundsUsed,
+        finalText: normalizedOut.finalText,
+        steps: normalizedOut.steps,
+        activities: normalizedOut.activities ?? [],
       })
       if (out.error) {
         // 用户亲手点的中止走成功分支回来（runner resolve + error)：以 signal 为准判取消，不进红字失败。
@@ -699,10 +706,12 @@ export function MainControlView(_props: MainControlViewProps = {}) {
       const hasFailedOrCancelled = updatedSteps.some(
         (step) => step.status === "error" || step.status === "cancelled",
       )
+      const hasPendingSteps = hasPendingControlSteps(updatedSteps)
       const nextError = !outcome.ok && outcome.error ? outcome.error : currentResult?.error
       const nextOk =
         !nextError &&
         !hasFailedOrCancelled &&
+        !hasPendingSteps &&
         outcome.ok &&
         Boolean(
           currentResult?.ok ||
