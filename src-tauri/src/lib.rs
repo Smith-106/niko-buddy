@@ -190,10 +190,12 @@ pub fn run() {
                         Ok(store) => std::sync::Arc::new(store),
                         Err(e) => {
                             log::error!(
-                                "[trusted-workspaces] failed to initialize store (falling back to empty in-memory): {e}"
+                                "[trusted-workspaces] failed to initialize store (falling back to in-memory with protected app_data_dir): {e}"
                             );
                             std::sync::Arc::new(
-                                mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory(),
+                                mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory_with_protected_dirs(
+                                    vec![dir],
+                                ),
                             )
                         }
                     }

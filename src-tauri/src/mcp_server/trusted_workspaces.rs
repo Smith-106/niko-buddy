@@ -56,14 +56,20 @@ pub(crate) fn strip_verbatim_prefix(path: &Path) -> PathBuf {
     #[cfg(windows)]
     {
         let raw = path.to_string_lossy();
-        if let Some(unc) = raw.strip_prefix(r"\\?\UNC\") {
-            return PathBuf::from(format!(r"\\{unc}"));
+        if raw
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(r"\\?\UNC\"))
+        {
+            return PathBuf::from(format!(r"\\{}", &raw[8..]));
         }
         if let Some(rest) = raw.strip_prefix(r"\\?\") {
             return PathBuf::from(rest);
         }
-        if let Some(unc) = raw.strip_prefix("//?/UNC/") {
-            return PathBuf::from(format!("//{unc}"));
+        if raw
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("//?/UNC/"))
+        {
+            return PathBuf::from(format!("//{}", &raw[8..]));
         }
         if let Some(rest) = raw.strip_prefix("//?/") {
             return PathBuf::from(rest);
@@ -243,33 +249,41 @@ fn assert_not_sensitive_system_or_credential_dir(
                 }
             }
             if first_lower == "private" {
-                if let Some(NormComponent::Normal(second)) = comps.get(2) {
-                    let second_lower = second.to_ascii_lowercase();
-                    if second_lower == "etc" {
+                match comps.get(2) {
+                    None => {
                         return Err(format!(
-                            "Refusing OS directory '/private/etc' as trusted workspace: '{raw_display}'"
+                            "Refusing OS directory '/private' as trusted workspace: '{raw_display}'"
                         ));
                     }
-                    if second_lower == "var" {
-                        match comps.get(3) {
-                            None => {
-                                return Err(format!(
-                                    "Refusing OS directory '/private/var' as trusted workspace: '{raw_display}'"
-                                ));
+                    Some(NormComponent::Normal(second)) => {
+                        let second_lower = second.to_ascii_lowercase();
+                        if second_lower == "etc" {
+                            return Err(format!(
+                                "Refusing OS directory '/private/etc' as trusted workspace: '{raw_display}'"
+                            ));
+                        }
+                        if second_lower == "var" {
+                            match comps.get(3) {
+                                None => {
+                                    return Err(format!(
+                                        "Refusing OS directory '/private/var' as trusted workspace: '{raw_display}'"
+                                    ));
+                                }
+                                Some(NormComponent::Normal(third))
+                                    if matches!(
+                                        third.to_ascii_lowercase().as_str(),
+                                        "log" | "lib" | "run" | "db"
+                                    ) =>
+                                {
+                                    return Err(format!(
+                                        "Refusing OS directory '/private/var/{third}' as trusted workspace: '{raw_display}'"
+                                    ));
+                                }
+                                _ => {}
                             }
-                            Some(NormComponent::Normal(third))
-                                if matches!(
-                                    third.to_ascii_lowercase().as_str(),
-                                    "log" | "lib" | "run" | "db"
-                                ) =>
-                            {
-                                return Err(format!(
-                                    "Refusing OS directory '/private/var/{third}' as trusted workspace: '{raw_display}'"
-                                ));
-                            }
-                            _ => {}
                         }
                     }
+                    _ => {}
                 }
             }
         }
@@ -381,15 +395,45 @@ fn canonicalize_existing_safe_dir(raw: &str) -> Result<(PathBuf, Vec<NormCompone
     Ok((display_path, comps))
 }
 
+fn resolve_protected_dir_components(dir: &Path) -> Result<Vec<NormComponent>, String> {
+    let stripped = strip_verbatim_prefix(dir);
+    if let Ok(canon) = fs::canonicalize(&stripped) {
+        return normalize_components(&strip_verbatim_prefix(&canon));
+    }
+
+    let mut cursor = stripped.as_path();
+    let mut missing_tail: Vec<std::ffi::OsString> = Vec::new();
+    while let Err(e) = fs::symlink_metadata(cursor) {
+        if e.kind() != ErrorKind::NotFound {
+            break;
+        }
+        let Some(name) = cursor.file_name() else {
+            break;
+        };
+        let Some(parent) = cursor.parent() else {
+            break;
+        };
+        missing_tail.push(name.to_os_string());
+        cursor = parent;
+    }
+
+    if !missing_tail.is_empty() {
+        if let Ok(canon_ancestor) = fs::canonicalize(cursor) {
+            let mut resolved = strip_verbatim_prefix(&canon_ancestor);
+            for seg in missing_tail.iter().rev() {
+                resolved.push(seg);
+            }
+            return normalize_components(&resolved);
+        }
+    }
+
+    normalize_components(&stripped)
+}
+
 fn normalize_protected_dirs(protected_dirs: &[PathBuf]) -> Vec<Vec<NormComponent>> {
     let mut keys = Vec::new();
     for dir in protected_dirs {
-        let raw = dir.to_string_lossy();
-        let key = match canonicalize_existing_safe_dir(&raw) {
-            Ok((_, k)) => Ok(k),
-            Err(_) => normalize_components(&strip_verbatim_prefix(dir)),
-        };
-        if let Ok(k) = key {
+        if let Ok(k) = resolve_protected_dir_components(dir) {
             if has_normal_component(&k) && !keys.iter().any(|existing| existing == &k) {
                 keys.push(k);
             }
@@ -457,12 +501,17 @@ pub struct TrustedWorkspacesStore {
 }
 
 impl TrustedWorkspacesStore {
-    /// 创建纯内存存储（供无盘测试使用）。
+    /// 创建纯内存存储（供无盘测试与未解析出保护目录的极端降级路径使用）。
     pub fn in_memory() -> Self {
+        Self::in_memory_with_protected_dirs(Vec::new())
+    }
+
+    /// 创建附带受保护应用内部目录列表的纯内存降级存储。
+    pub fn in_memory_with_protected_dirs(protected_dirs: Vec<PathBuf>) -> Self {
         Self {
             config_path: None,
             roots: Mutex::new(Vec::new()),
-            protected_dirs: Vec::new(),
+            protected_dirs: normalize_protected_dirs(&protected_dirs),
         }
     }
 
@@ -1175,7 +1224,7 @@ mod tests {
         ];
         assert!(assert_not_sensitive_system_or_credential_dir(&win_user_temp, r"C:\Users\niko\AppData\Local\Temp").is_ok());
 
-        for posix in ["/etc", "/usr/local", "/System/Library", "/private/etc", "/var", "/var/log", "/private/var/db"] {
+        for posix in ["/private", "/etc", "/usr/local", "/System/Library", "/private/etc", "/var", "/var/log", "/private/var/db"] {
             let comps: Vec<NormComponent> = std::iter::once(NormComponent::Root)
                 .chain(
                     posix
@@ -1259,5 +1308,71 @@ mod tests {
             let err = store.add_root(&blocked.to_string_lossy()).unwrap_err();
             assert!(err.contains("protected application directory"), "unexpected: {err}");
         }
+    }
+
+    #[test]
+    fn in_memory_with_protected_dirs_enforces_app_data_protection() {
+        let tmp = TempDir::new("in-memory-protected");
+        let ancestor = tmp.path().join("outer");
+        let app_root = ancestor.join("app_data");
+        let app_child = app_root.join("cache");
+        let sibling_workspace = tmp.path().join("safe_books");
+        fs::create_dir_all(&app_child).unwrap();
+        fs::create_dir_all(&sibling_workspace).unwrap();
+
+        let store = TrustedWorkspacesStore::in_memory_with_protected_dirs(vec![app_root.clone()]);
+        for blocked in [&app_root, &app_child, &ancestor] {
+            let err = store.add_root(&blocked.to_string_lossy()).unwrap_err();
+            assert!(err.contains("protected application directory"), "unexpected: {err}");
+        }
+        store.add_root(&sibling_workspace.to_string_lossy()).unwrap();
+        assert!(store.is_path_trusted_or_child(&sibling_workspace).unwrap());
+    }
+
+    #[test]
+    fn uncreated_protected_app_data_dir_canonicalizes_existing_ancestor() {
+        let tmp = TempDir::new("uncreated-protected");
+        let existing_parent = tmp.path().join("existing_parent");
+        fs::create_dir_all(&existing_parent).unwrap();
+        // 目标 app_data_dir 尚未落盘，且经由带 .. 的相对路径或未规范化祖先传入
+        let uncreated_app_dir = existing_parent.join("nested").join("app_data");
+        let config_file = tmp.path().join("config").join("trusted-workspaces.json");
+
+        let store = TrustedWorkspacesStore::load_or_new_with_protected_dirs(
+            config_file,
+            vec![uncreated_app_dir.clone()],
+        )
+        .unwrap();
+
+        let ancestor_err = store
+            .add_root(&existing_parent.to_string_lossy())
+            .unwrap_err();
+        assert!(
+            ancestor_err.contains("protected application directory"),
+            "unexpected ancestor err: {ancestor_err}"
+        );
+
+        let app_child = uncreated_app_dir.join("secrets");
+        fs::create_dir_all(&app_child).unwrap();
+        for blocked in [&uncreated_app_dir, &app_child] {
+            let err = store.add_root(&blocked.to_string_lossy()).unwrap_err();
+            assert!(
+                err.contains("protected application directory"),
+                "unexpected post-create err: {err}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn strip_verbatim_prefix_handles_lowercase_unc() {
+        assert_eq!(
+            strip_verbatim_prefix(Path::new(r"\\?\unc\Server\Share\Books")),
+            PathBuf::from(r"\\Server\Share\Books")
+        );
+        assert_eq!(
+            strip_verbatim_prefix(Path::new("//?/unc/Server/Share")),
+            PathBuf::from("//Server/Share")
+        );
     }
 }
