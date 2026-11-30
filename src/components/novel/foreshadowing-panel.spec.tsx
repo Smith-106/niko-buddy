@@ -4,11 +4,13 @@
  * 覆盖：无项目、加载骨架、store 数据（未解决/已解决分区、状态徽标、描述可选、
  * resolvedChapter 兜底）、空 store、加载失败、dataVersion 重取、陈旧请求忽略。
  */
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import { act } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
-import type { ForeshadowingStore } from "@/lib/novel"
+import type { Foreshadowing, ForeshadowingStore } from "@/lib/novel"
 
 const tMock = vi.hoisted(() => ({
   t: vi.fn((key: string, opts?: Record<string, unknown>) => (opts ? `${key}::${JSON.stringify(opts)}` : key)),
@@ -20,28 +22,32 @@ vi.mock("react-i18next", () => ({
 }))
 
 const wiki = vi.hoisted(() => ({
-  state: { project: { id: "p1", name: "Novel", path: "E:/Novel" } as { id: string; name: string; path: string } | null, dataVersion: 0 },
+  state: {
+    project: { id: "p1", name: "Novel", path: "E:/Novel" } as { id: string; name: string; path: string } | null,
+    dataVersion: 0,
+    bumpDataVersion: vi.fn(),
+  },
 }))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   return {
     ...actual,
-      useWikiStore: (selector: (s: typeof wiki.state) => unknown) => selector(wiki.state),
-    
+    useWikiStore: (selector: (s: typeof wiki.state) => unknown) => selector(wiki.state),
   }
 })
 
 const tracker = vi.hoisted(() => ({
   loadForeshadowingTracker: vi.fn<(path: string) => Promise<ForeshadowingStore>>(async () => ({ items: [], lastUpdated: "" })),
+  saveForeshadowingTracker: vi.fn<(path: string, store: ForeshadowingStore) => Promise<void>>(async () => {}),
 }))
 
 vi.mock("@/lib/novel/foreshadowing-tracker", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/foreshadowing-tracker")>()
   return {
     ...actual,
-      loadForeshadowingTracker: tracker.loadForeshadowingTracker,
-    
+    loadForeshadowingTracker: tracker.loadForeshadowingTracker,
+    saveForeshadowingTracker: tracker.saveForeshadowingTracker,
   }
 })
 
@@ -63,7 +69,9 @@ beforeEach(() => {
   vi.clearAllMocks()
   wiki.state.project = { id: "p1", name: "Novel", path: "E:/Novel" }
   wiki.state.dataVersion = 0
+  wiki.state.bumpDataVersion = vi.fn()
   tracker.loadForeshadowingTracker.mockResolvedValue(makeStore())
+  tracker.saveForeshadowingTracker.mockResolvedValue(undefined)
 })
 
 afterEach(() => cleanup())
@@ -425,5 +433,355 @@ describe("W1 补强：范围筛选与章节跳转", () => {
     await screen.findByText("玉牌")
     fireEvent.click(screen.getAllByText(/novel.foreshadowing.plantedAt/)[0])
     await waitFor(() => expect(screen.getByText("玉牌")).toBeInTheDocument())
+  })
+})
+
+describe("TASK-W3-12: 原位 CRUD、abandoned 状态流转与 500 条目容量上限", () => {
+  function makeBulkItems(count: number): Foreshadowing[] {
+    return Array.from({ length: count }, (_, i) => ({
+      id: `bulk_${i + 1}`,
+      name: `伏笔条目-${i + 1}`,
+      description: "",
+      status: "planted",
+      plantedChapter: (i % 20) + 1,
+      advancedChapters: [],
+      relatedCharacters: [],
+      relatedEvents: [],
+      notes: "",
+    }))
+  }
+
+  it("达到 500 条目上限时明确阻断新增并展示可见提示，499 条可新增第 500 条后阻断第 501 条", async () => {
+    tracker.loadForeshadowingTracker.mockResolvedValue(
+      makeStore({ items: makeBulkItems(500) }),
+    )
+    const { unmount } = render(<ForeshadowingPanel />)
+    await screen.findByText("novel.foreshadowing.title")
+
+    expect(screen.getByTestId("foreshadowing-capacity-limit")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("foreshadowing-add-btn"))
+    expect(screen.queryByTestId("foreshadowing-editor-form")).not.toBeInTheDocument()
+    expect(screen.getByTestId("foreshadowing-capacity-error")).toBeInTheDocument()
+    expect(tracker.saveForeshadowingTracker).not.toHaveBeenCalled()
+    unmount()
+    cleanup()
+
+    tracker.loadForeshadowingTracker.mockResolvedValue(
+      makeStore({ items: makeBulkItems(499) }),
+    )
+    render(<ForeshadowingPanel />)
+    await screen.findByText("novel.foreshadowing.title")
+    expect(screen.queryByTestId("foreshadowing-capacity-limit")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("foreshadowing-add-btn"))
+    expect(screen.getByTestId("foreshadowing-editor-form")).toBeInTheDocument()
+    fireEvent.change(screen.getByTestId("foreshadowing-form-name"), { target: { value: "第500条伏笔" } })
+    fireEvent.change(screen.getByTestId("foreshadowing-form-planted-chapter"), { target: { value: "12" } })
+    fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+
+    await waitFor(() => expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(1))
+    const savedStore = tracker.saveForeshadowingTracker.mock.calls[0][1]
+    expect(savedStore.items).toHaveLength(500)
+    expect(wiki.state.bumpDataVersion).toHaveBeenCalledTimes(1)
+
+    await waitFor(() => expect(screen.getByTestId("foreshadowing-capacity-limit")).toBeInTheDocument())
+    fireEvent.click(screen.getByTestId("foreshadowing-add-btn"))
+    expect(screen.queryByTestId("foreshadowing-editor-form")).not.toBeInTheDocument()
+    expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(1)
+  })
+
+  it("abandoned 状态切换通过 markAbandoned 守卫并持久保存，在 all 与 abandoned 筛选桶均可正确展示", async () => {
+    let persisted = makeStore()
+    tracker.loadForeshadowingTracker.mockImplementation(async () => ({
+      items: persisted.items.map((item) => ({
+        ...item,
+        advancedChapters: [...item.advancedChapters],
+        relatedCharacters: [...item.relatedCharacters],
+        relatedEvents: [...item.relatedEvents],
+      })),
+      lastUpdated: persisted.lastUpdated,
+    }))
+    tracker.saveForeshadowingTracker.mockImplementation(async (_pp, nextStore) => {
+      persisted = nextStore
+    })
+
+    const { unmount } = render(<ForeshadowingPanel />)
+    await screen.findByText("玉牌")
+
+    // resolved 条目不允许出现废弃动作按钮
+    expect(screen.queryByTestId("foreshadowing-abandon-f3")).not.toBeInTheDocument()
+    expect(screen.getByTestId("foreshadowing-abandon-f1")).toBeInTheDocument()
+
+    // 将 f1（planted）标记废弃
+    fireEvent.click(screen.getByTestId("foreshadowing-abandon-f1"))
+    await waitFor(() => expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(1))
+    expect(persisted.items.find((i) => i.id === "f1")?.status).toBe("abandoned")
+    expect(wiki.state.bumpDataVersion).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId("foreshadowing-abandoned-section")).toBeInTheDocument()
+    expect(screen.getByText("novel.foreshadowing.abandoned")).toBeInTheDocument()
+    unmount()
+    cleanup()
+
+    // 重新挂载从磁盘重载：abandoned 状态持久化，在 all 与 abandoned 筛选下均可见
+    render(<ForeshadowingPanel />)
+    await screen.findByText("玉牌")
+    expect(screen.getByTestId("foreshadowing-abandoned-section")).toBeInTheDocument()
+    expect(screen.getByTestId("foreshadowing-card-f1")).toBeInTheDocument()
+    expect(screen.queryByTestId("foreshadowing-abandon-f1")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("foreshadowing-filter-abandoned"))
+    expect(screen.getByTestId("foreshadowing-card-f1")).toBeInTheDocument()
+    expect(screen.queryByTestId("foreshadowing-card-f2")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("foreshadowing-card-f3")).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("foreshadowing-filter-unresolved"))
+    expect(screen.queryByTestId("foreshadowing-card-f1")).not.toBeInTheDocument()
+    expect(screen.getByTestId("foreshadowing-card-f2")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("foreshadowing-filter-all"))
+    expect(screen.getByTestId("foreshadowing-card-f1")).toBeInTheDocument()
+    expect(screen.getByTestId("foreshadowing-card-f2")).toBeInTheDocument()
+    expect(screen.getByTestId("foreshadowing-card-f3")).toBeInTheDocument()
+  })
+
+  it("原位 CRUD（空态新建、编辑、快速回收、删除）及表单必填/重名/章号校验", async () => {
+    tracker.loadForeshadowingTracker.mockResolvedValue(makeStore({ items: [] }))
+    render(<ForeshadowingPanel />)
+    await screen.findByText("novel.foreshadowing.noData")
+
+    // 空态下直接新建首条伏笔
+    fireEvent.click(screen.getByTestId("foreshadowing-add-btn"))
+    fireEvent.change(screen.getByTestId("foreshadowing-form-name"), { target: { value: "   " } })
+    fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+    expect(screen.getByTestId("foreshadowing-form-error").textContent).toContain("novel.foreshadowing.validation.nameRequired")
+    expect(tracker.saveForeshadowingTracker).not.toHaveBeenCalled()
+
+    fireEvent.change(screen.getByTestId("foreshadowing-form-name"), { target: { value: "青铜钥匙" } })
+    fireEvent.change(screen.getByTestId("foreshadowing-form-planted-chapter"), { target: { value: "0" } })
+    fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+    expect(screen.getByTestId("foreshadowing-form-error").textContent).toContain("novel.foreshadowing.validation.plantedChapterInvalid")
+
+    fireEvent.change(screen.getByTestId("foreshadowing-form-planted-chapter"), { target: { value: "3" } })
+    fireEvent.change(screen.getByTestId("foreshadowing-form-advanced-chapters"), { target: { value: "5, 8" } })
+    fireEvent.change(screen.getByTestId("foreshadowing-form-related-characters"), { target: { value: "林逸, 苏晓" } })
+    fireEvent.change(screen.getByTestId("foreshadowing-form-description"), { target: { value: "密室门锁之钥" } })
+    fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+
+    await waitFor(() => expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(1))
+    const afterCreate = tracker.saveForeshadowingTracker.mock.calls[0][1]
+    expect(afterCreate.items).toHaveLength(1)
+    const createdId = afterCreate.items[0].id
+    expect(createdId).toMatch(/^[a-zA-Z0-9_-]+$/)
+    expect(afterCreate.items[0]).toMatchObject({
+      name: "青铜钥匙",
+      status: "planted",
+      plantedChapter: 3,
+      advancedChapters: [5, 8],
+      relatedCharacters: ["林逸", "苏晓"],
+      description: "密室门锁之钥",
+    })
+    expect(wiki.state.bumpDataVersion).toHaveBeenCalledTimes(1)
+
+    // 编辑该条伏笔
+    await screen.findByTestId(`foreshadowing-edit-${createdId}`)
+    fireEvent.click(screen.getByTestId(`foreshadowing-edit-${createdId}`))
+    fireEvent.change(screen.getByTestId("foreshadowing-form-name"), { target: { value: "玄铁钥匙" } })
+    fireEvent.change(screen.getByTestId("foreshadowing-form-notes"), { target: { value: "第二卷回收" } })
+    fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+
+    await waitFor(() => expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(2))
+    expect(tracker.saveForeshadowingTracker.mock.calls[1][1].items[0]).toMatchObject({
+      id: createdId,
+      name: "玄铁钥匙",
+      notes: "第二卷回收",
+    })
+
+    // 快速回收
+    fireEvent.click(screen.getByTestId(`foreshadowing-resolve-${createdId}`))
+    await waitFor(() => expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(3))
+    expect(tracker.saveForeshadowingTracker.mock.calls[2][1].items[0].status).toBe("resolved")
+
+    // 删除
+    fireEvent.click(screen.getByTestId(`foreshadowing-delete-${createdId}`))
+    await waitFor(() => expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(4))
+    expect(tracker.saveForeshadowingTracker.mock.calls[3][1].items).toEqual([])
+    expect(wiki.state.bumpDataVersion).toHaveBeenCalledTimes(4)
+  })
+
+  it("保存失败时保留表单草稿与原状态以便重试，绝不提前翻转 UI 或调用 bumpDataVersion", async () => {
+    render(<ForeshadowingPanel />)
+    await screen.findByText("玉牌")
+
+    fireEvent.click(screen.getByTestId("foreshadowing-edit-f1"))
+    fireEvent.change(screen.getByTestId("foreshadowing-form-name"), { target: { value: "受损玉牌" } })
+
+    tracker.saveForeshadowingTracker.mockRejectedValueOnce(new Error("disk-full"))
+    fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+
+    await waitFor(() => expect(screen.getByTestId("foreshadowing-save-error").textContent).toContain("disk-full"))
+    expect(wiki.state.bumpDataVersion).not.toHaveBeenCalled()
+    // 表单保持打开且草稿完整保留
+    expect(screen.getByTestId("foreshadowing-editor-form")).toBeInTheDocument()
+    expect((screen.getByTestId("foreshadowing-form-name") as HTMLInputElement).value).toBe("受损玉牌")
+
+    // 恢复后直接重试成功
+    tracker.saveForeshadowingTracker.mockResolvedValueOnce(undefined)
+    fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+    await waitFor(() => expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(2))
+    expect(wiki.state.bumpDataVersion).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(screen.queryByTestId("foreshadowing-editor-form")).not.toBeInTheDocument())
+  })
+
+  it("异步安全守卫：连点并发锁定 + 保存期间切换项目/卸载不泄漏旧写回", async () => {
+    let resolveFirstSave: (() => void) | null = null
+    tracker.saveForeshadowingTracker.mockImplementationOnce(
+      () => new Promise<void>((res) => { resolveFirstSave = res }),
+    )
+
+    const { rerender, unmount } = render(<ForeshadowingPanel />)
+    await screen.findByText("玉牌")
+
+    // 连点两次废弃按钮：in-flight 锁只放行一次写盘
+    fireEvent.click(screen.getByTestId("foreshadowing-abandon-f1"))
+    fireEvent.click(screen.getByTestId("foreshadowing-abandon-f1"))
+    expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(1)
+
+    // 未完成前切换项目：旧保存落地后不得触发 bumpDataVersion
+    wiki.state.project = { id: "p2", name: "Other", path: "E:/Other" }
+    rerender(<ForeshadowingPanel />)
+    await act(async () => {
+      resolveFirstSave?.()
+      await Promise.resolve()
+    })
+    expect(wiki.state.bumpDataVersion).not.toHaveBeenCalled()
+
+    // 新项目发起保存并在等待期间卸载：同样不得触发 bumpDataVersion
+    await screen.findByTestId("foreshadowing-abandon-f2")
+    let resolveSecondSave: (() => void) | null = null
+    tracker.saveForeshadowingTracker.mockImplementationOnce(
+      () => new Promise<void>((res) => { resolveSecondSave = res }),
+    )
+    fireEvent.click(screen.getByTestId("foreshadowing-abandon-f2"))
+    expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(2)
+    unmount()
+    await act(async () => {
+      resolveSecondSave?.()
+      await Promise.resolve()
+    })
+    expect(wiki.state.bumpDataVersion).not.toHaveBeenCalled()
+  })
+
+  it("Check #15 单写手与边界门禁：UI 源码严禁直调 writeFile 或深导入 @/lib/novel/*", () => {
+    for (const file of ["foreshadowing-panel.tsx", "foreshadowing-helpers.ts", "foreshadowing-widgets.tsx"]) {
+      const source = readFileSync(resolve(__dirname, file), "utf8")
+      expect(source).not.toMatch(/\b(writeFile|writeFileAtomic|writeFilesAtomic)\b/)
+      expect(source).not.toMatch(/from\s+["']@\/lib\/novel\/[^"']+["']/)
+    }
+  })
+
+  it("可访问性基线：所有渲染按钮均具备显式 type 与可访问名称", async () => {
+    const { container } = render(<ForeshadowingPanel />)
+    await screen.findByText("玉牌")
+    fireEvent.click(screen.getByTestId("foreshadowing-add-btn"))
+    const buttons = Array.from(container.querySelectorAll("button"))
+    expect(buttons.length).toBeGreaterThan(0)
+    for (const btn of buttons) {
+      const typeAttr = btn.getAttribute("type")
+      expect(typeAttr === "button" || typeAttr === "submit").toBe(true)
+      const hasLabel = Boolean(btn.getAttribute("aria-label")?.trim() || btn.textContent?.trim())
+      expect(hasLabel).toBe(true)
+    }
+  })
+
+  it("读取失败提供重试按钮且不开放写入入口；重试成功后恢复正常编辑", async () => {
+    tracker.loadForeshadowingTracker
+      .mockRejectedValueOnce(new Error("io-timeout"))
+      .mockResolvedValueOnce(makeStore())
+    render(<ForeshadowingPanel />)
+
+    await screen.findByTestId("foreshadowing-load-error")
+    expect(screen.getByTestId("foreshadowing-add-btn")).toBeDisabled()
+    fireEvent.click(screen.getByTestId("foreshadowing-retry-btn"))
+    await screen.findByText("玉牌")
+    expect(screen.getByTestId("foreshadowing-add-btn")).not.toBeDisabled()
+  })
+
+  it("筛选桶位命中空列表时显示 filteredEmpty 提示，切换回 all 后恢复展示", async () => {
+    render(<ForeshadowingPanel />)
+    await screen.findByText("玉牌")
+    fireEvent.click(screen.getByTestId("foreshadowing-filter-abandoned"))
+    expect(screen.getByTestId("foreshadowing-filtered-empty")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("foreshadowing-filter-all"))
+    expect(screen.getByText("玉牌")).toBeInTheDocument()
+  })
+
+  it("foreshadowing-helpers 纯函数边界：500 上限断言、状态分桶与 markAbandoned 空 ID/非法跨态守卫", async () => {
+    const helpers = await import("./foreshadowing-helpers")
+    const items = makeStore().items
+    const abandonedItem: Foreshadowing = {
+      id: "f4",
+      name: "废线",
+      description: "",
+      status: "abandoned",
+      plantedChapter: 4,
+      advancedChapters: [],
+      relatedCharacters: [],
+      relatedEvents: [],
+      notes: "",
+    }
+    const allWithAbandoned = [...items, abandonedItem]
+
+    // 分桶与筛选
+    const buckets = helpers.bucketForeshadowings(allWithAbandoned)
+    expect(buckets.planted.map((i) => i.id)).toEqual(["f1"])
+    expect(buckets.advanced.map((i) => i.id)).toEqual(["f2"])
+    expect(buckets.unresolved.map((i) => i.id)).toEqual(["f1", "f2"])
+    expect(buckets.resolved.map((i) => i.id)).toEqual(["f3"])
+    expect(buckets.abandoned.map((i) => i.id)).toEqual(["f4"])
+    expect(helpers.filterForeshadowings(allWithAbandoned, "abandoned").map((i) => i.id)).toEqual(["f4"])
+    expect(helpers.filterForeshadowings(allWithAbandoned, "all")).toHaveLength(4)
+
+    // markAbandoned 安全守卫：拒绝空 ID、resolved、已 abandoned 与未知态
+    expect(helpers.tryMarkAbandoned({ ...items[0], id: "  " })).toEqual({ ok: false, code: "invalidId" })
+    expect(helpers.tryMarkAbandoned(items[2])).toEqual({ ok: false, code: "invalidTransition" })
+    expect(helpers.tryMarkAbandoned(abandonedItem)).toEqual({ ok: false, code: "invalidTransition" })
+    expect(
+      helpers.tryMarkAbandoned({ ...items[0], status: "planned" as unknown as "planted" }),
+    ).toEqual({ ok: false, code: "invalidTransition" })
+    expect(helpers.abandonForeshadowingInItems(allWithAbandoned, "")).toEqual({ ok: false, code: "invalidId" })
+    expect(helpers.abandonForeshadowingInItems(allWithAbandoned, "missing")).toEqual({ ok: false, code: "notFound" })
+    const validAbandon = helpers.abandonForeshadowingInItems(allWithAbandoned, "f2")
+    expect(validAbandon.ok).toBe(true)
+    if (validAbandon.ok) {
+      expect(validAbandon.value.updated.status).toBe("abandoned")
+      expect(items[1].status).toBe("advanced")
+    }
+
+    // 500 容量上限断言 + 新建禁止直落 abandoned + 重名/非法章节校验
+    const fiveHundred = makeBulkItems(helpers.FORESHADOWING_MAX_ITEMS)
+    expect(helpers.assertForeshadowingCapacity(fiveHundred)).toEqual({ ok: false, code: "capacityExceeded" })
+    expect(
+      helpers.addForeshadowingToItems(fiveHundred, helpers.createEmptyFormDraft(1)),
+    ).toEqual({ ok: false, code: "capacityExceeded" })
+    expect(
+      helpers.addForeshadowingToItems(items, { ...helpers.createEmptyFormDraft(1), name: "新线", status: "abandoned" }),
+    ).toEqual({ ok: false, code: "cannotCreateAbandoned" })
+    expect(
+      helpers.addForeshadowingToItems(items, { ...helpers.createEmptyFormDraft(1), name: "玉牌" }),
+    ).toEqual({ ok: false, code: "nameDuplicate" })
+    expect(
+      helpers.addForeshadowingToItems(items, {
+        ...helpers.createEmptyFormDraft(1),
+        name: "测试",
+        advancedChaptersText: "abc",
+      }),
+    ).toEqual({ ok: false, code: "advancedChaptersInvalid" })
+    expect(
+      helpers.updateForeshadowingInItems(items, "f3", {
+        ...helpers.foreshadowingToFormDraft(items[2]),
+        status: "abandoned",
+      }),
+    ).toEqual({ ok: false, code: "invalidTransition" })
+    expect(helpers.deleteForeshadowingFromItems(items, "")).toEqual({ ok: false, code: "invalidId" })
   })
 })
