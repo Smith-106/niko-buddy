@@ -1489,6 +1489,7 @@ export async function handleStateRequest(
       case "character-upsert": {
         const projectPath = requireProjectPath(deps)
         const written = await deps.upsertCharacter(projectPath, payload.params ?? {})
+        deps.onDraftWritten?.()
         return { ok: true, value: written }
       }
 

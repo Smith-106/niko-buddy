@@ -447,6 +447,41 @@ describe("handleStateRequest — 项目动作（P2）", () => {
     expect(res.error).toContain("role")
   })
 
+  it("character-upsert 成功时触发一次 onDraftWritten，失败或未打开项目时不触发", async () => {
+    const onDraftWritten = vi.fn()
+    const okRes = await handleStateRequest(
+      request({
+        op: "character-upsert",
+        params: { name: "甲", role: "protagonist", desire: "复仇", flaw: "多疑" },
+      }),
+      deps({ onDraftWritten }),
+    )
+    expect(okRes.ok).toBe(true)
+    expect(onDraftWritten).toHaveBeenCalledTimes(1)
+
+    const failRes = await handleStateRequest(
+      request({ op: "character-upsert", params: { name: "甲" } }),
+      deps({
+        onDraftWritten,
+        upsertCharacter: async () => {
+          throw new Error("角色写入失败")
+        },
+      }),
+    )
+    expect(failRes.ok).toBe(false)
+    expect(onDraftWritten).toHaveBeenCalledTimes(1)
+
+    const noProjRes = await handleStateRequest(
+      request({ op: "character-upsert", params: { name: "甲" } }),
+      deps({
+        onDraftWritten,
+        readProjectPath: () => "",
+      }),
+    )
+    expect(noProjRes.ok).toBe(false)
+    expect(onDraftWritten).toHaveBeenCalledTimes(1)
+  })
+
   it("draft-write 未打开项目时拒绝", async () => {
     const res = await handleStateRequest(
       request({ op: "draft-write", params: { chapterName: "第一章", content: "正文" } }),

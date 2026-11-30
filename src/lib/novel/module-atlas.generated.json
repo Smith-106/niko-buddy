@@ -91,7 +91,7 @@
   "specOnly": 72,
   "barrelOnly": 0,
   "edges": 4963,
-  "loc": 334151
+  "loc": 334179
  },
  "modules": [
   {
@@ -2588,7 +2588,7 @@
   {
    "p": "src/components/novel/antigravity-acp-view.tsx",
    "s": 16,
-   "l": 2876,
+   "l": 2901,
    "r": true,
    "o": false,
    "x": false,
@@ -9010,7 +9010,7 @@
   {
    "p": "src/lib/mcp/context-inspection.ts",
    "s": 18,
-   "l": 2100,
+   "l": 2102,
    "r": true,
    "o": false,
    "x": false,
@@ -9205,7 +9205,7 @@
   {
    "p": "src/lib/mcp/state-bridge.ts",
    "s": 18,
-   "l": 2168,
+   "l": 2169,
    "r": true,
    "o": false,
    "x": false,

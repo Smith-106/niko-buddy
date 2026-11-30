@@ -5487,7 +5487,8 @@
       "connectedHint": "Active session {{sessionId}}",
       "promptingBadge": "Generating",
       "pendingPermissionsBadge": "{{count}} pending permission(s)",
-      "reviewerLockedHint": "Reviewer slot is protocol-locked to read-only [RO] (read-only review tools only)"
+      "reviewerLockedHint": "Reviewer slot is protocol-locked to read-only [RO] (read-only review tools only)",
+      "architectLockedHint": "Architect slot is locked to Architect / Outline (architect · 32 tools)"
     },
     "handoff": {
       "toReviewerBtn": "Hand off to Reviewer Slot",

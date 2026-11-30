@@ -2407,4 +2407,149 @@ describe("AntigravityAcpView", () => {
     const disabledBtn = await screen.findByTestId("acp-resume-session-btn")
     expect(disabledBtn).toBeDisabled()
   })
+
+  it("locks #acp-mcp-profile-select on architect slot, blocks profileChangePending/mutations, renders #acp-architect-profile-locked-hint, preserves reviewer lock, and restores switching on writer slot", async () => {
+    let serverActiveSlot: "writer" | "reviewer" | "architect" = "writer"
+    const buildStatus = () => ({
+      ...CONNECTED_STATUS,
+      httpMcpEnabled: true,
+      activeSlot: serverActiveSlot,
+      activeSessionId:
+        serverActiveSlot === "reviewer"
+          ? "sess-rev-lock"
+          : serverActiveSlot === "architect"
+            ? "sess-arch-lock"
+            : "sess-writer-lock",
+      attachedLocalMcp: true,
+      localMcpScope: "project",
+      localMcpProfile:
+        serverActiveSlot === "reviewer"
+          ? "reviewer"
+          : serverActiveSlot === "architect"
+            ? "architect"
+            : "writer-sub",
+      slots: {
+        writer: {
+          slot: "writer" as const,
+          sessionId: "sess-writer-lock",
+          cwd: "C:\\books\\demo",
+          configOptions: [],
+          pendingPermissions: [],
+          attachedLocalMcp: true,
+          localMcpScope: "project",
+          effectiveMcpScope: "project",
+          localMcpProfile: "writer-sub" as const,
+          readOnly: false,
+          inFlightPrompt: false,
+        },
+        reviewer: {
+          slot: "reviewer" as const,
+          sessionId: "sess-rev-lock",
+          cwd: "C:\\books\\demo",
+          configOptions: [],
+          pendingPermissions: [],
+          attachedLocalMcp: true,
+          localMcpScope: "project",
+          effectiveMcpScope: "read",
+          localMcpProfile: "reviewer" as const,
+          readOnly: true,
+          inFlightPrompt: false,
+        },
+        architect: {
+          slot: "architect" as const,
+          sessionId: "sess-arch-lock",
+          cwd: "C:\\books\\demo",
+          configOptions: [],
+          pendingPermissions: [],
+          attachedLocalMcp: true,
+          localMcpScope: "project",
+          effectiveMcpScope: "project",
+          localMcpProfile: "architect" as const,
+          readOnly: false,
+          inFlightPrompt: false,
+        },
+      },
+    })
+
+    mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "antigravity_cli_detect":
+          return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+        case "antigravity_acp_status":
+          return buildStatus()
+        case "antigravity_acp_switch_slot":
+          serverActiveSlot = (args?.slot as "writer" | "reviewer" | "architect") ?? "writer"
+          return buildStatus()
+        default:
+          return undefined
+      }
+    })
+
+    render(<AntigravityAcpView />)
+    const profileSelect = (await screen.findByTestId("acp-mcp-profile-select")) as HTMLSelectElement
+    await screen.findByTestId("acp-active-profile-badge")
+
+    // Verify 54 / 40 / 32 / 26 tool counts and unlocked writer switching.
+    const optionMap = Object.fromEntries(
+      Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
+    )
+    expect(optionMap["full-legacy"]).toContain("54")
+    expect(optionMap["writer-sub"]).toContain("40")
+    expect(optionMap.architect).toContain("32")
+    expect(optionMap.reviewer).toContain("26")
+    expect(profileSelect).not.toBeDisabled()
+    expect(profileSelect.value).toBe("writer-sub")
+    fireEvent.change(profileSelect, { target: { value: "full-legacy" } })
+    expect(profileSelect.value).toBe("full-legacy")
+    expect(screen.getByTestId("acp-profile-pending-hint")).toBeInTheDocument()
+
+    // Even if architect slot in store drifted before switching, UI deterministically locks to "architect".
+    act(() => {
+      useAntigravityAcpStore.getState().setMcpProfile("writer-sub", "architect")
+    })
+
+    // Switch to Architect slot -> locked to architect, pending hint suppressed, mutations blocked.
+    fireEvent.click(screen.getByTestId("acp-slot-tab-architect"))
+    await waitFor(() => {
+      expect(screen.getByTestId("acp-slot-tab-architect")).toHaveAttribute("aria-selected", "true")
+    })
+    expect(profileSelect).toBeDisabled()
+    expect(profileSelect).toHaveAttribute("aria-disabled", "true")
+    expect(profileSelect.value).toBe("architect")
+    const archHint = screen.getByTestId("acp-architect-profile-locked-hint")
+    expect(archHint).toBeInTheDocument()
+    expect(archHint).toHaveAttribute("id", "acp-architect-profile-locked-hint")
+    expect(screen.queryByTestId("acp-reviewer-profile-locked-hint")).toBeNull()
+    expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
+
+    // Direct change event on disabled select must NOT mutate store or surface profileChangePending.
+    fireEvent.change(profileSelect, { target: { value: "full-legacy" } })
+    expect(profileSelect.value).toBe("architect")
+    expect(useAntigravityAcpStore.getState().slots.architect.mcpProfile).toBe("writer-sub")
+    expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
+
+    // Reviewer slot locking remains intact.
+    fireEvent.click(screen.getByTestId("acp-slot-tab-reviewer"))
+    await waitFor(() => {
+      expect(screen.getByTestId("acp-slot-tab-reviewer")).toHaveAttribute("aria-selected", "true")
+    })
+    expect(profileSelect).toBeDisabled()
+    expect(profileSelect.value).toBe("reviewer")
+    expect(screen.getByTestId("acp-reviewer-profile-locked-hint")).toBeInTheDocument()
+    expect(screen.queryByTestId("acp-architect-profile-locked-hint")).toBeNull()
+
+    // Switching back to Writer restores unlocked profile switching and preserves writer's prior choice.
+    fireEvent.click(screen.getByTestId("acp-slot-tab-writer"))
+    await waitFor(() => {
+      expect(screen.getByTestId("acp-slot-tab-writer")).toHaveAttribute("aria-selected", "true")
+    })
+    expect(profileSelect).not.toBeDisabled()
+    expect(profileSelect).not.toHaveAttribute("aria-disabled")
+    expect(profileSelect.value).toBe("full-legacy")
+    expect(screen.queryByTestId("acp-architect-profile-locked-hint")).toBeNull()
+    expect(screen.getByTestId("acp-profile-pending-hint")).toBeInTheDocument()
+    fireEvent.change(profileSelect, { target: { value: "writer-sub" } })
+    expect(profileSelect.value).toBe("writer-sub")
+    expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
+  })
 })

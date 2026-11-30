@@ -2108,4 +2108,67 @@ describe("context.prepare (runPrepareWriteContext) — P2-B4 prepareId 5 分钟�
       allocated: computeContextBudget(64_000, 5),
     })
   })
+
+  it("8) sliding TTL：命中缓存后将过期时间续期为 now + PREPARE_CACHE_TTL_MS，在 T+0.8*TTL 命中后于 T+1.5*TTL 仍命中且不重算", async () => {
+    vi.useFakeTimers()
+    try {
+      const t0 = 1_700_000_000_000
+      vi.setSystemTime(t0)
+      const cache = createPrepareWriteCache()
+      const longBlueprint = `# 世界观骨架\n${"宗门试炼与山河风起。".repeat(300)}`
+      const h = makePrepareHarness({
+        chapters: [{ name: "第01章.md", path: "/proj/wiki/chapters/第01章.md" }],
+        pack: makePack({ worldBlueprint: longBlueprint }),
+        overrides: { prepareCache: cache },
+      })
+
+      const cold = await runPrepareWriteContext("/proj", { limit: 1200 }, h.deps)
+      expect(cold.prepareCache).toEqual({
+        hit: false,
+        createdAt: t0,
+        expiresAt: t0 + PREPARE_CACHE_TTL_MS,
+        ttlMs: PREPARE_CACHE_TTL_MS,
+      })
+      expect(h.calls).toHaveLength(1)
+
+      // T + 0.8 * TTL：首次命中并滑动续期至 T + 1.8 * TTL
+      vi.advanceTimersByTime(PREPARE_CACHE_TTL_MS * 0.8)
+      const hitAt08 = await runPrepareWriteContext(
+        "/proj",
+        { prepareId: cold.prepareId, page: 2, limit: 1200 },
+        h.deps,
+      )
+      expect(hitAt08.prepareCache).toEqual({
+        hit: true,
+        createdAt: t0,
+        expiresAt: t0 + PREPARE_CACHE_TTL_MS * 1.8,
+        ttlMs: PREPARE_CACHE_TTL_MS,
+      })
+      expect(h.calls).toHaveLength(1)
+
+      // T + 1.5 * TTL（已超过初始 T + TTL）：仍命中且再次续期至 T + 2.5 * TTL，0 次重算
+      vi.advanceTimersByTime(PREPARE_CACHE_TTL_MS * 0.7)
+      const hitAt15 = await runPrepareWriteContext(
+        "/proj",
+        { prepareId: cold.prepareId, page: 1, limit: 1200 },
+        h.deps,
+      )
+      expect(hitAt15.prepareCache).toEqual({
+        hit: true,
+        createdAt: t0,
+        expiresAt: t0 + PREPARE_CACHE_TTL_MS * 2.5,
+        ttlMs: PREPARE_CACHE_TTL_MS,
+      })
+      expect(h.calls).toHaveLength(1)
+
+      // 若后续整整一个 TTL 无访问（T + 2.5 * TTL），条目到期并拒绝
+      vi.advanceTimersByTime(PREPARE_CACHE_TTL_MS)
+      await expect(
+        runPrepareWriteContext("/proj", { prepareId: cold.prepareId, page: 1 }, h.deps),
+      ).rejects.toThrow("已过期")
+      expect(cache.has(cold.prepareId)).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
 })

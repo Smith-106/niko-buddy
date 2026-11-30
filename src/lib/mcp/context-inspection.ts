@@ -2023,7 +2023,9 @@ export async function runPrepareWriteContext(
     }
     cache.set(snapshot.prepareId, snapshot)
   } else {
-    // 命中时刷新 LRU 顺序，确保最久未访问批次先被淘汰
+    // 命中且通过终检时刷新滑动 TTL（now + PREPARE_CACHE_TTL_MS）与 LRU 顺序，
+    // 避免活跃批次在连续活动窗口中途过期，同时确保最久未访问批次先被淘汰
+    snapshot.expiresAt = now() + PREPARE_CACHE_TTL_MS
     cache.delete(snapshot.prepareId)
     cache.set(snapshot.prepareId, snapshot)
   }

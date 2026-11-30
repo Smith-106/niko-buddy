@@ -1368,8 +1368,22 @@ export function AntigravityAcpView() {
     : parentCodeRepoWarning?.trim() || writerPluginStatus?.parentCodeRepoWarning?.trim() || null
 
   const isReviewerSlot = activeSlot === "reviewer"
+  const isArchitectSlot = activeSlot === "architect"
+  const isProfileLockedSlot = isReviewerSlot || isArchitectSlot
+  const displayedMcpProfile: McpToolProfile = isReviewerSlot
+    ? "reviewer"
+    : isArchitectSlot
+      ? "architect"
+      : mcpProfile
+  const handleMcpProfileChange = useCallback(
+    (nextProfile: McpToolProfile) => {
+      if (isProfileLockedSlot) return
+      setMcpProfile(nextProfile)
+    },
+    [isProfileLockedSlot, setMcpProfile],
+  )
   const profileChangePending =
-    !isReviewerSlot &&
+    !isProfileLockedSlot &&
     connected &&
     Boolean(activeSessionId) &&
     Boolean(localMcpProfile) &&
@@ -1794,10 +1808,10 @@ export function AntigravityAcpView() {
           </label>
           <select
             id="acp-mcp-profile-select"
-            value={mcpProfile}
-            disabled={busy || prompting || isReviewerSlot}
-            aria-disabled={isReviewerSlot || undefined}
-            onChange={(e) => setMcpProfile(e.target.value as McpToolProfile)}
+            value={displayedMcpProfile}
+            disabled={busy || prompting || isProfileLockedSlot}
+            aria-disabled={isProfileLockedSlot || undefined}
+            onChange={(e) => handleMcpProfileChange(e.target.value as McpToolProfile)}
             data-testid="acp-mcp-profile-select"
             className="rounded border border-border bg-background px-2 py-0.5 text-xs disabled:opacity-60"
           >
@@ -1813,6 +1827,15 @@ export function AntigravityAcpView() {
               className="text-[11px] font-medium text-warning-foreground"
             >
               {t("antigravityAcp.slots.reviewerLockedHint")}
+            </span>
+          )}
+          {isArchitectSlot && (
+            <span
+              id="acp-architect-profile-locked-hint"
+              data-testid="acp-architect-profile-locked-hint"
+              className="text-[11px] font-medium text-warning-foreground"
+            >
+              {t("antigravityAcp.slots.architectLockedHint")}
             </span>
           )}
           {connected && activeSessionId && localMcpProfile && (
@@ -2782,7 +2805,9 @@ export function AntigravityAcpView() {
           disabled={!activeSessionId || prompting}
           onSelectPrompt={handleSelectQuickActionPrompt}
           pendingDraftCount={pendingDraftCount}
-          activeProfile={localMcpProfile ?? mcpProfile}
+          activeProfile={
+            isProfileLockedSlot ? displayedMcpProfile : (localMcpProfile ?? displayedMcpProfile)
+          }
         />
 
         {selectedFile && fileContent && (

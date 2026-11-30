@@ -5487,7 +5487,8 @@
       "connectedHint": "活跃会话 {{sessionId}}",
       "promptingBadge": "生成中",
       "pendingPermissionsBadge": "{{count}} 项待确认权限",
-      "reviewerLockedHint": "审校槽协议级锁定为只读 [RO]（仅允许只读审校工具）"
+      "reviewerLockedHint": "审校槽协议级锁定为只读 [RO]（仅允许只读审校工具）",
+      "architectLockedHint": "策划槽已锁定为策划大纲档 (architect · 32 工具)"
     },
     "handoff": {
       "toReviewerBtn": "交接至独立审校槽",
