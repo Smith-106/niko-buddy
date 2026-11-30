@@ -48,7 +48,7 @@ import {
   useAntigravityAcpStore,
 } from "@/stores/antigravity-acp-store"
 import { isTauri, pickDirectory } from "@/lib/platform"
-import { listDirectory } from "@/commands/fs"
+import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
 import { getFileName, normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import {
@@ -1349,23 +1349,14 @@ export function AntigravityAcpView() {
       bumpDataVersion?.()
       dismissDraftWriteBanner(activeSlot)
       const currentRoot = projectPathRef.current.trim()
-      if (!currentRoot || !isTauri() || !setFileTree) return
-      void listDirectory(normalizePath(currentRoot))
-        .then((tree) => {
-          const storeState =
-            typeof useWikiStore.getState === "function" ? useWikiStore.getState() : null
-          const storeMatches =
-            !storeState || (storeState.project?.path?.trim() ?? "") === currentRoot
-          if (
-            mountedRef.current &&
-            projectPathRef.current.trim() === currentRoot &&
-            storeMatches &&
-            Array.isArray(tree)
-          ) {
-            setFileTree(tree)
-          }
-        })
-        .catch(() => {})
+      if (!currentRoot) return
+      void refreshAdoptedProjectFileTree({
+        targetRoot: currentRoot,
+        getActiveProjectPath: () => projectPathRef.current,
+        isMounted: () => mountedRef.current,
+        setFileTree,
+        isDesktop: isTauri,
+      })
     },
     [activeSlot, bumpDataVersion, dismissDraftWriteBanner, setFileTree, setSelectedFile],
   )

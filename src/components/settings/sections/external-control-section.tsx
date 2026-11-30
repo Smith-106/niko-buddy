@@ -1139,6 +1139,26 @@ export function ExternalControlSection() {
                   </span>
                 ) : null}
                 <span className="text-muted-foreground">{session.scope}</span>
+                {session.bound_project_path?.trim() ? (
+                  <span
+                    className="max-w-[200px] truncate rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                    title={session.bound_project_path}
+                    data-testid="external-control-session-project"
+                  >
+                    {session.bound_project_path}
+                  </span>
+                ) : null}
+                {typeof session.project_generation === "number" && session.project_generation > 0 ? (
+                  <span
+                    className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                    data-testid="external-control-session-generation"
+                  >
+                    {t("settings.sections.externalControl.sessionGeneration", {
+                      generation: session.project_generation,
+                      defaultValue: `Gen #${session.project_generation}`,
+                    })}
+                  </span>
+                ) : null}
                 {session.auto_granted ? (
                   <span
                     className="rounded bg-info/15 px-1.5 py-0.5 text-info"

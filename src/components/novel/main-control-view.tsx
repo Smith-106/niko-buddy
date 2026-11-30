@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowRight, CheckCircle2, CircleAlert, Copy, Flame, Loader2, Play, Save, Square, Sparkles, Wand2 } from "lucide-react"
-import { fileExists, listDirectory } from "@/commands/fs"
+import { fileExists } from "@/commands/fs"
+import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import {
   buildStageJournalRuntime,
@@ -315,23 +316,14 @@ export function MainControlView(props: MainControlViewProps = {}) {
       if (!mountedRef.current) return
       setSelectedFile?.(normalizePath(formalChapterPath))
       const targetRoot = projectPathRef.current.trim()
-      if (!targetRoot || !isTauri() || !setFileTree) return
-      void listDirectory(normalizePath(targetRoot))
-        .then((tree) => {
-          const storeState =
-            typeof useWikiStore.getState === "function" ? useWikiStore.getState() : null
-          const storeMatches =
-            !storeState || (storeState.project?.path?.trim() ?? "") === targetRoot
-          if (
-            mountedRef.current &&
-            projectPathRef.current.trim() === targetRoot &&
-            storeMatches &&
-            Array.isArray(tree)
-          ) {
-            setFileTree(tree)
-          }
-        })
-        .catch(() => {})
+      if (!targetRoot) return
+      void refreshAdoptedProjectFileTree({
+        targetRoot,
+        getActiveProjectPath: () => projectPathRef.current,
+        isMounted: () => mountedRef.current,
+        setFileTree,
+        isDesktop: isTauri,
+      })
     },
     [setFileTree, setSelectedFile],
   )

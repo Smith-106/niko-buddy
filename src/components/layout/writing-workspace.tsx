@@ -12,7 +12,8 @@ import { splitChapterHeading } from "@/lib/chapter-selection"
 import { getFileName, getRelativePath, normalizePath } from "@/lib/path-utils"
 import { clampChatHeight, clampChatWidth } from "@/lib/workspace-layout"
 import { isTauri } from "@/lib/platform"
-import { fileExists, getFileModifiedTime, listDirectory } from "@/commands/fs"
+import { fileExists, getFileModifiedTime } from "@/commands/fs"
+import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
 import {
   analyzeForeshadowingDebt,
   acceptDraftAndIngest,
@@ -913,24 +914,14 @@ export function WritingWorkspace() {
               setDraftReloadKey((key) => key + 1)
               setSelectedFile(path)
               setActiveView("wiki")
-              if (projectPath && isTauri() && setFileTree) {
-                const targetRoot = projectPath
-                void listDirectory(normalizePath(targetRoot))
-                  .then((tree) => {
-                    const storeState =
-                      typeof useWikiStore.getState === "function" ? useWikiStore.getState() : null
-                    const storeMatches =
-                      !storeState || (storeState.project?.path ?? "") === targetRoot
-                    if (
-                      mountedRef.current &&
-                      activeProjectPathRef.current === targetRoot &&
-                      storeMatches &&
-                      Array.isArray(tree)
-                    ) {
-                      setFileTree(tree)
-                    }
-                  })
-                  .catch(() => {})
+              if (projectPath) {
+                void refreshAdoptedProjectFileTree({
+                  targetRoot: projectPath,
+                  getActiveProjectPath: () => activeProjectPathRef.current,
+                  isMounted: () => mountedRef.current,
+                  setFileTree,
+                  isDesktop: isTauri,
+                })
               }
             }}
             onGenerateDraft={openMainControlForDraft}

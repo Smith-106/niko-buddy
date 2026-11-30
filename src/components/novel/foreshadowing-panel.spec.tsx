@@ -51,6 +51,25 @@ vi.mock("@/lib/novel/foreshadowing-tracker", async (importOriginal) => {
   }
 })
 
+const helperMocks = vi.hoisted(() => ({
+  addForeshadowingToItemsOverride: null as
+    | ((...args: unknown[]) => unknown)
+    | null,
+}))
+
+vi.mock("./foreshadowing-helpers", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./foreshadowing-helpers")>()
+  return {
+    ...actual,
+    addForeshadowingToItems: (...args: Parameters<typeof actual.addForeshadowingToItems>) =>
+      helperMocks.addForeshadowingToItemsOverride
+        ? (helperMocks.addForeshadowingToItemsOverride(...args) as ReturnType<
+            typeof actual.addForeshadowingToItems
+          >)
+        : actual.addForeshadowingToItems(...args),
+  }
+})
+
 import { ForeshadowingPanel } from "./foreshadowing-panel"
 
 function makeStore(overrides: Partial<ForeshadowingStore> = {}): ForeshadowingStore {
@@ -713,6 +732,33 @@ describe("TASK-W3-12: 原位 CRUD、abandoned 状态流转与 500 条目容量�
     expect(screen.getByTestId("foreshadowing-filtered-empty")).toBeInTheDocument()
     fireEvent.click(screen.getByTestId("foreshadowing-filter-all"))
     expect(screen.getByText("玉牌")).toBeInTheDocument()
+  })
+
+  it("STD-W3-06：新建提交遇到非容量校验失败时展示 saveError 提示且保留草稿", async () => {
+    render(<ForeshadowingPanel />)
+    await screen.findByText("玉牌")
+
+    fireEvent.click(screen.getByTestId("foreshadowing-add-btn"))
+    fireEvent.change(screen.getByTestId("foreshadowing-form-name"), {
+      target: { value: "新伏笔线索" },
+    })
+
+    helperMocks.addForeshadowingToItemsOverride = () => ({
+      ok: false,
+      code: "cannotCreateAbandoned",
+    })
+    try {
+      fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+      const alert = await screen.findByTestId("foreshadowing-save-error")
+      expect(alert.textContent).toContain("novel.foreshadowing.validation.cannotCreateAbandoned")
+      expect(tracker.saveForeshadowingTracker).not.toHaveBeenCalled()
+      expect(screen.getByTestId("foreshadowing-editor-form")).toBeInTheDocument()
+      expect(
+        (screen.getByTestId("foreshadowing-form-name") as HTMLInputElement).value,
+      ).toBe("新伏笔线索")
+    } finally {
+      helperMocks.addForeshadowingToItemsOverride = null
+    }
   })
 
   it("foreshadowing-helpers 纯函数边界：500 上限断言、状态分桶与 markAbandoned 空 ID/非法跨态守卫", async () => {

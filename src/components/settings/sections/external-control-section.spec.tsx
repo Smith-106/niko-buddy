@@ -963,6 +963,47 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     })
   })
 
+  it("SPEC-W3-02：会话行在绑定项目时展示路径与代际标签，未绑定或代际为 0 时省略", async () => {
+    const withProjectBindings = {
+      ...RUNNING_STATUS,
+      sessions: [
+        {
+          id: "bound1111-0000-1111-2222-333344445555",
+          scope: "project",
+          connected_at: 1,
+          last_call_at: 2,
+          calls: 2,
+          full_granted: false,
+          auto_granted: false,
+          bound_project_path: "D:/Novels/CrimsonMoon",
+          project_generation: 3,
+        },
+        {
+          id: "unbound22-0000-1111-2222-333344445555",
+          scope: "read",
+          connected_at: 1,
+          last_call_at: 2,
+          calls: 0,
+          full_granted: false,
+          auto_granted: false,
+          bound_project_path: null,
+          project_generation: 0,
+        },
+      ],
+    }
+    invokeMock.mockResolvedValue(withProjectBindings)
+    render(<ExternalControlSection />)
+
+    const projectBadge = await screen.findByTestId("external-control-session-project")
+    expect(projectBadge).toHaveTextContent("D:/Novels/CrimsonMoon")
+    expect(projectBadge).toHaveAttribute("title", "D:/Novels/CrimsonMoon")
+    expect(screen.getByTestId("external-control-session-generation")).toHaveTextContent("#3")
+    expect(screen.getAllByTestId("external-control-session-project")).toHaveLength(1)
+    expect(screen.getAllByTestId("external-control-session-generation")).toHaveLength(1)
+    expect(zhLocale.settings.sections.externalControl.sessionGeneration).toContain("{{generation}}")
+    expect(enLocale.settings.sections.externalControl.sessionGeneration).toContain("{{generation}}")
+  })
+
   it("停服或隐藏 token 时复制 mcp_config.json 仍执行复制，并用 role=\"status\" 给出警告（不污染 role=\"alert\"）", async () => {
     const writeText = stubClipboard()
     invokeMock.mockResolvedValue(STOPPED)

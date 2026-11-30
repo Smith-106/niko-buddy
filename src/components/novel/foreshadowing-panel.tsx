@@ -22,7 +22,6 @@ import {
   deleteForeshadowingFromItems,
   filterForeshadowings,
   filterForeshadowingsByChapterRange,
-  foreshadowingToFormDraft,
   groupForeshadowingsByChapter,
   isForeshadowingAtCapacity,
   resolveForeshadowingInItems,
@@ -32,10 +31,10 @@ import {
   type ForeshadowingFormDraft,
 } from "./foreshadowing-helpers"
 import {
-  ForeshadowingCard,
   ForeshadowingEditorForm,
   ForeshadowingFilterBar,
   ForeshadowingGanttChart,
+  ForeshadowingStatusSection,
 } from "./foreshadowing-widgets"
 
 export {
@@ -244,7 +243,11 @@ export function ForeshadowingPanel({
     }
     const result = addForeshadowingToItems(allItems, draft)
     if (!result.ok) {
-      if (result.code === "capacityExceeded") setCapacityBlocked(true)
+      if (result.code === "capacityExceeded") {
+        setCapacityBlocked(true)
+      } else {
+        setSaveError(t(`novel.foreshadowing.validation.${result.code}`))
+      }
       return false
     }
     const ok = await persistItems(result.value.items)
@@ -490,183 +493,76 @@ export function ForeshadowingPanel({
                     <ForeshadowingGanttChart items={filteredItems} />
 
                     {showUnresolved && unresolved.length > 0 && (
-                      <div>
-                        <h3 className="mb-2 text-xs font-semibold text-warning-foreground">
-                          {t("novel.foreshadowing.unresolved")} ({unresolved.length})
-                        </h3>
-                        <div className="space-y-3">
-                          {safeUnresolvedGroups?.map((group) => {
-                            const groupItems = Array.isArray(group.items) ? group.items : undefined
-                            return (
-                              <div key={group.chapter ?? "?"} className="space-y-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (typeof group.chapter === "number") {
-                                      void handleOpenChapter(group.chapter)
-                                    }
-                                  }}
-                                  aria-label={t("novel.foreshadowing.plantedAt", {
-                                    chapter: group.chapter ?? "?",
-                                  })}
-                                  title={
-                                    typeof group.chapter === "number"
-                                      ? t("novel.foreshadowing.openPlanted", {
-                                          num: group.chapter,
-                                          defaultValue: `打开第${group.chapter}章`,
-                                        })
-                                      : undefined
-                                  }
-                                  className="border-0 bg-transparent p-0 text-left text-xs text-muted-foreground hover:underline"
-                                >
-                                  {t("novel.foreshadowing.plantedAt", {
-                                    chapter: group.chapter ?? "?",
-                                  })}
-                                </button>
-                                {groupItems?.map((f) => (
-                                  <ForeshadowingCard
-                                    key={f.id}
-                                    item={f}
-                                    saving={saving}
-                                    isEditing={formMode?.kind === "edit" && formMode.itemId === f.id}
-                                    existingItems={allItems}
-                                    initialEditDraft={foreshadowingToFormDraft(f)}
-                                    onStartEdit={(item) => {
-                                      setSaveError(null)
-                                      setFormMode({ kind: "edit", itemId: item.id })
-                                    }}
-                                    onCancelEdit={() => setFormMode(null)}
-                                    onSubmitEdit={handleEditSubmit}
-                                    onResolve={handleResolveItem}
-                                    onAbandon={handleAbandonItem}
-                                    onDelete={handleDeleteItem}
-                                  />
-                                ))}
-                              </div>
-                            )
-                          })}
-                        </div>
-                      </div>
+                      <ForeshadowingStatusSection
+                        title={t("novel.foreshadowing.unresolved")}
+                        headingClassName="text-warning-foreground"
+                        count={unresolved.length}
+                        groups={safeUnresolvedGroups}
+                        chapterLabelKey="novel.foreshadowing.plantedAt"
+                        openChapterKey="novel.foreshadowing.openPlanted"
+                        saving={saving}
+                        editingItemId={formMode?.kind === "edit" ? formMode.itemId : null}
+                        existingItems={allItems}
+                        onOpenChapter={(chapter) => void handleOpenChapter(chapter)}
+                        onStartEdit={(item) => {
+                          setSaveError(null)
+                          setFormMode({ kind: "edit", itemId: item.id })
+                        }}
+                        onCancelEdit={() => setFormMode(null)}
+                        onSubmitEdit={handleEditSubmit}
+                        onResolve={handleResolveItem}
+                        onAbandon={handleAbandonItem}
+                        onDelete={handleDeleteItem}
+                      />
                     )}
 
                     {showResolved && resolved.length > 0 && (
-                      <div>
-                        <h3 className="mb-2 text-xs font-semibold text-success-foreground">
-                          {t("novel.foreshadowing.resolved")} ({resolved.length})
-                        </h3>
-                        <div className="space-y-3">
-                          {safeResolvedGroups?.map((group) => {
-                            const groupItems = Array.isArray(group.items) ? group.items : undefined
-                            return (
-                              <div key={group.chapter ?? "?"} className="space-y-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (typeof group.chapter === "number") {
-                                      void handleOpenChapter(group.chapter)
-                                    }
-                                  }}
-                                  aria-label={t("novel.foreshadowing.resolvedAt", {
-                                    chapter: group.chapter ?? "?",
-                                  })}
-                                  title={
-                                    typeof group.chapter === "number"
-                                      ? t("novel.foreshadowing.openResolved", {
-                                          num: group.chapter,
-                                          defaultValue: `打开第${group.chapter}章`,
-                                        })
-                                      : undefined
-                                  }
-                                  className="border-0 bg-transparent p-0 text-left text-xs text-muted-foreground hover:underline"
-                                >
-                                  {t("novel.foreshadowing.resolvedAt", {
-                                    chapter: group.chapter ?? "?",
-                                  })}
-                                </button>
-                                {groupItems?.map((f) => (
-                                  <ForeshadowingCard
-                                    key={f.id}
-                                    item={f}
-                                    saving={saving}
-                                    isEditing={formMode?.kind === "edit" && formMode.itemId === f.id}
-                                    existingItems={allItems}
-                                    initialEditDraft={foreshadowingToFormDraft(f)}
-                                    onStartEdit={(item) => {
-                                      setSaveError(null)
-                                      setFormMode({ kind: "edit", itemId: item.id })
-                                    }}
-                                    onCancelEdit={() => setFormMode(null)}
-                                    onSubmitEdit={handleEditSubmit}
-                                    onResolve={handleResolveItem}
-                                    onAbandon={handleAbandonItem}
-                                    onDelete={handleDeleteItem}
-                                  />
-                                ))}
-                              </div>
-                            )
-                          })}
-                        </div>
-                      </div>
+                      <ForeshadowingStatusSection
+                        title={t("novel.foreshadowing.resolved")}
+                        headingClassName="text-success-foreground"
+                        count={resolved.length}
+                        groups={safeResolvedGroups}
+                        chapterLabelKey="novel.foreshadowing.resolvedAt"
+                        openChapterKey="novel.foreshadowing.openResolved"
+                        saving={saving}
+                        editingItemId={formMode?.kind === "edit" ? formMode.itemId : null}
+                        existingItems={allItems}
+                        onOpenChapter={(chapter) => void handleOpenChapter(chapter)}
+                        onStartEdit={(item) => {
+                          setSaveError(null)
+                          setFormMode({ kind: "edit", itemId: item.id })
+                        }}
+                        onCancelEdit={() => setFormMode(null)}
+                        onSubmitEdit={handleEditSubmit}
+                        onResolve={handleResolveItem}
+                        onAbandon={handleAbandonItem}
+                        onDelete={handleDeleteItem}
+                      />
                     )}
 
                     {showAbandoned && abandoned.length > 0 && (
-                      <div data-testid="foreshadowing-abandoned-section">
-                        <h3 className="mb-2 text-xs font-semibold text-muted-foreground">
-                          {t("novel.foreshadowing.abandoned")} ({abandoned.length})
-                        </h3>
-                        <div className="space-y-3">
-                          {safeAbandonedGroups?.map((group) => {
-                            const groupItems = Array.isArray(group.items) ? group.items : undefined
-                            return (
-                              <div key={group.chapter ?? "?"} className="space-y-2">
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    if (typeof group.chapter === "number") {
-                                      void handleOpenChapter(group.chapter)
-                                    }
-                                  }}
-                                  aria-label={t("novel.foreshadowing.plantedAt", {
-                                    chapter: group.chapter ?? "?",
-                                  })}
-                                  title={
-                                    typeof group.chapter === "number"
-                                      ? t("novel.foreshadowing.openPlanted", {
-                                          num: group.chapter,
-                                          defaultValue: `打开第${group.chapter}章`,
-                                        })
-                                      : undefined
-                                  }
-                                  className="border-0 bg-transparent p-0 text-left text-xs text-muted-foreground hover:underline"
-                                >
-                                  {t("novel.foreshadowing.plantedAt", {
-                                    chapter: group.chapter ?? "?",
-                                  })}
-                                </button>
-                                {groupItems?.map((f) => (
-                                  <ForeshadowingCard
-                                    key={f.id}
-                                    item={f}
-                                    saving={saving}
-                                    isEditing={formMode?.kind === "edit" && formMode.itemId === f.id}
-                                    existingItems={allItems}
-                                    initialEditDraft={foreshadowingToFormDraft(f)}
-                                    onStartEdit={(item) => {
-                                      setSaveError(null)
-                                      setFormMode({ kind: "edit", itemId: item.id })
-                                    }}
-                                    onCancelEdit={() => setFormMode(null)}
-                                    onSubmitEdit={handleEditSubmit}
-                                    onResolve={handleResolveItem}
-                                    onAbandon={handleAbandonItem}
-                                    onDelete={handleDeleteItem}
-                                  />
-                                ))}
-                              </div>
-                            )
-                          })}
-                        </div>
-                      </div>
+                      <ForeshadowingStatusSection
+                        title={t("novel.foreshadowing.abandoned")}
+                        headingClassName="text-muted-foreground"
+                        count={abandoned.length}
+                        groups={safeAbandonedGroups}
+                        chapterLabelKey="novel.foreshadowing.plantedAt"
+                        openChapterKey="novel.foreshadowing.openPlanted"
+                        sectionTestId="foreshadowing-abandoned-section"
+                        saving={saving}
+                        editingItemId={formMode?.kind === "edit" ? formMode.itemId : null}
+                        existingItems={allItems}
+                        onOpenChapter={(chapter) => void handleOpenChapter(chapter)}
+                        onStartEdit={(item) => {
+                          setSaveError(null)
+                          setFormMode({ kind: "edit", itemId: item.id })
+                        }}
+                        onCancelEdit={() => setFormMode(null)}
+                        onSubmitEdit={handleEditSubmit}
+                        onResolve={handleResolveItem}
+                        onAbandon={handleAbandonItem}
+                        onDelete={handleDeleteItem}
+                      />
                     )}
                   </>
                 )}

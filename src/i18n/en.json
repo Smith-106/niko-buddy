@@ -2221,6 +2221,7 @@
         "writerPluginInstallGlobalBtn": "Install Global Plugin (Disabled)",
         "writerPluginInstallingGlobal": "Installing...",
         "writerPluginGlobalSuccess": "Installed disabled global plugin at {{path}}. Enable: {{enableCmd}}; disable: {{disableCmd}}.",
+        "sessionGeneration": "Gen #{{generation}}",
         "trustedRootsTitle": "Trusted workspace roots",
         "trustedRootsHint": "External agents and opt-in MainControl lifecycle tools (project.create / project.open / project.switch) may only create, open, or switch projects inside these directories. Leave empty to stay fail-closed.",
         "trustedRootsInputPlaceholder": "Enter an absolute directory path, e.g. D:/Novels or /Users/alice/Novels",

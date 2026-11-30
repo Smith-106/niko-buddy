@@ -22,6 +22,7 @@ import {
 import {
   FORESHADOWING_GANTT_MAX_ROWS,
   computeForeshadowingGanttStats,
+  foreshadowingToFormDraft,
   getForeshadowingGanttBar,
   safeArray,
   validateAndNormalizeForeshadowingDraft,
@@ -658,6 +659,109 @@ export function ForeshadowingCard({
           />
         </div>
       ) : null}
+    </div>
+  )
+}
+
+export interface ForeshadowingChapterGroup {
+  chapter: number | undefined
+  items: Foreshadowing[]
+}
+
+export interface ForeshadowingStatusSectionProps {
+  title: string
+  headingClassName: string
+  count: number
+  groups: readonly ForeshadowingChapterGroup[] | undefined
+  chapterLabelKey: string
+  openChapterKey: string
+  sectionTestId?: string
+  saving: boolean
+  editingItemId: string | null
+  existingItems: Foreshadowing[]
+  onOpenChapter: (chapter: number) => void
+  onStartEdit: (item: Foreshadowing) => void
+  onCancelEdit: () => void
+  onSubmitEdit: (id: string, draft: ForeshadowingFormDraft) => Promise<boolean>
+  onResolve: (id: string) => Promise<void>
+  onAbandon: (id: string) => Promise<void>
+  onDelete: (id: string) => Promise<void>
+}
+
+export function ForeshadowingStatusSection({
+  title,
+  headingClassName,
+  count,
+  groups,
+  chapterLabelKey,
+  openChapterKey,
+  sectionTestId,
+  saving,
+  editingItemId,
+  existingItems,
+  onOpenChapter,
+  onStartEdit,
+  onCancelEdit,
+  onSubmitEdit,
+  onResolve,
+  onAbandon,
+  onDelete,
+}: ForeshadowingStatusSectionProps) {
+  const { t } = useTranslation()
+  return (
+    <div data-testid={sectionTestId}>
+      <h3 className={`mb-2 text-xs font-semibold ${headingClassName}`}>
+        {title} ({count})
+      </h3>
+      <div className="space-y-3">
+        {groups?.map((group) => {
+          const groupItems = Array.isArray(group.items) ? group.items : undefined
+          return (
+            <div key={group.chapter ?? "?"} className="space-y-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (typeof group.chapter === "number") {
+                    onOpenChapter(group.chapter)
+                  }
+                }}
+                aria-label={t(chapterLabelKey, {
+                  chapter: group.chapter ?? "?",
+                })}
+                title={
+                  typeof group.chapter === "number"
+                    ? t(openChapterKey, {
+                        num: group.chapter,
+                        defaultValue: `打开第${group.chapter}章`,
+                      })
+                    : undefined
+                }
+                className="border-0 bg-transparent p-0 text-left text-xs text-muted-foreground hover:underline"
+              >
+                {t(chapterLabelKey, {
+                  chapter: group.chapter ?? "?",
+                })}
+              </button>
+              {groupItems?.map((f) => (
+                <ForeshadowingCard
+                  key={f.id}
+                  item={f}
+                  saving={saving}
+                  isEditing={editingItemId === f.id}
+                  existingItems={existingItems}
+                  initialEditDraft={foreshadowingToFormDraft(f)}
+                  onStartEdit={onStartEdit}
+                  onCancelEdit={onCancelEdit}
+                  onSubmitEdit={onSubmitEdit}
+                  onResolve={onResolve}
+                  onAbandon={onAbandon}
+                  onDelete={onDelete}
+                />
+              ))}
+            </div>
+          )
+        })}
+      </div>
     </div>
   )
 }

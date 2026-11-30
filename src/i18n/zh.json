@@ -1585,6 +1585,7 @@
         "writerPluginInstallGlobalBtn": "安装全局禁用版插件",
         "writerPluginInstallingGlobal": "安装中…",
         "writerPluginGlobalSuccess": "已安装全局禁用版插件至 {{path}}。启用：{{enableCmd}}；停用：{{disableCmd}}。",
+        "sessionGeneration": "代际 #{{generation}}",
         "trustedRootsTitle": "受信任工作区根目录",
         "trustedRootsHint": "仅允许外部 Agent 与主动开启的 MainControl 项目生命周期工具（project.create / project.open / project.switch）在这些目录内新建、打开或切换项目。留空时默认拒绝所有路径。",
         "trustedRootsInputPlaceholder": "输入绝对目录路径，例如 D:/Novels 或 /Users/alice/Novels",
