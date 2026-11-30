@@ -5,8 +5,22 @@
 // P1 #69 刚做过检索主链收敛 —— 本模块只收尚未切片的策略叶，不碰孪生体。
 
 import kbRoutingViewRaw from "./kb/kb-routing-view.generated.json"
-import { z } from "zod"
-import { tokenizeForBm25 } from "./bm25-ranking"
+import {
+  assertNoTechLeak,
+  loadKbCollectionCounts as loadKbCollectionCountsPure,
+  loadKbRoutingMatrix as loadKbRoutingMatrixPure,
+  loadKbRoutingViewBuiltFrom as loadKbRoutingViewBuiltFromPure,
+  retrieveKbReferences as retrieveKbReferencesPure,
+  routeByQueryIntent as routeByQueryIntentPure,
+  tokensForKbMatch,
+} from "./kb-routing-pure"
+import type {
+  KbGap,
+  KbReferenceEntryPure,
+  KbRoutingMatrix,
+  RetrieveKbReferencesParams,
+  RetrieveKbReferencesResult,
+} from "./kb-routing-pure"
 import {
   SOURCE_RRF_K_DEFAULT,
   SOURCE_WEIGHTS,
@@ -69,31 +83,30 @@ export function filterAuthoritative(items: NovelSearchResult[]): NovelSearchResu
 /** P1-IMP-06: 共享 KB-VIEW（trust 映射 / 路由矩阵读取）*/
 export const kbRoutingView = kbRoutingViewRaw as unknown
 
-/**
- * E-02 (C-6, DA-09): 路由矩阵消费 — MUST 从 JSON 读路由, 不得硬编码。
- * 静态 JSON import (构建期绑定, Vite resolveJsonModule), zod 形状校验。
- * 只读 `routing.agent` (写作 Agent 面, E-01 已保证无 tech)。
- */
-const KB_ROUTING_AGENT_SCHEMA = z.record(
-  z.string(),
-  z.array(z.string()),
-)
-
-/** P1-IMP-08: collection → 条目数（空收藏判定唯一口径，替代数组长度）。 */
-const KB_COLLECTION_COUNTS_SCHEMA = z.record(z.string(), z.number())
-
-export interface KbRoutingMatrix {
-  /** intent → collection allowlist (routing.agent, 写作 Agent 面零 tech)。 */
-  agent: Record<string, string[]>
+export {
+  assertNoTechLeak,
+  loadKbCollectionCountsPure,
+  loadKbRoutingMatrixPure,
+  loadKbRoutingViewBuiltFromPure,
+  retrieveKbReferencesPure,
+  routeByQueryIntentPure,
+  tokensForKbMatch,
+}
+export type {
+  KbGap,
+  KbReferenceEntryPure,
+  KbRoutingMatrix,
+  RetrieveKbReferencesParams,
+  RetrieveKbReferencesResult,
 }
 
+/**
+ * E-02 (C-6, DA-09): 路由矩阵消费 — MUST 从 JSON 读路由, 不得硬编码。
+ * 静态 JSON import (构建期绑定, Vite resolveJsonModule), 校验与纯逻辑委托至 kb-routing-pure.ts。
+ * 只读 `routing.agent` (写作 Agent 面, E-01 已保证无 tech)。
+ */
 export function loadKbRoutingMatrix(): KbRoutingMatrix {
-  const raw = (kbRoutingView as { routing?: { agent?: unknown } }).routing?.agent
-  if (raw === undefined) {
-    throw new Error("REFERENCE-KB-VIEW.json 缺少 routing.agent (E-01 产物缺失或 schema 变更)")
-  }
-  const parsed = KB_ROUTING_AGENT_SCHEMA.parse(raw)
-  return { agent: parsed }
+  return loadKbRoutingMatrixPure(kbRoutingView)
 }
 
 /**
@@ -102,14 +115,7 @@ export function loadKbRoutingMatrix(): KbRoutingMatrix {
  * 不静默按旧视图检索（对齐 assertNoTechLeak 模式）。
  */
 export function loadKbRoutingViewBuiltFrom(): string {
-  const raw = (kbRoutingView as { builtFrom?: unknown }).builtFrom
-  if (typeof raw !== "string" || raw.length === 0) {
-    throw new Error(
-      "kb-routing-view.generated.json 缺少 builtFrom (P1-IMP-08 新鲜度断言失败 — " +
-        "重跑 node scripts/sync-kb-view-to-niko-buddy.mjs 并重新入 git)",
-    )
-  }
-  return raw
+  return loadKbRoutingViewBuiltFromPure(kbRoutingView)
 }
 
 /**
@@ -117,20 +123,7 @@ export function loadKbRoutingViewBuiltFrom(): string {
  * collections 全量数组，`collections[c].length` 在缺字段时会恒为 0 而误阻断全部路由。
  */
 export function loadKbCollectionCounts(): Record<string, number> {
-  const raw = (kbRoutingView as { collectionCounts?: unknown }).collectionCounts
-  if (raw === undefined) {
-    throw new Error(
-      "kb-routing-view.generated.json 缺少 collectionCounts (P1-IMP-08 消费面 schema 变更)",
-    )
-  }
-  return KB_COLLECTION_COUNTS_SCHEMA.parse(raw)
-}
-
-/** E-02 (C-6): 空收藏显式报缺 — 不静默、不用 tech 冒充 (DA-06)。 */
-export interface KbGap {
-  collection: string
-  impactedIntents: string[]
-  message: string
+  return loadKbCollectionCountsPure(kbRoutingView)
 }
 
 /**
@@ -143,68 +136,7 @@ export function routeByQueryIntent(intent: string): {
   gaps: KbGap[]
   blocked: string[]
 } {
-  const matrix = loadKbRoutingMatrix()
-  // P1-IMP-08: 新鲜度断言前置（缺 builtFrom 即抛，不带着旧视图继续路由）。
-  loadKbRoutingViewBuiltFrom()
-  const counts = loadKbCollectionCounts()
-  const allowlist = matrix.agent[intent] ?? []
-  // P1-IMP-13 (A1a / P1-N2 缺口修复): assertNoTechLeak 常驻调用 — routing 面
-  // tech 零出现（K-11 安全不变量：routing.agent 不得路由到 tech 收藏）。
-  // 命中即 fail-loud，不静默按旧视图检索。
-  assertNoTechLeak(allowlist.map((collection) => ({ collection })))
-  const collections: string[] = []
-  const gaps: KbGap[] = []
-  const blocked: string[] = []
-  for (const collection of allowlist) {
-    const count = counts[collection] ?? 0
-    if (count === 0) {
-      gaps.push({
-        collection,
-        impactedIntents: [intent],
-        message: `【收藏缺失】意图「${intent}」路由面缺 ${collection} 收藏 (0 条), 已阻断该收藏检索, 禁止用 tech 工具仓冒充`,
-      })
-      blocked.push(collection)
-      continue
-    }
-    collections.push(collection)
-  }
-  return { collections, gaps, blocked }
-}
-
-/**
- * E-02 (C-6): tech 隔离运行时断言 — 命中 tech/blocked 名即抛错 (fail-loud,
- * 对齐 assertNoHandleLeak 模式)。Fixed 轴: tech_visible_to_agent MUST NOT
- * 运行时关闭 (ARC-06 三不变量)。
- */
-export function assertNoTechLeak(items: readonly unknown[]): void {
-  for (const item of items) {
-    const obj = (typeof item === "object" && item !== null ? item : {}) as Record<string, unknown>
-    if (obj["collection"] === "tech" || obj["trust"] === "blocked") {
-      throw new Error(
-        `tech 隔离断言失败: 检索结果含 ${obj["collection"] ?? "?"} (trust=${obj["trust"] ?? "?"}) — ` +
-        `写作 Agent 检索面 tech 零出现是安全不变量 (K-11)`,
-      )
-    }
-  }
-}
-
-/**
- * P1-IMP-17 通道 B 关键词 token 化（三模型共识 F1）：复用 tokenizeForBm25
- * （零依赖 CJK bigram + ASCII 词元）替代 split(/\s+/)——中文无空格 query
- * 不再成单巨型 token。去重后丢弃单字符 token（CJK unigram 防单字误命中
- * hay，与既有 ≥2 过滤同语义），超 cap 截断控预算。纯函数零 LLM。
- */
-export function tokensForKbMatch(query: string, cap = 32): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const t of tokenizeForBm25(query)) {
-    if (t.length < 2) continue
-    if (seen.has(t)) continue
-    seen.add(t)
-    out.push(t)
-    if (out.length >= cap) break
-  }
-  return out
+  return routeByQueryIntentPure(kbRoutingView, intent)
 }
 
 // ============================================================================

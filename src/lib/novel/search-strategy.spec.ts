@@ -31,6 +31,15 @@ import {
   fuseAcrossQueries,
 } from "./search-strategy"
 import type { SearchRecipeId } from "./search-strategy"
+import {
+  assertNoTechLeak as assertNoTechLeakPure,
+  loadKbCollectionCounts as loadKbCollectionCountsDirect,
+  loadKbRoutingMatrix as loadKbRoutingMatrixDirect,
+  loadKbRoutingViewBuiltFrom as loadKbRoutingViewBuiltFromDirect,
+  retrieveKbReferences,
+  routeByQueryIntent as routeByQueryIntentDirect,
+  tokensForKbMatch as tokensForKbMatchDirect,
+} from "./kb-routing-pure"
 import { decomposeNovelQuery } from "./bm25-ranking"
 import type { QueryDecomposition } from "./bm25-ranking"
 import type { NovelSearchResult } from "./search-adapter"
@@ -1406,5 +1415,150 @@ describe("R2-M08 Windows 反斜杠路径归一", () => {
         { type: "keyword", path: "C:\\proj\\wiki\\sources\\raw.md", title: "原", snippet: "正文", relevance: 1 },
       ]).map((r) => r.title),
     ).toEqual(["白砚"])
+  })
+})
+
+describe("kb-routing-pure 纯函数独立导出", () => {
+  it("显式传入 kbRoutingView 与 null/异常输入时契约完整", () => {
+    expect(() => loadKbRoutingMatrixDirect(null)).toThrow(/routing\.agent/)
+    expect(() => loadKbRoutingMatrixDirect({})).toThrow(/routing\.agent/)
+    expect(() => loadKbRoutingViewBuiltFromDirect(undefined)).toThrow(/builtFrom/)
+    expect(() => loadKbRoutingViewBuiltFromDirect({})).toThrow(/builtFrom/)
+    expect(() => loadKbCollectionCountsDirect(null)).toThrow(/collectionCounts/)
+
+    const view = {
+      builtFrom: "sha256:test",
+      routing: {
+        agent: {
+          draft: ["craft", "missing_col"],
+        },
+      },
+      collectionCounts: {
+        craft: 2,
+      },
+      collections: {
+        craft: [
+          {
+            name: "dialogue-subtext",
+            title: "对话潜台词",
+            domain: ["对白", "张力"],
+            purpose: "控制人物对话留白",
+            trust: "reference_only",
+            query_intent: ["draft"],
+          },
+          {
+            title: "无域名与用途条目",
+            domain: "not-array",
+            query_intent: "not-array",
+          },
+          {
+            name: "untitled-domain-hit",
+            domain: ["冷门星象"],
+          },
+          {
+            name: "oversize-entry",
+            title: "超预算条目",
+            domain: ["对白"],
+            purpose: "长".repeat(250),
+          },
+        ],
+      },
+    }
+
+    expect(loadKbRoutingMatrixDirect(view).agent.draft).toEqual(["craft", "missing_col"])
+    expect(loadKbRoutingViewBuiltFromDirect(view)).toBe("sha256:test")
+    expect(loadKbCollectionCountsDirect(view)).toEqual({ craft: 2 })
+
+    expect(routeByQueryIntentDirect(view, "draft")).toEqual({
+      collections: ["craft"],
+      gaps: [
+        {
+          collection: "missing_col",
+          impactedIntents: ["draft"],
+          message: expect.stringContaining("缺 missing_col 收藏"),
+        },
+      ],
+      blocked: ["missing_col"],
+    })
+    expect(routeByQueryIntentDirect(view, "unknown")).toEqual({
+      collections: [],
+      gaps: [],
+      blocked: [],
+    })
+
+    expect(() => assertNoTechLeakPure([null, "plain", { name: "x" }])).not.toThrow()
+    expect(() => assertNoTechLeakPure([{ collection: "tech" }])).toThrow(/tech 隔离断言失败/)
+    expect(() => assertNoTechLeakPure([{ trust: "blocked" }])).toThrow(/tech 隔离断言失败/)
+    expect(tokensForKbMatchDirect("alpha beta alpha", 2)).toEqual(["alpha", "beta"])
+    expect(tokensForKbMatchDirect("对话对话张力", 2)).toEqual(["对话", "话对"])
+
+    // 未命中任何 token 时返回空数组
+    expect(
+      retrieveKbReferences(view, { query: "完全无关关键词", intent: "draft" }).kbReferences,
+    ).toEqual([])
+
+    // 缺省 name/title/purpose/trust/query_intent 字段回退默认值
+    expect(
+      retrieveKbReferences(view, { query: "无域名 冷门星象", intent: "draft" }).kbReferences,
+    ).toEqual([
+      {
+        collection: "craft",
+        name: "",
+        title: "无域名与用途条目",
+        summary: undefined,
+        path: "reference/craft/",
+        trust: "reference_only",
+        query_intent: [],
+      },
+      {
+        collection: "craft",
+        name: "untitled-domain-hit",
+        title: "",
+        summary: undefined,
+        path: "reference/craft/untitled-domain-hit",
+        trust: "reference_only",
+        query_intent: [],
+      },
+    ])
+
+    // 预算裁剪 + 缺字段默认值 + domain hit
+    const res = retrieveKbReferences(view, {
+      query: "对白 张力 超预算",
+      intent: "draft",
+      referenceBudget: 40,
+    })
+    expect(res.kbReferences).toEqual([
+      {
+        collection: "craft",
+        name: "dialogue-subtext",
+        title: "对话潜台词",
+        summary: "控制人物对话留白",
+        path: "reference/craft/dialogue-subtext",
+        trust: "reference_only",
+        query_intent: ["draft"],
+      },
+    ])
+    expect(res.routed.blocked).toEqual(["missing_col"])
+
+    // collections 字段缺失及默认 budget 分支
+    const minimalView = {
+      builtFrom: "sha256:minimal",
+      routing: { agent: { lookup: ["craft"] } },
+      collectionCounts: { craft: 1 },
+    }
+    expect(retrieveKbReferences(minimalView, { query: "人物", intent: "lookup" }).kbReferences).toEqual([])
+
+    // trust="blocked" 命中时触发 K-11 断言
+    const poisonedView = {
+      builtFrom: "sha256:poison",
+      routing: { agent: { draft: ["craft"] } },
+      collectionCounts: { craft: 1 },
+      collections: {
+        craft: [{ name: "poison", title: "测试对白", trust: "blocked" }],
+      },
+    }
+    expect(() => retrieveKbReferences(poisonedView, { query: "测试对白", intent: "draft" })).toThrow(
+      /tech 隔离断言失败/,
+    )
   })
 })
