@@ -16,10 +16,11 @@ import type { Tool } from "@/lib/agent/types"
 import {
   hasUnsafeEncodedPathTokens,
   isAbsolutePath,
+  isFilesystemRootPath,
   isPathInside,
   normalizeLexicalPath,
-  normalizePath,
 } from "@/lib/path-utils"
+import { activateProjectLifecycle } from "@/lib/project-activation"
 import type { WikiProject } from "@/types/wiki"
 import { toErrorMessage } from "@/lib/utils"
 import { formatMainControlMcpOutput } from "./main-control-mcp-tools"
@@ -52,18 +53,6 @@ export interface MainControlProjectToolDeps {
 
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 const RESERVED_NAME_CHAR_RE = /[<>:"|?*]/
-
-function isFilesystemRootPath(normalizedLexical: string): boolean {
-  if (normalizedLexical === "/") return true
-  // Windows 盘符根目录：C:/
-  if (/^[A-Za-z]:\/?$/.test(normalizedLexical)) return true
-  // Verbatim Windows 盘符根目录：//?/C:/
-  if (/^\/\/\?\/[A-Za-z]:\/?$/.test(normalizedLexical)) return true
-  // UNC 服务器或共享根目录：//server 或 //server/share 或 //?/UNC/server/share
-  if (/^\/\/[^/]+(?:\/[^/]+)?\/?$/.test(normalizedLexical)) return true
-  if (/^\/\/\?\/UNC\/[^/]+\/[^/]+\/?$/i.test(normalizedLexical)) return true
-  return false
-}
 
 function assertSafeProjectName(rawName: unknown): string {
   if (typeof rawName !== "string") {
@@ -188,51 +177,13 @@ async function defaultActivateProject(params: {
   project: WikiProject
   mode: "create" | "open" | "switch"
 }): Promise<ProjectLifecycleActivationResult> {
-  const targetPath = normalizePath(params.project.path)
-  const { useWikiStore } = await import("@/stores/wiki-store")
-  const currentProject = useWikiStore.getState().project
-  if (currentProject && normalizePath(currentProject.path) !== targetPath) {
-    await import("@/lib/scheduled-import")
-      .then(({ stopScheduledImport }) => stopScheduledImport())
-      .catch(() => {})
-    await import("@/lib/project-store")
-      .then(({ saveScheduledImportConfig }) =>
-        saveScheduledImportConfig(
-          currentProject.path,
-          useWikiStore.getState().scheduledImportConfig,
-        ),
-      )
-      .catch(() => {})
-    await import("@/lib/project-owner")
-      .then(({ releaseProjectOwnership }) => releaseProjectOwnership(currentProject.path))
-      .catch(() => {})
-  }
-
-  const { claimProjectOwnership } = await import("@/lib/project-owner")
-  const claim = await claimProjectOwnership(targetPath)
-  if (!claim.ok && claim.conflict && claim.occupant) {
-    throw new Error(
-      `项目正被「${claim.occupant.app}」占用（${new Date(claim.occupant.startedAt).toLocaleTimeString()} 起），已拒绝激活切换`,
-    )
-  }
-
-  const { hydrateProjectOnOpen } = await import("@/lib/composition-root")
-  const normalizedProject: WikiProject = {
+  return activateProjectLifecycle({
+    path: params.project.path,
     id: params.project.id,
     name: params.project.name,
-    path: targetPath,
-  }
-  await hydrateProjectOnOpen(
-    normalizedProject,
-    params.mode === "create" ? { fromCreate: true } : undefined,
-  )
-
-  return {
-    projectPath: normalizedProject.path,
-    projectId: normalizedProject.id,
-    name: normalizedProject.name,
     mode: params.mode,
-  }
+    ownershipConflictVerb: "激活切换",
+  })
 }
 
 function createOpenOrSwitchTool(

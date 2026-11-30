@@ -307,3 +307,50 @@ export function isPathInside(child: string, parent: string): boolean {
   }
   return true
 }
+
+/**
+ * Determine whether `a` and `b` represent lexically identical paths.
+ * Windows drives and UNC shares ignore ASCII case; POSIX and relative paths remain case-sensitive.
+ */
+export function arePathsEqual(a: string, b: string): boolean {
+  const parsedA = parseLexicalPath(a)
+  const parsedB = parseLexicalPath(b)
+  if (!parsedA || !parsedB) return false
+  if (
+    parsedA.kind !== parsedB.kind ||
+    parsedA.root !== parsedB.root ||
+    parsedA.segments.length !== parsedB.segments.length
+  ) {
+    return false
+  }
+  const caseInsensitive =
+    parsedA.kind === "windows-drive" || parsedA.kind === "unc"
+  for (let i = 0; i < parsedA.segments.length; i += 1) {
+    const segA = parsedA.segments[i]!
+    const segB = parsedB.segments[i]!
+    if (caseInsensitive) {
+      if (segA.toLowerCase() !== segB.toLowerCase()) return false
+    } else if (segA !== segB) {
+      return false
+    }
+  }
+  return true
+}
+
+/**
+ * Determine whether a path resolves to a filesystem / drive / UNC share root
+ * rather than a concrete project directory inside one.
+ */
+export function isFilesystemRootPath(rawPath: string): boolean {
+  if (typeof rawPath !== "string") return false
+  const trimmed = rawPath.trim()
+  if (!trimmed) return false
+  const normalized = normalizeLexicalPath(trimmed)
+  if (!normalized) return false
+  if (normalized === "/") return true
+  if (/^[A-Za-z]:\/?$/.test(normalized)) return true
+  if (/^\/\/\?\/[A-Za-z]:\/?$/.test(normalized)) return true
+  if (/^\/\/[^/]+(?:\/[^/]+)?\/?$/.test(normalized)) return true
+  if (/^\/\/\?\/UNC\/[^/]+\/[^/]+\/?$/i.test(normalized)) return true
+  return false
+}

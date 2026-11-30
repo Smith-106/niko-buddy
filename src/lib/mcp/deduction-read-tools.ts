@@ -12,6 +12,7 @@ import {
   isPathInside,
   normalizeLexicalPath,
 } from "@/lib/path-utils"
+import { toErrorMessage } from "@/lib/utils"
 import type { FileNode } from "@/types/wiki"
 
 export const DEDUCTION_SIMULATIONS_SUBDIR = ".niko-buddy/simulations" as const
@@ -488,7 +489,7 @@ export async function listSimulations(
     }
     tree = await listDir(simRoot, { maxDepth: 10 })
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
+    const msg = toErrorMessage(err)
     if (MISSING_PATH_ERROR_RE.test(msg)) {
       exists = false
       tree = []
@@ -568,11 +569,11 @@ export async function readSimulation(
   try {
     raw = await readText(resolved.resolvedAbs)
   } catch (err) {
-    const msg = err instanceof Error ? err.message : String(err)
+    const msg = toErrorMessage(err)
     if (MISSING_PATH_ERROR_RE.test(msg)) {
       throw new Error(`Simulation file not found: ${resolved.relativePath}`)
     }
-    throw new Error(`Failed to read simulation file: ${resolved.relativePath}`)
+    throw new Error(`Failed to read simulation file: ${resolved.relativePath} (${msg})`)
   }
 
   const totalChars = raw.length

@@ -31,6 +31,7 @@ import type { CanonEdgeFilter, CanonEdgeKind, CanonFact } from "./canon-graph-cl
 import type { ChapterSnapshot } from "./chapter-ingest"
 import type { ProjectionStatusLedger } from "./projection-status-ledger"
 import {
+  arePathsEqual,
   hasUnsafeEncodedPathTokens,
   isAbsolutePath,
   normalizeLexicalPath,
@@ -830,10 +831,11 @@ function normalizeAndValidateStage2Root(
 }
 
 /**
- * 规范化并校验 Stage 2 写工具项目根路径（STD-W25-04）：
+ * 规范化并校验 Stage 2 写工具项目根路径（STD-W25-04 / STD-W3-05）：
  * - 统一正斜杠并裁剪首尾空白与尾部斜杠；
  * - 拦截空路径、控制字符、编码路径穿越、`.`/`..` 相对路径跃迁及非绝对路径；
- * - 当传入 `expectedProjectPath` 时，先同步归一化双方路径再执行大小写无关精确/子路径边界校验。
+ * - 当传入 `expectedProjectPath` 时，通过 `arePathsEqual` 执行 OS 感知精确路径等价校验
+ *   （Windows 盘符与 UNC 大小写无关，POSIX 大小写敏感，拒绝越权子路径与兄弟目录）。
  */
 export function assertStage2ProjectPath(
   projectPath: string,
@@ -847,9 +849,7 @@ export function assertStage2ProjectPath(
       toolName,
       "期望项目根路径",
     )
-    const lowerInput = cleanRoot.toLowerCase()
-    const lowerExpected = cleanExpected.toLowerCase()
-    if (lowerInput !== lowerExpected && !lowerInput.startsWith(`${lowerExpected}/`)) {
+    if (!arePathsEqual(cleanRoot, cleanExpected)) {
       throw new Error(`${toolName}: projectPath 超出受信任项目根目录范围`)
     }
   }

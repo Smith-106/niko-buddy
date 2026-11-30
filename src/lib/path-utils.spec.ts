@@ -14,12 +14,14 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 })
 
 import {
+  arePathsEqual,
   getFileName,
   getFileStem,
   getRelativePath,
   getUniqueOutlinePath,
   hasUnsafeEncodedPathTokens,
   isAbsolutePath,
+  isFilesystemRootPath,
   isPathInside,
   joinPath,
   normalizeLexicalPath,
@@ -173,5 +175,32 @@ describe("isPathInside / normalizeLexicalPath / hasUnsafeEncodedPathTokens", () 
     expect(hasUnsafeEncodedPathTokens("%c0%ae/secret")).toBe(true)
     expect(hasUnsafeEncodedPathTokens("50% done.md")).toBe(false)
     expect(hasUnsafeEncodedPathTokens("sub/%E7%AC%AC1%E7%AB%A0.md")).toBe(false)
+  })
+})
+
+describe("arePathsEqual / isFilesystemRootPath", () => {
+  it("matches trailing slashes and folds ASCII case only on Windows drives and UNC paths", () => {
+    expect(arePathsEqual("C:\\Users\\Niko\\Book\\", "c:/users/niko/book")).toBe(true)
+    expect(arePathsEqual("\\\\SERVER\\Share\\Demo\\", "//server/share/demo")).toBe(true)
+    expect(arePathsEqual("/proj/book/", "/proj/book")).toBe(true)
+    expect(arePathsEqual("/proj/Book", "/proj/book")).toBe(false)
+    expect(arePathsEqual("C:\\Users\\Niko\\Book\\sub", "c:/users/niko/book")).toBe(false)
+    expect(arePathsEqual("", "/proj/book")).toBe(false)
+    expect(arePathsEqual("/proj/../../etc", "/etc")).toBe(false)
+  })
+
+  it("identifies POSIX, Windows drive, verbatim, and UNC roots while allowing child dirs", () => {
+    expect(isFilesystemRootPath("/")).toBe(true)
+    expect(isFilesystemRootPath("C:\\")).toBe(true)
+    expect(isFilesystemRootPath("c:/")).toBe(true)
+    expect(isFilesystemRootPath("\\\\?\\C:\\")).toBe(true)
+    expect(isFilesystemRootPath("//server/share")).toBe(true)
+    expect(isFilesystemRootPath("\\\\?\\UNC\\server\\share")).toBe(true)
+
+    expect(isFilesystemRootPath("/novels")).toBe(false)
+    expect(isFilesystemRootPath("C:/novels")).toBe(false)
+    expect(isFilesystemRootPath("//server/share/novels")).toBe(false)
+    expect(isFilesystemRootPath("")).toBe(false)
+    expect(isFilesystemRootPath("   ")).toBe(false)
   })
 })

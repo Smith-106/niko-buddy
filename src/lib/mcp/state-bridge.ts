@@ -46,6 +46,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { activateProjectLifecycle } from "@/lib/project-activation"
 import {
   CHINESE_NOVEL_DE_AI_RULES,
   DE_AI_CATEGORIES,
@@ -481,52 +482,13 @@ async function defaultActivateProject(params: {
   name?: string
   mode: "create" | "open" | "switch"
 }): Promise<{ projectPath: string; projectId: string; name: string; mode: "create" | "open" | "switch" }> {
-  const targetPath = normalizePath(params.path)
-  if (!targetPath) {
-    throw new Error("op=project-activate 需要非空项目路径")
-  }
-
-  const currentProject = useWikiStore.getState().project
-  if (currentProject && normalizePath(currentProject.path) !== targetPath) {
-    await import("@/lib/scheduled-import")
-      .then(({ stopScheduledImport }) => stopScheduledImport())
-      .catch(() => {})
-    await import("@/lib/project-store")
-      .then(({ saveScheduledImportConfig }) =>
-        saveScheduledImportConfig(
-          currentProject.path,
-          useWikiStore.getState().scheduledImportConfig,
-        ),
-      )
-      .catch(() => {})
-    await import("@/lib/project-owner")
-      .then(({ releaseProjectOwnership }) => releaseProjectOwnership(currentProject.path))
-      .catch(() => {})
-  }
-
-  const { claimProjectOwnership } = await import("@/lib/project-owner")
-  const claim = await claimProjectOwnership(targetPath)
-  if (!claim.ok && claim.conflict && claim.occupant) {
-    throw new Error(
-      `项目正被「${claim.occupant.app}」占用（${new Date(claim.occupant.startedAt).toLocaleTimeString()} 起），已拒绝覆盖激活`,
-    )
-  }
-
-  const { ensureProjectId, upsertProjectInfo } = await import("@/lib/project-identity")
-  const { hydrateProjectOnOpen } = await import("@/lib/composition-root")
-  const projectId = await ensureProjectId(targetPath)
-  const fallbackName = targetPath.split("/").filter(Boolean).pop() ?? "Novel"
-  const projectName = params.name && params.name.trim() !== "" ? params.name.trim() : fallbackName
-  const project = { id: projectId, name: projectName, path: targetPath }
-  await upsertProjectInfo(project.id, project.path, project.name).catch(() => {})
-  await hydrateProjectOnOpen(project, params.mode === "create" ? { fromCreate: true } : undefined)
-
-  return {
-    projectPath: project.path,
-    projectId: project.id,
-    name: project.name,
+  return activateProjectLifecycle({
+    path: params.path,
+    name: params.name,
     mode: params.mode,
-  }
+    emptyPathError: "op=project-activate 需要非空项目路径",
+    ownershipConflictVerb: "覆盖激活",
+  })
 }
 
 /**

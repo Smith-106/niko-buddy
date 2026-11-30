@@ -7,7 +7,7 @@ import {
   getTrustedWorkspaceRoots,
   removeTrustedWorkspaceRoot,
 } from "@/commands/mcp-server"
-import { hasUnsafeEncodedPathTokens, isAbsolutePath, normalizeLexicalPath } from "@/lib/path-utils"
+import { hasUnsafeEncodedPathTokens, isAbsolutePath, isFilesystemRootPath, normalizeLexicalPath } from "@/lib/path-utils"
 import { pickDirectory } from "@/lib/platform"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -17,15 +17,6 @@ export interface ExternalControlTrustedRootsCardProps {
 }
 
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
-
-function isFilesystemRoot(normalizedLexical: string): boolean {
-  if (normalizedLexical === "/") return true
-  if (/^[A-Za-z]:\/?$/.test(normalizedLexical)) return true
-  if (/^\/\/\?\/[A-Za-z]:\/?$/.test(normalizedLexical)) return true
-  if (/^\/\/[^/]+(?:\/[^/]+)?\/?$/.test(normalizedLexical)) return true
-  if (/^\/\/\?\/UNC\/[^/]+\/[^/]+\/?$/i.test(normalizedLexical)) return true
-  return false
-}
 
 function validateCandidateRootInput(raw: string): "empty" | "invalid" | null {
   const trimmed = raw.trim()
@@ -39,7 +30,7 @@ function validateCandidateRootInput(raw: string): "empty" | "invalid" | null {
     return "invalid"
   }
   const normalized = normalizeLexicalPath(trimmed)
-  if (!normalized || isFilesystemRoot(normalized)) {
+  if (!normalized || isFilesystemRootPath(normalized)) {
     return "invalid"
   }
   return null

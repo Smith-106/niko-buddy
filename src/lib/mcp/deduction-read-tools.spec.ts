@@ -312,6 +312,15 @@ describe("readSimulation & SEC-4 sandboxing", () => {
     ).rejects.toThrow("Simulation file not found: frameworks/missing.md")
   })
 
+  it("propagates underlying non-missing read error message via toErrorMessage", async () => {
+    const readFileText = vi.fn(async () => {
+      throw "disk I/O permission denied"
+    })
+    await expect(
+      readSimulation(PROJECT, { relativePath: "frameworks/fw.md" }, { readFileText }),
+    ).rejects.toThrow("Failed to read simulation file: frameworks/fw.md (disk I/O permission denied)")
+  })
+
   it("blocks all SEC-4 traversal, encoding, prefix-spoofing, reserved, and extension attacks before touching readFileText", async () => {
     const readFileText = vi.fn(async () => "MUST_NOT_BE_READ")
     const attackPaths = [

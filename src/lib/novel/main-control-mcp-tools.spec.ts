@@ -4,6 +4,11 @@ import { resolve } from "node:path"
 import { describe, expect, it, vi } from "vitest"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import type { ProjectionStatusLedger } from "./projection-status-ledger"
+import type {
+  CompassUpdateResult,
+  DirectorCommitPhaseResult,
+  SubplotUpsertResult,
+} from "@/lib/mcp/planning-write-tools"
 import {
   MAIN_CONTROL_MCP_TOOL_NAMES,
   MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
@@ -15,6 +20,99 @@ import {
 } from "./main-control-mcp-tools"
 
 const PROJECT = "/proj/demo"
+const MOCK_PLANNING_META = {
+  llmCalls: 0 as const,
+  draftFirst: true as const,
+  formalChaptersMutated: false as const,
+}
+
+function makeDirectorCommitPhaseResult(
+  overrides: Partial<DirectorCommitPhaseResult> = {},
+): DirectorCommitPhaseResult {
+  const ideaInput = { title: "Demo", genre: "玄幻", coreConflict: "正邪对抗" }
+  return {
+    projectPath: PROJECT,
+    path: `${PROJECT}/.novel/director-pipeline.json`,
+    previousPhase: "idea",
+    currentPhase: "world",
+    advanced: true,
+    completed: false,
+    alreadyCompleted: false,
+    persisted: true,
+    blockedReason: null,
+    gap: null,
+    state: {
+      version: "1.0",
+      currentPhase: "world",
+      statuses: {
+        idea: "done",
+        world: "running",
+        character: "pending",
+        outline: "pending",
+        chapters: "pending",
+      },
+      retryCount: {},
+      lastUpdated: "2026-01-01T00:00:00.000Z",
+    },
+    ideaInput,
+    snapshot: {
+      idea: ideaInput,
+      worldComplete: false,
+      protagonistNamed: false,
+      antagonistNamed: false,
+      frameworkChosen: false,
+      volumesPlanned: false,
+      firstChapterReady: false,
+    },
+    meta: MOCK_PLANNING_META,
+    ...overrides,
+  }
+}
+
+function makeCompassUpdateResult(
+  overrides: Partial<CompassUpdateResult> = {},
+): CompassUpdateResult {
+  return {
+    projectPath: PROJECT,
+    path: `${PROJECT}/.novel/story-compass.json`,
+    compass: {
+      endingDirection: "",
+      openThreads: ["线索A"],
+      estimatedScale: "",
+      finalVolumeDeclared: false,
+      lastUpdated: "2026-01-01T00:00:00.000Z",
+    },
+    openThreadCount: 1,
+    addedThreads: [],
+    removedThreads: [],
+    meta: MOCK_PLANNING_META,
+    ...overrides,
+  }
+}
+
+function makeSubplotUpsertResult(
+  overrides: Partial<SubplotUpsertResult> = {},
+): SubplotUpsertResult {
+  return {
+    projectPath: PROJECT,
+    path: `${PROJECT}/.novel/subplot-board.json`,
+    action: "created",
+    item: {
+      id: "sp_1",
+      title: "药王谷旧怨",
+      status: "active",
+      startChapter: 1,
+      relatedCharacters: [],
+      summary: "",
+      progress: [],
+      notes: "",
+    },
+    totalCount: 1,
+    activeCount: 1,
+    meta: MOCK_PLANNING_META,
+    ...overrides,
+  }
+}
 
 function toolByName(tools: ReturnType<typeof createMainControlMcpTools>, name: string) {
   const tool = tools.find((t) => t.name === name)
@@ -493,13 +591,19 @@ describe("W2-3 & W3-03: MainControl 阶段 2 opt-in MCP 确认式写门面（cre
         "c:/users/niko/book/",
       ),
     ).toBe("C:/Users/Niko/Book")
-    expect(
+    expect(() =>
       assertStage2ProjectPath(
         "C:\\Users\\Niko\\Book\\sub\\",
         "subplot_upsert",
         "c:/users/niko/book",
       ),
-    ).toBe("C:/Users/Niko/Book/sub")
+    ).toThrow("超出")
+    expect(assertStage2ProjectPath("/proj/book/", "subplot_upsert", "/proj/book")).toBe(
+      "/proj/book",
+    )
+    expect(() =>
+      assertStage2ProjectPath("/proj/Book", "subplot_upsert", "/proj/book"),
+    ).toThrow("超出")
 
     expect(() => assertStage2ProjectPath("   ", "director_commit_phase")).toThrow("projectPath 不能为空")
     expect(() => assertStage2ProjectPath("relative/book", "director_commit_phase")).toThrow(
@@ -702,24 +806,9 @@ describe("W2-3 & W3-03: MainControl 阶段 2 opt-in MCP 确认式写门面（cre
       mode: "merge",
       path: `${PROJECT}/.novel/book-rules.json`,
     }) as any)
-    const runDirectorCommitPhase = vi.fn(async () => ({
-      projectPath: PROJECT,
-      path: `${PROJECT}/.novel/director-pipeline.json`,
-      previousPhase: "idea",
-      currentPhase: "world",
-      advanced: true,
-    }) as any)
-    const runCompassUpdate = vi.fn(async () => ({
-      projectPath: PROJECT,
-      path: `${PROJECT}/.novel/story-compass.json`,
-      openThreadCount: 1,
-    }) as any)
-    const runSubplotUpsert = vi.fn(async () => ({
-      projectPath: PROJECT,
-      path: `${PROJECT}/.novel/subplot-board.json`,
-      action: "created",
-      item: { id: "sp_1", title: "药王谷旧怨" },
-    }) as any)
+    const runDirectorCommitPhase = vi.fn(async () => makeDirectorCommitPhaseResult())
+    const runCompassUpdate = vi.fn(async () => makeCompassUpdateResult())
+    const runSubplotUpsert = vi.fn(async () => makeSubplotUpsertResult())
 
     const tools = createMainControlMcpWriteTools(`${PROJECT}/`, {
       runDirectorUpsertWorld,
@@ -877,18 +966,9 @@ describe("W2-3 & W3-03: MainControl 阶段 2 opt-in MCP 确认式写门面（cre
       mode: "merge",
       path: `${PROJECT}/.novel/book-rules.json`,
     }) as any)
-    const runDirectorCommitPhase = vi.fn(async () => ({
-      projectPath: PROJECT,
-      path: `${PROJECT}/.novel/director-pipeline.json`,
-    }) as any)
-    const runCompassUpdate = vi.fn(async () => ({
-      projectPath: PROJECT,
-      path: `${PROJECT}/.novel/story-compass.json`,
-    }) as any)
-    const runSubplotUpsert = vi.fn(async () => ({
-      projectPath: PROJECT,
-      path: `${PROJECT}/.novel/subplot-board.json`,
-    }) as any)
+    const runDirectorCommitPhase = vi.fn(async () => makeDirectorCommitPhaseResult())
+    const runCompassUpdate = vi.fn(async () => makeCompassUpdateResult())
+    const runSubplotUpsert = vi.fn(async () => makeSubplotUpsertResult())
 
     const tools = createMainControlMcpWriteTools(`${PROJECT}///`, {
       runDirectorUpsertWorld,

@@ -529,7 +529,7 @@ export function ChapterDraftDock({
       if (!guard.isCurrent(token)) return
       setInlineFeedback({
         tone: "error",
-        text: err instanceof Error ? err.message : toErrorMessage(err),
+        text: toErrorMessage(err),
       })
     } finally {
       if (guard.isCurrent(token)) setGenerating(false)
@@ -555,7 +555,7 @@ export function ChapterDraftDock({
       if (!guard.isCurrent(token)) return
       setInlineFeedback({
         tone: "error",
-        text: err instanceof Error ? err.message : toErrorMessage(err),
+        text: toErrorMessage(err),
       })
     } finally {
       if (guard.isCurrent(token)) setGatingId(null)
@@ -588,7 +588,7 @@ export function ChapterDraftDock({
       if (!guard.isCurrent(token)) return
       setInlineFeedback({
         tone: "error",
-        text: err instanceof Error ? err.message : toErrorMessage(err),
+        text: toErrorMessage(err),
       })
     } finally {
       if (guard.isCurrent(token)) setLocalBusyApprovalId(null)
@@ -613,7 +613,7 @@ export function ChapterDraftDock({
       if (!guard.isCurrent(token)) return
       setInlineFeedback({
         tone: "error",
-        text: err instanceof Error ? err.message : toErrorMessage(err),
+        text: toErrorMessage(err),
       })
     } finally {
       if (guard.isCurrent(token)) setLocalBusyApprovalId(null)
