@@ -39,8 +39,7 @@ fn push_unique_token(tokens: &mut Vec<String>, seen: &mut std::collections::Hash
     }
 }
 
-/// FTS 索引分词：对 CJK 连续串输出 unigram + bigram，对 ASCII/数字连续串输出小写词元。
-pub(crate) fn tokenize_fts_cjk(raw: &str) -> String {
+fn tokenize_fts_with_mode(raw: &str, emit_cjk_unigrams: bool, fallback_raw: bool) -> String {
     let mut tokens = Vec::new();
     let mut seen = std::collections::HashSet::new();
     let mut cjk_buf: Vec<char> = Vec::new();
@@ -52,8 +51,10 @@ pub(crate) fn tokenize_fts_cjk(raw: &str) -> String {
         if buf.is_empty() {
             return;
         }
-        for &ch in buf.iter() {
-            push_unique_token(out, seen, ch.to_string());
+        if emit_cjk_unigrams || buf.len() == 1 {
+            for &ch in buf.iter() {
+                push_unique_token(out, seen, ch.to_string());
+            }
         }
         for pair in buf.windows(2) {
             let mut bigram = String::with_capacity(pair[0].len_utf8() + pair[1].len_utf8());
@@ -87,63 +88,21 @@ pub(crate) fn tokenize_fts_cjk(raw: &str) -> String {
     flush_cjk(&mut cjk_buf, &mut tokens, &mut seen);
     flush_ascii(&mut ascii_buf, &mut tokens, &mut seen);
 
-    tokens.join(" ")
-}
-
-/// FTS 查询分词：长度 >= 2 的 CJK 连续串输出 bigram（保相邻精度），单字 CJK 输出 unigram，ASCII 输出小写词元。
-pub(crate) fn tokenize_fts_query(raw: &str) -> String {
-    let mut tokens = Vec::new();
-    let mut seen = std::collections::HashSet::new();
-    let mut cjk_buf: Vec<char> = Vec::new();
-    let mut ascii_buf = String::new();
-
-    let flush_cjk = |buf: &mut Vec<char>,
-                     out: &mut Vec<String>,
-                     seen: &mut std::collections::HashSet<String>| {
-        if buf.is_empty() {
-            return;
-        }
-        if buf.len() == 1 {
-            push_unique_token(out, seen, buf[0].to_string());
-        } else {
-            for pair in buf.windows(2) {
-                let mut bigram = String::with_capacity(pair[0].len_utf8() + pair[1].len_utf8());
-                bigram.push(pair[0]);
-                bigram.push(pair[1]);
-                push_unique_token(out, seen, bigram);
-            }
-        }
-        buf.clear();
-    };
-
-    let flush_ascii = |buf: &mut String,
-                       out: &mut Vec<String>,
-                       seen: &mut std::collections::HashSet<String>| {
-        if !buf.is_empty() {
-            push_unique_token(out, seen, std::mem::take(buf));
-        }
-    };
-
-    for ch in raw.chars() {
-        if is_cjk_char(ch) {
-            flush_ascii(&mut ascii_buf, &mut tokens, &mut seen);
-            cjk_buf.push(ch);
-        } else if ch.is_ascii_alphanumeric() {
-            flush_cjk(&mut cjk_buf, &mut tokens, &mut seen);
-            ascii_buf.push(ch.to_ascii_lowercase());
-        } else {
-            flush_cjk(&mut cjk_buf, &mut tokens, &mut seen);
-            flush_ascii(&mut ascii_buf, &mut tokens, &mut seen);
-        }
-    }
-    flush_cjk(&mut cjk_buf, &mut tokens, &mut seen);
-    flush_ascii(&mut ascii_buf, &mut tokens, &mut seen);
-
-    if tokens.is_empty() {
+    if tokens.is_empty() && fallback_raw {
         raw.trim().to_ascii_lowercase()
     } else {
         tokens.join(" ")
     }
+}
+
+/// FTS 索引分词：对 CJK 连续串输出 unigram + bigram，对 ASCII/数字连续串输出小写词元。
+pub(crate) fn tokenize_fts_cjk(raw: &str) -> String {
+    tokenize_fts_with_mode(raw, true, false)
+}
+
+/// FTS 查询分词：长度 >= 2 的 CJK 连续串输出 bigram（保相邻精度），单字 CJK 输出 unigram，ASCII 输出小写词元。
+pub(crate) fn tokenize_fts_query(raw: &str) -> String {
+    tokenize_fts_with_mode(raw, false, true)
 }
 
 fn collect_json_strings_safe(val: &serde_json::Value, out: &mut Vec<String>) {
@@ -581,4 +540,28 @@ pub(crate) fn derive_event_id(project_id: &str, revision: u64, ev: &CanonEvent) 
     );
     let hash = fnv1a_64(payload.as_bytes());
     format!("evt:{}:{}:{}", normalized_project, revision, hash)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn tokenize_fts_cjk_and_query_modes_preserve_exact_semantics() {
+        assert_eq!(tokenize_fts_cjk("玄剑宗"), "玄 剑 宗 玄剑 剑宗");
+        assert_eq!(tokenize_fts_query("玄剑宗"), "玄剑 剑宗");
+
+        assert_eq!(tokenize_fts_cjk("剑"), "剑");
+        assert_eq!(tokenize_fts_query("剑"), "剑");
+
+        assert_eq!(
+            tokenize_fts_cjk("林渊LinYuan99!!"),
+            "林 渊 林渊 linyuan99"
+        );
+        assert_eq!(tokenize_fts_query("林渊LinYuan99!!"), "林渊 linyuan99");
+
+        assert_eq!(tokenize_fts_cjk("  ---  "), "");
+        assert_eq!(tokenize_fts_query("  ---  "), "---");
+        assert_eq!(tokenize_fts_query("  ABC! "), "abc");
+    }
 }

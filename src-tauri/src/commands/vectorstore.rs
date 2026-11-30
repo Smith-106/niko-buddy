@@ -293,12 +293,45 @@ pub async fn adaptive_idle_compaction(
 // `scan_actual_chunks` 等 LanceDB IO 执行层（避碰私有 TABLE_V2 / db_path）。
 pub(crate) use super::vectorstore_reconcile::{
     append_reconcile_pending, chunk_input_to_upsert, chunk_set_digest, read_reconcile_pending,
-    write_reconcile_pending,
+    update_reconcile_pending,
 };
+#[cfg(test)]
+pub(crate) use super::vectorstore_reconcile::write_reconcile_pending;
 pub use super::vectorstore_reconcile::{
     reconcile_chunks, reconcile_page_ids, ActualChunk, ExpectedChunk, ExpectedChunkInput,
     PageReconcilePlan, PageReconcileReport, ReconcilePendingEntry, ReconcilePlan, ReconcileReport,
 };
+
+fn snapshot_pending_entries(project_path: &str) -> HashSet<(String, String)> {
+    read_reconcile_pending(project_path)
+        .into_iter()
+        .map(|e| (e.page_id, e.digest))
+        .collect()
+}
+
+fn consume_checked_pending_entries(
+    project_path: &str,
+    checked_entries: &HashSet<(String, String)>,
+    still_pending_pages: &HashSet<String>,
+) -> Result<usize, String> {
+    if checked_entries.is_empty() {
+        return Ok(0);
+    }
+    update_reconcile_pending(project_path, |entries| {
+        let mut consumed = 0usize;
+        entries.retain(|entry| {
+            let was_checked =
+                checked_entries.contains(&(entry.page_id.clone(), entry.digest.clone()));
+            if was_checked && !still_pending_pages.contains(&entry.page_id) {
+                consumed += 1;
+                false
+            } else {
+                true
+            }
+        });
+        Ok(consumed)
+    })
+}
 
 /// Scan the current v2 table and return the actual chunk identities
 /// (page_id, chunk_index) present on disk. Missing table → empty set
@@ -386,6 +419,9 @@ pub async fn run_startup_reconcile(
         });
     }
 
+    // 异步 upsert/delete 前先快照待检查的 (page_id, digest)，防止异步期间并发新追加条目被误消费。
+    let checked_entries = snapshot_pending_entries(&project_path);
+
     // Group full payloads by page (ApeRAG: document-scoped atomicity).
     let mut expected_by_page: HashMap<String, Vec<ExpectedChunkInput>> = HashMap::new();
     for e in expected {
@@ -456,16 +492,11 @@ pub async fn run_startup_reconcile(
     let mut drifted_pages: HashSet<String> = final_plan.to_reupsert_pages.iter().cloned().collect();
     drifted_pages.extend(final_plan.to_delete_pages.iter().cloned());
 
-    let mut kept: Vec<ReconcilePendingEntry> = Vec::new();
-    for entry in read_reconcile_pending(&project_path) {
-        if drifted_pages.contains(&entry.page_id) {
-            kept.push(entry);
-        } else {
-            report.pending_consumed += 1;
+    match consume_checked_pending_entries(&project_path, &checked_entries, &drifted_pages) {
+        Ok(consumed) => report.pending_consumed = consumed,
+        Err(e) => {
+            log::warn!("[vectorstore] rewrite reconcile-pending failed (non-fatal): {e}");
         }
-    }
-    if let Err(e) = write_reconcile_pending(&project_path, &kept) {
-        log::warn!("[vectorstore] rewrite reconcile-pending failed (non-fatal): {e}");
     }
 
     report.drifted = drifted_pages.len();
@@ -501,6 +532,11 @@ pub async fn run_page_reconcile(
     }
 
     let should_prune = prune_stale.unwrap_or(true);
+    let checked_entries = if should_prune {
+        snapshot_pending_entries(&project_path)
+    } else {
+        HashSet::new()
+    };
     let actual_chunks = scan_actual_chunks(&project_path).await?;
     let actual_pages: HashSet<String> = actual_chunks.into_iter().map(|c| c.page_id).collect();
     let plan = reconcile_page_ids(&expected_page_ids, &actual_pages);
@@ -520,25 +556,11 @@ pub async fn run_page_reconcile(
         }
 
         // prune_stale = false 为只读盘点，不得消费或改写 reconcile-pending.jsonl。
-        let missing_set: HashSet<&str> = report.missing_pages.iter().map(String::as_str).collect();
-        let failed_set: HashSet<&str> = report.failed_pages.iter().map(String::as_str).collect();
-        let pending = read_reconcile_pending(&project_path);
-        if !pending.is_empty() {
-            let mut retained = Vec::new();
-            let mut consumed = 0usize;
-            for entry in pending {
-                if missing_set.contains(entry.page_id.as_str())
-                    || failed_set.contains(entry.page_id.as_str())
-                {
-                    retained.push(entry);
-                } else {
-                    consumed += 1;
-                }
-            }
-            report.pending_consumed = consumed;
-            if let Err(err) = write_reconcile_pending(&project_path, &retained) {
-                log::warn!("[vectorstore] page_reconcile pending write failed: {err}");
-            }
+        let mut still_pending: HashSet<String> = report.missing_pages.iter().cloned().collect();
+        still_pending.extend(report.failed_pages.iter().cloned());
+        match consume_checked_pending_entries(&project_path, &checked_entries, &still_pending) {
+            Ok(consumed) => report.pending_consumed = consumed,
+            Err(err) => log::warn!("[vectorstore] page_reconcile pending write failed: {err}"),
         }
     }
 
@@ -2181,6 +2203,85 @@ mod tests_v2 {
         let remaining_pending = read_reconcile_pending(&pp);
         assert_eq!(remaining_pending.len(), 1);
         assert_eq!(remaining_pending[0].page_id, "page-missing");
+    }
+
+    #[test]
+    fn reconcile_preserves_concurrently_appended_new_page_and_new_digest_entries() {
+        let p = tmp_project();
+        let pp = p.to_string_lossy().to_string();
+
+        write_reconcile_pending(
+            &pp,
+            &[
+                ReconcilePendingEntry {
+                    page_id: "page-a".into(),
+                    digest: "digest-old".into(),
+                    ts: "2026-01-01T00:00:00Z".into(),
+                },
+                ReconcilePendingEntry {
+                    page_id: "page-still-bad".into(),
+                    digest: "digest-bad".into(),
+                    ts: "2026-01-01T00:00:00Z".into(),
+                },
+            ],
+        )
+        .unwrap();
+
+        // 异步 reconcile 开始前快照
+        let checked = snapshot_pending_entries(&pp);
+
+        // 模拟异步 upsert/delete 期间并发追加：同页新 digest 与新页面
+        append_reconcile_pending(&pp, "page-a", "digest-new");
+        append_reconcile_pending(&pp, "page-concurrent", "digest-c");
+
+        let mut still_pending = HashSet::new();
+        still_pending.insert("page-still-bad".to_string());
+        let consumed = consume_checked_pending_entries(&pp, &checked, &still_pending).unwrap();
+        assert_eq!(consumed, 1);
+
+        let remaining = read_reconcile_pending(&pp);
+        let pairs: HashSet<(String, String)> = remaining
+            .into_iter()
+            .map(|e| (e.page_id, e.digest))
+            .collect();
+        assert!(!pairs.contains(&("page-a".into(), "digest-old".into())));
+        assert!(pairs.contains(&("page-a".into(), "digest-new".into())));
+        assert!(pairs.contains(&("page-concurrent".into(), "digest-c".into())));
+        assert!(pairs.contains(&("page-still-bad".into(), "digest-bad".into())));
+    }
+
+    #[tokio::test]
+    async fn concurrent_reconcile_and_pending_appends_never_drop_concurrent_entries() {
+        let p = tmp_project();
+        let pp = p.to_string_lossy().to_string();
+
+        vector_upsert_chunks(pp.clone(), "page-a".into(), make_chunks("page-a", 2, 16))
+            .await
+            .unwrap();
+        append_reconcile_pending(&pp, "page-a", "digest-initial");
+
+        let pp_writer = pp.clone();
+        let writer_handle = tokio::task::spawn_blocking(move || {
+            for i in 0..24 {
+                append_reconcile_pending(&pp_writer, &format!("concurrent-{i}"), &format!("d-{i}"));
+            }
+        });
+
+        let report = run_startup_reconcile(pp.clone(), expected_inputs("page-a", 2, 16))
+            .await
+            .unwrap();
+        writer_handle.await.unwrap();
+
+        assert!(report.pending_consumed <= 1);
+        let remaining = read_reconcile_pending(&pp);
+        let remaining_pages: HashSet<String> = remaining.into_iter().map(|e| e.page_id).collect();
+        assert!(!remaining_pages.contains("page-a"));
+        for i in 0..24 {
+            assert!(
+                remaining_pages.contains(&format!("concurrent-{i}")),
+                "concurrent entry concurrent-{i} must survive reconcile drain"
+            );
+        }
     }
 }
 

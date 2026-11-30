@@ -708,6 +708,9 @@ impl CanonSearch {
         term: &str,
         limit: usize,
     ) -> Result<Vec<RecallItem>, String> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let table_name = table.table_name();
         let db_table = self
             .db
@@ -721,12 +724,12 @@ impl CanonSearch {
             .map_err(|e| format!("schema {table_name}: {e}"))?;
         let has_archived_col = schema.field_with_name("archived").is_ok();
         let has_fts_text_col = schema.field_with_name("fts_text").is_ok();
-        let fts_column = if has_fts_text_col { "fts_text" } else { "data" };
-        let fts_query_term = if has_fts_text_col {
-            tokenize_fts_query(term)
-        } else {
-            term.to_string()
-        };
+        if !has_fts_text_col {
+            drop(db_table);
+            return self.fts_query_like(table, term, limit).await;
+        }
+        let fts_column = "fts_text";
+        let fts_query_term = tokenize_fts_query(term);
         drop(db_table);
 
         self.ensure_fts_index(table_name, fts_column).await?;
@@ -751,7 +754,7 @@ impl CanonSearch {
             .await
             .map_err(|e| format!("fts collect: {e}"))?;
         let mut out = Vec::new();
-        for b in &batches {
+        'fts: for b in &batches {
             let Some(arr) = b
                 .column_by_name("data")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>())
@@ -781,6 +784,9 @@ impl CanonSearch {
                     raw,
                     ref_ch,
                 ));
+                if out.len() >= limit {
+                    break 'fts;
+                }
             }
         }
         // v4 -> v5 迁移后同表可能并存「带 fts_text 的新行」与「fts_text IS NULL 的遗留行」。
@@ -796,38 +802,36 @@ impl CanonSearch {
             } else {
                 format!("fts_text IS NULL AND LOWER(data) LIKE LOWER({like})")
             };
-            if let Ok(stream) = db_table.query().only_if(legacy_filter).limit(limit).execute().await {
-                if let Ok(legacy_batches) = stream.try_collect::<Vec<_>>().await {
-                    'legacy: for b in &legacy_batches {
-                        let Some(arr) = b
-                            .column_by_name("data")
-                            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-                        else {
+            if let Ok(mut stream) = db_table.query().only_if(legacy_filter).execute().await {
+                'legacy: while let Ok(Some(b)) = stream.try_next().await {
+                    let Some(arr) = b
+                        .column_by_name("data")
+                        .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+                    else {
+                        continue;
+                    };
+                    for i in 0..arr.len() {
+                        if arr.is_null(i) {
                             continue;
-                        };
-                        for i in 0..arr.len() {
-                            if arr.is_null(i) {
-                                continue;
-                            }
-                            let json = arr.value(i);
-                            let (id, ref_ch, archived) = extract_id_chapter_archived(table, json);
-                            if archived || seen_ids.contains(&id) {
-                                continue;
-                            }
-                            if !row_matches_safe_fts(table, json, term) {
-                                continue;
-                            }
-                            seen_ids.insert(id.clone());
-                            out.push(RecallItem::new(
-                                id,
-                                RecallSource::Fts,
-                                out.len(),
-                                1.0,
-                                ref_ch,
-                            ));
-                            if out.len() >= limit {
-                                break 'legacy;
-                            }
+                        }
+                        let json = arr.value(i);
+                        let (id, ref_ch, archived) = extract_id_chapter_archived(table, json);
+                        if archived || seen_ids.contains(&id) {
+                            continue;
+                        }
+                        if !row_matches_safe_fts(table, json, term) {
+                            continue;
+                        }
+                        seen_ids.insert(id.clone());
+                        out.push(RecallItem::new(
+                            id,
+                            RecallSource::Fts,
+                            out.len(),
+                            1.0,
+                            ref_ch,
+                        ));
+                        if out.len() >= limit {
+                            break 'legacy;
                         }
                     }
                 }
@@ -846,6 +850,9 @@ impl CanonSearch {
         term: &str,
         limit: usize,
     ) -> Result<Vec<RecallItem>, String> {
+        if limit == 0 {
+            return Ok(Vec::new());
+        }
         let table_name = table.table_name();
         let db_table = self
             .db
@@ -874,18 +881,18 @@ impl CanonSearch {
         } else {
             match_clause
         };
-        let batches = db_table
+        let mut stream = db_table
             .query()
             .only_if(filter)
-            .limit(limit)
             .execute()
             .await
-            .map_err(|e| format!("fts like query: {e}"))?
-            .try_collect::<Vec<_>>()
-            .await
-            .map_err(|e| format!("fts like collect: {e}"))?;
+            .map_err(|e| format!("fts like query: {e}"))?;
         let mut out = Vec::new();
-        for b in &batches {
+        'like: while let Some(b) = stream
+            .try_next()
+            .await
+            .map_err(|e| format!("fts like collect: {e}"))?
+        {
             let Some(arr) = b
                 .column_by_name("data")
                 .and_then(|c| c.as_any().downcast_ref::<StringArray>())
@@ -903,9 +910,9 @@ impl CanonSearch {
                     continue;
                 }
                 let json = arr.value(i);
-                let is_legacy_null_fts =
-                    has_fts_text_col && fts_arr.map_or(true, |col| col.is_null(i));
-                if is_legacy_null_fts && !row_matches_safe_fts(table, json, term) {
+                let needs_safe_filter =
+                    !has_fts_text_col || fts_arr.map_or(true, |col| col.is_null(i));
+                if needs_safe_filter && !row_matches_safe_fts(table, json, term) {
                     continue;
                 }
                 let (id, ref_ch, archived) = extract_id_chapter_archived(table, json);
@@ -919,6 +926,9 @@ impl CanonSearch {
                     1.0,
                     ref_ch,
                 ));
+                if out.len() >= limit {
+                    break 'like;
+                }
             }
         }
         Ok(out)
@@ -1064,15 +1074,15 @@ fn row_matches_safe_fts(table: CanonFtsTable, json: &str, term: &str) -> bool {
     let safe_fts = match table {
         CanonFtsTable::Entities => match serde_json::from_str::<CanonEntity>(json) {
             Ok(ent) => entity_fts_text(&ent),
-            Err(_) => return true,
+            Err(_) => return false,
         },
         CanonFtsTable::Edges => match serde_json::from_str::<CanonEdge>(json) {
             Ok(edge) => edge_fts_text(&edge),
-            Err(_) => return true,
+            Err(_) => return false,
         },
         CanonFtsTable::Episodes => match serde_json::from_str::<CanonEpisode>(json) {
             Ok(ep) => episode_fts_text(&ep),
-            Err(_) => return true,
+            Err(_) => return false,
         },
     };
     let safe_lower = safe_fts.to_lowercase();
@@ -1491,8 +1501,11 @@ mod tests {
         let p = tmp_project();
         let search = CanonSearch::open(&p.to_string_lossy()).await.unwrap();
         let db = search.connection();
-        // 建 canon_entities 表（fts_query 只读 data 列）
-        let schema = Arc::new(Schema::new(vec![Field::new("data", DataType::Utf8, false)]));
+        // v5 建 canon_entities 表（含 fts_text 列，fts_query 走 Tantivy BM25）
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("fts_text", DataType::Utf8, true),
+            Field::new("data", DataType::Utf8, false),
+        ]));
         db.create_table(
             CANON_TABLE_ENTITIES,
             vec![RecordBatch::new_empty(schema.clone())],
@@ -1501,13 +1514,23 @@ mod tests {
         .await
         .unwrap();
         let table = db.open_table(CANON_TABLE_ENTITIES).execute().await.unwrap();
+        let e1 = CanonEntity::new("e1", "character", "Alice", 1);
+        let e2 = CanonEntity::new("e2", "character", "Bob", 2);
+        let e3 = CanonEntity::new("e3", "character", "Alice Smith", 3);
         let rows = RecordBatch::try_new(
             schema,
-            vec![Arc::new(StringArray::from(vec![
-                Some(r#"{"id":"e1","canonical_name":"Alice","first_seen_chapter":1}"#),
-                Some(r#"{"id":"e2","canonical_name":"Bob","first_seen_chapter":2}"#),
-                Some(r#"{"id":"e3","canonical_name":"Alice Smith","first_seen_chapter":3}"#),
-            ]))],
+            vec![
+                Arc::new(StringArray::from(vec![
+                    Some(entity_fts_text(&e1)),
+                    Some(entity_fts_text(&e2)),
+                    Some(entity_fts_text(&e3)),
+                ])),
+                Arc::new(StringArray::from(vec![
+                    Some(serde_json::to_string(&e1).unwrap()),
+                    Some(serde_json::to_string(&e2).unwrap()),
+                    Some(serde_json::to_string(&e3).unwrap()),
+                ])),
+            ],
         )
         .unwrap();
         table.add(vec![rows]).execute().await.unwrap();
@@ -1527,6 +1550,14 @@ mod tests {
             hits.iter()
                 .any(|h| h.id == "e1" && h.reference_chapter == Some(1)),
             "reference_chapter from data JSON"
+        );
+        let reopened_table = db.open_table(CANON_TABLE_ENTITIES).execute().await.unwrap();
+        let indices = reopened_table.list_indices().await.unwrap();
+        assert!(
+            indices
+                .iter()
+                .any(|idx| idx.index_type == IndexType::FTS && idx.columns == vec!["fts_text"]),
+            "FTS index built on fts_text column only: {indices:?}"
         );
     }
 
@@ -1687,10 +1718,10 @@ mod tests {
                     Some(false),
                 ])),
                 Arc::new(StringArray::from(vec![
-                    Some(r#"{"id":"active-false","canonical_name":"Alice","first_seen_chapter":1,"archived":false}"#),
-                    Some(r#"{"id":"active-null","canonical_name":"Alice","first_seen_chapter":2}"#),
-                    Some(r#"{"id":"phys-archived","canonical_name":"Alice","first_seen_chapter":3,"archived":true}"#),
-                    Some(r#"{"id":"json-archived","canonical_name":"Alice","first_seen_chapter":4,"archived":true}"#),
+                    Some(r#"{"id":"active-false","type":"character","canonical_name":"Alice","first_seen_chapter":1,"archived":false}"#),
+                    Some(r#"{"id":"active-null","type":"character","canonical_name":"Alice","first_seen_chapter":2}"#),
+                    Some(r#"{"id":"phys-archived","type":"character","canonical_name":"Alice","first_seen_chapter":3,"archived":true}"#),
+                    Some(r#"{"id":"json-archived","type":"character","canonical_name":"Alice","first_seen_chapter":4,"archived":true}"#),
                 ])),
                 emb(&[
                     1.0, 0.0, 0.0, 0.0, // active-false
@@ -1758,6 +1789,7 @@ mod tests {
         let db = search.connection();
         let schema = Arc::new(Schema::new(vec![
             Field::new("archived", DataType::Boolean, true),
+            Field::new("fts_text", DataType::Utf8, true),
             Field::new("data", DataType::Utf8, false),
         ]));
         db.create_table(
@@ -1771,29 +1803,30 @@ mod tests {
         let rows = RecordBatch::try_new(
             schema,
             vec![
-                Arc::new(BooleanArray::from(vec![
-                    Some(false),
-                    Some(false),
-                    Some(false),
-                    Some(false),
-                    Some(false),
-                    Some(false),
-                    Some(false),
-                    Some(false),
-                    Some(false),
-                    Some(false),
+                Arc::new(BooleanArray::from(vec![Some(false); 10])),
+                Arc::new(StringArray::from(vec![
+                    None,
+                    None,
+                    None,
+                    None,
+                    Some("a\\b"),
+                    Some("ab"),
+                    Some("aXb"),
+                    None,
+                    None,
+                    None,
                 ])),
                 Arc::new(StringArray::from(vec![
-                    Some(r#"{"id":"pct-hit","canonical_name":"100%","first_seen_chapter":1}"#),
-                    Some(r#"{"id":"pct-decoy","canonical_name":"1000","first_seen_chapter":1}"#),
-                    Some(r#"{"id":"us-hit","canonical_name":"foo_bar","first_seen_chapter":1}"#),
-                    Some(r#"{"id":"us-decoy","canonical_name":"fooXbar","first_seen_chapter":1}"#),
-                    Some("raw:a\\b"),
-                    Some("raw:ab"),
-                    Some("raw:aXb"),
-                    Some("raw:end\\"),
-                    Some("raw:end%"),
-                    Some(r#"{"id":"quote-hit","canonical_name":"O'Brien","first_seen_chapter":1}"#),
+                    Some(r#"{"id":"pct-hit","type":"character","canonical_name":"100%","first_seen_chapter":1}"#),
+                    Some(r#"{"id":"pct-decoy","type":"character","canonical_name":"1000","first_seen_chapter":1}"#),
+                    Some(r#"{"id":"us-hit","type":"character","canonical_name":"foo_bar","first_seen_chapter":1}"#),
+                    Some(r#"{"id":"us-decoy","type":"character","canonical_name":"fooXbar","first_seen_chapter":1}"#),
+                    Some(r#"{"id":"raw:a\\b","type":"character","canonical_name":"a\\b","first_seen_chapter":1}"#),
+                    Some(r#"{"id":"raw:ab","type":"character","canonical_name":"ab","first_seen_chapter":1}"#),
+                    Some(r#"{"id":"raw:aXb","type":"character","canonical_name":"aXb","first_seen_chapter":1}"#),
+                    Some(r#"{"id":"raw:end\\","type":"character","canonical_name":"end\\","first_seen_chapter":1}"#),
+                    Some(r#"{"id":"raw:end%","type":"character","canonical_name":"end%","first_seen_chapter":1}"#),
+                    Some(r#"{"id":"quote-hit","type":"character","canonical_name":"O'Brien","first_seen_chapter":1}"#),
                 ])),
             ],
         )
@@ -1844,6 +1877,240 @@ mod tests {
             .map(|h| h.id)
             .collect();
         assert_eq!(quote_hits, ["quote-hit"]);
+    }
+
+    #[tokio::test]
+    async fn canon_search_fail_closed_rejects_corrupt_json_even_if_containing_known_by_or_digest() {
+        assert!(!row_matches_safe_fts(
+            CanonFtsTable::Entities,
+            r#"{"id":"bad","canonical_name":"Alice"#,
+            "Alice"
+        ));
+        assert!(!row_matches_safe_fts(
+            CanonFtsTable::Edges,
+            r#"corrupt known_by secret_leak digest_leak"#,
+            "secret_leak"
+        ));
+        assert!(!row_matches_safe_fts(
+            CanonFtsTable::Episodes,
+            r#"{"id":"ep-bad","digest":"digest_leak"}"#,
+            "digest_leak"
+        ));
+
+        let p = tmp_project();
+        let search = CanonSearch::open(&p.to_string_lossy()).await.unwrap();
+        let db = search.connection();
+        let schema = Arc::new(Schema::new(vec![Field::new("data", DataType::Utf8, false)]));
+        db.create_table(
+            CANON_TABLE_EDGES,
+            vec![RecordBatch::new_empty(schema.clone())],
+        )
+        .execute()
+        .await
+        .unwrap();
+        let table = db.open_table(CANON_TABLE_EDGES).execute().await.unwrap();
+        let valid_edge = CanonEdge::new("edge-ok", "alice", "bob", "trusts", EdgeKind::WorldFact);
+        let rows = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(StringArray::from(vec![
+                Some(r#"corrupt_row known_by secret_leak digest_leak"#),
+                Some(r#"{"id":"missing_required_fields","known_by":["secret_leak"],"digest":"digest_leak"}"#),
+                Some(serde_json::to_string(&valid_edge).unwrap().as_str()),
+            ]))],
+        )
+        .unwrap();
+        table.add(vec![rows]).execute().await.unwrap();
+
+        assert!(search
+            .fts_query(CanonFtsTable::Edges, "secret_leak", 10)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(search
+            .fts_query_like(CanonFtsTable::Edges, "digest_leak", 10)
+            .await
+            .unwrap()
+            .is_empty());
+        let ok_hits = search
+            .fts_query(CanonFtsTable::Edges, "trusts", 10)
+            .await
+            .unwrap();
+        assert_eq!(ok_hits.len(), 1);
+        assert_eq!(ok_hits[0].id, "edge-ok");
+    }
+
+    #[tokio::test]
+    async fn canon_search_v4_without_fts_text_enforces_f13_and_skips_data_fts_index() {
+        let p = tmp_project();
+        let search = CanonSearch::open(&p.to_string_lossy()).await.unwrap();
+        let db = search.connection();
+        // v4 表：只有 data 列，无 fts_text 列
+        let schema = Arc::new(Schema::new(vec![Field::new("data", DataType::Utf8, false)]));
+        db.create_table(
+            CANON_TABLE_EDGES,
+            vec![RecordBatch::new_empty(schema.clone())],
+        )
+        .execute()
+        .await
+        .unwrap();
+        let table = db.open_table(CANON_TABLE_EDGES).execute().await.unwrap();
+
+        let mut secret_edge =
+            CanonEdge::new("edge-secret", "alice", "bob", "knows", EdgeKind::WorldFact);
+        secret_edge.known_by = vec!["secret_pov_only".into()];
+        secret_edge.digest = "secret_digest_only".into();
+
+        let mut safe_edge = CanonEdge::new(
+            "edge-safe",
+            "alice",
+            "carol",
+            "guards_artifact",
+            EdgeKind::WorldFact,
+        );
+        safe_edge.beat_label = Some("safe_v4_marker".into());
+
+        let rows = RecordBatch::try_new(
+            schema,
+            vec![Arc::new(StringArray::from(vec![
+                Some(serde_json::to_string(&secret_edge).unwrap()),
+                Some(serde_json::to_string(&safe_edge).unwrap()),
+            ]))],
+        )
+        .unwrap();
+        table.add(vec![rows]).execute().await.unwrap();
+
+        assert!(search
+            .fts_query(CanonFtsTable::Edges, "secret_pov_only", 10)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(search
+            .fts_query_like(CanonFtsTable::Edges, "secret_digest_only", 10)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(search
+            .fts_query(CanonFtsTable::Edges, "safe_v4_marker", 0)
+            .await
+            .unwrap()
+            .is_empty());
+        assert!(search
+            .fts_query_like(CanonFtsTable::Edges, "safe_v4_marker", 0)
+            .await
+            .unwrap()
+            .is_empty());
+
+        let fts_hits = search
+            .fts_query(CanonFtsTable::Edges, "safe_v4_marker", 10)
+            .await
+            .unwrap();
+        assert_eq!(fts_hits.len(), 1);
+        assert_eq!(fts_hits[0].id, "edge-safe");
+
+        let like_hits = search
+            .fts_query_like(CanonFtsTable::Edges, "guards_artifact", 10)
+            .await
+            .unwrap();
+        assert_eq!(like_hits.len(), 1);
+        assert_eq!(like_hits[0].id, "edge-safe");
+
+        // 严禁对 data 列建立 FTS 索引（重开表对象以确认落盘状态）
+        let reopened_table = db.open_table(CANON_TABLE_EDGES).execute().await.unwrap();
+        assert!(reopened_table.list_indices().await.unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn canon_search_limit_not_starved_by_leading_known_by_or_digest_decoys() {
+        let p = tmp_project();
+        let search = CanonSearch::open(&p.to_string_lossy()).await.unwrap();
+        let db = search.connection();
+        let schema = Arc::new(Schema::new(vec![
+            Field::new("archived", DataType::Boolean, true),
+            Field::new("fts_text", DataType::Utf8, true),
+            Field::new("data", DataType::Utf8, false),
+        ]));
+        db.create_table(
+            CANON_TABLE_EDGES,
+            vec![RecordBatch::new_empty(schema.clone())],
+        )
+        .execute()
+        .await
+        .unwrap();
+        let table = db.open_table(CANON_TABLE_EDGES).execute().await.unwrap();
+
+        let mut archived_flags = Vec::new();
+        let mut fts_cols: Vec<Option<String>> = Vec::new();
+        let mut data_cols = Vec::new();
+
+        // 25 条前置干扰行：fts_text IS NULL 且仅在 known_by / digest 出现 "starve_token"
+        for i in 0..25 {
+            let mut decoy = CanonEdge::new(
+                format!("decoy-{i:02}"),
+                "s",
+                "t",
+                "other",
+                EdgeKind::WorldFact,
+            );
+            decoy.known_by = vec![format!("starve_token_pov_{i}")];
+            decoy.digest = format!("starve_token_digest_{i}");
+            archived_flags.push(Some(false));
+            fts_cols.push(None);
+            data_cols.push(Some(serde_json::to_string(&decoy).unwrap()));
+        }
+        // 后置 2 条真实命中行（fts_text IS NULL 且 predicate / beat_label 命中 "starve_token"）
+        for i in 0..2 {
+            let mut valid = CanonEdge::new(
+                format!("valid-{i}"),
+                "alice",
+                "bob",
+                "starve_token",
+                EdgeKind::WorldFact,
+            );
+            valid.beat_label = Some("starve_token".into());
+            archived_flags.push(Some(false));
+            fts_cols.push(None);
+            data_cols.push(Some(serde_json::to_string(&valid).unwrap()));
+        }
+
+        let rows = RecordBatch::try_new(
+            schema,
+            vec![
+                Arc::new(arrow_array::BooleanArray::from(archived_flags)),
+                Arc::new(StringArray::from(fts_cols)),
+                Arc::new(StringArray::from(data_cols)),
+            ],
+        )
+        .unwrap();
+        table.add(vec![rows]).execute().await.unwrap();
+
+        let like_hits = search
+            .fts_query_like(CanonFtsTable::Edges, "starve_token", 2)
+            .await
+            .unwrap();
+        let like_ids: Vec<&str> = like_hits.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(like_ids, ["valid-0", "valid-1"]);
+
+        // 同时验证 v5 fts_query 的 'legacy 分支也不被前置干扰行饿死
+        let v5_anchor = CanonEdge::new("v5-unrelated", "x", "y", "unrelated", EdgeKind::WorldFact);
+        let v5_batch = RecordBatch::try_new(
+            table.schema().await.unwrap(),
+            vec![
+                Arc::new(arrow_array::BooleanArray::from(vec![Some(false)])),
+                Arc::new(StringArray::from(vec![Some(edge_fts_text(&v5_anchor))])),
+                Arc::new(StringArray::from(vec![Some(
+                    serde_json::to_string(&v5_anchor).unwrap(),
+                )])),
+            ],
+        )
+        .unwrap();
+        table.add(vec![v5_batch]).execute().await.unwrap();
+
+        let fts_hits = search
+            .fts_query(CanonFtsTable::Edges, "starve_token", 2)
+            .await
+            .unwrap();
+        let fts_ids: Vec<&str> = fts_hits.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(fts_ids, ["valid-0", "valid-1"]);
     }
 }
 

@@ -9,7 +9,9 @@
 //! `vectorstore.rs` 经 `pub` / `pub(crate) use` 回引，外部 import 面零变化
 //! （外部引用留守原文件：8 个 Tauri 命令、`run_startup_reconcile`、`scan_actual_chunks` 等 IO 执行层）。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -257,7 +259,7 @@ const RECONCILE_PENDING_REL_PATH: &str = ".novel/vector-index/reconcile-pending.
 
 /// One durable pending entry: a page whose last upsert failed mid-flight
 /// (delete succeeded, add failed) and therefore still needs re-provisioning.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReconcilePendingEntry {
     pub page_id: String,
     /// sha256 (hex) over the page's chunk descriptors (index/text/heading);
@@ -306,9 +308,27 @@ pub(crate) fn chunk_set_digest(page_id: &str, chunks: &[ChunkUpsertInput]) -> St
     to_hex(hasher.finalize())
 }
 
-/// Read the pending queue. Malformed / stale lines are skipped (the queue
-/// must never block or poison the reconcile).
-pub(crate) fn read_reconcile_pending(project_path: &str) -> Vec<ReconcilePendingEntry> {
+static PENDING_QUEUE_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn pending_queue_lock(project_path: &str) -> Arc<Mutex<()>> {
+    let path = reconcile_pending_path(project_path);
+    let key = if cfg!(windows) {
+        path.to_lowercase()
+    } else {
+        path
+    };
+    let mut locks = PENDING_QUEUE_LOCKS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Arc::clone(
+        locks
+            .entry(key)
+            .or_insert_with(|| Arc::new(Mutex::new(()))),
+    )
+}
+
+fn read_reconcile_pending_unlocked(project_path: &str) -> Vec<ReconcilePendingEntry> {
     let path = reconcile_pending_path(project_path);
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Vec::new();
@@ -318,41 +338,80 @@ pub(crate) fn read_reconcile_pending(project_path: &str) -> Vec<ReconcilePending
         .collect()
 }
 
-/// Rewrite the pending queue; an empty queue removes the file (absence
-/// signals "nothing pending").
-pub(crate) fn write_reconcile_pending(
+fn write_reconcile_pending_unlocked(
     project_path: &str,
     entries: &[ReconcilePendingEntry],
 ) -> Result<(), String> {
-    let path = reconcile_pending_path(project_path);
+    let path_str = reconcile_pending_path(project_path);
+    let path = Path::new(&path_str);
     if entries.is_empty() {
-        match std::fs::remove_file(&path) {
+        match std::fs::remove_file(path) {
             Ok(_) => Ok(()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
             Err(e) => Err(format!("remove pending file: {e}")),
         }
     } else {
-        if let Some(dir) = std::path::Path::new(&path).parent() {
+        if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(|e| format!("create pending dir: {e}"))?;
         }
         let mut text = String::new();
         for e in entries {
             text.push_str(
-                &serde_json::to_string(e).map_err(|e| format!("serialize pending: {e}"))?,
+                &serde_json::to_string(e).map_err(|err| format!("serialize pending: {err}"))?,
             );
             text.push('\n');
         }
-        std::fs::write(&path, text).map_err(|e| format!("write pending file: {e}"))?;
-        Ok(())
+        crate::commands::fs::write_atomic_physical_bytes(path, text.as_bytes())
     }
+}
+
+/// 在项目级同步互斥锁保护下读-改-写 `reconcile-pending.jsonl`（严禁跨 `.await` 持锁）。
+pub(crate) fn update_reconcile_pending<F, R>(project_path: &str, f: F) -> Result<R, String>
+where
+    F: FnOnce(&mut Vec<ReconcilePendingEntry>) -> Result<R, String>,
+{
+    let lock = pending_queue_lock(project_path);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut entries = read_reconcile_pending_unlocked(project_path);
+    let before = entries.clone();
+    let result = f(&mut entries)?;
+    if entries != before {
+        write_reconcile_pending_unlocked(project_path, &entries)?;
+    }
+    Ok(result)
+}
+
+/// Read the pending queue. Malformed / stale lines are skipped (the queue
+/// must never block or poison the reconcile).
+pub(crate) fn read_reconcile_pending(project_path: &str) -> Vec<ReconcilePendingEntry> {
+    let lock = pending_queue_lock(project_path);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    read_reconcile_pending_unlocked(project_path)
+}
+
+/// Rewrite the pending queue; an empty queue removes the file (absence
+/// signals "nothing pending").
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn write_reconcile_pending(
+    project_path: &str,
+    entries: &[ReconcilePendingEntry],
+) -> Result<(), String> {
+    let lock = pending_queue_lock(project_path);
+    let _guard = lock
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    write_reconcile_pending_unlocked(project_path, entries)
 }
 
 /// Best-effort append of a pending entry. Idempotent by (page_id, digest): an
 /// entry with the same identity already on the queue is not duplicated. Never
 /// fails the caller — the original write error stays the only error surfaced.
 pub(crate) fn append_reconcile_pending(project_path: &str, page_id: &str, digest: &str) {
-    let result = (|| -> Result<(), String> {
-        let mut entries = read_reconcile_pending(project_path);
+    let result = update_reconcile_pending(project_path, |entries| {
         if entries
             .iter()
             .any(|e| e.page_id == page_id && e.digest == digest)
@@ -364,8 +423,8 @@ pub(crate) fn append_reconcile_pending(project_path: &str, page_id: &str, digest
             digest: digest.to_string(),
             ts: chrono::Utc::now().to_rfc3339(),
         });
-        write_reconcile_pending(project_path, &entries)
-    })();
+        Ok(())
+    });
     if let Err(e) = result {
         // Best-effort queueing: a queue hiccup must never mask the original
         // upsert error or fail the host write path.
@@ -373,5 +432,133 @@ pub(crate) fn append_reconcile_pending(project_path: &str, page_id: &str, digest
         eprintln!("[vectorstore] reconcile-pending append failed (non-fatal): {e}");
         #[cfg(not(debug_assertions))]
         let _ = e;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tmp_dir(tag: &str) -> std::path::PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let p = std::env::temp_dir().join(format!("vs-reconcile-{tag}-{ts}-{id}"));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn concurrent_pending_appends_updates_and_reads_never_lose_or_corrupt_entries() {
+        let dir = tmp_dir("stress");
+        let pp = dir.to_string_lossy().to_string();
+        let pp_slash = pp.replace('\\', "/");
+        let pp_backslash = pp.replace('/', "\\");
+
+        // 预置将被部分并发清理的条目
+        write_reconcile_pending(
+            &pp,
+            &[
+                ReconcilePendingEntry {
+                    page_id: "seed-consume".into(),
+                    digest: "d-seed-consume".into(),
+                    ts: "2026-01-01T00:00:00Z".into(),
+                },
+                ReconcilePendingEntry {
+                    page_id: "seed-keep".into(),
+                    digest: "d-seed-keep".into(),
+                    ts: "2026-01-01T00:00:00Z".into(),
+                },
+            ],
+        )
+        .unwrap();
+
+        let barrier = Arc::new(std::sync::Barrier::new(10));
+        let mut handles = Vec::new();
+
+        // 6 个写入线程（交替使用正反斜杠与大小写混合路径，验证项目级锁键归并）
+        for t in 0..6usize {
+            let b = Arc::clone(&barrier);
+            let p_variant = if t % 2 == 0 {
+                format!("{pp_slash}/")
+            } else if cfg!(windows) {
+                pp_backslash.to_uppercase()
+            } else {
+                pp_backslash.clone()
+            };
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                for k in 0..15usize {
+                    let page_id = format!("page-{t}-{k}");
+                    let digest = format!("digest-{t}-{k}");
+                    append_reconcile_pending(&p_variant, &page_id, &digest);
+                    // 重复幂等追加
+                    append_reconcile_pending(&p_variant, &page_id, &digest);
+                }
+            }));
+        }
+
+        // 2 个清理线程（仅移除 seed-consume，绝不丢并发写入条目）
+        for _ in 0..2 {
+            let b = Arc::clone(&barrier);
+            let p_clone = pp.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                for _ in 0..10 {
+                    update_reconcile_pending(&p_clone, |entries| {
+                        entries.retain(|e| e.page_id != "seed-consume");
+                        Ok(())
+                    })
+                    .unwrap();
+                }
+            }));
+        }
+
+        // 2 个并发读取线程，校验任意时刻文件均可完整解析
+        for _ in 0..2 {
+            let b = Arc::clone(&barrier);
+            let p_clone = pp.clone();
+            handles.push(std::thread::spawn(move || {
+                b.wait();
+                for _ in 0..25 {
+                    let raw_path = reconcile_pending_path(&p_clone);
+                    if let Ok(text) = std::fs::read_to_string(&raw_path) {
+                        for line in text.lines() {
+                            assert!(
+                                serde_json::from_str::<ReconcilePendingEntry>(line).is_ok(),
+                                "pending file line must always be valid JSON: {line}"
+                            );
+                        }
+                    }
+                    let _ = read_reconcile_pending(&p_clone);
+                }
+            }));
+        }
+
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        let final_entries = read_reconcile_pending(&pp);
+        assert_eq!(final_entries.len(), 6 * 15 + 1);
+        assert!(!final_entries.iter().any(|e| e.page_id == "seed-consume"));
+        assert!(final_entries.iter().any(|e| e.page_id == "seed-keep"));
+        for t in 0..6usize {
+            for k in 0..15usize {
+                let page_id = format!("page-{t}-{k}");
+                let digest = format!("digest-{t}-{k}");
+                assert_eq!(
+                    final_entries
+                        .iter()
+                        .filter(|e| e.page_id == page_id && e.digest == digest)
+                        .count(),
+                    1
+                );
+            }
+        }
     }
 }
