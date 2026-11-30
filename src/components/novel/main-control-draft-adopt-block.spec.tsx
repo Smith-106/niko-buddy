@@ -434,4 +434,176 @@ describe("MainControlDraftAdoptBlock / MainControlView U-5 门控一键直达", 
     fireEvent.click(screen.getByTestId("main-control-draft-discard-draft_partial_1"))
     await waitFor(() => expect(discardChapterDraft).toHaveBeenCalledWith("/proj", "draft_partial_1"))
   })
+
+  it("TASK-W3-09：主控采纳块仅在 skipped-no-model 时展示恢复引导并支持回调透传与平滑降级", async () => {
+    const onOpenExtractSettings = vi.fn()
+    const onOpenSnapshotIngest = vi.fn()
+    adoptMainControlDraft
+      .mockResolvedValueOnce({ formalChapterPath: NEW_CHAPTER_PATH, ingest: "skipped-no-model" })
+      .mockResolvedValueOnce({ formalChapterPath: NEW_CHAPTER_PATH, ingest: "ok" })
+      .mockResolvedValueOnce({ formalChapterPath: NEW_CHAPTER_PATH, ingest: "skipped-no-model" })
+
+    const { rerender } = render(
+      <MainControlDraftAdoptBlock
+        projectPath="/proj"
+        selectedFile={CHAPTER_FILE}
+        onOpenExtractSettings={onOpenExtractSettings}
+        onOpenSnapshotIngest={onOpenSnapshotIngest}
+      />,
+    )
+
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_1_abc"))
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+
+    const guidance = await screen.findByTestId("chapter-draft-ingest-guidance")
+    expect(guidance).toBeTruthy()
+    const settingsBtn = document.getElementById("chapter-draft-open-extract-settings")
+    const ingestBtn = document.getElementById("chapter-draft-open-snapshot-ingest")
+    expect(settingsBtn).toBeTruthy()
+    expect(ingestBtn).toBeTruthy()
+
+    fireEvent.click(settingsBtn!)
+    fireEvent.click(ingestBtn!)
+    expect(onOpenExtractSettings).toHaveBeenCalledTimes(1)
+    expect(onOpenSnapshotIngest).toHaveBeenCalledTimes(1)
+
+    // 下一轮采纳返回 ok 时不展示引导
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_1_abc"))
+    expect(screen.queryByTestId("chapter-draft-ingest-guidance")).toBeNull()
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-draft-adopt-note").textContent).toContain("记忆回填完成"),
+    )
+    expect(screen.queryByTestId("chapter-draft-ingest-guidance")).toBeNull()
+
+    // 未传可选回调时平滑降级
+    rerender(<MainControlDraftAdoptBlock projectPath="/proj-degraded" selectedFile={null} />)
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_1_abc"))
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+    expect(await screen.findByTestId("chapter-draft-ingest-guidance")).toBeTruthy()
+    expect(screen.getByTestId("chapter-draft-ingest-guidance-fallback")).toBeTruthy()
+    expect(screen.queryByTestId("chapter-draft-open-extract-settings")).toBeNull()
+    expect(screen.queryByTestId("chapter-draft-open-snapshot-ingest")).toBeNull()
+  })
+})
+
+describe("MainControlDraftAdoptBlock TASK-W3-09 回归：onAdopted 与异步竞态守卫", () => {
+  it("采纳落盘后向 onAdopted 透传规范化 formalChapterPath", async () => {
+    const onAdopted = vi.fn()
+    adoptMainControlDraft.mockResolvedValueOnce({
+      formalChapterPath: "\\proj\\wiki\\chapters\\第3章 旧梦.md",
+      ingest: "skipped-no-model",
+    })
+
+    render(
+      <MainControlDraftAdoptBlock
+        projectPath="/proj"
+        selectedFile={null}
+        onAdopted={onAdopted}
+      />,
+    )
+
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_1_abc"))
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+
+    await waitFor(() => {
+      expect(onAdopted).toHaveBeenCalledWith("/proj/wiki/chapters/第3章 旧梦.md")
+    })
+  })
+
+  it("异步 confirmAdopt 完成前切换项目或卸载组件：不触碰状态、不卡死 busy、不触发 onAdopted", async () => {
+    let resolveAdoptA!: (val: { formalChapterPath: string; ingest: "skipped-no-model" }) => void
+    let rejectAdoptB!: (err: unknown) => void
+    let resolveAdoptC!: (val: { formalChapterPath: string; ingest: "skipped-no-model" }) => void
+
+    adoptMainControlDraft
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveAdoptA = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectAdoptB = reject
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveAdoptC = resolve
+          }),
+      )
+
+    const onAdopted = vi.fn()
+    const onActivityEvent = vi.fn()
+    const { rerender, unmount } = render(
+      <MainControlDraftAdoptBlock
+        projectPath="/proj-a"
+        onAdopted={onAdopted}
+        onActivityEvent={onActivityEvent}
+      />,
+    )
+
+    // 1) 在 /proj-a 发起异步采纳
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_1_abc"))
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+    await waitFor(() => expect(adoptMainControlDraft).toHaveBeenCalledTimes(1))
+
+    // 未完成前切到 /proj-b：确认面板清空且不继承 busy
+    rerender(
+      <MainControlDraftAdoptBlock
+        projectPath="/proj-b"
+        onAdopted={onAdopted}
+        onActivityEvent={onActivityEvent}
+      />,
+    )
+    expect(screen.queryByTestId("main-control-draft-adopt-confirm")).toBeNull()
+
+    // 旧项目 /proj-a 异步成功晚到：必须被丢弃
+    await act(async () => {
+      resolveAdoptA({
+        formalChapterPath: "/proj-a/wiki/chapters/第3章 旧梦.md",
+        ingest: "skipped-no-model",
+      })
+    })
+    expect(onAdopted).not.toHaveBeenCalled()
+    expect(onActivityEvent).not.toHaveBeenCalled()
+    expect(wikiState.bumpDataVersion).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("main-control-draft-adopt-note")).toBeNull()
+    expect(screen.queryByTestId("chapter-draft-ingest-guidance")).toBeNull()
+
+    // 2) 在 /proj-b 发起异步采纳并随后切到 /proj-c，旧项目失败晚到也不能污染 /proj-c
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_1_abc"))
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+    await waitFor(() => expect(adoptMainControlDraft).toHaveBeenCalledTimes(2))
+
+    rerender(
+      <MainControlDraftAdoptBlock
+        projectPath="/proj-c"
+        onAdopted={onAdopted}
+        onActivityEvent={onActivityEvent}
+      />,
+    )
+    await act(async () => {
+      rejectAdoptB(new Error("stale failure from proj-b"))
+    })
+    expect(screen.queryByTestId("main-control-draft-adopt-note")).toBeNull()
+
+    // 3) 在 /proj-c 发起异步采纳后直接卸载：resolve 后不得调用任何父层回调
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_1_abc"))
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+    await waitFor(() => expect(adoptMainControlDraft).toHaveBeenCalledTimes(3))
+    unmount()
+    await act(async () => {
+      resolveAdoptC({
+        formalChapterPath: "/proj-c/wiki/chapters/第3章 旧梦.md",
+        ingest: "skipped-no-model",
+      })
+    })
+    expect(onAdopted).not.toHaveBeenCalled()
+    expect(onActivityEvent).not.toHaveBeenCalled()
+    expect(wikiState.bumpDataVersion).not.toHaveBeenCalled()
+  })
 })

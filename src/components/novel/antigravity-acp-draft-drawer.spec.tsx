@@ -180,4 +180,69 @@ describe("AntigravityAcpDraftDrawer", () => {
     fireEvent.click(screen.getByTestId("acp-draft-drawer-close"))
     expect(onClose).toHaveBeenCalledTimes(1)
   })
+
+  it("renders ChapterDraftIngestGuidance on skipped-no-model, forwards recovery callbacks, and degrades when omitted", async () => {
+    const onOpenExtractSettings = vi.fn()
+    const onOpenSnapshotIngest = vi.fn()
+    mocks.acceptDraftAndIngest.mockImplementationOnce(
+      async (input: { formalChapterPath: string; accept: (path: string) => Promise<void> }) => {
+        await input.accept(input.formalChapterPath)
+        return {
+          formalChapterPath: input.formalChapterPath,
+          ingest: "skipped-no-model" as const,
+        }
+      },
+    )
+
+    const { rerender } = render(
+      <AntigravityAcpDraftDrawer
+        open={true}
+        onClose={vi.fn()}
+        projectPath="C:/books/demo"
+        selectedFile="C:/books/demo/wiki/chapters/ch01.md"
+        onOpenExtractSettings={onOpenExtractSettings}
+        onOpenSnapshotIngest={onOpenSnapshotIngest}
+      />,
+    )
+
+    expect(screen.queryByTestId("chapter-draft-ingest-guidance")).toBeNull()
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-draft_acp_1"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+
+    expect(await screen.findByTestId("chapter-draft-ingest-guidance")).toBeInTheDocument()
+    const settingsBtn = screen.getByTestId("chapter-draft-open-extract-settings")
+    const ingestBtn = screen.getByTestId("chapter-draft-open-snapshot-ingest")
+    expect(settingsBtn).toHaveAttribute("id", "chapter-draft-open-extract-settings")
+    expect(ingestBtn).toHaveAttribute("id", "chapter-draft-open-snapshot-ingest")
+
+    fireEvent.click(settingsBtn)
+    fireEvent.click(ingestBtn)
+    expect(onOpenExtractSettings).toHaveBeenCalledTimes(1)
+    expect(onOpenSnapshotIngest).toHaveBeenCalledTimes(1)
+    expect(mocks.setActiveView).not.toHaveBeenCalled()
+
+    // Degrades cleanly when optional callbacks are omitted
+    mocks.acceptDraftAndIngest.mockImplementationOnce(
+      async (input: { formalChapterPath: string; accept: (path: string) => Promise<void> }) => {
+        await input.accept(input.formalChapterPath)
+        return {
+          formalChapterPath: input.formalChapterPath,
+          ingest: "skipped-no-model" as const,
+        }
+      },
+    )
+    rerender(
+      <AntigravityAcpDraftDrawer
+        open={true}
+        onClose={vi.fn()}
+        projectPath="C:/books/demo-2"
+        selectedFile={null}
+      />,
+    )
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-draft_acp_1"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    expect(await screen.findByTestId("chapter-draft-ingest-guidance")).toBeInTheDocument()
+    expect(screen.queryByTestId("chapter-draft-open-extract-settings")).toBeNull()
+    expect(screen.queryByTestId("chapter-draft-open-snapshot-ingest")).toBeNull()
+  })
 })

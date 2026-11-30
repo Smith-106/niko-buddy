@@ -5306,7 +5306,12 @@
       "pendingApprovalFailed": "Write confirmation did not complete. Please retry or check MainControl.",
       "pendingApprovalFailedPrefix": "Write confirmation failed",
       "pendingApprovalRejected": "Rejected this write operation; no files were modified.",
-      "pendingApprovalRejectFailedPrefix": "Reject operation failed"
+      "pendingApprovalRejectFailedPrefix": "Reject operation failed",
+      "ingestGuidanceRegionLabel": "Memory extract model setup guidance",
+      "ingestGuidanceNoModelTitle": "Chapter saved, but auto memory backfill was skipped because no extract model is configured.",
+      "ingestGuidanceNoModelDegraded": "Configure an Extract Model under Settings -> Novel, or run Manual Snapshot Ingest in Antigravity ACP.",
+      "ingestGuidanceOpenExtractSettings": "Open Extract Model Settings",
+      "ingestGuidanceOpenSnapshotIngest": "Open Manual Snapshot Ingest"
     },
     "tools": {
       "outline": "Outline",

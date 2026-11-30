@@ -17,6 +17,7 @@ import { WritingWorkspace } from "./writing-workspace"
 import type { PreviewPanelAdoptionStart, PreviewPanelWriteGate } from "./preview-panel"
 import { getChapterWriteCoordinator, resetChapterWriteCoordinator } from "./preview-panel-helpers"
 import { clearMainControlTabHandoff, peekMainControlTabHandoff } from "@/components/novel/main-control-handoff"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import type { ForeshadowingStore } from "@/lib/novel"
 
 const mocks = vi.hoisted(() => {
@@ -29,7 +30,10 @@ const mocks = vi.hoisted(() => {
     focusMode: boolean
     setFocusMode: (v: boolean) => void
     setActiveView: (v: string) => void
+    setActiveSettingsCategory: (c: string) => void
     setSelectedFile: (p: string | null) => void
+    fileTree: Array<{ name: string; path: string; is_dir: boolean }>
+    setFileTree: (tree: Array<{ name: string; path: string; is_dir: boolean }>) => void
     selectedFile: string | null
     fileContent: string
     dataVersion: number
@@ -52,7 +56,12 @@ const mocks = vi.hoisted(() => {
       mocks.wikiState.focusMode = v
     }),
     setActiveView: vi.fn((_v: string) => {}),
+    setActiveSettingsCategory: vi.fn((_c: string) => {}),
     setSelectedFile: vi.fn((_p: string | null) => {}),
+    fileTree: [],
+    setFileTree: vi.fn((tree: Array<{ name: string; path: string; is_dir: boolean }>) => {
+      mocks.wikiState.fileTree = tree
+    }),
     selectedFile: null,
     fileContent: "",
     dataVersion: 0,
@@ -161,6 +170,8 @@ vi.mock("./chapter-draft-dock", () => ({
     onGenerateDraft,
     onOpenMemory,
     onOpenGateRerun,
+    onOpenExtractSettings,
+    onOpenSnapshotIngest,
     onRunInlineGenerate,
     onRunInlineGateReview,
     pendingApprovals = [],
@@ -175,6 +186,8 @@ vi.mock("./chapter-draft-dock", () => ({
     onRunInlineGenerate?: (goal: string) => Promise<unknown>
     onRunInlineGateReview?: (draft: { id: string; chapterName: string; content: string; createdAt: string; status: "ready" }) => Promise<unknown>
     onOpenGateRerun?: () => void
+    onOpenExtractSettings?: () => void
+    onOpenSnapshotIngest?: () => void
     pendingApprovals?: Array<{ callId: string; name: string; params: Record<string, unknown>; status: string; preview?: string; at: number }>
     busyApprovalCallId?: string | null
     onApprovePendingWrite?: (step: { callId: string; name: string; params: Record<string, unknown>; status: string; preview?: string; at: number }) => Promise<unknown>
@@ -213,6 +226,20 @@ vi.mock("./chapter-draft-dock", () => ({
       <button type="button" data-testid="draft-mock-generate" onClick={() => onGenerateDraft?.()}>generate</button>
       <button type="button" data-testid="draft-mock-memory" onClick={() => onOpenMemory?.()}>memory</button>
       <button type="button" data-testid="draft-mock-gate-rerun" onClick={() => onOpenGateRerun?.()}>gate-rerun</button>
+      <button
+        type="button"
+        data-testid="draft-mock-open-extract-settings"
+        onClick={() => onOpenExtractSettings?.()}
+      >
+        open-extract-settings
+      </button>
+      <button
+        type="button"
+        data-testid="draft-mock-open-snapshot-ingest"
+        onClick={() => onOpenSnapshotIngest?.()}
+      >
+        open-snapshot-ingest
+      </button>
       <button
         type="button"
         data-testid="draft-mock-inline-generate"
@@ -268,6 +295,53 @@ vi.mock("@/components/novel/campaign-dashboard-dialog", () => ({
     open ? <div data-testid="campaign-dialog">campaign</div> : null,
 }))
 
+vi.mock("@/components/novel/antigravity-snapshot-ingest-dialog", () => ({
+  AntigravitySnapshotIngestDialog: ({
+    open,
+    projectPath,
+    defaultChapterPath,
+    onOpenChange,
+    onPrefillPrompt,
+    onCommitted,
+  }: {
+    open: boolean
+    projectPath: string
+    defaultChapterPath?: string | null
+    onOpenChange: (next: boolean) => void
+    onPrefillPrompt?: (prompt: string) => void
+    onCommitted?: () => void
+  }) =>
+    open ? (
+      <div
+        data-testid="workspace-snapshot-ingest-dialog"
+        data-project-path={projectPath}
+        data-default-chapter={defaultChapterPath ?? ""}
+      >
+        <button
+          type="button"
+          data-testid="workspace-snapshot-mock-commit"
+          onClick={() => onCommitted?.()}
+        >
+          commit
+        </button>
+        <button
+          type="button"
+          data-testid="workspace-snapshot-mock-prefill"
+          onClick={() => onPrefillPrompt?.("回填第1章快照")}
+        >
+          prefill
+        </button>
+        <button
+          type="button"
+          data-testid="workspace-snapshot-mock-close"
+          onClick={() => onOpenChange(false)}
+        >
+          close
+        </button>
+      </div>
+    ) : null,
+}))
+
 // The lazy ChatPanel is loaded via `await import("@/components/chat/chat-panel")`.
 vi.mock("@/components/chat/chat-panel", () => ({
   ChatPanel: () => <div data-testid="chat-panel">chat</div>,
@@ -276,6 +350,7 @@ vi.mock("@/components/chat/chat-panel", () => ({
 const fsMocks = vi.hoisted(() => ({
   fileExists: vi.fn(async (_path: string) => true),
   getFileModifiedTime: vi.fn(async (_path: string) => 0),
+  listDirectory: vi.fn(async (_path: string) => [] as Array<{ name: string; path: string; is_dir: boolean }>),
 }))
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
@@ -283,6 +358,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     ...actual,
     fileExists: fsMocks.fileExists,
     getFileModifiedTime: fsMocks.getFileModifiedTime,
+    listDirectory: fsMocks.listDirectory,
   }
 })
 
@@ -336,8 +412,10 @@ beforeEach(() => {
   mocks.wikiState.dataVersion = 0
   mocks.wikiState.focusMode = false
   mocks.wikiState.selectedFile = null
+  mocks.wikiState.fileTree = []
   mocks.wikiState.fileContent = ""
   mocks.wikiState.finalChapterSave = null
+  useAntigravityAcpStore.getState().reset()
   vi.clearAllMocks()
   novelMocks.loadForeshadowingTracker.mockRejectedValue(new Error("not mocked"))
   // 采纳链默认：只把目标路径透传给注入的 accept（不写盘、不调模型），时序由用例外层观察。
@@ -357,6 +435,7 @@ beforeEach(() => {
   gateMock.abort.mockReset()
   fsMocks.fileExists.mockResolvedValue(true)
   fsMocks.getFileModifiedTime.mockResolvedValue(0)
+  fsMocks.listDirectory.mockResolvedValue([])
   localStorage.clear()
 })
 
@@ -1554,5 +1633,91 @@ describe("WritingWorkspace — U-5 门控直达与 U-7 单树防卸载/拖拽清
     await waitFor(() =>
       expect(screen.getByTestId("chapter-draft-dock")).toHaveAttribute("data-pending-count", "0"),
     )
+  })
+
+  it("TASK-W3-09：WritingWorkspace 透传 onOpenExtractSettings 与 onOpenSnapshotIngest 到草稿 Dock 并联动弹窗与路由", async () => {
+    mocks.wikiState.project = { path: "C:/novels/demo" }
+    mocks.wikiState.selectedFile = "C:/novels/demo/wiki/chapters/ch01.md"
+
+    const { rerender } = render(<WritingWorkspace />)
+    fireEvent.click(screen.getByTestId("workspace-desk-drafts"))
+    expect(await screen.findByTestId("chapter-draft-dock")).toBeInTheDocument()
+
+    // 点击「去配置提取模型」：切到设置视图并锁定到 novel 分类
+    fireEvent.click(screen.getByTestId("draft-mock-open-extract-settings"))
+    expect(mocks.wikiState.setActiveSettingsCategory).toHaveBeenCalledWith("novel")
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("settings")
+
+    // 点击「手动快照回填」：打开 AntigravitySnapshotIngestDialog 并传入当前项目与章节上下文
+    expect(screen.queryByTestId("workspace-snapshot-ingest-dialog")).toBeNull()
+    fireEvent.click(screen.getByTestId("draft-mock-open-snapshot-ingest"))
+    const dialog = await screen.findByTestId("workspace-snapshot-ingest-dialog")
+    expect(dialog).toHaveAttribute("data-project-path", "C:/novels/demo")
+    expect(dialog).toHaveAttribute("data-default-chapter", "C:/novels/demo/wiki/chapters/ch01.md")
+
+    fireEvent.click(screen.getByTestId("workspace-snapshot-mock-commit"))
+    expect(mocks.wikiState.bumpDataVersion).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId("workspace-snapshot-mock-prefill"))
+    expect(useAntigravityAcpStore.getState().composerText).toBe("回填第1章快照")
+    expect(mocks.wikiState.setActiveView).toHaveBeenCalledWith("antigravityAcp")
+
+    // 切换项目后自动关闭弹窗，不把旧书弹窗残留带入新书
+    mocks.wikiState.project = { path: "C:/novels/next-book" }
+    rerender(<WritingWorkspace />)
+    await waitFor(() =>
+      expect(screen.queryByTestId("workspace-snapshot-ingest-dialog")).toBeNull(),
+    )
+  })
+
+  it("TASK-W3-09 回归：WritingWorkspace 卸载或切换项目后晚到的 listDirectory 不污染新项目 fileTree", async () => {
+    ;(globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    try {
+      let resolveListA!: (tree: Array<{ name: string; path: string; is_dir: boolean }>) => void
+      let resolveListB!: (tree: Array<{ name: string; path: string; is_dir: boolean }>) => void
+      const listPromiseA = new Promise<Array<{ name: string; path: string; is_dir: boolean }>>((resolve) => {
+        resolveListA = resolve
+      })
+      const listPromiseB = new Promise<Array<{ name: string; path: string; is_dir: boolean }>>((resolve) => {
+        resolveListB = resolve
+      })
+      fsMocks.listDirectory.mockImplementation(async (dir: string) => {
+        if (dir === "C:/novels/demo") return listPromiseA
+        if (dir === "C:/novels/next-book") return listPromiseB
+        return []
+      })
+
+      // 1) 卸载后切项目（例如先跳设置再切书），旧书 listDirectory 晚到不得覆盖新书 fileTree
+      mocks.wikiState.project = { path: "C:/novels/demo" }
+      const { unmount } = render(<WritingWorkspace />)
+      fireEvent.click(screen.getByTestId("workspace-desk-drafts"))
+      fireEvent.click(await screen.findByTestId("draft-mock-adopt"))
+      await waitFor(() => expect(fsMocks.listDirectory).toHaveBeenCalledWith("C:/novels/demo"))
+
+      unmount()
+      mocks.wikiState.project = { path: "C:/novels/next-book" }
+      await act(async () => {
+        resolveListA([{ name: "old.md", path: "C:/novels/demo/old.md", is_dir: false }])
+      })
+      expect(mocks.wikiState.setFileTree).not.toHaveBeenCalled()
+      expect(mocks.wikiState.fileTree).toEqual([])
+
+      // 2) 未卸载但切换项目时，旧书 listDirectory 晚到同样不得写回 fileTree
+      const view2 = render(<WritingWorkspace />)
+      fireEvent.click(screen.getByTestId("workspace-desk-drafts"))
+      fireEvent.click(await screen.findByTestId("draft-mock-adopt"))
+      await waitFor(() => expect(fsMocks.listDirectory).toHaveBeenCalledWith("C:/novels/next-book"))
+
+      mocks.wikiState.project = { path: "C:/novels/third-book" }
+      view2.rerender(<WritingWorkspace />)
+      await act(async () => {
+        resolveListB([{ name: "stale-next.md", path: "C:/novels/next-book/stale-next.md", is_dir: false }])
+      })
+      expect(mocks.wikiState.setFileTree).not.toHaveBeenCalled()
+      expect(mocks.wikiState.fileTree).toEqual([])
+      view2.unmount()
+    } finally {
+      delete (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+    }
   })
 })

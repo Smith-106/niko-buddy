@@ -11,7 +11,8 @@ import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
 import { splitChapterHeading } from "@/lib/chapter-selection"
 import { getFileName, getRelativePath, normalizePath } from "@/lib/path-utils"
 import { clampChatHeight, clampChatWidth } from "@/lib/workspace-layout"
-import { fileExists, getFileModifiedTime } from "@/commands/fs"
+import { isTauri } from "@/lib/platform"
+import { fileExists, getFileModifiedTime, listDirectory } from "@/commands/fs"
 import {
   analyzeForeshadowingDebt,
   acceptDraftAndIngest,
@@ -35,9 +36,11 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { shouldShowRightDockChat, shouldShowWritingChat } from "./chat-layout"
 import { Flame } from "lucide-react"
 import { CampaignDashboardDialog } from "@/components/novel/campaign-dashboard-dialog"
+import { AntigravitySnapshotIngestDialog } from "@/components/novel/antigravity-snapshot-ingest-dialog"
 import { buildChapterDraftGoal, setMainControlGoalHandoff, setMainControlTabHandoff } from "@/components/novel/main-control-handoff"
 import { DraftsToggleButton, GenerateDraftButton, WorkspaceMoreTools, usePendingDraftCount } from "./writing-workspace-widgets"
 import type { ChapterDraftDockAdoptAndIngest } from "./chapter-draft-dock"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { ResizeSplitter } from "@/components/ui/resize-splitter"
 
 const ExportCenterView = lazy(async () => {
@@ -85,12 +88,16 @@ export function WritingWorkspace() {
   const [toolsPanel, setToolsPanel] = useState<"pdf" | "batch" | "manuscript" | null>(null)
   const [deskTab, setDeskTab] = useState<"outline" | "search" | "foreshadow" | "drafts" | null>(null)
   const [campaignOpen, setCampaignOpen] = useState(false)
+  const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
 
   useEffect(() => {
     if (!focusMode) setFocusAiOpen(false)
   }, [focusMode])
+  const fileTree = useWikiStore((s) => s.fileTree ?? [])
+  const setFileTree = useWikiStore((s) => s.setFileTree)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const novelMode = useWikiStore((s) => s.novelMode ?? true)
   const aiWorkflowMode = useWikiStore((s) => s.aiWorkflowMode ?? "standard")
@@ -180,6 +187,13 @@ export function WritingWorkspace() {
     // 真正离开写作台取消准备态；已经准入的 accept/read 只在实际 I/O 落定后释放。
     return () => { adoptionCoordinator.releaseOwnedAdoptions(owner) }
   }, [adoptionCoordinator])
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const activeProjectPathRef = useRef(projectPath)
   activeProjectPathRef.current = projectPath
   const inlineGenerateAbortRef = useRef<AbortController | null>(null)
@@ -202,6 +216,7 @@ export function WritingWorkspace() {
     pendingApprovalHandlersRef.current = null
     setPendingApprovals([])
     setBusyApprovalCallId(null)
+    setSnapshotIngestOpen(false)
     return () => {
       inlineGenerateAbortRef.current?.abort()
       inlineGenerateAbortRef.current = null
@@ -221,6 +236,13 @@ export function WritingWorkspace() {
     setMainControlTabHandoff("live")
     setActiveView("mainControl")
   }, [setActiveView])
+  const openNovelExtractSettings = useCallback(() => {
+    setActiveSettingsCategory?.("novel")
+    setActiveView("settings")
+  }, [setActiveSettingsCategory, setActiveView])
+  const openManualSnapshotIngest = useCallback(() => {
+    setSnapshotIngestOpen(true)
+  }, [])
 
   const runInlineGenerateDraft = useCallback(
     async (customGoal: string): Promise<{ ok: boolean; message: string }> => {
@@ -663,7 +685,9 @@ export function WritingWorkspace() {
           // 落盘已确认：立即让编辑区对齐权威正文（不等可能很慢的 ingest/onAdopted）。
           // 刷新放在这一步而不是 onAdopted：回填可能跑很久，那之后用户已经接着写作，
           // 再刷新会冲掉新写的内容。
-          setChapterAdoptionRefresh((current) => ({ token: current.token + 1, path: formalChapterPath }))
+          if (mountedRef.current && activeProjectPathRef.current === input.projectPath) {
+            setChapterAdoptionRefresh((current) => ({ token: current.token + 1, path: formalChapterPath }))
+          }
           // 落盘回执：之后 ingest 抛错不得被当成「采纳失败」。
           input.onAcceptSettled?.()
         },
@@ -885,13 +909,35 @@ export function WritingWorkspace() {
             selectedFile={selectedFile}
             alerts={foreshadowOverdue}
             onAdopted={(path) => {
+              if (!mountedRef.current) return
               setDraftReloadKey((key) => key + 1)
               setSelectedFile(path)
               setActiveView("wiki")
+              if (projectPath && isTauri() && setFileTree) {
+                const targetRoot = projectPath
+                void listDirectory(normalizePath(targetRoot))
+                  .then((tree) => {
+                    const storeState =
+                      typeof useWikiStore.getState === "function" ? useWikiStore.getState() : null
+                    const storeMatches =
+                      !storeState || (storeState.project?.path ?? "") === targetRoot
+                    if (
+                      mountedRef.current &&
+                      activeProjectPathRef.current === targetRoot &&
+                      storeMatches &&
+                      Array.isArray(tree)
+                    ) {
+                      setFileTree(tree)
+                    }
+                  })
+                  .catch(() => {})
+              }
             }}
             onGenerateDraft={openMainControlForDraft}
             onOpenMemory={() => setActiveView("lint")}
             onOpenGateRerun={openMainControlGateRerun}
+            onOpenExtractSettings={openNovelExtractSettings}
+            onOpenSnapshotIngest={openManualSnapshotIngest}
             onRunInlineGenerate={runInlineGenerateDraft}
             onRunInlineGateReview={runInlineGateReview}
             pendingApprovals={pendingApprovals}
@@ -1003,6 +1049,22 @@ export function WritingWorkspace() {
         </>
       )}
       <CampaignDashboardDialog open={campaignOpen} onOpenChange={setCampaignOpen} />
+      <AntigravitySnapshotIngestDialog
+        key={projectPath}
+        open={snapshotIngestOpen}
+        onOpenChange={setSnapshotIngestOpen}
+        projectPath={projectPath}
+        fileTree={fileTree}
+        defaultChapterPath={selectedFile}
+        onPrefillPrompt={(prompt) => {
+          useAntigravityAcpStore.getState().setComposerText?.(prompt)
+          setActiveView("antigravityAcp")
+        }}
+        onCommitted={() => {
+          setDraftReloadKey((key) => key + 1)
+          bumpDataVersion?.()
+        }}
+      />
     </div>
   )
 }

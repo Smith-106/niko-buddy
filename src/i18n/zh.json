@@ -5306,7 +5306,12 @@
       "pendingApprovalFailed": "确认写入未完成，请重试或前往主控查看。",
       "pendingApprovalFailedPrefix": "确认写入失败",
       "pendingApprovalRejected": "已拒绝该写入操作，未修改任何文件。",
-      "pendingApprovalRejectFailedPrefix": "拒绝操作失败"
+      "pendingApprovalRejectFailedPrefix": "拒绝操作失败",
+      "ingestGuidanceRegionLabel": "记忆提取模型配置指引",
+      "ingestGuidanceNoModelTitle": "正式章已落盘，但未配置记忆提取模型，已跳过自动记忆回填。",
+      "ingestGuidanceNoModelDegraded": "请前往「设置 → 小说」配置提取模型，或在 Antigravity ACP 中执行手动快照回填。",
+      "ingestGuidanceOpenExtractSettings": "去配置提取模型",
+      "ingestGuidanceOpenSnapshotIngest": "手动快照回填"
     },
     "tools": {
       "outline": "大纲",

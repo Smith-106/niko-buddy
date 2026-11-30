@@ -11,11 +11,13 @@ import {
   getDraftGateStatus,
   listChapterDrafts,
   resolveChapterDraftAdoptionTarget,
+  type AcceptDraftIngestStatus,
   type ChapterDraft,
   type DraftGateStatus,
 } from "@/lib/novel"
 import { formatMemoryIngest } from "@/lib/novel"
 import { getChapterWriteCoordinator } from "@/components/layout/preview-panel-helpers"
+import { ChapterDraftIngestGuidance } from "@/components/novel/chapter-draft-ingest-guidance"
 import { DraftPreviewDiffDialog } from "@/components/novel/draft-preview-diff-dialog"
 import { createDraftDialogGuard } from "@/components/novel/draft-dialog-guard"
 import type { AgentActivityEvent } from "@/lib/agent/types"
@@ -74,9 +76,23 @@ export interface MainControlDraftAdoptBlockProps {
   readonly onActivityEvent?: (event: AgentActivityEvent) => void
   /** 门控拦截时一键直达「主控 → AI 实况」重跑门控；缺省不渲染按钮。 */
   readonly onOpenGateRerun?: () => void
+  /** 记忆提取模型未配置时跳转到「设置 → 小说」；缺省不渲染按钮（平滑降级）。 */
+  readonly onOpenExtractSettings?: () => void
+  /** 记忆提取模型未配置时打开手动快照回填面板；缺省不渲染按钮（平滑降级）。 */
+  readonly onOpenSnapshotIngest?: () => void
+  /** 采纳落盘完成后通知外层同步当前选中章节与目录树。 */
+  readonly onAdopted?: (formalChapterPath: string) => void | Promise<void>
 }
 
-export function MainControlDraftAdoptBlock({ projectPath, selectedFile = null, onActivityEvent, onOpenGateRerun }: MainControlDraftAdoptBlockProps) {
+export function MainControlDraftAdoptBlock({
+  projectPath,
+  selectedFile = null,
+  onActivityEvent,
+  onOpenGateRerun,
+  onOpenExtractSettings,
+  onOpenSnapshotIngest,
+  onAdopted,
+}: MainControlDraftAdoptBlockProps) {
   const { t } = useTranslation()
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
@@ -88,6 +104,7 @@ export function MainControlDraftAdoptBlock({ projectPath, selectedFile = null, o
   const [pending, setPending] = useState<PendingAdopt | null>(null)
   const [note, setNote] = useState<string | null>(null)
   const [noteIsError, setNoteIsError] = useState(false)
+  const [lastIngestStatus, setLastIngestStatus] = useState<AcceptDraftIngestStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [discardingId, setDiscardingId] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
@@ -110,24 +127,39 @@ export function MainControlDraftAdoptBlock({ projectPath, selectedFile = null, o
   })
 
   const mountedRef = useRef(true)
+  const projectPathRef = useRef(projectPath)
+  projectPathRef.current = projectPath
   const adoptGuardRef = useRef(createDraftDialogGuard())
+  const confirmAdoptGuardRef = useRef(createDraftDialogGuard())
+  const discardGuardRef = useRef(createDraftDialogGuard())
   const diffGuardRef = useRef(createDraftDialogGuard())
 
   useEffect(() => {
     mountedRef.current = true
     const adoptGuard = adoptGuardRef.current
+    const confirmAdoptGuard = confirmAdoptGuardRef.current
+    const discardGuard = discardGuardRef.current
     const diffGuard = diffGuardRef.current
     return () => {
       mountedRef.current = false
       adoptGuard.invalidate()
+      confirmAdoptGuard.invalidate()
+      discardGuard.invalidate()
       diffGuard.invalidate()
     }
   }, [])
 
   useEffect(() => {
     adoptGuardRef.current.invalidate()
+    confirmAdoptGuardRef.current.invalidate()
+    discardGuardRef.current.invalidate()
     diffGuardRef.current.invalidate()
     setPending(null)
+    setNote(null)
+    setNoteIsError(false)
+    setLastIngestStatus(null)
+    setBusy(false)
+    setDiscardingId(null)
     setDialogState((prev) => (prev.open || prev.loading ? { ...prev, open: false, loading: false } : prev))
   }, [projectPath])
 
@@ -143,14 +175,17 @@ export function MainControlDraftAdoptBlock({ projectPath, selectedFile = null, o
 
   useEffect(() => {
     if (!projectPath) return
+    const activeProjectPath = projectPath
     let cancelled = false
-    void listChapterDrafts(projectPath)
+    void listChapterDrafts(activeProjectPath)
       .then((rows) => {
         // BLOCKING-3：默认隐藏已丢弃（status === "failed"）草稿
-        if (!cancelled) setDrafts(rows.filter((row) => row.status !== "failed"))
+        if (!cancelled && mountedRef.current && projectPathRef.current === activeProjectPath) {
+          setDrafts(rows.filter((row) => row.status !== "failed"))
+        }
       })
       .catch((error) => {
-        if (!cancelled) {
+        if (!cancelled && mountedRef.current && projectPathRef.current === activeProjectPath) {
           setNoteIsError(true)
           setNote(toErrorMessage(error))
         }
@@ -164,6 +199,7 @@ export function MainControlDraftAdoptBlock({ projectPath, selectedFile = null, o
     if (!projectPath) return
     const token = adoptGuardRef.current.begin()
     diffGuardRef.current.invalidate()
+    setLastIngestStatus(null)
     let target = ""
     try {
       target = await resolveChapterDraftAdoptionTarget(projectPath, draft, selectedFile)
@@ -171,6 +207,7 @@ export function MainControlDraftAdoptBlock({ projectPath, selectedFile = null, o
       if (!mountedRef.current || !adoptGuardRef.current.isCurrent(token)) return
       setNoteIsError(true)
       setNote(t("mainControl.draftAcceptFailed", { message: toErrorMessage(error) }))
+      setLastIngestStatus(null)
       return
     }
     if (!mountedRef.current || !adoptGuardRef.current.isCurrent(token)) return
@@ -182,6 +219,7 @@ export function MainControlDraftAdoptBlock({ projectPath, selectedFile = null, o
     setPending({ draft, target, occupied })
     setNote(null)
     setNoteIsError(false)
+    setLastIngestStatus(null)
   }
 
   function openPreview(draft: ChapterDraft): void {
@@ -248,20 +286,32 @@ export function MainControlDraftAdoptBlock({ projectPath, selectedFile = null, o
 
   async function handleDiscardDraft(draft: ChapterDraft): Promise<void> {
     if (!projectPath || discardingId) return
+    const discardProjectPath = projectPathRef.current
+    const token = discardGuardRef.current.begin()
+    const isStale = () =>
+      !mountedRef.current ||
+      !discardGuardRef.current.isCurrent(token) ||
+      projectPathRef.current !== discardProjectPath
     setDiscardingId(draft.id)
     try {
       // BLOCKING-3：必须经 discardChapterDraft 原子标废，严禁调 deleteFile
-      await discardChapterDraft(projectPath, draft.id)
+      await discardChapterDraft(discardProjectPath, draft.id)
+      if (isStale()) return
       if (pending?.draft.id === draft.id) setPending(null)
       setNoteIsError(false)
       setNote(t("mainControl.draftDiscarded", { name: draft.chapterName }))
+      setLastIngestStatus(null)
       setReloadKey((key) => key + 1)
       bumpDataVersion?.()
     } catch (error) {
+      if (isStale()) return
       setNoteIsError(true)
       setNote(t("mainControl.draftDiscardFailed", { message: toErrorMessage(error) }))
+      setLastIngestStatus(null)
     } finally {
-      setDiscardingId(null)
+      if (!isStale()) {
+        setDiscardingId(null)
+      }
     }
   }
 
@@ -269,48 +319,69 @@ export function MainControlDraftAdoptBlock({ projectPath, selectedFile = null, o
     /* v8 ignore next -- 台账 main-control-draft-adopt-block.tsx L92：确认块整体在 `{pending ? ...}` 内渲染（L154），`!pending` 不可达；`busy` 由 disabled={busy}（L166）挡住 */
     if (!pending || busy) return
     if (draftNeedsGateReview(pending.draft)) return
-    const begin = adoptionCoordinator.beginAdoption(pending.target, adoptionOwnerRef.current)
+    const adoptProjectPath = projectPathRef.current
+    const adoptPending = pending
+    const token = confirmAdoptGuardRef.current.begin()
+    const isStale = () =>
+      !mountedRef.current ||
+      !confirmAdoptGuardRef.current.isCurrent(token) ||
+      projectPathRef.current !== adoptProjectPath
+    const begin = adoptionCoordinator.beginAdoption(adoptPending.target, adoptionOwnerRef.current)
     if (!begin.ok) {
       setNoteIsError(true)
       setNote(t("mainControl.draftAcceptFailed", { message: t("mainControl.draftAdoptBusy") }))
+      setLastIngestStatus(null)
       return
     }
     const lease = begin.lease
     setBusy(true)
     try {
       await begin.admittedTail
+      if (isStale()) return
       const runAdopt = () =>
         adoptMainControlDraft({
-          projectPath,
-          draftId: pending.draft.id,
-          chapterName: pending.draft.chapterName,
+          projectPath: adoptProjectPath,
+          draftId: adoptPending.draft.id,
+          chapterName: adoptPending.draft.chapterName,
           // 第二步确认：用户在确认面板里点了「确认采纳」；落点就是确认面板展示的 pending.target，
           // 不从此刻的 selectedFile 重算（面板打开期间用户可能切了选中项）。
           confirmed: true,
           novelConfig,
           llmConfig,
-          formalChapterPath: pending.target,
-          expectedDraftContent: pending.draft.content,
+          formalChapterPath: adoptPending.target,
+          expectedDraftContent: adoptPending.draft.content,
         })
       const outcomePromise = lease ? adoptionCoordinator.runAdoption(lease, runAdopt) : runAdopt()
       const outcome = await outcomePromise
-      const done = t("mainControl.draftAcceptDone", { path: outcome.formalChapterPath })
+      if (isStale()) return
+      const formalChapterPath = normalizePath(outcome.formalChapterPath || adoptPending.target)
+      const done = t("mainControl.draftAcceptDone", { path: formalChapterPath })
       const ingest = formatMemoryIngest(t, outcome)
       setPending(null)
       setNoteIsError(false)
       setNote(`${done} · ${ingest}`)
+      setLastIngestStatus(outcome.ingest)
       // RV-002 ②：ingest 结果不只停在一句文案——同时进主控阶段观测通道。
       onActivityEvent?.(buildIngestActivity(outcome))
       setReloadKey((key) => key + 1)
       bumpDataVersion?.()
+      try {
+        await onAdopted?.(formalChapterPath)
+      } catch {
+        // 正文与记忆结果已落盘；父层同步刷新失败不应覆盖成采纳失败。
+      }
     } catch (error) {
+      if (isStale()) return
       setNoteIsError(true)
       setNote(t("mainControl.draftAcceptFailed", { message: toErrorMessage(error) }))
+      setLastIngestStatus(null)
     } finally {
       if (lease) {
         adoptionCoordinator.releaseAdoption(lease)
       }
-      setBusy(false)
+      if (!isStale()) {
+        setBusy(false)
+      }
     }
   }
 
@@ -484,6 +555,12 @@ export function MainControlDraftAdoptBlock({ projectPath, selectedFile = null, o
           {note}
         </p>
       ) : null}
+
+      <ChapterDraftIngestGuidance
+        ingestStatus={lastIngestStatus}
+        onOpenExtractSettings={onOpenExtractSettings}
+        onOpenSnapshotIngest={onOpenSnapshotIngest}
+      />
 
       <DraftPreviewDiffDialog
         open={dialogState.open}

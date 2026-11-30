@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowRight, CheckCircle2, CircleAlert, Copy, Flame, Loader2, Play, Save, Square, Sparkles, Wand2 } from "lucide-react"
-import { fileExists } from "@/commands/fs"
+import { fileExists, listDirectory } from "@/commands/fs"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import {
   buildStageJournalRuntime,
@@ -31,9 +31,13 @@ import {
 } from "@/lib/novel"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
 import type { AgentActivityEvent, AgentActivityKind } from "@/lib/agent/types"
+import { normalizePath } from "@/lib/path-utils"
+import { isTauri } from "@/lib/platform"
 import { cn, toErrorMessage } from "@/lib/utils"
+import { AntigravitySnapshotIngestDialog } from "./antigravity-snapshot-ingest-dialog"
 import { ChapterDirectory } from "./chapter-directory"
 import { MainControlAutonomyBar } from "./main-control-autonomy-bar"
 import { MainControlDraftAdoptBlock } from "./main-control-draft-adopt-block"
@@ -273,11 +277,25 @@ export function MainControlView(props: MainControlViewProps = {}) {
   // F16：采纳块要拿到「当前打开的文件」，否则「同书同名复用当前章」分支恒不可达
   // （与 writing-workspace.tsx → chapter-draft-dock.tsx 同一数据源，语义对齐）。
   const selectedFile = useWikiStore((s) => s.selectedFile)
+  const fileTree = useWikiStore((s) => s.fileTree ?? [])
   // 工作流强度：全局单键（D1=A），由 composition-root 在打开项目时载入 store；
   // R-02：绝不硬编码默认档，否则设置改了主控仍跑 standard。
   const aiWorkflowMode = useWikiStore((s) => s.aiWorkflowMode)
   const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
+  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
+  const setFileTree = useWikiStore((s) => s.setFileTree)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
+  const mountedRef = useRef(true)
+  const projectPathRef = useRef(projectPath)
+  projectPathRef.current = projectPath
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   // P0-04：深章运行态/产出/阶段活动放纯内存 Store，同项目切页保活，换项目立即 abort 并清零。
   const deepRunning = useMainControlRuntimeStore((s) => s.deepRunning)
   const deepOutput = useMainControlRuntimeStore((s) => s.deepOutput)
@@ -290,7 +308,33 @@ export function MainControlView(props: MainControlViewProps = {}) {
   const deepAutoSaveError = useMainControlRuntimeStore((s) => s.deepAutoSaveError)
   useEffect(() => {
     useMainControlRuntimeStore.getState().syncProject(projectPath)
+    setSnapshotIngestOpen(false)
   }, [projectPath])
+  const handleDraftAdopted = useCallback(
+    (formalChapterPath: string) => {
+      if (!mountedRef.current) return
+      setSelectedFile?.(normalizePath(formalChapterPath))
+      const targetRoot = projectPathRef.current.trim()
+      if (!targetRoot || !isTauri() || !setFileTree) return
+      void listDirectory(normalizePath(targetRoot))
+        .then((tree) => {
+          const storeState =
+            typeof useWikiStore.getState === "function" ? useWikiStore.getState() : null
+          const storeMatches =
+            !storeState || (storeState.project?.path?.trim() ?? "") === targetRoot
+          if (
+            mountedRef.current &&
+            projectPathRef.current.trim() === targetRoot &&
+            storeMatches &&
+            Array.isArray(tree)
+          ) {
+            setFileTree(tree)
+          }
+        })
+        .catch(() => {})
+    },
+    [setFileTree, setSelectedFile],
+  )
   const [deepSavingDraft, setDeepSavingDraft] = useState(false)
   const [deepSaveNote, setDeepSaveNote] = useState<{ text: string; isError: boolean } | null>(null)
   const [deepCopyNote, setDeepCopyNote] = useState<string | null>(null)
@@ -1766,6 +1810,12 @@ export function MainControlView(props: MainControlViewProps = {}) {
             selectedFile={selectedFile}
             onActivityEvent={(event) => setExtraActivities((prev) => [...prev, event])}
             onOpenGateRerun={() => setTab("live")}
+            onOpenExtractSettings={() => {
+              setActiveSettingsCategory?.("novel")
+              setActiveView?.("settings")
+            }}
+            onOpenSnapshotIngest={() => setSnapshotIngestOpen(true)}
+            onAdopted={handleDraftAdopted}
           />
         ) : null}
       </div>
@@ -1834,6 +1884,21 @@ export function MainControlView(props: MainControlViewProps = {}) {
         </div>
       ) : null}
       </div>
+      <AntigravitySnapshotIngestDialog
+        key={projectPath}
+        open={snapshotIngestOpen}
+        onOpenChange={setSnapshotIngestOpen}
+        projectPath={projectPath}
+        fileTree={fileTree}
+        defaultChapterPath={selectedFile}
+        onPrefillPrompt={(prompt) => {
+          useAntigravityAcpStore.getState().setComposerText?.(prompt)
+          setActiveView?.("antigravityAcp")
+        }}
+        onCommitted={() => {
+          bumpDataVersion?.()
+        }}
+      />
     </div>
   )
 }

@@ -19,10 +19,13 @@ const adoptMainControlDraft = vi.fn()
 const rerunMainControlGates = vi.fn()
 const writeDraft = vi.fn(async () => ({ id: "draft_auto_default" }))
 const bumpDataVersion = vi.fn()
+const setActiveSettingsCategory = vi.fn()
+
+const listDirectory = vi.fn(async (_path: string): Promise<unknown[]> => [])
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
-  return { ...actual, fileExists: vi.fn(async () => true) }
+  return { ...actual, fileExists: vi.fn(async () => true), listDirectory }
 })
 
 const saveTraceSnapshot = vi.fn(async (_projectPath: string, _snapshot: unknown) => true)
@@ -74,6 +77,8 @@ vi.mock("./autonomous-incubator-dialog", () => ({
 
 const wikiState = vi.hoisted(() => ({
   project: { id: "p1", path: "/proj" } as { id: string; path: string } | null,
+  selectedFile: null as string | null,
+  fileTree: [] as Array<{ name: string; path: string; is_dir: boolean; children?: unknown[] }>,
   llmConfig: { provider: "openai", model: "gpt-test", apiKey: "k", baseUrl: "" },
   aiWorkflowMode: "standard",
   novelConfig: {
@@ -88,7 +93,12 @@ const wikiState = vi.hoisted(() => ({
   },
   dataVersion: 1,
   offlineMode: false,
-  setSelectedFile: vi.fn(),
+  setSelectedFile: vi.fn((p: string | null) => {
+    wikiState.selectedFile = p
+  }),
+  setFileTree: vi.fn((tree: Array<{ name: string; path: string; is_dir: boolean; children?: unknown[] }>) => {
+    wikiState.fileTree = tree
+  }),
 }))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
@@ -96,6 +106,9 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const state = {
     get project() {
       return wikiState.project
+    },
+    get selectedFile() {
+      return wikiState.selectedFile
     },
     llmConfig: wikiState.llmConfig,
     get aiWorkflowMode() {
@@ -113,11 +126,19 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
     get dataVersion() {
       return wikiState.dataVersion
     },
+    get fileTree() {
+      return wikiState.fileTree
+    },
     setSelectedFile: wikiState.setSelectedFile,
+    setFileTree: wikiState.setFileTree,
     setActiveView,
+    setActiveSettingsCategory,
     bumpDataVersion,
   }
-  const useWikiStore = <T,>(selector: (s: typeof state) => T) => selector(state)
+  const useWikiStore = Object.assign(
+    <T,>(selector: (s: typeof state) => T) => selector(state),
+    { getState: () => state },
+  )
   return { ...actual, useWikiStore }
 })
 
@@ -128,12 +149,19 @@ afterEach(() => {
   cleanup()
   useMainControlRuntimeStore.getState().reset()
   wikiState.project = { id: "p1", path: "/proj" }
+  wikiState.selectedFile = null
+  wikiState.fileTree = []
   wikiState.offlineMode = false
+  wikiState.setSelectedFile.mockClear()
+  wikiState.setFileTree.mockClear()
+  listDirectory.mockReset()
+  listDirectory.mockResolvedValue([])
   runMainControlAgent.mockReset()
   resolveDeepChapterRunner.mockReset()
   resolveDeepChapterRunner.mockResolvedValue(runDeepChapterGeneration)
   runDeepChapterGeneration.mockReset()
   setActiveView.mockReset()
+  setActiveSettingsCategory.mockReset()
   bumpDataVersion.mockReset()
   listChapterDrafts.mockReset()
   listChapterDrafts.mockResolvedValue([])
@@ -2379,6 +2407,263 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
     await waitFor(() =>
       expect(approveToolCall).toHaveBeenCalledWith("call_proj_switch_1", expect.any(AbortSignal)),
     )
+  })
+
+  it("TASK-W3-09：MainControlView 在 drafts 页签接入 skipped-no-model 引导并可直达设置与手动快照回填", async () => {
+    const sampleDraft = {
+      id: "draft_w309",
+      chapterName: "第3章 旧梦",
+      content: "正文",
+      createdAt: 1,
+      status: "ready",
+    }
+    listChapterDrafts.mockResolvedValue([sampleDraft])
+    adoptMainControlDraft.mockResolvedValueOnce({
+      formalChapterPath: "/proj/wiki/chapters/第3章 旧梦.md",
+      ingest: "skipped-no-model",
+    })
+
+    render(<MainControlView />)
+    fireEvent.click(screen.getByTestId("main-control-tab-drafts"))
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_w309"))
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+
+    expect(await screen.findByTestId("chapter-draft-ingest-guidance")).toBeTruthy()
+    const openSettingsBtn = document.getElementById("chapter-draft-open-extract-settings")
+    const openIngestBtn = document.getElementById("chapter-draft-open-snapshot-ingest")
+    expect(openSettingsBtn).toBeTruthy()
+    expect(openIngestBtn).toBeTruthy()
+
+    // 打开手动快照回填弹窗
+    fireEvent.click(openIngestBtn!)
+    expect(await screen.findByTestId("acp-snapshot-ingest-dialog")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("snapshot-ingest-close-btn"))
+    expect(screen.queryByTestId("acp-snapshot-ingest-dialog")).toBeNull()
+
+    // 跳转到小说提取模型设置
+    fireEvent.click(openSettingsBtn!)
+    expect(setActiveSettingsCategory).toHaveBeenCalledWith("novel")
+    expect(setActiveView).toHaveBeenCalledWith("settings")
+  })
+
+  it("TASK-W3-09 回归：采纳新建章节同步 selectedFile 与 listDirectory 刷新 fileTree，打开快照回填即可选中新章", async () => {
+    ;(globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    try {
+      const updatedTree = [
+        {
+          name: "wiki",
+          path: "/proj/wiki",
+          is_dir: true,
+          children: [
+            {
+              name: "chapters",
+              path: "/proj/wiki/chapters",
+              is_dir: true,
+              children: [
+                {
+                  name: "第4章 新篇.md",
+                  path: "/proj/wiki/chapters/第4章 新篇.md",
+                  is_dir: false,
+                },
+              ],
+            },
+          ],
+        },
+      ]
+      listChapterDrafts.mockResolvedValue([
+        {
+          id: "draft_w309_new",
+          chapterName: "第4章 新篇",
+          content: "新章正文",
+          createdAt: 1,
+          status: "ready",
+        },
+      ])
+      adoptMainControlDraft.mockResolvedValueOnce({
+        formalChapterPath: "/proj/wiki/chapters/第4章 新篇.md",
+        ingest: "skipped-no-model",
+      })
+      listDirectory.mockResolvedValueOnce(updatedTree)
+
+      const { rerender } = render(<MainControlView />)
+      fireEvent.click(screen.getByTestId("main-control-tab-drafts"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_w309_new"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+
+      await waitFor(() => {
+        expect(wikiState.setSelectedFile).toHaveBeenCalledWith("/proj/wiki/chapters/第4章 新篇.md")
+        expect(listDirectory).toHaveBeenCalledWith("/proj")
+        expect(wikiState.setFileTree).toHaveBeenCalledWith(updatedTree)
+      })
+
+      // 模拟 Zustand 订阅刷新后点击手动快照回填，新建章应直接可选且默认选中
+      rerender(<MainControlView />)
+      const openIngestBtn = document.getElementById("chapter-draft-open-snapshot-ingest")
+      expect(openIngestBtn).toBeTruthy()
+      fireEvent.click(openIngestBtn!)
+      expect(await screen.findByTestId("acp-snapshot-ingest-dialog")).toBeTruthy()
+      const chapterSelect = screen.getByTestId("snapshot-ingest-chapter-select") as HTMLSelectElement
+      expect(chapterSelect.value).toBe("/proj/wiki/chapters/第4章 新篇.md")
+    } finally {
+      delete (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+    }
+  })
+
+  it("TASK-W3-09 回归：MainControlView 卸载或切换项目后晚到的 listDirectory 不覆盖新项目 fileTree", async () => {
+    ;(globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    try {
+      let resolveTreeA!: (tree: unknown[]) => void
+      let resolveTreeB!: (tree: unknown[]) => void
+      listDirectory
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveTreeA = resolve
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveTreeB = resolve
+            }),
+        )
+
+      listChapterDrafts.mockResolvedValue([
+        {
+          id: "draft_race_1",
+          chapterName: "第4章 新篇",
+          content: "新章正文",
+          createdAt: 1,
+          status: "ready",
+        },
+      ])
+      adoptMainControlDraft
+        .mockResolvedValueOnce({
+          formalChapterPath: "/proj/wiki/chapters/第4章 新篇.md",
+          ingest: "skipped-no-model",
+        })
+        .mockResolvedValueOnce({
+          formalChapterPath: "/proj-b/wiki/chapters/第4章 新篇.md",
+          ingest: "skipped-no-model",
+        })
+
+      // 1) 切项目竞态：listDirectory(/proj) 挂起期间切到 /proj-b
+      const { rerender, unmount } = render(<MainControlView />)
+      fireEvent.click(screen.getByTestId("main-control-tab-drafts"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_race_1"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+      await waitFor(() => expect(listDirectory).toHaveBeenCalledWith("/proj"))
+
+      wikiState.project = { id: "p2", path: "/proj-b" }
+      rerender(<MainControlView />)
+      await act(async () => {
+        resolveTreeA([{ name: "stale.md", path: "/proj/stale.md", is_dir: false }])
+      })
+      expect(wikiState.setFileTree).not.toHaveBeenCalled()
+
+      // 2) 卸载竞态：在 /proj-b 发起 listDirectory 后立即卸载
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_race_1"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+      await waitFor(() => expect(listDirectory).toHaveBeenCalledWith("/proj-b"))
+      unmount()
+      await act(async () => {
+        resolveTreeB([{ name: "stale-b.md", path: "/proj-b/stale-b.md", is_dir: false }])
+      })
+      expect(wikiState.setFileTree).not.toHaveBeenCalled()
+    } finally {
+      delete (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+    }
+  })
+
+  it("TASK-W3-09 回归：非空项目已有第1章时，采纳新建第4章命中 skipped-no-model 后点开快照回填预选第4章", async () => {
+    ;(globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    try {
+      const initialTree = [
+        {
+          name: "wiki",
+          path: "/proj/wiki",
+          is_dir: true,
+          children: [
+            {
+              name: "chapters",
+              path: "/proj/wiki/chapters",
+              is_dir: true,
+              children: [
+                {
+                  name: "ch01.md",
+                  path: "/proj/wiki/chapters/ch01.md",
+                  is_dir: false,
+                },
+              ],
+            },
+          ],
+        },
+      ]
+      const updatedTree = [
+        {
+          name: "wiki",
+          path: "/proj/wiki",
+          is_dir: true,
+          children: [
+            {
+              name: "chapters",
+              path: "/proj/wiki/chapters",
+              is_dir: true,
+              children: [
+                {
+                  name: "ch01.md",
+                  path: "/proj/wiki/chapters/ch01.md",
+                  is_dir: false,
+                },
+                {
+                  name: "第4章 新篇.md",
+                  path: "/proj/wiki/chapters/第4章 新篇.md",
+                  is_dir: false,
+                },
+              ],
+            },
+          ],
+        },
+      ]
+      wikiState.fileTree = initialTree
+      wikiState.selectedFile = "/proj/wiki/chapters/ch01.md"
+
+      listChapterDrafts.mockResolvedValue([
+        {
+          id: "draft_w309_nonempty_ch4",
+          chapterName: "第4章 新篇",
+          content: "新章正文",
+          createdAt: 1,
+          status: "ready",
+        },
+      ])
+      adoptMainControlDraft.mockResolvedValueOnce({
+        formalChapterPath: "/proj/wiki/chapters/第4章 新篇.md",
+        ingest: "skipped-no-model",
+      })
+      listDirectory.mockResolvedValueOnce(updatedTree)
+
+      const { rerender } = render(<MainControlView />)
+      fireEvent.click(screen.getByTestId("main-control-tab-drafts"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_w309_nonempty_ch4"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+
+      await waitFor(() => {
+        expect(wikiState.setSelectedFile).toHaveBeenCalledWith("/proj/wiki/chapters/第4章 新篇.md")
+        expect(listDirectory).toHaveBeenCalledWith("/proj")
+        expect(wikiState.setFileTree).toHaveBeenCalledWith(updatedTree)
+      })
+
+      rerender(<MainControlView />)
+      const openIngestBtn = document.getElementById("chapter-draft-open-snapshot-ingest")
+      expect(openIngestBtn).toBeTruthy()
+      fireEvent.click(openIngestBtn!)
+      expect(await screen.findByTestId("acp-snapshot-ingest-dialog")).toBeTruthy()
+      const chapterSelect = screen.getByTestId("snapshot-ingest-chapter-select") as HTMLSelectElement
+      expect(chapterSelect.value).toBe("/proj/wiki/chapters/第4章 新篇.md")
+    } finally {
+      delete (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+    }
   })
 })
 

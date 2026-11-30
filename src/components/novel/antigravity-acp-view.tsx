@@ -48,7 +48,8 @@ import {
   useAntigravityAcpStore,
 } from "@/stores/antigravity-acp-store"
 import { isTauri, pickDirectory } from "@/lib/platform"
-import { getFileName } from "@/lib/path-utils"
+import { listDirectory } from "@/commands/fs"
+import { getFileName, normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import {
   detectAntigravityMemoryMode,
@@ -239,6 +240,8 @@ export function AntigravityAcpView() {
   const fileContent = useWikiStore((s) => s.fileContent)
   const dataVersion = useWikiStore((s) => s.dataVersion)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
+  const setFileTree = useWikiStore((s) => s.setFileTree)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const llmConfig = useWikiStore((s) => s.llmConfig)
@@ -322,15 +325,27 @@ export function AntigravityAcpView() {
   } | null>(null)
 
   const mountedRef = useRef(true)
+  const projectPathRef = useRef(project?.path ?? "")
+  projectPathRef.current = project?.path ?? ""
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
   const isNearBottomRef = useRef(true)
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null)
 
   useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
     if (project?.path) {
       setWorkspacePath(project.path)
     }
+    setSnapshotIngestOpen(false)
+    setSnapshotIngestPreset(null)
+    setDraftDrawerOpen(false)
   }, [project?.path])
 
   const fetchMcpStatus = useCallback(async (): Promise<LocalMcpStatus | null> => {
@@ -399,7 +414,6 @@ export function AntigravityAcpView() {
   }, [applyStatusSnapshot, fetchMcpStatus, setError])
 
   useEffect(() => {
-    mountedRef.current = true
     void refreshState()
 
     if (isTauri()) {
@@ -427,7 +441,6 @@ export function AntigravityAcpView() {
     window.addEventListener("focus", handleWindowFocus)
 
     return () => {
-      mountedRef.current = false
       window.removeEventListener("focus", handleWindowFocus)
       if (copiedTimerRef.current !== null) {
         clearTimeout(copiedTimerRef.current)
@@ -1328,6 +1341,34 @@ export function AntigravityAcpView() {
       setSnapshotIngestPreset(null)
     }
   }, [])
+
+  const handleDraftAdopted = useCallback(
+    (formalChapterPath: string) => {
+      if (!mountedRef.current) return
+      setSelectedFile?.(normalizePath(formalChapterPath))
+      bumpDataVersion?.()
+      dismissDraftWriteBanner(activeSlot)
+      const currentRoot = projectPathRef.current.trim()
+      if (!currentRoot || !isTauri() || !setFileTree) return
+      void listDirectory(normalizePath(currentRoot))
+        .then((tree) => {
+          const storeState =
+            typeof useWikiStore.getState === "function" ? useWikiStore.getState() : null
+          const storeMatches =
+            !storeState || (storeState.project?.path?.trim() ?? "") === currentRoot
+          if (
+            mountedRef.current &&
+            projectPathRef.current.trim() === currentRoot &&
+            storeMatches &&
+            Array.isArray(tree)
+          ) {
+            setFileTree(tree)
+          }
+        })
+        .catch(() => {})
+    },
+    [activeSlot, bumpDataVersion, dismissDraftWriteBanner, setFileTree, setSelectedFile],
+  )
 
   const stopReasonIsHighlighted =
     lastStopReason === "max_tokens" ||
@@ -2757,6 +2798,9 @@ export function AntigravityAcpView() {
           onOpenMainControlDrafts={openMainControlDrafts}
           onOpenGateRerun={openMainControlGateRerun}
           onOpenMemory={openMemoryCenter}
+          onOpenExtractSettings={openNovelExtractSettings}
+          onOpenSnapshotIngest={openManualSnapshotIngest}
+          onAdopted={handleDraftAdopted}
         />
       </div>
 
@@ -2882,6 +2926,7 @@ export function AntigravityAcpView() {
       </div>
 
       <AntigravitySnapshotIngestDialog
+        key={project?.path ?? ""}
         open={snapshotIngestOpen}
         onOpenChange={handleSnapshotIngestOpenChange}
         projectPath={project?.path ?? ""}

@@ -21,6 +21,7 @@ import { formatMemoryIngest } from "@/lib/novel"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
+import { ChapterDraftIngestGuidance } from "@/components/novel/chapter-draft-ingest-guidance"
 import { DraftPreviewDiffDialog } from "@/components/novel/draft-preview-diff-dialog"
 import { createDraftDialogGuard } from "@/components/novel/draft-dialog-guard"
 import { ChapterDraftPendingApproval } from "./chapter-draft-pending-approval"
@@ -126,6 +127,10 @@ export interface ChapterDraftDockProps {
   readonly onOpenMemory?: () => void
   /** 门控拦截时一键直达「主控 → AI 实况」重跑门控；缺省不渲染按钮。 */
   readonly onOpenGateRerun?: () => void
+  /** 记忆提取模型未配置时跳转到「设置 → 小说」；缺省不渲染按钮（平滑降级）。 */
+  readonly onOpenExtractSettings?: () => void
+  /** 记忆提取模型未配置时打开手动快照回填面板；缺省不渲染按钮（平滑降级）。 */
+  readonly onOpenSnapshotIngest?: () => void
   /** S3-PR2：右 Dock 原地生成草稿，无需跳转即可写入 .qm-drafts 并刷新草稿列表。 */
   readonly onRunInlineGenerate?: (goal: string) => Promise<{ ok: boolean; message: string }>
   /** S3-PR2：右 Dock 原地运行三门门控复核（Consistency > Anti-AI > Quality），通过即解锁采纳。 */
@@ -158,6 +163,8 @@ export function ChapterDraftDock({
   onGenerateDraft,
   onOpenMemory,
   onOpenGateRerun,
+  onOpenExtractSettings,
+  onOpenSnapshotIngest,
   onRunInlineGenerate,
   onRunInlineGateReview,
   pendingApprovals = [],
@@ -184,6 +191,7 @@ export function ChapterDraftDock({
   const [settled, setSettled] = useState(false)
   // 与 settled 正交：settled 只说「已落盘」，语气由回填四态决定（跳过/失败不得用成功语气）。
   const [noteTone, setNoteTone] = useState<NoteTone>("success")
+  const [lastIngestStatus, setLastIngestStatus] = useState<AcceptDraftIngestStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [discardingId, setDiscardingId] = useState<string | null>(null)
   const [inlineGoal, setInlineGoal] = useState("")
@@ -211,7 +219,11 @@ export function ChapterDraftDock({
   })
 
   const mountedRef = useRef(true)
+  const projectPathRef = useRef(projectPath)
+  projectPathRef.current = projectPath
   const adoptGuardRef = useRef(createDraftDialogGuard())
+  const confirmAdoptGuardRef = useRef(createDraftDialogGuard())
+  const discardGuardRef = useRef(createDraftDialogGuard())
   const diffGuardRef = useRef(createDraftDialogGuard())
   const inlineGenerateGuardRef = useRef(createDraftDialogGuard())
   const inlineGateGuardRef = useRef(createDraftDialogGuard())
@@ -220,6 +232,8 @@ export function ChapterDraftDock({
   useEffect(() => {
     mountedRef.current = true
     const adoptGuard = adoptGuardRef.current
+    const confirmAdoptGuard = confirmAdoptGuardRef.current
+    const discardGuard = discardGuardRef.current
     const diffGuard = diffGuardRef.current
     const inlineGenerateGuard = inlineGenerateGuardRef.current
     const inlineGateGuard = inlineGateGuardRef.current
@@ -227,6 +241,8 @@ export function ChapterDraftDock({
     return () => {
       mountedRef.current = false
       adoptGuard.invalidate()
+      confirmAdoptGuard.invalidate()
+      discardGuard.invalidate()
       diffGuard.invalidate()
       inlineGenerateGuard.invalidate()
       inlineGateGuard.invalidate()
@@ -236,11 +252,19 @@ export function ChapterDraftDock({
 
   useEffect(() => {
     adoptGuardRef.current.invalidate()
+    confirmAdoptGuardRef.current.invalidate()
+    discardGuardRef.current.invalidate()
     diffGuardRef.current.invalidate()
     inlineGenerateGuardRef.current.invalidate()
     inlineGateGuardRef.current.invalidate()
     pendingApprovalGuardRef.current.invalidate()
     setPending(null)
+    setNote(null)
+    setSettled(false)
+    setNoteTone("success")
+    setLastIngestStatus(null)
+    setBusy(false)
+    setDiscardingId(null)
     setGenerating(false)
     setGatingId(null)
     setLocalBusyApprovalId(null)
@@ -251,15 +275,20 @@ export function ChapterDraftDock({
 
   useEffect(() => {
     if (!projectPath) return
+    const activeProjectPath = projectPath
     let cancelled = false
-    void listDrafts(projectPath)
+    void listDrafts(activeProjectPath)
       .then((rows) => {
         // BLOCKING-3：默认隐藏已丢弃（status === "failed"）草稿
-        if (!cancelled) setDrafts(rows.filter((row) => row.status !== "failed"))
+        if (!cancelled && mountedRef.current && projectPathRef.current === activeProjectPath) {
+          setDrafts(rows.filter((row) => row.status !== "failed"))
+        }
       })
       .catch((err) => {
         void err
-        if (!cancelled) setNote(t("workspace.draftDock.loadFailed", { defaultValue: "草稿读不出来。" }))
+        if (!cancelled && mountedRef.current && projectPathRef.current === activeProjectPath) {
+          setNote(t("workspace.draftDock.loadFailed", { defaultValue: "草稿读不出来。" }))
+        }
       })
     return () => {
       cancelled = true
@@ -272,11 +301,13 @@ export function ChapterDraftDock({
     diffGuardRef.current.invalidate()
     setSettled(false)
     setNoteTone("success")
+    setLastIngestStatus(null)
     let target = ""
     try {
       target = await resolveChapterDraftAdoptionTarget(projectPath, draft, selectedFile)
     } catch (error) {
       if (!mountedRef.current || !adoptGuardRef.current.isCurrent(token)) return
+      setLastIngestStatus(null)
       setNote(error instanceof Error ? error.message : t("workspace.draftDock.resolveTargetFailed", { defaultValue: "不能确定正式章位置" }))
       return
     }
@@ -354,21 +385,32 @@ export function ChapterDraftDock({
 
   async function handleDiscardDraft(draft: ChapterDraft): Promise<void> {
     if (!projectPath || discardingId) return
+    const discardProjectPath = projectPathRef.current
+    const token = discardGuardRef.current.begin()
+    const isStale = () =>
+      !mountedRef.current ||
+      !discardGuardRef.current.isCurrent(token) ||
+      projectPathRef.current !== discardProjectPath
     setDiscardingId(draft.id)
     setSettled(false)
+    setLastIngestStatus(null)
     try {
       // BLOCKING-3：必须经 discardChapterDraft 原子标废，严禁调 deleteFile
-      await discardDraft(projectPath, draft.id)
+      await discardDraft(discardProjectPath, draft.id)
+      if (isStale()) return
       if (pending?.draft.id === draft.id) setPending(null)
       setNoteTone("warning")
       setNote(t("mainControl.draftDiscarded", { name: draft.chapterName }))
       setReloadKey((key) => key + 1)
       bumpDataVersion?.()
     } catch (err) {
+      if (isStale()) return
       setNoteTone("error")
       setNote(t("mainControl.draftDiscardFailed", { message: toErrorMessage(err) }))
     } finally {
-      setDiscardingId(null)
+      if (!isStale()) {
+        setDiscardingId(null)
+      }
     }
   }
 
@@ -376,23 +418,31 @@ export function ChapterDraftDock({
     /* v8 ignore next -- 台账 chapter-draft-dock.tsx L81：确认块整体在 `{pending ? ...}` 内渲染（L155），`!pending` 不可达；`busy` 由 disabled={busy}（L166）挡住 */
     if (!pending || busy) return
     if (draftNeedsGateReview(pending.draft)) return
+    const adoptProjectPath = projectPathRef.current
+    const adoptPending = pending
+    const token = confirmAdoptGuardRef.current.begin()
+    const isStale = () =>
+      !mountedRef.current ||
+      !confirmAdoptGuardRef.current.isCurrent(token) ||
+      projectPathRef.current !== adoptProjectPath
     setBusy(true)
     // 局部回执（不用 ref、不靠 await 后读过期闭包）：区分「采纳没落盘」与「已落盘但回填异常」。
     let acceptSettled = false
     try {
       if (adoptAndIngest) {
-        const chapterNumber = readDraftChapterNumber(pending.draft.chapterName)
+        const chapterNumber = readDraftChapterNumber(adoptPending.draft.chapterName)
         const outcome = await adoptAndIngest({
-          projectPath,
-          draftId: pending.draft.id,
-          formalChapterPath: pending.target,
-          chapterName: pending.draft.chapterName,
+          projectPath: adoptProjectPath,
+          draftId: adoptPending.draft.id,
+          formalChapterPath: adoptPending.target,
+          chapterName: adoptPending.draft.chapterName,
           ...(chapterNumber !== undefined ? { chapterNumber } : {}),
-          expectedDraftContent: pending.draft.content,
+          expectedDraftContent: adoptPending.draft.content,
           onAcceptSettled: () => {
             acceptSettled = true
           },
         })
+        if (isStale()) return
         setPending(null)
         setSettled(true)
         setNoteTone(
@@ -403,41 +453,47 @@ export function ChapterDraftDock({
         setNote(
           `${t("mainControl.draftAcceptDone", { path: outcome.formalChapterPath })} · ${formatMemoryIngest(t, outcome)}`,
         )
+        setLastIngestStatus(outcome.ingest)
         setReloadKey((key) => key + 1)
         bumpDataVersion?.()
         onAdopted?.(outcome.formalChapterPath)
       } else {
         const result = await acceptDraft({
-          projectPath,
-          draftId: pending.draft.id,
-          formalChapterPath: pending.target,
+          projectPath: adoptProjectPath,
+          draftId: adoptPending.draft.id,
+          formalChapterPath: adoptPending.target,
           confirmed: true,
-          expectedDraftContent: pending.draft.content,
+          expectedDraftContent: adoptPending.draft.content,
         })
+        if (isStale()) return
         setPending(null)
         setSettled(true)
         setNoteTone("success")
         setNote(
           t("workspace.draftDock.adoptedFormal", { defaultValue: "已写入正式章。" }),
         )
+        setLastIngestStatus(null)
         setReloadKey((key) => key + 1)
         bumpDataVersion?.()
         onAdopted?.(result.formalChapterPath)
       }
     } catch (error) {
+      if (isStale()) return
       if (acceptSettled) {
         // 正文已落盘、只是回填抛错：如实呈现「已写入 + 回填失败」，不删除/不重写正式章（零回滚）。
         setPending(null)
         setSettled(true)
         setNoteTone("error")
         setNote(
-          `${t("mainControl.draftAcceptDone", { path: pending.target })} · ${t("mainControl.draftIngestFailed", { reason: toErrorMessage(error) })}`,
+          `${t("mainControl.draftAcceptDone", { path: adoptPending.target })} · ${t("mainControl.draftIngestFailed", { reason: toErrorMessage(error) })}`,
         )
+        setLastIngestStatus(null)
         setReloadKey((key) => key + 1)
         bumpDataVersion?.()
-        onAdopted?.(pending.target)
+        onAdopted?.(adoptPending.target)
       } else {
         setSettled(false)
+        setLastIngestStatus(null)
         setNote(
           error instanceof Error
             ? error.message
@@ -445,7 +501,9 @@ export function ChapterDraftDock({
         )
       }
     } finally {
-      setBusy(false)
+      if (!isStale()) {
+        setBusy(false)
+      }
     }
   }
 
@@ -896,6 +954,11 @@ export function ChapterDraftDock({
           <p data-testid="chapter-draft-note" role="status" aria-live="polite">{note}</p>
         )
       ) : null}
+      <ChapterDraftIngestGuidance
+        ingestStatus={lastIngestStatus}
+        onOpenExtractSettings={onOpenExtractSettings}
+        onOpenSnapshotIngest={onOpenSnapshotIngest}
+      />
     </div>
   )
 }

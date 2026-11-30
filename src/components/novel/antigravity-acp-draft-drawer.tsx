@@ -33,6 +33,8 @@ export interface AntigravityAcpDraftDrawerProps {
   onOpenMainControlDrafts?: () => void
   onOpenGateRerun?: () => void
   onOpenMemory?: () => void
+  onOpenExtractSettings?: () => void
+  onOpenSnapshotIngest?: () => void
   onAdopted?: (formalChapterPath: string) => void
 }
 
@@ -44,6 +46,8 @@ export function AntigravityAcpDraftDrawer({
   onOpenMainControlDrafts,
   onOpenGateRerun,
   onOpenMemory,
+  onOpenExtractSettings,
+  onOpenSnapshotIngest,
   onAdopted,
 }: AntigravityAcpDraftDrawerProps) {
   const { t } = useTranslation()
@@ -174,6 +178,8 @@ export function AntigravityAcpDraftDrawer({
           onAdopted={handleAdopted}
           onOpenGateRerun={onOpenGateRerun}
           onOpenMemory={onOpenMemory}
+          onOpenExtractSettings={onOpenExtractSettings}
+          onOpenSnapshotIngest={onOpenSnapshotIngest}
         />
       </div>
     </aside>

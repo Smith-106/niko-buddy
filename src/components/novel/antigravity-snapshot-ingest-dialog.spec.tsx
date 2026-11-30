@@ -922,4 +922,115 @@ describe("AntigravitySnapshotIngestDialog", () => {
       '{"chapterNumber":1,"summary":"manual-only"}',
     )
   })
+
+  it("aligns to updated defaultChapterPath when closed -> open with newly added chapter, while preserving manual selection while open", () => {
+    const treeWithCh1: FileNode[] = [
+      {
+        name: "wiki",
+        path: "wiki",
+        is_dir: true,
+        children: [
+          {
+            name: "chapters",
+            path: "wiki/chapters",
+            is_dir: true,
+            children: [
+              { name: "ch01.md", path: "wiki/chapters/ch01.md", is_dir: false },
+            ],
+          },
+        ],
+      },
+    ]
+    const treeWithCh1AndCh4: FileNode[] = [
+      {
+        name: "wiki",
+        path: "wiki",
+        is_dir: true,
+        children: [
+          {
+            name: "chapters",
+            path: "wiki/chapters",
+            is_dir: true,
+            children: [
+              { name: "ch01.md", path: "wiki/chapters/ch01.md", is_dir: false },
+              { name: "第4章 新篇.md", path: "wiki/chapters/第4章 新篇.md", is_dir: false },
+            ],
+          },
+        ],
+      },
+    ]
+    const treeWithCh5: FileNode[] = [
+      {
+        name: "wiki",
+        path: "wiki",
+        is_dir: true,
+        children: [
+          {
+            name: "chapters",
+            path: "wiki/chapters",
+            is_dir: true,
+            children: [
+              { name: "ch01.md", path: "wiki/chapters/ch01.md", is_dir: false },
+              { name: "第4章 新篇.md", path: "wiki/chapters/第4章 新篇.md", is_dir: false },
+              { name: "ch05.md", path: "wiki/chapters/ch05.md", is_dir: false },
+            ],
+          },
+        ],
+      },
+    ]
+
+    const { rerender } = render(
+      <AntigravitySnapshotIngestDialog
+        open={false}
+        onOpenChange={vi.fn()}
+        projectPath={"C:\\books\\demo"}
+        fileTree={treeWithCh1}
+        defaultChapterPath="wiki/chapters/ch01.md"
+        initialRawJson={null}
+        initialChapterNumber={null}
+        autoPreview={false}
+        onPrefillPrompt={vi.fn()}
+      />,
+    )
+
+    // Rerender with Chapter 4 added to fileTree, defaultChapterPath updated to Chapter 4, and open=true
+    rerender(
+      <AntigravitySnapshotIngestDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        projectPath={"C:\\books\\demo"}
+        fileTree={treeWithCh1AndCh4}
+        defaultChapterPath="wiki/chapters/第4章 新篇.md"
+        initialRawJson={null}
+        initialChapterNumber={null}
+        autoPreview={false}
+        onPrefillPrompt={vi.fn()}
+      />,
+    )
+
+    const chapterSelect = screen.getByTestId("snapshot-ingest-chapter-select") as HTMLSelectElement
+    expect(chapterSelect.value).toBe("wiki/chapters/第4章 新篇.md")
+
+    // While open=true, manual user selection must remain sticky across fileTree/candidates rerenders
+    fireEvent.change(chapterSelect, { target: { value: "wiki/chapters/ch01.md" } })
+    expect(chapterSelect.value).toBe("wiki/chapters/ch01.md")
+
+    rerender(
+      <AntigravitySnapshotIngestDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        projectPath={"C:\\books\\demo"}
+        fileTree={treeWithCh5}
+        defaultChapterPath="wiki/chapters/第4章 新篇.md"
+        initialRawJson={null}
+        initialChapterNumber={null}
+        autoPreview={false}
+        onPrefillPrompt={vi.fn()}
+      />,
+    )
+
+    expect(
+      (screen.getByTestId("snapshot-ingest-chapter-select") as HTMLSelectElement).value,
+    ).toBe("wiki/chapters/ch01.md")
+  })
 })
