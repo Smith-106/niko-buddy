@@ -257,19 +257,41 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                       ({descriptor.id})
                     </span>
                   </button>
-                  {isCustomized ? (
-                    <span
-                      data-testid={`prompt-override-badge-${descriptor.id}`}
-                      className="rounded bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary"
-                    >
-                      {tOr("novel.promptRegistry.customizedBadge", "已自定义")}
-                    </span>
-                  ) : null}
+                  <div className="flex items-center gap-1.5">
+                    {descriptor.runtimeStatus === "legacy" ? (
+                      <span
+                        data-testid={`prompt-override-legacy-badge-${descriptor.id}`}
+                        className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300"
+                      >
+                        {tOr("novel.promptRegistry.legacyBadge", "历史兼容（未消费）")}
+                      </span>
+                    ) : null}
+                    {isCustomized ? (
+                      <span
+                        data-testid={`prompt-override-badge-${descriptor.id}`}
+                        className="rounded bg-primary/15 px-1.5 py-0.5 text-[11px] font-medium text-primary"
+                      >
+                        {tOr("novel.promptRegistry.customizedBadge", "已自定义")}
+                      </span>
+                    ) : null}
+                  </div>
                 </div>
 
                 {isOpen ? (
                   <div className="mt-2 flex flex-col gap-2 border-t border-border/50 pt-2">
                     <p className="text-xs text-muted-foreground">{descriptor.description}</p>
+                    {descriptor.runtimeStatus === "legacy" ? (
+                      <p
+                        data-testid={`prompt-override-legacy-note-${descriptor.id}`}
+                        className="rounded border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-200"
+                      >
+                        {descriptor.legacyNote
+                          ?? tOr(
+                            "novel.promptRegistry.legacyNotice",
+                            "历史兼容模板：当前深章/审稿主链路不消费此覆写，请改为编辑对应 deepChapter* 或 reviewChapterSystem。",
+                          )}
+                      </p>
+                    ) : null}
                     {descriptor.preservesStablePrefix ? (
                       <p
                         data-testid={`prompt-override-prefix-note-${descriptor.id}`}
@@ -374,7 +396,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                           type="button"
                           size="sm"
                           data-testid={`prompt-override-save-${descriptor.id}`}
-                          disabled={savingId === descriptor.id}
+                          disabled={savingId !== null}
                           onClick={() => void handleSaveOverride(descriptor)}
                         >
                           <Save className="mr-1 h-3.5 w-3.5" />
@@ -387,7 +409,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                           size="sm"
                           variant="outline"
                           data-testid={`prompt-override-reset-${descriptor.id}`}
-                          disabled={savingId === descriptor.id}
+                          disabled={savingId !== null}
                           onClick={() => void handleResetOverride(descriptor)}
                         >
                           <RotateCcw className="mr-1 h-3.5 w-3.5" />

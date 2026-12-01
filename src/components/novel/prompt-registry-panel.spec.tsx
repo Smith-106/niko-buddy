@@ -314,4 +314,110 @@ describe("PromptRegistryPanel", () => {
       expect(screen.getByTestId("prompt-override-error-chapterGeneration").textContent).toContain("disk read-only")
     })
   })
+
+  it("legacy 描述符展示历史兼容徽标与展开提示，active 描述符不展示 legacy 徽标", () => {
+    render(<PromptRegistryPanel entries={entries} projectPath="E:/Novel" />)
+
+    const legacyIds = [
+      "chapterGeneration",
+      "chapterContinuation",
+      "chapterRevision",
+      "consistencyCheck",
+    ] as const
+    const activeIds = [
+      "outlineGeneration",
+      "outlineRefinementGeneration",
+      "deepChapterBrief",
+      "deepChapterDraft",
+      "deepChapterRevision",
+      "deepChapterExpansion",
+      "deepChapterFinalPolish",
+      "reviewChapterSystem",
+    ] as const
+
+    for (const id of legacyIds) {
+      expect(screen.getByTestId(`prompt-override-legacy-badge-${id}`).textContent).toContain("历史兼容")
+    }
+    for (const id of activeIds) {
+      expect(screen.queryByTestId(`prompt-override-legacy-badge-${id}`)).toBeNull()
+    }
+
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-chapterGeneration"))
+    expect(screen.getByTestId("prompt-override-legacy-note-chapterGeneration").textContent).toContain("deepChapter")
+
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-consistencyCheck"))
+    expect(screen.getByTestId("prompt-override-legacy-note-consistencyCheck").textContent).toContain(
+      "reviewChapterSystem",
+    )
+  })
+
+  it("任意卡片保存或恢复默认进行中时，全局禁用同卡与兄弟卡片的保存/恢复按钮", async () => {
+    let resolveFirstWrite: (() => void) | undefined
+    mockState.writeFileAtomic.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        resolveFirstWrite = resolve
+      }),
+    )
+
+    render(<PromptRegistryPanel entries={entries} projectPath="E:/Novel" />)
+
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-outlineGeneration"))
+    fireEvent.click(screen.getByTestId("prompt-override-save-outlineGeneration"))
+
+    expect(
+      (screen.getByTestId("prompt-override-save-outlineGeneration") as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect(
+      (screen.getByTestId("prompt-override-reset-outlineGeneration") as HTMLButtonElement).disabled,
+    ).toBe(true)
+
+    // 保存尚未结束时切换到兄弟卡片，兄弟卡片的保存/恢复按钮同样处于禁用态
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-deepChapterDraft"))
+    expect(
+      (screen.getByTestId("prompt-override-save-deepChapterDraft") as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect(
+      (screen.getByTestId("prompt-override-reset-deepChapterDraft") as HTMLButtonElement).disabled,
+    ).toBe(true)
+
+    await waitFor(() => {
+      expect(resolveFirstWrite).toBeTypeOf("function")
+    })
+    resolveFirstWrite!()
+    await waitFor(() => {
+      expect(
+        (screen.getByTestId("prompt-override-save-deepChapterDraft") as HTMLButtonElement).disabled,
+      ).toBe(false)
+    })
+    expect(
+      (screen.getByTestId("prompt-override-reset-deepChapterDraft") as HTMLButtonElement).disabled,
+    ).toBe(false)
+
+    // 恢复默认挂起期间同样禁用兄弟卡片按钮
+    let resolveSecondWrite: (() => void) | undefined
+    mockState.writeFileAtomic.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        resolveSecondWrite = resolve
+      }),
+    )
+
+    fireEvent.click(screen.getByTestId("prompt-override-reset-deepChapterDraft"))
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-outlineGeneration"))
+    expect(
+      (screen.getByTestId("prompt-override-save-outlineGeneration") as HTMLButtonElement).disabled,
+    ).toBe(true)
+    expect(
+      (screen.getByTestId("prompt-override-reset-outlineGeneration") as HTMLButtonElement).disabled,
+    ).toBe(true)
+
+    await waitFor(() => {
+      expect(resolveSecondWrite).toBeTypeOf("function")
+    })
+    resolveSecondWrite!()
+    await waitFor(() => {
+      expect(
+        (screen.getByTestId("prompt-override-save-outlineGeneration") as HTMLButtonElement).disabled,
+      ).toBe(false)
+    })
+  })
 })

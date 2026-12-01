@@ -33,6 +33,8 @@ import {
   savePromptOverride,
   type PromptOverrideId,
 } from "./prompt-overrides-store"
+import { __resetLocksForTest } from "./novel-locks"
+import { PROMPTS } from "./prompt-templates"
 
 const EXPECTED_IDS: readonly PromptOverrideId[] = [
   "outlineGeneration",
@@ -49,8 +51,27 @@ const EXPECTED_IDS: readonly PromptOverrideId[] = [
   "reviewChapterSystem",
 ]
 
+const EXPECTED_ACTIVE_IDS: readonly PromptOverrideId[] = [
+  "outlineGeneration",
+  "outlineRefinementGeneration",
+  "deepChapterBrief",
+  "deepChapterDraft",
+  "deepChapterRevision",
+  "deepChapterExpansion",
+  "deepChapterFinalPolish",
+  "reviewChapterSystem",
+]
+
+const EXPECTED_LEGACY_IDS: readonly PromptOverrideId[] = [
+  "chapterGeneration",
+  "chapterContinuation",
+  "chapterRevision",
+  "consistencyCheck",
+]
+
 describe("prompt-overrides-store descriptors & normalization", () => {
   beforeEach(() => {
+    __resetLocksForTest()
     fsMocks.readFile.mockReset()
     fsMocks.writeFileAtomic.mockReset().mockResolvedValue(undefined)
     fsMocks.createDirectory.mockReset().mockResolvedValue(undefined)
@@ -64,14 +85,24 @@ describe("prompt-overrides-store descriptors & normalization", () => {
       const descriptor = getPromptOverrideDescriptor(id)
       expect(descriptor).toBeDefined()
       expect(descriptor?.defaultTemplate.trim().length).toBeGreaterThan(0)
+      const declaredVarNames = new Set((descriptor?.variables ?? []).map((variable) => variable.name))
       for (const variable of descriptor?.variables ?? []) {
         expect(descriptor?.defaultSampleVariables).toHaveProperty(variable.name)
+        expect(descriptor?.defaultTemplate).toMatch(new RegExp(`\\{\\{\\s*${variable.name}\\s*\\}\\}`))
+      }
+      const referencedVars = Array.from(
+        descriptor!.defaultTemplate.matchAll(/\{\{\s*([a-zA-Z0-9_]+)\s*\}\}/g),
+        (match) => match[1],
+      )
+      for (const varName of referencedVars) {
+        expect(declaredVarNames.has(varName)).toBe(true)
       }
       const rendered = renderPromptWithVariables(
         descriptor!.defaultTemplate,
         descriptor!.defaultSampleVariables,
       )
       expect(rendered.length).toBeGreaterThan(0)
+      expect(rendered).not.toMatch(/\{\{[^}]+\}\}/)
     }
     const briefDescriptor = getPromptOverrideDescriptor("deepChapterBrief")
     expect(briefDescriptor?.defaultTemplate).toContain("【章节契约】")
@@ -84,6 +115,50 @@ describe("prompt-overrides-store descriptors & normalization", () => {
     ).toContain("TARGET_CHAPTER_NUMBER: 3")
     expect(isPromptOverrideId("nonExistentPrompt")).toBe(false)
     expect(getPromptOverrideDescriptor("nonExistentPrompt")).toBeUndefined()
+  })
+
+  it("classifies 8 active vs 4 legacy descriptors with clear migration notes", () => {
+    const active = PROMPT_OVERRIDE_DESCRIPTORS.filter((d) => d.runtimeStatus === "active")
+    const legacy = PROMPT_OVERRIDE_DESCRIPTORS.filter((d) => d.runtimeStatus === "legacy")
+    expect(active.map((d) => d.id)).toEqual(EXPECTED_ACTIVE_IDS)
+    expect(legacy.map((d) => d.id)).toEqual(EXPECTED_LEGACY_IDS)
+    for (const descriptor of active) {
+      expect(descriptor.legacyNote).toBeUndefined()
+    }
+    for (const descriptor of legacy) {
+      expect(descriptor.legacyNote).toBeTruthy()
+      expect(descriptor.legacyNote).toMatch(/deepChapter|reviewChapterSystem/)
+    }
+  })
+
+  it("aligns outlineGeneration and outlineRefinementGeneration defaultTemplate with runtime prompt contracts", () => {
+    const outlineDescriptor = getPromptOverrideDescriptor("outlineGeneration")!
+    expect(outlineDescriptor.defaultTemplate).toContain("## 本卷目标")
+    expect(outlineDescriptor.defaultTemplate).toContain("## 爽点节奏")
+    expect(outlineDescriptor.defaultTemplate).toContain("## 情绪弧线")
+    expect(outlineDescriptor.defaultTemplate).toContain("## 人物弧线")
+    expect(outlineDescriptor.defaultTemplate).toContain("## 伏笔布局")
+    expect(outlineDescriptor.defaultTemplate).toContain("| ID | 内容 | 优先级 | 预计回收时机 |")
+    expect(outlineDescriptor.defaultTemplate).toContain("## 关键反转")
+    expect(outlineDescriptor.defaultTemplate).toContain("## 章节定位")
+    expect(outlineDescriptor.defaultTemplate).toContain("| 章 | 定位 | 压力级 | 情绪强度 | 说明 |")
+    expect(outlineDescriptor.defaultTemplate).toContain("每一章在表格之外再写四行：本章目标、冲突、转折、章尾钩子。")
+
+    const runtimeOutline = PROMPTS.outlineGeneration("玄幻", "长篇", "少年守墓", "已有背景")
+    const renderedOutline = renderPromptWithVariables(outlineDescriptor.defaultTemplate, {
+      genre: "玄幻",
+      scale: "长篇",
+      premise: "少年守墓",
+      context: "已有背景",
+      languageDirective: runtimeOutline.split("\n").find((line) => line.includes("OUTPUT LANGUAGE")) ?? "",
+    })
+    expect(renderedOutline).toContain("| ID | 内容 | 优先级 | 预计回收时机 |")
+    expect(renderedOutline).toContain("| 章 | 定位 | 压力级 | 情绪强度 | 说明 |")
+
+    const refineDescriptor = getPromptOverrideDescriptor("outlineRefinementGeneration")!
+    for (const key of ["outlineContext", "sectionHints", "userRequest", "sectionTitle", "sectionKey", "languageDirective"]) {
+      expect(refineDescriptor.defaultTemplate).toContain(`{{${key}}}`)
+    }
   })
 
   it("normalizes invalid payloads, unknown keys and blank templates cleanly", () => {
@@ -211,6 +286,45 @@ describe("prompt-overrides-store persistence (load/save/reset)", () => {
     const afterDefaultClockReset = await resetPromptOverride("E:/Novel", "reviewChapterSystem")
     expect(afterDefaultClockReset.overrides).toEqual({})
     expect(afterDefaultClockReset.updatedAt).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+  })
+
+  it("serializes concurrent savePromptOverride and resetPromptOverride calls via project lock without lost updates", async () => {
+    const disk = new Map<string, string>()
+    const normFsPath = (filePath: string) => filePath.replace(/\\/g, "/").replace(/\/+/g, "/")
+    fsMocks.readFile.mockImplementation(async (filePath: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      const raw = disk.get(normFsPath(filePath))
+      if (raw === undefined) {
+        const enoent = Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+        throw enoent
+      }
+      return raw
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (filePath: string, content: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 15))
+      disk.set(normFsPath(filePath), content)
+    })
+
+    // 1. 并发保存两个不同 id（含 Windows/POSIX 路径写法混用），锁应保证两者均不丢写
+    await Promise.all([
+      savePromptOverride("E:/Novel", "outlineGeneration", "大纲覆写 {{genre}}"),
+      savePromptOverride("E:\\Novel\\", "deepChapterDraft", "草稿覆写 {{userRequest}}"),
+    ])
+
+    const afterConcurrentSaves = await loadPromptOverridesStore("E:/Novel")
+    expect(afterConcurrentSaves.overrides.outlineGeneration?.template).toBe("大纲覆写 {{genre}}")
+    expect(afterConcurrentSaves.overrides.deepChapterDraft?.template).toBe("草稿覆写 {{userRequest}}")
+
+    // 2. 并发执行 save + reset：两个操作均完整保留，不互相覆盖
+    await Promise.all([
+      savePromptOverride("E:/Novel", "reviewChapterSystem", "审稿覆写 {{langReminder}}"),
+      resetPromptOverride("E:/Novel", "outlineGeneration"),
+    ])
+
+    const afterMixedOps = await loadPromptOverridesStore("E:/Novel")
+    expect(afterMixedOps.overrides.outlineGeneration).toBeUndefined()
+    expect(afterMixedOps.overrides.deepChapterDraft?.template).toBe("草稿覆写 {{userRequest}}")
+    expect(afterMixedOps.overrides.reviewChapterSystem?.template).toBe("审稿覆写 {{langReminder}}")
   })
 })
 

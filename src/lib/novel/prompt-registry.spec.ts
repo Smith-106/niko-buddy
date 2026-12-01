@@ -130,11 +130,25 @@ describe("PROMPT_OVERRIDE_DESCRIPTORS 与注册表对齐", () => {
     ])
   })
 
-  it("每个描述符声明的占位变量与 defaultSampleVariables / defaultTemplate 一致", () => {
+  it("每个描述符声明的占位变量与 defaultSampleVariables / defaultTemplate 双向一致且标注 runtimeStatus", () => {
+    const activeIds = PROMPT_OVERRIDE_DESCRIPTORS.filter((d) => d.runtimeStatus === "active").map((d) => d.id)
+    const legacyIds = PROMPT_OVERRIDE_DESCRIPTORS.filter((d) => d.runtimeStatus === "legacy").map((d) => d.id)
+    expect(activeIds).toHaveLength(8)
+    expect(legacyIds).toEqual([
+      "chapterGeneration",
+      "chapterContinuation",
+      "chapterRevision",
+      "consistencyCheck",
+    ])
+
     for (const descriptor of PROMPT_OVERRIDE_DESCRIPTORS) {
       expect(descriptor.defaultTemplate.trim().length).toBeGreaterThan(0)
+      if (descriptor.runtimeStatus === "legacy") {
+        expect(descriptor.legacyNote).toBeTruthy()
+      }
       for (const variable of descriptor.variables) {
         expect(descriptor.defaultSampleVariables[variable.name]).toBe(variable.sampleValue)
+        expect(descriptor.defaultTemplate).toMatch(new RegExp(`\\{\\{\\s*${variable.name}\\s*\\}\\}`))
       }
       const renderedDefault = renderPromptWithVariables(
         descriptor.defaultTemplate,
@@ -145,5 +159,9 @@ describe("PROMPT_OVERRIDE_DESCRIPTORS 与注册表对齐", () => {
         expect(descriptor.preservesStablePrefix).toBe(true)
       }
     }
+
+    const outlineDescriptor = PROMPT_OVERRIDE_DESCRIPTORS.find((d) => d.id === "outlineGeneration")!
+    expect(outlineDescriptor.defaultTemplate).toContain("| ID | 内容 | 优先级 | 预计回收时机 |")
+    expect(outlineDescriptor.defaultTemplate).toContain("| 章 | 定位 | 压力级 | 情绪强度 | 说明 |")
   })
 })
