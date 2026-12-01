@@ -2095,6 +2095,94 @@ describe("W3-4 MainControl Opt-in 项目生命周期工具门控", () => {
     expect(runSubagentMock).toHaveBeenCalledTimes(2)
     expect(runner.run).toHaveBeenCalledTimes(2)
   })
+
+  it("CORR-002：AgentRunner 续推重用 call_0 时隔离命名空间且不覆盖首轮步骤、不触发 approvedCallIds 碰撞", async () => {
+    const runSubagentMock = vi.fn(async () => ({
+      ok: true,
+      role: "reviewer",
+      sandbox: true,
+      workspacePath: "/proj",
+      binaryPath: "agy",
+      status: "SUCCESS",
+      conversationId: "conv-reused-id",
+      response: "发现冲突",
+      error: null,
+      stderrSummary: null,
+      durationSeconds: 1.0,
+      numTurns: 1,
+      usage: null,
+      exitCode: 0,
+    }))
+
+    let runCount = 0
+    const runner = {
+      run: vi.fn(async (_config: AgentConfig, _reg: ToolRegistry, _messages: AgentMessage[], callbacks: AgentRunCallbacks) => {
+        runCount += 1
+        const args = { task: runCount === 1 ? "首轮审校" : "二轮复核", role: "reviewer" }
+        callbacks.onToolCall({ id: "call_0", name: "delegate_antigravity_subagent", arguments: args })
+        callbacks.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_0",
+          name: "delegate_antigravity_subagent",
+          params: args,
+          preview: `预览${runCount}`,
+          result: `预览${runCount}`,
+          timestamp: runCount * 10,
+        })
+        return {
+          toolCalls: [
+            {
+              id: "call_0",
+              name: "delegate_antigravity_subagent",
+              params: args,
+              result: `预览${runCount}`,
+              preview: `预览${runCount}`,
+              status: "approval_required" as const,
+              startedAt: runCount * 10,
+              finishedAt: runCount * 10 + 1,
+            },
+          ],
+          roundsUsed: 1,
+          finalText: runCount === 2 ? "二轮待确认" : "",
+        }
+      }),
+    }
+
+    const liveSteps: Array<{ callId: string; status: string }> = []
+    const res = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "测试续推 callId 隔离",
+      llmConfig: LLM,
+      enableAntigravitySubagentTool: true,
+      continueAfterApproval: true,
+      maxPostApprovalContinuations: 2,
+      onStep: (step) => liveSteps.push({ callId: step.callId, status: step.status }),
+      deps: {
+        runner: runner as never,
+        registry: new ToolRegistry(),
+        antigravitySubagentDeps: {
+          isDesktop: () => true,
+          runSubagent: runSubagentMock,
+        },
+      },
+    })
+
+    const outcome1 = await res.approveToolCall!("call_0")
+    expect(outcome1.ok).toBe(true)
+    expect(outcome1.step?.callId).toBe("call_0")
+    expect(outcome1.step?.status).toBe("done")
+    expect(outcome1.continuationSteps?.[0]?.callId).toBe("call_0#cont-1")
+    expect(outcome1.continuationSteps?.[0]?.status).toBe("approval_required")
+    expect(liveSteps.some((s) => s.callId === "call_0#cont-1" && s.status === "approval_required")).toBe(true)
+
+    // 首轮步骤必须保留，二轮隔离步骤可顺利批准执行
+    const outcome2 = await res.approveToolCall!("call_0#cont-1")
+    expect(outcome2.ok).toBe(true)
+    expect(outcome2.step?.callId).toBe("call_0#cont-1")
+    expect(outcome2.step?.status).toBe("done")
+    expect(runSubagentMock).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe("TASK-W3-06：MainControl 使用 DEFAULT_NOVEL_CONFIG 自动注入默认内置技能", () => {

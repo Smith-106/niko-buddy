@@ -2842,6 +2842,159 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
     expect(latestSnap?.roundsUsed).toBe(3)
     expect(latestSnap?.activities?.some((a) => a.title === "续推汇总")).toBe(true)
   })
+
+  it("PERF-001：卸载或切换项目时中止挂起的 approveToolCall，并拦截迟到结果落盘", async () => {
+    let capturedSignal: AbortSignal | undefined
+    let resolveApproval: ((value: unknown) => void) | undefined
+    const approveToolCall = vi.fn(
+      (_callId: string, signal?: AbortSignal) =>
+        new Promise((resolve) => {
+          capturedSignal = signal
+          resolveApproval = resolve
+        }),
+    )
+
+    runMainControlAgent.mockResolvedValueOnce({
+      ok: false,
+      finalText: "",
+      roundsUsed: 1,
+      steps: [
+        {
+          callId: "call_unmount_sub",
+          name: "delegate_antigravity_subagent",
+          params: { task: "审校第 5 章" },
+          status: "approval_required" as const,
+          preview: "预览子智能体",
+        },
+      ],
+      drafts: [],
+      approveToolCall,
+      rejectToolCall: vi.fn(),
+    })
+
+    const { unmount } = render(<MainControlView enableAntigravitySubagentTool />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "运行卸载中止测试" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-step-approve-call_unmount_sub")).toBeTruthy(),
+    )
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_unmount_sub"))
+    await waitFor(() => expect(capturedSignal).toBeInstanceOf(AbortSignal))
+    expect(capturedSignal?.aborted).toBe(false)
+
+    saveTraceSnapshot.mockClear()
+    bumpDataVersion.mockClear()
+
+    // 卸载后必须立即中止 approveController
+    unmount()
+    expect(capturedSignal?.aborted).toBe(true)
+
+    // 迟到的 approveToolCall resolve 不得写入快照或刷新数据版本
+    await act(async () => {
+      resolveApproval?.({
+        ok: true,
+        approved: true,
+        step: {
+          callId: "call_unmount_sub",
+          name: "delegate_antigravity_subagent",
+          params: {},
+          status: "done",
+          result: "late result",
+        },
+        drafts: [],
+      })
+    })
+    expect(saveTraceSnapshot).not.toHaveBeenCalled()
+    expect(bumpDataVersion).not.toHaveBeenCalled()
+  })
+
+  it("CORR-004：approveToolCall 产出的 outcome.activities 与 deepActivities 共同持久化进轨迹快照", async () => {
+    const { useMainControlRuntimeStore } = await import("@/stores/main-control-runtime-store")
+    const deepController = new AbortController()
+    act(() => {
+      useMainControlRuntimeStore.getState().syncProject("/proj")
+      useMainControlRuntimeStore.getState().beginDeepRun({
+        projectPath: "/proj",
+        controller: deepController,
+      })
+      useMainControlRuntimeStore.getState().appendDeepActivity(deepController, {
+        id: "deep_act_only_1",
+        stageId: "run_chapter_workflow",
+        kind: "stage_output",
+        title: "深章活动",
+        content: "第 1 节草稿完成",
+        timestamp: 50,
+      })
+      useMainControlRuntimeStore.getState().finishDeepRunCancelled(deepController)
+    })
+
+    const approveToolCall = vi.fn(async (callId: string) => ({
+      ok: true,
+      approved: true,
+      step: {
+        callId,
+        name: "delegate_antigravity_subagent",
+        params: {},
+        status: "done" as const,
+        result: '{"ok":true}',
+      },
+      drafts: [],
+      activities: [
+        {
+          id: "act_confirm_exec_1",
+          stageId: "approval",
+          kind: "tool_call" as const,
+          title: "批准阶段活动",
+          content: "子智能体执行完成",
+          timestamp: 120,
+        },
+      ],
+    }))
+
+    runMainControlAgent.mockResolvedValueOnce({
+      ok: false,
+      finalText: "",
+      roundsUsed: 1,
+      steps: [
+        {
+          callId: "call_act_1",
+          name: "delegate_antigravity_subagent",
+          params: {},
+          status: "approval_required" as const,
+          preview: "预览",
+        },
+      ],
+      drafts: [],
+      approveToolCall,
+      rejectToolCall: vi.fn(),
+    })
+
+    try {
+      render(<MainControlView enableAntigravitySubagentTool />)
+      fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "测试活动快照持久化" } })
+      fireEvent.click(screen.getByTestId("main-control-run"))
+
+      await waitFor(() =>
+        expect(screen.getByTestId("main-control-step-approve-call_act_1")).toBeTruthy(),
+      )
+      fireEvent.click(screen.getByTestId("main-control-step-approve-call_act_1"))
+
+      await waitFor(() =>
+        expect(screen.getByTestId("main-control-step-status-call_act_1").getAttribute("data-status")).toBe("done"),
+      )
+
+      const latestSnap = saveTraceSnapshot.mock.calls[saveTraceSnapshot.mock.calls.length - 1]?.[1] as {
+        activities?: Array<{ id?: string; title?: string }>
+      }
+      expect(latestSnap?.activities?.some((a) => a.title === "批准阶段活动")).toBe(true)
+      expect(latestSnap?.activities?.some((a) => a.title === "深章活动")).toBe(true)
+    } finally {
+      act(() => {
+        useMainControlRuntimeStore.getState().reset()
+      })
+    }
+  })
 })
 
 

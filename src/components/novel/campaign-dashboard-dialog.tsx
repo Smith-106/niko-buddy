@@ -435,6 +435,19 @@ export function CampaignDashboardDialog({
       })
 
       setPersistedDrafts((prev) => prev.filter((item) => item.id !== draft.id))
+      setChapterResults((prev) =>
+        prev.map((item) => (item.draftId === draft.id ? { ...item, autoAccepted: true } : item)),
+      )
+      setCampaignReport((prev) =>
+        prev
+          ? {
+              ...prev,
+              results: prev.results.map((item) =>
+                item.draftId === draft.id ? { ...item, autoAccepted: true } : item,
+              ),
+            }
+          : prev,
+      )
       invalidateChapterCache(targetPath)
       bumpDataVersion?.()
 

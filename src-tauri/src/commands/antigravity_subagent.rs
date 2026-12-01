@@ -22,7 +22,7 @@ use std::collections::HashMap;
 use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
@@ -61,6 +61,8 @@ const MAX_STDOUT_BYTES: usize = 4 * 1024 * 1024;
 const MAX_STDERR_BYTES: usize = 64 * 1024;
 const MAX_STDERR_SUMMARY_CHARS: usize = 2_000;
 const MAX_FALLBACK_TEXT_CHARS: usize = 4_000;
+const PRE_CANCEL_TTL: Duration = Duration::from_secs(60);
+const MAX_PRE_CANCEL_ENTRIES: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 #[serde(rename_all = "camelCase")]
@@ -704,17 +706,28 @@ struct ActiveSubagentRun {
     process_tree: Arc<Mutex<Option<process_tree::ProcessTree>>>,
 }
 
-/// 运行中 Antigravity 子智能体注册表（按 `run_id` 追踪取消信号与进程树句柄）。
+#[derive(Default)]
+struct SubagentRegistryInner {
+    runs: HashMap<String, ActiveSubagentRun>,
+    pre_cancelled: HashMap<String, Instant>,
+}
+
+/// 运行中 Antigravity 子智能体注册表（按 `run_id` 追踪取消信号、预取消墓碑与进程树句柄）。
 #[derive(Default)]
 pub struct AntigravitySubagentState {
-    runs: Mutex<HashMap<String, ActiveSubagentRun>>,
+    inner: Mutex<SubagentRegistryInner>,
 }
 
 impl std::fmt::Debug for AntigravitySubagentState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let active_count = self.runs.lock().map(|g| g.len()).unwrap_or(0);
+        let (active_count, pre_cancelled_count) = self
+            .inner
+            .lock()
+            .map(|g| (g.runs.len(), g.pre_cancelled.len()))
+            .unwrap_or((0, 0));
         f.debug_struct("AntigravitySubagentState")
             .field("active_runs", &active_count)
+            .field("pre_cancelled_runs", &pre_cancelled_count)
             .finish()
     }
 }
@@ -735,24 +748,45 @@ impl SubagentRunRegistration<'_> {
 impl Drop for SubagentRunRegistration<'_> {
     fn drop(&mut self) {
         {
-            let mut guard = self.state.runs.lock().unwrap_or_else(|e| e.into_inner());
-            guard.remove(&self.run_id);
+            let mut guard = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard.runs.remove(&self.run_id);
         }
         clear_shared_process_tree(&self.process_tree);
     }
 }
 
+fn prune_pre_cancelled(pre_cancelled: &mut HashMap<String, Instant>, now: Instant) {
+    pre_cancelled.retain(|_, recorded_at| now.saturating_duration_since(*recorded_at) < PRE_CANCEL_TTL);
+    while pre_cancelled.len() >= MAX_PRE_CANCEL_ENTRIES {
+        let oldest_key = pre_cancelled
+            .iter()
+            .min_by_key(|(_, recorded_at)| *recorded_at)
+            .map(|(k, _)| k.clone());
+        let Some(key) = oldest_key else {
+            break;
+        };
+        pre_cancelled.remove(&key);
+    }
+}
+
 impl AntigravitySubagentState {
     fn register(&self, run_id: &str) -> Result<SubagentRunRegistration<'_>, String> {
-        let mut guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.contains_key(run_id) {
+        let now = Instant::now();
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        prune_pre_cancelled(&mut guard.pre_cancelled, now);
+        if guard.pre_cancelled.remove(run_id).is_some() {
+            return Err(format!(
+                "Controlled `agy` subagent run `{run_id}` was cancelled before start"
+            ));
+        }
+        if guard.runs.contains_key(run_id) {
             return Err(format!(
                 "Antigravity subagent run `{run_id}` is already active"
             ));
         }
         let (cancel_tx, cancel_rx) = watch::channel(false);
         let process_tree = Arc::new(Mutex::new(None));
-        guard.insert(
+        guard.runs.insert(
             run_id.to_string(),
             ActiveSubagentRun {
                 cancel_tx,
@@ -767,19 +801,30 @@ impl AntigravitySubagentState {
         })
     }
 
-    /// 触发指定 `run_id` 的取消信号并立即销毁关联进程树；返回是否为首次成功取消活跃运行。
+    /// 触发指定 `run_id` 的取消信号并立即销毁关联进程树；
+    /// 若尚未注册则记录有界预取消墓碑以消除 cancel-before-register 竞态（仍返回 false）。
     pub(crate) fn cancel(&self, run_id: &str) -> bool {
         let trimmed = run_id.trim();
-        if trimmed.is_empty() {
+        if trimmed.is_empty()
+            || trimmed.chars().count() > MAX_RUN_ID_CHARS
+            || trimmed.chars().any(|c| c == '\0' || c.is_control())
+        {
             return false;
         }
+        let now = Instant::now();
         let (was_cancelled, tree_arc) = {
-            let guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(entry) = guard.get(trimmed) else {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(entry) = guard.runs.get(trimmed) {
+                let prev = entry.cancel_tx.send_replace(true);
+                let tree = Arc::clone(&entry.process_tree);
+                guard.pre_cancelled.remove(trimmed);
+                (prev, tree)
+            } else {
+                guard.pre_cancelled.remove(trimmed);
+                prune_pre_cancelled(&mut guard.pre_cancelled, now);
+                guard.pre_cancelled.insert(trimmed.to_string(), now);
                 return false;
-            };
-            let prev = entry.cancel_tx.send_replace(true);
-            (prev, Arc::clone(&entry.process_tree))
+            }
         };
         clear_shared_process_tree(&tree_arc);
         !was_cancelled
@@ -1022,16 +1067,21 @@ pub async fn do_antigravity_subagent_run(
     let clean_run_id = normalize_run_id(run_id.as_deref())?;
     let use_sandbox = sandbox.unwrap_or(true);
     let effective_timeout_secs = clamp_timeout_secs(timeout_secs);
+    let mut registration = match clean_run_id {
+        Some(id) => Some(state.register(id)?),
+        None => None,
+    };
+
     let effective_cwd = resolve_subagent_cwd(
         workspace_path.as_deref(),
         trusted_workspaces,
         active_project_root,
     )?;
-
-    let mut registration = match clean_run_id {
-        Some(id) => Some(state.register(id)?),
-        None => None,
-    };
+    if let Some(reg) = registration.as_ref() {
+        if reg.is_cancelled() {
+            return Err(cancelled_error(Some(&reg.run_id)));
+        }
+    }
 
     let bin = run_cancellable(find_agy_command(), registration.as_mut()).await??;
     let binary_path = bin.to_string_lossy().to_string();
@@ -1718,5 +1768,57 @@ mod tests {
         });
         assert!(!non_json.ok);
         assert!(non_json.error.as_deref().unwrap().contains("not json"));
+    }
+
+    #[tokio::test]
+    async fn antigravity_subagent_cancel_before_register_prevents_spawn_and_consumes_tombstone() {
+        let state = AntigravitySubagentState::default();
+        let store = TrustedWorkspacesStore::in_memory();
+        let trusted_dir = TempTestDir::new("early-cancel");
+        store
+            .add_root(&trusted_dir.path().to_string_lossy())
+            .expect("trust dir");
+
+        // Cancelling before registration still returns false, but plants a pre-cancel tombstone.
+        assert!(!do_antigravity_subagent_cancel(&state, "run-early-cancel")
+            .await
+            .unwrap());
+
+        let err = do_antigravity_subagent_run(AntigravitySubagentRunInput {
+            task: "Audit continuity".to_string(),
+            role: Some("reviewer".to_string()),
+            workspace_path: Some(trusted_dir.path().to_string_lossy().into_owned()),
+            context_excerpt: None,
+            model: None,
+            effort: None,
+            sandbox: Some(true),
+            timeout_secs: Some(30),
+            run_id: Some("run-early-cancel".to_string()),
+            state: &state,
+            trusted_workspaces: Some(&store),
+            active_project_root: Some(trusted_dir.path()),
+        })
+        .await
+        .expect_err("early cancel tombstone must block subagent start");
+        assert!(err.contains("cancelled"), "unexpected err: {err}");
+
+        // Tombstone is one-shot; reusing run_id after rejection succeeds cleanly.
+        let reg = state
+            .register("run-early-cancel")
+            .expect("consumed tombstone must allow subsequent run_id reuse");
+        drop(reg);
+    }
+
+    #[tokio::test]
+    async fn antigravity_subagent_pre_cancel_is_bounded_by_max_entries() {
+        let state = AntigravitySubagentState::default();
+        for idx in 0..(MAX_PRE_CANCEL_ENTRIES + 16) {
+            let run_id = format!("early-bound-{idx}");
+            assert!(!do_antigravity_subagent_cancel(&state, &run_id)
+                .await
+                .unwrap());
+        }
+        let guard = state.inner.lock().unwrap();
+        assert!(guard.pre_cancelled.len() <= MAX_PRE_CANCEL_ENTRIES);
     }
 }
