@@ -66,7 +66,7 @@ describe("build-portable.mjs (R2-E02 release-default + fail-closed)", () => {
         writeFileSync: vi.fn((p, content) => {
           written.set(p, content)
         }),
-        readFile: vi.fn(async () => JSON.stringify({ version: "2.37.1" })),
+        readFile: vi.fn(async () => JSON.stringify({ version: "2.38.0" })),
       },
       log: () => {},
       warn: () => {},
