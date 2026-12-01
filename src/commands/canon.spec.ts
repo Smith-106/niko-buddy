@@ -5,6 +5,7 @@ import {
   canonIngestEpisode,
   canonLoadDivergenceTrace,
   canonQuery,
+  canonQueryBatch,
   canonSaveDivergenceTrace,
   canonSupersedeEdges,
   canonUpsertEntities,
@@ -12,6 +13,7 @@ import {
   type CanonEdgeFilterDto,
   type CanonEntityUpsertDto,
   type CanonEpisodeDto,
+  type CanonQueryBatchResponse,
   type CanonQueryResponse,
   type CanonSupersedeRequestDto,
   type CanonSupersedeResponse,
@@ -118,6 +120,41 @@ describe("src/commands/canon IPC 包装层", () => {
     expect(res.edges[0]?.source_chapter).toBe(1)
     expect(res.edges[0]?.recorded_revision).toBe(8)
     expect(res.edges[0]?.edge_kind).toBe("world_fact")
+  })
+
+  it("canonQueryBatch 调用 canon_query_batch 并透传 filters", async () => {
+    const filters: CanonEdgeFilterDto[] = [
+      { archived: false, edge_kinds: ["world_fact"], offset: 0, limit: 100 },
+    ]
+    const edge: CanonEdgeDto = {
+      id: "e-batch-1",
+      source_id: "character:林澈",
+      target_id: "location:青云观",
+      predicate: "在",
+      edge_kind: "world_fact",
+      valid_at: 2,
+      invalid_at: null,
+      known_by: null,
+      digest: null,
+      modality: null,
+      archived: null,
+      recorded_revision: null,
+    }
+    const expected: CanonQueryBatchResponse = {
+      results: [[edge]],
+      totals: [1],
+      max_revision: 11,
+    }
+    invokeMock.mockResolvedValueOnce(expected)
+
+    const res = await canonQueryBatch("E:/Novel", filters)
+
+    expect(invokeMock).toHaveBeenCalledWith("canon_query_batch", {
+      projectId: "E:/Novel",
+      filters,
+    })
+    expect(res).toEqual(expected)
+    expect(res.totals).toEqual([1])
   })
 
   it("canonIngestEpisode 调用 canon_ingest_episode", async () => {

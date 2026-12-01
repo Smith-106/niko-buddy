@@ -26,7 +26,7 @@ function formatChapter(value: number | null | undefined): string {
   return String(value)
 }
 
-function formatKnownBy(povs: string[] | undefined): string {
+function formatKnownBy(povs: string[] | null | undefined): string {
   if (!povs || povs.length === 0) return "—"
   return povs.join(", ")
 }
@@ -36,7 +36,7 @@ function formatConfidence(value: number | null | undefined): string {
   return value.toFixed(2)
 }
 
-function formatDigest(digest: string | undefined): string {
+function formatDigest(digest: string | null | undefined): string {
   if (!digest) return "—"
   if (digest.length <= 8) return digest
   return `${digest.slice(0, 8)}…`

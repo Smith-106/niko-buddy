@@ -41,110 +41,31 @@ async function invokeCanon<T>(command: "canon_facts_known_by" | "canon_query" | 
   }
 }
 
-/** 边类别（与 Rust `EdgeKind` snake_case 序列化一致）。 */
-export const CANON_EDGE_KINDS = [
-  "world_fact",
-  "motivation",
-  "arc",
-  "foreshadow",
-  "hook",
-  "attribute",
-] as const
-export type CanonEdgeKind = (typeof CANON_EDGE_KINDS)[number]
+import {
+  CANON_EDGE_KINDS,
+  CANON_MODALITIES,
+  normalizeEdgeKind,
+  normalizeModality,
+  type CanonEdgeFilter,
+  type CanonEdgeKind,
+  type CanonFactsKnownByResponse,
+  type CanonModality,
+  type CanonQueryBatchResponse,
+  type CanonQueryResponse,
+  type RawCanonEdge,
+} from "./canon-wire-types"
 
-/**
- * 四-4：未知 edge_kind 回退。Rust 加变体而前端未跟进时收敛为 world_fact
- *（最中性的事实边），不让未知字面量流入投影与展示。
- */
-export function normalizeEdgeKind(value: unknown): CanonEdgeKind {
-  for (const kind of CANON_EDGE_KINDS) if (value === kind) return kind
-  return "world_fact"
-}
+export { CANON_EDGE_KINDS, CANON_MODALITIES, normalizeEdgeKind, normalizeModality }
+export type { CanonEdgeFilter, CanonEdgeKind, CanonModality, RawCanonEdge }
 
-/** 事实认知模态（落点①，与 edgeKind 正交）：assertive=叙述者断言（默认）；belief=角色相信；hypothesis=假设；retconned=回溯改写。 */
-export const CANON_MODALITIES = ["assertive", "belief", "hypothesis", "retconned"] as const
-export type CanonModality = (typeof CANON_MODALITIES)[number]
+/** canon_query / canon_facts_known_by 原始响应（同源别名）。 */
+export type CanonQueryResponseRaw = CanonQueryResponse
 
-/** 四-4：未知 modality 回退为 null（与旧数据缺字段同语义）。 */
-export function normalizeModality(value: unknown): CanonModality | null {
-  for (const modality of CANON_MODALITIES) if (value === modality) return modality
-  return null
-}
+/** canon_facts_known_by 分页原始响应（P1-1：offset/limit/total，同源别名）。 */
+export type CanonFactsKnownByResponseRaw = CanonFactsKnownByResponse
 
-/** 原始边（IPC 返回，serde snake_case；含内部句柄 `known_by`/`digest`）。 */
-export interface RawCanonEdge {
-  id: string
-  source_id: string
-  target_id: string
-  predicate: string
-  edge_kind: CanonEdgeKind
-  valid_at?: number | null
-  invalid_at?: number | null
-  reference_time?: number | null
-  /** 内部认知轴句柄：知晓该事实的 POV 集合。读出口禁止外泄。 */
-  known_by?: string[] | null
-  revealed_at?: number | null
-  confidence?: number | null
-  source_chapter?: number | null
-  /** 写路径幂等键。内部句柄，读出口禁止外泄。 */
-  digest?: string | null
-  beat_label?: string | null
-  beat_hit?: boolean | null
-  foreshadow_planted_at?: number | null
-  hook_type?: string | null
-  payoff_chapter?: number | null
-  archived?: boolean | null
-  /** 创建时间戳（Unix 秒）。 */
-  created_at?: number | null
-  /** 封顶/supersede 时间戳（Unix 秒）；有效边为 null。 */
-  expired_at?: number | null
-  /** 认知模态（落点①）：assertive/belief/hypothesis/retconned。旧数据（data JSON 无此字段）→ undefined。 */
-  modality?: CanonModality | null
-  /** 写入该边的写尝试 revision（attempt-count，含幂等 skip 的 post-bump 值）；旧数据无此字段 → undefined。 */
-  recorded_revision?: number | null
-}
-
-/** canon_query 过滤（与 Rust `CanonEdgeFilter` 契约一致，snake_case）。 */
-export interface CanonEdgeFilter {
-  known_by?: string | null
-  valid_at_chapter?: number | null
-  /** 召回已失效窗口边（"曾以为"）：true=保留 invalid_at<=章节 的边；缺省/ false=旧行为（仅有效边）。与 Rust `include_invalidated` 对齐。 */
-  include_invalidated?: boolean | null
-  edge_kinds?: CanonEdgeKind[] | null
-  predicates?: string[] | null
-  entity_ids?: string[] | null
-  archived?: boolean | null
-  limit?: number | null
-  /** 分页偏移（v2.8 P1-2）：仅 paged 读路径消费；缺省 = 旧行为（全量/limit 截断）。 */
-  offset?: number | null
-  /** 按 digest 列表过滤（精确匹配；DEBT-20260621-30b supersede 分歧检测用）。 */
-  digest?: string[] | null
-  /** as-of-revision 视角重建：仅返回 recorded_revision <= 该值的边（None=旧数据无戳，始终保留）。 */
-  max_recorded_revision?: number | null
-}
-
-/** canon_query / canon_facts_known_by 原始响应。 */
-export interface CanonQueryResponseRaw {
-  edges: RawCanonEdge[]
-  /** v2.8 P1-2：过滤后全量计数（分页时为幸存集全量；旧后端无此字段 → undefined）。 */
-  total?: number
-  max_revision: number
-}
-
-/** canon_facts_known_by 分页原始响应（P1-1：offset/limit/total）。 */
-export interface CanonFactsKnownByResponseRaw {
-  edges: RawCanonEdge[]
-  total: number
-  max_revision: number
-}
-
-/** canon_query_batch 原始响应（多查询单 invoke）。 */
-export interface CanonQueryBatchResponseRaw {
-  results: RawCanonEdge[][]
-  /** v2.8 P1-2：与 results 下标一一对应的过滤后全量计数（旧后端无此字段 → undefined）。 */
-  totals?: number[]
-  max_revision: number
-}
+/** canon_query_batch 原始响应（多查询单 invoke，同源别名）。 */
+export type CanonQueryBatchResponseRaw = CanonQueryBatchResponse
 
 /**
  * 投影后的安全读出口事实（camelCase）。

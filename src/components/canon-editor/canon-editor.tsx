@@ -13,12 +13,12 @@
 //   - POV 防泄密 known_by 白名单校验 fail-closed 必须保留（白名单空 = 禁止一切增补）；
 //   - 导出名与 props 不变（导航域 agent 挂载此组件）：CanonEditor / CanonEditorProps。
 //
-// IPC 缝合点：canon-editor-client.ts（浏览查询）。校正模式的写/查直连 invoke，
+// IPC 缝合点：canon-editor-client.ts（浏览查询）与 @/commands/canon（校正查写），
 // 与只读版共享同一后端命令，无新增 Rust 面。
 
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { invoke } from "@tauri-apps/api/core"
+import { canonQueryBatch, canonSupersedeEdges } from "@/commands/canon"
 import { CanonFactTable } from "./canon-fact-table"
 import { CanonFactsKnownByPanel } from "./canon-facts-known-by-panel"
 import { CanonRevisionViewer } from "./canon-revision-viewer"
@@ -32,14 +32,14 @@ import {
   type CanonEdgeFilter,
   type EdgeKind,
 } from "./canon-types"
-import type { CanonQueryBatchResponseRaw, RawCanonEdge } from "@/lib/novel"
+import type { RawCanonEdge } from "@/lib/novel"
 
 const EDGE_KIND_OPTIONS = Object.entries(EDGE_KIND_LABELS) as Array<[EdgeKind, string]>
 
 /** 服务端分页页大小（offset/limit 载荷，v2.8 P1-2；不引新依赖）。 */
 const PAGE_SIZE = 100
 
-import { buildSupersedeRequestForCorrection, validateKnownByCorrection, validateRevealedAtCorrection, type CanonSupersedeResponse, type CorrectionViolation } from "./canon-correction"
+import { buildSupersedeRequestForCorrection, validateKnownByCorrection, validateRevealedAtCorrection, type CorrectionViolation } from "./canon-correction"
 
 export {
   buildSupersedeRequestForCorrection,
@@ -275,11 +275,8 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
         setBrowseEdges(edges)
         setMaxRevision(response.max_revision)
       } else if (mode === "correct") {
-        // 校正模式需要原始边（含 known_by），直连 canon_query_batch，不走投影剥离。
-        const res = await invoke<CanonQueryBatchResponseRaw>("canon_query_batch", {
-          projectId,
-          filters: [pagedFilter],
-        })
+        // 校正模式需要原始边（含 known_by），经 @/commands/canon 的 canonQueryBatch 查询，不走投影剥离。
+        const res = await canonQueryBatch(projectId, [pagedFilter])
         const edges = res.results[0] ?? []
         respTotal = res.totals?.[0] ?? edges.length
         pageEmpty = edges.length === 0
@@ -450,11 +447,8 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
     )
     setSaving(true)
     try {
-      const res = await invoke<CanonSupersedeResponse>("canon_supersede_edges", {
-        projectId,
-        request,
-      })
-      setLastSave({ ...res.result, maxRevision: res.max_revision })
+      const res = await canonSupersedeEdges(projectId, request)
+      setLastSave({ ...res.result, missing: res.result.missing ?? [], maxRevision: res.max_revision })
       handleDeselect()
       // ③-2 保存后刷新：成功回调内自动重新 query 刷新边列表。
       await reload()

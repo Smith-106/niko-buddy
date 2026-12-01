@@ -46,8 +46,6 @@ import {
   canonSaveDivergenceTrace,
   canonSupersedeEdges,
   canonUpsertEntities,
-  type CanonEpisodeDto,
-  type CanonSupersedeRequestDto,
 } from "@/commands/canon"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
@@ -64,8 +62,13 @@ import {
   CANON_EDGE_KINDS,
   type CanonEdgeFilter,
   type CanonEdgeKind,
+  type CanonEntityUpsertDto,
+  type CanonEpisodeDto,
+  type CanonSupersedeRequestDto,
+  type CanonSupersedeResponse,
+  type CanonSupersedeResultDto,
   type RawCanonEdge,
-} from "./canon-graph-client"
+} from "./canon-wire-types"
 import { appendFoldConflictLog, promote } from "./promotion-bridge"
 import { isMissingFile } from "./chapter-ingest-utils"
 import { canonicalLockKey, withProjectLock } from "./novel-locks"
@@ -179,26 +182,8 @@ export interface WriteOutcome {
   gate?: "pre_write_block" | "pre_write_warn" | "pre_write_duplicate"
 }
 
-/** 写入 `canon_entities` 的实体输入结构（对齐 Rust `CanonEntity` v5）。 */
-export interface CanonEntityUpsertInput {
-  id: string
-  /** 实体类型（character / location / faction / item / ...），对应 Rust `#[serde(rename = "type")]`。 */
-  type: string
-  canonical_name: string
-  first_seen_chapter: number
-  valid_at?: number | null
-  invalid_at?: number | null
-  wish?: string[]
-  motive?: string[]
-  wma_action?: string[]
-  mckee_ghost?: string | null
-  mckee_conscious_desire?: string | null
-  mckee_unconscious_need?: string | null
-  mckee_empathy_core?: string | null
-  significant_details?: string[]
-  craft_meta?: Record<string, unknown> | null
-  archived?: boolean
-}
+/** 写入 `canon_entities` 的实体输入结构（同源复用 `CanonEntityUpsertDto`，对齐 Rust `CanonEntity` v5）。 */
+export type CanonEntityUpsertInput = CanonEntityUpsertDto
 
 export interface CanonEntitySnapshotInput {
   chapterNumber: number
@@ -326,14 +311,40 @@ export async function upsertCanonEntities(
   }
 }
 
+/** 写前一致性门控支持的候选新边结构（兼容局部新边缺省 `edge_kind` 的写路径）。 */
+export type PreWriteCandidateNewEdge = {
+  id: string
+  source_id: string
+  target_id: string
+  predicate: string
+  edge_kind?: string
+  digest?: string | null
+  valid_at?: number | null
+  invalid_at?: number | null
+  modality?: string | null
+}
+
+/** 写入 `canon_ingest_episode` 的兼容负载（收敛到 `CanonEpisodeDto` 与部分字段测例）。 */
+export type CanonEpisodeInput = CanonEpisodeDto | Partial<CanonEpisodeDto>
+
+/** 写入 `canon_supersede_edges` 的兼容负载（收敛到 `CanonSupersedeRequestDto` 与写前门控候选请求）。 */
+export type CanonSupersedeRequestInput =
+  | CanonSupersedeRequestDto
+  | {
+      old_edge_ids?: string[]
+      cap_chapter?: number
+      new_edges?: PreWriteCandidateNewEdge[]
+      caused_by?: string | null
+    }
+
 /** 新 canon_store 写负载（与 T13 IPC 命令一一对应）。 */
 export type CanonCanonPayload =
-  | { kind: "episode"; episode: Record<string, unknown> }
+  | { kind: "episode"; episode: CanonEpisodeInput }
   | { kind: "entities"; entities: CanonEntityUpsertInput[] }
-  | { kind: "supersede"; request: Record<string, unknown> }
+  | { kind: "supersede"; request: CanonSupersedeRequestInput }
   | { kind: "supersede_by_digest"; request: { oldDigest: string; capChapter: number; newDigest: string; knownBy?: string[]; revealedAt?: number; causedBy?: string } }
-// 注：generic `supersede` 分支的 `request` 为 Record<string, unknown>，调用方注入的
-// `causedBy` 字段原样经 IPC 下发（§B causedBy 透传），无需在此收窄类型。
+// 注：`supersede` 分支兼容 `CanonSupersedeRequestDto` 与写前门控候选新边负载，
+// 调用方注入的 `caused_by` 等字段原样经 IPC 下发。
 
 /** 单个双写操作：旧 view 负载 + 新 canon 负载 + 可选预置 digest / 派生内容。 */
 export interface CanonDualWriteOp {
@@ -466,17 +477,6 @@ export function resolvePreWriteGateMode(): PreWriteGateMode {
   }
 }
 
-type PreWriteCandidateNewEdge = {
-  id: string
-  source_id: string
-  target_id: string
-  predicate: string
-  edge_kind?: string
-  digest?: string
-  valid_at?: number | null
-  invalid_at?: number | null
-  modality?: string | null
-}
 
 function isCanonEdgeKind(value: unknown): value is CanonEdgeKind {
   return typeof value === "string" && (CANON_EDGE_KINDS as readonly string[]).includes(value)
@@ -553,7 +553,7 @@ export async function resolvePriorEdgesForSupersede(
   }
   try {
     const res = await canonQuery(projectPath, filter)
-    return Array.isArray(res?.edges) ? (res.edges as unknown as RawCanonEdge[]) : []
+    return Array.isArray(res?.edges) ? res.edges : []
   } catch {
     return []
   }
@@ -577,7 +577,7 @@ async function queryCandidateEdgesForPreWrite(
       sourceId: e.source_id,
       targetId: e.target_id,
       predicate: e.predicate,
-      digest: e.digest,
+      digest: e.digest ?? undefined,
       validAt: e.valid_at ?? null,
       invalidAt: e.invalid_at ?? null,
       modality: e.modality ?? null,
@@ -603,7 +603,7 @@ export async function canonStoreWriter(
     if (payload.kind === "episode") {
       const res = await canonIngestEpisode(
         projectPath,
-        payload.episode as unknown as CanonEpisodeDto,
+        payload.episode as CanonEpisodeDto,
       )
       return { ok: true, revision: res.max_revision }
     }
@@ -641,14 +641,10 @@ export async function canonStoreWriter(
       // 零行为变更; 显式 block 时 BLOCK 硬拦)。gate 不 invoke, 不进 pending 队列。
       // warn 语义: BLOCK 降级只记录 gate 标记继续写 (不静默丢写, 审计可追溯)
       let gateHit: "pre_write_warn" | "pre_write_duplicate" | undefined = undefined
-      const request = payload.request as {
-        new_edges?: PreWriteCandidateNewEdge[]
-        old_edge_ids?: string[]
-        cap_chapter?: number
-      }
-      const newEdges = request.new_edges ?? []
+      const request = payload.request
+      const newEdges: PreWriteCandidateNewEdge[] = request.new_edges ?? []
       const oldEdgeIds = request.old_edge_ids ?? []
-      let effectiveRequest: Record<string, unknown> = payload.request
+      let effectiveRequest: CanonSupersedeRequestInput = payload.request
       if (newEdges.length > 0) {
         const mode = resolvePreWriteGateMode()
         const existingEdges = await queryCandidateEdgesForPreWrite(projectPath, newEdges, mode)
@@ -675,7 +671,7 @@ export async function canonStoreWriter(
               sourceId: e.source_id,
               targetId: e.target_id,
               predicate: e.predicate,
-              digest: e.digest,
+              digest: e.digest ?? undefined,
               validAt: e.valid_at ?? null,
               invalidAt: e.invalid_at ?? null,
               modality: e.modality ?? null,
@@ -734,17 +730,14 @@ export async function canonStoreWriter(
       // 门控通过/降级/剔重后继续写 (gateHit 由本分支携带)
       const res = await canonSupersedeEdges(
         projectPath,
-        effectiveRequest as unknown as CanonSupersedeRequestDto,
+        effectiveRequest as CanonSupersedeRequestDto,
       )
       return { ok: true, revision: res.max_revision, ...(gateHit ? { gate: gateHit } : {}) }
     }
     // 未知 kind 兜底 (兼容旧调用方直接传 request; TS 收窄后 payload 为 never,
     // 运行时仅当既有调用方以非 discriminated 形状传入时到达)
-    const fallbackReq = (payload as { request: Record<string, unknown> }).request
-    const res = await canonSupersedeEdges(
-      projectPath,
-      fallbackReq as unknown as CanonSupersedeRequestDto,
-    )
+    const fallbackReq = (payload as { request: CanonSupersedeRequestDto }).request
+    const res = await canonSupersedeEdges(projectPath, fallbackReq)
     return { ok: true, revision: res.max_revision }
   } catch (err) {
     return { ok: false, error: toErrorMessage(err) }
@@ -752,22 +745,12 @@ export async function canonStoreWriter(
 }
 
 /**
- * 53 号报告 P0-2 additive: canon_supersede_edges 返回结构 (Rust SupersedeResult
- * 的 TS 投影)。新增字段 optional 向后兼容 (QC-5); duplicate_skipped 供调用方
- * 观察冲突分类去重, conflict_notes 为审计诊断备注。
+ * 53 号报告 P0-2 additive: canon_supersede_edges 返回结构 (同源复用 `CanonSupersedeResultDto`；
+ * duplicate_skipped 供调用方观察冲突分类去重，conflict_notes 为审计诊断备注)。
  */
-export interface SupersedeResultShape {
-  capped: number
-  inserted: number
-  missing?: string[]
-  duplicate_skipped?: number
-  conflict_notes?: string[]
-}
+export type SupersedeResultShape = CanonSupersedeResultDto
 
-export type SupersedeInvokeResult = {
-  result: SupersedeResultShape
-  max_revision: number
-}
+export type SupersedeInvokeResult = CanonSupersedeResponse
 /**
  * M2-03：队列 / legacy JSONL 读错误分类——仅文件真正缺失（ENOENT 或
  * `isMissingFile` 复核为缺失）返回 true；权限/IO/锁等非缺失错误必须 fail-closed

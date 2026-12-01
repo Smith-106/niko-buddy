@@ -32,8 +32,30 @@ export { advanceBudgetBatch, createBudgetRun } from "./budget-resume"
 export { defaultCanonDualWriteDeps, getCanonRevision, loadDivergenceTrace, snapshotLegacyBatchWriter } from "./canon-dual-write"
 export { activateCanonDualMigration, runCanonHistoryBackfill } from "./canon-backfill"
 export type { ActivateCanonDualMigrationDeps, CanonBackfillReport, CanonDualMigrationActivationReport } from "./canon-backfill"
+export { CANON_EDGE_KINDS, CANON_MODALITIES, normalizeEdgeKind, normalizeModality } from "./canon-wire-types"
+export type {
+  CanonArcClosureDto,
+  CanonBeatHitDto,
+  CanonClosureStateDto,
+  CanonConflictCaliberDto,
+  CanonEdgeFilter,
+  CanonEdgeKind,
+  CanonEntityUpsertDto,
+  CanonEpisodeDto,
+  CanonFactsKnownByResponse,
+  CanonModality,
+  CanonNarrativeModeDto,
+  CanonQueryBatchResponse,
+  CanonQueryResponse,
+  CanonSupersedeRequestDto,
+  CanonSupersedeResponse,
+  CanonSupersedeResultDto,
+  CanonUpsertEntitiesResponse,
+  CanonWriteResponse,
+  RawCanonEdge,
+} from "./canon-wire-types"
 export { buildCanonEdgeFilter, getFactsKnownByPaged, queryCanonEdges, searchCanonHybrid } from "./canon-graph-client"
-export type { CanonFact, CanonQueryBatchResponseRaw, CanonSearchHit, RawCanonEdge } from "./canon-graph-client"
+export type { CanonFact, CanonQueryBatchResponseRaw, CanonSearchHit } from "./canon-graph-client"
 export { asOfSnapshot, diffCanonRevisions, distinctRecordedRevisions } from "./canon-revision-diff"
 export type { CanonRevisionDiff } from "./canon-revision-diff"
 export { backupChapterFile } from "./chapter-backup"
