@@ -8,7 +8,7 @@ import {
   longestCommonPrefixLength,
   measurePrefixReuse,
   runCacheHitHarness,
-} from "./cache-hit-harness"
+} from "@/test-helpers/cache-hit-harness"
 import {
   MAX_LLM_REQUEST_CACHE_TRACES,
   buildLlmRequestPrefixDescriptor,

@@ -67,7 +67,7 @@ if (isDirectCliInvocation()) {
 
 // eval-gate.ts 零 @/ 相对依赖（zod + offline-replay-config 仅常量/纯函数）→ 直引同源
 const { loadGovSeedSet, computeTripleCriteria, evaluateRetrievalGate, renderEvalGateReport, GOV_TRAPS } =
-  await import("../src/lib/novel/eval-gate.ts")
+  await import("../src/test-helpers/eval/eval-gate.ts")
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const NIKO_BUDDY_ROOT = resolve(SCRIPT_DIR, "..")

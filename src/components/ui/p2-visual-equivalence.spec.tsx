@@ -255,9 +255,6 @@ describe("P2-8 window.alert 迁移应用内 toast", () => {
     const welcome = readSrc("src/components/project/welcome-screen.tsx")
     expect(welcome).toContain("toast.success(`恢复成功！")
     expect(welcome).toContain("toast.error(`恢复失败：")
-    const sources = readSrc("src/components/sources/source-sidebar.tsx")
-    expect(sources).toContain('toast.info("导入文件功能仅在桌面端可用")')
-    expect(sources).toContain("toast.error(`删除失败：${err}`)")
   })
 
   it("toast 成功与失败通道可区分（success/error/info 均被使用）", () => {

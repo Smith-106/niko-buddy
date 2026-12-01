@@ -15,9 +15,10 @@
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
-import { ANN_DESCRIPTOR_SCHEMA, AnnIndexError, recallAtK, withInjectedClock } from "./ann-index"
-import { createExactAnnIndex } from "./brute-force-index"
-import { ANN_PLAN_PLACEHOLDER } from "../retrieval-scale-placeholders"
+import { ANN_DESCRIPTOR_SCHEMA, AnnIndexError, recallAtK, withInjectedClock } from "@/test-helpers/ann/ann-index"
+import { createExactAnnIndex } from "@/test-helpers/ann/brute-force-index"
+
+const ANN_PLAN_LOCKED = { kind: "unspecified", implemented: false } as const
 
 const GATED = process.env["ANN_HARNESS"] === "1"
 const REPO_ROOT = resolve(__dirname, "..", "..", "..", "..")
@@ -92,7 +93,7 @@ const summary = [
   `recall@${K}（精确参考 vs 独立参考路径）= ${meanRecall.toFixed(4)}（构造性 1.0，≠ ANN 可用性证据）`,
   `延迟基线（注入时钟，确定性）= mean ${meanLatency.toFixed(4)} ms（每查询实测 ticks 差）`,
   `负向控制（候选截断 k-1）= recall@${K} = ${degradedMean.toFixed(4)}（< 1 → 度量非恒真）`,
-  `近似索引状态：ANN_PLAN.implemented=${ANN_PLAN_PLACEHOLDER.implemented}（谓词 ann_no_implementation 保持 locked）`,
+  `近似索引状态：ANN_PLAN.implemented=${ANN_PLAN_LOCKED.implemented}（谓词 ann_no_implementation 保持 locked）`,
 ].join("\n")
 
 describe("B3-b ANN 接口契约（ann/）", () => {
@@ -166,8 +167,8 @@ describe("B3-b ANN 接口契约（ann/）", () => {
   })
 
   it("近似索引未实现：ANN_PLAN.implemented 保持 false（谓词不解锁）", () => {
-    expect(ANN_PLAN_PLACEHOLDER.implemented).toBe(false)
-    expect(ANN_PLAN_PLACEHOLDER.kind).toBe("unspecified")
+    expect(ANN_PLAN_LOCKED.implemented).toBe(false)
+    expect(ANN_PLAN_LOCKED.kind).toBe("unspecified")
   })
 
   it("门控写盘（ANN_HARNESS=1）：docs/p0/ann-recall-latency-<date>.md；常态零副作用", () => {

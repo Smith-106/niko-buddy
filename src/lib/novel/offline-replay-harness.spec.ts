@@ -27,7 +27,7 @@ import {
   replayStates,
   scoreReplay,
   type ControlState,
-} from "./offline-replay-config"
+} from "@/test-helpers/eval/offline-replay-config"
 
 const NOVEL_DIR = resolve(__dirname)
 
@@ -242,7 +242,7 @@ describe("T02 offline-replay-harness (F-31 / A-05.2)", () => {
 
   describe("ADR-19 机械层零 LLM (与 emotion-ledger.ts 同型态硬验证)", () => {
     it("offline-replay-config.ts 不含任何 LLM / invoke / IO 调用", () => {
-      const src = readSource("offline-replay-config.ts")
+      const src = readSource("../../test-helpers/eval/offline-replay-config.ts")
       expect(src).not.toMatch(/\bstreamChat\b/)
       expect(src).not.toMatch(/from\s+["']@\/lib\/llm-client["']/)
       expect(src).not.toMatch(/\bawait\s+invoke\b/)
@@ -254,7 +254,7 @@ describe("T02 offline-replay-harness (F-31 / A-05.2)", () => {
 
   describe("Draft-first (ADR-08) — 新增文件不污染正式层", () => {
     it("harness 不引入草稿正式层写回 (pending/ready 草稿机制不动)", () => {
-      const src = readSource("offline-replay-config.ts")
+      const src = readSource("../../test-helpers/eval/offline-replay-config.ts")
       // 本任务是新增 spec/源文件, 不写 draft 目录 / 不写 status.json / 不调写回 API。
       expect(src).not.toMatch(/\.novel\//)
       expect(src).not.toMatch(/writeFileAtomic/)

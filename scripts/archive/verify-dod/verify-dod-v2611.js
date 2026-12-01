@@ -16,7 +16,7 @@
  */
 import { buildFingerprint, detectDrift, verifyAnchorKey } from "../src/lib/quality/domain-drift-baseline.ts"
 import { evaluateCrossDimension } from "../src/lib/quality/cross-dimension-gate.ts"
-import { evaluateFullWindowDrift, verifyZeroFalseKill } from "../src/lib/quality/full-window-drift-gate.ts"
+import { evaluateFullWindowDrift, verifyZeroFalseKill } from "../src/test-helpers/full-window-drift-gate.ts"
 import { evaluateP0Lock, closeLockedItem, verifyLockScope, verifyNoQualityOverride } from "../src/lib/quality/p0-lock.ts"
 import { monitorFdr } from "../src/lib/quality/fdr-monitor.ts"
 import { evaluateGrayZone, kappaAgreement } from "../src/lib/quality/gray-zone-review.ts"

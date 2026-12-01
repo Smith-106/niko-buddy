@@ -53,7 +53,7 @@ import {
   checkChapterWallclockGate,
   PER_STAGE_WALLCLOCK_BUDGETS_MIN,
   WALLCLOCK_BUDGET_PER_CHAPTER_MS,
-} from "./budget-counters"
+} from "@/test-helpers/eval/budget-counters"
 import { createStatusWriteMerger } from "./status-write-merge"
 import { combinePacks, runRuleStack } from "./rule-stack"
 import { composeCoreRulePacks } from "./packs/shared-text-features"
@@ -64,7 +64,7 @@ import {
   OFFLINE_REPLAY_AB_BOOTSTRAP_RESAMPLES,
   OFFLINE_REPLAY_AB_SEED,
   type PairedMedianDiffStats,
-} from "./offline-replay-config"
+} from "@/test-helpers/eval/offline-replay-config"
 import {
   DEFAULT_JUDGE_POOL,
   resolveJudgePool,

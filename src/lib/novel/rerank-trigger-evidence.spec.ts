@@ -16,7 +16,7 @@ import {
   buildRerankTriggerTraceEntry,
   collectRerankTriggerEvidence,
   type RerankTriggerRank,
-} from "./rerank-trigger-evidence"
+} from "@/test-helpers/retrieval/rerank-trigger-evidence"
 
 const BASELINE = { minTop3Rate: 0.7, minTop20Rate: 0.9 }
 

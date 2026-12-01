@@ -9,7 +9,7 @@ import {
   GOLD_QUALIFIED_KAPPA,
   type LabelPair,
   type BlindSample,
-} from './corpus-kappa'
+} from '@/test-helpers/eval/corpus-kappa'
 
 describe('corpus-kappa — T01b Cohen κ 盲标质量门', () => {
   describe('buildConfusionMatrix', () => {

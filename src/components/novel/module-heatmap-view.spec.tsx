@@ -312,7 +312,7 @@ describe("ModuleHeatmapView 分支覆盖补齐", () => {
 
   it("支撑泳道命中走 nowStepSupport 分支", () => {
     heatStore().install()
-    recordModuleHit({ path: "src/lib/agent/activity-trace.ts", at: Date.now(), ok: true })
+    recordModuleHit({ path: "src/lib/agent/capability-trace-store.ts", at: Date.now(), ok: true })
     render(<ModuleHeatmapView />)
     expect(screen.getByTestId("heatmap-now")).toBeTruthy()
     fireEvent.click(screen.getByTestId("heatmap-toggle-support"))
@@ -330,11 +330,11 @@ describe("ModuleHeatmapView 分支覆盖补齐", () => {
 
   it("下钻无入边模块：零引用回退/未接线标记/混合日志符号", () => {
     heatStore().install()
-    const target = "src/components/briefing/BriefingPanel.tsx"
+    const target = "src/lib/novel/chunk-annotation.ts"
     recordModuleHit({ path: target, at: Date.now() - 1000, ok: true, ms: 3 })
     recordModuleHit({ path: target, at: Date.now(), ok: false, detail: "err-detail" })
     render(<ModuleHeatmapView />)
-    // BriefingPanel 在 ui 支撑泳道（默认折叠），先展开再下钻
+    // chunk-annotation 在支撑泳道（默认折叠），先展开再下钻
     fireEvent.click(screen.getByTestId("heatmap-toggle-support"))
     fireEvent.click(screen.getByTestId(`heatmap-node-${moduleLabel(target)}`))
     const drill = screen.getByTestId("heatmap-drill")

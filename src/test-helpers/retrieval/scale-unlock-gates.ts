@@ -23,10 +23,12 @@
  */
 
 import { z } from "zod"
-import { generateMultiQueries } from "./search-adapter"
+import {
+  RETRIEVAL_LAMBDA_SCHEMA,
+  RETRIEVAL_SPAN_STAGES,
+  generateMultiQueries,
+} from "@/lib/novel"
 import { collectRerankTriggerEvidence, RERANK_TRIGGER_EVIDENCE_SCHEMA } from "./rerank-trigger-evidence"
-import { RETRIEVAL_LAMBDA_SCHEMA } from "./retrieval-budget"
-import { RETRIEVAL_SPAN_STAGES } from "./retrieval-span"
 
 // ============================================================================
 // 阈值（全部为待标定初值）

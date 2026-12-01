@@ -1,7 +1,7 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
 
 /**
- * provider-registry.spec.ts — T33 provider-registry / model-resolver / model-port 联合测试
+ * provider-registry.spec.ts — T33 provider-registry / model-resolver 联合测试
  *
  * 测试范围:
  *   1. ProviderRegistry: 注册/查询/防重复/降级 legacy
@@ -11,12 +11,11 @@
  *   4. NovelError 三分类 (retryable/content/fatal)
  *   5. Fallback 链解析
  *   6. TaskTier 复杂度路由
- *   7. ModelPort execute/stream（mock streamChat）
  *
  * @license MIT © Niko Buddy
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest"
+import { describe, it, expect, beforeEach } from "vitest"
 import { ProviderRegistry } from "@/lib/llm/provider-registry"
 import {
   resolveRoleModel,
@@ -38,7 +37,6 @@ import {
   type ProjectModelConfig,
   type RoleModelMap,
 } from "@/lib/llm/model-resolver"
-import { ModelPort } from "@/lib/llm/model-port"
 import type { LlmConfig } from "@/stores/wiki-store"
 
 // ============================================================================
@@ -604,126 +602,10 @@ describe("双判官投影 (resolveJudgePair)", () => {
 })
 
 // ============================================================================
-// ModelPort
-// ============================================================================
-
-describe("ModelPort", () => {
-  let port: ModelPort
-
-  beforeEach(() => {
-    port = new ModelPort()
-  })
-
-  describe("execute", () => {
-    it("收集 token 后 resolve 完整文本", async () => {
-      // 模拟 streamChat 逐个发送 token 后调用 onDone
-      const mockStreamChat = vi.spyOn(
-        await import("@/lib/llm-client"),
-        "streamChat",
-      ).mockImplementation((_config, _messages, callbacks) => {
-        callbacks.onToken("Hello")
-        callbacks.onToken(" ")
-        callbacks.onToken("World")
-        callbacks.onDone()
-        return Promise.resolve()
-      })
-
-      const result = await port.execute({
-        config: { provider: "openai", apiKey: "test", model: "gpt-4", ollamaUrl: "", customEndpoint: "", maxContextSize: 4096 } as LlmConfig,
-        messages: [{ role: "user", content: "hi" }],
-      })
-
-      expect(result).toBe("Hello World")
-      expect(mockStreamChat).toHaveBeenCalledTimes(1)
-      mockStreamChat.mockRestore()
-    })
-
-    it("出错时 reject", async () => {
-      vi.spyOn(
-        await import("@/lib/llm-client"),
-        "streamChat",
-      ).mockImplementation((_config, _messages, callbacks) => {
-        callbacks.onError(new Error("API error"))
-        return Promise.resolve()
-      })
-
-      await expect(
-        port.execute({
-          config: { provider: "openai", apiKey: "test", model: "gpt-4", ollamaUrl: "", customEndpoint: "", maxContextSize: 4096 } as LlmConfig,
-          messages: [{ role: "user", content: "hi" }],
-        }),
-      ).rejects.toThrow("API error")
-    })
-  })
-
-  describe("stream", () => {
-    it("透传回调", async () => {
-      const onToken = vi.fn()
-      const onReasoningToken = vi.fn()
-      const onDone = vi.fn()
-      const onError = vi.fn()
-
-      vi.spyOn(
-        await import("@/lib/llm-client"),
-        "streamChat",
-      ).mockImplementation((_config, _messages, callbacks) => {
-        callbacks.onToken("Hello")
-        callbacks.onReasoningToken?.("thinking...")
-        callbacks.onDone()
-        return Promise.resolve()
-      })
-
-      await port.stream({
-        config: { provider: "openai", apiKey: "test", model: "gpt-4", ollamaUrl: "", customEndpoint: "", maxContextSize: 4096 } as LlmConfig,
-        messages: [{ role: "user", content: "hi" }],
-        onToken,
-        onReasoningToken,
-        onDone,
-        onError,
-      })
-
-      expect(onToken).toHaveBeenCalledWith("Hello")
-      expect(onReasoningToken).toHaveBeenCalledWith("thinking...")
-      expect(onDone).toHaveBeenCalledTimes(1)
-      expect(onError).not.toHaveBeenCalled()
-    })
-
-    it("错误回调", async () => {
-      const onDone = vi.fn()
-      const onError = vi.fn()
-
-      vi.spyOn(
-        await import("@/lib/llm-client"),
-        "streamChat",
-      ).mockImplementation((_config, _messages, callbacks) => {
-        callbacks.onError(new Error("Stream error"))
-        return Promise.resolve()
-      })
-
-      await port.stream({
-        config: { provider: "openai", apiKey: "test", model: "gpt-4", ollamaUrl: "", customEndpoint: "", maxContextSize: 4096 } as LlmConfig,
-        messages: [{ role: "user", content: "hi" }],
-        onToken: () => {},
-        onDone,
-        onError,
-      })
-
-      expect(onError).toHaveBeenCalledWith(expect.objectContaining({ message: "Stream error" }))
-      expect(onDone).not.toHaveBeenCalled()
-    })
-  })
-})
-
-// ============================================================================
 // 默认导出实例
 // ============================================================================
 
 describe("默认导出实例", () => {
-  it("defaultModelPort 是 ModelPort 实例", async () => {
-    const { defaultModelPort } = await import("@/lib/llm/model-port")
-    expect(defaultModelPort).toBeInstanceOf(ModelPort)
-  })
-
   it("defaultRegistry 是 ProviderRegistry 实例", async () => {
     const { defaultRegistry } = await import("@/lib/llm/provider-registry")
     expect(defaultRegistry).toBeInstanceOf(ProviderRegistry)

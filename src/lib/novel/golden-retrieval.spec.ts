@@ -4,8 +4,8 @@ import { resolve } from "path"
 import { routeByQueryIntent, tokensForKbMatch } from "./search-adapter"
 import { rankByBm25 } from "./bm25-ranking"
 import kbRoutingView from "./kb/kb-routing-view.generated.json"
-import { collectRerankTriggerEvidence } from "./rerank-trigger-evidence"
-import { wilsonScoreInterval } from "./same-scale-harness"
+import { collectRerankTriggerEvidence } from "@/test-helpers/retrieval/rerank-trigger-evidence"
+import { wilsonScoreInterval } from "@/test-helpers/retrieval/same-scale-harness"
 
 /**
  * F4（2026-09-07 三模型共识）：golden queries 检索质量回归基线。

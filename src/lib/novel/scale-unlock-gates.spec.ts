@@ -21,9 +21,9 @@ import {
   evaluateUnlockGates,
   formatUnlockGateReport,
   type ScaleUnlockCtx,
-} from "./scale-unlock-gates"
-import { EXPECTED_RETRIEVAL_FLAGS } from "./consensus-antigoals"
-import { collectRerankTriggerEvidence } from "./rerank-trigger-evidence"
+} from "@/test-helpers/retrieval/scale-unlock-gates"
+import { EXPECTED_RETRIEVAL_FLAGS } from "@/test-helpers/eval/consensus-antigoals"
+import { collectRerankTriggerEvidence } from "@/test-helpers/retrieval/rerank-trigger-evidence"
 import { RETRIEVAL_LAMBDA_INITIAL, RETRIEVAL_SPAN_STAGES } from "./index"
 
 /** 现役规模（2026-09-17：world_ref 18 + lexicon 44 + craft 12 + corpus 6 = 80）。 */

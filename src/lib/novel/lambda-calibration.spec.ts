@@ -19,7 +19,7 @@ import {
   LambdaCalibrationError,
   fitLambda,
   formatLambdaFit,
-} from "./lambda-calibration"
+} from "@/test-helpers/retrieval/lambda-calibration"
 
 /** 构造 n 个配对点：y = 2x 的完美线性（λ=2）+ 可选零信号点。 */
 function perfectPair(n: number, slope = 2) {

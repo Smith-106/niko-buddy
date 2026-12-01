@@ -29,7 +29,7 @@ import {
   fitLambda,
   formatLambdaFit,
   type LambdaMeasurement,
-} from "./lambda-calibration"
+} from "@/test-helpers/retrieval/lambda-calibration"
 import internalEvalSet from "./kb/internal-eval-set.generated.json"
 import kbRoutingView from "./kb/kb-routing-view.generated.json"
 

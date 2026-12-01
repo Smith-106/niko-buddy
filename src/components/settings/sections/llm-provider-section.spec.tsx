@@ -117,8 +117,6 @@ const mocks = vi.hoisted(() => {
     normalizeEndpoint: vi.fn((raw: string) => ({ normalized: raw, changed: false })),
     isTauri: vi.fn(() => false),
     invoke: vi.fn<() => Promise<{ installed: boolean; version: string | null; path: string | null; error: string | null }>>(async () => ({ installed: true, version: "2.1.0", path: "/usr/bin/claude", error: null })),
-    testLlmConnection: vi.fn(async () => ({ ok: true, message: "conn-ok" })),
-    testLlmFunction: vi.fn(async () => ({ ok: false, message: "func-fail" })),
     fetchLlmModelList: vi.fn(async () => ({ models: ["m-alpha", "m-beta"] })),
     batch: {
       state: {
@@ -201,11 +199,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 
 vi.mock("@/lib/toast", () => ({
   toast: { success: vi.fn(), error: mocks.toastError, info: vi.fn() },
-}))
-
-vi.mock("@/lib/connection-tests", () => ({
-  testLlmConnection: mocks.testLlmConnection,
-  testLlmFunction: mocks.testLlmFunction,
 }))
 
 vi.mock("@/lib/settings-model-list", () => ({
@@ -378,10 +371,6 @@ beforeEach(() => {
   mocks.normalizeEndpoint.mockImplementation((raw: string) => ({ normalized: raw, changed: false }))
   mocks.fetchLlmModelList.mockClear()
   mocks.fetchLlmModelList.mockResolvedValue({ models: ["m-alpha", "m-beta"] })
-  mocks.testLlmConnection.mockClear()
-  mocks.testLlmConnection.mockResolvedValue({ ok: true, message: "conn-ok" })
-  mocks.testLlmFunction.mockClear()
-  mocks.testLlmFunction.mockResolvedValue({ ok: false, message: "func-fail" })
   mocks.invoke.mockClear()
   mocks.invoke.mockResolvedValue({ installed: true, version: "2.1.0", path: "/usr/bin/claude", error: null })
   mocks.isTauri.mockClear()

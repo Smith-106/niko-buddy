@@ -6,7 +6,7 @@
  * 绝不默认 PASS；报告无 MRR/NDCG 验收语义（GOV-EVAL-05）。
  */
 import { describe, it, expect } from "vitest"
-import { EVAL_GATE, type TripleCriteria } from "./offline-replay-config"
+import { EVAL_GATE, type TripleCriteria } from "@/test-helpers/eval/offline-replay-config"
 import { readFileSync } from "node:fs"
 import { resolve, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -20,7 +20,7 @@ import {
   GOV_SEED_MIN_SCALE,
   GOV_TRAPS,
   type GovSeedCase,
-} from "./eval-gate"
+} from "@/test-helpers/eval/eval-gate"
 
 function makeCase(overrides: Record<string, unknown> = {}): GovSeedCase {
   return {

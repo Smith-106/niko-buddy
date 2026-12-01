@@ -28,13 +28,12 @@ import {
   counterfactualReplay,
   createRunEventLedger,
   evaluateDraftAutoArm,
-  evaluateSchedulingGate,
-  assertNoGateFieldsInSchedulingResult,
   markHitRejection,
   recordGateRunEvents,
   sliceRunEvents,
 } from "@/lib/novel"
-import { createBudgetCounters, recordRoleCall } from "./budget-counters"
+import { createBudgetCounters, recordRoleCall } from "@/test-helpers/eval/budget-counters"
+import { assertNoGateFieldsInSchedulingResult, evaluateSchedulingGate } from "@/test-helpers/eval/scheduling-gate"
 import { combinePacks, runRuleStack } from "./rule-stack"
 import { createRetrievalTrace } from "./retrieval-trace"
 import {

@@ -35,7 +35,7 @@ import {
   OFFLINE_REPLAY_QUALITY_THRESHOLD,
   OFFLINE_REPLAY_THRESHOLDS,
   replayStates,
-} from "../src/lib/novel/offline-replay-config.ts"
+} from "../src/test-helpers/eval/offline-replay-config.ts"
 
 const SCRIPT_DIR = fileURLToPath(new URL(".", import.meta.url))
 const NIKO_BUDDY_ROOT = resolve(SCRIPT_DIR, "..")

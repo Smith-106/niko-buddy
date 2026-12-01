@@ -18,7 +18,7 @@
 import { existsSync, readFileSync, readdirSync, writeFileSync, mkdirSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, expect, it } from "vitest"
-import { evaluateUnlockGates, formatUnlockGateReport, type ScaleUnlockCtx } from "./scale-unlock-gates"
+import { evaluateUnlockGates, formatUnlockGateReport, type ScaleUnlockCtx } from "@/test-helpers/retrieval/scale-unlock-gates"
 import { RETRIEVAL_LAMBDA_INITIAL } from "./retrieval-budget"
 import { RETRIEVAL_SPAN_STAGES } from "./retrieval-span"
 import kbRoutingView from "./kb/kb-routing-view.generated.json"

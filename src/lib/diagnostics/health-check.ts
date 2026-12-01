@@ -158,7 +158,7 @@ function llmHealthItem(
         level: "auto",
         idempotent: true,
         reversible: true,
-        run: null, // 由调用方触发 connection-tests.testLlmConnection（联网，按需）
+        run: null, // 由调用方触发 settings-model-test.testSettingsLlmModel（联网，按需）
       },
       {
         id: "reauth-llm",

@@ -54,7 +54,7 @@ import {
   OFFLINE_REPLAY_THRESHOLDS,
   replayStates,
   type ControlState as ReplayControlState,
-} from "./offline-replay-config"
+} from "@/test-helpers/eval/offline-replay-config"
 import { computeCheckpointDigestOf } from "./checkpoint-digest"
 import {
   shadowWriteCanon,

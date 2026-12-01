@@ -133,7 +133,7 @@ import {
   type RunEventInput,
 } from "./run-event-ledger"
 import { normalizeUserSkill } from "./skill-library"
-import { evaluateFullWindowDrift } from "../quality/full-window-drift-gate"
+import { evaluateFullWindowDrift } from "@/test-helpers/full-window-drift-gate"
 import {
   getCachedDimensionResults,
   runSixDimensionReview,

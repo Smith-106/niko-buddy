@@ -20,6 +20,7 @@ export { applyFileEdits, listScopeFiles, readScopeFileContents } from "./agent-t
 export type { FileEditResult } from "./agent-tools"
 export { shutdownAntiAiTelemetrySink } from "./anti-ai-telemetry-sink"
 export { applyAntiAiTelemetryConsentOnProjectOpen, loadAntiAiTelemetryConsent, saveAntiAiTelemetryConsent } from "./anti-ai-telemetry-wiring"
+export type { GateKey } from "./audit-taxonomy"
 export { BOOK_RULES_FILE, BOOK_RULES_SCHEMA_VERSION, EMPTY_BOOK_RULES, bookRulesPath, bookRulesToPromptFragment, evaluateBookRulesMechanicalPreflight, fanficPolicyFromRules, loadBookRules, loadBookRulesReadOnly, normalizeBookRules, runBookRulesMechanicalPreflight, saveBookRules, validateAgainstBookRules, validateFanficChapter } from "./book-rules"
 export type { BookRules, BookRulesMechanicalPreflightResult, BookRulesValidation, EraConstraints, FanficMode, FanficPolicy, GenreLock, ProtagonistRule, RuleFinding, RunBookRulesMechanicalPreflightOptions } from "./book-rules"
 export { runAutonomousDraftCampaign, batchAcceptCampaignDrafts, filterAcceptableChapters } from "./campaign-runner"
@@ -28,7 +29,6 @@ export { runAutonomousNovelIncubator, runEndToEndAutonomousNovelProduction } fro
 export type { NovelIncubatorOptions, NovelIncubatorResult, IncubatedCharacter } from "./autonomous-incubator"
 export { parseOutlineToChapters, unpackOutlineToChapterFiles } from "./outline-chapter-unpack"
 export type { UnpackedOutlineChapter, UnpackOutlineOptions, UnpackOutlineResult } from "./outline-chapter-unpack"
-export { advanceBudgetBatch, createBudgetRun } from "./budget-resume"
 export { defaultCanonDualWriteDeps, getCanonRevision, loadDivergenceTrace, snapshotLegacyBatchWriter } from "./canon-dual-write"
 export { activateCanonDualMigration, runCanonHistoryBackfill } from "./canon-backfill"
 export type { ActivateCanonDualMigrationDeps, CanonBackfillReport, CanonDualMigrationActivationReport } from "./canon-backfill"
@@ -62,7 +62,6 @@ export { backupChapterFile } from "./chapter-backup"
 export { cleanGeneratedChapterContentForSave, cleanGeneratedChapterContentWithTitle } from "./chapter-content-cleanup"
 export type { CleanedChapterContent } from "./chapter-content-cleanup"
 export { normalizeChapterEditFile } from "./chapter-edit-file"
-export { CHAPTER_BODY_EXCERPT_MAX_CHARS } from "./chapter-excerpts"
 export { CHAPTER_IMPORT_EXTENSIONS, collectChapterImportCandidatesFromFolder, importChapterFiles, importWholeTxtNovel, previewWholeTxtChapters, runImportedChapterMemoryExtraction } from "./chapter-import"
 export type { ChapterImportCandidate, ImportedChapter, ImportedChapterMemoryProgress, ImportedChapterMemoryResult, WholeTxtChapterImportOptions, WholeTxtChapterImportResult, WholeTxtPreviewResult } from "./chapter-import"
 export { deleteChapterSnapshots, emitTruthFoldDriftAlarm, ingestChapter, listSnapshotHistory, listSnapshots, loadSnapshot, restoreSnapshotHistory, sampleTruthFoldDrift, syncSnapshotToMemory } from "./chapter-ingest"
@@ -248,8 +247,6 @@ export { EMPTY_IDEA_INPUT, hasPersistedDirectorState, loadDirectorPersisted, sav
 export type { DirectorIdeaInput, DirectorPersistedFile } from "./director-pipeline-store"
 export { REQUIRED_WORLD_LAYERS, WORLD_LAYERS, deriveWorldBlueprint, deriveAndSaveWorldBlueprint, loadWorldBlueprint, mergeWorldBlueprintPatch, saveWorldBlueprint, validateWorldBlueprint, worldBlueprintToPromptFragment, createEmptyWorldBlueprint } from "./world-blueprint"
 export type { WorldBlueprint, WorldBlueprintPatch, WorldBlueprintSeed, WorldLayer, WorldValidation, WorldFinding } from "./world-blueprint"
-export { PROJECTIONS_REGISTRY, mainChainProjections, orphanProjections } from "./projections-registry"
-export type { ProjectionEntry, ProjectionConsumer } from "./projections-registry"
 export { DISMANTLING_DIRECTIVE_MAX_CHARS, buildDismantlingAnalysisPrompt, buildDismantlingReferenceDirective, buildDismantlingWebResearchPrompt, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis, loadDismantlingLibrary, normalizeDismantlingLibrary, saveDismantlingLibrary, selectNextDismantlingBatch, splitDismantlingTextIntoChapters } from "./dismantling"
 export type { DismantlingAnalysis, DismantlingChapter, DismantlingLibrary, DismantlingProject } from "./dismantling"
 export { formatDoctorReport, runProjectDoctor } from "./doctor"
@@ -344,7 +341,6 @@ export { mapDecisionGateToRunStatus, recordChapterGateEvidence } from "./deep-ch
 export type { ChapterGateEvidenceDeps, ChapterGateEvidenceInput, ChapterGateEvidenceResult } from "./deep-chapter-gate-evidence"
 export type { KbMetrics, MetricSample } from "./kb-observability"
 export { goldenCoverageOf, goldenKbShadowCases, runKbShadowArmsIfConsented } from "./kb-shadow-wiring"
-export { detectLocalEntityMiss } from "./local-entity-names"
 export { repairMarkdownFormatWithAi } from "./markdown-quality-ai-repair"
 export { finalizeStructuredMarkdownMessage } from "./markdown-quality-finalizer"
 export { canonicalizeContextPackForHash, formatMeasurementFingerprintSummary } from "./measurement-fingerprint"
@@ -410,8 +406,6 @@ export { OUTLINE_MODEL_SCHEMA_VERSION, computeOutlineModelDigest, emptyOutlineMo
 export type { OutlineModel, OutlineModelChapter, OutlineModelForeshadow, OutlineModelProse, OutlineModelValidation, OutlineModelVolume } from "./outline-model"
 export { parseOutlineMarkdownToModel } from "./outline-model-parse"
 export type { OutlineModelParseSignals, OutlineModelParseSource, ParseOutlineModelOptions, ParsedOutlineModel } from "./outline-model-parse"
-export { renderOutlineChapterByPosition, renderOutlineChapterToMarkdown, renderOutlineModelToMarkdown } from "./outline-model-render"
-export type { RenderOutlineModelOptions } from "./outline-model-render"
 export { OUTLINE_MODEL_FILENAME, OUTLINE_MODEL_MIGRATIONS, OutlineModelStoreError, loadOutlineModel, outlineModelFilePath, saveOutlineModel } from "./outline-model-store"
 export type { OutlineModelLoadResult, OutlineModelMigration, OutlineModelStoreDeps } from "./outline-model-store"
 export { checkFinaleVolumeDiscipline, isLikelyChapterOutline, summarizeChapterOutlineQuality } from "./outline-quality-check"
@@ -422,8 +416,6 @@ export { DEFAULT_PERSONA_IDS, PERSONA_CATALOG, runPersonaCritique } from "./pers
 export type { PersonaCritiqueResult, PersonaId } from "./persona-sidecar-runner"
 export { buildChapterPlan } from "./planning"
 export type { ChapterPlanView, ParticlePlanItem, PlanDimensionSlice, StateDeltaPlanItem } from "./planning"
-export { createPlayState, renderPlayFrame, replayPlay, stepPlay } from "./play-runtime"
-export type { PlayState } from "./play-runtime"
 export { createDefaultNovelProjectMeta, inspectNovelProjectMeta, loadNovelProjectMeta, saveNovelProjectMeta } from "./project-meta"
 export type { NovelProjectMeta, NovelProjectMetaState } from "./project-meta"
 export { PROMPTS } from "./prompt-templates"
@@ -447,6 +439,7 @@ export { CALIBRATED_DIMENSION_WEIGHTS, CALIBRATED_SEVERITY_DEDUCTION, scoreRevie
 export type { ReviewScoringOptions } from "./review-scoring"
 export { persistRevisionFeedbackForChapter, pickRevisionFeedbackFromLintResults } from "./revision-feedback"
 export {
+  generateMultiQueries,
   novelMixedSearch,
   searchPlot,
   applySearchRecipe,
@@ -541,8 +534,6 @@ export { buildTaskDirective, routeTask } from "./task-router"
 export type { NovelTaskIntent, TaskRouteResult } from "./task-router"
 export { getTimelineEvents } from "./timeline"
 export type { TimelineEntry } from "./timeline"
-export { createEmptyTranslationGlossary, createEmptyTranslationProgress, loadTranslationGlossary, runTranslationProject, saveTranslationDraft, saveTranslationGlossary, translationProgressSummary, upsertGlossaryEntry } from "./translation-workbench"
-export type { TranslationLlmPort, TranslationProgress } from "./translation-workbench"
 export { applyTaskSkillOverride, isTaskPromptKey, resolveTaskExtraPrompt, resolveTaskSkillNames } from "./task-customization"
 export type { TaskSkillOverrideResult } from "./task-customization"
 export { DEFAULT_BUILTIN_WRITING_SKILLS, getBuiltinSkillIds } from "./skill-seed"
@@ -655,18 +646,12 @@ export type { ArcProgressionInput, ArcProgressionResult } from "./craft/arc-trac
 // ISS-20260709-038 去孪生：searchRelevantContent* 别名现为 Unified 同一对象（已废弃别名，
 // import 面不变；见 context-retrieval.ts）。其余别名仍为检索簇源函数同一对象。
 export { computeIrrelevantRatio as computeIrrelevantRatioFromRetrieval, searchRelevantContent as searchRelevantContentFromRetrieval, searchRelevantContentUnified as searchRelevantContentUnifiedFromRetrieval, runVectorSearchForContext as runVectorSearchForContextFromRetrieval, searchGraphRelevantContent as searchGraphRelevantContentFromRetrieval } from "./context-retrieval"
-// F8 (Round-8 断链修复): wish-drive 纯函数装配层公开面（ADR-19 零 LLM/零 IO；review-center 卡文引导 tab 经 barrel 消费，app 侧不再深导入）
-export { assembleWishList, detectWriterBlock, buildWishDrivePrompt } from "./wish-drive"
-export type { WishDriveItem, WishDriveAssembly, WriterBlockReport, CanonEntityProjection } from "./wish-drive"
 // F8 (Round-8 断链修复): control-kernel 纯函数路由面公开（13 分支互斥 route() + firstFailedGate；类型别名避 barrels 既有名）
 export { route as routeControlState, firstFailedGate } from "./control-kernel"
 export type { RoutePhase, RouteStage, GateVerdict, RouteGates, ArcBoundary, PlanningTier, WarnAnnotation, RouteAction, ArcTransitionStep, RouteRole, Instruction as RouteInstruction, ControlState as RouteControlState, RouteShellMode as KernelRouteShellMode, AntiAiMode as KernelAntiAiMode } from "./control-kernel"
 // F8 (Round-8 断链修复): stage-output-journal 编排面缓存公开（chat-panel 默认启用落盘 deps；isExpired 别名避 confirm-gate/isExpired 碰撞）
 export { JOURNAL_DIR_NAME, JOURNAL_TTL_MS, JOURNAL_SCHEMA_VERSION, setJournalTtlMs, sanitizeJournalTtlMs, effectiveJournalTtlMs, journalDirPath, journalFilePath, parentDir, defaultStageJournalDeps, buildStageJournalRuntime, computeInstructionDigest, buildStageRecord, parseJournalLines, findLatestRecord, serializeRecord, saveJournalEntry, loadJournalEntry, resolveStageOutput, isExpired as isStageRecordExpired } from "./stage-output-journal"
 export type { StageOutputRecord, StageJournalDeps, StageJournalRuntime, StageCacheLookup } from "./stage-output-journal"
-// F8 (Round-8 断链修复): premium-config 精品/TTL 公开（initJournalTtlMsFromConfig 为 journal TTL 唯一接线口）
-export { DEFAULT_PREMIUM_CONFIG, isPremiumEnabled, getEffectiveTriggers, initJournalTtlMsFromConfig } from "./premium-config"
-export type { PremiumConfig } from "./premium-config"
 export { ARC_STAGE_VALUES, isArcStage } from "./craft/canon-craft-fields"
 export type { ArcStage } from "./craft/canon-craft-fields"
 export type { CompiledTechniqueRegistry, HookTypeEntry, TechniqueRulePack } from "./craft/technique-compiler"
@@ -877,42 +862,6 @@ export {
 } from "./time-machine/snapshot-diff"
 export type { DiffTotals } from "./time-machine/snapshot-diff"
 
-// ── 续写简报（F-003：确定性聚合 + 溯源 + canon 优先）────────────────────────
-export {
-  BRIEFING_PATHS,
-  BRIEFING_SOURCE_KINDS,
-  assertSourced,
-  buildBriefingDigest,
-  currentChapterOf,
-  formatEmotionEntry,
-  openDebtsOf,
-} from "./briefing/digest-aggregator"
-export type {
-  BriefingAssertion,
-  BriefingBlockKind,
-  BriefingDigest,
-  BriefingSource,
-  BriefingSourceBundle,
-  BriefingSourceKind,
-  OpenDebt,
-} from "./briefing/digest-aggregator"
-export {
-  BRIEFING_RENDERER_VERSION,
-  buildMemoryPatch,
-  memoryPatchPath,
-  renderBriefing,
-  resolveAgainstCanon,
-  sortDebtsForDisplay,
-} from "./briefing/briefing-renderer"
-export type {
-  CanonClaim,
-  DivergenceEntry,
-  MemoryPatchDraft,
-  RenderedBlock,
-  RenderedBriefing,
-  RenderedLine,
-} from "./briefing/briefing-renderer"
-
 // ── 技能包交换（F-006：本地单文件 .nbskill.json，无市场/无账号/无网络）──────────
 export {
   NBSKILL_PACK_EXTENSION,
@@ -1042,29 +991,6 @@ export type {
   BudgetCostSummary,
 } from "./run-event-ledger"
 export {
-  ROUTE_POLICY_SCHEMA,
-  SchedulingGateInvariantError,
-  assertNoGateFieldsInSchedulingResult,
-  buildRoutingSelfCheckReport,
-  evaluateRetryScheduling,
-  evaluateSchedulingGate,
-  normalizeRoutePolicy,
-  resolveRouteModel,
-  schedulingTierRole,
-} from "./scheduling-gate"
-export type {
-  RoutePolicy,
-  RouteResolution,
-  RetrySchedulingDecision,
-  RetrySchedulingDecisionKind,
-  RoutingSelfCheckEntry,
-  RoutingSelfCheckReport,
-  SchedulingDecision,
-  SchedulingGateConfig,
-  SchedulingGateResult,
-  SchedulingQuotaSnapshot,
-} from "./scheduling-gate"
-export {
   PROMPT_ARTIFACT_REGISTRY_SCHEMA_VERSION,
   PROMPT_ARTIFACT_SCHEMA,
   PromptArtifactRegistryError,
@@ -1152,6 +1078,7 @@ export type {
   RetrievalRejection,
   RetrievalRejectionReason,
   RetrievalSlotManifestEntry,
+  RetrievalTraceEntry,
 } from "./retrieval-trace"
 export {
   buildEvidenceSnapshot,
@@ -1209,19 +1136,6 @@ export type {
   TitleSeedMatchRow,
 } from "./title-forge"
 export {
-  BookAnalysisEvolutionError,
-  IMAGE_EVOLUTION_ANCHOR_SCHEMA,
-  IMAGE_EVOLUTION_TIMELINE_SCHEMA,
-  applyAuraSeedsToArchetype,
-  evolutionAuraEvents,
-  evolutionToAuraSeeds,
-} from "./book-analysis-evolution"
-export type {
-  AuraSeedSynthesis,
-  ImageEvolutionAnchor,
-  ImageEvolutionTimeline,
-} from "./book-analysis-evolution"
-export {
   buildBlockingQueue,
   buildDirectorFollowupSnapshot,
   estimateRerunCost,
@@ -1233,7 +1147,7 @@ export type {
   RerunCostEstimate,
   StalenessEdge,
 } from "./director-followup"
-// ── 波2-C：P1 数据层批二（闭环指标 / 重试差分 / 同质化告警） ──────────────
+// ── 波2-C：P1 数据层批二（闭环指标 / 重试差分） ──────────────
 export {
   buildCorrectionLoopStats,
 } from "./repair-loop"
@@ -1250,20 +1164,7 @@ export type {
   GateRetryDiff,
   GateRunSide,
 } from "./gate-retry-diff"
-export {
-  AuraHomogenizationError,
-  computeVoiceDrift,
-  detectAuraHomogenization,
-  homogenizationAlertEvents,
-  jaccardSimilarity,
-  voiceDriftAlertEvents,
-} from "./aura-homogenization"
-export type {
-  ChapterVoiceDrift,
-  ChapterVoiceSample,
-  HomogenizationAlert,
-} from "./aura-homogenization"
-// ── 波3-A：多形态数据层批（题材雷达 / 跨形态一致性 / 反事实通用化 / 视觉血缘） ──
+// ── 波3-A：多形态数据层批（题材雷达 / 视觉血缘） ──
 export {
   TREND_RADAR_ARTIFACT_SCHEMA_VERSION,
   RADAR_SIGNAL_SCHEMA,
@@ -1310,35 +1211,6 @@ export type {
   FetchPublicFeedOptions,
 } from "./market-radar-store"
 export {
-  CROSS_FORM_DERIVATION_SCHEMA,
-  CROSS_FORM_KINDS,
-  CrossFormConsistencyError,
-  crossFormSubGateEvents,
-  evaluateCrossFormSubGate,
-  evaluateVisCont,
-  formL9Status,
-  visContEvents,
-} from "./cross-form-consistency"
-export type {
-  ComicFrameAura,
-  CrossFormCheck,
-  CrossFormDerivation,
-  CrossFormKind,
-  CrossFormSubGateVerdict,
-  FormL9Status,
-  VisContFinding,
-  VisContVerdict,
-} from "./cross-form-consistency"
-export {
-  CounterfactualLabError,
-  counterfactualGateEvents,
-  replayCounterfactual,
-} from "./counterfactual-lab"
-export type {
-  CounterfactualGateReplayInput,
-  CounterfactualGateReplayResult,
-} from "./counterfactual-lab"
-export {
   VISUAL_APPLIES_TO,
   VISUAL_ASSET_LINEAGE_SCHEMA,
   VisualLineageError,
@@ -1356,22 +1228,6 @@ export {
   deriveSubGateAlerts,
 } from "./dashboard-evidence"
 export type { BookHealthSummary, SubGateAlertItem } from "./dashboard-evidence"
-// ── R-1：共识六条反目标纯函数判定核 ────────────────────────
-export {
-  AG1_MAX_CORPUS_ENTRIES,
-  CORPUS_BASELINE_COUNT,
-  EXPECTED_RETRIEVAL_FLAGS,
-  checkAntigoals,
-  scanConvergenceClaimText,
-} from "./consensus-antigoals"
-export type { AntigoalId, AntigoalSnapshot, AntigoalViolation } from "./consensus-antigoals"
-// ── R0-a1：同尺迁移评测比较核（Wilson CI） ────────────────────────
-export {
-  SAME_SCALE_VERDICT_SCHEMA,
-  compareSameScale,
-  wilsonScoreInterval,
-} from "./same-scale-harness"
-export type { SameScaleResult, SameScaleVerdict, WeknoraSnapshot } from "./same-scale-harness"
 // ── B3-a：检索分片路由与跨片确定性归并（批准计划 r3 §T5） ────────
 export {
   SHARD_KEY_SCHEMA,
@@ -1384,55 +1240,6 @@ export {
   selectShardItems,
 } from "./shard-routing"
 export type { Shard, ShardRecallReport, ShardRecallSpec, ShardableItem } from "./shard-routing"
-// ── B2：λ 标定纯函数面（证据面；不翻位） ────────────────────────
-export {
-  LAMBDA_MIN_POINTS,
-  LAMBDA_MIN_SIGNAL_RATIO,
-  LAMBDA_MEASUREMENT_SCHEMA,
-  LAMBDA_R2_MIN,
-  LambdaCalibrationError,
-  fitLambda,
-  formatLambdaFit,
-} from "./lambda-calibration"
-export type { LambdaFit, LambdaFitReason, LambdaMeasurement } from "./lambda-calibration"
-// ── B3-b：ANN 接口契约 + 精确暴力参考（近似未实现） ────────────────
-export {
-  ANN_DESCRIPTOR_SCHEMA,
-  ANN_HIT_SCHEMA,
-  ANN_INDEX_TYPE_SCHEMA,
-  ANN_METRIC_SCHEMA,
-  ANN_QUERY_SCHEMA,
-  ANN_VECTOR_SCHEMA,
-  AnnIndexError,
-  recallAtK,
-  withInjectedClock,
-} from "./ann/ann-index"
-export type {
-  AnnDescriptor,
-  AnnHit,
-  AnnIndex,
-  AnnIndexType,
-  AnnMetric,
-  AnnQuery,
-  AnnVector,
-} from "./ann/ann-index"
-export { createExactAnnIndex } from "./ann/brute-force-index"
-export type { ExactAnnIndexOptions } from "./ann/brute-force-index"
-// ── R0-b：rerank 触发证据采集器（R2-a 硬依赖） ────────────────────────
-export {
-  RERANK_TRIGGER_CHANNEL,
-  RERANK_TRIGGER_EVIDENCE_SCHEMA,
-  RERANK_TRIGGER_RULE,
-  RerankTriggerEvidenceError,
-  buildRerankTriggerTraceEntry,
-  collectRerankTriggerEvidence,
-} from "./rerank-trigger-evidence"
-export type {
-  RerankTriggerBaseline,
-  RerankTriggerEvidence,
-  RerankTriggerRank,
-  RerankTriggerStatus,
-} from "./rerank-trigger-evidence"
 // ── R0-c：运行时 span 面（全链观测，零语义改动） ────────────────────────
 export {
   RETRIEVAL_SPAN_CHANNEL,
@@ -1458,6 +1265,7 @@ export {
   RETRIEVAL_BUDGET_PATHS,
   RETRIEVAL_BUDGET_SCHEMA,
   RETRIEVAL_LAMBDA_INITIAL,
+  RETRIEVAL_LAMBDA_SCHEMA,
   RETRIEVAL_SOURCE_TIMEOUT_MS,
   RetrievalBudgetError,
   ZERO_LLM_DEFAULT_BUDGET_MS,
@@ -1473,112 +1281,8 @@ export type {
   RetrievalBudgetVerdict,
   RetrievalLambda,
 } from "./retrieval-budget"
-export {
-  CURATION_BATCH_SCHEMA,
-  CURATION_DEBT_CAP,
-  CURATION_DEBT_WEIGHTS,
-  CURATION_ENTRY_SCHEMA,
-  CURATION_MIN_SUMMARY_CHARS,
-  CURATION_REQUIRED_FIELDS,
-  CurationGateError,
-  assertCurationDebtWithinCap,
-  scoreCurationBatch,
-} from "./curation-gate"
-export type {
-  CurationBatch,
-  CurationBatchScore,
-  CurationDebtReason,
-  CurationEntry,
-  CurationFinding,
-} from "./curation-gate"
-export {
-  FANOUT_PROBE_SCHEMA,
-  PROMOTION_DOC_FACE_SCHEMA,
-  R0_EVIDENCE_FACE_SCHEMA,
-  SAME_CLUSTER_FACE_SCHEMA,
-  SCALE_UNLOCK_CTX_SCHEMA,
-  SCALE_UNLOCK_DECISION_SCHEMA,
-  SCALE_UNLOCK_REASON_CODES,
-  SCALE_UNLOCK_REPORT_SCHEMA,
-  SCALE_UNLOCK_TARGETS,
-  SCALE_UNLOCK_THRESHOLDS,
-  SCALE_UNLOCK_VERDICT_SCHEMA,
-  SPAN_FACE_SCHEMA,
-  ScaleUnlockGateError,
-  evaluateUnlockGates,
-  formatUnlockGateReport,
-} from "./scale-unlock-gates"
-export type {
-  ScaleUnlockCtx,
-  ScaleUnlockDecision,
-  ScaleUnlockReasonCode,
-  ScaleUnlockReport,
-  ScaleUnlockTarget,
-  ScaleUnlockVerdict,
-} from "./scale-unlock-gates"
-export {
-  ANN_INDEX_KIND_SCHEMA,
-  ANN_PLAN_PLACEHOLDER,
-  ANN_PLAN_SCHEMA,
-  ORE_PIPELINE_CONTRACT_PLACEHOLDER,
-  ORE_PIPELINE_CONTRACT_SCHEMA,
-  ORE_PIPELINE_STAGES,
-  ORE_PRICING_STATUS_SCHEMA,
-  SHARD_PLAN_PLACEHOLDER,
-  SHARD_PLAN_SCHEMA,
-  isOrePipelineUsable,
-} from "./retrieval-scale-placeholders"
-export type {
-  AnnIndexKind,
-  AnnPlan,
-  OrePipelineContract,
-  OrePipelineStage,
-  OrePricingStatus,
-  ShardPlan,
-} from "./retrieval-scale-placeholders"
-// ── B4：矿脉计价模型骨架（候选三型；pricing 仍 pending） ────────────
-export {
-  ORE_COST_ESTIMATE_SCHEMA,
-  ORE_PRICING_MODEL_CANDIDATES,
-  ORE_PRICING_MODEL_IDS,
-  ORE_PRICING_MODEL_SCHEMA,
-  ORE_QUOTA_SCHEMA,
-  ORE_QUOTA_VERDICT_SCHEMA,
-  ORE_USAGE_SCHEMA,
-  OrePricingError,
-  checkOreQuota,
-  estimateOreCost,
-  formatOrePricingSkeleton,
-} from "./ore-pricing"
-export type {
-  OreCostEstimate,
-  OrePricingModel,
-  OrePricingModelId,
-  OreQuotaVerdict,
-  OreUsage,
-} from "./ore-pricing"
-// ── ISO 12207 / 25010 / 25059 生命周期处置与质量审计导出 ────────────
-export {
-  diagnoseProjectIntegrity,
-  purgeStaleDrafts,
-  generateStandardArchiveManifest,
-} from "./disposal-maintenance"
-export type {
-  DisposalAuditRecord,
-  PurgeDraftsOptions,
-  ProjectIntegrityReport,
-  StandardArchiveManifest,
-} from "./disposal-maintenance"
-export {
-  buildIsoQualityAuditReport,
-  formatQualityAuditMarkdown,
-} from "./quality-audit-exporter"
-export type {
-  QualityAuditInput,
-  IsoQualityAuditReport,
-} from "./quality-audit-exporter"
 
-// 运动热力图：静态模块地图 + 运行热力遥测（heatmap 视图与诊断共用）
+// ── 运动热力图：静态模块地图 + 运行热力遥测（heatmap 视图与诊断共用）
 export {
   MODULE_ATLAS,
   buildAtlasIndex,
@@ -1658,27 +1362,6 @@ export {
   stripCodeFence,
 } from "./main-control-quality"
 export type { MainControlQualityOptions } from "./main-control-quality"
-
-// 质量自主迭代闭环（六维评分 → 定向重写 → 再评分 → 证据链）
-export {
-  DEFAULT_QUALITY_BUDGET,
-  QUALITY_DIMS,
-  buildQualityRunEvents,
-  buildRevisionBrief,
-  median,
-  runQualityIteration,
-  scoreChapter as scoreChapterDims,
-} from "./quality-iteration"
-export type {
-  DimensionScores,
-  QualityBudget,
-  QualityDimKey,
-  QualityIterationResult,
-  QualityRound,
-  QualityRunEventOptions,
-  QualityScore,
-  QualityStopReason,
-} from "./quality-iteration"
 
 // 主控 Agent 运行轨迹与工具证据（回放）
 export {

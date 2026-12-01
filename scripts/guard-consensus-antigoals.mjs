@@ -52,7 +52,7 @@ const CORE_RETRIEVAL_FNS = [
 
 function selfCheck() {
   const problems = []
-  const src = readFileSync(join(ROOT, "src", "lib", "novel", "consensus-antigoals.ts"), "utf8")
+  const src = readFileSync(join(ROOT, "src", "test-helpers", "eval", "consensus-antigoals.ts"), "utf8")
   const num = (name) => {
     const match = src.match(new RegExp(`export const ${name} = (\\d+)`))
     return match ? Number(match[1]) : null

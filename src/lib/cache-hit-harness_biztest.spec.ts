@@ -19,7 +19,7 @@ import {
   longestCommonPrefixLength,
   measurePrefixReuse,
   runCacheHitHarness,
-} from "./cache-hit-harness"
+} from "@/test-helpers/cache-hit-harness"
 
 describe("B5 场景一 · 主对话二轮前缀复用（目标 ≥ 99.6%）", () => {
   it("实测命中率达到 99.6% 目标线", async () => {

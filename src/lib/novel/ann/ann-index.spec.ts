@@ -1,6 +1,6 @@
 /** C4 冒烟覆盖：src/lib/novel/ann/ann-index.ts（自动生成，核心行为由专项 spec 加深） */
 import { describe, expect, it } from "vitest"
-import { AnnIndexError, ANN_INDEX_TYPE_SCHEMA, ANN_METRIC_SCHEMA, ANN_VECTOR_SCHEMA, ANN_QUERY_SCHEMA, ANN_HIT_SCHEMA, ANN_DESCRIPTOR_SCHEMA, recallAtK, withInjectedClock } from "./ann-index"
+import { AnnIndexError, ANN_INDEX_TYPE_SCHEMA, ANN_METRIC_SCHEMA, ANN_VECTOR_SCHEMA, ANN_QUERY_SCHEMA, ANN_HIT_SCHEMA, ANN_DESCRIPTOR_SCHEMA, recallAtK, withInjectedClock } from "@/test-helpers/ann/ann-index"
 describe("ann-index.ts smoke", () => {
   it("exports AnnIndexError", () => {
     expect(AnnIndexError).toBeDefined()

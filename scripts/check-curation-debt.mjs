@@ -64,7 +64,7 @@ const WRITING_COLLECTIONS = EXPECT_COLLECTIONS
 
 function selfCheck() {
   const problems = []
-  const src = readFileSync(join(ROOT, "src", "lib", "novel", "curation-gate.ts"), "utf8")
+  const src = readFileSync(join(ROOT, "src", "test-helpers", "eval", "curation-gate.ts"), "utf8")
   const num = (name) => {
     const m = src.match(new RegExp(`export const ${name} = (\\d+)`))
     return m ? Number(m[1]) : null

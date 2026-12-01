@@ -49,7 +49,7 @@ import { streamChat } from "../llm-client"
 import type { LlmConfig } from "@/stores/wiki-store"
 import { hasUsableLlm } from "../has-usable-llm"
 import { assessLlmHealth } from "../llm-health"
-import { testLlmConnection } from "../connection-tests"
+import { testSettingsLlmModel } from "../settings-model-test"
 import { buildLlmRequestCacheTrace } from "../llm-request-trace"
 import {
   startDeepChapterSession,
@@ -87,9 +87,10 @@ describeOrSkip("#44 真实Provider联合补证(配置→健康→生成→门控
     // 配置可用性（静态，不联网）
     expect(hasUsableLlm(REAL_LLM)).toBe(true)
     expect(assessLlmHealth(REAL_LLM).status).not.toBe("unconfigured")
-    // 健康检查：真实最小生成（testLlmConnection 内部 streamChat 一短词）
-    const health = await testLlmConnection(REAL_LLM)
-    expect(health.ok).toBe(true)
+    // 健康检查：真实最小生成（testSettingsLlmModel 内部 streamChat 连通性短测试，失败即抛错）
+    const health = await testSettingsLlmModel(REAL_LLM)
+    expect(health.model).toBe(REAL_MODEL.trim())
+    expect(health.content.length).toBeGreaterThan(0)
   }, 120000)
 
   it("流式→Agent提问→回答(多片流式+真实内容)", async () => {

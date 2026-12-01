@@ -17,7 +17,7 @@ import {
   type GoldenRank,
   type SameScaleInput,
   type WeknoraSnapshot,
-} from "./same-scale-harness"
+} from "@/test-helpers/retrieval/same-scale-harness"
 
 function snapshotFixture(): WeknoraSnapshot {
   return {

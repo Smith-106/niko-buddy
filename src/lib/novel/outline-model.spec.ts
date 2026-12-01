@@ -8,6 +8,7 @@ import {
   findOutlineChapter,
   flattenOutlineChapters,
   normalizeOutlineModel,
+  normalizeOutlinePov,
   outlineChapterId,
   outlineModelContentKey,
   parseOutlineChapterId,
@@ -15,11 +16,6 @@ import {
   type OutlineModel,
 } from "./outline-model"
 import { parseOutlineMarkdownToModel } from "./outline-model-parse"
-import {
-  renderOutlineChapterByPosition,
-  renderOutlineChapterToMarkdown,
-  renderOutlineModelToMarkdown,
-} from "./outline-model-render"
 
 function buildModel(): OutlineModel {
   return {
@@ -131,72 +127,6 @@ describe("outline-model 校验", () => {
       for (const chapter of volume.chapters) chapter.pov = ""
     }
     expect(validateOutlineModel(model)).toEqual({ ok: true, issues: [] })
-  })
-})
-
-describe("outline-model 渲染与回读往返", () => {
-  it("整本渲染后可无损回读八类字段", () => {
-    const model = buildModel()
-    const markdown = renderOutlineModelToMarkdown(model, { digest: "abc123" })
-    const parsed = parseOutlineMarkdownToModel(markdown)
-
-    expect(parsed.confidence).toBe("high")
-    expect(parsed.warnings).toEqual([])
-    expect(outlineModelContentKey(parsed.model)).toBe(outlineModelContentKey(model))
-    expect(parsed.model.volumes[0].arc).toBe("少年出山，第一次见血")
-    expect(parsed.model.volumes[1].chapters[0].constraints).toEqual(["不得出现现代词汇"])
-    expect(parsed.model.volumes[0].chapters[0].pov).toBe("李慕白")
-  })
-
-  it("渲染幂等：render(parse(render(m))) === render(m)", () => {
-    const model = buildModel()
-    const first = renderOutlineModelToMarkdown(model, { digest: "abc123" })
-    const second = renderOutlineModelToMarkdown(parseOutlineMarkdownToModel(first).model, {
-      digest: "abc123",
-    })
-    expect(second).toBe(first)
-  })
-
-  it("单章渲染可回读为同一章", () => {
-    const model = buildModel()
-    const markdown = renderOutlineChapterToMarkdown(model, "v01c001")
-    const parsed = parseOutlineMarkdownToModel(markdown)
-    const chapter = flattenOutlineChapters(parsed.model)[0]
-
-    expect(chapter.id).toBe("v01c001")
-    expect(chapter.title).toBe("断桥")
-    expect(chapter.pov).toBe("李慕白")
-    expect(chapter.arc).toBe("相遇")
-    expect(chapter.entities).toEqual(["李慕白", "苏七"])
-    expect(chapter.foreshadow).toEqual({ plant: ["FS-001"], payoff: [] })
-    expect(chapter.constraints).toEqual(["苏七本章不出场"])
-    expect(chapter.prose.scenes).toEqual(["雨中破桥对峙", "剑鞘互击后各自离去"])
-  })
-
-  it("找不到章节时抛错", () => {
-    expect(() => renderOutlineChapterToMarkdown(buildModel(), "v09c999")).toThrow(/v09c999/)
-  })
-
-  it("pov 参与渲染与回读（空 pov 不渲染视角小节）", () => {
-    const markdown = renderOutlineModelToMarkdown(buildModel())
-    // 三章里只有 v01c001 有 pov → 恰好一个小节。
-    expect(markdown.match(/### 视角/g)).toHaveLength(1)
-
-    const parsed = parseOutlineMarkdownToModel(markdown)
-    expect(flattenOutlineChapters(parsed.model).map((chapter) => chapter.pov)).toEqual([
-      "李慕白",
-      "",
-      "",
-    ])
-  })
-
-  it("单章渲染：空 pov 不写 pov frontmatter 行", () => {
-    const withPov = renderOutlineChapterToMarkdown(buildModel(), "v01c001")
-    expect(withPov).toContain('pov: "李慕白"')
-
-    const withoutPov = renderOutlineChapterToMarkdown(buildModel(), "v01c002")
-    expect(withoutPov).not.toContain("pov:")
-    expect(withoutPov).not.toContain("### 视角")
   })
 })
 
@@ -420,7 +350,37 @@ describe("outline-model 解析器权威内容保全（R-02 / R-09 / R-10 / R-12 
   })
 
   it("结构化单章往返无假 warning 且可达 high（R-09）", () => {
-    const markdown = renderOutlineChapterToMarkdown(buildModel(), "v01c001")
+    const markdown = [
+      "---",
+      "type: outline",
+      "outline_type: chapter-outline",
+      "volume: 1",
+      "chapter: 1",
+      'title: "断桥"',
+      'pov: "李慕白"',
+      'arc: "相遇"',
+      'volume_title: "启程"',
+      'entities: ["李慕白","苏七"]',
+      'foreshadow_plant: ["FS-001"]',
+      'constraints: ["苏七本章不出场"]',
+      "outline_updated_at: 2026-11-01",
+      "---",
+      "",
+      "# 第1章 断桥",
+      "",
+      "### 本章目标",
+      "",
+      "让两人第一次照面并结下梁子",
+      "",
+      "### 场景",
+      "",
+      "1. 雨中破桥对峙",
+      "2. 剑鞘互击后各自离去",
+      "",
+      "### 情绪",
+      "",
+      "压抑→骤然紧张",
+    ].join("\n")
     const parsed = parseOutlineMarkdownToModel(markdown)
     expect(parsed.warnings).toEqual([])
     expect(parsed.confidence).toBe("high")
@@ -571,23 +531,24 @@ describe("outline-model 字段归并与置信度真实化（R-07 / R-08 / R-11 /
     expect(twice.signals.chapterCount).toBe(2)
   })
 
-  it("pov 未规范化值往返后 contentKey 等值（R-23）", () => {
+  it("pov 未规范化值解析后与 normalizeOutlineModel contentKey 等值（R-23）", () => {
     for (const value of [" 李慕白 ", "李慕白\n", "李慕白\n\n苏七"]) {
-      const base = buildModel()
-      base.volumes[0].chapters[0].pov = value
-      const parsed = parseOutlineMarkdownToModel(renderOutlineModelToMarkdown(base))
+      const md = ["# 第1卷 启程", "## 第1章 断桥", "### 视角", value].join("\n")
+      const parsed = parseOutlineMarkdownToModel(md)
+      const chapter = flattenOutlineChapters(parsed.model)[0]
+      expect(chapter.pov).toBe(normalizeOutlinePov(value))
       expect(outlineModelContentKey(parsed.model)).toBe(
-        outlineModelContentKey(normalizeOutlineModel(base)),
+        outlineModelContentKey(normalizeOutlineModel(parsed.model)),
       )
     }
   })
 
-  it("多行 pov 不注入新小节（R-23）", () => {
-    const base = buildModel()
-    base.volumes[0].chapters[0].pov = "李慕白\n### 场景\n- 被吞掉的场景"
-    base.volumes[0].chapters[0].prose.scenes = []
-    const parsed = parseOutlineMarkdownToModel(renderOutlineModelToMarkdown(base))
-    const chapter = flattenOutlineChapters(parsed.model).find((item) => item.id === "v01c001")!
+  it("多行 pov 经 normalizeOutlinePov 折行后不注入新小节（R-23）", () => {
+    const normalizedPov = normalizeOutlinePov("李慕白\n### 场景\n- 被吞掉的场景")
+    expect(normalizedPov).not.toContain("\n")
+    const md = ["# 第1卷 启程", "## 第1章 断桥", "### 视角", normalizedPov].join("\n")
+    const parsed = parseOutlineMarkdownToModel(md)
+    const chapter = flattenOutlineChapters(parsed.model)[0]
     expect(chapter.prose.scenes).toEqual([])
     expect(chapter.pov).toContain("场景")
   })
@@ -1048,61 +1009,5 @@ describe("outline-model 覆盖增补：validateOutlineModel 全坏模型一次�
     ]) {
       expect(joined).toContain(needle)
     }
-  })
-})
-
-describe("outline-model-render 覆盖增补：按位置渲染 / 可选字段边界", () => {
-  it("renderOutlineChapterByPosition 命中时与按 id 渲染逐字节一致（options 走默认值）", () => {
-    const model = buildModel()
-    expect(renderOutlineChapterByPosition(model, 1, 1)).toBe(
-      renderOutlineChapterToMarkdown(model, outlineChapterId(1, 1)),
-    )
-    expect(renderOutlineChapterByPosition(model, 1, 1)).toContain("# 第1章 断桥")
-  })
-
-  it("renderOutlineChapterByPosition 未命中返回 null（不抛错）", () => {
-    expect(renderOutlineChapterByPosition(buildModel(), 9, 9)).toBeNull()
-    expect(renderOutlineChapterByPosition(buildModel(), 1, 99)).toBeNull()
-  })
-
-  it("单章渲染写入 digest；不传则不写该 frontmatter 行", () => {
-    const withDigest = renderOutlineChapterToMarkdown(buildModel(), "v01c001", { digest: "d1g3st" })
-    expect(withDigest).toContain("outline_model_digest: d1g3st")
-    expect(renderOutlineChapterToMarkdown(buildModel(), "v01c001")).not.toContain(
-      "outline_model_digest",
-    )
-  })
-
-  it("模型/章节 updatedAt 为空时省略 outline_updated_at（不写空值行）", () => {
-    const model = buildModel()
-    model.updatedAt = ""
-    model.volumes[0].chapters[0].updatedAt = ""
-    expect(renderOutlineModelToMarkdown(model)).not.toContain("outline_updated_at")
-    expect(renderOutlineChapterToMarkdown(model, "v01c001")).not.toContain("outline_updated_at")
-  })
-
-  it("章节无伏笔（埋设/回收都为空）→ 不渲染「伏笔」小节", () => {
-    const model = buildModel()
-    model.volumes[0].chapters[0].foreshadow = { plant: [], payoff: [] }
-    const markdown = renderOutlineChapterToMarkdown(model, "v01c001")
-    expect(markdown).not.toContain("### 伏笔")
-    expect(markdown).not.toContain("foreshadow_plant")
-    expect(markdown).not.toContain("foreshadow_payoff")
-  })
-
-  it("卷标题为空 → 省略 volume_title（不凭空造卷名）", () => {
-    const model = buildModel()
-    model.volumes[0].title = ""
-    const markdown = renderOutlineChapterToMarkdown(model, "v01c001")
-    expect(markdown).not.toContain("volume_title")
-    expect(markdown).toContain('title: "断桥"')
-  })
-
-  it("章节无登场实体 → 省略 entities frontmatter 行与「登场」小节", () => {
-    const model = buildModel()
-    model.volumes[0].chapters[0].entities = []
-    const markdown = renderOutlineChapterToMarkdown(model, "v01c001")
-    expect(markdown).not.toContain("entities:")
-    expect(markdown).not.toContain("### 登场")
   })
 })

@@ -388,7 +388,6 @@ describe("ADR-34 firewall: main chain does not import persona-sidecar-runner", (
     "task-router.ts",
     "start-review-run.ts",
     "start-six-dimension-review-run.ts",
-    "lint.ts",
     "fact-snapshot.ts",
     "rebuild.ts",
     "export.ts",

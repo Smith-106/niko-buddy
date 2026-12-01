@@ -13,7 +13,8 @@
  * @license MIT © Niko Buddy
  */
 import { z } from "zod"
-import { ANN_INDEX_KIND_SCHEMA } from "../retrieval-scale-placeholders"
+export const ANN_INDEX_KIND_SCHEMA = z.enum(["hnsw", "ivf", "diskann", "unspecified"])
+export type AnnIndexKind = z.infer<typeof ANN_INDEX_KIND_SCHEMA>
 
 export class AnnIndexError extends Error {
   constructor(message: string) {
