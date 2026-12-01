@@ -142,6 +142,39 @@ export type RawCanonEdge = {
   expired_at?: number | null
 }
 
+/**
+ * 写入 `canon_supersede_edges` 的严格边 DTO（对齐 Rust `CanonEdge` serde 契约）。
+ *
+ * Rust `CanonEdge` 中 `known_by` / `digest` / `modality` / `archived` 均是非 `Option`
+ * 的 `#[serde(default)]` 字段——可以省略（`undefined`），但绝不允许序列化为 JSON `null`。
+ * 本类型是 `RawCanonEdge` 的严格子类型，仅限写路径使用；读路径继续使用 `RawCanonEdge`。
+ */
+export type CanonWriteEdgeDto = {
+  id: string
+  source_id: string
+  target_id: string
+  predicate: string
+  edge_kind: CanonEdgeKind
+  valid_at?: number | null
+  invalid_at?: number | null
+  reference_time?: number | null
+  known_by?: string[]
+  revealed_at?: number | null
+  confidence?: number | null
+  source_chapter?: number | null
+  digest?: string
+  beat_label?: string | null
+  modality?: CanonModality
+  beat_hit?: boolean | null
+  foreshadow_planted_at?: number | null
+  hook_type?: string | null
+  payoff_chapter?: number | null
+  archived?: boolean
+  recorded_revision?: number | null
+  created_at?: number | null
+  expired_at?: number | null
+}
+
 /** `canon_query` 与 `canon_get_revision` 的 IPC 返回载荷。 */
 export type CanonQueryResponse = {
   edges: RawCanonEdge[]
@@ -213,7 +246,15 @@ export type CanonEpisodeDto = {
   embedding_version?: string | null
 }
 
-/** `canon_supersede_edges` 的覆盖请求载荷（对齐 Rust `SupersedeRequest`）。 */
+/** `canon_supersede_edges` 的严格写请求 DTO（`new_edges` 禁用非 `Option` 字段的 `null`）。 */
+export type CanonWriteSupersedeRequestDto = {
+  old_edge_ids: string[]
+  cap_chapter: number
+  new_edges: CanonWriteEdgeDto[]
+  caused_by?: string | null
+}
+
+/** `canon_supersede_edges` 的覆盖请求载荷（对齐 Rust `SupersedeRequest`；双写写路径请收窄到 `CanonWriteSupersedeRequestDto`）。 */
 export type CanonSupersedeRequestDto = {
   old_edge_ids: string[]
   cap_chapter: number

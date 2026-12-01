@@ -26,19 +26,23 @@ function packWithArray(entries: number): ContextPack {
 }
 
 describe("trimContextPack — 数组截断必须是真截断（R4 回归）", () => {
-  it("超预算时数组字段实际只保留首元素", () => {
+  it("超预算时数组字段实际只保留首元素且 removed[].chars 使用 JSON 字符差值", () => {
     const pack = packWithArray(20)
-    const before = (pack as unknown as { characterAuras: unknown[] }).characterAuras.length
+    const beforeArr = (pack as unknown as { characterAuras: unknown[] }).characterAuras
+    const before = beforeArr.length
     expect(before).toBe(20)
+    const expectedRemovedChars =
+      JSON.stringify(beforeArr).length - JSON.stringify([beforeArr[0]]).length
 
     const out = trimContextPack(pack, 5_000)
     const after = (out.pack as unknown as { characterAuras: unknown[] }).characterAuras.length
 
-    // 真截断：只剩首元素；记账也要如实反映
+    // 真截断：只剩首元素；记账也要以实际移除字符数为准
     expect(after).toBe(1)
     const entry = out.removed.find((f) => f.kind === "array-truncate")
     expect(entry).toBeDefined()
-    expect(entry?.chars).toBe(19)
+    expect(entry?.chars).toBe(expectedRemovedChars)
+    expect(entry?.chars).toBeGreaterThan(19)
     // 记账与实际必须一致：trimmedChars 不应小于被抽走的字符量
     expect(out.trimmedChars).toBeGreaterThan(0)
   })
@@ -386,11 +390,11 @@ describe("trimContextPack — compactContextSections 生产接线与 PROTECTED_C
     expect(out.pack.hardInject).toEqual(pack.hardInject)
     expect(out.pack.temporalFacts).toEqual(pack.temporalFacts)
     expect(out.pack.formerFacts).toEqual(pack.formerFacts)
-    // 可压缩段（含字符串与章节正文数组）在 L4 被彻底清除
-    expect(out.pack.searchResults).toBeUndefined()
-    expect(out.pack.marketRadar).toBeUndefined()
-    expect(out.pack.soulDoc).toBeUndefined()
-    expect(out.pack.recentChapterContents).toBeUndefined()
+    // 可压缩段（含字符串与章节正文数组）在 L4 被彻底清空为类型安全空值（"" / []），绝不置 undefined
+    expect(out.pack.searchResults).toBe("")
+    expect(out.pack.marketRadar).toBe("")
+    expect(out.pack.soulDoc).toBe("")
+    expect(out.pack.recentChapterContents).toEqual([])
     expect(out.prompt).toBe("写第200章")
     expect(trace).toHaveLength(1)
     expect(journal).toHaveLength(1)
@@ -467,5 +471,61 @@ describe("trimContextPack — compactContextSections 生产接线与 PROTECTED_C
     expect(nanOut.pack.searchResults).toHaveLength(2000)
     expect(nanOut.finalChars).toBe(JSON.stringify(nanOut.pack).length)
     expect(nanOut.trimmedChars).toBe((nanOut.originalChars ?? 0) - (nanOut.finalChars ?? 0))
+  })
+})
+
+describe("STD-W4-13: 必填字段类型守恒、字符量纲统一与 contextPackToPrompt 接线", () => {
+  it("L2 dropOrder 删除与 Pass 1/Pass 2 合并记账保持 string='' / array=[] 与字符差量纲", () => {
+    const ch1 = "StoryOne_".repeat(140)
+    const ch2 = "StoryTwo_".repeat(140)
+    const pack = {
+      task: "写第12章",
+      canonRules: "铁律".repeat(30),
+      searchResults: "Short",
+      recentChapterContents: [ch1, ch2],
+      recentSummaries: ["第10章摘要：抵达边城", "第11章摘要：夜探驿站"],
+    } as unknown as ContextPack
+
+    const pass1JsonDelta = JSON.stringify([ch1, ch2]).length - JSON.stringify([ch1]).length
+    const out = trimContextPack(pack, 600)
+
+    // L2/L4 清除后必填字段仍保持类型（"" / []），绝不变成 undefined
+    expect(out.pack.searchResults).toBe("")
+    expect(Array.isArray(out.pack.recentChapterContents)).toBe(true)
+
+    // recentChapterContents 经 Pass 1 截断 + Pass 2 压缩，entry.chars 均为真实字符差之和
+    const chapterEntry = out.removed.find((r) => r.label === "章节正文")
+    expect(chapterEntry).toBeDefined()
+    expect(chapterEntry!.chars).toBeGreaterThanOrEqual(pass1JsonDelta)
+  })
+
+  it("生产 contextPackToPrompt 超 tokenBudget 时真实执行 trimContextPack（L3 摘要替换）并守卫 PROTECTED_TRIM_FIELDS", () => {
+    const ch1 = "ChapterOneRawText_".repeat(70) // ~1260 chars
+    const ch2 = "ChapterTwoRawText_".repeat(70)
+    const pack = {
+      task: "推进第25章主线冲突",
+      outline: "P0大纲锚点_OUTLINE_KEEP",
+      canonRules: "正史铁律_CANON_KEEP_" + "Rule".repeat(25),
+      soulDoc: "P1灵魂_SOUL_KEEP",
+      chapterGoal: "P1目标_GOAL_KEEP",
+      mustDo: "P1必做_MUSTDO_KEEP",
+      mustAvoid: "P0禁区_MUSTAVOID_KEEP",
+      relatedChapters: "RelatedDrop_".repeat(60),
+      recentChapterContents: [ch1, ch2],
+      recentSummaries: ["第一章摘要：获得古剑"],
+    } as unknown as ContextPack
+
+    const prompt = contextPackToPrompt(pack, 260, { layeredRecall: "full" })
+
+    // 只有经由 trimContextPack -> compactContextSections L3 (storeSummary) 才会产出「【第近1章摘要】」
+    expect(prompt).toContain("【第近1章摘要】第一章摘要：获得古剑")
+    expect(prompt).not.toContain("ChapterTwoRawText_")
+    // PROTECTED_TRIM_FIELDS（含 soulDoc / chapterGoal / mustDo / outline / canonRules / mustAvoid）完整保留
+    expect(prompt).toContain("P0大纲锚点_OUTLINE_KEEP")
+    expect(prompt).toContain("正史铁律_CANON_KEEP_")
+    expect(prompt).toContain("P1灵魂_SOUL_KEEP")
+    expect(prompt).toContain("P1目标_GOAL_KEEP")
+    expect(prompt).toContain("P1必做_MUSTDO_KEEP")
+    expect(prompt).toContain("P0禁区_MUSTAVOID_KEEP")
   })
 })

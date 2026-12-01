@@ -2192,3 +2192,72 @@ describe("prompt-overrides.json reviewChapterSystem override", () => {
     }
   })
 })
+
+describe("STD-W4-11: injectedWorldConstraintResults P0 门禁短路", () => {
+  beforeEach(() => {
+    streamChatMock.mockClear()
+  })
+
+  it("injectedWorldConstraintResults 含 P0 error 时短路 LLM 审查且 P0 优先于 P1", async () => {
+    const prevSlop = mocks.slopBlock
+    mocks.slopBlock = true
+    try {
+      const worldP0: NovelReviewResult = {
+        severity: "error",
+        type: "consistency_mechanical",
+        message: "违反世界样本硬约束：禁止出现热武器",
+        evidence: "world-hard:ws-1:0",
+        relatedMemory: ".novel/asset-library/world_sample.json",
+        suggestion: "删除现代热武器设定",
+      }
+
+      const results = await reviewChapter("E:/Novel", "正文", 8, {
+        contextPack,
+        llmConfig,
+        injectedContinuityResults: [],
+        injectedBookRulesResults: [],
+        injectedWorldConstraintResults: [worldP0],
+      })
+
+      expect(streamChatMock).not.toHaveBeenCalled()
+      expect(results[0]).toEqual(worldP0)
+      expect(results[1]!.type).toBe("anti_ai")
+      expect(results[1]!.severity).toBe("error")
+    } finally {
+      mocks.slopBlock = prevSlop
+    }
+  })
+
+  it("injectedWorldConstraintResults 仅含 warning 时不短路 LLM 审查并保留警告", async () => {
+    const prevSlop = mocks.slopBlock
+    mocks.slopBlock = false
+    try {
+      const worldSoft: NovelReviewResult = {
+        severity: "warning",
+        type: "consistency_mechanical",
+        message: "触发世界样本软约束提示",
+        evidence: "world-soft:ws-2:0",
+        relatedMemory: ".novel/asset-library/world_sample.json",
+        suggestion: "核对设定一致性",
+      }
+      streamChatMock.mockImplementationOnce(async (_c: unknown, _m: unknown, callbacks: StreamCallbacks) => {
+        callbacks.onToken?.("[]")
+        callbacks.onDone?.()
+      })
+
+      const results = await reviewChapter("E:/Novel", "正文", 8, {
+        contextPack,
+        llmConfig,
+        novelMode: true,
+        injectedContinuityResults: [],
+        injectedBookRulesResults: [],
+        injectedWorldConstraintResults: [worldSoft],
+      })
+
+      expect(streamChatMock).toHaveBeenCalledTimes(1)
+      expect(results).toContainEqual(worldSoft)
+    } finally {
+      mocks.slopBlock = prevSlop
+    }
+  })
+})

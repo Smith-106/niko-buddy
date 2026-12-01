@@ -130,6 +130,7 @@ export async function runFullReviewWithSixDim(
     contextPack,
     injectedContinuityResults: preflightContinuity,
     injectedBookRulesResults: preflightBookRules.reviewResults,
+    injectedWorldConstraintResults: preflightWorldConstraints,
     ...(genre ? { genre } : {}),
     ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
     ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
@@ -178,14 +179,19 @@ export async function runFullReviewWithSixDim(
         "重试耗尽，审查输出不可解析。禁止基于不可信审计自动返修正文，转人工处理。",
       ))
       return {
-        reviewResults: [{
-          severity: "warning" as const,
-          type: "review_parse_failed",
-          message: "审查输出解析失败（重试耗尽），已跳过自动修订以避免误改正文",
-          evidence: err.parseMessage,
-          relatedMemory: "review-adapter",
-          suggestion: "换用更强模型或检查结构化输出格式后重跑审稿；正文未做任何自动改动。",
-        }],
+        reviewResults: [
+          ...preflightContinuity,
+          ...preflightBookRules.reviewResults,
+          ...preflightWorldConstraints,
+          {
+            severity: "warning" as const,
+            type: "review_parse_failed",
+            message: "审查输出解析失败（重试耗尽），已跳过自动修订以避免误改正文",
+            evidence: err.parseMessage,
+            relatedMemory: "review-adapter",
+            suggestion: "换用更强模型或检查结构化输出格式后重跑审稿；正文未做任何自动改动。",
+          },
+        ],
         dimensionResults: {},
         reviewParseFailed: true,
         semanticReviewCompleted: false,
@@ -194,7 +200,7 @@ export async function runFullReviewWithSixDim(
     throw err
   }
   // (c) coalesce — reviewChapter may return null/undefined.
-  reviewResults = [...preflightWorldConstraints, ...(reviewResults || [])]
+  reviewResults = [...(reviewResults || [])]
   // (c)+(d) F-003 6-dim block: non-blocking. A 6-dim failure must not break
   // the main review flow.
   let dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {}

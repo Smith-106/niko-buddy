@@ -6,7 +6,7 @@
  * FIELD_CONFIGS / FORMER_FACTS_CAP / contextPackToPrompt。
  */
 import i18n from "@/i18n"
-import type { ContextPack, ContextEntity } from "./context-engine"
+import { trimContextPack, type ContextPack, type ContextEntity } from "./context-engine"
 import type { HardInjectItem } from "./search-adapter"
 import type { TemporalFact } from "./temporal-memory"
 import type { StyleExemplar } from "./style-exemplars-loader"
@@ -349,20 +349,12 @@ function renderSectionsPrompt(
   return lines.join("\n")
 }
 
-export function contextPackToPrompt(
-  pack: ContextPack,
-  tokenBudget?: number,
-  options?: ContextPackToPromptOptions,
-): string {
-  const headerLines: string[] = [
-    i18n.t("novel.contextPack.title"),
-    "",
-    i18n.t("novel.contextPack.currentTask"),
-    pack.task,
-    "",
-  ]
-
-  const layeredRecall: LayeredRecallMode = options?.layeredRecall ?? "default"
+function buildRenderedSections(
+  targetPack: ContextPack,
+  layeredRecall: LayeredRecallMode,
+  options: ContextPackToPromptOptions | undefined,
+  recordGaps: boolean,
+): RenderedFieldSection[] {
   const fieldSections: RenderedFieldSection[] = []
   for (const config of FIELD_CONFIGS) {
     // 如果设置了 excludeOutline，跳过大纲字段
@@ -376,14 +368,14 @@ export function contextPackToPrompt(
       layeredRecall,
       hardInjectEnabled: options?.hardInjectEnabled === true,
     }
-    if (config.renderIf && !config.renderIf(pack, flags)) continue
+    if (config.renderIf && !config.renderIf(targetPack, flags)) continue
 
-    let raw = pack[config.fieldKey] as string | string[]
+    let raw = targetPack[config.fieldKey] as string | string[]
     // G6：动态段只放 temporal 增量。退化（base 不是前缀）时 splitCanonRules
     // 返回完整 canonRules 且稳定段为空，不会出现两段都含 base 的重复渲染。
     let titleSuffix = ""
     if (options?.excludeCanonRulesBase && config.fieldKey === "canonRules") {
-      const split = splitCanonRules(pack)
+      const split = splitCanonRules(targetPack)
       raw = split.delta
       // 稳定段已占用了同名标题；增量段加后缀区分，避免 prompt 里出现两个
       // 完全相同的「## 禁止违背」，同时保留该段的可识别性。
@@ -391,16 +383,16 @@ export function contextPackToPrompt(
       // 所以该段上限 = base(≤2000，走稳定段) + sectionCharBudget。
       if (split.stable) titleSuffix = i18n.t("novel.contextPack.canonRulesTemporalSuffix")
     }
-    const serialized = config.serialize ? config.serialize(raw, pack, flags) : raw
+    const serialized = config.serialize ? config.serialize(raw, targetPack, flags) : raw
     const effectiveCap = options?.sectionCharBudgets?.[config.fieldKey] ?? options?.sectionCharBudget
     const content = applySectionCharBudget(serialized, effectiveCap)
-    if (Array.isArray(pack.gaps) && effectiveCap && effectiveCap > 0) {
+    if (recordGaps && Array.isArray(targetPack.gaps) && effectiveCap && effectiveCap > 0) {
       const beforeLen = Array.isArray(serialized) ? serialized.join("\n").length : (serialized?.length ?? 0)
       const afterLen = Array.isArray(content) ? content.join("\n").length : (content?.length ?? 0)
       if (beforeLen > 0 && afterLen < beforeLen) {
         const ref = `section:${String(config.fieldKey)}`
-        if (!pack.gaps.some((g) => g.ref === ref && g.type === "truncated")) {
-          pack.gaps.push({
+        if (!targetPack.gaps.some((g) => g.ref === ref && g.type === "truncated")) {
+          targetPack.gaps.push({
             type: "truncated",
             ref,
             reason: "budget_exceeded",
@@ -421,6 +413,24 @@ export function contextPackToPrompt(
     const priorityB = SECTION_PRIORITY_BY_FIELD[b.fieldKey] ?? 999
     return priorityA - priorityB
   })
+  return fieldSections
+}
+
+export function contextPackToPrompt(
+  pack: ContextPack,
+  tokenBudget?: number,
+  options?: ContextPackToPromptOptions,
+): string {
+  const headerLines: string[] = [
+    i18n.t("novel.contextPack.title"),
+    "",
+    i18n.t("novel.contextPack.currentTask"),
+    pack.task,
+    "",
+  ]
+
+  const layeredRecall: LayeredRecallMode = options?.layeredRecall ?? "default"
+  const fieldSections = buildRenderedSections(pack, layeredRecall, options, true)
 
   const fullPrompt = renderSectionsPrompt(headerLines, fieldSections, [])
 
@@ -428,11 +438,56 @@ export function contextPackToPrompt(
     // COR (odyssey-review): CJK chars tokenize ~1 token/1.5char, not 1/4.
     if (estimatePromptTokens(fullPrompt) <= tokenBudget) return fullPrompt
 
-    // R2-W06：优先级整段降级裁剪替代 40/60 盲切——先整段剔除非保护低优分段，
-    // 保护 P0/P1 核心段（canonRules/outline/chapterGoal/soulDoc/hardInject/mustDo/mustAvoid 等）。
-    const keptSections: RenderedFieldSection[] = fieldSections.map((s) => ({ ...s }))
+    // STD-W4-13：先接入 trimContextPack 执行预算感知四级压缩（微压缩→dropOrder→摘要占位→收口），
+    // 并还原 PROTECTED_TRIM_FIELDS 守卫 P0/P1 保护段（outline/canonRules/soulDoc/chapterGoal/mustDo/mustAvoid/hardInject）。
+    // 扣除 headerLines、PROTECTED_TRIM_FIELDS（除 trimContextPack 已计入的 task/canonRules）及非保护段标题所占 token，
+    // 让 trimContextPack 与最终完整 prompt 的渲染预算处于同一真实剩余空间内。
+    const protectedSections = fieldSections.filter((s) => PROTECTED_TRIM_FIELDS.has(s.fieldKey))
+    const protectedOnlyPrompt = renderSectionsPrompt(headerLines, protectedSections, [])
+    const nonProtectedTitles = fieldSections
+      .filter((s) => !PROTECTED_TRIM_FIELDS.has(s.fieldKey))
+      .map((s) => s.title)
+      .join("\n")
+    const alreadyCountedInTrim = estimatePromptTokens(
+      [pack.task, pack.canonRules].filter(Boolean).join("\n"),
+    )
+    const renderedOverheadTokens = Math.max(
+      0,
+      estimatePromptTokens(protectedOnlyPrompt) +
+        estimatePromptTokens(nonProtectedTitles) -
+        alreadyCountedInTrim,
+    )
+    const trimTokenBudget = Math.max(1, tokenBudget - renderedOverheadTokens)
+    const trimResult = trimContextPack(pack, trimTokenBudget, {
+      excludeOutline: options?.excludeOutline,
+      budgetUnit: "tokens",
+    })
+    const effectivePack: ContextPack = { ...trimResult.pack }
+    const packRecord = pack as unknown as Record<string, unknown>
+    const effectiveRecord = effectivePack as unknown as Record<string, unknown>
+    for (const protectedKey of PROTECTED_TRIM_FIELDS) {
+      if (protectedKey in packRecord) {
+        effectiveRecord[protectedKey] = packRecord[protectedKey]
+      }
+    }
+
+    const trimmedFieldSections = buildRenderedSections(effectivePack, layeredRecall, options, false)
     const droppedLabels: string[] = []
-    let currentPrompt = fullPrompt
+    let keptSections: RenderedFieldSection[]
+    if (trimmedFieldSections.length > 0 || fieldSections.length === 0) {
+      const keptKeys = new Set(trimmedFieldSections.map((s) => s.fieldKey))
+      for (const s of fieldSections) {
+        if (!keptKeys.has(s.fieldKey)) {
+          droppedLabels.push(s.title.replace(/^##\s*/, ""))
+        }
+      }
+      keptSections = trimmedFieldSections.map((s) => ({ ...s }))
+    } else {
+      // 全非保护段被 L4 清空时保留原始分段，交由下方逐段淘汰与 CJK 加权尾截断保底
+      keptSections = fieldSections.map((s) => ({ ...s }))
+    }
+
+    let currentPrompt = renderSectionsPrompt(headerLines, keptSections, droppedLabels)
 
     // 当且仅当剩余分段数 > 1 时整段剔除最低优非保护段；仅剩最后 1 段时留给下方 CJK 加权尾截断，避免整包清空
     while (keptSections.length > 1 && estimatePromptTokens(currentPrompt) > tokenBudget) {

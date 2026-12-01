@@ -187,6 +187,11 @@ export interface ReviewChapterOptions extends NovelReviewCallbacks {
    * P0 机械预检结果（避免 runFullReviewWithSixDim 并行预检重复读盘）。
    */
   injectedBookRulesResults?: NovelReviewResult[]
+  /**
+   * 调用方已先行跑过 runWorldConstraintMechanicalPreflight 拿到的世界约束
+   * P0 机械预检结果（避免重复检查，且 P0 error 可在 reviewChapter 内短路 LLM 审查）。
+   */
+  readonly injectedWorldConstraintResults?: NovelReviewResult[]
   /** 可选：进程内运行期 LLM 请求归因 ID，透传至 RequestOverrides.traceRunId。 */
   traceRunId?: string
 }
@@ -633,7 +638,11 @@ export async function reviewChapter(
           characterNames: behaviorCharacterNames,
         }).then((res) => res.reviewResults),
   ])
-  const p0Results: NovelReviewResult[] = [...continuityResults, ...bookRulesResults]
+  const p0Results: NovelReviewResult[] = [
+    ...continuityResults,
+    ...bookRulesResults,
+    ...(options.injectedWorldConstraintResults ?? []),
+  ]
 
   // A19 机械层零 LLM 前置门控: P1 slop + 角色行为模式检测
   // slop 与行为模式同属 Anti-AI(P1) — slop 归 slop_mechanical, 行为模式 raw type

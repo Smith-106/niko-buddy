@@ -38,6 +38,9 @@ import {
   resolvePreWriteGateMode,
   buildCanonEntitiesFromSnapshot,
   upsertCanonEntities,
+  sanitizeCanonWriteEdge,
+  buildCanonEpisodeDto,
+  buildCanonSupersedeRequestDto,
   type CanonCanonPayload,
   type CanonDualWriteDeps,
   type CanonDualWriteOp,
@@ -1506,7 +1509,7 @@ describe("R2-M01 / R2-M07 写前门五项修复与 twoPhaseReconcile 自愈补�
         cap_chapter: 5,
         new_edges: [
           { id: "n-dup", source_id: "A", target_id: "B", predicate: "p", digest: "dup-hash", valid_at: 2 },
-          { id: "n-ok", source_id: "X", target_id: "Y", predicate: "q", digest: "fresh-hash", valid_at: 2 },
+          { id: "n-ok", source_id: "X", target_id: "Y", predicate: "q", edge_kind: "world_fact", digest: "fresh-hash", valid_at: 2 },
         ],
       },
     })
@@ -1517,7 +1520,7 @@ describe("R2-M01 / R2-M07 写前门五项修复与 twoPhaseReconcile 自愈补�
         old_edge_ids: ["e-cap"],
         cap_chapter: 5,
         new_edges: [
-          { id: "n-ok", source_id: "X", target_id: "Y", predicate: "q", digest: "fresh-hash", valid_at: 2 },
+          { id: "n-ok", source_id: "X", target_id: "Y", predicate: "q", edge_kind: "world_fact", digest: "fresh-hash", valid_at: 2 },
         ],
       },
     })
@@ -1868,5 +1871,202 @@ describe("W2-2: canonStoreWriter entities 分支与 upsertCanonEntities / buildC
     const errOutcome = await canonStoreWriter("P\\proj", { kind: "entities", entities: items })
     expect(errOutcome.ok).toBe(false)
     expect(errOutcome.error).toContain("entities writer down")
+  })
+})
+
+describe("STD-W4-12: 严格写 DTO 与非 Option 默认字段防 null 序列化", () => {
+  const invokeMock = vi.mocked(invoke)
+
+  beforeEach(() => {
+    invokeMock.mockReset()
+  })
+
+  it("sanitizeCanonWriteEdge 省略非 Option 默认字段的 null 且校验必填字段", () => {
+    const cleaned = sanitizeCanonWriteEdge({
+      id: "edge-1",
+      source_id: "林澈",
+      target_id: "霜刃",
+      predicate: "佩剑",
+      edge_kind: "world_fact",
+      valid_at: 1,
+      invalid_at: null,
+      known_by: null,
+      digest: null,
+      modality: null,
+      archived: null,
+    })
+
+    expect(cleaned).toEqual({
+      id: "edge-1",
+      source_id: "林澈",
+      target_id: "霜刃",
+      predicate: "佩剑",
+      edge_kind: "world_fact",
+      valid_at: 1,
+      invalid_at: null,
+    })
+    expect("known_by" in cleaned).toBe(false)
+    expect("digest" in cleaned).toBe(false)
+    expect("modality" in cleaned).toBe(false)
+    expect("archived" in cleaned).toBe(false)
+
+    expect(() =>
+      sanitizeCanonWriteEdge({
+        id: "e-bad",
+        source_id: "  ",
+        target_id: "B",
+        predicate: "p",
+        edge_kind: "world_fact",
+      }),
+    ).toThrow(/source_id/)
+    expect(() =>
+      sanitizeCanonWriteEdge({
+        id: "e-bad2",
+        source_id: "A",
+        target_id: "",
+        predicate: "p",
+        edge_kind: "world_fact",
+      }),
+    ).toThrow(/target_id/)
+    expect(() =>
+      sanitizeCanonWriteEdge({
+        id: "e-bad3",
+        source_id: "A",
+        target_id: "B",
+        predicate: "   ",
+        edge_kind: "world_fact",
+      }),
+    ).toThrow(/predicate/)
+  })
+
+  it("buildCanonEpisodeDto 省略非 Option 默认字段的 null 并拒绝缺必填项负载", () => {
+    const dirtyEpisode = {
+      id: "ep-1",
+      chapter_number: 3,
+      entity_id: "ch3",
+      narrative_stage: null,
+      summary: null,
+      digest: null,
+      beat_hits: null,
+      tension_curve: null,
+      arc_closure: null,
+      narrative_mode: null,
+      archived: null,
+      reference_time: null,
+    } as unknown as Parameters<typeof buildCanonEpisodeDto>[0]
+
+    const cleaned = buildCanonEpisodeDto(dirtyEpisode)
+    expect(cleaned).toEqual({
+      id: "ep-1",
+      chapter_number: 3,
+      entity_id: "ch3",
+      reference_time: null,
+    })
+    for (const key of [
+      "narrative_stage",
+      "summary",
+      "digest",
+      "beat_hits",
+      "tension_curve",
+      "arc_closure",
+      "narrative_mode",
+      "archived",
+    ]) {
+      expect(key in cleaned).toBe(false)
+    }
+
+    expect(() => buildCanonEpisodeDto({ id: "", chapter_number: 1, entity_id: "c1" })).toThrow(/episode\.id/)
+  })
+
+  it("canonStoreWriter supersede 与 episode 出站 IPC 载荷绝不序列化 null 给非 Option 默认字段", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "canon_query") return { edges: [], max_revision: 1 }
+      if (cmd === "canon_supersede_edges") return { result: { capped: 0, inserted: 1 }, max_revision: 21 }
+      if (cmd === "canon_ingest_episode") return { inserted: true, max_revision: 22 }
+      return {}
+    })
+
+    const supOut = await canonStoreWriter("P-strict", {
+      kind: "supersede",
+      request: {
+        old_edge_ids: [],
+        cap_chapter: 5,
+        new_edges: [
+          {
+            id: "n-strict",
+            source_id: "A",
+            target_id: "B",
+            predicate: "p",
+            edge_kind: "world_fact",
+            known_by: null,
+            digest: null,
+            modality: null,
+            archived: null,
+          },
+        ],
+      },
+    })
+    expect(supOut).toEqual({ ok: true, revision: 21 })
+
+    const supCall = invokeMock.mock.calls.find((c) => c[0] === "canon_supersede_edges")![1] as {
+      request: Record<string, unknown>
+    }
+    const serializedEdge = JSON.parse(JSON.stringify((supCall.request.new_edges as unknown[])[0])) as Record<string, unknown>
+    expect(serializedEdge).not.toHaveProperty("known_by")
+    expect(serializedEdge).not.toHaveProperty("digest")
+    expect(serializedEdge).not.toHaveProperty("modality")
+    expect(serializedEdge).not.toHaveProperty("archived")
+
+    const epOut = await canonStoreWriter("P-strict", {
+      kind: "episode",
+      episode: {
+        id: "ep-strict",
+        chapter_number: 5,
+        entity_id: "ch5",
+        narrative_stage: null,
+        summary: null,
+        digest: null,
+        archived: null,
+      } as unknown as Parameters<typeof buildCanonEpisodeDto>[0],
+    })
+    expect(epOut).toEqual({ ok: true, revision: 22 })
+
+    const epCall = invokeMock.mock.calls.find((c) => c[0] === "canon_ingest_episode")![1] as {
+      episode: Record<string, unknown>
+    }
+    const serializedEp = JSON.parse(JSON.stringify(epCall.episode)) as Record<string, unknown>
+    expect(serializedEp).not.toHaveProperty("narrative_stage")
+    expect(serializedEp).not.toHaveProperty("summary")
+    expect(serializedEp).not.toHaveProperty("digest")
+    expect(serializedEp).not.toHaveProperty("archived")
+
+    // buildCanonSupersedeRequestDto / buildCanonEpisodeDto 校验失败时 canonStoreWriter 拦截并返回 ok:false，不触发 IPC
+    invokeMock.mockClear()
+    const badSup = await canonStoreWriter("P-strict", {
+      kind: "supersede",
+      request: {
+        old_edge_ids: [],
+        cap_chapter: 1,
+        new_edges: [{ id: "bad-e", source_id: "  ", target_id: "B", predicate: "p" }],
+      },
+    })
+    expect(badSup.ok).toBe(false)
+    expect(badSup.error).toContain("edge.source_id")
+    expect(invokeMock).not.toHaveBeenCalledWith("canon_supersede_edges", expect.anything())
+
+    const badEp = await canonStoreWriter("P-strict", {
+      kind: "episode",
+      episode: { id: "", chapter_number: 5, entity_id: "ch5" },
+    })
+    expect(badEp.ok).toBe(false)
+    expect(badEp.error).toContain("episode.id")
+    expect(invokeMock).not.toHaveBeenCalledWith("canon_ingest_episode", expect.anything())
+
+    // 确认合法空边 supersede 请求可顺利通过 buildCanonSupersedeRequestDto 校验并下发
+    const validEmptySup = await canonStoreWriter("P-strict", {
+      kind: "supersede",
+      request: buildCanonSupersedeRequestDto({ old_edge_ids: [], cap_chapter: 1, new_edges: [] }),
+    })
+    expect(validEmptySup).toEqual({ ok: true, revision: 21 })
   })
 })

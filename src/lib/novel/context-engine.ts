@@ -1458,12 +1458,16 @@ export function trimContextPack(
     if (Array.isArray(value) && value.length > 0) {
       // R4 共识（deepseek+qwen）: 原实现 re-insert 了同一数组（`[value[0], ...dropped]`），
       // “截断”是空操作，但 total 已被扣减 ⇒ 预算账目与实际内容分离，pack 依旧超限。
-      const dropped = [...(value as unknown[])].slice(1)
-      total -= JSON.stringify(dropped).length
-      const entry = { kind: "array-truncate", label, chars: dropped.length }
+      // STD-W4-13: 同步统一记账量纲为实际移除的 JSON 字符差值（而非元素个数），与 Pass 2 对齐。
+      const beforeLen = JSON.stringify(value).length
+      const nextArr = [value[0]]
+      const afterLen = JSON.stringify(nextArr).length
+      const removedChars = Math.max(0, beforeLen - afterLen)
+      total -= removedChars
+      const entry = { kind: "array-truncate", label, chars: removedChars }
       removed.push(entry)
       pass1Targets.push({ key: key as string, isArray: true, entry })
-      anyResult[key as string] = [value[0]]
+      anyResult[key as string] = nextArr
     } else if (typeof value === "string" && value.length > 0) {
       const cut = Math.max(0, value.length - 2_000)
       anyResult[key as string] = value.slice(0, 2_000)
@@ -1527,7 +1531,7 @@ export function trimContextPack(
         const afterLen = nextVal === undefined ? 0 : nextVal.length
         const delta = Math.max(0, beforeVal.length - afterLen)
         if (nextVal === undefined) {
-          delete anyResult[key]
+          anyResult[key] = asArray ? [] : ""
         } else {
           anyResult[key] = asArray ? [nextVal] : nextVal
         }

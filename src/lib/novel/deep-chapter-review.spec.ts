@@ -57,6 +57,7 @@ vi.mock("./review-adapter", async (importOriginal) => {
 })
 
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
+import { ReviewParseError } from "./review-adapter"
 
 function makeWorldSample(input: Partial<WorldSampleEntry> & { entryId: string }): WorldSampleEntry {
   return WORLD_SAMPLE_ENTRY_SCHEMA.parse({ sourceRef: "world-ref-1", ...input })
@@ -340,6 +341,7 @@ describe("deep-chapter-review.ts", () => {
       return [
         ...(options?.injectedContinuityResults ?? []),
         ...(options?.injectedBookRulesResults ?? []),
+        ...(options?.injectedWorldConstraintResults ?? []),
       ]
     })
     const runSixDimensionReview = vi.fn(async () => ({}))
@@ -412,12 +414,24 @@ describe("deep-chapter-review.ts", () => {
         ],
       }),
     )
+    expect(reviewChapter).toHaveBeenCalledWith(
+      "/mock/project",
+      chapterBody,
+      7,
+      expect.objectContaining({
+        injectedWorldConstraintResults: [
+          expectedHardForbid,
+          expectedHardRequire,
+          expectedSoftForbid,
+        ],
+      }),
+    )
     expect(out.reviewResults).toEqual([
+      continuityFinding,
+      expectedBookRule,
       expectedHardForbid,
       expectedHardRequire,
       expectedSoftForbid,
-      continuityFinding,
-      expectedBookRule,
     ])
   })
 
@@ -482,7 +496,9 @@ describe("deep-chapter-review.ts", () => {
       throw err
     })
 
-    const reviewChapter = vi.fn(async () => null as unknown as NovelReviewResult[])
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => [
+      ...(options?.injectedWorldConstraintResults ?? []),
+    ])
     const deps = {
       buildContextPack: vi.fn(),
       contextPackToPrompt: vi.fn(),
@@ -590,5 +606,62 @@ describe("deep-chapter-review.ts", () => {
     } finally {
       warnSpy.mockRestore()
     }
+  })
+
+  it("STD-W4-11: reviewChapter 抛出 ReviewParseError 时保留 P0 世界约束、连贯性与书规预检结果", async () => {
+    const continuityFinding: NovelReviewResult = {
+      severity: "error",
+      type: "consistency_mechanical",
+      message: "连贯性P0违规",
+      evidence: "missing-prop",
+      relatedMemory: "",
+      suggestion: "补齐前置伏笔",
+    }
+    preflightMock.mockResolvedValue([continuityFinding])
+
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "/mock/project/.novel/asset-library/world_sample.json") {
+        return makeWorldSampleArtifactJson([
+          makeWorldSample({
+            entryId: "ws-parse-err",
+            transferableConstraints: ["forbid:热武器"],
+          }),
+        ])
+      }
+      if (path === "/mock/project/.novel/book-rules.json") {
+        return JSON.stringify({
+          rules: [{ id: "br-parse-err", type: "forbid_word", severity: "error", pattern: "量子枪", description: "禁现代热兵器" }],
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const reviewChapter = vi.fn(async () => {
+      throw new ReviewParseError("not-json", "Unexpected token n in JSON")
+    })
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    const out = await runFullReviewWithSixDim(
+      "他抽出量子枪与热武器，直指门外。",
+      12,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第12章" } as unknown as ContextPack,
+      {},
+    )
+
+    expect(out.reviewParseFailed).toBe(true)
+    expect(out.semanticReviewCompleted).toBe(false)
+    expect(out.reviewResults.some((r) => r.type === "consistency_mechanical" && r.severity === "error" && r.evidence === "world-hard:ws-parse-err:0")).toBe(true)
+    expect(out.reviewResults.some((r) => r.type === "consistency_mechanical" && r.evidence === "missing-prop")).toBe(true)
+    expect(out.reviewResults.some((r) => r.type === "review_parse_failed")).toBe(true)
   })
 })

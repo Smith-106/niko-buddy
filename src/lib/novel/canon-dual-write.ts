@@ -60,6 +60,8 @@ import {
 } from "./canon-pre-write-gate"
 import {
   CANON_EDGE_KINDS,
+  normalizeEdgeKind,
+  normalizeModality,
   type CanonEdgeFilter,
   type CanonEdgeKind,
   type CanonEntityUpsertDto,
@@ -67,6 +69,8 @@ import {
   type CanonSupersedeRequestDto,
   type CanonSupersedeResponse,
   type CanonSupersedeResultDto,
+  type CanonWriteEdgeDto,
+  type CanonWriteSupersedeRequestDto,
   type RawCanonEdge,
 } from "./canon-wire-types"
 import { appendFoldConflictLog, promote } from "./promotion-bridge"
@@ -520,6 +524,148 @@ function buildPreWriteCandidateFilter(
   return filter
 }
 
+type CanonEdgeSanitizeInput = Omit<Partial<RawCanonEdge>, "edge_kind" | "modality"> &
+  PreWriteCandidateNewEdge
+
+function requireNonEmptyWriteString(value: unknown, fieldLabel: string): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`Canon write validation failed: missing or blank ${fieldLabel}`)
+  }
+  return value.trim()
+}
+
+/**
+ * 清洗并校验待写入 Rust `CanonEdge` 的单条边 DTO：
+ * - 校验必填字段（`id` / `source_id` / `target_id` / `predicate`）非空；
+ * - 通过 `normalizeEdgeKind` 将缺省或未知 `edge_kind` 收敛为 `"world_fact"`；
+ * - 对 Rust 非 `Option` 的 `#[serde(default)]` 字段（`known_by` / `digest` / `modality` / `archived`），
+ *   遇到 `null` / `undefined` / 非法值一律省略键，绝不向 serde 序列化 JSON `null`。
+ */
+export function sanitizeCanonWriteEdge(raw: CanonEdgeSanitizeInput): CanonWriteEdgeDto {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Canon write validation failed: edge payload must be an object")
+  }
+  const rawRecord = raw as Record<string, unknown>
+  const out: CanonWriteEdgeDto = {
+    id: requireNonEmptyWriteString(raw.id, "edge.id"),
+    source_id: requireNonEmptyWriteString(raw.source_id ?? rawRecord.entity_a, "edge.source_id"),
+    target_id: requireNonEmptyWriteString(raw.target_id ?? rawRecord.entity_b, "edge.target_id"),
+    predicate: requireNonEmptyWriteString(raw.predicate, "edge.predicate"),
+    edge_kind: normalizeEdgeKind(raw.edge_kind),
+  }
+
+  // Option<T> 字段：仅当显式传入（非 undefined）时透传（允许 null 对应 Rust None）
+  if (raw.valid_at !== undefined) out.valid_at = raw.valid_at
+  if (raw.invalid_at !== undefined) out.invalid_at = raw.invalid_at
+  if (raw.reference_time !== undefined) out.reference_time = raw.reference_time
+  if (raw.revealed_at !== undefined) out.revealed_at = raw.revealed_at
+  if (raw.confidence !== undefined) out.confidence = raw.confidence
+  if (raw.source_chapter !== undefined) out.source_chapter = raw.source_chapter
+  if (raw.beat_label !== undefined) out.beat_label = raw.beat_label
+  if (raw.beat_hit !== undefined) out.beat_hit = raw.beat_hit
+  if (raw.foreshadow_planted_at !== undefined) out.foreshadow_planted_at = raw.foreshadow_planted_at
+  if (raw.hook_type !== undefined) out.hook_type = raw.hook_type
+  if (raw.payoff_chapter !== undefined) out.payoff_chapter = raw.payoff_chapter
+  if (raw.recorded_revision !== undefined) out.recorded_revision = raw.recorded_revision
+  if (raw.created_at !== undefined) out.created_at = raw.created_at
+  if (raw.expired_at !== undefined) out.expired_at = raw.expired_at
+
+  // 非 Option #[serde(default)] 字段：严禁写 null，仅写入合法非空值
+  if (Array.isArray(raw.known_by)) {
+    out.known_by = raw.known_by.filter((v): v is string => typeof v === "string")
+  }
+  if (typeof raw.digest === "string") {
+    out.digest = raw.digest
+  }
+  const normalizedModality = normalizeModality(raw.modality)
+  if (normalizedModality !== null) {
+    out.modality = normalizedModality
+  }
+  if (typeof raw.archived === "boolean") {
+    out.archived = raw.archived
+  }
+
+  return out
+}
+
+/**
+ * 校验并构造 `canon_ingest_episode` 严格写 DTO，
+ * 省略 Rust 非 `Option` `#[serde(default)]` 字段上的 `null`/`undefined`。
+ */
+export function buildCanonEpisodeDto(raw: CanonEpisodeInput): CanonEpisodeDto {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Canon write validation failed: episode payload must be an object")
+  }
+  if (typeof raw.chapter_number !== "number" || !Number.isFinite(raw.chapter_number)) {
+    throw new Error("Canon write validation failed: episode.chapter_number must be a finite number")
+  }
+  const out: CanonEpisodeDto = {
+    id: requireNonEmptyWriteString(raw.id, "episode.id"),
+    chapter_number: raw.chapter_number,
+    entity_id: requireNonEmptyWriteString(raw.entity_id, "episode.entity_id"),
+  }
+
+  // Option<T> 字段
+  if (raw.reference_time !== undefined) out.reference_time = raw.reference_time
+  if (raw.hook_type !== undefined) out.hook_type = raw.hook_type
+  if (raw.conflict_caliber !== undefined) out.conflict_caliber = raw.conflict_caliber
+  if (raw.craft_meta !== undefined) out.craft_meta = raw.craft_meta
+  if (raw.embedding_model !== undefined) out.embedding_model = raw.embedding_model
+  if (raw.embedding_version !== undefined) out.embedding_version = raw.embedding_version
+
+  // 非 Option #[serde(default)] 字段：仅写入有效非 null 值
+  if (typeof raw.narrative_stage === "string") out.narrative_stage = raw.narrative_stage
+  if (typeof raw.summary === "string") out.summary = raw.summary
+  if (typeof raw.digest === "string") out.digest = raw.digest
+  if (Array.isArray(raw.beat_hits)) out.beat_hits = [...raw.beat_hits]
+  if (Array.isArray(raw.tension_curve)) {
+    out.tension_curve = raw.tension_curve.filter(
+      (n): n is number => typeof n === "number" && Number.isFinite(n),
+    )
+  }
+  if (Array.isArray(raw.arc_closure)) out.arc_closure = [...raw.arc_closure]
+  if (raw.narrative_mode === "snyder_commercial" || raw.narrative_mode === "longform_padding") {
+    out.narrative_mode = raw.narrative_mode
+  }
+  if (typeof raw.archived === "boolean") out.archived = raw.archived
+
+  return out
+}
+
+/**
+ * 校验并构造 `canon_supersede_edges` 严格写请求 DTO，
+ * 对每条 `new_edges` 执行 `sanitizeCanonWriteEdge` 以消除 `null` 与 `as` 强转。
+ */
+export function buildCanonSupersedeRequestDto(
+  raw: CanonSupersedeRequestInput,
+): CanonWriteSupersedeRequestDto {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Canon write validation failed: supersede request must be an object")
+  }
+  if (typeof raw.cap_chapter !== "number" || !Number.isFinite(raw.cap_chapter)) {
+    throw new Error("Canon write validation failed: supersede.cap_chapter must be a finite number")
+  }
+  if (raw.old_edge_ids !== undefined && !Array.isArray(raw.old_edge_ids)) {
+    throw new Error("Canon write validation failed: supersede.old_edge_ids must be an array")
+  }
+  if (raw.new_edges !== undefined && !Array.isArray(raw.new_edges)) {
+    throw new Error("Canon write validation failed: supersede.new_edges must be an array")
+  }
+  const oldEdgeIds = (raw.old_edge_ids ?? []).filter((id): id is string => typeof id === "string")
+  const sanitizedEdges = (raw.new_edges ?? []).map((edge) =>
+    sanitizeCanonWriteEdge(edge as CanonEdgeSanitizeInput),
+  )
+  const out: CanonWriteSupersedeRequestDto = {
+    old_edge_ids: oldEdgeIds,
+    cap_chapter: raw.cap_chapter,
+    new_edges: sanitizedEdges,
+  }
+  if (raw.caused_by !== undefined) {
+    out.caused_by = raw.caused_by
+  }
+  return out
+}
+
 /**
  * 查询可能被本次 `world_fact` / 模态 supersede 取代的先序活跃边。
  * 严守 Rust `CanonEdgeFilter` 契约：绝不传空 `[]` 给 `entity_ids` / `predicates` / `edge_kinds`。
@@ -601,10 +747,8 @@ export async function canonStoreWriter(
 ): Promise<WriteOutcome> {
   try {
     if (payload.kind === "episode") {
-      const res = await canonIngestEpisode(
-        projectPath,
-        payload.episode as CanonEpisodeDto,
-      )
+      const sanitizedEpisode = buildCanonEpisodeDto(payload.episode)
+      const res = await canonIngestEpisode(projectPath, sanitizedEpisode)
       return { ok: true, revision: res.max_revision }
     }
     if (payload.kind === "entities") {
@@ -728,16 +872,17 @@ export async function canonStoreWriter(
         }
       }
       // 门控通过/降级/剔重后继续写 (gateHit 由本分支携带)
-      const res = await canonSupersedeEdges(
-        projectPath,
-        effectiveRequest as CanonSupersedeRequestDto,
-      )
+      const sanitizedRequest = buildCanonSupersedeRequestDto(effectiveRequest)
+      const res = await canonSupersedeEdges(projectPath, sanitizedRequest)
       return { ok: true, revision: res.max_revision, ...(gateHit ? { gate: gateHit } : {}) }
     }
     // 未知 kind 兜底 (兼容旧调用方直接传 request; TS 收窄后 payload 为 never,
     // 运行时仅当既有调用方以非 discriminated 形状传入时到达)
-    const fallbackReq = (payload as { request: CanonSupersedeRequestDto }).request
-    const res = await canonSupersedeEdges(projectPath, fallbackReq)
+    const fallbackReq = (payload as { request: CanonSupersedeRequestInput }).request
+    const normalizedFallback = Array.isArray(fallbackReq?.new_edges)
+      ? buildCanonSupersedeRequestDto(fallbackReq)
+      : (fallbackReq as CanonSupersedeRequestDto)
+    const res = await canonSupersedeEdges(projectPath, normalizedFallback)
     return { ok: true, revision: res.max_revision }
   } catch (err) {
     return { ok: false, error: toErrorMessage(err) }
