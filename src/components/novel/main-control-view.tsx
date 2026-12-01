@@ -62,6 +62,8 @@ export interface MainControlViewProps {
   projectId?: string
   /** W3-4：是否启用确认式项目生命周期工具（默认 false，需显式 opt-in）。 */
   enableProjectLifecycleTools?: boolean
+  /** 是否启用受控 Antigravity (`agy -p`) 子智能体委托工具（默认 false，需显式 opt-in）。 */
+  enableAntigravitySubagentTool?: boolean
 }
 
 /**
@@ -270,6 +272,14 @@ export function MainControlView(props: MainControlViewProps = {}) {
       setEnableProjectLifecycleTools(props.enableProjectLifecycleTools)
     }
   }, [props.enableProjectLifecycleTools])
+  const [enableAntigravitySubagentTool, setEnableAntigravitySubagentTool] = useState(() =>
+    Boolean(props.enableAntigravitySubagentTool),
+  )
+  useEffect(() => {
+    if (props.enableAntigravitySubagentTool !== undefined) {
+      setEnableAntigravitySubagentTool(props.enableAntigravitySubagentTool)
+    }
+  }, [props.enableAntigravitySubagentTool])
   const projectPath = useWikiStore((s) => s.project?.path ?? "")
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
@@ -668,6 +678,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
         intentToolMask: true,
         enableStage2WriteTools: true,
         enableProjectLifecycleTools,
+        enableAntigravitySubagentTool,
         stageJournal,
         signal: controller.signal,
         onStep: (step) => {
@@ -1406,20 +1417,36 @@ export function MainControlView(props: MainControlViewProps = {}) {
       )}
 
       {tab === "run" ? (
-        <label
-          className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
-          data-testid="main-control-project-lifecycle-optin"
-        >
-          <input
-            type="checkbox"
-            checked={enableProjectLifecycleTools}
-            disabled={running || deepRunning}
-            onChange={(e) => setEnableProjectLifecycleTools(e.target.checked)}
-            data-testid="main-control-project-lifecycle-toggle"
-            className="h-3.5 w-3.5 rounded border-border"
-          />
-          <span>{t("mainControl.projectLifecycleOptIn")}</span>
-        </label>
+        <div className="flex flex-col gap-1.5">
+          <label
+            className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
+            data-testid="main-control-project-lifecycle-optin"
+          >
+            <input
+              type="checkbox"
+              checked={enableProjectLifecycleTools}
+              disabled={running || deepRunning}
+              onChange={(e) => setEnableProjectLifecycleTools(e.target.checked)}
+              data-testid="main-control-project-lifecycle-toggle"
+              className="h-3.5 w-3.5 rounded border-border"
+            />
+            <span>{t("mainControl.projectLifecycleOptIn")}</span>
+          </label>
+          <label
+            className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
+            data-testid="main-control-antigravity-subagent-optin"
+          >
+            <input
+              type="checkbox"
+              checked={enableAntigravitySubagentTool}
+              disabled={running || deepRunning}
+              onChange={(e) => setEnableAntigravitySubagentTool(e.target.checked)}
+              data-testid="main-control-antigravity-subagent-toggle"
+              className="h-3.5 w-3.5 rounded border-border"
+            />
+            <span>{t("mainControl.antigravitySubagentOptIn")}</span>
+          </label>
+        </div>
       ) : null}
 
       {tab === "run" && <MainControlSettingsBlock />}

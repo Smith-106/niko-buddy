@@ -29,6 +29,7 @@ import {
   parseAcpConfigOptions,
   parseAcpSessionUpdate,
   respondAntigravityAcpPermission,
+  runAntigravitySubagent,
   sendAntigravityAcpPrompt,
   setAntigravityAcpConfigOption,
   switchAntigravityAcpSlot,
@@ -768,5 +769,42 @@ describe("antigravity-acp-client", () => {
       },
     ]
     expect(typedEvents).toHaveLength(2)
+  })
+
+  it("invokes antigravity_subagent_run with exact Rust parameter keys", async () => {
+    invokeMock.mockResolvedValueOnce({
+      ok: true,
+      role: "reviewer",
+      sandbox: true,
+      workspacePath: "/book",
+      binaryPath: "agy",
+      status: "SUCCESS",
+      conversationId: "conv-1",
+      response: "Looks consistent.",
+      error: null,
+      stderrSummary: null,
+      durationSeconds: 1.2,
+      numTurns: 1,
+      usage: null,
+      exitCode: 0,
+    })
+
+    const res = await runAntigravitySubagent({
+      task: "Audit continuity",
+      role: "reviewer",
+      workspacePath: "/book",
+      timeoutSecs: 90,
+    })
+    expect(res.ok).toBe(true)
+    expect(invokeMock).toHaveBeenCalledWith("antigravity_subagent_run", {
+      task: "Audit continuity",
+      role: "reviewer",
+      workspacePath: "/book",
+      contextExcerpt: null,
+      model: null,
+      effort: null,
+      sandbox: null,
+      timeoutSecs: 90,
+    })
   })
 })

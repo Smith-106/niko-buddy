@@ -54,13 +54,23 @@ import {
   type MainControlProjectToolDeps,
   type ProjectLifecycleActivationResult,
 } from "./main-control-project-tools"
+import {
+  MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES,
+  createMainControlAntigravitySubagentTools,
+  type MainControlAntigravitySubagentToolDeps,
+  type MainControlAntigravitySubagentToolName,
+} from "./main-control-antigravity-tool"
 
 export {
+  MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES,
   MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
   MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
   assertTrustedWorkspaceProjectPath,
+  createMainControlAntigravitySubagentTools,
   createMainControlMcpWriteTools,
   createMainControlProjectTools,
+  type MainControlAntigravitySubagentToolDeps,
+  type MainControlAntigravitySubagentToolName,
   type MainControlMcpWriteToolDeps,
   type MainControlMcpWriteToolName,
   type MainControlProjectLifecycleToolName,
@@ -182,16 +192,26 @@ export { classifyMainControlIntent, type MainControlToolMaskProfile }
 
 export function resolveMainControlToolMask(
   profile: MainControlToolMaskProfile,
-  options?: { enableStage2WriteTools?: boolean; enableProjectLifecycleTools?: boolean },
+  options?: {
+    enableStage2WriteTools?: boolean
+    enableProjectLifecycleTools?: boolean
+    enableAntigravitySubagentTool?: boolean
+  },
 ): readonly string[] {
   const masks = options?.enableStage2WriteTools
     ? MAIN_CONTROL_STAGE2_TOOL_MASKS
     : MAIN_CONTROL_TOOL_MASKS
   const base = masks[profile] ?? masks.full
-  if (!options?.enableProjectLifecycleTools) {
+  if (!options?.enableProjectLifecycleTools && !options?.enableAntigravitySubagentTool) {
     return base
   }
-  return buildSortedToolMask([...base, ...MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES])
+  return buildSortedToolMask([
+    ...base,
+    ...(options?.enableProjectLifecycleTools ? MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES : []),
+    ...(options?.enableAntigravitySubagentTool
+      ? MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES
+      : []),
+  ])
 }
 
 export const MAIN_CONTROL_SYSTEM_PROMPT = `你是 Niko Buddy 的主控 Agent（阶段 1：只读 + 草稿）。
@@ -251,6 +271,8 @@ export interface MainControlDeps {
   mcpWriteDeps?: Partial<MainControlMcpWriteToolDeps>
   /** 测试注入：opt-in 项目生命周期工具依赖覆写。 */
   projectToolsDeps?: Partial<MainControlProjectToolDeps>
+  /** 测试注入：opt-in Antigravity 受控子智能体工具依赖覆写。 */
+  antigravitySubagentDeps?: Partial<MainControlAntigravitySubagentToolDeps>
   now?: () => number
 }
 
@@ -329,6 +351,8 @@ export interface RunMainControlOptions {
   enableStage2WriteTools?: boolean
   /** W3-4：显式开启确认式项目生命周期工具（project_create / project_open / project_switch），默认 false。 */
   enableProjectLifecycleTools?: boolean
+  /** 显式开启确认式受控未修改 agy 子智能体委派工具（delegate_antigravity_subagent），默认 false。 */
+  enableAntigravitySubagentTool?: boolean
   /** W2-3：运行时激活写作技能提示词回调；缺省且传入 novelConfig 时自动从技能解析器解析。 */
   getSelectedSkillsPrompt?: () => string | undefined
   deps?: MainControlDeps
@@ -540,6 +564,9 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   const projectLifecycleTools = options.enableProjectLifecycleTools
     ? [...MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES]
     : []
+  const antigravitySubagentTools = options.enableAntigravitySubagentTool
+    ? [...MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES]
+    : []
   const allowed = new Set<string>(
     [
       ...MAIN_CONTROL_TOOLS,
@@ -547,6 +574,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       ...deepTools,
       ...stage2WriteTools,
       ...projectLifecycleTools,
+      ...antigravitySubagentTools,
     ].filter((name) => !DISALLOWED_MAIN_CONTROL_TOOL_SET.has(name)),
   )
   // 可选收窄（不扩大）：调用方点名要用的工具子集，未注册的依赖工具自动剔除，
@@ -557,6 +585,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
         {
           enableStage2WriteTools: options.enableStage2WriteTools,
           enableProjectLifecycleTools: options.enableProjectLifecycleTools,
+          enableAntigravitySubagentTool: options.enableAntigravitySubagentTool,
         },
       )
     : undefined
@@ -654,6 +683,12 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
           : []),
         ...(options.enableProjectLifecycleTools
           ? createMainControlProjectTools(options.deps?.projectToolsDeps)
+          : []),
+        ...(options.enableAntigravitySubagentTool
+          ? createMainControlAntigravitySubagentTools(
+              options.projectPath,
+              options.deps?.antigravitySubagentDeps,
+            )
           : []),
       ],
       getSkillConfig,

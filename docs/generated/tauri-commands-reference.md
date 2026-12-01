@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-12-01（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**156**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 注册数：**157**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（156）
+## 注册命令（157）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -23,6 +23,7 @@
 | `antigravity_acp_status` | antigravity_acp | ✓ |
 | `antigravity_acp_switch_slot` | antigravity_acp | ✓ |
 | `antigravity_cli_detect` | antigravity_cli | ✓ |
+| `antigravity_subagent_run` | antigravity_subagent | ✓ |
 | `app_lock_set_passphrase` | app_lock::api | ✓ |
 | `app_lock_state` | app_lock::api | ✓ |
 | `app_lock_verify` | app_lock::api | ✓ |

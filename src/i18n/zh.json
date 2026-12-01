@@ -5204,6 +5204,7 @@
     "stepRejectedReason": "用户已拒绝执行",
     "stepCancelledReason": "用户已取消",
     "projectLifecycleOptIn": "启用项目生命周期工具（新建 / 打开 / 切换，需逐次确认）",
+    "antigravitySubagentOptIn": "启用 Antigravity 受控子智能体工具（未修改 agy -p 沙箱委派，需逐次确认）",
     "projectLifecycleTargetPath": "目标工作区路径：{{path}}",
     "traceTitle": "运行轨迹与证据（{{count}} 步）",
     "traceReplay": "上次运行的快照",

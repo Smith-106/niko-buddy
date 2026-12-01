@@ -587,3 +587,75 @@ export async function listenAntigravityAcpEvents(
     if (event.payload) handler(event.payload)
   })
 }
+
+export const ANTIGRAVITY_SUBAGENT_ROLES = [
+  "reviewer",
+  "researcher",
+  "architect",
+  "brainstorm",
+] as const
+export type AntigravitySubagentRole = (typeof ANTIGRAVITY_SUBAGENT_ROLES)[number]
+
+export const ANTIGRAVITY_SUBAGENT_EFFORTS = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+] as const
+export type AntigravitySubagentEffort = (typeof ANTIGRAVITY_SUBAGENT_EFFORTS)[number]
+
+export interface AntigravitySubagentRunRequest {
+  task: string
+  role?: AntigravitySubagentRole | null
+  workspacePath?: string | null
+  contextExcerpt?: string | null
+  model?: string | null
+  effort?: AntigravitySubagentEffort | null
+  sandbox?: boolean | null
+  timeoutSecs?: number | null
+}
+
+export interface AntigravitySubagentUsage {
+  inputTokens: number | null
+  outputTokens: number | null
+  thinkingTokens: number | null
+  cacheReadTokens: number | null
+  totalTokens: number | null
+}
+
+export interface AntigravitySubagentResult {
+  ok: boolean
+  role: string
+  sandbox: boolean
+  workspacePath: string
+  binaryPath: string
+  status: string
+  conversationId: string | null
+  response: string
+  error: string | null
+  stderrSummary: string | null
+  durationSeconds: number | null
+  numTurns: number | null
+  usage: AntigravitySubagentUsage | null
+  exitCode: number | null
+}
+
+/**
+ * Invoke the unmodified official `agy -p` harness as a bounded, sandboxed
+ * tool/subagent under Google Antigravity Additional Terms §6 (2026-11-30).
+ */
+export async function runAntigravitySubagent(
+  request: AntigravitySubagentRunRequest,
+): Promise<AntigravitySubagentResult> {
+  return invoke<AntigravitySubagentResult>("antigravity_subagent_run", {
+    task: request.task,
+    role: request.role ?? null,
+    workspacePath: request.workspacePath ?? null,
+    contextExcerpt: request.contextExcerpt ?? null,
+    model: request.model ?? null,
+    effort: request.effort ?? null,
+    sandbox: request.sandbox ?? null,
+    timeoutSecs: request.timeoutSecs ?? null,
+  })
+}

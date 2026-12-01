@@ -5204,6 +5204,7 @@
     "stepRejectedReason": "Rejected by user",
     "stepCancelledReason": "Cancelled by user",
     "projectLifecycleOptIn": "Allow project lifecycle tools (create / open / switch, confirmation required)",
+    "antigravitySubagentOptIn": "Allow controlled Antigravity subagent tool (unmodified agy -p sandboxed delegation, confirmation required)",
     "projectLifecycleTargetPath": "Target workspace: {{path}}",
     "traceTitle": "Trace and evidence ({{count}} steps)",
     "traceReplay": "snapshot from last run",

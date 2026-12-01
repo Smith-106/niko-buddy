@@ -1,6 +1,7 @@
 pub mod antigravity_acp;
 pub mod antigravity_acp_resilience;
 pub mod antigravity_cli;
+pub mod antigravity_subagent;
 pub mod backup;
 pub mod claude_cli;
 pub mod claude_cli_launch;

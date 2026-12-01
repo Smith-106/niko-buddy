@@ -15,9 +15,11 @@
 //!   wrapper commands remain permanently retired.
 //! - Supported, compliant integrations live in:
 //!   1. `commands/antigravity_acp.rs` — official interactive ACP v1 panel (`agy acp`),
-//!   2. `mcp_server/` — loopback Streamable HTTP MCP server connected from official
+//!   2. `commands/antigravity_subagent.rs` — controlled unmodified `agy -p` headless
+//!      subagent tool delegation (never a raw model proxy),
+//!   3. `mcp_server/` — loopback Streamable HTTP MCP server connected from official
 //!      Antigravity App / CLI / IDE, and
-//!   3. Official Google Gemini API key / Vertex AI for internal automated pipelines.
+//!   4. Official Google Gemini API key / Vertex AI for internal automated pipelines.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -44,7 +46,7 @@ pub struct DetectResult {
     pub acp_supported: bool,
 }
 
-fn suppress_windows_console(_cmd: &mut Command) {
+pub(crate) fn suppress_windows_console(_cmd: &mut Command) {
     #[cfg(windows)]
     {
         #[allow(unused_imports)]

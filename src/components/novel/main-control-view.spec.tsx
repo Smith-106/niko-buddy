@@ -2665,7 +2665,80 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
       delete (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
     }
   })
+
+  it("受控 Antigravity 子智能体工具默认关闭，显式勾选后透传 enableAntigravitySubagentTool 并在确认区展示审核卡片", async () => {
+    const approveToolCall = vi.fn(async () => ({
+      ok: true,
+      step: {
+        callId: "call_agy_sub_1",
+        name: "delegate_antigravity_subagent",
+        params: { task: "审校第 12 章连续性", role: "reviewer" },
+        status: "done" as const,
+        result: "已返回结构化审校建议",
+      },
+    }))
+    runMainControlAgent
+      .mockResolvedValueOnce({
+        ok: true,
+        finalText: "ok",
+        roundsUsed: 1,
+        steps: [],
+        drafts: [],
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        finalText: "",
+        roundsUsed: 1,
+        steps: [
+          {
+            callId: "call_agy_sub_1",
+            name: "delegate_antigravity_subagent",
+            params: { task: "审校第 12 章连续性", role: "reviewer" },
+            status: "approval_required" as const,
+            preview: "委派受控 Antigravity 子智能体（需要用户确认后执行）",
+          },
+        ],
+        drafts: [],
+        approveToolCall,
+        rejectToolCall: vi.fn(),
+      })
+
+    render(<MainControlView />)
+    const subagentToggle = screen.getByTestId("main-control-antigravity-subagent-toggle") as HTMLInputElement
+    expect(subagentToggle.checked).toBe(false)
+
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "检查现状" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ enableAntigravitySubagentTool: false }),
+      ),
+    )
+
+    runMainControlAgent.mockClear()
+    fireEvent.click(subagentToggle)
+    expect(subagentToggle.checked).toBe(true)
+
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "委派审校第 12 章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ enableAntigravitySubagentTool: true }),
+      ),
+    )
+
+    const approvalCard = await waitFor(() =>
+      screen.getByTestId("main-control-step-approval-call_agy_sub_1"),
+    )
+    expect(approvalCard.textContent).toContain("委派受控 Antigravity 子智能体")
+
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_agy_sub_1"))
+    await waitFor(() =>
+      expect(approveToolCall).toHaveBeenCalledWith("call_agy_sub_1", expect.any(AbortSignal)),
+    )
+  })
 })
+
 
 
 

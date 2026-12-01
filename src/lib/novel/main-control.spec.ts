@@ -8,6 +8,7 @@ import { createDirectory, fileExists, listDirectory, readFile, writeFileAtomic }
 import * as mainControl from "./main-control"
 import {
   DISALLOWED_MAIN_CONTROL_TOOLS,
+  MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES,
   MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
   MAIN_CONTROL_STAGE2_TOOL_MASKS,
   MAIN_CONTROL_SYSTEM_PROMPT,
@@ -1830,6 +1831,130 @@ describe("W3-4 MainControl Opt-in 项目生命周期工具门控", () => {
       },
       mode: "create",
     })
+  })
+
+  it("delegate_antigravity_subagent 默认关闭；enableAntigravitySubagentTool: true 时动态挂载并经 confirm 审批后执行受控委派", async () => {
+    expect(resolveMainControlToolMask("full")).not.toContain("delegate_antigravity_subagent")
+    expect(
+      resolveMainControlToolMask("read_plan", { enableAntigravitySubagentTool: true }),
+    ).toEqual(expect.arrayContaining([...MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES]))
+
+    const runSubagentMock = vi.fn(async () => ({
+      ok: true,
+      role: "reviewer",
+      sandbox: true,
+      workspacePath: "/proj",
+      binaryPath: "agy",
+      status: "SUCCESS",
+      conversationId: "conv-sub-1",
+      response: "未发现设定冲突",
+      error: null,
+      stderrSummary: null,
+      durationSeconds: 1.5,
+      numTurns: 1,
+      usage: null,
+      exitCode: 0,
+    }))
+
+    let capturedDefaultTools: string[] = []
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "检查现状",
+      llmConfig: LLM,
+      intentToolMask: true,
+      deps: {
+        registry: new ToolRegistry(),
+        runner: {
+          run: vi.fn(async (config: AgentConfig) => {
+            capturedDefaultTools = config.tools.map((tool) => tool.name)
+            return { toolCalls: [], roundsUsed: 1, finalText: "ok" }
+          }),
+        } as never,
+      },
+    })
+    expect(capturedDefaultTools).not.toContain("delegate_antigravity_subagent")
+
+    const registry = new ToolRegistry()
+    let capturedOptInTools: string[] = []
+    const runner = {
+      run: vi.fn(async (config: AgentConfig, reg: ToolRegistry, _msgs: AgentMessage[], callbacks: AgentRunCallbacks) => {
+        capturedOptInTools = config.tools.map((tool) => tool.name)
+        const subagentTool = reg.get("delegate_antigravity_subagent")!
+        expect(subagentTool.category).toBe("action")
+        expect(subagentTool.permission).toBe("confirm")
+
+        const args = { task: "审校第 12 章连续性", role: "reviewer" }
+        const preview = await subagentTool.generatePreview!(args)
+        expect(preview).toContain("开启（--sandbox）")
+        expect(runSubagentMock).not.toHaveBeenCalled()
+
+        callbacks.onToolCall({
+          id: "call_agy_subagent_1",
+          name: "delegate_antigravity_subagent",
+          arguments: args,
+        })
+        callbacks.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_agy_subagent_1",
+          name: "delegate_antigravity_subagent",
+          params: args,
+          preview,
+          result: preview,
+          timestamp: 1,
+        })
+        return {
+          toolCalls: [
+            {
+              id: "call_agy_subagent_1",
+              name: "delegate_antigravity_subagent",
+              params: args,
+              result: preview,
+              preview,
+              status: "approval_required" as const,
+              startedAt: 1,
+              finishedAt: 2,
+            },
+          ],
+          roundsUsed: 1,
+          finalText: "等待用户确认委派受控子智能体",
+        }
+      }),
+    }
+
+    const res = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "让受控 Antigravity 子智能体审校第 12 章",
+      llmConfig: LLM,
+      intentToolMask: true,
+      enableAntigravitySubagentTool: true,
+      deps: {
+        runner: runner as never,
+        registry,
+        antigravitySubagentDeps: {
+          isDesktop: () => true,
+          runSubagent: runSubagentMock,
+        },
+      },
+    })
+
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(capturedOptInTools).toContain("delegate_antigravity_subagent")
+    expect(res.steps[0]?.status).toBe("approval_required")
+    expect(runSubagentMock).not.toHaveBeenCalled()
+
+    const outcome = await res.approveToolCall!("call_agy_subagent_1")
+    expect(outcome.ok).toBe(true)
+    expect(runSubagentMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task: "审校第 12 章连续性",
+        role: "reviewer",
+        workspacePath: "/proj",
+        sandbox: true,
+      }),
+    )
+    expect(outcome.step?.result).toContain("未发现设定冲突")
   })
 })
 

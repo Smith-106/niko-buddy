@@ -327,6 +327,7 @@ pub fn run() {
             commands::vectorstore::vector_trigger_idle_compaction,
             commands::claude_cli::claude_cli_detect,
             commands::antigravity_cli::antigravity_cli_detect,
+            commands::antigravity_subagent::antigravity_subagent_run,
             commands::antigravity_acp::antigravity_acp_status,
             commands::antigravity_acp::antigravity_acp_connect,
             commands::antigravity_acp::antigravity_acp_disconnect,
