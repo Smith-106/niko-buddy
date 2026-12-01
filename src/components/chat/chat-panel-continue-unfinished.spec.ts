@@ -95,6 +95,13 @@ vi.mock("@/lib/novel", () => ({
   blockDeepChapterSession: mocks.blockDeepChapterSession,
   pauseDeepChapterSession: mocks.pauseDeepChapterSession,
   createNovelSessionId: mocks.createNovelSessionId,
+  DISMANTLING_DIRECTIVE_MAX_CHARS: 2400,
+  buildEnabledDismantlingDirective: vi.fn(() => ""),
+  loadDismantlingLibrary: vi.fn(async () => ({
+    version: 1,
+    projects: [],
+    selectedProjectId: null,
+  })),
 }))
 
 vi.mock("@/lib/chat/resume", () => ({
@@ -493,6 +500,13 @@ describe("续写：旁路依赖降级", () => {
     const h = makeHarness({ project: PROJECT })
     await runContinueUnfinished(h.ctx)
     expect(h.startStreaming).toHaveBeenCalledWith("conv-1")
+    const calls = mocks.runDeepChapterGeneration.mock.calls
+    const calledInput = calls[calls.length - 1]?.[0] as {
+      dismantlingStructureDirective?: string
+      dismantlingReferenceDirective?: string
+    }
+    expect(calledInput).toMatchObject({ dismantlingStructureDirective: "" })
+    expect(calledInput.dismantlingReferenceDirective).toBeUndefined()
   })
 })
 

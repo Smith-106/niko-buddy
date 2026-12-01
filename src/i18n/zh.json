@@ -4440,7 +4440,41 @@
     "bookshelfBoundCount": "已绑定 {{count}} 项",
     "bindToCharacter": "绑定到小说人物",
     "bindingToCharacter": "绑定中...",
-    "bindTargetLabel": "选择要绑定的小说人物"
+    "bindTargetLabel": "选择要绑定的小说人物",
+    "depth": {
+      "label": "拆书分析深度",
+      "fast": "快速（适合快速扫描）",
+      "standard": "标准（平衡速度与精度）",
+      "deep": "深度（完整细粒度分析）"
+    },
+    "dismantling": {
+      "title": "拆文结构记忆（离线零 Key）",
+      "subtitle": "无需配置 API Key，可直接导入章节文本、提取结构记忆并注入对话与长篇续写。",
+      "noProjectHint": "请先打开一个小说项目后再管理拆文结构记忆。",
+      "defaultTitle": "离线拆文结构",
+      "projectTitleLabel": "拆文作品名称",
+      "projectTitlePlaceholder": "例如：宿命之环结构样本",
+      "sourceTextLabel": "导入原始小说文本",
+      "sourceTextPlaceholder": "粘贴小说章节文本（按「第X章 ...」自动分章写入本地拆文库）...",
+      "importTextButton": "导入拆文章节",
+      "useInChatLabel": "启用结构记忆注入",
+      "analysisMarkdownLabel": "粘贴拆文分析 Markdown",
+      "analysisMarkdownPlaceholder": "粘贴结构分析 Markdown，离线提取节奏/冲突/钩子条目...",
+      "extractFromMarkdownButton": "从分析提取条目",
+      "memoryInputLabel": "新增结构记忆条目",
+      "memoryInputPlaceholder": "输入一条可复用结构节奏（如：开篇三章抛悬念并完成首次反压）",
+      "addMemoryButton": "添加条目",
+      "editMemoryButton": "编辑",
+      "saveMemoryButton": "保存",
+      "cancelEditButton": "取消",
+      "deleteMemoryButton": "删除",
+      "deleteProjectButton": "删除拆文",
+      "emptyProjects": "暂无拆文作品，可导入文本或直接添加结构条目。",
+      "emptyMemories": "当前作品暂无结构记忆条目。",
+      "importedChaptersCount": "已分章导入 {{count}} 章",
+      "directivePreviewLabel": "注入指令预览（{{count}}/{{max}} 字）",
+      "directivePreviewEmpty": "当前未启用任何包含结构记忆的拆文作品。"
+    }
   },
   "directorPanel": {
     "title": "开书导演",

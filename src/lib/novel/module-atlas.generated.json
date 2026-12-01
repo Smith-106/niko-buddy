@@ -85,13 +85,13 @@
  ],
  "stats": {
   "modules": 1116,
-  "reachable": 1023,
-  "unwired": 93,
-  "orphan": 71,
-  "specOnly": 71,
+  "reachable": 1024,
+  "unwired": 92,
+  "orphan": 70,
+  "specOnly": 70,
   "barrelOnly": 0,
-  "edges": 5014,
-  "loc": 339813
+  "edges": 5018,
+  "loc": 340408
  },
  "modules": [
   {
@@ -713,7 +713,7 @@
   {
    "p": "src/components/chat/chat-panel-widgets.tsx",
    "s": 16,
-   "l": 188,
+   "l": 198,
    "r": true,
    "o": false,
    "x": false,
@@ -722,6 +722,7 @@
     5,
     324,
     446,
+    770,
     1096,
     1102,
     1114
@@ -2809,7 +2810,7 @@
   {
    "p": "src/components/novel/book-analysis-input-dialog.tsx",
    "s": 16,
-   "l": 145,
+   "l": 192,
    "r": true,
    "o": false,
    "x": false,
@@ -2819,7 +2820,8 @@
     325,
     326,
     327,
-    467
+    467,
+    770
    ],
    "e": [
     "@tauri-apps/plugin-dialog",
@@ -2831,7 +2833,7 @@
   {
    "p": "src/components/novel/book-analysis-library-layout.tsx",
    "s": 16,
-   "l": 143,
+   "l": 575,
    "r": true,
    "o": false,
    "x": false,
@@ -2933,7 +2935,7 @@
   {
    "p": "src/components/novel/book-analysis-view.tsx",
    "s": 16,
-   "l": 683,
+   "l": 733,
    "r": true,
    "o": false,
    "x": false,
@@ -3796,7 +3798,7 @@
   {
    "p": "src/components/novel/hooks/use-character-recognition.ts",
    "s": 16,
-   "l": 168,
+   "l": 167,
    "r": true,
    "o": false,
    "x": false,
@@ -3819,7 +3821,7 @@
   {
    "p": "src/components/novel/hooks/use-library-operations.ts",
    "s": 16,
-   "l": 406,
+   "l": 407,
    "r": true,
    "o": false,
    "x": false,
@@ -10041,9 +10043,9 @@
    "p": "src/lib/novel/book-analysis/depth-preference.ts",
    "s": 15,
    "l": 62,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     566,
@@ -10380,7 +10382,7 @@
   {
    "p": "src/lib/novel/campaign-runner.ts",
    "s": 6,
-   "l": 1043,
+   "l": 1065,
    "r": true,
    "o": false,
    "x": false,
@@ -10402,6 +10404,7 @@
     685,
     707,
     709,
+    734,
     737,
     759,
     781,
@@ -11816,7 +11819,7 @@
   {
    "p": "src/lib/novel/context-engine-types.ts",
    "s": 5,
-   "l": 370,
+   "l": 374,
    "r": true,
    "o": false,
    "x": false,
@@ -12492,7 +12495,7 @@
   {
    "p": "src/lib/novel/deep-chapter-context-assembly.ts",
    "s": 5,
-   "l": 958,
+   "l": 966,
    "r": true,
    "o": false,
    "x": false,
@@ -12580,7 +12583,7 @@
   {
    "p": "src/lib/novel/deep-chapter-generation.ts",
    "s": 6,
-   "l": 1543,
+   "l": 1544,
    "r": true,
    "o": false,
    "x": false,
@@ -13091,7 +13094,7 @@
   {
    "p": "src/lib/novel/dismantling.ts",
    "s": 15,
-   "l": 395,
+   "l": 415,
    "r": true,
    "o": false,
    "x": false,
@@ -13603,7 +13606,7 @@
   {
    "p": "src/lib/novel/index.ts",
    "s": 18,
-   "l": 1940,
+   "l": 1941,
    "r": true,
    "o": false,
    "x": false,
@@ -13637,6 +13640,7 @@
     548,
     549,
     551,
+    552,
     553,
     554,
     556,

@@ -91,6 +91,7 @@ export interface DeepChapterGenerationInput {
   /** W2-3：外层主控/工具注入的本轮激活写作技能提示词（可选，去重后并入稳定前缀 outlinePrompt）。 */
   skillsPrompt?: string
   goldenThreeChapter?: GoldenThreeChapterRequest
+  dismantlingStructureDirective?: string
   dismantlingReferenceDirective?: string
   /**
    * Wave 3 (v2.5.0): 计划模式预填快照（可选，additive）。

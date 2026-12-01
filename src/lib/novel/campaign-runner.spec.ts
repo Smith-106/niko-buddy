@@ -56,9 +56,26 @@ const mocks = vi.hoisted(() => ({
   getChapterVolumes: vi.fn(),
 }))
 
+const dismantlingMocks = vi.hoisted(() => ({
+  loadDismantlingLibraryOverride: null as null | ((projectPath: string) => Promise<never>),
+}))
+
 vi.mock("./deep-chapter-generation", () => ({
   runDeepChapterGeneration: mocks.runDeepChapterGeneration,
 }))
+
+vi.mock("./dismantling", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./dismantling")>()
+  return {
+    ...actual,
+    loadDismantlingLibrary: async (projectPath: string) => {
+      if (dismantlingMocks.loadDismantlingLibraryOverride) {
+        return dismantlingMocks.loadDismantlingLibraryOverride(projectPath)
+      }
+      return actual.loadDismantlingLibrary(projectPath)
+    },
+  }
+})
 
 vi.mock("@/commands/fs", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/commands/fs")>(),
@@ -2208,5 +2225,118 @@ describe("campaign-runner 覆盖率增补第二轮：绑定无视点回退", () 
     expect(mocks.commitAcceptedDeepChapterDraft).toHaveBeenCalledTimes(1)
     expect(mocks.markExternalDraftAcceptedInStatus).toHaveBeenCalledTimes(1)
     expect(mocks.files.get(report.results[0].draftPath!)?.toString("utf8")).toContain("status: saved")
+  })
+
+  it("拆文结构记忆独立通过 dismantlingStructureDirective 注入，不与前序连贯性承接互相覆盖，加载异常时非致命降级", async () => {
+    mocks.files.set(
+      "/mock/project/.niko-buddy/dismantling/library.json",
+      Buffer.from(
+        JSON.stringify({
+          version: 1,
+          selectedProjectId: "d1",
+          projects: [
+            {
+              id: "d1",
+              title: "拆文范本A",
+              createdAt: 1,
+              updatedAt: 1,
+              chapters: [],
+              analyses: [],
+              structureMemory: ["开篇三章抛悬念并完成首次反压"],
+              useInChat: true,
+            },
+          ],
+        }),
+        "utf8",
+      ),
+    )
+
+    const cleanGates = buildDecisionGates([], 0)
+    mocks.runDeepChapterGeneration
+      .mockResolvedValueOnce({
+        finalContent: "第一章承接源正文",
+        taskBrief: "b1",
+        draftContent: "d1",
+        reviewResults: [],
+        revised: false,
+        decisionGates: cleanGates,
+        finalConsistencyReviewed: true,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+      })
+      .mockResolvedValueOnce({
+        finalContent: "第二章正文",
+        taskBrief: "b2",
+        draftContent: "d2",
+        reviewResults: [],
+        revised: false,
+        decisionGates: cleanGates,
+        finalConsistencyReviewed: true,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+      })
+
+    await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 2,
+      llmConfig: mockLlmConfig,
+      cruiseMode: false,
+      buildChapterRequest: async (ch) => `写第${ch}章`,
+    })
+
+    const ch1Input = mocks.runDeepChapterGeneration.mock.calls[0]?.[0] as {
+      dismantlingStructureDirective?: string
+      dismantlingReferenceDirective?: string
+    }
+    expect(ch1Input.dismantlingStructureDirective).toContain("当前用户选择参考拆文作品：拆文范本A")
+    expect(ch1Input.dismantlingStructureDirective).toContain("开篇三章抛悬念并完成首次反压")
+    expect(ch1Input.dismantlingReferenceDirective).toBeUndefined()
+
+    const ch2Input = mocks.runDeepChapterGeneration.mock.calls[1]?.[0] as {
+      dismantlingStructureDirective?: string
+      dismantlingReferenceDirective?: string
+    }
+    expect(ch2Input.dismantlingStructureDirective).toContain("开篇三章抛悬念并完成首次反压")
+    expect(ch2Input.dismantlingReferenceDirective).toContain("【前序连贯性前情承接】")
+    expect(ch2Input.dismantlingReferenceDirective).toContain("第一章承接源正文")
+
+    dismantlingMocks.loadDismantlingLibraryOverride = async () => {
+      throw new Error("dismantling read boom")
+    }
+    try {
+      mocks.runDeepChapterGeneration.mockResolvedValueOnce({
+        finalContent: "第三章正文",
+        taskBrief: "b3",
+        draftContent: "d3",
+        reviewResults: [],
+        revised: false,
+        decisionGates: cleanGates,
+        finalConsistencyReviewed: true,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+      })
+      const fallbackReport = await runAutonomousDraftCampaign({
+        projectPath: "/mock/project",
+        startChapter: 3,
+        chapterCount: 1,
+        llmConfig: mockLlmConfig,
+        cruiseMode: false,
+        buildChapterRequest: async () => "写第3章",
+      })
+      expect(fallbackReport.results[0].status).toBe("ready")
+      const ch3Input = mocks.runDeepChapterGeneration.mock.calls[2]?.[0] as {
+        dismantlingStructureDirective?: string
+      }
+      expect(ch3Input.dismantlingStructureDirective).toBeUndefined()
+    } finally {
+      dismantlingMocks.loadDismantlingLibraryOverride = null
+    }
   })
 })

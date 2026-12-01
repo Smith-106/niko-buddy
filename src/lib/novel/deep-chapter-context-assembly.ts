@@ -320,6 +320,14 @@ export async function assembleContext(
     resolvedWritingSkills.usedTokens,
     32000,
   )
+  const dismantlingDirectives: string[] = []
+  for (const candidate of [input.dismantlingStructureDirective, input.dismantlingReferenceDirective]) {
+    const trimmed = candidate ? candidate.trim() : ""
+    if (trimmed && !dismantlingDirectives.includes(trimmed)) {
+      dismantlingDirectives.push(trimmed)
+    }
+  }
+
   const contextPrompt = [
     previousChaptersAnalysis ? `## 前情分析\n\n${previousChaptersAnalysis}` : "",
     deps.contextPackToPrompt(contextPack, effectiveContextBudget, {
@@ -333,7 +341,7 @@ export async function assembleContext(
     }),
     communitySummaryInjection ? `## 相关社区摘要\n\n${communitySummaryInjection}` : "",
     skillHookFragments,
-    input.dismantlingReferenceDirective,
+    ...dismantlingDirectives,
   ].filter(Boolean).join("\n\n")
 
   // 稳定上下文前缀：与任务书/初稿/扩写/返修/去AI味各阶段提示词开头逐字节一致。

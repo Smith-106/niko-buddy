@@ -54,6 +54,11 @@ import {
   enrichWithEventPool,
 } from "./chapter-request-builder"
 import { listBindableNovelCharacters } from "./bindable-characters"
+import {
+  DISMANTLING_DIRECTIVE_MAX_CHARS,
+  buildEnabledDismantlingDirective,
+  loadDismantlingLibrary,
+} from "./dismantling"
 import { loadBinding } from "./story-simulation/framework-binding"
 import {
   runDeepChapterGeneration,
@@ -446,10 +451,26 @@ export async function runAutonomousDraftCampaign(
       }
     }
 
-    // 若有前序沙箱草稿，注入连续性承接指令
+    // 若有前序沙箱草稿，注入连续性承接指令（保持与拆文结构指令解耦，防止互相覆盖）
     let dismantlingDirective: string | undefined
     if (previousDraftSummary) {
       dismantlingDirective = `【前序连贯性前情承接】上一章正文概要/选段：\n${previousDraftSummary.slice(0, 1500)}`
+    }
+
+    let dismantlingStructureDirective: string | undefined
+    try {
+      const dismantlingLibrary = await loadDismantlingLibrary(pp)
+      const builtDirective = buildEnabledDismantlingDirective(
+        dismantlingLibrary,
+        DISMANTLING_DIRECTIVE_MAX_CHARS,
+      )
+      if (builtDirective) {
+        dismantlingStructureDirective = builtDirective
+      }
+    } catch (dismantlingErr) {
+      logger.warn("campaign-runner", "loadDismantlingLibrary failed (non-fatal)", {
+        error: toErrorMessage(dismantlingErr),
+      })
     }
 
     // F3：本章是否已用仲裁 revisedBrief 重跑过（单章最多重跑一次，第二次仍失败则 paused）
@@ -466,6 +487,7 @@ export async function runAutonomousDraftCampaign(
           ...(effectiveGenre ? { genre: effectiveGenre } : {}),
           llmConfig,
           novelConfig,
+          dismantlingStructureDirective,
           dismantlingReferenceDirective: dismantlingDirective,
         },
         {

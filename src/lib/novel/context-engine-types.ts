@@ -228,6 +228,10 @@ export interface ContextPack {
    */
   kbReferences?: import("./search-adapter").KbReferenceEntry[]
   /**
+   * 拆文结构参考指令（仅作外部写法参照注入字段预留；主拼装链仍由调用方显式注入）。
+   */
+  dismantlingReference?: string
+  /**
    * Phase 1-3 可观测性快照（纯只读诊断，不渲染进 prompt，供 ContextPackReplayPanel 透出）。
    */
   runtimeDiagnostics?: ContextPackRuntimeDiagnostics

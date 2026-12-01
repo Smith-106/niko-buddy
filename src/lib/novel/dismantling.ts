@@ -392,3 +392,23 @@ export function buildDismantlingReferenceDirective(input: {
     ...input.structureMemory.map((item) => `- ${item}`),
   ].join("\n")
 }
+
+export const DISMANTLING_DIRECTIVE_MAX_CHARS = 2400
+
+export function buildEnabledDismantlingDirective(
+  library: DismantlingLibrary,
+  maxChars = DISMANTLING_DIRECTIVE_MAX_CHARS,
+): string {
+  if (maxChars <= 0) return ""
+  const sections = library.projects
+    .filter((project) => project.useInChat && project.structureMemory.length > 0)
+    .map((project) =>
+      buildDismantlingReferenceDirective({
+        title: project.title,
+        structureMemory: project.structureMemory,
+      }),
+    )
+  if (sections.length === 0) return ""
+  const joined = sections.join("\n\n")
+  return joined.length > maxChars ? joined.slice(0, maxChars) : joined
+}

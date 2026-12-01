@@ -334,4 +334,21 @@ describe("多模型共识开关（模型组判空）", () => {
     await runDeepChapterSend(ctx)
     expect(mocks.runDeepChapterGeneration).toHaveBeenCalled()
   })
+
+  it("将 dismantlingDirective 经由 dismantlingStructureDirective 透传给深章生成（不占用前情承接槽位）", async () => {
+    mocks.runDeepChapterGeneration.mockClear()
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(deepGenResult())
+    const { ctx } = makeCtx({ dismantlingDirective: "## 参考拆文结构\n- 结尾留强钩子" })
+
+    await runDeepChapterSend(ctx)
+
+    const calledInput = mocks.runDeepChapterGeneration.mock.calls[0]?.[0] as {
+      dismantlingStructureDirective?: string
+      dismantlingReferenceDirective?: string
+    }
+    expect(calledInput).toMatchObject({
+      dismantlingStructureDirective: "## 参考拆文结构\n- 结尾留强钩子",
+    })
+    expect(calledInput.dismantlingReferenceDirective).toBeUndefined()
+  })
 })

@@ -4440,7 +4440,41 @@
     "bookshelfBoundCount": "{{count}} bound",
     "bindToCharacter": "Bind to Novel Character",
     "bindingToCharacter": "Binding...",
-    "bindTargetLabel": "Select novel character to bind"
+    "bindTargetLabel": "Select novel character to bind",
+    "depth": {
+      "label": "Analysis Depth",
+      "fast": "Fast (quick scan)",
+      "standard": "Standard (balanced)",
+      "deep": "Deep (full granularity)"
+    },
+    "dismantling": {
+      "title": "Dismantling Structure Memory (Offline Zero-Key)",
+      "subtitle": "Import chapter text, extract structure memory, and inject it into chat/drafting without an API key.",
+      "noProjectHint": "Open a novel project first to manage dismantling structure memory.",
+      "defaultTitle": "Offline Structure Reference",
+      "projectTitleLabel": "Reference Title",
+      "projectTitlePlaceholder": "e.g. Structure Sample",
+      "sourceTextLabel": "Import Raw Novel Text",
+      "sourceTextPlaceholder": "Paste novel chapter text (auto-splits chapters into local dismantling library)...",
+      "importTextButton": "Import Chapters",
+      "useInChatLabel": "Inject into Writing Prompts",
+      "analysisMarkdownLabel": "Paste Analysis Markdown",
+      "analysisMarkdownPlaceholder": "Paste structure analysis Markdown to extract rhythm/conflict/hook entries offline...",
+      "extractFromMarkdownButton": "Extract Entries",
+      "memoryInputLabel": "New Structure Memory Entry",
+      "memoryInputPlaceholder": "Enter a reusable structural beat (e.g. three-chapter hook & reversal)",
+      "addMemoryButton": "Add Entry",
+      "editMemoryButton": "Edit",
+      "saveMemoryButton": "Save",
+      "cancelEditButton": "Cancel",
+      "deleteMemoryButton": "Delete",
+      "deleteProjectButton": "Delete Project",
+      "emptyProjects": "No dismantling projects yet. Import text or add structure entries below.",
+      "emptyMemories": "No structure memory entries for this project yet.",
+      "importedChaptersCount": "Imported {{count}} chapters",
+      "directivePreviewLabel": "Injected Directive Preview ({{count}}/{{max}} chars)",
+      "directivePreviewEmpty": "No dismantling project with structure memory is currently enabled."
+    }
   },
   "directorPanel": {
     "title": "Book Director",

@@ -314,6 +314,58 @@ describe("assembleContext", () => {
     expect(out.contextPrompt).toContain("CTX正文")
   })
 
+  it("拆文结构记忆与前序连贯性承接并存注入，且完全相同的指令会自动去重，空白忽略", async () => {
+    const { callbacks } = makeCallbacks()
+    const structureDirective = "## 参考拆文结构\n当前用户选择参考拆文作品：样板书\n- 三章反转节奏"
+    const continuityDirective = "【前序连贯性前情承接】上一章正文概要/选段：\n第1章尾段冲突升级"
+
+    const outCoexist = await assembleContext(
+      makeDeps(makeStreamChat("x")),
+      {
+        ...makeInput(makeNovelConfig()),
+        dismantlingStructureDirective: structureDirective,
+        dismantlingReferenceDirective: continuityDirective,
+      },
+      callbacks,
+      undefined,
+      undefined,
+      "",
+      async () => null,
+    )
+    expect(outCoexist.contextPrompt).toContain(structureDirective)
+    expect(outCoexist.contextPrompt).toContain(continuityDirective)
+
+    const outDedup = await assembleContext(
+      makeDeps(makeStreamChat("x")),
+      {
+        ...makeInput(makeNovelConfig()),
+        dismantlingStructureDirective: `  ${structureDirective}  `,
+        dismantlingReferenceDirective: structureDirective,
+      },
+      callbacks,
+      undefined,
+      undefined,
+      "",
+      async () => null,
+    )
+    expect(outDedup.contextPrompt.split(structureDirective).length - 1).toBe(1)
+
+    const outBlank = await assembleContext(
+      makeDeps(makeStreamChat("x")),
+      {
+        ...makeInput(makeNovelConfig()),
+        dismantlingStructureDirective: "   ",
+        dismantlingReferenceDirective: undefined,
+      },
+      callbacks,
+      undefined,
+      undefined,
+      "",
+      async () => null,
+    )
+    expect(outBlank.contextPrompt).toContain("CTX正文")
+  })
+
   it("前情分析与社区摘要拼入上下文", async () => {
     const { generateCommunitySummariesForChapter } = await import("./community-summary")
     vi.mocked(generateCommunitySummariesForChapter).mockResolvedValueOnce("COMM摘要")

@@ -9,7 +9,8 @@ import * as jestDomMatchers from "@testing-library/jest-dom/matchers"
 import { cleanup } from "@testing-library/react"
 import { act, fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import { BookAnalysisView } from "./book-analysis-view"
-import type { BookAnalysisConfig, BookAnalysisMetadata, BookAnalysisProgress, BookAnalysisResult, RecognizedCharacter, SplitChaptersResult } from "@/lib/novel"
+import { loadDepthPreference, saveDepthPreference } from "@/lib/novel"
+import type { AnalysisDepth, BookAnalysisConfig, BookAnalysisMetadata, BookAnalysisProgress, BookAnalysisResult, DismantlingLibrary, RecognizedCharacter, SplitChaptersResult } from "@/lib/novel"
 import type { ChapterSelectionData, UseCharacterExtractionParams } from "./hooks/use-character-extraction"
 
 expect.extend(jestDomMatchers)
@@ -224,6 +225,24 @@ vi.mock("@/lib/novel/book-analysis/analysis-engine", async (importOriginal) => {
   }
 })
 
+const dismantlingMocks = vi.hoisted(() => ({
+  loadDismantlingLibrary: vi.fn<(projectPath: string) => Promise<DismantlingLibrary>>(async () => ({
+    version: 1,
+    projects: [],
+    selectedProjectId: null,
+  })),
+  saveDismantlingLibrary: vi.fn<(projectPath: string, library: DismantlingLibrary) => Promise<void>>(async () => {}),
+}))
+
+vi.mock("@/lib/novel/dismantling", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/dismantling")>()
+  return {
+    ...actual,
+    loadDismantlingLibrary: dismantlingMocks.loadDismantlingLibrary,
+    saveDismantlingLibrary: dismantlingMocks.saveDismantlingLibrary,
+  }
+})
+
 vi.mock("./hooks/use-library-operations", () => ({
   useLibraryOperations: mocks.useLibraryOperations,
 }))
@@ -254,6 +273,31 @@ vi.mock("./book-analysis-library-layout", () => ({
       <button data-testid="layout-extract-style" onClick={() => (props.onExtractStyle as () => void)()}>extract-style</button>
       <button data-testid="layout-toggle-style" onClick={() => (props.onToggleStyle as () => void)()}>toggle-style</button>
       <button data-testid="layout-add-skill" onClick={() => (props.onAddSelectedSkillsToSoul as (id: string) => void)("skill-1")}>add-skill</button>
+      <span data-testid="layout-dismantling-open">{String(props.dismantlingProjectOpen)}</span>
+      <span data-testid="layout-dismantling-count">{String((props.dismantlingLibrary as DismantlingLibrary | undefined)?.projects.length ?? 0)}</span>
+      <button
+        data-testid="layout-dismantling-save"
+        onClick={() =>
+          void (props.onSaveDismantlingLibrary as ((next: DismantlingLibrary) => Promise<void> | void) | undefined)?.({
+            version: 1,
+            selectedProjectId: "d1",
+            projects: [
+              {
+                id: "d1",
+                title: "结构记忆样板",
+                createdAt: 1,
+                updatedAt: 2,
+                chapters: [],
+                analyses: [],
+                structureMemory: ["开篇三章抛悬念"],
+                useInChat: true,
+              },
+            ],
+          })
+        }
+      >
+        save-dismantling
+      </button>
       <button data-testid="layout-bind-char" onClick={() => (props.onBindCharacter as ((id: string, target?: string) => void) | undefined)?.("char-1", "主角甲")}>bind-char</button>
       <button data-testid="layout-reextract" onClick={() => (props.onReextractCharacters as () => void)()}>reextract</button>
     </div>
@@ -274,6 +318,18 @@ vi.mock("./book-analysis-input-dialog", () => ({
         }
       >
         submit
+      </button>
+      <button
+        data-testid="dialog-submit-deep"
+        onClick={() =>
+          (props.onSubmit as (c: { sourceType: "file"; sourcePath: string; depth?: AnalysisDepth }) => void)({
+            sourceType: "file",
+            sourcePath: "/tmp/book.txt",
+            depth: "deep",
+          })
+        }
+      >
+        submit-deep
       </button>
       <button data-testid="dialog-close" onClick={() => (props.onOpenChange as (o: boolean) => void)(false)}>close</button>
     </div>
@@ -298,6 +354,9 @@ vi.mock("./chapter-selection-panel", () => ({
       <span data-testid="panel-has-extracted">{String(props.hasExtractedCharacters)}</span>
       <span data-testid="panel-progress">{String(JSON.stringify(props.extractionProgress))}</span>
       <span data-testid="panel-status">{String(props.recognitionStatus)}</span>
+      <span data-testid="panel-depth">
+        {String(mocks.useCharacterExtraction.mock.calls[mocks.useCharacterExtraction.mock.calls.length - 1]?.[0]?.chapterSelectionData?.depth)}
+      </span>
       <button data-testid="panel-cancel" onClick={() => (props.onCancel as () => void)()}>cancel</button>
       <button data-testid="panel-background" onClick={() => (props.onBackground as () => void)()}>background</button>
       <button
@@ -405,6 +464,13 @@ async function clickAndFlush(testId: string): Promise<void> {
 describe("BookAnalysisView 渲染覆盖", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.clear()
+    dismantlingMocks.loadDismantlingLibrary.mockResolvedValue({
+      version: 1,
+      projects: [],
+      selectedProjectId: null,
+    })
+    dismantlingMocks.saveDismantlingLibrary.mockResolvedValue(undefined)
     mocks.baState.tasks = []
     mocks.baState.selectedLibraryBookId = null
     mocks.baState.pendingRecognitionTaskId = null
@@ -1003,6 +1069,108 @@ describe("BookAnalysisView 渲染覆盖", () => {
     expect(screen.getByTestId("layout-bindable-count")).toHaveTextContent("1")
     await clickAndFlush("layout-bind-char")
     expect(mocks.handleLibraryBindCharacter).toHaveBeenCalledWith("char-1", "主角甲")
+  })
+
+  it("TASK-W4-02：分析深度偏好在提交、pendingRecognition 回填及加载已提取角色时保持同步", async () => {
+    mocks.wikiState.project = PROJECT
+    mocks.baState.tasks = [makeTask()]
+    mocks.libraryBooks.push(makeBook({ recognizedCharacters: [RC_A] }))
+    mockAnalysisSuccess()
+
+    saveDepthPreference("fast")
+    const { unmount } = render(<BookAnalysisView />)
+    await flushAsync()
+
+    // 1) 未显式传 depth 时从 depth-preference 读取 "fast"
+    await clickAndFlush("dialog-submit")
+    await waitFor(() => expect(screen.getByTestId("chapter-panel")).toBeTruthy())
+    expect(screen.getByTestId("panel-depth")).toHaveTextContent("fast")
+
+    // 2) 显式提交 depth="deep" 时落盘 saveDepthPreference 且保持到加载已提取角色
+    await clickAndFlush("dialog-submit-deep")
+    await waitFor(() => expect(screen.getByTestId("panel-depth")).toHaveTextContent("deep"))
+    expect(loadDepthPreference()).toBe("deep")
+    await clickAndFlush("panel-load")
+    expect(screen.getByTestId("panel-depth")).toHaveTextContent("deep")
+    unmount()
+
+    // 3) pendingRecognitionTaskId 恢复面板在有偏好/无偏好时均正确回填深度
+    mocks.baState.pendingRecognitionTaskId = "task-1"
+    render(<BookAnalysisView />)
+    await waitFor(() => expect(screen.getByTestId("chapter-panel")).toBeTruthy())
+    expect(screen.getByTestId("panel-depth")).toHaveTextContent("deep")
+  })
+
+  it("TASK-W4-02：拆文结构记忆在项目打开/关闭/卸载/保存成功与异常时正确处理", async () => {
+    // 1) 无项目打开时保存早退，且加载后计数为 0
+    const { rerender, unmount } = render(<BookAnalysisView />)
+    await flushAsync()
+    expect(screen.getByTestId("layout-dismantling-open")).toHaveTextContent("false")
+    await clickAndFlush("layout-dismantling-save")
+    expect(dismantlingMocks.saveDismantlingLibrary).not.toHaveBeenCalled()
+
+    // 2) 打开项目加载既有拆文库，并支持保存成功与 Error/非Error 保存失败提示
+    mocks.wikiState.project = PROJECT
+    dismantlingMocks.loadDismantlingLibrary.mockResolvedValueOnce({
+      version: 1,
+      selectedProjectId: "loaded-1",
+      projects: [
+        {
+          id: "loaded-1",
+          title: "已加载拆文",
+          createdAt: 1,
+          updatedAt: 1,
+          chapters: [],
+          analyses: [],
+          structureMemory: ["既定结构条目"],
+          useInChat: true,
+        },
+      ],
+    })
+    rerender(<BookAnalysisView />)
+    await flushAsync()
+    expect(screen.getByTestId("layout-dismantling-open")).toHaveTextContent("true")
+    expect(screen.getByTestId("layout-dismantling-count")).toHaveTextContent("1")
+
+    await clickAndFlush("layout-dismantling-save")
+    expect(dismantlingMocks.saveDismantlingLibrary).toHaveBeenCalledWith(
+      "/p/x",
+      expect.objectContaining({ selectedProjectId: "d1" }),
+    )
+
+    dismantlingMocks.saveDismantlingLibrary.mockRejectedValueOnce(new Error("disk full"))
+    await clickAndFlush("layout-dismantling-save")
+    expect(mocks.toastError).toHaveBeenCalledWith("保存拆文结构记忆失败: disk full")
+
+    dismantlingMocks.saveDismantlingLibrary.mockRejectedValueOnce("string-save-err")
+    await clickAndFlush("layout-dismantling-save")
+    expect(mocks.toastError).toHaveBeenCalledWith("保存拆文结构记忆失败: string-save-err")
+
+    // 3) 切换项目加载失败时静默降级日志输出
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    dismantlingMocks.loadDismantlingLibrary.mockRejectedValueOnce(new Error("load boom"))
+    mocks.wikiState.project = { id: "p2", name: "P2", path: "/p/y" }
+    rerender(<BookAnalysisView />)
+    await flushAsync()
+    expect(errorSpy).toHaveBeenCalledWith(
+      "[BookAnalysisView] loadDismantlingLibrary failed:",
+      expect.any(Error),
+    )
+    errorSpy.mockRestore()
+    unmount()
+
+    // 4) 组件在 loadDismantlingLibrary 完成前卸载，不更新状态（active = false）
+    let resolvePending!: (lib: DismantlingLibrary) => void
+    dismantlingMocks.loadDismantlingLibrary.mockReturnValueOnce(
+      new Promise<DismantlingLibrary>((resolve) => {
+        resolvePending = resolve
+      }),
+    )
+    mocks.wikiState.project = { id: "p3", name: "P3", path: "/p/z" }
+    const mounted = render(<BookAnalysisView />)
+    mounted.unmount()
+    resolvePending({ version: 1, projects: [], selectedProjectId: null })
+    await flushAsync()
   })
 })
 

@@ -7,6 +7,11 @@ import { formatOperationError } from "@/lib/format-operation-error"
 import { getConversationTabTitle, sortConversationsByUpdatedAt } from "@/lib/workspace-layout"
 import { useChatStore, type DisplayMessage } from "@/stores/chat-store"
 import { useWikiStore } from "@/stores/wiki-store"
+import {
+  DISMANTLING_DIRECTIVE_MAX_CHARS,
+  buildEnabledDismantlingDirective,
+  loadDismantlingLibrary,
+} from "@/lib/novel"
 
 export function formatDate(timestamp: number): string {
   const d = new Date(timestamp)
@@ -26,8 +31,13 @@ export function findPreviousUserRequest(messages: DisplayMessage[], assistantMes
 }
 
 export async function loadEnabledDismantlingDirective(projectPath: string): Promise<string> {
-  void projectPath
-  return ""
+  if (!projectPath.trim()) return ""
+  try {
+    const library = await loadDismantlingLibrary(projectPath)
+    return buildEnabledDismantlingDirective(library, DISMANTLING_DIRECTIVE_MAX_CHARS)
+  } catch {
+    return ""
+  }
 }
 
 export function ConversationTabs({ onAbortStream }: { onAbortStream: (convId: string) => void }) {

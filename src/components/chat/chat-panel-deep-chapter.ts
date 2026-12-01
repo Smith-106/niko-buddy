@@ -140,7 +140,7 @@ export async function runDeepChapterSend(ctx: ChatDeepChapterContext): Promise<v
         userRequest: text,
         chapterNumber: effectiveTaskRoute?.chapterNumber,
         goldenThreeChapter: goldenThreeChapter?.enabled ? goldenThreeChapter : undefined,
-        dismantlingReferenceDirective: dismantlingDirective,
+        dismantlingStructureDirective: dismantlingDirective,
         llmConfig: effectiveChatLlmConfig,
         novelConfig,
         // 55 号设计 W1-1 (54⑧ 收尾): 题材透传 (undefined → 生成链零行为变更)。
