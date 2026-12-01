@@ -2529,6 +2529,22 @@ async function main() {
         15000,
         100,
       )
+      if (viewId === "backupExport") {
+        await waitUntil(
+          () =>
+            ui.evalJs(`
+              const eb = (${ERROR_BOUNDARY_DETECT_EXPR})(document);
+              if (eb?.triggered) return true;
+              const panel = document.querySelector('[data-testid="cloud-backup-panel"]');
+              if (!panel) return false;
+              const sched = panel.querySelector('[data-testid="cloud-backup-schedule"]');
+              return sched?.getAttribute("data-schedule-loaded") === "true";
+            `),
+          'view "backupExport" CloudBackupPanel async refresh settled',
+          15000,
+          100,
+        )
+      }
       await assertViewHealthy(ui, viewId)
     }
 

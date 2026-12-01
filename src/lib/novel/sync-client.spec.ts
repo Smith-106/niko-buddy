@@ -639,4 +639,93 @@ describe("G2a 调度与配置读回", () => {
       skipReason: "disabled",
     })
   })
+
+  it("Rust Option::None 序列化为 JSON null 时统一归一为 undefined（W4.9 回归）", async () => {
+    vi.mocked(invoke).mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "sync_status":
+          return {
+            configured: false,
+            enabled: false,
+            endpoint: "",
+            root: "",
+            credential_ref: "",
+            credential_available: false,
+            journal_entries: 0,
+            last_direction: null,
+            last_manifest_id: null,
+            last_revision: null,
+          }
+        case "sync_pull":
+          return {
+            manifest_id: "m-null",
+            remote_revision: 1,
+            decision: "unchanged",
+            snapshot_dir: null,
+            conflict_path: null,
+            message: "unchanged",
+          }
+        case "sync_scheduler_status":
+          return {
+            running: false,
+            project_path: null,
+            interval_minutes: 15,
+            sync_enabled: false,
+            last_run_at: null,
+            next_run_at: null,
+            last_outcome: null,
+          }
+        case "sync_now":
+          return {
+            ran: true,
+            skip_reason: null,
+            manifest_id: "m-null",
+            revision: 1,
+            decision: "apply",
+            message: "ok",
+          }
+        case "sync_config_read":
+          return {
+            endpoint: "https://dav.example.com",
+            root: "backups",
+            credential_ref: "nb:webdav:p",
+            enabled: false,
+            github: null,
+            local: null,
+            schedule: null,
+          }
+        default:
+          throw new Error(`unexpected ${cmd}`)
+      }
+    })
+
+    const status = await cloudBackupStatus("C:/proj")
+    expect(status.lastDirection).toBeUndefined()
+    expect(status.lastManifestId).toBeUndefined()
+    expect(status.lastRevision).toBeUndefined()
+
+    const pulled = await pullCloudBackup("C:/proj", "m-null", "dev-1")
+    expect(pulled.snapshotDir).toBeUndefined()
+    expect(pulled.conflictPath).toBeUndefined()
+
+    const scheduler = await readSyncSchedulerStatus()
+    expect(scheduler.projectPath).toBeUndefined()
+    expect(scheduler.lastRunAt).toBeUndefined()
+    expect(scheduler.nextRunAt).toBeUndefined()
+    expect(scheduler.lastOutcome).toBeUndefined()
+
+    const tick = await runSyncNow("C:/proj", "dev-1")
+    expect(tick.skipReason).toBeUndefined()
+
+    const cfg = await readCloudBackupConfig("C:/proj")
+    expect(cfg).toEqual({
+      endpoint: "https://dav.example.com",
+      root: "backups",
+      credentialRef: "nb:webdav:p",
+      enabled: false,
+      localPath: undefined,
+      github: undefined,
+      schedule: undefined,
+    })
+  })
 })

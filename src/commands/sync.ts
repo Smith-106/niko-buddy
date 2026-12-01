@@ -79,17 +79,17 @@ export interface RawSyncConfig {
   /** **全局**同步开关（`sync_enabled`）：关闭时调度器与一切自动触发全停。 */
   enabled: boolean
   /** G1：仅当 `endpoint === GITHUB_SYNC_ENDPOINT` 时必填；其他传输省略。 */
-  github?: GitHubConfig
+  github?: GitHubConfig | null
   /** G2a：仅当 `endpoint === LOCAL_SYNC_ENDPOINT` 时必填；其他传输省略。 */
-  local?: LocalFolderConfig
+  local?: LocalFolderConfig | null
   /** G2a：后台调度间隔；省略时 Rust 侧按默认档（15 分钟）。 */
-  schedule?: SyncSchedule
+  schedule?: SyncSchedule | null
 }
 export interface RawSyncTestResult { ok: boolean; endpoint: string; root: string; credential_available: boolean; reachable: boolean; object_count: number; message: string }
-export interface RawSyncStatus { configured: boolean; enabled: boolean; endpoint: string; root: string; credential_ref: string; credential_available: boolean; journal_entries: number; last_direction?: string; last_manifest_id?: string; last_revision?: number }
+export interface RawSyncStatus { configured: boolean; enabled: boolean; endpoint: string; root: string; credential_ref: string; credential_available: boolean; journal_entries: number; last_direction?: string | null; last_manifest_id?: string | null; last_revision?: number | null }
 export interface RawSyncPushResult { manifest_id: string; revision: number; content_hash: string; block_count: number; total_bytes: number; remote_prefix: string; /** 内容未变 → 未产生新版本（老后端不返回该字段）。 */ unchanged?: boolean }
-export interface RawSyncPullResult { manifest_id: string; remote_revision: number; decision: "apply" | "unchanged" | "refuse_stale" | "keep_both"; snapshot_dir?: string; conflict_path?: string; message: string }
-export interface RawSyncConflict { name: string; path: string; size: number; default_resolution?: "keep_both" }
+export interface RawSyncPullResult { manifest_id: string; remote_revision: number; decision: "apply" | "unchanged" | "refuse_stale" | "keep_both"; snapshot_dir?: string | null; conflict_path?: string | null; message: string }
+export interface RawSyncConflict { name: string; path: string; size: number; default_resolution?: "keep_both" | null }
 
 // ── G2b：批次明细 + 逐项裁决 ────────────────────────────────────────────────
 
@@ -111,10 +111,10 @@ export interface RawSyncBatchItem {
   direction: string
   status: string
   duration_ms: number
-  error?: string
-  decision?: string
-  actor?: string
-  decided_at?: string
+  error?: string | null
+  decision?: string | null
+  actor?: string | null
+  decided_at?: string | null
   /** 是否可逐项三选一（无 base / 缺侧恒 false）。 */
   pickable: boolean
   base_available: boolean
@@ -132,15 +132,15 @@ export interface RawSyncBatch {
   ts: string
   content_hash: string
   /** G2b 基线指针；老批次缺字段 → undefined（无 base，不迁移）。 */
-  base_rev?: number
-  base_content_hash?: string
+  base_rev?: number | null
+  base_content_hash?: string | null
   base_available: boolean
   status: string
   duration_ms: number
-  error?: string
-  mine_root?: string
-  theirs_root?: string
-  base_root?: string
+  error?: string | null
+  mine_root?: string | null
+  theirs_root?: string | null
+  base_root?: string | null
   items: RawSyncBatchItem[]
 }
 
@@ -155,8 +155,8 @@ export interface RawSyncItemDecisionResult {
   path: string
   decision: string
   status: string
-  output_path?: string
-  error?: string
+  output_path?: string | null
+  error?: string | null
 }
 
 /** 该配置是否选择了 GitHub 私有仓传输目标（G1）。 */
@@ -195,7 +195,7 @@ export function syncEnabled(config: Pick<RawSyncConfig, "enabled">): boolean {
  */
 export interface RawSyncTickResult {
   ran: boolean
-  skip_reason?: string
+  skip_reason?: string | null
   manifest_id: string
   revision: number
   decision: string
@@ -205,13 +205,13 @@ export interface RawSyncTickResult {
 /** 调度器状态（与 Rust `SyncSchedulerStatus` 同构）。 */
 export interface RawSyncSchedulerStatus {
   running: boolean
-  project_path?: string
+  project_path?: string | null
   interval_minutes: number
   /** 全局开关（`sync_enabled`）的当前值；关闭时调度器已自行停机。 */
   sync_enabled: boolean
-  last_run_at?: string
-  next_run_at?: string
-  last_outcome?: string
+  last_run_at?: string | null
+  next_run_at?: string | null
+  last_outcome?: string | null
 }
 
 export async function syncConfigureCommand(projectPath: string, config: RawSyncConfig): Promise<void> {

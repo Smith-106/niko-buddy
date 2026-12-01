@@ -33,7 +33,12 @@ import {
   syncTestCommand,
   type GitHubConfig,
   type RawSyncConfig,
+  type RawSyncConflict,
+  type RawSyncPullResult,
+  type RawSyncPushResult,
   type RawSyncSchedulerStatus,
+  type RawSyncStatus,
+  type RawSyncTestResult,
   type RawSyncTickResult,
   type SyncSchedule,
   type SyncScheduleIntervalMinutes,
@@ -186,61 +191,11 @@ function toRaw(config: SyncConfig): RawSyncConfig {
 
 // ── 响应方向映射 ───────────────────────────────────────────────────────────
 // Rust 侧的 `SyncStatus` / `SyncTestResult` / `SyncPushResult` / `SyncPullResult` /
-// `SyncConflict` **没有** `#[serde(rename_all = "camelCase")]`（见
-// `src-tauri/src/commands/sync_target.rs`），故线上字段是 snake_case；本模块的域模型是
-// camelCase。请求方向早已有 `toRaw`，**响应方向此前漏了映射**，后果是 UI 读到 undefined：
-// `CloudBackupPanel` 把 `status.credentialRef` 交给 `validateSyncConfig` 时直接抛
-// `Cannot read properties of undefined (reading 'startsWith')`，整视图被错误边界拆掉
-// （挂载面板后才暴露）。新增字段时两侧必须同步。
-
-interface RawSyncTestResult {
-  ok: boolean
-  endpoint: string
-  root: string
-  credential_available: boolean
-  reachable: boolean
-  object_count: number
-  message: string
-}
-
-interface RawSyncStatus {
-  configured: boolean
-  enabled: boolean
-  endpoint: string
-  root: string
-  credential_ref: string
-  credential_available: boolean
-  journal_entries: number
-  last_direction?: string
-  last_manifest_id?: string
-  last_revision?: number
-}
-
-interface RawSyncPushResult {
-  manifest_id: string
-  revision: number
-  content_hash: string
-  block_count: number
-  total_bytes: number
-  remote_prefix: string
-  unchanged?: boolean
-}
-
-interface RawSyncPullResult {
-  manifest_id: string
-  remote_revision: number
-  decision: "apply" | "unchanged" | "refuse_stale" | "keep_both"
-  snapshot_dir?: string
-  conflict_path?: string
-  message: string
-}
-
-interface RawSyncConflict {
-  name: string
-  path: string
-  size: number
-  default_resolution?: "keep_both"
-}
+// `SyncConflict` / `SyncSchedulerStatus` / `SyncTickResult` **没有** `#[serde(rename_all = "camelCase")]`
+// （见 `src-tauri/src/commands/sync_target.rs`、`sync_target_decision.rs`、`sync_scheduler.rs`），
+// 故线上字段是 snake_case，且未标 `skip_serializing_if` 的 `Option<T>` 缺省时序列化为 JSON `null`。
+// 响应映射层须统一将 `Option<T>` 字段以 `?? undefined` 归一为 TS 可选语义，避免把 `null`
+// 漏入 UI 后触发 `.length` 等运行时 TypeError。Raw 类型复用 `@/commands/sync` 单一定义。
 
 function fromRawTestResult(raw: RawSyncTestResult): SyncTestResult {
   return {
@@ -263,9 +218,9 @@ function fromRawStatus(raw: RawSyncStatus): SyncStatus {
     credentialRef: raw.credential_ref,
     credentialAvailable: raw.credential_available,
     journalEntries: raw.journal_entries,
-    lastDirection: raw.last_direction,
-    lastManifestId: raw.last_manifest_id,
-    lastRevision: raw.last_revision,
+    lastDirection: raw.last_direction ?? undefined,
+    lastManifestId: raw.last_manifest_id ?? undefined,
+    lastRevision: raw.last_revision ?? undefined,
   }
 }
 
@@ -287,8 +242,8 @@ function fromRawPullResult(raw: RawSyncPullResult): SyncPullResult {
     manifestId: raw.manifest_id,
     remoteRevision: raw.remote_revision,
     decision: raw.decision,
-    snapshotDir: raw.snapshot_dir,
-    conflictPath: raw.conflict_path,
+    snapshotDir: raw.snapshot_dir ?? undefined,
+    conflictPath: raw.conflict_path ?? undefined,
     message: raw.message,
   }
 }
@@ -518,19 +473,19 @@ export interface SyncSchedulerStatus {
 function fromRawSchedulerStatus(raw: RawSyncSchedulerStatus): SyncSchedulerStatus {
   return {
     running: raw.running,
-    projectPath: raw.project_path,
+    projectPath: raw.project_path ?? undefined,
     intervalMinutes: raw.interval_minutes,
     syncEnabled: raw.sync_enabled,
-    lastRunAt: raw.last_run_at,
-    nextRunAt: raw.next_run_at,
-    lastOutcome: raw.last_outcome,
+    lastRunAt: raw.last_run_at ?? undefined,
+    nextRunAt: raw.next_run_at ?? undefined,
+    lastOutcome: raw.last_outcome ?? undefined,
   }
 }
 
 function fromRawTickResult(raw: RawSyncTickResult): SyncTickResult {
   return {
     ran: raw.ran,
-    skipReason: raw.skip_reason,
+    skipReason: raw.skip_reason ?? undefined,
     manifestId: raw.manifest_id,
     revision: raw.revision,
     decision: raw.decision,
@@ -543,7 +498,7 @@ export async function readCloudBackupConfig(projectPath: string): Promise<SyncCo
   const raw = await syncConfigReadCommand(projectPath)
   if (raw === null || raw === undefined) return null
   const schedule =
-    raw.schedule !== undefined && isSyncScheduleInterval(raw.schedule.intervalMinutes)
+    raw.schedule != null && isSyncScheduleInterval(raw.schedule.intervalMinutes)
       ? { intervalMinutes: raw.schedule.intervalMinutes }
       : undefined
   return {
@@ -552,7 +507,7 @@ export async function readCloudBackupConfig(projectPath: string): Promise<SyncCo
     credentialRef: raw.credential_ref,
     enabled: raw.enabled === true,
     localPath: raw.local?.localPath,
-    github: raw.github,
+    github: raw.github ?? undefined,
     schedule,
   }
 }

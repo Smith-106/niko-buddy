@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 4887,
-  "loc": 327798
+  "loc": 327757
  },
  "modules": [
   {
@@ -246,7 +246,7 @@
   {
    "p": "src/components/backup/CloudBackupPanel.tsx",
    "s": 16,
-   "l": 896,
+   "l": 900,
    "r": true,
    "o": false,
    "x": false,
@@ -16037,7 +16037,7 @@
   {
    "p": "src/lib/novel/sync-client.ts",
    "s": 18,
-   "l": 589,
+   "l": 544,
    "r": true,
    "o": false,
    "x": false,
