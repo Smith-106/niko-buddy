@@ -8,6 +8,8 @@
  */
 import { z } from "zod"
 import { safeFetchWebPageViaRust, type SafeWebPageResponse } from "@/commands/web-fetch"
+import { fnv1aHex, toErrorMessage } from "@/lib/utils"
+import { withProjectLock } from "./novel-locks"
 import { createAtomicJsonStore } from "./projection-store"
 import {
   RADAR_SIGNAL_SCHEMA,
@@ -71,6 +73,7 @@ export interface ParseLocalMarketOptions {
 
 export interface MarketRadarMutateOptions {
   readonly mode?: MarketRadarMergeMode
+  readonly defaultSourceRef?: string
   readonly now?: () => string
 }
 
@@ -154,15 +157,6 @@ const marketRadarAtomicStore = createAtomicJsonStore<MarketRadarStore>(
     onCorrupt: "throw",
   },
 )
-
-function fnv1aHex(input: string): string {
-  let hash = 0x811c9dc5
-  for (let i = 0; i < input.length; i += 1) {
-    hash ^= input.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193)
-  }
-  return (hash >>> 0).toString(16).padStart(8, "0")
-}
 
 function deriveDeterministicSignalId(topic: string, sourceRef: string): string {
   const asciiSlug = topic
@@ -285,7 +279,7 @@ function parseJsonMarketCandidates(rawText: string): RawSignalCandidate[] {
   try {
     parsed = JSON.parse(rawText)
   } catch (err) {
-    throw new MarketRadarError("INVALID_FORMAT", `JSON 解析失败：${String(err)}`)
+    throw new MarketRadarError("INVALID_FORMAT", `JSON 解析失败：${toErrorMessage(err)}`)
   }
   const arr = extractRawArrayFromJson(parsed)
   const candidates = arr.map(mapJsonObjectToCandidate)
@@ -650,6 +644,16 @@ export async function loadMarketRadarStore(projectPath: string): Promise<MarketR
   return parsed.data
 }
 
+function sortMarketRadarSignals(signals: readonly MarketRadarEntry[]): MarketRadarEntry[] {
+  return [...signals].sort((a, b) => {
+    if (b.heat !== a.heat) return b.heat - a.heat
+    const timeA = a.capturedAt ?? ""
+    const timeB = b.capturedAt ?? ""
+    if (timeA !== timeB) return timeB > timeA ? 1 : -1
+    return 0
+  })
+}
+
 /** 校验 `RADAR_SIGNAL_SCHEMA` + `TrendRadarArtifact` 守恒后原子落盘 `.novel/market-radar.json`。 */
 export async function saveMarketRadarStore(
   projectPath: string,
@@ -657,7 +661,7 @@ export async function saveMarketRadarStore(
   options: { readonly now?: () => string } = {},
 ): Promise<MarketRadarStore> {
   const updatedAt = options.now?.() ?? (nextStore.updatedAt.trim() || new Date().toISOString())
-  const boundedSignals = nextStore.signals.slice(0, MAX_MARKET_RADAR_SIGNALS)
+  const boundedSignals = sortMarketRadarSignals(nextStore.signals).slice(0, MAX_MARKET_RADAR_SIGNALS)
 
   const artifact: TrendRadarArtifact | null =
     boundedSignals.length > 0
@@ -667,6 +671,16 @@ export async function saveMarketRadarStore(
           signals: boundedSignals.map(toBaseRadarSignal),
         })
       : null
+
+  if (artifact) {
+    const health = probeTrendRadarHealth(artifact)
+    if (health.status !== "ok") {
+      throw new MarketRadarError(
+        "CORRUPT_STORE",
+        `市场雷达产物健康校验失败：missing=${health.missingProvenance.length}, duplicates=${health.duplicates.length}, conserved=${health.conserved}`,
+      )
+    }
+  }
 
   const cleanStore: MarketRadarStore = {
     schemaVersion: MARKET_RADAR_STORE_VERSION,
@@ -711,18 +725,23 @@ export async function importLocalMarketSignals(
   format: LocalMarketFormat,
   options: MarketRadarMutateOptions = {},
 ): Promise<MarketRadarStore> {
-  const current = await loadMarketRadarStore(projectPath)
-  const imported = parseLocalMarketText(rawText, format, { now: options.now })
-  const nextSignals = mergeSignalLists(current.signals, imported, options.mode ?? "merge")
-  return saveMarketRadarStore(
-    projectPath,
-    {
-      ...current,
-      updatedAt: options.now?.() ?? new Date().toISOString(),
-      signals: nextSignals,
-    },
-    { now: options.now },
-  )
+  return withProjectLock(`market-radar:${projectPath}`, async () => {
+    const current = await loadMarketRadarStore(projectPath)
+    const imported = parseLocalMarketText(rawText, format, {
+      defaultSourceRef: options.defaultSourceRef,
+      now: options.now,
+    })
+    const nextSignals = mergeSignalLists(current.signals, imported, options.mode ?? "merge")
+    return saveMarketRadarStore(
+      projectPath,
+      {
+        ...current,
+        updatedAt: options.now?.() ?? new Date().toISOString(),
+        signals: nextSignals,
+      },
+      { now: options.now },
+    )
+  })
 }
 
 /** 合规抓取非登录公开 Feed（RSS / Atom / JSON / HTML），解析信号并原子写盘。 */
@@ -743,18 +762,20 @@ export async function fetchPublicMarketFeed(
     throw new MarketRadarError("EMPTY_FEED", "未能从公开页面解析出有效热点信号")
   }
 
-  const current = await loadMarketRadarStore(projectPath)
-  const nextSignals = mergeSignalLists(current.signals, entries, options.mode ?? "merge")
-  return saveMarketRadarStore(
-    projectPath,
-    {
-      ...current,
-      updatedAt: capturedAt,
-      sourceUrl: finalUrl,
-      signals: nextSignals,
-    },
-    { now: () => capturedAt },
-  )
+  return withProjectLock(`market-radar:${projectPath}`, async () => {
+    const current = await loadMarketRadarStore(projectPath)
+    const nextSignals = mergeSignalLists(current.signals, entries, options.mode ?? "merge")
+    return saveMarketRadarStore(
+      projectPath,
+      {
+        ...current,
+        updatedAt: capturedAt,
+        sourceUrl: finalUrl,
+        signals: nextSignals,
+      },
+      { now: () => capturedAt },
+    )
+  })
 }
 
 /** 从 `.novel/market-radar.json` 移除单条信号并重算 artifact。 */
@@ -763,17 +784,19 @@ export async function removeMarketRadarSignal(
   signalId: string,
   options: { readonly now?: () => string } = {},
 ): Promise<MarketRadarStore> {
-  const current = await loadMarketRadarStore(projectPath)
-  const nextSignals = current.signals.filter((s) => s.signalId !== signalId)
-  return saveMarketRadarStore(
-    projectPath,
-    {
-      ...current,
-      updatedAt: options.now?.() ?? new Date().toISOString(),
-      signals: nextSignals,
-    },
-    { now: options.now },
-  )
+  return withProjectLock(`market-radar:${projectPath}`, async () => {
+    const current = await loadMarketRadarStore(projectPath)
+    const nextSignals = current.signals.filter((s) => s.signalId !== signalId)
+    return saveMarketRadarStore(
+      projectPath,
+      {
+        ...current,
+        updatedAt: options.now?.() ?? new Date().toISOString(),
+        signals: nextSignals,
+      },
+      { now: options.now },
+    )
+  })
 }
 
 /** 清空全部信号并重置 `artifact: null`。 */
@@ -781,16 +804,18 @@ export async function clearMarketRadarSignals(
   projectPath: string,
   options: { readonly now?: () => string } = {},
 ): Promise<MarketRadarStore> {
-  const current = await loadMarketRadarStore(projectPath)
-  return saveMarketRadarStore(
-    projectPath,
-    {
-      ...current,
-      updatedAt: options.now?.() ?? new Date().toISOString(),
-      signals: [],
-    },
-    { now: options.now },
-  )
+  return withProjectLock(`market-radar:${projectPath}`, async () => {
+    const current = await loadMarketRadarStore(projectPath)
+    return saveMarketRadarStore(
+      projectPath,
+      {
+        ...current,
+        updatedAt: options.now?.() ?? new Date().toISOString(),
+        signals: [],
+      },
+      { now: options.now },
+    )
+  })
 }
 
 /** 切换 `useInContext` 预算注入开关。 */
@@ -799,16 +824,18 @@ export async function setMarketRadarUseInContext(
   useInContext: boolean,
   options: { readonly now?: () => string } = {},
 ): Promise<MarketRadarStore> {
-  const current = await loadMarketRadarStore(projectPath)
-  return saveMarketRadarStore(
-    projectPath,
-    {
-      ...current,
-      updatedAt: options.now?.() ?? new Date().toISOString(),
-      useInContext,
-    },
-    { now: options.now },
-  )
+  return withProjectLock(`market-radar:${projectPath}`, async () => {
+    const current = await loadMarketRadarStore(projectPath)
+    return saveMarketRadarStore(
+      projectPath,
+      {
+        ...current,
+        updatedAt: options.now?.() ?? new Date().toISOString(),
+        useInContext,
+      },
+      { now: options.now },
+    )
+  })
 }
 
 /** 按热度降序格式化为上下文注入文本并严格遵守字符预算；关闭开关或空列表返回空串。 */

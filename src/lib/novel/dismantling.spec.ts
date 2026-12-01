@@ -21,7 +21,7 @@ import {
 const fsMocks = vi.hoisted(() => ({
   fileExists: vi.fn<(path: string) => Promise<boolean>>(),
   readFile: vi.fn<(path: string) => Promise<string>>(),
-  writeFile: vi.fn<(path: string, contents: string) => Promise<void>>(async () => {}),
+  writeFileAtomic: vi.fn<(path: string, contents: string) => Promise<void>>(async () => {}),
   createDirectory: vi.fn<(path: string) => Promise<void>>(async () => {}),
 }))
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -30,7 +30,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     ...actual,
       fileExists: (path: string) => fsMocks.fileExists(path),
       readFile: (path: string) => fsMocks.readFile(path),
-      writeFile: (path: string, contents: string) => fsMocks.writeFile(path, contents),
+      writeFileAtomic: (path: string, contents: string) => fsMocks.writeFileAtomic(path, contents),
       createDirectory: (path: string) => fsMocks.createDirectory(path),
     
   }
@@ -202,11 +202,11 @@ describe("dismantling library persistence", () => {
   beforeEach(() => {
     fsMocks.fileExists.mockReset()
     fsMocks.readFile.mockReset()
-    fsMocks.writeFile.mockReset()
+    fsMocks.writeFileAtomic.mockReset()
     fsMocks.createDirectory.mockReset()
     fsMocks.fileExists.mockResolvedValue(false)
     fsMocks.createDirectory.mockResolvedValue(undefined)
-    fsMocks.writeFile.mockResolvedValue(undefined)
+    fsMocks.writeFileAtomic.mockResolvedValue(undefined)
   })
 
   it("loadDismantlingLibrary returns the default when the file is missing or corrupt", async () => {
@@ -235,13 +235,20 @@ describe("dismantling library persistence", () => {
     expect(lib.projects[0].useInChat).toBe(true)
   })
 
-  it("saveDismantlingLibrary tolerates createDirectory failures and writes normalized json", async () => {
-    fsMocks.createDirectory.mockRejectedValue(new Error("mkdir fail"))
+  it("saveDismantlingLibrary writes normalized json atomically and propagates createDirectory failures", async () => {
     await saveDismantlingLibrary("/p", { version: 1, projects: [], selectedProjectId: null })
-    expect(fsMocks.writeFile).toHaveBeenCalledTimes(1)
-    const [path, raw] = fsMocks.writeFile.mock.calls[0]
+    expect(fsMocks.createDirectory).toHaveBeenCalledWith("/p/.niko-buddy/dismantling")
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+    const [path, raw] = fsMocks.writeFileAtomic.mock.calls[0]
     expect(path).toBe("/p/.niko-buddy/dismantling/library.json")
     expect(JSON.parse(String(raw)).version).toBe(1)
+
+    fsMocks.writeFileAtomic.mockClear()
+    fsMocks.createDirectory.mockRejectedValueOnce(new Error("mkdir fail"))
+    await expect(
+      saveDismantlingLibrary("/p", { version: 1, projects: [], selectedProjectId: null }),
+    ).rejects.toThrow("mkdir fail")
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 })
 

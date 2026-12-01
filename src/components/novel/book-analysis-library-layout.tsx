@@ -31,6 +31,46 @@ function mergeUniqueEntries(existing: string[], incoming: string[]): string[] {
   return result
 }
 
+function normalizeDismantlingTitleKey(title: string): string {
+  return title
+    .normalize("NFKC")
+    .trim()
+    .replace(/\.(txt|md|mdx|doc|docx)$/i, "")
+    .replace(/\s+/g, "")
+    .toLowerCase()
+}
+
+function allocateUniqueDismantlingTitle(
+  baseTitle: string,
+  existingProjects: readonly DismantlingProject[],
+): string {
+  const existingKeys = new Set(
+    existingProjects.map((item) => normalizeDismantlingTitleKey(item.title)).filter(Boolean),
+  )
+  if (!existingKeys.has(normalizeDismantlingTitleKey(baseTitle))) {
+    return baseTitle
+  }
+  let suffix = 2
+  while (existingKeys.has(normalizeDismantlingTitleKey(`${baseTitle} (${suffix})`))) {
+    suffix += 1
+  }
+  return `${baseTitle} (${suffix})`
+}
+
+function allocateUniqueDismantlingId(
+  now: number,
+  existingProjects: readonly DismantlingProject[],
+): string {
+  const existingIds = new Set(existingProjects.map((item) => item.id))
+  const baseId = `dismantling-${now}`
+  if (!existingIds.has(baseId)) return baseId
+  let suffix = 2
+  while (existingIds.has(`${baseId}-${suffix}`)) {
+    suffix += 1
+  }
+  return `${baseId}-${suffix}`
+}
+
 interface BookAnalysisDismantlingPanelProps {
   library: DismantlingLibrary
   projectOpen: boolean
@@ -105,9 +145,10 @@ function BookAnalysisDismantlingPanel({
     const chapters = splitDismantlingTextIntoChapters(sourceText)
     if (chapters.length === 0) return
     const now = Date.now()
+    const baseTitle = projectTitleInput.trim() || t("bookAnalysis.dismantling.defaultTitle")
     const nextProject: DismantlingProject = {
-      id: `dismantling-${now}`,
-      title: projectTitleInput.trim() || t("bookAnalysis.dismantling.defaultTitle"),
+      id: allocateUniqueDismantlingId(now, library.projects),
+      title: allocateUniqueDismantlingTitle(baseTitle, library.projects),
       createdAt: now,
       updatedAt: now,
       chapters,

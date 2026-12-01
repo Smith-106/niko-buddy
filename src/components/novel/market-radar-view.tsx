@@ -5,7 +5,7 @@
  * - 零 LLM / 零 API Key / 零凭证：仅支持公开 Feed 抓取与确定性本地文本导入；
  * - 变更后统一 `bumpDataVersion?.()` 通知工作台数据新鲜度，严格无 `as any` / 无死分支。
  */
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   AlertTriangle,
@@ -19,6 +19,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
+import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import {
   clearMarketRadarSignals,
@@ -30,6 +31,7 @@ import {
   setMarketRadarUseInContext,
   type LocalMarketFormat,
   type MarketRadarMergeMode,
+  type MarketRadarMutateOptions,
   type MarketRadarStore,
   type TrendRadarHealth,
 } from "@/lib/novel"
@@ -57,10 +59,6 @@ export interface MarketRadarSnapshot {
 
 export interface MarketRadarViewProps {
   projectPath?: string | null
-}
-
-function toErrorMessage(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
 }
 
 function createEmptySnapshot(reason?: string): MarketRadarSnapshot {
@@ -120,27 +118,57 @@ export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
   const [actionError, setActionError] = useState<string | null>(null)
   const [feedUrl, setFeedUrl] = useState("")
   const [importFormat, setImportFormat] = useState<LocalMarketFormat>("markdown")
+  const [sourceRefInput, setSourceRefInput] = useState("")
   const [importText, setImportText] = useState("")
+
+  const mountedRef = useRef(true)
+  const activeProjectPathRef = useRef(activeProjectPath)
+  activeProjectPathRef.current = activeProjectPath
+  const requestEpochRef = useRef(0)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestEpochRef.current += 1
+    }
+  }, [])
+
+  useEffect(() => {
+    requestEpochRef.current += 1
+    setFeedUrl("")
+    setImportText("")
+    setSourceRefInput("")
+    setActionError(null)
+    setBusyMode("idle")
+  }, [activeProjectPath])
 
   useEffect(() => {
     let cancelled = false
+    const targetPath = activeProjectPath
+    const startEpoch = requestEpochRef.current
+    const isCurrent = () =>
+      !cancelled &&
+      mountedRef.current &&
+      activeProjectPathRef.current === targetPath &&
+      requestEpochRef.current === startEpoch
+
     setLoading(true)
     setLoadError(null)
-    loadMarketRadarSnapshot(activeProjectPath)
+    loadMarketRadarSnapshot(targetPath)
       .then((result) => {
-        if (cancelled) return
+        if (!isCurrent()) return
         setSnapshot(result)
-        if (result.sourceUrl) {
-          setFeedUrl(result.sourceUrl)
-        }
+        setFeedUrl(result.sourceUrl ?? "")
       })
       .catch((err) => {
-        if (cancelled) return
+        if (!isCurrent()) return
         setSnapshot(createEmptySnapshot("error"))
+        setFeedUrl("")
         setLoadError(t("novel.marketRadar.errorLoad", { message: toErrorMessage(err) }))
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (isCurrent()) setLoading(false)
       })
     return () => {
       cancelled = true
@@ -152,46 +180,62 @@ export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
 
   async function runMutation(
     mode: "fetch" | "import" | "mutate",
-    action: () => Promise<MarketRadarStore>,
+    action: (targetPath: string) => Promise<MarketRadarStore>,
     onSuccess?: () => void,
   ): Promise<void> {
+    const targetPath = activeProjectPathRef.current
+    if (!targetPath) return
+    const startEpoch = requestEpochRef.current
+    const isCurrent = () =>
+      mountedRef.current &&
+      activeProjectPathRef.current === targetPath &&
+      requestEpochRef.current === startEpoch
+
     setBusyMode(mode)
     setActionError(null)
     try {
-      const nextStore = await action()
+      const nextStore = await action(targetPath)
+      if (!isCurrent()) return
       setSnapshot(storeToMarketRadarSnapshot(nextStore))
       onSuccess?.()
       bumpDataVersion()
     } catch (err) {
+      if (!isCurrent()) return
       setActionError(t("novel.marketRadar.errorAction", { message: toErrorMessage(err) }))
     } finally {
-      setBusyMode("idle")
+      if (isCurrent()) {
+        setBusyMode("idle")
+      }
     }
   }
 
   function handleFetchFeed(): void {
-    void runMutation("fetch", () => fetchPublicMarketFeed(activeProjectPath, feedUrl))
+    void runMutation("fetch", (targetPath) => fetchPublicMarketFeed(targetPath, feedUrl))
   }
 
   function handleImport(mergeMode: MarketRadarMergeMode): void {
+    const trimmedSourceRef = sourceRefInput.trim()
+    const options: MarketRadarMutateOptions = trimmedSourceRef
+      ? { mode: mergeMode, defaultSourceRef: trimmedSourceRef }
+      : { mode: mergeMode }
     void runMutation(
       "import",
-      () => importLocalMarketSignals(activeProjectPath, importText, importFormat, { mode: mergeMode }),
+      (targetPath) => importLocalMarketSignals(targetPath, importText, importFormat, options),
       () => setImportText(""),
     )
   }
 
   function handleToggleContext(): void {
     const nextEnabled = !snapshot.useInContext
-    void runMutation("mutate", () => setMarketRadarUseInContext(activeProjectPath, nextEnabled))
+    void runMutation("mutate", (targetPath) => setMarketRadarUseInContext(targetPath, nextEnabled))
   }
 
   function handleRemoveSignal(signalId: string): void {
-    void runMutation("mutate", () => removeMarketRadarSignal(activeProjectPath, signalId))
+    void runMutation("mutate", (targetPath) => removeMarketRadarSignal(targetPath, signalId))
   }
 
   function handleClearSignals(): void {
-    void runMutation("mutate", () => clearMarketRadarSignals(activeProjectPath))
+    void runMutation("mutate", (targetPath) => clearMarketRadarSignals(targetPath))
   }
 
   const displayedError = actionError ?? loadError
@@ -248,7 +292,7 @@ export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
       <ReportSection title={t("novel.marketRadar.importTitle")}>
         <p className="text-xs text-muted-foreground">{t("novel.marketRadar.importDesc")}</p>
         <div className="space-y-3">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             <Label htmlFor="market-radar-format">{t("novel.marketRadar.formatLabel")}</Label>
             <select
               id="market-radar-format"
@@ -263,6 +307,20 @@ export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
               <option value="csv">{t("novel.marketRadar.formatCsv")}</option>
               <option value="tsv">{t("novel.marketRadar.formatTsv")}</option>
             </select>
+            <Label htmlFor="market-radar-source-ref">
+              {t("novel.marketRadar.sourceRefLabel", { defaultValue: "来源引用" })}
+            </Label>
+            <Input
+              id="market-radar-source-ref"
+              data-testid="market-radar-source-ref"
+              value={sourceRefInput}
+              onChange={(e) => setSourceRefInput(e.target.value)}
+              placeholder={t("novel.marketRadar.sourceRefPlaceholder", {
+                defaultValue: "可选：例如 local:manual-import / https://...",
+              })}
+              disabled={controlsDisabled}
+              className="max-w-xs"
+            />
           </div>
           <Textarea
             data-testid="market-radar-import-text"

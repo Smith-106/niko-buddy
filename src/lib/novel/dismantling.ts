@@ -1,4 +1,4 @@
-import { createDirectory, fileExists, readFile, writeFile } from "@/commands/fs"
+import { createDirectory, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 
 export type DismantlingChapterStatus = "pending" | "running" | "done" | "failed"
@@ -71,8 +71,8 @@ export async function loadDismantlingLibrary(projectPath: string): Promise<Disma
 }
 
 export async function saveDismantlingLibrary(projectPath: string, library: DismantlingLibrary): Promise<void> {
-  await createDirectory(getDismantlingLibraryDir(projectPath)).catch(() => {})
-  await writeFile(getDismantlingLibraryPath(projectPath), JSON.stringify(normalizeDismantlingLibrary(library), null, 2))
+  await createDirectory(getDismantlingLibraryDir(projectPath))
+  await writeFileAtomic(getDismantlingLibraryPath(projectPath), JSON.stringify(normalizeDismantlingLibrary(library), null, 2))
 }
 
 export function normalizeDismantlingLibrary(input: Partial<DismantlingLibrary> | null | undefined): DismantlingLibrary {

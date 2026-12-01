@@ -364,11 +364,18 @@ describe("BookAnalysisLibraryLayout", () => {
     fireEvent.click(screen.getByTestId("dismantling-extract-markdown-btn"))
     expect(screen.getByTestId("dismantling-directive-preview").textContent).toContain("双线交汇在第十章")
 
-    // 再次从空标题导入文本以覆盖 defaultTitle 回退
+    // 再次从空标题导入文本以覆盖 defaultTitle 回退（不与已有默认标题冲突，自动追加序号并保留选中）
     fireEvent.change(screen.getByTestId("dismantling-source-text-input"), {
       target: { value: "第一章 样本C\n内容。" },
     })
     fireEvent.click(screen.getByTestId("dismantling-import-text-btn"))
+    const afterDefaultCollision = savedSnapshots[savedSnapshots.length - 1]!
+    expect(afterDefaultCollision.projects.map((p) => p.title)).toEqual([
+      "离线拆文结构",
+      "样本B",
+      "离线拆文结构 (2)",
+    ])
+    expect(afterDefaultCollision.selectedProjectId).toBe(afterDefaultCollision.projects[2]!.id)
 
     // 切回样本B 并添加/去重/编辑/取消/删除结构条目
     const sampleB = savedSnapshots[savedSnapshots.length - 1]!.projects[1]!
@@ -404,5 +411,57 @@ describe("BookAnalysisLibraryLayout", () => {
     const nonSelected = latest.projects.find((p) => p.id !== latest.selectedProjectId)!
     fireEvent.click(screen.getByTestId(`dismantling-delete-project-${nonSelected.id}`))
     fireEvent.click(screen.getByTestId(`dismantling-delete-project-${latest.selectedProjectId!}`))
+  })
+
+  it("重复默认标题或同归一化标题连续导入时分配递增后缀且不丢弃新项目", () => {
+    function ControlledHarness() {
+      const [dismantlingLibrary, setDismantlingLibrary] = useState<DismantlingLibrary>({
+        version: 1,
+        projects: [],
+        selectedProjectId: null,
+      })
+      return (
+        <BookAnalysisLibraryLayout
+          state={{ books: [], enabledStyle: null, bindings: [] }}
+          selectedBookId={null}
+          selectedCharacterId={null}
+          extractingStyle={false}
+          extractingCharacters={false}
+          addingToSoul={false}
+          dismantlingLibrary={dismantlingLibrary}
+          dismantlingProjectOpen={true}
+          onSelectBook={vi.fn()}
+          onSelectCharacter={vi.fn()}
+          onImportNovel={vi.fn()}
+          onExtractStyle={vi.fn()}
+          onToggleStyle={vi.fn()}
+          onAddSelectedSkillsToSoul={vi.fn()}
+          onReextractCharacters={vi.fn()}
+          onDeleteBook={vi.fn()}
+          onSaveDismantlingLibrary={(next) => setDismantlingLibrary(next)}
+        />
+      )
+    }
+
+    render(<ControlledHarness />)
+
+    for (const body of ["第一章 首次\n内容甲。", "第一章 二次\n内容乙。", "第一章 三次\n内容丙。"]) {
+      fireEvent.change(screen.getByTestId("dismantling-source-text-input"), { target: { value: body } })
+      fireEvent.click(screen.getByTestId("dismantling-import-text-btn"))
+    }
+    expect(screen.getByText(/离线拆文结构 \(3\) · 已分章导入 1 章/)).toBeTruthy()
+    expect(screen.getByRole("button", { name: "离线拆文结构" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "离线拆文结构 (2)" })).toBeTruthy()
+    expect(screen.getByRole("button", { name: "离线拆文结构 (3)" })).toBeTruthy()
+
+    // 显式输入同名扩展名（如 "离线拆文结构.txt"）也能自动分配独立后缀而不被去重吞掉
+    fireEvent.change(screen.getByTestId("dismantling-project-title-input"), {
+      target: { value: "离线拆文结构.txt" },
+    })
+    fireEvent.change(screen.getByTestId("dismantling-source-text-input"), {
+      target: { value: "第一章 扩展名冲突\n内容丁。" },
+    })
+    fireEvent.click(screen.getByTestId("dismantling-import-text-btn"))
+    expect(screen.getByRole("button", { name: "离线拆文结构.txt (2)" })).toBeTruthy()
   })
 })

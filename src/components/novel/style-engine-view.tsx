@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
@@ -23,6 +23,7 @@ import {
   type WritingStylePreset,
   type WritingStyleVoiceGuide,
 } from "@/lib/novel"
+import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 
 export interface StyleEngineViewProps {
@@ -156,7 +157,8 @@ function exemplarFormForEdit(exemplar: StyleExemplar): ExemplarFormState {
 }
 
 function formatActionError(err: unknown, fallback: string): string {
-  return err instanceof Error && err.message ? err.message : fallback
+  const message = toErrorMessage(err).trim()
+  return message || fallback
 }
 
 function findSelected(presets: WritingStylePreset[], selectedId: string | null): WritingStylePreset | null {
@@ -198,10 +200,46 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
   const [exemplarsLoading, setExemplarsLoading] = useState(false)
   const [exemplarForm, setExemplarForm] = useState<ExemplarFormState>(() => emptyExemplarForm())
 
+  const mountedRef = useRef(true)
+  const activeProjectPathRef = useRef(projectPath)
+  activeProjectPathRef.current = projectPath
+  const requestEpochRef = useRef(0)
+  const savingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestEpochRef.current += 1
+    }
+  }, [])
+
+  useEffect(() => {
+    requestEpochRef.current += 1
+    savingRef.current = false
+    setSaving(false)
+    setPresets([])
+    setEnabledId(null)
+    setPresetForm(emptyPresetForm())
+    setExemplarForm(emptyExemplarForm())
+    setExemplars([])
+    setExemplarsLoading(false)
+    setNotice("")
+    setError("")
+  }, [projectPath])
+
   useEffect(() => {
     let cancelled = false
+    const targetPath = projectPath
+    const startEpoch = requestEpochRef.current
+    const isCurrent = () =>
+      !cancelled &&
+      mountedRef.current &&
+      activeProjectPathRef.current === targetPath &&
+      requestEpochRef.current === startEpoch
+
     async function refreshPresets() {
-      if (!projectPath) {
+      if (!targetPath) {
         setPresets([])
         setEnabledId(null)
         setSelectedId(null)
@@ -211,8 +249,8 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
       setLoading(true)
       setError("")
       try {
-        const store = await loadWritingStyleStore(projectPath)
-        if (cancelled) return
+        const store = await loadWritingStyleStore(targetPath)
+        if (!isCurrent()) return
         setPresets(store.styles)
         setEnabledId(store.enabledStyleId)
         setSelectedId((current) => {
@@ -220,11 +258,11 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
           return store.enabledStyleId ?? store.styles[0]?.id ?? null
         })
       } catch (err) {
-        if (!cancelled) {
+        if (isCurrent()) {
           setError(formatActionError(err, t("novel.styleEngine.errorLoadPresets")))
         }
       } finally {
-        if (!cancelled) setLoading(false)
+        if (isCurrent()) setLoading(false)
       }
     }
     void refreshPresets()
@@ -236,8 +274,16 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
   useEffect(() => {
     if (activeTab !== "exemplars") return
     let cancelled = false
+    const targetPath = projectPath
+    const startEpoch = requestEpochRef.current
+    const isCurrent = () =>
+      !cancelled &&
+      mountedRef.current &&
+      activeProjectPathRef.current === targetPath &&
+      requestEpochRef.current === startEpoch
+
     async function refreshExemplars() {
-      if (!projectPath) {
+      if (!targetPath) {
         setExemplars([])
         setExemplarsLoading(false)
         return
@@ -245,16 +291,16 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
       setExemplarsLoading(true)
       setError("")
       try {
-        const loaded = await loadStyleExemplars(projectPath)
-        if (!cancelled) {
+        const loaded = await loadStyleExemplars(targetPath)
+        if (isCurrent()) {
           setExemplars(loaded)
         }
       } catch (err) {
-        if (!cancelled) {
+        if (isCurrent()) {
           setError(formatActionError(err, t("novel.styleEngine.errorLoadExemplars")))
         }
       } finally {
-        if (!cancelled) setExemplarsLoading(false)
+        if (isCurrent()) setExemplarsLoading(false)
       }
     }
     void refreshExemplars()
@@ -263,25 +309,42 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
     }
   }, [activeTab, projectPath, t])
 
-  async function runMutation(action: () => Promise<string>, fallbackError: string): Promise<void> {
-    if (saving) return
+  async function runMutation(
+    action: (targetPath: string, isCurrent: () => boolean) => Promise<string>,
+    fallbackError: string,
+  ): Promise<void> {
+    const targetPath = activeProjectPathRef.current
+    if (!targetPath || savingRef.current) return
+    const startEpoch = requestEpochRef.current
+    const isCurrent = () =>
+      mountedRef.current &&
+      activeProjectPathRef.current === targetPath &&
+      requestEpochRef.current === startEpoch
+
+    savingRef.current = true
     setSaving(true)
     setError("")
     setNotice("")
     try {
-      const successNotice = await action()
+      const successNotice = await action(targetPath, isCurrent)
+      if (!isCurrent()) return
       useWikiStore.getState().bumpDataVersion?.()
       setNotice(successNotice)
     } catch (err) {
+      if (!isCurrent()) return
       setError(formatActionError(err, fallbackError))
     } finally {
-      setSaving(false)
+      if (isCurrent()) {
+        savingRef.current = false
+        setSaving(false)
+      }
     }
   }
 
   function handleToggle(preset: WritingStylePreset, nextEnabled: boolean): void {
-    void runMutation(async () => {
-      const store = await setEnabledWritingStyle(projectPath, nextEnabled ? preset.id : null)
+    void runMutation(async (targetPath, isCurrent) => {
+      const store = await setEnabledWritingStyle(targetPath, nextEnabled ? preset.id : null)
+      if (!isCurrent()) return ""
       setPresets(store.styles)
       setEnabledId(store.enabledStyleId)
       return nextEnabled
@@ -304,8 +367,9 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
     }
     if (presetForm.editingId) {
       const targetId = presetForm.editingId
-      void runMutation(async () => {
-        const updated = await updateWritingStylePreset(projectPath, targetId, payload)
+      void runMutation(async (targetPath, isCurrent) => {
+        const updated = await updateWritingStylePreset(targetPath, targetId, payload)
+        if (!isCurrent()) return ""
         setPresets((prev) => prev.map((item) => (item.id === targetId ? updated : item)))
         setSelectedId(updated.id)
         setPresetForm(emptyPresetForm())
@@ -313,9 +377,11 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
       }, t("novel.styleEngine.errorSavePreset"))
       return
     }
-    void runMutation(async () => {
-      const created = await createWritingStylePreset(projectPath, payload)
-      const store = await loadWritingStyleStore(projectPath)
+    void runMutation(async (targetPath, isCurrent) => {
+      const created = await createWritingStylePreset(targetPath, payload)
+      if (!isCurrent()) return ""
+      const store = await loadWritingStyleStore(targetPath)
+      if (!isCurrent()) return ""
       setPresets(store.styles)
       setEnabledId(store.enabledStyleId)
       setSelectedId(created.id)
@@ -325,9 +391,11 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
   }
 
   function handleDuplicatePreset(preset: WritingStylePreset): void {
-    void runMutation(async () => {
-      const duplicated = await duplicateWritingStylePreset(projectPath, preset.id)
-      const store = await loadWritingStyleStore(projectPath)
+    void runMutation(async (targetPath, isCurrent) => {
+      const duplicated = await duplicateWritingStylePreset(targetPath, preset.id)
+      if (!isCurrent()) return ""
+      const store = await loadWritingStyleStore(targetPath)
+      if (!isCurrent()) return ""
       setPresets(store.styles)
       setEnabledId(store.enabledStyleId)
       setSelectedId(duplicated.id)
@@ -337,8 +405,9 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
   }
 
   function handleDeletePreset(preset: WritingStylePreset): void {
-    void runMutation(async () => {
-      const store = await deleteWritingStylePreset(projectPath, preset.id)
+    void runMutation(async (targetPath, isCurrent) => {
+      const store = await deleteWritingStylePreset(targetPath, preset.id)
+      if (!isCurrent()) return ""
       setPresets(store.styles)
       setEnabledId(store.enabledStyleId)
       setSelectedId(store.enabledStyleId ?? store.styles[0]?.id ?? null)
@@ -358,28 +427,32 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
     const trimmedNote = exemplarForm.note.trim()
     if (exemplarForm.editingId) {
       const targetId = exemplarForm.editingId
-      void runMutation(async () => {
-        await updateStyleExemplar(projectPath, targetId, {
+      void runMutation(async (targetPath, isCurrent) => {
+        await updateStyleExemplar(targetPath, targetId, {
           chapterId: trimmedChapter,
           text: trimmedText,
           markType: exemplarForm.markType,
           note: trimmedNote,
         })
-        const refreshed = await loadStyleExemplars(projectPath)
+        if (!isCurrent()) return ""
+        const refreshed = await loadStyleExemplars(targetPath)
+        if (!isCurrent()) return ""
         setExemplars(refreshed)
         setExemplarForm(emptyExemplarForm())
         return t("novel.styleEngine.noticeExemplarUpdated")
       }, t("novel.styleEngine.errorSaveExemplar"))
       return
     }
-    void runMutation(async () => {
-      await markStyleExemplar(projectPath, {
+    void runMutation(async (targetPath, isCurrent) => {
+      await markStyleExemplar(targetPath, {
         chapterId: trimmedChapter || "manual",
         text: trimmedText,
         markType: exemplarForm.markType,
         ...(trimmedNote ? { note: trimmedNote } : {}),
       })
-      const refreshed = await loadStyleExemplars(projectPath)
+      if (!isCurrent()) return ""
+      const refreshed = await loadStyleExemplars(targetPath)
+      if (!isCurrent()) return ""
       setExemplars(refreshed)
       setExemplarForm(emptyExemplarForm())
       return t("novel.styleEngine.noticeExemplarCreated")
@@ -387,9 +460,11 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
   }
 
   function handleDeleteExemplar(exemplar: StyleExemplar): void {
-    void runMutation(async () => {
-      await deleteStyleExemplar(projectPath, exemplar.exemplarId)
-      const refreshed = await loadStyleExemplars(projectPath)
+    void runMutation(async (targetPath, isCurrent) => {
+      await deleteStyleExemplar(targetPath, exemplar.exemplarId)
+      if (!isCurrent()) return ""
+      const refreshed = await loadStyleExemplars(targetPath)
+      if (!isCurrent()) return ""
       setExemplars(refreshed)
       if (exemplarForm.editingId === exemplar.exemplarId) {
         setExemplarForm(emptyExemplarForm())

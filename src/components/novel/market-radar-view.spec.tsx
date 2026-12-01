@@ -353,4 +353,123 @@ describe("MarketRadarView", () => {
       expect(screen.getByTestId("market-radar-import-merge")).not.toBeDisabled()
     })
   })
+
+  it("本地导入传递 trimmed sourceRefInput 作为 defaultSourceRef，全空白时省略", async () => {
+    novelMocks.loadMarketRadarStore.mockResolvedValueOnce(makeStore({ signals: [], artifact: null }))
+    novelMocks.importLocalMarketSignals.mockResolvedValue(makeStore())
+
+    render(<MarketRadarView projectPath="/tmp/proj-ref" />)
+    await screen.findByTestId("market-radar-empty")
+
+    fireEvent.change(screen.getByTestId("market-radar-import-text"), {
+      target: { value: "- 仙侠日常" },
+    })
+    fireEvent.change(screen.getByTestId("market-radar-source-ref"), {
+      target: { value: "  local:qidian-top  " },
+    })
+    fireEvent.click(screen.getByTestId("market-radar-import-merge"))
+
+    await waitFor(() => {
+      expect(novelMocks.importLocalMarketSignals).toHaveBeenCalledWith(
+        "/tmp/proj-ref",
+        "- 仙侠日常",
+        "markdown",
+        { mode: "merge", defaultSourceRef: "local:qidian-top" },
+      )
+    })
+
+    novelMocks.importLocalMarketSignals.mockClear()
+    fireEvent.change(screen.getByTestId("market-radar-import-text"), {
+      target: { value: "- 历史悬疑" },
+    })
+    fireEvent.change(screen.getByTestId("market-radar-source-ref"), {
+      target: { value: "   " },
+    })
+    fireEvent.click(screen.getByTestId("market-radar-import-merge"))
+
+    await waitFor(() => {
+      expect(novelMocks.importLocalMarketSignals).toHaveBeenCalledWith(
+        "/tmp/proj-ref",
+        "- 历史悬疑",
+        "markdown",
+        { mode: "merge" },
+      )
+    })
+  })
+
+  it("切换项目重置 feedUrl/importText/sourceRef/actionError 并丢弃旧项目迟到异步结果（STD-W4-07）", async () => {
+    const storeA = makeStore({ sourceUrl: "https://a.example/rss.xml" })
+    const storeB = makeStore({
+      signals: [],
+      artifact: null,
+      sourceUrl: undefined,
+    })
+
+    let resolveStaleFetch!: (val: ReturnType<typeof makeStore>) => void
+    novelMocks.loadMarketRadarStore
+      .mockResolvedValueOnce(storeA)
+      .mockResolvedValueOnce(storeB)
+    novelMocks.importLocalMarketSignals.mockRejectedValueOnce(new Error("项目A导入失败"))
+    novelMocks.fetchPublicMarketFeed.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveStaleFetch = resolve
+        }),
+    )
+
+    const { rerender } = render(<MarketRadarView projectPath="/tmp/proj-a" />)
+    await screen.findByTestId("market-radar-signal-sig-high")
+    expect((screen.getByTestId("market-radar-feed-url") as HTMLInputElement).value).toBe(
+      "https://a.example/rss.xml",
+    )
+
+    fireEvent.change(screen.getByTestId("market-radar-import-text"), {
+      target: { value: "- 待导入草稿" },
+    })
+    fireEvent.change(screen.getByTestId("market-radar-source-ref"), {
+      target: { value: "local:proj-a" },
+    })
+    fireEvent.click(screen.getByTestId("market-radar-import-merge"))
+    expect(await screen.findByTestId("market-radar-error")).toHaveTextContent("项目A导入失败")
+
+    // 启动项目 A 的异步抓取，在返回前切到项目 B（sourceUrl 为 undefined）
+    fireEvent.click(screen.getByTestId("market-radar-fetch-btn"))
+    rerender(<MarketRadarView projectPath="/tmp/proj-b" />)
+
+    await screen.findByTestId("market-radar-empty")
+    expect((screen.getByTestId("market-radar-feed-url") as HTMLInputElement).value).toBe("")
+    expect((screen.getByTestId("market-radar-import-text") as HTMLTextAreaElement).value).toBe("")
+    expect((screen.getByTestId("market-radar-source-ref") as HTMLInputElement).value).toBe("")
+    expect(screen.queryByTestId("market-radar-error")).toBeNull()
+    expect(screen.queryByTestId("market-radar-signal-sig-high")).toBeNull()
+
+    // 项目 A 抓取迟到完成：不得覆盖项目 B 的空态，也不得触发 bumpDataVersion
+    resolveStaleFetch(storeA)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(screen.getByTestId("market-radar-empty")).toBeInTheDocument()
+    expect(screen.queryByTestId("market-radar-signal-sig-high")).toBeNull()
+    expect(storeMocks.bumpDataVersion).not.toHaveBeenCalled()
+
+    // 再切到项目 C，验证迟到的 loadMarketRadarStore(proj-c) 在切回 proj-d 后被丢弃
+    let rejectStaleLoad!: (err: unknown) => void
+    novelMocks.loadMarketRadarStore
+      .mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectStaleLoad = reject
+          }),
+      )
+      .mockResolvedValueOnce(storeB)
+
+    rerender(<MarketRadarView projectPath="/tmp/proj-c" />)
+    rerender(<MarketRadarView projectPath="/tmp/proj-d" />)
+    await screen.findByTestId("market-radar-empty")
+
+    rejectStaleLoad(new Error("proj-c stale load error"))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(screen.queryByTestId("market-radar-error")).toBeNull()
+    expect(screen.getByTestId("market-radar-empty")).toBeInTheDocument()
+  })
 })

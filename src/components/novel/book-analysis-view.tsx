@@ -19,6 +19,7 @@ import {
 } from "@/lib/novel"
 import type { BookAnalysisLibraryState, AnalysisDepth, BookAnalysisStage, DismantlingLibrary, SixDimensionProgressItem, SixDimensionStatus, RecognizedCharacter } from "@/lib/novel"
 import { toast } from "@/lib/toast"
+import { toErrorMessage } from "@/lib/utils"
 import { BookOpen, Check, Loader2, Plus, X } from "lucide-react"
 import { useCharacterExtraction, type ChapterSelectionData } from "./hooks/use-character-extraction"
 import { useCharacterRecognition } from "./hooks/use-character-recognition"
@@ -385,7 +386,7 @@ export function BookAnalysisView() {
     try {
       await saveDismantlingLibrary(currentProject.path, normalized)
     } catch (err) {
-      const message = err instanceof Error ? err.message : String(err)
+      const message = toErrorMessage(err)
       toast.error(`保存拆文结构记忆失败: ${message}`)
     }
   }

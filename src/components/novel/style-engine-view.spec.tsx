@@ -339,11 +339,17 @@ describe("StyleEngineView 分支覆盖补齐：预览空段/幽灵启用/装载�
     expect(screen.queryByTestId("style-list")).toBeNull()
   })
 
-  it("装载抛非 Error → 默认加载失败文案", async () => {
+  it("装载抛非 Error → 透出错误文本；空错误消息 → 回退默认加载失败文案", async () => {
     vi.mocked(loadWritingStyleStore).mockRejectedValueOnce("string-fail")
+    const view1 = render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    const alert1 = await screen.findByTestId("style-error")
+    expect(alert1.textContent).toContain("string-fail")
+    view1.unmount()
+
+    vi.mocked(loadWritingStyleStore).mockRejectedValueOnce(new Error("   "))
     render(<StyleEngineView projectPath={PROJECT_PATH} />)
-    const alert = await screen.findByTestId("style-error")
-    expect(alert.textContent).toContain("风格预设加载失败")
+    const alert2 = await screen.findByTestId("style-error")
+    expect(alert2.textContent).toContain("风格预设加载失败")
   })
 
   it("装载失败后才卸载 → 跳过 setError（无报错残留）", async () => {
@@ -383,14 +389,22 @@ describe("StyleEngineView 分支覆盖补齐：预览空段/幽灵启用/装载�
     expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
   })
 
-  it("保存抛非 Error → 默认保存失败文案", async () => {
+  it("保存抛非 Error → 透出错误文本；空错误消息 → 回退默认保存失败文案", async () => {
     fsMocks.readFile.mockResolvedValue(storeJson([makePreset("s1", "沧海文风", "沧海卷")], null))
-    render(<StyleEngineView projectPath={PROJECT_PATH} />)
-    const list = await screen.findByTestId("style-list")
+    const view1 = render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    const list1 = await screen.findByTestId("style-list")
     fsMocks.writeFileAtomic.mockRejectedValueOnce("disk-gone-string")
-    fireEvent.click(within(list).getByRole("switch", { name: "启用风格预设「沧海文风」" }))
-    const alert = await screen.findByRole("alert")
-    expect(alert.textContent).toContain("风格预设保存失败")
+    fireEvent.click(within(list1).getByRole("switch", { name: "启用风格预设「沧海文风」" }))
+    const alert1 = await screen.findByRole("alert")
+    expect(alert1.textContent).toContain("disk-gone-string")
+    view1.unmount()
+
+    render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    const list2 = await screen.findByTestId("style-list")
+    fsMocks.writeFileAtomic.mockRejectedValueOnce("")
+    fireEvent.click(within(list2).getByRole("switch", { name: "启用风格预设「沧海文风」" }))
+    const alert2 = await screen.findByRole("alert")
+    expect(alert2.textContent).toContain("风格预设保存失败")
   })
 })
 
@@ -709,6 +723,7 @@ describe("StyleEngineView CRUD 与范例标定", () => {
       ])
       .mockRejectedValueOnce(new Error("范例权限拒绝"))
       .mockRejectedValueOnce("unknown-fail")
+      .mockRejectedValueOnce(new Error(""))
 
     const view1 = render(<StyleEngineView projectPath={PROJECT_PATH} />)
     fireEvent.click(screen.getByTestId("tab-exemplars"))
@@ -724,8 +739,13 @@ describe("StyleEngineView CRUD 与范例标定", () => {
 
     const view3 = render(<StyleEngineView projectPath={PROJECT_PATH} />)
     fireEvent.click(screen.getByTestId("tab-exemplars"))
-    expect(await screen.findByTestId("style-error")).toHaveTextContent("风格范例加载失败")
+    expect(await screen.findByTestId("style-error")).toHaveTextContent("unknown-fail")
     view3.unmount()
+
+    const view3b = render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    fireEvent.click(screen.getByTestId("tab-exemplars"))
+    expect(await screen.findByTestId("style-error")).toHaveTextContent("风格范例加载失败")
+    view3b.unmount()
 
     // 3. resolve/reject 在卸载后到达：安全忽略
     let resolveLate!: (rows: StyleExemplar[]) => void
@@ -754,5 +774,128 @@ describe("StyleEngineView CRUD 与范例标定", () => {
     await Promise.resolve()
     await Promise.resolve()
     expect(document.body.querySelector('[role="alert"]')).toBeNull()
+  })
+
+  it("切换 projectPath 时重置 presetForm、exemplarForm、exemplars、notice 与 error（STD-W4-07）", async () => {
+    const presetA = makePreset("pa-1", "甲风A", "卷A")
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      const normalized = path.replace(/\\/g, "/")
+      if (normalized.startsWith("E:/NovelA/") && normalized.endsWith("/writing-style.json")) {
+        return storeJson([presetA], null)
+      }
+      if (normalized.startsWith("E:/NovelB/") && normalized.endsWith("/writing-style.json")) {
+        return storeJson([], null)
+      }
+      throw new Error("ENOENT")
+    })
+    vi.mocked(loadStyleExemplars).mockImplementation(async (projectPath: string) => {
+      if (projectPath === "E:/NovelA") {
+        return [
+          {
+            exemplarId: "ex-a1",
+            chapterId: "ch1",
+            text: "项目A范例正文",
+            markType: "pacing",
+            createdAt: "2026-12-01T00:00:00.000Z",
+          },
+        ]
+      }
+      return []
+    })
+
+    const { rerender } = render(<StyleEngineView projectPath="E:/NovelA" />)
+    await screen.findByTestId("style-list")
+
+    // 1. 打开预设表单并制造校验错误，切换 projectPath 后表单与错误均清空
+    fireEvent.click(screen.getByTestId("preset-new-btn"))
+    expect(await screen.findByTestId("preset-form")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("preset-save-btn"))
+    expect(await screen.findByTestId("style-error")).toHaveTextContent("风格预设名称不能为空")
+
+    rerender(<StyleEngineView projectPath="E:/NovelB" />)
+    await screen.findByTestId("style-empty")
+    expect(screen.queryByTestId("preset-form")).toBeNull()
+    expect(screen.queryByTestId("style-error")).toBeNull()
+
+    // 2. 切回 NovelA：启用预设产生 notice，进入范例页签展示 ex-a1 并打开 exemplar-form；再切 NovelB
+    rerender(<StyleEngineView projectPath="E:/NovelA" />)
+    const listA = await screen.findByTestId("style-list")
+    fireEvent.click(within(listA).getByRole("switch", { name: "启用风格预设「甲风A」" }))
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("已启用风格预设「甲风A」")
+    })
+
+    fireEvent.click(screen.getByTestId("tab-exemplars"))
+    expect(await screen.findByText(/项目A范例正文/)).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("exemplar-new-btn"))
+    expect(screen.getByTestId("exemplar-form")).toBeInTheDocument()
+
+    rerender(<StyleEngineView projectPath="E:/NovelB" />)
+    await screen.findByTestId("exemplar-empty")
+    expect(screen.queryByTestId("exemplar-form")).toBeNull()
+    expect(screen.queryByRole("status")).toBeNull()
+    expect(screen.queryByText(/项目A范例正文/)).toBeNull()
+  })
+
+  it("切换 projectPath 后旧项目迟到异步加载与保存不得污染新项目状态或触发 bumpDataVersion（STD-W4-07）", async () => {
+    const presetA = makePreset("pa-stale", "旧风A", "旧卷A")
+    const presetB = makePreset("pb-fresh", "新风B", "新卷B")
+    let resolveSlowWrite!: () => void
+
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      const normalized = path.replace(/\\/g, "/")
+      if (normalized.startsWith("E:/NovelA/") && normalized.endsWith("/writing-style.json")) {
+        return storeJson([presetA], null)
+      }
+      if (normalized.startsWith("E:/NovelB/") && normalized.endsWith("/writing-style.json")) {
+        return storeJson([presetB], null)
+      }
+      return storeJson([], null)
+    })
+
+    const { rerender } = render(<StyleEngineView projectPath="E:/NovelA" />)
+    const listA = await screen.findByTestId("style-list")
+
+    // 让 NovelA 的一次变更写盘卡在半途，然后立刻切到 NovelB
+    fsMocks.writeFileAtomic.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSlowWrite = resolve
+        }),
+    )
+    const versionBeforeSwitch = useWikiStore.getState().dataVersion
+    fireEvent.click(within(listA).getByRole("switch", { name: "启用风格预设「旧风A」" }))
+
+    rerender(<StyleEngineView projectPath="E:/NovelB" />)
+    const listB = await screen.findByTestId("style-list")
+    expect(within(listB).getByText("新风B")).toBeInTheDocument()
+    expect(within(listB).queryByText("旧风A")).toBeNull()
+
+    // 旧项目写盘迟到完成：不得覆盖新项目列表、不得弹出旧 notice、不得触发 bumpDataVersion
+    resolveSlowWrite()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(within(screen.getByTestId("style-list")).getByText("新风B")).toBeInTheDocument()
+    expect(within(screen.getByTestId("style-list")).queryByText("旧风A")).toBeNull()
+    expect(screen.queryByRole("status")).toBeNull()
+    expect(useWikiStore.getState().dataVersion).toBe(versionBeforeSwitch)
+
+    // 切到 NovelC 时让 loadWritingStyleStore 延迟失败，在返回前切回 NovelB，错误不得污染 NovelB
+    let rejectStaleLoad!: (err: unknown) => void
+    vi.mocked(loadWritingStyleStore).mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectStaleLoad = reject
+        }),
+    )
+    rerender(<StyleEngineView projectPath="E:/NovelC" />)
+    rerender(<StyleEngineView projectPath="E:/NovelB" />)
+    await screen.findByTestId("style-list")
+
+    rejectStaleLoad(new Error("NovelC 迟到加载失败"))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(screen.queryByTestId("style-error")).toBeNull()
+    expect(within(screen.getByTestId("style-list")).getByText("新风B")).toBeInTheDocument()
   })
 })

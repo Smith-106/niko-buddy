@@ -10,7 +10,7 @@ import { Button } from "@/components/ui/button"
 import { User, X, Plus, Feather } from "lucide-react"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import { bindCharacterAura, listBindableNovelCharacters, importBookAnalysisSkillsAsAuras, extractSingleCharacter, analyzeWritingStyle, STYLE_DIMENSIONS, upsertWritingStylePreset, setEnabledWritingStyle, getEnabledWritingStyle, resolveModelConfig } from "@/lib/novel"
+import { bindCharacterAura, listBindableNovelCharacters, importBookAnalysisSkillsAsAuras, extractSingleCharacter, analyzeWritingStyle, STYLE_DIMENSIONS, upsertWritingStylePreset, setEnabledWritingStyle, getEnabledWritingStyle, resolveModelConfig, loadDepthPreference } from "@/lib/novel"
 import type { ImportedBookAnalysisAura, BookAnalysisResult, BookAnalysisMetadata, ExtractedCharacter } from "@/lib/novel"
 import { SimpleProfileCard } from "./book-analysis-simple-profile-card"
 import { joinPath } from "@/lib/path-utils"
@@ -152,6 +152,7 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
       // 修复：bookPath 实际写入路径是 book-analysis/{bookId}，不是 book-analysis/{title}（feature/book-analysis-reuse）
       const bookId = task?.bookId
       const bookPath = joinPath(currentProject.path, "book-analysis", bookId ?? "unknown")
+      const preferredDepth = loadDepthPreference() ?? "standard"
       let updated: ExtractedCharacter[] = []
       for (const c of characters) {
         const { character: fresh } = await extractSingleCharacter({
@@ -159,7 +160,7 @@ export function BookAnalysisResultViewer({ projectPath, result, onClose }: BookA
           bookId: bookId ?? "",
           character: c,
           mode: reextractDepth === "simple" ? "simple" : "six-dimension",
-          depth: "standard",
+          depth: preferredDepth,
           llmConfig: reextractLlmConfig,
           signal: undefined,
         })

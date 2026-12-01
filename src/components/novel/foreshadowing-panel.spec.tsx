@@ -1003,4 +1003,56 @@ describe("TASK-W3-12: 原位 CRUD、abandoned 状态流转与 500 条目容量�
     )
     expect(screen.queryByTestId("foreshadowing-cleanup-empty")).not.toBeInTheDocument()
   })
+
+  it("resolved 与 abandoned 分组通过共享配置与 handleStartEdit 正常进入编辑并保存", async () => {
+    let persisted = makeStore({
+      items: [
+        ...makeStore().items,
+        {
+          id: "f4",
+          name: "旧符",
+          description: "已废弃的线头",
+          status: "abandoned",
+          plantedChapter: 3,
+          advancedChapters: [],
+          relatedCharacters: [],
+          relatedEvents: [],
+          notes: "",
+        },
+      ],
+    })
+    tracker.loadForeshadowingTracker.mockImplementation(async () => ({
+      items: persisted.items.map((item) => ({
+        ...item,
+        advancedChapters: [...item.advancedChapters],
+        relatedCharacters: [...item.relatedCharacters],
+        relatedEvents: [...item.relatedEvents],
+      })),
+      lastUpdated: persisted.lastUpdated,
+    }))
+    tracker.saveForeshadowingTracker.mockImplementation(async (_pp, nextStore) => {
+      persisted = nextStore
+    })
+
+    render(<ForeshadowingPanel />)
+    await screen.findByText("密信")
+
+    // 编辑 resolved 分组条目 f3
+    fireEvent.click(screen.getByTestId("foreshadowing-edit-f3"))
+    expect(screen.getByTestId("foreshadowing-editor-form")).toBeInTheDocument()
+    expect((screen.getByTestId("foreshadowing-form-name") as HTMLInputElement).value).toBe("密信")
+    fireEvent.change(screen.getByTestId("foreshadowing-form-name"), { target: { value: "密信（已修订）" } })
+    fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+    await waitFor(() => expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(1))
+    expect(persisted.items.find((i) => i.id === "f3")?.name).toBe("密信（已修订）")
+
+    // 编辑 abandoned 分组条目 f4
+    fireEvent.click(screen.getByTestId("foreshadowing-edit-f4"))
+    expect(screen.getByTestId("foreshadowing-editor-form")).toBeInTheDocument()
+    expect((screen.getByTestId("foreshadowing-form-name") as HTMLInputElement).value).toBe("旧符")
+    fireEvent.change(screen.getByTestId("foreshadowing-form-name"), { target: { value: "旧符（复核）" } })
+    fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+    await waitFor(() => expect(tracker.saveForeshadowingTracker).toHaveBeenCalledTimes(2))
+    expect(persisted.items.find((i) => i.id === "f4")?.name).toBe("旧符（复核）")
+  })
 })

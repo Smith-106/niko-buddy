@@ -62,6 +62,42 @@ type FormMode =
   | { kind: "edit"; itemId: string }
   | null
 
+const FORESHADOWING_SECTION_META: ReadonlyArray<{
+  bucket: Exclude<ForeshadowingFilterBucket, "all">
+  titleKey: string
+  headingClassName: string
+  chapterLabelKey: string
+  openChapterKey: string
+  getChapter: (item: Foreshadowing) => number | undefined
+  sectionTestId?: string
+}> = [
+  {
+    bucket: "unresolved",
+    titleKey: "novel.foreshadowing.unresolved",
+    headingClassName: "text-warning-foreground",
+    chapterLabelKey: "novel.foreshadowing.plantedAt",
+    openChapterKey: "novel.foreshadowing.openPlanted",
+    getChapter: (item) => item.plantedChapter,
+  },
+  {
+    bucket: "resolved",
+    titleKey: "novel.foreshadowing.resolved",
+    headingClassName: "text-success-foreground",
+    chapterLabelKey: "novel.foreshadowing.resolvedAt",
+    openChapterKey: "novel.foreshadowing.openResolved",
+    getChapter: (item) => item.resolvedChapter,
+  },
+  {
+    bucket: "abandoned",
+    titleKey: "novel.foreshadowing.abandoned",
+    headingClassName: "text-muted-foreground",
+    chapterLabelKey: "novel.foreshadowing.plantedAt",
+    openChapterKey: "novel.foreshadowing.openPlanted",
+    getChapter: (item) => item.plantedChapter,
+    sectionTestId: "foreshadowing-abandoned-section",
+  },
+]
+
 export function ForeshadowingPanel({
   loader = loadForeshadowingTracker,
   saver = saveForeshadowingTracker,
@@ -316,6 +352,11 @@ export function ForeshadowingPanel({
     setFormMode(null)
   }
 
+  const handleStartEdit = useCallback((item: Foreshadowing) => {
+    setSaveError(null)
+    setFormMode({ kind: "edit", itemId: item.id })
+  }, [])
+
   const handleCreateSubmit = async (draft: ForeshadowingFormDraft): Promise<boolean> => {
     if (isForeshadowingAtCapacity(allItems)) {
       setSaveError(null)
@@ -399,19 +440,6 @@ export function ForeshadowingPanel({
 
   const unresolved = visibleBuckets.unresolved
   const resolved = visibleBuckets.resolved
-  const abandoned = visibleBuckets.abandoned
-
-  const showUnresolved = filterBucket === "all" || filterBucket === "unresolved"
-  const showResolved = filterBucket === "all" || filterBucket === "resolved"
-  const showAbandoned = filterBucket === "all" || filterBucket === "abandoned"
-
-  const unresolvedGroups = groupForeshadowingsByChapter(unresolved, (item) => item.plantedChapter)
-  const resolvedGroups = groupForeshadowingsByChapter(resolved, (item) => item.resolvedChapter)
-  const abandonedGroups = groupForeshadowingsByChapter(abandoned, (item) => item.plantedChapter)
-
-  const safeUnresolvedGroups = Array.isArray(unresolvedGroups) ? unresolvedGroups : undefined
-  const safeResolvedGroups = Array.isArray(resolvedGroups) ? resolvedGroups : undefined
-  const safeAbandonedGroups = Array.isArray(abandonedGroups) ? abandonedGroups : undefined
 
   return (
     <div className="flex flex-col" data-testid="foreshadowing-panel">
@@ -699,78 +727,35 @@ export function ForeshadowingPanel({
                   <>
                     <ForeshadowingGanttChart items={filteredItems} />
 
-                    {showUnresolved && unresolved.length > 0 && (
-                      <ForeshadowingStatusSection
-                        title={t("novel.foreshadowing.unresolved")}
-                        headingClassName="text-warning-foreground"
-                        count={unresolved.length}
-                        groups={safeUnresolvedGroups}
-                        chapterLabelKey="novel.foreshadowing.plantedAt"
-                        openChapterKey="novel.foreshadowing.openPlanted"
-                        saving={saving}
-                        editingItemId={formMode?.kind === "edit" ? formMode.itemId : null}
-                        existingItems={allItems}
-                        onOpenChapter={(chapter) => void handleOpenChapter(chapter)}
-                        onStartEdit={(item) => {
-                          setSaveError(null)
-                          setFormMode({ kind: "edit", itemId: item.id })
-                        }}
-                        onCancelEdit={handleCancelForm}
-                        onSubmitEdit={handleEditSubmit}
-                        onResolve={handleResolveItem}
-                        onAbandon={handleAbandonItem}
-                        onDelete={handleDeleteItem}
-                      />
-                    )}
-
-                    {showResolved && resolved.length > 0 && (
-                      <ForeshadowingStatusSection
-                        title={t("novel.foreshadowing.resolved")}
-                        headingClassName="text-success-foreground"
-                        count={resolved.length}
-                        groups={safeResolvedGroups}
-                        chapterLabelKey="novel.foreshadowing.resolvedAt"
-                        openChapterKey="novel.foreshadowing.openResolved"
-                        saving={saving}
-                        editingItemId={formMode?.kind === "edit" ? formMode.itemId : null}
-                        existingItems={allItems}
-                        onOpenChapter={(chapter) => void handleOpenChapter(chapter)}
-                        onStartEdit={(item) => {
-                          setSaveError(null)
-                          setFormMode({ kind: "edit", itemId: item.id })
-                        }}
-                        onCancelEdit={handleCancelForm}
-                        onSubmitEdit={handleEditSubmit}
-                        onResolve={handleResolveItem}
-                        onAbandon={handleAbandonItem}
-                        onDelete={handleDeleteItem}
-                      />
-                    )}
-
-                    {showAbandoned && abandoned.length > 0 && (
-                      <ForeshadowingStatusSection
-                        title={t("novel.foreshadowing.abandoned")}
-                        headingClassName="text-muted-foreground"
-                        count={abandoned.length}
-                        groups={safeAbandonedGroups}
-                        chapterLabelKey="novel.foreshadowing.plantedAt"
-                        openChapterKey="novel.foreshadowing.openPlanted"
-                        sectionTestId="foreshadowing-abandoned-section"
-                        saving={saving}
-                        editingItemId={formMode?.kind === "edit" ? formMode.itemId : null}
-                        existingItems={allItems}
-                        onOpenChapter={(chapter) => void handleOpenChapter(chapter)}
-                        onStartEdit={(item) => {
-                          setSaveError(null)
-                          setFormMode({ kind: "edit", itemId: item.id })
-                        }}
-                        onCancelEdit={handleCancelForm}
-                        onSubmitEdit={handleEditSubmit}
-                        onResolve={handleResolveItem}
-                        onAbandon={handleAbandonItem}
-                        onDelete={handleDeleteItem}
-                      />
-                    )}
+                    {FORESHADOWING_SECTION_META.map((section) => {
+                      const items = visibleBuckets[section.bucket]
+                      const visible = filterBucket === "all" || filterBucket === section.bucket
+                      if (!visible || items.length === 0) return null
+                      const groups = groupForeshadowingsByChapter(items, section.getChapter)
+                      const safeGroups = Array.isArray(groups) ? groups : undefined
+                      return (
+                        <ForeshadowingStatusSection
+                          key={section.bucket}
+                          title={t(section.titleKey)}
+                          headingClassName={section.headingClassName}
+                          count={items.length}
+                          groups={safeGroups}
+                          chapterLabelKey={section.chapterLabelKey}
+                          openChapterKey={section.openChapterKey}
+                          sectionTestId={section.sectionTestId}
+                          saving={saving}
+                          editingItemId={formMode?.kind === "edit" ? formMode.itemId : null}
+                          existingItems={allItems}
+                          onOpenChapter={(chapter) => void handleOpenChapter(chapter)}
+                          onStartEdit={handleStartEdit}
+                          onCancelEdit={handleCancelForm}
+                          onSubmitEdit={handleEditSubmit}
+                          onResolve={handleResolveItem}
+                          onAbandon={handleAbandonItem}
+                          onDelete={handleDeleteItem}
+                        />
+                      )
+                    })}
                   </>
                 )}
               </div>

@@ -3,11 +3,18 @@ import type { BookStyleProfile } from "./book-analysis/types"
 
 const mem = new Map<string, string>()
 
+const fsHooks = vi.hoisted(() => ({
+  readDelayMs: 0,
+}))
+
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
     ...actual,
       readFile: vi.fn(async (path: string) => {
+        if (fsHooks.readDelayMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, fsHooks.readDelayMs))
+        }
         if (!mem.has(path)) throw new Error("ENOENT")
         return mem.get(path)!
       }),
@@ -56,6 +63,7 @@ function makeProfile(overrides: Partial<BookStyleProfile> = {}): BookStyleProfil
 
 beforeEach(() => {
   mem.clear()
+  fsHooks.readDelayMs = 0
 })
 
 describe("writing-style-store", () => {
@@ -387,5 +395,104 @@ describe("writing-style-store", () => {
     expect(paraRendered).toContain("《段落流》")
     expect(paraRendered).toContain("只配段落")
     expect(paraRendered).not.toContain("标点与引号规范")
+  })
+
+  it("buildWritingStyleContext falls back to preset.name when sourceBook is empty or whitespace", async () => {
+    const preset = await createWritingStylePreset(PROJECT, {
+      name: "冷峻白描预设",
+      sourceBook: "   ",
+      profile: { constitution: "1. 动作优先", samples: ["他推门而入。"] },
+    })
+    await setEnabledWritingStyle(PROJECT, preset.id)
+
+    const ctx = await buildWritingStyleContext(PROJECT)
+    expect(ctx).toContain("目标文风来源：《冷峻白描预设》。")
+    expect(ctx).not.toContain("《》")
+    expect(ctx).not.toContain("《   》")
+  })
+
+  it("loadWritingStyleStore defensively normalizes damaged entries and prevents TypeError on consumption", async () => {
+    mem.set(
+      `${PROJECT}/.niko-buddy/writing-style.json`,
+      JSON.stringify({
+        version: 1,
+        enabledStyleId: "broken-1",
+        styles: [
+          null,
+          42,
+          "bad",
+          { name: "missing-id" },
+          {
+            id: "broken-1",
+            name: 123,
+            sourceBook: null,
+            createdAt: "bad-ts",
+            updatedAt: null,
+            profile: {
+              constitution: 99,
+              narrativeVoice: null,
+              samples: [null, 123, "有效样本"],
+              sampledChapterIds: [1, "ch-001"],
+              voiceStyleGuide: { punctuationStyle: 88, paragraphStyle: "短段" },
+            },
+          },
+          {
+            id: "broken-2",
+            name: "缺profile",
+          },
+        ],
+      }),
+    )
+
+    const store = await loadWritingStyleStore(PROJECT)
+    expect(store.styles).toHaveLength(2)
+    expect(store.styles[0]).toMatchObject({
+      id: "broken-1",
+      name: "broken-1",
+      sourceBook: "",
+      createdAt: 0,
+      updatedAt: 0,
+      profile: {
+        constitution: "",
+        narrativeVoice: "",
+        samples: ["有效样本"],
+        sampledChapterIds: ["ch-001"],
+        voiceStyleGuide: {
+          punctuationStyle: "",
+          paragraphStyle: "短段",
+          dialogueTagStyle: "",
+        },
+      },
+    })
+    expect(store.styles[1]?.profile.samples).toEqual([])
+    expect(store.styles[1]?.profile.constitution).toBe("")
+
+    const ctx = await buildWritingStyleContext(PROJECT)
+    expect(ctx).toContain("《broken-1》")
+    expect(ctx).toContain("有效样本")
+    const guide = await buildWritingStyleVoiceGuide(PROJECT)
+    expect(guide).toContain("短段")
+  })
+
+  it("loadWritingStyleStore returns empty store when root JSON is non-object", async () => {
+    mem.set(`${PROJECT}/.niko-buddy/writing-style.json`, JSON.stringify(["bad-root"]))
+    expect(await loadWritingStyleStore(PROJECT)).toEqual({ version: 1, enabledStyleId: null, styles: [] })
+  })
+
+  it("serializes concurrent RMW mutators via withProjectLock without losing writes", async () => {
+    fsHooks.readDelayMs = 10
+    const [p1, p2] = await Promise.all([
+      createWritingStylePreset(PROJECT, { name: "并发文风一", sourceBook: "书A" }),
+      createWritingStylePreset(PROJECT, { name: "并发文风二", sourceBook: "书B" }),
+    ])
+    await Promise.all([
+      setEnabledWritingStyle(PROJECT, p1.id),
+      updateWritingStylePreset(PROJECT, p2.id, { profile: { constitution: "并发更新宪法" } }),
+    ])
+
+    const finalStore = await loadWritingStyleStore(PROJECT)
+    expect(finalStore.styles.map((s) => s.name)).toEqual(["并发文风一", "并发文风二"])
+    expect(finalStore.enabledStyleId).toBe(p1.id)
+    expect(finalStore.styles.find((s) => s.id === p2.id)?.profile.constitution).toBe("并发更新宪法")
   })
 })

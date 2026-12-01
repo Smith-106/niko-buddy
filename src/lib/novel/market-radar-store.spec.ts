@@ -23,6 +23,7 @@ import {
   saveMarketRadarStore,
   setMarketRadarUseInContext,
 } from "./market-radar-store"
+import * as trendRadar from "./trend-radar"
 
 const diskFiles = vi.hoisted(() => new Map<string, string>())
 const mockSafeFetch = vi.hoisted(() => vi.fn())
@@ -566,6 +567,127 @@ describe("market-radar-store", () => {
       // 读盘异常时 fail-open 返回空串
       mockReadFile.mockRejectedValueOnce(new Error("io fail"))
       expect(await buildMarketRadarContext(projectPath)).toBe("")
+    })
+  })
+
+  describe("TASK-W4G-02 加固：defaultSourceRef 透传、热度排序截断、健康门控与锁序列化", () => {
+    it("importLocalMarketSignals 透传 options.defaultSourceRef 至 parseLocalMarketText", async () => {
+      const store = await importLocalMarketSignals(
+        projectPath,
+        "- 无显式出处的本地热词 (热度: 88)\n- [带出处词条](https://example.com/item) (热度: 76)",
+        "markdown",
+        {
+          mode: "replace",
+          defaultSourceRef: "local:qidian-top",
+          now: fixedNow,
+        },
+      )
+      expect(store.signals).toHaveLength(2)
+      expect(store.signals[0]).toMatchObject({ topic: "无显式出处的本地热词", sourceRef: "local:qidian-top" })
+      expect(store.signals[1]).toMatchObject({ topic: "带出处词条", sourceRef: "https://example.com/item" })
+    })
+
+    it("saveMarketRadarStore 先按 heat 降序、再按 capturedAt 降序排列后截断到 100 条", async () => {
+      const entries = [
+        ...Array.from({ length: 100 }, (_, i) => ({
+          signalId: `low-${i}`,
+          topic: `低热题材-${i}`,
+          heat: 20 + (i % 10),
+          sourceRef: "local:batch",
+          origin: "local" as const,
+          capturedAt: "2026-12-01T01:00:00.000Z",
+        })),
+        {
+          signalId: "tie-older",
+          topic: "同热较早",
+          heat: 95,
+          sourceRef: "local:tie-1",
+          origin: "local" as const,
+          capturedAt: "2026-12-01T02:00:00.000Z",
+        },
+        {
+          signalId: "tie-newer",
+          topic: "同热较新",
+          heat: 95,
+          sourceRef: "local:tie-2",
+          origin: "local" as const,
+          capturedAt: "2026-12-01T09:00:00.000Z",
+        },
+        {
+          signalId: "top-hot",
+          topic: "最高热题材",
+          heat: 99,
+          sourceRef: "local:top",
+          origin: "local" as const,
+          capturedAt: "2026-12-01T03:00:00.000Z",
+        },
+      ]
+
+      const saved = await saveMarketRadarStore(
+        projectPath,
+        {
+          schemaVersion: 1,
+          updatedAt: fixedNow(),
+          useInContext: false,
+          signals: entries,
+          artifact: null,
+        },
+        { now: fixedNow },
+      )
+
+      expect(saved.signals).toHaveLength(100)
+      expect(saved.signals.slice(0, 3).map((s) => s.signalId)).toEqual(["top-hot", "tie-newer", "tie-older"])
+    })
+
+    it("saveMarketRadarStore 在 probeTrendRadarHealth 非 ok 时显式抛错且不落盘", async () => {
+      const probeSpy = vi.spyOn(trendRadar, "probeTrendRadarHealth").mockReturnValueOnce({
+        totalSignals: 1,
+        missingProvenance: ["sig-1"],
+        duplicates: [],
+        conserved: false,
+        status: "violation",
+      })
+      try {
+        await expect(
+          saveMarketRadarStore(
+            projectPath,
+            {
+              schemaVersion: 1,
+              updatedAt: fixedNow(),
+              useInContext: false,
+              signals: [{ signalId: "sig-1", topic: "题材", heat: 80, sourceRef: "local:test", origin: "local" }],
+              artifact: null,
+            },
+            { now: fixedNow },
+          ),
+        ).rejects.toThrow(MarketRadarError)
+        expect(mockWriteFileAtomic).not.toHaveBeenCalled()
+      } finally {
+        probeSpy.mockRestore()
+      }
+    })
+
+    it("并发写入经 withProjectLock 串行化，不丢失彼此的信号与开关更新", async () => {
+      mockReadFile.mockImplementation(async (filePath: string) => {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        return diskFiles.get(filePath) ?? ""
+      })
+
+      await Promise.all([
+        importLocalMarketSignals(projectPath, "- 并发信号甲 (热度: 81)", "markdown", {
+          defaultSourceRef: "local:a",
+          now: fixedNow,
+        }),
+        importLocalMarketSignals(projectPath, "- 并发信号乙 (热度: 82)", "markdown", {
+          defaultSourceRef: "local:b",
+          now: fixedNow,
+        }),
+        setMarketRadarUseInContext(projectPath, true, { now: fixedNow }),
+      ])
+
+      const finalStore = await loadMarketRadarStore(projectPath)
+      expect(finalStore.signals.map((s) => s.topic)).toEqual(["并发信号乙", "并发信号甲"])
+      expect(finalStore.useInContext).toBe(true)
     })
   })
 })

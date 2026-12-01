@@ -23,6 +23,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils"
 import { BookAnalysisResultViewer } from "./book-analysis-result-viewer"
+import { saveDepthPreference } from "@/lib/novel"
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -353,6 +354,7 @@ describe("BookAnalysisResultViewer", () => {
     mocks.bookState.currentResult = null
     setupDefaults()
     setupDomGlobals()
+    window.localStorage?.clear?.()
   })
 
   afterEach(() => {
@@ -845,6 +847,41 @@ describe("BookAnalysisResultViewer", () => {
     // currentResult 存在 → setCurrentResult 同步
     expect(mocks.bookState.setCurrentResult).toHaveBeenCalled()
     expect(mocks.toast.success).toHaveBeenCalledWith("已重新提取 3 个角色")
+  })
+
+  it("reextracts all characters honoring saved fast and deep depth preferences", async () => {
+    mocks.wikiState.project = PROJECT
+    mocks.bookState.tasks = [makeTask()]
+    mocks.bookState.currentResult = makeResult({ characters: [CHAR_LINJING] })
+    mocks.extractSingleCharacter.mockImplementation(async (input: any) => ({
+      character: { ...input.character, description: `${input.depth}:${input.character.name}` },
+    }))
+
+    saveDepthPreference("fast")
+    const view = renderViewer()
+    await userEvent.click(screen.getByRole("button", { name: "重新提取角色" }))
+    await userEvent.click(screen.getByRole("button", { name: "开始" }))
+    await waitFor(() =>
+      expect(mocks.extractSingleCharacter).toHaveBeenCalledWith(
+        expect.objectContaining({ mode: "simple", depth: "fast" }),
+      ),
+    )
+
+    vi.clearAllMocks()
+    setupDefaults()
+    mocks.extractSingleCharacter.mockImplementation(async (input: any) => ({
+      character: { ...input.character, description: `${input.depth}:${input.character.name}` },
+    }))
+    saveDepthPreference("deep")
+    view.unmount()
+    renderViewer()
+    await userEvent.click(screen.getByRole("button", { name: "重新提取角色" }))
+    await userEvent.click(screen.getByRole("button", { name: "开始" }))
+    await waitFor(() =>
+      expect(mocks.extractSingleCharacter).toHaveBeenCalledWith(
+        expect.objectContaining({ mode: "simple", depth: "deep" }),
+      ),
+    )
   })
 
   it("reextract-all uses the unknown book path and resolver when no task/aiChatModel", async () => {
