@@ -352,6 +352,7 @@ describe("AntigravityAcpView", () => {
 
     await screen.findByTestId("acp-cli-ready")
     expect(screen.getByTestId("acp-compliance-notice")).toBeInTheDocument()
+    expect(screen.getByTestId("acp-compliance-notice")).toBeVisible()
 
     // Connect to agy acp
     fireEvent.click(screen.getByTestId("acp-connect-btn"))
@@ -2201,6 +2202,7 @@ describe("AntigravityAcpView", () => {
 
     const panel = screen.getByTestId("acp-ops-panel")
     expect(panel).toHaveAttribute("hidden")
+    expect(screen.getByTestId("acp-compliance-notice")).toBeVisible()
 
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute("aria-expanded", "true")

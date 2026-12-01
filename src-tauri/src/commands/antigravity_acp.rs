@@ -3,16 +3,18 @@
 
 //! Official Google Antigravity Agent Client Protocol (ACP v1) stdio client.
 //!
-//! Architecture & Google Terms of Service compliance invariants:
+//! Architecture & Google Terms of Service compliance invariants (§6, updated 2026-11-30):
 //! 1. Launches ONLY the unmodified official `agy` binary with `["acp"]`
 //!    (and `--process-per-session` only when attaching a local HTTP MCP server),
-//!    as documented at https://antigravity.google/docs/ide/extensions/acp.
+//!    as explicitly permitted for third-party UI wrappers under §6 and documented
+//!    at https://antigravity.google/docs/ide/extensions/acp.
 //! 2. NEVER passes `--dangerously-skip-permissions` or `--override_user_agent_name`.
 //! 3. ALWAYS advertises honest `clientInfo` (`name: "niko-buddy"`,
 //!    `version: env!("CARGO_PKG_VERSION")`) — never spoofs Zed, JetBrains, Xcode,
 //!    or Android Studio.
-//! 4. NEVER reads, extracts, stores, or proxies Google OAuth tokens; authentication
-//!    is handled natively by `agy acp` (`authenticate` RPC or existing `agy` keyring).
+//! 4. NEVER reads, extracts, stores, or proxies Google OAuth tokens, NEVER acts as
+//!    a raw model proxy for an external agent loop (§6(b)), and NEVER pools/resells
+//!    individual entitlements (§6(c)); authentication is handled natively by `agy acp`.
 //! 5. NEVER auto-approves `session/request_permission` — every permission prompt is
 //!    forwarded to the user UI and waits for explicit Allow / Deny or Cancel.
 //! 6. Owns a Windows JobObject (`ProcessTree`) and shuts down cleanly on

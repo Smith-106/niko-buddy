@@ -737,7 +737,7 @@ export function ExternalControlSection() {
             <p className="mt-0.5 text-xs text-muted-foreground">
               {t("settings.sections.externalControl.antigravityMcpHint", {
                 defaultValue:
-                  "Connect Antigravity App, CLI (agy), or IDE directly to Niko Buddy using your official Antigravity subscription and all available models — zero reverse proxy, fully compliant with Google Terms of Service.",
+                  "Connect Antigravity App, CLI (agy), or IDE directly to Niko Buddy using your official Antigravity subscription and eligible models — zero credential extraction, no raw model proxy, following Google Antigravity's official MCP spec and Terms of Service.",
               })}
             </p>
           </div>

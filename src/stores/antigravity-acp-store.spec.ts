@@ -564,6 +564,8 @@ describe("useAntigravityAcpStore", () => {
     expect(initial.tosCompliance.triggers).toEqual([])
     expect(initial.tosCompliance.note).toContain("ANL-009")
     expect(initial.tosReassessmentIssues).toEqual([])
+    expect(initial.googleAntigravityPolicy.policyVersion).toBe("2026-11-30")
+    expect(initial.googleAntigravityPolicy.requiresOfficialGuiForAcp).toBe(false)
 
     // Invalid/empty conditions keep ANL-009 NO-GO intact and emit no reassessment issues.
     const emptyIssues = initial.evaluateTosTriggers([
@@ -620,6 +622,8 @@ describe("useAntigravityAcpStore", () => {
     expect(afterReset.tosCompliance.anl009Status).toBe("no_go")
     expect(afterReset.tosCompliance.triggers).toEqual([])
     expect(afterReset.tosReassessmentIssues).toEqual([])
+    expect(afterReset.googleAntigravityPolicy.policyVersion).toBe("2026-11-30")
+    expect(afterReset.googleAntigravityPolicy.requiresOfficialGuiForAcp).toBe(false)
     expect(localStorage.length).toBe(0)
   })
 

@@ -1,15 +1,19 @@
 /**
  * Legacy Antigravity CLI subprocess transport — RETIRED for Google ToS compliance.
  *
- * Per Google Antigravity Additional Terms of Service (https://antigravity.google/terms)
- * and official FAQ (https://antigravity.google/docs/faq): wrapping `agy -p` or consumer
- * Antigravity OAuth inside a third-party application as an automated LLM backend is not
- * supported under consumer plans and may result in account suspension.
+ * Per Google Antigravity Additional Terms of Service (§6, updated 2026-11-30)
+ * and official FAQ (https://antigravity.google/docs/faq): while running the
+ * unmodified Antigravity harness via supported interfaces (third-party UI ACP,
+ * tool/subagent invocation, headless CLI `agy -p`, and official MCP/plugins) is
+ * permitted, §6(b) strictly prohibits repurposing the Antigravity harness to act
+ * as a raw model proxy or generic inference backend for an external agent loop.
+ * Because this legacy transport wraps `agy -p` as a silent text-completion LLM
+ * proxy endpoint, it remains permanently retired (fail-closed).
  *
  * Compliant alternatives built into Niko Buddy:
- *  1. Interactive Antigravity ACP Panel (official `agy acp` v1 protocol),
- *  2. External Control (connect official Antigravity App/CLI via MCP Streamable HTTP),
- *  3. Google Gemini API key (`provider: "google"`) for automated writing pipelines.
+ *  1. Interactive Antigravity ACP Panel (official `agy acp` v1 third-party UI),
+ *  2. External Control (connect official Antigravity App/CLI/IDE via Streamable HTTP MCP),
+ *  3. Google Gemini API key (`provider: "google"`) for internal automated pipelines.
  *
  * @license MIT © Niko Buddy
  */
@@ -20,8 +24,8 @@ import type { ChatMessage, ContentBlock, RequestOverrides } from "./llm-provider
 import type { StreamCallbacks } from "./llm-client"
 
 export const ANTIGRAVITY_CLI_RETIRED_ERROR =
-  "Antigravity CLI consumer subscription wrapping has been retired to comply with Google Antigravity Terms of Service. " +
-  "Please use the interactive Antigravity Panel (official ACP), connect official Antigravity via External Control (MCP), " +
+  "Legacy Antigravity CLI raw-model-proxy transport remains retired under Google Antigravity Terms of Service (§6(b), updated 2026-11-30), which still prohibits repurposing the Antigravity harness as a raw model proxy for an external agent loop. " +
+  "Please use the official Antigravity Panel (ACP), connect official Antigravity via External Control (MCP), " +
   "or switch your automated writing model to Google (Gemini API key)."
 
 const cliRecordSchema = z.record(z.string(), z.unknown())

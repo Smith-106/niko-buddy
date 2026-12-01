@@ -31,6 +31,8 @@ import {
 import {
   buildReassessmentIssue,
   checkTosTriggers,
+  GOOGLE_ANTIGRAVITY_TOS_POLICY,
+  type GoogleAntigravityTosPolicy,
   type TosReassessmentIssue,
   type TosTriggerCondition,
   type TosTriggerMonitorResult,
@@ -123,6 +125,7 @@ export interface AntigravityAcpStoreState {
   resumableCwd: string | null
   tosCompliance: TosTriggerMonitorResult
   tosReassessmentIssues: TosReassessmentIssue[]
+  googleAntigravityPolicy: GoogleAntigravityTosPolicy
 
   handleAcpEvent: (evt: AcpEventPayload) => void
   applyStatusSnapshot: (st: AcpStatusSnapshot) => void
@@ -180,6 +183,7 @@ type AntigravityAcpDataState = Pick<
   | "resumableCwd"
   | "tosCompliance"
   | "tosReassessmentIssues"
+  | "googleAntigravityPolicy"
 >
 
 function defaultSlotProfile(slot: AcpRoleSlotId): McpToolProfile {
@@ -305,6 +309,7 @@ function createInitialDataState(): AntigravityAcpDataState {
     error: null,
     tosCompliance: checkTosTriggers(),
     tosReassessmentIssues: [],
+    googleAntigravityPolicy: GOOGLE_ANTIGRAVITY_TOS_POLICY,
   }
 }
 

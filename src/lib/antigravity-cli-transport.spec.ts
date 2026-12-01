@@ -40,6 +40,7 @@ describe("antigravity-cli-transport (retired compliance fail-closed)", () => {
     expect(err.message).toBe(ANTIGRAVITY_CLI_RETIRED_ERROR)
     expect(err.message).toContain("ACP")
     expect(err.message).toContain("MCP")
+    expect(err.message).toContain("raw model proxy")
   })
 
   it("keeps pure helper functions intact for backward compatibility", () => {

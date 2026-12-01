@@ -2288,10 +2288,11 @@ export function AntigravityAcpView() {
         )}
       </div>
 
-        <p className="text-[11px] text-muted-foreground" data-testid="acp-compliance-notice">
-          {t("antigravityAcp.complianceNotice")}
-        </p>
       </div>
+
+      <p className="px-1 text-[11px] text-muted-foreground" data-testid="acp-compliance-notice">
+        {t("antigravityAcp.complianceNotice")}
+      </p>
 
       {/* Multi-role ACP slot switcher & non-destructive Reviewer [RO] handoff bar */}
       <AntigravityAcpSlotBar

@@ -1057,14 +1057,14 @@
         "httpTimeoutDefault": "默认",
         "antigravityMigration": {
           "title": "旧版 Antigravity CLI 内部模型封装已合规下线",
-          "description": "根据 Google Antigravity 服务条款，第三方应用不得将消费者订阅包装为后台静默 LLM 接口。请改用官方 Antigravity ACP 交互面板（agy acp）或官方 MCP 外部控制来使用您的 Antigravity 订阅与全部模型。",
+          "description": "根据 Google Antigravity 服务条款（§6，2026-11-30 更新），虽允许通过官方 ACP 第三方界面、MCP 扩展或未修改 Harness 子任务方式使用，但仍禁止将其改造为外部 Agent 循环的原始模型代理（Raw Model Proxy）或提取 OAuth 凭据。请改用官方 Antigravity ACP 面板（agy acp）、本机 MCP 外部控制，或使用 Gemini API Key 驱动内置自动化流水线。",
           "openAcp": "打开 Antigravity 面板 (ACP)",
           "openMcp": "查看官方 MCP 接入",
           "clearLegacy": "清除旧版配置"
         },
         "antigravityGuide": {
           "title": "使用 Google Antigravity 官方订阅",
-          "description": "无需 API Key 或反代即可使用 Antigravity 订阅与全部模型：在交互式 ACP 面板（agy acp）中协作写作，或通过「外部控制」本地 MCP 端点接入 Antigravity App / IDE / CLI。",
+          "description": "无需 API Key 或反代即可使用您的 Antigravity 订阅与可用模型：通过交互式 ACP 面板（未修改 agy acp）协作写作，或经「外部控制」本地 MCP 端点接入官方 Antigravity App / IDE / CLI。",
           "openAcp": "打开 Antigravity 面板 (ACP)",
           "openMcp": "前往官方 MCP 设置",
           "requiresProject": "请先打开或创建一个小说项目后再跳转至 Antigravity 面板或外部控制设置。"
@@ -1553,7 +1553,7 @@
         "fullNote": "完整写入（直改正式正文与正式记忆）不会在启动时授予。请在下方对具体会话单独授权，随时可吊销。",
         "refreshSessions": "刷新会话",
         "antigravityMcpTitle": "Google Antigravity（官方 MCP 集成）",
-        "antigravityMcpHint": "直接使用官方 Antigravity 订阅与全部可用模型连接本应用，零反代、零凭据提取，完全符合 Google 服务条款与官方 MCP 规范。",
+        "antigravityMcpHint": "使用官方 Antigravity 订阅与可用模型直连本应用本地 MCP 服务——零凭据提取、非原始模型代理，遵循 Google Antigravity 官方 MCP 规范与服务条款。",
         "antigravityMcpWrite": "写入全局 mcp_config.json",
         "antigravityMcpWriting": "写入中…",
         "antigravityMcpWriteSuccess": "已写入 Antigravity 配置（{{profile}}）至 {{path}}。",
@@ -5771,7 +5771,7 @@
     "inputDisabledPlaceholder": "请先连接并新建写作对话…",
     "send": "发送",
     "cancel": "停止生成",
-    "complianceNotice": "合规声明：本面板严格遵循 Google Antigravity 官方客户端协议，诚实声明客户端身份（niko-buddy），保留人工权限确认，不作为后台静默代理使用。",
+    "complianceNotice": "合规声明：本面板直连未修改的官方 agy acp（官方条款允许的第三方 UI 封装），诚实声明客户端身份（niko-buddy），保留人工权限确认，不提取 OAuth 凭据，亦不改造为外部 Agent 循环的原始模型代理。",
     "mcpStrip": {
       "title": "本地写作工具桥接",
       "running": "运行中 · 权限范围：{{scope}} · {{count}} 个工具",
