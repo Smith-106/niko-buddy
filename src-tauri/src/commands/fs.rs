@@ -213,7 +213,7 @@ fn lookup_text_extractor(ext: &str) -> Option<TextExtractorFn> {
 }
 
 /// SEC-PATH-SSRF：校验目标路径及作用域内祖先链不包含符号链接或 Windows 名称代理重解析点。
-fn assert_safe_fs_path(path: &Path) -> Result<(), String> {
+pub(crate) fn assert_safe_fs_path(path: &Path) -> Result<(), String> {
     let active_root = crate::agent_gate::active_gate_project_root();
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(path, active_root.as_deref())
 }
