@@ -226,4 +226,61 @@ describe("main-control-confirm (opt-in 有界批准后续推)", () => {
     expect(errOutcome.step?.status).toBe("done")
     expect(errOutcome.continuationError).toContain("续推模型超时")
   })
+
+  it("CORR-002/004：续推复用已存在或已批准 call_0 时隔离为 #cont-1 且回传批准期 onActivityEvent", async () => {
+    const registry = new ToolRegistry()
+    const subTool: Tool = {
+      name: "delegate_antigravity_subagent",
+      description: "subagent with activity event",
+      category: "action",
+      permission: "confirm",
+      parameters: {},
+      generatePreview: async () => "预览 subagent",
+      execute: vi.fn(async (_args, _sig, ctx) => {
+        ctx?.onActivityEvent?.({
+          id: "act_approval_1",
+          stageId: "approval",
+          kind: "tool_call",
+          title: "子智能体启动",
+          content: "正在委派审校",
+          timestamp: 601,
+        })
+        return '{"ok":true}'
+      }),
+    }
+    const writeTool = makeConfirmTool("write_chapter", "草稿ID: draft_reused_id")
+    registry.register(subTool)
+    registry.register(writeTool)
+
+    const steps = [makePendingStep("call_0", "delegate_antigravity_subagent")]
+    const onContinueAfterApproval = vi.fn().mockResolvedValueOnce({
+      ok: false,
+      finalText: "需要确认写入草稿",
+      roundsUsed: 1,
+      steps: [makePendingStep("call_0", "write_chapter")],
+    })
+
+    const controller = createMainControlConfirmController({
+      registry,
+      steps,
+      drafts: [],
+      now: () => 600,
+      extractDrafts: () => [],
+      continueAfterApproval: true,
+      onContinueAfterApproval,
+    })
+
+    const firstOutcome = await controller.approveToolCall("call_0")
+    expect(firstOutcome.ok).toBe(true)
+    expect(firstOutcome.activities?.map((a) => a.title)).toEqual(["子智能体启动"])
+    expect(steps[0]?.callId).toBe("call_0")
+    expect(steps[0]?.name).toBe("delegate_antigravity_subagent")
+    expect(firstOutcome.continuationSteps?.[0]?.callId).toBe("call_0#cont-1")
+    expect(steps[1]?.callId).toBe("call_0#cont-1")
+
+    const secondOutcome = await controller.approveToolCall("call_0#cont-1")
+    expect(secondOutcome.ok).toBe(true)
+    expect(secondOutcome.step?.status).toBe("done")
+    expect(writeTool.execute).toHaveBeenCalledTimes(1)
+  })
 })

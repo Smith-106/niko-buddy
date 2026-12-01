@@ -25,6 +25,7 @@ import { recordModuleHit } from "./module-heat"
 import {
   DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS,
   createMainControlConfirmController,
+  resolveUniqueContinuationCallId,
   type MainControlConfirmOutcome,
 } from "./main-control-confirm"
 import {
@@ -678,11 +679,49 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
           ].join("\n"),
         },
       ]
+      const priorStepIds = new Set(input.steps.map((s) => s.callId))
+      const contIdMap = new Map<string, string>()
+      const mapContId = (rawId: string): string => {
+        const mapped = contIdMap.get(rawId)
+        if (mapped) return mapped
+        const unique = resolveUniqueContinuationCallId(
+          rawId,
+          input.continuationIndex,
+          priorStepIds,
+        )
+        priorStepIds.add(unique)
+        contIdMap.set(rawId, unique)
+        return unique
+      }
       const contCollector = createMainControlRunCollector({
         now,
         onStep: options.onStep,
         onApprovalRequired: (pendingCall) => confirmController.registerPendingCall(pendingCall),
       })
+      const wrappedCallbacks: AgentRunCallbacks = {
+        ...contCollector.callbacks,
+        onToolCall: (call) => {
+          const mappedId = mapContId(call.id)
+          contCollector.callbacks.onToolCall(
+            mappedId === call.id ? call : { ...call, id: mappedId },
+          )
+        },
+        onToolResult: (toolCallId, result) => {
+          contCollector.callbacks.onToolResult(mapContId(toolCallId), result)
+        },
+        onToolError: (toolCallId, errMsg) => {
+          contCollector.callbacks.onToolError(mapContId(toolCallId), errMsg)
+        },
+        onToolEvent: (event) => {
+          const mappedId = mapContId(event.callId)
+          const mappedParentId = event.parentCallId ? mapContId(event.parentCallId) : undefined
+          contCollector.callbacks.onToolEvent?.({
+            ...event,
+            callId: mappedId,
+            ...(mappedParentId ? { parentCallId: mappedParentId } : {}),
+          })
+        },
+      }
       const effectiveSignal = input.signal ?? options.signal
       let contRecord: AgentRunRecord | undefined
       try {
@@ -690,13 +729,27 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
           continuationConfig,
           registry,
           continuationMessages,
-          contCollector.callbacks,
+          wrappedCallbacks,
           effectiveSignal,
         )
       } catch (err) {
         contCollector.markError(err)
       }
-      const contFinalized = contCollector.finalize(contRecord, effectiveSignal)
+      const mappedContRecord = contRecord
+        ? {
+            ...contRecord,
+            toolCalls: contRecord.toolCalls.map((tc) => {
+              const mappedId = mapContId(tc.id)
+              const mappedParentId = tc.parentCallId ? mapContId(tc.parentCallId) : undefined
+              return {
+                ...tc,
+                id: mappedId,
+                ...(mappedParentId ? { parentCallId: mappedParentId } : {}),
+              }
+            }),
+          }
+        : undefined
+      const contFinalized = contCollector.finalize(mappedContRecord, effectiveSignal)
       const contDrafts = parseDraftReceipts(
         contFinalized.steps.filter((s) => s.status === "done").map((s) => s.result ?? ""),
       )

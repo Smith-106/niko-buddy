@@ -302,10 +302,13 @@ export function MainControlView(props: MainControlViewProps = {}) {
   const mountedRef = useRef(true)
   const projectPathRef = useRef(projectPath)
   projectPathRef.current = projectPath
+  const prevProjectPathRef = useRef(projectPath)
+  const activeApprovalToolRef = useRef<string | null>(null)
   useEffect(() => {
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      abortRef.current?.abort()
     }
   }, [])
   // P0-04：深章运行态/产出/阶段活动放纯内存 Store，同项目切页保活，换项目立即 abort 并清零。
@@ -319,6 +322,14 @@ export function MainControlView(props: MainControlViewProps = {}) {
   const deepSavedDraftId = useMainControlRuntimeStore((s) => s.deepSavedDraftId)
   const deepAutoSaveError = useMainControlRuntimeStore((s) => s.deepAutoSaveError)
   useEffect(() => {
+    if (
+      prevProjectPathRef.current !== projectPath &&
+      activeApprovalToolRef.current !== "project_switch" &&
+      activeApprovalToolRef.current !== "project_create"
+    ) {
+      abortRef.current?.abort()
+    }
+    prevProjectPathRef.current = projectPath
     useMainControlRuntimeStore.getState().syncProject(projectPath)
     setSnapshotIngestOpen(false)
   }, [projectPath])
@@ -609,6 +620,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
     // 已确认过回填目标：标记与确认面板一并收掉（这一次运行的目标已由用户明示认可）。
     setGoalFromReplay(false)
     setConfirmReplayGoal(false)
+    const runStartProjectPath = projectPathRef.current
     const controller = new AbortController()
     abortRef.current = controller
     try {
@@ -656,6 +668,9 @@ export function MainControlView(props: MainControlViewProps = {}) {
           planRecord = undefined
         }
       }
+      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath) {
+        return
+      }
       // RVF-01③：读到记录就带它的原文——但**不当强制约束**：
       // 记录的 source 是 "model"（当前唯一可能值）时，提示词侧按中性口径呈现、UI 也只给
       // 中性标识；这里不把「模型自拟」的任何展示写成用户确认。
@@ -685,6 +700,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
         stageJournal,
         signal: controller.signal,
         onStep: (step) => {
+          if (!mountedRef.current || projectPathRef.current !== runStartProjectPath) return
           const nextSteps = upsertStep(stepsRef.current, step)
           stepsRef.current = nextSteps
           setSteps(nextSteps)
@@ -712,6 +728,9 @@ export function MainControlView(props: MainControlViewProps = {}) {
           ...(planBlueprint ? { planBlueprint } : {}),
         }),
       })
+      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath) {
+        return
+      }
       const hasPendingSteps = hasPendingControlSteps(out.steps)
       const normalizedOut = hasPendingSteps ? { ...out, ok: false } : out
       stepsRef.current = normalizedOut.steps
@@ -743,6 +762,9 @@ export function MainControlView(props: MainControlViewProps = {}) {
         }
       }
     } catch (err) {
+      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath) {
+        return
+      }
       // 用户亲手点的中止不算失败：已取消态单独展示不进红字错误。
       if (controller.signal.aborted) {
         setCancelledAt(Date.now())
@@ -750,19 +772,37 @@ export function MainControlView(props: MainControlViewProps = {}) {
         setError(toErrorMessage(err))
       }
     } finally {
-      setRunning(false)
-      abortRef.current = null
+      const isCurrentController = abortRef.current === controller
+      if (isCurrentController) {
+        abortRef.current = null
+      }
+      if (
+        mountedRef.current &&
+        (projectPathRef.current === runStartProjectPath || isCurrentController)
+      ) {
+        setRunning(false)
+      }
     }
   }
 
   const handleApproveStep = async (callId: string) => {
     if (!resultRef.current?.approveToolCall || busyApprovalCallId || running) return
+    const approvalStartProjectPath = projectPathRef.current
+    const approvedToolName =
+      stepsRef.current.find((item) => item.callId === callId)?.name ?? null
+    const isProjectSwitchTool =
+      approvedToolName === "project_switch" || approvedToolName === "project_create"
+    activeApprovalToolRef.current = approvedToolName
     setBusyApprovalCallId(callId)
     setError(null)
     const approveController = new AbortController()
     abortRef.current = approveController
     try {
       const outcome = await resultRef.current.approveToolCall(callId, approveController.signal)
+      if (!mountedRef.current) return
+      if (!isProjectSwitchTool && projectPathRef.current !== approvalStartProjectPath) {
+        return
+      }
       let updatedSteps = outcome.step ? upsertStep(stepsRef.current, outcome.step) : stepsRef.current
       for (const contStep of outcome.continuationSteps ?? []) {
         updatedSteps = upsertStep(updatedSteps, contStep)
@@ -779,9 +819,13 @@ export function MainControlView(props: MainControlViewProps = {}) {
       const nextFinalText = continuationFinalText || currentResult?.finalText || ""
       const nextRoundsUsed =
         (currentResult?.roundsUsed ?? 0) + (outcome.continuationRoundsUsed ?? 0)
+      const addedApprovalActivities = [
+        ...(outcome.activities ?? []),
+        ...(outcome.continuationActivities ?? []),
+      ]
       const nextActivities =
-        outcome.continuationActivities && outcome.continuationActivities.length > 0
-          ? [...(currentResult?.activities ?? []), ...outcome.continuationActivities]
+        addedApprovalActivities.length > 0
+          ? [...(currentResult?.activities ?? []), ...addedApprovalActivities]
           : currentResult?.activities
       const nextError =
         !outcome.ok && outcome.error
@@ -817,7 +861,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
         setResult(nextResult)
       }
       const snapshotActivities =
-        extraActivities.length > 0
+        deepActivities.length > 0 || extraActivities.length > 0
           ? [...(nextActivities ?? []), ...deepActivities, ...extraActivities]
           : (nextActivities ?? [])
       persistSnapshot({
@@ -836,14 +880,27 @@ export function MainControlView(props: MainControlViewProps = {}) {
         setError(nextError)
       }
     } catch (err) {
-      if (!approveController.signal.aborted) {
+      if (
+        mountedRef.current &&
+        (isProjectSwitchTool || projectPathRef.current === approvalStartProjectPath) &&
+        !approveController.signal.aborted
+      ) {
         setError(toErrorMessage(err))
       }
     } finally {
-      if (abortRef.current === approveController) {
+      const isCurrentController = abortRef.current === approveController
+      if (isCurrentController) {
         abortRef.current = null
       }
-      setBusyApprovalCallId(null)
+      activeApprovalToolRef.current = null
+      if (
+        mountedRef.current &&
+        (isProjectSwitchTool ||
+          projectPathRef.current === approvalStartProjectPath ||
+          isCurrentController)
+      ) {
+        setBusyApprovalCallId(null)
+      }
     }
   }
 

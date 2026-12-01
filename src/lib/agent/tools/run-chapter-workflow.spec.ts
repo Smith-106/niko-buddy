@@ -1538,4 +1538,73 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
     expect(writeDraft).toHaveBeenCalledTimes(1)
     expect(onFinalContent).not.toHaveBeenCalled()
   })
+
+  it("CORR-005：onWorkflowEvent 精确映射 cancelled/approval_required，且同毫秒多次 onThinking 生成唯一 ID", async () => {
+    const onToolEvent = vi.fn()
+    const onActivityEvent = vi.fn()
+    const nowSpy = vi.spyOn(Date, "now").mockReturnValue(1_700_000_000_000)
+    try {
+      const runDeepChapterGeneration = vi.fn(async (_input, callbacks) => {
+        callbacks?.onThinking?.("思考片段 A")
+        callbacks?.onThinking?.("思考片段 B")
+        callbacks?.onWorkflowEvent?.({
+          id: "deep_chapter:confirm",
+          name: "stage_confirm",
+          type: "approval_required",
+          preview: "等待确认",
+          timestamp: 100,
+        })
+        callbacks?.onWorkflowEvent?.({
+          id: "deep_chapter:cancel",
+          name: "stage_cancel",
+          type: "cancelled",
+          result: "用户中止",
+          timestamp: 200,
+        })
+        return {
+          finalContent: "正文",
+          taskBrief: "任务书",
+          draftContent: "初稿",
+          reviewResults: [],
+          decisionGates: {} as import("@/lib/novel/deep-chapter-generation").DeepChapterDecisionGates,
+          manualReviewRequired: false,
+          retryCount: 0,
+          partial: false,
+          partialReason: null,
+          status: "passed",
+          verdict: "pass",
+          findings: [],
+          revised: false,
+        }
+      })
+
+      const tool = createRunChapterWorkflowTool({
+        projectPath: "E:/Novel",
+        llmConfig,
+        aiWorkflowMode: "standard",
+        runDeepChapterGeneration,
+      })
+
+      await tool.execute(
+        { userRequest: "写第3章", chapterNumber: 3 },
+        undefined,
+        { callId: "wf-corr5", toolName: "run_chapter_workflow", onToolEvent, onActivityEvent },
+      )
+
+      const thinkingIds = onActivityEvent.mock.calls.map((c) => (c[0] as { id: string }).id)
+      expect(thinkingIds).toHaveLength(2)
+      expect(new Set(thinkingIds).size).toBe(2)
+
+      expect(onToolEvent).toHaveBeenNthCalledWith(
+        1,
+        expect.objectContaining({ type: "approval_required", callId: "wf-corr5:confirm" }),
+      )
+      expect(onToolEvent).toHaveBeenNthCalledWith(
+        2,
+        expect.objectContaining({ type: "cancelled", callId: "wf-corr5:cancel", result: "用户中止" }),
+      )
+    } finally {
+      nowSpy.mockRestore()
+    }
+  })
 })

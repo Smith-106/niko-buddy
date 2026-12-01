@@ -325,6 +325,7 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
       const emitActivityEvent = context?.onActivityEvent ?? options.onActivityEvent
       const emitRequestTrace = context?.onRequestTrace
       let pendingFinalContent = ""
+      let thinkingSeq = 0
       const result = await options.runDeepChapterGeneration(
         {
           projectPath: options.projectPath,
@@ -360,8 +361,9 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
             const body = content.trim()
             if (!body) return
             const timestamp = Date.now()
+            thinkingSeq += 1
             emitActivityEvent?.({
-              id: `run_chapter_workflow:thinking:${timestamp}`,
+              id: `run_chapter_workflow:thinking:${timestamp}:${thinkingSeq}`,
               stageId: "run_chapter_workflow",
               kind: "stage_output",
               title: "深章阶段产出",
@@ -378,7 +380,11 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
                 ? "call_started"
                 : event.type === "error" || event.type === "failed"
                   ? "error"
-                  : "result"
+                  : event.type === "cancelled"
+                    ? "cancelled"
+                    : event.type === "approval_required"
+                      ? "approval_required"
+                      : "result"
             emitToolEvent({
               type,
               callId,

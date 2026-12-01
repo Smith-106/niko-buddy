@@ -1694,4 +1694,59 @@ describe("CampaignDashboardDialog S-5 磁盘草稿重开回读与 Draft-first �
       warnSpy.mockRestore()
     }
   })
+
+  it("CORR-003：同会话单条采纳持久化草稿后同步扣减 readyCount 与批量验收按钮计数", async () => {
+    const campaignChapter5 = withReviewedBody({
+      chapterNumber: 5,
+      title: "第五章 同步测试",
+      content: "第五章正文内容。",
+      taskBrief: "起草第5章",
+      draftContent: "第五章正文内容。",
+      wordCount: 7,
+      status: "ready" as const,
+      reviewResults: [],
+      revised: false,
+      draftId: "draft_camp_sync_5",
+    })
+    const persistedChapter5: ChapterDraft = {
+      id: "draft_camp_sync_5",
+      chapterName: "第5章",
+      content: "第五章正文内容。",
+      createdAt: 1700000010,
+      status: "draft",
+      sourceConversationId: "autonomous-campaign:chapter-5",
+      adoptionGate: { status: "passed", bodySha256: "e".repeat(64) },
+    }
+    mocks.runAutonomousDraftCampaign.mockImplementationOnce(async () => ({
+      projectPath: "/mock/project",
+      startChapter: 5,
+      endChapter: 5,
+      totalChapters: 1,
+      completedChapters: 1,
+      totalWords: 7,
+      startTime: new Date().toISOString(),
+      endTime: new Date().toISOString(),
+      results: [campaignChapter5],
+      summary: { allPassed: true, readyCount: 1, failedCount: 0 },
+    }))
+    mocks.listChapterDrafts
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([persistedChapter5])
+
+    render(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
+    await waitFor(() => expect(mocks.getNextChapterNumber).toHaveBeenCalled())
+
+    fireEvent.click(screen.getByRole("button", { name: "启动战役" }))
+    await waitFor(() => {
+      expect(screen.getByText(/批量验收并写入正文 \(1\)/)).toBeDefined()
+    })
+    const acceptSingleBtn = await screen.findByTestId("campaign-persisted-draft-accept-draft_camp_sync_5")
+    fireEvent.click(acceptSingleBtn)
+
+    await waitFor(() => {
+      expect(mocks.acceptChapterDraft).toHaveBeenCalled()
+      const batchBtn = screen.getByRole("button", { name: /批量验收并写入正文 \(0\)/ }) as HTMLButtonElement
+      expect(batchBtn.disabled).toBe(true)
+    })
+  })
 })

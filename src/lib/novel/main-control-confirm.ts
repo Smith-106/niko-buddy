@@ -6,7 +6,7 @@
  * - rejectToolCall 与 cancelPendingSteps 保留真实 "cancelled" 状态，绝不伪装为 "done"。
  */
 import type { ToolRegistry } from "@/lib/agent/registry"
-import { approveConfirmedToolCall } from "@/lib/agent/tool-executor"
+import { approveConfirmedToolCall, isToolCallApproved } from "@/lib/agent/tool-executor"
 import type { AgentActivityEvent, AgentRunCallbacks, ToolCall } from "@/lib/agent/types"
 import type { MainControlDraft, MainControlStep } from "./main-control"
 
@@ -18,11 +18,39 @@ export const POST_APPROVAL_CONTINUATION_TOOLS: ReadonlySet<string> = new Set([
 /** 单个主控会话内批准后自动续推的默认次数上限。 */
 export const DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS = 2
 
+/**
+ * 为批准后续推轮次分配不与已有步骤或已批准 callId 集合碰撞的唯一 callId。
+ * 未发生碰撞时原样返回，保证既有无冲突链路向后兼容。
+ */
+export function resolveUniqueContinuationCallId(
+  rawCallId: string,
+  round: number,
+  existingIds: ReadonlySet<string>,
+): string {
+  if (!existingIds.has(rawCallId) && !isToolCallApproved(rawCallId)) {
+    return rawCallId
+  }
+  const safeRound = Number.isFinite(round) && round > 0 ? Math.floor(round) : 1
+  const baseCandidate = `${rawCallId}#cont-${safeRound}`
+  if (!existingIds.has(baseCandidate) && !isToolCallApproved(baseCandidate)) {
+    return baseCandidate
+  }
+  let suffix = 2
+  while (
+    existingIds.has(`${baseCandidate}-${suffix}`) ||
+    isToolCallApproved(`${baseCandidate}-${suffix}`)
+  ) {
+    suffix += 1
+  }
+  return `${baseCandidate}-${suffix}`
+}
+
 export interface MainControlPostApprovalContinuationInput {
   call: ToolCall
   executedStep: MainControlStep
   steps: MainControlStep[]
   drafts: MainControlDraft[]
+  continuationIndex: number
   signal?: AbortSignal
 }
 
@@ -41,6 +69,7 @@ export interface MainControlConfirmOutcome {
   approved: boolean
   step?: MainControlStep
   drafts: MainControlDraft[]
+  activities?: AgentActivityEvent[]
   error?: string
   continuationFinalText?: string
   continuationSteps?: MainControlStep[]
@@ -150,6 +179,7 @@ export function createMainControlConfirmController(
       step.status = "running"
       emitStep(step)
 
+      const approvalActivities: AgentActivityEvent[] = []
       const confirmCallbacks: AgentRunCallbacks = {
         onText: () => {},
         onToolCall: () => {},
@@ -159,7 +189,10 @@ export function createMainControlConfirmController(
         onToolError: (_id, err) => {
           step.error = err
         },
-        onActivityEvent: (event) => options.onActivityEvent?.(event),
+        onActivityEvent: (event) => {
+          approvalActivities.push(event)
+          options.onActivityEvent?.(event)
+        },
         onDone: () => {},
         onError: (err) => {
           step.error = err.message
@@ -173,6 +206,8 @@ export function createMainControlConfirmController(
         signal,
       )
       pendingCalls.delete(callId)
+      const activitiesPatch =
+        approvalActivities.length > 0 ? { activities: approvalActivities } : {}
 
       if (!executed) {
         step.status = "error"
@@ -184,6 +219,7 @@ export function createMainControlConfirmController(
           approved: false,
           step: { ...step },
           drafts: [...currentDrafts],
+          ...activitiesPatch,
           error: step.error,
         }
       }
@@ -215,6 +251,7 @@ export function createMainControlConfirmController(
             approved: true,
             step: { ...step },
             drafts: [...currentDrafts],
+            ...activitiesPatch,
           }
         }
 
@@ -225,27 +262,51 @@ export function createMainControlConfirmController(
             executedStep: { ...step },
             steps: currentSteps.map((item) => ({ ...item })),
             drafts: [...currentDrafts],
+            continuationIndex: continuationsUsed,
             signal,
           })
           const continuationSteps = continuation.steps ?? []
+          const existingIds = new Set(currentSteps.map((item) => item.callId))
+          const contIdMap = new Map<string, string>()
+          const normalizedContSteps: MainControlStep[] = []
           for (const contStep of continuationSteps) {
-            const existingIndex = currentSteps.findIndex((item) => item.callId === contStep.callId)
+            let mappedId = contIdMap.get(contStep.callId)
+            if (!mappedId) {
+              mappedId = resolveUniqueContinuationCallId(
+                contStep.callId,
+                continuationsUsed,
+                existingIds,
+              )
+              contIdMap.set(contStep.callId, mappedId)
+              existingIds.add(mappedId)
+            }
+            const normalizedStep: MainControlStep =
+              mappedId === contStep.callId
+                ? contStep
+                : {
+                    ...contStep,
+                    callId: mappedId,
+                  }
+            normalizedContSteps.push(normalizedStep)
+            const existingIndex = currentSteps.findIndex(
+              (item) => item.callId === normalizedStep.callId,
+            )
             if (existingIndex >= 0) {
-              currentSteps[existingIndex] = contStep
+              currentSteps[existingIndex] = normalizedStep
             } else {
-              currentSteps.push(contStep)
+              currentSteps.push(normalizedStep)
             }
             // 续推阶段产生的新 confirm 步骤必须留在 pendingCalls，绝不自动批准执行
-            if (contStep.status === "approval_required") {
-              pendingCalls.set(contStep.callId, {
-                id: contStep.callId,
-                name: contStep.name,
-                arguments: contStep.params ?? {},
+            if (normalizedStep.status === "approval_required") {
+              pendingCalls.set(normalizedStep.callId, {
+                id: normalizedStep.callId,
+                name: normalizedStep.name,
+                arguments: normalizedStep.params ?? {},
               })
             }
           }
           const newlyContinuationDrafts = options.extractDrafts(
-            continuationSteps.filter((s) => s.status === "done").map((s) => s.result ?? ""),
+            normalizedContSteps.filter((s) => s.status === "done").map((s) => s.result ?? ""),
           )
           for (const item of [...(continuation.drafts ?? []), ...newlyContinuationDrafts]) {
             if (!currentDrafts.some((existing) => existing.id === item.id)) {
@@ -259,8 +320,11 @@ export function createMainControlConfirmController(
             approved: true,
             step: { ...step },
             drafts: [...currentDrafts],
+            ...activitiesPatch,
             ...(continuationFinalText ? { continuationFinalText } : {}),
-            ...(continuationSteps.length > 0 ? { continuationSteps } : {}),
+            ...(normalizedContSteps.length > 0
+              ? { continuationSteps: normalizedContSteps }
+              : {}),
             ...(continuation.roundsUsed !== undefined
               ? { continuationRoundsUsed: continuation.roundsUsed }
               : {}),
@@ -275,6 +339,7 @@ export function createMainControlConfirmController(
             approved: true,
             step: { ...step },
             drafts: [...currentDrafts],
+            ...activitiesPatch,
             continuationError: err instanceof Error ? err.message : String(err),
           }
         }
@@ -289,6 +354,7 @@ export function createMainControlConfirmController(
           approved: false,
           step: { ...step },
           drafts: [...currentDrafts],
+          ...activitiesPatch,
           error: step.error,
         }
       }
@@ -301,6 +367,7 @@ export function createMainControlConfirmController(
         approved: false,
         step: { ...step },
         drafts: [...currentDrafts],
+        ...activitiesPatch,
         error: step.error,
       }
     },
