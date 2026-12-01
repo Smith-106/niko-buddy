@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 4881,
-  "loc": 326958
+  "edges": 4887,
+  "loc": 327694
  },
  "modules": [
   {
@@ -2762,7 +2762,7 @@
   {
    "p": "src/components/novel/book-analysis-library-layout.tsx",
    "s": 16,
-   "l": 575,
+   "l": 608,
    "r": true,
    "o": false,
    "x": false,
@@ -2784,7 +2784,7 @@
   {
    "p": "src/components/novel/book-analysis-result-viewer.tsx",
    "s": 16,
-   "l": 999,
+   "l": 1000,
    "r": true,
    "o": false,
    "x": false,
@@ -2864,7 +2864,7 @@
   {
    "p": "src/components/novel/book-analysis-view.tsx",
    "s": 16,
-   "l": 733,
+   "l": 734,
    "r": true,
    "o": false,
    "x": false,
@@ -2882,6 +2882,7 @@
     517,
     729,
     1001,
+    1014,
     1031,
     1044
    ],
@@ -3185,7 +3186,7 @@
   {
    "p": "src/components/novel/cover-prompt-workbench.tsx",
    "s": 16,
-   "l": 328,
+   "l": 349,
    "r": true,
    "o": false,
    "x": false,
@@ -3195,7 +3196,8 @@
     149,
     311,
     313,
-    729
+    729,
+    1014
    ],
    "e": [
     "lucide-react",
@@ -3612,7 +3614,7 @@
   {
    "p": "src/components/novel/foreshadowing-panel.tsx",
    "s": 16,
-   "l": 784,
+   "l": 769,
    "r": true,
    "o": false,
    "x": false,
@@ -3944,7 +3946,7 @@
   {
    "p": "src/components/novel/market-radar-view.tsx",
    "s": 16,
-   "l": 395,
+   "l": 454,
    "r": true,
    "o": false,
    "x": false,
@@ -3956,6 +3958,7 @@
     314,
     319,
     729,
+    1014,
     1044
    ],
    "e": [
@@ -4155,7 +4158,7 @@
   {
    "p": "src/components/novel/prompt-registry-panel.tsx",
    "s": 16,
-   "l": 408,
+   "l": 438,
    "r": true,
    "o": false,
    "x": false,
@@ -4691,7 +4694,7 @@
   {
    "p": "src/components/novel/style-engine-view.tsx",
    "s": 16,
-   "l": 948,
+   "l": 1023,
    "r": true,
    "o": false,
    "x": false,
@@ -4703,6 +4706,7 @@
     314,
     319,
     729,
+    1014,
     1044
    ],
    "e": [
@@ -7110,7 +7114,6 @@
     322,
     364,
     365,
-    617,
     729,
     1014,
     1044
@@ -8752,7 +8755,7 @@
   {
    "p": "src/lib/mcp/draft-record-review-tool.ts",
    "s": 18,
-   "l": 888,
+   "l": 958,
    "r": true,
    "o": false,
    "x": false,
@@ -8797,17 +8800,14 @@
   {
    "p": "src/lib/mcp/pipeline-tasks.ts",
    "s": 18,
-   "l": 488,
+   "l": 496,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     466,
-    672,
     729,
-    738,
-    783,
     963,
     1014,
     1044
@@ -8858,14 +8858,13 @@
   {
    "p": "src/lib/mcp/remote-transport.ts",
    "s": 18,
-   "l": 191,
+   "l": 197,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
-    818,
-    822,
+    729,
     1014
    ],
    "e": [
@@ -9069,7 +9068,7 @@
   {
    "p": "src/lib/novel/accept-draft-with-ingest.ts",
    "s": 6,
-   "l": 315,
+   "l": 320,
    "r": true,
    "o": false,
    "x": false,
@@ -9987,7 +9986,7 @@
   {
    "p": "src/lib/novel/canon-dual-write.ts",
    "s": 9,
-   "l": 1444,
+   "l": 1587,
    "r": true,
    "o": false,
    "x": false,
@@ -10073,7 +10072,7 @@
   {
    "p": "src/lib/novel/canon-wire-types.ts",
    "s": 9,
-   "l": 223,
+   "l": 264,
    "r": true,
    "o": false,
    "x": false,
@@ -10667,12 +10666,13 @@
   {
    "p": "src/lib/novel/chapter-workspace.ts",
    "s": 18,
-   "l": 169,
+   "l": 168,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    773,
     815
    ]
   },
@@ -11296,7 +11296,7 @@
   {
    "p": "src/lib/novel/context-engine-prompt.ts",
    "s": 5,
-   "l": 506,
+   "l": 569,
    "r": true,
    "o": false,
    "x": false,
@@ -11376,7 +11376,7 @@
   {
    "p": "src/lib/novel/context-engine.ts",
    "s": 5,
-   "l": 1551,
+   "l": 1555,
    "r": true,
    "o": false,
    "x": false,
@@ -12196,7 +12196,7 @@
   {
    "p": "src/lib/novel/deep-chapter-review.ts",
    "s": 10,
-   "l": 277,
+   "l": 283,
    "r": true,
    "o": false,
    "x": false,
@@ -13015,7 +13015,7 @@
   {
    "p": "src/lib/novel/index.ts",
    "s": 18,
-   "l": 1771,
+   "l": 1778,
    "r": true,
    "o": false,
    "x": false,
@@ -13211,9 +13211,11 @@
     812,
     816,
     817,
+    818,
     819,
     820,
     821,
+    822,
     823,
     825,
     826,
@@ -13666,15 +13668,17 @@
   {
    "p": "src/lib/novel/market-radar-store.ts",
    "s": 18,
-   "l": 856,
+   "l": 883,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     8,
+    773,
     815,
-    926
+    926,
+    1014
    ],
    "e": [
     "zod"
@@ -14620,12 +14624,13 @@
   {
    "p": "src/lib/novel/prompt-overrides-store.ts",
    "s": 18,
-   "l": 648,
+   "l": 703,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    773,
     815,
     1014
    ]
@@ -14736,7 +14741,7 @@
   {
    "p": "src/lib/novel/repair-loop.ts",
    "s": 18,
-   "l": 291,
+   "l": 308,
    "r": true,
    "o": false,
    "x": false,
@@ -14848,7 +14853,7 @@
   {
    "p": "src/lib/novel/review-adapter.ts",
    "s": 10,
-   "l": 1060,
+   "l": 1069,
    "r": true,
    "o": false,
    "x": false,
@@ -16478,7 +16483,7 @@
   {
    "p": "src/lib/novel/writing-style-store.ts",
    "s": 15,
-   "l": 383,
+   "l": 454,
    "r": true,
    "o": false,
    "x": false,
@@ -16486,6 +16491,7 @@
    "i": [
     5,
     540,
+    773,
     955
    ]
   },

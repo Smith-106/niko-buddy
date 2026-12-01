@@ -295,9 +295,24 @@ async function connectWebSocket(url, childState, timeoutMs = 45000) {
   )
 }
 
-function createRpcClient(ws) {
+function createRpcClient(ws, childState = null) {
   let seq = 0
   const pending = new Map()
+
+  function buildExitedError(command, id) {
+    const tail = childState?.logs ? childState.logs.slice(-1500) : ""
+    return new Error(
+      `Tauri process exited before RPC completed (command=${command}, id=${id}, code=${childState?.code}, signal=${childState?.signal})${tail ? `\nRecent logs:\n${tail}` : ""}`,
+    )
+  }
+
+  function abortAll(reason) {
+    for (const [id, entry] of pending.entries()) {
+      clearTimeout(entry.timer)
+      entry.reject(new Error(`${reason} (pending RPC ${entry.command} id=${id})`))
+    }
+    pending.clear()
+  }
 
   ws.addEventListener("message", (event) => {
     let payload
@@ -318,15 +333,14 @@ function createRpcClient(ws) {
   })
 
   ws.addEventListener("close", () => {
-    for (const [id, entry] of pending.entries()) {
-      clearTimeout(entry.timer)
-      entry.reject(new Error(`WebSocket closed before response for ${entry.command} (id=${id})`))
-    }
-    pending.clear()
+    abortAll("WebSocket closed before response")
   })
 
-  return function callBridge(command, bridgeArgs = {}, timeoutMs = 15000) {
+  function callBridge(command, bridgeArgs = {}, timeoutMs = 15000) {
     const id = `smoke-${++seq}`
+    if (childState?.exited) {
+      return Promise.reject(buildExitedError(command, id))
+    }
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         pending.delete(id)
@@ -336,6 +350,8 @@ function createRpcClient(ws) {
       ws.send(JSON.stringify({ id, command, args: bridgeArgs }))
     })
   }
+  callBridge.abortAll = abortAll
+  return callBridge
 }
 
 async function waitUntil(fn, description, timeoutMs = 15000, intervalMs = 200) {
@@ -670,32 +686,46 @@ function createWebviewDriver(callBridge) {
   }
 }
 
+const ERROR_BOUNDARY_DETECT_EXPR = `((rootNode) => {
+  const scope = rootNode || document;
+  if (scope.querySelector && scope.querySelector("vite-error-overlay")) {
+    return { triggered: true, snippet: "vite-error-overlay" };
+  }
+  const btnGroups = scope.querySelectorAll ? Array.from(scope.querySelectorAll("div.flex.items-center.gap-2")) : [];
+  for (const group of btnGroups) {
+    const btnTexts = Array.from(group.querySelectorAll("button")).map((b) => (b.textContent || "").trim());
+    const hasZh =
+      btnTexts.includes("重试") &&
+      (btnTexts.includes("复制错误详情") || btnTexts.includes("已复制")) &&
+      btnTexts.includes("刷新页面");
+    const hasEn =
+      btnTexts.some((t) => /^(Retry|Try again)$/i.test(t)) &&
+      btnTexts.some((t) => /^(Copy error details|Copied)$/i.test(t)) &&
+      btnTexts.some((t) => /^(Reload page|Refresh page)$/i.test(t));
+    if (hasZh || hasEn) {
+      const container = group.parentElement || group;
+      const titleEl = container.querySelector("p.text-destructive");
+      return {
+        triggered: true,
+        snippet: ((titleEl?.textContent || "") + " | " + (container.innerText || "")).slice(0, 600),
+      };
+    }
+  }
+  return { triggered: false, snippet: null };
+})`
+
 async function assertViewHealthy(ui, viewId) {
   const viewReport = await ui.evalJs(`
     const contentWrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1");
     const hasContentWrapper = Boolean(contentWrapper);
     const rect = contentWrapper ? contentWrapper.getBoundingClientRect() : { width: 0, height: 0 };
-    const wrapperText = contentWrapper ? (contentWrapper.innerText || "") : "";
-    const bodyText = document.body?.innerText || "";
-    const fullText = wrapperText + "\\n" + bodyText;
-    const hasZhErrorButtons =
-      fullText.includes("重试") &&
-      fullText.includes("复制错误详情") &&
-      fullText.includes("刷新页面");
-    const hasEnErrorButtons =
-      /(Retry|Try again)/i.test(fullText) &&
-      /Copy error details/i.test(fullText) &&
-      /(Reload page|Refresh page)/i.test(fullText);
-    const hasErrorBoundary =
-      hasZhErrorButtons ||
-      hasEnErrorButtons ||
-      /出错了|复制错误详情|刷新页面|Try again.*Copy error details.*Refresh page|Something went wrong|Application Error|Uncaught Error/is.test(fullText);
+    const eb = (${ERROR_BOUNDARY_DETECT_EXPR})(contentWrapper || document);
     return {
       hasContentWrapper,
       width: Math.round(rect.width),
       height: Math.round(rect.height),
-      hasErrorBoundary,
-      errorSnippet: hasErrorBoundary ? wrapperText.slice(0, 600) : null,
+      hasErrorBoundary: Boolean(eb?.triggered),
+      errorSnippet: eb?.snippet ?? null,
       smokeErrors: Array.isArray(window.__smokeErrors) ? window.__smokeErrors : null,
     };
   `)
@@ -1037,6 +1067,21 @@ async function runBookAnalysisAndWorkstationSmoke(ui, bookBPath) {
       ),
     "CharacterWorkstation reloaded persisted draft from disk after reopen",
   )
+  const workstationRect = await waitUntil(
+    () =>
+      ui.evalJs(`
+        const panel = document.querySelector("#character-station-panel");
+        const draftEl = document.querySelector('[data-testid="station-draft-smoke-char-linyan"]');
+        if (!panel || !draftEl) return null;
+        const pRect = panel.getBoundingClientRect();
+        const dRect = draftEl.getBoundingClientRect();
+        return pRect.width > 0 && pRect.height > 0 && dRect.width > 0 && dRect.height > 0
+          ? { panelWidth: Math.round(pRect.width), panelHeight: Math.round(pRect.height), draftWidth: Math.round(dRect.width), draftHeight: Math.round(dRect.height) }
+          : null;
+      `),
+    "CharacterWorkstationView non-zero bounding rect after reload",
+  )
+  assert.ok(workstationRect.panelWidth > 0 && workstationRect.panelHeight > 0)
   await closeWorkstationAndChapterModal(ui)
 
   await ui.navigateToView("wiki")
@@ -1207,6 +1252,67 @@ async function runStyleEngineSmoke(ui, bookBPath) {
     ".niko-buddy/writing-style.json persisted with enabledStyleId",
   )
 
+  // SPEC-W4-06: 补充临时次要预设的 Update (preset-edit-btn) 与 Delete (preset-delete-btn) 往返核验，并保留“雪夜冷峻文风”作切页重载核验
+  await ui.clickSelector('[data-testid="preset-new-btn"]', "new temporary secondary preset")
+  await waitUntil(() => ui.evalJs('Boolean(document.querySelector(\'[data-testid="preset-form"]\'))'), "secondary preset-form visible")
+  await ui.setInputValue('[data-testid="preset-input-name"]', "雪夜临时对照文风", "secondary preset name")
+  await ui.setInputValue('[data-testid="preset-input-source-book"]', "对照样本", "secondary preset sourceBook")
+  await ui.setInputValue('[data-testid="preset-input-constitution"]', "临时待修订约束", "secondary preset constitution")
+  await ui.clickSelector('[data-testid="preset-save-btn"]', "save secondary preset")
+  await waitUntil(
+    () => ui.evalJs('(document.querySelector(\'[data-testid="style-preview"]\')?.innerText || "").includes("雪夜临时对照文风")'),
+    "secondary preset rendered in style-preview",
+  )
+  await waitJsonFile(
+    writingStylePath,
+    (data) => Array.isArray(data?.styles) && data.styles.length >= 2 && data.styles.some((s) => s?.name === "雪夜临时对照文风"),
+    ".niko-buddy/writing-style.json persisted secondary preset",
+  )
+
+  await ui.clickSelector('[data-testid="preset-edit-btn"]', "edit secondary preset")
+  await waitUntil(() => ui.evalJs('Boolean(document.querySelector(\'[data-testid="preset-form"]\'))'), "edit preset-form visible")
+  await ui.setInputValue('[data-testid="preset-input-name"]', "雪夜临时对照文风·已修订", "updated secondary preset name")
+  await ui.setInputValue('[data-testid="preset-input-punctuation-style"]', "修订后标点规范", "updated secondary punctuationStyle")
+  await ui.clickSelector('[data-testid="preset-save-btn"]', "save updated secondary preset")
+  await waitUntil(
+    () =>
+      ui.evalJs(`
+        const preview = document.querySelector('[data-testid="style-preview"]')?.innerText || "";
+        const guide = document.querySelector('[data-testid="style-voice-guide-preview"]')?.innerText || "";
+        return preview.includes("雪夜临时对照文风·已修订") && guide.includes("修订后标点规范");
+      `),
+    "updated secondary preset rendered in style-preview and style-voice-guide-preview",
+  )
+  await waitJsonFile(
+    writingStylePath,
+    (data) =>
+      Array.isArray(data?.styles) &&
+      data.styles.some(
+        (s) => s?.name === "雪夜临时对照文风·已修订" && s?.profile?.voiceStyleGuide?.punctuationStyle === "修订后标点规范",
+      ),
+    ".niko-buddy/writing-style.json persisted updated secondary preset",
+  )
+
+  await ui.clickSelector('[data-testid="preset-delete-btn"]', "delete updated secondary preset")
+  await waitUntil(
+    () =>
+      ui.evalJs(`
+        const listText = document.querySelector('[data-testid="style-list"]')?.innerText || "";
+        const previewText = document.querySelector('[data-testid="style-preview"]')?.innerText || "";
+        return !listText.includes("雪夜临时对照文风·已修订") && previewText.includes("雪夜冷峻文风");
+      `),
+    "updated secondary preset deleted from style-list and 雪夜冷峻文风 restored",
+  )
+  await waitJsonFile(
+    writingStylePath,
+    (data) =>
+      Array.isArray(data?.styles) &&
+      data.styles.length === 1 &&
+      data.styles[0]?.id === data?.enabledStyleId &&
+      data.styles[0]?.name === "雪夜冷峻文风",
+    ".niko-buddy/writing-style.json removed secondary preset and preserved enabled 雪夜冷峻文风",
+  )
+
   await ui.clickSelector('[data-testid="tab-exemplars"]', "tab-exemplars")
   await waitUntil(() => ui.evalJs('Boolean(document.querySelector(\'[data-testid="exemplars-panel"]\'))'), "exemplars-panel visible")
   await ui.clickSelector('[data-testid="exemplar-new-btn"]', "exemplar-new-btn")
@@ -1333,7 +1439,17 @@ async function runPromptRegistrySmoke(ui, bookBPath) {
     ".novel/prompt-overrides.json removed outlineGeneration after reset",
   )
 
+  // SPEC-W4-06: 核验 legacy 条目徽标/提示及活跃条目 deepChapterDraft 的保存与持久化
+  const hasLegacyBadge = await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="prompt-override-legacy-badge-chapterGeneration"]\'))'),
+    "chapterGeneration legacy badge visible",
+  )
+  assert.ok(hasLegacyBadge)
   await ui.clickSelector('[data-testid="prompt-override-toggle-chapterGeneration"]', "toggle chapterGeneration override")
+  await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="prompt-override-legacy-note-chapterGeneration"]\'))'),
+    "chapterGeneration legacy note visible",
+  )
   const chapterDefault = await waitUntil(
     () => ui.evalJs('document.querySelector(\'[data-testid="prompt-override-editor-chapterGeneration"]\')?.value || null'),
     "chapterGeneration override editor opened",
@@ -1355,13 +1471,49 @@ async function runPromptRegistrySmoke(ui, bookBPath) {
     () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="prompt-override-badge-chapterGeneration"]\'))'),
     "chapterGeneration override badge visible",
   )
+
+  await ui.clickSelector('[data-testid="prompt-override-toggle-deepChapterDraft"]', "toggle active deepChapterDraft override")
+  const deepDraftDefault = await waitUntil(
+    () =>
+      ui.evalJs(`
+        const editor = document.querySelector('[data-testid="prompt-override-editor-deepChapterDraft"]');
+        const prefixNote = document.querySelector('[data-testid="prompt-override-prefix-note-deepChapterDraft"]');
+        const legacyBadge = document.querySelector('[data-testid="prompt-override-legacy-badge-deepChapterDraft"]');
+        return editor && prefixNote && !legacyBadge ? editor.value : null;
+      `),
+    "active deepChapterDraft editor + prefix note opened without legacy badge",
+  )
+  await ui.setInputValue(
+    '[data-testid="prompt-override-editor-deepChapterDraft"]',
+    `${deepDraftDefault}\n# SMOKE_DEEP_DRAFT={{chapterNumber}}`,
+    "prompt-override-editor-deepChapterDraft",
+  )
+  await ui.setInputValue(
+    '[data-testid="prompt-override-var-deepChapterDraft-chapterNumber"]',
+    "3",
+    "prompt-override-var-deepChapterDraft-chapterNumber",
+  )
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        '(document.querySelector(\'[data-testid="prompt-override-preview-deepChapterDraft"]\')?.innerText || "").includes("SMOKE_DEEP_DRAFT=3")',
+      ),
+    "deepChapterDraft live variable interpolation preview updated",
+  )
+  await ui.clickSelector('[data-testid="prompt-override-save-deepChapterDraft"]', "save deepChapterDraft override")
+  await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="prompt-override-badge-deepChapterDraft"]\'))'),
+    "deepChapterDraft override badge visible",
+  )
+
   await waitJsonFile(
     promptOverridesPath,
     (data) =>
       data?.version === 1 &&
       !data?.overrides?.outlineGeneration &&
-      Boolean(data?.overrides?.chapterGeneration?.template?.includes("SMOKE_CHAPTER_OVERRIDE: 雪夜节奏控制")),
-    ".novel/prompt-overrides.json persisted chapterGeneration override",
+      Boolean(data?.overrides?.chapterGeneration?.template?.includes("SMOKE_CHAPTER_OVERRIDE: 雪夜节奏控制")) &&
+      Boolean(data?.overrides?.deepChapterDraft?.template?.includes("SMOKE_DEEP_DRAFT={{chapterNumber}}")),
+    ".novel/prompt-overrides.json persisted chapterGeneration and active deepChapterDraft overrides",
   )
 
   await ui.navigateToView("wiki")
@@ -1370,12 +1522,23 @@ async function runPromptRegistrySmoke(ui, bookBPath) {
   await waitUntil(
     () =>
       ui.evalJs(
-        'Boolean(document.querySelector(\'[data-testid="prompt-override-badge-chapterGeneration"]\') && !document.querySelector(\'[data-testid="prompt-override-badge-outlineGeneration"]\'))',
+        'Boolean(document.querySelector(\'[data-testid="prompt-override-badge-chapterGeneration"]\') && document.querySelector(\'[data-testid="prompt-override-badge-deepChapterDraft"]\') && !document.querySelector(\'[data-testid="prompt-override-badge-outlineGeneration"]\'))',
       ),
-    "PromptRegistryPanel reloaded chapterGeneration badge from disk after view switch",
+    "PromptRegistryPanel reloaded chapterGeneration and deepChapterDraft badges from disk after view switch",
   )
+  const promptPanelRect = await waitUntil(
+    () =>
+      ui.evalJs(`
+        const panel = document.querySelector('[data-testid="prompt-registry-panel"]');
+        if (!panel) return null;
+        const r = panel.getBoundingClientRect();
+        return r.width > 0 && r.height > 0 ? { width: Math.round(r.width), height: Math.round(r.height) } : null;
+      `),
+    "PromptRegistryPanel non-zero bounding rect after view reload",
+  )
+  assert.ok(promptPanelRect.width > 0 && promptPanelRect.height > 0)
   await ui.assertNoSmokeErrors("DiagnosticsCenter -> PromptRegistryPanel")
-  log("[PASS] DESKTOP-E2E-12 (5/6) PromptRegistryPanel save/reset/preview + .novel/prompt-overrides.json persistence")
+  log("[PASS] DESKTOP-E2E-12 (5/6) PromptRegistryPanel save/reset/preview + legacy badge + active deepChapterDraft persistence")
 }
 
 async function runWave4StudiosSmoke(ui, bookBPath) {
@@ -1495,6 +1658,7 @@ async function main() {
   const childState = { exited: false, code: null, signal: null, logs: "" }
   let child = null
   let ws = null
+  let abortPendingRpcs = null
 
   try {
     log(`launching ${binaryPath} (isolated tempRoot=${tempRoot})...`)
@@ -1514,11 +1678,21 @@ async function main() {
       childState.exited = true
       childState.code = code
       childState.signal = signal
+      const tail = childState.logs.slice(-1500)
+      abortPendingRpcs?.(
+        `Tauri process exited unexpectedly (code=${code}, signal=${signal})${tail ? `\nRecent logs:\n${tail}` : ""}`,
+      )
+      try {
+        if (ws && ws.readyState < 2) ws.close()
+      } catch {
+        // ignore close errors on exited child
+      }
     })
 
     const wsUrl = `ws://127.0.0.1:${wsPort}`
     ws = await connectWebSocket(wsUrl, childState, 45000)
-    const callBridge = createRpcClient(ws)
+    const callBridge = createRpcClient(ws, childState)
+    abortPendingRpcs = callBridge.abortAll
     const ui = createWebviewDriver(callBridge)
 
     // 1. Poll until main WebView2 window is registered and inspect its geometry
@@ -1548,12 +1722,15 @@ async function main() {
             const root = document.getElementById("root");
             const invokeFn = window.__TAURI__?.core?.invoke || window.__TAURI_INTERNALS__?.invoke;
             const bodyText = document.body?.innerText || "";
+            const eb = (${ERROR_BOUNDARY_DETECT_EXPR})(document);
             return {
               hasRoot: Boolean(root),
               childCount: root ? root.childElementCount : 0,
               textLen: root ? (root.innerText || "").trim().length : 0,
               hasInvoke: typeof invokeFn === "function",
               bodyText,
+              hasErrorBoundary: Boolean(eb?.triggered),
+              errorSnippet: eb?.snippet ?? null,
             };
           `,
         })
@@ -1572,14 +1749,10 @@ async function main() {
       domState,
       `Timed out waiting for React #root mount and __TAURI__.core.invoke in WebView2. Last response: ${JSON.stringify(lastDomRes)}; Recent logs:\n${childState.logs.slice(-1500)}`,
     )
-    const hasCheck2ErrorButtons =
-      domState.bodyText.includes("重试") &&
-      domState.bodyText.includes("复制错误详情") &&
-      domState.bodyText.includes("刷新页面")
-    assert.ok(
-      !hasCheck2ErrorButtons &&
-        !/出错了|复制错误详情|刷新页面|Something went wrong|Application Error|Uncaught Error/i.test(domState.bodyText),
-      `Unexpected error UI: ${domState.bodyText}`,
+    assert.equal(
+      domState.hasErrorBoundary,
+      false,
+      `Unexpected ErrorBoundary UI on startup: ${domState.errorSnippet || domState.bodyText}`,
     )
     const guardInfo = await ui.installErrorGuard()
     assert.equal(guardInfo?.installed, true, "Failed to install window.__smokeErrors listener")
@@ -2336,7 +2509,18 @@ async function main() {
 
     for (const viewId of viewIds) {
       await ui.navigateToView(viewId, 15000)
-      await sleep(120)
+      await waitUntil(
+        () =>
+          ui.evalJs(`
+            const wrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1");
+            if (!wrapper) return false;
+            const r = wrapper.getBoundingClientRect();
+            return wrapper.childElementCount > 0 && r.width > 0 && r.height > 0;
+          `),
+        `view "${viewId}" rendered non-zero contentWrapper`,
+        15000,
+        100,
+      )
       await assertViewHealthy(ui, viewId)
     }
 
