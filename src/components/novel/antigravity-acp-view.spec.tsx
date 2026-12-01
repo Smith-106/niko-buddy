@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   setSelectedFile: vi.fn(),
   setActiveSettingsCategory: vi.fn(),
   bumpDataVersion: vi.fn(),
+  invalidateChapterCache: vi.fn(),
   writeDraft: vi.fn(),
   listChapterDrafts: vi.fn(
     async () =>
@@ -96,6 +97,7 @@ vi.mock("@/lib/novel", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel")>()
   return {
     ...actual,
+    invalidateChapterCache: mocks.invalidateChapterCache,
     writeDraft: mocks.writeDraft,
     listChapterDrafts: mocks.listChapterDrafts,
     acceptDraftAndIngest: (...args: unknown[]) =>
@@ -250,6 +252,7 @@ describe("AntigravityAcpView", () => {
     mocks.setSelectedFile.mockReset()
     mocks.setActiveSettingsCategory.mockReset()
     mocks.bumpDataVersion.mockReset()
+    mocks.invalidateChapterCache.mockReset()
     mocks.writeDraft.mockReset()
     mocks.writeDraft.mockResolvedValue({
       id: "draft_test_1",
@@ -1366,7 +1369,7 @@ describe("AntigravityAcpView", () => {
     const optionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(optionMap["writer-sub"]).toContain("42")
+    expect(optionMap["writer-sub"]).toContain("41")
     expect(optionMap.reviewer).toContain("28")
     expect(optionMap.architect).toContain("34")
     expect(optionMap["full-legacy"]).toContain("56")
@@ -2520,12 +2523,12 @@ describe("AntigravityAcpView", () => {
     const profileSelect = (await screen.findByTestId("acp-mcp-profile-select")) as HTMLSelectElement
     await screen.findByTestId("acp-active-profile-badge")
 
-    // Verify 56 / 42 / 34 / 28 tool counts and unlocked writer switching.
+    // Verify 56 / 41 / 34 / 28 tool counts and unlocked writer switching.
     const optionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
     expect(optionMap["full-legacy"]).toContain("56")
-    expect(optionMap["writer-sub"]).toContain("42")
+    expect(optionMap["writer-sub"]).toContain("41")
     expect(optionMap.architect).toContain("34")
     expect(optionMap.reviewer).toContain("28")
     expect(profileSelect).not.toBeDisabled()
@@ -2584,7 +2587,7 @@ describe("AntigravityAcpView", () => {
     expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
   })
 
-  it("TASK-W3-09：ACP 抽屉采纳触发 parent onAdopted 刷新与 skipped-no-model 恢复引导且保持 56/42/34/28", async () => {
+  it("TASK-W3-09：ACP 抽屉采纳触发 parent onAdopted 刷新与 skipped-no-model 恢复引导且保持 56/41/34/28", async () => {
     const updatedTree: FileNode[] = [
       {
         name: "wiki",
@@ -2650,13 +2653,13 @@ describe("AntigravityAcpView", () => {
     render(<AntigravityAcpView />)
     expect(await screen.findByTestId("acp-draft-handoff-strip")).toBeInTheDocument()
 
-    // 确认 MCP Tool Profile 仍保持 56 / 42 / 34 / 28
+    // 确认 MCP Tool Profile 仍保持 56 / 41 / 34 / 28
     const profileSelect = screen.getByTestId("acp-mcp-profile-select") as HTMLSelectElement
     const optionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
     expect(optionMap["full-legacy"]).toContain("56")
-    expect(optionMap["writer-sub"]).toContain("42")
+    expect(optionMap["writer-sub"]).toContain("41")
     expect(optionMap.architect).toContain("34")
     expect(optionMap.reviewer).toContain("28")
 
@@ -2671,6 +2674,7 @@ describe("AntigravityAcpView", () => {
       expect(mocks.setSelectedFile).toHaveBeenCalledWith("C:/books/demo/wiki/chapters/第4章.md")
     })
     expect(mocks.bumpDataVersion).toHaveBeenCalled()
+    expect(mocks.invalidateChapterCache).toHaveBeenCalledWith("C:/books/demo")
     await waitFor(() => {
       expect(listDirectorySpy).toHaveBeenCalledWith("C:/books/demo")
       expect(setFileTreeSpy).toHaveBeenCalledWith(updatedTree)

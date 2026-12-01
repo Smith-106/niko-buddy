@@ -18,6 +18,7 @@ const listChapterDrafts = vi.fn(async (): Promise<unknown[]> => [])
 const adoptMainControlDraft = vi.fn()
 const rerunMainControlGates = vi.fn()
 const writeDraft = vi.fn(async () => ({ id: "draft_auto_default" }))
+const invalidateChapterCache = vi.fn()
 const bumpDataVersion = vi.fn()
 const setActiveSettingsCategory = vi.fn()
 
@@ -51,6 +52,7 @@ vi.mock("@/lib/novel", async (importOriginal) => {
     adoptMainControlDraft,
     rerunMainControlGates,
     writeDraft,
+    invalidateChapterCache,
     saveTraceSnapshot,
     loadTraceSnapshot,
     loadConfirmedPlanRecord: loadConfirmedPlanRecordMock,
@@ -169,6 +171,7 @@ afterEach(() => {
   rerunMainControlGates.mockReset()
   writeDraft.mockReset()
   writeDraft.mockResolvedValue({ id: "draft_auto_default" })
+  invalidateChapterCache.mockReset()
   saveTraceSnapshot.mockReset()
   saveTraceSnapshot.mockResolvedValue(true)
   loadTraceSnapshot.mockReset()
@@ -2649,6 +2652,7 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
       fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
 
       await waitFor(() => {
+        expect(invalidateChapterCache).toHaveBeenCalledWith("/proj")
         expect(wikiState.setSelectedFile).toHaveBeenCalledWith("/proj/wiki/chapters/第4章 新篇.md")
         expect(listDirectory).toHaveBeenCalledWith("/proj")
         expect(wikiState.setFileTree).toHaveBeenCalledWith(updatedTree)
@@ -2711,7 +2715,10 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
     fireEvent.click(screen.getByTestId("main-control-run"))
     await waitFor(() =>
       expect(runMainControlAgent).toHaveBeenCalledWith(
-        expect.objectContaining({ enableAntigravitySubagentTool: false }),
+        expect.objectContaining({
+          enableAntigravitySubagentTool: false,
+          continueAfterApproval: false,
+        }),
       ),
     )
 
@@ -2723,7 +2730,10 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
     fireEvent.click(screen.getByTestId("main-control-run"))
     await waitFor(() =>
       expect(runMainControlAgent).toHaveBeenCalledWith(
-        expect.objectContaining({ enableAntigravitySubagentTool: true }),
+        expect.objectContaining({
+          enableAntigravitySubagentTool: true,
+          continueAfterApproval: true,
+        }),
       ),
     )
 
@@ -2736,6 +2746,101 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
     await waitFor(() =>
       expect(approveToolCall).toHaveBeenCalledWith("call_agy_sub_1", expect.any(AbortSignal)),
     )
+  })
+
+  it("[UI-observable] 批准 delegate_antigravity_subagent 返回 continuationFinalText 后实时渲染续推正文并更新步态与快照", async () => {
+    const approveToolCall = vi.fn(async (callId: string, signal?: AbortSignal) => {
+      expect(signal).toBeInstanceOf(AbortSignal)
+      return {
+        ok: true,
+        approved: true,
+        step: {
+          callId,
+          name: "delegate_antigravity_subagent",
+          params: { task: "审校第 12 章连续性", role: "reviewer" },
+          status: "done" as const,
+          result: '{"ok":true,"response":"第 3 段存在时间线冲突"}',
+          at: 100,
+          finishedAt: 220,
+        },
+        drafts: [],
+        continuationFinalText: "## 第 12 章审校汇总\n\n已合并子智能体核查结果：第 3 段存在时间线冲突。",
+        continuationRoundsUsed: 2,
+        continuationSteps: [
+          {
+            callId: "call_cont_read_1",
+            name: "read_chapter",
+            params: { name: "第12章" },
+            status: "done" as const,
+            result: "章节正文摘录",
+            at: 230,
+            finishedAt: 250,
+          },
+        ],
+        continuationActivities: [
+          {
+            id: "act_cont_1",
+            stageId: "continuation",
+            kind: "analysis" as const,
+            title: "续推汇总",
+            content: "已汇总第 12 章连续性结论",
+            timestamp: 240,
+          },
+        ],
+      }
+    })
+
+    runMainControlAgent.mockResolvedValueOnce({
+      ok: false,
+      finalText: "",
+      roundsUsed: 1,
+      steps: [
+        {
+          callId: "call_agy_cont_1",
+          name: "delegate_antigravity_subagent",
+          params: { task: "审校第 12 章连续性", role: "reviewer" },
+          status: "approval_required" as const,
+          preview: "委派受控 Antigravity 子智能体（需要用户确认后执行）",
+          at: 100,
+          finishedAt: 110,
+        },
+      ],
+      drafts: [],
+      approveToolCall,
+      rejectToolCall: vi.fn(),
+    })
+
+    render(<MainControlView enableAntigravitySubagentTool />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "请子智能体审校第 12 章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-step-approve-call_agy_cont_1")).toBeTruthy(),
+    )
+
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_agy_cont_1"))
+    await waitFor(() =>
+      expect(approveToolCall).toHaveBeenCalledWith("call_agy_cont_1", expect.any(AbortSignal)),
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-step-status-call_agy_cont_1").getAttribute("data-status")).toBe("done"),
+    )
+    const finalPanel = await waitFor(() => screen.getByTestId("main-control-final"))
+    expect(finalPanel.textContent).toContain("第 12 章审校汇总")
+    expect(finalPanel.textContent).toContain("第 3 段存在时间线冲突")
+    expect(screen.getByTestId("main-control-step-status-call_cont_read_1").getAttribute("data-status")).toBe("done")
+
+    const latestSnap = saveTraceSnapshot.mock.calls[saveTraceSnapshot.mock.calls.length - 1]?.[1] as {
+      ok?: boolean
+      finalText?: string
+      roundsUsed?: number
+      activities?: Array<{ title?: string }>
+    }
+    expect(latestSnap?.ok).toBe(true)
+    expect(latestSnap?.finalText).toContain("第 12 章审校汇总")
+    expect(latestSnap?.roundsUsed).toBe(3)
+    expect(latestSnap?.activities?.some((a) => a.title === "续推汇总")).toBe(true)
   })
 })
 

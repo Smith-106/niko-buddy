@@ -9,6 +9,7 @@ import {
   buildTraceEntries,
   buildTraceSnapshot,
   createMainControlQualityDeps,
+  invalidateChapterCache,
   loadConfirmedPlanRecord,
   loadTraceSnapshot,
   resolveDeepChapterRunner,
@@ -327,6 +328,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
       setSelectedFile?.(normalizePath(formalChapterPath))
       const targetRoot = projectPathRef.current.trim()
       if (!targetRoot) return
+      invalidateChapterCache(targetRoot)
       void refreshAdoptedProjectFileTree({
         targetRoot,
         getActiveProjectPath: () => projectPathRef.current,
@@ -679,6 +681,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
         enableStage2WriteTools: true,
         enableProjectLifecycleTools,
         enableAntigravitySubagentTool,
+        continueAfterApproval: enableAntigravitySubagentTool,
         stageJournal,
         signal: controller.signal,
         onStep: (step) => {
@@ -760,7 +763,10 @@ export function MainControlView(props: MainControlViewProps = {}) {
     abortRef.current = approveController
     try {
       const outcome = await resultRef.current.approveToolCall(callId, approveController.signal)
-      const updatedSteps = outcome.step ? upsertStep(stepsRef.current, outcome.step) : stepsRef.current
+      let updatedSteps = outcome.step ? upsertStep(stepsRef.current, outcome.step) : stepsRef.current
+      for (const contStep of outcome.continuationSteps ?? []) {
+        updatedSteps = upsertStep(updatedSteps, contStep)
+      }
       stepsRef.current = updatedSteps
       setSteps(updatedSteps)
       setTrace(buildTraceEntries(updatedSteps))
@@ -769,7 +775,20 @@ export function MainControlView(props: MainControlViewProps = {}) {
         (step) => step.status === "error" || step.status === "cancelled",
       )
       const hasPendingSteps = hasPendingControlSteps(updatedSteps)
-      const nextError = !outcome.ok && outcome.error ? outcome.error : currentResult?.error
+      const continuationFinalText = outcome.continuationFinalText?.trim()
+      const nextFinalText = continuationFinalText || currentResult?.finalText || ""
+      const nextRoundsUsed =
+        (currentResult?.roundsUsed ?? 0) + (outcome.continuationRoundsUsed ?? 0)
+      const nextActivities =
+        outcome.continuationActivities && outcome.continuationActivities.length > 0
+          ? [...(currentResult?.activities ?? []), ...outcome.continuationActivities]
+          : currentResult?.activities
+      const nextError =
+        !outcome.ok && outcome.error
+          ? outcome.error
+          : outcome.continuationError
+            ? outcome.continuationError
+            : currentResult?.error
       const nextOk =
         !nextError &&
         !hasFailedOrCancelled &&
@@ -778,22 +797,29 @@ export function MainControlView(props: MainControlViewProps = {}) {
         Boolean(
           currentResult?.ok ||
             outcome.approved ||
-            outcome.drafts.length > 0 ||
-            currentResult?.finalText.trim(),
+            (outcome.drafts?.length ?? 0) > 0 ||
+            nextFinalText.trim(),
         )
       const nextResult = currentResult
         ? {
             ...currentResult,
+            finalText: nextFinalText,
+            roundsUsed: nextRoundsUsed,
             steps: updatedSteps,
-            drafts: outcome.drafts,
+            drafts: outcome.drafts ?? currentResult.drafts,
             ok: nextOk,
             error: nextError,
+            ...(nextActivities ? { activities: nextActivities } : {}),
           }
         : null
       resultRef.current = nextResult
       if (nextResult) {
         setResult(nextResult)
       }
+      const snapshotActivities =
+        extraActivities.length > 0
+          ? [...(nextActivities ?? []), ...deepActivities, ...extraActivities]
+          : (nextActivities ?? [])
       persistSnapshot({
         goal: runGoalRef.current || goal.trim(),
         ok: nextResult ? nextResult.ok : nextOk,
@@ -801,13 +827,13 @@ export function MainControlView(props: MainControlViewProps = {}) {
         roundsUsed: nextResult?.roundsUsed ?? 0,
         finalText: nextResult?.finalText ?? "",
         steps: updatedSteps,
-        activities: extraActivities.length > 0 ? liveActivities : (nextResult?.activities ?? []),
+        activities: snapshotActivities,
       })
       if (outcome.approved) {
         bumpDataVersion?.()
       }
-      if (!outcome.ok && outcome.error && !approveController.signal.aborted) {
-        setError(outcome.error)
+      if (nextError && !approveController.signal.aborted && (!outcome.ok || Boolean(outcome.continuationError))) {
+        setError(nextError)
       }
     } catch (err) {
       if (!approveController.signal.aborted) {

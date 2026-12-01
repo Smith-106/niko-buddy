@@ -53,6 +53,7 @@ import { getFileName, normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import {
   detectAntigravityMemoryMode,
+  invalidateChapterCache,
   listChapterDrafts,
   parseChapterOrdinal,
   readDraftChapterNumber,
@@ -1348,8 +1349,9 @@ export function AntigravityAcpView() {
       setSelectedFile?.(normalizePath(formalChapterPath))
       bumpDataVersion?.()
       dismissDraftWriteBanner(activeSlot)
-      const currentRoot = projectPathRef.current.trim()
+      const currentRoot = normalizePath(projectPathRef.current).trim()
       if (!currentRoot) return
+      invalidateChapterCache(currentRoot)
       void refreshAdoptedProjectFileTree({
         targetRoot: currentRoot,
         getActiveProjectPath: () => projectPathRef.current,

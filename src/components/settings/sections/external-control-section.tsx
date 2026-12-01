@@ -71,10 +71,10 @@ const ANTIGRAVITY_PROFILE_META: Record<
       "Full legacy profile: exposes all 56 registered tools (including internal API pipelines, project lifecycle tools project.create / project.open / project.switch, zero-LLM atomic read & health tools workflow.next, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus draft.patch / draft.record_review, workflow.settle_arc, and planning writes).",
   },
   "writer-sub": {
-    toolCount: 42,
+    toolCount: 41,
     descKey: "settings.sections.externalControl.antigravityProfileDescWriterSub",
     descFallback:
-      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 42 tools — includes project.create, project.open, project.switch, workflow.next, workflow.settle_arc, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus draft-safe writes chapter.write, draft.patch, draft.record_review, outline.write, character.upsert, and zero-LLM planning writes.",
+      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 41 tools — includes project.create, project.open, project.switch, workflow.next, workflow.settle_arc, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus draft-safe writes chapter.write, draft.patch, outline.write, character.upsert, and zero-LLM planning writes (review gate write-back is delegated to the isolated reviewer profile).",
   },
   reviewer: {
     toolCount: 28,
@@ -838,7 +838,7 @@ export function ExternalControlSection() {
             </option>
             <option value="writer-sub">
               {t("settings.sections.externalControl.antigravityProfileWriterSub", {
-                defaultValue: "Recommended: Writer compact (42 tools · ?profile=writer-sub)",
+                defaultValue: "Recommended: Writer compact (41 tools · ?profile=writer-sub)",
               })}
             </option>
             <option value="reviewer">

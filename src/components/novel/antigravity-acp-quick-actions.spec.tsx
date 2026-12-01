@@ -75,7 +75,10 @@ describe("AntigravityAcpQuickActions", () => {
     fireEvent.click(screen.getByTestId("acp-quick-action-canon_audit"))
     expect(onSelectPrompt).toHaveBeenCalledTimes(5)
     expect(onSelectPrompt.mock.calls[2]![0]).toContain("gate.check_mechanical")
+    expect(onSelectPrompt.mock.calls[2]![0]).not.toContain("writer-sub")
     expect(onSelectPrompt.mock.calls[3]![0]).toContain("chapter.write")
+    expect(onSelectPrompt.mock.calls[3]![0]).toContain("niko-buddy-reviewer")
+    expect(onSelectPrompt.mock.calls[3]![0]).not.toContain("writer-sub")
     expect(onSelectPrompt.mock.calls[4]![0]).toContain("canon.query")
   })
 
@@ -287,6 +290,10 @@ describe("AntigravityAcpQuickActions", () => {
       expect(polish).toContain("expectedSha256")
       expect(polish).toContain("HARD_FUSE_LIMIT = 5")
       expect(polish).toContain("chapter.write")
+      expect(polish).toContain("niko-buddy-reviewer")
+      expect(polish).toContain("reviewer")
+      expect(polish).not.toContain("writer-sub")
+      expect(polish).not.toMatch(/并可按需调用\s*draft\.record_review|via\s+draft\.record_review\s+if\s+needed/i)
 
       const review = buildWriterQuickActionPrompt("review_current", SAMPLE_CTX, lang)
       expect(review).toContain("prepareId")
@@ -296,6 +303,11 @@ describe("AntigravityAcpQuickActions", () => {
       expect(review).toContain("style.exemplars")
       expect(review).toContain("chapter.search")
       expect(review).toContain("draft.record_review")
+      expect(review).toContain("reviewer")
+      expect(review).toContain("Project scope")
+      expect(review).toContain("Read scope")
+      expect(review).not.toContain("writer-sub")
+      expect(review).not.toMatch(/writer-sub[\s\S]*draft\.record_review/i)
 
       const canon = buildWriterQuickActionPrompt("canon_audit", SAMPLE_CTX, lang)
       expect(canon).toContain("foreshadowing.list")

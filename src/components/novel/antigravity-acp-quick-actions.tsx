@@ -249,14 +249,14 @@ export function buildWriterQuickActionPrompt(
         `请对${targetLabelZh}执行深度审稿：`,
         `1. 先调用 draft.list 检查待审草稿，复用此前 context.prepare_write 返回的 prepareId 或按需使用 draft.read / chapter.read 读取正文，再调用 rules.get({ sections: ["bookRules"], compact: true })、canon.query 及原子只读工具（foreshadowing.list、character.read、outline.read、style.exemplars、chapter.search，按需结合 skills.list / skills.get 查阅审校细则）核对设定规则、伏笔与文风。`,
         `2. 机械门控检查请区分来源：待审草稿调用 gate.check_mechanical({ draftId: "<draft.list 返回的 draftId>", detailLevel: "compact" })；已入库正式章调用 gate.check_mechanical({ chapter: ${formalChapterArgZh}, detailLevel: "compact" })（chapter 须为带引号的字符串）。严格遵循门控优先级：Consistency(P0) > Anti-AI(P1) > Quality(P2)（文学分不得覆盖一致性失败）。`,
-        `3. 输出分优先级的结构化审稿结论与段落返修清单：若当前处于只读 reviewer 档位，请输出结构化 verdict 交由 writer-sub 调用 draft.record_review 记录；本次审查绝不直接修改或采纳正式正文。`,
+        `3. 输出分优先级的结构化审稿结论与段落返修清单：若当前处于 reviewer（Project scope）档位，请直接调用 draft.record_review 持久化结论；若处于严格 Read scope，请仅输出结构化审稿 verdict 供作者或 reviewer（Project scope）写回；本次审查绝不直接修改或采纳正式正文。`,
       ].join("\n")
     }
     return [
       `Please review ${targetLabelEn} thoroughly:`,
       `1. Call draft.list to locate pending drafts, reuse prepareId from context.prepare_write if available, read text via draft.read or chapter.read, and cross-check rules.get({ sections: ["bookRules"], compact: true }), canon.query, and atomic read tools (foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search; optionally skills.list / skills.get for review rubrics).`,
       `2. Run mechanical gates by target type: for a pending draft call gate.check_mechanical({ draftId: "<draftId from draft.list>", detailLevel: "compact" }); for a formal chapter call gate.check_mechanical({ chapter: ${formalChapterArgEn}, detailLevel: "compact" }) (chapter must be a quoted string). Strictly prioritize findings as Consistency(P0) > Anti-AI(P1) > Quality(P2) (Quality scores must never override Consistency failures).`,
-      `3. Output a prioritized, structured review verdict and actionable revision checklist: in read-only reviewer profile, output the structured verdict for writer-sub to record via draft.record_review; never directly modify or adopt formal chapters.`,
+      `3. Output a prioritized, structured review verdict and actionable revision checklist: in the reviewer (Project scope) profile, call draft.record_review directly to persist the verdict; in strict Read scope, output only the structured verdict for the author or a reviewer (Project scope) session to record; never directly modify or adopt formal chapters.`,
     ].join("\n")
   }
 
@@ -266,14 +266,14 @@ export function buildWriterQuickActionPrompt(
         `请精修当前待审草稿区中的最新草稿：`,
         `1. 调用 draft.list 与 draft.read 读取待审草稿，再调用 rules.get({ sections: ["bookRules"], compact: true })（可辅以 style.exemplars 参考文风范例）与 gate.check_mechanical({ draftId: "<待审草稿的 draftId>", detailLevel: "compact" }) 定位当前机械问题、AI 腔与节奏瑕疵。`,
         `2. 在严格保持正典事实一致性的前提下完成定向精修：局部修补优先使用 draft.patch（务必携带 expectedSha256 并遵守 HARD_FUSE_LIMIT = 5 熔断上限）；仅在整章大幅重写时回退调用 chapter.write。`,
-        `3. 严禁直写正式章节；修改后再次调用 gate.check_mechanical({ draftId: "<更新后的 draftId>", detailLevel: "compact" }) 复检确认通过，并可按需调用 draft.record_review 记录复核结果。`,
+        `3. 严禁直写正式章节；修改后再次调用 gate.check_mechanical({ draftId: "<更新后的 draftId>", detailLevel: "compact" }) 复检确认通过，随后交接独立 niko-buddy-reviewer（reviewer 档位）执行复核与 draft.record_review 写回。`,
       ].join("\n")
     }
     return [
       `Please polish the latest pending draft:`,
       `1. Call draft.list and draft.read to inspect the pending draft, then call rules.get({ sections: ["bookRules"], compact: true }) (optionally style.exemplars for voice anchors) and gate.check_mechanical({ draftId: "<pending draftId>", detailLevel: "compact" }) to identify mechanical, Anti-AI, and pacing issues.`,
       `2. Revise the draft while preserving all canon facts: prefer surgical edits via draft.patch (always pass expectedSha256 and respect HARD_FUSE_LIMIT = 5 per pass), falling back to chapter.write only for full chapter rewrites.`,
-      `3. Never overwrite formal chapters directly; re-run gate.check_mechanical({ draftId: "<updated draftId>", detailLevel: "compact" }) to verify PASS, and record structured outcomes via draft.record_review if needed.`,
+      `3. Never overwrite formal chapters directly; re-run gate.check_mechanical({ draftId: "<updated draftId>", detailLevel: "compact" }) to verify PASS, then hand off to independent niko-buddy-reviewer (reviewer profile) for review and draft.record_review persistence.`,
     ].join("\n")
   }
 
