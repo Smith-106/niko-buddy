@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 4894,
-  "loc": 328304
+  "edges": 4898,
+  "loc": 328906
  },
  "modules": [
   {
@@ -2523,7 +2523,7 @@
   {
    "p": "src/components/novel/antigravity-acp-view.tsx",
    "s": 16,
-   "l": 2938,
+   "l": 2940,
    "r": true,
    "o": false,
    "x": false,
@@ -2913,7 +2913,7 @@
   {
    "p": "src/components/novel/campaign-dashboard-dialog.tsx",
    "s": 16,
-   "l": 738,
+   "l": 897,
    "r": true,
    "o": false,
    "x": false,
@@ -3906,7 +3906,7 @@
   {
    "p": "src/components/novel/main-control-view.tsx",
    "s": 16,
-   "l": 1924,
+   "l": 1950,
    "r": true,
    "o": false,
    "x": false,
@@ -7105,7 +7105,7 @@
   {
    "p": "src/lib/agent/tools/run-chapter-workflow.ts",
    "s": 12,
-   "l": 414,
+   "l": 457,
    "r": true,
    "o": false,
    "x": false,
@@ -7293,7 +7293,7 @@
   {
    "p": "src/lib/antigravity-acp-client.ts",
    "s": 18,
-   "l": 662,
+   "l": 718,
    "r": true,
    "o": false,
    "x": false,
@@ -7439,7 +7439,7 @@
   {
    "p": "src/lib/changelog.ts",
    "s": 18,
-   "l": 2838,
+   "l": 2861,
    "r": true,
    "o": false,
    "x": false,
@@ -8755,7 +8755,7 @@
   {
    "p": "src/lib/mcp/draft-record-review-tool.ts",
    "s": 18,
-   "l": 958,
+   "l": 950,
    "r": true,
    "o": false,
    "x": false,
@@ -9140,7 +9140,7 @@
   {
    "p": "src/lib/novel/agent-tools.ts",
    "s": 12,
-   "l": 234,
+   "l": 268,
    "r": true,
    "o": false,
    "x": false,
@@ -9152,6 +9152,10 @@
     492,
     701,
     738,
+    776,
+    787,
+    788,
+    789,
     956,
     1015
    ]
@@ -13451,7 +13455,7 @@
   {
    "p": "src/lib/novel/main-control-antigravity-tool.ts",
    "s": 18,
-   "l": 325,
+   "l": 354,
    "r": true,
    "o": false,
    "x": false,
@@ -13468,7 +13472,7 @@
   {
    "p": "src/lib/novel/main-control-confirm.ts",
    "s": 18,
-   "l": 223,
+   "l": 336,
    "r": true,
    "o": false,
    "x": false,
@@ -13616,7 +13620,7 @@
   {
    "p": "src/lib/novel/main-control.ts",
    "s": 18,
-   "l": 833,
+   "l": 957,
    "r": true,
    "o": false,
    "x": false,
@@ -17054,7 +17058,7 @@
   {
    "p": "src/lib/secret-client.ts",
    "s": 18,
-   "l": 166,
+   "l": 167,
    "r": true,
    "o": false,
    "x": false,

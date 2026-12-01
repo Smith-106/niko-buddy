@@ -23,6 +23,7 @@
 | `antigravity_acp_status` | antigravity_acp | ✓ |
 | `antigravity_acp_switch_slot` | antigravity_acp | ✓ |
 | `antigravity_cli_detect` | antigravity_cli | ✓ |
+| `antigravity_subagent_cancel` | antigravity_subagent | ✓ |
 | `antigravity_subagent_run` | antigravity_subagent | ✓ |
 | `app_lock_set_passphrase` | app_lock::api | ✓ |
 | `app_lock_state` | app_lock::api | ✓ |
@@ -127,7 +128,6 @@
 | `open_project_folder` | project | ✓ |
 | `secret_available` | secret_store | ✓ |
 | `secret_delete` | secret_store | ✓ |
-| `secret_get` | secret_store | ✓ |
 | `secret_put` | secret_store | ✓ |
 | `skill_bundle_export` | skill_bundle | ✓ |
 | `skill_bundle_export_declarative_skill_md` | skill_bundle | ✓ |
