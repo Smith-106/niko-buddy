@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Real Windows Tauri WebView2 + Rust IPC smoke E2E driver (Checks #1-#12).
+ * Real Windows Tauri WebView2 + Rust IPC smoke E2E driver (Checks #1-#12 + DESKTOP-E2E-12 Wave 4 Studios).
  *
  * Uses the `mcp-test` Cargo feature (`tauri-plugin-mcp-bridge` WebSocket 9223)
  * with a test-only Tauri config overlay (`scripts/tauri.mcp-test.conf.json`,
@@ -355,6 +355,18 @@ async function waitUntil(fn, description, timeoutMs = 15000, intervalMs = 200) {
   )
 }
 
+async function waitJsonFile(filePath, predicate, description, timeoutMs = 15000) {
+  return waitUntil(() => {
+    if (!fs.existsSync(filePath)) return null
+    try {
+      const parsed = JSON.parse(fs.readFileSync(filePath, "utf8"))
+      return predicate(parsed) ? parsed : null
+    } catch {
+      return null
+    }
+  }, description, timeoutMs)
+}
+
 async function mcpPost(url, bearerToken, sessionId, rpcPayload) {
   const headers = {
     "Content-Type": "application/json",
@@ -539,6 +551,75 @@ function createWebviewDriver(callBridge) {
     }, `set input ${label}`, timeoutMs)
   }
 
+  async function setSelectValue(selector, value, label = selector, timeoutMs = 15000) {
+    return waitUntil(async () => {
+      return evalJs(`
+        const el = document.querySelector(${JSON.stringify(selector)});
+        if (!el || el.tagName !== "SELECT" || el.disabled) return false;
+        const targetVal = ${JSON.stringify(value)};
+        if (!Array.from(el.options).some((opt) => opt.value === targetVal)) return false;
+        const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")?.set;
+        if (!setter) return false;
+        const prev = el.value;
+        setter.call(el, targetVal);
+        if (el._valueTracker && typeof el._valueTracker.setValue === "function") {
+          el._valueTracker.setValue(prev === targetVal ? "__smoke_force__" : prev);
+        }
+        el.dispatchEvent(new Event("change", { bubbles: true }));
+        return el.value === targetVal;
+      `)
+    }, `set select ${label}`, timeoutMs)
+  }
+
+  async function clickButtonByText(textOrRegex, options = {}, timeoutMs = 15000) {
+    const isRegex = textOrRegex instanceof RegExp
+    const pattern = isRegex ? textOrRegex.source : String(textOrRegex)
+    const flags = isRegex ? textOrRegex.flags.replace(/g/g, "") : ""
+    const exact = Boolean(options.exact)
+    const rootSelector = options.rootSelector ? String(options.rootSelector) : ""
+    const label = options.label || String(textOrRegex)
+    return waitUntil(async () => {
+      return evalJs(`
+        const roots = ${JSON.stringify(rootSelector)}
+          ? Array.from(document.querySelectorAll(${JSON.stringify(rootSelector)})).reverse()
+          : [document];
+        if (roots.length === 0) return false;
+        const matcher = ${isRegex}
+          ? new RegExp(${JSON.stringify(pattern)}, ${JSON.stringify(flags)})
+          : null;
+        const target = ${JSON.stringify(pattern)};
+        for (const root of roots) {
+          const buttons = Array.from(root.querySelectorAll("button"));
+          for (const btn of buttons) {
+            if (btn.disabled || btn.getAttribute("aria-disabled") === "true") continue;
+            const style = window.getComputedStyle(btn);
+            if (style.display === "none" || style.visibility === "hidden") continue;
+            const rect = btn.getBoundingClientRect();
+            if (rect.width <= 0 || rect.height <= 0) continue;
+            const text = (btn.textContent || "").trim();
+            const matched = matcher
+              ? matcher.test(text)
+              : ${exact}
+                ? text === target
+                : text.includes(target);
+            if (!matched) continue;
+            btn.scrollIntoView({ block: "nearest", inline: "nearest" });
+            btn.click();
+            return true;
+          }
+        }
+        return false;
+      `)
+    }, `click button ${label}`, timeoutMs)
+  }
+
+  async function assertNoSmokeErrors(phaseLabel) {
+    const errors = await evalJs(`return Array.isArray(window.__smokeErrors) ? window.__smokeErrors.slice() : []`)
+    if (Array.isArray(errors) && errors.length > 0) {
+      throw new Error(`Uncaught runtime errors during ${phaseLabel}: ${JSON.stringify(errors)}`)
+    }
+  }
+
   async function navigateToView(viewId, timeoutMs = 15000) {
     await waitUntil(async () => {
       return evalJs(`
@@ -582,8 +663,746 @@ function createWebviewDriver(callBridge) {
     installErrorGuard,
     clickSelector,
     setInputValue,
+    setSelectValue,
+    clickButtonByText,
+    assertNoSmokeErrors,
     navigateToView,
   }
+}
+
+async function assertViewHealthy(ui, viewId) {
+  const viewReport = await ui.evalJs(`
+    const contentWrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1");
+    const hasContentWrapper = Boolean(contentWrapper);
+    const rect = contentWrapper ? contentWrapper.getBoundingClientRect() : { width: 0, height: 0 };
+    const wrapperText = contentWrapper ? (contentWrapper.innerText || "") : "";
+    const bodyText = document.body?.innerText || "";
+    const fullText = wrapperText + "\\n" + bodyText;
+    const hasZhErrorButtons =
+      fullText.includes("重试") &&
+      fullText.includes("复制错误详情") &&
+      fullText.includes("刷新页面");
+    const hasEnErrorButtons =
+      /(Retry|Try again)/i.test(fullText) &&
+      /Copy error details/i.test(fullText) &&
+      /(Reload page|Refresh page)/i.test(fullText);
+    const hasErrorBoundary =
+      hasZhErrorButtons ||
+      hasEnErrorButtons ||
+      /出错了|复制错误详情|刷新页面|Try again.*Copy error details.*Refresh page|Something went wrong|Application Error|Uncaught Error/is.test(fullText);
+    return {
+      hasContentWrapper,
+      width: Math.round(rect.width),
+      height: Math.round(rect.height),
+      hasErrorBoundary,
+      errorSnippet: hasErrorBoundary ? wrapperText.slice(0, 600) : null,
+      smokeErrors: Array.isArray(window.__smokeErrors) ? window.__smokeErrors : null,
+    };
+  `)
+  assert.equal(
+    viewReport?.hasContentWrapper,
+    true,
+    `View "${viewId}" missing strict contentWrapper (div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1): ${JSON.stringify(viewReport)}`,
+  )
+  assert.ok(
+    viewReport && viewReport.width > 0 && viewReport.height > 0,
+    `View "${viewId}" rendered degenerate geometry: ${JSON.stringify(viewReport)}`,
+  )
+  assert.equal(
+    viewReport.hasErrorBoundary,
+    false,
+    `ErrorBoundary triggered on view "${viewId}": ${JSON.stringify(viewReport)}`,
+  )
+  assert.ok(
+    Array.isArray(viewReport.smokeErrors) && viewReport.smokeErrors.length === 0,
+    `Uncaught runtime error during view "${viewId}": ${JSON.stringify(viewReport?.smokeErrors)}`,
+  )
+}
+
+async function runMarketRadarSmoke(ui, bookBPath) {
+  await ui.navigateToView("marketRadar")
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        'Boolean(document.querySelector(\'[data-testid="market-radar-view"]\') && !document.querySelector(\'[data-testid="market-radar-skeleton"]\'))',
+      ),
+    "MarketRadarView hydrated",
+  )
+
+  await ui.setSelectValue('[data-testid="market-radar-format"]', "markdown", "market-radar-format markdown")
+  await ui.setInputValue(
+    '[data-testid="market-radar-import-text"]',
+    "- 古风悬疑当铺奇谈（热度：92） — 雪夜线索流",
+    "market-radar-import-text markdown",
+  )
+  await ui.clickSelector('[data-testid="market-radar-import-merge"]', "market-radar-import-merge markdown")
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        '(document.querySelector(\'[data-testid="market-radar-list"]\')?.innerText || "").includes("古风悬疑当铺奇谈")',
+      ),
+    "MarketRadar markdown signal merged into UI list",
+  )
+
+  await ui.setSelectValue('[data-testid="market-radar-format"]', "json", "market-radar-format json")
+  const jsonPayload = JSON.stringify([
+    {
+      signalId: "smoke-sig-json",
+      topic: "群像权谋反转",
+      heat: 88,
+      sourceRef: "local:smoke-json",
+      note: "JSON 本地导入",
+    },
+  ])
+  await ui.setInputValue('[data-testid="market-radar-import-text"]', jsonPayload, "market-radar-import-text json")
+  await ui.clickSelector('[data-testid="market-radar-import-merge"]', "market-radar-import-merge json")
+  await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="market-radar-signal-smoke-sig-json"]\'))'),
+    "MarketRadar JSON signal merged into UI list",
+  )
+
+  const initialUseInContext = await ui.evalJs(
+    'Boolean(document.querySelector(\'[data-testid="market-radar-use-in-context"]\')?.checked)',
+  )
+  if (initialUseInContext) {
+    await ui.clickSelector('[data-testid="market-radar-use-in-context"]', "market-radar-use-in-context off")
+    await waitUntil(
+      () => ui.evalJs('document.querySelector(\'[data-testid="market-radar-use-in-context"]\')?.checked === false'),
+      "market-radar-use-in-context unchecked",
+    )
+  }
+  await ui.clickSelector('[data-testid="market-radar-use-in-context"]', "market-radar-use-in-context on")
+  await waitUntil(
+    () => ui.evalJs('document.querySelector(\'[data-testid="market-radar-use-in-context"]\')?.checked === true'),
+    "market-radar-use-in-context checked",
+  )
+
+  const marketRadarPath = path.join(bookBPath, ".novel", "market-radar.json")
+  const persistedMarketRadar = await waitJsonFile(
+    marketRadarPath,
+    (data) =>
+      data?.schemaVersion === 1 &&
+      data?.useInContext === true &&
+      Array.isArray(data?.signals) &&
+      data.signals.some((sig) => String(sig?.topic || "").includes("古风悬疑当铺奇谈")) &&
+      data.signals.some((sig) => sig?.signalId === "smoke-sig-json" && sig?.topic === "群像权谋反转") &&
+      Array.isArray(data?.artifact?.signals) &&
+      data.artifact.signals.length >= 2,
+    ".novel/market-radar.json persisted with MD + JSON signals and useInContext=true",
+  )
+  assert.equal(persistedMarketRadar.schemaVersion, 1)
+
+  await ui.navigateToView("wiki")
+  await ui.navigateToView("marketRadar")
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        'Boolean(document.querySelector(\'[data-testid="market-radar-signal-smoke-sig-json"]\') && document.querySelector(\'[data-testid="market-radar-use-in-context"]\')?.checked && document.querySelector(\'[data-testid="market-radar-health"]\'))',
+      ),
+    "MarketRadarView reloaded signals and health from disk after view switch",
+  )
+  await ui.assertNoSmokeErrors("MarketRadarView")
+  log("[PASS] DESKTOP-E2E-12 (1/6) MarketRadarView local MD/JSON import + .novel/market-radar.json persistence")
+}
+
+function seedBookAnalysisSmokeFixtures(bookBPath) {
+  const bookSmokeDir = path.join(bookBPath, "book-analysis", "book-smoke")
+  const bookSmokeChaptersDir = path.join(bookSmokeDir, "chapters")
+  fs.mkdirSync(bookSmokeChaptersDir, { recursive: true })
+  const nowIso = new Date().toISOString()
+
+  fs.writeFileSync(
+    path.join(bookSmokeDir, "metadata.json"),
+    JSON.stringify(
+      {
+        title: "雪夜试炼录",
+        totalChapters: 1,
+        totalWords: 86,
+        sourceType: "file",
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+      null,
+      2,
+    ),
+    "utf8",
+  )
+  fs.writeFileSync(
+    path.join(bookSmokeChaptersDir, "ch001.md"),
+    "---\ntitle: 第1章 雪夜当铺\norder: 1\nwordCount: 86\n---\n\n雪夜如墨，青石长街尽头的老当铺只悬着一盏昏黄灯笼，林砚将半枚青玉佩推过柜台，沈三掀开账册，指尖却在旧墨迹上停住。\n",
+    "utf8",
+  )
+  fs.writeFileSync(
+    path.join(bookSmokeDir, "recognized-characters.json"),
+    JSON.stringify(
+      [
+        {
+          id: "smoke-char-linyan",
+          name: "林砚",
+          category: "主角",
+          importanceScore: 96,
+          appearances: 5,
+          chapterIndices: [0],
+          aliases: ["阿砚"],
+          sourceBook: bookSmokeDir,
+        },
+        {
+          id: "smoke-char-shensan",
+          name: "沈三",
+          category: "配角",
+          importanceScore: 82,
+          appearances: 3,
+          chapterIndices: [0],
+          aliases: ["沈掌柜"],
+          sourceBook: bookSmokeDir,
+        },
+      ],
+      null,
+      2,
+    ),
+    "utf8",
+  )
+}
+
+async function openWorkstationViaPreseededBook(ui) {
+  await ui.clickButtonByText("重新提取角色", { exact: true })
+  await ui.clickButtonByText("已提取角色", { exact: true })
+  await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="character-row-smoke-char-linyan"]\'))'),
+    "CharacterSelectionPanel opened with smoke-char-linyan",
+  )
+  await ui.clickButtonByText(/^(?:返回章节|Back to chapters)$/i, { rootSelector: '[role="dialog"]' })
+  await waitUntil(
+    () => ui.evalJs('!document.querySelector(\'[data-testid="character-row-smoke-char-linyan"]\')'),
+    "CharacterSelectionPanel dismissed back to ChapterSelectionPanel",
+  )
+  await ui.clickButtonByText("进入角色工作台", { exact: true })
+  await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="station-draft-smoke-char-linyan"]\'))'),
+    "CharacterWorkstationView opened with smoke-char-linyan tab",
+  )
+}
+
+async function closeWorkstationAndChapterModal(ui) {
+  await ui.clickSelector('[aria-label="关闭角色工作台"]', "close CharacterWorkstationOverlay")
+  await waitUntil(
+    () => ui.evalJs('!document.querySelector(\'[data-testid="station-draft-smoke-char-linyan"]\')'),
+    "CharacterWorkstationOverlay closed",
+  )
+  await ui.clickButtonByText(/^(?:取消|关闭)$/, { exact: true, rootSelector: '[role="dialog"]' })
+  await waitUntil(
+    () => ui.evalJs('document.querySelectorAll(\'[role="dialog"]\').length === 0'),
+    "ChapterSelectionPanel dialog closed",
+  )
+}
+
+async function runBookAnalysisAndWorkstationSmoke(ui, bookBPath) {
+  seedBookAnalysisSmokeFixtures(bookBPath)
+  await ui.navigateToView("bookAnalysis")
+  await waitUntil(
+    () =>
+      ui.evalJs(`
+        const hasPanel = Boolean(document.querySelector('[data-testid="book-analysis-dismantling-panel"]'));
+        const hasInput = Boolean(document.querySelector('[data-testid="dismantling-project-title-input"]'));
+        const hasReextract = Array.from(document.querySelectorAll("button")).some((b) => (b.textContent || "").trim() === "重新提取角色");
+        return hasPanel && hasInput && hasReextract;
+      `),
+    "BookAnalysisView hydrated with pre-seeded book-smoke and Dismantling panel",
+  )
+
+  const editedMemory = "开篇以青玉佩器物悬念切入双人试探（已修订）"
+  await ui.setInputValue('[data-testid="dismantling-project-title-input"]', "雪夜拆文样本", "dismantling-project-title-input")
+  await ui.setInputValue(
+    '[data-testid="dismantling-source-text-input"]',
+    "第1章 雪夜\n当铺风铃微响。\n\n第2章 暗牌\n旧账浮出水面。",
+    "dismantling-source-text-input",
+  )
+  await ui.clickSelector('[data-testid="dismantling-import-text-btn"]', "dismantling-import-text-btn")
+
+  const dismantlingLibraryPath = path.join(bookBPath, ".niko-buddy", "dismantling", "library.json")
+  await waitJsonFile(
+    dismantlingLibraryPath,
+    (data) =>
+      data?.version === 1 &&
+      Array.isArray(data?.projects) &&
+      data.projects[0]?.title === "雪夜拆文样本" &&
+      Array.isArray(data.projects[0]?.chapters) &&
+      data.projects[0].chapters.length === 2,
+    ".niko-buddy/dismantling/library.json created with 2 chapters",
+  )
+
+  await ui.setInputValue(
+    '[data-testid="dismantling-markdown-input"]',
+    "## 可复用结构记忆\n- 开篇以器物悬念切入双人试探\n- 章末通过反常细节留出暗线钩子",
+    "dismantling-markdown-input",
+  )
+  await ui.clickSelector('[data-testid="dismantling-extract-markdown-btn"]', "dismantling-extract-markdown-btn")
+  await ui.clickSelector('[data-testid="dismantling-edit-memory-0"]', "dismantling-edit-memory-0")
+  await ui.setInputValue('[data-testid="dismantling-edit-memory-input"]', editedMemory, "dismantling-edit-memory-input")
+  await ui.clickSelector('[data-testid="dismantling-save-memory-btn"]', "dismantling-save-memory-btn")
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        '(document.querySelector(\'[data-testid="dismantling-directive-preview"]\')?.innerText || "").includes(' +
+          JSON.stringify(editedMemory) +
+          ")",
+      ),
+    "dismantling-directive-preview updated with edited structureMemory",
+  )
+
+  await waitJsonFile(
+    dismantlingLibraryPath,
+    (data) =>
+      data?.version === 1 &&
+      data?.projects?.[0]?.useInChat === true &&
+      data?.projects?.[0]?.title === "雪夜拆文样本" &&
+      Array.isArray(data?.projects?.[0]?.chapters) &&
+      data.projects[0].chapters.length === 2 &&
+      Array.isArray(data?.projects?.[0]?.structureMemory) &&
+      data.projects[0].structureMemory.includes(editedMemory),
+    ".niko-buddy/dismantling/library.json persisted with edited structureMemory and useInChat=true",
+  )
+
+  await openWorkstationViaPreseededBook(ui)
+  const linyanDraft = "定位：典当行少年掌眼\n欲望：查明青玉佩来历\n缺陷：过分执着旧案"
+  const shensanDraft = "定位：城南当铺老掌柜\n欲望：守住旧账秘辛"
+  await ui.setInputValue('[data-testid="station-draft-smoke-char-linyan"]', linyanDraft, "station-draft-smoke-char-linyan")
+  await ui.clickSelector('[data-testid="workstation-tab-smoke-char-shensan"]', "workstation-tab-smoke-char-shensan")
+  const shensanInitialDraft = await waitUntil(
+    () =>
+      ui.evalJs(`
+        const el = document.querySelector('[data-testid="station-draft-smoke-char-shensan"]');
+        return el ? { present: true, value: el.value } : null;
+      `),
+    "station-draft-smoke-char-shensan rendered",
+  )
+  assert.equal(shensanInitialDraft.value, "", "Expected isolated empty initial draft for smoke-char-shensan")
+  await ui.setInputValue('[data-testid="station-draft-smoke-char-shensan"]', shensanDraft, "station-draft-smoke-char-shensan")
+  await ui.clickSelector('[data-testid="workstation-tab-smoke-char-linyan"]', "workstation-tab-smoke-char-linyan")
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        'document.querySelector(\'[data-testid="station-draft-smoke-char-linyan"]\')?.value === ' +
+          JSON.stringify(linyanDraft),
+      ),
+    "smoke-char-linyan draft retained across tab switch",
+  )
+
+  const workstationPath = path.join(bookBPath, ".novel", "character-workstation.json")
+  await waitJsonFile(
+    workstationPath,
+    (data) =>
+      data?.entries?.["smoke-char-linyan"]?.draft === linyanDraft &&
+      data?.entries?.["smoke-char-shensan"]?.draft === shensanDraft,
+    ".novel/character-workstation.json saved drafts for both characters",
+  )
+
+  await ui.clickSelector('[data-testid="station-commit-btn-smoke-char-linyan"]', "station-commit-btn-smoke-char-linyan")
+  await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="station-commit-notice-smoke-char-linyan"]\'))'),
+    "station-commit-notice-smoke-char-linyan visible",
+  )
+  await waitJsonFile(
+    workstationPath,
+    (data) => Boolean(data?.entries?.["smoke-char-linyan"]?.committedAt),
+    ".novel/character-workstation.json updated with committedAt for smoke-char-linyan",
+  )
+
+  const canonicalCharPathWiki = path.join(bookBPath, "wiki", "entities", "characters", "林砚.md")
+  const canonicalCharPathQm = path.join(bookBPath, "QM", "entities", "characters", "林砚.md")
+  const canonicalMarkdown = await waitUntil(() => {
+    const resolvedCharPath = fs.existsSync(canonicalCharPathWiki)
+      ? canonicalCharPathWiki
+      : fs.existsSync(canonicalCharPathQm)
+        ? canonicalCharPathQm
+        : null
+    if (!resolvedCharPath) return null
+    const text = fs.readFileSync(resolvedCharPath, "utf8")
+    return text.includes('name: "林砚"') &&
+      text.includes('role: "典当行少年掌眼"') &&
+      text.includes("- 欲望：查明青玉佩来历") &&
+      text.includes("- 缺陷：过分执着旧案")
+      ? text
+      : null
+  }, "wiki|QM/entities/characters/林砚.md committed with canonical frontmatter & traits")
+  assert.ok(canonicalMarkdown.includes("林砚"))
+
+  await closeWorkstationAndChapterModal(ui)
+  await openWorkstationViaPreseededBook(ui)
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        'document.querySelector(\'[data-testid="station-draft-smoke-char-linyan"]\')?.value === ' +
+          JSON.stringify(linyanDraft),
+      ),
+    "CharacterWorkstation reloaded persisted draft from disk after reopen",
+  )
+  await closeWorkstationAndChapterModal(ui)
+
+  await ui.navigateToView("wiki")
+  await ui.navigateToView("bookAnalysis")
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        '(document.querySelector(\'[data-testid="dismantling-directive-preview"]\')?.innerText || "").includes(' +
+          JSON.stringify(editedMemory) +
+          ")",
+      ),
+    "Dismantling directive reloaded after leaving and re-entering BookAnalysisView",
+  )
+  await ui.assertNoSmokeErrors("BookAnalysisView + CharacterWorkstationView")
+  log("[PASS] DESKTOP-E2E-12 (2/6) BookAnalysisView dismantling + CharacterWorkstation draft/commit persistence")
+}
+
+async function runWorkflowEditorSmoke(ui, bookBPath) {
+  await ui.navigateToView("workflowEditor")
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        'Boolean(document.querySelector(\'[data-testid="workflow-editor-view"]\') && !document.querySelector(\'[data-testid="workflow-loading"]\'))',
+      ),
+    "WorkflowEditorView hydrated",
+  )
+
+  const p0Lock = await ui.evalJs(`
+    const cb = document.querySelector('[data-testid="workflow-p0-consistency-checkbox"]');
+    return cb ? { checked: Boolean(cb.checked), disabled: Boolean(cb.disabled) } : null;
+  `)
+  assert.deepEqual(p0Lock, { checked: true, disabled: true }, `Expected P0 consistency lock checked & disabled, got ${JSON.stringify(p0Lock)}`)
+
+  await ui.setSelectValue('[data-testid="workflow-mode-select"]', "strict", "workflow-mode-select")
+  await ui.setSelectValue('[data-testid="workflow-stage-consensus"]', "enabled", "workflow-stage-consensus")
+  await ui.setSelectValue('[data-testid="workflow-stage-polish"]', "disabled", "workflow-stage-polish")
+
+  const stageDisabledBefore = await ui.evalJs(
+    'Boolean(document.querySelector(\'[data-testid="workflow-disable-stage-pre_outline_soft_gate"]\')?.checked)',
+  )
+  if (!stageDisabledBefore) {
+    await ui.clickSelector(
+      '[data-testid="workflow-disable-stage-pre_outline_soft_gate"]',
+      "workflow-disable-stage-pre_outline_soft_gate",
+    )
+    await waitUntil(
+      () =>
+        ui.evalJs(
+          'document.querySelector(\'[data-testid="workflow-disable-stage-pre_outline_soft_gate"]\')?.checked === true',
+        ),
+      "workflow-disable-stage-pre_outline_soft_gate checked",
+    )
+  }
+
+  await ui.setInputValue(
+    '[data-testid="workflow-chapter-extra-instructions"]',
+    "保持雪夜冷峻压迫感",
+    "workflow-chapter-extra-instructions",
+  )
+  await ui.clickSelector('[data-testid="workflow-save-config"]', "workflow-save-config")
+  await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="workflow-config-status"]\'))'),
+    "workflow-config-status visible",
+  )
+
+  const workflowConfigPath = path.join(bookBPath, ".novel", "workflow-config.json")
+  await waitJsonFile(
+    workflowConfigPath,
+    (data) =>
+      data?.version === 1 &&
+      data?.workflowModeOverride === "strict" &&
+      data?.stageSettings?.consensusEnabled === true &&
+      data?.stageSettings?.literaryPolishAfterGate === false &&
+      Array.isArray(data?.disabledSkillStages) &&
+      data.disabledSkillStages.includes("pre_outline_soft_gate") &&
+      data?.templateOverrides?.chapterExtraInstructions === "保持雪夜冷峻压迫感" &&
+      data?.consistencyHardGateLocked === true,
+    ".novel/workflow-config.json persisted with strict mode, stage flags, and consistencyHardGateLocked=true",
+  )
+
+  await ui.navigateToView("wiki")
+  await ui.navigateToView("workflowEditor")
+  await waitUntil(
+    () =>
+      ui.evalJs(`
+        if (document.querySelector('[data-testid="workflow-loading"]')) return false;
+        const mode = document.querySelector('[data-testid="workflow-mode-select"]')?.value;
+        const extra = document.querySelector('[data-testid="workflow-chapter-extra-instructions"]')?.value;
+        const cb = document.querySelector('[data-testid="workflow-p0-consistency-checkbox"]');
+        return mode === "strict" && extra === "保持雪夜冷峻压迫感" && Boolean(cb?.checked && cb?.disabled);
+      `),
+    "WorkflowEditorView reloaded strict mode & P0 lock from disk after view switch",
+  )
+  await ui.assertNoSmokeErrors("WorkflowEditorView")
+  log("[PASS] DESKTOP-E2E-12 (3/6) WorkflowEditorView P0 consistency lock + .novel/workflow-config.json persistence")
+}
+
+async function runStyleEngineSmoke(ui, bookBPath) {
+  await ui.navigateToView("styleEngine")
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        'Boolean(document.querySelector(\'[data-testid="style-engine-view"]\') && document.querySelector(\'[data-testid="preset-empty-new-btn"], [data-testid="preset-new-btn"]\'))',
+      ),
+    "StyleEngineView hydrated",
+  )
+
+  await ui.clickSelector('[data-testid="preset-empty-new-btn"], [data-testid="preset-new-btn"]', "new style preset button")
+  await waitUntil(() => ui.evalJs('Boolean(document.querySelector(\'[data-testid="preset-form"]\'))'), "preset-form visible")
+
+  await ui.setInputValue('[data-testid="preset-input-name"]', "雪夜冷峻文风", "preset-input-name")
+  await ui.setInputValue('[data-testid="preset-input-source-book"]', "雪夜试炼录", "preset-input-source-book")
+  await ui.setInputValue('[data-testid="preset-input-constitution"]', "少用修饰语，短句推进，克制留白。", "preset-input-constitution")
+  await ui.setInputValue('[data-testid="preset-input-narrative-voice"]', "第三人称限知冷视角", "preset-input-narrative-voice")
+  await ui.setInputValue('[data-testid="preset-input-punctuation-style"]', "句读利落，慎用感叹号", "preset-input-punctuation-style")
+  await ui.clickSelector('[data-testid="preset-save-btn"]', "preset-save-btn")
+
+  await waitUntil(
+    () =>
+      ui.evalJs(`
+        const preview = document.querySelector('[data-testid="style-preview"]')?.innerText || "";
+        const guide = document.querySelector('[data-testid="style-voice-guide-preview"]')?.innerText || "";
+        return preview.includes("雪夜冷峻文风") && guide.includes("句读利落，慎用感叹号");
+      `),
+    "style-preview and style-voice-guide-preview rendered",
+  )
+
+  await waitUntil(
+    () =>
+      ui.evalJs(`
+        const items = Array.from(document.querySelectorAll('[data-testid="style-item"]'));
+        const target = items.find((item) => (item.innerText || "").includes("雪夜冷峻文风"));
+        const sw = target?.querySelector('input[role="switch"]');
+        return Boolean(sw && !sw.disabled);
+      `),
+    "style preset switch ready",
+  )
+  await ui.evalJs(`
+    const items = Array.from(document.querySelectorAll('[data-testid="style-item"]'));
+    const target = items.find((item) => (item.innerText || "").includes("雪夜冷峻文风"));
+    const sw = target?.querySelector('input[role="switch"]');
+    if (sw && sw.getAttribute("aria-checked") !== "true") {
+      sw.click();
+    }
+    return Boolean(sw);
+  `)
+  await waitUntil(
+    () =>
+      ui.evalJs(`
+        const items = Array.from(document.querySelectorAll('[data-testid="style-item"]'));
+        const target = items.find((item) => (item.innerText || "").includes("雪夜冷峻文风"));
+        return target?.querySelector('input[role="switch"]')?.getAttribute("aria-checked") === "true";
+      `),
+    "style preset switch enabled",
+  )
+
+  const writingStylePath = path.join(bookBPath, ".niko-buddy", "writing-style.json")
+  await waitJsonFile(
+    writingStylePath,
+    (data) =>
+      data?.version === 1 &&
+      typeof data?.enabledStyleId === "string" &&
+      data.enabledStyleId.length > 0 &&
+      Array.isArray(data?.styles) &&
+      data.styles.some(
+        (s) => s?.id === data.enabledStyleId && s?.name === "雪夜冷峻文风" && s?.sourceBook === "雪夜试炼录",
+      ),
+    ".niko-buddy/writing-style.json persisted with enabledStyleId",
+  )
+
+  await ui.clickSelector('[data-testid="tab-exemplars"]', "tab-exemplars")
+  await waitUntil(() => ui.evalJs('Boolean(document.querySelector(\'[data-testid="exemplars-panel"]\'))'), "exemplars-panel visible")
+  await ui.clickSelector('[data-testid="exemplar-new-btn"]', "exemplar-new-btn")
+  await waitUntil(() => ui.evalJs('Boolean(document.querySelector(\'[data-testid="exemplar-form"]\'))'), "exemplar-form visible")
+
+  await ui.setSelectValue('[data-testid="exemplar-input-mark-type"]', "pacing", "exemplar-input-mark-type")
+  await ui.setInputValue('[data-testid="exemplar-input-chapter-id"]', "ch001", "exemplar-input-chapter-id")
+  await ui.setInputValue('[data-testid="exemplar-input-text"]', "风雪砸在木窗棂上，他只掀开半页旧账。", "exemplar-input-text")
+  await ui.setInputValue('[data-testid="exemplar-input-note"]', "开篇短句定调", "exemplar-input-note")
+  await ui.clickSelector('[data-testid="exemplar-save-btn"]', "exemplar-save-btn")
+
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        '(document.querySelector(\'[data-testid="exemplar-list"]\')?.innerText || "").includes("风雪砸在木窗棂上")',
+      ),
+    "exemplar item rendered in exemplar-list",
+  )
+
+  const styleExemplarsPath = path.join(bookBPath, ".novel", "style-exemplars.json")
+  await waitJsonFile(
+    styleExemplarsPath,
+    (data) => {
+      const items = Array.isArray(data) ? data : data?.exemplars
+      return (
+        Array.isArray(items) &&
+        items.some(
+          (item) =>
+            item?.chapterId === "ch001" &&
+            item?.markType === "pacing" &&
+            item?.text === "风雪砸在木窗棂上，他只掀开半页旧账。" &&
+            item?.note === "开篇短句定调",
+        )
+      )
+    },
+    ".novel/style-exemplars.json persisted with pacing exemplar",
+  )
+
+  await ui.navigateToView("wiki")
+  await ui.navigateToView("styleEngine")
+  await waitUntil(
+    () => ui.evalJs('(document.querySelector(\'[data-testid="style-preview"]\')?.innerText || "").includes("雪夜冷峻文风")'),
+    "StyleEngineView reloaded preset from disk",
+  )
+  await ui.clickSelector('[data-testid="tab-exemplars"]', "tab-exemplars reload check")
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        'Array.from(document.querySelectorAll(\'[data-testid="exemplar-item"]\')).some((el) => (el.innerText || "").includes("风雪砸在木窗棂上"))',
+      ),
+    "StyleEngineView reloaded exemplar from disk",
+  )
+  await ui.assertNoSmokeErrors("StyleEngineView")
+  log("[PASS] DESKTOP-E2E-12 (4/6) StyleEngineView presets (.niko-buddy/writing-style.json) + exemplars (.novel/style-exemplars.json) persistence")
+}
+
+async function expandDiagnosticsAuditSection(ui) {
+  await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="diagnostics-center"]\') && document.querySelector(\'[data-testid="diagnostics-audit-section"] > summary\'))'),
+    "DiagnosticsCenter audit section summary rendered",
+  )
+  const isAlreadyOpen = await ui.evalJs('Boolean(document.querySelector(\'[data-testid="diagnostics-audit-section"]\')?.open)')
+  if (!isAlreadyOpen) {
+    await ui.clickSelector('[data-testid="diagnostics-audit-section"] > summary', "expand diagnostics-audit-section")
+  }
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        'Boolean(document.querySelector(\'[data-testid="diagnostics-audit-section"]\')?.open && document.querySelector(\'[data-testid="prompt-registry-panel"]\'))',
+      ),
+    "PromptRegistryPanel expanded inside DiagnosticsCenter",
+  )
+}
+
+async function runPromptRegistrySmoke(ui, bookBPath) {
+  await ui.navigateToView("diagnosticsCenter")
+  await expandDiagnosticsAuditSection(ui)
+
+  await ui.clickSelector('[data-testid="prompt-override-toggle-outlineGeneration"]', "toggle outlineGeneration override")
+  const outlineDefault = await waitUntil(
+    () => ui.evalJs('document.querySelector(\'[data-testid="prompt-override-editor-outlineGeneration"]\')?.value || null'),
+    "outlineGeneration override editor opened",
+  )
+  await ui.setInputValue(
+    '[data-testid="prompt-override-editor-outlineGeneration"]',
+    `${outlineDefault}\n# SMOKE_OUTLINE_GENRE={{genre}}`,
+    "prompt-override-editor-outlineGeneration",
+  )
+  await ui.setInputValue(
+    '[data-testid="prompt-override-var-outlineGeneration-genre"]',
+    "古风雪夜悬疑",
+    "prompt-override-var-outlineGeneration-genre",
+  )
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        '(document.querySelector(\'[data-testid="prompt-override-preview-outlineGeneration"]\')?.innerText || "").includes("SMOKE_OUTLINE_GENRE=古风雪夜悬疑")',
+      ),
+    "outlineGeneration live variable interpolation preview updated",
+  )
+  await ui.clickSelector('[data-testid="prompt-override-save-outlineGeneration"]', "save outlineGeneration override")
+  await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="prompt-override-badge-outlineGeneration"]\'))'),
+    "outlineGeneration override badge visible",
+  )
+
+  const promptOverridesPath = path.join(bookBPath, ".novel", "prompt-overrides.json")
+  await waitJsonFile(
+    promptOverridesPath,
+    (data) =>
+      data?.version === 1 &&
+      Boolean(data?.overrides?.outlineGeneration?.template?.includes("SMOKE_OUTLINE_GENRE={{genre}}")),
+    ".novel/prompt-overrides.json persisted outlineGeneration override",
+  )
+
+  await ui.clickSelector('[data-testid="prompt-override-reset-outlineGeneration"]', "reset outlineGeneration override")
+  await waitUntil(
+    () => ui.evalJs('!document.querySelector(\'[data-testid="prompt-override-badge-outlineGeneration"]\')'),
+    "outlineGeneration override badge cleared after reset",
+  )
+  await waitJsonFile(
+    promptOverridesPath,
+    (data) => data?.version === 1 && !data?.overrides?.outlineGeneration,
+    ".novel/prompt-overrides.json removed outlineGeneration after reset",
+  )
+
+  await ui.clickSelector('[data-testid="prompt-override-toggle-chapterGeneration"]', "toggle chapterGeneration override")
+  const chapterDefault = await waitUntil(
+    () => ui.evalJs('document.querySelector(\'[data-testid="prompt-override-editor-chapterGeneration"]\')?.value || null'),
+    "chapterGeneration override editor opened",
+  )
+  await ui.setInputValue(
+    '[data-testid="prompt-override-editor-chapterGeneration"]',
+    `${chapterDefault}\n# SMOKE_CHAPTER_OVERRIDE: 雪夜节奏控制`,
+    "prompt-override-editor-chapterGeneration",
+  )
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        '(document.querySelector(\'[data-testid="prompt-override-preview-chapterGeneration"]\')?.innerText || "").includes("SMOKE_CHAPTER_OVERRIDE: 雪夜节奏控制")',
+      ),
+    "chapterGeneration override live preview updated",
+  )
+  await ui.clickSelector('[data-testid="prompt-override-save-chapterGeneration"]', "save chapterGeneration override")
+  await waitUntil(
+    () => ui.evalJs('Boolean(document.querySelector(\'[data-testid="prompt-override-badge-chapterGeneration"]\'))'),
+    "chapterGeneration override badge visible",
+  )
+  await waitJsonFile(
+    promptOverridesPath,
+    (data) =>
+      data?.version === 1 &&
+      !data?.overrides?.outlineGeneration &&
+      Boolean(data?.overrides?.chapterGeneration?.template?.includes("SMOKE_CHAPTER_OVERRIDE: 雪夜节奏控制")),
+    ".novel/prompt-overrides.json persisted chapterGeneration override",
+  )
+
+  await ui.navigateToView("wiki")
+  await ui.navigateToView("diagnosticsCenter")
+  await expandDiagnosticsAuditSection(ui)
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        'Boolean(document.querySelector(\'[data-testid="prompt-override-badge-chapterGeneration"]\') && !document.querySelector(\'[data-testid="prompt-override-badge-outlineGeneration"]\'))',
+      ),
+    "PromptRegistryPanel reloaded chapterGeneration badge from disk after view switch",
+  )
+  await ui.assertNoSmokeErrors("DiagnosticsCenter -> PromptRegistryPanel")
+  log("[PASS] DESKTOP-E2E-12 (5/6) PromptRegistryPanel save/reset/preview + .novel/prompt-overrides.json persistence")
+}
+
+async function runWave4StudiosSmoke(ui, bookBPath) {
+  await runMarketRadarSmoke(ui, bookBPath)
+  await runBookAnalysisAndWorkstationSmoke(ui, bookBPath)
+  await runWorkflowEditorSmoke(ui, bookBPath)
+  await runStyleEngineSmoke(ui, bookBPath)
+  await runPromptRegistrySmoke(ui, bookBPath)
+}
+
+async function runModuleHeatmapSmoke(ui) {
+  await ui.navigateToView("mainControl")
+  await ui.clickSelector('[data-testid="main-control-heatmap"]', "main-control-heatmap")
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        'Boolean(document.querySelector(\'[data-testid="module-heatmap-view"]\') && document.querySelector(\'[data-testid="heatmap-unwired"]\'))',
+      ),
+    "ModuleHeatmapView rendered",
+  )
+  const unwiredText = await ui.evalJs('document.querySelector(\'[data-testid="heatmap-unwired"]\')?.innerText || ""')
+  assert.ok(
+    String(unwiredText).includes("全部模块都在用"),
+    `Expected [data-testid="heatmap-unwired"] to contain "全部模块都在用", got ${JSON.stringify(unwiredText)}`,
+  )
+  await assertViewHealthy(ui, "moduleHeatmap")
+  log('[PASS] DESKTOP-E2E-12 (6/6) ModuleHeatmapView zero unwired modules ("全部模块都在用") + geometry & error guard verified')
 }
 
 async function main() {
@@ -1407,7 +2226,10 @@ async function main() {
     assert.equal(persistedAfterReenter.analytics_enabled, false)
     log(`[PASS] 11/12 WorldLibrary + ForeshadowingPanel abandon + InterfaceSection analytics_enabled=false persisted`)
 
-    // 12. HTTP MCP deduction.{list,read} + exact profile tool counts (56/42/34/28) + AppLayout view/geometry/error sweep
+    // DESKTOP-E2E-12 Wave 4 Studios under zero LLM key on active project bookBPath (before Check #12 full view sweep & cleanup)
+    await runWave4StudiosSmoke(ui, bookBPath)
+
+    // 12. HTTP MCP deduction.{list,read} + exact profile tool counts (56/42/34/28) + AppLayout view/geometry/error sweep + ModuleHeatmapView
     const simFrameworksDir = path.join(bookBPath, ".niko-buddy", "simulations", "frameworks")
     const simResultsDir = path.join(bookBPath, ".niko-buddy", "simulations", "results")
     fs.mkdirSync(simFrameworksDir, { recursive: true })
@@ -1515,58 +2337,15 @@ async function main() {
     for (const viewId of viewIds) {
       await ui.navigateToView(viewId, 15000)
       await sleep(120)
-      const viewReport = await ui.evalJs(`
-        const contentWrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1");
-        const hasContentWrapper = Boolean(contentWrapper);
-        const rect = contentWrapper ? contentWrapper.getBoundingClientRect() : { width: 0, height: 0 };
-        const wrapperText = contentWrapper ? (contentWrapper.innerText || "") : "";
-        const bodyText = document.body?.innerText || "";
-        const fullText = wrapperText + "\\n" + bodyText;
-        const hasZhErrorButtons =
-          fullText.includes("重试") &&
-          fullText.includes("复制错误详情") &&
-          fullText.includes("刷新页面");
-        const hasEnErrorButtons =
-          /(Retry|Try again)/i.test(fullText) &&
-          /Copy error details/i.test(fullText) &&
-          /(Reload page|Refresh page)/i.test(fullText);
-        const hasErrorBoundary =
-          hasZhErrorButtons ||
-          hasEnErrorButtons ||
-          /出错了|复制错误详情|刷新页面|Try again.*Copy error details.*Refresh page|Something went wrong|Application Error|Uncaught Error/is.test(fullText);
-        return {
-          hasContentWrapper,
-          width: Math.round(rect.width),
-          height: Math.round(rect.height),
-          hasErrorBoundary,
-          errorSnippet: hasErrorBoundary ? wrapperText.slice(0, 600) : null,
-          smokeErrors: Array.isArray(window.__smokeErrors) ? window.__smokeErrors : null,
-        };
-      `)
-      assert.equal(
-        viewReport?.hasContentWrapper,
-        true,
-        `View "${viewId}" missing strict contentWrapper (div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1): ${JSON.stringify(viewReport)}`,
-      )
-      assert.ok(
-        viewReport && viewReport.width > 0 && viewReport.height > 0,
-        `View "${viewId}" rendered degenerate geometry: ${JSON.stringify(viewReport)}`,
-      )
-      assert.equal(
-        viewReport.hasErrorBoundary,
-        false,
-        `ErrorBoundary triggered on view "${viewId}": ${JSON.stringify(viewReport)}`,
-      )
-      assert.ok(
-        Array.isArray(viewReport.smokeErrors) && viewReport.smokeErrors.length === 0,
-        `Uncaught runtime error during view "${viewId}": ${JSON.stringify(viewReport?.smokeErrors)}`,
-      )
+      await assertViewHealthy(ui, viewId)
     }
 
+    await runModuleHeatmapSmoke(ui)
+
     log(
-      `[PASS] 12/12 deduction.{list,read} + profiles(56/42/34/28) + ${viewIds.length}-view geometry & zero-error guard verified`,
+      `[PASS] 12/12 deduction.{list,read} + profiles(56/42/34/28) + ${viewIds.length}-view + moduleHeatmap geometry & zero-error guard verified`,
     )
-    log("RESULT: 12/12 real Windows WebView2 + Rust IPC smoke checks passed")
+    log("RESULT: 12/12 + DESKTOP-E2E-12 Wave 4 Studios real Windows WebView2 + Rust IPC smoke checks passed")
   } finally {
     try {
       ws?.close()

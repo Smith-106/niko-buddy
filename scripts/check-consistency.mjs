@@ -1411,7 +1411,7 @@ export function main(argv = process.argv.slice(2)) {
       report.ok,
       report.ok
         ? [
-            `atlas Wave 3 棘轮通过：unwired=${report.actual.unwired} <= ${ATLAS_WAVE3_RATCHET.maxUnwired}，specOnly=${report.actual.specOnly} <= ${ATLAS_WAVE3_RATCHET.maxSpecOnly}`,
+            `atlas Wave 4 棘轮通过：unwired=${report.actual.unwired} <= ${ATLAS_WAVE3_RATCHET.maxUnwired}，specOnly=${report.actual.specOnly} <= ${ATLAS_WAVE3_RATCHET.maxSpecOnly}`,
           ]
         : report.details,
     )
@@ -4607,14 +4607,14 @@ export function validateStatusJsonClosure({
   return { ok: violations.length === 0, checkedFields, violations, details: violations }
 }
 
-// ── Check #17: module-atlas Wave 3 棘轮阈值 ────────────────────────────────────
+// ── Check #17: module-atlas Wave 4 (0/0) 棘轮阈值 ───────────────────────────────
 
 export const ATLAS_WAVE3_RATCHET = {
-  maxUnwired: 94,
-  maxSpecOnly: 72,
+  maxUnwired: 0,
+  maxSpecOnly: 0,
 }
 
-/** 校验 `module-atlas.generated.json` 的统计自洽与 Wave 3 `unwired <= 94 && specOnly <= 72` 棘轮。 */
+/** 校验 `module-atlas.generated.json` 的统计自洽与 Wave 4 `unwired <= 0 && specOnly <= 0` 棘轮。 */
 export function validateAtlasWave3Ratchet(atlas, limits = ATLAS_WAVE3_RATCHET) {
   const modules = Array.isArray(atlas?.modules) ? atlas.modules : null
   const stats = atlas?.stats && typeof atlas.stats === "object" ? atlas.stats : null
@@ -4637,10 +4637,10 @@ export function validateAtlasWave3Ratchet(atlas, limits = ATLAS_WAVE3_RATCHET) {
     details.push(`stats.specOnly=${stats.specOnly} 与实测仅单测引用模块数 ${derivedSpecOnly} 不符`)
   }
   if (typeof stats.unwired !== "number" || stats.unwired > limits.maxUnwired) {
-    details.push(`atlas Wave 3 棘轮退化：stats.unwired=${stats.unwired} > 上限 ${limits.maxUnwired}`)
+    details.push(`atlas Wave 4 棘轮退化：stats.unwired=${stats.unwired} > 上限 ${limits.maxUnwired}`)
   }
   if (typeof stats.specOnly !== "number" || stats.specOnly > limits.maxSpecOnly) {
-    details.push(`atlas Wave 3 棘轮退化：stats.specOnly=${stats.specOnly} > 上限 ${limits.maxSpecOnly}`)
+    details.push(`atlas Wave 4 棘轮退化：stats.specOnly=${stats.specOnly} > 上限 ${limits.maxSpecOnly}`)
   }
 
   return {

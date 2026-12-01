@@ -301,7 +301,8 @@ describe("check-consistency #15: novel/single-writer-allowlist", () => {
     ]) {
       expect(report.observed.has(keyTarget)).toBe(true)
     }
-  })
+    // 全仓 TS + Rust AST/字符级扫描在 --coverage + 并发 worker 下可能超过默认 15s
+  }, 60_000)
 
   it("免疫预览提示字符串（含真实 main-control-mcp-tools.ts）、只读调用、非 .json 与测试夹具", () => {
     const previewSource = `
@@ -607,7 +608,8 @@ describe("check-consistency #16: novel/status-rw-closure", () => {
       `${workflowSettleArcSource}\nconst leak = status?.ghost_settle_arc_field`,
     )
     expect(simulatedSettleReads.has("ghost_settle_arc_field")).toBe(true)
-  })
+    // 全仓 TS 源码遍历与 status.* 闭环解析在 --coverage 模式下需高于 15s 的超时预算
+  }, 60_000)
 
   it("可证伪负面拦截：绕过 novel-session-status.ts 直写 status.json、未声明读取与无活跃写者均失败", () => {
     const validContract = `
@@ -853,9 +855,9 @@ describe("check-consistency #17: atlas/wave3-ratchet", () => {
     }
   }
 
-  it("真实 module-atlas.generated.json 与棘轮边界 (unwired=94, specOnly=72) 通过", () => {
-    expect(ATLAS_WAVE3_RATCHET).toEqual({ maxUnwired: 94, maxSpecOnly: 72 })
-    expect(validateAtlasWave3Ratchet(buildAtlas(94, 72)).ok).toBe(true)
+  it("真实 module-atlas.generated.json 与棘轮边界 (unwired=0, specOnly=0) 通过", () => {
+    expect(ATLAS_WAVE3_RATCHET).toEqual({ maxUnwired: 0, maxSpecOnly: 0 })
+    expect(validateAtlasWave3Ratchet(buildAtlas(0, 0)).ok).toBe(true)
 
     const liveAtlas = JSON.parse(
       readFileSync(join(ROOT, "src/lib/novel/module-atlas.generated.json"), "utf8"),
@@ -863,22 +865,26 @@ describe("check-consistency #17: atlas/wave3-ratchet", () => {
     const liveReport = validateAtlasWave3Ratchet(liveAtlas)
     expect(liveReport.details).toEqual([])
     expect(liveReport.ok).toBe(true)
-    expect(liveReport.actual.unwired).toBeLessThanOrEqual(94)
-    expect(liveReport.actual.specOnly).toBeLessThanOrEqual(72)
+    expect(liveReport.actual.unwired).toBe(0)
+    expect(liveReport.actual.specOnly).toBe(0)
   })
 
-  it("可证伪负面拦截：unwired > 94、specOnly > 72 或统计漂移均报错拒绝", () => {
-    const unwiredTooHigh = validateAtlasWave3Ratchet(buildAtlas(95, 72))
+  it("可证伪负面拦截：unwired = 1、specOnly = 1 或统计漂移均报错拒绝", () => {
+    const unwiredTooHigh = validateAtlasWave3Ratchet(buildAtlas(1, 0))
     expect(unwiredTooHigh.ok).toBe(false)
-    expect(unwiredTooHigh.details[0]).toContain("stats.unwired=95 > 上限 94")
+    expect(unwiredTooHigh.details[0]).toContain("stats.unwired=1 > 上限 0")
 
-    const specOnlyTooHigh = validateAtlasWave3Ratchet(buildAtlas(94, 73))
+    const specOnlyTooHigh = validateAtlasWave3Ratchet(buildAtlas(0, 1))
     expect(specOnlyTooHigh.ok).toBe(false)
-    expect(specOnlyTooHigh.details[0]).toContain("stats.specOnly=73 > 上限 72")
+    expect(specOnlyTooHigh.details[0]).toContain("stats.specOnly=1 > 上限 0")
 
-    const statsDrift = validateAtlasWave3Ratchet(buildAtlas(94, 72, { unwired: 90, specOnly: 72 }))
-    expect(statsDrift.ok).toBe(false)
-    expect(statsDrift.details[0]).toContain("与实测未接线模块数 94 不符")
+    const unwiredDrift = validateAtlasWave3Ratchet(buildAtlas(1, 0, { unwired: 0, specOnly: 0 }))
+    expect(unwiredDrift.ok).toBe(false)
+    expect(unwiredDrift.details[0]).toContain("与实测未接线模块数 1 不符")
+
+    const specOnlyDrift = validateAtlasWave3Ratchet(buildAtlas(0, 1, { unwired: 0, specOnly: 0 }))
+    expect(specOnlyDrift.ok).toBe(false)
+    expect(specOnlyDrift.details[0]).toContain("与实测仅单测引用模块数 1 不符")
   })
 })
 
