@@ -16,7 +16,7 @@ import { loadRevisionFeedbackForContext, createEmptyRevisionFeedback, type Novel
 import { readCognitionStatesText } from "./context-derived-stores"
 import { getChapterVolumes } from "./volume"
 import { readSoulDoc } from "./soul-doc"
-import { buildWritingStyleContext } from "./writing-style-store"
+import { buildWritingStyleContext, buildWritingStyleVoiceGuide } from "./writing-style-store"
 import type { DataSource, ContextLoadContext } from "./context-data-source"
 import { loadBinding } from "./story-simulation/framework-binding"
 import { loadFrameworks } from "./story-simulation/framework-store"
@@ -771,6 +771,22 @@ export const writingStyleDataSource: DataSource<string> = {
 }
 
 /**
+ * 声线与排版风格指南数据源（F-011 / W4-04）
+ */
+export const voiceStyleGuideDataSource: DataSource<string> = {
+  name: "voiceStyleGuide",
+  priority: 12.5,
+  async load(context: ContextLoadContext): Promise<string> {
+    try {
+      return await buildWritingStyleVoiceGuide(context.projectPath)
+    } catch {
+      context.recordGap?.("voiceStyleGuide", "datasource_error")
+      return ""
+    }
+  },
+}
+
+/**
  * 搜索结果数据源
  */
 export const searchResultsDataSource: DataSource<string> = {
@@ -965,6 +981,7 @@ export function getAllDataSources(): DataSource<unknown>[] {
     relatedSettingsDataSource,
     canonRulesDataSource,
     writingStyleDataSource,
+    voiceStyleGuideDataSource,
     searchResultsDataSource,
     graphSearchResultsDataSource,
     revisionFeedbackDataSource,

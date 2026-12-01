@@ -12,7 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen, fireEvent, waitFor, within, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { StyleEngineView } from "./style-engine-view"
-import type { BookStyleProfile, WritingStylePreset } from "@/lib/novel"
+import type { BookStyleProfile, StyleExemplar, WritingStylePreset } from "@/lib/novel"
 
 // 覆盖补齐：load 失败分支经 barrel 注入（默认透传真实实现，既有用例行为不变）。
 vi.mock("@/lib/novel", async (importOriginal) => {
@@ -20,10 +20,11 @@ vi.mock("@/lib/novel", async (importOriginal) => {
   return {
     ...actual,
     loadWritingStyleStore: vi.fn((...args: [string]) => actual.loadWritingStyleStore(...args)),
+    loadStyleExemplars: vi.fn((...args: [string]) => actual.loadStyleExemplars(...args)),
   }
 })
 
-import { loadWritingStyleStore } from "@/lib/novel"
+import { loadStyleExemplars, loadWritingStyleStore } from "@/lib/novel"
 import { useWikiStore } from "@/stores/wiki-store"
 
 const fsMocks = vi.hoisted(() => ({
@@ -390,5 +391,368 @@ describe("StyleEngineView 分支覆盖补齐：预览空段/幽灵启用/装载�
     fireEvent.click(within(list).getByRole("switch", { name: "启用风格预设「沧海文风」" }))
     const alert = await screen.findByRole("alert")
     expect(alert.textContent).toContain("风格预设保存失败")
+  })
+})
+
+function setupVirtualFs(initial?: {
+  styleStore?: { enabledStyleId: string | null; styles: WritingStylePreset[] }
+  exemplars?: StyleExemplar[]
+}) {
+  let styleJson = initial?.styleStore ? storeJson(initial.styleStore.styles, initial.styleStore.enabledStyleId) : null
+  let exemplarJson = initial?.exemplars ? JSON.stringify(initial.exemplars) : null
+
+  fsMocks.readFile.mockImplementation(async (path: string) => {
+    const normalized = path.replace(/\\/g, "/")
+    if (normalized.endsWith("/.niko-buddy/writing-style.json")) {
+      if (styleJson === null) throw new Error("ENOENT")
+      return styleJson
+    }
+    if (normalized.endsWith("/.novel/style-exemplars.json")) {
+      if (exemplarJson === null) throw new Error("ENOENT")
+      return exemplarJson
+    }
+    throw new Error(`unexpected read path: ${normalized}`)
+  })
+
+  fsMocks.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
+    const normalized = path.replace(/\\/g, "/")
+    expect(normalized).not.toContain("book-analysis/")
+    expect(normalized).not.toContain("style-profile.json")
+    if (normalized.endsWith("/.niko-buddy/writing-style.json")) {
+      styleJson = content
+      return
+    }
+    if (normalized.endsWith("/.novel/style-exemplars.json")) {
+      exemplarJson = content
+      return
+    }
+    throw new Error(`unexpected write path: ${normalized}`)
+  })
+
+  return {
+    readStyleStore: () => (styleJson ? (JSON.parse(styleJson) as { enabledStyleId: string | null; styles: WritingStylePreset[] }) : null),
+    readExemplars: () => (exemplarJson ? (JSON.parse(exemplarJson) as StyleExemplar[]) : []),
+  }
+}
+
+describe("StyleEngineView CRUD 与范例标定", () => {
+  it("空态新建预设校验空名称、取消恢复、完整保存 voiceStyleGuide 并触发 bumpDataVersion", async () => {
+    const vfs = setupVirtualFs()
+    const versionBefore = useWikiStore.getState().dataVersion
+
+    render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    await screen.findByTestId("style-empty")
+
+    fireEvent.click(screen.getByTestId("preset-empty-new-btn"))
+    expect(await screen.findByTestId("preset-form")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("preset-save-btn"))
+    expect(await screen.findByTestId("style-error")).toHaveTextContent("风格预设名称不能为空")
+
+    fireEvent.click(screen.getByTestId("preset-cancel-btn"))
+    expect(await screen.findByTestId("style-empty")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("preset-empty-new-btn"))
+    fireEvent.change(screen.getByTestId("preset-input-name"), { target: { value: "冷峻白描风" } })
+    fireEvent.change(screen.getByTestId("preset-input-source-book"), { target: { value: "凡人修仙传" } })
+    fireEvent.change(screen.getByTestId("preset-input-constitution"), { target: { value: "严禁浮夸抒情。" } })
+    fireEvent.change(screen.getByTestId("preset-input-narrative-voice"), { target: { value: "第三人称贴身" } })
+    fireEvent.change(screen.getByTestId("preset-input-dialogue-style"), { target: { value: "简短克制" } })
+    fireEvent.change(screen.getByTestId("preset-input-sentence-style"), { target: { value: "短句为主" } })
+    fireEvent.change(screen.getByTestId("preset-input-samples"), { target: { value: "样本甲\n样本乙" } })
+    fireEvent.change(screen.getByTestId("preset-input-punctuation-style"), { target: { value: "少用感叹号" } })
+    fireEvent.change(screen.getByTestId("preset-input-paragraph-style"), { target: { value: "三行一换段" } })
+    fireEvent.change(screen.getByTestId("preset-input-dialogue-tag-style"), { target: { value: "少用修饰副词" } })
+
+    fireEvent.click(screen.getByTestId("preset-save-btn"))
+
+    const preview = await screen.findByTestId("style-preview")
+    expect(preview).toHaveTextContent("预设：冷峻白描风（《凡人修仙传》）")
+    expect(preview).toHaveTextContent("风格画像辅助 (P14 sidecar)")
+    expect(preview).toHaveTextContent("源作品：凡人修仙传")
+    expect(preview).toHaveTextContent("严禁浮夸抒情。")
+    expect(preview).toHaveTextContent("样本甲")
+    const guide = screen.getByTestId("style-voice-guide-preview")
+    expect(guide).toHaveTextContent("少用感叹号")
+    expect(guide).toHaveTextContent("三行一换段")
+    expect(guide).toHaveTextContent("少用修饰副词")
+    expect(screen.getByRole("status")).toHaveTextContent("已新建风格预设「冷峻白描风」")
+
+    const stored = vfs.readStyleStore()
+    expect(stored?.styles).toHaveLength(1)
+    expect(stored?.styles[0]?.profile.voiceStyleGuide?.punctuationStyle).toBe("少用感叹号")
+    expect(useWikiStore.getState().dataVersion).toBeGreaterThan(versionBefore)
+  })
+
+  it("编辑预设、复制、删除（含清空 voiceStyleGuide 与无 samples 预设编辑）完整写盘", async () => {
+    const minimalPreset = makePreset("s1", "极简预设", "", {
+      samples: undefined,
+      voiceStyleGuide: undefined,
+    })
+    const guidedPreset = makePreset("s2", "带指南预设", "旧卷", {
+      voiceStyleGuide: {
+        punctuationStyle: "旧标点",
+        paragraphStyle: "旧段落",
+        dialogueTagStyle: "旧标签",
+      },
+    })
+    const vfs = setupVirtualFs({ styleStore: { enabledStyleId: "s2", styles: [minimalPreset, guidedPreset] } })
+
+    render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    await screen.findByTestId("style-list")
+
+    // 当前默认选中启用预设 s2（带 voiceStyleGuide），编辑并清空 punctuation/paragraph 只保留 dialogueTagStyle
+    expect(screen.getByTestId("style-voice-guide-preview")).toHaveTextContent("旧标点")
+    fireEvent.click(screen.getByTestId("preset-edit-btn"))
+    expect(screen.getByTestId("preset-form")).toHaveTextContent("编辑风格预设")
+    fireEvent.change(screen.getByTestId("preset-input-name"), { target: { value: "带指南预设·修订" } })
+    fireEvent.change(screen.getByTestId("preset-input-punctuation-style"), { target: { value: "" } })
+    fireEvent.change(screen.getByTestId("preset-input-paragraph-style"), { target: { value: "" } })
+    fireEvent.change(screen.getByTestId("preset-input-dialogue-tag-style"), { target: { value: "白描对白" } })
+    fireEvent.click(screen.getByTestId("preset-save-btn"))
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("已更新风格预设「带指南预设·修订」")
+    })
+    const guideAfter = screen.getByTestId("style-voice-guide-preview")
+    expect(guideAfter).not.toHaveTextContent("标点与引号规范")
+    expect(guideAfter).not.toHaveTextContent("段落与排版风格")
+    expect(guideAfter).toHaveTextContent("白描对白")
+
+    // 再次编辑改为只保留标点规范并清空 dialogueTagStyle（覆盖 dialogueTagStyle 空分支）
+    fireEvent.click(screen.getByTestId("preset-edit-btn"))
+    fireEvent.change(screen.getByTestId("preset-input-punctuation-style"), { target: { value: "保留标点" } })
+    fireEvent.change(screen.getByTestId("preset-input-dialogue-tag-style"), { target: { value: "" } })
+    fireEvent.click(screen.getByTestId("preset-save-btn"))
+    await waitFor(() => {
+      expect(screen.getByTestId("style-voice-guide-preview")).toHaveTextContent("保留标点")
+    })
+    expect(screen.getByTestId("style-voice-guide-preview")).not.toHaveTextContent("对话标签风格")
+
+    // 清空全部 voiceStyleGuide 三项后，预览卡片整体隐藏（覆盖 getActiveVoiceStyleGuide 全空返回 null 分支）
+    fireEvent.click(screen.getByTestId("preset-edit-btn"))
+    fireEvent.change(screen.getByTestId("preset-input-punctuation-style"), { target: { value: "  " } })
+    fireEvent.click(screen.getByTestId("preset-save-btn"))
+    await waitFor(() => {
+      expect(screen.queryByTestId("style-voice-guide-preview")).toBeNull()
+    })
+
+    // 复制当前预设
+    fireEvent.click(screen.getByTestId("preset-duplicate-btn"))
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("已复制风格预设「带指南预设·修订 (副本)」")
+    })
+    expect(vfs.readStyleStore()?.styles).toHaveLength(3)
+
+    // 切换到无 samples / 无 voiceStyleGuide 的极简预设并编辑再取消，随后逐一删除至空态
+    const list = screen.getByTestId("style-list")
+    fireEvent.click(within(list).getByRole("button", { name: /极简预设/ }))
+    expect(screen.queryByTestId("style-voice-guide-preview")).toBeNull()
+    fireEvent.click(screen.getByTestId("preset-edit-btn"))
+    expect((screen.getByTestId("preset-input-samples") as HTMLTextAreaElement).value).toBe("")
+    fireEvent.click(screen.getByTestId("preset-cancel-btn"))
+
+    // 列表顶部“新建预设”按钮可打开并直接取消
+    fireEvent.click(screen.getByTestId("preset-new-btn"))
+    expect(screen.getByTestId("preset-form")).toHaveTextContent("新建风格预设")
+    fireEvent.click(screen.getByTestId("preset-cancel-btn"))
+
+    // 连续删除全部 3 个预设直至回到空态
+    fireEvent.click(screen.getByTestId("preset-delete-btn"))
+    await waitFor(() => {
+      expect(vfs.readStyleStore()?.styles).toHaveLength(2)
+    })
+    fireEvent.click(screen.getByTestId("preset-delete-btn"))
+    await waitFor(() => {
+      expect(vfs.readStyleStore()?.styles).toHaveLength(1)
+    })
+    fireEvent.click(screen.getByTestId("preset-delete-btn"))
+    expect(await screen.findByTestId("style-empty")).toBeInTheDocument()
+  })
+
+  it("启用预设 ID 悬空、projectPath 变化保留选中与 bumpDataVersion 缺失容错", async () => {
+    const storeSpy = vi.spyOn(useWikiStore, "getState").mockImplementation(
+      () =>
+        ({
+          setActiveView: vi.fn(),
+          dataVersion: 0,
+          bumpDataVersion: undefined,
+        }) as unknown as ReturnType<typeof useWikiStore.getState>,
+    )
+    try {
+      const p1 = makePreset("s1", "甲风", "")
+      const p2 = makePreset("s2", "乙风", "")
+      setupVirtualFs({ styleStore: { enabledStyleId: "missing-id", styles: [p1, p2] } })
+
+      const { rerender } = render(<StyleEngineView projectPath={PROJECT_PATH} />)
+      const list = await screen.findByTestId("style-list")
+      expect(screen.getByText(/当前未启用/)).toBeInTheDocument()
+      // 悬空 enabledId 回退到第一个预设甲风
+      expect(screen.getByTestId("style-preview")).toHaveTextContent("预设：甲风")
+
+      // 手动选中乙风后切换 projectPath，若新目录仍含 s2 则保留选中
+      fireEvent.click(within(list).getByRole("button", { name: /乙风/ }))
+      rerender(<StyleEngineView projectPath="E:/Novel2" />)
+      await waitFor(() => {
+        expect(screen.getByTestId("style-preview")).toHaveTextContent("预设：乙风")
+      })
+
+      // bumpDataVersion 为 undefined 时切换启用态也不抛错
+      fireEvent.click(within(screen.getByTestId("style-list")).getByRole("switch", { name: "启用风格预设「乙风」" }))
+      await waitFor(() => {
+        expect(screen.getByRole("status")).toHaveTextContent("已启用风格预设「乙风」")
+      })
+    } finally {
+      storeSpy.mockRestore()
+    }
+  })
+
+  it("风格范例页签：全 6 类 markType 新增、编辑、删除与校验", async () => {
+    const vfs = setupVirtualFs()
+    const versionBefore = useWikiStore.getState().dataVersion
+
+    render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    await screen.findByTestId("style-empty")
+
+    fireEvent.click(screen.getByTestId("tab-exemplars"))
+    expect(await screen.findByTestId("exemplar-empty")).toBeInTheDocument()
+
+    // 空正文校验 + 取消关闭
+    fireEvent.click(screen.getByTestId("exemplar-new-btn"))
+    const markSelect = screen.getByTestId("exemplar-input-mark-type") as HTMLSelectElement
+    const options = Array.from(markSelect.options).map((opt) => opt.value)
+    expect(options).toEqual(["style", "voice", "pacing", "thrill", "pull", "consistency"])
+
+    fireEvent.click(screen.getByTestId("exemplar-save-btn"))
+    expect(await screen.findByTestId("style-error")).toHaveTextContent("范例正文不能为空")
+    fireEvent.click(screen.getByTestId("exemplar-cancel-btn"))
+    expect(screen.queryByTestId("exemplar-form")).toBeNull()
+
+    // 新增 thrill（空章节默认 manual，无 note）
+    fireEvent.click(screen.getByTestId("exemplar-new-btn"))
+    fireEvent.change(screen.getByTestId("exemplar-input-mark-type"), { target: { value: "thrill" } })
+    fireEvent.change(screen.getByTestId("exemplar-input-text"), { target: { value: "反手夺印，全场死寂。" } })
+    fireEvent.click(screen.getByTestId("exemplar-save-btn"))
+
+    const list = await screen.findByTestId("exemplar-list")
+    expect(list).toHaveTextContent("爽点兑现 (thrill)")
+    expect(list).toHaveTextContent("manual")
+    expect(list).toHaveTextContent("反手夺印，全场死寂。")
+    expect(screen.getByRole("status")).toHaveTextContent("已新增风格范例")
+    expect(useWikiStore.getState().dataVersion).toBeGreaterThan(versionBefore)
+
+    // 编辑该范例为 pull + 填写 chapterId 与 note
+    const createdId = vfs.readExemplars()[0]!.exemplarId
+    fireEvent.click(screen.getByTestId(`exemplar-edit-${createdId}`))
+    expect(screen.getByTestId("exemplar-form")).toHaveTextContent("编辑风格范例")
+    fireEvent.change(screen.getByTestId("exemplar-input-mark-type"), { target: { value: "pull" } })
+    fireEvent.change(screen.getByTestId("exemplar-input-chapter-id"), { target: { value: "ch-012" } })
+    fireEvent.change(screen.getByTestId("exemplar-input-text"), { target: { value: "门外突然响起第三声叩门。" } })
+    fireEvent.change(screen.getByTestId("exemplar-input-note"), { target: { value: "章末留钩子" } })
+    fireEvent.click(screen.getByTestId("exemplar-save-btn"))
+
+    await waitFor(() => {
+      expect(screen.getByRole("status")).toHaveTextContent("已更新风格范例")
+    })
+    expect(screen.getByTestId("exemplar-list")).toHaveTextContent("追读钩子 (pull)")
+    expect(screen.getByTestId("exemplar-list")).toHaveTextContent("ch-012")
+    expect(screen.getByTestId("exemplar-list")).toHaveTextContent("章末留钩子")
+
+    // 新增第二条带 chapterId 与 note 的 pacing 范例，随后在未打开编辑表单时直接删除
+    fireEvent.click(screen.getByTestId("exemplar-new-btn"))
+    fireEvent.change(screen.getByTestId("exemplar-input-mark-type"), { target: { value: "pacing" } })
+    fireEvent.change(screen.getByTestId("exemplar-input-chapter-id"), { target: { value: "ch-015" } })
+    fireEvent.change(screen.getByTestId("exemplar-input-text"), { target: { value: "三句话推完转场。" } })
+    fireEvent.change(screen.getByTestId("exemplar-input-note"), { target: { value: "紧凑节奏" } })
+    fireEvent.click(screen.getByTestId("exemplar-save-btn"))
+    await waitFor(() => {
+      expect(screen.getByTestId("exemplar-list")).toHaveTextContent("紧凑节奏")
+    })
+    const secondId = vfs.readExemplars().find((item) => item.markType === "pacing")!.exemplarId
+    fireEvent.click(screen.getByTestId(`exemplar-delete-${secondId}`))
+    await waitFor(() => {
+      expect(vfs.readExemplars()).toHaveLength(1)
+    })
+
+    // 打开编辑该条目期间直接点删除：同步关闭编辑表单并回到空态
+    fireEvent.click(screen.getByTestId(`exemplar-edit-${createdId}`))
+    expect(screen.getByTestId("exemplar-form")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId(`exemplar-delete-${createdId}`))
+    expect(await screen.findByTestId("exemplar-empty")).toBeInTheDocument()
+    expect(screen.queryByTestId("exemplar-form")).toBeNull()
+    expect(screen.getByRole("status")).toHaveTextContent("已删除风格范例")
+
+    // 切回预设页签可正常切换
+    fireEvent.click(screen.getByTestId("tab-presets"))
+    expect(await screen.findByTestId("style-empty")).toBeInTheDocument()
+  })
+
+  it("风格范例边界：空 projectPath、加载失败（Error/非 Error）及卸载竞态", async () => {
+    // 1. projectPath 为空时切到范例页签：按钮禁用且不读盘
+    render(<StyleEngineView projectPath="" />)
+    fireEvent.click(screen.getByTestId("tab-exemplars"))
+    expect(await screen.findByTestId("exemplar-empty")).toBeInTheDocument()
+    expect(screen.getByTestId("exemplar-new-btn")).toBeDisabled()
+    expect(loadStyleExemplars).not.toHaveBeenCalled()
+    cleanup()
+
+    // 2. 加载抛 Error 与非 Error，以及无 chapterId/无 note 范例渲染
+    vi.mocked(loadStyleExemplars)
+      .mockResolvedValueOnce([
+        {
+          exemplarId: "ex-no-ch",
+          chapterId: "",
+          text: "无章节只记文本",
+          markType: "consistency",
+          createdAt: "2026-12-01T00:00:00.000Z",
+        },
+      ])
+      .mockRejectedValueOnce(new Error("范例权限拒绝"))
+      .mockRejectedValueOnce("unknown-fail")
+
+    const view1 = render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    fireEvent.click(screen.getByTestId("tab-exemplars"))
+    const exList = await screen.findByTestId("exemplar-list")
+    expect(exList).toHaveTextContent("设定自洽 (consistency)")
+    expect(exList).toHaveTextContent("无章节只记文本")
+    view1.unmount()
+
+    const view2 = render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    fireEvent.click(screen.getByTestId("tab-exemplars"))
+    expect(await screen.findByTestId("style-error")).toHaveTextContent("范例权限拒绝")
+    view2.unmount()
+
+    const view3 = render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    fireEvent.click(screen.getByTestId("tab-exemplars"))
+    expect(await screen.findByTestId("style-error")).toHaveTextContent("风格范例加载失败")
+    view3.unmount()
+
+    // 3. resolve/reject 在卸载后到达：安全忽略
+    let resolveLate!: (rows: StyleExemplar[]) => void
+    vi.mocked(loadStyleExemplars).mockReturnValueOnce(
+      new Promise<StyleExemplar[]>((resolve) => {
+        resolveLate = resolve
+      }),
+    )
+    const view4 = render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    fireEvent.click(screen.getByTestId("tab-exemplars"))
+    view4.unmount()
+    resolveLate([])
+    await Promise.resolve()
+    await Promise.resolve()
+
+    let rejectLate!: (reason: unknown) => void
+    vi.mocked(loadStyleExemplars).mockReturnValueOnce(
+      new Promise<StyleExemplar[]>((_, reject) => {
+        rejectLate = reject
+      }),
+    )
+    const view5 = render(<StyleEngineView projectPath={PROJECT_PATH} />)
+    fireEvent.click(screen.getByTestId("tab-exemplars"))
+    view5.unmount()
+    rejectLate(new Error("late exemplar error"))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(document.body.querySelector('[role="alert"]')).toBeNull()
   })
 })

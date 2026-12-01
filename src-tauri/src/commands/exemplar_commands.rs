@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use crate::commands::file_sync;
 
 /// exemplar 标记类型枚举（PAT-G2 镜像：与 TS VALID_MARK_TYPES 一致）。
-const VALID_MARK_TYPES: &[&str] = &["style", "voice", "pacing"];
+const VALID_MARK_TYPES: &[&str] = &["style", "voice", "pacing", "thrill", "pull", "consistency"];
 
 /// exemplar 标记输入负载（UI → Rust）。
 ///
@@ -271,9 +271,9 @@ mod tests {
 
     #[test]
     fn validate_mark_type_accepts_known_types() {
-        assert!(validate_mark_type("style").is_ok());
-        assert!(validate_mark_type("voice").is_ok());
-        assert!(validate_mark_type("pacing").is_ok());
+        for kind in ["style", "voice", "pacing", "thrill", "pull", "consistency"] {
+            assert!(validate_mark_type(kind).is_ok(), "expected {kind} to be valid");
+        }
     }
 
     #[test]
@@ -324,6 +324,31 @@ mod tests {
         let loaded = do_load_style_exemplars(dir.to_str().unwrap()).unwrap();
         assert_eq!(loaded.len(), 2);
         assert_eq!(loaded[1].chapter_id, "ch-2");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn do_mark_style_exemplar_accepts_thrill_pull_consistency() {
+        let dir = tmp_project_dir("six-types");
+        let cases = [
+            ("ch-1", "抑扬顿挫爽点", "thrill"),
+            ("ch-2", "章末悬念钩子", "pull"),
+            ("ch-3", "前后设定一致", "consistency"),
+        ];
+        for (chapter, text, mark_type) in cases {
+            let mark = MarkStyleExemplarInput {
+                chapter_id: chapter.to_string(),
+                text: text.to_string(),
+                mark_type: mark_type.to_string(),
+                note: None,
+            };
+            do_mark_style_exemplar(dir.to_str().unwrap(), &mark).unwrap();
+        }
+
+        let loaded = do_load_style_exemplars(dir.to_str().unwrap()).unwrap();
+        assert_eq!(loaded.len(), 3);
+        let types: Vec<&str> = loaded.iter().map(|r| r.mark_type.as_str()).collect();
+        assert_eq!(types, vec!["thrill", "pull", "consistency"]);
         let _ = fs::remove_dir_all(&dir);
     }
 

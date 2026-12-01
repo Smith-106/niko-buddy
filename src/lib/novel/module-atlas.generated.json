@@ -85,13 +85,13 @@
  ],
  "stats": {
   "modules": 1117,
-  "reachable": 1025,
-  "unwired": 92,
-  "orphan": 70,
-  "specOnly": 70,
+  "reachable": 1026,
+  "unwired": 91,
+  "orphan": 69,
+  "specOnly": 69,
   "barrelOnly": 0,
-  "edges": 5033,
-  "loc": 341262
+  "edges": 5038,
+  "loc": 342301
  },
  "modules": [
   {
@@ -4772,18 +4772,23 @@
   {
    "p": "src/components/novel/style-engine-view.tsx",
    "s": 16,
-   "l": 244,
+   "l": 948,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     56,
+    324,
+    326,
+    327,
+    334,
     770,
     1115
    ],
    "e": [
-    "react"
+    "react",
+    "react-i18next"
    ]
   },
   {
@@ -11662,7 +11667,7 @@
   {
    "p": "src/lib/novel/context-data-sources.ts",
    "s": 5,
-   "l": 977,
+   "l": 994,
    "r": true,
    "o": false,
    "x": false,
@@ -13612,7 +13617,7 @@
   {
    "p": "src/lib/novel/index.ts",
    "s": 18,
-   "l": 1970,
+   "l": 1995,
    "r": true,
    "o": false,
    "x": false,
@@ -13890,6 +13895,7 @@
     972,
     973,
     976,
+    977,
     978,
     979,
     980,
@@ -16932,7 +16938,7 @@
   {
    "p": "src/lib/novel/style-exemplars-loader.ts",
    "s": 15,
-   "l": 242,
+   "l": 307,
    "r": true,
    "o": false,
    "x": false,
@@ -16946,9 +16952,9 @@
    "p": "src/lib/novel/style-profile-sidecar.ts",
    "s": 15,
    "l": 108,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     557,
@@ -17472,7 +17478,7 @@
   {
    "p": "src/lib/novel/writing-style-store.ts",
    "s": 15,
-   "l": 155,
+   "l": 383,
    "r": true,
    "o": false,
    "x": false,

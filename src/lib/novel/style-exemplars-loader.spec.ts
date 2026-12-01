@@ -20,11 +20,13 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 })
 
 import {
+  deleteStyleExemplar,
   loadStyleExemplars,
   markStyleExemplar,
   pickTopKExemplars,
   STYLE_EXEMPLARS_TOP_K,
   STYLE_EXEMPLAR_TEXT_MAX_CHARS,
+  updateStyleExemplar,
   type StyleExemplar,
   type StyleExemplarMarkType,
 } from "./style-exemplars-loader"
@@ -390,5 +392,86 @@ it("exemplarEnabled flag default true — verified via DEFAULT_NOVEL_CONFIG (TAS
     const store = await import("@/stores/wiki-store")
     expect(store.DEFAULT_NOVEL_CONFIG.exemplarEnabled).toBe(true)
     expect(store.DEFAULT_NOVEL_CONFIG.conditionalRoutingEnabled).toBe(true)
+  })
+
+  it("updateStyleExemplar updates matching exemplar atomically and supports all 6 markTypes", async () => {
+    const initial: StyleExemplar[] = [
+      { exemplarId: "e1", chapterId: "ch1", text: "原文一", markType: "style", note: "旧注", createdAt: "2026-07-10T00:00:00Z" },
+      { exemplarId: "e2", chapterId: "ch2", text: "原文二", markType: "voice", createdAt: "2026-07-10T00:01:00Z" },
+    ]
+    fsMocks.readFile.mockResolvedValue(JSON.stringify(initial))
+
+    const updated = await updateStyleExemplar("/Proj", "e1", {
+      chapterId: "ch9",
+      text: "改写后范例",
+      markType: "consistency",
+      note: "设定自洽",
+    })
+    expect(updated).toEqual({
+      exemplarId: "e1",
+      chapterId: "ch9",
+      text: "改写后范例",
+      markType: "consistency",
+      note: "设定自洽",
+      createdAt: "2026-07-10T00:00:00Z",
+    })
+    expect(fsMocks.createDirectory).toHaveBeenCalledWith("/Proj/.novel")
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith("/Proj/.novel/style-exemplars.json", expect.any(String))
+    const saved = JSON.parse(fsMocks.writeFileAtomic.mock.calls[0][1] as string) as StyleExemplar[]
+    expect(saved).toHaveLength(2)
+    expect(saved[0].markType).toBe("consistency")
+    expect(saved[1].exemplarId).toBe("e2")
+
+    // 清空 note + 省略其余字段保留原值
+    fsMocks.readFile.mockResolvedValue(JSON.stringify(saved))
+    const clearedNote = await updateStyleExemplar("/Proj", "e1", { note: "   " })
+    expect(clearedNote.note).toBeUndefined()
+    expect(clearedNote.text).toBe("改写后范例")
+
+    // 不带 note patch 保留原 note
+    const keptNote = await updateStyleExemplar("/Proj", "e2", { markType: "thrill" })
+    expect(keptNote.markType).toBe("thrill")
+    expect(keptNote.note).toBeUndefined()
+  })
+
+  it("updateStyleExemplar rejects invalid markType, missing target, and corrupt JSON", async () => {
+    await expect(
+      updateStyleExemplar("/Proj", "e1", {
+        // @ts-expect-error — 故意传非法 markType
+        markType: "bogus",
+      }),
+    ).rejects.toThrow("invalid markType")
+
+    fsMocks.readFile.mockRejectedValueOnce(new Error("ENOENT"))
+    await expect(updateStyleExemplar("/Proj", "e1", { text: "x" })).rejects.toThrow("style exemplar not found")
+
+    fsMocks.readFile.mockResolvedValueOnce(JSON.stringify([]))
+    await expect(updateStyleExemplar("/Proj", "missing", { text: "x" })).rejects.toThrow("style exemplar not found")
+
+    fsMocks.readFile.mockResolvedValueOnce("{bad json")
+    await expect(updateStyleExemplar("/Proj", "e1", { text: "x" })).rejects.toThrow("style exemplars file is corrupt")
+  })
+
+  it("deleteStyleExemplar removes target atomically, is idempotent on missing file/id, and throws on corrupt JSON", async () => {
+    fsMocks.readFile.mockRejectedValueOnce(new Error("ENOENT"))
+    await expect(deleteStyleExemplar("/Proj", "e1")).resolves.toBeUndefined()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    const existing: StyleExemplar[] = [
+      { exemplarId: "e1", chapterId: "ch1", text: "一", markType: "style", createdAt: "2026-07-10T00:00:00Z" },
+      { exemplarId: "e2", chapterId: "ch2", text: "二", markType: "pull", createdAt: "2026-07-10T00:01:00Z" },
+    ]
+    fsMocks.readFile.mockResolvedValueOnce(JSON.stringify(existing))
+    await expect(deleteStyleExemplar("/Proj", "not-found")).resolves.toBeUndefined()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    fsMocks.readFile.mockResolvedValueOnce(JSON.stringify(existing))
+    await deleteStyleExemplar("/Proj", "e1")
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+    const after = JSON.parse(fsMocks.writeFileAtomic.mock.calls[0][1] as string) as StyleExemplar[]
+    expect(after.map((e) => e.exemplarId)).toEqual(["e2"])
+
+    fsMocks.readFile.mockResolvedValueOnce("{corrupt")
+    await expect(deleteStyleExemplar("/Proj", "e2")).rejects.toThrow("style exemplars file is corrupt")
   })
 })

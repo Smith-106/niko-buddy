@@ -27,6 +27,28 @@ export interface WritingStyleStore {
   styles: WritingStylePreset[]
 }
 
+export interface WritingStyleVoiceGuide {
+  punctuationStyle: string
+  paragraphStyle: string
+  dialogueTagStyle: string
+}
+
+export interface WritingStyleProfilePatch extends Partial<Omit<BookStyleProfile, "voiceStyleGuide">> {
+  voiceStyleGuide?: Partial<WritingStyleVoiceGuide>
+}
+
+export interface CreateWritingStylePresetInput {
+  name: string
+  sourceBook?: string
+  profile?: WritingStyleProfilePatch
+}
+
+export interface UpdateWritingStylePresetPatch {
+  name?: string
+  sourceBook?: string
+  profile?: WritingStyleProfilePatch
+}
+
 export interface BuildWritingStyleContextOptions {
   includeSamples?: boolean
   constitutionCharLimit?: number
@@ -59,6 +81,83 @@ export async function saveWritingStyleStore(projectPath: string, store: WritingS
   await writeFileAtomic(storePath(projectPath), JSON.stringify(store, null, 2))
 }
 
+const PROFILE_TEXT_FIELDS = [
+  "narrativeDensity",
+  "descriptionWeight",
+  "emotionRendering",
+  "sentenceStyle",
+  "rhetoricDensity",
+  "transitionStyle",
+  "narrativeVoice",
+  "dialogueStyle",
+  "thematicHabits",
+  "constitution",
+] as const
+
+function nextPresetId(now: number): string {
+  return `style-${now}-${crypto.randomUUID().slice(0, 8)}`
+}
+
+function createDefaultProfile(now: number): BookStyleProfile {
+  return {
+    schemaVersion: 1,
+    generatedAt: now,
+    sampledChapterIds: [],
+    narrativeDensity: "",
+    descriptionWeight: "",
+    emotionRendering: "",
+    sentenceStyle: "",
+    rhetoricDensity: "",
+    transitionStyle: "",
+    narrativeVoice: "",
+    dialogueStyle: "",
+    thematicHabits: "",
+    constitution: "",
+    samples: [],
+  }
+}
+
+function mergeVoiceStyleGuide(
+  base: BookStyleProfile["voiceStyleGuide"],
+  patch: Partial<WritingStyleVoiceGuide> | undefined,
+): BookStyleProfile["voiceStyleGuide"] {
+  if (!patch) {
+    return base ? { ...base } : undefined
+  }
+  return {
+    punctuationStyle: patch.punctuationStyle ?? base?.punctuationStyle ?? "",
+    paragraphStyle: patch.paragraphStyle ?? base?.paragraphStyle ?? "",
+    dialogueTagStyle: patch.dialogueTagStyle ?? base?.dialogueTagStyle ?? "",
+  }
+}
+
+function mergeBookStyleProfile(base: BookStyleProfile, patch: WritingStyleProfilePatch = {}): BookStyleProfile {
+  const merged: BookStyleProfile = {
+    ...base,
+    schemaVersion: 1,
+    generatedAt: typeof patch.generatedAt === "number" ? patch.generatedAt : base.generatedAt,
+    sampledChapterIds: Array.isArray(patch.sampledChapterIds)
+      ? [...patch.sampledChapterIds]
+      : [...base.sampledChapterIds],
+    samples: Array.isArray(patch.samples)
+      ? patch.samples.map((sample) => String(sample))
+      : [...base.samples],
+  }
+  for (const field of PROFILE_TEXT_FIELDS) {
+    const value = patch[field]
+    if (typeof value === "string") {
+      merged[field] = value
+    }
+  }
+  const voiceStyleGuide = mergeVoiceStyleGuide(base.voiceStyleGuide, patch.voiceStyleGuide)
+  if (voiceStyleGuide) {
+    merged.voiceStyleGuide = voiceStyleGuide
+  } else {
+    delete merged.voiceStyleGuide
+  }
+  return merged
+}
+
 /**
  * 写入/更新一个文风预设（按 sourceBook 去重：同一本书只保留一份，重复提取则覆盖）。
  * 不改变当前启用项。返回该预设 id。
@@ -76,7 +175,7 @@ export async function upsertWritingStylePreset(
     store.styles[existingIndex] = preset
   } else {
     preset = {
-      id: `style-${now}-${Math.random().toString(36).slice(2, 8)}`,
+      id: nextPresetId(now),
       name: input.name,
       sourceBook: input.sourceBook,
       profile: input.profile,
@@ -87,6 +186,115 @@ export async function upsertWritingStylePreset(
   }
   await saveWritingStyleStore(projectPath, store)
   return preset
+}
+
+/**
+ * 新增一个独立 id 的文风预设（绝不按 sourceBook 覆盖已有预设，且绝不触碰拆文源）。
+ */
+export async function createWritingStylePreset(
+  projectPath: string,
+  input: CreateWritingStylePresetInput,
+): Promise<WritingStylePreset> {
+  const name = input.name.trim()
+  if (!name) {
+    throw new Error("风格预设名称不能为空")
+  }
+  const store = await loadWritingStyleStore(projectPath)
+  const now = Date.now()
+  const preset: WritingStylePreset = {
+    id: nextPresetId(now),
+    name,
+    sourceBook: typeof input.sourceBook === "string" ? input.sourceBook.trim() : "",
+    profile: mergeBookStyleProfile(createDefaultProfile(now), input.profile),
+    createdAt: now,
+    updatedAt: now,
+  }
+  store.styles.push(preset)
+  await saveWritingStyleStore(projectPath, store)
+  return preset
+}
+
+/**
+ * 更新指定 id 的文风预设（深合并 profile 与 voiceStyleGuide；目标不存在时抛错）。
+ */
+export async function updateWritingStylePreset(
+  projectPath: string,
+  id: string,
+  patch: UpdateWritingStylePresetPatch,
+): Promise<WritingStylePreset> {
+  const store = await loadWritingStyleStore(projectPath)
+  const index = store.styles.findIndex((s) => s.id === id)
+  if (index < 0) {
+    throw new Error(`未找到风格预设：${id}`)
+  }
+  const current = store.styles[index]
+  let nextName = current.name
+  if (patch.name !== undefined) {
+    nextName = patch.name.trim()
+    if (!nextName) {
+      throw new Error("风格预设名称不能为空")
+    }
+  }
+  const updated: WritingStylePreset = {
+    ...current,
+    name: nextName,
+    sourceBook: patch.sourceBook !== undefined ? patch.sourceBook.trim() : current.sourceBook,
+    profile: mergeBookStyleProfile(current.profile, patch.profile),
+    updatedAt: Date.now(),
+  }
+  store.styles[index] = updated
+  await saveWritingStyleStore(projectPath, store)
+  return updated
+}
+
+/**
+ * 复制指定 id 的文风预设（深拷贝 samples 与 voiceStyleGuide；目标不存在时抛错）。
+ */
+export async function duplicateWritingStylePreset(
+  projectPath: string,
+  id: string,
+  nextName?: string,
+): Promise<WritingStylePreset> {
+  const store = await loadWritingStyleStore(projectPath)
+  const source = store.styles.find((s) => s.id === id)
+  if (!source) {
+    throw new Error(`未找到风格预设：${id}`)
+  }
+  const now = Date.now()
+  const resolvedName = nextName?.trim() || `${source.name} (副本)`
+  const copy: WritingStylePreset = {
+    id: nextPresetId(now),
+    name: resolvedName,
+    sourceBook: source.sourceBook,
+    profile: mergeBookStyleProfile(source.profile),
+    createdAt: now,
+    updatedAt: now,
+  }
+  store.styles.push(copy)
+  await saveWritingStyleStore(projectPath, store)
+  return copy
+}
+
+/**
+ * 删除指定 id 的文风预设（若删掉当前 enabledStyleId 则复位为 null）。
+ */
+export async function deleteWritingStylePreset(
+  projectPath: string,
+  id: string,
+): Promise<WritingStyleStore> {
+  const store = await loadWritingStyleStore(projectPath)
+  const remaining = store.styles.filter((s) => s.id !== id)
+  const nextEnabledId = store.enabledStyleId === id ? null : store.enabledStyleId
+  if (remaining.length === store.styles.length && nextEnabledId === store.enabledStyleId) {
+    return store
+  }
+  const next: WritingStyleStore = {
+    ...store,
+    enabledStyleId: nextEnabledId,
+    styles: remaining,
+  }
+  await saveWritingStyleStore(projectPath, next)
+  return next
 }
 
 export async function setEnabledWritingStyle(projectPath: string, styleId: string | null): Promise<WritingStyleStore> {
@@ -151,4 +359,24 @@ export async function buildWritingStyleContext(
   }
 
   return lines.join("\n")
+}
+
+/**
+ * 读取当前启用预设的 voiceStyleGuide 并渲染为指南文本；无启用项或三项均空返回 ""。
+ */
+export async function buildWritingStyleVoiceGuide(projectPath: string): Promise<string> {
+  const preset = await getEnabledWritingStyle(projectPath)
+  const guide = preset?.profile.voiceStyleGuide
+  if (!preset || !guide) return ""
+  const entries: Array<[string, string]> = [
+    ["标点与引号规范", (guide.punctuationStyle ?? "").trim()],
+    ["段落与排版风格", (guide.paragraphStyle ?? "").trim()],
+    ["对话标签风格", (guide.dialogueTagStyle ?? "").trim()],
+  ]
+  const lines = entries
+    .filter(([, value]) => Boolean(value))
+    .map(([label, value]) => `- ${label}：${value}`)
+  if (lines.length === 0) return ""
+  const label = preset.sourceBook || preset.name
+  return [`当前启用文风《${label}》声线规范：`, ...lines].join("\n")
 }

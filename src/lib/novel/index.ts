@@ -561,8 +561,28 @@ export {
 export type { UserAssetKind, UserAssetRef, UserAssetRefFile, UserAssetTrustLevel } from "./user-asset-domain"
 export { buildSignedWebhookRequest, dispatchNotify, verifyWebhookSignature } from "./webhook-notifier"
 export type { NotifyEvent, NotifyEventType } from "./webhook-notifier"
-export { getEnabledWritingStyle, loadWritingStyleStore, setEnabledWritingStyle, upsertWritingStylePreset } from "./writing-style-store"
-export type { WritingStylePreset, WritingStyleStore } from "./writing-style-store"
+export {
+  buildWritingStyleContext,
+  buildWritingStyleVoiceGuide,
+  createWritingStylePreset,
+  deleteWritingStylePreset,
+  duplicateWritingStylePreset,
+  getEnabledWritingStyle,
+  loadWritingStyleStore,
+  saveWritingStyleStore,
+  setEnabledWritingStyle,
+  updateWritingStylePreset,
+  upsertWritingStylePreset,
+} from "./writing-style-store"
+export type {
+  BuildWritingStyleContextOptions,
+  CreateWritingStylePresetInput,
+  UpdateWritingStylePresetPatch,
+  WritingStylePreset,
+  WritingStyleProfilePatch,
+  WritingStyleStore,
+  WritingStyleVoiceGuide,
+} from "./writing-style-store"
 export { splitNovelIntoChapters, splitNovelTextToChapters } from "./book-analysis/analysis-engine"
 export type { SplitChaptersResult, SplitNovelTextChapter } from "./book-analysis/analysis-engine"
 export { importBookAnalysisSkillsAsAuras } from "./book-analysis/aura-adapter"
@@ -1904,12 +1924,17 @@ export { listEntityFiles } from "./entity-subdir-resolver"
 export { excludeDeadFromCast } from "./character-state"
 export type { EmotionState } from "./character-state"
 export {
+  deleteStyleExemplar,
   loadStyleExemplars,
+  markStyleExemplar,
   pickTopKExemplars,
   STYLE_EXEMPLARS_TOP_K,
   STYLE_EXEMPLAR_TEXT_MAX_CHARS,
+  updateStyleExemplar,
 } from "./style-exemplars-loader"
-export type { StyleExemplar, StyleExemplarMarkType } from "./style-exemplars-loader"
+export type { StyleExemplar, StyleExemplarMarkType, UpdateStyleExemplarPatch } from "./style-exemplars-loader"
+export { loadStyleProfileSidecar, renderStyleProfileSidecar } from "./style-profile-sidecar"
+export type { StyleProfileSidecarInput } from "./style-profile-sidecar"
 export type { ForeshadowingDebtItem, ForeshadowingDebtOptions } from "./foreshadowing-debt"
 export type { ForeshadowingStatus } from "./foreshadowing-tracker"
 export type { GateRunStatus } from "./rule-stack"

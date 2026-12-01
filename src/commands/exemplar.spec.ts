@@ -85,3 +85,26 @@ describe("deleteStyleExemplarViaRust", () => {
     await expect(deleteStyleExemplarViaRust("/p", "missing")).rejects.toBe(err)
   })
 })
+
+describe("6-MarkType alignment", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.invoke.mockResolvedValue(undefined)
+  })
+
+  it("支持 thrill / pull / consistency 三类扩展标定透传", async () => {
+    const extraTypes = ["thrill", "pull", "consistency"] as const
+    for (const markType of extraTypes) {
+      const payload: MarkStyleExemplarInput = {
+        chapterId: "ch-9",
+        text: `样本-${markType}`,
+        markType,
+      }
+      await expect(markStyleExemplarViaRust("/p", payload)).resolves.toBeUndefined()
+      expect(mocks.invoke).toHaveBeenCalledWith("mark_style_exemplar", {
+        projectPath: "/p",
+        mark: payload,
+      })
+    }
+  })
+})

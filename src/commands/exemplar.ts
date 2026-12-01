@@ -11,7 +11,7 @@
 import { invoke } from "@tauri-apps/api/core"
 
 /** exemplar 标记类型枚举（与 Rust VALID_MARK_TYPES + TS loader 一致，PAT-G2 镜像）。 */
-export type StyleExemplarMarkType = "style" | "voice" | "pacing"
+export type StyleExemplarMarkType = "style" | "voice" | "pacing" | "thrill" | "pull" | "consistency"
 
 /** exemplar 标记输入负载（UI → Rust）。 */
 export interface MarkStyleExemplarInput {

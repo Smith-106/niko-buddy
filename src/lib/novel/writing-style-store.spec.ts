@@ -22,9 +22,14 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 import {
   loadWritingStyleStore,
   upsertWritingStylePreset,
+  createWritingStylePreset,
+  updateWritingStylePreset,
+  duplicateWritingStylePreset,
+  deleteWritingStylePreset,
   setEnabledWritingStyle,
   getEnabledWritingStyle,
   buildWritingStyleContext,
+  buildWritingStyleVoiceGuide,
 } from "./writing-style-store"
 
 const PROJECT = "E:/Novel"
@@ -159,5 +164,228 @@ describe("writing-style-store", () => {
     const ctx = await buildWritingStyleContext(PROJECT, { constitutionCharLimit: 100 })
     expect(ctx).toContain("…")
     expect(ctx.length).toBeLessThan(800)
+  })
+
+  it("createWritingStylePreset always appends with a unique id even for identical sourceBook and never touches style-profile.json", async () => {
+    const first = await createWritingStylePreset(PROJECT, {
+      name: "  冷峻预设一  ",
+      sourceBook: "  凡人  ",
+      profile: { constitution: "1. 克制" },
+    })
+    const second = await createWritingStylePreset(PROJECT, {
+      name: "冷峻预设二",
+      sourceBook: "凡人",
+    })
+    expect(first.id).not.toBe(second.id)
+    expect(first.name).toBe("冷峻预设一")
+    expect(first.sourceBook).toBe("凡人")
+    expect(first.profile.constitution).toBe("1. 克制")
+    expect(second.sourceBook).toBe("凡人")
+    expect(second.profile.samples).toEqual([])
+    const store = await loadWritingStyleStore(PROJECT)
+    expect(store.styles).toHaveLength(2)
+    expect([...mem.keys()].every((k) => k.endsWith("/.niko-buddy/writing-style.json"))).toBe(true)
+  })
+
+  it("createWritingStylePreset rejects blank name", async () => {
+    await expect(createWritingStylePreset(PROJECT, { name: "   " })).rejects.toThrow("风格预设名称不能为空")
+  })
+
+  it("updateWritingStylePreset deep-merges profile and voiceStyleGuide and throws when missing or blank name", async () => {
+    const created = await createWritingStylePreset(PROJECT, {
+      name: "基础预设",
+      sourceBook: "原书",
+      profile: {
+        constitution: "规则A",
+        samples: ["旧样本"],
+        sampledChapterIds: ["ch-1"],
+      },
+    })
+    const updated1 = await updateWritingStylePreset(PROJECT, created.id, {
+      profile: {
+        narrativeVoice: "第一人称",
+        voiceStyleGuide: { punctuationStyle: "中文直角引号「」" },
+        sampledChapterIds: ["ch-1", "ch-2"],
+        generatedAt: 999,
+      },
+    })
+    expect(updated1.name).toBe("基础预设")
+    expect(updated1.sourceBook).toBe("原书")
+    expect(updated1.profile.constitution).toBe("规则A")
+    expect(updated1.profile.narrativeVoice).toBe("第一人称")
+    expect(updated1.profile.sampledChapterIds).toEqual(["ch-1", "ch-2"])
+    expect(updated1.profile.generatedAt).toBe(999)
+    expect(updated1.profile.voiceStyleGuide).toEqual({
+      punctuationStyle: "中文直角引号「」",
+      paragraphStyle: "",
+      dialogueTagStyle: "",
+    })
+
+    const updated2 = await updateWritingStylePreset(PROJECT, created.id, {
+      name: "基础预设·改",
+      sourceBook: "新源书",
+      profile: {
+        samples: ["新样本"],
+        voiceStyleGuide: { paragraphStyle: "短段换行" },
+      },
+    })
+    expect(updated2.name).toBe("基础预设·改")
+    expect(updated2.sourceBook).toBe("新源书")
+    expect(updated2.profile.samples).toEqual(["新样本"])
+    expect(updated2.profile.voiceStyleGuide).toEqual({
+      punctuationStyle: "中文直角引号「」",
+      paragraphStyle: "短段换行",
+      dialogueTagStyle: "",
+    })
+
+    const updated3 = await updateWritingStylePreset(PROJECT, created.id, {})
+    expect(updated3.profile.voiceStyleGuide?.paragraphStyle).toBe("短段换行")
+
+    await expect(updateWritingStylePreset(PROJECT, "missing-id", { name: "x" })).rejects.toThrow("未找到风格预设")
+    await expect(updateWritingStylePreset(PROJECT, created.id, { name: "  " })).rejects.toThrow("风格预设名称不能为空")
+  })
+
+  it("duplicateWritingStylePreset deep-clones samples and voiceStyleGuide and supports default/custom name", async () => {
+    const orig = await createWritingStylePreset(PROJECT, {
+      name: "原型风",
+      sourceBook: "原书",
+      profile: {
+        samples: ["样本A"],
+        voiceStyleGuide: {
+          punctuationStyle: "「」",
+          paragraphStyle: "空行分段",
+          dialogueTagStyle: "动作接话",
+        },
+      },
+    })
+    const copyDefault = await duplicateWritingStylePreset(PROJECT, orig.id)
+    expect(copyDefault.id).not.toBe(orig.id)
+    expect(copyDefault.name).toBe("原型风 (副本)")
+    expect(copyDefault.profile.samples).toEqual(["样本A"])
+    expect(copyDefault.profile.samples).not.toBe(orig.profile.samples)
+    expect(copyDefault.profile.voiceStyleGuide).toEqual(orig.profile.voiceStyleGuide)
+    expect(copyDefault.profile.voiceStyleGuide).not.toBe(orig.profile.voiceStyleGuide)
+
+    const copyNamed = await duplicateWritingStylePreset(PROJECT, orig.id, "  自定义副本名  ")
+    expect(copyNamed.name).toBe("自定义副本名")
+
+    const noGuide = await createWritingStylePreset(PROJECT, { name: "无指南预设" })
+    const noGuideCopy = await duplicateWritingStylePreset(PROJECT, noGuide.id)
+    expect(noGuideCopy.profile.voiceStyleGuide).toBeUndefined()
+
+    await expect(duplicateWritingStylePreset(PROJECT, "no-such-id")).rejects.toThrow("未找到风格预设")
+  })
+
+  it("deleteWritingStylePreset removes preset, clears enabledStyleId when active is deleted, and no-ops when missing", async () => {
+    const a = await createWritingStylePreset(PROJECT, { name: "A" })
+    const b = await createWritingStylePreset(PROJECT, { name: "B" })
+    await setEnabledWritingStyle(PROJECT, a.id)
+
+    const afterDeleteB = await deleteWritingStylePreset(PROJECT, b.id)
+    expect(afterDeleteB.styles.map((s) => s.id)).toEqual([a.id])
+    expect(afterDeleteB.enabledStyleId).toBe(a.id)
+
+    const afterMissing = await deleteWritingStylePreset(PROJECT, "not-there")
+    expect(afterMissing.styles.map((s) => s.id)).toEqual([a.id])
+
+    const afterDeleteA = await deleteWritingStylePreset(PROJECT, a.id)
+    expect(afterDeleteA.styles).toEqual([])
+    expect(afterDeleteA.enabledStyleId).toBeNull()
+  })
+
+  it("buildWritingStyleVoiceGuide renders active preset guide or returns empty string when absent/blank", async () => {
+    expect(await buildWritingStyleVoiceGuide(PROJECT)).toBe("")
+
+    const noGuide = await createWritingStylePreset(PROJECT, { name: "无指南" })
+    await setEnabledWritingStyle(PROJECT, noGuide.id)
+    expect(await buildWritingStyleVoiceGuide(PROJECT)).toBe("")
+
+    const blankGuide = await createWritingStylePreset(PROJECT, {
+      name: "空白指南",
+      profile: {
+        voiceStyleGuide: { punctuationStyle: " ", paragraphStyle: "", dialogueTagStyle: "\n" },
+      },
+    })
+    await setEnabledWritingStyle(PROJECT, blankGuide.id)
+    expect(await buildWritingStyleVoiceGuide(PROJECT)).toBe("")
+
+    const fullGuide = await createWritingStylePreset(PROJECT, {
+      name: "白描指南",
+      sourceBook: "",
+      profile: {
+        voiceStyleGuide: {
+          punctuationStyle: "使用「」直角引号",
+          paragraphStyle: "短段推进",
+          dialogueTagStyle: "以动作代说",
+        },
+      },
+    })
+    await setEnabledWritingStyle(PROJECT, fullGuide.id)
+    const rendered = await buildWritingStyleVoiceGuide(PROJECT)
+    expect(rendered).toContain("《白描指南》")
+    expect(rendered).toContain("使用「」直角引号")
+    expect(rendered).toContain("短段推进")
+    expect(rendered).toContain("以动作代说")
+
+    // 持久化文件中部分 voiceStyleGuide 字段缺失时的 ?? "" 兜底覆盖
+    mem.set(
+      `${PROJECT}/.niko-buddy/writing-style.json`,
+      JSON.stringify({
+        version: 1,
+        enabledStyleId: "partial",
+        styles: [
+          {
+            id: "partial",
+            name: "局部",
+            sourceBook: "书名",
+            profile: {
+              ...makeProfile(),
+              voiceStyleGuide: { punctuationStyle: "只配标点" },
+            },
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      }),
+    )
+    const partialRendered = await buildWritingStyleVoiceGuide(PROJECT)
+    expect(partialRendered).toContain("《书名》")
+    expect(partialRendered).toContain("只配标点")
+    expect(partialRendered).not.toContain("段落与排版风格")
+
+    // 无基础 voiceStyleGuide 且缺失 punctuationStyle 的新建 + 仅含 paragraphStyle 的读取兜底
+    const pOnly = await createWritingStylePreset(PROJECT, {
+      name: "只配段落",
+      profile: { voiceStyleGuide: { paragraphStyle: "三行换段" } },
+    })
+    expect(pOnly.profile.voiceStyleGuide).toEqual({
+      punctuationStyle: "",
+      paragraphStyle: "三行换段",
+      dialogueTagStyle: "",
+    })
+    mem.set(
+      `${PROJECT}/.niko-buddy/writing-style.json`,
+      JSON.stringify({
+        version: 1,
+        enabledStyleId: "para-only",
+        styles: [
+          {
+            id: "para-only",
+            name: "段落流",
+            sourceBook: "",
+            profile: {
+              ...makeProfile(),
+              voiceStyleGuide: { paragraphStyle: "只配段落" },
+            },
+            createdAt: 1,
+            updatedAt: 1,
+          },
+        ],
+      }),
+    )
+    const paraRendered = await buildWritingStyleVoiceGuide(PROJECT)
+    expect(paraRendered).toContain("《段落流》")
+    expect(paraRendered).toContain("只配段落")
+    expect(paraRendered).not.toContain("标点与引号规范")
   })
 })

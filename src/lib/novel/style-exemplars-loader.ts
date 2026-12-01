@@ -184,6 +184,71 @@ export async function markStyleExemplar(
   await writeFileAtomic(filePath, JSON.stringify(next, null, 2))
 }
 
+/** updateStyleExemplar 更新载荷。 */
+export interface UpdateStyleExemplarPatch {
+  chapterId?: string
+  text?: string
+  markType?: StyleExemplarMarkType
+  note?: string
+}
+
+/**
+ * 更新指定 exemplarId 的风格范例并原子写回 `.novel/style-exemplars.json`。
+ *
+ * - 校验 `patch.markType` 枚举合法性（非法抛 `invalid markType`）
+ * - 损坏 JSON 抛脱敏异常（`style exemplars file is corrupt`）
+ * - 目标不存在（含文件缺失）抛 `style exemplar not found`
+ */
+export async function updateStyleExemplar(
+  projectPath: string,
+  exemplarId: string,
+  patch: UpdateStyleExemplarPatch,
+): Promise<StyleExemplar> {
+  if (patch.markType !== undefined) {
+    assertValidMarkType(patch.markType)
+  }
+  const existing = await loadStyleExemplars(projectPath)
+  const index = existing.findIndex((ex) => ex.exemplarId === exemplarId)
+  if (index < 0) {
+    throw new Error("style exemplar not found")
+  }
+  const current = existing[index]
+  const nextNote =
+    patch.note !== undefined ? (patch.note.trim() ? patch.note : undefined) : current.note
+  const updated: StyleExemplar = {
+    ...current,
+    chapterId: patch.chapterId !== undefined ? patch.chapterId : current.chapterId,
+    text: patch.text !== undefined ? patch.text : current.text,
+    markType: patch.markType !== undefined ? patch.markType : current.markType,
+    note: nextNote,
+  }
+  const next = [...existing]
+  next[index] = updated
+  const pp = normalizePath(projectPath)
+  const filePath = `${pp}/.novel/${STYLE_EXEMPLARS_FILENAME}`
+  await createDirectory(`${pp}/.novel`)
+  await writeFileAtomic(filePath, JSON.stringify(next, null, 2))
+  return updated
+}
+
+/**
+ * 删除指定 exemplarId 的风格范例（文件缺失或 id 不存在幂等返回，损坏 JSON 抛脱敏异常）。
+ */
+export async function deleteStyleExemplar(
+  projectPath: string,
+  exemplarId: string,
+): Promise<void> {
+  const existing = await loadStyleExemplars(projectPath)
+  const remaining = existing.filter((ex) => ex.exemplarId !== exemplarId)
+  if (remaining.length === existing.length) {
+    return
+  }
+  const pp = normalizePath(projectPath)
+  const filePath = `${pp}/.novel/${STYLE_EXEMPLARS_FILENAME}`
+  await createDirectory(`${pp}/.novel`)
+  await writeFileAtomic(filePath, JSON.stringify(remaining, null, 2))
+}
+
 /**
  * 从 exemplar 列表选择 top-K（ADR-29 Consequences 负面项：exemplar 有效负载
  * MUST 在 token 预算内，否则挤占 plot/character 上下文）。
