@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 4898,
-  "loc": 328906
+  "loc": 329102
  },
  "modules": [
   {
@@ -2913,7 +2913,7 @@
   {
    "p": "src/components/novel/campaign-dashboard-dialog.tsx",
    "s": 16,
-   "l": 897,
+   "l": 910,
    "r": true,
    "o": false,
    "x": false,
@@ -3906,7 +3906,7 @@
   {
    "p": "src/components/novel/main-control-view.tsx",
    "s": 16,
-   "l": 1950,
+   "l": 2007,
    "r": true,
    "o": false,
    "x": false,
@@ -7105,7 +7105,7 @@
   {
    "p": "src/lib/agent/tools/run-chapter-workflow.ts",
    "s": 12,
-   "l": 457,
+   "l": 463,
    "r": true,
    "o": false,
    "x": false,
@@ -13472,7 +13472,7 @@
   {
    "p": "src/lib/novel/main-control-confirm.ts",
    "s": 18,
-   "l": 336,
+   "l": 403,
    "r": true,
    "o": false,
    "x": false,
@@ -13620,7 +13620,7 @@
   {
    "p": "src/lib/novel/main-control.ts",
    "s": 18,
-   "l": 957,
+   "l": 1010,
    "r": true,
    "o": false,
    "x": false,
