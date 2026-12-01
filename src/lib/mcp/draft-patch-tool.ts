@@ -1,0 +1,414 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+/**
+ * draft-patch-tool.ts — `draft.patch` 确定性草稿微创修订工具实现。
+ *
+ * 严格 Draft-first：仅对未采纳的 `status="draft"` 派生新草稿（允许对受门保护草稿派生，
+ * 新草稿重置门控为 `unassessed`），强制 `expectedSha256` 乐观并发校验与 `HARD_FUSE_LIMIT` 硬熔断，
+ * 永不直写正式章、永不绕过采纳门。
+ */
+
+import {
+  DRAFTS_DIR,
+  HARD_FUSE_LIMIT,
+  computeCheckpointDigest,
+  externalDraftTargetKey,
+  getExternalDraftRevisionCount,
+  listChapterDrafts,
+  loadNovelSessionStatus,
+  readDraftChapterNumber,
+  syncExternalDraftToSessionStatus,
+  withProjectLock,
+  writeDraft,
+  type ChapterDraft,
+  type NovelSessionStatus,
+} from "@/lib/novel"
+import { logger, toErrorMessage } from "@/lib/utils"
+import {
+  DRAFT_ID_PATTERN,
+  SHA256_HEX_PATTERN,
+  assertObjectParams,
+  assertProjectPath,
+} from "./workflow-draft-shared"
+
+const DRAFT_PATCH_KEYS = new Set(["draftId", "expectedSha256", "edits", "note"])
+const FIND_EDIT_KEYS = new Set(["find", "replace", "occurrence"])
+const LINE_EDIT_KEYS = new Set(["startLine", "endLine", "replacement"])
+export const MAX_DRAFT_PATCH_EDITS = 25
+export const MAX_DRAFT_PATCH_TOTAL_EDIT_CHARS = 100_000
+export const MAX_DRAFT_PATCH_RESULT_CHARS = 200_000
+export const MAX_DRAFT_PATCH_NOTE_CHARS = 1_000
+
+export type DraftPatchEdit =
+  | { find: string; replace: string; occurrence?: number }
+  | { startLine: number; endLine: number; replacement: string }
+
+export interface DraftPatchDeps {
+  listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
+  writeDraft: typeof writeDraft
+  loadStatus?: (projectPath: string) => Promise<NovelSessionStatus | null>
+  syncExternalDraft?: typeof syncExternalDraftToSessionStatus
+}
+
+export interface DraftPatchResult {
+  draftId: string
+  parentDraftId: string
+  chapterName: string
+  chapterNumber: number | null
+  path: string
+  revisionRound: number
+  hardFuseLimit: number
+  remainingRounds: number
+  bodySha256: string
+  parentBodySha256: string
+  chars: number
+  deltaChars: number
+  editsApplied: number
+  note: string | null
+  workflowHint: string
+}
+
+function normalizeDraftPatchEdits(rawEdits: unknown): DraftPatchEdit[] {
+  if (!Array.isArray(rawEdits) || rawEdits.length === 0) {
+    throw new Error("draft.patch 的 edits 必须是非空数组（1..25 条）")
+  }
+  if (rawEdits.length > MAX_DRAFT_PATCH_EDITS) {
+    throw new Error(`draft.patch 的 edits 数量超过上限（${rawEdits.length} > ${MAX_DRAFT_PATCH_EDITS}）`)
+  }
+
+  let totalEditChars = 0
+  const normalized: DraftPatchEdit[] = []
+
+  for (let i = 0; i < rawEdits.length; i += 1) {
+    const raw = rawEdits[i]
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+      throw new Error(`draft.patch 的 edits[${i}] 必须是对象`)
+    }
+    const obj = raw as Record<string, unknown>
+    const keys = Object.keys(obj)
+    const hasFindKeys = "find" in obj || "replace" in obj || "occurrence" in obj
+    const hasLineKeys = "startLine" in obj || "endLine" in obj || "replacement" in obj
+
+    if (hasFindKeys && hasLineKeys) {
+      throw new Error(`draft.patch 的 edits[${i}] 不能混用 find/replace 与 startLine/endLine 字段`)
+    }
+    if (!hasFindKeys && !hasLineKeys) {
+      throw new Error(`draft.patch 的 edits[${i}] 必须提供 find/replace 或 startLine/endLine/replacement`)
+    }
+
+    if (hasFindKeys) {
+      for (const k of keys) {
+        if (!FIND_EDIT_KEYS.has(k)) {
+          throw new Error(`draft.patch 的 edits[${i}] 包含未知字段：${k}`)
+        }
+      }
+      if (typeof obj.find !== "string" || obj.find.length === 0) {
+        throw new Error(`draft.patch 的 edits[${i}].find 必须是非空字符串`)
+      }
+      if (typeof obj.replace !== "string") {
+        throw new Error(`draft.patch 的 edits[${i}].replace 必须是字符串`)
+      }
+      let occurrence: number | undefined
+      if (obj.occurrence !== undefined) {
+        if (typeof obj.occurrence !== "number" || !Number.isInteger(obj.occurrence) || obj.occurrence < 1) {
+          throw new Error(`draft.patch 的 edits[${i}].occurrence 必须是 >= 1 的整数`)
+        }
+        occurrence = obj.occurrence
+      }
+      totalEditChars += obj.find.length + obj.replace.length
+      normalized.push({
+        find: obj.find,
+        replace: obj.replace,
+        ...(occurrence !== undefined ? { occurrence } : {}),
+      })
+    } else {
+      for (const k of keys) {
+        if (!LINE_EDIT_KEYS.has(k)) {
+          throw new Error(`draft.patch 的 edits[${i}] 包含未知字段：${k}`)
+        }
+      }
+      if (typeof obj.startLine !== "number" || !Number.isInteger(obj.startLine) || obj.startLine < 1) {
+        throw new Error(`draft.patch 的 edits[${i}].startLine 必须是 >= 1 的整数`)
+      }
+      if (typeof obj.endLine !== "number" || !Number.isInteger(obj.endLine) || obj.endLine < obj.startLine) {
+        throw new Error(`draft.patch 的 edits[${i}].endLine 必须是 >= startLine 的整数`)
+      }
+      if (typeof obj.replacement !== "string") {
+        throw new Error(`draft.patch 的 edits[${i}].replacement 必须是字符串`)
+      }
+      totalEditChars += obj.replacement.length
+      normalized.push({
+        startLine: obj.startLine,
+        endLine: obj.endLine,
+        replacement: obj.replacement,
+      })
+    }
+  }
+
+  if (totalEditChars > MAX_DRAFT_PATCH_TOTAL_EDIT_CHARS) {
+    throw new Error(
+      `draft.patch 的 edits 总字符数超过上限（${totalEditChars} > ${MAX_DRAFT_PATCH_TOTAL_EDIT_CHARS}）`,
+    )
+  }
+
+  return normalized
+}
+
+interface LineSpan {
+  start: number
+  contentEnd: number
+  eol: "\r\n" | "\n" | ""
+}
+
+function parseLineSpans(text: string): LineSpan[] {
+  const spans: LineSpan[] = []
+  let lineStart = 0
+  let i = 0
+  while (i < text.length) {
+    const ch = text[i]
+    if (ch === "\r" && text[i + 1] === "\n") {
+      spans.push({ start: lineStart, contentEnd: i, eol: "\r\n" })
+      i += 2
+      lineStart = i
+    } else if (ch === "\n") {
+      spans.push({ start: lineStart, contentEnd: i, eol: "\n" })
+      i += 1
+      lineStart = i
+    } else {
+      i += 1
+    }
+  }
+  spans.push({ start: lineStart, contentEnd: text.length, eol: "" })
+  return spans
+}
+
+function applyDeterministicDraftPatch(original: string, edits: readonly DraftPatchEdit[]): string {
+  const lineSpans = parseLineSpans(original)
+  const dominantEol: "\r\n" | "\n" = original.includes("\r\n") ? "\r\n" : "\n"
+  const resolved: Array<{ index: number; start: number; end: number; replacement: string }> = []
+
+  for (let i = 0; i < edits.length; i += 1) {
+    const edit = edits[i]!
+    if ("find" in edit) {
+      const positions: number[] = []
+      let pos = 0
+      while (pos <= original.length) {
+        const idx = original.indexOf(edit.find, pos)
+        if (idx === -1) break
+        positions.push(idx)
+        pos = idx + 1
+      }
+      if (positions.length === 0) {
+        throw new Error(`draft.patch 拒绝：edits[${i}] 未在原草稿中找到匹配的 find 文本`)
+      }
+      if (edit.occurrence !== undefined) {
+        if (edit.occurrence > positions.length) {
+          throw new Error(
+            `draft.patch 拒绝：edits[${i}] 的 occurrence=${edit.occurrence} 越界（共匹配 ${positions.length} 处）`,
+          )
+        }
+        const start = positions[edit.occurrence - 1]!
+        resolved.push({
+          index: i,
+          start,
+          end: start + edit.find.length,
+          replacement: edit.replace,
+        })
+      } else {
+        if (positions.length > 1) {
+          throw new Error(
+            `draft.patch 拒绝：edits[${i}] 匹配到 ${positions.length} 处文本，存在歧义；请指定 occurrence 或扩大 find 上下文`,
+          )
+        }
+        const start = positions[0]!
+        resolved.push({
+          index: i,
+          start,
+          end: start + edit.find.length,
+          replacement: edit.replace,
+        })
+      }
+    } else {
+      if (edit.startLine > lineSpans.length || edit.endLine > lineSpans.length) {
+        throw new Error(
+          `draft.patch 拒绝：edits[${i}] 行号范围 ${edit.startLine}..${edit.endLine} 越界（原草稿共 ${lineSpans.length} 行）`,
+        )
+      }
+      const start = lineSpans[edit.startLine - 1]!.start
+      const end = lineSpans[edit.endLine - 1]!.contentEnd
+      const normalizedReplacement =
+        dominantEol === "\r\n"
+          ? edit.replacement.replace(/\r?\n/g, "\r\n")
+          : edit.replacement.replace(/\r\n/g, "\n")
+      resolved.push({
+        index: i,
+        start,
+        end,
+        replacement: normalizedReplacement,
+      })
+    }
+  }
+
+  // 冲突检测：按起始偏移升序检查任意重叠区间（包含同起点重复区间）。
+  const ascending = [...resolved].sort((a, b) => a.start - b.start || a.end - b.end)
+  for (let i = 1; i < ascending.length; i += 1) {
+    const prev = ascending[i - 1]!
+    const curr = ascending[i]!
+    if (curr.start < prev.end || (curr.start === prev.start && curr.end === prev.end)) {
+      throw new Error(
+        `DRAFT_PATCH_OVERLAPPING_EDITS: edits[${prev.index}] 与 edits[${curr.index}] 修改区间重叠，请合并或调整编辑`,
+      )
+    }
+  }
+
+  // 逆序应用：每个编辑偏移量都基于原始文本，逆序拼接保证零偏移漂移。
+  const descending = [...ascending].reverse()
+  let nextContent = original
+  for (const span of descending) {
+    nextContent = nextContent.slice(0, span.start) + span.replacement + nextContent.slice(span.end)
+  }
+
+  if (!nextContent.trim()) {
+    throw new Error("draft.patch 拒绝：应用编辑后草稿正文不能为空")
+  }
+  if (nextContent.length > MAX_DRAFT_PATCH_RESULT_CHARS) {
+    throw new Error(
+      `draft.patch 拒绝：应用编辑后正文长度超过上限（${nextContent.length} > ${MAX_DRAFT_PATCH_RESULT_CHARS}）`,
+    )
+  }
+
+  return nextContent
+}
+
+export async function runDraftPatch(
+  projectPath: string,
+  params: Record<string, unknown> = {},
+  depsOverrides?: Partial<DraftPatchDeps>,
+): Promise<DraftPatchResult> {
+  const toolName = "draft.patch"
+  const pp = assertProjectPath(projectPath, toolName)
+  assertObjectParams(params, DRAFT_PATCH_KEYS, toolName)
+
+  const rawDraftId = params.draftId
+  if (typeof rawDraftId !== "string" || !DRAFT_ID_PATTERN.test(rawDraftId.trim())) {
+    throw new Error(`${toolName} 需要合法的 draftId（1-128 位字母、数字、下划线或连字符）`)
+  }
+  const draftId = rawDraftId.trim()
+
+  const rawSha = params.expectedSha256
+  if (typeof rawSha !== "string" || !SHA256_HEX_PATTERN.test(rawSha.trim())) {
+    throw new Error(`${toolName} 需要合法的 64 位十六进制 expectedSha256（来自 draft.read bodySha256）`)
+  }
+  const expectedSha256 = rawSha.trim()
+
+  const edits = normalizeDraftPatchEdits(params.edits)
+
+  let note: string | null = null
+  if (params.note !== undefined) {
+    if (typeof params.note !== "string") {
+      throw new Error(`${toolName} 的 note 必须是字符串`)
+    }
+    if (params.note.length > MAX_DRAFT_PATCH_NOTE_CHARS) {
+      throw new Error(`${toolName} 的 note 超过 ${MAX_DRAFT_PATCH_NOTE_CHARS} 字符上限`)
+    }
+    note = params.note.trim() || null
+  }
+
+  const deps: Required<DraftPatchDeps> = {
+    listDrafts: depsOverrides?.listDrafts ?? listChapterDrafts,
+    writeDraft: depsOverrides?.writeDraft ?? writeDraft,
+    loadStatus: depsOverrides?.loadStatus ?? loadNovelSessionStatus,
+    syncExternalDraft: depsOverrides?.syncExternalDraft ?? syncExternalDraftToSessionStatus,
+  }
+
+  // 与 draft-manager（acceptChapterDraft / discardChapterDraft / recordDraftAdoptionGate）共用同一草稿锁键，
+  // 确保草稿局部修订与采纳/丢弃/门控落盘严格串行，消除并发竞态。
+  return withProjectLock(`draft:${pp}/${DRAFTS_DIR}/${draftId}.md`, async () => {
+    const drafts = await deps.listDrafts(projectPath)
+    const parent = drafts.find((d) => d.id === draftId)
+    if (!parent) {
+      throw new Error(`找不到草稿：${draftId}`)
+    }
+    if (parent.status !== "draft") {
+      throw new Error(
+        `draft.patch 拒绝：草稿 ${draftId} 当前状态为 ${parent.status}，仅允许对 status="draft" 的草稿执行局部修订`,
+      )
+    }
+
+    // 门控草稿允许通过 draft.patch 派生新草稿；新草稿重置门控为 unassessed 并继承修订轮次，绝不绕过采纳门。
+    // 章节级持久硬熔断保护（HARD_FUSE_LIMIT = 5）：取草稿自身轮次与 status.json 持久计数最大值，
+    // 防止回退旧 draftId 或重调 chapter.write 绕过硬熔断。
+    const targetKey = externalDraftTargetKey(projectPath, parent.chapterName)
+    const existingStatus = await deps.loadStatus(projectPath).catch(() => null)
+    const persistedRound = getExternalDraftRevisionCount(existingStatus, targetKey)
+    const prevRound = Math.max(parent.revisionRound ?? 0, persistedRound)
+    if (prevRound >= HARD_FUSE_LIMIT) {
+      throw new Error(
+        `HARD_FUSE_LIMIT_EXCEEDED: 草稿 ${draftId}（${targetKey}）已达最大修订轮次（${prevRound}/${HARD_FUSE_LIMIT}），必须暂停自动修订并交由人工仲裁`,
+      )
+    }
+
+    const parentBodySha256 = await computeCheckpointDigest(parent.content)
+    if (parentBodySha256 !== expectedSha256) {
+      throw new Error(
+        `DRAFT_SHA256_MISMATCH: 草稿 ${draftId} 正文校验和不匹配（期望 ${expectedSha256}，实际 ${parentBodySha256}），请重新调用 draft.read`,
+      )
+    }
+
+    const nextContent = applyDeterministicDraftPatch(parent.content, edits)
+    const nextRound = prevRound + 1
+    const nextSourceConversationId =
+      typeof parent.sourceConversationId === "string" && parent.sourceConversationId.startsWith("acp:")
+        ? parent.sourceConversationId
+        : "mcp:draft.patch"
+
+    // 不传 adoptionGate：由 draft.patch 派生的外部修订稿重置为 unassessed，必须重新复核并经 draft.record_review 通过后方可采纳。
+    const created = await deps.writeDraft(projectPath, parent.chapterName, nextContent, {
+      sourceConversationId: nextSourceConversationId,
+      parentDraftId: parent.id,
+      revisionRound: nextRound,
+    })
+
+    const draftPath = `${pp}/${DRAFTS_DIR}/${created.id}.md`
+    try {
+      await deps.syncExternalDraft({
+        projectPath,
+        draftId: created.id,
+        draftPath,
+        chapterName: created.chapterName,
+        chapterNumber: readDraftChapterNumber(created.chapterName),
+        targetKey,
+        revisionRound: nextRound,
+        sourceConversationId: nextSourceConversationId,
+      })
+    } catch (syncError) {
+      logger.warn(
+        "workflow-draft-tools",
+        `draft.patch status.json sync failed (non-fatal, draft ${created.id}): ${toErrorMessage(syncError)}`,
+      )
+    }
+
+    const bodySha256 = await computeCheckpointDigest(nextContent)
+    const remainingRounds = Math.max(0, HARD_FUSE_LIMIT - nextRound)
+
+    return {
+      draftId: created.id,
+      parentDraftId: parent.id,
+      chapterName: created.chapterName,
+      chapterNumber: readDraftChapterNumber(created.chapterName) ?? null,
+      path: draftPath,
+      revisionRound: nextRound,
+      hardFuseLimit: HARD_FUSE_LIMIT,
+      remainingRounds,
+      bodySha256,
+      parentBodySha256,
+      chars: nextContent.length,
+      deltaChars: nextContent.length - parent.content.length,
+      editsApplied: edits.length,
+      note,
+      workflowHint: `修订稿 ${created.id}（第 ${nextRound}/${HARD_FUSE_LIMIT} 轮，派生自 ${parent.id}）已写入待审区。下一步请调用 gate.check_mechanical（draftId="${created.id}", detailLevel="compact"）复检，再调用 draft.record_review 记录门控结论。`,
+    }
+  })
+}

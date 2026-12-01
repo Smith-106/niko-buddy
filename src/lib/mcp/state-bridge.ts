@@ -105,6 +105,7 @@ import {
   getDefaultUserMemoryPath,
   type UserMemoryStore,
 } from "@/lib/user-memory"
+import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore, type NovelConfig } from "@/stores/wiki-store"
 
 import {
@@ -1735,7 +1736,7 @@ export async function handleStateRequest(
             inspectJobs.set(jobId, { kind: "inspect", status: "done", startedAt, finishedAt: Date.now(), value })
           })
           .catch((err: unknown) => {
-            const error = err instanceof Error ? err.message : String(err)
+            const error = toErrorMessage(err)
             inspectJobs.set(jobId, { kind: "inspect", status: "failed", startedAt, finishedAt: Date.now(), error })
           })
         return { ok: true, value: { status: "running", jobId } }
@@ -1786,7 +1787,7 @@ export async function handleStateRequest(
             inspectJobs.set(jobId, { kind: "prepare", status: "done", startedAt, finishedAt: Date.now(), value })
           })
           .catch((err: unknown) => {
-            const error = err instanceof Error ? err.message : String(err)
+            const error = toErrorMessage(err)
             inspectJobs.set(jobId, { kind: "prepare", status: "failed", startedAt, finishedAt: Date.now(), error })
           })
         return { ok: true, value: { status: "running", jobId } }
@@ -2134,7 +2135,7 @@ export async function handleStateRequest(
         return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = toErrorMessage(error)
     return { ok: false, error: message }
   }
 }

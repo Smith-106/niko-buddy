@@ -1383,7 +1383,7 @@ export function main(argv = process.argv.slice(2)) {
       .filter((f) => !isTestOrHelper(f) && !/(?:^|\/)__mocks__\//.test(rel(f)))
       .map((f) => ({ file: rel(f), code: readFileSync(f, "utf8") }))
     const statusContractSource = readFileSync(join(SRC, "lib/novel/novel-session-status.ts"), "utf8")
-    const workflowDraftToolsSource = readFileSync(join(SRC, "lib/mcp/workflow-draft-tools.ts"), "utf8")
+    const workflowDraftToolsSource = loadWorkflowDraftToolsSource(SRC)
     const controlKernelSource = readFileSync(join(SRC, "lib/novel/control-kernel.ts"), "utf8")
     const report = validateStatusJsonClosure({
       tsEntries,
@@ -3786,6 +3786,21 @@ export function validateNovelJsonWriters({
 
 // ── Check #16: .novel/status.json 单写入口与阻塞字段读写闭环 ──────────────────────
 
+export const WORKFLOW_DRAFT_TOOLS_SOURCE_FILES = [
+  "lib/mcp/workflow-draft-tools.ts",
+  "lib/mcp/workflow-draft-shared.ts",
+  "lib/mcp/workflow-next-tool.ts",
+  "lib/mcp/draft-patch-tool.ts",
+  "lib/mcp/draft-record-review-tool.ts",
+  "lib/mcp/workflow-settle-arc-tool.ts",
+]
+
+export function loadWorkflowDraftToolsSource(srcRoot = SRC) {
+  return WORKFLOW_DRAFT_TOOLS_SOURCE_FILES.map((relPath) =>
+    readFileSync(join(srcRoot, relPath), "utf8"),
+  ).join("\n")
+}
+
 export const STATUS_DIRECT_WRITE_ALLOWLIST = new Set(["src/lib/novel/novel-session-status.ts"])
 export const STATUS_REQUIRED_BLOCKING_FIELDS = [
   "arc_settlement_completed",
@@ -3836,7 +3851,7 @@ function extractNovelSessionStatusDeclaredFields(statusContractSource) {
   return fields
 }
 
-function collectWorkflowStatusReads(source) {
+export function collectWorkflowStatusReads(source) {
   const stripped = stripComments(source)
   const masked = maskTsLiteralsPreservingOffsets(stripped)
   const reads = new Set()

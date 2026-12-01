@@ -5,9 +5,12 @@ import { describe, expect, it } from "vitest"
 import {
   ATLAS_WAVE3_RATCHET,
   NOVEL_JSON_WRITER_ALLOWLIST,
+  WORKFLOW_DRAFT_TOOLS_SOURCE_FILES,
   collectTsListenTopicsFromEntries,
+  collectWorkflowStatusReads,
   isSpec,
   isTestOrHelper,
+  loadWorkflowDraftToolsSource,
   parseCommandSignaturesFromSource,
   parseHandlerRegistrationsFromSource,
   parseNovelJsonWriteTargetsFromRustSource,
@@ -538,8 +541,24 @@ describe("check-consistency #16: novel/status-rw-closure", () => {
   it("全仓真实状态契约与阻塞读取闭环通过", () => {
     const tsEntries = collectFiles(join(ROOT, "src"), (f) => /\.(tsx?|mts|cts)$/.test(f))
     const statusContractSource = readFileSync(join(ROOT, "src/lib/novel/novel-session-status.ts"), "utf8")
-    const workflowDraftToolsSource = readFileSync(join(ROOT, "src/lib/mcp/workflow-draft-tools.ts"), "utf8")
+    const facadeSource = readFileSync(join(ROOT, "src/lib/mcp/workflow-draft-tools.ts"), "utf8")
+    const workflowNextSource = readFileSync(join(ROOT, "src/lib/mcp/workflow-next-tool.ts"), "utf8")
+    const workflowSettleArcSource = readFileSync(join(ROOT, "src/lib/mcp/workflow-settle-arc-tool.ts"), "utf8")
+    const workflowDraftToolsSource = loadWorkflowDraftToolsSource(join(ROOT, "src"))
     const controlKernelSource = readFileSync(join(ROOT, "src/lib/novel/control-kernel.ts"), "utf8")
+
+    expect(WORKFLOW_DRAFT_TOOLS_SOURCE_FILES).toEqual([
+      "lib/mcp/workflow-draft-tools.ts",
+      "lib/mcp/workflow-draft-shared.ts",
+      "lib/mcp/workflow-next-tool.ts",
+      "lib/mcp/draft-patch-tool.ts",
+      "lib/mcp/draft-record-review-tool.ts",
+      "lib/mcp/workflow-settle-arc-tool.ts",
+    ])
+    // 确认 facade 重导出指向的子模块均已纳入 Check #16 拼接列表（防止拆分后漏扫）
+    for (const match of facadeSource.matchAll(/from\s+["']\.\/([^"']+)["']/g)) {
+      expect(WORKFLOW_DRAFT_TOOLS_SOURCE_FILES).toContain(`lib/mcp/${match[1]}.ts`)
+    }
 
     const report = validateStatusJsonClosure({
       tsEntries,
@@ -555,6 +574,39 @@ describe("check-consistency #16: novel/status-rw-closure", () => {
     expect(report.checkedFields).toContain("canon_migration")
     expect(report.checkedFields).toContain("draft")
     expect(report.checkedFields).toContain("status")
+
+    // 确认拼接扫描覆盖 runWorkflowNext / runWorkflowSettleArc 所在拆分模块的全部 status.* 读取（仅扫门面为空）
+    expect([...collectWorkflowStatusReads(facadeSource)]).toEqual([])
+    const mergedReads = collectWorkflowStatusReads(workflowDraftToolsSource)
+    for (const field of [
+      ...collectWorkflowStatusReads(workflowNextSource),
+      ...collectWorkflowStatusReads(workflowSettleArcSource),
+    ]) {
+      expect(mergedReads.has(field)).toBe(true)
+    }
+    for (const expectedField of [
+      "arc_settlement_completed",
+      "book_completed",
+      "external_draft_states",
+      "draft_auto_arm",
+      "decision_gates",
+      "draft",
+      "status",
+      "current_task",
+      "pending_rewrites",
+      "review_interval",
+      "last_global_review_chapter",
+      "route_shell_mode",
+      "anti_ai_mode",
+    ]) {
+      expect(mergedReads.has(expectedField)).toBe(true)
+    }
+
+    // 模拟在 workflow-settle-arc-tool.ts 新增 status.* 读取时，collectWorkflowStatusReads 与闭环校验可精确捕获
+    const simulatedSettleReads = collectWorkflowStatusReads(
+      `${workflowSettleArcSource}\nconst leak = status?.ghost_settle_arc_field`,
+    )
+    expect(simulatedSettleReads.has("ghost_settle_arc_field")).toBe(true)
   })
 
   it("可证伪负面拦截：绕过 novel-session-status.ts 直写 status.json、未声明读取与无活跃写者均失败", () => {
