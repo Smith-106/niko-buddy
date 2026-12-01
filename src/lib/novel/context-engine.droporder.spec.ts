@@ -67,4 +67,23 @@ describe("trimContextPack — dropOrder 有序丢弃（§GAP-89-02）", () => {
     expect(pack["outline"]).toBe("大纲")
     expect(pack["canonRules"]).toBeDefined()
   })
+
+  it("marketRadar 优先级低于正文/核心设定，高于 relatedChapters：紧缩预算时按 dropOrder 裁掉 marketRadar 保留 recentChapterContents", () => {
+    const out = trimContextPack(
+      {
+        ...packWithDropOrderTargets(),
+        marketRadar: "市".repeat(10_000),
+        relatedChapters: "联".repeat(10_000),
+      },
+      38_000,
+    )
+    expect(out.removed.length).toBeGreaterThan(0)
+    const labels = out.trimmedFields ?? []
+    expect(labels).toContain("市场雷达")
+    expect(labels.indexOf("关联章节")).toBeGreaterThanOrEqual(0)
+    expect(labels.indexOf("关联章节")).toBeLessThan(labels.indexOf("市场雷达"))
+    const pack = out.pack as unknown as Record<string, unknown>
+    expect(typeof pack["marketRadar"] === "string" && (pack["marketRadar"] as string).length <= 2000).toBe(true)
+    expect(Array.isArray(pack["recentChapterContents"]) && pack["recentChapterContents"].length > 0).toBe(true)
+  })
 })

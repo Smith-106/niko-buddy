@@ -232,4 +232,49 @@ describe("reference/search", () => {
     ])
     expect(refs[0]?.name).toBe("林墨")
   })
+
+  it("W2-2: buildReferenceContext 透传 offlineMode / embeddingConfig / rerankConfig / llmConfig 且缓存按 offlineMode 隔离", async () => {
+    const embeddingConfig = { enabled: false, endpoint: "", apiKey: "", model: "emb" } as never
+    const rerankConfig = { enabled: false, provider: "custom", apiKey: "", model: "", ollamaUrl: "", customEndpoint: "", useMainLlm: false } as never
+    const llmConfig = { provider: "openai", apiKey: "k", model: "gpt", ollamaUrl: "", customEndpoint: "" } as never
+
+    await buildReferenceContext("/p", "让@林墨 出场", {
+      offlineMode: true,
+      embeddingConfig,
+      rerankConfig,
+      llmConfig,
+    })
+    expect(novelMixedSearch).toHaveBeenCalledTimes(1)
+    expect(novelMixedSearch).toHaveBeenCalledWith(
+      expect.objectContaining({
+        offlineMode: true,
+        embCfg: embeddingConfig,
+        rerankConfig,
+        llmConfig,
+      }),
+    )
+
+    // 同 offlineMode=true 命中 LRU 缓存，不重复搜索
+    await buildReferenceContext("/p", "让@林墨 出场", {
+      offlineMode: true,
+      embeddingConfig,
+      rerankConfig,
+      llmConfig,
+    })
+    expect(novelMixedSearch).toHaveBeenCalledTimes(1)
+
+    // 切换 offlineMode=false 不串用离线缓存
+    await buildReferenceContext("/p", "让@林墨 出场", {
+      offlineMode: false,
+      embeddingConfig,
+      rerankConfig,
+      llmConfig,
+    })
+    expect(novelMixedSearch).toHaveBeenCalledTimes(2)
+    expect(novelMixedSearch).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        offlineMode: false,
+      }),
+    )
+  })
 })

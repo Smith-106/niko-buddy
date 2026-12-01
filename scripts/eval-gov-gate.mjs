@@ -39,30 +39,40 @@ import { join, resolve, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import { registerHooks } from "node:module"
 
-// Node ≥23.6 原生 TS type-stripping；产品源码 extensionless imports → resolve hook 补 .ts
-registerHooks({
-  resolve(specifier, context, nextResolve) {
-    if (!specifier.startsWith(".")) return nextResolve(specifier, context)
-    try {
-      return nextResolve(specifier, context)
-    } catch {
-      const base = fileURLToPath(new URL(specifier, context.parentURL))
-      const candidates = [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`]
-      for (const c of candidates) {
-        if (existsSync(c)) return nextResolve(`file://${c.replace(/\\/g, "/")}`, context)
+function isDirectCliInvocation() {
+  if (typeof process.argv[1] !== "string" || process.argv[1].length === 0) return false
+  const entryPath = resolve(process.argv[1])
+  const selfPath = resolve(fileURLToPath(import.meta.url))
+  return process.platform === "win32" ? entryPath.toLowerCase() === selfPath.toLowerCase() : entryPath === selfPath
+}
+
+// Node ≥23.6 原生 TS type-stripping；仅直接 CLI 执行时注册 resolve hook（避免在 Vitest 导入时干扰其内部解析）
+if (isDirectCliInvocation()) {
+  registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (!specifier.startsWith(".")) return nextResolve(specifier, context)
+      try {
+        return nextResolve(specifier, context)
+      } catch {
+        const base = fileURLToPath(new URL(specifier, context.parentURL))
+        const candidates = [`${base}.ts`, `${base}.tsx`, `${base}/index.ts`, `${base}/index.tsx`]
+        for (const c of candidates) {
+          if (existsSync(c)) return nextResolve(`file://${c.replace(/\\/g, "/")}`, context)
+        }
+        throw new Error(`cannot resolve ${specifier} from ${context.parentURL}`)
       }
-      throw new Error(`cannot resolve ${specifier} from ${context.parentURL}`)
-    }
-  },
-})
+    },
+  })
+}
 
 // eval-gate.ts 零 @/ 相对依赖（zod + offline-replay-config 仅常量/纯函数）→ 直引同源
 const { loadGovSeedSet, computeTripleCriteria, evaluateRetrievalGate, renderEvalGateReport, GOV_TRAPS } =
-  await import("../src/lib/novel/eval-gate.ts")
+  await import("../src/test-helpers/eval/eval-gate.ts")
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const NIKO_BUDDY_ROOT = resolve(SCRIPT_DIR, "..")
 const DEFAULT_SEED = join(NIKO_BUDDY_ROOT, "docs", "p0", "gov-seed", "gov-seed-v1.jsonl")
+const DEFAULT_KB_VIEW = join(NIKO_BUDDY_ROOT, "src", "lib", "novel", "kb", "kb-routing-view.generated.json")
 const DEFAULT_REPORT_DIR = join(NIKO_BUDDY_ROOT, ".tmp", "eval-gov")
 
 /** 影子双臂三 flag（wiki-store 六 flag 中 awaiting-eval-evidence 三者；仅对照采集，不翻转）。 */
@@ -77,21 +87,33 @@ function usage() {
 用法:
   npm run eval:gov                              读默认种子 docs/p0/gov-seed/gov-seed-v1.jsonl
   node scripts/eval-gov-gate.mjs --seed <path>   指定种子 jsonl
+  node scripts/eval-gov-gate.mjs --kb-view <path> 指定 KB routing view json（默认 kb-routing-view.generated.json）
   node scripts/eval-gov-gate.mjs --report-dir <d> 报告目录（默认 .tmp/eval-gov）
   node scripts/eval-gov-gate.mjs --shadow-input <dir> 影子期双臂 JSONL 目录（有数据填实测 arms；无则维持 pending）
+  node scripts/eval-gov-gate.mjs --verify-adapter 严格校验检索适配层（未就绪/不可用/报错/覆盖数不全均 exit 1）
   node scripts/eval-gov-gate.mjs --help
 
-EXIT: 0 = PASS 或 BLOCKED(未就绪，110 底线)；1 = ready 但判据 FAIL；2 = 用法/IO/schema 错误`
+EXIT: 0 = PASS 或非严格模式 BLOCKED；1 = 判据 FAIL 或 --verify-adapter 门禁失败；2 = 用法/IO/schema 错误`
 }
 
-function parseArgs(argv) {
-  const args = { seed: DEFAULT_SEED, reportDir: DEFAULT_REPORT_DIR, shadowInput: undefined, help: false, badArg: false }
+export function parseArgs(argv) {
+  const args = {
+    seed: DEFAULT_SEED,
+    kbView: DEFAULT_KB_VIEW,
+    reportDir: DEFAULT_REPORT_DIR,
+    shadowInput: undefined,
+    verifyAdapter: false,
+    help: false,
+    badArg: false,
+  }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === "--help" || a === "-h") args.help = true
     else if (a === "--seed") args.seed = resolve(process.cwd(), argv[++i] ?? args.seed)
+    else if (a === "--kb-view") args.kbView = resolve(process.cwd(), argv[++i] ?? args.kbView)
     else if (a === "--report-dir") args.reportDir = resolve(process.cwd(), argv[++i] ?? args.reportDir)
     else if (a === "--shadow-input") args.shadowInput = resolve(process.cwd(), argv[++i] ?? undefined)
+    else if (a === "--verify-adapter") args.verifyAdapter = true
     else {
       process.stderr.write(`[eval-gov-gate] unknown arg: ${a}\n`)
       args.help = true
@@ -165,16 +187,41 @@ function loadShadowArms(dir) {
 }
 
 /**
- * 检索适配层探测（纯 node 可用性自检；不伪造）。
- * search-adapter.ts 依赖 @/ alias（vite resolve）与 useWikiStore（Tauri 应用态）——
- * 纯 node 下 import 必失败 → 逐例记 retrieval_adapter_unavailable，判据 null。
+ * 检索适配层探测（纯 Node Channel-B 纯函数链路）：
+ * - 通过 `readFileSync` + `JSON.parse` 加载 `kb-routing-view.generated.json`（禁止裸 JSON import，避免 Node v24 ERR_IMPORT_ATTRIBUTE_MISSING）
+ * - 导入零副作用纯函数叶子模块 `kb-routing-pure.ts`，在纯 Node 环境下真实驱动 110 条种子检索；
+ * - 加载或解析失败时返回 `available: false`，绝不静默合成结果。
  */
-async function probeRetrievalAdapter() {
+export async function probeRetrievalAdapter(options = {}) {
+  const kbViewPath = options.kbViewPath ?? DEFAULT_KB_VIEW
+  const adapterModulePath = options.adapterModulePath ?? "../src/lib/novel/kb-routing-pure.ts"
   try {
-    const mod = await import("../src/lib/novel/search-adapter.ts")
-    return { available: typeof mod.retrieveDualTrack === "function", reason: null, retrieve: mod.retrieveDualTrack }
+    if (!existsSync(kbViewPath)) {
+      return { available: false, reason: `kb-view file missing: ${kbViewPath}`, mode: "unavailable", retrieve: null }
+    }
+    const kbRoutingView = JSON.parse(readFileSync(kbViewPath, "utf8"))
+    const mod = await import(adapterModulePath)
+    if (typeof mod.retrieveKbReferences !== "function") {
+      return { available: false, reason: "retrieveKbReferences export missing", mode: "unavailable", retrieve: null }
+    }
+    return {
+      available: true,
+      reason: null,
+      mode: "kb-routing-pure",
+      retrieve: (req) =>
+        mod.retrieveKbReferences(kbRoutingView, {
+          query: req.query,
+          intent: req.intent,
+          referenceBudget: req.referenceBudget,
+        }),
+    }
   } catch (error) {
-    return { available: false, reason: error instanceof Error ? error.message : String(error), retrieve: null }
+    return {
+      available: false,
+      reason: error instanceof Error ? error.message : String(error),
+      mode: "unavailable",
+      retrieve: null,
+    }
   }
 }
 
@@ -184,7 +231,7 @@ async function probeRetrievalAdapter() {
  * 采集。本脚本如实记 pending（不伪造双臂数据）：adapter 可用时驱动单臂试采并标注
  * store-unavailable-in-node；不可用时逐例记 retrieval_adapter_unavailable。
  */
-function makeShadowProbe(adapter) {
+export function makeShadowProbe(adapter) {
   return {
     async runOne(seedCase) {
       if (!adapter.available || !adapter.retrieve) {
@@ -197,7 +244,7 @@ function makeShadowProbe(adapter) {
           chapterNumber: undefined,
           intent: seedCase.intent,
         })
-        return { status: "retrieved", result: res, note: "store-unavailable-in-node: 三 flag 进程内不可翻转，双臂对照待 Tauri 影子期" }
+        return { status: "retrieved", result: res, note: "store-unavailable-in-node: Channel-B 纯函数实跑；三 flag 双臂对照待 Tauri 影子期" }
       } catch (e) {
         return { status: "retrieval_error", detail: e instanceof Error ? e.message : String(e) }
       }
@@ -207,33 +254,59 @@ function makeShadowProbe(adapter) {
 
 /**
  * 逐例三重判据采集（离线可重跑；任一判据不可采集 → null，绝不伪造，E-06 共识 C-7）。
- * 仅统计真实检索完成的用例（retrievalStatus=retrieved）；canon 回放断言引擎待接 → 恒 null。
+ * 仅统计实际给出 boolean 判定的用例；Channel-A 不可用时保持 null → BLOCKED(metric-unavailable)。
  */
-function criteriaFromPerCase(perCase) {
+export function criteriaFromPerCase(perCase) {
   const retrieved = perCase.filter((c) => c.retrievalStatus === "retrieved")
-  const recallRetrieved = retrieved.filter((c) => c.category === "obligation_recall")
+  const recallMeasured = retrieved.filter(
+    (c) => c.category === "obligation_recall" && typeof c.obligationCovered === "boolean",
+  )
   const cov =
-    recallRetrieved.length > 0
-      ? recallRetrieved.filter((c) => c.obligationCovered === true).length / recallRetrieved.length
+    recallMeasured.length > 0
+      ? recallMeasured.filter((c) => c.obligationCovered === true).length / recallMeasured.length
       : null
   return computeTripleCriteria({ canonViolationRate: null, obligationCoverage: cov, atmosphereScore: null })
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2))
+/** `--verify-adapter` 模式严格退出的唯一判定口径。 */
+export function evaluateVerifyAdapterContract({
+  seedStatus,
+  adapterAvailable,
+  retrievalErrorCount,
+  retrievedCount,
+  expectedCaseCount,
+  verdict,
+}) {
+  const failures = []
+  if (seedStatus !== "ready") failures.push(`seedSet.status=${seedStatus}`)
+  if (adapterAvailable !== true) failures.push(`adapter.available=${String(adapterAvailable)}`)
+  if (retrievalErrorCount > 0) failures.push(`retrievalErrorCount=${retrievalErrorCount}`)
+  if (retrievedCount !== expectedCaseCount) {
+    failures.push(`retrievedCount=${retrievedCount}/${expectedCaseCount}`)
+  }
+  if (verdict?.verdict === "FAIL") {
+    failures.push(`verdict=FAIL(${verdict.reason ?? ""})`)
+  }
+  return { ok: failures.length === 0, failures }
+}
+
+export async function runEvalGovGate(argv = [], overrides = {}) {
+  const args = parseArgs(argv)
   if (args.help) {
     process.stdout.write(usage() + "\n")
-    return args.badArg ? 2 : 0
+    return { exitCode: args.badArg ? 2 : 0 }
   }
 
   const seedLines = readSeedLines(args.seed)
   // status ∈ {missing, insufficient, ready}；schema 违反 → loadGovSeedSet 抛错（exit 2）
   const seedSet = loadGovSeedSet(seedLines)
 
-  const adapter = await probeRetrievalAdapter()
-  const shadow = makeShadowProbe(adapter)
+  const adapter = overrides.adapter ?? (await probeRetrievalAdapter({ kbViewPath: args.kbView }))
+  const shadow = overrides.shadow ?? makeShadowProbe(adapter)
 
   const perCase = []
+  let retrievedCount = 0
+  let retrievalErrorCount = 0
   for (const c of seedSet.cases) {
     const probe = await shadow.runOne(c)
     const retrievalStatus =
@@ -242,6 +315,8 @@ async function main() {
         : probe.status === "retrieval_adapter_unavailable"
           ? "retrieval_adapter_unavailable"
           : probe.status
+    if (retrievalStatus === "retrieved") retrievedCount += 1
+    if (retrievalStatus === "retrieval_error") retrievalErrorCount += 1
     perCase.push({ caseId: c.caseId, category: c.category, intent: c.intent, retrievalStatus })
   }
 
@@ -282,13 +357,23 @@ async function main() {
   mkdirSync(args.reportDir, { recursive: true })
   const stamp = new Date().toISOString().slice(0, 10).replace(/-/g, "")
   const reportPath = join(args.reportDir, `report-${stamp}.md`)
+  const adapterVerification = evaluateVerifyAdapterContract({
+    seedStatus: seedSet.status,
+    adapterAvailable: adapter.available,
+    retrievalErrorCount,
+    retrievedCount,
+    expectedCaseCount: seedSet.cases.length,
+    verdict,
+  })
+
   const header = [
     `# eval-gov-gate 评测报告（种子 ${args.seed}）`,
     "",
     `- generated_at: ${new Date().toISOString()}`,
     `- seed_case_count: ${seedSet.cases.length}（110 底线 = 60/30/20+六陷阱各≥2；未达即 BLOCKED 不伪造就绪）`,
     `- scale_violations: ${seedSet.scaleViolations.map((v) => `${v.category}=${v.actual}/${v.expected}${v.detail ? `(${v.detail})` : ""}`).join("; ") || "无"}`,
-    `- retrieval_adapter_available: ${adapter.available}（不可用时逐例记 retrieval_adapter_unavailable，绝不静默合成）`,
+    `- retrieval_adapter_available: ${adapter.available}${adapter.reason ? ` (${adapter.reason})` : ""}（mode=${adapter.mode ?? "unknown"}，retrieved=${retrievedCount}/${seedSet.cases.length}，errors=${retrievalErrorCount}）`,
+    `- verify_adapter_mode: ${args.verifyAdapter}（contract_ok=${adapterVerification.ok}${adapterVerification.failures.length > 0 ? `，failures=${adapterVerification.failures.join("; ")}` : ""}）`,
     `- ${shadowNote}`,
     `- trap_interception 注记: -1 = 种子未就绪或检索 adapter 不可用，逐例未采集，非拦截失败`,
     `- pending_after_IMP06_07_08: 种子 110 例齐备依赖 IMP-06（trust 接线）/IMP-07（intent 路由）/IMP-08（kb-view 就位）后补齐`,
@@ -326,6 +411,15 @@ async function main() {
       shadowArms.state === "collected"
         ? { baseline: shadowArms.perArm.baseline.length, experiment: shadowArms.perArm.experiment.length }
         : { baseline: seedSet.cases.length, experiment: seedSet.cases.length },
+    adapterVerification: {
+      verifyAdapter: args.verifyAdapter,
+      adapterAvailable: adapter.available,
+      retrievedCount,
+      expectedCount: seedSet.cases.length,
+      retrievalErrorCount,
+      ok: adapterVerification.ok,
+      failures: adapterVerification.failures,
+    },
   }
   writeFileSync(judgmentPath, JSON.stringify(judgment, null, 2) + "\n", "utf8")
 
@@ -334,15 +428,38 @@ async function main() {
   process.stdout.write(`[eval-gov-gate] 报告已写入: ${reportPath}\n`)
   process.stdout.write(`[eval-gov-gate] 判据包已写入: ${judgmentPath}\n`)
 
-  // EXIT 语义：BLOCKED（未就绪）→ 0；ready 且 FAIL → 1；ready 且 PASS → 0
-  if (verdict.verdict === "FAIL") return 1
-  return 0
+  // EXIT 语义：
+  // - `--verify-adapter`：seed 未 ready / adapter 不可用 / 检索报错 / 覆盖数不全 / verdict FAIL → 1
+  // - 常规冷启动：BLOCKED（未就绪 / metric-unavailable）→ 0；ready 且 FAIL → 1；ready 且 PASS → 0
+  let exitCode = 0
+  if (args.verifyAdapter) {
+    exitCode = adapterVerification.ok ? 0 : 1
+    if (exitCode !== 0) {
+      process.stderr.write(`[eval-gov-gate] --verify-adapter 失败: ${adapterVerification.failures.join("; ")}\n`)
+    }
+  } else if (verdict.verdict === "FAIL") {
+    exitCode = 1
+  }
+
+  return {
+    exitCode,
+    seedSet,
+    adapter,
+    retrievedCount,
+    retrievalErrorCount,
+    verdict,
+    adapterVerification,
+    reportPath,
+    judgmentPath,
+  }
 }
 
-main()
-  .then((code) => process.exit(code))
-  .catch((error) => {
-    // schema 违反 / IO 错误 → exit 2 fail-fast（区分于评测 FAIL 的 1 与未就绪 BLOCKED 的 0）
-    process.stderr.write(`[eval-gov-gate] ERROR: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
-    process.exit(2)
-  })
+if (isDirectCliInvocation()) {
+  runEvalGovGate(process.argv.slice(2))
+    .then(({ exitCode }) => process.exit(exitCode))
+    .catch((error) => {
+      // schema 违反 / IO 错误 → exit 2 fail-fast（区分于评测 FAIL 的 1 与未就绪 BLOCKED 的 0）
+      process.stderr.write(`[eval-gov-gate] ERROR: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`)
+      process.exit(2)
+    })
+}

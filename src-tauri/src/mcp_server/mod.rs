@@ -19,11 +19,13 @@
 //! 两者用途不同，不能互相替代，也不共用端口。
 
 pub mod auth;
+pub mod project_lifecycle_tools;
 pub mod protocol;
 pub mod registry;
 pub mod session;
 pub mod state_bridge;
 pub mod tools;
+pub mod trusted_workspaces;
 pub mod writes;
 
 pub use session::ToolProfile;
@@ -149,6 +151,8 @@ pub struct ServerState {
     pub ctx: Arc<ToolContext>,
     /// 活跃会话表（设置页的「已连接会话」与可掐断依据）。
     pub sessions: Arc<session::SessionRegistry>,
+    /// 受信任工作区根目录白名单存储（持久化于应用数据目录，供 MCP project 工具鉴界）。
+    pub trusted_workspaces: Arc<trusted_workspaces::TrustedWorkspacesStore>,
     /// 服务端授予的权限域。新会话在 `initialize` 时继承它，之后不随服务端变化。
     pub granted_scope: session::SessionScope,
     revoked: std::sync::atomic::AtomicBool,
@@ -237,12 +241,23 @@ pub async fn dispatch_as(
     dispatch_as_with_profile(state, req, caller, session::ToolProfile::FullLegacy).await
 }
 
-/// 按调用方 `(SessionScope, ToolProfile)` 分发。
+/// 按调用方 `(SessionScope, ToolProfile)` 分发（保留测试兼容签名的无会话重载）。
 pub async fn dispatch_as_with_profile(
     state: &ServerState,
     req: &JsonRpcRequest,
     caller: session::SessionScope,
     profile: session::ToolProfile,
+) -> Option<Value> {
+    dispatch_as_with_session(state, req, caller, profile, None).await
+}
+
+/// 按调用方 `(SessionScope, ToolProfile, session_id)` 分发请求并把请求级会话/白名单上下文透传给工具。
+pub async fn dispatch_as_with_session(
+    state: &ServerState,
+    req: &JsonRpcRequest,
+    caller: session::SessionScope,
+    profile: session::ToolProfile,
+    session_id: Option<&str>,
 ) -> Option<Value> {
     if req.is_notification() {
         // 通知一律不回响应；`notifications/initialized` 就是唯一会来的那种。
@@ -262,7 +277,7 @@ pub async fn dispatch_as_with_profile(
         "ping" => Some(ok_response(id, json!({}))),
         "tools/list" => Some(ok_response(id, state.registry.list_for(caller, profile))),
         "tools/call" => {
-            Some(handle_tools_call(state, id, req.params.as_ref(), caller, profile).await)
+            Some(handle_tools_call(state, id, req.params.as_ref(), caller, profile, session_id).await)
         }
         other => Some(error_response(
             Some(id),
@@ -283,6 +298,7 @@ async fn handle_tools_call(
     params: Option<&Value>,
     caller: session::SessionScope,
     profile: session::ToolProfile,
+    session_id: Option<&str>,
 ) -> Value {
     let Some(params) = params else {
         return error_response(Some(id), INVALID_REQUEST, "tools/call requires params");
@@ -325,9 +341,15 @@ async fn handle_tools_call(
         );
     }
 
-    // 单个调用走请求局部上下文：把这一次的 caller + profile 带进工具，共享 `state.ctx`
-    // 本身不被改写（它会被后续请求复用，写进去等于把授权串给别的会话）。
-    let ctx = state.ctx.for_caller_with_profile(caller, profile);
+    // 单个调用走请求局部上下文：把这一次的 caller + profile + 会话 id 与工作区白名单带进工具，
+    // 共享 `state.ctx` 本身不被改写（它会被后续请求复用，写进去等于把授权或会话绑定串给别的会话）。
+    let ctx = state.ctx.for_caller_with_request_context(
+        caller,
+        profile,
+        session_id.map(str::to_string),
+        Some(Arc::clone(&state.sessions)),
+        Some(Arc::clone(&state.trusted_workspaces)),
+    );
     match state.registry.call(&ctx, name, args).await {
         None => error_response(Some(id), METHOD_NOT_FOUND, &format!("unknown tool: {name}")),
         Some(Ok(value)) => ok_response(id, tool_result(&value)),
@@ -657,86 +679,104 @@ async fn handle_mcp(
     }
 
     // 会话：`initialize` 新建（并用 Mcp-Session-Id 头下发，同时冻结 ToolProfile），
-    // 其余请求按头更新活跃时间并核验冻结 Profile（禁止中途切换/提权）。
-    // P0 不靠会话做鉴权——鉴权是 bearer token 的事，两者不混。
-    // 调用方权限域：`initialize` 时按服务端授予值新建会话；其余请求按会话 id 查表，
-    // 未知/缺失 id 一律降到最小权限 `Read`（不隐式创建、不默认放行）。
-    let (session_id, caller_scope, caller_profile) = if req.method == "initialize" {
-        let client_info = req.params.as_ref().and_then(|p| p.get("clientInfo"));
-        let client_name = sanitize_client_info_field(
-            client_info
-                .and_then(|ci| ci.get("name"))
-                .and_then(|v| v.as_str()),
-            MAX_CLIENT_INFO_NAME_CHARS,
-        );
-        let client_version = sanitize_client_info_field(
-            client_info
-                .and_then(|ci| ci.get("version"))
-                .and_then(|v| v.as_str()),
-            MAX_CLIENT_INFO_VERSION_CHARS,
-        );
-        let frozen_profile = requested_profile.unwrap_or(session::ToolProfile::FullLegacy);
-        (
-            Some(state.sessions.create_with_client_and_profile(
+    // 其余请求必须携带有效 `Mcp-Session-Id` 头（SEC-1 fail-closed）：
+    // - 缺失 / 空白 / 非 UTF-8 一律 401 Unauthorized；
+    // - 未知 / 已过期 / 已吊销一律 404 Not Found（严禁降级到 Read 或隐式建会话）。
+    let (issued_session_id, active_session_id, caller_scope, caller_profile) =
+        if req.method == "initialize" {
+            let client_info = req.params.as_ref().and_then(|p| p.get("clientInfo"));
+            let client_name = sanitize_client_info_field(
+                client_info
+                    .and_then(|ci| ci.get("name"))
+                    .and_then(|v| v.as_str()),
+                MAX_CLIENT_INFO_NAME_CHARS,
+            );
+            let client_version = sanitize_client_info_field(
+                client_info
+                    .and_then(|ci| ci.get("version"))
+                    .and_then(|v| v.as_str()),
+                MAX_CLIENT_INFO_VERSION_CHARS,
+            );
+            let frozen_profile = requested_profile.unwrap_or(session::ToolProfile::FullLegacy);
+            let new_session_id = state.sessions.create_with_client_and_profile(
                 state.granted_scope,
                 client_name,
                 client_version,
                 frozen_profile,
-            )),
-            state.granted_scope,
-            frozen_profile,
-        )
-    } else {
-        let sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
-        let (scope, profile) = match sid {
-            Some(id) => {
-                // 先驱逐过期会话，避免陈旧冻结 profile 被命中；且把 `touch(id)` 放在
-                // profile 校验通过之后，防止被 400 拒绝的提权尝试刷新活跃时间或计数。
-                state.sessions.evict_expired();
-                if let Some(frozen) = state.sessions.profile_of(id) {
-                    if let Some(req_prof) = requested_profile {
-                        if req_prof != frozen {
-                            return (
-                                StatusCode::BAD_REQUEST,
-                                axum::Json(json!({
-                                    "error": format!(
-                                        "MCP tool profile is frozen for this session: requested `{}` does not match session profile `{}`",
-                                        req_prof.as_str(),
-                                        frozen.as_str()
-                                    )
-                                })),
-                            )
-                                .into_response();
-                        }
-                    }
-                    state.sessions.touch(id);
-                    // 必须走 `effective_scope`（scope 叠加逐会话 full/auto 授权）。
-                    let scope = state
-                        .sessions
-                        .effective_scope(id)
-                        .unwrap_or(session::SessionScope::Read);
-                    (scope, frozen)
-                } else {
-                    (
-                        session::SessionScope::Read,
-                        requested_profile.unwrap_or(session::ToolProfile::FullLegacy),
-                    )
-                }
+            );
+            (
+                Some(new_session_id.clone()),
+                Some(new_session_id),
+                state.granted_scope,
+                frozen_profile,
+            )
+        } else {
+        let raw_sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
+        let id = match raw_sid.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => id,
+            None => {
+                return (
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({
+                        "error": "missing Mcp-Session-Id header; call initialize first"
+                    })),
+                )
+                    .into_response();
             }
-            None => (
-                session::SessionScope::Read,
-                requested_profile.unwrap_or(session::ToolProfile::FullLegacy),
-            ),
         };
-        (None, scope, profile)
-    };
+        // 先驱逐过期会话，避免陈旧冻结 profile 被命中；且把 `touch(id)` 放在
+        // profile 校验通过之后，防止被 400 拒绝的提权尝试刷新活跃时间或计数。
+        state.sessions.evict_expired();
+        let Some(frozen) = state.sessions.profile_of(id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({
+                    "error": "unknown or expired Mcp-Session-Id; call initialize again"
+                })),
+            )
+                .into_response();
+        };
+        if let Some(req_prof) = requested_profile {
+            if req_prof != frozen {
+                return (
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({
+                        "error": format!(
+                            "MCP tool profile is frozen for this session: requested `{}` does not match session profile `{}`",
+                            req_prof.as_str(),
+                            frozen.as_str()
+                        )
+                    })),
+                )
+                    .into_response();
+            }
+        }
+        state.sessions.touch(id);
+        let Some(scope) = state.sessions.effective_scope(id) else {
+            return (
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({
+                    "error": "unknown or expired Mcp-Session-Id; call initialize again"
+                })),
+            )
+                .into_response();
+        };
+            (None, Some(id.to_string()), scope, frozen)
+        };
 
-    let mut resp = match dispatch_as_with_profile(&state, &req, caller_scope, caller_profile).await
+    let mut resp = match dispatch_as_with_session(
+        &state,
+        &req,
+        caller_scope,
+        caller_profile,
+        active_session_id.as_deref(),
+    )
+    .await
     {
         None => StatusCode::ACCEPTED.into_response(),
         Some(value) => (StatusCode::OK, axum::Json(value)).into_response(),
     };
-    if let Some(sid) = session_id {
+    if let Some(sid) = issued_session_id {
         if let Ok(value) = axum::http::HeaderValue::from_str(&sid) {
             resp.headers_mut()
                 .insert(axum::http::HeaderName::from_static("mcp-session-id"), value);
@@ -829,10 +869,12 @@ async fn serve(state: ServerState, port: u16) -> Result<RunningServer, String> {
 pub async fn start(
     app: tauri::AppHandle,
     bridge: state_bridge::StateBridgeState,
+    trusted_workspaces: Arc<trusted_workspaces::TrustedWorkspacesStore>,
     port: u16,
     token: String,
     granted_scope: session::SessionScope,
 ) -> Result<RunningServer, String> {
+    let sessions = Arc::new(session::SessionRegistry::new());
     let state = ServerState {
         token,
         port,
@@ -842,16 +884,51 @@ pub async fn start(
             bridge,
             port,
             // 共享上下文的基线是「无调用方」= 最小权限 + FullLegacy。每次请求由
-            // `handle_tools_call` 用 `for_caller_with_profile` 派生局部副本。
+            // `handle_tools_call` 用 `for_caller_with_request_context` 派生局部副本。
             caller_scope: session::SessionScope::Read,
             caller_profile: session::ToolProfile::FullLegacy,
+            session_id: None,
+            sessions: Some(Arc::clone(&sessions)),
+            trusted_workspaces: Some(Arc::clone(&trusted_workspaces)),
         }),
-        sessions: Arc::new(session::SessionRegistry::new()),
+        sessions,
+        trusted_workspaces,
         granted_scope,
         revoked: std::sync::atomic::AtomicBool::new(false),
         rate_limiter: Mutex::new(RateLimiter::default_policy()),
     };
     serve(state, port).await
+}
+
+/// 仅供集成测试的无头回环启动入口（不暴露任何明文 token IPC）。
+#[doc(hidden)]
+pub async fn start_headless_for_test(
+    token: String,
+    granted_scope: session::SessionScope,
+) -> Result<RunningServer, String> {
+    let sessions = Arc::new(session::SessionRegistry::new());
+    let trusted_workspaces = Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory());
+    let state = ServerState {
+        token,
+        port: 0,
+        registry: Arc::new(tools::build_registry()),
+        ctx: Arc::new(ToolContext {
+            app: None,
+            bridge: state_bridge::StateBridgeState::new(),
+            port: 0,
+            caller_scope: session::SessionScope::Read,
+            caller_profile: session::ToolProfile::FullLegacy,
+            session_id: None,
+            sessions: Some(Arc::clone(&sessions)),
+            trusted_workspaces: Some(Arc::clone(&trusted_workspaces)),
+        }),
+        sessions,
+        trusted_workspaces,
+        granted_scope,
+        revoked: std::sync::atomic::AtomicBool::new(false),
+        rate_limiter: Mutex::new(RateLimiter::default_policy()),
+    };
+    serve(state, 0).await
 }
 
 /// 注册表里是否有**名字像写**的工具（安全断言用）。
@@ -1021,6 +1098,7 @@ pub async fn mcp_server_start(
     app: tauri::AppHandle,
     handle: tauri::State<'_, McpServerHandle>,
     bridge: tauri::State<'_, state_bridge::StateBridgeState>,
+    trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
     scope: Option<String>,
 ) -> Result<u16, String> {
     // 缺省 = 只读：不传 scope 的老调用方（含测试）不会因为这次改动凭空拿到写权限。
@@ -1055,8 +1133,16 @@ pub async fn mcp_server_start(
     }
 
     let token = auth::ensure_token()?;
-    // `StateBridgeState` 内部持 `Arc`，克隆即共享同一张待决表。
-    let server = start(app, bridge.inner().clone(), DEFAULT_PORT, token, granted).await?;
+    // `StateBridgeState` 与 `TrustedWorkspacesStore` 均持共享引用，克隆即共享同一实例。
+    let server = start(
+        app,
+        bridge.inner().clone(),
+        trusted_workspaces.inner().clone(),
+        DEFAULT_PORT,
+        token,
+        granted,
+    )
+    .await?;
     let port = server.port;
     handle.replace(Some(server));
     log::info!("[mcp_server] listening on 127.0.0.1:{port} (scope={granted:?})");
@@ -1180,35 +1266,312 @@ pub async fn mcp_server_status(
     })
 }
 
-/// 读取当前 bearer token（设置页默认掩码展示，点「显示」才用这个）。
-#[tauri::command]
-pub async fn mcp_server_token() -> Result<String, String> {
-    auth::ensure_token()
+/// 非明文 Bearer Token 脱敏状态（P0-7：绝不向 WebView 返回完整明文 token）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpTokenStatus {
+    pub configured: bool,
+    pub prefix: String,
+    pub masked_preview: String,
+    pub fingerprint: String,
+    pub length: usize,
 }
 
-/// 轮换 bearer token；若服务端在运行，则用新 token 重启，旧 token 立即失效。
+/// 服务端直写 Antigravity `mcp_config.json` 的结果摘要（不含明文 token）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityMcpConfigWriteResult {
+    pub config_path: String,
+    pub server_name: String,
+    pub endpoint: String,
+    pub profile: String,
+    pub token_status: McpTokenStatus,
+}
+
+/// 从可选 Bearer Token 构建非明文脱敏状态；短于 8 字符时隐藏前缀以防完整泄露。
+pub fn build_token_status(token: Option<&str>) -> McpTokenStatus {
+    let trimmed = token.map(str::trim).filter(|t| !t.is_empty());
+    let Some(tok) = trimmed else {
+        return McpTokenStatus {
+            configured: false,
+            prefix: String::new(),
+            masked_preview: String::new(),
+            fingerprint: String::new(),
+            length: 0,
+        };
+    };
+    let len = tok.chars().count();
+    let prefix: String = if len >= 8 {
+        tok.chars().take(4).collect()
+    } else {
+        String::new()
+    };
+    let masked_preview = if prefix.is_empty() {
+        "••••••••".to_string()
+    } else {
+        format!("{prefix}••••••••")
+    };
+    let full_hash = writes::sha256_hex(tok.as_bytes());
+    let fingerprint: String = full_hash.chars().take(8).collect();
+    McpTokenStatus {
+        configured: true,
+        prefix,
+        masked_preview,
+        fingerprint,
+        length: len,
+    }
+}
+
+/// 同步读取 OS Vault 中 MCP Bearer Token 的非明文脱敏状态。
+pub fn token_status_sync() -> Result<McpTokenStatus, String> {
+    let existing = auth::read_token_locked()?;
+    Ok(build_token_status(existing.as_deref()))
+}
+
+/// 查询当前 Bearer Token 脱敏状态（仅返回配置态、前缀/掩码与短指纹，绝不返回明文）。
+#[tauri::command]
+pub async fn mcp_server_token_status() -> Result<McpTokenStatus, String> {
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::panic_guard::run_guarded("mcp_server_token_status", token_status_sync)
+    })
+    .await
+    .map_err(|e| format!("mcp_server_token_status blocking task join error: {e}"))?
+}
+
+/// 原子更新 Antigravity `mcp_config.json`（保留其余 top-level 键与其它 `mcpServers` 条目）。
+pub fn write_antigravity_mcp_config_to_path(
+    home_root: &std::path::Path,
+    config_path: &std::path::Path,
+    port: u16,
+    profile: session::ToolProfile,
+    token: &str,
+) -> Result<AntigravityMcpConfigWriteResult, String> {
+    let trimmed_token = token.trim();
+    if trimmed_token.is_empty() {
+        return Err("MCP bearer token is empty; refusing to write Antigravity config".to_string());
+    }
+    let endpoint = match profile {
+        session::ToolProfile::FullLegacy => format!("http://127.0.0.1:{port}/mcp"),
+        _ => format!("http://127.0.0.1:{port}/mcp?profile={}", profile.as_str()),
+    };
+
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, config_path)?;
+    if let Some(parent) = config_path.parent() {
+        crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, parent)?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "Failed to create Antigravity config directory '{}': {e}",
+                parent.display()
+            )
+        })?;
+    }
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, config_path)?;
+
+    let mut root_doc: Value = match std::fs::symlink_metadata(config_path) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "Symlink or reparse point rejected: {}",
+                    config_path.display()
+                ));
+            }
+            if !meta.is_file() {
+                return Err(format!(
+                    "Expected regular file at '{}', refusing to overwrite",
+                    config_path.display()
+                ));
+            }
+            let raw = std::fs::read_to_string(config_path).map_err(|e| {
+                format!(
+                    "Failed to read existing Antigravity mcp_config.json '{}': {e}",
+                    config_path.display()
+                )
+            })?;
+            if raw.trim().is_empty() {
+                json!({})
+            } else {
+                serde_json::from_str(&raw).map_err(|e| {
+                    format!(
+                        "Existing Antigravity mcp_config.json '{}' is malformed JSON (refusing to overwrite): {e}",
+                        config_path.display()
+                    )
+                })?
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
+        Err(e) => {
+            return Err(format!(
+                "Failed to inspect Antigravity mcp_config.json '{}': {e}",
+                config_path.display()
+            ));
+        }
+    };
+
+    let root_obj = root_doc.as_object_mut().ok_or_else(|| {
+        format!(
+            "Existing Antigravity mcp_config.json '{}' root must be a JSON object (refusing to overwrite)",
+            config_path.display()
+        )
+    })?;
+    let servers_val = root_obj
+        .entry("mcpServers".to_string())
+        .or_insert_with(|| json!({}));
+    let servers_obj = servers_val.as_object_mut().ok_or_else(|| {
+        format!(
+            "Existing Antigravity mcp_config.json '{}' `mcpServers` field must be a JSON object (refusing to overwrite)",
+            config_path.display()
+        )
+    })?;
+    servers_obj.insert(
+        "niko-buddy".to_string(),
+        json!({
+            "serverUrl": endpoint,
+            "headers": {
+                "Authorization": format!("Bearer {trimmed_token}"),
+            },
+            "timeoutSeconds": 600,
+        }),
+    );
+
+    let mut serialized = serde_json::to_string_pretty(&root_doc)
+        .map_err(|e| format!("Failed to serialize Antigravity mcp_config.json: {e}"))?;
+    serialized.push('\n');
+    crate::commands::fs::write_atomic_physical_bytes(config_path, serialized.as_bytes())?;
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(config_path, std::fs::Permissions::from_mode(0o600)).map_err(
+            |e| format!("Failed to restrict permissions on '{}': {e}", config_path.display()),
+        )?;
+    }
+
+    let raw_display = config_path.to_string_lossy();
+    let clean_path = raw_display.strip_prefix(r"\\?\").unwrap_or(&raw_display).to_string();
+    Ok(AntigravityMcpConfigWriteResult {
+        config_path: clean_path,
+        server_name: "niko-buddy".to_string(),
+        endpoint,
+        profile: profile.as_str().to_string(),
+        token_status: build_token_status(Some(trimmed_token)),
+    })
+}
+
+async fn write_antigravity_config_with_handle<F>(
+    handle: &McpServerHandle,
+    profile: Option<String>,
+    writer: F,
+) -> Result<AntigravityMcpConfigWriteResult, String>
+where
+    F: FnOnce(u16, session::ToolProfile) -> Result<AntigravityMcpConfigWriteResult, String>
+        + Send
+        + 'static,
+{
+    let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => session::ToolProfile::FullLegacy,
+        Some(raw) => session::ToolProfile::parse(raw)
+            .ok_or_else(|| format!("Unknown MCP tool profile: {raw}"))?,
+    };
+    let _lifecycle = handle.lifecycle.lock().await;
+    let port = handle.port().unwrap_or(DEFAULT_PORT);
+    tauri::async_runtime::spawn_blocking(move || writer(port, parsed_profile))
+        .await
+        .map_err(|e| format!("mcp_server_write_antigravity_config blocking task join error: {e}"))?
+}
+
+/// 由后端从凭据库读取 Bearer Token 并直接写入 `~/.gemini/config/mcp_config.json`（不经 WebView）。
+#[tauri::command]
+pub async fn mcp_server_write_antigravity_config(
+    handle: tauri::State<'_, McpServerHandle>,
+    profile: Option<String>,
+) -> Result<AntigravityMcpConfigWriteResult, String> {
+    write_antigravity_config_with_handle(&handle, profile, |port, parsed_profile| {
+        crate::panic_guard::run_guarded("mcp_server_write_antigravity_config", || {
+            let home = crate::commands::local_cli_config::resolve_home_dir()
+                .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
+            let config_path = home.join(".gemini").join("config").join("mcp_config.json");
+            let token = auth::ensure_token()?;
+            write_antigravity_mcp_config_to_path(
+                &home,
+                &config_path,
+                port,
+                parsed_profile,
+                &token,
+            )
+        })
+    })
+    .await
+}
+
+/// 轮换 bearer token；若服务端在运行，则用新 token 重启，旧 token 立即失效（仅返回脱敏状态，不返回明文）。
 #[tauri::command]
 pub async fn mcp_server_rotate_token(
     app: tauri::AppHandle,
     handle: tauri::State<'_, McpServerHandle>,
     bridge: tauri::State<'_, state_bridge::StateBridgeState>,
-) -> Result<String, String> {
+    trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
+) -> Result<McpTokenStatus, String> {
     let _lifecycle = handle.lifecycle.lock().await;
     let previous_scope = handle.scope();
     handle.replace(None);
     let token = auth::rotate_token()?;
+    let status = build_token_status(Some(&token));
     if let Some(granted) = previous_scope {
         let server = start(
             app,
             bridge.inner().clone(),
+            trusted_workspaces.inner().clone(),
             DEFAULT_PORT,
-            token.clone(),
+            token,
             granted,
         )
         .await?;
         handle.replace(Some(server));
     }
-    Ok(token)
+    Ok(status)
+}
+
+/// 查询已注册的受信任工作区根目录列表（MCP `project.{create,open,switch}` 白名单）。
+#[tauri::command]
+pub async fn trusted_workspace_roots_get(
+    store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
+) -> Result<Vec<String>, String> {
+    let store = Arc::clone(store.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::panic_guard::run_guarded("trusted_workspace_roots_get", || Ok(store.get_roots()))
+    })
+    .await
+    .map_err(|e| format!("trusted_workspace_roots_get blocking task join error: {e}"))?
+}
+
+/// 校验、规范化并新增受信任工作区根目录（拒绝盘符根、相对路径、`..` 与符号链接/重解析点）。
+#[tauri::command]
+pub async fn trusted_workspace_roots_add(
+    store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
+    path: String,
+) -> Result<Vec<String>, String> {
+    let store = Arc::clone(store.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::panic_guard::run_guarded("trusted_workspace_roots_add", || store.add_root(&path))
+    })
+    .await
+    .map_err(|e| format!("trusted_workspace_roots_add blocking task join error: {e}"))?
+}
+
+/// 按规范化路径移除受信任工作区根目录并持久化更新后的白名单。
+#[tauri::command]
+pub async fn trusted_workspace_roots_remove(
+    store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
+    path: String,
+) -> Result<Vec<String>, String> {
+    let store = Arc::clone(store.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::panic_guard::run_guarded("trusted_workspace_roots_remove", || {
+            store.remove_root(&path)
+        })
+    })
+    .await
+    .map_err(|e| format!("trusted_workspace_roots_remove blocking task join error: {e}"))?
 }
 
 #[cfg(test)]
@@ -1222,6 +1585,7 @@ mod tests {
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
             sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: Mutex::new(RateLimiter::default_policy()),
@@ -1456,6 +1820,7 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
         ] {
             assert!(
                 write_like.contains(&new_write),
@@ -1467,6 +1832,8 @@ mod tests {
             "skills.get",
             "canon.facts_known_by",
             "canon.episodes",
+            "deduction.list",
+            "deduction.read",
         ] {
             assert!(
                 !write_like.contains(&new_read),
@@ -1478,9 +1845,30 @@ mod tests {
                 "{new_read} 必须严格声明 Read scope"
             );
         }
+        assert!(
+            write_like.contains(&"project.create"),
+            "WRITE_HINTS 必须命中 project.create，实际: {write_like:?}"
+        );
+        for open_or_switch in ["project.open", "project.switch"] {
+            assert!(
+                !write_like.contains(&open_or_switch),
+                "WRITE_HINTS 不得误把 {open_or_switch} 归为 write_like"
+            );
+        }
         let privileged = reg.privileged_tools();
         for name in &write_like {
             assert!(privileged.contains(name), "{name} 名字像写却没声明权限");
+        }
+        for project_lifecycle in ["project.create", "project.open", "project.switch"] {
+            assert_eq!(
+                reg.required_scope(project_lifecycle),
+                Some(session::SessionScope::Project),
+                "{project_lifecycle} 必须严格声明 Project scope"
+            );
+            assert!(
+                privileged.contains(&project_lifecycle),
+                "{project_lifecycle} 必须列入 privileged_tools"
+            );
         }
     }
 
@@ -1530,7 +1918,7 @@ mod tests {
     /// P2：五个项目动作工具在 Read / Settings 下必须全部被拒。
     #[tokio::test]
     async fn project_tools_are_rejected_below_project_scope() {
-        let project_tools: [(&str, Value); 4] = [
+        let project_tools: [(&str, Value); 7] = [
             ("pipeline.run_chapter", json!({"userRequest": "写一章"})),
             ("pipeline.status", json!({"taskId": "ptask_x"})),
             ("gate.run", json!({"taskId": "ptask_x"})),
@@ -1538,6 +1926,12 @@ mod tests {
                 "chapter.write",
                 json!({"chapterName": "第一章", "content": "正文"}),
             ),
+            (
+                "project.create",
+                json!({"name": "book1", "parentDir": "C:/mock-ws"}),
+            ),
+            ("project.open", json!({"path": "C:/mock-ws/book1"})),
+            ("project.switch", json!({"path": "C:/mock-ws/book2"})),
         ];
         for caller in [session::SessionScope::Read, session::SessionScope::Settings] {
             for (name, args) in project_tools.clone() {
@@ -1798,6 +2192,7 @@ mod tests {
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
             sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: Mutex::new(RateLimiter::default_policy()),
@@ -1902,23 +2297,75 @@ mod tests {
         server.stop();
     }
 
-    /// 缺失 / 未知 session id 一律最小权限（不隐式创建、不默认放行）。
+    /// 缺失 / 空白 / 未知 / 已删除 session id 一律 fail-closed（401/404，不隐式创建、不降级放行）。
     #[tokio::test]
-    async fn http_app_status_missing_or_unknown_session_is_read_only() {
+    async fn http_non_initialize_missing_or_unknown_session_fails_closed() {
         let server = start_test_server().await;
+        let url = format!("http://127.0.0.1:{}/mcp", server.port);
+        let client = reqwest::Client::new();
 
-        let missing = http_app_status(&server, None).await;
-        assert_eq!(missing["readOnly"], json!(true), "{missing}");
-        assert_eq!(missing["scope"], json!("read"), "{missing}");
+        let body = json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "app.status", "arguments": {} }
+        })
+        .to_string();
 
-        let unknown = http_app_status(&server, Some("no-such-session")).await;
-        assert_eq!(unknown["readOnly"], json!(true), "{unknown}");
-        assert_eq!(unknown["scope"], json!("read"), "{unknown}");
+        let missing = client
+            .post(&url)
+            .bearer_auth("secret-token")
+            .body(body.clone())
+            .send()
+            .await
+            .expect("missing sid");
+        assert_eq!(missing.status(), 401, "missing Mcp-Session-Id must fail closed with 401");
+
+        let blank = client
+            .post(&url)
+            .bearer_auth("secret-token")
+            .header("mcp-session-id", "   ")
+            .body(body.clone())
+            .send()
+            .await
+            .expect("blank sid");
+        assert_eq!(blank.status(), 401, "blank Mcp-Session-Id must fail closed with 401");
+
+        let unknown = client
+            .post(&url)
+            .bearer_auth("secret-token")
+            .header("mcp-session-id", "no-such-session")
+            .body(body)
+            .send()
+            .await
+            .expect("unknown sid");
+        assert_eq!(unknown.status(), 404, "unknown Mcp-Session-Id must fail closed with 404");
         assert_eq!(
             server.state.sessions.len(),
             0,
             "未知 session id 不得被隐式创建"
         );
+
+        let sid = http_initialize(&server).await;
+        let del = client
+            .delete(&url)
+            .bearer_auth("secret-token")
+            .header("mcp-session-id", &sid)
+            .send()
+            .await
+            .expect("delete sid");
+        assert_eq!(del.status(), 204);
+
+        let reused = client
+            .post(&url)
+            .bearer_auth("secret-token")
+            .header("mcp-session-id", &sid)
+            .body(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#)
+            .send()
+            .await
+            .expect("reused deleted sid");
+        assert_eq!(reused.status(), 404, "deleted Mcp-Session-Id must return 404");
+        assert_eq!(server.state.sessions.len(), 0);
 
         server.stop();
     }
@@ -1955,10 +2402,12 @@ mod tests {
     #[tokio::test]
     async fn server_serves_tools_list_with_valid_token() {
         let server = start_test_server().await;
+        let sid = http_initialize(&server).await;
         let url = format!("http://127.0.0.1:{}/mcp", server.port);
         let resp = reqwest::Client::new()
             .post(&url)
             .bearer_auth("secret-token")
+            .header("mcp-session-id", &sid)
             .body(r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#)
             .send()
             .await
@@ -1973,9 +2422,22 @@ mod tests {
     async fn server_returns_202_for_notification() {
         let server = start_test_server().await;
         let url = format!("http://127.0.0.1:{}/mcp", server.port);
-        let resp = reqwest::Client::new()
+        let client = reqwest::Client::new();
+
+        let missing = client
             .post(&url)
             .bearer_auth("secret-token")
+            .body(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+            .send()
+            .await
+            .expect("notification without session");
+        assert_eq!(missing.status(), 401);
+
+        let sid = http_initialize(&server).await;
+        let resp = client
+            .post(&url)
+            .bearer_auth("secret-token")
+            .header("mcp-session-id", &sid)
             .body(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
             .send()
             .await
@@ -2095,7 +2557,8 @@ mod tests {
             );
         }
 
-        // 合法 Host 变体（含无端口与匹配端口的回环地址）带合法 token 必须放行 200。
+        // 合法 Host 变体（含无端口与匹配端口的回环地址）与已握手会话带合法 token 必须放行 200。
+        let sid = http_initialize(&server).await;
         for ok_host in [
             format!("127.0.0.1:{}", server.port),
             format!("localhost:{}", server.port),
@@ -2108,6 +2571,7 @@ mod tests {
             let resp = client
                 .post(&url)
                 .header(reqwest::header::HOST, &ok_host)
+                .header("mcp-session-id", &sid)
                 .bearer_auth("secret-token")
                 .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
                 .send()
@@ -2116,7 +2580,7 @@ mod tests {
             assert_eq!(resp.status(), 200, "合法 Host `{ok_host}` 应放行");
         }
 
-        // 合法 Origin（回环与 Tauri WebView 源）带合法 token 必须放行 200。
+        // 合法 Origin（回环与 Tauri WebView 源）与已握手会话带合法 token 必须放行 200。
         for ok_origin in [
             "http://127.0.0.1:1420",
             "http://localhost:2420",
@@ -2128,6 +2592,7 @@ mod tests {
             let resp = client
                 .post(&url)
                 .header(reqwest::header::ORIGIN, ok_origin)
+                .header("mcp-session-id", &sid)
                 .bearer_auth("secret-token")
                 .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
                 .send()
@@ -2223,16 +2688,19 @@ mod tests {
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
             sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: Mutex::new(RateLimiter::new(Duration::from_secs(60), 3)),
         };
         let tight_server = serve(tight_state, 0).await.expect("start tight server");
+        let tight_sid = tight_server.state.sessions.create(session::SessionScope::Read);
         let tight_url = format!("http://127.0.0.1:{}/mcp", tight_server.port);
         for _ in 0..3 {
             let resp = client
                 .post(&tight_url)
                 .bearer_auth("secret-token")
+                .header("mcp-session-id", &tight_sid)
                 .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
                 .send()
                 .await
@@ -2242,6 +2710,7 @@ mod tests {
         let limited = client
             .post(&tight_url)
             .bearer_auth("secret-token")
+            .header("mcp-session-id", &tight_sid)
             .body(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#)
             .send()
             .await
@@ -2442,6 +2911,7 @@ mod tests {
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
             sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Project,
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: Mutex::new(RateLimiter::default_policy()),
@@ -2500,6 +2970,7 @@ mod tests {
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
             sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: Mutex::new(RateLimiter::default_policy()),
@@ -2544,6 +3015,7 @@ mod tests {
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
             sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Read,
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: Mutex::new(RateLimiter::default_policy()),
@@ -2568,6 +3040,7 @@ mod tests {
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
             sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Project,
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: Mutex::new(RateLimiter::default_policy()),
@@ -2722,6 +3195,7 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
         ] {
             assert!(all_names.contains(&phase2_project));
             assert_eq!(
@@ -2857,6 +3331,7 @@ mod tests {
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
             sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Project,
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: Mutex::new(RateLimiter::default_policy()),
@@ -2990,6 +3465,7 @@ mod tests {
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
             sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Project,
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: Mutex::new(RateLimiter::default_policy()),
@@ -3043,7 +3519,7 @@ mod tests {
             Some(ToolProfile::WriterSub)
         );
 
-        // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 仅返回 36 工具。
+        // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 返回 41 工具（隐藏 `draft.record_review`）。
         let list_resp = client
             .post(&base_url)
             .bearer_auth("secret-token")
@@ -3060,18 +3536,23 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(list_names.len(), 36);
+        assert_eq!(list_names.len(), 41);
         assert!(list_names.contains(&"chapter.write"));
         assert!(list_names.contains(&"workflow.next"));
         assert!(list_names.contains(&"draft.patch"));
-        assert!(list_names.contains(&"draft.record_review"));
+        assert!(!list_names.contains(&"draft.record_review"));
         assert!(list_names.contains(&"draft.diff"));
         assert!(list_names.contains(&"audit.longform_health"));
+        assert!(list_names.contains(&"project.create"));
+        assert!(list_names.contains(&"project.open"));
+        assert!(list_names.contains(&"project.switch"));
         for new_read in [
             "skills.list",
             "skills.get",
             "canon.facts_known_by",
             "canon.episodes",
+            "deduction.list",
+            "deduction.read",
         ] {
             assert!(list_names.contains(&new_read));
         }
@@ -3082,6 +3563,7 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
         ] {
             assert!(list_names.contains(&planning_tool));
         }
@@ -3185,10 +3667,56 @@ mod tests {
             ])
         );
 
+        let writer_hidden_review = http_call_tool(
+            &client,
+            &base_url,
+            &sid,
+            "draft.record_review",
+            json!({}),
+        )
+        .await;
+        assert!(
+            writer_hidden_review["error"].is_null(),
+            "{writer_hidden_review}"
+        );
+        assert_eq!(writer_hidden_review["result"]["isError"], json!(true));
+        let writer_hidden_review_json: Value = serde_json::from_str(
+            writer_hidden_review["result"]["content"][0]["text"]
+                .as_str()
+                .expect("writer hidden review text"),
+        )
+        .expect("valid JSON");
+        assert_eq!(
+            writer_hidden_review_json["code"],
+            json!("TOOL_HIDDEN_BY_PROFILE")
+        );
+        assert_eq!(
+            writer_hidden_review_json["tool"],
+            json!("draft.record_review")
+        );
+        assert_eq!(
+            writer_hidden_review_json["activeProfile"],
+            json!("writer-sub")
+        );
+        assert_eq!(
+            writer_hidden_review_json["replacementTools"],
+            json!(["gate.check_mechanical", "draft.read", "draft.list"])
+        );
+        for repl in writer_hidden_review_json["replacementTools"]
+            .as_array()
+            .expect("replacementTools array")
+        {
+            let name = repl.as_str().expect("replacement tool name");
+            assert!(
+                list_names.contains(&name),
+                "writer-sub replacement tool `{name}` must remain visible in writer-sub"
+            );
+        }
+
         let unknown = http_call_tool(&client, &base_url, &sid, "nope.unknown", json!({})).await;
         assert_eq!(unknown["error"]["code"], json!(METHOD_NOT_FOUND));
 
-        // 6) `reviewer` 会话即便在 Project 服务端下也仅可见 25 个 Read 工具，且调写工具报 TOOL_HIDDEN_BY_PROFILE。
+        // 6) `reviewer` 会话在 Project 服务端下可见 28 个工具（27 只读 + draft.record_review），且调其余写工具报 TOOL_HIDDEN_BY_PROFILE。
         let rev_init = client
             .post(format!("{base_url}?profile=reviewer"))
             .bearer_auth("secret-token")
@@ -3220,7 +3748,7 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(rev_names.len(), 25);
+        assert_eq!(rev_names.len(), 28);
         assert!(rev_names.contains(&"workflow.next"));
         assert!(rev_names.contains(&"style.exemplars"));
         assert!(rev_names.contains(&"draft.diff"));
@@ -3230,22 +3758,27 @@ mod tests {
             "skills.get",
             "canon.facts_known_by",
             "canon.episodes",
+            "deduction.list",
+            "deduction.read",
         ] {
             assert!(rev_names.contains(&new_read));
         }
         assert!(!rev_names.contains(&"draft.patch"));
-        assert!(!rev_names.contains(&"draft.record_review"));
+        assert!(rev_names.contains(&"draft.record_review"));
 
         for hidden_in_reviewer in [
             "chapter.write",
             "draft.patch",
-            "draft.record_review",
             "director.upsert_world",
             "director.commit_phase",
             "rules.upsert_book_rules",
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
+            "project.create",
+            "project.open",
+            "project.switch",
         ] {
             assert!(!rev_names.contains(&hidden_in_reviewer));
             let rev_hidden =
@@ -3261,7 +3794,7 @@ mod tests {
             assert_eq!(rev_hidden_json["activeProfile"], json!("reviewer"));
         }
 
-        // 7) `architect` 会话可见 28 个工具，放行 audit.longform_health 及 4 项新只读工具，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
+        // 7) `architect` 会话可见 34 个工具，放行 audit.longform_health、6 项新只读工具、workflow.settle_arc 与 3 项项目生命周期工具，隐藏 draft.patch / draft.record_review / style.exemplars / draft.diff。
         let arch_init = client
             .post(format!("{base_url}?profile=architect"))
             .bearer_auth("secret-token")
@@ -3293,16 +3826,21 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(arch_names.len(), 28);
+        assert_eq!(arch_names.len(), 34);
         assert!(arch_names.contains(&"workflow.next"));
         assert!(arch_names.contains(&"outline.read"));
         assert!(arch_names.contains(&"character.read"));
         assert!(arch_names.contains(&"audit.longform_health"));
+        assert!(arch_names.contains(&"project.create"));
+        assert!(arch_names.contains(&"project.open"));
+        assert!(arch_names.contains(&"project.switch"));
         for new_read in [
             "skills.list",
             "skills.get",
             "canon.facts_known_by",
             "canon.episodes",
+            "deduction.list",
+            "deduction.read",
         ] {
             assert!(arch_names.contains(&new_read));
         }
@@ -3313,6 +3851,7 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
         ] {
             assert!(arch_names.contains(&planning_tool));
         }
@@ -3357,13 +3896,14 @@ mod tests {
             }
         }
 
-        // 8) 核对 FullLegacy + Full scope 服务端下全量 tools/list 为 50 个工具。
+        // 8) 核对 FullLegacy + Full scope 服务端下全量 tools/list 为 56 个工具。
         let full_state = ServerState {
             token: "secret-token".into(),
             port: 0,
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
             sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Full,
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: Mutex::new(RateLimiter::default_policy()),
@@ -3401,15 +3941,52 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(full_names.len(), 50);
+        assert_eq!(full_names.len(), 56);
+        assert!(full_names.contains(&"workflow.settle_arc"));
+        assert!(full_names.contains(&"project.create"));
+        assert!(full_names.contains(&"project.open"));
+        assert!(full_names.contains(&"project.switch"));
         for new_read in [
             "skills.list",
             "skills.get",
             "canon.facts_known_by",
             "canon.episodes",
+            "deduction.list",
+            "deduction.read",
         ] {
             assert!(full_names.contains(&new_read));
         }
+
+        // 验证 deduction.read 在 HTTP 路由下直接于协议层拦截 SEC-4 越狱，而合法 deduction.list 可进入桥接调用
+        let bad_deduction_read = http_call_tool(
+            &client,
+            &base_url,
+            &rev_sid,
+            "deduction.read",
+            json!({ "relativePath": "../secret.json" }),
+        )
+        .await;
+        assert_eq!(
+            bad_deduction_read["error"]["code"],
+            json!(crate::mcp_server::protocol::INVALID_PARAMS)
+        );
+        let ok_deduction_list = http_call_tool(
+            &client,
+            &base_url,
+            &rev_sid,
+            "deduction.list",
+            json!({ "category": "frameworks" }),
+        )
+        .await;
+        assert_ne!(
+            ok_deduction_list["error"]["code"],
+            json!(crate::mcp_server::protocol::INVALID_PARAMS)
+        );
+        assert_ne!(
+            ok_deduction_list["error"]["code"],
+            json!(crate::mcp_server::protocol::METHOD_NOT_FOUND)
+        );
+
         full_server.stop();
 
         server.stop();
@@ -3528,6 +4105,7 @@ mod tests {
             registry: Arc::new(tools::build_registry()),
             ctx: Arc::new(ToolContext::for_test()),
             sessions: Arc::new(session::SessionRegistry::new()),
+            trusted_workspaces: Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory()),
             granted_scope: session::SessionScope::Project,
             revoked: std::sync::atomic::AtomicBool::new(false),
             rate_limiter: Mutex::new(RateLimiter::default_policy()),
@@ -3754,5 +4332,302 @@ mod tests {
         );
 
         read_server.stop();
+    }
+
+    #[test]
+    fn token_status_and_antigravity_config_writer_never_expose_plaintext() {
+        let absent = build_token_status(None);
+        assert!(!absent.configured);
+        assert_eq!(absent.length, 0);
+        assert_eq!(absent.masked_preview, "");
+
+        let short = build_token_status(Some("abc123"));
+        assert!(short.configured);
+        assert_eq!(short.prefix, "");
+        assert_eq!(short.masked_preview, "••••••••");
+        assert_eq!(short.length, 6);
+
+        let token = "9f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a32109f8e7d6c5b4a3210";
+        let status = build_token_status(Some(token));
+        assert!(status.configured);
+        assert_eq!(status.prefix, "9f8e");
+        assert_eq!(status.masked_preview, "9f8e••••••••");
+        assert_eq!(status.fingerprint.len(), 8);
+        assert_eq!(status.length, 64);
+        assert!(!serde_json::to_string(&status).unwrap().contains(token));
+
+        let temp_home = std::env::temp_dir().join(format!(
+            "nb-mcp-agy-cfg-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&temp_home).unwrap();
+        let cfg_path = temp_home
+            .join(".gemini")
+            .join("config")
+            .join("mcp_config.json");
+        std::fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+        std::fs::write(
+            &cfg_path,
+            r#"{"theme":"dark","mcpServers":{"other":{"command":"npx"}}}"#,
+        )
+        .unwrap();
+
+        let written = write_antigravity_mcp_config_to_path(
+            &temp_home,
+            &cfg_path,
+            45871,
+            session::ToolProfile::WriterSub,
+            token,
+        )
+        .expect("write config");
+        assert_eq!(written.server_name, "niko-buddy");
+        assert_eq!(written.endpoint, "http://127.0.0.1:45871/mcp?profile=writer-sub");
+        assert_eq!(written.profile, "writer-sub");
+        assert!(!serde_json::to_string(&written).unwrap().contains(token));
+
+        let disk_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(disk_json["theme"], "dark");
+        assert_eq!(disk_json["mcpServers"]["other"]["command"], "npx");
+        assert_eq!(
+            disk_json["mcpServers"]["niko-buddy"]["headers"]["Authorization"],
+            format!("Bearer {token}")
+        );
+
+        let _ = std::fs::remove_dir_all(&temp_home);
+    }
+
+    #[tokio::test]
+    async fn lifecycle_mutex_serializes_config_writer_with_token_rotation() {
+        let handle = Arc::new(McpServerHandle::default());
+        let events = Arc::new(std::sync::Mutex::new(Vec::<&'static str>::new()));
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(std::sync::Condvar::new());
+        let gate_state = Arc::new(std::sync::Mutex::new(false));
+        let temp_home = std::env::temp_dir().join(format!(
+            "nb-mcp-agy-lock-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(temp_home.join(".gemini").join("config")).unwrap();
+
+        let h1 = Arc::clone(&handle);
+        let e1 = Arc::clone(&events);
+        let entered_w = Arc::clone(&entered);
+        let release_w = Arc::clone(&release);
+        let gate_w = Arc::clone(&gate_state);
+        let home_w = temp_home.clone();
+        let writer = tokio::spawn(async move {
+            write_antigravity_config_with_handle(
+                &h1,
+                Some("writer-sub".to_string()),
+                move |port, profile| {
+                    e1.lock().unwrap().push("writer-start");
+                    entered_w.notify_one();
+                    let mut ready = gate_w.lock().unwrap();
+                    while !*ready {
+                        ready = release_w.wait(ready).unwrap();
+                    }
+                    let cfg = home_w.join(".gemini").join("config").join("mcp_config.json");
+                    let res = write_antigravity_mcp_config_to_path(
+                        &home_w,
+                        &cfg,
+                        port,
+                        profile,
+                        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                    );
+                    e1.lock().unwrap().push("writer-end");
+                    res
+                },
+            )
+            .await
+            .expect("config write succeeds")
+        });
+
+        entered.notified().await;
+
+        let h2 = Arc::clone(&handle);
+        let e2 = Arc::clone(&events);
+        let rotator_entered = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let rot_flag = Arc::clone(&rotator_entered);
+        let rotator = tokio::spawn(async move {
+            let _guard = h2.lifecycle.lock().await;
+            rot_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+            e2.lock().unwrap().push("rotator-start");
+            e2.lock().unwrap().push("rotator-end");
+        });
+
+        tokio::task::yield_now().await;
+        assert!(
+            !rotator_entered.load(std::sync::atomic::Ordering::SeqCst),
+            "rotator must remain blocked while config writer holds handle.lifecycle"
+        );
+
+        {
+            let mut ready = gate_state.lock().unwrap();
+            *ready = true;
+            release.notify_one();
+        }
+
+        let (writer_res, rot_res) = tokio::join!(writer, rotator);
+        rot_res.unwrap();
+        assert_eq!(writer_res.unwrap().profile, "writer-sub");
+        let recorded = events.lock().unwrap().clone();
+        assert_eq!(
+            recorded,
+            vec!["writer-start", "writer-end", "rotator-start", "rotator-end"],
+            "handle.lifecycle must strictly serialize config writes and rotation"
+        );
+        let _ = std::fs::remove_dir_all(&temp_home);
+    }
+
+    struct SessionContextProbeTool;
+
+    impl registry::McpTool for SessionContextProbeTool {
+        fn name(&self) -> &'static str {
+            "app.status"
+        }
+
+        fn description(&self) -> &'static str {
+            "Probe request-local ToolContext fields and Arc identity"
+        }
+
+        fn input_schema(&self) -> Value {
+            json!({ "type": "object", "properties": {}, "additionalProperties": false })
+        }
+
+        fn call<'a>(
+            &'a self,
+            ctx: &'a ToolContext,
+            _args: &'a Value,
+        ) -> tools::ToolFuture<'a, Result<Value, ToolError>> {
+            Box::pin(async move {
+                let sid = ctx.session_id.clone();
+                let binding = sid
+                    .as_deref()
+                    .and_then(|id| ctx.sessions.as_ref().and_then(|reg| reg.project_binding_of(id)));
+                let roots = ctx
+                    .trusted_workspaces
+                    .as_ref()
+                    .map(|store| store.get_roots())
+                    .unwrap_or_default();
+                Ok(json!({
+                    "session_id": sid,
+                    "has_sessions": ctx.sessions.is_some(),
+                    "has_trusted_workspaces": ctx.trusted_workspaces.is_some(),
+                    "trusted_roots": roots,
+                    "bound_project_path": binding.as_ref().and_then(|(p, _)| p.clone()),
+                    "project_generation": binding.map(|(_, g)| g).unwrap_or(0),
+                }))
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn handle_mcp_threads_session_id_registry_and_trusted_workspaces_per_session() {
+        let temp_root = std::env::temp_dir().join(format!(
+            "qmai_mcp_session_probe_{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&temp_root).expect("create temp workspace");
+
+        let trusted = Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory());
+        let expected_roots = trusted
+            .add_root(&temp_root.to_string_lossy())
+            .expect("register temp workspace");
+
+        let mut probe_registry = ToolRegistry::new();
+        probe_registry.register(Arc::new(SessionContextProbeTool));
+        let sessions = Arc::new(session::SessionRegistry::new());
+        let state = ServerState {
+            token: "secret-token".into(),
+            port: 0,
+            registry: Arc::new(probe_registry),
+            ctx: Arc::new(ToolContext::for_test()),
+            sessions: Arc::clone(&sessions),
+            trusted_workspaces: Arc::clone(&trusted),
+            granted_scope: session::SessionScope::Read,
+            revoked: std::sync::atomic::AtomicBool::new(false),
+            rate_limiter: Mutex::new(RateLimiter::default_policy()),
+        };
+
+        // 验证 `dispatch_as_with_session` 也直接共享 ServerState 的 Arc 句柄。
+        let sessions_arc_matches = Arc::ptr_eq(
+            state
+                .ctx
+                .for_caller_with_request_context(
+                    session::SessionScope::Read,
+                    session::ToolProfile::FullLegacy,
+                    Some("probe-sid".into()),
+                    Some(Arc::clone(&state.sessions)),
+                    Some(Arc::clone(&state.trusted_workspaces)),
+                )
+                .sessions
+                .as_ref()
+                .expect("sessions arc"),
+            &sessions,
+        );
+        assert!(sessions_arc_matches);
+
+        let server = serve(state, 0).await.expect("start probe server");
+        let url = format!("http://127.0.0.1:{}/mcp", server.port);
+        let client = reqwest::Client::new();
+
+        let sid1 = http_initialize(&server).await;
+        let sid2 = http_initialize(&server).await;
+        assert_ne!(sid1, sid2);
+
+        // 只绑定会话 1，确认会话 2 保持独立未绑定状态。
+        let gen1 = sessions
+            .bind_project(&sid1, expected_roots[0].clone())
+            .expect("bind session 1");
+        assert_eq!(gen1, 1);
+
+        let call_probe = |sid: &str| {
+            let client = &client;
+            let url = &url;
+            let sid = sid.to_string();
+            async move {
+                let resp = client
+                    .post(url)
+                    .bearer_auth("secret-token")
+                    .header("mcp-session-id", &sid)
+                    .json(&json!({
+                        "jsonrpc": "2.0",
+                        "id": 10,
+                        "method": "tools/call",
+                        "params": { "name": "app.status", "arguments": {} }
+                    }))
+                    .send()
+                    .await
+                    .expect("tools/call");
+                assert_eq!(resp.status(), 200);
+                let rpc: Value = resp.json().await.expect("json rpc response");
+                let text = rpc["result"]["content"][0]["text"]
+                    .as_str()
+                    .expect("tool result text");
+                serde_json::from_str::<Value>(text).expect("probe json payload")
+            }
+        };
+
+        let out1 = call_probe(&sid1).await;
+        assert_eq!(out1["session_id"], sid1);
+        assert_eq!(out1["has_sessions"], true);
+        assert_eq!(out1["has_trusted_workspaces"], true);
+        assert_eq!(out1["trusted_roots"], json!(expected_roots));
+        assert_eq!(out1["bound_project_path"], expected_roots[0]);
+        assert_eq!(out1["project_generation"], 1);
+
+        let out2 = call_probe(&sid2).await;
+        assert_eq!(out2["session_id"], sid2);
+        assert_eq!(out2["has_sessions"], true);
+        assert_eq!(out2["has_trusted_workspaces"], true);
+        assert_eq!(out2["trusted_roots"], json!(expected_roots));
+        assert_eq!(out2["bound_project_path"], Value::Null);
+        assert_eq!(out2["project_generation"], 0);
+
+        server.abort.abort();
+        let _ = std::fs::remove_dir_all(&temp_root);
     }
 }

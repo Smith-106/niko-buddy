@@ -314,6 +314,34 @@ describe("outline-generation context prompt builders", () => {
     expect(mocks.buildContextPack).toHaveBeenCalledWith("E:/Novel", "生成大纲 悬疑")
   })
 
+  it("appends workflow templateOverrides to buildOutlineGenerationPrompt when persisted", async () => {
+    mocks.buildContextPack.mockResolvedValue(fullPack())
+    mocks.readFile.mockResolvedValue(
+      JSON.stringify({
+        version: 1,
+        workflowModeOverride: null,
+        stageSettings: {},
+        disabledSkillStages: [],
+        disabledHookIds: [],
+        templateOverrides: {
+          volumeExtraInstructions: "三段式反转",
+          chapterExtraInstructions: "章末留钩",
+          customVolumeSections: ["卷末结算"],
+          customChapterSections: ["人物心态校准"],
+        },
+        consistencyHardGateLocked: true,
+      }),
+    )
+
+    const prompt = await buildOutlineGenerationPrompt("E:/Novel", "都市", "中篇", "测试")
+
+    expect(prompt).toContain("## 工作流大纲模板定制要求")
+    expect(prompt).toContain("- 卷纲附加规则：三段式反转")
+    expect(prompt).toContain("- 章纲附加规则：章末留钩")
+    expect(prompt).toContain("- 卷纲自定义字段：卷末结算")
+    expect(prompt).toContain("- 章纲自定义章节：人物心态校准")
+  })
+
   it("returns refinement context sections when the pack has content", async () => {
     mocks.buildContextPack.mockResolvedValue(fullPack())
 
@@ -1212,5 +1240,100 @@ describe("generateOutlineFileMultiAgent", () => {
     expect(fallbackPack.task).toBe("生成完整第二卷大纲")
     expect(fallbackPack.outline).toBe("")
     expect(fallbackPack.recentChapterContents).toEqual([])
+  })
+})
+
+describe("prompt-overrides.json project overrides in outline-generation", () => {
+  it("applies persisted outlineGeneration override and preserves workflow overrides, while failing open on corrupt JSON", async () => {
+    mocks.buildContextPack.mockResolvedValue(fullPack())
+
+    // 1. 无覆写（ENOENT）时使用系统默认模板
+    mocks.readFile.mockRejectedValue(new Error("ENOENT"))
+    const defaultPrompt = await buildOutlineGenerationPrompt("E:/Novel", "玄幻", "长篇", "少年守墓")
+
+    // 2. 有项目级 outlineGeneration 覆写时按变量占位符渲染
+    mocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.endsWith("prompt-overrides.json")) {
+        return JSON.stringify({
+          version: 1,
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          overrides: {
+            outlineGeneration: {
+              template: "【自定义总纲】题材={{genre}}|规模={{scale}}|梗概={{premise}}|{{languageDirective}}\n{{context}}",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            },
+          },
+        })
+      }
+      throw new Error("ENOENT")
+    })
+    const customPrompt = await buildOutlineGenerationPrompt("E:/Novel", "玄幻", "长篇", "少年守墓")
+    expect(customPrompt).not.toBe(defaultPrompt)
+    expect(customPrompt).toContain("【自定义总纲】题材=玄幻|规模=长篇|梗概=少年守墓")
+    expect(customPrompt).toContain("MANDATORY OUTPUT LANGUAGE")
+
+    // 2b. 上下文包为空时，覆写模板中的 {{context}} 与默认渲染器保持相同兜底文案
+    mocks.buildContextPack.mockResolvedValueOnce({
+      ...fullPack(),
+      soulDoc: "",
+      outline: "",
+      recentSummaries: [],
+      characterStates: "",
+      cognitionStates: "",
+      foreshadowingStates: "",
+      timeline: "",
+      relatedSettings: "",
+      canonRules: "",
+      searchResults: "",
+      graphSearchResults: "",
+    })
+    const emptyContextOverridePrompt = await buildOutlineGenerationPrompt("E:/Novel", "玄幻", "长篇", "少年守墓")
+    expect(emptyContextOverridePrompt).toContain("暂无可用的剧情记忆、卡片故事或设定，请基于本次大纲提示词先生成初始版大纲。")
+
+    // 3. 损坏 JSON 时 fail-open 降级为与默认实现逐字节等价
+    mocks.readFile.mockResolvedValue("{broken-json")
+    const degradedPrompt = await buildOutlineGenerationPrompt("E:/Novel", "玄幻", "长篇", "少年守墓")
+    expect(degradedPrompt).toBe(defaultPrompt)
+  })
+
+  it("applies outlineRefinementGeneration override when streaming section refinement and multi-section refinement", async () => {
+    mocks.buildContextPack.mockResolvedValue(fullPack())
+    const capturedPrompts: string[] = []
+    mocks.streamChat.mockImplementation(async (_config: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+      const content = messages[0]?.content
+      capturedPrompts.push(typeof content === "string" ? content : "")
+      callbacks.onToken("细化输出")
+      callbacks.onDone()
+    })
+
+    // 1. 无覆写对比基线
+    await generateOutlineRefinementSectionFile("E:/Novel", llmConfig, "强化配角线", "characterBriefs")
+    const defaultRefinePrompt = capturedPrompts[0] ?? ""
+    expect(defaultRefinePrompt).not.toContain("【细化覆写】")
+
+    // 2. 有覆写时生效，覆盖单节与全节生成链路
+    mocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.endsWith("prompt-overrides.json")) {
+        return JSON.stringify({
+          version: 1,
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          overrides: {
+            outlineRefinementGeneration: {
+              template: "【细化覆写】key={{sectionKey}}|title={{sectionTitle}}|req={{userRequest}}|{{languageDirective}}\n{{sectionHints}}\n{{outlineContext}}",
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            },
+          },
+        })
+      }
+      throw new Error("ENOENT")
+    })
+
+    await generateOutlineRefinementSectionFile("E:/Novel", llmConfig, "强化配角线", "characterBriefs")
+    const customSectionPrompt = capturedPrompts[1] ?? ""
+    expect(customSectionPrompt).toContain("【细化覆写】key=characterBriefs|title=人物小传|req=强化配角线")
+
+    await generateOutlineRefinementFiles("E:/Novel", llmConfig, "全局细化")
+    expect(capturedPrompts.length).toBeGreaterThan(2)
+    expect(capturedPrompts.slice(2).every((p) => p.includes("【细化覆写】"))).toBe(true)
   })
 })

@@ -389,13 +389,19 @@ export async function searchCommunitySummaries(
   query: string,
   topK: number = 3,
   embCfg?: EmbeddingConfig,
+  options?: { offlineMode?: boolean },
 ): Promise<string> {
   const pp = normalizePath(projectPath)
+  const offlineMode = options?.offlineMode ?? useWikiStore.getState().offlineMode
+  if (offlineMode) return ""
+
   const embCfgResolved = embCfg ?? useWikiStore.getState().embeddingConfig
   if (!embCfgResolved.enabled || !embCfgResolved.model) return ""
 
   try {
-    const results = await searchByEmbedding(pp, query, embCfgResolved, topK * 3)
+    const results = options?.offlineMode !== undefined
+      ? await searchByEmbedding(pp, query, embCfgResolved, topK * 3, { offlineMode })
+      : await searchByEmbedding(pp, query, embCfgResolved, topK * 3)
     // 先取向量再读取当前发布入口，避免向量查询期间切槽后注入旧内容。
     const currentSet = (await readCurrentSet(`${pp}/.novel/community-summaries/${CURRENT_SET_NAME}`))?.set
     if (currentSet) {

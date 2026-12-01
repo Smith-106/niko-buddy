@@ -91,86 +91,132 @@ pub(crate) fn metadata_is_symlink_or_reparse_point(meta: &std::fs::Metadata) -> 
     meta.file_type().is_symlink()
 }
 
+/// 剥离路径尾部分隔符与末尾 `.` 组件，防止 `std::fs::symlink_metadata` 对 `dir/` 或 `dir/.` 穿透符号链接/Windows Junction。
+pub(crate) fn strip_trailing_entry_traversal(path: &Path) -> PathBuf {
+    let normalized: PathBuf = path.components().collect();
+    if normalized.as_os_str().is_empty() {
+        path.to_path_buf()
+    } else {
+        normalized
+    }
+}
+
 /// 判断路径本身是否为符号链接或 Windows 重解析点（不存在时返回 `false`）。
 pub(crate) fn is_symlink_or_reparse_point(path: &Path) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
+    let normalized = strip_trailing_entry_traversal(path);
+    let Ok(meta) = std::fs::symlink_metadata(&normalized) else {
         return false;
     };
     metadata_is_symlink_or_reparse_point(&meta)
 }
 
+/// 判断 `target` 是否位于 `root`（或其规范化路径）之下；命中时返回相对 `root` 的子路径。
+pub(crate) fn strip_path_under_root(root: &Path, target: &Path) -> Option<PathBuf> {
+    if let Ok(rel) = target.strip_prefix(root) {
+        return Some(rel.to_path_buf());
+    }
+    let canon_root = std::fs::canonicalize(root).ok();
+    if let Some(canon) = canon_root.as_deref() {
+        if let Ok(rel) = target.strip_prefix(canon) {
+            return Some(rel.to_path_buf());
+        }
+    }
+    #[cfg(windows)]
+    {
+        let target_lossy = target.to_string_lossy();
+        if let Some(rel) = strip_windows_root_prefix(root, &target_lossy) {
+            return Some(PathBuf::from(rel));
+        }
+        if let Some(canon) = canon_root.as_deref() {
+            if let Some(rel) = strip_windows_root_prefix(canon, &target_lossy) {
+                return Some(PathBuf::from(rel));
+            }
+        }
+    }
+    None
+}
+
+/// 判断（非项目/非临时目录）独立路径上某段目录在当前平台上是否属于可安全跨越的 OS 系统根符号链接。
+pub(crate) fn is_os_canonical_system_symlink(path: &Path) -> bool {
+    cfg!(target_os = "macos") && matches!(path.to_str(), Some("/tmp" | "/var" | "/etc"))
+}
+
+/// 从路径起始组件逐段检查所有已存在前缀，禁止经任何符号链接或 Windows 名称代理重解析点穿透。
+fn assert_no_symlink_chain(target: &Path) -> Result<(), String> {
+    let mut cur = PathBuf::new();
+    let mut ancestor_missing = false;
+    for comp in target.components() {
+        match comp {
+            Component::Prefix(p) => cur.push(p.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                return Err(format!(
+                    "forbidden path traversal component in '{}'",
+                    target.display()
+                ));
+            }
+            Component::Normal(part) => {
+                cur.push(part);
+                if ancestor_missing {
+                    continue;
+                }
+                match std::fs::symlink_metadata(&cur) {
+                    Ok(meta) => {
+                        if metadata_is_symlink_or_reparse_point(&meta)
+                            && !is_os_canonical_system_symlink(&cur)
+                        {
+                            return Err(format!(
+                                "symlink or reparse point rejected: {}",
+                                cur.display()
+                            ));
+                        }
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                        ancestor_missing = true;
+                    }
+                    Err(e) => {
+                        return Err(format!("failed to inspect path '{}': {e}", cur.display()));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 校验 `root` 及 `root -> target` 链路中所有已存在祖先与目标本体均不含符号链接/重解析点，
 /// 且不允许 `..` 等逃逸组件。
 pub(crate) fn assert_no_symlink_in_ancestors(root: &Path, target: &Path) -> Result<(), String> {
-    match std::fs::symlink_metadata(root) {
+    let normalized_root = strip_trailing_entry_traversal(root);
+    let root_ref = normalized_root.as_path();
+    match std::fs::symlink_metadata(root_ref) {
         Ok(meta) if metadata_is_symlink_or_reparse_point(&meta) => {
             return Err(format!(
                 "symlink or reparse point rejected at root: {}",
-                root.display()
+                root_ref.display()
             ));
         }
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            return Err(format!("failed to inspect root '{}': {e}", root.display()));
+            return Err(format!("failed to inspect root '{}': {e}", root_ref.display()));
         }
     }
 
     let rel_buf: PathBuf = if !target.is_absolute() {
         target.to_path_buf()
-    } else if let Ok(rel) = target.strip_prefix(root) {
-        rel.to_path_buf()
-    } else if let Ok(canon_root) = std::fs::canonicalize(root) {
-        if let Ok(rel) = target.strip_prefix(&canon_root) {
-            rel.to_path_buf()
-        } else {
-            #[cfg(windows)]
-            {
-                if let Some(rel) = strip_windows_root_prefix(root, &target.to_string_lossy())
-                    .or_else(|| strip_windows_root_prefix(&canon_root, &target.to_string_lossy()))
-                {
-                    PathBuf::from(rel)
-                } else {
-                    return Err(format!(
-                        "target '{}' is outside root '{}'",
-                        target.display(),
-                        root.display()
-                    ));
-                }
-            }
-            #[cfg(not(windows))]
-            {
-                return Err(format!(
-                    "target '{}' is outside root '{}'",
-                    target.display(),
-                    root.display()
-                ));
-            }
-        }
+    } else if let Some(rel) = strip_path_under_root(root_ref, target) {
+        rel
     } else {
-        #[cfg(windows)]
-        {
-            if let Some(rel) = strip_windows_root_prefix(root, &target.to_string_lossy()) {
-                PathBuf::from(rel)
-            } else {
-                return Err(format!(
-                    "target '{}' is outside root '{}'",
-                    target.display(),
-                    root.display()
-                ));
-            }
-        }
-        #[cfg(not(windows))]
-        {
-            return Err(format!(
-                "target '{}' is outside root '{}'",
-                target.display(),
-                root.display()
-            ));
-        }
+        return Err(format!(
+            "target '{}' is outside root '{}'",
+            target.display(),
+            root_ref.display()
+        ));
     };
 
-    let mut current = root.to_path_buf();
+    let mut current = normalized_root;
     let mut ancestor_missing = false;
     for comp in rel_buf.components() {
         match comp {
@@ -209,6 +255,63 @@ pub(crate) fn assert_no_symlink_in_ancestors(root: &Path, target: &Path) -> Resu
         }
     }
     Ok(())
+}
+
+/// 基于作用域根边界（活动项目根 / 系统临时目录 / 独立路径逐段祖先）检查路径是否包含符号链接或重解析点。
+///
+/// 1. 若目标位于活动 `active_project_root` 内：拒绝符号链接/重解析点项目根，并以规范化项目根作为检查起点。
+/// 2. 若目标位于 `std::env::temp_dir()` 内：以规范化临时目录作为检查起点（兼容 macOS `/var -> /private/var` 与 Windows 8.3 短路径）。
+/// 3. 其他独立路径：逐段检查所有已存在组件（macOS 上仅放行 `/tmp`、`/var`、`/etc`）。
+pub(crate) fn assert_no_symlink_or_reparse_in_scope(
+    target: &Path,
+    active_project_root: Option<&Path>,
+) -> Result<(), String> {
+    if target.as_os_str().is_empty() {
+        return Err("path must not be empty".to_string());
+    }
+    if target
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(format!(
+            "forbidden path traversal component in '{}'",
+            target.display()
+        ));
+    }
+
+    if let Some(raw_root) = active_project_root {
+        let normalized_raw_root = strip_trailing_entry_traversal(raw_root);
+        let canon_root = std::fs::canonicalize(&normalized_raw_root).ok();
+        if let Some(rel) = strip_path_under_root(&normalized_raw_root, target).or_else(|| {
+            canon_root
+                .as_deref()
+                .and_then(|canon| strip_path_under_root(canon, target))
+        }) {
+            if is_symlink_or_reparse_point(&normalized_raw_root) {
+                return Err(format!(
+                    "symlink or reparse point rejected at project root: {}",
+                    normalized_raw_root.display()
+                ));
+            }
+            if let Some(canon) = canon_root {
+                return assert_no_symlink_in_ancestors(&canon, &canon.join(&rel));
+            }
+            return assert_no_symlink_in_ancestors(&normalized_raw_root, target);
+        }
+    }
+
+    let raw_temp = std::env::temp_dir();
+    let canon_temp = std::fs::canonicalize(&raw_temp).ok();
+    if let Some(rel) = strip_path_under_root(&raw_temp, target).or_else(|| {
+        canon_temp
+            .as_deref()
+            .and_then(|canon| strip_path_under_root(canon, target))
+    }) {
+        let boundary = canon_temp.as_deref().unwrap_or(raw_temp.as_path());
+        return assert_no_symlink_in_ancestors(boundary, &boundary.join(&rel));
+    }
+
+    assert_no_symlink_chain(target)
 }
 
 pub fn now_ms() -> u64 {
@@ -652,5 +755,130 @@ mod tests {
             assert_no_symlink_in_ancestors(&root, &real_dir.join("future.md")).is_ok(),
             "non-existent child under normal dir must be allowed"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn scoped_symlink_check_enforces_project_root_temp_dir_and_standalone_ancestors() {
+        struct ScopedCleanup {
+            junctions: Vec<PathBuf>,
+            base: PathBuf,
+        }
+        impl Drop for ScopedCleanup {
+            fn drop(&mut self) {
+                for j in &self.junctions {
+                    let _ = std::fs::remove_dir(j);
+                }
+                let _ = std::fs::remove_dir_all(&self.base);
+            }
+        }
+
+        let base =
+            std::env::temp_dir().join(format!("niko-scoped-symlink-{}", uuid::Uuid::new_v4()));
+        let project = base.join("project");
+        let real_sub = project.join("chapters");
+        let real_file = real_sub.join("ch1.md");
+        let outside = base.join("outside");
+        let outside_sub = outside.join("nested");
+        let project_link = project.join("linked_out");
+        let link_root = base.join("junction_root");
+        let outer_link = base.join("outer_junction");
+        let temp_normal = base.join("temp_normal").join("doc.md");
+
+        std::fs::create_dir_all(&real_sub).unwrap();
+        std::fs::write(&real_file, "ok").unwrap();
+        std::fs::create_dir_all(&outside_sub).unwrap();
+        std::fs::write(outside_sub.join("secret.md"), "secret").unwrap();
+        std::fs::create_dir_all(temp_normal.parent().unwrap()).unwrap();
+        std::fs::write(&temp_normal, "temp ok").unwrap();
+
+        let _cleanup = ScopedCleanup {
+            junctions: vec![project_link.clone(), link_root.clone(), outer_link.clone()],
+            base: base.clone(),
+        };
+
+        for (link, target) in [
+            (&project_link, &outside),
+            (&link_root, &project),
+            (&outer_link, &outside),
+        ] {
+            let status = std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(link)
+                .arg(target)
+                .status()
+                .expect("spawn mklink /J");
+            assert!(status.success(), "mklink /J failed for {}", link.display());
+        }
+
+        // Branch 1: active project root
+        assert!(assert_no_symlink_or_reparse_in_scope(&real_file, Some(&project)).is_ok());
+        assert!(
+            assert_no_symlink_or_reparse_in_scope(
+                &project_link.join("nested").join("secret.md"),
+                Some(&project),
+            )
+            .is_err(),
+            "junction inside active project must be rejected"
+        );
+        assert!(
+            assert_no_symlink_or_reparse_in_scope(
+                &link_root.join("chapters").join("ch1.md"),
+                Some(&link_root),
+            )
+            .is_err(),
+            "symlinked project root must be rejected"
+        );
+
+        // Trailing separator / `/.` bypass resistance on root junctions & targets
+        for suffix in ["/", "\\", "/.", "\\."] {
+            let link_root_suffixed = PathBuf::from(format!("{}{suffix}", link_root.display()));
+            let project_link_suffixed =
+                PathBuf::from(format!("{}{suffix}", project_link.display()));
+            assert!(
+                is_symlink_or_reparse_point(&link_root_suffixed),
+                "trailing suffix '{suffix}' must not bypass is_symlink_or_reparse_point"
+            );
+            assert!(
+                assert_no_symlink_in_ancestors(&link_root_suffixed, &link_root_suffixed.join("chapters"))
+                    .is_err(),
+                "trailing suffix '{suffix}' must not bypass assert_no_symlink_in_ancestors root check"
+            );
+            assert!(
+                assert_no_symlink_or_reparse_in_scope(
+                    &link_root_suffixed.join("chapters").join("ch1.md"),
+                    Some(&link_root_suffixed),
+                )
+                .is_err(),
+                "trailing suffix '{suffix}' must not bypass active project root junction check"
+            );
+            assert!(
+                assert_no_symlink_or_reparse_in_scope(&project_link_suffixed, Some(&project))
+                    .is_err(),
+                "trailing suffix '{suffix}' must not bypass project child junction check"
+            );
+        }
+
+        // Branch 2: temp_dir scope (target outside active project root)
+        assert!(assert_no_symlink_or_reparse_in_scope(&temp_normal, Some(&project)).is_ok());
+        assert!(
+            assert_no_symlink_or_reparse_in_scope(
+                &outer_link.join("nested").join("secret.md"),
+                Some(&project),
+            )
+            .is_err(),
+            "junction under temp_dir outside project must be rejected"
+        );
+
+        // Branch 3: multi-level ancestor chain helper for standalone paths
+        assert!(assert_no_symlink_chain(&outer_link.join("nested").join("secret.md")).is_err());
+        assert!(assert_no_symlink_chain(&real_file).is_ok());
+
+        // Traversal & empty rejected
+        assert!(
+            assert_no_symlink_or_reparse_in_scope(&project.join("..").join("x"), Some(&project))
+                .is_err()
+        );
+        assert!(assert_no_symlink_or_reparse_in_scope(Path::new(""), None).is_err());
     }
 }

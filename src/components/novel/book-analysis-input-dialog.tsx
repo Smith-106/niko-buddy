@@ -1,4 +1,4 @@
-import { useState } from "react"
+import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
@@ -6,6 +6,8 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { FileText, AlertCircle } from "lucide-react"
 import { isImeComposing } from "@/lib/keyboard-utils"
+import { loadDepthPreference, saveDepthPreference } from "@/lib/novel"
+import type { AnalysisDepth } from "@/lib/novel"
 
 interface BookAnalysisInputDialogProps {
   open: boolean
@@ -13,6 +15,7 @@ interface BookAnalysisInputDialogProps {
   onSubmit: (config: {
     sourceType: "file"
     sourcePath: string
+    depth?: AnalysisDepth
   }) => void
 }
 
@@ -24,6 +27,18 @@ export function BookAnalysisInputDialog({
   const { t } = useTranslation()
   const [filePath, setFilePath] = useState("")
   const [error, setError] = useState("")
+  const [depth, setDepth] = useState<AnalysisDepth>(() => loadDepthPreference() ?? "standard")
+
+  useEffect(() => {
+    if (open) {
+      setDepth(loadDepthPreference() ?? "standard")
+    }
+  }, [open])
+
+  const handleDepthChange = (nextDepth: AnalysisDepth) => {
+    setDepth(nextDepth)
+    saveDepthPreference(nextDepth)
+  }
 
   const handleSelectFile = async () => {
     try {
@@ -56,9 +71,11 @@ export function BookAnalysisInputDialog({
       return
     }
 
+    saveDepthPreference(depth)
     onSubmit({
       sourceType: "file",
       sourcePath: filePath,
+      depth,
     })
 
     // 重置表单
@@ -116,6 +133,36 @@ export function BookAnalysisInputDialog({
               <span className="text-sm">{error}</span>
             </div>
           )}
+
+          {/* 分析深度选择 */}
+          <div className="space-y-2">
+            <Label id="book-analysis-depth-label">{t("bookAnalysis.depth.label")}</Label>
+            <div
+              role="radiogroup"
+              aria-labelledby="book-analysis-depth-label"
+              className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+            >
+              {(["fast", "standard", "deep"] as const).map((option) => {
+                const selected = depth === option
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    onClick={() => handleDepthChange(option)}
+                    className={`rounded-md border px-3 py-2 text-left text-xs transition-colors ${
+                      selected
+                        ? "border-primary bg-primary/10 font-medium text-foreground"
+                        : "border-border bg-background text-muted-foreground hover:bg-muted/60"
+                    }`}
+                  >
+                    {t(`bookAnalysis.depth.${option}`)}
+                  </button>
+                )
+              })}
+            </div>
+          </div>
 
           {/* 说明 */}
           <div className="p-4 bg-muted rounded-md text-sm text-muted-foreground space-y-2">

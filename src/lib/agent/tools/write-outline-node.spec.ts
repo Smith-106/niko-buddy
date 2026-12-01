@@ -215,6 +215,21 @@ describe("validateOutlineWriteTarget 各拒绝原因", () => {
     expect(validateOutlineWriteTarget("大纲.txt")).toBe("大纲文件名称必须是 Markdown 文件。")
   })
 
+  it("拒绝编码穿越、盘符/ADS 冒号、控制字符、空段/当前段与 Windows 保留设备名", () => {
+    expect(validateOutlineWriteTarget("%2e%2e/secret.md")).toContain("编码跳转")
+    expect(validateOutlineWriteTarget("%2fetc/x.md")).toContain("编码跳转")
+    expect(validateOutlineWriteTarget("bad\u0000.md")).toContain("控制字符")
+    expect(validateOutlineWriteTarget("C:drive-rel.md")).toContain("冒号")
+    expect(validateOutlineWriteTarget("outline.md:ads")).toContain("冒号")
+    expect(validateOutlineWriteTarget("./sub.md")).toContain("非法路径段")
+    expect(validateOutlineWriteTarget("sub//a.md")).toContain("非法路径段")
+    expect(validateOutlineWriteTarget("CON.md")).toContain("保留名称")
+    expect(validateOutlineWriteTarget("nul/ch1.md")).toContain("保留名称")
+    expect(validateOutlineWriteTarget("vol1./ch1.md")).toContain("保留名称")
+    expect(normalizeOutlineWriteTarget("%2e%2e/foo")).toBe("%2e%2e/foo")
+    expect(normalizeOutlineWriteTarget("foo:ads")).toBe("foo:ads")
+  })
+
   it("合法名称返回 null", () => {
     expect(validateOutlineWriteTarget("卷纲/第一卷.md")).toBeNull()
   })
@@ -310,6 +325,23 @@ describe("createWriteOutlineNodeTool：execute", () => {
     const tool = createWriteOutlineNodeTool("/outlines")
     const out = await tool.execute({ outlineName: "", nodeTitle: "t", nodeContent: "c" })
     expect(out).toBe("错误：大纲文件名称不能为空。")
+  })
+
+  it.each([
+    ["%2e%2e/x.md"],
+    ["outline.md:stream"],
+    ["LPT1.md"],
+    ["C:evil.md"],
+    ["\\\\server\\share\\x.md"],
+  ])("preview 与 execute 在落盘前统一阻断非法大纲路径 %p", async (badTarget) => {
+    const tool = createWriteOutlineNodeTool("/outlines")
+    await expect(
+      previewOf(tool)({ outlineName: badTarget, nodeTitle: "t", nodeContent: "c" }),
+    ).rejects.toThrow("无法写入大纲：")
+    const out = await tool.execute({ outlineName: badTarget, nodeTitle: "t", nodeContent: "c" })
+    expect(out).toMatch(/^错误：/)
+    expect(fsMocks.fileExists).not.toHaveBeenCalled()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 
   it("文件已存在时拒绝静默覆盖", async () => {

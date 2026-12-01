@@ -1,31 +1,18 @@
-import type { RawCanonEdge } from "@/lib/novel"
+import type {
+  CanonSupersedeRequestDto,
+  CanonSupersedeResponse,
+  RawCanonEdge,
+} from "@/lib/novel"
 import { fnv1aHex } from "@/lib/utils"
 
 // ============================================================================
-// wire 契约（与 src-tauri/src/canon_commands.rs serde snake_case 对齐）
+// wire 契约（同源复用 `@/lib/novel`）
 // ============================================================================
 
-/** `canon_supersede_edges` 请求体（SupersedeRequest 镜像）。 */
-export interface CanonSupersedeRequest {
-  /** 被取代的旧边 id 列表。 */
-  old_edge_ids: string[]
-  /** 封顶章节（旧边 invalid_at 写入值）。 */
-  cap_chapter: number
-  /** 后继新边（id 由调用方生成）。 */
-  new_edges: RawCanonEdge[]
-  /** §B 审计溯源标记：人工校正 supersede 的高审计粒度标记。 */
-  caused_by?: string
-}
+/** `canon_supersede_edges` 请求体（同源复用 `CanonSupersedeRequestDto`）。 */
+export type CanonSupersedeRequest = CanonSupersedeRequestDto
 
-/** `canon_supersede_edges` 响应体（CanonSupersedeResponse 镜像）。 */
-export interface CanonSupersedeResponse {
-  result: {
-    capped: number
-    inserted: number
-    missing: string[]
-  }
-  max_revision: number
-}
+export type { CanonSupersedeResponse }
 
 // ============================================================================
 // 校正载荷构建（纯函数）

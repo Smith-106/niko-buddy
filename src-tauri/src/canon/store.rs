@@ -31,7 +31,7 @@
 //!     meta 表 `lance_pre_migrate` 键；rollback 时 `checkout(v).restore()`
 //!     物理回退 schema（已核实 0.27 支持 checkout/restore）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
@@ -46,9 +46,9 @@ use lancedb::Table;
 
 // M1-1：零 IO 纯函数层已剥离至 `store_state.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 pub(crate) use super::store_state::{
-    db_path, derive_event_id, edges_batch, edges_schema, entities_batch, entities_schema,
-    episodes_batch, episodes_schema, events_batch, events_schema, meta_batch, meta_schema,
-    read_edges, read_episodes, read_events, sql_str,
+    db_path, derive_event_id, edges_batch, edges_schema, entities_batch, entities_batch_many,
+    entities_schema, episodes_batch, episodes_schema, events_batch, events_schema, meta_batch,
+    meta_schema, read_data_column, read_edges, read_episodes, read_events, sql_str,
 };
 
 // M14-2：确定性冲突分类（classify_conflict / intervals_overlap）已剥离至 `store_memory.rs`（fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化）。
@@ -324,6 +324,121 @@ fn migrate_lock() -> &'static tokio::sync::Mutex<()> {
     MIGRATE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
+const UPSERT_CHUNK_SIZE: usize = 200;
+
+fn pick_non_blank_str(existing: &str, incoming: &str) -> String {
+    if incoming.trim().is_empty() {
+        existing.to_string()
+    } else {
+        incoming.to_string()
+    }
+}
+
+fn pick_non_blank_opt_str(existing: &Option<String>, incoming: &Option<String>) -> Option<String> {
+    if let Some(val) = incoming {
+        if !val.trim().is_empty() {
+            return Some(val.clone());
+        }
+    }
+    existing.clone()
+}
+
+fn pick_non_null_json(
+    existing: &Option<serde_json::Value>,
+    incoming: &Option<serde_json::Value>,
+) -> Option<serde_json::Value> {
+    match incoming {
+        Some(v) if !v.is_null() => Some(v.clone()),
+        _ => existing.clone(),
+    }
+}
+
+fn merge_string_vec(existing: &[String], incoming: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(existing.len() + incoming.len());
+    let mut seen = HashSet::new();
+    for item in existing.iter().chain(incoming.iter()) {
+        if item.trim().is_empty() {
+            continue;
+        }
+        if seen.insert(item.clone()) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+fn merge_json_value_vec(
+    existing: &[serde_json::Value],
+    incoming: &[serde_json::Value],
+) -> Vec<serde_json::Value> {
+    if incoming.is_empty() {
+        return existing.to_vec();
+    }
+    let mut out = Vec::with_capacity(existing.len() + incoming.len());
+    for item in existing.iter().chain(incoming.iter()) {
+        if item.is_null() {
+            continue;
+        }
+        if !out.iter().any(|prev| prev == item) {
+            out.push(item.clone());
+        }
+    }
+    out
+}
+
+/// 合并既有与新传入实体（全 21 字段），保护初见章与既有技法/时态/行为历史不因增量覆盖丢失。
+fn merge_canon_entity(existing: &CanonEntity, incoming: &CanonEntity) -> CanonEntity {
+    let first_seen_chapter =
+        match (existing.first_seen_chapter > 0, incoming.first_seen_chapter > 0) {
+            (true, true) => existing.first_seen_chapter.min(incoming.first_seen_chapter),
+            (true, false) => existing.first_seen_chapter,
+            (false, true) => incoming.first_seen_chapter,
+            (false, false) => 0,
+        };
+
+    CanonEntity {
+        id: existing.id.clone(),
+        entity_type: pick_non_blank_str(&existing.entity_type, &incoming.entity_type),
+        canonical_name: pick_non_blank_str(&existing.canonical_name, &incoming.canonical_name),
+        first_seen_chapter,
+        valid_at: incoming.valid_at.or(existing.valid_at),
+        invalid_at: incoming.invalid_at.or(existing.invalid_at),
+        wish: merge_string_vec(&existing.wish, &incoming.wish),
+        motive: merge_string_vec(&existing.motive, &incoming.motive),
+        wma_action: merge_string_vec(&existing.wma_action, &incoming.wma_action),
+        mckee_ghost: pick_non_blank_opt_str(&existing.mckee_ghost, &incoming.mckee_ghost),
+        mckee_conscious_desire: pick_non_blank_opt_str(
+            &existing.mckee_conscious_desire,
+            &incoming.mckee_conscious_desire,
+        ),
+        mckee_unconscious_need: pick_non_blank_opt_str(
+            &existing.mckee_unconscious_need,
+            &incoming.mckee_unconscious_need,
+        ),
+        mckee_empathy_core: pick_non_blank_opt_str(
+            &existing.mckee_empathy_core,
+            &incoming.mckee_empathy_core,
+        ),
+        arc_stage: incoming.arc_stage.or(existing.arc_stage),
+        arc_fundamentals: pick_non_null_json(&existing.arc_fundamentals, &incoming.arc_fundamentals),
+        significant_details: merge_string_vec(
+            &existing.significant_details,
+            &incoming.significant_details,
+        ),
+        visible_actions: merge_json_value_vec(&existing.visible_actions, &incoming.visible_actions),
+        craft_meta: pick_non_null_json(&existing.craft_meta, &incoming.craft_meta),
+        archived: incoming.archived,
+        embedding_model: pick_non_blank_opt_str(
+            &existing.embedding_model,
+            &incoming.embedding_model,
+        ),
+        embedding_version: pick_non_blank_opt_str(
+            &existing.embedding_version,
+            &incoming.embedding_version,
+        ),
+    }
+}
+
 impl CanonStore {
     /// 打开/初始化 canon 库但不自动执行 schema 迁移（供显式迁移/回滚路径与测试使用）。
     ///
@@ -566,6 +681,100 @@ impl CanonStore {
             .map_err(|x| format!("entities add: {x}"))?;
         self.ingest_count.fetch_add(1, Ordering::Relaxed);
         Ok(())
+    }
+
+    /// 批量幂等 upsert 实体：按 id 批内折叠 merge，分片 read-merge 既有行，全部分片预构建后再逐片 delete+add。
+    pub async fn upsert_entities(&self, entities: &[CanonEntity]) -> Result<usize, String> {
+        if entities.is_empty() {
+            return Ok(0);
+        }
+        let mut batch_order: Vec<String> = Vec::new();
+        let mut batch_map: HashMap<String, CanonEntity> = HashMap::new();
+        for ent in entities {
+            if let Some(prev) = batch_map.get_mut(&ent.id) {
+                *prev = merge_canon_entity(prev, ent);
+            } else {
+                batch_order.push(ent.id.clone());
+                batch_map.insert(ent.id.clone(), ent.clone());
+            }
+        }
+
+        let table = self
+            .db
+            .open_table(CANON_TABLE_ENTITIES)
+            .execute()
+            .await
+            .map_err(|x| format!("open entities: {x}"))?;
+
+        let mut existing_by_id: HashMap<String, CanonEntity> = HashMap::new();
+        for id_chunk in batch_order.chunks(UPSERT_CHUNK_SIZE) {
+            let in_list = id_chunk
+                .iter()
+                .map(|id| sql_str(id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let batches = table
+                .query()
+                .only_if(format!("id IN ({in_list})"))
+                .execute()
+                .await
+                .map_err(|x| format!("query existing entities: {x}"))?
+                .try_collect::<Vec<_>>()
+                .await
+                .map_err(|x| format!("collect existing entities: {x}"))?;
+            for b in &batches {
+                for json in read_data_column(b)? {
+                    if json.is_empty() {
+                        continue;
+                    }
+                    if let Ok(ent) = serde_json::from_str::<CanonEntity>(&json) {
+                        existing_by_id
+                            .entry(ent.id.clone())
+                            .and_modify(|prev| *prev = merge_canon_entity(prev, &ent))
+                            .or_insert(ent);
+                    }
+                }
+            }
+        }
+
+        let mut merged_entities: Vec<CanonEntity> = Vec::with_capacity(batch_order.len());
+        for id in &batch_order {
+            let incoming = batch_map
+                .remove(id)
+                .ok_or_else(|| format!("missing entity id in batch map: {id}"))?;
+            let merged = match existing_by_id.get(id) {
+                Some(existing) => merge_canon_entity(existing, &incoming),
+                None => incoming,
+            };
+            merged_entities.push(merged);
+        }
+
+        let mut prepared_chunks: Vec<(String, RecordBatch)> = Vec::new();
+        for chunk in merged_entities.chunks(UPSERT_CHUNK_SIZE) {
+            let id_list = chunk
+                .iter()
+                .map(|e| sql_str(&e.id))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let delete_filter = format!("id IN ({id_list})");
+            let batch = entities_batch_many(chunk)?;
+            prepared_chunks.push((delete_filter, batch));
+        }
+
+        for (delete_filter, batch) in prepared_chunks {
+            table
+                .delete(&delete_filter)
+                .await
+                .map_err(|x| format!("entities delete batch: {x}"))?;
+            table
+                .add(vec![batch])
+                .execute()
+                .await
+                .map_err(|x| format!("entities add batch: {x}"))?;
+        }
+        let count = merged_entities.len();
+        self.ingest_count.fetch_add(count as u64, Ordering::Relaxed);
+        Ok(count)
     }
 
     /// 幂等 upsert 边：先校验时态不变量并自动填充 bi-temporal `created_at`。
@@ -1717,8 +1926,8 @@ mod tests {
 
     #[test]
     fn canon_migration_definitions_sane() {
-        // v1=base（无迁移），v2/v3/v4 additive
-        assert_eq!(MIGRATIONS.len(), 3);
+        // v1=base（无迁移），v2/v3/v4/v5 additive
+        assert_eq!(MIGRATIONS.len(), 4);
         assert!(MIGRATIONS.iter().all(|m| !m.columns.is_empty()));
         // 所有列保留 null_cast_expr()；archived 列的 add_column_expr() 使用 CAST(false AS boolean)
         for m in MIGRATIONS {
@@ -2036,8 +2245,8 @@ mod tests {
         let t2 = db.open_table(CANON_TABLE_ENTITIES).execute().await.unwrap();
         let after = t2.schema().await.unwrap().fields().len();
         assert_eq!(
-            after, 10,
-            "v1(7) + archived + embedding_model + embedding_version"
+            after, 11,
+            "v1(7) + archived + embedding_model + embedding_version + fts_text"
         );
 
         // rollback → 物理回退到迁移前版本
@@ -2748,8 +2957,8 @@ mod tests {
         let edges_table = db.open_table(CANON_TABLE_EDGES).execute().await.unwrap();
         assert_eq!(
             edges_table.schema().await.unwrap().fields().len(),
-            16,
-            "v1(13) + archived + created_at + expired_at"
+            17,
+            "v1(13) + archived + created_at + expired_at + fts_text"
         );
 
         // 旧边在默认查询下保留可见（archived 由 CAST(false AS boolean) 填充且兼容 NULL）
@@ -2803,6 +3012,7 @@ mod tests {
                 Arc::new(BooleanArray::from(vec![None::<bool>])),
                 Arc::new(Int64Array::from(vec![e_null.created_at])),
                 Arc::new(Int64Array::from(vec![e_null.expired_at])),
+                Arc::new(StringArray::from(vec![None::<&str>])),
                 Arc::new(StringArray::from(vec![Some(e_null_json.as_str())])),
             ],
         )
@@ -3024,7 +3234,7 @@ mod tests {
             7
         );
 
-        // 3) 正常执行 migrate_up 成功升级至 v4，三表列数补齐
+        // 3) 正常执行 migrate_up 成功升级至 v5，三表列数补齐
         store.migrate_up(CURRENT_SCHEMA_VERSION).await.unwrap();
         assert_eq!(store.manifest().version, CURRENT_SCHEMA_VERSION);
         assert_eq!(
@@ -3037,7 +3247,7 @@ mod tests {
                 .unwrap()
                 .fields()
                 .len(),
-            10
+            11
         );
         assert_eq!(
             db.open_table(CANON_TABLE_EDGES)
@@ -3049,7 +3259,7 @@ mod tests {
                 .unwrap()
                 .fields()
                 .len(),
-            16
+            17
         );
         assert_eq!(
             db.open_table(CANON_TABLE_EPISODES)
@@ -3061,7 +3271,7 @@ mod tests {
                 .unwrap()
                 .fields()
                 .len(),
-            10
+            11
         );
     }
 
@@ -3331,6 +3541,205 @@ mod tests {
         );
         assert_eq!(old_late.invalid_at, None);
         assert!(!all.iter().any(|e| e.id == "new-should-not-insert"));
+    }
+
+    async fn read_all_stored_entities(store: &CanonStore) -> Vec<CanonEntity> {
+        let table = store
+            .db
+            .open_table(CANON_TABLE_ENTITIES)
+            .execute()
+            .await
+            .unwrap();
+        let batches = table
+            .query()
+            .execute()
+            .await
+            .unwrap()
+            .try_collect::<Vec<_>>()
+            .await
+            .unwrap();
+        let mut out = Vec::new();
+        for b in &batches {
+            for json in read_data_column(b).unwrap() {
+                if !json.is_empty() {
+                    out.push(serde_json::from_str(&json).unwrap());
+                }
+            }
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn canon_lancedb_upsert_entities_read_merge_preserves_fields_and_director_placeholder() {
+        let p = tmp_project();
+        let store = CanonStore::open(&p.to_string_lossy()).await.unwrap();
+
+        let mut initial = CanonEntity::new("ent-lin", "character", "林渊", 3);
+        initial.valid_at = Some(1);
+        initial.wish = vec!["查明真相".into()];
+        initial.motive = vec!["护友".into()];
+        initial.wma_action = vec!["潜入宗门".into()];
+        initial.mckee_ghost = Some("灭门之夜".into());
+        initial.mckee_conscious_desire = Some("夺回玉佩".into());
+        initial.mckee_unconscious_need = Some("放下执念".into());
+        initial.mckee_empathy_core = Some("重情".into());
+        initial.arc_stage = Some(canon_types::ArcStage::Crisis);
+        initial.arc_fundamentals = Some(serde_json::json!({ "courage": 0.8 }));
+        initial.significant_details = vec!["断剑缺口".into()];
+        initial.visible_actions = vec![serde_json::json!({ "ch": 3, "act": "夜探藏经阁" })];
+        initial.craft_meta = Some(serde_json::json!({ "aliases": ["阿渊"] }));
+        initial.embedding_model = Some("bge-small-zh".into());
+        initial.embedding_version = Some("v1.5".into());
+
+        // 导演占位实体 first_seen_chapter=0 先入库
+        let mut director_first = CanonEntity::new("ent-dir", "character", "神秘人", 0);
+        director_first.mckee_ghost = Some("旧伤".into());
+
+        store
+            .upsert_entities(&[initial, director_first])
+            .await
+            .unwrap();
+
+        // 跨章增量 + 批内重复 + 导演 0 占位回写
+        let mut update_placeholder = CanonEntity::new("ent-lin", "  ", "   ", 0);
+        update_placeholder.invalid_at = Some(15);
+        update_placeholder.wish = vec!["查明真相".into(), "守护同门".into(), "  ".into()];
+        update_placeholder.mckee_ghost = Some("   ".into());
+        update_placeholder.embedding_model = Some("".into());
+        update_placeholder.significant_details = vec!["左手旧疤".into()];
+        update_placeholder.visible_actions = vec![]; // 新空保旧
+
+        let mut update_earlier_ch = CanonEntity::new("ent-lin", "character", "林渊", 2);
+        update_earlier_ch.wish = vec!["重铸古剑".into()];
+        update_earlier_ch.mckee_empathy_core = Some("重情重义".into());
+        update_earlier_ch.visible_actions = vec![
+            serde_json::json!({ "ch": 3, "act": "夜探藏经阁" }),
+            serde_json::json!({ "ch": 4, "act": "剑气试探" }),
+        ];
+
+        let mut dir_real = CanonEntity::new("ent-dir", "character", "玄衣客", 6);
+        dir_real.mckee_ghost = None;
+
+        let mut both_zero = CanonEntity::new("ent-zero", "item", "古铃", 0);
+        both_zero.archived = false;
+        let both_zero_2 = CanonEntity::new("ent-zero", "item", "古铃", -1);
+
+        let written = store
+            .upsert_entities(&[
+                update_placeholder,
+                update_earlier_ch,
+                dir_real,
+                both_zero,
+                both_zero_2,
+            ])
+            .await
+            .unwrap();
+        assert_eq!(written, 3);
+
+        let all = read_all_stored_entities(&store).await;
+        let lin = all.iter().find(|e| e.id == "ent-lin").unwrap();
+        assert_eq!(lin.entity_type, "character");
+        assert_eq!(lin.canonical_name, "林渊");
+        assert_eq!(lin.first_seen_chapter, 2);
+        assert_eq!(lin.valid_at, Some(1));
+        assert_eq!(lin.invalid_at, Some(15));
+        assert_eq!(lin.wish, vec!["查明真相", "守护同门", "重铸古剑"]);
+        assert_eq!(lin.motive, vec!["护友"]);
+        assert_eq!(lin.wma_action, vec!["潜入宗门"]);
+        assert_eq!(lin.mckee_ghost.as_deref(), Some("灭门之夜"));
+        assert_eq!(lin.mckee_conscious_desire.as_deref(), Some("夺回玉佩"));
+        assert_eq!(lin.mckee_unconscious_need.as_deref(), Some("放下执念"));
+        assert_eq!(lin.mckee_empathy_core.as_deref(), Some("重情重义"));
+        assert_eq!(lin.arc_stage, Some(canon_types::ArcStage::Crisis));
+        assert_eq!(
+            lin.arc_fundamentals,
+            Some(serde_json::json!({ "courage": 0.8 }))
+        );
+        assert_eq!(lin.significant_details, vec!["断剑缺口", "左手旧疤"]);
+        assert_eq!(
+            lin.visible_actions,
+            vec![
+                serde_json::json!({ "ch": 3, "act": "夜探藏经阁" }),
+                serde_json::json!({ "ch": 4, "act": "剑气试探" }),
+            ]
+        );
+        assert_eq!(
+            lin.craft_meta,
+            Some(serde_json::json!({ "aliases": ["阿渊"] }))
+        );
+        assert_eq!(lin.embedding_model.as_deref(), Some("bge-small-zh"));
+        assert_eq!(lin.embedding_version.as_deref(), Some("v1.5"));
+        assert!(!lin.archived);
+
+        // 若新批传入空 visible_actions，单独验证不丢失既有 visible_actions
+        let empty_actions_patch = CanonEntity::new("ent-lin", "", "", 9);
+        store.upsert_entities(&[empty_actions_patch]).await.unwrap();
+        let all_after = read_all_stored_entities(&store).await;
+        let lin_after = all_after.iter().find(|e| e.id == "ent-lin").unwrap();
+        assert_eq!(lin_after.first_seen_chapter, 2);
+        assert_eq!(lin_after.visible_actions.len(), 2);
+
+        let dir = all_after.iter().find(|e| e.id == "ent-dir").unwrap();
+        assert_eq!(dir.first_seen_chapter, 6);
+        assert_eq!(dir.canonical_name, "玄衣客");
+        assert_eq!(dir.mckee_ghost.as_deref(), Some("旧伤"));
+
+        let zero = all_after.iter().find(|e| e.id == "ent-zero").unwrap();
+        assert_eq!(zero.first_seen_chapter, 0);
+    }
+
+    #[tokio::test]
+    async fn canon_lancedb_upsert_entities_chunks_over_200_entities_end_to_end() {
+        let p = tmp_project();
+        let store = CanonStore::open(&p.to_string_lossy()).await.unwrap();
+
+        let total = UPSERT_CHUNK_SIZE + 5;
+        let first_batch: Vec<CanonEntity> = (0..total)
+            .map(|i| {
+                let mut e = CanonEntity::new(
+                    format!("chunk-ent-{i:03}"),
+                    "character",
+                    format!("角色{i:03}"),
+                    (i % 20 + 2) as i32,
+                );
+                e.wish = vec![format!("心愿-初-{i:03}")];
+                e
+            })
+            .collect();
+        let count1 = store.upsert_entities(&first_batch).await.unwrap();
+        assert_eq!(count1, total);
+
+        // 二次全量跨片增量更新（奇偶分别使用 0 占位与更小章节）
+        let second_batch: Vec<CanonEntity> = (0..total)
+            .map(|i| {
+                let ch = if i % 2 == 0 { 0 } else { 1 };
+                let mut e = CanonEntity::new(
+                    format!("chunk-ent-{i:03}"),
+                    "character",
+                    format!("角色{i:03}"),
+                    ch,
+                );
+                e.wish = vec![format!("心愿-续-{i:03}")];
+                e
+            })
+            .collect();
+        let count2 = store.upsert_entities(&second_batch).await.unwrap();
+        assert_eq!(count2, total);
+
+        let stored = read_all_stored_entities(&store).await;
+        assert_eq!(stored.len(), total, "分片 delete+add 后不得重复或丢行");
+        let by_id: HashMap<String, CanonEntity> =
+            stored.into_iter().map(|e| (e.id.clone(), e)).collect();
+        for i in 0..total {
+            let id = format!("chunk-ent-{i:03}");
+            let ent = by_id.get(&id).expect("missing chunk entity");
+            let expected_ch = if i % 2 == 0 { (i % 20 + 2) as i32 } else { 1 };
+            assert_eq!(ent.first_seen_chapter, expected_ch);
+            assert_eq!(
+                ent.wish,
+                vec![format!("心愿-初-{i:03}"), format!("心愿-续-{i:03}")]
+            );
+        }
     }
 }
 

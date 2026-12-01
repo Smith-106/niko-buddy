@@ -6,6 +6,7 @@ import { buildGoldenThreeChapterDirective, type GoldenThreeChapterRequest } from
 import { CHINESE_NOVEL_DE_AI_RULES, buildStructuredDeAiRules } from "./de-ai-rules"
 import { buildUserAwareDeAiPrompt, hasUserDeAiWeights } from "@/lib/user-memory/rules-weight"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
+import { renderPromptWithVariables, type PromptTemplateVariables } from "./prompt-overrides-store"
 
 export const DEEP_CHAPTER_TARGET_CHARS = 3000
 export const DEEP_CHAPTER_MIN_CHARS = 2200
@@ -112,6 +113,26 @@ export function appendTaskExtraSection(prompt: string, extraInstructions?: strin
     "",
     trimmed,
   ].join("\n")
+}
+
+function chapterTargetLine(chapterNumber?: number): string {
+  return chapterNumber ? `目标章节：第${chapterNumber}章` : "目标章节：用户请求中的章节"
+}
+
+/**
+ * 在阶段二稳定前缀 `buildStableContextPrefix(outline, contextPrompt)` 之后渲染阶段覆写模板，
+ * 确保 DeepSeek / OpenAI 前缀缓存公共块不被任何阶段自定义指令破坏。
+ */
+function renderStageOverridePrompt(
+  outline: string,
+  contextPrompt: string,
+  templateOverride: string,
+  variables: PromptTemplateVariables,
+  extraInstructions?: string,
+): string {
+  const stablePrefix = buildStableContextPrefix(outline, contextPrompt)
+  const renderedStage = renderPromptWithVariables(templateOverride, variables)
+  return appendTaskExtraSection([stablePrefix, renderedStage].filter(Boolean).join("\n"), extraInstructions)
 }
 
 /**
@@ -441,7 +462,26 @@ export function buildDeepChapterBriefPrompt(
    * 缺省值必须是 `"model"`——上游没传来源时宁可口径弱，也不得伪造权威。
    */
   planSource: ConfirmedPlanSource = "model",
+  templateOverride?: string,
 ): string {
+  if (templateOverride?.trim()) {
+    return renderStageOverridePrompt(
+      outline,
+      contextPrompt,
+      templateOverride,
+      {
+        userRequest,
+        chapterNumber: chapterNumber ?? "",
+        chapterTargetLine: chapterTargetLine(chapterNumber),
+        lengthBoundary: chapterLengthBoundary(lengthSpec),
+        targetChars: lengthSpec.targetChars,
+        minChars: lengthSpec.minChars,
+        goldenThreeChapter: goldenThreeChapterSection(goldenThreeChapter),
+        planBlueprint: planBlueprintSection(planBlueprint, planMaxChars, planSource),
+      },
+      extraInstructions,
+    )
+  }
   return appendTaskExtraSection([
     buildStableContextPrefix(outline, contextPrompt),
     "[TASK_BRIEF_MARKER]",
@@ -458,7 +498,7 @@ export function buildDeepChapterBriefPrompt(
     "5. 任务书必须规划足够的场景推进、冲突升级、人物互动、细节描写和结尾钩子，避免只写一个短场景。",
     "6. 方向提示（情绪主色/兑现点/钩子目标）不是机械打卡项：自然节奏与契约细项冲突时优先保证章节成立，并在任务书末尾以“取舍说明：”行写明取舍。",
     "",
-    chapterNumber ? `目标章节：第${chapterNumber}章` : "目标章节：用户请求中的章节",
+    chapterTargetLine(chapterNumber),
     chapterNumber ? `TARGET_CHAPTER_NUMBER: ${chapterNumber}` : "",
     `用户请求：${userRequest}`,
     goldenThreeChapterSection(goldenThreeChapter),
@@ -486,7 +526,29 @@ export function buildDeepChapterDraftPrompt(
   planMaxChars: number = PLAN_BLUEPRINT_MAX_CHARS,
   /** RVF-01: 计划来源（缺省 `"model"`，理由同 buildDeepChapterBriefPrompt）。 */
   planSource: ConfirmedPlanSource = "model",
+  templateOverride?: string,
 ): string {
+  if (templateOverride?.trim()) {
+    return renderStageOverridePrompt(
+      outline,
+      contextPrompt,
+      templateOverride,
+      {
+        userRequest,
+        chapterNumber: chapterNumber ?? "",
+        chapterTargetLine: chapterTargetLine(chapterNumber),
+        chapterTitleLine: chapterTitleLine(autoGenerateChapterTitle),
+        lengthBoundary: chapterLengthBoundary(lengthSpec),
+        targetChars: lengthSpec.targetChars,
+        minChars: lengthSpec.minChars,
+        draftMaxChars: lengthSpec.draftMaxChars,
+        goldenThreeChapter: goldenThreeChapterSection(goldenThreeChapter),
+        planBlueprint: planBlueprintSection(planBlueprint, planMaxChars, planSource),
+        taskBrief,
+      },
+      extraInstructions,
+    )
+  }
   return appendTaskExtraSection([
     buildStableContextPrefix(outline, contextPrompt),
     "[DRAFT_STAGE_MARKER]",
@@ -504,7 +566,7 @@ export function buildDeepChapterDraftPrompt(
     "7. 必须写成完整章节，不要只写一个片段；需要包含场景铺陈、行动推进、对话交锋、情绪变化、冲突升级和结尾钩子。",
     "8. 禁止复读、循环输出、重复同一段落或用相同句式堆字数；写到完整结尾后立即停止。",
     "",
-    chapterNumber ? `目标章节：第${chapterNumber}章` : "目标章节：用户请求中的章节",
+    chapterTargetLine(chapterNumber),
     chapterNumber ? `TARGET_CHAPTER_NUMBER: ${chapterNumber}` : "",
     `用户请求：${userRequest}`,
     goldenThreeChapterSection(goldenThreeChapter),
@@ -526,7 +588,26 @@ export function buildDeepChapterRevisionPrompt(
   goldenThreeChapter?: GoldenThreeChapterRequest,
   extraInstructions?: string,
   autoGenerateChapterTitle = true,
+  templateOverride?: string,
 ): string {
+  if (templateOverride?.trim()) {
+    return renderStageOverridePrompt(
+      outline,
+      contextPrompt,
+      templateOverride,
+      {
+        userRequest,
+        chapterNumber: chapterNumber ?? "",
+        chapterTargetLine: chapterTargetLine(chapterNumber),
+        chapterTitleLine: chapterTitleLine(autoGenerateChapterTitle),
+        goldenThreeChapter: goldenThreeChapterSection(goldenThreeChapter),
+        taskBrief,
+        reviewIssues: formatReviewIssues(reviewResults),
+        draftContent,
+      },
+      extraInstructions,
+    )
+  }
   return appendTaskExtraSection([
     buildStableContextPrefix(outline, contextPrompt),
     "[REVISION_STAGE_MARKER]",
@@ -543,7 +624,7 @@ export function buildDeepChapterRevisionPrompt(
     "6. 不再强制调整到固定字数区间；只修复审稿指出的阻断问题，并保留当前章节的有效剧情容量。",
     "7. 禁止复读、循环输出、重复同一段落或用相同句式堆字数；写到完整结尾后立即停止。",
     "",
-    chapterNumber ? `目标章节：第${chapterNumber}章` : "目标章节：用户请求中的章节",
+    chapterTargetLine(chapterNumber),
     chapterNumber ? `TARGET_CHAPTER_NUMBER: ${chapterNumber}` : "",
     `用户请求：${userRequest}`,
     goldenThreeChapterSection(goldenThreeChapter),
@@ -570,7 +651,28 @@ export function buildDeepChapterExpansionPrompt(
   lengthSpec: ChapterLengthSpec = DEFAULT_CHAPTER_LENGTH_SPEC,
   extraInstructions?: string,
   autoGenerateChapterTitle = true,
+  templateOverride?: string,
 ): string {
+  if (templateOverride?.trim()) {
+    return renderStageOverridePrompt(
+      outline,
+      contextPrompt,
+      templateOverride,
+      {
+        userRequest,
+        chapterNumber: chapterNumber ?? "",
+        chapterTargetLine: chapterTargetLine(chapterNumber),
+        chapterTitleLine: chapterTitleLine(autoGenerateChapterTitle),
+        lengthBoundary: chapterLengthBoundary(lengthSpec),
+        targetChars: lengthSpec.targetChars,
+        minChars: lengthSpec.minChars,
+        goldenThreeChapter: goldenThreeChapterSection(goldenThreeChapter),
+        taskBrief,
+        currentContent,
+      },
+      extraInstructions,
+    )
+  }
   return appendTaskExtraSection([
     buildStableContextPrefix(outline, contextPrompt),
     "[EXPANSION_STAGE_MARKER]",
@@ -587,7 +689,7 @@ export function buildDeepChapterExpansionPrompt(
     "6. 必须严格遵守写作任务书、上下文、人物状态、伏笔和时间线，不要新增会推翻设定的剧情。",
     "7. 禁止复读、循环输出、重复同一段落或用相同句式堆字数；写到完整结尾后立即停止。",
     "",
-    chapterNumber ? `目标章节：第${chapterNumber}章` : "目标章节：用户请求中的章节",
+    chapterTargetLine(chapterNumber),
     chapterNumber ? `TARGET_CHAPTER_NUMBER: ${chapterNumber}` : "",
     `用户请求：${userRequest}`,
     goldenThreeChapterSection(goldenThreeChapter),
@@ -613,6 +715,7 @@ export function buildDeepChapterFinalPolishPrompt(
   genre?: string,
   extraInstructions?: string,
   autoGenerateChapterTitle = true,
+  templateOverride?: string,
 ): string {
   const deAiRules = customDeAiSkill && customDeAiSkill.trim()
     ? customDeAiSkill.trim()
@@ -625,6 +728,25 @@ export function buildDeepChapterFinalPolishPrompt(
   const genreFragment = genre && genre.trim()
     ? ["", buildStructuredDeAiRules(genre.trim()), ""].join("\n")
     : ""
+  if (templateOverride?.trim()) {
+    return renderStageOverridePrompt(
+      outline,
+      contextPrompt,
+      templateOverride,
+      {
+        userRequest,
+        chapterNumber: chapterNumber ?? "",
+        chapterTargetLine: chapterTargetLine(chapterNumber),
+        chapterTitleLine: chapterTitleLine(autoGenerateChapterTitle),
+        deAiRules,
+        genreFragment,
+        goldenThreeChapter: goldenThreeChapterSection(goldenThreeChapter),
+        taskBrief,
+        currentContent,
+      },
+      extraInstructions,
+    )
+  }
   return appendTaskExtraSection([
     buildStableContextPrefix(outline, contextPrompt),
     "[FINAL_POLISH_STAGE_MARKER]",
@@ -644,7 +766,7 @@ export function buildDeepChapterFinalPolishPrompt(
     deAiRules,
     genreFragment,
     "",
-    chapterNumber ? `目标章节：第${chapterNumber}章` : "目标章节：用户请求中的章节",
+    chapterTargetLine(chapterNumber),
     chapterNumber ? `TARGET_CHAPTER_NUMBER: ${chapterNumber}` : "",
     `用户请求：${userRequest}`,
     goldenThreeChapterSection(goldenThreeChapter),

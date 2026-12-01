@@ -473,4 +473,89 @@ describe("novel-skill-hooks", () => {
     // 全局 registry 保持干净，仅含最初注册的 2 个全局 hook
     expect(getNovelSkillHookRegistry().hooks.map((h) => h.id)).toEqual(["shared.id", "global.only"])
   })
+
+  it("skips entire stage and notes reason when disabled in workflowConfig", async () => {
+    const ran: string[] = []
+    registerNovelSkillHook({
+      id: "h-stage",
+      title: "stage hook",
+      stages: ["pre_write_prompt"],
+      track: "B",
+      run: () => {
+        ran.push("ran")
+      },
+    })
+    const ctx = await runNovelSkillHooks("pre_write_prompt", {
+      projectPath: "",
+      workflowConfig: {
+        version: 1,
+        updatedAt: "",
+        workflowModeOverride: null,
+        stageSettings: {},
+        disabledSkillStages: ["pre_write_prompt"],
+        disabledHookIds: [],
+        templateOverrides: {},
+        consistencyHardGateLocked: true,
+      },
+    })
+    expect(ran).toEqual([])
+    expect(ctx.bag.notes.some((n) => n.includes("disabled by workflow-config"))).toBe(true)
+  })
+
+  it("filters disabledHookIds without affecting remaining hooks or blank projectPath", async () => {
+    const ran: string[] = []
+    const ctx = await runNovelSkillHooks("pre_write_prompt", {
+      projectPath: "",
+      extraHooks: [
+        {
+          id: "drop.me",
+          title: "drop",
+          stages: ["pre_write_prompt"],
+          track: "B",
+          run: () => {
+            ran.push("drop")
+          },
+        },
+        {
+          id: "keep.me",
+          title: "keep",
+          stages: ["pre_write_prompt"],
+          track: "B",
+          run: (c) => {
+            ran.push("keep")
+            c.bag.promptFragments.push("KEPT")
+          },
+        },
+      ],
+      workflowConfig: {
+        version: 1,
+        updatedAt: "",
+        workflowModeOverride: null,
+        stageSettings: {},
+        disabledSkillStages: [],
+        disabledHookIds: ["drop.me"],
+        templateOverrides: {},
+        consistencyHardGateLocked: true,
+      },
+    })
+    expect(ran).toEqual(["keep"])
+    expect(ctx.bag.promptFragments).toEqual(["KEPT"])
+
+    // 空 projectPath 且未注入 workflowConfig 时不读盘直接放行
+    const blankCtx = await runNovelSkillHooks("pre_write_prompt", {
+      projectPath: "",
+      extraHooks: [
+        {
+          id: "blank.ok",
+          title: "blank",
+          stages: ["pre_write_prompt"],
+          track: "B",
+          run: (c) => {
+            c.bag.promptFragments.push("OK")
+          },
+        },
+      ],
+    })
+    expect(blankCtx.bag.promptFragments).toEqual(["OK"])
+  })
 })

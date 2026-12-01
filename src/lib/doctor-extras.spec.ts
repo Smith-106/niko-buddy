@@ -30,6 +30,16 @@ vi.mock("@/lib/novel/novel-session-status", () => ({
 }))
 vi.mock("@/lib/embedding", () => ({
   triggerIdleCompaction: vi.fn(async () => ({ chunks_compacted: 1, old_fragments_cleared: 0 })),
+  listExpectedVectorPageIds: vi.fn(async () => []),
+  vectorReconcilePages: vi.fn(async () => ({
+    deleted_pages: [],
+    missing_pages: [],
+    unchanged_pages: [],
+    failed_pages: [],
+    drifted: 0,
+    pending_consumed: 0,
+    skipped: true,
+  })),
 }))
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({ skipped: true, deleted_pages: [], upserted_pages: [], failed_pages: [] })),
@@ -75,8 +85,7 @@ import { validateInteractiveGraph } from "@/lib/novel/interactive-film-graph"
 import { loadNovelSessionStatus } from "@/lib/novel/novel-session-status"
 import { getChapterVolumes } from "@/lib/novel/volume"
 import { listDirectory } from "@/commands/fs"
-import { triggerIdleCompaction } from "@/lib/embedding"
-import { invoke } from "@tauri-apps/api/core"
+import { listExpectedVectorPageIds, triggerIdleCompaction, vectorReconcilePages } from "@/lib/embedding"
 
 describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
   it("全部 IO 失败 → 兜底默认值（canon 关/fts 未就绪/空台账/零草稿/零错误）", async () => {
@@ -142,14 +151,40 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
   })
 
   it("对账非跳过 → ok + deleted 计数", async () => {
-    vi.mocked(invoke).mockResolvedValueOnce({ skipped: false, deleted_pages: ["a", "b"], upserted_pages: [], failed_pages: [] })
+    vi.mocked(listExpectedVectorPageIds).mockResolvedValueOnce(["ch-001"])
+    vi.mocked(vectorReconcilePages).mockResolvedValueOnce({
+      deleted_pages: ["a", "b"],
+      missing_pages: [],
+      unchanged_pages: ["ch-001"],
+      failed_pages: [],
+      drifted: 2,
+      pending_consumed: 0,
+      skipped: false,
+    })
     const r = await safeRunVectorReconcile("/p/book")
     expect(r.ok).toBe(true)
     expect(r.detail).toBe("deleted=2")
+    expect(vectorReconcilePages).toHaveBeenCalledWith("/p/book", ["ch-001"], { pruneStale: true })
+  })
+
+  it("对账非跳过且存在缺失页 → detail 同时附 missing 计数", async () => {
+    vi.mocked(listExpectedVectorPageIds).mockResolvedValueOnce(["ch-001", "ch-002"])
+    vi.mocked(vectorReconcilePages).mockResolvedValueOnce({
+      deleted_pages: ["stale-1"],
+      missing_pages: ["ch-002"],
+      unchanged_pages: ["ch-001"],
+      failed_pages: [],
+      drifted: 2,
+      pending_consumed: 0,
+      skipped: false,
+    })
+    const r = await safeRunVectorReconcile("/p/book")
+    expect(r.ok).toBe(true)
+    expect(r.detail).toBe("deleted=1,missing=1")
   })
 
   it("对账抛错 → ok=false + 错误信息", async () => {
-    vi.mocked(invoke).mockRejectedValueOnce(new Error("invoke down"))
+    vi.mocked(vectorReconcilePages).mockRejectedValueOnce(new Error("invoke down"))
     const r = await safeRunVectorReconcile("/p/book")
     expect(r.ok).toBe(false)
     expect(r.detail).toContain("invoke down")

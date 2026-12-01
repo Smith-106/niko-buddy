@@ -25,7 +25,7 @@ import {
   WEKNORA_SNAPSHOT_SCHEMA,
   compareSameScale,
   type GoldenRank,
-} from "./same-scale-harness"
+} from "@/test-helpers/retrieval/same-scale-harness"
 
 const GOLDEN_PATH = resolve(__dirname, "__fixtures__/golden-queries.json")
 const golden = JSON.parse(readFileSync(GOLDEN_PATH, "utf8")) as {

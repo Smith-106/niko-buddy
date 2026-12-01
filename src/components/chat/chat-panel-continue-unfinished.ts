@@ -9,9 +9,11 @@ import {
   createNovelSessionId,
   detectGoldenThreeChapterRequest,
   loadNovelSessionStatus,
+  loadWorkflowConfig,
   novelSessionStatusPath,
   pauseDeepChapterSession,
   persistDeepChapterCheckpoint,
+  resolveEffectiveWorkflowNovelConfig,
   resolveNovelModel,
   routeTask,
   startDeepChapterSession,
@@ -170,11 +172,15 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
       novelManagedStopRef.current[convId] = true
       const resumeRoute = routeTask(originalRequest)
       const goldenResume = detectGoldenThreeChapterRequest(originalRequest, resumeRoute?.chapterNumber)
-      const dismantlingDirective = await loadEnabledDismantlingDirective(pp).catch(() => "")
+      const [dismantlingDirective, workflowConfig] = await Promise.all([
+        loadEnabledDismantlingDirective(pp).catch(() => ""),
+        loadWorkflowConfig(pp).catch(() => null),
+      ])
+      const effectiveNovelConfig = resolveEffectiveWorkflowNovelConfig(novelConfig, workflowConfig)
       const { runDeepChapterGeneration } = await import("@/lib/novel/deep-chapter-generation")
       // 多模型共识旁路（同首次生成）：恢复续写懒加载共识执行器
       const consensusActiveResume =
-        novelConfig.consensusEnabled && novelConfig.consensusWritingModels.some((m) => m.trim())
+        effectiveNovelConfig.consensusEnabled && effectiveNovelConfig.consensusWritingModels.some((m) => m.trim())
       const runGenerationResume = consensusActiveResume
         ? (await import("@/lib/novel/consensus-writing")).runDeepChapterGenerationConsensus
         : runDeepChapterGeneration
@@ -196,23 +202,23 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
 
       const { resolveResidualCampaignFields } = await import("@/lib/novel/residual-campaign")
       const residualCampaignFields = resolveResidualCampaignFields({
-        enabled: !!novelConfig.residualCampaignEnabled,
+        enabled: !!effectiveNovelConfig.residualCampaignEnabled,
         chapterNumber: resumeRoute?.chapterNumber,
-        config: novelConfig,
+        config: effectiveNovelConfig,
       })
       // F10-2：续跑路径与首次生成同 helper 装配（开关+TTL 只此一处）。
-      const stageJournalRuntimeResume = buildStageJournalRuntime(pp, novelConfig.stageJournalEnabled, novelConfig.journalTtlMs)
+      const stageJournalRuntimeResume = buildStageJournalRuntime(pp, effectiveNovelConfig.stageJournalEnabled, effectiveNovelConfig.journalTtlMs)
       const generationResult = await runGenerationResume(
         {
           projectPath: pp,
           userRequest: originalRequest,
           chapterNumber: resumeRoute?.chapterNumber,
           goldenThreeChapter: goldenResume?.enabled ? goldenResume : undefined,
-          dismantlingReferenceDirective: dismantlingDirective,
+          dismantlingStructureDirective: dismantlingDirective,
           llmConfig: effectiveChatLlmConfig,
-          novelConfig,
+          novelConfig: effectiveNovelConfig,
           // 55 号设计 W1-1 (54⑧ 收尾): 题材透传 (undefined → 生成链零行为变更)。
-          genre: novelConfig.genre,
+          genre: effectiveNovelConfig.genre,
           resumeCheckpoint,
           // R9（Round-9 用户可感知开关）+ F10-2：续跑路径与首次生成同 helper 装配。
           ...(stageJournalRuntimeResume ? { stageJournal: stageJournalRuntimeResume } : {}),
@@ -276,6 +282,7 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
           sessionId: novelSessionId,
           checkpoint: latestCheckpoint,
           errorMessage: `MANUAL_REVIEW_REQUIRED: retry_count=${generationResult.retryCount}`,
+          ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
         })
         sessionDebug.finalWrite = {
           status: blockedState.status,
@@ -298,6 +305,7 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
           errorMessage: hasFinalContent
             ? "写到一半的正文已留下，可以再次用「继续未完成」接着写。"
             : "模型没有返回可保存的正文。",
+          ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
         })
         sessionDebug.finalWrite = {
           status: pausedState.status,
@@ -317,6 +325,8 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
           reviewResults: generationResult.reviewResults,
           decisionGates: generationResult.decisionGates,
           finalConsistencyReviewed: generationResult.finalConsistencyReviewed,
+          ...(generationResult.dimensionResults ? { dimensionResults: generationResult.dimensionResults } : {}),
+          ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
           // Wave 5 (v2.5.0): 上下文用量快照落盘（additive，缺省不落盘）。
           contextUsage: generationResult.contextUsage,
         })

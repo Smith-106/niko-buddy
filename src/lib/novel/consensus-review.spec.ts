@@ -307,4 +307,29 @@ describe("辩论席位流中断与 R2-REV-004 强化", () => {
       expect(call[4]).toMatchObject({ temperature: 0.15 })
     }
   })
+
+  it("STD-W2-03: traceRunId 同步透传至首轮评审与全部辩论轮 streamChat", async () => {
+    streamChatMock.mockImplementation(async (_cfg, _msgs, callbacks) => {
+      callbacks.onToken?.(chapterJson(8.5, "consensus-ok"))
+    })
+
+    await runDimensionConsensus({
+      models: [cfg("m7"), cfg("m8")],
+      dimension: SIX_REVIEW_DIMENSIONS.consistency,
+      contextPack: {} as never,
+      chapterContent: "章",
+      debateRounds: 1,
+      traceRunId: "run-consensus-trace",
+    })
+
+    // 2 席位首轮 reviewChapterDimension + 2 席位辩论轮 streamChat，全部携带 traceRunId
+    expect(reviewChapterDimensionMock).toHaveBeenCalledTimes(2)
+    for (const call of reviewChapterDimensionMock.mock.calls) {
+      expect(call[0]).toMatchObject({ traceRunId: "run-consensus-trace" })
+    }
+    expect(streamChatMock).toHaveBeenCalledTimes(2)
+    for (const call of streamChatMock.mock.calls) {
+      expect(call[4]).toMatchObject({ traceRunId: "run-consensus-trace" })
+    }
+  })
 })

@@ -58,16 +58,13 @@ describe("MODULE_ATLAS 生成物", () => {
   })
 
   it("仅经纯 barrel 暴露且无生产消费的 specOnly 模块如实标为 r===false", () => {
-    const index = buildAtlasIndex()
-    for (const path of [
-      "src/lib/novel/quality-iteration.ts",
-      "src/lib/novel/wish-drive.ts",
-    ]) {
-      const entry = index.get(path)
-      expect(entry, `atlas 应收录 ${path}`).toBeDefined()
-      expect(entry!.r, `${path} 不应经纯 barrel 误判为入口可达`).toBe(false)
-      expect(entry!.x, `${path} 仍为 specOnly`).toBe(true)
-    }
+    const atlas = miniAtlas()
+    const index = buildAtlasIndex(atlas)
+    const entry = index.get("src/c.ts")
+    expect(entry, "miniAtlas 应收录 specOnly 示例 src/c.ts").toBeDefined()
+    expect(entry!.r, "specOnly 模块不应误判为入口可达").toBe(false)
+    expect(entry!.x, "specOnly 模块仍为 specOnly").toBe(true)
+    expect(atlas.modules.filter((m) => m.x).every((m) => !m.r)).toBe(true)
   })
 })
 

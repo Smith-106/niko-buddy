@@ -61,14 +61,19 @@ describe("nav 六组（批次三·10）", () => {
 })
 
 describe("nav tier 分层", () => {
-  it("33 项总量（移除 marketRadar、补齐 worldLibrary/knowledgeLibrary、bookshelf 降级 secondary），主次分层 17/16，maint 保持 8 项", () => {
-    expect(NAV_ITEMS).toHaveLength(33)
+  it("34 项总量（接入 marketRadar、补齐 worldLibrary/knowledgeLibrary、bookshelf 降级 secondary），主次分层 17/17，maint 保持 8 项", () => {
+    expect(NAV_ITEMS).toHaveLength(34)
     const primary = NAV_ITEMS.filter(isNavPrimaryTier)
     const secondary = NAV_ITEMS.filter((i) => !isNavPrimaryTier(i))
     expect(primary).toHaveLength(17)
-    expect(secondary).toHaveLength(16)
+    expect(secondary).toHaveLength(17)
     expect(NAV_ITEMS.some((i) => i.view === "liveExecution")).toBe(false)
-    expect(NAV_ITEMS.some((i) => i.view === "marketRadar")).toBe(false)
+
+    const radarEntry = NAV_ITEMS.find((i) => i.view === "marketRadar")
+    expect(radarEntry).toBeDefined()
+    expect(radarEntry?.group).toBe("tools")
+    expect(radarEntry?.tier).toBe("secondary")
+    expect(radarEntry?.labelKey).toBe("novel.nav.marketRadar")
 
     const acpEntry = NAV_ITEMS.find((i) => i.view === "antigravityAcp")
     expect(acpEntry?.group).toBe("tools")

@@ -4,7 +4,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 // 要测「标题路径真的被调到 / 失败降级」，只能在模块边界上接管：
 // 默认直通真实实现（其余 160 个用例零影响），用例需要时才装假实现。
 const titleGeneratorStub = vi.hoisted(() => ({
-  impl: undefined as undefined | ((content: string, chapterNumber: number) => Promise<string>),
+  impl: undefined as
+    | undefined
+    | ((content: string, chapterNumber: number, cfg?: LlmConfig, signal?: AbortSignal, traceRunId?: string) => Promise<string>),
   calls: 0,
 }))
 
@@ -12,10 +14,18 @@ vi.mock("./chapter-title-generator", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./chapter-title-generator")>()
   return {
     ...actual,
-    generateChapterTitle: async (content: string, chapterNumber: number, cfg: LlmConfig, signal?: AbortSignal) => {
+    generateChapterTitle: async (
+      content: string,
+      chapterNumber: number,
+      cfg: LlmConfig,
+      signal?: AbortSignal,
+      traceRunId?: string,
+    ) => {
       titleGeneratorStub.calls += 1
-      if (titleGeneratorStub.impl) return titleGeneratorStub.impl(content, chapterNumber)
-      return actual.generateChapterTitle(content, chapterNumber, cfg, signal)
+      if (titleGeneratorStub.impl) return titleGeneratorStub.impl(content, chapterNumber, cfg, signal, traceRunId)
+      return traceRunId
+        ? actual.generateChapterTitle(content, chapterNumber, cfg, signal, traceRunId)
+        : actual.generateChapterTitle(content, chapterNumber, cfg, signal)
     },
   }
 })
@@ -163,6 +173,7 @@ vi.mock("./continuity-overrides-store", async () => {
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { useWikiStore, DEFAULT_NOVEL_CONFIG } from "@/stores/wiki-store"
 import type { ChatMessage, StreamCallbacks } from "@/lib/llm-client"
+import { buildLlmRequestCacheTrace } from "@/lib/llm-request-trace"
 import type { ContextPack } from "./context-engine"
 import type { NovelReviewResult } from "./review-adapter"
 import { ReviewParseError } from "./review-adapter"
@@ -5845,18 +5856,815 @@ describe("R2-W05 & R2-W03：StateDelta 真阻断 / 容错损坏 JSON / Stage 6.6
       deps,
     )
 
-    // 阶段0 前情分析使用 plannerModel
+    // 阶段0 前情分析使用 plannerModel，且透传本次生成的非空 llmTraceRunId
     expect(vi.mocked(analyzePreviousChapters)).toHaveBeenCalledWith(
       "E:/Novel",
       3,
       expect.objectContaining({ model: "planner-slot-model" }),
       3,
       undefined,
+      expect.stringMatching(/^deep-ch3-/),
     )
     // 阶段2 任务书 (planner 0.5) → 阶段3 初稿 (writing 0.8) → 阶段6 润色 (polish 0.6)
     expect(calls.length).toBeGreaterThanOrEqual(3)
     expect(calls[0]).toEqual({ model: "planner-slot-model", temperature: 0.5 })
     expect(calls[1]).toEqual({ model: "main-writer-model", temperature: 0.8 })
     expect(calls[calls.length - 1]).toEqual({ model: "polish-slot-model", temperature: 0.6 })
+  })
+})
+
+describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", () => {
+  it("Stage 7.6 终稿复核通过时执行 runSixDimensionReview、更新 dimensionResults 并写入 onCheckpoint", async () => {
+    const draft = chapterText("阶段4稳妥初稿")
+    const polished = chapterText("阶段7去AI味终稿")
+    const stage4Dims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      consistency: {
+        dimensionKey: "consistency",
+        score: 86,
+        status: "pass",
+        summary: "stage4-dims",
+        thinking: "",
+        issues: [],
+      },
+    }
+    const stage76Dims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      consistency: {
+        dimensionKey: "consistency",
+        score: 96,
+        status: "pass",
+        summary: "stage76-dims-updated",
+        thinking: "",
+        issues: [],
+      },
+    }
+
+    const reviewChapter = vi.fn(async (
+      _projectPath: string,
+      _content: string,
+      _chapterNumber?: number,
+      options?: { onSemanticReviewCompleted?: () => void },
+    ) => {
+      options?.onSemanticReviewCompleted?.()
+      return []
+    })
+    const runSixDimensionReview = vi.fn(async (_args?: { chapterContent?: string }) =>
+      runSixDimensionReview.mock.calls.length === 1 ? stage4Dims : stage76Dims,
+    )
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(polished)
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(draft)
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+    const checkpoints: DeepChapterGenerationResumeCheckpoint[] = []
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      { onCheckpoint: (cp) => { checkpoints.push(cp) } },
+      deps,
+    )
+
+    expect(runSixDimensionReview).toHaveBeenCalledTimes(2)
+    expect(runSixDimensionReview.mock.calls[1]?.[0]?.chapterContent).toBe(polished)
+    expect(result.finalContent).toBe(polished)
+    expect(result.dimensionResults).toEqual(stage76Dims)
+    const lastCheckpoint = checkpoints[checkpoints.length - 1]
+    expect(lastCheckpoint?.semanticallyReviewedContent).toBe(polished)
+    expect(lastCheckpoint?.dimensionResults).toEqual(stage76Dims)
+  })
+
+  it("Stage 7.6 复核触发 ReviewParseError 时回滚至 stage45.dimensionResults 与 stage45.currentContent", async () => {
+    const draft = chapterText("阶段4稳妥初稿")
+    const polished = chapterText("阶段7去AI味损坏稿")
+    const stage4Dims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      consistency: {
+        dimensionKey: "consistency",
+        score: 91,
+        status: "pass",
+        summary: "stage4-baseline",
+        thinking: "",
+        issues: [],
+      },
+    }
+    const staleStage76Dims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      pacing: {
+        dimensionKey: "pacing",
+        score: 25,
+        status: "low",
+        summary: "corrupted-stage76-dims",
+        thinking: "",
+        issues: [],
+      },
+    }
+
+    let reviewCalls = 0
+    const reviewChapter = vi.fn(async (
+      _projectPath: string,
+      _content: string,
+      _chapterNumber?: number,
+      options?: { onSemanticReviewCompleted?: () => void },
+    ) => {
+      reviewCalls += 1
+      if (reviewCalls === 1) {
+        options?.onSemanticReviewCompleted?.()
+        return []
+      }
+      throw new ReviewParseError("broken-json", "unexpected token")
+    })
+    const runSixDimensionReview = vi.fn(async () =>
+      runSixDimensionReview.mock.calls.length === 1 ? stage4Dims : staleStage76Dims,
+    )
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(polished)
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(draft)
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+
+    expect(result.finalContent).toBe(draft)
+    expect(result.dimensionResults).toEqual(stage4Dims)
+  })
+
+  it("Stage 5 触发 ReviewParseError 进入 manualHandoff 时保留阶段4既有 dimensionResults", async () => {
+    const draft = chapterText("阶段4待人工接入初稿")
+    const stage4Dims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      character: {
+        dimensionKey: "character",
+        score: 88,
+        status: "pass",
+        summary: "stage4-dims-before-handoff",
+        thinking: "",
+        issues: [],
+      },
+    }
+    const blockingIssue: NovelReviewResult = {
+      severity: "error",
+      type: "plot",
+      message: "需要返修的阻塞剧情问题",
+      evidence: "阶段4待人工接入初稿",
+      relatedMemory: "",
+      suggestion: "调整关键冲突",
+    }
+
+    let reviewCalls = 0
+    const reviewChapter = vi.fn(async (
+      _projectPath: string,
+      _content: string,
+      _chapterNumber?: number,
+      options?: { onSemanticReviewCompleted?: () => void },
+    ) => {
+      reviewCalls += 1
+      if (reviewCalls === 1) {
+        options?.onSemanticReviewCompleted?.()
+        return [blockingIssue]
+      }
+      throw new ReviewParseError("broken-json", "stage5 parse failure")
+    })
+    const runSixDimensionReview = vi.fn(async () => stage4Dims)
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        if (prompt.includes("返修")) {
+          callbacks.onToken(chapterText("返修正文内容"))
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(draft)
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+
+    expect(result.manualReviewRequired).toBe(true)
+    expect(result.dimensionResults).toEqual(stage4Dims)
+  })
+
+  it("W2-2: streamChat 上报 onUsage 时按单次运行采集并汇总 llmCacheTelemetry", async () => {
+    let callIdx = 0
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async () => []),
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        const currentCall = callIdx++
+        if (currentCall === 0) {
+          callbacks.onToken("写作任务书内容")
+          callbacks.onUsage?.({ input: 200, output: 50, cachedInput: 0 })
+        } else if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(chapterText("最终去AI味正文"))
+          callbacks.onUsage?.({ input: 400, output: 100, cachedInput: 300, cacheWriteInput: 20 })
+        } else {
+          callbacks.onToken(chapterText("初稿正文内容"))
+          callbacks.onUsage?.({ input: 300, output: 80, cachedInput: 200 })
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+
+    expect(result.llmCacheTelemetry).toMatchObject({
+      totalRequests: 3,
+      requests: 3,
+      hits: 2,
+      misses: 1,
+      inputTokens: 900,
+      outputTokens: 230,
+      cachedInputTokens: 500,
+      cacheWriteTokens: 20,
+      savedTokens: 500,
+      totalTokens: 1130,
+    })
+    expect(result.llmCacheTelemetry?.hitRatePct).toBeCloseTo((2 / 3) * 100, 6)
+  })
+
+  it("W2-2: streamChat 未回调 onUsage 但 snapshot 存在匹配 traceRunId 记录时按 run-scoped 精准汇总 llmCacheTelemetry", async () => {
+    let observedTraceRunId: string | undefined
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async () => []),
+      getLlmRequestTraceSnapshot: vi.fn(() => {
+        const requests = [
+          buildLlmRequestCacheTrace({
+            config: llmConfig,
+            traceRunId: "foreign-concurrent-run",
+            startedAt: 5,
+            finishedAt: 9,
+            usage: { inputTokens: 9_999, outputTokens: 999, cachedInputTokens: 0 },
+            status: "success",
+          }),
+        ]
+        if (observedTraceRunId) {
+          requests.push(
+            buildLlmRequestCacheTrace({
+              config: llmConfig,
+              traceRunId: observedTraceRunId,
+              startedAt: 10,
+              finishedAt: 20,
+              usage: { inputTokens: 150, outputTokens: 40, cachedInputTokens: 100 },
+              status: "success",
+            }),
+          )
+        }
+        return { requests, omittedRequestCount: 0 }
+      }),
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks, _sig?: AbortSignal, overrides?: { traceRunId?: string }) => {
+        observedTraceRunId = observedTraceRunId ?? overrides?.traceRunId
+        const prompt = messagesPromptText(messages)
+        if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(chapterText("最终去AI味正文"))
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(chapterText("初稿正文内容"))
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+    expect(observedTraceRunId).toBeTruthy()
+    expect(result.llmCacheTelemetry).toMatchObject({
+      totalRequests: 1,
+      requests: 1,
+      hits: 1,
+      inputTokens: 150,
+      outputTokens: 40,
+      cachedInputTokens: 100,
+      savedTokens: 100,
+      totalTokens: 190,
+    })
+  })
+
+  it("W2-2: 零 usage 且无全局新增 trace 时省略 llmCacheTelemetry", async () => {
+    const deps = createDeps()
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+    expect(result.llmCacheTelemetry).toBeUndefined()
+  })
+
+  it("W2-2: snapshot 仅按当前 run 的 traceRunId 归因（含 review、隔离并发外来请求、不与本地 wrapper 双倍计数）", async () => {
+    const globalTraces: ReturnType<typeof buildLlmRequestCacheTrace>[] = [
+      // 无 traceRunId 遗留请求与并发其他章节请求必须被完全隔离
+      buildLlmRequestCacheTrace({
+        config: llmConfig,
+        startedAt: 1,
+        finishedAt: 2,
+        usage: { inputTokens: 7_777, outputTokens: 700, cachedInputTokens: 0 },
+        status: "success",
+      }),
+      buildLlmRequestCacheTrace({
+        config: llmConfig,
+        traceRunId: "other-chapter-concurrent-run",
+        startedAt: 3,
+        finishedAt: 4,
+        usage: { inputTokens: 8_888, outputTokens: 800, cachedInputTokens: 0 },
+        status: "success",
+      }),
+    ]
+    let reviewTraceRunId: string | undefined
+    let callIdx = 0
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async (_pp, _content, _ch, options) => {
+        reviewTraceRunId = options?.traceRunId
+        // 模拟 reviewChapter 内部静态调用 streamChat 写入全局 trace collector（绕过 trackedDeps.streamChat）
+        globalTraces.push(
+          buildLlmRequestCacheTrace({
+            config: llmConfig,
+            traceRunId: options?.traceRunId,
+            startedAt: 20,
+            finishedAt: 30,
+            prefixFingerprint: "pf-review-1",
+            usage: { inputTokens: 500, outputTokens: 120, cachedInputTokens: 400 },
+            status: "success",
+          }),
+        )
+        return []
+      }),
+      getLlmRequestTraceSnapshot: vi.fn(() => ({
+        requests: [...globalTraces],
+        omittedRequestCount: 0,
+      })),
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks, _sig?: AbortSignal, overrides?: { traceRunId?: string }) => {
+        const prompt = messagesPromptText(messages)
+        const currentCall = callIdx++
+        if (currentCall === 0) {
+          callbacks.onToken("写作任务书内容")
+          callbacks.onUsage?.({ input: 200, output: 50, cachedInput: 0 })
+          globalTraces.push(
+            buildLlmRequestCacheTrace({
+              config: llmConfig,
+              traceRunId: overrides?.traceRunId,
+              startedAt: 1,
+              finishedAt: 10,
+              prefixFingerprint: "pf-stage-0",
+              usage: { inputTokens: 200, outputTokens: 50, cachedInputTokens: 0 },
+              status: "success",
+            }),
+          )
+        } else if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(chapterText("最终去AI味正文"))
+        } else {
+          callbacks.onToken(chapterText("初稿正文内容"))
+          callbacks.onUsage?.({ input: 300, output: 80, cachedInput: 200 })
+          globalTraces.push(
+            buildLlmRequestCacheTrace({
+              config: llmConfig,
+              traceRunId: overrides?.traceRunId,
+              startedAt: 11,
+              finishedAt: 19,
+              prefixFingerprint: "pf-stage-1",
+              usage: { inputTokens: 300, outputTokens: 80, cachedInputTokens: 200 },
+              status: "success",
+            }),
+          )
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+
+    expect(reviewTraceRunId).toBeTruthy()
+    expect(result.llmCacheTelemetry).toMatchObject({
+      totalRequests: 3,
+      requests: 3,
+      hits: 2,
+      misses: 1,
+      inputTokens: 1_000,
+      outputTokens: 250,
+      cachedInputTokens: 600,
+      savedTokens: 600,
+      totalTokens: 1_250,
+    })
+    expect(result.llmCacheTelemetry?.byProvider?.[llmConfig.provider]?.requests).toBe(3)
+    expect(result.llmCacheTelemetry?.hitRatePct).toBeCloseTo((2 / 3) * 100, 6)
+  })
+
+  it("WARN-04: subscribeLlmRequestTrace 优先采集、防止生产双倍计数、隔离并发 traceRunId 且在异常/正常结束必定退订", async () => {
+    const listeners = new Set<(trace: ReturnType<typeof buildLlmRequestCacheTrace>) => void>()
+    const unsubSpies: Array<ReturnType<typeof vi.fn>> = []
+    const subscribeSpy = vi.fn((listener: (trace: ReturnType<typeof buildLlmRequestCacheTrace>) => void) => {
+      listeners.add(listener)
+      const unsub = vi.fn(() => {
+        listeners.delete(listener)
+      })
+      unsubSpies.push(unsub)
+      return unsub
+    })
+    const emitTrace = (trace: ReturnType<typeof buildLlmRequestCacheTrace>) => {
+      for (const l of [...listeners]) l(trace)
+    }
+
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async () => []),
+      subscribeLlmRequestTrace: subscribeSpy,
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks, _sig?: AbortSignal, overrides?: { traceRunId?: string }) => {
+        const prompt = messagesPromptText(messages)
+        // 同时发送当前 run 与并发外来 run 的订阅事件，并回调 onUsage 填充 localFallbackCollector
+        emitTrace(
+          buildLlmRequestCacheTrace({
+            config: llmConfig,
+            traceRunId: overrides?.traceRunId,
+            startedAt: 100 + listeners.size,
+            finishedAt: 110 + listeners.size,
+            usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 50 },
+            status: "success",
+          }),
+        )
+        emitTrace(
+          buildLlmRequestCacheTrace({
+            config: llmConfig,
+            traceRunId: "concurrent-foreign-run",
+            startedAt: 200,
+            finishedAt: 210,
+            usage: { inputTokens: 9_000, outputTokens: 900, cachedInputTokens: 0 },
+            status: "success",
+          }),
+        )
+        callbacks.onUsage?.({ input: 100, output: 20, cachedInput: 50 })
+        if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(chapterText("最终去AI味正文"))
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(chapterText("初稿正文内容"))
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+
+    expect(subscribeSpy).toHaveBeenCalledTimes(1)
+    expect(unsubSpies[0]).toHaveBeenCalledTimes(1)
+    expect(listeners.size).toBe(0)
+    // 3 次 streamChat（任务书 + 初稿 + 去AI味），必须严格为 3 而非 6（无双倍计数）且不含外来 run
+    expect(result.llmCacheTelemetry).toMatchObject({
+      totalRequests: 3,
+      requests: 3,
+      hits: 3,
+      inputTokens: 300,
+      outputTokens: 60,
+      cachedInputTokens: 150,
+    })
+
+    // 异常退出路径（reviewChapter 抛错上抛）也必须执行退订
+    const failingDeps: DeepChapterGenerationDeps = {
+      ...deps,
+      reviewChapter: vi.fn(async () => {
+        throw new Error("review exploded")
+      }),
+    }
+    await expect(
+      runDeepChapterGeneration(
+        { projectPath: "E:/Novel", userRequest: "生成第4章", chapterNumber: 4, llmConfig, novelConfig },
+        {},
+        failingDeps,
+      ),
+    ).rejects.toThrow("review exploded")
+    expect(unsubSpies[1]).toHaveBeenCalledTimes(1)
+    expect(listeners.size).toBe(0)
+  })
+
+  it("WARN-04: 超过 32 次 LLM 请求无截断采集，且 reviewChapter / runSixDimensionReview / generateChapterTitle / Stage 7.6 共用同一 llmTraceRunId", async () => {
+    const listeners = new Set<(trace: ReturnType<typeof buildLlmRequestCacheTrace>) => void>()
+    const capturedIds: {
+      streamChat: string[]
+      reviewChapter: string[]
+      sixDim: string[]
+      title: string[]
+    } = { streamChat: [], reviewChapter: [], sixDim: [], title: [] }
+    let emitted = 0
+
+    titleGeneratorStub.impl = async (_content, _ch, _cfg, _signal, traceRunId) => {
+      if (traceRunId) capturedIds.title.push(traceRunId)
+      return "第3章 风起青萍"
+    }
+
+    try {
+      const deps: DeepChapterGenerationDeps = {
+        buildContextPack: vi.fn(async () => contextPack),
+        contextPackToPrompt: vi.fn(() => "上下文包内容"),
+        subscribeLlmRequestTrace: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+        // 快照刻意只返最后 32 条，验证订阅路径不受 32 条环形缓冲截断影响
+        getLlmRequestTraceSnapshot: vi.fn(() => ({
+          requests: Array.from({ length: 32 }, (_, idx) =>
+            buildLlmRequestCacheTrace({
+              config: llmConfig,
+              traceRunId: capturedIds.streamChat[0],
+              startedAt: idx,
+              finishedAt: idx + 1,
+              usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 0 },
+              status: "success",
+            }),
+          ),
+          omittedRequestCount: 6,
+        })),
+        reviewChapter: vi.fn(async (_pp, _content, _ch, options) => {
+          if (options?.traceRunId) capturedIds.reviewChapter.push(options.traceRunId)
+          options?.onSemanticReviewCompleted?.()
+          return []
+        }),
+        runSixDimensionReview: vi.fn(async (params) => {
+          if (params.traceRunId) capturedIds.sixDim.push(params.traceRunId)
+          return {}
+        }),
+        streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks, _sig?: AbortSignal, overrides?: { traceRunId?: string }) => {
+          const rid = overrides?.traceRunId
+          if (rid) capturedIds.streamChat.push(rid)
+          const prompt = messagesPromptText(messages)
+          if (emitted === 0 && rid) {
+            emitted = 38
+            for (let i = 0; i < 38; i++) {
+              for (const l of [...listeners]) {
+                l(
+                  buildLlmRequestCacheTrace({
+                    config: llmConfig,
+                    traceRunId: rid,
+                    startedAt: 1000 + i * 10,
+                    finishedAt: 1005 + i * 10,
+                    usage: { inputTokens: 10, outputTokens: 5, cachedInputTokens: 5 },
+                    status: "success",
+                  }),
+                )
+              }
+            }
+          }
+          if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+            callbacks.onToken(chapterText("最终去AI味正文（已润色改写触发7.6）"))
+          } else if (prompt.includes("正文")) {
+            callbacks.onToken(chapterText("初稿正文内容"))
+          } else {
+            callbacks.onToken("写作任务书内容")
+          }
+          callbacks.onDone()
+        }),
+      }
+
+      const result = await runDeepChapterGeneration(
+        {
+          projectPath: "E:/Novel",
+          userRequest: "生成第3章",
+          chapterNumber: 3,
+          llmConfig,
+          novelConfig: { ...novelConfig, autoGenerateChapterTitle: true },
+        },
+        {},
+        deps,
+      )
+
+      const runId = capturedIds.streamChat[0]
+      expect(runId).toBeTruthy()
+      // Stage 4 + Stage 7.6 两次完整复核、6-dim、标题生成及全部 streamChat 均持同一 llmTraceRunId
+      expect(capturedIds.reviewChapter).toEqual([runId, runId])
+      expect(capturedIds.sixDim).toEqual([runId, runId])
+      expect(capturedIds.title).toEqual([runId])
+      expect(capturedIds.streamChat.every((id) => id === runId)).toBe(true)
+
+      // 38 条全部留存，未因全局 32 环截断丢失前 6 条
+      expect(result.llmCacheTelemetry).toMatchObject({
+        totalRequests: 38,
+        requests: 38,
+        hits: 38,
+        inputTokens: 380,
+        outputTokens: 190,
+        cachedInputTokens: 190,
+      })
+    } finally {
+      titleGeneratorStub.impl = undefined
+      titleGeneratorStub.calls = 0
+    }
+  })
+
+  it("WARN-05 / SPEC-W25-01: runDeepChapterGeneration 将同一非空 llmTraceRunId 透传给前情分析与场景拆解阶段", async () => {
+    vi.mocked(analyzePreviousChapters).mockClear()
+    vi.mocked(analyzePreviousChapters).mockResolvedValueOnce("前情分析：主线暗潮涌动。")
+    vi.mocked(runSceneBreakdown).mockClear()
+    vi.mocked(runSceneBreakdown).mockResolvedValueOnce({
+      scenes: [
+        {
+          sceneId: "S1",
+          sceneTitle: "雨夜试探",
+          location: "旧宅回廊",
+          characters: ["沈鸢", "周砚"],
+          goal: "试探线索真伪",
+          tension: "门外守卫随时折返",
+          beat: "开场交锋",
+        },
+      ],
+    })
+
+    const streamChatRunIds: string[] = []
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async (_pp, _content, _ch, options) => {
+        options?.onSemanticReviewCompleted?.()
+        return []
+      }),
+      runSixDimensionReview: vi.fn(async () => ({})),
+      streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks, _sig?: AbortSignal, overrides?: { traceRunId?: string }) => {
+        if (overrides?.traceRunId) streamChatRunIds.push(overrides.traceRunId)
+        const prompt = messagesPromptText(messages)
+        if (prompt.includes("简单审查") || prompt.includes("去AI味")) {
+          callbacks.onToken(chapterText("最终去AI味正文"))
+        } else if (prompt.includes("正文")) {
+          callbacks.onToken(chapterText("初稿正文内容"))
+        } else {
+          callbacks.onToken("写作任务书内容")
+        }
+        callbacks.onDone()
+      }),
+    }
+
+    await runDeepChapterGeneration(
+      {
+        projectPath: "E:/Novel",
+        userRequest: "生成第3章",
+        chapterNumber: 3,
+        llmConfig,
+        novelConfig: {
+          ...novelConfig,
+          deepPreviousChaptersAnalysis: true,
+          sceneBreakdownEnabled: true,
+        },
+      },
+      {},
+      deps,
+    )
+
+    const runId = streamChatRunIds[0]
+    expect(runId).toMatch(/^deep-ch3-/)
+    expect(streamChatRunIds.every((id) => id === runId)).toBe(true)
+    expect(vi.mocked(analyzePreviousChapters)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(analyzePreviousChapters).mock.calls[0]?.[5]).toBe(runId)
+    expect(vi.mocked(runSceneBreakdown)).toHaveBeenCalledTimes(1)
+    expect(
+      (vi.mocked(runSceneBreakdown).mock.calls[0]?.[3] as { traceRunId?: string } | undefined)?.traceRunId,
+    ).toBe(runId)
+  })
+})
+
+describe("prompt-overrides.json deepChapterFinalPolish 终审去 AI 味覆写消费", () => {
+  function runPolishPathCapture() {
+    const capturedMessages: ChatMessage[][] = []
+    const draftBody = chapterText("阶段3初稿正文内容")
+    const polishedBody = chapterText("阶段7终审去AI味成品")
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async () => []),
+      streamChat: vi.fn(async (_config: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        capturedMessages.push(messages)
+        const stageIndex = capturedMessages.length
+        if (stageIndex === 1) {
+          callbacks.onToken("写作任务书内容")
+        } else if (stageIndex === 2) {
+          callbacks.onToken(draftBody)
+        } else {
+          callbacks.onToken(polishedBody)
+        }
+        callbacks.onDone()
+      }),
+    }
+    return { deps, capturedMessages, draftBody, polishedBody }
+  }
+
+  it("在阶段 7 终审去 AI 味消费 deepChapterFinalPolish 覆写并保持稳定前缀，无覆写或损坏 JSON 时等价 fail-open", async () => {
+    const baseInput: DeepChapterGenerationInput = {
+      projectPath: "E:/Novel",
+      userRequest: "生成第3章",
+      chapterNumber: 3,
+      llmConfig,
+      novelConfig: { ...novelConfig, deepChapterReview: false },
+    }
+    const extractFirstPrefixBlock = (msgs: ChatMessage[]): string => {
+      const content = msgs[0]?.content
+      const firstBlock = Array.isArray(content) ? content[0] : undefined
+      return firstBlock?.type === "text" ? firstBlock.text : ""
+    }
+
+    // 1) 无覆写基线（默认走 buildDeepChapterFinalPolishPrompt 渲染）
+    const baseline = runPolishPathCapture()
+    const baselineResult = await runDeepChapterGeneration(baseInput, {}, baseline.deps)
+    expect(baselineResult.finalContent).toBe(baseline.polishedBody)
+    expect(baseline.capturedMessages).toHaveLength(3)
+    const stablePrefix = extractFirstPrefixBlock(baseline.capturedMessages[0] ?? [])
+    expect(stablePrefix).toContain(contextPack.outline)
+    expect(stablePrefix).toContain("上下文：\n上下文包内容")
+    const defaultPolishPrompt = messagesPromptText(baseline.capturedMessages[2] ?? [])
+    expect(defaultPolishPrompt.startsWith(stablePrefix)).toBe(true)
+    expect(defaultPolishPrompt).toContain("[FINAL_POLISH_STAGE_MARKER]")
+
+    // 2) 有 deepChapterFinalPolish 覆写：消费模板变量、保持稳定前缀且与任务书/初稿阶段前缀逐字节一致
+    mockStoreFile("prompt-overrides.json", {
+      version: 1,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      overrides: {
+        deepChapterFinalPolish: {
+          template: [
+            "【终审去AI味自定义覆写】",
+            "{{chapterTargetLine}}",
+            "{{chapterTitleLine}}",
+            "规则={{deAiRules}}",
+            "任务书={{taskBrief}}",
+            "正文={{currentContent}}",
+          ].join("\n"),
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      },
+    })
+    const overridden = runPolishPathCapture()
+    const overriddenResult = await runDeepChapterGeneration(baseInput, {}, overridden.deps)
+    expect(overriddenResult.finalContent).toBe(overridden.polishedBody)
+    expect(overridden.capturedMessages).toHaveLength(3)
+
+    const overridePolishPrompt = messagesPromptText(overridden.capturedMessages[2] ?? [])
+    expect(overridePolishPrompt).not.toBe(defaultPolishPrompt)
+    expect(overridePolishPrompt.startsWith(stablePrefix)).toBe(true)
+    expect(overridePolishPrompt).toContain("【终审去AI味自定义覆写】")
+    expect(overridePolishPrompt).toContain("目标章节：第3章")
+    expect(overridePolishPrompt).toContain("中文小说去 AI 味补充规则")
+    expect(overridePolishPrompt).toContain("任务书=写作任务书内容")
+    expect(overridePolishPrompt).toContain(`正文=${overridden.draftBody}`)
+
+    // 显式 cache_control 断点块在任务书 / 初稿 / 终审三阶段完全对齐
+    const stagePrefixBlocks = overridden.capturedMessages.map(extractFirstPrefixBlock)
+    expect(stagePrefixBlocks).toEqual([stablePrefix, stablePrefix, stablePrefix])
+
+    // 3) 损坏 JSON 时 fail-open 退回默认终审提示词，与基线逐字节等价
+    mockStoreFile("prompt-overrides.json", "{corrupt-final-polish-json")
+    const degraded = runPolishPathCapture()
+    const degradedResult = await runDeepChapterGeneration(baseInput, {}, degraded.deps)
+    expect(degradedResult.finalContent).toBe(degraded.polishedBody)
+    expect(degraded.capturedMessages).toHaveLength(3)
+    expect(messagesPromptText(degraded.capturedMessages[2] ?? [])).toBe(defaultPolishPrompt)
   })
 })

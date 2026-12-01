@@ -19,6 +19,12 @@ import {
   type WorldBlueprint,
 } from "@/lib/novel"
 import {
+  parseCompassUpdateParams,
+  parseDirectorCommitPhaseParams,
+  parseDirectorUpsertWorldParams,
+  parseForeshadowingUpsertParams,
+  parseRulesUpsertBookRulesParams,
+  parseSubplotUpsertParams,
   runCompassUpdate,
   runDirectorCommitPhase,
   runDirectorUpsertWorld,
@@ -132,6 +138,64 @@ describe("planning-write-tools — 1. director.upsert_world", () => {
     await expect(
       runDirectorUpsertWorld("/proj", { worldType: "x", extra: null }),
     ).rejects.toThrow("未知参数")
+  })
+
+  it("STD-W2-06: 导出共享同步解析器在 strict 与 stripUnknownKeys 模式下保持干净载荷与深层校验", () => {
+    expect(() =>
+      parseDirectorUpsertWorldParams({ worldType: "玄幻", extra: 1 }),
+    ).toThrow("未知参数")
+
+    const parsedWorld = parseDirectorUpsertWorldParams(
+      {
+        worldType: "  东方仙侠  ",
+        mode: null,
+        layers: { axioms: [" 灵气 ", "灵气"], magicSystem: null },
+        extraUnknown: "ignored",
+      },
+      { toolName: "director_upsert_world", stripUnknownKeys: true },
+    )
+    expect(parsedWorld.mode).toBe("merge")
+    expect(parsedWorld.deriveFromEntities).toBe(false)
+    expect(parsedWorld.cleanParams).toEqual({
+      worldType: "东方仙侠",
+      layers: { axioms: ["灵气"] },
+    })
+    expect("mode" in parsedWorld.cleanParams).toBe(false)
+    expect("deriveFromEntities" in parsedWorld.cleanParams).toBe(false)
+
+    expect(() =>
+      parseDirectorUpsertWorldParams(
+        { layers: { bogus: ["a"] } },
+        { toolName: "director_upsert_world", stripUnknownKeys: true },
+      ),
+    ).toThrow("未知世界层")
+    expect(() =>
+      parseDirectorUpsertWorldParams(
+        { crossRefs: [{ from: "axioms", to: "bogus", term: "t" }] },
+        { toolName: "director_upsert_world", stripUnknownKeys: true },
+      ),
+    ).toThrow("合法世界层")
+
+    const parsedRules = parseRulesUpsertBookRulesParams(
+      {
+        prohibitions: [" 禁开挂 ", "禁开挂"],
+        protagonist: { name: "  林澈  ", personalityLock: [" 冷静 "], behavioralConstraints: null },
+        fanficMode: null,
+        rogue: true,
+      },
+      { toolName: "rules_upsert_book_rules", stripUnknownKeys: true },
+    )
+    expect(parsedRules.mode).toBe("merge")
+    expect(parsedRules.cleanParams).toEqual({
+      prohibitions: ["禁开挂"],
+      protagonist: { name: "林澈", personalityLock: ["冷静"] },
+    })
+    expect(() =>
+      parseRulesUpsertBookRulesParams(
+        { protagonist: { name: "   " } },
+        { toolName: "rules_upsert_book_rules", stripUnknownKeys: true },
+      ),
+    ).toThrow("protagonist.name")
   })
 })
 
@@ -424,16 +488,57 @@ describe("planning-write-tools — 5. foreshadowing.upsert", () => {
   it("拒绝缺少 id/name 与新建直接 abandoned", async () => {
     await expect(runForeshadowingUpsert("/proj", {})).rejects.toThrow("至少需提供")
     await expect(
-      runForeshadowingUpsert(
-        "/proj",
-        { name: "废伏笔", status: "abandoned" },
-        {
-          withLock: passThroughLock,
-          loadForeshadowingTracker: async () => createEmptyForeshadowingStore(),
-          saveForeshadowingTracker: async () => {},
-        },
-      ),
+      runForeshadowingUpsert("/proj", { name: "废伏笔", status: "abandoned" }, {
+        withLock: passThroughLock,
+        loadForeshadowingTracker: async () => createEmptyForeshadowingStore(),
+        saveForeshadowingTracker: async () => {},
+      }),
     ).rejects.toThrow("不允许直接设为 abandoned")
+  })
+
+  it("STD-W2-06: validateAsciiId 统一 trim 伏笔 id 并供共享解析器拦截空白与非法嵌套章节号", async () => {
+    let store: ForeshadowingStore = createEmptyForeshadowingStore()
+    const deps = {
+      withLock: passThroughLock,
+      loadForeshadowingTracker: async () => store,
+      saveForeshadowingTracker: async (_pp: string, next: ForeshadowingStore) => {
+        store = next
+      },
+      now: () => "2026-11-30T00:00:00Z",
+    }
+
+    const created = await runForeshadowingUpsert(
+      "/proj",
+      { id: "  fs_custom_1  ", name: "  青铜铃铛  " },
+      deps,
+    )
+    expect(created.action).toBe("created")
+    expect(created.item.id).toBe("fs_custom_1")
+    expect(created.item.name).toBe("青铜铃铛")
+
+    const updated = await runForeshadowingUpsert(
+      "/proj",
+      { id: "\tfs_custom_1 ", status: "advanced", advancedChapters: [5, 2] },
+      deps,
+    )
+    expect(updated.action).toBe("updated")
+    expect(updated.item.id).toBe("fs_custom_1")
+    expect(updated.item.advancedChapters).toEqual([2, 5])
+
+    await expect(runForeshadowingUpsert("/proj", { id: "   ", name: "无效" }, deps)).rejects.toThrow("ASCII")
+
+    const parsedFs = parseForeshadowingUpsertParams(
+      { id: "  fs_1  ", name: " 铜钥匙 ", resolvedChapter: null, extra: 1 },
+      { toolName: "foreshadowing_upsert", stripUnknownKeys: true },
+    )
+    expect(parsedFs.id).toBe("fs_1")
+    expect(parsedFs.cleanParams).toEqual({ id: "fs_1", name: "铜钥匙" })
+    expect(() =>
+      parseForeshadowingUpsertParams(
+        { name: "铜钥匙", advancedChapters: [0] },
+        { toolName: "foreshadowing_upsert", stripUnknownKeys: true },
+      ),
+    ).toThrow("advancedChapters[0]")
   })
 })
 
@@ -487,5 +592,41 @@ describe("planning-write-tools — 6. subplot.upsert", () => {
     await expect(
       runSubplotUpsert("/proj", { title: "支线", status: "invalid" }),
     ).rejects.toThrow("status")
+  })
+})
+
+describe("planning-write-tools — 新增 3 工具 Parser 向后兼容再导出与执行校验同源", () => {
+  it("从 planning-write-tools 再导出的 parseDirectorCommitPhaseParams / parseCompassUpdateParams / parseSubplotUpsertParams 可正常解析与报错", async () => {
+    const commitParsed = parseDirectorCommitPhaseParams(
+      { idea: { title: " 踏天行 " }, expectedPhase: "idea", persistOnBlocked: true },
+      { toolName: "director_commit_phase" },
+    )
+    expect(commitParsed.ideaPatch).toEqual({ title: "踏天行" })
+    expect(commitParsed.expectedPhase).toBe("idea")
+    expect(commitParsed.persistOnBlocked).toBe(true)
+    expect(() =>
+      parseDirectorCommitPhaseParams({ expectedPhase: "invalid" }, { toolName: "director_commit_phase" }),
+    ).toThrow("director_commit_phase: `expectedPhase`")
+
+    const compassParsed = parseCompassUpdateParams(
+      { newThreads: ["线索甲", "线索甲"], declareFinalVolume: 3 },
+      { toolName: "compass_update" },
+    )
+    expect(compassParsed.patch).toEqual({ newThreads: ["线索甲"], declareFinalVolume: 3 })
+    await expect(runCompassUpdate("/proj", { extra: 1 })).rejects.toThrow("未知参数 `extra`")
+
+    const subplotParsed = parseSubplotUpsertParams(
+      { id: "sub_01", title: " 北境暗线 ", status: "active", progressEntry: " 启程 " },
+      { toolName: "subplot_upsert" },
+    )
+    expect(subplotParsed.cleanParams).toEqual({
+      id: "sub_01",
+      title: "北境暗线",
+      status: "active",
+      progressEntry: "启程",
+    })
+    await expect(runSubplotUpsert("/proj", { id: "sub_01", extra: 1 })).rejects.toThrow(
+      "未知参数 `extra`",
+    )
   })
 })

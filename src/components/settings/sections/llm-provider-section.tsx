@@ -2,6 +2,7 @@ import { useEffect, useState, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { toast } from "@/lib/toast"
 import { useWikiStore, type ProviderOverride } from "@/stores/wiki-store"
+import { selectLlmSlice } from "@/stores/store-config-slices"
 import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
 import { CliProbeStrip } from "./cli-probe-strip"
@@ -18,7 +19,7 @@ export function LlmProviderSection() {
   const activePresetId = useWikiStore((s) => s.activePresetId)
   const setActivePresetId = useWikiStore((s) => s.setActivePresetId)
   const setLlmConfig = useWikiStore((s) => s.setLlmConfig)
-  const llmConfig = useWikiStore((s) => s.llmConfig)
+  const llmConfig = useWikiStore(selectLlmSlice)
   const aiChatModel = useWikiStore((s) => s.aiChatModel)
   const setAiChatModel = useWikiStore((s) => s.setAiChatModel)
   const defaultLlmModel = useWikiStore((s) => s.defaultLlmModel)

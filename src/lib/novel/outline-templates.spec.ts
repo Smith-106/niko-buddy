@@ -26,4 +26,28 @@ describe("outline-templates.ts smoke", () => {
   it("exports getChapterOutlineTemplate", () => {
     expect(getChapterOutlineTemplate).toBeDefined()
   })
+  it("preserves byte-identical output when overrides are omitted or empty", () => {
+    const baseVolume = getVolumeOutlineTemplate(1, "破局卷", "第1-20章")
+    expect(getVolumeOutlineTemplate(1, "破局卷", "第1-20章", undefined)).toBe(baseVolume)
+    expect(getVolumeOutlineTemplate(1, "破局卷", "第1-20章", { volumeExtraInstructions: "   " })).toBe(baseVolume)
+
+    const baseChapter = getChapterOutlineTemplate(5, "暗潮涌动")
+    expect(getChapterOutlineTemplate(5, "暗潮涌动", undefined)).toBe(baseChapter)
+    expect(getChapterOutlineTemplate(5, "暗潮涌动", { customChapterSections: ["  "] })).toBe(baseChapter)
+  })
+  it("appends extra instructions and custom sections when templateOverrides are configured", () => {
+    const vol = getVolumeOutlineTemplate(2, "风云起", "第21-50章", {
+      volumeExtraInstructions: "每10章兑现阶段性回报",
+      customVolumeSections: ["势力态势变化", "  "],
+    })
+    expect(vol).toContain("## 附加工作流模板规则\n\n每10章兑现阶段性回报")
+    expect(vol).toContain("## 势力态势变化")
+
+    const chap = getChapterOutlineTemplate(12, "孤城", {
+      chapterExtraInstructions: "保持双线时间锚点一致",
+      customChapterSections: ["角色动机校验"],
+    })
+    expect(chap).toContain("### 附加工作流模板规则\n\n保持双线时间锚点一致")
+    expect(chap).toContain("### 角色动机校验")
+  })
 })

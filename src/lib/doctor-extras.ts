@@ -122,17 +122,18 @@ export async function safeTriggerVectorCompaction(projectPath: string): Promise<
 
 export async function safeRunVectorReconcile(projectPath: string): Promise<{ ok: boolean; detail: string }> {
   try {
-    const core = await import("@tauri-apps/api/core")
-    const report = await core.invoke<{
-      skipped?: boolean
-      deleted_pages: string[]
-      upserted_pages: string[]
-      failed_pages: string[]
-    }>("vector_run_startup_reconcile", { projectPath: normalizePath(projectPath), expected: [] })
+    const pp = normalizePath(projectPath)
+    const mod = await import("@/lib/embedding")
+    const expectedPageIds = await mod.listExpectedVectorPageIds(pp)
+    const report = await mod.vectorReconcilePages(pp, expectedPageIds, { pruneStale: true })
     if (report.skipped === true) {
       return { ok: true, detail: "已跳过（无预置索引清单，请先触发索引构建）" }
     }
-    return { ok: true, detail: "deleted=" + report.deleted_pages.length }
+    const base = `deleted=${report.deleted_pages.length}`
+    return {
+      ok: true,
+      detail: report.missing_pages.length > 0 ? `${base},missing=${report.missing_pages.length}` : base,
+    }
   } catch (err) {
     return { ok: false, detail: toErrorMessage(err) }
   }

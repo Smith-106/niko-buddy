@@ -7,6 +7,26 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.38.0] - 2026-12-02
+
+> P0/P1 安全与工作流全量收口版：完成 WebView/MCP 隔离加固、受控 `antigravity_subagent` 沙箱与进程树取消、Draft-first 状态桥与缓存一致性修复、Module Atlas `0/0` 生产接线归零与 Windows 真机 WebView2 桌面烟测扩展。
+
+### Added
+
+- **受控 `agy` 子智能体委派、进程树取消与沙箱边界（P0-2 / P1-2）**：新增 `antigravity_subagent_run` / `antigravity_subagent_cancel` 及前端 `delegate_antigravity_subagent` / `cancelAntigravitySubagent`，实现 6 步 fail-closed CWD 安全校验（拦截 UNC/Verbatim/设备路径、符号链接、Windows 目录联接点、凭证目录及 OS 系统目录，仅放行受信任工作区与活动项目根）与 `ProcessTree` + `AbortSignal` 全链路取消传播，并以 `HeadlessEnvelopeInput` 消除 Clippy `too_many_arguments` 告警。
+- **Google Antigravity 2026-11-30 合规声明与 ACP 按槽隔离**：在 `AntigravityAcpView` 折叠区外常驻 `acp-compliance-notice` 合规声明并补齐内存态触发监测；拆分 ACP 按槽独立连接容器并支持 `session/load`；同步新增 MCP `deduction` 只读工具与 `project` 生命周期工具、`workflow.settle_arc` 卷末结算、匿名遥测 Opt-out 开关及双语 `5,352` 键 1:1 对齐。
+- **全量生产接线归零与真机桌面烟测扩展（P0-4）**：完成 `MarketRadar`、`StyleEngine`、`WorkflowEditor`、`PromptLab`、`CharacterWorkstation`、`WorldLibraryView` 与 `ForeshadowingPanel` 原位结构化接线，实现 `Module Atlas` `1,047` 模块 / `4,898` 边 `unwired=0` 与 `specOnly=0` 棘轮归零；升级 `check-consistency` 至 `17/17` 项并扩展 `tauri-desktop-smoke.mjs` 覆盖 `WriterSub` 41 工具隔离、合规声明、插件 `v1.4.1`、子智能体沙箱/取消与 `workbench -> pipelineMotion` 路由。
+
+### Changed
+
+- **WriterSub 双层隔离与声明式插件 `v1.4.1`（P0-3 / P1-1 / S-1）**：将 4 档 MCP Profile 工具数精准收敛为 `56 / 41 / 34 / 28`，从 `WriterSub` 移除 `draft.record_review` 并在 `DraftRecordReviewTool::call` 与 `draft-record-review-tool.ts` 无条件拦截非 `reviewer` / `full-legacy` 调用；纯声明式 `niko-buddy-writer` 插件升至 `v1.4.1` 并引导交接独立 `niko-buddy-reviewer`。
+- **主控有界批准后续推与工作流回调透传（P1-5）**：为 `run-chapter-workflow` 补齐 `onWorkflowEvent` / `onActivityEvent` / `onRequestTrace` 透传并激活全部 4 项原 `it.skip` 用例；为 `main-control` 引入 opt-in 有界批准后续推（仅限 `POST_APPROVAL_CONTINUATION_TOOLS`，默认上限 `2` 且续推写操作仍严守 `approval_required`）；`test:coverage` 对齐 `graph-view.spec.tsx` OOM 隔离策略。
+
+### Fixed
+
+- **移除 `secret_get` WebView IPC 与沙箱安全加固（P0-1 / SEC-3）**：彻底从 `secret_store.rs` 与 `lib.rs` 移除 `secret_get` WebView IPC 暴露（保留 crate 内部 `read_secret_sync` 供 `sync_target.rs` 使用），同步加固路径沙箱、符号链接/重解析点防护、IPv6 SSRF 拦截与 WebView 零明文 MCP 凭据。
+- **封堵 Draft-first 旁路与草稿缓存/重开回读修复（P1-4 / S-2 / S-5）**：在 `agent-tools.ts` 章节改道后非致命同步 `syncExternalDraftToSessionStatus`、结构化大纲直写后经校验落盘 `saveOutlineModel`；在 `MainControlView` 与 `AntigravityAcpView` 采纳草稿后立即调用 `invalidateChapterCache`；修复 `CampaignDashboardDialog` 关闭重开自动回读 `.qm-drafts/` 并按 `getDraftGateStatus` 严守门控采纳；统一同步 IPC 空值归一与 Canon v5 FTS/向量原子队列。
+
 ## [2.37.1] - 2026-11-29
 
 > Fix-Forward 内测发布：`v2.37.0` 因 Windows CI 便携版 ZIP 步骤缺少 `src-tauri/target/release/pdfium/pdfium.dll` 回退路径导致构建中止未发布，依 `RELEASING.md` 不移动/删除旧 tag，以 `v2.37.1` 修复后优先签发 `prerelease` 供 5–10 名作者冷启动实测验收。

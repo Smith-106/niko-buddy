@@ -17,7 +17,7 @@ import {
   checkAntigoals,
   scanConvergenceClaimText,
   type AntigoalSnapshot,
-} from "./consensus-antigoals"
+} from "@/test-helpers/eval/consensus-antigoals"
 
 function cleanSnapshot(): AntigoalSnapshot {
   return {

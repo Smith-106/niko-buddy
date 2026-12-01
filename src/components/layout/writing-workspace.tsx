@@ -11,7 +11,9 @@ import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
 import { splitChapterHeading } from "@/lib/chapter-selection"
 import { getFileName, getRelativePath, normalizePath } from "@/lib/path-utils"
 import { clampChatHeight, clampChatWidth } from "@/lib/workspace-layout"
+import { isTauri } from "@/lib/platform"
 import { fileExists, getFileModifiedTime } from "@/commands/fs"
+import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
 import {
   analyzeForeshadowingDebt,
   acceptDraftAndIngest,
@@ -19,12 +21,15 @@ import {
   createMainControlQualityDeps,
   getForeshadowingWatermark,
   loadForeshadowingTracker,
+  readDraftChapterNumber,
   rerunMainControlGates,
   resolveDeepChapterRunner,
   resolveWikiPath,
   runMainControlAgent,
   type ChapterDraft,
   type DraftGateStatus,
+  type MainControlResult,
+  type MainControlStep,
 } from "@/lib/novel"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { formatOperationError } from "@/lib/format-operation-error"
@@ -32,9 +37,11 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { shouldShowRightDockChat, shouldShowWritingChat } from "./chat-layout"
 import { Flame } from "lucide-react"
 import { CampaignDashboardDialog } from "@/components/novel/campaign-dashboard-dialog"
+import { AntigravitySnapshotIngestDialog } from "@/components/novel/antigravity-snapshot-ingest-dialog"
 import { buildChapterDraftGoal, setMainControlGoalHandoff, setMainControlTabHandoff } from "@/components/novel/main-control-handoff"
 import { DraftsToggleButton, GenerateDraftButton, WorkspaceMoreTools, usePendingDraftCount } from "./writing-workspace-widgets"
 import type { ChapterDraftDockAdoptAndIngest } from "./chapter-draft-dock"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { ResizeSplitter } from "@/components/ui/resize-splitter"
 
 const ExportCenterView = lazy(async () => {
@@ -82,12 +89,16 @@ export function WritingWorkspace() {
   const [toolsPanel, setToolsPanel] = useState<"pdf" | "batch" | "manuscript" | null>(null)
   const [deskTab, setDeskTab] = useState<"outline" | "search" | "foreshadow" | "drafts" | null>(null)
   const [campaignOpen, setCampaignOpen] = useState(false)
+  const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
 
   useEffect(() => {
     if (!focusMode) setFocusAiOpen(false)
   }, [focusMode])
+  const fileTree = useWikiStore((s) => s.fileTree ?? [])
+  const setFileTree = useWikiStore((s) => s.setFileTree)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
   const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const novelMode = useWikiStore((s) => s.novelMode ?? true)
   const aiWorkflowMode = useWikiStore((s) => s.aiWorkflowMode ?? "standard")
@@ -95,6 +106,7 @@ export function WritingWorkspace() {
   // G2：采纳后按设置回填记忆所需的配置（判定本身归 accept-draft-with-ingest.ts，这里只透传）。
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
+  const offlineMode = useWikiStore((s) => s.offlineMode ?? false)
 
   const chapter = useMemo(() => splitChapterHeading(fileContent), [fileContent])
   const paragraphs = useMemo(
@@ -176,20 +188,44 @@ export function WritingWorkspace() {
     // 真正离开写作台取消准备态；已经准入的 accept/read 只在实际 I/O 落定后释放。
     return () => { adoptionCoordinator.releaseOwnedAdoptions(owner) }
   }, [adoptionCoordinator])
+  const mountedRef = useRef(true)
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   const activeProjectPathRef = useRef(projectPath)
   activeProjectPathRef.current = projectPath
   const inlineGenerateAbortRef = useRef<AbortController | null>(null)
   const inlineGateAbortRef = useRef<AbortController | null>(null)
+  const inlineApproveAbortRef = useRef<AbortController | null>(null)
+  const [pendingApprovals, setPendingApprovals] = useState<MainControlStep[]>([])
+  const [busyApprovalCallId, setBusyApprovalCallId] = useState<string | null>(null)
+  const pendingApprovalHandlersRef = useRef<{
+    projectPath: string
+    approveToolCall?: MainControlResult["approveToolCall"]
+    rejectToolCall?: MainControlResult["rejectToolCall"]
+  } | null>(null)
   useEffect(() => {
     inlineGenerateAbortRef.current?.abort()
     inlineGenerateAbortRef.current = null
     inlineGateAbortRef.current?.abort()
     inlineGateAbortRef.current = null
+    inlineApproveAbortRef.current?.abort()
+    inlineApproveAbortRef.current = null
+    pendingApprovalHandlersRef.current = null
+    setPendingApprovals([])
+    setBusyApprovalCallId(null)
+    setSnapshotIngestOpen(false)
     return () => {
       inlineGenerateAbortRef.current?.abort()
       inlineGenerateAbortRef.current = null
       inlineGateAbortRef.current?.abort()
       inlineGateAbortRef.current = null
+      inlineApproveAbortRef.current?.abort()
+      inlineApproveAbortRef.current = null
+      pendingApprovalHandlersRef.current = null
     }
   }, [projectPath])
   const pendingDraftCount = usePendingDraftCount(projectPath, `${dataVersion}:${draftReloadKey}`)
@@ -201,6 +237,13 @@ export function WritingWorkspace() {
     setMainControlTabHandoff("live")
     setActiveView("mainControl")
   }, [setActiveView])
+  const openNovelExtractSettings = useCallback(() => {
+    setActiveSettingsCategory?.("novel")
+    setActiveView("settings")
+  }, [setActiveSettingsCategory, setActiveView])
+  const openManualSnapshotIngest = useCallback(() => {
+    setSnapshotIngestOpen(true)
+  }, [])
 
   const runInlineGenerateDraft = useCallback(
     async (customGoal: string): Promise<{ ok: boolean; message: string }> => {
@@ -215,6 +258,11 @@ export function WritingWorkspace() {
       const targetProject = projectPath
       const goal = customGoal.trim() || buildChapterDraftGoal(selectedFile ? chapterTitle : "")
       inlineGenerateAbortRef.current?.abort()
+      inlineApproveAbortRef.current?.abort()
+      inlineApproveAbortRef.current = null
+      pendingApprovalHandlersRef.current = null
+      setPendingApprovals([])
+      setBusyApprovalCallId(null)
       const controller = new AbortController()
       inlineGenerateAbortRef.current = controller
       const isStale = () =>
@@ -248,10 +296,13 @@ export function WritingWorkspace() {
           wikiPath,
           goal,
           llmConfig,
+          novelConfig,
+          buildContextOptions: { offlineMode },
           quality,
           runDeepChapterGeneration,
           aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),
           intentToolMask: true,
+          enableStage2WriteTools: true,
           gateIntent: "write_chapter",
           novelMode,
           planExecuteActive: false,
@@ -265,13 +316,34 @@ export function WritingWorkspace() {
             }),
           }
         }
+        const approvalSteps = out.steps.filter((step) => step.status === "approval_required")
+        if (approvalSteps.length > 0) {
+          pendingApprovalHandlersRef.current = {
+            projectPath: targetProject,
+            approveToolCall: out.approveToolCall,
+            rejectToolCall: out.rejectToolCall,
+          }
+          setPendingApprovals(approvalSteps)
+        } else {
+          pendingApprovalHandlersRef.current = null
+          setPendingApprovals([])
+        }
         setDraftReloadKey((key) => key + 1)
         bumpDataVersion?.()
-        if (out.ok && out.drafts.length > 0) {
+        if (out.ok && out.drafts.length > 0 && approvalSteps.length === 0) {
           return {
             ok: true,
             message: t("workspace.draftDock.inlineGenerateSuccess", {
               defaultValue: "草稿已生成，请在下方确认门控后采纳。",
+            }),
+          }
+        }
+        if (approvalSteps.length > 0) {
+          return {
+            ok: false,
+            message: t("workspace.draftDock.pendingApprovalGeneratedHint", {
+              count: approvalSteps.length,
+              defaultValue: "主控已生成 {{count}} 项待确认写入操作，请先确认或拒绝后再继续。",
             }),
           }
         }
@@ -316,10 +388,167 @@ export function WritingWorkspace() {
       llmConfig,
       novelConfig,
       novelMode,
+      offlineMode,
       projectPath,
       selectedFile,
       t,
     ],
+  )
+
+  const approveInlinePendingWrite = useCallback(
+    async (step: MainControlStep): Promise<{ ok: boolean; message: string }> => {
+      const handlers = pendingApprovalHandlersRef.current
+      if (
+        !projectPath ||
+        !handlers ||
+        handlers.projectPath !== projectPath ||
+        !handlers.approveToolCall
+      ) {
+        return {
+          ok: false,
+          message: t("workspace.draftDock.pendingApprovalUnavailable", {
+            defaultValue: "当前待确认操作已失效，请重新触发生成。",
+          }),
+        }
+      }
+      inlineApproveAbortRef.current?.abort()
+      const controller = new AbortController()
+      inlineApproveAbortRef.current = controller
+      setBusyApprovalCallId(step.callId)
+      try {
+        const outcome = await handlers.approveToolCall(step.callId, controller.signal)
+        if (
+          controller.signal.aborted ||
+          activeProjectPathRef.current !== handlers.projectPath ||
+          pendingApprovalHandlersRef.current !== handlers
+        ) {
+          return {
+            ok: false,
+            message: t("workspace.draftDock.pendingApprovalUnavailable", {
+              defaultValue: "当前待确认操作已失效，请重新触发生成。",
+            }),
+          }
+        }
+        if (outcome.approved) {
+          setPendingApprovals((prev) => prev.filter((item) => item.callId !== step.callId))
+          setDraftReloadKey((key) => key + 1)
+          bumpDataVersion?.()
+          return {
+            ok: true,
+            message: t("workspace.draftDock.pendingApprovalApproved", {
+              defaultValue: "已确认并写入目标文件。",
+            }),
+          }
+        }
+        if (outcome.step && outcome.step.status !== "approval_required") {
+          setPendingApprovals((prev) => prev.filter((item) => item.callId !== step.callId))
+        }
+        return {
+          ok: false,
+          message:
+            outcome.error?.trim() ||
+            t("workspace.draftDock.pendingApprovalFailed", {
+              defaultValue: "确认写入未完成，请重试或前往主控查看。",
+            }),
+        }
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          activeProjectPathRef.current !== handlers.projectPath ||
+          pendingApprovalHandlersRef.current !== handlers
+        ) {
+          return {
+            ok: false,
+            message: t("workspace.draftDock.pendingApprovalUnavailable", {
+              defaultValue: "当前待确认操作已失效，请重新触发生成。",
+            }),
+          }
+        }
+        return {
+          ok: false,
+          message: formatOperationError(
+            t,
+            err,
+            t("workspace.draftDock.pendingApprovalFailedPrefix", {
+              defaultValue: "确认写入失败",
+            }),
+          ),
+        }
+      } finally {
+        if (inlineApproveAbortRef.current === controller) {
+          inlineApproveAbortRef.current = null
+        }
+        if (activeProjectPathRef.current === handlers.projectPath) {
+          setBusyApprovalCallId((curr) => (curr === step.callId ? null : curr))
+        }
+      }
+    },
+    [bumpDataVersion, projectPath, t],
+  )
+
+  const rejectInlinePendingWrite = useCallback(
+    (step: MainControlStep): Promise<{ ok: boolean; message: string }> => {
+      const handlers = pendingApprovalHandlersRef.current
+      if (
+        !projectPath ||
+        !handlers ||
+        handlers.projectPath !== projectPath ||
+        !handlers.rejectToolCall
+      ) {
+        return Promise.resolve({
+          ok: false,
+          message: t("workspace.draftDock.pendingApprovalUnavailable", {
+            defaultValue: "当前待确认操作已失效，请重新触发生成。",
+          }),
+        })
+      }
+      setBusyApprovalCallId(step.callId)
+      try {
+        const rejected = handlers.rejectToolCall(step.callId, "user rejected from writing workspace")
+        if (
+          activeProjectPathRef.current !== handlers.projectPath ||
+          pendingApprovalHandlersRef.current !== handlers
+        ) {
+          return Promise.resolve({
+            ok: false,
+            message: t("workspace.draftDock.pendingApprovalUnavailable", {
+              defaultValue: "当前待确认操作已失效，请重新触发生成。",
+            }),
+          })
+        }
+        setPendingApprovals((prev) => prev.filter((item) => item.callId !== step.callId))
+        if (!rejected) {
+          return Promise.resolve({
+            ok: false,
+            message: t("workspace.draftDock.pendingApprovalUnavailable", {
+              defaultValue: "当前待确认操作已失效，请重新触发生成。",
+            }),
+          })
+        }
+        return Promise.resolve({
+          ok: true,
+          message: t("workspace.draftDock.pendingApprovalRejected", {
+            defaultValue: "已拒绝该写入操作，未修改任何文件。",
+          }),
+        })
+      } catch (err) {
+        return Promise.resolve({
+          ok: false,
+          message: formatOperationError(
+            t,
+            err,
+            t("workspace.draftDock.pendingApprovalRejectFailedPrefix", {
+              defaultValue: "拒绝操作失败",
+            }),
+          ),
+        })
+      } finally {
+        if (activeProjectPathRef.current === handlers.projectPath) {
+          setBusyApprovalCallId((curr) => (curr === step.callId ? null : curr))
+        }
+      }
+    },
+    [projectPath, t],
   )
 
   const runInlineGateReview = useCallback(
@@ -408,9 +637,15 @@ export function WritingWorkspace() {
   // （底层仍是 acceptChapterDraft，confirmed 由第二步确认给出），
   // 顺序/降级分类/四态判定全部由组合函数持有，本层不复制业务规则。
   const adoptDraftAndIngest = useCallback<ChapterDraftDockAdoptAndIngest>(
-    async (input) =>
-      acceptDraftAndIngest({
+    async (input) => {
+      const resolvedChapterNumber =
+        input.chapterNumber
+        ?? (input.chapterName ? readDraftChapterNumber(input.chapterName) : undefined)
+      return acceptDraftAndIngest({
         projectPath: input.projectPath,
+        draftId: input.draftId,
+        ...(input.chapterName ? { chapterName: input.chapterName } : {}),
+        ...(resolvedChapterNumber !== undefined ? { chapterNumber: resolvedChapterNumber } : {}),
         formalChapterPath: input.formalChapterPath,
         accept: async (formalChapterPath) => {
           // 正式采纳写入之前先静默同一文件上的编辑器写盘：作废待写盘、确认旧输入已关闭、
@@ -451,13 +686,16 @@ export function WritingWorkspace() {
           // 落盘已确认：立即让编辑区对齐权威正文（不等可能很慢的 ingest/onAdopted）。
           // 刷新放在这一步而不是 onAdopted：回填可能跑很久，那之后用户已经接着写作，
           // 再刷新会冲掉新写的内容。
-          setChapterAdoptionRefresh((current) => ({ token: current.token + 1, path: formalChapterPath }))
+          if (mountedRef.current && activeProjectPathRef.current === input.projectPath) {
+            setChapterAdoptionRefresh((current) => ({ token: current.token + 1, path: formalChapterPath }))
+          }
           // 落盘回执：之后 ingest 抛错不得被当成「采纳失败」。
           input.onAcceptSettled?.()
         },
         novelConfig,
         llmConfig,
-      }),
+      })
+    },
     [novelConfig, llmConfig, adoptionCoordinator],
   )
   const isFinalChapterLoaded = chapterHeader?.status === "final"
@@ -672,15 +910,31 @@ export function WritingWorkspace() {
             selectedFile={selectedFile}
             alerts={foreshadowOverdue}
             onAdopted={(path) => {
+              if (!mountedRef.current) return
               setDraftReloadKey((key) => key + 1)
               setSelectedFile(path)
               setActiveView("wiki")
+              if (projectPath) {
+                void refreshAdoptedProjectFileTree({
+                  targetRoot: projectPath,
+                  getActiveProjectPath: () => activeProjectPathRef.current,
+                  isMounted: () => mountedRef.current,
+                  setFileTree,
+                  isDesktop: isTauri,
+                })
+              }
             }}
             onGenerateDraft={openMainControlForDraft}
             onOpenMemory={() => setActiveView("lint")}
             onOpenGateRerun={openMainControlGateRerun}
+            onOpenExtractSettings={openNovelExtractSettings}
+            onOpenSnapshotIngest={openManualSnapshotIngest}
             onRunInlineGenerate={runInlineGenerateDraft}
             onRunInlineGateReview={runInlineGateReview}
+            pendingApprovals={pendingApprovals}
+            busyApprovalCallId={busyApprovalCallId}
+            onApprovePendingWrite={approveInlinePendingWrite}
+            onRejectPendingWrite={rejectInlinePendingWrite}
             adoptAndIngest={adoptDraftAndIngest}
           />
         ) : null}
@@ -786,6 +1040,22 @@ export function WritingWorkspace() {
         </>
       )}
       <CampaignDashboardDialog open={campaignOpen} onOpenChange={setCampaignOpen} />
+      <AntigravitySnapshotIngestDialog
+        key={projectPath}
+        open={snapshotIngestOpen}
+        onOpenChange={setSnapshotIngestOpen}
+        projectPath={projectPath}
+        fileTree={fileTree}
+        defaultChapterPath={selectedFile}
+        onPrefillPrompt={(prompt) => {
+          useAntigravityAcpStore.getState().setComposerText?.(prompt)
+          setActiveView("antigravityAcp")
+        }}
+        onCommitted={() => {
+          setDraftReloadKey((key) => key + 1)
+          bumpDataVersion?.()
+        }}
+      />
     </div>
   )
 }

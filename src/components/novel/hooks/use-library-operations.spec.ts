@@ -5,6 +5,7 @@
 import { renderHook, act } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { Dispatch, SetStateAction } from "react"
+import { saveDepthPreference } from "@/lib/novel"
 import type { BookAnalysisLibraryBook, BookAnalysisLibraryState, BookStyleProfile, ImportedBookAnalysisAura, AnalyzeWritingStyleOptions } from "@/lib/novel"
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { ChapterSelectionData } from "./use-character-extraction"
@@ -853,5 +854,23 @@ describe("useLibraryOperations", () => {
     expect(c1).toMatchObject({ id: "c1", title: "c1", order: 0, wordCount: 0 })
     expect(c1.path).toBe("/books/b1/chapters/c1.md")
     expect(c2).toMatchObject({ id: "c2", title: "c2", order: 1, wordCount: 66 })
+  })
+
+  it("reextract: 从 depth-preference 读取已保存的分析深度偏好", async () => {
+    saveDepthPreference("deep")
+    try {
+      mocks.listDirectory.mockResolvedValue([
+        { name: "c1.md", path: "/books/b1/chapters/c1.md", is_dir: false },
+      ])
+      mocks.readFile.mockResolvedValue("---\ntitle: 第一章\norder: 1\nwordCount: 50\n---\n正文")
+      const { result, props } = makeParams()
+      await act(async () => {
+        await result.current.handleLibraryReextractCharacters()
+      })
+      const selection = props.setChapterSelectionData.mock.calls[0][0] as ChapterSelectionData
+      expect(selection.depth).toBe("deep")
+    } finally {
+      localStorage.clear()
+    }
   })
 })

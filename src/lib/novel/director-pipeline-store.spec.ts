@@ -101,4 +101,36 @@ describe("director-pipeline-store（60 号设计 D3/D4 持久化补件）", () =
     expect(file.state.statuses.idea).toBe("running")
     expect(file.ideaInput).toEqual(EMPTY_IDEA_INPUT)
   })
+
+  it("兼容迁移旧版扁平 DirectorPipelineState JSON，且隔离 null ideaInput（TASK-003）", async () => {
+    const legacyState = {
+      ...createDirectorPipeline(),
+      currentPhase: "world" as const,
+      statuses: {
+        ...createDirectorPipeline().statuses,
+        idea: "done" as const,
+        world: "running" as const,
+      },
+    }
+    mocks.readFile.mockResolvedValueOnce(JSON.stringify(legacyState))
+    const migrated = await loadDirectorPersisted("/proj")
+    expect(migrated.fileVersion).toBe(1)
+    expect(migrated.state.currentPhase).toBe("world")
+    expect(migrated.state.statuses.idea).toBe("done")
+    expect(migrated.ideaInput).toEqual(EMPTY_IDEA_INPUT)
+
+    mocks.readFile.mockResolvedValueOnce(
+      JSON.stringify({ fileVersion: 1, state: legacyState, ideaInput: null }),
+    )
+    const nullIdeaFallback = await loadDirectorPersisted("/proj")
+    expect(nullIdeaFallback.state.currentPhase).toBe("idea")
+    expect(nullIdeaFallback.ideaInput).toEqual(EMPTY_IDEA_INPUT)
+
+    mocks.readFile.mockResolvedValueOnce(JSON.stringify(legacyState))
+    await saveDirectorIdeaInput("/proj", { title: "迁移书名", genre: "奇幻", coreConflict: "破局" })
+    const written = JSON.parse(mocks.writeFileAtomic.mock.calls[0]![1] as string)
+    expect(written.fileVersion).toBe(1)
+    expect(written.state.currentPhase).toBe("world")
+    expect(written.ideaInput).toEqual({ title: "迁移书名", genre: "奇幻", coreConflict: "破局" })
+  })
 })

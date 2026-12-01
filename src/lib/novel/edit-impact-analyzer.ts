@@ -11,7 +11,7 @@
  * - riskLevel: 命中 world_fact/arc 边 → high；仅 attribute/foreshadow → medium；其余 → low。
  */
 
-import type { CanonEdge } from "../../components/canon-editor/canon-types"
+import type { RawCanonEdge as CanonEdge } from "./canon-wire-types"
 import type { Foreshadowing } from "./foreshadowing-tracker"
 
 export interface EditDiff {

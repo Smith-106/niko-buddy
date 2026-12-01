@@ -59,6 +59,39 @@ describe("createWriteChapterTool", () => {
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 
+  it.each([
+    ["%2e%2e"],
+    ["%2fsecret"],
+    ["%5csecret"],
+    ["C:evil"],
+    ["chapter:stream"],
+    ["ch\u0000"],
+    ["."],
+    [".."],
+    ["chapter."],
+    ["CON"],
+    ["con.md"],
+    ["AUX.txt"],
+    ["NUL"],
+    ["COM1"],
+    ["LPT9"],
+  ])("沙箱拦截编码穿越、冒号 ADS、控制字符与保留设备名 %p（含 preview 与 draftMode）", async (badName) => {
+    const formalTool = createWriteChapterTool("/chapters")
+    const formalPreview = await formalTool.generatePreview?.({ name: badName, content: "# x" })
+    expect(formalPreview).toContain("无效的章节名称")
+    const formalExec = await formalTool.execute({ name: badName, content: "# x" })
+    expect(formalExec).toContain("无效的章节名称")
+
+    const draftTool = createWriteChapterTool("/chapters", { draftMode: true, projectPath: "/proj" })
+    const draftPreview = await draftTool.generatePreview?.({ name: badName, content: "# x" })
+    expect(draftPreview).toContain("无效的章节名称")
+    const draftExec = await draftTool.execute({ name: badName, content: "# x" })
+    expect(draftExec).toContain("无效的章节名称")
+
+    expect(novelMocks.writeDraft).not.toHaveBeenCalled()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+
   it("草稿模式写入成功返回草稿 ID 与字数", async () => {
     const tool = createWriteChapterTool("/chapters", {
       draftMode: true,
@@ -127,5 +160,23 @@ describe("createWriteChapterTool", () => {
     const result = await tool.execute({ name: "第一章", content: "# x" })
     expect(result).toContain("写入章节失败")
     expect(result).toContain("EACCES")
+  })
+
+  it("generatePreview 只返回无副作用预览摘要，不触发任何写盘或草稿写入", async () => {
+    const content = "# 第一章\n\n待确认章节正文。"
+    const draftTool = createWriteChapterTool("/chapters", { draftMode: true, projectPath: "/proj" })
+    const draftPreview = await draftTool.generatePreview?.({ name: "第一章", content })
+    expect(draftPreview).toContain("将写入草稿")
+    expect(draftPreview).toContain("尚未保存，等待确认")
+    expect(draftPreview).toContain("第一章")
+    expect(draftPreview).toContain(`字数：${content.length}字`)
+    expect(novelMocks.writeDraft).not.toHaveBeenCalled()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+
+    const formalTool = createWriteChapterTool("/chapters")
+    const formalPreview = await formalTool.generatePreview?.({ name: "第一章", content })
+    expect(formalPreview).toContain("/chapters/第一章.md")
+    expect(novelMocks.writeDraft).not.toHaveBeenCalled()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 })

@@ -2,12 +2,15 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ToolRegistry } from "@/lib/agent/registry"
 import { missingRequiredToolsOnce } from "@/lib/agent/required-tools-gate"
 import type { AgentConfig, AgentMessage, AgentRunCallbacks, AgentRunRecord } from "@/lib/agent/types"
-import { useWikiStore, type LlmConfig } from "@/stores/wiki-store"
+import { DEFAULT_NOVEL_CONFIG, useWikiStore, type LlmConfig } from "@/stores/wiki-store"
 import { useOutlineChatStore } from "@/stores/outline-chat-store"
-import { listDirectory, readFile } from "@/commands/fs"
+import { createDirectory, fileExists, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import * as mainControl from "./main-control"
 import {
   DISALLOWED_MAIN_CONTROL_TOOLS,
+  MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES,
+  MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
+  MAIN_CONTROL_STAGE2_TOOL_MASKS,
   MAIN_CONTROL_SYSTEM_PROMPT,
   MAIN_CONTROL_TOOL_MASKS,
   MAIN_CONTROL_TOOLS,
@@ -18,7 +21,13 @@ import {
   resolveWikiPath,
   runMainControlAgent,
 } from "./main-control"
-import { MAIN_CONTROL_MCP_TOOL_NAMES } from "./main-control-mcp-tools"
+import { toWorkflowToolCalls } from "./main-control-trace"
+import { createMainControlConfirmController } from "./main-control-confirm"
+import { approveConfirmedToolCall, resetApprovedToolCalls } from "@/lib/agent/tool-executor"
+import {
+  MAIN_CONTROL_MCP_TOOL_NAMES,
+  MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
+} from "./main-control-mcp-tools"
 import type { RunMainControlOptions } from "./main-control"
 import { routeTask } from "./task-router"
 // 真实交接文案的生产者（纯字符串函数，无 React 依赖）：用例锁「生产者 → 门控」整条链。
@@ -26,13 +35,24 @@ import { buildChapterDraftGoal } from "@/components/novel/main-control-handoff"
 import { setModuleHeatSink } from "./module-heat"
 
 // F04 断言需要真实大纲目录内容（list_outlines 的默认章号只在非空清单里输出）；
-// 其余文件命令保留原实现，工具注册路径不触碰 fs。
+// RV-03 会执行 run_chapter_workflow 触发 writeDraft，需一并隔离 fileExists/createDirectory/writeFileAtomic。
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
     ...actual,
     listDirectory: vi.fn(),
     readFile: vi.fn(),
+    fileExists: vi.fn(),
+    createDirectory: vi.fn(),
+    writeFileAtomic: vi.fn(),
+  }
+})
+
+vi.mock("@tauri-apps/api/path", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@tauri-apps/api/path")>()
+  return {
+    ...actual,
+    join: (...parts: string[]) => Promise.resolve(parts.join("/").replace(/\/+/g, "/")),
   }
 })
 
@@ -87,6 +107,9 @@ beforeEach(() => {
   vi.resetAllMocks()
   vi.mocked(listDirectory).mockResolvedValue([])
   vi.mocked(readFile).mockResolvedValue("")
+  vi.mocked(fileExists).mockResolvedValue(false)
+  vi.mocked(createDirectory).mockResolvedValue(undefined)
+  vi.mocked(writeFileAtomic).mockResolvedValue(undefined)
   // F08 数据源隔离：store 是全局单例，逐个用例重置，避免串味。
   useOutlineChatStore.setState({ conversations: [], activeConversationId: null, loaded: false })
 })
@@ -1103,3 +1126,1090 @@ describe("TASK-003：3 档固定主控工具掩码与 write_memory 严格排除"
     expect(overrideNames).toEqual(["read_chapter"])
   })
 })
+
+describe("TASK-002：主控 confirm 审批、取消与中止语义", () => {
+  beforeEach(() => {
+    resetApprovedToolCalls()
+  })
+
+  it("完整保留 approval_required 与 cancelled 状态到 steps 与 toWorkflowToolCalls，且未批准步骤不产出草稿", async () => {
+    const runner = {
+      async run(_cfg: unknown, _reg: unknown, _msgs: unknown, cb: AgentRunCallbacks): Promise<AgentRunRecord> {
+        cb.onToolCall({ id: "call_confirm_1", name: "write_chapter", arguments: { name: "第1章" } })
+        cb.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_confirm_1",
+          name: "write_chapter",
+          params: { name: "第1章" },
+          preview: "即将写入草稿「第1章」（字数：10字）",
+          result: "尚未执行：需要确认",
+          timestamp: 10,
+        })
+        cb.onToolCall({ id: "call_cancel_1", name: "write_outline_node", arguments: { id: "n1" } })
+        cb.onToolEvent?.({
+          type: "cancelled",
+          callId: "call_cancel_1",
+          name: "write_outline_node",
+          params: { id: "n1" },
+          result: "操作已取消",
+          timestamp: 20,
+        })
+        return {
+          roundsUsed: 1,
+          finalText: "等待用户确认。",
+          toolCalls: [
+            {
+              id: "call_confirm_1",
+              name: "write_chapter",
+              params: { name: "第1章" },
+              result: "已生成章节草稿「第1章」，等待确认保存。\n草稿ID: draft_fake_preview\n字数：10字",
+              preview: "即将写入草稿「第1章」（字数：10字）",
+              status: "approval_required",
+              startedAt: 1,
+              finishedAt: 10,
+            },
+            {
+              id: "call_cancel_1",
+              name: "write_outline_node",
+              params: { id: "n1" },
+              result: "操作已取消",
+              status: "cancelled",
+              startedAt: 11,
+              finishedAt: 20,
+            },
+          ],
+        }
+      },
+    }
+
+    const out = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "写第1章",
+      llmConfig: LLM,
+      deps: { runner, registry: new ToolRegistry() },
+    })
+
+    expect(out.steps.map((s) => ({ callId: s.callId, status: s.status, preview: s.preview }))).toEqual([
+      {
+        callId: "call_confirm_1",
+        status: "approval_required",
+        preview: "即将写入草稿「第1章」（字数：10字）",
+      },
+      {
+        callId: "call_cancel_1",
+        status: "cancelled",
+        preview: undefined,
+      },
+    ])
+    expect(out.drafts).toEqual([])
+    const wfCalls = toWorkflowToolCalls(out.steps)
+    expect(wfCalls.map((c) => c.status)).toEqual(["approval_required", "cancelled"])
+  })
+
+  it("approveToolCall 复用 approveConfirmedToolCall 真实执行待确认写入并更新 steps/drafts，rejectToolCall 将步骤转为 cancelled", async () => {
+    const registry = new ToolRegistry()
+    const realWriteExec = vi.fn(async () => "已生成章节草稿「第2章」，等待确认保存。\n草稿ID: draft_approved_2\n字数：88字")
+
+    const runner = {
+      async run(_cfg: unknown, reg: ToolRegistry, _msgs: unknown, cb: AgentRunCallbacks): Promise<AgentRunRecord> {
+        // buildAgentConfig 完成后在 runner 执行期覆盖 write_chapter 以挂接 spy（与生产共用同一 registry 实例）
+        expect(reg.get("write_chapter")?.permission).toBe("confirm")
+        reg.register({
+          name: "write_chapter",
+          description: "写草稿",
+          category: "write",
+          permission: "confirm",
+          parameters: {},
+          generatePreview: async () => "预览第2章",
+          execute: realWriteExec,
+        })
+        cb.onToolCall({ id: "call_ok_2", name: "write_chapter", arguments: { name: "第2章", content: "正文" } })
+        cb.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_ok_2",
+          name: "write_chapter",
+          params: { name: "第2章", content: "正文" },
+          preview: "预览第2章",
+          result: "尚未执行",
+          timestamp: 50,
+        })
+        cb.onToolCall({ id: "call_rej_3", name: "write_chapter", arguments: { name: "第3章", content: "正文" } })
+        cb.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_rej_3",
+          name: "write_chapter",
+          params: { name: "第3章", content: "正文" },
+          preview: "预览第3章",
+          result: "尚未执行",
+          timestamp: 60,
+        })
+        return {
+          roundsUsed: 1,
+          finalText: "待确认",
+          toolCalls: [
+            {
+              id: "call_ok_2",
+              name: "write_chapter",
+              params: { name: "第2章", content: "正文" },
+              result: "尚未执行",
+              preview: "预览第2章",
+              status: "approval_required",
+              startedAt: 40,
+              finishedAt: 50,
+            },
+            {
+              id: "call_rej_3",
+              name: "write_chapter",
+              params: { name: "第3章", content: "正文" },
+              result: "尚未执行",
+              preview: "预览第3章",
+              status: "approval_required",
+              startedAt: 55,
+              finishedAt: 60,
+            },
+          ],
+        }
+      },
+    }
+
+    const out = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "写草稿",
+      llmConfig: LLM,
+      deps: { runner, registry },
+    })
+
+    expect(realWriteExec).not.toHaveBeenCalled()
+    expect(out.drafts).toEqual([])
+
+    const approveOutcome = await out.approveToolCall!("call_ok_2")
+    expect(realWriteExec).toHaveBeenCalledTimes(1)
+    expect(approveOutcome.ok).toBe(true)
+    expect(approveOutcome.approved).toBe(true)
+    expect(approveOutcome.step?.status).toBe("done")
+    expect(approveOutcome.drafts.map((d) => d.id)).toEqual(["draft_approved_2"])
+
+    // 幂等防重：同一 callId 不得重复执行
+    const dupOutcome = await out.approveToolCall!("call_ok_2")
+    expect(dupOutcome.approved).toBe(false)
+    expect(realWriteExec).toHaveBeenCalledTimes(1)
+
+    // 拒绝：变为 cancelled，且不得触发 execute
+    expect(out.rejectToolCall!("call_rej_3", "用户取消")).toBe(true)
+    expect(realWriteExec).toHaveBeenCalledTimes(1)
+    expect(out.steps.find((s) => s.callId === "call_rej_3")?.status).toBe("cancelled")
+  })
+
+  it("signal 已中止时 out.ok 为 false 且未完步骤收敛为 cancelled", async () => {
+    const controller = new AbortController()
+    const runner = {
+      async run(_cfg: unknown, _reg: unknown, _msgs: unknown, cb: AgentRunCallbacks): Promise<AgentRunRecord> {
+        cb.onToolCall({ id: "call_aborted", name: "read_chapter", arguments: { name: "第1章" } })
+        controller.abort()
+        return {
+          roundsUsed: 1,
+          finalText: "中断前残余输出",
+          toolCalls: [
+            {
+              id: "call_aborted",
+              name: "read_chapter",
+              params: {},
+              result: "",
+              status: "running",
+              startedAt: 1,
+              finishedAt: 0,
+            },
+          ],
+        }
+      },
+    }
+
+    const out = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "读第1章",
+      llmConfig: LLM,
+      signal: controller.signal,
+      deps: { runner, registry: new ToolRegistry() },
+    })
+
+    expect(out.ok).toBe(false)
+    expect(out.error).toBe("操作已取消")
+    expect(out.steps[0]?.status).toBe("cancelled")
+  })
+
+  it("approveConfirmedToolCall 幂等返回 null 时步骤状态退化为 error 且不得卡在 running", async () => {
+    const registry = new ToolRegistry()
+    const execSpy = vi.fn(async () => "已写入")
+    registry.register({
+      name: "write_chapter",
+      category: "write",
+      description: "写章",
+      permission: "confirm",
+      parameters: {},
+      execute: execSpy,
+    })
+    const emitted: string[] = []
+    const steps: mainControl.MainControlStep[] = [
+      {
+        callId: "call_dup_ext",
+        name: "write_chapter",
+        params: { name: "第9章" },
+        status: "approval_required",
+        result: "待确认",
+        at: 1,
+      },
+    ]
+    const controller = createMainControlConfirmController({
+      registry,
+      steps,
+      drafts: [],
+      now: () => 42,
+      onStep: (s) => emitted.push(s.status),
+      extractDrafts: () => [],
+    })
+    const call = { id: "call_dup_ext", name: "write_chapter", arguments: { name: "第9章" } }
+    controller.registerPendingCall(call)
+
+    // 先由外部幂等集合消费掉该 callId，使控制器内 approveConfirmedToolCall 返回 null
+    await approveConfirmedToolCall(call, registry, {
+      onText: () => {},
+      onToolCall: () => {},
+      onToolResult: () => {},
+      onToolError: () => {},
+      onDone: () => {},
+      onError: () => {},
+    })
+
+    const outcome = await controller.approveToolCall("call_dup_ext")
+    expect(outcome.ok).toBe(false)
+    expect(outcome.approved).toBe(false)
+    expect(outcome.step?.status).toBe("error")
+    expect(outcome.step?.finishedAt).toBe(42)
+    expect(emitted).toEqual(["running", "error"])
+    expect(execSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("STD-W15-LOW-02：存在 approval_required 或 running 步骤时即使有文本回复 out.ok 仍为 false", async () => {
+    const runner = {
+      async run(_cfg: unknown, _reg: unknown, _msgs: unknown, cb: AgentRunCallbacks): Promise<AgentRunRecord> {
+        cb.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_pending_1",
+          name: "write_chapter",
+          params: { name: "第2章" },
+          result: "等待确认",
+          timestamp: 1,
+        })
+        return {
+          roundsUsed: 1,
+          finalText: "已请求写入审批，等待确认",
+          toolCalls: [
+            {
+              id: "call_pending_1",
+              name: "write_chapter",
+              params: { name: "第2章" },
+              result: "",
+              status: "approval_required",
+              startedAt: 1,
+              finishedAt: 0,
+            },
+          ],
+        }
+      },
+    }
+
+    const out = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "写第2章",
+      llmConfig: LLM,
+      deps: { runner, registry: new ToolRegistry() },
+    })
+
+    expect(out.steps.some((s) => s.status === "approval_required")).toBe(true)
+    expect(out.finalText).toBe("已请求写入审批，等待确认")
+    expect(out.ok).toBe(false)
+  })
+
+  it("W2-2: runMainControlAgent 将 novelMode 透传给 buildAgentConfig（使 headless load_context 不丢失模式标记）", async () => {
+    const agentConfig = await import("@/lib/agent/config")
+    const spy = vi.spyOn(agentConfig, "buildAgentConfig")
+    try {
+      await runMainControlAgent({
+        projectPath: "/proj",
+        wikiPath: "/proj/wiki",
+        goal: "写第3章",
+        llmConfig: LLM,
+        novelMode: true,
+        buildContextOptions: { offlineMode: true },
+        deps: { runner: fakeRunner([]), registry: new ToolRegistry() },
+      })
+      expect(spy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(String),
+        expect.any(ToolRegistry),
+        expect.objectContaining({
+          novelMode: true,
+          buildContextOptions: { offlineMode: true },
+        }),
+      )
+
+      spy.mockClear()
+      await runMainControlAgent({
+        projectPath: "/proj",
+        wikiPath: "/proj/wiki",
+        goal: "写第3章",
+        llmConfig: LLM,
+        novelMode: false,
+        runDeepChapterGeneration: vi.fn(),
+        deps: { runner: fakeRunner([]), registry: new ToolRegistry() },
+      })
+      expect(spy).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.any(String),
+        expect.any(ToolRegistry),
+        expect.objectContaining({
+          novelMode: false,
+        }),
+      )
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("W2-3: enableStage2WriteTools 为 true 时注册 4 项 confirm 写工具并启用 Stage 2 掩码，默认保持 22 基础工具不变", async () => {
+    expect(resolveMainControlToolMask("read_plan")).toBe(MAIN_CONTROL_TOOL_MASKS.read_plan)
+    expect(resolveMainControlToolMask("read_plan", { enableStage2WriteTools: true })).toBe(
+      MAIN_CONTROL_STAGE2_TOOL_MASKS.read_plan,
+    )
+    expect(MAIN_CONTROL_STAGE2_TOOL_MASKS.write_edit).toBe(MAIN_CONTROL_TOOL_MASKS.write_edit)
+    for (const writeTool of MAIN_CONTROL_MCP_WRITE_TOOL_NAMES) {
+      expect(MAIN_CONTROL_STAGE2_TOOL_MASKS.read_plan).toContain(writeTool)
+      expect(MAIN_CONTROL_STAGE2_TOOL_MASKS.full).toContain(writeTool)
+      expect(MAIN_CONTROL_TOOL_MASKS.full).not.toContain(writeTool)
+    }
+    expect(MAIN_CONTROL_STAGE2_TOOL_MASKS.full).not.toContain("write_memory")
+
+    const registryDefault = new ToolRegistry()
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "审计全书健康与规划设定",
+      llmConfig: LLM,
+      deps: { runner: fakeRunner([]), registry: registryDefault },
+    })
+    expect(registryDefault.list().map((t) => t.name)).toHaveLength(22)
+
+    const registryStage2ReadPlan = new ToolRegistry()
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "审稿并规划第 3 章设定",
+      llmConfig: LLM,
+      intentToolMask: true,
+      enableStage2WriteTools: true,
+      deps: { runner: fakeRunner([]), registry: registryStage2ReadPlan },
+    })
+    for (const writeTool of MAIN_CONTROL_MCP_WRITE_TOOL_NAMES) {
+      const registered = registryStage2ReadPlan.get(writeTool)
+      expect(registered).toBeTruthy()
+      expect(registered?.category).toBe("write")
+      expect(registered?.permission).toBe("confirm")
+    }
+    expect(registryStage2ReadPlan.has("write_memory")).toBe(false)
+
+    // 审批确认 Stage 2 写工具可通过 approveToolCall 执行 mcpWriteDeps 并转为 done
+    const runDirectorUpsertWorld = vi.fn(async () => ({
+      projectPath: "/proj",
+      path: "/proj/.novel/world-blueprint.json",
+      worldType: "悬疑",
+    }) as any)
+    const approvalRunner = {
+      async run(_cfg: unknown, reg: ToolRegistry, _msgs: unknown, callbacks: AgentRunCallbacks) {
+        expect(reg.get("director_upsert_world")?.permission).toBe("confirm")
+        callbacks.onToolCall({
+          id: "call_world_1",
+          name: "director_upsert_world",
+          arguments: { worldType: "悬疑" },
+        })
+        callbacks.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_world_1",
+          name: "director_upsert_world",
+          params: { worldType: "悬疑" },
+          preview: "待确认更新世界观",
+          result: "尚未执行",
+          timestamp: 1,
+        })
+        return {
+          toolCalls: [
+            {
+              id: "call_world_1",
+              name: "director_upsert_world",
+              params: { worldType: "悬疑" },
+              result: "尚未执行",
+              preview: "待确认更新世界观",
+              status: "approval_required" as const,
+              startedAt: 1,
+              finishedAt: 2,
+            },
+          ],
+          roundsUsed: 1,
+          finalText: "请确认世界观更新",
+        }
+      },
+    }
+    const approvalOut = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "更新世界观设定",
+      llmConfig: LLM,
+      enableStage2WriteTools: true,
+      deps: {
+        runner: approvalRunner as never,
+        registry: new ToolRegistry(),
+        mcpWriteDeps: { runDirectorUpsertWorld },
+      },
+    })
+    expect(runDirectorUpsertWorld).not.toHaveBeenCalled()
+    const outcome = await approvalOut.approveToolCall!("call_world_1")
+    expect(outcome.ok).toBe(true)
+    expect(outcome.approved).toBe(true)
+    expect(outcome.step?.status).toBe("done")
+    expect(runDirectorUpsertWorld).toHaveBeenCalledWith("/proj", { worldType: "悬疑" })
+  })
+
+  it("W2-3: getSelectedSkillsPrompt 仅注入首条 user 消息与 run_chapter_workflow，system prompt 保持静态不变", async () => {
+    const capturedMessages: AgentMessage[][] = []
+    const deepRunner = vi.fn(async () => ({
+      finalContent: "正文",
+      taskBrief: "brief",
+      draftContent: "draft",
+      reviewResults: [],
+      revised: false,
+      decisionGates: {} as never,
+      manualReviewRequired: false,
+      retryCount: 0,
+      partial: false,
+      partialReason: null,
+    }))
+    const capturingRunner = {
+      async run(_cfg: AgentConfig, reg: ToolRegistry, messages: AgentMessage[], callbacks: AgentRunCallbacks) {
+        capturedMessages.push(messages)
+        const wfTool = reg.get("run_chapter_workflow")
+        if (wfTool) {
+          await wfTool.execute({ intent: "write_chapter", userRequest: "写第3章", chapterNumber: 3 })
+        }
+        callbacks.onText("完成。")
+        callbacks.onDone()
+        return { toolCalls: [], roundsUsed: 1, finalText: "完成。" }
+      },
+    }
+
+    // 1. 显式回调优先级最高
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "写第 3 章",
+      llmConfig: LLM,
+      aiWorkflowMode: "standard",
+      runDeepChapterGeneration: deepRunner as never,
+      getSelectedSkillsPrompt: () => "## 激活写作技能\n少用形容词",
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    expect(capturedMessages[0]?.[0]).toEqual({
+      role: "system",
+      content: MAIN_CONTROL_SYSTEM_PROMPT,
+    })
+    expect(capturedMessages[0]?.[1]).toEqual({
+      role: "user",
+      content: "## 激活写作技能\n少用形容词\n\n写第 3 章",
+    })
+    expect(deepRunner).toHaveBeenCalledWith(
+      expect.objectContaining({ skillsPrompt: "## 激活写作技能\n少用形容词" }),
+      expect.any(Object),
+      undefined,
+      undefined,
+      expect.any(Function),
+    )
+
+    // 2. 未显式提供 getSelectedSkillsPrompt 但传入 novelConfig 时，按 stage=chat 自动解析写作技能
+    vi.mocked(readFile).mockImplementation(async (filePath: string) => {
+      if (filePath.replace(/\\/g, "/").endsWith(".niko-buddy/writing-skills.json")) {
+        return JSON.stringify({
+          version: 1,
+          selectedSkillId: null,
+          disabledSkillIds: [],
+          skills: [
+            {
+              id: "skill_custom_1",
+              name: "潜行描写",
+              content: "环境细节优先于心理独白。",
+              source: "uploaded",
+              priority: 80,
+            },
+          ],
+          categories: [],
+        })
+      }
+      return ""
+    })
+
+    const { DEFAULT_NOVEL_CONFIG } = await import("@/stores/wiki-store")
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "继续写第 4 章",
+      llmConfig: LLM,
+      novelConfig: {
+        ...DEFAULT_NOVEL_CONFIG,
+        taskSkillNames: {
+          ...DEFAULT_NOVEL_CONFIG.taskSkillNames,
+          writing: ["潜行描写"],
+        },
+      },
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    expect(capturedMessages[1]?.[0]).toEqual({
+      role: "system",
+      content: MAIN_CONTROL_SYSTEM_PROMPT,
+    })
+    expect(capturedMessages[1]?.[1]?.content).toContain("潜行描写")
+    expect(capturedMessages[1]?.[1]?.content).toContain("环境细节优先于心理独白。")
+    expect(capturedMessages[1]?.[1]?.content).toContain("继续写第 4 章")
+  })
+})
+
+describe("W3-4 MainControl Opt-in 项目生命周期工具门控", () => {
+  it("保持 MAIN_CONTROL_TOOLS 恒为 22 项，默认及未开启时不挂载 project_create / project_open / project_switch", async () => {
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES).toEqual([
+      "project_create",
+      "project_open",
+      "project_switch",
+    ])
+    for (const toolName of MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES) {
+      expect(MAIN_CONTROL_TOOLS).not.toContain(toolName)
+      expect(MAIN_CONTROL_TOOL_MASKS.read_plan).not.toContain(toolName)
+      expect(MAIN_CONTROL_TOOL_MASKS.write_edit).not.toContain(toolName)
+      expect(MAIN_CONTROL_TOOL_MASKS.full).not.toContain(toolName)
+      expect(MAIN_CONTROL_STAGE2_TOOL_MASKS.full).not.toContain(toolName)
+    }
+
+    expect(resolveMainControlToolMask("full")).not.toContain("project_create")
+    expect(
+      resolveMainControlToolMask("read_plan", { enableProjectLifecycleTools: true }),
+    ).toEqual(expect.arrayContaining([...MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES]))
+
+    let capturedTools: string[] = []
+    const runner = {
+      run: vi.fn(async (config: AgentConfig, _reg: ToolRegistry) => {
+        capturedTools = config.tools.map((tool) => tool.name)
+        return {
+          toolCalls: [],
+          roundsUsed: 1,
+          finalText: "ok",
+        }
+      }),
+    }
+
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "检查当前项目状态",
+      llmConfig: LLM,
+      intentToolMask: true,
+      deps: { runner: runner as never, registry: new ToolRegistry() },
+    })
+
+    for (const toolName of MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES) {
+      expect(capturedTools).not.toContain(toolName)
+    }
+  })
+
+  it("enableProjectLifecycleTools: true 时在运行时动态挂载并严格经 confirm 预览与受信任边界校验后激活", async () => {
+    const createProjectMock = vi.fn(async (name: string, parentDir: string) => ({
+      id: "id_new_book",
+      name,
+      path: `${parentDir}/${name}`,
+    }))
+    const activateProjectMock = vi.fn(async ({ project, mode }) => ({
+      projectPath: project.path,
+      projectId: project.id,
+      name: project.name,
+      mode,
+    }))
+
+    let capturedTools: string[] = []
+    const registry = new ToolRegistry()
+    const runner = {
+      run: vi.fn(async (config: AgentConfig, reg: ToolRegistry, _msgs: AgentMessage[], callbacks: AgentRunCallbacks) => {
+        capturedTools = config.tools.map((tool) => tool.name)
+        expect(capturedTools).toEqual(
+          expect.arrayContaining([...MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES]),
+        )
+        const createTool = reg.get("project_create")!
+        expect(createTool.category).toBe("write")
+        expect(createTool.permission).toBe("confirm")
+
+        const args = { name: "NewWorldBook", parentDir: "D:/TrustedWorkspaces" }
+        const preview = await createTool.generatePreview!(args)
+        expect(preview).toContain("D:/TrustedWorkspaces/NewWorldBook")
+        expect(createProjectMock).not.toHaveBeenCalled()
+
+        callbacks.onToolCall({
+          id: "call_proj_create",
+          name: "project_create",
+          arguments: args,
+        })
+        callbacks.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_proj_create",
+          name: "project_create",
+          params: args,
+          preview,
+          result: preview,
+          timestamp: 1,
+        })
+        return {
+          toolCalls: [
+            {
+              id: "call_proj_create",
+              name: "project_create",
+              params: args,
+              result: preview,
+              preview,
+              status: "approval_required" as const,
+              startedAt: 1,
+              finishedAt: 2,
+            },
+          ],
+          roundsUsed: 1,
+          finalText: "等待用户确认创建项目",
+        }
+      }),
+    }
+
+    const res = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "在受信任目录新建项目 NewWorldBook",
+      llmConfig: LLM,
+      intentToolMask: true,
+      enableProjectLifecycleTools: true,
+      deps: {
+        runner: runner as never,
+        registry,
+        projectToolsDeps: {
+          getTrustedWorkspaceRoots: async () => ["D:/TrustedWorkspaces"],
+          createProject: createProjectMock,
+          activateProject: activateProjectMock,
+        },
+      },
+    })
+
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(capturedTools).toContain("project_create")
+    expect(res.steps[0]?.status).toBe("approval_required")
+    expect(res.steps[0]?.preview).toContain("D:/TrustedWorkspaces/NewWorldBook")
+    expect(createProjectMock).not.toHaveBeenCalled()
+    expect(activateProjectMock).not.toHaveBeenCalled()
+
+    const outcome = await res.approveToolCall!("call_proj_create")
+    expect(outcome.ok).toBe(true)
+    expect(createProjectMock).toHaveBeenCalledWith("NewWorldBook", "D:/TrustedWorkspaces")
+    expect(activateProjectMock).toHaveBeenCalledWith({
+      project: {
+        id: "id_new_book",
+        name: "NewWorldBook",
+        path: "D:/TrustedWorkspaces/NewWorldBook",
+      },
+      mode: "create",
+    })
+  })
+
+  it("delegate_antigravity_subagent 默认关闭；enableAntigravitySubagentTool: true 时动态挂载并经 confirm 审批后执行受控委派", async () => {
+    expect(resolveMainControlToolMask("full")).not.toContain("delegate_antigravity_subagent")
+    expect(
+      resolveMainControlToolMask("read_plan", { enableAntigravitySubagentTool: true }),
+    ).toEqual(expect.arrayContaining([...MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES]))
+
+    const runSubagentMock = vi.fn(async () => ({
+      ok: true,
+      role: "reviewer",
+      sandbox: true,
+      workspacePath: "/proj",
+      binaryPath: "agy",
+      status: "SUCCESS",
+      conversationId: "conv-sub-1",
+      response: "未发现设定冲突",
+      error: null,
+      stderrSummary: null,
+      durationSeconds: 1.5,
+      numTurns: 1,
+      usage: null,
+      exitCode: 0,
+    }))
+
+    let capturedDefaultTools: string[] = []
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "检查现状",
+      llmConfig: LLM,
+      intentToolMask: true,
+      deps: {
+        registry: new ToolRegistry(),
+        runner: {
+          run: vi.fn(async (config: AgentConfig) => {
+            capturedDefaultTools = config.tools.map((tool) => tool.name)
+            return { toolCalls: [], roundsUsed: 1, finalText: "ok" }
+          }),
+        } as never,
+      },
+    })
+    expect(capturedDefaultTools).not.toContain("delegate_antigravity_subagent")
+
+    const registry = new ToolRegistry()
+    let capturedOptInTools: string[] = []
+    const runner = {
+      run: vi.fn(async (config: AgentConfig, reg: ToolRegistry, _msgs: AgentMessage[], callbacks: AgentRunCallbacks) => {
+        capturedOptInTools = config.tools.map((tool) => tool.name)
+        const subagentTool = reg.get("delegate_antigravity_subagent")!
+        expect(subagentTool.category).toBe("action")
+        expect(subagentTool.permission).toBe("confirm")
+
+        const args = { task: "审校第 12 章连续性", role: "reviewer" }
+        const preview = await subagentTool.generatePreview!(args)
+        expect(preview).toContain("开启（--sandbox）")
+        expect(runSubagentMock).not.toHaveBeenCalled()
+
+        callbacks.onToolCall({
+          id: "call_agy_subagent_1",
+          name: "delegate_antigravity_subagent",
+          arguments: args,
+        })
+        callbacks.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_agy_subagent_1",
+          name: "delegate_antigravity_subagent",
+          params: args,
+          preview,
+          result: preview,
+          timestamp: 1,
+        })
+        return {
+          toolCalls: [
+            {
+              id: "call_agy_subagent_1",
+              name: "delegate_antigravity_subagent",
+              params: args,
+              result: preview,
+              preview,
+              status: "approval_required" as const,
+              startedAt: 1,
+              finishedAt: 2,
+            },
+          ],
+          roundsUsed: 1,
+          finalText: "等待用户确认委派受控子智能体",
+        }
+      }),
+    }
+
+    const res = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "让受控 Antigravity 子智能体审校第 12 章",
+      llmConfig: LLM,
+      intentToolMask: true,
+      enableAntigravitySubagentTool: true,
+      deps: {
+        runner: runner as never,
+        registry,
+        antigravitySubagentDeps: {
+          isDesktop: () => true,
+          runSubagent: runSubagentMock,
+        },
+      },
+    })
+
+    expect(MAIN_CONTROL_TOOLS).toHaveLength(22)
+    expect(capturedOptInTools).toContain("delegate_antigravity_subagent")
+    expect(res.steps[0]?.status).toBe("approval_required")
+    expect(runSubagentMock).not.toHaveBeenCalled()
+
+    const outcome = await res.approveToolCall!("call_agy_subagent_1")
+    expect(outcome.ok).toBe(true)
+    expect(outcome.continuationFinalText).toBeUndefined()
+    expect(runner.run).toHaveBeenCalledTimes(1)
+    expect(runSubagentMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task: "审校第 12 章连续性",
+        role: "reviewer",
+        workspacePath: "/proj",
+        sandbox: true,
+        runId: expect.any(String),
+      }),
+      { signal: undefined },
+    )
+    expect(outcome.step?.result).toContain("未发现设定冲突")
+  })
+
+  it("continueAfterApproval: true 时批准 delegate_antigravity_subagent 回流 AgentRunner 生成 continuationFinalText，且严守 maxPostApprovalContinuations 与 Draft-first", async () => {
+    const runSubagentMock = vi.fn(async () => ({
+      ok: true,
+      role: "reviewer",
+      sandbox: true,
+      workspacePath: "/proj",
+      binaryPath: "agy",
+      status: "SUCCESS",
+      conversationId: "conv-sub-cont",
+      response: "第 12 章第 3 段发现时间线倒错，建议调整出场顺序。",
+      error: null,
+      stderrSummary: null,
+      durationSeconds: 1.8,
+      numTurns: 1,
+      usage: null,
+      exitCode: 0,
+    }))
+
+    const capturedRuns: Array<{ config: AgentConfig; messages: AgentMessage[] }> = []
+    const runner = {
+      run: vi.fn(async (config: AgentConfig, reg: ToolRegistry, messages: AgentMessage[], callbacks: AgentRunCallbacks) => {
+        capturedRuns.push({ config, messages })
+        const callIndex = capturedRuns.length
+        if (callIndex === 1) {
+          const args = { task: "审校第 12 章连续性", role: "reviewer" }
+          callbacks.onToolCall({ id: "call_sub_cont_1", name: "delegate_antigravity_subagent", arguments: args })
+          callbacks.onToolEvent?.({
+            type: "approval_required",
+            callId: "call_sub_cont_1",
+            name: "delegate_antigravity_subagent",
+            params: args,
+            preview: "预览1",
+            result: "预览1",
+            timestamp: 1,
+          })
+          return {
+            toolCalls: [
+              {
+                id: "call_sub_cont_1",
+                name: "delegate_antigravity_subagent",
+                params: args,
+                result: "预览1",
+                preview: "预览1",
+                status: "approval_required" as const,
+                startedAt: 1,
+                finishedAt: 2,
+              },
+            ],
+            roundsUsed: 1,
+            finalText: "",
+          }
+        }
+        if (callIndex === 2) {
+          // 续推回合1：发起另一个待确认委派（绝不得被自动批准）并返回阶段汇报
+          expect(config.requiredToolsOnce).toBeUndefined()
+          expect(reg.get("write_chapter")?.permission).toBe("confirm")
+          const args2 = { task: "复核第 13 章衔接", role: "reviewer" }
+          callbacks.onToolCall({ id: "call_sub_cont_2", name: "delegate_antigravity_subagent", arguments: args2 })
+          callbacks.onToolEvent?.({
+            type: "approval_required",
+            callId: "call_sub_cont_2",
+            name: "delegate_antigravity_subagent",
+            params: args2,
+            preview: "预览2",
+            result: "预览2",
+            timestamp: 10,
+          })
+          return {
+            toolCalls: [
+              {
+                id: "call_sub_cont_2",
+                name: "delegate_antigravity_subagent",
+                params: args2,
+                result: "预览2",
+                preview: "预览2",
+                status: "approval_required" as const,
+                startedAt: 9,
+                finishedAt: 10,
+              },
+            ],
+            roundsUsed: 1,
+            finalText: "## 审校汇总\n已收到第 12 章问题清单；第 13 章复核待确认。",
+          }
+        }
+        return { toolCalls: [], roundsUsed: 1, finalText: "不应再次续推" }
+      }),
+    }
+
+    const res = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "让受控子智能体审校第 12 章并汇总",
+      llmConfig: LLM,
+      enableAntigravitySubagentTool: true,
+      continueAfterApproval: true,
+      maxPostApprovalContinuations: 1,
+      deps: {
+        runner: runner as never,
+        registry: new ToolRegistry(),
+        antigravitySubagentDeps: {
+          isDesktop: () => true,
+          runSubagent: runSubagentMock,
+        },
+      },
+    })
+
+    expect(res.steps[0]?.status).toBe("approval_required")
+    expect(runSubagentMock).not.toHaveBeenCalled()
+
+    const firstSignal = new AbortController().signal
+    const outcome1 = await res.approveToolCall!("call_sub_cont_1", firstSignal)
+    expect(outcome1.ok).toBe(true)
+    expect(outcome1.approved).toBe(true)
+    expect(outcome1.continuationFinalText).toContain("已收到第 12 章问题清单")
+    expect(outcome1.continuationRoundsUsed).toBe(1)
+    expect(outcome1.continuationSteps?.[0]?.callId).toBe("call_sub_cont_2")
+    expect(outcome1.continuationSteps?.[0]?.status).toBe("approval_required")
+    expect(runSubagentMock).toHaveBeenCalledTimes(1)
+    expect(runSubagentMock).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: expect.any(String) }),
+      { signal: firstSignal },
+    )
+    expect(runner.run).toHaveBeenCalledTimes(2)
+    const continuationMsgs = capturedRuns[1]?.messages ?? []
+    expect(String(continuationMsgs[continuationMsgs.length - 1]?.content ?? "")).toContain("时间线倒错")
+
+    // 续推留下的第二个 confirm 步骤仍可由人工批准执行，但已达 maxPostApprovalContinuations=1 上限，不得触发第 2 次续推
+    const outcome2 = await res.approveToolCall!("call_sub_cont_2")
+    expect(outcome2.ok).toBe(true)
+    expect(outcome2.approved).toBe(true)
+    expect(outcome2.continuationFinalText).toBeUndefined()
+    expect(runSubagentMock).toHaveBeenCalledTimes(2)
+    expect(runner.run).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("TASK-W3-06：MainControl 使用 DEFAULT_NOVEL_CONFIG 自动注入默认内置技能", () => {
+  it("按 writing / outline / review 任务类型自动注入对应内置技能正文，summary/extract 保持空注入", async () => {
+    const capturedMessages: AgentMessage[][] = []
+    const deepRunner = vi.fn(async () => ({
+      finalContent: "正文",
+      taskBrief: "brief",
+      draftContent: "draft",
+      reviewResults: [],
+      revised: false,
+      decisionGates: {} as never,
+      manualReviewRequired: false,
+      retryCount: 0,
+      partial: false,
+      partialReason: null,
+    }))
+    const capturingRunner = {
+      async run(_cfg: AgentConfig, reg: ToolRegistry, messages: AgentMessage[], callbacks: AgentRunCallbacks) {
+        capturedMessages.push(messages)
+        const wfTool = reg.get("run_chapter_workflow")
+        if (wfTool) {
+          await wfTool.execute({ intent: "write_chapter", userRequest: "写第 3 章", chapterNumber: 3 })
+        }
+        callbacks.onText("完成。")
+        callbacks.onDone()
+        return { toolCalls: [], roundsUsed: 1, finalText: "完成。" }
+      },
+    }
+
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "写第 3 章",
+      llmConfig: LLM,
+      aiWorkflowMode: "standard",
+      novelConfig: DEFAULT_NOVEL_CONFIG,
+      runDeepChapterGeneration: deepRunner as never,
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    const writingUserMsg = String(capturedMessages[0]?.[1]?.content ?? "")
+    expect(capturedMessages[0]?.[0]).toEqual({
+      role: "system",
+      content: MAIN_CONTROL_SYSTEM_PROMPT,
+    })
+    expect(writingUserMsg).toContain("## 任务自定义技能（用户配置）")
+    expect(writingUserMsg).toContain("### 章节承接")
+    expect(writingUserMsg).toContain("确保本章与上一章在人物、情节、情绪、设定四个维度上无缝衔接")
+    expect(writingUserMsg).toContain("### 冲突升级")
+    expect(writingUserMsg).toContain("确保本章有足够的矛盾和张力")
+    expect(writingUserMsg).toContain("### 正文输出协议")
+    expect(writingUserMsg).toContain("确保最终输出给用户的回复只包含纯净的章节正文")
+    expect(writingUserMsg).not.toContain("### 下一章计划")
+    expect(writingUserMsg).not.toContain("### 剧情自检")
+    expect(writingUserMsg.endsWith("写第 3 章")).toBe(true)
+    expect(deepRunner).toHaveBeenCalledWith(
+      expect.objectContaining({
+        skillsPrompt: expect.stringContaining("### 章节承接"),
+      }),
+      expect.any(Object),
+      undefined,
+      undefined,
+      expect.any(Function),
+    )
+
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "生成大纲",
+      llmConfig: LLM,
+      novelConfig: DEFAULT_NOVEL_CONFIG,
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    const outlineUserMsg = String(capturedMessages[1]?.[1]?.content ?? "")
+    expect(outlineUserMsg).toContain("### 下一章计划")
+    expect(outlineUserMsg).toContain("在本章正文动笔之前，生成一份结构化、可执行的章节计划")
+    expect(outlineUserMsg).toContain("### 主线检查")
+    expect(outlineUserMsg).toContain("诊断本章内容是否服务于故事主线")
+    expect(outlineUserMsg).toContain("### 设定一致性")
+    expect(outlineUserMsg).toContain("确保新增内容不破坏已建立的规则、能力体系")
+    expect(outlineUserMsg).not.toContain("### 章节承接")
+    expect(outlineUserMsg).not.toContain("### 剧情自检")
+    expect(outlineUserMsg.endsWith("生成大纲")).toBe(true)
+
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "审稿第 3 章",
+      llmConfig: LLM,
+      novelConfig: DEFAULT_NOVEL_CONFIG,
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    const reviewUserMsg = String(capturedMessages[2]?.[1]?.content ?? "")
+    expect(reviewUserMsg).toContain("### 剧情自检")
+    expect(reviewUserMsg).toContain("在正文初稿完成后，对本章进行全面的质量检查")
+    expect(reviewUserMsg).toContain("### 基础去AI味")
+    expect(reviewUserMsg).toContain("输出前进行基础去AI味")
+    expect(reviewUserMsg).not.toContain("### 章节承接")
+    expect(reviewUserMsg).not.toContain("### 下一章计划")
+    expect(reviewUserMsg.endsWith("审稿第 3 章")).toBe(true)
+
+    await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "提取记忆",
+      llmConfig: LLM,
+      novelConfig: DEFAULT_NOVEL_CONFIG,
+      deps: { runner: capturingRunner as never, registry: new ToolRegistry() },
+    })
+
+    expect(capturedMessages[3]?.[1]?.content).toBe("提取记忆")
+  })
+})
+
+

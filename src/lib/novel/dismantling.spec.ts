@@ -1,8 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
+  DISMANTLING_DIRECTIVE_MAX_CHARS,
   buildDismantlingAnalysisPrompt,
   buildDismantlingReferenceDirective,
   buildDismantlingWebResearchPrompt,
+  buildEnabledDismantlingDirective,
   extractDismantlingChapterNumber,
   extractStructureMemoryFromAnalysis,
   getDismantlingLibraryPath,
@@ -12,13 +14,14 @@ import {
   selectNextDismantlingBatch,
   shouldReadDismantlingOriginalFile,
   splitDismantlingTextIntoChapters,
+  type DismantlingLibrary,
   type DismantlingProject,
 } from "./dismantling"
 
 const fsMocks = vi.hoisted(() => ({
   fileExists: vi.fn<(path: string) => Promise<boolean>>(),
   readFile: vi.fn<(path: string) => Promise<string>>(),
-  writeFile: vi.fn<(path: string, contents: string) => Promise<void>>(async () => {}),
+  writeFileAtomic: vi.fn<(path: string, contents: string) => Promise<void>>(async () => {}),
   createDirectory: vi.fn<(path: string) => Promise<void>>(async () => {}),
 }))
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -27,7 +30,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     ...actual,
       fileExists: (path: string) => fsMocks.fileExists(path),
       readFile: (path: string) => fsMocks.readFile(path),
-      writeFile: (path: string, contents: string) => fsMocks.writeFile(path, contents),
+      writeFileAtomic: (path: string, contents: string) => fsMocks.writeFileAtomic(path, contents),
       createDirectory: (path: string) => fsMocks.createDirectory(path),
     
   }
@@ -199,11 +202,11 @@ describe("dismantling library persistence", () => {
   beforeEach(() => {
     fsMocks.fileExists.mockReset()
     fsMocks.readFile.mockReset()
-    fsMocks.writeFile.mockReset()
+    fsMocks.writeFileAtomic.mockReset()
     fsMocks.createDirectory.mockReset()
     fsMocks.fileExists.mockResolvedValue(false)
     fsMocks.createDirectory.mockResolvedValue(undefined)
-    fsMocks.writeFile.mockResolvedValue(undefined)
+    fsMocks.writeFileAtomic.mockResolvedValue(undefined)
   })
 
   it("loadDismantlingLibrary returns the default when the file is missing or corrupt", async () => {
@@ -232,13 +235,20 @@ describe("dismantling library persistence", () => {
     expect(lib.projects[0].useInChat).toBe(true)
   })
 
-  it("saveDismantlingLibrary tolerates createDirectory failures and writes normalized json", async () => {
-    fsMocks.createDirectory.mockRejectedValue(new Error("mkdir fail"))
+  it("saveDismantlingLibrary writes normalized json atomically and propagates createDirectory failures", async () => {
     await saveDismantlingLibrary("/p", { version: 1, projects: [], selectedProjectId: null })
-    expect(fsMocks.writeFile).toHaveBeenCalledTimes(1)
-    const [path, raw] = fsMocks.writeFile.mock.calls[0]
+    expect(fsMocks.createDirectory).toHaveBeenCalledWith("/p/.niko-buddy/dismantling")
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+    const [path, raw] = fsMocks.writeFileAtomic.mock.calls[0]
     expect(path).toBe("/p/.niko-buddy/dismantling/library.json")
     expect(JSON.parse(String(raw)).version).toBe(1)
+
+    fsMocks.writeFileAtomic.mockClear()
+    fsMocks.createDirectory.mockRejectedValueOnce(new Error("mkdir fail"))
+    await expect(
+      saveDismantlingLibrary("/p", { version: 1, projects: [], selectedProjectId: null }),
+    ).rejects.toThrow("mkdir fail")
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 })
 
@@ -422,6 +432,44 @@ describe("dismantling chapter split edge cases", () => {
     // done 章节即使被选中也被排除；按章节号排序；batchSize 0 → 1
     expect(selectNextDismantlingBatch(project, { selectedChapterIds: ["c1", "c2", "c3"], batchSize: 0 }).map(c => c.id)).toEqual(["c1"])
     expect(selectNextDismantlingBatch(project, { selectedChapterIds: ["c1", "c3"], batchSize: 99 }).map(c => c.id)).toEqual(["c1", "c3"])
+  })
+})
+
+describe("buildEnabledDismantlingDirective", () => {
+  it("filters enabled projects with structureMemory, joins directives, and enforces maxChars", () => {
+    expect(DISMANTLING_DIRECTIVE_MAX_CHARS).toBe(2400)
+
+    const emptyLib: DismantlingLibrary = {
+      version: 1,
+      projects: [
+        { ...makeProject("p1", "未启用作品", 1), useInChat: false, structureMemory: ["悬念开局"] },
+        { ...makeProject("p2", "无记忆作品", 1), useInChat: true, structureMemory: [] },
+      ],
+      selectedProjectId: "p1",
+    }
+    expect(buildEnabledDismantlingDirective(emptyLib)).toBe("")
+
+    const activeLib: DismantlingLibrary = {
+      version: 1,
+      projects: [
+        { ...makeProject("p1", "样本甲", 1), useInChat: true, structureMemory: ["三章立人设"] },
+        { ...makeProject("p2", "禁用乙", 1), useInChat: false, structureMemory: ["不得出现在注入结果中"] },
+        { ...makeProject("p3", "样本丙", 1), useInChat: true, structureMemory: ["末尾留强钩子"] },
+      ],
+      selectedProjectId: "p1",
+    }
+    const directive = buildEnabledDismantlingDirective(activeLib)
+    expect(directive).toContain("当前用户选择参考拆文作品：样本甲")
+    expect(directive).toContain("- 三章立人设")
+    expect(directive).toContain("当前用户选择参考拆文作品：样本丙")
+    expect(directive).toContain("- 末尾留强钩子")
+    expect(directive).not.toContain("禁用乙")
+    expect(directive).not.toContain("不得出现在注入结果中")
+
+    const truncated = buildEnabledDismantlingDirective(activeLib, 32)
+    expect(truncated).toHaveLength(32)
+    expect(buildEnabledDismantlingDirective(activeLib, 0)).toBe("")
+    expect(buildEnabledDismantlingDirective(activeLib, -5)).toBe("")
   })
 })
 

@@ -18,11 +18,15 @@ const listChapterDrafts = vi.fn(async (): Promise<unknown[]> => [])
 const adoptMainControlDraft = vi.fn()
 const rerunMainControlGates = vi.fn()
 const writeDraft = vi.fn(async () => ({ id: "draft_auto_default" }))
+const invalidateChapterCache = vi.fn()
 const bumpDataVersion = vi.fn()
+const setActiveSettingsCategory = vi.fn()
+
+const listDirectory = vi.fn(async (_path: string): Promise<unknown[]> => [])
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
-  return { ...actual, fileExists: vi.fn(async () => true) }
+  return { ...actual, fileExists: vi.fn(async () => true), listDirectory }
 })
 
 const saveTraceSnapshot = vi.fn(async (_projectPath: string, _snapshot: unknown) => true)
@@ -48,6 +52,7 @@ vi.mock("@/lib/novel", async (importOriginal) => {
     adoptMainControlDraft,
     rerunMainControlGates,
     writeDraft,
+    invalidateChapterCache,
     saveTraceSnapshot,
     loadTraceSnapshot,
     loadConfirmedPlanRecord: loadConfirmedPlanRecordMock,
@@ -74,6 +79,8 @@ vi.mock("./autonomous-incubator-dialog", () => ({
 
 const wikiState = vi.hoisted(() => ({
   project: { id: "p1", path: "/proj" } as { id: string; path: string } | null,
+  selectedFile: null as string | null,
+  fileTree: [] as Array<{ name: string; path: string; is_dir: boolean; children?: unknown[] }>,
   llmConfig: { provider: "openai", model: "gpt-test", apiKey: "k", baseUrl: "" },
   aiWorkflowMode: "standard",
   novelConfig: {
@@ -87,7 +94,13 @@ const wikiState = vi.hoisted(() => ({
     autoIngestOnSave: false,
   },
   dataVersion: 1,
-  setSelectedFile: vi.fn(),
+  offlineMode: false,
+  setSelectedFile: vi.fn((p: string | null) => {
+    wikiState.selectedFile = p
+  }),
+  setFileTree: vi.fn((tree: Array<{ name: string; path: string; is_dir: boolean; children?: unknown[] }>) => {
+    wikiState.fileTree = tree
+  }),
 }))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
@@ -95,6 +108,9 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const state = {
     get project() {
       return wikiState.project
+    },
+    get selectedFile() {
+      return wikiState.selectedFile
     },
     llmConfig: wikiState.llmConfig,
     get aiWorkflowMode() {
@@ -106,14 +122,25 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
     get novelMode() {
       return true
     },
+    get offlineMode() {
+      return wikiState.offlineMode
+    },
     get dataVersion() {
       return wikiState.dataVersion
     },
+    get fileTree() {
+      return wikiState.fileTree
+    },
     setSelectedFile: wikiState.setSelectedFile,
+    setFileTree: wikiState.setFileTree,
     setActiveView,
+    setActiveSettingsCategory,
     bumpDataVersion,
   }
-  const useWikiStore = <T,>(selector: (s: typeof state) => T) => selector(state)
+  const useWikiStore = Object.assign(
+    <T,>(selector: (s: typeof state) => T) => selector(state),
+    { getState: () => state },
+  )
   return { ...actual, useWikiStore }
 })
 
@@ -124,11 +151,19 @@ afterEach(() => {
   cleanup()
   useMainControlRuntimeStore.getState().reset()
   wikiState.project = { id: "p1", path: "/proj" }
+  wikiState.selectedFile = null
+  wikiState.fileTree = []
+  wikiState.offlineMode = false
+  wikiState.setSelectedFile.mockClear()
+  wikiState.setFileTree.mockClear()
+  listDirectory.mockReset()
+  listDirectory.mockResolvedValue([])
   runMainControlAgent.mockReset()
   resolveDeepChapterRunner.mockReset()
   resolveDeepChapterRunner.mockResolvedValue(runDeepChapterGeneration)
   runDeepChapterGeneration.mockReset()
   setActiveView.mockReset()
+  setActiveSettingsCategory.mockReset()
   bumpDataVersion.mockReset()
   listChapterDrafts.mockReset()
   listChapterDrafts.mockResolvedValue([])
@@ -136,6 +171,7 @@ afterEach(() => {
   rerunMainControlGates.mockReset()
   writeDraft.mockReset()
   writeDraft.mockResolvedValue({ id: "draft_auto_default" })
+  invalidateChapterCache.mockReset()
   saveTraceSnapshot.mockReset()
   saveTraceSnapshot.mockResolvedValue(true)
   loadTraceSnapshot.mockReset()
@@ -1690,7 +1726,7 @@ describe("MainControlView P0-04 切页保活与产出闭环操作", () => {
       "/proj",
       "第8章",
       "需要复核的深章正文",
-      { partial: false, adoptionGate: "blocked" },
+      { partial: false, adoptionGate: "blocked", sourceConversationId: "main-control:deep-chapter" },
     )
     expect(adoptMainControlDraft).not.toHaveBeenCalled()
     expect(bumpDataVersion).toHaveBeenCalledTimes(1)
@@ -1836,5 +1872,978 @@ describe("TASK-003：MainControlView 通过 intentToolMask 委托主控派生固
     expect(call2).not.toHaveProperty("enabledToolNames")
   })
 })
+
+describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止收缩", () => {
+  it("渲染 approval_required 预览与确认/拒绝按钮，点击批准转为 done 并触发数据版本刷新", async () => {
+    bumpDataVersion.mockClear()
+    const approveToolCall = vi.fn(async (callId: string) => ({
+      ok: true,
+      approved: true,
+      step: {
+        callId,
+        name: "write_chapter",
+        params: { name: "第6章" },
+        status: "done" as const,
+        result: "草稿ID: draft_6\n字数：200字",
+        at: 100,
+        finishedAt: 200,
+      },
+      drafts: [{ id: "draft_6", chapterName: "第6章", words: 200 }],
+    }))
+    const rejectToolCall = vi.fn(() => true)
+
+    runMainControlAgent.mockImplementation(async ({ onStep }: { onStep?: (s: unknown) => void }) => {
+      const pendingStep = {
+        callId: "call_w6",
+        name: "write_chapter",
+        params: { name: "第6章" },
+        status: "approval_required",
+        preview: "即将写入草稿「第6章」（200 字）",
+        result: "尚未执行",
+        at: 100,
+        finishedAt: 120,
+      }
+      onStep?.(pendingStep)
+      return {
+        ok: true,
+        finalText: "请确认写入第6章草稿",
+        roundsUsed: 1,
+        steps: [pendingStep],
+        drafts: [],
+        approveToolCall,
+        rejectToolCall,
+      }
+    })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "写第 6 章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(screen.getByTestId("main-control-step-status-call_w6")).toBeTruthy())
+    expect(screen.getByTestId("main-control-step-status-call_w6").getAttribute("data-status")).toBe("approval_required")
+    expect(screen.getByTestId("main-control-trace-status-call_w6").getAttribute("data-status")).toBe("approval_required")
+    expect(screen.getByTestId("main-control-step-approval-call_w6").textContent).toContain("即将写入草稿「第6章」")
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    const snapshotCallsBeforeApprove = saveTraceSnapshot.mock.calls.length
+
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_w6"))
+    await waitFor(() => expect(approveToolCall).toHaveBeenCalledWith("call_w6", expect.any(AbortSignal)))
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-step-status-call_w6").getAttribute("data-status")).toBe("done"),
+    )
+    expect(screen.getByTestId("main-control-trace-status-call_w6").getAttribute("data-status")).toBe("done")
+    expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(snapshotCallsBeforeApprove)
+    expect(bumpDataVersion).toHaveBeenCalledTimes(1)
+  })
+
+  it("点击拒绝按钮或点击停止中止待确认步骤均将其状态设为 cancelled（不伪装 done）", async () => {
+    const rejectToolCall = vi.fn(() => true)
+
+    runMainControlAgent.mockImplementation(async ({ onStep }: { onStep?: (s: unknown) => void }) => {
+      const stepReject = {
+        callId: "call_rej",
+        name: "write_chapter",
+        params: { name: "第7章" },
+        status: "approval_required",
+        preview: "预览7",
+        at: 10,
+      }
+      const stepStop = {
+        callId: "call_stop",
+        name: "write_outline_node",
+        params: { id: "o1" },
+        status: "approval_required",
+        preview: "预览大纲",
+        at: 20,
+      }
+      onStep?.(stepReject)
+      onStep?.(stepStop)
+      return {
+        ok: true,
+        finalText: "等待确认",
+        roundsUsed: 1,
+        steps: [stepReject, stepStop],
+        drafts: [],
+        approveToolCall: vi.fn(),
+        rejectToolCall,
+      }
+    })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "写第 7 章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(screen.getByTestId("main-control-step-reject-call_rej")).toBeTruthy())
+    const snapshotCallsInitial = saveTraceSnapshot.mock.calls.length
+    fireEvent.click(screen.getByTestId("main-control-step-reject-call_rej"))
+    expect(rejectToolCall).toHaveBeenCalledWith("call_rej", expect.any(String))
+    expect(screen.getByTestId("main-control-step-status-call_rej").getAttribute("data-status")).toBe("cancelled")
+    expect(screen.getByTestId("main-control-trace-status-call_rej").getAttribute("data-status")).toBe("cancelled")
+    expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(snapshotCallsInitial)
+
+    // 另一待确认步骤仍在，stop 按钮仍可点；点击停止将其一并收缩为 cancelled
+    const snapshotCallsAfterReject = saveTraceSnapshot.mock.calls.length
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("main-control-stop"))
+    expect(rejectToolCall).toHaveBeenCalledWith("call_stop", expect.any(String))
+    expect(screen.getByTestId("main-control-step-status-call_stop").getAttribute("data-status")).toBe("cancelled")
+    expect(screen.getByTestId("main-control-trace-status-call_stop").getAttribute("data-status")).toBe("cancelled")
+    expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(snapshotCallsAfterReject)
+  })
+
+  it("[UI-observable] STD-009：多步审批流程批完首步时其余步骤仍待批且快照不提前置 ok=true，全批完后转 ok=true", async () => {
+    const step1 = {
+      callId: "call_step_1",
+      name: "write_chapter",
+      params: { name: "第1章" },
+      status: "approval_required" as const,
+      preview: "第一步草稿预览",
+      result: "尚未执行",
+      at: 100,
+      finishedAt: 110,
+    }
+    const step2 = {
+      callId: "call_step_2",
+      name: "write_chapter",
+      params: { name: "第2章" },
+      status: "approval_required" as const,
+      preview: "第二步草稿预览",
+      result: "尚未执行",
+      at: 120,
+      finishedAt: 130,
+    }
+    const approveToolCall = vi.fn(async (callId: string) => {
+      if (callId === "call_step_1") {
+        return {
+          ok: true,
+          approved: true,
+          step: { ...step1, status: "done" as const, result: "第一步已落盘", finishedAt: 200 },
+          drafts: [],
+        }
+      }
+      return {
+        ok: true,
+        approved: true,
+        step: { ...step2, status: "done" as const, result: "第二步已落盘", finishedAt: 300 },
+        drafts: [{ id: "draft_s2", chapterName: "第2章", words: 120 }],
+      }
+    })
+
+    runMainControlAgent.mockImplementationOnce(async ({ onStep }: { onStep?: (s: unknown) => void }) => {
+      onStep?.(step1)
+      onStep?.(step2)
+      return {
+        ok: true,
+        finalText: "等待确认两步写入",
+        roundsUsed: 1,
+        steps: [step1, step2],
+        drafts: [],
+        approveToolCall,
+        rejectToolCall: vi.fn(() => true),
+      }
+    })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "写两章草稿" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("main-control-step-approval-call_step_1")).toBeTruthy()
+      expect(screen.getByTestId("main-control-step-approval-call_step_2")).toBeTruthy()
+    })
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    expect(screen.queryByTestId("main-control-run")).toBeNull()
+    expect(screen.getByTestId("main-control-trace-status-call_step_1").getAttribute("data-status")).toBe("approval_required")
+    expect(screen.getByTestId("main-control-trace-status-call_step_2").getAttribute("data-status")).toBe("approval_required")
+    const initialSnap = saveTraceSnapshot.mock.calls[
+      saveTraceSnapshot.mock.calls.length - 1
+    ]?.[1] as { ok?: boolean }
+    expect(initialSnap?.ok).toBe(false)
+
+    const countBeforeFirst = saveTraceSnapshot.mock.calls.length
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_step_1"))
+    await waitFor(() => {
+      expect(screen.getByTestId("main-control-step-status-call_step_1").getAttribute("data-status")).toBe("done")
+      expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(countBeforeFirst)
+    })
+    expect(screen.getByTestId("main-control-trace-status-call_step_1").getAttribute("data-status")).toBe("done")
+    expect(screen.queryByTestId("main-control-step-approval-call_step_1")).toBeNull()
+    expect(
+      screen.getByTestId("main-control-step-status-call_step_2").getAttribute("data-status"),
+    ).toBe("approval_required")
+    expect(
+      screen.getByTestId("main-control-trace-status-call_step_2").getAttribute("data-status"),
+    ).toBe("approval_required")
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    expect(screen.queryByTestId("main-control-run")).toBeNull()
+    const afterFirstSnap = saveTraceSnapshot.mock.calls[
+      saveTraceSnapshot.mock.calls.length - 1
+    ]?.[1] as { ok?: boolean }
+    expect(afterFirstSnap?.ok).toBe(false)
+
+    const countBeforeSecond = saveTraceSnapshot.mock.calls.length
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_step_2"))
+    await waitFor(() => {
+      expect(screen.getByTestId("main-control-step-status-call_step_2").getAttribute("data-status")).toBe("done")
+      expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(countBeforeSecond)
+    })
+    expect(screen.getByTestId("main-control-trace-status-call_step_2").getAttribute("data-status")).toBe("done")
+    expect(screen.queryByTestId("main-control-step-approval-call_step_2")).toBeNull()
+    expect(screen.getByTestId("main-control-run")).toBeTruthy()
+    expect(screen.queryByTestId("main-control-stop")).toBeNull()
+    fireEvent.click(screen.getByTestId("main-control-tab-drafts"))
+    expect(screen.getByTestId("main-control-drafts").textContent).toContain("第2章")
+    const afterSecondSnap = saveTraceSnapshot.mock.calls[
+      saveTraceSnapshot.mock.calls.length - 1
+    ]?.[1] as { ok?: boolean }
+    expect(afterSecondSnap?.ok).toBe(true)
+  })
+
+  it("[UI-observable] STD-009：存在另一 running 步骤时，批完待确认步骤后快照仍保持 ok=false", async () => {
+    const pendingStep = {
+      callId: "call_confirm_run",
+      name: "write_chapter",
+      params: { name: "第3章" },
+      status: "approval_required" as const,
+      preview: "待确认草稿",
+      result: "尚未执行",
+      at: 100,
+    }
+    const runningStep = {
+      callId: "call_bg_running",
+      name: "read_chapter",
+      params: { name: "第2章" },
+      status: "running" as const,
+      result: "",
+      at: 110,
+    }
+    const approveToolCall = vi.fn(async () => ({
+      ok: true,
+      approved: true,
+      step: { ...pendingStep, status: "done" as const, result: "已落盘", finishedAt: 200 },
+      drafts: [{ id: "draft_s3", chapterName: "第3章", words: 150 }],
+    }))
+
+    runMainControlAgent.mockImplementationOnce(async () => ({
+      ok: true,
+      finalText: "执行中",
+      roundsUsed: 1,
+      steps: [pendingStep, runningStep],
+      drafts: [],
+      approveToolCall,
+      rejectToolCall: vi.fn(() => true),
+    }))
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "并发校验" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => {
+      expect(screen.getByTestId("main-control-step-approve-call_confirm_run")).toBeTruthy()
+    })
+    const callsBeforeApprove = saveTraceSnapshot.mock.calls.length
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_confirm_run"))
+    await waitFor(() => {
+      expect(screen.getByTestId("main-control-step-status-call_confirm_run").getAttribute("data-status")).toBe("done")
+      expect(saveTraceSnapshot.mock.calls.length).toBeGreaterThan(callsBeforeApprove)
+    })
+    const snap = saveTraceSnapshot.mock.calls[saveTraceSnapshot.mock.calls.length - 1]?.[1] as { ok?: boolean }
+    expect(snap?.ok).toBe(false)
+  })
+
+  it("异步批准执行期间保持 Stop 按钮不回切 Run，且重新执行时清除上次取消横幅", async () => {
+    let resolveApprove: ((v: unknown) => void) | undefined
+    const approveToolCall = vi.fn(
+      () =>
+        new Promise((resolve) => {
+          resolveApprove = resolve
+        }),
+    )
+
+    let runCount = 0
+    runMainControlAgent.mockImplementation(
+      async ({ onStep, signal }: { onStep?: (s: unknown) => void; signal?: AbortSignal }) => {
+        runCount += 1
+        if (runCount === 1) {
+          const step = {
+            callId: "call_async",
+            name: "write_chapter",
+            params: { name: "第8章" },
+            status: "approval_required",
+            preview: "即将写入第8章",
+            at: 100,
+          }
+          onStep?.(step)
+          return {
+            ok: true,
+            finalText: "",
+            steps: [step],
+            drafts: [],
+            roundsUsed: 1,
+            approveToolCall,
+            rejectToolCall: vi.fn(() => true),
+          }
+        }
+        if (runCount === 2) {
+          return new Promise((resolve) => {
+            const finish = () => {
+              resolve({
+                ok: false,
+                finalText: "",
+                steps: [],
+                drafts: [],
+                roundsUsed: 1,
+                error: "已中止",
+              })
+            }
+            if (signal?.aborted) {
+              finish()
+              return
+            }
+            signal?.addEventListener("abort", finish, { once: true })
+          })
+        }
+      return {
+        ok: true,
+        finalText: "第三轮完成",
+        steps: [],
+        drafts: [],
+        roundsUsed: 1,
+      }
+    })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "写第 8 章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(screen.getByTestId("main-control-step-approve-call_async")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_async"))
+
+    // 异步批准期间 busyApprovalCallId !== null，不能闪烁出 Run 按钮
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    expect(screen.queryByTestId("main-control-run")).toBeNull()
+
+    resolveApprove?.({
+      ok: true,
+      approved: true,
+      step: {
+        callId: "call_async",
+        name: "write_chapter",
+        params: { name: "第8章" },
+        status: "done",
+        result: "草稿ID: draft_8",
+        at: 100,
+        finishedAt: 200,
+      },
+      drafts: [{ id: "draft_8", chapterName: "第8章", words: 300 }],
+    })
+
+    await waitFor(() => expect(screen.getByTestId("main-control-run")).toBeTruthy())
+    // 启动第二轮运行并手动点停止产生 cancelled 横幅，再次点 Run 后清除上次取消横幅
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "第二轮将被中止" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() => expect(screen.getByTestId("main-control-stop")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("main-control-stop"))
+    await waitFor(() => expect(screen.getByTestId("main-control-cancelled")).toBeTruthy())
+
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "第三轮任务" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() => expect(screen.queryByTestId("main-control-cancelled")).toBeNull())
+  })
+
+  it("W2-3: 启动主控传入 enableStage2WriteTools: true，且批准非草稿写工具时仍触发 bumpDataVersion", async () => {
+    const stepStage2 = {
+      callId: "call_world_2",
+      name: "director_upsert_world",
+      params: { worldType: "悬疑" },
+      status: "approval_required" as const,
+      preview: "即将更新世界观蓝图",
+      at: 100,
+      finishedAt: 110,
+    }
+    const approveToolCall = vi.fn(async () => ({
+      ok: true,
+      approved: true,
+      step: { ...stepStage2, status: "done" as const, result: "已更新", finishedAt: 200 },
+      drafts: [],
+    }))
+    runMainControlAgent.mockImplementationOnce(async ({ onStep }: { onStep?: (s: unknown) => void }) => {
+      onStep?.(stepStage2)
+      return {
+        ok: true,
+        finalText: "等待确认世界观写入",
+        roundsUsed: 1,
+        steps: [stepStage2],
+        drafts: [],
+        approveToolCall,
+        rejectToolCall: vi.fn(() => true),
+      }
+    })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "更新世界观蓝图" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ enableStage2WriteTools: true }),
+      ),
+    )
+    await waitFor(() => expect(screen.getByTestId("main-control-step-approve-call_world_2")).toBeTruthy())
+
+    bumpDataVersion.mockClear()
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_world_2"))
+    await waitFor(() => expect(approveToolCall).toHaveBeenCalledWith("call_world_2", expect.any(AbortSignal)))
+    await waitFor(() => expect(bumpDataVersion).toHaveBeenCalledTimes(1))
+  })
+
+  it("[UI-observable] SPEC-W2-03: 订阅 wiki-store.offlineMode 并透传 buildContextOptions.offlineMode 至 runMainControlAgent", async () => {
+    runMainControlAgent.mockResolvedValue({
+      ok: true,
+      finalText: "完成",
+      roundsUsed: 1,
+      steps: [],
+      drafts: [],
+    })
+
+    wikiState.offlineMode = false
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "在线上下文检查" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          buildContextOptions: { offlineMode: false },
+        }),
+      ),
+    )
+
+    cleanup()
+    useMainControlRuntimeStore.getState().reset()
+    runMainControlAgent.mockClear()
+
+    wikiState.offlineMode = true
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "离线上下文检查" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          buildContextOptions: { offlineMode: true },
+        }),
+      ),
+    )
+  })
+
+  it("W3-4: 项目生命周期工具默认关闭，显式勾选后透传 enableProjectLifecycleTools 并在确认区展示目标工作区路径", async () => {
+    const approveToolCall = vi.fn(async () => ({
+      ok: true,
+      step: {
+        callId: "call_proj_switch_1",
+        name: "project_switch",
+        params: { path: "D:/Trusted/BookB" },
+        status: "done" as const,
+        result: "已切换至 D:/Trusted/BookB",
+      },
+    }))
+    runMainControlAgent
+      .mockResolvedValueOnce({
+        ok: true,
+        finalText: "ok",
+        roundsUsed: 1,
+        steps: [],
+        drafts: [],
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        finalText: "",
+        roundsUsed: 1,
+        steps: [
+          {
+            callId: "call_proj_switch_1",
+            name: "project_switch",
+            params: { path: "D:/Trusted/BookB" },
+            status: "approval_required" as const,
+            preview: "切换并激活项目（需要用户确认后生效）\n目标工作区路径：D:/Trusted/BookB",
+          },
+        ],
+        drafts: [],
+        approveToolCall,
+        rejectToolCall: vi.fn(),
+      })
+
+    render(<MainControlView />)
+    const optInToggle = screen.getByTestId("main-control-project-lifecycle-toggle") as HTMLInputElement
+    expect(optInToggle.checked).toBe(false)
+
+    // 先不勾选运行一次，确认默认关闭
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "检查现状" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ enableProjectLifecycleTools: false }),
+      ),
+    )
+
+    // 勾选 opt-in 开关后再运行
+    runMainControlAgent.mockClear()
+    fireEvent.click(optInToggle)
+    expect(optInToggle.checked).toBe(true)
+
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "切换到 BookB" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ enableProjectLifecycleTools: true }),
+      ),
+    )
+
+    const approvalCard = await waitFor(() =>
+      screen.getByTestId("main-control-step-approval-call_proj_switch_1"),
+    )
+    expect(approvalCard.textContent).toContain("D:/Trusted/BookB")
+    expect(
+      screen.getByTestId("main-control-step-target-workspace-call_proj_switch_1").textContent,
+    ).toContain("D:/Trusted/BookB")
+
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_proj_switch_1"))
+    await waitFor(() =>
+      expect(approveToolCall).toHaveBeenCalledWith("call_proj_switch_1", expect.any(AbortSignal)),
+    )
+  })
+
+  it("TASK-W3-09：MainControlView 在 drafts 页签接入 skipped-no-model 引导并可直达设置与手动快照回填", async () => {
+    const sampleDraft = {
+      id: "draft_w309",
+      chapterName: "第3章 旧梦",
+      content: "正文",
+      createdAt: 1,
+      status: "ready",
+    }
+    listChapterDrafts.mockResolvedValue([sampleDraft])
+    adoptMainControlDraft.mockResolvedValueOnce({
+      formalChapterPath: "/proj/wiki/chapters/第3章 旧梦.md",
+      ingest: "skipped-no-model",
+    })
+
+    render(<MainControlView />)
+    fireEvent.click(screen.getByTestId("main-control-tab-drafts"))
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_w309"))
+    fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+
+    expect(await screen.findByTestId("chapter-draft-ingest-guidance")).toBeTruthy()
+    const openSettingsBtn = document.getElementById("chapter-draft-open-extract-settings")
+    const openIngestBtn = document.getElementById("chapter-draft-open-snapshot-ingest")
+    expect(openSettingsBtn).toBeTruthy()
+    expect(openIngestBtn).toBeTruthy()
+
+    // 打开手动快照回填弹窗
+    fireEvent.click(openIngestBtn!)
+    expect(await screen.findByTestId("acp-snapshot-ingest-dialog")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("snapshot-ingest-close-btn"))
+    expect(screen.queryByTestId("acp-snapshot-ingest-dialog")).toBeNull()
+
+    // 跳转到小说提取模型设置
+    fireEvent.click(openSettingsBtn!)
+    expect(setActiveSettingsCategory).toHaveBeenCalledWith("novel")
+    expect(setActiveView).toHaveBeenCalledWith("settings")
+  })
+
+  it("TASK-W3-09 回归：采纳新建章节同步 selectedFile 与 listDirectory 刷新 fileTree，打开快照回填即可选中新章", async () => {
+    ;(globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    try {
+      const updatedTree = [
+        {
+          name: "wiki",
+          path: "/proj/wiki",
+          is_dir: true,
+          children: [
+            {
+              name: "chapters",
+              path: "/proj/wiki/chapters",
+              is_dir: true,
+              children: [
+                {
+                  name: "第4章 新篇.md",
+                  path: "/proj/wiki/chapters/第4章 新篇.md",
+                  is_dir: false,
+                },
+              ],
+            },
+          ],
+        },
+      ]
+      listChapterDrafts.mockResolvedValue([
+        {
+          id: "draft_w309_new",
+          chapterName: "第4章 新篇",
+          content: "新章正文",
+          createdAt: 1,
+          status: "ready",
+        },
+      ])
+      adoptMainControlDraft.mockResolvedValueOnce({
+        formalChapterPath: "/proj/wiki/chapters/第4章 新篇.md",
+        ingest: "skipped-no-model",
+      })
+      listDirectory.mockResolvedValueOnce(updatedTree)
+
+      const { rerender } = render(<MainControlView />)
+      fireEvent.click(screen.getByTestId("main-control-tab-drafts"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_w309_new"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+
+      await waitFor(() => {
+        expect(wikiState.setSelectedFile).toHaveBeenCalledWith("/proj/wiki/chapters/第4章 新篇.md")
+        expect(listDirectory).toHaveBeenCalledWith("/proj")
+        expect(wikiState.setFileTree).toHaveBeenCalledWith(updatedTree)
+      })
+
+      // 模拟 Zustand 订阅刷新后点击手动快照回填，新建章应直接可选且默认选中
+      rerender(<MainControlView />)
+      const openIngestBtn = document.getElementById("chapter-draft-open-snapshot-ingest")
+      expect(openIngestBtn).toBeTruthy()
+      fireEvent.click(openIngestBtn!)
+      expect(await screen.findByTestId("acp-snapshot-ingest-dialog")).toBeTruthy()
+      const chapterSelect = screen.getByTestId("snapshot-ingest-chapter-select") as HTMLSelectElement
+      expect(chapterSelect.value).toBe("/proj/wiki/chapters/第4章 新篇.md")
+    } finally {
+      delete (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+    }
+  })
+
+  it("TASK-W3-09 回归：MainControlView 卸载或切换项目后晚到的 listDirectory 不覆盖新项目 fileTree", async () => {
+    ;(globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    try {
+      let resolveTreeA!: (tree: unknown[]) => void
+      let resolveTreeB!: (tree: unknown[]) => void
+      listDirectory
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveTreeA = resolve
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolveTreeB = resolve
+            }),
+        )
+
+      listChapterDrafts.mockResolvedValue([
+        {
+          id: "draft_race_1",
+          chapterName: "第4章 新篇",
+          content: "新章正文",
+          createdAt: 1,
+          status: "ready",
+        },
+      ])
+      adoptMainControlDraft
+        .mockResolvedValueOnce({
+          formalChapterPath: "/proj/wiki/chapters/第4章 新篇.md",
+          ingest: "skipped-no-model",
+        })
+        .mockResolvedValueOnce({
+          formalChapterPath: "/proj-b/wiki/chapters/第4章 新篇.md",
+          ingest: "skipped-no-model",
+        })
+
+      // 1) 切项目竞态：listDirectory(/proj) 挂起期间切到 /proj-b
+      const { rerender, unmount } = render(<MainControlView />)
+      fireEvent.click(screen.getByTestId("main-control-tab-drafts"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_race_1"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+      await waitFor(() => expect(listDirectory).toHaveBeenCalledWith("/proj"))
+
+      wikiState.project = { id: "p2", path: "/proj-b" }
+      rerender(<MainControlView />)
+      await act(async () => {
+        resolveTreeA([{ name: "stale.md", path: "/proj/stale.md", is_dir: false }])
+      })
+      expect(wikiState.setFileTree).not.toHaveBeenCalled()
+
+      // 2) 卸载竞态：在 /proj-b 发起 listDirectory 后立即卸载
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_race_1"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+      await waitFor(() => expect(listDirectory).toHaveBeenCalledWith("/proj-b"))
+      unmount()
+      await act(async () => {
+        resolveTreeB([{ name: "stale-b.md", path: "/proj-b/stale-b.md", is_dir: false }])
+      })
+      expect(wikiState.setFileTree).not.toHaveBeenCalled()
+    } finally {
+      delete (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+    }
+  })
+
+  it("TASK-W3-09 回归：非空项目已有第1章时，采纳新建第4章命中 skipped-no-model 后点开快照回填预选第4章", async () => {
+    ;(globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__ = {}
+    try {
+      const initialTree = [
+        {
+          name: "wiki",
+          path: "/proj/wiki",
+          is_dir: true,
+          children: [
+            {
+              name: "chapters",
+              path: "/proj/wiki/chapters",
+              is_dir: true,
+              children: [
+                {
+                  name: "ch01.md",
+                  path: "/proj/wiki/chapters/ch01.md",
+                  is_dir: false,
+                },
+              ],
+            },
+          ],
+        },
+      ]
+      const updatedTree = [
+        {
+          name: "wiki",
+          path: "/proj/wiki",
+          is_dir: true,
+          children: [
+            {
+              name: "chapters",
+              path: "/proj/wiki/chapters",
+              is_dir: true,
+              children: [
+                {
+                  name: "ch01.md",
+                  path: "/proj/wiki/chapters/ch01.md",
+                  is_dir: false,
+                },
+                {
+                  name: "第4章 新篇.md",
+                  path: "/proj/wiki/chapters/第4章 新篇.md",
+                  is_dir: false,
+                },
+              ],
+            },
+          ],
+        },
+      ]
+      wikiState.fileTree = initialTree
+      wikiState.selectedFile = "/proj/wiki/chapters/ch01.md"
+
+      listChapterDrafts.mockResolvedValue([
+        {
+          id: "draft_w309_nonempty_ch4",
+          chapterName: "第4章 新篇",
+          content: "新章正文",
+          createdAt: 1,
+          status: "ready",
+        },
+      ])
+      adoptMainControlDraft.mockResolvedValueOnce({
+        formalChapterPath: "/proj/wiki/chapters/第4章 新篇.md",
+        ingest: "skipped-no-model",
+      })
+      listDirectory.mockResolvedValueOnce(updatedTree)
+
+      const { rerender } = render(<MainControlView />)
+      fireEvent.click(screen.getByTestId("main-control-tab-drafts"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-draft_w309_nonempty_ch4"))
+      fireEvent.click(await screen.findByTestId("main-control-draft-adopt-confirm-accept"))
+
+      await waitFor(() => {
+        expect(invalidateChapterCache).toHaveBeenCalledWith("/proj")
+        expect(wikiState.setSelectedFile).toHaveBeenCalledWith("/proj/wiki/chapters/第4章 新篇.md")
+        expect(listDirectory).toHaveBeenCalledWith("/proj")
+        expect(wikiState.setFileTree).toHaveBeenCalledWith(updatedTree)
+      })
+
+      rerender(<MainControlView />)
+      const openIngestBtn = document.getElementById("chapter-draft-open-snapshot-ingest")
+      expect(openIngestBtn).toBeTruthy()
+      fireEvent.click(openIngestBtn!)
+      expect(await screen.findByTestId("acp-snapshot-ingest-dialog")).toBeTruthy()
+      const chapterSelect = screen.getByTestId("snapshot-ingest-chapter-select") as HTMLSelectElement
+      expect(chapterSelect.value).toBe("/proj/wiki/chapters/第4章 新篇.md")
+    } finally {
+      delete (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+    }
+  })
+
+  it("受控 Antigravity 子智能体工具默认关闭，显式勾选后透传 enableAntigravitySubagentTool 并在确认区展示审核卡片", async () => {
+    const approveToolCall = vi.fn(async () => ({
+      ok: true,
+      step: {
+        callId: "call_agy_sub_1",
+        name: "delegate_antigravity_subagent",
+        params: { task: "审校第 12 章连续性", role: "reviewer" },
+        status: "done" as const,
+        result: "已返回结构化审校建议",
+      },
+    }))
+    runMainControlAgent
+      .mockResolvedValueOnce({
+        ok: true,
+        finalText: "ok",
+        roundsUsed: 1,
+        steps: [],
+        drafts: [],
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        finalText: "",
+        roundsUsed: 1,
+        steps: [
+          {
+            callId: "call_agy_sub_1",
+            name: "delegate_antigravity_subagent",
+            params: { task: "审校第 12 章连续性", role: "reviewer" },
+            status: "approval_required" as const,
+            preview: "委派受控 Antigravity 子智能体（需要用户确认后执行）",
+          },
+        ],
+        drafts: [],
+        approveToolCall,
+        rejectToolCall: vi.fn(),
+      })
+
+    render(<MainControlView />)
+    const subagentToggle = screen.getByTestId("main-control-antigravity-subagent-toggle") as HTMLInputElement
+    expect(subagentToggle.checked).toBe(false)
+
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "检查现状" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enableAntigravitySubagentTool: false,
+          continueAfterApproval: false,
+        }),
+      ),
+    )
+
+    runMainControlAgent.mockClear()
+    fireEvent.click(subagentToggle)
+    expect(subagentToggle.checked).toBe(true)
+
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "委派审校第 12 章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({
+          enableAntigravitySubagentTool: true,
+          continueAfterApproval: true,
+        }),
+      ),
+    )
+
+    const approvalCard = await waitFor(() =>
+      screen.getByTestId("main-control-step-approval-call_agy_sub_1"),
+    )
+    expect(approvalCard.textContent).toContain("委派受控 Antigravity 子智能体")
+
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_agy_sub_1"))
+    await waitFor(() =>
+      expect(approveToolCall).toHaveBeenCalledWith("call_agy_sub_1", expect.any(AbortSignal)),
+    )
+  })
+
+  it("[UI-observable] 批准 delegate_antigravity_subagent 返回 continuationFinalText 后实时渲染续推正文并更新步态与快照", async () => {
+    const approveToolCall = vi.fn(async (callId: string, signal?: AbortSignal) => {
+      expect(signal).toBeInstanceOf(AbortSignal)
+      return {
+        ok: true,
+        approved: true,
+        step: {
+          callId,
+          name: "delegate_antigravity_subagent",
+          params: { task: "审校第 12 章连续性", role: "reviewer" },
+          status: "done" as const,
+          result: '{"ok":true,"response":"第 3 段存在时间线冲突"}',
+          at: 100,
+          finishedAt: 220,
+        },
+        drafts: [],
+        continuationFinalText: "## 第 12 章审校汇总\n\n已合并子智能体核查结果：第 3 段存在时间线冲突。",
+        continuationRoundsUsed: 2,
+        continuationSteps: [
+          {
+            callId: "call_cont_read_1",
+            name: "read_chapter",
+            params: { name: "第12章" },
+            status: "done" as const,
+            result: "章节正文摘录",
+            at: 230,
+            finishedAt: 250,
+          },
+        ],
+        continuationActivities: [
+          {
+            id: "act_cont_1",
+            stageId: "continuation",
+            kind: "analysis" as const,
+            title: "续推汇总",
+            content: "已汇总第 12 章连续性结论",
+            timestamp: 240,
+          },
+        ],
+      }
+    })
+
+    runMainControlAgent.mockResolvedValueOnce({
+      ok: false,
+      finalText: "",
+      roundsUsed: 1,
+      steps: [
+        {
+          callId: "call_agy_cont_1",
+          name: "delegate_antigravity_subagent",
+          params: { task: "审校第 12 章连续性", role: "reviewer" },
+          status: "approval_required" as const,
+          preview: "委派受控 Antigravity 子智能体（需要用户确认后执行）",
+          at: 100,
+          finishedAt: 110,
+        },
+      ],
+      drafts: [],
+      approveToolCall,
+      rejectToolCall: vi.fn(),
+    })
+
+    render(<MainControlView enableAntigravitySubagentTool />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "请子智能体审校第 12 章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-step-approve-call_agy_cont_1")).toBeTruthy(),
+    )
+
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_agy_cont_1"))
+    await waitFor(() =>
+      expect(approveToolCall).toHaveBeenCalledWith("call_agy_cont_1", expect.any(AbortSignal)),
+    )
+
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-step-status-call_agy_cont_1").getAttribute("data-status")).toBe("done"),
+    )
+    const finalPanel = await waitFor(() => screen.getByTestId("main-control-final"))
+    expect(finalPanel.textContent).toContain("第 12 章审校汇总")
+    expect(finalPanel.textContent).toContain("第 3 段存在时间线冲突")
+    expect(screen.getByTestId("main-control-step-status-call_cont_read_1").getAttribute("data-status")).toBe("done")
+
+    const latestSnap = saveTraceSnapshot.mock.calls[saveTraceSnapshot.mock.calls.length - 1]?.[1] as {
+      ok?: boolean
+      finalText?: string
+      roundsUsed?: number
+      activities?: Array<{ title?: string }>
+    }
+    expect(latestSnap?.ok).toBe(true)
+    expect(latestSnap?.finalText).toContain("第 12 章审校汇总")
+    expect(latestSnap?.roundsUsed).toBe(3)
+    expect(latestSnap?.activities?.some((a) => a.title === "续推汇总")).toBe(true)
+  })
+})
+
+
 
 

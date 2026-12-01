@@ -20,8 +20,94 @@ export function resolveAnalyticsBaseUrl(envUrl = import.meta.env?.VITE_ANALYTICS
 
 const ANALYTICS_URL = resolveAnalyticsBaseUrl()
 
+export const ANALYTICS_ENABLED_KEY = "analytics_enabled"
 const DEVICE_UUID_KEY = "analytics_device_uuid"
 const HEARTBEAT_INTERVAL_MS = 60_000
+
+/** 缓存 UUID 避免重复读取 */
+let cachedUUID: string | null = null
+let heartbeatTimer: number | null = null
+let beforeUnloadHandler: (() => void) | null = null
+let analyticsActive = false
+let initEpoch = 0
+let setOpEpoch = 0
+let setOpChain: Promise<void> = Promise.resolve()
+
+function clearTimersAndListeners(): void {
+  if (typeof window === "undefined") return
+  if (heartbeatTimer !== null) {
+    window.clearInterval(heartbeatTimer)
+    heartbeatTimer = null
+  }
+  if (beforeUnloadHandler !== null) {
+    if (typeof window.removeEventListener === "function") {
+      window.removeEventListener("beforeunload", beforeUnloadHandler)
+    }
+    beforeUnloadHandler = null
+  }
+}
+
+function resetRuntimeAnalytics(): void {
+  initEpoch += 1
+  analyticsActive = false
+  cachedUUID = null
+  clearTimersAndListeners()
+}
+
+function isEpochActive(expectedEpoch: number): boolean {
+  return analyticsActive && expectedEpoch === initEpoch
+}
+
+/**
+ * 读取匿名产品遥测是否启用（默认开启；仅显式保存为 false 时关闭）
+ * 与 antiAiTelemetryConsent 严格隔离，仅读取 ANALYTICS_ENABLED_KEY
+ */
+export async function isAnalyticsEnabled(): Promise<boolean> {
+  try {
+    const store = await getStore()
+    return (await store.get<boolean>(ANALYTICS_ENABLED_KEY)) !== false
+  } catch {
+    return true
+  }
+}
+
+/**
+ * 立即停止遥测心跳定时器和 beforeunload 监听器，并清空运行期句柄
+ */
+export function stopAnalytics(): void {
+  setOpEpoch += 1
+  resetRuntimeAnalytics()
+}
+
+/**
+ * 切换匿名产品遥测开关并持久化（关闭时立即停止，无需重启；开启时幂等启动）
+ */
+export async function setAnalyticsEnabled(enabled: boolean): Promise<void> {
+  const op = ++setOpEpoch
+  if (!enabled) {
+    resetRuntimeAnalytics()
+  }
+  let initPromise: Promise<void> | undefined
+  const nextOp = setOpChain.then(async () => {
+    const store = await getStore()
+    await store.set(ANALYTICS_ENABLED_KEY, enabled)
+    if (typeof store.save === "function") {
+      await store.save()
+    }
+    if (op !== setOpEpoch) return
+    if (enabled) {
+      if (!analyticsActive) {
+        initPromise = initAnalytics()
+      }
+    } else {
+      resetRuntimeAnalytics()
+    }
+  })
+  // 前一步写入失败时仅吞掉链本身错误以维持后续队列可执行，调用方仍通过 await nextOp 收到原始 reject
+  setOpChain = nextOp.catch(() => undefined)
+  await nextOp
+  await initPromise
+}
 
 /**
  * 获取或生成设备唯一标识
@@ -48,12 +134,16 @@ async function getDeviceUUID(): Promise<string> {
 async function sendAnalytics(
   endpoint: string,
   uuid: string,
+  expectedEpoch: number,
 ): Promise<void> {
+  /* v8 ignore next */
+  if (!isEpochActive(expectedEpoch)) return
   try {
     // Tauri 环境使用 plugin-http（避免 CORS 问题）
     // 非 Tauri 环境直接用 fetch
     if (isTauri()) {
       const { fetch: tauriFetch } = await import("@tauri-apps/plugin-http")
+      if (!isEpochActive(expectedEpoch)) return
       await tauriFetch(`${ANALYTICS_URL}${endpoint}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -71,35 +161,39 @@ async function sendAnalytics(
   }
 }
 
-/** 缓存 UUID 避免重复读取 */
-let cachedUUID: string | null = null
-let heartbeatTimer: number | null = null
-
 /**
  * 初始化统计 - 在 App 启动时调用一次即可
  * 会自动注册 open 事件和 beforeunload close 事件
  */
 export async function initAnalytics(): Promise<void> {
+  const epoch = ++initEpoch
   try {
-    cachedUUID = await getDeviceUUID()
+    const enabled = await isAnalyticsEnabled()
+    /* v8 ignore next */
+    if (!enabled || epoch !== initEpoch) return
+
+    const uuid = await getDeviceUUID()
+    if (epoch !== initEpoch) return
+    cachedUUID = uuid
+    analyticsActive = true
 
     // 上报启动（在线）
-    await sendAnalytics("/open", cachedUUID)
-    await sendAnalytics("/heartbeat", cachedUUID)
+    await sendAnalytics("/open", uuid, epoch)
+    if (epoch !== initEpoch) return
+    await sendAnalytics("/heartbeat", uuid, epoch)
+    /* v8 ignore next */
+    if (epoch !== initEpoch) return
 
     // 注册关闭事件
     if (typeof window !== "undefined") {
-      if (heartbeatTimer !== null) {
-        window.clearInterval(heartbeatTimer)
-      }
+      clearTimersAndListeners()
       heartbeatTimer = window.setInterval(() => {
-        /* v8 ignore next */
-        if (cachedUUID) void sendAnalytics("/heartbeat", cachedUUID)
+        if (!isEpochActive(epoch) || !cachedUUID) return
+        void sendAnalytics("/heartbeat", cachedUUID, epoch)
       }, HEARTBEAT_INTERVAL_MS)
 
-      window.addEventListener("beforeunload", () => {
-        /* v8 ignore next */
-        if (!cachedUUID) return
+      beforeUnloadHandler = () => {
+        if (!isEpochActive(epoch) || !cachedUUID) return
         if (heartbeatTimer !== null) {
           window.clearInterval(heartbeatTimer)
           heartbeatTimer = null
@@ -110,7 +204,8 @@ export async function initAnalytics(): Promise<void> {
           { type: "application/json" },
         )
         navigator.sendBeacon(`${ANALYTICS_URL}/close`, blob)
-      })
+      }
+      window.addEventListener("beforeunload", beforeUnloadHandler)
     }
   } catch {
     // 整个统计模块失败也不影响软件运行

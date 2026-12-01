@@ -34,6 +34,14 @@ src/test-helpers/*
 !src/test-helpers/chat-panel/chat-panel-test-setup.tsx
 !src/test-helpers/chat-panel/chat-panel-test-fixtures.ts
 !src/test-helpers/stage-output-journal-test-helpers.ts
+!src/test-helpers/cache-hit-harness.ts
+!src/test-helpers/full-window-drift-gate.ts
+!src/test-helpers/ann/
+!src/test-helpers/ann/**
+!src/test-helpers/eval/
+!src/test-helpers/eval/**
+!src/test-helpers/retrieval/
+!src/test-helpers/retrieval/**
 !src/lib/web-fs.spec.ts
 !src/lib/graph-relevance.spec.ts
 

@@ -147,3 +147,73 @@ export function buildReassessmentIssue(trigger: TosTriggerCondition): TosReasses
     created_at: timestamp,
   }
 }
+
+/**
+ * Google Antigravity Additional Terms of Service (§6, updated 2026-11-30) & FAQ
+ * policy model.
+ *
+ * Distinguishes officially permitted unmodified-harness integration modes from
+ * prohibited practices (OAuth token extraction, runtime modification, raw model
+ * proxy repurposing, or multi-user entitlement pooling).
+ */
+export type GoogleAntigravityIntegrationMode =
+  | "third_party_ui_acp"
+  | "harness_tool_or_subagent"
+  | "cli_headless"
+  | "official_extensions_mcp"
+  | "oauth_token_extraction"
+  | "runtime_modification"
+  | "raw_model_proxy"
+  | "entitlement_pooling"
+
+export type GoogleAntigravityPermittedMode =
+  | "third_party_ui_acp"
+  | "harness_tool_or_subagent"
+  | "cli_headless"
+  | "official_extensions_mcp"
+
+export type GoogleAntigravityProhibitedMode =
+  | "oauth_token_extraction"
+  | "runtime_modification"
+  | "raw_model_proxy"
+  | "entitlement_pooling"
+
+export interface GoogleAntigravityTosPolicy {
+  readonly policyVersion: "2026-11-30"
+  readonly termsUrl: "https://antigravity.google/terms"
+  readonly faqUrl: "https://antigravity.google/docs/faq"
+  readonly requiresOfficialGuiForAcp: false
+  readonly permittedModes: readonly GoogleAntigravityPermittedMode[]
+  readonly prohibitedModes: readonly GoogleAntigravityProhibitedMode[]
+  readonly enforcementScope: "antigravity_access_only_with_appeal"
+}
+
+const PERMITTED_MODES = Object.freeze([
+  "third_party_ui_acp",
+  "harness_tool_or_subagent",
+  "cli_headless",
+  "official_extensions_mcp",
+] as const)
+
+const PROHIBITED_MODES = Object.freeze([
+  "oauth_token_extraction",
+  "runtime_modification",
+  "raw_model_proxy",
+  "entitlement_pooling",
+] as const)
+
+export const GOOGLE_ANTIGRAVITY_TOS_POLICY: GoogleAntigravityTosPolicy = Object.freeze({
+  policyVersion: "2026-11-30",
+  termsUrl: "https://antigravity.google/terms",
+  faqUrl: "https://antigravity.google/docs/faq",
+  requiresOfficialGuiForAcp: false,
+  permittedModes: PERMITTED_MODES,
+  prohibitedModes: PROHIBITED_MODES,
+  enforcementScope: "antigravity_access_only_with_appeal",
+})
+
+export function isGoogleAntigravityModePermitted(
+  mode: GoogleAntigravityIntegrationMode,
+): boolean {
+  return (GOOGLE_ANTIGRAVITY_TOS_POLICY.permittedModes as readonly string[]).includes(mode)
+}

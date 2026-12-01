@@ -43,7 +43,7 @@ import {
   applyStageBudgetOverrides,
   compareStageBudgets,
   checkChapterWallclockGate,
-} from "../src/lib/novel/budget-counters.ts"
+} from "../src/test-helpers/eval/budget-counters.ts"
 
 const SCRIPT_DIR = fileURLToPath(new URL(".", import.meta.url))
 

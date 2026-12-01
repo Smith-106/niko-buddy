@@ -33,28 +33,7 @@ interface LegacyUnmountedSection {
   recovery: string
 }
 
-const LEGACY_UNMOUNTED_SECTIONS: readonly LegacyUnmountedSection[] = [
-  {
-    file: "about-section.tsx",
-    reason:
-      "版本信息组件从未接入设置导航（CATEGORIES 无 about 类目）：版本号已在 changelog-section 以「当前版本：v…」呈现，该组件属重复入口。",
-    recovery: "在 settings-view.tsx 注册类目/渲染，或确认无独立价值后删除组件与其 spec。",
-  },
-  {
-    file: "scheduled-import-section.tsx",
-    reason:
-      "有意隐藏的历史类目（settings-hidden-legacy-sections.spec.ts 负断言）：定时导入配置仍被 SettingsView 读取/保存，但不在设置导航暴露。",
-    recovery:
-      "产品决定重新暴露时：在 settings-view.tsx 增加类目，并同步移除 settings-hidden-legacy-sections.spec.ts 对应负断言与本清单条目。",
-  },
-  {
-    file: "source-watch-section.tsx",
-    reason:
-      "有意隐藏的历史类目（settings-hidden-legacy-sections.spec.ts 负断言）：目录监视配置仍被 SettingsView 读取/保存，但不在设置导航暴露。",
-    recovery:
-      "产品决定重新暴露时：在 settings-view.tsx 增加类目，并同步移除 settings-hidden-legacy-sections.spec.ts 对应负断言与本清单条目。",
-  },
-]
+const LEGACY_UNMOUNTED_SECTIONS: readonly LegacyUnmountedSection[] = []
 
 const MODULE_EXTENSIONS = [".ts", ".tsx", ".js", ".jsx"] as const
 

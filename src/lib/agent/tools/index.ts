@@ -20,12 +20,12 @@ import { createApplySkillTool } from "./apply-skill"
   import { createReadWebPageTool } from "./read-web-page"
   import { createSummarizeSearchResultsTool } from "./summarize-search-results"
 import { createRouteTaskTool } from "./route-task"
-import { createLoadContextTool } from "./load-context"
+import { createLoadContextTool, type LoadContextToolOptions } from "./load-context"
 import { createTrimContextTool } from "./trim-context"
 import { createRunChapterWorkflowTool, type RunDeepChapterGeneration, type RunChapterWorkflowFallbackContext } from "./run-chapter-workflow"
 import { createReviseChapterTool, createScoreChapterTool, type QualityToolDeps } from "./score-chapter"
-import type { DeAiSkillConfig, UserSkill, TaskRouteResult, ContextPack, StageJournalRuntime } from "@/lib/novel"
-import type { LlmConfig, SearchApiConfig } from "@/stores/wiki-store"
+import type { BuildContextOptions, DeAiSkillConfig, UserSkill, TaskRouteResult, ContextPack, StageJournalRuntime, writeDraft } from "@/lib/novel"
+import type { LlmConfig, NovelConfig, SearchApiConfig } from "@/stores/wiki-store"
 import { resolveContextPackTokenBudget } from "@/lib/context-budget"
 
 export interface VirtualToolContext {
@@ -37,6 +37,12 @@ export interface VirtualToolContext {
   tokenBudget?: number
   /** Session model context window in tokens. */
   maxContextSize?: number
+  /** NEW-3：显式透传给 buildContextPack 的上下文选项。 */
+  buildContextOptions?: BuildContextOptions
+  /** NEW-3：显式透传给 load_context（contextPackToPrompt + buildContextPack）的小说配置。 */
+  novelConfig?: NovelConfig
+  /** W2-2：显式透传给 load_context / buildContextPack 的小说模式标记。 */
+  novelMode?: boolean
 }
 
 export interface ToolFactoryOptions {
@@ -47,6 +53,9 @@ export interface ToolFactoryOptions {
   getChatConversations: () => { id: string; title: string; messages: { role: string; content: string }[] }[]
   getOutlineConversations: () => { id: string; title: string; messages: { role: string; content: string }[] }[]
   virtualToolContext?: VirtualToolContext
+  buildContextOptions?: BuildContextOptions
+  novelConfig?: NovelConfig
+  novelMode?: boolean
   mcpTools?: Tool[]
   draftMode?: boolean
   projectPath?: string
@@ -54,6 +63,7 @@ export interface ToolFactoryOptions {
   maxContextSize?: number
   sourceConversationId?: string
   sourceMessageId?: string
+  writeDraft?: typeof writeDraft
   enabledToolNames?: string[]
   disabledTools?: string[]
   llmConfig?: LlmConfig
@@ -135,12 +145,20 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
       llmConfig: options.chapterWritingLlmConfig || options.llmConfig!,
       aiWorkflowMode: options.aiWorkflowMode,
       runDeepChapterGeneration: options.runDeepChapterGeneration,
+      draftMode: options.draftMode,
+      sourceConversationId:
+        !options.sourceConversationId || options.sourceConversationId === "main-control:write_chapter"
+          ? "main-control:run_chapter_workflow"
+          : options.sourceConversationId,
+      sourceMessageId: options.sourceMessageId,
+      writeDraft: options.writeDraft,
       onToolEvent: options.onToolEvent,
       onActivityEvent: options.onActivityEvent,
       stageJournal: options.stageJournal,
       getPlanBlueprint: options.getPlanBlueprint,
       getFallbackParams: options.getFallbackParams,
       getSelectedSkillsPrompt: options.getSelectedSkillsPrompt,
+      ...(options.novelConfig ? { getNovelConfig: () => options.novelConfig! } : {}),
     }))
 
   }
@@ -172,8 +190,25 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
       const tokenBudget = Number.isFinite(rawBudget) && rawBudget > 0
         ? Math.min(rawBudget, 8000)
         : 6000
+      const resolvedNovelConfig = vtc.novelConfig ?? options.novelConfig
+      const resolvedNovelMode = vtc.novelMode ?? options.novelMode
+      const explicitBuildContextOptions = vtc.buildContextOptions ?? options.buildContextOptions
+      const mergedBuildContextOptions: BuildContextOptions | undefined =
+        explicitBuildContextOptions || resolvedNovelConfig || resolvedNovelMode !== undefined
+          ? {
+              ...(options.llmConfig ? { llmConfig: options.llmConfig } : {}),
+              ...(resolvedNovelConfig ? { novelConfig: resolvedNovelConfig } : {}),
+              ...(resolvedNovelMode !== undefined ? { novelMode: resolvedNovelMode } : {}),
+              ...explicitBuildContextOptions,
+            }
+          : undefined
+      const loadContextOptions: LoadContextToolOptions = {
+        tokenBudget,
+        ...(mergedBuildContextOptions ? { buildContextOptions: mergedBuildContextOptions } : {}),
+        ...(resolvedNovelConfig ? { novelConfig: resolvedNovelConfig } : {}),
+      }
       registry.register(
-        createLoadContextTool(vtc.projectPath, vtc.userMessage, vtc.taskRoute, { tokenBudget }),
+        createLoadContextTool(vtc.projectPath, vtc.userMessage, vtc.taskRoute, loadContextOptions),
       )
     }
     if (vtc.contextPack && shouldRegister("trim_context")) {

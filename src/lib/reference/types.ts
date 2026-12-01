@@ -2,6 +2,8 @@
  * Wave 2 @引用系统 — 纯类型定义（零 IO、零依赖）。
  */
 
+import type { EmbeddingConfig, LlmConfig, RerankConfig } from "@/stores/wiki-store"
+
 /** 引用实体类型：角色 / 章节 / 设定 */
 export type ReferenceKind = "character" | "chapter" | "setting"
 
@@ -63,4 +65,12 @@ export interface ReferenceContextOptions {
   topK?: number
   /** 是否注入用户记忆偏好原文（PR6 通道，默认 true） */
   includeUserMemory?: boolean
+  /** W2-2 DI 透传：显式离线模式开关 */
+  offlineMode?: boolean
+  /** W2-2 DI 透传：显式向量配置 */
+  embeddingConfig?: EmbeddingConfig
+  /** W2-2 DI 透传：显式重排配置 */
+  rerankConfig?: RerankConfig
+  /** W2-2 DI 透传：显式 LLM 配置 */
+  llmConfig?: LlmConfig
 }

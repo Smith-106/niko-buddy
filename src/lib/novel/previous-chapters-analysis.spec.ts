@@ -159,4 +159,21 @@ describe("analyzePreviousChapters", () => {
     expect(receivedSignal).toBeDefined()
     expect(receivedOverrides).toEqual({ temperature: 0.5 })
   })
+
+  it("WARN-05: forwards non-empty traceRunId to streamChat and omits blank traceRunId", async () => {
+    const { analyzePreviousChapters } = await import("./previous-chapters-analysis")
+    let receivedOverrides: { temperature?: number; traceRunId?: string } | undefined
+    streamChatMock.mockImplementation(async (_cfg, _messages, callbacks, _signal?: AbortSignal, overrides?: { temperature?: number; traceRunId?: string }) => {
+      receivedOverrides = overrides
+      const cb = callbacks as { onToken?: (token: string) => void; onDone?: () => void }
+      cb?.onToken?.("前情分析：悬念尚未揭开。")
+      cb?.onDone?.()
+    })
+
+    await analyzePreviousChapters("/p", 4, llmConfig, 3, undefined, "trace-prev-42")
+    expect(receivedOverrides).toEqual({ temperature: 0.5, traceRunId: "trace-prev-42" })
+
+    await analyzePreviousChapters("/p", 4, llmConfig, 3, undefined, "   ")
+    expect(receivedOverrides).toEqual({ temperature: 0.5 })
+  })
 })

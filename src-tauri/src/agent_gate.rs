@@ -294,6 +294,12 @@ pub fn set_gate_project_root(dir: PathBuf) {
     hydrate_halt_from_disk(&mut g);
 }
 
+/// 返回当前绑定到 `agent_gate` 的活动项目根路径（只读快照）。
+pub(crate) fn active_gate_project_root() -> Option<PathBuf> {
+    let g = state().lock().unwrap_or_else(|e| e.into_inner());
+    g.root.clone()
+}
+
 fn hydrate_halt_from_disk(g: &mut GateState) {
     if g.halt.is_some() {
         return;

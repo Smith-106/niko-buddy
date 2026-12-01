@@ -33,6 +33,7 @@ import {
   SlidersHorizontal,
   Sparkles,
   Stethoscope,
+  TrendingUp,
   UserRound,
   Workflow,
   Wrench,
@@ -61,7 +62,7 @@ export interface NavItem {
  * - ma 写作：章节库/主控（AI 实况已并入主控页签，不再单列）
  * - review 审改：审查中心/跟进中心（记忆中心、去 AI 规则收进 More）
  * - shen 设定资料：资料源/图谱/状态总览/角色灵魂/设定编辑（世界蓝图、资产库收进 More）
- * - tools 创作工具：创作中枢/书名工坊/Antigravity 面板 (ACP)（风格引擎、技能库收进 More；永久空壳 marketRadar 不进导航）
+ * - tools 创作工具：创作中枢/书名工坊/Antigravity 面板 (ACP)（风格引擎、技能库、市场雷达收进 More）
  * - maint 维护：备份（导出中心、诊断、数据、模型路由、运行模板与记录（只读）、MCP、帮助收进 More，共 8 项）
  *
  * UX 审计批次三·10：旧「设置」组 14 项拆成「创作工具」与「维护」，组名改「维护」，
@@ -96,6 +97,7 @@ export const NAV_ITEMS: NavItem[] = [
   { view: "antigravityAcp", icon: Bot, labelKey: "novel.nav.antigravityAcp", group: "tools", tier: "primary" },
   { view: "styleEngine", icon: SlidersHorizontal, labelKey: "novel.nav.styleEngine", group: "tools", tier: "secondary" },
   { view: "skillLibrary", icon: Wrench, labelKey: "novel.nav.skillLibrary", group: "tools", tier: "secondary" },
+  { view: "marketRadar", icon: TrendingUp, labelKey: "novel.nav.marketRadar", group: "tools", tier: "secondary" },
   { view: "backupExport", icon: ArchiveRestore, labelKey: "novel.nav.backupExport", group: "maint", tier: "primary" },
   { view: "exportCenter", icon: Download, labelKey: "novel.nav.exportCenter", group: "maint", tier: "secondary" },
   { view: "diagnosticsCenter", icon: Stethoscope, labelKey: "novel.nav.diagnosticsCenter", group: "maint", tier: "secondary" },

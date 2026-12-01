@@ -82,3 +82,29 @@ describe("write_memory 执行", () => {
     expect(result).toContain("错误：写入记忆失败")
   })
 })
+
+describe("write_memory 沙箱边界", () => {
+  it("generatePreview 与 execute 均拒绝越狱路径、绝对路径、编码穿越与空字节", async () => {
+    const tool = createWriteMemoryTool("/project/wiki/memory")
+    const badNames = [
+      "../escape",
+      "sub/../../escape",
+      "/etc/passwd",
+      "C:\\evil",
+      "%2e%2e/escape",
+      "%252e%252e%252fescape",
+      "bad\0name",
+      "",
+      "   ",
+    ]
+    for (const bad of badNames) {
+      const preview = await tool.generatePreview!({ name: bad, content: "x" })
+      expect(preview).toContain("文件路径必须位于记忆目录内")
+      const execOut = await tool.execute({ name: bad, content: "x" })
+      expect(execOut).toContain("文件路径必须位于记忆目录内")
+    }
+    expect(fsMocks.fileExists).not.toHaveBeenCalled()
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(fsMocks.readFile).not.toHaveBeenCalled()
+  })
+})

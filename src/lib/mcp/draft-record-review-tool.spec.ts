@@ -1,0 +1,250 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+import { describe, expect, it, vi } from "vitest"
+import {
+  computeCheckpointDigest,
+  emptyDecisionGates,
+  type ChapterDraft,
+  type NovelSessionStatus,
+} from "@/lib/novel"
+import { runDraftRecordReview } from "./draft-record-review-tool"
+
+function makeStatus(overrides: Partial<NovelSessionStatus> = {}): NovelSessionStatus {
+  return {
+    schema_version: "1",
+    session_id: "novel-20261201-000001",
+    source: "deep_chapter_generation",
+    created_at: "2026-12-01T00:00:00Z",
+    updated_at: "2026-12-01T00:00:00Z",
+    status: "running",
+    active_step_index: 2,
+    current_task: {
+      task_id: "tsk-1",
+      conversation_id: "conv-1",
+      user_request: "写第1章",
+      chapter_number: 1,
+      checkpoint_stage: "after_draft",
+      status: "running",
+    },
+    draft: {
+      draft_id: "draft_1",
+      file_path: "/proj/.qm-drafts/draft_1.md",
+      draft_status: "pending",
+      updated_at: "2026-12-01T00:00:00Z",
+    },
+    decision_gates: emptyDecisionGates(),
+    evidence_refs: [],
+    ...overrides,
+  }
+}
+
+const baseDraft: ChapterDraft = {
+  id: "draft_1",
+  chapterName: "第1章",
+  content: "第一章正文内容。",
+  createdAt: 100,
+  status: "draft",
+}
+
+describe("draft-record-review-tool: STD-W4-14 门控持久化开关与并发竞态守卫", () => {
+  it("skipAdoptionGatePersistence=true 显式跳过 recordAdoptionGate；false 时即使注入 listDrafts 仍调用", async () => {
+    const sha = await computeCheckpointDigest(baseDraft.content)
+    const recordAdoptionGate = vi.fn(async () => {})
+    let status: NovelSessionStatus | null = makeStatus()
+
+    await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: baseDraft.id,
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass" },
+      },
+      {
+        listDrafts: async () => [baseDraft],
+        recordAdoptionGate,
+        skipAdoptionGatePersistence: true,
+        updateSessionStatus: async (_pp, mutator) => {
+          status = await mutator(status)
+          return status
+        },
+      },
+    )
+    expect(recordAdoptionGate).not.toHaveBeenCalled()
+    expect(status?.draft.draft_status).toBe("ready")
+
+    let status2: NovelSessionStatus | null = makeStatus()
+    await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: baseDraft.id,
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass" },
+      },
+      {
+        listDrafts: async () => [baseDraft],
+        recordAdoptionGate,
+        skipAdoptionGatePersistence: false,
+        updateSessionStatus: async (_pp, mutator) => {
+          status2 = await mutator(status2)
+          return status2
+        },
+      },
+    )
+    expect(recordAdoptionGate).toHaveBeenCalledTimes(1)
+    expect(recordAdoptionGate).toHaveBeenCalledWith("/proj", baseDraft, "passed")
+  })
+
+  it.each(["saved", "failed"] as const)(
+    "在 recordAdoptionGate 与 updateSessionStatus 之间并发流转为 %s 时抛出 DRAFT_CONFLICT 且绝不覆盖 status.json",
+    async (concurrentStatus) => {
+      const sha = await computeCheckpointDigest(baseDraft.content)
+      let currentDraft: ChapterDraft = { ...baseDraft }
+      const persistedBefore = makeStatus({
+        status: "completed",
+        draft: {
+          draft_id: baseDraft.id,
+          file_path: "/proj/.qm-drafts/draft_1.md",
+          draft_status: concurrentStatus === "saved" ? "accepted" : "rejected",
+          updated_at: "2026-12-01T00:05:00Z",
+          ...(concurrentStatus === "saved" ? { accepted_at: "2026-12-01T00:05:00Z" } : { rejected_at: "2026-12-01T00:05:00Z" }),
+        },
+      })
+      const persistedSnapshot = structuredClone(persistedBefore)
+      const updateSessionStatus = vi.fn(async (_pp: string, mutator: (s: NovelSessionStatus | null) => Promise<NovelSessionStatus | null> | NovelSessionStatus | null) => {
+        return mutator(persistedBefore)
+      })
+
+      await expect(
+        runDraftRecordReview(
+          "/proj",
+          {
+            draftId: baseDraft.id,
+            expectedSha256: sha,
+            gates: { consistency: "pass", anti_ai: "pass" },
+          },
+          {
+            listDrafts: async () => [currentDraft],
+            recordAdoptionGate: async () => {
+              // 模拟 acceptChapterDraft / discardChapterDraft 在释放草稿锁后、状态写回前完成流转
+              currentDraft = { ...currentDraft, status: concurrentStatus }
+            },
+            updateSessionStatus,
+          },
+        ),
+      ).rejects.toThrow(/DRAFT_CONFLICT/)
+
+      expect(updateSessionStatus).not.toHaveBeenCalled()
+      expect(persistedBefore).toEqual(persistedSnapshot)
+    },
+  )
+
+  it("支持通过 readDraft 在写回前复验并发流转（草稿移除或正文变更同样阻断写回）", async () => {
+    const sha = await computeCheckpointDigest(baseDraft.content)
+    const updateSessionStatus = vi.fn()
+
+    const readDraftMissing = vi
+      .fn<() => Promise<ChapterDraft | null>>()
+      .mockResolvedValueOnce(baseDraft)
+      .mockResolvedValueOnce(null)
+    await expect(
+      runDraftRecordReview(
+        "/proj",
+        { draftId: baseDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
+        {
+          readDraft: readDraftMissing,
+          skipAdoptionGatePersistence: true,
+          updateSessionStatus,
+        },
+      ),
+    ).rejects.toThrow(/DRAFT_CONFLICT/)
+    expect(updateSessionStatus).not.toHaveBeenCalled()
+
+    const readDraftEdited = vi
+      .fn<() => Promise<ChapterDraft | null>>()
+      .mockResolvedValueOnce(baseDraft)
+      .mockResolvedValueOnce({ ...baseDraft, content: "并发改写正文" })
+    await expect(
+      runDraftRecordReview(
+        "/proj",
+        { draftId: baseDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
+        {
+          readDraft: readDraftEdited,
+          skipAdoptionGatePersistence: true,
+          updateSessionStatus,
+        },
+      ),
+    ).rejects.toThrow(/DRAFT_CONFLICT/)
+    expect(updateSessionStatus).not.toHaveBeenCalled()
+  })
+
+  it("锁内 status.json 已清空 draft_id 或已由并发流转至 accepted/rejected 时返回 null 不覆写且抛出 DRAFT_CONFLICT", async () => {
+    const sha = await computeCheckpointDigest(baseDraft.content)
+
+    const cases: NovelSessionStatus[] = [
+      makeStatus({
+        draft: {
+          draft_id: "",
+          file_path: "",
+          draft_status: "pending",
+          updated_at: "2026-12-01T00:05:00Z",
+        },
+      }),
+      makeStatus({
+        status: "completed",
+        draft: {
+          draft_id: baseDraft.id,
+          file_path: "/proj/.qm-drafts/draft_1.md",
+          draft_status: "accepted",
+          updated_at: "2026-12-01T00:05:00Z",
+          accepted_at: "2026-12-01T00:05:00Z",
+          formal_chapter_path: "/proj/wiki/chapters/chapter-001.md",
+        },
+      }),
+      makeStatus({
+        status: "running",
+        draft: {
+          draft_id: "conv-live-chat",
+          file_path: "/proj/.novel/drafts/conv-live-chat.json",
+          draft_status: "pending",
+          updated_at: "2026-12-01T00:05:00Z",
+        },
+        external_draft_states: {
+          [baseDraft.id]: {
+            draft_id: baseDraft.id,
+            file_path: "/proj/.qm-drafts/draft_1.md",
+            draft_status: "accepted",
+            decision_gates: emptyDecisionGates(),
+            updated_at: "2026-12-01T00:05:00Z",
+            accepted_at: "2026-12-01T00:05:00Z",
+          },
+        },
+      }),
+    ]
+
+    for (const existingState of cases) {
+      let persisted = structuredClone(existingState)
+      let mutatorReturned: NovelSessionStatus | null = existingState
+      await expect(
+        runDraftRecordReview(
+          "/proj",
+          { draftId: baseDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
+          {
+            listDrafts: async () => [baseDraft],
+            skipAdoptionGatePersistence: true,
+            updateSessionStatus: async (_pp, mutator) => {
+              const next = await mutator(persisted)
+              mutatorReturned = next
+              if (next) persisted = next
+              return next
+            },
+          },
+        ),
+      ).rejects.toThrow(/DRAFT_CONFLICT/)
+
+      expect(mutatorReturned).toBeNull()
+      expect(persisted).toEqual(existingState)
+    }
+  })
+})

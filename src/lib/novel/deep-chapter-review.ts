@@ -10,6 +10,11 @@ import { combineAbortSignals } from "@/lib/llm-client"
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { formatStageThinking } from "./chapter-utils"
 import type { ContextPack } from "./context-engine"
+import { runBookRulesMechanicalPreflight } from "./book-rules"
+import type { WorldSampleEntry } from "./asset-library"
+import { loadAssetLibraryArtifact } from "./asset-library-store"
+import { combinePacks, runRuleStack, type RuleFinding } from "./rule-stack"
+import { buildWorldConstraintPack } from "./world-constraint-gate"
 import { runContinuityMechanicalPreflight, isReviewParseError, type NovelReviewResult } from "./review-adapter"
 import { dimensionResultsToReviewResults, type SixReviewDimensionKey, type DimensionReviewResult } from "./dimension-review-adapter"
 import { recordAntiAiShadowTelemetry } from "./anti-ai-shadow-telemetry"
@@ -26,6 +31,43 @@ export function assertNeverSixDimOutcome(value: never): never {
   throw new Error(`Unhandled SixDimOutcome kind: ${JSON.stringify(value)}`)
 }
 
+const WORLD_SAMPLE_MEMORY_PATH = ".novel/asset-library/world_sample.json"
+
+function worldRuleFindingToReviewResult(finding: RuleFinding): NovelReviewResult {
+  const isError = finding.severity === "error"
+  return {
+    severity: finding.severity,
+    type: "consistency_mechanical",
+    message: finding.message,
+    evidence: finding.ruleId,
+    relatedMemory: WORLD_SAMPLE_MEMORY_PATH,
+    suggestion: isError
+      ? "违反世界样本硬约束，请修改正文使其满足世界观设定约束"
+      : "触发世界样本软约束提示，请核对世界观设定一致性",
+  }
+}
+
+async function runWorldConstraintMechanicalPreflight(
+  projectPath: string,
+  chapterText: string,
+): Promise<NovelReviewResult[]> {
+  try {
+    const artifact = await loadAssetLibraryArtifact(projectPath, "world_sample")
+    const samples: readonly WorldSampleEntry[] = artifact
+      ? (artifact.entries as readonly WorldSampleEntry[])
+      : []
+    const pack = buildWorldConstraintPack({ text: chapterText, samples })
+    const stack = combinePacks([pack])
+    const stackResult = runRuleStack(stack, { isFinale: false })
+    return stackResult.allFindings.map(worldRuleFindingToReviewResult)
+  } catch (err) {
+    logger.warn("Deep Chapter", "World constraint preflight degraded (non-blocking)", {
+      error: toErrorMessage(err),
+    })
+    return []
+  }
+}
+
 export async function runFullReviewWithSixDim(
   content: string,
   chapterNumber: number | undefined,
@@ -35,7 +77,7 @@ export async function runFullReviewWithSixDim(
   contextPack: ContextPack,
   callbacks: DeepChapterGenerationCallbacks,
   genre?: string,
-  runtimeConfig?: { novelConfig?: NovelConfig; llmConfig?: LlmConfig },
+  runtimeConfig?: { novelConfig?: NovelConfig; llmConfig?: LlmConfig; traceRunId?: string },
 ): Promise<{
   reviewResults: NovelReviewResult[]
   dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
@@ -50,17 +92,27 @@ export async function runFullReviewWithSixDim(
   const runSixDim = deps.runSixDimensionReview
   const sixDimController = new AbortController()
   const sixDimSignal = combineAbortSignals(signal, sixDimController.signal)
-  const preflightContinuity = await runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: content })
+  const [preflightContinuity, preflightBookRules, preflightWorldConstraints] = await Promise.all([
+    runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: content }),
+    runBookRulesMechanicalPreflight(projectPath, { chapterText: content }),
+    runWorldConstraintMechanicalPreflight(projectPath, content),
+  ])
+  const priorMechanicalResults = [
+    ...preflightContinuity,
+    ...preflightBookRules.reviewResults,
+    ...preflightWorldConstraints,
+  ]
   const sixDimP: Promise<SixDimOutcome> = runSixDim
     ? runSixDim({
         projectPath,
         chapterContent: content,
         chapterNumber,
         signal: sixDimSignal,
-        priorReviewResults: preflightContinuity,
+        priorReviewResults: priorMechanicalResults,
         contextPack,
         ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
         ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
+        ...(runtimeConfig?.traceRunId ? { traceRunId: runtimeConfig.traceRunId } : {}),
       })
         .then((res) => ({
           kind: "success" as const,
@@ -77,9 +129,12 @@ export async function runFullReviewWithSixDim(
     onThinking: callbacks.onThinking,
     contextPack,
     injectedContinuityResults: preflightContinuity,
+    injectedBookRulesResults: preflightBookRules.reviewResults,
+    injectedWorldConstraintResults: preflightWorldConstraints,
     ...(genre ? { genre } : {}),
     ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
     ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
+    ...(runtimeConfig?.traceRunId ? { traceRunId: runtimeConfig.traceRunId } : {}),
     onSemanticReviewCompleted: () => { semanticReviewCompleted = true },
   }
   try {
@@ -124,14 +179,19 @@ export async function runFullReviewWithSixDim(
         "重试耗尽，审查输出不可解析。禁止基于不可信审计自动返修正文，转人工处理。",
       ))
       return {
-        reviewResults: [{
-          severity: "warning" as const,
-          type: "review_parse_failed",
-          message: "审查输出解析失败（重试耗尽），已跳过自动修订以避免误改正文",
-          evidence: err.parseMessage,
-          relatedMemory: "review-adapter",
-          suggestion: "换用更强模型或检查结构化输出格式后重跑审稿；正文未做任何自动改动。",
-        }],
+        reviewResults: [
+          ...preflightContinuity,
+          ...preflightBookRules.reviewResults,
+          ...preflightWorldConstraints,
+          {
+            severity: "warning" as const,
+            type: "review_parse_failed",
+            message: "审查输出解析失败（重试耗尽），已跳过自动修订以避免误改正文",
+            evidence: err.parseMessage,
+            relatedMemory: "review-adapter",
+            suggestion: "换用更强模型或检查结构化输出格式后重跑审稿；正文未做任何自动改动。",
+          },
+        ],
         dimensionResults: {},
         reviewParseFailed: true,
         semanticReviewCompleted: false,
@@ -140,7 +200,7 @@ export async function runFullReviewWithSixDim(
     throw err
   }
   // (c) coalesce — reviewChapter may return null/undefined.
-  reviewResults = reviewResults || []
+  reviewResults = [...(reviewResults || [])]
   // (c)+(d) F-003 6-dim block: non-blocking. A 6-dim failure must not break
   // the main review flow.
   let dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {}

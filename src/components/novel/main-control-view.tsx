@@ -2,12 +2,14 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowRight, CheckCircle2, CircleAlert, Copy, Flame, Loader2, Play, Save, Square, Sparkles, Wand2 } from "lucide-react"
 import { fileExists } from "@/commands/fs"
+import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import {
   buildStageJournalRuntime,
   buildTraceEntries,
   buildTraceSnapshot,
   createMainControlQualityDeps,
+  invalidateChapterCache,
   loadConfirmedPlanRecord,
   loadTraceSnapshot,
   resolveDeepChapterRunner,
@@ -31,14 +33,19 @@ import {
 } from "@/lib/novel"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
 import type { AgentActivityEvent, AgentActivityKind } from "@/lib/agent/types"
+import { normalizePath } from "@/lib/path-utils"
+import { isTauri } from "@/lib/platform"
 import { cn, toErrorMessage } from "@/lib/utils"
+import { AntigravitySnapshotIngestDialog } from "./antigravity-snapshot-ingest-dialog"
 import { ChapterDirectory } from "./chapter-directory"
 import { MainControlAutonomyBar } from "./main-control-autonomy-bar"
 import { MainControlDraftAdoptBlock } from "./main-control-draft-adopt-block"
 import { MainControlGateRerunBlock } from "./main-control-gate-rerun-block"
 import { MainControlSettingsBlock } from "./main-control-settings-block"
+import { MainControlStepsBlock, STEP_STATUS_BADGE, StepIcon } from "./main-control-steps-block"
 import { PipelineMotionView } from "./pipeline-motion-view"
 import { ForeshadowingPanel } from "./foreshadowing-panel"
 import { WorkHeatmapPanel } from "./work-heatmap-panel"
@@ -54,6 +61,10 @@ import {
 export interface MainControlViewProps {
   /** 项目 id（与其它视图签名一致；路径取 store 里的 project.path）。 */
   projectId?: string
+  /** W3-4：是否启用确认式项目生命周期工具（默认 false，需显式 opt-in）。 */
+  enableProjectLifecycleTools?: boolean
+  /** 是否启用受控 Antigravity (`agy -p`) 子智能体委托工具（默认 false，需显式 opt-in）。 */
+  enableAntigravitySubagentTool?: boolean
 }
 
 /**
@@ -81,6 +92,11 @@ type PlanBlueprintNotice = {
   source: ConfirmedPlanSource
   /** 旧计划文件没有 savedAt 时为空串（未知，不伪造时间）。 */
   savedAt: string
+}
+
+/** 存在仍待人工确认或执行中的步骤时，整控结果与快照均不可提前置 ok=true。 */
+function hasPendingControlSteps(steps: MainControlStep[]): boolean {
+  return steps.some((step) => step.status === "approval_required" || step.status === "running")
 }
 
 /** 读回原因码 → 文案键（固定映射，不用模板字面量拼 key）。 */
@@ -247,20 +263,51 @@ const inFlightDeepAutoSaveOutputs = new WeakSet<DeepChapterGenerationResult>()
  * 正式正文不会被直写：写工具走 draftMode，草稿仍需在草稿区确认后才进正式库。
  * 运行轨迹同时进入热力图 session log（`recordModuleHit`）。
  */
-export function MainControlView(_props: MainControlViewProps = {}) {
+export function MainControlView(props: MainControlViewProps = {}) {
   const { t } = useTranslation()
+  const [enableProjectLifecycleTools, setEnableProjectLifecycleTools] = useState(() =>
+    Boolean(props.enableProjectLifecycleTools),
+  )
+  useEffect(() => {
+    if (props.enableProjectLifecycleTools !== undefined) {
+      setEnableProjectLifecycleTools(props.enableProjectLifecycleTools)
+    }
+  }, [props.enableProjectLifecycleTools])
+  const [enableAntigravitySubagentTool, setEnableAntigravitySubagentTool] = useState(() =>
+    Boolean(props.enableAntigravitySubagentTool),
+  )
+  useEffect(() => {
+    if (props.enableAntigravitySubagentTool !== undefined) {
+      setEnableAntigravitySubagentTool(props.enableAntigravitySubagentTool)
+    }
+  }, [props.enableAntigravitySubagentTool])
   const projectPath = useWikiStore((s) => s.project?.path ?? "")
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
   const novelMode = useWikiStore((s) => s.novelMode)
+  const offlineMode = useWikiStore((s) => s.offlineMode)
   // F16：采纳块要拿到「当前打开的文件」，否则「同书同名复用当前章」分支恒不可达
   // （与 writing-workspace.tsx → chapter-draft-dock.tsx 同一数据源，语义对齐）。
   const selectedFile = useWikiStore((s) => s.selectedFile)
+  const fileTree = useWikiStore((s) => s.fileTree ?? [])
   // 工作流强度：全局单键（D1=A），由 composition-root 在打开项目时载入 store；
   // R-02：绝不硬编码默认档，否则设置改了主控仍跑 standard。
   const aiWorkflowMode = useWikiStore((s) => s.aiWorkflowMode)
   const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
+  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
+  const setFileTree = useWikiStore((s) => s.setFileTree)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const [snapshotIngestOpen, setSnapshotIngestOpen] = useState(false)
+  const mountedRef = useRef(true)
+  const projectPathRef = useRef(projectPath)
+  projectPathRef.current = projectPath
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
   // P0-04：深章运行态/产出/阶段活动放纯内存 Store，同项目切页保活，换项目立即 abort 并清零。
   const deepRunning = useMainControlRuntimeStore((s) => s.deepRunning)
   const deepOutput = useMainControlRuntimeStore((s) => s.deepOutput)
@@ -273,7 +320,25 @@ export function MainControlView(_props: MainControlViewProps = {}) {
   const deepAutoSaveError = useMainControlRuntimeStore((s) => s.deepAutoSaveError)
   useEffect(() => {
     useMainControlRuntimeStore.getState().syncProject(projectPath)
+    setSnapshotIngestOpen(false)
   }, [projectPath])
+  const handleDraftAdopted = useCallback(
+    (formalChapterPath: string) => {
+      if (!mountedRef.current) return
+      setSelectedFile?.(normalizePath(formalChapterPath))
+      const targetRoot = projectPathRef.current.trim()
+      if (!targetRoot) return
+      invalidateChapterCache(targetRoot)
+      void refreshAdoptedProjectFileTree({
+        targetRoot,
+        getActiveProjectPath: () => projectPathRef.current,
+        isMounted: () => mountedRef.current,
+        setFileTree,
+        isDesktop: isTauri,
+      })
+    },
+    [setFileTree, setSelectedFile],
+  )
   const [deepSavingDraft, setDeepSavingDraft] = useState(false)
   const [deepSaveNote, setDeepSaveNote] = useState<{ text: string; isError: boolean } | null>(null)
   const [deepCopyNote, setDeepCopyNote] = useState<string | null>(null)
@@ -305,8 +370,12 @@ export function MainControlView(_props: MainControlViewProps = {}) {
     clearMainControlTabHandoff()
   }, [])
   const [steps, setSteps] = useState<MainControlStep[]>([])
+  const stepsRef = useRef<MainControlStep[]>([])
   const [result, setResult] = useState<MainControlResult | null>(null)
+  const resultRef = useRef<MainControlResult | null>(null)
+  const runGoalRef = useRef("")
   const [running, setRunning] = useState(false)
+  const [busyApprovalCallId, setBusyApprovalCallId] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [cancelledAt, setCancelledAt] = useState<number | null>(null)
   // 页内分层（IA：跑流程 / 收草稿 / 本章上下文分开，不再上下堆一屏；只切换展示，不碰执行语义）。
@@ -513,7 +582,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
    */
   const start = async (options: { confirmedReplayGoal?: boolean } = {}) => {
     const trimmed = goal.trim()
-    if (!trimmed || running || deepRunning) return
+    if (!trimmed || running || deepRunning || busyApprovalCallId !== null) return
     if (goalFromReplay && !options.confirmedReplayGoal) {
       setConfirmReplayGoal(true)
       return
@@ -523,8 +592,12 @@ export function MainControlView(_props: MainControlViewProps = {}) {
       return
     }
     setError(null)
+    setCancelledAt(null)
     // TASK-005/RVF-08：上一次运行的「带计划」标识不带进这一次（本次读盘结果重新决定）。
     setPlanBlueprintNotice(null)
+    runGoalRef.current = trimmed
+    resultRef.current = null
+    stepsRef.current = []
     setResult(null)
     setSteps([])
     setTrace([])
@@ -599,13 +672,23 @@ export function MainControlView(_props: MainControlViewProps = {}) {
         wikiPath,
         goal: trimmed,
         llmConfig,
+        novelConfig,
+        buildContextOptions: { offlineMode },
         quality,
         runDeepChapterGeneration,
         aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),
         intentToolMask: true,
+        enableStage2WriteTools: true,
+        enableProjectLifecycleTools,
+        enableAntigravitySubagentTool,
+        continueAfterApproval: enableAntigravitySubagentTool,
         stageJournal,
         signal: controller.signal,
-        onStep: (step) => setSteps((prev) => upsertStep(prev, step)),
+        onStep: (step) => {
+          const nextSteps = upsertStep(stepsRef.current, step)
+          stepsRef.current = nextSteps
+          setSteps(nextSteps)
+        },
         // 装配接口（RV-01/02/03/07/08 四个选项；接口已在 main-control.ts 落地）：
         // - gateIntent：**结构化信号**，绝不用文本正则推断——只有目标确实来自
         //   章节页「生成本章草稿」交接（goalSource）时才要求写章工具，其余不传（undefined）。
@@ -629,20 +712,27 @@ export function MainControlView(_props: MainControlViewProps = {}) {
           ...(planBlueprint ? { planBlueprint } : {}),
         }),
       })
-      setSteps(out.steps)
-      setResult(out)
-      setTrace(buildTraceEntries(out.steps))
+      const hasPendingSteps = hasPendingControlSteps(out.steps)
+      const normalizedOut = hasPendingSteps ? { ...out, ok: false } : out
+      stepsRef.current = normalizedOut.steps
+      resultRef.current = normalizedOut
+      setSteps(normalizedOut.steps)
+      setResult(normalizedOut)
+      setTrace(buildTraceEntries(normalizedOut.steps))
       setReplay({ status: "idle" })
+      if (normalizedOut.drafts.length > 0) {
+        bumpDataVersion?.()
+      }
       // RV-002：快照消费同一条 activities 通道（本次运行的 stage_output/consensus；
       // 运行后才发生的 ingest 由下方 effect 追加并重落）。
       persistSnapshot({
         goal: trimmed,
-        ok: out.ok,
-        stopReason: out.error,
-        roundsUsed: out.roundsUsed,
-        finalText: out.finalText,
-        steps: out.steps,
-        activities: out.activities ?? [],
+        ok: normalizedOut.ok,
+        stopReason: normalizedOut.error,
+        roundsUsed: normalizedOut.roundsUsed,
+        finalText: normalizedOut.finalText,
+        steps: normalizedOut.steps,
+        activities: normalizedOut.activities ?? [],
       })
       if (out.error) {
         // 用户亲手点的中止走成功分支回来（runner resolve + error)：以 signal 为准判取消，不进红字失败。
@@ -665,12 +755,173 @@ export function MainControlView(_props: MainControlViewProps = {}) {
     }
   }
 
+  const handleApproveStep = async (callId: string) => {
+    if (!resultRef.current?.approveToolCall || busyApprovalCallId || running) return
+    setBusyApprovalCallId(callId)
+    setError(null)
+    const approveController = new AbortController()
+    abortRef.current = approveController
+    try {
+      const outcome = await resultRef.current.approveToolCall(callId, approveController.signal)
+      let updatedSteps = outcome.step ? upsertStep(stepsRef.current, outcome.step) : stepsRef.current
+      for (const contStep of outcome.continuationSteps ?? []) {
+        updatedSteps = upsertStep(updatedSteps, contStep)
+      }
+      stepsRef.current = updatedSteps
+      setSteps(updatedSteps)
+      setTrace(buildTraceEntries(updatedSteps))
+      const currentResult = resultRef.current
+      const hasFailedOrCancelled = updatedSteps.some(
+        (step) => step.status === "error" || step.status === "cancelled",
+      )
+      const hasPendingSteps = hasPendingControlSteps(updatedSteps)
+      const continuationFinalText = outcome.continuationFinalText?.trim()
+      const nextFinalText = continuationFinalText || currentResult?.finalText || ""
+      const nextRoundsUsed =
+        (currentResult?.roundsUsed ?? 0) + (outcome.continuationRoundsUsed ?? 0)
+      const nextActivities =
+        outcome.continuationActivities && outcome.continuationActivities.length > 0
+          ? [...(currentResult?.activities ?? []), ...outcome.continuationActivities]
+          : currentResult?.activities
+      const nextError =
+        !outcome.ok && outcome.error
+          ? outcome.error
+          : outcome.continuationError
+            ? outcome.continuationError
+            : currentResult?.error
+      const nextOk =
+        !nextError &&
+        !hasFailedOrCancelled &&
+        !hasPendingSteps &&
+        outcome.ok &&
+        Boolean(
+          currentResult?.ok ||
+            outcome.approved ||
+            (outcome.drafts?.length ?? 0) > 0 ||
+            nextFinalText.trim(),
+        )
+      const nextResult = currentResult
+        ? {
+            ...currentResult,
+            finalText: nextFinalText,
+            roundsUsed: nextRoundsUsed,
+            steps: updatedSteps,
+            drafts: outcome.drafts ?? currentResult.drafts,
+            ok: nextOk,
+            error: nextError,
+            ...(nextActivities ? { activities: nextActivities } : {}),
+          }
+        : null
+      resultRef.current = nextResult
+      if (nextResult) {
+        setResult(nextResult)
+      }
+      const snapshotActivities =
+        extraActivities.length > 0
+          ? [...(nextActivities ?? []), ...deepActivities, ...extraActivities]
+          : (nextActivities ?? [])
+      persistSnapshot({
+        goal: runGoalRef.current || goal.trim(),
+        ok: nextResult ? nextResult.ok : nextOk,
+        stopReason: nextError,
+        roundsUsed: nextResult?.roundsUsed ?? 0,
+        finalText: nextResult?.finalText ?? "",
+        steps: updatedSteps,
+        activities: snapshotActivities,
+      })
+      if (outcome.approved) {
+        bumpDataVersion?.()
+      }
+      if (nextError && !approveController.signal.aborted && (!outcome.ok || Boolean(outcome.continuationError))) {
+        setError(nextError)
+      }
+    } catch (err) {
+      if (!approveController.signal.aborted) {
+        setError(toErrorMessage(err))
+      }
+    } finally {
+      if (abortRef.current === approveController) {
+        abortRef.current = null
+      }
+      setBusyApprovalCallId(null)
+    }
+  }
+
+  const handleRejectStep = (callId: string) => {
+    if (busyApprovalCallId || running || !resultRef.current?.rejectToolCall) return
+    const now = Date.now()
+    const reason = t("mainControl.stepRejectedReason")
+    resultRef.current.rejectToolCall(callId, reason)
+    const nextSteps = stepsRef.current.map((step) =>
+      step.callId === callId
+        ? { ...step, status: "cancelled" as const, error: reason, finishedAt: now }
+        : step,
+    )
+    stepsRef.current = nextSteps
+    setSteps(nextSteps)
+    setTrace(buildTraceEntries(nextSteps))
+    const currentResult = resultRef.current
+    const nextResult = currentResult
+      ? { ...currentResult, steps: nextSteps, ok: false, error: currentResult.error ?? reason }
+      : null
+    resultRef.current = nextResult
+    if (nextResult) {
+      setResult(nextResult)
+    }
+    persistSnapshot({
+      goal: runGoalRef.current || goal.trim(),
+      ok: false,
+      stopReason: nextResult?.error ?? reason,
+      roundsUsed: nextResult?.roundsUsed ?? 0,
+      finalText: nextResult?.finalText ?? "",
+      steps: nextSteps,
+      activities: extraActivities.length > 0 ? liveActivities : (nextResult?.activities ?? []),
+    })
+  }
+
   const stop = () => {
     abortRef.current?.abort()
     // 深章入口与主控 Agent 共用同一个「中止」出口（两条都在跑时一起停）。
     const now = Date.now()
     if (deepRunning) {
       useMainControlRuntimeStore.getState().abortDeepRun(now)
+    }
+    const cancelReason = t("mainControl.stepCancelledReason")
+    let changed = false
+    const nextSteps = stepsRef.current.map((step) => {
+      if (step.status !== "running" && step.status !== "approval_required") {
+        return step
+      }
+      changed = true
+      resultRef.current?.rejectToolCall?.(step.callId, cancelReason)
+      return {
+        ...step,
+        status: "cancelled" as const,
+        error: step.error ?? cancelReason,
+        finishedAt: now,
+      }
+    })
+    if (changed) {
+      stepsRef.current = nextSteps
+      setSteps(nextSteps)
+      setTrace(buildTraceEntries(nextSteps))
+      const currentResult = resultRef.current
+      const nextResult = currentResult
+        ? { ...currentResult, steps: nextSteps, ok: false, error: currentResult.error ?? cancelReason }
+        : null
+      resultRef.current = nextResult
+      if (nextResult) {
+        setResult(nextResult)
+      }
+      persistSnapshot({
+        goal: runGoalRef.current || goal.trim(),
+        ok: false,
+        stopReason: nextResult?.error ?? cancelReason,
+        roundsUsed: nextResult?.roundsUsed ?? 0,
+        finalText: nextResult?.finalText ?? "",
+        steps: nextSteps,
+        activities: extraActivities.length > 0 ? liveActivities : (nextResult?.activities ?? []),
+      })
     }
     setRunning(false)
     setCancelledAt(now)
@@ -691,7 +942,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
    */
   const startDeepChapter = async () => {
     // 防重入：状态位 + 按钮 disabled 双保险（深章跑一次可能几十分钟，重入会双跑同一章）。
-    if (deepRunning || running) return
+    if (deepRunning || running || busyApprovalCallId !== null) return
     if (!projectPath) {
       setError(t("mainControl.noProject"))
       return
@@ -789,6 +1040,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
           const saved = await writeDraft(projectPath, chapterName, out.finalContent, {
             partial: out.partial,
             adoptionGate,
+            sourceConversationId: "main-control:deep-chapter",
           })
           const afterSaveState = useMainControlRuntimeStore.getState()
           if (
@@ -861,6 +1113,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
       const saved = await writeDraft(projectPath, chapterName, targetOutput.finalContent, {
         partial: targetOutput.partial,
         adoptionGate,
+        sourceConversationId: "main-control:deep-chapter",
       })
       const currentState = useMainControlRuntimeStore.getState()
       if (currentState.deepOutput === targetOutput) {
@@ -928,8 +1181,9 @@ export function MainControlView(_props: MainControlViewProps = {}) {
   const stuckSeconds = stuckStep ? stuckSecs : deepStuckSecs
   const stuckTimeout = stuckSeconds >= 300
   // 运行摘要（诚实反馈：已运行秒 + 当前步骤 + 完成计数，无百分比假进度）。
+  const hasPendingApproval = steps.some((s) => s.status === "approval_required")
   const runningStep = running ? [...steps].reverse().find((s) => s.status === "running") : undefined
-  const doneCount = steps.filter((s) => s.status !== "running").length
+  const doneCount = steps.filter((s) => s.status !== "running" && s.status !== "approval_required").length
   // RV-13：深章也算「在跑」——已运行秒数同样要有（否则几十分钟里只有 spinner）。
   const activeStartAt = running ? runStartAt : deepRunning ? deepStartAt : null
   const elapsedSecs = activeStartAt ? Math.max(Math.floor((Date.now() - activeStartAt) / 1000), 0) : 0
@@ -1071,7 +1325,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
           </div>
         ) : null}
         <div className="flex items-center gap-2">
-          {running || deepRunning ? (
+          {running || deepRunning || hasPendingApproval || busyApprovalCallId !== null ? (
             <button
               type="button"
               onClick={stop}
@@ -1102,7 +1356,7 @@ export function MainControlView(_props: MainControlViewProps = {}) {
             <button
               type="button"
               onClick={() => void startDeepChapter()}
-              disabled={deepRunning || running}
+              disabled={deepRunning || running || busyApprovalCallId !== null}
               title={t("mainControl.deepChapterHint", { chars: novelConfig.chapterTargetChars })}
               data-testid="main-control-deep-run"
               className={cn(
@@ -1187,6 +1441,39 @@ export function MainControlView(_props: MainControlViewProps = {}) {
         ) : null}
       </div>
       )}
+
+      {tab === "run" ? (
+        <div className="flex flex-col gap-1.5">
+          <label
+            className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
+            data-testid="main-control-project-lifecycle-optin"
+          >
+            <input
+              type="checkbox"
+              checked={enableProjectLifecycleTools}
+              disabled={running || deepRunning}
+              onChange={(e) => setEnableProjectLifecycleTools(e.target.checked)}
+              data-testid="main-control-project-lifecycle-toggle"
+              className="h-3.5 w-3.5 rounded border-border"
+            />
+            <span>{t("mainControl.projectLifecycleOptIn")}</span>
+          </label>
+          <label
+            className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
+            data-testid="main-control-antigravity-subagent-optin"
+          >
+            <input
+              type="checkbox"
+              checked={enableAntigravitySubagentTool}
+              disabled={running || deepRunning}
+              onChange={(e) => setEnableAntigravitySubagentTool(e.target.checked)}
+              data-testid="main-control-antigravity-subagent-toggle"
+              className="h-3.5 w-3.5 rounded border-border"
+            />
+            <span>{t("mainControl.antigravitySubagentOptIn")}</span>
+          </label>
+        </div>
+      ) : null}
 
       {tab === "run" && <MainControlSettingsBlock />}
 
@@ -1372,39 +1659,12 @@ export function MainControlView(_props: MainControlViewProps = {}) {
       ) : null}
 
       {tab === "run" && (
-      <div className="rounded-lg border p-2" data-testid="main-control-steps">
-        <h3 className="mb-1 text-xs font-semibold">
-          {t("mainControl.stepsTitle", { count: steps.length })}
-        </h3>
-        {steps.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{t("mainControl.stepsEmpty")}</p>
-        ) : (
-          <ul className="flex flex-col gap-1">
-            {steps.map((step) => (
-              <li key={step.callId} className="flex flex-col gap-0.5" data-testid={`main-control-step-${step.name}`}>
-                <span className="flex items-center gap-1 text-xs">
-                  {step.status === "running" ? (
-                    <Loader2 className="h-3 w-3 animate-spin text-primary" />
-                  ) : step.status === "error" ? (
-                    <CircleAlert className="h-3 w-3 text-destructive" />
-                  ) : (
-                    <CheckCircle2 className="h-3 w-3 text-success" />
-                  )}
-                  <code className="text-xs">{step.name}</code>
-                  <span className="truncate text-muted-foreground">
-                    {Object.keys(step.params).length > 0 ? JSON.stringify(step.params).slice(0, 120) : ""}
-                  </span>
-                </span>
-                {step.result || step.error ? (
-                  <p className="ml-4 line-clamp-3 whitespace-pre-wrap text-xs text-muted-foreground">
-                    {(step.error ?? step.result ?? "").slice(0, 400)}
-                  </p>
-                ) : null}
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+        <MainControlStepsBlock
+          steps={steps}
+          busyApprovalCallId={busyApprovalCallId}
+          onApproveStep={result?.approveToolCall && !running ? (callId) => void handleApproveStep(callId) : undefined}
+          onRejectStep={result?.rejectToolCall && !running ? handleRejectStep : undefined}
+        />
       )}
 
       {tab === "run" && (
@@ -1511,15 +1771,16 @@ export function MainControlView(_props: MainControlViewProps = {}) {
                     data-testid={`main-control-trace-toggle-${entry.name}`}
                     className="flex w-full flex-wrap items-center gap-1.5 text-left text-xs"
                   >
-                    {entry.status === "error" ? (
-                      <CircleAlert className="h-3 w-3 text-destructive" />
-                    ) : entry.status === "running" ? (
-                      <Loader2 className="h-3 w-3 animate-spin text-primary" />
-                    ) : (
-                      <CheckCircle2 className="h-3 w-3 text-success" />
-                    )}
+                    <StepIcon status={entry.status} />
                     <span className="font-medium">{entry.title}</span>
                     <code className="text-xs text-muted-foreground">{entry.name}</code>
+                    <span
+                      data-testid={`main-control-trace-status-${entry.callId}`}
+                      data-status={entry.status}
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${STEP_STATUS_BADGE[entry.status].className}`}
+                    >
+                      {t(STEP_STATUS_BADGE[entry.status].key)}
+                    </span>
                     {entry.durationMs !== undefined ? (
                       <span className="text-xs text-muted-foreground">
                         {t("mainControl.traceDuration", { ms: entry.durationMs })}
@@ -1594,6 +1855,12 @@ export function MainControlView(_props: MainControlViewProps = {}) {
             selectedFile={selectedFile}
             onActivityEvent={(event) => setExtraActivities((prev) => [...prev, event])}
             onOpenGateRerun={() => setTab("live")}
+            onOpenExtractSettings={() => {
+              setActiveSettingsCategory?.("novel")
+              setActiveView?.("settings")
+            }}
+            onOpenSnapshotIngest={() => setSnapshotIngestOpen(true)}
+            onAdopted={handleDraftAdopted}
           />
         ) : null}
       </div>
@@ -1662,6 +1929,21 @@ export function MainControlView(_props: MainControlViewProps = {}) {
         </div>
       ) : null}
       </div>
+      <AntigravitySnapshotIngestDialog
+        key={projectPath}
+        open={snapshotIngestOpen}
+        onOpenChange={setSnapshotIngestOpen}
+        projectPath={projectPath}
+        fileTree={fileTree}
+        defaultChapterPath={selectedFile}
+        onPrefillPrompt={(prompt) => {
+          useAntigravityAcpStore.getState().setComposerText?.(prompt)
+          setActiveView?.("antigravityAcp")
+        }}
+        onCommitted={() => {
+          bumpDataVersion?.()
+        }}
+      />
     </div>
   )
 }

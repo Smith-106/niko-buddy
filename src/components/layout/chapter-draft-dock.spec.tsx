@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import type { AcceptDraftAndIngestResult, ChapterDraft } from "@/lib/novel"
+import type { AcceptDraftAndIngestResult, ChapterDraft, MainControlStep } from "@/lib/novel"
 import {
   ChapterDraftDock,
   type ChapterDraftDockAdoptAndIngest,
@@ -333,6 +333,8 @@ describe("G2 采纳即回填四态", () => {
       expect.objectContaining({
         projectPath: "C:/book",
         draftId: "d1",
+        chapterName: "第01章",
+        chapterNumber: 1,
         formalChapterPath: resolvedPath,
         onAcceptSettled: expect.any(Function),
       }),
@@ -786,5 +788,275 @@ describe("ChapterDraftDock A01 门禁", () => {
       resolveStaleGenerate({ ok: true, message: "旧书完成提示" })
     })
     expect(screen.queryByTestId("chapter-draft-inline-feedback")).toBeNull()
+  })
+
+  it("W3-05：展示待确认写入预览，保留现有采纳控制且确认/拒绝分别触发对应回调", async () => {
+    const pendingStep: MainControlStep = {
+      callId: "pending-stage2-1",
+      name: "director_commit_phase",
+      params: { phase: "stage2" },
+      status: "approval_required",
+      preview: "- 目标文件：.novel/director-pipeline.json\n- 推进第二阶段导演节点",
+      at: 100,
+    }
+    const acceptDraft = vi.fn()
+    const onApprovePendingWrite = vi.fn(async () => ({
+      ok: true,
+      message: "已确认并写入目标文件。",
+    }))
+    const onRejectPendingWrite = vi.fn(async () => ({
+      ok: true,
+      message: "已拒绝该写入操作，未修改任何文件。",
+    }))
+
+    const { rerender } = render(
+      <ChapterDraftDock
+        projectPath="C:/book"
+        selectedFile="C:/book/正文/第01章.md"
+        listDrafts={async () => [draft]}
+        acceptDraft={acceptDraft}
+        pathExists={async () => false}
+        pendingApprovals={[pendingStep]}
+        onApprovePendingWrite={onApprovePendingWrite}
+        onRejectPendingWrite={onRejectPendingWrite}
+      />,
+    )
+
+    expect(await screen.findByTestId("chapter-draft-pending-approval")).toBeTruthy()
+    expect(screen.getByTestId("pending-approval-target-pending-stage2-1").textContent).toBe(
+      ".novel/director-pipeline.json",
+    )
+    // 原有草稿采纳控件依然保持可用
+    expect(await screen.findByTestId("chapter-draft-adopt-d1")).toBeTruthy()
+    expect(onApprovePendingWrite).not.toHaveBeenCalled()
+    expect(onRejectPendingWrite).not.toHaveBeenCalled()
+    expect(acceptDraft).not.toHaveBeenCalled()
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("pending-approval-confirm-pending-stage2-1"))
+    })
+    expect(onApprovePendingWrite).toHaveBeenCalledWith(pendingStep)
+    expect(screen.getByTestId("chapter-draft-inline-feedback").textContent).toContain("已确认并写入目标文件")
+
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("pending-approval-reject-pending-stage2-1"))
+    })
+    expect(onRejectPendingWrite).toHaveBeenCalledWith(pendingStep)
+    expect(screen.getByTestId("chapter-draft-inline-feedback").textContent).toContain("已拒绝该写入操作")
+
+    // 切换项目时废弃旧书中挂起的审批异步响应
+    let resolveStaleApprove!: (value: { ok: boolean; message: string }) => void
+    const slowApprove = vi.fn(
+      () =>
+        new Promise<{ ok: boolean; message: string }>((resolve) => {
+          resolveStaleApprove = resolve
+        }),
+    )
+    rerender(
+      <ChapterDraftDock
+        projectPath="C:/book-a"
+        selectedFile={null}
+        listDrafts={async () => []}
+        pendingApprovals={[pendingStep]}
+        onApprovePendingWrite={slowApprove}
+      />,
+    )
+    fireEvent.click(await screen.findByTestId("pending-approval-confirm-pending-stage2-1"))
+    await waitFor(() => expect(slowApprove).toHaveBeenCalledTimes(1))
+
+    rerender(
+      <ChapterDraftDock
+        projectPath="C:/book-b"
+        selectedFile={null}
+        listDrafts={async () => []}
+        pendingApprovals={[]}
+        onApprovePendingWrite={slowApprove}
+      />,
+    )
+    await act(async () => {
+      resolveStaleApprove({ ok: true, message: "旧书写入完成" })
+    })
+    expect(screen.queryByTestId("chapter-draft-inline-feedback")).toBeNull()
+  })
+
+  it("TASK-W3-09：skipped-no-model 展示恢复引导并透传设置/手动回填回调，其余状态不展示且缺省平滑降级", async () => {
+    const onOpenExtractSettings = vi.fn()
+    const onOpenSnapshotIngest = vi.fn()
+    let currentIngest: AcceptDraftAndIngestResult["ingest"] = "skipped-no-model"
+    const adoptAndIngest = vi.fn<ChapterDraftDockAdoptAndIngest>(async (input) => {
+      input.onAcceptSettled?.()
+      return { formalChapterPath: "C:/book/正文/第01章.md", ingest: currentIngest }
+    })
+
+    const { rerender } = render(
+      <ChapterDraftDock
+        projectPath="C:/book"
+        selectedFile="C:/book/正文/第01章.md"
+        listDrafts={async () => [draft]}
+        adoptAndIngest={adoptAndIngest}
+        pathExists={async () => false}
+        onOpenExtractSettings={onOpenExtractSettings}
+        onOpenSnapshotIngest={onOpenSnapshotIngest}
+      />,
+    )
+
+    // 未采纳前不渲染恢复引导
+    expect(screen.queryByTestId("chapter-draft-ingest-guidance")).toBeNull()
+
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d1"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    expect(await screen.findByTestId("chapter-draft-ingest-guidance")).toBeTruthy()
+    const settingsBtn = document.getElementById("chapter-draft-open-extract-settings")
+    const ingestBtn = document.getElementById("chapter-draft-open-snapshot-ingest")
+    expect(settingsBtn).toBeTruthy()
+    expect(ingestBtn).toBeTruthy()
+    fireEvent.click(settingsBtn!)
+    fireEvent.click(ingestBtn!)
+    expect(onOpenExtractSettings).toHaveBeenCalledTimes(1)
+    expect(onOpenSnapshotIngest).toHaveBeenCalledTimes(1)
+
+    // 下一轮采纳为 ok 时清除 skipped-no-model 引导
+    currentIngest = "ok"
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d1"))
+    expect(screen.queryByTestId("chapter-draft-ingest-guidance")).toBeNull()
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    await waitFor(() =>
+      expect(screen.getByTestId("chapter-draft-note").textContent).toContain("记忆回填完成"),
+    )
+    expect(screen.queryByTestId("chapter-draft-ingest-guidance")).toBeNull()
+
+    // 未传可选回调时平滑降级：仍展示指引文案，但不渲染无响应按钮
+    currentIngest = "skipped-no-model"
+    rerender(
+      <ChapterDraftDock
+        projectPath="C:/book"
+        selectedFile="C:/book/正文/第01章.md"
+        listDrafts={async () => [draft]}
+        adoptAndIngest={adoptAndIngest}
+        pathExists={async () => false}
+      />,
+    )
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d1"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    expect(await screen.findByTestId("chapter-draft-ingest-guidance")).toBeTruthy()
+    expect(screen.getByTestId("chapter-draft-ingest-guidance-fallback")).toBeTruthy()
+    expect(screen.queryByTestId("chapter-draft-open-extract-settings")).toBeNull()
+    expect(screen.queryByTestId("chapter-draft-open-snapshot-ingest")).toBeNull()
+  })
+
+  it("TASK-W3-09 回归：confirmAdopt 异步等待期间切换 projectPath，阻止旧书污染 lastIngestStatus/note/onAdopted", async () => {
+    let resolveAdoptA!: (res: AcceptDraftAndIngestResult) => void
+    let rejectAdoptB!: (err: unknown) => void
+    const adoptAndIngest = vi
+      .fn<ChapterDraftDockAdoptAndIngest>()
+      .mockImplementationOnce(
+        () =>
+          new Promise<AcceptDraftAndIngestResult>((resolve) => {
+            resolveAdoptA = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        (input) =>
+          new Promise<AcceptDraftAndIngestResult>((_, reject) => {
+            input.onAcceptSettled?.()
+            rejectAdoptB = reject
+          }),
+      )
+    const onAdopted = vi.fn()
+    const { useWikiStore } = await import("@/stores/wiki-store")
+    const versionBefore = useWikiStore.getState().dataVersion
+
+    const { rerender } = render(
+      <ChapterDraftDock
+        projectPath="C:/book-a"
+        selectedFile={null}
+        listDrafts={async () => [draft]}
+        adoptAndIngest={adoptAndIngest}
+        pathExists={async () => false}
+        onAdopted={onAdopted}
+      />,
+    )
+
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d1"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    await waitFor(() => expect(adoptAndIngest).toHaveBeenCalledTimes(1))
+
+    // 1) 在 book-a 采纳尚未完成时切到 book-b
+    rerender(
+      <ChapterDraftDock
+        projectPath="C:/book-b"
+        selectedFile={null}
+        listDrafts={async () => [draft]}
+        adoptAndIngest={adoptAndIngest}
+        pathExists={async () => false}
+        onAdopted={onAdopted}
+      />,
+    )
+    expect(screen.queryByTestId("chapter-draft-confirm")).toBeNull()
+
+    await act(async () => {
+      resolveAdoptA({ formalChapterPath: "C:/book-a/wiki/chapters/第01章.md", ingest: "skipped-no-model" })
+    })
+    expect(onAdopted).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("chapter-draft-note")).toBeNull()
+    expect(screen.queryByTestId("chapter-draft-ingest-guidance")).toBeNull()
+    expect(useWikiStore.getState().dataVersion).toBe(versionBefore)
+
+    // 2) 在 book-b 发起采纳并标记 acceptSettled，随后切到 book-c 再 reject
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d1"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    await waitFor(() => expect(adoptAndIngest).toHaveBeenCalledTimes(2))
+
+    rerender(
+      <ChapterDraftDock
+        projectPath="C:/book-c"
+        selectedFile={null}
+        listDrafts={async () => [draft]}
+        adoptAndIngest={adoptAndIngest}
+        pathExists={async () => false}
+        onAdopted={onAdopted}
+      />,
+    )
+    await act(async () => {
+      rejectAdoptB(new Error("late ingest failure from book-b"))
+    })
+    expect(onAdopted).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("chapter-draft-note")).toBeNull()
+    expect(useWikiStore.getState().dataVersion).toBe(versionBefore)
+  })
+
+  it("TASK-W3-09 回归：confirmAdopt 异步等待期间组件卸载，不调用 onAdopted 或 bumpDataVersion", async () => {
+    let resolveAdopt!: (res: AcceptDraftAndIngestResult) => void
+    const adoptAndIngest = vi.fn<ChapterDraftDockAdoptAndIngest>(
+      () =>
+        new Promise<AcceptDraftAndIngestResult>((resolve) => {
+          resolveAdopt = resolve
+        }),
+    )
+    const onAdopted = vi.fn()
+    const { useWikiStore } = await import("@/stores/wiki-store")
+    const versionBefore = useWikiStore.getState().dataVersion
+
+    const { unmount } = render(
+      <ChapterDraftDock
+        projectPath="C:/book-a"
+        selectedFile={null}
+        listDrafts={async () => [draft]}
+        adoptAndIngest={adoptAndIngest}
+        pathExists={async () => false}
+        onAdopted={onAdopted}
+      />,
+    )
+
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-d1"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    await waitFor(() => expect(adoptAndIngest).toHaveBeenCalledTimes(1))
+
+    unmount()
+    await act(async () => {
+      resolveAdopt({ formalChapterPath: "C:/book-a/wiki/chapters/第01章.md", ingest: "skipped-no-model" })
+    })
+    expect(onAdopted).not.toHaveBeenCalled()
+    expect(useWikiStore.getState().dataVersion).toBe(versionBefore)
   })
 })

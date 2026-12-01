@@ -901,3 +901,82 @@ describe("竞态：项目切换时旧响应不得覆盖新状态", () => {
     expect(screen.queryByText(/stale boom/)).toBeNull()
   })
 })
+
+describe("Rust Option::None JSON null 容错（W4.9 backupExport 崩溃回归）", () => {
+  it("scheduler/status/batches 携带显式 null 字段时不崩溃并回退缺失文案", async () => {
+    mocks.cloudBackupStatus.mockResolvedValue({
+      configured: false,
+      enabled: false,
+      endpoint: "",
+      root: "",
+      credentialRef: "",
+      credentialAvailable: false,
+      journalEntries: 0,
+      lastDirection: null as unknown as undefined,
+      lastManifestId: null as unknown as undefined,
+      lastRevision: null as unknown as undefined,
+    })
+    mocks.readSyncSchedulerStatus.mockResolvedValue({
+      running: false,
+      projectPath: null as unknown as undefined,
+      intervalMinutes: 15,
+      syncEnabled: false,
+      lastRunAt: null as unknown as undefined,
+      nextRunAt: null as unknown as undefined,
+      lastOutcome: null as unknown as undefined,
+    })
+    mocks.syncBatchesCommand.mockResolvedValue([
+      {
+        batch_id: "batch-null",
+        manifest_id: "20261201-000000",
+        revision: 1,
+        direction: "pull",
+        device_id: DEVICE,
+        ts: "20261201000000",
+        content_hash: "d".repeat(64),
+        base_rev: null,
+        base_content_hash: null,
+        base_available: false,
+        status: "applied",
+        duration_ms: 4,
+        error: null,
+        mine_root: null,
+        theirs_root: null,
+        base_root: null,
+        items: [
+          {
+            path: "chapters/04.md",
+            direction: "pull",
+            status: "applied",
+            duration_ms: 2,
+            error: null,
+            decision: null,
+            actor: null,
+            decided_at: null,
+            pickable: false,
+            base_available: false,
+            choices: [PICK_KEEP_BOTH],
+            default_decision: PICK_KEEP_BOTH,
+          },
+        ],
+      },
+    ])
+
+    renderPanel()
+    await flushAsync()
+
+    const schedule = screen.getByTestId("cloud-backup-schedule")
+    expect(schedule).toHaveAttribute("data-schedule-loaded", "true")
+    expect(schedule).toHaveTextContent("sync.schedule.never")
+    expect(schedule).toHaveTextContent("sync.schedule.notScheduled")
+    expect(screen.queryByText(/sync\.schedule\.lastOutcome/)).toBeNull()
+    expect(screen.queryByText(/backup\.cloud\.lastTransfer/)).toBeNull()
+
+    const batchRow = screen.getByTestId("sync-batch-batch-null")
+    expect(batchRow).toHaveTextContent("sync.batch.baseMissing")
+    fireEvent.click(within(batchRow).getByRole("button", { name: "sync.batch.expand" }))
+    const item = await waitFor(() => screen.getByTestId("sync-batch-item-chapters/04.md"))
+    expect(item).toHaveTextContent("chapters/04.md")
+    expect(screen.queryByText(/backup\.cloud\.errorLead/)).toBeNull()
+  })
+})

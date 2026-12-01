@@ -41,6 +41,7 @@ import { listDirectory, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { computeCheckpointDigestOf } from "./checkpoint-digest"
 import {
+  buildCanonEntitiesFromSnapshot,
   canonPendingQueuePath,
   defaultCanonDualWriteDeps,
   loadPendingQueue,
@@ -798,6 +799,16 @@ export async function backfillCanonHistory(
     if (!snapshot) {
       perChapter.push({ chapter, status: "snapshot-unreadable", factCount: 0, written: 0, queued: 0 })
       continue
+    }
+    if (deps.dualWrite.upsertEntities) {
+      const entities = buildCanonEntitiesFromSnapshot(snapshot)
+      if (entities.length > 0) {
+        try {
+          await deps.dualWrite.upsertEntities(pp, entities)
+        } catch {
+          // 非致命：实体 FTS 同步失败不中断历史回填
+        }
+      }
     }
     const candidateKeys = collectSnapshotCandidateKeys(snapshot)
     if (candidateKeys.length === 0) {

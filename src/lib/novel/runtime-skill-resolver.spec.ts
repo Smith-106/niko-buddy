@@ -15,8 +15,10 @@ import {
   TIERED_DEAI_TABLE,
 } from "./de-ai-tiered-table"
 import { parseFrontmatter } from "@/lib/frontmatter"
+import { DEFAULT_NOVEL_CONFIG, type TaskPromptKey } from "@/stores/wiki-store"
+import { DEFAULT_BUILTIN_WRITING_SKILLS } from "./skill-seed"
 import type { UserSkill } from "./skill-library"
-import type { UserSkillConfig } from "./user-skill-store"
+import { ensureBuiltinSkills, type UserSkillConfig } from "./user-skill-store"
 
 const skillStoreMocks = vi.hoisted(() => ({
   loadUserSkillConfig: vi.fn(),
@@ -284,5 +286,49 @@ describe("Phase 1 runtime-skill-resolver & context/de-ai upgrades", () => {
     const bannedLine = directive.split("\n").find((l) => l.includes("项目自定义 1A 必避 AI 词")) ?? ""
     expect(bannedLine).not.toContain("被豁免伪词")
     expect(bannedLine).not.toContain("赛博霓虹叹息")
+  })
+
+  it("TASK-W3-06：DEFAULT_NOVEL_CONFIG.taskSkillNames 全部非空默认技能可在 DEFAULT_BUILTIN_WRITING_SKILLS 中零未命中解析", async () => {
+    expect(DEFAULT_NOVEL_CONFIG.taskSkillNames).toEqual({
+      writing: ["章节承接", "冲突升级", "正文输出协议"],
+      outline: ["下一章计划", "主线检查", "设定一致性"],
+      review: ["剧情自检", "基础去AI味"],
+      summary: [],
+      extract: [],
+    })
+
+    const seeded = ensureBuiltinSkills(makeConfig([]))
+    skillStoreMocks.loadUserSkillConfig.mockResolvedValue(seeded)
+
+    const builtinByName = new Map(DEFAULT_BUILTIN_WRITING_SKILLS.map((skill) => [skill.name, skill]))
+
+    for (const stage of ["writing", "outline", "review", "summary", "extract"] as TaskPromptKey[]) {
+      const expectedNames = DEFAULT_NOVEL_CONFIG.taskSkillNames[stage]
+      const pack = { gaps: [] as NonNullable<ContextPack["gaps"]> }
+      const res = await resolveRuntimeSkillsForStage({
+        projectPath: "/P",
+        stage,
+        novelConfig: DEFAULT_NOVEL_CONFIG,
+        pack,
+      })
+
+      expect(res.missingNames).toEqual([])
+      expect(res.droppedNames).toEqual([])
+      expect(res.truncatedNames).toEqual([])
+      expect(res.gaps).toEqual([])
+      expect(pack.gaps).toEqual([])
+      expect(res.skills.map((skill) => skill.name)).toEqual(expectedNames)
+
+      if (expectedNames.length > 0) {
+        expect(res.usedTokens).toBeGreaterThan(0)
+        for (const name of expectedNames) {
+          expect(builtinByName.has(name)).toBe(true)
+          expect(res.renderedText).toContain(`### ${name}`)
+        }
+      } else {
+        expect(res.renderedText).toBe("")
+        expect(res.usedTokens).toBe(0)
+      }
+    }
   })
 })

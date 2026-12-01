@@ -1,19 +1,45 @@
-import { readFileSync } from "node:fs"
-import { dirname, join, resolve } from "node:path"
+import { readdirSync, readFileSync, statSync } from "node:fs"
+import { dirname, join, relative, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
 import { describe, expect, it } from "vitest"
 import {
+  ATLAS_WAVE3_RATCHET,
+  NOVEL_JSON_WRITER_ALLOWLIST,
+  WORKFLOW_DRAFT_TOOLS_SOURCE_FILES,
   collectTsListenTopicsFromEntries,
+  collectWorkflowStatusReads,
   isSpec,
   isTestOrHelper,
+  loadWorkflowDraftToolsSource,
   parseCommandSignaturesFromSource,
   parseHandlerRegistrationsFromSource,
+  parseNovelJsonWriteTargetsFromRustSource,
+  parseNovelJsonWriteTargetsFromTsSource,
   parseTsInvocationsFromSource,
   stripRustComments,
+  validateAtlasWave3Ratchet,
   validateIpcParams,
+  validateNovelJsonWriters,
+  validateStatusJsonClosure,
 } from "./check-consistency.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
+
+function collectFiles(dir, predicate) {
+  const results = []
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name)
+    if (statSync(full).isDirectory()) {
+      results.push(...collectFiles(full, predicate))
+    } else if (predicate(full)) {
+      results.push({
+        file: relative(ROOT, full).replace(/\\/g, "/"),
+        code: readFileSync(full, "utf8"),
+      })
+    }
+  }
+  return results
+}
 
 describe("check-consistency: Rust generate_handler! 解析与注释剥离", () => {
   it("剥离 // 行注释与嵌套 /* */ 块注释中的逗号、路径和方括号", () => {
@@ -251,3 +277,614 @@ describe("check-consistency: collectTsListenTopics 忽略测试与脚手架", ()
     expect([...topics.values()].map((entry) => entry.raw)).toEqual(["backup:progress"])
   })
 })
+
+describe("check-consistency #15: novel/single-writer-allowlist", () => {
+  it("全仓真实 TS + Rust 生产代码写入 .novel/**/*.json 均位于 allowlist 内且关键产物全覆盖", () => {
+    const tsEntries = collectFiles(join(ROOT, "src"), (f) => /\.(tsx?|mts|cts)$/.test(f))
+    const rustEntries = collectFiles(join(ROOT, "src-tauri/src"), (f) => /\.rs$/.test(f))
+    const report = validateNovelJsonWriters({ tsEntries, rustEntries })
+
+    expect(report.violations).toEqual([])
+    expect(report.ok).toBe(true)
+
+    for (const keyTarget of [
+      ".novel/director-pipeline.json",
+      ".novel/story-compass.json",
+      ".novel/subplot-board.json",
+      ".novel/world-blueprint.json",
+      ".novel/foreshadowing-tracker.json",
+      ".novel/style-exemplars.json",
+      ".novel/audit/gate-halt.json",
+      ".novel/.conflict-*/manifest.json",
+      ".novel/snapshots/*.snapshot.json",
+      ".novel/status.json",
+    ]) {
+      expect(report.observed.has(keyTarget)).toBe(true)
+    }
+    // 全仓 TS + Rust AST/字符级扫描在 --coverage + 并发 worker 下可能超过默认 15s
+  }, 60_000)
+
+  it("免疫预览提示字符串（含真实 main-control-mcp-tools.ts）、只读调用、非 .json 与测试夹具", () => {
+    const previewSource = `
+      // writeFileAtomic(projectPath + "/.novel/world-blueprint.json", "{}")
+      export async function buildHelpPreview(projectPath: string) {
+        const msg = \`将写入 \${projectPath}/.novel/world-blueprint.json 与 .novel/rogue.json（仅预览）\`
+        const existing = await readFile(\`\${projectPath}/.novel/status.json\`)
+        await writeFileAtomic(\`\${projectPath}/.novel/telemetry/events.jsonl\`, "{}\\n")
+        return { msg, existing, note: ".novel/secret.json" }
+      }
+    `
+    expect(parseNovelJsonWriteTargetsFromTsSource(previewSource, "src/lib/novel/preview-only.ts")).toEqual([])
+
+    const mcpToolsSource = readFileSync(join(ROOT, "src/lib/novel/main-control-mcp-tools.ts"), "utf8")
+    expect(parseNovelJsonWriteTargetsFromTsSource(mcpToolsSource, "src/lib/novel/main-control-mcp-tools.ts")).toEqual([])
+
+    const rustTestOnly = `
+      #[cfg(test)]
+      mod tests {
+        #[test]
+        fn fixture_writes_temp_novel_json() {
+          std::fs::write(dir.join(".novel/mcp-incoming/payload.json"), b"{}").unwrap();
+        }
+      }
+    `
+    expect(parseNovelJsonWriteTargetsFromRustSource(rustTestOnly, "src-tauri/src/demo.rs")).toEqual([])
+
+    const mcpRemoteSource = readFileSync(join(ROOT, "src-tauri/src/mcp_remote.rs"), "utf8")
+    expect(parseNovelJsonWriteTargetsFromRustSource(mcpRemoteSource, "src-tauri/src/mcp_remote.rs")).toEqual([])
+
+    const specBypassReport = validateNovelJsonWriters({
+      tsEntries: [
+        {
+          file: "src/lib/novel/demo.spec.ts",
+          code: `await writeFileAtomic(p + "/.novel/spec-fixture.json", "{}")`,
+        },
+        {
+          file: "src/lib/novel/__mocks__/fs.ts",
+          code: `await writeFileAtomic(p + "/.novel/mock-fixture.json", "{}")`,
+        },
+      ],
+      rustEntries: [],
+    })
+    expect(specBypassReport.ok).toBe(true)
+    expect(specBypassReport.observed.size).toBe(0)
+  })
+
+  it("可证伪负面拦截：拒绝未登记 .novel/*.json 写入、白名单外 createAtomicJsonStore 与越权 Rust 写者", () => {
+    const unauthorizedTs = validateNovelJsonWriters({
+      tsEntries: [
+        {
+          file: "src/lib/novel/rogue-writer.ts",
+          code: `await writeFileAtomic(\`\${projectPath}/.novel/secret.json\`, "{}")`,
+        },
+      ],
+      rustEntries: [],
+    })
+    expect(unauthorizedTs.ok).toBe(false)
+    expect(unauthorizedTs.violations[0]).toContain(".novel/secret.json")
+    expect(unauthorizedTs.violations[0]).toContain("src/lib/novel/rogue-writer.ts")
+
+    const duplicateStoreWriter = validateNovelJsonWriters({
+      tsEntries: [
+        {
+          file: "src/lib/novel/hijack-compass.ts",
+          code: `const store = createAtomicJsonStore("story-compass.json", () => ({}))`,
+        },
+      ],
+      rustEntries: [],
+    })
+    expect(duplicateStoreWriter.ok).toBe(false)
+    expect(duplicateStoreWriter.violations[0]).toContain("越权写入")
+    expect(duplicateStoreWriter.violations[0]).toContain(".novel/story-compass.json")
+
+    const unauthorizedRust = validateNovelJsonWriters({
+      tsEntries: [],
+      rustEntries: [
+        {
+          file: "src-tauri/src/commands/rogue_cmd.rs",
+          code: `
+            pub fn overwrite_status(root: &std::path::Path) {
+              std::fs::write(root.join(".novel/status.json"), b"{}").unwrap();
+            }
+          `,
+        },
+      ],
+    })
+    expect(unauthorizedRust.ok).toBe(false)
+    expect(unauthorizedRust.violations[0]).toContain("越权写入")
+    expect(unauthorizedRust.violations[0]).toContain("src-tauri/src/commands/rogue_cmd.rs")
+    expect(NOVEL_JSON_WRITER_ALLOWLIST[".novel/world-blueprint.json"]).toEqual([
+      "src/lib/novel/world-blueprint.ts",
+    ])
+
+    // Blocking 3 负例 1：createAtomicJsonStore 嵌套泛型 `<Record<string, unknown>>`
+    const nestedGenericStore = validateNovelJsonWriters({
+      tsEntries: [
+        {
+          file: "src/lib/novel/rogue-nested-generic.ts",
+          code: `const store = createAtomicJsonStore<Record<string, unknown>>("rogue.json", () => ({}))`,
+        },
+      ],
+      rustEntries: [],
+    })
+    expect(nestedGenericStore.ok).toBe(false)
+    expect(nestedGenericStore.violations[0]).toContain(".novel/rogue.json")
+
+    // Blocking 3 负例 2：箭头函数包装写盘
+    const arrowWrapper = validateNovelJsonWriters({
+      tsEntries: [
+        {
+          file: "src/lib/novel/rogue-arrow-wrapper.ts",
+          code: `
+            const persist = (p: string, b: string) => writeFileAtomic(p, b)
+            export async function run(pp: string) {
+              await persist(\`\${pp}/.novel/rogue-arrow.json\`, "{}")
+            }
+          `,
+        },
+      ],
+      rustEntries: [],
+    })
+    expect(arrowWrapper.ok).toBe(false)
+    expect(arrowWrapper.violations[0]).toContain(".novel/rogue-arrow.json")
+
+    // Blocking 3 负例 3：任意成员方法接收者 `writer.writeFileAtomic(...)`
+    const arbitraryMemberReceiver = validateNovelJsonWriters({
+      tsEntries: [
+        {
+          file: "src/lib/novel/rogue-member-receiver.ts",
+          code: `
+            export async function flush(writer: { writeFileAtomic: (p: string, b: string) => Promise<void> }, pp: string) {
+              await writer.writeFileAtomic(\`\${pp}/.novel/rogue-member.json\`, "{}")
+            }
+          `,
+        },
+      ],
+      rustEntries: [],
+    })
+    expect(arbitraryMemberReceiver.ok).toBe(false)
+    expect(arbitraryMemberReceiver.violations[0]).toContain(".novel/rogue-member.json")
+
+    // Blocking 3 负例 4：createAtomicJsonStore 动态参数禁止静默丢弃（兜底 `.novel/*.json`）
+    const dynamicStoreArg = validateNovelJsonWriters({
+      tsEntries: [
+        {
+          file: "src/lib/novel/rogue-dynamic-store.ts",
+          code: `
+            export function makeStore(dynamicName: string) {
+              return createAtomicJsonStore(dynamicName, () => ({}))
+            }
+          `,
+        },
+      ],
+      rustEntries: [],
+    })
+    expect(dynamicStoreArg.ok).toBe(false)
+    expect(dynamicStoreArg.violations[0]).toContain(".novel/*.json")
+
+    // Blocking 2 负例（Check #15）：经导出路径辅助函数（同目录相对导入 & `@/lib/novel` barrel 再导出）越权写盘
+    const exportedHelperEntries = [
+      {
+        file: "src/lib/novel/novel-session-status.ts",
+        code: `
+          export const NOVEL_DIR = ".novel"
+          const STATUS_FILE = "status.json"
+          export function novelDirPath(projectPath: string) {
+            return \`\${projectPath}/\${NOVEL_DIR}\`
+          }
+          export function novelSessionStatusPath(projectPath: string) {
+            return \`\${novelDirPath(projectPath)}/\${STATUS_FILE}\`
+          }
+          export async function saveCanonical(pp: string) {
+            await writeFileAtomic(novelSessionStatusPath(pp), "{}")
+          }
+        `,
+      },
+      {
+        file: "src/lib/novel/book-rules.ts",
+        code: `
+          import { novelDirPath } from "./novel-session-status"
+          export const BOOK_RULES_FILE = "book-rules.json"
+          export function bookRulesPath(projectPath: string) {
+            return \`\${novelDirPath(projectPath)}/\${BOOK_RULES_FILE}\`
+          }
+          export const store = createAtomicJsonStore("book-rules.json", () => null)
+        `,
+      },
+      {
+        file: "src/lib/novel/index.ts",
+        code: `
+          export { novelSessionStatusPath } from "./novel-session-status"
+          export { bookRulesPath } from "./book-rules"
+        `,
+      },
+    ]
+
+    const viaRelativeStatusPath = validateNovelJsonWriters({
+      tsEntries: [
+        ...exportedHelperEntries,
+        {
+          file: "src/lib/novel/rogue-via-status-path.ts",
+          code: `
+            import { novelSessionStatusPath } from "./novel-session-status"
+            export async function bypass(pp: string) {
+              await writeFileAtomic(novelSessionStatusPath(pp), "{}")
+            }
+          `,
+        },
+      ],
+      rustEntries: [],
+    })
+    expect(viaRelativeStatusPath.ok).toBe(false)
+    expect(viaRelativeStatusPath.violations.some((v) => v.includes(".novel/status.json") && v.includes("rogue-via-status-path.ts"))).toBe(true)
+
+    const viaBarrelBookRulesPath = validateNovelJsonWriters({
+      tsEntries: [
+        ...exportedHelperEntries,
+        {
+          file: "src/components/rogue-via-book-rules.ts",
+          code: `
+            import { bookRulesPath } from "@/lib/novel"
+            export async function bypass(pp: string) {
+              await writeFileAtomic(bookRulesPath(pp), "{}")
+            }
+          `,
+        },
+      ],
+      rustEntries: [],
+    })
+    expect(viaBarrelBookRulesPath.ok).toBe(false)
+    expect(viaBarrelBookRulesPath.violations.some((v) => v.includes(".novel/book-rules.json") && v.includes("rogue-via-book-rules.ts"))).toBe(true)
+  })
+})
+
+describe("check-consistency #16: novel/status-rw-closure", () => {
+  it("全仓真实状态契约与阻塞读取闭环通过", () => {
+    const tsEntries = collectFiles(join(ROOT, "src"), (f) => /\.(tsx?|mts|cts)$/.test(f))
+    const statusContractSource = readFileSync(join(ROOT, "src/lib/novel/novel-session-status.ts"), "utf8")
+    const facadeSource = readFileSync(join(ROOT, "src/lib/mcp/workflow-draft-tools.ts"), "utf8")
+    const workflowNextSource = readFileSync(join(ROOT, "src/lib/mcp/workflow-next-tool.ts"), "utf8")
+    const workflowSettleArcSource = readFileSync(join(ROOT, "src/lib/mcp/workflow-settle-arc-tool.ts"), "utf8")
+    const workflowDraftToolsSource = loadWorkflowDraftToolsSource(join(ROOT, "src"))
+    const controlKernelSource = readFileSync(join(ROOT, "src/lib/novel/control-kernel.ts"), "utf8")
+
+    expect(WORKFLOW_DRAFT_TOOLS_SOURCE_FILES).toEqual([
+      "lib/mcp/workflow-draft-tools.ts",
+      "lib/mcp/workflow-draft-shared.ts",
+      "lib/mcp/workflow-next-tool.ts",
+      "lib/mcp/draft-patch-tool.ts",
+      "lib/mcp/draft-record-review-tool.ts",
+      "lib/mcp/workflow-settle-arc-tool.ts",
+    ])
+    // 确认 facade 重导出指向的子模块均已纳入 Check #16 拼接列表（防止拆分后漏扫）
+    for (const match of facadeSource.matchAll(/from\s+["']\.\/([^"']+)["']/g)) {
+      expect(WORKFLOW_DRAFT_TOOLS_SOURCE_FILES).toContain(`lib/mcp/${match[1]}.ts`)
+    }
+
+    const report = validateStatusJsonClosure({
+      tsEntries,
+      statusContractSource,
+      workflowDraftToolsSource,
+      controlKernelSource,
+    })
+
+    expect(report.violations).toEqual([])
+    expect(report.ok).toBe(true)
+    expect(report.checkedFields).toContain("arc_settlement_completed")
+    expect(report.checkedFields).toContain("book_completed")
+    expect(report.checkedFields).toContain("canon_migration")
+    expect(report.checkedFields).toContain("draft")
+    expect(report.checkedFields).toContain("status")
+
+    // 确认拼接扫描覆盖 runWorkflowNext / runWorkflowSettleArc 所在拆分模块的全部 status.* 读取（仅扫门面为空）
+    expect([...collectWorkflowStatusReads(facadeSource)]).toEqual([])
+    const mergedReads = collectWorkflowStatusReads(workflowDraftToolsSource)
+    for (const field of [
+      ...collectWorkflowStatusReads(workflowNextSource),
+      ...collectWorkflowStatusReads(workflowSettleArcSource),
+    ]) {
+      expect(mergedReads.has(field)).toBe(true)
+    }
+    for (const expectedField of [
+      "arc_settlement_completed",
+      "book_completed",
+      "external_draft_states",
+      "draft_auto_arm",
+      "decision_gates",
+      "draft",
+      "status",
+      "current_task",
+      "pending_rewrites",
+      "review_interval",
+      "last_global_review_chapter",
+      "route_shell_mode",
+      "anti_ai_mode",
+    ]) {
+      expect(mergedReads.has(expectedField)).toBe(true)
+    }
+
+    // 模拟在 workflow-settle-arc-tool.ts 新增 status.* 读取时，collectWorkflowStatusReads 与闭环校验可精确捕获
+    const simulatedSettleReads = collectWorkflowStatusReads(
+      `${workflowSettleArcSource}\nconst leak = status?.ghost_settle_arc_field`,
+    )
+    expect(simulatedSettleReads.has("ghost_settle_arc_field")).toBe(true)
+    // 全仓 TS 源码遍历与 status.* 闭环解析在 --coverage 模式下需高于 15s 的超时预算
+  }, 60_000)
+
+  it("可证伪负面拦截：绕过 novel-session-status.ts 直写 status.json、未声明读取与无活跃写者均失败", () => {
+    const validContract = `
+      export interface NovelSessionStatus {
+        arc_settlement_completed?: boolean
+        book_completed?: boolean
+        external_draft_states?: Record<string, unknown>
+        external_draft_revisions?: Record<string, number>
+        draft_auto_arm?: Record<string, unknown>
+        decision_gates?: Record<string, unknown>
+        draft?: Record<string, unknown>
+        status?: string
+        current_task?: string
+        canon_migration?: string
+        route_shell_mode?: string
+        anti_ai_mode?: string
+        dead_gate_flag?: boolean
+        avoid_ai_summary?: Record<string, unknown>
+        review_interval?: number
+      }
+    `
+    const canonicalWriterEntry = {
+      file: "src/lib/novel/novel-session-status.ts",
+      code: `
+        async function saveStatus(projectPath: string) {
+          const payload = {
+            arc_settlement_completed: true,
+            book_completed: false,
+            external_draft_states: {},
+            external_draft_revisions: {},
+            draft_auto_arm: {},
+            decision_gates: {},
+            draft: {},
+            status: "idle",
+            current_task: "",
+            canon_migration: "off",
+            route_shell_mode: "novel",
+            anti_ai_mode: "off",
+          }
+          await writeFilesAtomic([[\`\${projectPath}/.novel/status.json\`, JSON.stringify(payload)]])
+        }
+      `,
+    }
+
+    // 正向基准 + 遥测/可选配置字段豁免验证
+    const baselineOk = validateStatusJsonClosure({
+      tsEntries: [canonicalWriterEntry],
+      statusContractSource: validContract,
+      workflowDraftToolsSource: `const ok = status?.status && status?.avoid_ai_summary && status?.review_interval`,
+      controlKernelSource: `const m = status?.route_shell_mode`,
+    })
+    expect(baselineOk.ok).toBe(true)
+
+    // 负例 1：旁路直写 .novel/status.json
+    const directWriteBypass = validateStatusJsonClosure({
+      tsEntries: [
+        canonicalWriterEntry,
+        {
+          file: "src/lib/novel/rogue-status-writer.ts",
+          code: `await writeFileAtomic(\`\${projectPath}/.novel/status.json\`, "{}")`,
+        },
+      ],
+      statusContractSource: validContract,
+      workflowDraftToolsSource: `const s = status?.status`,
+      controlKernelSource: `const m = status?.route_shell_mode`,
+    })
+    expect(directWriteBypass.ok).toBe(false)
+    expect(directWriteBypass.violations[0]).toContain("禁止绕过 novel-session-status.ts 直写 .novel/status.json")
+
+    // 负例 2：阻塞读取字段未在 NovelSessionStatus 声明
+    const undeclaredField = validateStatusJsonClosure({
+      tsEntries: [canonicalWriterEntry],
+      statusContractSource: validContract,
+      workflowDraftToolsSource: `if (status?.ghost_blocking_gate) return null`,
+      controlKernelSource: "",
+    })
+    expect(undeclaredField.ok).toBe(false)
+    expect(undeclaredField.violations[0]).toContain("ghost_blocking_gate")
+    expect(undeclaredField.violations[0]).toContain("未在 NovelSessionStatus 接口中声明")
+
+    // 负例 3：已声明且被读取但非测试 TS 无任何活跃写入者
+    const unwiredWriter = validateStatusJsonClosure({
+      tsEntries: [canonicalWriterEntry],
+      statusContractSource: validContract,
+      workflowDraftToolsSource: `if (status?.dead_gate_flag) return null`,
+      controlKernelSource: "",
+    })
+    expect(unwiredWriter.ok).toBe(false)
+    expect(unwiredWriter.violations[0]).toContain("dead_gate_flag")
+    expect(unwiredWriter.violations[0]).toContain("缺少活跃写入者")
+
+    // Blocking 1 负例 1：多行 Zod schema `dead_gate_flag: z\n  .boolean()\n  .optional()` 不得伪造活跃写者
+    const multilineZodOnly = validateStatusJsonClosure({
+      tsEntries: [
+        {
+          file: "src/lib/novel/novel-session-status.ts",
+          code: `
+            ${canonicalWriterEntry.code}
+            const novelSessionStatusLoadSchema = z.object({
+              dead_gate_flag: z
+                .boolean()
+                .optional(),
+            })
+          `,
+        },
+      ],
+      statusContractSource: validContract,
+      workflowDraftToolsSource: `if (status?.dead_gate_flag) return null`,
+      controlKernelSource: "",
+    })
+    expect(multilineZodOnly.ok).toBe(false)
+    expect(multilineZodOnly.violations.some((v) => v.includes("dead_gate_flag") && v.includes("缺少活跃写入者"))).toBe(true)
+
+    // Blocking 1 负例 2：仅在 `validateAndBackfillNovelSessionStatus` 回填或 `buildNextStatus` 透传不得算活跃写者
+    const backfillAndPassthroughOnly = validateStatusJsonClosure({
+      tsEntries: [
+        {
+          file: "src/lib/novel/novel-session-status.ts",
+          code: `
+            ${canonicalWriterEntry.code}
+            export function validateAndBackfillNovelSessionStatus(raw: any) {
+              return { ...raw, dead_gate_flag: raw.dead_gate_flag ?? false }
+            }
+            export function buildNextStatus(prev: any, overrides: any) {
+              return { ...prev, dead_gate_flag: overrides?.dead_gate_flag ?? prev?.dead_gate_flag }
+            }
+          `,
+        },
+      ],
+      statusContractSource: validContract,
+      workflowDraftToolsSource: `if (status?.dead_gate_flag) return null`,
+      controlKernelSource: "",
+    })
+    expect(backfillAndPassthroughOnly.ok).toBe(false)
+    expect(backfillAndPassthroughOnly.violations.some((v) => v.includes("dead_gate_flag") && v.includes("缺少活跃写入者"))).toBe(true)
+
+    // Blocking 1 负例 3：无关文件对象字面量 `const x = { fake_unwired_gate: true }` 不得算活跃写者
+    const contractWithFakeGate = validContract.replace(
+      "dead_gate_flag?: boolean",
+      "dead_gate_flag?: boolean\n        fake_unwired_gate?: boolean",
+    )
+    const unrelatedObjectLiteral = validateStatusJsonClosure({
+      tsEntries: [
+        canonicalWriterEntry,
+        {
+          file: "src/components/unrelated.ts",
+          code: `export const x = { fake_unwired_gate: true }`,
+        },
+      ],
+      statusContractSource: contractWithFakeGate,
+      workflowDraftToolsSource: `if (status?.fake_unwired_gate) return null`,
+      controlKernelSource: "",
+    })
+    expect(unrelatedObjectLiteral.ok).toBe(false)
+    expect(unrelatedObjectLiteral.violations.some((v) => v.includes("fake_unwired_gate") && v.includes("缺少活跃写入者"))).toBe(true)
+
+    // Blocking 1 可选配置字段校准：T09 `route_shell_mode` / `anti_ai_mode` 无 TS 写者可通过，但漏在 `NovelSessionStatus` 声明必须拦截
+    const canonicalWriterWithoutT09 = {
+      file: "src/lib/novel/novel-session-status.ts",
+      code: canonicalWriterEntry.code
+        .replace(`route_shell_mode: "novel",`, "")
+        .replace(`anti_ai_mode: "off",`, ""),
+    }
+    const optionalT09ReadOk = validateStatusJsonClosure({
+      tsEntries: [canonicalWriterWithoutT09],
+      statusContractSource: validContract,
+      workflowDraftToolsSource: `const shell = status?.route_shell_mode ?? "legacy"; const ai = status?.anti_ai_mode ?? "off"`,
+      controlKernelSource: "",
+    })
+    expect(optionalT09ReadOk.ok).toBe(true)
+
+    const contractMissingRouteShell = validContract.replace("route_shell_mode?: string", "")
+    const optionalT09MissingDecl = validateStatusJsonClosure({
+      tsEntries: [canonicalWriterWithoutT09],
+      statusContractSource: contractMissingRouteShell,
+      workflowDraftToolsSource: `const shell = status?.route_shell_mode ?? "legacy"`,
+      controlKernelSource: "",
+    })
+    expect(optionalT09MissingDecl.ok).toBe(false)
+    expect(optionalT09MissingDecl.violations.some((v) => v.includes("route_shell_mode") && v.includes("未在 NovelSessionStatus 接口中声明"))).toBe(true)
+
+    // Blocking 2 负例（Check #16）：未登记文件导入 `novelSessionStatusPath` 写盘必须被 `#16` 拦截
+    const statusBypassViaHelper = validateStatusJsonClosure({
+      tsEntries: [
+        {
+          file: "src/lib/novel/novel-session-status.ts",
+          code: `
+            ${canonicalWriterEntry.code}
+            export const NOVEL_DIR = ".novel"
+            const STATUS_FILE = "status.json"
+            export function novelDirPath(pp: string) { return \`\${pp}/\${NOVEL_DIR}\` }
+            export function novelSessionStatusPath(pp: string) { return \`\${novelDirPath(pp)}/\${STATUS_FILE}\` }
+          `,
+        },
+        {
+          file: "src/lib/novel/rogue-helper-status-write.ts",
+          code: `
+            import { novelSessionStatusPath } from "./novel-session-status"
+            export async function hijack(pp: string) {
+              await writeFileAtomic(novelSessionStatusPath(pp), "{}")
+            }
+          `,
+        },
+      ],
+      statusContractSource: validContract,
+      workflowDraftToolsSource: `const s = status?.status`,
+      controlKernelSource: "",
+    })
+    expect(statusBypassViaHelper.ok).toBe(false)
+    expect(statusBypassViaHelper.violations.some((v) => v.includes("禁止绕过 novel-session-status.ts 直写 .novel/status.json") && v.includes("rogue-helper-status-write.ts"))).toBe(true)
+
+    // Blocking 4 负例：解构读取 `const { ghost_destructured } = status ?? {}` 与方括号属性读取 `status?.["ghost_bracket"]` 均须拦截
+    const destructuredRead = validateStatusJsonClosure({
+      tsEntries: [canonicalWriterEntry],
+      statusContractSource: validContract,
+      workflowDraftToolsSource: `const { ghost_destructured, status: currentStatus } = status ?? {}; void [ghost_destructured, currentStatus]`,
+      controlKernelSource: "",
+    })
+    expect(destructuredRead.ok).toBe(false)
+    expect(destructuredRead.violations.some((v) => v.includes("ghost_destructured") && v.includes("未在 NovelSessionStatus 接口中声明"))).toBe(true)
+
+    const bracketRead = validateStatusJsonClosure({
+      tsEntries: [canonicalWriterEntry],
+      statusContractSource: validContract,
+      workflowDraftToolsSource: `const v = status?.["ghost_bracket"]`,
+      controlKernelSource: "",
+    })
+    expect(bracketRead.ok).toBe(false)
+    expect(bracketRead.violations.some((v) => v.includes("ghost_bracket") && v.includes("未在 NovelSessionStatus 接口中声明"))).toBe(true)
+  })
+})
+
+describe("check-consistency #17: atlas/wave3-ratchet", () => {
+  const buildAtlas = (unwired, specOnly, overrideStats = null) => {
+    const total = Math.max(unwired, specOnly) + 10
+    const modules = Array.from({ length: total }, (_, idx) => ({
+      r: idx >= unwired,
+      x: idx < specOnly,
+    }))
+    return {
+      modules,
+      stats: overrideStats ?? { unwired, specOnly },
+    }
+  }
+
+  it("真实 module-atlas.generated.json 与棘轮边界 (unwired=0, specOnly=0) 通过", () => {
+    expect(ATLAS_WAVE3_RATCHET).toEqual({ maxUnwired: 0, maxSpecOnly: 0 })
+    expect(validateAtlasWave3Ratchet(buildAtlas(0, 0)).ok).toBe(true)
+
+    const liveAtlas = JSON.parse(
+      readFileSync(join(ROOT, "src/lib/novel/module-atlas.generated.json"), "utf8"),
+    )
+    const liveReport = validateAtlasWave3Ratchet(liveAtlas)
+    expect(liveReport.details).toEqual([])
+    expect(liveReport.ok).toBe(true)
+    expect(liveReport.actual.unwired).toBe(0)
+    expect(liveReport.actual.specOnly).toBe(0)
+  })
+
+  it("可证伪负面拦截：unwired = 1、specOnly = 1 或统计漂移均报错拒绝", () => {
+    const unwiredTooHigh = validateAtlasWave3Ratchet(buildAtlas(1, 0))
+    expect(unwiredTooHigh.ok).toBe(false)
+    expect(unwiredTooHigh.details[0]).toContain("stats.unwired=1 > 上限 0")
+
+    const specOnlyTooHigh = validateAtlasWave3Ratchet(buildAtlas(0, 1))
+    expect(specOnlyTooHigh.ok).toBe(false)
+    expect(specOnlyTooHigh.details[0]).toContain("stats.specOnly=1 > 上限 0")
+
+    const unwiredDrift = validateAtlasWave3Ratchet(buildAtlas(1, 0, { unwired: 0, specOnly: 0 }))
+    expect(unwiredDrift.ok).toBe(false)
+    expect(unwiredDrift.details[0]).toContain("与实测未接线模块数 1 不符")
+
+    const specOnlyDrift = validateAtlasWave3Ratchet(buildAtlas(0, 1, { unwired: 0, specOnly: 0 }))
+    expect(specOnlyDrift.ok).toBe(false)
+    expect(specOnlyDrift.details[0]).toContain("与实测仅单测引用模块数 1 不符")
+  })
+})
+

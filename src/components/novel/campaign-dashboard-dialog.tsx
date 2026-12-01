@@ -39,10 +39,16 @@ import {
   filterAcceptableChapters,
   getNextChapterNumber,
   invalidateChapterCache,
+  listChapterDrafts,
+  acceptChapterDraft,
+  getDraftGateStatus,
+  resolveChapterDraftAdoptionTarget,
   type CampaignChapterResult,
   type CampaignReport,
   type BatchAcceptResult,
   type DeepChapterGateVerdict,
+  type ChapterDraft,
+  type DraftGateStatus,
 } from "@/lib/novel"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -57,6 +63,22 @@ const GATE_VERDICT_LABELS: Record<DeepChapterGateVerdict, string> = {
   fail: "未通过",
   manual_review: "需人工复核",
   pending: "未评估",
+}
+
+const PERSISTED_GATE_BADGE_KEYS: Record<DraftGateStatus, string> = {
+  passed: "mainControl.draftGateBadgePassed",
+  unassessed: "mainControl.draftGateBadgeUnassessed",
+  blocked: "mainControl.draftGateBadgeBlocked",
+  manual_review: "mainControl.draftGateBadgeManualReview",
+  partial: "mainControl.draftGateBadgePartial",
+}
+
+const PERSISTED_GATE_BADGE_CLASSES: Record<DraftGateStatus, string> = {
+  passed: "border-success/40 bg-success/10 text-success-foreground",
+  unassessed: "border-border bg-muted/50 text-muted-foreground",
+  blocked: "border-destructive/40 bg-destructive/10 text-destructive",
+  manual_review: "border-warning/40 bg-warning/10 text-warning-foreground",
+  partial: "border-warning/40 bg-warning/15 text-warning-foreground",
 }
 
 function mergeChapterResultLists(
@@ -128,8 +150,11 @@ export function CampaignDashboardDialog({
 
   const [isAccepting, setIsAccepting] = useState(false)
   const [acceptResult, setAcceptResult] = useState<BatchAcceptResult | null>(null)
+  const [persistedDrafts, setPersistedDrafts] = useState<ChapterDraft[]>([])
+  const [acceptingDraftId, setAcceptingDraftId] = useState<string | null>(null)
   const readyItems = filterAcceptableChapters(campaignReport?.results ?? chapterResults)
-  const isBusy = isRunning || isCancelling || isAccepting
+  const isBusy = isRunning || isCancelling || isAccepting || acceptingDraftId !== null
+  const projectPath = project?.path ?? ""
 
   const abortRef = useRef<AbortController | null>(null)
 
@@ -152,6 +177,35 @@ export function CampaignDashboardDialog({
       cancelled = true
     }
   }, [open, project])
+
+  // S-5：弹窗打开且空闲时回读磁盘 .qm-drafts/ 中的未采纳 autonomous-campaign:* 草稿
+  useEffect(() => {
+    if (!projectPath) {
+      setPersistedDrafts([])
+      return
+    }
+    if (!open || isRunning) return
+    let cancelled = false
+    void listChapterDrafts(projectPath)
+      .then((drafts) => {
+        if (cancelled) return
+        setPersistedDrafts(
+          drafts.filter(
+            (draft) =>
+              draft.status === "draft" &&
+              draft.sourceConversationId?.startsWith("autonomous-campaign:"),
+          ),
+        )
+      })
+      .catch((err) => {
+        if (cancelled) return
+        console.warn("[Campaign] load persisted drafts failed:", toErrorMessage(err))
+        setPersistedDrafts([])
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [open, projectPath, isRunning])
 
   useEffect(() => {
     if (!open) {
@@ -217,14 +271,19 @@ export function CampaignDashboardDialog({
       }
 
       const autoAccepted = report.results.filter((r) => r.autoAccepted === true)
-      if (autoAccepted.length > 0) {
-        invalidateChapterCache(project.path)
+      const persistedDrafts = report.results.filter((r) => Boolean(r.draftId))
+      if (autoAccepted.length > 0 || persistedDrafts.length > 0) {
+        if (autoAccepted.length > 0) {
+          invalidateChapterCache(project.path)
+        }
         bumpDataVersion?.()
-        try {
-          const tree = await listDirectory(normalizePath(project.path))
-          setFileTree(tree)
-        } catch (e) {
-          console.warn("巡航落盘后刷新文件树异常:", e)
+        if (autoAccepted.length > 0) {
+          try {
+            const tree = await listDirectory(normalizePath(project.path))
+            setFileTree(tree)
+          } catch (e) {
+            console.warn("巡航落盘后刷新文件树异常:", e)
+          }
         }
       }
 
@@ -310,6 +369,7 @@ export function CampaignDashboardDialog({
       const res = await batchAcceptCampaignDrafts(project.path, readyItems, {
         autoIngest,
         llmConfig,
+        novelConfig,
         onProgress: (current, total, path) => {
           setProgressMessage(`正在落盘: 第 ${current}/${total} 篇 (${path.split("/").pop()})`)
         },
@@ -324,12 +384,25 @@ export function CampaignDashboardDialog({
       invalidateChapterCache(project.path)
       bumpDataVersion?.()
 
-      // 刷新文件树
+      // 刷新文件树与磁盘待审草稿队列
       try {
         const tree = await listDirectory(normalizePath(project.path))
         setFileTree(tree)
       } catch (e) {
         console.warn("刷新文件树失败:", e)
+      }
+
+      try {
+        const drafts = await listChapterDrafts(project.path)
+        setPersistedDrafts(
+          drafts.filter(
+            (draft) =>
+              draft.status === "draft" &&
+              draft.sourceConversationId?.startsWith("autonomous-campaign:"),
+          ),
+        )
+      } catch (e) {
+        console.warn("[Campaign] refresh persisted drafts failed:", toErrorMessage(e))
       }
 
       toast.success(
@@ -339,6 +412,44 @@ export function CampaignDashboardDialog({
       toast.error(`批量验收失败：${toErrorMessage(err)}`)
     } finally {
       setIsAccepting(false)
+    }
+  }
+
+  async function handleAcceptPersistedDraft(draft: ChapterDraft) {
+    if (!project || isBusy) return
+    if (getDraftGateStatus(draft) !== "passed") {
+      toast.error("草稿尚未通过门控审校，禁止写入正式正文")
+      return
+    }
+
+    const targetPath = project.path
+    setAcceptingDraftId(draft.id)
+    try {
+      const formalChapterPath = await resolveChapterDraftAdoptionTarget(targetPath, draft, null)
+      await acceptChapterDraft({
+        projectPath: targetPath,
+        draftId: draft.id,
+        formalChapterPath,
+        confirmed: true,
+        expectedDraftContent: draft.content,
+      })
+
+      setPersistedDrafts((prev) => prev.filter((item) => item.id !== draft.id))
+      invalidateChapterCache(targetPath)
+      bumpDataVersion?.()
+
+      try {
+        const tree = await listDirectory(normalizePath(targetPath))
+        setFileTree(tree)
+      } catch (e) {
+        console.warn("刷新文件树失败:", e)
+      }
+
+      toast.success(`已采纳草稿「${draft.chapterName}」并写入正式正文`)
+    } catch (err) {
+      toast.error(`采纳草稿失败：${toErrorMessage(err)}`)
+    } finally {
+      setAcceptingDraftId(null)
     }
   }
 
@@ -636,6 +747,60 @@ export function CampaignDashboardDialog({
             })
           )}
         </div>
+
+        {/* 磁盘待审战役草稿列表（.qm-drafts/ 持久化回读，严格 Draft-first 采纳） */}
+        {persistedDrafts.length > 0 && (
+          <div
+            data-testid="campaign-persisted-drafts-section"
+            className="border rounded-lg bg-background/50 divide-y max-h-48 overflow-y-auto"
+          >
+            <div className="px-3 py-1.5 text-xs font-medium text-muted-foreground bg-muted/30">
+              磁盘待审战役草稿 (.qm-drafts/)（{persistedDrafts.length}）
+            </div>
+            {persistedDrafts.map((draft) => {
+              const gateStatus = getDraftGateStatus(draft)
+              const draftWords = draft.content.replace(/\s/g, "").length
+              const canAdopt = gateStatus === "passed" && !isBusy
+              return (
+                <div
+                  key={draft.id}
+                  data-testid={`campaign-persisted-draft-${draft.id}`}
+                  className="p-2.5 text-xs flex items-center justify-between gap-2 hover:bg-muted/20"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="font-medium text-foreground truncate">
+                      {draft.chapterName}
+                    </span>
+                    <span
+                      data-testid={`campaign-persisted-draft-gate-${draft.id}`}
+                      data-gate-status={gateStatus}
+                      className={`inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-medium ${PERSISTED_GATE_BADGE_CLASSES[gateStatus]}`}
+                    >
+                      {t(PERSISTED_GATE_BADGE_KEYS[gateStatus])}
+                    </span>
+                    <span
+                      data-testid={`campaign-persisted-draft-words-${draft.id}`}
+                      className="text-muted-foreground font-mono"
+                    >
+                      {draftWords.toLocaleString()} 字
+                    </span>
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={!canAdopt}
+                    data-testid={`campaign-persisted-draft-accept-${draft.id}`}
+                    onClick={() => void handleAcceptPersistedDraft(draft)}
+                    className="h-7 px-2 text-xs shrink-0"
+                  >
+                    {acceptingDraftId === draft.id ? "正在写入..." : "采纳写入正文"}
+                  </Button>
+                </div>
+              )
+            })}
+          </div>
+        )}
 
         {/* 批量验收结果横幅 */}
         {acceptResult && (

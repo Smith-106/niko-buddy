@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest"
+import { RESERVED_CANON_RULES_CHARS } from "@/lib/context-budget"
+import {
+  PROTECTED_COMPACT_FIELDS,
+  createCompactBreaker,
+  type BudgetExceededRecord,
+} from "./context-compact"
 import { trimContextPack, contextPackToPrompt } from "./context-engine"
 import type { ContextPack } from "./context-engine"
 
@@ -20,19 +26,23 @@ function packWithArray(entries: number): ContextPack {
 }
 
 describe("trimContextPack — 数组截断必须是真截断（R4 回归）", () => {
-  it("超预算时数组字段实际只保留首元素", () => {
+  it("超预算时数组字段实际只保留首元素且 removed[].chars 使用 JSON 字符差值", () => {
     const pack = packWithArray(20)
-    const before = (pack as unknown as { characterAuras: unknown[] }).characterAuras.length
+    const beforeArr = (pack as unknown as { characterAuras: unknown[] }).characterAuras
+    const before = beforeArr.length
     expect(before).toBe(20)
+    const expectedRemovedChars =
+      JSON.stringify(beforeArr).length - JSON.stringify([beforeArr[0]]).length
 
     const out = trimContextPack(pack, 5_000)
     const after = (out.pack as unknown as { characterAuras: unknown[] }).characterAuras.length
 
-    // 真截断：只剩首元素；记账也要如实反映
+    // 真截断：只剩首元素；记账也要以实际移除字符数为准
     expect(after).toBe(1)
     const entry = out.removed.find((f) => f.kind === "array-truncate")
     expect(entry).toBeDefined()
-    expect(entry?.chars).toBe(19)
+    expect(entry?.chars).toBe(expectedRemovedChars)
+    expect(entry?.chars).toBeGreaterThan(19)
     // 记账与实际必须一致：trimmedChars 不应小于被抽走的字符量
     expect(out.trimmedChars).toBeGreaterThan(0)
   })
@@ -247,5 +257,292 @@ describe("trimContextPack — excludeOutline 与 contextPackToPrompt 同语义�
     expect(trimContextPack(pack, 10_000_000, { excludeOutline: false }).prompt).toContain(
       "大纲正文UNIQUE-OUTLINE-103",
     )
+  })
+})
+
+describe("trimContextPack — compactContextSections 生产接线与 PROTECTED_COMPACT_FIELDS 守卫", () => {
+  it("L1 microcompact：单字段未超 2000 但总包超预算时清理冗余空白并保留正文首尾", () => {
+    const pad = "   \n\n\n\n".repeat(160)
+    const pack = {
+      task: "写第10章",
+      searchResults: `前段证据${pad}后段核心`,
+      graphSearchResults: `图谱起点${pad}图谱终点`,
+      recentChapterContents: [],
+      recentSummaries: [],
+    } as unknown as ContextPack
+    const before = JSON.stringify(pack).length
+    expect(before).toBeGreaterThan(1500)
+
+    const out = trimContextPack(pack, 1500)
+    expect(out.pack.searchResults).toBe("前段证据\n\n后段核心")
+    expect(out.pack.graphSearchResults).toBe("图谱起点\n\n图谱终点")
+    expect(out.originalChars).toBe(before)
+    expect(out.finalChars).toBe(JSON.stringify(out.pack).length)
+    expect(out.trimmedChars).toBe(before - (out.finalChars ?? 0))
+    expect(out.finalChars ?? before).toBeLessThan(1500)
+    expect(new Set(out.trimmedFields ?? []).size).toBe((out.trimmedFields ?? []).length)
+  })
+
+  it("L2 lightTrim：按 dropOrder（含 marketRadar）压缩可丢段，保留高优段与 canonRules", () => {
+    const canonRules = "正史规则：不可违背宗门铁律。".repeat(220)
+    const pack = {
+      task: "写第12章",
+      outline: "大纲锚点",
+      mustAvoid: "禁止现代词汇",
+      canonRules,
+      graphSearchResults: "图".repeat(2000),
+      searchResults: "索".repeat(2000),
+      relatedChapters: "联".repeat(2000),
+      marketRadar: "市".repeat(2000),
+      characterStates: "人".repeat(2000),
+      soulDoc: "魂".repeat(2000),
+      recentChapterContents: [],
+      recentSummaries: [],
+    } as unknown as ContextPack
+
+    const out = trimContextPack(pack, 9_500)
+    expect(out.pack.canonRules).toBe(canonRules)
+    expect(out.pack.task).toBe("写第12章")
+    expect(out.pack.outline).toBe("大纲锚点")
+    expect(out.pack.mustAvoid).toBe("禁止现代词汇")
+    // dropOrder 低优段（图谱/检索/关联/marketRadar）被 lightTrim 缩减至 ~1/3，高优 soulDoc 完整保留
+    expect((out.pack.graphSearchResults as string).length).toBeLessThan(1000)
+    expect((out.pack.marketRadar as string).length).toBeLessThan(1000)
+    expect((out.pack.soulDoc as string).length).toBe(2000)
+    const labels = out.trimmedFields ?? []
+    expect(labels.indexOf("关联章节")).toBeGreaterThanOrEqual(0)
+    expect(labels.indexOf("关联章节")).toBeLessThan(labels.indexOf("市场雷达"))
+    expect(out.finalChars).toBe(JSON.stringify(out.pack).length)
+  })
+
+  it("L3 storeSummary：recentChapterContents 经 recentSummaries 替换且保持数组类型", () => {
+    const pack = {
+      task: "写第13章",
+      canonRules: "正史规则：单行基准。",
+      searchResults: "索".repeat(2000),
+      recentChapterContents: ["第一章超长正文。".repeat(1500), "第二章超长正文。".repeat(1500)],
+      recentSummaries: ["第一章摘要：主角拜师", "第二章摘要：获得秘籍"],
+    } as unknown as ContextPack
+
+    const out = trimContextPack(pack, 2_500)
+    expect(Array.isArray(out.pack.recentChapterContents)).toBe(true)
+    expect(out.pack.recentChapterContents).toHaveLength(1)
+    expect(out.pack.recentChapterContents?.[0]).toContain("【第近1章摘要】第一章摘要：主角拜师")
+    expect(out.pack.recentChapterContents?.[0]).toContain("【第近2章摘要】第二章摘要：获得秘籍")
+    expect(out.pack.canonRules).toBe(pack.canonRules)
+    expect(out.finalChars).toBe(JSON.stringify(out.pack).length)
+  })
+
+  it("L4 fullSummary：PROTECTED_COMPACT_FIELDS（含 canonRules/hardInject/formerFacts/temporalFacts/outline/mustAvoid）零截断并双记 budget_exceeded", () => {
+    const canonRules = "正史规则：血脉不可外传；地名不可改写。".repeat(250)
+    expect(canonRules.length).toBeGreaterThan(RESERVED_CANON_RULES_CHARS)
+    const trace: BudgetExceededRecord[] = []
+    const journal: BudgetExceededRecord[] = []
+    const pack = {
+      task: "写第200章",
+      outline: "大纲核心约束",
+      mustAvoid: "绝对禁止项",
+      canonRules,
+      hardInject: [{ id: "h1", text: "硬注入真源", source: "canon", layer: "canon" }],
+      temporalFacts: [
+        {
+          id: "tf1",
+          subject: "林默",
+          predicate: "持有",
+          object: "古玉",
+          validFrom: 1,
+          validUntil: null,
+        },
+      ],
+      formerFacts: [
+        {
+          id: "ff1",
+          subject: "林默",
+          predicate: "居住",
+          object: "青云镇",
+          validFrom: 1,
+          validUntil: 10,
+        },
+      ],
+      searchResults: "索".repeat(2000),
+      marketRadar: "市".repeat(2000),
+      soulDoc: "灵魂文档",
+      recentChapterContents: ["正".repeat(3000)],
+      recentSummaries: ["第199章摘要：抵达城门"],
+    } as unknown as ContextPack
+
+    const out = trimContextPack(pack, 800, {
+      excludeOutline: true,
+      canonRulesReserveChars: RESERVED_CANON_RULES_CHARS,
+      budgetExceededSinks: {
+        trace: (rec) => trace.push(rec),
+        journal: (rec) => journal.push(rec),
+      },
+    })
+
+    for (const field of ["task", "outline", "canonRules", "hardInject", "mustAvoid", "formerFacts", "temporalFacts"]) {
+      expect(PROTECTED_COMPACT_FIELDS.has(field)).toBe(true)
+    }
+    expect(out.pack.canonRules).toBe(canonRules)
+    expect(out.pack.task).toBe("写第200章")
+    expect(out.pack.outline).toBe("大纲核心约束")
+    expect(out.pack.mustAvoid).toBe("绝对禁止项")
+    expect(out.pack.hardInject).toEqual(pack.hardInject)
+    expect(out.pack.temporalFacts).toEqual(pack.temporalFacts)
+    expect(out.pack.formerFacts).toEqual(pack.formerFacts)
+    // 可压缩段（含字符串与章节正文数组）在 L4 被彻底清空为类型安全空值（"" / []），绝不置 undefined
+    expect(out.pack.searchResults).toBe("")
+    expect(out.pack.marketRadar).toBe("")
+    expect(out.pack.soulDoc).toBe("")
+    expect(out.pack.recentChapterContents).toEqual([])
+    expect(out.prompt).toBe("写第200章")
+    expect(trace).toHaveLength(1)
+    expect(journal).toHaveLength(1)
+    expect(trace[0].ref).toBe("canonRules")
+    expect(trace[0].truncated).toBe(false)
+    expect(trace[0].gapChars).toBe(canonRules.length - RESERVED_CANON_RULES_CHARS)
+    expect(out.finalChars).toBe(JSON.stringify(out.pack).length)
+    expect(out.trimmedChars).toBe((out.originalChars ?? 0) - (out.finalChars ?? 0))
+  })
+
+  it("熔断器 open 时跳过二轮压缩，保留一轮 2000 字符截断基线", () => {
+    const breaker = createCompactBreaker({ failureThreshold: 2, skipHalfOpenRounds: 3 })
+    const makePack = () =>
+      ({
+        task: "写第15章",
+        canonRules: "正史规则。".repeat(500),
+        searchResults: "索".repeat(3000),
+        marketRadar: "市".repeat(3000),
+        recentChapterContents: [],
+        recentSummaries: [],
+      }) as unknown as ContextPack
+
+    trimContextPack(makePack(), 500, { breaker })
+    expect(breaker.open).toBe(false)
+    trimContextPack(makePack(), 500, { breaker })
+    expect(breaker.open).toBe(true)
+
+    const skippedOut = trimContextPack(makePack(), 500, { breaker })
+    expect(skippedOut.pack.searchResults).toHaveLength(2000)
+    expect(skippedOut.pack.marketRadar).toHaveLength(2000)
+    expect(skippedOut.pack.canonRules).toBe("正史规则。".repeat(500))
+  })
+
+  it("边界分支：首轮已压回预算 / 空摘要或空章节串 / 负预算与 NaN 预算", () => {
+    // 1) 首轮 string-truncate 即把总长压回预算内 → 不触发二轮压缩（breaker 计数不变）
+    const breaker = createCompactBreaker({ failureThreshold: 1 })
+    const fitPass1 = {
+      task: "写第1章",
+      searchResults: "索".repeat(5000),
+      recentChapterContents: [],
+      recentSummaries: [],
+    } as unknown as ContextPack
+    const fitOut = trimContextPack(fitPass1, 2_200, { breaker })
+    expect(fitOut.pack.searchResults).toHaveLength(2000)
+    expect(fitOut.finalChars ?? 9999).toBeLessThanOrEqual(2_200)
+    expect(breaker.consecutiveFailures).toBe(0)
+
+    // 2) 空章节内容 [""] + 有效摘要 → joined.length===0 不注入 compactInput，不误删空章节占位
+    const emptyBodyPack = {
+      task: "写第2章",
+      searchResults: "索".repeat(2000),
+      recentChapterContents: [""],
+      recentSummaries: ["有效摘要"],
+    } as unknown as ContextPack
+    const emptyBodyOut = trimContextPack(emptyBodyPack, 1_500)
+    expect(emptyBodyOut.pack.recentChapterContents).toEqual([""])
+
+    // 3) 仅空白摘要 ["   "] → hasChapterSummaries=false，不把 recentChapterContents 当作可摘要替换目标
+    const wsSummaryPack = {
+      task: "写第3章",
+      searchResults: "索".repeat(2000),
+      recentChapterContents: ["正".repeat(3000)],
+      recentSummaries: ["   "],
+    } as unknown as ContextPack
+    const wsOut = trimContextPack(wsSummaryPack, 1_500)
+    expect(wsOut.pack.recentChapterContents).toEqual(["正".repeat(3000)])
+
+    // 4) 负预算与 NaN 预算 → 不抛错、跳过二轮压缩且数值全有限
+    const negOut = trimContextPack(fitPass1, -100)
+    expect(Number.isFinite(negOut.remainingChars)).toBe(true)
+    expect(negOut.remainingChars).toBeGreaterThanOrEqual(0)
+    const nanOut = trimContextPack(fitPass1, Number.NaN)
+    expect(Number.isFinite(nanOut.remainingChars)).toBe(true)
+    expect(nanOut.pack.searchResults).toHaveLength(2000)
+    expect(nanOut.finalChars).toBe(JSON.stringify(nanOut.pack).length)
+    expect(nanOut.trimmedChars).toBe((nanOut.originalChars ?? 0) - (nanOut.finalChars ?? 0))
+  })
+})
+
+describe("STD-W4-13: 必填字段类型守恒、字符量纲统一与 contextPackToPrompt 接线", () => {
+  it("L2 dropOrder 删除与 Pass 1/Pass 2 合并记账保持 string='' / array=[] 与字符差量纲", () => {
+    const ch1 = "StoryOne_".repeat(140)
+    const ch2 = "StoryTwo_".repeat(140)
+    const pack = {
+      task: "写第12章",
+      canonRules: "铁律".repeat(30),
+      searchResults: "Short",
+      recentChapterContents: [ch1, ch2],
+      recentSummaries: ["第10章摘要：抵达边城", "第11章摘要：夜探驿站"],
+    } as unknown as ContextPack
+
+    const pass1JsonDelta = JSON.stringify([ch1, ch2]).length - JSON.stringify([ch1]).length
+    const out = trimContextPack(pack, 600)
+
+    // L2/L4 清除后必填字段仍保持类型（"" / []），绝不变成 undefined
+    expect(out.pack.searchResults).toBe("")
+    expect(Array.isArray(out.pack.recentChapterContents)).toBe(true)
+
+    // recentChapterContents 经 Pass 1 截断 + Pass 2 压缩，entry.chars 均为真实字符差之和
+    const chapterEntry = out.removed.find((r) => r.label === "章节正文")
+    expect(chapterEntry).toBeDefined()
+    expect(chapterEntry!.chars).toBeGreaterThanOrEqual(pass1JsonDelta)
+  })
+
+  it("生产 contextPackToPrompt 超 tokenBudget 时真实执行 trimContextPack（L3 摘要替换）并守卫 PROTECTED_TRIM_FIELDS", () => {
+    const ch1 = "ChapterOneRawText_".repeat(70) // ~1260 chars
+    const ch2 = "ChapterTwoRawText_".repeat(70)
+    const pack = {
+      task: "推进第25章主线冲突",
+      outline: "P0大纲锚点_OUTLINE_KEEP",
+      canonRules: "正史铁律_CANON_KEEP_" + "Rule".repeat(25),
+      soulDoc: "P1灵魂_SOUL_KEEP",
+      chapterGoal: "P1目标_GOAL_KEEP",
+      mustDo: "P1必做_MUSTDO_KEEP",
+      mustAvoid: "P0禁区_MUSTAVOID_KEEP",
+      relatedChapters: "RelatedDrop_".repeat(60),
+      recentChapterContents: [ch1, ch2],
+      recentSummaries: ["第一章摘要：获得古剑"],
+    } as unknown as ContextPack
+
+    const prompt = contextPackToPrompt(pack, 260, { layeredRecall: "full" })
+
+    // 只有经由 trimContextPack -> compactContextSections L3 (storeSummary) 才会产出「【第近1章摘要】」
+    expect(prompt).toContain("【第近1章摘要】第一章摘要：获得古剑")
+    expect(prompt).not.toContain("ChapterTwoRawText_")
+    // PROTECTED_TRIM_FIELDS（含 soulDoc / chapterGoal / mustDo / outline / canonRules / mustAvoid）完整保留
+    expect(prompt).toContain("P0大纲锚点_OUTLINE_KEEP")
+    expect(prompt).toContain("正史铁律_CANON_KEEP_")
+    expect(prompt).toContain("P1灵魂_SOUL_KEEP")
+    expect(prompt).toContain("P1目标_GOAL_KEEP")
+    expect(prompt).toContain("P1必做_MUSTDO_KEEP")
+    expect(prompt).toContain("P0禁区_MUSTAVOID_KEEP")
+  })
+
+  it("layeredRecall=default 时 unrendered 的 recentChapterContents 不应虚占 trimContextPack 预算误杀 searchResults", () => {
+    const rawChapterHuge = "RawBodyNotRendered_".repeat(400) // ~7600 chars，在 default 模式下根本不渲染
+    const pack = {
+      task: "写第30章",
+      outline: "核心大纲",
+      canonRules: "正史基准_BASE\n临时约束_DELTA",
+      searchResults: "MATCH_SEARCH_RESULT_SHOULD_SURVIVE",
+      relatedChapters: "MATCH_RELATED_CHAPTER_SHOULD_SURVIVE",
+      recentChapterContents: [rawChapterHuge],
+    } as unknown as ContextPack
+
+    const prompt = contextPackToPrompt(pack, 220, { layeredRecall: "default" })
+    expect(prompt).toContain("MATCH_SEARCH_RESULT_SHOULD_SURVIVE")
+    expect(prompt).toContain("MATCH_RELATED_CHAPTER_SHOULD_SURVIVE")
+    expect(prompt).not.toContain("RawBodyNotRendered_")
   })
 })

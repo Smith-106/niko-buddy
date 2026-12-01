@@ -96,6 +96,9 @@ export async function writeDraft(
   }
   const filePath = `${draftsDir(projectPath)}/${draft.id}.md`
   await writeFileAtomic(filePath, buildDraftContent(draft))
+  if (draft.adoptionGate === undefined && !isExplicitManualSource(meta?.sourceConversationId)) {
+    return { ...draft, adoptionGate: { status: "unassessed" } }
+  }
   return draft
 }
 
@@ -151,10 +154,14 @@ export function draftNeedsGateReview(draft: Pick<ChapterDraft, "partial" | "adop
   return getDraftGateStatus(draft) !== "passed"
 }
 
+export function isExplicitManualSource(source: unknown): boolean {
+  return typeof source === "string" && (source === "manual" || source.startsWith("user:"))
+}
+
 function parseDraftAdoptionGate(raw: Record<string, unknown>): DraftAdoptionGate | undefined {
   const source = raw.source_conversation_id
   const status = raw.adoption_gate
-  if (source !== "mcp:deep-chapter" && source !== "mcp:external-agent" && status === undefined) return undefined
+  if (status === undefined && isExplicitManualSource(source)) return undefined
   if (typeof status !== "string" || !DRAFT_GATE_STATES.has(status)) return { status: "unassessed" }
   if (status !== "passed") return { status: status as DraftGateStatus }
   const bodySha256 = raw.reviewed_body_sha256
@@ -468,6 +475,34 @@ export async function discardChapterDraft(
   })
 }
 
+/**
+ * 在下游（如 Campaign 批量验收）已通过受管晋升写入正式章后，将 `.qm-drafts/<draftId>.md`
+ * 同步标记为 `status: "saved"`（遵循已废稿拒绝、已保存幂等、锁内原位原子更新）。
+ */
+export async function markChapterDraftSaved(
+  projectPath: string,
+  draftId: string,
+  deps: DraftManagerDeps = defaultDeps,
+): Promise<void> {
+  const root = projectRoot(projectPath)
+  if (!root) throw new Error("没有项目，不能更新草稿状态")
+  if (!DRAFT_ID.test(draftId)) throw new Error("Invalid draft identifier")
+  const draftPath = `${draftsDir(projectPath)}/${draftId}.md`
+  await withProjectLock(`draft:${draftPath}`, async () => {
+    if (!await deps.fileExists(draftPath)) throw new Error("找不到草稿")
+    const originalDraft = await readExactMarkdown(draftPath, deps)
+    const draft = await validateStoredDraft(originalDraft, draftId)
+    if (!draft) throw new Error("找不到草稿")
+    if (draft.status === "saved") return
+    if (draft.status === "failed") {
+      throw new Error("草稿已丢弃，不能标记已采纳")
+    }
+    if (!deps.writeFilesAtomic) throw new Error("Draft status sync requires a verified batch writer")
+    const nextContent = buildDraftContent({ ...draft, status: "saved" })
+    await deps.writeFilesAtomic([[draftPath, nextContent]], [originalDraft])
+  })
+}
+
 export async function resolveChapterDraftAdoptionTarget(
   projectPath: string,
   draft: Pick<ChapterDraft, "chapterName" | "adoptionGate">,
@@ -492,16 +527,16 @@ export async function recordDraftAdoptionGate(
   deps: DraftManagerDeps = defaultDeps,
 ): Promise<void> {
   const { id, content, chapterName, partial, adoptionGate: reviewedGate } = reviewed
-  if (!reviewedGate) return
   if (!DRAFT_ID.test(id)) throw new Error("Invalid draft identifier")
-  const { status: previousStatus, bodySha256: previousDigest } = reviewedGate
+  const previousStatus = reviewedGate?.status
+  const previousDigest = reviewedGate?.bodySha256
   const path = `${draftsDir(projectPath)}/${id}.md`
   await withProjectLock(`draft:${path}`, async () => {
     const originalDraft = await readExactMarkdown(path, deps)
     const draft = await validateStoredDraft(originalDraft, id)
-    if (!draft?.adoptionGate || draft.status === "saved" || draft.status === "failed"
+    if (!draft || draft.status === "saved" || draft.status === "failed"
       || draft.content !== content || draft.chapterName !== chapterName || draft.partial !== partial
-      || draft.adoptionGate.status !== previousStatus || draft.adoptionGate.bodySha256 !== previousDigest) {
+      || draft.adoptionGate?.status !== previousStatus || draft.adoptionGate?.bodySha256 !== previousDigest) {
       throw new Error("Draft changed during review; run the checks again")
     }
     if (status === "passed") {

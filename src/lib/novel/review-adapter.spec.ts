@@ -1977,3 +1977,287 @@ describe("B1 零 LLM 机械降级与只读预检契约", () => {
     })
   })
 })
+
+describe("W2-1: BookRules P0 机械预检整合", () => {
+  beforeEach(() => {
+    streamChatMock.mockReset()
+    mocks.collectContinuityMetricMock.mockReset()
+    mocks.continuityFindingsOverride = []
+    mocks.actionHitsOverride = []
+    mocks.actionTextOverride = ""
+    mocks.llmUsable = true
+    mocks.slopBlock = false
+  })
+
+  it("prohibitions 命中时返回 consistency_mechanical error（含 chapterNumber=undefined）并先于 LLM 短路", async () => {
+    const prevImpl = mocks.fsReadFileMock.getMockImplementation()
+    mocks.fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "E:/Novel/.novel/book-rules.json") {
+        return JSON.stringify({
+          version: "1.0",
+          prohibitions: ["穿越系统"],
+          allowedDeviations: [],
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    try {
+      mocks.llmUsable = false
+      const offlineResults = await reviewChapter("E:/Novel", "主角激活了穿越系统面板。", undefined, {
+        contextPack,
+        injectedContinuityResults: [],
+      })
+      expect(streamChatMock).not.toHaveBeenCalled()
+      const ruleHit = offlineResults.find(
+        (r) => r.type === "consistency_mechanical" && r.evidence === "prohibition_hit: 穿越系统",
+      )
+      expect(ruleHit).toBeDefined()
+      expect(ruleHit?.severity).toBe("error")
+      expect(ruleHit?.relatedMemory).toBe(".novel/book-rules.json")
+
+      mocks.llmUsable = true
+      const onlineResults = await reviewChapter("E:/Novel", "主角激活了穿越系统面板。", undefined, {
+        contextPack,
+        injectedContinuityResults: [],
+      })
+      expect(streamChatMock).not.toHaveBeenCalled()
+      expect(onlineResults).toEqual(offlineResults)
+    } finally {
+      if (prevImpl) mocks.fsReadFileMock.mockImplementation(prevImpl)
+    }
+  })
+
+  it("novelMode=false 时先于 BookRules preflight 直接返回 [] 且不读取 .novel/book-rules.json", async () => {
+    const prevImpl = mocks.fsReadFileMock.getMockImplementation()
+    let readBookRulesCalled = false
+    mocks.fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "E:/Novel/.novel/book-rules.json") {
+        readBookRulesCalled = true
+        return JSON.stringify({
+          version: "1.0",
+          prohibitions: ["穿越系统"],
+          allowedDeviations: [],
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    try {
+      const results = await reviewChapter("E:/Novel", "主角激活了穿越系统面板。", undefined, {
+        contextPack,
+        novelMode: false,
+      })
+      expect(results).toEqual([])
+      expect(readBookRulesCalled).toBe(false)
+      expect(streamChatMock).not.toHaveBeenCalled()
+    } finally {
+      if (prevImpl) mocks.fsReadFileMock.mockImplementation(prevImpl)
+    }
+  })
+
+  it("透传 injectedBookRulesResults 时复用注入结果而不重复读取 .novel/book-rules.json", async () => {
+    const prevImpl = mocks.fsReadFileMock.getMockImplementation()
+    let readBookRulesCalled = false
+    mocks.fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "E:/Novel/.novel/book-rules.json") {
+        readBookRulesCalled = true
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+    mocks.llmUsable = false
+
+    const injectedBookRule: NovelReviewResult = {
+      severity: "warning",
+      type: "consistency_mechanical",
+      message: "时代约束警告",
+      evidence: "era_anachronism_hit: 智能手机",
+      relatedMemory: ".novel/book-rules.json",
+      suggestion: "请核对时代设定",
+    }
+
+    try {
+      const results = await reviewChapter("E:/Novel", "普通章节正文。", 8, {
+        contextPack,
+        injectedContinuityResults: [],
+        injectedBookRulesResults: [injectedBookRule],
+      })
+      expect(readBookRulesCalled).toBe(false)
+      expect(streamChatMock).not.toHaveBeenCalled()
+      expect(results).toContainEqual(injectedBookRule)
+    } finally {
+      if (prevImpl) mocks.fsReadFileMock.mockImplementation(prevImpl)
+    }
+  })
+
+  it("STD-W2-03: traceRunId 透传至 streamChat 且重试路径不丢失，未传时不注入多余字段", async () => {
+    vi.useFakeTimers()
+    try {
+      streamChatMock
+        .mockImplementationOnce(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+          callbacks.onToken?.("invalid-non-json")
+          callbacks.onDone?.()
+        })
+        .mockImplementationOnce(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+          callbacks.onToken?.("[]")
+          callbacks.onDone?.()
+        })
+
+      const p = reviewChapter("E:/Novel", "主角推开祠堂木门，雨声落在青石阶上。", 8, {
+        contextPack,
+        novelConfig: {
+          reviewModel: "review-m",
+          canonAuditModel: "canon-m",
+          reviewReasoningEffort: "medium",
+        } as NovelConfig,
+        llmConfig,
+        novelMode: true,
+        traceRunId: "run-review-retry",
+      })
+      await vi.advanceTimersByTimeAsync(2100)
+      await p
+
+      expect(streamChatMock).toHaveBeenCalledTimes(2)
+      expect(streamChatMock.mock.calls[0]?.[4]).toMatchObject({ traceRunId: "run-review-retry" })
+      expect(streamChatMock.mock.calls[1]?.[4]).toMatchObject({ traceRunId: "run-review-retry" })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+})
+
+describe("prompt-overrides.json reviewChapterSystem override", () => {
+  it("applies custom reviewChapterSystem template and stays byte-identical without override", async () => {
+    const prevImpl = mocks.fsReadFileMock.getMockImplementation()
+    try {
+      streamChatMock.mockImplementation(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+        callbacks.onToken?.("[]")
+        callbacks.onDone?.()
+      })
+
+      await reviewChapter("E:/Novel", "主角推开祠堂木门。", 8, {
+        contextPack,
+        llmConfig,
+        novelMode: true,
+      })
+      const defaultSystemPrompt = streamChatMock.mock.calls[0]?.[1]?.[0]?.content ?? ""
+      expect(defaultSystemPrompt).toContain("你是一个专业的小说审稿编辑")
+
+      mocks.fsReadFileMock.mockImplementation(async (filePath: string) => {
+        if (filePath.endsWith("prompt-overrides.json")) {
+          return JSON.stringify({
+            version: 1,
+            updatedAt: "2026-12-01T00:00:00.000Z",
+            overrides: {
+              reviewChapterSystem: {
+                template: "【审稿系统覆写】严查视角越界。\n{{langReminder}}",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+              },
+            },
+          })
+        }
+        const err: NodeJS.ErrnoException = new Error("ENOENT")
+        err.code = "ENOENT"
+        throw err
+      })
+
+      streamChatMock.mockClear()
+      await reviewChapter("E:/Novel", "主角推开祠堂木门。", 8, {
+        contextPack,
+        llmConfig,
+        novelMode: true,
+      })
+      const customSystemPrompt = streamChatMock.mock.calls[0]?.[1]?.[0]?.content ?? ""
+      expect(customSystemPrompt).toContain("【审稿系统覆写】严查视角越界。")
+      expect(customSystemPrompt).toContain("REMINDER:")
+
+      mocks.fsReadFileMock.mockImplementation(async () => {
+        throw new Error("corrupt read")
+      })
+      streamChatMock.mockClear()
+      await reviewChapter("E:/Novel", "主角推开祠堂木门。", 8, {
+        contextPack,
+        llmConfig,
+        novelMode: true,
+      })
+      expect(streamChatMock.mock.calls[0]?.[1]?.[0]?.content).toBe(defaultSystemPrompt)
+    } finally {
+      if (prevImpl) mocks.fsReadFileMock.mockImplementation(prevImpl)
+    }
+  })
+})
+
+describe("STD-W4-11: injectedWorldConstraintResults P0 门禁短路", () => {
+  beforeEach(() => {
+    streamChatMock.mockClear()
+  })
+
+  it("injectedWorldConstraintResults 含 P0 error 时短路 LLM 审查且 P0 优先于 P1", async () => {
+    const prevSlop = mocks.slopBlock
+    mocks.slopBlock = true
+    try {
+      const worldP0: NovelReviewResult = {
+        severity: "error",
+        type: "consistency_mechanical",
+        message: "违反世界样本硬约束：禁止出现热武器",
+        evidence: "world-hard:ws-1:0",
+        relatedMemory: ".novel/asset-library/world_sample.json",
+        suggestion: "删除现代热武器设定",
+      }
+
+      const results = await reviewChapter("E:/Novel", "正文", 8, {
+        contextPack,
+        llmConfig,
+        injectedContinuityResults: [],
+        injectedBookRulesResults: [],
+        injectedWorldConstraintResults: [worldP0],
+      })
+
+      expect(streamChatMock).not.toHaveBeenCalled()
+      expect(results[0]).toEqual(worldP0)
+      expect(results[1]!.type).toBe("anti_ai")
+      expect(results[1]!.severity).toBe("error")
+    } finally {
+      mocks.slopBlock = prevSlop
+    }
+  })
+
+  it("injectedWorldConstraintResults 仅含 warning 时不短路 LLM 审查并保留警告", async () => {
+    const prevSlop = mocks.slopBlock
+    mocks.slopBlock = false
+    try {
+      const worldSoft: NovelReviewResult = {
+        severity: "warning",
+        type: "consistency_mechanical",
+        message: "触发世界样本软约束提示",
+        evidence: "world-soft:ws-2:0",
+        relatedMemory: ".novel/asset-library/world_sample.json",
+        suggestion: "核对设定一致性",
+      }
+      streamChatMock.mockImplementationOnce(async (_c: unknown, _m: unknown, callbacks: StreamCallbacks) => {
+        callbacks.onToken?.("[]")
+        callbacks.onDone?.()
+      })
+
+      const results = await reviewChapter("E:/Novel", "正文", 8, {
+        contextPack,
+        llmConfig,
+        novelMode: true,
+        injectedContinuityResults: [],
+        injectedBookRulesResults: [],
+        injectedWorldConstraintResults: [worldSoft],
+      })
+
+      expect(streamChatMock).toHaveBeenCalledTimes(1)
+      expect(results).toContainEqual(worldSoft)
+    } finally {
+      mocks.slopBlock = prevSlop
+    }
+  })
+})

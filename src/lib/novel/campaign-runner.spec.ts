@@ -6,6 +6,7 @@ import {
   runAutonomousDraftCampaign,
   batchAcceptCampaignDrafts,
   filterAcceptableChapters,
+  resolveCampaignDraftAdoptionGate,
   CRUISE_FULL_CONFIG,
   type CampaignChapterResult,
 } from "./campaign-runner"
@@ -15,6 +16,7 @@ import { readFrontmatterTitle } from "./chapter-typography"
 import { computeCheckpointDigest } from "./checkpoint-digest"
 import { buildDecisionGates } from "./deep-chapter-decision-gates"
 import type { DeepChapterGenerationResult } from "./deep-chapter-generation"
+import type { LlmSessionCacheTelemetry } from "@/lib/llm-request-trace"
 import type { NovelReviewResult } from "./review-adapter"
 
 const mockLlmConfig: LlmConfig = {
@@ -43,6 +45,8 @@ const mocks = vi.hoisted(() => ({
   appendStageMetric: vi.fn(),
   updateNovelSessionStatus: vi.fn(),
   buildNextStatus: vi.fn(),
+  syncExternalDraftToSessionStatus: vi.fn(),
+  markExternalDraftAcceptedInStatus: vi.fn(),
   listBindableNovelCharacters: vi.fn(),
   loadBinding: vi.fn(),
   loadSegmentSummaries: vi.fn(),
@@ -52,9 +56,26 @@ const mocks = vi.hoisted(() => ({
   getChapterVolumes: vi.fn(),
 }))
 
+const dismantlingMocks = vi.hoisted(() => ({
+  loadDismantlingLibraryOverride: null as null | ((projectPath: string) => Promise<never>),
+}))
+
 vi.mock("./deep-chapter-generation", () => ({
   runDeepChapterGeneration: mocks.runDeepChapterGeneration,
 }))
+
+vi.mock("./dismantling", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./dismantling")>()
+  return {
+    ...actual,
+    loadDismantlingLibrary: async (projectPath: string) => {
+      if (dismantlingMocks.loadDismantlingLibraryOverride) {
+        return dismantlingMocks.loadDismantlingLibraryOverride(projectPath)
+      }
+      return actual.loadDismantlingLibrary(projectPath)
+    },
+  }
+})
 
 vi.mock("@/commands/fs", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/commands/fs")>(),
@@ -93,6 +114,8 @@ vi.mock("./novel-session-status", async (importOriginal) => ({
   appendStageMetric: mocks.appendStageMetric,
   updateNovelSessionStatus: mocks.updateNovelSessionStatus,
   buildNextStatus: mocks.buildNextStatus,
+  syncExternalDraftToSessionStatus: mocks.syncExternalDraftToSessionStatus,
+  markExternalDraftAcceptedInStatus: mocks.markExternalDraftAcceptedInStatus,
 }))
 
 vi.mock("./emotion-ledger", async (importOriginal) => ({
@@ -243,6 +266,9 @@ describe("Autonomous Draft Campaign Runner (预演式批量战役调度器)", ()
     mocks.createDirectory.mockReset()
     mocks.createDirectory.mockResolvedValue(undefined)
     mocks.writeFileAtomic.mockReset()
+    mocks.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
+      mocks.files.set(path, Buffer.from(content, "utf8"))
+    })
     mocks.commitAcceptedDeepChapterDraft.mockReset()
     mocks.commitAcceptedDeepChapterDraft.mockResolvedValue(undefined)
     mocks.registerManagedCampaignDraft.mockReset()
@@ -257,6 +283,10 @@ describe("Autonomous Draft Campaign Runner (预演式批量战役调度器)", ()
       ...((base ?? {}) as Record<string, unknown>),
       ...((overrides ?? {}) as Record<string, unknown>),
     }))
+    mocks.syncExternalDraftToSessionStatus.mockReset()
+    mocks.syncExternalDraftToSessionStatus.mockResolvedValue(null)
+    mocks.markExternalDraftAcceptedInStatus.mockReset()
+    mocks.markExternalDraftAcceptedInStatus.mockResolvedValue(null)
     mocks.listBindableNovelCharacters.mockReset()
     mocks.listBindableNovelCharacters.mockResolvedValue([])
     mocks.loadBinding.mockReset()
@@ -756,7 +786,15 @@ describe("Autonomous Draft Campaign Runner (预演式批量战役调度器)", ()
     expect(onProgress).toHaveBeenCalledWith(expect.objectContaining({
       stage: "cruise-paused", message: expect.stringContaining("正式正文未验收落盘"),
     }))
-    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
+    // W2-3：自动晋升失败时，未接受正文落盘至 .qm-drafts/ 并写明 adoption_gate: passed（严禁写入 wiki/chapters/）
+    expect(report.results[0].draftId).toBeTruthy()
+    expect(report.results[0].draftPath).toBe(`/mock/project/.qm-drafts/${report.results[0].draftId}.md`)
+    expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+    expect(mocks.writeFileAtomic.mock.calls[0]?.[0]).toBe(report.results[0].draftPath)
+    expect(mocks.writeFileAtomic.mock.calls.some(([p]) => String(p).includes("/wiki/chapters/"))).toBe(false)
+    const persistedDraft = mocks.files.get(report.results[0].draftPath!)?.toString("utf8") ?? ""
+    expect(persistedDraft).toContain("adoption_gate: passed")
+    expect(persistedDraft).toContain("成功内容")
   })
 
   it("batchAcceptCampaignDrafts 默认标题回退与过滤空白内容", async () => {
@@ -1331,6 +1369,9 @@ describe("campaign-runner 覆盖率增补：F2 零成本约束/R3 遥测/仲裁�
     mocks.createDirectory.mockReset()
     mocks.createDirectory.mockResolvedValue(undefined)
     mocks.writeFileAtomic.mockReset()
+    mocks.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
+      mocks.files.set(path, Buffer.from(content, "utf8"))
+    })
     mocks.commitAcceptedDeepChapterDraft.mockReset()
     mocks.commitAcceptedDeepChapterDraft.mockResolvedValue(undefined)
     mocks.registerManagedCampaignDraft.mockReset()
@@ -1582,6 +1623,9 @@ describe("campaign-runner 覆盖率增补第二轮：绑定无视点回退", () 
     mocks.createDirectory.mockReset()
     mocks.createDirectory.mockResolvedValue(undefined)
     mocks.writeFileAtomic.mockReset()
+    mocks.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
+      mocks.files.set(path, Buffer.from(content, "utf8"))
+    })
     mocks.commitAcceptedDeepChapterDraft.mockReset()
     mocks.commitAcceptedDeepChapterDraft.mockResolvedValue(undefined)
     mocks.registerManagedCampaignDraft.mockReset()
@@ -1942,5 +1986,357 @@ describe("campaign-runner 覆盖率增补第二轮：绑定无视点回退", () 
     expect(ch2Call.dismantlingReferenceDirective).toContain("第一章重跑后门控全绿正文")
     // R3 指标不因 retry 走公共后置路径而双写：2 章严格 2 条
     expect(mocks.appendStageMetric).toHaveBeenCalledTimes(2)
+  })
+
+  it("W2-2: 转发 genResult.llmCacheTelemetry 到 CampaignChapterResult.tokenCost 与 appendStageMetric", async () => {
+    const telemetry: LlmSessionCacheTelemetry = {
+      requests: 3,
+      hits: 2,
+      misses: 1,
+      hitRatePct: (2 / 3) * 100,
+      inputTokens: 900,
+      cachedInputTokens: 600,
+      savedTokens: 600,
+      savedInputPct: (600 / 900) * 100,
+      totalRequests: 3,
+      outputTokens: 300,
+      cacheWriteTokens: 50,
+      totalTokens: 1_200,
+      byProvider: {},
+      recordedAt: "2026-11-30T00:00:00.000Z",
+    }
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce({
+      finalContent: "第一章带缓存遥测正文",
+      taskBrief: "brief1",
+      draftContent: "draft1",
+      reviewResults: [],
+      revised: false,
+      decisionGates: buildDecisionGates([], 0),
+      finalConsistencyReviewed: true,
+      manualReviewRequired: false,
+      retryCount: 0,
+      partial: false,
+      partialReason: null,
+      llmCacheTelemetry: telemetry,
+    })
+
+    const report = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 1,
+      llmConfig: mockLlmConfig,
+      buildChapterRequest: async () => "写第1章",
+    })
+
+    expect(report.results[0].tokenCost).toBe(1_200)
+    expect(report.results[0].llmCacheTelemetry).toEqual(telemetry)
+    expect(mocks.appendStageMetric).toHaveBeenCalledWith(
+      "/mock/project",
+      expect.objectContaining({
+        stage: "campaign:chapter",
+        chapterId: "chapter-001",
+        tokenCost: 1_200,
+        inputTokens: 900,
+        outputTokens: 300,
+        cachedInputTokens: 600,
+        savedTokens: 600,
+      }),
+    )
+  })
+
+  it("W2-3: 未自动晋升章（!canAutoAccept / blocked / partial / 未审 ready）落盘至 .qm-drafts/ 并同步真实 adoption_gate，batchAccept 后标记 saved", async () => {
+    const w23P0Findings: NovelReviewResult[] = [
+      {
+        type: "consistency",
+        severity: "error",
+        message: "人物位置冲突",
+        evidence: "人物位置前后矛盾",
+        suggestion: "修正",
+        relatedMemory: "",
+      },
+    ]
+    const cleanGates = buildDecisionGates([], 0)
+    const p0Gates = buildDecisionGates(w23P0Findings, 1)
+
+    // 1. ready + finalConsistencyReviewed=true（无自动晋升）-> passed + batchAccept 同步 saved
+    // 2. ready + finalConsistencyReviewed=false（无 reviewedBodySha256）-> unassessed（严禁写 passed）
+    // 3. blocked (manualReviewRequired + P0 冲突，finalContent 空回退 draftContent) -> blocked/manual_review
+    // 4. partial 截断稿 -> partial
+    mocks.runDeepChapterGeneration
+      .mockResolvedValueOnce({
+        finalContent: "第一章过审正文",
+        taskBrief: "b1",
+        draftContent: "d1",
+        reviewResults: [],
+        revised: false,
+        decisionGates: cleanGates,
+        finalConsistencyReviewed: true,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+      })
+      .mockResolvedValueOnce({
+        finalContent: "第二章未核验正文",
+        taskBrief: "b2",
+        draftContent: "d2",
+        reviewResults: [],
+        revised: false,
+        decisionGates: cleanGates,
+        finalConsistencyReviewed: false,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+      })
+      .mockResolvedValueOnce({
+        finalContent: "",
+        taskBrief: "b3",
+        draftContent: "第三章被拦截初稿",
+        reviewResults: w23P0Findings,
+        revised: false,
+        decisionGates: p0Gates,
+        finalConsistencyReviewed: true,
+        manualReviewRequired: true,
+        retryCount: 1,
+        partial: false,
+        partialReason: null,
+      })
+      .mockResolvedValueOnce({
+        finalContent: "第四章截断稿",
+        taskBrief: "b4",
+        draftContent: "d4",
+        reviewResults: [],
+        revised: false,
+        decisionGates: cleanGates,
+        finalConsistencyReviewed: true,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: true,
+        partialReason: "timeout",
+      })
+
+    const report = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 4,
+      llmConfig: mockLlmConfig,
+      cruiseMode: false,
+      buildChapterRequest: async (n) => `写第${n}章`,
+    })
+
+    expect(report.results).toHaveLength(4)
+    expect(report.results.every((r) => Boolean(r.draftId && r.draftPath))).toBe(true)
+
+    const ch1Raw = mocks.files.get(report.results[0].draftPath!)?.toString("utf8") ?? ""
+    const ch2Raw = mocks.files.get(report.results[1].draftPath!)?.toString("utf8") ?? ""
+    const ch3Raw = mocks.files.get(report.results[2].draftPath!)?.toString("utf8") ?? ""
+    const ch4Raw = mocks.files.get(report.results[3].draftPath!)?.toString("utf8") ?? ""
+
+    expect(ch1Raw).toContain("adoption_gate: passed")
+    expect(ch1Raw).toContain("status: draft")
+    expect(ch2Raw).toContain("adoption_gate: unassessed")
+    expect(ch3Raw).toContain("adoption_gate: manual_review")
+    expect(ch3Raw).toContain("第三章被拦截初稿")
+    expect(ch4Raw).toContain("adoption_gate: partial")
+    expect(ch4Raw).toContain("partial: true")
+
+    // 直接断言 resolveCampaignDraftAdoptionGate：无 reviewedBodySha256 绝不返回 passed
+    expect(
+      resolveCampaignDraftAdoptionGate({
+        status: "ready",
+        reviewedBodySha256: undefined,
+        finalConsistencyReviewed: true,
+        decisionGates: cleanGates,
+      }),
+    ).toBe("unassessed")
+    expect(
+      resolveCampaignDraftAdoptionGate({
+        status: "blocked",
+        decisionGates: buildDecisionGates(p0Findings, 1, false),
+        finalConsistencyReviewed: true,
+        manualReviewRequired: false,
+      }),
+    ).toBe("blocked")
+
+    expect(mocks.syncExternalDraftToSessionStatus).toHaveBeenCalledTimes(4)
+    expect(mocks.syncExternalDraftToSessionStatus).toHaveBeenNthCalledWith(1, {
+      projectPath: "/mock/project",
+      draftId: report.results[0].draftId,
+      draftPath: report.results[0].draftPath,
+      chapterName: "第1章",
+      chapterNumber: 1,
+      targetKey: "chapter:1",
+      sourceConversationId: "autonomous-campaign:chapter-1",
+    })
+
+    // batchAcceptCampaignDrafts 采纳第 1 章后同步将其 .qm-drafts 文件标记为 saved 并同步 session status；
+    // 若传入不存在的 draftId 亦非致命不影响正式章晋升
+    const acceptRes = await batchAcceptCampaignDrafts("/mock/project", [report.results[0]])
+    expect(acceptRes.acceptedCount).toBe(1)
+    const ch1AfterAccept = mocks.files.get(report.results[0].draftPath!)?.toString("utf8") ?? ""
+    expect(ch1AfterAccept).toContain("status: saved")
+    expect(mocks.markExternalDraftAcceptedInStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.markExternalDraftAcceptedInStatus).toHaveBeenCalledWith({
+      projectPath: "/mock/project",
+      draftId: report.results[0].draftId,
+      formalChapterPath: "/mock/project/wiki/chapters/chapter-001.md",
+      chapterNumber: 1,
+      chapterName: "第1章",
+      finalChapterContent: expect.stringContaining("第一章过审正文"),
+    })
+  })
+
+  it("SPEC-W2-02: 外部草稿同步与采纳态同步失败均非致命，不阻断草稿落盘或正式章晋升", async () => {
+    const cleanGates = buildDecisionGates([], 0)
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce({
+      finalContent: "非致命同步测试正文",
+      taskBrief: "b1",
+      draftContent: "d1",
+      reviewResults: [],
+      revised: false,
+      decisionGates: cleanGates,
+      finalConsistencyReviewed: true,
+      manualReviewRequired: false,
+      retryCount: 0,
+      partial: false,
+      partialReason: null,
+    })
+    mocks.syncExternalDraftToSessionStatus.mockRejectedValueOnce(new Error("status lock busy"))
+
+    const report = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 1,
+      llmConfig: mockLlmConfig,
+      cruiseMode: false,
+      buildChapterRequest: async () => "写第1章",
+    })
+
+    expect(report.results[0].draftId).toBeTruthy()
+    expect(report.results[0].draftPath).toBe(`/mock/project/.qm-drafts/${report.results[0].draftId}.md`)
+    expect(mocks.files.has(report.results[0].draftPath!)).toBe(true)
+    expect(mocks.syncExternalDraftToSessionStatus).toHaveBeenCalledTimes(1)
+
+    mocks.markExternalDraftAcceptedInStatus.mockRejectedValueOnce(new Error("accept status sync failed"))
+    const acceptRes = await batchAcceptCampaignDrafts("/mock/project", [report.results[0]])
+    expect(acceptRes.acceptedCount).toBe(1)
+    expect(acceptRes.chapterPaths).toEqual(["/mock/project/wiki/chapters/chapter-001.md"])
+    expect(mocks.commitAcceptedDeepChapterDraft).toHaveBeenCalledTimes(1)
+    expect(mocks.markExternalDraftAcceptedInStatus).toHaveBeenCalledTimes(1)
+    expect(mocks.files.get(report.results[0].draftPath!)?.toString("utf8")).toContain("status: saved")
+  })
+
+  it("拆文结构记忆独立通过 dismantlingStructureDirective 注入，不与前序连贯性承接互相覆盖，加载异常时非致命降级", async () => {
+    mocks.files.set(
+      "/mock/project/.niko-buddy/dismantling/library.json",
+      Buffer.from(
+        JSON.stringify({
+          version: 1,
+          selectedProjectId: "d1",
+          projects: [
+            {
+              id: "d1",
+              title: "拆文范本A",
+              createdAt: 1,
+              updatedAt: 1,
+              chapters: [],
+              analyses: [],
+              structureMemory: ["开篇三章抛悬念并完成首次反压"],
+              useInChat: true,
+            },
+          ],
+        }),
+        "utf8",
+      ),
+    )
+
+    const cleanGates = buildDecisionGates([], 0)
+    mocks.runDeepChapterGeneration
+      .mockResolvedValueOnce({
+        finalContent: "第一章承接源正文",
+        taskBrief: "b1",
+        draftContent: "d1",
+        reviewResults: [],
+        revised: false,
+        decisionGates: cleanGates,
+        finalConsistencyReviewed: true,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+      })
+      .mockResolvedValueOnce({
+        finalContent: "第二章正文",
+        taskBrief: "b2",
+        draftContent: "d2",
+        reviewResults: [],
+        revised: false,
+        decisionGates: cleanGates,
+        finalConsistencyReviewed: true,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+      })
+
+    await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 2,
+      llmConfig: mockLlmConfig,
+      cruiseMode: false,
+      buildChapterRequest: async (ch) => `写第${ch}章`,
+    })
+
+    const ch1Input = mocks.runDeepChapterGeneration.mock.calls[0]?.[0] as {
+      dismantlingStructureDirective?: string
+      dismantlingReferenceDirective?: string
+    }
+    expect(ch1Input.dismantlingStructureDirective).toContain("当前用户选择参考拆文作品：拆文范本A")
+    expect(ch1Input.dismantlingStructureDirective).toContain("开篇三章抛悬念并完成首次反压")
+    expect(ch1Input.dismantlingReferenceDirective).toBeUndefined()
+
+    const ch2Input = mocks.runDeepChapterGeneration.mock.calls[1]?.[0] as {
+      dismantlingStructureDirective?: string
+      dismantlingReferenceDirective?: string
+    }
+    expect(ch2Input.dismantlingStructureDirective).toContain("开篇三章抛悬念并完成首次反压")
+    expect(ch2Input.dismantlingReferenceDirective).toContain("【前序连贯性前情承接】")
+    expect(ch2Input.dismantlingReferenceDirective).toContain("第一章承接源正文")
+
+    dismantlingMocks.loadDismantlingLibraryOverride = async () => {
+      throw new Error("dismantling read boom")
+    }
+    try {
+      mocks.runDeepChapterGeneration.mockResolvedValueOnce({
+        finalContent: "第三章正文",
+        taskBrief: "b3",
+        draftContent: "d3",
+        reviewResults: [],
+        revised: false,
+        decisionGates: cleanGates,
+        finalConsistencyReviewed: true,
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+      })
+      const fallbackReport = await runAutonomousDraftCampaign({
+        projectPath: "/mock/project",
+        startChapter: 3,
+        chapterCount: 1,
+        llmConfig: mockLlmConfig,
+        cruiseMode: false,
+        buildChapterRequest: async () => "写第3章",
+      })
+      expect(fallbackReport.results[0].status).toBe("ready")
+      const ch3Input = mocks.runDeepChapterGeneration.mock.calls[2]?.[0] as {
+        dismantlingStructureDirective?: string
+      }
+      expect(ch3Input.dismantlingStructureDirective).toBeUndefined()
+    } finally {
+      dismantlingMocks.loadDismantlingLibraryOverride = null
+    }
   })
 })

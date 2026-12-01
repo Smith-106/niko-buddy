@@ -12,8 +12,18 @@ export interface AntiAiWarns {
   paragraphLengthDist: boolean
 }
 
+export interface DetectionOptions {
+  excludeSelfLayer?: "ai" | "human"
+}
+
 export interface DetectionResult {
-  nGramOverlap: { aiOverlap: number; humanOverlap: number }
+  nGramOverlap: {
+    aiOverlap: number
+    humanOverlap: number
+    aiRate: number
+    humanRate: number
+    ngrams: number
+  }
   sentenceEntropy: { normalized: number; entropy: number; count: number }
   punctuationFingerprint: { aiCosine: number; humanCosine: number; totalPunct: number }
   paragraphLengthDist: { cv: number; count: number }
@@ -21,9 +31,16 @@ export interface DetectionResult {
   warnCount: number
 }
 
+export declare function extractTextNGrams(text: string): string[]
+
 export declare function buildCorpusIndexes(
   humanSamples: { text: string }[],
   aiSamples: { text: string }[],
 ): CorpusIndexes
 
-export declare function runDetection(text: string, indexes: CorpusIndexes): DetectionResult
+export declare function runDetection(
+  text: string,
+  indexes: CorpusIndexes,
+  thresholds?: Record<string, unknown>,
+  options?: DetectionOptions,
+): DetectionResult

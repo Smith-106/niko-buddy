@@ -37,6 +37,7 @@ import { loadContinuityOverrides } from "./continuity-overrides-store"
 // (subplot-board), 不再额外包 try/catch — 复用 loader 内建降级守 fold_rebuildable。
 import { loadForeshadowingTracker } from "./foreshadowing-tracker"
 import { loadSubplotBoard } from "./subplot-board"
+import { runBookRulesMechanicalPreflight } from "./book-rules"
 import { loadCharacterStates } from "./character-state"
 import { loadCognitionState } from "./character-cognition"
 import { loadResourceLedger } from "./resource-ledger"
@@ -50,6 +51,7 @@ import { listSnapshots, loadSnapshot } from "./chapter-ingest"
 // 供内部 reviewChapter 复用，re-export 保对外 import 面（符号名与签名不变）。
 import { buildReviewPrompt, splitChapterForReview } from "./review-prompt-assembly"
 import { sliceChapterForReview } from "./chapter-window"
+import { resolvePromptOverrideTemplate } from "./prompt-overrides-store"
 export {
   CORR108_LEGACY_ANTI_AI_REVIEW_TYPES,
   CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES,
@@ -180,6 +182,18 @@ export interface ReviewChapterOptions extends NovelReviewCallbacks {
    * 时回退到内部自行跑 (向后兼容, 不破坏现有调用方)。additive-only。
    */
   injectedContinuityResults?: NovelReviewResult[]
+  /**
+   * 调用方已先行跑过 runBookRulesMechanicalPreflight 拿到的 `.novel/book-rules.json`
+   * P0 机械预检结果（避免 runFullReviewWithSixDim 并行预检重复读盘）。
+   */
+  injectedBookRulesResults?: NovelReviewResult[]
+  /**
+   * 调用方已先行跑过 runWorldConstraintMechanicalPreflight 拿到的世界约束
+   * P0 机械预检结果（避免重复检查，且 P0 error 可在 reviewChapter 内短路 LLM 审查）。
+   */
+  readonly injectedWorldConstraintResults?: NovelReviewResult[]
+  /** 可选：进程内运行期 LLM 请求归因 ID，透传至 RequestOverrides.traceRunId。 */
+  traceRunId?: string
 }
 
 // M10-2：prompt 纯组装块（维度常量/分段/canon 模态/buildReviewPrompt/题材激活段）
@@ -593,12 +607,42 @@ export async function reviewChapter(
   if (!novelMode) return []
 
   // W1-03 门控优先级守恒（Consistency P0 > Anti-AI P1 > Quality P2）：
-  // 先跑 P0 确定性连续性引擎 + 过程库三口诀机械预检（传入正文触发在场实体提取），
+  // 先跑 P0 确定性连续性引擎 + 书籍治理规则（BookRules）机械预检，
   // 再跑 P1 机械 slop 与角色行为模式检测；当 P0 存在 error 或 P1 slop 阻断时短路 LLM，
-  // 且始终以 [...continuityResults, ...slopBlocking, ...behaviorReview] 返回，
-  // 保证 P0 发现恒前置、绝不被 P1 短路遮蔽。
-  const continuityResults = options.injectedContinuityResults
-    ?? await runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: chapterContent })
+  // 且始终以 [...p0Results, ...slopBlocking, ...behaviorReview] 返回，
+  // 保证 P0 发现恒前置、绝不被 P1 短路遮蔽，且严格早于 !hasUsableLlm 返回。
+  // R2-W08：先解析当前书目角色名单（供同人 BookRules 与角色行为重复检测复用）。
+  let behaviorCharacterNames: readonly string[]
+  if (options.characterNames !== undefined) {
+    behaviorCharacterNames = options.characterNames
+  } else {
+    try {
+      const charStore = await loadCharacterStates(projectPath)
+      behaviorCharacterNames = (charStore.characters ?? [])
+        .map((c) => c.characterName)
+        .filter((name) => name.trim().length > 0)
+    } catch (err) {
+      logger.warn("Novel Review", `loadCharacterStates for behavior detection degraded: ${toErrorMessage(err)}`)
+      behaviorCharacterNames = []
+    }
+  }
+
+  const [continuityResults, bookRulesResults] = await Promise.all([
+    options.injectedContinuityResults !== undefined
+      ? Promise.resolve(options.injectedContinuityResults)
+      : runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: chapterContent }),
+    options.injectedBookRulesResults !== undefined
+      ? Promise.resolve(options.injectedBookRulesResults)
+      : runBookRulesMechanicalPreflight(projectPath, {
+          chapterText: chapterContent,
+          characterNames: behaviorCharacterNames,
+        }).then((res) => res.reviewResults),
+  ])
+  const p0Results: NovelReviewResult[] = [
+    ...continuityResults,
+    ...bookRulesResults,
+    ...(options.injectedWorldConstraintResults ?? []),
+  ]
 
   // A19 机械层零 LLM 前置门控: P1 slop + 角色行为模式检测
   // slop 与行为模式同属 Anti-AI(P1) — slop 归 slop_mechanical, 行为模式 raw type
@@ -616,23 +660,6 @@ export async function reviewChapter(
       }]
     : []
 
-  // P1: 角色行为模式检测 (角色-动作绑定, 零 LLM) — 规范维 behavioral_repetition (anti_ai)
-  // raw type 保留 character_behavior, 门归属由 resolveReviewGateKey 归一后取 GATE_MAPPING。
-  // R2-W08：传入当前书目角色名单（优先使用调用方透传，否则读 character-states.json，失败 warn 降级 []）。
-  let behaviorCharacterNames: readonly string[]
-  if (options.characterNames !== undefined) {
-    behaviorCharacterNames = options.characterNames
-  } else {
-    try {
-      const charStore = await loadCharacterStates(projectPath)
-      behaviorCharacterNames = (charStore.characters ?? [])
-        .map((c) => c.characterName)
-        .filter((name) => name.trim().length > 0)
-    } catch (err) {
-      logger.warn("Novel Review", `loadCharacterStates for behavior detection degraded: ${toErrorMessage(err)}`)
-      behaviorCharacterNames = []
-    }
-  }
   const actionHits = detectCharacterActions(chapterContent, behaviorCharacterNames)
   const actionText = characterActionsToText(actionHits)
   const behaviorReview: NovelReviewResult[] = actionText
@@ -646,10 +673,10 @@ export async function reviewChapter(
       }]
     : []
 
-  const hasContinuityError = continuityResults.some(r => r.severity === "error")
+  const hasContinuityError = p0Results.some(r => r.severity === "error")
   if (hasContinuityError || slopBlocking.length > 0) {
     // P0/P1 阻断均短路 LLM 审查，且 P0 发现恒前置
-    return [...continuityResults, ...slopBlocking, ...behaviorReview]
+    return [...p0Results, ...slopBlocking, ...behaviorReview]
   }
 
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store（向后兼容）
@@ -660,7 +687,7 @@ export async function reviewChapter(
     "canon_audit",
   )
   if (!hasUsableLlm(llmConfig)) {
-    return [...continuityResults, ...slopBlocking, ...behaviorReview]
+    return [...p0Results, ...slopBlocking, ...behaviorReview]
   }
 
   // 复用调用方已构建的 contextPack；没有才自行构建（R2-W09：补全 DI 透传）。
@@ -708,9 +735,14 @@ export async function reviewChapter(
     options.novelConfig?.reviewStageTimeoutMs ?? useWikiStore.getState().novelConfig.reviewStageTimeoutMs,
   )
 
-  const systemPrompt = `你是一个专业的小说审稿编辑。你的任务是检查章节内容是否存在连贯性问题。
+  const systemPrompt = await resolvePromptOverrideTemplate(
+    projectPath,
+    "reviewChapterSystem",
+    { langReminder },
+    () => `你是一个专业的小说审稿编辑。你的任务是检查章节内容是否存在连贯性问题。
 请在一次回复里先完成分阶段审查分析，再在最后只输出最终审查 JSON 数组，JSON 之外不要有多余内容。
-${langReminder}`
+${langReminder}`,
+  )
 
   // 章节超长时分段审查，合并所有段的审查结果
   const chunks = splitChapterForReview(chapterContent)
@@ -751,6 +783,7 @@ ${langReminder}`
         i,
         reviewStageTimeoutMs,
         buildPromptCacheKey({ projectPath, scope: "review_chapter", chapterNumber }),
+        options.traceRunId,
       )
 
       // ISS-20260711-001: parse now happens inside runReviewStage (with retry),
@@ -773,7 +806,7 @@ ${langReminder}`
     // 审查结果之前 — critical 已在上面短路返回, 这里只剩提醒级。合并后经
     // collectBlockingIssues 收集 (只有 severity:'error' 阻断, warning/info 可见)。
     if (chapterContent.trim() && chunks.join("") === chapterContent && chunkResults.every((chunk) => chunk.fullChunk)) options.onSemanticReviewCompleted?.()
-    return [...continuityResults, ...behaviorReview, ...chunkResults.flatMap((chunk) => chunk.findings)]
+    return [...p0Results, ...behaviorReview, ...chunkResults.flatMap((chunk) => chunk.findings)]
   } catch (err) {
     // F-16 (CWE-532): message-only; the full error is still propagated via
     // toError(err) for the caller, so the stderr log only needs the message.
@@ -850,6 +883,7 @@ async function runReviewStage(
   chunkIndex = 0,
   stageTimeoutMs: number = REVIEW_STAGE_TIMEOUT_DEFAULT_MS,
   promptCacheKey?: string,
+  traceRunId?: string,
 ): Promise<unknown[]> {
   publishReviewStageThinking(stageThinking, callbacks, stageTitle, "正在分析...")
   const messages: ChatMessage[] = [
@@ -922,6 +956,7 @@ async function runReviewStage(
         temperature: getNovelRoleTemperature("canon_audit"),
         reasoning: { mode: reasoningMode },
         ...(promptCacheKey ? { promptCacheKey } : {}),
+        ...(traceRunId ? { traceRunId } : {}),
       },
     )
     clearTimeout(timeoutId)
@@ -948,7 +983,7 @@ async function runReviewStage(
       })
       publishReviewStageThinking(stageThinking, callbacks, stageTitle, "网络波动，正在重试...")
       await new Promise(resolve => setTimeout(resolve, 2000))
-      return runReviewStage(llmConfig, systemPrompt, userPrompt, stageTitle, callbacks, stageThinking, signal, reasoningMode, retryCount + 1, chunkIndex, stageTimeoutMs, promptCacheKey)
+      return runReviewStage(llmConfig, systemPrompt, userPrompt, stageTitle, callbacks, stageThinking, signal, reasoningMode, retryCount + 1, chunkIndex, stageTimeoutMs, promptCacheKey, traceRunId)
     }
     throw err
   }

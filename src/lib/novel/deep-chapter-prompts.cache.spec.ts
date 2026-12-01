@@ -50,6 +50,96 @@ describe("deep chapter prompts share a stable cacheable prefix (stage 2)", () =>
     }
   })
 
+  it("stages with templateOverride still start with the identical outline+context prefix", () => {
+    const overriddenStages: Record<string, string> = {
+      brief: buildDeepChapterBriefPrompt(
+        outline,
+        contextPrompt,
+        "生成第3章",
+        3,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "自定义任务书模板：{{chapterTargetLine}} / {{userRequest}}",
+      ),
+      draft: buildDeepChapterDraftPrompt(
+        outline,
+        contextPrompt,
+        "写作任务书",
+        "生成第3章",
+        3,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "自定义正文模板：{{taskBrief}} / {{userRequest}}",
+      ),
+      revision: buildDeepChapterRevisionPrompt(
+        outline,
+        contextPrompt,
+        "写作任务书",
+        "初稿正文",
+        reviewResults,
+        "生成第3章",
+        3,
+        undefined,
+        undefined,
+        undefined,
+        "自定义修订模板：{{taskBrief}} / {{reviewIssues}} / {{draftContent}}",
+      ),
+      expansion: buildDeepChapterExpansionPrompt(
+        outline,
+        contextPrompt,
+        "写作任务书",
+        "过短正文",
+        "生成第3章",
+        3,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        "自定义扩写模板：{{lengthBoundary}} / {{currentContent}}",
+      ),
+      polish: buildDeepChapterFinalPolishPrompt(
+        outline,
+        contextPrompt,
+        "写作任务书",
+        "当前正文",
+        "生成第3章",
+        3,
+        undefined,
+        undefined,
+        undefined,
+        "悬疑",
+        undefined,
+        undefined,
+        "自定义润色模板：{{deAiRules}}{{genreFragment}} / {{currentContent}}",
+      ),
+    }
+
+    const overriddenList = Object.values(overriddenStages)
+    for (const [name, prompt] of Object.entries(overriddenStages)) {
+      expect(prompt.startsWith(stableBlock), `${name} 启用覆写后未保持稳定上下文前缀`).toBe(true)
+      const tail = prompt.slice(stableBlock.length)
+      expect(tail).toContain("自定义")
+    }
+    expect(overriddenStages.brief.slice(stableBlock.length)).toContain("目标章节：第3章")
+    expect(overriddenStages.draft.slice(stableBlock.length)).toContain("写作任务书")
+    expect(overriddenStages.revision.slice(stableBlock.length)).toContain("测试阻断问题")
+    expect(overriddenStages.revision.slice(stableBlock.length)).toContain("初稿正文")
+    expect(overriddenStages.expansion.slice(stableBlock.length)).toContain("过短正文")
+    expect(overriddenStages.polish.slice(stableBlock.length)).toContain("当前正文")
+
+    const sharedLens = overriddenList.slice(1).map((p) => commonPrefixLength(overriddenList[0], p))
+    expect(Math.min(...sharedLens)).toBeGreaterThanOrEqual(stableBlock.length)
+  })
+
   it("the byte-identical prefix shared across all stages covers the whole context block", () => {
     const sharedLens = stageList.slice(1).map((p) => commonPrefixLength(stageList[0], p))
     const minShared = Math.min(...sharedLens)

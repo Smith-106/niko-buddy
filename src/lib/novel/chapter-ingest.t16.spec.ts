@@ -783,6 +783,35 @@ describe("runCanonDualWriteHook（单点双写钩子）", () => {
     expect(deps.writeCanon).toHaveBeenCalled()
   })
 
+  it("Ch2+ 老项目无 status.json 时，双写晋升传 createIfMissing: true 自动初始化 canon_migration=dual（TASK-003）", async () => {
+    const writtenFiles = new Map<string, string>()
+    fsMocks.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
+      writtenFiles.set(String(path), String(content))
+    })
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      const p = String(path)
+      if (writtenFiles.has(p)) return writtenFiles.get(p)!
+      if (p.endsWith(".wiki-patch.json")) return JSON.stringify({ sharedWiki: true, entries: [] })
+      throw new Error("ENOENT: no such file or directory")
+    })
+
+    const ch2Snap: ChapterSnapshot = {
+      ...snapshotWithFacts(["林澈突破筑基期"]),
+      chapterNumber: 2,
+      chapterId: "chapter-2",
+    }
+    const deps = makeDeps()
+    const outcome = await runCanonDualWriteHookOutcome(deps, PROJECT, { chapter_status: "final" }, ch2Snap, 99_999)
+    expect(outcome.status).toBe("completed")
+
+    const statusRaw = writtenFiles.get("E:/Novel/.novel/status.json")
+    expect(statusRaw).toBeDefined()
+    const parsed = JSON.parse(statusRaw!) as { canon_migration?: string; status?: string; draft?: { draft_status?: string } }
+    expect(parsed.canon_migration).toBe("dual")
+    expect(parsed.status).toBe("completed")
+    expect(parsed.draft?.draft_status).toBe("pending")
+  })
+
   it("shadowWriteCanon 抛非 Error → String(err) 兜底，仍非致命不阻断", async () => {
     const deps = makeDeps({
       writeCanon: vi.fn(async () => ({ ok: false, error: "canon boom" })),
@@ -1084,5 +1113,23 @@ describe("ingestChapter — 提交点实源绑定与归一化消费者连接", (
     expect(result.snapshot).not.toBeNull()
     expect(result.canonOutcome).toEqual({ status: "skipped", reason: "no_facts" })
     expect(deps.writeCanon).not.toHaveBeenCalled()
+  })
+
+  it("W2-2: 提供 deps.upsertEntities 时同步章节角色等实体，且无事实时仍保持 skipped/no_facts", async () => {
+    mockChapterSource(chapterContent())
+    mockLlmJsonResponse(llmSnapshotJson({ characters: ["阿宁", "沈舟"], newCanonFacts: [], beliefFacts: [], hypothesisFacts: [] }))
+    const upsertEntities = vi.fn(async () => ({ ok: true, upserted: 2, maxRevision: 4 }))
+    const deps = makeDeps({ upsertEntities })
+
+    const result = await ingestChapter(PROJECT, CHAPTER_PATH, undefined, undefined, { canonDualWriteDeps: deps })
+    expect(result.snapshot).not.toBeNull()
+    expect(result.canonOutcome).toEqual({ status: "skipped", reason: "no_facts" })
+    expect(upsertEntities).toHaveBeenCalledWith(
+      PROJECT,
+      expect.arrayContaining([
+        expect.objectContaining({ id: "character:阿宁", type: "character", canonical_name: "阿宁" }),
+        expect.objectContaining({ id: "character:沈舟", type: "character", canonical_name: "沈舟" }),
+      ]),
+    )
   })
 })

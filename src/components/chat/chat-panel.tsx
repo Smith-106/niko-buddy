@@ -18,6 +18,13 @@ import { useChatStore, chatMessagesToLLM, type DisplayMessage } from "@/stores/c
 import { useWikiStore } from "@/stores/wiki-store"
 import { chapterMarkdownHasBody, resolveChapterLengthSpec, resolveChapterTitle, routeTask, detectLastGeneratedChapterNumber, findChapterFileByNumber, invalidateChapterCache, resolveTargetChapterNumberForChat, injectDeAiDirective, acceptDraftAndIngest, detectGoldenThreeChapterRequest, isChatEditRequest, detectGeneratedTargetChapterNumber, commitAcceptedDeepChapterDraft, rejectDeepChapterDraft, resolveInterruptedSessionResumeCheckpoint, loadNovelSessionStatus, subscribeStatusJson, buildManagedChapterDocument, readManagedChapterForWrite, getManagedDraftAdoptionGate, requireManagedDeepChapterDraft, rerunMainControlGates } from "@/lib/novel"
 import { formatMemoryIngest } from "@/lib/novel"
+import {
+  buildSessionContextSummary,
+  selectContextHistoryMessages,
+  isSessionSummaryFresh,
+  normalizeSessionContextSummary,
+  type SessionContextSummary,
+} from "@/lib/novel"
 import { streamChat, type ChatMessage as LLMMessage } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { activeRustStreamIds } from "@/lib/claude-cli-transport"
@@ -77,6 +84,62 @@ const sharedDeepChapterEnabledRef = { current: false }
 // ①-7 审计修复（已由 C2 去猴补替代）：活跃 Rust CLI stream id 改由 transport 第一方
 // 注册表 activeRustStreamIds() 维护（stream-start/end 广播 + 注册表快照）；UI 不再拦截
 // __TAURI_INTERNALS__，也不维护第二张影子表——强制停止直接消费 transport 注册表。
+
+const SESSION_SUMMARY_TRIGGER_MESSAGES = 14
+
+/**
+ * 为长对话（可用历史消息超过 14 条）生成或复用增量会话摘要，并合并进唯一的首条
+ * `system` 消息动态段中：绝不追加第二个 `system` 消息（兼容 Qwen3 Jinja 模板），
+ * 也不修改 `blocks[0]` 的 `cacheControl` 稳定前缀块；返回用于裁剪历史窗口的摘要文本。
+ */
+function applyLongSessionSummaryContext(params: {
+  conversationId: string
+  activeConvMessages: DisplayMessage[]
+  systemMessages: LLMMessage[]
+  summaryCache: Record<string, SessionContextSummary>
+}): string | undefined {
+  const { conversationId, activeConvMessages, systemMessages, summaryCache } = params
+  if (activeConvMessages.length <= SESSION_SUMMARY_TRIGGER_MESSAGES) {
+    return undefined
+  }
+  const olderMessages = activeConvMessages.slice(0, -2)
+  const dependencyFingerprint = olderMessages
+    .map((m) => `${m.id}:${m.content.length}`)
+    .join("|")
+  const cachedSummary = normalizeSessionContextSummary(summaryCache[conversationId])
+  let activeSummary: SessionContextSummary
+  if (cachedSummary && isSessionSummaryFresh(cachedSummary, dependencyFingerprint)) {
+    activeSummary = cachedSummary
+  } else {
+    activeSummary = buildSessionContextSummary({
+      messages: olderMessages,
+      dependencyFingerprint,
+    })
+    summaryCache[conversationId] = activeSummary
+  }
+  const summaryText = activeSummary.text.trim()
+  if (!summaryText) {
+    return undefined
+  }
+  const summarySection = `## 会话上下文摘要\n${summaryText}`
+  const headSystem = systemMessages[0]
+  if (!headSystem) {
+    systemMessages.push({ role: "system", content: summarySection })
+    return summaryText
+  }
+  if (typeof headSystem.content === "string") {
+    systemMessages[0] = {
+      ...headSystem,
+      content: `${headSystem.content}\n\n${summarySection}`,
+    }
+    return summaryText
+  }
+  systemMessages[0] = {
+    ...headSystem,
+    content: [...headSystem.content, { type: "text", text: `\n\n${summarySection}` }],
+  }
+  return summaryText
+}
 
 
 export function ChatPanel() {
@@ -146,6 +209,7 @@ export function ChatPanel() {
     pendingAction: "save" | "review" | "discard" | null
   } | null>(null)
   const chapterSaveInFlight = useRef(false)
+  const sessionSummariesRef = useRef<Record<string, SessionContextSummary>>({})
   // C4 覆盖守卫 + Soul 注入确认弹窗（chat-panel 拆分 T3：收敛至 use-chat-confirm-dialogs）。
   const {
     pendingSoulDialog, closeSoulDialog, requestSoulDialog,
@@ -662,6 +726,13 @@ export function ChatPanel() {
           .filter((m) => m.role === "user" || m.role === "assistant")
           .slice(-maxHistoryMessages)
 
+        const sessionSummaryText = applyLongSessionSummaryContext({
+          conversationId: capturedConvId,
+          activeConvMessages,
+          systemMessages,
+          summaryCache: sessionSummariesRef.current,
+        })
+
         // Prepend the language reminder onto the final user turn rather than
         // inserting a second {role:"system"} between history and the final
         // user message. vLLM / llama.cpp / Ollama drive their chat templates
@@ -670,7 +741,9 @@ export function ChatPanel() {
         // "System message must be at the beginning." (HTTP 400). OpenAI and
         // Anthropic are more lenient, but keeping a single system at the top
         // is the safest shape across every OpenAI-compatible backend.
-        const historyMessages = chatMessagesToLLM(activeConvMessages)
+        const historyMessages = chatMessagesToLLM(
+          selectContextHistoryMessages(activeConvMessages, sessionSummaryText),
+        )
         let llmMessages: LLMMessage[] = [...systemMessages, ...historyMessages]
         if (langReminder && historyMessages.length > 0) {
           const lastIdx = llmMessages.length - 1
@@ -981,6 +1054,7 @@ export function ChatPanel() {
   const abortConversationStream = useCallback((convId: string) => {
     sharedAbortControllersRef.current[convId]?.abort()
     delete sharedAbortControllersRef.current[convId]
+    delete sessionSummariesRef.current[convId]
   }, [])
 
   return (

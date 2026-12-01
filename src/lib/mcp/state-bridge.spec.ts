@@ -447,6 +447,41 @@ describe("handleStateRequest — 项目动作（P2）", () => {
     expect(res.error).toContain("role")
   })
 
+  it("character-upsert 成功时触发一次 onDraftWritten，失败或未打开项目时不触发", async () => {
+    const onDraftWritten = vi.fn()
+    const okRes = await handleStateRequest(
+      request({
+        op: "character-upsert",
+        params: { name: "甲", role: "protagonist", desire: "复仇", flaw: "多疑" },
+      }),
+      deps({ onDraftWritten }),
+    )
+    expect(okRes.ok).toBe(true)
+    expect(onDraftWritten).toHaveBeenCalledTimes(1)
+
+    const failRes = await handleStateRequest(
+      request({ op: "character-upsert", params: { name: "甲" } }),
+      deps({
+        onDraftWritten,
+        upsertCharacter: async () => {
+          throw new Error("角色写入失败")
+        },
+      }),
+    )
+    expect(failRes.ok).toBe(false)
+    expect(onDraftWritten).toHaveBeenCalledTimes(1)
+
+    const noProjRes = await handleStateRequest(
+      request({ op: "character-upsert", params: { name: "甲" } }),
+      deps({
+        onDraftWritten,
+        readProjectPath: () => "",
+      }),
+    )
+    expect(noProjRes.ok).toBe(false)
+    expect(onDraftWritten).toHaveBeenCalledTimes(1)
+  })
+
   it("draft-write 未打开项目时拒绝", async () => {
     const res = await handleStateRequest(
       request({ op: "draft-write", params: { chapterName: "第一章", content: "正文" } }),
@@ -554,6 +589,91 @@ describe("handleStateRequest — 项目", () => {
     )
     expect(res.ok).toBe(false)
     expect(res.error).toContain("status.json 损坏")
+  })
+
+  it("op=project-activate 触发异步激活回调并返回规范化 projectPath", async () => {
+    const activateProject = vi.fn(async (params: { path: string; name?: string; mode: string }) => ({
+      projectPath: params.path,
+      projectId: "proj-1",
+      name: params.name ?? "Demo",
+      mode: params.mode,
+    }))
+    const res = await handleStateRequest(
+      request({
+        op: "project-activate" as never,
+        path: "C:\\work\\demo",
+        params: { name: "Demo", mode: "switch" },
+      }),
+      deps({ activateProject } as never),
+    )
+    expect(res.ok).toBe(true)
+    expect(activateProject).toHaveBeenCalledWith({
+      path: "C:\\work\\demo",
+      name: "Demo",
+      mode: "switch",
+    })
+    expect((res.value as { projectPath: string; mode: string }).projectPath).toBe("C:\\work\\demo")
+    expect((res.value as { mode: string }).mode).toBe("switch")
+  })
+
+  it("op=project-activate 拒绝空路径、.. 越权、非法 mode 及异步激活异常", async () => {
+    const missingPath = await handleStateRequest(
+      request({ op: "project-activate" as never, params: { mode: "open" } }),
+      deps(),
+    )
+    expect(missingPath.ok).toBe(false)
+
+    const traversal = await handleStateRequest(
+      request({ op: "project-activate" as never, path: "C:/work/../escape" }),
+      deps(),
+    )
+    expect(traversal.ok).toBe(false)
+
+    const badMode = await handleStateRequest(
+      request({
+        op: "project-activate" as never,
+        path: "C:/work/demo",
+        params: { mode: "delete" },
+      }),
+      deps(),
+    )
+    expect(badMode.ok).toBe(false)
+
+    const failed = await handleStateRequest(
+      request({
+        op: "project-activate" as never,
+        path: "C:/work/demo",
+        params: { mode: "open" },
+      }),
+      deps({
+        activateProject: async () => {
+          throw new Error("hydrateProjectOnOpen failed")
+        },
+      } as never),
+    )
+    expect(failed.ok).toBe(false)
+    expect(failed.error).toContain("hydrateProjectOnOpen failed")
+  })
+
+  it("op=project-activate 支持经 params.path 透传 create 模式（供 Rust state_bridge 调用）", async () => {
+    const activateProject = vi.fn(async (params: { path: string; name?: string; mode: string }) => ({
+      projectPath: params.path,
+      name: params.name ?? "NewBook",
+      mode: params.mode,
+    }))
+    const res = await handleStateRequest(
+      request({
+        op: "project-activate" as never,
+        params: { path: "C:/trusted/NewBook", name: "NewBook", mode: "create" },
+      }),
+      deps({ activateProject } as never),
+    )
+    expect(res.ok).toBe(true)
+    expect(activateProject).toHaveBeenCalledWith({
+      path: "C:/trusted/NewBook",
+      name: "NewBook",
+      mode: "create",
+    })
   })
 })
 
@@ -1815,20 +1935,27 @@ describe("handleStateRequest — R2-B3（诚实草稿元数据 / context-prepare
     tauriInvoke.mockReset()
   })
 
-  it("summarizeDraftMetadata 诚实报告 adoptionGated，且无采纳门回执的 mcp:chapter.write 与 acp:* 草稿返回 gateStatus=unassessed 与 needsGateReview=false（零死锁）", async () => {
-    const acpUngatedDraft: ChapterDraft = {
-      id: "draft_acp_ungated",
-      chapterName: "第4章-风暴",
-      content: "通过 Antigravity ACP 面板保存的草稿正文",
-      createdAt: 1_700_000_400_000,
+  it("summarizeDraftMetadata fail-closed 判别 AI/外部草稿，仅显式 manual/user:* 无门控通过", async () => {
+    const manualDraft: ChapterDraft = {
+      id: "draft_manual",
+      chapterName: "第0章-随笔",
+      content: "作者手工草稿正文",
+      createdAt: 1_700_000_500_000,
       status: "draft",
-      sourceConversationId: "acp:sess-1",
+      sourceConversationId: "manual",
     }
-    // 零 API Key 可直接采纳：draftNeedsGateReview 恒为 false，不死锁 acceptChapterDraft
-    expect(draftNeedsGateReview(acpUngatedDraft)).toBe(false)
+    expect(draftNeedsGateReview(manualDraft)).toBe(false)
 
     const drafts: ChapterDraft[] = [
-      acpUngatedDraft,
+      manualDraft,
+      {
+        id: "draft_acp_ungated",
+        chapterName: "第4章-风暴",
+        content: "通过 Antigravity ACP 面板保存的草稿正文",
+        createdAt: 1_700_000_400_000,
+        status: "draft",
+        sourceConversationId: "acp:sess-1",
+      },
       {
         id: "draft_mcp_ungated",
         chapterName: "第1章-启程",
@@ -1864,25 +1991,32 @@ describe("handleStateRequest — R2-B3（诚实草稿元数据 / context-prepare
     expect(res.ok).toBe(true)
     const list = (res.value as { drafts: Array<Record<string, unknown>> }).drafts
     expect(list[0]).toMatchObject({
-      draftId: "draft_acp_ungated",
+      draftId: "draft_manual",
       adoptionGated: false,
-      gateStatus: "unassessed",
+      gateStatus: "passed",
       needsGateReview: false,
-      sourceConversationId: "acp:sess-1",
+      sourceConversationId: "manual",
     })
     expect(list[1]).toMatchObject({
-      draftId: "draft_mcp_ungated",
-      adoptionGated: false,
+      draftId: "draft_acp_ungated",
+      adoptionGated: true,
       gateStatus: "unassessed",
-      needsGateReview: false,
+      needsGateReview: true,
+      sourceConversationId: "acp:sess-1",
     })
     expect(list[2]).toMatchObject({
+      draftId: "draft_mcp_ungated",
+      adoptionGated: true,
+      gateStatus: "unassessed",
+      needsGateReview: true,
+    })
+    expect(list[3]).toMatchObject({
       draftId: "draft_mcp_partial",
       adoptionGated: true,
       gateStatus: "partial",
       needsGateReview: true,
     })
-    expect(list[3]).toMatchObject({
+    expect(list[4]).toMatchObject({
       draftId: "draft_deep_passed",
       adoptionGated: true,
       gateStatus: "passed",
@@ -2381,7 +2515,7 @@ describe("handleStateRequest — P1-B3（rules-get compact / gate-check-mechanic
 })
 
 describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数据 / prepareId+page 透传)", () => {
-  it("1) draft-list 与 draft-read 将 mcp:draft.patch 归为非门控外部写并透出 parentDraftId 与 revisionRound", async () => {
+  it("1) draft-list 与 draft-read 将 mcp:draft.patch 归为待门控派生草稿（unassessed + needsGateReview=true）并透出 parentDraftId 与 revisionRound", async () => {
     const patchDraft = {
       id: "draft_patch_2",
       chapterName: "第03章",
@@ -2400,9 +2534,9 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     expect(items).toHaveLength(1)
     expect(items[0]).toMatchObject({
       draftId: "draft_patch_2",
-      adoptionGated: false,
+      adoptionGated: true,
       gateStatus: "unassessed",
-      needsGateReview: false,
+      needsGateReview: true,
       parentDraftId: "draft_root_1",
       revisionRound: 2,
     })
@@ -2414,9 +2548,9 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     expect(readRes.ok).toBe(true)
     expect(readRes.value).toMatchObject({
       draftId: "draft_patch_2",
-      adoptionGated: false,
+      adoptionGated: true,
       gateStatus: "unassessed",
-      needsGateReview: false,
+      needsGateReview: true,
       parentDraftId: "draft_root_1",
       revisionRound: 2,
     })
@@ -2527,6 +2661,66 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     expect(rRes.error).toContain("DRAFT_SHA256_MISMATCH")
 
     expect(onDraftWritten).not.toHaveBeenCalled()
+  })
+
+  it("4b) draft-record-review 剥离 _trustedCallerProfile 后校验参数，并仅放行 reviewer/full-legacy 写入 canon_auditor 结论", async () => {
+    const seenParams: Array<Record<string, unknown>> = []
+    const mockBridge = deps({
+      draftRecordReview: async (_pp, p) => {
+        seenParams.push({ ...p })
+        return { draftId: "d1" }
+      },
+    })
+    const okRes = await handleStateRequest(
+      request({
+        op: "draft-record-review",
+        params: {
+          draftId: "d1",
+          _trustedCallerProfile: "reviewer",
+        },
+      }),
+      mockBridge,
+    )
+    expect(okRes.ok).toBe(true)
+    expect(seenParams[0]).toEqual({ draftId: "d1" })
+    expect("_trustedCallerProfile" in (seenParams[0] ?? {})).toBe(false)
+
+    // 不注入 draftRecordReview mock 时，走真实 runDraftRecordReview：writer-sub 伪装 canon_auditor 必被拒绝
+    const denyRes = await handleStateRequest(
+      request({
+        op: "draft-record-review",
+        params: {
+          draftId: "d1",
+          expectedSha256: "a".repeat(64),
+          gates: { consistency: "pass", anti_ai: "pass" },
+          reviewerRole: "canon_auditor",
+          _trustedCallerProfile: "writer-sub",
+        },
+      }),
+      deps({
+        listDrafts: async () => [{ id: "d1", chapterName: "第1章", content: "正文", createdAt: 1, status: "draft" }],
+      }),
+    )
+    expect(denyRes.ok).toBe(false)
+    expect(denyRes.error).toContain("REVIEWER_ROLE_FORBIDDEN")
+
+    // 即使省略 reviewerRole，writer-sub 走默认 runDraftRecordReview 仍必须被无条件拒绝
+    const denyNoRoleRes = await handleStateRequest(
+      request({
+        op: "draft-record-review",
+        params: {
+          draftId: "d1",
+          expectedSha256: "a".repeat(64),
+          gates: { consistency: "pass", anti_ai: "pass" },
+          _trustedCallerProfile: "writer-sub",
+        },
+      }),
+      deps({
+        listDrafts: async () => [{ id: "d1", chapterName: "第1章", content: "正文", createdAt: 1, status: "draft" }],
+      }),
+    )
+    expect(denyNoRoleRes.ok).toBe(false)
+    expect(denyNoRoleRes.error).toContain("REVIEWER_ROLE_FORBIDDEN")
   })
 
   it("5) context-prepare-start 同步校验 page 与 offset 互斥并透传 prepareId/page", async () => {
@@ -2712,6 +2906,38 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     ).toEqual([])
   })
 
+  it("7b) workflow-settle-arc op：未打开项目报错、转发 params 并触发 onDraftWritten", async () => {
+    const noProj = deps({ readProjectPath: () => "" })
+    const noProjRes = await handleStateRequest(
+      request({ op: "workflow-settle-arc", params: { chapterNumber: 10, arcReview: true } }),
+      noProj,
+    )
+    expect(noProjRes.ok).toBe(false)
+    expect(noProjRes.error).toContain("未打开项目")
+
+    const onDraftWritten = vi.fn()
+    const called: Array<{ pp: string; params: Record<string, unknown> }> = []
+    const res = await handleStateRequest(
+      request({
+        op: "workflow-settle-arc",
+        params: { chapterNumber: 10, volumeNumber: 1, arcReview: true },
+      }),
+      deps({
+        onDraftWritten,
+        workflowSettleArc: async (pp, params) => {
+          called.push({ pp, params })
+          return { settlementKey: "chapter:10" }
+        },
+      }),
+    )
+    expect(res.ok).toBe(true)
+    expect(res.value).toEqual({ settlementKey: "chapter:10" })
+    expect(called).toEqual([
+      { pp: "/proj", params: { chapterNumber: 10, volumeNumber: 1, arcReview: true } },
+    ])
+    expect(onDraftWritten).toHaveBeenCalledTimes(1)
+  })
+
   it("8) Wave 2 只读 op（skills-list / skills-get）：未打开项目报错、转发 DI 与默认零写盘执行且永不触发 onDraftWritten", async () => {
     const noProj = deps({ readProjectPath: () => "" })
     for (const op of ["skills-list", "skills-get"] as const) {
@@ -2853,5 +3079,97 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     expect(filteredSkills.some((s) => s.id === "skill:proj-style" && s.content === "短句快节奏。")).toBe(true)
     expect(filteredSkills.length).toBe(fullSkills.length)
     expect(tauriInvoke).not.toHaveBeenCalled()
+  })
+
+  it("9) Wave 3 沙箱推演只读 op（deduction-list / deduction-read）：未打开项目报错、转发 DI 与默认零写盘执行且永不触发 onDraftWritten", async () => {
+    const noProj = deps({ readProjectPath: () => "" })
+    for (const op of ["deduction-list", "deduction-read"] as const) {
+      const res = await handleStateRequest(
+        request({ op, params: op === "deduction-read" ? { relativePath: "frameworks/fw.md" } : {} }),
+        noProj,
+      )
+      expect(res.ok).toBe(false)
+      expect(res.error).toContain("项目")
+    }
+
+    const called: string[] = []
+    const onDraftWritten = vi.fn()
+    const injected = deps({
+      readProjectPath: () => "/proj",
+      onDraftWritten,
+      deductionList: async (pp, params) => {
+        called.push(`deduction-list:${pp}:${String(params.category ?? "all")}`)
+        return { items: [], total: 0 }
+      },
+      deductionRead: async (pp, params) => {
+        called.push(`deduction-read:${pp}:${String(params.relativePath)}`)
+        return { relativePath: params.relativePath, content: "ok" }
+      },
+    })
+
+    const rList = await handleStateRequest(
+      request({ op: "deduction-list", params: { category: "frameworks" } }),
+      injected,
+    )
+    const rRead = await handleStateRequest(
+      request({ op: "deduction-read", params: { relativePath: "frameworks/fw.md" } }),
+      injected,
+    )
+    expect(rList.ok).toBe(true)
+    expect(rRead.ok).toBe(true)
+    expect(called).toEqual([
+      "deduction-list:/proj:frameworks",
+      "deduction-read:/proj:frameworks/fw.md",
+    ])
+    expect(onDraftWritten).not.toHaveBeenCalled()
+
+    // 默认实现走沙箱化 listDirectory / readFileText（无任何写入、拦截越狱路径）
+    const defaultDeps = deps({
+      readProjectPath: () => "/proj",
+      onDraftWritten,
+      listDirectory: async (dir) => [
+        {
+          name: "frameworks",
+          path: `${dir}/frameworks`,
+          is_dir: true,
+          children: [
+            {
+              name: "fw-1.md",
+              path: `${dir}/frameworks/fw-1.md`,
+              is_dir: false,
+            },
+          ],
+        },
+      ],
+      readFileText: async (target) => {
+        if (target === "/proj/.niko-buddy/simulations/frameworks/fw-1.md") {
+          return "# 推演框架"
+        }
+        throw new Error(`ENOENT: ${target}`)
+      },
+    })
+
+    const defList = await handleStateRequest(
+      request({ op: "deduction-list", params: {} }),
+      defaultDeps,
+    )
+    expect(defList.ok).toBe(true)
+    expect((defList.value as { items: { relativePath: string }[] }).items[0]?.relativePath).toBe(
+      "frameworks/fw-1.md",
+    )
+
+    const defRead = await handleStateRequest(
+      request({ op: "deduction-read", params: { relativePath: "frameworks/fw-1.md" } }),
+      defaultDeps,
+    )
+    expect(defRead.ok).toBe(true)
+    expect((defRead.value as { content: string }).content).toBe("# 推演框架")
+
+    const blockedRead = await handleStateRequest(
+      request({ op: "deduction-read", params: { relativePath: "../secret.json" } }),
+      defaultDeps,
+    )
+    expect(blockedRead.ok).toBe(false)
+    expect(onDraftWritten).not.toHaveBeenCalled()
   })
 })

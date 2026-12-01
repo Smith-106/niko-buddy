@@ -127,6 +127,8 @@ describe("getWorkflowToolDescription", () => {
     { name: "load_context", expected: "加载小说上下文" },
     { name: "trim_context", expected: "整理上下文长度" },
     { name: "run_chapter_workflow", expected: "运行章节工作流" },
+    { name: "delegate_antigravity_subagent", params: { role: "reviewer" }, expected: "委派 Antigravity 子智能体（reviewer）" },
+    { name: "delegate_antigravity_subagent", expected: "委派 Antigravity 子智能体" },
     { name: "chapter_context", expected: "读取章节上下文" },
     { name: "chapter_previous_analysis", expected: "分析前情章节" },
     { name: "chapter_task_brief", expected: "生成写作任务书" },

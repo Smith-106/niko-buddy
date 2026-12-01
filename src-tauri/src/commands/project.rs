@@ -9,7 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::Local;
+use chrono::{Local, SecondsFormat, Utc};
 use tauri::AppHandle;
 use tauri_plugin_opener::OpenerExt;
 
@@ -44,9 +44,7 @@ pub async fn create_project(
 ) -> Result<WikiProject, String> {
     tauri::async_runtime::spawn_blocking(move || {
         run_guarded("create_project", || {
-            let project = create_project_impl(name, path)?;
-            allow_project_asset_scope(&app, Path::new(&project.path));
-            Ok(project)
+            create_project_with_optional_app(Some(&app), name, path)
         })
     })
     .await
@@ -254,6 +252,9 @@ pub fn create_project_impl(name: String, path: String) -> Result<WikiProject, St
     // .obsidian — compatibility layer for Obsidian users
     bootstrap_obsidian_config(&root)?;
 
+    // .novel/status.json — runtime single truth-source initialized on project creation
+    bootstrap_novel_status(&root)?;
+
     bind_gate_project_root(&root);
 
     Ok(WikiProject {
@@ -265,19 +266,32 @@ pub fn create_project_impl(name: String, path: String) -> Result<WikiProject, St
 
 // ── Implementation: open_project ────────────────────────────────────────────
 
-fn open_project_impl(app: &AppHandle, path: &str) -> Result<WikiProject, String> {
+pub(crate) fn assert_project_open_path_safe(root: &Path) -> Result<(), String> {
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(root, None)
+}
+
+fn assert_file_reveal_path_safe(file_path: &Path) -> Result<(), String> {
+    let active_root = crate::agent_gate::active_gate_project_root();
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(
+        file_path,
+        active_root.as_deref(),
+    )
+}
+
+/// 无 `AppHandle` 依赖的项目打开前置校验、目录迁移与确认门绑定，供 Tauri 命令与 MCP Server 共享。
+pub(crate) fn prepare_project_open(path: &str) -> Result<WikiProject, String> {
+    if path.trim().is_empty() {
+        return Err("项目路径不能为空".to_string());
+    }
+    if path.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err("项目路径不允许包含控制字符或 NUL".to_string());
+    }
     let root = Path::new(path);
 
+    assert_project_open_path_safe(root)?;
     validate_wiki_project_root(root)?;
     migrate_project_dirs(root)?;
     bind_gate_project_root(root);
-    allow_project_asset_scope(app, root);
-
-    // 架构-1：启动（或切换）status.json 独立监听。失败不阻断项目打开
-    // （仅日志降级）——事件监听是增强能力，不是打开项目的硬依赖。
-    if let Err(e) = crate::status_watcher::start_status_watcher(app, path) {
-        log::warn!("[status-watcher] start failed for '{}': {e}", path);
-    }
 
     let name = root
         .file_name()
@@ -291,10 +305,49 @@ fn open_project_impl(app: &AppHandle, path: &str) -> Result<WikiProject, String>
     })
 }
 
+/// 应用打开/创建项目后的 Tauri 运行时副作用（资产协议作用域白名单与 `status.json` 监听）。
+pub(crate) fn apply_project_runtime_hooks(app: &AppHandle, project_path: &str) {
+    allow_project_asset_scope(app, Path::new(project_path));
+
+    // 架构-1：启动（或切换）status.json 独立监听。失败不阻断项目打开
+    // （仅日志降级）——事件监听是增强能力，不是打开项目的硬依赖。
+    if let Err(e) = crate::status_watcher::start_status_watcher(app, project_path) {
+        log::warn!("[status-watcher] start failed for '{}': {e}", project_path);
+    }
+}
+
+pub(crate) fn open_project_with_optional_app(
+    app: Option<&AppHandle>,
+    path: &str,
+) -> Result<WikiProject, String> {
+    let project = prepare_project_open(path)?;
+    if let Some(app_handle) = app {
+        apply_project_runtime_hooks(app_handle, &project.path);
+    }
+    Ok(project)
+}
+
+pub(crate) fn create_project_with_optional_app(
+    app: Option<&AppHandle>,
+    name: String,
+    path: String,
+) -> Result<WikiProject, String> {
+    let project = create_project_impl(name, path)?;
+    if let Some(app_handle) = app {
+        apply_project_runtime_hooks(app_handle, &project.path);
+    }
+    Ok(project)
+}
+
+fn open_project_impl(app: &AppHandle, path: &str) -> Result<WikiProject, String> {
+    open_project_with_optional_app(Some(app), path)
+}
+
 // ── Implementation: open_project_folder ─────────────────────────────────────
 
 fn open_project_folder_impl(app: &AppHandle, path: &str) -> Result<(), String> {
     let root = Path::new(path);
+    assert_project_open_path_safe(root)?;
     validate_wiki_project_root(root)?;
 
     let canonical = root
@@ -322,6 +375,7 @@ fn open_project_folder_impl(app: &AppHandle, path: &str) -> Result<(), String> {
 fn open_file_location_impl(app: &AppHandle, path: &str) -> Result<(), String> {
     let resolved = resolve_project_storage_path(path)?;
     let file_path = Path::new(&resolved);
+    assert_file_reveal_path_safe(file_path)?;
     if !file_path.exists() {
         return Err(format!("文件不存在：'{}'", resolved));
     }
@@ -902,6 +956,62 @@ fn bootstrap_obsidian_config(root: &Path) -> Result<(), String> {
     write_project_file(root.join(".obsidian/core-plugins.json"), core_plugins_json)?;
 
     Ok(())
+}
+
+fn bootstrap_pending_gate() -> serde_json::Value {
+    serde_json::json!({
+        "status": "pending",
+        "verdict": "pending",
+        "findings": [],
+        "repair_suggestions": [],
+        "retry_count": 0
+    })
+}
+
+fn bootstrap_novel_status(root: &Path) -> Result<(), String> {
+    let status_path = root.join(".novel").join("status.json");
+    if status_path.exists() {
+        return Ok(());
+    }
+    let now_dt = Utc::now();
+    let now_iso = now_dt.to_rfc3339_opts(SecondsFormat::Millis, true);
+    let session_id = format!("ns-{}-bootstrap", now_dt.timestamp_millis());
+    let status = serde_json::json!({
+        "schema_version": "1",
+        "session_id": session_id,
+        "source": "deep_chapter_generation",
+        "created_at": now_iso,
+        "updated_at": now_iso,
+        "status": "completed",
+        "active_step_index": serde_json::Value::Null,
+        "current_task": {
+            "task_id": "tsk-project-bootstrap",
+            "conversation_id": "project-bootstrap",
+            "user_request": "project initialization",
+            "checkpoint_stage": "completed",
+            "status": "completed"
+        },
+        "draft": {
+            "draft_id": "",
+            "file_path": "",
+            "draft_status": "pending",
+            "content": "",
+            "review_results": [],
+            "created_at": now_iso,
+            "updated_at": now_iso
+        },
+        "decision_gates": {
+            "consistency": bootstrap_pending_gate(),
+            "anti_ai": bootstrap_pending_gate(),
+            "quality": bootstrap_pending_gate(),
+            "overall": "pending"
+        },
+        "evidence_refs": [],
+        "canon_migration": "dual"
+    });
+    let serialized = serde_json::to_string_pretty(&status)
+        .map_err(|e| format!("Failed to serialize initial .novel/status.json: {e}"))?;
+    write_project_file(status_path, &serialized)
 }
 
 // ── Markdown content generators ─────────────────────────────────────────────
@@ -1800,5 +1910,95 @@ mod migration_tests {
             #[cfg(windows)]
             let _ = fs::remove_dir(&link_ancestor);
         }
+    }
+
+    #[test]
+    fn create_project_impl_bootstraps_schema_valid_novel_status_json() {
+        let _serial = crate::agent_gate::gate_test_serial();
+        let parent = TempRoot::new("proj-status-bootstrap");
+        let target = parent.path().join("fresh-novel");
+
+        let project = create_project_impl(
+            "fresh-novel".to_string(),
+            target.to_string_lossy().into(),
+        )
+        .expect("create_project_impl should succeed");
+
+        let status_path = PathBuf::from(&project.path).join(".novel").join("status.json");
+        assert!(status_path.is_file(), ".novel/status.json must be created");
+        let raw = fs::read_to_string(&status_path).expect("read status.json");
+        let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
+
+        assert_eq!(parsed["schema_version"], "1");
+        assert_eq!(parsed["source"], "deep_chapter_generation");
+        assert_eq!(parsed["status"], "completed");
+        assert!(parsed["active_step_index"].is_null());
+        assert_eq!(parsed["current_task"]["task_id"], "tsk-project-bootstrap");
+        assert_eq!(parsed["current_task"]["status"], "completed");
+        assert_eq!(parsed["draft"]["draft_status"], "pending");
+        assert_eq!(parsed["canon_migration"], "dual");
+        assert!(
+            parsed.get("project_path").is_none(),
+            "status.json 严禁包含多余 project_path 字段"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn project_open_and_reveal_guards_reject_windows_junction() {
+        struct Cleanup {
+            junction: PathBuf,
+        }
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir(&self.junction);
+            }
+        }
+
+        let root = TempRoot::new("proj-junction-guard");
+        let outside = root.path().join("outside");
+        let linked_proj = root.path().join("linked_proj");
+        let safe_proj = root.path().join("safe_proj");
+        let reveal_junction = safe_proj.join("linked_sub");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(&safe_proj).unwrap();
+        fs::write(outside.join("schema.md"), "# outside").unwrap();
+        fs::write(outside.join("note.md"), "secret").unwrap();
+
+        let _c1 = Cleanup {
+            junction: linked_proj.clone(),
+        };
+        let _c2 = Cleanup {
+            junction: reveal_junction.clone(),
+        };
+
+        let st1 = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&linked_proj)
+            .arg(&outside)
+            .status()
+            .expect("mklink linked_proj");
+        assert!(st1.success());
+
+        let st2 = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&reveal_junction)
+            .arg(&outside)
+            .status()
+            .expect("mklink reveal_junction");
+        assert!(st2.success());
+
+        assert!(
+            assert_project_open_path_safe(&linked_proj).is_err(),
+            "project open guard must reject junction project root"
+        );
+        assert!(
+            assert_file_reveal_path_safe(&reveal_junction.join("note.md")).is_err(),
+            "file reveal guard must reject junction path segment"
+        );
+        assert!(
+            assert_project_open_path_safe(&safe_proj).is_ok(),
+            "clean project root must be allowed"
+        );
     }
 }

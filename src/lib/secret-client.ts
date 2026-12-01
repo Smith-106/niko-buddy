@@ -1,13 +1,14 @@
 /**
  * secret-client.ts — C-011 凭据链的前端接入（B3）。
  *
- * 定位：`src-tauri/src/commands/secret_store.rs` 四个 `secret_*` 命令的 TS 客户端。
+ * 定位：`src-tauri/src/commands/secret_store.rs` 三个 `secret_*` WebView IPC 命令
+ * （`secret_available` / `secret_put` / `secret_delete`）的 TS 客户端。
  * 本模块**只做**「输入 → IPC → credential_ref 回填」的管道，重新实现的安全判定为零：
  *
- *  - **值永不回读**：这里刻意**不提供** `secret_get` 封装——唯一 secret 值出口
- *    （Rust 命令）只允许传输层（`sync_target.rs` 的 `read_secret_sync`）在推送/拉取
- *    时即时消费；前端一旦有读取面，明文凭据就会流经 webview，攻击面凭空扩大。
- *    未提供 = 刻意设计，不是漏接线（见 `ipc-surface-contract.spec.ts` 白名单）。
+ *  - **值永不回读**：Rust 侧已彻底移除 `secret_get` WebView IPC 命令与注册面，
+ *    唯一 secret 值读取入口是 Rust crate 内部 `read_secret_sync`（仅限传输层
+ *    `sync_target.rs` 在推送/拉取时即时消费）；WebView 无任何读取面，明文凭据
+ *    绝不流经前端（见 `ipc-surface-contract.spec.ts` 反向契约断言）。
  *  - **值不落任何状态**：`secretPut` 的 secret 参数只作为调用实参，不缓存、不记录；
  *    返回值是 `credential_ref`（`nb:<domain>:<account>`），不包含 secret 值。
  *  - **可用性前置**：`secretAvailable()` 为 false 时调用方 MUST 关闭该传输目标
@@ -133,9 +134,9 @@ export async function secretDelete(domain: string, account: string): Promise<boo
 
 // ── G1：`nb:github` 域的写入 / 删除封装 ─────────────────────────────────────
 //
-// **刻意不提供 get**：与 `secret_get` 同一纪律（见模块头）——GitHub token 的唯一读取
-// 面是 Rust 传输层（`sync_target.rs` 的 `GitHubTarget::token` 即时消费）。前端一旦有
-// 读取面，明文 token 就会流经 webview，攻击面凭空扩大。
+// **不提供 get（与 Rust 侧同源移除 `secret_get` IPC）**：GitHub token 的唯一读取
+// 入口是 Rust crate 内部 `read_secret_sync`（`sync_target.rs` 的 `GitHubTarget::token`
+// 即时消费）。WebView 侧既无注册命令也无客户端封装，明文 token 绝不流经前端。
 
 /** 该引用是否属于 `nb:github:` 域（纯字符串判定，不做 I/O）。 */
 export function isGitHubCredentialRef(credentialRef: string): boolean {

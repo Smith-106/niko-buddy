@@ -20,7 +20,7 @@ import {
   recordRoleWallclock,
   sumStageBudgetsMin,
   type StageMeasurement,
-} from "./budget-counters"
+} from "@/test-helpers/eval/budget-counters"
 
 // ── 常量哨兵 ──
 

@@ -372,7 +372,6 @@ describe("真实仓库探针（口径回归闸）", () => {
     // ── 闸门自校验（防“空断言”假绿）：确实扫到了真实仓库文件，且关键文件在列 ──
     expect(nonSpec.length).toBeGreaterThan(200)
     expect(nonSpec).toContain("src/lib/llm/model-resolver.ts")
-    expect(nonSpec).toContain("src/lib/novel/premium-execution.ts")
     expect(nonSpec).toContain("src/lib/project-store.ts")
     expect(nonSpec.filter(isSpecPath)).toEqual([])
 
@@ -392,7 +391,6 @@ describe("真实仓库探针（口径回归闸）", () => {
       "src/lib/llm/model-resolver.ts", // 文件头注：字段已删、writer/reviser 映射为 null
       "src/lib/novel/deep-chapter-route-shell.ts", // 注释：writer/reviser 无独立字段
       "src/lib/novel/novel-model-test.ts", // 注释：writing 任务无独立字段
-      "src/lib/novel/premium-execution.ts", // 注释：resolveWriterModel 的回退理由
       "src/lib/project-store.ts", // DEC-R5=A 迁移日志：旧键名只作为字符串比对，不是字段
     ])
 

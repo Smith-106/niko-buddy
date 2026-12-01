@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
-> 生成时间：2026-11-29（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**148**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 生成时间：2026-12-01（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
+> 注册数：**157**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（148）
+## 注册命令（157）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -15,6 +15,7 @@
 | `antigravity_acp_cancel` | antigravity_acp | ✓ |
 | `antigravity_acp_connect` | antigravity_acp | ✓ |
 | `antigravity_acp_disconnect` | antigravity_acp | ✓ |
+| `antigravity_acp_load_session` | antigravity_acp | ✓ |
 | `antigravity_acp_new_session` | antigravity_acp | ✓ |
 | `antigravity_acp_prompt` | antigravity_acp | ✓ |
 | `antigravity_acp_respond_permission` | antigravity_acp | ✓ |
@@ -22,6 +23,8 @@
 | `antigravity_acp_status` | antigravity_acp | ✓ |
 | `antigravity_acp_switch_slot` | antigravity_acp | ✓ |
 | `antigravity_cli_detect` | antigravity_cli | ✓ |
+| `antigravity_subagent_cancel` | antigravity_subagent | ✓ |
+| `antigravity_subagent_run` | antigravity_subagent | ✓ |
 | `app_lock_set_passphrase` | app_lock::api | ✓ |
 | `app_lock_state` | app_lock::api | ✓ |
 | `app_lock_verify` | app_lock::api | ✓ |
@@ -40,6 +43,7 @@
 | `canon_save_divergence_trace` | canon::commands | ✓ |
 | `canon_search` | canon::commands | ✓ |
 | `canon_supersede_edges` | canon::commands | ✓ |
+| `canon_upsert_entities` | canon::commands | ✓ |
 | `canon_auto_backup` | canon::export | ✓ |
 | `canon_export_project` | canon::export | ✓ |
 | `canon_restore_project` | canon::export | ✓ |
@@ -101,11 +105,15 @@
 | `mcp_server_start` | mcp_server | ✓ |
 | `mcp_server_status` | mcp_server | ✓ |
 | `mcp_server_stop` | mcp_server | ✓ |
-| `mcp_server_token` | mcp_server | ✓ |
+| `mcp_server_token_status` | mcp_server | ✓ |
+| `mcp_server_write_antigravity_config` | mcp_server | ✓ |
 | `mcp_session_grant_auto` | mcp_server | ✓ |
 | `mcp_session_grant_full` | mcp_server | ✓ |
 | `mcp_session_revoke_auto` | mcp_server | ✓ |
 | `mcp_session_revoke_full` | mcp_server | ✓ |
+| `trusted_workspace_roots_add` | mcp_server | ✓ |
+| `trusted_workspace_roots_get` | mcp_server | ✓ |
+| `trusted_workspace_roots_remove` | mcp_server | ✓ |
 | `mcp_state_respond` | mcp_server::state_bridge | ✓ |
 | `mcp_stdio_kill` | mcp_stdio | ✓ |
 | `mcp_stdio_read` | mcp_stdio | ✓ |
@@ -120,7 +128,6 @@
 | `open_project_folder` | project | ✓ |
 | `secret_available` | secret_store | ✓ |
 | `secret_delete` | secret_store | ✓ |
-| `secret_get` | secret_store | ✓ |
 | `secret_put` | secret_store | ✓ |
 | `skill_bundle_export` | skill_bundle | ✓ |
 | `skill_bundle_export_declarative_skill_md` | skill_bundle | ✓ |
@@ -148,10 +155,12 @@
 | `vector_delete_page` | vectorstore | ✓ |
 | `vector_drop_legacy` | vectorstore | ✓ |
 | `vector_legacy_row_count` | vectorstore | ✓ |
+| `vector_reconcile_pages` | vectorstore | ✓ |
 | `vector_run_startup_reconcile` | vectorstore | ✓ |
 | `vector_search_chunks` | vectorstore | ✓ |
 | `vector_trigger_idle_compaction` | vectorstore | ✓ |
 | `vector_upsert_chunks` | vectorstore | ✓ |
+| `safe_fetch_web_page` | web_fetch | ✓ |
 | `writer_plugin_install_global` | writer_plugin | ✓ |
 | `writer_plugin_status` | writer_plugin | ✓ |
 | `writer_plugin_sync_project` | writer_plugin | ✓ |

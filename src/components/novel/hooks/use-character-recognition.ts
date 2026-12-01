@@ -52,7 +52,6 @@ export function useCharacterRecognition({
     setChapterSelectionData({
       ...chapterSelectionData,
       selectedChapterIds,
-      depth: "standard",
     })
 
     clearRecognition()

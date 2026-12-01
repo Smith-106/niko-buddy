@@ -46,6 +46,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { activateProjectLifecycle } from "@/lib/project-activation"
 import {
   CHINESE_NOVEL_DE_AI_RULES,
   DE_AI_CATEGORIES,
@@ -67,6 +68,7 @@ import {
   getDraftGateStatus,
   getGenreBaseline,
   hasPersistedDirectorState,
+  isExplicitManualSource,
   listChapterDrafts,
   listScopeFiles,
   loadDirectorPersisted,
@@ -76,6 +78,7 @@ import {
   parseOutlineMarkdownToModel,
   phaseGapHint,
   readDraftChapterNumber,
+  recordDraftAdoptionGate,
   resolveChapterLengthSpec,
   resolveEffectiveDeAiSkill,
   resolveEnabledWritingSkills,
@@ -102,6 +105,7 @@ import {
   getDefaultUserMemoryPath,
   type UserMemoryStore,
 } from "@/lib/user-memory"
+import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore, type NovelConfig } from "@/stores/wiki-store"
 
 import {
@@ -140,6 +144,7 @@ import {
   runDraftPatch,
   runDraftRecordReview,
   runWorkflowNext,
+  runWorkflowSettleArc,
 } from "./workflow-draft-tools"
 import {
   runAuditLongformHealth,
@@ -159,6 +164,11 @@ import {
   runSkillsGet,
   runSkillsList,
 } from "./skills-read-tools"
+import {
+  listSimulations,
+  readSimulation,
+  type DeductionReadDeps,
+} from "./deduction-read-tools"
 
 /** Rust → WebView 的请求事件名（与 Rust 侧 `state_bridge::REQUEST_EVENT` 必须一致）。 */
 export const STATE_REQUEST_EVENT = "mcp:state-request"
@@ -170,6 +180,7 @@ export type StateOp =
   | "schema"
   | "set"
   | "project"
+  | "project-activate"
   | "project-state"
   | "chapter-list"
   | "chapter-read"
@@ -210,6 +221,9 @@ export type StateOp =
   | "subplot-upsert"
   | "skills-list"
   | "skills-get"
+  | "deduction-list"
+  | "deduction-read"
+  | "workflow-settle-arc"
 
 export interface StateRequestPayload {
   id: string
@@ -373,6 +387,18 @@ export interface StateBridgeDeps {
   /** Wave 2 零 LLM 只读技能工具依赖注入点（缺省走默认实现）。 */
   skillsList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
   skillsGet?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  /** Wave 3 零 LLM 沙箱化推演只读工具依赖注入点（缺省走默认实现）。 */
+  listDirectory?: DeductionReadDeps["listDirectory"]
+  deductionList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  deductionRead?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  /** Wave 3 零 LLM 弧末/卷末结算写工具依赖注入点（缺省走默认实现）。 */
+  workflowSettleArc?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  /** Stage 1 项目创建/打开/切换后激活前端工作台状态（缺省走默认实现）。 */
+  activateProject?: (params: {
+    path: string
+    name?: string
+    mode: "create" | "open" | "switch"
+  }) => Promise<unknown>
 }
 
 const defaultDeps: StateBridgeDeps = {
@@ -450,6 +476,20 @@ function requireProjectPath(deps: StateBridgeDeps): string {
     throw new Error("未打开项目：请先在应用中打开一个项目")
   }
   return path
+}
+
+async function defaultActivateProject(params: {
+  path: string
+  name?: string
+  mode: "create" | "open" | "switch"
+}): Promise<{ projectPath: string; projectId: string; name: string; mode: "create" | "open" | "switch" }> {
+  return activateProjectLifecycle({
+    path: params.path,
+    name: params.name,
+    mode: params.mode,
+    emptyPathError: "op=project-activate 需要非空项目路径",
+    ownershipConflictVerb: "覆盖激活",
+  })
 }
 
 /**
@@ -555,19 +595,17 @@ function projectRoot(projectPath: string): string {
 /** 构造草稿元信息摘要（`draft-list` / `draft-read` 专用，严禁携带正文 `content`）。 */
 function summarizeDraftMetadata(projectPath: string, draft: ChapterDraft) {
   const isPartial = draft.partial === true || draft.adoptionGate?.status === "partial"
-  const adoptionGated = draft.adoptionGate !== undefined || isPartial
-  // 诚实元数据（零死锁）：无采纳门回执的非 partial 外部写入草稿（`mcp:chapter.write`、
-  // `mcp:draft.patch` 与 `acp:*`）如实汇报 `gateStatus: "unassessed"`，同时保持
-  // `needsGateReview: false` 与 `adoptionGated: false`，避免无 API Key 用户在采纳正式章时被锁死。
-  const isUngatedExternalWrite =
-    !isPartial
-    && draft.adoptionGate === undefined
-    && (
-      draft.sourceConversationId === "mcp:chapter.write"
-      || draft.sourceConversationId === "mcp:draft.patch"
-      || (typeof draft.sourceConversationId === "string" && draft.sourceConversationId.startsWith("acp:"))
-    )
-  const gateStatus = isUngatedExternalWrite ? "unassessed" : getDraftGateStatus(draft)
+  const isUngatedManual = draft.adoptionGate === undefined && isExplicitManualSource(draft.sourceConversationId)
+  const effectiveGate =
+    isPartial
+      ? { status: "partial" as const }
+      : draft.adoptionGate ?? (isUngatedManual ? undefined : { status: "unassessed" as const })
+  const adoptionGated = effectiveGate !== undefined || isPartial
+  const effectiveDraft =
+    effectiveGate === draft.adoptionGate
+      ? draft
+      : { ...draft, adoptionGate: effectiveGate }
+  const gateStatus = getDraftGateStatus(effectiveDraft)
   return {
     draftId: draft.id,
     chapterName: draft.chapterName,
@@ -578,7 +616,7 @@ function summarizeDraftMetadata(projectPath: string, draft: ChapterDraft) {
     partial: draft.partial === true,
     adoptionGated,
     gateStatus,
-    needsGateReview: draftNeedsGateReview(draft),
+    needsGateReview: draftNeedsGateReview(effectiveDraft),
     sourceConversationId: draft.sourceConversationId ?? null,
     sourceMessageId: draft.sourceMessageId ?? null,
     parentDraftId: draft.parentDraftId ?? null,
@@ -1284,6 +1322,52 @@ export async function handleStateRequest(
         return { ok: true, value: { projectPath } }
       }
 
+      case "project-activate": {
+        const params = payload.params ?? {}
+        const rawPath =
+          typeof payload.path === "string"
+            ? payload.path
+            : typeof params.path === "string"
+              ? params.path
+              : ""
+        const trimmedPath = rawPath.trim()
+        if (!trimmedPath) {
+          return { ok: false, error: "op=project-activate 需要非空 path" }
+        }
+        if (
+          trimmedPath.includes("\0") ||
+          /[\r\n]/.test(trimmedPath) ||
+          trimmedPath.split(/[\\/]/).includes("..")
+        ) {
+          return {
+            ok: false,
+            error: `op=project-activate 拒绝非法路径（禁止控制字符或 .. 越权）: ${trimmedPath}`,
+          }
+        }
+        const rawMode = params.mode ?? "open"
+        if (rawMode !== "create" && rawMode !== "open" && rawMode !== "switch") {
+          return {
+            ok: false,
+            error: `op=project-activate 不支持的 mode: ${String(rawMode)}（仅允许 create/open/switch）`,
+          }
+        }
+        let name: string | undefined
+        if (params.name !== undefined) {
+          if (typeof params.name !== "string" || params.name.trim() === "") {
+            return { ok: false, error: "op=project-activate 的 params.name 若提供则必须为非空字符串" }
+          }
+          name = params.name.trim()
+        }
+        const runner =
+          deps.activateProject ?? ((arg) => defaultActivateProject(arg))
+        const value = await runner({
+          path: trimmedPath,
+          ...(name !== undefined ? { name } : {}),
+          mode: rawMode,
+        })
+        return { ok: true, value }
+      }
+
       case "project-state": {
         const projectPath = requireProjectPath(deps)
         // status.json 尚未生成时 `loadNovelSessionStatus` 返回 null（既有降级语义）。
@@ -1379,6 +1463,7 @@ export async function handleStateRequest(
       case "character-upsert": {
         const projectPath = requireProjectPath(deps)
         const written = await deps.upsertCharacter(projectPath, payload.params ?? {})
+        deps.onDraftWritten?.()
         return { ok: true, value: written }
       }
 
@@ -1651,7 +1736,7 @@ export async function handleStateRequest(
             inspectJobs.set(jobId, { kind: "inspect", status: "done", startedAt, finishedAt: Date.now(), value })
           })
           .catch((err: unknown) => {
-            const error = err instanceof Error ? err.message : String(err)
+            const error = toErrorMessage(err)
             inspectJobs.set(jobId, { kind: "inspect", status: "failed", startedAt, finishedAt: Date.now(), error })
           })
         return { ok: true, value: { status: "running", jobId } }
@@ -1702,7 +1787,7 @@ export async function handleStateRequest(
             inspectJobs.set(jobId, { kind: "prepare", status: "done", startedAt, finishedAt: Date.now(), value })
           })
           .catch((err: unknown) => {
-            const error = err instanceof Error ? err.message : String(err)
+            const error = toErrorMessage(err)
             inspectJobs.set(jobId, { kind: "prepare", status: "failed", startedAt, finishedAt: Date.now(), error })
           })
         return { ok: true, value: { status: "running", jobId } }
@@ -1793,14 +1878,22 @@ export async function handleStateRequest(
 
       case "draft-record-review": {
         const projectPath = requireProjectPath(deps)
-        const params = payload.params ?? {}
+        const rawParams = payload.params ?? {}
+        const callerProfile =
+          typeof rawParams._trustedCallerProfile === "string"
+            ? rawParams._trustedCallerProfile
+            : undefined
+        const cleanParams: Record<string, unknown> = { ...rawParams }
+        delete cleanParams._trustedCallerProfile
         const runner =
           deps.draftRecordReview
           ?? ((pp: string, p: Record<string, unknown>) =>
             runDraftRecordReview(pp, p, {
               listDrafts: deps.listDrafts ?? defaultDeps.listDrafts!,
+              ...(callerProfile !== undefined ? { callerProfile } : {}),
+              recordAdoptionGate: recordDraftAdoptionGate,
             }))
-        const value = await runner(projectPath, params)
+        const value = await runner(projectPath, cleanParams)
         deps.onDraftWritten?.()
         return { ok: true, value }
       }
@@ -1922,6 +2015,34 @@ export async function handleStateRequest(
         return { ok: true, value }
       }
 
+      case "deduction-list": {
+        const projectPath = requireProjectPath(deps)
+        const params = payload.params ?? {}
+        const runner =
+          deps.deductionList
+          ?? ((pp: string, p: Record<string, unknown>) =>
+            listSimulations(pp, p, {
+              readFileText: deps.readFileText,
+              listDirectory: deps.listDirectory,
+            }))
+        const value = await runner(projectPath, params)
+        return { ok: true, value }
+      }
+
+      case "deduction-read": {
+        const projectPath = requireProjectPath(deps)
+        const params = payload.params ?? {}
+        const runner =
+          deps.deductionRead
+          ?? ((pp: string, p: Record<string, unknown>) =>
+            readSimulation(pp, p, {
+              readFileText: deps.readFileText,
+              listDirectory: deps.listDirectory,
+            }))
+        const value = await runner(projectPath, params)
+        return { ok: true, value }
+      }
+
       case "director-upsert-world": {
         const projectPath = requireProjectPath(deps)
         const params = payload.params ?? {}
@@ -1999,11 +2120,22 @@ export async function handleStateRequest(
         return { ok: true, value }
       }
 
+      case "workflow-settle-arc": {
+        const projectPath = requireProjectPath(deps)
+        const params = payload.params ?? {}
+        const runner =
+          deps.workflowSettleArc
+          ?? ((pp: string, p: Record<string, unknown>) => runWorkflowSettleArc(pp, p))
+        const value = await runner(projectPath, params)
+        deps.onDraftWritten?.()
+        return { ok: true, value }
+      }
+
       default:
         return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
     }
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error)
+    const message = toErrorMessage(error)
     return { ok: false, error: message }
   }
 }

@@ -92,6 +92,15 @@ pub struct CanonSupersedeResponse {
     pub max_revision: u64,
 }
 
+/// `canon_upsert_entities` 批量写入响应。
+#[derive(Debug, Clone, Serialize)]
+pub struct CanonUpsertEntitiesResponse {
+    /// 实际去重后写入/覆盖的实体条数。
+    pub upserted: usize,
+    /// 写后 revision（写入 > 0 时自增）。
+    pub max_revision: u64,
+}
+
 /// `canon_query_episodes` 读响应（DEBT-20260621-30b）。
 #[derive(Debug, Clone, Serialize)]
 pub struct CanonQueryEpisodesResponse {
@@ -404,6 +413,63 @@ pub async fn canon_save_divergence_trace_impl(
 pub async fn canon_load_divergence_trace_impl(project_id: String) -> Result<String, String> {
     let store = CanonStore::open(&project_id).await?;
     store.load_divergence_trace().await
+}
+
+/// 批量 upsert 实体（写路径，同步更新 `fts_text` 并自增 revision）。
+pub async fn canon_upsert_entities_impl(
+    state: &CanonCommandState,
+    project_id: String,
+    entities: Vec<CanonEntity>,
+) -> Result<CanonUpsertEntitiesResponse, String> {
+    for ent in &entities {
+        if ent.id.trim().is_empty() || ent.canonical_name.trim().is_empty() {
+            return Err(format!(
+                "invalid canon entity: id and canonical_name must be non-empty (got id={:?}, canonical_name={:?})",
+                ent.id, ent.canonical_name
+            ));
+        }
+    }
+
+    if entities.is_empty() {
+        let store = CanonStore::open(&project_id).await?;
+        if !state.is_loaded(&project_id) {
+            state.lazy_load_revision(&project_id, &store).await?;
+        }
+        return Ok(CanonUpsertEntitiesResponse {
+            upserted: 0,
+            max_revision: state.current_revision(&project_id),
+        });
+    }
+
+    let lock = state.write_lock(&project_id);
+    let _guard = lock.lock().await;
+
+    let store = CanonStore::open(&project_id).await?;
+    if !state.is_loaded(&project_id) {
+        state.lazy_load_revision(&project_id, &store).await?;
+    }
+    let next_revision = state.current_revision(&project_id).saturating_add(1);
+    let upserted = match store.upsert_entities(&entities).await {
+        Ok(n) => n,
+        Err(err) => {
+            state.invalidate_project(&project_id);
+            return Err(err);
+        }
+    };
+    if let Err(err) = store.save_revision(next_revision).await {
+        state.invalidate_project(&project_id);
+        return Err(err);
+    }
+    state.set_revision(&project_id, next_revision);
+    if upserted > 0 && state.record_writes_and_should_compact(&project_id, upserted as u64) {
+        if let Err(err) = store.compact_tables().await {
+            log::warn!("[canon] auto-compaction failed after upsert_entities: {err}");
+        }
+    }
+    Ok(CanonUpsertEntitiesResponse {
+        upserted,
+        max_revision: next_revision,
+    })
 }
 
 fn namespaced_recall_id(kind: &str, raw_id: &str) -> String {

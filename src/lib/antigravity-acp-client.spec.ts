@@ -15,6 +15,7 @@ import {
   MCP_TOOL_PROFILES,
   authenticateAntigravityAcp,
   cancelAntigravityAcpTurn,
+  cancelAntigravitySubagent,
   connectAntigravityAcp,
   createAntigravityAcpSession,
   disconnectAntigravityAcp,
@@ -25,9 +26,11 @@ import {
   isAcpRoleSlotId,
   isWriterPluginStatus,
   listenAntigravityAcpEvents,
+  loadAntigravityAcpSession,
   parseAcpConfigOptions,
   parseAcpSessionUpdate,
   respondAntigravityAcpPermission,
+  runAntigravitySubagent,
   sendAntigravityAcpPrompt,
   setAntigravityAcpConfigOption,
   switchAntigravityAcpSlot,
@@ -694,5 +697,189 @@ describe("antigravity-acp-client", () => {
       },
     ]
     expect(events).toHaveLength(3)
+  })
+
+  it("invokes antigravity_acp_load_session and optional per-slot lifecycle wrappers cleanly", async () => {
+    invokeMock.mockResolvedValue({
+      sessionId: "sess-resumed-1",
+      cwd: "C:\\books\\demo",
+      configOptions: [],
+      attachedLocalMcp: true,
+      rawResult: {},
+      slot: "architect",
+      localMcpProfile: "architect",
+    })
+
+    await loadAntigravityAcpSession("sess-resumed-1", "C:\\books\\demo", true, "architect", "architect")
+    expect(invokeMock).toHaveBeenNthCalledWith(1, "antigravity_acp_load_session", {
+      sessionId: "sess-resumed-1",
+      cwd: "C:\\books\\demo",
+      attachLocalMcp: true,
+      mcpProfile: "architect",
+      slot: "architect",
+    })
+
+    await loadAntigravityAcpSession("sess-resumed-2", "C:\\books\\demo")
+    expect(invokeMock).toHaveBeenNthCalledWith(2, "antigravity_acp_load_session", {
+      sessionId: "sess-resumed-2",
+      cwd: "C:\\books\\demo",
+      attachLocalMcp: false,
+    })
+
+    await connectAntigravityAcp({ cwd: "C:\\books\\demo", enableHttpMcp: true })
+    expect(invokeMock).toHaveBeenNthCalledWith(3, "antigravity_acp_connect", {
+      cwd: "C:\\books\\demo",
+      enableHttpMcp: true,
+    })
+
+    await connectAntigravityAcp({ cwd: "C:\\books\\demo", enableHttpMcp: false, slot: "reviewer" })
+    expect(invokeMock).toHaveBeenNthCalledWith(4, "antigravity_acp_connect", {
+      cwd: "C:\\books\\demo",
+      enableHttpMcp: false,
+      slot: "reviewer",
+    })
+
+    await authenticateAntigravityAcp("oauth-personal", "architect")
+    expect(invokeMock).toHaveBeenNthCalledWith(5, "antigravity_acp_authenticate", {
+      methodId: "oauth-personal",
+      slot: "architect",
+    })
+
+    await disconnectAntigravityAcp()
+    expect(invokeMock).toHaveBeenNthCalledWith(6, "antigravity_acp_disconnect")
+
+    await disconnectAntigravityAcp("reviewer")
+    expect(invokeMock).toHaveBeenNthCalledWith(7, "antigravity_acp_disconnect", {
+      slot: "reviewer",
+    })
+
+    const typedEvents: AcpEventPayload[] = [
+      {
+        kind: "disconnected",
+        reason: "eof",
+        slot: "architect",
+        resumableSessionId: "sess-arch-1",
+        cwd: "C:\\books\\demo",
+      },
+      {
+        kind: "local_mcp_stale",
+        slot: "writer",
+        sessionId: "sess-w-1",
+        reason: "token_rotated",
+        message: "Token rotated",
+      },
+    ]
+    expect(typedEvents).toHaveLength(2)
+  })
+
+  it("invokes antigravity_subagent_run with exact Rust parameter keys", async () => {
+    invokeMock.mockResolvedValueOnce({
+      ok: true,
+      role: "reviewer",
+      sandbox: true,
+      workspacePath: "/book",
+      binaryPath: "agy",
+      status: "SUCCESS",
+      conversationId: "conv-1",
+      response: "Looks consistent.",
+      error: null,
+      stderrSummary: null,
+      durationSeconds: 1.2,
+      numTurns: 1,
+      usage: null,
+      exitCode: 0,
+    })
+
+    const res = await runAntigravitySubagent({
+      task: "Audit continuity",
+      role: "reviewer",
+      workspacePath: "/book",
+      timeoutSecs: 90,
+    })
+    expect(res.ok).toBe(true)
+    expect(invokeMock).toHaveBeenCalledWith("antigravity_subagent_run", {
+      task: "Audit continuity",
+      role: "reviewer",
+      workspacePath: "/book",
+      contextExcerpt: null,
+      model: null,
+      effort: null,
+      sandbox: null,
+      timeoutSecs: 90,
+      runId: null,
+    })
+  })
+
+  it("invokes antigravity_subagent_cancel via cancelAntigravitySubagent and guards blank runId", async () => {
+    expect(await cancelAntigravitySubagent("   ")).toBe(false)
+    expect(invokeMock).not.toHaveBeenCalled()
+
+    invokeMock.mockResolvedValueOnce(true)
+    expect(await cancelAntigravitySubagent("run-sub-1")).toBe(true)
+    expect(invokeMock).toHaveBeenCalledWith("antigravity_subagent_cancel", {
+      runId: "run-sub-1",
+    })
+  })
+
+  it("rejects pre-aborted AbortSignal before IPC and cancels in-flight subagent on abort with listener cleanup", async () => {
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      runAntigravitySubagent({ task: "Pre-aborted", runId: "run-pre" }, { signal: preAborted.signal }),
+    ).rejects.toThrow("操作已取消")
+    expect(invokeMock).not.toHaveBeenCalled()
+
+    const inFlightController = new AbortController()
+    const removeListenerSpy = vi.spyOn(inFlightController.signal, "removeEventListener")
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "antigravity_subagent_run") {
+        return new Promise(() => {})
+      }
+      if (cmd === "antigravity_subagent_cancel") {
+        return Promise.resolve(true)
+      }
+      return Promise.resolve(null)
+    })
+
+    const pending = runAntigravitySubagent(
+      { task: "In-flight audit" },
+      { signal: inFlightController.signal },
+    )
+    const runCallPayload = invokeMock.mock.calls[0]?.[1] as { runId?: string }
+    expect(typeof runCallPayload?.runId).toBe("string")
+    expect((runCallPayload?.runId ?? "").length).toBeGreaterThan(0)
+
+    inFlightController.abort()
+    await expect(pending).rejects.toThrow("操作已取消")
+    expect(invokeMock).toHaveBeenCalledWith("antigravity_subagent_cancel", {
+      runId: runCallPayload.runId,
+    })
+    expect(removeListenerSpy).toHaveBeenCalledTimes(1)
+
+    invokeMock.mockReset()
+    const cleanController = new AbortController()
+    const cleanRemoveSpy = vi.spyOn(cleanController.signal, "removeEventListener")
+    invokeMock.mockResolvedValueOnce({
+      ok: true,
+      role: "reviewer",
+      sandbox: true,
+      workspacePath: "/book",
+      binaryPath: "agy",
+      status: "SUCCESS",
+      conversationId: null,
+      response: "done",
+      error: null,
+      stderrSummary: null,
+      durationSeconds: 0.5,
+      numTurns: 1,
+      usage: null,
+      exitCode: 0,
+    })
+    const completed = await runAntigravitySubagent(
+      { task: "Normal run", runId: "run-ok-1" },
+      { signal: cleanController.signal },
+    )
+    expect(completed.ok).toBe(true)
+    expect(cleanRemoveSpy).toHaveBeenCalledTimes(1)
   })
 })

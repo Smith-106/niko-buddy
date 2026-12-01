@@ -1,4 +1,4 @@
-import { createDirectory, fileExists, readFile, writeFile } from "@/commands/fs"
+import { createDirectory, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 
 export type DismantlingChapterStatus = "pending" | "running" | "done" | "failed"
@@ -71,8 +71,8 @@ export async function loadDismantlingLibrary(projectPath: string): Promise<Disma
 }
 
 export async function saveDismantlingLibrary(projectPath: string, library: DismantlingLibrary): Promise<void> {
-  await createDirectory(getDismantlingLibraryDir(projectPath)).catch(() => {})
-  await writeFile(getDismantlingLibraryPath(projectPath), JSON.stringify(normalizeDismantlingLibrary(library), null, 2))
+  await createDirectory(getDismantlingLibraryDir(projectPath))
+  await writeFileAtomic(getDismantlingLibraryPath(projectPath), JSON.stringify(normalizeDismantlingLibrary(library), null, 2))
 }
 
 export function normalizeDismantlingLibrary(input: Partial<DismantlingLibrary> | null | undefined): DismantlingLibrary {
@@ -391,4 +391,24 @@ export function buildDismantlingReferenceDirective(input: {
     "可参考的结构记忆：",
     ...input.structureMemory.map((item) => `- ${item}`),
   ].join("\n")
+}
+
+export const DISMANTLING_DIRECTIVE_MAX_CHARS = 2400
+
+export function buildEnabledDismantlingDirective(
+  library: DismantlingLibrary,
+  maxChars = DISMANTLING_DIRECTIVE_MAX_CHARS,
+): string {
+  if (maxChars <= 0) return ""
+  const sections = library.projects
+    .filter((project) => project.useInChat && project.structureMemory.length > 0)
+    .map((project) =>
+      buildDismantlingReferenceDirective({
+        title: project.title,
+        structureMemory: project.structureMemory,
+      }),
+    )
+  if (sections.length === 0) return ""
+  const joined = sections.join("\n\n")
+  return joined.length > maxChars ? joined.slice(0, maxChars) : joined
 }

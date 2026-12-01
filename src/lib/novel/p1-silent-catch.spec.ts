@@ -192,7 +192,10 @@ describe("ISS-20260709-025 PAT-IM2 静默 catch 诊断收敛（控制流不变�
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
     try {
       const targetPath = "/P/wiki/outlines/总大纲.md"
-      fsMocks.readFile.mockRejectedValueOnce(new Error("EACCES: cannot read outline"))
+      fsMocks.readFile.mockImplementation(async (p: string) => {
+        if (p === targetPath) throw new Error("EACCES: cannot read outline")
+        return ""
+      })
       fsMocks.writeFile.mockResolvedValue(undefined)
       fsMocks.createDirectory.mockResolvedValue(undefined)
 

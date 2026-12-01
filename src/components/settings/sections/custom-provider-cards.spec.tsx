@@ -94,8 +94,6 @@ const mocks = vi.hoisted(() => {
     recordModelOptions: vi.fn(),
     isTauri: vi.fn(() => false),
     invoke: vi.fn(),
-    testLlmConnection: vi.fn(async () => ({ ok: true, message: "conn-ok" })),
-    testLlmFunction: vi.fn(async () => ({ ok: false, message: "func-fail" })),
   }
 })
 
@@ -127,11 +125,6 @@ vi.mock("@/lib/platform", () => ({
 
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: mocks.invoke,
-}))
-
-vi.mock("@/lib/connection-tests", () => ({
-  testLlmConnection: mocks.testLlmConnection,
-  testLlmFunction: mocks.testLlmFunction,
 }))
 
 vi.mock("@/lib/settings-model-list", () => ({

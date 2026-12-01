@@ -1,7 +1,16 @@
 import type { Tool } from "../types"
 import { readFile, writeFileAtomic, fileExists } from "@/commands/fs"
+import {
+  hasUnsafeEncodedPathTokens,
+  isAbsolutePath,
+  isPathInside,
+  normalizeLexicalPath,
+  normalizePath,
+} from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { isLikelyChapterOutline, summarizeChapterOutlineQuality } from "@/lib/novel"
+
+const WINDOWS_RESERVED_DEVICE_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i
 
 function isJsonContent(text: string): boolean {
   const trimmed = text.trim()
@@ -77,10 +86,18 @@ export function buildOutlineNodeWriteContent(nodeTitle: string, nodeContent: str
   return `## ${nodeTitle}\n\n${trimmed}\n`
 }
 
-/** 补全缺失的 .md；已有其它扩展名时原样返回，交由校验拒绝。 */
+/** 补全缺失的 .md；已有其它扩展名或含非法编码/冒号/控制字符时原样返回，交由校验拒绝。 */
 export function normalizeOutlineWriteTarget(outlineName: string): string {
-  const normalized = outlineName.replace(/\\/g, "/").trim()
-  if (!normalized) return normalized
+  const trimmed = outlineName.trim()
+  if (
+    !trimmed ||
+    /[\x00-\x1f\x7f]/.test(trimmed) ||
+    hasUnsafeEncodedPathTokens(trimmed) ||
+    trimmed.includes(":")
+  ) {
+    return trimmed
+  }
+  const normalized = normalizePath(trimmed)
   const segments = normalized.split("/")
   const fileName = segments[segments.length - 1] ?? ""
   if (!fileName || fileName === "." || fileName === "..") return normalized
@@ -94,18 +111,53 @@ export function normalizeOutlineWriteTarget(outlineName: string): string {
 }
 
 export function validateOutlineWriteTarget(outlineName: string): string | null {
-  const normalized = outlineName.replace(/\\/g, "/").trim()
-  if (!normalized) return "大纲文件名称不能为空。"
-  if (normalized.startsWith("/") || /^[a-zA-Z]:\//.test(normalized)) {
+  const raw = outlineName.trim()
+  if (!raw) return "大纲文件名称不能为空。"
+  if (/[\x00-\x1f\x7f]/.test(raw) || hasUnsafeEncodedPathTokens(raw)) {
+    return "大纲文件名称包含非法控制字符或编码跳转序列。"
+  }
+  const normalized = normalizePath(raw)
+  if (isAbsolutePath(raw) || isAbsolutePath(normalized)) {
     return "大纲文件名称不能使用绝对路径。"
   }
-  if (normalized.split("/").some((part) => part === "..")) {
+  if (normalized.includes(":")) {
+    return "大纲文件名称不能包含冒号或扩展数据流。"
+  }
+  const segments = normalized.split("/")
+  if (segments.some((part) => part === "..")) {
     return "大纲文件名称不能包含上级目录。"
+  }
+  if (segments.some((part) => !part || part === ".")) {
+    return "大纲文件名称不能包含非法路径段。"
   }
   if (!normalized.toLowerCase().endsWith(".md")) {
     return "大纲文件名称必须是 Markdown 文件。"
   }
+  if (
+    segments.some((part) => {
+      if (part.endsWith(".")) return true
+      const stem = part.replace(/\.+$/, "").split(".")[0] ?? ""
+      return WINDOWS_RESERVED_DEVICE_RE.test(stem)
+    })
+  ) {
+    return "大纲文件名称包含系统保留名称，无法写入。"
+  }
+  const lexical = normalizeLexicalPath(normalized)
+  if (!lexical || lexical === "." || lexical.startsWith("..") || isAbsolutePath(lexical)) {
+    return "大纲文件名称不能包含非法路径段。"
+  }
   return null
+}
+
+function resolveOutlineWritePath(outlinesDir: string, outlineName: string): string | null {
+  if (validateOutlineWriteTarget(outlineName)) return null
+  const normalizedBase = normalizeLexicalPath(outlinesDir)
+  if (!normalizedBase) return null
+  const candidate = normalizeLexicalPath(`${normalizedBase}/${normalizePath(outlineName.trim())}`)
+  if (!candidate || candidate === normalizedBase || !isPathInside(candidate, normalizedBase)) {
+    return null
+  }
+  return candidate
 }
 
 function resolveOutlineWriteParams(params: Record<string, unknown>): {
@@ -156,7 +208,8 @@ export function createWriteOutlineNodeTool(outlinesDir: string): Tool {
     generatePreview: async (params) => {
       const { outlineName, nodeTitle, nodeContent, targetError } = resolveOutlineWriteParams(params)
       if (targetError) throw new Error(`无法写入大纲：${targetError}`)
-      const path = `${outlinesDir}/${outlineName}`
+      const path = resolveOutlineWritePath(outlinesDir, outlineName)
+      if (!path) throw new Error("无法写入大纲：大纲文件路径超出允许目录范围。")
       const newSection = buildOutlineNodeWriteContent(nodeTitle, nodeContent)
       try {
         if (await fileExists(path)) {
@@ -175,7 +228,8 @@ export function createWriteOutlineNodeTool(outlinesDir: string): Tool {
     execute: async (params) => {
       const { outlineName, nodeTitle, nodeContent, targetError } = resolveOutlineWriteParams(params)
       if (targetError) return `错误：${targetError}`
-      const path = `${outlinesDir}/${outlineName}`
+      const path = resolveOutlineWritePath(outlinesDir, outlineName)
+      if (!path) return "错误：大纲文件路径超出允许目录范围。"
       const content = buildOutlineNodeWriteContent(nodeTitle, nodeContent)
       try {
         if (await fileExists(path)) {

@@ -1,6 +1,7 @@
 import type { Tool } from "../types"
 import { buildContextPack, contextPackToPrompt } from "@/lib/novel"
-import type { ContextPack, TaskRouteResult } from "@/lib/novel"
+import type { BuildContextOptions, ContextPack, ContextPackToPromptOptions, TaskRouteResult } from "@/lib/novel"
+import type { NovelConfig } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
 
 export interface LoadContextToolOptions {
@@ -8,6 +9,12 @@ export interface LoadContextToolOptions {
   tokenBudget?: number
   /** 单分段字符软上限（默认 1600）。 */
   sectionCharBudget?: number
+  /** NEW-3：透传给 buildContextPack 的上下文选项（缺省时保持旧 3 参签名）。 */
+  buildContextOptions?: BuildContextOptions
+  /** NEW-3：透传给 contextPackToPrompt 的小说开关（缺省不附加字段）。 */
+  novelConfig?: Partial<Pick<NovelConfig, "temporalFactsEnabled" | "hardInjectEnabled">> & {
+    layeredRecall?: ContextPackToPromptOptions["layeredRecall"]
+  }
 }
 
 const DEFAULT_LOAD_CONTEXT_TOKEN_BUDGET = 6000
@@ -67,8 +74,22 @@ export function createLoadContextTool(
     parameters: {},
     execute: async () => {
       try {
-        const pack = await buildContextPack(projectPath, userMessage, taskRoute?.chapterNumber)
-        const rendered = contextPackToPrompt(pack, tokenBudget, { sectionCharBudget }).trim()
+        const pack = options?.buildContextOptions !== undefined
+          ? await buildContextPack(projectPath, userMessage, taskRoute?.chapterNumber, options.buildContextOptions)
+          : await buildContextPack(projectPath, userMessage, taskRoute?.chapterNumber)
+        const promptOptions: ContextPackToPromptOptions = {
+          sectionCharBudget,
+          ...(options?.novelConfig?.temporalFactsEnabled !== undefined
+            ? { temporalFactsEnabled: options.novelConfig.temporalFactsEnabled }
+            : {}),
+          ...(options?.novelConfig?.hardInjectEnabled !== undefined
+            ? { hardInjectEnabled: options.novelConfig.hardInjectEnabled }
+            : {}),
+          ...(options?.novelConfig?.layeredRecall !== undefined
+            ? { layeredRecall: options.novelConfig.layeredRecall }
+            : {}),
+        }
+        const rendered = contextPackToPrompt(pack, tokenBudget, promptOptions).trim()
         const nonEmptySources = listNonEmptySourceKeys(pack)
         const summary = nonEmptySources.length > 0
           ? `【上下文数据源摘要】已加载 ${nonEmptySources.length} 个非空数据源：${nonEmptySources.join("、")}`

@@ -3,17 +3,37 @@ import { useTranslation } from "react-i18next"
 import { Image, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useWikiStore } from "@/stores/wiki-store"
-import { buildCoverImageTask, runCoverImageGeneration, saveGenerationHistoryEntry } from "@/lib/novel"
-import type { CoverAspect, CoverImagePort, BookCoverMeta } from "@/lib/novel"
+import {
+  VISUAL_APPLIES_TO,
+  appendRunEventsToStore,
+  assertVisualAppliesTo,
+  buildCoverImageTask,
+  buildVisualLineage,
+  computePromptTemplateHash,
+  createFsRunEventLedgerStoreDeps,
+  runCoverImageGeneration,
+  saveGenerationHistoryEntry,
+  visualLineageEvents,
+  visualLineageEvidenceRefs,
+} from "@/lib/novel"
+import type {
+  BookCoverMeta,
+  CoverAspect,
+  CoverImagePort,
+  PromptArtifact,
+  RunEventLedgerStoreDeps,
+  VisualAssetLineage,
+} from "@/lib/novel"
 import { normalizePath } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /**
  * CoverGenerateCard — 封面生成卡（65 号共识 G2 挂载：形态轴 F5 消费侧）。
  *
  * 边界：`CoverImagePort` props 注入（生产适配器由调用方组装，零 llm-client）；
  * 幂等 skip——目标已存在直接报 skipped；M3 生产接线——生成成功记
- * `snapshot-cover` run（快照元数据不含正文）。
+ * `snapshot-cover` run（快照元数据不含正文），并校验视觉面提示词工件
+ * （assertVisualAppliesTo）与落账视觉血缘事件（visualLineageEvents）。
  */
 export interface CoverGenerateCardProps {
   port?: CoverImagePort
@@ -21,19 +41,44 @@ export interface CoverGenerateCardProps {
   aspect?: CoverAspect
   /** 封面 prompt 文本（由已接线的 cover-brief 产出）。 */
   promptOverride?: string
+  /** 视觉提示词工件（appliesTo 必须为 module:visual，由 assertVisualAppliesTo 校验）。 */
+  promptArtifact?: PromptArtifact
+  /** 提示词工件 ID（未传 promptArtifact 时生效；默认 cover-brief）。 */
+  promptArtifactId?: string
+  /** 提示词工件版本（未传 promptArtifact 时生效；默认 v1）。 */
+  promptArtifactVersion?: string
+  /** 来源条目血缘（未传或为空时回退 meta.keyImagery / 书名锚点）。 */
+  sourceEntryIds?: readonly string[]
+  /** 运行事件账本 deps（默认 Tauri fs；单测可注入内存 deps）。 */
+  ledgerDeps?: RunEventLedgerStoreDeps
+  /** 时间戳注入（零时钟测试）。 */
+  now?: () => Date
 }
 
-export function CoverGenerateCard({ port, meta, aspect = "portrait", promptOverride }: CoverGenerateCardProps) {
+export function CoverGenerateCard({
+  port,
+  meta,
+  aspect = "portrait",
+  promptOverride,
+  promptArtifact,
+  promptArtifactId,
+  promptArtifactVersion,
+  sourceEntryIds,
+  ledgerDeps,
+  now,
+}: CoverGenerateCardProps) {
   const { t } = useTranslation()
   const projectPath = useWikiStore((s) => s.project?.path)
   const [running, setRunning] = useState(false)
   const [notice, setNotice] = useState<string | null>(null)
+  const [lastLineage, setLastLineage] = useState<VisualAssetLineage | null>(null)
 
   const run = useCallback(async () => {
     /* v8 ignore next -- 台账 cover-generate-card.tsx L33：触发按钮同条件禁用（L68 `disabled={!port || !projectPath || !meta || running}`） */
     if (!port || !projectPath || !meta) return
     setRunning(true)
     setNotice(null)
+    setLastLineage(null)
     try {
       const task = buildCoverImageTask(meta, {
         subject: meta.protagonistBrief || meta.keyImagery.join("、") || meta.title,
@@ -44,15 +89,63 @@ export function CoverGenerateCard({ port, meta, aspect = "portrait", promptOverr
         constraints: ["无真实人脸特写"],
       }, aspect)
       if (promptOverride) task.prompt = promptOverride
+      const resolvedArtifact: PromptArtifact = promptArtifact ?? {
+        artifactId: promptArtifactId ?? "cover-brief",
+        version: promptArtifactVersion ?? "v1",
+        template: task.prompt,
+        vars: [],
+        appliesTo: VISUAL_APPLIES_TO,
+        contentHash: computePromptTemplateHash(task.prompt),
+        testRefs: [],
+      }
+      assertVisualAppliesTo(resolvedArtifact)
       const result = await runCoverImageGeneration(port, projectPath, task)
-      if (result.ok) {
-        // M3 生产接线：snapshot-cover run（Draft-first：产物已在 .novel/covers/ pending 区）
+      if (result.ok && result.reason !== "skipped") {
+        // M3 生产接线：snapshot-cover run（Draft-first：产物已在 .novel/covers/ pending 区）；幂等 skipped 不重复记历史
         await saveGenerationHistoryEntry(normalizePath(projectPath), {
           kind: "snapshot-cover",
           title: `cover-${task.fileName}`,
           results: [],
           snapshotMeta: { shape: "cover", artifactRef: `.novel/covers/${task.fileName}`, summary: result.message },
         })
+        if (result.reason === "generated") {
+          try {
+            const normalizedEntries: string[] = []
+            for (const raw of sourceEntryIds ?? meta.keyImagery) {
+              const trimmed = raw.trim().slice(0, 128)
+              if (trimmed.length > 0) normalizedEntries.push(trimmed)
+            }
+            const resolvedEntries =
+              normalizedEntries.length > 0
+                ? normalizedEntries
+                : [`cover-meta:${(meta.title.trim() || "untitled").slice(0, 110)}`]
+            const lineages = buildVisualLineage({
+              lineages: [
+                {
+                  assetId: task.fileName.slice(0, 128),
+                  promptArtifactId: resolvedArtifact.artifactId.slice(0, 128),
+                  promptArtifactVersion: resolvedArtifact.version.slice(0, 32),
+                  sourceEntryIds: resolvedEntries,
+                },
+              ],
+            })
+            const events = visualLineageEvents({
+              lineages,
+              ts: (now ? now() : new Date()).toISOString(),
+            })
+            await appendRunEventsToStore(
+              ledgerDeps ?? createFsRunEventLedgerStoreDeps(),
+              normalizePath(projectPath),
+              events,
+            )
+            setLastLineage(lineages[0])
+          } catch (ledgerErr) {
+            // 视觉血缘构造与落账均为非致命：封面产物与历史记录已落盘，仅记录告警不阻断交付
+            logger.warn("CoverGenerateCard", "visual lineage ledger append failed (non-fatal)", {
+              error: toErrorMessage(ledgerErr),
+            })
+          }
+        }
       }
       setNotice(`${result.reason ?? "done"}：${result.message ?? ""}`)
     } catch (err) {
@@ -60,11 +153,29 @@ export function CoverGenerateCard({ port, meta, aspect = "portrait", promptOverr
     } finally {
       setRunning(false)
     }
-  }, [port, projectPath, meta, aspect, promptOverride, t])
+  }, [
+    port,
+    projectPath,
+    meta,
+    aspect,
+    promptOverride,
+    promptArtifact,
+    promptArtifactId,
+    promptArtifactVersion,
+    sourceEntryIds,
+    ledgerDeps,
+    now,
+    t,
+  ])
 
   return (
     <div className="cover-generate-card space-y-2" data-testid="cover-generate-card">
       {notice && <p className="text-xs text-muted-foreground">{notice}</p>}
+      {lastLineage && (
+        <p className="text-xs text-muted-foreground" data-testid="cover-visual-lineage">
+          {visualLineageEvidenceRefs(lastLineage).join(" · ")}
+        </p>
+      )}
       {!port && <p className="text-xs text-warning-foreground">{t("novel.coverGen.noPort") ?? "未注入图像端口"}</p>}
       <Button size="sm" onClick={run} disabled={!port || !projectPath || !meta || running}>
         {running ? <Loader2 className="mr-1 h-3 w-3 animate-spin" /> : <Image className="mr-1 h-3 w-3" />}

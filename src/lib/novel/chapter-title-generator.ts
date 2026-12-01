@@ -22,6 +22,7 @@ export async function generateChapterTitle(
   chapterNumber: number,
   llmConfig: LlmConfig,
   signal?: AbortSignal,
+  traceRunId?: string,
 ): Promise<string> {
   // 截取内容的前 3000 字符用于标题生成，避免 token 浪费
   const contentPreview = content.length > 3000 ? content.slice(0, 3000) + "..." : content
@@ -64,6 +65,7 @@ ${contentPreview}
     {
       temperature: 0.7,
       max_tokens: 100,
+      ...(traceRunId ? { traceRunId } : {}),
     },
   )
 
@@ -110,6 +112,8 @@ export interface EnsureChapterTitleOptions {
   signal?: AbortSignal
   /** 测试注入；缺省走真实 `generateChapterTitle`。 */
   generateTitle?: typeof generateChapterTitle
+  /** 可选：运行期 LLM 请求归因 ID，仅在提供时作为第 5 参透传给 `generateTitle`。 */
+  traceRunId?: string
 }
 
 export interface EnsureChapterTitleResult {
@@ -154,7 +158,10 @@ export async function ensureChapterTitle(
 
   const generate = options.generateTitle ?? generateChapterTitle
   try {
-    const generated = (await generate(content, chapterNumber, options.llmConfig, options.signal)).trim()
+    const generatedRaw = options.traceRunId
+      ? await generate(content, chapterNumber, options.llmConfig, options.signal, options.traceRunId)
+      : await generate(content, chapterNumber, options.llmConfig, options.signal)
+    const generated = generatedRaw.trim()
     if (!generated) throw new Error("标题生成返回空串")
     return { content: withTitleHeading(content, generated), title: generated, source: "generated" }
   } catch (error) {

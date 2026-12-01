@@ -8,7 +8,7 @@ import {
   longestCommonPrefixLength,
   measurePrefixReuse,
   runCacheHitHarness,
-} from "./cache-hit-harness"
+} from "@/test-helpers/cache-hit-harness"
 import {
   MAX_LLM_REQUEST_CACHE_TRACES,
   buildLlmRequestPrefixDescriptor,
@@ -18,6 +18,7 @@ import {
   isLlmRequestCacheTrace,
   summarizeLlmCacheHits,
   summarizeLlmCacheHitsByProvider,
+  summarizeLlmSessionCacheTelemetry,
 } from "./llm-request-trace"
 import type { LlmConfig } from "@/stores/wiki-store"
 describe("llm-request-trace.ts smoke", () => {
@@ -411,5 +412,98 @@ describe("TASK-002: 隐式前缀描述器与 antigravity-cli 退场约束", () =
         status: "success",
       }),
     ).toBe(false)
+  })
+
+  it("summarizeLlmSessionCacheTelemetry 汇总命中/未命中/无usage请求与分 provider 遥测", () => {
+    const traces = [
+      buildLlmRequestCacheTrace({
+        config: { ...mkConfig("anthropic"), model: "claude-sonnet" },
+        startedAt: 100,
+        finishedAt: 200,
+        usage: { inputTokens: 1_000, outputTokens: 200, cachedInputTokens: 800, cacheWriteInputTokens: 150 },
+        status: "success",
+      }),
+      buildLlmRequestCacheTrace({
+        config: { ...mkConfig("openai"), model: "gpt-4o" },
+        startedAt: 300,
+        finishedAt: 400,
+        usage: { inputTokens: 500, outputTokens: 100, cachedInputTokens: 0 },
+        status: "success",
+      }),
+      buildLlmRequestCacheTrace({
+        config: { ...mkConfig("openai"), model: "gpt-4o" },
+        startedAt: 500,
+        finishedAt: 600,
+        status: "error",
+      }),
+    ]
+    const summary = summarizeLlmSessionCacheTelemetry(traces, "2026-11-30T00:00:00.000Z")
+    expect(summary).toMatchObject({
+      totalRequests: 3,
+      requests: 2,
+      hits: 1,
+      misses: 1,
+      hitRatePct: 50,
+      inputTokens: 1_500,
+      outputTokens: 300,
+      cachedInputTokens: 800,
+      cacheWriteTokens: 150,
+      savedTokens: 800,
+      totalTokens: 1_800,
+      recordedAt: "2026-11-30T00:00:00.000Z",
+    })
+    expect(summary.savedInputPct).toBeCloseTo((800 / 1_500) * 100, 6)
+    expect(summary.byProvider.anthropic?.hits).toBe(1)
+    expect(summary.byProvider.openai?.misses).toBe(1)
+
+    const empty = summarizeLlmSessionCacheTelemetry([], "2026-11-30T00:00:00.000Z")
+    expect(empty).toMatchObject({
+      totalRequests: 0,
+      requests: 0,
+      hits: 0,
+      misses: 0,
+      hitRatePct: 0,
+      inputTokens: 0,
+      outputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteTokens: 0,
+      savedTokens: 0,
+      savedInputPct: 0,
+      totalTokens: 0,
+      byProvider: {},
+      recordedAt: "2026-11-30T00:00:00.000Z",
+    })
+  })
+
+  it("traceRunId 在 build/copy/isLlmRequestCacheTrace 中保真往返，且不影响无限定收集器", () => {
+    const traced = buildLlmRequestCacheTrace({
+      config: mkConfig("openai"),
+      traceRunId: "run-w2-001",
+      startedAt: 100,
+      finishedAt: 200,
+      usage: { inputTokens: 100, outputTokens: 20, cachedInputTokens: 60 },
+      status: "success",
+    })
+    expect(traced.traceRunId).toBe("run-w2-001")
+    expect(isLlmRequestCacheTrace(traced)).toBe(true)
+    expect(copyLlmRequestCacheTrace(traced).traceRunId).toBe("run-w2-001")
+    expect(isLlmRequestCacheTrace({ ...traced, traceRunId: "" })).toBe(false)
+    expect(isLlmRequestCacheTrace({ ...traced, traceRunId: 123 })).toBe(false)
+
+    const unlimited = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
+    for (let i = 0; i < 40; i++) {
+      unlimited.record(
+        buildLlmRequestCacheTrace({
+          config: mkConfig("openai"),
+          traceRunId: "run-long",
+          startedAt: 1000 + i * 10,
+          finishedAt: 1005 + i * 10,
+          status: "success",
+        }),
+      )
+    }
+    const snap = unlimited.snapshot()
+    expect(snap.requests).toHaveLength(40)
+    expect(snap.omittedRequestCount).toBe(0)
   })
 })

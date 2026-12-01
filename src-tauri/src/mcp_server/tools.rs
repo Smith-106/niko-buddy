@@ -24,14 +24,16 @@ use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::{Component, Path, PathBuf};
 use std::pin::Pin;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use tauri::{AppHandle, Manager};
 
 use super::protocol::SERVER_VERSION;
 use super::registry::ToolError;
-use super::session::{SessionScope, ToolProfile};
+use super::session::{SessionRegistry, SessionScope, ToolProfile};
 use super::state_bridge::{self, StateBridgeState, StateQuery};
+use super::trusted_workspaces::TrustedWorkspacesStore;
 
 /// boxed future 别名（避免引入 async_trait）。
 pub type ToolFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
@@ -54,6 +56,12 @@ pub struct ToolContext {
     pub caller_scope: SessionScope,
     /// **本次请求**调用方冻结的工具曝光 Profile（`app.status` 如实回报它）。
     pub caller_profile: ToolProfile,
+    /// **本次请求**经校验的 MCP 会话 id（供会话级项目绑定一致性与切换使用）。
+    pub session_id: Option<String>,
+    /// MCP 会话注册表共享句柄（与请求局部 `session_id` 配合读取/刷新会话绑定）。
+    pub sessions: Option<Arc<SessionRegistry>>,
+    /// 受信任工作区根目录白名单存储（供 `project.{create,open,switch}` 校验路径边界）。
+    pub trusted_workspaces: Option<Arc<TrustedWorkspacesStore>>,
 }
 
 impl ToolContext {
@@ -66,10 +74,13 @@ impl ToolContext {
             port: 0,
             caller_scope: SessionScope::Read,
             caller_profile: ToolProfile::FullLegacy,
+            session_id: None,
+            sessions: None,
+            trusted_workspaces: None,
         }
     }
 
-    /// 派生一个**请求局部**的上下文：共享同一批运行时资源，只替换调用方 scope（沿用当前 profile）。
+    /// 派生一个**请求局部**的上下文：共享同一批运行时资源，只替换调用方 scope（沿用当前 profile 与会话上下文）。
     ///
     /// `AppHandle` 与 `StateBridgeState` 的克隆不复制状态（桥内部是 `Arc`，克隆
     /// 共享同一张待决表），因此这里只把「谁在调」这一条**请求事实**带进工具，
@@ -78,14 +89,46 @@ impl ToolContext {
         self.for_caller_with_profile(caller, self.caller_profile)
     }
 
-    /// 派生一个带指定 `SessionScope` 与 `ToolProfile` 的请求局部上下文。
+    /// 派生一个带指定 `SessionScope` 与 `ToolProfile` 的请求局部上下文（保留既有会话与工作区上下文）。
     pub fn for_caller_with_profile(&self, caller: SessionScope, profile: ToolProfile) -> Self {
+        self.for_caller_with_session(caller, profile, self.session_id.clone(), self.sessions.clone())
+    }
+
+    /// 派生一个带指定 `SessionScope`、`ToolProfile` 与请求级会话上下文的局部上下文。
+    pub fn for_caller_with_session(
+        &self,
+        caller: SessionScope,
+        profile: ToolProfile,
+        session_id: Option<String>,
+        sessions: Option<Arc<SessionRegistry>>,
+    ) -> Self {
+        self.for_caller_with_request_context(
+            caller,
+            profile,
+            session_id,
+            sessions,
+            self.trusted_workspaces.clone(),
+        )
+    }
+
+    /// 派生完整请求级局部上下文（含 `session_id`、`sessions` 与 `trusted_workspaces`）。
+    pub fn for_caller_with_request_context(
+        &self,
+        caller: SessionScope,
+        profile: ToolProfile,
+        session_id: Option<String>,
+        sessions: Option<Arc<SessionRegistry>>,
+        trusted_workspaces: Option<Arc<TrustedWorkspacesStore>>,
+    ) -> Self {
         Self {
             app: self.app.clone(),
             bridge: self.bridge.clone(),
             port: self.port,
             caller_scope: caller,
             caller_profile: profile,
+            session_id,
+            sessions,
+            trusted_workspaces,
         }
     }
 
@@ -95,22 +138,98 @@ impl ToolContext {
             .ok_or_else(|| ToolError::internal("状态桥不可用：应用句柄未就绪"))
     }
 
-    /// 经状态桥读 WebView 侧状态。
-    async fn bridge_query(&self, query: StateQuery) -> Result<Value, ToolError> {
+    pub(super) fn ensure_app_ready(&self) -> Result<(), ToolError> {
+        self.app().map(|_| ())
+    }
+
+    pub(super) fn clone_app(&self) -> Option<AppHandle> {
+        self.app.clone()
+    }
+
+    pub(super) fn session_id(&self) -> Option<&str> {
+        self.session_id.as_deref()
+    }
+
+    pub(super) fn sessions(&self) -> Option<&Arc<SessionRegistry>> {
+        self.sessions.as_ref()
+    }
+
+    pub(super) fn trusted_workspaces(&self) -> Option<&Arc<TrustedWorkspacesStore>> {
+        self.trusted_workspaces.as_ref()
+    }
+
+    async fn ensure_bound_session_not_drifted_with<F, Fut>(&self, fetch_project: F) -> Result<(), ToolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Value, ToolError>>,
+    {
+        let (Some(sid), Some(sessions)) = (&self.session_id, &self.sessions) else {
+            return Ok(());
+        };
+        if sessions.bound_project_of(sid).is_some() {
+            let _ = self.project_path_with(fetch_project).await?;
+        }
+        Ok(())
+    }
+
+    /// 经状态桥读 WebView 侧状态（若当前会话已绑定项目，则先校验跨会话项目未漂移）。
+    pub(super) async fn bridge_query(&self, query: StateQuery) -> Result<Value, ToolError> {
         let app = self.app()?;
+        if !matches!(
+            query.op.as_str(),
+            "schema" | "list" | "get" | "set" | "project" | "project-activate" | "pipeline-status"
+        ) {
+            self.ensure_bound_session_not_drifted_with(|| async {
+                state_bridge::request(app, &self.bridge, StateQuery::new("project"))
+                    .await
+                    .map_err(ToolError::internal)
+            })
+            .await?;
+        }
         state_bridge::request(app, &self.bridge, query)
             .await
             .map_err(ToolError::internal)
     }
 
-    /// 取当前项目路径（状态桥 `project` op）。
+    /// 取当前项目路径（状态桥 `project` op），并校验或初始化会话级项目绑定以阻断跨会话漂移。
     async fn project_path(&self) -> Result<String, ToolError> {
-        let value = self.bridge_query(StateQuery::new("project")).await?;
-        value
+        let app = self.app()?;
+        self.project_path_with(|| async {
+            state_bridge::request(app, &self.bridge, StateQuery::new("project"))
+                .await
+                .map_err(ToolError::internal)
+        })
+        .await
+    }
+
+    async fn project_path_with<F, Fut>(&self, fetch_project: F) -> Result<String, ToolError>
+    where
+        F: FnOnce() -> Fut,
+        Fut: std::future::Future<Output = Result<Value, ToolError>>,
+    {
+        let value = fetch_project().await?;
+        let active_path = value
             .get("projectPath")
             .and_then(|v| v.as_str())
             .map(|s| s.to_string())
-            .ok_or_else(|| ToolError::internal("状态桥未返回 projectPath"))
+            .ok_or_else(|| ToolError::internal("状态桥未返回 projectPath"))?;
+
+        if active_path.trim().is_empty() {
+            return Err(ToolError::internal("当前未打开项目"));
+        }
+
+        if let (Some(sid), Some(sessions)) = (&self.session_id, &self.sessions) {
+            if let Some((bound, _gen)) = sessions.bind_project_if_unbound(sid, &active_path) {
+                if !super::trusted_workspaces::paths_refer_to_same_project(&bound, &active_path) {
+                    return Err(ToolError::permission(format!(
+                        "会话项目绑定漂移（SESSION_PROJECT_MISMATCH）：当前会话已绑定项目 '{}'，但应用当前激活项目为 '{}'。请调用 project.switch 显式切换项目，或使用绑定对应项目的新会话。",
+                        bound, active_path
+                    )));
+                }
+            }
+        }
+
+        Ok(active_path)
     }
 }
 
@@ -3625,6 +3744,308 @@ fn optional_positive_int(args: &Value, tool: &str, field: &str) -> Result<Option
     }
 }
 
+const DEDUCTION_CATEGORIES: [&str; 6] = [
+    "all",
+    "frameworks",
+    "results",
+    "bindings",
+    "interviews",
+    "exports",
+];
+const DEDUCTION_MAX_QUERY_CHARS: usize = 200;
+const DEDUCTION_LIST_MAX_OFFSET: u64 = 100_000;
+const DEDUCTION_LIST_MAX_LIMIT: u64 = 200;
+const DEDUCTION_READ_MAX_OFFSET: u64 = 10_000_000;
+const DEDUCTION_READ_MAX_LIMIT: u64 = 50_000;
+const DEDUCTION_MAX_REL_PATH_CHARS: usize = 320;
+
+fn has_unsafe_encoded_path_tokens(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    for i in 0..bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let h1 = bytes[i + 1];
+            let h2 = bytes[i + 2];
+            if let (Some(d1), Some(d2)) = ((h1 as char).to_digit(16), (h2 as char).to_digit(16)) {
+                let decoded = ((d1 << 4) | d2) as u8;
+                if decoded < 0x20
+                    || decoded == 0x7f
+                    || matches!(decoded, b'.' | b'/' | b'\\' | b'%')
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn is_windows_reserved_segment(seg: &str) -> bool {
+    let stem = seg.split('.').next().unwrap_or(seg).to_ascii_lowercase();
+    matches!(
+        stem.as_str(),
+        "con"
+            | "prn"
+            | "aux"
+            | "nul"
+            | "com1"
+            | "com2"
+            | "com3"
+            | "com4"
+            | "com5"
+            | "com6"
+            | "com7"
+            | "com8"
+            | "com9"
+            | "lpt1"
+            | "lpt2"
+            | "lpt3"
+            | "lpt4"
+            | "lpt5"
+            | "lpt6"
+            | "lpt7"
+            | "lpt8"
+            | "lpt9"
+    )
+}
+
+fn validate_safe_simulation_relative_path<'a>(
+    raw: &'a str,
+    tool: &str,
+    field: &str,
+) -> Result<&'a str, ToolError> {
+    if raw.trim().is_empty() {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 不能为空"
+        )));
+    }
+    if raw.trim() != raw {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 首尾不得包含空白字符"
+        )));
+    }
+    if raw.chars().count() > DEDUCTION_MAX_REL_PATH_CHARS {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 长度不得超过 {DEDUCTION_MAX_REL_PATH_CHARS} 字符"
+        )));
+    }
+    if raw.chars().any(|c| c.is_control()) {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 不得包含控制字符"
+        )));
+    }
+    if has_unsafe_encoded_path_tokens(raw) {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 不得包含危险 URL 编码路径字符"
+        )));
+    }
+    if raw.contains('\\') || raw.contains(':') || raw.starts_with('/') || raw.starts_with('~') {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 必须是 `.niko-buddy/simulations/` 内的相对正斜杠路径"
+        )));
+    }
+
+    let mut last_seg = "";
+    for seg in raw.split('/') {
+        if seg.is_empty()
+            || seg == "."
+            || seg == ".."
+            || seg.starts_with('.')
+            || is_windows_reserved_segment(seg)
+        {
+            return Err(ToolError::invalid_params(format!(
+                "{tool}: `{field}` 包含非法路径段 `{seg}`"
+            )));
+        }
+        last_seg = seg;
+    }
+
+    let lower = last_seg.to_ascii_lowercase();
+    let valid_ext = (lower.ends_with(".md") && last_seg.len() > 3)
+        || (lower.ends_with(".json") && last_seg.len() > 5);
+    if !valid_ext {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: `{field}` 仅允许 `.md` 或 `.json` 白名单文件"
+        )));
+    }
+
+    Ok(raw)
+}
+
+fn build_deduction_list_query(args: &Value) -> Result<StateQuery, ToolError> {
+    let tool = "deduction.list";
+    let normalized = Value::Object(normalize_strict_object_args(
+        args,
+        tool,
+        &["category", "query", "offset", "limit"],
+        &[],
+    )?);
+    let mut params = serde_json::Map::new();
+    if let Some(category) =
+        optional_enum_str(&normalized, tool, "category", &DEDUCTION_CATEGORIES)?
+    {
+        params.insert("category".into(), json!(category));
+    }
+    if let Some(v) = normalized.get("query") {
+        let raw = v.as_str().ok_or_else(|| {
+            ToolError::invalid_params(format!("{tool}: `query` 必须是 string"))
+        })?;
+        let valid = validate_single_line_str(raw, tool, "query", 1, DEDUCTION_MAX_QUERY_CHARS)?;
+        params.insert("query".into(), json!(valid.trim()));
+    }
+    if let Some(offset) =
+        optional_int_in_range(&normalized, tool, "offset", 0, DEDUCTION_LIST_MAX_OFFSET)?
+    {
+        params.insert("offset".into(), json!(offset));
+    }
+    if let Some(limit) =
+        optional_int_in_range(&normalized, tool, "limit", 1, DEDUCTION_LIST_MAX_LIMIT)?
+    {
+        params.insert("limit".into(), json!(limit));
+    }
+    Ok(StateQuery::new("deduction-list").with_params(Value::Object(params)))
+}
+
+fn build_deduction_read_query(args: &Value) -> Result<StateQuery, ToolError> {
+    let tool = "deduction.read";
+    let normalized = Value::Object(normalize_strict_object_args(
+        args,
+        tool,
+        &["relativePath", "offset", "limit"],
+        &["relativePath"],
+    )?);
+    let rel_raw = require_str(&normalized, tool, "relativePath")?;
+    let rel = validate_safe_simulation_relative_path(rel_raw, tool, "relativePath")?;
+    let mut params = serde_json::Map::new();
+    params.insert("relativePath".into(), json!(rel));
+    if let Some(offset) =
+        optional_int_in_range(&normalized, tool, "offset", 0, DEDUCTION_READ_MAX_OFFSET)?
+    {
+        params.insert("offset".into(), json!(offset));
+    }
+    if let Some(limit) =
+        optional_int_in_range(&normalized, tool, "limit", 1, DEDUCTION_READ_MAX_LIMIT)?
+    {
+        params.insert("limit".into(), json!(limit));
+    }
+    Ok(StateQuery::new("deduction-read").with_params(Value::Object(params)))
+}
+
+/// `deduction.list` —— 零 LLM、严格沙箱化只读列举 `.niko-buddy/simulations/` 推演产物。
+pub struct DeductionListTool;
+
+impl super::registry::McpTool for DeductionListTool {
+    fn name(&self) -> &'static str {
+        "deduction.list"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM read-only listing of story simulation artifacts strictly inside <projectRoot>/.niko-buddy/simulations/ (frameworks, results, bindings, interviews, exports). Safely returns an empty list if absent and never writes to disk."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "category": {
+                    "type": "string",
+                    "enum": DEDUCTION_CATEGORIES,
+                    "description": "Optional category filter: all, frameworks, results, bindings, interviews, exports"
+                },
+                "query": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": DEDUCTION_MAX_QUERY_CHARS,
+                    "description": "Optional single-line substring filter matched against relativePath and filename"
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": DEDUCTION_LIST_MAX_OFFSET,
+                    "description": "0-based pagination offset (default 0)"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": DEDUCTION_LIST_MAX_LIMIT,
+                    "description": "Maximum entries per page (1..=200, default 50)"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> super::session::SessionScope {
+        super::session::SessionScope::Read
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let query = build_deduction_list_query(args)?;
+            ctx.bridge_query(query).await
+        })
+    }
+}
+
+/// `deduction.read` —— 零 LLM、严格 SEC-4 沙箱只读单个白名单（`.md` / `.json`）推演产物。
+pub struct DeductionReadTool;
+
+impl super::registry::McpTool for DeductionReadTool {
+    fn name(&self) -> &'static str {
+        "deduction.read"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM read-only reader for a single allowlisted (.md/.json) story simulation file strictly inside <projectRoot>/.niko-buddy/simulations/. Enforces SEC-4 path sandboxing, rejects traversal/symlinks, and supports character window slicing."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "relativePath": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": DEDUCTION_MAX_REL_PATH_CHARS,
+                    "description": "Relative forward-slash path inside .niko-buddy/simulations/ ending in .md or .json (e.g. frameworks/fw-1.md)"
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": DEDUCTION_READ_MAX_OFFSET,
+                    "description": "0-based character offset (default 0)"
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": DEDUCTION_READ_MAX_LIMIT,
+                    "description": "Maximum characters to return (1..=50000, default 20000)"
+                }
+            },
+            "required": ["relativePath"],
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> super::session::SessionScope {
+        super::session::SessionScope::Read
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let query = build_deduction_read_query(args)?;
+            ctx.bridge_query(query).await
+        })
+    }
+}
+
 /// `pipeline.run_chapter` —— 起一章深章生成，**立刻**返回 taskId。
 ///
 /// 不等待结果：深章管线跑几分钟，同步等必然撞上状态桥 15s 超时，超时后前端还在跑
@@ -4400,6 +4821,20 @@ fn build_draft_record_review_query(args: &Value) -> Result<StateQuery, ToolError
     Ok(StateQuery::new("draft-record-review").with_params(params))
 }
 
+fn build_draft_record_review_bridge_query(
+    ctx: &ToolContext,
+    args: &Value,
+) -> Result<StateQuery, ToolError> {
+    let mut query = build_draft_record_review_query(args)?;
+    if let Some(obj) = query.params.as_mut().and_then(Value::as_object_mut) {
+        obj.insert(
+            "_trustedCallerProfile".to_string(),
+            json!(ctx.caller_profile.as_str()),
+        );
+    }
+    Ok(query)
+}
+
 /// `draft.record_review` —— 记录草稿审校结论并在门控通过时最多提升 `pending -> ready`（绝不接受/入库）。
 pub struct DraftRecordReviewTool;
 
@@ -4491,7 +4926,15 @@ impl super::registry::McpTool for DraftRecordReviewTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
-            let query = build_draft_record_review_query(args)?;
+            if !matches!(
+                ctx.caller_profile,
+                ToolProfile::Reviewer | ToolProfile::FullLegacy
+            ) {
+                return Err(ToolError::permission(
+                    "REVIEWER_ROLE_FORBIDDEN: draft.record_review requires reviewer or full-legacy profile",
+                ));
+            }
+            let query = build_draft_record_review_bridge_query(ctx, args)?;
             ctx.bridge_query(query).await
         })
     }
@@ -6060,6 +6503,226 @@ impl super::registry::McpTool for SubplotUpsertTool {
     }
 }
 
+fn validate_optional_non_empty_text(
+    args: &Value,
+    tool: &str,
+    field: &str,
+    max_chars: usize,
+    single_line: bool,
+) -> Result<Option<String>, ToolError> {
+    match validate_optional_text_allow_empty(args, tool, field, max_chars, single_line)? {
+        None => Ok(None),
+        Some(text) => {
+            if text.is_empty() {
+                return Err(ToolError::invalid_params(format!(
+                    "{tool}: `{field}` 不能为空白字符串"
+                )));
+            }
+            Ok(Some(text))
+        }
+    }
+}
+
+fn build_workflow_settle_arc_query(args: &Value) -> Result<StateQuery, ToolError> {
+    let tool = "workflow.settle_arc";
+    let normalized = Value::Object(normalize_strict_object_args(
+        args,
+        tool,
+        &[
+            "chapterNumber",
+            "volumeNumber",
+            "arcLabel",
+            "arcReview",
+            "arcReviewNotes",
+            "arcSummary",
+            "arcSummaryCompleted",
+            "volumeSummary",
+            "volumeSummaryCompleted",
+            "bookCompleted",
+        ],
+        &[],
+    )?);
+
+    let mut params = serde_json::Map::new();
+
+    if let Some(ch) = optional_int_in_range(
+        &normalized,
+        tool,
+        "chapterNumber",
+        1,
+        PLANNING_MAX_CHAPTER_NUM,
+    )? {
+        params.insert("chapterNumber".to_string(), json!(ch));
+    }
+    if let Some(vol) = optional_int_in_range(
+        &normalized,
+        tool,
+        "volumeNumber",
+        1,
+        PLANNING_MAX_VOLUME_NUM,
+    )? {
+        params.insert("volumeNumber".to_string(), json!(vol));
+    }
+    if let Some(label) = validate_optional_non_empty_text(&normalized, tool, "arcLabel", 200, true)?
+    {
+        params.insert("arcLabel".to_string(), json!(label));
+    }
+
+    let arc_review = optional_bool(&normalized, tool, "arcReview")?;
+    let arc_review_notes =
+        validate_optional_non_empty_text(&normalized, tool, "arcReviewNotes", 8_000, false)?;
+    if arc_review == Some(false) && arc_review_notes.is_some() {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: arcReview=false 与 arcReviewNotes 不可同时传入"
+        )));
+    }
+    if let Some(v) = arc_review {
+        params.insert("arcReview".to_string(), json!(v));
+    }
+    if let Some(v) = arc_review_notes {
+        params.insert("arcReviewNotes".to_string(), json!(v));
+    }
+
+    let arc_summary =
+        validate_optional_non_empty_text(&normalized, tool, "arcSummary", 20_000, false)?;
+    let arc_summary_completed = optional_bool(&normalized, tool, "arcSummaryCompleted")?;
+    if arc_summary_completed == Some(false) && arc_summary.is_some() {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: arcSummaryCompleted=false 与 arcSummary 不可同时传入"
+        )));
+    }
+    if let Some(v) = arc_summary {
+        params.insert("arcSummary".to_string(), json!(v));
+    }
+    if let Some(v) = arc_summary_completed {
+        params.insert("arcSummaryCompleted".to_string(), json!(v));
+    }
+
+    let volume_summary =
+        validate_optional_non_empty_text(&normalized, tool, "volumeSummary", 20_000, false)?;
+    let volume_summary_completed = optional_bool(&normalized, tool, "volumeSummaryCompleted")?;
+    if volume_summary_completed == Some(false) && volume_summary.is_some() {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: volumeSummaryCompleted=false 与 volumeSummary 不可同时传入"
+        )));
+    }
+    if let Some(v) = volume_summary {
+        params.insert("volumeSummary".to_string(), json!(v));
+    }
+    if let Some(v) = volume_summary_completed {
+        params.insert("volumeSummaryCompleted".to_string(), json!(v));
+    }
+
+    let book_completed = optional_bool(&normalized, tool, "bookCompleted")?;
+    if let Some(v) = book_completed {
+        params.insert("bookCompleted".to_string(), json!(v));
+    }
+
+    let has_actionable = params.contains_key("arcReview")
+        || params.contains_key("arcReviewNotes")
+        || params.contains_key("arcSummary")
+        || params.contains_key("arcSummaryCompleted")
+        || params.contains_key("volumeSummary")
+        || params.contains_key("volumeSummaryCompleted")
+        || params.contains_key("bookCompleted");
+    if !has_actionable {
+        return Err(ToolError::invalid_params(format!(
+            "{tool}: 至少需提供 arcReview / arcReviewNotes / arcSummary / arcSummaryCompleted / volumeSummary / volumeSummaryCompleted / bookCompleted 之一"
+        )));
+    }
+
+    Ok(StateQuery::new("workflow-settle-arc").with_params(Value::Object(params)))
+}
+
+/// `workflow.settle_arc` —— 零 LLM 写入弧末/卷末结算记录与段摘要（`.novel/status.json` + `.novel/segment-summaries.json`）。
+pub struct WorkflowSettleArcTool;
+
+impl super::registry::McpTool for WorkflowSettleArcTool {
+    fn name(&self) -> &'static str {
+        "workflow.settle_arc"
+    }
+
+    fn description(&self) -> &'static str {
+        "Zero-LLM persist arc/volume settlement milestones (arc_review, arc_summary, volume_summary) into .novel/status.json and optional summaries into .novel/segment-summaries.json, or set bookCompleted=true to mark novel completion. Requires Project scope; never calls LLMs or mutates formal chapters."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({
+            "type": "object",
+            "properties": {
+                "chapterNumber": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": PLANNING_MAX_CHAPTER_NUM,
+                    "description": "Optional boundary chapter ordinal (defaults to latest formal chapter)"
+                },
+                "volumeNumber": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": PLANNING_MAX_VOLUME_NUM,
+                    "description": "Optional volume ordinal (resolved from outline/volume metadata when omitted)"
+                },
+                "arcLabel": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "description": "Optional single-line arc label for segment summary keys"
+                },
+                "arcReview": {
+                    "type": "boolean",
+                    "description": "Persist arc_settlement_completed[key].arc_review flag"
+                },
+                "arcReviewNotes": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 8000,
+                    "description": "Optional arc review notes stored in segment-summaries and implicitly marks arc_review=true"
+                },
+                "arcSummary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000,
+                    "description": "Optional arc summary text stored in segment-summaries and marks arc_summary=true"
+                },
+                "arcSummaryCompleted": {
+                    "type": "boolean",
+                    "description": "Persist arc_settlement_completed[key].arc_summary flag"
+                },
+                "volumeSummary": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000,
+                    "description": "Optional volume summary text stored in segment-summaries and marks volume_summary=true"
+                },
+                "volumeSummaryCompleted": {
+                    "type": "boolean",
+                    "description": "Persist arc_settlement_completed[key].volume_summary flag"
+                },
+                "bookCompleted": {
+                    "type": "boolean",
+                    "description": "Persist explicit top-level status.book_completed completion marker"
+                }
+            },
+            "additionalProperties": false
+        })
+    }
+
+    fn required_scope(&self) -> super::session::SessionScope {
+        super::session::SessionScope::Project
+    }
+
+    fn call<'a>(
+        &'a self,
+        ctx: &'a ToolContext,
+        args: &'a Value,
+    ) -> ToolFuture<'a, Result<Value, ToolError>> {
+        Box::pin(async move {
+            let query = build_workflow_settle_arc_query(args)?;
+            ctx.bridge_query(query).await
+        })
+    }
+}
+
 /// `chapter.batch` —— 一次起多章深章生成。
 ///
 /// 不另写批量逻辑：每个元素都走同一个 `startPipelineTask`（与单章工具同一入口），
@@ -7406,6 +8069,8 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(Arc::new(AuditLongformHealthTool));
     r.register(Arc::new(SkillsListTool));
     r.register(Arc::new(SkillsGetTool));
+    r.register(Arc::new(DeductionListTool));
+    r.register(Arc::new(DeductionReadTool));
     r.register(Arc::new(PipelineRunChapterTool));
     r.register(Arc::new(PipelineStatusTool));
     r.register(Arc::new(GateRunTool));
@@ -7422,11 +8087,16 @@ pub fn build_registry() -> super::registry::ToolRegistry {
     r.register(Arc::new(CompassUpdateTool));
     r.register(Arc::new(ForeshadowingUpsertTool));
     r.register(Arc::new(SubplotUpsertTool));
+    r.register(Arc::new(WorkflowSettleArcTool));
     r.register(Arc::new(ChapterBatchTool));
     r.register(Arc::new(ExportRunTool));
     r.register(Arc::new(MemoryWriteTool));
     r.register(Arc::new(ChapterWriteDirectTool));
     r.register(Arc::new(UndoLastTool));
+    // Stage 1 项目生命周期工具（Project scope，对 Reviewer 隐藏）
+    r.register(Arc::new(super::project_lifecycle_tools::ProjectCreateTool));
+    r.register(Arc::new(super::project_lifecycle_tools::ProjectOpenTool));
+    r.register(Arc::new(super::project_lifecycle_tools::ProjectSwitchTool));
     // 编译期自检（两条，缺一不可）：
     // 1. 名字像写的工具**必须**声明高于只读的权限——名字像写但 scope 仍是 Read 是
     //    最危险的组合：客户端以为被拦住了，实际没有。
@@ -7460,18 +8130,20 @@ pub fn build_registry() -> super::registry::ToolRegistry {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
             "chapter.batch",
             "export.run",
             "memory.write",
             "chapter.write_direct",
             "undo_last",
+            "project.create",
+            "project.open",
+            "project.switch",
         ],
         "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
     );
     r
 }
-
-use std::sync::Arc;
 
 #[cfg(test)]
 mod tests {
@@ -7513,6 +8185,8 @@ mod tests {
                 "audit.longform_health",
                 "skills.list",
                 "skills.get",
+                "deduction.list",
+                "deduction.read",
                 "pipeline.run_chapter",
                 "pipeline.status",
                 "gate.run",
@@ -7529,11 +8203,15 @@ mod tests {
                 "compass.update",
                 "foreshadowing.upsert",
                 "subplot.upsert",
+                "workflow.settle_arc",
                 "chapter.batch",
                 "export.run",
                 "memory.write",
                 "chapter.write_direct",
                 "undo_last",
+                "project.create",
+                "project.open",
+                "project.switch",
             ]
         );
     }
@@ -8060,11 +8738,15 @@ mod tests {
                 "compass.update",
                 "foreshadowing.upsert",
                 "subplot.upsert",
+                "workflow.settle_arc",
                 "chapter.batch",
                 "export.run",
                 "memory.write",
                 "chapter.write_direct",
                 "undo_last",
+                "project.create",
+                "project.open",
+                "project.switch",
             ]
         );
         assert_eq!(
@@ -9709,8 +10391,8 @@ mod tests {
     #[test]
     fn phase2_eight_tools_have_expected_scopes_descriptions_and_no_draft_accept() {
         let r = build_registry();
-        assert_eq!(r.len(), 50);
-        assert_eq!(r.privileged_tools().len(), 22);
+        assert_eq!(r.len(), 56);
+        assert_eq!(r.privileged_tools().len(), 26);
         assert!(!r.names().contains(&"draft.accept"));
 
         for read_name in [
@@ -9982,6 +10664,8 @@ mod tests {
             json!({ "draftId": "d1", "expectedSha256": sha, "gates": { "consistency": "pass", "anti_ai": "pass" }, "reviewerRole": "bad\nrole" }),
             json!({ "draftId": "d1", "expectedSha256": sha, "gates": { "consistency": "pass", "anti_ai": "pass" }, "reviewerRole": "r".repeat(65) }),
             json!({ "draftId": "d1", "expectedSha256": sha, "gates": { "consistency": "pass", "anti_ai": "pass" }, "autoArmEnabled": "true" }),
+            // 客户端伪造 _trustedCallerProfile 必须被严格未知键拒收
+            json!({ "draftId": "d1", "expectedSha256": sha, "gates": { "consistency": "pass", "anti_ai": "pass" }, "_trustedCallerProfile": "reviewer" }),
         ] {
             let err = DraftRecordReviewTool
                 .call(&ctx, &bad)
@@ -9991,6 +10675,54 @@ mod tests {
                 err.code,
                 crate::mcp_server::protocol::INVALID_PARAMS,
                 "bad={bad}: {err:?}"
+            );
+        }
+
+        // 服务端在校验通过后由 ToolContext.caller_profile 权威注入 _trustedCallerProfile
+        let valid_args = json!({
+            "draftId": "d1",
+            "expectedSha256": sha,
+            "gates": { "consistency": "pass", "anti_ai": "pass" },
+            "reviewerRole": "canon_auditor"
+        });
+        let reviewer_ctx = ctx.for_caller_with_profile(
+            crate::mcp_server::session::SessionScope::Project,
+            crate::mcp_server::session::ToolProfile::Reviewer,
+        );
+        let q_rev = build_draft_record_review_bridge_query(&reviewer_ctx, &valid_args)
+            .expect("reviewer valid");
+        assert_eq!(
+            q_rev.params.expect("params")["_trustedCallerProfile"],
+            json!("reviewer")
+        );
+        let writer_ctx = ctx.for_caller_with_profile(
+            crate::mcp_server::session::SessionScope::Project,
+            crate::mcp_server::session::ToolProfile::WriterSub,
+        );
+        let q_writer = build_draft_record_review_bridge_query(&writer_ctx, &valid_args)
+            .expect("writer valid bridge build");
+        assert_eq!(
+            q_writer.params.expect("params")["_trustedCallerProfile"],
+            json!("writer-sub")
+        );
+
+        let architect_ctx = ctx.for_caller_with_profile(
+            crate::mcp_server::session::SessionScope::Project,
+            crate::mcp_server::session::ToolProfile::Architect,
+        );
+        for forbidden_ctx in [&writer_ctx, &architect_ctx] {
+            let err = DraftRecordReviewTool
+                .call(forbidden_ctx, &valid_args)
+                .await
+                .expect_err("DraftRecordReviewTool::call must fail-closed for non-reviewer profiles");
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::PERMISSION_DENIED,
+                "err={err:?}"
+            );
+            assert!(
+                err.message.contains("REVIEWER_ROLE_FORBIDDEN"),
+                "unexpected permission message: {err:?}"
             );
         }
     }
@@ -10526,7 +11258,7 @@ mod tests {
     #[tokio::test]
     async fn six_planning_write_tools_enforce_strict_schemas_null_tolerance_and_project_scope() {
         let reg = build_registry();
-        assert_eq!(reg.len(), 50, "全量工具注册表应为 50 个");
+        assert_eq!(reg.len(), 56, "全量工具注册表应为 56 个");
         assert!(
             !reg.names().contains(&"draft.accept"),
             "绝不允许注册 draft.accept"
@@ -10726,13 +11458,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn workflow_settle_arc_enforces_strict_schema_contradictions_and_project_scope() {
+        let reg = build_registry();
+        assert_eq!(
+            reg.required_scope("workflow.settle_arc"),
+            Some(crate::mcp_server::session::SessionScope::Project),
+            "workflow.settle_arc 必须要求 SessionScope::Project"
+        );
+        let schema = WorkflowSettleArcTool.input_schema();
+        assert_eq!(schema["additionalProperties"], json!(false));
+        assert_eq!(
+            schema["properties"]["chapterNumber"]["maximum"],
+            json!(PLANNING_MAX_CHAPTER_NUM)
+        );
+        assert_eq!(
+            schema["properties"]["volumeNumber"]["maximum"],
+            json!(PLANNING_MAX_VOLUME_NUM)
+        );
+
+        let q = build_workflow_settle_arc_query(&json!({
+            "chapterNumber": 10,
+            "volumeNumber": 1,
+            "arcLabel": " 初露锋芒 ",
+            "arcReviewNotes": " 伏笔与节奏收束正常 ",
+            "arcSummary": " 第一弧完结摘要 ",
+            "volumeSummary": null,
+            "bookCompleted": false
+        }))
+        .expect("workflow.settle_arc valid");
+        assert_eq!(q.op, "workflow-settle-arc");
+        let p = q.params.as_ref().unwrap();
+        assert_eq!(p["chapterNumber"], json!(10));
+        assert_eq!(p["arcLabel"], json!("初露锋芒"));
+        assert_eq!(p["arcReviewNotes"], json!("伏笔与节奏收束正常"));
+        assert_eq!(p["arcSummary"], json!("第一弧完结摘要"));
+        assert_eq!(p["bookCompleted"], json!(false));
+        assert!(p.get("volumeSummary").is_none());
+
+        let ctx = ToolContext::for_test();
+        for bad in [
+            json!({}),
+            json!({ "chapterNumber": 10 }),
+            json!({ "chapterNumber": 0, "arcReview": true }),
+            json!({ "volumeNumber": 0, "bookCompleted": true }),
+            json!({ "arcLabel": "   ", "arcReview": true }),
+            json!({ "arcLabel": "bad\nline", "arcReview": true }),
+            json!({ "arcReview": false, "arcReviewNotes": "notes" }),
+            json!({ "arcSummaryCompleted": false, "arcSummary": "sum" }),
+            json!({ "volumeSummaryCompleted": false, "volumeSummary": "vsum" }),
+            json!({ "arcSummary": "   " }),
+            json!({ "arcReview": "true" }),
+            json!({ "unknown": true, "bookCompleted": true }),
+        ] {
+            let err = WorkflowSettleArcTool.call(&ctx, &bad).await.unwrap_err();
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::INVALID_PARAMS,
+                "workflow.settle_arc must reject bad args: {bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn wave2_four_readonly_tools_enforce_strict_schemas_null_tolerance_and_read_scope() {
         let reg = build_registry();
-        assert_eq!(reg.len(), 50, "全量注册表应为 50 个工具");
+        assert_eq!(reg.len(), 56, "全量注册表应为 56 个工具");
         assert_eq!(
             reg.privileged_tools().len(),
-            22,
-            "privileged 工具数必须严格锁定 22"
+            26,
+            "privileged 工具数必须严格锁定 26"
         );
         assert!(
             !reg.names().contains(&"draft.accept"),
@@ -11016,6 +11810,132 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wave3_deduction_read_tools_enforce_strict_schemas_null_tolerance_and_sec4_sandbox() {
+        let reg = build_registry();
+        assert_eq!(reg.len(), 56, "全量注册表应为 56 个工具");
+        assert_eq!(
+            reg.privileged_tools().len(),
+            26,
+            "privileged 工具数必须严格锁定 26"
+        );
+        for name in ["deduction.list", "deduction.read"] {
+            assert_eq!(
+                reg.required_scope(name),
+                Some(super::super::session::SessionScope::Read),
+                "{name} 必须严格锁定 SessionScope::Read"
+            );
+            assert!(
+                !reg.privileged_tools().contains(&name),
+                "{name} 不得进入 privileged_tools"
+            );
+        }
+
+        // Strict schemas disallow additionalProperties
+        for schema in [
+            DeductionListTool.input_schema(),
+            DeductionReadTool.input_schema(),
+        ] {
+            assert_eq!(schema["additionalProperties"], json!(false));
+        }
+
+        // deduction.list: empty, explicit optional nulls, and full valid params
+        let q_list_empty = build_deduction_list_query(&json!({})).expect("deduction.list empty ok");
+        assert_eq!(q_list_empty.op, "deduction-list");
+        let q_list_nulls = build_deduction_list_query(&json!({
+            "category": null,
+            "query": null,
+            "offset": null,
+            "limit": null
+        }))
+        .expect("deduction.list explicit optional nulls ok");
+        assert_eq!(q_list_nulls.op, "deduction-list");
+        let q_list_full = build_deduction_list_query(&json!({
+            "category": "results",
+            "query": "  alpha  ",
+            "offset": 10,
+            "limit": 25
+        }))
+        .expect("deduction.list full ok");
+        let list_params = q_list_full.params.as_ref().expect("deduction.list params");
+        assert_eq!(list_params["category"], json!("results"));
+        assert_eq!(list_params["query"], json!("alpha"));
+        assert_eq!(list_params["offset"], json!(10));
+        assert_eq!(list_params["limit"], json!(25));
+
+        // deduction.read: valid relative paths and optional slicing
+        let q_read = build_deduction_read_query(&json!({
+            "relativePath": "results/fw-alpha/result-001.json",
+            "offset": 0,
+            "limit": 4096
+        }))
+        .expect("deduction.read valid ok");
+        assert_eq!(q_read.op, "deduction-read");
+        assert_eq!(
+            q_read.params.as_ref().expect("deduction.read params")["relativePath"],
+            json!("results/fw-alpha/result-001.json")
+        );
+        let q_read_nulls = build_deduction_read_query(&json!({
+            "relativePath": "frameworks/fw-1.md",
+            "offset": null,
+            "limit": null
+        }))
+        .expect("deduction.read optional nulls ok");
+        assert_eq!(
+            q_read_nulls.params.as_ref().expect("deduction.read nulls params")["relativePath"],
+            json!("frameworks/fw-1.md")
+        );
+
+        // Reject invalid parameters & SEC-4 attacks before reaching state bridge
+        let ctx = ToolContext::for_test();
+        let bad_cases: Vec<(&dyn McpTool, Value)> = vec![
+            (&DeductionListTool, json!([])),
+            (&DeductionListTool, json!({ "unknown": null })),
+            (&DeductionListTool, json!({ "category": "scripts" })),
+            (&DeductionListTool, json!({ "query": "   " })),
+            (&DeductionListTool, json!({ "query": "a\nb" })),
+            (&DeductionListTool, json!({ "query": "x".repeat(201) })),
+            (&DeductionListTool, json!({ "offset": 100_001 })),
+            (&DeductionListTool, json!({ "limit": 0 })),
+            (&DeductionListTool, json!({ "limit": 201 })),
+            (&DeductionReadTool, json!({})),
+            (&DeductionReadTool, json!({ "relativePath": null })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md", "extra": null })),
+            (&DeductionReadTool, json!({ "relativePath": "" })),
+            (&DeductionReadTool, json!({ "relativePath": " frameworks/fw.md" })),
+            (&DeductionReadTool, json!({ "relativePath": "../secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/../../secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "..\\secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "%2e%2e/secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "%252e%252e/secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks%2ffw.md" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks%5cfw.md" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md\0.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "/etc/passwd.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "C:/secret.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "C:rel.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "//server/share/x.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/.hidden.json" })),
+            (&DeductionReadTool, json!({ "relativePath": ".niko-buddy/simulations/fw.md" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/CON.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/payload.exe" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/.json" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks//fw.md" })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md", "limit": 0 })),
+            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md", "limit": 50_001 })),
+        ];
+
+        for (tool, args) in bad_cases {
+            let err = tool.call(&ctx, &args).await.expect_err("must reject invalid deduction args");
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::INVALID_PARAMS,
+                "{} must return INVALID_PARAMS for {args}, got: {err:?}",
+                tool.name()
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn canon_facts_known_by_and_episodes_verify_real_temp_canon_store() {
         use crate::canon::commands::CanonCommandState;
         use crate::canon::commands_core::{
@@ -11236,5 +12156,63 @@ mod tests {
         assert_eq!(facts_json["total"], json!(2));
         let ep_json = serde_json::to_value(&ep_r1).expect("serialize episodes response");
         assert_eq!(ep_json["total"], json!(3));
+    }
+
+    #[tokio::test]
+    async fn tool_context_project_path_binds_unbound_session_accepts_path_variants_and_rejects_drift() {
+        let sessions = Arc::new(crate::mcp_server::session::SessionRegistry::new());
+        let sid = sessions.create(SessionScope::Project);
+        let ctx = ToolContext::for_test().for_caller_with_request_context(
+            SessionScope::Project,
+            ToolProfile::WriterSub,
+            Some(sid.clone()),
+            Some(Arc::clone(&sessions)),
+            None,
+        );
+
+        // 1. 首次调用在会话未绑定时自动初始化绑定（generation 0 -> 1）
+        let p1 = ctx
+            .project_path_with(|| async { Ok(json!({ "projectPath": r"C:\Work\NovelOne" })) })
+            .await
+            .expect("unbound session should bind to active project");
+        assert_eq!(p1, r"C:\Work\NovelOne");
+        assert_eq!(
+            sessions.bound_project_of(&sid).as_deref(),
+            Some(r"C:\Work\NovelOne")
+        );
+        assert_eq!(sessions.project_generation_of(&sid), Some(1));
+
+        // 2. 同一项目的等价路径写法（正反斜杠、末尾斜杠、Windows 大小写及 \\?\ 前缀）不得误判漂移
+        #[cfg(windows)]
+        let variant_path = r"\\?\c:/work/novelone/";
+        #[cfg(not(windows))]
+        let variant_path = r"C:\Work\NovelOne";
+        let p2 = ctx
+            .project_path_with(|| async move { Ok(json!({ "projectPath": variant_path })) })
+            .await
+            .expect("normalized path variants must be accepted");
+        assert_eq!(p2, variant_path);
+        assert_eq!(sessions.project_generation_of(&sid), Some(1));
+
+        // 3. 当活动项目切换到另一本小说时，既有会话必须阻断跨会话漂移
+        let err_drift = ctx
+            .project_path_with(|| async { Ok(json!({ "projectPath": r"C:\Work\NovelTwo" })) })
+            .await
+            .expect_err("cross-session drift must fail closed");
+        assert_eq!(err_drift.code, crate::mcp_server::protocol::PERMISSION_DENIED);
+        assert!(err_drift.message.contains("SESSION_PROJECT_MISMATCH"));
+        assert!(err_drift.message.contains("project.switch"));
+
+        // 4. `bridge_query` 前置守卫也必须拦下对已绑定会话的项目级桥查询
+        let err_bridge_guard = ctx
+            .ensure_bound_session_not_drifted_with(|| async {
+                Ok(json!({ "projectPath": r"C:\Work\NovelTwo" }))
+            })
+            .await
+            .expect_err("bound session drift guard must block switched UI project");
+        assert_eq!(
+            err_bridge_guard.code,
+            crate::mcp_server::protocol::PERMISSION_DENIED
+        );
     }
 }

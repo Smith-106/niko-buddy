@@ -18,6 +18,7 @@
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 
 /** 段大小（章数）：每 10 章一段，segmentIndex = floor((chapter-1)/10)。 */
 export const SEGMENT_SIZE = 10
@@ -166,17 +167,31 @@ export async function loadSegmentSummaries(projectPath: string): Promise<Segment
 }
 
 /**
+ * 保存段摘要表并显式返回是否成功落盘（写失败记录警告并返回 false，不抛）。
+ */
+export async function saveSegmentSummariesChecked(
+  projectPath: string,
+  data: SegmentSummaries,
+): Promise<boolean> {
+  try {
+    const pp = normalizePath(projectPath)
+    await createDirectory(`${pp}/.novel`)
+    await writeFileAtomic(segmentSummariesFilePath(pp), JSON.stringify(data, null, 2))
+    return true
+  } catch (error) {
+    logger.warn("SegmentSummary", "保存段摘要失败", {
+      error: toErrorMessage(error),
+    })
+    return false
+  }
+}
+
+/**
  * 保存段摘要表（best-effort：写失败吞掉，不抛，不断链）。
  */
 export async function saveSegmentSummaries(
   projectPath: string,
   data: SegmentSummaries,
 ): Promise<void> {
-  try {
-    const pp = normalizePath(projectPath)
-    await createDirectory(`${pp}/.novel`)
-    await writeFileAtomic(segmentSummariesFilePath(pp), JSON.stringify(data, null, 2))
-  } catch {
-    // best-effort：段摘要丢失仅影响远期记忆 richness，不阻断战役
-  }
+  await saveSegmentSummariesChecked(projectPath, data)
 }

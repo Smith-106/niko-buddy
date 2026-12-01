@@ -1,144 +1,453 @@
 /**
- * market-radar-view.tsx — 市场雷达视图（诚实空态）。
+ * market-radar-view.tsx — 市场雷达工作台视图（真实持久化与合规采集）
  *
- * ## 职责
- *   - 市场榜单/销量/热度数据的预留展示位。经核查：仓库内无任何榜单、销量、
- *     热度真数据源（trend-radar 是写作内生的题材信号资产，与外部市场榜单无关；
- *     误用它冒充市场数据属于伪造），因此本视图只做诚实空态。
- *
- * ## 数据源
- *   - 无真数据源。`loadMarketRadarSnapshot` 为预留装载函数签名，恒返回空结构
- *     `{ connected: false, signals: [] }`；数据源接入后应在本函数内实现装载，
- *     并更新下方缺口记录。
- *
- * ## 缺口记录（2026-10-19）
- *   - 未伪造任何榜单条目、排名、销量数字；空态文案明确说明「数据未接入」。
- *
- * 中文 UI；只读。
- *
- * @license MIT © Niko Buddy
+ * - 读写 `<projectPath>/.novel/market-radar.json`（经 `@/lib/novel` 单一公开入口）；
+ * - 零 LLM / 零 API Key / 零凭证：仅支持公开 Feed 抓取与确定性本地文本导入；
+ * - 变更后统一 `bumpDataVersion?.()` 通知工作台数据新鲜度，严格无 `as any` / 无死分支。
  */
-
-import { useEffect, useState } from "react"
-import { Loader2 } from "lucide-react"
+import { useEffect, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Globe,
+  RefreshCw,
+  Trash2,
+  Upload,
+} from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
+import { toErrorMessage } from "@/lib/utils"
+import { useWikiStore } from "@/stores/wiki-store"
+import {
+  clearMarketRadarSignals,
+  fetchPublicMarketFeed,
+  getMarketRadarHealth,
+  importLocalMarketSignals,
+  loadMarketRadarStore,
+  removeMarketRadarSignal,
+  setMarketRadarUseInContext,
+  type LocalMarketFormat,
+  type MarketRadarMergeMode,
+  type MarketRadarMutateOptions,
+  type MarketRadarStore,
+  type TrendRadarHealth,
+} from "@/lib/novel"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 
-/** 市场信号（预留形状；数据源接入前恒为空数组）。 */
-export interface MarketRadarSignal {
-  readonly id: string
-  readonly title: string
-  readonly source: string
-  readonly rank: number
+export interface MarketRadarSignalItem {
+  id: string
+  rank: number
+  title: string
+  heat: number
+  source: string
+  origin: "local" | "feed"
+  note?: string
 }
 
-/** 市场雷达快照（预留形状；未接入前 connected 恒为 false）。 */
 export interface MarketRadarSnapshot {
-  readonly projectPath: string
-  readonly connected: boolean
-  readonly signals: readonly MarketRadarSignal[]
-  readonly reason: string
-}
-
-/**
- * 预留装载函数：当前无真数据源，恒返回空结构，不伪造榜单数据。
- * 数据源接入后在此实现装载并更新缺口记录。
- */
-export async function loadMarketRadarSnapshot(projectPath: string): Promise<MarketRadarSnapshot> {
-  return {
-    projectPath,
-    connected: false,
-    signals: [],
-    reason: "市场榜单数据源未接入：仓库内无榜单/销量/热度真源，本页不伪造任何榜单数据。",
-  }
+  connected: boolean
+  updatedAt: string
+  sourceUrl?: string
+  useInContext: boolean
+  reason?: string
+  signals: MarketRadarSignalItem[]
+  health: TrendRadarHealth | null
 }
 
 export interface MarketRadarViewProps {
-  /** 项目根路径（统一签名；未指定时显示空态）。 */
-  readonly projectPath: string
+  projectPath?: string | null
+}
+
+function createEmptySnapshot(reason?: string): MarketRadarSnapshot {
+  return {
+    connected: false,
+    updatedAt: "",
+    useInContext: false,
+    reason,
+    signals: [],
+    health: null,
+  }
+}
+
+export function storeToMarketRadarSnapshot(store: MarketRadarStore): MarketRadarSnapshot {
+  const sorted = [...store.signals].sort((a, b) => b.heat - a.heat)
+  const signals: MarketRadarSignalItem[] = sorted.map((entry, idx) => ({
+    id: entry.signalId,
+    rank: idx + 1,
+    title: entry.topic,
+    heat: entry.heat,
+    source: entry.sourceRef,
+    origin: entry.origin,
+    ...(entry.note ? { note: entry.note } : {}),
+  }))
+  return {
+    connected: signals.length > 0,
+    updatedAt: store.updatedAt,
+    sourceUrl: store.sourceUrl,
+    useInContext: store.useInContext,
+    reason: signals.length > 0 ? undefined : "empty",
+    signals,
+    health: getMarketRadarHealth(store),
+  }
+}
+
+/** 加载项目级市场雷达快照（缺失 projectPath 时显式返回 `reason: "no_project"` 空快照）。 */
+export async function loadMarketRadarSnapshot(projectPath?: string): Promise<MarketRadarSnapshot> {
+  const trimmed = projectPath?.trim() ?? ""
+  if (!trimmed) {
+    return createEmptySnapshot("no_project")
+  }
+  const store = await loadMarketRadarStore(trimmed)
+  return storeToMarketRadarSnapshot(store)
 }
 
 export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
-  const [snapshot, setSnapshot] = useState<MarketRadarSnapshot | null>(null)
-  const [loading, setLoading] = useState(projectPath !== "")
+  const { t } = useTranslation()
+  const storeProject = useWikiStore((s) => s.project)
+  const dataVersion = useWikiStore((s) => s.dataVersion)
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const activeProjectPath = (projectPath ?? storeProject?.path ?? "").trim()
+
+  const [snapshot, setSnapshot] = useState<MarketRadarSnapshot>(() => createEmptySnapshot())
+  const [loading, setLoading] = useState(true)
+  const [busyMode, setBusyMode] = useState<"idle" | "fetch" | "import" | "mutate">("idle")
+  const [loadError, setLoadError] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const [feedUrl, setFeedUrl] = useState("")
+  const [importFormat, setImportFormat] = useState<LocalMarketFormat>("markdown")
+  const [sourceRefInput, setSourceRefInput] = useState("")
+  const [importText, setImportText] = useState("")
+
+  const mountedRef = useRef(true)
+  const activeProjectPathRef = useRef(activeProjectPath)
+  activeProjectPathRef.current = activeProjectPath
+  const requestEpochRef = useRef(0)
 
   useEffect(() => {
-    if (projectPath === "") {
-      setSnapshot(null)
-      setLoading(false)
-      return
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestEpochRef.current += 1
     }
+  }, [])
+
+  useEffect(() => {
+    requestEpochRef.current += 1
+    setSnapshot(createEmptySnapshot())
+    setFeedUrl("")
+    setImportText("")
+    setSourceRefInput("")
+    setActionError(null)
+    setBusyMode("idle")
+  }, [activeProjectPath])
+
+  useEffect(() => {
     let cancelled = false
+    const targetPath = activeProjectPath
+    const startEpoch = requestEpochRef.current
+    const isCurrent = () =>
+      !cancelled &&
+      mountedRef.current &&
+      activeProjectPathRef.current === targetPath &&
+      requestEpochRef.current === startEpoch
+
     setLoading(true)
-    void loadMarketRadarSnapshot(projectPath)
+    setLoadError(null)
+    loadMarketRadarSnapshot(targetPath)
       .then((result) => {
-        if (!cancelled) setSnapshot(result)
+        if (!isCurrent()) return
+        setSnapshot(result)
+        setFeedUrl(result.sourceUrl ?? "")
       })
-      .catch(() => {
-        /* v8 ignore next -- 台账 market-radar-view.tsx L77：.catch 分支不可达 —— loadMarketRadarSnapshot（L46-53）是占位实现，无条件 return 字面量对象、不读盘不抛错，其 Promise 永不 reject */
-        if (!cancelled) setSnapshot(null)
+      .catch((err) => {
+        if (!isCurrent()) return
+        setSnapshot(createEmptySnapshot("error"))
+        setFeedUrl("")
+        setLoadError(t("novel.marketRadar.errorLoad", { message: toErrorMessage(err) }))
       })
       .finally(() => {
-        if (!cancelled) setLoading(false)
+        if (isCurrent()) setLoading(false)
       })
     return () => {
       cancelled = true
     }
-  }, [projectPath])
+  }, [activeProjectPath, dataVersion, t])
+
+  const busy = busyMode !== "idle"
+  const controlsDisabled = !activeProjectPath || loading || busy
+
+  async function runMutation(
+    mode: "fetch" | "import" | "mutate",
+    action: (targetPath: string) => Promise<MarketRadarStore>,
+    onSuccess?: () => void,
+  ): Promise<void> {
+    const targetPath = activeProjectPathRef.current
+    if (!targetPath) return
+    const startEpoch = requestEpochRef.current
+    const isCurrent = () =>
+      mountedRef.current &&
+      activeProjectPathRef.current === targetPath &&
+      requestEpochRef.current === startEpoch
+
+    setBusyMode(mode)
+    setActionError(null)
+    try {
+      const nextStore = await action(targetPath)
+      if (!isCurrent()) return
+      setSnapshot(storeToMarketRadarSnapshot(nextStore))
+      onSuccess?.()
+      bumpDataVersion()
+    } catch (err) {
+      if (!isCurrent()) return
+      setActionError(t("novel.marketRadar.errorAction", { message: toErrorMessage(err) }))
+    } finally {
+      if (isCurrent()) {
+        setBusyMode("idle")
+      }
+    }
+  }
+
+  function handleFetchFeed(): void {
+    void runMutation("fetch", (targetPath) => fetchPublicMarketFeed(targetPath, feedUrl))
+  }
+
+  function handleImport(mergeMode: MarketRadarMergeMode): void {
+    const trimmedSourceRef = sourceRefInput.trim()
+    const options: MarketRadarMutateOptions = trimmedSourceRef
+      ? { mode: mergeMode, defaultSourceRef: trimmedSourceRef }
+      : { mode: mergeMode }
+    void runMutation(
+      "import",
+      (targetPath) => importLocalMarketSignals(targetPath, importText, importFormat, options),
+      () => setImportText(""),
+    )
+  }
+
+  function handleToggleContext(): void {
+    const nextEnabled = !snapshot.useInContext
+    void runMutation("mutate", (targetPath) => setMarketRadarUseInContext(targetPath, nextEnabled))
+  }
+
+  function handleRemoveSignal(signalId: string): void {
+    void runMutation("mutate", (targetPath) => removeMarketRadarSignal(targetPath, signalId))
+  }
+
+  function handleClearSignals(): void {
+    void runMutation("mutate", (targetPath) => clearMarketRadarSignals(targetPath))
+  }
+
+  const displayedError = actionError ?? loadError
 
   return (
     <ReportPage
       testId="market-radar-view"
-      title="市场雷达"
-      description="外部榜单还没接入。接入前这一页保持空白，不编造热度。"
+      title={t("novel.marketRadar.title")}
+      description={t("novel.marketRadar.subtitle")}
+      actions={
+        snapshot.updatedAt ? (
+          <span className="text-xs text-muted-foreground" data-testid="market-radar-updated-at">
+            {t("novel.marketRadar.updatedAt", { time: snapshot.updatedAt })}
+          </span>
+        ) : null
+      }
     >
-      {!loading && snapshot === null ? (
-        <ReportSection title="下一步">
-          <p className="text-base font-medium">先打开一个项目。没有项目时，这里不显示榜单。</p>
-        </ReportSection>
-        /* v8 ignore stop */
-      ) : null}
-      {!loading && snapshot !== null && snapshot.connected && snapshot.signals.length > 0 ? (
-        <ReportSection title="下一步">
-          <p className="text-base font-medium">看下面的榜单。这一页只展示，不写回项目。</p>
-        </ReportSection>
-      ) : null}
-      {!loading && snapshot !== null && !(snapshot.connected && snapshot.signals.length > 0) ? (
-        <ReportSection title="下一步">
-          <p className="text-base font-medium">市场榜单还没接入。先去写作，不要在这里等热度。</p>
-        </ReportSection>
-      ) : null}
-      {loading ? (
-        <p data-testid="market-radar-loading" className="flex items-center gap-1 text-sm text-muted-foreground">
-          <Loader2 className="h-3 w-3 animate-spin" />
-          正在读取市场雷达数据…
-        </p>
-      ) : snapshot === null ? (
-        <ReportCallout testId="market-radar-empty" tone="neutral">
-          未指定项目路径
+      {!activeProjectPath ? (
+        <ReportCallout tone="warn" testId="market-radar-no-project">
+          {t("novel.marketRadar.noProject")}
         </ReportCallout>
-      ) : snapshot.connected && snapshot.signals.length > 0 ? (
-        /* v8 ignore start -- 台账 market-radar-view.tsx L118-132：榜单分支不可达 —— loadMarketRadarSnapshot（L46-53）是占位实现，恒返回 connected:false 且 signals:[]，故 L117 的 `snapshot.connected && snapshot.signals.length > 0` 永不为真 */
-        <ReportSection title="榜单">
-          <ul data-testid="market-radar-list" className="flex flex-col gap-1">
+      ) : null}
+
+      {displayedError ? (
+        <div role="alert">
+          <ReportCallout tone="error" testId="market-radar-error">
+            {displayedError}
+          </ReportCallout>
+        </div>
+      ) : null}
+
+      <ReportSection title={t("novel.marketRadar.feedTitle")}>
+        <p className="text-xs text-muted-foreground">{t("novel.marketRadar.feedDesc")}</p>
+        <div className="flex flex-col gap-2 sm:flex-row">
+          <Input
+            data-testid="market-radar-feed-url"
+            value={feedUrl}
+            onChange={(e) => setFeedUrl(e.target.value)}
+            placeholder={t("novel.marketRadar.feedPlaceholder")}
+            disabled={controlsDisabled}
+          />
+          <Button
+            type="button"
+            data-testid="market-radar-fetch-btn"
+            onClick={handleFetchFeed}
+            disabled={controlsDisabled}
+          >
+            <Globe className="size-4" />
+            {busyMode === "fetch" ? t("novel.marketRadar.fetching") : t("novel.marketRadar.feedButton")}
+          </Button>
+        </div>
+      </ReportSection>
+
+      <ReportSection title={t("novel.marketRadar.importTitle")}>
+        <p className="text-xs text-muted-foreground">{t("novel.marketRadar.importDesc")}</p>
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <Label htmlFor="market-radar-format">{t("novel.marketRadar.formatLabel")}</Label>
+            <select
+              id="market-radar-format"
+              data-testid="market-radar-format"
+              value={importFormat}
+              onChange={(e) => setImportFormat(e.target.value as LocalMarketFormat)}
+              disabled={controlsDisabled}
+              className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+            >
+              <option value="markdown">{t("novel.marketRadar.formatMarkdown")}</option>
+              <option value="json">{t("novel.marketRadar.formatJson")}</option>
+              <option value="csv">{t("novel.marketRadar.formatCsv")}</option>
+              <option value="tsv">{t("novel.marketRadar.formatTsv")}</option>
+            </select>
+            <Label htmlFor="market-radar-source-ref">
+              {t("novel.marketRadar.sourceRefLabel", { defaultValue: "来源引用" })}
+            </Label>
+            <Input
+              id="market-radar-source-ref"
+              data-testid="market-radar-source-ref"
+              value={sourceRefInput}
+              onChange={(e) => setSourceRefInput(e.target.value)}
+              placeholder={t("novel.marketRadar.sourceRefPlaceholder", {
+                defaultValue: "可选：例如 local:manual-import / https://...",
+              })}
+              disabled={controlsDisabled}
+              className="max-w-xs"
+            />
+          </div>
+          <Textarea
+            data-testid="market-radar-import-text"
+            value={importText}
+            onChange={(e) => setImportText(e.target.value)}
+            placeholder={t("novel.marketRadar.importPlaceholder")}
+            rows={4}
+            disabled={controlsDisabled}
+          />
+          <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              data-testid="market-radar-import-merge"
+              onClick={() => handleImport("merge")}
+              disabled={controlsDisabled}
+            >
+              <Upload className="size-4" />
+              {busyMode === "import" ? t("novel.marketRadar.importing") : t("novel.marketRadar.importMerge")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              data-testid="market-radar-import-replace"
+              onClick={() => handleImport("replace")}
+              disabled={controlsDisabled}
+            >
+              <RefreshCw className="size-4" />
+              {t("novel.marketRadar.importReplace")}
+            </Button>
+          </div>
+        </div>
+      </ReportSection>
+
+      <ReportSection title={t("novel.marketRadar.signalsTitle")}>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-foreground">
+            <input
+              type="checkbox"
+              data-testid="market-radar-use-in-context"
+              checked={snapshot.useInContext}
+              onChange={handleToggleContext}
+              disabled={controlsDisabled}
+            />
+            <span>{t("novel.marketRadar.useInContextLabel")}</span>
+          </label>
+          {snapshot.signals.length > 0 ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="xs"
+              data-testid="market-radar-clear-btn"
+              onClick={handleClearSignals}
+              disabled={controlsDisabled}
+            >
+              <Trash2 className="size-3.5" />
+              {t("novel.marketRadar.clearAll")}
+            </Button>
+          ) : null}
+        </div>
+        <p className="text-xs text-muted-foreground">{t("novel.marketRadar.useInContextDesc")}</p>
+
+        {snapshot.health ? (
+          <div
+            data-testid="market-radar-health"
+            className="flex items-center gap-2 rounded-md border border-border/70 bg-muted/30 px-3 py-2 text-xs"
+          >
+            {snapshot.health.conserved ? (
+              <>
+                <CheckCircle2 className="size-4 text-emerald-600" />
+                <span>{t("novel.marketRadar.healthOk", { count: snapshot.health.totalSignals })}</span>
+              </>
+            ) : (
+              <>
+                <AlertTriangle className="size-4 text-amber-600" />
+                <span>
+                  {t("novel.marketRadar.healthViolation", {
+                    missing: snapshot.health.missingProvenance.length,
+                    duplicates: snapshot.health.duplicates.length,
+                  })}
+                </span>
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {loading ? (
+          <div className="h-24 rounded-md border border-border/60 bg-muted/30" data-testid="market-radar-skeleton" />
+        ) : snapshot.signals.length > 0 ? (
+          <ul className="divide-y divide-border/60" data-testid="market-radar-list">
             {snapshot.signals.map((signal) => (
               <li
                 key={signal.id}
                 data-testid={`market-radar-signal-${signal.id}`}
-                className="flex flex-wrap gap-x-2"
+                className="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm"
               >
-                <span className="font-medium text-foreground">#{signal.rank}</span>
-                <span>{signal.title}</span>
-                <span className="text-muted-foreground">{signal.source}</span>
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                  <span className="font-medium text-foreground">#{signal.rank}</span>
+                  <span className="font-medium text-foreground">{signal.title}</span>
+                  <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                    {t("novel.marketRadar.heatLabel", { heat: signal.heat })}
+                  </span>
+                  <span className="rounded bg-muted/60 px-1.5 py-0.5 text-xs text-muted-foreground">
+                    {signal.origin === "feed" ? t("novel.marketRadar.originFeed") : t("novel.marketRadar.originLocal")}
+                  </span>
+                  <span className="truncate text-xs text-muted-foreground">{signal.source}</span>
+                  {signal.note ? <span className="text-xs text-muted-foreground">— {signal.note}</span> : null}
+                </div>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="xs"
+                  data-testid={`market-radar-remove-${signal.id}`}
+                  onClick={() => handleRemoveSignal(signal.id)}
+                  disabled={controlsDisabled}
+                >
+                  {t("novel.marketRadar.removeSignal")}
+                </Button>
               </li>
             ))}
           </ul>
-        </ReportSection>
-      ) : (
-        <ReportCallout testId="market-radar-empty" tone="warn">
-          市场数据未接入
-          <span className="sr-only">：{snapshot.reason}</span>
-        </ReportCallout>
-      )}
+        ) : (
+          <ReportCallout tone="neutral" testId="market-radar-empty">
+            {t("novel.marketRadar.emptyDesc")}
+          </ReportCallout>
+        )}
+      </ReportSection>
     </ReportPage>
   )
 }

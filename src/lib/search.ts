@@ -1,6 +1,6 @@
 import { readFile, listDirectory } from "@/commands/fs"
 import { parseFrontmatter } from "./frontmatter"
-import { useWikiStore } from "@/stores/wiki-store"
+import { useWikiStore, type EmbeddingConfig, type LlmConfig, type RerankConfig } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath, getFileStem } from "@/lib/path-utils"
 import { isDraftChapterFile } from "./novel/chapter-utils"
@@ -43,6 +43,14 @@ export interface SearchWikiOptions {
   topK?: number
   rerankPurpose?: string
   includeVector?: boolean
+  /** 显式离线开关；传入时跳过向量与在线重排，不再读/改全局 offlineMode。 */
+  offlineMode?: boolean
+  /** 显式 embedding 配置；缺省回退全局 store。 */
+  embeddingConfig?: EmbeddingConfig
+  /** 显式重排配置；缺省回退全局 store。 */
+  rerankConfig?: RerankConfig
+  /** 显式 LLM 配置；缺省回退全局 store。 */
+  llmConfig?: LlmConfig
 }
 
 const MAX_RESULTS = 20
@@ -430,12 +438,15 @@ export async function searchWiki(
   //    pages that token search missed. We do NOT add to results' score
   //    here — that's done in the RRF step below.
   let vectorRank = new Map<string, number>()
-  if (options.includeVector !== false) {
+  const offlineMode = options.offlineMode ?? useWikiStore.getState().offlineMode
+  if (options.includeVector !== false && !offlineMode) {
     try {
-      const embCfg = useWikiStore.getState().embeddingConfig
+      const embCfg = options.embeddingConfig ?? useWikiStore.getState().embeddingConfig
       if (embCfg.enabled && embCfg.model) {
         const { searchByEmbedding } = await import("@/lib/embedding")
-        const vectorResults = await searchByEmbedding(pp, query, embCfg, 10)
+        const vectorResults = options.offlineMode !== undefined
+          ? await searchByEmbedding(pp, query, embCfg, 10, { offlineMode })
+          : await searchByEmbedding(pp, query, embCfg, 10)
 
         // Build vectorRank by page_id (slug); searchByEmbedding returns
         // results pre-sorted by descending similarity.
@@ -565,6 +576,9 @@ export async function searchWiki(
       {
         topK: options.topK ?? MAX_RESULTS,
         purpose: options.rerankPurpose ?? "用于搜索结果展示和知识检索。",
+        ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+        ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+        ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
       },
     )
     return reranked

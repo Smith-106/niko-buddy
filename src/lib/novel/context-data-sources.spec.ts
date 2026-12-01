@@ -8,6 +8,7 @@ import {
   fallbackRecentSummariesDataSource,
   recentChapterContentsDataSource,
   writingStyleDataSource,
+  voiceStyleGuideDataSource,
   outlineDataSource,
   chapterOutlineDataSource,
   volumeContextDataSource,
@@ -30,6 +31,7 @@ import { DEFAULT_REVISION_FEEDBACK_WINDOW_CONFIG } from "./revision-feedback"
 
 const mocks = vi.hoisted(() => ({
   buildWritingStyleContext: vi.fn(),
+  buildWritingStyleVoiceGuide: vi.fn(),
   readFile: vi.fn(),
   listDirectory: vi.fn(),
   searchWiki: vi.fn(),
@@ -53,6 +55,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("./writing-style-store", () => ({
   buildWritingStyleContext: mocks.buildWritingStyleContext,
+  buildWritingStyleVoiceGuide: mocks.buildWritingStyleVoiceGuide,
 }))
 
 vi.mock("./chapter-ingest", () => ({
@@ -214,6 +217,26 @@ describe("writingStyleDataSource", () => {
     expect(result).toBe("wiki 中的写作风格")
     expect(mocks.searchWiki).toHaveBeenCalled()
     expect(mocks.readFile).toHaveBeenCalledWith("E:/Novel/wiki/style.md")
+  })
+})
+
+describe("voiceStyleGuideDataSource", () => {
+  it("读取启用预设的 voiceStyleGuide 并无 gap 返回", async () => {
+    const recordGap = vi.fn()
+    mocks.buildWritingStyleVoiceGuide.mockResolvedValue("当前启用文风《长夜书》声线规范：\n- 标点与引号规范：「」")
+    const result = await voiceStyleGuideDataSource.load({ ...context, recordGap })
+    expect(voiceStyleGuideDataSource.priority).toBe(12.5)
+    expect(result).toContain("标点与引号规范：「」")
+    expect(mocks.buildWritingStyleVoiceGuide).toHaveBeenCalledWith(context.projectPath)
+    expect(recordGap).not.toHaveBeenCalled()
+  })
+
+  it("buildWritingStyleVoiceGuide 抛错时记录 datasource_error gap 并降级为空串", async () => {
+    const recordGap = vi.fn()
+    mocks.buildWritingStyleVoiceGuide.mockRejectedValueOnce(new Error("style store io error"))
+    await expect(voiceStyleGuideDataSource.load({ ...context, recordGap })).resolves.toBe("")
+    expect(recordGap).toHaveBeenCalledTimes(1)
+    expect(recordGap).toHaveBeenCalledWith("voiceStyleGuide", "datasource_error")
   })
 })
 
@@ -1470,9 +1493,9 @@ describe("soulDocDataSource / characterAurasDataSource / getAllDataSources", () 
     await expect(characterAurasDataSource.load(context)).resolves.toBe("")
   })
 
-  it("getAllDataSources 返回全部 20 个数据源", async () => {
+  it("getAllDataSources 返回全部 21 个数据源", async () => {
     const sources = getAllDataSources()
-    expect(sources).toHaveLength(20)
+    expect(sources).toHaveLength(21)
     expect(sources.map((s) => s.name)).toEqual([
       "outline",
       "chapterOutline",
@@ -1487,6 +1510,7 @@ describe("soulDocDataSource / characterAurasDataSource / getAllDataSources", () 
       "relatedSettings",
       "canonRules",
       "writingStyle",
+      "voiceStyleGuide",
       "searchResults",
       "graphSearchResults",
       "revisionFeedback",

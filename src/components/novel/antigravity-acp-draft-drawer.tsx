@@ -22,7 +22,7 @@ import {
   type ChapterDraftDockAdoptAndIngest,
 } from "@/components/layout/chapter-draft-dock"
 import { getChapterWriteCoordinator } from "@/components/layout/preview-panel-helpers"
-import { acceptDraftAndIngest, createMainControlAcceptSeam } from "@/lib/novel"
+import { acceptDraftAndIngest, createMainControlAcceptSeam, readDraftChapterNumber } from "@/lib/novel"
 import { useWikiStore } from "@/stores/wiki-store"
 
 export interface AntigravityAcpDraftDrawerProps {
@@ -33,6 +33,8 @@ export interface AntigravityAcpDraftDrawerProps {
   onOpenMainControlDrafts?: () => void
   onOpenGateRerun?: () => void
   onOpenMemory?: () => void
+  onOpenExtractSettings?: () => void
+  onOpenSnapshotIngest?: () => void
   onAdopted?: (formalChapterPath: string) => void
 }
 
@@ -44,6 +46,8 @@ export function AntigravityAcpDraftDrawer({
   onOpenMainControlDrafts,
   onOpenGateRerun,
   onOpenMemory,
+  onOpenExtractSettings,
+  onOpenSnapshotIngest,
   onAdopted,
 }: AntigravityAcpDraftDrawerProps) {
   const { t } = useTranslation()
@@ -65,11 +69,16 @@ export function AntigravityAcpDraftDrawer({
   // Matches writing-workspace.tsx:173-225: `confirmed: true` is passed STRICTLY
   // inside ChapterDraftDock's post-Step-2 `adoptAndIngest` callback.
   const adoptDraftAndIngest = useCallback<ChapterDraftDockAdoptAndIngest>(
-    async (input) =>
-      acceptDraftAndIngest({
+    async (input) => {
+      const resolvedChapterNumber =
+        input.chapterNumber
+        ?? (input.chapterName ? readDraftChapterNumber(input.chapterName) : undefined)
+      return acceptDraftAndIngest({
         projectPath: input.projectPath,
         formalChapterPath: input.formalChapterPath,
         draftId: input.draftId,
+        ...(input.chapterName ? { chapterName: input.chapterName } : {}),
+        ...(resolvedChapterNumber !== undefined ? { chapterNumber: resolvedChapterNumber } : {}),
         accept: async (formalChapterPath) => {
           const begin = adoptionCoordinator.beginAdoption(
             formalChapterPath,
@@ -99,7 +108,8 @@ export function AntigravityAcpDraftDrawer({
         },
         novelConfig,
         llmConfig,
-      }),
+      })
+    },
     [adoptionCoordinator, llmConfig, novelConfig, t],
   )
 
@@ -168,6 +178,8 @@ export function AntigravityAcpDraftDrawer({
           onAdopted={handleAdopted}
           onOpenGateRerun={onOpenGateRerun}
           onOpenMemory={onOpenMemory}
+          onOpenExtractSettings={onOpenExtractSettings}
+          onOpenSnapshotIngest={onOpenSnapshotIngest}
         />
       </div>
     </aside>

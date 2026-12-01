@@ -4,7 +4,7 @@
 // 共识来源：批准计划 r2 §R1-d，planHandoffKey 738a75141a5a6b2386f8b38eef21ef600dedf9461eca4972037b2f0b68f55113。
 //
 // 两层门禁分工（同 R-1 先例）：本脚本 = IO 采集层（读全字段视图产物 / 组装批次 /
-// 汇总债分）；纯函数判定核 = src/lib/novel/curation-gate.ts（scoreCurationBatch，
+// 汇总债分）；纯函数判定核 = src/test-helpers/eval/curation-gate.ts（scoreCurationBatch，
 // 零 IO 可单测）。本脚本内嵌等价计债镜像（.mjs 无法 import TS），每次运行先做
 // 字面同步自检：从 TS 源读上限/权重/最短摘要/必填字段，与本脚本常量逐项比对，
 // 不一致即 exit 3 拒跑（防两层漂移——改一处须改另一处）。
@@ -23,7 +23,7 @@ import { fileURLToPath } from "node:url"
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 
 // ============================================================================
-// 镜像常量（同步点：须与 src/lib/novel/curation-gate.ts 字面一致）
+// 镜像常量（同步点：须与 src/test-helpers/eval/curation-gate.ts 字面一致）
 // ============================================================================
 
 const CURATION_DEBT_CAP = 0
@@ -64,7 +64,7 @@ const WRITING_COLLECTIONS = EXPECT_COLLECTIONS
 
 function selfCheck() {
   const problems = []
-  const src = readFileSync(join(ROOT, "src", "lib", "novel", "curation-gate.ts"), "utf8")
+  const src = readFileSync(join(ROOT, "src", "test-helpers", "eval", "curation-gate.ts"), "utf8")
   const num = (name) => {
     const m = src.match(new RegExp(`export const ${name} = (\\d+)`))
     return m ? Number(m[1]) : null

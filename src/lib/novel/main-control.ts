@@ -13,14 +13,20 @@ import { buildAgentConfig } from "@/lib/agent/config"
 import { ToolRegistry } from "@/lib/agent/registry"
 import { resolveRequiredToolsOnce } from "@/lib/agent/required-tools-gate"
 import { AgentRunner } from "@/lib/agent/runner"
-import type { AgentActivityEvent, AgentMessage, AgentRunCallbacks, AgentRunRecord } from "@/lib/agent/types"
+import type { AgentActivityEvent, AgentConfig, AgentMessage, AgentRunCallbacks, AgentRunRecord, ToolCall } from "@/lib/agent/types"
 import type { QualityToolDeps } from "@/lib/agent/tools/score-chapter"
 import type { RunChapterWorkflowFallbackContext, RunDeepChapterGeneration } from "@/lib/agent/tools/run-chapter-workflow"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
+import type { BuildContextOptions } from "./context-engine-types"
 import type { StageJournalRuntime } from "./stage-output-journal"
 import { recordModuleHit } from "./module-heat"
+import {
+  DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS,
+  createMainControlConfirmController,
+  type MainControlConfirmOutcome,
+} from "./main-control-confirm"
 import {
   classifyMainControlIntent,
   routeTask,
@@ -31,11 +37,47 @@ import { useOutlineChatStore } from "@/stores/outline-chat-store"
 import { toErrorMessage } from "@/lib/utils"
 import { loadDeAiSkillConfig, type DeAiSkillConfig } from "./de-ai-skill-library"
 import { loadUserSkillConfig, resolveEnabledWritingSkills } from "./user-skill-store"
+import { resolveRuntimeSkillsForStage } from "./runtime-skill-resolver"
 import type { UserSkill } from "./skill-library"
 import {
   MAIN_CONTROL_MCP_TOOL_NAMES,
+  MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
   createMainControlMcpTools,
+  createMainControlMcpWriteTools,
+  type MainControlMcpWriteToolDeps,
+  type MainControlMcpWriteToolName,
 } from "./main-control-mcp-tools"
+import {
+  MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
+  assertTrustedWorkspaceProjectPath,
+  createMainControlProjectTools,
+  type MainControlProjectLifecycleToolName,
+  type MainControlProjectToolDeps,
+  type ProjectLifecycleActivationResult,
+} from "./main-control-project-tools"
+import {
+  MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES,
+  createMainControlAntigravitySubagentTools,
+  type MainControlAntigravitySubagentToolDeps,
+  type MainControlAntigravitySubagentToolName,
+} from "./main-control-antigravity-tool"
+
+export {
+  MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES,
+  MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
+  MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
+  assertTrustedWorkspaceProjectPath,
+  createMainControlAntigravitySubagentTools,
+  createMainControlMcpWriteTools,
+  createMainControlProjectTools,
+  type MainControlAntigravitySubagentToolDeps,
+  type MainControlAntigravitySubagentToolName,
+  type MainControlMcpWriteToolDeps,
+  type MainControlMcpWriteToolName,
+  type MainControlProjectLifecycleToolName,
+  type MainControlProjectToolDeps,
+  type ProjectLifecycleActivationResult,
+}
 
 /** 质量闭环工具（仅在调用方注入 scoreChapter/reviseChapter 时才注册）。 */
 export const MAIN_CONTROL_QUALITY_TOOLS = ["score_chapter", "revise_chapter"] as const
@@ -134,10 +176,43 @@ export const MAIN_CONTROL_TOOL_MASKS: Readonly<Record<MainControlToolMaskProfile
     ]),
   })
 
+export const MAIN_CONTROL_STAGE2_TOOL_MASKS: Readonly<Record<MainControlToolMaskProfile, readonly string[]>> =
+  Object.freeze({
+    read_plan: buildSortedToolMask([
+      ...MAIN_CONTROL_TOOL_MASKS.read_plan,
+      ...MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
+    ]),
+    write_edit: MAIN_CONTROL_TOOL_MASKS.write_edit,
+    full: buildSortedToolMask([
+      ...MAIN_CONTROL_TOOL_MASKS.full,
+      ...MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
+    ]),
+  })
+
 export { classifyMainControlIntent, type MainControlToolMaskProfile }
 
-export function resolveMainControlToolMask(profile: MainControlToolMaskProfile): readonly string[] {
-  return MAIN_CONTROL_TOOL_MASKS[profile] ?? MAIN_CONTROL_TOOL_MASKS.full
+export function resolveMainControlToolMask(
+  profile: MainControlToolMaskProfile,
+  options?: {
+    enableStage2WriteTools?: boolean
+    enableProjectLifecycleTools?: boolean
+    enableAntigravitySubagentTool?: boolean
+  },
+): readonly string[] {
+  const masks = options?.enableStage2WriteTools
+    ? MAIN_CONTROL_STAGE2_TOOL_MASKS
+    : MAIN_CONTROL_TOOL_MASKS
+  const base = masks[profile] ?? masks.full
+  if (!options?.enableProjectLifecycleTools && !options?.enableAntigravitySubagentTool) {
+    return base
+  }
+  return buildSortedToolMask([
+    ...base,
+    ...(options?.enableProjectLifecycleTools ? MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES : []),
+    ...(options?.enableAntigravitySubagentTool
+      ? MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES
+      : []),
+  ])
 }
 
 export const MAIN_CONTROL_SYSTEM_PROMPT = `你是 Niko Buddy 的主控 Agent（阶段 1：只读 + 草稿）。
@@ -155,8 +230,9 @@ export interface MainControlStep {
   callId: string
   name: string
   params: Record<string, unknown>
-  status: "running" | "done" | "error"
+  status: "running" | "done" | "error" | "approval_required" | "cancelled"
   result?: string
+  preview?: string
   error?: string
   at: number
   /** 结束时间（分析耗时用；缺省表示未结束）。 */
@@ -176,6 +252,10 @@ export interface MainControlResult {
   drafts: MainControlDraft[]
   roundsUsed: number
   error?: string
+  /** 确认等待态的 confirm 类工具调用批准通道（底层复用 approveConfirmedToolCall）。 */
+  approveToolCall?: (callId: string, signal?: AbortSignal) => Promise<MainControlConfirmOutcome>
+  /** 拒绝/取消等待确认的步骤（状态保持 cancelled，绝不伪装为 done）。 */
+  rejectToolCall?: (callId: string, reason?: string) => boolean
   /**
    * D5=A：阶段过程事件独立通道（不伪造 MainControlStep，不污染 steps/toolCalls 语义）。
    * 仅在本次运行确实收到 onActivityEvent 时出现；缺失时调用方应显示「无阶段事件」而非伪造。
@@ -188,6 +268,12 @@ export interface MainControlDeps {
   runner?: { run: AgentRunner["run"] }
   /** 测试注入：替代真实工具注册（默认动态加载内置工具工厂）。 */
   registry?: ToolRegistry
+  /** 测试注入：阶段 2 opt-in MCP 写门面依赖覆写。 */
+  mcpWriteDeps?: Partial<MainControlMcpWriteToolDeps>
+  /** 测试注入：opt-in 项目生命周期工具依赖覆写。 */
+  projectToolsDeps?: Partial<MainControlProjectToolDeps>
+  /** 测试注入：opt-in Antigravity 受控子智能体工具依赖覆写。 */
+  antigravitySubagentDeps?: Partial<MainControlAntigravitySubagentToolDeps>
   now?: () => number
 }
 
@@ -258,6 +344,25 @@ export interface RunMainControlOptions {
   getSkillConfig?: () => DeAiSkillConfig | null
   /** 可选：覆写项目已启用写作 Skill 列表读取；缺省自动预加载项目已启用 Skill。 */
   getUserSkills?: () => UserSkill[] | null
+  /** NEW-3：透传给虚拟工具 load_context 的小说配置。 */
+  novelConfig?: NovelConfig
+  /** NEW-3：透传给虚拟工具 load_context 的上下文构建选项。 */
+  buildContextOptions?: BuildContextOptions
+  /** W2-3：显式开启阶段 2 确认式 MCP 写工具（默认 false，保持 22 基础工具不变）。 */
+  enableStage2WriteTools?: boolean
+  /** W3-4：显式开启确认式项目生命周期工具（project_create / project_open / project_switch），默认 false。 */
+  enableProjectLifecycleTools?: boolean
+  /** 显式开启确认式受控未修改 agy 子智能体委派工具（delegate_antigravity_subagent），默认 false。 */
+  enableAntigravitySubagentTool?: boolean
+  /**
+   * 批准白名单分析工具（如 `delegate_antigravity_subagent`）后，是否回流 `AgentRunner`
+   * 续推合成终稿（默认 false；严守 Draft-first 且不自动批准后续 confirm 工具）。
+   */
+  continueAfterApproval?: boolean
+  /** 批准后自动续推最大次数（默认 2）。 */
+  maxPostApprovalContinuations?: number
+  /** W2-3：运行时激活写作技能提示词回调；缺省且传入 novelConfig 时自动从技能解析器解析。 */
+  getSelectedSkillsPrompt?: () => string | undefined
   deps?: MainControlDeps
 }
 
@@ -306,6 +411,184 @@ export function resolveWikiPath(
   return exists(candidate).then((ok) => (ok ? candidate : root))
 }
 
+function mapRunnerToolCallStatus(
+  status: AgentRunRecord["toolCalls"][number]["status"],
+): MainControlStep["status"] {
+  if (
+    status === "error" ||
+    status === "approval_required" ||
+    status === "cancelled" ||
+    status === "running"
+  ) {
+    return status
+  }
+  return "done"
+}
+
+function finalizeMainControlSteps(
+  record: AgentRunRecord | undefined,
+  fallbackSteps: readonly MainControlStep[],
+  running: ReadonlyMap<string, MainControlStep>,
+  now: () => number,
+  signal?: AbortSignal,
+): MainControlStep[] {
+  if (record?.toolCalls?.length) {
+    return record.toolCalls.map((call) => {
+      const prev = running.get(call.id)
+      const baseStatus = mapRunnerToolCallStatus(call.status)
+      const status: MainControlStep["status"] =
+        signal?.aborted && (baseStatus === "running" || baseStatus === "approval_required")
+          ? "cancelled"
+          : baseStatus
+      const preview = call.preview ?? prev?.preview
+      return {
+        callId: call.id,
+        name: call.name,
+        params: call.params ?? {},
+        status,
+        result: call.result,
+        ...(prev?.error ? { error: prev.error } : {}),
+        ...(preview !== undefined ? { preview } : {}),
+        at: prev?.at ?? call.startedAt ?? now(),
+        finishedAt: prev?.finishedAt ?? call.finishedAt,
+      }
+    })
+  }
+  return fallbackSteps.map((step) => ({
+    ...step,
+    status:
+      signal?.aborted && (step.status === "running" || step.status === "approval_required")
+        ? "cancelled"
+        : step.status,
+  }))
+}
+
+function createMainControlRunCollector(options: {
+  now: () => number
+  onStep?: (step: MainControlStep) => void
+  onApprovalRequired?: (call: ToolCall) => void
+}) {
+  const steps: MainControlStep[] = []
+  const running = new Map<string, MainControlStep>()
+  const activities: AgentActivityEvent[] = []
+  let finalText = ""
+  let runError: string | undefined
+  let fatal: Error | undefined
+
+  const emit = (step: MainControlStep) => {
+    options.onStep?.({ ...step })
+  }
+
+  const callbacks: AgentRunCallbacks = {
+    onText: (chunk) => {
+      finalText += chunk
+    },
+    onToolCall: (call) => {
+      const step: MainControlStep = {
+        callId: call.id,
+        name: call.name,
+        params: call.arguments ?? {},
+        status: "running",
+        at: options.now(),
+      }
+      running.set(call.id, step)
+      steps.push(step)
+      emit(step)
+    },
+    onToolResult: (callId, result) => {
+      const step = running.get(callId)
+      if (!step) return
+      step.status = "done"
+      step.result = result
+      step.finishedAt = options.now()
+      emit(step)
+    },
+    onToolError: (callId, error) => {
+      const step = running.get(callId)
+      if (!step) return
+      step.status = "error"
+      step.error = error
+      step.finishedAt = options.now()
+      emit(step)
+    },
+    onToolEvent: (event) => {
+      if (event.type === "approval_required") {
+        const existing = running.get(event.callId)
+        const step: MainControlStep = existing ?? {
+          callId: event.callId,
+          name: event.name,
+          params: event.params ?? {},
+          status: "approval_required",
+          at: event.timestamp ?? options.now(),
+        }
+        step.status = "approval_required"
+        step.preview = event.preview ?? event.result
+        step.result = event.result
+        step.finishedAt = event.timestamp ?? options.now()
+        if (!existing) {
+          running.set(event.callId, step)
+          steps.push(step)
+        }
+        options.onApprovalRequired?.({
+          id: event.callId,
+          name: event.name,
+          arguments: event.params ?? {},
+        })
+        emit(step)
+        return
+      }
+      if (event.type === "cancelled") {
+        const existing = running.get(event.callId)
+        const step: MainControlStep = existing ?? {
+          callId: event.callId,
+          name: event.name,
+          params: event.params ?? {},
+          status: "cancelled",
+          at: event.timestamp ?? options.now(),
+        }
+        step.status = "cancelled"
+        if (event.result) step.error = event.result
+        step.finishedAt = event.timestamp ?? options.now()
+        if (!existing) {
+          running.set(event.callId, step)
+          steps.push(step)
+        }
+        emit(step)
+      }
+    },
+    // D5=A：阶段事件只收集，不转成 step（toolCalls 语义与热力图统计不得被污染）。
+    onActivityEvent: (event) => {
+      activities.push(event)
+    },
+    onDone: () => {},
+    onError: (error) => {
+      runError = error.message
+      fatal = error
+    },
+  }
+
+  return {
+    steps,
+    activities,
+    callbacks,
+    markError(err: unknown) {
+      if (!fatal) runError = toErrorMessage(err)
+    },
+    finalize(record: AgentRunRecord | undefined, signal?: AbortSignal) {
+      const finalizedSteps = finalizeMainControlSteps(record, steps, running, options.now, signal)
+      const errorMessage = signal?.aborted && !runError ? "操作已取消" : runError
+      const text = (record?.finalText || finalText).trim()
+      return {
+        steps: finalizedSteps,
+        activities,
+        finalText: text,
+        error: errorMessage,
+        roundsUsed: record?.roundsUsed ?? 0,
+      }
+    },
+  }
+}
+
 export async function runMainControlAgent(options: RunMainControlOptions): Promise<MainControlResult> {
   const goal = options.goal.trim()
   if (!goal) {
@@ -321,87 +604,153 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   // 后果（预期收益）：`load_context` 真正注册（依赖 `vtc.taskRoute`），`list_outlines` 的
   // `getDefaultChapterNumber` 也复活（读 `vtc.taskRoute.chapterNumber`）。
   const taskRoute = routeTask(goal)
-  const [outlineConversations, preloadedSkillConfig, preloadedUserSkills] = await Promise.all([
-    loadOutlineConversations(),
-    options.getSkillConfig
-      ? Promise.resolve<DeAiSkillConfig | null>(null)
-      : loadDeAiSkillConfig(options.projectPath).catch(() => null),
-    options.getUserSkills
-      ? Promise.resolve<UserSkill[] | null>(null)
-      : loadUserSkillConfig(options.projectPath)
-          .then(resolveEnabledWritingSkills)
-          .catch(() => [] as UserSkill[]),
-  ])
+  const [outlineConversations, preloadedSkillConfig, preloadedUserSkills, preloadedSelectedSkillsPrompt] =
+    await Promise.all([
+      loadOutlineConversations(),
+      options.getSkillConfig
+        ? Promise.resolve<DeAiSkillConfig | null>(null)
+        : loadDeAiSkillConfig(options.projectPath).catch(() => null),
+      options.getUserSkills
+        ? Promise.resolve<UserSkill[] | null>(null)
+        : loadUserSkillConfig(options.projectPath)
+            .then(resolveEnabledWritingSkills)
+            .catch(() => [] as UserSkill[]),
+      !options.getSelectedSkillsPrompt && options.novelConfig
+        ? resolveRuntimeSkillsForStage({
+            projectPath: options.projectPath,
+            stage: "chat",
+            novelConfig: options.novelConfig,
+            taskIntent: options.gateIntent ?? taskRoute.intent,
+            requestText: goal,
+            windowTokens: options.llmConfig.maxContextSize,
+          })
+            .then((resolved) => resolved.renderedText.trim() || undefined)
+            .catch(() => undefined)
+        : Promise.resolve<string | undefined>(undefined),
+    ])
   const getSkillConfig = options.getSkillConfig ?? (() => preloadedSkillConfig)
   const getUserSkills = options.getUserSkills ?? (() => preloadedUserSkills)
-  const steps: MainControlStep[] = []
-  const running = new Map<string, MainControlStep>()
-  const activities: AgentActivityEvent[] = []
-
-  const emit = (step: MainControlStep) => {
-    options.onStep?.({ ...step })
-  }
-
-  let finalText = ""
-  let runError: string | undefined
-  let fatal: Error | undefined
-
-  const callbacks: AgentRunCallbacks = {
-    onText: (chunk) => {
-      finalText += chunk
-    },
-    onToolCall: (call) => {
-      const step: MainControlStep = {
-        callId: call.id,
-        name: call.name,
-        params: call.arguments ?? {},
-        status: "running",
-        at: now(),
-      }
-      running.set(call.id, step)
-      steps.push(step)
-      emit(step)
-    },
-    onToolResult: (callId, result) => {
-      const step = running.get(callId)
-      if (!step) return
-      step.status = "done"
-      step.result = result
-      step.finishedAt = now()
-      emit(step)
-    },
-    onToolError: (callId, error) => {
-      const step = running.get(callId)
-      if (!step) return
-      step.status = "error"
-      step.error = error
-      step.finishedAt = now()
-      emit(step)
-    },
-    // D5=A：阶段事件只收集，不转成 step（toolCalls 语义与热力图统计不得被污染）。
-    onActivityEvent: (event) => {
-      activities.push(event)
-    },
-    onDone: () => {},
-    onError: (error) => {
-      runError = error.message
-      fatal = error
-    },
-  }
-
+  const getSelectedSkillsPrompt = options.getSelectedSkillsPrompt ?? (() => preloadedSelectedSkillsPrompt)
   const registry = options.deps?.registry ?? new ToolRegistry()
   const runner = options.deps?.runner ?? new AgentRunner()
+  let runConfig: AgentConfig | undefined
+  let runMessages: AgentMessage[] = []
+  let initialCollector!: ReturnType<typeof createMainControlRunCollector>
+
+  const confirmController = createMainControlConfirmController({
+    registry,
+    steps: [],
+    drafts: [],
+    now,
+    onStep: options.onStep,
+    onActivityEvent: (event) => {
+      initialCollector.activities.push(event)
+    },
+    extractDrafts: parseDraftReceipts,
+    continueAfterApproval: options.continueAfterApproval ?? false,
+    maxPostApprovalContinuations:
+      options.maxPostApprovalContinuations ?? DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS,
+    onContinueAfterApproval: async (input) => {
+      if (!runConfig) {
+        return { ok: false, error: "主控续推上下文未就绪" }
+      }
+      const continuationConfig: AgentConfig = {
+        ...runConfig,
+        requiredToolsOnce: undefined,
+        forceRequiredToolsImmediately: undefined,
+      }
+      const priorToolSummaries = input.steps
+        .filter((s) => s.callId !== input.executedStep.callId && (s.status === "done" || s.status === "error"))
+        .slice(-8)
+        .map((s) => `- ${s.name} (${s.status}): ${(s.result ?? s.error ?? "").slice(0, 600)}`)
+        .join("\n")
+      const continuationMessages: AgentMessage[] = [
+        ...runMessages,
+        {
+          role: "user",
+          content: [
+            `用户已批准执行工具 \`${input.call.name}\`（callId: ${input.call.id}），以下是执行结果：`,
+            "",
+            input.executedStep.result ?? "(无输出)",
+            ...(priorToolSummaries ? ["", "此前已完成工具调用上下文：", priorToolSummaries] : []),
+            "",
+            "请基于上述批准执行结果向用户合成清晰的最终分析/答复；如需写入草稿或发起进一步确认操作，仍必须经 confirm 工具发起并遵守 Draft-first，严禁假设自动批准或直写正式章节/正式记忆。",
+          ].join("\n"),
+        },
+      ]
+      const contCollector = createMainControlRunCollector({
+        now,
+        onStep: options.onStep,
+        onApprovalRequired: (pendingCall) => confirmController.registerPendingCall(pendingCall),
+      })
+      const effectiveSignal = input.signal ?? options.signal
+      let contRecord: AgentRunRecord | undefined
+      try {
+        contRecord = await runner.run(
+          continuationConfig,
+          registry,
+          continuationMessages,
+          contCollector.callbacks,
+          effectiveSignal,
+        )
+      } catch (err) {
+        contCollector.markError(err)
+      }
+      const contFinalized = contCollector.finalize(contRecord, effectiveSignal)
+      const contDrafts = parseDraftReceipts(
+        contFinalized.steps.filter((s) => s.status === "done").map((s) => s.result ?? ""),
+      )
+      const hasContPending = contFinalized.steps.some(
+        (s) => s.status === "approval_required" || s.status === "running",
+      )
+      return {
+        ok: !contFinalized.error && !effectiveSignal?.aborted && !hasContPending,
+        finalText: contFinalized.finalText,
+        steps: contFinalized.steps,
+        drafts: contDrafts,
+        roundsUsed: contFinalized.roundsUsed,
+        activities: contFinalized.activities,
+        ...(contFinalized.error ? { error: contFinalized.error } : {}),
+      }
+    },
+  })
+
+  initialCollector = createMainControlRunCollector({
+    now,
+    onStep: options.onStep,
+    onApprovalRequired: (call) => confirmController.registerPendingCall(call),
+  })
+  const callbacks = initialCollector.callbacks
   const deepTools = options.runDeepChapterGeneration ? [...MAIN_CONTROL_DEEP_TOOLS] : []
   const qualityTools = options.quality ? [...MAIN_CONTROL_QUALITY_TOOLS] : []
+  const stage2WriteTools = options.enableStage2WriteTools ? [...MAIN_CONTROL_MCP_WRITE_TOOL_NAMES] : []
+  const projectLifecycleTools = options.enableProjectLifecycleTools
+    ? [...MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES]
+    : []
+  const antigravitySubagentTools = options.enableAntigravitySubagentTool
+    ? [...MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES]
+    : []
   const allowed = new Set<string>(
-    [...MAIN_CONTROL_TOOLS, ...qualityTools, ...deepTools].filter(
-      (name) => !DISALLOWED_MAIN_CONTROL_TOOL_SET.has(name),
-    ),
+    [
+      ...MAIN_CONTROL_TOOLS,
+      ...qualityTools,
+      ...deepTools,
+      ...stage2WriteTools,
+      ...projectLifecycleTools,
+      ...antigravitySubagentTools,
+    ].filter((name) => !DISALLOWED_MAIN_CONTROL_TOOL_SET.has(name)),
   )
   // 可选收窄（不扩大）：调用方点名要用的工具子集，未注册的依赖工具自动剔除，
   // 因此 Draft-first 边界不会被这个参数放宽。目标写入体较小时能显著降低上下文压力。
   const derivedMask = !options.enabledToolNames && options.intentToolMask
-    ? resolveMainControlToolMask(classifyMainControlIntent(options.goal, { explicitIntent: options.gateIntent }))
+    ? resolveMainControlToolMask(
+        classifyMainControlIntent(options.goal, { explicitIntent: options.gateIntent }),
+        {
+          enableStage2WriteTools: options.enableStage2WriteTools,
+          enableProjectLifecycleTools: options.enableProjectLifecycleTools,
+          enableAntigravitySubagentTool: options.enableAntigravitySubagentTool,
+        },
+      )
     : undefined
   const requested = (options.enabledToolNames ?? derivedMask)?.filter((name) => allowed.has(name))
   const enabledToolNames = requested && requested.length > 0 ? requested : [...allowed]
@@ -449,6 +798,8 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   //   工具是否注册与门控是否武装从此同一个信号，不再另读全局 wiki store（两份状态可不一致）。
   // - planExecuteActive（RV-07）：透传调用方给的阶段状态。主控当前无计划确认阶段（缺省 false）；
   //   接线计划链时必须同时接线此字段，否则计划收集阶段会被错误武装。
+  const forwardedNovelMode =
+    options.novelMode ?? (options.runDeepChapterGeneration ? true : undefined)
   const requiredToolsOnce = resolveRequiredToolsOnce({
     novelMode: options.novelMode ?? Boolean(options.runDeepChapterGeneration),
     intent: options.gateIntent ?? taskRoute.intent,
@@ -466,6 +817,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       wikiPath: options.wikiPath,
       projectPath: options.projectPath,
       draftMode: true,
+      sourceConversationId: "main-control:write_chapter",
       qualityIteration: options.quality,
       runDeepChapterGeneration: options.runDeepChapterGeneration,
       aiWorkflowMode: options.aiWorkflowMode,
@@ -484,9 +836,27 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       // 表现为「写了永远读不回」且用户无法诊断。
       getFallbackParams: resolveFallbackContext,
       llmConfig: options.llmConfig,
-      mcpTools: createMainControlMcpTools(options.projectPath),
+      ...(forwardedNovelMode !== undefined ? { novelMode: forwardedNovelMode } : {}),
+      ...(options.novelConfig ? { novelConfig: options.novelConfig } : {}),
+      ...(options.buildContextOptions ? { buildContextOptions: options.buildContextOptions } : {}),
+      mcpTools: [
+        ...createMainControlMcpTools(options.projectPath),
+        ...(options.enableStage2WriteTools
+          ? createMainControlMcpWriteTools(options.projectPath, options.deps?.mcpWriteDeps)
+          : []),
+        ...(options.enableProjectLifecycleTools
+          ? createMainControlProjectTools(options.deps?.projectToolsDeps)
+          : []),
+        ...(options.enableAntigravitySubagentTool
+          ? createMainControlAntigravitySubagentTools(
+              options.projectPath,
+              options.deps?.antigravitySubagentDeps,
+            )
+          : []),
+      ],
       getSkillConfig,
       getUserSkills,
+      getSelectedSkillsPrompt,
       /* v8 ignore start -- 台账 main-control.ts：白名单不含 read_chat_history，该桩无工具实例调用 */
       getChatConversations: () => [],
       /* v8 ignore stop */
@@ -528,33 +898,42 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     )
   }
 
+  const selectedSkillsPrompt = getSelectedSkillsPrompt()?.trim()
   const messages: AgentMessage[] = [
     { role: "system", content: MAIN_CONTROL_SYSTEM_PROMPT },
-    { role: "user", content: goal },
+    {
+      role: "user",
+      content: selectedSkillsPrompt ? `${selectedSkillsPrompt}\n\n${goal}` : goal,
+    },
   ]
+
+  runConfig = config
+  runMessages = messages
 
   let record: AgentRunRecord | undefined
   try {
     record = await runner.run(config, registry, messages, callbacks, options.signal)
   } catch (err) {
-    if (!fatal) runError = toErrorMessage(err)
+    initialCollector.markError(err)
   }
 
-  const steps2 = record?.toolCalls?.length
-    ? record.toolCalls.map((call) => ({
-        callId: call.id,
-        name: call.name,
-        params: call.params ?? {},
-        status: (call.status === "error" ? "error" : "done") as MainControlStep["status"],
-        result: call.result,
-        at: running.get(call.id)?.at ?? now(),
-        finishedAt: running.get(call.id)?.finishedAt ?? call.finishedAt,
-      }))
-    : steps
+  const finalized = initialCollector.finalize(record, options.signal)
+  const steps2 = finalized.steps
+  const runError = finalized.error
+  const drafts = parseDraftReceipts(
+    steps2.filter((s) => s.status === "done").map((s) => s.result ?? ""),
+  )
+  confirmController.syncStepsAndDrafts(steps2, drafts)
 
-  const drafts = parseDraftReceipts(steps2.map((s) => s.result ?? ""))
-  const final = (record?.finalText || finalText).trim()
-  const ok = !runError && (final.length > 0 || drafts.length > 0)
+  const hasPendingControlSteps = steps2.some(
+    (step) => step.status === "approval_required" || step.status === "running",
+  )
+  const final = finalized.finalText
+  const ok =
+    !runError
+    && !options.signal?.aborted
+    && !hasPendingControlSteps
+    && (final.length > 0 || drafts.length > 0)
 
   recordModuleHit({
     path: "src/lib/novel/main-control.ts",
@@ -568,8 +947,10 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     finalText: final,
     steps: steps2,
     drafts,
-    roundsUsed: record?.roundsUsed ?? 0,
+    roundsUsed: finalized.roundsUsed,
     error: runError,
-    ...(activities.length > 0 ? { activities } : {}),
+    approveToolCall: confirmController.approveToolCall,
+    rejectToolCall: confirmController.rejectToolCall,
+    ...(finalized.activities.length > 0 ? { activities: finalized.activities } : {}),
   }
 }

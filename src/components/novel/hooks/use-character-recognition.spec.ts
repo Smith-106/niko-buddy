@@ -337,4 +337,16 @@ describe("useCharacterRecognition", () => {
     act(() => result.current.handleClearSelection())
     expect(props.setSelectedCharacterIds).toHaveBeenCalledWith([])
   })
+
+  it("保留 chapterSelectionData 中已选的深度偏好而不覆盖为 standard", async () => {
+    const { result, props } = renderRecognitionHook({
+      chapterSelectionData: makeData({ depth: "deep" }),
+    })
+    await act(async () => {
+      await result.current.handleChapterSelectionConfirm(["c1", "c2"])
+    })
+    expect(props.setChapterSelectionData).toHaveBeenCalledWith(
+      expect.objectContaining({ selectedChapterIds: ["c1", "c2"], depth: "deep" }),
+    )
+  })
 })

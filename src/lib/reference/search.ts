@@ -10,6 +10,7 @@ import type {
   ReferenceSearchHit,
   ResolvedReference,
 } from "./types"
+import type { EmbeddingConfig, LlmConfig, RerankConfig } from "@/stores/wiki-store"
 import { parseReferences, resolveReferences } from "./resolve"
 import { loadAllReferenceCandidates } from "./providers"
 import { novelMixedSearch } from "@/lib/novel/search-adapter"
@@ -62,13 +63,25 @@ export function clearReferenceCache(): void {
  * 单引用检索（novelMixedSearch 薄封装）。
  * 三路融合默认全开（keyword+vector+graph）；章节引用才开 recent_chapter；canon 恒关。
  */
+interface ReferenceSearchOptions {
+  chapterNumber?: number
+  topK?: number
+  offlineMode?: boolean
+  embeddingConfig?: EmbeddingConfig
+  rerankConfig?: RerankConfig
+  llmConfig?: LlmConfig
+}
+
 async function searchOneReference(
   ref: ResolvedReference,
   projectPath: string,
   chapterNumber: number | undefined,
   topK: number,
+  options: ReferenceSearchOptions = {},
 ): Promise<ReferenceSearchHit[]> {
-  const key = `${projectPath}|${ref.name}|${topK}`
+  const offlineTag =
+    options.offlineMode === true ? "offline" : options.offlineMode === false ? "online" : "default"
+  const key = `${projectPath}|${ref.name}|${topK}|${offlineTag}`
   const cached = cacheGet(key)
   if (cached) return cached
 
@@ -83,6 +96,10 @@ async function searchOneReference(
     includeGraph: true,
     includeRecentChapters: ref.kind === "chapter",
     includeCanon: false,
+    ...(options.embeddingConfig !== undefined ? { embCfg: options.embeddingConfig } : {}),
+    ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+    ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+    ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
   })
 
   const hits: ReferenceSearchHit[] = results
@@ -126,13 +143,13 @@ async function runWithConcurrencyLimit<T>(
 export async function searchReferences(
   projectPath: string,
   refs: ResolvedReference[],
-  options: { chapterNumber?: number; topK?: number } = {},
+  options: ReferenceSearchOptions = {},
 ): Promise<ReferenceSearchHit[]> {
   if (refs.length === 0) return []
   const topK = options.topK ?? REFERENCE_TOP_K
   const nested = await runWithConcurrencyLimit(
     refs.map((ref) => () =>
-      searchOneReference(ref, projectPath, options.chapterNumber, topK).catch(
+      searchOneReference(ref, projectPath, options.chapterNumber, topK, options).catch(
         () => [] as ReferenceSearchHit[],
       ),
     ),
@@ -195,6 +212,10 @@ export async function buildReferenceContext(
   const hits = await searchReferences(projectPath, refs, {
     chapterNumber: options.chapterNumber,
     topK: options.topK ?? REFERENCE_TOP_K,
+    ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+    ...(options.embeddingConfig !== undefined ? { embeddingConfig: options.embeddingConfig } : {}),
+    ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+    ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
   })
 
   // Wave 1 联动（PR6 通道）：注入全局用户记忆偏好原文

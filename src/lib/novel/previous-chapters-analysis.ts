@@ -22,6 +22,7 @@ export async function analyzePreviousChapters(
   llmConfig: LlmConfig,
   analysisCount: number = 3,
   signal?: AbortSignal,
+  traceRunId?: string,
 ): Promise<string> {
   if (currentChapterNumber <= 1) return ""
 
@@ -55,6 +56,7 @@ export async function analyzePreviousChapters(
 
   // 调用LLM分析
   let analysis = ""
+  const normalizedTraceRunId = traceRunId?.trim() || undefined
 
   await streamChat(
     llmConfig,
@@ -65,7 +67,10 @@ export async function analyzePreviousChapters(
       onError: (err) => { logger.error("Previous Chapters", "LLM error", { error: toErrorMessage(err) }) },
     },
     combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)),
-    { temperature: getNovelRoleTemperature("planner") },
+    {
+      temperature: getNovelRoleTemperature("planner"),
+      ...(normalizedTraceRunId ? { traceRunId: normalizedTraceRunId } : {}),
+    },
   )
 
   return analysis.trim()

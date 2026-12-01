@@ -32,6 +32,7 @@ import {
   Settings,
   Stethoscope,
   Sparkles,
+  TrendingUp,
   Workflow,
   type LucideIcon,
 } from "lucide-react"
@@ -77,6 +78,7 @@ const MODULE_CARDS: ModuleCard[] = [
   { view: "titleStudio", icon: PenTool, labelKey: "wb.card.titleStudio", descKey: "wb.card.titleStudioDesc", group: "assets" },
   { view: "styleEngine", icon: Sparkles, labelKey: "wb.card.styleEngine", descKey: "wb.card.styleEngineDesc", group: "assets" },
   { view: "antiAiRules", icon: Brain, labelKey: "wb.card.antiAi", descKey: "wb.card.antiAiDesc", group: "assets" },
+  { view: "marketRadar", icon: TrendingUp, labelKey: "wb.card.marketRadar", descKey: "wb.card.marketRadarDesc", group: "assets" },
   // 配置
   { view: "settings", icon: Settings, labelKey: "wb.card.settings", descKey: "wb.card.settingsDesc", group: "config" },
   { view: "modelRoutes", icon: Network, labelKey: "wb.card.modelRoutes", descKey: "wb.card.modelRoutesDesc", group: "config" },

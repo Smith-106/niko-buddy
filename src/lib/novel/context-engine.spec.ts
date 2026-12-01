@@ -36,7 +36,7 @@ import {
 import { computeContextBudget } from "@/lib/context-budget"
 import { rerankActiveEntitiesByTemporalFacts, type TemporalFact } from "./temporal-memory"
 import { DEFAULT_REVISION_FEEDBACK_WINDOW_CONFIG } from "./revision-feedback"
-import { DEFAULT_NOVEL_CONFIG, useWikiStore, type LlmConfig, type NovelConfig, type EmbeddingConfig } from "@/stores/wiki-store"
+import { DEFAULT_NOVEL_CONFIG, useWikiStore, type LlmConfig, type NovelConfig, type EmbeddingConfig, type RerankConfig } from "@/stores/wiki-store"
 import i18n from "@/i18n"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import type { ReferenceContextResult } from "@/lib/reference/search"
@@ -3955,5 +3955,125 @@ describe("TASK-004 伏笔持久化接线、book-rules 注入与 styleExemplars �
     expect(styleIdx).toBeGreaterThan(-1)
     expect(exemplarIdx).toBeGreaterThan(styleIdx)
     expect(voiceIdx).toBeGreaterThan(exemplarIdx)
+  })
+
+  it("W2-2: buildContextPack 将 offlineMode / embeddingConfig / rerankConfig / llmConfig 透传至 references 与 hardInject", async () => {
+    const refCalls: Array<ReferenceContextOptions | undefined> = []
+    const dualCalls: Array<Record<string, unknown>> = []
+    buildReferenceContextStub.impl = async (_pp, _task, opts) => {
+      refCalls.push(opts)
+      return { text: "REF", truncated: false, omittedSections: 0, cause: "ok" }
+    }
+    retrieveDualTrackStub.impl = async (...args: unknown[]) => {
+      dualCalls.push(args[0] as Record<string, unknown>)
+      return {
+        hardInject: [],
+        ranked: [],
+        gaps: [],
+        usage: { hardInjectChars: 0, capChars: 3072, ratio: 0, truncatedCount: 0 },
+      }
+    }
+    const embeddingConfig = mkEmbeddingConfig(false, "")
+    const rerankConfig = {
+      enabled: false,
+      provider: "custom",
+      apiKey: "",
+      model: "",
+      ollamaUrl: "",
+      customEndpoint: "",
+      useMainLlm: false,
+    } as RerankConfig
+    const llmConfig = mkLlmConfig(128000)
+
+    await buildContextPack("/p", "第3章 @林墨 出场", 3, {
+      novelConfig: mkNovelConfig({ referenceEnabled: true, hardInjectEnabled: true }),
+      embeddingConfig,
+      rerankConfig,
+      llmConfig,
+      offlineMode: true,
+    })
+
+    expect(refCalls).toHaveLength(1)
+    expect(refCalls[0]).toMatchObject({
+      offlineMode: true,
+      embeddingConfig,
+      rerankConfig,
+      llmConfig,
+    })
+    expect(dualCalls).toHaveLength(1)
+    expect(dualCalls[0]).toMatchObject({
+      offlineMode: true,
+      embCfg: embeddingConfig,
+      rerankConfig,
+      llmConfig,
+    })
+  })
+})
+
+describe("TASK-W4-01 MarketRadar 预算注入与 fail-open 降级", () => {
+  it("useInContext=true 时写入 ContextPack.marketRadar 并渲染 prompt；关闭或为空时字节级不变", async () => {
+    const radarStore = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-01T08:00:00.000Z",
+      useInContext: true,
+      signals: [
+        {
+          signalId: "sig-hot-1",
+          topic: "规则怪谈无限流",
+          heat: 94,
+          sourceRef: "https://example.com/radar",
+          origin: "feed",
+        },
+      ],
+      artifact: {
+        schemaVersion: 1,
+        generatorVersion: "market-radar-store/1",
+        generatedAt: "2026-12-01T08:00:00.000Z",
+        signals: [
+          {
+            signalId: "sig-hot-1",
+            topic: "规则怪谈无限流",
+            heat: 94,
+            sourceRef: "https://example.com/radar",
+          },
+        ],
+        contentHash: "hash-test",
+      },
+    }
+
+    hoisted.readFile.mockImplementation(async (p: string) =>
+      p.endsWith("market-radar.json") ? JSON.stringify(radarStore) : "",
+    )
+
+    const pack = await buildContextPack("/p", "第3章大纲与推进", 3)
+    expect(pack.marketRadar).toContain("规则怪谈无限流")
+    expect(pack.marketRadar).toContain("94")
+    const rendered = contextPackToPrompt(pack)
+    expect(rendered).toContain(i18n.t("novel.contextPack.marketRadar"))
+    expect(rendered).toContain("规则怪谈无限流")
+
+    // 关闭开关后，marketRadar 为 undefined 且 prompt 不包含该段
+    hoisted.readFile.mockImplementation(async (p: string) =>
+      p.endsWith("market-radar.json")
+        ? JSON.stringify({ ...radarStore, useInContext: false })
+        : "",
+    )
+    const disabledPack = await buildContextPack("/p", "第3章大纲与推进", 3)
+    expect(disabledPack.marketRadar).toBeUndefined()
+    expect(contextPackToPrompt(disabledPack)).not.toContain(i18n.t("novel.contextPack.marketRadar"))
+    hoisted.readFile.mockResolvedValue("")
+  })
+
+  it("market-radar.json 损坏或版本不兼容时 fail-open 并记录 datasource_error", async () => {
+    const gaps: Array<{ ref: string; reason?: string }> = []
+    hoisted.readFile.mockImplementation(async (p: string) =>
+      p.endsWith("market-radar.json") ? JSON.stringify({ fileVersion: 99 }) : "",
+    )
+    const sections = await resolveDerivedStoreSections("/p", (ref, reason) => {
+      gaps.push({ ref, reason })
+    })
+    expect(sections.marketRadar).toBeUndefined()
+    expect(gaps).toContainEqual({ ref: "marketRadar", reason: "datasource_error" })
+    hoisted.readFile.mockResolvedValue("")
   })
 })

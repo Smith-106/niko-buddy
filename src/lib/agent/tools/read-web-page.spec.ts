@@ -182,13 +182,160 @@ describe("createReadWebPageTool 默认取数通路（未注入 fetchPage）", ()
 
       expect(fetchSpy).toHaveBeenCalledTimes(1)
       expect(String(fetchSpy.mock.calls[0]![0])).toBe("https://example.com/fallback")
-      expect(fetchSpy.mock.calls[0]![1]).toMatchObject({ method: "GET" })
+      expect(fetchSpy.mock.calls[0]![1]).toMatchObject({ method: "GET", redirect: "manual" })
       // Accept 头必须透传到真实 fetch（否则服务端可能返回非 HTML，正文抽取退化）。
       expect(JSON.stringify(fetchSpy.mock.calls[0]![1]?.headers)).toContain("text/html")
       expect(result.status).toBe("ok")
       expect(result.content).toBe("回退通路正文")
     } finally {
       vi.unstubAllGlobals()
+    }
+  })
+})
+
+describe("createReadWebPageTool 严格公网 SSRF 防护（禁用 LL-1）", () => {
+  it("禁止 localhost、127/8、169.254/16、10/8、172.16/12、192.168/16、CGNAT、::1、IPv4-mapped 与凭据 URL，且不发起请求", async () => {
+    const fetchSpy = vi.fn()
+    const tool = createReadWebPageTool({ fetchPage: fetchSpy })
+    const blocked = [
+      "http://localhost:11434/api/tags",
+      "http://127.0.0.1:8080/admin",
+      "https://169.254.169.254/latest/meta-data",
+      "http://169.254.169.254/latest/meta-data",
+      "http://10.0.0.1/",
+      "http://172.16.0.1/",
+      "http://192.168.1.1/",
+      "https://100.64.0.1/",
+      "http://[::1]:11434/",
+      "https://[::ffff:127.0.0.1]/",
+      "https://[fe80::1]/",
+      "https://[fd00::1]/",
+      "https://ollama.local/api",
+      "https://user:pass@example.com/",
+    ]
+    for (const bad of blocked) {
+      const result = JSON.parse(await tool.execute({ url: bad }))
+      expect(result.status).toBe("error")
+      expect(result.message).toContain("SSRF")
+    }
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
+  it("对 response.type === opaqueredirect fail-closed 拦截", async () => {
+    const tool = createReadWebPageTool({
+      fetchPage: vi.fn().mockResolvedValue({
+        ok: false,
+        status: 0,
+        type: "opaqueredirect",
+        headers: { get: () => null },
+        text: async () => "",
+      }),
+    })
+    const result = JSON.parse(await tool.execute({ url: "https://example.com/redir" }))
+    expect(result.status).toBe("error")
+    expect(result.message).toContain("opaqueredirect")
+  })
+
+  it("手动跟踪 3xx 重定向：拒绝指向内网/云元数据目标，放行公网目标", async () => {
+    const fetchMock = vi.fn(
+      async (
+        target: string,
+      ): Promise<{
+        ok: boolean
+        status: number
+        headers: { get: (h: string) => string | null }
+        text: () => Promise<string>
+      }> => {
+        if (target === "https://example.com/start") {
+        return {
+          ok: false,
+          status: 302,
+          headers: { get: (h: string) => (h.toLowerCase() === "location" ? "http://169.254.169.254/latest/meta-data" : null) },
+          text: async () => "",
+        }
+      }
+      if (target === "https://example.com/ok-redir") {
+        return {
+          ok: false,
+          status: 301,
+          headers: { get: (h: string) => (h.toLowerCase() === "location" ? "https://example.com/final" : null) },
+          text: async () => "",
+        }
+      }
+      return {
+        ok: true,
+        status: 200,
+        headers: { get: () => "text/plain" },
+        text: async () => "公网终页",
+      }
+    })
+    const tool = createReadWebPageTool({ fetchPage: fetchMock })
+
+    const blockedRes = JSON.parse(await tool.execute({ url: "https://example.com/start" }))
+    expect(blockedRes.status).toBe("error")
+    expect(blockedRes.message).toContain("SSRF")
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+
+    const okRes = JSON.parse(await tool.execute({ url: "https://example.com/ok-redir" }))
+    expect(okRes.status).toBe("ok")
+    expect(okRes.url).toBe("https://example.com/final")
+    expect(okRes.content).toBe("公网终页")
+  })
+
+  it("在 Tauri 桌面桥存在时通过 typed wrapper 处理非 200 状态码并透传错误", async () => {
+    const invokeMock = vi.fn(async () => ({
+      status: 404,
+      finalUrl: "https://example.com/missing",
+      contentType: "text/html",
+      body: "Not Found",
+    }))
+    vi.resetModules()
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} })
+    vi.doMock("@tauri-apps/api/core", () => ({ invoke: invokeMock }))
+
+    try {
+      const mod = await import("./read-web-page")
+      const tool = mod.createReadWebPageTool()
+      const result = JSON.parse(await tool.execute({ url: "https://example.com/missing" }))
+      expect(invokeMock).toHaveBeenCalledWith("safe_fetch_web_page", {
+        url: "https://example.com/missing",
+        maxRedirects: 5,
+      })
+      expect(result.status).toBe("error")
+      expect(result.message).toContain("404")
+    } finally {
+      vi.doUnmock("@tauri-apps/api/core")
+      vi.unstubAllGlobals()
+      vi.resetModules()
+    }
+  })
+
+  it("在 Tauri 桌面桥存在时经 safe_fetch_web_page IPC 抓取并校验状态", async () => {
+    const invokeMock = vi.fn(async () => ({
+      status: 200,
+      finalUrl: "https://example.com/rust-ok",
+      contentType: "text/html",
+      body: "<html><head><title>Rust标题</title></head><body>公网正文</body></html>",
+    }))
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} })
+    vi.resetModules()
+    vi.doMock("@tauri-apps/api/core", () => ({ invoke: invokeMock }))
+
+    try {
+      const mod = await import("./read-web-page")
+      const tool = mod.createReadWebPageTool()
+      const result = JSON.parse(await tool.execute({ url: "https://example.com/rust" }))
+      expect(invokeMock).toHaveBeenCalledWith("safe_fetch_web_page", {
+        url: "https://example.com/rust",
+        maxRedirects: 5,
+      })
+      expect(result.status).toBe("ok")
+      expect(result.title).toBe("Rust标题")
+      expect(result.content).toContain("公网正文")
+    } finally {
+      vi.doUnmock("@tauri-apps/api/core")
+      vi.unstubAllGlobals()
+      vi.resetModules()
     }
   })
 })

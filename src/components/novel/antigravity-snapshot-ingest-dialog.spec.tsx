@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import * as reactI18next from "react-i18next"
 import * as jestDomMatchers from "@testing-library/jest-dom/matchers"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
@@ -225,6 +226,44 @@ describe("AntigravitySnapshotIngestDialog", () => {
     expect(onOpenChange).toHaveBeenCalledWith(false)
     expect(mocks.prepareInteractiveChapterSnapshot).not.toHaveBeenCalled()
     expect(mocks.commitInteractiveChapterSnapshot).not.toHaveBeenCalled()
+  })
+
+  it("renders safely and defaults prefill prompt lang to zh when useTranslation omits i18n", () => {
+    const baseTranslation = reactI18next.useTranslation()
+    const useTranslationSpy = vi
+      .spyOn(reactI18next, "useTranslation")
+      .mockReturnValue({ t: baseTranslation.t } as unknown as ReturnType<
+        typeof reactI18next.useTranslation
+      >)
+    const onPrefillPrompt = vi.fn()
+    const onOpenChange = vi.fn()
+
+    try {
+      render(
+        <AntigravitySnapshotIngestDialog
+          open={true}
+          onOpenChange={onOpenChange}
+          projectPath={"C:\\books\\demo"}
+          fileTree={SAMPLE_FILE_TREE}
+          defaultChapterPath="wiki/chapters/第3章 暗流.md"
+          onPrefillPrompt={onPrefillPrompt}
+        />,
+      )
+
+      expect(screen.getByTestId("acp-snapshot-ingest-dialog")).toBeInTheDocument()
+      fireEvent.click(screen.getByTestId("snapshot-ingest-prefill-btn"))
+
+      expect(onPrefillPrompt).toHaveBeenCalledTimes(1)
+      const prompt = onPrefillPrompt.mock.calls[0]![0] as string
+      expect(prompt).toContain("请仅使用只读 MCP 工具")
+      expect(prompt).toContain("硬性约束：")
+      expect(prompt).toContain("chapter.read")
+      expect(prompt).toContain("wiki/chapters/第3章 暗流.md")
+      expect(prompt).toContain('"chapterNumber": 3')
+      expect(onOpenChange).toHaveBeenCalledWith(false)
+    } finally {
+      useTranslationSpy.mockRestore()
+    }
   })
 
   it("Step 2 validates read-only, renders safe structured preview, detects stale edits, and Step 3 commits with receipt & partial warnings", async () => {
@@ -921,5 +960,116 @@ describe("AntigravitySnapshotIngestDialog", () => {
     expect((screen.getByTestId("snapshot-ingest-json-input") as HTMLTextAreaElement).value).toBe(
       '{"chapterNumber":1,"summary":"manual-only"}',
     )
+  })
+
+  it("aligns to updated defaultChapterPath when closed -> open with newly added chapter, while preserving manual selection while open", () => {
+    const treeWithCh1: FileNode[] = [
+      {
+        name: "wiki",
+        path: "wiki",
+        is_dir: true,
+        children: [
+          {
+            name: "chapters",
+            path: "wiki/chapters",
+            is_dir: true,
+            children: [
+              { name: "ch01.md", path: "wiki/chapters/ch01.md", is_dir: false },
+            ],
+          },
+        ],
+      },
+    ]
+    const treeWithCh1AndCh4: FileNode[] = [
+      {
+        name: "wiki",
+        path: "wiki",
+        is_dir: true,
+        children: [
+          {
+            name: "chapters",
+            path: "wiki/chapters",
+            is_dir: true,
+            children: [
+              { name: "ch01.md", path: "wiki/chapters/ch01.md", is_dir: false },
+              { name: "第4章 新篇.md", path: "wiki/chapters/第4章 新篇.md", is_dir: false },
+            ],
+          },
+        ],
+      },
+    ]
+    const treeWithCh5: FileNode[] = [
+      {
+        name: "wiki",
+        path: "wiki",
+        is_dir: true,
+        children: [
+          {
+            name: "chapters",
+            path: "wiki/chapters",
+            is_dir: true,
+            children: [
+              { name: "ch01.md", path: "wiki/chapters/ch01.md", is_dir: false },
+              { name: "第4章 新篇.md", path: "wiki/chapters/第4章 新篇.md", is_dir: false },
+              { name: "ch05.md", path: "wiki/chapters/ch05.md", is_dir: false },
+            ],
+          },
+        ],
+      },
+    ]
+
+    const { rerender } = render(
+      <AntigravitySnapshotIngestDialog
+        open={false}
+        onOpenChange={vi.fn()}
+        projectPath={"C:\\books\\demo"}
+        fileTree={treeWithCh1}
+        defaultChapterPath="wiki/chapters/ch01.md"
+        initialRawJson={null}
+        initialChapterNumber={null}
+        autoPreview={false}
+        onPrefillPrompt={vi.fn()}
+      />,
+    )
+
+    // Rerender with Chapter 4 added to fileTree, defaultChapterPath updated to Chapter 4, and open=true
+    rerender(
+      <AntigravitySnapshotIngestDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        projectPath={"C:\\books\\demo"}
+        fileTree={treeWithCh1AndCh4}
+        defaultChapterPath="wiki/chapters/第4章 新篇.md"
+        initialRawJson={null}
+        initialChapterNumber={null}
+        autoPreview={false}
+        onPrefillPrompt={vi.fn()}
+      />,
+    )
+
+    const chapterSelect = screen.getByTestId("snapshot-ingest-chapter-select") as HTMLSelectElement
+    expect(chapterSelect.value).toBe("wiki/chapters/第4章 新篇.md")
+
+    // While open=true, manual user selection must remain sticky across fileTree/candidates rerenders
+    fireEvent.change(chapterSelect, { target: { value: "wiki/chapters/ch01.md" } })
+    expect(chapterSelect.value).toBe("wiki/chapters/ch01.md")
+
+    rerender(
+      <AntigravitySnapshotIngestDialog
+        open={true}
+        onOpenChange={vi.fn()}
+        projectPath={"C:\\books\\demo"}
+        fileTree={treeWithCh5}
+        defaultChapterPath="wiki/chapters/第4章 新篇.md"
+        initialRawJson={null}
+        initialChapterNumber={null}
+        autoPreview={false}
+        onPrefillPrompt={vi.fn()}
+      />,
+    )
+
+    expect(
+      (screen.getByTestId("snapshot-ingest-chapter-select") as HTMLSelectElement).value,
+    ).toBe("wiki/chapters/ch01.md")
   })
 })

@@ -9,7 +9,7 @@
  */
 
 import { describe, expect, it } from "vitest"
-import { createBudgetCounters, recordRoleCall, WALLCLOCK_BUDGET_PER_CHAPTER_MS } from "./budget-counters"
+import { createBudgetCounters, recordRoleCall, WALLCLOCK_BUDGET_PER_CHAPTER_MS } from "@/test-helpers/eval/budget-counters"
 import {
   ROUTE_POLICY_SCHEMA,
   SchedulingGateInvariantError,
@@ -21,7 +21,7 @@ import {
   resolveRouteModel,
   schedulingTierRole,
   type SchedulingGateResult,
-} from "./scheduling-gate"
+} from "@/test-helpers/eval/scheduling-gate"
 
 describe("evaluateSchedulingGate（配额熔断前置闸）", () => {
   it("正常配额 → admit(ok)", () => {

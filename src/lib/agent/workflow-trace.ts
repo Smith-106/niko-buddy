@@ -279,6 +279,10 @@ export function getWorkflowToolDescription(call: WorkflowToolCall): string {
       return "整理上下文长度"
     case "run_chapter_workflow":
       return "运行章节工作流"
+    case "delegate_antigravity_subagent": {
+      const role = getStringParam(call.params, "role")
+      return role ? `委派 Antigravity 子智能体（${role}）` : "委派 Antigravity 子智能体"
+    }
     case "chapter_context":
       return "读取章节上下文"
     case "chapter_previous_analysis":

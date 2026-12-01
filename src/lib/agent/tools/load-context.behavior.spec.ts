@@ -112,4 +112,31 @@ describe("createLoadContextTool", () => {
 
     await expect(tool.execute({})).resolves.toBe("错误：加载上下文失败 - snapshot store corrupted")
   })
+
+  it("W2-2 NEW-3: 透传 buildContextOptions 与 novelConfig（temporalFactsEnabled / hardInjectEnabled / layeredRecall）", async () => {
+    const pack = { task: "写第三章", outline: "第3章大纲" }
+    buildContextPackMock.mockResolvedValueOnce(pack)
+    contextPackToPromptMock.mockReturnValueOnce("## 大纲\n第3章大纲")
+    const buildContextOptions = { novelMode: true, offlineMode: true }
+    const tool = createLoadContextTool(PROJECT, "写第三章", { chapterNumber: 3 } as never, {
+      tokenBudget: 5000,
+      sectionCharBudget: 1200,
+      buildContextOptions,
+      novelConfig: {
+        temporalFactsEnabled: true,
+        hardInjectEnabled: true,
+        layeredRecall: "scenario_persona",
+      },
+    })
+
+    await tool.execute({})
+
+    expect(buildContextPackMock).toHaveBeenCalledWith(PROJECT, "写第三章", 3, buildContextOptions)
+    expect(contextPackToPromptMock).toHaveBeenCalledWith(pack, 5000, {
+      sectionCharBudget: 1200,
+      temporalFactsEnabled: true,
+      hardInjectEnabled: true,
+      layeredRecall: "scenario_persona",
+    })
+  })
 })

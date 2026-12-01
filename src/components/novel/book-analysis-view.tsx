@@ -8,9 +8,18 @@ import { BookAnalysisVersionHistory } from "./book-analysis-version-history"
 import { ChapterSelectionPanel } from "./chapter-selection-panel"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import { resolveModelConfig, toBookAnalysisResult } from "@/lib/novel"
-import type { BookAnalysisLibraryState, AnalysisDepth, BookAnalysisStage, SixDimensionProgressItem, SixDimensionStatus, RecognizedCharacter } from "@/lib/novel"
+import {
+  loadDepthPreference,
+  loadDismantlingLibrary,
+  normalizeDismantlingLibrary,
+  resolveModelConfig,
+  saveDepthPreference,
+  saveDismantlingLibrary,
+  toBookAnalysisResult,
+} from "@/lib/novel"
+import type { BookAnalysisLibraryState, AnalysisDepth, BookAnalysisStage, DismantlingLibrary, SixDimensionProgressItem, SixDimensionStatus, RecognizedCharacter } from "@/lib/novel"
 import { toast } from "@/lib/toast"
+import { toErrorMessage } from "@/lib/utils"
 import { BookOpen, Check, Loader2, Plus, X } from "lucide-react"
 import { useCharacterExtraction, type ChapterSelectionData } from "./hooks/use-character-extraction"
 import { useCharacterRecognition } from "./hooks/use-character-recognition"
@@ -62,6 +71,11 @@ export function BookAnalysisView() {
   })
   const [selectedBookId, setSelectedBookId] = useState<string | null>(null)
   const [selectedCharacterId, setSelectedCharacterId] = useState<string | null>(null)
+  const [dismantlingLibrary, setDismantlingLibrary] = useState<DismantlingLibrary>({
+    version: 1,
+    projects: [],
+    selectedProjectId: null,
+  })
 
   const currentProject = useWikiStore((s) => s.project)
   const storeSelectedBookId = useBookAnalysisStore((s) => s.selectedLibraryBookId)
@@ -158,6 +172,24 @@ export function BookAnalysisView() {
     void reloadLibraryState()
   }, [currentProject?.path, tasks.length, sidebarRefreshCounter, reloadLibraryState])
 
+  useEffect(() => {
+    let active = true
+    if (!currentProject?.path) {
+      setDismantlingLibrary({ version: 1, projects: [], selectedProjectId: null })
+      return
+    }
+    void loadDismantlingLibrary(currentProject.path)
+      .then((loaded) => {
+        if (active) setDismantlingLibrary(loaded)
+      })
+      .catch((err) => {
+        console.error("[BookAnalysisView] loadDismantlingLibrary failed:", err)
+      })
+    return () => {
+      active = false
+    }
+  }, [currentProject?.path])
+
   // 同步侧栏选中的 bookId（包括清空的情况）
   useEffect(() => {
     if (storeSelectedBookId !== selectedBookId) {
@@ -194,17 +226,22 @@ export function BookAnalysisView() {
       metadata: task.metadata,
       abortController: task.abortController ?? new AbortController(),
       selectedChapterIds: [],
-      depth: "standard" as AnalysisDepth,
+      depth: loadDepthPreference() ?? "standard",
     })
   }, [pendingRecognitionTaskId, tasks, chapterSelectionData, setChapterSelectionData])
 
   const handleStartAnalysis = async (config: {
     sourceType: "file"
     sourcePath: string
+    depth?: AnalysisDepth
   }) => {
     if (!currentProject?.path) {
       console.error("没有打开的项目")
       return
+    }
+    const resolvedDepth = config.depth ?? loadDepthPreference() ?? "standard"
+    if (config.depth) {
+      saveDepthPreference(config.depth)
     }
 
     // 新导入：先清空上一本书残留的识别结果（fix：导入 B 仍弹出 A 的角色弹窗）。
@@ -262,7 +299,7 @@ export function BookAnalysisView() {
           metadata: splitResult.metadata,
           abortController,
           selectedChapterIds: [],
-          depth: "standard" as AnalysisDepth,
+          depth: resolvedDepth,
         })
       }
     } catch (error) {
@@ -331,7 +368,6 @@ export function BookAnalysisView() {
     setChapterSelectionData({
       ...chapterSelectionData,
       selectedChapterIds,
-      depth: "standard" as AnalysisDepth,
     })
     setRecognizedCharacters(existingCharacters)
     setSelectedCharacterIds(
@@ -341,6 +377,18 @@ export function BookAnalysisView() {
     )
     setRecognitionStatus("done")
     toast.info(`已加载 ${existingCharacters.length} 个已提取的角色，可直接选择进行提取`)
+  }
+
+  const handleSaveDismantlingLibrary = async (next: DismantlingLibrary) => {
+    if (!currentProject?.path) return
+    const normalized = normalizeDismantlingLibrary(next)
+    setDismantlingLibrary(normalized)
+    try {
+      await saveDismantlingLibrary(currentProject.path, normalized)
+    } catch (err) {
+      const message = toErrorMessage(err)
+      toast.error(`保存拆文结构记忆失败: ${message}`)
+    }
   }
 
   const libraryLayout = (
@@ -353,6 +401,8 @@ export function BookAnalysisView() {
       addingToSoul={addingToSoul}
       bindingCharacter={bindingCharacter}
       bindableCharacters={bindableCharacters}
+      dismantlingLibrary={dismantlingLibrary}
+      dismantlingProjectOpen={Boolean(currentProject?.path)}
       onSelectBook={(bookId) => {
         const book = libraryState.books.find((item) => item.id === bookId)
         setSelectedBookId(bookId)
@@ -371,6 +421,7 @@ export function BookAnalysisView() {
       onBindCharacter={handleLibraryBindCharacter}
       onReextractCharacters={handleLibraryReextractCharacters}
       onDeleteBook={(bookId) => handleLibraryDeleteBook(bookId, selectedBookId)}
+      onSaveDismantlingLibrary={handleSaveDismantlingLibrary}
     />
   )
 

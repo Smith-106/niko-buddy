@@ -42,15 +42,43 @@ export async function hasPersistedDirectorState(projectPath: string): Promise<bo
   return fileExists(directorStatePath(projectPath))
 }
 
-/** 加载持久化文件（缺文件/结构损坏 → 新管线 + 空立意输入）。 */
+function normalizeIdeaInput(raw: unknown): DirectorIdeaInput | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const rec = raw as Record<string, unknown>
+  return {
+    title: typeof rec.title === "string" ? rec.title : "",
+    genre: typeof rec.genre === "string" ? rec.genre : "",
+    coreConflict: typeof rec.coreConflict === "string" ? rec.coreConflict : "",
+  }
+}
+
+/** 加载持久化文件（缺文件/结构损坏 → 新管线 + 空立意输入；兼容旧扁平 DirectorPipelineState 自动迁移）。 */
 export async function loadDirectorPersisted(projectPath: string): Promise<DirectorPersistedFile> {
-  const file = await directorStore.load(projectPath)
-  // P3（R-glm review）：合法 JSON 但缺 state 字段的文件会让面板抛 TypeError —
-  // 结构校验不过关则降级 emptyFile。
-  if (!file || !isDirectorStateValid(file.state) || typeof file.ideaInput !== "object") {
+  const raw = await directorStore.load(projectPath)
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
     return emptyFile()
   }
-  return file
+  const candidate = raw as unknown as Record<string, unknown>
+  // P3（R-glm review）：合法 JSON 但缺 state 字段的文件会让面板抛 TypeError —
+  // 结构校验不过关则降级 emptyFile；若为旧版扁平 DirectorPipelineState，无损包装为新格式。
+  if (isDirectorStateValid(candidate.state)) {
+    const ideaInput = normalizeIdeaInput(candidate.ideaInput)
+    if (!ideaInput) return emptyFile()
+    return {
+      fileVersion: 1,
+      state: candidate.state,
+      ideaInput,
+    }
+  }
+  if (isDirectorStateValid(raw)) {
+    const maybeIdea = normalizeIdeaInput(candidate.ideaInput)
+    return {
+      fileVersion: 1,
+      state: raw,
+      ideaInput: maybeIdea ?? EMPTY_IDEA_INPUT,
+    }
+  }
+  return emptyFile()
 }
 
 /** 原子落盘（.novel/director-pipeline.json）。 */
@@ -66,6 +94,6 @@ export async function saveDirectorIdeaInput(
   projectPath: string,
   ideaInput: DirectorIdeaInput,
 ): Promise<void> {
-  const file = await directorStore.load(projectPath)
+  const file = await loadDirectorPersisted(projectPath)
   await directorStore.save(projectPath, { ...file, ideaInput })
 }

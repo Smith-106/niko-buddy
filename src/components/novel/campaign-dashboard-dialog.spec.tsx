@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { CampaignDashboardDialog } from "./campaign-dashboard-dialog"
-import type { CampaignChapterResult, CampaignReport, CampaignRunOptions } from "@/lib/novel"
+import type { CampaignChapterResult, CampaignReport, CampaignRunOptions, ChapterDraft } from "@/lib/novel"
 
 function withReviewedBody<T extends CampaignChapterResult>(chapter: T) {
   return {
@@ -65,6 +65,9 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   invalidateChapterCache: vi.fn(),
   bumpDataVersion: vi.fn(),
+  setFileTree: vi.fn(),
+  listChapterDrafts: vi.fn(async () => [] as ChapterDraft[]),
+  acceptChapterDraft: vi.fn(async () => ({ formalChapterPath: "/mock/project/wiki/chapters/chapter-005.md" })),
 }))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
@@ -76,7 +79,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
         project: mocks.projectNull ? null : { path: mocks.projectPath },
         llmConfig: { provider: "mock", model: "gpt-4o" },
         novelConfig: { chapterTargetChars: 2500 },
-        setFileTree: vi.fn(),
+        setFileTree: mocks.setFileTree,
         bumpDataVersion: mocks.bumpDataVersion,
       }),
   }
@@ -106,6 +109,8 @@ vi.mock("@/lib/novel", async (importOriginal) => {
     runAutonomousDraftCampaign: mocks.runAutonomousDraftCampaign,
     batchAcceptCampaignDrafts: mocks.batchAcceptCampaignDrafts,
     invalidateChapterCache: mocks.invalidateChapterCache,
+    listChapterDrafts: mocks.listChapterDrafts,
+    acceptChapterDraft: mocks.acceptChapterDraft,
   }
 })
 
@@ -1469,5 +1474,224 @@ describe("CampaignDashboardDialog R2-U03 / P1-01 增强", () => {
       expect(mocks.invalidateChapterCache).toHaveBeenCalledWith("/mock/project")
       expect(mocks.bumpDataVersion).toHaveBeenCalled()
     })
+  })
+
+  it("W2-3: 批量验收透传 novelConfig，且非自动晋升但落盘待审草稿（含 draftId）时仍刷新 bumpDataVersion", async () => {
+    const persisted = {
+      ...withReviewedBody({
+        chapterNumber: 5,
+        title: "第五章",
+        content: "待审草稿正文",
+        taskBrief: "t",
+        draftContent: "待审草稿正文",
+        wordCount: 1200,
+        status: "ready" as const,
+        reviewResults: [],
+        revised: false,
+      }),
+      autoAccepted: false,
+      draftId: "draft_camp_5",
+      draftPath: "/mock/project/.qm-drafts/draft_camp_5.md",
+    }
+    mocks.runAutonomousDraftCampaign.mockResolvedValueOnce({
+      projectPath: "/mock/project",
+      startChapter: 5,
+      endChapter: 5,
+      totalChapters: 1,
+      completedChapters: 1,
+      totalWords: 1200,
+      startTime: new Date().toISOString(),
+      endTime: new Date().toISOString(),
+      results: [persisted],
+      summary: { allPassed: true, readyCount: 1, failedCount: 0 },
+    })
+
+    render(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
+    fireEvent.click(screen.getByRole("button", { name: "启动战役" }))
+
+    await waitFor(() => {
+      expect(mocks.bumpDataVersion).toHaveBeenCalledTimes(1)
+    })
+
+    const acceptBtn = await screen.findByRole("button", { name: /批量验收并写入正文 \(1\)/ })
+    fireEvent.click(acceptBtn)
+
+    await waitFor(() => {
+      expect(mocks.batchAcceptCampaignDrafts).toHaveBeenCalledWith(
+        "/mock/project",
+        [persisted],
+        expect.objectContaining({
+          novelConfig: { chapterTargetChars: 2500 },
+        }),
+      )
+    })
+  })
+})
+
+describe("CampaignDashboardDialog S-5 磁盘草稿重开回读与 Draft-first 采纳", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.projectNull = false
+    mocks.getNextChapterNumber.mockResolvedValue(5)
+    mocks.listChapterDrafts.mockResolvedValue([])
+    mocks.acceptChapterDraft.mockResolvedValue({
+      formalChapterPath: "/mock/project/wiki/chapters/chapter-005.md",
+    })
+  })
+  afterEach(() => {
+    cleanup()
+  })
+
+  it("[UI-observable] 关闭后重开弹窗自动回读 .qm-drafts/ 并渲染未采纳 autonomous-campaign 草稿且支持 Draft-first 采纳", async () => {
+    const passedDraft: ChapterDraft = {
+      id: "draft_camp_passed",
+      chapterName: "第5章",
+      content: "风起云涌正文内容",
+      createdAt: 1700000001,
+      status: "draft",
+      sourceConversationId: "autonomous-campaign:chapter-5",
+      adoptionGate: { status: "passed", bodySha256: "a".repeat(64) },
+    }
+    const blockedDraft: ChapterDraft = {
+      id: "draft_camp_blocked",
+      chapterName: "第6章",
+      content: "待修草稿",
+      createdAt: 1700000002,
+      status: "draft",
+      sourceConversationId: "autonomous-campaign:chapter-6",
+      adoptionGate: { status: "blocked" },
+    }
+    const partialDraft: ChapterDraft = {
+      id: "draft_camp_partial",
+      chapterName: "第7章",
+      content: "截断",
+      createdAt: 1700000003,
+      status: "draft",
+      sourceConversationId: "autonomous-campaign:chapter-7",
+      partial: true,
+      adoptionGate: { status: "partial" },
+    }
+    const nonCampaignDraft: ChapterDraft = {
+      id: "draft_chat_8",
+      chapterName: "第8章",
+      content: "对话草稿",
+      createdAt: 1700000004,
+      status: "draft",
+      sourceConversationId: "chat:conv-1",
+      adoptionGate: { status: "passed", bodySha256: "b".repeat(64) },
+    }
+    const alreadySavedDraft: ChapterDraft = {
+      id: "draft_camp_saved",
+      chapterName: "第4章",
+      content: "已保存草稿",
+      createdAt: 1700000000,
+      status: "saved",
+      sourceConversationId: "autonomous-campaign:chapter-4",
+      adoptionGate: { status: "passed", bodySha256: "c".repeat(64) },
+    }
+
+    const { rerender } = render(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
+    await waitFor(() => {
+      expect(mocks.listChapterDrafts).toHaveBeenCalledWith("/mock/project")
+    })
+    expect(screen.queryByTestId("campaign-persisted-drafts-section")).toBeNull()
+
+    // 关闭弹窗，磁盘新写入未采纳战役草稿后重开
+    rerender(<CampaignDashboardDialog open={false} onOpenChange={vi.fn()} />)
+    mocks.listChapterDrafts.mockResolvedValueOnce([
+      passedDraft,
+      blockedDraft,
+      partialDraft,
+      nonCampaignDraft,
+      alreadySavedDraft,
+    ])
+    rerender(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
+
+    const section = await screen.findByTestId("campaign-persisted-drafts-section")
+    expect(section).toBeDefined()
+    expect(screen.getByTestId("campaign-persisted-draft-draft_camp_passed")).toBeDefined()
+    expect(screen.getByTestId("campaign-persisted-draft-draft_camp_blocked")).toBeDefined()
+    expect(screen.getByTestId("campaign-persisted-draft-draft_camp_partial")).toBeDefined()
+    expect(screen.queryByTestId("campaign-persisted-draft-draft_chat_8")).toBeNull()
+    expect(screen.queryByTestId("campaign-persisted-draft-draft_camp_saved")).toBeNull()
+
+    expect(screen.getByTestId("campaign-persisted-draft-gate-draft_camp_passed").textContent).toBe("门控已通过")
+    expect(screen.getByTestId("campaign-persisted-draft-gate-draft_camp_passed").getAttribute("data-gate-status")).toBe("passed")
+    expect(screen.getByTestId("campaign-persisted-draft-words-draft_camp_passed").textContent).toContain("8 字")
+
+    expect(screen.getByTestId("campaign-persisted-draft-gate-draft_camp_blocked").textContent).toBe("门控拦截")
+    expect(screen.getByTestId("campaign-persisted-draft-gate-draft_camp_partial").textContent).toBe("截断稿（不完整）")
+
+    const passedBtn = screen.getByTestId("campaign-persisted-draft-accept-draft_camp_passed") as HTMLButtonElement
+    const blockedBtn = screen.getByTestId("campaign-persisted-draft-accept-draft_camp_blocked") as HTMLButtonElement
+    const partialBtn = screen.getByTestId("campaign-persisted-draft-accept-draft_camp_partial") as HTMLButtonElement
+    expect(passedBtn.disabled).toBe(false)
+    expect(blockedBtn.disabled).toBe(true)
+    expect(partialBtn.disabled).toBe(true)
+
+    // 重开渲染本身绝不自动采纳
+    expect(mocks.acceptChapterDraft).not.toHaveBeenCalled()
+
+    // 配置目录刷新返回值并显式点击采纳已过门控草稿
+    const refreshedTree = [{ name: "wiki", path: "/mock/project/wiki", is_dir: true, children: [] }]
+    const { listDirectory } = await import("@/commands/fs")
+    vi.mocked(listDirectory).mockImplementation(async (dir: string) =>
+      dir === "/mock/project" ? refreshedTree : [],
+    )
+
+    fireEvent.click(passedBtn)
+
+    await waitFor(() => {
+      expect(mocks.acceptChapterDraft).toHaveBeenCalledWith({
+        projectPath: "/mock/project",
+        draftId: "draft_camp_passed",
+        formalChapterPath: "/mock/project/wiki/chapters/chapter-005.md",
+        confirmed: true,
+        expectedDraftContent: "风起云涌正文内容",
+      })
+    })
+    await waitFor(() => {
+      expect(mocks.invalidateChapterCache).toHaveBeenCalledWith("/mock/project")
+      expect(mocks.bumpDataVersion).toHaveBeenCalled()
+      expect(mocks.setFileTree).toHaveBeenCalledWith(refreshedTree)
+      expect(screen.queryByTestId("campaign-persisted-draft-draft_camp_passed")).toBeNull()
+    })
+    expect(mocks.toastSuccess).toHaveBeenCalledWith(expect.stringContaining("第5章"))
+  })
+
+  it("采纳磁盘草稿失败时提示错误且保留草稿项；加载 .qm-drafts 失败非致命降级", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      mocks.listChapterDrafts.mockRejectedValueOnce(new Error("read drafts io err"))
+      const { rerender } = render(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
+      await waitFor(() => {
+        expect(warnSpy).toHaveBeenCalledWith("[Campaign] load persisted drafts failed:", "read drafts io err")
+      })
+      expect(screen.queryByTestId("campaign-persisted-drafts-section")).toBeNull()
+
+      const passedDraft: ChapterDraft = {
+        id: "draft_camp_err",
+        chapterName: "第9章",
+        content: "第九章正文",
+        createdAt: 1700000009,
+        status: "draft",
+        sourceConversationId: "autonomous-campaign:chapter-9",
+        adoptionGate: { status: "passed", bodySha256: "d".repeat(64) },
+      }
+      mocks.listChapterDrafts.mockResolvedValueOnce([passedDraft])
+      mocks.acceptChapterDraft.mockRejectedValueOnce(new Error("accept io fail"))
+      rerender(<CampaignDashboardDialog open={false} onOpenChange={vi.fn()} />)
+      rerender(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
+
+      const acceptBtn = await screen.findByTestId("campaign-persisted-draft-accept-draft_camp_err")
+      fireEvent.click(acceptBtn)
+
+      await waitFor(() => {
+        expect(mocks.toastError).toHaveBeenCalledWith(expect.stringContaining("accept io fail"))
+      })
+      expect(screen.getByTestId("campaign-persisted-draft-draft_camp_err")).toBeDefined()
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

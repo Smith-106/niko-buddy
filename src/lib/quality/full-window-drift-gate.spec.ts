@@ -4,7 +4,7 @@
  * 覆盖：滑窗漂移 / 整章重检 / 零误杀
  */
 import { describe, expect, it } from "vitest"
-import { WINDOW_DRIFT_THRESHOLD, evaluateFullWindowDrift, verifyZeroFalseKill, type FullWindowDriftResult } from "./full-window-drift-gate"
+import { WINDOW_DRIFT_THRESHOLD, evaluateFullWindowDrift, verifyZeroFalseKill, type FullWindowDriftResult } from "@/test-helpers/full-window-drift-gate"
 
 describe("D5 全文窗漂移门 — 滑窗漂移", () => {
   it("平稳序列无漂移", () => {

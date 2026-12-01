@@ -37,6 +37,7 @@ const mocks = vi.hoisted(() => ({
   setSelectedFile: vi.fn(),
   setActiveSettingsCategory: vi.fn(),
   bumpDataVersion: vi.fn(),
+  invalidateChapterCache: vi.fn(),
   writeDraft: vi.fn(),
   listChapterDrafts: vi.fn(
     async () =>
@@ -52,6 +53,11 @@ const mocks = vi.hoisted(() => ({
   prepareInteractiveChapterSnapshot: vi.fn(),
   commitInteractiveChapterSnapshot: vi.fn(),
   usePendingDraftCount: vi.fn<(projectPath: string, reloadKey: unknown) => number | null>(() => 0),
+  customListDirectory: null as ((path: string) => Promise<FileNode[]>) | null,
+  customAcceptDraftAndIngest: null as ((input: unknown) => Promise<unknown>) | null,
+  customCreateMainControlAcceptSeam: null as ((input: unknown) => (path: string) => Promise<void>) | null,
+  customFileExists: null as ((path: string) => Promise<boolean>) | null,
+  customSetFileTree: undefined as ((tree: FileNode[]) => void) | undefined,
   storeState: {
     project: { path: "C:\\books\\demo", name: "Demo" } as { path: string; name: string } | null,
     fileTree: [] as FileNode[],
@@ -77,12 +83,31 @@ vi.mock("@/lib/platform", async (importOriginal) => {
     pickDirectory: mocks.pickDirectory,
   }
 })
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    listDirectory: (path: string) =>
+      mocks.customListDirectory ? mocks.customListDirectory(path) : actual.listDirectory(path),
+    fileExists: (path: string) =>
+      mocks.customFileExists ? mocks.customFileExists(path) : actual.fileExists(path),
+  }
+})
 vi.mock("@/lib/novel", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel")>()
   return {
     ...actual,
+    invalidateChapterCache: mocks.invalidateChapterCache,
     writeDraft: mocks.writeDraft,
     listChapterDrafts: mocks.listChapterDrafts,
+    acceptDraftAndIngest: (...args: unknown[]) =>
+      mocks.customAcceptDraftAndIngest
+        ? mocks.customAcceptDraftAndIngest(args[0])
+        : actual.acceptDraftAndIngest(...(args as Parameters<typeof actual.acceptDraftAndIngest>)),
+    createMainControlAcceptSeam: (...args: unknown[]) =>
+      mocks.customCreateMainControlAcceptSeam
+        ? mocks.customCreateMainControlAcceptSeam(args[0])
+        : actual.createMainControlAcceptSeam(...(args as Parameters<typeof actual.createMainControlAcceptSeam>)),
     prepareInteractiveChapterSnapshot: (...args: unknown[]) =>
       mocks.prepareInteractiveChapterSnapshot(...args),
     commitInteractiveChapterSnapshot: (...args: unknown[]) =>
@@ -105,6 +130,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
     setSelectedFile: mocks.setSelectedFile,
     setActiveSettingsCategory: mocks.setActiveSettingsCategory,
     bumpDataVersion: mocks.bumpDataVersion,
+    ...(mocks.customSetFileTree ? { setFileTree: mocks.customSetFileTree } : {}),
   })
   return {
     ...actual,
@@ -226,6 +252,7 @@ describe("AntigravityAcpView", () => {
     mocks.setSelectedFile.mockReset()
     mocks.setActiveSettingsCategory.mockReset()
     mocks.bumpDataVersion.mockReset()
+    mocks.invalidateChapterCache.mockReset()
     mocks.writeDraft.mockReset()
     mocks.writeDraft.mockResolvedValue({
       id: "draft_test_1",
@@ -240,6 +267,11 @@ describe("AntigravityAcpView", () => {
     mocks.commitInteractiveChapterSnapshot.mockReset()
     mocks.usePendingDraftCount.mockReset()
     mocks.usePendingDraftCount.mockReturnValue(0)
+    mocks.customListDirectory = null
+    mocks.customAcceptDraftAndIngest = null
+    mocks.customCreateMainControlAcceptSeam = null
+    mocks.customFileExists = null
+    mocks.customSetFileTree = undefined
     mocks.isTauri.mockReturnValue(true)
     mocks.storeState.project = { path: "C:\\books\\demo", name: "Demo" }
     mocks.storeState.fileTree = []
@@ -323,6 +355,7 @@ describe("AntigravityAcpView", () => {
 
     await screen.findByTestId("acp-cli-ready")
     expect(screen.getByTestId("acp-compliance-notice")).toBeInTheDocument()
+    expect(screen.getByTestId("acp-compliance-notice")).toBeVisible()
 
     // Connect to agy acp
     fireEvent.click(screen.getByTestId("acp-connect-btn"))
@@ -1336,10 +1369,10 @@ describe("AntigravityAcpView", () => {
     const optionMap = Object.fromEntries(
       Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
     )
-    expect(optionMap["writer-sub"]).toContain("36")
-    expect(optionMap.reviewer).toContain("25")
-    expect(optionMap.architect).toContain("28")
-    expect(optionMap["full-legacy"]).toContain("50")
+    expect(optionMap["writer-sub"]).toContain("41")
+    expect(optionMap.reviewer).toContain("28")
+    expect(optionMap.architect).toContain("34")
+    expect(optionMap["full-legacy"]).toContain("56")
     fireEvent.change(profileSelect, { target: { value: "architect" } })
     expect(screen.getByTestId("acp-profile-pending-hint")).toBeInTheDocument()
 
@@ -2172,6 +2205,7 @@ describe("AntigravityAcpView", () => {
 
     const panel = screen.getByTestId("acp-ops-panel")
     expect(panel).toHaveAttribute("hidden")
+    expect(screen.getByTestId("acp-compliance-notice")).toBeVisible()
 
     fireEvent.click(toggle)
     expect(toggle).toHaveAttribute("aria-expanded", "true")
@@ -2268,5 +2302,603 @@ describe("AntigravityAcpView", () => {
 
     render(<AntigravityAcpView />)
     expect(await screen.findByTestId("acp-ops-attention-badge")).toHaveTextContent("1")
+  })
+
+  it("renders #acp-resume-session-btn on unexpected eof, invokes load_session preserving transcript, and respects unsupported capability & local_mcp_stale", async () => {
+    let loaded = false
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "antigravity_cli_detect":
+          return {
+            installed: true,
+            version: "1.5.14",
+            path: "agy.exe",
+            error: null,
+            acp_supported: true,
+          }
+        case "antigravity_acp_status":
+          return loaded
+            ? {
+                ...CONNECTED_STATUS,
+                httpMcpEnabled: true,
+                supportsHttpMcp: true,
+                supportsLoadSession: true,
+                activeSlot: "writer",
+                activeSessionId: "sess-resume-99",
+                attachedLocalMcp: true,
+                localMcpScope: "project",
+                localMcpProfile: "writer-sub",
+                resumableSlots: {},
+              }
+            : {
+                ...CONNECTED_STATUS,
+                httpMcpEnabled: true,
+                supportsHttpMcp: true,
+                supportsLoadSession: true,
+                activeSlot: "writer",
+                activeSessionId: "sess-resume-99",
+                attachedLocalMcp: true,
+                localMcpScope: "project",
+                localMcpProfile: "writer-sub",
+              }
+        case "antigravity_acp_load_session":
+          loaded = true
+          return {
+            sessionId: "sess-resume-99",
+            cwd: "C:\\books\\demo",
+            configOptions: [],
+            attachedLocalMcp: true,
+            localMcpScope: "project",
+            localMcpProfile: "writer-sub",
+            slot: "writer",
+            rawResult: {},
+          }
+        default:
+          return undefined
+      }
+    })
+
+    useAntigravityAcpStore.getState().applySessionCreated(
+      {
+        sessionId: "sess-resume-99",
+        cwd: "C:\\books\\demo",
+        configOptions: [],
+        attachedLocalMcp: true,
+        localMcpScope: "project",
+        localMcpProfile: "writer-sub",
+        slot: "writer",
+        rawResult: {},
+      },
+      undefined,
+      "writer",
+    )
+    useAntigravityAcpStore.getState().beginPromptTurn("Keep my prior draft context", "writer")
+    useAntigravityAcpStore.getState().finishPromptTurn("end_turn", "writer")
+
+    render(<AntigravityAcpView />)
+    await screen.findByText("Keep my prior draft context")
+
+    // Receive local_mcp_stale event while live -> warning banner and error appear immediately.
+    act(() => {
+      emitEvent?.({
+        kind: "local_mcp_stale",
+        slot: "writer",
+        sessionId: "sess-resume-99",
+        reason: "token_rotated",
+        message: "MCP rotated before prompt",
+      })
+    })
+    expect(await screen.findByTestId("acp-mcp-stale-banner")).toBeInTheDocument()
+    expect(screen.getByTestId("acp-error-banner")).toHaveTextContent("MCP rotated before prompt")
+
+    // Simulate unexpected EOF -> #acp-resume-session-btn appears while prior transcript remains visible.
+    act(() => {
+      emitEvent?.({
+        kind: "disconnected",
+        reason: "eof",
+        slot: "writer",
+        resumableSessionId: "sess-resume-99",
+        cwd: "C:\\books\\demo",
+      })
+    })
+    const resumeBtn = await screen.findByTestId("acp-resume-session-btn")
+    expect(resumeBtn).toHaveAttribute("id", "acp-resume-session-btn")
+    expect(resumeBtn).not.toBeDisabled()
+    expect(screen.getByText("Keep my prior draft context")).toBeInTheDocument()
+
+    // Click resume -> invokes antigravity_acp_load_session and keeps prior transcript intact.
+    fireEvent.click(resumeBtn)
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("antigravity_acp_load_session", {
+        sessionId: "sess-resume-99",
+        cwd: "C:\\books\\demo",
+        attachLocalMcp: true,
+      })
+    })
+    await waitFor(() => {
+      expect(screen.queryByTestId("acp-resume-session-btn")).toBeNull()
+    })
+    expect(screen.getByText("Keep my prior draft context")).toBeInTheDocument()
+
+    // When connected with supportsLoadSession=false after an unexpected drop, button disables cleanly.
+    act(() => {
+      useAntigravityAcpStore.getState().applyStatusSnapshot({
+        ...CONNECTED_STATUS,
+        connected: true,
+        supportsLoadSession: false,
+        activeSlot: "writer",
+        activeSessionId: null,
+        resumableSlots: {
+          writer: {
+            slot: "writer",
+            sessionId: "sess-no-cap",
+            cwd: "C:\\books\\demo",
+            attachLocalMcp: false,
+          },
+        },
+      })
+    })
+    const disabledBtn = await screen.findByTestId("acp-resume-session-btn")
+    expect(disabledBtn).toBeDisabled()
+  })
+
+  it("locks #acp-mcp-profile-select on architect slot, blocks profileChangePending/mutations, renders #acp-architect-profile-locked-hint, preserves reviewer lock, and restores switching on writer slot", async () => {
+    let serverActiveSlot: "writer" | "reviewer" | "architect" = "writer"
+    const buildStatus = () => ({
+      ...CONNECTED_STATUS,
+      httpMcpEnabled: true,
+      activeSlot: serverActiveSlot,
+      activeSessionId:
+        serverActiveSlot === "reviewer"
+          ? "sess-rev-lock"
+          : serverActiveSlot === "architect"
+            ? "sess-arch-lock"
+            : "sess-writer-lock",
+      attachedLocalMcp: true,
+      localMcpScope: "project",
+      localMcpProfile:
+        serverActiveSlot === "reviewer"
+          ? "reviewer"
+          : serverActiveSlot === "architect"
+            ? "architect"
+            : "writer-sub",
+      slots: {
+        writer: {
+          slot: "writer" as const,
+          sessionId: "sess-writer-lock",
+          cwd: "C:\\books\\demo",
+          configOptions: [],
+          pendingPermissions: [],
+          attachedLocalMcp: true,
+          localMcpScope: "project",
+          effectiveMcpScope: "project",
+          localMcpProfile: "writer-sub" as const,
+          readOnly: false,
+          inFlightPrompt: false,
+        },
+        reviewer: {
+          slot: "reviewer" as const,
+          sessionId: "sess-rev-lock",
+          cwd: "C:\\books\\demo",
+          configOptions: [],
+          pendingPermissions: [],
+          attachedLocalMcp: true,
+          localMcpScope: "project",
+          effectiveMcpScope: "read",
+          localMcpProfile: "reviewer" as const,
+          readOnly: true,
+          inFlightPrompt: false,
+        },
+        architect: {
+          slot: "architect" as const,
+          sessionId: "sess-arch-lock",
+          cwd: "C:\\books\\demo",
+          configOptions: [],
+          pendingPermissions: [],
+          attachedLocalMcp: true,
+          localMcpScope: "project",
+          effectiveMcpScope: "project",
+          localMcpProfile: "architect" as const,
+          readOnly: false,
+          inFlightPrompt: false,
+        },
+      },
+    })
+
+    mocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
+      switch (cmd) {
+        case "antigravity_cli_detect":
+          return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+        case "antigravity_acp_status":
+          return buildStatus()
+        case "antigravity_acp_switch_slot":
+          serverActiveSlot = (args?.slot as "writer" | "reviewer" | "architect") ?? "writer"
+          return buildStatus()
+        default:
+          return undefined
+      }
+    })
+
+    render(<AntigravityAcpView />)
+    const profileSelect = (await screen.findByTestId("acp-mcp-profile-select")) as HTMLSelectElement
+    await screen.findByTestId("acp-active-profile-badge")
+
+    // Verify 56 / 41 / 34 / 28 tool counts and unlocked writer switching.
+    const optionMap = Object.fromEntries(
+      Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
+    )
+    expect(optionMap["full-legacy"]).toContain("56")
+    expect(optionMap["writer-sub"]).toContain("41")
+    expect(optionMap.architect).toContain("34")
+    expect(optionMap.reviewer).toContain("28")
+    expect(profileSelect).not.toBeDisabled()
+    expect(profileSelect.value).toBe("writer-sub")
+    fireEvent.change(profileSelect, { target: { value: "full-legacy" } })
+    expect(profileSelect.value).toBe("full-legacy")
+    expect(screen.getByTestId("acp-profile-pending-hint")).toBeInTheDocument()
+
+    // Even if architect slot in store drifted before switching, UI deterministically locks to "architect".
+    act(() => {
+      useAntigravityAcpStore.getState().setMcpProfile("writer-sub", "architect")
+    })
+
+    // Switch to Architect slot -> locked to architect, pending hint suppressed, mutations blocked.
+    fireEvent.click(screen.getByTestId("acp-slot-tab-architect"))
+    await waitFor(() => {
+      expect(screen.getByTestId("acp-slot-tab-architect")).toHaveAttribute("aria-selected", "true")
+    })
+    expect(profileSelect).toBeDisabled()
+    expect(profileSelect).toHaveAttribute("aria-disabled", "true")
+    expect(profileSelect.value).toBe("architect")
+    const archHint = screen.getByTestId("acp-architect-profile-locked-hint")
+    expect(archHint).toBeInTheDocument()
+    expect(archHint).toHaveAttribute("id", "acp-architect-profile-locked-hint")
+    expect(screen.queryByTestId("acp-reviewer-profile-locked-hint")).toBeNull()
+    expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
+
+    // Direct change event on disabled select must NOT mutate store or surface profileChangePending.
+    fireEvent.change(profileSelect, { target: { value: "full-legacy" } })
+    expect(profileSelect.value).toBe("architect")
+    expect(useAntigravityAcpStore.getState().slots.architect.mcpProfile).toBe("writer-sub")
+    expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
+
+    // Reviewer slot locking remains intact.
+    fireEvent.click(screen.getByTestId("acp-slot-tab-reviewer"))
+    await waitFor(() => {
+      expect(screen.getByTestId("acp-slot-tab-reviewer")).toHaveAttribute("aria-selected", "true")
+    })
+    expect(profileSelect).toBeDisabled()
+    expect(profileSelect.value).toBe("reviewer")
+    expect(screen.getByTestId("acp-reviewer-profile-locked-hint")).toBeInTheDocument()
+    expect(screen.queryByTestId("acp-architect-profile-locked-hint")).toBeNull()
+
+    // Switching back to Writer restores unlocked profile switching and preserves writer's prior choice.
+    fireEvent.click(screen.getByTestId("acp-slot-tab-writer"))
+    await waitFor(() => {
+      expect(screen.getByTestId("acp-slot-tab-writer")).toHaveAttribute("aria-selected", "true")
+    })
+    expect(profileSelect).not.toBeDisabled()
+    expect(profileSelect).not.toHaveAttribute("aria-disabled")
+    expect(profileSelect.value).toBe("full-legacy")
+    expect(screen.queryByTestId("acp-architect-profile-locked-hint")).toBeNull()
+    expect(screen.getByTestId("acp-profile-pending-hint")).toBeInTheDocument()
+    fireEvent.change(profileSelect, { target: { value: "writer-sub" } })
+    expect(profileSelect.value).toBe("writer-sub")
+    expect(screen.queryByTestId("acp-profile-pending-hint")).toBeNull()
+  })
+
+  it("TASK-W3-09：ACP 抽屉采纳触发 parent onAdopted 刷新与 skipped-no-model 恢复引导且保持 56/41/34/28", async () => {
+    const updatedTree: FileNode[] = [
+      {
+        name: "wiki",
+        path: "C:/books/demo/wiki",
+        is_dir: true,
+        children: [
+          {
+            name: "chapters",
+            path: "C:/books/demo/wiki/chapters",
+            is_dir: true,
+            children: [
+              { name: "ch01.md", path: "C:/books/demo/wiki/chapters/ch01.md", is_dir: false },
+              { name: "第4章.md", path: "C:/books/demo/wiki/chapters/第4章.md", is_dir: false },
+            ],
+          },
+        ],
+      },
+    ]
+    const setFileTreeSpy = vi.fn((tree: FileNode[]) => {
+      mocks.storeState.fileTree = tree
+    })
+    const listDirectorySpy = vi.fn(async () => updatedTree)
+    const acceptSpy = vi.fn(
+      async (input: { formalChapterPath: string; accept: (path: string) => Promise<void> }) => {
+        await input.accept(input.formalChapterPath)
+        return {
+          formalChapterPath: input.formalChapterPath,
+          ingest: "skipped-no-model" as const,
+        }
+      },
+    )
+    mocks.customSetFileTree = setFileTreeSpy
+    mocks.customListDirectory = listDirectorySpy
+    mocks.customFileExists = async () => false
+    mocks.customCreateMainControlAcceptSeam = () => async () => {}
+    mocks.customAcceptDraftAndIngest = (input) =>
+      acceptSpy(input as { formalChapterPath: string; accept: (path: string) => Promise<void> })
+    mocks.listChapterDrafts.mockResolvedValue([
+      {
+        id: "draft_acp_w309",
+        chapterName: "第4章",
+        status: "draft",
+        createdAt: Date.now(),
+        content: "# 第4章\n\n新正文。",
+      },
+    ] as never)
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "antigravity_cli_detect":
+          return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+        case "antigravity_acp_status":
+          return INITIAL_STATUS
+        default:
+          return undefined
+      }
+    })
+
+    // 先显示近期草稿写入提示条，验证抽屉采纳后通过 parent onAdopted 清除横幅并刷新上下文
+    act(() => {
+      useAntigravityAcpStore.getState().markRecentDraftWrite("第4章", "writer")
+    })
+
+    render(<AntigravityAcpView />)
+    expect(await screen.findByTestId("acp-draft-handoff-strip")).toBeInTheDocument()
+
+    // 确认 MCP Tool Profile 仍保持 56 / 41 / 34 / 28
+    const profileSelect = screen.getByTestId("acp-mcp-profile-select") as HTMLSelectElement
+    const optionMap = Object.fromEntries(
+      Array.from(profileSelect.options).map((opt) => [opt.value, opt.textContent ?? ""]),
+    )
+    expect(optionMap["full-legacy"]).toContain("56")
+    expect(optionMap["writer-sub"]).toContain("41")
+    expect(optionMap.architect).toContain("34")
+    expect(optionMap.reviewer).toContain("28")
+
+    fireEvent.click(screen.getByTestId("acp-toggle-draft-drawer-btn"))
+    expect(await screen.findByTestId("acp-draft-drawer")).toBeInTheDocument()
+
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-draft_acp_w309"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+
+    await waitFor(() => {
+      expect(acceptSpy).toHaveBeenCalledTimes(1)
+      expect(mocks.setSelectedFile).toHaveBeenCalledWith("C:/books/demo/wiki/chapters/第4章.md")
+    })
+    expect(mocks.bumpDataVersion).toHaveBeenCalled()
+    expect(mocks.invalidateChapterCache).toHaveBeenCalledWith("C:/books/demo")
+    await waitFor(() => {
+      expect(listDirectorySpy).toHaveBeenCalledWith("C:/books/demo")
+      expect(setFileTreeSpy).toHaveBeenCalledWith(updatedTree)
+    })
+    expect(screen.queryByTestId("acp-draft-handoff-strip")).toBeNull()
+    expect(mocks.setActiveView).not.toHaveBeenCalled()
+
+    // 抽屉内呈现 skipped-no-model 恢复引导且两个入口按钮均触发真实父协调器处理函数
+    const guidance = await screen.findByTestId("chapter-draft-ingest-guidance")
+    expect(guidance).toBeInTheDocument()
+    const settingsBtn = screen.getByTestId("chapter-draft-open-extract-settings")
+    const ingestBtn = screen.getByTestId("chapter-draft-open-snapshot-ingest")
+    expect(settingsBtn).toHaveAttribute("id", "chapter-draft-open-extract-settings")
+    expect(ingestBtn).toHaveAttribute("id", "chapter-draft-open-snapshot-ingest")
+
+    fireEvent.click(ingestBtn)
+    expect(await screen.findByTestId("acp-snapshot-ingest-dialog")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("snapshot-ingest-close-btn"))
+    expect(screen.queryByTestId("acp-snapshot-ingest-dialog")).toBeNull()
+
+    fireEvent.click(settingsBtn)
+    expect(mocks.setActiveSettingsCategory).toHaveBeenCalledWith("novel")
+    expect(mocks.setActiveView).toHaveBeenCalledWith("settings")
+  })
+
+  it("TASK-W3-09 回归：切换或清空 project 时关闭快照回填弹窗、清空 snapshotIngestPreset 并关闭草稿抽屉", async () => {
+    mocks.storeState.fileTree = [
+      {
+        name: "wiki",
+        path: "wiki",
+        is_dir: true,
+        children: [
+          {
+            name: "chapters",
+            path: "wiki/chapters",
+            is_dir: true,
+            children: [{ name: "ch03.md", path: "wiki/chapters/ch03.md", is_dir: false }],
+          },
+        ],
+      },
+    ]
+    const snapshotJson = JSON.stringify({
+      chapterNumber: 3,
+      summary: "旧书第3章摘要",
+      characters: ["林川"],
+      newCanonFacts: ["旧书设定"],
+    })
+    mocks.prepareInteractiveChapterSnapshot.mockResolvedValue({
+      ok: true,
+      prepared: {
+        snapshot: {
+          chapterId: "chapter-3",
+          chapterNumber: 3,
+          summary: "旧书第3章摘要",
+          characters: ["林川"],
+          locations: [],
+          organizations: [],
+          items: [],
+          events: [],
+          characterStateChanges: [],
+          relationshipChanges: [],
+          knowledgeChanges: [],
+          foreshadowingChanges: [],
+          newCanonFacts: ["旧书设定"],
+          timelineEvents: [],
+          conflicts: [],
+          endingHook: "",
+          graphNodes: [],
+          graphEdges: [],
+        },
+        source: {
+          readPath: "wiki/chapters/ch03.md",
+          chapterNumber: 3,
+          bodySha256: "a".repeat(64),
+          contentSha256: "b".repeat(64),
+        },
+      },
+    })
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "antigravity_cli_detect":
+          return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+        case "antigravity_acp_status":
+          return { ...CONNECTED_STATUS, activeSessionId: "sess-switch-1" }
+        default:
+          return undefined
+      }
+    })
+
+    const { rerender } = render(<AntigravityAcpView />)
+    await screen.findByTestId("acp-connected-badge")
+
+    // 打开草稿抽屉，并通过消息一键预览填入 snapshotIngestPreset 与打开快照回填弹窗
+    fireEvent.click(screen.getByTestId("acp-toggle-draft-drawer-btn"))
+    expect(await screen.findByTestId("acp-draft-drawer")).toBeInTheDocument()
+
+    act(() => {
+      useAntigravityAcpStore.getState().beginPromptTurn("提取第 3 章快照")
+      emitEvent?.({
+        kind: "session_update",
+        params: {
+          sessionId: "sess-switch-1",
+          update: {
+            sessionUpdate: "agent_message_chunk",
+            content: { type: "text", text: `\`\`\`json\n${snapshotJson}\n\`\`\`` },
+          },
+        },
+      })
+      useAntigravityAcpStore.getState().finishPromptTurn("end_turn")
+    })
+    const loadSnapshotBtn = await waitFor(() => {
+      const el = document.querySelector('[data-testid^="acp-load-snapshot-msg-"]') as HTMLButtonElement | null
+      expect(el).not.toBeNull()
+      return el!
+    })
+    fireEvent.click(loadSnapshotBtn)
+    expect(await screen.findByTestId("acp-snapshot-ingest-dialog")).toBeInTheDocument()
+    await screen.findByTestId("snapshot-ingest-preview")
+
+    // 切换到新项目：必须立即关闭快照弹窗、清空 preset 并关闭草稿抽屉
+    mocks.storeState.project = { path: "C:\\books\\other", name: "Other" }
+    mocks.storeState.fileTree = []
+    rerender(<AntigravityAcpView />)
+    await waitFor(() => {
+      expect(screen.queryByTestId("acp-snapshot-ingest-dialog")).toBeNull()
+      expect(screen.queryByTestId("acp-draft-drawer")).toBeNull()
+    })
+
+    // 在新项目中手动打开快照弹窗：不得残留旧书的 snapshotIngestPreset JSON 或预览
+    fireEvent.click(screen.getByTestId("acp-open-snapshot-ingest-btn"))
+    expect(await screen.findByTestId("acp-snapshot-ingest-dialog")).toBeInTheDocument()
+    expect((screen.getByTestId("snapshot-ingest-json-input") as HTMLTextAreaElement).value).toBe("")
+    expect(screen.queryByTestId("snapshot-ingest-preview")).toBeNull()
+
+    // 打开草稿抽屉后清空 project，再打开第三本书：抽屉与弹窗均保持关闭，不沿用旧开关态
+    fireEvent.click(screen.getByTestId("acp-toggle-draft-drawer-btn"))
+    expect(await screen.findByTestId("acp-draft-drawer")).toBeInTheDocument()
+
+    mocks.storeState.project = null
+    rerender(<AntigravityAcpView />)
+    await waitFor(() => {
+      expect(screen.queryByTestId("acp-snapshot-ingest-dialog")).toBeNull()
+      expect(screen.queryByTestId("acp-draft-drawer")).toBeNull()
+    })
+
+    mocks.storeState.project = { path: "C:\\books\\third", name: "Third" }
+    rerender(<AntigravityAcpView />)
+    expect(screen.queryByTestId("acp-snapshot-ingest-dialog")).toBeNull()
+    expect(screen.queryByTestId("acp-draft-drawer")).toBeNull()
+  })
+
+  it("TASK-W3-09 回归：AntigravityAcpView 卸载或换项目后晚到的 listDirectory 不写回 fileTree", async () => {
+    const setFileTreeSpy = vi.fn((tree: FileNode[]) => {
+      mocks.storeState.fileTree = tree
+    })
+    let resolveListA!: (tree: FileNode[]) => void
+    let resolveListB!: (tree: FileNode[]) => void
+    const listDirectorySpy = vi.fn<((path: string) => Promise<FileNode[]>)>()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveListA = resolve
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveListB = resolve
+          }),
+      )
+
+    mocks.customSetFileTree = setFileTreeSpy
+    mocks.customListDirectory = listDirectorySpy
+    mocks.customFileExists = async () => false
+    mocks.customCreateMainControlAcceptSeam = () => async () => {}
+    mocks.customAcceptDraftAndIngest = async (input) => {
+      const typed = input as { formalChapterPath: string; accept: (path: string) => Promise<void> }
+      await typed.accept(typed.formalChapterPath)
+      return { formalChapterPath: typed.formalChapterPath, ingest: "skipped-no-model" as const }
+    }
+    mocks.listChapterDrafts.mockResolvedValue([
+      {
+        id: "draft_acp_race",
+        chapterName: "第4章",
+        status: "draft",
+        createdAt: Date.now(),
+        content: "# 第4章\n\n正文。",
+      },
+    ] as never)
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      switch (cmd) {
+        case "antigravity_cli_detect":
+          return { installed: true, version: "1.6.0", path: "agy.exe", error: null, acp_supported: true }
+        case "antigravity_acp_status":
+          return INITIAL_STATUS
+        default:
+          return undefined
+      }
+    })
+
+    // 1) 切项目竞态
+    const { rerender, unmount } = render(<AntigravityAcpView />)
+    fireEvent.click(screen.getByTestId("acp-toggle-draft-drawer-btn"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-draft_acp_race"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    await waitFor(() => expect(listDirectorySpy).toHaveBeenCalledWith("C:/books/demo"))
+
+    mocks.storeState.project = { path: "C:\\books\\other", name: "Other" }
+    rerender(<AntigravityAcpView />)
+    await act(async () => {
+      resolveListA([{ name: "stale.md", path: "C:/books/demo/stale.md", is_dir: false }])
+    })
+    expect(setFileTreeSpy).not.toHaveBeenCalled()
+
+    // 2) 卸载竞态
+    fireEvent.click(screen.getByTestId("acp-toggle-draft-drawer-btn"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-adopt-draft_acp_race"))
+    fireEvent.click(await screen.findByTestId("chapter-draft-confirm-accept"))
+    await waitFor(() => expect(listDirectorySpy).toHaveBeenCalledWith("C:/books/other"))
+
+    unmount()
+    await act(async () => {
+      resolveListB([{ name: "stale-b.md", path: "C:/books/other/stale-b.md", is_dir: false }])
+    })
+    expect(setFileTreeSpy).not.toHaveBeenCalled()
   })
 })

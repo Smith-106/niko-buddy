@@ -213,8 +213,9 @@ export async function runSceneBreakdown(
   signal?: AbortSignal,
   /**
    * ISS-20260709-023 (DC-7) 渐进式 DI: 缺省回退 useWikiStore 保持向后兼容。
+   * traceRunId 为可选透传，用于打通 STD-W2-03 请求级缓存遥测归因。
    */
-  injectedStore?: { llmConfig?: LlmConfig; novelConfig?: NovelConfig },
+  injectedStore?: { llmConfig?: LlmConfig; novelConfig?: NovelConfig; traceRunId?: string },
 ): Promise<SceneBreakdownResult> {
   const startedAt = Date.now()
   if (signal?.aborted) throw new Error(USER_ABORT_MESSAGE)
@@ -259,10 +260,13 @@ export async function runSceneBreakdown(
   const timeoutSignal = AbortSignal.timeout(SCENE_BREAKDOWN_TIMEOUT_MS)
   const combinedSignal = combineAbortSignals(signal, timeoutSignal)
 
+  const traceRunId = injectedStore?.traceRunId?.trim() || undefined
+
   try {
     await streamChat(llmConfig, messages, streamCallbacks, combinedSignal, {
       temperature: getNovelRoleTemperature("planner"),
       reasoning: { mode: (injectedStore?.novelConfig ?? useWikiStore.getState().novelConfig).reviewReasoningEffort ?? "high" },
+      ...(traceRunId ? { traceRunId } : {}),
     })
   } catch (error) {
     // PAT-DC1: sanitize. The thrown error from streamChat may carry provider

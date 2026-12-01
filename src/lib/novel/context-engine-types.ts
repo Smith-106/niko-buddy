@@ -134,6 +134,11 @@ export interface ContextPack {
    */
   narrativeVisibility?: string
   /**
+   * TASK-W4-01: 市场热点雷达上下文片段（useInContext=true 且有信号时格式化注入；
+   * 关闭开关或无信号 → undefined → 不渲染，保证 prompt 字节级不变）。
+   */
+  marketRadar?: string
+  /**
    * S2a (roadmap R06 / TASK-101 + TASK-102): 四维反查（伏笔/出场/状态/关系）
    * + 伏笔逾期 finding 组合文本，由主装配注入。relatedChaptersEnabled=false 或
    * 空结果为 ""（优雅降级，= 现状行为）。additive 独立字段 — 不并入既有字段，
@@ -223,6 +228,10 @@ export interface ContextPack {
    */
   kbReferences?: import("./search-adapter").KbReferenceEntry[]
   /**
+   * 拆文结构参考指令（仅作外部写法参照注入字段预留；主拼装链仍由调用方显式注入）。
+   */
+  dismantlingReference?: string
+  /**
    * Phase 1-3 可观测性快照（纯只读诊断，不渲染进 prompt，供 ContextPackReplayPanel 透出）。
    */
   runtimeDiagnostics?: ContextPackRuntimeDiagnostics
@@ -294,6 +303,8 @@ export interface BuildContextOptions {
   telemetrySink?: RoutingTelemetrySink
   /** ISS-20260802-004: 重排与配方配置（缺省回退 useWikiStore.getState().rerankConfig）。 */
   rerankConfig?: RerankConfig
+  /** 显式离线开关；传入后全链路优先于全局 store offlineMode，禁止修改全局状态。 */
+  offlineMode?: boolean
 }
 
 /** 快照视图（ContextRawData.snapshots 非空收窄结果）。 */
@@ -323,6 +334,7 @@ export interface ChapterGoalSection {
 export interface DerivedStoreSections {
   worldBlueprint: string | undefined
   narrativeVisibility: string | undefined
+  marketRadar: string | undefined
 }
 
 export interface RelatedChaptersContextInput {

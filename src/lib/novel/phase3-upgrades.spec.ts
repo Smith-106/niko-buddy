@@ -15,12 +15,8 @@ import {
 import {
   TECHNIQUE_COMPILER_VERSION,
   compileFromCommittedSnapshot,
+  type PromptInjectionPoint,
 } from "./craft/technique-compiler"
-import {
-  CRAFT_RULE_REGISTRY_VERSION,
-  getAllInjectionScopes,
-  getUniversalSpaceRuleIds,
-} from "./craft/craft-rule-registry"
 
 const memFs = vi.hoisted(() => {
   const files = new Map<string, string>()
@@ -151,14 +147,12 @@ describe("Phase 3 upgrades: Atomic CraftPresetApplier + Compiler v2 + Snapshot v
   it("Compiler v2 & Snapshot v5：13 条通用规则全编译、18/18 技能全覆盖映射、6 域 InjectionScope 对齐", () => {
     expect(NMEM_SNAPSHOT_VERSION).toBe(5)
     expect(TECHNIQUE_COMPILER_VERSION).toBe("2.0.0")
-    expect(CRAFT_RULE_REGISTRY_VERSION).toBe("2.0.0")
     expect(validateNmemSnapshot(NMEM_SNAPSHOT).ok).toBe(true)
     expect(NMEM_SNAPSHOT.universalRules).toHaveLength(13)
 
     const registry = compileFromCommittedSnapshot()
     expect(registry.packs).toHaveLength(9)
     expect(registry.universalRulePacks).toHaveLength(13)
-    expect(getUniversalSpaceRuleIds()).toHaveLength(13)
 
     // 全部 18 条 snapshot skills 都至少映射到了 1 个 packId
     for (const skill of NMEM_SNAPSHOT.skills) {
@@ -168,7 +162,14 @@ describe("Phase 3 upgrades: Atomic CraftPresetApplier + Compiler v2 + Snapshot v
     }
 
     // 全部 6 个 InjectionScope 对齐
-    const allScopes = new Set(getAllInjectionScopes())
+    const allScopes = new Set<PromptInjectionPoint>([
+      "protagonist_brief",
+      "chapter_task_brief",
+      "opening_audit",
+      "ending_guard",
+      "review_quality",
+      "review_consistency",
+    ])
     expect(allScopes.size).toBe(6)
     for (const uPack of registry.universalRulePacks ?? []) {
       expect(allScopes.has(uPack.injectionPoint)).toBe(true)

@@ -86,6 +86,7 @@ import {
 import {
   UserMemoryStore,
 } from "@/lib/user-memory/types"
+import { loadPromptOverridesStore } from "./prompt-overrides-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {
   LlmConfig,
@@ -268,10 +269,17 @@ export async function assembleContext(
       budgetTokens: resolvedWritingSkills.budgetTokens,
     },
   }
+  const resolvedSkillsText = resolvedWritingSkills.renderedText.trim()
+  const callerSkillsPrompt = input.skillsPrompt?.trim() || ""
+  const extraSkillsPrompt =
+    callerSkillsPrompt && !resolvedSkillsText.includes(callerSkillsPrompt)
+      ? callerSkillsPrompt
+      : ""
   const outlinePrompt = [
     baseOutlinePrompt,
     stableCanonPrefix,
     resolvedWritingSkills.renderedText,
+    extraSkillsPrompt,
   ].filter(Boolean).join("\n\n")
 
   // TASK-003 (ANL-013 S4): pre-generation community-summary generate side.
@@ -313,6 +321,14 @@ export async function assembleContext(
     resolvedWritingSkills.usedTokens,
     32000,
   )
+  const dismantlingDirectives: string[] = []
+  for (const candidate of [input.dismantlingStructureDirective, input.dismantlingReferenceDirective]) {
+    const trimmed = candidate ? candidate.trim() : ""
+    if (trimmed && !dismantlingDirectives.includes(trimmed)) {
+      dismantlingDirectives.push(trimmed)
+    }
+  }
+
   const contextPrompt = [
     previousChaptersAnalysis ? `## 前情分析\n\n${previousChaptersAnalysis}` : "",
     deps.contextPackToPrompt(contextPack, effectiveContextBudget, {
@@ -326,7 +342,7 @@ export async function assembleContext(
     }),
     communitySummaryInjection ? `## 相关社区摘要\n\n${communitySummaryInjection}` : "",
     skillHookFragments,
-    input.dismantlingReferenceDirective,
+    ...dismantlingDirectives,
   ].filter(Boolean).join("\n\n")
 
   // 稳定上下文前缀：与任务书/初稿/扩写/返修/去AI味各阶段提示词开头逐字节一致。
@@ -410,6 +426,7 @@ export async function runSceneBreakdownStage(
   callbacks: DeepChapterGenerationCallbacks,
   signal: AbortSignal | undefined,
   notePartial: (reason: string) => void,
+  traceRunId?: string,
 ): Promise<SceneBreakdownResult | null> {
   if (!novelConfig.sceneBreakdownEnabled) {
     return null
@@ -420,6 +437,7 @@ export async function runSceneBreakdownStage(
     return await readPendingSceneBreakdown(input.projectPath, chapterId)
   }
   callbacks.onThinking?.(formatStageThinking("阶段1.5：场景拆解", "正在根据章节蓝图拆解连续场景..."))
+  const normalizedTraceRunId = traceRunId?.trim() || undefined
   let sceneResult: SceneBreakdownResult | null = null
   let lastError: unknown = null
   for (let attempt = 1; attempt <= SCENE_BREAKDOWN_MAX_ATTEMPTS; attempt += 1) {
@@ -429,7 +447,11 @@ export async function runSceneBreakdownStage(
         input.userRequest,
         contextPack,
         signal,
-        { llmConfig: input.llmConfig, novelConfig },
+        {
+          llmConfig: input.llmConfig,
+          novelConfig,
+          ...(normalizedTraceRunId ? { traceRunId: normalizedTraceRunId } : {}),
+        },
       )
       if (attemptResult && attemptResult.scenes.length > 0) {
         sceneResult = attemptResult
@@ -492,6 +514,8 @@ export async function generateTaskBrief(
   watchdog?: WatchdogState,
 ): Promise<string> {
   const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
+  const promptOverrides = await loadPromptOverridesStore(input.projectPath)
+  const briefTemplateOverride = promptOverrides.overrides.deepChapterBrief?.template
   let taskBrief = hasCheckpointTaskBrief(resumeCheckpoint) ? resumeCheckpoint.taskBrief.trim() : ""
   // RV-04：阶段入口前置预估（先压 contextPrompt、再压计划）。未超窗时
   // contextPrompt / planBlueprint 与入参逐字节相同，行为零变更。
@@ -527,6 +551,8 @@ export async function generateTaskBrief(
       stagePlanBlueprint,
       // RV-04: 超窗时计划可能被二次压缩（标记口径与实际保留量一致）。
       stageBudget.planMaxChars,
+      undefined,
+      briefTemplateOverride,
     ),
   }]
   if (!taskBrief) {
@@ -573,6 +599,7 @@ export async function generateTaskBrief(
         chapterNumber: input.chapterNumber,
         goldenThreeChapter: input.goldenThreeChapter ?? null,
         ...(stagePlanBlueprint ? { planBlueprint: stagePlanBlueprint } : {}),
+        ...(briefTemplateOverride ? { promptOverride: briefTemplateOverride } : {}),
         lengthSpec,
         writingTaskExtra,
       })
@@ -755,6 +782,9 @@ export async function generateDraft(
   planBlueprint?: string,
 ): Promise<string> {
   const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
+  const promptOverrides = await loadPromptOverridesStore(input.projectPath)
+  const draftTemplateOverride = promptOverrides.overrides.deepChapterDraft?.template
+  const expansionTemplateOverride = promptOverrides.overrides.deepChapterExpansion?.template
   // RV-04：阶段3 入口前置预估（先压 contextPrompt、再压计划）。未超窗时
   // contextPrompt / planBlueprint 与入参逐字节相同，行为零变更。
   // 输出预留取本阶段的 max_tokens（正文是本次请求里最贵的输出）。
@@ -791,6 +821,8 @@ export async function generateDraft(
           stageBudget.planBlueprint,
           // RV-04: 超窗时计划可能被二次压缩（标记口径与实际保留量一致）。
           stageBudget.planMaxChars,
+          undefined,
+          draftTemplateOverride,
         ),
       }],
       deps,
@@ -829,6 +861,7 @@ export async function generateDraft(
             lengthSpec,
             writingTaskExtra,
             input.novelConfig.autoGenerateChapterTitle,
+            expansionTemplateOverride,
           ),
         }],
         deps,
@@ -912,6 +945,7 @@ export async function generateDraft(
             lengthSpec,
             writingTaskExtra,
             input.novelConfig.autoGenerateChapterTitle,
+            expansionTemplateOverride,
           ),
         }],
         deps,

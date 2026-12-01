@@ -3,7 +3,7 @@ import {
   buildLiveMeasuredSummary,
   formatCacheHitReport,
   runCacheHitHarness,
-} from "./cache-hit-harness"
+} from "@/test-helpers/cache-hit-harness"
 
 /**
  * cache-hit-harness.spec.ts — G4 实测层构造口径（`_biztest` 覆盖实测/模拟两层，

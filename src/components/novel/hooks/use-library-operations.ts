@@ -6,13 +6,14 @@ import {
   importBookAnalysisSkillsAsAuras,
   deleteOrphanAurasForBook,
   loadBookAnalysisLibraryState,
+  loadDepthPreference,
   bindCharacterAura,
   listBindableNovelCharacters,
   listCharacterAuras,
   setEnabledWritingStyle,
   upsertWritingStylePreset,
 } from "@/lib/novel"
-import type { BookAnalysisLibraryState, BookAnalysisLibraryBook, AnalysisDepth, BookAnalysisConfig } from "@/lib/novel"
+import type { BookAnalysisLibraryState, BookAnalysisLibraryBook, BookAnalysisConfig } from "@/lib/novel"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { readFile, listDirectory, deleteFile } from "@/commands/fs"
 import { joinPath } from "@/lib/path-utils"
@@ -385,7 +386,7 @@ export function useLibraryOperations({
       metadata: selectedLibraryBook.metadata,
       abortController,
       selectedChapterIds: [],
-      depth: "standard" as AnalysisDepth,
+      depth: loadDepthPreference() ?? "standard",
     })
   }, [currentProjectPath, selectedLibraryBook, llmConfig, startTask, setChapterSelectionData])
 

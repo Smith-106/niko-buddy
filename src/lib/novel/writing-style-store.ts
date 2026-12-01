@@ -11,6 +11,7 @@
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import type { BookStyleProfile } from "./book-analysis/types"
+import { withProjectLock } from "./novel-locks"
 
 export interface WritingStylePreset {
   id: string
@@ -27,6 +28,28 @@ export interface WritingStyleStore {
   styles: WritingStylePreset[]
 }
 
+export interface WritingStyleVoiceGuide {
+  punctuationStyle: string
+  paragraphStyle: string
+  dialogueTagStyle: string
+}
+
+export interface WritingStyleProfilePatch extends Partial<Omit<BookStyleProfile, "voiceStyleGuide">> {
+  voiceStyleGuide?: Partial<WritingStyleVoiceGuide>
+}
+
+export interface CreateWritingStylePresetInput {
+  name: string
+  sourceBook?: string
+  profile?: WritingStyleProfilePatch
+}
+
+export interface UpdateWritingStylePresetPatch {
+  name?: string
+  sourceBook?: string
+  profile?: WritingStyleProfilePatch
+}
+
 export interface BuildWritingStyleContextOptions {
   includeSamples?: boolean
   constitutionCharLimit?: number
@@ -40,14 +63,84 @@ function storePath(projectPath: string): string {
   return `${normalizePath(projectPath)}/.niko-buddy/writing-style.json`
 }
 
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value)
+}
+
+function sanitizeBookStyleProfile(raw: unknown): BookStyleProfile {
+  const rec = isPlainRecord(raw) ? raw : {}
+  const base = createDefaultProfile(
+    typeof rec.generatedAt === "number" && Number.isFinite(rec.generatedAt) ? rec.generatedAt : 0,
+  )
+  const sanitized: BookStyleProfile = {
+    ...base,
+    sampledChapterIds: Array.isArray(rec.sampledChapterIds)
+      ? rec.sampledChapterIds.filter((item): item is string => typeof item === "string")
+      : [],
+    samples: Array.isArray(rec.samples)
+      ? rec.samples.filter((item): item is string => typeof item === "string")
+      : [],
+  }
+  for (const field of PROFILE_TEXT_FIELDS) {
+    const value = rec[field]
+    sanitized[field] = typeof value === "string" ? value : ""
+  }
+  if (isPlainRecord(rec.voiceStyleGuide)) {
+    sanitized.voiceStyleGuide = {
+      punctuationStyle: typeof rec.voiceStyleGuide.punctuationStyle === "string" ? rec.voiceStyleGuide.punctuationStyle : "",
+      paragraphStyle: typeof rec.voiceStyleGuide.paragraphStyle === "string" ? rec.voiceStyleGuide.paragraphStyle : "",
+      dialogueTagStyle: typeof rec.voiceStyleGuide.dialogueTagStyle === "string" ? rec.voiceStyleGuide.dialogueTagStyle : "",
+    }
+  }
+  return sanitized
+}
+
+function sanitizeWritingStylePreset(raw: unknown): WritingStylePreset | null {
+  if (!isPlainRecord(raw)) return null
+  const id = typeof raw.id === "string" ? raw.id.trim() : ""
+  if (!id) return null
+  const name = typeof raw.name === "string" && raw.name.trim() ? raw.name : id
+  const sourceBook = typeof raw.sourceBook === "string" ? raw.sourceBook : ""
+  const createdAt = typeof raw.createdAt === "number" && Number.isFinite(raw.createdAt) ? raw.createdAt : 0
+  const updatedAt = typeof raw.updatedAt === "number" && Number.isFinite(raw.updatedAt) ? raw.updatedAt : 0
+  return {
+    id,
+    name,
+    sourceBook,
+    profile: sanitizeBookStyleProfile(raw.profile),
+    createdAt,
+    updatedAt,
+  }
+}
+
+function requireWritingStyleProjectPath(projectPath: string, action: string): string {
+  const trimmed = projectPath.trim()
+  if (!trimmed) {
+    throw new Error(`缺少项目路径，无法${action}`)
+  }
+  return trimmed
+}
+
 export async function loadWritingStyleStore(projectPath: string): Promise<WritingStyleStore> {
+  const trimmedProjectPath = projectPath.trim()
+  if (!trimmedProjectPath) {
+    return { version: 1, enabledStyleId: null, styles: [] }
+  }
   try {
-    const raw = await readFile(storePath(projectPath))
-    const parsed = JSON.parse(raw) as Partial<WritingStyleStore>
+    const raw = await readFile(storePath(trimmedProjectPath))
+    const parsed = JSON.parse(raw) as unknown
+    if (!isPlainRecord(parsed)) {
+      return { version: 1, enabledStyleId: null, styles: [] }
+    }
+    const styles = Array.isArray(parsed.styles)
+      ? parsed.styles
+          .map(sanitizeWritingStylePreset)
+          .filter((item): item is WritingStylePreset => item !== null)
+      : []
     return {
       version: 1,
       enabledStyleId: typeof parsed.enabledStyleId === "string" ? parsed.enabledStyleId : null,
-      styles: Array.isArray(parsed.styles) ? parsed.styles : [],
+      styles,
     }
   } catch {
     return { version: 1, enabledStyleId: null, styles: [] }
@@ -55,8 +148,86 @@ export async function loadWritingStyleStore(projectPath: string): Promise<Writin
 }
 
 export async function saveWritingStyleStore(projectPath: string, store: WritingStyleStore): Promise<void> {
-  await createDirectory(`${normalizePath(projectPath)}/.niko-buddy`)
-  await writeFileAtomic(storePath(projectPath), JSON.stringify(store, null, 2))
+  const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "保存文风预设")
+  await createDirectory(`${normalizePath(trimmedProjectPath)}/.niko-buddy`)
+  await writeFileAtomic(storePath(trimmedProjectPath), JSON.stringify(store, null, 2))
+}
+
+const PROFILE_TEXT_FIELDS = [
+  "narrativeDensity",
+  "descriptionWeight",
+  "emotionRendering",
+  "sentenceStyle",
+  "rhetoricDensity",
+  "transitionStyle",
+  "narrativeVoice",
+  "dialogueStyle",
+  "thematicHabits",
+  "constitution",
+] as const
+
+function nextPresetId(now: number): string {
+  return `style-${now}-${crypto.randomUUID().slice(0, 8)}`
+}
+
+function createDefaultProfile(now: number): BookStyleProfile {
+  return {
+    schemaVersion: 1,
+    generatedAt: now,
+    sampledChapterIds: [],
+    narrativeDensity: "",
+    descriptionWeight: "",
+    emotionRendering: "",
+    sentenceStyle: "",
+    rhetoricDensity: "",
+    transitionStyle: "",
+    narrativeVoice: "",
+    dialogueStyle: "",
+    thematicHabits: "",
+    constitution: "",
+    samples: [],
+  }
+}
+
+function mergeVoiceStyleGuide(
+  base: BookStyleProfile["voiceStyleGuide"],
+  patch: Partial<WritingStyleVoiceGuide> | undefined,
+): BookStyleProfile["voiceStyleGuide"] {
+  if (!patch) {
+    return base ? { ...base } : undefined
+  }
+  return {
+    punctuationStyle: patch.punctuationStyle ?? base?.punctuationStyle ?? "",
+    paragraphStyle: patch.paragraphStyle ?? base?.paragraphStyle ?? "",
+    dialogueTagStyle: patch.dialogueTagStyle ?? base?.dialogueTagStyle ?? "",
+  }
+}
+
+function mergeBookStyleProfile(base: BookStyleProfile, patch: WritingStyleProfilePatch = {}): BookStyleProfile {
+  const merged: BookStyleProfile = {
+    ...base,
+    schemaVersion: 1,
+    generatedAt: typeof patch.generatedAt === "number" ? patch.generatedAt : base.generatedAt,
+    sampledChapterIds: Array.isArray(patch.sampledChapterIds)
+      ? [...patch.sampledChapterIds]
+      : [...base.sampledChapterIds],
+    samples: Array.isArray(patch.samples)
+      ? patch.samples.map((sample) => String(sample))
+      : [...base.samples],
+  }
+  for (const field of PROFILE_TEXT_FIELDS) {
+    const value = patch[field]
+    if (typeof value === "string") {
+      merged[field] = value
+    }
+  }
+  const voiceStyleGuide = mergeVoiceStyleGuide(base.voiceStyleGuide, patch.voiceStyleGuide)
+  if (voiceStyleGuide) {
+    merged.voiceStyleGuide = voiceStyleGuide
+  } else {
+    delete merged.voiceStyleGuide
+  }
+  return merged
 }
 
 /**
@@ -67,36 +238,163 @@ export async function upsertWritingStylePreset(
   projectPath: string,
   input: { name: string; sourceBook: string; profile: BookStyleProfile },
 ): Promise<WritingStylePreset> {
-  const store = await loadWritingStyleStore(projectPath)
-  const now = Date.now()
-  const existingIndex = store.styles.findIndex((s) => s.sourceBook === input.sourceBook)
-  let preset: WritingStylePreset
-  if (existingIndex >= 0) {
-    preset = { ...store.styles[existingIndex], name: input.name, profile: input.profile, updatedAt: now }
-    store.styles[existingIndex] = preset
-  } else {
-    preset = {
-      id: `style-${now}-${Math.random().toString(36).slice(2, 8)}`,
-      name: input.name,
-      sourceBook: input.sourceBook,
-      profile: input.profile,
+  const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "更新文风预设")
+  return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
+    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const now = Date.now()
+    const existingIndex = store.styles.findIndex((s) => s.sourceBook === input.sourceBook)
+    let preset: WritingStylePreset
+    if (existingIndex >= 0) {
+      preset = { ...store.styles[existingIndex], name: input.name, profile: input.profile, updatedAt: now }
+      store.styles[existingIndex] = preset
+    } else {
+      preset = {
+        id: nextPresetId(now),
+        name: input.name,
+        sourceBook: input.sourceBook,
+        profile: input.profile,
+        createdAt: now,
+        updatedAt: now,
+      }
+      store.styles.push(preset)
+    }
+    await saveWritingStyleStore(trimmedProjectPath, store)
+    return preset
+  })
+}
+
+/**
+ * 新增一个独立 id 的文风预设（绝不按 sourceBook 覆盖已有预设，且绝不触碰拆文源）。
+ */
+export async function createWritingStylePreset(
+  projectPath: string,
+  input: CreateWritingStylePresetInput,
+): Promise<WritingStylePreset> {
+  const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "新增文风预设")
+  const name = input.name.trim()
+  if (!name) {
+    throw new Error("风格预设名称不能为空")
+  }
+  return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
+    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const now = Date.now()
+    const preset: WritingStylePreset = {
+      id: nextPresetId(now),
+      name,
+      sourceBook: typeof input.sourceBook === "string" ? input.sourceBook.trim() : "",
+      profile: mergeBookStyleProfile(createDefaultProfile(now), input.profile),
       createdAt: now,
       updatedAt: now,
     }
     store.styles.push(preset)
-  }
-  await saveWritingStyleStore(projectPath, store)
-  return preset
+    await saveWritingStyleStore(trimmedProjectPath, store)
+    return preset
+  })
+}
+
+/**
+ * 更新指定 id 的文风预设（深合并 profile 与 voiceStyleGuide；目标不存在时抛错）。
+ */
+export async function updateWritingStylePreset(
+  projectPath: string,
+  id: string,
+  patch: UpdateWritingStylePresetPatch,
+): Promise<WritingStylePreset> {
+  const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "更新文风预设")
+  return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
+    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const index = store.styles.findIndex((s) => s.id === id)
+    if (index < 0) {
+      throw new Error(`未找到风格预设：${id}`)
+    }
+    const current = store.styles[index]
+    let nextName = current.name
+    if (patch.name !== undefined) {
+      nextName = patch.name.trim()
+      if (!nextName) {
+        throw new Error("风格预设名称不能为空")
+      }
+    }
+    const updated: WritingStylePreset = {
+      ...current,
+      name: nextName,
+      sourceBook: patch.sourceBook !== undefined ? patch.sourceBook.trim() : current.sourceBook,
+      profile: mergeBookStyleProfile(current.profile, patch.profile),
+      updatedAt: Date.now(),
+    }
+    store.styles[index] = updated
+    await saveWritingStyleStore(trimmedProjectPath, store)
+    return updated
+  })
+}
+
+/**
+ * 复制指定 id 的文风预设（深拷贝 samples 与 voiceStyleGuide；目标不存在时抛错）。
+ */
+export async function duplicateWritingStylePreset(
+  projectPath: string,
+  id: string,
+  nextName?: string,
+): Promise<WritingStylePreset> {
+  const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "复制文风预设")
+  return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
+    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const source = store.styles.find((s) => s.id === id)
+    if (!source) {
+      throw new Error(`未找到风格预设：${id}`)
+    }
+    const now = Date.now()
+    const resolvedName = nextName?.trim() || `${source.name} (副本)`
+    const copy: WritingStylePreset = {
+      id: nextPresetId(now),
+      name: resolvedName,
+      sourceBook: source.sourceBook,
+      profile: mergeBookStyleProfile(source.profile),
+      createdAt: now,
+      updatedAt: now,
+    }
+    store.styles.push(copy)
+    await saveWritingStyleStore(trimmedProjectPath, store)
+    return copy
+  })
+}
+
+/**
+ * 删除指定 id 的文风预设（若删掉当前 enabledStyleId 则复位为 null）。
+ */
+export async function deleteWritingStylePreset(
+  projectPath: string,
+  id: string,
+): Promise<WritingStyleStore> {
+  const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "删除文风预设")
+  return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
+    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const remaining = store.styles.filter((s) => s.id !== id)
+    const nextEnabledId = store.enabledStyleId === id ? null : store.enabledStyleId
+    if (remaining.length === store.styles.length && nextEnabledId === store.enabledStyleId) {
+      return store
+    }
+    const next: WritingStyleStore = {
+      ...store,
+      enabledStyleId: nextEnabledId,
+      styles: remaining,
+    }
+    await saveWritingStyleStore(trimmedProjectPath, next)
+    return next
+  })
 }
 
 export async function setEnabledWritingStyle(projectPath: string, styleId: string | null): Promise<WritingStyleStore> {
-  const store = await loadWritingStyleStore(projectPath)
-  const next: WritingStyleStore = {
-    ...store,
-    enabledStyleId: styleId && store.styles.some((s) => s.id === styleId) ? styleId : null,
-  }
-  await saveWritingStyleStore(projectPath, next)
-  return next
+  const trimmedProjectPath = requireWritingStyleProjectPath(projectPath, "切换启用文风预设")
+  return withProjectLock(`writing-style:${trimmedProjectPath}`, async () => {
+    const store = await loadWritingStyleStore(trimmedProjectPath)
+    const next: WritingStyleStore = {
+      ...store,
+      enabledStyleId: styleId && store.styles.some((s) => s.id === styleId) ? styleId : null,
+    }
+    await saveWritingStyleStore(trimmedProjectPath, next)
+    return next
+  })
 }
 
 export async function getEnabledWritingStyle(projectPath: string): Promise<WritingStylePreset | null> {
@@ -128,7 +426,7 @@ export async function buildWritingStyleContext(
   } = options
 
   const lines: string[] = [
-    `目标文风来源：《${preset.sourceBook}》。`,
+    `目标文风来源：《${preset.sourceBook.trim() || preset.name}》。`,
     "只模仿这种叙事密度、描写克制度、句式与节奏。严禁借用下方参考片段中的人物、地名、设定、情节——它们只是文风样例，不是剧情素材。",
     "",
     "风格硬约束：",
@@ -151,4 +449,24 @@ export async function buildWritingStyleContext(
   }
 
   return lines.join("\n")
+}
+
+/**
+ * 读取当前启用预设的 voiceStyleGuide 并渲染为指南文本；无启用项或三项均空返回 ""。
+ */
+export async function buildWritingStyleVoiceGuide(projectPath: string): Promise<string> {
+  const preset = await getEnabledWritingStyle(projectPath)
+  const guide = preset?.profile.voiceStyleGuide
+  if (!preset || !guide) return ""
+  const entries: Array<[string, string]> = [
+    ["标点与引号规范", (guide.punctuationStyle ?? "").trim()],
+    ["段落与排版风格", (guide.paragraphStyle ?? "").trim()],
+    ["对话标签风格", (guide.dialogueTagStyle ?? "").trim()],
+  ]
+  const lines = entries
+    .filter(([, value]) => Boolean(value))
+    .map(([label, value]) => `- ${label}：${value}`)
+  if (lines.length === 0) return ""
+  const label = preset.sourceBook.trim() || preset.name
+  return [`当前启用文风《${label}》声线规范：`, ...lines].join("\n")
 }

@@ -31,6 +31,39 @@ export function extractWordNGrams(tokens, n) {
   return ngrams
 }
 
+/** 提取中文字符 2/3-gram 与英文小写词条（PAT-G2 孪生唯一分词规范）。 */
+export function extractTextNGrams(text) {
+  if (!text) return []
+  const ngrams = []
+  const segments = text
+    .split(/[，。！？、；：\u201c\u201d\u2018\u2019"'（）《》【】「」『』…—·～\s\n\r,.;:!?()[\]{}-]+/)
+    .filter(seg => seg.length > 0)
+  for (const seg of segments) {
+    const asciiWords = seg.match(/[a-zA-Z0-9_]+/g)
+    if (asciiWords) {
+      for (const word of asciiWords) ngrams.push(word.toLowerCase())
+    }
+    const cjkRuns = seg.match(/[\u4e00-\u9fff]+/g)
+    if (cjkRuns) {
+      for (const run of cjkRuns) {
+        for (let i = 0; i <= run.length - 2; i++) {
+          ngrams.push(run.slice(i, i + 2))
+        }
+        for (let i = 0; i <= run.length - 3; i++) {
+          ngrams.push(run.slice(i, i + 3))
+        }
+      }
+    }
+  }
+  return ngrams
+}
+
+function sumMapValues(index) {
+  let total = 0
+  for (const count of index.values()) total += count
+  return total
+}
+
 export function mean(values) {
   if (values.length === 0) return 0
   return values.reduce((a, b) => a + b, 0) / values.length
@@ -59,59 +92,65 @@ export function entropy(counts, total) {
   return h
 }
 
+export const PUNCTUATION_CHARS = "，。！？、；：\u201c\u201d''…—·～"
+
+export function computePunctuationStats(corpus) {
+  const counts = {}
+  let total = 0
+  for (const sample of corpus) {
+    for (const ch of sample.text) {
+      if (PUNCTUATION_CHARS.includes(ch)) {
+        counts[ch] = (counts[ch] || 0) + 1
+        total++
+      }
+    }
+  }
+  const fingerprint = {}
+  for (const [ch, count] of Object.entries(counts)) {
+    fingerprint[ch] = total > 0 ? count / total : 0
+  }
+  return { counts, total, fingerprint }
+}
+
 export function buildCorpusIndexes(humanSamples, aiSamples) {
-  // AI 3-gram 索引 (leave-one-out: 构建时排除自身)
   const ai3GramIndex = new Map()
   let ai3GramTotal = 0
   for (const sample of aiSamples) {
-    const tokens = tokenize(sample.text)
-    const ngrams = extractWordNGrams(tokens, 3)
+    const ngrams = extractTextNGrams(sample.text)
     for (const ng of ngrams) {
       ai3GramIndex.set(ng, (ai3GramIndex.get(ng) || 0) + 1)
       ai3GramTotal++
     }
   }
 
-  // 人写 3-gram 索引
   const human3GramIndex = new Map()
   let human3GramTotal = 0
   for (const sample of humanSamples) {
-    const tokens = tokenize(sample.text)
-    const ngrams = extractWordNGrams(tokens, 3)
+    const ngrams = extractTextNGrams(sample.text)
     for (const ng of ngrams) {
       human3GramIndex.set(ng, (human3GramIndex.get(ng) || 0) + 1)
       human3GramTotal++
     }
   }
 
-  // 标点指纹
-  const aiPunctFingerprint = computePunctuationFingerprint(aiSamples)
-  const humanPunctFingerprint = computePunctuationFingerprint(humanSamples)
+  // 标点指纹（保留原始计数/总计供 O(1) leave-one-out 使用）
+  const aiPunct = computePunctuationStats(aiSamples)
+  const humanPunct = computePunctuationStats(humanSamples)
 
   return {
     ai3GramIndex, ai3GramTotal,
     human3GramIndex, human3GramTotal,
-    aiPunctFingerprint, humanPunctFingerprint,
+    aiPunctFingerprint: aiPunct.fingerprint,
+    humanPunctFingerprint: humanPunct.fingerprint,
+    aiPunctCounts: aiPunct.counts,
+    aiPunctTotal: aiPunct.total,
+    humanPunctCounts: humanPunct.counts,
+    humanPunctTotal: humanPunct.total,
   }
 }
 
 export function computePunctuationFingerprint(corpus) {
-  const punctuationChars = "，。！？、；：\u201c\u201d''…—·～"
-  const totalCounts = {}
-  let totalPunct = 0
-  for (const sample of corpus) {
-    for (const ch of sample.text) {
-      if (punctuationChars.includes(ch)) {
-        totalCounts[ch] = (totalCounts[ch] || 0) + 1
-        totalPunct++
-      }
-    }
-  }
-  const fingerprint = {}
-  for (const [ch, count] of Object.entries(totalCounts)) {
-    fingerprint[ch] = totalPunct > 0 ? count / totalPunct : 0
-  }
-  return fingerprint
+  return computePunctuationStats(corpus).fingerprint
 }
 
 // ============================================================================
@@ -119,26 +158,45 @@ export function computePunctuationFingerprint(corpus) {
 // 返回原始因子值（非归一化），与 T19 阈值面一致。
 // ============================================================================
 
-export const PUNCTUATION_CHARS = "，。！？、；：\u201c\u201d''…—·～"
-
 /**
  * 检测器 1: n-gram 重合度 (nGramOverlap)
  * 返回: [0,1] — 输入文本 AI 3-gram 重合度
  *   同时返回人写参照重合度用于相对判断
  * 阈值 (T19): > 0.4 且 > humanOverlap * 1.5 → warn
  */
-export function rawNGramOverlap(text, ai3GramIndex, human3GramIndex) {
-  const tokens = tokenize(text)
-  const ngrams = extractWordNGrams(tokens, 3)
-  if (ngrams.length === 0) return { aiOverlap: 0, humanOverlap: 0, ngrams: 0 }
-  let aiHits = 0, humanHits = 0
+export function rawNGramOverlap(text, ai3GramIndex, human3GramIndex, options = {}) {
+  const ngrams = extractTextNGrams(text)
+  if (ngrams.length === 0) {
+    return { aiOverlap: 0, humanOverlap: 0, aiRate: 0, humanRate: 0, ngrams: 0 }
+  }
+  const excludeSelfLayer = options?.excludeSelfLayer
+  const selfCounts = (excludeSelfLayer === "ai" || excludeSelfLayer === "human") ? new Map() : null
+  if (selfCounts) {
+    for (const ng of ngrams) selfCounts.set(ng, (selfCounts.get(ng) || 0) + 1)
+  }
+  const baseAiTotal = typeof options?.ai3GramTotal === "number" ? options.ai3GramTotal : sumMapValues(ai3GramIndex)
+  const baseHumanTotal = typeof options?.human3GramTotal === "number" ? options.human3GramTotal : sumMapValues(human3GramIndex)
+  const effAiTotal = excludeSelfLayer === "ai" ? Math.max(0, baseAiTotal - ngrams.length) : baseAiTotal
+  const effHumanTotal = excludeSelfLayer === "human" ? Math.max(0, baseHumanTotal - ngrams.length) : baseHumanTotal
+
+  let aiHits = 0
+  let humanHits = 0
+  let aiRateSum = 0
+  let humanRateSum = 0
   for (const ng of ngrams) {
-    if (ai3GramIndex.has(ng)) aiHits++
-    if (human3GramIndex.has(ng)) humanHits++
+    const selfCount = selfCounts ? (selfCounts.get(ng) || 0) : 0
+    const aiCount = Math.max(0, (ai3GramIndex.get(ng) || 0) - (excludeSelfLayer === "ai" ? selfCount : 0))
+    const humanCount = Math.max(0, (human3GramIndex.get(ng) || 0) - (excludeSelfLayer === "human" ? selfCount : 0))
+    if (aiCount > 0) aiHits++
+    if (humanCount > 0) humanHits++
+    if (effAiTotal > 0) aiRateSum += aiCount / effAiTotal
+    if (effHumanTotal > 0) humanRateSum += humanCount / effHumanTotal
   }
   return {
     aiOverlap: aiHits / ngrams.length,
     humanOverlap: humanHits / ngrams.length,
+    aiRate: aiRateSum / ngrams.length,
+    humanRate: humanRateSum / ngrams.length,
     ngrams: ngrams.length,
   }
 }
@@ -174,7 +232,7 @@ export function rawSentenceEntropy(text) {
  *   同时返回人写参照余弦相似度
  * 阈值 (T19): > 0.85 且 > humanCosine * 1.2 → warn
  */
-export function rawPunctuationFingerprint(text, aiPunctFingerprint, humanPunctFingerprint) {
+export function rawPunctuationFingerprint(text, aiPunctFingerprint, humanPunctFingerprint, options = {}) {
   const punctCounts = {}
   let totalPunct = 0
   for (const ch of text) {
@@ -185,11 +243,19 @@ export function rawPunctuationFingerprint(text, aiPunctFingerprint, humanPunctFi
   }
   if (totalPunct === 0) return { aiCosine: 0, humanCosine: 0, totalPunct: 0 }
 
+  const excludeSelfLayer = options?.excludeSelfLayer
+  const useAiLoo = excludeSelfLayer === "ai" && options?.aiPunctCounts && typeof options?.aiPunctTotal === "number"
+  const useHumanLoo = excludeSelfLayer === "human" && options?.humanPunctCounts && typeof options?.humanPunctTotal === "number"
+  const effAiPunctTotal = useAiLoo ? Math.max(0, options.aiPunctTotal - totalPunct) : 0
+  const effHumanPunctTotal = useHumanLoo ? Math.max(0, options.humanPunctTotal - totalPunct) : 0
+
   const allPunct = PUNCTUATION_CHARS.split("")
   // AI 余弦
   let aiDot = 0, aiMag = 0, textMag = 0
   for (const ch of allPunct) {
-    const aiFreq = aiPunctFingerprint[ch] ?? 0
+    const aiFreq = useAiLoo
+      ? (effAiPunctTotal > 0 ? Math.max(0, (options.aiPunctCounts[ch] ?? 0) - (punctCounts[ch] ?? 0)) / effAiPunctTotal : 0)
+      : (aiPunctFingerprint[ch] ?? 0)
     const textFreq = (punctCounts[ch] ?? 0) / totalPunct
     aiDot += aiFreq * textFreq
     aiMag += aiFreq * aiFreq
@@ -199,7 +265,9 @@ export function rawPunctuationFingerprint(text, aiPunctFingerprint, humanPunctFi
   // 人写余弦
   let humanDot = 0, humanMag = 0
   for (const ch of allPunct) {
-    const humanFreq = humanPunctFingerprint[ch] ?? 0
+    const humanFreq = useHumanLoo
+      ? (effHumanPunctTotal > 0 ? Math.max(0, (options.humanPunctCounts[ch] ?? 0) - (punctCounts[ch] ?? 0)) / effHumanPunctTotal : 0)
+      : (humanPunctFingerprint[ch] ?? 0)
     const textFreq = (punctCounts[ch] ?? 0) / totalPunct
     humanDot += humanFreq * textFreq
     humanMag += humanFreq * humanFreq
@@ -227,24 +295,35 @@ export function rawParagraphLengthDist(text) {
   return { cv, count: paragraphs.length }
 }
 
-export function runDetection(text, indexes, thresholds) {
-  const ngo = rawNGramOverlap(text, indexes.ai3GramIndex, indexes.human3GramIndex)
+export function runDetection(text, indexes, thresholds, options = {}) {
+  const ngo = rawNGramOverlap(text, indexes.ai3GramIndex, indexes.human3GramIndex, {
+    ...options,
+    ai3GramTotal: indexes.ai3GramTotal,
+    human3GramTotal: indexes.human3GramTotal,
+  })
   const se = rawSentenceEntropy(text)
-  const pf = rawPunctuationFingerprint(text, indexes.aiPunctFingerprint, indexes.humanPunctFingerprint)
+  const pf = rawPunctuationFingerprint(text, indexes.aiPunctFingerprint, indexes.humanPunctFingerprint, {
+    ...options,
+    aiPunctCounts: indexes.aiPunctCounts,
+    aiPunctTotal: indexes.aiPunctTotal,
+    humanPunctCounts: indexes.humanPunctCounts,
+    humanPunctTotal: indexes.humanPunctTotal,
+  })
   const pl = rawParagraphLengthDist(text)
 
   // T19/T20 阈值判定（T20 起支持外部阈值覆盖；默认值 = T20 标定值，与
   // src/lib/novel/anti-ai-thresholds.generated.ts 同步，来源 docs/p2/anti-ai-thresholds.json）:
-  // nGramOverlap: > 0.5 且 > humanOverlap * 1.5
+  // nGramOverlap: aiOverlap > 0.5 且语料篇幅归一化频率 aiRate > humanRate * 1.5
   const t = thresholds ?? {
     nGramOverlap: { min: 0.5, humanRatio: 1.5 },
     sentenceEntropy: { countMin: 8, direction: "low", bound: 0.7 },
     punctuationFingerprint: { min: 0.7, humanRatio: 1.2 },
     paragraphLengthDist: { shortThreshold: 0.2, longThreshold: 0.2 },
   }
-  const ngoMin = t.nGramOverlap?.min ?? 0.4
+  const ngoMin = t.nGramOverlap?.min ?? 0.5
   const ngoRatio = t.nGramOverlap?.humanRatio ?? 1.5
-  const ngoWarn = ngo.aiOverlap > ngoMin && ngo.aiOverlap > ngo.humanOverlap * ngoRatio
+  const ngoRateExceedsHuman = ngo.humanRate === 0 ? ngo.aiRate > 0 : ngo.aiRate > ngo.humanRate * ngoRatio
+  const ngoWarn = ngo.aiOverlap > ngoMin && ngoRateExceedsHuman
   // sentenceEntropy: 归一化熵 < 0.7（T20 诊断：真实 AI 熵高，方向可翻转）
   const seCountMin = t.sentenceEntropy?.countMin ?? 8
   const seDir = t.sentenceEntropy?.direction ?? "low" // "low"=熵低触发 | "high"=熵高触发

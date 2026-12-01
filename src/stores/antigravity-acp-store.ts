@@ -31,6 +31,8 @@ import {
 import {
   buildReassessmentIssue,
   checkTosTriggers,
+  GOOGLE_ANTIGRAVITY_TOS_POLICY,
+  type GoogleAntigravityTosPolicy,
   type TosReassessmentIssue,
   type TosTriggerCondition,
   type TosTriggerMonitorResult,
@@ -92,6 +94,10 @@ export interface AcpRoleSlotState {
   localMcpStale: boolean
   localMcpStaleReason: LocalMcpStaleReason | null
   parentCodeRepoWarning: string | null
+  resumableSessionId: string | null
+  resumableCwd: string | null
+  resumableAttachLocalMcp: boolean
+  resumableMcpProfile: McpToolProfile | null
 }
 
 export interface AntigravityAcpStoreState {
@@ -115,8 +121,11 @@ export interface AntigravityAcpStoreState {
   mcpProfile: McpToolProfile
   localMcpProfile: McpToolProfile | null
   parentCodeRepoWarning: string | null
+  resumableSessionId: string | null
+  resumableCwd: string | null
   tosCompliance: TosTriggerMonitorResult
   tosReassessmentIssues: TosReassessmentIssue[]
+  googleAntigravityPolicy: GoogleAntigravityTosPolicy
 
   handleAcpEvent: (evt: AcpEventPayload) => void
   applyStatusSnapshot: (st: AcpStatusSnapshot) => void
@@ -124,6 +133,7 @@ export interface AntigravityAcpStoreState {
     res: AcpSessionResult,
     systemMessage?: string,
     slot?: AcpRoleSlotId,
+    options?: { preserveTranscript?: boolean },
   ) => void
   beginPromptTurn: (userText: string, slot?: AcpRoleSlotId) => void
   finishPromptTurn: (stopReason?: string | null, slot?: AcpRoleSlotId) => void
@@ -169,8 +179,11 @@ type AntigravityAcpDataState = Pick<
   | "mcpProfile"
   | "localMcpProfile"
   | "parentCodeRepoWarning"
+  | "resumableSessionId"
+  | "resumableCwd"
   | "tosCompliance"
   | "tosReassessmentIssues"
+  | "googleAntigravityPolicy"
 >
 
 function defaultSlotProfile(slot: AcpRoleSlotId): McpToolProfile {
@@ -203,6 +216,10 @@ function createInitialSlotState(slot: AcpRoleSlotId): AcpRoleSlotState {
     localMcpStale: false,
     localMcpStaleReason: null,
     parentCodeRepoWarning: null,
+    resumableSessionId: null,
+    resumableCwd: null,
+    resumableAttachLocalMcp: false,
+    resumableMcpProfile: null,
   }
 }
 
@@ -238,6 +255,8 @@ function projectActiveSlot(
   | "mcpProfile"
   | "localMcpProfile"
   | "parentCodeRepoWarning"
+  | "resumableSessionId"
+  | "resumableCwd"
 > {
   const active = slots[activeSlot]
   let nextStatus = status
@@ -275,6 +294,8 @@ function projectActiveSlot(
     mcpProfile: active.mcpProfile,
     localMcpProfile: active.localMcpProfile,
     parentCodeRepoWarning: active.parentCodeRepoWarning,
+    resumableSessionId: active.resumableSessionId,
+    resumableCwd: active.resumableCwd,
   }
 }
 
@@ -288,6 +309,7 @@ function createInitialDataState(): AntigravityAcpDataState {
     error: null,
     tosCompliance: checkTosTriggers(),
     tosReassessmentIssues: [],
+    googleAntigravityPolicy: GOOGLE_ANTIGRAVITY_TOS_POLICY,
   }
 }
 
@@ -330,10 +352,35 @@ function resolveEventTargetSlot(
   return state.activeSlot
 }
 
+interface SlotResumableDraft {
+  sessionId: string | null
+  cwd: string | null
+  attachLocalMcp: boolean
+  mcpProfile: McpToolProfile | null
+}
+
 function clearSlotConnectionState(
   prev: AcpRoleSlotState,
   resetProfileToDefault: boolean,
+  resumableOverride?: SlotResumableDraft | null,
 ): AcpRoleSlotState {
+  const nextResumable: SlotResumableDraft =
+    resumableOverride === null
+      ? {
+          sessionId: null,
+          cwd: null,
+          attachLocalMcp: false,
+          mcpProfile: null,
+        }
+      : resumableOverride !== undefined
+        ? resumableOverride
+        : {
+            sessionId: prev.resumableSessionId,
+            cwd: prev.resumableCwd,
+            attachLocalMcp: prev.resumableAttachLocalMcp,
+            mcpProfile: prev.resumableMcpProfile,
+          }
+
   return {
     ...prev,
     sessionId: null,
@@ -356,6 +403,25 @@ function clearSlotConnectionState(
     localMcpStale: false,
     localMcpStaleReason: null,
     parentCodeRepoWarning: null,
+    resumableSessionId: nextResumable.sessionId,
+    resumableCwd: nextResumable.cwd,
+    resumableAttachLocalMcp: nextResumable.attachLocalMcp,
+    resumableMcpProfile: nextResumable.mcpProfile,
+  }
+}
+
+function buildUnexpectedDisconnectResumable(
+  prev: AcpRoleSlotState,
+  overrideSid?: string | null,
+  overrideCwd?: string | null,
+): SlotResumableDraft | null {
+  const sid = overrideSid?.trim() || prev.sessionId || prev.resumableSessionId
+  if (!sid) return null
+  return {
+    sessionId: sid,
+    cwd: overrideCwd?.trim() || prev.cwd || prev.resumableCwd || null,
+    attachLocalMcp: prev.attachedLocalMcp || prev.resumableAttachLocalMcp,
+    mcpProfile: prev.localMcpProfile ?? prev.resumableMcpProfile ?? prev.mcpProfile,
   }
 }
 
@@ -391,6 +457,10 @@ function mergeServerSlotSnapshot(
     localMcpStale: Boolean(srv.localMcpStale),
     localMcpStaleReason: srv.localMcpStaleReason ?? null,
     parentCodeRepoWarning: nextParentWarning,
+    resumableSessionId: null,
+    resumableCwd: null,
+    resumableAttachLocalMcp: false,
+    resumableMcpProfile: null,
   }
 }
 
@@ -409,10 +479,82 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
   handleAcpEvent: (evt) => {
     if (evt.kind === "disconnected") {
       set((state) => {
+        const isExplicitClose = evt.reason === "closed" || evt.reason === "user_disconnect"
+
+        if (isAcpRoleSlotId(evt.slot)) {
+          const targetSlot = evt.slot
+          const prevSlot = state.slots[targetSlot]
+          const slotResumable = isExplicitClose
+            ? null
+            : buildUnexpectedDisconnectResumable(prevSlot, evt.resumableSessionId, evt.cwd)
+          const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
+            ...state.slots,
+            [targetSlot]: clearSlotConnectionState(prevSlot, true, slotResumable),
+          }
+          const anyOtherLive = hasAnyLiveSlotSession(nextSlots)
+
+          let nextStatus = state.status
+          if (state.status) {
+            const nextStatusSlots = { ...(state.status.slots ?? {}) }
+            delete nextStatusSlots[targetSlot]
+            const nextResumableSlots = { ...(state.status.resumableSlots ?? {}) }
+            if (slotResumable?.sessionId && slotResumable.cwd) {
+              nextResumableSlots[targetSlot] = {
+                slot: targetSlot,
+                sessionId: slotResumable.sessionId,
+                cwd: slotResumable.cwd,
+                attachLocalMcp: slotResumable.attachLocalMcp,
+                mcpProfile: slotResumable.mcpProfile,
+              }
+            } else {
+              delete nextResumableSlots[targetSlot]
+            }
+            nextStatus = {
+              ...state.status,
+              connected: anyOtherLive,
+              slots: nextStatusSlots,
+              resumableSlots: nextResumableSlots,
+              ...(anyOtherLive
+                ? {}
+                : {
+                    activeSessionId: null,
+                    configOptions: [],
+                    pendingPermissions: [],
+                    inFlightPrompt: false,
+                    attachedLocalMcp: false,
+                    localMcpScope: null,
+                    localMcpProfile: null,
+                    localMcpStale: false,
+                    localMcpStaleReason: null,
+                    supportsHttpMcp: undefined,
+                    supportsLoadSession: undefined,
+                    parentCodeRepoWarning: null,
+                  }),
+            }
+          }
+
+          return {
+            ...projectActiveSlot(nextSlots, state.activeSlot, nextStatus, true),
+            ...(anyOtherLive ? {} : { authRequired: false }),
+          }
+        }
+
         const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
-          writer: clearSlotConnectionState(state.slots.writer, true),
-          reviewer: clearSlotConnectionState(state.slots.reviewer, true),
-          architect: clearSlotConnectionState(state.slots.architect, true),
+          writer: clearSlotConnectionState(
+            state.slots.writer,
+            true,
+            isExplicitClose ? null : buildUnexpectedDisconnectResumable(state.slots.writer),
+          ),
+          reviewer: clearSlotConnectionState(
+            state.slots.reviewer,
+            true,
+            isExplicitClose ? null : buildUnexpectedDisconnectResumable(state.slots.reviewer),
+          ),
+          architect: clearSlotConnectionState(
+            state.slots.architect,
+            true,
+            isExplicitClose ? null : buildUnexpectedDisconnectResumable(state.slots.architect),
+          ),
         }
         const nextStatus: AcpStatusSnapshot | null = state.status
           ? {
@@ -438,6 +580,30 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
         return {
           ...projectActiveSlot(nextSlots, "writer", nextStatus, false),
           authRequired: false,
+        }
+      })
+      return
+    }
+
+    if (evt.kind === "local_mcp_stale") {
+      set((state) => {
+        if (isStoreDisconnected(state)) return state
+        const hintSlot = isAcpRoleSlotId(evt.slot) ? evt.slot : null
+        const sid = evt.sessionId?.trim() || null
+        const targetSlot = resolveEventTargetSlot(state, hintSlot, sid)
+        if (!targetSlot) return state
+        const prevSlot = state.slots[targetSlot]
+        const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
+          ...state.slots,
+          [targetSlot]: {
+            ...prevSlot,
+            localMcpStale: true,
+            localMcpStaleReason: evt.reason as LocalMcpStaleReason,
+          },
+        }
+        return {
+          ...projectActiveSlot(nextSlots, state.activeSlot, state.status, true),
+          ...(evt.message ? { error: evt.message } : {}),
         }
       })
       return
@@ -600,9 +766,48 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
 
       if (!st.connected) {
         const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
-          writer: clearSlotConnectionState(state.slots.writer, false),
-          reviewer: clearSlotConnectionState(state.slots.reviewer, false),
-          architect: clearSlotConnectionState(state.slots.architect, false),
+          writer: clearSlotConnectionState(
+            state.slots.writer,
+            false,
+            st.resumableSlots?.writer
+              ? {
+                  sessionId: st.resumableSlots.writer.sessionId,
+                  cwd: st.resumableSlots.writer.cwd,
+                  attachLocalMcp: st.resumableSlots.writer.attachLocalMcp,
+                  mcpProfile: st.resumableSlots.writer.mcpProfile ?? null,
+                }
+              : "resumableSlots" in st
+                ? null
+                : undefined,
+          ),
+          reviewer: clearSlotConnectionState(
+            state.slots.reviewer,
+            false,
+            st.resumableSlots?.reviewer
+              ? {
+                  sessionId: st.resumableSlots.reviewer.sessionId,
+                  cwd: st.resumableSlots.reviewer.cwd,
+                  attachLocalMcp: st.resumableSlots.reviewer.attachLocalMcp,
+                  mcpProfile: st.resumableSlots.reviewer.mcpProfile ?? null,
+                }
+              : "resumableSlots" in st
+                ? null
+                : undefined,
+          ),
+          architect: clearSlotConnectionState(
+            state.slots.architect,
+            false,
+            st.resumableSlots?.architect
+              ? {
+                  sessionId: st.resumableSlots.architect.sessionId,
+                  cwd: st.resumableSlots.architect.cwd,
+                  attachLocalMcp: st.resumableSlots.architect.attachLocalMcp,
+                  mcpProfile: st.resumableSlots.architect.mcpProfile ?? null,
+                }
+              : "resumableSlots" in st
+                ? null
+                : undefined,
+          ),
         }
         return projectActiveSlot(nextSlots, nextActiveSlot, st, false)
       }
@@ -615,7 +820,18 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
           if (srv) {
             nextSlots[slot] = mergeServerSlotSnapshot(prev, srv)
           } else {
-            const cleared = clearSlotConnectionState(prev, false)
+            const srvResumable = st.resumableSlots?.[slot]
+            const resumableOverride = srvResumable
+              ? {
+                  sessionId: srvResumable.sessionId,
+                  cwd: srvResumable.cwd,
+                  attachLocalMcp: srvResumable.attachLocalMcp,
+                  mcpProfile: srvResumable.mcpProfile ?? null,
+                }
+              : "resumableSlots" in st
+                ? null
+                : undefined
+            const cleared = clearSlotConnectionState(prev, false, resumableOverride)
             nextSlots[slot] = {
               ...cleared,
               cwd: slot === nextActiveSlot ? (st.cwd ?? null) : null,
@@ -648,6 +864,35 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
             ? nextLocalMcpProfile
             : prev.mcpProfile
 
+      const srvResumable = st.resumableSlots?.[nextActiveSlot]
+      const nextResumable = st.activeSessionId
+        ? {
+            resumableSessionId: null,
+            resumableCwd: null,
+            resumableAttachLocalMcp: false,
+            resumableMcpProfile: null,
+          }
+        : srvResumable
+          ? {
+              resumableSessionId: srvResumable.sessionId,
+              resumableCwd: srvResumable.cwd,
+              resumableAttachLocalMcp: srvResumable.attachLocalMcp,
+              resumableMcpProfile: srvResumable.mcpProfile ?? null,
+            }
+          : "resumableSlots" in st
+            ? {
+                resumableSessionId: null,
+                resumableCwd: null,
+                resumableAttachLocalMcp: false,
+                resumableMcpProfile: null,
+              }
+            : {
+                resumableSessionId: prev.resumableSessionId,
+                resumableCwd: prev.resumableCwd,
+                resumableAttachLocalMcp: prev.resumableAttachLocalMcp,
+                resumableMcpProfile: prev.resumableMcpProfile,
+              }
+
       const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {
         ...state.slots,
         [nextActiveSlot]: {
@@ -667,13 +912,14 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
           localMcpStale: Boolean(st.localMcpStale),
           localMcpStaleReason: st.localMcpStaleReason ?? null,
           parentCodeRepoWarning: nextParentWarning,
+          ...nextResumable,
         },
       }
       return projectActiveSlot(nextSlots, nextActiveSlot, st, false)
     })
   },
 
-  applySessionCreated: (res, systemMessage, slotOverride) => {
+  applySessionCreated: (res, systemMessage, slotOverride, options) => {
     set((state) => {
       const targetSlot: AcpRoleSlotId =
         slotOverride ?? (isAcpRoleSlotId(res.slot) ? res.slot : state.activeSlot)
@@ -689,6 +935,13 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
       const nextPendingPermissions = prev.pendingPermissions.filter(
         (p) => p.sessionId === res.sessionId,
       )
+      const nextTranscript = options?.preserveTranscript
+        ? systemMessage
+          ? [...prev.transcript, { id: makeItemId("sys"), role: "system" as const, text: systemMessage }]
+          : prev.transcript
+        : systemMessage
+          ? [{ id: makeItemId("sys"), role: "system" as const, text: systemMessage }]
+          : []
 
       const nextSlotState: AcpRoleSlotState = {
         ...prev,
@@ -710,11 +963,13 @@ export const useAntigravityAcpStore = create<AntigravityAcpStoreState>((set) => 
         localMcpStale: false,
         localMcpStaleReason: null,
         parentCodeRepoWarning: nextParentWarning,
+        resumableSessionId: null,
+        resumableCwd: null,
+        resumableAttachLocalMcp: false,
+        resumableMcpProfile: null,
         pendingPermissions: nextPendingPermissions,
         configOptions: parseAcpConfigOptions(res.configOptions ?? []),
-        transcript: systemMessage
-          ? [{ id: makeItemId("sys"), role: "system", text: systemMessage }]
-          : [],
+        transcript: nextTranscript,
       }
 
       const nextSlots: Record<AcpRoleSlotId, AcpRoleSlotState> = {

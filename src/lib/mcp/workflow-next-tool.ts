@@ -1,0 +1,764 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+/**
+ * workflow-next-tool.ts — `workflow.next` 确定性工作流路由工具实现。
+ *
+ * 严格零 LLM / 零磁盘写，纯调用 `@/lib/novel` 中的 `routeControlState` + `firstFailedGate`。
+ */
+
+import {
+  ARBITER_CONSULT_LIMIT,
+  GATE_PRIORITY,
+  HARD_FUSE_LIMIT,
+  checkFinaleAutoComplete,
+  collectProjectSnapshot,
+  externalDraftTargetKey,
+  firstFailedGate,
+  getChapterVolumes,
+  getExternalDraftRevisionCount,
+  hasPersistedDirectorState,
+  listChapterDrafts,
+  listScopeFiles,
+  loadDirectorPersisted,
+  loadNovelSessionStatus,
+  loadOutlineModel,
+  loadSegmentSummaries,
+  loadStoryCompass,
+  loadWorldBlueprint,
+  readDraftChapterNumber,
+  routeControlState,
+  segmentIndexForChapter,
+  type ArcBoundary,
+  type ChapterDraft,
+  type DeepChapterDecisionGate,
+  type DeepChapterDecisionGates,
+  type DirectorPersistedFile,
+  type DirectorSnapshot,
+  type ExternalDraftStatusEntry,
+  type GateVerdict,
+  type KernelAntiAiMode,
+  type KernelRouteShellMode,
+  type NovelDraftStatus,
+  type NovelSessionStatus,
+  type OutlineModel,
+  type OutlineModelLoadResult,
+  type RouteControlState,
+  type RouteGates,
+  type RouteInstruction,
+  type SegmentSummaries,
+  type StoryCompass,
+  type VolumeMeta,
+  type WorldBlueprint,
+} from "@/lib/novel"
+import {
+  DRAFT_ID_PATTERN,
+  assertObjectParams,
+  assertProjectPath,
+  resolveChapterFileNumber,
+} from "./workflow-draft-shared"
+
+const WORKFLOW_NEXT_KEYS = new Set(["targetChapter", "draftId"])
+
+export type RecommendedMcpProfile = "architect" | "writer-sub" | "reviewer"
+
+export interface WorkflowNextDeps {
+  loadStatus: (projectPath: string) => Promise<NovelSessionStatus | null>
+  listChapters: (projectPath: string) => Promise<Array<{ name: string; path: string }>>
+  listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
+  hasPersistedDirectorState: (projectPath: string) => Promise<boolean>
+  loadDirectorPersisted: (projectPath: string) => Promise<DirectorPersistedFile>
+  loadWorldBlueprint: (projectPath: string) => Promise<WorldBlueprint | null>
+  collectProjectSnapshot: (
+    projectPath: string,
+    idea: { title: string; genre: string; coreConflict: string },
+  ) => Promise<DirectorSnapshot>
+  loadOutlineModel?: (projectPath: string) => Promise<OutlineModelLoadResult>
+  loadSegmentSummaries?: (projectPath: string) => Promise<SegmentSummaries>
+  loadStoryCompass?: (projectPath: string) => Promise<StoryCompass | null>
+  getChapterVolumes?: (projectPath: string, chapterNumber: number) => Promise<VolumeMeta[]>
+}
+
+export interface WorkflowNextResult {
+  projectPath: string
+  targetChapter: number
+  activeDraftId: string | null
+  revisionRound: number
+  hardFuseLimit: number
+  arbiterConsultLimit: number
+  hardFuseTripped: boolean
+  instruction: RouteInstruction
+  firstFailedGate: (typeof GATE_PRIORITY)[number] | null
+  gatePriority: readonly (typeof GATE_PRIORITY)[number][]
+  recommendedProfile: RecommendedMcpProfile
+  recommendedTools: string[]
+  requiresHumanAccept: boolean
+  workflowHint: string
+  controlState: RouteControlState
+  summary: {
+    formalChapterCount: number
+    activeDraftCount: number
+    hasSessionStatus: boolean
+    sessionStatus: NovelSessionStatus["status"] | null
+    draftStatus: NovelDraftStatus | null
+  }
+  meta: {
+    readOnly: true
+    llmCalls: 0
+    diskWrites: 0
+  }
+}
+
+function mapDecisionGateToRouteVerdict(gate?: DeepChapterDecisionGate): GateVerdict {
+  if (!gate) return "pending"
+  if (gate.status === "failed" || gate.verdict === "fail" || gate.verdict === "manual_review") {
+    return "fail"
+  }
+  if (gate.status === "passed" || gate.verdict === "pass" || gate.verdict === "warning") {
+    return "pass"
+  }
+  return "pending"
+}
+
+function normalizeKernelAntiAiMode(raw: unknown): KernelAntiAiMode {
+  if (raw === "off" || raw === "warn" || raw === "block") return raw
+  // MCP 外部写作评审默认按 block 路由 P1 失败，避免高风险去 AI 味问题静默跳过修订。
+  return "block"
+}
+
+function normalizeKernelShellMode(raw: unknown): KernelRouteShellMode {
+  if (raw === "legacy" || raw === "consult" || raw === "authoritative") return raw
+  return "legacy"
+}
+
+function resolveRecommendedProfile(instruction: RouteInstruction): RecommendedMcpProfile {
+  switch (instruction.action) {
+    case "foundation_fill":
+      return "architect"
+    case "arc_transition":
+      return instruction.arcStep === "expand_arc" || instruction.arcStep === "new_volume"
+        ? "architect"
+        : "writer-sub"
+    case "review":
+    case "global_review":
+    case "judge":
+    case "arbitrate":
+      return "reviewer"
+    default:
+      return "writer-sub"
+  }
+}
+
+function resolveRecommendedTools(instruction: RouteInstruction): string[] {
+  switch (instruction.action) {
+    case "foundation_fill":
+      return ["director.check", "outline.read", "outline.write", "character.upsert"]
+    case "context_assembly":
+    case "scene_breakdown":
+    case "task_brief":
+      return ["context.prepare_write", "rules.get", "foreshadowing.list", "outline.read"]
+    case "write_draft":
+    case "rewrite":
+      return ["context.prepare_write", "chapter.write", "gate.check_mechanical"]
+    case "review":
+    case "global_review":
+      return [
+        "draft.read",
+        "gate.check_mechanical",
+        "context.prepare_write",
+        "canon.query",
+        "foreshadowing.list",
+        "draft.record_review",
+      ]
+    case "revise":
+      return ["draft.read", "draft.patch", "gate.check_mechanical"]
+    case "judge":
+      return ["draft.read", "project.state"]
+    case "arbitrate":
+      return ["draft.read", "project.state", "gate.check_mechanical"]
+    case "arc_transition":
+      return instruction.arcStep === "expand_arc" || instruction.arcStep === "new_volume"
+        ? ["outline.read", "outline.write", "foreshadowing.list", "character.read", "workflow.settle_arc"]
+        : ["outline.read", "foreshadowing.list", "character.read", "workflow.settle_arc"]
+    case "halt":
+      return ["project.state"]
+  }
+}
+
+function buildWorkflowNextHint(input: {
+  instruction: RouteInstruction
+  activeDraftId: string | null
+  activeDraftPartial?: boolean
+  targetChapter: number
+  firstFailedGate: (typeof GATE_PRIORITY)[number] | null
+}): string {
+  const { instruction, activeDraftId, activeDraftPartial, targetChapter, firstFailedGate: failed } = input
+  const draftLabel = activeDraftId ?? `第${targetChapter}章草稿`
+  switch (instruction.action) {
+    case "review":
+    case "global_review":
+      return `当前推荐以 reviewer profile 审阅 ${draftLabel}（draft.read / gate.check_mechanical / context.prepare_write / canon.query / foreshadowing.list）；审阅完成后请直接调用 draft.record_review 将结构化门控结论（gates、blockingIssues、dimensionScores）持久化回写至草稿 frontmatter 与 status.json。`
+    case "revise":
+      if (activeDraftPartial) {
+        return `草稿 ${draftLabel} 为未完成片段（partial: true），不能触发 ready 或人工终审。请由 writer-sub 调用 draft.read 获取 bodySha256 后使用 draft.patch 补全完整章节内容${failed ? `，并修复阻塞门控（首要阻塞：${failed}，优先级 P0 > P1 > P2）` : ""}，再重新审阅与执行 gate.check_mechanical 复检。`
+      }
+      return `草稿 ${draftLabel} 存在未通过门控（首要阻塞：${failed ?? "待核查"}，优先级 P0 > P1 > P2）。请由 writer-sub 调用 draft.read 获取 bodySha256 后使用 draft.patch 精准修订，再运行 gate.check_mechanical 复检。`
+    case "judge":
+      return `草稿 ${draftLabel} 门控已就绪，请通知用户在 Niko Buddy 应用内人工审阅并采纳（任何自动化路径均不会自动 accept）。`
+    case "arbitrate":
+      return `草稿 ${draftLabel} 需要人工仲裁（已触发硬熔断或阻塞门控），请先核查状态并交由用户人工决定。`
+    case "foundation_fill":
+      return `第${targetChapter}章开写前规划前置存在缺项，请由 architect profile 补齐设定、大纲或角色后再进入正文撰写。`
+    case "arc_transition":
+      if (instruction.arcStep === "expand_arc" || instruction.arcStep === "new_volume") {
+        return `第${targetChapter}章处于卷/弧扩展节点（${instruction.arcStep}），请先核查大纲与伏笔并由 architect 调用 outline.write 补充后续卷章规划（或如全书已收束则调用 workflow.settle_arc 提交 bookCompleted: true）。`
+      }
+      return `第${targetChapter}章处于卷/弧过渡结算节点（${instruction.arcStep ?? "arc_review"}），请核查大纲、伏笔账本与角色状态后调用 workflow.settle_arc 回写结算记录与摘要。`
+    case "write_draft":
+    case "rewrite":
+      return `请由 writer-sub 结合 context.prepare_write 产出第${targetChapter}章草稿，通过 chapter.write 写入待审区后再运行 gate.check_mechanical。`
+    case "context_assembly":
+    case "scene_breakdown":
+    case "task_brief":
+      return `请由 writer-sub 调用 context.prepare_write、rules.get、foreshadowing.list 与 outline.read 组装第${targetChapter}章写作上下文。`
+    case "halt":
+      return "当前工作流已暂停，请通过 project.state 检查项目状态后再决定后续动作。"
+  }
+}
+
+function resolveArcAndFinaleState(input: {
+  lastCompletedChapter: number
+  outlineModel: OutlineModel | null
+  chapterVolumes: readonly VolumeMeta[]
+  segmentSummaries: SegmentSummaries
+  storyCompass: StoryCompass | null
+  status: NovelSessionStatus | null
+}): {
+  arcBoundary?: ArcBoundary
+  hasArcReview: boolean
+  hasArcSummary: boolean
+  hasVolumeSummary: boolean
+  finaleAutoCompleted: boolean
+} {
+  const { lastCompletedChapter, outlineModel, chapterVolumes, segmentSummaries, storyCompass, status } = input
+  if (lastCompletedChapter <= 0) {
+    return {
+      hasArcReview: false,
+      hasArcSummary: false,
+      hasVolumeSummary: false,
+      finaleAutoCompleted: false,
+    }
+  }
+
+  let isArcEnd = false
+  let isVolumeEnd = false
+  let hasNextVolume = false
+  let needsExpansion = false
+  let nextArc = 0
+  let currentVolumeNumber: number | undefined
+  let arcLabel = ""
+
+  const matchedVolumeMeta =
+    chapterVolumes.find((v) => v.chapterRangeEnd === lastCompletedChapter)
+    ?? chapterVolumes.find(
+      (v) =>
+        v.chapterRangeStart !== undefined
+        && v.chapterRangeEnd !== undefined
+        && lastCompletedChapter >= v.chapterRangeStart
+        && lastCompletedChapter <= v.chapterRangeEnd,
+    )
+
+  if (outlineModel && outlineModel.volumes.length > 0) {
+    const sortedVolumes = [...outlineModel.volumes].sort((a, b) => a.number - b.number)
+    for (const vol of sortedVolumes) {
+      const sortedChapters = [...vol.chapters].sort((a, b) => a.chapter - b.chapter)
+      const chIdx = sortedChapters.findIndex((c) => c.chapter === lastCompletedChapter)
+      if (chIdx === -1) continue
+
+      const matchedCh = sortedChapters[chIdx]!
+      const matchedVolMetaForVol =
+        chapterVolumes.find((v) => v.volumeNumber === vol.number)
+        ?? (matchedVolumeMeta?.volumeNumber === vol.number ? matchedVolumeMeta : undefined)
+      const explicitRangeEnd = matchedVolMetaForVol?.chapterRangeEnd
+      const explicitOpenRangeRemaining =
+        explicitRangeEnd !== undefined && lastCompletedChapter < explicitRangeEnd
+      const matchesExplicitRangeEnd = explicitRangeEnd === lastCompletedChapter
+      const isExplicitFinaleVol =
+        storyCompass?.finalVolumeDeclared === true && storyCompass.finalVolumeNumber === vol.number
+      currentVolumeNumber = vol.number
+      hasNextVolume =
+        sortedVolumes.some((v) => v.number > vol.number)
+        || chapterVolumes.some((v) => v.volumeNumber > vol.number)
+      const isClosedMultiChapterTail =
+        chIdx === sortedChapters.length - 1
+        && sortedChapters.length > 1
+        && !explicitOpenRangeRemaining
+      const isExplicitVolClosure =
+        chIdx === sortedChapters.length - 1
+        && !explicitOpenRangeRemaining
+        && (matchesExplicitRangeEnd || hasNextVolume || isExplicitFinaleVol)
+      isVolumeEnd = isClosedMultiChapterTail || isExplicitVolClosure
+
+      const currentArc = matchedCh.arc.trim()
+      const nextChapterInVol = sortedChapters[chIdx + 1]
+      const nextArcName = nextChapterInVol?.arc.trim() ?? ""
+      const isIntraVolumeArcEnd =
+        !isVolumeEnd && currentArc !== "" && nextArcName !== "" && nextArcName !== currentArc
+
+      isArcEnd = isVolumeEnd || isIntraVolumeArcEnd
+      arcLabel = currentArc || vol.arc.trim()
+
+      if (isIntraVolumeArcEnd && nextChapterInVol) {
+        const seenArcs = new Set<string>()
+        for (let i = 0; i <= chIdx; i += 1) {
+          const name = sortedChapters[i]!.arc.trim()
+          if (name) seenArcs.add(name)
+        }
+        nextArc = seenArcs.size + 1
+        needsExpansion =
+          nextChapterInVol.prose.goal.trim() === "" && nextChapterInVol.prose.scenes.length === 0
+      }
+      break
+    }
+  }
+
+  if (!isArcEnd && matchedVolumeMeta && matchedVolumeMeta.chapterRangeEnd === lastCompletedChapter) {
+    currentVolumeNumber = matchedVolumeMeta.volumeNumber
+    isVolumeEnd = true
+    isArcEnd = true
+    hasNextVolume =
+      Boolean(outlineModel?.volumes.some((v) => v.number > matchedVolumeMeta.volumeNumber))
+      || chapterVolumes.some((v) => v.volumeNumber > matchedVolumeMeta.volumeNumber)
+    arcLabel = matchedVolumeMeta.title
+  }
+
+  let finaleAutoCompleted = false
+  if (isVolumeEnd && currentVolumeNumber !== undefined && storyCompass) {
+    const finale = checkFinaleAutoComplete({
+      volumeComplete: true,
+      finalVolumeDeclared: storyCompass.finalVolumeDeclared,
+      currentVolumeNumber,
+      finalVolumeNumber: storyCompass.finalVolumeNumber,
+    })
+    finaleAutoCompleted = finale.completed
+  }
+
+  if (!isArcEnd) {
+    return {
+      hasArcReview: false,
+      hasArcSummary: false,
+      hasVolumeSummary: false,
+      finaleAutoCompleted,
+    }
+  }
+
+  const candidateKeys = [
+    `chapter:${lastCompletedChapter}`,
+    ...(currentVolumeNumber !== undefined && arcLabel ? [`v${currentVolumeNumber}:${arcLabel}`] : []),
+    ...(arcLabel ? [`arc:${arcLabel}`] : []),
+    ...(currentVolumeNumber !== undefined && isVolumeEnd
+      ? [`v${currentVolumeNumber}`, `volume:${currentVolumeNumber}`]
+      : []),
+    String(lastCompletedChapter),
+  ]
+  const settlementMap = status?.arc_settlement_completed ?? {}
+  let settledReview = false
+  let settledSummary = false
+  let settledVolumeSummary = false
+  for (const key of candidateKeys) {
+    const rec = settlementMap[key]
+    if (!rec) continue
+    if (rec.arc_review === true) settledReview = true
+    if (rec.arc_summary === true) settledSummary = true
+    if (rec.volume_summary === true) settledVolumeSummary = true
+  }
+
+  const segKey = String(segmentIndexForChapter(lastCompletedChapter))
+  const segHasArcSummary = Boolean(
+    segmentSummaries[segKey]?.trim()
+    || segmentSummaries[`chapter:${lastCompletedChapter}`]?.trim()
+    || (currentVolumeNumber !== undefined && arcLabel && segmentSummaries[`v${currentVolumeNumber}:${arcLabel}`]?.trim())
+    || (arcLabel && segmentSummaries[`arc:${arcLabel}`]?.trim()),
+  )
+  const segHasVolumeSummary = Boolean(
+    currentVolumeNumber !== undefined
+      && (segmentSummaries[`volume:${currentVolumeNumber}`]?.trim()
+        || segmentSummaries[`v${currentVolumeNumber}`]?.trim()),
+  )
+
+  const hasArcReview = settledReview
+  const hasArcSummary = settledSummary || segHasArcSummary
+  const hasVolumeSummary =
+    settledVolumeSummary || segHasVolumeSummary || Boolean(matchedVolumeMeta?.summary?.trim())
+  const needsNewVolume = isVolumeEnd && !hasNextVolume && !finaleAutoCompleted
+
+  return {
+    arcBoundary: {
+      isArcEnd: true,
+      isVolumeEnd,
+      needsExpansion,
+      needsNewVolume,
+      nextArc,
+    },
+    hasArcReview,
+    hasArcSummary,
+    hasVolumeSummary,
+    finaleAutoCompleted,
+  }
+}
+
+export async function runWorkflowNext(
+  projectPath: string,
+  params: Record<string, unknown> = {},
+  depsOverrides?: Partial<WorkflowNextDeps>,
+): Promise<WorkflowNextResult> {
+  const toolName = "workflow.next"
+  assertProjectPath(projectPath, toolName)
+  assertObjectParams(params, WORKFLOW_NEXT_KEYS, toolName)
+
+  let explicitTargetChapter: number | undefined
+  if (params.targetChapter !== undefined) {
+    if (
+      typeof params.targetChapter !== "number"
+      || !Number.isInteger(params.targetChapter)
+      || params.targetChapter < 1
+    ) {
+      throw new Error(`${toolName} 的 targetChapter 必须是 >= 1 的整数`)
+    }
+    explicitTargetChapter = params.targetChapter
+  }
+
+  let explicitDraftId: string | undefined
+  if (params.draftId !== undefined) {
+    if (typeof params.draftId !== "string" || !DRAFT_ID_PATTERN.test(params.draftId.trim())) {
+      throw new Error(`${toolName} 的 draftId 非法（仅允许 1-128 位字母、数字、下划线或连字符）`)
+    }
+    explicitDraftId = params.draftId.trim()
+  }
+
+  const deps: Required<WorkflowNextDeps> = {
+    loadStatus: depsOverrides?.loadStatus ?? loadNovelSessionStatus,
+    listChapters: depsOverrides?.listChapters ?? ((pp) => listScopeFiles(pp, "chapters")),
+    listDrafts: depsOverrides?.listDrafts ?? listChapterDrafts,
+    hasPersistedDirectorState: depsOverrides?.hasPersistedDirectorState ?? hasPersistedDirectorState,
+    loadDirectorPersisted: depsOverrides?.loadDirectorPersisted ?? loadDirectorPersisted,
+    loadWorldBlueprint: depsOverrides?.loadWorldBlueprint ?? loadWorldBlueprint,
+    collectProjectSnapshot: depsOverrides?.collectProjectSnapshot ?? collectProjectSnapshot,
+    loadOutlineModel: depsOverrides?.loadOutlineModel ?? loadOutlineModel,
+    loadSegmentSummaries: depsOverrides?.loadSegmentSummaries ?? loadSegmentSummaries,
+    loadStoryCompass: depsOverrides?.loadStoryCompass ?? loadStoryCompass,
+    getChapterVolumes: depsOverrides?.getChapterVolumes ?? getChapterVolumes,
+  }
+
+  const [
+    status,
+    chapters,
+    drafts,
+    hasDirector,
+    persistedDirector,
+    worldBlueprint,
+    outlineModelLoad,
+    segmentSummaries,
+    storyCompass,
+  ] = await Promise.all([
+    deps.loadStatus(projectPath).catch(() => null),
+    deps.listChapters(projectPath).catch(() => [] as Array<{ name: string; path: string }>),
+    deps.listDrafts(projectPath).catch(() => [] as ChapterDraft[]),
+    deps.hasPersistedDirectorState(projectPath).catch(() => false),
+    deps.loadDirectorPersisted(projectPath).catch(() => null),
+    deps.loadWorldBlueprint(projectPath).catch(() => null),
+    deps.loadOutlineModel(projectPath).catch(() => ({ model: null, migratedFrom: null } as OutlineModelLoadResult)),
+    deps.loadSegmentSummaries(projectPath).catch(() => ({} as SegmentSummaries)),
+    deps.loadStoryCompass(projectPath).catch(() => null),
+  ])
+
+  let maxFormalChapter = 0
+  for (const ch of chapters) {
+    const n = resolveChapterFileNumber(ch.name)
+    if (n !== undefined && n > maxFormalChapter) maxFormalChapter = n
+  }
+  const completedChapters = chapters.length
+  const lastCompletedChapter = maxFormalChapter > 0 ? maxFormalChapter : completedChapters
+  const defaultNextChapter = Math.max(maxFormalChapter, completedChapters) + 1
+
+  const activeDrafts = drafts
+    .filter((d) => d.status === "draft")
+    .sort((a, b) => b.createdAt - a.createdAt || (b.revisionRound ?? 0) - (a.revisionRound ?? 0))
+
+  let activeDraft: ChapterDraft | undefined
+  if (explicitDraftId !== undefined) {
+    activeDraft = drafts.find((d) => d.id === explicitDraftId)
+    if (!activeDraft) {
+      throw new Error(`找不到草稿：${explicitDraftId}`)
+    }
+  } else if (explicitTargetChapter !== undefined) {
+    activeDraft = activeDrafts.find(
+      (d) => readDraftChapterNumber(d.chapterName) === explicitTargetChapter,
+    )
+  } else {
+    activeDraft = activeDrafts[0]
+  }
+
+  let directorSnapshot: DirectorSnapshot | null = null
+  if (completedChapters === 0 && !activeDraft) {
+    const ideaInput = persistedDirector?.ideaInput ?? { title: "", genre: "", coreConflict: "" }
+    directorSnapshot = await deps
+      .collectProjectSnapshot(projectPath, ideaInput)
+      .catch(() => null)
+  }
+
+  const chapterVolumes =
+    completedChapters > 0 && !activeDraft && lastCompletedChapter > 0
+      ? await deps.getChapterVolumes(projectPath, lastCompletedChapter).catch(() => [] as VolumeMeta[])
+      : ([] as VolumeMeta[])
+
+  const draftChapterNum = activeDraft ? readDraftChapterNumber(activeDraft.chapterName) : undefined
+  const targetChapter = explicitTargetChapter ?? draftChapterNum ?? defaultNextChapter
+
+  // 合并草稿自身轮次、external_draft_states 轮次与章节级持久熔断计数
+  const activeDraftTargetKey = activeDraft
+    ? externalDraftTargetKey(projectPath, activeDraft.chapterName)
+    : undefined
+  const primaryMatchesActiveDraft = Boolean(
+    status && activeDraft && status.draft.draft_id === activeDraft.id,
+  )
+  const externalDraftState: ExternalDraftStatusEntry | undefined =
+    activeDraft && !primaryMatchesActiveDraft
+      ? status?.external_draft_states?.[activeDraft.id]
+      : undefined
+  const persistedChapterRound = activeDraftTargetKey
+    ? getExternalDraftRevisionCount(status, activeDraftTargetKey)
+    : 0
+  const revisionRound = Math.max(
+    activeDraft?.revisionRound ?? 0,
+    externalDraftState?.revision_round ?? 0,
+    persistedChapterRound,
+  )
+  const hardFuseTripped = revisionRound >= HARD_FUSE_LIMIT
+
+  // 规划期缺项探测：
+  // 1. 已初始化 director-pipeline.json 时校验 6 项完整开书前置；
+  // 2. 空白新项目（0 章无草稿且无 director-pipeline.json）仍按真实产物探针检测 world/protagonist/outline，
+  //    避免空白项目跳过 foundation_fill 直接开写第 1 章。
+  const outlineModel = outlineModelLoad?.model ?? null
+  const foundationMissing: string[] = []
+  if (completedChapters === 0 && !activeDraft) {
+    if (hasDirector && directorSnapshot) {
+      if (!directorSnapshot.idea.title.trim()) foundationMissing.push("title")
+      if (!directorSnapshot.idea.genre.trim()) foundationMissing.push("genre")
+      if (!directorSnapshot.idea.coreConflict.trim()) foundationMissing.push("coreConflict")
+      if (!directorSnapshot.worldComplete && !worldBlueprint?.layers) foundationMissing.push("world")
+      if (!directorSnapshot.protagonistNamed) foundationMissing.push("protagonist")
+      if (!directorSnapshot.frameworkChosen && !(outlineModel && outlineModel.volumes.length > 0)) {
+        foundationMissing.push("outline")
+      }
+    } else if (!hasDirector) {
+      if (!directorSnapshot?.worldComplete && !worldBlueprint?.layers) foundationMissing.push("world")
+      if (!directorSnapshot?.protagonistNamed) foundationMissing.push("protagonist")
+      if (!directorSnapshot?.frameworkChosen && !(outlineModel && outlineModel.volumes.length > 0)) {
+        foundationMissing.push("outline")
+      }
+    }
+  }
+
+  // 弧末边界与终局自动完结判定（仅在无在途未采纳草稿且已有成章时检测）
+  const arcAndFinale =
+    completedChapters > 0 && !activeDraft
+      ? resolveArcAndFinaleState({
+          lastCompletedChapter,
+          outlineModel,
+          chapterVolumes,
+          segmentSummaries,
+          storyCompass,
+          status,
+        })
+      : {
+          arcBoundary: undefined,
+          hasArcReview: false,
+          hasArcSummary: false,
+          hasVolumeSummary: false,
+          finaleAutoCompleted: false,
+        }
+
+  const bookCompleted = Boolean(
+    status?.book_completed === true || (!activeDraft && arcAndFinale.finaleAutoCompleted),
+  )
+
+  const phase: RouteControlState["phase"] = bookCompleted
+    ? "complete"
+    : foundationMissing.length > 0
+      ? "planning"
+      : "writing"
+
+  const resolvedDecisionGates: DeepChapterDecisionGates | undefined = primaryMatchesActiveDraft
+    ? status?.decision_gates
+    : externalDraftState?.decision_gates
+  const resolvedDraftStatus: NovelDraftStatus | null = activeDraft
+    ? (primaryMatchesActiveDraft
+        ? (status?.draft.draft_status ?? null)
+        : (externalDraftState?.draft_status ?? null))
+    : (status?.draft.draft_status ?? null)
+  const resolvedAutoArm = primaryMatchesActiveDraft
+    ? status?.draft_auto_arm
+    : externalDraftState?.draft_auto_arm
+
+  const gates: RouteGates = resolvedDecisionGates
+    ? {
+        consistency: mapDecisionGateToRouteVerdict(resolvedDecisionGates.consistency),
+        anti_ai: mapDecisionGateToRouteVerdict(resolvedDecisionGates.anti_ai),
+        quality: mapDecisionGateToRouteVerdict(resolvedDecisionGates.quality),
+      }
+    : {
+        consistency: "pending",
+        anti_ai: "pending",
+        quality: "pending",
+      }
+
+  const antiAiMode = normalizeKernelAntiAiMode(status?.anti_ai_mode)
+  const hasBlockingGateFailure =
+    gates.consistency === "fail"
+    || (gates.anti_ai === "fail" && antiAiMode === "block")
+    || resolvedDecisionGates?.overall === "fail"
+  const activeDraftArmedReady =
+    Boolean(activeDraft)
+    && activeDraft?.partial !== true
+    && !hasBlockingGateFailure
+    && (resolvedDraftStatus === "ready" || resolvedAutoArm?.armed === true)
+  const hasPendingMandatoryGate =
+    Boolean(activeDraft)
+    && !hasBlockingGateFailure
+    && !activeDraftArmedReady
+    && (gates.consistency === "pending" || gates.anti_ai === "pending")
+
+  const manualReviewRequired = Boolean(
+    hardFuseTripped
+    || (primaryMatchesActiveDraft && (status?.status === "blocked" || status?.decision_gates.overall === "manual_review"))
+    || externalDraftState?.decision_gates.overall === "manual_review"
+    || activeDraft?.adoptionGate?.status === "manual_review",
+  )
+
+  let stage: RouteControlState["stage"]
+  if (activeDraft) {
+    if (activeDraft.status === "saved" || activeDraftArmedReady) {
+      stage = "done"
+    } else if (activeDraft.partial === true) {
+      stage = "revision"
+    } else if (
+      resolvedDecisionGates?.overall === "fail"
+      && gates.quality === "fail"
+      && gates.consistency === "pass"
+      && gates.anti_ai === "pass"
+    ) {
+      stage = "revision"
+    } else {
+      stage = "review"
+    }
+  } else if (
+    status
+    && status.current_task.chapter_number === targetChapter
+    && (status.current_task.checkpoint_stage === "after_context"
+      || status.current_task.checkpoint_stage === "after_task_brief")
+  ) {
+    stage = "draft"
+  } else {
+    stage = "context"
+  }
+
+  const pendingRewrites: number[] = Array.isArray(status?.pending_rewrites)
+    ? status.pending_rewrites.filter(
+        (n): n is number => typeof n === "number" && Number.isInteger(n) && n >= 1,
+      )
+    : []
+  const reviewInterval =
+    typeof status?.review_interval === "number"
+    && Number.isInteger(status.review_interval)
+    && status.review_interval >= 0
+      ? status.review_interval
+      : 0
+  const lastGlobalReviewChapter =
+    typeof status?.last_global_review_chapter === "number"
+    && Number.isInteger(status.last_global_review_chapter)
+    && status.last_global_review_chapter >= 0
+      ? status.last_global_review_chapter
+      : 0
+
+  const controlState: RouteControlState = {
+    phase,
+    stage,
+    chapterNumber: targetChapter,
+    completedChapters,
+    pendingRewrites,
+    gates,
+    antiAiMode,
+    manualReviewRequired,
+    foundationMissing,
+    planningTier: foundationMissing.length > 0 ? "long" : "",
+    reviewInterval,
+    lastGlobalReviewChapter,
+    ...(arcAndFinale.arcBoundary ? { arcBoundary: arcAndFinale.arcBoundary } : {}),
+    hasArcReview: arcAndFinale.hasArcReview,
+    hasArcSummary: arcAndFinale.hasArcSummary,
+    hasVolumeSummary: arcAndFinale.hasVolumeSummary,
+    shellMode: normalizeKernelShellMode(status?.route_shell_mode),
+  }
+
+  // P0 consistency 或 P1 anti_ai 仍 pending 时，控制核仅在三门全 pending 时路由 review；
+  // 向 routeControlState 传入规范化全 pending 门控阻断早跳 judge，同时保留返回体中的真实逐门控摘要。
+  const routingControlState: RouteControlState =
+    stage === "review" && hasPendingMandatoryGate
+      ? {
+          ...controlState,
+          stage: "review",
+          gates: {
+            consistency: "pending",
+            anti_ai: "pending",
+            quality: "pending",
+          },
+        }
+      : controlState
+
+  const instruction = routeControlState(routingControlState)
+  const failedGate = firstFailedGate(controlState.gates)
+  const recommendedProfile = resolveRecommendedProfile(instruction)
+  const recommendedTools = resolveRecommendedTools(instruction)
+  const requiresHumanAccept =
+    instruction.action === "judge" || instruction.action === "arbitrate"
+  const workflowHint = buildWorkflowNextHint({
+    instruction,
+    activeDraftId: activeDraft?.id ?? null,
+    activeDraftPartial: activeDraft?.partial === true,
+    targetChapter,
+    firstFailedGate: failedGate ?? null,
+  })
+
+  return {
+    projectPath,
+    targetChapter,
+    activeDraftId: activeDraft?.id ?? null,
+    revisionRound,
+    hardFuseLimit: HARD_FUSE_LIMIT,
+    arbiterConsultLimit: ARBITER_CONSULT_LIMIT,
+    hardFuseTripped,
+    instruction,
+    firstFailedGate: failedGate ?? null,
+    gatePriority: [...GATE_PRIORITY],
+    recommendedProfile,
+    recommendedTools,
+    requiresHumanAccept,
+    workflowHint,
+    controlState,
+    summary: {
+      formalChapterCount: completedChapters,
+      activeDraftCount: activeDrafts.length,
+      hasSessionStatus: status !== null,
+      sessionStatus: status?.status ?? null,
+      draftStatus: resolvedDraftStatus,
+    },
+    meta: {
+      readOnly: true,
+      llmCalls: 0,
+      diskWrites: 0,
+    },
+  }
+}

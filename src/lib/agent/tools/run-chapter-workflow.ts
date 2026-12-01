@@ -1,15 +1,43 @@
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-import type { DeepChapterGenerationCallbacks, DeepChapterGenerationDeps, DeepChapterGenerationInput, DeepChapterGenerationResult, StageJournalRuntime } from "@/lib/novel"
-import type { ConsensusTrace } from "@/lib/novel"
-import { saveConfirmedPlan } from "@/lib/novel/confirmed-plan-store"
-import { applyWorkflowModeDepth } from "@/lib/novel/workflow-mode-depth"
+import {
+  decideDraftAdoptionGate,
+  loadWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig,
+  saveConfirmedPlan,
+  writeDraft as defaultWriteDraft,
+  type ConsensusTrace,
+  type DeepChapterGenerationCallbacks,
+  type DeepChapterGenerationDeps,
+  type DeepChapterGenerationInput,
+  type DeepChapterGenerationResult,
+  type DraftGateStatus,
+  type StageJournalRuntime,
+} from "@/lib/novel"
+import { toErrorMessage } from "@/lib/utils"
 import i18n from "@/i18n"
 import type { AgentActivityEvent, AgentToolEvent, Tool, ToolExecutionContext } from "../types"
 
+export interface DeepChapterWorkflowEvent {
+  type: string
+  id: string
+  name: string
+  title?: string
+  params?: Record<string, unknown>
+  result?: string
+  preview?: string
+  timestamp?: number
+}
+
+export interface RunDeepChapterCallbacks extends DeepChapterGenerationCallbacks {
+  onWorkflowEvent?: (event: DeepChapterWorkflowEvent) => void
+  onActivityEvent?: (event: AgentActivityEvent) => void
+  onRequestTrace?: ToolExecutionContext["onRequestTrace"]
+}
+
 export type RunDeepChapterGeneration = (
   input: DeepChapterGenerationInput,
-  callbacks?: DeepChapterGenerationCallbacks,
+  callbacks?: RunDeepChapterCallbacks,
   deps?: DeepChapterGenerationDeps,
   signal?: AbortSignal,
   /**
@@ -62,6 +90,10 @@ interface RunChapterWorkflowToolOptions {
   llmConfig: LlmConfig
   aiWorkflowMode: AiWorkflowMode
   runDeepChapterGeneration: RunDeepChapterGeneration
+  draftMode?: boolean
+  sourceConversationId?: string
+  sourceMessageId?: string
+  writeDraft?: typeof defaultWriteDraft
   onToolEvent?: (event: AgentToolEvent) => void
   onActivityEvent?: (event: AgentActivityEvent) => void
   /**
@@ -277,9 +309,22 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
       const injectedNovelConfig = options.getNovelConfig
         ? options.getNovelConfig()
         : (await import("@/stores/wiki-store")).useWikiStore.getState().novelConfig
-      // DEBT-20261108-01：档位落到管线真实在读的加厚阶段开关
-      // （standard / 未传：原配置引用，行为零变更）。
-      const novelConfig = applyWorkflowModeDepth(injectedNovelConfig, params.workflowMode)
+      const workflowConfig = options.projectPath
+        ? await loadWorkflowConfig(options.projectPath).catch(() => null)
+        : null
+      // DEBT-20261108-01 + W4-03：先应用项目级 .novel/workflow-config.json 覆写，
+      // 再尊重显式 workflowMode（两者均缺省/standard 时原引用直通，P0 Consistency 不可关闭）。
+      const novelConfig = resolveEffectiveWorkflowNovelConfig(
+        injectedNovelConfig,
+        workflowConfig,
+        params.workflowMode,
+      )
+      const isDraftMode = Boolean(options.draftMode && options.projectPath)
+      const selectedSkillsPrompt = options.getSelectedSkillsPrompt?.()?.trim()
+      const emitToolEvent = context?.onToolEvent ?? options.onToolEvent
+      const emitActivityEvent = context?.onActivityEvent ?? options.onActivityEvent
+      const emitRequestTrace = context?.onRequestTrace
+      let pendingFinalContent = ""
       const result = await options.runDeepChapterGeneration(
         {
           projectPath: options.projectPath,
@@ -292,6 +337,7 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
           novelConfig,
           // 55 号设计 W1-1 (54⑧ 收尾): 题材透传 (undefined → 生成链零行为变更)。
           genre: novelConfig.genre,
+          ...(selectedSkillsPrompt ? { skillsPrompt: selectedSkillsPrompt } : {}),
           // G3：阶段日志条件展开（缺省不含该键 → chat 路径行为逐字节不变，R-07）。
           ...(options.stageJournal ? { stageJournal: options.stageJournal } : {}),
         },
@@ -299,8 +345,14 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
           // 终稿直接交付给会话，避免外层模型再复述一遍正文。
           // 履约修复会再次触发，后一次覆盖前一次。
           onFinalContent: (content) => {
+            if (signal?.aborted) return
             const body = content.trim()
-            if (body) context?.onFinalContent?.(body)
+            if (!body) return
+            if (isDraftMode) {
+              pendingFinalContent = body
+            } else {
+              context?.onFinalContent?.(body)
+            }
           },
           // G3：深章阶段产出进主控阶段观测（content 截断 240 字，与 trace 同口径，R-08）。
           // 未注入 onActivityEvent 时 optional chaining 直接跳过，零副作用。
@@ -308,7 +360,7 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
             const body = content.trim()
             if (!body) return
             const timestamp = Date.now()
-            options.onActivityEvent?.({
+            emitActivityEvent?.({
               id: `run_chapter_workflow:thinking:${timestamp}`,
               stageId: "run_chapter_workflow",
               kind: "stage_output",
@@ -317,17 +369,76 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
               timestamp,
             })
           },
+          onWorkflowEvent: (event) => {
+            if (!emitToolEvent) return
+            const shortId = event.id.replace(/^deep_chapter:/, "") || event.name
+            const callId = context?.callId ? `${context.callId}:${shortId}` : event.id
+            const type: AgentToolEvent["type"] =
+              event.type === "started"
+                ? "call_started"
+                : event.type === "error" || event.type === "failed"
+                  ? "error"
+                  : "result"
+            emitToolEvent({
+              type,
+              callId,
+              parentCallId: context?.callId,
+              name: event.name,
+              params: event.params ?? (event.title ? { title: event.title } : {}),
+              result: event.result,
+              preview: event.preview,
+              timestamp: event.timestamp ?? Date.now(),
+            })
+          },
+          onActivityEvent: emitActivityEvent,
+          onRequestTrace: emitRequestTrace,
         },
         undefined,
         signal,
         // RV-002 ①：共识轨迹也进同一 activities 通道（单模型 runner 忽略此参）。
         (trace) => {
-          options.onActivityEvent?.(buildConsensusActivity(trace))
+          emitActivityEvent?.(buildConsensusActivity(trace))
         },
       )
 
+      let draftReceipt = ""
+      const finalBody = result.finalContent?.trim() ?? ""
+      if (options.draftMode && options.projectPath && !signal?.aborted && finalBody) {
+        const draftChapterName = effectiveChapterNumber !== undefined
+          ? `第${effectiveChapterNumber}章`
+          : userRequest.slice(0, 30) || "未命名章节"
+        const gates = result.decisionGates
+        let adoptionGate: DraftGateStatus | undefined
+        if (gates?.consistency && gates?.anti_ai && gates?.quality) {
+          adoptionGate = decideDraftAdoptionGate(gates, {
+            reviewed: result.finalConsistencyReviewed === true,
+            partial: result.partial,
+            manualReviewRequired: result.manualReviewRequired,
+          })
+        }
+        const persistDraft = options.writeDraft ?? defaultWriteDraft
+        try {
+          const savedDraft = await persistDraft(options.projectPath, draftChapterName, result.finalContent, {
+            partial: Boolean(result.partial),
+            ...(adoptionGate ? { adoptionGate } : {}),
+            sourceConversationId: options.sourceConversationId ?? "main-control:run_chapter_workflow",
+            ...(options.sourceMessageId ? { sourceMessageId: options.sourceMessageId } : {}),
+          })
+          draftReceipt = `已生成章节草稿「${draftChapterName}」，等待确认保存。\n草稿ID: ${savedDraft.id}\n字数：${result.finalContent.length}字`
+        } catch (draftError) {
+          throw Object.assign(
+            new Error(`草稿写入失败：${toErrorMessage(draftError)}`),
+            { cause: draftError },
+          )
+        }
+        if (pendingFinalContent && !signal?.aborted) {
+          context?.onFinalContent?.(pendingFinalContent)
+        }
+      }
+
       return [
         "章节工作流完成。",
+        draftReceipt,
         `是否返修：${result.revised ? "是" : "否"}`,
         `任务书：${result.taskBrief}`,
         "executionReport" in result && (result as { executionReport?: string }).executionReport

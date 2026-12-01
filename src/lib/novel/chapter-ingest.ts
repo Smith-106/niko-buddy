@@ -163,6 +163,7 @@ import type { RawCanonEdge } from "./canon-graph-client"
 import { computeCheckpointDigest, computeCheckpointDigestOf } from "./checkpoint-digest"
 import type { CanonDualWriteDeps, CanonDualWriteOp } from "./canon-dual-write"
 import {
+  buildCanonEntitiesFromSnapshot,
   canonPendingQueuePath,
   defaultCanonDualWriteDeps,
   loadPendingQueue,
@@ -647,6 +648,21 @@ export async function runCanonDualWriteHookOutcome(
   // R4 共识（deepseek+glm）: 原先在 try 外构建 ops，且调用方（ingestChapter）未包 try
   // ⇒ 构建抛错会冲出「非致命钩子」契约，成为未处理 rejection。
   try {
+    if (deps.upsertEntities) {
+      const entities = buildCanonEntitiesFromSnapshot(snapshot)
+      if (entities.length > 0) {
+        try {
+          const entityOutcome = await deps.upsertEntities(projectPath, entities)
+          if (!entityOutcome.ok && entityOutcome.error) {
+            logger.warn("Chapter Ingest", `Canon entity upsert failed (non-fatal): ${entityOutcome.error}`)
+          }
+        } catch (entityErr) {
+          logger.warn("Chapter Ingest", "Canon entity upsert threw (non-fatal)", {
+            error: toErrorMessage(entityErr),
+          })
+        }
+      }
+    }
     const ops = await buildCanonDualWriteOps(snapshot, { projectPath })
     if (ops.length === 0) return { status: "skipped", reason: "no_facts" }
     // E-05 (C-4/C-6) + R3-M01: T16 钩子传 promoteChannel="canon-dual-write" 与真实 snapshot.revision ——
@@ -681,7 +697,7 @@ export async function runCanonDualWriteHookOutcome(
         if (pending.length === 0) {
           await setCanonMigrationMode(projectPath, "dual", {
             onlyIfUnset: true,
-            createIfMissing: false,
+            createIfMissing: true,
             now: new Date(now).toISOString(),
           })
         }

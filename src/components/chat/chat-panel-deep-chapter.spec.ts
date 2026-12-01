@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   buildStageJournalRuntime: vi.fn(),
   novelSessionStatusPath: vi.fn((pp: string) => `${pp}/.novel/status.json`),
   createNovelSessionId: vi.fn(() => "mock-sess-id"),
+  loadWorkflowConfig: vi.fn(async () => null),
+  resolveEffectiveWorkflowNovelConfig: vi.fn((cfg: NovelConfig) => cfg),
 }))
 
 vi.mock("@/lib/novel", () => ({
@@ -35,6 +37,8 @@ vi.mock("@/lib/novel", () => ({
   buildStageJournalRuntime: mocks.buildStageJournalRuntime,
   novelSessionStatusPath: mocks.novelSessionStatusPath,
   createNovelSessionId: mocks.createNovelSessionId,
+  loadWorkflowConfig: mocks.loadWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig: mocks.resolveEffectiveWorkflowNovelConfig,
 }))
 
 vi.mock("@/lib/novel/deep-chapter-generation", () => ({
@@ -144,6 +148,8 @@ describe("runDeepChapterSend", () => {
       updated_at: 1800,
     })
     mocks.buildStageJournalRuntime.mockReturnValue(null)
+    mocks.loadWorkflowConfig.mockResolvedValue(null)
+    mocks.resolveEffectiveWorkflowNovelConfig.mockImplementation((cfg: NovelConfig) => cfg)
   })
 
   it("正常完成路径：调用 start → runGeneration → complete，清除 planningPlan 并 finalizeStream", async () => {
@@ -274,6 +280,42 @@ describe("runDeepChapterSend", () => {
     expect(msg).toContain("CHECKPOINT_PERSIST_FAILED")
     expect(msg).toContain("进度点没能保存：disk full")
   })
+
+  it("W2-2: manualReviewRequired 与 partial 分支均透传 llmCacheTelemetry", async () => {
+    const llmCacheTelemetry = {
+      requests: 2,
+      hits: 1,
+      misses: 1,
+      hitRatePct: 50,
+      inputTokens: 600,
+      cachedInputTokens: 300,
+      savedTokens: 300,
+      savedInputPct: 50,
+      totalRequests: 2,
+      outputTokens: 120,
+      cacheWriteTokens: 0,
+      totalTokens: 720,
+      byProvider: {},
+      recordedAt: "2026-11-30T00:00:00.000Z",
+    }
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(
+      deepGenResult({ manualReviewRequired: true, retryCount: 2, llmCacheTelemetry }),
+    )
+    const first = makeCtx()
+    await runDeepChapterSend(first.ctx)
+    expect(mocks.blockDeepChapterSession).toHaveBeenCalledWith(
+      expect.objectContaining({ llmCacheTelemetry }),
+    )
+
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(
+      deepGenResult({ partial: true, manualReviewRequired: false, finalContent: "半章正文", llmCacheTelemetry }),
+    )
+    const second = makeCtx()
+    await runDeepChapterSend(second.ctx)
+    expect(mocks.pauseDeepChapterSession).toHaveBeenCalledWith(
+      expect.objectContaining({ llmCacheTelemetry }),
+    )
+  })
 })
 
 describe("多模型共识开关（模型组判空）", () => {
@@ -297,5 +339,49 @@ describe("多模型共识开关（模型组判空）", () => {
     })
     await runDeepChapterSend(ctx)
     expect(mocks.runDeepChapterGeneration).toHaveBeenCalled()
+  })
+
+  it("将 dismantlingDirective 经由 dismantlingStructureDirective 透传给深章生成（不占用前情承接槽位）", async () => {
+    mocks.runDeepChapterGeneration.mockClear()
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(deepGenResult())
+    const { ctx } = makeCtx({ dismantlingDirective: "## 参考拆文结构\n- 结尾留强钩子" })
+
+    await runDeepChapterSend(ctx)
+
+    const calledInput = mocks.runDeepChapterGeneration.mock.calls[0]?.[0] as {
+      dismantlingStructureDirective?: string
+      dismantlingReferenceDirective?: string
+    }
+    expect(calledInput).toMatchObject({
+      dismantlingStructureDirective: "## 参考拆文结构\n- 结尾留强钩子",
+    })
+    expect(calledInput.dismantlingReferenceDirective).toBeUndefined()
+  })
+
+  it("应用 workflowConfig 覆写到 deep-chapter，并在 loadWorkflowConfig 失败时 fail-open", async () => {
+    const overriddenConfig = {
+      ...NOVEL_CONFIG,
+      literaryPolishAfterGate: true,
+    } as unknown as NovelConfig
+    mocks.loadWorkflowConfig.mockResolvedValueOnce({ version: 1 } as never)
+    mocks.resolveEffectiveWorkflowNovelConfig.mockReturnValueOnce(overriddenConfig)
+    mocks.runDeepChapterGeneration.mockClear()
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(deepGenResult())
+
+    const first = makeCtx()
+    await runDeepChapterSend(first.ctx)
+    expect(mocks.loadWorkflowConfig).toHaveBeenCalledWith("D:/novel")
+    expect(mocks.runDeepChapterGeneration.mock.calls[0]?.[0]).toMatchObject({
+      novelConfig: overriddenConfig,
+    })
+
+    mocks.loadWorkflowConfig.mockRejectedValueOnce(new Error("workflow boom"))
+    mocks.resolveEffectiveWorkflowNovelConfig.mockImplementation((cfg: NovelConfig) => cfg)
+    mocks.runDeepChapterGeneration.mockClear()
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(deepGenResult())
+    const second = makeCtx()
+    await runDeepChapterSend(second.ctx)
+    expect(mocks.resolveEffectiveWorkflowNovelConfig).toHaveBeenLastCalledWith(NOVEL_CONFIG, null)
+    expect(mocks.runDeepChapterGeneration).toHaveBeenCalledTimes(1)
   })
 })

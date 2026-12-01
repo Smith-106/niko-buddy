@@ -5,6 +5,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
+import { loadDepthPreference, saveDepthPreference } from "@/lib/novel"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 
 const dialogMocks = vi.hoisted(() => ({
@@ -43,6 +44,7 @@ import { BookAnalysisInputDialog } from "./book-analysis-input-dialog"
 
 beforeEach(() => {
   vi.clearAllMocks()
+  localStorage.clear()
   dialogMocks.openDialog.mockResolvedValue(null)
 })
 
@@ -79,7 +81,7 @@ describe("BookAnalysisInputDialog", () => {
 
     // 先制造一次空提交错误，再成功提交验证错误被清除
     fireEvent.click(screen.getByRole("button", { name: /开始拆书/ }))
-    expect(onSubmit).toHaveBeenCalledWith({ sourceType: "file", sourcePath: "E:/Novel/凡人修仙传.txt" })
+    expect(onSubmit).toHaveBeenCalledWith({ sourceType: "file", sourcePath: "E:/Novel/凡人修仙传.txt", depth: "standard" })
     expect(screen.queryByText("请选择一个TXT文件")).not.toBeInTheDocument()
     // 表单重置
     await waitFor(() => expect(screen.queryByDisplayValue("E:/Novel/凡人修仙传.txt")).not.toBeInTheDocument())
@@ -158,7 +160,7 @@ describe("BookAnalysisInputDialog", () => {
     await screen.findByDisplayValue("E:/Novel/斗破.txt")
 
     fireEvent.keyDown(screen.getByPlaceholderText(/点击右侧按钮选择TXT文件/), { key: "Enter" })
-    expect(onSubmit).toHaveBeenCalledWith({ sourceType: "file", sourcePath: "E:/Novel/斗破.txt" })
+    expect(onSubmit).toHaveBeenCalledWith({ sourceType: "file", sourcePath: "E:/Novel/斗破.txt", depth: "standard" })
     await waitFor(() => expect(screen.queryByDisplayValue("E:/Novel/斗破.txt")).not.toBeInTheDocument())
   })
 
@@ -197,5 +199,31 @@ describe("BookAnalysisInputDialog", () => {
     expect(onSubmit).not.toHaveBeenCalled()
     // 表单仍保留已选文件（未被重置）
     expect(screen.getByDisplayValue("E:/Novel/遮天.txt")).toBeInTheDocument()
+  })
+
+  it("初始化读取已保存的分析深度偏好，切换单选按钮并提交会同步保存", async () => {
+    saveDepthPreference("deep")
+    const onSubmit = vi.fn()
+    const { rerender } = render(<BookAnalysisInputDialog open={true} onOpenChange={vi.fn()} onSubmit={onSubmit} />)
+
+    const radios = screen.getAllByRole("radio")
+    expect(radios).toHaveLength(3)
+    expect(radios[2]).toHaveAttribute("aria-checked", "true")
+
+    fireEvent.click(radios[0])
+    expect(radios[0]).toHaveAttribute("aria-checked", "true")
+    expect(loadDepthPreference()).toBe("fast")
+
+    saveDepthPreference("deep")
+    rerender(<BookAnalysisInputDialog open={false} onOpenChange={vi.fn()} onSubmit={onSubmit} />)
+    rerender(<BookAnalysisInputDialog open={true} onOpenChange={vi.fn()} onSubmit={onSubmit} />)
+    expect(screen.getAllByRole("radio")[2]).toHaveAttribute("aria-checked", "true")
+
+    dialogMocks.openDialog.mockResolvedValue("E:/Novel/深度样本.txt")
+    fireEvent.click(screen.getByRole("button", { name: /浏览/ }))
+    await screen.findByDisplayValue("E:/Novel/深度样本.txt")
+    fireEvent.click(screen.getByRole("button", { name: /开始拆书/ }))
+    expect(onSubmit).toHaveBeenCalledWith({ sourceType: "file", sourcePath: "E:/Novel/深度样本.txt", depth: "deep" })
+    expect(loadDepthPreference()).toBe("deep")
   })
 })

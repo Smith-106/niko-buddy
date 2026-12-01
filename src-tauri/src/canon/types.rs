@@ -648,8 +648,8 @@ impl SchemaVersion {
     }
 }
 
-/// 当前 schema 版本（v3：base + archived + embedding 注记）。
-pub const CURRENT_SCHEMA_VERSION: SchemaVersion = SchemaVersion(4);
+/// 当前 schema 版本（v5：base + archived + embedding + bitemporal + fts_text）。
+pub const CURRENT_SCHEMA_VERSION: SchemaVersion = SchemaVersion(5);
 
 /// LanceDB SQL 类型名（lance 4.0 DataFusion 方言，已核实：
 /// `CAST(NULL AS int/bigint/string/boolean)`）。
@@ -794,7 +794,32 @@ pub static MIGRATION_V4_BITEMPORAL: &[ColumnSpec] = &[
     },
 ];
 
-/// 迁移链（v1=base 由 create_table 直接建满当前 schema；v2/v3/v4 为 additive 升级）。
+/// v5 迁移新增列：三表统一 nullable `fts_text`（utf8），供 CJK/ASCII FTS 检索（隔离 known_by/digest）。
+pub static MIGRATION_V5_FTS_TEXT: &[ColumnSpec] = &[
+    ColumnSpec {
+        table: CANON_TABLE_ENTITIES,
+        name: "fts_text",
+        lance_type: LanceType::Utf8,
+        default_expr: None,
+        description: "实体 CJK/ASCII 全文检索投影列（隔离 known_by/digest）",
+    },
+    ColumnSpec {
+        table: CANON_TABLE_EDGES,
+        name: "fts_text",
+        lance_type: LanceType::Utf8,
+        default_expr: None,
+        description: "事实边 CJK/ASCII 全文检索投影列（隔离 known_by/digest）",
+    },
+    ColumnSpec {
+        table: CANON_TABLE_EPISODES,
+        name: "fts_text",
+        lance_type: LanceType::Utf8,
+        default_expr: None,
+        description: "章节片段 CJK/ASCII 全文检索投影列（隔离 digest）",
+    },
+];
+
+/// 迁移链（v1=base 由 create_table 直接建满当前 schema；v2/v3/v4/v5 为 additive 升级）。
 pub static MIGRATIONS: &[Migration] = &[
     Migration {
         version: SchemaVersion(2),
@@ -810,6 +835,11 @@ pub static MIGRATIONS: &[Migration] = &[
         version: SchemaVersion(4),
         name: "add_bitemporal_txn_time",
         columns: MIGRATION_V4_BITEMPORAL,
+    },
+    Migration {
+        version: SchemaVersion(5),
+        name: "add_fts_text",
+        columns: MIGRATION_V5_FTS_TEXT,
     },
 ];
 
@@ -1218,10 +1248,19 @@ mod tests {
         let plan = plan_migration(SchemaVersion(1), CURRENT_SCHEMA_VERSION);
         assert_eq!(plan.from, SchemaVersion(1));
         assert_eq!(plan.to, CURRENT_SCHEMA_VERSION);
-        assert_eq!(plan.steps.len(), 3, "v2 + v3 + v4");
-        // v2: 3 archived; v3: 4 embedding; v4: 2 bitemporal → 9 additive columns
-        assert_eq!(plan.added_columns.len(), 9);
+        assert_eq!(plan.steps.len(), 4, "v2 + v3 + v4 + v5");
+        // v2: 3 archived; v3: 4 embedding; v4: 2 bitemporal; v5: 3 fts_text → 12 additive columns
+        assert_eq!(plan.added_columns.len(), 12);
         assert!(!plan.is_empty());
+    }
+
+    #[test]
+    fn canon_migration_v5_plan_includes_fts_text() {
+        let plan = plan_migration(SchemaVersion(4), SchemaVersion(5));
+        assert_eq!(plan.steps.len(), 1);
+        assert_eq!(plan.steps[0].version, SchemaVersion(5));
+        assert_eq!(plan.added_columns.len(), 3);
+        assert!(plan.added_columns.iter().all(|c| c.name == "fts_text" && c.lance_type == LanceType::Utf8));
     }
 
     #[test]

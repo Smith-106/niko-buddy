@@ -308,16 +308,16 @@ export function AntigravitySnapshotIngestDialog({
     [projectPath],
   )
 
-  // Keep selectedPath aligned with available formal chapters when candidates or defaultChapterPath change.
+  // Keep selectedPath aligned with available formal chapters when candidates, defaultChapterPath, or open change.
   useEffect(() => {
     if (candidates.length === 0) {
       setSelectedPath("")
       return
     }
     setSelectedPath((prev) =>
-      resolveInitialCandidatePath(candidates, null, defaultChapterPath, prev),
+      resolveInitialCandidatePath(candidates, null, defaultChapterPath, open ? prev : ""),
     )
-  }, [candidates, defaultChapterPath])
+  }, [candidates, defaultChapterPath, open])
 
   // Manage WCAG dialog focus lifecycle, optional message preset prefill/autoPreview (read-only),
   // and discard in-flight operations when closing.
@@ -345,7 +345,7 @@ export function AntigravitySnapshotIngestDialog({
         candidates,
         initialChapterNumber,
         defaultChapterPath,
-        selectedPathRef.current,
+        "",
       )
       if (resolvedPath !== selectedPathRef.current) {
         selectedPathRef.current = resolvedPath
@@ -460,12 +460,12 @@ export function AntigravitySnapshotIngestDialog({
       chapterNumber: selectedCandidate.chapterNumber,
       chapterPath: selectedCandidate.path,
       chapterTitle: selectedCandidate.title,
-      lang: i18n.language || "zh",
+      lang: i18n?.language || "zh",
     })
     suppressFocusRestoreRef.current = true
     onPrefillPrompt(prompt)
     onOpenChange(false)
-  }, [committing, i18n.language, onOpenChange, onPrefillPrompt, selectedCandidate])
+  }, [committing, i18n?.language, onOpenChange, onPrefillPrompt, selectedCandidate])
 
   // Step 2: Manual trigger delegating to the shared read-only validation runner.
   const handleValidate = useCallback(async () => {

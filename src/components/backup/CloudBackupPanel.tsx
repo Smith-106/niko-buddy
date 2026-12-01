@@ -110,9 +110,9 @@ const TARGET_OPTIONS: readonly { kind: SyncTargetKind; labelKey: string }[] = [
   { kind: "webdav", labelKey: "sync.target.webdav" },
 ]
 
-/** 时间展示：RFC3339 → 本地可读串；缺失 → null（界面走「尚未同步」）。 */
-function formatTimestamp(value: string | undefined): string | null {
-  if (value === undefined || value.length === 0) return null
+/** 时间展示：RFC3339 → 本地可读串；缺失（null/undefined/空串） → null（界面走「尚未同步」）。 */
+function formatTimestamp(value: string | null | undefined): string | null {
+  if (value == null || value.length === 0) return null
   const parsed = new Date(value)
   if (Number.isNaN(parsed.getTime())) return value
   return parsed.toLocaleString()
@@ -664,7 +664,11 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
       )}
 
       {/* G2a：上次 / 下次触发时间（调度器状态不可用时安静省略）。 */}
-      <div className="flex flex-wrap gap-4 text-xs text-muted-foreground" data-testid="cloud-backup-schedule">
+      <div
+        className="flex flex-wrap gap-4 text-xs text-muted-foreground"
+        data-testid="cloud-backup-schedule"
+        data-schedule-loaded={scheduleStatus !== null ? "true" : "false"}
+      >
         <span>
           {t("sync.schedule.last")}：
           {lastRunLabel ?? t("sync.schedule.never")}
@@ -673,7 +677,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
           {t("sync.schedule.next")}：
           {nextRunLabel ?? t("sync.schedule.notScheduled")}
         </span>
-        {scheduleStatus?.lastOutcome !== undefined && (
+        {scheduleStatus?.lastOutcome != null && (
           <span>{t("sync.schedule.lastOutcome", { outcome: scheduleStatus.lastOutcome })}</span>
         )}
       </div>
@@ -774,7 +778,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
                       {t("sync.batch.duration", { ms: batch.duration_ms })}
                     </span>
                     <span className="text-xs text-muted-foreground">
-                      {batch.base_rev === undefined
+                      {batch.base_rev == null
                         ? t("sync.batch.baseMissing")
                         : t("sync.batch.base", { rev: batch.base_rev })}
                     </span>
@@ -794,7 +798,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
                       {t("sync.batch.noBase")}
                     </p>
                   )}
-                  {batch.error !== undefined && (
+                  {batch.error != null && (
                     <p className="mt-1 text-xs text-destructive">{batch.error}</p>
                   )}
                   {expanded && (
@@ -816,10 +820,10 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
                               <span className="text-muted-foreground">
                                 {t("sync.batch.duration", { ms: item.duration_ms })}
                               </span>
-                              {item.error !== undefined && (
+                              {item.error != null && (
                                 <span className="text-destructive">{item.error}</span>
                               )}
-                              {item.decision !== undefined && (
+                              {item.decision != null && (
                                 <span className="text-muted-foreground">
                                   {t(`sync.resolve.${item.decision}`, { defaultValue: item.decision })}
                                 </span>
@@ -882,7 +886,7 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
       {status !== null && (
         <footer className="text-xs text-muted-foreground">
           {t("backup.cloud.journalEntries", { n: status.journalEntries })}
-          {status.lastDirection !== undefined && status.lastRevision !== undefined && (
+          {status.lastDirection != null && status.lastRevision != null && (
             <> · {t("backup.cloud.lastTransfer", { direction: status.lastDirection, revision: status.lastRevision })}</>
           )}
         </footer>

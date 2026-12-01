@@ -48,10 +48,12 @@ import {
   useAntigravityAcpStore,
 } from "@/stores/antigravity-acp-store"
 import { isTauri, pickDirectory } from "@/lib/platform"
-import { getFileName } from "@/lib/path-utils"
+import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
+import { getFileName, normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import {
   detectAntigravityMemoryMode,
+  invalidateChapterCache,
   listChapterDrafts,
   parseChapterOrdinal,
   readDraftChapterNumber,
@@ -70,6 +72,7 @@ import {
   installGlobalWriterPlugin,
   isAcpAuthRequiredError,
   isWriterPluginStatus,
+  loadAntigravityAcpSession,
   parseAcpConfigOptions,
   respondAntigravityAcpPermission,
   sendAntigravityAcpPrompt,
@@ -238,6 +241,8 @@ export function AntigravityAcpView() {
   const fileContent = useWikiStore((s) => s.fileContent)
   const dataVersion = useWikiStore((s) => s.dataVersion)
   const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
+  const setFileTree = useWikiStore((s) => s.setFileTree)
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const setActiveSettingsCategory = useWikiStore((s) => s.setActiveSettingsCategory)
   const llmConfig = useWikiStore((s) => s.llmConfig)
@@ -267,6 +272,8 @@ export function AntigravityAcpView() {
   const mcpProfile = useAntigravityAcpStore((s) => s.mcpProfile)
   const localMcpProfile = useAntigravityAcpStore((s) => s.localMcpProfile)
   const parentCodeRepoWarning = useAntigravityAcpStore((s) => s.parentCodeRepoWarning)
+  const resumableSessionId = useAntigravityAcpStore((s) => s.resumableSessionId)
+  const resumableCwd = useAntigravityAcpStore((s) => s.resumableCwd)
 
   const applyStatusSnapshot = useAntigravityAcpStore((s) => s.applyStatusSnapshot)
   const applySessionCreated = useAntigravityAcpStore((s) => s.applySessionCreated)
@@ -319,15 +326,27 @@ export function AntigravityAcpView() {
   } | null>(null)
 
   const mountedRef = useRef(true)
+  const projectPathRef = useRef(project?.path ?? "")
+  projectPathRef.current = project?.path ?? ""
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const transcriptRef = useRef<HTMLDivElement | null>(null)
   const isNearBottomRef = useRef(true)
   const promptInputRef = useRef<HTMLTextAreaElement | null>(null)
 
   useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  useEffect(() => {
     if (project?.path) {
       setWorkspacePath(project.path)
     }
+    setSnapshotIngestOpen(false)
+    setSnapshotIngestPreset(null)
+    setDraftDrawerOpen(false)
   }, [project?.path])
 
   const fetchMcpStatus = useCallback(async (): Promise<LocalMcpStatus | null> => {
@@ -396,7 +415,6 @@ export function AntigravityAcpView() {
   }, [applyStatusSnapshot, fetchMcpStatus, setError])
 
   useEffect(() => {
-    mountedRef.current = true
     void refreshState()
 
     if (isTauri()) {
@@ -424,7 +442,6 @@ export function AntigravityAcpView() {
     window.addEventListener("focus", handleWindowFocus)
 
     return () => {
-      mountedRef.current = false
       window.removeEventListener("focus", handleWindowFocus)
       if (copiedTimerRef.current !== null) {
         clearTimeout(copiedTimerRef.current)
@@ -757,6 +774,69 @@ export function AntigravityAcpView() {
     status?.activeSlot,
     t,
     transcript,
+    workspacePath,
+  ])
+
+  const handleResumeSession = useCallback(async () => {
+    if (prompting || busy) return
+    const targetSlot = activeSlot
+    const slotState = slots[targetSlot]
+    const targetSid = slotState.resumableSessionId
+    if (!targetSid) return
+    const cwd = slotState.resumableCwd || workspacePath.trim()
+    if (!cwd) {
+      setError(t("antigravityAcp.workspaceRequired"))
+      return
+    }
+    const slotArg = resolveSessionSlotArg(targetSlot, status?.activeSlot)
+    const attachMcp = slotState.resumableAttachLocalMcp || enableHttpMcp
+    const profileArg = resolveEffectiveSlotProfileArg(
+      targetSlot,
+      slotState.resumableMcpProfile ?? mcpProfile,
+    )
+    setBusy(true)
+    setError(null)
+    try {
+      const res = await loadAntigravityAcpSession(targetSid, cwd, attachMcp, profileArg, slotArg)
+      const [latestStatus, latestMcp] = await Promise.all([
+        getAntigravityAcpStatus().catch(() => null),
+        fetchMcpStatus(),
+      ])
+      if (mountedRef.current) {
+        if (latestStatus) {
+          applyStatusSnapshot(latestStatus)
+        }
+        if (latestMcp) {
+          setMcpStatus(latestMcp)
+        }
+      }
+      const sysMsg = t("antigravityAcp.sessionResumed", {
+        sessionId: res.sessionId.slice(0, 8),
+      })
+      applySessionCreated(res, sysMsg, targetSlot, { preserveTranscript: true })
+    } catch (e) {
+      const msg = toErrorMessage(e)
+      if (isAcpAuthRequiredError(msg)) {
+        setAuthRequired(true)
+      }
+      if (mountedRef.current) setError(msg)
+    } finally {
+      if (mountedRef.current) setBusy(false)
+    }
+  }, [
+    activeSlot,
+    applySessionCreated,
+    applyStatusSnapshot,
+    busy,
+    enableHttpMcp,
+    fetchMcpStatus,
+    mcpProfile,
+    prompting,
+    setAuthRequired,
+    setError,
+    slots,
+    status?.activeSlot,
+    t,
     workspacePath,
   ])
 
@@ -1263,6 +1343,26 @@ export function AntigravityAcpView() {
     }
   }, [])
 
+  const handleDraftAdopted = useCallback(
+    (formalChapterPath: string) => {
+      if (!mountedRef.current) return
+      setSelectedFile?.(normalizePath(formalChapterPath))
+      bumpDataVersion?.()
+      dismissDraftWriteBanner(activeSlot)
+      const currentRoot = normalizePath(projectPathRef.current).trim()
+      if (!currentRoot) return
+      invalidateChapterCache(currentRoot)
+      void refreshAdoptedProjectFileTree({
+        targetRoot: currentRoot,
+        getActiveProjectPath: () => projectPathRef.current,
+        isMounted: () => mountedRef.current,
+        setFileTree,
+        isDesktop: isTauri,
+      })
+    },
+    [activeSlot, bumpDataVersion, dismissDraftWriteBanner, setFileTree, setSelectedFile],
+  )
+
   const stopReasonIsHighlighted =
     lastStopReason === "max_tokens" ||
     lastStopReason === "refusal" ||
@@ -1302,8 +1402,22 @@ export function AntigravityAcpView() {
     : parentCodeRepoWarning?.trim() || writerPluginStatus?.parentCodeRepoWarning?.trim() || null
 
   const isReviewerSlot = activeSlot === "reviewer"
+  const isArchitectSlot = activeSlot === "architect"
+  const isProfileLockedSlot = isReviewerSlot || isArchitectSlot
+  const displayedMcpProfile: McpToolProfile = isReviewerSlot
+    ? "reviewer"
+    : isArchitectSlot
+      ? "architect"
+      : mcpProfile
+  const handleMcpProfileChange = useCallback(
+    (nextProfile: McpToolProfile) => {
+      if (isProfileLockedSlot) return
+      setMcpProfile(nextProfile)
+    },
+    [isProfileLockedSlot, setMcpProfile],
+  )
   const profileChangePending =
-    !isReviewerSlot &&
+    !isProfileLockedSlot &&
     connected &&
     Boolean(activeSessionId) &&
     Boolean(localMcpProfile) &&
@@ -1728,10 +1842,10 @@ export function AntigravityAcpView() {
           </label>
           <select
             id="acp-mcp-profile-select"
-            value={mcpProfile}
-            disabled={busy || prompting || isReviewerSlot}
-            aria-disabled={isReviewerSlot || undefined}
-            onChange={(e) => setMcpProfile(e.target.value as McpToolProfile)}
+            value={displayedMcpProfile}
+            disabled={busy || prompting || isProfileLockedSlot}
+            aria-disabled={isProfileLockedSlot || undefined}
+            onChange={(e) => handleMcpProfileChange(e.target.value as McpToolProfile)}
             data-testid="acp-mcp-profile-select"
             className="rounded border border-border bg-background px-2 py-0.5 text-xs disabled:opacity-60"
           >
@@ -1747,6 +1861,15 @@ export function AntigravityAcpView() {
               className="text-[11px] font-medium text-warning-foreground"
             >
               {t("antigravityAcp.slots.reviewerLockedHint")}
+            </span>
+          )}
+          {isArchitectSlot && (
+            <span
+              id="acp-architect-profile-locked-hint"
+              data-testid="acp-architect-profile-locked-hint"
+              className="text-[11px] font-medium text-warning-foreground"
+            >
+              {t("antigravityAcp.slots.architectLockedHint")}
             </span>
           )}
           {connected && activeSessionId && localMcpProfile && (
@@ -2167,10 +2290,11 @@ export function AntigravityAcpView() {
         )}
       </div>
 
-        <p className="text-[11px] text-muted-foreground" data-testid="acp-compliance-notice">
-          {t("antigravityAcp.complianceNotice")}
-        </p>
       </div>
+
+      <p className="px-1 text-[11px] text-muted-foreground" data-testid="acp-compliance-notice">
+        {t("antigravityAcp.complianceNotice")}
+      </p>
 
       {/* Multi-role ACP slot switcher & non-destructive Reviewer [RO] handoff bar */}
       <AntigravityAcpSlotBar
@@ -2244,6 +2368,49 @@ export function AntigravityAcpView() {
               </select>
             </label>
           ))}
+        </div>
+      )}
+
+      {!activeSessionId && resumableSessionId && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="acp-resume-session-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning/10 px-3 py-2 text-xs"
+        >
+          <div className="space-y-0.5">
+            <div className="font-medium">
+              {t("antigravityAcp.resumeBannerTitle", {
+                sessionId: resumableSessionId.slice(0, 8),
+              })}
+            </div>
+            <p className="text-[11px] text-muted-foreground">
+              {connected && status?.supportsLoadSession === false
+                ? t("antigravityAcp.resumeUnsupportedHint")
+                : t("antigravityAcp.resumeBannerHint")}
+            </p>
+          </div>
+          <Button
+            id="acp-resume-session-btn"
+            data-testid="acp-resume-session-btn"
+            type="button"
+            variant="secondary"
+            size="sm"
+            disabled={
+              busy ||
+              prompting ||
+              !(resumableCwd || workspacePath.trim()) ||
+              (connected && status?.supportsLoadSession === false)
+            }
+            onClick={() => void handleResumeSession()}
+          >
+            {busy ? (
+              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+            )}
+            {t("antigravityAcp.resumeSession")}
+          </Button>
         </div>
       )}
 
@@ -2625,6 +2792,9 @@ export function AntigravityAcpView() {
           onOpenMainControlDrafts={openMainControlDrafts}
           onOpenGateRerun={openMainControlGateRerun}
           onOpenMemory={openMemoryCenter}
+          onOpenExtractSettings={openNovelExtractSettings}
+          onOpenSnapshotIngest={openManualSnapshotIngest}
+          onAdopted={handleDraftAdopted}
         />
       </div>
 
@@ -2673,7 +2843,9 @@ export function AntigravityAcpView() {
           disabled={!activeSessionId || prompting}
           onSelectPrompt={handleSelectQuickActionPrompt}
           pendingDraftCount={pendingDraftCount}
-          activeProfile={localMcpProfile ?? mcpProfile}
+          activeProfile={
+            isProfileLockedSlot ? displayedMcpProfile : (localMcpProfile ?? displayedMcpProfile)
+          }
         />
 
         {selectedFile && fileContent && (
@@ -2748,6 +2920,7 @@ export function AntigravityAcpView() {
       </div>
 
       <AntigravitySnapshotIngestDialog
+        key={project?.path ?? ""}
         open={snapshotIngestOpen}
         onOpenChange={handleSnapshotIngestOpenChange}
         projectPath={project?.path ?? ""}

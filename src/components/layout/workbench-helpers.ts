@@ -51,7 +51,7 @@ export interface NextStepItem {
 
 /**
  * 下一步推荐：按有没有打开小说给出 2–3 个最可能的去处。
- * 不读章节进度；更细的「下一章该写什么」由批次四 outline-next-step 再接。
+ * 不读章节进度，只按项目是否打开返回通用导航入口。
  */
 export function nextStepRecommendations(hasProject: boolean): NextStepItem[] {
   if (!hasProject) {

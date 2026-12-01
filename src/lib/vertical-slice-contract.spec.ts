@@ -1,7 +1,7 @@
 /**
  * vertical-slice-contract.spec.ts — 核心纵切面 IPC 语义契约
  *
- * 覆盖 UI→IPC→Buddy→持久化→资产→监控→恢复 纵切面的 47 条命令。
+ * 覆盖 UI→IPC→Buddy→持久化→资产→监控→恢复 纵切面的 46 条命令。
  * 不平铺全部 105——按 risk-policy 只验纵切面+P0/P1。
  *
  * 契约断言：
@@ -48,7 +48,7 @@ const VERTICAL = [
   "read_file", "write_file", "write_file_atomic", "file_exists",
   "claude_cli_detect", "codex_cli_detect", "cursor_cli_detect", "antigravity_cli_detect",
   "claude_cli_spawn", "antigravity_acp_connect", "antigravity_acp_prompt",
-  "vault_put_secret", "vault_has_secret", "secret_get",
+  "vault_put_secret", "vault_has_secret",
   "app_lock_state", "app_lock_verify", "get_device_fingerprint_cmd",
   "canon_query", "canon_ingest_episode", "canon_export_project", "canon_restore_project",
   "canon_verify_export", "canon_auto_backup",
@@ -118,6 +118,7 @@ describe("纵切面 IPC 语义契约（vertical slice）", () => {
     const dangerous = all.filter((c) => /secret.*(list_all|dump|export_all)|vault.*dump/.test(c))
     expect(dangerous, `危险凭据导出命令: ${dangerous.join(",")}`).toEqual([])
     expect(secretCmds.length).toBeGreaterThan(0)
+    expect(rust.has("secret_get")).toBe(false)
   })
 
   it("门控确认命令存在 pending/resolve/classify 三件套（人机确认闭环）", () => {

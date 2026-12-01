@@ -127,14 +127,16 @@ export async function executeAgentTool(
   const permission = tool.permission ?? (tool.category === "write" ? "confirm" : "auto")
   // J09 F-J09-01: opts.forceExecute 跳过 confirm 预览门——用于用户批准后的真实执行。
   if (permission === "confirm" && !opts?.forceExecute) {
-    // 预览阶段不是真正执行，即使复用 execute 也不得对外交付终稿。
+    // 预览阶段绝不执行 tool.execute（防止未批准前产生磁盘/状态副作用），仅调用只读 generatePreview 或返回安全元数据摘要。
     acceptFinalContent = false
     try {
-      const previewFn = tool.generatePreview ?? tool.execute
-      const preview = await withToolTimeout(
-        previewFn(call.arguments, signal, executionContext),
-        tool.executeTimeoutMs,
-      )
+      const argsSummary = JSON.stringify(call.arguments ?? {}).slice(0, 240)
+      const preview = tool.generatePreview
+        ? await withToolTimeout(
+            tool.generatePreview(call.arguments, signal, executionContext),
+            tool.executeTimeoutMs,
+          )
+        : `即将执行需确认操作「${call.name}」（未提供预览生成器，尚未产生实际写入）。参数摘要：${argsSummary}`
       record.status = "approval_required"
       record.preview = preview
       record.result = preview

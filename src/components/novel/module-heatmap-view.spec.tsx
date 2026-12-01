@@ -6,6 +6,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import type { ModuleAtlas } from "@/lib/novel"
 
 const mocks = vi.hoisted(() => ({
   writeFile: vi.fn(async () => undefined),
@@ -15,9 +16,29 @@ const mocks = vi.hoisted(() => ({
   createDirectory: vi.fn(async () => undefined),
 }))
 
+const mockAtlas = vi.hoisted(() => ({
+  value: null as ModuleAtlas | null,
+}))
+
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return { ...actual, ...mocks }
+})
+
+vi.mock("@/lib/novel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel")>()
+  const currentAtlas = () => mockAtlas.value ?? actual.MODULE_ATLAS
+  const MODULE_ATLAS = new Proxy({} as ModuleAtlas, {
+    get: (_target, prop) => Reflect.get(currentAtlas(), prop),
+    has: (_target, prop) => Reflect.has(currentAtlas(), prop),
+    ownKeys: () => Reflect.ownKeys(currentAtlas()),
+    getOwnPropertyDescriptor: (_target, prop) => {
+      const desc = Reflect.getOwnPropertyDescriptor(currentAtlas(), prop)
+      return desc ? { ...desc, configurable: true } : undefined
+    },
+    getPrototypeOf: () => Reflect.getPrototypeOf(currentAtlas()),
+  })
+  return { ...actual, MODULE_ATLAS }
 })
 
 const { ModuleHeatmapView } = await import("./module-heatmap-view")
@@ -26,6 +47,7 @@ const { recordModuleHit, setModuleHeatSink, MODULE_ATLAS, moduleLabel, listUnwir
 const { useModuleHeatStore } = await import("@/stores/module-heat-store")
 
 beforeEach(() => {
+  mockAtlas.value = null
   setModuleHeatSink(null)
   useModuleHeatStore.getState().reset()
   useModuleHeatStore.setState({ installed: false })
@@ -35,7 +57,10 @@ beforeEach(() => {
   mocks.createDirectory.mockClear()
 })
 
-afterEach(() => cleanup())
+afterEach(() => {
+  cleanup()
+  mockAtlas.value = null
+})
 
 describe("ModuleHeatmapView", () => {
   it("渲染统计条与主链泳道", () => {
@@ -74,12 +99,12 @@ describe("ModuleHeatmapView", () => {
     expect(screen.getByTestId("heatmap-lane-agent")).toBeTruthy()
   })
 
-  it("未接线清单按体量给出前若干项", () => {
+  it("未接线清单在全量接线后显示空态", () => {
     render(<ModuleHeatmapView />)
     const panel = screen.getByTestId("heatmap-unwired")
-    const expected = listUnwiredModules(MODULE_ATLAS)[0]
-    expect(expected).toBeTruthy()
-    expect(panel.textContent).toContain(moduleLabel(expected.path))
+    expect(listUnwiredModules(MODULE_ATLAS)).toHaveLength(0)
+    expect(panel.textContent).toContain("全部模块都在用")
+    expect(panel.querySelector("ul")).toBeNull()
   })
 
   it("点击节点后下钻显示路径与接线信息", () => {
@@ -253,6 +278,21 @@ describe("ModuleHeatmapView", () => {
   })
 })
 
+const SYNTHETIC_UNWIRED_ATLAS: ModuleAtlas = {
+  schemaVersion: 1,
+  generator: "spec-synthetic",
+  stages: [
+    { id: "draft", label: "正文起草" },
+    { id: "analysis", label: "解析与工具" },
+  ],
+  stats: { modules: 3, reachable: 1, unwired: 2, orphan: 1, specOnly: 1 },
+  modules: [
+    { p: "src/synthetic/wired-entry.ts", s: 0, l: 40, r: true, o: false, x: false, i: [] },
+    { p: "src/synthetic/spec-only-helper.ts", s: 1, l: 136, r: false, o: false, x: true, i: [] },
+    { p: "src/synthetic/orphan-helper.ts", s: 1, l: 88, r: false, o: true, x: false, i: [] },
+  ],
+}
+
 describe("ModuleHeatmapView 分支覆盖补齐", () => {
   const heatStore = () => useModuleHeatStore.getState()
 
@@ -312,7 +352,7 @@ describe("ModuleHeatmapView 分支覆盖补齐", () => {
 
   it("支撑泳道命中走 nowStepSupport 分支", () => {
     heatStore().install()
-    recordModuleHit({ path: "src/lib/agent/activity-trace.ts", at: Date.now(), ok: true })
+    recordModuleHit({ path: "src/lib/agent/capability-trace-store.ts", at: Date.now(), ok: true })
     render(<ModuleHeatmapView />)
     expect(screen.getByTestId("heatmap-now")).toBeTruthy()
     fireEvent.click(screen.getByTestId("heatmap-toggle-support"))
@@ -328,20 +368,21 @@ describe("ModuleHeatmapView 分支覆盖补齐", () => {
     expect(screen.queryByTestId("heatmap-flushed")).toBeNull()
   })
 
-  it("下钻无入边模块：零引用回退/未接线标记/混合日志符号", () => {
+  it("下钻无入边模块（synthetic atlas）：零引用回退/未接线标记/混合日志符号", () => {
+    mockAtlas.value = SYNTHETIC_UNWIRED_ATLAS
     heatStore().install()
-    const target = "src/components/briefing/BriefingPanel.tsx"
+    const target = "src/synthetic/spec-only-helper.ts"
     recordModuleHit({ path: target, at: Date.now() - 1000, ok: true, ms: 3 })
     recordModuleHit({ path: target, at: Date.now(), ok: false, detail: "err-detail" })
     render(<ModuleHeatmapView />)
-    // BriefingPanel 在 ui 支撑泳道（默认折叠），先展开再下钻
+    // analysis 在支撑泳道（默认折叠），先展开再下钻
     fireEvent.click(screen.getByTestId("heatmap-toggle-support"))
     fireEvent.click(screen.getByTestId(`heatmap-node-${moduleLabel(target)}`))
     const drill = screen.getByTestId("heatmap-drill")
     expect(drill.textContent).toContain(target)
+    expect(drill.textContent).toContain("被 0 个模块引用")
     expect(drill.textContent).toContain("err-detail")
-    // 无入边 -> importsIn 回退 0；未接线（x 标记）-> data-unwired true
-    expect(drill.textContent).toContain("0")
+    expect(drill.textContent).toContain("没人用（只有测试引用或零引用）")
     expect(screen.getByTestId(`heatmap-node-${moduleLabel(target)}`).getAttribute("data-unwired")).toBe("true")
     const drillLog = screen.getByTestId("heatmap-drill-log")
     expect(drillLog.textContent).toContain("✓")
@@ -351,16 +392,38 @@ describe("ModuleHeatmapView 分支覆盖补齐", () => {
 })
 
 describe("ModuleHeatmapView 覆盖补齐：未接线清单下钻", () => {
-  it("点未接线清单项 → 下钻到该模块（与点节点同一路径）", () => {
+  it("点未接线清单项（synthetic atlas）→ 下钻到该模块（与点节点同一路径）", () => {
+    mockAtlas.value = SYNTHETIC_UNWIRED_ATLAS
     render(<ModuleHeatmapView />)
-    const first = listUnwiredModules(MODULE_ATLAS)[0]
+    const expected = listUnwiredModules(SYNTHETIC_UNWIRED_ATLAS)
     const panel = screen.getByTestId("heatmap-unwired")
-    const [firstRow] = within(panel).getAllByRole("button")
-    expect(firstRow).toBeTruthy()
-    fireEvent.click(firstRow)
-    const drill = screen.getByTestId("heatmap-drill").textContent ?? ""
-    expect(drill).toContain(first.path)
-    // 清单没收录的模块不可能出现在下钻里：确认选中的确实是清单第一行。
-    expect(within(panel).getAllByRole("button")[0].textContent).toContain(moduleLabel(first.path))
+    const buttons = within(panel).getAllByRole("button")
+    expect(buttons).toHaveLength(2)
+
+    // 依次验证 specOnly（x=true, o=false）与 orphan（x=false, o=true），覆盖 x || o 双侧分支
+    for (const [idx, reasonText] of [
+      [0, "只有测试在用"],
+      [1, "零引用"],
+    ] as const) {
+      fireEvent.click(buttons[idx])
+      expect(buttons[idx].textContent).toContain(moduleLabel(expected[idx].path))
+      expect(buttons[idx].textContent).toContain(reasonText)
+      const drill = screen.getByTestId("heatmap-drill").textContent ?? ""
+      expect(drill).toContain(expected[idx].path)
+      expect(drill).toContain("被 0 个模块引用")
+      expect(drill).toContain("没人用（只有测试引用或零引用）")
+    }
+  })
+
+  it("synthetic atlas 全量接线（0/0）→ 未接线清单显示「全部模块都在用」", () => {
+    mockAtlas.value = {
+      ...SYNTHETIC_UNWIRED_ATLAS,
+      stats: { modules: 1, reachable: 1, unwired: 0, orphan: 0, specOnly: 0 },
+      modules: [SYNTHETIC_UNWIRED_ATLAS.modules[0]],
+    }
+    render(<ModuleHeatmapView />)
+    const panel = screen.getByTestId("heatmap-unwired")
+    expect(panel.textContent).toContain("全部模块都在用")
+    expect(panel.querySelector("ul")).toBeNull()
   })
 })

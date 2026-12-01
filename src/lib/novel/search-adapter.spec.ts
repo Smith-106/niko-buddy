@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { EmbeddingConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, RerankConfig } from "@/stores/wiki-store"
 
 const mocks = vi.hoisted(() => ({
   searchWiki: vi.fn(),
@@ -15,6 +15,7 @@ const mocks = vi.hoisted(() => ({
   buildRetrievalGraph: vi.fn(),
   getRelatedNodes: vi.fn(),
   getFactsKnownBy: vi.fn(),
+  searchCanonHybrid: vi.fn(),
   visibleInfoFor: vi.fn(),
 }))
 
@@ -106,6 +107,7 @@ vi.mock("./canon-graph-client", async (importOriginal) => {
   return {
     ...actual,
       getFactsKnownBy: (...args: unknown[]) => mocks.getFactsKnownBy(...args),
+      searchCanonHybrid: (...args: unknown[]) => mocks.searchCanonHybrid(...args),
     
   }
 })
@@ -158,6 +160,7 @@ beforeEach(() => {
   })
   mocks.sanitizeEntitySlug.mockImplementation((raw: string) => raw.replace(/[/\\]/g, ""))
   mocks.loadSnapshot.mockResolvedValue(null)
+  mocks.searchCanonHybrid.mockResolvedValue([])
   mocks.listSnapshots.mockResolvedValue([])
   mocks.getFactsKnownBy.mockResolvedValue([])
   mocks.visibleInfoFor.mockResolvedValue("")
@@ -559,7 +562,10 @@ describe("novelMixedSearch", () => {
   })
 
   it("canon branch: returns matched line windows merged on shared path", async () => {
-    mocks.readFile.mockResolvedValueOnce("行1\n行2 关键词\n行3\n行4\n行5 关键词\n行6")
+    mocks.readFile.mockImplementation(async (path: string) => {
+      if (path === `${pp}/wiki/canon.md`) return "行1\n行2 关键词\n行3\n行4\n行5 关键词\n行6"
+      throw new Error("ENOENT")
+    })
     const results = await novelMixedSearch({ projectPath: pp, query: "关键词", includeCanon: true })
     const canon = results.filter((r) => r.type === "canon")
     // both matched windows share `${pp}/wiki/canon.md` → deduplicated into one entry
@@ -570,12 +576,143 @@ describe("novelMixedSearch", () => {
   })
 
   it("canon branch: returns empty when canon.md empty or missing", async () => {
-    mocks.readFile.mockResolvedValueOnce("   \n")
+    mocks.readFile.mockImplementation(async (path: string) => {
+      if (path === `${pp}/wiki/canon.md`) return "   \n"
+      throw new Error("ENOENT")
+    })
     const empty = await novelMixedSearch({ projectPath: pp, query: "q", includeCanon: true })
     expect(empty.some((r) => r.type === "canon")).toBe(false)
-    mocks.readFile.mockRejectedValueOnce(new Error("ENOENT"))
+    mocks.readFile.mockRejectedValue(new Error("ENOENT"))
     const missing = await novelMixedSearch({ projectPath: pp, query: "q", includeCanon: true })
     expect(missing.some((r) => r.type === "canon")).toBe(false)
+  })
+
+  it("canon branch: prefers searchCanonHybrid hits when available", async () => {
+    mocks.searchCanonHybrid.mockResolvedValue([
+      {
+        id: "ent-1",
+        kind: "entity",
+        entityType: "character",
+        title: "林澈",
+        snippet: "剑宗外门弟子，左臂旧伤未愈",
+        score: 0.92,
+      },
+      {
+        id: "edge-2",
+        kind: "edge",
+        entityType: "world_fact",
+        title: "青云观禁令",
+        snippet: "子夜后禁止外人踏入后山",
+        score: 0.81,
+      },
+    ])
+    const results = await novelMixedSearch({
+      projectPath: pp,
+      query: "林澈",
+      includeKeyword: false,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: true,
+    })
+    expect(mocks.searchCanonHybrid).toHaveBeenCalledWith(pp, "林澈", { limit: 8 })
+    expect(mocks.readFile).not.toHaveBeenCalledWith(`${pp}/wiki/canon.md`)
+    const canon = results.filter((r) => r.type === "canon")
+    expect(canon).toHaveLength(2)
+    expect(canon[0]!.title).toBe("林澈")
+    expect(canon[0]!.snippet).toContain("剑宗外门弟子")
+    expect(canon[0]!.path).not.toBe(canon[1]!.path)
+  })
+
+  it("canon branch: searchCanonHybrid hits survive authoritativeOnly: true", async () => {
+    mocks.searchCanonHybrid.mockResolvedValue([
+      {
+        id: "fact-9",
+        kind: "edge",
+        entityType: "world_fact",
+        title: "灵脉规则",
+        snippet: "每十年枯竭一次",
+        score: 0.88,
+      },
+    ])
+    const results = await novelMixedSearch({
+      projectPath: pp,
+      query: "灵脉",
+      includeKeyword: false,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: true,
+      authoritativeOnly: true,
+    })
+    const canon = results.filter((r) => r.type === "canon")
+    expect(canon).toHaveLength(1)
+    expect(canon[0]!.title).toBe("灵脉规则")
+  })
+
+  it("canon branch: falls back to wiki/canon.md when searchCanonHybrid throws", async () => {
+    mocks.searchCanonHybrid.mockRejectedValue(new Error("canon ipc unavailable"))
+    mocks.readFile.mockImplementation(async (path: string) => {
+      if (path === `${pp}/wiki/canon.md`) return "铁律：不得御剑飞入内城"
+      throw new Error("ENOENT")
+    })
+    const results = await novelMixedSearch({
+      projectPath: pp,
+      query: "内城",
+      includeKeyword: false,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: true,
+    })
+    const canon = results.filter((r) => r.type === "canon")
+    expect(canon).toHaveLength(1)
+    expect(canon[0]!.path).toBe(`${pp}/wiki/canon.md`)
+    expect(canon[0]!.snippet).toContain("不得御剑飞入内城")
+  })
+
+  it("canon branch: handles non-array partial mock fallback and missing snippet safely", async () => {
+    mocks.searchCanonHybrid.mockResolvedValueOnce(undefined as any)
+    mocks.readFile.mockImplementation(async (path: string) => {
+      if (path === `${pp}/wiki/canon.md`) return "铁律：partial mock 回退到正史文档"
+      throw new Error("ENOENT")
+    })
+    const fallbackResults = await novelMixedSearch({
+      projectPath: pp,
+      query: "铁律",
+      includeKeyword: false,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: true,
+    })
+    const fallbackCanon = fallbackResults.filter((r) => r.type === "canon")
+    expect(fallbackCanon).toHaveLength(1)
+    expect(fallbackCanon[0]!.path).toBe(`${pp}/wiki/canon.md`)
+    expect(fallbackCanon[0]!.snippet).toContain("partial mock 回退")
+
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      {
+        id: "partial-1",
+        kind: "edge",
+        entityType: "world_fact",
+        title: "无摘要命中",
+        score: 0.77,
+      } as any,
+    ])
+    const partialResults = await novelMixedSearch({
+      projectPath: pp,
+      query: "无摘要",
+      includeKeyword: false,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: true,
+    })
+    const partialCanon = partialResults.filter((r) => r.type === "canon")
+    expect(partialCanon).toHaveLength(1)
+    expect(partialCanon[0]!.title).toBe("无摘要命中")
+    expect(partialCanon[0]!.snippet).toBe("")
   })
 
   it("deduplicates same-path results across sources with RRF fusion", async () => {
@@ -1079,7 +1216,10 @@ describe("searchPlot", () => {
 
   it("propagates explicit options including includeCanon true", async () => {
     mocks.searchWiki.mockResolvedValue([keywordItem()])
-    mocks.readFile.mockResolvedValueOnce("canon 内容")
+    mocks.readFile.mockImplementation(async (path: string) => {
+      if (path === `${pp}/wiki/canon.md`) return "canon 内容"
+      throw new Error("ENOENT")
+    })
     const results = await searchPlot(pp, "剑", {
       topK: 3,
       includeKeyword: true,
@@ -1842,5 +1982,356 @@ describe("K-4 冗余 Embedding 消除与 retrieveDualTrack 全选项透传", () 
     expect(results[0]!.title).toBe("第2章")
     expect(mocks.loadSnapshot).toHaveBeenCalledTimes(1)
     expect(mocks.loadSnapshot).toHaveBeenCalledWith(pp, 2)
+  })
+
+  it("W2-2: 存在持久 fts-index.json 且命中时优先消费 loadFtsIndex + searchFtsIndex（跳过 searchWiki 全量扫描）", async () => {
+    const { buildFtsIndex } = await import("./fts-index")
+    const entityPath = `${pp}/wiki/entities/玄铁剑.md`
+    const idx = buildFtsIndex([
+      { id: "玄铁剑", title: "玄铁剑", text: "玄铁剑乃百年前剑圣遗物", path: entityPath },
+    ], { now: "2026-11-30T00:00:00Z" })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === `${pp}/.niko-buddy/fts-index.json`) return JSON.stringify(idx)
+      if (p === entityPath) return "# 玄铁剑\n玄铁剑乃百年前剑圣遗物。"
+      throw new Error(`ENOENT ${p}`)
+    })
+    mocks.searchWiki.mockClear()
+
+    const results = await novelMixedSearch({
+      projectPath: pp,
+      query: "玄铁剑",
+      topK: 5,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: false,
+    })
+
+    expect(mocks.searchWiki).not.toHaveBeenCalled()
+    expect(results).toHaveLength(1)
+    expect(results[0]).toMatchObject({
+      type: "keyword",
+      path: entityPath,
+      title: "玄铁剑",
+    })
+    expect(results[0]!.snippet).toContain("玄铁剑乃百年前剑圣遗物")
+  })
+
+  it("W2-2: novelMixedSearch 与 retrieveDualTrack 将 offlineMode / rerankConfig / llmConfig 透传给 rerankCandidates", async () => {
+    mocks.searchWiki.mockResolvedValue([keywordItem()])
+    const customRerank: RerankConfig = {
+      enabled: false,
+      provider: "custom",
+      apiKey: "",
+      model: "",
+      ollamaUrl: "",
+      customEndpoint: "",
+      useMainLlm: false,
+      maxCandidates: 10,
+    }
+    const customLlm: LlmConfig = {
+      provider: "openai",
+      apiKey: "k",
+      model: "m-test",
+      ollamaUrl: "",
+      customEndpoint: "",
+      maxContextSize: 128000,
+    }
+    await novelMixedSearch({
+      projectPath: pp,
+      query: "玄铁剑",
+      topK: 4,
+      offlineMode: true,
+      rerankConfig: customRerank,
+      llmConfig: customLlm,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      includeCanon: false,
+    })
+    expect(mocks.rerankCandidates).toHaveBeenCalledWith(
+      "玄铁剑",
+      expect.any(Array),
+      expect.objectContaining({
+        topK: 4,
+        offlineMode: true,
+        rerankConfig: customRerank,
+        llmConfig: customLlm,
+      }),
+    )
+
+    mocks.rerankCandidates.mockClear()
+    await retrieveDualTrack({
+      projectPath: pp,
+      query: "玄铁剑",
+      topK: 6,
+      offlineMode: true,
+      rerankConfig: customRerank,
+      llmConfig: customLlm,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+    })
+    expect(mocks.rerankCandidates).toHaveBeenCalledWith(
+      "玄铁剑",
+      expect.any(Array),
+      expect.objectContaining({
+        topK: 6,
+        offlineMode: true,
+        rerankConfig: customRerank,
+        llmConfig: customLlm,
+      }),
+    )
+  })
+
+  it("retrieveDualTrack 锁死 includeCanon: false，即使误传 includeCanon: true 也不触发 searchCanonHybrid", async () => {
+    mocks.getFactsKnownBy.mockResolvedValue([
+      { id: "f1", sourceId: "林澈", predicate: "持有", targetId: "断剑" },
+    ])
+    mocks.searchWiki.mockResolvedValue([keywordItem({ path: `${pp}/wiki/entities/剑.md` })])
+    const res = await retrieveDualTrack({
+      projectPath: pp,
+      query: "断剑",
+      povCharacter: "林澈",
+      chapterNumber: 3,
+      includeKeyword: true,
+      includeVector: false,
+      includeGraph: false,
+      includeRecentChapters: false,
+      // 显式尝试绕过测试，仍应被 retrieveDualTrack 锁死为 false
+      includeCanon: true,
+    } as never)
+    expect(mocks.searchCanonHybrid).not.toHaveBeenCalled()
+    expect(res.hardInject.some((h) => h.source === "canon")).toBe(true)
+    expect(res.ranked.some((r) => r.type === "canon")).toBe(false)
+  })
+})
+
+describe("W4-13-5: chunk-annotation 标注回注检索微调 (novelMixedSearch)", () => {
+  it("无标注库或空标注库时字节级保序不变", async () => {
+    mocks.searchWiki.mockResolvedValue([
+      keywordItem({ path: `${pp}/wiki/entities/甲.md`, title: "甲", snippet: "剑 剑 甲设定" }),
+      keywordItem({ path: `${pp}/wiki/entities/乙.md`, title: "乙", snippet: "剑 乙设定" }),
+    ])
+    const baseline = await novelMixedSearch({ projectPath: pp, query: "剑" })
+
+    const { createEmptyChunkAnnotationStore, chunkAnnotationsPath } = await import("./chunk-annotation")
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === chunkAnnotationsPath(pp)) return JSON.stringify(createEmptyChunkAnnotationStore())
+      throw new Error("ENOENT")
+    })
+    const withEmptyStore = await novelMixedSearch({ projectPath: pp, query: "剑" })
+    expect(JSON.stringify(withEmptyStore)).toBe(JSON.stringify(baseline))
+  })
+
+  it("标注文件损坏 JSON 时 fail-open 降级并保序返回", async () => {
+    mocks.searchWiki.mockResolvedValue([
+      keywordItem({ path: `${pp}/wiki/entities/甲.md`, title: "甲", snippet: "剑 甲设定" }),
+      keywordItem({ path: `${pp}/wiki/entities/乙.md`, title: "乙", snippet: "乙设定" }),
+    ])
+    const baseline = await novelMixedSearch({ projectPath: pp, query: "剑" })
+
+    const { chunkAnnotationsPath } = await import("./chunk-annotation")
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === chunkAnnotationsPath(pp)) return "{ invalid json"
+      throw new Error("ENOENT")
+    })
+    const degraded = await novelMixedSearch({ projectPath: pp, query: "剑" })
+    expect(JSON.stringify(degraded)).toBe(JSON.stringify(baseline))
+  })
+
+  it("loadChunkAnnotations 意外抛错时 fail-open 记录 warn 并返回原排序结果", async () => {
+    mocks.searchWiki.mockResolvedValue([
+      keywordItem({ path: `${pp}/wiki/entities/甲.md`, title: "甲", snippet: "剑 甲设定" }),
+    ])
+    const annMod = await import("./chunk-annotation")
+    const spy = vi.spyOn(annMod, "loadChunkAnnotations").mockRejectedValueOnce(new Error("ipc timeout"))
+    try {
+      const results = await novelMixedSearch({ projectPath: pp, query: "剑" })
+      expect(results).toHaveLength(1)
+      expect(results[0]!.path).toBe(`${pp}/wiki/entities/甲.md`)
+      expect(results[0]!.relevance).toBeCloseTo(1 / 61, 5)
+      expect(mocks.logger.warn).toHaveBeenCalledWith(
+        "Novel Search",
+        expect.stringContaining("Failed to load chunk annotations"),
+        { error: "ipc timeout" },
+      )
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it("正标注加分使靠后候选反超前排并可进入 topK 窗口", async () => {
+    const { chunkFingerprint } = await import("@/lib/chunk-fingerprint")
+    const { annotateChunk, chunkAnnotationsPath, createEmptyChunkAnnotationStore } = await import("./chunk-annotation")
+    mocks.searchWiki.mockResolvedValue([
+      keywordItem({ path: `${pp}/wiki/entities/甲.md`, title: "甲", snippet: "轩辕剑 轩辕剑 甲内容" }),
+      keywordItem({ path: `${pp}/wiki/entities/乙.md`, title: "乙", snippet: "轩辕剑 乙内容" }),
+    ])
+    mocks.buildRetrievalGraph.mockResolvedValue({
+      nodes: new Map([
+        ["n1", { id: "n1", title: "轩辕剑", type: "item", path: `${pp}/wiki/entities/轩辕剑.md`, sources: [], outLinks: new Set(), inLinks: new Set(), relationEdges: [] }],
+      ]),
+      dataVersion: 1,
+    })
+    mocks.getRelatedNodes.mockReturnValue([
+      { node: { id: "n2", title: "丙", path: `${pp}/wiki/entities/丙.md` }, relevance: 0.8 },
+    ])
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === `${pp}/wiki/entities/丙.md`) return "丙图谱片段"
+      throw new Error("ENOENT")
+    })
+
+    const baseline = await novelMixedSearch({ projectPath: pp, query: "轩辕剑", topK: 2, includeGraph: true })
+    expect(baseline.map((r) => r.title)).toEqual(["甲", "乙"])
+
+    const store = annotateChunk(createEmptyChunkAnnotationStore(), {
+      chunkId: chunkFingerprint("丙图谱片段"),
+      polarity: "positive",
+      chapter: 1,
+      weight: 1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+    })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === `${pp}/wiki/entities/丙.md`) return "丙图谱片段"
+      if (p === chunkAnnotationsPath(pp)) return JSON.stringify(store)
+      throw new Error("ENOENT")
+    })
+
+    const boosted = await novelMixedSearch({ projectPath: pp, query: "轩辕剑", topK: 2, includeGraph: true })
+    expect(boosted.map((r) => r.title)).toEqual(["丙", "甲"])
+    expect(boosted[0]!.relevance).toBeGreaterThan(0.95 / 61)
+    expect(boosted[1]!.relevance).toBeCloseTo(1 / 61, 5)
+  })
+
+  it("负标注减分使首位候选降权跌落", async () => {
+    const { chunkFingerprint } = await import("@/lib/chunk-fingerprint")
+    const { annotateChunk, chunkAnnotationsPath, createEmptyChunkAnnotationStore } = await import("./chunk-annotation")
+    mocks.searchWiki.mockResolvedValue([
+      keywordItem({ path: `${pp}/wiki/entities/甲.md`, title: "甲", snippet: "剑 剑 甲内容" }),
+      keywordItem({ path: `${pp}/wiki/entities/乙.md`, title: "乙", snippet: "剑 乙内容" }),
+    ])
+    const store = annotateChunk(createEmptyChunkAnnotationStore(), {
+      chunkId: chunkFingerprint("剑 剑 甲内容"),
+      polarity: "negative",
+      chapter: 1,
+      weight: -1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+    })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === chunkAnnotationsPath(pp)) return JSON.stringify(store)
+      throw new Error("ENOENT")
+    })
+
+    const penalized = await novelMixedSearch({ projectPath: pp, query: "剑" })
+    expect(penalized.map((r) => r.title)).toEqual(["乙", "甲"])
+    expect(penalized[0]!.relevance).toBeCloseTo(1 / 62, 5)
+    expect(penalized[1]!.relevance).toBeLessThan(1 / 61)
+  })
+
+  it("空 snippet 回退 path 计算指纹，且无关/正负抵消标注时保序不变", async () => {
+    const { chunkFingerprint } = await import("@/lib/chunk-fingerprint")
+    const { annotateChunk, chunkAnnotationsPath, createEmptyChunkAnnotationStore } = await import("./chunk-annotation")
+    const pathA = `${pp}/wiki/entities/无片段甲.md`
+    const pathB = `${pp}/wiki/entities/有片段乙.md`
+    mocks.searchWiki.mockResolvedValue([
+      { path: pathB, title: "乙", snippet: "剑 乙内容", score: 1.0 },
+      { path: pathA, title: "甲", snippet: "   ", score: 0.9 },
+    ])
+
+    // 1) 无关标注 + 正负抵消 → boost=0 → !hasBoost 分支保序不变
+    let neutralStore = annotateChunk(createEmptyChunkAnnotationStore(), {
+      chunkId: chunkFingerprint("不存在的内容"),
+      polarity: "positive",
+      chapter: 1,
+      weight: 1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+    })
+    neutralStore = annotateChunk(neutralStore, {
+      chunkId: chunkFingerprint("剑 乙内容"),
+      polarity: "positive",
+      chapter: 1,
+      weight: 1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+    })
+    neutralStore = annotateChunk(neutralStore, {
+      chunkId: chunkFingerprint("剑 乙内容"),
+      polarity: "negative",
+      chapter: 2,
+      weight: -1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+    })
+    const baseline = await novelMixedSearch({ projectPath: pp, query: "剑" })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === chunkAnnotationsPath(pp)) return JSON.stringify(neutralStore)
+      throw new Error("ENOENT")
+    })
+    const unchanged = await novelMixedSearch({ projectPath: pp, query: "剑" })
+    expect(JSON.stringify(unchanged)).toBe(JSON.stringify(baseline))
+
+    // 2) 空 snippet 按 path 命中正标注 → 越位至第一
+    const pathStore = annotateChunk(createEmptyChunkAnnotationStore(), {
+      chunkId: chunkFingerprint(pathA),
+      polarity: "positive",
+      chapter: 1,
+      weight: 1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+    })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === chunkAnnotationsPath(pp)) return JSON.stringify(pathStore)
+      throw new Error("ENOENT")
+    })
+    const boostedByPath = await novelMixedSearch({ projectPath: pp, query: "剑" })
+    expect(boostedByPath.map((r) => r.path)).toEqual([pathA, pathB])
+  })
+
+  it("同分未标注条目在有标注重排时保持原始相对序，且空检索集不读标注库", async () => {
+    const { chunkFingerprint } = await import("@/lib/chunk-fingerprint")
+    const { annotateChunk, chunkAnnotationsPath, createEmptyChunkAnnotationStore } = await import("./chunk-annotation")
+
+    // 空检索集分支（items.length === 0）不读标注文件
+    const emptyRes = await novelMixedSearch({ projectPath: pp, query: "剑", includeKeyword: false })
+    expect(emptyRes).toEqual([])
+    expect(mocks.readFile).not.toHaveBeenCalledWith(chunkAnnotationsPath(pp))
+
+    // 同 RRF 分的 keyword(1/61) 与 vector(1/61) 并存 + graph(0.95/61) 获正标注 → graph 跃居第一，keyword/vector 保持原序
+    mocks.searchWiki.mockResolvedValue([
+      keywordItem({ path: `${pp}/wiki/entities/剑.md`, title: "剑", snippet: "剑设定", score: 0.9 }),
+    ])
+    mocks.useWikiStoreGetState.mockReturnValue({
+      embeddingConfig: { enabled: true, model: "bge" } as EmbeddingConfig,
+    })
+    mocks.searchByEmbedding.mockResolvedValue([{ id: "刀", score: 0.9 }])
+    mocks.buildRetrievalGraph.mockResolvedValue({
+      nodes: new Map([
+        ["n1", { id: "n1", title: "白砚", type: "character", path: `${pp}/wiki/entities/白砚.md`, sources: [], outLinks: new Set(), inLinks: new Set(), relationEdges: [] }],
+      ]),
+      dataVersion: 1,
+    })
+    mocks.getRelatedNodes.mockReturnValue([
+      { node: { id: "n2", title: "苏未晞", path: `${pp}/wiki/entities/苏未晞.md` }, relevance: 0.8 },
+    ])
+    const store = annotateChunk(createEmptyChunkAnnotationStore(), {
+      chunkId: chunkFingerprint("# 苏未晞 苏未晞正文"),
+      polarity: "positive",
+      chapter: 1,
+      weight: 1,
+      createdAt: "2026-12-01T00:00:00.000Z",
+    })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === `${pp}/wiki/entities/刀.md`) return "# 刀\n刀正文"
+      if (p === `${pp}/wiki/entities/苏未晞.md`) return "# 苏未晞\n苏未晞正文"
+      if (p === chunkAnnotationsPath(pp)) return JSON.stringify(store)
+      throw new Error("ENOENT")
+    })
+
+    const results = await novelMixedSearch({
+      projectPath: pp,
+      query: "白砚",
+      includeKeyword: true,
+      includeVector: true,
+      includeGraph: true,
+    })
+    expect(results.map((r) => r.type)).toEqual(["graph", "keyword", "vector"])
   })
 })

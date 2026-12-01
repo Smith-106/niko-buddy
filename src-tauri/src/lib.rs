@@ -3,7 +3,7 @@ pub mod agent_gate_policy;
 pub mod app_lock;
 pub mod batch_replace;
 mod canon;
-mod commands;
+pub mod commands;
 pub mod credential_vault;
 pub mod mcp_remote;
 // 对外 MCP 控制面（方案 d23eb1df）：仅回环监听、bearer token、P0 零写入。
@@ -167,6 +167,7 @@ pub fn run() {
             app.manage(CanonCommandState::default());
             app.manage(commands::claude_cli::ClaudeCliState::default());
             app.manage(commands::antigravity_acp::AntigravityAcpState::default());
+            app.manage(commands::antigravity_subagent::AntigravitySubagentState::default());
             app.manage(commands::codex_cli::CodexCliState::default());
             app.manage(commands::mcp_stdio::McpStdioState::default());
             app.manage(commands::cursor_cli::CursorProxyState::default());
@@ -179,6 +180,35 @@ pub fn run() {
             app.manage(mcp_server::McpServerHandle::default());
             // MCP 控制面的 Rust⇄WebView 状态桥（待决请求表）。
             app.manage(mcp_server::state_bridge::StateBridgeState::new());
+            // 受信任工作区根目录白名单存储（Stage 1 Lifecycle）：持久化至 app_data_dir/trusted-workspaces.json。
+            let trusted_workspaces = match app.path().app_data_dir() {
+                Ok(dir) => {
+                    let store_path = dir.join("trusted-workspaces.json");
+                    match mcp_server::trusted_workspaces::TrustedWorkspacesStore::load_or_new_with_protected_dirs(
+                        store_path,
+                        vec![dir.clone()],
+                    ) {
+                        Ok(store) => std::sync::Arc::new(store),
+                        Err(e) => {
+                            log::error!(
+                                "[trusted-workspaces] failed to initialize store (falling back to in-memory with protected app_data_dir): {e}"
+                            );
+                            std::sync::Arc::new(
+                                mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory_with_protected_dirs(
+                                    vec![dir],
+                                ),
+                            )
+                        }
+                    }
+                }
+                Err(e) => {
+                    log::warn!("[trusted-workspaces] could not resolve app_data_dir: {e}");
+                    std::sync::Arc::new(
+                        mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory(),
+                    )
+                }
+            };
+            app.manage(trusted_workspaces);
             // P1-IMP-10：启动向量对账在后台执行，绝不阻塞窗口创建（tokio::spawn
             // 同一运行时；setup 完成后即返回）。setup 阶段 Rust 侧没有任何项目
             // 清单 —— 项目路径与 expected chunk 清单均由前端驱动 —— 因此后台
@@ -216,12 +246,16 @@ pub fn run() {
             mcp_server::mcp_server_start,
             mcp_server::mcp_server_stop,
             mcp_server::mcp_server_status,
-            mcp_server::mcp_server_token,
+            mcp_server::mcp_server_token_status,
+            mcp_server::mcp_server_write_antigravity_config,
             mcp_server::mcp_session_grant_full,
             mcp_server::mcp_session_revoke_full,
             mcp_server::mcp_session_grant_auto,
             mcp_server::mcp_session_revoke_auto,
             mcp_server::mcp_server_rotate_token,
+            mcp_server::trusted_workspace_roots_get,
+            mcp_server::trusted_workspace_roots_add,
+            mcp_server::trusted_workspace_roots_remove,
             mcp_server::state_bridge::mcp_state_respond,
             batch_replace::api::batch_replace_preview,
             pdf_export::api::export_pdf,
@@ -256,7 +290,6 @@ pub fn run() {
             commands::fs::get_executable_dir,
             commands::fs::get_resource_dir,
             commands::secret_store::secret_put,
-            commands::secret_store::secret_get,
             commands::secret_store::secret_delete,
             commands::secret_store::secret_available,
             commands::skill_bundle::skill_bundle_export,
@@ -290,14 +323,18 @@ pub fn run() {
             commands::vectorstore::vector_legacy_row_count,
             commands::vectorstore::vector_drop_legacy,
             commands::vectorstore::vector_run_startup_reconcile,
+            commands::vectorstore::vector_reconcile_pages,
             commands::vectorstore::vector_trigger_idle_compaction,
             commands::claude_cli::claude_cli_detect,
             commands::antigravity_cli::antigravity_cli_detect,
+            commands::antigravity_subagent::antigravity_subagent_run,
+            commands::antigravity_subagent::antigravity_subagent_cancel,
             commands::antigravity_acp::antigravity_acp_status,
             commands::antigravity_acp::antigravity_acp_connect,
             commands::antigravity_acp::antigravity_acp_disconnect,
             commands::antigravity_acp::antigravity_acp_authenticate,
             commands::antigravity_acp::antigravity_acp_new_session,
+            commands::antigravity_acp::antigravity_acp_load_session,
             commands::antigravity_acp::antigravity_acp_prompt,
             commands::antigravity_acp::antigravity_acp_cancel,
             commands::antigravity_acp::antigravity_acp_set_config_option,
@@ -356,6 +393,8 @@ pub fn run() {
             canon::commands::canon_save_divergence_trace,
             canon::commands::canon_load_divergence_trace,
             canon::commands::canon_search,
+            canon::commands::canon_upsert_entities,
+            commands::web_fetch::safe_fetch_web_page,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

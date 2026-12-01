@@ -35,6 +35,8 @@ const mocks = vi.hoisted(() => ({
   blockDeepChapterSession: vi.fn(),
   pauseDeepChapterSession: vi.fn(),
   createNovelSessionId: vi.fn(),
+  loadWorkflowConfig: vi.fn(async () => null),
+  resolveEffectiveWorkflowNovelConfig: vi.fn((cfg: NovelConfig) => cfg),
   // @/lib/chat/resume
   appendContinueUnfinishedDeepChapterContext: vi.fn(),
   buildInterruptedResumeContextPayload: vi.fn(),
@@ -95,6 +97,15 @@ vi.mock("@/lib/novel", () => ({
   blockDeepChapterSession: mocks.blockDeepChapterSession,
   pauseDeepChapterSession: mocks.pauseDeepChapterSession,
   createNovelSessionId: mocks.createNovelSessionId,
+  loadWorkflowConfig: mocks.loadWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig: mocks.resolveEffectiveWorkflowNovelConfig,
+  DISMANTLING_DIRECTIVE_MAX_CHARS: 2400,
+  buildEnabledDismantlingDirective: vi.fn(() => ""),
+  loadDismantlingLibrary: vi.fn(async () => ({
+    version: 1,
+    projects: [],
+    selectedProjectId: null,
+  })),
 }))
 
 vi.mock("@/lib/chat/resume", () => ({
@@ -253,6 +264,8 @@ function enableDeepResume(originalRequest: string): void {
   mocks.buildStageJournalRuntime.mockReturnValue(null)
   mocks.resolveResidualCampaignFields.mockReturnValue(null)
   mocks.resolveNovelModel.mockReturnValue(LLM_CONFIG)
+  mocks.loadWorkflowConfig.mockResolvedValue(null)
+  mocks.resolveEffectiveWorkflowNovelConfig.mockImplementation((cfg: NovelConfig) => cfg)
   mockDeepSessionState()
 }
 
@@ -362,6 +375,47 @@ describe("runContinueUnfinished", () => {
     expect(decodeURIComponent(h.finalizeStream.mock.calls[0]![0] as string)).toContain('"draftStatus":"pending"')
   })
 
+  it("W2-2: 深度续写 manualReviewRequired 与 partial 分支均透传 llmCacheTelemetry", async () => {
+    const llmCacheTelemetry = {
+      requests: 2,
+      hits: 1,
+      misses: 1,
+      hitRatePct: 50,
+      inputTokens: 600,
+      cachedInputTokens: 300,
+      savedTokens: 300,
+      savedInputPct: 50,
+      totalRequests: 2,
+      outputTokens: 120,
+      cacheWriteTokens: 0,
+      totalTokens: 720,
+      byProvider: {},
+      recordedAt: "2026-11-30T00:00:00.000Z",
+    }
+    enableDeepResume("原始章节需求")
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(
+      deepGenResult({ manualReviewRequired: true, retryCount: 2, llmCacheTelemetry }),
+    )
+    const h1 = makeHarness({ project: PROJECT })
+    await runContinueUnfinished(h1.ctx)
+    expect(mocks.blockDeepChapterSession).toHaveBeenCalledWith(
+      expect.objectContaining({ llmCacheTelemetry }),
+    )
+
+    enableDeepResume("原始章节需求")
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce({
+      partial: true,
+      manualReviewRequired: false,
+      finalContent: "半章正文",
+      llmCacheTelemetry,
+    })
+    const h2 = makeHarness({ project: PROJECT })
+    await runContinueUnfinished(h2.ctx)
+    expect(mocks.pauseDeepChapterSession).toHaveBeenCalledWith(
+      expect.objectContaining({ llmCacheTelemetry }),
+    )
+  })
+
   it("无项目回退：addMessage(user, 继续未完成) → streamChat → finalizeStream 收尾", async () => {
     mocks.buildInterruptedResumeContextPayload.mockReturnValue(null)
     mocks.extractContinueUnfinishedDeepChapterContext.mockReturnValue(null)
@@ -452,6 +506,13 @@ describe("续写：旁路依赖降级", () => {
     const h = makeHarness({ project: PROJECT })
     await runContinueUnfinished(h.ctx)
     expect(h.startStreaming).toHaveBeenCalledWith("conv-1")
+    const calls = mocks.runDeepChapterGeneration.mock.calls
+    const calledInput = calls[calls.length - 1]?.[0] as {
+      dismantlingStructureDirective?: string
+      dismantlingReferenceDirective?: string
+    }
+    expect(calledInput).toMatchObject({ dismantlingStructureDirective: "" })
+    expect(calledInput.dismantlingReferenceDirective).toBeUndefined()
   })
 })
 
@@ -490,5 +551,26 @@ describe("续写：ContextPack 装配路径的拆解指令降级", () => {
     expect(h.startStreaming).toHaveBeenCalledWith("conv-1")
     mocks.wikiNovelConfig.hardInjectEnabled = false
     widgetMocks.loadEnabledDismantlingDirective.mockImplementation(async () => "")
+  })
+
+  it("深度续写消费 workflowConfig 覆写并在读盘失败时 fail-open 退回原配置", async () => {
+    enableDeepResume("原始章节需求")
+    const overridden = {
+      ...mocks.wikiNovelConfig,
+      literaryPolishAfterGate: true,
+    } as unknown as NovelConfig
+    mocks.loadWorkflowConfig.mockResolvedValueOnce({ version: 1 } as never)
+    mocks.resolveEffectiveWorkflowNovelConfig.mockReturnValueOnce(overridden)
+    mocks.runDeepChapterGeneration.mockResolvedValue(deepGenResult())
+    const h1 = makeHarness({ project: PROJECT })
+    await runContinueUnfinished(h1.ctx)
+    const calls = mocks.runDeepChapterGeneration.mock.calls
+    expect(calls[calls.length - 1]?.[0]).toMatchObject({ novelConfig: overridden })
+
+    mocks.loadWorkflowConfig.mockRejectedValueOnce(new Error("cfg boom"))
+    const h2 = makeHarness({ project: PROJECT })
+    await runContinueUnfinished(h2.ctx)
+    expect(mocks.resolveEffectiveWorkflowNovelConfig).toHaveBeenLastCalledWith(mocks.wikiNovelConfig, null)
+    expect(h2.finalizeStream).toHaveBeenCalledTimes(1)
   })
 })

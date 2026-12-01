@@ -133,13 +133,13 @@ impl SessionScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolProfile {
-    /// 订阅写作主模式（36 工具）：隐藏所有内部 API LLM 管线与全量直写工具，保留零 LLM 上下文/门控、Draft-first 写工具与规划治理写工具。
+    /// 订阅写作主模式（41 工具）：隐藏所有内部 API LLM 管线、全量直写工具与独立审校写回工具（`draft.record_review`），保留零 LLM 上下文/门控、Draft-first 写工具、规划治理/结算写工具与项目生命周期工具。
     WriterSub,
-    /// 只读审查模式（25 工具）：全部为 `Read` 工具，严格零写工具（用于 `canon-auditor` / `literary-critic`）。
+    /// 只读审查模式（28 工具：27 只读 + `draft.record_review`）：禁止正文/规划/结算写、正式章自动采纳与项目生命周期切换（用于独立上下文复核）。
     Reviewer,
-    /// 架构规划模式（28 工具）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划与长篇健康诊断，不含章节正文写入与草稿修审工具。
+    /// 架构规划模式（34 工具）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划、弧末结算、长篇健康诊断与项目生命周期工具，不含章节正文写入与草稿修审工具。
     Architect,
-    /// 全量兼容模式（全部 50 工具）：保持既有外部客户端（Claude Code / 旧配置）100% 行为兼容。
+    /// 全量兼容模式（全部 56 工具）：保持既有外部客户端（Claude Code / 旧配置）100% 行为兼容。
     #[default]
     FullLegacy,
 }
@@ -201,6 +201,29 @@ pub struct SessionInfo {
     pub client_name: Option<String>,
     /// 客户端在 `initialize` 握手中上报的 `clientInfo.version`（经清洗截断）。
     pub client_version: Option<String>,
+    /// 该会话当前绑定的项目根路径（`None` 表示尚未绑定项目）。
+    pub bound_project_path: Option<String>,
+    /// 项目绑定代际：初始为 `0`，每次有效打开或切换项目递增 `1`。
+    pub project_generation: u64,
+}
+
+impl SessionInfo {
+    /// 绑定或切换该会话关联的项目路径，并将 `project_generation` 单调递增 `1`。
+    /// 空路径将被忽略并保留原代际。
+    pub fn bind_project(&mut self, project_path: impl AsRef<str>) -> u64 {
+        let trimmed = project_path.as_ref().trim();
+        if trimmed.is_empty() {
+            return self.project_generation;
+        }
+        self.bound_project_path = Some(trimmed.to_string());
+        self.project_generation = self.project_generation.saturating_add(1);
+        self.project_generation
+    }
+
+    /// 清除该会话当前绑定的项目路径（保留单调代际不归零）。
+    pub fn clear_bound_project(&mut self) {
+        self.bound_project_path = None;
+    }
 }
 
 /// 会话表。
@@ -328,6 +351,8 @@ impl SessionRegistry {
                 auto_granted: false,
                 client_name,
                 client_version,
+                bound_project_path: None,
+                project_generation: 0,
             },
         );
         id
@@ -441,6 +466,67 @@ impl SessionRegistry {
     /// 某会话是否被授予了自动编排。
     pub fn has_auto(&self, id: &str) -> bool {
         self.lock().get(id).map(|s| s.auto_granted).unwrap_or(false)
+    }
+
+    /// 为指定会话绑定/切换项目路径并递增 `project_generation`。未知会话或空路径返回 `None`。
+    pub fn bind_project(&self, id: &str, project_path: impl AsRef<str>) -> Option<u64> {
+        let trimmed = project_path.as_ref().trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut guard = self.lock();
+        let session = guard.get_mut(id)?;
+        Some(session.bind_project(trimmed))
+    }
+
+    /// 若会话尚未绑定项目，则原子写入初始绑定基线；若已绑定则直接返回当前 `(bound_project_path, project_generation)`。
+    pub fn bind_project_if_unbound(
+        &self,
+        id: &str,
+        project_path: impl AsRef<str>,
+    ) -> Option<(String, u64)> {
+        let trimmed = project_path.as_ref().trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let mut guard = self.lock();
+        let session = guard.get_mut(id)?;
+        if let Some(existing) = session.bound_project_path.clone() {
+            return Some((existing, session.project_generation));
+        }
+        let next_gen = session.bind_project(trimmed);
+        Some((trimmed.to_string(), next_gen))
+    }
+
+    /// 清除指定会话的项目绑定。未知会话返回 `false`。
+    pub fn clear_bound_project(&self, id: &str) -> bool {
+        let mut guard = self.lock();
+        match guard.get_mut(id) {
+            Some(session) => {
+                session.clear_bound_project();
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// 查询指定会话当前绑定的项目根路径。
+    pub fn bound_project_of(&self, id: &str) -> Option<String> {
+        self.lock()
+            .get(id)
+            .and_then(|s| s.bound_project_path.clone())
+    }
+
+    /// 查询指定会话的项目绑定代际。未知会话返回 `None`。
+    pub fn project_generation_of(&self, id: &str) -> Option<u64> {
+        self.lock().get(id).map(|s| s.project_generation)
+    }
+
+    /// 原子读取指定会话的项目绑定快照 `(bound_project_path, project_generation)`。
+    pub fn project_binding_of(&self, id: &str) -> Option<(Option<String>, u64)> {
+        self.lock()
+            .get(id)
+            .map(|s| (s.bound_project_path.clone(), s.project_generation))
     }
 
     /// 当前会话快照，按连接时间升序（稳定顺序，避免界面列表跳动）。
@@ -917,5 +1003,77 @@ mod tests {
         assert_eq!(serialized["profile"], "reviewer");
         assert_eq!(serialized["client_name"], "antigravity");
         assert!(serialized.get("clientName").is_none());
+    }
+
+    #[test]
+    fn project_binding_initial_state_monotonic_generation_and_clear() {
+        let reg = SessionRegistry::new();
+        let sid = reg.create(SessionScope::Project);
+
+        assert_eq!(reg.bound_project_of(&sid), None);
+        assert_eq!(reg.project_generation_of(&sid), Some(0));
+        assert_eq!(reg.project_binding_of(&sid), Some((None, 0)));
+
+        let initial_info = reg.list().into_iter().find(|s| s.id == sid).unwrap();
+        assert_eq!(initial_info.bound_project_path, None);
+        assert_eq!(initial_info.project_generation, 0);
+
+        let serialized_init = serde_json::to_value(&initial_info).unwrap();
+        assert!(serialized_init["bound_project_path"].is_null());
+        assert_eq!(serialized_init["project_generation"], 0);
+        assert!(serialized_init.get("boundProjectPath").is_none());
+        assert!(serialized_init.get("projectGeneration").is_none());
+
+        // 空路径忽略 / fail-closed
+        assert_eq!(reg.bind_project(&sid, "   "), None);
+        assert_eq!(reg.project_generation_of(&sid), Some(0));
+
+        // 首次绑定 -> generation = 1
+        assert_eq!(reg.bind_project(&sid, "C:/Work/BookA"), Some(1));
+        assert_eq!(
+            reg.bound_project_of(&sid).as_deref(),
+            Some("C:/Work/BookA")
+        );
+        assert_eq!(reg.project_generation_of(&sid), Some(1));
+
+        // bind_project_if_unbound 对已绑定会话不覆盖也不递增
+        assert_eq!(
+            reg.bind_project_if_unbound(&sid, "C:/Work/BookOther"),
+            Some(("C:/Work/BookA".to_string(), 1))
+        );
+
+        // 切换有效项目 -> generation = 2
+        assert_eq!(reg.bind_project(&sid, "C:/Work/BookB"), Some(2));
+        assert_eq!(
+            reg.bound_project_of(&sid).as_deref(),
+            Some("C:/Work/BookB")
+        );
+        assert_eq!(reg.project_generation_of(&sid), Some(2));
+
+        // 清除绑定保留单调 generation=2，再次绑定递增至 3
+        assert!(reg.clear_bound_project(&sid));
+        assert_eq!(reg.bound_project_of(&sid), None);
+        assert_eq!(reg.project_generation_of(&sid), Some(2));
+        assert_eq!(
+            reg.bind_project_if_unbound(&sid, "C:/Work/BookC"),
+            Some(("C:/Work/BookC".to_string(), 3))
+        );
+
+        // 未知 session_id 严禁隐式建表
+        assert_eq!(reg.bind_project("unknown-sid", "C:/Work/BookA"), None);
+        assert!(!reg.clear_bound_project("unknown-sid"));
+        assert_eq!(reg.bound_project_of("unknown-sid"), None);
+        assert_eq!(reg.project_generation_of("unknown-sid"), None);
+
+        // SessionInfo 直接调用 bind_project / clear_bound_project
+        let mut standalone = initial_info;
+        assert_eq!(standalone.bind_project(""), 0);
+        assert_eq!(standalone.bind_project("/tmp/book1"), 1);
+        assert_eq!(standalone.bound_project_path.as_deref(), Some("/tmp/book1"));
+        assert_eq!(standalone.bind_project("/tmp/book2"), 2);
+        assert_eq!(standalone.project_generation, 2);
+        standalone.clear_bound_project();
+        assert_eq!(standalone.bound_project_path, None);
+        assert_eq!(standalone.project_generation, 2);
     }
 }

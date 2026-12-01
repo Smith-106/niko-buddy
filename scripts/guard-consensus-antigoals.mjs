@@ -5,7 +5,7 @@
 // 批准计划 r2 §1 映射表 / R-1，planHandoffKey 738a75141a5a6b2386f8b38eef21ef600dedf9461eca4972037b2f0b68f55113。
 //
 // 两层门禁分工：本脚本 = IO 采集层（读语料计数 / flag 默认值 / 文件清单，
-// 组装判定）；纯函数判定核 = src/lib/novel/consensus-antigoals.ts
+// 组装判定）；纯函数判定核 = src/test-helpers/eval/consensus-antigoals.ts
 // （checkAntigoals，零 IO，可单元测试）。本脚本内嵌等价判定的镜像实现
 // （.mjs 无法 import TS），并在每次运行先做字面同步自检：从 TS 源读
 // 阈值/期望值/模式字面量，与本脚本常量逐项比对，不一致即 exit 3 拒跑
@@ -22,7 +22,7 @@ import { fileURLToPath } from "node:url"
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..")
 
 // ============================================================================
-// 镜像常量（同步点：须与 src/lib/novel/consensus-antigoals.ts 字面一致）
+// 镜像常量（同步点：须与 src/test-helpers/eval/consensus-antigoals.ts 字面一致）
 // ============================================================================
 
 const AG1_MAX_CORPUS_ENTRIES = 64
@@ -52,7 +52,7 @@ const CORE_RETRIEVAL_FNS = [
 
 function selfCheck() {
   const problems = []
-  const src = readFileSync(join(ROOT, "src", "lib", "novel", "consensus-antigoals.ts"), "utf8")
+  const src = readFileSync(join(ROOT, "src", "test-helpers", "eval", "consensus-antigoals.ts"), "utf8")
   const num = (name) => {
     const match = src.match(new RegExp(`export const ${name} = (\\d+)`))
     return match ? Number(match[1]) : null
@@ -137,11 +137,14 @@ function collectSnapshot() {
     flags[key] = match[1] === "true"
   }
 
-  // AG4：src/lib/novel/ 之外的核心检索函数定义。
+  // AG4：src/lib/novel/ 之外的核心检索函数定义（显式排除 src/test-helpers/）。
   const externalRetrievalDefs = []
   const fnPattern = (fn) => new RegExp(`(function|const)\\s+${fn}\\b`)
   const scanDirs = ["src"]
-  const skipPrefix = join(ROOT, "src", "lib", "novel") + sep
+  const skipPrefixes = [
+    join(ROOT, "src", "lib", "novel") + sep,
+    join(ROOT, "src", "test-helpers") + sep,
+  ]
   const stack = scanDirs.map((d) => join(ROOT, d))
   while (stack.length > 0) {
     const current = stack.pop()
@@ -150,11 +153,12 @@ function collectSnapshot() {
       const full = join(current, entry)
       const stat = statSync(full)
       if (stat.isDirectory()) {
+        if (skipPrefixes.includes(full + sep)) continue
         stack.push(full)
         continue
       }
       if (!/\.(ts|tsx)$/.test(entry) || entry.endsWith(".spec.ts") || entry.endsWith(".test.ts")) continue
-      if (full.startsWith(skipPrefix)) continue
+      if (skipPrefixes.some((prefix) => full.startsWith(prefix))) continue
       const text = readFileSync(full, "utf8")
       for (const fn of CORE_RETRIEVAL_FNS) {
         if (fnPattern(fn).test(text)) {

@@ -18,6 +18,7 @@ import type {
 } from "./deep-chapter-generation"
 import type { NovelReviewResult } from "./review-adapter"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
+import type { LlmSessionCacheTelemetry } from "@/lib/llm-request-trace"
 import {
   markReviewQueued,
   markWriteReady,
@@ -188,6 +189,10 @@ export interface NovelSessionStatus {
    */
   stage_metrics?: StageMetricEntry[]
   /**
+   * W2-2: 会话级真实 LLM 前缀缓存与 token 遥测汇总（additive-optional）。
+   */
+  llm_cache_telemetry?: LlmSessionCacheTelemetry
+  /**
    * Wave B: write/review split job state (additive). Review never blocks write.
    * Lives on status.json sole truth-source — not a second session file.
    */
@@ -297,6 +302,11 @@ export interface StageMetricEntry {
    */
   stage: "scene_breakdown" | (string & {})
   tokenCost?: number
+  inputTokens?: number
+  outputTokens?: number
+  cachedInputTokens?: number
+  cacheHitRatePct?: number
+  savedTokens?: number
   latencyMs?: number
   partial?: boolean
   chapterId?: string
@@ -360,12 +370,18 @@ interface CompleteDeepChapterSessionInput extends DeepChapterSessionInput {
   contextUsage?: import("@/lib/context-usage").ContextUsage
   decisionGates?: DeepChapterDecisionGates
   finalConsistencyReviewed?: boolean
+  /** W2-1: 最终结果透传的六维评审映射（优先于 checkpoint/base）。 */
+  dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
+  /** W2-2: 最终结果透传的真实 LLM 前缀缓存遥测汇总。 */
+  llmCacheTelemetry?: LlmSessionCacheTelemetry
 }
 
 interface PauseDeepChapterSessionInput extends DeepChapterSessionInput {
   sessionId: string
   checkpoint?: DeepChapterGenerationResumeCheckpoint
   errorMessage: string
+  /** W2-2: 暂停/阻塞阶段透传的真实 LLM 前缀缓存遥测汇总。 */
+  llmCacheTelemetry?: LlmSessionCacheTelemetry
 }
 
 interface DraftDecisionInput extends DeepChapterSessionInput {
@@ -772,6 +788,7 @@ export function buildNextStatus(
     evidence_refs?: string[]
     dimension_results?: NovelSessionStatus["dimension_results"]
     stage_metrics?: StageMetricEntry[]
+    llm_cache_telemetry?: NovelSessionStatus["llm_cache_telemetry"]
     review_job?: NovelSessionStatus["review_job"]
     chase_debt?: NovelSessionStatus["chase_debt"]
     de_ai_batch?: NovelSessionStatus["de_ai_batch"]
@@ -814,6 +831,9 @@ export function buildNextStatus(
   const stageMetrics = "stage_metrics" in overrides
     ? overrides.stage_metrics
     : base.stage_metrics
+  const llmCacheTelemetry = "llm_cache_telemetry" in overrides
+    ? overrides.llm_cache_telemetry
+    : base.llm_cache_telemetry
   const reviewJob = "review_job" in overrides
     ? overrides.review_job
     : base.review_job
@@ -873,6 +893,7 @@ export function buildNextStatus(
     evidence_refs: evidenceRefs,
     dimension_results: dimensionResults,
     stage_metrics: stageMetrics,
+    ...(llmCacheTelemetry !== undefined ? { llm_cache_telemetry: llmCacheTelemetry } : {}),
     review_job: reviewJob,
     chase_debt: chaseDebt,
     de_ai_batch: deAiBatch,
@@ -1366,6 +1387,24 @@ const novelSessionStatusLoadSchema = z
           .passthrough(),
       )
       .optional(),
+    llm_cache_telemetry: z
+      .object({
+        requests: z.number().finite().nonnegative().optional(),
+        hits: z.number().finite().nonnegative().optional(),
+        misses: z.number().finite().nonnegative().optional(),
+        hitRatePct: z.number().finite().nonnegative().optional(),
+        inputTokens: z.number().finite().nonnegative().optional(),
+        cachedInputTokens: z.number().finite().nonnegative().optional(),
+        savedTokens: z.number().finite().nonnegative().optional(),
+        savedInputPct: z.number().finite().nonnegative().optional(),
+        totalRequests: z.number().finite().nonnegative().optional(),
+        outputTokens: z.number().finite().nonnegative().optional(),
+        cacheWriteTokens: z.number().finite().nonnegative().optional(),
+        totalTokens: z.number().finite().nonnegative().optional(),
+        recordedAt: z.string().optional(),
+      })
+      .passthrough()
+      .optional(),
     book_completed: z.boolean().optional(),
   })
   .passthrough()
@@ -1796,7 +1835,8 @@ async function completeDeepChapterSessionWithinLock(
     // (was inlined ?? base.dimension_results; on fresh-base path the spread
     // yielded undefined and the checkpoint's 6-dim map was dropped on
     // completion — F-003 twin-path omission, now twin-safe via helper).
-    dimension_results: resolveDimensionResults(input.checkpoint, base),
+    dimension_results: resolveDimensionResults(input.checkpoint, base, input.dimensionResults),
+    ...(input.llmCacheTelemetry ? { llm_cache_telemetry: input.llmCacheTelemetry } : {}),
     // Wave B: write ready + review queued (never blocks write/accept).
     review_job: markWriteReadyThenQueueReview(
       base.review_job,
@@ -1868,6 +1908,7 @@ async function pauseDeepChapterSessionWithinLock(
     // DC-2: 6-dim review map via centralized helper (was ARCH-006 twin fix,
     // now twin-safe — cannot be omitted by a future lifecycle function).
     dimension_results: resolveDimensionResults(input.checkpoint, base),
+    ...(input.llmCacheTelemetry ? { llm_cache_telemetry: input.llmCacheTelemetry } : {}),
   })
   await persistCheckpointBaseWithinLock(input.projectPath, input.sessionId, next, undefined, draftFiles)
   return next
@@ -1961,6 +2002,7 @@ async function blockDeepChapterSessionWithinLock(
     evidence_refs: mergeEvidenceRefs(...base.evidence_refs, draftPath),
     // DC-2: 6-dim review map via centralized helper (was ARCH-006 twin fix).
     dimension_results: resolveDimensionResults(input.checkpoint, base),
+    ...(input.llmCacheTelemetry ? { llm_cache_telemetry: input.llmCacheTelemetry } : {}),
   })
   await persistCheckpointBaseWithinLock(input.projectPath, input.sessionId, next, undefined, draftFiles)
   return next
@@ -2891,6 +2933,93 @@ export async function setCanonMigrationMode(
       updated_at: now,
       status: existing.status,
       canon_migration: mode,
+    })
+    return {
+      ...existing,
+      ...nextBuilt,
+    }
+  })
+}
+
+export interface RecordArcSettlementInput {
+  projectPath: string
+  settlementKey: string
+  arcReview?: boolean
+  arcSummary?: boolean
+  volumeSummary?: boolean
+  bookCompleted?: boolean
+  now?: string
+}
+
+/**
+ * 原子记录 `.novel/status.json` 中的弧末/卷末结算完成状态与完本标记（TASK-003）。
+ *
+ * - 经 `updateNovelSessionStatus` + `buildLifecycleStatus` 锁内完成 RMW，保留全部既有字段；
+ * - 若 `status.json` 尚不存在，经 `createBaseStatus` + `buildLifecycleStatus` 创建合法基线
+ *   （`schema_version: "1"`、`status: "completed"`、`draft_status: "pending"`，绝不写入 `"idle"`）；
+ * - 若 `status.json` 已存在（即使有活跃 Chat 会话），仅增量合并 `arc_settlement_completed[settlementKey]`
+ *   与可选 `book_completed`，不覆盖既有主 `draft` 槽位。
+ */
+export async function recordArcSettlement(
+  input: RecordArcSettlementInput,
+): Promise<NovelSessionStatus | null> {
+  const now = input.now ?? new Date().toISOString()
+  const hasFlagUpdate =
+    input.arcReview !== undefined
+    || input.arcSummary !== undefined
+    || input.volumeSummary !== undefined
+  return updateNovelSessionStatus(input.projectPath, (existing) => {
+    const prevEntry = existing?.arc_settlement_completed?.[input.settlementKey]
+    const nextEntry: ArcSettlementRecord | undefined = hasFlagUpdate
+      ? {
+          ...(prevEntry ?? {}),
+          ...(input.arcReview !== undefined ? { arc_review: input.arcReview } : {}),
+          ...(input.arcSummary !== undefined ? { arc_summary: input.arcSummary } : {}),
+          ...(input.volumeSummary !== undefined ? { volume_summary: input.volumeSummary } : {}),
+          updated_at: now,
+        }
+      : prevEntry
+    const nextSettlementMap =
+      hasFlagUpdate && nextEntry
+        ? {
+            ...(existing?.arc_settlement_completed ?? {}),
+            [input.settlementKey]: nextEntry,
+          }
+        : existing?.arc_settlement_completed
+
+    if (existing === null) {
+      const parsedDate = new Date(now)
+      const sessionId = createNovelSessionId(Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate)
+      const conversationId = "mcp:workflow.settle_arc"
+      const draftPath = novelDraftArtifactPath(input.projectPath, conversationId)
+      const base = createBaseStatus(
+        {
+          projectPath: input.projectPath,
+          conversationId,
+          userRequest: `arc settlement -> ${input.settlementKey}`,
+        },
+        sessionId,
+        now,
+        draftPath,
+      )
+      return buildLifecycleStatus(base, {
+        updated_at: now,
+        status: "completed",
+        active_step_index: stageToActiveStepIndex("completed"),
+        current_task: {
+          checkpoint_stage: "completed",
+          status: "completed",
+        },
+        ...(nextSettlementMap !== undefined ? { arc_settlement_completed: nextSettlementMap } : {}),
+        ...(input.bookCompleted !== undefined ? { book_completed: input.bookCompleted } : {}),
+      })
+    }
+
+    const nextBuilt = buildLifecycleStatus(existing, {
+      updated_at: now,
+      status: existing.status,
+      ...(nextSettlementMap !== undefined ? { arc_settlement_completed: nextSettlementMap } : {}),
+      ...(input.bookCompleted !== undefined ? { book_completed: input.bookCompleted } : {}),
     })
     return {
       ...existing,

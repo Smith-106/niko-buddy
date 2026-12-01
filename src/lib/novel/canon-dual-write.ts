@@ -24,7 +24,7 @@
  *
  * ## 可测性与依赖注入
  *   所有副作用（旧 view 写、canon 写、队列 IO、时钟）均经 `CanonDualWriteDeps` 注入；
- *   默认实现 `defaultCanonDualWriteDeps()` 走真实 `@tauri-apps/api/core` invoke +
+ *   默认实现 `defaultCanonDualWriteDeps()` 通过 `@/commands/canon` 封装层调用 +
  *   `@/commands/fs` 原子写。单测用 mock deps 覆盖全部分支，运行时路径在 `.novel/`。
  *
  * 遵循 Niko Buddy CLAUDE.md：T15 新增锚点，落 `src/lib/novel/`；运行期队列在 `.novel/`。
@@ -38,7 +38,15 @@
  *   （channel=canon-dual-write，见 shadowWriteCanon 尾部接线）。
  */
 
-import { invoke } from "@tauri-apps/api/core"
+import {
+  canonGetRevision,
+  canonIngestEpisode,
+  canonLoadDivergenceTrace,
+  canonQuery,
+  canonSaveDivergenceTrace,
+  canonSupersedeEdges,
+  canonUpsertEntities,
+} from "@/commands/canon"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -52,10 +60,19 @@ import {
 } from "./canon-pre-write-gate"
 import {
   CANON_EDGE_KINDS,
+  normalizeEdgeKind,
+  normalizeModality,
   type CanonEdgeFilter,
   type CanonEdgeKind,
+  type CanonEntityUpsertDto,
+  type CanonEpisodeDto,
+  type CanonSupersedeRequestDto,
+  type CanonSupersedeResponse,
+  type CanonSupersedeResultDto,
+  type CanonWriteEdgeDto,
+  type CanonWriteSupersedeRequestDto,
   type RawCanonEdge,
-} from "./canon-graph-client"
+} from "./canon-wire-types"
 import { appendFoldConflictLog, promote } from "./promotion-bridge"
 import { isMissingFile } from "./chapter-ingest-utils"
 import { canonicalLockKey, withProjectLock } from "./novel-locks"
@@ -72,9 +89,7 @@ import { logger, toErrorMessage } from "@/lib/utils"
  */
 export async function getCanonRevision(projectPath: string): Promise<number> {
   try {
-    const res = await invoke<{ max_revision: number }>("canon_get_revision", {
-      projectId: projectPath,
-    })
+    const res = await canonGetRevision(projectPath)
     return res.max_revision
   } catch {
     return 0
@@ -112,10 +127,7 @@ export async function saveDivergenceTrace(
   traceJson: string,
 ): Promise<void> {
   try {
-    await invoke("canon_save_divergence_trace", {
-      projectId: projectPath,
-      traceJson,
-    })
+    await canonSaveDivergenceTrace(projectPath, traceJson)
   } catch (err) {
     // divergence trace 是非致命审计操作，写入失败不阻断主流程
     console.warn("[canon] saveDivergenceTrace failed (non-fatal):", toErrorMessage(err))
@@ -128,9 +140,7 @@ export async function saveDivergenceTrace(
  */
 export async function loadDivergenceTrace(projectPath: string): Promise<string> {
   try {
-    return await invoke<string>("canon_load_divergence_trace", {
-      projectId: projectPath,
-    })
+    return await canonLoadDivergenceTrace(projectPath)
   } catch (err) {
     console.warn("[canon] loadDivergenceTrace failed (non-fatal):", toErrorMessage(err))
     return ""
@@ -176,13 +186,169 @@ export interface WriteOutcome {
   gate?: "pre_write_block" | "pre_write_warn" | "pre_write_duplicate"
 }
 
+/** 写入 `canon_entities` 的实体输入结构（同源复用 `CanonEntityUpsertDto`，对齐 Rust `CanonEntity` v5）。 */
+export type CanonEntityUpsertInput = CanonEntityUpsertDto
+
+export interface CanonEntitySnapshotInput {
+  chapterNumber: number
+  characters?: string[]
+  characterAliases?: Record<string, string[]>
+  characterDetails?: Record<string, { identity?: string; faction?: string; goals?: string; arcChange?: string }>
+  locations?: string[]
+  locationDetails?: Record<string, { region?: string; type?: string; controller?: string; hiddenInfo?: string }>
+  organizations?: string[]
+  organizationDetails?: Record<string, { leader?: string; members?: string; goals?: string; resources?: string }>
+  items?: string[]
+  itemDetails?: Record<string, { holder?: string; previousHolders?: string; abilities?: string }>
+}
+
+export interface CanonUpsertEntitiesOutcome {
+  ok: boolean
+  upserted: number
+  maxRevision?: number
+  error?: string
+}
+
+/**
+ * 从章节快照抽取标准化 `CanonEntityUpsertInput[]`（去重保序），供 `canon_upsert_entities` 入库与 FTS 建索引。
+ */
+export function buildCanonEntitiesFromSnapshot(
+  snapshot: CanonEntitySnapshotInput,
+): CanonEntityUpsertInput[] {
+  const chapter = Number.isFinite(snapshot.chapterNumber) && snapshot.chapterNumber >= 0
+    ? Math.trunc(snapshot.chapterNumber)
+    : 0
+  const byId = new Map<string, CanonEntityUpsertInput>()
+
+  const pushEntity = (
+    type: string,
+    rawName: string,
+    extra: { wish?: string[]; significant_details?: string[] } = {},
+  ): void => {
+    const name = rawName.trim()
+    if (!name) return
+    const id = `${type}:${name}`
+    if (byId.has(id)) return
+    byId.set(id, {
+      id,
+      type,
+      canonical_name: name,
+      first_seen_chapter: chapter,
+      ...(extra.wish && extra.wish.length > 0 ? { wish: extra.wish } : {}),
+      ...(extra.significant_details && extra.significant_details.length > 0
+        ? { significant_details: extra.significant_details }
+        : {}),
+    })
+  }
+
+  for (const name of snapshot.characters ?? []) {
+    const trimmed = name.trim()
+    if (!trimmed) continue
+    const detail = snapshot.characterDetails?.[trimmed] ?? snapshot.characterDetails?.[name]
+    const aliases = snapshot.characterAliases?.[trimmed] ?? snapshot.characterAliases?.[name] ?? []
+    const sigDetails = [
+      ...aliases.map((a) => a.trim()).filter(Boolean),
+      detail?.identity?.trim() ?? "",
+      detail?.faction?.trim() ?? "",
+      detail?.arcChange?.trim() ?? "",
+    ].filter(Boolean)
+    const wish = detail?.goals?.trim() ? [detail.goals.trim()] : undefined
+    pushEntity("character", trimmed, { wish, significant_details: sigDetails })
+  }
+
+  for (const loc of snapshot.locations ?? []) {
+    const trimmed = loc.trim()
+    if (!trimmed) continue
+    const detail = snapshot.locationDetails?.[trimmed] ?? snapshot.locationDetails?.[loc]
+    const sigDetails = detail
+      ? [detail.region, detail.type, detail.controller, detail.hiddenInfo]
+          .map((s) => (typeof s === "string" ? s.trim() : ""))
+          .filter(Boolean)
+      : []
+    pushEntity("location", trimmed, { significant_details: sigDetails })
+  }
+
+  for (const org of snapshot.organizations ?? []) {
+    const trimmed = org.trim()
+    if (!trimmed) continue
+    const detail = snapshot.organizationDetails?.[trimmed] ?? snapshot.organizationDetails?.[org]
+    const sigDetails = detail
+      ? [detail.leader, detail.members, detail.goals, detail.resources]
+          .map((s) => (typeof s === "string" ? s.trim() : ""))
+          .filter(Boolean)
+      : []
+    pushEntity("faction", trimmed, { significant_details: sigDetails })
+  }
+
+  for (const item of snapshot.items ?? []) {
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    const detail = snapshot.itemDetails?.[trimmed] ?? snapshot.itemDetails?.[item]
+    const sigDetails = detail
+      ? [detail.holder, detail.previousHolders, detail.abilities]
+          .map((s) => (typeof s === "string" ? s.trim() : ""))
+          .filter(Boolean)
+      : []
+    pushEntity("item", trimmed, { significant_details: sigDetails })
+  }
+
+  return [...byId.values()]
+}
+
+/**
+ * 批量 upsert `canon_entities` 并刷新 schema v5 `fts_text`。非致命捕获 IPC 异常。
+ */
+export async function upsertCanonEntities(
+  projectPath: string,
+  entities: CanonEntityUpsertInput[],
+): Promise<CanonUpsertEntitiesOutcome> {
+  if (entities.length === 0) return { ok: true, upserted: 0 }
+  try {
+    const res = await canonUpsertEntities(normalizePath(projectPath), entities)
+    return {
+      ok: true,
+      upserted: res.upserted,
+      maxRevision: res.max_revision,
+    }
+  } catch (err) {
+    return { ok: false, upserted: 0, error: toErrorMessage(err) }
+  }
+}
+
+/** 写前一致性门控支持的候选新边结构（兼容局部新边缺省 `edge_kind` 的写路径）。 */
+export type PreWriteCandidateNewEdge = {
+  id: string
+  source_id: string
+  target_id: string
+  predicate: string
+  edge_kind?: string
+  digest?: string | null
+  valid_at?: number | null
+  invalid_at?: number | null
+  modality?: string | null
+}
+
+/** 写入 `canon_ingest_episode` 的兼容负载（收敛到 `CanonEpisodeDto` 与部分字段测例）。 */
+export type CanonEpisodeInput = CanonEpisodeDto | Partial<CanonEpisodeDto>
+
+/** 写入 `canon_supersede_edges` 的兼容负载（收敛到 `CanonSupersedeRequestDto` 与写前门控候选请求）。 */
+export type CanonSupersedeRequestInput =
+  | CanonSupersedeRequestDto
+  | {
+      old_edge_ids?: string[]
+      cap_chapter?: number
+      new_edges?: PreWriteCandidateNewEdge[]
+      caused_by?: string | null
+    }
+
 /** 新 canon_store 写负载（与 T13 IPC 命令一一对应）。 */
 export type CanonCanonPayload =
-  | { kind: "episode"; episode: Record<string, unknown> }
-  | { kind: "supersede"; request: Record<string, unknown> }
+  | { kind: "episode"; episode: CanonEpisodeInput }
+  | { kind: "entities"; entities: CanonEntityUpsertInput[] }
+  | { kind: "supersede"; request: CanonSupersedeRequestInput }
   | { kind: "supersede_by_digest"; request: { oldDigest: string; capChapter: number; newDigest: string; knownBy?: string[]; revealedAt?: number; causedBy?: string } }
-// 注：generic `supersede` 分支的 `request` 为 Record<string, unknown>，调用方注入的
-// `causedBy` 字段原样经 IPC 下发（§B causedBy 透传），无需在此收窄类型。
+// 注：`supersede` 分支兼容 `CanonSupersedeRequestDto` 与写前门控候选新边负载，
+// 调用方注入的 `caused_by` 等字段原样经 IPC 下发。
 
 /** 单个双写操作：旧 view 负载 + 新 canon 负载 + 可选预置 digest / 派生内容。 */
 export interface CanonDualWriteOp {
@@ -222,6 +388,8 @@ export interface CanonDualWriteDeps {
   writeLegacyBatch?: (projectPath: string, payloads: unknown[]) => Promise<WriteOutcome[]>
   /** 写新 canon_store（默认 `canonStoreWriter`：IPC）。 */
   writeCanon: (projectPath: string, payload: CanonCanonPayload) => Promise<WriteOutcome>
+  /** 可选：同步实体到 `canon_entities` + `fts_text`（默认 `upsertCanonEntities`）。 */
+  upsertEntities?: (projectPath: string, entities: CanonEntityUpsertInput[]) => Promise<CanonUpsertEntitiesOutcome>
   /** 读待写队列原始文本（不存在/失败返回空串）。 */
   queueRead: (queuePath: string) => Promise<string>
   /** 持久化待写队列（原子写）。 */
@@ -313,17 +481,6 @@ export function resolvePreWriteGateMode(): PreWriteGateMode {
   }
 }
 
-type PreWriteCandidateNewEdge = {
-  id: string
-  source_id: string
-  target_id: string
-  predicate: string
-  edge_kind?: string
-  digest?: string
-  valid_at?: number | null
-  invalid_at?: number | null
-  modality?: string | null
-}
 
 function isCanonEdgeKind(value: unknown): value is CanonEdgeKind {
   return typeof value === "string" && (CANON_EDGE_KINDS as readonly string[]).includes(value)
@@ -367,6 +524,148 @@ function buildPreWriteCandidateFilter(
   return filter
 }
 
+type CanonEdgeSanitizeInput = Omit<Partial<RawCanonEdge>, "edge_kind" | "modality"> &
+  PreWriteCandidateNewEdge
+
+function requireNonEmptyWriteString(value: unknown, fieldLabel: string): string {
+  if (typeof value !== "string" || value.trim().length === 0) {
+    throw new Error(`Canon write validation failed: missing or blank ${fieldLabel}`)
+  }
+  return value.trim()
+}
+
+/**
+ * 清洗并校验待写入 Rust `CanonEdge` 的单条边 DTO：
+ * - 校验必填字段（`id` / `source_id` / `target_id` / `predicate`）非空；
+ * - 通过 `normalizeEdgeKind` 将缺省或未知 `edge_kind` 收敛为 `"world_fact"`；
+ * - 对 Rust 非 `Option` 的 `#[serde(default)]` 字段（`known_by` / `digest` / `modality` / `archived`），
+ *   遇到 `null` / `undefined` / 非法值一律省略键，绝不向 serde 序列化 JSON `null`。
+ */
+export function sanitizeCanonWriteEdge(raw: CanonEdgeSanitizeInput): CanonWriteEdgeDto {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Canon write validation failed: edge payload must be an object")
+  }
+  const rawRecord = raw as Record<string, unknown>
+  const out: CanonWriteEdgeDto = {
+    id: requireNonEmptyWriteString(raw.id, "edge.id"),
+    source_id: requireNonEmptyWriteString(raw.source_id ?? rawRecord.entity_a, "edge.source_id"),
+    target_id: requireNonEmptyWriteString(raw.target_id ?? rawRecord.entity_b, "edge.target_id"),
+    predicate: requireNonEmptyWriteString(raw.predicate, "edge.predicate"),
+    edge_kind: normalizeEdgeKind(raw.edge_kind),
+  }
+
+  // Option<T> 字段：仅当显式传入（非 undefined）时透传（允许 null 对应 Rust None）
+  if (raw.valid_at !== undefined) out.valid_at = raw.valid_at
+  if (raw.invalid_at !== undefined) out.invalid_at = raw.invalid_at
+  if (raw.reference_time !== undefined) out.reference_time = raw.reference_time
+  if (raw.revealed_at !== undefined) out.revealed_at = raw.revealed_at
+  if (raw.confidence !== undefined) out.confidence = raw.confidence
+  if (raw.source_chapter !== undefined) out.source_chapter = raw.source_chapter
+  if (raw.beat_label !== undefined) out.beat_label = raw.beat_label
+  if (raw.beat_hit !== undefined) out.beat_hit = raw.beat_hit
+  if (raw.foreshadow_planted_at !== undefined) out.foreshadow_planted_at = raw.foreshadow_planted_at
+  if (raw.hook_type !== undefined) out.hook_type = raw.hook_type
+  if (raw.payoff_chapter !== undefined) out.payoff_chapter = raw.payoff_chapter
+  if (raw.recorded_revision !== undefined) out.recorded_revision = raw.recorded_revision
+  if (raw.created_at !== undefined) out.created_at = raw.created_at
+  if (raw.expired_at !== undefined) out.expired_at = raw.expired_at
+
+  // 非 Option #[serde(default)] 字段：严禁写 null，仅写入合法非空值
+  if (Array.isArray(raw.known_by)) {
+    out.known_by = raw.known_by.filter((v): v is string => typeof v === "string")
+  }
+  if (typeof raw.digest === "string") {
+    out.digest = raw.digest
+  }
+  const normalizedModality = normalizeModality(raw.modality)
+  if (normalizedModality !== null) {
+    out.modality = normalizedModality
+  }
+  if (typeof raw.archived === "boolean") {
+    out.archived = raw.archived
+  }
+
+  return out
+}
+
+/**
+ * 校验并构造 `canon_ingest_episode` 严格写 DTO，
+ * 省略 Rust 非 `Option` `#[serde(default)]` 字段上的 `null`/`undefined`。
+ */
+export function buildCanonEpisodeDto(raw: CanonEpisodeInput): CanonEpisodeDto {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Canon write validation failed: episode payload must be an object")
+  }
+  if (typeof raw.chapter_number !== "number" || !Number.isFinite(raw.chapter_number)) {
+    throw new Error("Canon write validation failed: episode.chapter_number must be a finite number")
+  }
+  const out: CanonEpisodeDto = {
+    id: requireNonEmptyWriteString(raw.id, "episode.id"),
+    chapter_number: raw.chapter_number,
+    entity_id: requireNonEmptyWriteString(raw.entity_id, "episode.entity_id"),
+  }
+
+  // Option<T> 字段
+  if (raw.reference_time !== undefined) out.reference_time = raw.reference_time
+  if (raw.hook_type !== undefined) out.hook_type = raw.hook_type
+  if (raw.conflict_caliber !== undefined) out.conflict_caliber = raw.conflict_caliber
+  if (raw.craft_meta !== undefined) out.craft_meta = raw.craft_meta
+  if (raw.embedding_model !== undefined) out.embedding_model = raw.embedding_model
+  if (raw.embedding_version !== undefined) out.embedding_version = raw.embedding_version
+
+  // 非 Option #[serde(default)] 字段：仅写入有效非 null 值
+  if (typeof raw.narrative_stage === "string") out.narrative_stage = raw.narrative_stage
+  if (typeof raw.summary === "string") out.summary = raw.summary
+  if (typeof raw.digest === "string") out.digest = raw.digest
+  if (Array.isArray(raw.beat_hits)) out.beat_hits = [...raw.beat_hits]
+  if (Array.isArray(raw.tension_curve)) {
+    out.tension_curve = raw.tension_curve.filter(
+      (n): n is number => typeof n === "number" && Number.isFinite(n),
+    )
+  }
+  if (Array.isArray(raw.arc_closure)) out.arc_closure = [...raw.arc_closure]
+  if (raw.narrative_mode === "snyder_commercial" || raw.narrative_mode === "longform_padding") {
+    out.narrative_mode = raw.narrative_mode
+  }
+  if (typeof raw.archived === "boolean") out.archived = raw.archived
+
+  return out
+}
+
+/**
+ * 校验并构造 `canon_supersede_edges` 严格写请求 DTO，
+ * 对每条 `new_edges` 执行 `sanitizeCanonWriteEdge` 以消除 `null` 与 `as` 强转。
+ */
+export function buildCanonSupersedeRequestDto(
+  raw: CanonSupersedeRequestInput,
+): CanonWriteSupersedeRequestDto {
+  if (!raw || typeof raw !== "object") {
+    throw new Error("Canon write validation failed: supersede request must be an object")
+  }
+  if (typeof raw.cap_chapter !== "number" || !Number.isFinite(raw.cap_chapter)) {
+    throw new Error("Canon write validation failed: supersede.cap_chapter must be a finite number")
+  }
+  if (raw.old_edge_ids !== undefined && !Array.isArray(raw.old_edge_ids)) {
+    throw new Error("Canon write validation failed: supersede.old_edge_ids must be an array")
+  }
+  if (raw.new_edges !== undefined && !Array.isArray(raw.new_edges)) {
+    throw new Error("Canon write validation failed: supersede.new_edges must be an array")
+  }
+  const oldEdgeIds = (raw.old_edge_ids ?? []).filter((id): id is string => typeof id === "string")
+  const sanitizedEdges = (raw.new_edges ?? []).map((edge) =>
+    sanitizeCanonWriteEdge(edge as CanonEdgeSanitizeInput),
+  )
+  const out: CanonWriteSupersedeRequestDto = {
+    old_edge_ids: oldEdgeIds,
+    cap_chapter: raw.cap_chapter,
+    new_edges: sanitizedEdges,
+  }
+  if (raw.caused_by !== undefined) {
+    out.caused_by = raw.caused_by
+  }
+  return out
+}
+
 /**
  * 查询可能被本次 `world_fact` / 模态 supersede 取代的先序活跃边。
  * 严守 Rust `CanonEdgeFilter` 契约：绝不传空 `[]` 给 `entity_ids` / `predicates` / `edge_kinds`。
@@ -399,10 +698,7 @@ export async function resolvePriorEdgesForSupersede(
     predicates,
   }
   try {
-    const res = await invoke<{ edges?: RawCanonEdge[] }>("canon_query", {
-      projectId: projectPath,
-      filter,
-    })
+    const res = await canonQuery(projectPath, filter)
     return Array.isArray(res?.edges) ? res.edges : []
   } catch {
     return []
@@ -421,24 +717,13 @@ async function queryCandidateEdgesForPreWrite(
 ): Promise<PreWriteGateInput["existingEdges"]> {
   const filter = buildPreWriteCandidateFilter(newEdges)
   try {
-    const res = await invoke<{
-      edges?: Array<{
-        id: string
-        source_id: string
-        target_id: string
-        predicate: string
-        digest?: string
-        valid_at?: number | null
-        invalid_at?: number | null
-        modality?: string | null
-      }>
-    }>("canon_query", { projectId: projectPath, filter })
+    const res = await canonQuery(projectPath, filter)
     return (res?.edges ?? []).map((e) => ({
       id: e.id,
       sourceId: e.source_id,
       targetId: e.target_id,
       predicate: e.predicate,
-      digest: e.digest,
+      digest: e.digest ?? undefined,
       validAt: e.valid_at ?? null,
       invalidAt: e.invalid_at ?? null,
       modality: e.modality ?? null,
@@ -462,33 +747,35 @@ export async function canonStoreWriter(
 ): Promise<WriteOutcome> {
   try {
     if (payload.kind === "episode") {
-      const res = await invoke<{ inserted: boolean; max_revision: number }>("canon_ingest_episode", {
-        projectId: projectPath,
-        episode: payload.episode,
-      })
+      const sanitizedEpisode = buildCanonEpisodeDto(payload.episode)
+      const res = await canonIngestEpisode(projectPath, sanitizedEpisode)
       return { ok: true, revision: res.max_revision }
+    }
+    if (payload.kind === "entities") {
+      // 复用 upsertCanonEntities，避免与 canonStoreWriter 重复封装 IPC 调用与路径归一化
+      const res = await upsertCanonEntities(projectPath, payload.entities)
+      if (!res.ok) {
+        return { ok: false, error: res.error }
+      }
+      return res.maxRevision !== undefined
+        ? { ok: true, revision: res.maxRevision }
+        : { ok: true }
     }
     if (payload.kind === "supersede_by_digest") {
       // DEBT-20260621-30b：按 oldDigest 查边，再调 supersede 封顶旧边
       const { oldDigest, capChapter } = payload.request
-      const queryRes = await invoke<{ edges: Array<{ id: string }> }>("canon_query", {
-        projectId: projectPath,
-        filter: { digest: [oldDigest] },
-      })
-      const oldEdgeIds = queryRes.edges.map((e) => e.id)
+      const queryRes = await canonQuery(projectPath, { digest: [oldDigest] })
+      const oldEdgeIds = (queryRes.edges ?? []).map((e) => e.id)
       if (oldEdgeIds.length === 0) {
         // 无边可封顶：幂等跳过（旧边已被前次 supersede 处理或不存在）
         return { ok: true }
       }
-      const res = await invoke<{ result: unknown; max_revision: number }>("canon_supersede_edges", {
-        projectId: projectPath,
-        request: {
-          old_edge_ids: oldEdgeIds,
-          cap_chapter: capChapter,
-          new_edges: [],
-          // §B causedBy：按 digest 回填 supersede 的高审计粒度标记
-          caused_by: "backfill-by-digest",
-        },
+      const res = await canonSupersedeEdges(projectPath, {
+        old_edge_ids: oldEdgeIds,
+        cap_chapter: capChapter,
+        new_edges: [],
+        // §B causedBy：按 digest 回填 supersede 的高审计粒度标记
+        caused_by: "backfill-by-digest",
       })
       return { ok: true, revision: res.max_revision }
     }
@@ -498,14 +785,10 @@ export async function canonStoreWriter(
       // 零行为变更; 显式 block 时 BLOCK 硬拦)。gate 不 invoke, 不进 pending 队列。
       // warn 语义: BLOCK 降级只记录 gate 标记继续写 (不静默丢写, 审计可追溯)
       let gateHit: "pre_write_warn" | "pre_write_duplicate" | undefined = undefined
-      const request = payload.request as {
-        new_edges?: PreWriteCandidateNewEdge[]
-        old_edge_ids?: string[]
-        cap_chapter?: number
-      }
-      const newEdges = request.new_edges ?? []
+      const request = payload.request
+      const newEdges: PreWriteCandidateNewEdge[] = request.new_edges ?? []
       const oldEdgeIds = request.old_edge_ids ?? []
-      let effectiveRequest: Record<string, unknown> = payload.request
+      let effectiveRequest: CanonSupersedeRequestInput = payload.request
       if (newEdges.length > 0) {
         const mode = resolvePreWriteGateMode()
         const existingEdges = await queryCandidateEdgesForPreWrite(projectPath, newEdges, mode)
@@ -532,7 +815,7 @@ export async function canonStoreWriter(
               sourceId: e.source_id,
               targetId: e.target_id,
               predicate: e.predicate,
-              digest: e.digest,
+              digest: e.digest ?? undefined,
               validAt: e.valid_at ?? null,
               invalidAt: e.invalid_at ?? null,
               modality: e.modality ?? null,
@@ -589,19 +872,15 @@ export async function canonStoreWriter(
         }
       }
       // 门控通过/降级/剔重后继续写 (gateHit 由本分支携带)
-      const res = await invoke<{ result: unknown; max_revision: number }>("canon_supersede_edges", {
-        projectId: projectPath,
-        request: effectiveRequest,
-      })
+      const sanitizedRequest = buildCanonSupersedeRequestDto(effectiveRequest)
+      const res = await canonSupersedeEdges(projectPath, sanitizedRequest)
       return { ok: true, revision: res.max_revision, ...(gateHit ? { gate: gateHit } : {}) }
     }
     // 未知 kind 兜底 (兼容旧调用方直接传 request; TS 收窄后 payload 为 never,
-    // 运行时仅当既有调用方以非 discriminated 形状传入时到达)
-    const fallbackReq = (payload as { request: Record<string, unknown> }).request
-    const res = await invoke<{ result: unknown; max_revision: number }>("canon_supersede_edges", {
-      projectId: projectPath,
-      request: fallbackReq,
-    })
+    // 运行时仅当既有调用方以非 discriminated 形状传入时到达；统一经 DTO 构造器校验并剥离 null)
+    const fallbackReq = (payload as { request: CanonSupersedeRequestInput }).request
+    const normalizedFallback = buildCanonSupersedeRequestDto(fallbackReq)
+    const res = await canonSupersedeEdges(projectPath, normalizedFallback)
     return { ok: true, revision: res.max_revision }
   } catch (err) {
     return { ok: false, error: toErrorMessage(err) }
@@ -609,22 +888,12 @@ export async function canonStoreWriter(
 }
 
 /**
- * 53 号报告 P0-2 additive: canon_supersede_edges 返回结构 (Rust SupersedeResult
- * 的 TS 投影)。新增字段 optional 向后兼容 (QC-5); duplicate_skipped 供调用方
- * 观察冲突分类去重, conflict_notes 为审计诊断备注。
+ * 53 号报告 P0-2 additive: canon_supersede_edges 返回结构 (同源复用 `CanonSupersedeResultDto`；
+ * duplicate_skipped 供调用方观察冲突分类去重，conflict_notes 为审计诊断备注)。
  */
-export interface SupersedeResultShape {
-  capped: number
-  inserted: number
-  missing?: string[]
-  duplicate_skipped?: number
-  conflict_notes?: string[]
-}
+export type SupersedeResultShape = CanonSupersedeResultDto
 
-export type SupersedeInvokeResult = {
-  result: SupersedeResultShape
-  max_revision: number
-}
+export type SupersedeInvokeResult = CanonSupersedeResponse
 /**
  * M2-03：队列 / legacy JSONL 读错误分类——仅文件真正缺失（ENOENT 或
  * `isMissingFile` 复核为缺失）返回 true；权限/IO/锁等非缺失错误必须 fail-closed
@@ -737,6 +1006,7 @@ export function defaultCanonDualWriteDeps(): CanonDualWriteDeps {
     writeLegacy: snapshotLegacyWriter,
     writeLegacyBatch: snapshotLegacyBatchWriter,
     writeCanon: canonStoreWriter,
+    upsertEntities: upsertCanonEntities,
     queueRead: async (queuePath: string): Promise<string> => {
       try {
         return await readFile(queuePath)

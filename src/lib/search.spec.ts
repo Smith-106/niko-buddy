@@ -334,6 +334,16 @@ describe("searchWiki — vector materialization and RRF", () => {
     expect(mocks.searchByEmbedding).not.toHaveBeenCalled()
   })
 
+  it("skips vector search on options.offlineMode=true even when embedding enabled and global store online", async () => {
+    defaultEmbeddingState(true, "text-embedding")
+    invalidateWikiSearchCache()
+    mocks.listDirectory.mockResolvedValue([mdFile(`${PP}/wiki/notes.md`, "notes.md")])
+    mocks.readFile.mockResolvedValue("needle 内容")
+    const results = await searchWiki(PP, "needle", { offlineMode: true })
+    expect(results).toHaveLength(1)
+    expect(mocks.searchByEmbedding).not.toHaveBeenCalled()
+  })
+
   it("falls back to token-only ranking when vector search throws", async () => {
     mocks.listDirectory.mockResolvedValue([mdFile(`${PP}/wiki/notes.md`, "notes.md")])
     mocks.readFile.mockResolvedValue("needle 内容")
@@ -481,6 +491,15 @@ describe("searchWiki — rerank", () => {
     mocks.rerankCandidates.mockRejectedValue("plain string failure")
     const results2 = await searchWiki(PP, "needle", { includeVector: false, rerank: true })
     expect(results2).toHaveLength(2)
+  })
+
+  it("forwards DI offlineMode / llmConfig / rerankConfig options to rerankCandidates", async () => {
+    await searchWiki(PP, "needle", { includeVector: false, rerank: true, offlineMode: true })
+    expect(mocks.rerankCandidates).toHaveBeenCalledWith(
+      "needle",
+      expect.any(Array),
+      expect.objectContaining({ offlineMode: true }),
+    )
   })
 })
 

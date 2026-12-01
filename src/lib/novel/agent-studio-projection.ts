@@ -363,16 +363,6 @@ export const AGENT_STUDIO_SETTING_CATALOG: readonly AgentStudioCatalogEntry[] = 
     ],
   },
   {
-    id: "premium.fallbackChains",
-    label: "精品模式角色 fallback 链",
-    sourceFile: "src/lib/novel/premium-config.ts:119",
-    hasDefault: true,
-    defaultValue: "{}",
-    duplicatedIn: [
-      "src/lib/llm/model-resolver.ts:167",
-    ],
-  },
-  {
     id: "agent.maxRounds",
     label: "Agent 最大轮次",
     sourceFile: "src/lib/agent/types.ts:67",
@@ -447,12 +437,6 @@ export const AGENT_STUDIO_NOT_APPLICABLE: readonly AgentStudioNotApplicableItem[
     label: "judgePool（单判官回退）",
     reason:
       "无 judgePool 配置时 resolveJudgePool 回退 [resolveRoleModel(\"judge\")]（单判官现状），此时该设置不参与路由（src/lib/llm/model-resolver.ts:201）。",
-  },
-  {
-    id: "premium.fallbackChains.premiumOff",
-    label: "fallbackChains（精品模式关闭）",
-    reason:
-      "DEFAULT_PREMIUM_CONFIG.fallbackChains 为空对象且 premiumMode 默认 false；关闭时链不参与路由（src/lib/novel/premium-config.ts:119）。",
   },
   {
     id: "novel.consensusModels.consensusOff",

@@ -19,10 +19,10 @@ impl ToolProfile {
     /// 判断某个工具名是否在当前 Profile 下可见、可调。
     ///
     /// 与 `SessionScope` 取交集：
-    /// - `FullLegacy`：全部 50 个已注册工具；
-    /// - `WriterSub`（36 个）：零 LLM 读写原语 + Draft-first 写工具 + 6 个零 LLM 规划/治理写工具，隐藏全部内部 API LLM 管线与全量直写工具；
-    /// - `Reviewer`（25 个）：严格全只读工具，零写工具；
-    /// - `Architect`（28 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划与长篇健康诊断，不含正文写入、草稿修审、行级草稿比对与风格范例工具。
+    /// - `FullLegacy`：全部 56 个已注册工具；
+    /// - `WriterSub`（41 个）：零 LLM 读写原语 + Draft-first 写工具（不含 `draft.record_review`，由独立 `reviewer` 写回） + 7 个零 LLM 规划/治理与结算写工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
+    /// - `Reviewer`（28 个）：27 个全只读工具 + `draft.record_review`（仅记录审校门控，禁止正文/规划写、accept 与项目切换）；
+    /// - `Architect`（34 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划、弧末结算、长篇健康诊断与项目生命周期，不含正文写入、草稿修审、行级草稿比对与风格范例工具。
     pub fn allows(self, tool_name: &str) -> bool {
         match self {
             Self::FullLegacy => true,
@@ -53,9 +53,10 @@ impl ToolProfile {
                     | "audit.longform_health"
                     | "skills.list"
                     | "skills.get"
+                    | "deduction.list"
+                    | "deduction.read"
                     | "chapter.write"
                     | "draft.patch"
-                    | "draft.record_review"
                     | "outline.write"
                     | "character.upsert"
                     | "director.upsert_world"
@@ -64,6 +65,10 @@ impl ToolProfile {
                     | "compass.update"
                     | "foreshadowing.upsert"
                     | "subplot.upsert"
+                    | "workflow.settle_arc"
+                    | "project.create"
+                    | "project.open"
+                    | "project.switch"
             ),
             Self::Reviewer => matches!(
                 tool_name,
@@ -89,9 +94,12 @@ impl ToolProfile {
                     | "style.exemplars"
                     | "chapter.search"
                     | "draft.diff"
+                    | "draft.record_review"
                     | "audit.longform_health"
                     | "skills.list"
                     | "skills.get"
+                    | "deduction.list"
+                    | "deduction.read"
             ),
             Self::Architect => matches!(
                 tool_name,
@@ -115,6 +123,8 @@ impl ToolProfile {
                     | "audit.longform_health"
                     | "skills.list"
                     | "skills.get"
+                    | "deduction.list"
+                    | "deduction.read"
                     | "outline.write"
                     | "character.upsert"
                     | "director.upsert_world"
@@ -123,6 +133,10 @@ impl ToolProfile {
                     | "compass.update"
                     | "foreshadowing.upsert"
                     | "subplot.upsert"
+                    | "workflow.settle_arc"
+                    | "project.create"
+                    | "project.open"
+                    | "project.switch"
             ),
         }
     }
@@ -261,18 +275,13 @@ impl ToolProfile {
                 ),
             },
             "draft.record_review" => match self {
-                Self::Reviewer => (
-                    &[
-                        "draft.read",
-                        "gate.check_mechanical",
-                        "context.inspect",
-                        "workflow.next",
-                    ],
-                    "Recording draft review status is hidden in the read-only reviewer profile to enforce strict read-only isolation. Audit drafts via draft.read, gate.check_mechanical, and context.inspect, then hand structured review findings back to writer-sub to record via draft.record_review.",
+                Self::WriterSub => (
+                    &["gate.check_mechanical", "draft.read", "draft.list"],
+                    "Recording draft review verdicts is isolated from writer-sub to enforce independent reviewer verification. Run gate.check_mechanical and inspect drafts via draft.read/draft.list, then hand off to reviewer (niko-buddy-reviewer) to call draft.record_review.",
                 ),
                 Self::Architect => (
                     &["workflow.next", "director.check", "draft.list"],
-                    "Recording draft review status is hidden in the architect profile. Inspect workflow state via workflow.next, director.check, and draft.list, or switch to writer-sub.",
+                    "Recording draft review status is hidden in the architect profile. Inspect workflow state via workflow.next, director.check, and draft.list, or hand off to reviewer (niko-buddy-reviewer).",
                 ),
                 _ => (
                     &["draft.list"],
@@ -330,6 +339,15 @@ impl ToolProfile {
                 ],
                 "Planning ledger mutations are hidden in the read-only reviewer profile. Inspect foreshadowing, compass, and subplot health via foreshadowing.list, audit.longform_health, rules.get, and project.state, or switch session to architect/writer-sub.",
             ),
+            "workflow.settle_arc" => (
+                &[
+                    "workflow.next",
+                    "outline.read",
+                    "foreshadowing.list",
+                    "audit.longform_health",
+                ],
+                "Arc settlement mutations are hidden in the read-only reviewer profile. Inspect arc readiness and summaries via workflow.next, outline.read, foreshadowing.list, and audit.longform_health, or switch session to writer-sub/architect.",
+            ),
             "context.inspect" | "draft.read" | "gate.check_mechanical" => (
                 &[
                     "context.prepare_write",
@@ -342,6 +360,10 @@ impl ToolProfile {
             "settings.schema" | "settings.list" | "settings.get" | "settings.set" => (
                 &["app.status", "rules.get", "project.state"],
                 "App settings tools are hidden in writing profiles to keep context focused. Read writing rules via rules.get or switch to full-legacy for settings administration.",
+            ),
+            "project.create" | "project.open" | "project.switch" => (
+                &["project.state", "app.status"],
+                "Project lifecycle management (create/open/switch) is disabled in the read-only reviewer profile. Inspect the active project via project.state or switch to writer-sub/architect to manage projects.",
             ),
             "export.run" => (
                 &["project.state", "draft.list"],
@@ -628,7 +650,7 @@ mod tests {
     #[test]
     fn profile_visibility_matrix_is_monotonic_and_matches_exact_counts() {
         let reg = crate::mcp_server::tools::build_registry();
-        assert_eq!(reg.len(), 50, "全量注册表应保持 50 个工具");
+        assert_eq!(reg.len(), 56, "全量注册表应保持 56 个工具");
 
         let full_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::FullLegacy);
         let full_settings =
@@ -637,18 +659,20 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::FullLegacy);
         let full_auto = reg.names_visible_to_profile(SessionScope::Auto, ToolProfile::FullLegacy);
         let full_all = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::FullLegacy);
-        assert_eq!(full_read.len(), 28);
-        assert_eq!(full_settings.len(), 29);
-        assert_eq!(full_project.len(), 46);
-        assert_eq!(full_auto.len(), 47);
-        assert_eq!(full_all.len(), 50);
+        assert_eq!(full_read.len(), 30);
+        assert_eq!(full_settings.len(), 31);
+        assert_eq!(full_project.len(), 52);
+        assert_eq!(full_auto.len(), 53);
+        assert_eq!(full_all.len(), 56);
 
         let writer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::WriterSub);
         let writer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::WriterSub);
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
-        assert_eq!(writer_read.len(), 25);
-        assert_eq!(writer_full.len(), 36);
+        assert_eq!(writer_read.len(), 27);
+        assert_eq!(writer_full.len(), 41);
+        assert!(!ToolProfile::WriterSub.allows("draft.record_review"));
+        assert!(!writer_full.contains(&"draft.record_review"));
         assert_eq!(
             writer_full, writer_proj,
             "WriterSub 即使在 Full scope 下也不得暴露任何 Full 专属工具或 Settings 工具"
@@ -656,16 +680,26 @@ mod tests {
 
         let reviewer_full = reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Reviewer);
         let reviewer_read = reg.names_visible_to_profile(SessionScope::Read, ToolProfile::Reviewer);
-        assert_eq!(reviewer_full.len(), 25);
+        let reviewer_proj =
+            reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Reviewer);
+        assert_eq!(reviewer_read.len(), 27);
+        assert_eq!(reviewer_full.len(), 28);
         assert_eq!(
-            reviewer_full, reviewer_read,
-            "Reviewer 必须严格全只读：Full 与 Read 下工具集合完全一致"
+            reviewer_full, reviewer_proj,
+            "Reviewer 在 Project/Full 下开放 27 个只读工具 + draft.record_review，严禁暴露 Full 专属工具"
         );
-        for name in &reviewer_full {
+        for name in &reviewer_read {
             assert_eq!(
                 reg.required_scope(name),
                 Some(SessionScope::Read),
-                "Reviewer 严禁包含非 Read 工具: {name}"
+                "Reviewer Read 档严禁包含非 Read 工具: {name}"
+            );
+        }
+        for name in &reviewer_full {
+            let scope = reg.required_scope(name);
+            assert!(
+                scope == Some(SessionScope::Read) || *name == "draft.record_review",
+                "Reviewer 严禁包含非 Read 且非 draft.record_review 的写工具: {name}"
             );
         }
 
@@ -675,8 +709,8 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Full, ToolProfile::Architect);
         let architect_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Architect);
-        assert_eq!(architect_read.len(), 20);
-        assert_eq!(architect_full.len(), 28);
+        assert_eq!(architect_read.len(), 22);
+        assert_eq!(architect_full.len(), 34);
         assert_eq!(architect_full, architect_proj);
 
         // 单调子集不变量：任意 (scope, profile) 必为 names_visible_to(scope) 子集，且 list_for 与 names_visible_to_profile 1:1 对齐。
@@ -787,18 +821,18 @@ mod tests {
         );
         assert!(rev_patch_msg.contains("read-only") && rev_patch_msg.contains("writer-sub"));
 
-        let (rev_rec_repl, rev_rec_msg) =
-            ToolProfile::Reviewer.blocked_guidance("draft.record_review");
+        assert!(ToolProfile::Reviewer.allows("draft.record_review"));
+        assert!(!ToolProfile::WriterSub.allows("draft.record_review"));
+        let (writer_rev_repl, writer_rev_msg) =
+            ToolProfile::WriterSub.blocked_guidance("draft.record_review");
         assert_eq!(
-            rev_rec_repl,
-            &[
-                "draft.read",
-                "gate.check_mechanical",
-                "context.inspect",
-                "workflow.next",
-            ]
+            writer_rev_repl,
+            &["gate.check_mechanical", "draft.read", "draft.list"]
         );
-        assert!(rev_rec_msg.contains("read-only") && rev_rec_msg.contains("writer-sub"));
+        assert!(
+            writer_rev_msg.contains("reviewer")
+                && writer_rev_msg.contains("niko-buddy-reviewer")
+        );
 
         assert_eq!(
             ToolProfile::Architect.blocked_guidance("draft.patch").0,
@@ -847,6 +881,7 @@ mod tests {
             "compass.update",
             "foreshadowing.upsert",
             "subplot.upsert",
+            "workflow.settle_arc",
         ] {
             assert!(ToolProfile::WriterSub.allows(planning_write));
             assert!(ToolProfile::Architect.allows(planning_write));
@@ -866,6 +901,8 @@ mod tests {
             "canon.episodes",
             "skills.list",
             "skills.get",
+            "deduction.list",
+            "deduction.read",
         ] {
             assert_eq!(
                 reg.required_scope(readonly_tool),
@@ -877,6 +914,30 @@ mod tests {
                     profile.allows(readonly_tool),
                     "{profile:?} 必须放行只读工具 {readonly_tool}"
                 );
+            }
+        }
+
+        // 核对 Stage 1 新增 3 个项目生命周期工具：仅 FullLegacy / WriterSub / Architect 放行，Reviewer 严格隐藏并保留只读引导。
+        for lifecycle_tool in ["project.create", "project.open", "project.switch"] {
+            assert_eq!(
+                reg.required_scope(lifecycle_tool),
+                Some(SessionScope::Project),
+                "{lifecycle_tool} 必须严格声明 SessionScope::Project"
+            );
+            assert!(
+                reg.privileged_tools().contains(&lifecycle_tool),
+                "{lifecycle_tool} 必须进入 privileged 集合"
+            );
+            assert!(ToolProfile::FullLegacy.allows(lifecycle_tool));
+            assert!(ToolProfile::WriterSub.allows(lifecycle_tool));
+            assert!(ToolProfile::Architect.allows(lifecycle_tool));
+            assert!(!ToolProfile::Reviewer.allows(lifecycle_tool));
+            let (repl, msg) = ToolProfile::Reviewer.blocked_guidance(lifecycle_tool);
+            assert!(!repl.is_empty());
+            assert!(msg.contains("read-only"));
+            for alt in repl {
+                assert!(ToolProfile::Reviewer.allows(alt));
+                assert_eq!(reg.required_scope(alt), Some(SessionScope::Read));
             }
         }
     }

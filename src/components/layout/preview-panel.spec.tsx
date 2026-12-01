@@ -382,6 +382,20 @@ vi.mock("@/lib/novel/chapter-ingest", async (importOriginal) => {
     ...actual, ingestChapter: mocks.ingestChapter 
   }
 })
+vi.mock("@/lib/novel/novel-session-status", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/novel-session-status")>()
+  return {
+    ...actual,
+    markExternalDraftAcceptedInStatus: vi.fn(async () => null),
+  }
+})
+vi.mock("@/lib/novel/formal-writeback", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/formal-writeback")>()
+  return {
+    ...actual,
+    finalizeAcceptedChapter: vi.fn(async () => undefined),
+  }
+})
 vi.mock("@/lib/workspace-layout", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/workspace-layout")>()
   return {
@@ -2101,7 +2115,11 @@ describe("PreviewPanel 一键排版与去AI味", () => {
     chapterSetup()
     const { cleanup } = await renderPanel()
     fireEvent.click(screen.getByText("批量去AI味"))
-    await waitFor(() => expect(screen.getByTestId("de-ai-batch-dialog").dataset.open).toBe("true"))
+    await waitFor(() => {
+      const dialog = screen.getByTestId("de-ai-batch-dialog")
+      expect(dialog.dataset.open).toBe("true")
+      expect(dialog.dataset.running).toBe("false")
+    })
     fireEvent.click(screen.getByTestId("de-ai-batch-close"))
     await waitFor(() => expect(screen.getByTestId("de-ai-batch-dialog").dataset.open).toBe("false"))
     cleanup()

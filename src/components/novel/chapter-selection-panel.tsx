@@ -15,7 +15,18 @@ import { useTranslation } from "react-i18next"
 import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle, Overlay as DialogOverlay } from "@radix-ui/react-dialog"
 import { Button } from "@/components/ui/button"
 import { CheckSquare, Square, Play, X, Loader2, Minimize2, Users, CheckCircle2, Workflow } from "lucide-react"
-import type { RecognizedCharacter } from "@/lib/novel"
+import { useWikiStore } from "@/stores/wiki-store"
+import { normalizePath } from "@/lib/path-utils"
+import { toErrorMessage } from "@/lib/utils"
+import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
+import {
+  loadCharacterWorkstationStore,
+  migrateLegacyWorkstationDrafts,
+  saveCharacterWorkstationDraft,
+  syncWorkstationDraftToCanonicalEntity,
+  toCharacterWorkstationDraftMap,
+  type RecognizedCharacter,
+} from "@/lib/novel"
 import { CharacterSelectionPanel } from "./character-selection-panel"
 import { CharacterWorkstationView } from "./character-workstation-view"
 import type { CharacterWorkstationItem } from "./character-workstation-view"
@@ -97,24 +108,77 @@ export function ChapterSelectionPanel({
   // 不再级联取消（cancelTask 会清识别态致入口消失）。setTimeout(0) 在派发完成后自动清理。
   const panelEscSuppressRef = useRef(false)
 
-  // C7 角色工作台：草稿按角色 id 隔离，写透 localStorage 真实数据源（R1-F1）。
-  // 获取时洗掉破坏 JSON，保持与内存态同步；钮为固定版本键，后续批次可按 project 拆分。
-  const workstationDraftsRef = useRef<Record<string, string>>({})
-  const draftsRestoredRef = useRef(false)
-  if (!draftsRestoredRef.current) {
-    draftsRestoredRef.current = true
-    try {
-      const raw = typeof localStorage !== "undefined" ? localStorage.getItem("niko-buddy.workstationDrafts.v1") : null
-      if (raw) {
-        const parsed = JSON.parse(raw) as unknown
-        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-          workstationDraftsRef.current = parsed as Record<string, string>
+  // C7 角色工作台：按当前项目 `.novel/character-workstation.json` 隔离持久化；无项目时纯内存降级，绝不读写全局键。
+  const project = useWikiStore((s) => s.project)
+  const projectPath = project ? normalizePath(project.path).trim() || null : null
+
+  const mountedRef = useRef(true)
+  const activeProjectPathRef = useRef<string | null>(projectPath)
+  activeProjectPathRef.current = projectPath
+  const projectEpochRef = useRef(0)
+  const committingRef = useRef(false)
+
+  const [workstationDrafts, setWorkstationDrafts] = useState<Record<string, string>>({})
+  const [committingCharacterId, setCommittingCharacterId] = useState<string | null>(null)
+  const [commitNotice, setCommitNotice] = useState<string | null>(null)
+  const [commitError, setCommitError] = useState<string | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      projectEpochRef.current += 1
+    }
+  }, [])
+
+  useEffect(() => {
+    projectEpochRef.current += 1
+    const startEpoch = projectEpochRef.current
+    committingRef.current = false
+    setWorkstationDrafts({})
+    setCommittingCharacterId(null)
+    setCommitNotice(null)
+    setCommitError(null)
+    if (!projectPath) {
+      return
+    }
+    const targetPath = projectPath
+    let cancelled = false
+
+    const loadWorkstationDrafts = async () => {
+      try {
+        const loaded = await loadCharacterWorkstationStore(targetPath)
+        const resolved =
+          Object.keys(loaded.entries).length === 0
+            ? await migrateLegacyWorkstationDrafts(targetPath)
+            : loaded
+        if (
+          cancelled ||
+          !mountedRef.current ||
+          projectEpochRef.current !== startEpoch ||
+          activeProjectPathRef.current !== targetPath
+        ) {
+          return
+        }
+        const loadedMap = toCharacterWorkstationDraftMap(resolved)
+        setWorkstationDrafts((prev) => ({ ...loadedMap, ...prev }))
+      } catch (err: unknown) {
+        if (
+          !cancelled &&
+          mountedRef.current &&
+          projectEpochRef.current === startEpoch &&
+          activeProjectPathRef.current === targetPath
+        ) {
+          setCommitError(toErrorMessage(err))
         }
       }
-    } catch {
-      workstationDraftsRef.current = {}
     }
-  }
+
+    void loadWorkstationDrafts()
+    return () => {
+      cancelled = true
+    }
+  }, [projectPath])
 
   // 同步 isAnalyzing 到父组件
   useEffect(() => {
@@ -228,15 +292,72 @@ export function ChapterSelectionPanel({
     appearances: c.appearances,
   }))
 
-  /** 工作台草稿变更：内存（按 id 隔离）+ localStorage 写透，保持重开/重挂载可恢复。 */
+  /** 工作台草稿变更：受控态更新 + 有 projectPath 时原子落盘项目私有存储。 */
   const handleWorkstationDraft = (id: string, draft: string) => {
-    workstationDraftsRef.current[id] = draft
-    try {
-      if (typeof localStorage !== "undefined") {
-        localStorage.setItem("niko-buddy.workstationDrafts.v1", JSON.stringify(workstationDraftsRef.current))
+    setWorkstationDrafts((prev) => ({ ...prev, [id]: draft }))
+    setCommitNotice(null)
+    setCommitError(null)
+    const targetPath = activeProjectPathRef.current
+    if (!targetPath) return
+    const startEpoch = projectEpochRef.current
+    void saveCharacterWorkstationDraft(targetPath, id, draft).catch((err: unknown) => {
+      if (
+        mountedRef.current &&
+        projectEpochRef.current === startEpoch &&
+        activeProjectPathRef.current === targetPath
+      ) {
+        setCommitError(toErrorMessage(err))
       }
-    } catch {
-      /* 存储不可用时仅保留内存态，不阻断写作流程 */
+    })
+  }
+
+  /** Draft-first 显式写入：将角色草稿同步至正典角色设定实体并刷新项目数据版本与文件树。 */
+  const handleCommitWorkstationToCharacter = async (
+    character: CharacterWorkstationItem,
+    draftText: string,
+  ): Promise<void> => {
+    const targetPath = activeProjectPathRef.current
+    if (!targetPath || committingRef.current) return
+    const startEpoch = projectEpochRef.current
+    committingRef.current = true
+    setCommittingCharacterId(character.id)
+    setCommitNotice(null)
+    setCommitError(null)
+    try {
+      const result = await syncWorkstationDraftToCanonicalEntity(targetPath, character, draftText)
+      if (
+        !mountedRef.current ||
+        projectEpochRef.current !== startEpoch ||
+        activeProjectPathRef.current !== targetPath
+      ) {
+        return
+      }
+      setCommitNotice(
+        t("novel.workstation.commitSuccess", {
+          name: character.name,
+          path: result.entityPath,
+        }),
+      )
+      useWikiStore.getState().bumpDataVersion?.()
+      await refreshAdoptedProjectFileTree({
+        targetRoot: targetPath,
+        getActiveProjectPath: () => useWikiStore.getState().project?.path ?? "",
+        isMounted: () => mountedRef.current && projectEpochRef.current === startEpoch,
+        setFileTree: useWikiStore.getState().setFileTree,
+      })
+    } catch (err: unknown) {
+      if (
+        mountedRef.current &&
+        projectEpochRef.current === startEpoch &&
+        activeProjectPathRef.current === targetPath
+      ) {
+        setCommitError(toErrorMessage(err))
+      }
+    } finally {
+      if (mountedRef.current && projectEpochRef.current === startEpoch) {
+        committingRef.current = false
+        setCommittingCharacterId(null)
+      }
     }
   }
 
@@ -619,7 +740,7 @@ export function ChapterSelectionPanel({
       {showWorkstation && (
         <CharacterWorkstationOverlay
           items={workstationItems}
-          initialDrafts={workstationDraftsRef.current}
+          drafts={workstationDrafts}
           onClose={() => {
             // UAT C7-2：工作台 Esc 关闭（含 Radix 级联触发时）置位抑制标志，
             // 同一 keydown 中角色弹窗不再响应 Esc（消费后复位）。
@@ -627,6 +748,14 @@ export function ChapterSelectionPanel({
             setShowWorkstation(false)
           }}
           onDraftChange={handleWorkstationDraft}
+          onActiveCharacterChange={() => {
+            setCommitNotice(null)
+            setCommitError(null)
+          }}
+          onCommitToCharacter={projectPath ? handleCommitWorkstationToCharacter : undefined}
+          committingId={committingCharacterId}
+          commitNotice={commitNotice}
+          commitError={commitError}
         />
       )}
     </div>
@@ -638,14 +767,24 @@ export function ChapterSelectionPanel({
  *  与外层章节面板、内层角色弹窗共用同一套模态契约（UAT C7-2/C7-3）。 */
 function CharacterWorkstationOverlay({
   items,
-  initialDrafts,
+  drafts,
   onClose,
   onDraftChange,
+  onActiveCharacterChange,
+  onCommitToCharacter,
+  committingId,
+  commitNotice,
+  commitError,
 }: {
   items: CharacterWorkstationItem[]
-  initialDrafts: Record<string, string>
+  drafts: Record<string, string>
   onClose: () => void
   onDraftChange: (id: string, draft: string) => void
+  onActiveCharacterChange: () => void
+  onCommitToCharacter?: (character: CharacterWorkstationItem, draft: string) => void | Promise<void>
+  committingId: string | null
+  commitNotice: string | null
+  commitError: string | null
 }) {
   const { t } = useTranslation()
   return (
@@ -691,8 +830,13 @@ function CharacterWorkstationOverlay({
           <div className="min-h-0 flex-1 overflow-hidden p-4">
             <CharacterWorkstationView
               characters={items}
-              initialDrafts={initialDrafts}
+              drafts={drafts}
               onBasicDraftChange={onDraftChange}
+              onActiveCharacterChange={onActiveCharacterChange}
+              onCommitToCharacter={onCommitToCharacter}
+              committingId={committingId}
+              commitNotice={commitNotice}
+              commitError={commitError}
             />
           </div>
         </div>

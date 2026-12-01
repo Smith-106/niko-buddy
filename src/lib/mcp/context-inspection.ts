@@ -59,8 +59,8 @@ import {
   type RoutingTelemetrySink,
   type SixReviewDimensionKey,
 } from "@/lib/novel"
+import { computeContextBudget, type ContextBudget } from "@/lib/context-budget"
 import { TASK_PROMPT_KEYS, useWikiStore } from "@/stores/wiki-store"
-import { OFFLINE_MODE_KEY } from "@/stores/wiki-store-config"
 import type {
   EmbeddingConfig,
   LlmConfig,
@@ -623,9 +623,26 @@ interface PackMetadata {
     presentFields: string[]
     baselinePresentFields: string[]
   }
+  /** W2-2: 由 computeContextBudget 产出的结构化上下文预算分配明细。 */
+  contextBudget: {
+    maxContextSize?: number
+    contextTokenBudget?: number
+    chapterNumber?: number
+    allocated: ContextBudget
+    contextUsage?: ContextPack["contextUsage"]
+  }
 }
 
-async function buildPackMetadata(pack: ContextPack): Promise<PackMetadata> {
+interface BuildPackBudgetInput {
+  maxContextSize?: number
+  contextTokenBudget?: number
+  chapterNumber?: number
+}
+
+async function buildPackMetadata(
+  pack: ContextPack,
+  budgetInput?: BuildPackBudgetInput,
+): Promise<PackMetadata> {
   const canonical = canonicalizeContextPackForHash(pack)
   const serializedPack = JSON.stringify(pack)
   const source = pack as unknown as Record<string, unknown>
@@ -634,6 +651,10 @@ async function buildPackMetadata(pack: ContextPack): Promise<PackMetadata> {
   const gaps = Array.isArray(pack.gaps) ? pack.gaps : []
   const recent = pack.recentChapterContents
   const exemplars = pack.styleExemplars
+  const allocatedBudget = computeContextBudget(
+    budgetInput?.maxContextSize,
+    budgetInput?.chapterNumber,
+  )
   return {
     productionFingerprint: fingerprintText(canonical),
     canonicalSha256: await computeCheckpointDigest(canonical),
@@ -667,6 +688,19 @@ async function buildPackMetadata(pack: ContextPack): Promise<PackMetadata> {
       staticBaselineOnly: presentFields.length === 0 && baselinePresentFields.length > 0,
       presentFields: [...presentFields],
       baselinePresentFields: [...baselinePresentFields],
+    },
+    contextBudget: {
+      ...(typeof budgetInput?.maxContextSize === "number" && budgetInput.maxContextSize > 0
+        ? { maxContextSize: budgetInput.maxContextSize }
+        : {}),
+      ...(typeof budgetInput?.contextTokenBudget === "number" && budgetInput.contextTokenBudget > 0
+        ? { contextTokenBudget: budgetInput.contextTokenBudget }
+        : {}),
+      ...(typeof budgetInput?.chapterNumber === "number" && budgetInput.chapterNumber > 0
+        ? { chapterNumber: budgetInput.chapterNumber }
+        : {}),
+      allocated: allocatedBudget,
+      ...(pack.contextUsage ? { contextUsage: pack.contextUsage } : {}),
     },
   }
 }
@@ -860,7 +894,11 @@ export async function inspectContext(
       telemetrySink: DISCARD_TELEMETRY_SINK,
     }
     const pack = copySerializable(await deps.buildContextPack(projectPath, params.task, chapter.number, options))
-    const packMetadata = await buildPackMetadata(pack)
+    const packMetadata = await buildPackMetadata(pack, {
+      maxContextSize: configAtStart.llmConfig.maxContextSize,
+      contextTokenBudget: configAtStart.novelConfig.contextTokenBudget,
+      chapterNumber: chapter.number,
+    })
     const gold = await loadInspectionGold(projectPath, deps)
     const createdAt = now()
     inspectionId = crypto.randomUUID()
@@ -1136,92 +1174,11 @@ const CONTEXT_PREPARE_PARAM_KEYS = new Set([
   "limit",
 ])
 
-// 模块级引用计数内存离线守卫：仅操作 Zustand 内存态，严禁调用 setOfflineMode（避免写 localStorage）。
-let localOnlyGuardRefCount = 0
-let localOnlyGuardSavedOfflineMode: boolean | null = null
-let localOnlyGuardLastObservedStorage: string | null = null
-let localOnlyGuardExternalOverride: boolean | null = null
-let localOnlyGuardUnsubscribe: (() => void) | null = null
-let localOnlyGuardUpdatingStore = false
-
-function readOfflineModeStorageSafe(): string | null {
-  try {
-    if (typeof localStorage === "undefined") return null
-    return localStorage.getItem(OFFLINE_MODE_KEY)
-  } catch {
-    return null
-  }
-}
-
-function setOfflineModeInMemory(value: boolean): void {
-  localOnlyGuardUpdatingStore = true
-  try {
-    useWikiStore.setState({ offlineMode: value })
-  } finally {
-    localOnlyGuardUpdatingStore = false
-  }
-}
-
 /**
- * 在纯内存离线守卫内执行本地只读检索（零 `localStorage` 写入、支持并发引用计数与外部用户切换保护）。
+ * `local_only` 检索透传包装（历史全局 store 守卫已移除；实际离线语义经 DI `options.offlineMode: true` 逐层透传）。
  */
 export async function runWithLocalOnlyRetrieval<T>(fn: () => Promise<T>): Promise<T> {
-  if (localOnlyGuardRefCount === 0) {
-    localOnlyGuardSavedOfflineMode = useWikiStore.getState().offlineMode
-    localOnlyGuardLastObservedStorage = readOfflineModeStorageSafe()
-    localOnlyGuardExternalOverride = null
-    localOnlyGuardUnsubscribe = useWikiStore.subscribe((state, prevState) => {
-      if (localOnlyGuardUpdatingStore) return
-      const currentStorage = readOfflineModeStorageSafe()
-      const storageChanged =
-        currentStorage !== localOnlyGuardLastObservedStorage
-        && (currentStorage === "1" || currentStorage === "0")
-      if (storageChanged) {
-        localOnlyGuardLastObservedStorage = currentStorage
-      }
-      if (state.offlineMode !== prevState.offlineMode) {
-        localOnlyGuardExternalOverride = state.offlineMode
-      } else if (storageChanged) {
-        localOnlyGuardExternalOverride = currentStorage === "1"
-      }
-    })
-  }
-  localOnlyGuardRefCount += 1
-
-  try {
-    if (!useWikiStore.getState().offlineMode) {
-      setOfflineModeInMemory(true)
-    }
-    return await fn()
-  } finally {
-    localOnlyGuardRefCount = Math.max(0, localOnlyGuardRefCount - 1)
-    if (localOnlyGuardRefCount === 0) {
-      const savedOffline = localOnlyGuardSavedOfflineMode ?? false
-      const lastObservedStorage = localOnlyGuardLastObservedStorage
-      const externalOverride = localOnlyGuardExternalOverride
-      const unsubscribe = localOnlyGuardUnsubscribe
-      localOnlyGuardSavedOfflineMode = null
-      localOnlyGuardLastObservedStorage = null
-      localOnlyGuardExternalOverride = null
-      localOnlyGuardUnsubscribe = null
-      unsubscribe?.()
-
-      const currentStorage = readOfflineModeStorageSafe()
-      let restoreTarget = savedOffline
-      if (
-        currentStorage !== lastObservedStorage
-        && (currentStorage === "1" || currentStorage === "0")
-      ) {
-        restoreTarget = currentStorage === "1"
-      } else if (externalOverride !== null) {
-        restoreTarget = externalOverride
-      }
-
-      if (useWikiStore.getState().offlineMode !== restoreTarget) {
-        setOfflineModeInMemory(restoreTarget)
-      }
-    }
-  }
+  return await fn()
 }
 
 export interface PrepareWriteContextParams {
@@ -1849,6 +1806,7 @@ export async function runPrepareWriteContext(
       llmConfig: configAtStart.llmConfig,
       novelConfig: configAtStart.novelConfig,
       novelMode: configAtStart.novelMode,
+      ...(resolvedRetrievalMode === "local_only" ? { offlineMode: true } : {}),
       embeddingConfig:
         resolvedRetrievalMode === "local_only"
           ? { ...configAtStart.embeddingConfig, enabled: false }
@@ -1886,7 +1844,11 @@ export async function runPrepareWriteContext(
       resolvedRetrievalMode === "local_only"
         ? await localOnlyRunner(executeBuilds)
         : await executeBuilds()
-    const packMetadata = await buildPackMetadata(built.pack)
+    const packMetadata = await buildPackMetadata(built.pack, {
+      maxContextSize: configAtStart.llmConfig.maxContextSize,
+      contextTokenBudget: configAtStart.novelConfig.contextTokenBudget,
+      chapterNumber: targetChapter,
+    })
     const fullWritingPrompt = contextPackToPrompt(
       built.pack,
       configAtStart.novelConfig.contextTokenBudget,
@@ -2061,7 +2023,9 @@ export async function runPrepareWriteContext(
     }
     cache.set(snapshot.prepareId, snapshot)
   } else {
-    // 命中时刷新 LRU 顺序，确保最久未访问批次先被淘汰
+    // 命中且通过终检时刷新滑动 TTL（now + PREPARE_CACHE_TTL_MS）与 LRU 顺序，
+    // 避免活跃批次在连续活动窗口中途过期，同时确保最久未访问批次先被淘汰
+    snapshot.expiresAt = now() + PREPARE_CACHE_TTL_MS
     cache.delete(snapshot.prepareId)
     cache.set(snapshot.prepareId, snapshot)
   }

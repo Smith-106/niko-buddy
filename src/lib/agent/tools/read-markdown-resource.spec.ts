@@ -57,6 +57,24 @@ describe("readMarkdownResource 显式路径", () => {
     expect(out).toContain("必须位于大纲目录内")
   })
 
+  it("拒绝 name 穿越、编码越狱、空字节与 POSIX 大小写不一致路径", async () => {
+    const attacks: Array<Record<string, unknown>> = [
+      { name: "../../etc/passwd" },
+      { name: "/other/secret" },
+      { name: "%2e%2e/secret" },
+      { path: "/base/../other/a.md" },
+      { path: "%2e%2e/a.md" },
+      { path: "a\0b.md" },
+      { path: "/Base/a.md" },
+    ]
+    for (const params of attacks) {
+      const out = await readMarkdownResource("/base", params, "大纲", readMock)
+      expect(out).toContain("必须位于大纲目录内")
+    }
+    expect(readMock).not.toHaveBeenCalled()
+    expect(listMock).not.toHaveBeenCalled()
+  })
+
   it("显式路径读不到时按 basename 模糊兜底", async () => {
     readMock.mockImplementation(async (p: string) => {
       if (p === "/base/docs/missing-notes.md") return "模糊命中"

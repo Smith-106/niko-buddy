@@ -718,6 +718,7 @@ export async function reviewChapterDimension({
   reviewSkillsPrompt,
   contextTokenBudget,
   promptCacheKey,
+  traceRunId,
 }: {
   llmConfig: LlmConfig
   contextPack: ContextPack
@@ -739,6 +740,7 @@ export async function reviewChapterDimension({
   /** Phase 1：可选审查上下文 token 上限（缺省 undefined，零行为变化）。 */
   contextTokenBudget?: number
   promptCacheKey?: string
+  traceRunId?: string
 }): Promise<DimensionReviewResult> {
   callbacks.onThinking?.(dimension.key, formatDimensionThinking(dimension, "正在读取上下文..."))
   const sharedPrefix = buildSharedDimensionReviewPrefix(contextPack, chapterContent, {
@@ -765,6 +767,7 @@ export async function reviewChapterDimension({
     novelConfig,
     reviewSkillsPrompt,
     promptCacheKey,
+    traceRunId,
   )
   try {
     return parseDimensionReviewResult(dimension, singleStepText, singleStepText)
@@ -793,6 +796,7 @@ export async function reviewChapterDimension({
     novelConfig,
     reviewSkillsPrompt,
     promptCacheKey,
+    traceRunId,
   )
   return parseDimensionReviewResult(dimension, finalText, singleStepText)
 }
@@ -876,6 +880,7 @@ export async function runSixDimensionReview({
   novelMode,
   priorReviewResults,
   contextPack: injectedContextPack,
+  traceRunId,
 }: {
   projectPath: string
   chapterContent: string
@@ -892,6 +897,7 @@ export async function runSixDimensionReview({
   novelMode?: boolean
   priorReviewResults?: NovelReviewResult[]
   contextPack?: ContextPack
+  traceRunId?: string
 }): Promise<Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>> {
   const injectedNovelConfig = novelConfig ?? useWikiStore.getState().novelConfig
   const resolvedBaseLlmConfig = llmConfig ?? useWikiStore.getState().llmConfig
@@ -1116,6 +1122,7 @@ export async function runSixDimensionReview({
             ...(reviewSkillsPrompt ? { reviewSkillsPrompt } : {}),
             ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
             promptCacheKey: reviewCacheKey,
+            ...(traceRunId ? { traceRunId } : {}),
           })
           callbacks.onDimensionThinking?.(key, outcome.result.thinking)
           const consensusLabel = `consensus:${consensusModels.map((m) => m.model || "unknown").join("+")}`
@@ -1140,6 +1147,7 @@ export async function runSixDimensionReview({
           ...(reviewSkillsPrompt ? { reviewSkillsPrompt } : {}),
           ...(reviewContextTokenBudget !== undefined ? { contextTokenBudget: reviewContextTokenBudget } : {}),
           promptCacheKey: reviewCacheKey,
+          ...(traceRunId ? { traceRunId } : {}),
           callbacks: {
             onThinking: (dimensionKey, thinking) => {
               callbacks.onDimensionThinking?.(dimensionKey, thinking)
@@ -1189,6 +1197,7 @@ async function runDimensionStage(
   novelConfig?: NovelConfig,
   reviewSkillsPrompt?: string,
   promptCacheKey?: string,
+  traceRunId?: string,
 ): Promise<string> {
   // 保持六维共享的 system 消息逐字节一致（通用审稿角色 + review extra + reviewSkillsPrompt），
   // 避免逐维度 label / universalRules 破坏 Anthropic 与 OpenAI 跨 6 维前缀缓存命中。
@@ -1240,6 +1249,7 @@ async function runDimensionStage(
       temperature: getNovelRoleTemperature(roleKey),
       reasoning: { mode: (novelConfig ?? useWikiStore.getState().novelConfig).reviewReasoningEffort ?? "high" },
       ...(promptCacheKey ? { promptCacheKey } : {}),
+      ...(traceRunId ? { traceRunId } : {}),
     },
   )
   // R2-W04：流式回调上报错误时必须显式抛出，禁止用截断残片继续解析或掩盖真实流错。

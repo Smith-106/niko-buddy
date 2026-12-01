@@ -15,6 +15,29 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.38.0（2026-12-02）：P0/P1 安全隔离加固、antigravity_subagent 沙箱与取消、WriterSub 双层隔离、Draft-first 状态回读与全量动态门禁收口。
+    version: "2.38.0",
+    date: "2026-12-02",
+    highlights: {
+      en: [
+        "Hardened WebView and MCP security boundaries (P0-1, P0-3, P1-1): removed the secret_get WebView IPC endpoint while keeping crate-internal read_secret_sync, enforced dual-layer WriterSub isolation (56/41/34/28 tool counts across profiles, removing draft.record_review from writer-sub and gating DraftRecordReviewTool and draft-record-review-tool.ts unconditionally on callerProfile), upgraded the pure-declarative niko-buddy-writer plugin to v1.4.1, and added TrustedWorkspacesStore isolation, symlink/reparse guards, and SSRF protection.",
+        "Secured antigravity_subagent execution and cancellation (P0-2, P1-2): eliminated Clippy too_many_arguments warnings via HeadlessEnvelopeInput, enforced fail-closed 6-step CWD sandbox validation blocking UNC/verbatim/device paths, symlinks, Windows junctions, credential directories, and OS directories, and wired end-to-end ProcessTree termination through antigravity_subagent_cancel and TypeScript AbortSignal propagation.",
+        "Closed Draft-first and workflow integrity gaps (P1-4, P1-5, S-2, S-5): routed agent-tools chapter edits and validated structured outlines back into .novel/status.json and OutlineModel storage, invalidated chapter caches immediately on draft adoption in MainControlView and AntigravityAcpView, restored .qm-drafts/ reopen recovery with Draft-first gating in CampaignDashboardDialog, wired run-chapter-workflow callbacks and opt-in bounded post-approval continuations, and resolved arc-settlement deadlocks with workflow.settle_arc.",
+        "Aligned with Google Antigravity 2026-11-30 compliance policy and interactive ACP workflows: added persistent first-screen acp-compliance-notice outside collapsible ops panels, introduced controlled unmodified agy subagent delegation (delegate_antigravity_subagent), split per-slot ACP connections with session/load, and synchronized 5,352 1:1 zh/en localization keys.",
+        "Completed Module Atlas 0/0 zero-unwired production wiring and UI workspace hardening: connected remaining MarketRadar, StyleEngine, WorkflowEditor, PromptLab, and CharacterWorkstation stores across 1,047 modules (4,898 edges) with 0 unwired and 0 spec-only modules, upgraded WorldLibraryView and ForeshadowingPanel to in-place CRUD studios, and normalized Option/null IPC boundaries.",
+        "Upgraded quality gates and real Windows WebView2 end-to-end verification (P0-4): expanded check-consistency to 17/17 checks (157 registered Tauri commands, 0 dead commands), isolated graph-view OOM tests in test:coverage, and extended tauri-desktop-smoke.mjs to verify WriterSub 41-tool isolation, compliance notice visibility, plugin v1.4.1 status, subagent sandbox/cancel checks, and workbench pipelineMotion routes on real desktop builds.",
+      ],
+      zh: [
+        "加固 WebView 与 MCP 安全隔离边界（P0-1 / P0-3 / P1-1）：彻底移除 secret_get WebView IPC 暴露并保留 crate 内部 read_secret_sync 消费；落实 WriterSub 双层隔离（4 档 Profile 精准收敛为 56/41/34/28，从 writer-sub 移除 draft.record_review 并在 DraftRecordReviewTool 与 draft-record-review-tool.ts 无条件拦截非 reviewer/full-legacy 调用）；纯声明式 niko-buddy-writer 插件升至 v1.4.1，并补齐受信任工作区隔离、符号链接/重解析点防护与公网 SSRF 拦截。",
+        "加固 antigravity_subagent 沙箱校验与进程树取消（P0-2 / P1-2）：以 HeadlessEnvelopeInput 消除 Clippy too_many_arguments 编译告警；落实 fail-closed 6 步 CWD 安全校验（拦截 UNC/Verbatim/设备路径、符号链接、Windows 目录联接点、凭证目录及系统目录，仅放行受信任工作区或校验后的活动项目根）；全链路打通 antigravity_subagent_cancel ProcessTree 终止与前端 AbortSignal 取消传播。",
+        "封堵 Draft-first 旁路与工作流状态闭环（P1-4 / P1-5 / S-2 / S-5）：修复 agent-tools 章节改道与结构化大纲直写的 status.json/OutlineModel 旁路；在 MainControlView 与 AntigravityAcpView 采纳草稿后立即调用 invalidateChapterCache；CampaignDashboardDialog 支持弹窗重开自动回读 .qm-drafts/ 并严守门控采纳；打通 run-chapter-workflow 回调/Trace 透传与主控批准后有界 opt-in 续推，补齐 workflow.settle_arc 解决卷末死锁。",
+        "对齐 Google Antigravity 2026-11-30 合规政策与 ACP 交互体验：在首屏非折叠区域常驻 acp-compliance-notice 合规声明并补齐内存态触发监测；为主控新增受控未修改 agy 子智能体委派工具 delegate_antigravity_subagent；拆分 ACP 按槽独立连接容器并支持 session/load，保持中英双语 5,352 键 1:1 完整对齐。",
+        "达成 Module Atlas 0/0 零未接入生产接线与视图加固：完成 MarketRadar、StyleEngine、WorkflowEditor、PromptLab 与 CharacterWorkstation 等全部核心与 UI 模块生产接线（1,047 模块、4,898 边，unwired=0 且 specOnly=0），升级 WorldLibraryView 与 ForeshadowingPanel 为原位结构化工作室，并统一同步/文件锁与 Option/null IPC 边界。",
+        "升级全量动态门禁与 Windows 真机 WebView2 桌面烟测（P0-4）：check-consistency 升至 17/17 项校验（157 条注册 Tauri 命令、0 死命令），test:coverage 对齐 graph-view.spec.tsx 隔离策略，并扩展 tauri-desktop-smoke.mjs 覆盖 WriterSub 41 工具隔离、合规声明常驻、插件 v1.4.1 状态、子智能体沙箱/取消校验及 workbench pipelineMotion 路由。",
+      ],
+    },
+  },
+  {
     // 2.37.1（2026-11-29）：Fix-Forward 便携版整目录 ZIP 的 pdfium.dll 路径回退修复与三阶段收口发布。
     version: "2.37.1",
     date: "2026-11-29",

@@ -2,6 +2,7 @@
 import { describe, expect, it, vi } from "vitest"
 import { act, fireEvent, screen } from "@/test-helpers/component-test-utils"
 import { getChatPanelMocks, deepGenResult, sessionStatus, PROJECT, setConversation, setMessages, msg, renderPanel, rerenderPanel, unmountPanel, flushAsync, sendText, lastStreamChatCall, lastFinalize, setDeepMode, mockManagedDraft } from "@/test-helpers/chat-panel/chat-panel-test-setup"
+import type { ChatMessage as LLMMessage } from "@/lib/llm-client"
 import { readManagedDeepChapterDraftMessage } from "./chat-message-content"
 
 const mocks = getChatPanelMocks()
@@ -1254,6 +1255,191 @@ describe("TASK-021 chat-panel round2", () => {
     expect(mocks.rejectDeepChapterDraft).toHaveBeenCalledTimes(1)
     expect(mocks.commitAcceptedDeepChapterDraft).not.toHaveBeenCalled()
     resolveDiscard(sessionStatus())
+    await flushAsync()
+  })
+})
+
+describe("ChatPanel — 长对话会话摘要裁剪（W4-13 session-summary）", () => {
+  function makeTurnPairs(pairCount: number) {
+    const items: ReturnType<typeof msg>[] = []
+    for (let i = 1; i <= pairCount; i += 1) {
+      items.push(
+        msg({
+          id: `u-${i}`,
+          role: "user",
+          content: i === 1 ? "首轮目标：建立修仙宗门体系。" : `第${i}轮追问细节。`,
+        }),
+        msg({
+          id: `a-${i}`,
+          role: "assistant",
+          content: `第${i}轮助手设定回复。`,
+        }),
+      )
+    }
+    return items
+  }
+
+  it("短对话边界（共 14 条可用消息）：不生成摘要，全部原文直出", async () => {
+    setConversation("conv-1")
+    // 6 轮（12 条）+ 1 条用户消息 = 13 条，sendText 后恰好 14 条（<= 14 不裁剪）
+    setMessages([
+      ...makeTurnPairs(6),
+      msg({ id: "u-7", role: "user", content: "第7轮前置提问。" }),
+    ])
+    renderPanel()
+    await sendText("第14条消息")
+    const [, rawMessages] = lastStreamChatCall()
+    const llmMessages = rawMessages as LLMMessage[]
+    expect(llmMessages.filter((m) => m.role === "system")).toHaveLength(0)
+    expect(llmMessages).toHaveLength(14)
+    expect(llmMessages[llmMessages.length - 1]?.content).toBe("第14条消息")
+  })
+
+  it("长对话（无项目 > 14 条）：注入唯一首条 system 摘要、裁剪近 2 条，并在重生成复用缓存与续问重建摘要", async () => {
+    setConversation("conv-1")
+    // 7 轮（14 条）+ sendText("第8轮新问") = 15 条（> 14 触发摘要裁剪）
+    setMessages(makeTurnPairs(7))
+    renderPanel()
+
+    // 1. 初次发送：无缓存 → 构建摘要并写入单条 index=0 system
+    await sendText("第8轮新问")
+    const [, firstRaw] = lastStreamChatCall()
+    const firstMsgs = firstRaw as LLMMessage[]
+    expect(firstMsgs.filter((m) => m.role === "system")).toHaveLength(1)
+    expect(firstMsgs[0]?.role).toBe("system")
+    expect(typeof firstMsgs[0]?.content).toBe("string")
+    expect(firstMsgs[0]?.content).toContain("## 会话上下文摘要")
+    expect(firstMsgs[0]?.content).toContain("首轮目标：建立修仙宗门体系。")
+    expect(firstMsgs.slice(1)).toEqual([
+      { role: "assistant", content: "第7轮助手设定回复。" },
+      { role: "user", content: "第8轮新问" },
+    ])
+
+    // 2. 点击重新生成：olderMessages 指纹未变 → 命中 isSessionSummaryFresh === true 复用缓存
+    fireEvent.click(screen.getByTestId("regenerate"))
+    await flushAsync()
+    const [, regenRaw] = lastStreamChatCall()
+    const regenMsgs = regenRaw as LLMMessage[]
+    expect(regenMsgs.filter((m) => m.role === "system")).toHaveLength(1)
+    expect(regenMsgs[0]?.content).toBe(firstMsgs[0]?.content)
+    expect(regenMsgs.slice(1)).toEqual([
+      { role: "assistant", content: "第7轮助手设定回复。" },
+      { role: "user", content: "第8轮新问" },
+    ])
+
+    // 3. 续问第9轮：olderMessages 增长、指纹变更 → isSessionSummaryFresh === false 重建摘要
+    await sendText("第9轮新问")
+    const [, nextRaw] = lastStreamChatCall()
+    const nextMsgs = nextRaw as LLMMessage[]
+    expect(nextMsgs.filter((m) => m.role === "system")).toHaveLength(1)
+    expect(nextMsgs[0]?.role).toBe("system")
+    expect(nextMsgs[0]?.content).toContain("首轮目标：建立修仙宗门体系。")
+    expect(nextMsgs[0]?.content).toContain("第8轮新问")
+    expect(nextMsgs.slice(1)).toEqual([
+      { role: "assistant", content: "" },
+      { role: "user", content: "第9轮新问" },
+    ])
+  })
+
+  it("长对话 + 有项目检索（ContentBlock[]）：单 system 且 cacheControl 稳定前缀不受污染", async () => {
+    mocks.wikiState.project = PROJECT
+    mocks.wikiState.novelMode = false
+    mocks.isGreeting.mockReturnValue(false)
+    setConversation("conv-1")
+    setMessages(makeTurnPairs(7))
+    renderPanel()
+
+    await sendText("结合设定回答第8问")
+    const [, rawMessages] = lastStreamChatCall()
+    const llmMessages = rawMessages as LLMMessage[]
+    expect(llmMessages.filter((m) => m.role === "system")).toHaveLength(1)
+    const sys = llmMessages[0]
+    expect(sys?.role).toBe("system")
+    expect(Array.isArray(sys?.content)).toBe(true)
+    if (Array.isArray(sys?.content)) {
+      const firstBlock = sys.content[0]
+      const lastBlock = sys.content[sys.content.length - 1]
+      expect(firstBlock?.type).toBe("text")
+      if (firstBlock?.type === "text") {
+        expect(firstBlock.cacheControl).toBe(true)
+        expect(firstBlock.text).not.toContain("会话上下文摘要")
+      }
+      expect(lastBlock?.type).toBe("text")
+      if (lastBlock?.type === "text") {
+        expect(lastBlock.cacheControl).toBeUndefined()
+        expect(lastBlock.text).toContain("## 会话上下文摘要")
+        expect(lastBlock.text).toContain("首轮目标：建立修仙宗门体系。")
+      }
+    }
+    expect(llmMessages.slice(1)).toHaveLength(2)
+    expect(llmMessages[llmMessages.length - 1]?.content).toContain("结合设定回答第8问")
+  })
+
+  it("长对话 + 有项目问候短路（string system）：合并进唯一 index=0 system 消息", async () => {
+    mocks.wikiState.project = PROJECT
+    mocks.isGreeting.mockReturnValue(true)
+    setConversation("conv-1")
+    setMessages(makeTurnPairs(7))
+    renderPanel()
+
+    await sendText("你好")
+    const [, rawMessages] = lastStreamChatCall()
+    const llmMessages = rawMessages as LLMMessage[]
+    expect(llmMessages.filter((m) => m.role === "system")).toHaveLength(1)
+    const sys = llmMessages[0]
+    expect(sys?.role).toBe("system")
+    expect(typeof sys?.content).toBe("string")
+    expect(sys?.content).toContain("资料库问答助手")
+    expect(sys?.content).toContain("## 会话上下文摘要")
+    expect(sys?.content).toContain("首轮目标：建立修仙宗门体系。")
+    expect(llmMessages.slice(1)).toHaveLength(2)
+  })
+
+  it("长对话但早先历史全空白：摘要为空时不注入空 system 且不裁剪原文", async () => {
+    setConversation("conv-1")
+    const blankMessages = Array.from({ length: 14 }, (_v, idx) =>
+      msg({
+        id: `blank-${idx + 1}`,
+        role: idx % 2 === 0 ? "user" : "assistant",
+        content: "   ",
+      }),
+    )
+    setMessages(blankMessages)
+    renderPanel()
+
+    await sendText("正式提问")
+    const [, rawMessages] = lastStreamChatCall()
+    const llmMessages = rawMessages as LLMMessage[]
+    expect(llmMessages.filter((m) => m.role === "system")).toHaveLength(0)
+    expect(llmMessages).toHaveLength(15)
+    expect(llmMessages[llmMessages.length - 1]?.content).toBe("正式提问")
+  })
+
+  it("删除会话时清理 sessionSummariesRef 缓存条目，重新发起长对话不会命中陈旧摘要", async () => {
+    setConversation("conv-1")
+    setMessages(makeTurnPairs(7))
+    renderPanel()
+
+    await sendText("首轮长问")
+    expect(lastStreamChatCall()[1][0]?.content).toContain("首轮目标：建立修仙宗门体系。")
+
+    fireEvent.click(screen.getByLabelText("删除该会话"))
+    fireEvent.click(screen.getByLabelText("确认删除该会话"))
+    expect(mocks.chatState.deleteConversation).toHaveBeenCalledWith("conv-1")
+
+    // 同 ID 新会话（更换首轮目标内容但保留同 id 与同长度以撞相同 dependencyFingerprint）：若缓存未被清理则会错用旧摘要
+    setConversation("conv-1")
+    setMessages([
+      msg({ id: "u-1", role: "user", content: "全新主线：现代都市悬疑破案。" }),
+      ...makeTurnPairs(7).slice(1),
+    ])
+    rerenderPanel()
+    await sendText("新会话第8问")
+    const [, rebuiltRaw] = lastStreamChatCall()
+    const rebuiltSys = rebuiltRaw[0]
+    expect(rebuiltSys?.role).toBe("system")
+    expect(rebuiltSys?.content).toContain("全新主线：现代都市悬疑破案。")
+    expect(rebuiltSys?.content).not.toContain("修仙宗门体系")
     await flushAsync()
   })
 })

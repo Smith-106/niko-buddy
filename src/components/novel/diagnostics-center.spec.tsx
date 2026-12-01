@@ -324,7 +324,7 @@ describe("信息架构：健康结论在审计之前（审查回归 2）", () =>
 // DiagnosticsCenterView 容器（刷新/恢复确认/取消/失败/预览导出）全链路。
 import { waitFor } from "@testing-library/react"
 import { ask, save } from "@tauri-apps/plugin-dialog"
-import { writeFileAtomic } from "@/commands/fs"
+import { readFile, writeFileAtomic } from "@/commands/fs"
 import { DiagnosticsCenterView } from "./diagnostics-center"
 import type { HealthItem } from "@/lib/diagnostics/health-check"
 import type { KbMetrics } from "@/lib/novel"
@@ -1253,6 +1253,39 @@ describe("DiagnosticsCenterView — 宿主容器（增补）", () => {
     })
     expect(vi.mocked(writeFileAtomic)).not.toHaveBeenCalled()
     expect(screen.queryByTestId("bundle-note")).toBeNull()
+    view.unmount()
+  })
+})
+
+describe("DiagnosticsCenter — PromptRegistryPanel projectPath 传递（TASK-W4-05）", () => {
+  afterEach(cleanup)
+
+  it("有项目路径时向 PromptRegistryPanel 透传 report.projectPath 并渲染可编辑模式；无项目路径时降级只读不写盘", async () => {
+    vi.mocked(readFile).mockRejectedValue(new Error("ENOENT"))
+    const baseCallbacks = {
+      historyView: [],
+      bundlePreview: null,
+      loading: false,
+      recovering: null,
+      recoverNote: null,
+      bundleNote: null,
+      onRecheck: () => undefined,
+      onRecover: () => undefined,
+      onPreviewBundle: () => undefined,
+      onExportBundle: () => undefined,
+    }
+
+    const view = render(<DiagnosticsCenter report={makeReport()} {...baseCallbacks} />)
+    expect(screen.getByTestId("prompt-overrides-section")).toBeTruthy()
+    expect(screen.getByTestId("prompt-registry-writable-notice")).toBeTruthy()
+    await waitForHost(() =>
+      expect(vi.mocked(readFile)).toHaveBeenCalledWith("C:/proj/.novel/prompt-overrides.json"),
+    )
+
+    vi.mocked(readFile).mockClear()
+    view.rerender(<DiagnosticsCenter report={{ ...makeReport(), projectPath: "" }} {...baseCallbacks} />)
+    expect(screen.getByTestId("prompt-registry-readonly-notice")).toBeTruthy()
+    expect(vi.mocked(readFile)).not.toHaveBeenCalled()
     view.unmount()
   })
 })

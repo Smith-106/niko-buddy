@@ -12,7 +12,16 @@ import { parseFrontmatter } from "@/lib/frontmatter"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { isSafeIngestPath } from "@/lib/ingest"
 import type { FileEditAction } from "./agent-parser"
-import { discardChapterDraft, writeDraft } from "./draft-manager"
+import {
+  discardChapterDraft,
+  externalDraftTargetKey,
+  readDraftChapterNumber,
+  writeDraft,
+} from "./draft-manager"
+import { syncExternalDraftToSessionStatus } from "./novel-session-status"
+import { validateOutlineModel } from "./outline-model"
+import { parseOutlineMarkdownToModel } from "./outline-model-parse"
+import { saveOutlineModel } from "./outline-model-store"
 import { DRAFTS_DIR } from "./lifecycle-types"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -161,6 +170,21 @@ export async function applyFileEdit(
       })
       const root = pp.replace(/\/+$/, "")
       const draftPath = `${root}/${DRAFTS_DIR}/${draft.id}.md`
+      const chapterNumber = readDraftChapterNumber(chapterName)
+      try {
+        const targetKey = externalDraftTargetKey(pp, chapterName)
+        await syncExternalDraftToSessionStatus({
+          projectPath: pp,
+          draftId: draft.id,
+          draftPath,
+          chapterName,
+          ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+          targetKey,
+          sourceConversationId: "agent:file-edit",
+        })
+      } catch (err) {
+        console.warn("[agent-tools] Failed to sync external draft to session status (non-fatal):", toErrorMessage(err))
+      }
       return {
         filePath: edit.filePath,
         success: true,
@@ -174,6 +198,16 @@ export async function applyFileEdit(
 
     // wiki/outlines/ 维持直写，保持大纲对话体验不受影响
     await writeFile(normalizedPath, newContent)
+
+    try {
+      const parsedOutline = parseOutlineMarkdownToModel(newContent, { updatedAt: new Date().toISOString() })
+      const validation = validateOutlineModel(parsedOutline.model)
+      if (validation.ok && validation.issues.length === 0 && parsedOutline.signals.chapterCount > 0) {
+        await saveOutlineModel(pp, parsedOutline.model)
+      }
+    } catch (err) {
+      console.warn("[agent-tools] Failed to sync outline model sidecar (non-fatal):", toErrorMessage(err))
+    }
 
     return {
       filePath: edit.filePath,

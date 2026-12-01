@@ -203,6 +203,7 @@ export async function fetchEmbedding(
   cfg: EmbeddingConfig,
   maxRetries = 3,
   onError?: (message: string | null) => void,
+  options?: { offlineMode?: boolean },
 ): Promise<number[] | null> {
   // 错误归因出口：默认写模块级 lastEmbeddingError；并行调用方可传入采集器
   // 以保证确定性（见 collectPageChunkRows：收尾按原 chunk 序回写最后一条）。
@@ -215,8 +216,9 @@ export async function fetchEmbedding(
     report(message)
     console.warn(`[Embedding] ${message}`)
   }
-  // G10 (39 号修复): 统一离线模式短路可选网络依赖
-  if (useWikiStore.getState().offlineMode) return null
+  // G10 (39 号修复) + W2-2: 显式 offlineMode DI 优先，缺省回退 store
+  const isOffline = options?.offlineMode ?? useWikiStore.getState().offlineMode
+  if (isOffline) return null
   if (!cfg.endpoint) return null
 
   // Dispatch once, outside the retry loop: endpoint, auth headers, request
@@ -725,6 +727,68 @@ export interface VectorReconcileReport {
   skipped: boolean
 }
 
+export interface PageReconcileReport {
+  deleted_pages: string[]
+  missing_pages: string[]
+  unchanged_pages: string[]
+  failed_pages: string[]
+  drifted: number
+  pending_consumed: number
+  skipped: boolean
+}
+
+const LOCAL_DRAFT_FILENAME_SUFFIXES = ["-去AI味稿.md", ".draft.md", ".tmp"] as const
+const STRUCTURAL_WIKI_PAGE_IDS = new Set(["index", "log", "overview", "purpose", "schema"])
+
+function isLocalDraftFile(name: string): boolean {
+  const lower = name.toLowerCase()
+  return LOCAL_DRAFT_FILENAME_SUFFIXES.some((s) => lower.endsWith(s.toLowerCase()))
+}
+
+function collectWikiContentFiles(nodes: FileNode[], out: Array<{ id: string; path: string }>): void {
+  for (const node of nodes) {
+    if (node.is_dir && node.children) {
+      collectWikiContentFiles(node.children, out)
+    } else if (!node.is_dir && node.name.endsWith(".md") && !isLocalDraftFile(node.name)) {
+      const id = node.name.replace(/\.md$/, "")
+      if (!STRUCTURAL_WIKI_PAGE_IDS.has(id)) {
+        out.push({ id, path: node.path })
+      }
+    }
+  }
+}
+
+/**
+ * Enumerate expected vector page IDs from `<project>/wiki/**\/*.md`,
+ * excluding structural aggregate views and draft chapter files.
+ */
+export async function listExpectedVectorPageIds(projectPath: string): Promise<string[]> {
+  const pp = normalizePath(projectPath)
+  try {
+    const tree = await listDirectory(`${pp}/wiki`)
+    const mdFiles: Array<{ id: string; path: string }> = []
+    collectWikiContentFiles(tree, mdFiles)
+    return Array.from(new Set(mdFiles.map((f) => f.id))).sort()
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Reconcile LanceDB chunk page_ids against expected live wiki page IDs without re-embedding.
+ */
+export async function vectorReconcilePages(
+  projectPath: string,
+  expectedPageIds: string[],
+  options?: { pruneStale?: boolean },
+): Promise<PageReconcileReport> {
+  return invoke<PageReconcileReport>("vector_reconcile_pages", {
+    projectPath: normalizePath(projectPath),
+    expectedPageIds,
+    ...(options?.pruneStale !== undefined ? { pruneStale: options.pruneStale } : {}),
+  })
+}
+
 /** `ExpectedChunkInput` 的线上形态（Rust `Deserialize` 字段名即协议名）。 */
 interface ExpectedChunkInputWire {
   page_id: string
@@ -781,19 +845,7 @@ export async function embedAllPages(
   }
 
   const mdFiles: { id: string; path: string }[] = []
-  function walk(nodes: FileNode[]) {
-    for (const node of nodes) {
-      if (node.is_dir && node.children) {
-        walk(node.children)
-      } else if (!node.is_dir && node.name.endsWith(".md")) {
-        const id = node.name.replace(/\.md$/, "")
-        if (!["index", "log", "overview", "purpose", "schema"].includes(id)) {
-          mdFiles.push({ id, path: node.path })
-        }
-      }
-    }
-  }
-  walk(tree)
+  collectWikiContentFiles(tree, mdFiles)
 
   const expected: ExpectedChunkInputWire[] = []
   const failedPageIds: string[] = []
@@ -877,10 +929,17 @@ export async function searchByEmbedding(
   query: string,
   cfg: EmbeddingConfig,
   topK: number = 10,
+  options?: { offlineMode?: boolean },
 ): Promise<PageSearchResult[]> {
   if (!cfg.enabled || !cfg.model) return []
 
-  const queryEmb = await fetchEmbedding(query, cfg)
+  const queryEmb = await fetchEmbedding(
+    query,
+    cfg,
+    3,
+    undefined,
+    options?.offlineMode !== undefined ? { offlineMode: options.offlineMode } : undefined,
+  )
   if (!queryEmb) return []
 
   let rawChunks: ChunkSearchResult[] = []

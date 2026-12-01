@@ -12,6 +12,7 @@ import {
   type SearchProvider,
   type SearchProviderOverride,
 } from "@/stores/wiki-store"
+import { selectSearchSlice } from "@/stores/store-config-slices"
 import { saveSearchApiConfig } from "@/lib/project-store"
 import { SEARXNG_CATEGORY_OPTIONS, SERPAPI_ENGINE_OPTIONS, resolveSearchConfig } from "@/lib/web-search"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -47,7 +48,7 @@ const SEARCH_PROVIDERS = [
  */
 export function WebSearchSection() {
   const { t } = useTranslation()
-  const searchApiConfig = useWikiStore((s) => s.searchApiConfig)
+  const searchApiConfig = useWikiStore(selectSearchSlice)
   const setSearchApiConfig = useWikiStore((s) => s.setSearchApiConfig)
   const resolvedConfig = resolveSearchConfig(searchApiConfig)
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})

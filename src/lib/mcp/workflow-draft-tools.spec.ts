@@ -16,6 +16,7 @@ import {
   withProjectLock,
   type ChapterDraft,
   type DeepChapterDecisionGates,
+  type DirectorPersistedFile,
   type NovelDraftStatus,
   type NovelSessionStatus,
   type OutlineModel,
@@ -24,6 +25,7 @@ import {
   runDraftPatch,
   runDraftRecordReview,
   runWorkflowNext,
+  runWorkflowSettleArc,
 } from "./workflow-draft-tools"
 import type { MechanicalGateCompactReport } from "./mechanical-gate"
 
@@ -177,7 +179,7 @@ describe("workflow-draft-tools: workflow.next", () => {
       }),
     }
 
-    // 1. 门控未评估 -> review（reviewer profile 仅推荐只读工具，不含 draft.record_review）
+    // 1. 门控未评估 -> review（reviewer profile 开放只读工具 + draft.record_review 直接持久化门控结论）
     const reviewRes = await runWorkflowNext("/proj", {}, {
       ...commonDeps,
       loadStatus: async () => makeStatus(),
@@ -190,9 +192,10 @@ describe("workflow-draft-tools: workflow.next", () => {
       "context.prepare_write",
       "canon.query",
       "foreshadowing.list",
+      "draft.record_review",
     ])
-    expect(reviewRes.recommendedTools).not.toContain("draft.record_review")
-    expect(reviewRes.workflowHint).toContain("writer-sub")
+    expect(reviewRes.recommendedTools).toContain("draft.record_review")
+    expect(reviewRes.workflowHint).toContain("reviewer profile")
     expect(reviewRes.workflowHint).toContain("draft.record_review")
     expect(reviewRes.requiresHumanAccept).toBe(false)
 
@@ -370,6 +373,7 @@ describe("workflow-draft-tools: workflow.next", () => {
     })
     expect(arcReviewRes.instruction.action).toBe("arc_transition")
     expect(arcReviewRes.instruction.arcStep).toBe("arc_review")
+    expect(arcReviewRes.recommendedTools).toContain("workflow.settle_arc")
 
     const volSummaryRes = await runWorkflowNext("/proj", {}, {
       ...baseDeps,
@@ -384,6 +388,7 @@ describe("workflow-draft-tools: workflow.next", () => {
     })
     expect(volSummaryRes.instruction.action).toBe("arc_transition")
     expect(volSummaryRes.instruction.arcStep).toBe("volume_summary")
+    expect(volSummaryRes.recommendedTools).toContain("workflow.settle_arc")
 
     const newVolRes = await runWorkflowNext("/proj", {}, {
       ...baseDeps,
@@ -722,19 +727,41 @@ describe("workflow-draft-tools: draft.patch", () => {
     const sha = await computeCheckpointDigest(content)
     const writeDraftSpy = vi.fn()
 
-    // 1. GATED_DRAFT_PATCH_FORBIDDEN
+    // 1. 允许对受采纳门保护草稿安全派生新草稿（不传 adoptionGate -> 读回时 fail-closed 为 unassessed）
+    let patchedIndex = 0
     for (const gatedDraft of [
       { id: "d1", chapterName: "第1章", content, createdAt: 1, status: "draft" as const, adoptionGate: { status: "unassessed" as const } },
       { id: "d1", chapterName: "第1章", content, createdAt: 1, status: "draft" as const, sourceConversationId: "mcp:deep-chapter" },
       { id: "d1", chapterName: "第1章", content, createdAt: 1, status: "draft" as const, sourceConversationId: "mcp:external-agent" },
     ]) {
-      await expect(
-        runDraftPatch(
-          "/proj",
-          { draftId: "d1", expectedSha256: sha, edits: [{ find: "第二行", replace: "新行" }] },
-          { listDrafts: async () => [gatedDraft], writeDraft: writeDraftSpy },
-        ),
-      ).rejects.toThrow(/GATED_DRAFT_PATCH_FORBIDDEN/)
+      patchedIndex += 1
+      let recordedMeta: Record<string, unknown> | undefined
+      const patched = await runDraftPatch(
+        "/proj",
+        { draftId: "d1", expectedSha256: sha, edits: [{ find: "第二行", replace: "新行" }] },
+        {
+          listDrafts: async () => [gatedDraft],
+          loadStatus: async () => null,
+          syncExternalDraft: async () => null,
+          writeDraft: async (_pp, chapterName, nextContent, meta) => {
+            recordedMeta = meta as Record<string, unknown> | undefined
+            return {
+              id: `draft_derived_${patchedIndex}`,
+              chapterName,
+              content: nextContent,
+              createdAt: 2,
+              status: "draft",
+              ...meta,
+              adoptionGate: { status: "unassessed" },
+            }
+          },
+        },
+      )
+      expect(patched.draftId).toBe(`draft_derived_${patchedIndex}`)
+      expect(patched.parentDraftId).toBe("d1")
+      expect(patched.revisionRound).toBe(1)
+      expect(recordedMeta?.sourceConversationId).toBe("mcp:draft.patch")
+      expect(recordedMeta?.adoptionGate).toBeUndefined()
     }
 
     // 2. HARD_FUSE_LIMIT_EXCEEDED
@@ -1082,6 +1109,69 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
     expect(res.autoArm.reason).toBe("gate_failed:consistency")
     expect(res.draftStatusAfter).toBe("pending")
     expect(persisted?.draft.draft_status).toBe("pending")
+  })
+
+  it("SPEC-W1-01：draft.partial === true 时强制禁 autoArm，保持 pending 并返回非 ready workflowHint", async () => {
+    const partialDraft: ChapterDraft = {
+      ...draft,
+      id: "draft_partial_w1",
+      partial: true,
+    }
+    const sha = await computeCheckpointDigest(partialDraft.content)
+    let persisted: NovelSessionStatus | null = makeStatus({
+      draft: {
+        draft_id: "draft_partial_w1",
+        file_path: "/proj/.qm-drafts/draft_partial_w1.md",
+        draft_status: "pending",
+        updated_at: "2026-11-26T00:00:00Z",
+      },
+    })
+
+    const res = await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: "draft_partial_w1",
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
+        autoArmEnabled: true,
+      },
+      {
+        listDrafts: async () => [partialDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus: async (_pp, mutator) => {
+          persisted = await mutator(persisted)
+          return persisted
+        },
+        nowIso: () => "2026-11-30T00:00:00Z",
+      },
+    )
+
+    expect(res.autoArm.enabled).toBe(false)
+    expect(res.autoArm.armed).toBe(false)
+    expect(res.requiresHumanAccept).toBe(false)
+    expect(res.draftStatusAfter).toBe("pending")
+    expect(persisted?.draft.draft_status).toBe("pending")
+    expect(res.workflowHint).toContain("partial=true")
+    expect(res.workflowHint).not.toContain("auto-arm 已就绪为 ready")
+
+    // partial=true 与 P0/P1 blockingGate 共存时，workflowHint 须同时保留失败门信息
+    const resWithBlocking = await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: "draft_partial_w1",
+        expectedSha256: sha,
+        gates: { consistency: "fail", anti_ai: "pass", quality: "pass" },
+        autoArmEnabled: true,
+      },
+      {
+        listDrafts: async () => [partialDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus: async (_pp, mutator) => mutator(persisted),
+        nowIso: () => "2026-11-30T00:00:00Z",
+      },
+    )
+    expect(resWithBlocking.workflowHint).toContain("partial=true")
+    expect(resWithBlocking.workflowHint).toContain("consistency")
   })
 
   it("status.json 未初始化时直接初始化唯一真源；旧 .qm-drafts/ 或空闲会话重绑主槽；运行中 Chat .novel/drafts/ 会话隔离写入 external_draft_states", async () => {
@@ -1565,6 +1655,164 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
     expect(persistedWithStale?.decision_gates.quality.repair_suggestions).toEqual([])
   })
 
+  it("TASK-001：canon_auditor 仅允许 reviewer / full-legacy 档位写入，且 recordAdoptionGate 如实写回 passed/blocked/partial", async () => {
+    const sha = await computeCheckpointDigest(draft.content)
+    const updateSessionStatus = vi.fn(async (_pp, mutator) => mutator(makeStatus()))
+
+    for (const forbiddenProfile of ["writer-sub", "architect"]) {
+      await expect(
+        runDraftRecordReview(
+          "/proj",
+          {
+            draftId: "draft_1",
+            expectedSha256: sha,
+            gates: { consistency: "pass", anti_ai: "pass" },
+            reviewerRole: "canon_auditor",
+          },
+          {
+            listDrafts: async () => [draft],
+            updateSessionStatus,
+            callerProfile: forbiddenProfile,
+          },
+        ),
+      ).rejects.toThrow(/REVIEWER_ROLE_FORBIDDEN/)
+    }
+    expect(updateSessionStatus).not.toHaveBeenCalled()
+
+    for (const forbiddenRole of ["literary_critic", "literary-critic", "Literary_Critic", "literary critic"]) {
+      for (const forbiddenProfile of ["writer-sub", "architect"]) {
+        await expect(
+          runDraftRecordReview(
+            "/proj",
+            {
+              draftId: "draft_1",
+              expectedSha256: sha,
+              gates: { consistency: "pass", anti_ai: "pass" },
+              reviewerRole: forbiddenRole,
+            },
+            {
+              listDrafts: async () => [draft],
+              updateSessionStatus,
+              runMechanicalGate: async () => makeCleanMechanicalReport(),
+              callerProfile: forbiddenProfile,
+            },
+          ),
+        ).rejects.toThrow(/REVIEWER_ROLE_FORBIDDEN/)
+      }
+      for (const allowedProfile of ["reviewer", "full-legacy"]) {
+        await runDraftRecordReview(
+          "/proj",
+          {
+            draftId: "draft_1",
+            expectedSha256: sha,
+            gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
+            reviewerRole: forbiddenRole,
+          },
+          {
+            listDrafts: async () => [draft],
+            updateSessionStatus,
+            runMechanicalGate: async () => makeCleanMechanicalReport(),
+            callerProfile: allowedProfile,
+          },
+        )
+      }
+    }
+
+    const gateCalls: Array<string> = []
+    for (const allowedProfile of ["reviewer", "full-legacy"]) {
+      await runDraftRecordReview(
+        "/proj",
+        {
+          draftId: "draft_1",
+          expectedSha256: sha,
+          gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
+          reviewerRole: "canon_auditor",
+        },
+        {
+          listDrafts: async () => [draft],
+          runMechanicalGate: async () => makeCleanMechanicalReport(),
+          updateSessionStatus,
+          callerProfile: allowedProfile,
+          recordAdoptionGate: async (_pp, _d, status) => {
+            gateCalls.push(`${allowedProfile}:${status}`)
+          },
+        },
+      )
+    }
+
+    await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: "draft_1",
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass", quality: "fail" },
+      },
+      {
+        listDrafts: async () => [draft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus,
+        callerProfile: "reviewer",
+        recordAdoptionGate: async (_pp, _d, status) => {
+          gateCalls.push(`quality_fail:${status}`)
+        },
+      },
+    )
+
+    await runDraftRecordReview(
+      "/proj",
+      {
+        draftId: "draft_1",
+        expectedSha256: sha,
+        gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
+      },
+      {
+        listDrafts: async () => [{ ...draft, partial: true }],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus,
+        callerProfile: "reviewer",
+        recordAdoptionGate: async (_pp, _d, status) => {
+          gateCalls.push(`partial:${status}`)
+        },
+      },
+    )
+
+    expect(gateCalls).toEqual([
+      "reviewer:passed",
+      "full-legacy:passed",
+      "quality_fail:blocked",
+      "partial:partial",
+    ])
+  })
+
+  it("S-1：callerProfile 非 reviewer / full-legacy 时即使省略 reviewerRole 或传 reviewerRole='reviewer' 仍一律拒绝为 REVIEWER_ROLE_FORBIDDEN", async () => {
+    const sha = await computeCheckpointDigest(draft.content)
+    const listDrafts = vi.fn(async () => [draft])
+    const updateSessionStatus = vi.fn(async (_pp, mutator) => mutator(makeStatus()))
+
+    for (const forbiddenProfile of ["writer-sub", "architect", "", "unknown"]) {
+      for (const role of [undefined, "reviewer", "custom_helper"]) {
+        await expect(
+          runDraftRecordReview(
+            "/proj",
+            {
+              draftId: "draft_1",
+              expectedSha256: sha,
+              gates: { consistency: "pass", anti_ai: "pass" },
+              ...(role !== undefined ? { reviewerRole: role } : {}),
+            },
+            {
+              listDrafts,
+              updateSessionStatus,
+              callerProfile: forbiddenProfile,
+            },
+          ),
+        ).rejects.toThrow(/REVIEWER_ROLE_FORBIDDEN/)
+      }
+    }
+    expect(updateSessionStatus).not.toHaveBeenCalled()
+    expect(listDrafts).not.toHaveBeenCalled()
+  })
+
   it("辅助导出契约：externalDraftTargetKey 归一与 buildNextStatus 7 项 additive 字段透传", () => {
     expect(externalDraftTargetKey("/proj", "第1章")).toBe("chapter:1")
     expect(externalDraftTargetKey("C:\\proj\\", "第一章-重来")).toBe("chapter:1")
@@ -1591,5 +1839,450 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
     expect(next.last_global_review_chapter).toBe(5)
     expect(next.arc_settlement_completed).toEqual({ "chapter:10": { arc_review: true } })
     expect(next.book_completed).toBe(false)
+  })
+
+  it("TASK-003: 单章/未闭合部分大纲不误触发卷末死锁，且 workflow.settle_arc 正确持久化结算与完本", async () => {
+    const baseDirector = createDirectorPipeline()
+    const readyDirector: DirectorPersistedFile = {
+      fileVersion: 1,
+      state: {
+        ...baseDirector,
+        currentPhase: "chapters",
+        statuses: {
+          idea: "done",
+          world: "done",
+          character: "done",
+          outline: "done",
+          chapters: "done",
+        },
+      },
+      ideaInput: { title: "书名", genre: "奇幻", coreConflict: "主冲突" },
+    }
+    const singleChapterOutline: OutlineModel = {
+      schemaVersion: 2,
+      updatedAt: "2026-11-30T00:00:00Z",
+      volumes: [
+        {
+          number: 1,
+          title: "第一卷",
+          arc: "开篇",
+          chapters: [
+            {
+              id: "v01c001",
+              volume: 1,
+              chapter: 1,
+              title: "第一章",
+              pov: "主角",
+              arc: "开篇",
+              entities: [],
+              foreshadow: { plant: [], payoff: [] },
+              constraints: [],
+              prose: { goal: "开局", scenes: ["场景1"], emotion: "紧张" },
+              updatedAt: "2026-11-30T00:00:00Z",
+            },
+          ],
+        },
+      ],
+    }
+
+    const ch1OnlyNext = await runWorkflowNext("/proj", {}, {
+      loadStatus: async () => makeStatus(),
+      listChapters: async () => [{ name: "chapter-001.md", path: "/proj/QM/chapters/chapter-001.md" }],
+      listDrafts: async () => [],
+      hasPersistedDirectorState: async () => true,
+      loadDirectorPersisted: async () => readyDirector,
+      loadWorldBlueprint: async () => null,
+      collectProjectSnapshot: async (_pp, idea) => ({
+        idea,
+        worldComplete: true,
+        protagonistNamed: true,
+        antagonistNamed: true,
+        frameworkChosen: true,
+        volumesPlanned: true,
+        firstChapterReady: true,
+      }),
+      loadOutlineModel: async () => ({ model: singleChapterOutline, migratedFrom: null }),
+      loadSegmentSummaries: async () => ({}),
+      loadStoryCompass: async () => null,
+      getChapterVolumes: async () => [],
+    })
+    expect(ch1OnlyNext.instruction.action).not.toBe("arc_transition")
+    expect(ch1OnlyNext.controlState.arcBoundary).toBeUndefined()
+    expect(ch1OnlyNext.targetChapter).toBe(2)
+
+    const partialMultiChapterOutline: OutlineModel = {
+      schemaVersion: 2,
+      updatedAt: "2026-11-30T00:00:00Z",
+      volumes: [
+        {
+          number: 1,
+          title: "第一卷",
+          arc: "入局",
+          chapters: [1, 2, 3].map((ch) => ({
+            id: `v01c00${ch}`,
+            volume: 1,
+            chapter: ch,
+            title: `第${ch}章`,
+            pov: "主角",
+            arc: "入局",
+            entities: [],
+            foreshadow: { plant: [], payoff: [] },
+            constraints: [],
+            prose: { goal: "推进", scenes: ["s1"], emotion: "紧凑" },
+            updatedAt: "2026-11-30T00:00:00Z",
+          })),
+        },
+      ],
+    }
+    const ch3OpenRangeNext = await runWorkflowNext("/proj", {}, {
+      loadStatus: async () => makeStatus(),
+      listChapters: async () =>
+        [1, 2, 3].map((ch) => ({ name: `chapter-00${ch}.md`, path: `/proj/QM/chapters/chapter-00${ch}.md` })),
+      listDrafts: async () => [],
+      hasPersistedDirectorState: async () => true,
+      loadDirectorPersisted: async () => readyDirector,
+      loadWorldBlueprint: async () => null,
+      collectProjectSnapshot: async (_pp, idea) => ({
+        idea,
+        worldComplete: true,
+        protagonistNamed: true,
+        antagonistNamed: true,
+        frameworkChosen: true,
+        volumesPlanned: true,
+        firstChapterReady: true,
+      }),
+      loadOutlineModel: async () => ({ model: partialMultiChapterOutline, migratedFrom: null }),
+      loadSegmentSummaries: async () => ({}),
+      loadStoryCompass: async () => null,
+      getChapterVolumes: async () => [
+        {
+          volumeNumber: 1,
+          title: "第一卷",
+          summary: "",
+          chapterRangeStart: 1,
+          chapterRangeEnd: 10,
+        },
+      ],
+    })
+    expect(ch3OpenRangeNext.instruction.action).not.toBe("arc_transition")
+    expect(ch3OpenRangeNext.controlState.arcBoundary).toBeUndefined()
+    expect(ch3OpenRangeNext.targetChapter).toBe(4)
+
+    // SPEC-W3-01：即使存在下一卷或 finalVolumeDeclared=true，只要 explicitOpenRangeRemaining 为真仍禁止误闭合卷
+    const openRangeWithNextVolNext = await runWorkflowNext("/proj", {}, {
+      loadStatus: async () => makeStatus(),
+      listChapters: async () =>
+        [1, 2, 3].map((ch) => ({ name: `chapter-00${ch}.md`, path: `/proj/QM/chapters/chapter-00${ch}.md` })),
+      listDrafts: async () => [],
+      hasPersistedDirectorState: async () => true,
+      loadDirectorPersisted: async () => readyDirector,
+      loadWorldBlueprint: async () => null,
+      collectProjectSnapshot: async (_pp, idea) => ({
+        idea,
+        worldComplete: true,
+        protagonistNamed: true,
+        antagonistNamed: true,
+        frameworkChosen: true,
+        volumesPlanned: true,
+        firstChapterReady: true,
+      }),
+      loadStoryCompass: async () => ({
+        endingDirection: "收尾",
+        openThreads: [],
+        estimatedScale: "2卷",
+        finalVolumeDeclared: true,
+        finalVolumeNumber: 1,
+        lastUpdated: "2026-11-30T00:00:00Z",
+      }),
+      loadSegmentSummaries: async () => ({}),
+      loadOutlineModel: async () => ({ model: partialMultiChapterOutline, migratedFrom: null }),
+      getChapterVolumes: async () => [
+        { volumeNumber: 1, title: "第一卷", summary: "", chapterRangeStart: 1, chapterRangeEnd: 10 },
+        { volumeNumber: 2, title: "第二卷", summary: "", chapterRangeStart: 11, chapterRangeEnd: 20 },
+      ],
+    })
+    expect(openRangeWithNextVolNext.instruction.action).not.toBe("arc_transition")
+    expect(openRangeWithNextVolNext.controlState.arcBoundary).toBeUndefined()
+    expect(openRangeWithNextVolNext.targetChapter).toBe(4)
+
+    // SPEC-W1-01：workflow.next 遇到 partial=true 草稿即使状态表标为 ready 也不得判为 stage="done"
+    const partialNext = await runWorkflowNext("/proj", {}, {
+      loadStatus: async () =>
+        makeStatus({
+          current_task: {
+            task_id: "tsk-partial",
+            conversation_id: "conv-partial",
+            user_request: "写第4章",
+            chapter_number: 4,
+            checkpoint_stage: "after_review",
+            status: "running",
+          },
+          draft: {
+            draft_id: "draft_partial_next",
+            file_path: "/proj/.novel/drafts/draft_partial_next.md",
+            draft_status: "ready",
+            updated_at: "2026-11-30T00:00:00Z",
+          },
+          decision_gates: {
+            ...emptyDecisionGates(),
+            consistency: { ...emptyDecisionGates().consistency, status: "passed", verdict: "pass" },
+            anti_ai: { ...emptyDecisionGates().anti_ai, status: "passed", verdict: "pass" },
+            quality: { ...emptyDecisionGates().quality, status: "passed", verdict: "pass" },
+            overall: "pass",
+          },
+        }),
+      listChapters: async () =>
+        [1, 2, 3].map((ch) => ({ name: `chapter-00${ch}.md`, path: `/proj/QM/chapters/chapter-00${ch}.md` })),
+      listDrafts: async () => [
+        {
+          id: "draft_partial_next",
+          chapterName: "第4章",
+          content: "截断正文",
+          createdAt: 100,
+          status: "draft",
+          partial: true,
+        },
+      ],
+      hasPersistedDirectorState: async () => true,
+      loadDirectorPersisted: async () => readyDirector,
+      loadWorldBlueprint: async () => null,
+      collectProjectSnapshot: async (_pp, idea) => ({
+        idea,
+        worldComplete: true,
+        protagonistNamed: true,
+        antagonistNamed: true,
+        frameworkChosen: true,
+        volumesPlanned: true,
+        firstChapterReady: true,
+      }),
+      loadStoryCompass: async () => null,
+      loadSegmentSummaries: async () => ({}),
+      loadOutlineModel: async () => ({ model: partialMultiChapterOutline, migratedFrom: null }),
+      getChapterVolumes: async () => [
+        { volumeNumber: 1, title: "第一卷", summary: "", chapterRangeStart: 1, chapterRangeEnd: 10 },
+      ],
+    })
+    expect(partialNext.controlState.stage).not.toBe("done")
+    expect(partialNext.controlState.stage).toBe("revision")
+    expect(partialNext.instruction.action).toBe("revise")
+    expect(partialNext.requiresHumanAccept).toBe(false)
+    expect(partialNext.workflowHint).toContain("partial: true")
+
+    // workflow.settle_arc DI 验证：保存段摘要与结算记录
+    let savedSummaries: Record<string, string> = {}
+    let recordedInput: Record<string, unknown> | null = null
+    const settleResult = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 10,
+        volumeNumber: 1,
+        arcLabel: "入局篇",
+        arcReview: true,
+        arcSummary: "第1-10章弧总结",
+        volumeSummary: "第一卷卷总结",
+        bookCompleted: true,
+      },
+      {
+        listChapters: async () => [],
+        loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
+        getChapterVolumes: async () => [],
+        loadSegmentSummaries: async () => ({ "0": "旧段摘要" }),
+        saveSegmentSummaries: async (_pp, data) => {
+          savedSummaries = { ...data }
+        },
+        recordArcSettlement: async (input) => {
+          recordedInput = input as unknown as Record<string, unknown>
+          return makeStatus({
+            arc_settlement_completed: {
+              [input.settlementKey]: {
+                arc_review: input.arcReview,
+                arc_summary: input.arcSummary,
+                volume_summary: input.volumeSummary,
+                updated_at: input.now,
+              },
+            },
+            book_completed: input.bookCompleted,
+          })
+        },
+        now: () => "2026-11-30T01:00:00.000Z",
+      },
+    )
+    expect(settleResult.settlementKey).toBe("chapter:10")
+    expect(settleResult.segmentSummariesUpdated).toBe(true)
+    expect(settleResult.statusJsonUpdated).toBe(true)
+    expect(settleResult.bookCompletedState).toBe(true)
+    expect(savedSummaries["chapter:10"]).toBe("第1-10章弧总结")
+    expect(savedSummaries["arc:入局篇"]).toBe("第1-10章弧总结")
+    expect(savedSummaries["volume:1"]).toBe("第一卷卷总结")
+    expect(recordedInput).toMatchObject({
+      settlementKey: "chapter:10",
+      arcReview: true,
+      arcSummary: true,
+      volumeSummary: true,
+      bookCompleted: true,
+    })
+
+    // STD-013：saveSegmentSummaries 返回 false 时 segmentSummariesUpdated 不得误报为 true
+    const failedSummarySettle = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 10,
+        volumeNumber: 1,
+        arcSummary: "落盘失败测试摘要",
+      },
+      {
+        listChapters: async () =>
+          Array.from({ length: 10 }, (_, idx) => ({
+            name: `chapter-${String(idx + 1).padStart(3, "0")}.md`,
+            path: `/proj/QM/chapters/chapter-${String(idx + 1).padStart(3, "0")}.md`,
+          })),
+        loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
+        getChapterVolumes: async () => [],
+        loadSegmentSummaries: async () => ({}),
+        saveSegmentSummaries: async () => false,
+        recordArcSettlement: async () =>
+          makeStatus({
+            arc_settlement_completed: { "chapter:10": { arc_summary: true } },
+          }),
+        now: () => "2026-11-30T00:00:00Z",
+      },
+    )
+    expect(failedSummarySettle.segmentSummariesUpdated).toBe(false)
+    expect(failedSummarySettle.statusJsonUpdated).toBe(true)
+    expect(failedSummarySettle.workflowHint).not.toContain("段摘要")
+
+    // 校验参数拒绝
+    await expect(runWorkflowSettleArc("/proj", {})).rejects.toThrow("至少需提供")
+    await expect(
+      runWorkflowSettleArc("/proj", { arcReview: false, arcReviewNotes: "矛盾参数" }),
+    ).rejects.toThrow("不可同时传入")
+    await expect(
+      runWorkflowSettleArc("/proj", { chapterNumber: 2, volumeSummary: "缺卷号" }, {
+        listChapters: async () => [],
+        loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
+        getChapterVolumes: async () => [],
+      }),
+    ).rejects.toThrow("volumeNumber")
+  })
+
+  it("SPEC-W15-01：partial=true 草稿在 draft.record_review 分支 2/3/4 中将遗留 ready 归一为 pending", async () => {
+    const partialDraft: ChapterDraft = {
+      id: "draft_partial_stale",
+      chapterName: "第2章",
+      content: "残缺开头正文",
+      createdAt: 100,
+      status: "draft",
+      revisionRound: 1,
+      partial: true,
+    }
+    const sha = await computeCheckpointDigest(partialDraft.content)
+
+    // 分支 2：主槽已绑定本草稿且此前误停在 ready
+    let branch2Status: NovelSessionStatus | null = makeStatus({
+      draft: {
+        draft_id: partialDraft.id,
+        file_path: "/proj/.qm-drafts/draft_partial_stale.md",
+        draft_status: "ready",
+        updated_at: "2026-11-26T00:00:00Z",
+      },
+      external_draft_states: {
+        [partialDraft.id]: {
+          draft_id: partialDraft.id,
+          file_path: "/proj/.qm-drafts/draft_partial_stale.md",
+          draft_status: "ready",
+          updated_at: "2026-11-26T00:00:00Z",
+          decision_gates: emptyDecisionGates(),
+        },
+      },
+    })
+    const res2 = await runDraftRecordReview(
+      "/proj",
+      { draftId: partialDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
+      {
+        listDrafts: async () => [partialDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus: async (_pp, mutator) => {
+          branch2Status = await mutator(branch2Status)
+          return branch2Status
+        },
+        nowIso: () => "2026-11-30T01:00:00Z",
+      },
+    )
+    expect(res2.statusJsonReason).toBe("updated_matching_draft")
+    expect(res2.draftStatusAfter).toBe("pending")
+    expect(branch2Status?.draft.draft_status).toBe("pending")
+    expect(branch2Status?.external_draft_states?.[partialDraft.id]?.draft_status).toBe("pending")
+
+    // 分支 3：主槽被运行中 Chat `.novel/drafts/` 占用，外部槽此前误停在 ready
+    let branch3Status: NovelSessionStatus | null = makeStatus({
+      status: "running",
+      draft: {
+        draft_id: "conv-live-chat",
+        file_path: "/proj/.novel/drafts/conv-live-chat.json",
+        draft_status: "pending",
+        updated_at: "2026-11-26T00:00:00Z",
+      },
+      external_draft_states: {
+        [partialDraft.id]: {
+          draft_id: partialDraft.id,
+          file_path: "/proj/.qm-drafts/draft_partial_stale.md",
+          draft_status: "ready",
+          updated_at: "2026-11-26T00:00:00Z",
+          decision_gates: emptyDecisionGates(),
+        },
+      },
+    })
+    const res3 = await runDraftRecordReview(
+      "/proj",
+      { draftId: partialDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
+      {
+        listDrafts: async () => [partialDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus: async (_pp, mutator) => {
+          branch3Status = await mutator(branch3Status)
+          return branch3Status
+        },
+        nowIso: () => "2026-11-30T01:05:00Z",
+      },
+    )
+    expect(res3.statusJsonReason).toBe("updated_external_draft_state")
+    expect(res3.draftStatusAfter).toBe("pending")
+    expect(branch3Status?.external_draft_states?.[partialDraft.id]?.draft_status).toBe("pending")
+
+    // 分支 4：重绑主槽且 external_draft_states 此前误停在 ready
+    let branch4Status: NovelSessionStatus | null = makeStatus({
+      draft: {
+        draft_id: "other_old_draft",
+        file_path: "/proj/.qm-drafts/other_old_draft.md",
+        draft_status: "pending",
+        updated_at: "2026-11-26T00:00:00Z",
+      },
+      external_draft_states: {
+        [partialDraft.id]: {
+          draft_id: partialDraft.id,
+          file_path: "/proj/.qm-drafts/draft_partial_stale.md",
+          draft_status: "ready",
+          updated_at: "2026-11-26T00:00:00Z",
+          decision_gates: emptyDecisionGates(),
+        },
+      },
+    })
+    const res4 = await runDraftRecordReview(
+      "/proj",
+      { draftId: partialDraft.id, expectedSha256: sha, gates: { consistency: "pass", anti_ai: "pass" } },
+      {
+        listDrafts: async () => [partialDraft],
+        runMechanicalGate: async () => makeCleanMechanicalReport(),
+        updateSessionStatus: async (_pp, mutator) => {
+          branch4Status = await mutator(branch4Status)
+          return branch4Status
+        },
+        nowIso: () => "2026-11-30T01:10:00Z",
+      },
+    )
+    expect(res4.statusJsonReason).toBe("rebound_external_draft")
+    expect(res4.draftStatusAfter).toBe("pending")
+    expect(branch4Status?.draft.draft_status).toBe("pending")
+    expect(branch4Status?.external_draft_states?.[partialDraft.id]?.draft_status).toBe("pending")
   })
 })

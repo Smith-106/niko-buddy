@@ -73,11 +73,13 @@ import {
   updateChaseDebtStatus,
   createChaseDebtFromHook,
   accrueAllChaseDebtInterest,
+  validateAndBackfillNovelSessionStatus,
   type NovelSessionStatus,
   type ChaseDebt,
   type ChaseDebtEvent,
   type StageMetricEntry,
 } from "./novel-session-status"
+import type { LlmSessionCacheTelemetry } from "@/lib/llm-request-trace"
 import { acceptFindingRewriteDraft, rejectFindingRewriteDraft, writeFindingRewriteDraft } from "./novel-session-status"
 import { computeCheckpointDigest } from "./checkpoint-digest"
 
@@ -729,6 +731,86 @@ describe("novel-session-status", () => {
     })
     const statusAfterReject = readJson(statusPath)
     expect(statusAfterReject.dimension_results).toEqual(dimensionResults)
+  })
+
+  it("persists explicit dimensionResults on completeDeepChapterSession without checkpoint (W2-1)", async () => {
+    const session = await startDeepChapterSession({
+      projectPath,
+      conversationId: "conv-w21-complete-dim",
+      userRequest: "generate chapter 6",
+      chapterNumber: 6,
+    })
+    const explicitDims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      consistency: {
+        dimensionKey: "consistency",
+        score: 94,
+        status: "pass",
+        summary: "stage76 passed",
+        thinking: "",
+        issues: [],
+      },
+    }
+    const completed = await completeDeepChapterSession({
+      projectPath,
+      conversationId: "conv-w21-complete-dim",
+      userRequest: "generate chapter 6",
+      chapterNumber: 6,
+      sessionId: session.session_id,
+      finalContent: "final chapter 6 content",
+      dimensionResults: explicitDims,
+    })
+    expect(completed.dimension_results).toEqual(explicitDims)
+    expect(readJson(statusPath).dimension_results).toEqual(explicitDims)
+  })
+
+  it("preserves existing non-empty base dimension_results when explicit dimensionResults is empty (W2-1)", async () => {
+    const existingDims: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {
+      continuity: {
+        dimensionKey: "continuity",
+        score: 89,
+        status: "pass",
+        summary: "preserved continuity",
+        thinking: "",
+        issues: [],
+      },
+    }
+    const session = await startDeepChapterSession({
+      projectPath,
+      conversationId: "conv-w21-preserve-dim",
+      userRequest: "generate chapter 7",
+      chapterNumber: 7,
+    })
+    await pauseDeepChapterSession({
+      projectPath,
+      conversationId: "conv-w21-preserve-dim",
+      userRequest: "generate chapter 7",
+      chapterNumber: 7,
+      sessionId: session.session_id,
+      errorMessage: "temporary pause",
+      checkpoint: {
+        version: 1,
+        originalRequest: "generate chapter 7",
+        chapterNumber: 7,
+        stage: "after_review",
+        taskBrief: "brief",
+        draftContent: "draft",
+        reviewResults: [],
+        currentContent: "draft",
+        dimensionResults: existingDims,
+      },
+    })
+
+    const completed = await completeDeepChapterSession({
+      projectPath,
+      conversationId: "conv-w21-preserve-dim",
+      userRequest: "generate chapter 7",
+      chapterNumber: 7,
+      sessionId: session.session_id,
+      finalContent: "final chapter 7 content",
+      dimensionResults: {},
+    })
+    expect(completed.dimension_results).toEqual(existingDims)
+    expect(readJson(statusPath).dimension_results).toEqual(existingDims)
   })
 
   it("refuses accept/reject when no managed deep chapter draft exists for the conversation", async () => {
@@ -3138,5 +3220,113 @@ describe("N-5b: acceptDeepChapterDraft chase_debt 正式结算与 parseNovelDraf
     } finally {
       warnSpy.mockRestore()
     }
+  })
+
+  it("W2-2: completeDeepChapterSession 持久化 llm_cache_telemetry，经 load/accept 与 schema 校验正确 round-trip", async () => {
+    const telemetry: LlmSessionCacheTelemetry = {
+      requests: 4,
+      hits: 3,
+      misses: 1,
+      hitRatePct: 75,
+      inputTokens: 2_000,
+      cachedInputTokens: 1_500,
+      savedTokens: 1_500,
+      savedInputPct: 75,
+      totalRequests: 4,
+      outputTokens: 500,
+      cacheWriteTokens: 100,
+      totalTokens: 2_500,
+      byProvider: {},
+      recordedAt: "2026-11-30T00:00:00.000Z",
+    }
+    const session = await startDeepChapterSession({
+      projectPath,
+      conversationId: "conv-1",
+      userRequest: "generate chapter 8",
+      chapterNumber: 8,
+    })
+    const completed = await completeDeepChapterSession({
+      projectPath,
+      conversationId: "conv-1",
+      userRequest: "generate chapter 8",
+      chapterNumber: 8,
+      sessionId: session.session_id,
+      finalContent: "chapter 8 content",
+      decisionGates: buildDecisionGates([], 0),
+      finalConsistencyReviewed: true,
+      llmCacheTelemetry: telemetry,
+    })
+    expect(completed.llm_cache_telemetry).toEqual(telemetry)
+
+    const loaded = await loadNovelSessionStatus(projectPath)
+    expect(loaded?.llm_cache_telemetry).toEqual(telemetry)
+
+    await acceptDeepChapterDraft({
+      projectPath,
+      conversationId: "conv-1",
+      userRequest: "generate chapter 8",
+      chapterNumber: 8,
+      sessionId: session.session_id,
+      formalChapterPath: `${normalizedProjectPath}/wiki/chapters/chapter-008.md`,
+      finalChapterContent: formalDoc(8, "chapter 8 content"),
+      writeVerifiedChapter: noopVerifiedWriter(),
+    })
+    const afterAccept = readJson(statusPath)
+    expect(afterAccept.llm_cache_telemetry).toEqual(telemetry)
+
+    expect(
+      validateAndBackfillNovelSessionStatus({
+        ...afterAccept,
+        llm_cache_telemetry: { ...telemetry, inputTokens: -1 },
+      }),
+    ).toBeNull()
+  })
+
+  it("W2-2: pauseDeepChapterSession 与 blockDeepChapterSession 同样持久化 llm_cache_telemetry", async () => {
+    const telemetry: LlmSessionCacheTelemetry = {
+      requests: 2,
+      hits: 1,
+      misses: 1,
+      hitRatePct: 50,
+      inputTokens: 800,
+      cachedInputTokens: 400,
+      savedTokens: 400,
+      savedInputPct: 50,
+      totalRequests: 2,
+      outputTokens: 160,
+      cacheWriteTokens: 0,
+      totalTokens: 960,
+      byProvider: {},
+      recordedAt: "2026-11-30T01:00:00.000Z",
+    }
+    const pausedSession = await startDeepChapterSession({
+      projectPath,
+      conversationId: "conv-pause",
+      userRequest: "generate chapter 9",
+      chapterNumber: 9,
+    })
+    const paused = await pauseDeepChapterSession({
+      projectPath,
+      conversationId: "conv-pause",
+      userRequest: "generate chapter 9",
+      chapterNumber: 9,
+      sessionId: pausedSession.session_id,
+      errorMessage: "timeout",
+      llmCacheTelemetry: telemetry,
+    })
+    expect(paused.llm_cache_telemetry).toEqual(telemetry)
+    expect(readJson(statusPath).llm_cache_telemetry).toEqual(telemetry)
+
+    const blocked = await blockDeepChapterSession({
+      projectPath,
+      conversationId: "conv-pause",
+      userRequest: "generate chapter 9",
+      chapterNumber: 9,
+      sessionId: pausedSession.session_id,
+      errorMessage: "MANUAL_REVIEW_REQUIRED",
+      llmCacheTelemetry: { ...telemetry, requests: 3, totalRequests: 3 },
+    })
+    expect(blocked.llm_cache_telemetry?.totalRequests).toBe(3)
+    expect((readJson(statusPath).llm_cache_telemetry as { totalRequests: number }).totalRequests).toBe(3)
   })
 })

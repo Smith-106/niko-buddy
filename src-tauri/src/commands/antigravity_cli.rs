@@ -3,16 +3,23 @@
 
 //! Official Antigravity CLI (`agy`) read-only binary detection.
 //!
-//! Compliance boundary (Google Antigravity Additional Terms of Service & FAQ):
-//! - Wrapping `agy -p` (headless) or consumer Antigravity OAuth as a hidden LLM
-//!   backend inside a third-party application violates Google's consumer terms
-//!   and risks account suspension. Accordingly, the legacy `antigravity_cli_spawn`
-//!   and `antigravity_cli_kill` text-completion wrapper commands have been retired.
+//! Compliance boundary (Google Antigravity Additional Terms §6, updated 2026-11-30 & FAQ):
+//! - Running the unmodified official `agy` harness via supported interfaces
+//!   (third-party UI ACP, tool/subagent invocation, headless `agy -p`, or official
+//!   MCP/plugins) is permitted, and violations only affect Antigravity access
+//!   (with an appeal path, without impacting the broader Google Account).
+//! - However, §6(b) strictly prohibits repurposing the Antigravity harness as a
+//!   raw model proxy or generic inference backend for an external agent loop
+//!   (alongside OAuth extraction and multi-user pooling). Accordingly, the legacy
+//!   `antigravity_cli_spawn` and `antigravity_cli_kill` text-completion proxy
+//!   wrapper commands remain permanently retired.
 //! - Supported, compliant integrations live in:
 //!   1. `commands/antigravity_acp.rs` — official interactive ACP v1 panel (`agy acp`),
-//!   2. `mcp_server/` — loopback Streamable HTTP MCP server connected from official
+//!   2. `commands/antigravity_subagent.rs` — controlled unmodified `agy -p` headless
+//!      subagent tool delegation (never a raw model proxy),
+//!   3. `mcp_server/` — loopback Streamable HTTP MCP server connected from official
 //!      Antigravity App / CLI / IDE, and
-//!   3. Official Google Gemini API key / Vertex AI for automated writing pipelines.
+//!   4. Official Google Gemini API key / Vertex AI for internal automated pipelines.
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -39,7 +46,7 @@ pub struct DetectResult {
     pub acp_supported: bool,
 }
 
-fn suppress_windows_console(_cmd: &mut Command) {
+pub(crate) fn suppress_windows_console(_cmd: &mut Command) {
     #[cfg(windows)]
     {
         #[allow(unused_imports)]

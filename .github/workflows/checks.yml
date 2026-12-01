@@ -133,6 +133,9 @@ jobs:
           fi
           echo "P2-4 naming gate OK (tracked=0 leaked=0)"
 
+      - name: Eval gov gate (--verify-adapter)
+        run: node scripts/eval-gov-gate.mjs --report-dir /tmp/eval-gov --verify-adapter
+
   analytics-worker:
     # exec-plan P1-1 + 登记簿 v2 glm-ADD-1 过渡编译门（transitional gate）。
     # 撤除触发器（removal trigger）= worker CI 正式化记录（独立的 worker 仓/

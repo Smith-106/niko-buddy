@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: MIT
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { invoke } from "@tauri-apps/api/core"
 import { useTranslation } from "react-i18next"
-import { AlertTriangle, Copy, Download, Eye, EyeOff, Loader2, RefreshCw } from "lucide-react"
+import { AlertTriangle, Copy, Download, Loader2, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { SettingsSwitch } from "../settings-widgets"
 import { toErrorMessage } from "@/lib/utils"
@@ -17,32 +16,24 @@ import {
   type McpToolProfile,
   type WriterPluginStatus,
 } from "@/lib/antigravity-acp-client"
-
-/** 与 `src-tauri/src/mcp_server/mod.rs::McpServerStatus` 一一对应。 */
-interface McpSession {
-  id: string
-  scope: string
-  connected_at: number
-  last_call_at: number
-  calls: number
-  /** 是否被用户逐会话授予了完整写入（full）。 */
-  full_granted: boolean
-  /** 是否被用户逐会话授予了自动编排（auto = settings + project，不含直写正文）。 */
-  auto_granted: boolean
-  /** 客户端在 MCP `initialize` 握手中上报的 `clientInfo.name`（可选）。 */
-  client_name?: string | null
-  /** 客户端在 MCP `initialize` 握手中上报的 `clientInfo.version`（可选）。 */
-  client_version?: string | null
-}
-
-/**
- * 服务端授予外部 Agent 的权限域（启动时可选的部分）。
- *
- * 三项**互斥**，不是累加：`project` 不蕴含 `settings`（见后端 `SessionScope::satisfies`）。
- * 同时要两类写权限的 `auto` 档与直写正文的 `full` 档都不能在启动时授予，只能对
- * 具体会话逐次授权（下方会话列表里的两个按钮）。
- */
-type McpScope = "read" | "settings" | "project"
+import {
+  getMcpServerStatus,
+  getMcpServerTokenStatus,
+  grantMcpSessionAuto,
+  grantMcpSessionFull,
+  isMcpTokenStatus,
+  revokeMcpSessionAuto,
+  revokeMcpSessionFull,
+  rotateMcpServerToken,
+  startMcpServer,
+  stopMcpServer,
+  writeAntigravityMcpConfig,
+  type AntigravityMcpConfigWriteResult,
+  type McpScope,
+  type McpServerStatus,
+  type McpTokenStatus,
+} from "@/commands/mcp-server"
+import { ExternalControlTrustedRootsCard } from "./external-control-trusted-roots-card"
 
 const SCOPES: { value: McpScope; labelKey: string; fallback: string; hintKey: string; hintFallback: string }[] = [
   {
@@ -69,43 +60,33 @@ const SCOPES: { value: McpScope; labelKey: string; fallback: string; hintKey: st
   },
 ]
 
-interface McpServerStatus {
-  running: boolean
-  port: number | null
-  tool_count: number
-  tools: string[]
-  sessions: McpSession[]
-  endpoint: string
-  scope: McpScope
-}
-
 const ANTIGRAVITY_PROFILE_META: Record<
   McpToolProfile,
   { toolCount: number; descKey: string; descFallback: string }
 > = {
   "full-legacy": {
-    toolCount: 50,
+    toolCount: 56,
     descKey: "settings.sections.externalControl.antigravityProfileDescFullLegacy",
     descFallback:
-      "Full legacy profile: exposes all 50 registered tools (including internal API pipelines, zero-LLM atomic read & health tools workflow.next, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus draft.patch / draft.record_review and planning writes).",
+      "Full legacy profile: exposes all 56 registered tools (including internal API pipelines, project lifecycle tools project.create / project.open / project.switch, zero-LLM atomic read & health tools workflow.next, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus draft.patch / draft.record_review, workflow.settle_arc, and planning writes).",
   },
   "writer-sub": {
-    toolCount: 36,
+    toolCount: 41,
     descKey: "settings.sections.externalControl.antigravityProfileDescWriterSub",
     descFallback:
-      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 36 tools — includes workflow.next, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus draft-safe writes chapter.write, draft.patch, draft.record_review, outline.write, character.upsert, and zero-LLM planning writes.",
+      "Writer compact profile (Recommended): zero internal API pipelines, strict Draft-first, 41 tools — includes project.create, project.open, project.switch, workflow.next, workflow.settle_arc, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, draft.diff, audit.longform_health, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus draft-safe writes chapter.write, draft.patch, outline.write, character.upsert, and zero-LLM planning writes (review gate write-back is delegated to the isolated reviewer profile).",
   },
   reviewer: {
-    toolCount: 25,
+    toolCount: 28,
     descKey: "settings.sections.externalControl.antigravityProfileDescReviewer",
     descFallback:
-      "Reviewer read-only profile: strictly zero write tools (25 read-only tools) for isolated review — includes workflow.next, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, skills.list, skills.get, canon.facts_known_by, and canon.episodes; outputs structured verdicts for writer-sub to record.",
+      "Reviewer profile: 27 read-only tools + draft.record_review (28 tools total) for isolated review — includes workflow.next, draft.list, draft.read, draft.diff, audit.longform_health, gate.check_mechanical, context.prepare_write, foreshadowing.list, character.read, outline.read, style.exemplars, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, and draft.record_review (persists gate verdicts pending -> ready only; never accepts prose, writes plans, or switches active projects).",
   },
   architect: {
-    toolCount: 28,
+    toolCount: 34,
     descKey: "settings.sections.externalControl.antigravityProfileDescArchitect",
     descFallback:
-      "Architect / outline profile: focused on book setup and arc planning (28 tools) — includes workflow.next, director.check, audit.longform_health, context.prepare_write, foreshadowing.list, character.read, outline.read, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
+      "Architect / outline profile: focused on book setup and arc planning (34 tools) — includes project.create, project.open, project.switch, workflow.next, workflow.settle_arc, director.check, audit.longform_health, context.prepare_write, foreshadowing.list, character.read, outline.read, chapter.search, skills.list, skills.get, canon.facts_known_by, canon.episodes, deduction.list, deduction.read, plus planning writes outline.write, character.upsert, director.upsert_world, director.commit_phase, rules.upsert_book_rules, compass.update, foreshadowing.upsert, and subplot.upsert (excludes chapter drafting and draft comparison/patching/review).",
   },
 }
 
@@ -133,26 +114,30 @@ function buildProfiledEndpoint(baseEndpoint: string, profile: McpToolProfile): s
 export function ExternalControlSection() {
   const { t } = useTranslation()
   const [status, setStatus] = useState<McpServerStatus | null>(null)
-  const [token, setToken] = useState<string | null>(null)
-  const [tokenVisible, setTokenVisible] = useState(false)
-  const [tokenBusy, setTokenBusy] = useState(false)
+  const [tokenStatus, setTokenStatus] = useState<McpTokenStatus | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [copiedAntigravity, setCopiedAntigravity] = useState(false)
   const [antigravityProfile, setAntigravityProfile] = useState<McpToolProfile>("writer-sub")
   const [antigravityCopyWarning, setAntigravityCopyWarning] = useState<
-    "stopped_and_masked" | "stopped" | "masked" | null
+    "stopped_and_masked" | "masked" | null
   >(null)
+  const [writeConfigBusy, setWriteConfigBusy] = useState(false)
+  const [writeConfigResult, setWriteConfigResult] = useState<AntigravityMcpConfigWriteResult | null>(
+    null,
+  )
+  const [writeConfigError, setWriteConfigError] = useState<string | null>(null)
   const [writerPluginStatus, setWriterPluginStatus] = useState<WriterPluginStatus | null>(null)
   const [pluginSyncBusy, setPluginSyncBusy] = useState(false)
   const [pluginGlobalBusy, setPluginGlobalBusy] = useState(false)
   const [pluginFeedback, setPluginFeedback] = useState<string | null>(null)
   const [pluginError, setPluginError] = useState<string | null>(null)
+  // 首轮 mcp_server_status 查询完成后再放行受信任根目录加载，确保现有状态错误处理与顺序不变。
+  const [initialStatusSettled, setInitialStatusSettled] = useState(false)
   // 停止状态下先记住用户想要的权限域，下次启动时带上去。
   const [wantScope, setWantScope] = useState<McpScope>("read")
   const mountedRef = useRef(true)
-  const tokenGenRef = useRef(0)
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const copiedAntigravityTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const project = useWikiStore((s) => s.project)
@@ -180,11 +165,17 @@ export function ExternalControlSection() {
 
   const refresh = useCallback(async (options?: { preserveError?: boolean }) => {
     try {
-      const next = await invoke<McpServerStatus>("mcp_server_status")
+      const [next, nextTokenStatus] = await Promise.all([
+        getMcpServerStatus(),
+        Promise.resolve(getMcpServerTokenStatus()).catch(() => null),
+      ])
       if (!mountedRef.current) return
       if (next && typeof next === "object") {
         setStatus(next)
         if (next.running) setWantScope(next.scope)
+      }
+      if (isMcpTokenStatus(nextTokenStatus)) {
+        setTokenStatus(nextTokenStatus)
       }
       if (!options?.preserveError) setError(null)
     } catch (e) {
@@ -195,7 +186,7 @@ export function ExternalControlSection() {
 
   useEffect(() => {
     let cancelled = false
-    void invoke<McpServerStatus>("mcp_server_status").then(
+    void getMcpServerStatus().then(
       (next) => {
         if (cancelled || !mountedRef.current) return
         if (next && typeof next === "object") {
@@ -203,10 +194,23 @@ export function ExternalControlSection() {
           if (next.running) setWantScope(next.scope)
         }
         setError(null)
+        setInitialStatusSettled(true)
       },
       (e: unknown) => {
         if (cancelled || !mountedRef.current) return
         setError(toErrorMessage(e))
+        setInitialStatusSettled(true)
+      },
+    )
+    void Promise.resolve(getMcpServerTokenStatus()).then(
+      (nextToken) => {
+        if (cancelled || !mountedRef.current) return
+        if (isMcpTokenStatus(nextToken)) {
+          setTokenStatus(nextToken)
+        }
+      },
+      () => {
+        // 脱敏凭据状态探测失败不阻塞主状态渲染。
       },
     )
     return () => {
@@ -251,10 +255,7 @@ export function ExternalControlSection() {
       setBusy(true)
       setError(null)
       try {
-        await invoke(
-          grant ? "mcp_session_grant_full" : "mcp_session_revoke_full",
-          { sessionId },
-        )
+        await (grant ? grantMcpSessionFull(sessionId) : revokeMcpSessionFull(sessionId))
         await refresh()
       } catch (e) {
         if (mountedRef.current) setError(toErrorMessage(e))
@@ -276,10 +277,7 @@ export function ExternalControlSection() {
       setBusy(true)
       setError(null)
       try {
-        await invoke(
-          grant ? "mcp_session_grant_auto" : "mcp_session_revoke_auto",
-          { sessionId },
-        )
+        await (grant ? grantMcpSessionAuto(sessionId) : revokeMcpSessionAuto(sessionId))
         await refresh()
       } catch (e) {
         if (mountedRef.current) setError(toErrorMessage(e))
@@ -294,19 +292,13 @@ export function ExternalControlSection() {
     async (next: boolean) => {
       setBusy(true)
       setError(null)
-      if (!next) {
-        tokenGenRef.current += 1
-      }
+      setWriteConfigResult(null)
+      setWriteConfigError(null)
       try {
         if (next) {
-          await invoke<number>("mcp_server_start", { scope: wantScope })
+          await startMcpServer(wantScope)
         } else {
-          await invoke("mcp_server_stop")
-          // 停服后旧 token 不再展示，避免用户以为它还生效。
-          if (mountedRef.current) {
-            setToken(null)
-            setTokenVisible(false)
-          }
+          await stopMcpServer()
         }
         await refresh()
       } catch (e) {
@@ -334,7 +326,7 @@ export function ExternalControlSection() {
       setBusy(true)
       setError(null)
       try {
-        await invoke<number>("mcp_server_start", { scope: next })
+        await startMcpServer(next)
         await refresh()
       } catch (e) {
         if (mountedRef.current) setError(toErrorMessage(e))
@@ -346,40 +338,20 @@ export function ExternalControlSection() {
     [currentScope, refresh, running],
   )
 
-  const revealToken = useCallback(async () => {
-    if (busy || tokenBusy) return
-    if (token) {
-      setTokenVisible((v) => !v)
-      return
-    }
-    const gen = ++tokenGenRef.current
-    setTokenBusy(true)
-    try {
-      const value = await invoke<string>("mcp_server_token")
-      if (!mountedRef.current || gen !== tokenGenRef.current) return
-      setToken(value)
-      setTokenVisible(true)
-    } catch (e) {
-      if (mountedRef.current && gen === tokenGenRef.current) setError(toErrorMessage(e))
-    } finally {
-      if (mountedRef.current) setTokenBusy(false)
-    }
-  }, [busy, token, tokenBusy])
-
   const rotateToken = useCallback(async () => {
-    const gen = ++tokenGenRef.current
     setBusy(true)
     setError(null)
+    setWriteConfigResult(null)
+    setWriteConfigError(null)
     try {
-      const value = await invoke<string>("mcp_server_rotate_token")
-      if (!mountedRef.current || gen !== tokenGenRef.current) return
-      setToken(value)
-      setTokenVisible(true)
+      const nextToken = await rotateMcpServerToken()
+      if (!mountedRef.current) return
+      if (isMcpTokenStatus(nextToken)) {
+        setTokenStatus(nextToken)
+      }
       await refresh()
     } catch (e) {
-      if (mountedRef.current && gen === tokenGenRef.current) {
-        setToken(null)
-        setTokenVisible(false)
+      if (mountedRef.current) {
         setError(toErrorMessage(e))
       }
       await refresh({ preserveError: true })
@@ -408,14 +380,13 @@ export function ExternalControlSection() {
   const antigravityMcpSnippet = useMemo(() => {
     const baseEndpoint = status?.endpoint ?? "http://127.0.0.1:45871/mcp"
     const endpoint = buildProfiledEndpoint(baseEndpoint, antigravityProfile)
-    const bearer = token && tokenVisible ? token : "<YOUR_BEARER_TOKEN>"
     return JSON.stringify(
       {
         mcpServers: {
           "niko-buddy": {
             serverUrl: endpoint,
             headers: {
-              Authorization: `Bearer ${bearer}`,
+              Authorization: "Bearer <YOUR_BEARER_TOKEN>",
             },
             timeoutSeconds: 600,
           },
@@ -424,7 +395,7 @@ export function ExternalControlSection() {
       null,
       2,
     )
-  }, [antigravityProfile, status?.endpoint, token, tokenVisible])
+  }, [antigravityProfile, status?.endpoint])
 
   const handleSyncProjectWriterPlugin = useCallback(async () => {
     if (!projectPath || pluginSyncBusy) return
@@ -509,17 +480,7 @@ export function ExternalControlSection() {
       await navigator.clipboard.writeText(antigravityMcpSnippet)
       if (!mountedRef.current) return
       setCopiedAntigravity(true)
-      const isMasked = !tokenVisible || !token
-      const isStopped = !running
-      if (isStopped && isMasked) {
-        setAntigravityCopyWarning("stopped_and_masked")
-      } else if (isStopped) {
-        setAntigravityCopyWarning("stopped")
-      } else if (isMasked) {
-        setAntigravityCopyWarning("masked")
-      } else {
-        setAntigravityCopyWarning(null)
-      }
+      setAntigravityCopyWarning(!running ? "stopped_and_masked" : "masked")
       if (copiedAntigravityTimerRef.current !== null) clearTimeout(copiedAntigravityTimerRef.current)
       copiedAntigravityTimerRef.current = setTimeout(() => {
         copiedAntigravityTimerRef.current = null
@@ -528,7 +489,28 @@ export function ExternalControlSection() {
     } catch (e) {
       if (mountedRef.current) setError(toErrorMessage(e))
     }
-  }, [antigravityMcpSnippet, running, token, tokenVisible])
+  }, [antigravityMcpSnippet, running])
+
+  const writeAntigravityConfig = useCallback(async () => {
+    if (writeConfigBusy) return
+    setWriteConfigBusy(true)
+    setWriteConfigResult(null)
+    setWriteConfigError(null)
+    try {
+      const res = await writeAntigravityMcpConfig(antigravityProfile)
+      if (!mountedRef.current) return
+      setWriteConfigResult(res)
+      if (isMcpTokenStatus(res?.tokenStatus)) {
+        setTokenStatus(res.tokenStatus)
+      }
+    } catch (e) {
+      if (mountedRef.current) {
+        setWriteConfigError(toErrorMessage(e))
+      }
+    } finally {
+      if (mountedRef.current) setWriteConfigBusy(false)
+    }
+  }, [antigravityProfile, writeConfigBusy])
 
   const sessions = status?.sessions ?? []
 
@@ -676,33 +658,45 @@ export function ExternalControlSection() {
       </div>
 
       <div className="space-y-2">
-        <div className="text-sm font-medium">
-          {t("settings.sections.externalControl.token", { defaultValue: "Bearer token" })}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-medium">
+            {t("settings.sections.externalControl.token", { defaultValue: "Bearer token" })}
+          </div>
+          {tokenStatus ? (
+            <span
+              data-testid="external-control-token-status"
+              className="text-xs text-muted-foreground"
+            >
+              {tokenStatus.configured
+                ? `${t("settings.sections.externalControl.tokenConfigured", {
+                    defaultValue: "Configured (vault)",
+                  })}${
+                    tokenStatus.fingerprint
+                      ? ` · ${t("settings.sections.externalControl.tokenFingerprint", {
+                          defaultValue: "Fingerprint {{fingerprint}}",
+                          fingerprint: tokenStatus.fingerprint,
+                        })}`
+                      : ""
+                  }`
+                : t("settings.sections.externalControl.tokenNotConfigured", {
+                    defaultValue: "Not initialized",
+                  })}
+            </span>
+          ) : null}
         </div>
         <div className="flex items-center gap-2">
           <code
             className="flex-1 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs"
             data-testid="external-control-token"
           >
-            {token && tokenVisible ? token : "••••••••••••••••••••••••••••••••"}
+            {tokenStatus
+              ? tokenStatus.configured
+                ? tokenStatus.maskedPreview || "••••••••••••••••••••••••••••••••"
+                : t("settings.sections.externalControl.tokenNotConfigured", {
+                    defaultValue: "Not initialized",
+                  })
+              : "••••••••••••••••••••••••••••••••"}
           </code>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            onClick={() => void revealToken()}
-            disabled={busy || tokenBusy}
-            data-testid="external-control-reveal"
-          >
-            {tokenVisible ? (
-              <EyeOff className="mr-1 h-3.5 w-3.5" />
-            ) : (
-              <Eye className="mr-1 h-3.5 w-3.5" />
-            )}
-            {tokenVisible
-              ? t("settings.sections.externalControl.hide", { defaultValue: "Hide" })
-              : t("settings.sections.externalControl.show", { defaultValue: "Show" })}
-          </Button>
           <Button
             type="button"
             variant="outline"
@@ -724,7 +718,7 @@ export function ExternalControlSection() {
         <p className="text-xs text-muted-foreground">
           {t("settings.sections.externalControl.tokenHint", {
             defaultValue:
-              "Stored in the OS credential vault, never in plain app state. Regenerating revokes every existing client.",
+              "Stored in the OS credential vault and never exposed to the UI. Regenerating revokes every existing client.",
           })}
         </p>
       </div>
@@ -743,11 +737,32 @@ export function ExternalControlSection() {
             <p className="mt-0.5 text-xs text-muted-foreground">
               {t("settings.sections.externalControl.antigravityMcpHint", {
                 defaultValue:
-                  "Connect Antigravity App, CLI (agy), or IDE directly to Niko Buddy using your official Antigravity subscription and all available models — zero reverse proxy, fully compliant with Google Terms of Service.",
+                  "Connect Antigravity App, CLI (agy), or IDE directly to Niko Buddy using your official Antigravity subscription and eligible models — zero credential extraction, no raw model proxy, following Google Antigravity's official MCP spec and Terms of Service.",
               })}
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
+            <Button
+              type="button"
+              variant="default"
+              size="sm"
+              disabled={writeConfigBusy}
+              onClick={() => void writeAntigravityConfig()}
+              data-testid="external-control-write-antigravity-mcp"
+            >
+              {writeConfigBusy ? (
+                <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              ) : (
+                <Download className="mr-1 h-3.5 w-3.5" aria-hidden="true" />
+              )}
+              {writeConfigBusy
+                ? t("settings.sections.externalControl.antigravityMcpWriting", {
+                    defaultValue: "Writing...",
+                  })
+                : t("settings.sections.externalControl.antigravityMcpWrite", {
+                    defaultValue: "Write Global mcp_config.json",
+                  })}
+            </Button>
             <Button
               type="button"
               variant="outline"
@@ -818,22 +833,22 @@ export function ExternalControlSection() {
           >
             <option value="full-legacy">
               {t("settings.sections.externalControl.antigravityProfileFullLegacy", {
-                defaultValue: "Full legacy (50 tools · bare URL, no ?profile)",
+                defaultValue: "Full legacy (56 tools · bare URL, no ?profile)",
               })}
             </option>
             <option value="writer-sub">
               {t("settings.sections.externalControl.antigravityProfileWriterSub", {
-                defaultValue: "Recommended: Writer compact (36 tools · ?profile=writer-sub)",
+                defaultValue: "Recommended: Writer compact (41 tools · ?profile=writer-sub)",
               })}
             </option>
             <option value="reviewer">
               {t("settings.sections.externalControl.antigravityProfileReviewer", {
-                defaultValue: "Reviewer read-only (25 tools · ?profile=reviewer)",
+                defaultValue: "Reviewer (28 tools · ?profile=reviewer)",
               })}
             </option>
             <option value="architect">
               {t("settings.sections.externalControl.antigravityProfileArchitect", {
-                defaultValue: "Architect / outline (28 tools · ?profile=architect)",
+                defaultValue: "Architect / outline (34 tools · ?profile=architect)",
               })}
             </option>
           </select>
@@ -884,23 +899,40 @@ export function ExternalControlSection() {
             {antigravityCopyWarning === "stopped_and_masked"
               ? t("settings.sections.externalControl.antigravityCopyWarnStoppedAndMasked", {
                   defaultValue:
-                    "Copied snippet while the server is stopped and the Bearer token is hidden (<YOUR_BEARER_TOKEN>). Start the server and reveal the token above before connecting.",
+                    "Copied snippet with placeholder <YOUR_BEARER_TOKEN> while the server is stopped. Start the server above and use Write Global mcp_config.json so the backend fills the token safely.",
                 })
-              : antigravityCopyWarning === "stopped"
-                ? t("settings.sections.externalControl.antigravityCopyWarnStopped", {
-                    defaultValue:
-                      "Copied snippet, but the External Control server is currently stopped. Enable Allow external control above before connecting from Antigravity.",
-                  })
-                : t("settings.sections.externalControl.antigravityCopyWarnMasked", {
-                    defaultValue:
-                      "Copied snippet with placeholder <YOUR_BEARER_TOKEN> because the Bearer token is hidden. Reveal the token above and copy again, or replace it manually.",
-                  })}
+              : t("settings.sections.externalControl.antigravityCopyWarnMasked", {
+                  defaultValue:
+                    "Copied snippet with placeholder <YOUR_BEARER_TOKEN> (plaintext Bearer tokens stay out of the UI). Use Write Global mcp_config.json so the backend writes the token directly.",
+                })}
+          </p>
+        ) : null}
+        {writeConfigResult ? (
+          <p
+            role="status"
+            data-testid="external-control-antigravity-write-result"
+            className="rounded-md border border-success/40 bg-success/10 px-2.5 py-1.5 text-xs text-success-foreground"
+          >
+            {t("settings.sections.externalControl.antigravityMcpWriteSuccess", {
+              defaultValue: "Wrote Antigravity config ({{profile}}) to {{path}}.",
+              path: writeConfigResult.configPath,
+              profile: writeConfigResult.profile,
+            })}
+          </p>
+        ) : null}
+        {writeConfigError ? (
+          <p
+            role="alert"
+            data-testid="external-control-antigravity-write-error"
+            className="rounded-md border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+          >
+            {writeConfigError}
           </p>
         ) : null}
         <p className="text-xs text-muted-foreground">
           {t("settings.sections.externalControl.antigravityMcpPathHint", {
             defaultValue:
-              "Paste into %USERPROFILE%\\.gemini\\config\\mcp_config.json (Windows global), ~/.gemini/config/mcp_config.json (macOS/Linux global), or <workspace>/.agents/mcp_config.json (workspace). Reveal the Bearer token above first to pre-fill it. Never commit a workspace mcp_config.json containing a Bearer token to Git.",
+              "Writes to %USERPROFILE%\\.gemini\\config\\mcp_config.json (Windows global) or ~/.gemini/config/mcp_config.json (macOS/Linux global) directly from backend storage, or paste the snippet manually and replace <YOUR_BEARER_TOKEN>. Never commit a workspace mcp_config.json containing a Bearer token to Git.",
           })}
         </p>
 
@@ -1046,6 +1078,8 @@ export function ExternalControlSection() {
         </div>
       </div>
 
+      <ExternalControlTrustedRootsCard loadEnabled={initialStatusSettled} />
+
       <div className="space-y-2">
         <div className="flex items-center justify-between gap-2">
           <div className="text-sm font-medium">
@@ -1105,6 +1139,26 @@ export function ExternalControlSection() {
                   </span>
                 ) : null}
                 <span className="text-muted-foreground">{session.scope}</span>
+                {session.bound_project_path?.trim() ? (
+                  <span
+                    className="max-w-[200px] truncate rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                    title={session.bound_project_path}
+                    data-testid="external-control-session-project"
+                  >
+                    {session.bound_project_path}
+                  </span>
+                ) : null}
+                {typeof session.project_generation === "number" && session.project_generation > 0 ? (
+                  <span
+                    className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+                    data-testid="external-control-session-generation"
+                  >
+                    {t("settings.sections.externalControl.sessionGeneration", {
+                      generation: session.project_generation,
+                      defaultValue: `Gen #${session.project_generation}`,
+                    })}
+                  </span>
+                ) : null}
                 {session.auto_granted ? (
                   <span
                     className="rounded bg-info/15 px-1.5 py-0.5 text-info"

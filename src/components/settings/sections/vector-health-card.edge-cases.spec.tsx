@@ -10,9 +10,10 @@ import {
   countVectorChunks,
   dropLegacyVectorTable,
   legacyVectorRowCount,
+  listExpectedVectorPageIds,
   triggerIdleCompaction,
+  vectorReconcilePages,
 } from "@/lib/embedding"
-import { invoke } from "@tauri-apps/api/core"
 import { VectorHealthCard } from "./vector-health-card"
 
 /** 可切换的项目：null 用于覆盖「无项目」早退路径。 */
@@ -39,15 +40,16 @@ vi.mock("@/lib/embedding", () => ({
   legacyVectorRowCount: vi.fn(async () => 0),
   triggerIdleCompaction: vi.fn(),
   dropLegacyVectorTable: vi.fn(async () => {}),
+  listExpectedVectorPageIds: vi.fn(async () => []),
+  vectorReconcilePages: vi.fn(),
 }))
-
-vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
 
 const countMock = vi.mocked(countVectorChunks)
 const legacyMock = vi.mocked(legacyVectorRowCount)
 const compactMock = vi.mocked(triggerIdleCompaction)
 const dropMock = vi.mocked(dropLegacyVectorTable)
-const invokeMock = vi.mocked(invoke)
+const listExpectedMock = vi.mocked(listExpectedVectorPageIds)
+const reconcileMock = vi.mocked(vectorReconcilePages)
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -56,7 +58,16 @@ beforeEach(() => {
   legacyMock.mockResolvedValue(3)
   compactMock.mockResolvedValue({ chunks_compacted: 5, old_fragments_cleared: 2 })
   dropMock.mockResolvedValue(undefined)
-  invokeMock.mockResolvedValue({ skipped: false })
+  listExpectedMock.mockResolvedValue(["ch-001"])
+  reconcileMock.mockResolvedValue({
+    deleted_pages: [],
+    missing_pages: [],
+    unchanged_pages: ["ch-001"],
+    failed_pages: [],
+    drifted: 0,
+    pending_consumed: 0,
+    skipped: false,
+  })
 })
 
 afterEach(() => {
@@ -87,7 +98,7 @@ describe("VectorHealthCard 边界路径", () => {
       fireEvent.click(screen.getByRole("button", { name }))
     }
     expect(compactMock).not.toHaveBeenCalled()
-    expect(invokeMock).not.toHaveBeenCalled()
+    expect(reconcileMock).not.toHaveBeenCalled()
     expect(dropMock).not.toHaveBeenCalled()
     expect(countMock).not.toHaveBeenCalled()
   })
@@ -128,12 +139,21 @@ describe("VectorHealthCard 边界路径", () => {
   })
 
   it("对账校验：未跳过时提示对账完成", async () => {
-    invokeMock.mockResolvedValue({ skipped: false })
+    reconcileMock.mockResolvedValueOnce({
+      deleted_pages: [],
+      missing_pages: [],
+      unchanged_pages: ["ch-001"],
+      failed_pages: [],
+      drifted: 0,
+      pending_consumed: 0,
+      skipped: false,
+    })
     render(<VectorHealthCard />)
     await screen.findByText(/Chunk总数 11/)
     fireEvent.click(screen.getByRole("button", { name: /对账校验/ }))
     expect(await screen.findByText("对账完成")).toBeTruthy()
-    expect(invokeMock).toHaveBeenCalledWith("vector_run_startup_reconcile", { projectPath: "/p/book", expected: [] })
+    expect(listExpectedMock).toHaveBeenCalledWith("/p/book")
+    expect(reconcileMock).toHaveBeenCalledWith("/p/book", ["ch-001"], { pruneStale: true })
   })
 
   it("压缩抛错：把错误信息展示到状态行，并复位按钮可用态", async () => {

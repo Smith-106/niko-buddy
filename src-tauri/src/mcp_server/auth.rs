@@ -69,26 +69,59 @@ pub fn verify_authorization(header: Option<&str>, expected: &str) -> bool {
     }
 }
 
-/// 读取现有 token；不存在则生成并写入凭据库。
-///
-/// 凭据库不可用时返回 `Err`——上层据此把「外部控制」降级为不可用，
-/// **不得**退化成"没有 token 也放行"。
-pub fn ensure_token() -> Result<String, String> {
-    match vault_get_secret(TOKEN_VAULT_KEY.to_string())? {
+/// 串行化 token 读取/生成/轮换操作，防止并发调用各自生成不同 token 造成覆盖竞态。
+static TOKEN_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn ensure_token_with<G, P>(get: G, put: P) -> Result<String, String>
+where
+    G: FnOnce(String) -> Result<Option<String>, String>,
+    P: FnOnce(String, String) -> Result<String, String>,
+{
+    let _guard = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    match get(TOKEN_VAULT_KEY.to_string())? {
         Some(existing) if !existing.is_empty() => Ok(existing),
         _ => {
             let token = generate_token();
-            vault_put_secret(TOKEN_VAULT_KEY.to_string(), token.clone())?;
+            let _ = put(TOKEN_VAULT_KEY.to_string(), token.clone())?;
             Ok(token)
         }
     }
 }
 
+fn rotate_token_with<P>(put: P) -> Result<String, String>
+where
+    P: FnOnce(String, String) -> Result<String, String>,
+{
+    let _guard = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let token = generate_token();
+    let _ = put(TOKEN_VAULT_KEY.to_string(), token.clone())?;
+    Ok(token)
+}
+
+fn read_token_locked_with<G>(get: G) -> Result<Option<String>, String>
+where
+    G: FnOnce(String) -> Result<Option<String>, String>,
+{
+    let _guard = TOKEN_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    get(TOKEN_VAULT_KEY.to_string())
+}
+
+/// 读取现有 token；不存在则生成并写入凭据库。
+///
+/// 凭据库不可用时返回 `Err`——上层据此把「外部控制」降级为不可用，
+/// **不得**退化成"没有 token 也放行"。
+pub fn ensure_token() -> Result<String, String> {
+    ensure_token_with(vault_get_secret, vault_put_secret)
+}
+
+/// 在 `TOKEN_LOCK` 保护下读取当前 token（供状态查询与轮换严格串行）。
+pub fn read_token_locked() -> Result<Option<String>, String> {
+    read_token_locked_with(vault_get_secret)
+}
+
 /// 轮换 token：生成新值写入凭据库，返回新值。旧值立即失效。
 pub fn rotate_token() -> Result<String, String> {
-    let token = generate_token();
-    vault_put_secret(TOKEN_VAULT_KEY.to_string(), token.clone())?;
-    Ok(token)
+    rotate_token_with(vault_put_secret)
 }
 
 #[cfg(test)]
@@ -144,5 +177,48 @@ mod tests {
         assert!(verify_authorization(Some(&header), &expected));
         assert!(!verify_authorization(Some("Bearer deadbeef"), &expected));
         assert!(!verify_authorization(None, &expected));
+    }
+
+    #[test]
+    fn token_lock_serializes_concurrent_ensure_rotate_and_read() {
+        use std::sync::{Arc, Barrier, Mutex};
+        let store = Arc::new(Mutex::new(None::<String>));
+        let put_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let barrier = Arc::new(Barrier::new(4));
+
+        let mut handles = Vec::new();
+        for _ in 0..4 {
+            let store_c = Arc::clone(&store);
+            let count_c = Arc::clone(&put_count);
+            let barrier_c = Arc::clone(&barrier);
+            handles.push(std::thread::spawn(move || {
+                barrier_c.wait();
+                ensure_token_with(
+                    |_| Ok(store_c.lock().unwrap().clone()),
+                    |_, v| {
+                        std::thread::sleep(std::time::Duration::from_millis(15));
+                        count_c.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        *store_c.lock().unwrap() = Some(v);
+                        Ok(String::new())
+                    },
+                )
+                .unwrap()
+            }));
+        }
+
+        let results: Vec<String> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        assert_eq!(put_count.load(std::sync::atomic::Ordering::SeqCst), 1);
+        for tok in &results {
+            assert_eq!(tok, &results[0]);
+        }
+
+        let rotated = rotate_token_with(|_, v| {
+            *store.lock().unwrap() = Some(v);
+            Ok(String::new())
+        })
+        .unwrap();
+        assert_ne!(rotated, results[0]);
+        let snapshot = read_token_locked_with(|_| Ok(store.lock().unwrap().clone())).unwrap();
+        assert_eq!(snapshot.as_deref(), Some(rotated.as_str()));
     }
 }

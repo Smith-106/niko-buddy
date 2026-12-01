@@ -1,6 +1,6 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { CircleAlert, Globe2, Loader2 } from "lucide-react"
+import { Globe2, Loader2 } from "lucide-react"
 import { fileExists } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import {
@@ -9,6 +9,7 @@ import {
   loadAssetLibrarySnapshot,
   loadSettingProjection,
   loadWorldBlueprint,
+  saveWorldBlueprint,
   validateWorldBlueprint,
   type WorldBlueprint,
   type WorldLayer,
@@ -18,10 +19,31 @@ import {
 } from "@/lib/novel"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
+import {
+  CORRUPT_BLUEPRINT_ERROR,
+  addCrossRefInBlueprint,
+  addLayerEntryInBlueprint,
+  buildSnapshotFromBlueprint,
+  createSeedWorldBlueprint,
+  isCorruptWorldBlueprintError,
+  removeCrossRefInBlueprint,
+  removeLayerEntryInBlueprint,
+  updateCrossRefInBlueprint,
+  updateLayerEntryInBlueprint,
+  updateWorldTypeInBlueprint,
+  type WorldCrossRef,
+} from "./world-library-helpers"
+import {
+  WorldCrossRefsSection,
+  WorldLayersEditorTable,
+  WorldLibraryEmptySeedCard,
+  WorldLibraryErrorPanel,
+  WorldTypeSummaryEditor,
+} from "./world-library-widgets"
 
 /**
- * 世界构建只读视图（Wave 2）：复用 `loadWorldBlueprint` + `validateWorldBlueprint`
- * （零新真源、不写文件）。写回模型仍 DEFER —— 本视图只呈现磁盘上已有的蓝图与校验结论。
+ * 世界设定库工作室（Wave 3）：复用 `loadWorldBlueprint` + `validateWorldBlueprint` +
+ * `saveWorldBlueprint`（Check #15 单写手合规，零新真源，保存后统一 `bumpDataVersion`）。
  */
 export interface WorldBlueprintSnapshot {
   blueprint: WorldBlueprint
@@ -29,6 +51,7 @@ export interface WorldBlueprintSnapshot {
 }
 
 export type WorldBlueprintLoader = (projectPath: string) => Promise<WorldBlueprintSnapshot | null>
+export type WorldBlueprintSaver = (projectPath: string, bp: WorldBlueprint) => Promise<void>
 
 export const loadWorldBlueprintSnapshot: WorldBlueprintLoader = async (projectPath) => {
   const blueprint = await loadWorldBlueprint(projectPath)
@@ -37,7 +60,7 @@ export const loadWorldBlueprintSnapshot: WorldBlueprintLoader = async (projectPa
     // 不能把「坏了」说成「还没做」——loadWorldBlueprint 默认把两类都收成 null）。
     const exists = await fileExists(`${normalizePath(projectPath)}/.novel/world-blueprint.json`)
     if (exists) {
-      throw new Error("世界蓝图存在，但无法解析")
+      throw new Error(CORRUPT_BLUEPRINT_ERROR)
     }
     return null
   }
@@ -57,7 +80,8 @@ export const loadRelationshipLibrarySnapshot: RelationshipLibraryLoader = async 
   if (!snapshot.present) return null
   const raw = await loadAssetLibraryArtifact(projectPath, "relationship_edge")
   if (!raw) return null
-  const entries = raw.entries.map((entry) => {
+  const rawEntries = raw.entries ?? []
+  const entries = rawEntries.map((entry) => {
     const record = entry as { from: string; to: string; kind: string; strength?: number; note?: string }
     return { from: record.from, to: record.to, kind: record.kind, strength: record.strength, note: record.note }
   })
@@ -74,25 +98,59 @@ export interface WorldLibraryViewProps {
    * 未迁移时返回 null —— 此时继续显示三条 N/A，不得假装有类型/强度。
    */
   relationshipLoader?: RelationshipLibraryLoader
+  /** 测试注入（缺省走 `@/lib/novel` 的 `saveWorldBlueprint` —— Check #15 单写手入口）。 */
+  saver?: WorldBlueprintSaver
 }
 
 export function WorldLibraryView({
   loader = loadWorldBlueprintSnapshot,
   settingLoader = loadSettingProjection,
   relationshipLoader = loadRelationshipLibrarySnapshot,
+  saver = saveWorldBlueprint,
 }: WorldLibraryViewProps) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
   const dataVersion = useWikiStore((s) => s.dataVersion)
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const [snapshot, setSnapshot] = useState<WorldBlueprintSnapshot | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [reloadNonce, setReloadNonce] = useState(0)
+  const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [corruptResetPending, setCorruptResetPending] = useState(false)
   const [setting, setSetting] = useState<SettingProjection | null>(null)
   const [settingError, setSettingError] = useState<string | null>(null)
   const [settingLoading, setSettingLoading] = useState(true)
   const [structured, setStructured] = useState<RelationshipLibrarySnapshotView | null>(null)
 
   const projectPath = project ? normalizePath(project.path) : null
+
+  // 异步安全守卫：防止卸载后写状态、切换项目后旧保存结果污染新项目或连点并发写盘
+  const mountedRef = useRef(true)
+  const activeProjectPathRef = useRef<string | null>(projectPath)
+  activeProjectPathRef.current = projectPath
+  const contextEpochRef = useRef(0)
+  const savingRef = useRef(false)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      contextEpochRef.current += 1
+    }
+  }, [])
+
+  // 项目切换时强制重置两步确认待定态、保存错误信息与并发锁
+  useEffect(() => {
+    savingRef.current = false
+    setSaving(false)
+    setSaveError(null)
+    setCorruptResetPending(false)
+    return () => {
+      contextEpochRef.current += 1
+    }
+  }, [projectPath])
 
   useEffect(() => {
     if (!projectPath) {
@@ -104,6 +162,7 @@ export function WorldLibraryView({
     let cancelled = false
     setLoading(true)
     setError(null)
+    setCorruptResetPending(false)
     void loader(projectPath)
       .then((next) => {
         if (!cancelled) setSnapshot(next)
@@ -120,7 +179,7 @@ export function WorldLibraryView({
     return () => {
       cancelled = true
     }
-  }, [loader, projectPath, dataVersion])
+  }, [loader, projectPath, dataVersion, reloadNonce])
 
   useEffect(() => {
     if (!projectPath) {
@@ -172,32 +231,121 @@ export function WorldLibraryView({
     }
   }, [relationshipLoader, projectPath, dataVersion])
 
+  const persistBlueprint = async (next: WorldBlueprint): Promise<boolean> => {
+    const targetPath = activeProjectPathRef.current
+    if (!targetPath || savingRef.current) return false
+    const startEpoch = contextEpochRef.current
+    savingRef.current = true
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await saver(targetPath, next)
+      if (!mountedRef.current || contextEpochRef.current !== startEpoch || activeProjectPathRef.current !== targetPath) {
+        return false
+      }
+      setSnapshot(buildSnapshotFromBlueprint(next))
+      setError(null)
+      setCorruptResetPending(false)
+      bumpDataVersion?.()
+      return true
+    } catch (err: unknown) {
+      if (!mountedRef.current || contextEpochRef.current !== startEpoch || activeProjectPathRef.current !== targetPath) {
+        return false
+      }
+      setSaveError(toErrorMessage(err))
+      return false
+    } finally {
+      if (mountedRef.current && contextEpochRef.current === startEpoch) {
+        savingRef.current = false
+        setSaving(false)
+      }
+    }
+  }
+
+  const handleCreateSeed = async (worldType: string, mode: "seed" | "empty") => {
+    const next = createSeedWorldBlueprint(worldType, mode)
+    await persistBlueprint(next)
+  }
+
+  const handleConfirmCorruptReset = async () => {
+    if (!corruptResetPending) return
+    const next = createSeedWorldBlueprint(undefined, "seed")
+    await persistBlueprint(next)
+  }
+
+  const handleSaveWorldType = async (nextWorldType: string): Promise<boolean> => {
+    if (!snapshot) return false
+    return persistBlueprint(updateWorldTypeInBlueprint(snapshot.blueprint, nextWorldType))
+  }
+
+  const handleAddEntry = async (layer: WorldLayer, entry: string): Promise<boolean> => {
+    if (!snapshot) return false
+    return persistBlueprint(addLayerEntryInBlueprint(snapshot.blueprint, layer, entry))
+  }
+
+  const handleUpdateEntry = async (
+    layer: WorldLayer,
+    index: number,
+    nextEntry: string,
+  ): Promise<boolean> => {
+    if (!snapshot) return false
+    return persistBlueprint(updateLayerEntryInBlueprint(snapshot.blueprint, layer, index, nextEntry))
+  }
+
+  const handleDeleteEntry = async (layer: WorldLayer, index: number): Promise<boolean> => {
+    if (!snapshot) return false
+    return persistBlueprint(removeLayerEntryInBlueprint(snapshot.blueprint, layer, index))
+  }
+
+  const handleAddCrossRef = async (ref: WorldCrossRef): Promise<boolean> => {
+    if (!snapshot) return false
+    return persistBlueprint(addCrossRefInBlueprint(snapshot.blueprint, ref))
+  }
+
+  const handleUpdateCrossRef = async (index: number, ref: WorldCrossRef): Promise<boolean> => {
+    if (!snapshot) return false
+    return persistBlueprint(updateCrossRefInBlueprint(snapshot.blueprint, index, ref))
+  }
+
+  const handleDeleteCrossRef = async (index: number): Promise<boolean> => {
+    if (!snapshot) return false
+    return persistBlueprint(removeCrossRefInBlueprint(snapshot.blueprint, index))
+  }
+
+  const isCorruptError = isCorruptWorldBlueprintError(error)
   const layerCount = (layer: WorldLayer): number => snapshot?.blueprint.layers[layer]?.length ?? 0
   const filledLayers = WORLD_LAYERS.filter((layer) => layerCount(layer) > 0).length
-  const errors = snapshot?.validation.findings.filter((f) => f.severity === "error") ?? []
-  const warns = snapshot?.validation.findings.filter((f) => f.severity === "warn") ?? []
+  const findings = snapshot?.validation.findings ?? []
+  const errors = findings.filter((f) => f.severity === "error")
+  const warns = findings.filter((f) => f.severity === "warn")
+  const cast = setting?.cast ?? []
+  const edges = setting?.edges ?? []
+  const structuredEntries = structured?.entries ?? []
+
   const worldNextStep = !projectPath
-    ? "下一步：先打开项目。"
+    ? t("novel.worldLibrary.nextStepNoProject")
     : loading
       ? null
       : error
-        ? "下一步：读取失败。先看下面的原因。"
+        ? isCorruptError
+          ? t("novel.worldLibrary.nextStepCorrupt")
+          : t("novel.worldLibrary.nextStepError")
         : !snapshot
-          ? "下一步：还没有蓝图。"
+          ? t("novel.worldLibrary.nextStepEmpty")
           : snapshot.validation.verdict === "complete"
-            ? "下一步：先看世界类型和各层。"
-            : "下一步：先看空层和下面的问题。"
+            ? t("novel.worldLibrary.nextStepComplete")
+            : t("novel.worldLibrary.nextStepIncomplete")
 
   return (
     <div className="flex h-full flex-col gap-3 overflow-y-auto p-4" data-testid="world-library-view">
       <div className="flex items-center gap-2">
-        <Globe2 className="h-4 w-4 shrink-0 text-muted-foreground" />
+        <Globe2 className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
         <h2 className="text-sm font-semibold">{t("novel.worldLibrary.title")}</h2>
-        <span className="text-xs text-muted-foreground">{t("novel.worldLibrary.readOnly")}</span>
+        <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+          {t("novel.worldLibrary.studioEditable")}
+        </span>
       </div>
-      {worldNextStep ? (
-        <p className="text-sm font-medium">{worldNextStep}</p>
-      ) : null}
+      {worldNextStep ? <p className="text-sm font-medium">{worldNextStep}</p> : null}
 
       {!projectPath ? (
         <p className="text-xs text-muted-foreground" data-testid="world-library-no-project">
@@ -205,25 +353,37 @@ export function WorldLibraryView({
         </p>
       ) : loading ? (
         <p className="flex items-center gap-1 text-xs text-muted-foreground" data-testid="world-library-loading">
-          <Loader2 className="h-3 w-3 animate-spin" />
+          <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
           …
         </p>
       ) : error ? (
-        <p className="flex items-center gap-1 text-xs text-destructive" data-testid="world-library-error">
-          <CircleAlert className="h-3 w-3 shrink-0" />
-          {t("novel.worldLibrary.loadFailed")}: {error}
-          {error === "世界蓝图存在，但无法解析" ? <span className="sr-only">world-blueprint.json</span> : null}
-        </p>
+        <WorldLibraryErrorPanel
+          error={error}
+          isCorrupt={isCorruptError}
+          saving={saving}
+          saveError={saveError}
+          resetConfirmPending={corruptResetPending}
+          onRequestCorruptReset={() => setCorruptResetPending(true)}
+          onCancelCorruptReset={() => setCorruptResetPending(false)}
+          onConfirmCorruptReset={handleConfirmCorruptReset}
+          onRetry={() => setReloadNonce((n) => n + 1)}
+        />
       ) : !snapshot ? (
-        <p className="text-xs text-muted-foreground" data-testid="world-library-empty">
-          {t("novel.worldLibrary.empty")}
-        </p>
+        <WorldLibraryEmptySeedCard
+          key={projectPath}
+          saving={saving}
+          saveError={saveError}
+          onCreateSeed={handleCreateSeed}
+        />
       ) : (
         <>
           <div className="flex flex-wrap items-center gap-2 text-xs" data-testid="world-library-summary">
-            <span className="rounded bg-accent/15 px-1.5 py-0.5" data-testid="world-library-world-type">
-              {t("novel.worldLibrary.worldType", { type: snapshot.blueprint.worldType || t("novel.worldLibrary.na") })}
-            </span>
+            <WorldTypeSummaryEditor
+              worldType={snapshot.blueprint.worldType}
+              saving={saving}
+              resetKey={projectPath}
+              onSaveWorldType={handleSaveWorldType}
+            />
             <span className="text-muted-foreground" data-testid="world-library-layer-count">
               {t("novel.worldLibrary.layerCount", { filled: filledLayers, total: WORLD_LAYERS.length })}
             </span>
@@ -240,76 +400,39 @@ export function WorldLibraryView({
             </span>
           </div>
 
-          <table className="w-full text-left text-xs" data-testid="world-library-layers">
-            <thead className="text-muted-foreground">
-              <tr>
-                <th className="py-1 pr-2 font-normal">{t("novel.worldLibrary.colLayer")}</th>
-                <th className="py-1 pr-2 font-normal">{t("novel.worldLibrary.colItems")}</th>
-                <th className="py-1 pr-2 font-normal">{t("novel.worldLibrary.colEntries")}</th>
-              </tr>
-            </thead>
-            <tbody>
-              {WORLD_LAYERS.map((layer) => {
-                const entries = snapshot.blueprint.layers[layer] ?? []
-                return (
-                  <tr
-                    key={layer}
-                    className={entries.length === 0 ? "border-t border-border/50 opacity-60" : "border-t border-border/50"}
-                    data-testid={`world-library-layer-${layer}`}
-                  >
-                    <td className="py-1 pr-2">{t(`novel.worldLibrary.layer.${layer}`, { defaultValue: layer })}</td>
-                    <td className="py-1 pr-2 tabular-nums" data-testid={`world-library-layer-count-${layer}`}>
-                      {entries.length === 0 ? t("novel.worldLibrary.na") : entries.length}
-                    </td>
-                    <td className="py-1 pr-2" data-testid={`world-library-layer-entries-${layer}`}>
-                      {entries.length === 0 ? (
-                        t("novel.worldLibrary.layerEmpty")
-                      ) : (
-                        <span className="flex flex-wrap gap-1">
-                          {entries.map((entry, idx) => (
-                            <span
-                              key={`${layer}-${idx}`}
-                              data-testid={`world-library-entry-${layer}-${idx}`}
-                              className="rounded bg-accent/15 px-1.5 py-0.5 text-xs"
-                            >
-                              {entry}
-                            </span>
-                          ))}
-                        </span>
-                      )}
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
+          {saveError ? (
+            <p className="text-xs text-destructive" data-testid="world-library-save-error">
+              {t("novel.worldLibrary.saveFailed", { error: saveError })}
+            </p>
+          ) : null}
 
-          <div className="flex flex-col gap-1 text-xs" data-testid="world-library-crossrefs">
-            <span className="text-xs font-semibold">{t("novel.worldLibrary.crossRefsTitle")}</span>
-            {snapshot.blueprint.crossRefs && snapshot.blueprint.crossRefs.length > 0 ? (
-              <ul className="flex flex-col gap-0.5">
-                {snapshot.blueprint.crossRefs.map((ref, index) => (
-                  <li key={`${ref.from}-${ref.to}-${ref.term}-${index}`} data-testid={`world-library-crossref-${index}`}>
-                    {`${ref.from} → ${ref.to}: ${ref.term}`}
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-muted-foreground" data-testid="world-library-crossrefs-empty">
-                {t("novel.worldLibrary.crossRefsEmpty")}
-              </p>
-            )}
-          </div>
+          <WorldLayersEditorTable
+            blueprint={snapshot.blueprint}
+            saving={saving}
+            resetKey={projectPath}
+            onAddEntry={handleAddEntry}
+            onUpdateEntry={handleUpdateEntry}
+            onDeleteEntry={handleDeleteEntry}
+          />
+
+          <WorldCrossRefsSection
+            blueprint={snapshot.blueprint}
+            saving={saving}
+            resetKey={projectPath}
+            onAddCrossRef={handleAddCrossRef}
+            onUpdateCrossRef={handleUpdateCrossRef}
+            onDeleteCrossRef={handleDeleteCrossRef}
+          />
 
           <div className="flex flex-col gap-1 text-xs" data-testid="world-library-findings">
             <span className="text-xs font-semibold">{t("novel.worldLibrary.findingsTitle")}</span>
-            {snapshot.validation.findings.length === 0 ? (
+            {findings.length === 0 ? (
               <p className="text-muted-foreground" data-testid="world-library-findings-empty">
                 {t("novel.worldLibrary.findingsEmpty")}
               </p>
             ) : (
               <ul className="flex flex-col gap-0.5">
-                {snapshot.validation.findings.map((finding, index) => (
+                {findings.map((finding, index) => (
                   <li
                     key={`${finding.code}-${finding.layer ?? "any"}-${index}`}
                     className={finding.severity === "error" ? "text-destructive" : "text-warning-foreground"}
@@ -334,7 +457,7 @@ export function WorldLibraryView({
               <p className="text-muted-foreground" data-testid="setting-center-loading">
                 {t("novel.settingCenter.loading")}
               </p>
-            ) : !setting || setting.cast.length === 0 ? (
+            ) : !setting || cast.length === 0 ? (
               <p className="text-muted-foreground" data-testid="setting-center-empty">
                 {t("novel.settingCenter.empty")}
               </p>
@@ -342,13 +465,13 @@ export function WorldLibraryView({
               <>
                 <p className="text-muted-foreground" data-testid="setting-center-summary">
                   {t("novel.settingCenter.summary", {
-                    cast: setting.cast.length,
-                    edges: setting.edges.length,
+                    cast: cast.length,
+                    edges: edges.length,
                     missing: setting.charactersWithoutRelations,
                   })}
                 </p>
                 <ul className="flex flex-col gap-0.5" data-testid="setting-center-cast">
-                  {setting.cast.map((row) => (
+                  {cast.map((row) => (
                     <li
                       key={row.name}
                       className="flex flex-wrap items-center gap-1"
@@ -369,22 +492,22 @@ export function WorldLibraryView({
                     </li>
                   ))}
                 </ul>
-                {setting.edges.length === 0 ? (
+                {edges.length === 0 ? (
                   <p className="text-muted-foreground" data-testid="setting-center-edges-empty">
                     {t("novel.settingCenter.edgesEmpty")}
                   </p>
                 ) : (
                   <ul className="flex flex-col gap-0.5" data-testid="setting-center-edges">
-                    {setting.edges.map((edge, index) => (
+                    {edges.map((edge, index) => (
                       <li key={`${edge.from}-${edge.to}-${index}`} data-testid={`setting-center-edge-${index}`}>
                         {`${edge.from} → ${edge.to}：${edge.description}`}
                       </li>
                     ))}
                   </ul>
                 )}
-                {structured && structured.entries.length > 0 ? (
+                {structuredEntries.length > 0 ? (
                   <ul className="flex flex-col gap-0.5" data-testid="setting-center-structured">
-                    {structured.entries.map((edge, index) => (
+                    {structuredEntries.map((edge, index) => (
                       <li key={`${edge.from}-${edge.to}-${index}`} data-testid={`setting-center-structured-${index}`}>
                         {`${edge.from} → ${edge.to} · ${edge.kind}${edge.strength === undefined ? "" : ` · ${edge.strength}`}`}
                       </li>
@@ -392,7 +515,7 @@ export function WorldLibraryView({
                   </ul>
                 ) : null}
                 <ul className="flex flex-col gap-0.5 text-xs text-muted-foreground">
-                  {structured && structured.entries.length > 0 ? (
+                  {structuredEntries.length > 0 ? (
                     <li data-testid="setting-center-structured-source">{t("novel.settingCenter.structuredSource")}</li>
                   ) : (
                     <>
@@ -405,10 +528,6 @@ export function WorldLibraryView({
               </>
             )}
           </div>
-
-          <p className="text-xs text-muted-foreground" data-testid="world-library-defer-note">
-            {t("novel.worldLibrary.writeBackDeferred")}
-          </p>
         </>
       )}
     </div>

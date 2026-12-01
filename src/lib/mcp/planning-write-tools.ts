@@ -16,10 +16,8 @@
  */
 
 import {
-  DIRECTOR_PHASES,
   EMPTY_BOOK_RULES,
   REQUIRED_WORLD_LAYERS,
-  WORLD_LAYERS,
   assertIrreversible,
   bookRulesToPromptFragment,
   collectProjectSnapshot,
@@ -49,25 +47,83 @@ import {
   worldBlueprintToPromptFragment,
   deriveWorldBlueprint,
   type BookRules,
-  type CompassUpdate,
   type DirectorIdeaInput,
   type DirectorPersistedFile,
   type DirectorPhase,
   type DirectorSnapshot,
-  type FanficMode,
   type Foreshadowing,
-  type ForeshadowingStatus,
   type ForeshadowingStore,
   type StoryCompass,
   type Subplot,
   type SubplotBoardStore,
-  type SubplotStatus,
   type WorldBlueprint,
   type WorldBlueprintSeed,
   type WorldLayer,
   type WorldValidation,
 } from "@/lib/novel"
 import { normalizePath } from "@/lib/path-utils"
+import {
+  COMMIT_PHASE_KEYS,
+  COMPASS_UPDATE_KEYS,
+  CROSS_REF_KEYS,
+  ERA_CONSTRAINTS_KEYS,
+  FORESHADOWING_UPSERT_KEYS,
+  GENRE_LOCK_KEYS,
+  IDEA_KEYS,
+  MAX_CHAPTER_NUMBER,
+  MAX_VOLUME_NUMBER,
+  PLANNING_DIRECTOR_PHASES,
+  PROTAGONIST_KEYS,
+  SUBPLOT_UPSERT_KEYS,
+  UPSERT_BOOK_RULES_KEYS,
+  UPSERT_WORLD_KEYS,
+  mergeUniqueStrings,
+  parseCompassUpdateParams,
+  parseDirectorCommitPhaseParams,
+  parseDirectorUpsertWorldParams,
+  parseForeshadowingUpsertParams,
+  parseRulesUpsertBookRulesParams,
+  parseSubplotUpsertParams,
+  validateAsciiId,
+  type ParsedCompassUpdateParams,
+  type ParsedDirectorCommitPhaseParams,
+  type ParsedDirectorUpsertWorldParams,
+  type ParsedForeshadowingUpsertParams,
+  type ParsedRulesUpsertBookRulesParams,
+  type ParsedSubplotUpsertParams,
+  type PlanningWriteParseOptions,
+} from "./planning-write-parsers"
+
+export {
+  COMMIT_PHASE_KEYS,
+  COMPASS_UPDATE_KEYS,
+  CROSS_REF_KEYS,
+  ERA_CONSTRAINTS_KEYS,
+  FORESHADOWING_UPSERT_KEYS,
+  GENRE_LOCK_KEYS,
+  IDEA_KEYS,
+  MAX_CHAPTER_NUMBER,
+  MAX_VOLUME_NUMBER,
+  PLANNING_DIRECTOR_PHASES,
+  PROTAGONIST_KEYS,
+  SUBPLOT_UPSERT_KEYS,
+  UPSERT_BOOK_RULES_KEYS,
+  UPSERT_WORLD_KEYS,
+  parseCompassUpdateParams,
+  parseDirectorCommitPhaseParams,
+  parseDirectorUpsertWorldParams,
+  parseForeshadowingUpsertParams,
+  parseRulesUpsertBookRulesParams,
+  parseSubplotUpsertParams,
+  validateAsciiId,
+  type ParsedCompassUpdateParams,
+  type ParsedDirectorCommitPhaseParams,
+  type ParsedDirectorUpsertWorldParams,
+  type ParsedForeshadowingUpsertParams,
+  type ParsedRulesUpsertBookRulesParams,
+  type ParsedSubplotUpsertParams,
+  type PlanningWriteParseOptions,
+}
 
 const PLANNING_WRITE_META = {
   llmCalls: 0 as const,
@@ -75,98 +131,8 @@ const PLANNING_WRITE_META = {
   formalChaptersMutated: false as const,
 }
 
-const ASCII_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
-const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
-const WORLD_LAYER_SET: ReadonlySet<string> = new Set(WORLD_LAYERS)
-const DIRECTOR_PHASE_SET: ReadonlySet<string> = new Set(DIRECTOR_PHASES)
-const FANFIC_MODE_SET: ReadonlySet<string> = new Set(["canon", "au", "ooc", "cp"])
-const FORESHADOWING_STATUS_SET: ReadonlySet<string> = new Set([
-  "planted",
-  "advanced",
-  "resolved",
-  "abandoned",
-])
-const SUBPLOT_STATUS_SET: ReadonlySet<string> = new Set([
-  "proposed",
-  "active",
-  "paused",
-  "resolved",
-])
-
-const UPSERT_WORLD_KEYS = new Set([
-  "worldType",
-  "mode",
-  "layers",
-  "crossRefs",
-  "deriveFromEntities",
-  "fillMissingRequired",
-])
-const CROSS_REF_KEYS = new Set(["from", "to", "term"])
-
-const COMMIT_PHASE_KEYS = new Set([
-  "idea",
-  "expectedPhase",
-  "retryIfFailed",
-  "persistOnBlocked",
-])
-const IDEA_KEYS = new Set(["title", "genre", "coreConflict"])
-
-const UPSERT_BOOK_RULES_KEYS = new Set([
-  "mode",
-  "version",
-  "prohibitions",
-  "allowedDeviations",
-  "protagonist",
-  "genreLock",
-  "eraConstraints",
-  "fanficMode",
-])
-const PROTAGONIST_KEYS = new Set(["name", "personalityLock", "behavioralConstraints"])
-const GENRE_LOCK_KEYS = new Set(["primary", "forbidden"])
-const ERA_CONSTRAINTS_KEYS = new Set(["enabled", "anachronismTerms", "period", "region"])
-
-const COMPASS_UPDATE_KEYS = new Set([
-  "endingDirection",
-  "newThreads",
-  "resolvedThreads",
-  "estimatedScale",
-  "declareFinalVolume",
-])
-
-const FORESHADOWING_UPSERT_KEYS = new Set([
-  "id",
-  "name",
-  "description",
-  "status",
-  "plantedChapter",
-  "advancedChapters",
-  "resolvedChapter",
-  "relatedCharacters",
-  "relatedEvents",
-  "notes",
-])
-
-const SUBPLOT_UPSERT_KEYS = new Set([
-  "id",
-  "title",
-  "status",
-  "startChapter",
-  "resolvedChapter",
-  "lastSeenChapter",
-  "targetResolutionChapter",
-  "abandoned",
-  "relatedCharacters",
-  "summary",
-  "progressEntry",
-  "progress",
-  "notes",
-])
-
-const MAX_CHAPTER_NUMBER = 100_000
-const MAX_VOLUME_NUMBER = 1_000
-
 // ──────────────────────────────────────────────────────────────────────────
-// 共享参数校验原语（与 Rust 侧 normalize_strict_object_args 1:1 对齐）
+// 项目根路径与并发锁原语（纯参数解析与白名单校验已拆至 planning-write-parsers.ts）
 // ──────────────────────────────────────────────────────────────────────────
 
 function projectRoot(projectPath: string): string {
@@ -179,166 +145,7 @@ function assertProjectPath(projectPath: string, toolName: string): string {
   return root
 }
 
-/**
- * 严格校验对象入参：
- * - 必须是普通 object；
- * - 拒绝任何未知键（即使值为 null/undefined）；
- * - 必填键拒绝 null/undefined；
- * - 可选键的显式 null/undefined 自动剥离（兼容部分 JSON Schema 客户端）。
- */
-function normalizeStrictObject(
-  raw: unknown,
-  allowedKeys: ReadonlySet<string>,
-  requiredKeys: ReadonlySet<string>,
-  toolName: string,
-  contextLabel = "params",
-): Record<string, unknown> {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
-    throw new Error(`${toolName}: ${contextLabel} 必须是对象`)
-  }
-  const src = raw as Record<string, unknown>
-  const out: Record<string, unknown> = {}
-  for (const key of Object.keys(src)) {
-    if (!allowedKeys.has(key)) {
-      throw new Error(`${toolName}: 未知参数 \`${key}\``)
-    }
-    const val = src[key]
-    if (val === null || val === undefined) {
-      if (requiredKeys.has(key)) {
-        throw new Error(`${toolName}: 必填参数 \`${key}\` 不接受 null 或缺失`)
-      }
-      continue
-    }
-    out[key] = val
-  }
-  for (const reqKey of requiredKeys) {
-    if (!(reqKey in out)) {
-      throw new Error(`${toolName}: 缺少必填参数 \`${reqKey}\``)
-    }
-  }
-  return out
-}
-
-function validateSingleLineString(
-  raw: unknown,
-  toolName: string,
-  field: string,
-  minChars: number,
-  maxChars: number,
-): string {
-  if (typeof raw !== "string") {
-    throw new Error(`${toolName}: \`${field}\` 必须是字符串`)
-  }
-  const trimmed = raw.trim()
-  if (trimmed.length < minChars || raw.length > maxChars || CONTROL_CHAR_RE.test(raw)) {
-    throw new Error(
-      `${toolName}: \`${field}\` 须为 ${minChars}..=${maxChars} 字符且不含控制字符的单行文本`,
-    )
-  }
-  return trimmed
-}
-
-function validateMultilineString(
-  raw: unknown,
-  toolName: string,
-  field: string,
-  minChars: number,
-  maxChars: number,
-): string {
-  if (typeof raw !== "string") {
-    throw new Error(`${toolName}: \`${field}\` 必须是字符串`)
-  }
-  const trimmed = raw.trim()
-  if (trimmed.length < minChars || raw.length > maxChars) {
-    throw new Error(`${toolName}: \`${field}\` 长度须在 ${minChars}..=${maxChars} 字符之间`)
-  }
-  return trimmed
-}
-
-function validateAsciiId(raw: unknown, toolName: string, field: string): string {
-  if (typeof raw !== "string" || !ASCII_ID_PATTERN.test(raw)) {
-    throw new Error(`${toolName}: \`${field}\` 必须是 1..=128 个 ASCII [a-zA-Z0-9_-] 字符`)
-  }
-  return raw
-}
-
-function validatePositiveInt(
-  raw: unknown,
-  toolName: string,
-  field: string,
-  min: number,
-  max: number,
-): number {
-  if (typeof raw !== "number" || !Number.isSafeInteger(raw) || raw < min || raw > max) {
-    throw new Error(`${toolName}: \`${field}\` 必须是 ${min}..=${max} 的整数`)
-  }
-  return raw
-}
-
-function validateBoolean(raw: unknown, toolName: string, field: string): boolean {
-  if (typeof raw !== "boolean") {
-    throw new Error(`${toolName}: \`${field}\` 必须是 boolean`)
-  }
-  return raw
-}
-
-function validateStringArray(
-  raw: unknown,
-  toolName: string,
-  field: string,
-  options: { maxItems: number; maxItemChars: number; singleLine?: boolean },
-): string[] {
-  if (!Array.isArray(raw)) {
-    throw new Error(`${toolName}: \`${field}\` 必须是字符串数组`)
-  }
-  if (raw.length > options.maxItems) {
-    throw new Error(`${toolName}: \`${field}\` 最多 ${options.maxItems} 项（收到 ${raw.length}）`)
-  }
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (let i = 0; i < raw.length; i += 1) {
-    const item = options.singleLine
-      ? validateSingleLineString(raw[i], toolName, `${field}[${i}]`, 1, options.maxItemChars)
-      : validateMultilineString(raw[i], toolName, `${field}[${i}]`, 1, options.maxItemChars)
-    if (!seen.has(item)) {
-      seen.add(item)
-      out.push(item)
-    }
-  }
-  return out
-}
-
-function validatePositiveIntArray(
-  raw: unknown,
-  toolName: string,
-  field: string,
-  maxItems: number,
-  maxVal: number,
-): number[] {
-  if (!Array.isArray(raw)) {
-    throw new Error(`${toolName}: \`${field}\` 必须是整数数组`)
-  }
-  if (raw.length > maxItems) {
-    throw new Error(`${toolName}: \`${field}\` 最多 ${maxItems} 项（收到 ${raw.length}）`)
-  }
-  const set = new Set<number>()
-  for (let i = 0; i < raw.length; i += 1) {
-    set.add(validatePositiveInt(raw[i], toolName, `${field}[${i}]`, 1, maxVal))
-  }
-  return [...set].sort((a, b) => a - b)
-}
-
-function mergeUniqueStrings(base: readonly string[], incoming: readonly string[]): string[] {
-  const seen = new Set<string>()
-  const out: string[] = []
-  for (const s of [...base, ...incoming]) {
-    const trimmed = s.trim()
-    if (!trimmed || seen.has(trimmed)) continue
-    seen.add(trimmed)
-    out.push(trimmed)
-  }
-  return out
-}
+// 基础校验原语已拆至 ./planning-write-parsers
 
 async function runLocked<T>(
   root: string,
@@ -378,6 +185,8 @@ export interface DirectorUpsertWorldResult {
   meta: typeof PLANNING_WRITE_META
 }
 
+// parseDirectorUpsertWorldParams 已拆至 ./planning-write-parsers 并由顶部具名 re-export
+
 export async function runDirectorUpsertWorld(
   projectPath: string,
   params: Record<string, unknown>,
@@ -385,90 +194,14 @@ export async function runDirectorUpsertWorld(
 ): Promise<DirectorUpsertWorldResult> {
   const toolName = "director.upsert_world"
   const root = assertProjectPath(projectPath, toolName)
-  const clean = normalizeStrictObject(params, UPSERT_WORLD_KEYS, new Set(), toolName)
-
-  const worldType =
-    "worldType" in clean
-      ? validateSingleLineString(clean.worldType, toolName, "worldType", 1, 128)
-      : undefined
-
-  let mode: "merge" | "replace" = "merge"
-  if ("mode" in clean) {
-    if (clean.mode !== "merge" && clean.mode !== "replace") {
-      throw new Error(`${toolName}: \`mode\` 仅支持 merge | replace`)
-    }
-    mode = clean.mode
-  }
-
-  let layers: Partial<Record<WorldLayer, string[]>> | undefined
-  if ("layers" in clean) {
-    if (!clean.layers || typeof clean.layers !== "object" || Array.isArray(clean.layers)) {
-      throw new Error(`${toolName}: \`layers\` 必须是对象`)
-    }
-    const rawLayers = clean.layers as Record<string, unknown>
-    const parsedLayers: Partial<Record<WorldLayer, string[]>> = {}
-    for (const [key, val] of Object.entries(rawLayers)) {
-      if (!WORLD_LAYER_SET.has(key)) {
-        throw new Error(`${toolName}: \`layers\` 包含未知世界层 \`${key}\``)
-      }
-      if (val === null || val === undefined) continue
-      parsedLayers[key as WorldLayer] = validateStringArray(val, toolName, `layers.${key}`, {
-        maxItems: 100,
-        maxItemChars: 2_000,
-      })
-    }
-    if (Object.keys(parsedLayers).length > 0) {
-      layers = parsedLayers
-    }
-  }
-
-  let crossRefs: Array<{ from: WorldLayer; to: WorldLayer; term: string }> | undefined
-  if ("crossRefs" in clean) {
-    if (!Array.isArray(clean.crossRefs)) {
-      throw new Error(`${toolName}: \`crossRefs\` 必须是数组`)
-    }
-    if (clean.crossRefs.length > 200) {
-      throw new Error(`${toolName}: \`crossRefs\` 最多 200 项`)
-    }
-    crossRefs = clean.crossRefs.map((entry, idx) => {
-      const obj = normalizeStrictObject(
-        entry,
-        CROSS_REF_KEYS,
-        CROSS_REF_KEYS,
-        toolName,
-        `crossRefs[${idx}]`,
-      )
-      if (typeof obj.from !== "string" || !WORLD_LAYER_SET.has(obj.from)) {
-        throw new Error(`${toolName}: crossRefs[${idx}].from 必须是合法世界层`)
-      }
-      if (typeof obj.to !== "string" || !WORLD_LAYER_SET.has(obj.to)) {
-        throw new Error(`${toolName}: crossRefs[${idx}].to 必须是合法世界层`)
-      }
-      const term = validateSingleLineString(obj.term, toolName, `crossRefs[${idx}].term`, 1, 256)
-      return { from: obj.from as WorldLayer, to: obj.to as WorldLayer, term }
-    })
-  }
-
-  const deriveFromEntities =
-    "deriveFromEntities" in clean
-      ? validateBoolean(clean.deriveFromEntities, toolName, "deriveFromEntities")
-      : false
-  const fillMissingRequired =
-    "fillMissingRequired" in clean
-      ? validateBoolean(clean.fillMissingRequired, toolName, "fillMissingRequired")
-      : false
-
-  if (
-    worldType === undefined
-    && layers === undefined
-    && crossRefs === undefined
-    && !deriveFromEntities
-    && !fillMissingRequired
-  ) {
-    throw new Error(
-      `${toolName}: 至少需提供 worldType / layers / crossRefs / deriveFromEntities / fillMissingRequired 之一`,
-    )
-  }
+  const {
+    worldType,
+    mode,
+    layers,
+    crossRefs,
+    deriveFromEntities,
+    fillMissingRequired,
+  } = parseDirectorUpsertWorldParams(params, { toolName })
 
   const loadBp = deps?.loadWorldBlueprint ?? loadWorldBlueprint
   const saveBp = deps?.saveWorldBlueprint ?? saveWorldBlueprint
@@ -560,50 +293,12 @@ export async function runDirectorCommitPhase(
 ): Promise<DirectorCommitPhaseResult> {
   const toolName = "director.commit_phase"
   const root = assertProjectPath(projectPath, toolName)
-  const clean = normalizeStrictObject(params, COMMIT_PHASE_KEYS, new Set(), toolName)
-
-  let ideaPatch: Partial<DirectorIdeaInput> | undefined
-  if ("idea" in clean) {
-    const cleanIdea = normalizeStrictObject(clean.idea, IDEA_KEYS, new Set(), toolName, "idea")
-    const nextPatch: Partial<DirectorIdeaInput> = {}
-    if ("title" in cleanIdea) {
-      nextPatch.title = validateSingleLineString(cleanIdea.title, toolName, "idea.title", 1, 200)
-    }
-    if ("genre" in cleanIdea) {
-      nextPatch.genre = validateSingleLineString(cleanIdea.genre, toolName, "idea.genre", 1, 128)
-    }
-    if ("coreConflict" in cleanIdea) {
-      nextPatch.coreConflict = validateMultilineString(
-        cleanIdea.coreConflict,
-        toolName,
-        "idea.coreConflict",
-        1,
-        2_000,
-      )
-    }
-    if (Object.keys(nextPatch).length > 0) {
-      ideaPatch = nextPatch
-    }
-  }
-
-  let expectedPhase: DirectorPhase | undefined
-  if ("expectedPhase" in clean) {
-    if (typeof clean.expectedPhase !== "string" || !DIRECTOR_PHASE_SET.has(clean.expectedPhase)) {
-      throw new Error(
-        `${toolName}: \`expectedPhase\` 必须是 ${DIRECTOR_PHASES.join(" | ")} 之一`,
-      )
-    }
-    expectedPhase = clean.expectedPhase as DirectorPhase
-  }
-
-  const retryIfFailed =
-    "retryIfFailed" in clean
-      ? validateBoolean(clean.retryIfFailed, toolName, "retryIfFailed")
-      : true
-  const persistOnBlocked =
-    "persistOnBlocked" in clean
-      ? validateBoolean(clean.persistOnBlocked, toolName, "persistOnBlocked")
-      : false
+  const {
+    ideaPatch,
+    expectedPhase,
+    retryIfFailed,
+    persistOnBlocked,
+  } = parseDirectorCommitPhaseParams(params, { toolName })
 
   const loadPersisted = deps?.loadDirectorPersisted ?? loadDirectorPersisted
   const savePersisted = deps?.saveDirectorPersisted ?? saveDirectorPersisted
@@ -718,6 +413,8 @@ export interface RulesUpsertBookRulesResult {
   meta: typeof PLANNING_WRITE_META
 }
 
+// parseRulesUpsertBookRulesParams 已拆至 ./planning-write-parsers 并由顶部具名 re-export
+
 export async function runRulesUpsertBookRules(
   projectPath: string,
   params: Record<string, unknown>,
@@ -725,152 +422,16 @@ export async function runRulesUpsertBookRules(
 ): Promise<RulesUpsertBookRulesResult> {
   const toolName = "rules.upsert_book_rules"
   const root = assertProjectPath(projectPath, toolName)
-  const clean = normalizeStrictObject(params, UPSERT_BOOK_RULES_KEYS, new Set(), toolName)
-
-  let mode: "merge" | "replace" = "merge"
-  if ("mode" in clean) {
-    if (clean.mode !== "merge" && clean.mode !== "replace") {
-      throw new Error(`${toolName}: \`mode\` 仅支持 merge | replace`)
-    }
-    mode = clean.mode
-  }
-
-  const version =
-    "version" in clean
-      ? validateSingleLineString(clean.version, toolName, "version", 1, 32)
-      : undefined
-  const prohibitions =
-    "prohibitions" in clean
-      ? validateStringArray(clean.prohibitions, toolName, "prohibitions", {
-          maxItems: 200,
-          maxItemChars: 200,
-          singleLine: true,
-        })
-      : undefined
-  const allowedDeviations =
-    "allowedDeviations" in clean
-      ? validateStringArray(clean.allowedDeviations, toolName, "allowedDeviations", {
-          maxItems: 200,
-          maxItemChars: 200,
-          singleLine: true,
-        })
-      : undefined
-
-  let protagonistPatch:
-    | { name: string; personalityLock?: string[]; behavioralConstraints?: string[] }
-    | undefined
-  if ("protagonist" in clean) {
-    const p = normalizeStrictObject(
-      clean.protagonist,
-      PROTAGONIST_KEYS,
-      new Set(["name"]),
-      toolName,
-      "protagonist",
-    )
-    protagonistPatch = {
-      name: validateSingleLineString(p.name, toolName, "protagonist.name", 1, 128),
-      ...("personalityLock" in p
-        ? {
-            personalityLock: validateStringArray(
-              p.personalityLock,
-              toolName,
-              "protagonist.personalityLock",
-              { maxItems: 100, maxItemChars: 200, singleLine: true },
-            ),
-          }
-        : {}),
-      ...("behavioralConstraints" in p
-        ? {
-            behavioralConstraints: validateStringArray(
-              p.behavioralConstraints,
-              toolName,
-              "protagonist.behavioralConstraints",
-              { maxItems: 100, maxItemChars: 200, singleLine: true },
-            ),
-          }
-        : {}),
-    }
-  }
-
-  let genreLockPatch: { primary: string; forbidden?: string[] } | undefined
-  if ("genreLock" in clean) {
-    const g = normalizeStrictObject(
-      clean.genreLock,
-      GENRE_LOCK_KEYS,
-      new Set(["primary"]),
-      toolName,
-      "genreLock",
-    )
-    genreLockPatch = {
-      primary: validateSingleLineString(g.primary, toolName, "genreLock.primary", 1, 128),
-      ...("forbidden" in g
-        ? {
-            forbidden: validateStringArray(g.forbidden, toolName, "genreLock.forbidden", {
-              maxItems: 100,
-              maxItemChars: 200,
-              singleLine: true,
-            }),
-          }
-        : {}),
-    }
-  }
-
-  let eraConstraintsPatch:
-    | { enabled: boolean; anachronismTerms?: string[]; period?: string; region?: string }
-    | undefined
-  if ("eraConstraints" in clean) {
-    const e = normalizeStrictObject(
-      clean.eraConstraints,
-      ERA_CONSTRAINTS_KEYS,
-      new Set(["enabled"]),
-      toolName,
-      "eraConstraints",
-    )
-    eraConstraintsPatch = {
-      enabled: validateBoolean(e.enabled, toolName, "eraConstraints.enabled"),
-      ...("anachronismTerms" in e
-        ? {
-            anachronismTerms: validateStringArray(
-              e.anachronismTerms,
-              toolName,
-              "eraConstraints.anachronismTerms",
-              { maxItems: 200, maxItemChars: 200, singleLine: true },
-            ),
-          }
-        : {}),
-      ...("period" in e
-        ? {
-            period: validateSingleLineString(e.period, toolName, "eraConstraints.period", 1, 128),
-          }
-        : {}),
-      ...("region" in e
-        ? {
-            region: validateSingleLineString(e.region, toolName, "eraConstraints.region", 1, 128),
-          }
-        : {}),
-    }
-  }
-
-  let fanficMode: FanficMode | undefined
-  if ("fanficMode" in clean) {
-    if (typeof clean.fanficMode !== "string" || !FANFIC_MODE_SET.has(clean.fanficMode)) {
-      throw new Error(`${toolName}: \`fanficMode\` 仅支持 canon | au | ooc | cp`)
-    }
-    fanficMode = clean.fanficMode as FanficMode
-  }
-
-  const hasRuleField =
-    version !== undefined
-    || prohibitions !== undefined
-    || allowedDeviations !== undefined
-    || protagonistPatch !== undefined
-    || genreLockPatch !== undefined
-    || eraConstraintsPatch !== undefined
-    || fanficMode !== undefined
-
-  if (mode === "merge" && !hasRuleField) {
-    throw new Error(`${toolName}: merge 模式下至少需提供一个规则字段`)
-  }
+  const {
+    mode,
+    version,
+    prohibitions,
+    allowedDeviations,
+    protagonistPatch,
+    genreLockPatch,
+    eraConstraintsPatch,
+    fanficMode,
+  } = parseRulesUpsertBookRulesParams(params, { toolName })
 
   const loadRules = deps?.loadBookRules ?? loadBookRules
   const saveRules = deps?.saveBookRules ?? saveBookRules
@@ -1009,61 +570,7 @@ export async function runCompassUpdate(
 ): Promise<CompassUpdateResult> {
   const toolName = "compass.update"
   const root = assertProjectPath(projectPath, toolName)
-  const clean = normalizeStrictObject(params, COMPASS_UPDATE_KEYS, new Set(), toolName)
-
-  const patch: CompassUpdate = {}
-  if ("endingDirection" in clean) {
-    patch.endingDirection = validateMultilineString(
-      clean.endingDirection,
-      toolName,
-      "endingDirection",
-      0,
-      2_000,
-    )
-  }
-  if ("newThreads" in clean) {
-    patch.newThreads = validateStringArray(clean.newThreads, toolName, "newThreads", {
-      maxItems: 100,
-      maxItemChars: 300,
-      singleLine: true,
-    })
-  }
-  if ("resolvedThreads" in clean) {
-    patch.resolvedThreads = validateStringArray(
-      clean.resolvedThreads,
-      toolName,
-      "resolvedThreads",
-      {
-        maxItems: 100,
-        maxItemChars: 300,
-        singleLine: true,
-      },
-    )
-  }
-  if ("estimatedScale" in clean) {
-    patch.estimatedScale = validateSingleLineString(
-      clean.estimatedScale,
-      toolName,
-      "estimatedScale",
-      0,
-      200,
-    )
-  }
-  if ("declareFinalVolume" in clean) {
-    patch.declareFinalVolume = validatePositiveInt(
-      clean.declareFinalVolume,
-      toolName,
-      "declareFinalVolume",
-      1,
-      MAX_VOLUME_NUMBER,
-    )
-  }
-
-  if (Object.keys(patch).length === 0) {
-    throw new Error(
-      `${toolName}: 至少需提供 endingDirection / newThreads / resolvedThreads / estimatedScale / declareFinalVolume 之一`,
-    )
-  }
+  const { patch } = parseCompassUpdateParams(params, { toolName })
 
   const loadCompass = deps?.loadStoryCompass ?? loadStoryCompass
   const saveCompass = deps?.saveStoryCompass ?? saveStoryCompass
@@ -1127,6 +634,8 @@ async function generateStableAsciiId(
   return candidate
 }
 
+// parseForeshadowingUpsertParams 已拆至 ./planning-write-parsers 并由顶部具名 re-export
+
 export async function runForeshadowingUpsert(
   projectPath: string,
   params: Record<string, unknown>,
@@ -1134,68 +643,18 @@ export async function runForeshadowingUpsert(
 ): Promise<ForeshadowingUpsertResult> {
   const toolName = "foreshadowing.upsert"
   const root = assertProjectPath(projectPath, toolName)
-  const clean = normalizeStrictObject(params, FORESHADOWING_UPSERT_KEYS, new Set(), toolName)
-
-  const id = "id" in clean ? validateAsciiId(clean.id, toolName, "id") : undefined
-  const name =
-    "name" in clean ? validateSingleLineString(clean.name, toolName, "name", 1, 200) : undefined
-  if (id === undefined && name === undefined) {
-    throw new Error(`${toolName}: 至少需提供 \`id\` 或 \`name\``)
-  }
-
-  const description =
-    "description" in clean
-      ? validateMultilineString(clean.description, toolName, "description", 0, 2_000)
-      : undefined
-  let status: ForeshadowingStatus | undefined
-  if ("status" in clean) {
-    if (typeof clean.status !== "string" || !FORESHADOWING_STATUS_SET.has(clean.status)) {
-      throw new Error(`${toolName}: \`status\` 仅支持 planted | advanced | resolved | abandoned`)
-    }
-    status = clean.status as ForeshadowingStatus
-  }
-  const plantedChapter =
-    "plantedChapter" in clean
-      ? validatePositiveInt(clean.plantedChapter, toolName, "plantedChapter", 1, MAX_CHAPTER_NUMBER)
-      : undefined
-  const advancedChapters =
-    "advancedChapters" in clean
-      ? validatePositiveIntArray(
-          clean.advancedChapters,
-          toolName,
-          "advancedChapters",
-          200,
-          MAX_CHAPTER_NUMBER,
-        )
-      : undefined
-  const resolvedChapter =
-    "resolvedChapter" in clean
-      ? validatePositiveInt(
-          clean.resolvedChapter,
-          toolName,
-          "resolvedChapter",
-          1,
-          MAX_CHAPTER_NUMBER,
-        )
-      : undefined
-  const relatedCharacters =
-    "relatedCharacters" in clean
-      ? validateStringArray(clean.relatedCharacters, toolName, "relatedCharacters", {
-          maxItems: 100,
-          maxItemChars: 128,
-          singleLine: true,
-        })
-      : undefined
-  const relatedEvents =
-    "relatedEvents" in clean
-      ? validateStringArray(clean.relatedEvents, toolName, "relatedEvents", {
-          maxItems: 100,
-          maxItemChars: 200,
-          singleLine: true,
-        })
-      : undefined
-  const notes =
-    "notes" in clean ? validateMultilineString(clean.notes, toolName, "notes", 0, 2_000) : undefined
+  const {
+    id,
+    name,
+    description,
+    status,
+    plantedChapter,
+    advancedChapters,
+    resolvedChapter,
+    relatedCharacters,
+    relatedEvents,
+    notes,
+  } = parseForeshadowingUpsertParams(params, { toolName })
 
   const loadTracker = deps?.loadForeshadowingTracker ?? loadForeshadowingTracker
   const saveTracker = deps?.saveForeshadowingTracker ?? saveForeshadowingTracker
@@ -1306,83 +765,21 @@ export async function runSubplotUpsert(
 ): Promise<SubplotUpsertResult> {
   const toolName = "subplot.upsert"
   const root = assertProjectPath(projectPath, toolName)
-  const clean = normalizeStrictObject(params, SUBPLOT_UPSERT_KEYS, new Set(), toolName)
-
-  const id = "id" in clean ? validateAsciiId(clean.id, toolName, "id") : undefined
-  const title =
-    "title" in clean ? validateSingleLineString(clean.title, toolName, "title", 1, 200) : undefined
-  if (id === undefined && title === undefined) {
-    throw new Error(`${toolName}: 至少需提供 \`id\` 或 \`title\``)
-  }
-
-  let status: SubplotStatus | undefined
-  if ("status" in clean) {
-    if (typeof clean.status !== "string" || !SUBPLOT_STATUS_SET.has(clean.status)) {
-      throw new Error(`${toolName}: \`status\` 仅支持 proposed | active | paused | resolved`)
-    }
-    status = clean.status as SubplotStatus
-  }
-  const startChapter =
-    "startChapter" in clean
-      ? validatePositiveInt(clean.startChapter, toolName, "startChapter", 1, MAX_CHAPTER_NUMBER)
-      : undefined
-  const resolvedChapter =
-    "resolvedChapter" in clean
-      ? validatePositiveInt(
-          clean.resolvedChapter,
-          toolName,
-          "resolvedChapter",
-          1,
-          MAX_CHAPTER_NUMBER,
-        )
-      : undefined
-  const lastSeenChapter =
-    "lastSeenChapter" in clean
-      ? validatePositiveInt(
-          clean.lastSeenChapter,
-          toolName,
-          "lastSeenChapter",
-          1,
-          MAX_CHAPTER_NUMBER,
-        )
-      : undefined
-  const targetResolutionChapter =
-    "targetResolutionChapter" in clean
-      ? validatePositiveInt(
-          clean.targetResolutionChapter,
-          toolName,
-          "targetResolutionChapter",
-          1,
-          MAX_CHAPTER_NUMBER,
-        )
-      : undefined
-  const abandoned =
-    "abandoned" in clean ? validateBoolean(clean.abandoned, toolName, "abandoned") : undefined
-  const relatedCharacters =
-    "relatedCharacters" in clean
-      ? validateStringArray(clean.relatedCharacters, toolName, "relatedCharacters", {
-          maxItems: 100,
-          maxItemChars: 128,
-          singleLine: true,
-        })
-      : undefined
-  const summary =
-    "summary" in clean
-      ? validateMultilineString(clean.summary, toolName, "summary", 0, 2_000)
-      : undefined
-  const progressEntry =
-    "progressEntry" in clean
-      ? validateMultilineString(clean.progressEntry, toolName, "progressEntry", 1, 1_000)
-      : undefined
-  const progress =
-    "progress" in clean
-      ? validateStringArray(clean.progress, toolName, "progress", {
-          maxItems: 200,
-          maxItemChars: 1_000,
-        })
-      : undefined
-  const notes =
-    "notes" in clean ? validateMultilineString(clean.notes, toolName, "notes", 0, 2_000) : undefined
+  const {
+    id,
+    title,
+    status,
+    startChapter,
+    resolvedChapter,
+    lastSeenChapter,
+    targetResolutionChapter,
+    abandoned,
+    relatedCharacters,
+    summary,
+    progressEntry,
+    progress,
+    notes,
+  } = parseSubplotUpsertParams(params, { toolName })
 
   const loadBoard = deps?.loadSubplotBoard ?? loadSubplotBoard
   const saveBoard = deps?.saveSubplotBoard ?? saveSubplotBoard

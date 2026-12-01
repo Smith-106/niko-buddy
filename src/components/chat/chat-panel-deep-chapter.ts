@@ -4,9 +4,11 @@ import {
   buildStageJournalRuntime,
   completeDeepChapterSession,
   createNovelSessionId,
+  loadWorkflowConfig,
   novelSessionStatusPath,
   pauseDeepChapterSession,
   persistDeepChapterCheckpoint,
+  resolveEffectiveWorkflowNovelConfig,
   startDeepChapterSession,
   type GoldenThreeChapterRequest,
 } from "@/lib/novel"
@@ -80,9 +82,11 @@ export async function runDeepChapterSend(ctx: ChatDeepChapterContext): Promise<v
   } = ctx
 
   const { runDeepChapterGeneration } = await import("@/lib/novel/deep-chapter-generation")
+  const workflowConfig = await loadWorkflowConfig(pp).catch(() => null)
+  const effectiveNovelConfig = resolveEffectiveWorkflowNovelConfig(novelConfig, workflowConfig)
   // 多模型共识旁路：开启且配置了写作模型组时才加载共识执行器（懒加载，关闭状态零额外模块加载）
   const consensusActive =
-    novelConfig.consensusEnabled && novelConfig.consensusWritingModels.some((m) => m.trim())
+    effectiveNovelConfig.consensusEnabled && effectiveNovelConfig.consensusWritingModels.some((m) => m.trim())
   const runGenerationFirst = consensusActive
     ? (await import("@/lib/novel/consensus-writing")).runDeepChapterGenerationConsensus
     : runDeepChapterGeneration
@@ -128,23 +132,23 @@ export async function runDeepChapterSend(ctx: ChatDeepChapterContext): Promise<v
     }
     const { resolveResidualCampaignFields } = await import("@/lib/novel/residual-campaign")
     const residualCampaignFields = resolveResidualCampaignFields({
-      enabled: !!novelConfig.residualCampaignEnabled,
+      enabled: !!effectiveNovelConfig.residualCampaignEnabled,
       chapterNumber: effectiveTaskRoute?.chapterNumber,
-      config: novelConfig,
+      config: effectiveNovelConfig,
     })
     // F10-2：stageJournal 装配收敛到共享 helper（双调用点同语义，开关+TTL 只此一处）。
-    const stageJournalRuntime = buildStageJournalRuntime(pp, novelConfig.stageJournalEnabled, novelConfig.journalTtlMs)
+    const stageJournalRuntime = buildStageJournalRuntime(pp, effectiveNovelConfig.stageJournalEnabled, effectiveNovelConfig.journalTtlMs)
     const generationResult = await runGenerationFirst(
       {
         projectPath: pp,
         userRequest: text,
         chapterNumber: effectiveTaskRoute?.chapterNumber,
         goldenThreeChapter: goldenThreeChapter?.enabled ? goldenThreeChapter : undefined,
-        dismantlingReferenceDirective: dismantlingDirective,
+        dismantlingStructureDirective: dismantlingDirective,
         llmConfig: effectiveChatLlmConfig,
-        novelConfig,
+        novelConfig: effectiveNovelConfig,
         // 55 号设计 W1-1 (54⑧ 收尾): 题材透传 (undefined → 生成链零行为变更)。
-        genre: novelConfig.genre,
+        genre: effectiveNovelConfig.genre,
         resumeCheckpoint: interruptedResumeCheckpoint,
         // R9（Round-9 用户可感知开关）+ F10-2（装配收敛到 buildStageJournalRuntime，
         // 开关语义/TTL 显式装配只此一处；开=默认启用任务书缓存，关=直调 LLM）。
@@ -210,6 +214,7 @@ export async function runDeepChapterSend(ctx: ChatDeepChapterContext): Promise<v
         sessionId: novelSessionId,
         checkpoint: latestCheckpoint,
         errorMessage: `MANUAL_REVIEW_REQUIRED: retry_count=${generationResult.retryCount}`,
+        ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
       })
       sessionDebug.finalWrite = {
         status: blockedState.status,
@@ -235,6 +240,7 @@ export async function runDeepChapterSend(ctx: ChatDeepChapterContext): Promise<v
         errorMessage: hasFinalContent
           ? "写到一半的正文已留下，可以用「继续未完成」接着写。"
           : "模型没有返回可保存的正文。",
+        ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
       })
       sessionDebug.finalWrite = {
         status: pausedState.status,
@@ -254,6 +260,8 @@ export async function runDeepChapterSend(ctx: ChatDeepChapterContext): Promise<v
         reviewResults: generationResult.reviewResults,
         decisionGates: generationResult.decisionGates,
         finalConsistencyReviewed: generationResult.finalConsistencyReviewed,
+        ...(generationResult.dimensionResults ? { dimensionResults: generationResult.dimensionResults } : {}),
+        ...(generationResult.llmCacheTelemetry ? { llmCacheTelemetry: generationResult.llmCacheTelemetry } : {}),
         // Wave 5 (v2.5.0): 上下文用量快照落盘（additive，缺省不落盘）。
         contextUsage: generationResult.contextUsage,
       })

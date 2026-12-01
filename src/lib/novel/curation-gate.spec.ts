@@ -20,7 +20,7 @@ import {
   assertCurationDebtWithinCap,
   scoreCurationBatch,
   type CurationBatch,
-} from "./curation-gate"
+} from "@/test-helpers/eval/curation-gate"
 import kbRoutingView from "./kb/kb-routing-view.generated.json"
 import kbContentView from "./__fixtures__/reference-kb-view.content-9e1928e35f2c89ac.json"
 

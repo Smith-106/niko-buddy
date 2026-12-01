@@ -2,9 +2,9 @@
 /**
  * external-control-section.tsx 覆盖 spec。
  *
- * 三条必须钉死的行为：
+ * 核心行为契约：
  * 1. 开关关闭必须真的调 `mcp_server_stop`（不是只改前端状态）
- * 2. token 默认掩码，点「显示」才展开；停服后不再展示旧 token
+ * 2. WebView 绝不读取或展示明文 Bearer Token（仅展示脱敏状态与短指纹，支持服务端直写配置）
  * 3. 无会话时给空态文案，不是空白
  * 4. 写权限默认关闭，打开时必须带 `scope: "settings"` 重启（不能只改界面）
  * 5. `full` 不能在启动时授予；逐会话授权/吊销必须真的调后端命令（P3）
@@ -36,6 +36,30 @@ const STOPPED_STATUS = {
   running: false,
   port: null,
   endpoint: "http://127.0.0.1:45871/mcp",
+}
+
+const TOKEN_STATUS_CONFIGURED = {
+  configured: true,
+  prefix: "abcd",
+  maskedPreview: "abcd••••••••",
+  fingerprint: "deadbeef",
+  length: 64,
+}
+
+const TOKEN_STATUS_ROTATED = {
+  configured: true,
+  prefix: "wxyz",
+  maskedPreview: "wxyz••••••••",
+  fingerprint: "cafe1234",
+  length: 64,
+}
+
+const TOKEN_STATUS_UNCONFIGURED = {
+  configured: false,
+  prefix: "",
+  maskedPreview: "",
+  fingerprint: "",
+  length: 0,
 }
 
 beforeEach(() => {
@@ -126,13 +150,19 @@ describe("ExternalControlSection", () => {
   })
 
   it("关闭开关必须调用 mcp_server_stop", async () => {
-    invokeMock.mockResolvedValueOnce(RUNNING_STATUS) // 初始 status
+    let stopped = false
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_stop") {
+        stopped = true
+        return Promise.resolve(undefined)
+      }
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      return Promise.resolve(stopped ? STOPPED_STATUS : RUNNING_STATUS)
+    })
     render(<ExternalControlSection />)
     await waitFor(() => {
       expect(screen.getByTestId("external-control-endpoint")).toHaveTextContent("45871")
     })
-    invokeMock.mockResolvedValueOnce(undefined) // mcp_server_stop
-    invokeMock.mockResolvedValueOnce(STOPPED_STATUS) // 重新读状态
 
     fireEvent.click(screen.getByTestId("external-control-toggle"))
 
@@ -141,37 +171,48 @@ describe("ExternalControlSection", () => {
     })
   })
 
-  it("token 默认掩码，点显示后展开", async () => {
-    invokeMock.mockResolvedValue(RUNNING_STATUS)
+  it("零明文展示：仅通过 mcp_server_token_status 渲染脱敏前缀与指纹，且不渲染明文显示按钮", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      return Promise.resolve(RUNNING_STATUS)
+    })
     render(<ExternalControlSection />)
     await waitFor(() => {
-      expect(screen.getByTestId("external-control-token")).toHaveTextContent("••••")
+      expect(screen.getByTestId("external-control-token")).toHaveTextContent("abcd••••••••")
+      expect(screen.getByTestId("external-control-token-status")).toHaveTextContent("deadbeef")
     })
-
-    invokeMock.mockResolvedValueOnce("a".repeat(64))
-    fireEvent.click(screen.getByTestId("external-control-reveal"))
-
-    await waitFor(() => {
-      expect(invokeMock).toHaveBeenCalledWith("mcp_server_token")
-      expect(screen.getByTestId("external-control-token")).toHaveTextContent("a".repeat(64))
-    })
+    expect(screen.queryByTestId("external-control-reveal")).toBeNull()
+    expect(invokeMock).not.toHaveBeenCalledWith("mcp_server_token")
+    expect(invokeMock).not.toHaveBeenCalledWith("mcp_server_token", expect.anything())
   })
 
-  it("重新生成 token 调用 rotate 并展示新值", async () => {
-    invokeMock.mockResolvedValue(RUNNING_STATUS)
+  it("重新生成 token 调用 rotate 并更新脱敏状态（不暴露明文）", async () => {
+    const rawSecret = "b".repeat(64)
+    let rotated = false
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_rotate_token") {
+        rotated = true
+        return Promise.resolve(TOKEN_STATUS_ROTATED)
+      }
+      if (cmd === "mcp_server_token_status") {
+        return Promise.resolve(rotated ? TOKEN_STATUS_ROTATED : TOKEN_STATUS_CONFIGURED)
+      }
+      return Promise.resolve(RUNNING_STATUS)
+    })
     render(<ExternalControlSection />)
     await waitFor(() => {
-      expect(screen.getByTestId("external-control-endpoint")).toHaveTextContent("45871")
+      expect(screen.getByTestId("external-control-token")).toHaveTextContent("abcd••••••••")
     })
 
-    invokeMock.mockResolvedValueOnce("b".repeat(64)) // rotate
-    invokeMock.mockResolvedValueOnce(RUNNING_STATUS) // refresh
     fireEvent.click(screen.getByTestId("external-control-rotate"))
 
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith("mcp_server_rotate_token")
-      expect(screen.getByTestId("external-control-token")).toHaveTextContent("b".repeat(64))
+      expect(screen.getByTestId("external-control-token")).toHaveTextContent("wxyz••••••••")
+      expect(screen.getByTestId("external-control-token-status")).toHaveTextContent("cafe1234")
     })
+    expect(screen.getByTestId("external-control-token")).not.toHaveTextContent(rawSecret)
+    expect(invokeMock).not.toHaveBeenCalledWith("mcp_server_token")
   })
 
   it("status 读取失败时把错误显示出来，而不是静默空白", async () => {
@@ -210,9 +251,11 @@ describe("ExternalControlSection", () => {
         },
       ],
     }
-    invokeMock.mockResolvedValueOnce(withSession) // 首次 status
-    invokeMock.mockResolvedValueOnce(undefined) // grant
-    invokeMock.mockResolvedValueOnce(withSession) // refresh
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_session_grant_full") return Promise.resolve(undefined)
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      return Promise.resolve(withSession)
+    })
     render(<ExternalControlSection />)
 
     const toggle = await screen.findByTestId("external-control-session-full-toggle")
@@ -244,9 +287,11 @@ describe("ExternalControlSection", () => {
         },
       ],
     }
-    invokeMock.mockResolvedValueOnce(granted)
-    invokeMock.mockResolvedValueOnce(undefined)
-    invokeMock.mockResolvedValueOnce(granted)
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_session_revoke_full") return Promise.resolve(undefined)
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      return Promise.resolve(granted)
+    })
     render(<ExternalControlSection />)
 
     await screen.findByTestId("external-control-session-full-badge")
@@ -276,8 +321,11 @@ describe("ExternalControlSection", () => {
         },
       ],
     }
-    invokeMock.mockResolvedValueOnce(withSession)
-    invokeMock.mockRejectedValueOnce(new Error("没有这个会话"))
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_session_grant_full") return Promise.reject(new Error("没有这个会话"))
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      return Promise.resolve(withSession)
+    })
     render(<ExternalControlSection />)
 
     fireEvent.click(await screen.findByTestId("external-control-session-full-toggle"))
@@ -414,45 +462,30 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     })
   })
 
-  it("已取到 token 后再点显示：只切换掩码，不再调后端", async () => {
-    invokeMock.mockResolvedValue(RUNNING_STATUS)
-    render(<ExternalControlSection />)
-    await waitFor(() => {
-      expect(screen.getByTestId("external-control-reveal")).toBeInTheDocument()
-    })
-    invokeMock.mockResolvedValueOnce("t".repeat(64))
-    fireEvent.click(screen.getByTestId("external-control-reveal"))
-    await waitFor(() => {
-      expect(screen.getByTestId("external-control-token")).toHaveTextContent("t".repeat(64))
-    })
-    expect(invokeMock).toHaveBeenCalledWith("mcp_server_token")
-    const callsBefore = invokeMock.mock.calls.filter((c) => c[0] === "mcp_server_token").length
-    // 再点：隐藏（token 还在，只是不展示）。
-    fireEvent.click(screen.getByTestId("external-control-reveal"))
-    await waitFor(() => {
-      expect(screen.getByTestId("external-control-token")).not.toHaveTextContent("t".repeat(64))
-    })
-    // 第三次：重新展示，仍不调后端（token 缓存）。
-    fireEvent.click(screen.getByTestId("external-control-reveal"))
-    await waitFor(() => {
-      expect(screen.getByTestId("external-control-token")).toHaveTextContent("t".repeat(64))
-    })
-    expect(invokeMock.mock.calls.filter((c) => c[0] === "mcp_server_token").length).toBe(callsBefore)
-  })
-
-  it("取 token 失败：显示错误", async () => {
+  it("未初始化凭据状态时明确展示未初始化文本，且 token_status 失败不阻塞主状态加载", async () => {
     invokeMock.mockImplementation((cmd: string) => {
-      if (cmd === "mcp_server_token") return Promise.reject(new Error("vault locked"))
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_UNCONFIGURED)
+      return Promise.resolve(RUNNING_STATUS)
+    })
+    const first = render(<ExternalControlSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-token-status")).toHaveTextContent(
+        /未初始化|Not initialized/,
+      )
+      expect(screen.getByTestId("external-control-token")).toHaveTextContent(/未初始化|Not initialized/)
+    })
+    first.unmount()
+
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_token_status") return Promise.reject(new Error("vault locked"))
       return Promise.resolve(RUNNING_STATUS)
     })
     render(<ExternalControlSection />)
     await waitFor(() => {
-      expect(screen.getByTestId("external-control-reveal")).toBeInTheDocument()
+      expect(screen.getByTestId("external-control-endpoint")).toHaveTextContent("45871")
     })
-    fireEvent.click(screen.getByTestId("external-control-reveal"))
-    await waitFor(() => {
-      expect(screen.getByTestId("external-control-error")).toHaveTextContent("vault locked")
-    })
+    expect(screen.queryByTestId("external-control-error")).toBeNull()
+    expect(screen.queryByTestId("external-control-reveal")).toBeNull()
   })
 
   it("轮换 token 失败：显示错误（finally 照常解 busy）", async () => {
@@ -541,9 +574,11 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
         },
       ],
     }
-    invokeMock.mockResolvedValueOnce(withSession) // 首次 status
-    invokeMock.mockResolvedValueOnce(undefined) // grant_auto
-    invokeMock.mockResolvedValueOnce(withSession) // refresh
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_session_grant_auto") return Promise.resolve(undefined)
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      return Promise.resolve(withSession)
+    })
     render(<ExternalControlSection />)
 
     const toggle = await screen.findByTestId("external-control-session-auto-toggle")
@@ -575,9 +610,11 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
         },
       ],
     }
-    invokeMock.mockResolvedValueOnce(granted)
-    invokeMock.mockResolvedValueOnce(undefined)
-    invokeMock.mockResolvedValueOnce(granted)
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_session_revoke_auto") return Promise.resolve(undefined)
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      return Promise.resolve(granted)
+    })
     render(<ExternalControlSection />)
 
     await screen.findByTestId("external-control-session-auto-badge")
@@ -705,9 +742,21 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     expect(screen.getByTestId("external-control-toggle")).toHaveAttribute("aria-checked", "false")
   })
 
-  it("Antigravity 官方 MCP 卡片展示标准 Streamable HTTP mcp_config.json 且支持一键复制", async () => {
+  it("Antigravity 官方 MCP 卡片展示标准 Streamable HTTP mcp_config.json（仅占位符）且支持服务端直写配置", async () => {
     const writeText = stubClipboard()
-    invokeMock.mockResolvedValue(RUNNING_STATUS)
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      if (cmd === "mcp_server_write_antigravity_config") {
+        return Promise.resolve({
+          configPath: "C:\\Users\\alice\\.gemini\\config\\mcp_config.json",
+          serverName: "niko-buddy",
+          endpoint: "http://127.0.0.1:45871/mcp?profile=writer-sub",
+          profile: "writer-sub",
+          tokenStatus: TOKEN_STATUS_ROTATED,
+        })
+      }
+      return Promise.resolve(RUNNING_STATUS)
+    })
     render(<ExternalControlSection />)
 
     const card = await screen.findByTestId("external-control-antigravity-card")
@@ -728,23 +777,159 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     expect(parsed.mcpServers?.["niko-buddy"]?.headers?.Authorization).toBe("Bearer <YOUR_BEARER_TOKEN>")
     expect(parsed.mcpServers?.["niko-buddy"]?.timeoutSeconds).toBe(600)
 
-    // 显露 token 后，片段应自动带入真实 Bearer token
-    invokeMock.mockResolvedValueOnce("tok-antigravity-1234")
-    fireEvent.click(screen.getByTestId("external-control-reveal"))
-    await waitFor(() => {
-      expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
-        "Bearer tok-antigravity-1234",
-      )
-    })
-
     fireEvent.click(screen.getByTestId("external-control-copy-antigravity-mcp"))
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(
         expect.stringContaining('"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"'),
       )
-      expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Bearer tok-antigravity-1234"))
+      expect(writeText).toHaveBeenCalledWith(expect.stringContaining("Bearer <YOUR_BEARER_TOKEN>"))
     })
-    expect(screen.queryByTestId("external-control-antigravity-copy-warning")).toBeNull()
+    expect(screen.getByTestId("external-control-antigravity-copy-warning")).toHaveAttribute(
+      "role",
+      "status",
+    )
+
+    // 点击「写入全局 mcp_config.json」调用服务端直写，回写脱敏 tokenStatus 且不接触任何明文。
+    fireEvent.click(screen.getByTestId("external-control-write-antigravity-mcp"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_write_antigravity_config", {
+        profile: "writer-sub",
+      })
+      expect(screen.getByTestId("external-control-antigravity-write-result")).toHaveTextContent(
+        "mcp_config.json",
+      )
+    })
+    expect(screen.getByTestId("external-control-antigravity-write-result")).toHaveAttribute(
+      "role",
+      "status",
+    )
+    expect(screen.getByTestId("external-control-token-status")).toHaveTextContent("cafe1234")
+    expect(screen.queryByRole("alert")).toBeNull()
+  })
+
+  it("[UI-observable] 完整控制链路经 typed mcp-server wrapper 联动渲染状态、Token 轮换、会话授权与写入反馈", async () => {
+    let running = true
+    let scope: "read" | "settings" | "project" = "read"
+    let fullGranted = false
+    let autoGranted = false
+    let rotated = false
+
+    invokeMock.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "mcp_server_stop") {
+        running = false
+        return Promise.resolve(undefined)
+      }
+      if (cmd === "mcp_server_start") {
+        running = true
+        scope = (args?.scope as "read" | "settings" | "project") ?? "read"
+        return Promise.resolve(45871)
+      }
+      if (cmd === "mcp_server_rotate_token") {
+        rotated = true
+        return Promise.resolve(TOKEN_STATUS_ROTATED)
+      }
+      if (cmd === "mcp_session_grant_full") {
+        fullGranted = true
+        return Promise.resolve(undefined)
+      }
+      if (cmd === "mcp_session_grant_auto") {
+        autoGranted = true
+        return Promise.resolve(undefined)
+      }
+      if (cmd === "mcp_server_write_antigravity_config") {
+        rotated = true
+        return Promise.resolve({
+          configPath: "C:\\Users\\alice\\.gemini\\config\\mcp_config.json",
+          serverName: "niko-buddy",
+          endpoint: "http://127.0.0.1:45871/mcp?profile=writer-sub",
+          profile: String(args?.profile ?? "writer-sub"),
+          tokenStatus: TOKEN_STATUS_ROTATED,
+        })
+      }
+      if (cmd === "mcp_server_token_status") {
+        return Promise.resolve(rotated ? TOKEN_STATUS_ROTATED : TOKEN_STATUS_CONFIGURED)
+      }
+      return Promise.resolve({
+        ...RUNNING_STATUS,
+        running,
+        port: running ? 45871 : null,
+        scope,
+        sessions: [
+          {
+            id: "sess-ui-e2e",
+            scope,
+            connected_at: 1700000000,
+            last_call_at: 1700000010,
+            calls: 2,
+            full_granted: fullGranted,
+            auto_granted: autoGranted,
+            client_name: "antigravity-e2e",
+            client_version: "1.0.0",
+          },
+        ],
+      })
+    })
+
+    render(<ExternalControlSection />)
+    expect(await screen.findByTestId("external-control-endpoint")).toHaveTextContent(
+      "http://127.0.0.1:45871/mcp",
+    )
+
+    fireEvent.click(screen.getByTestId("external-control-session-full-toggle"))
+    await screen.findByTestId("external-control-session-full-badge")
+
+    fireEvent.click(screen.getByTestId("external-control-session-auto-toggle"))
+    await screen.findByTestId("external-control-session-auto-badge")
+
+    fireEvent.click(screen.getByTestId("external-control-rotate"))
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-token-status")).toHaveTextContent("cafe1234")
+    })
+
+    fireEvent.click(screen.getByTestId("external-control-write-antigravity-mcp"))
+    await waitFor(() => {
+      expect(screen.getByTestId("external-control-antigravity-write-result")).toHaveTextContent(
+        "mcp_config.json",
+      )
+    })
+
+    fireEvent.click(screen.getByTestId("external-control-toggle"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_stop")
+      expect(screen.getByTestId("external-control-toggle")).toHaveAttribute("aria-checked", "false")
+    })
+  })
+
+  it("Antigravity 写入全局配置失败时用 role=alert 展示错误并恢复按钮可点", async () => {
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      if (cmd === "mcp_server_write_antigravity_config") {
+        return Promise.reject(new Error("permission denied writing mcp_config.json"))
+      }
+      return Promise.resolve(RUNNING_STATUS)
+    })
+    render(<ExternalControlSection />)
+    await screen.findByTestId("external-control-antigravity-card")
+
+    fireEvent.change(screen.getByTestId("external-control-antigravity-profile"), {
+      target: { value: "reviewer" },
+    })
+    fireEvent.click(screen.getByTestId("external-control-write-antigravity-mcp"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_server_write_antigravity_config", {
+        profile: "reviewer",
+      })
+      expect(screen.getByTestId("external-control-antigravity-write-error")).toHaveTextContent(
+        "permission denied writing mcp_config.json",
+      )
+    })
+    expect(screen.getByTestId("external-control-antigravity-write-error")).toHaveAttribute(
+      "role",
+      "alert",
+    )
+    expect(
+      (screen.getByTestId("external-control-write-antigravity-mcp") as HTMLButtonElement).disabled,
+    ).toBe(false)
   })
 
   it("会话行展示 client_name/client_version 徽标，且支持手动刷新按钮重读状态", async () => {
@@ -776,6 +961,47 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       const afterCalls = invokeMock.mock.calls.filter(([cmd]) => cmd === "mcp_server_status").length
       expect(afterCalls).toBeGreaterThan(beforeCalls)
     })
+  })
+
+  it("SPEC-W3-02：会话行在绑定项目时展示路径与代际标签，未绑定或代际为 0 时省略", async () => {
+    const withProjectBindings = {
+      ...RUNNING_STATUS,
+      sessions: [
+        {
+          id: "bound1111-0000-1111-2222-333344445555",
+          scope: "project",
+          connected_at: 1,
+          last_call_at: 2,
+          calls: 2,
+          full_granted: false,
+          auto_granted: false,
+          bound_project_path: "D:/Novels/CrimsonMoon",
+          project_generation: 3,
+        },
+        {
+          id: "unbound22-0000-1111-2222-333344445555",
+          scope: "read",
+          connected_at: 1,
+          last_call_at: 2,
+          calls: 0,
+          full_granted: false,
+          auto_granted: false,
+          bound_project_path: null,
+          project_generation: 0,
+        },
+      ],
+    }
+    invokeMock.mockResolvedValue(withProjectBindings)
+    render(<ExternalControlSection />)
+
+    const projectBadge = await screen.findByTestId("external-control-session-project")
+    expect(projectBadge).toHaveTextContent("D:/Novels/CrimsonMoon")
+    expect(projectBadge).toHaveAttribute("title", "D:/Novels/CrimsonMoon")
+    expect(screen.getByTestId("external-control-session-generation")).toHaveTextContent("#3")
+    expect(screen.getAllByTestId("external-control-session-project")).toHaveLength(1)
+    expect(screen.getAllByTestId("external-control-session-generation")).toHaveLength(1)
+    expect(zhLocale.settings.sections.externalControl.sessionGeneration).toContain("{{generation}}")
+    expect(enLocale.settings.sections.externalControl.sessionGeneration).toContain("{{generation}}")
   })
 
   it("停服或隐藏 token 时复制 mcp_config.json 仍执行复制，并用 role=\"status\" 给出警告（不污染 role=\"alert\"）", async () => {
@@ -841,10 +1067,12 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       "external-control-antigravity-profile",
     )) as HTMLSelectElement
     expect(select.value).toBe("writer-sub")
+    expect(select.selectedOptions[0]?.textContent).toContain("41")
+    expect(select.selectedOptions[0]?.textContent).not.toContain("42")
     expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
       '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"',
     )
-    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("36")
+    expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("41")
 
     for (const profile of ["full-legacy", "reviewer", "architect"] as const) {
       fireEvent.change(select, { target: { value: profile } })
@@ -1068,8 +1296,8 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }
   })
 
-  it("Phase 3: Antigravity profile 选择器准确展示 50/36/25/28 工具数与规范能力说明，且 architect 不含 draft.diff、全量零 draft.accept / role=alert 污染与 1:1 zh/en 键对齐", async () => {
-    invokeMock.mockResolvedValueOnce(RUNNING_STATUS)
+  it("Phase 3: Antigravity profile 选择器准确展示 56/41/28/34 工具数与规范能力说明，且 reviewer 严禁项目生命周期工具、architect 不含 draft.diff、全量零 draft.accept / role=alert 污染与 1:1 zh/en 键对齐", async () => {
+    invokeMock.mockResolvedValue(RUNNING_STATUS)
     render(<ExternalControlSection />)
 
     await waitFor(() => {
@@ -1087,9 +1315,13 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }> = [
       {
         profile: "full-legacy",
-        count: 50,
+        count: 56,
         mustContain: [
+          "project.create",
+          "project.open",
+          "project.switch",
           "workflow.next",
+          "workflow.settle_arc",
           "foreshadowing.list",
           "character.read",
           "outline.read",
@@ -1097,15 +1329,21 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           "chapter.search",
           "draft.diff",
           "audit.longform_health",
+          "deduction.list",
+          "deduction.read",
           "draft.patch",
           "draft.record_review",
         ],
       },
       {
         profile: "writer-sub",
-        count: 36,
+        count: 41,
         mustContain: [
+          "project.create",
+          "project.open",
+          "project.switch",
           "workflow.next",
+          "workflow.settle_arc",
           "foreshadowing.list",
           "character.read",
           "outline.read",
@@ -1113,33 +1351,45 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           "chapter.search",
           "draft.diff",
           "audit.longform_health",
+          "deduction.list",
+          "deduction.read",
           "draft.patch",
-          "draft.record_review",
         ],
+        mustNotContain: ["draft.record_review"],
       },
       {
         profile: "reviewer",
-        count: 25,
-        mustContain: [
-          "workflow.next",
-          "foreshadowing.list",
-          "character.read",
-          "outline.read",
-          "style.exemplars",
-          "chapter.search",
-          "draft.diff",
-          "audit.longform_health",
-        ],
-      },
-      {
-        profile: "architect",
         count: 28,
         mustContain: [
           "workflow.next",
           "foreshadowing.list",
           "character.read",
           "outline.read",
+          "style.exemplars",
           "chapter.search",
+          "draft.diff",
+          "audit.longform_health",
+          "deduction.list",
+          "deduction.read",
+          "draft.record_review",
+        ],
+        mustNotContain: ["project.create", "project.open", "project.switch"],
+      },
+      {
+        profile: "architect",
+        count: 34,
+        mustContain: [
+          "project.create",
+          "project.open",
+          "project.switch",
+          "workflow.next",
+          "workflow.settle_arc",
+          "foreshadowing.list",
+          "character.read",
+          "outline.read",
+          "chapter.search",
+          "deduction.list",
+          "deduction.read",
           "audit.longform_health",
         ],
         mustNotContain: ["draft.diff"],
@@ -1201,4 +1451,48 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       }
     }
   })
+
+  it("W3-4: 集成渲染受信任工作区根目录管理卡片，并通过 IPC 读取/新增与确认移除", async () => {
+    let roots = ["D:/Workspaces/Books"]
+    invokeMock.mockImplementation((cmd: string, args?: { path?: string }) => {
+      if (cmd === "mcp_server_status") return Promise.resolve(RUNNING_STATUS)
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      if (cmd === "trusted_workspace_roots_get") return Promise.resolve([...roots])
+      if (cmd === "trusted_workspace_roots_add") {
+        roots = [...roots, String(args?.path ?? "")]
+        return Promise.resolve([...roots])
+      }
+      if (cmd === "trusted_workspace_roots_remove") {
+        roots = roots.filter((item) => item !== args?.path)
+        return Promise.resolve([...roots])
+      }
+      return Promise.resolve(RUNNING_STATUS)
+    })
+
+    render(<ExternalControlSection />)
+
+    expect(screen.getByTestId("trusted-workspace-roots-card")).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getByTestId("trusted-root-path-0")).toHaveTextContent("D:/Workspaces/Books")
+    })
+
+    fireEvent.change(screen.getByTestId("trusted-roots-input"), {
+      target: { value: "E:/Novels" },
+    })
+    fireEvent.click(screen.getByTestId("trusted-roots-add"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("trusted_workspace_roots_add", { path: "E:/Novels" })
+      expect(screen.getByTestId("trusted-root-path-1")).toHaveTextContent("E:/Novels")
+    })
+
+    fireEvent.click(screen.getByTestId("trusted-root-remove-0"))
+    fireEvent.click(screen.getByTestId("trusted-root-remove-confirm-0"))
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("trusted_workspace_roots_remove", {
+        path: "D:/Workspaces/Books",
+      })
+      expect(screen.getByTestId("trusted-root-path-0")).toHaveTextContent("E:/Novels")
+    })
+  })
 })
+

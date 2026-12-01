@@ -5,7 +5,7 @@
  * 与 cover-generate-card.spec.tsx 分工：
  *   - 既有 spec 锁「未注入 port 的降级」与「真实 fs 缺省失败」两条；
  *   - 本文件锁成功路径：ok 结果 → 写 `snapshot-cover` 运行记录（快照元数据不含正文）、
- *     幂等 skip 不调 port.generate、promptOverride 覆盖、写历史失败落 catch。
+ *     幂等 skip 不调 port.generate 且不重复写历史、promptOverride 覆盖、写历史失败落 catch。
  *
  * 约定：只 mock 边界（`@/commands/fs` 的读存 + `saveGenerationHistoryEntry` 写盘），
  * runCoverImageGeneration 走真实实现，断言真实任务组装与真实返回语义。
@@ -116,7 +116,7 @@ describe("封面生成成功路径（M3 snapshot-cover 接线）", () => {
     expect(generate.mock.calls[0][0]).toMatchObject({ prompt: "自定义封面提示词", width: 1024, height: 1536 })
   })
 
-  it("目标已存在 → skipped 幂等：不调 port.generate，产物零覆盖，仍记运行日志", async () => {
+  it("目标已存在 → skipped 幂等：不调 port.generate，产物零覆盖，不重复记运行日志", async () => {
     fsMock.fileExists.mockResolvedValue(true)
     const generate = makePort()
     render(<CoverGenerateCard meta={META} port={{ generate }} />)
@@ -127,7 +127,7 @@ describe("封面生成成功路径（M3 snapshot-cover 接线）", () => {
     expect(notice.textContent).toContain("目标已存在，跳过（幂等）")
     expect(generate).not.toHaveBeenCalled()
     expect(fsMock.writeFile).not.toHaveBeenCalled()
-    expect(historyMock.saveGenerationHistoryEntry).toHaveBeenCalledTimes(1)
+    expect(historyMock.saveGenerationHistoryEntry).not.toHaveBeenCalled()
   })
 
   it("写运行日志抛错 → 落 catch，提示封面生成失败（不静默吞）", async () => {

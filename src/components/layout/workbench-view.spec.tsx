@@ -111,9 +111,12 @@ describe("WorkbenchView 工作台总览", () => {
     expect(screen.getByText((_, el) => el?.tagName === "P" && (el.textContent ?? "").includes("wb.noProject"))).toBeTruthy()
   })
 
-  it("TASK-008：隐藏永久空壳 marketRadar，保留 worldLibrary 与 knowledgeLibrary 卡片可达", () => {
+  it("TASK-008 / TASK-W4-01：workBench 暴露 worldLibrary、knowledgeLibrary 与 marketRadar 卡片", () => {
     render(<WorkbenchView />)
-    expect(document.querySelector('[data-workbench-card="marketRadar"]')).toBeNull()
+    const radarCard = document.querySelector('[data-workbench-card="marketRadar"]') as HTMLButtonElement
+    expect(radarCard).toBeTruthy()
+    fireEvent.click(radarCard)
+    expect(setActiveView).toHaveBeenCalledWith("marketRadar")
     const worldCard = document.querySelector('[data-workbench-card="worldLibrary"]') as HTMLButtonElement
     const knowledgeCard = document.querySelector('[data-workbench-card="knowledgeLibrary"]') as HTMLButtonElement
     expect(worldCard).toBeTruthy()

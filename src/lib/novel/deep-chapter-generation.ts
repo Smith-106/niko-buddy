@@ -1,5 +1,12 @@
 import type { LlmConfig } from "@/stores/wiki-store"
-import { streamChat, isRequestCancelledError, setMetricsFilePath, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
+import { streamChat, getLlmRequestTraceSnapshot, subscribeLlmRequestTrace, isRequestCancelledError, setMetricsFilePath, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
+import {
+  LlmRequestTraceCollector,
+  buildLlmRequestCacheTrace,
+  summarizeLlmSessionCacheTelemetry,
+  type LlmRequestTraceStatus,
+  type LlmSessionCacheTelemetry,
+} from "@/lib/llm-request-trace"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { logger, setLogTraceId, toErrorMessage } from "@/lib/utils"
 import { resolveTaskExtraPrompt } from "./task-customization"
@@ -68,6 +75,7 @@ import {
   type WatchdogState,
 } from "./watchdog"
 import { createStatusWriteMerger } from "./status-write-merge"
+import { loadPromptOverridesStore } from "./prompt-overrides-store"
 
 export interface DeepChapterGenerationInput {
   projectPath: string
@@ -81,7 +89,10 @@ export interface DeepChapterGenerationInput {
    * 故缺省 undefined 时生成链行为逐字节不变。
    */
   planBlueprint?: string
+  /** W2-3：外层主控/工具注入的本轮激活写作技能提示词（可选，去重后并入稳定前缀 outlinePrompt）。 */
+  skillsPrompt?: string
   goldenThreeChapter?: GoldenThreeChapterRequest
+  dismantlingStructureDirective?: string
   dismantlingReferenceDirective?: string
   /**
    * Wave 3 (v2.5.0): 计划模式预填快照（可选，additive）。
@@ -170,6 +181,8 @@ export interface DeepChapterGenerationResult {
   retryCount: number
   /** A01: 仅在最后一次实跑语义审查送审正文逐字节等于最终产出时为 true；不表示门禁通过。 */
   finalConsistencyReviewed?: boolean
+  /** W2-1: 最新六维评审结果映射（透传至 status.json.dimension_results）。 */
+  dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
   /**
    * True when any collectModelText stage took the transport-inactivity
    * partial-preserve branch — i.e. finalContent was truncated mid-generation by
@@ -187,6 +200,8 @@ export interface DeepChapterGenerationResult {
    * → 完成页不渲染 ring。
    */
   contextUsage?: import("../context-usage").ContextUsage
+  /** W2-2: 本次生成运行采集并汇总的真实 LLM 前缀缓存与 token 遥测。 */
+  llmCacheTelemetry?: LlmSessionCacheTelemetry
 }
 
 export type DeepChapterDecisionGateKey = "consistency" | "anti_ai" | "quality"
@@ -241,6 +256,17 @@ export interface DeepChapterGenerationResumeCheckpoint {
   semanticallyReviewedContent?: string
 }
 
+let llmTraceRunSeq = 0
+
+function createLlmTraceRunId(chapterNumber?: number): string {
+  llmTraceRunSeq += 1
+  const suffix =
+    typeof globalThis.crypto?.randomUUID === "function"
+      ? globalThis.crypto.randomUUID()
+      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+  return `deep-ch${chapterNumber ?? "?"}-${llmTraceRunSeq}-${suffix}`
+}
+
 export interface DeepChapterGenerationDeps {
   buildContextPack: typeof buildContextPack
   contextPackToPrompt: typeof contextPackToPrompt
@@ -264,6 +290,10 @@ export interface DeepChapterGenerationDeps {
    * 写入口）。缺省 → 生产 fs 账本；测试注入内存实现，非致命失败不影响正文。
    */
   gateEvidence?: ChapterGateEvidenceDeps
+  /** W2-2: 进程级请求缓存追踪快照注入点（测试可桩换；缺省使用 DEFAULT 中的实现）。 */
+  getLlmRequestTraceSnapshot?: typeof getLlmRequestTraceSnapshot
+  /** STD-W2-03 / WARN-04: 进程级实时请求追踪订阅注入点（测试可桩换；缺省使用 DEFAULT 中的惰性守卫实现）。 */
+  subscribeLlmRequestTrace?: typeof subscribeLlmRequestTrace
 }
 
 /**
@@ -283,6 +313,25 @@ export const DEFAULT_DEEP_CHAPTER_DEPS: DeepChapterGenerationDeps = {
   reviewChapter,
   runSixDimensionReview,
   streamChat,
+  // 延迟读取模块导出，避免仅部分 mock `@/lib/llm-client` 的测试套件在模块加载阶段因缺失此具名导出崩溃。
+  getLlmRequestTraceSnapshot: () => {
+    try {
+      return typeof getLlmRequestTraceSnapshot === "function"
+        ? getLlmRequestTraceSnapshot()
+        : { requests: [], omittedRequestCount: 0 }
+    } catch {
+      return { requests: [], omittedRequestCount: 0 }
+    }
+  },
+  subscribeLlmRequestTrace: (listener) => {
+    try {
+      return typeof subscribeLlmRequestTrace === "function"
+        ? subscribeLlmRequestTrace(listener)
+        : () => {}
+    } catch {
+      return () => {}
+    }
+  },
 }
 
 
@@ -358,7 +407,7 @@ export { trimForThinking } from "./deep-chapter-utils"
 // ── 审查执行子模块（arch-risk W4 god-object 拆分）─────────────────────────
 // runFullReviewWithSixDim 已抽离到 deep-chapter-review.ts；import 供编排使用 +
 // re-export 保持外部 import 路径不变。
-import {  } from "./deep-chapter-review"
+import { runFullReviewWithSixDim } from "./deep-chapter-review"
 export { runFullReviewWithSixDim } from "./deep-chapter-review"
 
 // ── 连贯性预检子模块（arch-risk W4 god-object 拆分）───────────────────────
@@ -379,6 +428,7 @@ import {
   applyChapterContractCheck,
   collectModelText,
   createPartialState,
+  createResumeCheckpoint,
   notePartialState,
   clearPartialState,
   noteDraftPartialState,
@@ -460,6 +510,127 @@ export async function runDeepChapterGeneration(
   const runTraceId = `ch${input.chapterNumber ?? "?"}`
   setMetricsTraceId(runTraceId)
   setLogTraceId(runTraceId)
+  const snapFn = deps.getLlmRequestTraceSnapshot
+  const llmTraceRunId = createLlmTraceRunId(input.chapterNumber)
+  const subscribedCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
+  const localFallbackCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
+  let unsubscribeLlmTrace: (() => void) | undefined
+  if (typeof deps.subscribeLlmRequestTrace === "function") {
+    try {
+      const maybeUnsub = deps.subscribeLlmRequestTrace((trace) => {
+        if (trace.traceRunId === llmTraceRunId) {
+          subscribedCollector.record(trace)
+        }
+      })
+      if (typeof maybeUnsub === "function") {
+        unsubscribeLlmTrace = maybeUnsub
+      }
+    } catch {
+      unsubscribeLlmTrace = undefined
+    }
+  }
+  const trackedDeps: DeepChapterGenerationDeps = {
+    ...deps,
+    streamChat: async (config, messages, streamCallbacks, chatSignal, requestOverrides) => {
+      const startedAt = Date.now()
+      let firstResponseAt: number | undefined
+      let inputTokens: number | undefined
+      let outputTokens: number | undefined
+      let cachedInputTokens: number | undefined
+      let cacheWriteInputTokens: number | undefined
+      let status: LlmRequestTraceStatus = "success"
+      const overridesWithTrace: RequestOverrides = requestOverrides?.traceRunId
+        ? requestOverrides
+        : { ...requestOverrides, traceRunId: llmTraceRunId }
+      const wrappedCallbacks: StreamCallbacks = {
+        ...streamCallbacks,
+        onToken: (token) => {
+          if (firstResponseAt === undefined) firstResponseAt = Date.now()
+          streamCallbacks.onToken(token)
+        },
+        onReasoningToken: streamCallbacks.onReasoningToken
+          ? (token) => {
+              if (firstResponseAt === undefined) firstResponseAt = Date.now()
+              streamCallbacks.onReasoningToken?.(token)
+            }
+          : undefined,
+        onUsage: (usage) => {
+          if (Number.isFinite(usage.input) && usage.input >= 0) {
+            inputTokens = Math.max(inputTokens ?? 0, usage.input)
+          }
+          if (Number.isFinite(usage.output) && usage.output >= 0) {
+            outputTokens = Math.max(outputTokens ?? 0, usage.output)
+          }
+          if (usage.cachedInput !== undefined && Number.isFinite(usage.cachedInput) && usage.cachedInput >= 0) {
+            cachedInputTokens = Math.max(cachedInputTokens ?? 0, usage.cachedInput)
+          }
+          if (usage.cacheWriteInput !== undefined && Number.isFinite(usage.cacheWriteInput) && usage.cacheWriteInput >= 0) {
+            cacheWriteInputTokens = Math.max(cacheWriteInputTokens ?? 0, usage.cacheWriteInput)
+          }
+          streamCallbacks.onUsage?.(usage)
+        },
+        onError: (err) => {
+          status = isRequestCancelledError(err) ? "cancelled" : "error"
+          streamCallbacks.onError(err)
+        },
+      }
+      try {
+        await deps.streamChat(config, messages, wrappedCallbacks, chatSignal, overridesWithTrace)
+      } catch (err) {
+        status = err instanceof Error && isRequestCancelledError(err) ? "cancelled" : "error"
+        throw err
+      } finally {
+        const hasUsage =
+          inputTokens !== undefined
+          || outputTokens !== undefined
+          || cachedInputTokens !== undefined
+          || cacheWriteInputTokens !== undefined
+        if (hasUsage) {
+          try {
+            localFallbackCollector.record(
+              buildLlmRequestCacheTrace({
+                config,
+                ...(overridesWithTrace.traceRunId ? { traceRunId: overridesWithTrace.traceRunId } : {}),
+                startedAt,
+                finishedAt: Date.now(),
+                ...(firstResponseAt !== undefined ? { firstResponseAt } : {}),
+                usage: {
+                  ...(inputTokens !== undefined ? { inputTokens } : {}),
+                  ...(outputTokens !== undefined ? { outputTokens } : {}),
+                  ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
+                  ...(cacheWriteInputTokens !== undefined ? { cacheWriteInputTokens } : {}),
+                },
+                status,
+              }),
+            )
+          } catch {
+            /* non-fatal: trace collection must not fail chapter generation */
+          }
+        }
+      }
+    },
+  }
+  const collectRunLlmCacheTelemetry = (): LlmSessionCacheTelemetry | undefined => {
+    const subscribedRequests = subscribedCollector.snapshot().requests
+    // 生产主路径：优先独占采用按 llmTraceRunId 订阅到的完整 trace，不再与 localFallbackCollector 叠加，彻底杜绝双倍计数。
+    if (subscribedRequests.length > 0) {
+      return summarizeLlmSessionCacheTelemetry(subscribedRequests)
+    }
+    // 兼容分支（测试注入 getLlmRequestTraceSnapshot 且无订阅命中）：仅精确匹配 traceRunId === llmTraceRunId，禁用全局 32 环 slice 推测。
+    const snapRequests =
+      typeof snapFn === "function"
+        ? snapFn().requests.filter((t) => t.traceRunId === llmTraceRunId)
+        : []
+    const localRequests = localFallbackCollector.snapshot().requests
+    if (snapRequests.length > 0 && snapRequests.length >= localRequests.length) {
+      return summarizeLlmSessionCacheTelemetry(snapRequests)
+    }
+    if (localRequests.length > 0) {
+      return summarizeLlmSessionCacheTelemetry(localRequests)
+    }
+    return undefined
+  }
+  try {
   // Tracks whether any collectModelText stage took the transport-inactivity
   // partial-preserve branch. The first partial reason wins; later stages
   // (expansion/polish) keep the flag set so the caller routes the result to the
@@ -539,7 +710,7 @@ export async function runDeepChapterGeneration(
 
   // 阶段0：前情分析
   const previousChaptersAnalysis = await runPreviousChaptersAnalysis(
-    input, plannerConfig, novelConfig, resumeCheckpoint, callbacks, signal,
+    input, plannerConfig, novelConfig, resumeCheckpoint, callbacks, signal, llmTraceRunId,
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
   pollWatchdogAtBoundary()
@@ -548,7 +719,7 @@ export async function runDeepChapterGeneration(
   // 阶段1：上下文装配（Phase 1 统一 De-AI 运行时：优先 de-ai-skills.json → de-ai-skill.txt → 场景 bundle + 分级覆盖）
   const { loadUnifiedDeAiSkillPrompt } = await import("./de-ai-adapter")
   const ctx1 = await assembleContext(
-    deps, input, callbacks, resumeCheckpoint, signal, previousChaptersAnalysis, loadUnifiedDeAiSkillPrompt,
+    trackedDeps, input, callbacks, resumeCheckpoint, signal, previousChaptersAnalysis, loadUnifiedDeAiSkillPrompt,
   )
   const { contextPack, customDeAiSkill, userMemoryStore, outlinePrompt, contextPrompt: rawContextPrompt, cachePrefix } = ctx1
   const contextPackLoadFailed = hasContextPackLoadFailure(contextPack)
@@ -585,7 +756,7 @@ export async function runDeepChapterGeneration(
 
   // 阶段1.5：场景拆解（R2-W06 闭环接线：sceneBreakdownEnabled=true 且拆解非空时注入下游任务书与初稿）
   const sceneBreakdownResult = await runSceneBreakdownStage(
-    input, novelConfig, resumeCheckpoint, contextPack, callbacks, signal, notePartial,
+    input, novelConfig, resumeCheckpoint, contextPack, callbacks, signal, notePartial, llmTraceRunId,
   )
   const sceneBreakdownPrompt = novelConfig.sceneBreakdownEnabled
     ? formatSceneBreakdownForPrompt(sceneBreakdownResult)
@@ -599,7 +770,7 @@ export async function runDeepChapterGeneration(
 
   // 阶段2 + 2.5：任务书生成 + 纠偏
   const taskBrief = await generateTaskBrief(
-    input, plannerConfig, deps, signal, callbacks,
+    input, plannerConfig, trackedDeps, signal, callbacks,
     outlinePrompt, stageContextPrompt, lengthSpec, resumeCheckpoint, contextPack, cachePrefix,
     watchdog,
   )
@@ -612,7 +783,7 @@ export async function runDeepChapterGeneration(
     noteDraftPartialState(partialState, reason)
   }
   const rawDraftContent = await generateDraft(
-    input, writingConfig, deps, signal, callbacks,
+    input, writingConfig, trackedDeps, signal, callbacks,
     outlinePrompt, stageContextPrompt, taskBrief, lengthSpec, resumeCheckpoint, cachePrefix,
     draftNotePartial, clearPartial, watchdog,
     // F07: 用户确认的章节计划原文（原样透传；缺省 undefined → 提示词逐字节不变）。
@@ -664,12 +835,13 @@ export async function runDeepChapterGeneration(
   const recheckStateDelta = (content: string) =>
     runPostDraftStateDeltaLightCheck(input.projectPath, content, input.chapterNumber, novelConfig, callbacks)
   const stage45 = await runReviewAndRepair(
-    input, novelConfig, deps, signal, callbacks,
+    input, novelConfig, trackedDeps, signal, callbacks,
     contextPack, draftContent, resumeCheckpoint,
     writingConfig, outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix, notePartial,
     watchdog,
     stateDeltaReviewResults,
     recheckStateDelta,
+    llmTraceRunId,
   )
   // MAX_GATE_RETRY 转人工：原内联此处 callbacks.onFinalContent + 完整 return。
   // 提取后在编排器层构造 result（能访问 partialReason，partial 语义绝对正确）。
@@ -694,7 +866,7 @@ export async function runDeepChapterGeneration(
         llmMediated: Boolean((novelConfig as { deepChapterReview?: boolean }).deepChapterReview),
         intent: input.resumeCheckpoint ? "resume" : undefined,
       },
-      deps.gateEvidence,
+      trackedDeps.gateEvidence,
     )
     callbacks.onFinalContent?.(stage45.currentContent)
     // DEBT-20260822-t34-wiring: run-end flush of pending status writes.
@@ -705,6 +877,7 @@ export async function runDeepChapterGeneration(
         logger.warn("deep-chapter", `status flush failed (manualHandoff): ${toErrorMessage(err)}`)
       })
     }
+    const manualLlmCacheTelemetry = collectRunLlmCacheTelemetry()
     return {
       finalContent: stage45.currentContent,
       taskBrief,
@@ -717,6 +890,10 @@ export async function runDeepChapterGeneration(
       partial: partialState.reason !== null,
       partialReason: partialState.reason,
       contextUsage: contextPack.contextUsage,
+      ...(manualLlmCacheTelemetry ? { llmCacheTelemetry: manualLlmCacheTelemetry } : {}),
+      ...(stage45.dimensionResults && Object.keys(stage45.dimensionResults).length > 0
+        ? { dimensionResults: stage45.dimensionResults }
+        : {}),
     }
   }
   assertNotAborted(signal, USER_ABORT_MESSAGE)
@@ -733,7 +910,7 @@ export async function runDeepChapterGeneration(
     input,
     contextPack,
     callbacks,
-    deps,
+    trackedDeps,
     signal,
     customDeAiSkill || undefined,
     userMemoryStore ?? undefined,
@@ -770,6 +947,7 @@ export async function runDeepChapterGeneration(
     signal,
     // 显式绑定生产 LLM 入口（便于审计「谁真的在调 generateChapterTitle」）。
     generateTitle: generateChapterTitle,
+    traceRunId: llmTraceRunId,
   })
   if (titleOutcome.source === "generated" || titleOutcome.source === "content") {
     callbacks.onThinking?.(formatStageThinking(
@@ -792,12 +970,13 @@ export async function runDeepChapterGeneration(
   let deliveredContent = finalContentNorm
   let finalDecisionGates = stage45.decisionGates
   let finalReviewResults = mergedReviewResults
+  let finalDimensionResults = stage45.dimensionResults
   let finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
 
   // W1-02 / N-2v2 阶段7.6：终稿一致性复核
   // 当阶段7润色/终稿规范化/章节标题处理改动了已通过语义审查的正文时，在交付前补做一致性复核；
   // 若已处于部分超时截断状态（partialState.reason !== null）或最终交付正文为空，则跳过复核；
-  // 若复核引入阻断错误或抛出解析/非取消异常，则完整回滚至阶段4-5已审查版本（用户取消异常继续上抛）。
+  // 若复核引入阻断错误、解析失败或抛出非取消异常，则完整回滚至阶段4-5已审查版本（用户取消异常继续上抛）。
   if (
     novelConfig.deepChapterReview
     && !stage45.manualReviewRequired
@@ -811,74 +990,108 @@ export async function runDeepChapterGeneration(
       "阶段7.6：终稿一致性复核",
       "检测到阶段7润色/规范化/标题处理改动了正文，正在对最终交付稿执行一致性复核。",
     ))
-    let postSemanticCompleted = false
-    const postReviewOptions = {
-      onThinking: callbacks.onThinking,
-      contextPack,
-      novelConfig,
-      llmConfig: input.llmConfig,
-      ...(effectiveGenre ? { genre: effectiveGenre } : {}),
-      onSemanticReviewCompleted: () => { postSemanticCompleted = true },
-    }
     try {
-      const postRaw = signal
-        ? await deps.reviewChapter(input.projectPath, deliveredContent, input.chapterNumber, postReviewOptions, signal)
-        : await deps.reviewChapter(input.projectPath, deliveredContent, input.chapterNumber, postReviewOptions)
-      assertNotAborted(signal, USER_ABORT_MESSAGE)
-      const postStateDelta = await recheckStateDelta(deliveredContent)
-      const postReviewResults = [
-        ...postStateDelta,
-        ...applyChapterContractCheck(taskBrief, deliveredContent, postRaw || []),
-      ]
-      const postDecisionGates = buildDecisionGates(
-        postReviewResults,
-        stage45.retryCount,
-        undefined,
+      const postStage = await runFullReviewWithSixDim(
+        deliveredContent,
+        input.chapterNumber,
+        input.projectPath,
+        trackedDeps,
+        signal,
+        contextPack,
+        callbacks,
         effectiveGenre,
-        postSemanticCompleted,
+        { novelConfig, llmConfig: input.llmConfig, traceRunId: llmTraceRunId },
       )
-      const postBlockingIssues = collectBlockingIssues(postDecisionGates)
-      // R2-REV-001：collectBlockingIssues 强制执行 Consistency(P0) > Anti-AI(P1) > Quality(P2)
-      // 仅 error 阻断语义，自动豁免纯 Quality warning 题材阈值升级（isNonBlockingQualityUpgrade），
-      // 与 decideDraftAdoptionGate 保持同源语义，避免误回滚去 AI 味/标题成果。
-      if (postBlockingIssues.length > 0) {
-        logger.warn("Deep Chapter", "Stage 7.6 final review detected blocking issues; rolling back to stage 4-5 reviewed content", {
-          blockingCount: postBlockingIssues.length,
-          overall: postDecisionGates.overall,
-        })
+      assertNotAborted(signal, USER_ABORT_MESSAGE)
+      if (postStage.reviewParseFailed === true) {
+        logger.warn("Deep Chapter", "Stage 7.6 final review parse failed; rolling back to stage 4-5 reviewed content")
         callbacks.onThinking?.(formatStageThinking(
           "阶段7.6：终稿复核回滚",
-          `阶段7修改引入 ${postBlockingIssues.length} 个阻断问题，已自动回滚至阶段4-5已审查正文。`,
+          "终稿复核输出不可解析，已自动回滚至阶段4-5已审查正文。",
         ))
         deliveredContent = stage45.currentContent
         finalDecisionGates = stage45.decisionGates
         finalReviewResults = mergedReviewResults
-        finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
-      } else if (!postSemanticCompleted && stage45.semanticallyReviewedContent === stage45.currentContent) {
-        // R2-W09 防反降级回滚：阶段4-5原稿已完成语义一致性复核，但阶段7.6润色后复检未完成语义核验时，
-        // 禁止用未经语义核验的润色稿覆盖已审原稿，强制回滚保留已审原稿与原门控。
-        logger.warn("Deep Chapter", "Stage 7.6 final review did not complete semantic check; rolling back to stage 4-5 reviewed content")
-        callbacks.onThinking?.(formatStageThinking(
-          "阶段7.6：终稿复核回滚",
-          "润色后语义复核未完成，已回滚保留原已审稿。",
-        ))
-        deliveredContent = stage45.currentContent
-        finalDecisionGates = stage45.decisionGates
-        finalReviewResults = mergedReviewResults
+        finalDimensionResults = stage45.dimensionResults
         finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
       } else {
-        finalDecisionGates = postDecisionGates
-        finalReviewResults = [
-          ...thrilSoftGateReviewResults,
-          ...postReviewResults,
+        const postSemanticCompleted = postStage.semanticReviewCompleted === true
+        const postStateDelta = await recheckStateDelta(deliveredContent)
+        const postReviewResults = [
+          ...postStateDelta,
+          ...applyChapterContractCheck(taskBrief, deliveredContent, postStage.reviewResults || []),
         ]
-        finalSemanticallyReviewedContent = postSemanticCompleted ? deliveredContent : undefined
-        callbacks.onThinking?.(formatStageThinking(
-          "阶段7.6：终稿一致性复核通过",
-          postSemanticCompleted
-            ? "终稿复核未发现阻断问题，最终正文已通过完整语义审查。"
-            : "终稿复核未发现阻断问题，但未完成全量语义审查回调（按 fail-closed 不签发 finalConsistencyReviewed）。",
-        ))
+        const postDecisionGates = buildDecisionGates(
+          postReviewResults,
+          stage45.retryCount,
+          undefined,
+          effectiveGenre,
+          postSemanticCompleted,
+        )
+        const postBlockingIssues = collectBlockingIssues(postDecisionGates)
+        // R2-REV-001：collectBlockingIssues 强制执行 Consistency(P0) > Anti-AI(P1) > Quality(P2)
+        // 仅 error 阻断语义，自动豁免纯 Quality warning 题材阈值升级（isNonBlockingQualityUpgrade），
+        // 与 decideDraftAdoptionGate 保持同源语义，避免误回滚去 AI 味/标题成果。
+        if (postBlockingIssues.length > 0) {
+          logger.warn("Deep Chapter", "Stage 7.6 final review detected blocking issues; rolling back to stage 4-5 reviewed content", {
+            blockingCount: postBlockingIssues.length,
+            overall: postDecisionGates.overall,
+          })
+          callbacks.onThinking?.(formatStageThinking(
+            "阶段7.6：终稿复核回滚",
+            `阶段7修改引入 ${postBlockingIssues.length} 个阻断问题，已自动回滚至阶段4-5已审查正文。`,
+          ))
+          deliveredContent = stage45.currentContent
+          finalDecisionGates = stage45.decisionGates
+          finalReviewResults = mergedReviewResults
+          finalDimensionResults = stage45.dimensionResults
+          finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
+        } else if (!postSemanticCompleted && stage45.semanticallyReviewedContent === stage45.currentContent) {
+          // R2-W09 防反降级回滚：阶段4-5原稿已完成语义一致性复核，但阶段7.6润色后复检未完成语义核验时，
+          // 禁止用未经语义核验的润色稿覆盖已审原稿，强制回滚保留已审原稿与原门控。
+          logger.warn("Deep Chapter", "Stage 7.6 final review did not complete semantic check; rolling back to stage 4-5 reviewed content")
+          callbacks.onThinking?.(formatStageThinking(
+            "阶段7.6：终稿复核回滚",
+            "润色后语义复核未完成，已回滚保留原已审稿。",
+          ))
+          deliveredContent = stage45.currentContent
+          finalDecisionGates = stage45.decisionGates
+          finalReviewResults = mergedReviewResults
+          finalDimensionResults = stage45.dimensionResults
+          finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
+        } else {
+          finalDecisionGates = postDecisionGates
+          finalReviewResults = [
+            ...thrilSoftGateReviewResults,
+            ...postReviewResults,
+          ]
+          if (Object.keys(postStage.dimensionResults).length > 0) {
+            finalDimensionResults = postStage.dimensionResults
+          }
+          finalSemanticallyReviewedContent = postSemanticCompleted ? deliveredContent : undefined
+          await callbacks.onCheckpoint?.(createResumeCheckpoint(
+            input,
+            stage45.revised ? "after_revision" : "after_review",
+            {
+              taskBrief,
+              draftContent,
+              reviewResults: finalReviewResults,
+              ...(finalDimensionResults && Object.keys(finalDimensionResults).length > 0
+                ? { dimensionResults: finalDimensionResults }
+                : {}),
+              ...(stage45.revised ? { currentContent: deliveredContent, revisionReviewPending: false } : {}),
+              decisionGates: finalDecisionGates,
+              retryCount: stage45.retryCount,
+              ...(finalSemanticallyReviewedContent ? { semanticallyReviewedContent: finalSemanticallyReviewedContent } : {}),
+            },
+          ))
+          callbacks.onThinking?.(formatStageThinking(
+            "阶段7.6：终稿一致性复核通过",
+            postSemanticCompleted
+              ? "终稿复核未发现阻断问题，最终正文已通过完整语义审查。"
+              : "终稿复核未发现阻断问题，但未完成全量语义审查回调（按 fail-closed 不签发 finalConsistencyReviewed）。",
+          ))
+        }
       }
     } catch (err) {
       const isAbortError = typeof err === "object" && err !== null && (err as { name?: unknown }).name === "AbortError"
@@ -900,6 +1113,7 @@ export async function runDeepChapterGeneration(
       deliveredContent = stage45.currentContent
       finalDecisionGates = stage45.decisionGates
       finalReviewResults = mergedReviewResults
+      finalDimensionResults = stage45.dimensionResults
       finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
     }
   }
@@ -926,7 +1140,7 @@ export async function runDeepChapterGeneration(
       llmMediated: Boolean((novelConfig as { deepChapterReview?: boolean }).deepChapterReview),
       intent: input.resumeCheckpoint ? "resume" : undefined,
     },
-    deps.gateEvidence,
+    trackedDeps.gateEvidence,
   )
 
   callbacks.onFinalContent?.(deliveredContent)
@@ -1057,6 +1271,7 @@ export async function runDeepChapterGeneration(
       logger.warn("deep-chapter", `status flush failed (run-end): ${toErrorMessage(err)}`)
     })
   }
+  const runLlmCacheTelemetry = collectRunLlmCacheTelemetry()
   return {
     finalContent: deliveredContent,
     taskBrief,
@@ -1069,7 +1284,14 @@ export async function runDeepChapterGeneration(
     partial: partialState.reason !== null,
     partialReason: partialState.reason,
     contextUsage: contextPack.contextUsage,
+    ...(runLlmCacheTelemetry ? { llmCacheTelemetry: runLlmCacheTelemetry } : {}),
     ...(finalSemanticallyReviewedContent === deliveredContent && !finalManualReviewRequired ? { finalConsistencyReviewed: true } : {}),
+    ...(finalDimensionResults && Object.keys(finalDimensionResults).length > 0
+      ? { dimensionResults: finalDimensionResults }
+      : {}),
+  }
+  } finally {
+    unsubscribeLlmTrace?.()
   }
 }
 
@@ -1207,21 +1429,32 @@ async function runPreviousChaptersAnalysis(
   resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
   callbacks: DeepChapterGenerationCallbacks,
   signal?: AbortSignal,
+  traceRunId?: string,
 ): Promise<string> {
   if (!(input.chapterNumber && input.chapterNumber > 1 && !resumeCheckpoint && novelConfig.deepPreviousChaptersAnalysis)) {
     return ""
   }
   callbacks.onThinking?.(formatStageThinking("阶段0：前情分析", "正在读取并分析前3章完整内容..."))
   const { analyzePreviousChapters } = await import("./previous-chapters-analysis")
+  const normalizedTraceRunId = traceRunId?.trim() || undefined
   let previousChaptersAnalysis = ""
   try {
-    previousChaptersAnalysis = await analyzePreviousChapters(
-      input.projectPath,
-      input.chapterNumber,
-      writingConfig,
-      3,
-      signal,
-    )
+    previousChaptersAnalysis = normalizedTraceRunId
+      ? await analyzePreviousChapters(
+          input.projectPath,
+          input.chapterNumber,
+          writingConfig,
+          3,
+          signal,
+          normalizedTraceRunId,
+        )
+      : await analyzePreviousChapters(
+          input.projectPath,
+          input.chapterNumber,
+          writingConfig,
+          3,
+          signal,
+        )
     if (previousChaptersAnalysis) {
       callbacks.onThinking?.(formatStageThinking(
         "阶段0：前情分析",
@@ -1258,6 +1491,8 @@ async function finalPolishChapter(
 ): Promise<string> {
   const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
   assertNotAborted(signal, USER_ABORT_MESSAGE)
+  const promptOverrides = await loadPromptOverridesStore(input.projectPath)
+  const polishTemplateOverride = promptOverrides.overrides.deepChapterFinalPolish?.template
   callbacks.onThinking?.(formatStageThinking("阶段6：简单审查与去AI味", "正在进行最后一遍简单审查，去除复读、机械套话和 AI 味。"))
   const polished = await collectModelText(
     writingConfig,
@@ -1277,6 +1512,7 @@ async function finalPolishChapter(
         resolveDeAiGenre(input.genre ?? input.novelConfig.genre),
         writingTaskExtra,
         input.novelConfig.autoGenerateChapterTitle,
+        polishTemplateOverride,
       ),
     }],
     deps,

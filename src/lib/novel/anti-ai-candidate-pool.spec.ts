@@ -414,3 +414,29 @@ describe("W1 补强：内嵌种子为空时的 FS 回退与浏览器降级", () 
     expect(r.discriminates).toBe(false)
   })
 })
+
+describe("W2-1: 中文 2/3-gram 无空格提取与 leave-one-out 自排除", () => {
+  it("无空格纯中文样本通过 2/3-gram 提取可命中重合度，且 excludeSelfLayer 消除单样自匹配", () => {
+    const pool = new AntiAiCandidatePool("/nonexistent-w21-pool")
+    pool.humanCorpus = [
+      { file: "h1.txt", genre: "dushi", layer: "human", text: "巷口卖糖炒栗子的老汉正守着铁锅翻炒，焦糖甜香顺着晚风飘进胡同深处。", words: 34, source: "synthetic", batchId: "w21-test" },
+      { file: "h2.txt", genre: "dushi", layer: "human", text: "渡轮汽笛低鸣一声，江面被探照灯切开两半，水手忙着系紧缆绳。", words: 30, source: "synthetic", batchId: "w21-test" },
+    ]
+    pool.aiCorpus = [
+      { file: "a1.txt", genre: "dushi", layer: "ai", text: "暮色四合时孤塔钟声骤停，守夜人握紧铜铃缓步登上石梯。", words: 27, source: "synthetic", batchId: "w21-test" },
+      { file: "a2.txt", genre: "dushi", layer: "ai", text: "空气仿佛凝固了一般他深吸一口气眼中闪过一丝复杂的光芒", words: 26, source: "synthetic", batchId: "w21-test" },
+    ]
+    pool.loaded = true
+    ;(pool as unknown as { buildIndexes: () => void }).buildIndexes()
+
+    const noLoo = pool.detectNGramOverlap(pool.aiCorpus[0].text)
+    const withLoo = pool.detectNGramOverlap(pool.aiCorpus[0].text, { excludeSelfLayer: "ai" })
+    expect(noLoo.value).toBe(1)
+    expect(withLoo.value).toBe(0)
+    expect(withLoo.warn).toBe(false)
+
+    // 无标点空格的连续中文片段也能产出有效重合度
+    const continuous = pool.detectNGramOverlap("他深吸一口气眼中闪过一丝复杂的光芒")
+    expect(continuous.value).toBeGreaterThan(0.5)
+  })
+})

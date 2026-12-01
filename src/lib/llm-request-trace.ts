@@ -41,6 +41,8 @@ export interface LlmRequestCacheTrace {
   provider: LlmConfig["provider"]
   model: string
   apiMode: string
+  /** 关联的生成 run ID，仅用于进程内请求归因与订阅过滤；绝不进入上游 HTTP body 或前缀指纹。 */
+  traceRunId?: string
   prefixFingerprint?: string
   prefixEstimatedTokens?: number
   /** G4b: 稳定前缀版本（TASK-005 占位）。版本已折进指纹，这里显式落盘便于按版本统计。 */
@@ -188,6 +190,7 @@ export async function buildLlmRequestPrefixDescriptor(
 
 export function buildLlmRequestCacheTrace(input: {
   config: LlmConfig
+  traceRunId?: string
   prefixFingerprint?: string
   prefixEstimatedTokens?: number
   /** G4b: TASK-005 稳定前缀占位（版本 + 哈希 + token 估算）。 */
@@ -208,6 +211,7 @@ export function buildLlmRequestCacheTrace(input: {
     provider: input.config.provider,
     model: input.config.model,
     apiMode: resolveLlmRequestApiMode(input.config),
+    ...(input.traceRunId ? { traceRunId: input.traceRunId } : {}),
     ...(prefixFingerprint ? { prefixFingerprint } : {}),
     ...(prefixEstimatedTokens !== undefined ? { prefixEstimatedTokens } : {}),
     ...(input.stablePrefix ? { stablePrefixVersion: input.stablePrefix.version } : {}),
@@ -238,6 +242,20 @@ function requestKey(trace: LlmRequestCacheTrace): string | null {
 export class LlmRequestTraceCollector {
   private traces: LlmRequestCacheTrace[] = []
   private omitted = 0
+  private readonly maxTraces: number
+
+  constructor(options?: { maxTraces?: number }) {
+    const limit = options?.maxTraces
+    if (limit === undefined) {
+      this.maxTraces = MAX_LLM_REQUEST_CACHE_TRACES
+    } else if (limit === Number.POSITIVE_INFINITY) {
+      this.maxTraces = Number.POSITIVE_INFINITY
+    } else if (Number.isFinite(limit) && limit >= 1) {
+      this.maxTraces = Math.floor(limit)
+    } else {
+      this.maxTraces = MAX_LLM_REQUEST_CACHE_TRACES
+    }
+  }
 
   /**
    * 记录一次请求，返回带 startGapMs / idleGapMs 的那条。
@@ -255,8 +273,8 @@ export class LlmRequestTraceCollector {
     }
     this.traces.push(stored)
     this.traces.sort((left, right) => left.startedAt - right.startedAt)
-    if (this.traces.length > MAX_LLM_REQUEST_CACHE_TRACES) {
-      const overflow = this.traces.length - MAX_LLM_REQUEST_CACHE_TRACES
+    if (Number.isFinite(this.maxTraces) && this.traces.length > this.maxTraces) {
+      const overflow = this.traces.length - this.maxTraces
       this.traces.splice(0, overflow)
       this.omitted += overflow
     }
@@ -301,6 +319,7 @@ export function copyLlmRequestCacheTrace(trace: LlmRequestCacheTrace): LlmReques
     provider: trace.provider,
     model: trace.model,
     apiMode: trace.apiMode,
+    ...(trace.traceRunId !== undefined ? { traceRunId: trace.traceRunId } : {}),
     ...(trace.prefixFingerprint !== undefined ? { prefixFingerprint: trace.prefixFingerprint } : {}),
     ...(trace.prefixEstimatedTokens !== undefined ? { prefixEstimatedTokens: trace.prefixEstimatedTokens } : {}),
     ...(trace.stablePrefixVersion !== undefined ? { stablePrefixVersion: trace.stablePrefixVersion } : {}),
@@ -330,6 +349,8 @@ export function isLlmRequestCacheTrace(value: unknown): value is LlmRequestCache
     && typeof source.model === "string"
     && typeof source.apiMode === "string"
     && source.apiMode.length > 0
+    && (source.traceRunId === undefined
+      || (typeof source.traceRunId === "string" && source.traceRunId.length > 0))
     && (source.prefixFingerprint === undefined
       || (typeof source.prefixFingerprint === "string" && /^[a-f0-9]{64}$/.test(source.prefixFingerprint)))
     && typeof source.startedAt === "number"
@@ -431,4 +452,49 @@ export function summarizeLlmCacheHitsByProvider(
     result[provider] = summarizeLlmCacheHits(providerTraces)
   }
   return result
+}
+
+/** 会话/运行级 LLM 缓存遥测汇总（在 LlmCacheHitStats 口径上补充总量与分 provider 视图）。 */
+export interface LlmSessionCacheTelemetry extends LlmCacheHitStats {
+  /** 采样总请求数（含无 usage 回调的请求）。 */
+  totalRequests: number
+  /** 输出 token 之和。 */
+  outputTokens: number
+  /** 写入前缀缓存的 token 之和。 */
+  cacheWriteTokens: number
+  /** 真实 token 总开销（inputTokens + outputTokens）。 */
+  totalTokens: number
+  /** 按 provider 分组的命中统计。 */
+  byProvider: Record<string, LlmCacheHitStats>
+  /** 汇总时间戳（ISO 8601）。 */
+  recordedAt: string
+}
+
+/**
+ * 汇总一组请求的真实前缀缓存与 token 遥测，供深度生成与会话状态落盘使用。
+ */
+export function summarizeLlmSessionCacheTelemetry(
+  traces: LlmRequestCacheTrace[],
+  recordedAt = new Date().toISOString(),
+): LlmSessionCacheTelemetry {
+  const hitStats = summarizeLlmCacheHits(traces)
+  let outputTokens = 0
+  let cacheWriteTokens = 0
+  for (const trace of traces) {
+    if (typeof trace.outputTokens === "number" && Number.isFinite(trace.outputTokens)) {
+      outputTokens += trace.outputTokens
+    }
+    if (typeof trace.cacheWriteTokens === "number" && Number.isFinite(trace.cacheWriteTokens)) {
+      cacheWriteTokens += trace.cacheWriteTokens
+    }
+  }
+  return {
+    ...hitStats,
+    totalRequests: traces.length,
+    outputTokens,
+    cacheWriteTokens,
+    totalTokens: hitStats.inputTokens + outputTokens,
+    byProvider: summarizeLlmCacheHitsByProvider(traces),
+    recordedAt,
+  }
 }

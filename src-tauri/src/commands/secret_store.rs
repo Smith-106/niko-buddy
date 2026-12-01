@@ -13,7 +13,7 @@
 //! ## 硬约束（任一违反即视为实现缺陷）
 //! 1. **secret 值 MUST NOT** 出现在 `secret_put` / `secret_delete` / `secret_available`
 //!    的返回值、任何日志、`.niko-buddy/` 文件或 `status.json` 中。唯一的值读取路径是
-//!    [`secret_get`]（传输层即时消费，**不得缓存到项目文件**）。
+//!    crate 内部 [`read_secret_sync`]（传输层即时消费，**不得缓存到项目文件**；不暴露 WebView 读取 IPC）。
 //! 2. 调用方只持有 **`credential_ref`**（形如 `nb:webdav:<project_id>`），
 //!    而非明文口令。
 //! 3. [`secret_available`] 为 `false` 时，调用方 **MUST** 降级为「不启用该传输目标」，
@@ -32,6 +32,48 @@ pub const SECRET_SERVICE_PREFIX: &str = "nb:";
 
 /// 设备绑定前缀长度（设备指纹是 64 位十六进制；取前 16 位作账户绑定）。
 pub const DEVICE_BINDING_HEX_LEN: usize = 16;
+
+/// 系统保留凭据命名空间（SEC-3）：禁止 secret_store（WebView IPC）触达。
+const RESERVED_SECRET_PREFIXES: &[&str] = &["mcp-server:", "applock:", "mcp-remote:", "mcp:"];
+const RESERVED_SECRET_DOMAINS: &[&str] = &["mcp-server", "applock", "mcp-remote", "mcp"];
+
+fn is_reserved_secret_value(raw: &str) -> bool {
+    let mut normalized = raw.trim().to_ascii_lowercase();
+    if let Some(stripped) = normalized.strip_prefix("niko-buddy:") {
+        normalized = stripped.to_string();
+    }
+    if let Some(stripped) = normalized.strip_prefix(SECRET_SERVICE_PREFIX) {
+        normalized = stripped.to_string();
+    }
+    RESERVED_SECRET_DOMAINS.contains(&normalized.as_str())
+        || RESERVED_SECRET_PREFIXES
+            .iter()
+            .any(|prefix| normalized.starts_with(prefix))
+}
+
+fn reject_reserved_secret_target(service: &str, account: &str) -> Result<(), String> {
+    if is_reserved_secret_value(service) || is_reserved_secret_value(account) {
+        return Err(
+            "[secret_store] Access denied: secret namespace is reserved for internal backend use"
+                .to_string(),
+        );
+    }
+    let trimmed_account = account.trim();
+    if trimmed_account
+        .to_ascii_lowercase()
+        .starts_with(SECRET_SERVICE_PREFIX)
+    {
+        if let Ok((domain, logical)) = resolve_credential_ref(trimmed_account) {
+            if is_reserved_secret_value(&domain) || is_reserved_secret_value(&logical) {
+                return Err(
+                    "[secret_store] Access denied: secret namespace is reserved for internal backend use"
+                        .to_string(),
+                );
+            }
+        }
+    }
+    Ok(())
+}
 
 /// 存储后端抽象。真实实现走 OS keyring；测试实现走内存 / 不可用桩。
 trait SecretBackend {
@@ -188,6 +230,7 @@ struct SecretTarget {
 /// 允许 `account` 直接传 `credential_ref`（`nb:<domain>:<account>`）——同步引擎持有的
 /// 正是该形态，避免调用方自行拆解。
 fn resolve_target(service: &str, account: &str) -> Result<SecretTarget, String> {
+    reject_reserved_secret_target(service, account)?;
     let account = account.trim();
     let (service, logical_account) = if account.starts_with(SECRET_SERVICE_PREFIX) {
         let (domain, logical) = resolve_credential_ref(account)?;
@@ -195,6 +238,12 @@ fn resolve_target(service: &str, account: &str) -> Result<SecretTarget, String> 
     } else {
         (normalize_service(service)?, account.to_string())
     };
+    if is_reserved_secret_value(&service) || is_reserved_secret_value(&logical_account) {
+        return Err(
+            "[secret_store] Access denied: secret namespace is reserved for internal backend use"
+                .to_string(),
+        );
+    }
     let bound_account = bind_account(&logical_account)?;
     Ok(SecretTarget {
         service,
@@ -255,7 +304,7 @@ fn available_with(backend: &dyn SecretBackend) -> bool {
     backend.available()
 }
 
-/// 内部消费入口（同步引擎用）：与 [`secret_get`] 同语义，供 crate 内直接调用。
+/// 内部消费入口（同步引擎用）：经 `get_with` 读取凭据，仅限 crate 内直接调用（无 WebView IPC 暴露）。
 ///
 /// `service` 可传空串，此时要求 `account` 本身是完整 `credential_ref`
 /// （`nb:<domain>:<account>`）——同步配置里存的正是该形态。
@@ -399,18 +448,6 @@ pub async fn secret_put(
     })
     .await
     .map_err(|e| format!("[secret_store] secret_put blocking task join error: {e}"))?
-}
-
-/// 读取凭据。**唯一的 secret 值出口**（传输层即时消费，禁止落盘缓存）。
-#[tauri::command]
-pub async fn secret_get(service: String, account: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("secret_get", || {
-            get_with(&default_backend(), &service, &account)
-        })
-    })
-    .await
-    .map_err(|e| format!("[secret_store] secret_get blocking task join error: {e}"))?
 }
 
 /// 删除凭据；返回是否确实删除了既有条目（`false` = 原本不存在）。
@@ -722,4 +759,57 @@ async fn secret_available_offloads_to_blocking_and_fails_closed_on_panic() {
 
     // 确认公开异步命令入口可经 spawn_blocking 正常完成且不阻塞当前 worker。
     let _ = secret_available().await;
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reserved_secret_domains_and_prefixes_are_rejected_across_put_get_delete() {
+        let backend = MemoryBackend::new();
+
+        for (service, account) in [
+            ("mcp-server", "bearer-token"),
+            ("mcp-server:", "bearer-token"),
+            ("applock", "passphrase"),
+            ("mcp-remote", "srv1"),
+            ("mcp", "github"),
+            ("mcp:", "github"),
+            ("  MCP-SERVER  ", "token"),
+            ("  MCP  ", "github"),
+            ("webdav", "mcp-server:bearer-token"),
+            ("webdav", "nb:mcp-server:bearer-token"),
+            ("webdav", "applock:passphrase"),
+            ("webdav", "nb:applock:passphrase"),
+            ("webdav", "mcp:github"),
+            ("webdav", "nb:mcp:github"),
+            ("github", "nb:mcp-remote:srv1"),
+            ("nb:mcp-remote", "srv1"),
+            ("niko-buddy:mcp-server", "bearer-token"),
+            ("niko-buddy:mcp", "github"),
+        ] {
+            let put_err = put_with(&backend, service, account, "secret-value")
+                .expect_err("reserved put must be rejected");
+            assert!(
+                put_err.contains("reserved for internal backend use")
+                    || put_err.contains("[secret_store] Access denied"),
+                "unexpected put error for ({service}, {account}): {put_err}"
+            );
+            assert!(
+                get_with(&backend, service, account).is_err(),
+                "reserved get must be rejected for ({service}, {account})"
+            );
+            assert!(
+                delete_with(&backend, service, account).is_err(),
+                "reserved delete must be rejected for ({service}, {account})"
+            );
+        }
+
+        // Normal domains like webdav and github keep functioning as before.
+        let ref_webdav = put_with(&backend, "webdav", "proj-1", "pass-123").expect("webdav put");
+        assert_eq!(ref_webdav, "nb:webdav:proj-1");
+        assert_eq!(get_with(&backend, "", &ref_webdav).unwrap(), "pass-123");
+        assert!(delete_with(&backend, "webdav", "proj-1").unwrap());
+    }
 }
