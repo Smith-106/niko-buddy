@@ -10,6 +10,9 @@
  *     @/lib/novel/director-followup.ts（非 dashboard-evidence.ts），签名
  *     (ledger: RunEventLedger) => readonly BlockingQueueItem[]，经 @/lib/novel
  *     barrel 导出；门阻塞横幅经 buildDashboardEvidenceSnapshot 派生；
+ *   - 闭环指标与重试差分：run-events 账本经 buildCorrectionLoopStats（repair-loop.ts）
+ *     与 diffLatestGateRetries（gate-retry-diff.ts）只读派生，空账本/无 fail 或无重试对
+ *     时不渲染冗余区块；
  *   - 账本装载：props.ledger 显式注入优先，否则经 loadRunEventLedgerStore(
  *     createFsRunEventLedgerStoreDeps(), projectPath) 只读加载。
  *
@@ -29,13 +32,17 @@ import { findReviewRewriteAnchors } from "@/lib/review-rewrite-plan"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 import {
   buildBlockingQueue,
+  buildCorrectionLoopStats,
   buildDashboardEvidenceSnapshot,
   createFsRunEventLedgerStoreDeps,
   createRunEventLedger,
+  diffLatestGateRetries,
   findChapterFileByNumber,
   loadRunEventLedgerStore,
   type BlockingQueueItem,
+  type CorrectionLoopStats,
   type EvidenceSnapshot,
+  type GateRetryDiff,
   type RunEventLedger,
   type RunEventLedgerStoreDeps,
 } from "@/lib/novel"
@@ -68,6 +75,31 @@ function gateLabel(gate: string): string {
   if (gate === "quality") return "质量"
   /* v8 ignore next -- 台账 followup-center-view.tsx L69：唯一调用点（L220）在 snapshot.blocked 守卫内，而 blocked 定义为 blockingGate !== null（dashboard-evidence.ts L226），blockingGate 由 GATE_PRIORITY_ORDER.find 产出、GateKey 恰为 consistency/anti_ai/quality 三个字面量（audit-taxonomy.ts L78），三个分支已全覆盖 */
   return gate
+}
+
+function deriveLedgerMetrics(ledger: RunEventLedger | null): {
+  readonly loopStats: CorrectionLoopStats | null
+  readonly retryDiffs: readonly GateRetryDiff[]
+} {
+  if (ledger === null) return { loopStats: null, retryDiffs: [] }
+  const loopStats = buildCorrectionLoopStats(ledger)
+  const retryDiffs = loopStats.gates
+    .map((stat) => diffLatestGateRetries(ledger, stat.gate))
+    .filter((diff): diff is GateRetryDiff => diff !== null)
+  return { loopStats, retryDiffs }
+}
+
+function formatRate(rate: number | null): string {
+  return rate === null ? "—" : `${Math.round(rate * 100)}%`
+}
+
+function formatSignedDelta(delta: number): string {
+  const rounded = Math.round(delta * 100) / 100
+  return rounded > 0 ? `+${rounded}` : `${rounded}`
+}
+
+function formatOptionalText(value: string | null): string {
+  return value ?? "—"
 }
 
 export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenterViewProps) {
@@ -121,6 +153,7 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
       ? null
       : buildDashboardEvidenceSnapshot(loaded)
   const queue: readonly BlockingQueueItem[] = loaded === null ? [] : buildBlockingQueue(loaded)
+  const { loopStats, retryDiffs } = deriveLedgerMetrics(loaded)
 
   const pendingItems = items.filter((item) => !item.resolved)
   const resolvedItems = items.filter((item) => item.resolved)
@@ -396,6 +429,73 @@ export function FollowupCenterView({ projectPath, ledger, deps }: FollowupCenter
                     {entry.evidenceCount > 0 ? (
                       <span className="ml-auto text-xs text-muted-foreground">证据 {entry.evidenceCount}</span>
                     ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {loopStats !== null && loopStats.totals.failRuns > 0 ? (
+            <div className="mb-3" data-testid="followup-loop-stats">
+              <h3 className="mb-1 text-xs font-semibold">
+                修正闭环统计（闭环率 {formatRate(loopStats.totals.closureRate)} · 误报率{" "}
+                {formatRate(loopStats.totals.fpRate)}）
+              </h3>
+              <p className="mb-2 text-xs text-muted-foreground" data-testid="followup-loop-totals">
+                失败 {loopStats.totals.failRuns} / 已闭环 {loopStats.totals.corrections} / 误报{" "}
+                {loopStats.totals.falsePositives} / 待闭环 {loopStats.totals.openFailRuns}
+              </p>
+              <ul className="grid gap-1.5 sm:grid-cols-3">
+                {loopStats.gates.map((stat) => (
+                  <li
+                    key={stat.gate}
+                    data-testid={`followup-loop-gate-${stat.gate}`}
+                    className="rounded-md border px-3 py-2 text-xs"
+                  >
+                    <div className="font-medium">{gateLabel(stat.gate)}门</div>
+                    <div className="text-muted-foreground">
+                      闭环率 {formatRate(stat.closureRate)} · 误报率 {formatRate(stat.fpRate)}
+                    </div>
+                    <div className="text-muted-foreground">
+                      失败 {stat.failRuns} / 修正 {stat.corrections} / 误报 {stat.falsePositives} / 待闭环{" "}
+                      {stat.openFailRuns}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ) : null}
+          {retryDiffs.length > 0 ? (
+            <div data-testid="followup-retry-diffs">
+              <h3 className="mb-1 text-xs font-semibold">最近门重试差分（{retryDiffs.length}）</h3>
+              <ul className="space-y-1.5">
+                {retryDiffs.map((diff) => (
+                  <li
+                    key={diff.gate}
+                    data-testid={`followup-retry-diff-${diff.gate}`}
+                    className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-xs"
+                  >
+                    <span className="font-medium">{gateLabel(diff.gate)}门</span>
+                    <span className="rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                      {diff.before.status} → {diff.after.status}
+                      {diff.verdictChanged ? "（裁定翻转）" : "（裁定未变）"}
+                    </span>
+                    {diff.scoreDelta !== null ? (
+                      <span className="tabular-nums">
+                        分数 {diff.before.score} → {diff.after.score}（{formatSignedDelta(diff.scoreDelta)}）
+                      </span>
+                    ) : null}
+                    <span className="tabular-nums text-muted-foreground">
+                      证据 {diff.before.evidenceCount} → {diff.after.evidenceCount}（
+                      {formatSignedDelta(diff.evidenceDelta)}）
+                    </span>
+                    <span className="text-muted-foreground">
+                      {diff.modelSwapped
+                        ? `换模型 ${formatOptionalText(diff.before.modelId)} → ${formatOptionalText(diff.after.modelId)}`
+                        : `模型 ${formatOptionalText(diff.after.modelId)}`}
+                    </span>
+                    <span className="ml-auto text-muted-foreground">
+                      replay {formatOptionalText(diff.before.replayId)} → {formatOptionalText(diff.after.replayId)}
+                    </span>
                   </li>
                 ))}
               </ul>

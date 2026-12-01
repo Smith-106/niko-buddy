@@ -9,6 +9,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils"
 import { WebSearchSection } from "./web-search-section"
+import { selectSearchSlice } from "@/stores/store-config-slices"
 import type { SearchApiConfig } from "@/stores/wiki-store"
 
 interface WikiStateLike {
@@ -21,8 +22,10 @@ const mocks = vi.hoisted(() => {
     searchApiConfig: { provider: "none", apiKey: "" },
     setSearchApiConfig: vi.fn((c: SearchApiConfig) => { state.searchApiConfig = c }),
   }
+  const useWikiStore = vi.fn((selector: (s: WikiStateLike) => unknown) => selector(state))
   return {
     state,
+    useWikiStore,
     saveSearchApiConfig: vi.fn(async () => {}),
     t: vi.fn((key: string) => key),
   }
@@ -32,7 +35,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   return {
     ...actual,
-      useWikiStore: (selector: (s: WikiStateLike) => unknown) => selector(mocks.state),
+      useWikiStore: mocks.useWikiStore,
     
   }
 })
@@ -364,5 +367,45 @@ describe("WebSearchSection", () => {
     expect(screen.getByText("settings.sections.webSearch.activeBadge")).toBeInTheDocument()
     const toggle = toggleFor("tavily")
     expect(toggle.getAttribute("aria-label")).toBe("settings.sections.webSearch.deactivate")
+  })
+
+  it("通过 selectSearchSlice 只读切片订阅 searchApiConfig，写回新对象且不修改原切片", async () => {
+    const initialSlice: SearchApiConfig = {
+      provider: "searxng",
+      apiKey: "",
+      searXngUrl: "https://search.example.com",
+      providerConfigs: {
+        searxng: { searXngUrl: "https://search.example.com", searXngCategories: ["news"] },
+      },
+    }
+    mocks.state.searchApiConfig = initialSlice
+
+    render(<WebSearchSection />)
+    expect(mocks.useWikiStore).toHaveBeenCalledWith(selectSearchSlice)
+    expect(screen.getByText("settings.sections.webSearch.activeBadge")).toBeInTheDocument()
+
+    fireEvent.click(expandFor("tavily"))
+    const apiInput = screen.getAllByPlaceholderText("Enter your Tavily API key (tavily.com)")[0] as HTMLInputElement
+    fireEvent.change(apiInput, { target: { value: "tk-slice" } })
+
+    await waitFor(() => {
+      expect(mocks.state.setSearchApiConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "searxng",
+          providerConfigs: expect.objectContaining({
+            tavily: expect.objectContaining({ apiKey: "tk-slice" }),
+          }),
+        }),
+      )
+      expect(mocks.saveSearchApiConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          provider: "searxng",
+          providerConfigs: expect.objectContaining({
+            tavily: expect.objectContaining({ apiKey: "tk-slice" }),
+          }),
+        }),
+      )
+    })
+    expect(initialSlice.providerConfigs?.tavily).toBeUndefined()
   })
 })

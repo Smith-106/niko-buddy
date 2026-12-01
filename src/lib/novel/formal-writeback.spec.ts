@@ -7,6 +7,7 @@ const fsMocks = vi.hoisted(() => {
   const files = new Map<string, Buffer>()
   return {
     files,
+    createDirectory: vi.fn(async (_path: string) => {}),
     deleteFile: vi.fn(async (path: string, expected?: string) => {
       const current = files.get(path)
       if (expected !== undefined && (current === undefined || current.toString("utf8") !== expected)) {
@@ -24,6 +25,9 @@ const fsMocks = vi.hoisted(() => {
       const bytes = files.get(path)
       if (!bytes) throw new Error(`ENOENT: ${path}`)
       return { base64: bytes.toString("base64"), mimeType: "text/markdown" }
+    }),
+    writeFile: vi.fn(async (path: string, content: string) => {
+      files.set(path, Buffer.from(content, "utf8"))
     }),
     writeFileAtomic: vi.fn(async (path: string, content: string) => {
       files.set(path, Buffer.from(content, "utf8"))
@@ -69,10 +73,12 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
     ...actual,
+    createDirectory: fsMocks.createDirectory,
     deleteFile: fsMocks.deleteFile,
     fileExists: fsMocks.fileExists,
     readFile: fsMocks.readFile,
     readFileAsBase64: fsMocks.readFileAsBase64,
+    writeFile: fsMocks.writeFile,
     writeFileAtomic: fsMocks.writeFileAtomic,
     writeFilesAtomic: fsMocks.writeFilesAtomic,
   }
@@ -105,6 +111,21 @@ import {
   readManagedChapterForWrite,
 } from "./formal-writeback"
 import { promote } from "./promotion-bridge"
+import * as chapterWorkspace from "./chapter-workspace"
+
+function chapterWriteAtomicCalls(): Array<[path: string, content: string]> {
+  return fsMocks.writeFileAtomic.mock.calls.filter(
+    ([path]) => !path.endsWith("/.novel/chapter-workspace.json"),
+  )
+}
+
+function expectSingleWorkspaceSnapshot(chapter: number, content: string): void {
+  const raw = fsMocks.files.get("E:/Novel/.novel/chapter-workspace.json")?.toString("utf8")
+  expect(raw).toBeDefined()
+  const store: { snapshots: Array<{ chapter: number; content: string }> } = JSON.parse(raw ?? "{}")
+  expect(store.snapshots).toHaveLength(1)
+  expect(store.snapshots[0]).toEqual(expect.objectContaining({ chapter, content }))
+}
 
 const chapterPath = "E:/Novel/wiki/chapters/chapter-003.md"
 const finalChapterContent = buildManagedChapterDocument(3, "第三章", "正文。")
@@ -139,9 +160,10 @@ describe("formal-writeback", () => {
       finalChapterContent,
       writeVerifiedChapter: expect.any(Function),
     })
-    expect(fsMocks.writeFileAtomic).toHaveBeenCalledExactlyOnceWith(chapterPath, finalChapterContent)
+    expect(chapterWriteAtomicCalls()).toEqual([[chapterPath, finalChapterContent]])
     expect(fsMocks.files.get(chapterPath)).toEqual(Buffer.from(finalChapterContent, "utf8"))
     expect(fsMocks.readFileAsBase64.mock.invocationCallOrder[0]).toBeLessThan(statusMocks.afterWrite.mock.invocationCallOrder[0])
+    expect(fsMocks.writeFile).not.toHaveBeenCalled()
     expect(fsMocks.deleteFile).not.toHaveBeenCalled()
   })
 
@@ -163,10 +185,12 @@ describe("formal-writeback", () => {
 
     await commitAcceptedDeepChapterDraft(input)
 
-    expect(fsMocks.writeFileAtomic).toHaveBeenCalledExactlyOnceWith(
-      chapterPath,
-      "---\ntype: chapter\nchapter_number: 3\nchapter_status: final\ntitle: '第3章'\n---\n正文。",
-    )
+    expect(chapterWriteAtomicCalls()).toEqual([
+      [
+        chapterPath,
+        "---\ntype: chapter\nchapter_number: 3\nchapter_status: final\ntitle: '第3章'\n---\n正文。",
+      ],
+    ])
     expect(statusMocks.afterWrite).toHaveBeenCalledOnce()
   })
 
@@ -178,7 +202,7 @@ describe("formal-writeback", () => {
     await expect(readManagedChapterForWrite(customPath)).resolves.toBe(originalContent)
     await commitAcceptedDeepChapterDraft({ ...input, chapterPath: customPath, expectedExistingContent: originalContent, overwriteExisting: true })
 
-    expect(fsMocks.writeFileAtomic).toHaveBeenCalledExactlyOnceWith(customPath, preserved)
+    expect(chapterWriteAtomicCalls()).toEqual([[customPath, preserved]])
     expect(fsMocks.files.get(customPath)).toEqual(Buffer.from(preserved, "utf8"))
     expect(promote).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
       contentDigestPrefix: createHash("sha256").update(preserved, "utf8").digest("hex").slice(0, 16),
@@ -342,7 +366,7 @@ describe("formal-writeback", () => {
     })
 
     const expected = `\uFEFF---\r\ntype: chapter\r\nchapter_number: 3\r\n${afterLine}\r\n---\r\n正文。`
-    expect(fsMocks.writeFileAtomic).toHaveBeenCalledExactlyOnceWith(chapterPath, expected)
+    expect(chapterWriteAtomicCalls()).toEqual([[chapterPath, expected]])
     expect(fsMocks.files.get(chapterPath)?.toString("utf8")).toBe(expected)
   })
 
@@ -357,7 +381,7 @@ describe("formal-writeback", () => {
     })
 
     const expected = "\uFEFF---\r\ntype: chapter\r\nchapter_number: 3\r\ntitle: '第三章'\r\nchapter_status: final\r\n---\r\n正文。"
-    expect(fsMocks.writeFileAtomic).toHaveBeenCalledExactlyOnceWith(chapterPath, expected)
+    expect(chapterWriteAtomicCalls()).toEqual([[chapterPath, expected]])
     expect(fsMocks.files.get(chapterPath)?.toString("utf8")).toBe(expected)
   })
 
@@ -412,6 +436,49 @@ describe("formal-writeback", () => {
         revision: 2,
       }),
     )
+  })
+
+  it("backs up existing chapter into .niko-buddy/chapter-backups before overwrite and persists workspace snapshot", async () => {
+    fsMocks.files.set(chapterPath, originalBytes)
+    const preserved = originalContent.slice(0, originalContent.indexOf("旧正文。")) + "正文。"
+
+    await commitAcceptedDeepChapterDraft({
+      ...input,
+      expectedExistingContent: originalContent,
+      overwriteExisting: true,
+    })
+
+    expect(fsMocks.createDirectory).toHaveBeenCalledWith("E:/Novel/.niko-buddy/chapter-backups")
+    expect(fsMocks.writeFile).toHaveBeenCalledOnce()
+    const [backupPath, backupBody] = fsMocks.writeFile.mock.calls[0]
+    expect(backupPath).toMatch(/^E:\/Novel\/\.niko-buddy\/chapter-backups\/chapter-003-\d{8}-\d{6}-llm\.md$/)
+    expect(backupBody).toBe(originalContent)
+    expect(fsMocks.files.get(backupPath)?.toString("utf8")).toBe(originalContent)
+    expect(fsMocks.writeFile.mock.invocationCallOrder[0]).toBeLessThan(
+      fsMocks.writeFilesAtomic.mock.invocationCallOrder[0],
+    )
+    expectSingleWorkspaceSnapshot(3, preserved)
+  })
+
+  it("warns via logger.warn and still completes formal overwrite when backupChapterFile fails", async () => {
+    fsMocks.files.set(chapterPath, originalBytes)
+    fsMocks.writeFile.mockRejectedValueOnce(new Error("backup disk full"))
+    const preserved = originalContent.slice(0, originalContent.indexOf("旧正文。")) + "正文。"
+
+    await expect(
+      commitAcceptedDeepChapterDraft({
+        ...input,
+        expectedExistingContent: originalContent,
+        overwriteExisting: true,
+      }),
+    ).resolves.toBeUndefined()
+
+    expect(ledgerMocks.loggerWarn).toHaveBeenCalledWith(
+      "chapter-backup",
+      expect.stringContaining("backup disk full"),
+    )
+    expect(fsMocks.files.get(chapterPath)?.toString("utf8")).toBe(preserved)
+    expect(fsMocks.deleteFile).not.toHaveBeenCalled()
   })
 })
 
@@ -493,9 +560,11 @@ describe("finalizeAcceptedChapter", () => {
         chapterNumber: 4,
       }),
     )
+    expect(fsMocks.createDirectory).toHaveBeenCalledWith("E:/Novel/.novel")
+    expectSingleWorkspaceSnapshot(4, "第四章正文，他必须在天亮前回来。")
   })
 
-  it("各派生步骤失败均 non-fatal 隔离：状态同步或账本失败不阻断后续 promote 且不抛错", async () => {
+  it("各派生步骤失败均 non-fatal 隔离：状态同步或账本失败不阻断后续 promote 与快照落盘且不抛错", async () => {
     statusMocks.markExternalDraftAcceptedInStatus.mockRejectedValueOnce(new Error("status locked"))
     ledgerMocks.updateEmotionLedgerFromChapter.mockRejectedValueOnce(new Error("ledger io err"))
     vi.mocked(promote).mockRejectedValueOnce(new Error("promote io err"))
@@ -522,5 +591,45 @@ describe("finalizeAcceptedChapter", () => {
       "promotion-bridge",
       expect.stringContaining("promote io err"),
     )
+    expectSingleWorkspaceSnapshot(5, "第五章正文。")
+  })
+
+  it("appendChapterWorkspaceSnapshot 内部写盘失败时静默降级不抛错", async () => {
+    fsMocks.createDirectory.mockRejectedValueOnce(new Error("workspace mkdir failed"))
+
+    await expect(
+      finalizeAcceptedChapter({
+        projectPath: "E:/Novel",
+        chapterNumber: 6,
+        formalChapterPath: "E:/Novel/wiki/chapters/chapter-006.md",
+        finalChapterContent: "第六章正文。",
+      }),
+    ).resolves.toBeUndefined()
+
+    expect(fsMocks.files.has("E:/Novel/.novel/chapter-workspace.json")).toBe(false)
+  })
+
+  it("appendChapterWorkspaceSnapshot 抛错时 non-fatal warn 隔离，不向上抛错", async () => {
+    const snapshotSpy = vi
+      .spyOn(chapterWorkspace, "appendChapterWorkspaceSnapshot")
+      .mockRejectedValueOnce(new Error("workspace io err"))
+    try {
+      await expect(
+        finalizeAcceptedChapter({
+          projectPath: "E:/Novel",
+          chapterNumber: 6,
+          formalChapterPath: "E:/Novel/wiki/chapters/chapter-006.md",
+          finalChapterContent: "第六章正文。",
+        }),
+      ).resolves.toBeUndefined()
+
+      expect(snapshotSpy).toHaveBeenCalledWith("E:/Novel", 6, "第六章正文。")
+      expect(ledgerMocks.loggerWarn).toHaveBeenCalledWith(
+        "chapter-workspace",
+        expect.stringContaining("workspace io err"),
+      )
+    } finally {
+      snapshotSpy.mockRestore()
+    }
   })
 })

@@ -6,7 +6,19 @@ import { CoverGenerateCard } from "./cover-generate-card"
 import { Input } from "@/components/ui/input"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import defaultTemplatesJson from "../../../config/cover-platform-templates.json"
-import { buildCoverBrief, validateCoverBrief, coverBriefToPrompt, type CoverImagePort } from "@/lib/novel"
+import {
+  VISUAL_APPLIES_TO,
+  assertVisualAppliesTo,
+  buildCoverBrief,
+  buildVisualLineage,
+  computePromptTemplateHash,
+  coverBriefToPrompt,
+  validateCoverBrief,
+  visualLineageEvidenceRefs,
+  type CoverImagePort,
+  type PromptArtifact,
+  type RunEventLedgerStoreDeps,
+} from "@/lib/novel"
 
 /**
  * CoverPromptWorkbench — 封面 Prompt 工作台（F-012，净新独立视图）。
@@ -81,13 +93,27 @@ export function buildCoverPrompt(template: CoverPlatformTemplate, input: CoverPr
   )
 }
 
+export interface CoverPromptWorkbenchProps {
+  templates?: CoverPlatformTemplate[]
+  imagePort?: CoverImagePort
+  /** 视觉提示词工件（appliesTo 必须为 module:visual；缺省由当前平台模板构造）。 */
+  promptArtifact?: PromptArtifact
+  /** 来源条目血缘（透传给 CoverGenerateCard；缺省由平台模板 + 关键词派生）。 */
+  sourceEntryIds?: readonly string[]
+  /** 运行事件账本 deps（透传给 CoverGenerateCard；默认 Tauri fs）。 */
+  ledgerDeps?: RunEventLedgerStoreDeps
+  /** 时间戳注入（透传给 CoverGenerateCard）。 */
+  now?: () => Date
+}
+
 export function CoverPromptWorkbench({
   templates,
   imagePort,
-}: {
-  templates?: CoverPlatformTemplate[]
-  imagePort?: CoverImagePort
-}) {
+  promptArtifact,
+  sourceEntryIds,
+  ledgerDeps,
+  now,
+}: CoverPromptWorkbenchProps) {
   const { t } = useTranslation()
   const platforms = templates ?? DEFAULT_TEMPLATES
   const [selectedPlatform, setSelectedPlatform] = useState<string | null>(platforms[0]?.platform ?? null)
@@ -123,6 +149,61 @@ export function CoverPromptWorkbench({
     const warning = validation.verdict === "valid" ? "" : `\n\n[契约提示] ${validation.errors.join("; ")}`
     return `${coverBriefToPrompt(brief, titleTrim || "未命名")}${warning}`
   }, [title, genre, keywords])
+
+  // 波3-A 视觉血缘接线：校验视觉面工件（appliesTo=module:visual）并构建只读预览血缘。
+  const visualArtifact = useMemo<PromptArtifact | null>(() => {
+    if (promptArtifact) {
+      assertVisualAppliesTo(promptArtifact)
+      return promptArtifact
+    }
+    if (!active) return null
+    const artifact: PromptArtifact = {
+      artifactId: `cover-template:${active.platform}`.slice(0, 128),
+      version: "v1",
+      template: active.promptTemplate,
+      vars: ["platform", "style", "width", "height", "title", "genre", "keywords"],
+      appliesTo: VISUAL_APPLIES_TO,
+      contentHash: computePromptTemplateHash(active.promptTemplate),
+      testRefs: [],
+    }
+    assertVisualAppliesTo(artifact)
+    return artifact
+  }, [promptArtifact, active])
+
+  const lineageSourceIds = useMemo(() => {
+    const explicit: string[] = []
+    for (const raw of sourceEntryIds ?? []) {
+      const trimmed = raw.trim().slice(0, 128)
+      if (trimmed.length > 0) explicit.push(trimmed)
+    }
+    if (explicit.length > 0) return explicit
+    const keywordEntries: string[] = []
+    for (const raw of keywords.split(/[，,、\s]+/)) {
+      const trimmed = raw.trim()
+      if (trimmed.length > 0) {
+        keywordEntries.push(`keyword:${trimmed}`.slice(0, 128))
+        if (keywordEntries.length >= 6) break
+      }
+    }
+    const baseEntry = active ? `cover-template:${active.platform}`.slice(0, 128) : "cover-workbench"
+    return [baseEntry, ...keywordEntries]
+  }, [sourceEntryIds, keywords, active])
+
+  const previewLineage = useMemo(() => {
+    if (!visualArtifact) return null
+    const assetId = `cover-preview:${title.trim() || visualArtifact.artifactId}`.slice(0, 128)
+    const [lineage] = buildVisualLineage({
+      lineages: [
+        {
+          assetId,
+          promptArtifactId: visualArtifact.artifactId.slice(0, 128),
+          promptArtifactVersion: visualArtifact.version.slice(0, 32),
+          sourceEntryIds: lineageSourceIds,
+        },
+      ],
+    })
+    return lineage
+  }, [visualArtifact, title, lineageSourceIds])
 
   // 空模板优雅降级：config 缺失/为空时给出可读提示，不崩溃。
   if (platforms.length === 0) {
@@ -221,6 +302,11 @@ export function CoverPromptWorkbench({
             <div className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-foreground/90"><WikiReader body={briefText} /></div>
           </div>
         )}
+        {previewLineage && (
+          <div className="mt-1.5 text-xs text-muted-foreground" data-cover-lineage="true">
+            {visualLineageEvidenceRefs(previewLineage).join(" · ")}
+          </div>
+        )}
         <p className="mt-1.5 text-xs text-muted-foreground">{t("novel.coverWorkbench.hint")}</p>
       </div>
 
@@ -230,6 +316,10 @@ export function CoverPromptWorkbench({
           port={imagePort}
           meta={{ title, genre, protagonistBrief: keywords, tone: genre, keyImagery: keywords.split(/[,，、]/).filter(Boolean).slice(0, 4) }}
           promptOverride={prompt || undefined}
+          promptArtifact={visualArtifact ?? undefined}
+          sourceEntryIds={lineageSourceIds}
+          ledgerDeps={ledgerDeps}
+          now={now}
         />
       ) : null}
     </div>

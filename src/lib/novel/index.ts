@@ -1759,3 +1759,12 @@ export type {
   SyncWorkstationDraftResult,
   WorkstationCanonicalTarget,
 } from "./character-workstation-store"
+
+// ── W4-13：会话上下文摘要显式命名导出（供 chat-panel 经 barrel 消费）──
+export {
+  buildSessionContextSummary,
+  selectContextHistoryMessages,
+  isSessionSummaryFresh,
+  normalizeSessionContextSummary,
+} from "./session-summary"
+export type { SessionContextSummary } from "./session-summary-types"

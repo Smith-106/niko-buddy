@@ -1,5 +1,6 @@
 /** deep-chapter-review.ts 行为与 W1-03 回归测试 */
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { WORLD_SAMPLE_ENTRY_SCHEMA, buildLibraryArtifact, type WorldSampleEntry } from "./asset-library"
 import type { ContextPack } from "./context-engine"
 import type { DeepChapterGenerationDeps } from "./deep-chapter-generation"
 import type { NovelReviewResult } from "./review-adapter"
@@ -18,11 +19,28 @@ const fsReadFileMock = vi.hoisted(() =>
   }),
 )
 
+const loadAssetLibraryArtifactOverride = vi.hoisted(() => ({
+  fn: null as null | typeof import("./asset-library-store").loadAssetLibraryArtifact,
+}))
+
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
     ...actual,
     readFile: fsReadFileMock,
+  }
+})
+
+vi.mock("./asset-library-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./asset-library-store")>()
+  return {
+    ...actual,
+    loadAssetLibraryArtifact: (
+      ...args: Parameters<typeof actual.loadAssetLibraryArtifact>
+    ) =>
+      loadAssetLibraryArtifactOverride.fn
+        ? loadAssetLibraryArtifactOverride.fn(...args)
+        : actual.loadAssetLibraryArtifact(...args),
   }
 })
 
@@ -40,10 +58,26 @@ vi.mock("./review-adapter", async (importOriginal) => {
 
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
 
+function makeWorldSample(input: Partial<WorldSampleEntry> & { entryId: string }): WorldSampleEntry {
+  return WORLD_SAMPLE_ENTRY_SCHEMA.parse({ sourceRef: "world-ref-1", ...input })
+}
+
+function makeWorldSampleArtifactJson(entries: WorldSampleEntry[]): string {
+  return JSON.stringify(
+    buildLibraryArtifact({
+      libraryId: "world_sample",
+      generatorVersion: "1.0.0",
+      generatedAt: "2026-12-01T00:00:00.000Z",
+      entries,
+    }),
+  )
+}
+
 describe("deep-chapter-review.ts", () => {
   beforeEach(() => {
     preflightMock.mockReset()
     preflightMock.mockResolvedValue([])
+    loadAssetLibraryArtifactOverride.fn = null
     fsReadFileMock.mockReset()
     fsReadFileMock.mockImplementation(async () => {
       const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
@@ -267,5 +301,294 @@ describe("deep-chapter-review.ts", () => {
     )
     expect("traceRunId" in (reviewChapter.mock.calls[0]?.[3] ?? {})).toBe(false)
     expect("traceRunId" in (runSixDimensionReview.mock.calls[0]?.[0] ?? {})).toBe(false)
+  })
+
+  it("W4-13-3: 有世界样本且命中硬/软约束时，通过 buildWorldConstraintPack + runRuleStack 合并进 priorMechanicalResults 与 reviewResults", async () => {
+    const continuityFinding: NovelReviewResult = {
+      severity: "warning",
+      type: "consistency_mechanical",
+      message: "连续性预检命中",
+      evidence: "doesNotKnow:秘宝口诀",
+      relatedMemory: "",
+      suggestion: "删除越界线索",
+    }
+    preflightMock.mockResolvedValueOnce([continuityFinding])
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "/mock/project/.novel/book-rules.json") {
+        return JSON.stringify({
+          version: "1.0",
+          prohibitions: ["现代热武器"],
+          allowedDeviations: [],
+        })
+      }
+      if (path === "/mock/project/.novel/asset-library/world_sample.json") {
+        return makeWorldSampleArtifactJson([
+          makeWorldSample({
+            entryId: "ws-w4-1",
+            transferableConstraints: ["forbid:钢铁", "require:灵气"],
+            softConstraints: ["forbid:霓虹灯"],
+          }),
+        ])
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const reviewChapter = vi.fn(async (_projectPath, _content, _chapterNumber, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return [
+        ...(options?.injectedContinuityResults ?? []),
+        ...(options?.injectedBookRulesResults ?? []),
+      ]
+    })
+    const runSixDimensionReview = vi.fn(async () => ({}))
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    const chapterBody = "他掏出钢铁战衣与现代热武器，走过霓虹灯闪烁的街道。"
+    const out = await runFullReviewWithSixDim(
+      chapterBody,
+      7,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第7章" } as unknown as ContextPack,
+      {},
+    )
+
+    const expectedBookRule = expect.objectContaining({
+      severity: "error",
+      type: "consistency_mechanical",
+      evidence: "prohibition_hit: 现代热武器",
+      relatedMemory: ".novel/book-rules.json",
+    })
+    const expectedHardForbid = expect.objectContaining({
+      severity: "error",
+      type: "consistency_mechanical",
+      evidence: "world-hard:ws-w4-1:0",
+      relatedMemory: ".novel/asset-library/world_sample.json",
+      message: expect.stringContaining("ws-w4-1"),
+      suggestion: "违反世界样本硬约束，请修改正文使其满足世界观设定约束",
+    })
+    const expectedHardRequire = expect.objectContaining({
+      severity: "error",
+      type: "consistency_mechanical",
+      evidence: "world-hard:ws-w4-1:1",
+      relatedMemory: ".novel/asset-library/world_sample.json",
+      message: expect.stringContaining("灵气"),
+    })
+    const expectedSoftForbid = expect.objectContaining({
+      severity: "warning",
+      type: "consistency_mechanical",
+      evidence: "world-soft:ws-w4-1:0",
+      relatedMemory: ".novel/asset-library/world_sample.json",
+      message: expect.stringContaining("霓虹灯"),
+      suggestion: "触发世界样本软约束提示，请核对世界观设定一致性",
+    })
+
+    expect(reviewChapter).toHaveBeenCalledWith(
+      "/mock/project",
+      chapterBody,
+      7,
+      expect.objectContaining({
+        injectedContinuityResults: [continuityFinding],
+        injectedBookRulesResults: [expectedBookRule],
+      }),
+    )
+    expect(runSixDimensionReview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        priorReviewResults: [
+          continuityFinding,
+          expectedBookRule,
+          expectedHardForbid,
+          expectedHardRequire,
+          expectedSoftForbid,
+        ],
+      }),
+    )
+    expect(out.reviewResults).toEqual([
+      expectedHardForbid,
+      expectedHardRequire,
+      expectedSoftForbid,
+      continuityFinding,
+      expectedBookRule,
+    ])
+  })
+
+  it("W4-13-3: 有世界样本但正文完全合规时，不产生世界约束违规 finding", async () => {
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "/mock/project/.novel/asset-library/world_sample.json") {
+        return makeWorldSampleArtifactJson([
+          makeWorldSample({
+            entryId: "ws-clean",
+            transferableConstraints: ["forbid:钢铁", "require:灵气"],
+            softConstraints: ["forbid:霓虹灯"],
+          }),
+        ])
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      options?.onSemanticReviewCompleted?.()
+      return []
+    })
+    const runSixDimensionReview = vi.fn(async () => ({}))
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    const out = await runFullReviewWithSixDim(
+      "山间灵气缭绕，少年御剑而行。",
+      8,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第8章" } as unknown as ContextPack,
+      {},
+    )
+
+    expect(runSixDimensionReview).toHaveBeenCalledWith(
+      expect.objectContaining({ priorReviewResults: [] }),
+    )
+    expect(out.reviewResults).toEqual([])
+  })
+
+  it("W4-13-3: 世界样本仅命中软约束时仅产出 warning，且在无 runSixDimensionReview 时仍进入 reviewResults", async () => {
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path === "/mock/project/.novel/asset-library/world_sample.json") {
+        return makeWorldSampleArtifactJson([
+          makeWorldSample({
+            entryId: "ws-soft-only",
+            transferableConstraints: ["require:古剑"],
+            softConstraints: ["forbid:细雨"],
+          }),
+        ])
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const reviewChapter = vi.fn(async () => null as unknown as NovelReviewResult[])
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    const out = await runFullReviewWithSixDim(
+      "细雨中，他拔出了腰间的古剑。",
+      9,
+      "/mock/project",
+      deps,
+      undefined,
+      { task: "审稿第9章" } as unknown as ContextPack,
+      {},
+    )
+
+    expect(out.reviewResults).toEqual([
+      expect.objectContaining({
+        severity: "warning",
+        type: "consistency_mechanical",
+        evidence: "world-soft:ws-soft-only:0",
+        relatedMemory: ".novel/asset-library/world_sample.json",
+      }),
+    ])
+  })
+
+  it("W4-13-3: 世界样本 JSON 损坏或守恒失配时静默降级为空数组不阻断审稿", async () => {
+    for (const payload of [
+      "{not-valid-json",
+      JSON.stringify({
+        ...JSON.parse(makeWorldSampleArtifactJson([makeWorldSample({ entryId: "ws-tampered", transferableConstraints: ["forbid:禁忌词"] })])),
+        contentHash: "deadbeef",
+      }),
+    ]) {
+      fsReadFileMock.mockImplementation(async (path: string) => {
+        if (path === "/mock/project/.novel/asset-library/world_sample.json") {
+          return payload
+        }
+        const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+        err.code = "ENOENT"
+        throw err
+      })
+
+      const reviewChapter = vi.fn(async () => [])
+      const runSixDimensionReview = vi.fn(async () => ({}))
+      const deps = {
+        buildContextPack: vi.fn(),
+        contextPackToPrompt: vi.fn(),
+        reviewChapter,
+        runSixDimensionReview,
+        streamChat: vi.fn(),
+      } as unknown as DeepChapterGenerationDeps
+
+      const out = await runFullReviewWithSixDim(
+        "正文包含禁忌词。",
+        10,
+        "/mock/project",
+        deps,
+        undefined,
+        { task: "审稿第10章" } as unknown as ContextPack,
+        {},
+      )
+
+      expect(runSixDimensionReview).toHaveBeenCalledWith(
+        expect.objectContaining({ priorReviewResults: [] }),
+      )
+      expect(out.reviewResults).toEqual([])
+    }
+  })
+
+  it("W4-13-3: loadAssetLibraryArtifact 抛错时记录 warn 诊断并降级为空数组继续审稿", async () => {
+    loadAssetLibraryArtifactOverride.fn = vi.fn(async () => {
+      throw new Error("asset store I/O error")
+    })
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const reviewChapter = vi.fn(async () => [])
+      const runSixDimensionReview = vi.fn(async () => ({}))
+      const deps = {
+        buildContextPack: vi.fn(),
+        contextPackToPrompt: vi.fn(),
+        reviewChapter,
+        runSixDimensionReview,
+        streamChat: vi.fn(),
+      } as unknown as DeepChapterGenerationDeps
+
+      const out = await runFullReviewWithSixDim(
+        "普通章节正文",
+        11,
+        "/mock/project",
+        deps,
+        undefined,
+        { task: "审稿第11章" } as unknown as ContextPack,
+        {},
+      )
+
+      expect(runSixDimensionReview).toHaveBeenCalledWith(
+        expect.objectContaining({ priorReviewResults: [] }),
+      )
+      expect(out.reviewResults).toEqual([])
+      const logged = warnSpy.mock.calls.map((c) => c.map(String).join(" ")).join("\n")
+      expect(logged).toContain("World constraint preflight degraded (non-blocking)")
+      expect(logged).toContain("asset store I/O error")
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })

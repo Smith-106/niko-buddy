@@ -182,7 +182,7 @@ describe("真实生成物", () => {
     const { MODULE_ATLAS } = await import("./module-atlas")
     expect(MODULE_ATLAS.modules.length).toBeGreaterThan(500)
     const rows = listUnwiredModules(MODULE_ATLAS)
-    expect(rows.length).toBeGreaterThan(0)
+    expect(rows).toEqual([])
     const totals = heatTotals(MODULE_ATLAS, aggregateHeat([]))
     expect(totals.modules).toBe(MODULE_ATLAS.modules.length)
     expect(totals.calledModules).toBe(0)

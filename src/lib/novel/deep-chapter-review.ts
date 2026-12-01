@@ -11,6 +11,10 @@ import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { formatStageThinking } from "./chapter-utils"
 import type { ContextPack } from "./context-engine"
 import { runBookRulesMechanicalPreflight } from "./book-rules"
+import type { WorldSampleEntry } from "./asset-library"
+import { loadAssetLibraryArtifact } from "./asset-library-store"
+import { combinePacks, runRuleStack, type RuleFinding } from "./rule-stack"
+import { buildWorldConstraintPack } from "./world-constraint-gate"
 import { runContinuityMechanicalPreflight, isReviewParseError, type NovelReviewResult } from "./review-adapter"
 import { dimensionResultsToReviewResults, type SixReviewDimensionKey, type DimensionReviewResult } from "./dimension-review-adapter"
 import { recordAntiAiShadowTelemetry } from "./anti-ai-shadow-telemetry"
@@ -25,6 +29,43 @@ export type SixDimOutcome =
 /** ISS-20260709-049: 穷尽分支断言 — 新增 kind 必须在此 switch 显式处理，否则编译期报错。 */
 export function assertNeverSixDimOutcome(value: never): never {
   throw new Error(`Unhandled SixDimOutcome kind: ${JSON.stringify(value)}`)
+}
+
+const WORLD_SAMPLE_MEMORY_PATH = ".novel/asset-library/world_sample.json"
+
+function worldRuleFindingToReviewResult(finding: RuleFinding): NovelReviewResult {
+  const isError = finding.severity === "error"
+  return {
+    severity: finding.severity,
+    type: "consistency_mechanical",
+    message: finding.message,
+    evidence: finding.ruleId,
+    relatedMemory: WORLD_SAMPLE_MEMORY_PATH,
+    suggestion: isError
+      ? "违反世界样本硬约束，请修改正文使其满足世界观设定约束"
+      : "触发世界样本软约束提示，请核对世界观设定一致性",
+  }
+}
+
+async function runWorldConstraintMechanicalPreflight(
+  projectPath: string,
+  chapterText: string,
+): Promise<NovelReviewResult[]> {
+  try {
+    const artifact = await loadAssetLibraryArtifact(projectPath, "world_sample")
+    const samples: readonly WorldSampleEntry[] = artifact
+      ? (artifact.entries as readonly WorldSampleEntry[])
+      : []
+    const pack = buildWorldConstraintPack({ text: chapterText, samples })
+    const stack = combinePacks([pack])
+    const stackResult = runRuleStack(stack, { isFinale: false })
+    return stackResult.allFindings.map(worldRuleFindingToReviewResult)
+  } catch (err) {
+    logger.warn("Deep Chapter", "World constraint preflight degraded (non-blocking)", {
+      error: toErrorMessage(err),
+    })
+    return []
+  }
 }
 
 export async function runFullReviewWithSixDim(
@@ -51,11 +92,16 @@ export async function runFullReviewWithSixDim(
   const runSixDim = deps.runSixDimensionReview
   const sixDimController = new AbortController()
   const sixDimSignal = combineAbortSignals(signal, sixDimController.signal)
-  const [preflightContinuity, preflightBookRules] = await Promise.all([
+  const [preflightContinuity, preflightBookRules, preflightWorldConstraints] = await Promise.all([
     runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: content }),
     runBookRulesMechanicalPreflight(projectPath, { chapterText: content }),
+    runWorldConstraintMechanicalPreflight(projectPath, content),
   ])
-  const priorMechanicalResults = [...preflightContinuity, ...preflightBookRules.reviewResults]
+  const priorMechanicalResults = [
+    ...preflightContinuity,
+    ...preflightBookRules.reviewResults,
+    ...preflightWorldConstraints,
+  ]
   const sixDimP: Promise<SixDimOutcome> = runSixDim
     ? runSixDim({
         projectPath,
@@ -148,7 +194,7 @@ export async function runFullReviewWithSixDim(
     throw err
   }
   // (c) coalesce — reviewChapter may return null/undefined.
-  reviewResults = reviewResults || []
+  reviewResults = [...preflightWorldConstraints, ...(reviewResults || [])]
   // (c)+(d) F-003 6-dim block: non-blocking. A 6-dim failure must not break
   // the main review flow.
   let dimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> = {}

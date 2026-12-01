@@ -7,6 +7,8 @@ import { chapterMarkdownHasBody, readManagedChapterHeader } from "./chapter-save
 import { acceptDeepChapterDraft, markExternalDraftAcceptedInStatus } from "./novel-session-status"
 import { updateEmotionLedgerFromChapter } from "./emotion-ledger"
 import { promote, resolveNextPromotionRevision, sha256Prefix } from "./promotion-bridge"
+import { backupChapterFile } from "./chapter-backup"
+import { appendChapterWorkspaceSnapshot } from "./chapter-workspace"
 
 export interface FinalizeAcceptedChapterInput {
   projectPath: string
@@ -27,7 +29,8 @@ export interface FinalizeAcceptedChapterInput {
  * 采纳后共享写回总闸（Chat 深章与外部 `.qm-drafts/` 采纳路径共用）：
  * 1. 可选同步外部草稿状态到 `.novel/status.json`（含 chase_debt 记账/计息）；
  * 2. 提取正文情绪基调并写回 emotion-ledger；
- * 3. 触发 formal-writeback 通道晋升凭证（PromotionRecord 落盘）。
+ * 3. 触发 formal-writeback 通道晋升凭证（PromotionRecord 落盘）；
+ * 4. 追加章节工作区原子快照到 `.novel/chapter-workspace.json`。
  *
  * 所有步骤均为 non-fatal try/catch（使用 `toErrorMessage` 记 warn）：
  * 正式正文落盘是唯一不可逆门（Draft-first 铁律），派生层失败绝不回滚正文、不向上抛错。
@@ -102,6 +105,18 @@ export async function finalizeAcceptedChapter(
     logger.warn(
       "promotion-bridge",
       `formal-writeback promote failed (non-fatal, chapter ${input.chapterNumber}): ${toErrorMessage(promotionError)}`,
+    )
+  }
+  try {
+    await appendChapterWorkspaceSnapshot(
+      input.projectPath,
+      input.chapterNumber,
+      input.finalChapterContent,
+    )
+  } catch (workspaceError) {
+    logger.warn(
+      "chapter-workspace",
+      `workspace snapshot failed (non-fatal, chapter ${input.chapterNumber}): ${toErrorMessage(workspaceError)}`,
     )
   }
 }
@@ -191,6 +206,23 @@ async function writeVerifiedChapter(
       if (await fileExists(path)) {
         throw new Error("Could not verify removal of the newly written chapter")
       }
+    }
+  }
+
+  if (original !== null) {
+    try {
+      await backupChapterFile({
+        projectPath: input.projectPath,
+        chapterPath: path,
+        chapterNumber: input.chapterNumber,
+        content: original,
+        source: "llm",
+      })
+    } catch (backupError) {
+      logger.warn(
+        "chapter-backup",
+        `backup before overwrite failed (non-fatal, chapter ${input.chapterNumber}): ${toErrorMessage(backupError)}`,
+      )
     }
   }
 

@@ -7,16 +7,65 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
+import {
+  VISUAL_APPLIES_TO,
+  computePromptTemplateHash,
+  loadRunEventLedgerStore,
+  type CoverImagePort,
+  type PromptArtifact,
+  type RunEventLedgerStoreDeps,
+} from "@/lib/novel"
 import type { CoverPlatformTemplate } from "./cover-prompt-workbench"
 
 const tMock = vi.hoisted(() => ({
   t: vi.fn((key: string) => key),
 }))
 
+const fsMock = vi.hoisted(() => ({
+  fileExists: vi.fn<(path: string) => Promise<boolean>>(async () => false),
+  createDirectory: vi.fn<(path: string) => Promise<void>>(async () => undefined),
+  writeFile: vi.fn<(path: string, contents: string) => Promise<void>>(async () => undefined),
+}))
+
+const historyMock = vi.hoisted(() => ({
+  saveGenerationHistoryEntry: vi.fn(async () => ({ id: "h1" })),
+}))
+
+const storeMock = vi.hoisted(() => ({
+  projectPath: "/p/book" as string | null,
+}))
+
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },
   useTranslation: () => ({ t: tMock.t }),
 }))
+
+vi.mock("@/stores/wiki-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
+  return {
+    ...actual,
+    useWikiStore: (selector: (s: { project: { path: string } | null }) => unknown) =>
+      selector({ project: storeMock.projectPath === null ? null : { path: storeMock.projectPath } }),
+  }
+})
+
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    fileExists: fsMock.fileExists,
+    createDirectory: fsMock.createDirectory,
+    writeFile: fsMock.writeFile,
+  }
+})
+
+vi.mock("@/lib/novel/generation-history", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/generation-history")>()
+  return {
+    ...actual,
+    saveGenerationHistoryEntry: historyMock.saveGenerationHistoryEntry,
+  }
+})
 
 import {
   CoverPromptWorkbench,
@@ -45,6 +94,11 @@ const clipboard = vi.hoisted(() => ({
 
 beforeEach(() => {
   vi.clearAllMocks()
+  storeMock.projectPath = "/p/book"
+  fsMock.fileExists.mockResolvedValue(false)
+  fsMock.createDirectory.mockResolvedValue(undefined)
+  fsMock.writeFile.mockResolvedValue(undefined)
+  historyMock.saveGenerationHistoryEntry.mockResolvedValue({ id: "h1" })
   clipboard.writeText.mockResolvedValue(undefined)
   Object.defineProperty(globalThis.navigator, "clipboard", {
     value: clipboard,
@@ -53,7 +107,10 @@ beforeEach(() => {
   })
 })
 
-afterEach(() => cleanup())
+afterEach(() => {
+  vi.restoreAllMocks()
+  cleanup()
+})
 
 describe("CoverPromptWorkbench", () => {
   it("renders platform buttons from the default externalized config", () => {
@@ -139,9 +196,139 @@ describe("CoverPromptWorkbench", () => {
     const { rerender } = render(<CoverPromptWorkbench templates={TEMPLATES} />)
     expect(screen.queryByTestId("cover-generate-card")).toBeNull()
 
-    const mockPort = { generate: vi.fn() } as never
+    const mockPort: CoverImagePort = { generate: vi.fn(async () => new Uint8Array([1])) }
     rerender(<CoverPromptWorkbench templates={TEMPLATES} imagePort={mockPort} />)
     expect(screen.getByTestId("cover-generate-card")).toBeTruthy()
+  })
+
+  it("renders visual lineage preview refs and updates with title, keywords (capped at 6), and platform", async () => {
+    render(<CoverPromptWorkbench templates={TEMPLATES} />)
+    const lineageEl = document.querySelector('[data-cover-lineage="true"]')
+    expect(lineageEl?.textContent).toContain("visual:cover-preview:cover-template:番茄")
+    expect(lineageEl?.textContent).toContain("prompt:cover-template:番茄@v1")
+    expect(lineageEl?.textContent).toContain("entry:cover-template:番茄")
+
+    fireEvent.input(document.querySelector('[data-cover-input="title"]') as HTMLElement, {
+      target: { value: "雾都" },
+    })
+    fireEvent.input(document.querySelector('[data-cover-input="keywords"]') as HTMLElement, {
+      target: { value: "雾, 巷, , 雨, 夜, 灯, 影, 霜" },
+    })
+    expect(lineageEl?.textContent).toContain("visual:cover-preview:雾都")
+    expect(lineageEl?.textContent).toContain("entry:keyword:雾")
+    expect(lineageEl?.textContent).toContain("entry:keyword:影")
+    expect(lineageEl?.textContent).not.toContain("entry:keyword:霜")
+
+    fireEvent.click(document.querySelector('[data-cover-platform="起点"]') as HTMLElement)
+    await waitFor(() => {
+      expect(document.querySelector('[data-cover-lineage="true"]')?.textContent).toContain("prompt:cover-template:起点@v1")
+    })
+    expect(document.querySelector('[data-cover-lineage="true"]')?.textContent).toContain("entry:cover-template:起点")
+  })
+
+  it("supports custom module:visual promptArtifact and explicit sourceEntryIds (filtering blanks, falling back when all blank)", () => {
+    const artifact: PromptArtifact = {
+      artifactId: "pa-workbench-v2",
+      version: "v2",
+      template: "模板 {{title}}",
+      vars: ["title"],
+      appliesTo: VISUAL_APPLIES_TO,
+      contentHash: computePromptTemplateHash("模板 {{title}}"),
+      testRefs: [],
+    }
+    const { rerender } = render(
+      <CoverPromptWorkbench
+        templates={TEMPLATES}
+        promptArtifact={artifact}
+        sourceEntryIds={["  ", "world-sample-7", "arch-hero"]}
+      />,
+    )
+    const lineageEl = document.querySelector('[data-cover-lineage="true"]')
+    expect(lineageEl?.textContent).toContain("prompt:pa-workbench-v2@v2")
+    expect(lineageEl?.textContent).toContain("entry:world-sample-7")
+    expect(lineageEl?.textContent).toContain("entry:arch-hero")
+
+    rerender(
+      <CoverPromptWorkbench
+        templates={TEMPLATES}
+        promptArtifact={artifact}
+        sourceEntryIds={["   "]}
+      />,
+    )
+    expect(document.querySelector('[data-cover-lineage="true"]')?.textContent).toContain("entry:cover-template:番茄")
+  })
+
+  it("fails loud via assertVisualAppliesTo when promptArtifact is not scoped to module:visual", () => {
+    vi.spyOn(console, "error").mockImplementation(() => {})
+    const wrongArtifact: PromptArtifact = {
+      artifactId: "prompt-gate-wrong",
+      version: "v1",
+      template: "x",
+      vars: [],
+      appliesTo: "gate:consistency",
+      contentHash: computePromptTemplateHash("x"),
+      testRefs: [],
+    }
+    expect(() => render(<CoverPromptWorkbench templates={TEMPLATES} promptArtifact={wrongArtifact} />)).toThrow(
+      /module:visual/,
+    )
+  })
+
+  it("handles active=null gracefully when templates update and drop selectedPlatform", () => {
+    const mockPort: CoverImagePort = { generate: vi.fn(async () => new Uint8Array([1])) }
+    const { rerender } = render(<CoverPromptWorkbench templates={TEMPLATES} imagePort={mockPort} />)
+    expect(document.querySelector('[data-cover-lineage="true"]')).toBeTruthy()
+
+    rerender(
+      <CoverPromptWorkbench
+        templates={[{ platform: "晋江", style: "", dimensions: { width: 540, height: 720 }, promptTemplate: "p" }]}
+        imagePort={mockPort}
+      />,
+    )
+    expect(document.querySelector('[data-cover-lineage="true"]')).toBeNull()
+    expect(document.querySelector('[data-cover-dimensions="true"]')).toBeNull()
+    expect(screen.getByTestId("cover-generate-card")).toBeTruthy()
+  })
+
+  it("propagates promptArtifact, sourceEntryIds, ledgerDeps, and now to CoverGenerateCard to record visual lineage events", async () => {
+    const files = new Map<string, string>()
+    const ledgerDeps: RunEventLedgerStoreDeps = {
+      readText: async (path) => files.get(path) ?? null,
+      appendText: async (path, text) => {
+        files.set(path, (files.get(path) ?? "") + text)
+      },
+    }
+    const imagePort: CoverImagePort = {
+      generate: vi.fn(async () => new Uint8Array([1, 2, 3])),
+    }
+
+    render(
+      <CoverPromptWorkbench
+        templates={TEMPLATES}
+        imagePort={imagePort}
+        sourceEntryIds={["arch-hero", "world-7"]}
+        ledgerDeps={ledgerDeps}
+        now={() => new Date("2026-12-01T00:00:00.000Z")}
+      />,
+    )
+    fireEvent.input(document.querySelector('[data-cover-input="title"]') as HTMLElement, {
+      target: { value: "星海" },
+    })
+    fireEvent.click(screen.getByText("novel.coverGen.generate"))
+
+    const lineageCardEl = await screen.findByTestId("cover-visual-lineage")
+    expect(lineageCardEl.textContent).toContain("visual:星海-cover.png")
+    expect(lineageCardEl.textContent).toContain("prompt:cover-template:番茄@v1")
+    expect(lineageCardEl.textContent).toContain("entry:arch-hero")
+    expect(lineageCardEl.textContent).toContain("entry:world-7")
+
+    const ledger = await loadRunEventLedgerStore(ledgerDeps, "/p/book")
+    expect(ledger.events).toHaveLength(1)
+    expect(ledger.events[0]).toMatchObject({
+      kind: "stage",
+      ts: "2026-12-01T00:00:00.000Z",
+      evidenceRefs: ["visual:星海-cover.png", "prompt:cover-template:番茄@v1", "entry:arch-hero", "entry:world-7"],
+    })
   })
 })
 

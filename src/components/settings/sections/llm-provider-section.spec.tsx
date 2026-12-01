@@ -18,6 +18,7 @@ import {
   setupDomGlobals,
 } from "@/test-helpers/component-test-utils"
 import { LlmProviderSection, ReasoningControls } from "./llm-provider-section"
+import { selectLlmSlice } from "@/stores/store-config-slices"
 import { HttpTimeoutControls } from "./llm-provider-widgets"
 import type { LlmPreset } from "@/lib/llm-config/llm-presets"
 import zhLocale from "@/i18n/zh.json"
@@ -92,8 +93,13 @@ const mocks = vi.hoisted(() => {
     }),
     save: vi.fn(async () => {}),
   }
+  const useWikiStore = Object.assign(
+    vi.fn((selector: (s: typeof state) => unknown) => selector(state)),
+    { getState: () => state },
+  )
   return {
     state,
+    useWikiStore,
     store,
     t: vi.fn((key: string, params?: Record<string, unknown>) => {
       const base = lookupZhOrPending(key)
@@ -150,10 +156,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
   return {
     ...actual,
-      useWikiStore: Object.assign(
-        (selector: (s: typeof mocks.state) => unknown) => selector(mocks.state),
-        { getState: () => mocks.state },
-      ),
+      useWikiStore: mocks.useWikiStore,
       DEFAULT_NOVEL_CONFIG: {},
       DEFAULT_RERANK_CONFIG: {},
     
@@ -381,6 +384,7 @@ beforeEach(() => {
   mocks.store.data = {}
   mocks.recordModelOptions.mockClear()
   mocks.toastError.mockClear()
+  mocks.useWikiStore.mockClear()
   mocks.getCursorProxyStatus.mockClear()
   mocks.stopCursorProxy.mockClear()
   mocks.getCursorProxyStatus.mockResolvedValue({
@@ -1406,5 +1410,48 @@ describe("LlmProviderSection Antigravity 合规迁移引导", () => {
     await waitFor(() => {
       expect(mocks.store.set).toHaveBeenCalledWith("providerConfigs", expect.anything())
     })
+  })
+
+  it("通过 selectLlmSlice 只读切片订阅 llmConfig 并透传至 resolveConfig（不修改原切片）", async () => {
+    const initialSlice = { ...mocks.state.llmConfig }
+    mocks.state.llmConfig = initialSlice
+    mocks.state.activePresetId = "openai-main"
+
+    render(<LlmProviderSection />)
+    expect(mocks.useWikiStore).toHaveBeenCalledWith(selectLlmSlice)
+
+    const card = cardByLabel("OpenAI")
+    expandCard(card)
+    fireEvent.change(within(card).getByPlaceholderText("输入 API Key"), { target: { value: "sk-slice" } })
+
+    expect(mocks.resolveConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ id: "openai-main" }),
+      expect.objectContaining({ apiKey: "sk-slice" }),
+      initialSlice,
+    )
+    expect(mocks.state.llmConfig).toBe(initialSlice)
+    expect(initialSlice.apiKey).toBe("")
+    await waitFor(() => {
+      expect(mocks.store.set).toHaveBeenCalledWith("llmConfig", expect.anything())
+    })
+  })
+
+  it("清理旧版 antigravity-cli 时经 selectLlmSlice 读取只读切片并通过 setLlmConfig 写入新对象", async () => {
+    const legacySlice = { ...mocks.state.llmConfig, provider: "antigravity-cli", apiKey: "old-k", model: "old-m" }
+    mocks.state.llmConfig = legacySlice
+    mocks.state.activePresetId = null
+
+    render(<LlmProviderSection />)
+    expect(mocks.useWikiStore).toHaveBeenCalledWith(selectLlmSlice)
+    expect(screen.getByTestId("antigravity-legacy-migration-banner")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("antigravity-migration-clear"))
+    await waitFor(() => {
+      expect(mocks.state.setLlmConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ provider: "openai", apiKey: "", model: "" }),
+      )
+    })
+    expect(legacySlice.provider).toBe("antigravity-cli")
+    expect(legacySlice.apiKey).toBe("old-k")
   })
 })

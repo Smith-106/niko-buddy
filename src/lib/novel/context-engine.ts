@@ -95,6 +95,12 @@ import { } from "./craft/technique-compiler"
 // B1 偏好重排（零风险 additive）：读 PreferenceStore + scorePreference 按分重排块顺序，仅改变行顺序不增删块；
 // 读失败/空偏好总分为 0 降级原序（默认行为不变）。novel 域内直引用合法。
 import type { } from "./craft/technique-compiler"
+import {
+  compactContextSections,
+  PROTECTED_COMPACT_FIELDS,
+  type BudgetExceededSinks,
+  type CompactBreakerState,
+} from "./context-compact"
 
 // M7-3: pack/section 纯类型簇下沉至 ./context-engine-types（逐字搬迁，零签名变更）。
 // 本模块 import type 回供内部使用，并 export type 重出保既有 import 面
@@ -1368,7 +1374,13 @@ export function buildRelatedChaptersContext(
 export function trimContextPack(
   pack: ContextPack,
   budgetChars: number,
-  options?: { excludeOutline?: string | boolean; budgetUnit?: "chars" | "tokens" },
+  options?: {
+    excludeOutline?: string | boolean
+    budgetUnit?: "chars" | "tokens"
+    breaker?: CompactBreakerState
+    canonRulesReserveChars?: number
+    budgetExceededSinks?: BudgetExceededSinks
+  },
 ): TrimResult {
   // §GAP-103(f): honor excludeOutline（与 contextPackToPrompt 同语义）。
   // 默认 falsy/缺省时 prompt 组装与旧实现逐位一致（字节级等价）。
@@ -1432,7 +1444,14 @@ export function trimContextPack(
     ["narrativeVisibility", "叙事可见性"],
     ["worldBlueprint", "世界骨架"],
   ]
-  for (const [key, label] of fields) {
+  // 严格过滤 PROTECTED_COMPACT_FIELDS（含 canonRules/hardInject/outline/mustAvoid 等），绝不参与截断或压缩丢弃
+  const compressibleFields = fields.filter(([key]) => !PROTECTED_COMPACT_FIELDS.has(key as string))
+  const pass1Targets: Array<{
+    key: string
+    isArray: boolean
+    entry: { kind: string; label: string; chars: number }
+  }> = []
+  for (const [key, label] of compressibleFields) {
     if (total <= budget) break
     const value = result[key]
     const anyResult = result as unknown as Record<string, unknown>
@@ -1441,13 +1460,80 @@ export function trimContextPack(
       // “截断”是空操作，但 total 已被扣减 ⇒ 预算账目与实际内容分离，pack 依旧超限。
       const dropped = [...(value as unknown[])].slice(1)
       total -= JSON.stringify(dropped).length
-      removed.push({ kind: "array-truncate", label, chars: dropped.length })
+      const entry = { kind: "array-truncate", label, chars: dropped.length }
+      removed.push(entry)
+      pass1Targets.push({ key: key as string, isArray: true, entry })
       anyResult[key as string] = [value[0]]
     } else if (typeof value === "string" && value.length > 0) {
       const cut = Math.max(0, value.length - 2_000)
       anyResult[key as string] = value.slice(0, 2_000)
       total -= cut
-      removed.push({ kind: "string-truncate", label, chars: cut })
+      const entry = { kind: "string-truncate", label, chars: cut }
+      removed.push(entry)
+      pass1Targets.push({ key: key as string, isArray: false, entry })
+    }
+  }
+  // 一轮字段截断后仍超正预算：接入 compactContextSections 执行四级压缩（L1 微压缩→L2 dropOrder→L3 摘要占位→L4 收口），
+  // 仅向其开放可压缩段 + 只读保护参考段（task/canonRules），绝不传入 outline/mustAvoid 以免 L4 触发截断，守卫 PROTECTED_COMPACT_FIELDS 零截断
+  if (total > budget && budget > 0) {
+    const compactInput: Record<string, string | undefined> = {}
+    if (typeof result.task === "string" && result.task.length > 0) {
+      compactInput.task = result.task
+    }
+    if (typeof result.canonRules === "string" && result.canonRules.length > 0) {
+      compactInput.canonRules = result.canonRules
+    }
+    const hasChapterSummaries =
+      Array.isArray(pack.recentSummaries) && pack.recentSummaries.some((s) => s.trim().length > 0)
+    const compactTargets: Array<{
+      key: string
+      beforeVal: string
+      asArray: boolean
+      entry: { kind: string; label: string; chars: number }
+    }> = []
+    for (const { key, isArray, entry } of pass1Targets) {
+      const value = (result as unknown as Record<string, unknown>)[key]
+      if (!isArray) {
+        const text = value as string
+        compactInput[key] = text
+        compactTargets.push({ key, beforeVal: text, asArray: false, entry })
+      } else if (key === "recentChapterContents" && hasChapterSummaries) {
+        const joined = (value as string[]).join("\n")
+        if (joined.length > 0) {
+          compactInput.recentChapterContents = joined
+          compactTargets.push({ key, beforeVal: joined, asArray: true, entry })
+        }
+      }
+    }
+    const tokenBudget = Math.max(1, Math.floor(budget / charsPerTokenOfPack(result)))
+    const compactResult = compactContextSections(compactInput, {
+      tokenBudget,
+      chapterSummaries: hasChapterSummaries ? pack.recentSummaries : undefined,
+      restore: {
+        task: result.task ?? "",
+        outline: excludeOutline ? undefined : result.outline,
+        characterStates: result.characterStates,
+        chapterGoal: result.chapterGoal,
+      },
+      breaker: options?.breaker,
+      canonRulesReserveChars: options?.canonRulesReserveChars,
+      budgetExceededSinks: options?.budgetExceededSinks,
+    })
+    if (!compactResult.skipped && compactResult.level !== "none") {
+      const anyResult = result as unknown as Record<string, unknown>
+      for (const { key, beforeVal, asArray, entry } of compactTargets) {
+        const nextVal = compactResult.sections[key]
+        if (nextVal === beforeVal) continue
+        const afterLen = nextVal === undefined ? 0 : nextVal.length
+        const delta = Math.max(0, beforeVal.length - afterLen)
+        if (nextVal === undefined) {
+          delete anyResult[key]
+        } else {
+          anyResult[key] = asArray ? [nextVal] : nextVal
+        }
+        total -= delta
+        entry.chars += delta
+      }
     }
   }
   const finalDump = JSON.stringify(result)

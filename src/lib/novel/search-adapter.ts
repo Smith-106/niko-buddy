@@ -3,7 +3,13 @@ import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { rerankCandidates } from "@/lib/rerank"
+import { chunkFingerprint } from "@/lib/chunk-fingerprint"
 import { type EmbeddingConfig, type LlmConfig, type RerankConfig } from "@/stores/wiki-store"
+import {
+  annotationBoost,
+  loadChunkAnnotations,
+  type ChunkAnnotationStore,
+} from "./chunk-annotation"
 import { loadSnapshot, listSnapshots } from "./chapter-ingest"
 import { rankByBm25, tokenizeForBm25 } from "./bm25-ranking"
 import { loadFtsIndex, searchFtsIndex } from "./fts-index"
@@ -138,6 +144,57 @@ type RankedNovelSearchResult = NovelSearchResult & {
 // M11-3: isAuthoritativeGenerationPath / isHistoricalProjectionSnippet 已迁至
 // ./search-strategy（上已 re-export，符号名/签名不变）。
 
+/** 64 号实施接线（chunk-annotation 消费）：净极性分对 RRF 融合分的微调权重（[-1, 1] → ±15%）。 */
+const ANNOTATION_BOOST_WEIGHT = 0.15
+
+/**
+ * 64 号实施接线（chunk-annotation 消费）：只读加载标注库并按内容指纹微调候选分。
+ * fail-open：空结果、空库、加载异常或无命中标注时均原序返回，保证默认路径字节等价。
+ */
+async function applyChunkAnnotationBoost(
+  projectPath: string,
+  items: NovelSearchResult[],
+): Promise<NovelSearchResult[]> {
+  if (items.length === 0) return items
+
+  let store: ChunkAnnotationStore
+  try {
+    store = await loadChunkAnnotations(projectPath)
+  } catch (err) {
+    logger.warn(
+      "Novel Search",
+      "[novelMixedSearch] Failed to load chunk annotations, continuing without boost",
+      { error: toErrorMessage(err) },
+    )
+    return items
+  }
+
+  if (store.annotations.length === 0) return items
+
+  let hasBoost = false
+  const scored = items.map((item, idx) => {
+    const fingerprintInput = item.snippet.trim() || item.path
+    const boost = annotationBoost(chunkFingerprint(fingerprintInput), store)
+    if (boost === 0) return { item, idx }
+    hasBoost = true
+    return {
+      item: {
+        ...item,
+        relevance:
+          Math.round(item.relevance * (1 + ANNOTATION_BOOST_WEIGHT * boost) * 1_000_000) /
+          1_000_000,
+      },
+      idx,
+    }
+  })
+
+  if (!hasBoost) return items
+
+  return scored
+    .sort((a, b) => b.item.relevance - a.item.relevance || a.idx - b.idx)
+    .map((entry) => entry.item)
+}
+
 export async function novelMixedSearch(params: NovelSearchParams): Promise<NovelSearchResult[]> {
   const pp = normalizePath(params.projectPath)
   const topK = params.topK ?? 5
@@ -245,10 +302,11 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
     tier2: Math.max(0, Math.min(20, filtered.length) - 3),
     tier3: Math.max(0, filtered.length - 20),
   })
+  const annotated = await applyChunkAnnotationBoost(pp, filtered)
   let truncated: NovelSearchResult[]
   const recipe = params.recipe ?? "default"
   if (recipe === "default" || !Object.prototype.hasOwnProperty.call(SEARCH_RECIPES, recipe)) {
-    truncated = filtered.slice(0, topK)
+    truncated = annotated.slice(0, topK)
   } else {
     let graph: unknown = params.graph
     let graphBuildFailed = false
@@ -276,10 +334,10 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
 
     if (graphBuildFailed) {
       // RV-002: on graph-build failure, degrade whole recipe to default slice
-      truncated = filtered.slice(0, topK)
+      truncated = annotated.slice(0, topK)
     } else {
       try {
-        truncated = applySearchRecipe(filtered, {
+        truncated = applySearchRecipe(annotated, {
           recipe,
           topK,
           anchors: params.anchors,
@@ -292,7 +350,7 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
           "[novelMixedSearch] Recipe execution failed, falling back to default slice",
           { error: toErrorMessage(err) },
         )
-        truncated = filtered.slice(0, topK)
+        truncated = annotated.slice(0, topK)
       }
     }
   }

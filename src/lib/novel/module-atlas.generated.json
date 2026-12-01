@@ -85,13 +85,13 @@
  ],
  "stats": {
   "modules": 1046,
-  "reachable": 1035,
-  "unwired": 11,
-  "orphan": 10,
-  "specOnly": 10,
+  "reachable": 1046,
+  "unwired": 0,
+  "orphan": 0,
+  "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 4868,
-  "loc": 326350
+  "edges": 4881,
+  "loc": 326958
  },
  "modules": [
   {
@@ -722,7 +722,7 @@
   {
    "p": "src/components/chat/chat-panel.tsx",
    "s": 16,
-   "l": 1329,
+   "l": 1403,
    "r": true,
    "o": false,
    "x": false,
@@ -3164,7 +3164,7 @@
   {
    "p": "src/components/novel/cover-generate-card.tsx",
    "s": 16,
-   "l": 76,
+   "l": 187,
    "r": true,
    "o": false,
    "x": false,
@@ -3185,7 +3185,7 @@
   {
    "p": "src/components/novel/cover-prompt-workbench.tsx",
    "s": 16,
-   "l": 238,
+   "l": 328,
    "r": true,
    "o": false,
    "x": false,
@@ -3580,7 +3580,7 @@
   {
    "p": "src/components/novel/followup-center-view.tsx",
    "s": 16,
-   "l": 409,
+   "l": 509,
    "r": true,
    "o": false,
    "x": false,
@@ -5548,7 +5548,7 @@
   {
    "p": "src/components/settings/sections/llm-provider-section.tsx",
    "s": 16,
-   "l": 314,
+   "l": 315,
    "r": true,
    "o": false,
    "x": false,
@@ -5563,6 +5563,7 @@
     964,
     1001,
     1014,
+    1041,
     1044
    ],
    "e": [
@@ -5918,7 +5919,7 @@
   {
    "p": "src/components/settings/sections/web-search-section.tsx",
    "s": 16,
-   "l": 337,
+   "l": 338,
    "r": true,
    "o": false,
    "x": false,
@@ -5929,6 +5930,7 @@
     964,
     1014,
     1017,
+    1041,
     1044
    ],
    "e": [
@@ -10096,9 +10098,9 @@
    "p": "src/lib/novel/chapter-backup.ts",
    "s": 18,
    "l": 77,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     5,
@@ -10666,9 +10668,9 @@
    "p": "src/lib/novel/chapter-workspace.ts",
    "s": 18,
    "l": 169,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     815
@@ -10927,9 +10929,9 @@
    "p": "src/lib/novel/chunk-annotation.ts",
    "s": 18,
    "l": 136,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     5,
@@ -11161,9 +11163,9 @@
    "p": "src/lib/novel/context-compact.ts",
    "s": 5,
    "l": 572,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     391,
@@ -11374,7 +11376,7 @@
   {
    "p": "src/lib/novel/context-engine.ts",
    "s": 5,
-   "l": 1465,
+   "l": 1551,
    "r": true,
    "o": false,
    "x": false,
@@ -11392,6 +11394,7 @@
     599,
     600,
     614,
+    621,
     622,
     623,
     624,
@@ -12193,7 +12196,7 @@
   {
    "p": "src/lib/novel/deep-chapter-review.ts",
    "s": 10,
-   "l": 231,
+   "l": 277,
    "r": true,
    "o": false,
    "x": false,
@@ -12201,12 +12204,16 @@
    "i": [
     446,
     497,
+    504,
+    505,
     542,
     587,
     632,
     674,
     690,
     836,
+    847,
+    946,
     1014,
     1044
    ]
@@ -12856,7 +12863,7 @@
   {
    "p": "src/lib/novel/formal-writeback.ts",
    "s": 18,
-   "l": 294,
+   "l": 326,
    "r": true,
    "o": false,
    "x": false,
@@ -12864,8 +12871,10 @@
    "i": [
     5,
     422,
+    559,
     577,
     581,
+    589,
     703,
     775,
     816,
@@ -12909,9 +12918,9 @@
    "p": "src/lib/novel/gate-retry-diff.ts",
    "s": 7,
    "l": 126,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     507,
@@ -13006,7 +13015,7 @@
   {
    "p": "src/lib/novel/index.ts",
    "s": 18,
-   "l": 1762,
+   "l": 1771,
    "r": true,
    "o": false,
    "x": false,
@@ -13224,6 +13233,8 @@
     850,
     852,
     854,
+    857,
+    858,
     859,
     860,
     861,
@@ -14726,9 +14737,9 @@
    "p": "src/lib/novel/repair-loop.ts",
    "s": 18,
    "l": 291,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     507,
@@ -15092,17 +15103,19 @@
   {
    "p": "src/lib/novel/search-adapter.ts",
    "s": 13,
-   "l": 920,
+   "l": 978,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     5,
+    387,
     431,
     515,
     552,
     576,
+    605,
     721,
     728,
     811,
@@ -15178,7 +15191,7 @@
    "p": "src/lib/novel/session-summary-types.ts",
    "s": 18,
    "l": 13,
-   "r": false,
+   "r": true,
    "o": false,
    "x": false,
    "b": false,
@@ -15188,9 +15201,9 @@
    "p": "src/lib/novel/session-summary.ts",
    "s": 18,
    "l": 131,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     857
@@ -16298,9 +16311,9 @@
    "p": "src/lib/novel/visual-lineage.ts",
    "s": 18,
    "l": 112,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     817,
@@ -16443,9 +16456,9 @@
    "p": "src/lib/novel/world-constraint-gate.ts",
    "s": 7,
    "l": 171,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     505,
@@ -17794,9 +17807,9 @@
    "p": "src/stores/store-config-slices.ts",
    "s": 17,
    "l": 95,
-   "r": false,
-   "o": true,
-   "x": true,
+   "r": true,
+   "o": false,
+   "x": false,
    "b": false,
    "i": [
     1044
