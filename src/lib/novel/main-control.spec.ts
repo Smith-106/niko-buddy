@@ -1946,15 +1946,154 @@ describe("W3-4 MainControl Opt-in 项目生命周期工具门控", () => {
 
     const outcome = await res.approveToolCall!("call_agy_subagent_1")
     expect(outcome.ok).toBe(true)
+    expect(outcome.continuationFinalText).toBeUndefined()
+    expect(runner.run).toHaveBeenCalledTimes(1)
     expect(runSubagentMock).toHaveBeenCalledWith(
       expect.objectContaining({
         task: "审校第 12 章连续性",
         role: "reviewer",
         workspacePath: "/proj",
         sandbox: true,
+        runId: expect.any(String),
       }),
+      { signal: undefined },
     )
     expect(outcome.step?.result).toContain("未发现设定冲突")
+  })
+
+  it("continueAfterApproval: true 时批准 delegate_antigravity_subagent 回流 AgentRunner 生成 continuationFinalText，且严守 maxPostApprovalContinuations 与 Draft-first", async () => {
+    const runSubagentMock = vi.fn(async () => ({
+      ok: true,
+      role: "reviewer",
+      sandbox: true,
+      workspacePath: "/proj",
+      binaryPath: "agy",
+      status: "SUCCESS",
+      conversationId: "conv-sub-cont",
+      response: "第 12 章第 3 段发现时间线倒错，建议调整出场顺序。",
+      error: null,
+      stderrSummary: null,
+      durationSeconds: 1.8,
+      numTurns: 1,
+      usage: null,
+      exitCode: 0,
+    }))
+
+    const capturedRuns: Array<{ config: AgentConfig; messages: AgentMessage[] }> = []
+    const runner = {
+      run: vi.fn(async (config: AgentConfig, reg: ToolRegistry, messages: AgentMessage[], callbacks: AgentRunCallbacks) => {
+        capturedRuns.push({ config, messages })
+        const callIndex = capturedRuns.length
+        if (callIndex === 1) {
+          const args = { task: "审校第 12 章连续性", role: "reviewer" }
+          callbacks.onToolCall({ id: "call_sub_cont_1", name: "delegate_antigravity_subagent", arguments: args })
+          callbacks.onToolEvent?.({
+            type: "approval_required",
+            callId: "call_sub_cont_1",
+            name: "delegate_antigravity_subagent",
+            params: args,
+            preview: "预览1",
+            result: "预览1",
+            timestamp: 1,
+          })
+          return {
+            toolCalls: [
+              {
+                id: "call_sub_cont_1",
+                name: "delegate_antigravity_subagent",
+                params: args,
+                result: "预览1",
+                preview: "预览1",
+                status: "approval_required" as const,
+                startedAt: 1,
+                finishedAt: 2,
+              },
+            ],
+            roundsUsed: 1,
+            finalText: "",
+          }
+        }
+        if (callIndex === 2) {
+          // 续推回合1：发起另一个待确认委派（绝不得被自动批准）并返回阶段汇报
+          expect(config.requiredToolsOnce).toBeUndefined()
+          expect(reg.get("write_chapter")?.permission).toBe("confirm")
+          const args2 = { task: "复核第 13 章衔接", role: "reviewer" }
+          callbacks.onToolCall({ id: "call_sub_cont_2", name: "delegate_antigravity_subagent", arguments: args2 })
+          callbacks.onToolEvent?.({
+            type: "approval_required",
+            callId: "call_sub_cont_2",
+            name: "delegate_antigravity_subagent",
+            params: args2,
+            preview: "预览2",
+            result: "预览2",
+            timestamp: 10,
+          })
+          return {
+            toolCalls: [
+              {
+                id: "call_sub_cont_2",
+                name: "delegate_antigravity_subagent",
+                params: args2,
+                result: "预览2",
+                preview: "预览2",
+                status: "approval_required" as const,
+                startedAt: 9,
+                finishedAt: 10,
+              },
+            ],
+            roundsUsed: 1,
+            finalText: "## 审校汇总\n已收到第 12 章问题清单；第 13 章复核待确认。",
+          }
+        }
+        return { toolCalls: [], roundsUsed: 1, finalText: "不应再次续推" }
+      }),
+    }
+
+    const res = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "让受控子智能体审校第 12 章并汇总",
+      llmConfig: LLM,
+      enableAntigravitySubagentTool: true,
+      continueAfterApproval: true,
+      maxPostApprovalContinuations: 1,
+      deps: {
+        runner: runner as never,
+        registry: new ToolRegistry(),
+        antigravitySubagentDeps: {
+          isDesktop: () => true,
+          runSubagent: runSubagentMock,
+        },
+      },
+    })
+
+    expect(res.steps[0]?.status).toBe("approval_required")
+    expect(runSubagentMock).not.toHaveBeenCalled()
+
+    const firstSignal = new AbortController().signal
+    const outcome1 = await res.approveToolCall!("call_sub_cont_1", firstSignal)
+    expect(outcome1.ok).toBe(true)
+    expect(outcome1.approved).toBe(true)
+    expect(outcome1.continuationFinalText).toContain("已收到第 12 章问题清单")
+    expect(outcome1.continuationRoundsUsed).toBe(1)
+    expect(outcome1.continuationSteps?.[0]?.callId).toBe("call_sub_cont_2")
+    expect(outcome1.continuationSteps?.[0]?.status).toBe("approval_required")
+    expect(runSubagentMock).toHaveBeenCalledTimes(1)
+    expect(runSubagentMock).toHaveBeenCalledWith(
+      expect.objectContaining({ runId: expect.any(String) }),
+      { signal: firstSignal },
+    )
+    expect(runner.run).toHaveBeenCalledTimes(2)
+    const continuationMsgs = capturedRuns[1]?.messages ?? []
+    expect(String(continuationMsgs[continuationMsgs.length - 1]?.content ?? "")).toContain("时间线倒错")
+
+    // 续推留下的第二个 confirm 步骤仍可由人工批准执行，但已达 maxPostApprovalContinuations=1 上限，不得触发第 2 次续推
+    const outcome2 = await res.approveToolCall!("call_sub_cont_2")
+    expect(outcome2.ok).toBe(true)
+    expect(outcome2.approved).toBe(true)
+    expect(outcome2.continuationFinalText).toBeUndefined()
+    expect(runSubagentMock).toHaveBeenCalledTimes(2)
+    expect(runner.run).toHaveBeenCalledTimes(2)
   })
 })
 

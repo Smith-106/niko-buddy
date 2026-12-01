@@ -13,7 +13,7 @@ import { buildAgentConfig } from "@/lib/agent/config"
 import { ToolRegistry } from "@/lib/agent/registry"
 import { resolveRequiredToolsOnce } from "@/lib/agent/required-tools-gate"
 import { AgentRunner } from "@/lib/agent/runner"
-import type { AgentActivityEvent, AgentMessage, AgentRunCallbacks, AgentRunRecord } from "@/lib/agent/types"
+import type { AgentActivityEvent, AgentConfig, AgentMessage, AgentRunCallbacks, AgentRunRecord, ToolCall } from "@/lib/agent/types"
 import type { QualityToolDeps } from "@/lib/agent/tools/score-chapter"
 import type { RunChapterWorkflowFallbackContext, RunDeepChapterGeneration } from "@/lib/agent/tools/run-chapter-workflow"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
@@ -23,6 +23,7 @@ import type { BuildContextOptions } from "./context-engine-types"
 import type { StageJournalRuntime } from "./stage-output-journal"
 import { recordModuleHit } from "./module-heat"
 import {
+  DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS,
   createMainControlConfirmController,
   type MainControlConfirmOutcome,
 } from "./main-control-confirm"
@@ -353,6 +354,13 @@ export interface RunMainControlOptions {
   enableProjectLifecycleTools?: boolean
   /** 显式开启确认式受控未修改 agy 子智能体委派工具（delegate_antigravity_subagent），默认 false。 */
   enableAntigravitySubagentTool?: boolean
+  /**
+   * 批准白名单分析工具（如 `delegate_antigravity_subagent`）后，是否回流 `AgentRunner`
+   * 续推合成终稿（默认 false；严守 Draft-first 且不自动批准后续 confirm 工具）。
+   */
+  continueAfterApproval?: boolean
+  /** 批准后自动续推最大次数（默认 2）。 */
+  maxPostApprovalContinuations?: number
   /** W2-3：运行时激活写作技能提示词回调；缺省且传入 novelConfig 时自动从技能解析器解析。 */
   getSelectedSkillsPrompt?: () => string | undefined
   deps?: MainControlDeps
@@ -403,6 +411,184 @@ export function resolveWikiPath(
   return exists(candidate).then((ok) => (ok ? candidate : root))
 }
 
+function mapRunnerToolCallStatus(
+  status: AgentRunRecord["toolCalls"][number]["status"],
+): MainControlStep["status"] {
+  if (
+    status === "error" ||
+    status === "approval_required" ||
+    status === "cancelled" ||
+    status === "running"
+  ) {
+    return status
+  }
+  return "done"
+}
+
+function finalizeMainControlSteps(
+  record: AgentRunRecord | undefined,
+  fallbackSteps: readonly MainControlStep[],
+  running: ReadonlyMap<string, MainControlStep>,
+  now: () => number,
+  signal?: AbortSignal,
+): MainControlStep[] {
+  if (record?.toolCalls?.length) {
+    return record.toolCalls.map((call) => {
+      const prev = running.get(call.id)
+      const baseStatus = mapRunnerToolCallStatus(call.status)
+      const status: MainControlStep["status"] =
+        signal?.aborted && (baseStatus === "running" || baseStatus === "approval_required")
+          ? "cancelled"
+          : baseStatus
+      const preview = call.preview ?? prev?.preview
+      return {
+        callId: call.id,
+        name: call.name,
+        params: call.params ?? {},
+        status,
+        result: call.result,
+        ...(prev?.error ? { error: prev.error } : {}),
+        ...(preview !== undefined ? { preview } : {}),
+        at: prev?.at ?? call.startedAt ?? now(),
+        finishedAt: prev?.finishedAt ?? call.finishedAt,
+      }
+    })
+  }
+  return fallbackSteps.map((step) => ({
+    ...step,
+    status:
+      signal?.aborted && (step.status === "running" || step.status === "approval_required")
+        ? "cancelled"
+        : step.status,
+  }))
+}
+
+function createMainControlRunCollector(options: {
+  now: () => number
+  onStep?: (step: MainControlStep) => void
+  onApprovalRequired?: (call: ToolCall) => void
+}) {
+  const steps: MainControlStep[] = []
+  const running = new Map<string, MainControlStep>()
+  const activities: AgentActivityEvent[] = []
+  let finalText = ""
+  let runError: string | undefined
+  let fatal: Error | undefined
+
+  const emit = (step: MainControlStep) => {
+    options.onStep?.({ ...step })
+  }
+
+  const callbacks: AgentRunCallbacks = {
+    onText: (chunk) => {
+      finalText += chunk
+    },
+    onToolCall: (call) => {
+      const step: MainControlStep = {
+        callId: call.id,
+        name: call.name,
+        params: call.arguments ?? {},
+        status: "running",
+        at: options.now(),
+      }
+      running.set(call.id, step)
+      steps.push(step)
+      emit(step)
+    },
+    onToolResult: (callId, result) => {
+      const step = running.get(callId)
+      if (!step) return
+      step.status = "done"
+      step.result = result
+      step.finishedAt = options.now()
+      emit(step)
+    },
+    onToolError: (callId, error) => {
+      const step = running.get(callId)
+      if (!step) return
+      step.status = "error"
+      step.error = error
+      step.finishedAt = options.now()
+      emit(step)
+    },
+    onToolEvent: (event) => {
+      if (event.type === "approval_required") {
+        const existing = running.get(event.callId)
+        const step: MainControlStep = existing ?? {
+          callId: event.callId,
+          name: event.name,
+          params: event.params ?? {},
+          status: "approval_required",
+          at: event.timestamp ?? options.now(),
+        }
+        step.status = "approval_required"
+        step.preview = event.preview ?? event.result
+        step.result = event.result
+        step.finishedAt = event.timestamp ?? options.now()
+        if (!existing) {
+          running.set(event.callId, step)
+          steps.push(step)
+        }
+        options.onApprovalRequired?.({
+          id: event.callId,
+          name: event.name,
+          arguments: event.params ?? {},
+        })
+        emit(step)
+        return
+      }
+      if (event.type === "cancelled") {
+        const existing = running.get(event.callId)
+        const step: MainControlStep = existing ?? {
+          callId: event.callId,
+          name: event.name,
+          params: event.params ?? {},
+          status: "cancelled",
+          at: event.timestamp ?? options.now(),
+        }
+        step.status = "cancelled"
+        if (event.result) step.error = event.result
+        step.finishedAt = event.timestamp ?? options.now()
+        if (!existing) {
+          running.set(event.callId, step)
+          steps.push(step)
+        }
+        emit(step)
+      }
+    },
+    // D5=A：阶段事件只收集，不转成 step（toolCalls 语义与热力图统计不得被污染）。
+    onActivityEvent: (event) => {
+      activities.push(event)
+    },
+    onDone: () => {},
+    onError: (error) => {
+      runError = error.message
+      fatal = error
+    },
+  }
+
+  return {
+    steps,
+    activities,
+    callbacks,
+    markError(err: unknown) {
+      if (!fatal) runError = toErrorMessage(err)
+    },
+    finalize(record: AgentRunRecord | undefined, signal?: AbortSignal) {
+      const finalizedSteps = finalizeMainControlSteps(record, steps, running, options.now, signal)
+      const errorMessage = signal?.aborted && !runError ? "操作已取消" : runError
+      const text = (record?.finalText || finalText).trim()
+      return {
+        steps: finalizedSteps,
+        activities,
+        finalText: text,
+        error: errorMessage,
+        roundsUsed: record?.roundsUsed ?? 0,
+      }
+    },
+  }
+}
+
 export async function runMainControlAgent(options: RunMainControlOptions): Promise<MainControlResult> {
   const goal = options.goal.trim()
   if (!goal) {
@@ -445,119 +631,96 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   const getSkillConfig = options.getSkillConfig ?? (() => preloadedSkillConfig)
   const getUserSkills = options.getUserSkills ?? (() => preloadedUserSkills)
   const getSelectedSkillsPrompt = options.getSelectedSkillsPrompt ?? (() => preloadedSelectedSkillsPrompt)
-  const steps: MainControlStep[] = []
-  const running = new Map<string, MainControlStep>()
-  const activities: AgentActivityEvent[] = []
-
-  const emit = (step: MainControlStep) => {
-    options.onStep?.({ ...step })
-  }
-
-  let finalText = ""
-  let runError: string | undefined
-  let fatal: Error | undefined
-
   const registry = options.deps?.registry ?? new ToolRegistry()
   const runner = options.deps?.runner ?? new AgentRunner()
+  let runConfig: AgentConfig | undefined
+  let runMessages: AgentMessage[] = []
+  let initialCollector!: ReturnType<typeof createMainControlRunCollector>
+
   const confirmController = createMainControlConfirmController({
     registry,
-    steps,
+    steps: [],
     drafts: [],
     now,
     onStep: options.onStep,
     onActivityEvent: (event) => {
-      activities.push(event)
+      initialCollector.activities.push(event)
     },
     extractDrafts: parseDraftReceipts,
+    continueAfterApproval: options.continueAfterApproval ?? false,
+    maxPostApprovalContinuations:
+      options.maxPostApprovalContinuations ?? DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS,
+    onContinueAfterApproval: async (input) => {
+      if (!runConfig) {
+        return { ok: false, error: "主控续推上下文未就绪" }
+      }
+      const continuationConfig: AgentConfig = {
+        ...runConfig,
+        requiredToolsOnce: undefined,
+        forceRequiredToolsImmediately: undefined,
+      }
+      const priorToolSummaries = input.steps
+        .filter((s) => s.callId !== input.executedStep.callId && (s.status === "done" || s.status === "error"))
+        .slice(-8)
+        .map((s) => `- ${s.name} (${s.status}): ${(s.result ?? s.error ?? "").slice(0, 600)}`)
+        .join("\n")
+      const continuationMessages: AgentMessage[] = [
+        ...runMessages,
+        {
+          role: "user",
+          content: [
+            `用户已批准执行工具 \`${input.call.name}\`（callId: ${input.call.id}），以下是执行结果：`,
+            "",
+            input.executedStep.result ?? "(无输出)",
+            ...(priorToolSummaries ? ["", "此前已完成工具调用上下文：", priorToolSummaries] : []),
+            "",
+            "请基于上述批准执行结果向用户合成清晰的最终分析/答复；如需写入草稿或发起进一步确认操作，仍必须经 confirm 工具发起并遵守 Draft-first，严禁假设自动批准或直写正式章节/正式记忆。",
+          ].join("\n"),
+        },
+      ]
+      const contCollector = createMainControlRunCollector({
+        now,
+        onStep: options.onStep,
+        onApprovalRequired: (pendingCall) => confirmController.registerPendingCall(pendingCall),
+      })
+      const effectiveSignal = input.signal ?? options.signal
+      let contRecord: AgentRunRecord | undefined
+      try {
+        contRecord = await runner.run(
+          continuationConfig,
+          registry,
+          continuationMessages,
+          contCollector.callbacks,
+          effectiveSignal,
+        )
+      } catch (err) {
+        contCollector.markError(err)
+      }
+      const contFinalized = contCollector.finalize(contRecord, effectiveSignal)
+      const contDrafts = parseDraftReceipts(
+        contFinalized.steps.filter((s) => s.status === "done").map((s) => s.result ?? ""),
+      )
+      const hasContPending = contFinalized.steps.some(
+        (s) => s.status === "approval_required" || s.status === "running",
+      )
+      return {
+        ok: !contFinalized.error && !effectiveSignal?.aborted && !hasContPending,
+        finalText: contFinalized.finalText,
+        steps: contFinalized.steps,
+        drafts: contDrafts,
+        roundsUsed: contFinalized.roundsUsed,
+        activities: contFinalized.activities,
+        ...(contFinalized.error ? { error: contFinalized.error } : {}),
+      }
+    },
   })
 
-  const callbacks: AgentRunCallbacks = {
-    onText: (chunk) => {
-      finalText += chunk
-    },
-    onToolCall: (call) => {
-      const step: MainControlStep = {
-        callId: call.id,
-        name: call.name,
-        params: call.arguments ?? {},
-        status: "running",
-        at: now(),
-      }
-      running.set(call.id, step)
-      steps.push(step)
-      emit(step)
-    },
-    onToolResult: (callId, result) => {
-      const step = running.get(callId)
-      if (!step) return
-      step.status = "done"
-      step.result = result
-      step.finishedAt = now()
-      emit(step)
-    },
-    onToolError: (callId, error) => {
-      const step = running.get(callId)
-      if (!step) return
-      step.status = "error"
-      step.error = error
-      step.finishedAt = now()
-      emit(step)
-    },
-    onToolEvent: (event) => {
-      if (event.type === "approval_required") {
-        const existing = running.get(event.callId)
-        const step: MainControlStep = existing ?? {
-          callId: event.callId,
-          name: event.name,
-          params: event.params ?? {},
-          status: "approval_required",
-          at: event.timestamp ?? now(),
-        }
-        step.status = "approval_required"
-        step.preview = event.preview ?? event.result
-        step.result = event.result
-        step.finishedAt = event.timestamp ?? now()
-        if (!existing) {
-          running.set(event.callId, step)
-          steps.push(step)
-        }
-        confirmController.registerPendingCall({
-          id: event.callId,
-          name: event.name,
-          arguments: event.params ?? {},
-        })
-        emit(step)
-        return
-      }
-      if (event.type === "cancelled") {
-        const existing = running.get(event.callId)
-        const step: MainControlStep = existing ?? {
-          callId: event.callId,
-          name: event.name,
-          params: event.params ?? {},
-          status: "cancelled",
-          at: event.timestamp ?? now(),
-        }
-        step.status = "cancelled"
-        if (event.result) step.error = event.result
-        step.finishedAt = event.timestamp ?? now()
-        if (!existing) {
-          running.set(event.callId, step)
-          steps.push(step)
-        }
-        emit(step)
-      }
-    },
-    // D5=A：阶段事件只收集，不转成 step（toolCalls 语义与热力图统计不得被污染）。
-    onActivityEvent: (event) => {
-      activities.push(event)
-    },
-    onDone: () => {},
-    onError: (error) => {
-      runError = error.message
-      fatal = error
-    },
-  }
+  initialCollector = createMainControlRunCollector({
+    now,
+    onStep: options.onStep,
+    onApprovalRequired: (call) => confirmController.registerPendingCall(call),
+  })
+  const callbacks = initialCollector.callbacks
   const deepTools = options.runDeepChapterGeneration ? [...MAIN_CONTROL_DEEP_TOOLS] : []
   const qualityTools = options.quality ? [...MAIN_CONTROL_QUALITY_TOOLS] : []
   const stage2WriteTools = options.enableStage2WriteTools ? [...MAIN_CONTROL_MCP_WRITE_TOOL_NAMES] : []
@@ -744,58 +907,19 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     },
   ]
 
+  runConfig = config
+  runMessages = messages
+
   let record: AgentRunRecord | undefined
   try {
     record = await runner.run(config, registry, messages, callbacks, options.signal)
   } catch (err) {
-    if (!fatal) runError = toErrorMessage(err)
+    initialCollector.markError(err)
   }
 
-  const mapCallStatus = (status: AgentRunRecord["toolCalls"][number]["status"]): MainControlStep["status"] => {
-    if (
-      status === "error" ||
-      status === "approval_required" ||
-      status === "cancelled" ||
-      status === "running"
-    ) {
-      return status
-    }
-    return "done"
-  }
-
-  const steps2: MainControlStep[] = record?.toolCalls?.length
-    ? record.toolCalls.map((call) => {
-        const prev = running.get(call.id)
-        const baseStatus = mapCallStatus(call.status)
-        const status: MainControlStep["status"] =
-          options.signal?.aborted && (baseStatus === "running" || baseStatus === "approval_required")
-            ? "cancelled"
-            : baseStatus
-        const preview = call.preview ?? prev?.preview
-        return {
-          callId: call.id,
-          name: call.name,
-          params: call.params ?? {},
-          status,
-          result: call.result,
-          ...(prev?.error ? { error: prev.error } : {}),
-          ...(preview !== undefined ? { preview } : {}),
-          at: prev?.at ?? call.startedAt ?? now(),
-          finishedAt: prev?.finishedAt ?? call.finishedAt,
-        }
-      })
-    : steps.map((step) => ({
-        ...step,
-        status:
-          options.signal?.aborted && (step.status === "running" || step.status === "approval_required")
-            ? "cancelled"
-            : step.status,
-      }))
-
-  if (options.signal?.aborted && !runError) {
-    runError = "操作已取消"
-  }
-
+  const finalized = initialCollector.finalize(record, options.signal)
+  const steps2 = finalized.steps
+  const runError = finalized.error
   const drafts = parseDraftReceipts(
     steps2.filter((s) => s.status === "done").map((s) => s.result ?? ""),
   )
@@ -804,7 +928,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   const hasPendingControlSteps = steps2.some(
     (step) => step.status === "approval_required" || step.status === "running",
   )
-  const final = (record?.finalText || finalText).trim()
+  const final = finalized.finalText
   const ok =
     !runError
     && !options.signal?.aborted
@@ -823,10 +947,10 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     finalText: final,
     steps: steps2,
     drafts,
-    roundsUsed: record?.roundsUsed ?? 0,
+    roundsUsed: finalized.roundsUsed,
     error: runError,
     approveToolCall: confirmController.approveToolCall,
     rejectToolCall: confirmController.rejectToolCall,
-    ...(activities.length > 0 ? { activities } : {}),
+    ...(finalized.activities.length > 0 ? { activities: finalized.activities } : {}),
   }
 }

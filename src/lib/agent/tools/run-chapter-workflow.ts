@@ -18,9 +18,26 @@ import { toErrorMessage } from "@/lib/utils"
 import i18n from "@/i18n"
 import type { AgentActivityEvent, AgentToolEvent, Tool, ToolExecutionContext } from "../types"
 
+export interface DeepChapterWorkflowEvent {
+  type: string
+  id: string
+  name: string
+  title?: string
+  params?: Record<string, unknown>
+  result?: string
+  preview?: string
+  timestamp?: number
+}
+
+export interface RunDeepChapterCallbacks extends DeepChapterGenerationCallbacks {
+  onWorkflowEvent?: (event: DeepChapterWorkflowEvent) => void
+  onActivityEvent?: (event: AgentActivityEvent) => void
+  onRequestTrace?: ToolExecutionContext["onRequestTrace"]
+}
+
 export type RunDeepChapterGeneration = (
   input: DeepChapterGenerationInput,
-  callbacks?: DeepChapterGenerationCallbacks,
+  callbacks?: RunDeepChapterCallbacks,
   deps?: DeepChapterGenerationDeps,
   signal?: AbortSignal,
   /**
@@ -304,6 +321,9 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
       )
       const isDraftMode = Boolean(options.draftMode && options.projectPath)
       const selectedSkillsPrompt = options.getSelectedSkillsPrompt?.()?.trim()
+      const emitToolEvent = context?.onToolEvent ?? options.onToolEvent
+      const emitActivityEvent = context?.onActivityEvent ?? options.onActivityEvent
+      const emitRequestTrace = context?.onRequestTrace
       let pendingFinalContent = ""
       const result = await options.runDeepChapterGeneration(
         {
@@ -340,7 +360,7 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
             const body = content.trim()
             if (!body) return
             const timestamp = Date.now()
-            options.onActivityEvent?.({
+            emitActivityEvent?.({
               id: `run_chapter_workflow:thinking:${timestamp}`,
               stageId: "run_chapter_workflow",
               kind: "stage_output",
@@ -349,12 +369,35 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
               timestamp,
             })
           },
+          onWorkflowEvent: (event) => {
+            if (!emitToolEvent) return
+            const shortId = event.id.replace(/^deep_chapter:/, "") || event.name
+            const callId = context?.callId ? `${context.callId}:${shortId}` : event.id
+            const type: AgentToolEvent["type"] =
+              event.type === "started"
+                ? "call_started"
+                : event.type === "error" || event.type === "failed"
+                  ? "error"
+                  : "result"
+            emitToolEvent({
+              type,
+              callId,
+              parentCallId: context?.callId,
+              name: event.name,
+              params: event.params ?? (event.title ? { title: event.title } : {}),
+              result: event.result,
+              preview: event.preview,
+              timestamp: event.timestamp ?? Date.now(),
+            })
+          },
+          onActivityEvent: emitActivityEvent,
+          onRequestTrace: emitRequestTrace,
         },
         undefined,
         signal,
         // RV-002 ①：共识轨迹也进同一 activities 通道（单模型 runner 忽略此参）。
         (trace) => {
-          options.onActivityEvent?.(buildConsensusActivity(trace))
+          emitActivityEvent?.(buildConsensusActivity(trace))
         },
       )
 

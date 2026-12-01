@@ -10,12 +10,43 @@ import { approveConfirmedToolCall } from "@/lib/agent/tool-executor"
 import type { AgentActivityEvent, AgentRunCallbacks, ToolCall } from "@/lib/agent/types"
 import type { MainControlDraft, MainControlStep } from "./main-control"
 
+/** 允许在人工批准后自动触发有界续推的工具白名单（仅限受控分析委派，严禁纳入写工具）。 */
+export const POST_APPROVAL_CONTINUATION_TOOLS: ReadonlySet<string> = new Set([
+  "delegate_antigravity_subagent",
+])
+
+/** 单个主控会话内批准后自动续推的默认次数上限。 */
+export const DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS = 2
+
+export interface MainControlPostApprovalContinuationInput {
+  call: ToolCall
+  executedStep: MainControlStep
+  steps: MainControlStep[]
+  drafts: MainControlDraft[]
+  signal?: AbortSignal
+}
+
+export interface MainControlPostApprovalContinuationResult {
+  ok: boolean
+  finalText?: string
+  steps?: MainControlStep[]
+  drafts?: MainControlDraft[]
+  roundsUsed?: number
+  activities?: AgentActivityEvent[]
+  error?: string
+}
+
 export interface MainControlConfirmOutcome {
   ok: boolean
   approved: boolean
   step?: MainControlStep
   drafts: MainControlDraft[]
   error?: string
+  continuationFinalText?: string
+  continuationSteps?: MainControlStep[]
+  continuationRoundsUsed?: number
+  continuationActivities?: AgentActivityEvent[]
+  continuationError?: string
 }
 
 export interface MainControlConfirmControllerOptions {
@@ -26,6 +57,11 @@ export interface MainControlConfirmControllerOptions {
   onStep?: (step: MainControlStep) => void
   onActivityEvent?: (event: AgentActivityEvent) => void
   extractDrafts: (texts: readonly string[]) => MainControlDraft[]
+  continueAfterApproval?: boolean
+  maxPostApprovalContinuations?: number
+  onContinueAfterApproval?: (
+    input: MainControlPostApprovalContinuationInput,
+  ) => Promise<MainControlPostApprovalContinuationResult>
 }
 
 export interface MainControlConfirmController {
@@ -42,6 +78,12 @@ export function createMainControlConfirmController(
   const pendingCalls = new Map<string, ToolCall>()
   let currentSteps = options.steps
   let currentDrafts = options.drafts
+  let continuationsUsed = 0
+  const maxContinuations =
+    typeof options.maxPostApprovalContinuations === "number" &&
+    Number.isFinite(options.maxPostApprovalContinuations)
+      ? Math.max(0, Math.floor(options.maxPostApprovalContinuations))
+      : DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS
 
   const emitStep = (step: MainControlStep) => {
     options.onStep?.({ ...step })
@@ -159,11 +201,82 @@ export function createMainControlConfirmController(
           }
         }
         emitStep(step)
-        return {
-          ok: true,
-          approved: true,
-          step: { ...step },
-          drafts: [...currentDrafts],
+
+        const canContinue =
+          options.continueAfterApproval === true &&
+          typeof options.onContinueAfterApproval === "function" &&
+          POST_APPROVAL_CONTINUATION_TOOLS.has(call.name) &&
+          continuationsUsed < maxContinuations &&
+          !signal?.aborted
+
+        if (!canContinue) {
+          return {
+            ok: true,
+            approved: true,
+            step: { ...step },
+            drafts: [...currentDrafts],
+          }
+        }
+
+        continuationsUsed += 1
+        try {
+          const continuation = await options.onContinueAfterApproval!({
+            call,
+            executedStep: { ...step },
+            steps: currentSteps.map((item) => ({ ...item })),
+            drafts: [...currentDrafts],
+            signal,
+          })
+          const continuationSteps = continuation.steps ?? []
+          for (const contStep of continuationSteps) {
+            const existingIndex = currentSteps.findIndex((item) => item.callId === contStep.callId)
+            if (existingIndex >= 0) {
+              currentSteps[existingIndex] = contStep
+            } else {
+              currentSteps.push(contStep)
+            }
+            // 续推阶段产生的新 confirm 步骤必须留在 pendingCalls，绝不自动批准执行
+            if (contStep.status === "approval_required") {
+              pendingCalls.set(contStep.callId, {
+                id: contStep.callId,
+                name: contStep.name,
+                arguments: contStep.params ?? {},
+              })
+            }
+          }
+          const newlyContinuationDrafts = options.extractDrafts(
+            continuationSteps.filter((s) => s.status === "done").map((s) => s.result ?? ""),
+          )
+          for (const item of [...(continuation.drafts ?? []), ...newlyContinuationDrafts]) {
+            if (!currentDrafts.some((existing) => existing.id === item.id)) {
+              currentDrafts.push(item)
+            }
+          }
+          const continuationFinalText = continuation.finalText?.trim()
+          const continuationError = continuation.error?.trim() || undefined
+          return {
+            ok: true,
+            approved: true,
+            step: { ...step },
+            drafts: [...currentDrafts],
+            ...(continuationFinalText ? { continuationFinalText } : {}),
+            ...(continuationSteps.length > 0 ? { continuationSteps } : {}),
+            ...(continuation.roundsUsed !== undefined
+              ? { continuationRoundsUsed: continuation.roundsUsed }
+              : {}),
+            ...(continuation.activities?.length
+              ? { continuationActivities: continuation.activities }
+              : {}),
+            ...(continuationError ? { continuationError } : {}),
+          }
+        } catch (err) {
+          return {
+            ok: true,
+            approved: true,
+            step: { ...step },
+            drafts: [...currentDrafts],
+            continuationError: err instanceof Error ? err.message : String(err),
+          }
         }
       }
 

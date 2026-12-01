@@ -115,16 +115,20 @@ describe("main-control-antigravity-tool (受控未修改 agy 子智能体委托)
       timeoutSecs: 999,
     })
 
-    expect(runSubagent).toHaveBeenCalledWith({
-      task: "审校第 12 章连续性",
-      role: "architect",
-      workspacePath: "D:/Books/NovelA",
-      contextExcerpt: "第 12 章摘要...",
-      model: "gemini-3.8-flash-high",
-      effort: "high",
-      sandbox: true,
-      timeoutSecs: 300,
-    })
+    expect(runSubagent).toHaveBeenCalledWith(
+      {
+        task: "审校第 12 章连续性",
+        role: "architect",
+        workspacePath: "D:/Books/NovelA",
+        contextExcerpt: "第 12 章摘要...",
+        model: "gemini-3.8-flash-high",
+        effort: "high",
+        sandbox: true,
+        timeoutSecs: 300,
+        runId: expect.any(String),
+      },
+      { signal: undefined },
+    )
 
     const parsed = JSON.parse(raw) as Record<string, unknown>
     expect(parsed.ok).toBe(true)
@@ -177,11 +181,61 @@ describe("main-control-antigravity-tool (受控未修改 agy 子智能体委托)
     expect(structuredErr.error).toBe("authentication required")
     expect(runSubagent).toHaveBeenNthCalledWith(
       1,
-      expect.objectContaining({ workspacePath: null }),
+      expect.objectContaining({ workspacePath: null, runId: expect.any(String) }),
+      { signal: undefined },
     )
 
     const thrownErr = await tool.execute({ task: "再次检查设定" })
     expect(thrownErr).toContain("错误：delegate_antigravity_subagent 执行失败")
     expect(thrownErr).toContain("not found")
+  })
+
+  it("支持 AbortSignal 预中止早退与运行中 AbortController.abort() 取消传播", async () => {
+    const preAborted = new AbortController()
+    preAborted.abort()
+    const runSubagent = vi.fn()
+    const [tool] = createMainControlAntigravitySubagentTools("D:/Books/NovelA", {
+      isDesktop: () => true,
+      runSubagent,
+    })
+
+    await expect(tool.execute({ task: "预中止任务" }, preAborted.signal)).rejects.toThrow("操作已取消")
+    expect(runSubagent).not.toHaveBeenCalled()
+
+    const activeController = new AbortController()
+    const runSubagentAbortable = vi.fn(
+      (request: { runId?: string | null }, options?: { signal?: AbortSignal }) =>
+        new Promise<AntigravitySubagentResult>((_resolve, reject) => {
+          expect(typeof request.runId).toBe("string")
+          expect(request.runId?.length).toBeGreaterThan(0)
+          expect(options?.signal).toBe(activeController.signal)
+          options?.signal?.addEventListener(
+            "abort",
+            () => {
+              reject(new Error("操作已取消"))
+            },
+            { once: true },
+          )
+        }),
+    )
+    const [abortableTool] = createMainControlAntigravitySubagentTools("D:/Books/NovelA", {
+      isDesktop: () => true,
+      runSubagent: runSubagentAbortable,
+    })
+
+    const pending = abortableTool.execute(
+      { task: "运行中取消任务" },
+      activeController.signal,
+      { callId: "call_abort_1", toolName: "delegate_antigravity_subagent" },
+    )
+    activeController.abort()
+    await expect(pending).rejects.toThrow("操作已取消")
+    expect(runSubagentAbortable).toHaveBeenCalledWith(
+      expect.objectContaining({
+        task: "运行中取消任务",
+        runId: expect.stringContaining("agy-call_abort_1-"),
+      }),
+      { signal: activeController.signal },
+    )
   })
 })

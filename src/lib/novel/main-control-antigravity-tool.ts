@@ -41,7 +41,10 @@ export type MainControlAntigravitySubagentToolName =
 
 export interface MainControlAntigravitySubagentToolDeps {
   isDesktop: () => boolean
-  runSubagent: (request: AntigravitySubagentRunRequest) => Promise<AntigravitySubagentResult>
+  runSubagent: (
+    request: AntigravitySubagentRunRequest,
+    options?: { signal?: AbortSignal },
+  ) => Promise<AntigravitySubagentResult>
   maxOutputChars?: number
 }
 
@@ -201,6 +204,15 @@ function summarizeTask(task: string, maxLen = 200): string {
   return singleLine.length > maxLen ? `${singleLine.slice(0, maxLen)}…` : singleLine
 }
 
+function createSubagentRunId(callId?: string): string {
+  const suffix =
+    typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID()
+      : `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+  const prefix = callId?.trim() ? `agy-${callId.trim()}` : "agy"
+  return `${prefix}-${suffix}`
+}
+
 /**
  * 构建 MainControl opt-in 受控 Antigravity (`agy -p`) 子智能体委托工具。
  *
@@ -276,22 +288,36 @@ export function createMainControlAntigravitySubagentTools(
       ]
       return lines.join("\n")
     },
-    execute: async (params) => {
+    execute: async (params, signal, context) => {
+      if (signal?.aborted) {
+        throw new Error("操作已取消")
+      }
       try {
         const validated = validateSubagentParams(params)
+        if (signal?.aborted) {
+          throw new Error("操作已取消")
+        }
         if (!resolvedDeps.isDesktop()) {
           return "错误：delegate_antigravity_subagent 仅可在桌面端（Tauri）环境中执行；请先安装并登录官方 `agy` CLI，或改用 Antigravity ACP 面板 / MCP 外部控制。"
         }
-        const result = await resolvedDeps.runSubagent({
-          task: validated.task,
-          role: validated.role,
-          workspacePath: cleanWorkspace,
-          contextExcerpt: validated.contextExcerpt,
-          model: validated.model,
-          effort: validated.effort,
-          sandbox: validated.sandbox,
-          timeoutSecs: validated.timeoutSecs,
-        })
+        const runId = createSubagentRunId(context?.callId)
+        const result = await resolvedDeps.runSubagent(
+          {
+            task: validated.task,
+            role: validated.role,
+            workspacePath: cleanWorkspace,
+            contextExcerpt: validated.contextExcerpt,
+            model: validated.model,
+            effort: validated.effort,
+            sandbox: validated.sandbox,
+            timeoutSecs: validated.timeoutSecs,
+            runId,
+          },
+          { signal },
+        )
+        if (signal?.aborted) {
+          throw new Error("操作已取消")
+        }
         return formatMainControlMcpOutput(
           {
             ok: result.ok,
@@ -315,6 +341,9 @@ export function createMainControlAntigravitySubagentTools(
           resolvedDeps.maxOutputChars,
         )
       } catch (err) {
+        if (signal?.aborted) {
+          throw err instanceof Error ? err : new Error("操作已取消")
+        }
         return `错误：delegate_antigravity_subagent 执行失败 - ${toErrorMessage(err)}`
       }
     },

@@ -15,6 +15,7 @@ import {
   MCP_TOOL_PROFILES,
   authenticateAntigravityAcp,
   cancelAntigravityAcpTurn,
+  cancelAntigravitySubagent,
   connectAntigravityAcp,
   createAntigravityAcpSession,
   disconnectAntigravityAcp,
@@ -805,6 +806,80 @@ describe("antigravity-acp-client", () => {
       effort: null,
       sandbox: null,
       timeoutSecs: 90,
+      runId: null,
     })
+  })
+
+  it("invokes antigravity_subagent_cancel via cancelAntigravitySubagent and guards blank runId", async () => {
+    expect(await cancelAntigravitySubagent("   ")).toBe(false)
+    expect(invokeMock).not.toHaveBeenCalled()
+
+    invokeMock.mockResolvedValueOnce(true)
+    expect(await cancelAntigravitySubagent("run-sub-1")).toBe(true)
+    expect(invokeMock).toHaveBeenCalledWith("antigravity_subagent_cancel", {
+      runId: "run-sub-1",
+    })
+  })
+
+  it("rejects pre-aborted AbortSignal before IPC and cancels in-flight subagent on abort with listener cleanup", async () => {
+    const preAborted = new AbortController()
+    preAborted.abort()
+    await expect(
+      runAntigravitySubagent({ task: "Pre-aborted", runId: "run-pre" }, { signal: preAborted.signal }),
+    ).rejects.toThrow("操作已取消")
+    expect(invokeMock).not.toHaveBeenCalled()
+
+    const inFlightController = new AbortController()
+    const removeListenerSpy = vi.spyOn(inFlightController.signal, "removeEventListener")
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "antigravity_subagent_run") {
+        return new Promise(() => {})
+      }
+      if (cmd === "antigravity_subagent_cancel") {
+        return Promise.resolve(true)
+      }
+      return Promise.resolve(null)
+    })
+
+    const pending = runAntigravitySubagent(
+      { task: "In-flight audit" },
+      { signal: inFlightController.signal },
+    )
+    const runCallPayload = invokeMock.mock.calls[0]?.[1] as { runId?: string }
+    expect(typeof runCallPayload?.runId).toBe("string")
+    expect((runCallPayload?.runId ?? "").length).toBeGreaterThan(0)
+
+    inFlightController.abort()
+    await expect(pending).rejects.toThrow("操作已取消")
+    expect(invokeMock).toHaveBeenCalledWith("antigravity_subagent_cancel", {
+      runId: runCallPayload.runId,
+    })
+    expect(removeListenerSpy).toHaveBeenCalledTimes(1)
+
+    invokeMock.mockReset()
+    const cleanController = new AbortController()
+    const cleanRemoveSpy = vi.spyOn(cleanController.signal, "removeEventListener")
+    invokeMock.mockResolvedValueOnce({
+      ok: true,
+      role: "reviewer",
+      sandbox: true,
+      workspacePath: "/book",
+      binaryPath: "agy",
+      status: "SUCCESS",
+      conversationId: null,
+      response: "done",
+      error: null,
+      stderrSummary: null,
+      durationSeconds: 0.5,
+      numTurns: 1,
+      usage: null,
+      exitCode: 0,
+    })
+    const completed = await runAntigravitySubagent(
+      { task: "Normal run", runId: "run-ok-1" },
+      { signal: cleanController.signal },
+    )
+    expect(completed.ok).toBe(true)
+    expect(cleanRemoveSpy).toHaveBeenCalledTimes(1)
   })
 })

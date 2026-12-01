@@ -7,6 +7,14 @@ const draftMocks = vi.hoisted(() => ({
   discardChapterDraft: vi.fn(),
 }))
 
+const statusMocks = vi.hoisted(() => ({
+  syncExternalDraftToSessionStatus: vi.fn(),
+}))
+
+const outlineStoreMocks = vi.hoisted(() => ({
+  saveOutlineModel: vi.fn(),
+}))
+
 // Mock fs commands
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
@@ -27,6 +35,22 @@ vi.mock("./draft-manager", async (importOriginal) => {
   }
 })
 
+vi.mock("./novel-session-status", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./novel-session-status")>()
+  return {
+    ...actual,
+    syncExternalDraftToSessionStatus: statusMocks.syncExternalDraftToSessionStatus,
+  }
+})
+
+vi.mock("./outline-model-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./outline-model-store")>()
+  return {
+    ...actual,
+    saveOutlineModel: outlineStoreMocks.saveOutlineModel,
+  }
+})
+
 beforeEach(() => {
   vi.clearAllMocks()
   let seq = 0
@@ -41,6 +65,8 @@ beforeEach(() => {
     }
   })
   draftMocks.discardChapterDraft.mockResolvedValue(undefined)
+  statusMocks.syncExternalDraftToSessionStatus.mockResolvedValue(null)
+  outlineStoreMocks.saveOutlineModel.mockResolvedValue({ path: "/project/.novel/outline-model.json" })
 })
 
 describe("agent-tools applyFileEdit security", () => {
@@ -122,6 +148,14 @@ describe("agent-tools applyFileEdit security", () => {
       "This is new text content",
       { sourceConversationId: "agent:file-edit" },
     )
+    expect(statusMocks.syncExternalDraftToSessionStatus).toHaveBeenCalledWith({
+      projectPath: "/project",
+      draftId: "draft_agent_1",
+      draftPath: "/project/.qm-drafts/draft_agent_1.md",
+      chapterName: "chapter1",
+      targetKey: "path:wiki/chapters/chapter1.md",
+      sourceConversationId: "agent:file-edit",
+    })
   })
 
   it("should route valid QM/chapters/ paths through writeDraft and block traversal under QM/", async () => {
@@ -145,6 +179,15 @@ describe("agent-tools applyFileEdit security", () => {
       "新段落",
       { sourceConversationId: "agent:file-edit" },
     )
+    expect(statusMocks.syncExternalDraftToSessionStatus).toHaveBeenCalledWith({
+      projectPath: "/project",
+      draftId: "draft_agent_1",
+      draftPath: "/project/.qm-drafts/draft_agent_1.md",
+      chapterName: "chapter-002",
+      chapterNumber: 2,
+      targetKey: "chapter:2",
+      sourceConversationId: "agent:file-edit",
+    })
 
     const badResult = await applyFileEdit("/project", {
       filePath: "QM/chapters/../../etc/passwd",
@@ -171,6 +214,106 @@ describe("agent-tools applyFileEdit security", () => {
     expect(result.draftPath).toBeUndefined()
     expect(draftMocks.writeDraft).not.toHaveBeenCalled()
     expect(writeFile).toHaveBeenCalledWith("/project/wiki/outlines/main.md", "# 大纲\n新节点")
+    expect(outlineStoreMocks.saveOutlineModel).not.toHaveBeenCalled()
+  })
+})
+
+describe("agent-tools applyFileEdit S-2 sidecar sync", () => {
+  it("syncs structured wiki/outlines/ edits to saveOutlineModel with validated OutlineModel", async () => {
+    const { readFile, writeFile } = await import("@/commands/fs")
+    vi.mocked(readFile).mockResolvedValue(
+      "# 第1卷 风起\n## 第1章 夜雨惊变\n### 本章目标\n旧目标",
+    )
+    vi.mocked(writeFile).mockResolvedValue(undefined)
+
+    const result = await applyFileEdit("/project", {
+      filePath: "wiki/outlines/main.md",
+      search: "旧目标",
+      replace: "潜入内城查明真相",
+    })
+
+    expect(result.success).toBe(true)
+    expect(result.routedToDraft).toBe(false)
+    expect(outlineStoreMocks.saveOutlineModel).toHaveBeenCalledTimes(1)
+    expect(outlineStoreMocks.saveOutlineModel).toHaveBeenCalledWith(
+      "/project",
+      expect.objectContaining({
+        schemaVersion: 2,
+        volumes: [
+          expect.objectContaining({
+            number: 1,
+            title: "风起",
+            chapters: [
+              expect.objectContaining({
+                id: "v01c001",
+                volume: 1,
+                chapter: 1,
+                title: "夜雨惊变",
+                prose: expect.objectContaining({
+                  goal: "潜入内城查明真相",
+                }),
+              }),
+            ],
+          }),
+        ],
+      }),
+    )
+  })
+
+  it("skips saveOutlineModel when outline validation fails (empty chapter title)", async () => {
+    const { readFile, writeFile } = await import("@/commands/fs")
+    vi.mocked(readFile).mockResolvedValue("# 第1卷\n## 第1章\n旧文本")
+    vi.mocked(writeFile).mockResolvedValue(undefined)
+
+    const result = await applyFileEdit("/project", {
+      filePath: "wiki/outlines/broken.md",
+      search: "旧文本",
+      replace: "新文本",
+    })
+
+    expect(result.success).toBe(true)
+    expect(outlineStoreMocks.saveOutlineModel).not.toHaveBeenCalled()
+  })
+
+  it("degrades non-fatally when syncExternalDraftToSessionStatus or saveOutlineModel throws", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const { readFile, writeFile } = await import("@/commands/fs")
+    vi.mocked(writeFile).mockResolvedValue(undefined)
+
+    try {
+      vi.mocked(readFile).mockResolvedValueOnce("旧章节正文")
+      statusMocks.syncExternalDraftToSessionStatus.mockRejectedValueOnce(new Error("status write failed"))
+      const chapterRes = await applyFileEdit("/project", {
+        filePath: "wiki/chapters/第5章.md",
+        search: "旧章节正文",
+        replace: "新章节正文",
+      })
+      expect(chapterRes.success).toBe(true)
+      expect(chapterRes.routedToDraft).toBe(true)
+      expect(chapterRes.draftId).toBe("draft_agent_1")
+      expect(statusMocks.syncExternalDraftToSessionStatus).toHaveBeenCalledWith({
+        projectPath: "/project",
+        draftId: "draft_agent_1",
+        draftPath: "/project/.qm-drafts/draft_agent_1.md",
+        chapterName: "第5章",
+        chapterNumber: 5,
+        targetKey: "chapter:5",
+        sourceConversationId: "agent:file-edit",
+      })
+
+      vi.mocked(readFile).mockResolvedValueOnce("# 第1卷\n## 第2章 破局\n### 本章目标\n旧")
+      outlineStoreMocks.saveOutlineModel.mockRejectedValueOnce(new Error("outline model io failed"))
+      const outlineRes = await applyFileEdit("/project", {
+        filePath: "wiki/outlines/main.md",
+        search: "旧",
+        replace: "新",
+      })
+      expect(outlineRes.success).toBe(true)
+      expect(outlineRes.routedToDraft).toBe(false)
+      expect(warnSpy).toHaveBeenCalledTimes(2)
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })
 

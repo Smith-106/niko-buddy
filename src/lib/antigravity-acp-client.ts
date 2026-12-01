@@ -614,6 +614,7 @@ export interface AntigravitySubagentRunRequest {
   effort?: AntigravitySubagentEffort | null
   sandbox?: boolean | null
   timeoutSecs?: number | null
+  runId?: string | null
 }
 
 export interface AntigravitySubagentUsage {
@@ -641,14 +642,50 @@ export interface AntigravitySubagentResult {
   exitCode: number | null
 }
 
+function createSubagentRunId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return `subagent-${crypto.randomUUID()}`
+  }
+  return `subagent-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`
+}
+
+/**
+ * Cancel an active controlled `agy -p` subagent run by `runId`.
+ */
+export async function cancelAntigravitySubagent(runId: string): Promise<boolean> {
+  const normalizedRunId = runId.trim()
+  if (!normalizedRunId) return false
+  return invoke<boolean>("antigravity_subagent_cancel", { runId: normalizedRunId })
+}
+
 /**
  * Invoke the unmodified official `agy -p` harness as a bounded, sandboxed
  * tool/subagent under Google Antigravity Additional Terms §6 (2026-11-30).
  */
 export async function runAntigravitySubagent(
   request: AntigravitySubagentRunRequest,
+  options?: { signal?: AbortSignal },
 ): Promise<AntigravitySubagentResult> {
-  return invoke<AntigravitySubagentResult>("antigravity_subagent_run", {
+  const signal = options?.signal
+  if (signal?.aborted) {
+    throw new Error("操作已取消")
+  }
+  const explicitRunId = request.runId?.trim() || null
+  const effectiveRunId = explicitRunId ?? (signal ? createSubagentRunId() : null)
+
+  let onAbort: (() => void) | undefined
+  const abortPromise =
+    signal && effectiveRunId
+      ? new Promise<never>((_resolve, reject) => {
+          onAbort = () => {
+            void cancelAntigravitySubagent(effectiveRunId).catch(() => false)
+            reject(new Error("操作已取消"))
+          }
+          signal.addEventListener("abort", onAbort, { once: true })
+        })
+      : null
+
+  const invokePromise = invoke<AntigravitySubagentResult>("antigravity_subagent_run", {
     task: request.task,
     role: request.role ?? null,
     workspacePath: request.workspacePath ?? null,
@@ -657,5 +694,24 @@ export async function runAntigravitySubagent(
     effort: request.effort ?? null,
     sandbox: request.sandbox ?? null,
     timeoutSecs: request.timeoutSecs ?? null,
+    runId: effectiveRunId,
   })
+  if (abortPromise) {
+    // 防止中止先返回后底层 invoke 再 reject 时触发未捕获异常
+    void invokePromise.catch(() => {})
+  }
+
+  try {
+    const result = abortPromise
+      ? await Promise.race([invokePromise, abortPromise])
+      : await invokePromise
+    if (signal?.aborted) {
+      throw new Error("操作已取消")
+    }
+    return result
+  } finally {
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort)
+    }
+  }
 }

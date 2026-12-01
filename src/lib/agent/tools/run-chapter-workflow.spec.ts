@@ -125,7 +125,7 @@ describe("createRunChapterWorkflowTool", () => {
     expect(result).toContain("任务书")
   })
 
-  it.skip("uses the runner tool call id as parent id for workflow child events", async () => {
+  it("uses the runner tool call id as parent id for workflow child events", async () => {
     const runDeepChapterGeneration = vi.fn(async (_input, callbacks) => {
       callbacks.onWorkflowEvent?.({
         type: "started",
@@ -172,7 +172,7 @@ describe("createRunChapterWorkflowTool", () => {
     }))
   })
 
-  it.skip("forwards workflow child events through the execution context emitter", async () => {
+  it("forwards workflow child events through the execution context emitter", async () => {
     const runDeepChapterGeneration = vi.fn(async (_input, callbacks) => {
       callbacks.onWorkflowEvent?.({
         type: "started",
@@ -218,7 +218,7 @@ describe("createRunChapterWorkflowTool", () => {
     }))
   })
 
-  it.skip("forwards deep chapter activity events through tool execution context", async () => {
+  it("forwards deep chapter activity events through tool execution context", async () => {
     const onActivityEvent = vi.fn()
     const runDeepChapterGeneration = vi.fn(async (_input, callbacks) => {
       callbacks?.onActivityEvent?.({
@@ -266,7 +266,7 @@ describe("createRunChapterWorkflowTool", () => {
     }))
   })
 
-  it.skip("forwards every nested chapter request trace into the parent Agent collector", async () => {
+  it("forwards every nested chapter request trace into the parent Agent collector", async () => {
     const onRequestTrace = vi.fn()
     const trace = {
       provider: "custom" as const,
@@ -310,6 +310,116 @@ describe("createRunChapterWorkflowTool", () => {
 
     expect(onRequestTrace).toHaveBeenCalledOnce()
     expect(onRequestTrace).toHaveBeenCalledWith(trace)
+  })
+
+  it("maps workflow status variants, shortId fallback, and context activity forwarding", async () => {
+    const onToolEvent = vi.fn()
+    const onActivityEvent = vi.fn()
+    const runDeepChapterGeneration = vi.fn(
+      async (_input, callbacks, _deps, _signal, onConsensusTrace) => {
+        callbacks?.onWorkflowEvent?.({
+          type: "completed",
+          id: "deep_chapter:",
+          name: "draft_stage",
+          params: { stage: "draft" },
+          result: "ok",
+        })
+        callbacks?.onWorkflowEvent?.({
+          type: "error",
+          id: "deep_chapter:review",
+          name: "review",
+          timestamp: 200,
+        })
+        callbacks?.onWorkflowEvent?.({
+          type: "failed",
+          id: "deep_chapter:repair",
+          name: "repair",
+          preview: "err-preview",
+          timestamp: 300,
+        })
+        callbacks?.onThinking?.("阶段思考")
+        onConsensusTrace?.({
+          seatCount: 2,
+          debateRounds: 1,
+          averageScores: [{ candidate: "seat-a", average: 9 }],
+          winner: "seat-a",
+          rationaleDigest: "ok",
+          failedSeats: [],
+        })
+        return {
+          finalContent: "正文",
+          taskBrief: "任务书",
+          draftContent: "草稿",
+          reviewResults: [],
+          decisionGates: {} as import("@/lib/novel/deep-chapter-generation").DeepChapterDecisionGates,
+          manualReviewRequired: false,
+          retryCount: 0,
+          partial: false,
+          partialReason: null,
+          status: "passed",
+          verdict: "pass",
+          findings: [],
+          revised: false,
+        }
+      },
+    )
+
+    const tool = createRunChapterWorkflowTool({
+      projectPath: "C:/Novel",
+      llmConfig,
+      aiWorkflowMode: "standard",
+      runDeepChapterGeneration,
+    })
+
+    await tool.execute(
+      { userRequest: "生成第15章" },
+      undefined,
+      { callId: "wf-ctx", toolName: "run_chapter_workflow", onToolEvent, onActivityEvent },
+    )
+
+    expect(onToolEvent).toHaveBeenNthCalledWith(
+      1,
+      expect.objectContaining({
+        type: "result",
+        callId: "wf-ctx:draft_stage",
+        parentCallId: "wf-ctx",
+        name: "draft_stage",
+        params: { stage: "draft" },
+        result: "ok",
+        timestamp: expect.any(Number),
+      }),
+    )
+    expect(onToolEvent).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({
+        type: "error",
+        callId: "wf-ctx:review",
+        parentCallId: "wf-ctx",
+        name: "review",
+        params: {},
+        timestamp: 200,
+      }),
+    )
+    expect(onToolEvent).toHaveBeenNthCalledWith(
+      3,
+      expect.objectContaining({
+        type: "error",
+        callId: "wf-ctx:repair",
+        parentCallId: "wf-ctx",
+        name: "repair",
+        preview: "err-preview",
+        timestamp: 300,
+      }),
+    )
+    expect(onActivityEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ stageId: "run_chapter_workflow", kind: "stage_output" }),
+    )
+    expect(onActivityEvent).toHaveBeenCalledWith(
+      expect.objectContaining({ stageId: "consensus_writing", kind: "analysis" }),
+    )
+
+    // No-op when neither context nor options provides onToolEvent
+    await tool.execute({ userRequest: "生成第15章" })
   })
 
   it("forwards the confirmed plan blueprint into deep chapter generation", async () => {
