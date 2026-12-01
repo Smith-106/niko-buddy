@@ -134,6 +134,11 @@ export interface ContextPack {
    */
   narrativeVisibility?: string
   /**
+   * TASK-W4-01: 市场热点雷达上下文片段（useInContext=true 且有信号时格式化注入；
+   * 关闭开关或无信号 → undefined → 不渲染，保证 prompt 字节级不变）。
+   */
+  marketRadar?: string
+  /**
    * S2a (roadmap R06 / TASK-101 + TASK-102): 四维反查（伏笔/出场/状态/关系）
    * + 伏笔逾期 finding 组合文本，由主装配注入。relatedChaptersEnabled=false 或
    * 空结果为 ""（优雅降级，= 现状行为）。additive 独立字段 — 不并入既有字段，
@@ -325,6 +330,7 @@ export interface ChapterGoalSection {
 export interface DerivedStoreSections {
   worldBlueprint: string | undefined
   narrativeVisibility: string | undefined
+  marketRadar: string | undefined
 }
 
 export interface RelatedChaptersContextInput {

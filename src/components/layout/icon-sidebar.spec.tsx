@@ -405,7 +405,8 @@ describe("IconSidebar", () => {
     expect(document.querySelector('[data-view="worldLibrary"]')).toBeNull()
     expect(document.querySelector('[data-view="knowledgeLibrary"]')).toBeNull()
     expect(document.querySelector('[data-view="lint"]')).toBeNull()
-    // 展开各组 More 后 33 个有效 data-view 无缺失（含 worldLibrary/knowledgeLibrary，永久空壳 marketRadar 不进侧栏）
+    expect(document.querySelector('[data-view="marketRadar"]')).toBeNull()
+    // 展开各组 More 后 34 个有效 data-view 无缺失（含 worldLibrary/knowledgeLibrary/marketRadar）
     for (const g of ["si", "ma", "review", "shen", "tools", "maint"]) {
       const moreBtn = document.querySelector(`[data-testid="nav-more-${g}"]`) as HTMLButtonElement | null
       if (moreBtn) fireEvent.click(moreBtn)
@@ -414,7 +415,7 @@ describe("IconSidebar", () => {
     for (const v of views) {
       expect(document.querySelector(`[data-view="${v}"]`), v).toBeTruthy()
     }
-    expect(document.querySelector('[data-view="marketRadar"]')).toBeNull()
+    expect(document.querySelector('[data-nav-group="tools"] [data-view="marketRadar"]')).toBeTruthy()
     // 分组内容归属：审校组不再包含备份/诊断/数据管理（审计 F-03 分组语义错位修正）
     expect(document.querySelector('[data-nav-group="shen"] [data-view="backupExport"]')).toBeNull()
     expect(document.querySelector('[data-nav-group="shen"] [data-view="worldLibrary"]')).toBeTruthy()

@@ -42,6 +42,7 @@ interface PaletteEntry {
 const NAV_EXTRA_KEYWORDS: Partial<Record<NavView, string>> = {
   worldLibrary: "世界蓝图 世界样本库 世界观 五层蓝图 world blueprint worldLibrary",
   knowledgeLibrary: "资产库 知识资料库 知识库 素材库 asset library knowledge library knowledgeLibrary",
+  marketRadar: "市场雷达 题材雷达 热点趋势 公开榜单 market radar marketRadar",
 }
 
 function isChapterFile(node: FileNode): boolean {

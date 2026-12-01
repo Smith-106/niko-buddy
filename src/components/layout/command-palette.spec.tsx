@@ -307,11 +307,14 @@ describe("CommandPalette", () => {
     expect(buildChapterKeywords("chapter-000", "/proj/wiki/chapters/chapter-000.md")).toBe("/proj/wiki/chapters/chapter-000.md")
   })
 
-  it("TASK-008：双语搜索命中 worldLibrary 与 knowledgeLibrary，且不暴露 marketRadar", () => {
+  it("TASK-008 / TASK-W4-01：双语搜索命中 worldLibrary、knowledgeLibrary 与 marketRadar", () => {
     const { onOpenChange } = renderPalette()
 
     fireEvent.change(input(), { target: { value: "marketRadar" } })
-    expect(screen.queryAllByRole("option")).toHaveLength(0)
+    expect(optionLabels().some((l) => l.includes("novel.nav.marketRadar"))).toBe(true)
+    fireEvent.keyDown(input(), { key: "Enter" })
+    expect(mocks.state.setActiveView).toHaveBeenCalledWith("marketRadar")
+    expect(onOpenChange).toHaveBeenCalledWith(false)
 
     fireEvent.change(input(), { target: { value: "世界蓝图" } })
     expect(optionLabels().some((l) => l.includes("novel.nav.worldLibrary"))).toBe(true)

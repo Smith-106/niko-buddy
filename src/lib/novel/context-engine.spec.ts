@@ -4009,3 +4009,71 @@ describe("TASK-004 伏笔持久化接线、book-rules 注入与 styleExemplars �
     })
   })
 })
+
+describe("TASK-W4-01 MarketRadar 预算注入与 fail-open 降级", () => {
+  it("useInContext=true 时写入 ContextPack.marketRadar 并渲染 prompt；关闭或为空时字节级不变", async () => {
+    const radarStore = {
+      schemaVersion: 1,
+      updatedAt: "2026-12-01T08:00:00.000Z",
+      useInContext: true,
+      signals: [
+        {
+          signalId: "sig-hot-1",
+          topic: "规则怪谈无限流",
+          heat: 94,
+          sourceRef: "https://example.com/radar",
+          origin: "feed",
+        },
+      ],
+      artifact: {
+        schemaVersion: 1,
+        generatorVersion: "market-radar-store/1",
+        generatedAt: "2026-12-01T08:00:00.000Z",
+        signals: [
+          {
+            signalId: "sig-hot-1",
+            topic: "规则怪谈无限流",
+            heat: 94,
+            sourceRef: "https://example.com/radar",
+          },
+        ],
+        contentHash: "hash-test",
+      },
+    }
+
+    hoisted.readFile.mockImplementation(async (p: string) =>
+      p.endsWith("market-radar.json") ? JSON.stringify(radarStore) : "",
+    )
+
+    const pack = await buildContextPack("/p", "第3章大纲与推进", 3)
+    expect(pack.marketRadar).toContain("规则怪谈无限流")
+    expect(pack.marketRadar).toContain("94")
+    const rendered = contextPackToPrompt(pack)
+    expect(rendered).toContain(i18n.t("novel.contextPack.marketRadar"))
+    expect(rendered).toContain("规则怪谈无限流")
+
+    // 关闭开关后，marketRadar 为 undefined 且 prompt 不包含该段
+    hoisted.readFile.mockImplementation(async (p: string) =>
+      p.endsWith("market-radar.json")
+        ? JSON.stringify({ ...radarStore, useInContext: false })
+        : "",
+    )
+    const disabledPack = await buildContextPack("/p", "第3章大纲与推进", 3)
+    expect(disabledPack.marketRadar).toBeUndefined()
+    expect(contextPackToPrompt(disabledPack)).not.toContain(i18n.t("novel.contextPack.marketRadar"))
+    hoisted.readFile.mockResolvedValue("")
+  })
+
+  it("market-radar.json 损坏或版本不兼容时 fail-open 并记录 datasource_error", async () => {
+    const gaps: Array<{ ref: string; reason?: string }> = []
+    hoisted.readFile.mockImplementation(async (p: string) =>
+      p.endsWith("market-radar.json") ? JSON.stringify({ fileVersion: 99 }) : "",
+    )
+    const sections = await resolveDerivedStoreSections("/p", (ref, reason) => {
+      gaps.push({ ref, reason })
+    })
+    expect(sections.marketRadar).toBeUndefined()
+    expect(gaps).toContainEqual({ ref: "marketRadar", reason: "datasource_error" })
+    hoisted.readFile.mockResolvedValue("")
+  })
+})

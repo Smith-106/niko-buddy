@@ -1223,6 +1223,38 @@ export type {
   TrendRadarHealth,
 } from "./trend-radar"
 export {
+  MARKET_RADAR_STORE_VERSION,
+  MARKET_RADAR_GENERATOR_VERSION,
+  DEFAULT_MARKET_RADAR_HEAT,
+  MAX_MARKET_RADAR_SIGNALS,
+  DEFAULT_MARKET_RADAR_CONTEXT_CHARS,
+  MarketRadarError,
+  createEmptyMarketRadarStore,
+  parseLocalMarketText,
+  assertPublicHttpUrl,
+  loadMarketRadarStore,
+  saveMarketRadarStore,
+  getMarketRadarHealth,
+  importLocalMarketSignals,
+  fetchPublicMarketFeed,
+  removeMarketRadarSignal,
+  clearMarketRadarSignals,
+  setMarketRadarUseInContext,
+  formatMarketRadarContext,
+  buildMarketRadarContext,
+} from "./market-radar-store"
+export type {
+  MarketRadarSourceKind,
+  LocalMarketFormat,
+  MarketRadarMergeMode,
+  MarketRadarErrorCode,
+  MarketRadarEntry,
+  MarketRadarStore,
+  ParseLocalMarketOptions,
+  MarketRadarMutateOptions,
+  FetchPublicFeedOptions,
+} from "./market-radar-store"
+export {
   CROSS_FORM_DERIVATION_SCHEMA,
   CROSS_FORM_KINDS,
   CrossFormConsistencyError,

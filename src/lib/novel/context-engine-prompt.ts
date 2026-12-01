@@ -184,6 +184,13 @@ const FIELD_CONFIGS: FieldConfig[] = [
     renderIf: (pack) => Boolean(pack.narrativeVisibility),
   },
   { titleKey: "novel.contextPack.relatedChapters", fieldKey: "relatedChapters", layer: "L2" },
+  {
+    titleKey: "novel.contextPack.marketRadar",
+    fallbackTitle: "## 市场热点参考",
+    fieldKey: "marketRadar",
+    layer: "aux",
+    renderIf: (pack) => Boolean(pack.marketRadar?.trim()),
+  },
   // Wave 2 (v2.5.0): @引用段渲染条目（additive，与 relatedChapters 同款）
   { titleKey: "novel.contextPack.references", fieldKey: "references", layer: "aux" },
   {

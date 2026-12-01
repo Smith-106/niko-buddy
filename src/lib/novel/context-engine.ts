@@ -51,6 +51,7 @@ import { buildContextUsage } from "@/lib/context-usage"
 import { loadUserMemoryForProject } from "@/lib/user-memory/session"
 import { loadWorldBlueprint, worldBlueprintToPromptFragment } from "./world-blueprint"
 import { loadNarrativeState } from "./narrative-state"
+import { loadMarketRadarStore, formatMarketRadarContext } from "./market-radar-store"
 // EPIC-001 / TASK-004 / ADR-29: Style Exemplars loader（正向锚点注入，
 // de-ai-adapter 单次 pass 不变 — exemplar 经 contextPack 消费）。
 import { loadStyleExemplars, pickTopKExemplars, type StyleExemplar } from "./style-exemplars-loader"
@@ -849,7 +850,16 @@ export async function resolveDerivedStoreSections(
     recordGap?.("narrativeVisibility", "datasource_error")
     return undefined
   })
-  return { worldBlueprint, narrativeVisibility }
+  // TASK-W4-01: 市场热点雷达接入 context pack — 仅在 useInContext=true 且有信号时
+  // 按热度与预算渲染；关闭开关或无信号 → undefined → 不渲染（字节级不变）。
+  const marketRadar = await loadMarketRadarStore(projectPath).then(
+    (store) => formatMarketRadarContext(store) || undefined,
+  ).catch((error) => {
+    logDegradation("market radar load failed, skipping", error, { sourceFailed: true })
+    recordGap?.("marketRadar", "datasource_error")
+    return undefined
+  })
+  return { worldBlueprint, narrativeVisibility, marketRadar }
 }
 
 async function buildContextPackFromRawData(
@@ -947,6 +957,7 @@ async function buildContextPackFromRawData(
     communitySummaries: communitySummaries || undefined,
     worldBlueprint: derivedStores.worldBlueprint,
     narrativeVisibility: derivedStores.narrativeVisibility,
+    marketRadar: derivedStores.marketRadar,
     mustDo: buildMustDo(chapterGoal, previousChapterEnding, foreshadowingStates),
     mustAvoid: buildMustAvoid(canonRules, timeline, characterStates),
     nextChapterAdvice: buildNextChapterAdvice({
@@ -1385,7 +1396,7 @@ export function trimContextPack(
   const result: ContextPack = { ...pack }
   let total = dump.length
   // §GAP-89-02 dropOrder 有序丢弃（ainovel chapterWriterPrompt dropOrder +
-  // context-compact.ts CONTEXT_DROP_ORDER 同源顺序：键集合完全一致 27 键，
+  // context-compact.ts CONTEXT_DROP_ORDER 同源顺序：键集合完全一致 28 键，
   // techniqueBlocks 位置对齐 compact 顺序（recentChapterContents=80 →
   // recentSummaries=90 → characterAuras=100 → cognitionStates=110 →
   // relatedSettings=120 → techniqueBlocks=130）。超预算时先丢低优先级
@@ -1397,6 +1408,7 @@ export function trimContextPack(
     ["references", "引用检索"],
     ["referenceBindings", "素材引用绑定"],
     ["relatedChapters", "关联章节"],
+    ["marketRadar", "市场雷达"],
     ["communitySummaries", "社区摘要"],
     ["kbReferences", "知识库引用"],
     ["recentChapterContents", "章节正文"],

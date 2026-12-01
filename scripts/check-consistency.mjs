@@ -1527,6 +1527,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/export-history.json": ["src/lib/export/pdf-export-gate.ts"],
   ".novel/fanfic-merge-pending.json": ["src/lib/novel/fanfic-canon-import.ts"],
   ".novel/inspirations.json": ["src/lib/novel/inspiration-entry.ts"],
+  ".novel/market-radar.json": ["src/lib/novel/market-radar-store.ts"],
   ".novel/materials-library.json": ["src/lib/novel/materials-library.ts"],
   ".novel/narrative-state.json": ["src/lib/novel/narrative-state.ts"],
   ".novel/outline-model.json": ["src/lib/novel/outline-model-store.ts"],

@@ -79,6 +79,7 @@ export const SECTION_PRIORITY_BY_FIELD: Record<string, number> = {
   worldBlueprint: 19,
   narrativeVisibility: 20,
   relatedChapters: 21,
+  marketRadar: 21.5,
   recentChapterContents: 22,
   mustDo: 23,
   mustAvoid: 24,
