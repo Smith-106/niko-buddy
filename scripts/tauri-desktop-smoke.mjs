@@ -1573,6 +1573,58 @@ async function runModuleHeatmapSmoke(ui) {
   log('[PASS] DESKTOP-E2E-12 (6/6) ModuleHeatmapView zero unwired modules ("全部模块都在用") + geometry & error guard verified')
 }
 
+async function runPipelineMotionSmoke(ui) {
+  await ui.navigateToView("workbench", 15000)
+  await waitUntil(
+    () =>
+      ui.evalJs(
+        `Boolean(document.querySelector('[data-testid="workbench-view"]') && document.querySelector('details[data-testid="workbench-dev-views"]'))`,
+      ),
+    "WorkbenchView and workbench-dev-views rendered",
+    15000,
+  )
+  const devCardReady = await waitUntil(
+    () =>
+      ui.evalJs(`
+        const details = document.querySelector('details[data-testid="workbench-dev-views"]');
+        if (!details) return false;
+        if (!details.open) {
+          const summary = details.querySelector("summary");
+          if (!summary) return false;
+          summary.scrollIntoView({ block: "nearest", inline: "nearest" });
+          summary.click();
+          return false;
+        }
+        return Boolean(details.querySelector('[data-workbench-card="pipelineMotion"]'));
+      `),
+    "expand workbench-dev-views for pipelineMotion",
+    15000,
+  )
+  assert.equal(devCardReady, true, "Failed to expand details[data-testid=\"workbench-dev-views\"]")
+
+  await ui.clickSelector('[data-workbench-card="pipelineMotion"]', "workbench pipelineMotion card")
+  await waitUntil(
+    () =>
+      ui.evalJs(`
+        const eb = (${ERROR_BOUNDARY_DETECT_EXPR})(document);
+        if (eb?.triggered) return true;
+        const view = document.querySelector('[data-testid="pipeline-motion-view"]');
+        if (!view) return false;
+        if (document.querySelector('[data-testid="motion-view-loading"]')) return false;
+        return Boolean(document.querySelector('[data-testid="pipeline-motion-panel"]'));
+      `),
+    "PipelineMotionView settled",
+    15000,
+    100,
+  )
+  const motionLoadError = await ui.evalJs(
+    `document.querySelector('[data-testid="motion-load-error"]')?.textContent || null`,
+  )
+  assert.equal(motionLoadError, null, `Unexpected PipelineMotionView load error: ${motionLoadError}`)
+  await assertViewHealthy(ui, "pipelineMotion")
+  log("[PASS] Non-sidebar route workbench -> details[workbench-dev-views] -> pipelineMotion verified")
+}
+
 async function main() {
   if (shouldBuild && skipBuild) {
     throw new Error("Cannot pass both --build and --skip-build.")
@@ -2228,6 +2280,106 @@ async function main() {
     const acpStatusCheck = await ui.invokeFromWebview("antigravity_acp_status")
     assert.equal(typeof acpStatusCheck, "object")
     await ui.navigateToView("antigravityAcp")
+
+    const complianceNoticeState = await waitUntil(async () => {
+      return ui.evalJs(`
+        const notice = document.querySelector('[data-testid="acp-compliance-notice"]');
+        const opsPanel = document.querySelector("#acp-ops-panel");
+        if (!notice || !opsPanel) return false;
+        const style = window.getComputedStyle(notice);
+        const rect = notice.getBoundingClientRect();
+        const visible =
+          !notice.hidden &&
+          style.display !== "none" &&
+          style.visibility !== "hidden" &&
+          rect.width > 0 &&
+          rect.height > 0 &&
+          (notice.textContent || "").trim().length > 0;
+        if (!visible) return false;
+        return {
+          outsideOpsPanel: !opsPanel.contains(notice) && notice.closest("#acp-ops-panel") === null,
+          opsPanelHidden: Boolean(opsPanel.hidden),
+          visible,
+        };
+      `)
+    }, "acp-compliance-notice visible outside #acp-ops-panel")
+    assert.equal(
+      complianceNoticeState.outsideOpsPanel,
+      true,
+      `Expected [data-testid="acp-compliance-notice"] outside #acp-ops-panel, got: ${JSON.stringify(complianceNoticeState)}`,
+    )
+    assert.equal(
+      complianceNoticeState.visible,
+      true,
+      `Expected [data-testid="acp-compliance-notice"] visible, got: ${JSON.stringify(complianceNoticeState)}`,
+    )
+
+    const writerPluginStatus = await ui.invokeFromWebview("writer_plugin_status", {
+      projectPath: bookBPath,
+    })
+    assert.equal(
+      writerPluginStatus?.pluginVersion,
+      "1.4.1",
+      `Expected writer_plugin_status.pluginVersion === "1.4.1", got: ${JSON.stringify(writerPluginStatus)}`,
+    )
+    assert.equal(
+      writerPluginStatus?.declarativeOnly,
+      true,
+      `Expected writer_plugin_status.declarativeOnly === true, got: ${JSON.stringify(writerPluginStatus)}`,
+    )
+
+    const expectSubagentReject = async (label, invokeArgs, errorPattern) => {
+      let errMsg = null
+      try {
+        await ui.invokeFromWebview("antigravity_subagent_run", invokeArgs)
+      } catch (err) {
+        errMsg = err?.message || String(err)
+      }
+      assert.ok(errMsg !== null, `Expected antigravity_subagent_run (${label}) to reject, but it succeeded`)
+      assert.match(
+        errMsg,
+        errorPattern,
+        `Unexpected antigravity_subagent_run (${label}) rejection message: ${errMsg}`,
+      )
+    }
+
+    await expectSubagentReject(
+      "relative workspacePath",
+      { task: "smoke cwd guard", workspacePath: "relative/smoke-workspace" },
+      /absolute path/i,
+    )
+    await expectSubagentReject(
+      "parent traversal workspacePath",
+      { task: "smoke cwd guard", workspacePath: `${normalizePath(bookBPath)}/../escape` },
+      /Path traversal|\.\./i,
+    )
+    await expectSubagentReject(
+      "sensitive credential workspacePath",
+      { task: "smoke cwd guard", workspacePath: `${normalizePath(isolatedHome)}/.ssh` },
+      /Refusing credential directory|\.ssh/i,
+    )
+    if (process.platform === "win32") {
+      await expectSubagentReject(
+        "sensitive Windows OS workspacePath",
+        { task: "smoke cwd guard", workspacePath: "C:/Windows" },
+        /Refusing Windows OS directory/i,
+      )
+    }
+    await expectSubagentReject(
+      "model flag injection -p",
+      { task: "smoke model guard", workspacePath: bookBPath, model: "-p" },
+      /Invalid model slug|must not start with/i,
+    )
+
+    const cancelUnknownRes = await ui.invokeFromWebview("antigravity_subagent_cancel", {
+      runId: "smoke-unknown-run-id-0001",
+    })
+    assert.equal(
+      cancelUnknownRes,
+      false,
+      `Expected antigravity_subagent_cancel with unknown runId to return false, got: ${JSON.stringify(cancelUnknownRes)}`,
+    )
+
     await ui.clickSelector('[data-testid="acp-slot-tab-architect"]', "acp-slot-tab-architect")
     const architectLockDom = await waitUntil(async () => {
       return ui.evalJs(`
@@ -2240,7 +2392,7 @@ async function main() {
     assert.equal(architectLockDom.disabled, true, `Expected #acp-mcp-profile-select disabled, got: ${JSON.stringify(architectLockDom)}`)
     assert.equal(architectLockDom.hasHint, true, "Expected acp-architect-profile-locked-hint for architect slot")
     log(
-      `[PASS] 10/12 LanceDB CJK FTS (hits=${canonSearchRes.hits.length}) + vector chunk match + ACP Architect lock verified`,
+      `[PASS] 10/12 LanceDB CJK FTS (hits=${canonSearchRes.hits.length}) + vector match + ACP compliance/lock + writer_plugin v${writerPluginStatus.pluginVersion} + subagent guards & cancel verified`,
     )
 
     // 11. WorldLibraryView + ForeshadowingPanel in-place persistence + InterfaceSection analytics_enabled opt-out
@@ -2408,7 +2560,7 @@ async function main() {
     // DESKTOP-E2E-12 Wave 4 Studios under zero LLM key on active project bookBPath (before Check #12 full view sweep & cleanup)
     await runWave4StudiosSmoke(ui, bookBPath)
 
-    // 12. HTTP MCP deduction.{list,read} + exact profile tool counts (56/42/34/28) + AppLayout view/geometry/error sweep + ModuleHeatmapView
+    // 12. HTTP MCP deduction.{list,read} + exact profile tool counts (56/41/34/28) + AppLayout view/geometry/error sweep + pipelineMotion + ModuleHeatmapView
     const simFrameworksDir = path.join(bookBPath, ".niko-buddy", "simulations", "frameworks")
     const simResultsDir = path.join(bookBPath, ".niko-buddy", "simulations", "results")
     fs.mkdirSync(simFrameworksDir, { recursive: true })
@@ -2460,7 +2612,7 @@ async function main() {
       `deduction.read traversal rejection message mismatch: ${dedTraversalCall.textContent}`,
     )
 
-    // Profile tool count matrix: FullLegacy=56 (via mcp_session_grant_full), WriterSub=42, Architect=34, Reviewer=28
+    // Profile tool count matrix: FullLegacy=56 (via mcp_session_grant_full), WriterSub=41, Architect=34, Reviewer=28
     const architectSession = {
       ...(await mcpInitSession("architect", bearerToken, "smoke-architect")),
       token: bearerToken,
@@ -2475,7 +2627,21 @@ async function main() {
     const reviewerTools = await mcpListTools(reviewerSession)
     const fullProjectScopeTools = await mcpListTools(fullLegacySession)
 
-    assert.equal(writerTools.length, 42, `Expected WriterSub tool count 42, got ${writerTools.length}`)
+    assert.equal(writerTools.length, 41, `Expected WriterSub tool count 41, got ${writerTools.length}`)
+    const writerToolNames = writerTools.map((tool) => tool?.name).filter(Boolean)
+    assert.equal(
+      writerToolNames.includes("draft.record_review"),
+      false,
+      "WriterSub tools/list must omit draft.record_review",
+    )
+    const writerHiddenReview = await mcpCallTool(writerSession, "draft.record_review", {})
+    assert.equal(writerHiddenReview.result?.isError, true, "WriterSub must block draft.record_review")
+    assert.equal(
+      writerHiddenReview.payload?.code,
+      "TOOL_HIDDEN_BY_PROFILE",
+      `Expected TOOL_HIDDEN_BY_PROFILE for writer-sub draft.record_review, got: ${writerHiddenReview.textContent}`,
+    )
+    assert.match(writerHiddenReview.textContent, /TOOL_HIDDEN_BY_PROFILE/)
     assert.equal(architectTools.length, 34, `Expected Architect tool count 34, got ${architectTools.length}`)
     assert.equal(reviewerTools.length, 28, `Expected Reviewer tool count 28, got ${reviewerTools.length}`)
     assert.equal(
@@ -2513,6 +2679,13 @@ async function main() {
       `)
     }, "collect all expanded AppLayout sidebar views", 15000)
 
+    for (const requiredView of ["search", "trash", "workbench"]) {
+      assert.ok(
+        viewIds.includes(requiredView),
+        `Expected expanded sidebar viewIds to include "${requiredView}", got: ${JSON.stringify(viewIds)}`,
+      )
+    }
+
     for (const viewId of viewIds) {
       await ui.navigateToView(viewId, 15000)
       await waitUntil(
@@ -2529,6 +2702,35 @@ async function main() {
         15000,
         100,
       )
+      if (viewId === "search") {
+        await waitUntil(
+          () =>
+            ui.evalJs(`
+              const eb = (${ERROR_BOUNDARY_DETECT_EXPR})(document);
+              if (eb?.triggered) return true;
+              const wrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1");
+              return Boolean(wrapper && wrapper.querySelector('input[type="text"]'));
+            `),
+          'view "search" SearchView input rendered',
+          15000,
+          100,
+        )
+      }
+      if (viewId === "trash") {
+        await waitUntil(
+          () =>
+            ui.evalJs(`
+              const eb = (${ERROR_BOUNDARY_DETECT_EXPR})(document);
+              if (eb?.triggered) return true;
+              const bodyText = document.body?.innerText || "";
+              if (bodyText.includes("正在加载回收站") || bodyText.includes("Loading trash")) return false;
+              return Boolean(document.querySelector('[data-view="trash"][aria-current="page"]'));
+            `),
+          'view "trash" TrashPanel async load settled',
+          15000,
+          100,
+        )
+      }
       if (viewId === "backupExport") {
         await waitUntil(
           () =>
@@ -2548,10 +2750,11 @@ async function main() {
       await assertViewHealthy(ui, viewId)
     }
 
+    await runPipelineMotionSmoke(ui)
     await runModuleHeatmapSmoke(ui)
 
     log(
-      `[PASS] 12/12 deduction.{list,read} + profiles(56/42/34/28) + ${viewIds.length}-view + moduleHeatmap geometry & zero-error guard verified`,
+      `[PASS] 12/12 deduction.{list,read} + profiles(56/41/34/28) + ${viewIds.length}-view (incl. search/trash) + pipelineMotion + moduleHeatmap geometry & zero-error guard verified`,
     )
     log("RESULT: 12/12 + DESKTOP-E2E-12 Wave 4 Studios real Windows WebView2 + Rust IPC smoke checks passed")
   } finally {
