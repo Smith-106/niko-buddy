@@ -397,8 +397,19 @@ describe("previewLineage 异常降级（STD-W4G-JC-08）", () => {
       artifactId: "pa-valid",
       version: "",
     }
-    render(<CoverPromptWorkbench templates={TEMPLATES} promptArtifact={emptyVersionArtifact} imagePort={mockPort} />)
+    const { rerender } = render(
+      <CoverPromptWorkbench templates={TEMPLATES} promptArtifact={emptyVersionArtifact} imagePort={mockPort} />,
+    )
     expect(document.querySelector('[data-cover-artifact-warning="true"]')).toBeTruthy()
     expect(document.querySelector('[data-cover-lineage="true"]')).toBeNull()
+
+    const recoveredArtifact: PromptArtifact = {
+      ...emptyIdArtifact,
+      artifactId: "pa-valid",
+      version: "v1",
+    }
+    rerender(<CoverPromptWorkbench templates={TEMPLATES} promptArtifact={recoveredArtifact} imagePort={mockPort} />)
+    expect(document.querySelector('[data-cover-artifact-warning="true"]')).toBeNull()
+    expect(document.querySelector('[data-cover-lineage="true"]')).toBeTruthy()
   })
 })

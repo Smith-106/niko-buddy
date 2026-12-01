@@ -1746,6 +1746,7 @@ async function main() {
           break
         }
       } catch (err) {
+        if (err && err.fatal) throw err
         lastDomRes = { thrown: err?.message || String(err) }
       }
       await sleep(400)
@@ -2521,7 +2522,7 @@ async function main() {
             if (!wrapper) return false;
             const r = wrapper.getBoundingClientRect();
             const text = (wrapper.innerText || "").trim();
-            if (text === "加载中..." || text === "Loading...") return false;
+            if (/^(加载中(?:\.{3}|…)?|Loading(?:\.{3}|…)?)$/.test(text)) return false;
             return wrapper.childElementCount > 0 && r.width > 0 && r.height > 0;
           `),
         `view "${viewId}" rendered non-zero contentWrapper`,

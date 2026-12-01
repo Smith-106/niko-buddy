@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 /** 提示词注册表面板：只读枚举 + 展开预览 + 两条显式 N/A + PromptLab 项目级覆写持久化测试。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { PromptRegistryPanel } from "./prompt-registry-panel"
 import type { PromptRegistryEntry } from "@/lib/novel"
 import zhLocale from "@/i18n/zh.json"
@@ -487,10 +487,11 @@ describe("PromptRegistryPanel", () => {
     })
     const bumpsBeforeStaleResolve = mockState.bumpDataVersion.mock.calls.length
 
-    // 项目A迟到成功：不得覆盖项目B的 overrideStore / feedback / error，也不得触发 bumpDataVersion
-    resolveSaveA()
-    await Promise.resolve()
-    await Promise.resolve()
+    // 项目A迟到成功：冲刷完整异步链（含 withProjectLock 与 React 提交）后，不得覆盖项目B的 overrideStore / feedback / error，也不得触发 bumpDataVersion
+    await act(async () => {
+      resolveSaveA()
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    })
     expect(screen.queryByTestId("prompt-override-badge-deepChapterDraft")).toBeNull()
     expect(screen.queryByTestId("prompt-override-status-deepChapterDraft")).toBeNull()
     expect(screen.getByTestId("prompt-override-badge-outlineGeneration")).toBeTruthy()
@@ -514,9 +515,10 @@ describe("PromptRegistryPanel", () => {
       (screen.getByTestId("prompt-override-reset-outlineGeneration") as HTMLButtonElement).disabled,
     ).toBe(false)
 
-    rejectResetB(new Error("ProjB late reset failure"))
-    await Promise.resolve()
-    await Promise.resolve()
+    await act(async () => {
+      rejectResetB(new Error("ProjB late reset failure"))
+      await new Promise<void>((resolve) => setTimeout(resolve, 0))
+    })
     expect(screen.queryByTestId("prompt-override-error-outlineGeneration")).toBeNull()
     expect(mockState.bumpDataVersion).toHaveBeenCalledTimes(bumpsBeforeStaleResolve)
   })
