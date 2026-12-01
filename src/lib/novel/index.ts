@@ -247,7 +247,7 @@ export { EMPTY_IDEA_INPUT, hasPersistedDirectorState, loadDirectorPersisted, sav
 export type { DirectorIdeaInput, DirectorPersistedFile } from "./director-pipeline-store"
 export { REQUIRED_WORLD_LAYERS, WORLD_LAYERS, deriveWorldBlueprint, deriveAndSaveWorldBlueprint, loadWorldBlueprint, mergeWorldBlueprintPatch, saveWorldBlueprint, validateWorldBlueprint, worldBlueprintToPromptFragment, createEmptyWorldBlueprint } from "./world-blueprint"
 export type { WorldBlueprint, WorldBlueprintPatch, WorldBlueprintSeed, WorldLayer, WorldValidation, WorldFinding } from "./world-blueprint"
-export { DISMANTLING_DIRECTIVE_MAX_CHARS, buildDismantlingAnalysisPrompt, buildDismantlingReferenceDirective, buildDismantlingWebResearchPrompt, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis, loadDismantlingLibrary, normalizeDismantlingLibrary, saveDismantlingLibrary, selectNextDismantlingBatch, splitDismantlingTextIntoChapters } from "./dismantling"
+export { DISMANTLING_DIRECTIVE_MAX_CHARS, buildDismantlingAnalysisPrompt, buildDismantlingReferenceDirective, buildDismantlingWebResearchPrompt, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis, loadDismantlingLibrary, normalizeDismantlingLibrary, normalizeDismantlingProjectTitle, saveDismantlingLibrary, selectNextDismantlingBatch, splitDismantlingTextIntoChapters } from "./dismantling"
 export type { DismantlingAnalysis, DismantlingChapter, DismantlingLibrary, DismantlingProject } from "./dismantling"
 export { formatDoctorReport, runProjectDoctor } from "./doctor"
 export type { DoctorFinding, DoctorReport, DoctorSeverity } from "./doctor"
@@ -1731,6 +1731,7 @@ export type {
   PromptOverrideDescriptor,
   PromptOverrideEntry,
   PromptOverrideId,
+  PromptOverrideRuntimeStatus,
   PromptOverrideScene,
   PromptOverrideVariableMeta,
   PromptOverrideWriteOptions,

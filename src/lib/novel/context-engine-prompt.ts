@@ -448,8 +448,16 @@ export function contextPackToPrompt(
       .filter((s) => !PROTECTED_TRIM_FIELDS.has(s.fieldKey))
       .map((s) => s.title)
       .join("\n")
+    const renderedFieldKeys = new Set(fieldSections.map((s) => s.fieldKey))
+    const packForTrim: ContextPack = { ...pack }
+    if (!renderedFieldKeys.has("recentChapterContents")) {
+      packForTrim.recentChapterContents = []
+    }
+    if (options?.excludeCanonRulesBase) {
+      packForTrim.canonRules = splitCanonRules(pack).delta
+    }
     const alreadyCountedInTrim = estimatePromptTokens(
-      [pack.task, pack.canonRules].filter(Boolean).join("\n"),
+      [packForTrim.task, packForTrim.canonRules].filter(Boolean).join("\n"),
     )
     const renderedOverheadTokens = Math.max(
       0,
@@ -458,7 +466,7 @@ export function contextPackToPrompt(
         alreadyCountedInTrim,
     )
     const trimTokenBudget = Math.max(1, tokenBudget - renderedOverheadTokens)
-    const trimResult = trimContextPack(pack, trimTokenBudget, {
+    const trimResult = trimContextPack(packForTrim, trimTokenBudget, {
       excludeOutline: options?.excludeOutline,
       budgetUnit: "tokens",
     })

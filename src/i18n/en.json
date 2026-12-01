@@ -3483,7 +3483,9 @@
       "healthViolation": "Conservation violation: missing provenance {{missing}} / duplicates {{duplicates}}",
       "updatedAt": "Updated: {{time}}",
       "errorLoad": "Failed to load market radar store: {{message}}",
-      "errorAction": "Action failed: {{message}}"
+      "errorAction": "Action failed: {{message}}",
+      "sourceRefLabel": "Source Ref (Optional)",
+      "sourceRefPlaceholder": "e.g. Qidian Monthly / Fanqie Hot List"
     },
     "workflowEditor": {
       "title": "Workflow Config & Run Ledger",

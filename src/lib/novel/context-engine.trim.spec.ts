@@ -528,4 +528,21 @@ describe("STD-W4-13: 必填字段类型守恒、字符量纲统一与 contextPac
     expect(prompt).toContain("P1必做_MUSTDO_KEEP")
     expect(prompt).toContain("P0禁区_MUSTAVOID_KEEP")
   })
+
+  it("layeredRecall=default 时 unrendered 的 recentChapterContents 不应虚占 trimContextPack 预算误杀 searchResults", () => {
+    const rawChapterHuge = "RawBodyNotRendered_".repeat(400) // ~7600 chars，在 default 模式下根本不渲染
+    const pack = {
+      task: "写第30章",
+      outline: "核心大纲",
+      canonRules: "正史基准_BASE\n临时约束_DELTA",
+      searchResults: "MATCH_SEARCH_RESULT_SHOULD_SURVIVE",
+      relatedChapters: "MATCH_RELATED_CHAPTER_SHOULD_SURVIVE",
+      recentChapterContents: [rawChapterHuge],
+    } as unknown as ContextPack
+
+    const prompt = contextPackToPrompt(pack, 220, { layeredRecall: "default" })
+    expect(prompt).toContain("MATCH_SEARCH_RESULT_SHOULD_SURVIVE")
+    expect(prompt).toContain("MATCH_RELATED_CHAPTER_SHOULD_SURVIVE")
+    expect(prompt).not.toContain("RawBodyNotRendered_")
+  })
 })

@@ -1131,7 +1131,7 @@ describe("W1 补强：canonStoreWriter 剩余 IPC 分支", () => {
     expect(invokeMock).not.toHaveBeenCalledWith("canon_supersede_edges", expect.anything())
   })
 
-  it("未知 kind 兜底：直接下发 request → supersede", async () => {
+  it("未知 kind 兜底：经 DTO 构造器校验、剥离 null 并补齐 new_edges 后下发 supersede", async () => {
     invokeMock.mockResolvedValue({ result: {}, max_revision: 6 })
     const res = await canonStoreWriter("P", {
       request: { old_edge_ids: [], cap_chapter: 1 },
@@ -1139,8 +1139,15 @@ describe("W1 补强：canonStoreWriter 剩余 IPC 分支", () => {
     expect(res).toEqual({ ok: true, revision: 6 })
     expect(invokeMock).toHaveBeenCalledWith("canon_supersede_edges", {
       projectId: "P",
-      request: { old_edge_ids: [], cap_chapter: 1 },
+      request: { old_edge_ids: [], cap_chapter: 1, new_edges: [] },
     })
+
+    // 非法 cap_chapter 经同一构造器 fail-loud 拦截，不绕过校验直发 Rust
+    const invalidRes = await canonStoreWriter("P", {
+      request: { old_edge_ids: [], cap_chapter: Number.NaN },
+    } as unknown as CanonCanonPayload)
+    expect(invalidRes.ok).toBe(false)
+    expect(invalidRes.error).toContain("cap_chapter")
   })
 })
 

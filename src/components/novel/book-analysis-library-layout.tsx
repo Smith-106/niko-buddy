@@ -6,6 +6,7 @@ import {
   buildEnabledDismantlingDirective,
   extractStructureMemoryFromAnalysis,
   normalizeDismantlingLibrary,
+  normalizeDismantlingProjectTitle,
   splitDismantlingTextIntoChapters,
 } from "@/lib/novel"
 import type { BookAnalysisLibraryState, DismantlingLibrary, DismantlingProject } from "@/lib/novel"
@@ -31,27 +32,18 @@ function mergeUniqueEntries(existing: string[], incoming: string[]): string[] {
   return result
 }
 
-function normalizeDismantlingTitleKey(title: string): string {
-  return title
-    .normalize("NFKC")
-    .trim()
-    .replace(/\.(txt|md|mdx|doc|docx)$/i, "")
-    .replace(/\s+/g, "")
-    .toLowerCase()
-}
-
 function allocateUniqueDismantlingTitle(
   baseTitle: string,
   existingProjects: readonly DismantlingProject[],
 ): string {
   const existingKeys = new Set(
-    existingProjects.map((item) => normalizeDismantlingTitleKey(item.title)).filter(Boolean),
+    existingProjects.map((item) => normalizeDismantlingProjectTitle(item.title)).filter(Boolean),
   )
-  if (!existingKeys.has(normalizeDismantlingTitleKey(baseTitle))) {
+  if (!existingKeys.has(normalizeDismantlingProjectTitle(baseTitle))) {
     return baseTitle
   }
   let suffix = 2
-  while (existingKeys.has(normalizeDismantlingTitleKey(`${baseTitle} (${suffix})`))) {
+  while (existingKeys.has(normalizeDismantlingProjectTitle(`${baseTitle} (${suffix})`))) {
     suffix += 1
   }
   return `${baseTitle} (${suffix})`

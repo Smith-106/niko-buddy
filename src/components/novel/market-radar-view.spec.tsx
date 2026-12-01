@@ -472,4 +472,46 @@ describe("MarketRadarView", () => {
     expect(screen.queryByTestId("market-radar-error")).toBeNull()
     expect(screen.getByTestId("market-radar-empty")).toBeInTheDocument()
   })
+
+  it("切换 activeProjectPath 后在目标项目加载完成前立即清空旧快照，不遗留旧数据或跨项目清空按钮", async () => {
+    const storeA = makeStore({
+      signals: [
+        {
+          signalId: "sig-a",
+          topic: "项目A专属热点",
+          heat: 95,
+          sourceRef: "https://a.example/rss.xml",
+          origin: "feed" as const,
+        },
+      ],
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      useInContext: true,
+    })
+    let resolveLoadB!: (val: ReturnType<typeof makeStore>) => void
+    novelMocks.loadMarketRadarStore
+      .mockResolvedValueOnce(storeA)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveLoadB = resolve
+          }),
+      )
+
+    const { rerender } = render(<MarketRadarView projectPath="/tmp/proj-a-win" />)
+    await screen.findByTestId("market-radar-signal-sig-a")
+    expect(screen.getByTestId("market-radar-clear-btn")).not.toBeDisabled()
+
+    rerender(<MarketRadarView projectPath="/tmp/proj-b-win" />)
+    // 切换后目标项目仍在 loading：旧列表、清空按钮与 health 横幅立即消失，勾选态复位且禁用
+    expect(screen.getByTestId("market-radar-skeleton")).toBeInTheDocument()
+    expect(screen.queryByTestId("market-radar-signal-sig-a")).toBeNull()
+    expect(screen.queryByTestId("market-radar-clear-btn")).toBeNull()
+    expect(screen.queryByTestId("market-radar-health")).toBeNull()
+    const useInCtx = screen.getByTestId("market-radar-use-in-context") as HTMLInputElement
+    expect(useInCtx.checked).toBe(false)
+    expect(useInCtx).toBeDisabled()
+
+    resolveLoadB(makeStore({ signals: [], artifact: null }))
+    await screen.findByTestId("market-radar-empty")
+  })
 })

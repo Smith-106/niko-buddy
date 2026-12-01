@@ -3089,7 +3089,9 @@
       "healthViolation": "守恒校验异常：缺失溯源 {{missing}} / 重复 {{duplicates}}",
       "updatedAt": "最近更新：{{time}}",
       "errorLoad": "读取市场雷达数据失败：{{message}}",
-      "errorAction": "操作失败：{{message}}"
+      "errorAction": "操作失败：{{message}}",
+      "sourceRefLabel": "来源标识（可选）",
+      "sourceRefPlaceholder": "例如：起点月票榜 / 番茄热榜"
     },
     "workflowEditor": {
       "title": "工作流配置与运行台",

@@ -877,11 +877,9 @@ export async function canonStoreWriter(
       return { ok: true, revision: res.max_revision, ...(gateHit ? { gate: gateHit } : {}) }
     }
     // 未知 kind 兜底 (兼容旧调用方直接传 request; TS 收窄后 payload 为 never,
-    // 运行时仅当既有调用方以非 discriminated 形状传入时到达)
+    // 运行时仅当既有调用方以非 discriminated 形状传入时到达；统一经 DTO 构造器校验并剥离 null)
     const fallbackReq = (payload as { request: CanonSupersedeRequestInput }).request
-    const normalizedFallback = Array.isArray(fallbackReq?.new_edges)
-      ? buildCanonSupersedeRequestDto(fallbackReq)
-      : (fallbackReq as CanonSupersedeRequestDto)
+    const normalizedFallback = buildCanonSupersedeRequestDto(fallbackReq)
     const res = await canonSupersedeEdges(projectPath, normalizedFallback)
     return { ok: true, revision: res.max_revision }
   } catch (err) {

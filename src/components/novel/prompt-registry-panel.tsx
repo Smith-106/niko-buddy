@@ -59,7 +59,11 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
   const [expandedOverrideId, setExpandedOverrideId] = useState<PromptOverrideId | null>(null)
   const [draftTemplates, setDraftTemplates] = useState<Partial<Record<PromptOverrideId, string>>>({})
   const [sampleVarMap, setSampleVarMap] = useState<Partial<Record<PromptOverrideId, Record<string, string>>>>({})
-  const [savingId, setSavingId] = useState<PromptOverrideId | null>(null)
+  const [pendingAction, setPendingAction] = useState<{
+    id: PromptOverrideId
+    kind: "save" | "reset"
+  } | null>(null)
+  const savingId = pendingAction?.id ?? null
   const [feedbackById, setFeedbackById] = useState<Partial<Record<PromptOverrideId, string>>>({})
   const [errorById, setErrorById] = useState<Partial<Record<PromptOverrideId, string>>>({})
 
@@ -97,7 +101,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
       ?? descriptor.defaultTemplate
     setErrorById((prev) => ({ ...prev, [descriptor.id]: undefined }))
     setFeedbackById((prev) => ({ ...prev, [descriptor.id]: undefined }))
-    setSavingId(descriptor.id)
+    setPendingAction({ id: descriptor.id, kind: "save" })
     try {
       const nextStore = await savePromptOverride(trimmedProjectPath, descriptor.id, draft)
       hasLoadedOverridesRef.current = Object.keys(nextStore.overrides).length > 0
@@ -112,14 +116,14 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
     } catch (caught) {
       setErrorById((prev) => ({ ...prev, [descriptor.id]: toErrorMessage(caught) }))
     } finally {
-      setSavingId(null)
+      setPendingAction(null)
     }
   }
 
   const handleResetOverride = async (descriptor: PromptOverrideDescriptor) => {
     setErrorById((prev) => ({ ...prev, [descriptor.id]: undefined }))
     setFeedbackById((prev) => ({ ...prev, [descriptor.id]: undefined }))
-    setSavingId(descriptor.id)
+    setPendingAction({ id: descriptor.id, kind: "reset" })
     try {
       const nextStore = await resetPromptOverride(trimmedProjectPath, descriptor.id)
       hasLoadedOverridesRef.current = Object.keys(nextStore.overrides).length > 0
@@ -139,7 +143,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
     } catch (caught) {
       setErrorById((prev) => ({ ...prev, [descriptor.id]: toErrorMessage(caught) }))
     } finally {
-      setSavingId(null)
+      setPendingAction(null)
     }
   }
 
@@ -165,6 +169,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                     <button
                       type="button"
                       data-testid={`prompt-registry-toggle-${entry.id}`}
+                      aria-expanded={expanded === entry.id}
                       onClick={() => setExpanded((prev) => (prev === entry.id ? null : entry.id))}
                       className="text-left text-foreground hover:underline"
                     >
@@ -245,6 +250,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                   <button
                     type="button"
                     data-testid={`prompt-override-toggle-${descriptor.id}`}
+                    aria-expanded={isOpen}
                     onClick={() =>
                       setExpandedOverrideId((prev) =>
                         prev === descriptor.id ? null : descriptor.id,
@@ -400,7 +406,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                           onClick={() => void handleSaveOverride(descriptor)}
                         >
                           <Save className="mr-1 h-3.5 w-3.5" />
-                          {savingId === descriptor.id
+                          {pendingAction?.id === descriptor.id && pendingAction.kind === "save"
                             ? tOr("novel.promptRegistry.savingAction", "保存中…")
                             : tOr("novel.promptRegistry.saveAction", "保存覆盖")}
                         </Button>
@@ -413,7 +419,9 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                           onClick={() => void handleResetOverride(descriptor)}
                         >
                           <RotateCcw className="mr-1 h-3.5 w-3.5" />
-                          {tOr("novel.promptRegistry.resetAction", "恢复默认")}
+                          {pendingAction?.id === descriptor.id && pendingAction.kind === "reset"
+                            ? tOr("novel.promptRegistry.resettingAction", "恢复中…")
+                            : tOr("novel.promptRegistry.resetAction", "恢复默认")}
                         </Button>
                       </div>
                     ) : null}

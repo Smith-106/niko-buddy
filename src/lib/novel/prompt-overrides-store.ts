@@ -598,7 +598,8 @@ export async function savePromptOverride(
   template: string,
   options?: PromptOverrideWriteOptions,
 ): Promise<PromptOverridesStore> {
-  if (!projectPath.trim()) {
+  const trimmedProjectPath = projectPath.trim()
+  if (!trimmedProjectPath) {
     throw new Error("缺少项目路径，无法保存提示词覆盖")
   }
   if (!isPromptOverrideId(promptId)) {
@@ -608,7 +609,7 @@ export async function savePromptOverride(
     throw new Error("提示词覆盖模板不能为空白")
   }
   // STD-W4-04: 外层项目写锁包住 RMW，createAtomicJsonStore 内无锁，不会产生嵌套锁死锁。
-  return withProjectLock(`prompt-overrides:${projectPath}`, async () => {
+  return withProjectLock(`prompt-overrides:${trimmedProjectPath}`, async () => {
     const current = await loadPromptOverridesStore(projectPath)
     const now = (options?.now ?? defaultNowIso)()
     const next: PromptOverridesStore = {
@@ -633,13 +634,14 @@ export async function resetPromptOverride(
   promptId: PromptOverrideId,
   options?: PromptOverrideWriteOptions,
 ): Promise<PromptOverridesStore> {
-  if (!projectPath.trim()) {
+  const trimmedProjectPath = projectPath.trim()
+  if (!trimmedProjectPath) {
     throw new Error("缺少项目路径，无法重置提示词覆盖")
   }
   if (!isPromptOverrideId(promptId)) {
     throw new Error(`不支持的提示词覆盖标识：${String(promptId)}`)
   }
-  return withProjectLock(`prompt-overrides:${projectPath}`, async () => {
+  return withProjectLock(`prompt-overrides:${trimmedProjectPath}`, async () => {
     const current = await loadPromptOverridesStore(projectPath)
     const now = (options?.now ?? defaultNowIso)()
     const nextOverrides = { ...current.overrides }

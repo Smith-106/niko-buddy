@@ -402,6 +402,9 @@ describe("PromptRegistryPanel", () => {
     )
 
     fireEvent.click(screen.getByTestId("prompt-override-reset-deepChapterDraft"))
+    expect(screen.getByTestId("prompt-override-toggle-deepChapterDraft").getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getByTestId("prompt-override-reset-deepChapterDraft").textContent).toContain("恢复中")
+    expect(screen.getByTestId("prompt-override-save-deepChapterDraft").textContent).toContain("保存覆盖")
     fireEvent.click(screen.getByTestId("prompt-override-toggle-outlineGeneration"))
     expect(
       (screen.getByTestId("prompt-override-save-outlineGeneration") as HTMLButtonElement).disabled,
@@ -419,5 +422,7 @@ describe("PromptRegistryPanel", () => {
         (screen.getByTestId("prompt-override-save-outlineGeneration") as HTMLButtonElement).disabled,
       ).toBe(false)
     })
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-deepChapterDraft"))
+    expect(screen.getByTestId("prompt-override-reset-deepChapterDraft").textContent).toContain("恢复默认")
   })
 })

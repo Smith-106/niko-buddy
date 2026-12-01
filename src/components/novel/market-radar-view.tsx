@@ -136,6 +136,7 @@ export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
 
   useEffect(() => {
     requestEpochRef.current += 1
+    setSnapshot(createEmptySnapshot())
     setFeedUrl("")
     setImportText("")
     setSourceRefInput("")
@@ -373,7 +374,7 @@ export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
               size="xs"
               data-testid="market-radar-clear-btn"
               onClick={handleClearSignals}
-              disabled={busy}
+              disabled={controlsDisabled}
             >
               <Trash2 className="size-3.5" />
               {t("novel.marketRadar.clearAll")}
@@ -434,7 +435,7 @@ export function MarketRadarView({ projectPath }: MarketRadarViewProps) {
                   size="xs"
                   data-testid={`market-radar-remove-${signal.id}`}
                   onClick={() => handleRemoveSignal(signal.id)}
-                  disabled={busy}
+                  disabled={controlsDisabled}
                 >
                   {t("novel.marketRadar.removeSignal")}
                 </Button>
