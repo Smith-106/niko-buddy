@@ -1,3 +1,5 @@
+import type { WorkflowTemplateOverrides } from "./workflow-config-store"
+
 // ==================== 常量 ====================
 
 /** 卷纲6项必填字段 */
@@ -82,20 +84,43 @@ export const CHAPTER_END_HOOK_TYPES = [
 
 // ==================== 模板函数 ====================
 
+function appendTemplateOverrides(
+  base: string,
+  extraInstructions: string | undefined,
+  customSections: readonly string[] | undefined,
+  headingPrefix: "##" | "###",
+): string {
+  const trimmedExtra = extraInstructions?.trim() ?? ""
+  const cleanSections = (customSections ?? []).map((s) => s.trim()).filter(Boolean)
+  if (!trimmedExtra && cleanSections.length === 0) {
+    return base
+  }
+  const extraLines: string[] = []
+  if (trimmedExtra) {
+    extraLines.push(`${headingPrefix} 附加工作流模板规则`, "", trimmedExtra, "")
+  }
+  for (const section of cleanSections) {
+    extraLines.push(`${headingPrefix} ${section}`, "", `[请补充「${section}」内容]`, "")
+  }
+  return `${base}${extraLines.join("\n")}`
+}
+
 /**
  * 生成卷纲标准化 Markdown 模板。
  *
  * @param volumeNumber - 卷号
  * @param title - 卷标题
  * @param chapterRange - 章节范围描述（如 "第1-20章"）
+ * @param overrides - 可选工作流模板定制覆写（缺省时输出逐字节不变）
  * @returns 卷纲 Markdown 字符串
  */
 export function getVolumeOutlineTemplate(
   volumeNumber: number,
   title: string,
   chapterRange: string,
+  overrides?: WorkflowTemplateOverrides,
 ): string {
-  return [
+  const base = [
     `# 卷纲_第${volumeNumber}卷${title ? `-${title}` : ""}.md`,
     "",
     "---",
@@ -175,6 +200,12 @@ export function getVolumeOutlineTemplate(
     "[基于当前结构给出的节点写作建议]",
     "",
   ].join("\n");
+  return appendTemplateOverrides(
+    base,
+    overrides?.volumeExtraInstructions,
+    overrides?.customVolumeSections,
+    "##",
+  );
 }
 
 /**
@@ -182,14 +213,16 @@ export function getVolumeOutlineTemplate(
  *
  * @param chapterNumber - 章节编号
  * @param title - 章节标题
+ * @param overrides - 可选工作流模板定制覆写（缺省时输出逐字节不变）
  * @returns 细纲 Markdown 字符串
  */
 export function getChapterOutlineTemplate(
   chapterNumber: number,
   title: string,
+  overrides?: WorkflowTemplateOverrides,
 ): string {
   const padded = String(Math.max(1, Math.floor(chapterNumber))).padStart(3, "0");
-  return [
+  const base = [
     `# 章纲（第${padded}章${title ? `-${title}` : ""}）`,
     "",
     "## 基础信息",
@@ -451,4 +484,10 @@ export function getChapterOutlineTemplate(
     "| 下一章推动力 | |",
     "",
   ].join("\n");
+  return appendTemplateOverrides(
+    base,
+    overrides?.chapterExtraInstructions,
+    overrides?.customChapterSections,
+    "###",
+  );
 }

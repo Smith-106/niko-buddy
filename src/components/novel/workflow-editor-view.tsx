@@ -1,40 +1,45 @@
 /**
- * workflow-editor-view.tsx — 工作流只读视图。
+ * workflow-editor-view.tsx — 项目工作流配置编辑台 + 只读模板/运行账本视图。
  *
  * ## 职责
- *   - 工作流模板注册表只读登记展示（按 kind 分组）+ 本项目运行事件账本
- *     （run-events.jsonl）尾部事件只读展示；
- *   - 注意：repo 内无可写工作流 DSL，本页只做只读展示，写回一律不做。
- *
- * ## 数据源（全部经 barrel `@/lib/novel`，已 grep 确认存在）
- *   - `listWorkflowTemplateRegistry()` + `groupWorkflowTemplates()`（纯函数，
- *     真源 = outline-templates 常量与渲染函数，零 IO）；
- *   - `loadRunEventLedgerStore(createFsRunEventLedgerStoreDeps(), projectPath)`
- *     （`{projectPath}/.novel/run-events.jsonl`，经 `@/commands/fs` readFile，
- *     缺失 → 空账本；损坏行 → fail-loud 错误，本页诚实展示错误）。
- *
- * ## 缺口记录（2026-10-19）
- *   - 无可写 DSL：不提供模板编辑/事件追加入口（appendRunEventToStore 真实存在
- *     但属于编排面写路径，本视图刻意不接线）。
- *   - 账本损坏行 fail-loud：此时模板区照常渲染，账本区显示读取失败原文。
- *
- * 中文 UI；只读。
+ *   1. 编辑并持久化 `<projectPath>/.novel/workflow-config.json`（档位覆写、加厚阶段开关、
+ *      Track B 技能阶段/钩子禁用、大纲模板补充规则/自定义章节字段，支持保存与恢复默认）；
+ *   2. P0 一致性硬门（`consistencyHardGateLocked`）UI 只读锁定，不可关闭；
+ *   3. 保留内置工作流模板只读登记清单与 `.novel/run-events.jsonl` 只读事件账本展示
+ *      （BG-W4-03：严禁向 `run-events.jsonl` 写入或追加任何记录）。
  *
  * @license MIT © Niko Buddy
  */
 
 import { useEffect, useState } from "react"
-import { Loader2, ScrollText } from "lucide-react"
-import { ReportCallout, ReportPage, ReportSection } from "./report-page"
+import { useTranslation } from "react-i18next"
+import { Loader2, Lock, RotateCcw, Save, ScrollText } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { Input } from "@/components/ui/input"
+import { Label } from "@/components/ui/label"
+import { Textarea } from "@/components/ui/textarea"
+import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
+import { useWikiStore } from "@/stores/wiki-store"
+import { toErrorMessage } from "@/lib/utils"
 import {
+  BUILTIN_WORKFLOW_HOOK_IDS,
+  WORKFLOW_SKILL_STAGES,
+  createDefaultWorkflowConfig,
   createFsRunEventLedgerStoreDeps,
   groupWorkflowTemplates,
   listWorkflowTemplateRegistry,
   loadRunEventLedgerStore,
+  loadWorkflowConfig,
+  resetWorkflowConfig,
+  saveWorkflowConfig,
+  type NovelSkillStage,
   type RunEventLedger,
+  type WorkflowConfig,
+  type WorkflowConfigInput,
   type WorkflowTemplateEntry,
   type WorkflowTemplateGroup,
 } from "@/lib/novel"
+import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 
 const EVENT_KIND_LABEL: Record<string, string> = {
   "gate-run": "门控运行",
@@ -58,6 +63,32 @@ const EVENT_ACTOR_LABEL: Record<string, string> = {
   user: "用户",
 }
 
+const STAGE_LABEL_KEYS: Record<NovelSkillStage, string> = {
+  pre_outline_soft_gate: "novel.workflowEditor.stage_pre_outline_soft_gate",
+  pre_write_prompt: "novel.workflowEditor.stage_pre_write_prompt",
+  post_draft_light_check: "novel.workflowEditor.stage_post_draft_light_check",
+  pre_six_dim_review: "novel.workflowEditor.stage_pre_six_dim_review",
+  post_gate_literary_polish: "novel.workflowEditor.stage_post_gate_literary_polish",
+}
+
+const BUILTIN_HOOK_SET = new Set<string>(BUILTIN_WORKFLOW_HOOK_IDS)
+
+type StageToggleValue = "inherit" | "enabled" | "disabled"
+
+interface WorkflowDraftForm {
+  workflowModeOverride: "" | AiWorkflowMode
+  consensusEnabled: StageToggleValue
+  literaryPolishAfterGate: StageToggleValue
+  disabledSkillStages: NovelSkillStage[]
+  disabledHookIds: string[]
+  customDisabledHookIdsText: string
+  chapterExtraInstructions: string
+  volumeExtraInstructions: string
+  customChapterSectionsText: string
+  customVolumeSectionsText: string
+  updatedAt: string
+}
+
 export interface RecentWorkflowEvent {
   readonly seq: number
   readonly eventId: string
@@ -73,10 +104,73 @@ export interface WorkflowSnapshot {
   readonly recentEvents: readonly RecentWorkflowEvent[]
   /** null = 账本读取正常（含文件缺失的空账本）；非 null = 损坏行原文。 */
   readonly ledgerError: string | null
+  /** 可选：测试/预览注入工作流配置，跳过磁盘加载。 */
+  readonly workflowConfig?: WorkflowConfig
+}
+
+function formatStageToggleValue(value: boolean | undefined): StageToggleValue {
+  if (value === true) return "enabled"
+  if (value === false) return "disabled"
+  return "inherit"
+}
+
+function parseStageToggleValue(raw: string): boolean | undefined {
+  if (raw === "enabled") return true
+  if (raw === "disabled") return false
+  return undefined
+}
+
+function splitListInput(raw: string): string[] {
+  return raw
+    .split(/[,，\n]/)
+    .map((item) => item.trim())
+    .filter(Boolean)
+}
+
+function toggleListItem<T extends string>(list: readonly T[], item: T): T[] {
+  return list.includes(item) ? list.filter((entry) => entry !== item) : [...list, item]
+}
+
+function toDraftForm(config: WorkflowConfig): WorkflowDraftForm {
+  return {
+    workflowModeOverride: config.workflowModeOverride ?? "",
+    consensusEnabled: formatStageToggleValue(config.stageSettings.consensusEnabled),
+    literaryPolishAfterGate: formatStageToggleValue(config.stageSettings.literaryPolishAfterGate),
+    disabledSkillStages: [...config.disabledSkillStages],
+    disabledHookIds: config.disabledHookIds.filter((id) => BUILTIN_HOOK_SET.has(id)),
+    customDisabledHookIdsText: config.disabledHookIds.filter((id) => !BUILTIN_HOOK_SET.has(id)).join(", "),
+    chapterExtraInstructions: config.templateOverrides.chapterExtraInstructions ?? "",
+    volumeExtraInstructions: config.templateOverrides.volumeExtraInstructions ?? "",
+    customChapterSectionsText: (config.templateOverrides.customChapterSections ?? []).join(", "),
+    customVolumeSectionsText: (config.templateOverrides.customVolumeSections ?? []).join(", "),
+    updatedAt: config.updatedAt,
+  }
+}
+
+function draftToConfigInput(draft: WorkflowDraftForm): WorkflowConfigInput {
+  return {
+    workflowModeOverride: draft.workflowModeOverride || null,
+    stageSettings: {
+      consensusEnabled: parseStageToggleValue(draft.consensusEnabled),
+      literaryPolishAfterGate: parseStageToggleValue(draft.literaryPolishAfterGate),
+    },
+    disabledSkillStages: draft.disabledSkillStages,
+    disabledHookIds: [
+      ...draft.disabledHookIds,
+      ...splitListInput(draft.customDisabledHookIdsText),
+    ],
+    templateOverrides: {
+      chapterExtraInstructions: draft.chapterExtraInstructions,
+      volumeExtraInstructions: draft.volumeExtraInstructions,
+      customChapterSections: splitListInput(draft.customChapterSectionsText),
+      customVolumeSections: splitListInput(draft.customVolumeSectionsText),
+    },
+    consistencyHardGateLocked: true,
+  }
 }
 
 /**
- * 装载：模板注册表（同步纯函数）+ 运行事件账本（磁盘）。
+ * 装载：模板注册表（同步纯函数）+ 运行事件账本（磁盘，严格只读）。
  * 账本损坏 → ledgerError 落原文，模板区不受影响。
  */
 export async function loadWorkflowSnapshot(projectPath: string): Promise<WorkflowSnapshot> {
@@ -110,43 +204,56 @@ export async function loadWorkflowSnapshot(projectPath: string): Promise<Workflo
       groups,
       ledgerEventCount: 0,
       recentEvents: [],
-      ledgerError: err instanceof Error && err.message ? err.message : String(err),
+      ledgerError: toErrorMessage(err),
     }
   }
 }
 
 export interface WorkflowEditorViewProps {
-  /** 项目根路径（账本装载用 `{projectPath}/.novel/run-events.jsonl`）。 */
+  /** 项目根路径（配置读写 `.novel/workflow-config.json` 与只读账本 `.novel/run-events.jsonl`）。 */
   readonly projectPath: string
   /** 显式注入快照（测试/预览优先；提供后跳过磁盘装载）。 */
   readonly snapshot?: WorkflowSnapshot | null
 }
 
 export function WorkflowEditorView({ projectPath, snapshot: snapshotOverride }: WorkflowEditorViewProps) {
+  const { t } = useTranslation()
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
   const [snapshot, setSnapshot] = useState<WorkflowSnapshot | null>(snapshotOverride ?? null)
   const [loading, setLoading] = useState(snapshotOverride === undefined && projectPath !== "")
+  const [draft, setDraft] = useState<WorkflowDraftForm>(() =>
+    toDraftForm(snapshotOverride?.workflowConfig ?? createDefaultWorkflowConfig()),
+  )
+  const [saving, setSaving] = useState(false)
+  const [statusMessage, setStatusMessage] = useState<string | null>(null)
+  const [actionError, setActionError] = useState<string | null>(null)
 
   useEffect(() => {
     if (snapshotOverride !== undefined) {
       setSnapshot(snapshotOverride)
+      setDraft(toDraftForm(snapshotOverride?.workflowConfig ?? createDefaultWorkflowConfig()))
       setLoading(false)
+      setStatusMessage(null)
+      setActionError(null)
       return
     }
     if (projectPath === "") {
       setSnapshot(null)
+      setDraft(toDraftForm(createDefaultWorkflowConfig()))
       setLoading(false)
+      setStatusMessage(null)
+      setActionError(null)
       return
     }
     let cancelled = false
     setLoading(true)
-    void loadWorkflowSnapshot(projectPath)
-      .then((result) => {
-        if (!cancelled) setSnapshot(result)
-      })
-      .catch(() => {
-        // 纯函数模板区理论上不抛错；兜底诚实空态，不臆造模板条目。
-        /* v8 ignore next -- 台账 workflow-editor-view.tsx L148：loadWorkflowSnapshot（L82-116）整体包在 try/catch 内，任何读盘/解析失败都在内部转成带 ledgerError 的快照返回，永不 reject；此处是第二道防线 */
-        if (!cancelled) setSnapshot(null)
+    void Promise.all([loadWorkflowSnapshot(projectPath), loadWorkflowConfig(projectPath)])
+      .then(([result, loadedConfig]) => {
+        if (cancelled) return
+        setSnapshot(result)
+        setDraft(toDraftForm(loadedConfig))
+        setStatusMessage(null)
+        setActionError(null)
       })
       .finally(() => {
         if (!cancelled) setLoading(false)
@@ -156,35 +263,352 @@ export function WorkflowEditorView({ projectPath, snapshot: snapshotOverride }: 
     }
   }, [projectPath, snapshotOverride])
 
+  async function runConfigMutation(
+    action: () => Promise<WorkflowConfig>,
+    successMessage: string,
+  ): Promise<void> {
+    setSaving(true)
+    setStatusMessage(null)
+    setActionError(null)
+    try {
+      const next = await action()
+      setDraft(toDraftForm(next))
+      setStatusMessage(successMessage)
+      bumpDataVersion()
+    } catch (err) {
+      setActionError(t("novel.workflowEditor.actionError", { message: toErrorMessage(err) }))
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  function handleSaveConfig(): void {
+    void runConfigMutation(
+      () => saveWorkflowConfig(projectPath, draftToConfigInput(draft)),
+      t("novel.workflowEditor.savedStatus"),
+    )
+  }
+
+  function handleResetConfig(): void {
+    void runConfigMutation(
+      () => resetWorkflowConfig(projectPath),
+      t("novel.workflowEditor.resetStatus"),
+    )
+  }
+
   return (
     <ReportPage
       testId="workflow-editor-view"
-      title="运行模板与记录（只读）"
-      description="查看系统内置的章节与大纲模板，以及本项目最近的写作与审稿运行记录。本页仅供查看，不会改动你的文稿。"
+      title={t("novel.workflowEditor.title")}
+      description={t("novel.workflowEditor.subtitle")}
     >
       {loading ? (
         <p data-testid="workflow-loading" className="flex items-center gap-1 text-sm text-muted-foreground">
           <Loader2 className="h-3 w-3 animate-spin" />
-          正在读取模板与运行记录…
+          {t("novel.workflowEditor.loading")}
         </p>
       ) : snapshot === null ? (
-        <ReportSection title="下一步">
-          <p className="text-base font-medium">先打开一个项目，即可查看模板和最近运行记录。</p>
+        <ReportSection title={t("novel.workflowEditor.emptySectionTitle")}>
+          <p className="text-base font-medium">{t("novel.workflowEditor.emptyHeading")}</p>
           <ReportCallout testId="workflow-empty" tone="neutral">
-            未指定项目路径
+            {t("novel.workflowEditor.emptyPath")}
           </ReportCallout>
         </ReportSection>
       ) : (
         <>
+          <ReportSection
+            testId="workflow-config-section"
+            title={t("novel.workflowEditor.configSectionTitle")}
+          >
+            <div
+              data-testid="workflow-p0-consistency-locked"
+              className="flex items-start justify-between gap-3 rounded-md border border-border bg-muted/40 px-3 py-2"
+            >
+              <div className="space-y-0.5">
+                <p className="flex items-center gap-1.5 text-sm font-medium text-foreground">
+                  <Lock className="h-3.5 w-3.5" />
+                  {t("novel.workflowEditor.p0LockedTitle")}
+                </p>
+                <p className="text-xs text-muted-foreground">
+                  {t("novel.workflowEditor.p0LockedDesc")}
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                data-testid="workflow-p0-consistency-checkbox"
+                aria-label={t("novel.workflowEditor.p0LockedTitle")}
+                checked
+                disabled
+                readOnly
+                className="mt-1 h-4 w-4 cursor-not-allowed accent-primary"
+              />
+            </div>
+
+            <div className="grid gap-3 pt-1 md:grid-cols-3">
+              <div className="space-y-1">
+                <Label htmlFor="workflow-mode-select" className="text-xs font-medium">
+                  {t("novel.workflowEditor.modeLabel")}
+                </Label>
+                <select
+                  id="workflow-mode-select"
+                  data-testid="workflow-mode-select"
+                  value={draft.workflowModeOverride}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      workflowModeOverride: e.target.value as "" | AiWorkflowMode,
+                    }))
+                  }
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                >
+                  <option value="">{t("novel.workflowEditor.modeInherit")}</option>
+                  <option value="fast">{t("novel.workflowEditor.modeFast")}</option>
+                  <option value="standard">{t("novel.workflowEditor.modeStandard")}</option>
+                  <option value="strict">{t("novel.workflowEditor.modeStrict")}</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="workflow-stage-consensus" className="text-xs font-medium">
+                  {t("novel.workflowEditor.consensusLabel")}
+                </Label>
+                <select
+                  id="workflow-stage-consensus"
+                  data-testid="workflow-stage-consensus"
+                  value={draft.consensusEnabled}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      consensusEnabled: e.target.value as StageToggleValue,
+                    }))
+                  }
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                >
+                  <option value="inherit">{t("novel.workflowEditor.toggleInherit")}</option>
+                  <option value="enabled">{t("novel.workflowEditor.toggleEnabled")}</option>
+                  <option value="disabled">{t("novel.workflowEditor.toggleDisabled")}</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="workflow-stage-polish" className="text-xs font-medium">
+                  {t("novel.workflowEditor.polishLabel")}
+                </Label>
+                <select
+                  id="workflow-stage-polish"
+                  data-testid="workflow-stage-polish"
+                  value={draft.literaryPolishAfterGate}
+                  onChange={(e) =>
+                    setDraft((prev) => ({
+                      ...prev,
+                      literaryPolishAfterGate: e.target.value as StageToggleValue,
+                    }))
+                  }
+                  className="h-9 w-full rounded-md border border-input bg-background px-2.5 text-xs text-foreground"
+                >
+                  <option value="inherit">{t("novel.workflowEditor.toggleInherit")}</option>
+                  <option value="enabled">{t("novel.workflowEditor.toggleEnabled")}</option>
+                  <option value="disabled">{t("novel.workflowEditor.toggleDisabled")}</option>
+                </select>
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pt-1">
+              <p className="text-xs font-medium text-foreground">
+                {t("novel.workflowEditor.disabledStagesLabel")}
+              </p>
+              <div className="grid gap-1.5 sm:grid-cols-2">
+                {WORKFLOW_SKILL_STAGES.map((stage) => (
+                  <label
+                    key={stage}
+                    className="flex items-center gap-2 rounded border border-border/60 px-2.5 py-1.5 text-xs"
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid={`workflow-disable-stage-${stage}`}
+                      checked={draft.disabledSkillStages.includes(stage)}
+                      onChange={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          disabledSkillStages: toggleListItem(prev.disabledSkillStages, stage),
+                        }))
+                      }
+                    />
+                    <span>{t(STAGE_LABEL_KEYS[stage])}</span>
+                  </label>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-1.5 pt-1">
+              <p className="text-xs font-medium text-foreground">
+                {t("novel.workflowEditor.disabledHooksLabel")}
+              </p>
+              <div className="grid gap-1.5 sm:grid-cols-2">
+                {BUILTIN_WORKFLOW_HOOK_IDS.map((hookId) => (
+                  <label
+                    key={hookId}
+                    className="flex items-center gap-2 rounded border border-border/60 px-2.5 py-1.5 font-mono text-xs"
+                  >
+                    <input
+                      type="checkbox"
+                      data-testid={`workflow-disable-hook-${hookId}`}
+                      checked={draft.disabledHookIds.includes(hookId)}
+                      onChange={() =>
+                        setDraft((prev) => ({
+                          ...prev,
+                          disabledHookIds: toggleListItem(prev.disabledHookIds, hookId),
+                        }))
+                      }
+                    />
+                    <span>{hookId}</span>
+                  </label>
+                ))}
+              </div>
+              <div className="space-y-1 pt-1">
+                <Label htmlFor="workflow-custom-hook-ids" className="text-xs font-medium">
+                  {t("novel.workflowEditor.customHookIdsLabel")}
+                </Label>
+                <Input
+                  id="workflow-custom-hook-ids"
+                  data-testid="workflow-custom-hook-ids"
+                  value={draft.customDisabledHookIdsText}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, customDisabledHookIdsText: e.target.value }))
+                  }
+                  placeholder={t("novel.workflowEditor.customHookIdsPlaceholder")}
+                  className="text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="grid gap-3 pt-1 md:grid-cols-2">
+              <div className="space-y-1">
+                <Label htmlFor="workflow-chapter-extra" className="text-xs font-medium">
+                  {t("novel.workflowEditor.chapterExtraLabel")}
+                </Label>
+                <Textarea
+                  id="workflow-chapter-extra"
+                  data-testid="workflow-chapter-extra-instructions"
+                  value={draft.chapterExtraInstructions}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, chapterExtraInstructions: e.target.value }))
+                  }
+                  placeholder={t("novel.workflowEditor.chapterExtraPlaceholder")}
+                  rows={2}
+                  className="text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="workflow-volume-extra" className="text-xs font-medium">
+                  {t("novel.workflowEditor.volumeExtraLabel")}
+                </Label>
+                <Textarea
+                  id="workflow-volume-extra"
+                  data-testid="workflow-volume-extra-instructions"
+                  value={draft.volumeExtraInstructions}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, volumeExtraInstructions: e.target.value }))
+                  }
+                  placeholder={t("novel.workflowEditor.volumeExtraPlaceholder")}
+                  rows={2}
+                  className="text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="workflow-custom-chapter-sections" className="text-xs font-medium">
+                  {t("novel.workflowEditor.customChapterSectionsLabel")}
+                </Label>
+                <Input
+                  id="workflow-custom-chapter-sections"
+                  data-testid="workflow-custom-chapter-sections"
+                  value={draft.customChapterSectionsText}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, customChapterSectionsText: e.target.value }))
+                  }
+                  placeholder={t("novel.workflowEditor.customChapterSectionsPlaceholder")}
+                  className="text-xs"
+                />
+              </div>
+
+              <div className="space-y-1">
+                <Label htmlFor="workflow-custom-volume-sections" className="text-xs font-medium">
+                  {t("novel.workflowEditor.customVolumeSectionsLabel")}
+                </Label>
+                <Input
+                  id="workflow-custom-volume-sections"
+                  data-testid="workflow-custom-volume-sections"
+                  value={draft.customVolumeSectionsText}
+                  onChange={(e) =>
+                    setDraft((prev) => ({ ...prev, customVolumeSectionsText: e.target.value }))
+                  }
+                  placeholder={t("novel.workflowEditor.customVolumeSectionsPlaceholder")}
+                  className="text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+              <div className="flex items-center gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  data-testid="workflow-save-config"
+                  disabled={saving}
+                  onClick={handleSaveConfig}
+                >
+                  <Save className="mr-1.5 h-3.5 w-3.5" />
+                  {saving
+                    ? t("novel.workflowEditor.savingButton")
+                    : t("novel.workflowEditor.saveButton")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  data-testid="workflow-reset-config"
+                  disabled={saving}
+                  onClick={handleResetConfig}
+                >
+                  <RotateCcw className="mr-1.5 h-3.5 w-3.5" />
+                  {t("novel.workflowEditor.resetButton")}
+                </Button>
+              </div>
+              {draft.updatedAt ? (
+                <span data-testid="workflow-config-updated-at" className="text-xs text-muted-foreground">
+                  {t("novel.workflowEditor.updatedAt", { time: draft.updatedAt })}
+                </span>
+              ) : null}
+            </div>
+
+            {statusMessage ? (
+              <ReportCallout testId="workflow-config-status" tone="ok">
+                {statusMessage}
+              </ReportCallout>
+            ) : null}
+            {actionError ? (
+              <p
+                data-testid="workflow-config-error"
+                role="alert"
+                className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+              >
+                {actionError}
+              </p>
+            ) : null}
+          </ReportSection>
+
           <ReportSection title="说明">
             <p className="text-base font-medium">
               {snapshot.ledgerError !== null
-                ? "运行记录读取失败，下方内置模板仍可正常查看。"
+                ? "运行记录读取失败，上方工作流配置与下方内置模板仍可正常使用。"
                 : snapshot.ledgerEventCount === 0
                   ? "下方为系统内置写作模板；本项目目前还没有运行记录。"
-                  : "下方展示内置模板与最近的生成、审稿运行记录（只读）。"}
+                  : "下方展示内置模板与最近的生成、审稿运行记录（严格只读）。"}
             </p>
           </ReportSection>
+
           <div data-testid="workflow-templates" className="rounded-md border border-border bg-background px-3 py-2">
             <p className="text-sm font-medium text-foreground">
               内置模板清单（共 {snapshot.templates.length} 项）
@@ -215,15 +639,15 @@ export function WorkflowEditorView({ projectPath, snapshot: snapshotOverride }: 
                         const visible = entry.title.split("（")[0].replace(/stage：.*/, "").trim() || "模板"
                         const repeated = visible === "技能挂点" && index > 0
                         return (
-                        <li
-                          key={entry.id}
-                          data-testid={`workflow-template-${entry.id}`}
-                          title={entry.title}
-                          className={repeated ? "sr-only" : "rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"}
-                        >
-                          {repeated ? null : visible}
-                          <span className="sr-only">{entry.title}</span>
-                        </li>
+                          <li
+                            key={entry.id}
+                            data-testid={`workflow-template-${entry.id}`}
+                            title={entry.title}
+                            className={repeated ? "sr-only" : "rounded bg-muted px-1.5 py-0.5 text-xs text-muted-foreground"}
+                          >
+                            {repeated ? null : visible}
+                            <span className="sr-only">{entry.title}</span>
+                          </li>
                         )
                       })}
                     </ul>
@@ -236,7 +660,7 @@ export function WorkflowEditorView({ projectPath, snapshot: snapshotOverride }: 
           <div data-testid="workflow-ledger" className="rounded-md border border-border bg-background px-3 py-2">
             <div className="flex items-center gap-1.5 text-sm font-medium text-foreground">
               <ScrollText className="h-3.5 w-3.5" />
-              运行记录
+              运行记录（只读）
             </div>
             {snapshot.ledgerError !== null ? (
               <p data-testid="workflow-ledger-error" role="alert" className="mt-1 text-xs text-destructive">

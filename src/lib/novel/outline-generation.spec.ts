@@ -314,6 +314,34 @@ describe("outline-generation context prompt builders", () => {
     expect(mocks.buildContextPack).toHaveBeenCalledWith("E:/Novel", "生成大纲 悬疑")
   })
 
+  it("appends workflow templateOverrides to buildOutlineGenerationPrompt when persisted", async () => {
+    mocks.buildContextPack.mockResolvedValue(fullPack())
+    mocks.readFile.mockResolvedValue(
+      JSON.stringify({
+        version: 1,
+        workflowModeOverride: null,
+        stageSettings: {},
+        disabledSkillStages: [],
+        disabledHookIds: [],
+        templateOverrides: {
+          volumeExtraInstructions: "三段式反转",
+          chapterExtraInstructions: "章末留钩",
+          customVolumeSections: ["卷末结算"],
+          customChapterSections: ["人物心态校准"],
+        },
+        consistencyHardGateLocked: true,
+      }),
+    )
+
+    const prompt = await buildOutlineGenerationPrompt("E:/Novel", "都市", "中篇", "测试")
+
+    expect(prompt).toContain("## 工作流大纲模板定制要求")
+    expect(prompt).toContain("- 卷纲附加规则：三段式反转")
+    expect(prompt).toContain("- 章纲附加规则：章末留钩")
+    expect(prompt).toContain("- 卷纲自定义字段：卷末结算")
+    expect(prompt).toContain("- 章纲自定义章节：人物心态校准")
+  })
+
   it("returns refinement context sections when the pack has content", async () => {
     mocks.buildContextPack.mockResolvedValue(fullPack())
 

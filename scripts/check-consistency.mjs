@@ -1545,6 +1545,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/translation-glossary.json": ["src/lib/novel/translation-workbench.ts"],
   ".novel/user-asset-refs.json": ["src/lib/novel/user-asset-domain.ts"],
   ".novel/user-memory.json": ["src/lib/user-memory/store.ts"],
+  ".novel/workflow-config.json": ["src/lib/novel/workflow-config-store.ts"],
   ".novel/world-blueprint.json": ["src/lib/novel/world-blueprint.ts"],
   ".novel/audit/gate-halt.json": ["src-tauri/src/agent_gate.rs"],
   ".novel/telemetry/main-control-trace.json": ["src/lib/novel/main-control-trace.ts"],

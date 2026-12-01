@@ -17,6 +17,17 @@ const planStoreMocks = vi.hoisted(() => ({
   ),
 }))
 
+const fsMocks = vi.hoisted(() => ({
+  readFile: vi.fn<() => Promise<string>>(async () => {
+    throw new Error("ENOENT: missing")
+  }),
+}))
+
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return { ...actual, readFile: fsMocks.readFile }
+})
+
 vi.mock("@/lib/novel/confirmed-plan-store", () => ({
   saveConfirmedPlan: planStoreMocks.saveConfirmedPlan,
 }))
@@ -24,6 +35,8 @@ vi.mock("@/lib/novel/confirmed-plan-store", () => ({
 beforeEach(() => {
   planStoreMocks.saveConfirmedPlan.mockReset()
   planStoreMocks.saveConfirmedPlan.mockResolvedValue(undefined)
+  fsMocks.readFile.mockReset()
+  fsMocks.readFile.mockRejectedValue(new Error("ENOENT: missing"))
 })
 
 const llmConfig: LlmConfig = {
@@ -1049,6 +1062,62 @@ describe("createRunChapterWorkflowTool workflowMode 深度映射", () => {
     })
     await tool.execute({ userRequest: "生成第3章", chapterNumber: 3 })
     expect(captured.value).toBe(original)
+  })
+
+  it("消费 .novel/workflow-config.json 覆盖并允许显式 workflowMode 优先（且 P0 不可关闭）", async () => {
+    fsMocks.readFile.mockResolvedValue(
+      JSON.stringify({
+        version: 1,
+        workflowModeOverride: "strict",
+        stageSettings: {
+          consensusEnabled: true,
+          deepChapterReview: false,
+          preWriteGateMode: "off",
+        },
+        consistencyHardGateLocked: false,
+      }),
+    )
+    const original = {
+      consensusEnabled: false,
+      literaryPolishAfterGate: false,
+      deepChapterReview: true,
+      preWriteGateMode: "block",
+    } as import("@/stores/wiki-store").NovelConfig
+    const { captured, runDeepChapterGeneration } = captureNovelConfig()
+    const tool = createRunChapterWorkflowTool({
+      projectPath: "E:/Novel",
+      llmConfig,
+      aiWorkflowMode: "standard",
+      runDeepChapterGeneration,
+      getNovelConfig: () => original,
+    })
+
+    await tool.execute({ userRequest: "生成第3章", chapterNumber: 3 })
+    expect(captured.value).toMatchObject({
+      consensusEnabled: true,
+      literaryPolishAfterGate: true,
+      deepChapterReview: true,
+      preWriteGateMode: "block",
+    })
+
+    await tool.execute({ userRequest: "生成第3章", chapterNumber: 3, workflowMode: "fast" })
+    expect(captured.value).toMatchObject({
+      consensusEnabled: false,
+      literaryPolishAfterGate: false,
+      deepChapterReview: true,
+      preWriteGateMode: "block",
+    })
+
+    const noProjCaptured = captureNovelConfig()
+    const noProjTool = createRunChapterWorkflowTool({
+      projectPath: "",
+      llmConfig,
+      aiWorkflowMode: "standard",
+      runDeepChapterGeneration: noProjCaptured.runDeepChapterGeneration,
+      getNovelConfig: () => original,
+    })
+    await noProjTool.execute({ userRequest: "生成第3章", chapterNumber: 3 })
+    expect(noProjCaptured.captured.value).toBe(original)
   })
 
   it("R2：模型省略 chapterNumber 时自动回退 getFallbackParams().chapterNumber 传入 runDeepChapterGeneration（含无 planBlueprint 路径）", async () => {

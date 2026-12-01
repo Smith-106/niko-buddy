@@ -22,6 +22,8 @@ const mocks = vi.hoisted(() => ({
   buildStageJournalRuntime: vi.fn(),
   novelSessionStatusPath: vi.fn((pp: string) => `${pp}/.novel/status.json`),
   createNovelSessionId: vi.fn(() => "mock-sess-id"),
+  loadWorkflowConfig: vi.fn(async () => null),
+  resolveEffectiveWorkflowNovelConfig: vi.fn((cfg: NovelConfig) => cfg),
 }))
 
 vi.mock("@/lib/novel", () => ({
@@ -35,6 +37,8 @@ vi.mock("@/lib/novel", () => ({
   buildStageJournalRuntime: mocks.buildStageJournalRuntime,
   novelSessionStatusPath: mocks.novelSessionStatusPath,
   createNovelSessionId: mocks.createNovelSessionId,
+  loadWorkflowConfig: mocks.loadWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig: mocks.resolveEffectiveWorkflowNovelConfig,
 }))
 
 vi.mock("@/lib/novel/deep-chapter-generation", () => ({
@@ -144,6 +148,8 @@ describe("runDeepChapterSend", () => {
       updated_at: 1800,
     })
     mocks.buildStageJournalRuntime.mockReturnValue(null)
+    mocks.loadWorkflowConfig.mockResolvedValue(null)
+    mocks.resolveEffectiveWorkflowNovelConfig.mockImplementation((cfg: NovelConfig) => cfg)
   })
 
   it("正常完成路径：调用 start → runGeneration → complete，清除 planningPlan 并 finalizeStream", async () => {
@@ -350,5 +356,32 @@ describe("多模型共识开关（模型组判空）", () => {
       dismantlingStructureDirective: "## 参考拆文结构\n- 结尾留强钩子",
     })
     expect(calledInput.dismantlingReferenceDirective).toBeUndefined()
+  })
+
+  it("应用 workflowConfig 覆写到 deep-chapter，并在 loadWorkflowConfig 失败时 fail-open", async () => {
+    const overriddenConfig = {
+      ...NOVEL_CONFIG,
+      literaryPolishAfterGate: true,
+    } as unknown as NovelConfig
+    mocks.loadWorkflowConfig.mockResolvedValueOnce({ version: 1 } as never)
+    mocks.resolveEffectiveWorkflowNovelConfig.mockReturnValueOnce(overriddenConfig)
+    mocks.runDeepChapterGeneration.mockClear()
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(deepGenResult())
+
+    const first = makeCtx()
+    await runDeepChapterSend(first.ctx)
+    expect(mocks.loadWorkflowConfig).toHaveBeenCalledWith("D:/novel")
+    expect(mocks.runDeepChapterGeneration.mock.calls[0]?.[0]).toMatchObject({
+      novelConfig: overriddenConfig,
+    })
+
+    mocks.loadWorkflowConfig.mockRejectedValueOnce(new Error("workflow boom"))
+    mocks.resolveEffectiveWorkflowNovelConfig.mockImplementation((cfg: NovelConfig) => cfg)
+    mocks.runDeepChapterGeneration.mockClear()
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(deepGenResult())
+    const second = makeCtx()
+    await runDeepChapterSend(second.ctx)
+    expect(mocks.resolveEffectiveWorkflowNovelConfig).toHaveBeenLastCalledWith(NOVEL_CONFIG, null)
+    expect(mocks.runDeepChapterGeneration).toHaveBeenCalledTimes(1)
   })
 })

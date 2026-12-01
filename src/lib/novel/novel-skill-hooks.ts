@@ -1,4 +1,10 @@
 import { toErrorMessage } from "@/lib/utils"
+import {
+  filterWorkflowSkillHooks,
+  loadWorkflowConfig,
+  normalizeWorkflowConfig,
+  type WorkflowConfig,
+} from "./workflow-config-store"
 /**
  * Track B skill hooks (mid-loop) — NovelForge-shaped hang points, not a migration.
  *
@@ -92,6 +98,8 @@ export async function runNovelSkillHooks(
     bag?: NovelSkillContext["bag"]
     /** R2-W04：调用方作用域内的局部 Track B hooks（不写入全局 activeRegistry，消除并发竞态）。 */
     extraHooks?: readonly NovelSkillHook[]
+    /** W4-03：显式注入工作流配置；缺省且 projectPath 非空时 fail-open 读盘。 */
+    workflowConfig?: WorkflowConfig | null
   },
 ): Promise<NovelSkillContext> {
   const ctx: NovelSkillContext = {
@@ -99,6 +107,16 @@ export async function runNovelSkillHooks(
     chapterNumber: input.chapterNumber,
     stage,
     bag: input.bag ?? { promptFragments: [], notes: [] },
+  }
+  const workflowConfig =
+    input.workflowConfig !== undefined
+      ? input.workflowConfig
+      : input.projectPath.trim()
+        ? await loadWorkflowConfig(input.projectPath)
+        : null
+  if (workflowConfig && normalizeWorkflowConfig(workflowConfig).disabledSkillStages.includes(stage)) {
+    ctx.bag.notes.push(`skill-stage ${stage} skipped: disabled by workflow-config`)
+    return ctx
   }
   const localHooks: NovelSkillHook[] = []
   const localIds = new Set<string>()
@@ -119,7 +137,8 @@ export async function runNovelSkillHooks(
     ...listNovelSkillHooksForStage(stage).filter((h) => !localIds.has(h.id)),
     ...localHooks,
   ]
-  for (const hook of effectiveHooks) {
+  const runnableHooks = filterWorkflowSkillHooks(stage, effectiveHooks, workflowConfig)
+  for (const hook of runnableHooks) {
     try {
       await hook.run(ctx)
     } catch (error) {

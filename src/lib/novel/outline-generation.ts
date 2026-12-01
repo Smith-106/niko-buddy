@@ -16,6 +16,7 @@ import { formatOutlineQualityReport } from "./outline-quality-check"
 import { buildThrillChapterOutlinePromptBlock } from "./outline-thrill-checkpoints"
 import { normalizeMarkdownBody } from "./normalize-markdown-body"
 import { buildContextPack, type ContextPack } from "./context-engine"
+import { loadWorkflowConfig, type WorkflowTemplateOverrides } from "./workflow-config-store"
 import { toErrorMessage, logger } from "@/lib/utils"
 
 export type OutlineSectionGenerationKey =
@@ -166,14 +167,44 @@ function formatOutlineGenerationContext(pack: ContextPack): string {
   return sections.join("\n\n").slice(0, 20000)
 }
 
+function appendWorkflowTemplateOverridesToPrompt(
+  basePrompt: string,
+  overrides: WorkflowTemplateOverrides,
+): string {
+  const parts: string[] = []
+  if (overrides.volumeExtraInstructions) {
+    parts.push(`- 卷纲附加规则：${overrides.volumeExtraInstructions}`)
+  }
+  if (overrides.chapterExtraInstructions) {
+    parts.push(`- 章纲附加规则：${overrides.chapterExtraInstructions}`)
+  }
+  if (overrides.customVolumeSections && overrides.customVolumeSections.length > 0) {
+    parts.push(`- 卷纲自定义字段：${overrides.customVolumeSections.join("、")}`)
+  }
+  if (overrides.customChapterSections && overrides.customChapterSections.length > 0) {
+    parts.push(`- 章纲自定义章节：${overrides.customChapterSections.join("、")}`)
+  }
+  if (parts.length === 0) return basePrompt
+  return `${basePrompt}\n\n## 工作流大纲模板定制要求\n${parts.join("\n")}`
+}
+
 export async function buildOutlineGenerationPrompt(
   projectPath: string,
   genre: string,
   scale: string,
   premise: string,
 ): Promise<string> {
-  const pack = await safeBuildOutlineContextPack(projectPath, `生成大纲 ${premise || genre}`)
-  return PROMPTS.outlineGeneration(genre, scale, premise, formatOutlineGenerationContext(pack))
+  const [pack, workflowConfig] = await Promise.all([
+    safeBuildOutlineContextPack(projectPath, `生成大纲 ${premise || genre}`),
+    loadWorkflowConfig(projectPath),
+  ])
+  const basePrompt = PROMPTS.outlineGeneration(
+    genre,
+    scale,
+    premise,
+    formatOutlineGenerationContext(pack),
+  )
+  return appendWorkflowTemplateOverridesToPrompt(basePrompt, workflowConfig.templateOverrides)
 }
 
 export async function hasOutlineForRefinement(projectPath: string): Promise<boolean> {

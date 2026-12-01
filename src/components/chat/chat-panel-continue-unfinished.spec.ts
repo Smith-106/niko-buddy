@@ -35,6 +35,8 @@ const mocks = vi.hoisted(() => ({
   blockDeepChapterSession: vi.fn(),
   pauseDeepChapterSession: vi.fn(),
   createNovelSessionId: vi.fn(),
+  loadWorkflowConfig: vi.fn(async () => null),
+  resolveEffectiveWorkflowNovelConfig: vi.fn((cfg: NovelConfig) => cfg),
   // @/lib/chat/resume
   appendContinueUnfinishedDeepChapterContext: vi.fn(),
   buildInterruptedResumeContextPayload: vi.fn(),
@@ -95,6 +97,8 @@ vi.mock("@/lib/novel", () => ({
   blockDeepChapterSession: mocks.blockDeepChapterSession,
   pauseDeepChapterSession: mocks.pauseDeepChapterSession,
   createNovelSessionId: mocks.createNovelSessionId,
+  loadWorkflowConfig: mocks.loadWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig: mocks.resolveEffectiveWorkflowNovelConfig,
   DISMANTLING_DIRECTIVE_MAX_CHARS: 2400,
   buildEnabledDismantlingDirective: vi.fn(() => ""),
   loadDismantlingLibrary: vi.fn(async () => ({
@@ -260,6 +264,8 @@ function enableDeepResume(originalRequest: string): void {
   mocks.buildStageJournalRuntime.mockReturnValue(null)
   mocks.resolveResidualCampaignFields.mockReturnValue(null)
   mocks.resolveNovelModel.mockReturnValue(LLM_CONFIG)
+  mocks.loadWorkflowConfig.mockResolvedValue(null)
+  mocks.resolveEffectiveWorkflowNovelConfig.mockImplementation((cfg: NovelConfig) => cfg)
   mockDeepSessionState()
 }
 
@@ -545,5 +551,26 @@ describe("续写：ContextPack 装配路径的拆解指令降级", () => {
     expect(h.startStreaming).toHaveBeenCalledWith("conv-1")
     mocks.wikiNovelConfig.hardInjectEnabled = false
     widgetMocks.loadEnabledDismantlingDirective.mockImplementation(async () => "")
+  })
+
+  it("深度续写消费 workflowConfig 覆写并在读盘失败时 fail-open 退回原配置", async () => {
+    enableDeepResume("原始章节需求")
+    const overridden = {
+      ...mocks.wikiNovelConfig,
+      literaryPolishAfterGate: true,
+    } as unknown as NovelConfig
+    mocks.loadWorkflowConfig.mockResolvedValueOnce({ version: 1 } as never)
+    mocks.resolveEffectiveWorkflowNovelConfig.mockReturnValueOnce(overridden)
+    mocks.runDeepChapterGeneration.mockResolvedValue(deepGenResult())
+    const h1 = makeHarness({ project: PROJECT })
+    await runContinueUnfinished(h1.ctx)
+    const calls = mocks.runDeepChapterGeneration.mock.calls
+    expect(calls[calls.length - 1]?.[0]).toMatchObject({ novelConfig: overridden })
+
+    mocks.loadWorkflowConfig.mockRejectedValueOnce(new Error("cfg boom"))
+    const h2 = makeHarness({ project: PROJECT })
+    await runContinueUnfinished(h2.ctx)
+    expect(mocks.resolveEffectiveWorkflowNovelConfig).toHaveBeenLastCalledWith(mocks.wikiNovelConfig, null)
+    expect(h2.finalizeStream).toHaveBeenCalledTimes(1)
   })
 })

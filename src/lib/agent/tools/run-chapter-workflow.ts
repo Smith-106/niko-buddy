@@ -2,6 +2,8 @@ import type { LlmConfig } from "@/stores/wiki-store"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import {
   decideDraftAdoptionGate,
+  loadWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig,
   writeDraft as defaultWriteDraft,
   type ConsensusTrace,
   type DeepChapterGenerationCallbacks,
@@ -12,7 +14,6 @@ import {
   type StageJournalRuntime,
 } from "@/lib/novel"
 import { saveConfirmedPlan } from "@/lib/novel/confirmed-plan-store"
-import { applyWorkflowModeDepth } from "@/lib/novel/workflow-mode-depth"
 import { toErrorMessage } from "@/lib/utils"
 import i18n from "@/i18n"
 import type { AgentActivityEvent, AgentToolEvent, Tool, ToolExecutionContext } from "../types"
@@ -291,9 +292,16 @@ export function createRunChapterWorkflowTool(options: RunChapterWorkflowToolOpti
       const injectedNovelConfig = options.getNovelConfig
         ? options.getNovelConfig()
         : (await import("@/stores/wiki-store")).useWikiStore.getState().novelConfig
-      // DEBT-20261108-01：档位落到管线真实在读的加厚阶段开关
-      // （standard / 未传：原配置引用，行为零变更）。
-      const novelConfig = applyWorkflowModeDepth(injectedNovelConfig, params.workflowMode)
+      const workflowConfig = options.projectPath
+        ? await loadWorkflowConfig(options.projectPath).catch(() => null)
+        : null
+      // DEBT-20261108-01 + W4-03：先应用项目级 .novel/workflow-config.json 覆写，
+      // 再尊重显式 workflowMode（两者均缺省/standard 时原引用直通，P0 Consistency 不可关闭）。
+      const novelConfig = resolveEffectiveWorkflowNovelConfig(
+        injectedNovelConfig,
+        workflowConfig,
+        params.workflowMode,
+      )
       const isDraftMode = Boolean(options.draftMode && options.projectPath)
       const selectedSkillsPrompt = options.getSelectedSkillsPrompt?.()?.trim()
       let pendingFinalContent = ""

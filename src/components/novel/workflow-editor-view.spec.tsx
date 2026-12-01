@@ -1,29 +1,43 @@
 // @vitest-environment jsdom
 /**
- * workflow-editor-view.spec.tsx — 工作流只读视图契约。
+ * workflow-editor-view.spec.tsx — 可编辑工作流配置台 + 只读模板与运行账本契约。
  *
  * 覆盖：
  *   1. 空 projectPath → 空态，不读磁盘；
- *   2. 空账本（文件缺失/空）→ 模板注册表照常渲染 + 账本诚实「暂无运行事件」；
- *   3. 合法事件行 → 最近事件渲染（seq/kind/actor）；
- *   4. 损坏行 → 账本区诚实失败文案，模板区不受影响；
- *   5. 显式注入快照 → 跳过磁盘装载。
- *
- * 磁盘统一经 `@/commands/fs` 的 readFile（账本 store 默认 deps），此处只 mock 该模块；
- * 模板注册表是同步纯函数，不走磁盘。
+ *   2. 空账本（文件缺失/空）→ 模板注册表照常渲染 + 账本诚实「暂无运行记录」；
+ *   3. 合法事件行 → 最近事件渲染（seq/kind/actor/未知回退）；
+ *   4. 损坏行 → 账本区诚实失败文案，模板与配置区不受影响；
+ *   5. 显式注入快照（含 null / 无 workflowConfig / 含 workflowConfig）→ 跳过磁盘装载；
+ *   6. 读取已存 `.novel/workflow-config.json`（含篡改 `consistencyHardGateLocked: false`）→
+ *      P0 复选框强制勾选且禁用；
+ *   7. 修改档位/阶段开关/技能阶段/钩子/模板覆写并点击「保存配置」→ 原子写盘 `.novel/workflow-config.json`、
+ *      触发 `bumpDataVersion`，且绝不写 `.novel/run-events.jsonl`；
+ *   8. 点击「恢复默认」与保存失败报错 → 正确重置或展示告警；卸载取消竞态安全无报错。
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { useWikiStore } from "@/stores/wiki-store"
+import { createDefaultWorkflowConfig } from "@/lib/novel"
+
+const fsMocks = vi.hoisted(() => ({
+  readFile: vi.fn(),
+  writeFileAtomic: vi.fn(),
+  createDirectory: vi.fn(),
+  listDirectory: vi.fn(),
+}))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
-  return { ...actual, readFile: vi.fn(), listDirectory: vi.fn() }
+  return {
+    ...actual,
+    readFile: fsMocks.readFile,
+    writeFileAtomic: fsMocks.writeFileAtomic,
+    createDirectory: fsMocks.createDirectory,
+    listDirectory: fsMocks.listDirectory,
+  }
 })
 
-import { readFile } from "@/commands/fs"
 import { WorkflowEditorView } from "./workflow-editor-view"
-
-const readFileMock = vi.mocked(readFile)
 
 const VALID_EVENT_LINE =
   '{"seq":0,"eventId":"generate:0:test","ts":"2026-10-19T00:00:00.000Z","kind":"generate","actor":"writer"}\n'
@@ -31,7 +45,10 @@ const VALID_EVENT_LINE =
 afterEach(cleanup)
 
 beforeEach(() => {
-  readFileMock.mockReset()
+  fsMocks.readFile.mockReset()
+  fsMocks.writeFileAtomic.mockReset().mockResolvedValue(undefined)
+  fsMocks.createDirectory.mockReset().mockResolvedValue(undefined)
+  fsMocks.listDirectory.mockReset()
 })
 
 describe("WorkflowEditorView", () => {
@@ -39,22 +56,28 @@ describe("WorkflowEditorView", () => {
     render(<WorkflowEditorView projectPath="" />)
     expect(screen.getByTestId("workflow-editor-view")).toBeTruthy()
     expect(screen.getByTestId("workflow-empty").textContent).toContain("未指定项目路径")
-    expect(readFileMock).not.toHaveBeenCalled()
+    expect(fsMocks.readFile).not.toHaveBeenCalled()
   })
 
-  it("空记录 → 模板照常渲染 + 运行记录诚实空态", async () => {
-    readFileMock.mockRejectedValue(new Error("missing"))
+  it("空记录 → 模板照常渲染 + 运行记录诚实空态 + P0 一致性硬门锁定开启", async () => {
+    fsMocks.readFile.mockRejectedValue(new Error("missing"))
     render(<WorkflowEditorView projectPath="C:/proj" />)
     await waitFor(() => expect(screen.getByTestId("workflow-ledger-empty")).toBeTruthy())
     expect(screen.getByTestId("workflow-templates")).toBeTruthy()
     expect(screen.getByTestId("workflow-ledger-empty").textContent).toContain("暂无运行记录")
-    // 模板注册表来自纯函数真源：断言至少有一项登记（不断言具体条目数，避免与真源漂移耦合）。
     expect(document.querySelectorAll('[data-testid^="workflow-template-"]').length).toBeGreaterThan(0)
     expect(screen.queryByTestId("workflow-ledger-error")).toBeNull()
+
+    const p0Checkbox = screen.getByTestId("workflow-p0-consistency-checkbox") as HTMLInputElement
+    expect(p0Checkbox.checked).toBe(true)
+    expect(p0Checkbox.disabled).toBe(true)
   })
 
-  it("合法事件行 → 最近记录渲染", async () => {
-    readFileMock.mockResolvedValue(VALID_EVENT_LINE)
+  it("合法事件行 → 最近记录渲染（账本保持只读）", async () => {
+    fsMocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.endsWith("run-events.jsonl")) return VALID_EVENT_LINE
+      throw new Error("missing")
+    })
     render(<WorkflowEditorView projectPath="C:/proj" />)
     await waitFor(() => expect(screen.getByTestId("workflow-ledger-count")).toBeTruthy())
     expect(screen.getByTestId("workflow-ledger-count").textContent).toContain("共 1 条记录")
@@ -63,17 +86,37 @@ describe("WorkflowEditorView", () => {
     expect(row.textContent).toContain("writer")
   })
 
-  it("损坏行 → 运行记录失败文案，模板区不受影响", async () => {
-    readFileMock.mockResolvedValue("not-json\n")
+  it("损坏行 → 运行记录失败文案，模板与配置区不受影响", async () => {
+    fsMocks.readFile.mockResolvedValue("not-json\n")
     render(<WorkflowEditorView projectPath="C:/proj" />)
     await waitFor(() => expect(screen.getByTestId("workflow-ledger-error")).toBeTruthy())
     expect(screen.getByTestId("workflow-ledger-error").textContent).toContain("运行记录读取失败")
     expect(screen.getByTestId("workflow-templates")).toBeTruthy()
+    expect(screen.getByTestId("workflow-config-section")).toBeTruthy()
     expect(document.querySelectorAll('[data-testid^="workflow-template-"]').length).toBeGreaterThan(0)
   })
 
-  it("显式注入快照 → 跳过磁盘装载", () => {
-    render(
+  it("显式注入快照（null / 默认 / 含工作流配置 / 未知事件标签）→ 跳过磁盘装载", () => {
+    const customConfig = {
+      ...createDefaultWorkflowConfig(),
+      updatedAt: "2026-12-01T08:00:00.000Z",
+      workflowModeOverride: "fast" as const,
+      stageSettings: { consensusEnabled: true, literaryPolishAfterGate: false },
+      disabledSkillStages: ["pre_write_prompt" as const],
+      disabledHookIds: ["builtin.ced-soft-report", "custom.hook.a"],
+      templateOverrides: {
+        chapterExtraInstructions: "章纲规则",
+        volumeExtraInstructions: "卷纲规则",
+        customChapterSections: ["自定义章节"],
+        customVolumeSections: ["自定义卷字段"],
+      },
+    }
+
+    const { rerender } = render(<WorkflowEditorView projectPath="C:/proj" snapshot={null} />)
+    expect(screen.getByTestId("workflow-empty")).toBeTruthy()
+    expect(fsMocks.readFile).not.toHaveBeenCalled()
+
+    rerender(
       <WorkflowEditorView
         projectPath="C:/proj"
         snapshot={{ templates: [], groups: [], ledgerEventCount: 0, recentEvents: [], ledgerError: null }}
@@ -81,16 +124,194 @@ describe("WorkflowEditorView", () => {
     )
     expect(screen.getByTestId("workflow-templates-empty").textContent).toContain("暂无模板登记")
     expect(screen.getByTestId("workflow-ledger-empty")).toBeTruthy()
-    expect(readFileMock).not.toHaveBeenCalled()
+    expect(fsMocks.readFile).not.toHaveBeenCalled()
+
+    rerender(
+      <WorkflowEditorView
+        projectPath="C:/proj"
+        snapshot={{
+          templates: [],
+          groups: [
+            {
+              kind: "unknown" as never,
+              entries: [
+                {
+                  id: "e1",
+                  kind: "enum",
+                  title: "",
+                  requiredFields: [],
+                  requiredFieldCount: 0,
+                  enums: [],
+                  enumListCount: 0,
+                  enumValueCount: 0,
+                  source: "",
+                  templateStatus: "not-applicable",
+                  templateHead: null,
+                  templateLength: 0,
+                  missingRequiredFieldNames: null,
+                  error: null,
+                },
+              ],
+            },
+          ],
+          ledgerEventCount: 1,
+          recentEvents: [
+            { seq: 7, eventId: "custom:7", kind: "unknown-kind", actor: "unknown-actor", ts: "2026-12-01T08:00:00.000Z" },
+          ],
+          ledgerError: null,
+          workflowConfig: customConfig,
+        }}
+      />,
+    )
+    expect(screen.getByTestId("workflow-config-updated-at").textContent).toContain("2026-12-01T08:00:00.000Z")
+    expect((screen.getByTestId("workflow-mode-select") as HTMLSelectElement).value).toBe("fast")
+    expect((screen.getByTestId("workflow-stage-consensus") as HTMLSelectElement).value).toBe("enabled")
+    expect((screen.getByTestId("workflow-stage-polish") as HTMLSelectElement).value).toBe("disabled")
+    expect(screen.getByTestId("workflow-event-7").textContent).toContain("事件")
+    expect(screen.getByTestId("workflow-event-7").textContent).toContain("执行角色")
+  })
+})
+
+describe("WorkflowEditorView 编辑保存、重置与 P0 锁定", () => {
+  it("读取篡改的 consistencyHardGateLocked=false 仍锁死 true，支持编辑保存与恢复默认且账本零写入", async () => {
+    fsMocks.readFile.mockImplementation(async (filePath: string) => {
+      if (filePath.endsWith("workflow-config.json")) {
+        return JSON.stringify({
+          version: 1,
+          updatedAt: "2026-12-01T02:00:00.000Z",
+          workflowModeOverride: null,
+          stageSettings: {},
+          disabledSkillStages: [],
+          disabledHookIds: [],
+          templateOverrides: {},
+          consistencyHardGateLocked: false,
+        })
+      }
+      if (filePath.endsWith("run-events.jsonl")) {
+        return VALID_EVENT_LINE
+      }
+      throw new Error("missing")
+    })
+
+    const initialDataVersion = useWikiStore.getState().dataVersion
+    render(<WorkflowEditorView projectPath="C:/proj" />)
+    await waitFor(() => expect(screen.getByTestId("workflow-config-section")).toBeTruthy())
+
+    const p0Checkbox = screen.getByTestId("workflow-p0-consistency-checkbox") as HTMLInputElement
+    expect(p0Checkbox.checked).toBe(true)
+    expect(p0Checkbox.disabled).toBe(true)
+
+    fireEvent.change(screen.getByTestId("workflow-mode-select"), { target: { value: "strict" } })
+    fireEvent.change(screen.getByTestId("workflow-stage-consensus"), { target: { value: "disabled" } })
+    fireEvent.change(screen.getByTestId("workflow-stage-polish"), { target: { value: "enabled" } })
+
+    const stageBox = screen.getByTestId("workflow-disable-stage-pre_outline_soft_gate") as HTMLInputElement
+    fireEvent.click(stageBox)
+    expect(stageBox.checked).toBe(true)
+    fireEvent.click(stageBox)
+    expect(stageBox.checked).toBe(false)
+    fireEvent.click(screen.getByTestId("workflow-disable-stage-pre_six_dim_review"))
+
+    const hookBox = screen.getByTestId("workflow-disable-hook-builtin.ced-soft-report") as HTMLInputElement
+    fireEvent.click(hookBox)
+    expect(hookBox.checked).toBe(true)
+    fireEvent.click(hookBox)
+    fireEvent.click(screen.getByTestId("workflow-disable-hook-builtin.de-ai-dual-pass"))
+
+    fireEvent.change(screen.getByTestId("workflow-custom-hook-ids"), {
+      target: { value: "custom.hook.extra" },
+    })
+    fireEvent.change(screen.getByTestId("workflow-chapter-extra-instructions"), {
+      target: { value: "保持情绪连贯" },
+    })
+    fireEvent.change(screen.getByTestId("workflow-volume-extra-instructions"), {
+      target: { value: "卷首立悬念" },
+    })
+    fireEvent.change(screen.getByTestId("workflow-custom-chapter-sections"), {
+      target: { value: "伏笔核验, 角色张力" },
+    })
+    fireEvent.change(screen.getByTestId("workflow-custom-volume-sections"), {
+      target: { value: "主线推进线" },
+    })
+
+    let resolveWrite!: () => void
+    fsMocks.writeFileAtomic.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveWrite = resolve
+        }),
+    )
+
+    fireEvent.click(screen.getByTestId("workflow-save-config"))
+    expect((screen.getByTestId("workflow-save-config") as HTMLButtonElement).disabled).toBe(true)
+    await waitFor(() => expect(resolveWrite).toBeTypeOf("function"))
+    resolveWrite()
+
+    await waitFor(() => expect(screen.getByTestId("workflow-config-status")).toBeTruthy())
+    expect(screen.getByTestId("workflow-config-status").textContent).toContain(".novel/workflow-config.json")
+    expect(useWikiStore.getState().dataVersion).toBe(initialDataVersion + 1)
+
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+    const [writtenPath, writtenRaw] = fsMocks.writeFileAtomic.mock.calls[0] as [string, string]
+    expect(writtenPath).toBe("C:/proj/.novel/workflow-config.json")
+    expect(writtenPath).not.toContain("run-events.jsonl")
+    const parsedSaved = JSON.parse(writtenRaw) as Record<string, unknown>
+    expect(parsedSaved).toMatchObject({
+      version: 1,
+      workflowModeOverride: "strict",
+      stageSettings: { consensusEnabled: false, literaryPolishAfterGate: true },
+      disabledSkillStages: ["pre_six_dim_review"],
+      disabledHookIds: ["builtin.de-ai-dual-pass", "custom.hook.extra"],
+      templateOverrides: {
+        chapterExtraInstructions: "保持情绪连贯",
+        volumeExtraInstructions: "卷首立悬念",
+        customChapterSections: ["伏笔核验", "角色张力"],
+        customVolumeSections: ["主线推进线"],
+      },
+      consistencyHardGateLocked: true,
+    })
+
+    // 恢复默认配置，同时运行账本严格保持原样未写入
+    fireEvent.click(screen.getByTestId("workflow-reset-config"))
+    await waitFor(() => expect(screen.getByTestId("workflow-config-status").textContent).toContain("已恢复默认"))
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(2)
+    expect((fsMocks.writeFileAtomic.mock.calls[1] as [string])[0]).toBe("C:/proj/.novel/workflow-config.json")
+    expect((screen.getByTestId("workflow-mode-select") as HTMLSelectElement).value).toBe("")
+    expect((screen.getByTestId("workflow-stage-consensus") as HTMLSelectElement).value).toBe("inherit")
+    expect(screen.getByTestId("workflow-ledger-count").textContent).toContain("共 1 条记录")
+  })
+
+  it("保存失败展示错误提示，卸载竞态取消不更新状态", async () => {
+    fsMocks.readFile.mockRejectedValue(new Error("missing"))
+    render(<WorkflowEditorView projectPath="C:/proj" />)
+    await waitFor(() => expect(screen.getByTestId("workflow-save-config")).toBeTruthy())
+
+    fsMocks.writeFileAtomic.mockRejectedValueOnce(new Error("disk full"))
+    fireEvent.click(screen.getByTestId("workflow-save-config"))
+    await waitFor(() => expect(screen.getByTestId("workflow-config-error")).toBeTruthy())
+    expect(screen.getByTestId("workflow-config-error").textContent).toContain("disk full")
+
+    // 测试未决 Promise 下组件卸载取消保护
+    cleanup()
+    const resolvers: Array<(v: string) => void> = []
+    fsMocks.readFile.mockImplementation(
+      () =>
+        new Promise<string>((resolve) => {
+          resolvers.push(resolve)
+        }),
+    )
+    const { unmount } = render(<WorkflowEditorView projectPath="C:/pending-proj" />)
+    unmount()
+    for (const resolve of resolvers) resolve("")
+    await new Promise((resolve) => setTimeout(resolve, 0))
   })
 })
 
 describe("装载抛错兜底", () => {
-  it("读盘直接抛错 → 诚实空态（不臆造模板条目）", async () => {
-    readFileMock.mockRejectedValue(new Error("boom"))
+  it("读盘直接抛错 → 诚实失败文案与可用配置区（不臆造模板条目）", async () => {
+    fsMocks.readFile.mockRejectedValue(new Error("boom"))
     render(<WorkflowEditorView projectPath="C:/proj" />)
     await waitFor(() => expect(screen.getByTestId("workflow-editor-view")).toBeTruthy())
-    // 模板区照常渲染，账本区为空态而非编造事件
     expect(screen.getByTestId("workflow-templates")).toBeTruthy()
   })
 })

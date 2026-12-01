@@ -10,13 +10,18 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
+import { resolveEffectiveWorkflowNovelConfig as realResolveEffectiveWorkflowNovelConfig, type WorkflowConfig } from "@/lib/novel/workflow-config-store"
+
 const runDeepChapterGeneration = vi.hoisted(() => vi.fn())
+const loadWorkflowConfig = vi.hoisted(() => vi.fn<() => Promise<WorkflowConfig | null>>(async () => null))
 // `./draft-actions` 自身 import 了被上面整模块 mock 掉的 `@/lib/novel`（`writeDraft` 等），
 // 不整模块替换就会让真实实现里的 `writeDraft` 变 undefined：成功用例会由 done 翻成 failed。
 const writeChapterDraft = vi.hoisted(() => vi.fn())
 
 vi.mock("@/lib/novel", () => ({
   runDeepChapterGeneration,
+  loadWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig: realResolveEffectiveWorkflowNovelConfig,
 }))
 
 vi.mock("./draft-actions", () => ({ writeChapterDraft }))
@@ -29,6 +34,7 @@ let draftSeq = 0
 beforeEach(() => {
   resetPipelineTasks()
   runDeepChapterGeneration.mockReset()
+  loadWorkflowConfig.mockReset().mockResolvedValue(null)
   draftSeq = 0
   writeChapterDraft.mockReset()
   // 默认成功实现：返回形状与 draft-actions 的 ChapterDraftResult 一致（draftId/chapterName/path/chars/note），
@@ -168,6 +174,7 @@ describe("startPipelineTask 成功路径与快照（增补）", () => {
     if (!res.ok) return
     expect(res.taskId.startsWith("ptask_")).toBe(true)
     expect(res.stage).toBe("queued")
+    await flushPipeline()
     expect(runDeepChapterGeneration).toHaveBeenCalledTimes(1)
     expect(runDeepChapterGeneration.mock.calls[0][0]).toMatchObject({
       projectPath: "/proj",
@@ -188,14 +195,19 @@ describe("startPipelineTask 成功路径与快照（增补）", () => {
   })
 
   it("onCheckpoint 推进 stage；完成后快照含门控结论与字数", async () => {
+    let finishGen!: (v: DeepChapterGenerationResult) => void
     runDeepChapterGeneration.mockImplementation((_input, hooks) => {
       hooks.onCheckpoint?.({ stage: "after_draft" })
-      return Promise.resolve(fakeDoneResult("abcdef"))
+      return new Promise<DeepChapterGenerationResult>((resolve) => {
+        finishGen = resolve
+      })
     })
     const res = startPipelineTask({ userRequest: "写一章" })
     expect(res.ok).toBe(true)
     if (!res.ok) return
+    await flushPipeline()
     expect(getPipelineTask(res.taskId)).toMatchObject({ status: "running", stage: "after_draft" })
+    finishGen(fakeDoneResult("abcdef"))
     await flushPipeline()
     await flushPipeline()
     const snap = getPipelineTask(res.taskId)
@@ -372,6 +384,7 @@ describe("一窗口全流程：批量与编排任务的参数门", () => {
         expect(res.ok).toBe(true)
         if (res.ok) ids.push(res.taskId)
       }
+      await flushPipeline()
       expect(runDeepChapterGeneration).toHaveBeenCalledTimes(32)
 
       // 第 33 个单章任务：capacity 拒绝，不进 registerTask。
@@ -383,6 +396,7 @@ describe("一窗口全流程：批量与编排任务的参数门", () => {
       const batch = startPipelineBatch({ requests: [{ userRequest: "a" }, { userRequest: "b" }] })
       expect(batch.ok).toBe(false)
       if (!batch.ok) expect(batch.error).toContain("已达上限")
+      await flushPipeline()
       expect(runDeepChapterGeneration).toHaveBeenCalledTimes(32)
       // 既有 32 个任务原样 running，未被逐出。
       for (const id of ids) {
@@ -410,6 +424,7 @@ describe("startPipelineTask 的 workflowMode 深度映射", () => {
     runDeepChapterGeneration.mockImplementation(() => Promise.resolve(fakeDoneResult("正文")))
     const res = startPipelineTask({ userRequest: "写一章", workflowMode: "fast" })
     expect(res.ok).toBe(true)
+    await flushPipeline()
     const input = runDeepChapterGeneration.mock.calls[0][0] as { novelConfig: Record<string, unknown> }
     expect(input.novelConfig).toMatchObject({ consensusEnabled: false, literaryPolishAfterGate: false })
     await flushPipeline()
@@ -420,6 +435,7 @@ describe("startPipelineTask 的 workflowMode 深度映射", () => {
     wikiState.novelConfig = { consensusEnabled: false, literaryPolishAfterGate: false }
     runDeepChapterGeneration.mockImplementation(() => Promise.resolve(fakeDoneResult("正文")))
     startPipelineTask({ userRequest: "写一章", workflowMode: "strict" })
+    await flushPipeline()
     const input = runDeepChapterGeneration.mock.calls[0][0] as { novelConfig: Record<string, unknown> }
     expect(input.novelConfig).toMatchObject({ consensusEnabled: true, literaryPolishAfterGate: true })
     await flushPipeline()
@@ -431,6 +447,7 @@ describe("startPipelineTask 的 workflowMode 深度映射", () => {
     wikiState.novelConfig = original
     runDeepChapterGeneration.mockImplementation(() => Promise.resolve(fakeDoneResult("正文")))
     startPipelineTask({ userRequest: "写一章" })
+    await flushPipeline()
     const input = runDeepChapterGeneration.mock.calls[0][0] as { novelConfig: Record<string, unknown> }
     expect(input.novelConfig).toBe(original)
     await flushPipeline()
@@ -442,8 +459,44 @@ describe("startPipelineTask 的 workflowMode 深度映射", () => {
     wikiState.novelConfig = original
     runDeepChapterGeneration.mockImplementation(() => Promise.resolve(fakeDoneResult("正文")))
     startPipelineTask({ userRequest: "写一章", workflowMode: "standard" })
+    await flushPipeline()
     const input = runDeepChapterGeneration.mock.calls[0][0] as { novelConfig: Record<string, unknown> }
     expect(input.novelConfig).toBe(original)
+    await flushPipeline()
+    await flushPipeline()
+  })
+
+  it("消费 workflowConfig 覆写并在读取失败时 fail-open 保持同步返回", async () => {
+    wikiState.novelConfig = { consensusEnabled: false, literaryPolishAfterGate: false, deepChapterReview: true }
+    loadWorkflowConfig.mockResolvedValueOnce({
+      version: 1,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      workflowModeOverride: "strict",
+      stageSettings: { literaryPolishAfterGate: false },
+      disabledSkillStages: [],
+      disabledHookIds: [],
+      templateOverrides: {},
+      consistencyHardGateLocked: true,
+    })
+    runDeepChapterGeneration.mockImplementation(() => Promise.resolve(fakeDoneResult("正文")))
+    const res = startPipelineTask({ userRequest: "写一章" })
+    expect(res.ok).toBe(true)
+    await flushPipeline()
+    const firstInput = runDeepChapterGeneration.mock.calls[0][0] as { novelConfig: Record<string, unknown> }
+    expect(firstInput.novelConfig).toMatchObject({
+      consensusEnabled: true,
+      literaryPolishAfterGate: false,
+      deepChapterReview: true,
+    })
+
+    const original = { consensusEnabled: true, literaryPolishAfterGate: false }
+    wikiState.novelConfig = original
+    loadWorkflowConfig.mockRejectedValueOnce(new Error("read boom"))
+    const resFallback = startPipelineTask({ userRequest: "写下一章" })
+    expect(resFallback.ok).toBe(true)
+    await flushPipeline()
+    const secondInput = runDeepChapterGeneration.mock.calls[1][0] as { novelConfig: Record<string, unknown> }
+    expect(secondInput.novelConfig).toBe(original)
     await flushPipeline()
     await flushPipeline()
   })

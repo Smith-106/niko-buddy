@@ -1681,7 +1681,11 @@ export type { CastRow, RelationshipEdge, SettingProjection, SettingProjectionLoa
 // ── EPIC 并行线（契约先定，实现由并行任务补齐）──
 export { projectMethodologyUsage } from "./methodology-projection"
 export type { MethodologyProjection, MethodologyStageRow } from "./methodology-projection"
-export { groupWorkflowTemplates, listWorkflowTemplateRegistry } from "./workflow-template-registry"
+export {
+  NOVEL_SKILL_STAGES,
+  groupWorkflowTemplates,
+  listWorkflowTemplateRegistry,
+} from "./workflow-template-registry"
 export type { WorkflowTemplateEntry, WorkflowTemplateGroup } from "./workflow-template-registry"
 export { buildSkillPromptCoverage } from "./skill-prompt-coverage"
 export type { SkillPromptCoverage, SkillPromptCoverageRow } from "./skill-prompt-coverage"
@@ -1938,3 +1942,28 @@ export { createEmptySubplotBoardStore, loadSubplotBoard, saveSubplotBoard, subpl
 export type { Subplot, SubplotBoardStore, SubplotStatus } from "./subplot-board"
 export { CONSENSUS_CANON_DIGEST_MAX_CHARS, buildConsensusCanonDigest } from "./consensus-aggregate"
 export type { ConsensusCanonDigestInput } from "./consensus-aggregate"
+
+// ── W4-03：工作流配置持久化与运行时策略合成显式命名导出 ──
+export {
+  BUILTIN_WORKFLOW_HOOK_IDS,
+  WORKFLOW_CONFIG_VERSION,
+  WORKFLOW_SKILL_STAGES,
+  createDefaultWorkflowConfig,
+  filterWorkflowSkillHooks,
+  loadWorkflowConfig,
+  normalizeWorkflowConfig,
+  resetWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig,
+  saveWorkflowConfig,
+} from "./workflow-config-store"
+export type {
+  NovelSkillHook,
+  NovelSkillStage,
+} from "./novel-skill-hooks"
+export type {
+  WorkflowConfig,
+  WorkflowConfigInput,
+  WorkflowConfigWriteOptions,
+  WorkflowStageSettings,
+  WorkflowTemplateOverrides,
+} from "./workflow-config-store"

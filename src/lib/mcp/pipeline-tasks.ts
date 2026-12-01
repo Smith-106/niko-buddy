@@ -21,11 +21,10 @@
  * （Draft-first）。快照本身仍不含正文——正文只能经草稿读取/章节读取工具取。
  */
 
-import { advanceDirectorToStall, buildStageJournalRuntime, loadDirectorPersisted, runDeepChapterGeneration, saveDirectorPersisted } from "@/lib/novel"
+import { advanceDirectorToStall, buildStageJournalRuntime, loadDirectorPersisted, loadWorkflowConfig, resolveEffectiveWorkflowNovelConfig, runDeepChapterGeneration, saveDirectorPersisted } from "@/lib/novel"
 import type { DeepChapterDecisionGates } from "@/lib/novel"
 import { decideDraftAdoptionGate } from "@/lib/novel/deep-chapter-decision-gates"
 import type { DraftGateStatus } from "@/lib/novel/lifecycle-types"
-import { applyWorkflowModeDepth } from "@/lib/novel/workflow-mode-depth"
 import { generateOutlineFile, generateOutlineFileMultiAgent } from "@/lib/novel/outline-generation"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { writeChapterDraft } from "./draft-actions"
@@ -246,12 +245,14 @@ export function startPipelineTask(
   const context = requireGenerationContext()
   if (!context.ok) return context
   const { projectPath, llmConfig, novelConfig } = context
-  // DEBT-20261108-01：档位落到管线真实在读的开关上（standard/未传：原配置引用，零变更）。
-  const depthConfig = applyWorkflowModeDepth(novelConfig, workflowMode)
 
   if (!hasRunningTaskCapacity()) return { ok: false, error: TASK_CAPACITY_ERROR }
-  const { taskId, stage } = registerTask("chapter", "queued", (record) =>
-    runDeepChapterGeneration(
+  const { taskId, stage } = registerTask("chapter", "queued", async (record) => {
+    const workflowConfig = await loadWorkflowConfig(projectPath).catch(() => null)
+    // DEBT-20261108-01 + W4-03：先应用项目级 .novel/workflow-config.json 覆写，
+    // 再尊重显式 workflowMode（两者均缺省/standard 时原引用直通，P0 Consistency 不可关闭）。
+    const depthConfig = resolveEffectiveWorkflowNovelConfig(novelConfig, workflowConfig, workflowMode)
+    const result = await runDeepChapterGeneration(
       {
         projectPath,
         userRequest,
@@ -264,36 +265,35 @@ export function startPipelineTask(
           record.snapshot.stage = String(checkpoint?.stage ?? record.snapshot.stage)
         },
       },
-    ).then(async (result) => {
-      const base = {
-        gates: result.decisionGates,
-        manualReviewRequired: result.manualReviewRequired,
-        partial: result.partial,
-        partialReason: result.partial === true ? "incomplete_output" : null,
-        contentChars: result.finalContent.length,
-      }
-      // 先落老字段：草稿写失败时它们仍留在 failed 快照里（调用方据此判断产出规模与门控）。
-      record.snapshot = { ...record.snapshot, ...base }
-      // 落盘闸门只有「有没有可采纳正文」一条：partial 部分稿同样算有正文，同样落一次草稿；
-      // partial 的真实性由快照 partial + gates + manualReviewRequired 表达（需人工复核），
-      // 并透传进草稿 frontmatter，否则采纳决策点看不到「这是截断稿」。
-      if (result.finalContent.trim() === "") {
-        throw new PipelineTaskError("深章产出为空，未写草稿")
-      }
-      record.snapshot.stage = "writing_draft"
-      const adoptionGate = decideDraftAdoptionGate(result.decisionGates, {
-        reviewed: Number.isSafeInteger(chapterNumber) && result.finalConsistencyReviewed === true,
-        manualReviewRequired: result.manualReviewRequired,
-        partial: result.partial,
-      })
-      const draft = await writeChapterDraft(projectPath, {
-        chapterName: draftChapterName(chapterNumber, userRequest),
-        content: result.finalContent,
-        partial: result.partial === true,
-      }, adoptionGate)
-      return { ...base, adoptionGate, artifactPath: draft.path }
-    }),
-  )
+    )
+    const base = {
+      gates: result.decisionGates,
+      manualReviewRequired: result.manualReviewRequired,
+      partial: result.partial,
+      partialReason: result.partial === true ? "incomplete_output" : null,
+      contentChars: result.finalContent.length,
+    }
+    // 先落老字段：草稿写失败时它们仍留在 failed 快照里（调用方据此判断产出规模与门控）。
+    record.snapshot = { ...record.snapshot, ...base }
+    // 落盘闸门只有「有没有可采纳正文」一条：partial 部分稿同样算有正文，同样落一次草稿；
+    // partial 的真实性由快照 partial + gates + manualReviewRequired 表达（需人工复核），
+    // 并透传进草稿 frontmatter，否则采纳决策点看不到「这是截断稿」。
+    if (result.finalContent.trim() === "") {
+      throw new PipelineTaskError("深章产出为空，未写草稿")
+    }
+    record.snapshot.stage = "writing_draft"
+    const adoptionGate = decideDraftAdoptionGate(result.decisionGates, {
+      reviewed: Number.isSafeInteger(chapterNumber) && result.finalConsistencyReviewed === true,
+      manualReviewRequired: result.manualReviewRequired,
+      partial: result.partial,
+    })
+    const draft = await writeChapterDraft(projectPath, {
+      chapterName: draftChapterName(chapterNumber, userRequest),
+      content: result.finalContent,
+      partial: result.partial === true,
+    }, adoptionGate)
+    return { ...base, adoptionGate, artifactPath: draft.path }
+  })
 
   return { ok: true, taskId, stage }
 }
