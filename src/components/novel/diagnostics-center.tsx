@@ -464,7 +464,7 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
           只读审计（提示词 / 方法论 / 模板 / 技能覆盖 / 叙事结构 / 设置盘点）
         </summary>
         <div className="mt-3 space-y-4">
-          <PromptRegistryPanel />
+          <PromptRegistryPanel projectPath={report.projectPath} />
           <MethodologyPanel />
           <WorkflowTemplatePanel />
           <SkillPromptCoveragePanel />

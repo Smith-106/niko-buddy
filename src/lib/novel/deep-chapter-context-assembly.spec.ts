@@ -18,14 +18,22 @@ import type {
   DeepChapterGenerationInput,
   DeepChapterGenerationResumeCheckpoint,
 } from "./deep-chapter-generation"
-import { DEFAULT_CHAPTER_LENGTH_SPEC } from "./deep-chapter-prompts"
+import {
+  buildDeepChapterBriefPrompt,
+  buildDeepChapterDraftPrompt,
+  buildDeepChapterExpansionPrompt,
+  buildStableContextPrefix,
+  DEFAULT_CHAPTER_LENGTH_SPEC,
+} from "./deep-chapter-prompts"
 import {
   assembleContext,
   formatSceneBreakdownForPrompt,
+  generateDraft,
   generateTaskBrief,
   isSceneBreakdownCheckpointComplete,
   runSceneBreakdownStage,
 } from "./deep-chapter-context-assembly"
+import { computeInstructionDigest } from "./stage-output-journal"
 import type { UserSkill } from "./skill-library"
 import { ensureBuiltinSkills } from "./user-skill-store"
 
@@ -715,5 +723,462 @@ describe("runSceneBreakdownStage", () => {
       undefined,
       { llmConfig: LLM, novelConfig },
     )
+  })
+})
+
+describe("prompt-overrides.json 深章阶段2/3覆写消费与 digest 联动", () => {
+  function extractPromptText(messages: ChatMessage[]): string {
+    return messages
+      .map((m) =>
+        typeof m.content === "string"
+          ? m.content
+          : m.content.map((b) => (b.type === "text" ? b.text : "")).join(""),
+      )
+      .join("\n")
+  }
+
+  function mockPromptOverridesFile(payload: unknown | string): void {
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("prompt-overrides.json")) {
+        return typeof payload === "string" ? payload : JSON.stringify(payload)
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+  }
+
+  function resetFsToEnoent(): void {
+    fsReadFileMock.mockImplementation(async () => {
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+  }
+
+  it("generateTaskBrief 消费 deepChapterBrief 覆写、保持稳定前缀，并使 computeInstructionDigest 随覆写内容变化", async () => {
+    const outline = "大纲内容"
+    const contextPrompt = "上下文内容"
+    const stablePrefix = buildStableContextPrefix(outline, contextPrompt)
+    const input = makeInput(makeNovelConfig())
+
+    try {
+      // 1) 无覆写基线
+      resetFsToEnoent()
+      const baselinePrompts: string[] = []
+      const baselineStream = vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        baselinePrompts.push(extractPromptText(messages))
+        callbacks.onToken("任务书-默认版")
+        callbacks.onDone()
+      })
+      await generateTaskBrief(
+        input,
+        LLM,
+        makeDeps(baselineStream),
+        undefined,
+        makeCallbacks().callbacks,
+        outline,
+        contextPrompt,
+        DEFAULT_CHAPTER_LENGTH_SPEC,
+        undefined,
+        currentPack,
+        stablePrefix,
+      )
+      expect(baselinePrompts[0]).toBe(
+        buildDeepChapterBriefPrompt(
+          outline,
+          contextPrompt,
+          input.userRequest,
+          input.chapterNumber,
+          input.goldenThreeChapter,
+          DEFAULT_CHAPTER_LENGTH_SPEC,
+          "",
+        ),
+      )
+
+      // 2) 有 deepChapterBrief 覆写：保持稳定前缀位于最前方（缓存首块不变）且渲染模板变量
+      const overrideA = [
+        "【任务书覆写A】",
+        "{{chapterTargetLine}}",
+        "TARGET_CHAPTER_NUMBER: {{chapterNumber}}",
+        "请求={{userRequest}}",
+        "边界={{lengthBoundary}}",
+      ].join("\n")
+      mockPromptOverridesFile({
+        version: 1,
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        overrides: {
+          deepChapterBrief: {
+            template: overrideA,
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+        },
+      })
+
+      const overrideMessages: ChatMessage[][] = []
+      const overrideStream = vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        overrideMessages.push(messages)
+        callbacks.onToken("任务书-覆写A")
+        callbacks.onDone()
+      })
+      const briefA = await generateTaskBrief(
+        input,
+        LLM,
+        makeDeps(overrideStream),
+        undefined,
+        makeCallbacks().callbacks,
+        outline,
+        contextPrompt,
+        DEFAULT_CHAPTER_LENGTH_SPEC,
+        undefined,
+        currentPack,
+        stablePrefix,
+      )
+      expect(briefA).toBe("任务书-覆写A")
+      const renderedOverridePrompt = extractPromptText(overrideMessages[0] ?? [])
+      expect(renderedOverridePrompt.startsWith(stablePrefix)).toBe(true)
+      expect(renderedOverridePrompt).toContain("【任务书覆写A】")
+      expect(renderedOverridePrompt).toContain("TARGET_CHAPTER_NUMBER: 3")
+      expect(renderedOverridePrompt).toContain("请求=写第3章：雨夜旧屋")
+      const firstContent = overrideMessages[0]?.[0]?.content
+      expect(Array.isArray(firstContent)).toBe(true)
+      if (Array.isArray(firstContent)) {
+        const firstBlock = firstContent[0]
+        expect(firstBlock?.type).toBe("text")
+        expect(firstBlock?.type === "text" ? firstBlock.text : "").toBe(stablePrefix)
+      }
+
+      // 3) 损坏 JSON 时 fail-open 退回默认实现（与无覆写逐字节一致）
+      mockPromptOverridesFile("{broken-brief-json")
+      const corruptPrompts: string[] = []
+      const corruptStream = vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        corruptPrompts.push(extractPromptText(messages))
+        callbacks.onToken("任务书-退化版")
+        callbacks.onDone()
+      })
+      await generateTaskBrief(
+        input,
+        LLM,
+        makeDeps(corruptStream),
+        undefined,
+        makeCallbacks().callbacks,
+        outline,
+        contextPrompt,
+        DEFAULT_CHAPTER_LENGTH_SPEC,
+        undefined,
+        currentPack,
+        stablePrefix,
+      )
+      expect(corruptPrompts).toEqual(baselinePrompts)
+
+      // 4) stageJournal 接线：无覆写 / 覆写A / 覆写B 的 computeInstructionDigest 均不同，防止旧任务书误复用
+      const digestBase = {
+        stage: "task_brief",
+        outlinePrompt: outline,
+        contextPrompt,
+        userRequest: input.userRequest,
+        chapterNumber: input.chapterNumber,
+        goldenThreeChapter: null,
+        lengthSpec: DEFAULT_CHAPTER_LENGTH_SPEC,
+        writingTaskExtra: "",
+      }
+      const overrideB = "【任务书覆写B】{{chapterTargetLine}}\n请求={{userRequest}}"
+      const dDefault = await computeInstructionDigest(digestBase)
+      const dOverrideA = await computeInstructionDigest({ ...digestBase, promptOverride: overrideA })
+      const dOverrideB = await computeInstructionDigest({ ...digestBase, promptOverride: overrideB })
+      expect(dOverrideA).not.toBe(dDefault)
+      expect(dOverrideB).not.toBe(dOverrideA)
+
+      const journalStore = new Map<string, string>()
+      const stageJournal = {
+        projectId: "proj-brief-override",
+        deps: {
+          read: async (filePath: string) => journalStore.get(filePath) ?? "",
+          writeFile: async (filePath: string, content: string) => {
+            journalStore.set(filePath, content)
+          },
+          createDirectory: async () => {},
+        },
+        now: () => 1_700_000_000_000,
+      }
+      const journalInput: DeepChapterGenerationInput = { ...input, stageJournal }
+
+      let journalReply = "任务书-缓存默认"
+      const journalStream = vi.fn(async (_cfg: LlmConfig, _messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        callbacks.onToken(journalReply)
+        callbacks.onDone()
+      })
+
+      resetFsToEnoent()
+      const rDefault = await generateTaskBrief(
+        journalInput,
+        LLM,
+        makeDeps(journalStream),
+        undefined,
+        makeCallbacks().callbacks,
+        outline,
+        contextPrompt,
+        DEFAULT_CHAPTER_LENGTH_SPEC,
+        undefined,
+        currentPack,
+        stablePrefix,
+      )
+      expect(rDefault).toBe("任务书-缓存默认")
+      expect(journalStream).toHaveBeenCalledTimes(1)
+
+      mockPromptOverridesFile({
+        version: 1,
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        overrides: { deepChapterBrief: { template: overrideA, updatedAt: "2026-12-01T00:00:00.000Z" } },
+      })
+      journalReply = "任务书-缓存覆写A"
+      const rOverrideA = await generateTaskBrief(
+        journalInput,
+        LLM,
+        makeDeps(journalStream),
+        undefined,
+        makeCallbacks().callbacks,
+        outline,
+        contextPrompt,
+        DEFAULT_CHAPTER_LENGTH_SPEC,
+        undefined,
+        currentPack,
+        stablePrefix,
+      )
+      expect(rOverrideA).toBe("任务书-缓存覆写A")
+      expect(journalStream).toHaveBeenCalledTimes(2)
+
+      // 变更覆写模板内容后再次请求：digest 变化，不复用覆写A缓存
+      mockPromptOverridesFile({
+        version: 1,
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        overrides: { deepChapterBrief: { template: overrideB, updatedAt: "2026-12-01T00:00:00.000Z" } },
+      })
+      journalReply = "任务书-缓存覆写B"
+      const rOverrideB = await generateTaskBrief(
+        journalInput,
+        LLM,
+        makeDeps(journalStream),
+        undefined,
+        makeCallbacks().callbacks,
+        outline,
+        contextPrompt,
+        DEFAULT_CHAPTER_LENGTH_SPEC,
+        undefined,
+        currentPack,
+        stablePrefix,
+      )
+      expect(rOverrideB).toBe("任务书-缓存覆写B")
+      expect(journalStream).toHaveBeenCalledTimes(3)
+
+      // 同一覆写B再次调用：digest 一致，命中缓存跳过 LLM
+      const { callbacks: hitCallbacks, thinking: hitThinking } = makeCallbacks()
+      const rOverrideBHit = await generateTaskBrief(
+        journalInput,
+        LLM,
+        makeDeps(journalStream),
+        undefined,
+        hitCallbacks,
+        outline,
+        contextPrompt,
+        DEFAULT_CHAPTER_LENGTH_SPEC,
+        undefined,
+        currentPack,
+        stablePrefix,
+      )
+      expect(rOverrideBHit).toBe("任务书-缓存覆写B")
+      expect(journalStream).toHaveBeenCalledTimes(3)
+      expect(hitThinking.join("\n")).toContain("缓存命中")
+    } finally {
+      resetFsToEnoent()
+    }
+  })
+
+  it("generateDraft 消费 deepChapterDraft 与 deepChapterExpansion 覆写并保持稳定前缀不退化", async () => {
+    const outline = "大纲内容"
+    const contextPrompt = "上下文内容"
+    const stablePrefix = buildStableContextPrefix(outline, contextPrompt)
+    const taskBrief = "【章节契约】\n必须节拍：推门入祠\n禁区：勿泄露真相\n连贯核对：持有锈钥匙\n方向提示仅作参考，优先保证自然节奏。"
+    const input = makeInput(makeNovelConfig())
+    const shortDraft = "雨夜旧屋门扉半掩，林渊攥紧手中锈钥匙，听见走廊尽头传来一阵迟疑的脚步声。"
+    const longDraft = Array.from(
+      { length: 120 },
+      (_, index) => `第${index + 1}段雨水沿着青石阶落下，林渊推开旧屋木门查验第${index + 1}号铜锁的刻痕与落灰。`,
+    ).join("")
+
+    try {
+      // 1) 无覆写基线（过短触发一次扩写）
+      resetFsToEnoent()
+      const defaultPrompts: string[] = []
+      let defaultCall = 0
+      const defaultStream = vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        defaultPrompts.push(extractPromptText(messages))
+        defaultCall += 1
+        callbacks.onToken(defaultCall === 1 ? shortDraft : longDraft)
+        callbacks.onDone()
+      })
+      const baselineResult = await generateDraft(
+        input,
+        LLM,
+        makeDeps(defaultStream),
+        undefined,
+        makeCallbacks().callbacks,
+        outline,
+        contextPrompt,
+        taskBrief,
+        DEFAULT_CHAPTER_LENGTH_SPEC,
+        undefined,
+        stablePrefix,
+        vi.fn(),
+        vi.fn(),
+      )
+      expect(baselineResult).toBe(longDraft)
+      expect(defaultPrompts).toEqual([
+        buildDeepChapterDraftPrompt(
+          outline,
+          contextPrompt,
+          taskBrief,
+          input.userRequest,
+          input.chapterNumber,
+          input.goldenThreeChapter,
+          DEFAULT_CHAPTER_LENGTH_SPEC,
+          "",
+          false,
+        ),
+        buildDeepChapterExpansionPrompt(
+          outline,
+          contextPrompt,
+          taskBrief,
+          shortDraft,
+          input.userRequest,
+          input.chapterNumber,
+          input.goldenThreeChapter,
+          DEFAULT_CHAPTER_LENGTH_SPEC,
+          "",
+          false,
+        ),
+      ])
+
+      // 2) 配置 deepChapterDraft 与 deepChapterExpansion 覆写：
+      //    a) 主初稿 + 主扩写链路均消费覆写并保持稳定前缀在最前方
+      mockPromptOverridesFile({
+        version: 1,
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        overrides: {
+          deepChapterDraft: {
+            template: "【初稿覆写】{{chapterTargetLine}}|req={{userRequest}}|brief={{taskBrief}}",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+          deepChapterExpansion: {
+            template: "【扩写覆写】{{chapterTargetLine}}|{{lengthBoundary}}|短稿={{currentContent}}",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+        },
+      })
+
+      const overrideMessages: ChatMessage[][] = []
+      let overrideCall = 0
+      const overrideStream = vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        overrideMessages.push(messages)
+        overrideCall += 1
+        callbacks.onToken(overrideCall === 1 ? shortDraft : longDraft)
+        callbacks.onDone()
+      })
+      const overrideResult = await generateDraft(
+        input,
+        LLM,
+        makeDeps(overrideStream),
+        undefined,
+        makeCallbacks().callbacks,
+        outline,
+        contextPrompt,
+        taskBrief,
+        DEFAULT_CHAPTER_LENGTH_SPEC,
+        undefined,
+        stablePrefix,
+        vi.fn(),
+        vi.fn(),
+      )
+      expect(overrideResult).toBe(longDraft)
+      expect(overrideMessages).toHaveLength(2)
+
+      const draftPromptText = extractPromptText(overrideMessages[0] ?? [])
+      const expansionPromptText = extractPromptText(overrideMessages[1] ?? [])
+      expect(draftPromptText.startsWith(stablePrefix)).toBe(true)
+      expect(draftPromptText).toContain("【初稿覆写】目标章节：第3章|req=写第3章：雨夜旧屋|brief=")
+      expect(expansionPromptText.startsWith(stablePrefix)).toBe(true)
+      expect(expansionPromptText).toContain(`【扩写覆写】目标章节：第3章|目标约 3000 字；低于 2200 字视为正文初稿未完成。|短稿=${shortDraft}`)
+
+      for (const msgs of overrideMessages) {
+        const content = msgs[0]?.content
+        expect(Array.isArray(content)).toBe(true)
+        if (Array.isArray(content)) {
+          const firstBlock = content[0]
+          expect(firstBlock?.type).toBe("text")
+          expect(firstBlock?.type === "text" ? firstBlock.text : "").toBe(stablePrefix)
+        }
+      }
+
+      //    b) 阶段 3.5 meta 纠偏后正文仍过短 → 二次扩写分支同样消费 deepChapterExpansion 覆写
+      const metaPrompts: string[] = []
+      let metaCall = 0
+      const metaRecoveryStream = vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        metaPrompts.push(extractPromptText(messages))
+        metaCall += 1
+        if (metaCall === 1) {
+          callbacks.onToken(`[N] 请确认后续剧情\n${longDraft}`)
+        } else if (metaCall === 2) {
+          callbacks.onToken(shortDraft)
+        } else {
+          callbacks.onToken(longDraft)
+        }
+        callbacks.onDone()
+      })
+      await generateDraft(
+        input,
+        LLM,
+        makeDeps(metaRecoveryStream),
+        undefined,
+        makeCallbacks().callbacks,
+        outline,
+        contextPrompt,
+        taskBrief,
+        DEFAULT_CHAPTER_LENGTH_SPEC,
+        undefined,
+        stablePrefix,
+        vi.fn(),
+        vi.fn(),
+      )
+      expect(metaPrompts).toHaveLength(3)
+      expect(metaPrompts[2]?.startsWith(stablePrefix)).toBe(true)
+      expect(metaPrompts[2]).toContain(`【扩写覆写】目标章节：第3章|`)
+
+      // 3) 损坏 JSON 时 fail-open 退回默认模板
+      mockPromptOverridesFile("{corrupt-draft-json")
+      const corruptPrompts: string[] = []
+      const corruptStream = vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        corruptPrompts.push(extractPromptText(messages))
+        callbacks.onToken(longDraft)
+        callbacks.onDone()
+      })
+      await generateDraft(
+        input,
+        LLM,
+        makeDeps(corruptStream),
+        undefined,
+        makeCallbacks().callbacks,
+        outline,
+        contextPrompt,
+        taskBrief,
+        DEFAULT_CHAPTER_LENGTH_SPEC,
+        undefined,
+        stablePrefix,
+        vi.fn(),
+        vi.fn(),
+      )
+      expect(corruptPrompts).toEqual([defaultPrompts[0]])
+    } finally {
+      resetFsToEnoent()
+    }
   })
 })

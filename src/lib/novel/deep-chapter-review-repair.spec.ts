@@ -24,7 +24,11 @@ import type {
   DeepChapterGenerationResumeCheckpoint,
 } from "./deep-chapter-generation"
 import { emptyDecisionGates } from "./deep-chapter-decision-gates"
-import { DEFAULT_CHAPTER_LENGTH_SPEC } from "./deep-chapter-prompts"
+import {
+  buildDeepChapterRevisionPrompt,
+  buildStableContextPrefix,
+  DEFAULT_CHAPTER_LENGTH_SPEC,
+} from "./deep-chapter-prompts"
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
 import { runReviewAndRepair } from "./deep-chapter-review-repair"
 
@@ -1357,5 +1361,202 @@ describe("N-1/3v2 semanticReviewCompleted 透传与 ReviewParseError / 熔断对
     expect(resumedWithoutGates.result.manualReviewRequired).toBe(true)
     expect(resumedWithoutGates.result.manualHandoff).toBe(true)
     expect(resumedWithoutGates.result.semanticallyReviewedContent).toBeUndefined()
+  })
+})
+
+describe("prompt-overrides.json deepChapterRevision 覆写消费与懒加载", () => {
+  const THRILL_WARNING: NovelReviewResult = {
+    severity: "warning",
+    type: "thrill",
+    message: "爽点密度偏弱",
+    evidence: "片段",
+    relatedMemory: "",
+    suggestion: "增强章末钩",
+  }
+
+  function extractPromptText(messages: ChatMessage[]): string {
+    return messages
+      .map((m) =>
+        typeof m.content === "string"
+          ? m.content
+          : m.content.map((b) => (b.type === "text" ? b.text : "")).join(""),
+      )
+      .join("\n")
+  }
+
+  function countPromptOverridesReads(): number {
+    return fsReadFileMock.mock.calls.filter(([filePath]) =>
+      String(filePath).endsWith("prompt-overrides.json"),
+    ).length
+  }
+
+  it("0 次返修且未启用 Track B 时零额外读取 .novel/prompt-overrides.json", async () => {
+    fsReadFileMock.mockClear()
+    const { result, streamChat } = await runRepair({
+      errCalls: 0,
+      novelConfig: makeNovelConfig({ literaryPolishAfterGate: false }),
+    })
+
+    expect(result.revised).toBe(false)
+    expect(result.retryCount).toBe(0)
+    expect(streamChat).not.toHaveBeenCalled()
+    expect(countPromptOverridesReads()).toBe(0)
+  })
+
+  it("阶段 5 自动返修与阶段 5.7 Track B 均消费 deepChapterRevision 覆写、保持稳定前缀且仅单次记忆化读盘", async () => {
+    const draft = chapterText("门控初稿正文，")
+    const stage5Revised = `${draft}\n第一轮返修补充信息来源。`
+    const trackBPolished = `${stage5Revised}\n第二轮抛光抬升悬念尾钩。`
+    const overrideTemplate = [
+      "【返修自定义覆写】",
+      "{{chapterTargetLine}}",
+      "用户请求={{userRequest}}",
+      "问题列表={{reviewIssues}}",
+      "任务书={{taskBrief}}",
+      "待修正文={{draftContent}}",
+    ].join("\n")
+
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("prompt-overrides.json")) {
+        return JSON.stringify({
+          version: 1,
+          updatedAt: "2026-12-01T00:00:00.000Z",
+          overrides: {
+            deepChapterRevision: {
+              template: overrideTemplate,
+              updatedAt: "2026-12-01T00:00:00.000Z",
+            },
+          },
+        })
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+    fsReadFileMock.mockClear()
+
+    // 1) 阶段 4 返回阻断 + warning → 阶段 5 返修后复审解除阻断并保留 warning → 进入阶段 5.7 Track B
+    let reviewCall = 0
+    const reviewChapter = vi.fn(async (_pp, _content, _ch, options) => {
+      reviewCall += 1
+      options?.onSemanticReviewCompleted?.()
+      if (reviewCall === 1) return [ERR_FINDING, THRILL_WARNING]
+      if (reviewCall === 2) return [THRILL_WARNING]
+      return []
+    })
+
+    const capturedPrompts: string[] = []
+    let llmCall = 0
+    const streamChat = vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+      capturedPrompts.push(extractPromptText(messages))
+      llmCall += 1
+      callbacks.onToken(llmCall === 1 ? stage5Revised : trackBPolished)
+      callbacks.onDone()
+    })
+
+    const { result } = await runRepair({
+      draft,
+      novelConfig: makeNovelConfig({ literaryPolishAfterGate: true }),
+      reviewChapter: reviewChapter as unknown as DeepChapterGenerationDeps["reviewChapter"],
+      streamChat: streamChat as unknown as DeepChapterGenerationDeps["streamChat"],
+    })
+
+    const expectedPrefix = buildStableContextPrefix("大纲提示", "上下文提示")
+    expect(result.revised).toBe(true)
+    expect(result.currentContent).toBe(trackBPolished)
+    expect(capturedPrompts).toHaveLength(2)
+
+    // 阶段 5 返修：以稳定前缀开头 + 消费自定义覆写 + 渲染问题与正文
+    expect(capturedPrompts[0]?.startsWith(expectedPrefix)).toBe(true)
+    expect(capturedPrompts[0]).toContain("【返修自定义覆写】")
+    expect(capturedPrompts[0]).toContain(ERR_FINDING.message)
+    expect(capturedPrompts[0]).toContain(draft)
+
+    // 阶段 5.7 Track B：以稳定前缀开头 + 消费同一自定义覆写 + 保留 Track B 护栏约束
+    expect(capturedPrompts[1]?.startsWith(expectedPrefix)).toBe(true)
+    expect(capturedPrompts[1]).toContain("【返修自定义覆写】")
+    expect(capturedPrompts[1]).toContain(THRILL_WARNING.message)
+    expect(capturedPrompts[1]).toContain("【Track B 多目标护栏】")
+
+    // 跨阶段 5 + 阶段 5.7 共享单次记忆化读取，绝不重复读盘
+    expect(countPromptOverridesReads()).toBe(1)
+
+    // 2) 零次阶段 5 返修、直接进入阶段 5.7 Track B 时，同样按需读取 1 次并消费覆写
+    fsReadFileMock.mockClear()
+    const directTrackBPrompts: string[] = []
+    let directReviewCall = 0
+    const directResult = await runRepair({
+      draft,
+      novelConfig: makeNovelConfig({ literaryPolishAfterGate: true }),
+      reviewChapter: vi.fn(async (_pp, _content, _ch, options) => {
+        directReviewCall += 1
+        options?.onSemanticReviewCompleted?.()
+        return directReviewCall === 1 ? [THRILL_WARNING] : []
+      }) as unknown as DeepChapterGenerationDeps["reviewChapter"],
+      streamChat: vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        directTrackBPrompts.push(extractPromptText(messages))
+        callbacks.onToken(trackBPolished)
+        callbacks.onDone()
+      }) as unknown as DeepChapterGenerationDeps["streamChat"],
+    })
+
+    expect(directResult.result.currentContent).toBe(trackBPolished)
+    expect(directTrackBPrompts).toHaveLength(1)
+    expect(directTrackBPrompts[0]?.startsWith(expectedPrefix)).toBe(true)
+    expect(directTrackBPrompts[0]).toContain("【返修自定义覆写】")
+    expect(directTrackBPrompts[0]).toContain("【Track B 多目标护栏】")
+    expect(countPromptOverridesReads()).toBe(1)
+  })
+
+  it("无覆写或 prompt-overrides.json 损坏时 fail-open 退回默认 buildDeepChapterRevisionPrompt", async () => {
+    const draft = chapterText("退化对照正文，")
+    const revised = `${draft}\n返修补足完成。`
+    const expectedDefaultPrompt = buildDeepChapterRevisionPrompt(
+      "大纲提示",
+      "上下文提示",
+      "任务书正文（无契约段）",
+      draft,
+      [ERR_FINDING],
+      "写第3章：雨夜旧屋",
+      3,
+      undefined,
+      "",
+      false,
+    )
+
+    // 1) 无覆写（ENOENT）
+    const noOverridePrompts: string[] = []
+    await runRepair({
+      draft,
+      errCalls: 1,
+      streamChat: vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        noOverridePrompts.push(extractPromptText(messages))
+        callbacks.onToken(revised)
+        callbacks.onDone()
+      }) as unknown as DeepChapterGenerationDeps["streamChat"],
+    })
+    expect(noOverridePrompts).toEqual([expectedDefaultPrompt])
+
+    // 2) 损坏 JSON（fail-open 不抛错且与无覆写逐字节一致）
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("prompt-overrides.json")) {
+        return "{corrupt-revision-overrides"
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+    const corruptPrompts: string[] = []
+    const corruptRun = await runRepair({
+      draft,
+      errCalls: 1,
+      streamChat: vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        corruptPrompts.push(extractPromptText(messages))
+        callbacks.onToken(revised)
+        callbacks.onDone()
+      }) as unknown as DeepChapterGenerationDeps["streamChat"],
+    })
+    expect(corruptRun.result.revised).toBe(true)
+    expect(corruptPrompts).toEqual([expectedDefaultPrompt])
   })
 })

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { detectGoldenThreeChapterRequest } from "./golden-three-chapters"
 import {
   DEEP_CHAPTER_DRAFT_MAX_CHARS,
   DEEP_CHAPTER_MAX_OUTPUT_TOKENS,
@@ -561,5 +562,173 @@ describe("fitStagePromptToWindow：阶段入口前置预算", () => {
     expect(out.notes[1]).toContain("已先压缩 contextPrompt")
     expect(out.notes[2]).toContain("已整段省略")
     expect(out.notes[3]).toContain("仍超窗")
+  })
+})
+
+describe("stage prompt templateOverride 与零覆写字节等价", () => {
+  const outline = "# 大纲\n第3章：夜探祠堂。"
+  const context = "上下文信息：祠堂外暴雨。"
+  const stablePrefix = `${outline}\n上下文：\n${context}`
+
+  it("未传或传入空白 templateOverride 时，5 个阶段生成函数均与默认实现逐字节等价", () => {
+    const briefs = [
+      buildDeepChapterBriefPrompt(outline, context, "写第3章", 3),
+      buildDeepChapterBriefPrompt(outline, context, "写第3章", 3, undefined, undefined, undefined, undefined, undefined, undefined, undefined),
+      buildDeepChapterBriefPrompt(outline, context, "写第3章", 3, undefined, undefined, undefined, undefined, undefined, undefined, "   \n\t "),
+    ]
+    expect(briefs[1]).toBe(briefs[0])
+    expect(briefs[2]).toBe(briefs[0])
+
+    const drafts = [
+      buildDeepChapterDraftPrompt(outline, context, "任务书", "写第3章", 3),
+      buildDeepChapterDraftPrompt(outline, context, "任务书", "写第3章", 3, undefined, undefined, undefined, undefined, undefined, undefined, undefined, ""),
+      buildDeepChapterDraftPrompt(outline, context, "任务书", "写第3章", 3, undefined, undefined, undefined, undefined, undefined, undefined, undefined, "  \n "),
+    ]
+    expect(drafts[1]).toBe(drafts[0])
+    expect(drafts[2]).toBe(drafts[0])
+
+    const revisions = [
+      buildDeepChapterRevisionPrompt(outline, context, "任务书", "初稿", [], "写第3章", 3),
+      buildDeepChapterRevisionPrompt(outline, context, "任务书", "初稿", [], "写第3章", 3, undefined, undefined, undefined, "   "),
+    ]
+    expect(revisions[1]).toBe(revisions[0])
+
+    const expansions = [
+      buildDeepChapterExpansionPrompt(outline, context, "任务书", "短稿", "写第3章", 3),
+      buildDeepChapterExpansionPrompt(outline, context, "任务书", "短稿", "写第3章", 3, undefined, undefined, undefined, undefined, ""),
+    ]
+    expect(expansions[1]).toBe(expansions[0])
+
+    const polishes = [
+      buildDeepChapterFinalPolishPrompt(outline, context, "任务书", "成品", "写第3章", 3),
+      buildDeepChapterFinalPolishPrompt(outline, context, "任务书", "成品", "写第3章", 3, undefined, undefined, undefined, undefined, undefined, undefined, " \t "),
+    ]
+    expect(polishes[1]).toBe(polishes[0])
+  })
+
+  it("传入非空 templateOverride 时严格拼在稳定前缀之后并替换对应占位变量与附加任务说明", () => {
+    const golden = detectGoldenThreeChapterRequest("生成前三章")
+    const brief = buildDeepChapterBriefPrompt(
+      outline,
+      context,
+      "写第3章",
+      3,
+      golden,
+      undefined,
+      "附加指令A",
+      "章节计划X",
+      undefined,
+      "model",
+      "【任务书覆盖】{{chapterTargetLine}}|{{chapterNumber}}|{{targetChars}}|{{minChars}}|{{userRequest}}|{{goldenThreeChapter}}|{{planBlueprint}}",
+    )
+    expect(brief.startsWith(`${stablePrefix}\n【任务书覆盖】目标章节：第3章|3|`)).toBe(true)
+    expect(brief).toContain("只生成第一章正文")
+    expect(brief).toContain("章节计划X")
+    expect(brief).toContain("附加指令A")
+
+    const draft = buildDeepChapterDraftPrompt(
+      outline,
+      context,
+      "核心任务书",
+      "写第3章",
+      undefined,
+      undefined,
+      undefined,
+      "附加指令B",
+      false,
+      undefined,
+      undefined,
+      "model",
+      "【初稿覆盖】{{chapterTargetLine}}|{{chapterTitleLine}}|{{draftMaxChars}}|{{taskBrief}}",
+    )
+    expect(draft.startsWith(`${stablePrefix}\n【初稿覆盖】`)).toBe(true)
+    expect(draft).toContain("不要输出章节标题。")
+    expect(draft).toContain("核心任务书")
+    expect(draft).toContain("附加指令B")
+
+    const revision = buildDeepChapterRevisionPrompt(
+      outline,
+      context,
+      "核心任务书",
+      "草稿全文",
+      [{ severity: "warning", type: "pacing", message: "节奏略快", evidence: "段落2", relatedMemory: "", suggestion: "放慢" }],
+      "写第3章",
+      undefined,
+      undefined,
+      "附加指令C",
+      false,
+      "【返修覆盖】{{reviewIssues}}|{{draftContent}}",
+    )
+    expect(revision.startsWith(`${stablePrefix}\n【返修覆盖】`)).toBe(true)
+    expect(revision).toContain("节奏略快")
+    expect(revision).toContain("草稿全文")
+    expect(revision).toContain("附加指令C")
+
+    const expansion = buildDeepChapterExpansionPrompt(
+      outline,
+      context,
+      "核心任务书",
+      "短正文",
+      "写第3章",
+      undefined,
+      undefined,
+      undefined,
+      "附加指令D",
+      false,
+      "【扩写覆盖】{{currentContent}}|{{lengthBoundary}}",
+    )
+    expect(expansion.startsWith(`${stablePrefix}\n【扩写覆盖】短正文|`)).toBe(true)
+    expect(expansion).toContain("附加指令D")
+
+    const polish = buildDeepChapterFinalPolishPrompt(
+      outline,
+      context,
+      "核心任务书",
+      "润色前正文",
+      "写第3章",
+      3,
+      undefined,
+      "自定义去AI条款",
+      undefined,
+      undefined,
+      "附加指令E",
+      true,
+      "【润色覆盖】{{deAiRules}}|{{genreFragment}}|{{currentContent}}",
+    )
+    expect(polish.startsWith(`${stablePrefix}\n【润色覆盖】自定义去AI条款||润色前正文`)).toBe(true)
+    expect(polish).toContain("附加指令E")
+
+    // 无章节号时 brief 与 finalPolish 同样正确回退通用目标行与空 chapterNumber
+    const genericBrief = buildDeepChapterBriefPrompt(
+      outline,
+      context,
+      "继续写",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      "model",
+      "{{chapterTargetLine}}#[{{chapterNumber}}]",
+    )
+    expect(genericBrief).toBe(`${stablePrefix}\n目标章节：用户请求中的章节#[]`)
+
+    const genericPolish = buildDeepChapterFinalPolishPrompt(
+      outline,
+      context,
+      "任务书",
+      "正文",
+      "润色",
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      false,
+      "{{chapterTargetLine}}#[{{chapterNumber}}]",
+    )
+    expect(genericPolish).toBe(`${stablePrefix}\n目标章节：用户请求中的章节#[]`)
   })
 })

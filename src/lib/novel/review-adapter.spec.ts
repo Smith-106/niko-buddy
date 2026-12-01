@@ -2131,3 +2131,64 @@ describe("W2-1: BookRules P0 机械预检整合", () => {
     }
   })
 })
+
+describe("prompt-overrides.json reviewChapterSystem override", () => {
+  it("applies custom reviewChapterSystem template and stays byte-identical without override", async () => {
+    const prevImpl = mocks.fsReadFileMock.getMockImplementation()
+    try {
+      streamChatMock.mockImplementation(async (_cfg, _msgs, callbacks: StreamCallbacks) => {
+        callbacks.onToken?.("[]")
+        callbacks.onDone?.()
+      })
+
+      await reviewChapter("E:/Novel", "主角推开祠堂木门。", 8, {
+        contextPack,
+        llmConfig,
+        novelMode: true,
+      })
+      const defaultSystemPrompt = streamChatMock.mock.calls[0]?.[1]?.[0]?.content ?? ""
+      expect(defaultSystemPrompt).toContain("你是一个专业的小说审稿编辑")
+
+      mocks.fsReadFileMock.mockImplementation(async (filePath: string) => {
+        if (filePath.endsWith("prompt-overrides.json")) {
+          return JSON.stringify({
+            version: 1,
+            updatedAt: "2026-12-01T00:00:00.000Z",
+            overrides: {
+              reviewChapterSystem: {
+                template: "【审稿系统覆写】严查视角越界。\n{{langReminder}}",
+                updatedAt: "2026-12-01T00:00:00.000Z",
+              },
+            },
+          })
+        }
+        const err: NodeJS.ErrnoException = new Error("ENOENT")
+        err.code = "ENOENT"
+        throw err
+      })
+
+      streamChatMock.mockClear()
+      await reviewChapter("E:/Novel", "主角推开祠堂木门。", 8, {
+        contextPack,
+        llmConfig,
+        novelMode: true,
+      })
+      const customSystemPrompt = streamChatMock.mock.calls[0]?.[1]?.[0]?.content ?? ""
+      expect(customSystemPrompt).toContain("【审稿系统覆写】严查视角越界。")
+      expect(customSystemPrompt).toContain("REMINDER:")
+
+      mocks.fsReadFileMock.mockImplementation(async () => {
+        throw new Error("corrupt read")
+      })
+      streamChatMock.mockClear()
+      await reviewChapter("E:/Novel", "主角推开祠堂木门。", 8, {
+        contextPack,
+        llmConfig,
+        novelMode: true,
+      })
+      expect(streamChatMock.mock.calls[0]?.[1]?.[0]?.content).toBe(defaultSystemPrompt)
+    } finally {
+      if (prevImpl) mocks.fsReadFileMock.mockImplementation(prevImpl)
+    }
+  })
+})

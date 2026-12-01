@@ -51,6 +51,7 @@ import { listSnapshots, loadSnapshot } from "./chapter-ingest"
 // 供内部 reviewChapter 复用，re-export 保对外 import 面（符号名与签名不变）。
 import { buildReviewPrompt, splitChapterForReview } from "./review-prompt-assembly"
 import { sliceChapterForReview } from "./chapter-window"
+import { resolvePromptOverrideTemplate } from "./prompt-overrides-store"
 export {
   CORR108_LEGACY_ANTI_AI_REVIEW_TYPES,
   CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES,
@@ -725,9 +726,14 @@ export async function reviewChapter(
     options.novelConfig?.reviewStageTimeoutMs ?? useWikiStore.getState().novelConfig.reviewStageTimeoutMs,
   )
 
-  const systemPrompt = `你是一个专业的小说审稿编辑。你的任务是检查章节内容是否存在连贯性问题。
+  const systemPrompt = await resolvePromptOverrideTemplate(
+    projectPath,
+    "reviewChapterSystem",
+    { langReminder },
+    () => `你是一个专业的小说审稿编辑。你的任务是检查章节内容是否存在连贯性问题。
 请在一次回复里先完成分阶段审查分析，再在最后只输出最终审查 JSON 数组，JSON 之外不要有多余内容。
-${langReminder}`
+${langReminder}`,
+  )
 
   // 章节超长时分段审查，合并所有段的审查结果
   const chunks = splitChapterForReview(chapterContent)

@@ -86,6 +86,7 @@ import {
 import {
   UserMemoryStore,
 } from "@/lib/user-memory/types"
+import { loadPromptOverridesStore } from "./prompt-overrides-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {
   LlmConfig,
@@ -513,6 +514,8 @@ export async function generateTaskBrief(
   watchdog?: WatchdogState,
 ): Promise<string> {
   const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
+  const promptOverrides = await loadPromptOverridesStore(input.projectPath)
+  const briefTemplateOverride = promptOverrides.overrides.deepChapterBrief?.template
   let taskBrief = hasCheckpointTaskBrief(resumeCheckpoint) ? resumeCheckpoint.taskBrief.trim() : ""
   // RV-04：阶段入口前置预估（先压 contextPrompt、再压计划）。未超窗时
   // contextPrompt / planBlueprint 与入参逐字节相同，行为零变更。
@@ -548,6 +551,8 @@ export async function generateTaskBrief(
       stagePlanBlueprint,
       // RV-04: 超窗时计划可能被二次压缩（标记口径与实际保留量一致）。
       stageBudget.planMaxChars,
+      undefined,
+      briefTemplateOverride,
     ),
   }]
   if (!taskBrief) {
@@ -594,6 +599,7 @@ export async function generateTaskBrief(
         chapterNumber: input.chapterNumber,
         goldenThreeChapter: input.goldenThreeChapter ?? null,
         ...(stagePlanBlueprint ? { planBlueprint: stagePlanBlueprint } : {}),
+        ...(briefTemplateOverride ? { promptOverride: briefTemplateOverride } : {}),
         lengthSpec,
         writingTaskExtra,
       })
@@ -776,6 +782,9 @@ export async function generateDraft(
   planBlueprint?: string,
 ): Promise<string> {
   const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
+  const promptOverrides = await loadPromptOverridesStore(input.projectPath)
+  const draftTemplateOverride = promptOverrides.overrides.deepChapterDraft?.template
+  const expansionTemplateOverride = promptOverrides.overrides.deepChapterExpansion?.template
   // RV-04：阶段3 入口前置预估（先压 contextPrompt、再压计划）。未超窗时
   // contextPrompt / planBlueprint 与入参逐字节相同，行为零变更。
   // 输出预留取本阶段的 max_tokens（正文是本次请求里最贵的输出）。
@@ -812,6 +821,8 @@ export async function generateDraft(
           stageBudget.planBlueprint,
           // RV-04: 超窗时计划可能被二次压缩（标记口径与实际保留量一致）。
           stageBudget.planMaxChars,
+          undefined,
+          draftTemplateOverride,
         ),
       }],
       deps,
@@ -850,6 +861,7 @@ export async function generateDraft(
             lengthSpec,
             writingTaskExtra,
             input.novelConfig.autoGenerateChapterTitle,
+            expansionTemplateOverride,
           ),
         }],
         deps,
@@ -933,6 +945,7 @@ export async function generateDraft(
             lengthSpec,
             writingTaskExtra,
             input.novelConfig.autoGenerateChapterTitle,
+            expansionTemplateOverride,
           ),
         }],
         deps,

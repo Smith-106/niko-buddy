@@ -6571,3 +6571,100 @@ describe("W2-1: Stage 7.6 六维复核保留、回滚与 manualHandoff 契约", 
     ).toBe(runId)
   })
 })
+
+describe("prompt-overrides.json deepChapterFinalPolish 终审去 AI 味覆写消费", () => {
+  function runPolishPathCapture() {
+    const capturedMessages: ChatMessage[][] = []
+    const draftBody = chapterText("阶段3初稿正文内容")
+    const polishedBody = chapterText("阶段7终审去AI味成品")
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async () => []),
+      streamChat: vi.fn(async (_config: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        capturedMessages.push(messages)
+        const stageIndex = capturedMessages.length
+        if (stageIndex === 1) {
+          callbacks.onToken("写作任务书内容")
+        } else if (stageIndex === 2) {
+          callbacks.onToken(draftBody)
+        } else {
+          callbacks.onToken(polishedBody)
+        }
+        callbacks.onDone()
+      }),
+    }
+    return { deps, capturedMessages, draftBody, polishedBody }
+  }
+
+  it("在阶段 7 终审去 AI 味消费 deepChapterFinalPolish 覆写并保持稳定前缀，无覆写或损坏 JSON 时等价 fail-open", async () => {
+    const baseInput: DeepChapterGenerationInput = {
+      projectPath: "E:/Novel",
+      userRequest: "生成第3章",
+      chapterNumber: 3,
+      llmConfig,
+      novelConfig: { ...novelConfig, deepChapterReview: false },
+    }
+    const extractFirstPrefixBlock = (msgs: ChatMessage[]): string => {
+      const content = msgs[0]?.content
+      const firstBlock = Array.isArray(content) ? content[0] : undefined
+      return firstBlock?.type === "text" ? firstBlock.text : ""
+    }
+
+    // 1) 无覆写基线（默认走 buildDeepChapterFinalPolishPrompt 渲染）
+    const baseline = runPolishPathCapture()
+    const baselineResult = await runDeepChapterGeneration(baseInput, {}, baseline.deps)
+    expect(baselineResult.finalContent).toBe(baseline.polishedBody)
+    expect(baseline.capturedMessages).toHaveLength(3)
+    const stablePrefix = extractFirstPrefixBlock(baseline.capturedMessages[0] ?? [])
+    expect(stablePrefix).toContain(contextPack.outline)
+    expect(stablePrefix).toContain("上下文：\n上下文包内容")
+    const defaultPolishPrompt = messagesPromptText(baseline.capturedMessages[2] ?? [])
+    expect(defaultPolishPrompt.startsWith(stablePrefix)).toBe(true)
+    expect(defaultPolishPrompt).toContain("[FINAL_POLISH_STAGE_MARKER]")
+
+    // 2) 有 deepChapterFinalPolish 覆写：消费模板变量、保持稳定前缀且与任务书/初稿阶段前缀逐字节一致
+    mockStoreFile("prompt-overrides.json", {
+      version: 1,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      overrides: {
+        deepChapterFinalPolish: {
+          template: [
+            "【终审去AI味自定义覆写】",
+            "{{chapterTargetLine}}",
+            "{{chapterTitleLine}}",
+            "规则={{deAiRules}}",
+            "任务书={{taskBrief}}",
+            "正文={{currentContent}}",
+          ].join("\n"),
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      },
+    })
+    const overridden = runPolishPathCapture()
+    const overriddenResult = await runDeepChapterGeneration(baseInput, {}, overridden.deps)
+    expect(overriddenResult.finalContent).toBe(overridden.polishedBody)
+    expect(overridden.capturedMessages).toHaveLength(3)
+
+    const overridePolishPrompt = messagesPromptText(overridden.capturedMessages[2] ?? [])
+    expect(overridePolishPrompt).not.toBe(defaultPolishPrompt)
+    expect(overridePolishPrompt.startsWith(stablePrefix)).toBe(true)
+    expect(overridePolishPrompt).toContain("【终审去AI味自定义覆写】")
+    expect(overridePolishPrompt).toContain("目标章节：第3章")
+    expect(overridePolishPrompt).toContain("中文小说去 AI 味补充规则")
+    expect(overridePolishPrompt).toContain("任务书=写作任务书内容")
+    expect(overridePolishPrompt).toContain(`正文=${overridden.draftBody}`)
+
+    // 显式 cache_control 断点块在任务书 / 初稿 / 终审三阶段完全对齐
+    const stagePrefixBlocks = overridden.capturedMessages.map(extractFirstPrefixBlock)
+    expect(stagePrefixBlocks).toEqual([stablePrefix, stablePrefix, stablePrefix])
+
+    // 3) 损坏 JSON 时 fail-open 退回默认终审提示词，与基线逐字节等价
+    mockStoreFile("prompt-overrides.json", "{corrupt-final-polish-json")
+    const degraded = runPolishPathCapture()
+    const degradedResult = await runDeepChapterGeneration(baseInput, {}, degraded.deps)
+    expect(degradedResult.finalContent).toBe(degraded.polishedBody)
+    expect(degraded.capturedMessages).toHaveLength(3)
+    expect(messagesPromptText(degraded.capturedMessages[2] ?? [])).toBe(defaultPolishPrompt)
+  })
+})

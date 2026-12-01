@@ -1,6 +1,6 @@
 import { createDirectory, fileExists, listDirectory, readFile, writeFile } from "@/commands/fs"
 import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } from "@/lib/llm-client"
-import { getOutputLanguage } from "@/lib/output-language"
+import { getOutputLanguage, buildLanguageDirective } from "@/lib/output-language"
 import { getFileName, getUniqueOutlinePath, normalizePath } from "@/lib/path-utils"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { refreshProjectState } from "@/lib/project-refresh"
@@ -17,6 +17,11 @@ import { buildThrillChapterOutlinePromptBlock } from "./outline-thrill-checkpoin
 import { normalizeMarkdownBody } from "./normalize-markdown-body"
 import { buildContextPack, type ContextPack } from "./context-engine"
 import { loadWorkflowConfig, type WorkflowTemplateOverrides } from "./workflow-config-store"
+import {
+  loadPromptOverridesStore,
+  renderPromptWithVariables,
+  type PromptOverridesStore,
+} from "./prompt-overrides-store"
 import { toErrorMessage, logger } from "@/lib/utils"
 
 export type OutlineSectionGenerationKey =
@@ -194,16 +199,29 @@ export async function buildOutlineGenerationPrompt(
   scale: string,
   premise: string,
 ): Promise<string> {
-  const [pack, workflowConfig] = await Promise.all([
+  const [pack, workflowConfig, promptOverrides] = await Promise.all([
     safeBuildOutlineContextPack(projectPath, `生成大纲 ${premise || genre}`),
     loadWorkflowConfig(projectPath),
+    loadPromptOverridesStore(projectPath),
   ])
-  const basePrompt = PROMPTS.outlineGeneration(
-    genre,
-    scale,
-    premise,
-    formatOutlineGenerationContext(pack),
-  )
+  const formattedContext = formatOutlineGenerationContext(pack)
+  const outlineOverride = promptOverrides.overrides.outlineGeneration
+  const basePrompt = outlineOverride
+    ? renderPromptWithVariables(outlineOverride.template, {
+        genre,
+        scale,
+        premise,
+        context:
+          formattedContext ||
+          "暂无可用的剧情记忆、卡片故事或设定，请基于本次大纲提示词先生成初始版大纲。",
+        languageDirective: buildLanguageDirective(premise),
+      })
+    : PROMPTS.outlineGeneration(
+        genre,
+        scale,
+        premise,
+        formattedContext,
+      )
   return appendWorkflowTemplateOverridesToPrompt(basePrompt, workflowConfig.templateOverrides)
 }
 
@@ -277,8 +295,30 @@ function buildSectionRefinementPrompt(
   context: string,
   config: OutlineSectionGenerationConfig,
   userRequest: string,
+  promptOverrides?: PromptOverridesStore,
 ): string {
   const sectionTitle = getOutlineSectionTitle(config)
+  const sectionHints = [
+    `本次只生成：${sectionTitle}`,
+    config.requestHint,
+    // 大纲层 thril 改造：章节细纲额外要求爽点节拍/能动/章尾钩，与软门检查点同口径。
+    ...(config.key === "chapterOutlines" ? ["", buildThrillChapterOutlinePromptBlock()] : []),
+  ].join("\n")
+  const normalizedContext =
+    context || "当前暂无可读取的项目记忆，请仅基于已有大纲与本次要求进行细化。" /* v8 ignore start */ /* v8 ignore stop */
+  const normalizedRequest =
+    userRequest.trim() || "未额外指定，请基于已有大纲与项目记忆完成细化。"
+  const refinementOverride = promptOverrides?.overrides.outlineRefinementGeneration
+  if (refinementOverride) {
+    return renderPromptWithVariables(refinementOverride.template, {
+      outlineContext: normalizedContext,
+      sectionHints,
+      userRequest: normalizedRequest,
+      sectionTitle,
+      sectionKey: config.key,
+      languageDirective: buildLanguageDirective(userRequest || context),
+    })
+  }
   return [
     "请基于已有大纲和项目记忆，生成指定类型的小说设定文件。",
     "",
@@ -289,15 +329,12 @@ function buildSectionRefinementPrompt(
     "4. 只输出正文 Markdown，不要输出 JSON、代码块、解释、前言或额外说明。",
     "",
     "已有大纲与项目记忆：",
-    context || "当前暂无可读取的项目记忆，请仅基于已有大纲与本次要求进行细化。", /* v8 ignore start */ /* v8 ignore stop */
+    normalizedContext,
     "",
     "本次细化重点：",
-    userRequest.trim() || "未额外指定，请基于已有大纲与项目记忆完成细化。",
+    normalizedRequest,
     "",
-    `本次只生成：${sectionTitle}`,
-    config.requestHint,
-    // 大纲层 thril 改造：章节细纲额外要求爽点节拍/能动/章尾钩，与软门检查点同口径。
-    ...(config.key === "chapterOutlines" ? ["", buildThrillChapterOutlinePromptBlock()] : []),
+    sectionHints,
   ].join("\n")
 }
 
@@ -308,13 +345,14 @@ async function streamOutlineSectionContent(
   userRequest: string,
   signal?: AbortSignal,
   promptCacheKey?: string,
+  promptOverrides?: PromptOverridesStore,
 ): Promise<string> {
   let content = ""
   let streamError: Error | null = null
 
   await streamChat(
     llmConfig,
-    [{ role: "user", content: buildSectionRefinementPrompt(context, config, userRequest) }],
+    [{ role: "user", content: buildSectionRefinementPrompt(context, config, userRequest, promptOverrides) }],
     {
       onToken: (token) => {
         content += token
@@ -397,7 +435,10 @@ export async function generateOutlineRefinementSectionFile(
     throw new Error("未知的大纲生成类型")
   }
 
-  const { context, hasOutline } = await buildOutlineRefinementContext(pp, userRequest)
+  const [{ context, hasOutline }, promptOverrides] = await Promise.all([
+    buildOutlineRefinementContext(pp, userRequest),
+    loadPromptOverridesStore(pp),
+  ])
   if (!hasOutline) {
     throw new Error(i18n.t("novel.outlineGenerator.refineMissingOutline"))
   }
@@ -411,6 +452,7 @@ export async function generateOutlineRefinementSectionFile(
     userRequest,
     signal,
     buildPromptCacheKey({ projectPath: pp, scope: "outline_refine" }),
+    promptOverrides,
   )
   const outlinePath = await writeOutlineSectionFile(pp, outlinesDir, config, sectionContent, writeOptions)
   if (!outlinePath) {
@@ -427,7 +469,10 @@ export async function generateOutlineRefinementFiles(
   signal?: AbortSignal,
 ): Promise<OutlineRefinementResult> {
   const pp = normalizePath(projectPath)
-  const { context, hasOutline } = await buildOutlineRefinementContext(pp, userRequest)
+  const [{ context, hasOutline }, promptOverrides] = await Promise.all([
+    buildOutlineRefinementContext(pp, userRequest),
+    loadPromptOverridesStore(pp),
+  ])
   if (!hasOutline) {
     throw new Error(i18n.t("novel.outlineGenerator.refineMissingOutline"))
   }
@@ -450,6 +495,7 @@ export async function generateOutlineRefinementFiles(
       userRequest,
       signal,
       buildPromptCacheKey({ projectPath: pp, scope: "outline_refine" }),
+      promptOverrides,
     )
     sections[config.key] = sectionContent
     const outlinePath = await writeOutlineSectionFile(pp, outlinesDir, config, sectionContent, writeOptions)

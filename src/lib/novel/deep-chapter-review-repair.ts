@@ -76,6 +76,9 @@ import {
   recommendPostPlateauAction,
 } from "./plateau-stop"
 import {
+  loadPromptOverridesStore,
+} from "./prompt-overrides-store"
+import {
 } from "./review-adapter"
 import type {
   NovelReviewResult,
@@ -203,6 +206,17 @@ export async function runReviewAndRepair(
   const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
   const polishConfig = resolveOptionalRoleModel(writingConfig, novelConfig, "polish")
   const effectiveGenre = input.genre ?? novelConfig.genre
+  // 仅在真正进入阶段 5 自动返修或阶段 5.7 Track B 抛光时才按需加载并记忆化覆写模板，
+  // 确保 0 次返修且未启用 Track B 时零额外读盘。
+  let revisionOverrideLoaded = false
+  let revisionOverride: string | undefined
+  const getRevisionOverride = async (): Promise<string | undefined> => {
+    if (!revisionOverrideLoaded) {
+      revisionOverrideLoaded = true
+      revisionOverride = (await loadPromptOverridesStore(input.projectPath)).overrides.deepChapterRevision?.template
+    }
+    return revisionOverride
+  }
   let reviewResults = hasCheckpointReview(resumeCheckpoint) ? resumeCheckpoint.reviewResults : []
   let decisionGates = resumeCheckpoint?.decisionGates ?? emptyDecisionGates()
   let retryCount = resumeCheckpoint?.retryCount ?? 0
@@ -649,6 +663,7 @@ export async function runReviewAndRepair(
           input.goldenThreeChapter,
           writingTaskExtra,
           input.novelConfig.autoGenerateChapterTitle,
+          await getRevisionOverride(),
         ),
       }],
       deps,
@@ -942,6 +957,7 @@ export async function runReviewAndRepair(
             input.goldenThreeChapter,
             undefined,
             input.novelConfig.autoGenerateChapterTitle,
+            await getRevisionOverride(),
           ) + trackBConstraint + residualConstraint + writingTaskExtra,
         }],
         deps,

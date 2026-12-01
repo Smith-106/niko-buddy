@@ -3600,6 +3600,21 @@
         "consistency": "Consistency (consistency)"
       }
     },
+    "promptRegistry": {
+      "overridesTitle": "Project Prompt Overrides (PromptLab · {{count}})",
+      "readonlyNotice": "No project open (read-only): you can inspect default templates and preview variable substitution, while saving to .novel/prompt-overrides.json requires an open project.",
+      "writableNotice": "Custom overrides save atomically to .novel/prompt-overrides.json with zero-key live variable preview; uncustomized prompts keep system defaults.",
+      "customizedBadge": "Customized",
+      "prefixCacheHint": "Prefix cache safe: this stage override appends strictly after the stable outline+context prefix.",
+      "templateLabel": "Prompt template (supports {{var}} placeholders)",
+      "variablesHeading": "Sample variables (zero-key live preview)",
+      "previewHeading": "Live rendered preview",
+      "saveAction": "Save Override",
+      "savingAction": "Saving…",
+      "resetAction": "Reset Default",
+      "savedNotice": "Saved override for {{label}}",
+      "resetNotice": "Reset {{label}} to default"
+    },
     "revisionFeedback": {
       "mustFix": "- Prioritize fixing these hard issues:",
       "shouldImprove": "- Continue improving these issues:",

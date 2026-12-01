@@ -1,5 +1,6 @@
 /** 提示词注册表：只读枚举（键/场景/参数/占位符预览），失败不造空串。 */
 import { describe, expect, it } from "vitest"
+import { PROMPT_OVERRIDE_DESCRIPTORS, renderPromptWithVariables } from "./prompt-overrides-store"
 import { PROMPTS } from "./prompt-templates"
 import { groupPromptRegistry, listPromptRegistry, probeSlotCount, promptSceneOf } from "./prompt-registry"
 
@@ -103,5 +104,46 @@ describe("probeSlotCount 边界", () => {
       return String(a)
     }
     expect(probeSlotCount(prompt)).toEqual({ slotCount: 1, capped: false })
+  })
+})
+
+describe("PROMPT_OVERRIDE_DESCRIPTORS 与注册表对齐", () => {
+  it("完整覆盖 PROMPTS 的全部模板键，并补齐深章与审稿覆写描述符", () => {
+    const descriptorIds = PROMPT_OVERRIDE_DESCRIPTORS.map((d) => d.id)
+    expect(new Set(descriptorIds).size).toBe(descriptorIds.length)
+    for (const key of Object.keys(PROMPTS)) {
+      expect(descriptorIds).toContain(key)
+    }
+    expect(descriptorIds).toEqual([
+      "outlineGeneration",
+      "outlineRefinementGeneration",
+      "chapterGeneration",
+      "chapterContinuation",
+      "chapterRevision",
+      "consistencyCheck",
+      "deepChapterBrief",
+      "deepChapterDraft",
+      "deepChapterRevision",
+      "deepChapterExpansion",
+      "deepChapterFinalPolish",
+      "reviewChapterSystem",
+    ])
+  })
+
+  it("每个描述符声明的占位变量与 defaultSampleVariables / defaultTemplate 一致", () => {
+    for (const descriptor of PROMPT_OVERRIDE_DESCRIPTORS) {
+      expect(descriptor.defaultTemplate.trim().length).toBeGreaterThan(0)
+      for (const variable of descriptor.variables) {
+        expect(descriptor.defaultSampleVariables[variable.name]).toBe(variable.sampleValue)
+      }
+      const renderedDefault = renderPromptWithVariables(
+        descriptor.defaultTemplate,
+        descriptor.defaultSampleVariables,
+      )
+      expect(renderedDefault).not.toMatch(/\{\{[^}]+\}\}/)
+      if (descriptor.id.startsWith("deepChapter")) {
+        expect(descriptor.preservesStablePrefix).toBe(true)
+      }
+    }
   })
 })

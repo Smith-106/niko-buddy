@@ -75,6 +75,7 @@ import {
   type WatchdogState,
 } from "./watchdog"
 import { createStatusWriteMerger } from "./status-write-merge"
+import { loadPromptOverridesStore } from "./prompt-overrides-store"
 
 export interface DeepChapterGenerationInput {
   projectPath: string
@@ -1490,6 +1491,8 @@ async function finalPolishChapter(
 ): Promise<string> {
   const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
   assertNotAborted(signal, USER_ABORT_MESSAGE)
+  const promptOverrides = await loadPromptOverridesStore(input.projectPath)
+  const polishTemplateOverride = promptOverrides.overrides.deepChapterFinalPolish?.template
   callbacks.onThinking?.(formatStageThinking("阶段6：简单审查与去AI味", "正在进行最后一遍简单审查，去除复读、机械套话和 AI 味。"))
   const polished = await collectModelText(
     writingConfig,
@@ -1509,6 +1512,7 @@ async function finalPolishChapter(
         resolveDeAiGenre(input.genre ?? input.novelConfig.genre),
         writingTaskExtra,
         input.novelConfig.autoGenerateChapterTitle,
+        polishTemplateOverride,
       ),
     }],
     deps,

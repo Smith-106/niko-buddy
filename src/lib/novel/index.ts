@@ -1992,3 +1992,31 @@ export type {
   WorkflowStageSettings,
   WorkflowTemplateOverrides,
 } from "./workflow-config-store"
+
+// ── W4-05：提示词覆盖存储与零 Key 变量渲染显式命名导出 ──
+export {
+  PROMPT_OVERRIDES_VERSION,
+  PROMPT_OVERRIDE_DESCRIPTORS,
+  PROMPT_OVERRIDE_IDS,
+  applyPromptOverride,
+  createEmptyPromptOverridesStore,
+  getPromptOverrideDescriptor,
+  isPromptOverrideId,
+  listPromptOverrideDescriptors,
+  loadPromptOverridesStore,
+  normalizePromptOverridesStore,
+  renderPromptWithVariables,
+  resetPromptOverride,
+  resolvePromptOverrideTemplate,
+  savePromptOverride,
+} from "./prompt-overrides-store"
+export type {
+  PromptOverrideDescriptor,
+  PromptOverrideEntry,
+  PromptOverrideId,
+  PromptOverrideScene,
+  PromptOverrideVariableMeta,
+  PromptOverrideWriteOptions,
+  PromptOverridesStore,
+  PromptTemplateVariables,
+} from "./prompt-overrides-store"

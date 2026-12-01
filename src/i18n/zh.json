@@ -3206,6 +3206,21 @@
         "consistency": "设定自洽 (consistency)"
       }
     },
+    "promptRegistry": {
+      "overridesTitle": "项目提示词覆盖编辑器（PromptLab · {{count}} 项）",
+      "readonlyNotice": "当前未打开项目（只读模式）：可查看默认模板并试填占位变量预览渲染，打开小说项目后才能编辑保存至 .novel/prompt-overrides.json。",
+      "writableNotice": "自定义覆盖将原子写入 .novel/prompt-overrides.json（零 API Key 实时变量预览）；未自定义条目保持系统默认。",
+      "customizedBadge": "已自定义",
+      "prefixCacheHint": "前缀缓存保护：此阶段覆写严格拼在稳定大纲与上下文前缀之后，不破坏阶段二自动前缀缓存。",
+      "templateLabel": "提示词模板（支持 {{var}} 占位符）",
+      "variablesHeading": "样例变量（零 Key 实时预览）",
+      "previewHeading": "实时渲染预览",
+      "saveAction": "保存覆盖",
+      "savingAction": "保存中…",
+      "resetAction": "恢复默认",
+      "savedNotice": "已保存「{{label}}」覆盖模板",
+      "resetNotice": "已将「{{label}}」恢复默认"
+    },
     "revisionFeedback": {
       "mustFix": "- 优先修正以下硬性问题：",
       "shouldImprove": "- 继续优化以下问题：",

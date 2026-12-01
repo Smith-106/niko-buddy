@@ -1,9 +1,55 @@
 // @vitest-environment jsdom
-/** 提示词注册表面板：只读枚举 + 展开预览 + 两条显式 N/A。 */
-import { afterEach, describe, expect, it } from "vitest"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+/** 提示词注册表面板：只读枚举 + 展开预览 + 两条显式 N/A + PromptLab 项目级覆写持久化测试。 */
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { PromptRegistryPanel } from "./prompt-registry-panel"
 import type { PromptRegistryEntry } from "@/lib/novel"
+
+const mockState = vi.hoisted(() => ({
+  files: new Map<string, string>(),
+  readFile: vi.fn<(path: string) => Promise<string>>(),
+  writeFileAtomic: vi.fn<(path: string, content: string) => Promise<void>>(),
+  createDirectory: vi.fn<(path: string) => Promise<void>>(),
+  bumpDataVersion: vi.fn<() => void>(),
+  omitBump: false,
+}))
+
+vi.mock("@/commands/fs", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/commands/fs")>()),
+  readFile: mockState.readFile,
+  writeFileAtomic: mockState.writeFileAtomic,
+  createDirectory: mockState.createDirectory,
+}))
+
+vi.mock("@/stores/wiki-store", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/stores/wiki-store")>()
+  const useWikiStore = Object.assign(
+    (selector: (s: Record<string, unknown>) => unknown) => selector({}),
+    {
+      getState: () => ({
+        bumpDataVersion: mockState.omitBump ? undefined : mockState.bumpDataVersion,
+      }),
+    },
+  )
+  return { ...actual, useWikiStore }
+})
+
+beforeEach(() => {
+  mockState.files.clear()
+  mockState.omitBump = false
+  mockState.bumpDataVersion.mockReset()
+  mockState.createDirectory.mockReset().mockResolvedValue(undefined)
+  mockState.readFile.mockReset().mockImplementation(async (filePath: string) => {
+    const existing = mockState.files.get(filePath)
+    if (existing !== undefined) return existing
+    const err: NodeJS.ErrnoException = new Error("ENOENT")
+    err.code = "ENOENT"
+    throw err
+  })
+  mockState.writeFileAtomic.mockReset().mockImplementation(async (filePath: string, content: string) => {
+    mockState.files.set(filePath, content)
+  })
+})
 
 const entries: PromptRegistryEntry[] = [
   {
@@ -80,5 +126,192 @@ describe("PromptRegistryPanel", () => {
     render(<PromptRegistryPanel />)
     expect(screen.getByTestId("prompt-registry-panel").textContent).toMatch(/\d+ 条/)
     expect(screen.getByTestId("prompt-registry-scene-chapter")).toBeTruthy()
+  })
+
+  it("展开的注册表预览再次点击可收起", () => {
+    render(<PromptRegistryPanel entries={entries} />)
+    fireEvent.click(screen.getByTestId("prompt-registry-toggle-chapterGeneration"))
+    expect(screen.getByTestId("prompt-registry-preview-chapterGeneration")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("prompt-registry-toggle-chapterGeneration"))
+    expect(screen.queryByTestId("prompt-registry-preview-chapterGeneration")).toBeNull()
+  })
+
+  it("注册表条目含默认参数/截断/无错误空预览等元数据标记时完整展示", () => {
+    const richEntries: PromptRegistryEntry[] = [
+      {
+        id: "withExtra",
+        scene: "misc",
+        declaredParams: 1,
+        slotCount: 2,
+        slotCountExceedsDeclared: true,
+        slotProbeCapped: true,
+        missingSlots: ["«arg2»"],
+        preview: "truncated...",
+        truncated: true,
+        error: null,
+      },
+      {
+        id: "truncatedNoMissing",
+        scene: "misc",
+        declaredParams: 1,
+        slotCount: 1,
+        slotCountExceedsDeclared: false,
+        slotProbeCapped: false,
+        missingSlots: [],
+        preview: "cut",
+        truncated: true,
+        error: null,
+      },
+      {
+        id: "nullBoth",
+        scene: "misc",
+        declaredParams: 0,
+        slotCount: 0,
+        slotCountExceedsDeclared: false,
+        slotProbeCapped: false,
+        missingSlots: [],
+        preview: null,
+        truncated: false,
+        error: null,
+      },
+    ]
+    render(<PromptRegistryPanel entries={richEntries} />)
+    const extraBtn = screen.getByTestId("prompt-registry-toggle-withExtra")
+    expect(extraBtn.textContent).toContain("含默认参数")
+    expect(extraBtn.textContent).toContain("可能有剩余参数")
+    expect(extraBtn.textContent).toContain("未出现 «arg2»")
+    expect(screen.getByTestId("prompt-registry-toggle-truncatedNoMissing").textContent).toContain("预览已截断")
+    fireEvent.click(screen.getByTestId("prompt-registry-toggle-nullBoth"))
+    expect(screen.getByTestId("prompt-registry-preview-nullBoth").textContent).toBe("")
+  })
+
+  it("未传或传入空白 projectPath：显示只读提示、隐藏保存与恢复按钮且不读写磁盘", () => {
+    render(<PromptRegistryPanel entries={entries} projectPath="   " />)
+    expect(screen.getByTestId("prompt-overrides-section")).toBeTruthy()
+    expect(screen.getByTestId("prompt-registry-readonly-notice").textContent).toContain("只读模式")
+    expect(mockState.readFile).not.toHaveBeenCalled()
+
+    // 可展开查看默认模板与零 Key 变量实时预览，但编辑框为只读且无保存/恢复按钮
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-outlineGeneration"))
+    const editor = screen.getByTestId("prompt-override-editor-outlineGeneration") as HTMLTextAreaElement
+    expect(editor.readOnly).toBe(true)
+    expect(screen.queryByTestId("prompt-override-save-outlineGeneration")).toBeNull()
+    expect(screen.queryByTestId("prompt-override-reset-outlineGeneration")).toBeNull()
+
+    // 试填样例变量仍可在不调用 LLM 的前提下实时更新渲染预览
+    const genreInput = screen.getByTestId("prompt-override-var-outlineGeneration-genre") as HTMLInputElement
+    fireEvent.change(genreInput, { target: { value: "科幻悬疑" } })
+    expect(screen.getByTestId("prompt-override-preview-outlineGeneration").textContent).toContain("科幻悬疑")
+
+    // 再次点击可折叠
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-outlineGeneration"))
+    expect(screen.queryByTestId("prompt-override-editor-outlineGeneration")).toBeNull()
+  })
+
+  it("传入 projectPath：支持读取已自定义徽标、编辑模板、实时变量预览、保存写盘与恢复默认", async () => {
+    mockState.files.set(
+      "E:/Novel/.novel/prompt-overrides.json",
+      JSON.stringify({
+        version: 1,
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        overrides: {
+          deepChapterDraft: {
+            template: "既有自定义草稿：{{chapterTargetLine}} / {{userRequest}}",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+        },
+      }),
+    )
+
+    const view = render(<PromptRegistryPanel entries={entries} projectPath="E:/Novel" />)
+    expect(screen.getByTestId("prompt-registry-writable-notice")).toBeTruthy()
+
+    await waitFor(() => {
+      expect(screen.getByTestId("prompt-override-badge-deepChapterDraft").textContent).toContain("已自定义")
+    })
+
+    // 展开深章阶段覆写，验证前缀缓存提示条存在，且编辑内容与变量输入联动实时预览
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-deepChapterDraft"))
+    expect(screen.getByTestId("prompt-override-prefix-note-deepChapterDraft").textContent).toContain("前缀缓存保护")
+    const editor = screen.getByTestId("prompt-override-editor-deepChapterDraft") as HTMLTextAreaElement
+    expect(editor.readOnly).toBe(false)
+    expect(editor.value).toContain("既有自定义草稿")
+
+    fireEvent.change(editor, { target: { value: "新版模板：{{userRequest}} :: {{taskBrief}}" } })
+    const userRequestInput = screen.getByTestId("prompt-override-var-deepChapterDraft-userRequest")
+    fireEvent.change(userRequestInput, { target: { value: "深夜查验族谱" } })
+    expect(screen.getByTestId("prompt-override-preview-deepChapterDraft").textContent).toContain(
+      "新版模板：深夜查验族谱 :: ",
+    )
+
+    // 保存覆盖 → 原子写盘并触发 bumpDataVersion
+    fireEvent.click(screen.getByTestId("prompt-override-save-deepChapterDraft"))
+    await waitFor(() => {
+      expect(screen.getByTestId("prompt-override-status-deepChapterDraft").textContent).toContain("已保存")
+    })
+    expect(mockState.writeFileAtomic).toHaveBeenCalledTimes(1)
+    expect(mockState.writeFileAtomic.mock.calls[0]?.[0]).toBe("E:/Novel/.novel/prompt-overrides.json")
+    expect(mockState.bumpDataVersion).toHaveBeenCalledTimes(1)
+
+    // 恢复默认 → 移除覆盖条目与徽标，恢复默认模板
+    fireEvent.click(screen.getByTestId("prompt-override-reset-deepChapterDraft"))
+    await waitFor(() => {
+      expect(screen.getByTestId("prompt-override-status-deepChapterDraft").textContent).toContain("恢复默认")
+    })
+    expect(screen.queryByTestId("prompt-override-badge-deepChapterDraft")).toBeNull()
+    expect(mockState.bumpDataVersion).toHaveBeenCalledTimes(2)
+
+    // 切换到无项目时清空缓存状态；再切到有覆盖项目后再卸载（测试异步 cancelled 防护与清理）
+    view.rerender(<PromptRegistryPanel entries={entries} projectPath="E:/Novel" />)
+    fireEvent.change(screen.getByTestId("prompt-override-editor-deepChapterDraft"), {
+      target: { value: "重新覆盖：{{userRequest}}" },
+    })
+    mockState.omitBump = true
+    fireEvent.click(screen.getByTestId("prompt-override-save-deepChapterDraft"))
+    await waitFor(() => {
+      expect(screen.getByTestId("prompt-override-badge-deepChapterDraft")).toBeTruthy()
+    })
+    view.rerender(<PromptRegistryPanel entries={entries} projectPath="" />)
+    expect(screen.queryByTestId("prompt-override-badge-deepChapterDraft")).toBeNull()
+  })
+
+  it("空白模板保存校验与写盘失败报错；挂起期卸载不触发过期状态更新", async () => {
+    let resolveDeferredRead!: (value: string) => void
+    mockState.readFile.mockImplementationOnce(
+      () => new Promise<string>((resolve) => {
+        resolveDeferredRead = resolve
+      }),
+    )
+
+    const pendingView = render(<PromptRegistryPanel entries={entries} projectPath="E:/Deferred" />)
+    pendingView.unmount()
+    resolveDeferredRead(JSON.stringify({ version: 1, updatedAt: "2026-12-01T00:00:00.000Z", overrides: {} }))
+
+    render(<PromptRegistryPanel entries={entries} projectPath="E:/Novel" />)
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-reviewChapterSystem"))
+
+    // 空白模板拒绝保存并在界面显示错误提示
+    fireEvent.change(screen.getByTestId("prompt-override-editor-reviewChapterSystem"), {
+      target: { value: "   \n  " },
+    })
+    fireEvent.click(screen.getByTestId("prompt-override-save-reviewChapterSystem"))
+    await waitFor(() => {
+      expect(screen.getByTestId("prompt-override-error-reviewChapterSystem").textContent).toContain("不能为空白")
+    })
+    expect(mockState.writeFileAtomic).not.toHaveBeenCalled()
+
+    // 展开另一项未编辑过的条目直接点击保存，覆盖 defaultTemplate / savedEntry 回退链
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-chapterGeneration"))
+    fireEvent.click(screen.getByTestId("prompt-override-save-chapterGeneration"))
+    await waitFor(() => {
+      expect(screen.getByTestId("prompt-override-status-chapterGeneration").textContent).toContain("已保存")
+    })
+
+    // 恢复默认 IO 失败时同样展示错误提示
+    mockState.writeFileAtomic.mockRejectedValueOnce(new Error("disk read-only"))
+    fireEvent.click(screen.getByTestId("prompt-override-reset-chapterGeneration"))
+    await waitFor(() => {
+      expect(screen.getByTestId("prompt-override-error-chapterGeneration").textContent).toContain("disk read-only")
+    })
   })
 })
