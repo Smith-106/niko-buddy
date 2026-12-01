@@ -1784,6 +1784,35 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
     ])
   })
 
+  it("S-1：callerProfile 非 reviewer / full-legacy 时即使省略 reviewerRole 或传 reviewerRole='reviewer' 仍一律拒绝为 REVIEWER_ROLE_FORBIDDEN", async () => {
+    const sha = await computeCheckpointDigest(draft.content)
+    const listDrafts = vi.fn(async () => [draft])
+    const updateSessionStatus = vi.fn(async (_pp, mutator) => mutator(makeStatus()))
+
+    for (const forbiddenProfile of ["writer-sub", "architect", "", "unknown"]) {
+      for (const role of [undefined, "reviewer", "custom_helper"]) {
+        await expect(
+          runDraftRecordReview(
+            "/proj",
+            {
+              draftId: "draft_1",
+              expectedSha256: sha,
+              gates: { consistency: "pass", anti_ai: "pass" },
+              ...(role !== undefined ? { reviewerRole: role } : {}),
+            },
+            {
+              listDrafts,
+              updateSessionStatus,
+              callerProfile: forbiddenProfile,
+            },
+          ),
+        ).rejects.toThrow(/REVIEWER_ROLE_FORBIDDEN/)
+      }
+    }
+    expect(updateSessionStatus).not.toHaveBeenCalled()
+    expect(listDrafts).not.toHaveBeenCalled()
+  })
+
   it("辅助导出契约：externalDraftTargetKey 归一与 buildNextStatus 7 项 additive 字段透传", () => {
     expect(externalDraftTargetKey("/proj", "第1章")).toBe("chapter:1")
     expect(externalDraftTargetKey("C:\\proj\\", "第一章-重来")).toBe("chapter:1")

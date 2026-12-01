@@ -4926,6 +4926,14 @@ impl super::registry::McpTool for DraftRecordReviewTool {
         args: &'a Value,
     ) -> ToolFuture<'a, Result<Value, ToolError>> {
         Box::pin(async move {
+            if !matches!(
+                ctx.caller_profile,
+                ToolProfile::Reviewer | ToolProfile::FullLegacy
+            ) {
+                return Err(ToolError::permission(
+                    "REVIEWER_ROLE_FORBIDDEN: draft.record_review requires reviewer or full-legacy profile",
+                ));
+            }
             let query = build_draft_record_review_bridge_query(ctx, args)?;
             ctx.bridge_query(query).await
         })
@@ -10697,6 +10705,26 @@ mod tests {
             q_writer.params.expect("params")["_trustedCallerProfile"],
             json!("writer-sub")
         );
+
+        let architect_ctx = ctx.for_caller_with_profile(
+            crate::mcp_server::session::SessionScope::Project,
+            crate::mcp_server::session::ToolProfile::Architect,
+        );
+        for forbidden_ctx in [&writer_ctx, &architect_ctx] {
+            let err = DraftRecordReviewTool
+                .call(forbidden_ctx, &valid_args)
+                .await
+                .expect_err("DraftRecordReviewTool::call must fail-closed for non-reviewer profiles");
+            assert_eq!(
+                err.code,
+                crate::mcp_server::protocol::PERMISSION_DENIED,
+                "err={err:?}"
+            );
+            assert!(
+                err.message.contains("REVIEWER_ROLE_FORBIDDEN"),
+                "unexpected permission message: {err:?}"
+            );
+        }
     }
 
     #[tokio::test]

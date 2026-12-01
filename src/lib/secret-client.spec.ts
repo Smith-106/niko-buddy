@@ -6,8 +6,9 @@
  *   - 三个已接线命令的 IPC 形态（secret_available / secret_put / secret_delete）；
  *   - 失败不被吞掉（错误原样上抛，由面板显示）。
  *
- * 注意：本 spec 不、也不能断言任何 secret 值进入缓存/日志——接口本身不提供读取面
- * （`secret_get` 刻意不在本模块封装，见 ipc-surface-contract.spec.ts 白名单）。
+ * 注意：本 spec 不、也不能断言任何 secret 值进入缓存/日志——Rust 注册面已彻底移除
+ * `secret_get` WebView IPC（仅保留内部 `read_secret_sync`），前端仅保留
+ * write/delete/available 三项命令，不提供任何读取面。
  */
 
 import { beforeEach, describe, expect, it, vi } from "vitest"

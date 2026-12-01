@@ -3519,7 +3519,7 @@ mod tests {
             Some(ToolProfile::WriterSub)
         );
 
-        // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 返回 42 工具。
+        // 3) 后续请求不带 profile 时沿用冻结的 `writer-sub`：`tools/list` 返回 41 工具（隐藏 `draft.record_review`）。
         let list_resp = client
             .post(&base_url)
             .bearer_auth("secret-token")
@@ -3536,11 +3536,11 @@ mod tests {
             .iter()
             .filter_map(|t| t["name"].as_str())
             .collect();
-        assert_eq!(list_names.len(), 42);
+        assert_eq!(list_names.len(), 41);
         assert!(list_names.contains(&"chapter.write"));
         assert!(list_names.contains(&"workflow.next"));
         assert!(list_names.contains(&"draft.patch"));
-        assert!(list_names.contains(&"draft.record_review"));
+        assert!(!list_names.contains(&"draft.record_review"));
         assert!(list_names.contains(&"draft.diff"));
         assert!(list_names.contains(&"audit.longform_health"));
         assert!(list_names.contains(&"project.create"));
@@ -3666,6 +3666,52 @@ mod tests {
                 "chapter.write"
             ])
         );
+
+        let writer_hidden_review = http_call_tool(
+            &client,
+            &base_url,
+            &sid,
+            "draft.record_review",
+            json!({}),
+        )
+        .await;
+        assert!(
+            writer_hidden_review["error"].is_null(),
+            "{writer_hidden_review}"
+        );
+        assert_eq!(writer_hidden_review["result"]["isError"], json!(true));
+        let writer_hidden_review_json: Value = serde_json::from_str(
+            writer_hidden_review["result"]["content"][0]["text"]
+                .as_str()
+                .expect("writer hidden review text"),
+        )
+        .expect("valid JSON");
+        assert_eq!(
+            writer_hidden_review_json["code"],
+            json!("TOOL_HIDDEN_BY_PROFILE")
+        );
+        assert_eq!(
+            writer_hidden_review_json["tool"],
+            json!("draft.record_review")
+        );
+        assert_eq!(
+            writer_hidden_review_json["activeProfile"],
+            json!("writer-sub")
+        );
+        assert_eq!(
+            writer_hidden_review_json["replacementTools"],
+            json!(["gate.check_mechanical", "draft.read", "draft.list"])
+        );
+        for repl in writer_hidden_review_json["replacementTools"]
+            .as_array()
+            .expect("replacementTools array")
+        {
+            let name = repl.as_str().expect("replacement tool name");
+            assert!(
+                list_names.contains(&name),
+                "writer-sub replacement tool `{name}` must remain visible in writer-sub"
+            );
+        }
 
         let unknown = http_call_tool(&client, &base_url, &sid, "nope.unknown", json!({})).await;
         assert_eq!(unknown["error"]["code"], json!(METHOD_NOT_FOUND));

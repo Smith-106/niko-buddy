@@ -20,7 +20,7 @@ impl ToolProfile {
     ///
     /// 与 `SessionScope` 取交集：
     /// - `FullLegacy`：全部 56 个已注册工具；
-    /// - `WriterSub`（42 个）：零 LLM 读写原语 + Draft-first 写工具 + 7 个零 LLM 规划/治理与结算写工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
+    /// - `WriterSub`（41 个）：零 LLM 读写原语 + Draft-first 写工具（不含 `draft.record_review`，由独立 `reviewer` 写回） + 7 个零 LLM 规划/治理与结算写工具 + 项目生命周期工具，隐藏全部内部 API LLM 管线与全量直写工具；
     /// - `Reviewer`（28 个）：27 个全只读工具 + `draft.record_review`（仅记录审校门控，禁止正文/规划写、accept 与项目切换）；
     /// - `Architect`（34 个）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划、弧末结算、长篇健康诊断与项目生命周期，不含正文写入、草稿修审、行级草稿比对与风格范例工具。
     pub fn allows(self, tool_name: &str) -> bool {
@@ -57,7 +57,6 @@ impl ToolProfile {
                     | "deduction.read"
                     | "chapter.write"
                     | "draft.patch"
-                    | "draft.record_review"
                     | "outline.write"
                     | "character.upsert"
                     | "director.upsert_world"
@@ -276,9 +275,13 @@ impl ToolProfile {
                 ),
             },
             "draft.record_review" => match self {
+                Self::WriterSub => (
+                    &["gate.check_mechanical", "draft.read", "draft.list"],
+                    "Recording draft review verdicts is isolated from writer-sub to enforce independent reviewer verification. Run gate.check_mechanical and inspect drafts via draft.read/draft.list, then hand off to reviewer (niko-buddy-reviewer) to call draft.record_review.",
+                ),
                 Self::Architect => (
                     &["workflow.next", "director.check", "draft.list"],
-                    "Recording draft review status is hidden in the architect profile. Inspect workflow state via workflow.next, director.check, and draft.list, or switch to writer-sub/reviewer.",
+                    "Recording draft review status is hidden in the architect profile. Inspect workflow state via workflow.next, director.check, and draft.list, or hand off to reviewer (niko-buddy-reviewer).",
                 ),
                 _ => (
                     &["draft.list"],
@@ -667,7 +670,9 @@ mod tests {
         let writer_proj =
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::WriterSub);
         assert_eq!(writer_read.len(), 27);
-        assert_eq!(writer_full.len(), 42);
+        assert_eq!(writer_full.len(), 41);
+        assert!(!ToolProfile::WriterSub.allows("draft.record_review"));
+        assert!(!writer_full.contains(&"draft.record_review"));
         assert_eq!(
             writer_full, writer_proj,
             "WriterSub 即使在 Full scope 下也不得暴露任何 Full 专属工具或 Settings 工具"
@@ -817,6 +822,17 @@ mod tests {
         assert!(rev_patch_msg.contains("read-only") && rev_patch_msg.contains("writer-sub"));
 
         assert!(ToolProfile::Reviewer.allows("draft.record_review"));
+        assert!(!ToolProfile::WriterSub.allows("draft.record_review"));
+        let (writer_rev_repl, writer_rev_msg) =
+            ToolProfile::WriterSub.blocked_guidance("draft.record_review");
+        assert_eq!(
+            writer_rev_repl,
+            &["gate.check_mechanical", "draft.read", "draft.list"]
+        );
+        assert!(
+            writer_rev_msg.contains("reviewer")
+                && writer_rev_msg.contains("niko-buddy-reviewer")
+        );
 
         assert_eq!(
             ToolProfile::Architect.blocked_guidance("draft.patch").0,

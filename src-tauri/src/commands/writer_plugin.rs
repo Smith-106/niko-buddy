@@ -33,7 +33,7 @@ use crate::agent_gate_policy::{
 };
 
 pub const WRITER_PLUGIN_NAME: &str = "niko-buddy-writer";
-pub const WRITER_PLUGIN_VERSION: &str = "1.4.0";
+pub const WRITER_PLUGIN_VERSION: &str = "1.4.1";
 const WRITER_PLUGIN_AUTHOR: &str = "Niko Buddy";
 const WRITER_PLUGIN_DESCRIPTION: &str = "Pure-declarative long-form novel writing workspace plugin for Antigravity + Niko Buddy MCP (Draft-first, zero-LLM mechanical gates, 6 skills, 5 editorial role playbooks).";
 
@@ -58,9 +58,9 @@ const RULES_AGENTS_MD: &str = r#"# Niko Buddy Writing Workspace Rules
 Novel workspace managed by **Niko Buddy** (not code). Stay in planning, drafting, editing, review.
 
 ## Boundaries
-- **Draft-first**: `chapter.write`, `draft.patch` (`expectedSha256` via `draft.read`, `HARD_FUSE_LIMIT=5`), `draft.record_review` (`pending->ready`, NEVER accepts; UI accept only). Never overwrite formal chapters/memory.
+- **Draft-first**: `chapter.write`/`draft.patch` (`writer-sub`, `expectedSha256`/`draft.read`, `HARD_FUSE_LIMIT=5`); `draft.record_review` (`niko-buddy-reviewer` `reviewer` only, `pending->ready`, UI accept only). Never overwrite formal chapters/memory.
 - **Gate Priority**: `Consistency(P0) > Anti-AI(P1) > Quality(P2)` (Quality never overrides P0).
-- **Zero-LLM Loop**: `workflow.next` -> `context.prepare_write` (`prepareId`+`page`) + `rules.get(compact:true)` + `skills.list`/`skills.get` + `canon.facts_known_by`/`canon.episodes` + `foreshadowing.list`/`character.read`/`outline.read`/`style.exemplars`/`chapter.search`/`audit.longform_health` -> model -> `chapter.write`/`draft.patch` -> `draft.diff` + `gate.check_mechanical` -> `draft.record_review`.
+- **Zero-LLM Loop**: `workflow.next` -> `context.prepare_write` (`prepareId`+`page`) + `rules.get(compact:true)` + `skills.list`/`skills.get` + `canon.facts_known_by`/`canon.episodes` + `foreshadowing.list`/`character.read`/`outline.read`/`style.exemplars`/`chapter.search`/`audit.longform_health` -> `chapter.write`/`draft.patch` -> `draft.diff` + `gate.check_mechanical` -> hand off `niko-buddy-reviewer` -> `draft.record_review`.
 - **Planning Writes** (`architect`/`writer-sub`): `director.upsert_world`, `director.commit_phase`, `rules.upsert_book_rules`, `compass.update`, `foreshadowing.upsert`, `subplot.upsert`, `outline.write`, `character.upsert`.
 - **WeKnora & Craft**: `craft|lore|tech` KBs (10% Iceberg); single POV, Beat flips, fair clues.
 
@@ -72,9 +72,9 @@ Novel workspace managed by **Niko Buddy** (not code). Stay in planning, drafting
 - `nb-six-dim-review` - 6-dim review
 - `nb-story-ops` - Ops & snapshot
 
-## Playbooks (`agents/*.md`)
-- `novel-architect` (`architect`/`writer-sub`), `novel-writer` / `de-ai-stylist` (`writer-sub`)
-- `canon-auditor` `[RO]`, `literary-critic` `[RO]` (`reviewer`, `SessionScope::Read` strict RO / `SessionScope::Project` + `draft.record_review`; `mcp_config.dual-profile.example.json`)
+## Playbooks (`playbooks/*.md`)
+- `novel-architect` (`architect`/`writer-sub`), `novel-writer`/`de-ai-stylist` (`writer-sub`)
+- `canon-auditor`/`literary-critic` `[RO]` (`reviewer`, `SessionScope::Read` RO / `SessionScope::Project`+`draft.record_review`; `mcp_config.dual-profile.example.json`)
 "#;
 
 const SKILL_BOOK_ARCHITECT: &str = r#"---
@@ -118,7 +118,7 @@ Use this skill to write a new chapter or revise an active draft with zero intern
 5. Save the initial draft via `chapter.write(chapterName, content)`. This writes ONLY to `.qm-drafts/` (Draft-first).
 6. Run `gate.check_mechanical(draftId, detailLevel: "compact")` to verify zero-LLM P0 Continuity preflight, BookRules, and P1 Anti-AI checks.
 7. For targeted fixes, read the draft via `draft.read` to get `bodySha256` and 1-based line numbers, then apply surgical edits with `draft.patch(draftId, expectedSha256, edits)` (preserves `parentDraftId`, enforces `HARD_FUSE_LIMIT=5`). Re-run `gate.check_mechanical` after patching.
-8. Record verified P0/P1/P2 gate verdicts with `draft.record_review(draftId, expectedSha256, gates, ...)` — promotes `.novel/status.json` `draft_status` at most `pending -> ready`, NEVER accepts.
+8. After `gate.check_mechanical` passes, hand off the draft (`draftId` and `bodySha256` from `draft.read`) to `niko-buddy-reviewer` (`reviewer` profile) to persist verified P0/P1/P2 gate verdicts via `draft.record_review(draftId, expectedSha256, gates, ...)` (`writer-sub` isolates `draft.record_review`; promotes `.novel/status.json` `draft_status` at most `pending -> ready`, NEVER accepts).
 9. Remind the author to review and accept the draft inside Niko Buddy (formal acceptance happens exclusively via human click inside Niko Buddy UI; no MCP acceptance tool exists).
 "#;
 
@@ -159,7 +159,7 @@ Use this skill to refine prose texture and eliminate AI writing habits without b
 2. Read the target draft via `draft.read` (capture `bodySha256` and 1-based line numbers), verify POV knowledge bounds via `canon.facts_known_by`, and inspect flagged tells via `gate.check_mechanical(draftId, detailLevel: "full")`.
 3. Apply targeted rewrites via `draft.patch(draftId, expectedSha256, edits)` (preserving `parentDraftId`, respecting `HARD_FUSE_LIMIT=5`) to restore natural sentence cadence, concrete sensory detail, and character-specific dialogue while keeping every canon fact and plot beat intact.
 4. Verify surgical deltas via `draft.diff` and re-run `gate.check_mechanical(draftId, detailLevel: "compact")` to confirm both P0 Continuity and P1 Anti-AI pass — never trade P0 continuity for style.
-5. Record the updated review status via `draft.record_review(draftId, expectedSha256, gates, ...)` (promotes at most `pending -> ready`, never accepts).
+5. Hand off the verified draft (`draftId` and updated `bodySha256` from `draft.read`) to `niko-buddy-reviewer` (`reviewer` profile) to record the updated review status via `draft.record_review(draftId, expectedSha256, gates, ...)` (`writer-sub` isolates `draft.record_review`; promotes at most `pending -> ready`, never accepts).
 "#;
 
 const SKILL_SIX_DIM_REVIEW: &str = r#"---
@@ -233,10 +233,11 @@ Declarative editorial-room persona for scene-level long-form chapter drafting an
 - Start with `workflow.next` and assemble context via `context.prepare_write(targetChapter, includePlanningView:true)` (reuse `prepareId` + `page` instead of rebuilding), `rules.get(compact:true)`, and `skills.list`/`skills.get`.
 - Check character state, POV cognition, chapter provenance, foreshadowing threads, outlines, style exemplars, and canon edges via `character.read`, `foreshadowing.list`, `outline.read`, `style.exemplars`, `chapter.search`, `canon.query`, `canon.facts_known_by`, and `canon.episodes`.
 - Draft full chapters in the host subscription model and save initial drafts strictly to `.qm-drafts/` via `chapter.write`.
-- Self-check every draft via `gate.check_mechanical(draftId, detailLevel:"compact")`, apply surgical fixes via `draft.patch(draftId, expectedSha256, edits)` (`HARD_FUSE_LIMIT=5`, using `bodySha256` from `draft.read`), verify changes via `draft.diff`, and record verified outcomes via `draft.record_review` (promotes at most `pending -> ready`, never accepts).
+- Self-check every draft via `gate.check_mechanical(draftId, detailLevel:"compact")`, apply surgical fixes via `draft.patch(draftId, expectedSha256, edits)` (`HARD_FUSE_LIMIT=5`, using `bodySha256` from `draft.read`), verify changes via `draft.diff`, and hand off the clean draft (`draftId` + `bodySha256`) to `niko-buddy-reviewer` (`reviewer` profile) to record verified outcomes via `draft.record_review` (promotes at most `pending -> ready`, never accepts).
 
 ## Boundaries
 - Draft-first: never write formal chapters or formal memory directly; the human author accepts drafts in Niko Buddy.
+- Role separation: `writer-sub` isolates `draft.record_review`; never self-review—always hand off to `niko-buddy-reviewer` (`reviewer`).
 "#;
 
 const AGENT_CANON_AUDITOR: &str = r#"# Role Playbook: Canon Auditor [RO]
@@ -244,7 +245,7 @@ const AGENT_CANON_AUDITOR: &str = r#"# Role Playbook: Canon Auditor [RO]
 Strictly **read-only** editorial-room persona for P0 continuity, POV cognition isolation, canon ledger, and timeline verification.
 
 ## Security Enforcement Note
-- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 25 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 25 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
+- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 27 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 27 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
 
 ## Responsibilities
 - Check routing via `workflow.next` and read drafts/chapters via `draft.list`, `draft.read` (recording `bodySha256`), `chapter.list`, `chapter.read`.
@@ -267,7 +268,7 @@ Declarative editorial-room persona for prose naturalness, voice differentiation,
 - Load active prose guidelines, De-AI skills, and author benchmarks via `rules.get(sections:["writingStyle","antiAi"], compact:true)`, `skills.list`/`skills.get`, and `style.exemplars`.
 - Inspect draft text via `draft.read` (`bodySha256` + line numbers), check POV knowledge boundaries via `canon.facts_known_by`, and check mechanical tells via `gate.check_mechanical(draftId, detailLevel:"full")`.
 - Rewrite AI clichés and monotonous cadence using surgical `draft.patch(draftId, expectedSha256, edits)` (`HARD_FUSE_LIMIT=5`) while preserving 100% of canon facts, character knowledge, and plot beats.
-- Inspect revision deltas via `draft.diff`, re-verify via `gate.check_mechanical(draftId, detailLevel:"compact")`, and update draft status via `draft.record_review` (never accepts).
+- Inspect revision deltas via `draft.diff`, re-verify via `gate.check_mechanical(draftId, detailLevel:"compact")`, and hand off the verified draft (`draftId` + `bodySha256`) to `niko-buddy-reviewer` (`reviewer` profile) to update draft status via `draft.record_review` (`writer-sub` isolates `draft.record_review`; never accepts).
 
 ## Boundaries
 - Never alter established canon facts for stylistic flair; `Consistency(P0)` always outranks `Anti-AI(P1)` and `Quality(P2)`.
@@ -278,7 +279,7 @@ const AGENT_LITERARY_CRITIC: &str = r#"# Role Playbook: Literary Critic [RO]
 Strictly **read-only** editorial-room persona for six-dimension literary critique (`thrill`, `consistency`, `pacing`, `character`, `continuity`, `pull`).
 
 ## Security Enforcement Note
-- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 25 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 25 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
+- `[RO]` prose/plan write prohibition is enforced externally by binding this session to dual-profile MCP server `niko-buddy-reviewer` (`?profile=reviewer`; 27 read-only tools + `draft.record_review` under `SessionScope::Project`, or strict 27 read-only tools under `SessionScope::Read`; see `mcp_config.dual-profile.example.json`). Never alter chapters, drafts, outlines, or canon files.
 
 ## Responsibilities
 - Verify Track A hard gate status first via `gate.check_mechanical(draftId|chapter, detailLevel:"compact")`.
@@ -290,16 +291,16 @@ Strictly **read-only** editorial-room persona for six-dimension literary critiqu
 "#;
 
 const PROJECT_AGENTS_MD_BLOCK: &str = r#"<!-- niko-buddy-writer:start -->
-<!-- niko-buddy-writer:version=1.4.0 -->
+<!-- niko-buddy-writer:version=1.4.1 -->
 # Niko Buddy Novel Workspace
 This directory is a long-form fiction project managed by Niko Buddy (not a code repository).
 - Use `niko-buddy-writer` (`.agents/plugins.json`) and Niko Buddy MCP (`writer-sub` / `reviewer` / `architect`), starting with `workflow.next`.
-- Draft-first: save/revise via `chapter.write` + `draft.patch`; record gates via `draft.record_review` (never accepts).
+- Draft-first: `chapter.write`/`draft.patch` (`writer-sub`); hand off to `niko-buddy-reviewer` (`reviewer`) for `draft.record_review` (no accept).
 - Gate priority: `Consistency(P0) > Anti-AI(P1) > Quality(P2)`.
 <!-- niko-buddy-writer:end -->"#;
 
 const PROJECT_CLAUDE_MD_BLOCK: &str = r#"<!-- niko-buddy-writer:start -->
-<!-- niko-buddy-writer:version=1.4.0 -->
+<!-- niko-buddy-writer:version=1.4.1 -->
 @AGENTS.md
 <!-- niko-buddy-writer:end -->"#;
 
@@ -314,11 +315,19 @@ const STATIC_PLUGIN_MARKDOWN_FILES: [(&str, &str); 12] = [
     ("skills/nb-de-ai-polish/SKILL.md", SKILL_DE_AI_POLISH),
     ("skills/nb-six-dim-review/SKILL.md", SKILL_SIX_DIM_REVIEW),
     ("skills/nb-story-ops/SKILL.md", SKILL_STORY_OPS),
-    ("agents/novel-architect.md", AGENT_NOVEL_ARCHITECT),
-    ("agents/novel-writer.md", AGENT_NOVEL_WRITER),
-    ("agents/canon-auditor.md", AGENT_CANON_AUDITOR),
-    ("agents/de-ai-stylist.md", AGENT_DE_AI_STYLIST),
-    ("agents/literary-critic.md", AGENT_LITERARY_CRITIC),
+    ("playbooks/novel-architect.md", AGENT_NOVEL_ARCHITECT),
+    ("playbooks/novel-writer.md", AGENT_NOVEL_WRITER),
+    ("playbooks/canon-auditor.md", AGENT_CANON_AUDITOR),
+    ("playbooks/de-ai-stylist.md", AGENT_DE_AI_STYLIST),
+    ("playbooks/literary-critic.md", AGENT_LITERARY_CRITIC),
+];
+
+const LEGACY_AGENT_PLAYBOOK_PATHS: [&str; 5] = [
+    "agents/novel-architect.md",
+    "agents/novel-writer.md",
+    "agents/canon-auditor.md",
+    "agents/de-ai-stylist.md",
+    "agents/literary-critic.md",
 ];
 
 const SKILL_COUNT: usize = 6;
@@ -661,6 +670,51 @@ fn write_plugin_bundle(
             unchanged_files,
         )?;
     }
+
+    // Prune legacy pre-1.4.1 frontmatter-less `agents/*.md` files so declarative
+    // playbooks stay cleanly decoupled from host custom-agent directories.
+    for rel_path in LEGACY_AGENT_PLAYBOOK_PATHS {
+        let mut legacy = plugin_dir.to_path_buf();
+        for seg in rel_path.split('/') {
+            legacy.push(seg);
+        }
+        assert_no_symlink_in_ancestors(home_root, &legacy)?;
+        match fs::symlink_metadata(&legacy) {
+            Ok(meta) => {
+                if metadata_is_symlink_or_reparse_point(&meta) {
+                    return Err(format!(
+                        "Refusing to remove symlinked legacy file '{}'",
+                        clean_display_path(&legacy)
+                    ));
+                }
+                if meta.is_file() {
+                    fs::remove_file(&legacy).map_err(|e| {
+                        format!(
+                            "Failed to remove legacy file '{}': {e}",
+                            clean_display_path(&legacy)
+                        )
+                    })?;
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(format!(
+                    "Failed to inspect legacy file '{}': {err}",
+                    clean_display_path(&legacy)
+                ));
+            }
+        }
+    }
+    let legacy_agents_dir = plugin_dir.join("agents");
+    if let Ok(meta) = fs::symlink_metadata(&legacy_agents_dir) {
+        if !metadata_is_symlink_or_reparse_point(&meta) && meta.is_dir() {
+            if let Ok(mut entries) = fs::read_dir(&legacy_agents_dir) {
+                if entries.next().is_none() {
+                    let _ = fs::remove_dir(&legacy_agents_dir);
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -671,6 +725,15 @@ fn is_plugin_bundle_up_to_date(
 ) -> bool {
     if assert_no_symlink_in_ancestors(home_root, plugin_dir).is_err() {
         return false;
+    }
+    for rel_path in LEGACY_AGENT_PLAYBOOK_PATHS {
+        let mut legacy = plugin_dir.to_path_buf();
+        for seg in rel_path.split('/') {
+            legacy.push(seg);
+        }
+        if !matches!(read_regular_file_if_present(home_root, &legacy), Ok(None)) {
+            return false;
+        }
     }
     for (rel_path, expected_body) in build_plugin_bundle(disabled) {
         let mut target = plugin_dir.to_path_buf();
@@ -1234,6 +1297,10 @@ mod tests {
                 !rel_path.contains("hooks"),
                 "hooks artifacts are strictly forbidden: {rel_path}"
             );
+            assert!(
+                !rel_path.starts_with("agents/"),
+                "declarative role playbooks must live under playbooks/ rather than host custom-agent agents/ directory: {rel_path}"
+            );
             // Zero forbidden ToS flags or non-existent acceptance tool names anywhere in embedded content.
             for forbidden in [
                 "agy -p",
@@ -1285,7 +1352,7 @@ mod tests {
                 );
                 assert_eq!(parsed_name.as_deref(), Some(dir_id));
                 total_frontmatter_words += fm_text.split_whitespace().count();
-            } else if rel_path.starts_with("agents/") && rel_path.ends_with(".md") {
+            } else if rel_path.starts_with("playbooks/") && rel_path.ends_with(".md") {
                 agent_count += 1;
             }
         }
@@ -1318,8 +1385,8 @@ mod tests {
         assert!(RULES_AGENTS_MD.contains("SessionScope::Read"));
         assert!(RULES_AGENTS_MD.contains("Consistency(P0) > Anti-AI(P1) > Quality(P2)"));
 
-        // Phase 2/3/v1.4.0 canonical tools and interactive ChapterSnapshot ingest prep must be taught.
-        assert_eq!(WRITER_PLUGIN_VERSION, "1.4.0");
+        // Phase 2/3/v1.4.1 canonical tools and interactive ChapterSnapshot ingest prep must be taught.
+        assert_eq!(WRITER_PLUGIN_VERSION, "1.4.1");
         for needle in [
             "workflow.next",
             "prepareId",
@@ -1427,8 +1494,23 @@ mod tests {
         assert!(AGENT_NOVEL_ARCHITECT.contains("audit.longform_health"));
         assert!(SKILL_STORY_OPS.contains("ChapterSnapshot"));
         assert!(SKILL_STORY_OPS.contains("commitPreparedChapterIngest"));
-        assert!(PROJECT_AGENTS_MD_BLOCK.contains("version=1.4.0"));
-        assert!(PROJECT_CLAUDE_MD_BLOCK.contains("version=1.4.0"));
+        assert!(PROJECT_AGENTS_MD_BLOCK.contains("version=1.4.1"));
+        assert!(PROJECT_CLAUDE_MD_BLOCK.contains("version=1.4.1"));
+        for ro_playbook in [AGENT_CANON_AUDITOR, AGENT_LITERARY_CRITIC] {
+            assert!(!ro_playbook.contains("25 read-only tools"));
+            assert!(ro_playbook.contains("27 read-only tools"));
+        }
+        for handoff_doc in [
+            RULES_AGENTS_MD,
+            SKILL_CHAPTER_DRAFT,
+            SKILL_DE_AI_POLISH,
+            AGENT_NOVEL_WRITER,
+            AGENT_DE_AI_STYLIST,
+            PROJECT_AGENTS_MD_BLOCK,
+        ] {
+            assert!(handoff_doc.contains("niko-buddy-reviewer"));
+            assert!(handoff_doc.contains("reviewer"));
+        }
 
         // Declarative dual-profile MCP template must exist in bundle and strictly use placeholder token.
         let (_, dual_tpl) = bundle
@@ -1865,5 +1947,57 @@ mod tests {
             parsed["mcpServers"][DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME]["headers"]["Authorization"],
             json!("Bearer <YOUR_BEARER_TOKEN>")
         );
+    }
+
+    #[test]
+    fn sync_prunes_legacy_agents_directory_and_reports_stale_before_sync() {
+        let home = TempDirGuard::new("nb_writer_legacy_home");
+        let project = TempDirGuard::new("nb_writer_legacy_proj");
+
+        // Pre-seed legacy v1.4.0 layout with `agents/novel-writer.md` inside isolated plugin dir.
+        let legacy_agents_dir = isolated_plugin_dir(&home.0).join("agents");
+        fs::create_dir_all(&legacy_agents_dir).expect("create legacy agents dir");
+        let legacy_file = legacy_agents_dir.join("novel-writer.md");
+        fs::write(&legacy_file, "legacy agent").expect("write legacy agent");
+
+        // Pre-seed up-to-date playbooks and manifests so only legacy file triggers staleness.
+        let mut w = Vec::new();
+        let mut u = Vec::new();
+        for (rel_path, body) in build_plugin_bundle(None) {
+            let mut target = isolated_plugin_dir(&home.0);
+            for seg in rel_path.split('/') {
+                target.push(seg);
+            }
+            write_managed_file(&home.0, &target, body.as_bytes(), &mut w, &mut u)
+                .expect("write bundle file");
+        }
+        assert!(
+            !is_plugin_bundle_up_to_date(&home.0, &isolated_plugin_dir(&home.0), None),
+            "legacy agents/*.md must mark bundle stale for 1.4.1 upgrade"
+        );
+
+        let res = sync_project_in(&home.0, &project.0.to_string_lossy(), false)
+            .expect("sync over legacy bundle");
+        assert!(res.ok);
+        assert!(
+            !legacy_file.exists(),
+            "legacy agents/novel-writer.md must be pruned"
+        );
+        assert!(
+            !legacy_agents_dir.exists(),
+            "empty legacy agents/ directory must be removed"
+        );
+        assert!(
+            isolated_plugin_dir(&home.0)
+                .join("playbooks")
+                .join("novel-writer.md")
+                .is_file(),
+            "playbooks/novel-writer.md must exist"
+        );
+        assert!(is_plugin_bundle_up_to_date(
+            &home.0,
+            &isolated_plugin_dir(&home.0),
+            None
+        ));
     }
 }

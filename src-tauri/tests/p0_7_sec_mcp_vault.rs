@@ -348,6 +348,13 @@ async fn sec1_http_post_mcp_enforces_session_fail_closed_across_all_non_init_met
 fn p07_and_sec3_lib_rs_command_registration_invariants_hold() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
     let lib_rs = fs::read_to_string(manifest_dir.join("src").join("lib.rs")).expect("read src/lib.rs");
+    let secret_store_rs = fs::read_to_string(
+        manifest_dir
+            .join("src")
+            .join("commands")
+            .join("secret_store.rs"),
+    )
+    .expect("read src/commands/secret_store.rs");
 
     assert!(
         !lib_rs.contains("mcp_server::mcp_server_token,"),
@@ -366,7 +373,27 @@ fn p07_and_sec3_lib_rs_command_registration_invariants_hold() {
         "lib.rs must register mcp_server_rotate_token"
     );
     assert!(
-        lib_rs.contains("commands::secret_store::secret_get,"),
-        "lib.rs must retain secret_get for contract parity"
+        !lib_rs.contains("secret_get"),
+        "lib.rs must no longer expose secret_get to WebView IPC"
+    );
+    assert!(
+        !secret_store_rs.contains("secret_get"),
+        "secret_store.rs must remove secret_get IPC command while retaining internal read_secret_sync"
+    );
+    assert!(
+        secret_store_rs.contains("pub(crate) fn read_secret_sync"),
+        "secret_store.rs must retain internal pub(crate) fn read_secret_sync"
+    );
+    assert!(
+        lib_rs.contains("commands::secret_store::secret_put,"),
+        "lib.rs must retain secret_put"
+    );
+    assert!(
+        lib_rs.contains("commands::secret_store::secret_delete,"),
+        "lib.rs must retain secret_delete"
+    );
+    assert!(
+        lib_rs.contains("commands::secret_store::secret_available,"),
+        "lib.rs must retain secret_available"
     );
 }

@@ -13,7 +13,7 @@
 //! ## 硬约束（任一违反即视为实现缺陷）
 //! 1. **secret 值 MUST NOT** 出现在 `secret_put` / `secret_delete` / `secret_available`
 //!    的返回值、任何日志、`.niko-buddy/` 文件或 `status.json` 中。唯一的值读取路径是
-//!    [`secret_get`]（传输层即时消费，**不得缓存到项目文件**）。
+//!    crate 内部 [`read_secret_sync`]（传输层即时消费，**不得缓存到项目文件**；不暴露 WebView 读取 IPC）。
 //! 2. 调用方只持有 **`credential_ref`**（形如 `nb:webdav:<project_id>`），
 //!    而非明文口令。
 //! 3. [`secret_available`] 为 `false` 时，调用方 **MUST** 降级为「不启用该传输目标」，
@@ -304,7 +304,7 @@ fn available_with(backend: &dyn SecretBackend) -> bool {
     backend.available()
 }
 
-/// 内部消费入口（同步引擎用）：与 [`secret_get`] 同语义，供 crate 内直接调用。
+/// 内部消费入口（同步引擎用）：经 `get_with` 读取凭据，仅限 crate 内直接调用（无 WebView IPC 暴露）。
 ///
 /// `service` 可传空串，此时要求 `account` 本身是完整 `credential_ref`
 /// （`nb:<domain>:<account>`）——同步配置里存的正是该形态。
@@ -448,18 +448,6 @@ pub async fn secret_put(
     })
     .await
     .map_err(|e| format!("[secret_store] secret_put blocking task join error: {e}"))?
-}
-
-/// 读取凭据。**唯一的 secret 值出口**（传输层即时消费，禁止落盘缓存）。
-#[tauri::command]
-pub async fn secret_get(service: String, account: String) -> Result<String, String> {
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::panic_guard::run_guarded("secret_get", || {
-            get_with(&default_backend(), &service, &account)
-        })
-    })
-    .await
-    .map_err(|e| format!("[secret_store] secret_get blocking task join error: {e}"))?
 }
 
 /// 删除凭据；返回是否确实删除了既有条目（`false` = 原本不存在）。

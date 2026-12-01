@@ -389,21 +389,13 @@ export async function runDraftRecordReview(
     reviewerRole = params.reviewerRole.trim()
   }
 
-  const REVIEWER_ROLE_FORBIDDEN = new Set([
-    "canon_auditor",
-    "canon-auditor",
-    "literary_critic",
-    "literary-critic",
-  ])
-  const normalizedReviewerRole = reviewerRole.toLowerCase().replace(/[\s]+/g, "_")
   if (
-    REVIEWER_ROLE_FORBIDDEN.has(normalizedReviewerRole)
-    && typeof depsOverrides?.callerProfile === "string"
+    typeof depsOverrides?.callerProfile === "string"
     && depsOverrides.callerProfile !== "reviewer"
     && depsOverrides.callerProfile !== "full-legacy"
   ) {
     throw new Error(
-      `REVIEWER_ROLE_FORBIDDEN: reviewerRole="${reviewerRole}" 仅允许以 reviewer 或 full-legacy MCP 档位写入（当前档位：${depsOverrides.callerProfile}）`,
+      `REVIEWER_ROLE_FORBIDDEN: draft.record_review 仅允许以 reviewer 或 full-legacy MCP 档位写入（当前档位：${depsOverrides.callerProfile}，reviewerRole="${reviewerRole}"）`,
     )
   }
 

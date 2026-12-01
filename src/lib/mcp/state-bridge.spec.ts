@@ -2703,6 +2703,24 @@ describe("handleStateRequest — P2-B4 (8 个新操作 / mcp:draft.patch 元数�
     )
     expect(denyRes.ok).toBe(false)
     expect(denyRes.error).toContain("REVIEWER_ROLE_FORBIDDEN")
+
+    // 即使省略 reviewerRole，writer-sub 走默认 runDraftRecordReview 仍必须被无条件拒绝
+    const denyNoRoleRes = await handleStateRequest(
+      request({
+        op: "draft-record-review",
+        params: {
+          draftId: "d1",
+          expectedSha256: "a".repeat(64),
+          gates: { consistency: "pass", anti_ai: "pass" },
+          _trustedCallerProfile: "writer-sub",
+        },
+      }),
+      deps({
+        listDrafts: async () => [{ id: "d1", chapterName: "第1章", content: "正文", createdAt: 1, status: "draft" }],
+      }),
+    )
+    expect(denyNoRoleRes.ok).toBe(false)
+    expect(denyNoRoleRes.error).toContain("REVIEWER_ROLE_FORBIDDEN")
   })
 
   it("5) context-prepare-start 同步校验 page 与 offset 互斥并透传 prepareId/page", async () => {

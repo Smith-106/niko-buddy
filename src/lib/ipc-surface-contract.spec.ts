@@ -33,19 +33,13 @@ const IDENT_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
 /**
  * 未接线注册命令白名单（`注册面 ⊆ 调用面 ∪ 白名单` 的「白名单」一侧）。
  * 每项必须：在 generate_handler 注册面内、不在前端调用面内、附一行理由。
- * **一旦接线，必须从本表移除**（由白名单卫生断言强制）。
+ * **一旦接线或命令被移除，必须从本表移除**（由白名单卫生断言强制）。
+ *
+ * P0-1 / SEC-3：`secret_get` 已从 Rust `secret_store.rs` 与 `generate_handler![]`
+ * 彻底移除（仅保留 crate 内部 `read_secret_sync` 供 `sync_target.rs` 即时消费），
+ * 因此不再需要保留在未接线白名单中。
  */
-const UNWIRED_COMMANDS: ReadonlyArray<{ command: string; reason: string }> = [
-  {
-    command: "secret_get",
-    // 刻意不接线：唯一 secret 值出口（Rust 侧 `secret_store.rs::secret_get`）只允许
-    // 传输层（sync_target.rs 推送/拉取时 `read_secret_sync`）即时消费；前端一旦有
-    // 读取面，明文凭据就会流经 webview。保持零调用是安全不变量（C-011），不是断链。
-    // 该命令仍被纵切面契约（vertical-slice-contract.spec.ts）要求存在于 Rust 侧。
-    reason:
-      "唯一 secret 值出口，只允许 Rust 传输层即时消费；前端零调用是安全不变量（C-011），刻意保留注册",
-  },
-]
+const UNWIRED_COMMANDS: ReadonlyArray<{ command: string; reason: string }> = []
 
 /**
  * 动态 invoke 站点登记：命令名经变量/映射传入，静态扫描无法解析出字面量。
@@ -223,6 +217,11 @@ describe("IPC 注册面 ↔ 调用面双向对账（B5）", () => {
       }
     }
     expect(problems, problems.join("; ")).toEqual([])
+  })
+
+  it("安全边界不变量：secret_get 永不回归 WebView IPC 注册面与调用面", () => {
+    expect(registeredSet.has("secret_get")).toBe(false)
+    expect(called.has("secret_get")).toBe(false)
   })
 
   it("动态 invoke 站点受控：静态解析不出的站点必须显式登记（防对账盲区）", () => {

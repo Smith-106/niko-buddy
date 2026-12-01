@@ -167,6 +167,7 @@ pub fn run() {
             app.manage(CanonCommandState::default());
             app.manage(commands::claude_cli::ClaudeCliState::default());
             app.manage(commands::antigravity_acp::AntigravityAcpState::default());
+            app.manage(commands::antigravity_subagent::AntigravitySubagentState::default());
             app.manage(commands::codex_cli::CodexCliState::default());
             app.manage(commands::mcp_stdio::McpStdioState::default());
             app.manage(commands::cursor_cli::CursorProxyState::default());
@@ -289,7 +290,6 @@ pub fn run() {
             commands::fs::get_executable_dir,
             commands::fs::get_resource_dir,
             commands::secret_store::secret_put,
-            commands::secret_store::secret_get,
             commands::secret_store::secret_delete,
             commands::secret_store::secret_available,
             commands::skill_bundle::skill_bundle_export,
@@ -328,6 +328,7 @@ pub fn run() {
             commands::claude_cli::claude_cli_detect,
             commands::antigravity_cli::antigravity_cli_detect,
             commands::antigravity_subagent::antigravity_subagent_run,
+            commands::antigravity_subagent::antigravity_subagent_cancel,
             commands::antigravity_acp::antigravity_acp_status,
             commands::antigravity_acp::antigravity_acp_connect,
             commands::antigravity_acp::antigravity_acp_disconnect,

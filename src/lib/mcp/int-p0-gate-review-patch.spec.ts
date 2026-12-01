@@ -215,6 +215,22 @@ describe("INT-P0-1 / INT-P0-2: 真实磁盘草稿 fail-closed、补丁派生与 
     expect(writerDeny.ok).toBe(false)
     expect(writerDeny.error).toContain("REVIEWER_ROLE_FORBIDDEN")
 
+    const writerDenyNoRole = await handleStateRequest(
+      {
+        id: "rev-deny-no-role",
+        op: "draft-record-review",
+        params: {
+          draftId: derived.id,
+          expectedSha256: patchRes.bodySha256,
+          gates: { consistency: "pass", anti_ai: "pass" },
+          _trustedCallerProfile: "writer-sub",
+        },
+      },
+      bridgeDeps,
+    )
+    expect(writerDenyNoRole.ok).toBe(false)
+    expect(writerDenyNoRole.error).toContain("REVIEWER_ROLE_FORBIDDEN")
+
     await expect(
       runDraftRecordReview(projectPath, {
         draftId: derived.id,
