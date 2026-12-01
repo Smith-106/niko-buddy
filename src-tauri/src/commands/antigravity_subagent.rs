@@ -18,13 +18,25 @@
 //!   5. Enforces fail-closed workspace path validation, Windows JobObject `ProcessTree` cleanup,
 //!      `kill_on_drop(true)`, bounded stdout/stderr draining, and credential redaction.
 
-use std::path::{Component, Path, PathBuf};
+use std::collections::HashMap;
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tauri::State;
 use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::process::Command;
+use tokio::sync::watch;
+
+use crate::agent_gate::active_gate_project_root;
+use crate::agent_gate_policy::{
+    assert_no_symlink_or_reparse_in_scope, metadata_is_symlink_or_reparse_point,
+};
+use crate::mcp_server::trusted_workspaces::{
+    strip_verbatim_prefix, validate_basic_absolute_dir_syntax, TrustedWorkspacesStore,
+};
 
 use super::antigravity_acp::{merge_loopback_no_proxy, redact_sensitive_text};
 use super::antigravity_cli::{find_agy_command, suppress_windows_console};
@@ -219,46 +231,203 @@ pub(crate) fn clamp_timeout_secs(timeout_secs: Option<u64>) -> u64 {
         .clamp(MIN_TIMEOUT_SECS, MAX_TIMEOUT_SECS)
 }
 
-/// Fail-closed workspace resolver for subagent delegation:
-/// - `None` or blank falls back to the dedicated app-owned CLI workspace directory.
-/// - Non-empty paths must contain no control chars, no `..` traversal segments, must be
-///   an existing directory, must be absolute, and must not be a filesystem root (`parent().is_some()`).
-pub(crate) fn resolve_subagent_cwd(workspace_path: Option<&str>) -> Result<PathBuf, String> {
+const MAX_RUN_ID_CHARS: usize = 256;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PathSegKey {
+    Prefix(String),
+    Root,
+    Normal(String),
+}
+
+fn reject_unc_verbatim_or_device_prefix(raw: &str, path: &Path) -> Result<(), String> {
+    if raw.starts_with(r"\\") || raw.starts_with("//") {
+        return Err(format!(
+            "Invalid workspace_path `{raw}`: UNC, verbatim, and device path prefixes are not allowed"
+        ));
+    }
+    for component in path.components() {
+        if let Component::Prefix(prefix) = component {
+            if matches!(
+                prefix.kind(),
+                Prefix::UNC(..)
+                    | Prefix::VerbatimUNC(..)
+                    | Prefix::Verbatim(..)
+                    | Prefix::VerbatimDisk(..)
+                    | Prefix::DeviceNS(..)
+            ) {
+                return Err(format!(
+                    "Invalid workspace_path `{raw}`: UNC, verbatim, and device path prefixes are not allowed"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn path_segment_keys(path: &Path) -> Option<Vec<PathSegKey>> {
+    let mut keys = Vec::new();
+    for component in path.components() {
+        match component {
+            Component::Prefix(prefix) => {
+                let raw = prefix.as_os_str().to_string_lossy().replace('\\', "/");
+                let normalized = if cfg!(windows) {
+                    raw.to_lowercase()
+                } else {
+                    raw
+                };
+                keys.push(PathSegKey::Prefix(normalized));
+            }
+            Component::RootDir => keys.push(PathSegKey::Root),
+            Component::CurDir => continue,
+            Component::ParentDir => return None,
+            Component::Normal(seg) => {
+                let raw = seg.to_string_lossy();
+                let normalized = if cfg!(windows) {
+                    raw.to_lowercase()
+                } else {
+                    raw.into_owned()
+                };
+                keys.push(PathSegKey::Normal(normalized));
+            }
+        }
+    }
+    if !keys
+        .iter()
+        .any(|k| matches!(k, PathSegKey::Normal(seg) if !seg.is_empty()))
+    {
+        return None;
+    }
+    Some(keys)
+}
+
+fn is_component_prefix_match(root: &Path, candidate: &Path) -> bool {
+    let Some(root_keys) = path_segment_keys(root) else {
+        return false;
+    };
+    let Some(cand_keys) = path_segment_keys(candidate) else {
+        return false;
+    };
+    cand_keys.len() >= root_keys.len() && cand_keys[..root_keys.len()] == root_keys[..]
+}
+
+fn is_under_verified_active_project_root(
+    stripped_candidate: &Path,
+    canon_candidate: &Path,
+    active_project_root: Option<&Path>,
+) -> bool {
+    let Some(raw_root) = active_project_root else {
+        return false;
+    };
+    let clean_root = strip_verbatim_prefix(raw_root);
+    let Some(root_str) = clean_root.to_str() else {
+        return false;
+    };
+    let root_trimmed = root_str.trim();
+    if reject_unc_verbatim_or_device_prefix(root_trimmed, Path::new(root_trimmed)).is_err() {
+        return false;
+    }
+    let Ok(stripped_root) = validate_basic_absolute_dir_syntax(root_trimmed) else {
+        return false;
+    };
+    if assert_no_symlink_or_reparse_in_scope(&stripped_root, None).is_err() {
+        return false;
+    }
+    let Ok(root_meta) = std::fs::symlink_metadata(&stripped_root) else {
+        return false;
+    };
+    if metadata_is_symlink_or_reparse_point(&root_meta) || !root_meta.is_dir() {
+        return false;
+    }
+    let Ok(root_canon_raw) = std::fs::canonicalize(&stripped_root) else {
+        return false;
+    };
+    let root_canon = strip_verbatim_prefix(&root_canon_raw);
+    let Some(root_canon_str) = root_canon.to_str() else {
+        return false;
+    };
+    if reject_unc_verbatim_or_device_prefix(root_canon_str, &root_canon).is_err() {
+        return false;
+    }
+    if validate_basic_absolute_dir_syntax(root_canon_str).is_err() {
+        return false;
+    }
+    if !is_component_prefix_match(&root_canon, canon_candidate) {
+        return false;
+    }
+    assert_no_symlink_or_reparse_in_scope(stripped_candidate, Some(&root_canon)).is_ok()
+}
+
+/// Fail-closed 6-step workspace resolver (Option A: Unified Trusted Root + Active Project Root):
+/// (a) `None` or blank falls back to the dedicated app-owned CLI workspace directory.
+/// (b) Rejects UNC, verbatim (`\\?\`), and device (`\\.\`) prefixes before syntax checks.
+/// (c) Enforces `validate_basic_absolute_dir_syntax` (absolute, no `..`, no root, no sensitive dirs).
+/// (d) Enforces `assert_no_symlink_or_reparse_in_scope` + `symlink_metadata` directory check.
+/// (e) Canonicalizes, strips verbatim prefix, and re-validates syntax against canonical form.
+/// (f) Allows only paths within `TrustedWorkspacesStore` or a verified `active_gate_project_root`.
+pub(crate) fn resolve_subagent_cwd(
+    workspace_path: Option<&str>,
+    trusted_workspaces: Option<&TrustedWorkspacesStore>,
+    active_project_root: Option<&Path>,
+) -> Result<PathBuf, String> {
     let Some(raw) = workspace_path else {
         return ensure_cli_workspace_dir();
     };
-    if raw.chars().any(|c| c.is_control()) {
+    if raw.chars().any(|c| c == '\0' || c.is_control()) {
         return Err("Invalid workspace_path: control characters are not allowed".to_string());
     }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return ensure_cli_workspace_dir();
     }
-    let path = Path::new(trimmed);
-    if !path.is_absolute() {
+
+    reject_unc_verbatim_or_device_prefix(trimmed, Path::new(trimmed))?;
+    let stripped = validate_basic_absolute_dir_syntax(trimmed)?;
+
+    assert_no_symlink_or_reparse_in_scope(&stripped, None)?;
+    let meta = std::fs::symlink_metadata(&stripped).map_err(|e| {
+        format!(
+            "Invalid workspace_path `{}`: failed to inspect directory ({e})",
+            stripped.display()
+        )
+    })?;
+    if metadata_is_symlink_or_reparse_point(&meta) {
         return Err(format!(
-            "Invalid workspace_path `{trimmed}`: must be an absolute directory path"
+            "Invalid workspace_path `{}`: symlink or reparse point is not allowed",
+            stripped.display()
         ));
     }
-    if path
-        .components()
-        .any(|component| matches!(component, Component::ParentDir))
+    if !meta.is_dir() {
+        return Err(format!(
+            "Invalid workspace_path `{}`: path must be an existing directory",
+            stripped.display()
+        ));
+    }
+
+    let canon_raw = std::fs::canonicalize(&stripped).map_err(|e| {
+        format!(
+            "Invalid workspace_path `{}`: failed to canonicalize directory ({e})",
+            stripped.display()
+        )
+    })?;
+    let canon = strip_verbatim_prefix(&canon_raw);
+    let canon_lossy = canon.to_string_lossy();
+    reject_unc_verbatim_or_device_prefix(&canon_lossy, &canon)?;
+    validate_basic_absolute_dir_syntax(&canon_lossy)?;
+
+    if trusted_workspaces
+        .is_some_and(|store| matches!(store.is_path_trusted_or_child(&canon), Ok(true)))
     {
-        return Err(format!(
-            "Invalid workspace_path `{trimmed}`: parent directory traversal (`..`) is not allowed"
-        ));
+        return Ok(canon);
     }
-    if path.parent().is_none() {
-        return Err(format!(
-            "Invalid workspace_path `{trimmed}`: filesystem root is not allowed"
-        ));
+    if is_under_verified_active_project_root(&stripped, &canon, active_project_root) {
+        return Ok(canon);
     }
-    if !path.is_dir() {
-        return Err(format!(
-            "Invalid workspace_path `{trimmed}`: directory does not exist"
-        ));
-    }
-    Ok(path.to_path_buf())
+
+    Err(format!(
+        "WORKSPACE_UNTRUSTED: workspace `{}` is outside trusted workspaces and the active project root",
+        canon.display()
+    ))
 }
 
 fn role_instruction(role: &str) -> &'static str {
@@ -377,18 +546,36 @@ fn try_parse_envelope(stdout_str: &str) -> Option<RawHeadlessEnvelope> {
         .find_map(|line| serde_json::from_str::<RawHeadlessEnvelope>(line).ok())
 }
 
+/// 聚合 `parse_headless_json_envelope` 所需的受控 `agy -p` 输出与运行上下文。
+#[derive(Debug)]
+pub(crate) struct HeadlessEnvelopeInput<'a> {
+    pub role: &'a str,
+    pub sandbox: bool,
+    pub workspace_path: String,
+    pub binary_path: String,
+    pub exit_success: bool,
+    pub exit_code: Option<i32>,
+    pub stdout_bytes: &'a [u8],
+    pub stdout_truncated: bool,
+    pub stderr_bytes: &'a [u8],
+    pub stderr_truncated: bool,
+}
+
 pub(crate) fn parse_headless_json_envelope(
-    role: &str,
-    sandbox: bool,
-    workspace_path: String,
-    binary_path: String,
-    exit_success: bool,
-    exit_code: Option<i32>,
-    stdout_bytes: &[u8],
-    stdout_truncated: bool,
-    stderr_bytes: &[u8],
-    stderr_truncated: bool,
+    input: HeadlessEnvelopeInput<'_>,
 ) -> AntigravitySubagentResult {
+    let HeadlessEnvelopeInput {
+        role,
+        sandbox,
+        workspace_path,
+        binary_path,
+        exit_success,
+        exit_code,
+        stdout_bytes,
+        stdout_truncated,
+        stderr_bytes,
+        stderr_truncated,
+    } = input;
     let raw_stdout = String::from_utf8_lossy(stdout_bytes);
     let raw_stderr = String::from_utf8_lossy(stderr_bytes);
 
@@ -512,27 +699,341 @@ pub(crate) fn parse_headless_json_envelope(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct ActiveSubagentRun {
+    cancel_tx: watch::Sender<bool>,
+    process_tree: Arc<Mutex<Option<process_tree::ProcessTree>>>,
+}
+
+/// 运行中 Antigravity 子智能体注册表（按 `run_id` 追踪取消信号与进程树句柄）。
+#[derive(Default)]
+pub struct AntigravitySubagentState {
+    runs: Mutex<HashMap<String, ActiveSubagentRun>>,
+}
+
+impl std::fmt::Debug for AntigravitySubagentState {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let active_count = self.runs.lock().map(|g| g.len()).unwrap_or(0);
+        f.debug_struct("AntigravitySubagentState")
+            .field("active_runs", &active_count)
+            .finish()
+    }
+}
+
+struct SubagentRunRegistration<'a> {
+    state: &'a AntigravitySubagentState,
+    run_id: String,
+    cancel_rx: watch::Receiver<bool>,
+    process_tree: Arc<Mutex<Option<process_tree::ProcessTree>>>,
+}
+
+impl SubagentRunRegistration<'_> {
+    fn is_cancelled(&self) -> bool {
+        *self.cancel_rx.borrow()
+    }
+}
+
+impl Drop for SubagentRunRegistration<'_> {
+    fn drop(&mut self) {
+        {
+            let mut guard = self.state.runs.lock().unwrap_or_else(|e| e.into_inner());
+            guard.remove(&self.run_id);
+        }
+        clear_shared_process_tree(&self.process_tree);
+    }
+}
+
+impl AntigravitySubagentState {
+    fn register(&self, run_id: &str) -> Result<SubagentRunRegistration<'_>, String> {
+        let mut guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.contains_key(run_id) {
+            return Err(format!(
+                "Antigravity subagent run `{run_id}` is already active"
+            ));
+        }
+        let (cancel_tx, cancel_rx) = watch::channel(false);
+        let process_tree = Arc::new(Mutex::new(None));
+        guard.insert(
+            run_id.to_string(),
+            ActiveSubagentRun {
+                cancel_tx,
+                process_tree: Arc::clone(&process_tree),
+            },
+        );
+        Ok(SubagentRunRegistration {
+            state: self,
+            run_id: run_id.to_string(),
+            cancel_rx,
+            process_tree,
+        })
+    }
+
+    /// 触发指定 `run_id` 的取消信号并立即销毁关联进程树；返回是否为首次成功取消活跃运行。
+    pub(crate) fn cancel(&self, run_id: &str) -> bool {
+        let trimmed = run_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let (was_cancelled, tree_arc) = {
+            let guard = self.runs.lock().unwrap_or_else(|e| e.into_inner());
+            let Some(entry) = guard.get(trimmed) else {
+                return false;
+            };
+            let prev = entry.cancel_tx.send_replace(true);
+            (prev, Arc::clone(&entry.process_tree))
+        };
+        clear_shared_process_tree(&tree_arc);
+        !was_cancelled
+    }
+}
+
+fn clear_shared_process_tree(tree_arc: &Mutex<Option<process_tree::ProcessTree>>) {
+    let taken = tree_arc.lock().unwrap_or_else(|e| e.into_inner()).take();
+    if let Some(mut tree) = taken {
+        tree.terminate();
+    }
+}
+
+fn normalize_run_id(run_id: Option<&str>) -> Result<Option<&str>, String> {
+    let Some(raw) = run_id else {
+        return Ok(None);
+    };
+    if raw.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err("Invalid run_id: control characters are not allowed".to_string());
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_RUN_ID_CHARS {
+        return Err(format!(
+            "Invalid run_id: exceeds maximum length of {MAX_RUN_ID_CHARS} characters"
+        ));
+    }
+    Ok(Some(trimmed))
+}
+
+fn cancelled_error(run_id: Option<&str>) -> String {
+    match run_id {
+        Some(id) => format!("Controlled `agy` subagent run `{id}` was cancelled"),
+        None => "Controlled `agy` subagent run was cancelled".to_string(),
+    }
+}
+
+async fn wait_for_cancel(cancel_rx: Option<&mut watch::Receiver<bool>>) {
+    let Some(rx) = cancel_rx else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    if *rx.borrow_and_update() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow_and_update() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+async fn run_cancellable<F, T>(
+    fut: F,
+    registration: Option<&mut SubagentRunRegistration<'_>>,
+) -> Result<T, String>
+where
+    F: std::future::Future<Output = T>,
+{
+    let Some(reg) = registration else {
+        return Ok(fut.await);
+    };
+    if reg.is_cancelled() {
+        return Err(cancelled_error(Some(&reg.run_id)));
+    }
+    let run_id = reg.run_id.clone();
+    tokio::select! {
+        biased;
+        _ = wait_for_cancel(Some(&mut reg.cancel_rx)) => Err(cancelled_error(Some(&run_id))),
+        out = fut => Ok(out),
+    }
+}
+
+struct MonitoredChildOutput {
+    exit_success: bool,
+    exit_code: Option<i32>,
+    stdout_bytes: Vec<u8>,
+    stdout_truncated: bool,
+    stderr_bytes: Vec<u8>,
+    stderr_truncated: bool,
+}
+
+enum WaitOutcome {
+    Cancelled,
+    TimedOut,
+    Completed(
+        std::io::Result<(Vec<u8>, bool)>,
+        std::io::Result<(Vec<u8>, bool)>,
+        std::io::Result<std::process::ExitStatus>,
+    ),
+}
+
+async fn execute_monitored_child(
+    mut cmd: Command,
+    effective_timeout_secs: u64,
+    hard_timeout: Duration,
+    registration: Option<&mut SubagentRunRegistration<'_>>,
+) -> Result<MonitoredChildOutput, String> {
+    if let Some(reg) = registration.as_deref() {
+        if reg.is_cancelled() {
+            return Err(cancelled_error(Some(&reg.run_id)));
+        }
+    }
+
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("Failed to spawn unmodified official `agy` subagent: {e}"))?;
+
+    let shared_tree = registration
+        .as_deref()
+        .map(|reg| Arc::clone(&reg.process_tree))
+        .unwrap_or_else(|| Arc::new(Mutex::new(None)));
+
+    if let Some(tree) = child.id().and_then(process_tree::attach_pid) {
+        *shared_tree.lock().unwrap_or_else(|e| e.into_inner()) = Some(tree);
+    }
+
+    if let Some(reg) = registration.as_deref() {
+        if reg.is_cancelled() {
+            clear_shared_process_tree(&shared_tree);
+            let _ = child.kill().await;
+            return Err(cancelled_error(Some(&reg.run_id)));
+        }
+    }
+
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| "Missing stdout handle on `agy` subagent".to_string())?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| "Missing stderr handle on `agy` subagent".to_string())?;
+
+    let run_id_label = registration.as_deref().map(|reg| reg.run_id.clone());
+    let cancel_rx = registration.map(|reg| &mut reg.cancel_rx);
+
+    let wait_outcome = tokio::select! {
+        biased;
+        _ = wait_for_cancel(cancel_rx) => WaitOutcome::Cancelled,
+        outcome = tokio::time::timeout(hard_timeout, async {
+            tokio::join!(
+                read_bounded_stream(stdout, MAX_STDOUT_BYTES),
+                read_bounded_stream(stderr, MAX_STDERR_BYTES),
+                child.wait()
+            )
+        }) => match outcome {
+            Ok((stdout_res, stderr_res, wait_res)) => {
+                WaitOutcome::Completed(stdout_res, stderr_res, wait_res)
+            }
+            Err(_) => WaitOutcome::TimedOut,
+        },
+    };
+
+    let (stdout_res, stderr_res, wait_res) = match wait_outcome {
+        WaitOutcome::Cancelled => {
+            clear_shared_process_tree(&shared_tree);
+            let _ = child.kill().await;
+            return Err(cancelled_error(run_id_label.as_deref()));
+        }
+        WaitOutcome::TimedOut => {
+            clear_shared_process_tree(&shared_tree);
+            let _ = child.kill().await;
+            return Err(format!(
+                "Controlled `agy` subagent timed out after {effective_timeout_secs}s (hard guard {}s)",
+                hard_timeout.as_secs()
+            ));
+        }
+        WaitOutcome::Completed(stdout_res, stderr_res, wait_res) => {
+            (stdout_res, stderr_res, wait_res)
+        }
+    };
+
+    clear_shared_process_tree(&shared_tree);
+
+    let status = wait_res.map_err(|e| format!("Failed while waiting on `agy` subagent: {e}"))?;
+    let (stdout_bytes, stdout_truncated) =
+        stdout_res.map_err(|e| format!("Failed reading `agy` subagent stdout: {e}"))?;
+    let (stderr_bytes, stderr_truncated) =
+        stderr_res.map_err(|e| format!("Failed reading `agy` subagent stderr: {e}"))?;
+
+    Ok(MonitoredChildOutput {
+        exit_success: status.success(),
+        exit_code: status.code(),
+        stdout_bytes,
+        stdout_truncated,
+        stderr_bytes,
+        stderr_truncated,
+    })
+}
+
+/// 聚合 `do_antigravity_subagent_run` 的结构化运行参数与安全上下文。
+#[derive(Debug)]
+pub struct AntigravitySubagentRunInput<'a> {
+    pub task: String,
+    pub role: Option<String>,
+    pub workspace_path: Option<String>,
+    pub context_excerpt: Option<String>,
+    pub model: Option<String>,
+    pub effort: Option<String>,
+    pub sandbox: Option<bool>,
+    pub timeout_secs: Option<u64>,
+    pub run_id: Option<String>,
+    pub state: &'a AntigravitySubagentState,
+    pub trusted_workspaces: Option<&'a TrustedWorkspacesStore>,
+    pub active_project_root: Option<&'a Path>,
+}
+
 pub async fn do_antigravity_subagent_run(
-    task: String,
-    role: Option<String>,
-    workspace_path: Option<String>,
-    context_excerpt: Option<String>,
-    model: Option<String>,
-    effort: Option<String>,
-    sandbox: Option<bool>,
-    timeout_secs: Option<u64>,
+    input: AntigravitySubagentRunInput<'_>,
 ) -> Result<AntigravitySubagentResult, String> {
+    let AntigravitySubagentRunInput {
+        task,
+        role,
+        workspace_path,
+        context_excerpt,
+        model,
+        effort,
+        sandbox,
+        timeout_secs,
+        run_id,
+        state,
+        trusted_workspaces,
+        active_project_root,
+    } = input;
+
     let canonical_role = normalize_subagent_role(role.as_deref())?;
     let (clean_task, clean_context) =
         validate_task_and_context(&task, context_excerpt.as_deref())?;
     let clean_model = normalize_subagent_model(model.as_deref())?;
     let clean_effort = normalize_subagent_effort(effort.as_deref())?;
+    let clean_run_id = normalize_run_id(run_id.as_deref())?;
     let use_sandbox = sandbox.unwrap_or(true);
     let effective_timeout_secs = clamp_timeout_secs(timeout_secs);
-    let effective_cwd = resolve_subagent_cwd(workspace_path.as_deref())?;
+    let effective_cwd = resolve_subagent_cwd(
+        workspace_path.as_deref(),
+        trusted_workspaces,
+        active_project_root,
+    )?;
 
-    let bin = find_agy_command().await?;
+    let mut registration = match clean_run_id {
+        Some(id) => Some(state.register(id)?),
+        None => None,
+    };
+
+    let bin = run_cancellable(find_agy_command(), registration.as_mut()).await??;
     let binary_path = bin.to_string_lossy().to_string();
     let workspace_str = effective_cwd.to_string_lossy().to_string();
 
@@ -553,79 +1054,40 @@ pub async fn do_antigravity_subagent_run(
     let merged_no_proxy = merge_loopback_no_proxy(env_info.no_proxy.as_deref());
     cmd.env("NO_PROXY", &merged_no_proxy);
     cmd.env("no_proxy", &merged_no_proxy);
-    if let Some(path_env) = child_path_env().await {
+    if let Some(path_env) = run_cancellable(child_path_env(), registration.as_mut()).await? {
         cmd.env("PATH", path_env);
     }
-    cmd.current_dir(&effective_cwd)
-        .args(&args)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("Failed to spawn unmodified official `agy` subagent: {e}"))?;
-    let mut process_tree = child.id().and_then(process_tree::attach_pid);
-
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "Missing stdout handle on `agy` subagent".to_string())?;
-    let stderr = child
-        .stderr
-        .take()
-        .ok_or_else(|| "Missing stderr handle on `agy` subagent".to_string())?;
+    cmd.current_dir(&effective_cwd).args(&args);
 
     let hard_timeout = Duration::from_secs(effective_timeout_secs + HARD_KILL_GRACE_SECS);
-    let outcome = tokio::time::timeout(hard_timeout, async {
-        tokio::join!(
-            read_bounded_stream(stdout, MAX_STDOUT_BYTES),
-            read_bounded_stream(stderr, MAX_STDERR_BYTES),
-            child.wait()
-        )
-    })
-    .await;
+    let output = execute_monitored_child(
+        cmd,
+        effective_timeout_secs,
+        hard_timeout,
+        registration.as_mut(),
+    )
+    .await?;
+    drop(registration);
 
-    let (stdout_res, stderr_res, wait_res) = match outcome {
-        Ok(triple) => triple,
-        Err(_) => {
-            if let Some(tree) = process_tree.as_mut() {
-                tree.terminate();
-            }
-            let _ = child.kill().await;
-            return Err(format!(
-                "Controlled `agy` subagent timed out after {effective_timeout_secs}s (hard guard {}s)",
-                effective_timeout_secs + HARD_KILL_GRACE_SECS
-            ));
-        }
-    };
-
-    drop(process_tree);
-
-    let status = wait_res.map_err(|e| format!("Failed while waiting on `agy` subagent: {e}"))?;
-    let (stdout_bytes, stdout_truncated) =
-        stdout_res.map_err(|e| format!("Failed reading `agy` subagent stdout: {e}"))?;
-    let (stderr_bytes, stderr_truncated) =
-        stderr_res.map_err(|e| format!("Failed reading `agy` subagent stderr: {e}"))?;
-
-    Ok(parse_headless_json_envelope(
-        canonical_role,
-        use_sandbox,
-        workspace_str,
+    Ok(parse_headless_json_envelope(HeadlessEnvelopeInput {
+        role: canonical_role,
+        sandbox: use_sandbox,
+        workspace_path: workspace_str,
         binary_path,
-        status.success(),
-        status.code(),
-        &stdout_bytes,
-        stdout_truncated,
-        &stderr_bytes,
-        stderr_truncated,
-    ))
+        exit_success: output.exit_success,
+        exit_code: output.exit_code,
+        stdout_bytes: &output.stdout_bytes,
+        stdout_truncated: output.stdout_truncated,
+        stderr_bytes: &output.stderr_bytes,
+        stderr_truncated: output.stderr_truncated,
+    }))
 }
 
 #[allow(clippy::too_many_arguments)]
 #[tauri::command]
 pub async fn antigravity_subagent_run(
+    state: State<'_, AntigravitySubagentState>,
+    trusted_workspaces: State<'_, Arc<TrustedWorkspacesStore>>,
     task: String,
     role: Option<String>,
     workspace_path: Option<String>,
@@ -634,8 +1096,10 @@ pub async fn antigravity_subagent_run(
     effort: Option<String>,
     sandbox: Option<bool>,
     timeout_secs: Option<u64>,
+    run_id: Option<String>,
 ) -> Result<AntigravitySubagentResult, String> {
-    do_antigravity_subagent_run(
+    let active_root = active_gate_project_root();
+    do_antigravity_subagent_run(AntigravitySubagentRunInput {
         task,
         role,
         workspace_path,
@@ -644,8 +1108,27 @@ pub async fn antigravity_subagent_run(
         effort,
         sandbox,
         timeout_secs,
-    )
+        run_id,
+        state: state.inner(),
+        trusted_workspaces: Some(trusted_workspaces.inner().as_ref()),
+        active_project_root: active_root.as_deref(),
+    })
     .await
+}
+
+pub async fn do_antigravity_subagent_cancel(
+    state: &AntigravitySubagentState,
+    run_id: &str,
+) -> Result<bool, String> {
+    Ok(state.cancel(run_id))
+}
+
+#[tauri::command]
+pub async fn antigravity_subagent_cancel(
+    state: State<'_, AntigravitySubagentState>,
+    run_id: String,
+) -> Result<bool, String> {
+    do_antigravity_subagent_cancel(&state, &run_id).await
 }
 
 #[cfg(test)]
@@ -743,44 +1226,452 @@ mod tests {
         assert!(!no_sandbox_args.contains(&"--sandbox".to_string()));
     }
 
-    #[test]
-    fn resolve_subagent_cwd_fails_closed_for_unsafe_paths() {
-        let fallback = resolve_subagent_cwd(None).expect("fallback cli workspace");
-        assert!(fallback.is_absolute());
+    struct TempTestDir {
+        path: PathBuf,
+    }
 
-        assert!(resolve_subagent_cwd(Some("relative/path")).is_err());
-        assert!(resolve_subagent_cwd(Some("/nonexistent/niko-subagent-xyz")).is_err());
-        assert!(resolve_subagent_cwd(Some("C:\\bad\0path")).is_err());
-        assert!(resolve_subagent_cwd(Some("/")).is_err());
-        #[cfg(windows)]
-        {
-            assert!(resolve_subagent_cwd(Some("C:\\")).is_err());
+    impl TempTestDir {
+        fn new(prefix: &str) -> Self {
+            let path = std::env::temp_dir().join(format!(
+                "niko-subagent-{prefix}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&path).expect("create temp test dir");
+            Self { path }
         }
 
-        let valid = std::env::temp_dir().join(format!("niko-subagent-cwd-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&valid).unwrap();
-        let resolved = resolve_subagent_cwd(Some(&valid.to_string_lossy())).unwrap();
-        assert_eq!(resolved, valid);
-        let traversal = format!("{}\\..\\other", valid.to_string_lossy());
-        assert!(resolve_subagent_cwd(Some(&traversal)).is_err());
-        let _ = std::fs::remove_dir_all(&valid);
+        fn path(&self) -> &Path {
+            &self.path
+        }
+
+        fn canon(&self) -> PathBuf {
+            strip_verbatim_prefix(&std::fs::canonicalize(&self.path).expect("canonicalize temp dir"))
+        }
+    }
+
+    impl Drop for TempTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.path);
+        }
+    }
+
+    #[cfg(windows)]
+    fn create_dir_junction(link: &Path, target: &Path) -> bool {
+        std::process::Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    }
+
+    #[test]
+    fn resolve_subagent_cwd_fails_closed_for_unsafe_paths() {
+        let fallback = resolve_subagent_cwd(None, None, None).expect("fallback cli workspace");
+        assert!(fallback.is_absolute());
+        let blank_fallback =
+            resolve_subagent_cwd(Some("   "), None, None).expect("blank fallback cli workspace");
+        assert_eq!(blank_fallback, fallback);
+
+        assert!(resolve_subagent_cwd(Some("relative/path"), None, None).is_err());
+        assert!(resolve_subagent_cwd(Some("/nonexistent/niko-subagent-xyz"), None, None).is_err());
+        assert!(resolve_subagent_cwd(Some("C:\\bad\0path"), None, None).is_err());
+        assert!(resolve_subagent_cwd(Some("C:\\bad\npath"), None, None).is_err());
+        assert!(resolve_subagent_cwd(Some("/"), None, None).is_err());
+
+        // UNC / verbatim / device prefixes must always fail closed even if a store/root exists.
+        let tmp = TempTestDir::new("unsafe");
+        let store = TrustedWorkspacesStore::in_memory();
+        store.add_root(&tmp.path().to_string_lossy()).unwrap();
+
+        for bad_prefix in [
+            r"\\server\share\proj",
+            "//server/share/proj",
+            r"\\?\C:\temp",
+            r"\\?\UNC\server\share\proj",
+            r"\\.\C:\temp",
+            "//?/C:/temp",
+            "//./C:/temp",
+        ] {
+            assert!(
+                resolve_subagent_cwd(Some(bad_prefix), Some(&store), Some(tmp.path())).is_err(),
+                "must reject prefix `{bad_prefix}`"
+            );
+        }
+
+        #[cfg(windows)]
+        {
+            assert!(resolve_subagent_cwd(Some(r"C:\"), Some(&store), Some(tmp.path())).is_err());
+            assert!(resolve_subagent_cwd(Some("C:/"), Some(&store), Some(tmp.path())).is_err());
+            assert!(
+                resolve_subagent_cwd(Some(r"C:\Windows"), Some(&store), Some(tmp.path())).is_err()
+            );
+            assert!(resolve_subagent_cwd(
+                Some(r"C:\Windows\System32"),
+                Some(&store),
+                Some(tmp.path())
+            )
+            .is_err());
+            let verbatim_valid = format!(r"\\?\{}", tmp.canon().display());
+            assert!(
+                resolve_subagent_cwd(Some(&verbatim_valid), Some(&store), Some(tmp.path()))
+                    .is_err()
+            );
+        }
+
+        #[cfg(not(windows))]
+        {
+            assert!(resolve_subagent_cwd(Some("/etc"), Some(&store), Some(tmp.path())).is_err());
+            assert!(resolve_subagent_cwd(Some("/usr"), Some(&store), Some(tmp.path())).is_err());
+        }
+
+        // Sensitive credential directories must be rejected even under a trusted/active root.
+        for cred_rel in [".ssh", ".gnupg", ".aws", ".kube", ".gemini"] {
+            let cred_dir = tmp.path().join(cred_rel);
+            std::fs::create_dir_all(&cred_dir).unwrap();
+            assert!(
+                resolve_subagent_cwd(
+                    Some(&cred_dir.to_string_lossy()),
+                    Some(&store),
+                    Some(tmp.path())
+                )
+                .is_err(),
+                "must reject credential dir `{cred_rel}`"
+            );
+        }
+        let gh_dir = tmp.path().join(".config").join("gh");
+        std::fs::create_dir_all(&gh_dir).unwrap();
+        assert!(resolve_subagent_cwd(
+            Some(&gh_dir.to_string_lossy()),
+            Some(&store),
+            Some(tmp.path())
+        )
+        .is_err());
+
+        // Regular files and traversal segments must be rejected.
+        let regular_file = tmp.path().join("note.md");
+        std::fs::write(&regular_file, "hello").unwrap();
+        assert!(resolve_subagent_cwd(
+            Some(&regular_file.to_string_lossy()),
+            Some(&store),
+            Some(tmp.path())
+        )
+        .is_err());
+
+        let traversal = format!("{}\\..\\other", tmp.path().to_string_lossy());
+        assert!(
+            resolve_subagent_cwd(Some(&traversal), Some(&store), Some(tmp.path())).is_err()
+        );
+
+        // Existing safe directory outside trusted_workspaces and active_project_root must fail closed.
+        let untrusted = TempTestDir::new("untrusted");
+        let untrusted_err =
+            resolve_subagent_cwd(Some(&untrusted.path().to_string_lossy()), Some(&store), None)
+                .expect_err("untrusted dir must fail closed");
+        assert!(
+            untrusted_err.starts_with("WORKSPACE_UNTRUSTED:"),
+            "unexpected error: {untrusted_err}"
+        );
+        let no_ctx_err =
+            resolve_subagent_cwd(Some(&untrusted.path().to_string_lossy()), None, None)
+                .expect_err("dir without store or active root must fail closed");
+        assert!(
+            no_ctx_err.starts_with("WORKSPACE_UNTRUSTED:"),
+            "unexpected error: {no_ctx_err}"
+        );
+    }
+
+    #[test]
+    fn resolve_subagent_cwd_allows_trusted_workspace_and_active_project_root() {
+        let root_a = TempTestDir::new("trusted-a");
+        let child_a = root_a.path().join("chapters");
+        std::fs::create_dir_all(&child_a).unwrap();
+
+        let root_b = TempTestDir::new("active-b");
+        let child_b = root_b.path().join("drafts");
+        std::fs::create_dir_all(&child_b).unwrap();
+
+        let sibling_prefix = TempTestDir::new("active-b-sibling");
+        let sibling_dir = sibling_prefix.path().join("active-b2");
+        let root_b_parent_proj = sibling_prefix.path().join("active-b");
+        let root_b_parent_proj2 = sibling_dir.join("sub");
+        std::fs::create_dir_all(&root_b_parent_proj).unwrap();
+        std::fs::create_dir_all(&root_b_parent_proj2).unwrap();
+
+        let store = TrustedWorkspacesStore::in_memory();
+        store.add_root(&root_a.path().to_string_lossy()).unwrap();
+
+        let resolved_a =
+            resolve_subagent_cwd(Some(&child_a.to_string_lossy()), Some(&store), None).unwrap();
+        assert_eq!(
+            resolved_a,
+            strip_verbatim_prefix(&std::fs::canonicalize(&child_a).unwrap())
+        );
+
+        // Active project root fallback works when store is absent/empty.
+        let empty_store = TrustedWorkspacesStore::in_memory();
+        let resolved_b = resolve_subagent_cwd(
+            Some(&child_b.to_string_lossy()),
+            Some(&empty_store),
+            Some(root_b.path()),
+        )
+        .unwrap();
+        assert_eq!(
+            resolved_b,
+            strip_verbatim_prefix(&std::fs::canonicalize(&child_b).unwrap())
+        );
+
+        // Sibling prefix spoofing (proj vs proj2) must be rejected.
+        let spoof_err = resolve_subagent_cwd(
+            Some(&root_b_parent_proj2.to_string_lossy()),
+            Some(&empty_store),
+            Some(&root_b_parent_proj),
+        )
+        .expect_err("sibling prefix spoof must be rejected");
+        assert!(spoof_err.starts_with("WORKSPACE_UNTRUSTED:"));
+
+        // Unsafe active_project_root (e.g. relative or UNC or missing) must never authorize a path.
+        assert!(resolve_subagent_cwd(
+            Some(&child_b.to_string_lossy()),
+            None,
+            Some(Path::new("relative/proj"))
+        )
+        .unwrap_err()
+        .starts_with("WORKSPACE_UNTRUSTED:"));
+        assert!(resolve_subagent_cwd(
+            Some(&child_b.to_string_lossy()),
+            None,
+            Some(Path::new(r"\\server\share\proj"))
+        )
+        .unwrap_err()
+        .starts_with("WORKSPACE_UNTRUSTED:"));
+
+        #[cfg(windows)]
+        {
+            // `active_gate_project_root()` on Windows stores `fs::canonicalize()` output (`\\?\C:\...`).
+            let verbatim_active_root = std::fs::canonicalize(root_b.path()).unwrap();
+            let resolved_verbatim_root = resolve_subagent_cwd(
+                Some(&child_b.to_string_lossy()),
+                None,
+                Some(&verbatim_active_root),
+            )
+            .unwrap();
+            assert_eq!(resolved_verbatim_root, resolved_b);
+
+            // Windows component matching must be case-insensitive.
+            let mixed_case = child_b.to_string_lossy().to_uppercase();
+            assert!(resolve_subagent_cwd(Some(&mixed_case), None, Some(root_b.path())).is_ok());
+        }
+    }
+
+    #[test]
+    fn resolve_subagent_cwd_rejects_symlinks_and_windows_junctions() {
+        let base = TempTestDir::new("symlink");
+        let project = base.path().join("project");
+        let real_target = base.path().join("outside-target");
+        let inside_sub = real_target.join("nested");
+        std::fs::create_dir_all(&project).unwrap();
+        std::fs::create_dir_all(&inside_sub).unwrap();
+
+        let store = TrustedWorkspacesStore::in_memory();
+        store.add_root(&project.to_string_lossy()).unwrap();
+
+        #[cfg(windows)]
+        {
+            let junction = project.join("linked-out");
+            assert!(
+                create_dir_junction(&junction, &real_target),
+                "test requires Windows directory junction creation"
+            );
+            assert!(
+                resolve_subagent_cwd(
+                    Some(&junction.to_string_lossy()),
+                    Some(&store),
+                    Some(&project)
+                )
+                .is_err(),
+                "directory junction itself must be rejected"
+            );
+            assert!(
+                resolve_subagent_cwd(
+                    Some(&junction.join("nested").to_string_lossy()),
+                    Some(&store),
+                    Some(&project)
+                )
+                .is_err(),
+                "child path under directory junction must be rejected"
+            );
+            assert!(
+                resolve_subagent_cwd(Some(&inside_sub.to_string_lossy()), None, Some(&junction))
+                    .is_err(),
+                "junction as active_project_root must not authorize"
+            );
+            let _ = std::fs::remove_dir(&junction);
+        }
+
+        #[cfg(unix)]
+        {
+            let link = project.join("linked-out");
+            std::os::unix::fs::symlink(&real_target, &link).unwrap();
+            assert!(
+                resolve_subagent_cwd(Some(&link.to_string_lossy()), Some(&store), Some(&project))
+                    .is_err()
+            );
+            assert!(resolve_subagent_cwd(
+                Some(&link.join("nested").to_string_lossy()),
+                Some(&store),
+                Some(&project)
+            )
+            .is_err());
+        }
+    }
+
+    #[tokio::test]
+    async fn antigravity_subagent_cancel_terminates_active_child_and_cleans_registry() {
+        let state = AntigravitySubagentState::default();
+
+        // Unknown / blank run_id cancels return false.
+        assert!(!do_antigravity_subagent_cancel(&state, "").await.unwrap());
+        assert!(!do_antigravity_subagent_cancel(&state, "   ").await.unwrap());
+        assert!(!do_antigravity_subagent_cancel(&state, "missing-run-id")
+            .await
+            .unwrap());
+
+        // Active run cancellation terminates child + process tree and removes registration.
+        let mut reg = state.register("run-cancel-1").unwrap();
+        assert!(
+            state.register("run-cancel-1").is_err(),
+            "duplicate active run_id must be rejected"
+        );
+
+        #[cfg(windows)]
+        let cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "ping", "-n", "30", "127.0.0.1"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "sleep 30"]);
+            c
+        };
+
+        let child_fut = execute_monitored_child(cmd, 30, Duration::from_secs(35), Some(&mut reg));
+        let cancel_fut = async {
+            tokio::time::sleep(Duration::from_millis(120)).await;
+            let first = do_antigravity_subagent_cancel(&state, "run-cancel-1")
+                .await
+                .unwrap();
+            let second = do_antigravity_subagent_cancel(&state, "run-cancel-1")
+                .await
+                .unwrap();
+            (first, second)
+        };
+
+        let started = std::time::Instant::now();
+        let (child_res, (first_cancel, second_cancel)) = tokio::join!(child_fut, cancel_fut);
+        let elapsed = started.elapsed();
+
+        assert!(first_cancel, "first cancel on active run must return true");
+        assert!(
+            !second_cancel,
+            "duplicate cancel on already-cancelled run must return false"
+        );
+        let err = child_res.err().expect("cancelled child must return Err");
+        assert!(
+            err.contains("cancelled"),
+            "unexpected error message: {err}"
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "cancellation should terminate promptly, took {elapsed:?}"
+        );
+
+        drop(reg);
+        assert!(
+            !do_antigravity_subagent_cancel(&state, "run-cancel-1")
+                .await
+                .unwrap(),
+            "run_id must be removed after registration drop"
+        );
+
+        // Normal completion cleans up registration as well.
+        let mut ok_reg = state.register("run-ok-1").unwrap();
+        #[cfg(windows)]
+        let ok_cmd = {
+            let mut c = Command::new("cmd");
+            c.args(["/C", "echo", "subagent-ok"]);
+            c
+        };
+        #[cfg(not(windows))]
+        let ok_cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "echo subagent-ok"]);
+            c
+        };
+        let ok_out = execute_monitored_child(ok_cmd, 15, Duration::from_secs(20), Some(&mut ok_reg))
+            .await
+            .expect("normal command completes");
+        assert!(ok_out.exit_success);
+        assert!(String::from_utf8_lossy(&ok_out.stdout_bytes).contains("subagent-ok"));
+        drop(ok_reg);
+        assert!(!do_antigravity_subagent_cancel(&state, "run-ok-1")
+            .await
+            .unwrap());
+    }
+
+    #[tokio::test]
+    async fn do_antigravity_subagent_run_rejects_untrusted_workspace_before_spawn() {
+        let state = AntigravitySubagentState::default();
+        let store = TrustedWorkspacesStore::in_memory();
+        let untrusted = TempTestDir::new("run-untrusted");
+
+        let err = do_antigravity_subagent_run(AntigravitySubagentRunInput {
+            task: "Audit continuity".to_string(),
+            role: Some("reviewer".to_string()),
+            workspace_path: Some(untrusted.path().to_string_lossy().into_owned()),
+            context_excerpt: None,
+            model: None,
+            effort: None,
+            sandbox: Some(true),
+            timeout_secs: Some(30),
+            run_id: Some("run-untrusted-1".to_string()),
+            state: &state,
+            trusted_workspaces: Some(&store),
+            active_project_root: None,
+        })
+        .await
+        .expect_err("untrusted workspace must fail closed before spawning agy");
+
+        assert!(err.starts_with("WORKSPACE_UNTRUSTED:"), "{err}");
+        assert!(!do_antigravity_subagent_cancel(&state, "run-untrusted-1")
+            .await
+            .unwrap());
     }
 
     #[test]
     fn parse_headless_json_envelope_handles_success_error_noise_and_redaction() {
         let success_json = r#"{"conversation_id":"conv-1","status":"SUCCESS","response":"Bearer ya29.secret-tok clean review","duration_seconds":2.5,"num_turns":1,"usage":{"input_tokens":100,"output_tokens":20,"thinking_tokens":5,"cache_read_tokens":40,"total_tokens":125}}"#;
-        let ok_res = parse_headless_json_envelope(
-            "reviewer",
-            true,
-            "/proj".to_string(),
-            "/usr/bin/agy".to_string(),
-            true,
-            Some(0),
-            success_json.as_bytes(),
-            false,
-            b"Authorization: Basic dXNlcjpwYXNz",
-            false,
-        );
+        let ok_res = parse_headless_json_envelope(HeadlessEnvelopeInput {
+            role: "reviewer",
+            sandbox: true,
+            workspace_path: "/proj".to_string(),
+            binary_path: "/usr/bin/agy".to_string(),
+            exit_success: true,
+            exit_code: Some(0),
+            stdout_bytes: success_json.as_bytes(),
+            stdout_truncated: false,
+            stderr_bytes: b"Authorization: Basic dXNlcjpwYXNz",
+            stderr_truncated: false,
+        });
         assert!(ok_res.ok);
         assert_eq!(ok_res.status, "SUCCESS");
         assert_eq!(ok_res.conversation_id.as_deref(), Some("conv-1"));
@@ -794,18 +1685,18 @@ mod tests {
 
         let err_json =
             "noisy prelude\n{\"conversation_id\":\"\",\"status\":\"ERROR\",\"response\":\"\",\"error\":\"authentication required Bearer tok123\",\"duration_seconds\":0.1,\"num_turns\":0}";
-        let err_res = parse_headless_json_envelope(
-            "researcher",
-            true,
-            "/proj".to_string(),
-            "/usr/bin/agy".to_string(),
-            false,
-            Some(1),
-            err_json.as_bytes(),
-            false,
-            b"",
-            false,
-        );
+        let err_res = parse_headless_json_envelope(HeadlessEnvelopeInput {
+            role: "researcher",
+            sandbox: true,
+            workspace_path: "/proj".to_string(),
+            binary_path: "/usr/bin/agy".to_string(),
+            exit_success: false,
+            exit_code: Some(1),
+            stdout_bytes: err_json.as_bytes(),
+            stdout_truncated: false,
+            stderr_bytes: b"",
+            stderr_truncated: false,
+        });
         assert!(!err_res.ok);
         assert_eq!(err_res.status, "ERROR");
         assert_eq!(
@@ -813,18 +1704,18 @@ mod tests {
             Some("authentication required Bearer [REDACTED]")
         );
 
-        let non_json = parse_headless_json_envelope(
-            "reviewer",
-            true,
-            "/proj".to_string(),
-            "/usr/bin/agy".to_string(),
-            false,
-            Some(2),
-            b"not json",
-            false,
-            b"",
-            false,
-        );
+        let non_json = parse_headless_json_envelope(HeadlessEnvelopeInput {
+            role: "reviewer",
+            sandbox: true,
+            workspace_path: "/proj".to_string(),
+            binary_path: "/usr/bin/agy".to_string(),
+            exit_success: false,
+            exit_code: Some(2),
+            stdout_bytes: b"not json",
+            stdout_truncated: false,
+            stderr_bytes: b"",
+            stderr_truncated: false,
+        });
         assert!(!non_json.ok);
         assert!(non_json.error.as_deref().unwrap().contains("not json"));
     }
