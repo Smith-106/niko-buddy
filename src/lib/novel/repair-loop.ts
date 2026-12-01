@@ -76,13 +76,17 @@ export interface CorrectionLoopStats {
 // 聚合
 // ============================================================================
 
-/** 门运行事件的 scope 键（gate+bookId+chapterId；未提供维度视为空串）。 */
-function scopeKeyOf(event: RunEvent): string {
-  return [
-    readGateRunPayload(event)?.gate ?? "",
+/** 章节作用域键（bookId+chapterId；未提供维度视为空串，避免 `|` 字符碰撞）。 */
+function chapterScopeKeyOf(event: Pick<RunEvent, "bookId" | "chapterId">): string {
+  return JSON.stringify([
     event.bookId ?? "",
     event.chapterId === undefined ? "" : String(event.chapterId),
-  ].join("|")
+  ])
+}
+
+/** 门运行事件的 scope 键（gate+bookId+chapterId；未提供维度视为空串）。 */
+function scopeKeyOf(event: RunEvent): string {
+  return `${readGateRunPayload(event)?.gate ?? ""}|${chapterScopeKeyOf(event)}`
 }
 
 /**
@@ -111,6 +115,16 @@ export function buildCorrectionLoopStats(
     else byScope.set(key, [event])
   }
 
+  // 预收集一次修正动作（retry / generate）并按 bookId+chapterId 分组（保持 seq 升序），
+  // 避免内层循环重复扫账本，同时防止跨书/跨章的 retry/generate 误归因到当前门窗口。
+  const correctionSeqsByScope = new Map<string, number[]>()
+  for (const action of sliceRunEvents(ledger, { kinds: ["retry", "generate"] })) {
+    const scopeKey = chapterScopeKeyOf(action)
+    const seqs = correctionSeqsByScope.get(scopeKey)
+    if (seqs) seqs.push(action.seq)
+    else correctionSeqsByScope.set(scopeKey, [action.seq])
+  }
+
   const statsByGate = new Map<GateKey, { failRuns: number; corrections: number; falsePositives: number; openFailRuns: number }>()
   const ensure = (gate: GateKey) => {
     const current = statsByGate.get(gate)
@@ -121,6 +135,8 @@ export function buildCorrectionLoopStats(
   }
 
   for (const [, runs] of byScope) {
+    const actionSeqs = correctionSeqsByScope.get(chapterScopeKeyOf(runs[0] as RunEvent)) ?? []
+    let actionCursor = 0
     for (let i = 0; i < runs.length; i += 1) {
       const event = runs[i] as RunEvent
       const payload = readGateRunPayload(event)
@@ -137,10 +153,11 @@ export function buildCorrectionLoopStats(
       }
       const nextPayload = readGateRunPayload(next)
       if (!nextPayload || nextPayload.status !== "pass") continue
-      // 间隔内是否存在修正动作（retry / generate，seq 严格位于两者之间）
-      const hadCorrection = sliceRunEvents(ledger, { kinds: ["retry", "generate"] }).some(
-        (action) => action.seq > event.seq && action.seq < next.seq,
-      )
+      // 间隔内是否存在同 bookId+chapterId 的修正动作（retry / generate，seq 严格位于两者之间）
+      while (actionCursor < actionSeqs.length && actionSeqs[actionCursor]! <= event.seq) {
+        actionCursor += 1
+      }
+      const hadCorrection = actionCursor < actionSeqs.length && actionSeqs[actionCursor]! < next.seq
       if (hadCorrection) stat.corrections += 1
       else stat.falsePositives += 1
     }

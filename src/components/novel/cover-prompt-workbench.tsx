@@ -19,6 +19,7 @@ import {
   type PromptArtifact,
   type RunEventLedgerStoreDeps,
 } from "@/lib/novel"
+import { toErrorMessage } from "@/lib/utils"
 
 /**
  * CoverPromptWorkbench — 封面 Prompt 工作台（F-012，净新独立视图）。
@@ -150,24 +151,35 @@ export function CoverPromptWorkbench({
     return `${coverBriefToPrompt(brief, titleTrim || "未命名")}${warning}`
   }, [title, genre, keywords])
 
-  // 波3-A 视觉血缘接线：校验视觉面工件（appliesTo=module:visual）并构建只读预览血缘。
-  const visualArtifact = useMemo<PromptArtifact | null>(() => {
-    if (promptArtifact) {
-      assertVisualAppliesTo(promptArtifact)
-      return promptArtifact
+  // 波3-A 视觉血缘接线：校验视觉面工件（appliesTo=module:visual）并构建只读预览血缘；
+  // 非法工件仅记为非致命告警，禁止在 React render 阶段直接抛错崩溃。
+  const { visualArtifact, visualArtifactError } = useMemo<{
+    visualArtifact: PromptArtifact | null
+    visualArtifactError: string | null
+  }>(() => {
+    try {
+      if (promptArtifact) {
+        assertVisualAppliesTo(promptArtifact)
+        return { visualArtifact: promptArtifact, visualArtifactError: null }
+      }
+      if (!active) return { visualArtifact: null, visualArtifactError: null }
+      const artifact: PromptArtifact = {
+        artifactId: `cover-template:${active.platform}`.slice(0, 128),
+        version: "v1",
+        template: active.promptTemplate,
+        vars: ["platform", "style", "width", "height", "title", "genre", "keywords"],
+        appliesTo: VISUAL_APPLIES_TO,
+        contentHash: computePromptTemplateHash(active.promptTemplate),
+        testRefs: [],
+      }
+      assertVisualAppliesTo(artifact)
+      return { visualArtifact: artifact, visualArtifactError: null }
+    } catch (err) {
+      return {
+        visualArtifact: null,
+        visualArtifactError: toErrorMessage(err),
+      }
     }
-    if (!active) return null
-    const artifact: PromptArtifact = {
-      artifactId: `cover-template:${active.platform}`.slice(0, 128),
-      version: "v1",
-      template: active.promptTemplate,
-      vars: ["platform", "style", "width", "height", "title", "genre", "keywords"],
-      appliesTo: VISUAL_APPLIES_TO,
-      contentHash: computePromptTemplateHash(active.promptTemplate),
-      testRefs: [],
-    }
-    assertVisualAppliesTo(artifact)
-    return artifact
   }, [promptArtifact, active])
 
   const lineageSourceIds = useMemo(() => {
@@ -302,6 +314,15 @@ export function CoverPromptWorkbench({
             <div className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-foreground/90"><WikiReader body={briefText} /></div>
           </div>
         )}
+        {visualArtifactError && (
+          <div
+            role="alert"
+            data-cover-artifact-warning="true"
+            className="mt-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
+          >
+            {visualArtifactError}
+          </div>
+        )}
         {previewLineage && (
           <div className="mt-1.5 text-xs text-muted-foreground" data-cover-lineage="true">
             {visualLineageEvidenceRefs(previewLineage).join(" · ")}
@@ -316,7 +337,7 @@ export function CoverPromptWorkbench({
           port={imagePort}
           meta={{ title, genre, protagonistBrief: keywords, tone: genre, keyImagery: keywords.split(/[,，、]/).filter(Boolean).slice(0, 4) }}
           promptOverride={prompt || undefined}
-          promptArtifact={visualArtifact ?? undefined}
+          promptArtifact={visualArtifactError ? promptArtifact : (visualArtifact ?? undefined)}
           sourceEntryIds={lineageSourceIds}
           ledgerDeps={ledgerDeps}
           now={now}

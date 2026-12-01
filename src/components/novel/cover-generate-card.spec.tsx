@@ -255,7 +255,7 @@ describe("CoverGenerateCard", () => {
     expect(lineageEl.textContent).toContain("entry:cover-meta:untitled")
   })
 
-  it("幂等 skipped 路径：保留 snapshot-cover 历史，不重复落账视觉血缘", async () => {
+  it("幂等 skipped 路径：不重复写入 snapshot-cover 历史，也不重复落账视觉血缘", async () => {
     fsMock.fileExists.mockResolvedValueOnce(true)
     const files = new Map<string, string>()
     const deps = memoryLedgerDeps(files)
@@ -271,7 +271,7 @@ describe("CoverGenerateCard", () => {
 
     expect(await screen.findByText(/skipped/)).toBeTruthy()
     expect(mocks.generate).not.toHaveBeenCalled()
-    expect(historyMock.saveGenerationHistoryEntry).toHaveBeenCalledTimes(1)
+    expect(historyMock.saveGenerationHistoryEntry).not.toHaveBeenCalled()
     expect(screen.queryByTestId("cover-visual-lineage")).toBeNull()
     const ledger = await loadRunEventLedgerStore(deps, "/p/book")
     expect(ledger.events).toHaveLength(0)
@@ -335,5 +335,36 @@ describe("CoverGenerateCard", () => {
 
     const notice = await screen.findByText(/封面生成失败/)
     expect(notice.textContent).toContain("history disk full")
+  })
+
+  it("落盘成功后 buildVisualLineage / visualLineageEvents 失败非致命：记 warn 且不误报封面生成失败", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    const files = new Map<string, string>()
+    const deps = memoryLedgerDeps(files)
+
+    render(
+      <CoverGenerateCard
+        meta={meta}
+        promptArtifactVersion=""
+        port={{ generate: mocks.generate }}
+        ledgerDeps={deps}
+        now={() => ({ toISOString: () => "" }) as unknown as Date}
+      />,
+    )
+    fireEvent.click(screen.getByText("novel.coverGen.generate"))
+
+    const notice = await screen.findByText(/generated/)
+    expect(notice.textContent).not.toContain("封面生成失败")
+    expect(notice.textContent).not.toContain("novel.coverGen.failed")
+    expect(historyMock.saveGenerationHistoryEntry).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(warnSpy).toHaveBeenCalled())
+    expect(warnSpy).toHaveBeenCalledWith(
+      "CoverGenerateCard",
+      "visual lineage ledger append failed (non-fatal)",
+      expect.objectContaining({ error: expect.any(String) }),
+    )
+    expect(screen.queryByTestId("cover-visual-lineage")).toBeNull()
+    const ledger = await loadRunEventLedgerStore(deps, "/p/book")
+    expect(ledger.events).toHaveLength(0)
   })
 })

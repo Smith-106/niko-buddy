@@ -86,6 +86,7 @@ export type DraftRecordReviewStatusJsonReason =
 
 export interface DraftRecordReviewDeps {
   listDrafts: (projectPath: string) => Promise<ChapterDraft[]>
+  readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
   updateSessionStatus: (
     projectPath: string,
     mutator: NovelSessionStatusMutator,
@@ -94,6 +95,7 @@ export interface DraftRecordReviewDeps {
     input: MechanicalGateInput & { detailLevel: "compact" },
   ) => Promise<MechanicalGateCompactReport>
   recordAdoptionGate?: typeof recordDraftAdoptionGate
+  skipAdoptionGatePersistence?: boolean
   callerProfile?: string
   nowIso?: () => string
 }
@@ -421,8 +423,19 @@ export async function runDraftRecordReview(
     ...depsOverrides,
   }
 
-  const drafts = await deps.listDrafts(projectPath)
-  const draft = drafts.find((d) => d.id === draftId)
+  const readLatestDraft = async (): Promise<ChapterDraft | null> => {
+    if (deps.readDraft) {
+      return deps.readDraft(projectPath, draftId)
+    }
+    const latestDrafts = await deps.listDrafts(projectPath)
+    return latestDrafts.find((d) => d.id === draftId) ?? null
+  }
+
+  const overriddenReadDraft = depsOverrides?.readDraft
+  const draft =
+    overriddenReadDraft && depsOverrides?.listDrafts === undefined
+      ? await overriddenReadDraft(projectPath, draftId)
+      : (await deps.listDrafts(projectPath)).find((d) => d.id === draftId) ?? null
   if (!draft) {
     throw new Error(`找不到草稿：${draftId}`)
   }
@@ -633,12 +646,38 @@ export async function runDraftRecordReview(
             : "manual_review"
           : "unassessed"
 
-  const recordAdoptionGateFn =
-    depsOverrides?.recordAdoptionGate
-    ?? (depsOverrides?.listDrafts === undefined ? recordDraftAdoptionGate : undefined)
+  const shouldSkipAdoptionGatePersistence =
+    depsOverrides?.skipAdoptionGatePersistence !== undefined
+      ? depsOverrides.skipAdoptionGatePersistence
+      : depsOverrides?.recordAdoptionGate === undefined
+        && depsOverrides?.listDrafts !== undefined
+        && depsOverrides?.readDraft === undefined
+  const recordAdoptionGateFn = shouldSkipAdoptionGatePersistence
+    ? undefined
+    : (depsOverrides?.recordAdoptionGate ?? recordDraftAdoptionGate)
   if (recordAdoptionGateFn) {
     await recordAdoptionGateFn(projectPath, draft, nextGateStatus)
   }
+
+  // 在写回 status.json 前重新校验草稿状态，拦截并发采纳（saved）/丢弃（failed）或移除竞态。
+  const latestDraft = await readLatestDraft()
+  if (!latestDraft) {
+    throw new Error(
+      `DRAFT_CONFLICT: 草稿 ${draftId} 在审阅期间已被移除，已中止 status.json 回写`,
+    )
+  }
+  if (latestDraft.status !== "draft") {
+    throw new Error(
+      `DRAFT_CONFLICT: 草稿 ${draftId} 在审阅期间状态已变更为 ${latestDraft.status}，已中止 status.json 回写`,
+    )
+  }
+  if (latestDraft.content !== draft.content) {
+    throw new Error(
+      `DRAFT_CONFLICT: 草稿 ${draftId} 正文在审阅期间发生变更，已中止 status.json 回写`,
+    )
+  }
+
+  let statusConflictMessage: string | null = null
 
   await deps.updateSessionStatus(projectPath, (existing) => {
     const conversationId = draft.sourceConversationId || "mcp:draft.record_review"
@@ -694,6 +733,33 @@ export async function runDraftRecordReview(
       statusOutcome.updated = true
       statusOutcome.reason = "initialized_for_draft"
       return patched
+    }
+
+    // 并发防护：若 status.json 已清空 draft_id 或该草稿已由并发采纳/拒绝进入终态，
+    // 返回 null 放弃写盘，绝不将陈旧审阅态写回覆盖已完结章节。
+    if (!existing.draft?.draft_id?.trim()) {
+      statusConflictMessage = `DRAFT_CONFLICT: status.json 已清空 draft_id，已中止草稿 ${draftId} 的审阅状态回写`
+      return null
+    }
+    const existingExternalState = existing.external_draft_states?.[draft.id]
+    if (
+      existingExternalState?.draft_status === "accepted"
+      || existingExternalState?.draft_status === "rejected"
+    ) {
+      statusConflictMessage = `DRAFT_CONFLICT: status.json 中草稿 ${draftId} 已处于终态 ${existingExternalState.draft_status}，已中止审阅状态回写`
+      return null
+    }
+    if (
+      existing.draft.draft_id === draft.id
+      && (existing.draft.draft_status === "accepted" || existing.draft.draft_status === "rejected")
+      && (
+        existing.draft.accepted_at !== undefined
+        || existing.draft.rejected_at !== undefined
+        || existing.status === "completed"
+      )
+    ) {
+      statusConflictMessage = `DRAFT_CONFLICT: status.json 主槽草稿 ${draftId} 已流转为终态 ${existing.draft.draft_status}，已中止审阅状态回写`
+      return null
     }
 
     const isMatchingPrimary = existing.draft.draft_id === draft.id
@@ -832,6 +898,10 @@ export async function runDraftRecordReview(
     statusOutcome.reason = "rebound_external_draft"
     return patched
   })
+
+  if (statusConflictMessage) {
+    throw new Error(statusConflictMessage)
+  }
 
   const baseWorkflowHint = autoArmDecision.armed
     ? `草稿 ${draft.id} 已记录门控通过（P0+P1 PASS，auto-arm 已就绪为 ready）。请通知用户在 Niko Buddy 应用内人工审阅并采纳；任何自动化路径均不会自动 accept。`

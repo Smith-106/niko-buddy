@@ -258,8 +258,7 @@ describe("CoverPromptWorkbench", () => {
     expect(document.querySelector('[data-cover-lineage="true"]')?.textContent).toContain("entry:cover-template:番茄")
   })
 
-  it("fails loud via assertVisualAppliesTo when promptArtifact is not scoped to module:visual", () => {
-    vi.spyOn(console, "error").mockImplementation(() => {})
+  it("renders a visible warning alert without crashing when promptArtifact is not scoped to module:visual", () => {
     const wrongArtifact: PromptArtifact = {
       artifactId: "prompt-gate-wrong",
       version: "v1",
@@ -269,9 +268,15 @@ describe("CoverPromptWorkbench", () => {
       contentHash: computePromptTemplateHash("x"),
       testRefs: [],
     }
-    expect(() => render(<CoverPromptWorkbench templates={TEMPLATES} promptArtifact={wrongArtifact} />)).toThrow(
-      /module:visual/,
-    )
+    const mockPort: CoverImagePort = { generate: vi.fn(async () => new Uint8Array([1])) }
+    render(<CoverPromptWorkbench templates={TEMPLATES} promptArtifact={wrongArtifact} imagePort={mockPort} />)
+
+    const alert = screen.getByRole("alert")
+    expect(alert.textContent).toContain("prompt-gate-wrong")
+    expect(alert.textContent).toContain("module:visual")
+    expect(document.querySelector('[data-cover-lineage="true"]')).toBeNull()
+    expect(document.querySelector('[data-cover-prompt-preview="true"]')).toBeTruthy()
+    expect(screen.getByTestId("cover-generate-card")).toBeTruthy()
   })
 
   it("handles active=null gracefully when templates update and drop selectedPlatform", () => {

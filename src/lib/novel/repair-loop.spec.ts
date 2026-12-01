@@ -150,6 +150,29 @@ describe("buildCorrectionLoopStats（闭环率 + FP 聚合）", () => {
     // 只见正式章那一次 fail，且它没有后续正式章运行 → open（不得被草稿的 fail→pass 扭转成闭环/FP）
     expect(consistency).toMatchObject({ failRuns: 1, corrections: 0, falsePositives: 0, openFailRuns: 1 })
   })
+
+  it("跨章/跨书交错事件隔离：不同 chapterId 或 bookId 的 retry/generate 不得误计为当前章修正闭环", () => {
+    const ledger = appendRunEvents(createRunEventLedger(), [
+      gateRun(0, "anti_ai", "fail", { bookId: "book-1", chapterId: 1 }),
+      gateRun(1, "anti_ai", "fail", { bookId: "book-1", chapterId: 2 }),
+      action(2, "retry", { bookId: "book-1", chapterId: 2 }),
+      action(3, "generate", { bookId: "book-2", chapterId: 1 }),
+      gateRun(4, "anti_ai", "pass", { bookId: "book-1", chapterId: 1 }),
+      gateRun(5, "anti_ai", "pass", { bookId: "book-1", chapterId: 2 }),
+    ])
+    const stats = buildCorrectionLoopStats(ledger)
+    const anti = stats.gates.find((g) => g.gate === "anti_ai")
+    // chapter 1 在 [0, 4] 间仅有 chapter 2 与 book-2 的动作，无同 bookId+chapterId 动作 → FP 误报；
+    // chapter 2 在 [1, 5] 间有同 book-1+chapter 2 的 retry(2) → 真修正闭环。
+    expect(anti).toMatchObject({
+      failRuns: 2,
+      corrections: 1,
+      falsePositives: 1,
+      openFailRuns: 0,
+      closureRate: 0.5,
+      fpRate: 0.5,
+    })
+  })
 })
 
 describe("§GAP-91 三权分立单章编排（Architect→Writer→Editor 收缩态）", () => {

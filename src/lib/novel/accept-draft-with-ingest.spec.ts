@@ -11,6 +11,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
+import { logger } from "@/lib/utils"
 
 const ingestChapter = vi.fn()
 const {
@@ -478,6 +479,40 @@ describe("acceptDraftAndIngest", () => {
     })
     expect(markExternalDraftAcceptedInStatus).toHaveBeenCalledTimes(1)
     expect(finalizeAcceptedChapter).toHaveBeenCalledTimes(1)
+  })
+
+  it("正式章回读失败时记录 logger.warn 并跳过向派生工作区写入空内容快照", async () => {
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    readFileMock.mockRejectedValueOnce(new Error("EACCES: formal chapter locked"))
+    try {
+      const out = await acceptDraftAndIngest({
+        projectPath: "/proj",
+        formalChapterPath: "/proj/wiki/chapters/第3章.md",
+        draftId: "draft_read_fail",
+        chapterNumber: 3,
+        chapterName: "第3章",
+        accept: vi.fn(async () => {}),
+        novelConfig: novelConfig({ autoIngestOnSave: false }),
+        llmConfig,
+      })
+
+      expect(out.ingest).toBe("skipped-config")
+      expect(warnSpy).toHaveBeenCalledWith(
+        "Chapter Ingest",
+        "Failed to read accepted formal chapter content for post-accept sync",
+        expect.objectContaining({
+          formalChapterPath: "/proj/wiki/chapters/第3章.md",
+          error: "EACCES: formal chapter locked",
+        }),
+      )
+      expect(markExternalDraftAcceptedInStatus).toHaveBeenCalledTimes(1)
+      expect(markExternalDraftAcceptedInStatus).toHaveBeenCalledWith(
+        expect.not.objectContaining({ finalChapterContent: expect.anything() }),
+      )
+      expect(finalizeAcceptedChapter).not.toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
   })
 })
 

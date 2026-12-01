@@ -231,11 +231,16 @@ export async function acceptDraftAndIngest(
   const shouldSyncExternal = Boolean(input.draftId)
   const shouldFinalizeExternal = Boolean(input.draftId) && input.skipFinalize !== true
   let acceptedContent = ""
+  let contentReadFailed = false
   if (shouldSyncExternal || shouldFinalizeExternal) {
     try {
       acceptedContent = await readFile(input.formalChapterPath)
-    } catch {
-      acceptedContent = ""
+    } catch (readError) {
+      contentReadFailed = true
+      logger.warn("Chapter Ingest", "Failed to read accepted formal chapter content for post-accept sync", {
+        formalChapterPath: input.formalChapterPath,
+        error: toErrorMessage(readError),
+      })
     }
   }
   const stem = getFileStem(normalizePath(input.formalChapterPath))
@@ -259,7 +264,7 @@ export async function acceptDraftAndIngest(
         chapterNumber: resolvedChapterNumber,
         chapterName: input.chapterName,
         targetKey,
-        finalChapterContent: acceptedContent,
+        ...(contentReadFailed ? {} : { finalChapterContent: acceptedContent }),
       })
     } catch (statusError) {
       logger.warn("Novel Session", "External draft accept status sync failed (non-fatal)", {
@@ -269,7 +274,7 @@ export async function acceptDraftAndIngest(
   }
 
   const runFinalizeAfterAccept = async (fallbackChapterNumber?: number): Promise<void> => {
-    if (!shouldFinalizeExternal) return
+    if (!shouldFinalizeExternal || contentReadFailed) return
     const chapterNum = resolvedChapterNumber ?? fallbackChapterNumber
     if (chapterNum === undefined || !Number.isInteger(chapterNum) || chapterNum < 1) return
     await finalizeAcceptedChapter({

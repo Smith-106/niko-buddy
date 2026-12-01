@@ -100,8 +100,8 @@ export function CoverGenerateCard({
       }
       assertVisualAppliesTo(resolvedArtifact)
       const result = await runCoverImageGeneration(port, projectPath, task)
-      if (result.ok) {
-        // M3 生产接线：snapshot-cover run（Draft-first：产物已在 .novel/covers/ pending 区）
+      if (result.ok && result.reason !== "skipped") {
+        // M3 生产接线：snapshot-cover run（Draft-first：产物已在 .novel/covers/ pending 区）；幂等 skipped 不重复记历史
         await saveGenerationHistoryEntry(normalizePath(projectPath), {
           kind: "snapshot-cover",
           title: `cover-${task.fileName}`,
@@ -109,30 +109,30 @@ export function CoverGenerateCard({
           snapshotMeta: { shape: "cover", artifactRef: `.novel/covers/${task.fileName}`, summary: result.message },
         })
         if (result.reason === "generated") {
-          const normalizedEntries: string[] = []
-          for (const raw of sourceEntryIds ?? meta.keyImagery) {
-            const trimmed = raw.trim().slice(0, 128)
-            if (trimmed.length > 0) normalizedEntries.push(trimmed)
-          }
-          const resolvedEntries =
-            normalizedEntries.length > 0
-              ? normalizedEntries
-              : [`cover-meta:${(meta.title.trim() || "untitled").slice(0, 110)}`]
-          const lineages = buildVisualLineage({
-            lineages: [
-              {
-                assetId: task.fileName.slice(0, 128),
-                promptArtifactId: resolvedArtifact.artifactId.slice(0, 128),
-                promptArtifactVersion: resolvedArtifact.version.slice(0, 32),
-                sourceEntryIds: resolvedEntries,
-              },
-            ],
-          })
-          const events = visualLineageEvents({
-            lineages,
-            ts: (now ? now() : new Date()).toISOString(),
-          })
           try {
+            const normalizedEntries: string[] = []
+            for (const raw of sourceEntryIds ?? meta.keyImagery) {
+              const trimmed = raw.trim().slice(0, 128)
+              if (trimmed.length > 0) normalizedEntries.push(trimmed)
+            }
+            const resolvedEntries =
+              normalizedEntries.length > 0
+                ? normalizedEntries
+                : [`cover-meta:${(meta.title.trim() || "untitled").slice(0, 110)}`]
+            const lineages = buildVisualLineage({
+              lineages: [
+                {
+                  assetId: task.fileName.slice(0, 128),
+                  promptArtifactId: resolvedArtifact.artifactId.slice(0, 128),
+                  promptArtifactVersion: resolvedArtifact.version.slice(0, 32),
+                  sourceEntryIds: resolvedEntries,
+                },
+              ],
+            })
+            const events = visualLineageEvents({
+              lineages,
+              ts: (now ? now() : new Date()).toISOString(),
+            })
             await appendRunEventsToStore(
               ledgerDeps ?? createFsRunEventLedgerStoreDeps(),
               normalizePath(projectPath),
@@ -140,7 +140,7 @@ export function CoverGenerateCard({
             )
             setLastLineage(lineages[0])
           } catch (ledgerErr) {
-            // 血缘账本写入非致命：封面产物与历史记录已落盘，仅记录告警不阻断交付
+            // 视觉血缘构造与落账均为非致命：封面产物与历史记录已落盘，仅记录告警不阻断交付
             logger.warn("CoverGenerateCard", "visual lineage ledger append failed (non-fatal)", {
               error: toErrorMessage(ledgerErr),
             })

@@ -594,7 +594,7 @@ describe("finalizeAcceptedChapter", () => {
     expectSingleWorkspaceSnapshot(5, "第五章正文。")
   })
 
-  it("appendChapterWorkspaceSnapshot 内部写盘失败时静默降级不抛错", async () => {
+  it("appendChapterWorkspaceSnapshot 内部写盘失败时由外层 catch 记 warn 并隔离降级不抛错", async () => {
     fsMocks.createDirectory.mockRejectedValueOnce(new Error("workspace mkdir failed"))
 
     await expect(
@@ -607,6 +607,10 @@ describe("finalizeAcceptedChapter", () => {
     ).resolves.toBeUndefined()
 
     expect(fsMocks.files.has("E:/Novel/.novel/chapter-workspace.json")).toBe(false)
+    expect(ledgerMocks.loggerWarn).toHaveBeenCalledWith(
+      "chapter-workspace",
+      expect.stringContaining("workspace mkdir failed"),
+    )
   })
 
   it("appendChapterWorkspaceSnapshot 抛错时 non-fatal warn 隔离，不向上抛错", async () => {

@@ -15,6 +15,7 @@
  */
 
 import { createAtomicJsonStore } from "./projection-store"
+import { withProjectLock } from "./novel-locks"
 
 export const CHAPTER_WORKSPACE_MAX_SNAPSHOTS = 20
 export const SNAPSHOT_PREVIEW_CHARS = 120
@@ -57,21 +58,19 @@ export async function loadChapterWorkspace(
 }
 
 /**
- * 64 号实施接线（chapter-workspace 消费）：章节保存后追加快照并持久化。
- * 失败静默（观测层不阻断保存主链）；快照上限由 commitSnapshot 内部收缩。
+ * 64 号实施接线（chapter-workspace 消费）：章节保存后以项目级工作区锁串行读-改-写追加快照。
+ * 快照上限由 commitSnapshot 内部收缩；IO 错误向上抛出由调用方（如 formal-writeback）记 warn 隔离。
  */
 export async function appendChapterWorkspaceSnapshot(
   projectPath: string,
   chapter: number,
   content: string,
 ): Promise<void> {
-  try {
+  await withProjectLock(`chapter-workspace:${projectPath}`, async () => {
     const store = await loadChapterWorkspace(projectPath)
     const next = commitSnapshot(store, chapter, content)
     await saveChapterWorkspace(projectPath, next)
-  } catch {
-    // 观测层失败静默：保存主链不受影响
-  }
+  })
 }
 
 function countWords(text: string): number {

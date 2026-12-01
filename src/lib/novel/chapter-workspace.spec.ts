@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   CHAPTER_WORKSPACE_MAX_SNAPSHOTS,
+  appendChapterWorkspaceSnapshot,
   commitSnapshot,
   createEmptyChapterWorkspaceStore,
   listSnapshots,
@@ -10,6 +11,7 @@ import {
   workspaceDiffSummary,
   type ChapterWorkspaceStore,
 } from "./chapter-workspace"
+import { __resetLocksForTest } from "./novel-locks"
 
 const fsMocks = vi.hoisted(() => ({
   createDirectory: vi.fn(async () => {}),
@@ -32,6 +34,9 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 
 describe("chapter-workspace（吸收自 inkos 安全章节工作区·原子提交模式）", () => {
   beforeEach(() => {
+    __resetLocksForTest()
+    fsMocks.createDirectory.mockReset().mockResolvedValue(undefined)
+    fsMocks.writeFileAtomic.mockReset().mockResolvedValue(undefined)
     fsMocks.readFile.mockReset()
     fsMocks.readFile.mockImplementation(async () => {
       throw new Error("ENOENT")
@@ -109,5 +114,41 @@ describe("chapter-workspace（吸收自 inkos 安全章节工作区·原子提�
     fsMocks.readFile.mockImplementation(async () => captured as string)
     const loaded = await loadChapterWorkspace("/proj")
     expect(loaded.snapshots[0].content).toBe("持久化正文")
+  })
+
+  it("appendChapterWorkspaceSnapshot 加项目工作区锁串行 RMW，并发调用不丢快照（含路径归一）", async () => {
+    let persistedJson: string | null = null
+    let releaseFirstRead!: () => void
+    const firstReadGate = new Promise<void>((resolve) => {
+      releaseFirstRead = resolve
+    })
+    let readCallCount = 0
+
+    fsMocks.readFile.mockImplementation(async () => {
+      readCallCount += 1
+      if (readCallCount === 1) {
+        await firstReadGate
+      }
+      if (persistedJson === null) throw new Error("ENOENT")
+      return persistedJson
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (_p: string, content: string) => {
+      persistedJson = content
+    })
+
+    const p1 = appendChapterWorkspaceSnapshot("C:\\proj\\", 1, "第一章并发内容")
+    const p2 = appendChapterWorkspaceSnapshot("C:/proj", 2, "第二章并发内容")
+    await Promise.resolve()
+    releaseFirstRead()
+    await Promise.all([p1, p2])
+
+    const finalStore = JSON.parse(persistedJson ?? "{}") as ChapterWorkspaceStore
+    expect(finalStore.snapshots.map((s) => s.chapter)).toEqual([1, 2])
+    expect(finalStore.snapshots.map((s) => s.content)).toEqual(["第一章并发内容", "第二章并发内容"])
+  })
+
+  it("appendChapterWorkspaceSnapshot 写盘失败时向上抛错（不再静默吞错）", async () => {
+    fsMocks.createDirectory.mockRejectedValueOnce(new Error("workspace disk full"))
+    await expect(appendChapterWorkspaceSnapshot("/proj", 1, "正文")).rejects.toThrow("workspace disk full")
   })
 })
