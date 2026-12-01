@@ -581,7 +581,7 @@ function createMainControlRunCollector(options: {
       const text = (record?.finalText || finalText).trim()
       return {
         steps: finalizedSteps,
-        activities,
+        activities: [...activities],
         finalText: text,
         error: errorMessage,
         roundsUsed: record?.roundsUsed ?? 0,

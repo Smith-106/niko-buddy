@@ -321,18 +321,6 @@ export function MainControlView(props: MainControlViewProps = {}) {
   const deepActivities = useMainControlRuntimeStore((s) => s.deepActivities)
   const deepSavedDraftId = useMainControlRuntimeStore((s) => s.deepSavedDraftId)
   const deepAutoSaveError = useMainControlRuntimeStore((s) => s.deepAutoSaveError)
-  useEffect(() => {
-    if (
-      prevProjectPathRef.current !== projectPath &&
-      activeApprovalToolRef.current !== "project_switch" &&
-      activeApprovalToolRef.current !== "project_create"
-    ) {
-      abortRef.current?.abort()
-    }
-    prevProjectPathRef.current = projectPath
-    useMainControlRuntimeStore.getState().syncProject(projectPath)
-    setSnapshotIngestOpen(false)
-  }, [projectPath])
   const handleDraftAdopted = useCallback(
     (formalChapterPath: string) => {
       if (!mountedRef.current) return
@@ -384,6 +372,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
   const stepsRef = useRef<MainControlStep[]>([])
   const [result, setResult] = useState<MainControlResult | null>(null)
   const resultRef = useRef<MainControlResult | null>(null)
+  const resultProjectPathRef = useRef<string | null>(null)
   const runGoalRef = useRef("")
   const [running, setRunning] = useState(false)
   const [busyApprovalCallId, setBusyApprovalCallId] = useState<string | null>(null)
@@ -425,6 +414,34 @@ export function MainControlView(props: MainControlViewProps = {}) {
   // RV-002 ②：运行结束后才发生的观测（记忆回填）也要进同一个 activities 列表。
   const [extraActivities, setExtraActivities] = useState<AgentActivityEvent[]>([])
   const abortRef = useRef<AbortController | null>(null)
+  useEffect(() => {
+    const switchedProject = prevProjectPathRef.current !== projectPath
+    prevProjectPathRef.current = projectPath
+    useMainControlRuntimeStore.getState().syncProject(projectPath)
+    setSnapshotIngestOpen(false)
+    if (!switchedProject) return
+    const isProjectSwitchApproval =
+      activeApprovalToolRef.current === "project_switch" ||
+      activeApprovalToolRef.current === "project_create"
+    if (!isProjectSwitchApproval) {
+      abortRef.current?.abort()
+      abortRef.current = null
+      setRunning(false)
+      setBusyApprovalCallId(null)
+    }
+    stepsRef.current = []
+    resultRef.current = null
+    resultProjectPathRef.current = null
+    runGoalRef.current = ""
+    setSteps([])
+    setResult(null)
+    setTrace([])
+    setReplay({ status: "idle" })
+    setExtraActivities([])
+    setError(null)
+    setCancelledAt(null)
+    setPlanBlueprintNotice(null)
+  }, [projectPath])
 
   /**
    * 当前章节：优先「已打开的文件」（与采纳块同一数据源 selectedFile），
@@ -511,6 +528,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
   /** 落轨迹快照（单一出口）：activities 由调用方给，保证本次运行与采纳后回填同源。 */
   const persistSnapshot = useCallback(
     (input: {
+      targetProjectPath?: string
       goal: string
       ok: boolean
       stopReason?: string
@@ -519,9 +537,10 @@ export function MainControlView(props: MainControlViewProps = {}) {
       steps: readonly MainControlStep[]
       activities: readonly AgentActivityEvent[]
     }) => {
-      if (!projectPath) return
+      const targetPath = input.targetProjectPath ?? projectPath
+      if (!targetPath) return
       void saveTraceSnapshot(
-        projectPath,
+        targetPath,
         buildTraceSnapshot({
           goal: input.goal,
           ok: input.ok,
@@ -539,8 +558,9 @@ export function MainControlView(props: MainControlViewProps = {}) {
 
   // RV-002 ②：运行结束后才发生的观测（记忆回填）也要重落快照，否则回放里看不到。
   useEffect(() => {
-    if (!result || extraActivities.length === 0) return
+    if (!result || extraActivities.length === 0 || resultProjectPathRef.current !== projectPath) return
     persistSnapshot({
+      targetProjectPath: projectPath,
       goal,
       ok: result.ok,
       stopReason: result.error,
@@ -549,7 +569,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
       steps: result.steps,
       activities: liveActivities,
     })
-  }, [liveActivities, extraActivities, goal, persistSnapshot, result])
+  }, [liveActivities, extraActivities, goal, persistSnapshot, projectPath, result])
   // 回放：进面板时载入上一次运行的轨迹快照（缺失 / 损坏 / 可用 三态各自成态）。
   // TASK-014：读回端一次补齐 6 项——activities / finalText / goal / ok / stopReason / roundsUsed，
   // 不再只取 entries + savedAt（旧实现把其余字段全部丢弃，回放面板因此显示假空态）。
@@ -606,8 +626,10 @@ export function MainControlView(props: MainControlViewProps = {}) {
     setCancelledAt(null)
     // TASK-005/RVF-08：上一次运行的「带计划」标识不带进这一次（本次读盘结果重新决定）。
     setPlanBlueprintNotice(null)
+    const runStartProjectPath = projectPathRef.current
     runGoalRef.current = trimmed
     resultRef.current = null
+    resultProjectPathRef.current = runStartProjectPath
     stepsRef.current = []
     setResult(null)
     setSteps([])
@@ -620,7 +642,6 @@ export function MainControlView(props: MainControlViewProps = {}) {
     // 已确认过回填目标：标记与确认面板一并收掉（这一次运行的目标已由用户明示认可）。
     setGoalFromReplay(false)
     setConfirmReplayGoal(false)
-    const runStartProjectPath = projectPathRef.current
     const controller = new AbortController()
     abortRef.current = controller
     try {
@@ -668,7 +689,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
           planRecord = undefined
         }
       }
-      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath) {
+      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath || abortRef.current !== controller) {
         return
       }
       // RVF-01③：读到记录就带它的原文——但**不当强制约束**：
@@ -700,7 +721,9 @@ export function MainControlView(props: MainControlViewProps = {}) {
         stageJournal,
         signal: controller.signal,
         onStep: (step) => {
-          if (!mountedRef.current || projectPathRef.current !== runStartProjectPath) return
+          if (!mountedRef.current || projectPathRef.current !== runStartProjectPath || abortRef.current !== controller) {
+            return
+          }
           const nextSteps = upsertStep(stepsRef.current, step)
           stepsRef.current = nextSteps
           setSteps(nextSteps)
@@ -728,13 +751,14 @@ export function MainControlView(props: MainControlViewProps = {}) {
           ...(planBlueprint ? { planBlueprint } : {}),
         }),
       })
-      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath) {
+      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath || abortRef.current !== controller) {
         return
       }
       const hasPendingSteps = hasPendingControlSteps(out.steps)
       const normalizedOut = hasPendingSteps ? { ...out, ok: false } : out
       stepsRef.current = normalizedOut.steps
       resultRef.current = normalizedOut
+      resultProjectPathRef.current = runStartProjectPath
       setSteps(normalizedOut.steps)
       setResult(normalizedOut)
       setTrace(buildTraceEntries(normalizedOut.steps))
@@ -745,6 +769,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
       // RV-002：快照消费同一条 activities 通道（本次运行的 stage_output/consensus；
       // 运行后才发生的 ingest 由下方 effect 追加并重落）。
       persistSnapshot({
+        targetProjectPath: runStartProjectPath,
         goal: trimmed,
         ok: normalizedOut.ok,
         stopReason: normalizedOut.error,
@@ -762,7 +787,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
         }
       }
     } catch (err) {
-      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath) {
+      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath || abortRef.current !== controller) {
         return
       }
       // 用户亲手点的中止不算失败：已取消态单独展示不进红字错误。
@@ -776,20 +801,29 @@ export function MainControlView(props: MainControlViewProps = {}) {
       if (isCurrentController) {
         abortRef.current = null
       }
-      if (
-        mountedRef.current &&
-        (projectPathRef.current === runStartProjectPath || isCurrentController)
-      ) {
+      if (mountedRef.current && isCurrentController) {
         setRunning(false)
       }
     }
   }
 
   const handleApproveStep = async (callId: string) => {
-    if (!resultRef.current?.approveToolCall || busyApprovalCallId || running) return
+    const preApprovalResult = resultRef.current
+    if (
+      !preApprovalResult?.approveToolCall ||
+      busyApprovalCallId ||
+      running ||
+      resultProjectPathRef.current !== projectPathRef.current
+    ) {
+      return
+    }
     const approvalStartProjectPath = projectPathRef.current
+    const preApprovalSteps = [...stepsRef.current]
+    const preApprovalGoal = runGoalRef.current || goalRef.current.trim()
+    const preApprovalDeepActivities = [...deepActivities]
+    const preApprovalExtraActivities = [...extraActivities]
     const approvedToolName =
-      stepsRef.current.find((item) => item.callId === callId)?.name ?? null
+      preApprovalSteps.find((item) => item.callId === callId)?.name ?? null
     const isProjectSwitchTool =
       approvedToolName === "project_switch" || approvedToolName === "project_create"
     activeApprovalToolRef.current = approvedToolName
@@ -798,91 +832,92 @@ export function MainControlView(props: MainControlViewProps = {}) {
     const approveController = new AbortController()
     abortRef.current = approveController
     try {
-      const outcome = await resultRef.current.approveToolCall(callId, approveController.signal)
-      if (!mountedRef.current) return
+      const outcome = await preApprovalResult.approveToolCall(callId, approveController.signal)
+      if (!mountedRef.current || abortRef.current !== approveController) return
       if (!isProjectSwitchTool && projectPathRef.current !== approvalStartProjectPath) {
         return
       }
-      let updatedSteps = outcome.step ? upsertStep(stepsRef.current, outcome.step) : stepsRef.current
+      let updatedSteps = outcome.step ? upsertStep(preApprovalSteps, outcome.step) : preApprovalSteps
       for (const contStep of outcome.continuationSteps ?? []) {
         updatedSteps = upsertStep(updatedSteps, contStep)
       }
-      stepsRef.current = updatedSteps
-      setSteps(updatedSteps)
-      setTrace(buildTraceEntries(updatedSteps))
-      const currentResult = resultRef.current
+      const currentResult = preApprovalResult
       const hasFailedOrCancelled = updatedSteps.some(
         (step) => step.status === "error" || step.status === "cancelled",
       )
       const hasPendingSteps = hasPendingControlSteps(updatedSteps)
       const continuationFinalText = outcome.continuationFinalText?.trim()
-      const nextFinalText = continuationFinalText || currentResult?.finalText || ""
+      const nextFinalText = continuationFinalText || currentResult.finalText || ""
       const nextRoundsUsed =
-        (currentResult?.roundsUsed ?? 0) + (outcome.continuationRoundsUsed ?? 0)
+        (currentResult.roundsUsed ?? 0) + (outcome.continuationRoundsUsed ?? 0)
       const addedApprovalActivities = [
         ...(outcome.activities ?? []),
         ...(outcome.continuationActivities ?? []),
       ]
       const nextActivities =
         addedApprovalActivities.length > 0
-          ? [...(currentResult?.activities ?? []), ...addedApprovalActivities]
-          : currentResult?.activities
+          ? [...(currentResult.activities ?? []), ...addedApprovalActivities]
+          : currentResult.activities
       const nextError =
         !outcome.ok && outcome.error
           ? outcome.error
           : outcome.continuationError
             ? outcome.continuationError
-            : currentResult?.error
+            : currentResult.error
       const nextOk =
         !nextError &&
         !hasFailedOrCancelled &&
         !hasPendingSteps &&
         outcome.ok &&
         Boolean(
-          currentResult?.ok ||
+          currentResult.ok ||
             outcome.approved ||
             (outcome.drafts?.length ?? 0) > 0 ||
             nextFinalText.trim(),
         )
-      const nextResult = currentResult
-        ? {
-            ...currentResult,
-            finalText: nextFinalText,
-            roundsUsed: nextRoundsUsed,
-            steps: updatedSteps,
-            drafts: outcome.drafts ?? currentResult.drafts,
-            ok: nextOk,
-            error: nextError,
-            ...(nextActivities ? { activities: nextActivities } : {}),
-          }
-        : null
-      resultRef.current = nextResult
-      if (nextResult) {
-        setResult(nextResult)
+      const nextResult = {
+        ...currentResult,
+        finalText: nextFinalText,
+        roundsUsed: nextRoundsUsed,
+        steps: updatedSteps,
+        drafts: outcome.drafts ?? currentResult.drafts,
+        ok: nextOk,
+        error: nextError,
+        ...(nextActivities ? { activities: nextActivities } : {}),
       }
       const snapshotActivities =
-        deepActivities.length > 0 || extraActivities.length > 0
-          ? [...(nextActivities ?? []), ...deepActivities, ...extraActivities]
+        preApprovalDeepActivities.length > 0 || preApprovalExtraActivities.length > 0
+          ? [...(nextActivities ?? []), ...preApprovalDeepActivities, ...preApprovalExtraActivities]
           : (nextActivities ?? [])
       persistSnapshot({
-        goal: runGoalRef.current || goal.trim(),
-        ok: nextResult ? nextResult.ok : nextOk,
+        targetProjectPath: approvalStartProjectPath,
+        goal: preApprovalGoal,
+        ok: nextResult.ok,
         stopReason: nextError,
-        roundsUsed: nextResult?.roundsUsed ?? 0,
-        finalText: nextResult?.finalText ?? "",
+        roundsUsed: nextResult.roundsUsed,
+        finalText: nextResult.finalText,
         steps: updatedSteps,
         activities: snapshotActivities,
       })
       if (outcome.approved) {
         bumpDataVersion?.()
       }
-      if (nextError && !approveController.signal.aborted && (!outcome.ok || Boolean(outcome.continuationError))) {
-        setError(nextError)
+      if (projectPathRef.current === approvalStartProjectPath) {
+        stepsRef.current = updatedSteps
+        resultRef.current = nextResult
+        resultProjectPathRef.current = approvalStartProjectPath
+        setSteps(updatedSteps)
+        setTrace(buildTraceEntries(updatedSteps))
+        setResult(nextResult)
+        if (nextError && !approveController.signal.aborted && (!outcome.ok || Boolean(outcome.continuationError))) {
+          setError(nextError)
+        }
       }
     } catch (err) {
       if (
         mountedRef.current &&
-        (isProjectSwitchTool || projectPathRef.current === approvalStartProjectPath) &&
+        abortRef.current === approveController &&
+        projectPathRef.current === approvalStartProjectPath &&
         !approveController.signal.aborted
       ) {
         setError(toErrorMessage(err))
@@ -891,21 +926,23 @@ export function MainControlView(props: MainControlViewProps = {}) {
       const isCurrentController = abortRef.current === approveController
       if (isCurrentController) {
         abortRef.current = null
-      }
-      activeApprovalToolRef.current = null
-      if (
-        mountedRef.current &&
-        (isProjectSwitchTool ||
-          projectPathRef.current === approvalStartProjectPath ||
-          isCurrentController)
-      ) {
-        setBusyApprovalCallId(null)
+        activeApprovalToolRef.current = null
+        if (mountedRef.current) {
+          setBusyApprovalCallId(null)
+        }
       }
     }
   }
 
   const handleRejectStep = (callId: string) => {
-    if (busyApprovalCallId || running || !resultRef.current?.rejectToolCall) return
+    if (
+      busyApprovalCallId ||
+      running ||
+      !resultRef.current?.rejectToolCall ||
+      resultProjectPathRef.current !== projectPathRef.current
+    ) {
+      return
+    }
     const now = Date.now()
     const reason = t("mainControl.stepRejectedReason")
     resultRef.current.rejectToolCall(callId, reason)
@@ -925,14 +962,19 @@ export function MainControlView(props: MainControlViewProps = {}) {
     if (nextResult) {
       setResult(nextResult)
     }
+    const rejectActivities =
+      deepActivities.length > 0 || extraActivities.length > 0
+        ? [...(nextResult?.activities ?? []), ...deepActivities, ...extraActivities]
+        : (nextResult?.activities ?? [])
     persistSnapshot({
+      targetProjectPath: projectPathRef.current,
       goal: runGoalRef.current || goal.trim(),
       ok: false,
       stopReason: nextResult?.error ?? reason,
       roundsUsed: nextResult?.roundsUsed ?? 0,
       finalText: nextResult?.finalText ?? "",
       steps: nextSteps,
-      activities: extraActivities.length > 0 ? liveActivities : (nextResult?.activities ?? []),
+      activities: rejectActivities,
     })
   }
 
@@ -943,42 +985,50 @@ export function MainControlView(props: MainControlViewProps = {}) {
     if (deepRunning) {
       useMainControlRuntimeStore.getState().abortDeepRun(now)
     }
-    const cancelReason = t("mainControl.stepCancelledReason")
-    let changed = false
-    const nextSteps = stepsRef.current.map((step) => {
-      if (step.status !== "running" && step.status !== "approval_required") {
-        return step
-      }
-      changed = true
-      resultRef.current?.rejectToolCall?.(step.callId, cancelReason)
-      return {
-        ...step,
-        status: "cancelled" as const,
-        error: step.error ?? cancelReason,
-        finishedAt: now,
-      }
-    })
-    if (changed) {
-      stepsRef.current = nextSteps
-      setSteps(nextSteps)
-      setTrace(buildTraceEntries(nextSteps))
-      const currentResult = resultRef.current
-      const nextResult = currentResult
-        ? { ...currentResult, steps: nextSteps, ok: false, error: currentResult.error ?? cancelReason }
-        : null
-      resultRef.current = nextResult
-      if (nextResult) {
-        setResult(nextResult)
-      }
-      persistSnapshot({
-        goal: runGoalRef.current || goal.trim(),
-        ok: false,
-        stopReason: nextResult?.error ?? cancelReason,
-        roundsUsed: nextResult?.roundsUsed ?? 0,
-        finalText: nextResult?.finalText ?? "",
-        steps: nextSteps,
-        activities: extraActivities.length > 0 ? liveActivities : (nextResult?.activities ?? []),
+    const ownsCurrentProject = resultProjectPathRef.current === projectPathRef.current
+    if (ownsCurrentProject) {
+      const cancelReason = t("mainControl.stepCancelledReason")
+      let changed = false
+      const nextSteps = stepsRef.current.map((step) => {
+        if (step.status !== "running" && step.status !== "approval_required") {
+          return step
+        }
+        changed = true
+        resultRef.current?.rejectToolCall?.(step.callId, cancelReason)
+        return {
+          ...step,
+          status: "cancelled" as const,
+          error: step.error ?? cancelReason,
+          finishedAt: now,
+        }
       })
+      if (changed) {
+        stepsRef.current = nextSteps
+        setSteps(nextSteps)
+        setTrace(buildTraceEntries(nextSteps))
+        const currentResult = resultRef.current
+        const nextResult = currentResult
+          ? { ...currentResult, steps: nextSteps, ok: false, error: currentResult.error ?? cancelReason }
+          : null
+        resultRef.current = nextResult
+        if (nextResult) {
+          setResult(nextResult)
+        }
+        const stopActivities =
+          deepActivities.length > 0 || extraActivities.length > 0
+            ? [...(nextResult?.activities ?? []), ...deepActivities, ...extraActivities]
+            : (nextResult?.activities ?? [])
+        persistSnapshot({
+          targetProjectPath: projectPathRef.current,
+          goal: runGoalRef.current || goal.trim(),
+          ok: false,
+          stopReason: nextResult?.error ?? cancelReason,
+          roundsUsed: nextResult?.roundsUsed ?? 0,
+          finalText: nextResult?.finalText ?? "",
+          steps: nextSteps,
+          activities: stopActivities,
+        })
+      }
     }
     setRunning(false)
     setCancelledAt(now)

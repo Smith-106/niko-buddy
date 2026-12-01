@@ -2300,4 +2300,93 @@ describe("TASK-W3-06：MainControl 使用 DEFAULT_NOVEL_CONFIG 自动注入默�
   })
 })
 
+describe("REV-001：finalize 返回独立浅拷贝避免 approveToolCall 后活动事件就地污染与重复", () => {
+  it("runMainControlAgent 返回的 activities 在 approveToolCall 发射新活动后保持不可变且不重复", async () => {
+    const registry = new ToolRegistry()
+    const runner = {
+      async run(
+        _config: AgentConfig,
+        reg: ToolRegistry,
+        _messages: AgentMessage[],
+        callbacks: AgentRunCallbacks,
+      ): Promise<AgentRunRecord> {
+        reg.register({
+          name: "write_chapter",
+          description: "写草稿",
+          category: "write",
+          permission: "confirm",
+          parameters: {},
+          generatePreview: async () => "预览第9章",
+          execute: async (_params, _signal, context) => {
+            context?.onActivityEvent?.({
+              id: "act_approve",
+              stageId: "s_approve",
+              kind: "stage_output",
+              title: "审批阶段产出",
+              content: "批准写入",
+              timestamp: 200,
+            })
+            return "已生成章节草稿「第9章」。\n草稿ID: draft_rev1_9\n字数：100字"
+          },
+        })
+        callbacks.onActivityEvent?.({
+          id: "act_init",
+          stageId: "s_init",
+          kind: "stage_started",
+          title: "初始阶段",
+          content: "首轮开始",
+          timestamp: 100,
+        })
+        callbacks.onToolCall({ id: "call_rev1", name: "write_chapter", arguments: { name: "第9章" } })
+        callbacks.onToolEvent?.({
+          type: "approval_required",
+          callId: "call_rev1",
+          name: "write_chapter",
+          params: { name: "第9章" },
+          preview: "预览第9章",
+          result: "尚未执行",
+          timestamp: 120,
+        })
+        return {
+          roundsUsed: 1,
+          finalText: "待确认第9章",
+          toolCalls: [
+            {
+              id: "call_rev1",
+              name: "write_chapter",
+              params: { name: "第9章" },
+              result: "尚未执行",
+              preview: "预览第9章",
+              status: "approval_required",
+              startedAt: 105,
+              finishedAt: 120,
+            },
+          ],
+        }
+      },
+    }
+
+    const res = await runMainControlAgent({
+      projectPath: "/proj",
+      wikiPath: "/proj/wiki",
+      goal: "写第9章",
+      llmConfig: LLM,
+      novelConfig: DEFAULT_NOVEL_CONFIG,
+      deps: { runner, registry },
+    })
+
+    expect(res.activities?.map((a) => a.id)).toEqual(["act_init"])
+
+    const outcome = await res.approveToolCall!("call_rev1")
+    expect(outcome.ok).toBe(true)
+    expect(outcome.approved).toBe(true)
+    expect(outcome.activities?.map((a) => a.id)).toEqual(["act_approve"])
+    // 关键断言：approve 后的 onActivityEvent 不得就地 mutate res.activities，合并去重无重叠
+    expect(res.activities).toHaveLength(1)
+    expect(res.activities?.map((a) => a.id)).toEqual(["act_init"])
+    const mergedIds = [...(res.activities ?? []), ...(outcome.activities ?? [])].map((a) => a.id)
+    expect(mergedIds).toEqual(["act_init", "act_approve"])
+  })
+})
+
 

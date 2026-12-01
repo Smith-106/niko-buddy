@@ -2997,6 +2997,331 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
   })
 })
 
+describe("REV-MC-01 / REV-MC-02 / REV-002 / REV-003：切项目本地状态隔离与并发竞争保护", () => {
+  it("REV-MC-01：已结束运行与待审批卡片在无卸载切项目时立即清空，且允许加载新项目快照并禁止跨项目写快照", async () => {
+    const pendingStepA = {
+      callId: "call_proj1",
+      name: "write_chapter",
+      params: { name: "第1章" },
+      status: "approval_required" as const,
+      preview: "项目A待确认草稿",
+      result: "尚未执行",
+      at: 100,
+      finishedAt: 120,
+    }
+    runMainControlAgent.mockResolvedValueOnce({
+      ok: true,
+      finalText: "项目A结论",
+      roundsUsed: 1,
+      steps: [pendingStepA],
+      drafts: [],
+      approveToolCall: vi.fn(),
+      rejectToolCall: vi.fn(() => true),
+    })
+
+    const { rerender } = render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "项目A任务" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(screen.getByTestId("main-control-step-status-call_proj1")).toBeTruthy())
+    expect(screen.getByTestId("main-control-final").textContent).toContain("项目A结论")
+    saveTraceSnapshot.mockClear()
+
+    // 1) 切到无快照的项目 B：项目 A 的待审批卡片 / 结论 / 轨迹必须立即归零
+    wikiState.project = { id: "p2", path: "/proj-other" }
+    rerender(<MainControlView />)
+
+    await waitFor(() => expect(loadTraceSnapshot).toHaveBeenCalledWith("/proj-other"))
+    expect(screen.queryByTestId("main-control-step-status-call_proj1")).toBeNull()
+    expect(screen.queryByTestId("main-control-final")).toBeNull()
+    expect(screen.queryByTestId("main-control-trace-status-call_proj1")).toBeNull()
+    expect(screen.getByTestId("main-control-trace-empty")).toBeTruthy()
+    expect(saveTraceSnapshot.mock.calls.filter(([p]) => p === "/proj-other")).toHaveLength(0)
+
+    // 2) 切到已有快照的项目 C：允许正常回放 C 的快照，不得继续显示项目 A 的残留
+    loadTraceSnapshot.mockImplementation(async (projectPath: string) => {
+      if (projectPath === "/proj-third") {
+        return {
+          status: "ready",
+          snapshot: {
+            fileVersion: 2 as const,
+            goal: "项目C目标",
+            savedAt: 1_700_000_000_200,
+            ok: true,
+            roundsUsed: 2,
+            finalText: "项目C历史结论",
+            entries: [
+              {
+                callId: "call_c",
+                name: "read_chapter",
+                input: '{"name":"第1章"}',
+                result: "正文",
+                status: "done" as const,
+                startedAt: 1,
+                finishedAt: 201,
+                durationMs: 200,
+                title: "读取章节",
+                summary: "项目C快照条目",
+                details: [],
+              },
+            ],
+            activities: [
+              { kind: "stage_output" as const, title: "项目C活动", summary: "C产出", at: 11 },
+            ],
+          },
+        }
+      }
+      return null
+    })
+    wikiState.project = { id: "p3", path: "/proj-third" }
+    rerender(<MainControlView />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-final").textContent).toContain("项目C历史结论"),
+    )
+    expect(screen.getByTestId("main-control-trace-entry-read_chapter")).toBeTruthy()
+    expect(screen.queryByTestId("main-control-step-status-call_proj1")).toBeNull()
+    expect(saveTraceSnapshot.mock.calls.filter(([p]) => p === "/proj-third")).toHaveLength(0)
+  })
+
+  it("REV-MC-01 + REV-003：运行中无卸载切项目立即 abort 原控制器、忽略延迟结果并阻止跨项目写快照", async () => {
+    let capturedSignal: AbortSignal | undefined
+    let resolveRun!: (value: unknown) => void
+    runMainControlAgent.mockImplementationOnce(
+      ({ signal }: { signal?: AbortSignal }) =>
+        new Promise((resolve) => {
+          capturedSignal = signal
+          resolveRun = resolve
+        }),
+    )
+
+    const { rerender } = render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "运行中切项目" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(runMainControlAgent).toHaveBeenCalledTimes(1))
+    expect(capturedSignal?.aborted).toBe(false)
+    expect(screen.getByTestId("main-control-stop")).toBeTruthy()
+    saveTraceSnapshot.mockClear()
+
+    // 切项目到 B：必须立刻 abort 原 running controller 并收敛 running 状态
+    wikiState.project = { id: "p2", path: "/proj-other" }
+    rerender(<MainControlView />)
+
+    await waitFor(() => expect(loadTraceSnapshot).toHaveBeenCalledWith("/proj-other"))
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(screen.queryByTestId("main-control-stop")).toBeNull()
+
+    // 旧项目 A 的运行在切换后延迟返回：结果与步骤不得污染项目 B UI，也不得写任何快照
+    await act(async () => {
+      resolveRun({
+        ok: true,
+        finalText: "项目A延迟完成",
+        roundsUsed: 1,
+        steps: [
+          {
+            callId: "call_stale_a",
+            name: "read_chapter",
+            params: {},
+            status: "done",
+            at: 100,
+            finishedAt: 150,
+          },
+        ],
+        drafts: [],
+      })
+      await Promise.resolve()
+    })
+
+    expect(screen.queryByTestId("main-control-final")).toBeNull()
+    expect(screen.queryByTestId("main-control-trace-status-call_stale_a")).toBeNull()
+    expect(saveTraceSnapshot).not.toHaveBeenCalled()
+  })
+
+  it("REV-MC-02 + REV-003：批准 project_switch 期间发生 projectPath 切换时不中止自身、只写源项目快照并保留新项目轨迹", async () => {
+    const switchStep = {
+      callId: "call_ps",
+      name: "project_switch",
+      params: { projectPath: "/proj-other" },
+      status: "approval_required" as const,
+      preview: "切换到项目 /proj-other",
+      result: "尚未执行",
+      at: 100,
+      finishedAt: 110,
+    }
+    let approveSignal: AbortSignal | undefined
+    let resolveApprove!: (value: unknown) => void
+    const approveToolCall = vi.fn(
+      (_callId: string, signal?: AbortSignal) =>
+        new Promise((resolve) => {
+          approveSignal = signal
+          resolveApprove = resolve
+        }),
+    )
+
+    runMainControlAgent.mockResolvedValueOnce({
+      ok: true,
+      finalText: "请确认切换项目",
+      roundsUsed: 1,
+      steps: [switchStep],
+      drafts: [],
+      approveToolCall,
+      rejectToolCall: vi.fn(() => true),
+    })
+
+    const { rerender } = render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "切换项目" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(screen.getByTestId("main-control-step-approve-call_ps")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_ps"))
+
+    await waitFor(() => expect(approveToolCall).toHaveBeenCalledWith("call_ps", expect.any(AbortSignal)))
+    expect(approveSignal?.aborted).toBe(false)
+
+    // 准备项目 B 的回放快照，然后模拟 project_switch 在途切到 /proj-other
+    loadTraceSnapshot.mockImplementation(async (projectPath: string) => {
+      if (projectPath === "/proj-other") {
+        return {
+          status: "ready",
+          snapshot: {
+            fileVersion: 2 as const,
+            goal: "项目B目标",
+            savedAt: 1_700_000_000_300,
+            ok: true,
+            roundsUsed: 3,
+            finalText: "项目B快照结论",
+            entries: [
+              {
+                callId: "call_b_read",
+                name: "read_chapter",
+                input: '{"name":"第2章"}',
+                result: "正文",
+                status: "done" as const,
+                startedAt: 1,
+                finishedAt: 101,
+                durationMs: 100,
+                title: "读取章节",
+                summary: "项目B条目",
+                details: [],
+              },
+            ],
+            activities: [],
+          },
+        }
+      }
+      return null
+    })
+    saveTraceSnapshot.mockClear()
+
+    wikiState.project = { id: "p2", path: "/proj-other" }
+    rerender(<MainControlView />)
+
+    // activeApprovalToolRef === "project_switch"，切换后 approveSignal 不被 abort
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-final").textContent).toContain("项目B快照结论"),
+    )
+    expect(approveSignal?.aborted).toBe(false)
+
+    // 完成批准：仅能归档回源项目 /proj，绝不能覆盖 /proj-other 的轨迹或结果
+    await act(async () => {
+      resolveApprove({
+        ok: true,
+        approved: true,
+        step: {
+          ...switchStep,
+          status: "done",
+          result: "已切换到 /proj-other",
+          finishedAt: 220,
+        },
+        drafts: [],
+      })
+      await Promise.resolve()
+    })
+
+    expect(saveTraceSnapshot).toHaveBeenCalledWith(
+      "/proj",
+      expect.objectContaining({
+        entries: expect.arrayContaining([
+          expect.objectContaining({ callId: "call_ps", status: "done" }),
+        ]),
+      }),
+    )
+    expect(saveTraceSnapshot.mock.calls.filter(([p]) => p === "/proj-other")).toHaveLength(0)
+    expect(screen.getByTestId("main-control-final").textContent).toContain("项目B快照结论")
+    expect(screen.getByTestId("main-control-trace-entry-read_chapter")).toBeTruthy()
+    expect(screen.queryByTestId("main-control-step-status-call_ps")).toBeNull()
+  })
+
+  it("REV-002：同项目点击 stop 后立刻发起第二次 start，首次过期结果不得覆盖第二次运行状态", async () => {
+    let resolveFirst!: (value: unknown) => void
+    runMainControlAgent
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve
+          }),
+      )
+      .mockResolvedValueOnce({
+        ok: true,
+        finalText: "第二次运行结论",
+        roundsUsed: 1,
+        steps: [
+          {
+            callId: "call_second",
+            name: "read_chapter",
+            params: {},
+            status: "done",
+            at: 200,
+            finishedAt: 250,
+          },
+        ],
+        drafts: [],
+      })
+
+    render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "目标1" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(runMainControlAgent).toHaveBeenCalledTimes(1))
+    fireEvent.click(screen.getByTestId("main-control-stop"))
+
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "目标2" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-final").textContent).toContain("第二次运行结论"),
+    )
+    expect(screen.getByTestId("main-control-trace-status-call_second")).toBeTruthy()
+
+    // 首次 controller 过期返回：被 abortRef !== controller 拦截，不得篡改当前界面
+    await act(async () => {
+      resolveFirst({
+        ok: true,
+        finalText: "第一次过期结论",
+        roundsUsed: 9,
+        steps: [
+          {
+            callId: "call_first_stale",
+            name: "write_chapter",
+            params: {},
+            status: "done",
+            at: 100,
+            finishedAt: 150,
+          },
+        ],
+        drafts: [],
+      })
+      await Promise.resolve()
+    })
+
+    expect(screen.getByTestId("main-control-final").textContent).toContain("第二次运行结论")
+    expect(screen.getByTestId("main-control-final").textContent).not.toContain("第一次过期结论")
+    expect(screen.queryByTestId("main-control-trace-status-call_first_stale")).toBeNull()
+    expect(screen.getByTestId("main-control-trace-status-call_second")).toBeTruthy()
+  })
+})
+
 
 
 
