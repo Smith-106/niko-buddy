@@ -2522,7 +2522,7 @@ async function main() {
             if (!wrapper) return false;
             const r = wrapper.getBoundingClientRect();
             const text = (wrapper.innerText || "").trim();
-            if (/^(加载中(?:\.{3}|…)?|Loading(?:\.{3}|…)?)$/.test(text)) return false;
+            if (text === "加载中" || text === "加载中..." || text === "加载中…" || text === "Loading" || text === "Loading..." || text === "Loading…") return false;
             return wrapper.childElementCount > 0 && r.width > 0 && r.height > 0;
           `),
         `view "${viewId}" rendered non-zero contentWrapper`,
