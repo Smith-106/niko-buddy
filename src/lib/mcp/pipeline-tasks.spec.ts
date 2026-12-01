@@ -8,8 +8,9 @@
  * 生成本身不在这里跑——它需要真实模型配置与几分钟时间，属于端到端验收范畴。
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 
+import type { decideDraftAdoptionGate as DecideDraftAdoptionGateFn } from "@/lib/novel/deep-chapter-decision-gates"
 import { resolveEffectiveWorkflowNovelConfig as realResolveEffectiveWorkflowNovelConfig, type WorkflowConfig } from "@/lib/novel/workflow-config-store"
 
 const runDeepChapterGeneration = vi.hoisted(() => vi.fn())
@@ -18,15 +19,25 @@ const loadWorkflowConfig = vi.hoisted(() => vi.fn<() => Promise<WorkflowConfig |
 // 不整模块替换就会让真实实现里的 `writeDraft` 变 undefined：成功用例会由 done 翻成 failed。
 const writeChapterDraft = vi.hoisted(() => vi.fn())
 
+let realDecideDraftAdoptionGate: typeof DecideDraftAdoptionGateFn
+
 vi.mock("@/lib/novel", () => ({
   runDeepChapterGeneration,
   loadWorkflowConfig,
   resolveEffectiveWorkflowNovelConfig: realResolveEffectiveWorkflowNovelConfig,
+  decideDraftAdoptionGate: (...args: Parameters<typeof DecideDraftAdoptionGateFn>) =>
+    realDecideDraftAdoptionGate(...args),
 }))
 
 vi.mock("./draft-actions", () => ({ writeChapterDraft }))
 
 import { getPipelineTask, resetPipelineTasks, startDirectorAdvanceTask, startOutlineGenerationTask, startPipelineBatch, startPipelineTask } from "./pipeline-tasks"
+
+beforeAll(async () => {
+  ;({ decideDraftAdoptionGate: realDecideDraftAdoptionGate } = await import(
+    "@/lib/novel/deep-chapter-decision-gates"
+  ))
+})
 
 /** 草稿序号：每次落盘递增，用来让相邻用例拿到不同的 draftId/path。 */
 let draftSeq = 0

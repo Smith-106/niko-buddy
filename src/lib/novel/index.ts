@@ -395,7 +395,7 @@ export type { TestableNovelModelTask } from "./novel-model-test"
 export { acceptFindingRewriteDraft, blockDeepChapterSession, buildLifecycleStatus, buildNextStatus, completeDeepChapterSession, computeChaseDebtState, createNovelSessionId, getExternalDraftRevisionCount, getManagedDraftAdoptionGate, isActiveChatDeepChapterSession, loadNovelSessionStatus, markExternalDraftAcceptedInStatus, markSessionInterrupted, novelSessionStatusPath, pauseDeepChapterSession, persistDeepChapterCheckpoint, recordArcSettlement, rejectDeepChapterDraft, rejectFindingRewriteDraft, requireManagedDeepChapterDraft, resolveInterruptedSessionResumeCheckpoint, resolveStatusResumeCheckpoint, saveNovelSessionStatus, setCanonMigrationMode, startDeepChapterSession, subscribeStatusJson, syncExternalDraftToSessionStatus, updateChaseDebtStatus, writeFindingRewriteDraft, appendStageMetric } from "./novel-session-status"
 export type { ArcSettlementRecord, ChaseDebt, ChaseDebtEvent, ChaseDebtStatus, ChaseDebtType, ExternalDraftStatusEntry, MarkExternalDraftAcceptedInput, NovelSessionStatus, RecordArcSettlementInput, StageMetricEntry, SyncExternalDraftStatusInput, RouteShellMode, AntiAiMode, CanonMigrationMode } from "./novel-session-status"
 export { OUTLINE_FIND_CHAPTER_INTENTS, buildOutlineFindProtocol, shouldIncludeOutlineFindProtocol, stripOutlineFindProtocol } from "./outline-find-protocol"
-export { OUTLINE_SECTION_GENERATION_CONFIGS, addOutlineTaskToSourceList, buildOutlineGenerationPrompt, createOutlineIngestTask, hasOutlineForRefinement, openGeneratedOutline, runBulkOutlineIngest, runOutlineGenerationTask, runOutlineIngestTask, runOutlineRefinementTask, startOutlineIngestTask } from "./outline-generation"
+export { OUTLINE_SECTION_GENERATION_CONFIGS, addOutlineTaskToSourceList, buildOutlineGenerationPrompt, createOutlineIngestTask, generateOutlineFile, generateOutlineFileMultiAgent, hasOutlineForRefinement, openGeneratedOutline, runBulkOutlineIngest, runOutlineGenerationTask, runOutlineIngestTask, runOutlineRefinementTask, startOutlineIngestTask } from "./outline-generation"
 export type { OutlineRefinementWriteMode, OutlineSectionGenerationKey } from "./outline-generation"
 export { OUTLINE_IMPORT_EXTENSIONS, collectOutlineImportCandidatesFromFolder, importOutlineCandidates, importOutlineFiles } from "./outline-import"
 export type { OutlineImportCandidate } from "./outline-import"
@@ -1563,8 +1563,8 @@ export type { ConsensusTrace, ConsensusTraceListener } from "./consensus-writing
 
 // ── B2 修复：app 侧改走 barrel（已保存计划真源 + 轨迹快照判别式类型）──
 // RVF-01：计划记录必须带上来源（model / user），消费端才能按来源给口径；
-// 只导出记录读取口，不导出任何写入口给 UI（写入仍归 run_chapter_workflow 的受控例外）。
-export { loadConfirmedPlanRecord } from "./confirmed-plan-store"
+// UI 仅消费读口 loadConfirmedPlanRecord；写口 saveConfirmedPlan 供受控写入方 run_chapter_workflow 经 barrel 消费（STD-W4-16）。
+export { loadConfirmedPlanRecord, saveConfirmedPlan } from "./confirmed-plan-store"
 export type { ConfirmedPlanRecord, ConfirmedPlanSource } from "./confirmed-plan-store"
 // RV-06 的判别式读回类型：主控面板只用类型，但经 barrel 导出后不必再深导入。
 export type { TraceSnapshotIssue, TraceSnapshotLoad } from "./main-control-trace"
@@ -1768,3 +1768,9 @@ export {
   normalizeSessionContextSummary,
 } from "./session-summary"
 export type { SessionContextSummary } from "./session-summary-types"
+
+// ── STD-W4-16：MCP 远程载荷审计显式命名导出（供 remote-transport 经 barrel 消费）──
+export { auditRetrievedChunk } from "./prompt-injection-auditor"
+export type { InjectionAuditVerdict } from "./prompt-injection-auditor"
+export { auditRagSource, isRagTrustAllowed } from "./rag-trust-audit"
+export type { RagTrustInput, RagTrustVerdict } from "./rag-trust-audit"

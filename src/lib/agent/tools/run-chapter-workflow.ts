@@ -4,6 +4,7 @@ import {
   decideDraftAdoptionGate,
   loadWorkflowConfig,
   resolveEffectiveWorkflowNovelConfig,
+  saveConfirmedPlan,
   writeDraft as defaultWriteDraft,
   type ConsensusTrace,
   type DeepChapterGenerationCallbacks,
@@ -13,7 +14,6 @@ import {
   type DraftGateStatus,
   type StageJournalRuntime,
 } from "@/lib/novel"
-import { saveConfirmedPlan } from "@/lib/novel/confirmed-plan-store"
 import { toErrorMessage } from "@/lib/utils"
 import i18n from "@/i18n"
 import type { AgentActivityEvent, AgentToolEvent, Tool, ToolExecutionContext } from "../types"

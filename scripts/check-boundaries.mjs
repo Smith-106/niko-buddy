@@ -17,6 +17,67 @@ import path from 'node:path'
 import fs from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { ESLint } from 'eslint'
+import ts from 'typescript'
+
+const WIKI_STORE_SPECIFIER_RE =
+  /^(?:@\/stores\/|\.{1,2}\/(?:stores\/)?)wiki-store(?:\.[cm]?[jt]sx?|\/index(?:\.[cm]?[jt]sx?)?)?$/
+
+/**
+ * 解析 TS 源码，返回所有指向 `wiki-store` 的运行时依赖（含静态值 import / 副作用 import /
+ * 值 re-export / 动态 `import()` / `require()`）；纯类型 `import type` 与全 `type` 具名导入放行。
+ */
+export function findWikiStoreRuntimeImports(text, fileName = 'store-config-slices.ts') {
+  const sourceFile = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true)
+  const violations = []
+  const record = (node) => {
+    const { line } = sourceFile.getLineAndCharacterOfPosition(node.getStart(sourceFile))
+    violations.push(`L${line + 1}: ${node.getText(sourceFile).replace(/\s+/g, ' ').trim()}`)
+  }
+
+  const visit = (node) => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteral(node.moduleSpecifier)) {
+      if (WIKI_STORE_SPECIFIER_RE.test(node.moduleSpecifier.text)) {
+        const clause = node.importClause
+        const isTypeOnly =
+          Boolean(clause?.isTypeOnly) ||
+          Boolean(
+            clause &&
+              !clause.name &&
+              clause.namedBindings &&
+              ts.isNamedImports(clause.namedBindings) &&
+              clause.namedBindings.elements.length > 0 &&
+              clause.namedBindings.elements.every((el) => el.isTypeOnly),
+          )
+        if (!isTypeOnly) record(node)
+      }
+    } else if (ts.isExportDeclaration(node) && node.moduleSpecifier && ts.isStringLiteral(node.moduleSpecifier)) {
+      if (WIKI_STORE_SPECIFIER_RE.test(node.moduleSpecifier.text)) {
+        const isTypeOnly =
+          node.isTypeOnly ||
+          Boolean(
+            node.exportClause &&
+              ts.isNamedExports(node.exportClause) &&
+              node.exportClause.elements.length > 0 &&
+              node.exportClause.elements.every((el) => el.isTypeOnly),
+          )
+        if (!isTypeOnly) record(node)
+      }
+    } else if (
+      ts.isCallExpression(node) &&
+      (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
+        (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
+    ) {
+      const arg = node.arguments[0]
+      if (arg && ts.isStringLiteralLike(arg) && WIKI_STORE_SPECIFIER_RE.test(arg.text)) {
+        record(node)
+      }
+    }
+    ts.forEachChild(node, visit)
+  }
+
+  visit(sourceFile)
+  return violations
+}
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const RULE = 'boundaries/dependencies'
@@ -46,49 +107,57 @@ const CASES = [
   },
   {
     // C6 步骤①：契约层零运行时依赖 —— store-config-slices 不得出现 wiki-store 运行时
-    // import（防类型→运行时耦合倒灌）。静态文本熔断（与 boundaries/dependencies 正交：
-    // 同 element 内互访默认放行，lint 规则拦不住，故此处用 grep 断言）。
-    // 允许 `import type`（类型单向回指）；值 import 即 FAIL。
+    // import（防类型→运行时耦合倒灌）。AST 熔断（与 boundaries/dependencies 正交：
+    // 同 element 内互访默认放行，lint 规则拦不住）。
+    // 允许 `import type`（含多行与行内 `type` 具名导入）；值 import / 动态 import() 即 FAIL。
     name: 'C6 契约层不得依赖 wiki-store 运行时',
     expectation: 'absent',
     check: () => {
       const file = path.join(root, 'src', 'stores', 'store-config-slices.ts')
       const text = fs.readFileSync(file, 'utf-8')
-      const lines = text.split('\n')
-      const bad = lines.filter(
-        (l) =>
-          /from\s*['"]@\/stores\/wiki-store['"]/.test(l) &&
-          !/^\s*import\s+type\b/.test(l),
-      )
-      return bad.length === 0 ? null : `发现 wiki-store 运行时 import ${bad.length} 行：${bad[0].trim()}`
+      const bad = findWikiStoreRuntimeImports(text, file)
+      return bad.length === 0 ? null : `发现 wiki-store 运行时 import ${bad.length} 处：${bad[0]}`
     },
   },
 ]
 
-const eslint = new ESLint({ cwd: root })
-const failures = []
+export async function runBoundariesCheck() {
+  const eslint = new ESLint({ cwd: root })
+  const failures = []
 
-for (const testCase of CASES) {
-  if (testCase.check) {
-    const err = testCase.check()
-    const passed = err === null
-    console.log(`${passed ? 'PASS' : 'FAIL'}  ${testCase.name} — ${passed ? '无运行时 import' : err}`)
+  for (const testCase of CASES) {
+    if (testCase.check) {
+      const err = testCase.check()
+      const passed = err === null
+      console.log(`${passed ? 'PASS' : 'FAIL'}  ${testCase.name} — ${passed ? '无运行时 import' : err}`)
+      if (!passed) failures.push(testCase.name)
+      continue
+    }
+    const results = await eslint.lintText(testCase.code, { filePath: PROBE_FILE })
+    const messages = results.flatMap((r) => r.messages).filter((m) => m.ruleId === RULE)
+    const passed = testCase.expectation === 'allow' ? messages.length === 0 : messages.length > 0
+    const detail =
+      messages.length > 0
+        ? `${messages.length} 条：${messages[0].message}`
+        : '0 条（未命中）'
+    console.log(`${passed ? 'PASS' : 'FAIL'}  ${testCase.name} — ${detail}`)
     if (!passed) failures.push(testCase.name)
-    continue
   }
-  const results = await eslint.lintText(testCase.code, { filePath: PROBE_FILE })
-  const messages = results.flatMap((r) => r.messages).filter((m) => m.ruleId === RULE)
-  const passed = testCase.expectation === 'allow' ? messages.length === 0 : messages.length > 0
-  const detail =
-    messages.length > 0
-      ? `${messages.length} 条：${messages[0].message}`
-      : '0 条（未命中）'
-  console.log(`${passed ? 'PASS' : 'FAIL'}  ${testCase.name} — ${detail}`)
-  if (!passed) failures.push(testCase.name)
+
+  if (failures.length > 0) {
+    console.error(`\n[boundaries] ${failures.length} 个 fixture 未达预期：${failures.join(' / ')}`)
+    return 1
+  }
+  console.log(`\n[boundaries] ${CASES.length}/${CASES.length} fixture 通过`)
+  return 0
 }
 
-if (failures.length > 0) {
-  console.error(`\n[boundaries] ${failures.length} 个 fixture 未达预期：${failures.join(' / ')}`)
-  process.exit(1)
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  (path.resolve(process.argv[1]) === fileURLToPath(import.meta.url) ||
+    (process.platform === 'win32' &&
+      path.resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()))
+
+if (isDirectRun) {
+  process.exit(await runBoundariesCheck())
 }
-console.log(`\n[boundaries] ${CASES.length}/${CASES.length} fixture 通过`)

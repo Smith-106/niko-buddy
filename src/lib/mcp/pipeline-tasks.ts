@@ -21,11 +21,19 @@
  * （Draft-first）。快照本身仍不含正文——正文只能经草稿读取/章节读取工具取。
  */
 
-import { advanceDirectorToStall, buildStageJournalRuntime, loadDirectorPersisted, loadWorkflowConfig, resolveEffectiveWorkflowNovelConfig, runDeepChapterGeneration, saveDirectorPersisted } from "@/lib/novel"
-import type { DeepChapterDecisionGates } from "@/lib/novel"
-import { decideDraftAdoptionGate } from "@/lib/novel/deep-chapter-decision-gates"
-import type { DraftGateStatus } from "@/lib/novel/lifecycle-types"
-import { generateOutlineFile, generateOutlineFileMultiAgent } from "@/lib/novel/outline-generation"
+import {
+  advanceDirectorToStall,
+  buildStageJournalRuntime,
+  decideDraftAdoptionGate,
+  generateOutlineFile,
+  generateOutlineFileMultiAgent,
+  loadDirectorPersisted,
+  loadWorkflowConfig,
+  resolveEffectiveWorkflowNovelConfig,
+  runDeepChapterGeneration,
+  saveDirectorPersisted,
+} from "@/lib/novel"
+import type { DeepChapterDecisionGates, DraftGateStatus } from "@/lib/novel"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { writeChapterDraft } from "./draft-actions"
 import { useWikiStore } from "@/stores/wiki-store"
