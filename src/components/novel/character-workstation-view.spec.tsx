@@ -255,3 +255,85 @@ describe("roving tabindex 的 activeId 失配兜底", () => {
     expect(onSelect).toHaveBeenLastCalledWith("c1")
   })
 })
+
+describe("受控 drafts 与 Draft-first 写入正式角色设定", () => {
+  it("传入受控 drafts 时直接回显外部草稿并在切位后按新工位读取", () => {
+    const onDraft = vi.fn()
+    const onSelect = vi.fn()
+    const { rerender } = render(
+      <CharacterWorkstationView
+        characters={characters}
+        activeCharacterId="char-linjing"
+        onActiveCharacterChange={onSelect}
+        drafts={{ "char-linjing": "外部林烬草稿", "char-su": "外部苏晚草稿" }}
+        onBasicDraftChange={onDraft}
+      />,
+    )
+
+    const linTextarea = screen.getByTestId("station-draft-char-linjing") as HTMLTextAreaElement
+    expect(linTextarea.value).toBe("外部林烬草稿")
+    fireEvent.change(linTextarea, { target: { value: "更新后的林烬草稿" } })
+    expect(onDraft).toHaveBeenCalledWith("char-linjing", "更新后的林烬草稿")
+    // 受控模式未更新外部 drafts prop 前，输入框回显仍由受控值决定
+    expect(linTextarea.value).toBe("外部林烬草稿")
+
+    rerender(
+      <CharacterWorkstationView
+        characters={characters}
+        activeCharacterId="char-su"
+        onActiveCharacterChange={onSelect}
+        drafts={{ "char-linjing": "更新后的林烬草稿", "char-su": "外部苏晚草稿" }}
+        onBasicDraftChange={onDraft}
+      />,
+    )
+    expect((screen.getByTestId("station-draft-char-su") as HTMLTextAreaElement).value).toBe("外部苏晚草稿")
+  })
+
+  it("提供 onCommitToCharacter 时渲染写入按钮，空草稿/提交中禁用，并展示成功/失败提示", () => {
+    const onCommit = vi.fn()
+    const { rerender } = render(
+      <CharacterWorkstationView
+        characters={characters}
+        activeCharacterId="char-linjing"
+        drafts={{ "char-linjing": "   " }}
+        onCommitToCharacter={onCommit}
+      />,
+    )
+
+    // 空白草稿禁用按钮
+    const commitBtnEmpty = screen.getByTestId("station-commit-btn-char-linjing") as HTMLButtonElement
+    expect(commitBtnEmpty).toBeDisabled()
+
+    // 写入有效草稿 -> 可点击触发回调
+    rerender(
+      <CharacterWorkstationView
+        characters={characters}
+        activeCharacterId="char-linjing"
+        drafts={{ "char-linjing": "欲望：守住旧城" }}
+        onCommitToCharacter={onCommit}
+      />,
+    )
+    const commitBtn = screen.getByTestId("station-commit-btn-char-linjing") as HTMLButtonElement
+    expect(commitBtn).not.toBeDisabled()
+    fireEvent.click(commitBtn)
+    expect(onCommit).toHaveBeenCalledWith(characters[0], "欲望：守住旧城")
+
+    // committingId 匹配当前角色时禁用按钮并显示提交中提示；展示成功与错误提示
+    rerender(
+      <CharacterWorkstationView
+        characters={characters}
+        activeCharacterId="char-linjing"
+        drafts={{ "char-linjing": "欲望：守住旧城" }}
+        onCommitToCharacter={onCommit}
+        committingId="char-linjing"
+        commitNotice="已写入 wiki/entities/characters/林烬.md"
+        commitError="写入失败：权限不足"
+      />,
+    )
+    expect(screen.getByTestId("station-commit-btn-char-linjing")).toBeDisabled()
+    expect(screen.getByTestId("station-commit-notice-char-linjing")).toHaveTextContent(
+      "已写入 wiki/entities/characters/林烬.md",
+    )
+    expect(screen.getByTestId("station-commit-error-char-linjing")).toHaveTextContent("写入失败：权限不足")
+  })
+})

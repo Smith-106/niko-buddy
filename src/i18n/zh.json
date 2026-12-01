@@ -2966,6 +2966,19 @@
         "notFound": "未找到目标伏笔条目。",
         "invalidTransition": "仅已埋设或推进中的伏笔可标记为已废弃。",
         "cannotCreateAbandoned": "新建伏笔不可直接设为已废弃状态。"
+      },
+      "cleanup": {
+        "scan": "智能整理",
+        "title": "伏笔智能整理（规则扫描）",
+        "close": "关闭智能整理面板",
+        "empty": "未发现明显噪声或陈旧伏笔，当前台账较整洁。",
+        "summary": "共发现 {{total}} 项建议（噪声 {{noise}} 项 · 陈旧 {{stale}} 项）",
+        "bulkAction": "一键全部整理",
+        "bulkDone": "已批量整理：删除 {{deleted}} 条噪声、标记 {{abandoned}} 条陈旧伏笔为已废弃。",
+        "kindNoise": "疑似噪声",
+        "kindStale": "长期未推进",
+        "applyDelete": "删除噪声",
+        "applyAbandon": "标记废弃"
       }
     },
     "character": {
@@ -3511,6 +3524,12 @@
     "characterSplitWorkstation": "角色分离工作台",
     "noStationToSwitch": "无角色工位可切换",
     "draftByCharacter": "草稿（按角色隔离）",
+    "workstation": {
+      "commitHint": "日常编辑自动保存为项目工作台草稿，确认后再显式写入正式角色档案。",
+      "commitToCharacter": "写入角色设定",
+      "committing": "写入中…",
+      "commitSuccess": "已将「{{name}}」工位草稿写入 {{path}}"
+    },
     "replay": {
       "zoneSources": "① 检索源 —— 本次入选的页 / chunk",
       "zoneGates": "② 门控结果（consistency / anti-ai）",

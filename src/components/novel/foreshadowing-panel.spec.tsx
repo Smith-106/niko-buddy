@@ -70,7 +70,7 @@ vi.mock("./foreshadowing-helpers", async (importOriginal) => {
   }
 })
 
-import { ForeshadowingPanel } from "./foreshadowing-panel"
+import { ForeshadowingPanel, type ForeshadowingPanelProps } from "./foreshadowing-panel"
 
 function makeStore(overrides: Partial<ForeshadowingStore> = {}): ForeshadowingStore {
   return {
@@ -785,6 +785,45 @@ describe("TASK-W3-12: 原位 CRUD、abandoned 状态流转与 500 条目容量�
     }
   })
 
+  it("STD-W35B-01：先触发非容量校验报错后在 500 上限点击新增时清除残留 saveError，仅展示容量拦截提示", async () => {
+    tracker.loadForeshadowingTracker.mockResolvedValue(
+      makeStore({ items: makeBulkItems(499) }),
+    )
+    const { rerender } = render(<ForeshadowingPanel />)
+    await screen.findByText("novel.foreshadowing.title")
+
+    // 1. 在 499 条时触发一次非容量校验报错，使 foreshadowing-save-error 出现
+    fireEvent.click(screen.getByTestId("foreshadowing-add-btn"))
+    fireEvent.change(screen.getByTestId("foreshadowing-form-name"), {
+      target: { value: "前置报错条目" },
+    })
+    helperMocks.addForeshadowingToItemsOverride = () => ({
+      ok: false,
+      code: "cannotCreateAbandoned",
+    })
+    try {
+      fireEvent.click(screen.getByTestId("foreshadowing-form-submit"))
+      await screen.findByTestId("foreshadowing-save-error")
+    } finally {
+      helperMocks.addForeshadowingToItemsOverride = null
+    }
+
+    // 2. 外部数据更新使伏笔数达到 500 容量上限（此时旧 saveError 仍在视图上）
+    tracker.loadForeshadowingTracker.mockResolvedValue(
+      makeStore({ items: makeBulkItems(500) }),
+    )
+    wiki.state.dataVersion = 1
+    rerender(<ForeshadowingPanel />)
+    await screen.findByTestId("foreshadowing-capacity-limit")
+    expect(screen.getByTestId("foreshadowing-save-error")).toBeInTheDocument()
+
+    // 3. 满额状态下点击新增：容量拦截提示展示，且残留 saveError 必须立即清除
+    fireEvent.click(screen.getByTestId("foreshadowing-add-btn"))
+    expect(screen.getByTestId("foreshadowing-capacity-error")).toBeInTheDocument()
+    expect(screen.queryByTestId("foreshadowing-save-error")).not.toBeInTheDocument()
+    expect(screen.queryByTestId("foreshadowing-editor-form")).not.toBeInTheDocument()
+  })
+
   it("foreshadowing-helpers 纯函数边界：500 上限断言、状态分桶与 markAbandoned 空 ID/非法跨态守卫", async () => {
     const helpers = await import("./foreshadowing-helpers")
     const items = makeStore().items
@@ -853,5 +892,115 @@ describe("TASK-W3-12: 原位 CRUD、abandoned 状态流转与 500 条目容量�
       }),
     ).toEqual({ ok: false, code: "invalidTransition" })
     expect(helpers.deleteForeshadowingFromItems(items, "")).toEqual({ ok: false, code: "invalidId" })
+  })
+
+  it("智能整理：空结果提示、关闭面板、单条清理（删除噪声/废弃陈旧）与批量清理均经 saver 写盘", async () => {
+    // 1. 无噪声且未陈旧的常规列表 -> 扫描后展示空态并可关闭
+    tracker.loadForeshadowingTracker.mockResolvedValue(makeStore())
+    const bumpSpy = vi.fn()
+    wiki.state.bumpDataVersion = bumpSpy
+    const saver = vi.fn<NonNullable<ForeshadowingPanelProps["saver"]>>().mockResolvedValue(undefined)
+    const { rerender } = render(<ForeshadowingPanel saver={saver} />)
+    await screen.findByText("玉牌")
+
+    fireEvent.click(screen.getByTestId("foreshadowing-cleanup-btn"))
+    expect(screen.getByTestId("foreshadowing-cleanup-panel")).toBeInTheDocument()
+    expect(screen.getByTestId("foreshadowing-cleanup-empty")).toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("foreshadowing-cleanup-close"))
+    expect(screen.queryByTestId("foreshadowing-cleanup-panel")).not.toBeInTheDocument()
+
+    // 2. 含 1 条噪声 + 1 条陈旧（水位 30 >= plantedChapter 1 + 20）-> 单条逐一清理
+    const makeCandidateStore = (): ForeshadowingStore => ({
+      items: [
+        {
+          id: "n1",
+          name: "主角即将触发高危区间",
+          description: "",
+          status: "planted",
+          plantedChapter: 25,
+          advancedChapters: [],
+          relatedCharacters: [],
+          relatedEvents: [],
+          notes: "",
+        },
+        {
+          id: "s1",
+          name: "古井石碑",
+          description: "碑文线索",
+          status: "planted",
+          plantedChapter: 1,
+          advancedChapters: [],
+          relatedCharacters: [],
+          relatedEvents: [],
+          notes: "",
+        },
+        {
+          id: "ok1",
+          name: "主线推进",
+          description: "已回收主线",
+          status: "resolved",
+          plantedChapter: 3,
+          resolvedChapter: 30,
+          advancedChapters: [],
+          relatedCharacters: [],
+          relatedEvents: [],
+          notes: "",
+        },
+      ],
+      lastUpdated: "",
+    })
+
+    tracker.loadForeshadowingTracker.mockResolvedValue(makeCandidateStore())
+    wiki.state.dataVersion = 1
+    rerender(<ForeshadowingPanel saver={saver} />)
+    await screen.findByText("古井石碑")
+
+    fireEvent.click(screen.getByTestId("foreshadowing-cleanup-btn"))
+    expect(screen.getByTestId("foreshadowing-cleanup-issue-noise:n1")).toBeInTheDocument()
+    expect(screen.getByTestId("foreshadowing-cleanup-issue-stale:s1")).toBeInTheDocument()
+
+    // 2a. 单条保存失败时不得误清除候选列表，且显示 saveError
+    saver.mockRejectedValueOnce(new Error("cleanup write failed"))
+    fireEvent.click(screen.getByTestId("foreshadowing-cleanup-apply-noise:n1"))
+    await screen.findByTestId("foreshadowing-save-error")
+    expect(screen.getByTestId("foreshadowing-cleanup-issue-noise:n1")).toBeInTheDocument()
+
+    // 2b. 单条删除噪声成功：n1 被移除，stale:s1 保留
+    fireEvent.click(screen.getByTestId("foreshadowing-cleanup-apply-noise:n1"))
+    await waitFor(() => expect(saver).toHaveBeenCalledTimes(2))
+    const afterDelete = saver.mock.calls[1][1]
+    expect(afterDelete.items.map((item) => item.id)).toEqual(["s1", "ok1"])
+    expect(screen.queryByTestId("foreshadowing-cleanup-issue-noise:n1")).not.toBeInTheDocument()
+    expect(screen.getByTestId("foreshadowing-cleanup-issue-stale:s1")).toBeInTheDocument()
+
+    // 2c. 单条废弃陈旧成功：s1 状态转为 abandoned，候选清空并展示空态提示
+    fireEvent.click(screen.getByTestId("foreshadowing-cleanup-apply-stale:s1"))
+    await waitFor(() => expect(saver).toHaveBeenCalledTimes(3))
+    const afterAbandon = saver.mock.calls[2][1]
+    expect(afterAbandon.items.find((item) => item.id === "s1")?.status).toBe("abandoned")
+    await screen.findByTestId("foreshadowing-cleanup-empty")
+    expect(bumpSpy).toHaveBeenCalledTimes(2)
+
+    // 3. 批量一键清理：同时删除噪声并废弃陈旧，先验证失败兜底再验证成功
+    tracker.loadForeshadowingTracker.mockResolvedValue(makeCandidateStore())
+    wiki.state.dataVersion = 2
+    rerender(<ForeshadowingPanel saver={saver} />)
+    await screen.findByText("主角即将触发高危区间")
+
+    fireEvent.click(screen.getByTestId("foreshadowing-cleanup-btn"))
+    saver.mockRejectedValueOnce(new Error("bulk write failed"))
+    fireEvent.click(screen.getByTestId("foreshadowing-cleanup-bulk-btn"))
+    await screen.findByTestId("foreshadowing-save-error")
+    expect(screen.getByTestId("foreshadowing-cleanup-bulk-btn")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("foreshadowing-cleanup-bulk-btn"))
+    await waitFor(() => expect(saver).toHaveBeenCalledTimes(5))
+    const afterBulk = saver.mock.calls[4][1]
+    expect(afterBulk.items.map((item) => item.id)).toEqual(["s1", "ok1"])
+    expect(afterBulk.items[0].status).toBe("abandoned")
+    expect(screen.getByTestId("foreshadowing-cleanup-notice")).toHaveTextContent(
+      'novel.foreshadowing.cleanup.bulkDone::{"deleted":1,"abandoned":1}',
+    )
+    expect(screen.queryByTestId("foreshadowing-cleanup-empty")).not.toBeInTheDocument()
   })
 })

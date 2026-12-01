@@ -4,6 +4,7 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, waitFor, setupDomGlobals } from "@/test-helpers/component-test-utils"
+import { useWikiStore } from "@/stores/wiki-store"
 import { ChapterSelectionPanel } from "./chapter-selection-panel"
 import type { RecognizedCharacter } from "@/lib/novel"
 
@@ -25,6 +26,32 @@ const mocks = vi.hoisted(() => ({
   pickerProps: null as null | Record<string, unknown>,
   workstationProps: null as null | Record<string, unknown>,
 }))
+
+const fsMocks = vi.hoisted(() => ({
+  files: new Map<string, string>(),
+  readFile: vi.fn<(path: string) => Promise<string>>(),
+  writeFileAtomic: vi.fn<(path: string, content: string) => Promise<void>>(),
+  createDirectory: vi.fn<(path: string) => Promise<void>>(),
+  refreshFileTree: vi.fn<(options: Record<string, unknown>) => Promise<boolean>>(),
+}))
+
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    readFile: fsMocks.readFile,
+    writeFileAtomic: fsMocks.writeFileAtomic,
+    createDirectory: fsMocks.createDirectory,
+  }
+})
+
+vi.mock("@/lib/project-activation", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/project-activation")>()
+  return {
+    ...actual,
+    refreshAdoptedProjectFileTree: fsMocks.refreshFileTree,
+  }
+})
 
 vi.mock("./character-selection-panel", () => ({
   CharacterSelectionPanel: (props: Record<string, unknown>) => {
@@ -105,8 +132,30 @@ describe("ChapterSelectionPanel", () => {
   beforeEach(() => {
     setupDomGlobals()
     vi.clearAllMocks()
+    localStorage.clear()
     mocks.pickerProps = null
     mocks.workstationProps = null
+    fsMocks.files.clear()
+    fsMocks.readFile.mockImplementation(async (path: string) => {
+      const value = fsMocks.files.get(path.replace(/\\/g, "/"))
+      if (value === undefined) throw new Error(`ENOENT: ${path}`)
+      return value
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (path: string, content: string) => {
+      fsMocks.files.set(path.replace(/\\/g, "/"), content)
+    })
+    fsMocks.createDirectory.mockResolvedValue(undefined)
+    fsMocks.refreshFileTree.mockImplementation(async (options) => {
+      const isMounted = options.isMounted as () => boolean
+      const getActive = options.getActiveProjectPath as () => string
+      const setFileTree = options.setFileTree as ((tree: Array<{ name: string; path: string; is_dir: boolean }>) => void) | undefined
+      if (isMounted() && getActive() === (options.targetRoot as string)) {
+        setFileTree?.([{ name: "wiki", path: `${options.targetRoot as string}/wiki`, is_dir: true }])
+        return true
+      }
+      return false
+    })
+    useWikiStore.setState({ project: null, dataVersion: 0, fileTree: [] })
   })
 
   it("基础渲染：默认全选、统计信息、章节列表、取消按钮", () => {
@@ -624,8 +673,8 @@ describe("ChapterSelectionPanel", () => {
     cleanup()
   })
 
-  it("C7 onBasicDraftChange 接内存态：写入后落回 initialDrafts", () => {
-    localStorage.clear()
+  it("C7 无项目降级为内存态草稿：写入后受控 drafts 回显且绝不读写全局 localStorage", () => {
+    localStorage.setItem("niko-buddy.workstationDrafts.v1", JSON.stringify({ c1: "未隔离全局旧值" }))
     const { container, cleanup } = mount({
       recognitionStatus: "done",
       recognizedCharacters: CHARS,
@@ -636,16 +685,20 @@ describe("ChapterSelectionPanel", () => {
       onSimpleExtract: vi.fn(),
     })
     act(() => findButton(container, "进入角色工作台").click())
-    const ws = mocks.workstationProps as Record<string, (...args: unknown[]) => void>
-    act(() => ws.onBasicDraftChange("c1", "林烬专属草稿"))
+    const ws = mocks.workstationProps as Record<string, unknown>
+    expect(ws.drafts).toEqual({})
+    expect(ws.onCommitToCharacter).toBeUndefined()
+
+    act(() => (ws.onBasicDraftChange as (id: string, draft: string) => void)("c1", "林烬专属草稿"))
     act(() => findByAriaLabel(container, "关闭角色工作台").click())
-    // 重新打开：initialDrafts 应携带之前写入的内存草稿（持久化后续批接）
+    // 重新打开：内存受控 drafts 保持保留，但绝不读取或覆盖全局 localStorage
     act(() => findButton(container, "进入角色工作台").click())
-    expect(mocks.workstationProps).toMatchObject({ initialDrafts: { c1: "林烬专属草稿" } })
-    // R1-F1：写透 localStorage 真实数据源，可跨挂载恢复
-    expect(localStorage.getItem("niko-buddy.workstationDrafts.v1")).toContain("林烬专属草稿")
+    expect(mocks.workstationProps).toMatchObject({ drafts: { c1: "林烬专属草稿" } })
+    expect(localStorage.getItem("niko-buddy.workstationDrafts.v1")).toBe(
+      JSON.stringify({ c1: "未隔离全局旧值" }),
+    )
+    expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
     cleanup()
-    localStorage.clear()
   })
 
   it("C7 弹窗原流程不受影响：工作台与角色选择弹窗可并存，点击还原既有流程", () => {
@@ -733,18 +786,146 @@ describe("W1 补强：工作台草稿恢复与 Esc 抑制", () => {
     mocks.workstationProps = null
   })
 
-  it("工作台草稿恢复：localStorage 合法 JSON 按角色隔离恢复；非法 JSON 降级空对象", () => {
-    localStorage.setItem("niko-buddy.workstationDrafts.v1", JSON.stringify({ c1: "旧草稿" }))
+  it("工作台按项目持久化、一次性兼容迁移、多项目隔离与写入正典实体并刷新文件树", async () => {
+    // 1. 项目 A 首次打开：若旧全局键存在合法 JSON，一次性迁入项目 A 并移除旧键
+    localStorage.setItem("niko-buddy.workstationDrafts.v1", JSON.stringify({ c1: "旧全局迁移草稿" }))
+    useWikiStore.setState({ project: { id: "p-a", name: "长夜书", path: "E:/Novel/proj-a" } })
     const m1 = mount(doneProps())
+    await waitFor(() => expect(fsMocks.files.has("E:/Novel/proj-a/.novel/character-workstation.json")).toBe(true))
+    expect(localStorage.getItem("niko-buddy.workstationDrafts.v1")).toBeNull()
+
     act(() => findButton(m1.container, "进入角色工作台").click())
-    expect(mocks.workstationProps).toMatchObject({ initialDrafts: { c1: "旧草稿" } })
-    m1.cleanup()
+    expect(mocks.workstationProps).toMatchObject({ drafts: { c1: "旧全局迁移草稿" } })
+
+    // 2. 编辑草稿写透项目 A 私有 JSON
+    const ws1 = mocks.workstationProps as Record<string, (...args: unknown[]) => unknown>
+    act(() => {
+      ws1.onBasicDraftChange("c1", "欲望：点燃熄灭的高塔\n缺陷：过度压抑情绪")
+    })
+    await waitFor(() => {
+      const raw = fsMocks.files.get("E:/Novel/proj-a/.novel/character-workstation.json") ?? ""
+      expect(raw).toContain("点燃熄灭的高塔")
+    })
+
+    // 3. 显式写入角色设定：落盘 wiki/entities/characters/林烬.md、回写 committedAt、bumpDataVersion 并刷新文件树
+    await act(async () => {
+      await (ws1.onCommitToCharacter as (c: Record<string, unknown>, d: string) => Promise<void>)(
+        { id: "c1", name: "林烬", category: "主角" },
+        "欲望：点燃熄灭的高塔\n缺陷：过度压抑情绪",
+      )
+    })
+    expect(fsMocks.files.get("E:/Novel/proj-a/wiki/entities/characters/林烬.md")).toContain("点燃熄灭的高塔")
+    expect(useWikiStore.getState().dataVersion).toBe(1)
+    expect(fsMocks.refreshFileTree).toHaveBeenCalledTimes(1)
+    expect(useWikiStore.getState().fileTree).toHaveLength(1)
+    expect((mocks.workstationProps as Record<string, unknown>).commitNotice).toBeTruthy()
+
+    // 切换角色工位清除残留 commitNotice
+    act(() => (mocks.workstationProps as Record<string, (...args: unknown[]) => void>).onActiveCharacterChange("c2"))
+    expect((mocks.workstationProps as Record<string, unknown>).commitNotice).toBeNull()
+
+    // 4. 提交写盘异常时展示 commitError 而不吞错误
+    fsMocks.writeFileAtomic.mockRejectedValueOnce(new Error("entity write rejected"))
+    await act(async () => {
+      await (
+        (mocks.workstationProps as Record<string, unknown>).onCommitToCharacter as (
+          c: Record<string, unknown>,
+          d: string,
+        ) => Promise<void>
+      )({ id: "c1", name: "林烬", category: "主角" }, "欲望：继续")
+    })
+    expect((mocks.workstationProps as Record<string, unknown>).commitError).toContain("entity write rejected")
+
+    // 5. 切到项目 B（非空遗留损坏 JSON）：项目 B 绝对空态隔离，不继承项目 A 草稿
     localStorage.setItem("niko-buddy.workstationDrafts.v1", "{broken json")
+    await act(async () => {
+      useWikiStore.setState({ project: { id: "p-b", name: "新书", path: "E:/Novel/proj-b" } })
+    })
+    await waitFor(() => expect(mocks.workstationProps).toMatchObject({ drafts: {} }))
+    m1.cleanup()
+
+    // 6. 重载已有 store 的项目 A：直接读取项目 A 私有存储（不走迁移分支）
+    useWikiStore.setState({ project: { id: "p-a", name: "长夜书", path: "E:/Novel/proj-a" } })
     const m2 = mount(doneProps())
     act(() => findButton(m2.container, "进入角色工作台").click())
-    expect(mocks.workstationProps).toMatchObject({ initialDrafts: {} })
+    await waitFor(() =>
+      expect(mocks.workstationProps).toMatchObject({
+        drafts: { c1: "欲望：点燃熄灭的高塔\n缺陷：过度压抑情绪" },
+      }),
+    )
     m2.cleanup()
+  })
+
+  it("工作台异步竞态与异常防护：切换项目/卸载丢弃过期异步回调，写草稿/迁移失败暴露错误信息", async () => {
+    // 0. 迁移写盘失败时暴露 commitError，且不保留损坏状态
+    localStorage.setItem("niko-buddy.workstationDrafts.v1", JSON.stringify({ c1: "待迁移草稿" }))
+    fsMocks.writeFileAtomic.mockRejectedValueOnce(new Error("migration write failed"))
+    useWikiStore.setState({ project: { id: "p-mig-err", name: "迁移失败项目", path: "E:/Novel/proj-mig-err" } })
+    const mErr = mount(doneProps())
+    act(() => findButton(mErr.container, "进入角色工作台").click())
+    await waitFor(() =>
+      expect((mocks.workstationProps as Record<string, unknown>).commitError).toContain("migration write failed"),
+    )
+    mErr.cleanup()
     localStorage.clear()
+
+    // 1. 挂起读取过程中切换项目 -> 旧加载返回时因 cancelled/epoch 不一致直接丢弃
+    let resolveSlowRead!: (val: string) => void
+    fsMocks.readFile.mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveSlowRead = resolve
+        }),
+    )
+    useWikiStore.setState({ project: { id: "p-race-a", name: "竞态A", path: "E:/Novel/proj-race-a" } })
+    const mRace = mount(doneProps())
+    await waitFor(() => expect(resolveSlowRead).toBeTypeOf("function"))
+    await act(async () => {
+      useWikiStore.setState({ project: { id: "p-slow", name: "慢盘项目", path: "E:/Novel/proj-slow" } })
+    })
+    await act(async () => {
+      resolveSlowRead(
+        JSON.stringify({ version: 1, updatedAt: "2026-12-01T00:00:00.000Z", entries: { c1: { draft: "过期草稿", updatedAt: "" } } }),
+      )
+      await Promise.resolve()
+    })
+    act(() => findButton(mRace.container, "进入角色工作台").click())
+    expect(mocks.workstationProps).toMatchObject({ drafts: {} })
+
+    let resolvePendingWrite!: () => void
+    // 2. 写草稿失败：暴露 commitError
+    fsMocks.writeFileAtomic.mockRejectedValueOnce(new Error("draft write failed"))
+    const ws = mocks.workstationProps as Record<string, (...args: unknown[]) => unknown>
+    act(() => {
+      ws.onBasicDraftChange("c1", "草稿写盘失败验证")
+    })
+    await waitFor(() =>
+      expect((mocks.workstationProps as Record<string, unknown>).commitError).toContain("draft write failed"),
+    )
+
+    // 3. 挂起提交写入后立即切走项目 -> 旧 epoch 回调不得污染新项目 notice
+    fsMocks.writeFileAtomic.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolvePendingWrite = resolve
+        }),
+    )
+    let pendingCommit!: Promise<void>
+    act(() => {
+      pendingCommit = (ws.onCommitToCharacter as (c: Record<string, unknown>, d: string) => Promise<void>)(
+        { id: "c1", name: "林烬" },
+        "欲望：测试竞态",
+      )
+    })
+    await act(async () => {
+      useWikiStore.setState({ project: { id: "p-next", name: "下一项目", path: "E:/Novel/proj-next" } })
+    })
+    await act(async () => {
+      resolvePendingWrite()
+      await pendingCommit
+    })
+    expect((mocks.workstationProps as Record<string, unknown>).commitNotice).toBeNull()
+    mRace.cleanup()
   })
 
   it("角色弹窗 Esc 免除后同次派发不级联关闭面板；抑制复位后 Esc 正常取消", async () => {

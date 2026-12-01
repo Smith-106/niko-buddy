@@ -1,14 +1,20 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { CircleAlert, Lightbulb, Plus, RotateCcw } from "lucide-react"
+import { CircleAlert, Lightbulb, Plus, RotateCcw, Sparkles, X } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import {
+  applyBulkDeleteAndAbandon,
+  applyCleanupIssue,
+  cleanupIssueKey,
   findChapterFileByNumber,
   getForeshadowingWatermark,
   loadForeshadowingTracker,
+  ruleBasedCleanupIssues,
   saveForeshadowingTracker,
+  toForeshadowingSummary,
+  type CleanupIssue,
   type Foreshadowing,
   type ForeshadowingStore,
 } from "@/lib/novel"
@@ -77,6 +83,9 @@ export function ForeshadowingPanel({
   const [rangeTo, setRangeTo] = useState("")
   const [filterBucket, setFilterBucket] = useState<ForeshadowingFilterBucket>("all")
   const [formMode, setFormMode] = useState<FormMode>(null)
+  const [cleanupOpen, setCleanupOpen] = useState(false)
+  const [cleanupIssues, setCleanupIssues] = useState<CleanupIssue[]>([])
+  const [cleanupNotice, setCleanupNotice] = useState<string | null>(null)
 
   const projectPath = project ? normalizePath(project.path) : null
 
@@ -104,6 +113,9 @@ export function ForeshadowingPanel({
     setCapacityBlocked(false)
     setFormMode(null)
     setFilterBucket("all")
+    setCleanupOpen(false)
+    setCleanupIssues([])
+    setCleanupNotice(null)
     return () => {
       contextEpochRef.current += 1
     }
@@ -223,10 +235,73 @@ export function ForeshadowingPanel({
     () => createEmptyFormDraft(getForeshadowingWatermark(allItems)),
     [allItems],
   )
+  const cleanupItemNames = useMemo(() => {
+    const map = new Map<string, string>()
+    for (const item of allItems) {
+      map.set(item.id, item.name)
+    }
+    return map
+  }, [allItems])
+  const cleanupNoiseCount = cleanupIssues.filter((issue) => issue.kind === "noise").length
+  const cleanupStaleCount = cleanupIssues.filter((issue) => issue.kind === "stale").length
+
+  const cloneStoreForCleanup = (items: readonly Foreshadowing[]): ForeshadowingStore => ({
+    items: items.map((item) => ({
+      ...item,
+      advancedChapters: [...safeArray(item.advancedChapters)],
+      relatedCharacters: [...safeArray(item.relatedCharacters)],
+      relatedEvents: [...safeArray(item.relatedEvents)],
+    })),
+    lastUpdated: "",
+  })
+
+  const handleRunCleanupScan = () => {
+    const watermark = getForeshadowingWatermark(allItems)
+    const scanned = ruleBasedCleanupIssues(allItems.map(toForeshadowingSummary), watermark)
+    setCleanupIssues(scanned)
+    setCleanupNotice(null)
+    setCleanupOpen(true)
+  }
+
+  const handleApplyCleanupIssue = async (issue: CleanupIssue): Promise<void> => {
+    const working = cloneStoreForCleanup(allItems)
+    const watermark = getForeshadowingWatermark(allItems)
+    applyCleanupIssue(working, issue, { chapter: watermark })
+    const ok = await persistItems(working.items)
+    if (!ok) return
+    const nextWatermark = getForeshadowingWatermark(working.items)
+    const remaining = ruleBasedCleanupIssues(working.items.map(toForeshadowingSummary), nextWatermark)
+    setCleanupIssues(remaining)
+    setCleanupNotice(null)
+  }
+
+  const handleBulkCleanup = async (): Promise<void> => {
+    const deleteIds = cleanupIssues.filter((issue) => issue.kind === "noise").flatMap((issue) => issue.ids)
+    const abandonIds = cleanupIssues.filter((issue) => issue.kind === "stale").flatMap((issue) => issue.ids)
+    const working = cloneStoreForCleanup(allItems)
+    const watermark = getForeshadowingWatermark(allItems)
+    const summary = applyBulkDeleteAndAbandon(working, {
+      deleteIds,
+      abandonIds,
+      chapter: watermark,
+    })
+    const ok = await persistItems(working.items)
+    if (!ok) return
+    const nextWatermark = getForeshadowingWatermark(working.items)
+    const remaining = ruleBasedCleanupIssues(working.items.map(toForeshadowingSummary), nextWatermark)
+    setCleanupIssues(remaining)
+    setCleanupNotice(
+      t("novel.foreshadowing.cleanup.bulkDone", {
+        deleted: summary.deleted,
+        abandoned: summary.abandoned,
+      }),
+    )
+  }
 
   const handleClickAdd = () => {
     if (saving || loadError || !store) return
     if (atCapacity) {
+      setSaveError(null)
       setCapacityBlocked(true)
       setFormMode(null)
       return
@@ -351,20 +426,33 @@ export function ForeshadowingPanel({
             />
             <h2 className="truncate text-sm font-semibold">{t("novel.foreshadowing.title")}</h2>
           </div>
-          <button
-            type="button"
-            disabled={saving || Boolean(loadError) || !store}
-            aria-disabled={atCapacity}
-            aria-label={t("novel.foreshadowing.add")}
-            data-testid="foreshadowing-add-btn"
-            onClick={handleClickAdd}
-            className={`inline-flex shrink-0 items-center gap-1 rounded border border-border bg-background px-2 py-1 text-xs font-medium hover:bg-muted/40 disabled:opacity-50 ${
-              atCapacity ? "cursor-not-allowed opacity-50" : ""
-            }`}
-          >
-            <Plus className="h-3 w-3" aria-hidden="true" />
-            <span>{t("novel.foreshadowing.add")}</span>
-          </button>
+          <div className="flex shrink-0 items-center gap-1">
+            <button
+              type="button"
+              disabled={saving || Boolean(loadError) || !store}
+              aria-label={t("novel.foreshadowing.cleanup.scan")}
+              data-testid="foreshadowing-cleanup-btn"
+              onClick={handleRunCleanupScan}
+              className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-background px-2 py-1 text-xs font-medium hover:bg-muted/40 disabled:opacity-50"
+            >
+              <Sparkles className="h-3 w-3" aria-hidden="true" />
+              <span>{t("novel.foreshadowing.cleanup.scan")}</span>
+            </button>
+            <button
+              type="button"
+              disabled={saving || Boolean(loadError) || !store}
+              aria-disabled={atCapacity}
+              aria-label={t("novel.foreshadowing.add")}
+              data-testid="foreshadowing-add-btn"
+              onClick={handleClickAdd}
+              className={`inline-flex shrink-0 items-center gap-1 rounded border border-border bg-background px-2 py-1 text-xs font-medium hover:bg-muted/40 disabled:opacity-50 ${
+                atCapacity ? "cursor-not-allowed opacity-50" : ""
+              }`}
+            >
+              <Plus className="h-3 w-3" aria-hidden="true" />
+              <span>{t("novel.foreshadowing.add")}</span>
+            </button>
+          </div>
         </div>
 
         <div className="mt-2 flex flex-wrap items-center gap-1 text-xs text-muted-foreground">
@@ -452,6 +540,118 @@ export function ForeshadowingPanel({
               >
                 {t("novel.foreshadowing.saveFailed", { error: saveError })}
               </p>
+            ) : null}
+
+            {cleanupOpen ? (
+              <section
+                aria-label={t("novel.foreshadowing.cleanup.title")}
+                data-testid="foreshadowing-cleanup-panel"
+                className="space-y-2 rounded-md border border-border bg-card/60 p-2.5 text-xs"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="font-medium text-foreground">
+                      {t("novel.foreshadowing.cleanup.title")}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("novel.foreshadowing.cleanup.summary", {
+                        total: cleanupIssues.length,
+                        noise: cleanupNoiseCount,
+                        stale: cleanupStaleCount,
+                      })}
+                    </div>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-1">
+                    {cleanupIssues.length > 0 ? (
+                      <button
+                        type="button"
+                        disabled={saving}
+                        aria-label={t("novel.foreshadowing.cleanup.bulkAction")}
+                        data-testid="foreshadowing-cleanup-bulk-btn"
+                        onClick={() => void handleBulkCleanup()}
+                        className="rounded border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20 disabled:opacity-50"
+                      >
+                        {t("novel.foreshadowing.cleanup.bulkAction")}
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-label={t("novel.foreshadowing.cleanup.close")}
+                      data-testid="foreshadowing-cleanup-close"
+                      onClick={() => {
+                        setCleanupOpen(false)
+                        setCleanupNotice(null)
+                      }}
+                      className="rounded p-0.5 text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                {cleanupNotice ? (
+                  <p
+                    role="status"
+                    data-testid="foreshadowing-cleanup-notice"
+                    className="rounded border border-primary/30 bg-primary/5 px-2 py-1 text-[11px] text-foreground"
+                  >
+                    {cleanupNotice}
+                  </p>
+                ) : null}
+
+                {cleanupIssues.length === 0 ? (
+                  cleanupNotice ? null : (
+                    <p
+                      data-testid="foreshadowing-cleanup-empty"
+                      className="text-[11px] text-muted-foreground"
+                    >
+                      {t("novel.foreshadowing.cleanup.empty")}
+                    </p>
+                  )
+                ) : (
+                  <ul className="space-y-1.5">
+                    {cleanupIssues.map((issue) => {
+                      const key = cleanupIssueKey(issue)
+                      const isNoise = issue.kind === "noise"
+                      const targetName = issue.ids
+                        .map((id) => cleanupItemNames.get(id) ?? id)
+                        .join(", ")
+                      const actionLabel = isNoise
+                        ? t("novel.foreshadowing.cleanup.applyDelete")
+                        : t("novel.foreshadowing.cleanup.applyAbandon")
+                      return (
+                        <li
+                          key={key}
+                          data-testid={`foreshadowing-cleanup-issue-${key}`}
+                          className="flex items-start justify-between gap-2 rounded border border-border/70 bg-background/80 p-2"
+                        >
+                          <div className="min-w-0 flex-1 space-y-0.5">
+                            <div className="flex items-center gap-1.5">
+                              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-medium text-foreground">
+                                {isNoise
+                                  ? t("novel.foreshadowing.cleanup.kindNoise")
+                                  : t("novel.foreshadowing.cleanup.kindStale")}
+                              </span>
+                              <span className="truncate font-medium text-foreground">{targetName}</span>
+                            </div>
+                            <p className="text-[11px] text-muted-foreground">{issue.reason}</p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={saving}
+                            aria-label={actionLabel}
+                            data-testid={`foreshadowing-cleanup-apply-${key}`}
+                            onClick={() => void handleApplyCleanupIssue(issue)}
+                            className="shrink-0 rounded border border-border bg-background px-2 py-0.5 text-[11px] hover:bg-muted/40 disabled:opacity-50"
+                          >
+                            {actionLabel}
+                          </button>
+                        </li>
+                      )
+                    })}
+                  </ul>
+                )}
+              </section>
             ) : null}
 
             {formMode?.kind === "create" ? (

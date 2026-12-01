@@ -3360,6 +3360,19 @@
         "notFound": "Target foreshadowing item was not found.",
         "invalidTransition": "Only planted or advancing foreshadowing items can be marked as abandoned.",
         "cannotCreateAbandoned": "New foreshadowing items cannot be created directly with abandoned status."
+      },
+      "cleanup": {
+        "scan": "Smart Cleanup",
+        "title": "Smart Foreshadowing Cleanup (Rule Scan)",
+        "close": "Close smart cleanup panel",
+        "empty": "No obvious noise or stale foreshadowing items found; your tracker looks clean.",
+        "summary": "Found {{total}} suggestion(s) ({{noise}} noise · {{stale}} stale)",
+        "bulkAction": "Clean Up All",
+        "bulkDone": "Bulk cleanup complete: deleted {{deleted}} noise item(s) and marked {{abandoned}} stale item(s) abandoned.",
+        "kindNoise": "Likely Noise",
+        "kindStale": "Stale",
+        "applyDelete": "Delete Noise",
+        "applyAbandon": "Mark Abandoned"
       }
     },
     "character": {
@@ -3894,6 +3907,12 @@
     "characterSplitWorkstation": "Character split workstation",
     "noStationToSwitch": "No character station to switch",
     "draftByCharacter": "Drafts (isolated by character)",
+    "workstation": {
+      "commitHint": "Edits autosave to project workstation drafts first; commit explicitly when ready.",
+      "commitToCharacter": "Commit to Character Profile",
+      "committing": "Committing…",
+      "commitSuccess": "Committed workstation draft for \"{{name}}\" to {{path}}"
+    },
     "replay": {
       "zoneSources": "1. Retrieved sources — selected pages / chunks",
       "zoneGates": "2. Gate results (consistency / anti-ai)",

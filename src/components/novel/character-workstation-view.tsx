@@ -64,6 +64,16 @@ export interface CharacterWorkstationViewProps {
   onBasicDraftChange?: (id: string, draft: string) => void
   /** 非受控场景的种子草稿（纯初始值，无副作用）。 */
   initialDrafts?: Record<string, string>
+  /** 受控草稿表（按角色 id 隔离）。传入时直接消费受控草稿，不写内部 drafts state。 */
+  drafts?: Record<string, string>
+  /** 显式将当前角色草稿写入正式角色设定实体（Draft-first）。 */
+  onCommitToCharacter?: (character: CharacterWorkstationItem, draft: string) => void | Promise<void>
+  /** 正在提交写入正式设定的角色 id。 */
+  committingId?: string | null
+  /** 写入正式设定后的成功提示文本。 */
+  commitNotice?: string | null
+  /** 写入正式设定失败后的错误提示文本。 */
+  commitError?: string | null
 }
 
 const EMPTY_CHARACTERS_HINT =
@@ -86,6 +96,11 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
     onActiveCharacterChange,
     onBasicDraftChange,
     initialDrafts = {},
+    drafts: controlledDrafts,
+    onCommitToCharacter,
+    committingId = null,
+    commitNotice = null,
+    commitError = null,
   } = props
 
   const isControlled = activeCharacterId !== undefined
@@ -110,7 +125,7 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
   function handleDraft(nextDraft: string) {
     /* v8 ignore next -- 台账 character-workstation-view.tsx L111：handleDraft 只作为 onDraftChange 传给 CharacterStation，而它仅在 activeCharacter 非空时渲染（L146 三元） */
     if (!activeCharacter) return
-    if (!isControlled) {
+    if (!controlledDrafts) {
       // 仅写入当前角色分区，其它角色草稿保持原样（隔离）。
       setDrafts((prev) => ({ ...prev, [activeCharacter.id]: nextDraft }))
     }
@@ -148,8 +163,12 @@ export function CharacterWorkstationView(props: CharacterWorkstationViewProps) {
           <CharacterStation
             key={activeCharacter.id}
             character={activeCharacter}
-            draft={isControlled ? undefined : drafts[activeCharacter.id]}
+            draft={controlledDrafts ? controlledDrafts[activeCharacter.id] : drafts[activeCharacter.id]}
             onDraftChange={handleDraft}
+            onCommitToCharacter={onCommitToCharacter}
+            committing={committingId === activeCharacter.id}
+            commitNotice={commitNotice}
+            commitError={commitError}
           />
         ) : (
           <div
@@ -279,10 +298,18 @@ function CharacterStation({
   character,
   draft,
   onDraftChange,
+  onCommitToCharacter,
+  committing,
+  commitNotice,
+  commitError,
 }: {
   character: CharacterWorkstationItem
   draft?: string
   onDraftChange: (draft: string) => void
+  onCommitToCharacter?: (character: CharacterWorkstationItem, draft: string) => void | Promise<void>
+  committing: boolean
+  commitNotice: string | null
+  commitError: string | null
 }) {
   const { t } = useTranslation()
   const draftText = draft ?? ""
@@ -332,6 +359,50 @@ function CharacterStation({
       <p role="status" className="text-xs text-muted-foreground">
         {draftText.trim() ? DRAFT_SAVED_HINT : DRAFT_EMPTY_HINT}
       </p>
+
+      {onCommitToCharacter ? (
+        <div className="flex flex-col gap-2 border-t pt-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">
+              {t("novel.workstation.commitHint")}
+            </span>
+            <button
+              type="button"
+              data-testid={`station-commit-btn-${character.id}`}
+              disabled={!draftText.trim() || committing}
+              aria-label={
+                committing
+                  ? t("novel.workstation.committing")
+                  : t("novel.workstation.commitToCharacter")
+              }
+              onClick={() => void onCommitToCharacter(character, draftText)}
+              className="inline-flex items-center gap-1.5 rounded-md border border-border bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {committing
+                ? t("novel.workstation.committing")
+                : t("novel.workstation.commitToCharacter")}
+            </button>
+          </div>
+          {commitNotice ? (
+            <p
+              role="status"
+              data-testid={`station-commit-notice-${character.id}`}
+              className="text-xs text-emerald-600 dark:text-emerald-400"
+            >
+              {commitNotice}
+            </p>
+          ) : null}
+          {commitError ? (
+            <p
+              role="alert"
+              data-testid={`station-commit-error-${character.id}`}
+              className="text-xs text-destructive"
+            >
+              {commitError}
+            </p>
+          ) : null}
+        </div>
+      ) : null}
     </div>
   )
 }

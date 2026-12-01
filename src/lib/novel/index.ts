@@ -280,6 +280,18 @@ export { loadFanficMergeProposal, proposeCanonMerge, saveFanficMergeProposal } f
 export type { CanonMergeProposal } from "./fanfic-canon-import"
 export { analyzeForeshadowingDebt } from "./foreshadowing-debt"
 export type { ForeshadowingDebtReport } from "./foreshadowing-debt"
+export {
+  applyBulkDeleteAndAbandon,
+  applyCleanupIssue,
+  cleanupIssueKey,
+  ruleBasedCleanupIssues,
+  toForeshadowingSummary,
+} from "./foreshadowing-cleanup"
+export type {
+  CleanupApplyAction,
+  CleanupIssue,
+  ForeshadowingSummary,
+} from "./foreshadowing-cleanup"
 export { ABANDONABLE_STATUSES, createEmptyForeshadowingStore, getActiveForeshadowings, getForeshadowingWatermark, loadForeshadowingTracker, markAbandoned, saveForeshadowingTracker } from "./foreshadowing-tracker"
 export type { Foreshadowing, ForeshadowingStore } from "./foreshadowing-tracker"
 export { commitAcceptedDeepChapterDraft, buildManagedChapterDocument, finalizeAcceptedChapter, readManagedChapterForWrite } from "./formal-writeback"
@@ -2020,3 +2032,25 @@ export type {
   PromptOverridesStore,
   PromptTemplateVariables,
 } from "./prompt-overrides-store"
+
+// ── W4-06：角色工作台项目级隔离存储与正典写回显式命名导出 ──
+export {
+  CHARACTER_WORKSTATION_STORE_VERSION,
+  LEGACY_WORKSTATION_DRAFTS_KEY,
+  createEmptyCharacterWorkstationStore,
+  loadCharacterWorkstationStore,
+  migrateLegacyWorkstationDrafts,
+  normalizeCharacterWorkstationStore,
+  parseWorkstationDraftFields,
+  saveCharacterWorkstationDraft,
+  syncWorkstationDraftToCanonicalEntity,
+  toCharacterWorkstationDraftMap,
+} from "./character-workstation-store"
+export type {
+  CharacterWorkstationDraftEntry,
+  CharacterWorkstationStore,
+  CharacterWorkstationWriteOptions,
+  ParsedWorkstationCharacterFields,
+  SyncWorkstationDraftResult,
+  WorkstationCanonicalTarget,
+} from "./character-workstation-store"

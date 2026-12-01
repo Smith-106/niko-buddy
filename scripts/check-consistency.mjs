@@ -1517,6 +1517,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/aura-evolution.json": ["src/lib/novel/aura-evolution.ts"],
   ".novel/chapter-summaries.json": ["src/lib/novel/chapter-summaries.ts"],
   ".novel/chapter-workspace.json": ["src/lib/novel/chapter-workspace.ts"],
+  ".novel/character-workstation.json": ["src/lib/novel/character-workstation-store.ts"],
   ".novel/cognition-state.json": ["src/lib/novel/character-cognition.ts"],
   ".novel/continuity-overrides.json": ["src/lib/novel/continuity-overrides-store.ts"],
   ".novel/director-pipeline.json": ["src/lib/novel/director-pipeline-store.ts"],
