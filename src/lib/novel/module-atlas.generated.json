@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 4898,
-  "loc": 329152
+  "loc": 329219
  },
  "modules": [
   {
@@ -3906,7 +3906,7 @@
   {
    "p": "src/components/novel/main-control-view.tsx",
    "s": 16,
-   "l": 2057,
+   "l": 2124,
    "r": true,
    "o": false,
    "x": false,

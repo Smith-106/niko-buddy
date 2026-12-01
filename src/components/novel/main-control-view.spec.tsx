@@ -3027,7 +3027,7 @@ describe("REV-MC-01 / REV-MC-02 / REV-002 / REV-003：切项目本地状态隔�
     expect(screen.getByTestId("main-control-final").textContent).toContain("项目A结论")
     saveTraceSnapshot.mockClear()
 
-    // 1) 切到无快照的项目 B：项目 A 的待审批卡片 / 结论 / 轨迹必须立即归零
+    // 1) 切到无快照的项目 B：项目 A 的待审批卡片 / 结论 / 轨迹 / 输入目标必须立即归零（REV-MC-01 / REV-MC-03）
     wikiState.project = { id: "p2", path: "/proj-other" }
     rerender(<MainControlView />)
 
@@ -3035,10 +3035,11 @@ describe("REV-MC-01 / REV-MC-02 / REV-002 / REV-003：切项目本地状态隔�
     expect(screen.queryByTestId("main-control-step-status-call_proj1")).toBeNull()
     expect(screen.queryByTestId("main-control-final")).toBeNull()
     expect(screen.queryByTestId("main-control-trace-status-call_proj1")).toBeNull()
+    expect((screen.getByTestId("main-control-goal") as HTMLTextAreaElement).value).toBe("")
     expect(screen.getByTestId("main-control-trace-empty")).toBeTruthy()
     expect(saveTraceSnapshot.mock.calls.filter(([p]) => p === "/proj-other")).toHaveLength(0)
 
-    // 2) 切到已有快照的项目 C：允许正常回放 C 的快照，不得继续显示项目 A 的残留
+    // 2) 切到已有快照的项目 C：goalRef 已被清零，允许正常回填 C 的快照目标与回放提示
     loadTraceSnapshot.mockImplementation(async (projectPath: string) => {
       if (projectPath === "/proj-third") {
         return {
@@ -3079,9 +3080,19 @@ describe("REV-MC-01 / REV-MC-02 / REV-002 / REV-003：切项目本地状态隔�
     await waitFor(() =>
       expect(screen.getByTestId("main-control-final").textContent).toContain("项目C历史结论"),
     )
+    expect((screen.getByTestId("main-control-goal") as HTMLTextAreaElement).value).toBe("项目C目标")
+    expect(screen.getByTestId("main-control-goal-replay")).toBeTruthy()
     expect(screen.getByTestId("main-control-trace-entry-read_chapter")).toBeTruthy()
     expect(screen.queryByTestId("main-control-step-status-call_proj1")).toBeNull()
     expect(saveTraceSnapshot.mock.calls.filter(([p]) => p === "/proj-third")).toHaveLength(0)
+
+    // 3) 从带回放目标的项目 C 再切到无快照项目 D：goalFromReplay 与回放目标也必须清空
+    wikiState.project = { id: "p4", path: "/proj-fourth" }
+    rerender(<MainControlView />)
+
+    await waitFor(() => expect(loadTraceSnapshot).toHaveBeenCalledWith("/proj-fourth"))
+    expect((screen.getByTestId("main-control-goal") as HTMLTextAreaElement).value).toBe("")
+    expect(screen.queryByTestId("main-control-goal-replay")).toBeNull()
   })
 
   it("REV-MC-01 + REV-003：运行中无卸载切项目立即 abort 原控制器、忽略延迟结果并阻止跨项目写快照", async () => {
@@ -3319,6 +3330,210 @@ describe("REV-MC-01 / REV-MC-02 / REV-002 / REV-003：切项目本地状态隔�
     expect(screen.getByTestId("main-control-final").textContent).not.toContain("第一次过期结论")
     expect(screen.queryByTestId("main-control-trace-status-call_first_stale")).toBeNull()
     expect(screen.getByTestId("main-control-trace-status-call_second")).toBeTruthy()
+  })
+
+  it("REV-MC-04：project_create 在途切项目后在新项目点击 stop 仅中止原审批、禁止向新项目写快照且保留新项目回放", async () => {
+    const createStep = {
+      callId: "call_pc",
+      name: "project_create",
+      params: { projectPath: "/proj-created" },
+      status: "approval_required" as const,
+      preview: "创建并切换项目 /proj-created",
+      result: "尚未执行",
+      at: 100,
+      finishedAt: 110,
+    }
+    let approveSignal: AbortSignal | undefined
+    let rejectApprove!: (err: Error) => void
+    const approveToolCall = vi.fn(
+      (_callId: string, signal?: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          approveSignal = signal
+          rejectApprove = reject
+        }),
+    )
+
+    runMainControlAgent.mockResolvedValueOnce({
+      ok: true,
+      finalText: "请确认创建项目",
+      roundsUsed: 1,
+      steps: [createStep],
+      drafts: [],
+      approveToolCall,
+      rejectToolCall: vi.fn(() => true),
+    })
+
+    const { rerender } = render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "创建新项目" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(screen.getByTestId("main-control-step-approve-call_pc")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("main-control-step-approve-call_pc"))
+
+    await waitFor(() => expect(approveToolCall).toHaveBeenCalledWith("call_pc", expect.any(AbortSignal)))
+    loadTraceSnapshot.mockImplementation(async (projectPath: string) => {
+      if (projectPath === "/proj-created") {
+        return {
+          status: "ready",
+          snapshot: {
+            fileVersion: 2 as const,
+            goal: "新建项目目标",
+            savedAt: 1_700_000_000_400,
+            ok: true,
+            roundsUsed: 1,
+            finalText: "新建项目历史结论",
+            entries: [
+              {
+                callId: "call_created_read",
+                name: "read_chapter",
+                input: "{}",
+                result: "ok",
+                status: "done" as const,
+                startedAt: 1,
+                finishedAt: 51,
+                durationMs: 50,
+                title: "读取章节",
+                summary: "新建项目回放",
+                details: [],
+              },
+            ],
+            activities: [],
+          },
+        }
+      }
+      return null
+    })
+    saveTraceSnapshot.mockClear()
+
+    wikiState.project = { id: "p_created", path: "/proj-created" }
+    rerender(<MainControlView />)
+
+    await waitFor(() =>
+      expect(screen.getByTestId("main-control-final").textContent).toContain("新建项目历史结论"),
+    )
+    // busyApprovalCallId 在途使 stop 按钮在新项目可见；点击 stop 后仅 abort 源批准并阻止写新项目快照
+    fireEvent.click(screen.getByTestId("main-control-stop"))
+    expect(approveSignal?.aborted).toBe(true)
+
+    await act(async () => {
+      rejectApprove(new Error("aborted by stop"))
+      await Promise.resolve()
+    })
+
+    expect(saveTraceSnapshot).not.toHaveBeenCalled()
+    expect(screen.queryByTestId("main-control-error")).toBeNull()
+    expect(screen.getByTestId("main-control-final").textContent).toContain("新建项目历史结论")
+    expect(screen.getByTestId("main-control-trace-entry-read_chapter")).toBeTruthy()
+  })
+
+  it("REV-MC-04：有待拒绝步骤时无卸载切项目不触发旧项目 rejectToolCall 也不写跨项目快照", async () => {
+    const rejectToolCall = vi.fn(() => true)
+    runMainControlAgent.mockResolvedValueOnce({
+      ok: true,
+      finalText: "待拒绝步骤",
+      roundsUsed: 1,
+      steps: [
+        {
+          callId: "call_rej_guard",
+          name: "write_chapter",
+          params: { name: "第4章" },
+          status: "approval_required" as const,
+          preview: "待拒绝",
+          result: "尚未执行",
+          at: 10,
+          finishedAt: 20,
+        },
+      ],
+      drafts: [],
+      approveToolCall: vi.fn(),
+      rejectToolCall,
+    })
+
+    const { rerender } = render(<MainControlView />)
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "写第4章" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+
+    await waitFor(() => expect(screen.getByTestId("main-control-step-reject-call_rej_guard")).toBeTruthy())
+    saveTraceSnapshot.mockClear()
+
+    wikiState.project = { id: "p2", path: "/proj-other" }
+    rerender(<MainControlView />)
+
+    await waitFor(() => expect(loadTraceSnapshot).toHaveBeenCalledWith("/proj-other"))
+    expect(screen.queryByTestId("main-control-step-reject-call_rej_guard")).toBeNull()
+    expect(rejectToolCall).not.toHaveBeenCalled()
+    expect(saveTraceSnapshot).not.toHaveBeenCalled()
+  })
+
+  it("REV-MC-05：切项目重置深章提示与门控展开状态，且延迟失败的深章手动保存不得污染新项目 UI", async () => {
+    const originalClipboard = navigator.clipboard
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true })
+
+    try {
+      const passGate = { status: "passed" as const, verdict: "pass" as const, findings: [], repair_suggestions: [], retry_count: 0 }
+      runDeepChapterGeneration.mockResolvedValueOnce({
+        finalContent: "项目A深章正文",
+        taskBrief: "任务书",
+        draftContent: "项目A深章正文",
+        reviewResults: [],
+        revised: false,
+        finalConsistencyReviewed: true,
+        decisionGates: { consistency: passGate, anti_ai: passGate, quality: passGate, overall: "pass" },
+        manualReviewRequired: false,
+        retryCount: 0,
+        partial: false,
+        partialReason: null,
+      })
+
+      let rejectManualRetry!: (err: Error) => void
+      writeDraft
+        .mockRejectedValueOnce(new Error("auto save busy"))
+        .mockImplementationOnce(
+          () =>
+            new Promise((_resolve, reject) => {
+              rejectManualRetry = reject
+            }),
+        )
+
+      const { rerender } = render(<MainControlView />)
+      fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "写第8章" } })
+      fireEvent.click(screen.getByTestId("main-control-deep-run"))
+
+      await waitFor(() => expect(screen.getByTestId("main-control-deep-output")).toBeTruthy())
+      await waitFor(() =>
+        expect(screen.getByTestId("main-control-deep-save-status").textContent).toContain("auto save busy"),
+      )
+
+      // 触发 copy 提示与展开门控面板，并发起手动重试（挂起中）
+      fireEvent.click(screen.getByTestId("main-control-deep-gates-toggle"))
+      expect(screen.getByTestId("main-control-deep-gates-panel")).toBeTruthy()
+      fireEvent.click(screen.getByTestId("main-control-deep-copy"))
+      await waitFor(() => expect(screen.getByTestId("main-control-deep-copy-status")).toBeTruthy())
+
+      fireEvent.click(screen.getByTestId("main-control-deep-save-draft"))
+      await waitFor(() => expect(writeDraft).toHaveBeenCalledTimes(2))
+
+      // 在手动重试挂起期间无卸载切换到项目 B：所有深章 UI 提示/展开状态立即归零
+      wikiState.project = { id: "p2", path: "/proj-other" }
+      rerender(<MainControlView />)
+
+      await waitFor(() => expect(loadTraceSnapshot).toHaveBeenCalledWith("/proj-other"))
+      expect(screen.queryByTestId("main-control-deep-output")).toBeNull()
+      expect(screen.queryByTestId("main-control-deep-gates-panel")).toBeNull()
+      expect(screen.queryByTestId("main-control-deep-copy-status")).toBeNull()
+
+      // 旧项目手动保存随后 reject：禁止写入新项目状态
+      await act(async () => {
+        rejectManualRetry(new Error("Project A delayed failure"))
+        await Promise.resolve()
+      })
+
+      expect(screen.queryByTestId("main-control-deep-save-status")).toBeNull()
+      expect(screen.queryByText(/Project A delayed failure/)).toBeNull()
+    } finally {
+      Object.defineProperty(navigator, "clipboard", { value: originalClipboard, configurable: true })
+    }
   })
 })
 

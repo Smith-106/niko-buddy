@@ -303,6 +303,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
   const projectPathRef = useRef(projectPath)
   projectPathRef.current = projectPath
   const prevProjectPathRef = useRef(projectPath)
+  const lastActiveProjectPathRef = useRef(projectPath)
   const activeApprovalToolRef = useRef<string | null>(null)
   useEffect(() => {
     mountedRef.current = true
@@ -417,6 +418,13 @@ export function MainControlView(props: MainControlViewProps = {}) {
   useEffect(() => {
     const switchedProject = prevProjectPathRef.current !== projectPath
     prevProjectPathRef.current = projectPath
+    const switchedBetweenProjects =
+      lastActiveProjectPathRef.current !== "" &&
+      projectPath !== "" &&
+      lastActiveProjectPathRef.current !== projectPath
+    if (projectPath !== "") {
+      lastActiveProjectPathRef.current = projectPath
+    }
     useMainControlRuntimeStore.getState().syncProject(projectPath)
     setSnapshotIngestOpen(false)
     if (!switchedProject) return
@@ -428,6 +436,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
       abortRef.current = null
       setRunning(false)
       setBusyApprovalCallId(null)
+      setRunStartAt(null)
     }
     stepsRef.current = []
     resultRef.current = null
@@ -441,7 +450,18 @@ export function MainControlView(props: MainControlViewProps = {}) {
     setError(null)
     setCancelledAt(null)
     setPlanBlueprintNotice(null)
-  }, [projectPath])
+    setExpanded([])
+    setDeepSavingDraft(false)
+    setDeepSaveNote(null)
+    setDeepCopyNote(null)
+    setDeepGatesOpen(false)
+    if (switchedBetweenProjects) {
+      applyGoal("")
+      setGoalSource("user-input")
+      setGoalFromReplay(false)
+      setConfirmReplayGoal(false)
+    }
+  }, [applyGoal, projectPath])
 
   /**
    * 当前章节：优先「已打开的文件」（与采纳块同一数据源 selectedFile），
@@ -689,7 +709,12 @@ export function MainControlView(props: MainControlViewProps = {}) {
           planRecord = undefined
         }
       }
-      if (!mountedRef.current || projectPathRef.current !== runStartProjectPath || abortRef.current !== controller) {
+      if (
+        !mountedRef.current ||
+        projectPathRef.current !== runStartProjectPath ||
+        abortRef.current !== controller ||
+        controller.signal.aborted
+      ) {
         return
       }
       // RVF-01③：读到记录就带它的原文——但**不当强制约束**：
@@ -1151,6 +1176,8 @@ export function MainControlView(props: MainControlViewProps = {}) {
           })
           const afterSaveState = useMainControlRuntimeStore.getState()
           if (
+            mountedRef.current &&
+            projectPathRef.current === projectPath &&
             !controller.signal.aborted &&
             afterSaveState.deepOutput === out &&
             afterSaveState.deepSavedDraftId === null
@@ -1168,6 +1195,8 @@ export function MainControlView(props: MainControlViewProps = {}) {
         } catch (saveErr) {
           const afterErrState = useMainControlRuntimeStore.getState()
           if (
+            mountedRef.current &&
+            projectPathRef.current === projectPath &&
             !controller.signal.aborted &&
             afterErrState.deepOutput === out &&
             afterErrState.deepSavedDraftId === null
@@ -1179,7 +1208,13 @@ export function MainControlView(props: MainControlViewProps = {}) {
           }
         } finally {
           inFlightDeepAutoSaveOutputs.delete(out)
-          setDeepSavingDraft(false)
+          if (
+            mountedRef.current &&
+            projectPathRef.current === projectPath &&
+            useMainControlRuntimeStore.getState().deepOutput === out
+          ) {
+            setDeepSavingDraft(false)
+          }
         }
       }
     } catch (err) {
@@ -1198,9 +1233,10 @@ export function MainControlView(props: MainControlViewProps = {}) {
   }
 
   const handleSaveDeepOutputToDrafts = async () => {
+    const saveStartProjectPath = projectPathRef.current
     if (
       !deepOutput ||
-      !projectPath ||
+      !saveStartProjectPath ||
       deepSavingDraft ||
       deepSavedDraftId !== null ||
       inFlightDeepAutoSaveOutputs.has(deepOutput)
@@ -1215,15 +1251,19 @@ export function MainControlView(props: MainControlViewProps = {}) {
       const targetChapter = deepChapterNumber ?? currentChapterNumber
       const chapterName = targetChapter
         ? `第${targetChapter}章`
-        : goal.trim().slice(0, 30) || t("mainControl.deepChapterOutputTitle")
+        : goalRef.current.trim().slice(0, 30) || t("mainControl.deepChapterOutputTitle")
       const adoptionGate = resolveRealDeepAdoptionGate(targetOutput)
-      const saved = await writeDraft(projectPath, chapterName, targetOutput.finalContent, {
+      const saved = await writeDraft(saveStartProjectPath, chapterName, targetOutput.finalContent, {
         partial: targetOutput.partial,
         adoptionGate,
         sourceConversationId: "main-control:deep-chapter",
       })
       const currentState = useMainControlRuntimeStore.getState()
-      if (currentState.deepOutput === targetOutput) {
+      if (
+        mountedRef.current &&
+        projectPathRef.current === saveStartProjectPath &&
+        currentState.deepOutput === targetOutput
+      ) {
         if (saved?.id) {
           currentState.markDeepDraftSaved(targetOutput, saved.id)
           bumpDataVersion?.()
@@ -1234,26 +1274,53 @@ export function MainControlView(props: MainControlViewProps = {}) {
         }
       }
     } catch (err) {
-      const errText = t("mainControl.deepChapterSaveDraftFailed", { message: toErrorMessage(err) })
-      useMainControlRuntimeStore.getState().markDeepAutoSaveError(targetOutput, errText)
-      setDeepSaveNote({
-        text: errText,
-        isError: true,
-      })
+      const errState = useMainControlRuntimeStore.getState()
+      if (
+        mountedRef.current &&
+        projectPathRef.current === saveStartProjectPath &&
+        errState.deepOutput === targetOutput
+      ) {
+        const errText = t("mainControl.deepChapterSaveDraftFailed", { message: toErrorMessage(err) })
+        errState.markDeepAutoSaveError(targetOutput, errText)
+        setDeepSaveNote({
+          text: errText,
+          isError: true,
+        })
+      }
     } finally {
       inFlightDeepAutoSaveOutputs.delete(targetOutput)
-      setDeepSavingDraft(false)
+      if (
+        mountedRef.current &&
+        projectPathRef.current === saveStartProjectPath &&
+        useMainControlRuntimeStore.getState().deepOutput === targetOutput
+      ) {
+        setDeepSavingDraft(false)
+      }
     }
   }
 
   const handleCopyDeepOutput = async () => {
     if (!deepOutput) return
+    const copyStartProjectPath = projectPathRef.current
+    const targetOutput = deepOutput
     setDeepCopyNote(null)
     try {
-      await navigator.clipboard.writeText(deepOutput.finalContent)
-      setDeepCopyNote(t("mainControl.deepChapterCopied"))
+      await navigator.clipboard.writeText(targetOutput.finalContent)
+      if (
+        mountedRef.current &&
+        projectPathRef.current === copyStartProjectPath &&
+        useMainControlRuntimeStore.getState().deepOutput === targetOutput
+      ) {
+        setDeepCopyNote(t("mainControl.deepChapterCopied"))
+      }
     } catch (err) {
-      setDeepCopyNote(t("mainControl.deepChapterCopyFailed", { message: toErrorMessage(err) }))
+      if (
+        mountedRef.current &&
+        projectPathRef.current === copyStartProjectPath &&
+        useMainControlRuntimeStore.getState().deepOutput === targetOutput
+      ) {
+        setDeepCopyNote(t("mainControl.deepChapterCopyFailed", { message: toErrorMessage(err) }))
+      }
     }
   }
 
