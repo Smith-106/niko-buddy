@@ -184,6 +184,7 @@ function getActiveVoiceStyleGuide(profile: BookStyleProfile): WritingStyleVoiceG
  * - 所有写盘操作成功后通知 useWikiStore.getState().bumpDataVersion?.()。
  */
 export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
+  const trimmedProjectPath = projectPath.trim()
   const { t } = useTranslation()
   const setActiveView = useWikiStore((s) => s.setActiveView)
   const [activeTab, setActiveTab] = useState<StyleEngineTab>("presets")
@@ -201,8 +202,8 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
   const [exemplarForm, setExemplarForm] = useState<ExemplarFormState>(() => emptyExemplarForm())
 
   const mountedRef = useRef(true)
-  const activeProjectPathRef = useRef(projectPath)
-  activeProjectPathRef.current = projectPath
+  const activeProjectPathRef = useRef(trimmedProjectPath)
+  activeProjectPathRef.current = trimmedProjectPath
   const requestEpochRef = useRef(0)
   const savingRef = useRef(false)
 
@@ -226,11 +227,11 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
     setExemplarsLoading(false)
     setNotice("")
     setError("")
-  }, [projectPath])
+  }, [trimmedProjectPath])
 
   useEffect(() => {
     let cancelled = false
-    const targetPath = projectPath
+    const targetPath = trimmedProjectPath
     const startEpoch = requestEpochRef.current
     const isCurrent = () =>
       !cancelled &&
@@ -269,12 +270,12 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
     return () => {
       cancelled = true
     }
-  }, [projectPath, t])
+  }, [trimmedProjectPath, t])
 
   useEffect(() => {
     if (activeTab !== "exemplars") return
     let cancelled = false
-    const targetPath = projectPath
+    const targetPath = trimmedProjectPath
     const startEpoch = requestEpochRef.current
     const isCurrent = () =>
       !cancelled &&
@@ -307,7 +308,7 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
     return () => {
       cancelled = true
     }
-  }, [activeTab, projectPath, t])
+  }, [activeTab, trimmedProjectPath, t])
 
   async function runMutation(
     action: (targetPath: string, isCurrent: () => boolean) => Promise<string>,
@@ -712,7 +713,7 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
                 size="sm"
                 variant="outline"
                 data-testid="preset-empty-new-btn"
-                disabled={!projectPath}
+                disabled={!trimmedProjectPath}
                 onClick={() => setPresetForm(presetFormForCreate())}
               >
                 {t("novel.styleEngine.newPreset")}
@@ -864,7 +865,7 @@ export function StyleEngineView({ projectPath }: StyleEngineViewProps) {
               size="sm"
               variant="outline"
               data-testid="exemplar-new-btn"
-              disabled={!projectPath || saving}
+              disabled={!trimmedProjectPath || saving || exemplarsLoading}
               onClick={() => setExemplarForm(exemplarFormForCreate())}
             >
               {t("novel.styleEngine.newExemplar")}

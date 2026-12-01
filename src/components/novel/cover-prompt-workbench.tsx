@@ -201,21 +201,29 @@ export function CoverPromptWorkbench({
     return [baseEntry, ...keywordEntries]
   }, [sourceEntryIds, keywords, active])
 
-  const previewLineage = useMemo(() => {
-    if (!visualArtifact) return null
-    const assetId = `cover-preview:${title.trim() || visualArtifact.artifactId}`.slice(0, 128)
-    const [lineage] = buildVisualLineage({
-      lineages: [
-        {
-          assetId,
-          promptArtifactId: visualArtifact.artifactId.slice(0, 128),
-          promptArtifactVersion: visualArtifact.version.slice(0, 32),
-          sourceEntryIds: lineageSourceIds,
-        },
-      ],
-    })
-    return lineage
+  const { previewLineage, previewLineageError } = useMemo(() => {
+    if (!visualArtifact) {
+      return { previewLineage: null, previewLineageError: null }
+    }
+    try {
+      const assetId = `cover-preview:${title.trim() || visualArtifact.artifactId}`.slice(0, 128)
+      const [lineage] = buildVisualLineage({
+        lineages: [
+          {
+            assetId,
+            promptArtifactId: visualArtifact.artifactId.slice(0, 128),
+            promptArtifactVersion: visualArtifact.version.slice(0, 32),
+            sourceEntryIds: lineageSourceIds,
+          },
+        ],
+      })
+      return { previewLineage: lineage, previewLineageError: null }
+    } catch (err) {
+      return { previewLineage: null, previewLineageError: toErrorMessage(err) }
+    }
   }, [visualArtifact, title, lineageSourceIds])
+
+  const effectiveVisualArtifactError = visualArtifactError ?? previewLineageError
 
   // 空模板优雅降级：config 缺失/为空时给出可读提示，不崩溃。
   if (platforms.length === 0) {
@@ -314,13 +322,13 @@ export function CoverPromptWorkbench({
             <div className="whitespace-pre-wrap font-sans text-xs leading-relaxed text-foreground/90"><WikiReader body={briefText} /></div>
           </div>
         )}
-        {visualArtifactError && (
+        {effectiveVisualArtifactError && (
           <div
             role="alert"
             data-cover-artifact-warning="true"
             className="mt-1.5 rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
           >
-            {visualArtifactError}
+            {effectiveVisualArtifactError}
           </div>
         )}
         {previewLineage && (
@@ -337,7 +345,7 @@ export function CoverPromptWorkbench({
           port={imagePort}
           meta={{ title, genre, protagonistBrief: keywords, tone: genre, keyImagery: keywords.split(/[,，、]/).filter(Boolean).slice(0, 4) }}
           promptOverride={prompt || undefined}
-          promptArtifact={visualArtifactError ? promptArtifact : (visualArtifact ?? undefined)}
+          promptArtifact={effectiveVisualArtifactError ? promptArtifact : (visualArtifact ?? undefined)}
           sourceEntryIds={lineageSourceIds}
           ledgerDeps={ledgerDeps}
           now={now}

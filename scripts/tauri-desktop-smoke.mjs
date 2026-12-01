@@ -301,15 +301,19 @@ function createRpcClient(ws, childState = null) {
 
   function buildExitedError(command, id) {
     const tail = childState?.logs ? childState.logs.slice(-1500) : ""
-    return new Error(
+    const err = new Error(
       `Tauri process exited before RPC completed (command=${command}, id=${id}, code=${childState?.code}, signal=${childState?.signal})${tail ? `\nRecent logs:\n${tail}` : ""}`,
     )
+    err.fatal = true
+    return err
   }
 
   function abortAll(reason) {
     for (const [id, entry] of pending.entries()) {
       clearTimeout(entry.timer)
-      entry.reject(new Error(`${reason} (pending RPC ${entry.command} id=${id})`))
+      const err = new Error(`${reason} (pending RPC ${entry.command} id=${id})`)
+      err.fatal = true
+      entry.reject(err)
     }
     pending.clear()
   }
@@ -362,6 +366,7 @@ async function waitUntil(fn, description, timeoutMs = 15000, intervalMs = 200) {
       const val = await fn()
       if (val) return val
     } catch (err) {
+      if (err && err.fatal) throw err
       lastError = err
     }
     await sleep(intervalMs)
@@ -688,7 +693,7 @@ function createWebviewDriver(callBridge) {
 
 const ERROR_BOUNDARY_DETECT_EXPR = `((rootNode) => {
   const scope = rootNode || document;
-  if (scope.querySelector && scope.querySelector("vite-error-overlay")) {
+  if ((scope.querySelector && scope.querySelector("vite-error-overlay")) || document.querySelector("vite-error-overlay")) {
     return { triggered: true, snippet: "vite-error-overlay" };
   }
   const btnGroups = scope.querySelectorAll ? Array.from(scope.querySelectorAll("div.flex.items-center.gap-2")) : [];
@@ -2515,6 +2520,8 @@ async function main() {
             const wrapper = document.querySelector("div.flex.min-h-0.flex-1 > div > div.min-w-0.flex-1");
             if (!wrapper) return false;
             const r = wrapper.getBoundingClientRect();
+            const text = (wrapper.innerText || "").trim();
+            if (text === "加载中..." || text === "Loading...") return false;
             return wrapper.childElementCount > 0 && r.width > 0 && r.height > 0;
           `),
         `view "${viewId}" rendered non-zero contentWrapper`,

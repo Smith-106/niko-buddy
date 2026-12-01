@@ -3620,6 +3620,8 @@
       "readonlyNotice": "No project open (read-only): you can inspect default templates and preview variable substitution, while saving to .novel/prompt-overrides.json requires an open project.",
       "writableNotice": "Custom overrides save atomically to .novel/prompt-overrides.json with zero-key live variable preview; uncustomized prompts keep system defaults.",
       "customizedBadge": "Customized",
+      "legacyBadge": "Legacy (unused)",
+      "legacyNotice": "Legacy template: the active deep-chapter and review pipeline does not consume this override; edit the corresponding deepChapter* or reviewChapterSystem entry instead.",
       "prefixCacheHint": "Prefix cache safe: this stage override appends strictly after the stable outline+context prefix.",
       "templateLabel": "Prompt template (supports {{var}} placeholders)",
       "variablesHeading": "Sample variables (zero-key live preview)",
@@ -3627,6 +3629,7 @@
       "saveAction": "Save Override",
       "savingAction": "Saving…",
       "resetAction": "Reset Default",
+      "resettingAction": "Resetting…",
       "savedNotice": "Saved override for {{label}}",
       "resetNotice": "Reset {{label}} to default"
     },

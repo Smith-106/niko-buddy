@@ -370,3 +370,35 @@ describe("复制反馈自动复位", () => {
     expect(clipboard.writeText).toHaveBeenCalledTimes(1)
   })
 })
+
+describe("previewLineage 异常降级（STD-W4G-JC-08）", () => {
+  it("当 module:visual 工件缺少 artifactId 或 version 时在渲染期捕获 ZodError 并展示非致命告警", () => {
+    const emptyIdArtifact: PromptArtifact = {
+      artifactId: "",
+      version: "v1",
+      template: "模板 {{title}}",
+      vars: ["title"],
+      appliesTo: VISUAL_APPLIES_TO,
+      contentHash: computePromptTemplateHash("模板 {{title}}"),
+      testRefs: [],
+    }
+    const mockPort: CoverImagePort = { generate: vi.fn(async () => new Uint8Array([1])) }
+    render(<CoverPromptWorkbench templates={TEMPLATES} promptArtifact={emptyIdArtifact} imagePort={mockPort} />)
+
+    expect(screen.getByRole("alert")).toBeInTheDocument()
+    expect(document.querySelector('[data-cover-artifact-warning="true"]')).toBeTruthy()
+    expect(document.querySelector('[data-cover-lineage="true"]')).toBeNull()
+    expect(screen.getByTestId("cover-generate-card")).toBeTruthy()
+
+    cleanup()
+
+    const emptyVersionArtifact: PromptArtifact = {
+      ...emptyIdArtifact,
+      artifactId: "pa-valid",
+      version: "",
+    }
+    render(<CoverPromptWorkbench templates={TEMPLATES} promptArtifact={emptyVersionArtifact} imagePort={mockPort} />)
+    expect(document.querySelector('[data-cover-artifact-warning="true"]')).toBeTruthy()
+    expect(document.querySelector('[data-cover-lineage="true"]')).toBeNull()
+  })
+})

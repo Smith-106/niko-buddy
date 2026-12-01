@@ -28,6 +28,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 
 import {
   loadWritingStyleStore,
+  saveWritingStyleStore,
   upsertWritingStylePreset,
   createWritingStylePreset,
   updateWritingStylePreset,
@@ -38,6 +39,7 @@ import {
   buildWritingStyleContext,
   buildWritingStyleVoiceGuide,
 } from "./writing-style-store"
+import { __resetLocksForTest } from "./novel-locks"
 
 const PROJECT = "E:/Novel"
 
@@ -62,6 +64,7 @@ function makeProfile(overrides: Partial<BookStyleProfile> = {}): BookStyleProfil
 }
 
 beforeEach(() => {
+  __resetLocksForTest()
   mem.clear()
   fsHooks.readDelayMs = 0
 })
@@ -494,5 +497,27 @@ describe("writing-style-store", () => {
     expect(finalStore.styles.map((s) => s.name)).toEqual(["并发文风一", "并发文风二"])
     expect(finalStore.enabledStyleId).toBe(p1.id)
     expect(finalStore.styles.find((s) => s.id === p2.id)?.profile.constitution).toBe("并发更新宪法")
+  })
+
+  it("rejects blank projectPath on all write APIs and normalizes padded projectPath across locks and disk paths (STD-W4G-03)", async () => {
+    mem.set("   /.niko-buddy/writing-style.json", JSON.stringify({ version: 1, enabledStyleId: null, styles: [] }))
+    expect(await loadWritingStyleStore("   ")).toEqual({ version: 1, enabledStyleId: null, styles: [] })
+
+    await expect(saveWritingStyleStore("   ", { version: 1, enabledStyleId: null, styles: [] })).rejects.toThrow("缺少项目路径")
+    await expect(upsertWritingStylePreset("   ", { name: "x", sourceBook: "b", profile: makeProfile() })).rejects.toThrow("缺少项目路径")
+    await expect(createWritingStylePreset("   ", { name: "x" })).rejects.toThrow("缺少项目路径")
+    await expect(updateWritingStylePreset("   ", "id-1", { name: "y" })).rejects.toThrow("缺少项目路径")
+    await expect(duplicateWritingStylePreset("   ", "id-1")).rejects.toThrow("缺少项目路径")
+    await expect(deleteWritingStylePreset("   ", "id-1")).rejects.toThrow("缺少项目路径")
+    await expect(setEnabledWritingStyle("   ", null)).rejects.toThrow("缺少项目路径")
+
+    fsHooks.readDelayMs = 10
+    const [p1, p2] = await Promise.all([
+      createWritingStylePreset(`  ${PROJECT}  `, { name: "空格文风甲", sourceBook: "甲" }),
+      createWritingStylePreset(PROJECT, { name: "无空格文风乙", sourceBook: "乙" }),
+    ])
+    expect(mem.has(`${PROJECT}/.niko-buddy/writing-style.json`)).toBe(true)
+    const loaded = await loadWritingStyleStore(`  ${PROJECT}  `)
+    expect(loaded.styles.map((s) => s.id)).toEqual([p1.id, p2.id])
   })
 })

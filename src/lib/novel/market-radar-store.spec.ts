@@ -24,6 +24,7 @@ import {
   setMarketRadarUseInContext,
 } from "./market-radar-store"
 import * as trendRadar from "./trend-radar"
+import { __resetLocksForTest } from "./novel-locks"
 
 const diskFiles = vi.hoisted(() => new Map<string, string>())
 const mockSafeFetch = vi.hoisted(() => vi.fn())
@@ -57,6 +58,7 @@ describe("market-radar-store", () => {
   const fixedNow = () => "2026-12-01T08:00:00.000Z"
 
   beforeEach(() => {
+    __resetLocksForTest()
     diskFiles.clear()
     mockSafeFetch.mockReset()
     mockReadFile.mockClear()
@@ -688,6 +690,45 @@ describe("market-radar-store", () => {
       const finalStore = await loadMarketRadarStore(projectPath)
       expect(finalStore.signals.map((s) => s.topic)).toEqual(["并发信号乙", "并发信号甲"])
       expect(finalStore.useInContext).toBe(true)
+    })
+
+    it("空白 projectPath：load 回退为空 store，全部写入口 fail-closed 拒写；带首尾空白路径共享锁并归一化落盘（STD-W4G-03）", async () => {
+      const emptyLoaded = await loadMarketRadarStore("   ")
+      expect(emptyLoaded).toEqual(createEmptyMarketRadarStore())
+      expect(mockReadFile).not.toHaveBeenCalled()
+
+      await expect(
+        saveMarketRadarStore("   ", createEmptyMarketRadarStore()),
+      ).rejects.toThrow("缺少项目路径")
+      await expect(
+        importLocalMarketSignals("   ", "- 测试信号 (热度: 80)", "markdown"),
+      ).rejects.toThrow("缺少项目路径")
+      await expect(
+        fetchPublicMarketFeed("   ", "https://example.com/rss"),
+      ).rejects.toThrow("缺少项目路径")
+      expect(mockSafeFetch).not.toHaveBeenCalled()
+      await expect(removeMarketRadarSignal("   ", "sig-1")).rejects.toThrow("缺少项目路径")
+      await expect(clearMarketRadarSignals("   ")).rejects.toThrow("缺少项目路径")
+      await expect(setMarketRadarUseInContext("   ", true)).rejects.toThrow("缺少项目路径")
+      expect(mockWriteFileAtomic).not.toHaveBeenCalled()
+
+      mockReadFile.mockImplementation(async (filePath: string) => {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        return diskFiles.get(filePath) ?? ""
+      })
+
+      await Promise.all([
+        importLocalMarketSignals(`  ${projectPath}  `, "- 首尾空白信号 (热度: 85)", "markdown", {
+          defaultSourceRef: "local:trim-a",
+          now: fixedNow,
+        }),
+        setMarketRadarUseInContext(projectPath, true, { now: fixedNow }),
+      ])
+
+      expect(diskFiles.has(`${projectPath}/.novel/market-radar.json`)).toBe(true)
+      const trimmedLoaded = await loadMarketRadarStore(`  ${projectPath}  `)
+      expect(trimmedLoaded.signals.map((s) => s.topic)).toEqual(["首尾空白信号"])
+      expect(trimmedLoaded.useInContext).toBe(true)
     })
   })
 })

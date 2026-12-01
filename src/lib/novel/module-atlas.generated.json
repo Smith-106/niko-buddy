@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 4887,
-  "loc": 327694
+  "loc": 327798
  },
  "modules": [
   {
@@ -3186,7 +3186,7 @@
   {
    "p": "src/components/novel/cover-prompt-workbench.tsx",
    "s": 16,
-   "l": 349,
+   "l": 357,
    "r": true,
    "o": false,
    "x": false,
@@ -4158,7 +4158,7 @@
   {
    "p": "src/components/novel/prompt-registry-panel.tsx",
    "s": 16,
-   "l": 438,
+   "l": 495,
    "r": true,
    "o": false,
    "x": false,
@@ -4694,7 +4694,7 @@
   {
    "p": "src/components/novel/style-engine-view.tsx",
    "s": 16,
-   "l": 1023,
+   "l": 1024,
    "r": true,
    "o": false,
    "x": false,
@@ -13668,7 +13668,7 @@
   {
    "p": "src/lib/novel/market-radar-store.ts",
    "s": 18,
-   "l": 883,
+   "l": 901,
    "r": true,
    "o": false,
    "x": false,
@@ -14624,7 +14624,7 @@
   {
    "p": "src/lib/novel/prompt-overrides-store.ts",
    "s": 18,
-   "l": 703,
+   "l": 704,
    "r": true,
    "o": false,
    "x": false,
@@ -16483,7 +16483,7 @@
   {
    "p": "src/lib/novel/writing-style-store.ts",
    "s": 15,
-   "l": 454,
+   "l": 473,
    "r": true,
    "o": false,
    "x": false,

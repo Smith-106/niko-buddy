@@ -56,6 +56,14 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
     createEmptyPromptOverridesStore,
   )
   const hasLoadedOverridesRef = useRef(false)
+  const mountedRef = useRef(true)
+  const activeProjectPathRef = useRef(trimmedProjectPath)
+  activeProjectPathRef.current = trimmedProjectPath
+  const requestEpochRef = useRef(0)
+  const pendingActionRef = useRef<{
+    id: PromptOverrideId
+    kind: "save" | "reset"
+  } | null>(null)
   const [expandedOverrideId, setExpandedOverrideId] = useState<PromptOverrideId | null>(null)
   const [draftTemplates, setDraftTemplates] = useState<Partial<Record<PromptOverrideId, string>>>({})
   const [sampleVarMap, setSampleVarMap] = useState<Partial<Record<PromptOverrideId, Record<string, string>>>>({})
@@ -68,6 +76,17 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
   const [errorById, setErrorById] = useState<Partial<Record<PromptOverrideId, string>>>({})
 
   useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      requestEpochRef.current += 1
+    }
+  }, [])
+
+  useEffect(() => {
+    requestEpochRef.current += 1
+    pendingActionRef.current = null
+    setPendingAction(null)
     setDraftTemplates({})
     setSampleVarMap({})
     setFeedbackById({})
@@ -80,13 +99,21 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
       return
     }
     let cancelled = false
-    void loadPromptOverridesStore(trimmedProjectPath).then((loaded) => {
-      if (!cancelled) {
-        const hasAny = Object.keys(loaded.overrides).length > 0
-        if (hasAny || hasLoadedOverridesRef.current) {
-          hasLoadedOverridesRef.current = hasAny
-          setOverrideStore(loaded)
-        }
+    const targetPath = trimmedProjectPath
+    const startEpoch = requestEpochRef.current
+    const isCurrent = () =>
+      !cancelled &&
+      mountedRef.current &&
+      activeProjectPathRef.current === targetPath &&
+      requestEpochRef.current === startEpoch
+    void loadPromptOverridesStore(targetPath).then((loaded) => {
+      if (!isCurrent()) {
+        return
+      }
+      const hasAny = Object.keys(loaded.overrides).length > 0
+      if (hasAny || hasLoadedOverridesRef.current) {
+        hasLoadedOverridesRef.current = hasAny
+        setOverrideStore(loaded)
       }
     })
     return () => {
@@ -95,15 +122,26 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
   }, [hasProject, trimmedProjectPath])
 
   const handleSaveOverride = async (descriptor: PromptOverrideDescriptor) => {
+    if (!hasProject || pendingActionRef.current !== null) return
+    const targetPath = trimmedProjectPath
+    requestEpochRef.current += 1
+    const startEpoch = requestEpochRef.current
+    const isCurrent = () =>
+      mountedRef.current &&
+      activeProjectPathRef.current === targetPath &&
+      requestEpochRef.current === startEpoch
     const draft =
       draftTemplates[descriptor.id]
       ?? overrideStore.overrides[descriptor.id]?.template
       ?? descriptor.defaultTemplate
+    const nextPending = { id: descriptor.id, kind: "save" as const }
     setErrorById((prev) => ({ ...prev, [descriptor.id]: undefined }))
     setFeedbackById((prev) => ({ ...prev, [descriptor.id]: undefined }))
-    setPendingAction({ id: descriptor.id, kind: "save" })
+    pendingActionRef.current = nextPending
+    setPendingAction(nextPending)
     try {
-      const nextStore = await savePromptOverride(trimmedProjectPath, descriptor.id, draft)
+      const nextStore = await savePromptOverride(targetPath, descriptor.id, draft)
+      if (!isCurrent()) return
       hasLoadedOverridesRef.current = Object.keys(nextStore.overrides).length > 0
       setOverrideStore(nextStore)
       setFeedbackById((prev) => ({
@@ -114,18 +152,33 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
       }))
       useWikiStore.getState().bumpDataVersion?.()
     } catch (caught) {
+      if (!isCurrent()) return
       setErrorById((prev) => ({ ...prev, [descriptor.id]: toErrorMessage(caught) }))
     } finally {
-      setPendingAction(null)
+      if (isCurrent()) {
+        pendingActionRef.current = null
+        setPendingAction(null)
+      }
     }
   }
 
   const handleResetOverride = async (descriptor: PromptOverrideDescriptor) => {
+    if (!hasProject || pendingActionRef.current !== null) return
+    const targetPath = trimmedProjectPath
+    requestEpochRef.current += 1
+    const startEpoch = requestEpochRef.current
+    const isCurrent = () =>
+      mountedRef.current &&
+      activeProjectPathRef.current === targetPath &&
+      requestEpochRef.current === startEpoch
+    const nextPending = { id: descriptor.id, kind: "reset" as const }
     setErrorById((prev) => ({ ...prev, [descriptor.id]: undefined }))
     setFeedbackById((prev) => ({ ...prev, [descriptor.id]: undefined }))
-    setPendingAction({ id: descriptor.id, kind: "reset" })
+    pendingActionRef.current = nextPending
+    setPendingAction(nextPending)
     try {
-      const nextStore = await resetPromptOverride(trimmedProjectPath, descriptor.id)
+      const nextStore = await resetPromptOverride(targetPath, descriptor.id)
+      if (!isCurrent()) return
       hasLoadedOverridesRef.current = Object.keys(nextStore.overrides).length > 0
       setOverrideStore(nextStore)
       setDraftTemplates((prev) => {
@@ -141,9 +194,13 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
       }))
       useWikiStore.getState().bumpDataVersion?.()
     } catch (caught) {
+      if (!isCurrent()) return
       setErrorById((prev) => ({ ...prev, [descriptor.id]: toErrorMessage(caught) }))
     } finally {
-      setPendingAction(null)
+      if (isCurrent()) {
+        pendingActionRef.current = null
+        setPendingAction(null)
+      }
     }
   }
 

@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { PromptRegistryPanel } from "./prompt-registry-panel"
 import type { PromptRegistryEntry } from "@/lib/novel"
+import zhLocale from "@/i18n/zh.json"
+import enLocale from "@/i18n/en.json"
 
 const mockState = vi.hoisted(() => ({
   files: new Map<string, string>(),
@@ -424,5 +426,98 @@ describe("PromptRegistryPanel", () => {
     })
     fireEvent.click(screen.getByTestId("prompt-override-toggle-deepChapterDraft"))
     expect(screen.getByTestId("prompt-override-reset-deepChapterDraft").textContent).toContain("恢复默认")
+  })
+
+  it("zh.json 与 en.json 均完整登记 legacyBadge / legacyNotice / resettingAction 且英文文案无中文回落（STD-W4G-01）", () => {
+    const zhRegistry = zhLocale.novel.promptRegistry as Record<string, string>
+    const enRegistry = enLocale.novel.promptRegistry as Record<string, string>
+    for (const key of ["legacyBadge", "legacyNotice", "resettingAction"] as const) {
+      expect(typeof zhRegistry[key]).toBe("string")
+      expect(zhRegistry[key].trim().length).toBeGreaterThan(0)
+      expect(typeof enRegistry[key]).toBe("string")
+      expect(enRegistry[key].trim().length).toBeGreaterThan(0)
+      expect(/[\u4e00-\u9fff]/.test(enRegistry[key])).toBe(false)
+    }
+  })
+
+  it("保存/恢复进行中切换 projectPath 会立刻复位忙碌状态，且旧项目迟到完成或失败不污染新项目（STD-W4G-02）", async () => {
+    mockState.files.set(
+      "E:/ProjB/.novel/prompt-overrides.json",
+      JSON.stringify({
+        version: 1,
+        updatedAt: "2026-12-01T00:00:00.000Z",
+        overrides: {
+          outlineGeneration: {
+            template: "项目B保留大纲：{{genre}} / {{premise}}",
+            updatedAt: "2026-12-01T00:00:00.000Z",
+          },
+        },
+      }),
+    )
+
+    let resolveSaveA!: () => void
+    mockState.writeFileAtomic.mockImplementationOnce(
+      () => new Promise<void>((resolve) => {
+        resolveSaveA = resolve
+      }),
+    )
+
+    const { rerender } = render(<PromptRegistryPanel entries={entries} projectPath="E:/ProjA" />)
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-deepChapterDraft"))
+    fireEvent.change(screen.getByTestId("prompt-override-editor-deepChapterDraft"), {
+      target: { value: "项目A延迟保存：{{userRequest}}" },
+    })
+    fireEvent.click(screen.getByTestId("prompt-override-save-deepChapterDraft"))
+
+    expect(
+      (screen.getByTestId("prompt-override-save-deepChapterDraft") as HTMLButtonElement).disabled,
+    ).toBe(true)
+
+    await waitFor(() => {
+      expect(resolveSaveA).toBeTypeOf("function")
+    })
+
+    // 在项目A保存尚未完成时切换到项目B：按钮立刻可用，且切后显示项目B覆盖状态
+    rerender(<PromptRegistryPanel entries={entries} projectPath="E:/ProjB" />)
+    expect(
+      (screen.getByTestId("prompt-override-save-deepChapterDraft") as HTMLButtonElement).disabled,
+    ).toBe(false)
+    await waitFor(() => {
+      expect(screen.getByTestId("prompt-override-badge-outlineGeneration")).toBeTruthy()
+    })
+    const bumpsBeforeStaleResolve = mockState.bumpDataVersion.mock.calls.length
+
+    // 项目A迟到成功：不得覆盖项目B的 overrideStore / feedback / error，也不得触发 bumpDataVersion
+    resolveSaveA()
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(screen.queryByTestId("prompt-override-badge-deepChapterDraft")).toBeNull()
+    expect(screen.queryByTestId("prompt-override-status-deepChapterDraft")).toBeNull()
+    expect(screen.getByTestId("prompt-override-badge-outlineGeneration")).toBeTruthy()
+    expect(mockState.bumpDataVersion).toHaveBeenCalledTimes(bumpsBeforeStaleResolve)
+
+    // 再测项目B挂起 reset 且在结束前切回项目A后失败：迟到 catch 不得写入项目A错误状态
+    let rejectResetB!: (err: Error) => void
+    mockState.writeFileAtomic.mockImplementationOnce(
+      () => new Promise<void>((_, reject) => {
+        rejectResetB = reject
+      }),
+    )
+    fireEvent.click(screen.getByTestId("prompt-override-toggle-outlineGeneration"))
+    fireEvent.click(screen.getByTestId("prompt-override-reset-outlineGeneration"))
+    await waitFor(() => {
+      expect(rejectResetB).toBeTypeOf("function")
+    })
+
+    rerender(<PromptRegistryPanel entries={entries} projectPath="E:/ProjA" />)
+    expect(
+      (screen.getByTestId("prompt-override-reset-outlineGeneration") as HTMLButtonElement).disabled,
+    ).toBe(false)
+
+    rejectResetB(new Error("ProjB late reset failure"))
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(screen.queryByTestId("prompt-override-error-outlineGeneration")).toBeNull()
+    expect(mockState.bumpDataVersion).toHaveBeenCalledTimes(bumpsBeforeStaleResolve)
   })
 })

@@ -634,9 +634,21 @@ function assertCleanPublicResponse(res: SafeWebPageResponse): void {
   }
 }
 
+function requireMarketRadarProjectPath(projectPath: string, action: string): string {
+  const trimmed = projectPath.trim()
+  if (!trimmed) {
+    throw new Error(`缺少项目路径，无法${action}`)
+  }
+  return trimmed
+}
+
 /** 加载 `<projectPath>/.novel/market-radar.json`，缺文件回退为空，结构损坏显式报错。 */
 export async function loadMarketRadarStore(projectPath: string): Promise<MarketRadarStore> {
-  const raw = await marketRadarAtomicStore.load(projectPath)
+  const trimmedProjectPath = projectPath.trim()
+  if (!trimmedProjectPath) {
+    return createEmptyMarketRadarStore()
+  }
+  const raw = await marketRadarAtomicStore.load(trimmedProjectPath)
   const parsed = MARKET_RADAR_STORE_SCHEMA.safeParse(raw)
   if (!parsed.success) {
     throw new MarketRadarError("CORRUPT_STORE", "市场雷达存储结构校验失败")
@@ -660,6 +672,7 @@ export async function saveMarketRadarStore(
   nextStore: MarketRadarStore,
   options: { readonly now?: () => string } = {},
 ): Promise<MarketRadarStore> {
+  const trimmedProjectPath = requireMarketRadarProjectPath(projectPath, "保存市场雷达数据")
   const updatedAt = options.now?.() ?? (nextStore.updatedAt.trim() || new Date().toISOString())
   const boundedSignals = sortMarketRadarSignals(nextStore.signals).slice(0, MAX_MARKET_RADAR_SIGNALS)
 
@@ -691,7 +704,7 @@ export async function saveMarketRadarStore(
     artifact,
   }
   const validated = MARKET_RADAR_STORE_SCHEMA.parse(cleanStore)
-  await marketRadarAtomicStore.save(projectPath, validated)
+  await marketRadarAtomicStore.save(trimmedProjectPath, validated)
   return validated
 }
 
@@ -725,15 +738,16 @@ export async function importLocalMarketSignals(
   format: LocalMarketFormat,
   options: MarketRadarMutateOptions = {},
 ): Promise<MarketRadarStore> {
-  return withProjectLock(`market-radar:${projectPath}`, async () => {
-    const current = await loadMarketRadarStore(projectPath)
+  const trimmedProjectPath = requireMarketRadarProjectPath(projectPath, "导入市场雷达信号")
+  return withProjectLock(`market-radar:${trimmedProjectPath}`, async () => {
+    const current = await loadMarketRadarStore(trimmedProjectPath)
     const imported = parseLocalMarketText(rawText, format, {
       defaultSourceRef: options.defaultSourceRef,
       now: options.now,
     })
     const nextSignals = mergeSignalLists(current.signals, imported, options.mode ?? "merge")
     return saveMarketRadarStore(
-      projectPath,
+      trimmedProjectPath,
       {
         ...current,
         updatedAt: options.now?.() ?? new Date().toISOString(),
@@ -750,6 +764,7 @@ export async function fetchPublicMarketFeed(
   rawUrl: string,
   options: FetchPublicFeedOptions = {},
 ): Promise<MarketRadarStore> {
+  const trimmedProjectPath = requireMarketRadarProjectPath(projectPath, "抓取公开市场 Feed")
   const normalizedUrl = assertPublicHttpUrl(rawUrl)
   const fetcher = options.fetchPage ?? safeFetchWebPageViaRust
   const res = await fetcher(normalizedUrl, 5)
@@ -762,11 +777,11 @@ export async function fetchPublicMarketFeed(
     throw new MarketRadarError("EMPTY_FEED", "未能从公开页面解析出有效热点信号")
   }
 
-  return withProjectLock(`market-radar:${projectPath}`, async () => {
-    const current = await loadMarketRadarStore(projectPath)
+  return withProjectLock(`market-radar:${trimmedProjectPath}`, async () => {
+    const current = await loadMarketRadarStore(trimmedProjectPath)
     const nextSignals = mergeSignalLists(current.signals, entries, options.mode ?? "merge")
     return saveMarketRadarStore(
-      projectPath,
+      trimmedProjectPath,
       {
         ...current,
         updatedAt: capturedAt,
@@ -784,11 +799,12 @@ export async function removeMarketRadarSignal(
   signalId: string,
   options: { readonly now?: () => string } = {},
 ): Promise<MarketRadarStore> {
-  return withProjectLock(`market-radar:${projectPath}`, async () => {
-    const current = await loadMarketRadarStore(projectPath)
+  const trimmedProjectPath = requireMarketRadarProjectPath(projectPath, "移除市场雷达信号")
+  return withProjectLock(`market-radar:${trimmedProjectPath}`, async () => {
+    const current = await loadMarketRadarStore(trimmedProjectPath)
     const nextSignals = current.signals.filter((s) => s.signalId !== signalId)
     return saveMarketRadarStore(
-      projectPath,
+      trimmedProjectPath,
       {
         ...current,
         updatedAt: options.now?.() ?? new Date().toISOString(),
@@ -804,10 +820,11 @@ export async function clearMarketRadarSignals(
   projectPath: string,
   options: { readonly now?: () => string } = {},
 ): Promise<MarketRadarStore> {
-  return withProjectLock(`market-radar:${projectPath}`, async () => {
-    const current = await loadMarketRadarStore(projectPath)
+  const trimmedProjectPath = requireMarketRadarProjectPath(projectPath, "清空市场雷达信号")
+  return withProjectLock(`market-radar:${trimmedProjectPath}`, async () => {
+    const current = await loadMarketRadarStore(trimmedProjectPath)
     return saveMarketRadarStore(
-      projectPath,
+      trimmedProjectPath,
       {
         ...current,
         updatedAt: options.now?.() ?? new Date().toISOString(),
@@ -824,10 +841,11 @@ export async function setMarketRadarUseInContext(
   useInContext: boolean,
   options: { readonly now?: () => string } = {},
 ): Promise<MarketRadarStore> {
-  return withProjectLock(`market-radar:${projectPath}`, async () => {
-    const current = await loadMarketRadarStore(projectPath)
+  const trimmedProjectPath = requireMarketRadarProjectPath(projectPath, "更新市场雷达上下文开关")
+  return withProjectLock(`market-radar:${trimmedProjectPath}`, async () => {
+    const current = await loadMarketRadarStore(trimmedProjectPath)
     return saveMarketRadarStore(
-      projectPath,
+      trimmedProjectPath,
       {
         ...current,
         updatedAt: options.now?.() ?? new Date().toISOString(),

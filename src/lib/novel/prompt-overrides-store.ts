@@ -579,11 +579,12 @@ const promptOverridesAtomicStore = createAtomicJsonStore<PromptOverridesStore>(
  * 空项目路径、文件缺失、损坏 JSON 或读写异常一律降级为空覆写，不阻塞生产与单测链路。
  */
 export async function loadPromptOverridesStore(projectPath: string): Promise<PromptOverridesStore> {
-  if (!projectPath.trim()) {
+  const trimmedProjectPath = projectPath.trim()
+  if (!trimmedProjectPath) {
     return createEmptyPromptOverridesStore()
   }
   try {
-    const loaded = await promptOverridesAtomicStore.load(projectPath)
+    const loaded = await promptOverridesAtomicStore.load(trimmedProjectPath)
     return normalizePromptOverridesStore(loaded)
   } catch (err) {
     logger.warn("prompt-overrides", `load prompt overrides failed, fallback to empty: ${toErrorMessage(err)}`)
@@ -610,7 +611,7 @@ export async function savePromptOverride(
   }
   // STD-W4-04: 外层项目写锁包住 RMW，createAtomicJsonStore 内无锁，不会产生嵌套锁死锁。
   return withProjectLock(`prompt-overrides:${trimmedProjectPath}`, async () => {
-    const current = await loadPromptOverridesStore(projectPath)
+    const current = await loadPromptOverridesStore(trimmedProjectPath)
     const now = (options?.now ?? defaultNowIso)()
     const next: PromptOverridesStore = {
       version: PROMPT_OVERRIDES_VERSION,
@@ -623,7 +624,7 @@ export async function savePromptOverride(
         },
       },
     }
-    await promptOverridesAtomicStore.save(projectPath, next)
+    await promptOverridesAtomicStore.save(trimmedProjectPath, next)
     return next
   })
 }
@@ -642,7 +643,7 @@ export async function resetPromptOverride(
     throw new Error(`不支持的提示词覆盖标识：${String(promptId)}`)
   }
   return withProjectLock(`prompt-overrides:${trimmedProjectPath}`, async () => {
-    const current = await loadPromptOverridesStore(projectPath)
+    const current = await loadPromptOverridesStore(trimmedProjectPath)
     const now = (options?.now ?? defaultNowIso)()
     const nextOverrides = { ...current.overrides }
     delete nextOverrides[promptId]
@@ -651,7 +652,7 @@ export async function resetPromptOverride(
       updatedAt: now,
       overrides: nextOverrides,
     }
-    await promptOverridesAtomicStore.save(projectPath, next)
+    await promptOverridesAtomicStore.save(trimmedProjectPath, next)
     return next
   })
 }

@@ -326,6 +326,42 @@ describe("prompt-overrides-store persistence (load/save/reset)", () => {
     expect(afterMixedOps.overrides.deepChapterDraft?.template).toBe("草稿覆写 {{userRequest}}")
     expect(afterMixedOps.overrides.reviewChapterSystem?.template).toBe("审稿覆写 {{langReminder}}")
   })
+
+  it("normalizes padded projectPath consistently across lock key, load, save, and reset", async () => {
+    const disk = new Map<string, string>()
+    fsMocks.readFile.mockImplementation(async (filePath: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      const raw = disk.get(filePath)
+      if (raw === undefined) {
+        throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+      }
+      return raw
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (filePath: string, content: string) => {
+      await new Promise((resolve) => setTimeout(resolve, 10))
+      disk.set(filePath, content)
+    })
+
+    await Promise.all([
+      savePromptOverride("  E:/Novel  ", "outlineGeneration", "空格大纲 {{genre}}"),
+      savePromptOverride("E:/Novel", "deepChapterDraft", "无空格草稿 {{userRequest}}"),
+    ])
+
+    expect(fsMocks.createDirectory).toHaveBeenCalledWith("E:/Novel/.novel")
+    expect(fsMocks.readFile).toHaveBeenCalledWith("E:/Novel/.novel/prompt-overrides.json")
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledWith(
+      "E:/Novel/.novel/prompt-overrides.json",
+      expect.any(String),
+    )
+
+    const loaded = await loadPromptOverridesStore("  E:/Novel  ")
+    expect(loaded.overrides.outlineGeneration?.template).toBe("空格大纲 {{genre}}")
+    expect(loaded.overrides.deepChapterDraft?.template).toBe("无空格草稿 {{userRequest}}")
+
+    const afterReset = await resetPromptOverride("  E:/Novel  ", "outlineGeneration")
+    expect(afterReset.overrides.outlineGeneration).toBeUndefined()
+    expect(afterReset.overrides.deepChapterDraft?.template).toBe("无空格草稿 {{userRequest}}")
+  })
 })
 
 describe("renderPromptWithVariables & resolvePromptOverrideTemplate", () => {
