@@ -433,12 +433,20 @@ impl CanonCommandState {
 // `#[tauri::command]` 包装（首参 project_id 进签名；JS 侧 camelCase = projectId）
 // ──────────────────────────────────────────────────────────────────────────
 
+fn assert_canon_project_scope(
+    project_id: &str,
+    access: crate::fs_scope::Access,
+) -> Result<(), String> {
+    crate::fs_scope::assert_path(std::path::Path::new(project_id), access)
+}
+
 #[tauri::command]
 pub async fn canon_upsert_entities(
     state: State<'_, CanonCommandState>,
     project_id: String,
     entities: Vec<CanonEntity>,
 ) -> Result<CanonUpsertEntitiesResponse, String> {
+    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
     canon_upsert_entities_impl(state.inner(), project_id, entities).await
 }
 
@@ -448,6 +456,7 @@ pub async fn canon_query(
     project_id: String,
     filter: CanonEdgeFilter,
 ) -> Result<CanonQueryResponse, String> {
+    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
     canon_query_impl(state.inner(), project_id, filter).await
 }
 
@@ -457,6 +466,7 @@ pub async fn canon_query_batch(
     project_id: String,
     filters: Vec<CanonEdgeFilter>,
 ) -> Result<CanonQueryBatchResponse, String> {
+    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
     canon_query_batch_impl(state.inner(), project_id, filters).await
 }
 
@@ -472,6 +482,7 @@ pub async fn canon_facts_known_by(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<CanonFactsKnownByResponse, String> {
+    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
     canon_facts_known_by_impl(
         state.inner(),
         project_id,
@@ -490,6 +501,7 @@ pub async fn canon_ingest_episode(
     project_id: String,
     episode: CanonEpisode,
 ) -> Result<CanonWriteResponse, String> {
+    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
     canon_ingest_episode_impl(state.inner(), project_id, episode).await
 }
 
@@ -499,6 +511,7 @@ pub async fn canon_supersede_edges(
     project_id: String,
     request: SupersedeRequest,
 ) -> Result<CanonSupersedeResponse, String> {
+    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
     canon_supersede_edges_impl(state.inner(), project_id, request).await
 }
 
@@ -510,6 +523,7 @@ pub async fn canon_query_episodes(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<CanonQueryEpisodesResponse, String> {
+    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
     canon_query_episodes_impl(state.inner(), project_id, chapter_number, offset, limit).await
 }
 
@@ -519,6 +533,7 @@ pub async fn canon_get_revision(
     state: State<'_, CanonCommandState>,
     project_id: String,
 ) -> Result<CanonQueryResponse, String> {
+    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
     canon_get_revision_impl(state.inner(), project_id).await
 }
 
@@ -530,11 +545,13 @@ pub async fn canon_save_divergence_trace(
     project_id: String,
     trace_json: String,
 ) -> Result<(), String> {
+    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
     canon_save_divergence_trace_impl(state.inner(), project_id, trace_json).await
 }
 
 #[tauri::command]
 pub async fn canon_load_divergence_trace(project_id: String) -> Result<String, String> {
+    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
     canon_load_divergence_trace_impl(project_id).await
 }
 
@@ -549,6 +566,7 @@ pub async fn canon_search(
     chapter_max: Option<i32>,
     limit: Option<usize>,
 ) -> Result<CanonSearchResponse, String> {
+    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
     canon_search_impl(
         state.inner(),
         project_id,
@@ -1996,5 +2014,23 @@ mod tests {
                 leak.hits
             );
         }
+    }
+
+    #[test]
+    fn canon_ipc_scope_guard_rejects_unregistered_project() {
+        let dir = tmp_project();
+        let pid = dir.to_string_lossy().to_string();
+
+        let err_cmd = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(canon_load_divergence_trace(pid.clone()))
+        })
+        .expect_err("unregistered canon_load_divergence_trace must fail fs_scope");
+        assert!(err_cmd.contains("FS_SCOPE_DENIED"), "got: {err_cmd}");
+
+        let err_write = crate::fs_scope::with_test_scope_override(true, None, || {
+            assert_canon_project_scope(&pid, crate::fs_scope::Access::Write)
+        })
+        .expect_err("unregistered write canon scope must fail fs_scope");
+        assert!(err_write.contains("FS_SCOPE_DENIED"), "got: {err_write}");
     }
 }

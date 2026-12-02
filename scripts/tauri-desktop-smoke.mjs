@@ -1902,13 +1902,14 @@ async function main() {
         contents: "{}",
       },
     )
-    log("[PASS] 6/12 Rust IPC FsScope pre-bind fail-closed guards (unbound workspaceDir + app_data_dir/app_config_dir) verified")
-
-    // 7. Real Rust IPC: canon_get_revision
-    const canonRev = await ui.invokeFromWebview("canon_get_revision", { projectId: workspaceDir })
-    assert.equal(typeof canonRev, "object", `Expected object from canon_get_revision, got ${typeof canonRev}`)
-    assert.ok(canonRev !== null, "canon_get_revision returned null")
-    log(`[PASS] 7/12 Rust IPC canon_get_revision -> keys=${Object.keys(canonRev).join(",")}`)
+    await expectFsScopeDenied(
+      "pre-bind unbound workspaceDir canon_get_revision",
+      "canon_get_revision",
+      { projectId: workspaceDir },
+    )
+    log(
+      "[PASS] 6/12 Rust IPC FsScope pre-bind fail-closed guards (unbound workspaceDir + app_data_dir/app_config_dir + canon_get_revision) verified",
+    )
 
     // 8. Real UI project creation (WelcomeScreen -> CreateProjectDialog -> AppLayout) + bound SmokeBookA FS round-trip + post-bind FS_SCOPE_DENIED + TrustedWorkspaceRootsCard
     const bookAName = "SmokeBookA"
@@ -1944,6 +1945,17 @@ async function main() {
         fs.existsSync(path.join(bookAPath, ".niko-buddy"))
       )
     }, `${bookAName} .novel/status.json & .niko-buddy/ on disk`, 20000)
+
+    // 7. Real Rust IPC: canon_get_revision (bound SmokeBookA + post-bind unbound workspaceDir denial)
+    await expectFsScopeDenied(
+      "post-bind unbound workspaceDir canon_get_revision",
+      "canon_get_revision",
+      { projectId: workspaceDir },
+    )
+    const canonRev = await ui.invokeFromWebview("canon_get_revision", { projectId: bookAPath })
+    assert.equal(typeof canonRev, "object", `Expected object from canon_get_revision, got ${typeof canonRev}`)
+    assert.ok(canonRev !== null, "canon_get_revision returned null")
+    log(`[PASS] 7/12 Rust IPC canon_get_revision -> keys=${Object.keys(canonRev).join(",")}`)
 
     // Bound SmokeBookA disk FS round-trip (write/read/list) + agent_gate delete guard + post-bind FsScope denial outside SmokeBookA
     const smokeBookNotesDir = path.join(bookAPath, "notes")
@@ -2456,23 +2468,23 @@ async function main() {
     await expectSubagentReject(
       "relative workspacePath",
       { task: "smoke cwd guard", workspacePath: "relative/smoke-workspace" },
-      /absolute path/i,
+      /FS_SCOPE_DENIED/i,
     )
     await expectSubagentReject(
       "parent traversal workspacePath",
       { task: "smoke cwd guard", workspacePath: `${normalizePath(bookBPath)}/../escape` },
-      /Path traversal|\.\./i,
+      /FS_SCOPE_DENIED/i,
     )
     await expectSubagentReject(
       "sensitive credential workspacePath",
       { task: "smoke cwd guard", workspacePath: `${normalizePath(isolatedHome)}/.ssh` },
-      /Refusing credential directory|\.ssh/i,
+      /FS_SCOPE_DENIED/i,
     )
     if (process.platform === "win32") {
       await expectSubagentReject(
         "sensitive Windows OS workspacePath",
         { task: "smoke cwd guard", workspacePath: "C:/Windows" },
-        /Refusing Windows OS directory/i,
+        /FS_SCOPE_DENIED/i,
       )
     }
     await expectSubagentReject(

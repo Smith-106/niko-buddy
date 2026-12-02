@@ -489,6 +489,7 @@ pub mod api {
         transport: String,
         allow_http: bool,
     ) -> Result<TransportConfig, String> {
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("mcp_transport_set_mode", || {
                 super::mcp_transport_set_mode(Path::new(&project_path), &transport, allow_http)
@@ -504,6 +505,7 @@ pub mod api {
         project_path: String,
         server_id: String,
     ) -> Result<RemoteSession, String> {
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("mcp_remote_connect", || {
                 super::mcp_remote_connect(Path::new(&project_path), &server_id)
@@ -520,6 +522,7 @@ pub mod api {
         server_id: String,
         payload: String,
     ) -> Result<RemotePayload, String> {
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         crate::panic_guard::run_guarded_async("mcp_remote_request", async move {
             let plan = tauri::async_runtime::spawn_blocking(move || {
                 crate::panic_guard::run_guarded("mcp_remote_request", || {
@@ -1199,5 +1202,41 @@ mod mcp {
             matches!(err, McpError::Transport(ref m) if m.contains("302")),
             "expected 302 rejection, got: {err:?}"
         );
+    }
+
+    #[test]
+    fn mcp_remote_commands_enforce_fs_scope() {
+        let root = temp_root("api-scope");
+        let root_str = root.to_string_lossy().to_string();
+
+        let err_mode = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(api::mcp_transport_set_mode(
+                root_str.clone(),
+                "http".to_string(),
+                false,
+            ))
+        })
+        .expect_err("unregistered mcp_transport_set_mode must fail fs_scope");
+        assert!(err_mode.contains("FS_SCOPE_DENIED"), "got: {err_mode}");
+
+        let err_conn = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(api::mcp_remote_connect(
+                root_str.clone(),
+                "srv".to_string(),
+            ))
+        })
+        .expect_err("unregistered mcp_remote_connect must fail fs_scope");
+        assert!(err_conn.contains("FS_SCOPE_DENIED"), "got: {err_conn}");
+
+        let err_req = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(api::mcp_remote_request(
+                root_str,
+                "srv".to_string(),
+                "{}".to_string(),
+            ))
+        })
+        .expect_err("unregistered mcp_remote_request must fail fs_scope");
+        assert!(err_req.contains("FS_SCOPE_DENIED"), "got: {err_req}");
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

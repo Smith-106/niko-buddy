@@ -257,6 +257,8 @@ pub fn build_and_write_epub_with_meta(
             .map_err(|e| format!("EPUB 导出失败：{e}"))?;
         crate::pdf_export::assert_standalone_export_path_safe(target)
             .map_err(|e| format!("EPUB 导出失败：{e}"))?;
+        crate::fs_scope::assert_path(target, crate::fs_scope::Access::Write)
+            .map_err(|e| format!("EPUB 导出失败：{e}"))?;
         if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("EPUB 导出失败：无法创建目录 {}: {e}", parent.display()))?;
@@ -308,6 +310,10 @@ pub async fn export_novel_epub(
     export_path: String,
     meta: Option<EpubMeta>,
 ) -> Result<EpubExportResult, String> {
+    if !export_path.trim().is_empty() {
+        crate::fs_scope::assert_path(Path::new(&export_path), crate::fs_scope::Access::Write)
+            .map_err(|e| format!("EPUB 导出失败：{e}"))?;
+    }
     let m = meta.unwrap_or(EpubMeta {
         title: None,
         author: None,
@@ -555,6 +561,22 @@ mod tests {
             .expect("项目外 wiki/book.epub 应放行");
         assert!(res.success);
         assert!(ok_path.is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn epub_export_enforces_fs_scope() {
+        let base = std::env::temp_dir().join(format!("niko-epub-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let unscoped_target = base.join("unscoped.epub");
+
+        let err = crate::fs_scope::with_test_scope_override(true, None, || {
+            build_and_write_epub(&chapters_fixture(), &unscoped_target.to_string_lossy())
+        })
+        .expect_err("unscoped epub target must fail fs_scope");
+        assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}");
+        assert!(!unscoped_target.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

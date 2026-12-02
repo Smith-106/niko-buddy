@@ -926,6 +926,18 @@ pub async fn export_backup(
     app: tauri::AppHandle,
     params: ExportParams,
 ) -> Result<ExportResult, String> {
+    crate::fs_scope::assert_path(
+        std::path::Path::new(&params.save_path),
+        crate::fs_scope::Access::Write,
+    )?;
+    for proj in &params.projects {
+        if !proj.path.trim().is_empty() {
+            crate::fs_scope::assert_path(
+                std::path::Path::new(&proj.path),
+                crate::fs_scope::Access::Read,
+            )?;
+        }
+    }
     // Reset cancellation flag at the start of each export.
     BACKUP_CANCEL.store(false, Ordering::SeqCst);
     // 前置（plugin-store 落盘）：快操作，留 async 侧；panic 仍由 run_guarded 转 Err。
@@ -982,6 +994,20 @@ pub async fn import_backup(
     app: tauri::AppHandle,
     params: ImportParams,
 ) -> Result<ImportResult, String> {
+    crate::fs_scope::assert_path(
+        std::path::Path::new(&params.zip_path),
+        crate::fs_scope::Access::Read,
+    )?;
+    if let Some(ref projects) = params.projects {
+        for proj in projects {
+            if !proj.target_path.trim().is_empty() {
+                crate::fs_scope::assert_path(
+                    std::path::Path::new(&proj.target_path),
+                    crate::fs_scope::Access::Write,
+                )?;
+            }
+        }
+    }
     // 前置（app_data_dir）：快操作，留 async 侧。
     let app_data_dir = run_guarded("import_backup", || {
         app.path()

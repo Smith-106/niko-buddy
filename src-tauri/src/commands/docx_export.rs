@@ -147,6 +147,7 @@ fn build_and_write_docx(
     {
         let _mutation = crate::commands::fs::lock_file_mutations()?;
         crate::pdf_export::assert_standalone_export_path_safe(target)?;
+        crate::fs_scope::assert_path(target, crate::fs_scope::Access::Write)?;
         if let Some(parent) = target.parent().filter(|p| !p.as_os_str().is_empty()) {
             std::fs::create_dir_all(parent)
                 .map_err(|e| format!("failed to create docx parent directory: {e}"))?;
@@ -180,6 +181,9 @@ pub async fn export_novel_docx(
     chapters: Vec<NovelChapter>,
     export_path: String,
 ) -> Result<DocxExportResult, String> {
+    if !export_path.trim().is_empty() {
+        crate::fs_scope::assert_path(Path::new(&export_path), crate::fs_scope::Access::Write)?;
+    }
     // P1-11：同步大构建搬入 spawn_blocking，不再阻塞 async worker；
     // 进度由构建侧按章上报，转为真实分片进度（命令签名/事件名/载荷不变）。
     let app_task = app.clone();
@@ -384,6 +388,26 @@ mod tests {
             .expect("项目外 Backups/book.docx 应放行");
         assert!(res.success);
         assert!(ok_path.is_file());
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn export_novel_docx_enforces_fs_scope() {
+        let base = std::env::temp_dir().join(format!("niko-docx-scope-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let unscoped_target = base.join("unscoped.docx");
+
+        let err = crate::fs_scope::with_test_scope_override(true, None, || {
+            build_and_write_docx(
+                &chapters_fixture(),
+                &unscoped_target.to_string_lossy(),
+                None,
+            )
+        })
+        .expect_err("unscoped docx target must fail fs_scope");
+        assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}");
+        assert!(!unscoped_target.exists());
         let _ = std::fs::remove_dir_all(&base);
     }
 }

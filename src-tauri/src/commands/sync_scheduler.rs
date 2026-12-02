@@ -552,6 +552,7 @@ pub async fn sync_scheduler_start(
     if project.as_os_str().is_empty() {
         return Err("[sync_scheduler] project_path must not be empty".to_string());
     }
+    crate::fs_scope::assert_path(&project, crate::fs_scope::Access::Write)?;
     let file = load_config_file(&project)?;
     let enabled = file.as_ref().map(|file| file.enabled).unwrap_or(false);
     if !enabled {
@@ -622,6 +623,7 @@ pub async fn sync_now(
     if project.as_os_str().is_empty() {
         return Err("[sync_scheduler] project_path must not be empty".to_string());
     }
+    crate::fs_scope::assert_path(&project, crate::fs_scope::Access::Write)?;
     let timestamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
     let result = run_cycle(&project, &device_id, &timestamp).await?;
     {

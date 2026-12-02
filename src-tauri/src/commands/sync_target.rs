@@ -1920,6 +1920,15 @@ pub fn save_config_file(project_path: &Path, file: &SyncConfigFile) -> Result<()
 /// `nb:github:<account>`，否则**配置期**即拒绝（[`validate_github_config`]）。
 #[tauri::command]
 pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Result<(), String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+    if config.is_local() {
+        let local = config
+            .local
+            .as_ref()
+            .ok_or_else(|| "[sync_target] endpoint=local requires a local block".to_string())?;
+        let local_root = validate_local_config(local, &config.credential_ref)?;
+        crate::fs_scope::assert_safe_workspace_root_candidate(&local_root)?;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_configure", || {
             save_config_file(Path::new(&project_path), &config)
@@ -1941,6 +1950,7 @@ pub async fn sync_configure(project_path: String, config: SyncConfigFile) -> Res
 /// 可选，只接受 15 / 30 / 60 三档（[`validate_schedule`]）。
 #[tauri::command]
 pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigFile>, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_config_read", || {
             load_config_file(Path::new(&project_path))
@@ -1953,6 +1963,7 @@ pub async fn sync_config_read(project_path: String) -> Result<Option<SyncConfigF
 /// 连接测试。凭据不可用时**不降级**：直接回报不可用并要求关闭该目标。
 #[tauri::command]
 pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     crate::panic_guard::run_guarded_async("sync_test", async move {
         let project_for_load = PathBuf::from(&project_path);
         let (file_opt, credential_available) = tokio::task::spawn_blocking(move || {
@@ -2134,6 +2145,7 @@ async fn local_test(
 /// 传输状态（不触网）。
 #[tauri::command]
 pub async fn sync_status(project_path: String) -> Result<SyncStatus, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_status", || status_impl(Path::new(&project_path)))
     })
@@ -2181,6 +2193,8 @@ pub async fn sync_push(
     artifact_path: String,
     device_id: String,
 ) -> Result<SyncPushResult, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+    crate::fs_scope::assert_path(Path::new(&artifact_path), crate::fs_scope::Access::Read)?;
     crate::panic_guard::run_guarded_async("sync_push", async move {
         let timestamp = now_ts();
         push_configured(
@@ -2452,6 +2466,7 @@ pub async fn sync_pull(
     manifest_id: String,
     device_id: String,
 ) -> Result<SyncPullResult, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     crate::panic_guard::run_guarded_async("sync_pull", async move {
         let timestamp = now_ts();
         pull_configured(
@@ -2867,6 +2882,7 @@ fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
 /// 列出本地冲突副本（默认裁决恒为「保留两者」）。
 #[tauri::command]
 pub async fn sync_conflicts(project_path: String) -> Result<Vec<SyncConflict>, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_conflicts", || {
             conflicts_impl(Path::new(&project_path))
@@ -2920,6 +2936,7 @@ pub const BATCH_DETAIL_LIMIT: usize = 20;
 /// → `base_available = false`（**不迁移、不重写历史批次**）。
 #[tauri::command]
 pub async fn sync_batches(project_path: String) -> Result<Vec<SyncBatch>, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_batches", || {
             batches_impl(Path::new(&project_path), BATCH_DETAIL_LIMIT)
@@ -2946,6 +2963,7 @@ pub async fn sync_apply_per_item_decision(
     actor: String,
     items: Vec<SyncItemDecisionRequest>,
 ) -> Result<Vec<SyncItemDecisionResult>, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("sync_apply_per_item_decision", || {
             apply_item_decisions_impl(
@@ -4848,5 +4866,50 @@ mod webdav_smoke {
                 .collect::<Vec<_>>()
         );
         println!("[9] A-F-004 真机冒烟 PASS：真实 HTTP 推送/拉取/幂等/冲突保留/防回退/白名单");
+    }
+
+    #[test]
+    fn sync_commands_enforce_fs_scope() {
+        let tmp = std::env::temp_dir().join(format!("nb-sync-scope-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        fs::create_dir_all(&tmp).unwrap();
+        let proj = tmp.to_string_lossy().to_string();
+
+        let err = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(sync_status(proj))
+        })
+        .expect_err("unregistered sync_status project must fail fs_scope");
+        assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}");
+
+        let _ = fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn sync_configure_blocks_unsafe_local_folder_target() {
+        let _serial = crate::agent_gate::gate_test_serial();
+        let tmp = std::env::temp_dir().join(format!("nb-sync-local-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp);
+        let proj = tmp.join("NovelProj");
+        fs::create_dir_all(&proj).unwrap();
+        let git_local = proj.join(".git");
+        fs::create_dir_all(&git_local).unwrap();
+
+        let cfg = SyncConfigFile {
+            endpoint: LOCAL_ENDPOINT.to_string(),
+            root: String::new(),
+            credential_ref: String::new(),
+            enabled: true,
+            github: None,
+            local: Some(LocalFolderConfig {
+                local_path: git_local.to_string_lossy().to_string(),
+            }),
+            schedule: None,
+        };
+        let err = crate::fs_scope::with_test_scope_override(false, None, || {
+            tauri::async_runtime::block_on(sync_configure(proj.to_string_lossy().to_string(), cfg))
+        })
+        .expect_err(".git local target must be blocked");
+        assert!(err.contains("FS_SCOPE_DENIED"), "got: {err}");
+        let _ = fs::remove_dir_all(&tmp);
     }
 }

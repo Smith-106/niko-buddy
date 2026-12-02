@@ -471,6 +471,7 @@ pub mod api {
         files: Vec<String>,
         rule: ReplaceRule,
     ) -> Result<Vec<FileDiff>, String> {
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("batch_replace_preview", || {
                 super::batch_replace_preview(Path::new(&project_path), &files, &rule)
@@ -487,6 +488,7 @@ pub mod api {
         files: Vec<String>,
         rule: ReplaceRule,
     ) -> Result<ApplyReport, String> {
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("batch_replace_apply", || {
                 super::batch_replace_apply(
@@ -789,6 +791,35 @@ mod batchreplace {
         assert!(report.applied.is_empty());
         assert_eq!(report.total_replacements, 0);
         assert!(!root.join(DRAFTS_ROOT).exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn batch_replace_api_enforces_fs_scope() {
+        let root = temp_root("api-scope");
+        seed(&root, "book/c1.md", "林舟走进屋。\n");
+        let err_preview = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(api::batch_replace_preview(
+                root.to_string_lossy().to_string(),
+                vec!["book/c1.md".to_string()],
+                rule("林舟", "Lin"),
+            ))
+        })
+        .expect_err("unregistered preview root must fail fs_scope");
+        assert!(
+            err_preview.contains("FS_SCOPE_DENIED"),
+            "got: {err_preview}"
+        );
+
+        let err_apply = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(api::batch_replace_apply(
+                root.to_string_lossy().to_string(),
+                vec!["book/c1.md".to_string()],
+                rule("林舟", "Lin"),
+            ))
+        })
+        .expect_err("unregistered apply root must fail fs_scope");
+        assert!(err_apply.contains("FS_SCOPE_DENIED"), "got: {err_apply}");
         let _ = std::fs::remove_dir_all(&root);
     }
 }

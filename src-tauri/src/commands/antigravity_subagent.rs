@@ -1151,6 +1151,20 @@ pub async fn antigravity_subagent_run(
     timeout_secs: Option<u64>,
     run_id: Option<String>,
 ) -> Result<AntigravitySubagentResult, String> {
+    if let Some(trimmed) = workspace_path
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let candidate = std::path::Path::new(trimmed);
+        let is_trusted = trusted_workspaces
+            .inner()
+            .is_path_trusted_or_child(candidate)
+            .unwrap_or(false);
+        if !is_trusted {
+            crate::fs_scope::assert_path(candidate, crate::fs_scope::Access::Read)?;
+        }
+    }
     let active_root = active_gate_project_root();
     do_antigravity_subagent_run(AntigravitySubagentRunInput {
         task,

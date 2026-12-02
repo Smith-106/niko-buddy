@@ -123,6 +123,7 @@ pub fn do_mark_style_exemplar(
 ) -> Result<(), String> {
     let _mutation = crate::commands::fs::lock_file_mutations()?;
     validate_mark_type(&mark.mark_type)?;
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
 
     let p = resolve_safe_exemplars_path(project_path)?;
     let mut existing = read_exemplars_file(&p)?.unwrap_or_default();
@@ -161,6 +162,8 @@ pub async fn mark_style_exemplar(
     project_path: String,
     mark: MarkStyleExemplarInput,
 ) -> Result<(), String> {
+    validate_mark_type(&mark.mark_type)?;
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     let pp = project_path.clone();
     let mk = mark.clone();
     tauri::async_runtime::spawn_blocking(move || do_mark_style_exemplar(&pp, &mk))
@@ -174,6 +177,7 @@ pub async fn mark_style_exemplar(
 /// 缺失文件（`NotFound`）→ 返回空 Vec（优雅降级，项目未标记过 exemplar 是常态）。
 /// 非 `NotFound` IO 错误或损坏 JSON → 返回 `Err`（PAT-DC1：不暴露 raw JSON / 文件路径）。
 pub fn do_load_style_exemplars(project_path: &str) -> Result<Vec<StyleExemplarRecord>, String> {
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Read)?;
     let p = resolve_safe_exemplars_path(project_path)?;
     Ok(read_exemplars_file(&p)?.unwrap_or_default())
 }
@@ -183,6 +187,7 @@ pub fn do_load_style_exemplars(project_path: &str) -> Result<Vec<StyleExemplarRe
 pub async fn load_style_exemplars(
     project_path: String,
 ) -> Result<Vec<StyleExemplarRecord>, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     let pp = project_path.clone();
     tauri::async_runtime::spawn_blocking(move || do_load_style_exemplars(&pp))
         .await
@@ -197,6 +202,7 @@ pub async fn load_style_exemplars(
 /// 返回 `Err`（PAT-DC1，与 load 一致）。
 pub fn do_delete_style_exemplar(project_path: &str, exemplar_id: &str) -> Result<(), String> {
     let _mutation = crate::commands::fs::lock_file_mutations()?;
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
     let p = resolve_safe_exemplars_path(project_path)?;
 
     let Some(parsed) = read_exemplars_file(&p)? else {
@@ -229,6 +235,7 @@ pub async fn delete_style_exemplar(
     project_path: String,
     exemplar_id: String,
 ) -> Result<(), String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     let pp = project_path.clone();
     let id = exemplar_id.clone();
     tauri::async_runtime::spawn_blocking(move || do_delete_style_exemplar(&pp, &id))

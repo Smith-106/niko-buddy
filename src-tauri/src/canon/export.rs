@@ -1893,6 +1893,18 @@ pub(crate) async fn canon_export_with_state(
     state: Option<&CanonCommandState>,
     request: CanonExportRequest,
 ) -> Result<CanonExportResult, String> {
+    crate::fs_scope::assert_path(
+        Path::new(&request.project_path),
+        crate::fs_scope::Access::Read,
+    )?;
+    assert_canon_export_output_path_safe(
+        Path::new(&request.project_path),
+        Path::new(&request.output_zip_path),
+    )?;
+    crate::fs_scope::assert_path(
+        Path::new(&request.output_zip_path),
+        crate::fs_scope::Access::Write,
+    )?;
     let _op_guard = op_lock().lock().await;
     reset_cancel();
     let write_lock = state.map(|s| s.write_lock(&request.project_path));
@@ -1930,6 +1942,11 @@ pub(crate) async fn canon_restore_with_state(
     state: Option<&CanonCommandState>,
     request: CanonRestoreRequest,
 ) -> Result<CanonRestoreResult, String> {
+    crate::fs_scope::assert_path(
+        Path::new(&request.project_path),
+        crate::fs_scope::Access::Write,
+    )?;
+    crate::fs_scope::assert_path(Path::new(&request.zip_path), crate::fs_scope::Access::Read)?;
     let _op_guard = op_lock().lock().await;
     let project_path = request.project_path.clone();
     let write_lock = state.map(|s| s.write_lock(&project_path));
@@ -1977,6 +1994,10 @@ pub(crate) async fn canon_auto_backup_with_state(
     state: Option<&CanonCommandState>,
     request: CanonAutoBackupRequest,
 ) -> Result<CanonAutoBackupResult, String> {
+    crate::fs_scope::assert_path(
+        Path::new(&request.project_path),
+        crate::fs_scope::Access::Write,
+    )?;
     let _op_guard = op_lock().lock().await;
     reset_cancel();
     let write_lock = state.map(|s| s.write_lock(&request.project_path));
@@ -2021,6 +2042,7 @@ pub async fn canon_restore_project(
 /// 只校验备份包完整性（容器 SHA-256 + 内容摘要），不做任何写操作。
 #[tauri::command]
 pub async fn canon_verify_export(request: CanonVerifyRequest) -> Result<CanonVerifyResult, String> {
+    crate::fs_scope::assert_path(Path::new(&request.zip_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         run_guarded("canon_verify_export", || verify_export_impl(&request))
     })
@@ -3802,5 +3824,35 @@ mod tests {
             fs::read_to_string(project.join("soul.md")).unwrap(),
             "old-soul"
         );
+    }
+
+    #[test]
+    fn canon_export_and_verify_enforce_fs_scope() {
+        let project = tmp_dir("scope-canon-exp");
+        let zip = project.join("backups").join("exports").join("out.zip");
+
+        let export_err = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(canon_export_with_state(
+                None,
+                None,
+                CanonExportRequest {
+                    project_path: project.to_string_lossy().to_string(),
+                    output_zip_path: zip.to_string_lossy().to_string(),
+                    passphrase: None,
+                },
+            ))
+        })
+        .expect_err("unregistered canon_export must fail fs_scope");
+        assert!(export_err.contains("FS_SCOPE_DENIED"), "got: {export_err}");
+
+        let verify_err = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(canon_verify_export(CanonVerifyRequest {
+                zip_path: zip.to_string_lossy().to_string(),
+                expected_checksum: None,
+                passphrase: None,
+            }))
+        })
+        .expect_err("unregistered canon_verify_export must fail fs_scope");
+        assert!(verify_err.contains("FS_SCOPE_DENIED"), "got: {verify_err}");
     }
 }

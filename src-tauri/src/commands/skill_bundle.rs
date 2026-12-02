@@ -2854,7 +2854,9 @@ mod tests {
                 forbidden_dest.display()
             ));
             assert!(
-                err.contains("denied") || err.contains("overlap") || err.contains("config.json"),
+                err.to_ascii_lowercase().contains("denied")
+                    || err.contains("overlap")
+                    || err.contains("config.json"),
                 "unexpected error for {}: {err}",
                 forbidden_dest.display()
             );

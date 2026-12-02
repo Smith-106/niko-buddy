@@ -775,6 +775,7 @@ pub async fn snapshot_list_chain(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<SnapshotChain, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("snapshot_list_chain", || {
             Ok(snapshot::snapshot_list_chain(
@@ -793,6 +794,7 @@ pub async fn snapshot_preview_point(
     project_path: String,
     snapshot_id: String,
 ) -> Result<SnapshotDiff, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("snapshot_preview_point", || {
             crate::agent_gate_policy::validate_safe_single_segment(&snapshot_id, "snapshot_id")?;
@@ -813,6 +815,7 @@ pub async fn snapshot_restore_atomic(
     confirm_token: String,
 ) -> Result<RestoreOutcome, String> {
     let root = PathBuf::from(&project_path);
+    crate::fs_scope::assert_path(&root, crate::fs_scope::Access::Write)?;
     let root_for_restore = root.clone();
     let mut result = tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("snapshot_restore_atomic", || {
@@ -1115,6 +1118,42 @@ pub mod snapshot {
                 "the existing canon verify command must be the one that ran: {}",
                 verify.detail
             );
+        }
+
+        #[test]
+        fn snapshot_commands_enforce_fs_scope() {
+            let t = fixture("ipc-scope");
+            let proj = t.root.to_string_lossy().to_string();
+
+            let err_list =
+                crate::fs_scope::with_test_scope_override(true, None, || {
+                    tauri::async_runtime::block_on(
+                        crate::snapshot_timemachine::snapshot_list_chain(proj.clone(), None, None),
+                    )
+                })
+                .expect_err("unregistered snapshot_list_chain must fail fs_scope");
+            assert!(err_list.contains("FS_SCOPE_DENIED"), "got: {err_list}");
+
+            let err_prev = crate::fs_scope::with_test_scope_override(true, None, || {
+                tauri::async_runtime::block_on(crate::snapshot_timemachine::snapshot_preview_point(
+                    proj.clone(),
+                    "ch-10-20".to_string(),
+                ))
+            })
+            .expect_err("unregistered snapshot_preview_point must fail fs_scope");
+            assert!(err_prev.contains("FS_SCOPE_DENIED"), "got: {err_prev}");
+
+            let err_rest = crate::fs_scope::with_test_scope_override(true, None, || {
+                tauri::async_runtime::block_on(
+                    crate::snapshot_timemachine::snapshot_restore_atomic(
+                        proj,
+                        "ch-10-20".to_string(),
+                        "tok".to_string(),
+                    ),
+                )
+            })
+            .expect_err("unregistered snapshot_restore_atomic must fail fs_scope");
+            assert!(err_rest.contains("FS_SCOPE_DENIED"), "got: {err_rest}");
         }
     }
 }

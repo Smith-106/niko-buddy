@@ -27,7 +27,7 @@ pub const PAGE_MARGIN_PT: f32 = 56.0;
 /// 数据区目录名（一律不可作为导出目标；保留旧公开常量兼容外部引用）。
 pub const DATA_SECTIONS: [&str; 4] = [".novel", "QM", ".niko-buddy", "backups"];
 /// 完整导出禁止数据区路径段（小写归一后匹配，用于校验落在 `project_root` 内部的路径）。
-const FORBIDDEN_EXPORT_SEGMENTS: [&str; 7] = [
+const FORBIDDEN_EXPORT_SEGMENTS: [&str; 8] = [
     ".novel",
     "qm",
     "wiki",
@@ -35,9 +35,10 @@ const FORBIDDEN_EXPORT_SEGMENTS: [&str; 7] = [
     "canon",
     "backups",
     ".qm-drafts",
+    ".git",
 ];
 /// 强特征数据区目录段：即使独立导出（无 `project_root`）也一律禁止。
-const STRONG_DATA_SEGMENTS: [&str; 3] = [".novel", ".niko-buddy", ".qm-drafts"];
+const STRONG_DATA_SEGMENTS: [&str; 4] = [".novel", ".niko-buddy", ".qm-drafts", ".git"];
 /// 项目通用词数据区目录段：仅当其直接父目录存在 `.novel` 目录或 `.novel/status.json`（真实项目根）时拦截，
 /// 避免误杀项目外用户目录（如 `D:\Backups\book.docx`、`D:\wiki\book.epub`）。
 const PROJECT_DATA_SEGMENTS: [&str; 4] = ["qm", "wiki", "canon", "backups"];
@@ -629,13 +630,14 @@ pub mod api {
         title: String,
         paragraphs: Vec<String>,
     ) -> Result<PdfExportReport, String> {
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        let safe_target =
+            assert_export_path_outside_data_sections(Path::new(&project_path), Path::new(&target))
+                .map_err(|e| e.to_string())?;
+        crate::fs_scope::assert_path(&safe_target, crate::fs_scope::Access::Write)?;
+
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("export_pdf", || {
-                let safe_target = assert_export_path_outside_data_sections(
-                    Path::new(&project_path),
-                    Path::new(&target),
-                )
-                .map_err(|e| e.to_string())?;
                 let request = PdfExportRequest {
                     project_root: PathBuf::from(&project_path),
                     target: safe_target.to_string_lossy().to_string(),
@@ -759,6 +761,8 @@ mod pdfexport {
             ".qm-drafts/out.docx",
             ".NOVEL/out.docx",
             ".niko-buddy/out.epub",
+            ".git/config",
+            ".GIT/hooks/pre-commit.pdf",
             "exports/../QM/out.docx",
         ] {
             assert!(
@@ -811,6 +815,8 @@ mod pdfexport {
             ".novel/book.docx",
             ".niko-buddy/book.epub",
             ".qm-drafts/book.docx",
+            ".git/config",
+            ".git/hooks/pre-commit",
         ] {
             let bad_path = project.join(bad_rel);
             assert!(
@@ -1200,5 +1206,31 @@ mod pdfexport {
             );
         }
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn api_export_pdf_enforces_fs_scope_and_blocks_git_directory() {
+        let base = temp_dir("api-scope");
+        let project = base.join("unregistered-proj");
+        std::fs::create_dir_all(&project).expect("mkdir proj");
+        let target = project.join("exports").join("out.pdf");
+
+        let scope_err = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(api::export_pdf(
+                project.to_string_lossy().to_string(),
+                target.to_string_lossy().to_string(),
+                "test".to_string(),
+                vec!["line".to_string()],
+            ))
+        })
+        .expect_err("unregistered project must fail fs_scope");
+        assert!(scope_err.contains("FS_SCOPE_DENIED"), "got: {scope_err}");
+
+        assert!(
+            assert_export_path_outside_data_sections(&project, Path::new(".git/config")).is_err()
+        );
+        assert!(assert_standalone_export_path_safe(Path::new(".git/out.docx")).is_err());
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

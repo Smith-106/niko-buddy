@@ -2861,6 +2861,9 @@ pub async fn antigravity_acp_connect(
 ) -> Result<AcpStatusSnapshot, String> {
     let target_slot = resolve_acp_slot(slot.as_deref(), AcpRoleSlot::Writer)?;
     let http_mcp = enable_http_mcp.unwrap_or(false);
+    if let Some(trimmed_cwd) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        crate::fs_scope::assert_path(Path::new(trimmed_cwd), crate::fs_scope::Access::Read)?;
+    }
     let effective_cwd = resolve_spawn_cwd(cwd.as_deref())?;
 
     let (effective_cwd_str, parent_code_repo_warning) =
@@ -2982,6 +2985,7 @@ pub async fn antigravity_acp_new_session(
             "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
         ));
     }
+    crate::fs_scope::assert_path(cwd_path, crate::fs_scope::Access::Read)?;
     let warning_cwd = cwd_path.to_path_buf();
     let parent_code_repo_warning =
         tokio::task::spawn_blocking(move || detect_parent_code_repo_warning(&warning_cwd))
@@ -3414,6 +3418,7 @@ pub async fn antigravity_acp_load_session(
             "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
         ));
     }
+    crate::fs_scope::assert_path(cwd_path, crate::fs_scope::Access::Read)?;
 
     ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
     let container = state.slot_container(target_slot);

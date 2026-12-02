@@ -68,13 +68,14 @@ static SCOPE_STATE: Mutex<ScopeState> = Mutex::new(ScopeState {
 });
 
 /// 即使位于 `user_assets_root` 内也绝对禁止读写的安全真源文件名或内部目录名。
-const USER_ASSETS_BLOCKED_NAMES: [&str; 6] = [
+const USER_ASSETS_BLOCKED_NAMES: [&str; 7] = [
     "trusted-workspaces.json",
     "app-state.json",
     "mcp-stdio-registry.json",
     ".rust-internal",
     "agent-gate-audit",
     "agent-gate-halt",
+    ".git",
 ];
 
 const SENSITIVE_CREDENTIAL_SEGMENTS: [&str; 9] = [
@@ -274,16 +275,29 @@ fn normalize_scope_entry(entry: &Path) -> Option<Vec<NormComponent>> {
     }
 }
 
+fn cleaned_segment(seg: &str) -> &str {
+    if cfg!(windows) {
+        seg.trim_end_matches(['.', ' '])
+    } else {
+        seg
+    }
+}
+
+fn path_hits_git_dir(comps: &[NormComponent]) -> bool {
+    comps.iter().any(|comp| {
+        matches!(
+            comp,
+            NormComponent::Normal(seg) if cleaned_segment(seg).eq_ignore_ascii_case(".git")
+        )
+    })
+}
+
 fn rel_hits_blocked_security_truth(rel: &[NormComponent]) -> bool {
     rel.iter().any(|comp| {
         let NormComponent::Normal(seg) = comp else {
             return false;
         };
-        let cleaned = if cfg!(windows) {
-            seg.trim_end_matches(['.', ' '])
-        } else {
-            seg.as_str()
-        };
+        let cleaned = cleaned_segment(seg);
         USER_ASSETS_BLOCKED_NAMES
             .iter()
             .any(|blocked| cleaned.eq_ignore_ascii_case(blocked))
@@ -300,6 +314,11 @@ pub(crate) fn check(path: &Path, access: Access, cfg: &ScopeConfig) -> Result<()
         return denied();
     };
     if target_comps.is_empty() {
+        return denied();
+    }
+
+    // 纵深防御：禁止通过写入接口改写 `.git` 目录（防止篡改 hooks / config）。
+    if matches!(access, Access::Write) && path_hits_git_dir(&target_comps) {
         return denied();
     }
 
@@ -900,6 +919,39 @@ pub(crate) fn validate_project_root(root: &Path) -> Result<(), String> {
     validate_project_root_with_app_dirs(root, APP_DIRS.get())
 }
 
+/// 校验待登记为可信工作区的候选路径（独立于已授权项目根之外，屏蔽系统目录、凭据目录、受保护应用目录与 `.git`）。
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn assert_safe_workspace_root_candidate(path: &Path) -> Result<(), String> {
+    validate_project_root(path)?;
+    let (_, comps) = resolve_path_and_components(path).map_err(|()| {
+        format!(
+            "FS_SCOPE_DENIED: invalid workspace root '{}'",
+            path.display()
+        )
+    })?;
+    if path_hits_git_dir(&comps) || rel_hits_blocked_security_truth(&comps) {
+        return Err(format!(
+            "FS_SCOPE_DENIED: refusing internal or .git directory as workspace root '{}'",
+            path.display()
+        ));
+    }
+    let cfg = effective_scope_config();
+    for deny in &cfg.deny_roots {
+        if let Some(deny_comps) = normalize_scope_entry(deny) {
+            if is_components_prefix(&deny_comps, &comps)
+                || is_components_prefix(&comps, &deny_comps)
+            {
+                return Err(format!(
+                    "FS_SCOPE_DENIED: workspace root '{}' conflicts with protected directory '{}'",
+                    path.display(),
+                    deny.display()
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1453,5 +1505,62 @@ mod tests {
             assert!(resolve_path_and_components(&under_file).is_err());
             assert_denied(check(&under_file, Access::Read, &cfg));
         }
+    }
+
+    #[test]
+    fn blocks_git_directory_writes_and_unsafe_workspace_candidates() {
+        let tmp = TempDir::new("git-defense");
+        let proj = tmp.path().join("NovelProj");
+        let assets = tmp.path().join("UserAssets");
+        let protected_data = tmp.path().join("AppDataProtected");
+        fs::create_dir_all(proj.join(".git").join("hooks")).unwrap();
+        fs::create_dir_all(assets.join(".git")).unwrap();
+        fs::create_dir_all(&protected_data).unwrap();
+
+        let cfg = ScopeConfig {
+            project_roots: vec![proj.clone()],
+            user_assets_root: Some(assets.clone()),
+            deny_roots: vec![protected_data.clone()],
+            ..Default::default()
+        };
+
+        assert_denied(check(
+            &proj.join(".git").join("config"),
+            Access::Write,
+            &cfg,
+        ));
+        assert_denied(check(
+            &proj.join(".git").join("hooks").join("pre-commit"),
+            Access::Write,
+            &cfg,
+        ));
+        if cfg!(windows) {
+            assert_denied(check(
+                &proj.join(".git.").join("config"),
+                Access::Write,
+                &cfg,
+            ));
+        }
+        assert_denied(check(&assets.join(".git").join("HEAD"), Access::Read, &cfg));
+        assert!(check(&proj.join("chapters").join("ch1.md"), Access::Write, &cfg).is_ok());
+
+        let override_dirs = AppDirs {
+            app_data_dir: Some(protected_data.clone()),
+            ..Default::default()
+        };
+        with_test_scope_override(true, Some(override_dirs), || {
+            assert_denied(assert_safe_workspace_root_candidate(&proj.join(".git")));
+            assert_denied(assert_safe_workspace_root_candidate(
+                &tmp.path().join(".ssh"),
+            ));
+            assert_denied(assert_safe_workspace_root_candidate(&protected_data));
+            let sys_root = if cfg!(windows) {
+                PathBuf::from(r"C:\Windows")
+            } else {
+                PathBuf::from("/etc")
+            };
+            assert_denied(assert_safe_workspace_root_candidate(&sys_root));
+            assert!(assert_safe_workspace_root_candidate(&proj).is_ok());
+        });
     }
 }
