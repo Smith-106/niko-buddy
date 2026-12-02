@@ -15,6 +15,29 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.38.1（2026-12-02）：G1 安全与架构边界收口正式版（含未单独发版的 v2.38.0 变更内容：7 步 FsScope、原生授权对话框、status.json 原子写强制、mcp_stdio 四元组登记制、默认 WriterSub 收敛与双轴复核整改）。
+    version: "2.38.1",
+    date: "2026-12-02",
+    highlights: {
+      en: [
+        "Shipped G1 Security & Architectural Boundary Closure (includes unreleased v2.38.0 changes): enforced 7-step FsScope path authorization in src-tauri/src/fs_scope.rs initialized via OnceLock<AppDirs>, protecting app_data_dir/app_config_dir/app_local_data_dir and internal security files, scoping std::env::temp_dir() strictly to #[cfg(test)] builds, validating project roots before creation/open, and guarding all 17 commands/fs.rs endpoints plus vectorstore, file_sync, extract_images, and skill_bundle.",
+        "Migrated file/save dialogs to Rust-authorized IPC (D3): added non-blocking fs_pick_open and fs_pick_save via tokio::sync::oneshot with exact file/subtree grants (never granting parent directories on save), migrated all 11 production TS files (19 call sites, 0 open/save imports remaining from @tauri-apps/plugin-dialog), and removed pre-bind createDirectory calls in CreateProjectDialog.",
+        "Enforced status.json atomicity and mcp_stdio SHA-256 whitelist registration (D4, D5): consolidated commands/fs.rs writes/copies through shared guard_write and atomic StagedBytes, blocking plain write_file to .novel/status.json with STATUS_JSON_REQUIRES_ATOMIC, and added mcp_stdio_register/unregister/list_registered using canonical mcp-stdio-tuple-v2 digests with fail-closed MCP_STDIO_NOT_REGISTERED enforcement, single-retry auto-registration, and McpSection inspect/revoke UI.",
+        "Converged default MCP ToolProfile to WriterSub and tightened review remediation fixes (D6): switched all 5 runtime/dispatch defaults from FullLegacy to WriterSub (41 tools), standardized explicit ?profile=<as_str> URLs including ?profile=full-legacy, surfaced session badges and ?profile=full-legacy hints in ExternalControlSection without privilege escalation, added 'bypasses Draft-first' warnings, and hardened open_project_folder, open_file_location, bind_gate_project_root, fs_scope error handling, and McpSection async cleanup.",
+        "Updated desktop smoke and generated governance artifacts (D7): aligned tauri-desktop-smoke.mjs Check #6/#8/#12 with bound-project FS boundaries, WriterSub 41-tool default negotiation, and MCP_STDIO_NOT_REGISTERED checks, and synchronized generated Tauri command docs and Module Atlas (0 dead commands).",
+        "Documented explicit v2.38.1 release scope boundaries: 51 historical non-fs IPC commands (including backup, export, exemplar_commands, canon_*, and sync_target) keep existing gates and are scheduled for unified fs_scope migration in v2.39.0 (G5); visual layout of the new ExternalControlSection badges, McpSection registered-command card/error state, and native OkCancel confirmation dialog remains unverified_visual pending interactive UI inspection.",
+      ],
+      zh: [
+        "G1 安全与架构边界收口正式发版（含未单独发版的 v2.38.0 变更内容）：在 lib.rs setup 一次性初始化 FsScope（7 步路径裁决优先保护 app_data_dir/app_config_dir/app_local_data_dir 与安全真源文件，std::env::temp_dir() 严限 #[cfg(test)]），在建项与开项前校验项目根，并为 commands/fs.rs 全部 17 个路径命令及 vectorstore/file_sync/extract_images/skill_bundle 补齐作用域守卫。",
+        "迁移文件与保存对话框至 Rust 原生授权通道（D3）：新增非阻塞 fs_pick_open 与 fs_pick_save（save 仅授予精确文件读写、绝不放行父目录），前端 11 个生产文件（19 处调用）彻底清除 @tauri-apps/plugin-dialog 的 open/save 导入，并移除建项对话框预建父目录调用。",
+        "强制 .novel/status.json 原子写与 mcp_stdio 四元组 SHA-256 白名单登记制（D4 / D5）：通过共享 guard_write 与原子 StagedBytes 统一写入与复制路径，普通 write_file 写 .novel/status.json 一律拦截返回 STATUS_JSON_REQUIRES_ATOMIC；新增 mcp_stdio_register/unregister/list_registered 与无明文 env 登记表，mcp_stdio_spawn 对未登记/篡改四元组直接返回 MCP_STDIO_NOT_REGISTERED。",
+        "默认 MCP ToolProfile 收敛至 WriterSub 并完成首轮安全复核整改（D6）：5 处运行时入口默认收敛为 WriterSub（41 工具），显式生成含 ?profile=full-legacy 在内的 URL 并为直写工具补充 bypasses Draft-first 警示；同步加固 open_project_folder/open_file_location、bind_gate_project_root、fs_scope 非 NotFound 错误与 Windows canonicalize 的 fail-closed 拦截及 McpSection 错误态与异步清理。",
+        "升级 Windows 真机桌面烟测与命令图谱生成物（D7）：更新 tauri-desktop-smoke.mjs（Check #6/#8/#12）验证项目根边界、WriterSub 默认 41 工具与 MCP_STDIO_NOT_REGISTERED 阻断，并同步命令参考文档与模块 Atlas（0 死命令）。",
+        "明确 v2.38.1 已知范围边界：51 条历史非 commands/fs.rs 命令（backup/export/exemplar_commands/canon_*/sync_target 等）保留现有门禁，排期至 v2.39.0（G5）统一收敛至 fs_scope；ExternalControlSection 徽标、McpSection 已登记子进程视图及原生 OkCancel 弹窗界面视觉排版待后续交互实测复核。",
+      ],
+    },
+  },
+  {
     // 2.38.0（2026-12-02）：P0/P1 安全隔离加固、antigravity_subagent 沙箱与取消、WriterSub 双层隔离、Draft-first 状态回读与全量动态门禁收口。
     version: "2.38.0",
     date: "2026-12-02",

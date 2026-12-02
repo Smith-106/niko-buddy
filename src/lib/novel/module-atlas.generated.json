@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 4905,
-  "loc": 329500
+  "loc": 329523
  },
  "modules": [
   {
@@ -7439,7 +7439,7 @@
   {
    "p": "src/lib/changelog.ts",
    "s": 18,
-   "l": 2861,
+   "l": 2884,
    "r": true,
    "o": false,
    "x": false,

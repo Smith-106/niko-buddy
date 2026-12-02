@@ -8,21 +8,21 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.38.0**（2026-12-02 发布 —— **当前版本，GitHub Releases**）
+**v2.38.1**（2026-12-02 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.38.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.38.0) 获取 Windows x64 构建资产：
-  - 安装包：`niko-buddy_2.38.0_windows_X64.exe`（配签名 `niko-buddy_2.38.0_windows_X64.exe.sig`）
-  - 便携版：`niko-buddy_2.38.0_windows_X64_portable.zip`
+- 前往 [GitHub Releases v2.38.1](https://github.com/Smith-106/niko-buddy/releases/tag/v2.38.1) 获取 Windows x64 构建资产：
+  - 安装包：`niko-buddy_2.38.1_windows_X64.exe`（配签名 `niko-buddy_2.38.1_windows_X64.exe.sig`）
+  - 便携版：`niko-buddy_2.38.1_windows_X64_portable.zip`
   - 自动更新清单：`latest.json`
 
-### v2.38.0 更新要点
+### v2.38.1 更新要点
 
-- 加固 WebView 与 MCP 安全隔离边界（P0-1 / P0-3 / P1-1）：彻底移除 secret_get WebView IPC 暴露并保留 crate 内部 read_secret_sync 消费；落实 WriterSub 双层隔离（4 档 Profile 精准收敛为 56/41/34/28，从 writer-sub 移除 draft.record_review 并在 DraftRecordReviewTool 与 draft-record-review-tool.ts 无条件拦截非 reviewer/full-legacy 调用）；纯声明式 niko-buddy-writer 插件升至 v1.4.1，并补齐受信任工作区隔离、符号链接/重解析点防护与公网 SSRF 拦截。
-- 加固 antigravity_subagent 沙箱校验与进程树取消（P0-2 / P1-2）：以 HeadlessEnvelopeInput 消除 Clippy too_many_arguments 编译告警；落实 fail-closed 6 步 CWD 安全校验（拦截 UNC/Verbatim/设备路径、符号链接、Windows 目录联接点、凭证目录及系统目录，仅放行受信任工作区或校验后的活动项目根）；全链路打通 antigravity_subagent_cancel ProcessTree 终止与前端 AbortSignal 取消传播。
-- 封堵 Draft-first 旁路与工作流状态闭环（P1-4 / P1-5 / S-2 / S-5）：修复 agent-tools 章节改道与结构化大纲直写的 status.json/OutlineModel 旁路；在 MainControlView 与 AntigravityAcpView 采纳草稿后立即调用 invalidateChapterCache；CampaignDashboardDialog 支持弹窗重开自动回读 .qm-drafts/ 并严守门控采纳；打通 run-chapter-workflow 回调/Trace 透传与主控批准后有界 opt-in 续推，补齐 workflow.settle_arc 解决卷末死锁。
-- 对齐 Google Antigravity 2026-11-30 合规政策与 ACP 交互体验：在首屏非折叠区域常驻 acp-compliance-notice 合规声明并补齐内存态触发监测；为主控新增受控未修改 agy 子智能体委派工具 delegate_antigravity_subagent；拆分 ACP 按槽独立连接容器并支持 session/load，保持中英双语 5,352 键 1:1 完整对齐。
-- 达成 Module Atlas 0/0 零未接入生产接线与视图加固：完成 MarketRadar、StyleEngine、WorkflowEditor、PromptLab 与 CharacterWorkstation 等全部核心与 UI 模块生产接线（1,047 模块、4,898 边，unwired=0 且 specOnly=0），升级 WorldLibraryView 与 ForeshadowingPanel 为原位结构化工作室，并统一同步/文件锁与 Option/null IPC 边界。
-- 升级全量动态门禁与 Windows 真机 WebView2 桌面烟测（P0-4）：check-consistency 升至 17/17 项校验（157 条注册 Tauri 命令、0 死命令），test:coverage 对齐 graph-view.spec.tsx 隔离策略，并扩展 tauri-desktop-smoke.mjs 覆盖 WriterSub 41 工具隔离、合规声明常驻、插件 v1.4.1 状态、子智能体沙箱/取消校验及 workbench pipelineMotion 路由。
+- G1 安全与架构边界收口正式发版（含未单独发版的 v2.38.0 变更内容）：在 lib.rs setup 一次性初始化 FsScope（7 步路径裁决优先保护 app_data_dir/app_config_dir/app_local_data_dir 与安全真源文件，std::env::temp_dir() 严限 #[cfg(test)]），在建项与开项前校验项目根，并为 commands/fs.rs 全部 17 个路径命令及 vectorstore/file_sync/extract_images/skill_bundle 补齐作用域守卫。
+- 迁移文件与保存对话框至 Rust 原生授权通道（D3）：新增非阻塞 fs_pick_open 与 fs_pick_save（save 仅授予精确文件读写、绝不放行父目录），前端 11 个生产文件（19 处调用）彻底清除 @tauri-apps/plugin-dialog 的 open/save 导入，并移除建项对话框预建父目录调用。
+- 强制 .novel/status.json 原子写与 mcp_stdio 四元组 SHA-256 白名单登记制（D4 / D5）：通过共享 guard_write 与原子 StagedBytes 统一写入与复制路径，普通 write_file 写 .novel/status.json 一律拦截返回 STATUS_JSON_REQUIRES_ATOMIC；新增 mcp_stdio_register/unregister/list_registered 与无明文 env 登记表，mcp_stdio_spawn 对未登记/篡改四元组直接返回 MCP_STDIO_NOT_REGISTERED。
+- 默认 MCP ToolProfile 收敛至 WriterSub 并完成首轮安全复核整改（D6）：5 处运行时入口默认收敛为 WriterSub（41 工具），显式生成含 ?profile=full-legacy 在内的 URL 并为直写工具补充 bypasses Draft-first 警示；同步加固 open_project_folder/open_file_location、bind_gate_project_root、fs_scope 非 NotFound 错误与 Windows canonicalize 的 fail-closed 拦截及 McpSection 错误态与异步清理。
+- 升级 Windows 真机桌面烟测与命令图谱生成物（D7）：更新 tauri-desktop-smoke.mjs（Check #6/#8/#12）验证项目根边界、WriterSub 默认 41 工具与 MCP_STDIO_NOT_REGISTERED 阻断，并同步命令参考文档与模块 Atlas（0 死命令）。
+- 明确 v2.38.1 已知范围边界：51 条历史非 commands/fs.rs 命令（backup/export/exemplar_commands/canon_*/sync_target 等）保留现有门禁，排期至 v2.39.0（G5）统一收敛至 fs_scope；ExternalControlSection 徽标、McpSection 已登记子进程视图及原生 OkCancel 弹窗界面视觉排版待后续交互实测复核。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.27.1（2026-11-11）**：MCP 自述权限如实回报（`app.status` 不再恒报 `readOnly: true`，改报本次请求的有效 scope）+ `chapter.write` 草稿目录描述纠正（`.novel/drafts` → `.qm-drafts`）；该版的 CI / 验签 / 真实升级证据见下方「v2.27.1 更新要点」。仍可从 Releases 页取该版安装包。
@@ -486,13 +486,13 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.38.0**（2026-12-02 发布）。
+当前版本为 **v2.38.1**（2026-12-02 发布）。
 
-下载 [`niko-buddy_2.38.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.38.0/niko-buddy_2.38.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.38.1_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.38.1/niko-buddy_2.38.1_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.38.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.38.0/niko-buddy_2.38.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.38.1_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.38.1/niko-buddy_2.38.1_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 <!-- release-sync:assets:end -->
 
 ## 系统要求

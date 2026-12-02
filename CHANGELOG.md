@@ -7,6 +7,32 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.38.1] - 2026-12-02
+
+> G1 安全与架构边界收口正式版（含未单独发版的 `v2.38.0` 变更内容）：落地 7 步 `FsScope` 路径作用域策略、全量高危文件系统命令与原生授权对话框收敛、`.novel/status.json` 非原子写硬阻断、`mcp_stdio` 四元组 SHA-256 登记白名单与 `ToolProfile::WriterSub` 默认收敛，并完成首轮双轴复核后的全量安全加固整改。
+
+### Added
+
+- **7 步 `FsScope` 路径作用域与项目根目录校验（D1 / D2）**：新增 `src-tauri/src/fs_scope.rs` 并在 `lib.rs` `.setup` 一次性初始化 `OnceLock<AppDirs>`；所有绝对路径请求按 7 步优先级裁决（Step 1–2 规范化并拒绝空/控制字节/`..`/`DeviceNS`/`Verbatim`/NTFS ADS/悬空符号链接，Step 3 `user_assets_root` 放行普通资产同时阻断 `trusted-workspaces.json`/`app-state.json`/`mcp-stdio-registry.json`/`.rust-internal`/`agent-gate-audit`/`agent-gate-halt`，Step 4 `deny_roots` 优先封锁 `app_data_dir`/`app_config_dir`/`app_local_data_dir`，Step 5 仅放行已注册 `project_roots` 与精确对话授权，Step 6 只读放行应用资源与可执行目录，Step 7 默认拒绝 `FS_SCOPE_DENIED`）；`std::env::temp_dir()` 全局放行严格收敛至 `#[cfg(test)]`，非测试构建零临时目录旁路；`validate_project_root` 在建项与开项前拦截盘符根、UNC 共享根、家目录、OS 系统目录、凭据目录、应用内部目录及符号链接/Windows 目录联接点。
+- **Rust 原生文件/保存授权通道 `fs_pick_open` / `fs_pick_save`（D3）**：在 `commands/fs.rs` 与 `lib.rs` 新增非阻塞回调 + `tokio::sync::oneshot` 原生选择器（零 `blocking_*` 调用），`fs_pick_save` 仅授予精确文件读写（绝不放行父目录或同级路径），`fs_pick_open` 分别授予精确文件只读或目录子树读写，取消零授权。
+- **`mcp_stdio` 四元组 SHA-256 登记制与原生确认弹窗（D5 / B5）**：在 `commands/mcp_stdio.rs` 与 `lib.rs` 新增 `mcp_stdio_register`（`OkCancel` 非阻塞弹窗且仅展示 `env_keys`）、`mcp_stdio_unregister` 与 `mcp_stdio_list_registered`；以规范 `mcp-stdio-tuple-v2`（绑定 `shim` 与解包 `launch_args`，长度前缀 SHA-256）登记至 `<app_config_dir>/.rust-internal/mcp-stdio-registry.json`（绝不落盘或返回明文环境变量值）；前端 `TauriStdioTransport` 支持首次 `MCP_STDIO_NOT_REGISTERED` 自动引导登记并至多重试一次，`McpSection` 支持查看已授权本地 MCP 子进程指纹/环境变量键名、错误态回显（`mcp-registered-error`）及一键撤销授权，删除服务配置同步 best-effort 注销。
+
+### Changed
+
+- **默认 MCP `ToolProfile` 收敛为 `WriterSub` 并显式化 `?profile=full-legacy`（D6）**：将 `session.rs` 与 `mod.rs` 全部 5 处运行时/分发默认入口（含裸 `/mcp` `initialize`）由 `FullLegacy` 收敛为 `WriterSub`（`41` 工具，保留 `ToolContext::for_test` 为 `FullLegacy`）；所有 profile 均显式生成 `?profile=<as_str>` URL；`chapter.write_direct` 与 `memory.write` 工具描述补充 `"bypasses Draft-first"` 警示；设置页外部控制会话列表展示 `profile` 徽标与 `?profile=full-legacy` 提示，同时严格保留 `mcp_session_grant_full` 纯 `scope` 语义（无 profile 提权命令）。
+- **前端文件对话框全量迁移与建项 pre-bind 清理（D3）**：将 `src/` 全部 11 个生产文件（19 处调用）及 16 个测试文件的 `open`/`save` 迁移至 `pickOpen`/`pickSave`，生产代码不再残留 `@tauri-apps/plugin-dialog` 的 `open`/`save` 导入（保留 `ask`/`confirm`/`message`）；移除 `create-project-dialog.tsx` 建项前的越界 `createDirectory(parentDir)` 调用。
+- **桌面端冒烟校验与生成物同步（D7）**：更新 `scripts/tauri-desktop-smoke.mjs` Check #6/#8（将 FS 读写/枚举与 `agent_gate` 校验移入已绑定 `SmokeBookA` 内，新增未绑定 `workspaceDir` 与 `app_data_dir`/`app_config_dir` 内部真源文件的 `FS_SCOPE_DENIED` 负向断言）与 Check #12（断言默认无 `?profile=` 握手收敛至 `WriterSub` 41 工具、显式 `?profile=full-legacy` 扩展工具集及未登记 `mcp_stdio_spawn` 返回 `MCP_STDIO_NOT_REGISTERED`）；同步更新 `docs/generated/tauri-commands-reference.md` 与 `src/lib/novel/module-atlas.generated.json`（0 死命令）并修正 `check-consistency.spec.mjs` 计数断言。
+
+### Fixed
+
+- **全量核心 FS 与兄弟命令作用域闭合（D2 / D4）**：为 `commands/fs.rs` 全部 17 个路径命令及 `vectorstore.rs`（13 处）、`file_sync.rs`（4 处）、`extract_images.rs`（8 处）、`skill_bundle.rs`（9 处）补齐 `fs_scope::assert_path` 守卫；将 `do_write_file` / `do_write_file_atomic` / `resolve_batch_target_readonly` 与 `do_copy_file` / `do_copy_directory` 收口至共享 `guard_write` 与原子 `StagedBytes` 写入，对 `.novel/status.json` 的普通 `write_file` 写入一律以 `STATUS_JSON_REQUIRES_ATOMIC` 硬拒；`commands/fs.rs` 移除 `cache_path_for` 的 `temp_dir` 回退并静音跳过只读目录；`mcp_stdio_spawn` 对未登记或参数被篡改的四元组在 `agent_gate` 计数前 fail-closed 返回 `MCP_STDIO_NOT_REGISTERED`。
+- **首轮双轴复核安全加固整改（STD-001 ~ STD-009 / SPEC-001）**：在 `commands/project.rs` 中对 `open_project_folder` 与 `open_file_location` 接入 `fs_scope` 校验并将 `bind_gate_project_root` 失败改为 fail-closed 中止；`fs_scope.rs` 对非 `NotFound` 错误改为 fail-closed 拦截，`extract_images.rs` 补齐文件级符号链接校验；`commands/mcp_stdio.rs` Windows 路径 `canonicalize` 失败 fail-closed 并复用 `trusted_workspaces::strip_verbatim_prefix`；`McpSection` 补齐 `mountedRef`/请求序号/定时器清理、`registeredLoadFailed` 错误反馈及 `testConnection` 的 `finally` 刷新逻辑。
+
+### 已知范围边界
+
+- **非 FS 历史 IPC 命令分期收敛边界（`STD-004`）**：`51` 条历史非 `commands/fs.rs` IPC 命令（涵盖 `backup`、`docx_export`、`epub_export`、`pdf_export`、`exemplar_commands`、`canon_*`、`sync_target` 等）保留既有门禁与路径校验，按里程碑排期统一归口至 `G5` / `v2.39.0` 完成 `fs_scope` 接入（高危入口 `open_project_folder` 与 `open_file_location` 已于本次 `v2.38.1` 提前修复）。
+- **待视觉实测项（`unverified_visual`）**：`ExternalControlSection` 的 `profile` 徽标与 `?profile=full-legacy` 提示、`McpSection` 已登记子进程清单/错误态 UI 以及 `mcp_stdio_register` 原生 `OkCancel` 确认弹窗已完成类型检查、单测与后端功能验证，界面视觉排版将在后续人工/真机交互验收中复核。
+
 ## [2.38.0] - 2026-12-02
 
 > P0/P1 安全与工作流全量收口版：完成 WebView/MCP 隔离加固、受控 `antigravity_subagent` 沙箱与进程树取消、Draft-first 状态桥与缓存一致性修复、Module Atlas `0/0` 生产接线归零与 Windows 真机 WebView2 桌面烟测扩展。
