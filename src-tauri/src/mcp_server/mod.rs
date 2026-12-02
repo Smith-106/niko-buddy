@@ -1550,6 +1550,9 @@ pub async fn trusted_workspace_roots_add(
     store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
     path: String,
 ) -> Result<Vec<String>, String> {
+    // Intentionally skips fs_scope::assert_path because this command registers a new root before opening it;
+    // validates against OS system dirs, credential dirs, protected app dirs, and `.git` instead.
+    crate::fs_scope::assert_safe_workspace_root_candidate(std::path::Path::new(&path))?;
     let store = Arc::clone(store.inner());
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("trusted_workspace_roots_add", || store.add_root(&path))
@@ -1558,7 +1561,7 @@ pub async fn trusted_workspace_roots_add(
     .map_err(|e| format!("trusted_workspace_roots_add blocking task join error: {e}"))?
 }
 
-/// 按规范化路径移除受信任工作区根目录并持久化更新后的白名单。
+/// 按规范化路径移除受信任工作区根目录并持久化更新后的白名单（仅从 JSON 白名单删减记录，无任意文件读写）。
 #[tauri::command]
 pub async fn trusted_workspace_roots_remove(
     store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,

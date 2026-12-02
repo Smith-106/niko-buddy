@@ -1,0 +1,178 @@
+//! 工具集（P0 只读 → P1 设置写入 → P2 项目动作 → P3 直写，以及一窗口全流程的编排工具）。
+//!
+//! 本文件包含各权限档的工具，权限不在文件名上分：每个工具用
+//! `required_scope()` 声明自己最低需要的档位，调度器在 `dispatch_as` 里逐次校验
+//! （见 `mod.rs`）。因此“本文件只放只读工具”这类按文件分的约定已不成立——
+//! 新增工具必须做的事是**声明 scope**，并在 `build_registry` 的权限集合断言里
+//! 主动改一行。
+//!
+//! ## 工具为什么是异步的
+//!
+//! `settings.*` / `project.*` / `chapter.*` 需要经状态桥往返 WebView 读
+//! `localStorage`、`status.json` 与章节文件，而桥是异步的（oneshot + 超时）。
+//! 用 `block_on` 在 axum 的异步上下文里同步等待会阻塞 worker 线程，所以 trait
+//! 直接返回 boxed future，不引入 `async_trait` 依赖。
+//!
+//! ## 为什么项目相关工具走桥而不是在 Rust 里读文件
+//!
+//! `status.json` 的读取链路（锁、降级、字段兼容）已经在
+//! `src/lib/novel/novel-session-status.ts`；章节文件读取走前端 fs 命令。
+//! 在 Rust 另写一份 JSON 解析与目录扫描就是第二套真源，迟早不一致。
+//! 唯一留在 Rust 的是 `canon.query`——canon 存储本来就在 Rust 侧。
+
+mod app_settings;
+mod batch_export;
+mod canon;
+mod direct_write;
+mod drafts;
+mod pipeline_write;
+mod planning_read;
+mod read_novel;
+mod shared;
+mod skills_deduction;
+mod world_mutations_lore;
+mod world_mutations_outline;
+
+use std::sync::Arc;
+
+pub use app_settings::{
+    AppStatusTool, SettingsGetTool, SettingsListTool, SettingsSchemaTool, SettingsSetTool,
+};
+pub use batch_export::{ChapterBatchTool, ExportRunTool};
+pub use canon::{CanonEpisodesTool, CanonFactsKnownByTool, CanonQueryTool};
+pub use direct_write::{ChapterWriteDirectTool, MemoryWriteTool, UndoLastTool};
+pub use drafts::{
+    DraftDiffTool, DraftListTool, DraftReadTool, GateCheckMechanicalTool, RulesGetTool,
+};
+pub use pipeline_write::{
+    ChapterWriteTool, DraftPatchTool, DraftRecordReviewTool, GateRunTool, PipelineRunChapterTool,
+    PipelineStatusTool,
+};
+pub use planning_read::{
+    CharacterReadTool, ContextPrepareWriteTool, DirectorCheckTool, ForeshadowingListTool,
+    OutlineReadTool, StyleExemplarsTool, WorkflowNextTool,
+};
+pub use read_novel::{
+    AuditLongformHealthTool, ChapterListTool, ChapterReadTool, ChapterSearchTool,
+    ContextInspectTool, ProjectStateTool,
+};
+pub use shared::{ToolContext, ToolFuture};
+pub use skills_deduction::{DeductionListTool, DeductionReadTool, SkillsGetTool, SkillsListTool};
+pub use world_mutations_lore::{
+    CompassUpdateTool, ForeshadowingUpsertTool, RulesUpsertBookRulesTool, SubplotUpsertTool,
+    WorkflowSettleArcTool,
+};
+pub use world_mutations_outline::{
+    CharacterUpsertTool, DirectorAdvanceTool, DirectorCommitPhaseTool, DirectorUpsertWorldTool,
+    OutlineGenerateTool, OutlineWriteTool,
+};
+
+pub fn build_registry() -> super::registry::ToolRegistry {
+    let mut r = super::registry::ToolRegistry::new();
+    r.register(Arc::new(super::registry::PingTool));
+    r.register(Arc::new(AppStatusTool));
+    r.register(Arc::new(SettingsSchemaTool));
+    r.register(Arc::new(SettingsListTool));
+    r.register(Arc::new(SettingsGetTool));
+    r.register(Arc::new(SettingsSetTool));
+    r.register(Arc::new(ProjectStateTool));
+    r.register(Arc::new(ChapterListTool));
+    r.register(Arc::new(ChapterReadTool));
+    r.register(Arc::new(ContextInspectTool));
+    r.register(Arc::new(CanonQueryTool));
+    r.register(Arc::new(CanonFactsKnownByTool));
+    r.register(Arc::new(CanonEpisodesTool));
+    r.register(Arc::new(DraftListTool));
+    r.register(Arc::new(DraftReadTool));
+    r.register(Arc::new(RulesGetTool));
+    r.register(Arc::new(GateCheckMechanicalTool));
+    r.register(Arc::new(ContextPrepareWriteTool));
+    r.register(Arc::new(DirectorCheckTool));
+    r.register(Arc::new(WorkflowNextTool));
+    r.register(Arc::new(ForeshadowingListTool));
+    r.register(Arc::new(CharacterReadTool));
+    r.register(Arc::new(OutlineReadTool));
+    r.register(Arc::new(StyleExemplarsTool));
+    r.register(Arc::new(ChapterSearchTool));
+    r.register(Arc::new(DraftDiffTool));
+    r.register(Arc::new(AuditLongformHealthTool));
+    r.register(Arc::new(SkillsListTool));
+    r.register(Arc::new(SkillsGetTool));
+    r.register(Arc::new(DeductionListTool));
+    r.register(Arc::new(DeductionReadTool));
+    r.register(Arc::new(PipelineRunChapterTool));
+    r.register(Arc::new(PipelineStatusTool));
+    r.register(Arc::new(GateRunTool));
+    r.register(Arc::new(ChapterWriteTool));
+    r.register(Arc::new(DraftPatchTool));
+    r.register(Arc::new(DraftRecordReviewTool));
+    r.register(Arc::new(DirectorAdvanceTool));
+    r.register(Arc::new(OutlineGenerateTool));
+    r.register(Arc::new(OutlineWriteTool));
+    r.register(Arc::new(CharacterUpsertTool));
+    r.register(Arc::new(DirectorUpsertWorldTool));
+    r.register(Arc::new(DirectorCommitPhaseTool));
+    r.register(Arc::new(RulesUpsertBookRulesTool));
+    r.register(Arc::new(CompassUpdateTool));
+    r.register(Arc::new(ForeshadowingUpsertTool));
+    r.register(Arc::new(SubplotUpsertTool));
+    r.register(Arc::new(WorkflowSettleArcTool));
+    r.register(Arc::new(ChapterBatchTool));
+    r.register(Arc::new(ExportRunTool));
+    r.register(Arc::new(MemoryWriteTool));
+    r.register(Arc::new(ChapterWriteDirectTool));
+    r.register(Arc::new(UndoLastTool));
+    // Stage 1 项目生命周期工具（Project scope，对 Reviewer 隐藏）
+    r.register(Arc::new(super::project_lifecycle_tools::ProjectCreateTool));
+    r.register(Arc::new(super::project_lifecycle_tools::ProjectOpenTool));
+    r.register(Arc::new(super::project_lifecycle_tools::ProjectSwitchTool));
+    // 编译期自检（两条，缺一不可）：
+    // 1. 名字像写的工具**必须**声明高于只读的权限——名字像写但 scope 仍是 Read 是
+    //    最危险的组合：客户端以为被拦住了，实际没有。
+    // 2. 需要权限的工具集合必须与下面这行完全一致——新增一个能改东西的工具就必须
+    //    主动改这里，不能靠"名字不像写"蒙过去。
+    let write_like = super::contains_write_like_tool(&r);
+    let privileged = r.privileged_tools();
+    for name in &write_like {
+        debug_assert!(
+            privileged.contains(name),
+            "{name} 名字像写工具却没声明写权限"
+        );
+    }
+    debug_assert_eq!(
+        privileged,
+        vec![
+            "settings.set",
+            "pipeline.run_chapter",
+            "pipeline.status",
+            "gate.run",
+            "chapter.write",
+            "draft.patch",
+            "draft.record_review",
+            "director.advance",
+            "outline.generate",
+            "outline.write",
+            "character.upsert",
+            "director.upsert_world",
+            "director.commit_phase",
+            "rules.upsert_book_rules",
+            "compass.update",
+            "foreshadowing.upsert",
+            "subplot.upsert",
+            "workflow.settle_arc",
+            "chapter.batch",
+            "export.run",
+            "memory.write",
+            "chapter.write_direct",
+            "undo_last",
+            "project.create",
+            "project.open",
+            "project.switch",
+        ],
+        "需要权限的工具集合变了：确认新工具确实需要 Project/Settings，再改这行"
+    );
+    r
+}
+
+#[cfg(test)]
+mod tests;
