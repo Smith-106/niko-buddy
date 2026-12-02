@@ -22,7 +22,7 @@ import {
   type CurationBatch,
 } from "@/test-helpers/eval/curation-gate"
 import kbRoutingView from "./kb/kb-routing-view.generated.json"
-import kbContentView from "./__fixtures__/reference-kb-view.content-9e1928e35f2c89ac.json"
+import kbContentView from "./__fixtures__/reference-kb-view.content-f5f40f2122e34edf.json"
 
 const LONG_SUMMARY = "这是一段足够长的策展摘要，用于验证摘要长度阈值：".repeat(2) + "完。"
 
@@ -209,7 +209,7 @@ describe("R1-d 真实产物面（生成器管线门禁）", () => {
   }
   const score = scoreCurationBatch({
     schemaVersion: 1,
-    source: `reference-kb-view.content-9e1928e35f2c89ac.json@${content.builtFrom ?? "unknown"}`,
+    source: `reference-kb-view.content-f5f40f2122e34edf.json@${content.builtFrom ?? "unknown"}`,
     expectThemes: [
       { theme: "克苏鲁", collections: ["world_ref"] },
       { theme: "修仙", collections: ["world_ref", "lexicon"] },
@@ -226,7 +226,7 @@ describe("R1-d 真实产物面（生成器管线门禁）", () => {
     expect(score.totalDebt).toBe(0)
     expect(score.withinCap).toBe(true)
     expect(score.findings).toEqual([])
-    expect(content.builtFrom).toBe("sha256:9e1928e35f2c89ac")
+    expect(content.builtFrom).toBe("sha256:f5f40f2122e34edf")
     // 2026-11-08 参考池再重建（经批准）：四写作面 7+14+53+27=101
     expect(content.entryCount).toBe(101)
     expect(score.entryCount).toBeGreaterThan(70)
@@ -309,8 +309,8 @@ async function loadCheckCurationDebt(): Promise<CheckCurationDebtModule> {
 }
 
 describe("K-3 check-curation-debt.mjs 快照精准匹配与 CLI 门禁", () => {
-  const EXPECTED_BUILT_FROM = "sha256:9e1928e35f2c89ac"
-  const EXPECTED_FILE = "reference-kb-view.content-9e1928e35f2c89ac.json"
+  const EXPECTED_BUILT_FROM = "sha256:f5f40f2122e34edf"
+  const EXPECTED_FILE = "reference-kb-view.content-f5f40f2122e34edf.json"
   const STALE_FILE = "reference-kb-view.content-5466c2b048642703.json"
 
   it("resolveFixtureSnapshot：唯一精确匹配时返回目标快照路径", async () => {
@@ -364,7 +364,7 @@ describe("K-3 check-curation-debt.mjs 快照精准匹配与 CLI 门禁", () => {
     try {
       writeFileSync(join(dir, EXPECTED_FILE), "{}", "utf8")
       expect(() => resolveFixtureSnapshot(dir, "")).toThrow(/expectedBuiltFrom/i)
-      expect(() => resolveFixtureSnapshot(dir, "md5:9e1928e35f2c89ac")).toThrow(/expectedBuiltFrom/i)
+      expect(() => resolveFixtureSnapshot(dir, "md5:f5f40f2122e34edf")).toThrow(/expectedBuiltFrom/i)
       expect(() => resolveFixtureSnapshot(dir, "sha256:not-hex!")).toThrow(/expectedBuiltFrom/i)
     } finally {
       rmSync(dir, { recursive: true, force: true })

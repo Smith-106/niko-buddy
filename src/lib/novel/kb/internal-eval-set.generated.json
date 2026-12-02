@@ -4,7 +4,7 @@
   "adjudicationScope": "internal-non-same-source-consistency",
   "notThirdParty": true,
   "notRealGateAnchor": true,
-  "builtFrom": "sha256:9e1928e35f2c89ac",
+  "builtFrom": "sha256:f5f40f2122e34edf",
   "provenance": {
     "view": "kb-routing-view.generated.json",
     "fixture": "internal-eval-queries.json",
