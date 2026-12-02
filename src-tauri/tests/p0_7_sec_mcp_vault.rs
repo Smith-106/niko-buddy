@@ -97,16 +97,29 @@ async fn sec2_mcp_remote_credential_key_is_blocked_on_webview_but_works_internal
 
     let unique_server = format!("srv-{}", uuid::Uuid::new_v4().simple());
     let internal_key = niko_buddy_lib::mcp_remote::credential_key(&unique_server);
+    assert!(niko_buddy_lib::credential_vault::account_for(&internal_key).is_ok());
     let secret = "internal-remote-pat-value";
-    vault_put_secret(internal_key.clone(), secret.to_string())
-        .expect("internal mcp_remote credential put must succeed");
-    assert_eq!(
-        vault_get_secret(internal_key.clone())
-            .expect("internal get")
-            .as_deref(),
-        Some(secret)
-    );
-    let _ = vault_delete_secret(internal_key);
+    match vault_put_secret(internal_key.clone(), secret.to_string()) {
+        Ok(_) => {
+            assert_eq!(
+                vault_get_secret(internal_key.clone())
+                    .expect("internal get")
+                    .as_deref(),
+                Some(secret)
+            );
+            let _ = vault_delete_secret(internal_key);
+        }
+        Err(err)
+            if cfg!(target_os = "linux")
+                && !niko_buddy_lib::credential_vault::vault_available() =>
+        {
+            assert!(
+                !err.contains("Access denied") && !err.contains("reserved"),
+                "unexpected access guard rejection on headless Linux: {err}"
+            );
+        }
+        Err(err) => panic!("internal mcp_remote credential put must succeed: {err:?}"),
+    }
 }
 
 #[test]

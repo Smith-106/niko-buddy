@@ -647,6 +647,8 @@ export function GraphView() {
   // isEqual 判异 → kill + 重建风暴;useMemo 限定仅视觉旋钮变化时才更新。
   const sigmaSettings = useMemo<Partial<Settings>>(
     () => ({
+    // 容忍 WebView2 快速切视图时容器首帧零宽挂载，配合下方 SigmaResizeRefresher 在布局就绪后刷新尺寸
+    allowInvalidContainer: true,
     // 默认关闭边标签降噪（毛线球根因），Hover/选中经 edgeReducer forceLabel 高亮关系名；
     // 用户在设置中显式开启 edgeLabelsAlwaysVisible 时才按 LOD 渲染。
     renderEdgeLabels: edgeLabelsAlwaysVisible && shouldRenderEdgeLabels(displayEdges.length, false),

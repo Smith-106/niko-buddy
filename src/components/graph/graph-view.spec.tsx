@@ -626,6 +626,13 @@ describe("GraphView — 图谱加载与 Sigma 生命周期", () => {
     expect(sigma.getSettings()).toBe(before)
   })
 
+  it("Sigma settings 默认启用 allowInvalidContainer 以容忍切视图首帧零宽", async () => {
+    await renderLoadedGraph()
+    expect(
+      (sigma.getSettings() as { allowInvalidContainer?: boolean }).allowInvalidContainer,
+    ).toBe(true)
+  })
+
   it("视觉旋钮变化时 settings 更新（防过度 memo 冻结）", async () => {
     const { rerender } = await renderLoadedGraph()
     const before = sigma.getSettings()
