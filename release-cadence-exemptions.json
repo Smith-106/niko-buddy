@@ -274,6 +274,17 @@
       "scope": [
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.39.0",
+      "reason": "依据用户启动 ew-20261202-v2381-closure 对 G1–G5 与发布 v2.39.0 正式版的完整目标授权，发布涵盖 G2 Agent 闭环、G3 治理清账、G4 文学质量与多评分器框架、G5 默认 6 视图减法与可维护性棘轮、以及 STD-004/backup 安全加固的 v2.39.0 稳定版并晋升 Latest。规则事实（UTC 2026-12-02）：v2.39.0 与同日早先发布的 v2.38.1 同属 UTC 日 2026-12-02、ISO 周 2026-11-30 及 30 天窗口（不同 Git Tag，未重打任何已发布 Tag），同时触发 weekly-stable、same-day-duplicate 与 thirty-day-stable 三项节奏限制；本次全量工程门禁、三轮独立只读复核、Windows 桌面冒烟、Playwright Chrome E2E、签名构建四资产校验与 latest.json 实测均按标准执行。",
+      "approvedBy": "user-authorized-coordinator",
+      "approvedAt": "2026-12-02",
+      "scope": [
+        "weekly-stable",
+        "same-day-duplicate",
+        "thirty-day-stable"
+      ]
     }
   ]
 }

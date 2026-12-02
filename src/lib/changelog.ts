@@ -15,6 +15,27 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.39.0（2026-12-02）：G2–G5 全链路闭环、文学质量门控、6 核心视图体验减法、代码结构拆分与备份作用域安全加固正式版。
+    version: "2.39.0",
+    date: "2026-12-02",
+    highlights: {
+      en: [
+        "Completed Main Control Agent closed-loop tools and segment summary context (G2): added workflow_settle_arc, callerProfile-gated draft_record_review, and confirm-gated export_book with canonical sandbox checks, injected non-spoiler segment summaries into buildContextPack and getAllDataSources, and wired multi-chapter stub-LLM E2E verification.",
+        "Landed Literary Quality Framework and pre-semantic fact-check gating (G4): validated and injected conflict, hook, thrillBeat, and payoff contracts across outline and chapter brief prompts, promoted P0 contradiction fact-checks before semantic review into the repair loop, added offline multi-scorer calibration plus human-truth templates, and added targeted thrill/pacing repair.",
+        "Shipped Default Writer Navigation and Workspace Decluttering (G5 UX): converged the default writer mode to 6 core writing views with persistent advanced mode switching across IconSidebar and CommandPalette (with pure React state updates), preserving command palette reachability across all views and chapters.",
+        "Enforced Maintainability Size Ratchet and decomposed core modules (G5 Arch): split Rust mcp_server/tools into cohesive domain modules, modularized antigravity-acp-view, preview-panel, and main-control-view below 1,200 lines each, and wired maintainability/size-ratchet as the 18th check-consistency gate.",
+        "Extended FsScope and Backup Archive Hardening plus CI/KB Alignment (G5 Sec & G3): moved STD-004 IPC modules and .git write blocks under fs_scope::assert_path, enforced preflight target validation and .git/scope zip entry checks in backup restore before disk writes, synchronized KB view fingerprint sha256:f5f40f2122e34edf, and fixed paginated GitHub Release draft lookup.",
+      ],
+      zh: [
+        "补齐主控 Agent 写作闭环工具与段摘要上下文注入（G2）：新增 workflow_settle_arc、限 Reviewer/FullLegacy 档案调用的 draft_record_review 与带确认门及沙箱校验的 export_book；向 buildContextPack 与 getAllDataSources 注入无剧透段摘要，并接入多章 stub-LLM 端到端链路测试。",
+        "落地文学质量契约与前置事实拦截框架（G4）：在大纲与章节 Brief 层校验并注入 conflict、hook、thrillBeat 与 payoff 契约；将一致性事实核验前置为 P0 硬拦截并驱动自动返修，补齐离线多评分器校准框架与人工真值模板及爽感节奏专项返修路径。",
+        "实现默认 6 核心写作视图体验减法（G5 体验）：侧栏默认进入 6 个核心视图的作家模式，支持在 IconSidebar 与 CommandPalette 间持久切换高级模式（纯事件流更新、零 state updater 副作用），同时保留命令面板对全量视图与章节的直达检索。",
+        "引入可维护性体积棘轮并拆分核心巨型模块（G5 架构）：将 Rust mcp_server tools 按域拆分，并将 antigravity-acp-view、preview-panel 与 main-control-view 三大组件全部收敛至 1200 行以内，新增第 18 项一致性门控 maintainability/size-ratchet（只降不升）。",
+        "深化 FsScope、备份恢复安全边界与发布治理（G5 安全 / G3）：将 STD-004 历史 IPC 模块与 .git 写入拦截纳入 fs_scope::assert_path；加固全量备份恢复写前全目标预校验与 zip 解压 .git/作用域拦截，同步参考知识库指纹 sha256:f5f40f2122e34edf 并修复 Release 分页草稿检索。",
+      ],
+    },
+  },
+  {
     // 2.38.1（2026-12-02）：G1 安全与架构边界收口正式版（含未单独发版的 v2.38.0 变更内容：7 步 FsScope、原生授权对话框、status.json 原子写强制、mcp_stdio 四元组登记制、默认 WriterSub 收敛与双轴复核整改）。
     version: "2.38.1",
     date: "2026-12-02",

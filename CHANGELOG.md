@@ -7,6 +7,26 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.39.0] - 2026-12-02
+
+> G2–G5 全链路交付正式版：补齐主控 Agent 写作闭环、文学质量契约与前置事实拦截、默认 6 核心视图体验减法、可维护性体积棘轮与模块拆分，以及 `backup` / `STD-004` 安全作用域深化收口。
+
+### Added
+
+- **主控 Agent 闭环三工具与段摘要上下文（G2）**：新增 `workflow_settle_arc`、`draft_record_review`（严限 callerProfile，保持 `Draft-first` 人工拍板边界）与带确认门及路径沙箱的 `export_book`；在 `buildContextPack` 与 `getAllDataSources` 中注入防未来卷剧透的段摘要上下文，并接入 3 章以上 `stub-LLM` E2E 测试（`npm run test:e2e:stub-llm`）。
+- **大纲契约、前置事实拦截与多评分器校准框架（G4）**：大纲与章节 Brief 结构化加入并校验 `conflict` / `hook` / `thrillBeat` / `payoff` 契约并注入提示词；P0 事实矛盾前置拦截并进入返修环；新增离线 `multi-scorer` 校准框架与人工真值评测模板，以及爽感（`thrill`）与节奏（`pacing`）专项返修策略。
+- **第 18 项一致性门控 `maintainability/size-ratchet`（G5）**：为超限文件与长函数设立只降不升基线约束，纳入 `npm run consistency` 18/18 与 `verify:fast` 门禁。
+
+### Changed
+
+- **默认 6 核心视图「作家模式」与命令面板联动（G5）**：默认隐藏非高频维护视图，通过 `localStorage` 与自定义事件在 `IconSidebar` 和 `CommandPalette` 之间持久同步切换「作家模式 / 高级模式」（无 React state updater 副作用），保留命令面板对全部视图与章节的直达导航。
+- **Rust 与前端超长模块结构拆分（G5）**：将 `src-tauri/src/mcp_server/tools` 按领域子模块拆分，并将 `antigravity-acp-view`、`preview-panel`、`main-control-view` 三大巨型前端视图组件均拆解至 `1200` 行以内，保持交互行为与可访问性属性（`role="region"`、`aria-controls`）完整。
+- **知识库视图快照与 CI 发布工作流对齐（G3 / 发布链路）**：同步 `reference` 知识库指纹至 `sha256:f5f40f2122e34edf` 并更新评测集快照（`N=343`），同步 Hub 文档版本生成器 `sync-doc-versions.mjs`；修复 `build.yml` `stage-release-draft` 分页拉取与失败回退逻辑及跨平台 CI 兼容性。
+
+### Fixed
+
+- **`STD-004` IPC 收敛、`.git` 写入封锁与备份恢复安全加固（G5）**：统一在 `fs_scope::assert_path` 中拦截 `.git` 子路径写入并将 `STD-004` 历史 IPC 模块纳入受控作用域；在 `commands/backup.rs` 新增 `resolve_safe_zip_dest`、`collect_restore_targets` 与 `validate_restore_target_path`，确保解压 `.git`/越权条目零落盘且 `Full`/`Selective` 导入在写 `app-state.json` 或任何项目目录前完成全目标预校验。
+
 ## [2.38.1] - 2026-12-02
 
 > G1 安全与架构边界收口正式版（含未单独发版的 `v2.38.0` 变更内容）：落地 7 步 `FsScope` 路径作用域策略、全量高危文件系统命令与原生授权对话框收敛、`.novel/status.json` 非原子写硬阻断、`mcp_stdio` 四元组 SHA-256 登记白名单与 `ToolProfile::WriterSub` 默认收敛，并完成首轮双轴复核后的全量安全加固整改。
