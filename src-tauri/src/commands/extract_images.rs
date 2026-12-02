@@ -95,6 +95,11 @@ pub fn extract_pdf_markdown(
 ) -> Result<String, String> {
     use pdfium_render::prelude::*;
 
+    crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
+    if let Some(dest_dir) = media_dest_dir {
+        crate::fs_scope::assert_path(dest_dir, crate::fs_scope::Access::Write)?;
+    }
+
     let _guard = crate::commands::fs::lock_pdfium();
     let pdfium = crate::commands::fs::pdfium()?;
     let doc = pdfium.load_pdf_from_file(path, None).map_err(|e| match e {
@@ -450,6 +455,12 @@ pub fn extract_and_save_pdf_images(
 ) -> Result<Vec<SavedImage>, String> {
     use pdfium_render::prelude::*;
 
+    crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
+    crate::fs_scope::assert_path(dest_dir, crate::fs_scope::Access::Write)?;
+    if !rel_to.as_os_str().is_empty() {
+        crate::fs_scope::assert_path(rel_to, crate::fs_scope::Access::Read)?;
+    }
+
     // See `extract_pdf_images` for why this lock is mandatory.
     let _guard = crate::commands::fs::lock_pdfium();
     let pdfium = crate::commands::fs::pdfium()?;
@@ -584,6 +595,12 @@ pub fn extract_and_save_office_images(
     rel_to: &Path,
     options: &ExtractOptions,
 ) -> Result<Vec<SavedImage>, String> {
+    crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
+    crate::fs_scope::assert_path(dest_dir, crate::fs_scope::Access::Write)?;
+    if !rel_to.as_os_str().is_empty() {
+        crate::fs_scope::assert_path(rel_to, crate::fs_scope::Access::Read)?;
+    }
+
     let file = File::open(path).map_err(|e| format!("Failed to open '{path}': {e}"))?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|e| format!("Failed to read zip '{path}': {e}"))?;
@@ -853,6 +870,81 @@ mod tests {
             read_zip_entry_bounded(&mut entry2, "ppt/media/image1.png", 128, &mut total2, 128)
                 .expect_err("超过总字节预算必须拒绝");
         assert!(err2.contains("exceeds decompression limit"), "{err2}");
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_images_reject_out_of_scope_paths_fail_closed() {
+        let tmp = std::env::temp_dir().join(format!(
+            "nb-extract-img-scope-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let in_scope_pdf = tmp.join("source.pdf");
+        let in_scope_zip = tmp.join("source.pptx");
+        {
+            let f = File::create(&in_scope_zip).unwrap();
+            let w = zip::ZipWriter::new(f);
+            w.finish().unwrap();
+        }
+        let in_scope_dest = tmp.join("media");
+        let opts = ExtractOptions::default();
+
+        #[cfg(windows)]
+        let outside_dir = Path::new(r"C:\Windows\System32\niko-extract-scope-deny");
+        #[cfg(not(windows))]
+        let outside_dir = Path::new("/etc/niko-extract-scope-deny");
+        let outside_file = outside_dir.join("doc.bin");
+        let outside_file_str = outside_file.to_string_lossy().to_string();
+        let in_scope_pdf_str = in_scope_pdf.to_string_lossy().to_string();
+        let in_scope_zip_str = in_scope_zip.to_string_lossy().to_string();
+
+        for err in [
+            extract_and_save_pdf_images(None, &outside_file_str, &in_scope_dest, &tmp, &opts)
+                .expect_err("pdf source out-of-scope must deny"),
+            extract_and_save_pdf_images(None, &in_scope_pdf_str, outside_dir, &tmp, &opts)
+                .expect_err("pdf dest_dir out-of-scope must deny"),
+            extract_and_save_pdf_images(None, &in_scope_pdf_str, &in_scope_dest, outside_dir, &opts)
+                .expect_err("pdf rel_to out-of-scope must deny"),
+            extract_and_save_office_images(None, &outside_file_str, &in_scope_dest, &tmp, &opts)
+                .expect_err("office source out-of-scope must deny"),
+            extract_and_save_office_images(None, &in_scope_zip_str, outside_dir, &tmp, &opts)
+                .expect_err("office dest_dir out-of-scope must deny"),
+            extract_and_save_office_images(
+                None,
+                &in_scope_zip_str,
+                &in_scope_dest,
+                outside_dir,
+                &opts,
+            )
+            .expect_err("office rel_to out-of-scope must deny"),
+            extract_pdf_markdown(&outside_file_str, None, "", &opts)
+                .expect_err("extract_pdf_markdown source out-of-scope must deny"),
+            extract_pdf_markdown(&in_scope_pdf_str, Some(outside_dir), "", &opts)
+                .expect_err("extract_pdf_markdown media_dest_dir out-of-scope must deny"),
+        ] {
+            assert!(
+                err.contains("FS_SCOPE_DENIED"),
+                "expected FS_SCOPE_DENIED, got: {err}"
+            );
+        }
+
+        // Empty rel_to remains allowed when source and dest_dir are in scope.
+        let empty_rel_res = extract_and_save_office_images(
+            None,
+            &in_scope_zip_str,
+            &in_scope_dest,
+            Path::new(""),
+            &opts,
+        )
+        .expect("empty rel_to must not trigger FS_SCOPE_DENIED");
+        assert!(empty_rel_res.is_empty());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

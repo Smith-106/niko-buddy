@@ -211,6 +211,9 @@ fn export_impl(
     source_root: &Path,
     dest_path: &Path,
 ) -> Result<SkillBundleExportResult, String> {
+    crate::fs_scope::assert_path(source_root, crate::fs_scope::Access::Read)?;
+    crate::fs_scope::assert_path(dest_path, crate::fs_scope::Access::Write)?;
+
     if !source_root.is_dir() {
         return Err(format!(
             "[skill_bundle] source root is not a directory: {}",
@@ -418,6 +421,7 @@ pub async fn skill_bundle_verify(bundle_path: String) -> Result<SkillBundleVerif
 }
 
 fn verify_impl(bundle_path: &Path) -> Result<SkillBundleVerifyResult, String> {
+    crate::fs_scope::assert_path(bundle_path, crate::fs_scope::Access::Read)?;
     let (entries, total_bytes) = read_bundle_entries(bundle_path)?;
     let mut rejected: Vec<String> = Vec::new();
     let mut mismatched: Vec<String> = Vec::new();
@@ -540,6 +544,8 @@ fn import_impl(
     dest_root: &Path,
     confirmed: bool,
 ) -> Result<SkillBundleImportResult, String> {
+    crate::fs_scope::assert_path(bundle_path, crate::fs_scope::Access::Read)?;
+    crate::fs_scope::assert_path(dest_root, crate::fs_scope::Access::Write)?;
     let (entries, total_bytes) = read_bundle_entries(bundle_path)?;
 
     let raw_manifest = manifest_bytes(&entries).ok_or_else(|| {
@@ -1157,6 +1163,7 @@ pub async fn skill_bundle_list_installed(
 
 fn list_installed_impl(dest_root: &str) -> Result<Vec<SkillBundleInstalledEntry>, String> {
     let root = validate_clean_abs_path(dest_root, "dest_root")?;
+    crate::fs_scope::assert_path(&root, crate::fs_scope::Access::Read)?;
     assert_no_symlink_in_path_ancestors(&root)?;
 
     let bundles_root = root.join("skill_bundle");
@@ -1321,6 +1328,8 @@ fn mark_reviewed_impl(
     confirmed: bool,
     reviewer_note: Option<&str>,
 ) -> Result<SkillBundleReviewResult, String> {
+    let dir = validate_clean_abs_path(installed_dir, "installed_dir")?;
+    crate::fs_scope::assert_path(&dir, crate::fs_scope::Access::Write)?;
     if !confirmed {
         return Err(
             "[skill_bundle] human confirmation (confirmed=true) is required to update bundle review status"
@@ -1328,7 +1337,6 @@ fn mark_reviewed_impl(
         );
     }
 
-    let dir = validate_clean_abs_path(installed_dir, "installed_dir")?;
     assert_no_symlink_in_path_ancestors(&dir)?;
 
     let dir_meta = fs::symlink_metadata(&dir).map_err(|e| {
@@ -1596,6 +1604,8 @@ fn export_declarative_skill_md_impl(
 ) -> Result<SkillBundleDeclarativeExportResult, String> {
     let src_dir = validate_clean_abs_path(installed_dir, "installed_dir")?;
     let dst_root = validate_clean_abs_path(dest_root, "dest_root")?;
+    crate::fs_scope::assert_path(&src_dir, crate::fs_scope::Access::Read)?;
+    crate::fs_scope::assert_path(&dst_root, crate::fs_scope::Access::Write)?;
 
     // 提前持有进程级写锁，消除收据核验/源读取与并发撤销复核之间的窄 TOCTOU 窗口。
     let _mutation =
@@ -2984,5 +2994,53 @@ mod tests {
         .expect("explicit skill_id succeeds");
         assert_eq!(res.source_skill_id, "beta");
         assert_eq!(res.exported_skill_name, "beta");
+    }
+
+    #[test]
+    fn skill_bundle_commands_reject_out_of_scope_paths_fail_closed() {
+        let source = seed_skill_root("scope-src");
+        let zip_dir = TempTree::new("scope-zip");
+        let bundle = zip_dir.root.join("demo.nbskill.zip");
+        export_to(&source.root, &bundle);
+
+        let (_proj_tree, asset_root) = user_asset_root("scope-assets");
+        let imported = import_impl(&bundle, &asset_root, true).expect("import");
+        mark_reviewed_impl(&imported.installed_dir, true, true, None).expect("review");
+        let out_tree = TempTree::new("scope-out");
+        let out_root = out_tree.root.join("skills");
+
+        #[cfg(windows)]
+        let outside = PathBuf::from(r"C:\Windows\System32\niko-skill-scope-deny");
+        #[cfg(not(windows))]
+        let outside = PathBuf::from("/etc/niko-skill-scope-deny");
+
+        let outside_str = outside.to_string_lossy().to_string();
+        let out_root_str = out_root.to_string_lossy().to_string();
+
+        for err in [
+            export_impl(&["demo-a".to_string()], &outside, &zip_dir.root.join("deny1.zip"))
+                .expect_err("export out-of-scope source_root must deny"),
+            export_impl(&["demo-a".to_string()], &source.root, &outside.join("deny2.zip"))
+                .expect_err("export out-of-scope dest_path must deny"),
+            verify_impl(&outside.join("deny.nbskill.zip"))
+                .expect_err("verify out-of-scope bundle_path must deny"),
+            import_impl(&outside.join("deny.nbskill.zip"), &asset_root, true)
+                .expect_err("import out-of-scope bundle_path must deny"),
+            import_impl(&bundle, &outside, true)
+                .expect_err("import out-of-scope dest_root must deny"),
+            list_installed_impl(&outside_str)
+                .expect_err("list_installed out-of-scope dest_root must deny"),
+            mark_reviewed_impl(&outside_str, true, true, None)
+                .expect_err("mark_reviewed out-of-scope installed_dir must deny"),
+            export_declarative_skill_md_impl(&outside_str, &out_root_str, None, false)
+                .expect_err("declarative export out-of-scope installed_dir must deny"),
+            export_declarative_skill_md_impl(&imported.installed_dir, &outside_str, None, false)
+                .expect_err("declarative export out-of-scope dest_root must deny"),
+        ] {
+            assert!(
+                err.contains("FS_SCOPE_DENIED"),
+                "expected FS_SCOPE_DENIED, got: {err}"
+            );
+        }
     }
 }

@@ -143,6 +143,24 @@ struct FileSyncPayload {
     tasks: Vec<FileChangeTask>,
 }
 
+fn prepare_project_file_watcher(
+    project_id: &str,
+    project_path: &str,
+    source_watch_config: Option<SourceWatchConfig>,
+    mut on_queue: impl FnMut(&FileChangeQueue),
+    on_changed: impl FnMut(Vec<FileChangeTask>),
+) -> Result<(PathBuf, SourceWatchConfig, u64), String> {
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
+    let root = PathBuf::from(project_path);
+    let source_watch_config = normalize_source_watch_config(source_watch_config);
+    let watcher_generation = WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    ensure_sync_dir(&root)?;
+    with_queue_lock(&root, || reset_processing_tasks(&root, project_id))?;
+    enqueue_rescan_changes(&root, project_id, &source_watch_config)?;
+    process_queue_inner(&root, project_id, &mut on_queue, on_changed)?;
+    Ok((root, source_watch_config, watcher_generation))
+}
+
 #[tauri::command]
 pub fn start_project_file_watcher(
     app: AppHandle,
@@ -152,13 +170,13 @@ pub fn start_project_file_watcher(
     source_watch_config: Option<SourceWatchConfig>,
 ) -> Result<FileChangeQueue, String> {
     run_guarded("start_project_file_watcher", || {
-        let root = PathBuf::from(project_path);
-        let source_watch_config = normalize_source_watch_config(source_watch_config);
-        let watcher_generation = WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
-        ensure_sync_dir(&root)?;
-        with_queue_lock(&root, || reset_processing_tasks(&root, &project_id))?;
-        enqueue_rescan_changes(&root, &project_id, &source_watch_config)?;
-        process_queue(&app, &root, &project_id)?;
+        let (root, source_watch_config, watcher_generation) = prepare_project_file_watcher(
+            &project_id,
+            &project_path,
+            source_watch_config,
+            |queue| emit_queue(&app, &project_id, queue),
+            |tasks| emit_changed_batch(&app, &project_id, tasks),
+        )?;
 
         let (tx, rx) = mpsc::sync_channel::<PathBuf>(8_192);
         let app_for_thread = app.clone();
@@ -284,6 +302,27 @@ pub fn stop_project_file_watcher(state: State<FileSyncState>) -> Result<(), Stri
     })
 }
 
+fn rescan_project_files_inner(
+    project_id: &str,
+    project_path: &str,
+    source_watch_config: Option<SourceWatchConfig>,
+    mut on_queue: impl FnMut(&FileChangeQueue),
+    on_changed: impl FnMut(Vec<FileChangeTask>),
+) -> Result<FileChangeRescanResult, String> {
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
+    let root = PathBuf::from(project_path);
+    let source_watch_config = normalize_source_watch_config(source_watch_config);
+    ensure_sync_dir(&root)?;
+    enqueue_rescan_changes(&root, project_id, &source_watch_config)?;
+    let changed_tasks = process_queue_inner(&root, project_id, &mut on_queue, on_changed)?;
+    let queue = with_queue_lock(&root, || read_queue(&root))?;
+    on_queue(&queue);
+    Ok(FileChangeRescanResult {
+        queue,
+        changed_tasks,
+    })
+}
+
 #[tauri::command]
 pub fn rescan_project_files(
     app: AppHandle,
@@ -292,18 +331,43 @@ pub fn rescan_project_files(
     source_watch_config: Option<SourceWatchConfig>,
 ) -> Result<FileChangeRescanResult, String> {
     run_guarded("rescan_project_files", || {
-        let root = PathBuf::from(project_path);
-        let source_watch_config = normalize_source_watch_config(source_watch_config);
-        ensure_sync_dir(&root)?;
-        enqueue_rescan_changes(&root, &project_id, &source_watch_config)?;
-        let changed_tasks = process_queue(&app, &root, &project_id)?;
-        let queue = with_queue_lock(&root, || read_queue(&root))?;
-        emit_queue(&app, &project_id, &queue);
-        Ok(FileChangeRescanResult {
-            queue,
-            changed_tasks,
-        })
+        rescan_project_files_inner(
+            &project_id,
+            &project_path,
+            source_watch_config,
+            |queue| emit_queue(&app, &project_id, queue),
+            |tasks| emit_changed_batch(&app, &project_id, tasks),
+        )
     })
+}
+
+fn retry_file_change_task_inner(
+    project_id: &str,
+    project_path: &str,
+    task_id: &str,
+    mut on_queue: impl FnMut(&FileChangeQueue),
+    on_changed: impl FnMut(Vec<FileChangeTask>),
+) -> Result<FileChangeQueue, String> {
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
+    let root = PathBuf::from(project_path);
+    with_queue_lock(&root, || {
+        let mut queue = read_queue(&root)?;
+        let now = now_ms();
+        for task in &mut queue.tasks {
+            if task.id == task_id && task.project_id == project_id {
+                task.status = FileChangeStatus::Pending;
+                task.error = None;
+                task.retry_count = 0;
+                task.needs_rerun = false;
+                task.updated_at = now;
+            }
+        }
+        write_queue(&root, &queue)
+    })?;
+    process_queue_inner(&root, project_id, &mut on_queue, on_changed)?;
+    let queue = with_queue_lock(&root, || read_queue(&root))?;
+    on_queue(&queue);
+    Ok(queue)
 }
 
 #[tauri::command]
@@ -314,26 +378,34 @@ pub fn retry_file_change_task(
     task_id: String,
 ) -> Result<FileChangeQueue, String> {
     run_guarded("retry_file_change_task", || {
-        let root = PathBuf::from(project_path);
-        with_queue_lock(&root, || {
-            let mut queue = read_queue(&root)?;
-            let now = now_ms();
-            for task in &mut queue.tasks {
-                if task.id == task_id && task.project_id == project_id {
-                    task.status = FileChangeStatus::Pending;
-                    task.error = None;
-                    task.retry_count = 0;
-                    task.needs_rerun = false;
-                    task.updated_at = now;
-                }
-            }
-            write_queue(&root, &queue)
-        })?;
-        process_queue(&app, &root, &project_id)?;
-        let queue = with_queue_lock(&root, || read_queue(&root))?;
-        emit_queue(&app, &project_id, &queue);
-        Ok(queue)
+        retry_file_change_task_inner(
+            &project_id,
+            &project_path,
+            &task_id,
+            |queue| emit_queue(&app, &project_id, queue),
+            |tasks| emit_changed_batch(&app, &project_id, tasks),
+        )
     })
+}
+
+fn ignore_file_change_task_inner(
+    project_id: &str,
+    project_path: &str,
+    task_id: &str,
+    mut on_queue: impl FnMut(&FileChangeQueue),
+) -> Result<FileChangeQueue, String> {
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
+    let root = PathBuf::from(project_path);
+    let queue = with_queue_lock(&root, || {
+        let mut queue = read_queue(&root)?;
+        queue
+            .tasks
+            .retain(|task| !(task.id == task_id && task.project_id == project_id));
+        write_queue(&root, &queue)?;
+        read_queue(&root)
+    })?;
+    on_queue(&queue);
+    Ok(queue)
 }
 
 #[tauri::command]
@@ -344,17 +416,9 @@ pub fn ignore_file_change_task(
     task_id: String,
 ) -> Result<FileChangeQueue, String> {
     run_guarded("ignore_file_change_task", || {
-        let root = PathBuf::from(project_path);
-        let queue = with_queue_lock(&root, || {
-            let mut queue = read_queue(&root)?;
-            queue
-                .tasks
-                .retain(|task| !(task.id == task_id && task.project_id == project_id));
-            write_queue(&root, &queue)?;
-            read_queue(&root)
-        })?;
-        emit_queue(&app, &project_id, &queue);
-        Ok(queue)
+        ignore_file_change_task_inner(&project_id, &project_path, &task_id, |queue| {
+            emit_queue(&app, &project_id, queue)
+        })
     })
 }
 
@@ -1584,5 +1648,38 @@ mod tests {
         assert_eq!(changed_count, QUEUE_EMIT_EVERY);
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn file_sync_commands_reject_out_of_scope_paths_fail_closed() {
+        #[cfg(windows)]
+        let outside = r"C:\Windows\System32\niko-file-sync-scope-deny";
+        #[cfg(not(windows))]
+        let outside = "/etc/niko-file-sync-scope-deny";
+
+        let gen_before = WATCHER_GENERATION.load(Ordering::SeqCst);
+
+        for err in [
+            prepare_project_file_watcher("p1", outside, None, |_| {}, |_| {})
+                .expect_err("start_project_file_watcher must reject out-of-scope"),
+            rescan_project_files_inner("p1", outside, None, |_| {}, |_| {})
+                .expect_err("rescan_project_files must reject out-of-scope"),
+            retry_file_change_task_inner("p1", outside, "task-1", |_| {}, |_| {})
+                .expect_err("retry_file_change_task must reject out-of-scope"),
+            ignore_file_change_task_inner("p1", outside, "task-1", |_| {})
+                .expect_err("ignore_file_change_task must reject out-of-scope"),
+        ] {
+            assert!(
+                err.contains("FS_SCOPE_DENIED"),
+                "expected FS_SCOPE_DENIED, got: {err}"
+            );
+        }
+
+        assert_eq!(
+            WATCHER_GENERATION.load(Ordering::SeqCst),
+            gen_before,
+            "denied watcher start must not bump watcher generation"
+        );
+        assert!(!Path::new(outside).exists());
     }
 }

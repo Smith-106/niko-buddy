@@ -9,6 +9,7 @@ use lancedb::Table;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -50,6 +51,7 @@ pub async fn maybe_compact_chunks(
     project_path: &str,
     total_changes: u64,
 ) -> Result<Option<ChunkCompactionReport>, String> {
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
     if total_changes < CHUNK_COMPACTION_THRESHOLD {
         return Ok(None);
     }
@@ -59,6 +61,7 @@ pub async fn maybe_compact_chunks(
 /// Force file compaction + old-version prune on wiki_chunks_v2.
 /// Missing table returns an empty report (Ok), matching lenient semantics.
 pub async fn compact_chunks(project_path: &str) -> Result<ChunkCompactionReport, String> {
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
     let db = connect(&db_path(project_path))
         .execute()
         .await
@@ -239,6 +242,7 @@ async fn maybe_trigger_after_write(project_path: &str, delta: u64) {
 pub async fn adaptive_idle_compaction(
     project_path: &str,
 ) -> Result<Option<ChunkCompactionReport>, String> {
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
     let now = now_epoch_ms();
     let should_run = {
         let mut counters = lock_chunk_write_mutations();
@@ -339,6 +343,7 @@ fn consume_checked_pending_entries(
 pub async fn scan_actual_chunks(project_path: &str) -> Result<Vec<ActualChunk>, String> {
     use futures::TryStreamExt;
 
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
     let db = connect(&db_path(project_path))
         .execute()
         .await
@@ -430,6 +435,8 @@ where
             ..Default::default()
         });
     }
+
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
 
     // 异步 upsert/delete 前先快照待检查的 (page_id, digest)，防止异步期间并发新追加条目被误消费。
     let checked_entries = snapshot_pending_entries(&project_path);
@@ -543,6 +550,8 @@ pub async fn run_page_reconcile(
             ..Default::default()
         });
     }
+
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
 
     let should_prune = prune_stale.unwrap_or(true);
     let checked_entries = if should_prune {
@@ -773,6 +782,7 @@ pub async fn do_vector_upsert_chunks(
     page_id: String,
     chunks: Vec<ChunkUpsertInput>,
 ) -> Result<(), String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     validate_page_id_for_v2(&page_id)?;
 
     if chunks.is_empty() {
@@ -892,6 +902,7 @@ pub async fn do_vector_search_chunks(
     query_embedding: Vec<f32>,
     top_k: usize,
 ) -> Result<Vec<ChunkSearchResult>, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     // Guard first: fail fast before touching disk when saturated.
     let _permit = acquire_search_permit(&SEARCH_GUARD, SEARCH_QUEUE_TIMEOUT).await?;
     let db = connect(&db_path(&project_path))
@@ -988,6 +999,7 @@ pub async fn vector_search_chunks(
 /// Delete every chunk belonging to a page. Used when a source document
 /// is removed, or before a full re-embed of a page whose content shrank.
 pub async fn do_vector_delete_page(project_path: String, page_id: String) -> Result<(), String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     validate_page_id_for_v2(&page_id)?;
 
     let db = connect(&db_path(&project_path))
@@ -1041,6 +1053,7 @@ pub async fn vector_delete_page(project_path: String, page_id: String) -> Result
 /// Total chunk count in the v2 table (not pages — chunks). Useful for
 /// "vector index has N chunks" status text.
 pub async fn do_vector_count_chunks(project_path: String) -> Result<usize, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     let db = connect(&db_path(&project_path))
         .execute()
         .await
@@ -1080,6 +1093,7 @@ pub async fn vector_count_chunks(project_path: String) -> Result<usize, String> 
 /// Settings → Embedding after upgrading. Returns 0 when v1 is absent or
 /// empty; otherwise returns the row count.
 pub async fn do_vector_legacy_row_count(project_path: String) -> Result<usize, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     let db = connect(&db_path(&project_path))
         .execute()
         .await
@@ -1122,6 +1136,7 @@ pub async fn vector_legacy_row_count(project_path: String) -> Result<usize, Stri
 /// after the user has re-indexed into v2 so the orphaned v1 table stops
 /// taking disk space. No-op if v1 isn't present.
 pub async fn do_vector_drop_legacy(project_path: String) -> Result<(), String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     let db = connect(&db_path(&project_path))
         .execute()
         .await
@@ -1154,6 +1169,7 @@ pub async fn vector_drop_legacy(project_path: String) -> Result<(), String> {
 pub async fn do_vector_trigger_idle_compaction(
     project_path: String,
 ) -> Result<Option<ChunkCompactionReport>, String> {
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     adaptive_idle_compaction(&project_path).await
 }
 
@@ -2310,6 +2326,74 @@ mod tests_v2 {
             assert!(
                 remaining_pages.contains(&format!("concurrent-{i}")),
                 "concurrent entry concurrent-{i} must survive reconcile drain"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn vectorstore_commands_reject_out_of_scope_paths_fail_closed() {
+        #[cfg(windows)]
+        let outside = r"C:\Windows\System32\niko-vectorstore-scope-deny".to_string();
+        #[cfg(not(windows))]
+        let outside = "/etc/niko-vectorstore-scope-deny".to_string();
+
+        // Empty-inventory startup prime (`lib.rs`) must stay a safe no-op even with empty path.
+        let prime = run_startup_reconcile(String::new(), Vec::new())
+            .await
+            .expect("empty startup reconcile prime must stay an unaffected no-op");
+        assert!(prime.skipped);
+        let page_prime = run_page_reconcile(String::new(), Vec::new(), None)
+            .await
+            .expect("empty page reconcile must stay a safe no-op");
+        assert!(page_prime.skipped);
+
+        for err in [
+            do_vector_upsert_chunks(outside.clone(), "page-a".into(), make_chunks("page-a", 1, 16))
+                .await
+                .expect_err("upsert non-empty must reject out-of-scope"),
+            do_vector_upsert_chunks(outside.clone(), "page-a".into(), vec![])
+                .await
+                .expect_err("upsert empty must reject out-of-scope"),
+            do_vector_search_chunks(outside.clone(), fake_embedding(0, 16), 5)
+                .await
+                .expect_err("search must reject out-of-scope"),
+            do_vector_delete_page(outside.clone(), "page-a".into())
+                .await
+                .expect_err("delete_page must reject out-of-scope"),
+            do_vector_count_chunks(outside.clone())
+                .await
+                .expect_err("count_chunks must reject out-of-scope"),
+            do_vector_legacy_row_count(outside.clone())
+                .await
+                .expect_err("legacy_row_count must reject out-of-scope"),
+            do_vector_drop_legacy(outside.clone())
+                .await
+                .expect_err("drop_legacy must reject out-of-scope"),
+            do_vector_trigger_idle_compaction(outside.clone())
+                .await
+                .expect_err("trigger_idle_compaction must reject out-of-scope"),
+            run_startup_reconcile(outside.clone(), expected_inputs("page-a", 1, 16))
+                .await
+                .expect_err("run_startup_reconcile must reject out-of-scope when non-empty"),
+            run_page_reconcile(outside.clone(), vec!["page-a".into()], None)
+                .await
+                .expect_err("run_page_reconcile must reject out-of-scope when non-empty"),
+            compact_chunks(&outside)
+                .await
+                .expect_err("compact_chunks must reject out-of-scope"),
+            maybe_compact_chunks(&outside, CHUNK_COMPACTION_THRESHOLD)
+                .await
+                .expect_err("maybe_compact_chunks must reject out-of-scope"),
+            adaptive_idle_compaction(&outside)
+                .await
+                .expect_err("adaptive_idle_compaction must reject out-of-scope"),
+            scan_actual_chunks(&outside)
+                .await
+                .expect_err("scan_actual_chunks must reject out-of-scope"),
+        ] {
+            assert!(
+                err.contains("FS_SCOPE_DENIED"),
+                "expected FS_SCOPE_DENIED, got: {err}"
             );
         }
     }
