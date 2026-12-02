@@ -6,6 +6,7 @@
  * - plugin:event|listen → 按事件名记录 transformCallback id（E 表），供 spawn 回放
  * - claude_cli_spawn → 回放 token（assistant JSON 行）+ done 事件（code 0）
  * - read/write_file → 内存文件表往返（写入后可读回，验证持久化调用链）
+ * - fs_pick_open / fs_pick_save → 对话框已走 Rust 授权通道（保留 plugin:dialog|* 旧分支兼容）
  * - canon_* / export_novel_docx → 合法空结构
  * - 未覆盖命令 → console.log("UNHANDLED_CMD", cmd) 便于迭代扩展
  */
@@ -46,7 +47,7 @@ export const MOCK_INIT = `
       const UNHANDLED = new Set([
         "plugin:store|load", "plugin:store|get", "plugin:store|set", "plugin:store|save",
         "plugin:path|join", "plugin:event|listen", "plugin:event|unlisten",
-        "plugin:dialog|open", "open_project", "list_directory", "read_file",
+        "plugin:dialog|open", "fs_pick_open", "fs_pick_save", "open_project", "list_directory", "read_file",
         "write_file", "write_file_atomic", "file_exists", "create_directory",
         "claude_cli_spawn",
       ])
@@ -68,6 +69,8 @@ export const MOCK_INIT = `
         case "plugin:event|unlisten": return null;
         case "plugin:dialog|open": return "C:/mock/proj";
         case "plugin:dialog|save": return "C:/mock/proj/backup.zip";
+        case "fs_pick_open": return "C:/mock/proj";
+        case "fs_pick_save": return "C:/mock/proj/backup.zip";
         case "open_project": return { path: "C:/mock/proj", name: "测试项目", type: "novel" };
         case "create_project": return { path: (args && args.path) || "C:/mock/proj", name: (args && args.name) || "测试项目", type: "novel" };
         case "list_directory": {

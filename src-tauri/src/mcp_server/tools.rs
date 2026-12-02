@@ -12249,33 +12249,35 @@ mod tests {
             None,
         );
 
+        #[cfg(windows)]
+        let (one, two, variant) = (
+            r"C:\Work\NovelOne",
+            r"C:\Work\NovelTwo",
+            r"\\?\c:/work/novelone/",
+        );
+        #[cfg(not(windows))]
+        let (one, two, variant) = ("/work/NovelOne", "/work/NovelTwo", "/work/NovelOne/");
+
         // 1. 首次调用在会话未绑定时自动初始化绑定（generation 0 -> 1）
         let p1 = ctx
-            .project_path_with(|| async { Ok(json!({ "projectPath": r"C:\Work\NovelOne" })) })
+            .project_path_with(|| async { Ok(json!({ "projectPath": one })) })
             .await
             .expect("unbound session should bind to active project");
-        assert_eq!(p1, r"C:\Work\NovelOne");
-        assert_eq!(
-            sessions.bound_project_of(&sid).as_deref(),
-            Some(r"C:\Work\NovelOne")
-        );
+        assert_eq!(p1, one);
+        assert_eq!(sessions.bound_project_of(&sid).as_deref(), Some(one));
         assert_eq!(sessions.project_generation_of(&sid), Some(1));
 
         // 2. 同一项目的等价路径写法（正反斜杠、末尾斜杠、Windows 大小写及 \\?\ 前缀）不得误判漂移
-        #[cfg(windows)]
-        let variant_path = r"\\?\c:/work/novelone/";
-        #[cfg(not(windows))]
-        let variant_path = r"C:\Work\NovelOne";
         let p2 = ctx
-            .project_path_with(|| async move { Ok(json!({ "projectPath": variant_path })) })
+            .project_path_with(|| async move { Ok(json!({ "projectPath": variant })) })
             .await
             .expect("normalized path variants must be accepted");
-        assert_eq!(p2, variant_path);
+        assert_eq!(p2, variant);
         assert_eq!(sessions.project_generation_of(&sid), Some(1));
 
         // 3. 当活动项目切换到另一本小说时，既有会话必须阻断跨会话漂移
         let err_drift = ctx
-            .project_path_with(|| async { Ok(json!({ "projectPath": r"C:\Work\NovelTwo" })) })
+            .project_path_with(|| async { Ok(json!({ "projectPath": two })) })
             .await
             .expect_err("cross-session drift must fail closed");
         assert_eq!(
@@ -12287,9 +12289,7 @@ mod tests {
 
         // 4. `bridge_query` 前置守卫也必须拦下对已绑定会话的项目级桥查询
         let err_bridge_guard = ctx
-            .ensure_bound_session_not_drifted_with(|| async {
-                Ok(json!({ "projectPath": r"C:\Work\NovelTwo" }))
-            })
+            .ensure_bound_session_not_drifted_with(|| async { Ok(json!({ "projectPath": two })) })
             .await
             .expect_err("bound session drift guard must block switched UI project");
         assert_eq!(

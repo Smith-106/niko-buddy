@@ -1085,9 +1085,10 @@ mod tests {
     #[test]
     fn allows_removing_deleted_root_and_checks_ancestor_for_new_paths() {
         let tmp = TempDir::new("deleted-and-ancestor");
-        let config_file = tmp.path().join("trusted-workspaces.json");
-        let workspace = tmp.path().join("workspace");
-        let sibling = tmp.path().join("workspace2");
+        let base = fs::canonicalize(tmp.path()).unwrap();
+        let config_file = base.join("trusted-workspaces.json");
+        let workspace = base.join("workspace");
+        let sibling = base.join("workspace2");
         fs::create_dir_all(&workspace).unwrap();
         fs::create_dir_all(&sibling).unwrap();
 

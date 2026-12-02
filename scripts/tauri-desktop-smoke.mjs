@@ -1675,7 +1675,10 @@ async function main() {
 
   cleanupHostSmokeDirs()
 
-  const tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), "niko-desktop-smoke-"))
+  // Windows CI runner 的 os.tmpdir() 可能含 8.3 短路径（如 RUNNER~1），与 DOM 规范长路径对比会失配。
+  const tempRoot = fs.realpathSync.native(
+    fs.mkdtempSync(path.join(os.tmpdir(), "niko-desktop-smoke-")),
+  )
   const webviewDataDir = path.join(tempRoot, "webview2-data")
   const workspaceDir = path.join(tempRoot, "workspace")
   const isolatedHome = path.join(tempRoot, "home")

@@ -158,6 +158,36 @@ fn require_regular_file_if_present(path: &Path) -> Result<(), String> {
     }
 }
 
+/// 当绝对路径 `candidate` 的某级祖先因系统别名或父目录软链而不同于规范项目根 `root` 时
+/// （例如 macOS `/var -> /private/var`），将其重基到 `root` 之下，使后续逐段检查继续生效；
+/// 若命中的祖先本身即是受禁符号链接/重解析点，则保留原路径交由守卫拒绝。
+fn rebase_onto_canonical_root(root: &Path, candidate: &Path) -> PathBuf {
+    if !candidate.is_absolute()
+        || crate::agent_gate_policy::strip_path_under_root(root, candidate).is_some()
+    {
+        return candidate.to_path_buf();
+    }
+    let normalized = crate::agent_gate_policy::strip_trailing_entry_traversal(candidate);
+    let ancestors: Vec<&Path> = normalized.ancestors().collect();
+    for ancestor in ancestors.into_iter().rev() {
+        if ancestor.as_os_str().is_empty() {
+            continue;
+        }
+        if fs::canonicalize(ancestor).ok().as_deref() == Some(root) {
+            if crate::agent_gate_policy::is_symlink_or_reparse_point(ancestor)
+                && !crate::agent_gate_policy::is_os_canonical_system_symlink(ancestor)
+            {
+                return candidate.to_path_buf();
+            }
+            if let Ok(rel) = normalized.strip_prefix(ancestor) {
+                return root.join(rel);
+            }
+            return candidate.to_path_buf();
+        }
+    }
+    candidate.to_path_buf()
+}
+
 /// `root` 是活动项目的规范路径。权限仅来自项目内的实际章节/记忆根和既有矩阵。
 pub(super) fn resolve_external_truth_target(root: &Path, target: &Path) -> Result<PathBuf, String> {
     if target.as_os_str().is_empty()
@@ -178,6 +208,7 @@ pub(super) fn resolve_external_truth_target(root: &Path, target: &Path) -> Resul
     } else {
         root.join(target)
     };
+    let candidate = rebase_onto_canonical_root(root, &candidate);
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(root, &candidate).map_err(|e| {
         format!(
             "目标实际路径不在活动项目内或含符号链接/重解析点（{}）：{e}",
@@ -880,6 +911,43 @@ mod tests {
         let err = resolve_external_truth_target(&root, relative).unwrap_err();
         assert!(err.contains("不在活动项目内"), "{err}");
         assert!(!other.path().join("deep").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_external_truth_target_rebases_through_ancestor_symlink() {
+        let base = TempProject::new("rebase-anc");
+        let real_dir = base.path().join("real");
+        let proj = real_dir.join("proj");
+        std::fs::create_dir_all(proj.join("QM").join("chapters")).unwrap();
+        let link_dir = base.path().join("link");
+        std::os::unix::fs::symlink(&real_dir, &link_dir).unwrap();
+
+        let root = canonical_project(&proj).unwrap();
+        let target = link_dir
+            .join("proj")
+            .join("QM")
+            .join("chapters")
+            .join("x.md");
+        let resolved = resolve_external_truth_target(&root, &target)
+            .expect("ancestor symlink above project root should rebase onto canonical root");
+        assert!(resolved.starts_with(&root), "{resolved:?} vs {root:?}");
+        assert_eq!(resolved, root.join("QM").join("chapters").join("x.md"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn resolve_external_truth_target_rejects_symlinked_project_alias() {
+        let base = TempProject::new("rebase-alias");
+        let proj = base.path().join("proj");
+        std::fs::create_dir_all(proj.join("QM").join("chapters")).unwrap();
+        let alias = base.path().join("alias");
+        std::os::unix::fs::symlink(&proj, &alias).unwrap();
+
+        let root = canonical_project(&proj).unwrap();
+        let target = alias.join("QM").join("chapters").join("x.md");
+        let err = resolve_external_truth_target(&root, &target).unwrap_err();
+        assert!(err.contains("不在活动项目内"), "{err}");
     }
 
     #[cfg(unix)]

@@ -130,7 +130,7 @@ test.describe("技能包离线导入 / 壳层可达性", () => {
     await expect(entry).toBeVisible({ timeout: 10000 })
     await entry.click()
 
-    // mock 的 plugin:dialog|open 返回 "C:/mock/proj"，宿主据此打开弹窗
+    // mock 的 fs_pick_open 返回 "C:/mock/proj"，宿主据此打开弹窗
     await expect(page.locator('div[role="dialog"]')).toBeVisible({ timeout: 10000 })
     await expect(page.locator('div[role="dialog"]')).toContainText("untrusted")
   })

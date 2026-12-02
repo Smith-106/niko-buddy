@@ -1091,7 +1091,12 @@ mod tests {
         ));
         assert_denied(check(&dangling_link.join("pwn.txt"), Access::Write, &cfg));
 
-        for suffix in ["", "/", "\\", "/.", "\\."] {
+        // Unix 上反斜杠是合法文件名字符，不构成路径末尾分隔符。
+        #[cfg(windows)]
+        let suffixes: &[&str] = &["", "/", "\\", "/.", "\\."];
+        #[cfg(not(windows))]
+        let suffixes: &[&str] = &["", "/", "/."];
+        for suffix in suffixes {
             let suffixed = PathBuf::from(format!("{}{suffix}", escape_link.display()));
             assert_denied(check(&suffixed, Access::Read, &cfg));
         }
@@ -1332,7 +1337,12 @@ mod tests {
         // Symlink / junction root (including trailing slash/dot and uncreated child) rejected.
         let link_root = tmp.path().join("linked_root");
         assert!(create_dir_link(&link_root, &valid_existing));
-        for suffix in ["", "/", "\\", "/.", "\\."] {
+        // Unix 上反斜杠是合法文件名字符，不构成路径末尾分隔符。
+        #[cfg(windows)]
+        let suffixes: &[&str] = &["", "/", "\\", "/.", "\\."];
+        #[cfg(not(windows))]
+        let suffixes: &[&str] = &["", "/", "/."];
+        for suffix in suffixes {
             let candidate = PathBuf::from(format!("{}{suffix}", link_root.display()));
             assert!(validate_project_root_with_app_dirs(&candidate, None).is_err());
         }

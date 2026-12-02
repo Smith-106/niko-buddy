@@ -42,7 +42,7 @@ test("备份导出：backupExport 视图 → 导出备份包 → 成功反馈", 
   await page.click('[data-view="backupExport"]')
   await page.waitForTimeout(400)
 
-  // 导出备份包按钮（mock plugin:dialog|save + export_backup）
+  // 导出备份包按钮（mock fs_pick_save + export_backup）
   const exportBtn = page.getByRole("button", { name: /导出备份包/ })
   await expect(exportBtn).toBeVisible({ timeout: 10000 })
   await exportBtn.click()
