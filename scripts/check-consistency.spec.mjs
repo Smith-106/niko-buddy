@@ -21,7 +21,9 @@ import {
   validateIpcParams,
   validateNovelJsonWriters,
   validateStatusJsonClosure,
+  main as runConsistencyMain,
 } from "./check-consistency.mjs"
+import { FILE_MAX_LINES, FUNCTION_MAX_LINES, validateSizeRatchet } from "./check-size-ratchet.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -887,6 +889,38 @@ describe("check-consistency #17: atlas/wave3-ratchet", () => {
     const specOnlyDrift = validateAtlasWave3Ratchet(buildAtlas(0, 1, { unwired: 0, specOnly: 0 }))
     expect(specOnlyDrift.ok).toBe(false)
     expect(specOnlyDrift.details[0]).toContain("与实测仅单测引用模块数 1 不符")
+  })
+})
+
+describe("check-consistency #18: maintainability/size-ratchet", () => {
+  it("runs all 18 consistency checks cleanly and passes maintainability/size-ratchet", () => {
+    const logs = []
+    const origWrite = process.stdout.write.bind(process.stdout)
+    process.stdout.write = (chunk) => {
+      logs.push(String(chunk))
+      return true
+    }
+    let exitCode
+    try {
+      exitCode = runConsistencyMain(["--json"])
+    } finally {
+      process.stdout.write = origWrite
+    }
+    const payload = JSON.parse(logs.join(""))
+    expect(exitCode).toBe(0)
+    expect(payload.ok).toBe(true)
+    expect(payload.results).toHaveLength(18)
+    const sizeCheck = payload.results.find((r) => r.name === "maintainability/size-ratchet")
+    expect(sizeCheck?.ok).toBe(true)
+  }, 45_000)
+
+  it("rejects regressions and new violations against limits", () => {
+    const res = validateSizeRatchet(
+      { files: { "src/x.ts": FILE_MAX_LINES + 1 }, functions: { "src/x.ts::f": FUNCTION_MAX_LINES + 1 } },
+      { files: {}, functions: {} },
+    )
+    expect(res.ok).toBe(false)
+    expect(res.details).toHaveLength(2)
   })
 })
 

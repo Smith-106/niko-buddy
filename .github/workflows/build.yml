@@ -363,8 +363,38 @@ jobs:
             "release-assets/niko-buddy_${version}_windows_X64_portable.zip" release-assets/latest.json \
             --repo "$GITHUB_REPOSITORY" --title "Niko Buddy $GITHUB_REF_NAME" \
             --notes-file release-assets/release-notes.txt --verify-tag --target "$head_sha" --draft --latest=false
+          resolve_draft_id_from_pages() {
+            node -e 'const r=require(process.argv[1]).flat().filter(r=>r.tag_name===process.env.GITHUB_REF_NAME); if(r.length===1 && r[0].draft===true && r[0].prerelease===false && r[0].published_at==null && Number.isSafeInteger(r[0].id) && r[0].id>0) console.log(r[0].id)' "$releases_json"
+          }
+          resolve_draft_id_single() {
+            local raw_json
+            raw_json="$(gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --json databaseId,tagName,isDraft,isPrerelease,publishedAt 2>/dev/null || true)"
+            if [[ -z "$raw_json" ]]; then
+              return 0
+            fi
+            node -e 'const raw=JSON.parse(process.argv[1]); const pub=raw.publishedAt; const emptyPub=pub==null || pub==="" || pub==="0001-01-01T00:00:00Z"; if(raw.tagName===process.env.GITHUB_REF_NAME && raw.isDraft===true && raw.isPrerelease===false && emptyPub && Number.isSafeInteger(raw.databaseId) && raw.databaseId>0) console.log(raw.databaseId)' "$raw_json" 2>/dev/null || true
+          }
+          draft_id=""
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases_json"
-          draft_id="$(node -e 'const r=require(process.argv[1]).flat().filter(r=>r.tag_name===process.env.GITHUB_REF_NAME); if(r.length!==1 || !r[0].draft || r[0].published_at!=null || !Number.isSafeInteger(r[0].id) || r[0].id<=0)process.exit(1); console.log(r[0].id)' "$releases_json")"
+          draft_id="$(resolve_draft_id_from_pages)"
+          if [[ -z "$draft_id" ]]; then
+            draft_id="$(resolve_draft_id_single)"
+          fi
+          for backoff_sec in 2 4 8; do
+            if [[ -n "$draft_id" ]]; then
+              break
+            fi
+            sleep "$backoff_sec"
+            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases_json" || true
+            draft_id="$(resolve_draft_id_from_pages)"
+            if [[ -z "$draft_id" ]]; then
+              draft_id="$(resolve_draft_id_single)"
+            fi
+          done
+          if [[ -z "$draft_id" ]]; then
+            echo "Failed to resolve created draft release id for $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
           gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases/$draft_id/assets" > "$RUNNER_TEMP/release-assets.json"
           node scripts/verify-windows-release-assets.mjs release-assets "$RUNNER_TEMP/release-assets.json"
           check_remote_tag

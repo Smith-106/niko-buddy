@@ -8,6 +8,7 @@ import {
   expectedPortableAssetName,
   isoWeekKey,
   localDay,
+  lookupSingleReleaseByTag,
   main,
   readDraftReleasePages,
   readDraftAssetPages,
@@ -281,8 +282,10 @@ describe("evaluateDraftPromotion：草稿晋升模拟（不发布）", () => {
       }
       throw new Error(`unexpected command: ${cmd} ${args.join(" ")}`)
     })
-    expect(main(["--tag", "v2.24.0"], run)).toBe(1)
-    expect(run).toHaveBeenCalledTimes(2)
+    const sleep = vi.fn()
+    expect(main(["--tag", "v2.24.0"], run, { sleep })).toBe(1)
+    expect(run).toHaveBeenCalledTimes(5)
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([2000, 4000, 8000])
   })
 
   it("rejects a missing option value before starting any command", () => {
@@ -509,11 +512,99 @@ describe("paginated published releases & base-ref resolution", () => {
             }
             return JSON.stringify({ tag_name: "v2.25.0" })
           }),
+          { sleep: vi.fn() },
         ),
       ).toBe(1)
       expect(JSON.parse(logSpy.mock.calls.at(-1)[0])).toMatchObject({ ok: false, exitCode: 1, tag: "v9.9.9" })
     } finally {
       logSpy.mockRestore()
     }
+  })
+
+  it("falls back to single-tag gh release view with backoff when --draft-promotion omits the draft from paginated list", () => {
+    const sha = "a".repeat(40)
+    const tag = "v2.24.0"
+    const ver = "2.24.0"
+    const draftAssets = [
+      "latest.json",
+      `niko-buddy_${ver}_windows_X64.exe`,
+      `niko-buddy_${ver}_windows_X64.exe.sig`,
+      `niko-buddy_${ver}_windows_X64_portable.exe`,
+    ]
+    let viewAttempt = 0
+    const sleep = vi.fn()
+    const run = vi.fn((cmd, args) => {
+      if (cmd === "git") return args[0] === "merge-base" ? "" : sha
+      if (args.includes(`repos/${repo}/releases?per_page=100`)) {
+        return JSON.stringify([[{ id: 10, tag_name: "v2.23.0", draft: false, prerelease: false, published_at: "2026-11-01T00:00:00Z" }]])
+      }
+      if (cmd === "gh" && args[0] === "release" && args[1] === "view") {
+        viewAttempt += 1
+        if (viewAttempt === 1) throw new Error("transient 502")
+        return JSON.stringify({
+          databaseId: 99,
+          tagName: tag,
+          isDraft: true,
+          isPrerelease: false,
+          publishedAt: "0001-01-01T00:00:00Z",
+          createdAt: "2026-12-01T00:00:00Z",
+        })
+      }
+      if (args.includes(`repos/${repo}/releases/99/assets?per_page=100`)) {
+        return JSON.stringify([draftAssets.map((name) => ({ name, state: "uploaded", size: 10, digest: "sha256:" + "a".repeat(64) }))])
+      }
+      if (args.includes(`repos/${repo}/git/ref/tags/${tag}`)) {
+        return JSON.stringify({ ref: `refs/tags/${tag}`, object: { sha } })
+      }
+      throw new Error(`unexpected: ${cmd} ${args.join(" ")}`)
+    })
+
+    expect(main(["--tag", tag, "--draft-promotion", "--json"], run, { sleep })).toBe(0)
+    expect(viewAttempt).toBe(2)
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([2000, 4000])
+  })
+
+  it("falls back to single-tag gh release view in published mode and preserves isLatest", () => {
+    const sha = "a".repeat(40)
+    const sleep = vi.fn()
+    const run = vi.fn((cmd, args) => {
+      if (cmd === "git") return args[0] === "merge-base" ? "" : sha
+      if (args.includes(`repos/${repo}/releases?per_page=100`)) {
+        return JSON.stringify([[{ tag_name: "v2.24.0", draft: false, prerelease: false, published_at: "2026-11-01T00:00:00Z" }]])
+      }
+      if (args.includes(`repos/${repo}/releases/latest`)) {
+        return JSON.stringify({ tag_name: "v2.25.0" })
+      }
+      if (cmd === "gh" && args[0] === "release" && args[1] === "view" && args.includes("databaseId,tagName,isDraft,isPrerelease,publishedAt,createdAt")) {
+        return JSON.stringify({
+          databaseId: 105,
+          tagName: "v2.25.0",
+          isDraft: false,
+          isPrerelease: false,
+          publishedAt: "2026-11-20T00:00:00Z",
+          createdAt: "2026-11-20T00:00:00Z",
+        })
+      }
+      if (cmd === "gh" && args[0] === "release" && args[1] === "view" && args.includes("assets")) {
+        return JSON.stringify({ assets: fullAssets("2.25.0").map((name) => ({ name })) })
+      }
+      if (args.includes(`repos/${repo}/git/ref/tags/v2.25.0`)) {
+        return JSON.stringify({ ref: "refs/tags/v2.25.0", object: { sha } })
+      }
+      throw new Error(`unexpected: ${cmd} ${args.join(" ")}`)
+    })
+
+    expect(main(["--tag", "v2.25.0", "--json"], run, { sleep })).toBe(0)
+    expect(sleep).toHaveBeenCalledTimes(1)
+  })
+
+  it("lookupSingleReleaseByTag retries 3 times with backoff and returns null fail-closed", () => {
+    const sleep = vi.fn()
+    const run = vi.fn(() => {
+      throw new Error("release not found")
+    })
+    expect(lookupSingleReleaseByTag(repo, "v9.9.9", { run, sleep })).toBeNull()
+    expect(run).toHaveBeenCalledTimes(3)
+    expect(sleep.mock.calls.map((c) => c[0])).toEqual([2000, 4000, 8000])
   })
 })

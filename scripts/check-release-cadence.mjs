@@ -278,6 +278,80 @@ function sh(cmd, args) {
   return execFileSync(cmd, args, { cwd: ROOT, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim()
 }
 
+const SLEEP_BUFFER = new Int32Array(new SharedArrayBuffer(4))
+function defaultSleep(ms) {
+  if (ms > 0) Atomics.wait(SLEEP_BUFFER, 0, 0, ms)
+}
+
+const SINGLE_RELEASE_BACKOFF_MS = [2000, 4000, 8000]
+
+function normalizeSingleReleasePublishedAt(raw) {
+  const val = raw?.publishedAt
+  if (val === null || val === undefined || val === "" || val === "0001-01-01T00:00:00Z") {
+    return null
+  }
+  return val
+}
+
+/**
+ * 分页 `/releases?per_page=100` 漏页兜底：通过 `gh release view <tag>` 按精确 tag 单条回查并重试 3 次。
+ */
+export function lookupSingleReleaseByTag(
+  repo,
+  targetTag,
+  { draftPromotion = false, latestTagName = null, run = sh, sleep = defaultSleep } = {},
+) {
+  for (const waitMs of SINGLE_RELEASE_BACKOFF_MS) {
+    sleep(waitMs)
+    try {
+      const raw = JSON.parse(
+        run("gh", [
+          "release",
+          "view",
+          targetTag,
+          "--repo",
+          repo,
+          "--json",
+          "databaseId,tagName,isDraft,isPrerelease,publishedAt,createdAt",
+        ]),
+      )
+      if (
+        !raw ||
+        typeof raw !== "object" ||
+        !Number.isSafeInteger(raw.databaseId) ||
+        raw.databaseId <= 0 ||
+        raw.tagName !== targetTag ||
+        typeof raw.isDraft !== "boolean" ||
+        typeof raw.isPrerelease !== "boolean"
+      ) {
+        continue
+      }
+      const publishedAt = normalizeSingleReleasePublishedAt(raw)
+      const validPublicationTime =
+        typeof publishedAt === "string" && Number.isFinite(Date.parse(publishedAt))
+      if (!validPublicationTime && !(raw.isDraft && publishedAt === null)) {
+        continue
+      }
+      return {
+        id: raw.databaseId,
+        tagName: raw.tagName,
+        isDraft: raw.isDraft,
+        isPrerelease: raw.isPrerelease,
+        publishedAt,
+        isLatest:
+          !draftPromotion &&
+          !raw.isDraft &&
+          typeof latestTagName === "string" &&
+          latestTagName.length > 0 &&
+          raw.tagName === latestTagName,
+      }
+    } catch {
+      // GitHub Release 刚创建或副本同步延迟时的瞬态失败，按退避序列重试
+    }
+  }
+  return null
+}
+
 /** 解析主干对比基准 ref：显式参数优先，否则依次探测 smith/master → origin/master，兜底 smith/master。 */
 export function resolveBaseRef(explicitBaseRef, draftPromotion = false, run = sh) {
   if (explicitBaseRef) return explicitBaseRef
@@ -311,7 +385,8 @@ function parseArgs(argv) {
   }
 }
 
-export function main(argv = process.argv.slice(2), run = sh) {
+export function main(argv = process.argv.slice(2), run = sh, options = {}) {
+  const sleep = typeof options?.sleep === "function" ? options.sleep : defaultSleep
   const wantsJson = argv.includes("--json")
   const emitEarlyError = (exitCode, error, extra = {}) => {
     if (wantsJson) {
@@ -337,13 +412,14 @@ export function main(argv = process.argv.slice(2), run = sh) {
     })
   }
   let releases
+  let latestTagName = null
   try {
     const pages = JSON.parse(run("gh", ["api", "--paginate", "--slurp", `repos/${repo}/releases?per_page=100`]))
     if (draftPromotion) {
       releases = readDraftReleasePages(pages)
     } else {
       const parsed = readPublishedReleasePages(pages)
-      const latestTagName = readLatestTagName(repo, run)
+      latestTagName = readLatestTagName(repo, run)
       releases = latestTagName
         ? parsed.map((r) => ({ ...r, isLatest: !r.isDraft && r.tagName === latestTagName }))
         : parsed
@@ -365,7 +441,19 @@ export function main(argv = process.argv.slice(2), run = sh) {
       draftPromotion,
     })
   }
-  const target = releases.find((r) => r.tagName === targetTag) ?? null
+  let target = releases.find((r) => r.tagName === targetTag) ?? null
+  if (!target && tag) {
+    const fallback = lookupSingleReleaseByTag(repo, tag, {
+      draftPromotion,
+      latestTagName,
+      run,
+      sleep,
+    })
+    if (fallback) {
+      releases = [...releases, fallback]
+      target = fallback
+    }
+  }
   if (!target && !draftPromotion) {
     return emitEarlyError(1, `[cadence] Release not found: ${targetTag}`, {
       repo,

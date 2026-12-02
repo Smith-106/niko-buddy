@@ -17,6 +17,7 @@
 import { readFileSync, readdirSync, statSync, existsSync } from "node:fs"
 import { join, dirname, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
+import { runSizeRatchetCheck } from "./check-size-ratchet.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const SRC = join(ROOT, "src")
@@ -1417,6 +1418,19 @@ export function main(argv = process.argv.slice(2)) {
     )
   }
 
+  function checkSizeRatchet() {
+    const report = runSizeRatchetCheck(ROOT)
+    record(
+      "maintainability/size-ratchet",
+      report.ok,
+      report.ok
+        ? [
+            `体积棘轮通过：${report.summary.scannedFiles} 个生产文件 / ${report.summary.scannedFunctions} 个函数（基线 ${report.summary.baselineFiles} 文件、${report.summary.baselineFunctions} 函数）`,
+          ]
+        : report.details,
+    )
+  }
+
   const checks = [
     checkIpcRegistry,
     checkIpcParams,
@@ -1429,6 +1443,7 @@ export function main(argv = process.argv.slice(2)) {
     checkNovelJsonWriters,
     checkStatusJsonClosure,
     checkAtlasRatchet,
+    checkSizeRatchet,
   ]
 
   for (const check of checks) {
