@@ -42,8 +42,6 @@ vi.mock("@tauri-apps/api/core", () => ({
 }))
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
-  save: mocks.save,
-  open: mocks.open,
   ask: mocks.ask,
 }))
 
@@ -59,6 +57,8 @@ vi.mock("@/lib/platform", () => ({
 vi.mock("@/commands/fs", () => ({
   listDirectory: mocks.listDir,
   fileExists: mocks.fileExists,
+  pickOpen: mocks.open,
+  pickSave: mocks.save,
 }))
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {

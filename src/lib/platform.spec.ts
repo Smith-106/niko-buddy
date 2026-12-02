@@ -3,8 +3,8 @@ import { isTauri, pickDirectory, supportsDirectoryPicker } from "./platform"
 
 const dialogOpenMock = vi.fn()
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  open: (...args: unknown[]) => dialogOpenMock(...args),
+vi.mock("@/commands/fs", () => ({
+  pickOpen: (...args: unknown[]) => dialogOpenMock(...args),
 }))
 
 type WindowWithPicker = Window & {

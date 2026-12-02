@@ -326,8 +326,8 @@ export function CloudBackupPanel({ projectPath, deviceId }: CloudBackupPanelProp
   const pickLocalFolder = useCallback(() => {
     void (async () => {
       try {
-        const { open } = await import("@tauri-apps/plugin-dialog")
-        const picked = await open({ directory: true, multiple: false })
+        const { pickOpen } = await import("@/commands/fs")
+        const picked = await pickOpen({ directory: true, multiple: false })
         if (typeof picked === "string" && picked.length > 0) {
           setConfig((prev) => ({ ...prev, localPath: picked }))
         }

@@ -303,6 +303,8 @@ pub fn run() {
             commands::fs::get_file_size,
             commands::fs::get_file_md5,
             commands::fs::read_file_as_base64,
+            commands::fs::fs_pick_open,
+            commands::fs::fs_pick_save,
             commands::fs::get_executable_dir,
             commands::fs::get_resource_dir,
             commands::secret_store::secret_put,

@@ -10,13 +10,12 @@ import { WritingSkillLibrarySidebarPanel } from "./writing-skill-sidebar-panel"
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const dialogOpenMock = vi.hoisted(() => vi.fn())
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: dialogOpenMock }))
 
 const readFileMock = vi.hoisted(() => vi.fn())
 const writeFileAtomicMock = vi.hoisted(() => vi.fn())
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
-  return { ...actual, readFile: readFileMock, writeFileAtomic: writeFileAtomicMock }
+  return { ...actual, pickOpen: dialogOpenMock, readFile: readFileMock, writeFileAtomic: writeFileAtomicMock }
 })
 
 const joinMock = vi.hoisted(() => vi.fn())

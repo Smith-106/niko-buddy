@@ -2074,6 +2074,302 @@ pub async fn get_file_md5(path: String) -> Result<String, String> {
         .map_err(|e| format!("get_file_md5 blocking task join error: {e}"))?
 }
 
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsPickFilter {
+    pub name: String,
+    pub extensions: Vec<String>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsPickOpenOptions {
+    pub title: Option<String>,
+    pub default_path: Option<String>,
+    pub filters: Option<Vec<FsPickFilter>>,
+    pub directory: Option<bool>,
+    pub multiple: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsPickSaveOptions {
+    pub title: Option<String>,
+    pub default_path: Option<String>,
+    pub filters: Option<Vec<FsPickFilter>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(untagged)]
+pub enum FsPickOpenResult {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct DefaultPathParts {
+    directory: Option<PathBuf>,
+    file_name: Option<String>,
+}
+
+fn classify_default_path(raw: &str, is_dir_mode: bool) -> DefaultPathParts {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return DefaultPathParts::default();
+    }
+    let p = PathBuf::from(trimmed);
+    if p.exists() && p.is_dir() {
+        return DefaultPathParts {
+            directory: Some(p),
+            file_name: None,
+        };
+    }
+
+    let parent = p
+        .parent()
+        .filter(|par| !par.as_os_str().is_empty() && par.exists());
+    let file_name = if is_dir_mode || trimmed.ends_with('/') || trimmed.ends_with('\\') {
+        None
+    } else {
+        p.file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .map(|name| name.to_string())
+            .or_else(|| {
+                if parent.is_none() {
+                    Some(trimmed.to_string())
+                } else {
+                    None
+                }
+            })
+    };
+
+    DefaultPathParts {
+        directory: parent.map(|dir| dir.to_path_buf()),
+        file_name,
+    }
+}
+
+fn apply_default_path<R: tauri::Runtime>(
+    mut builder: tauri_plugin_dialog::FileDialogBuilder<R>,
+    raw: Option<&str>,
+    is_dir_mode: bool,
+) -> tauri_plugin_dialog::FileDialogBuilder<R> {
+    let Some(raw_str) = raw else {
+        return builder;
+    };
+    let parts = classify_default_path(raw_str, is_dir_mode);
+    if let Some(dir) = parts.directory {
+        builder = builder.set_directory(dir);
+    }
+    if let Some(name) = parts.file_name {
+        builder = builder.set_file_name(name);
+    }
+    builder
+}
+
+fn build_file_dialog<R: tauri::Runtime>(
+    app: &tauri::AppHandle<R>,
+    title: Option<&str>,
+    default_path: Option<&str>,
+    filters: Option<&[FsPickFilter]>,
+    is_dir_mode: bool,
+) -> tauri_plugin_dialog::FileDialogBuilder<R> {
+    use tauri::Manager;
+    use tauri_plugin_dialog::DialogExt;
+
+    let mut builder = app.dialog().file();
+    #[cfg(desktop)]
+    if let Some(window) = app.get_webview_window("main") {
+        builder = builder.set_parent(&window);
+    }
+    if let Some(title) = title.map(str::trim).filter(|t| !t.is_empty()) {
+        builder = builder.set_title(title);
+    }
+    builder = apply_default_path(builder, default_path, is_dir_mode);
+    if let Some(filters) = filters {
+        for filter in filters {
+            let exts: Vec<&str> = filter.extensions.iter().map(|s| s.as_str()).collect();
+            builder = builder.add_filter(&filter.name, &exts);
+        }
+    }
+    builder
+}
+
+fn format_dialog_path(path: &Path) -> String {
+    crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(path)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn dialog_file_path_to_pathbuf(fp: tauri_plugin_dialog::FilePath) -> Result<PathBuf, String> {
+    let raw = fp
+        .into_path()
+        .map_err(|e| format!("FS_SCOPE_DENIED: invalid dialog path ({e})"))?;
+    Ok(crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&raw))
+}
+
+fn grant_picked_open_path(path: &Path, is_dir: bool) -> Result<String, String> {
+    if is_dir {
+        crate::fs_scope::grant_dir_subtree(path)?;
+    } else {
+        crate::fs_scope::grant_open_file(path)?;
+    }
+    Ok(format_dialog_path(path))
+}
+
+fn grant_picked_open_paths(paths: Vec<PathBuf>, is_dir: bool) -> Result<Vec<String>, String> {
+    let mut granted = Vec::with_capacity(paths.len());
+    for p in paths {
+        granted.push(grant_picked_open_path(&p, is_dir)?);
+    }
+    Ok(granted)
+}
+
+fn grant_picked_save_path(path: &Path) -> Result<String, String> {
+    crate::fs_scope::grant_save_file(path)?;
+    Ok(format_dialog_path(path))
+}
+
+async fn pick_single_via_callback(
+    launch: impl FnOnce(tokio::sync::oneshot::Sender<Option<tauri_plugin_dialog::FilePath>>),
+) -> Result<Option<PathBuf>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    launch(tx);
+    let Some(fp) = rx
+        .await
+        .map_err(|_| "Dialog cancelled or failed to respond".to_string())?
+    else {
+        return Ok(None);
+    };
+    dialog_file_path_to_pathbuf(fp).map(Some)
+}
+
+async fn pick_multiple_via_callback(
+    launch: impl FnOnce(tokio::sync::oneshot::Sender<Option<Vec<tauri_plugin_dialog::FilePath>>>),
+) -> Result<Option<Vec<PathBuf>>, String> {
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    launch(tx);
+    let Some(fps) = rx
+        .await
+        .map_err(|_| "Dialog cancelled or failed to respond".to_string())?
+    else {
+        return Ok(None);
+    };
+    if fps.is_empty() {
+        return Ok(None);
+    }
+    fps.into_iter()
+        .map(dialog_file_path_to_pathbuf)
+        .collect::<Result<Vec<_>, _>>()
+        .map(Some)
+}
+
+/// 打开系统原生文件/目录选择对话框，并在返回前授予精确 `FsScope` 权限（文件只读、目录子树读写）。
+#[tauri::command]
+pub async fn fs_pick_open(
+    app: tauri::AppHandle,
+    options: Option<FsPickOpenOptions>,
+) -> Result<Option<FsPickOpenResult>, String> {
+    let opts = options.unwrap_or_default();
+    let is_dir = opts.directory.unwrap_or(false);
+    let is_multiple = opts.multiple.unwrap_or(false);
+    let builder = build_file_dialog(
+        &app,
+        opts.title.as_deref(),
+        opts.default_path.as_deref(),
+        opts.filters.as_deref(),
+        is_dir,
+    );
+
+    if is_dir {
+        #[cfg(desktop)]
+        {
+            if is_multiple {
+                let Some(paths) = pick_multiple_via_callback(|tx| {
+                    builder.pick_folders(move |res| {
+                        let _ = tx.send(res);
+                    });
+                })
+                .await?
+                else {
+                    return Ok(None);
+                };
+                let granted = grant_picked_open_paths(paths, true)?;
+                return Ok(Some(FsPickOpenResult::Multiple(granted)));
+            }
+            let Some(path) = pick_single_via_callback(|tx| {
+                builder.pick_folder(move |res| {
+                    let _ = tx.send(res);
+                });
+            })
+            .await?
+            else {
+                return Ok(None);
+            };
+            let granted = grant_picked_open_path(&path, true)?;
+            return Ok(Some(FsPickOpenResult::Single(granted)));
+        }
+        #[cfg(not(desktop))]
+        {
+            return Err("Directory picker is only supported on desktop".to_string());
+        }
+    }
+
+    if is_multiple {
+        let Some(paths) = pick_multiple_via_callback(|tx| {
+            builder.pick_files(move |res| {
+                let _ = tx.send(res);
+            });
+        })
+        .await?
+        else {
+            return Ok(None);
+        };
+        let granted = grant_picked_open_paths(paths, false)?;
+        return Ok(Some(FsPickOpenResult::Multiple(granted)));
+    }
+
+    let Some(path) = pick_single_via_callback(|tx| {
+        builder.pick_file(move |res| {
+            let _ = tx.send(res);
+        });
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    let granted = grant_picked_open_path(&path, false)?;
+    Ok(Some(FsPickOpenResult::Single(granted)))
+}
+
+/// 打开系统原生保存文件对话框，并在返回前仅授予选定目标文件精确的读写权限（绝不放行父目录）。
+#[tauri::command]
+pub async fn fs_pick_save(
+    app: tauri::AppHandle,
+    options: Option<FsPickSaveOptions>,
+) -> Result<Option<String>, String> {
+    let opts = options.unwrap_or_default();
+    let builder = build_file_dialog(
+        &app,
+        opts.title.as_deref(),
+        opts.default_path.as_deref(),
+        opts.filters.as_deref(),
+        false,
+    );
+    let Some(path) = pick_single_via_callback(|tx| {
+        builder.save_file(move |res| {
+            let _ = tx.send(res);
+        });
+    })
+    .await?
+    else {
+        return Ok(None);
+    };
+    let granted = grant_picked_save_path(&path)?;
+    Ok(Some(granted))
+}
+
 #[cfg(test)]
 mod tests {
     use super::super::fs_office::{extract_legacy_doc_text_from_bytes, EXTRACT_MAX_ENTRIES};
@@ -4183,6 +4479,198 @@ mod tests {
             missing_err.starts_with("Failed to delete file "),
             "unexpected missing delete error: {missing_err}"
         );
+    }
+
+    #[test]
+    fn fs_pick_options_deserialize_camel_case_and_result_serializes() {
+        let open_opts: FsPickOpenOptions = serde_json::from_str(
+            r#"{
+                "title": "选择文本",
+                "defaultPath": "C:\\books\\sample.txt",
+                "filters": [{ "name": "TXT", "extensions": ["txt"] }],
+                "directory": false,
+                "multiple": true
+            }"#,
+        )
+        .expect("deserialize FsPickOpenOptions");
+        assert_eq!(open_opts.title.as_deref(), Some("选择文本"));
+        assert_eq!(
+            open_opts.default_path.as_deref(),
+            Some(r"C:\books\sample.txt")
+        );
+        assert_eq!(open_opts.directory, Some(false));
+        assert_eq!(open_opts.multiple, Some(true));
+        let filters = open_opts.filters.expect("filters present");
+        assert_eq!(filters.len(), 1);
+        assert_eq!(filters[0].name, "TXT");
+        assert_eq!(filters[0].extensions, vec!["txt"]);
+
+        let save_opts: FsPickSaveOptions = serde_json::from_str(
+            r#"{
+                "title": "导出诊断包",
+                "defaultPath": "diagnostic-bundle.json",
+                "filters": [{ "name": "JSON", "extensions": ["json"] }]
+            }"#,
+        )
+        .expect("deserialize FsPickSaveOptions");
+        assert_eq!(save_opts.title.as_deref(), Some("导出诊断包"));
+        assert_eq!(
+            save_opts.default_path.as_deref(),
+            Some("diagnostic-bundle.json")
+        );
+
+        assert_eq!(
+            serde_json::to_value(FsPickOpenResult::Single("a.txt".into())).unwrap(),
+            serde_json::json!("a.txt")
+        );
+        assert_eq!(
+            serde_json::to_value(FsPickOpenResult::Multiple(vec!["a.txt".into(), "b.txt".into()]))
+                .unwrap(),
+            serde_json::json!(["a.txt", "b.txt"])
+        );
+    }
+
+    #[test]
+    fn classify_default_path_handles_bare_filenames_dirs_and_nested_paths() {
+        assert_eq!(classify_default_path("", false), DefaultPathParts::default());
+        assert_eq!(
+            classify_default_path("   ", true),
+            DefaultPathParts::default()
+        );
+
+        // 裸文件名必须走 set_file_name，绝不可当成目录传给 set_directory
+        assert_eq!(
+            classify_default_path("diagnostic-bundle.json", false),
+            DefaultPathParts {
+                directory: None,
+                file_name: Some("diagnostic-bundle.json".to_string()),
+            }
+        );
+        assert_eq!(
+            classify_default_path("diagnostic-bundle.json", true),
+            DefaultPathParts::default()
+        );
+
+        let dir = make_temp_dir("pick-default-path");
+        let existing_file = dir.join("existing.txt");
+        fs::write(&existing_file, "ok").unwrap();
+
+        assert_eq!(
+            classify_default_path(&dir.to_string_lossy(), false),
+            DefaultPathParts {
+                directory: Some(dir.clone()),
+                file_name: None,
+            }
+        );
+        assert_eq!(
+            classify_default_path(&dir.to_string_lossy(), true),
+            DefaultPathParts {
+                directory: Some(dir.clone()),
+                file_name: None,
+            }
+        );
+        assert_eq!(
+            classify_default_path(&dir.join("new-export.zip").to_string_lossy(), false),
+            DefaultPathParts {
+                directory: Some(dir.clone()),
+                file_name: Some("new-export.zip".to_string()),
+            }
+        );
+        assert_eq!(
+            classify_default_path(&existing_file.to_string_lossy(), false),
+            DefaultPathParts {
+                directory: Some(dir.clone()),
+                file_name: Some("existing.txt".to_string()),
+            }
+        );
+        assert_eq!(
+            classify_default_path(
+                &dir.join("missing_sub").join("out.json").to_string_lossy(),
+                false
+            ),
+            DefaultPathParts {
+                directory: None,
+                file_name: Some("out.json".to_string()),
+            }
+        );
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn grant_picked_save_and_open_enforce_exact_fs_scope_boundaries() {
+        #[cfg(windows)]
+        let base = PathBuf::from(format!(r"C:\niko-pick-scope-test-{}", uuid::Uuid::new_v4()));
+        #[cfg(not(windows))]
+        let base = PathBuf::from(format!("/niko-pick-scope-test-{}", uuid::Uuid::new_v4()));
+
+        let save_target = base.join("bundle.json");
+        let open_target = base.join("novel.txt");
+        let sibling_target = base.join("sibling.json");
+
+        // 未授权前全部拒绝
+        for path in [&save_target, &open_target, &base] {
+            let err = crate::fs_scope::assert_path(path, crate::fs_scope::Access::Read)
+                .expect_err("ungranted path must fail closed");
+            assert!(err.contains("FS_SCOPE_DENIED"), "unexpected error: {err}");
+        }
+
+        // save 授权：仅目标文件本身可读写，父目录与同级文件仍被拒绝
+        let save_str = grant_picked_save_path(&save_target).expect("grant save file");
+        assert_eq!(save_str, save_target.to_string_lossy());
+        assert!(crate::fs_scope::assert_path(&save_target, crate::fs_scope::Access::Read).is_ok());
+        assert!(crate::fs_scope::assert_path(&save_target, crate::fs_scope::Access::Write).is_ok());
+        assert!(
+            crate::fs_scope::assert_path(&base, crate::fs_scope::Access::Read)
+                .unwrap_err()
+                .contains("FS_SCOPE_DENIED")
+        );
+        assert!(
+            crate::fs_scope::assert_path(&base, crate::fs_scope::Access::Write)
+                .unwrap_err()
+                .contains("FS_SCOPE_DENIED")
+        );
+        assert!(
+            crate::fs_scope::assert_path(&sibling_target, crate::fs_scope::Access::Read)
+                .unwrap_err()
+                .contains("FS_SCOPE_DENIED")
+        );
+        assert!(
+            crate::fs_scope::assert_path(&sibling_target, crate::fs_scope::Access::Write)
+                .unwrap_err()
+                .contains("FS_SCOPE_DENIED")
+        );
+
+        // open 文件授权：仅目标文件本身只读，不可写入，同级与父目录仍被拒绝
+        let open_strs =
+            grant_picked_open_paths(vec![open_target.clone()], false).expect("grant open file");
+        assert_eq!(open_strs, vec![open_target.to_string_lossy().into_owned()]);
+        assert!(crate::fs_scope::assert_path(&open_target, crate::fs_scope::Access::Read).is_ok());
+        assert!(
+            crate::fs_scope::assert_path(&open_target, crate::fs_scope::Access::Write)
+                .unwrap_err()
+                .contains("FS_SCOPE_DENIED")
+        );
+        assert!(
+            crate::fs_scope::assert_path(&sibling_target, crate::fs_scope::Access::Read)
+                .unwrap_err()
+                .contains("FS_SCOPE_DENIED")
+        );
+
+        // 类型与目录边界：目录不可授予文件权，文件不可授予目录子树权
+        let kind_dir = make_temp_dir("pick-kind-check");
+        let kind_file = kind_dir.join("note.md");
+        fs::write(&kind_file, "hi").unwrap();
+        assert!(grant_picked_save_path(&kind_dir)
+            .unwrap_err()
+            .contains("FS_SCOPE_DENIED"));
+        assert!(grant_picked_open_path(&kind_dir, false)
+            .unwrap_err()
+            .contains("FS_SCOPE_DENIED"));
+        assert!(grant_picked_open_path(&kind_file, true)
+            .unwrap_err()
+            .contains("FS_SCOPE_DENIED"));
+        let _ = fs::remove_dir_all(&kind_dir);
     }
 }
 

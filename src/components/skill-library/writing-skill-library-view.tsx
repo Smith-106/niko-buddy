@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { save } from "@tauri-apps/plugin-dialog"
-import { listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { listDirectory, pickOpen, pickSave, readFile, writeFileAtomic } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import {
   USER_ASSET_ROOT,
@@ -92,8 +91,7 @@ export function WritingSkillLibraryView() {
   const handleOpenBundleImport = async () => {
     /* v8 ignore next -- 台账 writing-skill-library-view.tsx L39：唯一入口 skill-bundle-import-open 位于 `{config && project ? (`（L561）之内，无项目不渲染 */
     if (!project) return
-    const { open } = await import("@tauri-apps/plugin-dialog")
-    const selected = await open({
+    const selected = await pickOpen({
       multiple: false,
       title: "选择技能包（.zip）",
       filters: [{ name: "技能包", extensions: ["zip"] }],
@@ -380,7 +378,7 @@ export function WritingSkillLibraryView() {
     if (!selectedSkill) return
     try {
       const jsonStr = exportSkillToJson(selectedSkill)
-      const filePath = await save({
+      const filePath = await pickSave({
         defaultPath: `${selectedSkill.name}.json`,
         filters: [
           {

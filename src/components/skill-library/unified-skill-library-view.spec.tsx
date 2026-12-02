@@ -20,6 +20,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
     ...actual,
+      pickOpen: openDialogMock,
+      pickSave: saveDialogMock,
       readFile: readFileMock,
       writeFile: writeFileMock,
       writeFileAtomic: writeFileAtomicMock,
@@ -29,11 +31,6 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 
 vi.mock("@tauri-apps/api/path", () => ({
   join: joinMock,
-}))
-
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  open: openDialogMock,
-  save: saveDialogMock,
 }))
 
 const deAiConfig = {

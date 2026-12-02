@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { FileText, AlertCircle } from "lucide-react"
 import { isImeComposing } from "@/lib/keyboard-utils"
+import { pickOpen } from "@/commands/fs"
 import { loadDepthPreference, saveDepthPreference } from "@/lib/novel"
 import type { AnalysisDepth } from "@/lib/novel"
 
@@ -42,8 +43,7 @@ export function BookAnalysisInputDialog({
 
   const handleSelectFile = async () => {
     try {
-      const { open: openDialog } = await import("@tauri-apps/plugin-dialog")
-      const selected = await openDialog({
+      const selected = await pickOpen({
         multiple: false,
         filters: [
           {

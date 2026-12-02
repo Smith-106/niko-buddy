@@ -296,7 +296,8 @@ describe("CreateProjectDialog", () => {
     fireEvent.submit(formOf())
     await flushAsync()
 
-    expect(mocks.createDirectory).toHaveBeenCalledWith("C:/QM-BOOK")
+    // 安全收口：建项前不再对父目录调 pre-bind createDirectory；父/根目录创建交由 Rust create_project_impl
+    expect(mocks.createDirectory).not.toHaveBeenCalledWith("C:/QM-BOOK")
     expect(mocks.createProject).toHaveBeenCalledWith("MyBook", "C:/QM-BOOK")
     expect(mocks.writeFileAtomic).toHaveBeenCalledWith("C:/books/novel/schema.md", "# schema")
     expect(mocks.writeFileAtomic).toHaveBeenCalledWith("C:/books/novel/purpose.md", "# purpose")
@@ -326,7 +327,7 @@ describe("CreateProjectDialog", () => {
     fireEvent.submit(formOf())
     await flushAsync()
     expect(mocks.createProject).toHaveBeenCalledWith("Novel2", "E:/books")
-    expect(mocks.createDirectory).toHaveBeenCalledWith("E:/books")
+    expect(mocks.createDirectory).not.toHaveBeenCalledWith("E:/books")
   })
 
   it("resolveDefaultParentDir 返回空 → parentDir 为空时报错（父目录专用提示）", async () => {

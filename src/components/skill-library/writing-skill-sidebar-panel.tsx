@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { open } from "@tauri-apps/plugin-dialog"
-import { readFile } from "@/commands/fs"
+import { pickOpen, readFile } from "@/commands/fs"
 import { createBlankWritingSkill, createSkillCategory, deleteSkillCategory, importSkillFromJson, importWritingSkill, loadAllLinkedSkillsContent, loadUserSkillConfig, moveSkillToCategory, normalizeUserSkillConfig, renameSkillCategory, reorderSkillCategories, saveUserSkillConfig, setWritingSkillEnabled, touchSkillUsage } from "@/lib/novel"
 import type { UserSkillConfig, SkillCategory, UserSkill } from "@/lib/novel"
 import { resolveInitialSkillId } from "./writing-skill-helpers"
@@ -170,7 +169,7 @@ export function WritingSkillLibrarySidebarPanel() {
     if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
     if (draftDirty) setDraftDirty(false)
     try {
-      const selected = await open({
+      const selected = await pickOpen({
         multiple: false,
         filters: [
           {

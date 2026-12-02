@@ -12,8 +12,6 @@ const dialogOpenMock = vi.hoisted(() => vi.fn())
 const saveDialogMock = vi.hoisted(() => vi.fn())
 const bundleDialogProps = vi.hoisted(() => [] as Array<Record<string, unknown>>)
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({ open: dialogOpenMock, save: saveDialogMock }))
-
 vi.mock("@/components/skills/SkillBundleImportDialog", () => ({
   SkillBundleImportDialog: (props: Record<string, unknown>) => {
     bundleDialogProps.push(props)
@@ -46,6 +44,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
     ...actual,
+      pickOpen: dialogOpenMock,
+      pickSave: saveDialogMock,
       readFile: readFileMock,
       writeFileAtomic: writeFileAtomicMock,
   }

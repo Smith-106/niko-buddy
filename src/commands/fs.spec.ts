@@ -18,6 +18,8 @@ import {
   openProject,
   openProjectFolder,
   pathIsDirectory,
+  pickOpen,
+  pickSave,
   preprocessFile,
   readFile,
   readFileAsBase64,
@@ -81,6 +83,29 @@ const simpleCases: SimpleCase[] = [
   { name: "getExecutableDir", run: () => getExecutableDir(), invokeArgs: ["get_executable_dir"], resolved: "/bin" },
   { name: "getResourceDir", run: () => getResourceDir(), invokeArgs: ["get_resource_dir"], resolved: "/res" },
   { name: "writeFilesAtomic", run: () => writeFilesAtomic([["/p/a.md", "x"], ["/p/b.md", "y"]]), invokeArgs: ["write_files_atomic", { files: [["/p/a.md", "x"], ["/p/b.md", "y"]] }], resolved: undefined },
+  { name: "pickOpen default", run: () => pickOpen(), invokeArgs: ["fs_pick_open", { options: null }], resolved: null },
+  {
+    name: "pickOpen dir",
+    run: () => pickOpen({ directory: true, multiple: false, title: "选择文件夹" }),
+    invokeArgs: ["fs_pick_open", { options: { directory: true, multiple: false, title: "选择文件夹" } }],
+    resolved: "C:/books",
+  },
+  {
+    name: "pickOpen multiple",
+    run: () => pickOpen({ multiple: true, filters: [{ name: "MD", extensions: ["md"] }] }),
+    invokeArgs: ["fs_pick_open", { options: { multiple: true, filters: [{ name: "MD", extensions: ["md"] }] } }],
+    resolved: ["C:/books/a.md", "C:/books/b.md"],
+  },
+  { name: "pickSave default", run: () => pickSave(), invokeArgs: ["fs_pick_save", { options: null }], resolved: null },
+  {
+    name: "pickSave options",
+    run: () => pickSave({ defaultPath: "diagnostic-bundle.json", filters: [{ name: "JSON", extensions: ["json"] }] }),
+    invokeArgs: [
+      "fs_pick_save",
+      { options: { defaultPath: "diagnostic-bundle.json", filters: [{ name: "JSON", extensions: ["json"] }] } },
+    ],
+    resolved: "C:/out/diagnostic-bundle.json",
+  },
 ]
 
 
@@ -199,5 +224,19 @@ describe("fs command wrappers", () => {
     mocks.invoke.mockClear()
     await expect(writeFilesAtomic([])).resolves.toBeUndefined()
     expect(mocks.invoke).not.toHaveBeenCalled()
+  })
+
+  it("pickOpen 与 pickSave 拒绝时包装为 FsError 信封", async () => {
+    mocks.invoke.mockRejectedValueOnce("FS_SCOPE_DENIED: symlink")
+    const openErr = await pickOpen({ directory: false }).catch((e) => e)
+    expect(openErr).toBeInstanceOf(FsError)
+    expect(openErr.command).toBe("fs_pick_open")
+    expect(openErr.message).toBe("FS_SCOPE_DENIED: symlink")
+
+    mocks.invoke.mockRejectedValueOnce(new Error("dialog failed"))
+    const saveErr = await pickSave({ defaultPath: "out.json" }).catch((e) => e)
+    expect(saveErr).toBeInstanceOf(FsError)
+    expect(saveErr.command).toBe("fs_pick_save")
+    expect(saveErr.message).toBe("dialog failed")
   })
 })

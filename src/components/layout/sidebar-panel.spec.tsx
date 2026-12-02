@@ -201,6 +201,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       createDirectory: mocks.createDirectory,
       fileExists: mocks.fileExists,
       listDirectory: mocks.listDirectory,
+      pickOpen: mocks.dialogOpen,
       preprocessFile: mocks.preprocessFile,
       readFile: mocks.readFile,
       writeFileAtomic: mocks.writeFileAtomic,
@@ -307,10 +308,6 @@ vi.mock("@/lib/novel/outline-generation", async (importOriginal) => {
     
   }
 })
-
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  open: mocks.dialogOpen,
-}))
 
 vi.mock("@/components/ui/button", () => ({
   Button: ({

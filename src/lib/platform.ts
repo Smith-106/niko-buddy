@@ -37,8 +37,8 @@ export function supportsDirectoryPicker(): boolean {
  */
 export async function pickDirectory(): Promise<string | null> {
   if (isTauri()) {
-    const { open } = await import("@tauri-apps/plugin-dialog")
-    const selected = await open({
+    const { pickOpen } = await import("@/commands/fs")
+    const selected = await pickOpen({
       directory: true,
       multiple: false,
       title: "选择文件夹",

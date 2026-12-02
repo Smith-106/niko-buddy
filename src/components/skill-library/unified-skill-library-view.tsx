@@ -1,8 +1,7 @@
 import { useEffect, useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { open } from "@tauri-apps/plugin-dialog"
 import { Star } from "lucide-react"
-import { readFile } from "@/commands/fs"
+import { pickOpen, readFile } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useFavoriteSkillStore } from "@/stores/favorite-skill-store"
 import { AgentCapabilityMatrixPanel } from "@/components/novel/agent-capability-matrix-panel"
@@ -214,7 +213,7 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
     /* v8 ignore next -- 台账 unified-skill-library-view.tsx L211：handleImportDeAiSkillFile —— 同上 */
     if (!project || saving) return
     try {
-      const selected = await open({
+      const selected = await pickOpen({
         multiple: false,
         filters: [{ name: "去AI味技能文件", extensions: ["json", "md", "txt"] }],
       })
@@ -249,7 +248,7 @@ function SkillLibraryHeaderActions({ activeTab }: { activeTab: "skillLibrary" | 
     /* v8 ignore next -- 台账 unified-skill-library-view.tsx L244：handleImportWritingSkill —— 同上 */
     if (!project || saving) return
     try {
-      const selected = await open({
+      const selected = await pickOpen({
         multiple: false,
         filters: [{ name: "技能文件", extensions: ["json", "md", "txt"] }],
       })

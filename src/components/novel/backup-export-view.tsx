@@ -35,11 +35,11 @@ import {
 } from "lucide-react"
 import { invoke } from "@tauri-apps/api/core"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
-import { ask, open, save } from "@tauri-apps/plugin-dialog"
+import { ask } from "@tauri-apps/plugin-dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
-import { listDirectory } from "@/commands/fs"
+import { listDirectory, pickOpen, pickSave } from "@/commands/fs"
 import { cancelBackup, inventoryProjectBackupScope } from "@/lib/backup/export"
 import { CloudBackupPanel } from "@/components/backup/CloudBackupPanel"
 import { SnapshotTimeline } from "@/components/timemachine/SnapshotTimeline"
@@ -351,7 +351,7 @@ export function BackupExportView() {
     setIsBusy("export")
     setExportResult(null)
     try {
-      const outputPath = await save({
+      const outputPath = await pickSave({
         defaultPath: defaultExportName(),
         filters: [{ name: "ZIP 备份文件", extensions: ["zip"] }],
       })
@@ -484,7 +484,7 @@ export function BackupExportView() {
     setIsBusy("restore")
     setRestoreResult(null)
     try {
-      const picked = await open({
+      const picked = await pickOpen({
         multiple: false,
         directory: false,
         filters: [{ name: "项目备份包", extensions: ["zip"] }],
@@ -541,7 +541,7 @@ export function BackupExportView() {
     setIsBusy("verify")
     setVerifyResult(null)
     try {
-      const picked = await open({
+      const picked = await pickOpen({
         multiple: false,
         directory: false,
         filters: [{ name: "ZIP 备份文件", extensions: ["zip"] }],

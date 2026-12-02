@@ -4,7 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const mocks = vi.hoisted(() => {
   type InvokeFn = typeof import("@tauri-apps/api/core").invoke
-  type DialogOpenFn = typeof import("@tauri-apps/plugin-dialog").open
+  type DialogOpenFn = typeof import("@/commands/fs").pickOpen
   type ListenFn = typeof import("@tauri-apps/api/event").listen
   type LoadRegistryFn = typeof import("@/lib/project-identity").loadRegistry
   type UpsertProjectInfoFn = typeof import("@/lib/project-identity").upsertProjectInfo
@@ -24,9 +24,13 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: mocks.invoke,
 }))
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  open: mocks.dialogOpen,
-}))
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    pickOpen: mocks.dialogOpen,
+  }
+})
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: mocks.listen,

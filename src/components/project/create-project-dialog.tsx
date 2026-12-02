@@ -171,7 +171,6 @@ export function CreateProjectDialog({ open: isOpen, onOpenChange, onCreated, onC
       }
 
       setPath(parentDir)
-      await createDirectory(parentDir)
 
       // J01-T03 (F-003)：空名→生成不冲突暂名「未命名项目 N」，后续可改名/题目工坊回填。
       // 冲突检测以父目录现有条目为准；序号从 2 起（首个直接「未命名项目」）。

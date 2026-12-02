@@ -32,13 +32,12 @@ vi.mock("react-i18next", () => ({
 }))
 
 vi.mock("@tauri-apps/plugin-dialog", () => ({
-  save: vi.fn(),
-  open: vi.fn(),
   ask: vi.fn(),
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => ({
   ...await importOriginal<typeof import("@/commands/fs")>(),
+  pickSave: vi.fn(),
   writeFileAtomic: vi.fn(),
   fileExists: vi.fn(),
   readFile: vi.fn(),
@@ -323,8 +322,8 @@ describe("信息架构：健康结论在审计之前（审查回归 2）", () =>
 // busy/空动作分支、Bundle 稀疏预览、提示条/加载态、kbMetrics 面板、
 // DiagnosticsCenterView 容器（刷新/恢复确认/取消/失败/预览导出）全链路。
 import { waitFor } from "@testing-library/react"
-import { ask, save } from "@tauri-apps/plugin-dialog"
-import { readFile, writeFileAtomic } from "@/commands/fs"
+import { ask } from "@tauri-apps/plugin-dialog"
+import { pickSave, readFile, writeFileAtomic } from "@/commands/fs"
 import { DiagnosticsCenterView } from "./diagnostics-center"
 import type { HealthItem } from "@/lib/diagnostics/health-check"
 import type { KbMetrics } from "@/lib/novel"
@@ -669,7 +668,7 @@ describe("DiagnosticsCenterView — 宿主容器（增补）", () => {
     diagStubs.loadNovelSessionStatus.mockReset()
     diagStubs.buildDiagnosticBundleOverride = null
     vi.mocked(ask).mockReset()
-    vi.mocked(save).mockReset()
+    vi.mocked(pickSave).mockReset()
     vi.mocked(writeFileAtomic).mockReset()
   }
 
@@ -810,7 +809,7 @@ describe("DiagnosticsCenterView — 宿主容器（增补）", () => {
       session_id: "sess-i",
       current_task: null,
     })
-    vi.mocked(save).mockResolvedValueOnce("C:/out/diagnostic-bundle.json")
+    vi.mocked(pickSave).mockResolvedValueOnce("C:/out/diagnostic-bundle.json")
     vi.mocked(writeFileAtomic).mockResolvedValueOnce(undefined as never)
     render(<DiagnosticsCenterView />)
     await waitForHost(() => expect(screen.getByTestId("diagnostics-center")).toBeTruthy())
@@ -819,6 +818,10 @@ describe("DiagnosticsCenterView — 宿主容器（增补）", () => {
     vi.mocked(ask).mockResolvedValueOnce(true)
     fireEvent.click(screen.getByTestId("bundle-export-btn"))
     await waitForHost(() => expect(screen.getByTestId("bundle-note")).toBeTruthy())
+    expect(vi.mocked(pickSave)).toHaveBeenCalledWith({
+      defaultPath: "diagnostic-bundle.json",
+      filters: [{ name: "JSON", extensions: ["json"] }],
+    })
     expect(screen.getByTestId("bundle-note").textContent).toContain("诊断包已导出")
     expect(vi.mocked(ask)).toHaveBeenCalledTimes(1)
     expect(vi.mocked(writeFileAtomic)).toHaveBeenCalledTimes(1)
@@ -1117,7 +1120,7 @@ describe("DiagnosticsCenterView — 宿主容器（增补）", () => {
     diagStubs.collectKbMetricsLive.mockResolvedValue(liveMetrics)
     diagStubs.loadExportHistoryView.mockResolvedValue([])
     diagStubs.loadNovelSessionStatus.mockResolvedValue(null)
-    vi.mocked(save).mockResolvedValueOnce("C:/out/projA-bundle.json")
+    vi.mocked(pickSave).mockResolvedValueOnce("C:/out/projA-bundle.json")
     vi.mocked(ask).mockResolvedValueOnce(true)
     vi.mocked(writeFileAtomic).mockImplementationOnce(
       () => new Promise<void>((res) => { resolveWrite = res }) as never,
@@ -1171,7 +1174,7 @@ describe("DiagnosticsCenterView — 宿主容器（增补）", () => {
     diagStubs.collectKbMetricsLive.mockResolvedValue(liveMetrics)
     diagStubs.loadExportHistoryView.mockResolvedValue([])
     diagStubs.loadNovelSessionStatus.mockResolvedValue(null)
-    vi.mocked(save).mockImplementationOnce(
+    vi.mocked(pickSave).mockImplementationOnce(
       () => new Promise<string | null>((res) => { resolveSave = res }),
     )
 
@@ -1182,7 +1185,7 @@ describe("DiagnosticsCenterView — 宿主容器（增补）", () => {
 
     // 在项目 A 启动导出，save 对话框保持挂起
     fireEvent.click(screen.getByTestId("bundle-export-btn"))
-    await waitForHost(() => expect(vi.mocked(save)).toHaveBeenCalledTimes(1))
+    await waitForHost(() => expect(vi.mocked(pickSave)).toHaveBeenCalledTimes(1))
 
     // 切换到项目 B 并等待项目 B 视图就绪
     wikiState.project = { id: "pB", name: "projB", path: "C:/projB" }
@@ -1214,14 +1217,14 @@ describe("DiagnosticsCenterView — 宿主容器（增补）", () => {
     await waitForHost(() => expect(screen.getByTestId("bundle-preview")).toBeTruthy())
 
     // 1. ask 返回 false → 同项目显示「已取消导出。」且不写盘
-    vi.mocked(save).mockResolvedValueOnce("C:/out/cancel.json")
+    vi.mocked(pickSave).mockResolvedValueOnce("C:/out/cancel.json")
     vi.mocked(ask).mockResolvedValueOnce(false)
     fireEvent.click(screen.getByTestId("bundle-export-btn"))
     await waitForHost(() => expect(screen.getByTestId("bundle-note").textContent).toContain("已取消导出"))
     expect(vi.mocked(writeFileAtomic)).not.toHaveBeenCalled()
 
     // 2. writeFileAtomic 抛错 → 同项目显示「诊断包导出失败：disk full」
-    vi.mocked(save).mockResolvedValueOnce("C:/out/fail.json")
+    vi.mocked(pickSave).mockResolvedValueOnce("C:/out/fail.json")
     vi.mocked(ask).mockResolvedValueOnce(true)
     vi.mocked(writeFileAtomic).mockRejectedValueOnce(new Error("disk full"))
     fireEvent.click(screen.getByTestId("bundle-export-btn"))
@@ -1237,7 +1240,7 @@ describe("DiagnosticsCenterView — 宿主容器（增补）", () => {
       items: [makeItem({ id: "b-clean", status: "healthy", objectName: "项目B健康项" })],
     }
     diagStubs.collectHealthReport.mockResolvedValue(reportB)
-    vi.mocked(save).mockResolvedValueOnce("C:/out/stale-ask.json")
+    vi.mocked(pickSave).mockResolvedValueOnce("C:/out/stale-ask.json")
     vi.mocked(ask).mockImplementationOnce(() => new Promise<boolean>((res) => { resolveAsk = res }))
     vi.mocked(writeFileAtomic).mockClear()
     fireEvent.click(screen.getByTestId("bundle-export-btn"))

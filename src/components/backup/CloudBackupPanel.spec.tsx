@@ -74,9 +74,13 @@ vi.mock("@/commands/sync", async (importOriginal) => {
   }
 })
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  open: mocks.dialogOpen,
-}))
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    pickOpen: mocks.dialogOpen,
+  }
+})
 
 const PROJECT = "/p/mybook"
 const DEVICE = "dev-1"
@@ -670,6 +674,7 @@ describe("凭据域守卫与本地目录选择", () => {
     mocks.dialogOpen.mockResolvedValue("D:/picked/novel")
     fireEvent.click(screen.getByText("sync.localPick"))
     await flushAsync()
+    expect(mocks.dialogOpen).toHaveBeenCalledWith({ directory: true, multiple: false })
     expect((screen.getByPlaceholderText("D:/NovelBackups/qmai") as HTMLInputElement).value).toBe(
       "D:/picked/novel",
     )

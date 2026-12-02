@@ -15,10 +15,6 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: mocks.invoke,
 }))
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  save: mocks.dialogSave,
-}))
-
 vi.mock("@tauri-apps/api/event", () => ({
   listen: mocks.listen,
 }))
@@ -26,6 +22,7 @@ vi.mock("@tauri-apps/api/event", () => ({
 vi.mock("@/commands/fs", () => ({
   fileExists: mocks.fileExists,
   listDirectory: mocks.listDirectory,
+  pickSave: mocks.dialogSave,
 }))
 
 vi.mock("@/lib/project-identity", () => ({

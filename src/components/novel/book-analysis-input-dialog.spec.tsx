@@ -36,9 +36,13 @@ vi.mock("@/components/ui/label", () => ({
   Label: ({ children }: { children: React.ReactNode }) => <label>{children}</label>,
 }))
 
-vi.mock("@tauri-apps/plugin-dialog", () => ({
-  open: dialogMocks.openDialog,
-}))
+vi.mock("@/commands/fs", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/fs")>()
+  return {
+    ...actual,
+    pickOpen: dialogMocks.openDialog,
+  }
+})
 
 import { BookAnalysisInputDialog } from "./book-analysis-input-dialog"
 

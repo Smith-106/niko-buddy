@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
-import { save } from "@tauri-apps/plugin-dialog"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
-import { fileExists, listDirectory } from "@/commands/fs"
+import { fileExists, listDirectory, pickSave } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { loadRegistry } from "@/lib/project-identity"
 import type { FileNode } from "@/types/wiki"
@@ -50,7 +49,7 @@ export async function exportBackup(
   const dateStr = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}`
   const defaultName = `niko-buddy-backup-${dateStr}.zip`
 
-  const savePath = await save({
+  const savePath = await pickSave({
     defaultPath: defaultName,
     filters: [{ name: "ZIP 备份文件", extensions: ["zip"] }],
   })

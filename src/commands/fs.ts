@@ -200,3 +200,33 @@ export async function writeFilesAtomic(
   // 不能自动重放：错误可能包含补偿冲突，重试会把之后的修改当成新基线。
   return invokeFs<void>("write_files_atomic", { files, ...(expectedContents === undefined ? {} : { expectedContents }) })
 }
+
+export interface PickDialogFilter {
+  name: string
+  extensions: string[]
+}
+
+export interface PickOpenOptions {
+  title?: string
+  defaultPath?: string
+  filters?: PickDialogFilter[]
+  directory?: boolean
+  multiple?: boolean
+}
+
+export interface PickSaveOptions {
+  title?: string
+  defaultPath?: string
+  filters?: PickDialogFilter[]
+}
+
+export async function pickOpen(options: PickOpenOptions & { multiple: true }): Promise<string[] | null>
+export async function pickOpen(options?: PickOpenOptions & { multiple?: false }): Promise<string | null>
+export async function pickOpen(options?: PickOpenOptions): Promise<string | string[] | null>
+export async function pickOpen(options?: PickOpenOptions): Promise<string | string[] | null> {
+  return invokeFs<string | string[] | null>("fs_pick_open", { options: options ?? null })
+}
+
+export async function pickSave(options?: PickSaveOptions): Promise<string | null> {
+  return invokeFs<string | null>("fs_pick_save", { options: options ?? null })
+}

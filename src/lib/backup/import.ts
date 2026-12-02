@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core"
-import { open } from "@tauri-apps/plugin-dialog"
 import { listen, type UnlistenFn } from "@tauri-apps/api/event"
+import { pickOpen } from "@/commands/fs"
 import { loadRegistry, upsertProjectInfo } from "@/lib/project-identity"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -36,7 +36,7 @@ export async function importBackup(
   projects?: ProjectRestoreInfo[],
   onProgress?: BackupProgressCallback,
 ): Promise<ImportResult> {
-  const zipPath = await open({
+  const zipPath = await pickOpen({
     filters: [{ name: "ZIP 备份文件", extensions: ["zip"] }],
     multiple: false,
   })

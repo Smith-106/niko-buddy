@@ -26,8 +26,8 @@ import { SkillPromptCoveragePanel } from "./skill-prompt-coverage-panel"
 import { WorkflowTemplatePanel } from "./workflow-template-panel"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, Download, Eye, FileSearch, RefreshCw, Wrench } from "lucide-react"
-import { ask, save } from "@tauri-apps/plugin-dialog"
-import { writeFileAtomic } from "@/commands/fs"
+import { ask } from "@tauri-apps/plugin-dialog"
+import { pickSave, writeFileAtomic } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
 import {
   collectHealthReport,
@@ -663,7 +663,7 @@ export function DiagnosticsCenterView() {
       mountedRef.current && normalizePath(useWikiStore.getState().project?.path ?? "") === startedProject
     bundleExportInFlight.current = true
     try {
-      const out = await save({
+      const out = await pickSave({
         defaultPath: "diagnostic-bundle.json",
         filters: [{ name: "JSON", extensions: ["json"] }],
       })

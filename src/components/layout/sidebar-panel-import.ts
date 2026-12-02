@@ -4,6 +4,7 @@
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { getFileName, normalizePath } from "@/lib/path-utils"
+import { pickOpen } from "@/commands/fs"
 import {
   createOutlineIngestTask,
   runOutlineIngestTask,
@@ -292,8 +293,7 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
   async function handleImportChapterFiles() {
     if (!project || chapterImporting) return
 
-    const { open } = await import("@tauri-apps/plugin-dialog")
-    const selected = await open({
+    const selected = await pickOpen({
       multiple: true,
       title: t("sidebar.importChapterFilesTitle", { defaultValue: "导入章节文件" }),
       filters: [{ name: t("sidebar.chapterDocumentFilter", { defaultValue: "章节文档" }), extensions: [...CHAPTER_IMPORT_EXTENSIONS] }],
@@ -325,8 +325,7 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
   async function handleImportChapterFolder() {
     if (!project || chapterImporting) return
 
-    const { open } = await import("@tauri-apps/plugin-dialog")
-    const selected = await open({
+    const selected = await pickOpen({
       directory: true,
       title: t("sidebar.importChapterFolderTitle", { defaultValue: "导入章节文件夹" }),
     })
@@ -364,8 +363,7 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
   async function handleImportWholeTxtNovel() {
     if (!project || chapterImporting) return
 
-    const { open } = await import("@tauri-apps/plugin-dialog")
-    const selected = await open({
+    const selected = await pickOpen({
       multiple: false,
       title: t("sidebar.importWholeTxtTitle", { defaultValue: "整本 TXT 拆章导入" }),
       filters: [{ name: t("sidebar.txtNovelFilter", { defaultValue: "TXT 文本" }), extensions: ["txt"] }],
@@ -422,8 +420,7 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
   async function handleImportOutlineFiles() {
     if (!project || outlineImporting) return
 
-    const { open } = await import("@tauri-apps/plugin-dialog")
-    const selected = await open({
+    const selected = await pickOpen({
       multiple: true,
       title: t("novel.outlineImport.importFilesTitle", { defaultValue: "导入大纲文件" }),
       filters: [
@@ -465,8 +462,7 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
   async function handleImportOutlineFolder() {
     if (!project || outlineImporting) return
 
-    const { open } = await import("@tauri-apps/plugin-dialog")
-    const selected = await open({
+    const selected = await pickOpen({
       directory: true,
       title: t("novel.outlineImport.importFolderTitle", { defaultValue: "导入大纲文件夹" }),
     })
