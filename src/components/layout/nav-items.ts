@@ -109,6 +109,7 @@ export const NAV_ITEMS: NavItem[] = [
 ]
 
 export const NAV_EXPERIENCE_MODE_KEY = "niko-buddy-nav-mode"
+export const NAV_EXPERIENCE_MODE_EVENT = "niko-buddy:nav-mode-change"
 
 export type NavExperienceMode = "writer" | "advanced"
 
@@ -138,6 +139,25 @@ export function readNavExperienceMode(): NavExperienceMode {
   } catch {
     return "writer"
   }
+}
+
+export function writeNavExperienceMode(mode: NavExperienceMode): NavExperienceMode {
+  const normalized: NavExperienceMode = mode === "advanced" ? "advanced" : "writer"
+  if (typeof localStorage !== "undefined") {
+    try {
+      localStorage.setItem(NAV_EXPERIENCE_MODE_KEY, normalized)
+    } catch {
+      /* 存储不可用时仅通过事件同步本次会话 */
+    }
+  }
+  if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+    try {
+      window.dispatchEvent(new CustomEvent<NavExperienceMode>(NAV_EXPERIENCE_MODE_EVENT, { detail: normalized }))
+    } catch {
+      /* 测试或受限环境下忽略事件派发异常 */
+    }
+  }
+  return normalized
 }
 
 /** 是否常驻展示（tier 缺省按 primary 处理，保持旧数据兼容）。 */

@@ -8,7 +8,14 @@ import { Dialog, DialogContent, DialogTitle } from "@/components/ui/dialog"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
-import { NAV_ITEMS, SEARCH_NAV_ITEM, type NavItem, type NavView } from "./nav-items"
+import {
+  NAV_ITEMS,
+  SEARCH_NAV_ITEM,
+  readNavExperienceMode,
+  writeNavExperienceMode,
+  type NavItem,
+  type NavView,
+} from "./nav-items"
 
 /**
  * 命令面板（Ctrl/⌘+K）。
@@ -132,6 +139,19 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
         run: () => {
           useMainControlRuntimeStore.getState().requestLaunchDialog("incubator")
           setActiveView("mainControl")
+        },
+      },
+      {
+        id: "action:toggle-nav-mode",
+        label:
+          readNavExperienceMode() === "writer"
+            ? t("novel.nav.switchToAdvanced")
+            : t("novel.nav.switchToWriter"),
+        hint: t("commandPalette.kindAction", { defaultValue: "操作" }),
+        keywords: `writer advanced expert mode nav 作家模式 高级模式 专家模式 精简视图 核心视图 ${t("novel.nav.writerMode")} ${t("novel.nav.advancedMode")} ${t("novel.nav.switchToAdvanced")} ${t("novel.nav.switchToWriter")}`,
+        run: () => {
+          const next = readNavExperienceMode() === "writer" ? "advanced" : "writer"
+          writeNavExperienceMode(next)
         },
       },
     ]

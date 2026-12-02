@@ -6,7 +6,7 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import * as jestDomMatchers from "@testing-library/jest-dom/matchers"
-import { cleanup } from "@testing-library/react"
+import { act, cleanup } from "@testing-library/react"
 import {
   render,
   screen,
@@ -599,5 +599,29 @@ describe("作家模式 / 高级模式 视图分层（S3-PR1）", () => {
     renderSidebar()
     expect(document.querySelector('[data-view="diagnosticsCenter"]')).toBeTruthy()
     mocks.wikiState.activeView = "wiki"
+  })
+
+  it("外部触发 nav-mode-change 事件与重挂载后同步保持持久化模式", async () => {
+    const { writeNavExperienceMode } = await import("./nav-items")
+    localStorage.clear()
+    mocks.wikiState.activeView = "wiki"
+    const first = renderSidebar()
+    expect(document.querySelectorAll('[data-writer-core="true"]')).toHaveLength(6)
+
+    act(() => {
+      writeNavExperienceMode("advanced")
+    })
+    expect(screen.getByTestId("nav-mode-toggle").getAttribute("aria-pressed")).toBe("true")
+    expect(document.querySelectorAll("[data-nav-group]")).toHaveLength(6)
+
+    first.unmount()
+    renderSidebar()
+    expect(screen.getByTestId("nav-mode-toggle").getAttribute("aria-pressed")).toBe("true")
+    expect(document.querySelectorAll("[data-nav-group]")).toHaveLength(6)
+
+    act(() => {
+      writeNavExperienceMode("writer")
+    })
+    expect(document.querySelectorAll('[data-writer-core="true"]')).toHaveLength(6)
   })
 })

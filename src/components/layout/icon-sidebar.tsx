@@ -15,6 +15,7 @@ import { saveTheme } from "@/lib/project-store"
 import { applyTheme } from "@/lib/theme-utils"
 import {
   NAV_COLLAPSED_GROUPS_KEY,
+  NAV_EXPERIENCE_MODE_EVENT,
   NAV_EXPERIENCE_MODE_KEY,
   NAV_GROUP_ORDER,
   NAV_ITEMS,
@@ -24,6 +25,7 @@ import {
   isNavPrimaryTier,
   isWriterCoreView,
   readNavExperienceMode,
+  writeNavExperienceMode,
   type NavExperienceMode,
   type NavModeGroup,
   type NavView,
@@ -56,16 +58,27 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
   // UX 大减法（S3-PR1）：默认「作家模式」只露出 6 个核心创作入口，可一键切换「高级模式」。
   const [navMode, setNavMode] = useState<NavExperienceMode>(() => readNavExperienceMode())
   const toggleNavMode = () => {
-    setNavMode((prev) => {
-      const next: NavExperienceMode = prev === "writer" ? "advanced" : "writer"
-      try {
-        localStorage.setItem(NAV_EXPERIENCE_MODE_KEY, next)
-      } catch {
-        /* 存储不可用时仅本次会话生效 */
-      }
-      return next
-    })
+    setNavMode((prev) => writeNavExperienceMode(prev === "writer" ? "advanced" : "writer"))
   }
+
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined
+    const handleModeEvent = (event: Event) => {
+      const detail = (event as CustomEvent<NavExperienceMode | undefined>).detail
+      setNavMode(detail === "advanced" || detail === "writer" ? detail : readNavExperienceMode())
+    }
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === NAV_EXPERIENCE_MODE_KEY) {
+        setNavMode(readNavExperienceMode())
+      }
+    }
+    window.addEventListener(NAV_EXPERIENCE_MODE_EVENT, handleModeEvent)
+    window.addEventListener("storage", handleStorage)
+    return () => {
+      window.removeEventListener(NAV_EXPERIENCE_MODE_EVENT, handleModeEvent)
+      window.removeEventListener("storage", handleStorage)
+    }
+  }, [])
   // 有书时只展开写作和审改。没有书时开书组展开。用户点过后以存储为准。
   const [collapsedGroups, setCollapsedGroups] = useState<NavModeGroup[]>(() =>
     initialCollapsedGroups(useWikiStore.getState().project === null),

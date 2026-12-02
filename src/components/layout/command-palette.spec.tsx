@@ -352,4 +352,16 @@ describe("CommandPalette", () => {
     expect(mocks.state.setActiveView).toHaveBeenCalledWith("mainControl")
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
+
+  it("G5：CommandPalette 支持一键切换 6 核心视图(writer) 与专家/高级模式并持久化", () => {
+    localStorage.clear()
+    const { onOpenChange } = renderPalette()
+
+    fireEvent.change(input(), { target: { value: "专家模式" } })
+    const toggleOption = document.getElementById("command-palette-action:toggle-nav-mode")
+    expect(toggleOption).toBeTruthy()
+    fireEvent.click(toggleOption!)
+    expect(localStorage.getItem("niko-buddy-nav-mode")).toBe("advanced")
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+  })
 })

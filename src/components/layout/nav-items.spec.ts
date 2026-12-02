@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import {
   DEFAULT_COLLAPSED_GROUPS,
   NAV_COLLAPSED_GROUPS_KEY,
+  NAV_EXPERIENCE_MODE_EVENT,
   NAV_EXPERIENCE_MODE_KEY,
   NAV_ITEMS,
   WRITER_CORE_VIEWS,
@@ -17,6 +18,7 @@ import {
   isWriterCoreView,
   readCollapsedGroups,
   readNavExperienceMode,
+  writeNavExperienceMode,
   type NavView,
 } from "./nav-items"
 
@@ -142,5 +144,22 @@ describe("作家模式 / 高级模式（S3-PR1）", () => {
     expect(readNavExperienceMode()).toBe("advanced")
     localStorage.setItem(NAV_EXPERIENCE_MODE_KEY, "weird")
     expect(readNavExperienceMode()).toBe("writer")
+  })
+
+  it("writeNavExperienceMode 持久化写入并派发同步事件", () => {
+    const observed: string[] = []
+    const onChange = (event: Event) => {
+      observed.push(String((event as CustomEvent).detail))
+    }
+    window.addEventListener(NAV_EXPERIENCE_MODE_EVENT, onChange)
+    try {
+      expect(writeNavExperienceMode("advanced")).toBe("advanced")
+      expect(localStorage.getItem(NAV_EXPERIENCE_MODE_KEY)).toBe("advanced")
+      expect(writeNavExperienceMode("writer")).toBe("writer")
+      expect(localStorage.getItem(NAV_EXPERIENCE_MODE_KEY)).toBe("writer")
+      expect(observed).toEqual(["advanced", "writer"])
+    } finally {
+      window.removeEventListener(NAV_EXPERIENCE_MODE_EVENT, onChange)
+    }
   })
 })
