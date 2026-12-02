@@ -29,8 +29,11 @@ import {
   buildStableContextPrefix,
   DEFAULT_CHAPTER_LENGTH_SPEC,
 } from "./deep-chapter-prompts"
+import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
+import { buildLiteraryContractPromptBlock } from "./literary-contract"
 import { runFullReviewWithSixDim } from "./deep-chapter-review"
 import { runReviewAndRepair } from "./deep-chapter-review-repair"
+import { THRILL_PACING_DIRECTIVE_HEADER } from "./thrill-pacing-repair"
 
 // ---- 文件 IO 统一 mock：缺省 ENOENT 空项目（与 deep-chapter-generation.spec 同口径） ----
 const fsReadFileMock = vi.hoisted(() => vi.fn<(path: string) => Promise<string>>(async () => {
@@ -1558,5 +1561,157 @@ describe("prompt-overrides.json deepChapterRevision 覆写消费与懒加载", (
     })
     expect(corruptRun.result.revised).toBe(true)
     expect(corruptPrompts).toEqual([expectedDefaultPrompt])
+  })
+})
+
+describe("G4 Stage 5 & Stage 5.7 爽感节奏专项提分指令集成", () => {
+  function makeSixDimResult(thrillScore: number, pacingScore: number): Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> {
+    const build = (dimensionKey: SixReviewDimensionKey, score: number, message?: string): DimensionReviewResult => ({
+      dimensionKey,
+      score,
+      status: score >= 8.5 ? "pass" : "medium",
+      summary: `${dimensionKey}=${score}`,
+      thinking: "",
+      issues: message
+        ? [{
+            dimensionKey,
+            severity: "warning",
+            type: dimensionKey,
+            message,
+            evidence: "正文片段",
+            relatedMemory: "",
+            suggestion: "补充具体动作链",
+          }]
+        : [],
+    })
+    return {
+      thrill: build("thrill", thrillScore, thrillScore < 8.5 ? "反制缺乏具体代价与收益" : undefined),
+      pacing: build("pacing", pacingScore, pacingScore < 8.5 ? "中段连续铺垫无动作推进" : undefined),
+      character: build("character", 9.0),
+      consistency: build("consistency", 9.1),
+      continuity: build("continuity", 9.0),
+      pull: build("pull", 8.9),
+    }
+  }
+
+  function flattenMessages(messages: ChatMessage[]): string {
+    return messages
+      .map((m) =>
+        typeof m.content === "string"
+          ? m.content
+          : m.content.map((b) => (b.type === "text" ? b.text : "")).join(""),
+      )
+      .join("\n")
+  }
+
+  it("低 thrill/pacing 时在 Stage 5（带 P0 优先）与 Stage 5.7（带契约回声）写入专项提分指令；达标时零漂移", async () => {
+    const draft = chapterText("专项提分初稿，")
+    const stage5Revised = `${draft}\n第一轮返修已补足信息来源与反制链条。`
+    const trackBPolished = `${stage5Revised}\n第二轮抛光强化断拍与尾钩。`
+    const taskBriefWithContract = `基础任务书\n\n${buildLiteraryContractPromptBlock({
+      conflict: "黑衣执事封锁渡口索要密令，主角被迫押上家族信物",
+      hook: "木箱暗格里滑出一张署着主角旧名的通缉令",
+      thrillBeat: "主角当众反扣对方密令腰牌震慑守卫",
+      payoff: "渡口暗桩首次站队倒戈",
+    })}`
+    const THRILL_WARN: NovelReviewResult = {
+      severity: "warning",
+      type: "thrill",
+      message: "章末爽点拉升不足",
+      evidence: "尾段",
+      relatedMemory: "",
+      suggestion: "补强反制收益",
+    }
+
+    let reviewCalls = 0
+    const reviewChapter = vi.fn(async (_pp: string, _content: string, _ch: number | undefined, opts?: { onSemanticReviewCompleted?: () => void }) => {
+      reviewCalls += 1
+      opts?.onSemanticReviewCompleted?.()
+      if (reviewCalls === 1) return [ERR_FINDING, THRILL_WARN]
+      if (reviewCalls === 2) return [THRILL_WARN]
+      return []
+    })
+    const runSixDimensionReview = vi.fn(async () => makeSixDimResult(7.4, 7.6))
+    const lowPrompts: string[] = []
+    let llmCalls = 0
+    const streamChat = vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+      lowPrompts.push(flattenMessages(messages))
+      llmCalls += 1
+      callbacks.onToken(llmCalls === 1 ? stage5Revised : trackBPolished)
+      callbacks.onDone()
+    })
+
+    const novelConfig = makeNovelConfig({ literaryPolishAfterGate: true })
+    const { callbacks } = makeCallbacks()
+    const deps = {
+      buildContextPack: vi.fn(async () => ({})),
+      contextPackToPrompt: vi.fn(() => ""),
+      reviewChapter,
+      runSixDimensionReview,
+      streamChat,
+    } as unknown as DeepChapterGenerationDeps
+
+    const lowResult = await runReviewAndRepair(
+      makeInput(novelConfig),
+      novelConfig as DeepChapterGenerationInput["novelConfig"],
+      deps,
+      undefined,
+      callbacks,
+      CONTEXT_PACK,
+      draft,
+      undefined,
+      LLM,
+      "大纲提示",
+      "上下文提示",
+      taskBriefWithContract,
+      DEFAULT_CHAPTER_LENGTH_SPEC,
+      undefined,
+      vi.fn(),
+    )
+
+    expect(lowResult.revised).toBe(true)
+    expect(lowPrompts).toHaveLength(2)
+    // Stage 5: P0 blocking active -> 含 P0 优先 + 爽感/节奏专项 + 扣分点 + 契约摘要
+    expect(lowPrompts[0]).toContain(THRILL_PACING_DIRECTIVE_HEADER)
+    expect(lowPrompts[0]).toContain("P0 优先：必须先彻底修复全部一致性/事实矛盾")
+    expect(lowPrompts[0]).toContain("反制缺乏具体代价与收益")
+    expect(lowPrompts[0]).toContain("黑衣执事封锁渡口索要密令")
+    // Stage 5.7 Track B: P0 blocking cleared -> 不再重复 P0 优先，保留专项提分与红线守恒
+    expect(lowPrompts[1]).toContain(THRILL_PACING_DIRECTIVE_HEADER)
+    expect(lowPrompts[1]).not.toContain("P0 优先")
+    expect(lowPrompts[1]).toContain("productHardGate=false")
+
+    // 对照组：当 thrill / pacing 双达标（>=8.5）时，Stage 5 提示词绝不注入专项提分块
+    const highPrompts: string[] = []
+    const highResult = await runReviewAndRepair(
+      makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+      makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+      {
+        buildContextPack: vi.fn(async () => ({})),
+        contextPackToPrompt: vi.fn(() => ""),
+        reviewChapter: makeReviewChapter(1),
+        runSixDimensionReview: vi.fn(async () => makeSixDimResult(8.9, 8.8)),
+        streamChat: vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], cbs: StreamCallbacks) => {
+          highPrompts.push(flattenMessages(messages))
+          cbs.onToken(`${draft}\n高分段仅修复 P0。`)
+          cbs.onDone()
+        }),
+      } as unknown as DeepChapterGenerationDeps,
+      undefined,
+      makeCallbacks().callbacks,
+      CONTEXT_PACK,
+      draft,
+      undefined,
+      LLM,
+      "大纲提示",
+      "上下文提示",
+      taskBriefWithContract,
+      DEFAULT_CHAPTER_LENGTH_SPEC,
+      undefined,
+      vi.fn(),
+    )
+    expect(highResult.revised).toBe(true)
+    expect(highPrompts).toHaveLength(1)
+    expect(highPrompts[0]).not.toContain(THRILL_PACING_DIRECTIVE_HEADER)
   })
 })

@@ -1,5 +1,8 @@
 import { computeCheckpointDigestOf } from "./checkpoint-digest"
-import type { ChapterLiteraryContract } from "./literary-contract"
+import {
+  validateOutlineLiteraryContract,
+  type ChapterLiteraryContract,
+} from "./literary-contract"
 
 /**
  * 大纲模型（outline-model）——结构化大纲真源的类型与纯函数层。
@@ -250,6 +253,7 @@ export function validateOutlineModel(model: OutlineModel): OutlineModelValidatio
           issues.push(`${where} 的 literaryContract 必须是对象`)
         } else {
           const built = lc as Record<string, unknown>
+          const beforeTypeIssues = issues.length
           if (typeof built.conflict !== "string") issues.push(`${where} 的 literaryContract.conflict 必须是字符串`)
           if (typeof built.hook !== "string") issues.push(`${where} 的 literaryContract.hook 必须是字符串`)
           if (built.thrillBeat !== undefined && typeof built.thrillBeat !== "string") {
@@ -257,6 +261,11 @@ export function validateOutlineModel(model: OutlineModel): OutlineModelValidatio
           }
           if (built.payoff !== undefined && typeof built.payoff !== "string") {
             issues.push(`${where} 的 literaryContract.payoff 必须是字符串`)
+          }
+          if (issues.length === beforeTypeIssues) {
+            for (const lcIssue of validateOutlineLiteraryContract(lc)) {
+              issues.push(`${where} 的 literaryContract[${lcIssue.field}/${lcIssue.code}]: ${lcIssue.message}`)
+            }
           }
         }
       }

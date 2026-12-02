@@ -47,7 +47,7 @@ const GENERIC_PLACEHOLDER_RE =
   /^(?:(?:存在|会有|制造|留下|发生|写一?段|补一?个)?(?:冲突|矛盾|危机|反转|悬念|钩子|爽点|高潮|期待|推进|兑现)(?:与反转|升级|未知)?|有冲突|有反转|制造悬念|留下钩子|待定|待补充|待完善|待定中|暂定|未知|无|暂无|none|tbd|todo|placeholder|n\/a)[。！!?.…\s]*$/iu
 
 const SPOILER_LEAK_RE =
-  /(?:真相是|最终存活者(?:是|为)|幕后黑手(?:是|为)|结局揭晓\s*offer|提前揭露\s*offer|offer\s*真相)/iu
+  /(?:真相是|最终存活|唯一存活|幕后黑手(?:是|为)|结局揭晓\s*offer|提前揭露\s*offer|offer\s*真相|Offer\s*是|机制名|凶手就是|答案是[:：]|全员真相)/iu
 
 function cleanContractText(value: unknown): string {
   if (typeof value !== "string") return ""
@@ -84,6 +84,7 @@ function checkFieldValue(
   label: string,
   value: string,
   required: boolean,
+  minCharsOverride?: number,
 ): void {
   if (!value) {
     if (required) {
@@ -114,7 +115,7 @@ function checkFieldValue(
     return
   }
 
-  const minChars = required ? MIN_REQUIRED_FIELD_CHARS : MIN_OPTIONAL_FIELD_CHARS
+  const minChars = minCharsOverride ?? (required ? MIN_REQUIRED_FIELD_CHARS : MIN_OPTIONAL_FIELD_CHARS)
   if (compactCharLength(value) < minChars) {
     issues.push({
       field,
@@ -168,6 +169,36 @@ export function validateLiteraryContract(
       ...(payoff ? { payoff } : {}),
     },
   }
+}
+
+/**
+ * 大纲模型落盘侧校验（供 `validateOutlineModel` 复用）：
+ * - 拒绝四项皆空对象；
+ * - 允许局部 Markdown 解析形成的单侧非空字段（例如只写核心冲突），
+ *   但对全部非空字段严格执行空壳套话、FIX-1 剧透与有效长度拦截。
+ */
+export function validateOutlineLiteraryContract(
+  contract: unknown,
+): LiteraryContractValidationIssue[] {
+  if (!contract || typeof contract !== "object" || Array.isArray(contract)) {
+    return [{ field: "contract", code: "missing", message: "文学契约对象缺失" }]
+  }
+  const record = contract as Record<string, unknown>
+  const conflict = cleanContractText(record.conflict)
+  const hook = cleanContractText(record.hook)
+  const thrillBeat = cleanContractText(record.thrillBeat)
+  const payoff = cleanContractText(record.payoff)
+
+  if (!conflict && !hook && !thrillBeat && !payoff) {
+    return [{ field: "contract", code: "missing", message: "文学契约四项不能全为空白" }]
+  }
+
+  const issues: LiteraryContractValidationIssue[] = []
+  checkFieldValue(issues, "conflict", "核心冲突", conflict, false, MIN_REQUIRED_FIELD_CHARS)
+  checkFieldValue(issues, "hook", "章尾钩子", hook, false, MIN_REQUIRED_FIELD_CHARS)
+  checkFieldValue(issues, "thrillBeat", "爽点节拍", thrillBeat, false, MIN_OPTIONAL_FIELD_CHARS)
+  checkFieldValue(issues, "payoff", "兑现点", payoff, false, MIN_OPTIONAL_FIELD_CHARS)
+  return issues
 }
 
 /** 从大纲章节节点读取并规整可选文学契约，缺失返回 undefined。 */

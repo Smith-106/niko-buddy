@@ -763,7 +763,15 @@ export async function generateTaskBrief(
     try {
       const { loadOutlineModel } = await import("./outline-model-store")
       const loadedOutline = await loadOutlineModel(input.projectPath)
-      if (loadedOutline.model) {
+      if (loadedOutline.error) {
+        logger.warn("DeepChapterContext", `load outline-model failed for literary contract (non-fatal): ${loadedOutline.error}`)
+        if (loadedOutline.error.includes("literaryContract")) {
+          callbacks.onThinking?.(formatStageThinking(
+            "阶段2：文学契约校验提示",
+            `第 ${input.chapterNumber} 章大纲侧车文学契约校验未通过，已跳过注入以避免空壳误导：${loadedOutline.error}`,
+          ))
+        }
+      } else if (loadedOutline.model) {
         const outlineChapter = flattenOutlineChapters(loadedOutline.model).find(
           (ch) => ch.chapter === input.chapterNumber,
         )
@@ -772,7 +780,9 @@ export async function generateTaskBrief(
           const check = validateLiteraryContract(contract)
           if (check.valid) {
             taskBrief = appendLiteraryContractToTaskBrief(taskBrief, check.normalized)
-            await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_task_brief", { taskBrief }))
+            if (!checkpointStageAtLeast(resumeCheckpoint, "after_draft")) {
+              await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_task_brief", { taskBrief }))
+            }
           } else {
             callbacks.onThinking?.(formatStageThinking(
               "阶段2：文学契约校验提示",
@@ -784,8 +794,8 @@ export async function generateTaskBrief(
           }
         }
       }
-    } catch {
-      // 无侧车或读取失败静默降级（fail-open）
+    } catch (err: unknown) {
+      logger.warn("DeepChapterContext", `literary contract inject degraded (non-fatal): ${toErrorMessage(err)}`)
     }
   }
 

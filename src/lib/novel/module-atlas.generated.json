@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 4943,
-  "loc": 331875
+  "loc": 331931
  },
  "modules": [
   {
@@ -11972,7 +11972,7 @@
   {
    "p": "src/lib/novel/deep-chapter-context-assembly.ts",
    "s": 5,
-   "l": 1015,
+   "l": 1025,
    "r": true,
    "o": false,
    "x": false,
@@ -12792,7 +12792,7 @@
   {
    "p": "src/lib/novel/fact-check-preflight.ts",
    "s": 18,
-   "l": 275,
+   "l": 280,
    "r": true,
    "o": false,
    "x": false,
@@ -13047,7 +13047,7 @@
   {
    "p": "src/lib/novel/index.ts",
    "s": 18,
-   "l": 1836,
+   "l": 1837,
    "r": true,
    "o": false,
    "x": false,
@@ -13458,7 +13458,7 @@
   {
    "p": "src/lib/novel/literary-contract.ts",
    "s": 18,
-   "l": 236,
+   "l": 267,
    "r": true,
    "o": false,
    "x": false,
@@ -14260,7 +14260,7 @@
   {
    "p": "src/lib/novel/outline-model.ts",
    "s": 4,
-   "l": 329,
+   "l": 338,
    "r": true,
    "o": false,
    "x": false,

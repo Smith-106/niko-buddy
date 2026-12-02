@@ -18,6 +18,7 @@ import {
   parseLiteraryContractFromTaskBrief,
   taskBriefHasLiteraryContract,
   validateLiteraryContract,
+  validateOutlineLiteraryContract,
   type ChapterLiteraryContract,
 } from "./literary-contract"
 
@@ -316,6 +317,78 @@ describe("generateTaskBrief 大纲契约自动注入与 fail-open 校验", () =>
     expect(brief).toBe("本章任务书基础内容")
     expect(brief).not.toContain(LITERARY_CONTRACT_HEADER)
     expect(thinking.join("\n")).toContain("文学契约校验提示")
-    expect(thinking.join("\n")).toContain("generic_placeholder")
+    expect(thinking.join("\n")).toContain("literaryContract[conflict/generic_placeholder]")
+  })
+
+  it("validateOutlineModel 机械拦截全空、占位套话、过短及扩展 FIX-1 剧透词，同时兼容局部单侧契约", () => {
+    const base = makeBaseOutline(true)
+    expect(validateOutlineModel(base).ok).toBe(true)
+
+    const cases: Array<{ label: string; contract: ChapterLiteraryContract; expectedSub: string }> = [
+      { label: "全空契约", contract: { conflict: "   ", hook: "" }, expectedSub: "literaryContract[contract/missing]" },
+      { label: "占位套话", contract: { conflict: "有冲突", hook: "合理钩子超过六个汉字" }, expectedSub: "literaryContract[conflict/generic_placeholder]" },
+      { label: "过短字段", contract: { conflict: "短", hook: "合理钩子超过六个汉字" }, expectedSub: "literaryContract[conflict/too_short]" },
+      { label: "Offer是剧透", contract: { conflict: "Offer 是陷阱的真正本质", hook: "合理钩子超过六个汉字" }, expectedSub: "literaryContract[conflict/spoiler_leak]" },
+      { label: "唯一存活剧透", contract: { conflict: "合理冲突不少于六个字", hook: "唯一存活者将打开青铜门" }, expectedSub: "literaryContract[hook/spoiler_leak]" },
+      { label: "机制名与凶手就是剧透", contract: { conflict: "合理冲突不少于六个字", hook: "合理钩子超过六个汉字", thrillBeat: "机制名被彻底说破", payoff: "凶手就是李管事" }, expectedSub: "spoiler_leak" },
+    ]
+    for (const c of cases) {
+      const candidate = structuredClone(base)
+      candidate.volumes[0]!.chapters[0]!.literaryContract = c.contract
+      const checked = validateOutlineModel(candidate)
+      expect(checked.ok, c.label).toBe(false)
+      expect(checked.issues.join("\n"), c.label).toContain(c.expectedSub)
+      expect(validateOutlineLiteraryContract(c.contract).length, c.label).toBeGreaterThan(0)
+    }
+
+    // 局部 Markdown 仅填写核心冲突时：outline-model 放行落盘，但 generateTaskBrief 双必填校验拦截注入
+    const partialOutline = structuredClone(base)
+    partialOutline.volumes[0]!.chapters[0]!.literaryContract = {
+      conflict: "黑衣执事当众搜检渡口木箱并逼主角缴牌",
+      hook: "",
+    }
+    expect(validateOutlineModel(partialOutline).ok).toBe(true)
+    expect(validateOutlineLiteraryContract(partialOutline.volumes[0]!.chapters[0]!.literaryContract)).toEqual([])
+  })
+
+  it("局部契约缺 hook 时 generateTaskBrief 通过 validateLiteraryContract 跳过注入并警告", async () => {
+    const partialOutline = makeBaseOutline(false)
+    partialOutline.volumes[0]!.chapters[0]!.literaryContract = {
+      conflict: "黑衣执事当众搜检渡口木箱并逼主角缴牌",
+      hook: "",
+    }
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/.novel/outline-model.json")) {
+        return JSON.stringify(partialOutline)
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const thinking: string[] = []
+    const brief = await generateTaskBrief(
+      {
+        projectPath: "/proj",
+        userRequest: "写第2章",
+        chapterNumber: 2,
+        llmConfig: LLM,
+        novelConfig: { ...DEFAULT_NOVEL_CONFIG, autoPlanningEnabled: false },
+      },
+      LLM,
+      makeStreamDeps("本章任务书基础内容") as never,
+      undefined,
+      { onThinking: (t) => thinking.push(t) },
+      "大纲",
+      "上下文",
+      DEFAULT_CHAPTER_LENGTH_SPEC,
+      undefined,
+      { task: "第2章" } as unknown as ContextPack,
+      undefined,
+    )
+
+    expect(brief).toBe("本章任务书基础内容")
+    expect(brief).not.toContain(LITERARY_CONTRACT_HEADER)
+    expect(thinking.join("\n")).toContain("[hook/missing]")
   })
 })

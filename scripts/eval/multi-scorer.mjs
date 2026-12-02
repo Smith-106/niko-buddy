@@ -146,4 +146,12 @@ function main() {
   process.stdout.write(lines.join("\n") + "\n")
 }
 
-main()
+const isDirectRun =
+  Boolean(process.argv[1]) &&
+  (resolve(process.argv[1]) === fileURLToPath(import.meta.url) ||
+    (process.platform === "win32" &&
+      resolve(process.argv[1]).toLowerCase() === fileURLToPath(import.meta.url).toLowerCase()))
+
+if (isDirectRun) {
+  main()
+}

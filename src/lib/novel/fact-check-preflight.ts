@@ -183,7 +183,8 @@ async function resolveKnownSubjects(
     return (store.characters ?? [])
       .map((c) => c.characterName.trim())
       .filter((name) => name.length > 0)
-  } catch {
+  } catch (err: unknown) {
+    logger.warn("FactCheckPreflight", `load character states failed (non-fatal): ${toErrorMessage(err)}`)
     return []
   }
 }
@@ -237,13 +238,17 @@ export async function runFactCheckMechanicalPreflight(
   try {
     const snapNumbers = await Promise.resolve()
       .then(() => listSnapshots(projectPath))
-      .catch(() => [] as number[])
+      .catch((err: unknown) => {
+        logger.warn("FactCheckPreflight", `list snapshots failed (non-fatal): ${toErrorMessage(err)}`)
+        return [] as number[]
+      })
     const targetSnapNum = validTargetChapter ?? options.draftSnapshot?.chapterNumber
-    const filteredNumbers = targetSnapNum !== undefined
-      ? snapNumbers.filter((n) => n < targetSnapNum || (n === targetSnapNum && !options.draftSnapshot))
-      : snapNumbers
+    // 仅纳入正章号快照（outline-001.snapshot.json 解析为 -1，不可与正文第 1 章交叉比对导致误杀）
+    const filteredNumbers = (targetSnapNum !== undefined
+      ? snapNumbers.filter((n) => n > 0 && (n < targetSnapNum || (n === targetSnapNum && !options.draftSnapshot)))
+      : snapNumbers.filter((n) => n > 0))
     const loadedSnaps = (await Promise.all(filteredNumbers.map((n) => loadSnapshot(projectPath, n))))
-      .filter((s): s is ChapterSnapshot => Boolean(s))
+      .filter((s): s is ChapterSnapshot => s !== null && s.chapterNumber > 0)
     const targetSnap = options.draftSnapshot
       ? (targetSnapNum !== undefined
           ? { ...options.draftSnapshot, chapterNumber: targetSnapNum }

@@ -1801,6 +1801,7 @@ export {
   parseLiteraryContractFromTaskBrief,
   taskBriefHasLiteraryContract,
   validateLiteraryContract,
+  validateOutlineLiteraryContract,
 } from "./literary-contract"
 export type {
   ChapterLiteraryContract,

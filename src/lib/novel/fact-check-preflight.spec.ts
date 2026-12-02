@@ -258,4 +258,55 @@ describe("P0 前置事实核查拦截语义审稿与返修闭环", () => {
     expect(semanticCompleted).toBe(false)
     expect(reviewResults.some((r) => r.severity === "error" && r.continuityMeta?.subtype === "fact_check_character_jump")).toBe(true)
   })
+
+  it("outline-001.snapshot.json（chapterNumber=-1）存在时绝不与第 1 章草稿跨源比对造成误杀", async () => {
+    const outlineSnap: ChapterSnapshot = {
+      chapterId: "outline-1",
+      chapterNumber: -1,
+      summary: "全书大纲快照",
+      characters: ["林砚"],
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: ["林砚：健康"],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: [],
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "",
+      graphNodes: [],
+      graphEdges: [],
+    }
+    const ch1DraftSnap: ChapterSnapshot = {
+      ...outlineSnap,
+      chapterId: "chapter-1",
+      chapterNumber: 1,
+      characterStateChanges: ["林砚：重伤"],
+    }
+    fsListMock.mockImplementation(async (dir?: string) => {
+      if (String(dir).endsWith("/.novel/snapshots")) {
+        return [{ name: "outline-001.snapshot.json", path: "/proj/.novel/snapshots/outline-001.snapshot.json", is_dir: false }]
+      }
+      return []
+    })
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/outline-001.snapshot.json") || path === "/proj/.novel/snapshots/outline-001.snapshot.json") {
+        return JSON.stringify(outlineSnap)
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const preflight = await runFactCheckMechanicalPreflight("/proj", 1, {
+      chapterText: "第1章开篇林砚便身负重伤躲入雨巷。",
+      draftSnapshot: ch1DraftSnap,
+    })
+    expect(preflight.checkedSnapshotCount).toBe(0)
+    expect(preflight.blockingCount).toBe(0)
+    expect(preflight.reviewResults).toEqual([])
+  })
 })
