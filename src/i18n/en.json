@@ -2151,7 +2151,14 @@
         "testFail": "Connection failed",
         "testNeedCommand": "Please fill in the startup command first",
         "testNotAllowed": "Please enable this MCP server first",
-        "enableServer": "Enable {{name}}"
+        "enableServer": "Enable {{name}}",
+        "registeredTitle": "Authorized local MCP subprocesses",
+        "registeredDescription": "Stores only approved 4-tuple fingerprints and env variable key names; plaintext env values are never saved.",
+        "registeredEmpty": "No authorized local MCP subprocesses yet.",
+        "registeredEnvKeys": "Env keys:",
+        "registeredRevoke": "Revoke",
+        "registeredRevokeConfirm": "Revoke execution authorization for local MCP command '{{command}}'?",
+        "registeredRevokeFailed": "Failed to revoke authorization: {{message}}"
       },
       "externalControl": {
         "title": "External Control",

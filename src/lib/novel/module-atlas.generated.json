@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 4904,
-  "loc": 329327
+  "edges": 4905,
+  "loc": 329434
  },
  "modules": [
   {
@@ -5639,7 +5639,7 @@
   {
    "p": "src/components/settings/sections/mcp-section.tsx",
    "s": 16,
-   "l": 494,
+   "l": 601,
    "r": true,
    "o": false,
    "x": false,
@@ -5653,6 +5653,7 @@
     463,
     474,
     476,
+    482,
     483,
     965,
     1015,

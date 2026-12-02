@@ -7,9 +7,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
-import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
+import { fireEvent, render, screen, waitFor, within } from "@/test-helpers/component-test-utils"
 import { McpSection } from "./mcp-section"
 import type { McpConfig } from "@/lib/mcp/config"
+import type { McpStdioRegisteredEntry } from "@/lib/mcp/transport/stdio"
 
 const mocks = vi.hoisted(() => {
   const setMcpConfig = vi.fn()
@@ -18,7 +19,7 @@ const mocks = vi.hoisted(() => {
     runtimeWarnings: null as string[] | null,
     setMcpConfig,
     saveMcpConfig: vi.fn(async () => {}),
-    invoke: vi.fn(async () => true),
+    invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => true),
     testConnection: vi.fn(),
     closeAll: vi.fn(async () => {}),
     state: {
@@ -92,7 +93,10 @@ beforeEach(() => {
   mocks.setMcpConfig.mockClear()
   mocks.saveMcpConfig.mockClear()
   mocks.invoke.mockReset()
-  mocks.invoke.mockResolvedValue(true)
+  mocks.invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === "mcp_stdio_list_registered") return []
+    return true
+  })
   mocks.testConnection.mockClear()
   mocks.closeAll.mockClear()
   mocks.state.mcpConfig = { servers: [{ ...SERVER }] }
@@ -288,7 +292,7 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
       render(<McpSection />)
       fireEvent.click(screen.getByTitle("settings.sections.mcp.delete"))
       expect(mocks.saveMcpConfig).not.toHaveBeenCalled()
-      expect(mocks.invoke).not.toHaveBeenCalled()
+      expect(mocks.invoke).not.toHaveBeenCalledWith("mcp_stdio_unregister", expect.anything())
     } finally {
       cleanup()
       confirmSpy.mockReturnValue(true)
@@ -321,14 +325,20 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
       await waitFor(() => {
         expect(mocks.saveMcpConfig).toHaveBeenCalledTimes(1)
       })
-      expect(mocks.invoke).not.toHaveBeenCalled()
+      expect(mocks.invoke).not.toHaveBeenCalledWith("mcp_stdio_unregister", expect.anything())
     } finally {
       confirmSpy.mockRestore()
     }
   })
 
   it("删除服务时 mcp_stdio_unregister 失败：best-effort 静默降级，不阻塞移除", async () => {
-    mocks.invoke.mockRejectedValueOnce(new Error("ipc-down"))
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_stdio_unregister") {
+        throw new Error("ipc-down")
+      }
+      if (cmd === "mcp_stdio_list_registered") return []
+      return true
+    })
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
     try {
       render(<McpSection />)
@@ -565,6 +575,87 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
     })
     await waitFor(() => {
       expect(mocks.closeAll).toHaveBeenCalled()
+    })
+  })
+
+  it("已授权子进程列表：渲染指纹摘要与 env_keys，不渲染敏感 env 值", async () => {
+    setConfig([{ ...SERVER, env: { SECRET_API_KEY: "super-secret-value-123" } }])
+    const registered: McpStdioRegisteredEntry[] = [
+      {
+        tuple_sha256: "abcdef0123456789abcdef0123456789",
+        command: "node",
+        program: "C:/Program Files/nodejs/node.exe",
+        args: ["server.js", "--port", "9000"],
+        cwd: "D:/Books/MyBook",
+        env_keys: ["SECRET_API_KEY", "MCP_MODE"],
+        registered_at: "2026-12-02T12:00:00Z",
+      },
+    ]
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_stdio_list_registered") return registered
+      return true
+    })
+
+    render(<McpSection />)
+    const listContainer = screen.getByTestId("mcp-registered-list")
+    const row = await within(listContainer).findByTestId("mcp-registered-row")
+    expect(within(row).getByText("node")).toBeInTheDocument()
+    expect(within(row).getByText("C:/Program Files/nodejs/node.exe")).toBeInTheDocument()
+    expect(within(row).getByText("server.js --port 9000")).toBeInTheDocument()
+    expect(within(row).getByText("abcdef012345")).toBeInTheDocument()
+    expect(within(row).getByText("2026-12-02T12:00:00Z")).toBeInTheDocument()
+    expect(within(row).getByText(/SECRET_API_KEY, MCP_MODE/)).toBeInTheDocument()
+    expect(listContainer.textContent).not.toContain("super-secret-value-123")
+  })
+
+  it("已授权子进程撤销：确认后以 tupleSha256 调用 mcp_stdio_unregister 并刷新列表", async () => {
+    let entries: McpStdioRegisteredEntry[] = [
+      {
+        tuple_sha256: "deadbeef12345678deadbeef12345678",
+        command: "npx",
+        program: "C:/Program Files/nodejs/node.exe",
+        args: ["-y", "mcp-server"],
+        cwd: null,
+        env_keys: [],
+        registered_at: "2026-12-02T12:05:00Z",
+      },
+    ]
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_stdio_list_registered") return entries
+      if (cmd === "mcp_stdio_unregister") {
+        entries = []
+        return true
+      }
+      return true
+    })
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    try {
+      render(<McpSection />)
+      const revokeBtn = await screen.findByTestId("mcp-registered-revoke")
+      fireEvent.click(revokeBtn)
+      await waitFor(() => {
+        expect(mocks.invoke).toHaveBeenCalledWith("mcp_stdio_unregister", {
+          tupleSha256: "deadbeef12345678deadbeef12345678",
+        })
+      })
+      await waitFor(() => {
+        expect(screen.getByTestId("mcp-registered-empty")).toBeInTheDocument()
+      })
+    } finally {
+      confirmSpy.mockRestore()
+    }
+  })
+
+  it("已授权子进程列表加载异常：安全降级为空态且组件不崩溃", async () => {
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_stdio_list_registered") {
+        throw new Error("tauri-not-available")
+      }
+      return true
+    })
+    render(<McpSection />)
+    await waitFor(() => {
+      expect(screen.getByTestId("mcp-registered-empty")).toBeInTheDocument()
     })
   })
 })

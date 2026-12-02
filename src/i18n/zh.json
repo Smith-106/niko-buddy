@@ -1515,7 +1515,14 @@
         "testFail": "连接失败",
         "testNeedCommand": "请先填写启动命令",
         "testNotAllowed": "请先启用该 MCP 服务",
-        "enableServer": "启用 {{name}}"
+        "enableServer": "启用 {{name}}",
+        "registeredTitle": "已授权的本地 MCP 子进程",
+        "registeredDescription": "仅记录已确认放行的命令四元组指纹与环境变量键名，不保存明文环境变量值。",
+        "registeredEmpty": "暂无已授权的本地 MCP 子进程。",
+        "registeredEnvKeys": "环境变量键：",
+        "registeredRevoke": "撤销授权",
+        "registeredRevokeConfirm": "确定撤销对本地 MCP 命令「{{command}}」的执行授权吗？",
+        "registeredRevokeFailed": "撤销授权失败：{{message}}"
       },
       "externalControl": {
         "title": "外部控制",

@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { AlertTriangle, Plus, Trash2, Loader2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -18,6 +18,7 @@ import {
 } from "@/lib/mcp/config"
 import { buildMcpRuntime } from "@/lib/mcp/runtime"
 import { RealMcpConnector } from "@/lib/mcp/real-connector"
+import type { McpStdioRegisteredEntry } from "@/lib/mcp/transport/stdio"
 import { toErrorMessage } from "@/lib/utils"
 
 interface TestState {
@@ -42,7 +43,22 @@ export function McpSection() {
   const [envDrafts, setEnvDrafts] = useState<Record<string, string>>({})
   const [envErrors, setEnvErrors] = useState<Record<string, string>>({})
   const [testStates, setTestStates] = useState<Record<string, TestState>>({})
+  const [registeredEntries, setRegisteredEntries] = useState<McpStdioRegisteredEntry[]>([])
+  const [revokeError, setRevokeError] = useState<string | null>(null)
   const runtime = useMemo(() => buildMcpRuntime(mcpConfig), [mcpConfig])
+
+  const refreshRegistered = useCallback(async () => {
+    try {
+      const entries = await invoke<McpStdioRegisteredEntry[]>("mcp_stdio_list_registered")
+      setRegisteredEntries(Array.isArray(entries) ? entries : [])
+    } catch {
+      setRegisteredEntries([])
+    }
+  }, [])
+
+  useEffect(() => {
+    void refreshRegistered()
+  }, [refreshRegistered])
 
   function parseArgsInput(raw: string): string[] | undefined {
     const trimmed = raw.trim()
@@ -172,14 +188,20 @@ export function McpSection() {
     const command = target?.command?.trim()
     if (target && command) {
       try {
-        void invoke<boolean>("mcp_stdio_unregister", {
-          options: {
-            command,
-            args: target.args,
-            cwd: target.cwd,
-            env: target.env,
-          },
-        }).catch(() => undefined)
+        void Promise.resolve(
+          invoke<boolean>("mcp_stdio_unregister", {
+            options: {
+              command,
+              args: target.args,
+              cwd: target.cwd,
+              env: target.env,
+            },
+          }),
+        )
+          .catch(() => undefined)
+          .finally(() => {
+            void refreshRegistered()
+          })
       } catch {
         // best-effort 注销白名单，不阻塞 UI 删除
       }
@@ -194,6 +216,31 @@ export function McpSection() {
       delete next[serverId]
       return next
     })
+  }
+
+  async function revokeRegistered(entry: McpStdioRegisteredEntry) {
+    if (
+      !window.confirm(
+        t("settings.sections.mcp.registeredRevokeConfirm", {
+          command: entry.command,
+        }),
+      )
+    ) {
+      return
+    }
+    setRevokeError(null)
+    try {
+      await invoke<boolean>("mcp_stdio_unregister", {
+        tupleSha256: entry.tuple_sha256,
+      })
+      await refreshRegistered()
+    } catch (error) {
+      setRevokeError(
+        t("settings.sections.mcp.registeredRevokeFailed", {
+          message: toErrorMessage(error),
+        }),
+      )
+    }
   }
 
   async function testConnection(server: McpServerConfig) {
@@ -482,6 +529,66 @@ export function McpSection() {
           })}
         </div>
       )}
+
+      {/* 已授权的本地 MCP 子进程白名单：支持查看摘要与按指纹撤销。 */}
+      <div className="space-y-2 rounded-md border p-4" data-testid="mcp-registered-list">
+        <div>
+          <h4 className="text-sm font-medium">{t("settings.sections.mcp.registeredTitle")}</h4>
+          <p className="text-xs text-muted-foreground">{t("settings.sections.mcp.registeredDescription")}</p>
+        </div>
+        {revokeError ? (
+          <div
+            role="alert"
+            data-testid="mcp-registered-revoke-error"
+            className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{revokeError}</span>
+          </div>
+        ) : null}
+        {registeredEntries.length === 0 ? (
+          <p className="text-xs text-muted-foreground" data-testid="mcp-registered-empty">
+            {t("settings.sections.mcp.registeredEmpty")}
+          </p>
+        ) : (
+          <ul className="divide-y rounded-md border">
+            {registeredEntries.map((entry) => (
+              <li
+                key={entry.tuple_sha256}
+                data-testid="mcp-registered-row"
+                className="flex flex-wrap items-start justify-between gap-2 px-3 py-2 text-xs"
+              >
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2 font-mono">
+                    <span className="font-medium text-foreground">{entry.command}</span>
+                    <span className="text-muted-foreground">{entry.tuple_sha256.slice(0, 12)}</span>
+                    <span className="text-muted-foreground">{entry.registered_at}</span>
+                  </div>
+                  <div className="truncate font-mono text-muted-foreground">{entry.program}</div>
+                  {entry.args.length > 0 ? (
+                    <div className="truncate font-mono text-muted-foreground">{entry.args.join(" ")}</div>
+                  ) : null}
+                  {entry.env_keys.length > 0 ? (
+                    <div className="truncate font-mono text-muted-foreground">
+                      <span>{t("settings.sections.mcp.registeredEnvKeys")}</span>{" "}
+                      <span>{entry.env_keys.join(", ")}</span>
+                    </div>
+                  ) : null}
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  data-testid="mcp-registered-revoke"
+                  onClick={() => void revokeRegistered(entry)}
+                >
+                  {t("settings.sections.mcp.registeredRevoke")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
 
       {/* 远程传输（F-005）：模式 + HTTP/SSE 显式 opt-in + 远端连接。
           此前无壳层入口；面板自身不写库，远端取回内容先过审计门。 */}
