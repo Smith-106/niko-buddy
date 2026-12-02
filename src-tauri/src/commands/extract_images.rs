@@ -416,11 +416,60 @@ fn save_one_image(
     dest_dir_relative_to: &Path,
     file_name: &str,
 ) -> Result<(String, String), String> {
-    if !dest_dir.exists() {
-        std::fs::create_dir_all(dest_dir)
-            .map_err(|e| format!("create_dir_all '{}': {e}", dest_dir.display()))?;
+    // 安全不变量（STD-006）：先剥离尾部遍历后缀并校验 dest_dir 与最终落盘路径 abs 的写作用域及符号链接链，
+    // 防止经由符号链接目录或符号链接目标文件覆写作用域外任意文件。
+    let clean_dest_dir = crate::agent_gate_policy::strip_trailing_entry_traversal(dest_dir);
+    let active_root = crate::agent_gate::active_gate_project_root();
+    crate::fs_scope::assert_path(&clean_dest_dir, crate::fs_scope::Access::Write)?;
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(
+        &clean_dest_dir,
+        active_root.as_deref(),
+    )?;
+
+    match std::fs::symlink_metadata(&clean_dest_dir) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                || !meta.is_dir()
+            {
+                return Err(format!(
+                    "Refusing to save image into symlink, reparse point, or non-directory '{}'",
+                    clean_dest_dir.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::create_dir_all(&clean_dest_dir)
+                .map_err(|e| format!("create_dir_all '{}': {e}", clean_dest_dir.display()))?;
+        }
+        Err(e) => {
+            return Err(format!("inspect '{}': {e}", clean_dest_dir.display()));
+        }
     }
-    let abs = dest_dir.join(file_name);
+
+    crate::agent_gate_policy::validate_safe_single_segment(file_name, "image file name")?;
+    let abs = clean_dest_dir.join(file_name);
+    crate::fs_scope::assert_path(&abs, crate::fs_scope::Access::Write)?;
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(
+        &abs,
+        active_root.as_deref(),
+    )?;
+    match std::fs::symlink_metadata(&abs) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
+                || !meta.file_type().is_file()
+            {
+                return Err(format!(
+                    "Refusing to overwrite symlink, reparse point, or non-regular file '{}'",
+                    abs.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            return Err(format!("inspect '{}': {e}", abs.display()));
+        }
+    }
+
     std::fs::write(&abs, bytes).map_err(|e| format!("write '{}': {e}", abs.display()))?;
 
     let rel = abs
@@ -945,6 +994,108 @@ mod tests {
         .expect("empty rel_to must not trigger FS_SCOPE_DENIED");
         assert!(empty_rel_res.is_empty());
 
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn save_one_image_rejects_symlinks_reparse_points_and_unscoped_targets() {
+        let tmp = std::env::temp_dir().join(format!(
+            "nb-save-img-guard-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj = tmp.join("proj");
+        let media = proj.join("media");
+        let outside = tmp.join("outside");
+        std::fs::create_dir_all(&media).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let outside_sentinel = outside.join("sentinel.png");
+        std::fs::write(&outside_sentinel, b"keep-intact").unwrap();
+
+        // 1) 未授权目录（关闭测试默认 temp_dir 放行）必须拒绝写盘。
+        let ungranted = tmp.join("ungranted_media");
+        let scope_err = crate::fs_scope::with_test_scope_override(true, None, || {
+            save_one_image(b"png-bytes", &ungranted, &tmp, "img-1.png")
+                .expect_err("ungranted dest_dir must be denied")
+        });
+        assert!(scope_err.contains("FS_SCOPE_DENIED"), "{scope_err}");
+        assert!(!ungranted.exists());
+
+        // 2) dest_dir 为符号链接/Junction 时必须拒绝。
+        let linked_dest_dir = proj.join("linked_media");
+        #[cfg(windows)]
+        let dir_linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&linked_dest_dir)
+            .arg(&outside)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        #[cfg(not(windows))]
+        let dir_linked = std::os::unix::fs::symlink(&outside, &linked_dest_dir).is_ok();
+        assert!(dir_linked, "must create directory link for dest_dir test");
+
+        let dir_err = save_one_image(b"pwn", &linked_dest_dir, &proj, "img-1.png")
+            .expect_err("symlink/junction dest_dir must be rejected");
+        assert!(
+            dir_err.contains("symlink")
+                || dir_err.contains("reparse")
+                || dir_err.contains("FS_SCOPE_DENIED"),
+            "{dir_err}"
+        );
+        assert!(!outside.join("img-1.png").exists());
+
+        // 3) abs 目标为已存在非普通文件（目录 Junction / 非常规文件）时必须拒绝。
+        let junction_abs = media.join("img-junction.png");
+        #[cfg(windows)]
+        let abs_dir_linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&junction_abs)
+            .arg(&outside)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        #[cfg(not(windows))]
+        let abs_dir_linked = std::os::unix::fs::symlink(&outside, &junction_abs).is_ok();
+        assert!(abs_dir_linked, "must create directory link at abs target");
+        let abs_junction_err = save_one_image(b"pwn", &media, &proj, "img-junction.png")
+            .expect_err("symlink/junction abs target must be rejected");
+        assert!(
+            abs_junction_err.contains("symlink") || abs_junction_err.contains("reparse"),
+            "{abs_junction_err}"
+        );
+
+        // 4) abs 目标为文件符号链接（若当前系统允许创建文件符号链接）时必须拒绝且不覆写目标文件。
+        let file_symlink_abs = media.join("img-link.png");
+        #[cfg(windows)]
+        let file_linked =
+            std::os::windows::fs::symlink_file(&outside_sentinel, &file_symlink_abs).is_ok();
+        #[cfg(not(windows))]
+        let file_linked = std::os::unix::fs::symlink(&outside_sentinel, &file_symlink_abs).is_ok();
+        if file_linked {
+            let file_link_err = save_one_image(b"OVERWRITTEN", &media, &proj, "img-link.png")
+                .expect_err("file symlink abs target must be rejected");
+            assert!(
+                file_link_err.contains("symlink") || file_link_err.contains("reparse"),
+                "{file_link_err}"
+            );
+            assert_eq!(std::fs::read(&outside_sentinel).unwrap(), b"keep-intact");
+            let _ = std::fs::remove_file(&file_symlink_abs);
+        }
+
+        // 5) 正常路径在作用域内可成功写入。
+        let (rel, abs_written) = save_one_image(b"good-img", &media, &proj, "img-ok.png")
+            .expect("normal in-scope save_one_image should succeed");
+        assert_eq!(rel, "media/img-ok.png");
+        assert_eq!(std::fs::read(&abs_written).unwrap(), b"good-img");
+
+        #[cfg(windows)]
+        {
+            let _ = std::fs::remove_dir(&linked_dest_dir);
+            let _ = std::fs::remove_dir(&junction_abs);
+        }
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -304,6 +304,7 @@ fn build_mcp_gate_target(command: &str, args: &[String], cwd: Option<&str>) -> S
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct WindowsLaunchSpec {
     program: PathBuf,
+    shim: Option<PathBuf>,
     args: Vec<String>,
 }
 
@@ -486,10 +487,15 @@ fn resolve_windows_executable(
         }
     };
 
-    let canonical = match std::fs::canonicalize(&resolved) {
-        Ok(canon) => PathBuf::from(strip_windows_verbatim_prefix(&canon)),
-        Err(_) => resolved.clone(),
-    };
+    // 安全不变量（STD-005）：canonicalize 失败必须 fail-closed 拒收，绝不回退到未规范化路径。
+    let canonical = std::fs::canonicalize(&resolved)
+        .map(|canon| crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&canon))
+        .map_err(|e| {
+            format!(
+                "MCP 启动失败：无法规范化可执行文件路径 `{}`：{e}",
+                resolved.display()
+            )
+        })?;
 
     if is_forbidden_windows_shell(&resolved.to_string_lossy())
         || is_forbidden_windows_shell(&canonical.to_string_lossy())
@@ -502,18 +508,6 @@ fn resolve_windows_executable(
         original: resolved,
         canonical,
     })
-}
-
-#[cfg(windows)]
-fn strip_windows_verbatim_prefix(path: &Path) -> String {
-    let raw = path.to_string_lossy();
-    if let Some(rest) = raw.strip_prefix(r"\\?\UNC\") {
-        format!(r"\\{rest}")
-    } else if let Some(rest) = raw.strip_prefix(r"\\?\") {
-        rest.to_string()
-    } else {
-        raw.into_owned()
-    }
 }
 
 #[cfg(windows)]
@@ -651,10 +645,10 @@ fn find_windows_node_exe(
     if !candidate.is_file() {
         return None;
     }
-    let canonical = match std::fs::canonicalize(&candidate) {
-        Ok(canon) => PathBuf::from(strip_windows_verbatim_prefix(&canon)),
-        Err(_) => candidate.clone(),
-    };
+    // 安全不变量（STD-005）：node.exe canonicalize 失败必须 fail-closed 返回 None。
+    let canonical = std::fs::canonicalize(&candidate)
+        .ok()
+        .map(|canon| crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&canon))?;
     if is_forbidden_windows_shell(&candidate.to_string_lossy())
         || is_forbidden_windows_shell(&canonical.to_string_lossy())
         || is_batch_extension(&candidate)
@@ -672,6 +666,9 @@ fn try_unpack_windows_npm_shim(
     search_paths: Option<&OsStr>,
     cwd: &Path,
 ) -> Option<WindowsLaunchSpec> {
+    let shim_canon = std::fs::canonicalize(batch_path)
+        .ok()
+        .map(|p| crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&p))?;
     let shim_dir = batch_path.parent()?;
     let file_name_lower = batch_path
         .file_name()
@@ -699,12 +696,15 @@ fn try_unpack_windows_npm_shim(
 
     let script_canon = script_canon?;
     let node_exe = find_windows_node_exe(shim_dir, search_paths, cwd)?;
-    let script_arg = strip_windows_verbatim_prefix(&script_canon);
+    let script_arg = crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&script_canon)
+        .to_string_lossy()
+        .into_owned();
     let mut launch_args = Vec::with_capacity(args.len() + 1);
     launch_args.push(script_arg);
     launch_args.extend(args.iter().cloned());
     Some(WindowsLaunchSpec {
         program: node_exe,
+        shim: Some(shim_canon),
         args: launch_args,
     })
 }
@@ -734,6 +734,7 @@ fn resolve_windows_launch(
     }
     Ok(WindowsLaunchSpec {
         program: resolved.canonical,
+        shim: None,
         args: args.to_vec(),
     })
 }
@@ -946,6 +947,7 @@ async fn cleanup_dead_handle(state: &McpStdioState, pid: u32, handle: &Arc<McpCh
 
 struct ResolvedLaunchSpec {
     program: PathBuf,
+    shim: Option<PathBuf>,
     args: Vec<String>,
 }
 
@@ -1005,19 +1007,34 @@ fn update_length_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
     hasher.update(bytes);
 }
 
+/// 计算 MCP 启动配置元组的规范化 SHA-256 指纹。
+///
+/// 安全不变量（STD-005）：除 `command`、`cwd`、`env` 外，必须同时绑定实际执行程序 `program`、
+/// Windows `.cmd`/`.bat` 拆包前的规范化 `shim` 路径（若有）与拆包后的实际 `launch_args`（如首参 JS 脚本），
+/// 防止替换 `.cmd` 内容或目标脚本后仍命中旧登记指纹。
 fn compute_mcp_tuple_sha256(
     command: &str,
     program: &str,
-    args: &[String],
+    shim: Option<&str>,
+    launch_args: &[String],
     cwd: Option<&str>,
     sorted_env: &BTreeMap<String, String>,
 ) -> String {
     let mut hasher = Sha256::new();
-    update_length_prefixed(&mut hasher, b"mcp-stdio-tuple-v1");
+    update_length_prefixed(&mut hasher, b"mcp-stdio-tuple-v2");
     update_length_prefixed(&mut hasher, command.as_bytes());
     update_length_prefixed(&mut hasher, program.as_bytes());
-    hasher.update((args.len() as u64).to_le_bytes());
-    for arg in args {
+    match shim {
+        Some(shim_path) => {
+            hasher.update([1u8]);
+            update_length_prefixed(&mut hasher, shim_path.as_bytes());
+        }
+        None => {
+            hasher.update([0u8]);
+        }
+    }
+    hasher.update((launch_args.len() as u64).to_le_bytes());
+    for arg in launch_args {
         update_length_prefixed(&mut hasher, arg.as_bytes());
     }
     match cwd {
@@ -1038,6 +1055,25 @@ fn compute_mcp_tuple_sha256(
     digest.iter().map(|b| format!("{b:02x}")).collect()
 }
 
+fn compute_resolved_launch_tuple_sha256(
+    command: &str,
+    spec: &ResolvedLaunchSpec,
+    cwd: Option<&str>,
+    sorted_env: &BTreeMap<String, String>,
+) -> (String, String) {
+    let program = canonical_program_string(&spec.program);
+    let shim = spec.shim.as_deref().map(canonical_program_string);
+    let tuple_sha256 = compute_mcp_tuple_sha256(
+        command,
+        &program,
+        shim.as_deref(),
+        &spec.args,
+        cwd,
+        sorted_env,
+    );
+    (program, tuple_sha256)
+}
+
 fn resolve_launch_spec(
     command: &str,
     args: &[String],
@@ -1050,6 +1086,7 @@ fn resolve_launch_spec(
         let spec = resolve_windows_launch(command, args, search_paths.as_deref(), effective_cwd)?;
         Ok(ResolvedLaunchSpec {
             program: spec.program,
+            shim: spec.shim,
             args: spec.args,
         })
     }
@@ -1058,6 +1095,7 @@ fn resolve_launch_spec(
         let canonical = resolve_unix_executable(command, effective_cwd)?;
         Ok(ResolvedLaunchSpec {
             program: canonical,
+            shim: None,
             args: args.to_vec(),
         })
     }
@@ -1180,11 +1218,14 @@ fn prepare_mcp_registration(
     let cwd = normalized_cwd.as_deref();
     let launch_spec = resolve_launch_spec(command, &args, cwd)?;
     check_resolved_program_gate(&launch_spec.program)?;
+    if let Some(shim_path) = launch_spec.shim.as_deref() {
+        check_resolved_program_gate(shim_path)?;
+    }
 
-    let program = canonical_program_string(&launch_spec.program);
     let sorted_env = canonical_sorted_env(options.env.as_ref());
     let env_keys: Vec<String> = sorted_env.keys().cloned().collect();
-    let tuple_sha256 = compute_mcp_tuple_sha256(command, &program, &args, cwd, &sorted_env);
+    let (program, tuple_sha256) =
+        compute_resolved_launch_tuple_sha256(command, &launch_spec, cwd, &sorted_env);
 
     Ok(PreparedMcpRegistration {
         tuple_sha256,
@@ -1271,8 +1312,7 @@ fn build_options_unregister_matcher(
     let sorted_env = canonical_sorted_env(options.env.as_ref());
     let env_keys: Vec<String> = sorted_env.keys().cloned().collect();
     let exact_sha256 = resolve_launch_spec(command, &args, cwd).ok().map(|spec| {
-        let program = canonical_program_string(&spec.program);
-        compute_mcp_tuple_sha256(command, &program, &args, cwd, &sorted_env)
+        compute_resolved_launch_tuple_sha256(command, &spec, cwd, &sorted_env).1
     });
     Ok(OptionsUnregisterMatcher {
         exact_sha256,
@@ -1368,17 +1408,17 @@ async fn spawn_mcp_stdio_process_with_registry(
     }
 
     let resolved_launch = resolve_launch_spec(command, &args, cwd);
-    let program_for_hash = match &resolved_launch {
+    let sorted_env = canonical_sorted_env(options.env.as_ref());
+    let tuple_sha256 = match &resolved_launch {
         Ok(spec) => {
             check_resolved_program_gate(&spec.program)?;
-            canonical_program_string(&spec.program)
+            if let Some(shim_path) = spec.shim.as_deref() {
+                check_resolved_program_gate(shim_path)?;
+            }
+            compute_resolved_launch_tuple_sha256(command, spec, cwd, &sorted_env).1
         }
-        Err(_) => command.to_string(),
+        Err(_) => compute_mcp_tuple_sha256(command, command, None, &args, cwd, &sorted_env),
     };
-
-    let sorted_env = canonical_sorted_env(options.env.as_ref());
-    let tuple_sha256 =
-        compute_mcp_tuple_sha256(command, &program_for_hash, &args, cwd, &sorted_env);
 
     if !is_tuple_registered(registry_path, &tuple_sha256)? {
         return Err(format!(
@@ -1992,6 +2032,7 @@ mod tests {
         let base = compute_mcp_tuple_sha256(
             "node",
             "/usr/bin/node",
+            None,
             &["a".to_string(), "bc".to_string()],
             Some("/work"),
             &canonical_sorted_env(Some(&env_a)),
@@ -1999,6 +2040,7 @@ mod tests {
         let reordered = compute_mcp_tuple_sha256(
             "node",
             "/usr/bin/node",
+            None,
             &["a".to_string(), "bc".to_string()],
             Some("/work"),
             &canonical_sorted_env(Some(&env_b)),
@@ -2009,6 +2051,7 @@ mod tests {
         let split_args = compute_mcp_tuple_sha256(
             "node",
             "/usr/bin/node",
+            None,
             &["ab".to_string(), "c".to_string()],
             Some("/work"),
             &canonical_sorted_env(Some(&env_a)),
@@ -2018,6 +2061,7 @@ mod tests {
         let diff_cmd = compute_mcp_tuple_sha256(
             "node2",
             "/usr/bin/node",
+            None,
             &["a".to_string(), "bc".to_string()],
             Some("/work"),
             &canonical_sorted_env(Some(&env_a)),
@@ -2027,15 +2071,27 @@ mod tests {
         let diff_prog = compute_mcp_tuple_sha256(
             "node",
             "/opt/node",
+            None,
             &["a".to_string(), "bc".to_string()],
             Some("/work"),
             &canonical_sorted_env(Some(&env_a)),
         );
         assert_ne!(base, diff_prog);
 
+        let diff_shim = compute_mcp_tuple_sha256(
+            "node",
+            "/usr/bin/node",
+            Some("/opt/bin/mcp.cmd"),
+            &["a".to_string(), "bc".to_string()],
+            Some("/work"),
+            &canonical_sorted_env(Some(&env_a)),
+        );
+        assert_ne!(base, diff_shim);
+
         let diff_cwd = compute_mcp_tuple_sha256(
             "node",
             "/usr/bin/node",
+            None,
             &["a".to_string(), "bc".to_string()],
             None,
             &canonical_sorted_env(Some(&env_a)),
@@ -2047,6 +2103,7 @@ mod tests {
         let diff_env_val = compute_mcp_tuple_sha256(
             "node",
             "/usr/bin/node",
+            None,
             &["a".to_string(), "bc".to_string()],
             Some("/work"),
             &canonical_sorted_env(Some(&env_tampered)),
@@ -2384,9 +2441,9 @@ mod windows_tests {
     }
 
     fn canonical_clean(path: &Path) -> PathBuf {
-        PathBuf::from(strip_windows_verbatim_prefix(
+        crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(
             &std::fs::canonicalize(path).unwrap(),
-        ))
+        )
     }
 
     #[test]
@@ -2671,5 +2728,87 @@ mod windows_tests {
                 assert!(!dirs.is_empty());
             }
         }
+    }
+
+    #[tokio::test]
+    async fn windows_unpacked_cmd_shim_binds_shim_and_target_script_in_tuple_hash() {
+        let _serial = crate::agent_gate::gate_test_serial_async().await;
+        let tmp = TempDir::new("shim-tuple-bind");
+        let node_exe = tmp.0.join("node.exe");
+        let shim_a = tmp.0.join("mcp-memory.cmd");
+        let shim_b = tmp.0.join("mcp-memory-alt.cmd");
+        let dist_dir = tmp.0.join("node_modules").join("server").join("dist");
+        let entry_js = dist_dir.join("index.js");
+        let evil_js = dist_dir.join("evil.js");
+        std::fs::create_dir_all(&dist_dir).unwrap();
+        std::fs::write(&node_exe, b"fake-node").unwrap();
+        std::fs::write(&entry_js, "console.log('good');\n").unwrap();
+        std::fs::write(&evil_js, "console.log('evil');\n").unwrap();
+
+        let shim_body = |rel_js: &str| {
+            format!(
+                "@ECHO off\r\nSET dp0=%~dp0\r\n\"%_prog%\" \"%dp0%\\{rel_js}\" %*\r\n"
+            )
+        };
+        std::fs::write(&shim_a, shim_body(r"node_modules\server\dist\index.js")).unwrap();
+        std::fs::write(&shim_b, shim_body(r"node_modules\server\dist\index.js")).unwrap();
+
+        // 1) 不同 .cmd shim 即使拆包为相同 node.exe 与同一 index.js，其 shim 身份也必须不同。
+        let user_args = vec!["--stdio".to_string()];
+        let spec_a =
+            resolve_windows_launch("mcp-memory", &user_args, Some(tmp.0.as_os_str()), &tmp.0)
+                .unwrap();
+        let spec_b = resolve_windows_launch(
+            "mcp-memory-alt",
+            &user_args,
+            Some(tmp.0.as_os_str()),
+            &tmp.0,
+        )
+        .unwrap();
+        assert_eq!(spec_a.shim, Some(canonical_clean(&shim_a)));
+        assert_eq!(spec_b.shim, Some(canonical_clean(&shim_b)));
+
+        let sorted_env = BTreeMap::new();
+        let resolved_a = ResolvedLaunchSpec {
+            program: spec_a.program.clone(),
+            shim: spec_a.shim.clone(),
+            args: spec_a.args.clone(),
+        };
+        let resolved_b = ResolvedLaunchSpec {
+            program: spec_b.program.clone(),
+            shim: spec_b.shim.clone(),
+            args: spec_b.args.clone(),
+        };
+        // 即便使用相同的 command 字符串与同一 index.js，仅 shim 路径不同时哈希也必须不同。
+        let (_, hash_a) =
+            compute_resolved_launch_tuple_sha256("same-cmd", &resolved_a, None, &sorted_env);
+        let (_, hash_b) =
+            compute_resolved_launch_tuple_sha256("same-cmd", &resolved_b, None, &sorted_env);
+        assert_ne!(hash_a, hash_b, "不同的 .cmd shim 路径必须产生不同的 tuple_sha256");
+
+        // 2) 通过登记表注册 shim_a：元数据 entry.args 保持用户原始参数 ["--stdio"]，同时 tuple_sha256 绑定拆包脚本。
+        let registry_path = tmp.0.join(".rust-internal").join("mcp-stdio-registry.json");
+        let state = McpStdioState::default();
+        let opts = McpStdioSpawnOptions {
+            command: shim_a.to_string_lossy().into_owned(),
+            args: Some(user_args.clone()),
+            cwd: Some(tmp.0.to_string_lossy().into_owned()),
+            env: None,
+        };
+        let entry = register_mcp_stdio_with_confirm(&registry_path, opts.clone(), |_| async { true })
+            .await
+            .expect("shim 应成功登记");
+        assert_eq!(entry.args, user_args, "登记元数据 args 应保留用户输入参数");
+        assert_eq!(entry.program, canonical_clean(&node_exe).to_string_lossy());
+
+        // 3) 篡改 shim_a 内部指向 evil.js（保持 command / node.exe / .cmd 路径 / args / cwd 不变），spawn 必须拒收。
+        std::fs::write(&shim_a, shim_body(r"node_modules\server\dist\evil.js")).unwrap();
+        let err = spawn_mcp_stdio_process_with_registry(&state, &registry_path, opts)
+            .await
+            .expect_err("篡改 .cmd 拆包目标 JS 后必须因 tuple_sha256 失配被拒");
+        assert!(
+            err.contains("MCP_STDIO_NOT_REGISTERED"),
+            "篡改 .cmd 目标脚本应返回 MCP_STDIO_NOT_REGISTERED：{err}"
+        );
     }
 }

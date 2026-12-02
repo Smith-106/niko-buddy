@@ -2158,7 +2158,8 @@
         "registeredEnvKeys": "Env keys:",
         "registeredRevoke": "Revoke",
         "registeredRevokeConfirm": "Revoke execution authorization for local MCP command '{{command}}'?",
-        "registeredRevokeFailed": "Failed to revoke authorization: {{message}}"
+        "registeredRevokeFailed": "Failed to revoke authorization: {{message}}",
+        "registeredLoadFailed": "Failed to load authorized local MCP subprocesses: {{message}}"
       },
       "externalControl": {
         "title": "External Control",

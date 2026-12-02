@@ -389,24 +389,29 @@ fn decode_plain_text_bytes(bytes: &[u8]) -> String {
 /// changing the filename from `{name}.v{N}.txt` — the old files stay on
 /// disk untouched but are never looked up again.
 fn cache_path_for(original: &Path) -> std::path::PathBuf {
-    let parent = original.parent().unwrap_or(Path::new("."));
+    let parent = original
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(Path::new("."));
     let cache_dir = parent.join(".cache");
     let file_name = original.file_name().unwrap_or_default().to_string_lossy();
     let cache_key = format!("{}.v{}.txt", file_name, EXTRACTOR_VERSION);
-
-    // 如果缓存目录创建失败（如根目录无权限），回退到系统临时目录
-    if fs::create_dir_all(&cache_dir).is_err() {
-        return std::env::temp_dir()
-            .join("niko-buddy-cache")
-            .join(cache_key);
-    }
     cache_dir.join(cache_key)
 }
 
 fn read_cache(original: &Path) -> Option<String> {
     let cache_path = cache_path_for(original);
-    let original_modified = fs::metadata(original).ok()?.modified().ok()?;
-    let cache_modified = fs::metadata(&cache_path).ok()?.modified().ok()?;
+    // 安全不变量（STD-001）：读取缓存前必须校验读作用域与符号链接安全，且绝不创建目录或溢写到 temp_dir。
+    crate::fs_scope::assert_path(&cache_path, crate::fs_scope::Access::Read).ok()?;
+    assert_safe_fs_path(&cache_path).ok()?;
+    let original_modified = fs::symlink_metadata(original).ok()?.modified().ok()?;
+    let cache_meta = fs::symlink_metadata(&cache_path).ok()?;
+    if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&cache_meta)
+        || !cache_meta.is_file()
+    {
+        return None;
+    }
+    let cache_modified = cache_meta.modified().ok()?;
     if cache_modified >= original_modified {
         fs::read_to_string(&cache_path).ok()
     } else {
@@ -416,9 +421,19 @@ fn read_cache(original: &Path) -> Option<String> {
 
 fn write_cache(original: &Path, text: &str) -> Result<(), String> {
     let cache_path = cache_path_for(original);
-    if let Some(parent) = cache_path.parent() {
-        fs::create_dir_all(parent).ok();
+    // 安全不变量（STD-001）：先检查路径与父链符号链接/重解析点（fail-closed），防止通过 .cache 链接逃逸。
+    assert_safe_fs_path(&cache_path)?;
+    // 若仅具备源文件只读权限（如 Grant::OpenFile 或 readonly_roots），干净跳过磁盘缓存写入，绝不建目录或回退 temp_dir。
+    if crate::fs_scope::assert_path(&cache_path, crate::fs_scope::Access::Write).is_err() {
+        return Ok(());
     }
+    if let Some(parent) = cache_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let _ = check_target_not_symlink_or_reparse(parent, "cache dir")?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create cache dir '{}': {}", parent.display(), e))?;
+        let _ = check_target_not_symlink_or_reparse(parent, "cache dir")?;
+    }
+    let _ = check_target_not_symlink_or_reparse(&cache_path, "cache file")?;
     crate::commands::file_sync::mark_app_write_path(&cache_path);
     fs::write(&cache_path, text).map_err(|e| format!("Failed to write cache: {}", e))
 }
@@ -1150,6 +1165,7 @@ pub fn do_copy_file(source: &str, destination: &str, exclusive: bool) -> Result<
         crate::fs_scope::assert_path(dest, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(src)?;
         assert_safe_fs_path(dest)?;
+        guard_write(dest, &destination, WriteMode::Atomic)?;
         if dest.file_name().is_none() {
             return Err(format!(
                 "Copy destination has no file name: '{destination}'"
@@ -1350,6 +1366,8 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
             }
             let _ = check_target_not_symlink_or_reparse(src, "copy from")?;
             let _ = check_target_not_symlink_or_reparse(dest, "copy into")?;
+            // 安全不变量（STD-003）：创建子目录前校验写作用域、符号链接与写权威。
+            guard_write(dest, &virtualize_project_storage_path(dest), WriteMode::Atomic)?;
             fs::create_dir_all(dest)
                 .map_err(|e| format!("Failed to create dir '{}': {}", dest.display(), e))?;
 
@@ -1383,13 +1401,18 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
                         ));
                     }
                     let _ = check_target_not_symlink_or_reparse(&dest_path, "overwrite")?;
-                    fs::copy(&path, &dest_path)
-                        .map_err(|e| format!("Failed to copy '{}': {}", path.display(), e))?;
-                    file_sync::mark_app_write_path(&dest_path);
+                    // 安全不变量（STD-003）：每个目标文件落盘前必须通过 guard_write，并经 StagedBytes + rename 原子替换。
+                    let virtual_dest = virtualize_project_storage_path(&dest_path);
+                    guard_write(&dest_path, &virtual_dest, WriteMode::Atomic)?;
+                    let mut input = fs::File::open(&path)
+                        .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
+                    let mut staged = StagedBytes::prepare_from_reader(&dest_path, &mut input, None)?;
+                    drop(input);
+                    staged.commit(&dest_path, |from, to| fs::rename(from, to))?;
                     crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(
                         &dest_path,
                     ));
-                    files.push(virtualize_project_storage_path(&dest_path));
+                    files.push(virtual_dest);
                 }
             }
             Ok(())
@@ -1409,12 +1432,13 @@ pub async fn copy_directory(source: String, destination: String) -> Result<Vec<S
         .map_err(|e| format!("copy_directory blocking task join error: {e}"))?
 }
 
-/// 使用 `symlink_metadata` 检查路径自身是否为符号链接或重解析点（不跟随链接）。
+/// 使用 `symlink_metadata` 检查路径自身是否为符号链接或重解析点（先剥离尾部遍历后缀，不跟随链接）。
 fn check_target_not_symlink_or_reparse(
     path: &Path,
     action: &str,
 ) -> Result<Option<fs::Metadata>, String> {
-    match fs::symlink_metadata(path) {
+    let normalized = crate::agent_gate_policy::strip_trailing_entry_traversal(path);
+    match fs::symlink_metadata(&normalized) {
         Ok(meta) => {
             if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
                 return Err(format!(
@@ -4828,6 +4852,188 @@ mod tests {
         assert!(!uncreated_parent.exists());
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn std001_open_file_grant_reads_and_preprocesses_without_cache_or_temp_spill() {
+        let root = std::env::temp_dir().join(format!(
+            "nb-std001-open-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        fs::create_dir_all(&root).unwrap();
+        let unique_name = format!("readonly-{}.txt", uuid::Uuid::new_v4().simple());
+        let book = root.join(&unique_name);
+        fs::write(&book, "Hello UTF-8 content").unwrap();
+        crate::fs_scope::grant_open_file(&book).unwrap();
+
+        let expected_temp_cache = std::env::temp_dir()
+            .join("niko-buddy-cache")
+            .join(format!("{unique_name}.v{EXTRACTOR_VERSION}.txt"));
+
+        crate::fs_scope::with_test_scope_override(true, None, || {
+            let book_str = book.to_string_lossy().to_string();
+            let read_out =
+                do_read_file(&book_str).expect("Grant::OpenFile must allow reading source file");
+            assert_eq!(read_out, "Hello UTF-8 content");
+
+            let prep_out = do_preprocess_file(&book_str)
+                .expect("Grant::OpenFile preprocess must skip disk cache cleanly");
+            assert_eq!(prep_out, "Hello UTF-8 content");
+        });
+
+        assert!(
+            !root.join(".cache").exists(),
+            "read-only OpenFile grant must not create .cache directory"
+        );
+        assert!(
+            !expected_temp_cache.exists(),
+            "read-only OpenFile grant must not spill cache to temp_dir()/niko-buddy-cache"
+        );
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn std001_symlink_cache_dir_fails_closed() {
+        let root = std::env::temp_dir().join(format!(
+            "nb-std001-symlink-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let proj = root.join("proj");
+        let outside = root.join("outside");
+        fs::create_dir_all(&proj).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+        let doc = proj.join("note.md");
+        fs::write(&doc, "fresh body").unwrap();
+        let poisoned_cache = outside.join(format!("note.md.v{EXTRACTOR_VERSION}.txt"));
+        fs::write(&poisoned_cache, "poisoned cache").unwrap();
+
+        let cache_link = proj.join(".cache");
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&cache_link)
+            .arg(&outside)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        #[cfg(not(windows))]
+        let linked = std::os::unix::fs::symlink(&outside, &cache_link).is_ok();
+        assert!(linked, "must create .cache link for test");
+
+        assert_eq!(read_cache(&doc), None, "symlink .cache must not be read");
+        assert!(
+            write_cache(&doc, "new text").is_err(),
+            "write_cache must fail closed when .cache is a symlink/junction"
+        );
+        assert!(
+            do_preprocess_file(&doc.to_string_lossy()).is_err(),
+            "do_preprocess_file must fail closed when .cache is a symlink/junction"
+        );
+        assert_eq!(
+            fs::read_to_string(&poisoned_cache).unwrap(),
+            "poisoned cache"
+        );
+
+        #[cfg(windows)]
+        let _ = fs::remove_dir(&cache_link);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn std003_copy_file_and_copy_directory_enforce_guard_write_and_atomic_commit() {
+        let root = std::env::temp_dir().join(format!(
+            "nb-std003-copy-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let src_dir = root.join("src");
+        let dst_dir = root.join("dst");
+        let ungranted_dir = root.join("ungranted");
+        let outside = root.join("outside");
+        fs::create_dir_all(src_dir.join("sub")).unwrap();
+        fs::create_dir_all(&dst_dir).unwrap();
+        fs::create_dir_all(&ungranted_dir).unwrap();
+        fs::create_dir_all(&outside).unwrap();
+
+        let src_file = src_dir.join("sub").join("chapter.md");
+        fs::write(&src_file, "chapter body").unwrap();
+        let status_src = src_dir.join("status-seed.json");
+        fs::write(&status_src, r#"{"ok":true}"#).unwrap();
+
+        crate::fs_scope::grant_dir_subtree(&src_dir).unwrap();
+        crate::fs_scope::grant_dir_subtree(&dst_dir).unwrap();
+
+        // 1) 未授权目标必须被 guard_write/fs_scope 拒绝且零落盘。
+        crate::fs_scope::with_test_scope_override(true, None, || {
+            let err_file = do_copy_file(
+                &src_file.to_string_lossy(),
+                &ungranted_dir.join("copy.md").to_string_lossy(),
+                false,
+            )
+            .expect_err("copy_file to ungranted dest must fail");
+            assert!(err_file.contains("FS_SCOPE_DENIED"), "{err_file}");
+
+            let err_dir = do_copy_directory(
+                &src_dir.to_string_lossy(),
+                &ungranted_dir.join("copied_tree").to_string_lossy(),
+            )
+            .expect_err("copy_directory to ungranted dest must fail");
+            assert!(err_dir.contains("FS_SCOPE_DENIED"), "{err_dir}");
+        });
+
+        // 2) 目标子目录为符号链接/Junction 时，do_copy_file 与 do_copy_directory 必须拒绝且不得写入外部。
+        let linked_sub = dst_dir.join("sub");
+        #[cfg(windows)]
+        let linked = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&linked_sub)
+            .arg(&outside)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success());
+        #[cfg(not(windows))]
+        let linked = std::os::unix::fs::symlink(&outside, &linked_sub).is_ok();
+        assert!(linked, "must create junction/symlink at dst/sub");
+
+        assert!(do_copy_file(
+            &src_file.to_string_lossy(),
+            &linked_sub.join("via-link.md").to_string_lossy(),
+            false,
+        )
+        .is_err());
+        assert!(do_copy_directory(&src_dir.to_string_lossy(), &dst_dir.to_string_lossy()).is_err());
+        assert!(!outside.join("via-link.md").exists());
+        assert!(!outside.join("chapter.md").exists());
+        #[cfg(windows)]
+        let _ = fs::remove_dir(&linked_sub);
+        #[cfg(not(windows))]
+        let _ = fs::remove_file(&linked_sub);
+
+        // 3) 合法目标（含 .novel/status.json 与目录递归）经 guard_write(WriteMode::Atomic) 原子提交且无 .nb-write-* 残留。
+        let status_dst = dst_dir.join(".novel").join("status.json");
+        do_copy_file(
+            &status_src.to_string_lossy(),
+            &status_dst.to_string_lossy(),
+            false,
+        )
+        .expect("atomic copy_file to .novel/status.json must succeed");
+        assert_eq!(fs::read_to_string(&status_dst).unwrap(), r#"{"ok":true}"#);
+        assert_no_batch_temps(status_dst.parent().unwrap());
+
+        let clean_dst = dst_dir.join("clean_tree");
+        let copied = do_copy_directory(&src_dir.to_string_lossy(), &clean_dst.to_string_lossy())
+            .expect("atomic copy_directory to clean target must succeed");
+        assert_eq!(copied.len(), 2);
+        assert_eq!(
+            fs::read_to_string(clean_dst.join("sub").join("chapter.md")).unwrap(),
+            "chapter body"
+        );
+        assert_no_batch_temps(&clean_dst);
+        assert_no_batch_temps(&clean_dst.join("sub"));
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

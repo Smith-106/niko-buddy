@@ -210,7 +210,7 @@ fn is_components_prefix(root: &[NormComponent], candidate: &[NormComponent]) -> 
 
 /// 规范化路径并解析符号链接：
 /// - 若路径本身存在，直接 `canonicalize`；
-/// - 否则沿祖先链找到最近已存在节点并 `canonicalize`（若命中无法解析的悬空非系统符号链接则拒绝），再回拼缺失后缀组件。
+/// - 否则沿祖先链找到最近已存在节点并 `canonicalize`（若存在节点无法解析，或祖先链探测遇 `NotFound` 之外的错误，一律 fail-closed 拒绝），再回拼缺失后缀组件。
 fn resolve_path_and_components(path: &Path) -> Result<(PathBuf, Vec<NormComponent>), ()> {
     let stripped = validate_raw_path(path)?;
     if let Ok(canon) = std::fs::canonicalize(&stripped) {
@@ -225,16 +225,11 @@ fn resolve_path_and_components(path: &Path) -> Result<(PathBuf, Vec<NormComponen
 
     loop {
         match std::fs::symlink_metadata(cursor) {
-            Ok(meta) => {
-                let is_non_os_link = metadata_is_symlink_or_reparse_point(&meta)
-                    && !is_os_canonical_system_symlink(cursor);
-                match std::fs::canonicalize(cursor) {
-                    Ok(canon_anc) => {
-                        resolved_base = Some(strip_verbatim_prefix(&canon_anc));
-                    }
-                    Err(_) if is_non_os_link => return Err(()),
-                    Err(_) => {}
-                }
+            Ok(_meta) => {
+                // 安全不变量（STD-006）：对已存在祖先节点，若 canonicalize 失败（如悬空符号链接、权限不足或路径异常），
+                // 必须 fail-closed 返回 Err(())，绝不可回退到未规范化的原始路径片段。
+                let canon_anc = std::fs::canonicalize(cursor).map_err(|_| ())?;
+                resolved_base = Some(strip_verbatim_prefix(&canon_anc));
                 break;
             }
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -247,7 +242,9 @@ fn resolve_path_and_components(path: &Path) -> Result<(PathBuf, Vec<NormComponen
                 }
                 cursor = parent;
             }
-            Err(_) => break,
+            // 安全不变量（STD-006）：仅 ErrorKind::NotFound 允许继续向上回溯；PermissionDenied / 非法名称 / 其他 I/O 错误
+            // 必须立即 fail-closed，防止在受阻子目录下隐藏的上层符号链接被跳过。
+            Err(_) => return Err(()),
         }
     }
 
@@ -376,8 +373,55 @@ pub(crate) fn check(path: &Path, access: Access, cfg: &ScopeConfig) -> Result<()
     denied()
 }
 
+#[cfg(test)]
+std::thread_local! {
+    static TEST_STRICT_NO_TEMP_DIR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static TEST_APP_DIRS_OVERRIDE: std::cell::RefCell<Option<AppDirs>> = const { std::cell::RefCell::new(None) };
+}
+
+/// 仅限单元测试在当前线程内临时关闭 `temp_dir()` 默认放行或覆盖 `AppDirs`（不污染全局 `OnceLock` 与并行测试线程）。
+#[cfg(test)]
+pub(crate) fn with_test_scope_override<R>(
+    strict_no_temp_dir: bool,
+    app_dirs_override: Option<AppDirs>,
+    f: impl FnOnce() -> R,
+) -> R {
+    struct ResetGuard {
+        prev_strict: bool,
+        prev_dirs: Option<AppDirs>,
+    }
+    impl Drop for ResetGuard {
+        fn drop(&mut self) {
+            TEST_STRICT_NO_TEMP_DIR.with(|c| c.set(self.prev_strict));
+            TEST_APP_DIRS_OVERRIDE.with(|c| {
+                *c.borrow_mut() = self.prev_dirs.take();
+            });
+        }
+    }
+
+    let prev_strict = TEST_STRICT_NO_TEMP_DIR.with(|c| c.replace(strict_no_temp_dir));
+    let prev_dirs =
+        TEST_APP_DIRS_OVERRIDE.with(|c| std::mem::replace(&mut *c.borrow_mut(), app_dirs_override));
+    let _guard = ResetGuard {
+        prev_strict,
+        prev_dirs,
+    };
+    f()
+}
+
 fn effective_scope_config() -> ScopeConfig {
-    let app_dirs = APP_DIRS.get().cloned().unwrap_or_default();
+    let app_dirs = {
+        #[cfg(test)]
+        {
+            TEST_APP_DIRS_OVERRIDE
+                .with(|c| c.borrow().clone())
+                .unwrap_or_else(|| APP_DIRS.get().cloned().unwrap_or_default())
+        }
+        #[cfg(not(test))]
+        {
+            APP_DIRS.get().cloned().unwrap_or_default()
+        }
+    };
     let state = lock_scope_state().clone();
 
     let project_roots = {
@@ -386,7 +430,10 @@ fn effective_scope_config() -> ScopeConfig {
         // 仅在 #[cfg(test)] 单元测试编译下临时放行 std::env::temp_dir()；非测试构建绝不全局放行。
         #[cfg(test)]
         {
-            roots.push(std::env::temp_dir());
+            let skip_temp = TEST_STRICT_NO_TEMP_DIR.with(|c| c.get());
+            if !skip_temp {
+                roots.push(std::env::temp_dir());
+            }
         }
         roots
     };
@@ -840,6 +887,12 @@ pub(crate) fn validate_project_root_with_app_dirs(
 /// 校验项目根目录是否合法且安全（使用进程初始化的 `AppDirs`）。
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn validate_project_root(root: &Path) -> Result<(), String> {
+    #[cfg(test)]
+    {
+        if let Some(override_dirs) = TEST_APP_DIRS_OVERRIDE.with(|c| c.borrow().clone()) {
+            return validate_project_root_with_app_dirs(root, Some(&override_dirs));
+        }
+    }
     validate_project_root_with_app_dirs(root, APP_DIRS.get())
 }
 
@@ -1341,5 +1394,40 @@ mod tests {
         assert!(grant_open_file(&file).is_ok());
         assert!(grant_save_file(&tmp.path().join("new_export.md")).is_ok());
         assert!(grant_dir_subtree(&proj).is_ok());
+    }
+
+    #[test]
+    fn resolve_path_fails_closed_on_dangling_link_and_non_not_found_errors() {
+        let tmp = TempDir::new("fail-closed");
+        let proj = tmp.path().join("proj");
+        fs::create_dir_all(&proj).unwrap();
+        let cfg = ScopeConfig {
+            project_roots: vec![proj.clone()],
+            ..Default::default()
+        };
+
+        // 1) 已存在节点为悬空符号链接/Junction，canonicalize 失败必须 fail-closed 拒绝。
+        let dangling = proj.join("dangling_link");
+        let missing_target = tmp.path().join("never_existed");
+        assert!(create_dir_link(&dangling, &missing_target));
+        assert!(resolve_path_and_components(&dangling).is_err());
+        assert!(resolve_path_and_components(&dangling.join("sub").join("note.md")).is_err());
+        assert_denied(check(&dangling.join("note.md"), Access::Read, &cfg));
+
+        // 2) symlink_metadata 返回 NotFound 之外错误（Windows 非法文件名字符 / POSIX ENOTDIR）必须 fail-closed。
+        #[cfg(windows)]
+        {
+            let invalid_name_path = proj.join("bad<seg>").join("child.md");
+            assert!(resolve_path_and_components(&invalid_name_path).is_err());
+            assert_denied(check(&invalid_name_path, Access::Read, &cfg));
+        }
+        #[cfg(not(windows))]
+        {
+            let regular_file = proj.join("regular.txt");
+            fs::write(&regular_file, "data").unwrap();
+            let under_file = regular_file.join("child.md");
+            assert!(resolve_path_and_components(&under_file).is_err());
+            assert_denied(check(&under_file, Access::Read, &cfg));
+        }
     }
 }

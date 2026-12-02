@@ -1522,7 +1522,8 @@
         "registeredEnvKeys": "环境变量键：",
         "registeredRevoke": "撤销授权",
         "registeredRevokeConfirm": "确定撤销对本地 MCP 命令「{{command}}」的执行授权吗？",
-        "registeredRevokeFailed": "撤销授权失败：{{message}}"
+        "registeredRevokeFailed": "撤销授权失败：{{message}}",
+        "registeredLoadFailed": "加载已授权的本地 MCP 子进程失败：{{message}}"
       },
       "externalControl": {
         "title": "外部控制",

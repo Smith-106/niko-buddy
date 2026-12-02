@@ -78,16 +78,17 @@ pub async fn open_file_location(app: AppHandle, path: String) -> Result<(), Stri
     .map_err(|e| format!("open_file_location blocking task join error: {e}"))?
 }
 
-/// 将确认门绑定到真实项目根目录（规范化失败时回退原路径）。
-fn bind_gate_project_root(root: &Path) {
-    let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
-    if let Err(e) = crate::fs_scope::register_project_root(&canonical) {
-        log::warn!(
-            "[fs-scope] failed to register project root '{}': {e}",
-            canonical.display()
-        );
-    }
-    crate::agent_gate::set_gate_project_root(canonical);
+/// 将确认门与文件作用域绑定到真实项目根目录；若 `canonicalize` 或 `fs_scope` 注册失败则 fail-closed 返回错误。
+fn bind_gate_project_root(root: &Path) -> Result<(), String> {
+    let resolved = fs::canonicalize(root).map_err(|e| {
+        format!(
+            "FS_SCOPE_DENIED: 无法规范化项目根目录 '{}': {e}",
+            root.display()
+        )
+    })?;
+    crate::fs_scope::register_project_root(&resolved)?;
+    crate::agent_gate::set_gate_project_root(resolved);
+    Ok(())
 }
 
 /// 将已打开/创建的项目根加入 WebView `assetProtocol` 动态目录白名单（R-4v2）。
@@ -264,7 +265,7 @@ pub fn create_project_impl(name: String, path: String) -> Result<WikiProject, St
     // .novel/status.json — runtime single truth-source initialized on project creation
     bootstrap_novel_status(&root)?;
 
-    bind_gate_project_root(&root);
+    bind_gate_project_root(&root)?;
 
     Ok(WikiProject {
         name,
@@ -301,7 +302,7 @@ pub(crate) fn prepare_project_open(path: &str) -> Result<WikiProject, String> {
     crate::fs_scope::validate_project_root(root)?;
     validate_wiki_project_root(root)?;
     migrate_project_dirs(root)?;
-    bind_gate_project_root(root);
+    bind_gate_project_root(root)?;
 
     let name = root
         .file_name()
@@ -355,14 +356,27 @@ fn open_project_impl(app: &AppHandle, path: &str) -> Result<WikiProject, String>
 
 // ── Implementation: open_project_folder ─────────────────────────────────────
 
-fn open_project_folder_impl(app: &AppHandle, path: &str) -> Result<(), String> {
+/// 校验 `open_project_folder` 目标路径：必须先通过符号链接、项目根合法性与读作用域守卫，
+/// 防止未授权目录触发 `validate_wiki_project_root` 自动创建 `schema.md` 或 `QM/` 目录。
+fn validate_open_project_folder_target(path: &str) -> Result<PathBuf, String> {
+    if path.trim().is_empty() {
+        return Err("项目路径不能为空".to_string());
+    }
+    if path.chars().any(|c| c == '\0' || c.is_control()) {
+        return Err("项目路径不允许包含控制字符或 NUL".to_string());
+    }
     let root = Path::new(path);
     assert_project_open_path_safe(root)?;
+    crate::fs_scope::validate_project_root(root)?;
+    crate::fs_scope::assert_path(root, crate::fs_scope::Access::Read)?;
     validate_wiki_project_root(root)?;
 
-    let canonical = root
-        .canonicalize()
-        .map_err(|e| format!("Failed to resolve project path '{}': {}", path, e))?;
+    root.canonicalize()
+        .map_err(|e| format!("Failed to resolve project path '{}': {}", path, e))
+}
+
+fn open_project_folder_impl(app: &AppHandle, path: &str) -> Result<(), String> {
+    let canonical = validate_open_project_folder_target(path)?;
     let canonical_str = canonical.to_string_lossy().to_string();
 
     // Prefer opening the folder directly; fall back to "reveal in explorer".
@@ -382,16 +396,22 @@ fn open_project_folder_impl(app: &AppHandle, path: &str) -> Result<(), String> {
 
 // ── Implementation: open_file_location ──────────────────────────────────────
 
-fn open_file_location_impl(app: &AppHandle, path: &str) -> Result<(), String> {
+/// 校验 `open_file_location` 目标路径：必须在任何存在性探测（`exists()`）前通过作用域读守卫与符号链接校验。
+fn validate_open_file_location_target(path: &str) -> Result<PathBuf, String> {
     let resolved = resolve_project_storage_path(path)?;
     let file_path = Path::new(&resolved);
     assert_file_reveal_path_safe(file_path)?;
+    crate::fs_scope::assert_path(file_path, crate::fs_scope::Access::Read)?;
     if !file_path.exists() {
         return Err(format!("文件不存在：'{}'", resolved));
     }
-    let canonical = file_path
+    file_path
         .canonicalize()
-        .map_err(|e| format!("Failed to resolve file path '{}': {}", resolved, e))?;
+        .map_err(|e| format!("Failed to resolve file path '{}': {}", resolved, e))
+}
+
+fn open_file_location_impl(app: &AppHandle, path: &str) -> Result<(), String> {
+    let canonical = validate_open_file_location_target(path)?;
     let canonical_str = canonical.to_string_lossy().to_string();
     app.opener()
         .reveal_item_in_dir(canonical_str)
@@ -2039,5 +2059,101 @@ mod migration_tests {
             !existing_cred_proj.join(KNOWLEDGE_DIR).exists(),
             "prepare_project_open must not auto-create QM dir when fs_scope rejects root"
         );
+    }
+
+    #[test]
+    fn open_project_folder_and_open_file_location_enforce_fs_scope_and_fail_closed_bind() {
+        let _serial = crate::agent_gate::gate_test_serial();
+        let root = TempRoot::new("std002-009-guards");
+
+        let unregistered_md_dir = root.path().join("unregistered_notes");
+        fs::create_dir_all(&unregistered_md_dir).unwrap();
+        let unregistered_file = unregistered_md_dir.join("note.md");
+        fs::write(&unregistered_file, "# standalone markdown").unwrap();
+        let unregistered_missing = unregistered_md_dir.join("missing.md");
+
+        let denied_dir = root.path().join("app_data_denied");
+        fs::create_dir_all(&denied_dir).unwrap();
+        fs::write(denied_dir.join("schema.md"), "# denied").unwrap();
+        fs::create_dir_all(denied_dir.join(KNOWLEDGE_DIR)).unwrap();
+
+        let registered_proj = root.path().join("registered_book");
+        fs::create_dir_all(&registered_proj).unwrap();
+        fs::write(registered_proj.join("schema.md"), "# ok").unwrap();
+        fs::create_dir_all(registered_proj.join(KNOWLEDGE_DIR)).unwrap();
+        let registered_file = registered_proj.join(KNOWLEDGE_DIR).join("ch1.md");
+        fs::write(&registered_file, "chapter 1").unwrap();
+
+        // 1) 未注册目录即使含 .md 文件，也必须被拒绝，且绝不可自动生成 schema.md 或 QM/。
+        crate::fs_scope::with_test_scope_override(true, None, || {
+            let err_folder =
+                validate_open_project_folder_target(&unregistered_md_dir.to_string_lossy())
+                    .expect_err("unregistered folder with .md must be denied");
+            assert!(err_folder.contains("FS_SCOPE_DENIED"), "{err_folder}");
+            assert!(
+                !unregistered_md_dir.join("schema.md").exists(),
+                "unregistered folder must not get auto-created schema.md"
+            );
+            assert!(
+                !unregistered_md_dir.join(KNOWLEDGE_DIR).exists(),
+                "unregistered folder must not get auto-created QM/"
+            );
+
+            // 2) open_file_location 对未授权的已存在与不存在文件必须一致返回 FS_SCOPE_DENIED，禁止存在性探测。
+            let err_existing =
+                validate_open_file_location_target(&unregistered_file.to_string_lossy())
+                    .expect_err("unregistered existing file must be denied");
+            assert!(err_existing.contains("FS_SCOPE_DENIED"), "{err_existing}");
+            let err_missing =
+                validate_open_file_location_target(&unregistered_missing.to_string_lossy())
+                    .expect_err("unregistered missing file must be denied before exists()");
+            assert!(err_missing.contains("FS_SCOPE_DENIED"), "{err_missing}");
+        });
+
+        // 3) deny_roots（如 app_data_dir）命中时即使目录含 schema.md 与 QM/ 也必须拒绝，且 bind_gate_project_root 失败返回 Err。
+        let override_dirs = crate::fs_scope::AppDirs {
+            app_data_dir: Some(denied_dir.clone()),
+            ..Default::default()
+        };
+        crate::fs_scope::with_test_scope_override(true, Some(override_dirs), || {
+            let err_denied_folder =
+                validate_open_project_folder_target(&denied_dir.to_string_lossy())
+                    .expect_err("app_data_dir deny root must be denied");
+            assert!(
+                err_denied_folder.contains("FS_SCOPE_DENIED"),
+                "{err_denied_folder}"
+            );
+
+            // 先准备一个合法已打开项目根并校验放行。
+            prepare_project_open(&registered_proj.to_string_lossy())
+                .expect("valid project root should register and open");
+            let prev_gate_root = crate::agent_gate::active_gate_project_root();
+
+            // bind_gate_project_root 遇到拒收根或不存在路径时必须 fail-closed 返回 Err 且不污染 active_gate_project_root。
+            let bind_err = bind_gate_project_root(&denied_dir)
+                .expect_err("bind_gate_project_root must fail closed on denied root");
+            assert!(bind_err.contains("FS_SCOPE_DENIED"), "{bind_err}");
+            assert_eq!(
+                crate::agent_gate::active_gate_project_root(),
+                prev_gate_root
+            );
+
+            let missing_root = root.path().join("does_not_exist");
+            assert!(bind_gate_project_root(&missing_root).is_err());
+            assert_eq!(
+                crate::agent_gate::active_gate_project_root(),
+                prev_gate_root
+            );
+
+            // 已注册项目根可正常通过 open_project_folder 与 open_file_location 目标校验。
+            let ok_folder =
+                validate_open_project_folder_target(&registered_proj.to_string_lossy())
+                    .expect("registered project root should pass open_project_folder guard");
+            assert_eq!(ok_folder, fs::canonicalize(&registered_proj).unwrap());
+
+            let ok_file = validate_open_file_location_target(&registered_file.to_string_lossy())
+                .expect("registered project file should pass open_file_location guard");
+            assert_eq!(ok_file, fs::canonicalize(&registered_file).unwrap());
+        });
     }
 }

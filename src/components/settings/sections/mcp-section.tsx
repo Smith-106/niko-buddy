@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useMemo, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { invoke } from "@tauri-apps/api/core"
 import { AlertTriangle, Plus, Trash2, Loader2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
@@ -44,17 +44,49 @@ export function McpSection() {
   const [envErrors, setEnvErrors] = useState<Record<string, string>>({})
   const [testStates, setTestStates] = useState<Record<string, TestState>>({})
   const [registeredEntries, setRegisteredEntries] = useState<McpStdioRegisteredEntry[]>([])
+  const [registeredListError, setRegisteredListError] = useState<string | null>(null)
   const [revokeError, setRevokeError] = useState<string | null>(null)
+  const mountedRef = useRef(true)
+  const registeredReqIdRef = useRef(0)
+  const persistReqIdRef = useRef(0)
+  const unregisterReqIdRef = useRef(0)
+  const testReqIdsRef = useRef<Record<string, number>>({})
+  const savedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const runtime = useMemo(() => buildMcpRuntime(mcpConfig), [mcpConfig])
 
-  const refreshRegistered = useCallback(async () => {
-    try {
-      const entries = await invoke<McpStdioRegisteredEntry[]>("mcp_stdio_list_registered")
-      setRegisteredEntries(Array.isArray(entries) ? entries : [])
-    } catch {
-      setRegisteredEntries([])
+  const clearSavedTimer = useCallback(() => {
+    if (savedTimerRef.current !== null) {
+      clearTimeout(savedTimerRef.current)
+      savedTimerRef.current = null
     }
   }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      clearSavedTimer()
+    }
+  }, [clearSavedTimer])
+
+  const refreshRegistered = useCallback(async () => {
+    if (!mountedRef.current) return
+    const reqId = ++registeredReqIdRef.current
+    try {
+      const entries = await invoke<McpStdioRegisteredEntry[]>("mcp_stdio_list_registered")
+      if (!mountedRef.current || reqId !== registeredReqIdRef.current) return
+      setRegisteredListError(null)
+      setRegisteredEntries(Array.isArray(entries) ? entries : [])
+    } catch (error) {
+      if (!mountedRef.current || reqId !== registeredReqIdRef.current) return
+      setRegisteredEntries([])
+      setRegisteredListError(
+        t("settings.sections.mcp.registeredLoadFailed", {
+          message: toErrorMessage(error),
+        }),
+      )
+    }
+  }, [t])
 
   useEffect(() => {
     void refreshRegistered()
@@ -124,16 +156,26 @@ export function McpSection() {
   }
 
   async function persist(next: McpConfig) {
+    const reqId = ++persistReqIdRef.current
     const normalized = normalizeMcpConfig(next)
     const { saveMcpConfig } = await import("@/lib/project-store")
     setMcpConfig(normalized)
     try {
       await saveMcpConfig(normalized)
+      if (!mountedRef.current || reqId !== persistReqIdRef.current) return
+      clearSavedTimer()
       setSaveError(null)
       setSavedAt(Date.now())
-      setTimeout(() => setSavedAt(null), 1500)
+      savedTimerRef.current = setTimeout(() => {
+        savedTimerRef.current = null
+        if (mountedRef.current) {
+          setSavedAt(null)
+        }
+      }, 1500)
     } catch (error) {
+      if (!mountedRef.current || reqId !== persistReqIdRef.current) return
       // 旧实现把 Promise 直接 void 掉：落盘失败时界面照常显示新配置，重启后才回退。
+      clearSavedTimer()
       setSavedAt(null)
       setSaveError(
         t("settings.sections.mcp.saveFailed", {
@@ -200,12 +242,15 @@ export function McpSection() {
         )
           .catch(() => undefined)
           .finally(() => {
-            void refreshRegistered()
+            if (mountedRef.current) {
+              void refreshRegistered()
+            }
           })
       } catch {
         // best-effort 注销白名单，不阻塞 UI 删除
       }
     }
+    testReqIdsRef.current[serverId] = (testReqIdsRef.current[serverId] ?? 0) + 1
     setToolJsonDrafts((prev) => {
       const next = { ...prev }
       delete next[serverId]
@@ -228,13 +273,16 @@ export function McpSection() {
     ) {
       return
     }
+    const reqId = ++unregisterReqIdRef.current
     setRevokeError(null)
     try {
       await invoke<boolean>("mcp_stdio_unregister", {
         tupleSha256: entry.tuple_sha256,
       })
+      if (!mountedRef.current) return
       await refreshRegistered()
     } catch (error) {
+      if (!mountedRef.current || reqId !== unregisterReqIdRef.current) return
       setRevokeError(
         t("settings.sections.mcp.registeredRevokeFailed", {
           message: toErrorMessage(error),
@@ -245,6 +293,7 @@ export function McpSection() {
 
   async function testConnection(server: McpServerConfig) {
     if (!server.enabled) {
+      testReqIdsRef.current[server.id] = (testReqIdsRef.current[server.id] ?? 0) + 1
       setTestStates((prev) => ({
         ...prev,
         [server.id]: { loading: false, status: "error", toolCount: 0, message: t("settings.sections.mcp.testNotAllowed") },
@@ -252,12 +301,15 @@ export function McpSection() {
       return
     }
     if (!server.command?.trim()) {
+      testReqIdsRef.current[server.id] = (testReqIdsRef.current[server.id] ?? 0) + 1
       setTestStates((prev) => ({
         ...prev,
         [server.id]: { loading: false, status: "error", toolCount: 0, message: t("settings.sections.mcp.testNeedCommand") },
       }))
       return
     }
+    const reqId = (testReqIdsRef.current[server.id] ?? 0) + 1
+    testReqIdsRef.current[server.id] = reqId
     setTestStates((prev) => ({
       ...prev,
       [server.id]: { loading: true, status: null, toolCount: 0, message: "" },
@@ -265,6 +317,7 @@ export function McpSection() {
     const connector = new RealMcpConnector({ servers: [server] })
     try {
       const result = await connector.testConnection(server.id)
+      if (!mountedRef.current || testReqIdsRef.current[server.id] !== reqId) return
       setTestStates((prev) => ({
         ...prev,
         [server.id]: {
@@ -277,6 +330,7 @@ export function McpSection() {
         },
       }))
     } catch (error) {
+      if (!mountedRef.current || testReqIdsRef.current[server.id] !== reqId) return
       // 连接器抛错时必须复位 loading：旧实现只有 finally，按钮会永远卡在「测试中」。
       setTestStates((prev) => ({
         ...prev,
@@ -291,6 +345,9 @@ export function McpSection() {
       }))
     } finally {
       await connector.closeAll().catch(() => undefined)
+      if (mountedRef.current) {
+        void refreshRegistered()
+      }
     }
   }
 
@@ -546,7 +603,16 @@ export function McpSection() {
             <span>{revokeError}</span>
           </div>
         ) : null}
-        {registeredEntries.length === 0 ? (
+        {registeredListError ? (
+          <div
+            role="alert"
+            data-testid="mcp-registered-error"
+            className="flex items-start gap-2 rounded-md border border-destructive/40 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+          >
+            <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+            <span>{registeredListError}</span>
+          </div>
+        ) : registeredEntries.length === 0 ? (
           <p className="text-xs text-muted-foreground" data-testid="mcp-registered-empty">
             {t("settings.sections.mcp.registeredEmpty")}
           </p>

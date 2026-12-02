@@ -646,16 +646,190 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
     }
   })
 
-  it("已授权子进程列表加载异常：安全降级为空态且组件不崩溃", async () => {
+  it("已授权子进程列表加载异常：展示 mcp-registered-error 而非空态，并在后续成功加载时清除错误", async () => {
+    let shouldFail = true
     mocks.invoke.mockImplementation(async (cmd: string) => {
       if (cmd === "mcp_stdio_list_registered") {
-        throw new Error("tauri-not-available")
+        if (shouldFail) throw new Error("tauri-not-available")
+        return [
+          {
+            tuple_sha256: "fedcba9876543210fedcba9876543210",
+            command: "npx",
+            program: "C:/Program Files/nodejs/npx.cmd",
+            args: ["-y", "mcp-server"],
+            cwd: null,
+            env_keys: [],
+            registered_at: "2026-12-02T12:15:00Z",
+          },
+        ] satisfies McpStdioRegisteredEntry[]
       }
       return true
     })
+
+    render(<McpSection />)
+    const errBox = await screen.findByTestId("mcp-registered-error")
+    expect(errBox).toHaveAttribute("role", "alert")
+    expect(errBox).toHaveTextContent("settings.sections.mcp.registeredLoadFailed")
+    expect(screen.queryByTestId("mcp-registered-empty")).toBeNull()
+
+    const loadFailedCalls = mocks.t.mock.calls.filter(
+      (c) => c[0] === "settings.sections.mcp.registeredLoadFailed",
+    )
+    expect(loadFailedCalls.length).toBeGreaterThan(0)
+    expect(String((loadFailedCalls[0][1] as Record<string, unknown>).message)).toContain(
+      "tauri-not-available",
+    )
+
+    shouldFail = false
+    fireEvent.click(testButton())
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("mcp-registered-error")).toBeNull()
+    })
+    const row = await within(screen.getByTestId("mcp-registered-list")).findByTestId("mcp-registered-row")
+    expect(within(row).getByText("fedcba987654")).toBeInTheDocument()
+  })
+
+  it("测试连接完成后刷新已授权子进程列表并展示新增登记项", async () => {
+    let registered: McpStdioRegisteredEntry[] = []
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_stdio_list_registered") return registered
+      return true
+    })
+    mocks.testConnection.mockImplementationOnce(async () => {
+      registered = [
+        {
+          tuple_sha256: "11223344556677889900aabbccddeeff",
+          command: "node",
+          program: "C:/Program Files/nodejs/node.exe",
+          args: ["server.js"],
+          cwd: null,
+          env_keys: ["API_KEY"],
+          registered_at: "2026-12-02T12:10:00Z",
+        },
+      ]
+      return { status: "ok", toolCount: 2, message: "fine" }
+    })
+
     render(<McpSection />)
     await waitFor(() => {
       expect(screen.getByTestId("mcp-registered-empty")).toBeInTheDocument()
     })
+
+    fireEvent.click(testButton())
+
+    const listContainer = screen.getByTestId("mcp-registered-list")
+    const row = await within(listContainer).findByTestId("mcp-registered-row")
+    expect(within(row).getByText("node")).toBeInTheDocument()
+    expect(within(row).getByText("112233445566")).toBeInTheDocument()
+    expect(within(row).getByText(/API_KEY/)).toBeInTheDocument()
+    expect(screen.queryByTestId("mcp-registered-empty")).toBeNull()
+  })
+
+  it("乱序返回的 mcp_stdio_list_registered 不会用旧响应覆盖新结果", async () => {
+    function createDeferred<T>() {
+      let resolve!: (value: T) => void
+      let reject!: (reason?: unknown) => void
+      const promise = new Promise<T>((res, rej) => {
+        resolve = res
+        reject = rej
+      })
+      return { promise, resolve, reject }
+    }
+
+    const firstListDeferred = createDeferred<McpStdioRegisteredEntry[]>()
+    const secondListDeferred = createDeferred<McpStdioRegisteredEntry[]>()
+    let listCallCount = 0
+
+    mocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_stdio_list_registered") {
+        listCallCount += 1
+        if (listCallCount === 1) return firstListDeferred.promise
+        return secondListDeferred.promise
+      }
+      return Promise.resolve(true)
+    })
+
+    render(<McpSection />)
+    expect(listCallCount).toBe(1)
+
+    fireEvent.click(testButton())
+    await waitFor(() => {
+      expect(listCallCount).toBe(2)
+    })
+
+    const newerEntry: McpStdioRegisteredEntry = {
+      tuple_sha256: "222222222222aaaaaaaaaaaa11111111",
+      command: "newer-cmd",
+      program: "C:/tools/newer.exe",
+      args: ["--new"],
+      cwd: null,
+      env_keys: [],
+      registered_at: "2026-12-02T12:20:00Z",
+    }
+    const staleEntry: McpStdioRegisteredEntry = {
+      tuple_sha256: "111111111111bbbbbbbbbbbb22222222",
+      command: "stale-cmd",
+      program: "C:/tools/stale.exe",
+      args: ["--stale"],
+      cwd: null,
+      env_keys: [],
+      registered_at: "2026-12-02T12:19:00Z",
+    }
+
+    secondListDeferred.resolve([newerEntry])
+    const listContainer = screen.getByTestId("mcp-registered-list")
+    await within(listContainer).findByText("newer-cmd")
+
+    firstListDeferred.resolve([staleEntry])
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(within(listContainer).getByText("newer-cmd")).toBeInTheDocument()
+    expect(within(listContainer).queryByText("stale-cmd")).toBeNull()
+    expect(screen.queryByTestId("mcp-registered-error")).toBeNull()
+  })
+
+  it("组件卸载后忽略未决异步响应并清理 savedAt 定时器", async () => {
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout")
+    let rejectList!: (err: unknown) => void
+    let resolveTest!: (v: { status: "ok" | "error"; toolCount: number; message: string }) => void
+    let listCalls = 0
+
+    mocks.invoke.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_stdio_list_registered") {
+        listCalls += 1
+        return new Promise<McpStdioRegisteredEntry[]>((_resolve, reject) => {
+          rejectList = reject
+        })
+      }
+      return Promise.resolve(true)
+    })
+    mocks.testConnection.mockReturnValueOnce(
+      new Promise<{ status: "ok" | "error"; toolCount: number; message: string }>((resolve) => {
+        resolveTest = resolve
+      }),
+    )
+
+    try {
+      const { unmount } = render(<McpSection />)
+      fireEvent.click(screen.getByText("settings.sections.mcp.addSample"))
+      await waitFor(() => {
+        expect(screen.getByText("settings.sections.mcp.saved")).toBeInTheDocument()
+      })
+
+      fireEvent.click(testButton())
+      const callsBeforeUnmount = listCalls
+      unmount()
+      expect(clearTimeoutSpy).toHaveBeenCalled()
+
+      rejectList(new Error("after-unmount"))
+      resolveTest({ status: "ok", toolCount: 1, message: "late" })
+      await new Promise((r) => setTimeout(r, 20))
+
+      expect(listCalls).toBe(callsBeforeUnmount)
+    } finally {
+      clearTimeoutSpy.mockRestore()
+    }
   })
 })
