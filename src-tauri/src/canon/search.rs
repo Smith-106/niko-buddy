@@ -1095,7 +1095,9 @@ fn row_matches_safe_fts(table: CanonFtsTable, json: &str, term: &str) -> bool {
         return false;
     }
     let safe_tokens: HashSet<&str> = safe_lower.split_whitespace().collect();
-    query_tokens.into_iter().all(|tok| safe_tokens.contains(tok))
+    query_tokens
+        .into_iter()
+        .all(|tok| safe_tokens.contains(tok))
 }
 
 /// SQL LIKE 转义（先转义 `\` → `\\`，再转义 `%` / `_` 与 SQL 单引号 `'` → `''`，最后以 `'%...%'` 包裹）。

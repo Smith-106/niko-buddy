@@ -91,7 +91,12 @@ impl ToolContext {
 
     /// 派生一个带指定 `SessionScope` 与 `ToolProfile` 的请求局部上下文（保留既有会话与工作区上下文）。
     pub fn for_caller_with_profile(&self, caller: SessionScope, profile: ToolProfile) -> Self {
-        self.for_caller_with_session(caller, profile, self.session_id.clone(), self.sessions.clone())
+        self.for_caller_with_session(
+            caller,
+            profile,
+            self.session_id.clone(),
+            self.sessions.clone(),
+        )
     }
 
     /// 派生一个带指定 `SessionScope`、`ToolProfile` 与请求级会话上下文的局部上下文。
@@ -158,7 +163,10 @@ impl ToolContext {
         self.trusted_workspaces.as_ref()
     }
 
-    async fn ensure_bound_session_not_drifted_with<F, Fut>(&self, fetch_project: F) -> Result<(), ToolError>
+    async fn ensure_bound_session_not_drifted_with<F, Fut>(
+        &self,
+        fetch_project: F,
+    ) -> Result<(), ToolError>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<Value, ToolError>>,
@@ -3880,15 +3888,14 @@ fn build_deduction_list_query(args: &Value) -> Result<StateQuery, ToolError> {
         &[],
     )?);
     let mut params = serde_json::Map::new();
-    if let Some(category) =
-        optional_enum_str(&normalized, tool, "category", &DEDUCTION_CATEGORIES)?
+    if let Some(category) = optional_enum_str(&normalized, tool, "category", &DEDUCTION_CATEGORIES)?
     {
         params.insert("category".into(), json!(category));
     }
     if let Some(v) = normalized.get("query") {
-        let raw = v.as_str().ok_or_else(|| {
-            ToolError::invalid_params(format!("{tool}: `query` 必须是 string"))
-        })?;
+        let raw = v
+            .as_str()
+            .ok_or_else(|| ToolError::invalid_params(format!("{tool}: `query` 必须是 string")))?;
         let valid = validate_single_line_str(raw, tool, "query", 1, DEDUCTION_MAX_QUERY_CHARS)?;
         params.insert("query".into(), json!(valid.trim()));
     }
@@ -10714,7 +10721,9 @@ mod tests {
             let err = DraftRecordReviewTool
                 .call(forbidden_ctx, &valid_args)
                 .await
-                .expect_err("DraftRecordReviewTool::call must fail-closed for non-reviewer profiles");
+                .expect_err(
+                    "DraftRecordReviewTool::call must fail-closed for non-reviewer profiles",
+                );
             assert_eq!(
                 err.code,
                 crate::mcp_server::protocol::PERMISSION_DENIED,
@@ -11881,7 +11890,10 @@ mod tests {
         }))
         .expect("deduction.read optional nulls ok");
         assert_eq!(
-            q_read_nulls.params.as_ref().expect("deduction.read nulls params")["relativePath"],
+            q_read_nulls
+                .params
+                .as_ref()
+                .expect("deduction.read nulls params")["relativePath"],
             json!("frameworks/fw-1.md")
         );
 
@@ -11899,33 +11911,99 @@ mod tests {
             (&DeductionListTool, json!({ "limit": 201 })),
             (&DeductionReadTool, json!({})),
             (&DeductionReadTool, json!({ "relativePath": null })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md", "extra": null })),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks/fw.md", "extra": null }),
+            ),
             (&DeductionReadTool, json!({ "relativePath": "" })),
-            (&DeductionReadTool, json!({ "relativePath": " frameworks/fw.md" })),
-            (&DeductionReadTool, json!({ "relativePath": "../secret.json" })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks/../../secret.json" })),
-            (&DeductionReadTool, json!({ "relativePath": "..\\secret.json" })),
-            (&DeductionReadTool, json!({ "relativePath": "%2e%2e/secret.json" })),
-            (&DeductionReadTool, json!({ "relativePath": "%252e%252e/secret.json" })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks%2ffw.md" })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks%5cfw.md" })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md\0.json" })),
-            (&DeductionReadTool, json!({ "relativePath": "/etc/passwd.json" })),
-            (&DeductionReadTool, json!({ "relativePath": "C:/secret.json" })),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": " frameworks/fw.md" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "../secret.json" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks/../../secret.json" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "..\\secret.json" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "%2e%2e/secret.json" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "%252e%252e/secret.json" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks%2ffw.md" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks%5cfw.md" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks/fw.md\0.json" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "/etc/passwd.json" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "C:/secret.json" }),
+            ),
             (&DeductionReadTool, json!({ "relativePath": "C:rel.json" })),
-            (&DeductionReadTool, json!({ "relativePath": "//server/share/x.json" })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks/.hidden.json" })),
-            (&DeductionReadTool, json!({ "relativePath": ".niko-buddy/simulations/fw.md" })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks/CON.json" })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks/payload.exe" })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks/.json" })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks//fw.md" })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md", "limit": 0 })),
-            (&DeductionReadTool, json!({ "relativePath": "frameworks/fw.md", "limit": 50_001 })),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "//server/share/x.json" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks/.hidden.json" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": ".niko-buddy/simulations/fw.md" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks/CON.json" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks/payload.exe" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks/.json" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks//fw.md" }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks/fw.md", "limit": 0 }),
+            ),
+            (
+                &DeductionReadTool,
+                json!({ "relativePath": "frameworks/fw.md", "limit": 50_001 }),
+            ),
         ];
 
         for (tool, args) in bad_cases {
-            let err = tool.call(&ctx, &args).await.expect_err("must reject invalid deduction args");
+            let err = tool
+                .call(&ctx, &args)
+                .await
+                .expect_err("must reject invalid deduction args");
             assert_eq!(
                 err.code,
                 crate::mcp_server::protocol::INVALID_PARAMS,
@@ -12159,7 +12237,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tool_context_project_path_binds_unbound_session_accepts_path_variants_and_rejects_drift() {
+    async fn tool_context_project_path_binds_unbound_session_accepts_path_variants_and_rejects_drift(
+    ) {
         let sessions = Arc::new(crate::mcp_server::session::SessionRegistry::new());
         let sid = sessions.create(SessionScope::Project);
         let ctx = ToolContext::for_test().for_caller_with_request_context(
@@ -12199,7 +12278,10 @@ mod tests {
             .project_path_with(|| async { Ok(json!({ "projectPath": r"C:\Work\NovelTwo" })) })
             .await
             .expect_err("cross-session drift must fail closed");
-        assert_eq!(err_drift.code, crate::mcp_server::protocol::PERMISSION_DENIED);
+        assert_eq!(
+            err_drift.code,
+            crate::mcp_server::protocol::PERMISSION_DENIED
+        );
         assert!(err_drift.message.contains("SESSION_PROJECT_MISMATCH"));
         assert!(err_drift.message.contains("project.switch"));
 

@@ -1107,7 +1107,9 @@ fn canonical_program_string(program: &Path) -> String {
         .into_owned()
 }
 
-fn load_registry_entries_locked(registry_path: &Path) -> Result<Vec<McpStdioRegisteredEntry>, String> {
+fn load_registry_entries_locked(
+    registry_path: &Path,
+) -> Result<Vec<McpStdioRegisteredEntry>, String> {
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
     match std::fs::symlink_metadata(registry_path) {
         Ok(meta) => {
@@ -1148,12 +1150,8 @@ fn save_registry_entries_locked(
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
     if let Some(parent) = registry_path.parent() {
         crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(parent, None)?;
-        std::fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "MCP 登记表目录创建失败（{}）：{e}",
-                parent.display()
-            )
-        })?;
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("MCP 登记表目录创建失败（{}）：{e}", parent.display()))?;
     }
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
     if let Ok(meta) = std::fs::symlink_metadata(registry_path) {
@@ -1168,8 +1166,8 @@ fn save_registry_entries_locked(
         version: MCP_STDIO_REGISTRY_VERSION,
         entries: entries.to_vec(),
     };
-    let mut serialized = serde_json::to_string_pretty(&payload)
-        .map_err(|e| format!("MCP 登记表序列化失败：{e}"))?;
+    let mut serialized =
+        serde_json::to_string_pretty(&payload).map_err(|e| format!("MCP 登记表序列化失败：{e}"))?;
     serialized.push('\n');
     crate::commands::fs::write_atomic_physical_bytes(registry_path, serialized.as_bytes())
 }
@@ -1182,7 +1180,9 @@ fn list_registered_mcp_stdio(registry_path: &Path) -> Result<Vec<McpStdioRegiste
 fn is_tuple_registered(registry_path: &Path, tuple_sha256: &str) -> Result<bool, String> {
     let _guard = lock_registry_file();
     let entries = load_registry_entries_locked(registry_path)?;
-    Ok(entries.iter().any(|entry| entry.tuple_sha256 == tuple_sha256))
+    Ok(entries
+        .iter()
+        .any(|entry| entry.tuple_sha256 == tuple_sha256))
 }
 
 fn upsert_registry_entry(
@@ -1201,7 +1201,8 @@ fn prepare_mcp_registration(
     options: &McpStdioSpawnOptions,
 ) -> Result<PreparedMcpRegistration, String> {
     let args = options.args.clone().unwrap_or_default();
-    let (command, raw_cwd) = validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
+    let (command, raw_cwd) =
+        validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
     if let Some(env) = options.env.as_ref() {
         validate_spawn_env(env)?;
     }
@@ -1303,7 +1304,8 @@ fn build_options_unregister_matcher(
     options: McpStdioSpawnOptions,
 ) -> Result<OptionsUnregisterMatcher, String> {
     let args = options.args.unwrap_or_default();
-    let (command, raw_cwd) = validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
+    let (command, raw_cwd) =
+        validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
     if let Some(env) = options.env.as_ref() {
         validate_spawn_env(env)?;
     }
@@ -1311,9 +1313,9 @@ fn build_options_unregister_matcher(
     let cwd = normalized_cwd.as_deref();
     let sorted_env = canonical_sorted_env(options.env.as_ref());
     let env_keys: Vec<String> = sorted_env.keys().cloned().collect();
-    let exact_sha256 = resolve_launch_spec(command, &args, cwd).ok().map(|spec| {
-        compute_resolved_launch_tuple_sha256(command, &spec, cwd, &sorted_env).1
-    });
+    let exact_sha256 = resolve_launch_spec(command, &args, cwd)
+        .ok()
+        .map(|spec| compute_resolved_launch_tuple_sha256(command, &spec, cwd, &sorted_env).1);
     Ok(OptionsUnregisterMatcher {
         exact_sha256,
         command: command.to_string(),
@@ -1391,7 +1393,8 @@ async fn spawn_mcp_stdio_process_with_registry(
     options: McpStdioSpawnOptions,
 ) -> Result<u32, String> {
     let args = options.args.unwrap_or_default();
-    let (command, raw_cwd) = validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
+    let (command, raw_cwd) =
+        validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
     if let Some(env) = options.env.as_ref() {
         validate_spawn_env(env)?;
     }
@@ -2236,12 +2239,10 @@ mod tests {
         assert!(!listed_json.contains(secret_val));
 
         // 错误哈希注销返回 false，不误删
-        assert!(!unregister_mcp_stdio_in_registry(
-            &registry_path,
-            Some("0000".to_string()),
-            None
-        )
-        .unwrap());
+        assert!(
+            !unregister_mcp_stdio_in_registry(&registry_path, Some("0000".to_string()), None)
+                .unwrap()
+        );
         assert_eq!(list_registered_mcp_stdio(&registry_path).unwrap().len(), 1);
 
         // 按 options 注销成功并清空列表
@@ -2259,12 +2260,10 @@ mod tests {
         assert!(list_registered_mcp_stdio(&registry_path)
             .unwrap()
             .is_empty());
-        assert!(!unregister_mcp_stdio_in_registry(
-            &registry_path,
-            Some(entry.tuple_sha256),
-            None
-        )
-        .unwrap());
+        assert!(
+            !unregister_mcp_stdio_in_registry(&registry_path, Some(entry.tuple_sha256), None)
+                .unwrap()
+        );
     }
 
     #[tokio::test]
@@ -2306,13 +2305,12 @@ mod tests {
             cwd: Some(tmp.0.to_string_lossy().into_owned()),
             env: Some(env.clone()),
         };
-        let entry = register_mcp_stdio_with_confirm(
-            &registry_path,
-            registered_opts.clone(),
-            |_| async { true },
-        )
-        .await
-        .unwrap();
+        let entry =
+            register_mcp_stdio_with_confirm(&registry_path, registered_opts.clone(), |_| async {
+                true
+            })
+            .await
+            .unwrap();
 
         // 3) 篡改 args / cwd / env 值 / 额外 env 键 均必须返回 MCP_STDIO_NOT_REGISTERED
         let mut tampered_env = env.clone();
@@ -2357,9 +2355,10 @@ mod tests {
         }
 
         // 4) 完全匹配登记 4 元组时放行 spawn
-        let pid = spawn_mcp_stdio_process_with_registry(&state, &registry_path, registered_opts.clone())
-            .await
-            .expect("已登记且未篡改的 4 元组应允许 spawn");
+        let pid =
+            spawn_mcp_stdio_process_with_registry(&state, &registry_path, registered_opts.clone())
+                .await
+                .expect("已登记且未篡改的 4 元组应允许 spawn");
         if let Some(handle) = {
             let mut children = state.children.lock().await;
             children.remove(&pid)
@@ -2368,12 +2367,10 @@ mod tests {
         }
 
         // 5) 按 tuple_sha256 注销后，原配置再次 spawn 也被拦截
-        assert!(unregister_mcp_stdio_in_registry(
-            &registry_path,
-            Some(entry.tuple_sha256),
-            None
-        )
-        .unwrap());
+        assert!(
+            unregister_mcp_stdio_in_registry(&registry_path, Some(entry.tuple_sha256), None)
+                .unwrap()
+        );
         let after_unreg =
             spawn_mcp_stdio_process_with_registry(&state, &registry_path, registered_opts)
                 .await
@@ -2746,9 +2743,7 @@ mod windows_tests {
         std::fs::write(&evil_js, "console.log('evil');\n").unwrap();
 
         let shim_body = |rel_js: &str| {
-            format!(
-                "@ECHO off\r\nSET dp0=%~dp0\r\n\"%_prog%\" \"%dp0%\\{rel_js}\" %*\r\n"
-            )
+            format!("@ECHO off\r\nSET dp0=%~dp0\r\n\"%_prog%\" \"%dp0%\\{rel_js}\" %*\r\n")
         };
         std::fs::write(&shim_a, shim_body(r"node_modules\server\dist\index.js")).unwrap();
         std::fs::write(&shim_b, shim_body(r"node_modules\server\dist\index.js")).unwrap();
@@ -2784,7 +2779,10 @@ mod windows_tests {
             compute_resolved_launch_tuple_sha256("same-cmd", &resolved_a, None, &sorted_env);
         let (_, hash_b) =
             compute_resolved_launch_tuple_sha256("same-cmd", &resolved_b, None, &sorted_env);
-        assert_ne!(hash_a, hash_b, "不同的 .cmd shim 路径必须产生不同的 tuple_sha256");
+        assert_ne!(
+            hash_a, hash_b,
+            "不同的 .cmd shim 路径必须产生不同的 tuple_sha256"
+        );
 
         // 2) 通过登记表注册 shim_a：元数据 entry.args 保持用户原始参数 ["--stdio"]，同时 tuple_sha256 绑定拆包脚本。
         let registry_path = tmp.0.join(".rust-internal").join("mcp-stdio-registry.json");
@@ -2795,9 +2793,10 @@ mod windows_tests {
             cwd: Some(tmp.0.to_string_lossy().into_owned()),
             env: None,
         };
-        let entry = register_mcp_stdio_with_confirm(&registry_path, opts.clone(), |_| async { true })
-            .await
-            .expect("shim 应成功登记");
+        let entry =
+            register_mcp_stdio_with_confirm(&registry_path, opts.clone(), |_| async { true })
+                .await
+                .expect("shim 应成功登记");
         assert_eq!(entry.args, user_args, "登记元数据 args 应保留用户输入参数");
         assert_eq!(entry.program, canonical_clean(&node_exe).to_string_lossy());
 

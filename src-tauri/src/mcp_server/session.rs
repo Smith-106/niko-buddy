@@ -1047,10 +1047,7 @@ mod tests {
 
         // 首次绑定 -> generation = 1
         assert_eq!(reg.bind_project(&sid, "C:/Work/BookA"), Some(1));
-        assert_eq!(
-            reg.bound_project_of(&sid).as_deref(),
-            Some("C:/Work/BookA")
-        );
+        assert_eq!(reg.bound_project_of(&sid).as_deref(), Some("C:/Work/BookA"));
         assert_eq!(reg.project_generation_of(&sid), Some(1));
 
         // bind_project_if_unbound 对已绑定会话不覆盖也不递增
@@ -1061,10 +1058,7 @@ mod tests {
 
         // 切换有效项目 -> generation = 2
         assert_eq!(reg.bind_project(&sid, "C:/Work/BookB"), Some(2));
-        assert_eq!(
-            reg.bound_project_of(&sid).as_deref(),
-            Some("C:/Work/BookB")
-        );
+        assert_eq!(reg.bound_project_of(&sid).as_deref(), Some("C:/Work/BookB"));
         assert_eq!(reg.project_generation_of(&sid), Some(2));
 
         // 清除绑定保留单调 generation=2，再次绑定递增至 3

@@ -85,9 +85,10 @@ fn validate_project_name(raw: &str) -> Result<String, ToolError> {
 }
 
 fn require_trusted_store(ctx: &ToolContext) -> Result<&TrustedWorkspacesStore, ToolError> {
-    let store = ctx.trusted_workspaces().map(|arc| arc.as_ref()).ok_or_else(|| {
-        ToolError::internal("受信任工作区存储未就绪，已拒绝执行项目生命周期操作")
-    })?;
+    let store = ctx
+        .trusted_workspaces()
+        .map(|arc| arc.as_ref())
+        .ok_or_else(|| ToolError::internal("受信任工作区存储未就绪，已拒绝执行项目生命周期操作"))?;
     if store.get_roots().is_empty() {
         return Err(ToolError::permission(
             "未配置受信任工作区（trustedWorkspaces 为空），已按 fail-closed 策略拒绝操作；请先在「外部控制 -> 受信任工作区」添加允许的根目录。",
@@ -198,7 +199,11 @@ where
     let name_for_blocking = name.clone();
     let parent_for_blocking = parent_str;
     let project = tokio::task::spawn_blocking(move || {
-        create_project_with_optional_app(app_handle.as_ref(), name_for_blocking, parent_for_blocking)
+        create_project_with_optional_app(
+            app_handle.as_ref(),
+            name_for_blocking,
+            parent_for_blocking,
+        )
     })
     .await
     .map_err(|e| ToolError::internal(format!("project.create 后台任务执行失败: {e}")))?
@@ -208,13 +213,11 @@ where
         ToolError::internal(format!("project.create 完成后路径规范化校验失败: {e}"))
     })?;
 
-    let bridge_data = activate(
-        StateQuery::new("project-activate").with_params(json!({
-            "path": canonical_project_path,
-            "name": project.name,
-            "mode": "create",
-        })),
-    )
+    let bridge_data = activate(StateQuery::new("project-activate").with_params(json!({
+        "path": canonical_project_path,
+        "name": project.name,
+        "mode": "create",
+    })))
     .await?;
     validate_activation_response_path(&bridge_data, &canonical_project_path)?;
 
@@ -290,13 +293,11 @@ where
     .map_err(|e| ToolError::internal(format!("project.{mode} 后台任务执行失败: {e}")))?
     .map_err(map_project_command_error)?;
 
-    let bridge_data = activate(
-        StateQuery::new("project-activate").with_params(json!({
-            "path": canonical_project_path,
-            "name": project.name,
-            "mode": mode,
-        })),
-    )
+    let bridge_data = activate(StateQuery::new("project-activate").with_params(json!({
+        "path": canonical_project_path,
+        "name": project.name,
+        "mode": mode,
+    })))
     .await?;
     validate_activation_response_path(&bridge_data, &canonical_project_path)?;
 
@@ -556,19 +557,13 @@ mod tests {
 
         store.add_root(&trusted_dir.to_string_lossy()).unwrap();
         let err_outside_open = ProjectOpenTool
-            .call(
-                &ctx,
-                &json!({ "path": untrusted_dir.to_string_lossy() }),
-            )
+            .call(&ctx, &json!({ "path": untrusted_dir.to_string_lossy() }))
             .await
             .expect_err("untrusted path must fail closed");
         assert_eq!(err_outside_open.code, PERMISSION_DENIED);
 
         let err_outside_switch = ProjectSwitchTool
-            .call(
-                &ctx,
-                &json!({ "path": untrusted_dir.to_string_lossy() }),
-            )
+            .call(&ctx, &json!({ "path": untrusted_dir.to_string_lossy() }))
             .await
             .expect_err("untrusted switch path must fail closed");
         assert_eq!(err_outside_switch.code, PERMISSION_DENIED);
@@ -655,7 +650,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn create_open_switch_lifecycle_binds_and_rebinds_session_and_rolls_back_on_bridge_error() {
+    async fn create_open_switch_lifecycle_binds_and_rebinds_session_and_rolls_back_on_bridge_error()
+    {
         let tmp = TempDir::new("happy-path");
         let trusted_root = tmp.path.join("workspace");
         let nested_parent = trusted_root.join("series-a");
@@ -725,10 +721,7 @@ mod tests {
         )
         .await
         .expect_err("bridge failure must propagate error");
-        assert_eq!(
-            err_bridge.code,
-            crate::mcp_server::protocol::INTERNAL_ERROR
-        );
+        assert_eq!(err_bridge.code, crate::mcp_server::protocol::INTERNAL_ERROR);
         // 关键不变量：bridge 失败时绝不能改写原 bound_project_path 与 project_generation！
         assert_eq!(
             sessions.bound_project_of(&sid).as_deref(),
@@ -791,9 +784,6 @@ mod tests {
         let queries = recorded_queries.lock().unwrap();
         assert_eq!(queries.len(), 1);
         assert_eq!(queries[0].op, "project-activate");
-        assert_eq!(
-            queries[0].params.as_ref().unwrap()["mode"],
-            "create"
-        );
+        assert_eq!(queries[0].params.as_ref().unwrap()["mode"], "create");
     }
 }

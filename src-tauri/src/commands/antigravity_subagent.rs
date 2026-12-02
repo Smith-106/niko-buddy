@@ -46,8 +46,7 @@ use super::process_tree;
 
 pub(crate) const ALLOWED_SUBAGENT_ROLES: [&str; 4] =
     ["reviewer", "researcher", "architect", "brainstorm"];
-pub(crate) const ALLOWED_SUBAGENT_EFFORTS: [&str; 5] =
-    ["low", "medium", "high", "xhigh", "max"];
+pub(crate) const ALLOWED_SUBAGENT_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
 const DEFAULT_SUBAGENT_ROLE: &str = "reviewer";
 const DEFAULT_TIMEOUT_SECS: u64 = 120;
@@ -631,12 +630,14 @@ pub(crate) fn parse_headless_json_envelope(
         let error = if ok {
             None
         } else {
-            envelope_error.or_else(|| stderr_summary.clone()).or_else(|| {
-                Some(format!(
-                    "`agy -p` exited with status `{status}` (exit_code={:?})",
-                    exit_code
-                ))
-            })
+            envelope_error
+                .or_else(|| stderr_summary.clone())
+                .or_else(|| {
+                    Some(format!(
+                        "`agy -p` exited with status `{status}` (exit_code={:?})",
+                        exit_code
+                    ))
+                })
         };
         let conversation_id = envelope
             .conversation_id
@@ -689,7 +690,9 @@ pub(crate) fn parse_headless_json_envelope(
         conversation_id: None,
         response: String::new(),
         error: Some(if exit_success {
-            format!("Expected JSON envelope from `agy -p --output-format json`, got: {fallback_detail}")
+            format!(
+                "Expected JSON envelope from `agy -p --output-format json`, got: {fallback_detail}"
+            )
         } else {
             fallback_detail
         }),
@@ -756,7 +759,8 @@ impl Drop for SubagentRunRegistration<'_> {
 }
 
 fn prune_pre_cancelled(pre_cancelled: &mut HashMap<String, Instant>, now: Instant) {
-    pre_cancelled.retain(|_, recorded_at| now.saturating_duration_since(*recorded_at) < PRE_CANCEL_TTL);
+    pre_cancelled
+        .retain(|_, recorded_at| now.saturating_duration_since(*recorded_at) < PRE_CANCEL_TTL);
     while pre_cancelled.len() >= MAX_PRE_CANCEL_ENTRIES {
         let oldest_key = pre_cancelled
             .iter()
@@ -1060,8 +1064,7 @@ pub async fn do_antigravity_subagent_run(
     } = input;
 
     let canonical_role = normalize_subagent_role(role.as_deref())?;
-    let (clean_task, clean_context) =
-        validate_task_and_context(&task, context_excerpt.as_deref())?;
+    let (clean_task, clean_context) = validate_task_and_context(&task, context_excerpt.as_deref())?;
     let clean_model = normalize_subagent_model(model.as_deref())?;
     let clean_effort = normalize_subagent_effort(effort.as_deref())?;
     let clean_run_id = normalize_run_id(run_id.as_deref())?;
@@ -1219,11 +1222,10 @@ mod tests {
         assert!(validate_task_and_context("bad\0task", None).is_err());
         assert!(validate_task_and_context(&"x".repeat(MAX_TASK_CHARS + 1), None).is_err());
         assert!(validate_task_and_context("ok", Some("bad\0ctx")).is_err());
-        assert!(validate_task_and_context(
-            "ok",
-            Some(&"y".repeat(MAX_CONTEXT_EXCERPT_CHARS + 1))
-        )
-        .is_err());
+        assert!(
+            validate_task_and_context("ok", Some(&"y".repeat(MAX_CONTEXT_EXCERPT_CHARS + 1)))
+                .is_err()
+        );
 
         let (task, ctx) = validate_task_and_context("  Audit Ch 12  ", Some("   ")).unwrap();
         assert_eq!(task, "Audit Ch 12");
@@ -1296,7 +1298,9 @@ mod tests {
         }
 
         fn canon(&self) -> PathBuf {
-            strip_verbatim_prefix(&std::fs::canonicalize(&self.path).expect("canonicalize temp dir"))
+            strip_verbatim_prefix(
+                &std::fs::canonicalize(&self.path).expect("canonicalize temp dir"),
+            )
         }
     }
 
@@ -1416,15 +1420,16 @@ mod tests {
         .is_err());
 
         let traversal = format!("{}\\..\\other", tmp.path().to_string_lossy());
-        assert!(
-            resolve_subagent_cwd(Some(&traversal), Some(&store), Some(tmp.path())).is_err()
-        );
+        assert!(resolve_subagent_cwd(Some(&traversal), Some(&store), Some(tmp.path())).is_err());
 
         // Existing safe directory outside trusted_workspaces and active_project_root must fail closed.
         let untrusted = TempTestDir::new("untrusted");
-        let untrusted_err =
-            resolve_subagent_cwd(Some(&untrusted.path().to_string_lossy()), Some(&store), None)
-                .expect_err("untrusted dir must fail closed");
+        let untrusted_err = resolve_subagent_cwd(
+            Some(&untrusted.path().to_string_lossy()),
+            Some(&store),
+            None,
+        )
+        .expect_err("untrusted dir must fail closed");
         assert!(
             untrusted_err.starts_with("WORKSPACE_UNTRUSTED:"),
             "unexpected error: {untrusted_err}"
@@ -1570,10 +1575,12 @@ mod tests {
         {
             let link = project.join("linked-out");
             std::os::unix::fs::symlink(&real_target, &link).unwrap();
-            assert!(
-                resolve_subagent_cwd(Some(&link.to_string_lossy()), Some(&store), Some(&project))
-                    .is_err()
-            );
+            assert!(resolve_subagent_cwd(
+                Some(&link.to_string_lossy()),
+                Some(&store),
+                Some(&project)
+            )
+            .is_err());
             assert!(resolve_subagent_cwd(
                 Some(&link.join("nested").to_string_lossy()),
                 Some(&store),
@@ -1636,10 +1643,7 @@ mod tests {
             "duplicate cancel on already-cancelled run must return false"
         );
         let err = child_res.err().expect("cancelled child must return Err");
-        assert!(
-            err.contains("cancelled"),
-            "unexpected error message: {err}"
-        );
+        assert!(err.contains("cancelled"), "unexpected error message: {err}");
         assert!(
             elapsed < Duration::from_secs(10),
             "cancellation should terminate promptly, took {elapsed:?}"
@@ -1667,9 +1671,10 @@ mod tests {
             c.args(["-c", "echo subagent-ok"]);
             c
         };
-        let ok_out = execute_monitored_child(ok_cmd, 15, Duration::from_secs(20), Some(&mut ok_reg))
-            .await
-            .expect("normal command completes");
+        let ok_out =
+            execute_monitored_child(ok_cmd, 15, Duration::from_secs(20), Some(&mut ok_reg))
+                .await
+                .expect("normal command completes");
         assert!(ok_out.exit_success);
         assert!(String::from_utf8_lossy(&ok_out.stdout_bytes).contains("subagent-ok"));
         drop(ok_reg);

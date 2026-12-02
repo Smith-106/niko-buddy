@@ -200,7 +200,10 @@ pub(crate) fn assert_no_symlink_in_ancestors(root: &Path, target: &Path) -> Resu
         Ok(_) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => {
-            return Err(format!("failed to inspect root '{}': {e}", root_ref.display()));
+            return Err(format!(
+                "failed to inspect root '{}': {e}",
+                root_ref.display()
+            ));
         }
     }
 
@@ -875,10 +878,11 @@ mod tests {
         assert!(assert_no_symlink_chain(&real_file).is_ok());
 
         // Traversal & empty rejected
-        assert!(
-            assert_no_symlink_or_reparse_in_scope(&project.join("..").join("x"), Some(&project))
-                .is_err()
-        );
+        assert!(assert_no_symlink_or_reparse_in_scope(
+            &project.join("..").join("x"),
+            Some(&project)
+        )
+        .is_err());
         assert!(assert_no_symlink_or_reparse_in_scope(Path::new(""), None).is_err());
     }
 }

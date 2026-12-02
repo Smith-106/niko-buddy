@@ -155,7 +155,11 @@ fn validate_raw_path(path: &Path) -> Result<PathBuf, ()> {
         return Err(());
     }
     let clean = strip_verbatim_prefix(path);
-    if !clean.is_absolute() || clean.components().any(|c| matches!(c, Component::ParentDir)) {
+    if !clean.is_absolute()
+        || clean
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
         return Err(());
     }
     Ok(strip_trailing_entry_traversal(&clean))
@@ -591,7 +595,7 @@ fn home_dir_candidates() -> Vec<PathBuf> {
     if let (Some(drive), Some(path)) = (std::env::var_os("HOMEDRIVE"), std::env::var_os("HOMEPATH"))
     {
         if !drive.is_empty() && !path.is_empty() {
-            let mut combined = OsString::from(drive);
+            let mut combined = drive;
             combined.push(path);
             out.push(PathBuf::from(combined));
         }
@@ -965,13 +969,7 @@ mod tests {
             ..Default::default()
         };
 
-        for bad in [
-            "",
-            "   ",
-            "relative/file.md",
-            "./here.md",
-            "../escape.md",
-        ] {
+        for bad in ["", "   ", "relative/file.md", "./here.md", "../escape.md"] {
             assert_denied(check(Path::new(bad), Access::Read, &cfg));
             assert_denied(check(Path::new(bad), Access::Write, &cfg));
         }
@@ -992,7 +990,8 @@ mod tests {
 
         #[cfg(windows)]
         {
-            let verbatim_dotdot = PathBuf::from(format!(r"\\?\{}\..\outside.md", tmp.path().display()));
+            let verbatim_dotdot =
+                PathBuf::from(format!(r"\\?\{}\..\outside.md", tmp.path().display()));
             assert_denied(check(&verbatim_dotdot, Access::Read, &cfg));
             assert_denied(check(Path::new("C:relative.md"), Access::Read, &cfg));
             assert_denied(check(Path::new(r"\\.\C:\work\file.md"), Access::Read, &cfg));
@@ -1052,7 +1051,7 @@ mod tests {
             assert_denied(check(
                 Path::new(r"C:\Users\Alice\MyBookEvil\QM\ch1.md"),
                 Access::Read,
-                &synthetic_cfg
+                &synthetic_cfg,
             ));
         }
     }
@@ -1123,14 +1122,21 @@ mod tests {
 
         // Step 3: ordinary assets under user_assets_root are allowed even inside app_data_dir.
         assert!(check(&user_assets.join("cover.png"), Access::Read, &cfg).is_ok());
-        assert!(check(&user_assets.join("nested").join("bg.jpg"), Access::Write, &cfg).is_ok());
+        assert!(check(
+            &user_assets.join("nested").join("bg.jpg"),
+            Access::Write,
+            &cfg
+        )
+        .is_ok());
 
         // Step 3: internal security truth files/dirs remain blocked inside user_assets_root.
         for blocked in [
             user_assets.join("trusted-workspaces.json"),
             user_assets.join("app-state.json"),
             user_assets.join("mcp-stdio-registry.json"),
-            user_assets.join(".rust-internal").join("mcp-stdio-registry.json"),
+            user_assets
+                .join(".rust-internal")
+                .join("mcp-stdio-registry.json"),
             user_assets.join("agent-gate-audit").join("audit.jsonl"),
             user_assets.join("agent-gate-halt").join("halt.json"),
         ] {
@@ -1159,7 +1165,9 @@ mod tests {
             app_data.join("trusted-workspaces.json"),
             app_data.join("other").join("data.bin"),
             app_config.join("secret.json"),
-            app_config.join(".rust-internal").join("mcp-stdio-registry.json"),
+            app_config
+                .join(".rust-internal")
+                .join("mcp-stdio-registry.json"),
             app_local.join("cache.db"),
         ] {
             assert_denied(check(&denied_path, Access::Read, &cfg));
@@ -1360,7 +1368,11 @@ mod tests {
                 conflict.display()
             );
         }
-        assert!(validate_project_root_with_app_dirs(&tmp.path().join("UserSiblingBook"), Some(&dirs)).is_ok());
+        assert!(validate_project_root_with_app_dirs(
+            &tmp.path().join("UserSiblingBook"),
+            Some(&dirs)
+        )
+        .is_ok());
     }
 
     #[test]
@@ -1383,7 +1395,9 @@ mod tests {
         assert!(assert_path(&file, Access::Read).is_ok());
 
         // register_project_root validates and deduplicates.
-        assert!(register_project_root(Path::new(if cfg!(windows) { r"C:\" } else { "/" })).is_err());
+        assert!(
+            register_project_root(Path::new(if cfg!(windows) { r"C:\" } else { "/" })).is_err()
+        );
         assert!(register_project_root(&proj).is_ok());
         assert!(register_project_root(&proj).is_ok());
 

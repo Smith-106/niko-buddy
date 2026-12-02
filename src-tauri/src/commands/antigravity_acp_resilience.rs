@@ -414,7 +414,10 @@ mod tests {
         })
         .join();
         assert!(cooldown.last_attempts.is_poisoned());
-        assert_eq!(cooldown.try_acquire_at(AcpRoleSlot::Architect, Instant::now()), Ok(()));
+        assert_eq!(
+            cooldown.try_acquire_at(AcpRoleSlot::Architect, Instant::now()),
+            Ok(())
+        );
 
         let runtime = Arc::new(SlotRuntime::default());
         let poison_rt = Arc::clone(&runtime);
@@ -455,7 +458,10 @@ mod tests {
             .stop_sync_with(|v| killed.push(*v));
 
         assert_eq!(killed, vec!["architect-conn"]);
-        assert_eq!(pool.container(AcpRoleSlot::Writer).current_epoch(), writer_ep);
+        assert_eq!(
+            pool.container(AcpRoleSlot::Writer).current_epoch(),
+            writer_ep
+        );
         assert_eq!(
             pool.container(AcpRoleSlot::Architect).current_epoch(),
             arch_ep + 1
@@ -468,6 +474,11 @@ mod tests {
             *pool.container(AcpRoleSlot::Reviewer).conn.lock().await,
             Some("reviewer-conn")
         );
-        assert!(pool.container(AcpRoleSlot::Architect).conn.lock().await.is_none());
+        assert!(pool
+            .container(AcpRoleSlot::Architect)
+            .conn
+            .lock()
+            .await
+            .is_none());
     }
 }

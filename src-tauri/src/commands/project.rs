@@ -1948,13 +1948,13 @@ mod migration_tests {
         let parent = TempRoot::new("proj-status-bootstrap");
         let target = parent.path().join("fresh-novel");
 
-        let project = create_project_impl(
-            "fresh-novel".to_string(),
-            target.to_string_lossy().into(),
-        )
-        .expect("create_project_impl should succeed");
+        let project =
+            create_project_impl("fresh-novel".to_string(), target.to_string_lossy().into())
+                .expect("create_project_impl should succeed");
 
-        let status_path = PathBuf::from(&project.path).join(".novel").join("status.json");
+        let status_path = PathBuf::from(&project.path)
+            .join(".novel")
+            .join("status.json");
         assert!(status_path.is_file(), ".novel/status.json must be created");
         let raw = fs::read_to_string(&status_path).expect("read status.json");
         let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
@@ -2038,11 +2038,9 @@ mod migration_tests {
         let parent = TempRoot::new("proj-fs-scope-cred");
 
         let cred_parent = parent.path().join(".ssh");
-        let create_err = create_project_impl(
-            "book".to_string(),
-            cred_parent.to_string_lossy().into(),
-        )
-        .expect_err("credential dir parent must be rejected before mkdir");
+        let create_err =
+            create_project_impl("book".to_string(), cred_parent.to_string_lossy().into())
+                .expect_err("credential dir parent must be rejected before mkdir");
         assert!(create_err.contains("FS_SCOPE_DENIED"), "{create_err}");
         assert!(
             !cred_parent.exists(),
@@ -2146,9 +2144,8 @@ mod migration_tests {
             );
 
             // 已注册项目根可正常通过 open_project_folder 与 open_file_location 目标校验。
-            let ok_folder =
-                validate_open_project_folder_target(&registered_proj.to_string_lossy())
-                    .expect("registered project root should pass open_project_folder guard");
+            let ok_folder = validate_open_project_folder_target(&registered_proj.to_string_lossy())
+                .expect("registered project root should pass open_project_folder guard");
             assert_eq!(ok_folder, fs::canonicalize(&registered_proj).unwrap());
 
             let ok_file = validate_open_file_location_target(&registered_file.to_string_lossy())

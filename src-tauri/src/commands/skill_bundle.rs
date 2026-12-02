@@ -3018,10 +3018,18 @@ mod tests {
         let out_root_str = out_root.to_string_lossy().to_string();
 
         for err in [
-            export_impl(&["demo-a".to_string()], &outside, &zip_dir.root.join("deny1.zip"))
-                .expect_err("export out-of-scope source_root must deny"),
-            export_impl(&["demo-a".to_string()], &source.root, &outside.join("deny2.zip"))
-                .expect_err("export out-of-scope dest_path must deny"),
+            export_impl(
+                &["demo-a".to_string()],
+                &outside,
+                &zip_dir.root.join("deny1.zip"),
+            )
+            .expect_err("export out-of-scope source_root must deny"),
+            export_impl(
+                &["demo-a".to_string()],
+                &source.root,
+                &outside.join("deny2.zip"),
+            )
+            .expect_err("export out-of-scope dest_path must deny"),
             verify_impl(&outside.join("deny.nbskill.zip"))
                 .expect_err("verify out-of-scope bundle_path must deny"),
             import_impl(&outside.join("deny.nbskill.zip"), &asset_root, true)

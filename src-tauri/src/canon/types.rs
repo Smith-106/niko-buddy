@@ -1260,7 +1260,10 @@ mod tests {
         assert_eq!(plan.steps.len(), 1);
         assert_eq!(plan.steps[0].version, SchemaVersion(5));
         assert_eq!(plan.added_columns.len(), 3);
-        assert!(plan.added_columns.iter().all(|c| c.name == "fts_text" && c.lance_type == LanceType::Utf8));
+        assert!(plan
+            .added_columns
+            .iter()
+            .all(|c| c.name == "fts_text" && c.lance_type == LanceType::Utf8));
     }
 
     #[test]

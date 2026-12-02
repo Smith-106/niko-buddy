@@ -163,16 +163,12 @@ pub fn validate_public_web_url(raw: &str) -> Result<reqwest::Url, String> {
     match parse_url_host(&url)? {
         ParsedHost::Ip(ip) => {
             if is_blocked_ip(ip) {
-                return Err(format!(
-                    "禁止访问内网或保留 IP 地址 {ip}（SSRF 拦截）"
-                ));
+                return Err(format!("禁止访问内网或保留 IP 地址 {ip}（SSRF 拦截）"));
             }
         }
         ParsedHost::Domain(domain) => {
             if is_blocked_hostname(&domain) {
-                return Err(format!(
-                    "禁止访问本机或内网保留域名 {domain}（SSRF 拦截）"
-                ));
+                return Err(format!("禁止访问本机或内网保留域名 {domain}（SSRF 拦截）"));
             }
         }
     }
@@ -388,7 +384,14 @@ mod tests {
             assert!(is_blocked_ip(ip), "expected blocked IP: {raw}");
         }
 
-        let allowed = ["1.1.1.1", "8.8.8.8", "93.184.216.34", "100.63.255.1", "100.128.0.1", "2606:4700:4700::1111"];
+        let allowed = [
+            "1.1.1.1",
+            "8.8.8.8",
+            "93.184.216.34",
+            "100.63.255.1",
+            "100.128.0.1",
+            "2606:4700:4700::1111",
+        ];
         for raw in allowed {
             let ip: IpAddr = raw.parse().unwrap();
             assert!(!is_blocked_ip(ip), "expected public IP: {raw}");
@@ -441,7 +444,9 @@ mod tests {
         let server = tokio::spawn(async move {
             while let Ok((mut sock, _)) = listener.accept().await {
                 hits_bg.fetch_add(1, Ordering::SeqCst);
-                let _ = sock.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").await;
+                let _ = sock
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                    .await;
             }
         });
 
@@ -466,7 +471,9 @@ mod tests {
     async fn redirect_location_to_loopback_and_metadata_is_blocked() {
         let base = reqwest::Url::parse("https://public.example/start").unwrap();
         assert!(validate_redirect_location(&base, "http://127.0.0.1:8080/internal").is_err());
-        assert!(validate_redirect_location(&base, "http://169.254.169.254/latest/meta-data").is_err());
+        assert!(
+            validate_redirect_location(&base, "http://169.254.169.254/latest/meta-data").is_err()
+        );
         assert!(validate_redirect_location(&base, "https://[::ffff:10.0.0.1]/secret").is_err());
         assert!(validate_redirect_location(&base, "file:///etc/passwd").is_err());
         assert!(validate_redirect_location(&base, "/relative/safe").is_ok());

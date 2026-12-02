@@ -295,12 +295,12 @@ pub async fn adaptive_idle_compaction(
 // M2-2：startup-reconcile 纯支撑层已剥离至 `vectorstore_reconcile.rs`——file_sync_watch 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 // 留守原文件：8 个 Tauri 命令（vector_*）、`run_startup_reconcile`（lib.rs 外引）、
 // `scan_actual_chunks` 等 LanceDB IO 执行层（避碰私有 TABLE_V2 / db_path）。
+#[cfg(test)]
+pub(crate) use super::vectorstore_reconcile::write_reconcile_pending;
 pub(crate) use super::vectorstore_reconcile::{
     append_reconcile_pending, chunk_input_to_upsert, chunk_set_digest, read_reconcile_pending,
     update_reconcile_pending,
 };
-#[cfg(test)]
-pub(crate) use super::vectorstore_reconcile::write_reconcile_pending;
 pub use super::vectorstore_reconcile::{
     reconcile_chunks, reconcile_page_ids, ActualChunk, ExpectedChunk, ExpectedChunkInput,
     PageReconcilePlan, PageReconcileReport, ReconcilePendingEntry, ReconcilePlan, ReconcileReport,
@@ -2115,9 +2115,13 @@ mod tests_v2 {
         vector_upsert_chunks(pp.clone(), "page-a".into(), make_chunks("page-a", 2, 16))
             .await
             .unwrap();
-        vector_upsert_chunks(pp.clone(), "page-stale".into(), make_chunks("page-stale", 2, 16))
-            .await
-            .unwrap();
+        vector_upsert_chunks(
+            pp.clone(),
+            "page-stale".into(),
+            make_chunks("page-stale", 2, 16),
+        )
+        .await
+        .unwrap();
         vector_upsert_chunks(
             pp.clone(),
             "community-summary-0.1".into(),
@@ -2348,9 +2352,13 @@ mod tests_v2 {
         assert!(page_prime.skipped);
 
         for err in [
-            do_vector_upsert_chunks(outside.clone(), "page-a".into(), make_chunks("page-a", 1, 16))
-                .await
-                .expect_err("upsert non-empty must reject out-of-scope"),
+            do_vector_upsert_chunks(
+                outside.clone(),
+                "page-a".into(),
+                make_chunks("page-a", 1, 16),
+            )
+            .await
+            .expect_err("upsert non-empty must reject out-of-scope"),
             do_vector_upsert_chunks(outside.clone(), "page-a".into(), vec![])
                 .await
                 .expect_err("upsert empty must reject out-of-scope"),

@@ -256,7 +256,10 @@ mod tests {
     #[test]
     fn validate_mark_type_accepts_known_types() {
         for kind in ["style", "voice", "pacing", "thrill", "pull", "consistency"] {
-            assert!(validate_mark_type(kind).is_ok(), "expected {kind} to be valid");
+            assert!(
+                validate_mark_type(kind).is_ok(),
+                "expected {kind} to be valid"
+            );
         }
     }
 

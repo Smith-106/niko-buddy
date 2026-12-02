@@ -33,7 +33,11 @@ fn is_cjk_char(c: char) -> bool {
     matches!(c, '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '\u{F900}'..='\u{FAFF}')
 }
 
-fn push_unique_token(tokens: &mut Vec<String>, seen: &mut std::collections::HashSet<String>, tok: String) {
+fn push_unique_token(
+    tokens: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+    tok: String,
+) {
     if !tok.is_empty() && seen.insert(tok.clone()) {
         tokens.push(tok);
     }
@@ -65,13 +69,12 @@ fn tokenize_fts_with_mode(raw: &str, emit_cjk_unigrams: bool, fallback_raw: bool
         buf.clear();
     };
 
-    let flush_ascii = |buf: &mut String,
-                       out: &mut Vec<String>,
-                       seen: &mut std::collections::HashSet<String>| {
-        if !buf.is_empty() {
-            push_unique_token(out, seen, std::mem::take(buf));
-        }
-    };
+    let flush_ascii =
+        |buf: &mut String, out: &mut Vec<String>, seen: &mut std::collections::HashSet<String>| {
+            if !buf.is_empty() {
+                push_unique_token(out, seen, std::mem::take(buf));
+            }
+        };
 
     for ch in raw.chars() {
         if is_cjk_char(ch) {
@@ -333,7 +336,10 @@ pub(crate) fn entities_batch_many(entities: &[CanonEntity]) -> Result<RecordBatc
             Arc::new(StringArray::from(emb_models)),
             Arc::new(StringArray::from(emb_versions)),
             Arc::new(StringArray::from(
-                fts_texts.iter().map(|s| Some(s.as_str())).collect::<Vec<_>>(),
+                fts_texts
+                    .iter()
+                    .map(|s| Some(s.as_str()))
+                    .collect::<Vec<_>>(),
             )),
             Arc::new(StringArray::from(
                 datas.iter().map(|s| Some(s.as_str())).collect::<Vec<_>>(),
@@ -554,10 +560,7 @@ mod tests {
         assert_eq!(tokenize_fts_cjk("剑"), "剑");
         assert_eq!(tokenize_fts_query("剑"), "剑");
 
-        assert_eq!(
-            tokenize_fts_cjk("林渊LinYuan99!!"),
-            "林 渊 林渊 linyuan99"
-        );
+        assert_eq!(tokenize_fts_cjk("林渊LinYuan99!!"), "林 渊 林渊 linyuan99");
         assert_eq!(tokenize_fts_query("林渊LinYuan99!!"), "林渊 linyuan99");
 
         assert_eq!(tokenize_fts_cjk("  ---  "), "");

@@ -1807,10 +1807,7 @@ mod tests {
             let resp = canon_search_impl(&state, pid.clone(), q.into(), None, None, None, Some(10))
                 .await
                 .unwrap();
-            assert!(
-                !resp.hits.is_empty(),
-                "v5 fts_text 应召回查询 `{q}`"
-            );
+            assert!(!resp.hits.is_empty(), "v5 fts_text 应召回查询 `{q}`");
         }
 
         // F-13 隔离：v5 edge 的 known_by / digest 绝不进入 fts_text，搜索敏感词必返回空
@@ -1877,7 +1874,9 @@ mod tests {
             entities_schema(),
             vec![
                 Arc::new(StringArray::from(vec![Some(legacy_ent.id.as_str())])),
-                Arc::new(StringArray::from(vec![Some(legacy_ent.entity_type.as_str())])),
+                Arc::new(StringArray::from(vec![Some(
+                    legacy_ent.entity_type.as_str(),
+                )])),
                 Arc::new(StringArray::from(vec![Some(
                     legacy_ent.canonical_name.as_str(),
                 )])),
@@ -1885,14 +1884,22 @@ mod tests {
                 Arc::new(Int32Array::from(vec![legacy_ent.valid_at])),
                 Arc::new(Int32Array::from(vec![legacy_ent.invalid_at])),
                 Arc::new(BooleanArray::from(vec![Some(legacy_ent.archived)])),
-                Arc::new(StringArray::from(vec![opt_str(&legacy_ent.embedding_model)])),
-                Arc::new(StringArray::from(vec![opt_str(&legacy_ent.embedding_version)])),
+                Arc::new(StringArray::from(vec![opt_str(
+                    &legacy_ent.embedding_model,
+                )])),
+                Arc::new(StringArray::from(vec![opt_str(
+                    &legacy_ent.embedding_version,
+                )])),
                 Arc::new(StringArray::from(vec![None::<&str>])),
                 Arc::new(StringArray::from(vec![Some(legacy_ent_data.as_str())])),
             ],
         )
         .unwrap();
-        ent_table.add(vec![legacy_ent_batch]).execute().await.unwrap();
+        ent_table
+            .add(vec![legacy_ent_batch])
+            .execute()
+            .await
+            .unwrap();
 
         // 3. 向 edges 表写入 fts_text = NULL 且包含敏感 known_by / digest 的遗留边
         let edge_table = search
@@ -1901,12 +1908,7 @@ mod tests {
             .execute()
             .await
             .unwrap();
-        let mut legacy_edge = edge(
-            "edge-v4-null",
-            Some(2),
-            None,
-            &["legacy_secret_pov"],
-        );
+        let mut legacy_edge = edge("edge-v4-null", Some(2), None, &["legacy_secret_pov"]);
         legacy_edge.source_id = "ent-v4-null".into();
         legacy_edge.predicate = "belongs_to".into();
         legacy_edge.target_id = "玄剑宗".into();
@@ -1916,10 +1918,18 @@ mod tests {
             edges_schema(),
             vec![
                 Arc::new(StringArray::from(vec![Some(legacy_edge.id.as_str())])),
-                Arc::new(StringArray::from(vec![Some(legacy_edge.source_id.as_str())])),
-                Arc::new(StringArray::from(vec![Some(legacy_edge.target_id.as_str())])),
-                Arc::new(StringArray::from(vec![Some(legacy_edge.predicate.as_str())])),
-                Arc::new(StringArray::from(vec![Some(legacy_edge.edge_kind.as_str())])),
+                Arc::new(StringArray::from(vec![Some(
+                    legacy_edge.source_id.as_str(),
+                )])),
+                Arc::new(StringArray::from(vec![Some(
+                    legacy_edge.target_id.as_str(),
+                )])),
+                Arc::new(StringArray::from(vec![Some(
+                    legacy_edge.predicate.as_str(),
+                )])),
+                Arc::new(StringArray::from(vec![Some(
+                    legacy_edge.edge_kind.as_str(),
+                )])),
                 Arc::new(Int32Array::from(vec![legacy_edge.valid_at])),
                 Arc::new(Int32Array::from(vec![legacy_edge.invalid_at])),
                 Arc::new(Int32Array::from(vec![legacy_edge.reference_time])),
@@ -1942,9 +1952,17 @@ mod tests {
             .unwrap();
 
         // 搜索「玄剑宗」：v5 与 v4 NULL 行必须同时被召回，不得静默漏召
-        let resp = canon_search_impl(&state, pid.clone(), "玄剑宗".into(), None, None, None, Some(10))
-            .await
-            .unwrap();
+        let resp = canon_search_impl(
+            &state,
+            pid.clone(),
+            "玄剑宗".into(),
+            None,
+            None,
+            None,
+            Some(10),
+        )
+        .await
+        .unwrap();
         let ids: Vec<&str> = resp.hits.iter().map(|h| h.id.as_str()).collect();
         assert!(
             ids.contains(&"ent-v5"),

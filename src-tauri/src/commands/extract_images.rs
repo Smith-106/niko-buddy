@@ -449,10 +449,7 @@ fn save_one_image(
     crate::agent_gate_policy::validate_safe_single_segment(file_name, "image file name")?;
     let abs = clean_dest_dir.join(file_name);
     crate::fs_scope::assert_path(&abs, crate::fs_scope::Access::Write)?;
-    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(
-        &abs,
-        active_root.as_deref(),
-    )?;
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(&abs, active_root.as_deref())?;
     match std::fs::symlink_metadata(&abs) {
         Ok(meta) => {
             if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
@@ -958,8 +955,14 @@ mod tests {
                 .expect_err("pdf source out-of-scope must deny"),
             extract_and_save_pdf_images(None, &in_scope_pdf_str, outside_dir, &tmp, &opts)
                 .expect_err("pdf dest_dir out-of-scope must deny"),
-            extract_and_save_pdf_images(None, &in_scope_pdf_str, &in_scope_dest, outside_dir, &opts)
-                .expect_err("pdf rel_to out-of-scope must deny"),
+            extract_and_save_pdf_images(
+                None,
+                &in_scope_pdf_str,
+                &in_scope_dest,
+                outside_dir,
+                &opts,
+            )
+            .expect_err("pdf rel_to out-of-scope must deny"),
             extract_and_save_office_images(None, &outside_file_str, &in_scope_dest, &tmp, &opts)
                 .expect_err("office source out-of-scope must deny"),
             extract_and_save_office_images(None, &in_scope_zip_str, outside_dir, &tmp, &opts)

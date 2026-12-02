@@ -334,15 +334,15 @@ fn fs_commands_reject_links_in_both_active_project_and_temp_dir_scopes() {
 
     register_fs_scope_project_root_for_test(&project)
         .expect("register test project root in fs_scope");
-    grant_fs_scope_dir_for_test(&standalone_temp)
-        .expect("grant standalone test dir in fs_scope");
+    grant_fs_scope_dir_for_test(&standalone_temp).expect("grant standalone test dir in fs_scope");
     agent_gate::set_gate_project_root(project.clone());
 
     assert_fs_ops_reject_link(&proj_link, &proj_normal_file, &proj_normal_dir);
     assert_fs_ops_reject_link(&temp_link, &temp_normal_file, &temp_normal_dir);
 
-    let err_outside_after_grant = do_read_file(&outside_secret.to_string_lossy())
-        .expect_err("sibling outside dir must remain denied after granting project and standalone_temp");
+    let err_outside_after_grant = do_read_file(&outside_secret.to_string_lossy()).expect_err(
+        "sibling outside dir must remain denied after granting project and standalone_temp",
+    );
     assert!(
         err_outside_after_grant.contains("FS_SCOPE_DENIED"),
         "expected FS_SCOPE_DENIED for sibling outside dir, got: {err_outside_after_grant}"

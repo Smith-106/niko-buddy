@@ -294,7 +294,9 @@ fn assert_not_sensitive_system_or_credential_dir(
 
 pub(crate) fn validate_basic_absolute_dir_syntax(raw: &str) -> Result<PathBuf, String> {
     if raw.chars().any(|c| c == '\0' || c.is_control()) {
-        return Err("Trusted workspace path must not contain control or NUL characters".to_string());
+        return Err(
+            "Trusted workspace path must not contain control or NUL characters".to_string(),
+        );
     }
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -442,7 +444,10 @@ fn normalize_protected_dirs(protected_dirs: &[PathBuf]) -> Vec<Vec<NormComponent
     keys
 }
 
-fn has_protected_dir_conflict(protected_keys: &[Vec<NormComponent>], target_key: &[NormComponent]) -> bool {
+fn has_protected_dir_conflict(
+    protected_keys: &[Vec<NormComponent>],
+    target_key: &[NormComponent],
+) -> bool {
     protected_keys.iter().any(|protected| {
         is_components_prefix(protected, target_key) || is_components_prefix(target_key, protected)
     })
@@ -554,12 +559,13 @@ impl TrustedWorkspacesStore {
                 if raw.trim().is_empty() {
                     Vec::new()
                 } else {
-                    let parsed: PersistedTrustedWorkspaces = serde_json::from_str(&raw).map_err(|e| {
-                        format!(
-                            "Malformed JSON in trusted workspaces config '{}': {e}",
-                            config_path.display()
-                        )
-                    })?;
+                    let parsed: PersistedTrustedWorkspaces =
+                        serde_json::from_str(&raw).map_err(|e| {
+                            format!(
+                                "Malformed JSON in trusted workspaces config '{}': {e}",
+                                config_path.display()
+                            )
+                        })?;
                     let loaded = match parsed {
                         PersistedTrustedWorkspaces::Versioned(file) => file.roots,
                         PersistedTrustedWorkspaces::LegacyList(list) => list,
@@ -583,7 +589,11 @@ impl TrustedWorkspacesStore {
         })
     }
 
-    fn assert_not_protected_dir(&self, target_key: &[NormComponent], display: &str) -> Result<(), String> {
+    fn assert_not_protected_dir(
+        &self,
+        target_key: &[NormComponent],
+        display: &str,
+    ) -> Result<(), String> {
         if has_protected_dir_conflict(&self.protected_dirs, target_key) {
             return Err(format!(
                 "Refusing protected application directory or encompassing ancestor as trusted workspace: '{display}'"
@@ -762,7 +772,11 @@ impl TrustedWorkspacesStore {
         Ok(self.matches_verified_roots(&roots_snapshot, &cand_key))
     }
 
-    fn matches_verified_roots(&self, roots_snapshot: &[String], cand_key: &[NormComponent]) -> bool {
+    fn matches_verified_roots(
+        &self,
+        roots_snapshot: &[String],
+        cand_key: &[NormComponent],
+    ) -> bool {
         if has_protected_dir_conflict(&self.protected_dirs, cand_key) {
             return false;
         }
@@ -934,7 +948,14 @@ mod tests {
 
         #[cfg(windows)]
         {
-            for root in [r"C:\", "C:/", r"\\?\C:\", "C:rel", r"\\server\share", r"\\.\C:\work"] {
+            for root in [
+                r"C:\",
+                "C:/",
+                r"\\?\C:\",
+                "C:rel",
+                r"\\server\share",
+                r"\\.\C:\work",
+            ] {
                 let err = store
                     .add_root(root)
                     .expect_err(&format!("add_root must reject `{root}`"));
@@ -999,7 +1020,9 @@ mod tests {
 
         #[cfg(windows)]
         {
-            assert!(!is_component_prefix_path(Path::new(r"C:\proj"), Path::new(r"C:\proj2")).unwrap());
+            assert!(
+                !is_component_prefix_path(Path::new(r"C:\proj"), Path::new(r"C:\proj2")).unwrap()
+            );
             assert!(is_component_prefix_path(
                 Path::new(r"\\?\C:\Proj"),
                 Path::new("c:/proj/Book1")
@@ -1147,7 +1170,8 @@ mod tests {
     }
 
     #[test]
-    fn paths_refer_to_same_project_handles_slashes_case_verbatim_and_rejects_traversal_or_junctions() {
+    fn paths_refer_to_same_project_handles_slashes_case_verbatim_and_rejects_traversal_or_junctions(
+    ) {
         let tmp = TempDir::new("same-project");
         let real_a = tmp.path().join("BookOne");
         let real_b = tmp.path().join("BookTwo");
@@ -1204,14 +1228,21 @@ mod tests {
             NormComponent::Normal("Windows".to_string()),
             NormComponent::Normal("System32".to_string()),
         ];
-        assert!(assert_not_sensitive_system_or_credential_dir(&win_system, r"C:\Windows\System32").is_err());
+        assert!(
+            assert_not_sensitive_system_or_credential_dir(&win_system, r"C:\Windows\System32")
+                .is_err()
+        );
 
         let win_program_files = vec![
             NormComponent::Prefix("c:".to_string()),
             NormComponent::Root,
             NormComponent::Normal("Program Files (x86)".to_string()),
         ];
-        assert!(assert_not_sensitive_system_or_credential_dir(&win_program_files, r"C:\Program Files (x86)").is_err());
+        assert!(assert_not_sensitive_system_or_credential_dir(
+            &win_program_files,
+            r"C:\Program Files (x86)"
+        )
+        .is_err());
 
         let win_user_temp = vec![
             NormComponent::Prefix("c:".to_string()),
@@ -1222,9 +1253,22 @@ mod tests {
             NormComponent::Normal("Local".to_string()),
             NormComponent::Normal("Temp".to_string()),
         ];
-        assert!(assert_not_sensitive_system_or_credential_dir(&win_user_temp, r"C:\Users\niko\AppData\Local\Temp").is_ok());
+        assert!(assert_not_sensitive_system_or_credential_dir(
+            &win_user_temp,
+            r"C:\Users\niko\AppData\Local\Temp"
+        )
+        .is_ok());
 
-        for posix in ["/private", "/etc", "/usr/local", "/System/Library", "/private/etc", "/var", "/var/log", "/private/var/db"] {
+        for posix in [
+            "/private",
+            "/etc",
+            "/usr/local",
+            "/System/Library",
+            "/private/etc",
+            "/var",
+            "/var/log",
+            "/private/var/db",
+        ] {
             let comps: Vec<NormComponent> = std::iter::once(NormComponent::Root)
                 .chain(
                     posix
@@ -1239,7 +1283,12 @@ mod tests {
             );
         }
 
-        for allowed in ["/tmp/work", "/var/tmp/smoke", "/var/folders/ab/c", "/private/var/folders/ab/c"] {
+        for allowed in [
+            "/tmp/work",
+            "/var/tmp/smoke",
+            "/var/folders/ab/c",
+            "/private/var/folders/ab/c",
+        ] {
             let comps: Vec<NormComponent> = std::iter::once(NormComponent::Root)
                 .chain(
                     allowed
@@ -1268,7 +1317,10 @@ mod tests {
         let gh_err = TrustedWorkspacesStore::in_memory()
             .add_root(&gh_dir.to_string_lossy())
             .unwrap_err();
-        assert!(gh_err.contains(".config/gh"), "expected '.config/gh' in error: {gh_err}");
+        assert!(
+            gh_err.contains(".config/gh"),
+            "expected '.config/gh' in error: {gh_err}"
+        );
     }
 
     #[test]
@@ -1291,7 +1343,11 @@ mod tests {
                 sibling_workspace.to_string_lossy(),
             ]
         });
-        fs::write(&config_file, serde_json::to_string_pretty(&preseeded).unwrap()).unwrap();
+        fs::write(
+            &config_file,
+            serde_json::to_string_pretty(&preseeded).unwrap(),
+        )
+        .unwrap();
 
         let store = TrustedWorkspacesStore::load_or_new_with_protected_dirs(
             config_file,
@@ -1306,7 +1362,10 @@ mod tests {
 
         for blocked in [&app_root, &app_child, &ancestor] {
             let err = store.add_root(&blocked.to_string_lossy()).unwrap_err();
-            assert!(err.contains("protected application directory"), "unexpected: {err}");
+            assert!(
+                err.contains("protected application directory"),
+                "unexpected: {err}"
+            );
         }
     }
 
@@ -1323,9 +1382,14 @@ mod tests {
         let store = TrustedWorkspacesStore::in_memory_with_protected_dirs(vec![app_root.clone()]);
         for blocked in [&app_root, &app_child, &ancestor] {
             let err = store.add_root(&blocked.to_string_lossy()).unwrap_err();
-            assert!(err.contains("protected application directory"), "unexpected: {err}");
+            assert!(
+                err.contains("protected application directory"),
+                "unexpected: {err}"
+            );
         }
-        store.add_root(&sibling_workspace.to_string_lossy()).unwrap();
+        store
+            .add_root(&sibling_workspace.to_string_lossy())
+            .unwrap();
         assert!(store.is_path_trusted_or_child(&sibling_workspace).unwrap());
     }
 

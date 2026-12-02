@@ -388,13 +388,15 @@ fn merge_json_value_vec(
 
 /// 合并既有与新传入实体（全 21 字段），保护初见章与既有技法/时态/行为历史不因增量覆盖丢失。
 fn merge_canon_entity(existing: &CanonEntity, incoming: &CanonEntity) -> CanonEntity {
-    let first_seen_chapter =
-        match (existing.first_seen_chapter > 0, incoming.first_seen_chapter > 0) {
-            (true, true) => existing.first_seen_chapter.min(incoming.first_seen_chapter),
-            (true, false) => existing.first_seen_chapter,
-            (false, true) => incoming.first_seen_chapter,
-            (false, false) => 0,
-        };
+    let first_seen_chapter = match (
+        existing.first_seen_chapter > 0,
+        incoming.first_seen_chapter > 0,
+    ) {
+        (true, true) => existing.first_seen_chapter.min(incoming.first_seen_chapter),
+        (true, false) => existing.first_seen_chapter,
+        (false, true) => incoming.first_seen_chapter,
+        (false, false) => 0,
+    };
 
     CanonEntity {
         id: existing.id.clone(),
@@ -420,7 +422,10 @@ fn merge_canon_entity(existing: &CanonEntity, incoming: &CanonEntity) -> CanonEn
             &incoming.mckee_empathy_core,
         ),
         arc_stage: incoming.arc_stage.or(existing.arc_stage),
-        arc_fundamentals: pick_non_null_json(&existing.arc_fundamentals, &incoming.arc_fundamentals),
+        arc_fundamentals: pick_non_null_json(
+            &existing.arc_fundamentals,
+            &incoming.arc_fundamentals,
+        ),
         significant_details: merge_string_vec(
             &existing.significant_details,
             &incoming.significant_details,

@@ -1074,8 +1074,12 @@ mod tests {
         assert!(status.success(), "mklink /J failed: {status}");
 
         let root = canonical_project(project.path()).unwrap();
-        let err = resolve_external_truth_target(&root, Path::new("QM/chapters/note.md")).unwrap_err();
-        assert!(err.contains("不在活动项目内"), "internal junction must be rejected: {err}");
+        let err =
+            resolve_external_truth_target(&root, Path::new("QM/chapters/note.md")).unwrap_err();
+        assert!(
+            err.contains("不在活动项目内"),
+            "internal junction must be rejected: {err}"
+        );
 
         let proj_junction = TempProject::new("junction-root");
         let linked_proj = proj_junction.path().join("root_link");

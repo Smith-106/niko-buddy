@@ -276,9 +276,9 @@ pub async fn dispatch_as_with_session(
         }
         "ping" => Some(ok_response(id, json!({}))),
         "tools/list" => Some(ok_response(id, state.registry.list_for(caller, profile))),
-        "tools/call" => {
-            Some(handle_tools_call(state, id, req.params.as_ref(), caller, profile, session_id).await)
-        }
+        "tools/call" => Some(
+            handle_tools_call(state, id, req.params.as_ref(), caller, profile, session_id).await,
+        ),
         other => Some(error_response(
             Some(id),
             METHOD_NOT_FOUND,
@@ -682,35 +682,36 @@ async fn handle_mcp(
     // 其余请求必须携带有效 `Mcp-Session-Id` 头（SEC-1 fail-closed）：
     // - 缺失 / 空白 / 非 UTF-8 一律 401 Unauthorized；
     // - 未知 / 已过期 / 已吊销一律 404 Not Found（严禁降级到 Read 或隐式建会话）。
-    let (issued_session_id, active_session_id, caller_scope, caller_profile) =
-        if req.method == "initialize" {
-            let client_info = req.params.as_ref().and_then(|p| p.get("clientInfo"));
-            let client_name = sanitize_client_info_field(
-                client_info
-                    .and_then(|ci| ci.get("name"))
-                    .and_then(|v| v.as_str()),
-                MAX_CLIENT_INFO_NAME_CHARS,
-            );
-            let client_version = sanitize_client_info_field(
-                client_info
-                    .and_then(|ci| ci.get("version"))
-                    .and_then(|v| v.as_str()),
-                MAX_CLIENT_INFO_VERSION_CHARS,
-            );
-            let frozen_profile = requested_profile.unwrap_or(session::ToolProfile::WriterSub);
-            let new_session_id = state.sessions.create_with_client_and_profile(
-                state.granted_scope,
-                client_name,
-                client_version,
-                frozen_profile,
-            );
-            (
-                Some(new_session_id.clone()),
-                Some(new_session_id),
-                state.granted_scope,
-                frozen_profile,
-            )
-        } else {
+    let (issued_session_id, active_session_id, caller_scope, caller_profile) = if req.method
+        == "initialize"
+    {
+        let client_info = req.params.as_ref().and_then(|p| p.get("clientInfo"));
+        let client_name = sanitize_client_info_field(
+            client_info
+                .and_then(|ci| ci.get("name"))
+                .and_then(|v| v.as_str()),
+            MAX_CLIENT_INFO_NAME_CHARS,
+        );
+        let client_version = sanitize_client_info_field(
+            client_info
+                .and_then(|ci| ci.get("version"))
+                .and_then(|v| v.as_str()),
+            MAX_CLIENT_INFO_VERSION_CHARS,
+        );
+        let frozen_profile = requested_profile.unwrap_or(session::ToolProfile::WriterSub);
+        let new_session_id = state.sessions.create_with_client_and_profile(
+            state.granted_scope,
+            client_name,
+            client_version,
+            frozen_profile,
+        );
+        (
+            Some(new_session_id.clone()),
+            Some(new_session_id),
+            state.granted_scope,
+            frozen_profile,
+        )
+    } else {
         let raw_sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
         let id = match raw_sid.map(str::trim).filter(|s| !s.is_empty()) {
             Some(id) => id,
@@ -761,8 +762,8 @@ async fn handle_mcp(
             )
                 .into_response();
         };
-            (None, Some(id.to_string()), scope, frozen)
-        };
+        (None, Some(id.to_string()), scope, frozen)
+    };
 
     let mut resp = match dispatch_as_with_session(
         &state,
@@ -1439,12 +1440,20 @@ pub fn write_antigravity_mcp_config_to_path(
     {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(config_path, std::fs::Permissions::from_mode(0o600)).map_err(
-            |e| format!("Failed to restrict permissions on '{}': {e}", config_path.display()),
+            |e| {
+                format!(
+                    "Failed to restrict permissions on '{}': {e}",
+                    config_path.display()
+                )
+            },
         )?;
     }
 
     let raw_display = config_path.to_string_lossy();
-    let clean_path = raw_display.strip_prefix(r"\\?\").unwrap_or(&raw_display).to_string();
+    let clean_path = raw_display
+        .strip_prefix(r"\\?\")
+        .unwrap_or(&raw_display)
+        .to_string();
     Ok(AntigravityMcpConfigWriteResult {
         config_path: clean_path,
         server_name: "niko-buddy".to_string(),
@@ -1488,13 +1497,7 @@ pub async fn mcp_server_write_antigravity_config(
                 .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
             let config_path = home.join(".gemini").join("config").join("mcp_config.json");
             let token = auth::ensure_token()?;
-            write_antigravity_mcp_config_to_path(
-                &home,
-                &config_path,
-                port,
-                parsed_profile,
-                &token,
-            )
+            write_antigravity_mcp_config_to_path(&home, &config_path, port, parsed_profile, &token)
         })
     })
     .await
@@ -2354,7 +2357,11 @@ mod tests {
             .send()
             .await
             .expect("missing sid");
-        assert_eq!(missing.status(), 401, "missing Mcp-Session-Id must fail closed with 401");
+        assert_eq!(
+            missing.status(),
+            401,
+            "missing Mcp-Session-Id must fail closed with 401"
+        );
 
         let blank = client
             .post(&url)
@@ -2364,7 +2371,11 @@ mod tests {
             .send()
             .await
             .expect("blank sid");
-        assert_eq!(blank.status(), 401, "blank Mcp-Session-Id must fail closed with 401");
+        assert_eq!(
+            blank.status(),
+            401,
+            "blank Mcp-Session-Id must fail closed with 401"
+        );
 
         let unknown = client
             .post(&url)
@@ -2374,7 +2385,11 @@ mod tests {
             .send()
             .await
             .expect("unknown sid");
-        assert_eq!(unknown.status(), 404, "unknown Mcp-Session-Id must fail closed with 404");
+        assert_eq!(
+            unknown.status(),
+            404,
+            "unknown Mcp-Session-Id must fail closed with 404"
+        );
         assert_eq!(
             server.state.sessions.len(),
             0,
@@ -2399,7 +2414,11 @@ mod tests {
             .send()
             .await
             .expect("reused deleted sid");
-        assert_eq!(reused.status(), 404, "deleted Mcp-Session-Id must return 404");
+        assert_eq!(
+            reused.status(),
+            404,
+            "deleted Mcp-Session-Id must return 404"
+        );
         assert_eq!(server.state.sessions.len(), 0);
 
         server.stop();
@@ -2730,7 +2749,10 @@ mod tests {
             rate_limiter: Mutex::new(RateLimiter::new(Duration::from_secs(60), 3)),
         };
         let tight_server = serve(tight_state, 0).await.expect("start tight server");
-        let tight_sid = tight_server.state.sessions.create(session::SessionScope::Read);
+        let tight_sid = tight_server
+            .state
+            .sessions
+            .create(session::SessionScope::Read);
         let tight_url = format!("http://127.0.0.1:{}/mcp", tight_server.port);
         for _ in 0..3 {
             let resp = client
@@ -3705,14 +3727,8 @@ mod tests {
             ])
         );
 
-        let writer_hidden_review = http_call_tool(
-            &client,
-            &base_url,
-            &sid,
-            "draft.record_review",
-            json!({}),
-        )
-        .await;
+        let writer_hidden_review =
+            http_call_tool(&client, &base_url, &sid, "draft.record_review", json!({})).await;
         assert!(
             writer_hidden_review["error"].is_null(),
             "{writer_hidden_review}"
@@ -3982,7 +3998,10 @@ mod tests {
         );
         assert_eq!(bare_status["profile"], json!("writer-sub"));
 
-        let full_url = format!("http://127.0.0.1:{}/mcp?profile=full-legacy", full_server.port);
+        let full_url = format!(
+            "http://127.0.0.1:{}/mcp?profile=full-legacy",
+            full_server.port
+        );
         let full_init = client
             .post(&full_url)
             .bearer_auth("secret-token")
@@ -4485,7 +4504,10 @@ mod tests {
         )
         .expect("write config");
         assert_eq!(written.server_name, "niko-buddy");
-        assert_eq!(written.endpoint, "http://127.0.0.1:45871/mcp?profile=writer-sub");
+        assert_eq!(
+            written.endpoint,
+            "http://127.0.0.1:45871/mcp?profile=writer-sub"
+        );
         assert_eq!(written.profile, "writer-sub");
         assert!(!serde_json::to_string(&written).unwrap().contains(token));
 
@@ -4542,28 +4564,27 @@ mod tests {
         let gate_w = Arc::clone(&gate_state);
         let home_w = temp_home.clone();
         let writer = tokio::spawn(async move {
-            write_antigravity_config_with_handle(
-                &h1,
-                None,
-                move |port, profile| {
-                    e1.lock().unwrap().push("writer-start");
-                    entered_w.notify_one();
-                    let mut ready = gate_w.lock().unwrap();
-                    while !*ready {
-                        ready = release_w.wait(ready).unwrap();
-                    }
-                    let cfg = home_w.join(".gemini").join("config").join("mcp_config.json");
-                    let res = write_antigravity_mcp_config_to_path(
-                        &home_w,
-                        &cfg,
-                        port,
-                        profile,
-                        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
-                    );
-                    e1.lock().unwrap().push("writer-end");
-                    res
-                },
-            )
+            write_antigravity_config_with_handle(&h1, None, move |port, profile| {
+                e1.lock().unwrap().push("writer-start");
+                entered_w.notify_one();
+                let mut ready = gate_w.lock().unwrap();
+                while !*ready {
+                    ready = release_w.wait(ready).unwrap();
+                }
+                let cfg = home_w
+                    .join(".gemini")
+                    .join("config")
+                    .join("mcp_config.json");
+                let res = write_antigravity_mcp_config_to_path(
+                    &home_w,
+                    &cfg,
+                    port,
+                    profile,
+                    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+                );
+                e1.lock().unwrap().push("writer-end");
+                res
+            })
             .await
             .expect("config write succeeds")
         });
@@ -4627,9 +4648,11 @@ mod tests {
         ) -> tools::ToolFuture<'a, Result<Value, ToolError>> {
             Box::pin(async move {
                 let sid = ctx.session_id.clone();
-                let binding = sid
-                    .as_deref()
-                    .and_then(|id| ctx.sessions.as_ref().and_then(|reg| reg.project_binding_of(id)));
+                let binding = sid.as_deref().and_then(|id| {
+                    ctx.sessions
+                        .as_ref()
+                        .and_then(|reg| reg.project_binding_of(id))
+                });
                 let roots = ctx
                     .trusted_workspaces
                     .as_ref()
@@ -4649,10 +4672,8 @@ mod tests {
 
     #[tokio::test]
     async fn handle_mcp_threads_session_id_registry_and_trusted_workspaces_per_session() {
-        let temp_root = std::env::temp_dir().join(format!(
-            "qmai_mcp_session_probe_{}",
-            uuid::Uuid::new_v4()
-        ));
+        let temp_root =
+            std::env::temp_dir().join(format!("qmai_mcp_session_probe_{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&temp_root).expect("create temp workspace");
 
         let trusted = Arc::new(trusted_workspaces::TrustedWorkspacesStore::in_memory());

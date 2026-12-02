@@ -208,7 +208,10 @@ fn p07_token_status_and_antigravity_config_writer_preserve_zero_plaintext_bounda
     )
     .expect_err("malformed JSON must be rejected");
     assert!(!malformed_err.contains(secret_token));
-    assert_eq!(fs::read_to_string(&config_path).unwrap(), "{ not-valid-json");
+    assert_eq!(
+        fs::read_to_string(&config_path).unwrap(),
+        "{ not-valid-json"
+    );
 
     // Optional symlink target check (skip gracefully if OS denies unprivileged symlink creation on Windows).
     let link_path = guard.0.join(".gemini").join("config").join("link_mcp.json");
@@ -262,7 +265,11 @@ async fn sec1_http_post_mcp_enforces_session_fail_closed_across_all_non_init_met
             .send()
             .await
             .expect("send missing sid");
-        assert_eq!(missing.status(), 401, "missing session must 401 for {payload}");
+        assert_eq!(
+            missing.status(),
+            401,
+            "missing session must 401 for {payload}"
+        );
 
         let blank = client
             .post(&url)
@@ -282,7 +289,11 @@ async fn sec1_http_post_mcp_enforces_session_fail_closed_across_all_non_init_met
             .send()
             .await
             .expect("send unknown sid");
-        assert_eq!(unknown.status(), 404, "unknown session must 404 for {payload}");
+        assert_eq!(
+            unknown.status(),
+            404,
+            "unknown session must 404 for {payload}"
+        );
     }
     assert!(
         server.sessions().is_empty(),
@@ -351,7 +362,8 @@ async fn sec1_http_post_mcp_enforces_session_fail_closed_across_all_non_init_met
 #[test]
 fn p07_and_sec3_lib_rs_command_registration_invariants_hold() {
     let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let lib_rs = fs::read_to_string(manifest_dir.join("src").join("lib.rs")).expect("read src/lib.rs");
+    let lib_rs =
+        fs::read_to_string(manifest_dir.join("src").join("lib.rs")).expect("read src/lib.rs");
     let secret_store_rs = fs::read_to_string(
         manifest_dir
             .join("src")

@@ -38,8 +38,8 @@ use tokio::sync::{oneshot, Mutex};
 
 use super::antigravity_acp_resilience::{
     clear_slot_exit_guard as clear_exit_guard,
-    clear_slot_exit_guard_if_epoch as clear_exit_guard_if_epoch, AcpSlotPool,
-    LogicalConnectConfig, ResumableSlotMetadata, SlotConnectionContainer, SlotRuntime,
+    clear_slot_exit_guard_if_epoch as clear_exit_guard_if_epoch, AcpSlotPool, LogicalConnectConfig,
+    ResumableSlotMetadata, SlotConnectionContainer, SlotRuntime,
 };
 use super::antigravity_cli::find_agy_command;
 use super::cli_resolver::child_path_env;
@@ -2387,11 +2387,14 @@ async fn status_snapshot_from_state(
         .connect_cwd
         .clone()
         .or_else(|| logical.as_ref().and_then(|cfg| cfg.connect_cwd.clone()));
-    let connect_warn = primary.connect_parent_code_repo_warning.clone().or_else(|| {
-        logical
-            .as_ref()
-            .and_then(|cfg| cfg.connect_parent_code_repo_warning.clone())
-    });
+    let connect_warn = primary
+        .connect_parent_code_repo_warning
+        .clone()
+        .or_else(|| {
+            logical
+                .as_ref()
+                .and_then(|cfg| cfg.connect_parent_code_repo_warning.clone())
+        });
 
     let base = AcpStatusSnapshot {
         connected: true,
@@ -2741,7 +2744,13 @@ async fn ensure_slot_connected_for_session(
     target_slot: AcpRoleSlot,
     fallback_cwd: &str,
 ) -> Result<(), String> {
-    if state.slot_container(target_slot).conn.lock().await.is_some() {
+    if state
+        .slot_container(target_slot)
+        .conn
+        .lock()
+        .await
+        .is_some()
+    {
         return Ok(());
     }
 
@@ -2772,8 +2781,14 @@ async fn ensure_slot_connected_for_session(
         .filter(|p| Path::new(p).is_dir())
         .unwrap_or(fallback_cwd);
     let effective_cwd = resolve_spawn_cwd(Some(preferred_cwd))?;
-    spawn_and_initialize_slot_connection(app, state, target_slot, &effective_cwd, cfg.http_mcp_enabled)
-        .await?;
+    spawn_and_initialize_slot_connection(
+        app,
+        state,
+        target_slot,
+        &effective_cwd,
+        cfg.http_mcp_enabled,
+    )
+    .await?;
     Ok(())
 }
 
@@ -2781,7 +2796,13 @@ async fn find_container_for_session_or_slot<'a>(
     state: &'a AntigravityAcpState,
     sid: &str,
     requested_slot: Option<&str>,
-) -> Result<(AcpRoleSlot, &'a Arc<SlotConnectionContainer<ActiveAcpConnection>>), String> {
+) -> Result<
+    (
+        AcpRoleSlot,
+        &'a Arc<SlotConnectionContainer<ActiveAcpConnection>>,
+    ),
+    String,
+> {
     if let Some(raw_slot) = requested_slot {
         let target_slot = resolve_acp_slot(Some(raw_slot), AcpRoleSlot::Writer)?;
         let container = state.slot_container(target_slot);
@@ -3260,9 +3281,7 @@ async fn load_session_on_container<M: McpAttachmentSource>(
     };
 
     if supports_load_session != Some(true) {
-        return Err(
-            "Antigravity ACP agent does not advertise loadSession capability".to_string(),
-        );
+        return Err("Antigravity ACP agent does not advertise loadSession capability".to_string());
     }
 
     if let Some(old_sid) = old_slot_session_id.as_deref() {
@@ -3457,8 +3476,12 @@ async fn prompt_on_container<M: McpAttachmentSource>(
         let conn = guard
             .as_ref()
             .ok_or_else(|| "Antigravity ACP is not connected".to_string())?;
-        let slot_sess =
-            resolve_live_slot_for_command(&conn.slots, target_slot, &sid, Some(target_slot.as_str()))?;
+        let slot_sess = resolve_live_slot_for_command(
+            &conn.slots,
+            target_slot,
+            &sid,
+            Some(target_slot.as_str()),
+        )?;
         if SlotResetGuard::is_resetting(&conn.resetting_slots, target_slot) {
             return Err(format!(
                 "Cannot send prompt while ACP slot `{}` is resetting its session; wait for completion first",
@@ -3538,7 +3561,9 @@ async fn prompt_on_container<M: McpAttachmentSource>(
                 let conn = guard
                     .as_ref()
                     .filter(|c| c.epoch == my_epoch)
-                    .ok_or_else(|| "Antigravity ACP connection closed during MCP refresh".to_string())?;
+                    .ok_or_else(|| {
+                        "Antigravity ACP connection closed during MCP refresh".to_string()
+                    })?;
                 conn.next_id.fetch_add(1, Ordering::Relaxed)
             };
 
@@ -3554,9 +3579,8 @@ async fn prompt_on_container<M: McpAttachmentSource>(
             {
                 Ok(v) => v,
                 Err(err) => {
-                    let msg = format!(
-                        "Automatic ACP session/load refresh failed ({reason}): {err}"
-                    );
+                    let msg =
+                        format!("Automatic ACP session/load refresh failed ({reason}): {err}");
                     emit_local_mcp_stale_event(event_target, target_slot, &sid, reason, &msg);
                     return Err(msg);
                 }
@@ -3697,8 +3721,12 @@ pub async fn antigravity_acp_cancel(
         let Some(conn) = guard.as_ref() else {
             return Ok(());
         };
-        let slot_sess =
-            resolve_live_slot_for_command(&conn.slots, target_slot, &sid, Some(target_slot.as_str()))?;
+        let slot_sess = resolve_live_slot_for_command(
+            &conn.slots,
+            target_slot,
+            &sid,
+            Some(target_slot.as_str()),
+        )?;
         Some((
             Arc::clone(&conn.stdin),
             Arc::clone(&conn.pending_permissions),
@@ -3868,8 +3896,14 @@ pub async fn antigravity_acp_respond_permission(
         "result": build_permission_response_result(option_id.as_deref()),
     });
     if let Err(err) = write_jsonrpc_line(&stdin, &reply).await {
-        rollback_permission_if_epoch(&container.conn_epoch, &pending_perms, my_epoch, req_key, entry)
-            .await;
+        rollback_permission_if_epoch(
+            &container.conn_epoch,
+            &pending_perms,
+            my_epoch,
+            req_key,
+            entry,
+        )
+        .await;
         return Err(err);
     }
 
@@ -6515,7 +6549,11 @@ mod tests {
                 if let Some(cb) = &self.on_query_fingerprint {
                     cb();
                 }
-                self.state.lock().unwrap().as_ref().map(|(_, _, b)| b.clone())
+                self.state
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .map(|(_, _, b)| b.clone())
             })
         }
 
@@ -6554,7 +6592,9 @@ mod tests {
                 cwd: cwd.to_string(),
                 config_options: Vec::new(),
                 attached_local_mcp: attached_binding.is_some(),
-                local_mcp_scope: attached_binding.as_ref().map(|b| b.scope.as_str().to_string()),
+                local_mcp_scope: attached_binding
+                    .as_ref()
+                    .map(|b| b.scope.as_str().to_string()),
                 effective_mcp_scope: attached_binding
                     .as_ref()
                     .map(|b| slot.effective_scope(b.scope).as_str().to_string()),
@@ -6602,12 +6642,7 @@ mod tests {
             event_target: AcpEventTarget::TestSink(events),
         };
         let task = tokio::spawn(async move {
-            run_stdout_demux_loop(
-                BufReader::new(stdout_rx),
-                sink,
-                MAX_ACP_STDOUT_LINE_BYTES,
-            )
-            .await;
+            run_stdout_demux_loop(BufReader::new(stdout_rx), sink, MAX_ACP_STDOUT_LINE_BYTES).await;
         });
         (stdin_rx, stdout_tx, task)
     }
@@ -6671,7 +6706,11 @@ mod tests {
             );
         }
         {
-            let ac = state.slot_container(AcpRoleSlot::Architect).conn.lock().await;
+            let ac = state
+                .slot_container(AcpRoleSlot::Architect)
+                .conn
+                .lock()
+                .await;
             let conn = ac.as_ref().unwrap();
             conn.pending_rpc.lock().await.insert("2".to_string(), tx_a);
             conn.pending_permissions.lock().await.insert(
@@ -6686,7 +6725,11 @@ mod tests {
             );
         }
         {
-            let rc = state.slot_container(AcpRoleSlot::Reviewer).conn.lock().await;
+            let rc = state
+                .slot_container(AcpRoleSlot::Reviewer)
+                .conn
+                .lock()
+                .await;
             let conn = rc.as_ref().unwrap();
             conn.pending_rpc.lock().await.insert("3".to_string(), tx_r);
             conn.pending_permissions.lock().await.insert(
@@ -6730,19 +6773,43 @@ mod tests {
         assert_eq!(emitted[0]["resumableSessionId"], json!("sess-arch-1"));
 
         // Writer and Reviewer remain 100% live and unperturbed!
-        assert_eq!(state.slot_container(AcpRoleSlot::Writer).current_epoch(), writer_ep);
-        assert_eq!(state.slot_container(AcpRoleSlot::Reviewer).current_epoch(), rev_ep);
-        assert!(rx_w.try_recv().is_err(), "writer RPC waiter must stay pending");
-        assert!(rx_r.try_recv().is_err(), "reviewer RPC waiter must stay pending");
+        assert_eq!(
+            state.slot_container(AcpRoleSlot::Writer).current_epoch(),
+            writer_ep
+        );
+        assert_eq!(
+            state.slot_container(AcpRoleSlot::Reviewer).current_epoch(),
+            rev_ep
+        );
+        assert!(
+            rx_w.try_recv().is_err(),
+            "writer RPC waiter must stay pending"
+        );
+        assert!(
+            rx_r.try_recv().is_err(),
+            "reviewer RPC waiter must stay pending"
+        );
         {
             let wc = state.slot_container(AcpRoleSlot::Writer).conn.lock().await;
             let w_conn = wc.as_ref().expect("writer must stay connected");
-            assert!(w_conn.pending_permissions.lock().await.contains_key("perm-w"));
+            assert!(w_conn
+                .pending_permissions
+                .lock()
+                .await
+                .contains_key("perm-w"));
         }
         {
-            let rc = state.slot_container(AcpRoleSlot::Reviewer).conn.lock().await;
+            let rc = state
+                .slot_container(AcpRoleSlot::Reviewer)
+                .conn
+                .lock()
+                .await;
             let r_conn = rc.as_ref().expect("reviewer must stay connected");
-            assert!(r_conn.pending_permissions.lock().await.contains_key("perm-r"));
+            assert!(r_conn
+                .pending_permissions
+                .lock()
+                .await
+                .contains_key("perm-r"));
         }
 
         let snap = status_snapshot_from_state(&state, None).await;
@@ -6798,7 +6865,9 @@ mod tests {
         assert_eq!(container.current_epoch(), new_epoch);
         let guard = container.conn.lock().await;
         assert_eq!(
-            guard.as_ref().map(|c| c.slots[&AcpRoleSlot::Writer].session_id.as_str()),
+            guard
+                .as_ref()
+                .map(|c| c.slots[&AcpRoleSlot::Writer].session_id.as_str()),
             Some("sess-new")
         );
         assert!(events.lock().unwrap().is_empty());
@@ -6838,8 +6907,18 @@ mod tests {
         let target = AcpEventTarget::TestSink(Arc::clone(&events));
         disconnect_inner(&state, Some(AcpRoleSlot::Reviewer), Some(&target)).await;
 
-        assert!(state.slot_container(AcpRoleSlot::Reviewer).conn.lock().await.is_none());
-        assert!(state.slot_container(AcpRoleSlot::Writer).conn.lock().await.is_some());
+        assert!(state
+            .slot_container(AcpRoleSlot::Reviewer)
+            .conn
+            .lock()
+            .await
+            .is_none());
+        assert!(state
+            .slot_container(AcpRoleSlot::Writer)
+            .conn
+            .lock()
+            .await
+            .is_some());
         let emitted = events.lock().unwrap().clone();
         assert_eq!(emitted.len(), 1);
         assert_eq!(emitted[0]["kind"], json!("disconnected"));
@@ -6983,7 +7062,10 @@ mod tests {
                 handled = true;
                 line.clear();
             }
-            assert!(handled, "responder must observe session/load RPC before shutdown");
+            assert!(
+                handled,
+                "responder must observe session/load RPC before shutdown"
+            );
         });
 
         let res = load_session_on_container(
@@ -7066,12 +7148,10 @@ mod tests {
                 let method = req["method"].as_str().unwrap().to_string();
                 seen_methods_task.lock().unwrap().push(method.clone());
                 let result = if method == "session/load" {
-                    assert!(
-                        req["params"]["mcpServers"][0]["headers"][0]["value"]
-                            .as_str()
-                            .unwrap()
-                            .contains("token-v2")
-                    );
+                    assert!(req["params"]["mcpServers"][0]["headers"][0]["value"]
+                        .as_str()
+                        .unwrap()
+                        .contains("token-v2"));
                     json!({})
                 } else if method == "session/prompt" {
                     json!({ "stopReason": "end_turn" })
@@ -7265,7 +7345,10 @@ mod tests {
         .await
         .expect_err("recheck drift after session/load must abort before session/prompt");
         assert!(err.contains("remained stale"));
-        assert_eq!(*seen_methods.lock().unwrap(), vec!["session/load".to_string()]);
+        assert_eq!(
+            *seen_methods.lock().unwrap(),
+            vec!["session/load".to_string()]
+        );
         let emitted = events.lock().unwrap().clone();
         assert_eq!(emitted.len(), 1);
         assert_eq!(emitted[0]["kind"], json!("local_mcp_stale"));

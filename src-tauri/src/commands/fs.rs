@@ -1367,7 +1367,11 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
             let _ = check_target_not_symlink_or_reparse(src, "copy from")?;
             let _ = check_target_not_symlink_or_reparse(dest, "copy into")?;
             // 安全不变量（STD-003）：创建子目录前校验写作用域、符号链接与写权威。
-            guard_write(dest, &virtualize_project_storage_path(dest), WriteMode::Atomic)?;
+            guard_write(
+                dest,
+                &virtualize_project_storage_path(dest),
+                WriteMode::Atomic,
+            )?;
             fs::create_dir_all(dest)
                 .map_err(|e| format!("Failed to create dir '{}': {}", dest.display(), e))?;
 
@@ -1406,7 +1410,8 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
                     guard_write(&dest_path, &virtual_dest, WriteMode::Atomic)?;
                     let mut input = fs::File::open(&path)
                         .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
-                    let mut staged = StagedBytes::prepare_from_reader(&dest_path, &mut input, None)?;
+                    let mut staged =
+                        StagedBytes::prepare_from_reader(&dest_path, &mut input, None)?;
                     drop(input);
                     staged.commit(&dest_path, |from, to| fs::rename(from, to))?;
                     crate::agent_gate::invalidate_rollback_ticket(&physical_rollback_key(
@@ -3486,50 +3491,30 @@ mod tests {
         let batch_outside = vec![(outside.to_string(), "pwn".to_string())];
 
         for err in [
-            do_read_file(outside).err().expect("read_file err"),
-            do_write_file(outside, "pwn").err().expect("write_file err"),
-            do_write_file_atomic(outside, "pwn")
-                .err()
-                .expect("write_file_atomic err"),
-            do_write_files_atomic(&batch_outside, None)
-                .err()
-                .expect("write_files_atomic err"),
-            do_delete_file(outside).err().expect("delete_file err"),
-            do_delete_file_if_unchanged(outside, "x")
-                .err()
-                .expect("delete_file_if_unchanged err"),
-            do_copy_file(outside, &in_scope_str, false)
-                .err()
-                .expect("copy_file src err"),
-            do_copy_file(&in_scope_str, outside, false)
-                .err()
-                .expect("copy_file dst err"),
+            do_read_file(outside).expect_err("read_file err"),
+            do_write_file(outside, "pwn").expect_err("write_file err"),
+            do_write_file_atomic(outside, "pwn").expect_err("write_file_atomic err"),
+            do_write_files_atomic(&batch_outside, None).expect_err("write_files_atomic err"),
+            do_delete_file(outside).expect_err("delete_file err"),
+            do_delete_file_if_unchanged(outside, "x").expect_err("delete_file_if_unchanged err"),
+            do_copy_file(outside, &in_scope_str, false).expect_err("copy_file src err"),
+            do_copy_file(&in_scope_str, outside, false).expect_err("copy_file dst err"),
             do_copy_directory(outside, &temp_ok.to_string_lossy())
-                .err()
-                .expect("copy_directory src err"),
+                .expect_err("copy_directory src err"),
             do_copy_directory(&temp_ok.to_string_lossy(), outside)
-                .err()
-                .expect("copy_directory dst err"),
-            do_list_directory(outside).err().expect("list_directory err"),
-            do_create_directory(outside)
-                .err()
-                .expect("create_directory err"),
-            do_file_exists(outside).err().expect("file_exists err"),
-            do_path_is_directory(outside)
-                .err()
-                .expect("path_is_directory err"),
-            do_get_file_modified_time(outside)
-                .err()
-                .expect("get_file_modified_time err"),
-            do_get_file_size(outside).err().expect("get_file_size err"),
-            do_get_file_md5(outside).err().expect("get_file_md5 err"),
+                .expect_err("copy_directory dst err"),
+            do_list_directory(outside).expect_err("list_directory err"),
+            do_create_directory(outside).expect_err("create_directory err"),
+            do_file_exists(outside).expect_err("file_exists err"),
+            do_path_is_directory(outside).expect_err("path_is_directory err"),
+            do_get_file_modified_time(outside).expect_err("get_file_modified_time err"),
+            do_get_file_size(outside).expect_err("get_file_size err"),
+            do_get_file_md5(outside).expect_err("get_file_md5 err"),
             do_read_file_as_base64(outside)
                 .err()
                 .expect("read_file_as_base64 err"),
-            do_preprocess_file(outside).err().expect("preprocess_file err"),
-            do_find_related_wiki_pages(outside, "x.md")
-                .err()
-                .expect("find_related_wiki_pages err"),
+            do_preprocess_file(outside).expect_err("preprocess_file err"),
+            do_find_related_wiki_pages(outside, "x.md").expect_err("find_related_wiki_pages err"),
         ] {
             assert!(
                 err.contains("FS_SCOPE_DENIED"),
@@ -4462,10 +4447,8 @@ mod tests {
             }
         }
 
-        let base = std::env::temp_dir().join(format!(
-            "niko-fs-copy-junction-{}",
-            uuid::Uuid::new_v4()
-        ));
+        let base =
+            std::env::temp_dir().join(format!("niko-fs-copy-junction-{}", uuid::Uuid::new_v4()));
         let src_dir = base.join("src");
         let dest_dir = base.join("dest");
         let outside_dir = base.join("outside");
@@ -4491,11 +4474,8 @@ mod tests {
             .expect("spawn mklink /J");
         assert!(status.success(), "mklink /J failed: {status}");
 
-        let copy_err = do_copy_directory(
-            &src_dir.to_string_lossy(),
-            &dest_dir.to_string_lossy(),
-        )
-        .expect_err("copy_recursive must reject junction sub-directory in destination");
+        let copy_err = do_copy_directory(&src_dir.to_string_lossy(), &dest_dir.to_string_lossy())
+            .expect_err("copy_recursive must reject junction sub-directory in destination");
         assert!(
             copy_err.contains("symlink") || copy_err.contains("reparse"),
             "unexpected copy error: {copy_err}"
@@ -4503,11 +4483,9 @@ mod tests {
         assert!(!outside_dir.join("payload.md").exists());
 
         assert!(do_delete_file(&junction_sub.to_string_lossy()).is_err());
-        let in_lock_err = delete_path_locked_with_retries(
-            &junction_sub,
-            &junction_sub.to_string_lossy(),
-        )
-        .expect_err("in-lock delete must reject junction/reparse point");
+        let in_lock_err =
+            delete_path_locked_with_retries(&junction_sub, &junction_sub.to_string_lossy())
+                .expect_err("in-lock delete must reject junction/reparse point");
         assert!(
             in_lock_err.contains("symlink") || in_lock_err.contains("reparse"),
             "unexpected in-lock junction delete error: {in_lock_err}"
@@ -4515,9 +4493,8 @@ mod tests {
         assert_eq!(fs::read_to_string(&outside_keep).unwrap(), "stay-intact");
 
         let missing = base.join("missing.md");
-        let missing_err =
-            delete_path_locked_with_retries(&missing, &missing.to_string_lossy())
-                .expect_err("deleting nonexistent file at attempt 0 must return Err");
+        let missing_err = delete_path_locked_with_retries(&missing, &missing.to_string_lossy())
+            .expect_err("deleting nonexistent file at attempt 0 must return Err");
         assert!(
             missing_err.starts_with("Failed to delete file "),
             "unexpected missing delete error: {missing_err}"
@@ -4567,15 +4544,21 @@ mod tests {
             serde_json::json!("a.txt")
         );
         assert_eq!(
-            serde_json::to_value(FsPickOpenResult::Multiple(vec!["a.txt".into(), "b.txt".into()]))
-                .unwrap(),
+            serde_json::to_value(FsPickOpenResult::Multiple(vec![
+                "a.txt".into(),
+                "b.txt".into()
+            ]))
+            .unwrap(),
             serde_json::json!(["a.txt", "b.txt"])
         );
     }
 
     #[test]
     fn classify_default_path_handles_bare_filenames_dirs_and_nested_paths() {
-        assert_eq!(classify_default_path("", false), DefaultPathParts::default());
+        assert_eq!(
+            classify_default_path("", false),
+            DefaultPathParts::default()
+        );
         assert_eq!(
             classify_default_path("   ", true),
             DefaultPathParts::default()
@@ -4740,7 +4723,10 @@ mod tests {
             err_existing.contains("STATUS_JSON_REQUIRES_ATOMIC"),
             "expected STATUS_JSON_REQUIRES_ATOMIC, got: {err_existing}"
         );
-        assert_eq!(fs::read_to_string(&status_path).unwrap(), r#"{"original":1}"#);
+        assert_eq!(
+            fs::read_to_string(&status_path).unwrap(),
+            r#"{"original":1}"#
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -4856,10 +4842,8 @@ mod tests {
 
     #[test]
     fn std001_open_file_grant_reads_and_preprocesses_without_cache_or_temp_spill() {
-        let root = std::env::temp_dir().join(format!(
-            "nb-std001-open-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("nb-std001-open-{}", uuid::Uuid::new_v4().simple()));
         fs::create_dir_all(&root).unwrap();
         let unique_name = format!("readonly-{}.txt", uuid::Uuid::new_v4().simple());
         let book = root.join(&unique_name);
@@ -4943,10 +4927,8 @@ mod tests {
 
     #[test]
     fn std003_copy_file_and_copy_directory_enforce_guard_write_and_atomic_commit() {
-        let root = std::env::temp_dir().join(format!(
-            "nb-std003-copy-{}",
-            uuid::Uuid::new_v4().simple()
-        ));
+        let root =
+            std::env::temp_dir().join(format!("nb-std003-copy-{}", uuid::Uuid::new_v4().simple()));
         let src_dir = root.join("src");
         let dst_dir = root.join("dst");
         let ungranted_dir = root.join("ungranted");

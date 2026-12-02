@@ -830,8 +830,7 @@ mod tests {
             &["gate.check_mechanical", "draft.read", "draft.list"]
         );
         assert!(
-            writer_rev_msg.contains("reviewer")
-                && writer_rev_msg.contains("niko-buddy-reviewer")
+            writer_rev_msg.contains("reviewer") && writer_rev_msg.contains("niko-buddy-reviewer")
         );
 
         assert_eq!(

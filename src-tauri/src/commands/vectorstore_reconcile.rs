@@ -321,11 +321,7 @@ fn pending_queue_lock(project_path: &str) -> Arc<Mutex<()>> {
     let mut locks = PENDING_QUEUE_LOCKS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    Arc::clone(
-        locks
-            .entry(key)
-            .or_insert_with(|| Arc::new(Mutex::new(()))),
-    )
+    Arc::clone(locks.entry(key).or_insert_with(|| Arc::new(Mutex::new(()))))
 }
 
 fn read_reconcile_pending_unlocked(project_path: &str) -> Vec<ReconcilePendingEntry> {
@@ -371,9 +367,7 @@ where
     F: FnOnce(&mut Vec<ReconcilePendingEntry>) -> Result<R, String>,
 {
     let lock = pending_queue_lock(project_path);
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let mut entries = read_reconcile_pending_unlocked(project_path);
     let before = entries.clone();
     let result = f(&mut entries)?;
@@ -387,9 +381,7 @@ where
 /// must never block or poison the reconcile).
 pub(crate) fn read_reconcile_pending(project_path: &str) -> Vec<ReconcilePendingEntry> {
     let lock = pending_queue_lock(project_path);
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     read_reconcile_pending_unlocked(project_path)
 }
 
@@ -401,9 +393,7 @@ pub(crate) fn write_reconcile_pending(
     entries: &[ReconcilePendingEntry],
 ) -> Result<(), String> {
     let lock = pending_queue_lock(project_path);
-    let _guard = lock
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     write_reconcile_pending_unlocked(project_path, entries)
 }
 
