@@ -1409,7 +1409,7 @@ export function trimContextPack(
   const result: ContextPack = { ...pack }
   let total = dump.length
   // §GAP-89-02 dropOrder 有序丢弃（ainovel chapterWriterPrompt dropOrder +
-  // context-compact.ts CONTEXT_DROP_ORDER 同源顺序：键集合完全一致 28 键，
+  // context-compact.ts CONTEXT_DROP_ORDER 同源顺序：键集合完全一致 29 键，
   // techniqueBlocks 位置对齐 compact 顺序（recentChapterContents=80 →
   // recentSummaries=90 → characterAuras=100 → cognitionStates=110 →
   // relatedSettings=120 → techniqueBlocks=130）。超预算时先丢低优先级

@@ -199,6 +199,12 @@ export async function saveSegmentSummaries(
 export interface FormatSegmentSummariesOptions {
   /** 仅注入早于当前章（< beforeChapter）的段摘要与章节结算，防止未来章节剧透。 */
   beforeChapter?: number
+  /** 当前章所属卷号（>=1）；缺少 volumeEndChapters 映射时仅允许 < beforeVolume 的卷总结注入。 */
+  beforeVolume?: number
+  /** 已知各卷的末章号映射（volumeNumber -> endChapter）；存在映射时仅允许 endChapter < beforeChapter。 */
+  volumeEndChapters?: Readonly<Record<number, number>>
+  /** 已知各弧标签的末章号映射（arcLabel -> endChapter）；存在映射时仅允许 endChapter < beforeChapter。 */
+  arcEndChapters?: Readonly<Record<string, number>>
   /** 最大输出字符预算（默认 3000）。 */
   maxChars?: number
 }
@@ -206,12 +212,29 @@ export interface FormatSegmentSummariesOptions {
 const DEFAULT_SEGMENT_SUMMARY_MAX_CHARS = 3000
 
 /**
+ * 判断摘要表中是否包含卷/弧级摘要键（除纯数字段、`chapter:<N>`、`arc_review:<N>` 之外的键），
+ * 以便调用方按需加载卷-章边界映射。
+ */
+export function hasVolumeOrArcSummaryKeys(store: SegmentSummaries | null | undefined): boolean {
+  if (!store || typeof store !== "object") return false
+  for (const [key, rawVal] of Object.entries(store)) {
+    if (typeof rawVal !== "string" || !rawVal.trim()) continue
+    if (/^\d+$/.test(key) || /^(?:chapter|arc_review):(\d+)$/.test(key)) continue
+    return true
+  }
+  return false
+}
+
+/**
  * 将 `.novel/segment-summaries.json` 格式化为可供 ContextPack 注入的跨章段摘要文本。
  *
  * - 空表或无匹配条目返回 `""`（保证无数据时零字节增量）；
- * - 当传入有效 `beforeChapter`（>=1）时，过滤 `segmentRange(idx).startChapter >= beforeChapter`
- *   的数字段及 `chapter:<N>` / `arc_review:<N>` 中 `N >= beforeChapter` 的条目；
- * - 对 `workflow_settle_arc` 写入的别名键（如 `arc:*`、`volume:*`、`v*`）按正文去重，避免重复占预算。
+ * - 当传入有效 `beforeChapter`（>=1）时：
+ *   - 过滤 `segmentRange(idx).startChapter >= beforeChapter` 的数字段及 `chapter:<N>` / `arc_review:<N>`（`N >= beforeChapter`）；
+ *   - 对 `volume:<V>` / `v<V>` / `arc:v<V>` / `arc_review:v<V>` / `v<V>:<arcLabel>` 按 `volumeEndChapters` / `beforeVolume` 过滤；
+ *     若缺少可验证的卷边界映射则 fail-closed 拦截，防止未来卷剧透；
+ *   - 对 `arc:<label>` 与其他别名键，在缺失 `< beforeChapter` 边界映射时同样 fail-closed 拦截；
+ * - 按正文去重并控制在 `maxChars` 预算内。
  */
 export function formatSegmentSummariesForContext(
   store: SegmentSummaries | null | undefined,
@@ -224,6 +247,14 @@ export function formatSegmentSummariesForContext(
     options.beforeChapter >= 1
       ? Math.floor(options.beforeChapter)
       : undefined
+  const beforeVolume =
+    typeof options?.beforeVolume === "number" &&
+    Number.isFinite(options.beforeVolume) &&
+    options.beforeVolume >= 1
+      ? Math.floor(options.beforeVolume)
+      : undefined
+  const volumeEndChapters = options?.volumeEndChapters
+  const arcEndChapters = options?.arcEndChapters
   const maxChars =
     typeof options?.maxChars === "number" &&
     Number.isFinite(options.maxChars) &&
@@ -234,9 +265,23 @@ export function formatSegmentSummariesForContext(
   const entries = Object.entries(store)
   if (entries.length === 0) return ""
 
-  // 记录仅属于未来章（>= beforeChapter）的值，防止其别名键（arc:/volume:/v*）绕过章号过滤
+  const isVolumeAllowed = (volNum: number): boolean => {
+    if (beforeChapter === undefined) return true
+    if (beforeChapter <= 1) return false
+    const mappedEnd = volumeEndChapters?.[volNum]
+    if (typeof mappedEnd === "number" && Number.isFinite(mappedEnd)) {
+      return mappedEnd < beforeChapter
+    }
+    if (beforeVolume !== undefined) {
+      return volNum < beforeVolume
+    }
+    // Fail-closed：已知当前章号但无法判定卷边界时，不注入未映射卷总结
+    return false
+  }
+
+  // 记录仅属于未来章/未来卷的值，防止别名键通过相同正文绕过过滤
   const futureOnlyValues = new Set<string>()
-  const passedChapterValues = new Set<string>()
+  const passedScopedValues = new Set<string>()
   for (const [key, rawVal] of entries) {
     const val = typeof rawVal === "string" ? rawVal.trim() : ""
     if (!val) continue
@@ -246,17 +291,31 @@ export function formatSegmentSummariesForContext(
       if (beforeChapter !== undefined && ch >= beforeChapter) {
         futureOnlyValues.add(val)
       } else {
-        passedChapterValues.add(val)
+        passedScopedValues.add(val)
+      }
+      continue
+    }
+    const volMatch =
+      /^(?:volume:|v)(\d+)$/.exec(key) ??
+      /^(?:arc|arc_review):v(\d+)$/.exec(key) ??
+      /^v(\d+):(.+)$/.exec(key)
+    if (volMatch) {
+      const volNum = Number(volMatch[1])
+      if (isVolumeAllowed(volNum)) {
+        passedScopedValues.add(val)
+      } else {
+        futureOnlyValues.add(val)
       }
     }
   }
-  for (const val of passedChapterValues) {
+  for (const val of passedScopedValues) {
     futureOnlyValues.delete(val)
   }
 
   const numericLines: Array<{ order: number; line: string; val: string }> = []
   const chapterLines: Array<{ order: number; line: string; val: string }> = []
   const arcReviewLines: Array<{ order: number; line: string; val: string }> = []
+  const volumeLines: Array<{ order: number; key: string; line: string; val: string }> = []
   const aliasLines: Array<{ key: string; line: string; val: string }> = []
 
   for (const [key, rawVal] of entries) {
@@ -299,8 +358,81 @@ export function formatSegmentSummariesForContext(
       continue
     }
 
-    if (beforeChapter !== undefined && beforeChapter <= 1) continue
+    const volDirectMatch = /^(?:volume:|v)(\d+)$/.exec(key)
+    if (volDirectMatch) {
+      const volNum = Number(volDirectMatch[1])
+      if (!isVolumeAllowed(volNum)) continue
+      volumeLines.push({
+        order: volNum,
+        key,
+        val,
+        line: `- [第${volNum}卷总结] ${val}`,
+      })
+      continue
+    }
+
+    const arcVolMatch = /^arc:v(\d+)$/.exec(key)
+    if (arcVolMatch) {
+      const volNum = Number(arcVolMatch[1])
+      if (!isVolumeAllowed(volNum)) continue
+      volumeLines.push({
+        order: volNum,
+        key,
+        val,
+        line: `- [第${volNum}卷弧结] ${val}`,
+      })
+      continue
+    }
+
+    const revVolMatch = /^arc_review:v(\d+)$/.exec(key)
+    if (revVolMatch) {
+      const volNum = Number(revVolMatch[1])
+      if (!isVolumeAllowed(volNum)) continue
+      volumeLines.push({
+        order: volNum,
+        key,
+        val,
+        line: `- [第${volNum}卷弧审视] ${val}`,
+      })
+      continue
+    }
+
+    const volArcMatch = /^v(\d+):(.+)$/.exec(key)
+    if (volArcMatch) {
+      const volNum = Number(volArcMatch[1])
+      const arcLabel = volArcMatch[2]
+      if (!isVolumeAllowed(volNum)) continue
+      volumeLines.push({
+        order: volNum,
+        key,
+        val,
+        line: `- [第${volNum}卷·${arcLabel}] ${val}`,
+      })
+      continue
+    }
+
     if (futureOnlyValues.has(val)) continue
+
+    const arcLabelMatch = /^arc:(.+)$/.exec(key)
+    if (arcLabelMatch) {
+      if (beforeChapter !== undefined) {
+        if (beforeChapter <= 1) continue
+        const label = arcLabelMatch[1].trim()
+        const arcEnd = arcEndChapters?.[label]
+        if (typeof arcEnd !== "number" || !Number.isFinite(arcEnd) || arcEnd >= beforeChapter) {
+          continue
+        }
+      }
+      aliasLines.push({
+        key,
+        val,
+        line: `- [${key}] ${val}`,
+      })
+      continue
+    }
+
+    // 其余未标注章节/卷归属的别名键在已知 beforeChapter 时 fail-closed，避免隐式剧透
+    if (beforeChapter !== undefined) continue
     aliasLines.push({
       key,
       val,
@@ -311,12 +443,14 @@ export function formatSegmentSummariesForContext(
   numericLines.sort((a, b) => a.order - b.order)
   chapterLines.sort((a, b) => a.order - b.order)
   arcReviewLines.sort((a, b) => a.order - b.order)
+  volumeLines.sort((a, b) => a.order - b.order || a.key.localeCompare(b.key))
   aliasLines.sort((a, b) => a.key.localeCompare(b.key))
 
   const ordered = [
     ...numericLines,
     ...chapterLines,
     ...arcReviewLines,
+    ...volumeLines,
     ...aliasLines,
   ]
 

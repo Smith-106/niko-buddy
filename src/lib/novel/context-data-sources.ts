@@ -40,7 +40,12 @@ import {
   joinNonEmpty,
 } from "./context-task-brief-builders"
 import { tieredSlice } from "./context-engine-gaps"
-import { formatSegmentSummariesForContext, loadSegmentSummaries } from "./segment-summary"
+import { loadOutlineModel } from "./outline-model-store"
+import {
+  formatSegmentSummariesForContext,
+  hasVolumeOrArcSummaryKeys,
+  loadSegmentSummaries,
+} from "./segment-summary"
 import type { CharacterState, CharacterStateStore } from "./character-state"
 
 const FALLBACK_CHARACTER_STATES_MAX_CHARS = 3000
@@ -976,9 +981,59 @@ export const segmentSummariesDataSource: DataSource<string> = {
       const store = await loadSegmentSummaries(context.projectPath)
       const beforeChapter =
         typeof context.chapterNumber === "number" && context.chapterNumber >= 1
-          ? context.chapterNumber
+          ? Math.floor(context.chapterNumber)
           : undefined
-      return formatSegmentSummariesForContext(store, { beforeChapter })
+      if (beforeChapter === undefined || !hasVolumeOrArcSummaryKeys(store)) {
+        return formatSegmentSummariesForContext(store, { beforeChapter })
+      }
+
+      const volumeEndChapters: Record<number, number> = {}
+      const arcEndChapters: Record<string, number> = {}
+      let beforeVolume: number | undefined
+
+      const { model } = await loadOutlineModel(context.projectPath).catch(() => ({ model: null }))
+      if (model) {
+        for (const vol of model.volumes) {
+          let maxCh = 0
+          for (const ch of vol.chapters) {
+            if (ch.chapter > maxCh) maxCh = ch.chapter
+            if (ch.chapter === beforeChapter) {
+              beforeVolume = beforeVolume === undefined ? vol.number : Math.min(beforeVolume, vol.number)
+            }
+            const chArc = ch.arc?.trim()
+            if (chArc) {
+              arcEndChapters[chArc] = Math.max(arcEndChapters[chArc] ?? 0, ch.chapter)
+            }
+          }
+          if (maxCh > 0) {
+            volumeEndChapters[vol.number] = Math.max(volumeEndChapters[vol.number] ?? 0, maxCh)
+            const volArc = vol.arc?.trim()
+            if (volArc) {
+              arcEndChapters[volArc] = Math.max(arcEndChapters[volArc] ?? 0, maxCh)
+            }
+          }
+        }
+      }
+
+      if (beforeVolume === undefined) {
+        const volumes = await getChapterVolumes(context.projectPath, beforeChapter).catch(() => [])
+        for (const vol of volumes) {
+          beforeVolume = beforeVolume === undefined ? vol.volumeNumber : Math.min(beforeVolume, vol.volumeNumber)
+          if (typeof vol.chapterRangeEnd === "number" && Number.isFinite(vol.chapterRangeEnd)) {
+            volumeEndChapters[vol.volumeNumber] = Math.max(
+              volumeEndChapters[vol.volumeNumber] ?? 0,
+              vol.chapterRangeEnd,
+            )
+          }
+        }
+      }
+
+      return formatSegmentSummariesForContext(store, {
+        beforeChapter,
+        beforeVolume,
+        volumeEndChapters,
+        arcEndChapters,
+      })
     } catch {
       context.recordGap?.("segmentSummaries", "datasource_error")
       return ""

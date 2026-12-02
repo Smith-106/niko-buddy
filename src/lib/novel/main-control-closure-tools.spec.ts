@@ -201,10 +201,17 @@ describe("draft_record_review（独立评审上下文 + 防自证）", () => {
     const draft = makeDraft()
     const expectedSha = await computeCheckpointDigest(draft.content)
     const capturedMessages: AgentMessage[][] = []
+    const capturedSignals: Array<AbortSignal | undefined> = []
 
     llmMocks.streamChat.mockImplementation(
-      async (_cfg: LlmConfig, msgs: AgentMessage[], cb: { onToken: (t: string) => void; onDone: () => void }) => {
+      async (
+        _cfg: LlmConfig,
+        msgs: AgentMessage[],
+        cb: { onToken: (t: string) => void; onDone: () => void },
+        signal?: AbortSignal,
+      ) => {
         capturedMessages.push(msgs)
+        capturedSignals.push(signal)
         cb.onToken(
           JSON.stringify({
             gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
@@ -249,13 +256,18 @@ describe("draft_record_review（独立评审上下文 + 防自证）", () => {
       runDraftRecordReview: runDraftRecordReview as never,
     })[1]
 
-    const out = await reviewTool.execute({
-      draftId: draft.id,
-      expectedSha256: expectedSha.toUpperCase(),
-      focusNotes: "重点核对林澈视角",
-    })
+    const controller = new AbortController()
+    const out = await reviewTool.execute(
+      {
+        draftId: draft.id,
+        expectedSha256: expectedSha.toUpperCase(),
+        focusNotes: "重点核对林澈视角",
+      },
+      controller.signal,
+    )
 
     expect(llmMocks.streamChat).toHaveBeenCalledTimes(1)
+    expect(capturedSignals[0]).toBe(controller.signal)
     expect(capturedMessages).toHaveLength(1)
     expect(capturedMessages[0]).toHaveLength(2)
     expect(capturedMessages[0][0].role).toBe("system")
@@ -351,11 +363,21 @@ describe("export_book（路径沙箱 + 多格式委托）", () => {
 
     for (const forbidden of [
       ".novel/status.json",
+      ".git/config",
+      ".git/hooks/post-checkout",
+      "sub/.git/hooks/post-checkout",
+      ".GIT/config",
+      ".novel./out.txt",
+      "QM /out.txt",
       "QM/outlines/bad.txt",
+      "qm/outlines/bad.txt",
       "wiki/chapters/chapter-001.md",
+      "Wiki/chapters/chapter-001.md",
       "drafts/d.txt",
       ".qm-drafts/x.txt",
       ".niko-buddy/cfg.txt",
+      "canon/facts.txt",
+      "backups/snap.txt",
     ]) {
       expect(() => resolveSafeExportTarget(TEST_PROJECT, forbidden, "txt")).toThrow("禁止向受保护目录")
     }
@@ -402,6 +424,20 @@ describe("export_book（路径沙箱 + 多格式委托）", () => {
     expect(exportNovelDocx).toHaveBeenCalledTimes(1)
     expect(exportNovelEpub).toHaveBeenCalledTimes(1)
     expect(finalizeManuscript).toHaveBeenCalledTimes(1)
+  })
+
+  it("底层导出器返回 success: false 时返回错误前缀而非伪成功", async () => {
+    const exportNovelTxt = vi.fn(async () => ({
+      success: false,
+      message: "没有可导出的章节",
+      chaptersCount: 0,
+    }))
+    const exportTool = createMainControlClosureTools(TEST_PROJECT, {
+      exportNovelTxt: exportNovelTxt as never,
+    })[2]
+
+    const errRes = await exportTool.execute({ format: "txt", exportPath: "exports/empty.txt" })
+    expect(errRes).toContain("错误：export_book 执行失败 - 没有可导出的章节")
   })
 })
 

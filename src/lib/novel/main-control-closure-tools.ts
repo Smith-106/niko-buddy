@@ -74,6 +74,7 @@ export interface IsolatedDraftReviewInput {
   bodySha256: string
   focusNotes?: string
   llmConfig?: LlmConfig
+  signal?: AbortSignal
 }
 
 export interface IsolatedDraftReviewVerdict {
@@ -178,12 +179,19 @@ const SIX_DIM_KEYS = new Set<SixReviewDimensionKey>([
 
 const PROTECTED_EXPORT_SUBDIRS = [
   ".novel",
+  ".git",
   "QM",
   "wiki",
   "drafts",
   ".qm-drafts",
   ".niko-buddy",
+  "canon",
+  "backups",
 ] as const
+
+const FORBIDDEN_EXPORT_SEGMENT_SET = new Set(
+  PROTECTED_EXPORT_SUBDIRS.map((dir) => dir.toLowerCase()),
+)
 
 const ISOLATED_REVIEWER_SYSTEM_PROMPT = [
   "你是独立审校员（isolated reviewer），完全脱离写手主控对话上下文工作。",
@@ -535,6 +543,7 @@ async function runDefaultIsolatedReview(
         streamError = err
       },
     },
+    input.signal,
   )
   if (streamError) {
     throw streamError
@@ -593,17 +602,27 @@ export function resolveSafeExportTarget(
   if (!resolved) {
     throw new Error(`${toolName}: exportPath 路径格式非法`)
   }
+  const canonicalRoot = (normalizeLexicalPath(root) ?? root).replace(/\/+$/, "")
   const cleanResolved = resolved.replace(/\/+$/, "")
-  if (arePathsEqual(cleanResolved, root)) {
+  if (arePathsEqual(cleanResolved, canonicalRoot)) {
     throw new Error(`${toolName}: exportPath 不能直接指向项目根目录本身`)
   }
-  if (!isPathInside(cleanResolved, root)) {
+  if (!isPathInside(cleanResolved, canonicalRoot)) {
     throw new Error(`${toolName}: exportPath 必须位于受信任项目根目录内`)
   }
-  for (const protectedDir of PROTECTED_EXPORT_SUBDIRS) {
-    const forbidden = `${root}/${protectedDir}`
-    if (arePathsEqual(cleanResolved, forbidden) || isPathInside(cleanResolved, forbidden)) {
-      throw new Error(`${toolName}: 禁止向受保护目录写入导出文件（${protectedDir}/）`)
+  const rootSegCount = canonicalRoot.split("/").filter(Boolean).length
+  const relSegments = cleanResolved.split("/").filter(Boolean).slice(rootSegCount)
+  if (relSegments.length === 0) {
+    throw new Error(`${toolName}: exportPath 不能直接指向项目根目录本身`)
+  }
+  for (const seg of relSegments) {
+    // 剥离 Windows/NTFS 路径段尾随的点与空格后再校验受保护目录（大小写无关覆盖 APFS/Win32）。
+    const stripped = seg.replace(/[. ]+$/g, "")
+    if (!stripped || stripped === "." || stripped === "..") {
+      throw new Error(`${toolName}: exportPath 包含非法路径分段（${seg}）`)
+    }
+    if (FORBIDDEN_EXPORT_SEGMENT_SET.has(stripped.toLowerCase())) {
+      throw new Error(`${toolName}: 禁止向受保护目录写入导出文件（${seg}/）`)
     }
   }
   return cleanResolved
@@ -786,7 +805,7 @@ export function createMainControlClosureTools(
       if (parsed.focusNotes) lines.push(`- 重点核查：${parsed.focusNotes}`)
       return lines.join("\n")
     },
-    execute: async (params) => {
+    execute: async (params, signal) => {
       try {
         const root = assertStage2ProjectPath(
           projectPath,
@@ -829,6 +848,7 @@ export function createMainControlClosureTools(
           bodySha256: actualSha256,
           ...(parsed.focusNotes !== undefined ? { focusNotes: parsed.focusNotes } : {}),
           ...(deps?.llmConfig ? { llmConfig: deps.llmConfig } : {}),
+          ...(signal ? { signal } : {}),
         }
 
         const verdict = deps?.runIsolatedReview
@@ -936,7 +956,12 @@ export function createMainControlClosureTools(
         const parsed = parseExportBookRequest(projectPath, params, expectedProjectPath)
         const exportMod = await import("./export")
 
-        let outcome: Record<string, unknown>
+        let outcome: {
+          format: ExportBookFormat
+          success?: boolean
+          message?: string
+          [key: string]: unknown
+        }
         switch (parsed.format) {
           case "txt": {
             const runner = deps?.exportNovelTxt ?? exportMod.exportNovelTxt
@@ -1020,6 +1045,14 @@ export function createMainControlClosureTools(
             }
             break
           }
+        }
+
+        if (outcome.success === false) {
+          const detail =
+            typeof outcome.message === "string" && outcome.message.trim()
+              ? outcome.message.trim()
+              : "导出器返回失败"
+          return `错误：export_book 执行失败 - ${detail}`
         }
 
         return formatMainControlMcpOutput(

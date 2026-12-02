@@ -22,7 +22,7 @@ import {
   type BudgetExceededRecord,
 } from "./context-compact"
 
-// §GAP-103(f) RV-004/RV-014 漂移护栏：trim fields 表键快照（28 键，与 CONTEXT_DROP_ORDER 同源）。
+// §GAP-103(f) RV-004/RV-014 漂移护栏：trim fields 表键快照（29 键，与 CONTEXT_DROP_ORDER 同源）。
 // 单边增键/删键/改名即红；改顺序需同步更新本快照 + droporder.spec。
 const TRIM_FIELDS_SNAPSHOT: string[] = [
   "graphSearchResults", "searchResults", "references", "referenceBindings", "relatedChapters",

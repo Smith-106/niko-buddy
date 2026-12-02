@@ -1534,18 +1534,28 @@ describe("segmentSummariesDataSource", () => {
     expect(recordGap).not.toHaveBeenCalled()
   })
 
-  it("按 beforeChapter 过滤未来章节并去重别名键", async () => {
+  it("按 beforeChapter 与卷边界过滤未来章节/未来卷并去重别名键", async () => {
     const recordGap = vi.fn()
-    mocks.readFile.mockResolvedValueOnce(
-      JSON.stringify({
-        "0": "第1-10章总括：主角初入宗门并突破炼气。",
-        "chapter:3": "第1卷小结：宗门大比夺魁。",
-        "arc:初入宗门": "第1卷小结：宗门大比夺魁。",
-        "volume:1": "卷一收束：启程前往王都。",
-        "chapter:5": "未来第5章剧透：不应注入第4章。",
-        "arc:v2": "未来第5章剧透：不应注入第4章。",
-      }),
-    )
+    const summaryPayload = JSON.stringify({
+      "0": "第1-10章总括：主角初入宗门并突破炼气。",
+      "chapter:3": "第1卷小结：宗门大比夺魁。",
+      "arc:初入宗门": "第1卷小结：宗门大比夺魁。",
+      "volume:1": "卷一收束：启程前往王都。",
+      "volume:2": "未来第二卷终局：决战皇城。",
+      "v2": "未来第二卷终局：决战皇城。",
+      "chapter:5": "未来第5章剧透：不应注入第4章。",
+      "arc:v2": "未来第5章剧透：不应注入第4章。",
+    })
+    mocks.readFile.mockResolvedValueOnce(summaryPayload)
+    mocks.getChapterVolumes.mockResolvedValueOnce([
+      {
+        volumeNumber: 2,
+        title: "第二卷",
+        summary: "",
+        chapterRangeStart: 4,
+        chapterRangeEnd: 6,
+      },
+    ])
     const result = await segmentSummariesDataSource.load({
       ...context,
       chapterNumber: 4,
@@ -1554,9 +1564,22 @@ describe("segmentSummariesDataSource", () => {
     expect(result).toContain("第1-10章总括")
     expect(result).toContain("第1卷小结")
     expect(result).toContain("卷一收束")
+    expect(result).not.toContain("未来第二卷终局")
     expect(result).not.toContain("未来第5章剧透")
     expect(result.match(/第1卷小结：宗门大比夺魁/g)).toHaveLength(1)
     expect(recordGap).not.toHaveBeenCalled()
+
+    // 若缺少卷边界元数据，对未映射卷键保持 fail-closed 拦截
+    mocks.readFile.mockResolvedValueOnce(summaryPayload)
+    mocks.getChapterVolumes.mockResolvedValueOnce([])
+    const failClosed = await segmentSummariesDataSource.load({
+      ...context,
+      chapterNumber: 4,
+      recordGap,
+    })
+    expect(failClosed).toContain("第1卷小结")
+    expect(failClosed).not.toContain("卷一收束")
+    expect(failClosed).not.toContain("未来第二卷终局")
   })
 })
 

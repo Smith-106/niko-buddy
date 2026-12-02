@@ -498,6 +498,7 @@ export { checkFinaleAutoComplete, getChapterVolumes, parseVolumeMeta } from "./v
 export type { FinaleAutoCompleteInput, VolumeMeta } from "./volume"
 export {
   formatSegmentSummariesForContext,
+  hasVolumeOrArcSummaryKeys,
   loadSegmentSummaries,
   saveSegmentSummaries,
   saveSegmentSummariesChecked,

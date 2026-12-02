@@ -34,6 +34,7 @@ import {
   saveBookRules,
   saveDirectorPersisted,
   saveOutlineModel,
+  saveSegmentSummaries,
   saveWorldBlueprint,
   type OutlineModelChapter,
 } from "./index"
@@ -237,7 +238,7 @@ async function seedThreeChapterProject(projectPath: string): Promise<{ outlineSn
         number: 2,
         title: "第二卷 暗潮",
         arc: "破局",
-        chapters: [makeOutlineChapter(2, 4, "破局")],
+        chapters: [4, 5, 6].map((ch) => makeOutlineChapter(2, ch, "破局")),
       },
     ],
   })
@@ -571,6 +572,18 @@ describe("G2 多章闭环 E2E（Stub LLM + 真实磁盘文件系统）", () => {
       volume_summary: true,
     })
 
+    // 写入第 2 卷（第4-6章）未来结算摘要到真实磁盘，验证第 4 章 ContextPack 仅注入第 1 卷并阻断未来第 2 卷剧透
+    await saveSegmentSummaries(projectPath, {
+      ...savedSegs,
+      "chapter:6": "未来第6章剧透：王都钟楼坍塌。",
+      "volume:2": "未来第2卷剧透：盐帮总舵覆灭。",
+      "v2": "未来第2卷剧透：盐帮总舵覆灭。",
+      "arc:v2": "未来第2卷弧结剧透。",
+      "arc_review:v2": "未来第2卷弧审视剧透。",
+      "v2:破局": "未来第2卷破局线剧透。",
+      "arc:破局": "未来第2卷破局线剧透。",
+    })
+
     // ── 第 4 章：真实 buildContextPack + contextPackToPrompt 注入跨章段摘要 ──
     const packCh4 = await buildContextPack(projectPath, "生成第4章", 4, {
       offlineMode: true,
@@ -578,9 +591,13 @@ describe("G2 多章闭环 E2E（Stub LLM + 真实磁盘文件系统）", () => {
     })
     expect(packCh4.segmentSummaries).toContain("雾港三号暗渠")
     expect(packCh4.segmentSummaries).toContain("第一卷雾港线完整闭合")
+    expect(packCh4.segmentSummaries).not.toContain("未来第6章剧透")
+    expect(packCh4.segmentSummaries).not.toContain("未来第2卷剧透")
+    expect(packCh4.segmentSummaries).not.toContain("未来第2卷")
     const promptCh4 = contextPackToPrompt(packCh4)
     expect(promptCh4).toContain("## 跨章段摘要")
     expect(promptCh4).toContain("雾港三号暗渠")
+    expect(promptCh4).not.toContain("未来第2卷")
 
     // ── 安全导出全书并核验 QM/ 未被污染 ──
     const exportRun = await runMainControlAgent({
@@ -645,8 +662,16 @@ describe("G2 多章闭环 E2E（Stub LLM + 真实磁盘文件系统）", () => {
     expect(cancelRun.steps.find((s) => s.callId === "call_reject_settle")?.status).toBe("cancelled")
     expect(await loadSegmentSummaries(projectPath)).toEqual({})
 
-    // 2. export_book 越界与受保护路径 fail-closed
-    for (const [idx, badPath] of ["../escape.txt", ".novel/status.json", "QM/pwn.txt"].entries()) {
+    // 2. export_book 越界、.git、尾随点/空格与受保护路径 fail-closed
+    for (const [idx, badPath] of [
+      "../escape.txt",
+      ".novel/status.json",
+      ".git/config",
+      ".novel./escape.txt",
+      "QM /escape.txt",
+      "QM/pwn.txt",
+      "canon/pwn.txt",
+    ].entries()) {
       const badCallId = `call_bad_export_${idx}`
       const badExportRun = await runMainControlAgent({
         projectPath,
@@ -698,6 +723,31 @@ describe("G2 多章闭环 E2E（Stub LLM + 真实磁盘文件系统）", () => {
       expect(badOutcome.ok).toBe(false)
       expect(badOutcome.error ?? badOutcome.step?.result ?? "").toContain("错误：export_book 执行失败")
     }
+
+    // 2b. 无可导出章节时 exportNovelTxt 返回 success: false，主控步骤应标记失败而非伪成功
+    const failedExportRun = await runMainControlAgent({
+      projectPath,
+      wikiPath: `${projectPath}/wiki`,
+      goal: "空导出失败测试",
+      llmConfig: STUB_LLM,
+      novelConfig,
+      enableClosureTools: true,
+      deps: {
+        closureToolsDeps: { expectedProjectPath: projectPath },
+        runner: makeConfirmingStubRunner({
+          confirmCall: {
+            id: "call_empty_export_fail",
+            name: "export_book",
+            params: { format: "txt", exportPath: "exports/empty-fail.txt" },
+          },
+          finalText: "等待确认空导出",
+        }),
+      },
+    })
+    const failedExportOutcome = await failedExportRun.approveToolCall!("call_empty_export_fail")
+    expect(failedExportOutcome.ok).toBe(false)
+    expect(failedExportOutcome.step?.status).toBe("error")
+    expect(failedExportOutcome.error ?? failedExportOutcome.step?.result ?? "").toContain("错误：export_book 执行失败")
 
     // 3. 违禁词（P0）触发真实机械门控拦截伪造 LLM "pass"，并阻断采纳
     const toxicText = "林澈掏出一部智能手机拍照取证。"

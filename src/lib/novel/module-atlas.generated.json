@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 4920,
-  "loc": 330804
+  "edges": 4921,
+  "loc": 331027
  },
  "modules": [
   {
@@ -11194,7 +11194,7 @@
   {
    "p": "src/lib/novel/context-data-sources.ts",
    "s": 5,
-   "l": 1018,
+   "l": 1073,
    "r": true,
    "o": false,
    "x": false,
@@ -11213,6 +11213,7 @@
     627,
     635,
     636,
+    789,
     847,
     856,
     878,
@@ -13020,7 +13021,7 @@
   {
    "p": "src/lib/novel/index.ts",
    "s": 18,
-   "l": 1791,
+   "l": 1792,
    "r": true,
    "o": false,
    "x": false,
@@ -13473,7 +13474,7 @@
   {
    "p": "src/lib/novel/main-control-closure-tools.ts",
    "s": 18,
-   "l": 1042,
+   "l": 1075,
    "r": true,
    "o": false,
    "x": false,
@@ -15212,7 +15213,7 @@
   {
    "p": "src/lib/novel/segment-summary.ts",
    "s": 18,
-   "l": 345,
+   "l": 479,
    "r": true,
    "o": false,
    "x": false,

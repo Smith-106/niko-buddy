@@ -223,7 +223,7 @@ describe("formatSegmentSummariesForContext", () => {
     expect(formatSegmentSummariesForContext({ "0": "   " })).toBe("")
   })
 
-  it("按 beforeChapter 过滤数字段与章节结算，阻断未来章节别名泄漏并去重", () => {
+  it("按 beforeChapter 过滤数字段与章节结算，阻断未来章/未来卷/未映射别名泄漏并去重", () => {
     const store: SegmentSummaries = {
       "0": "第1-10章：初入宗门。",
       "1": "第11-20章：秘境试炼。",
@@ -236,23 +236,51 @@ describe("formatSegmentSummariesForContext", () => {
       "arc_review:v1": "弧审视：节奏紧凑，伏笔留存。",
       "chapter:12": "未来第12章剧透。",
       "arc:未来弧": "未来第12章剧透。",
+      "volume:2": "未来第2卷剧透：魔王降临。",
+      "v2": "未来第2卷剧透：魔王降临。",
+      "arc:v2": "未来第2卷弧结剧透。",
+      "arc_review:v2": "未来第2卷弧审视剧透。",
+      "v2:终战": "未来第2卷终战剧透。",
+      "arc:终战": "未来第2卷终战剧透。",
     }
 
     const ch1Text = formatSegmentSummariesForContext(store, { beforeChapter: 1 })
     expect(ch1Text).toBe("")
 
-    const ch4Text = formatSegmentSummariesForContext(store, { beforeChapter: 4 })
+    // 未提供卷映射时对未映射卷/弧键 fail-closed，不泄漏第 2 卷或未证明属于前 3 章的卷总评
+    const failClosedCh4 = formatSegmentSummariesForContext(store, { beforeChapter: 4 })
+    expect(failClosedCh4).toContain("[第1-10章段摘要] 第1-10章：初入宗门。")
+    expect(failClosedCh4).toContain("[第3章阶段小结] 第1卷小结：宗门大比夺魁。")
+    expect(failClosedCh4).toContain("[第3章弧审视] 弧审视：节奏紧凑，伏笔留存。")
+    expect(failClosedCh4).not.toContain("第1卷总评：根基已成。")
+    expect(failClosedCh4).not.toContain("魔王降临")
+    expect(failClosedCh4).not.toContain("未来第2卷")
+    expect(failClosedCh4).not.toContain("未来第12章剧透")
+
+    // 传入明确卷/弧边界映射后，允许 < beforeChapter 的第 1 卷总结，继续严格拦截第 2 卷
+    const ch4Text = formatSegmentSummariesForContext(store, {
+      beforeChapter: 4,
+      beforeVolume: 2,
+      volumeEndChapters: { 1: 3, 2: 6 },
+      arcEndChapters: { "大比": 3, "终战": 6 },
+    })
     expect(ch4Text).toContain("[第1-10章段摘要] 第1-10章：初入宗门。")
     expect(ch4Text).toContain("[第3章阶段小结] 第1卷小结：宗门大比夺魁。")
     expect(ch4Text).toContain("[第3章弧审视] 弧审视：节奏紧凑，伏笔留存。")
     expect(ch4Text).toContain("第1卷总评：根基已成。")
     expect(ch4Text).not.toContain("第11-20章")
     expect(ch4Text).not.toContain("未来第12章剧透")
+    expect(ch4Text).not.toContain("魔王降临")
+    expect(ch4Text).not.toContain("未来第2卷")
     expect(ch4Text.match(/第1卷小结：宗门大比夺魁。/g)).toHaveLength(1)
     expect(ch4Text.match(/第1卷总评：根基已成。/g)).toHaveLength(1)
 
-    const ch12Text = formatSegmentSummariesForContext(store, { beforeChapter: 12 })
+    const ch12Text = formatSegmentSummariesForContext(store, {
+      beforeChapter: 12,
+      volumeEndChapters: { 1: 3, 2: 6 },
+    })
     expect(ch12Text).toContain("[第11-20章段摘要] 第11-20章：秘境试炼。")
+    expect(ch12Text).toContain("魔王降临")
     expect(ch12Text).not.toContain("未来第12章剧透")
   })
 
