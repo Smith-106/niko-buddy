@@ -100,6 +100,10 @@ export function buildChapterKeywords(title: string, path: string): string {
 
 function useNavExperienceModeState(open: boolean) {
   const [navMode, setNavMode] = useState<NavExperienceMode>(() => readNavExperienceMode())
+  const navModeRef = useRef(navMode)
+  useEffect(() => {
+    navModeRef.current = navMode
+  }, [navMode])
   useEffect(() => {
     if (open) setNavMode(readNavExperienceMode())
   }, [open])
@@ -122,7 +126,9 @@ function useNavExperienceModeState(open: boolean) {
     }
   }, [])
   const toggleNavMode = useCallback(() => {
-    setNavMode((prev) => writeNavExperienceMode(prev === "writer" ? "advanced" : "writer"))
+    const next = writeNavExperienceMode(navModeRef.current === "writer" ? "advanced" : "writer")
+    navModeRef.current = next
+    setNavMode(next)
   }, [])
   return [navMode, toggleNavMode] as const
 }

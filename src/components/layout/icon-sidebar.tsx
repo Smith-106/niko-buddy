@@ -58,7 +58,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
   // UX 大减法（S3-PR1）：默认「作家模式」只露出 6 个核心创作入口，可一键切换「高级模式」。
   const [navMode, setNavMode] = useState<NavExperienceMode>(() => readNavExperienceMode())
   const toggleNavMode = () => {
-    setNavMode((prev) => writeNavExperienceMode(prev === "writer" ? "advanced" : "writer"))
+    setNavMode(writeNavExperienceMode(navMode === "writer" ? "advanced" : "writer"))
   }
 
   useEffect(() => {

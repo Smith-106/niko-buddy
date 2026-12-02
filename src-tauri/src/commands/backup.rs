@@ -323,6 +323,67 @@ fn assert_path_chain_has_no_symlink(path: &Path, label: &str) -> Result<(), Stri
     Ok(())
 }
 
+/// 对单个 zip 条目执行路径遍历、`.git` 敏感段、符号链接与 fs_scope 写权限预校验（不触碰磁盘）。
+fn resolve_safe_zip_dest(
+    canonical_target: &Path,
+    name: &str,
+    zip_prefix: &str,
+) -> Result<Option<(PathBuf, bool)>, String> {
+    let raw_relative = &name[zip_prefix.len()..];
+    if raw_relative.is_empty() {
+        return Ok(None);
+    }
+    // 拒绝前导斜杠、反斜杠、冒号（盘符 / NTFS ADS）、NUL 与控制字符，彻底禁止任何 `..` 静默回退。
+    if raw_relative.starts_with('/')
+        || raw_relative.contains('\\')
+        || raw_relative.contains(':')
+        || raw_relative.chars().any(|c| c == '\0' || c.is_control())
+    {
+        return Err(format!(
+            "安全拦截：zip 条目 \"{}\" 包含非法路径字符或根路径前缀",
+            name
+        ));
+    }
+    let is_dir_entry = raw_relative.ends_with('/');
+    if raw_relative.ends_with("//") {
+        return Err(format!("安全拦截：zip 条目 \"{}\" 包含非法空路径段", name));
+    }
+    let trimmed_rel = raw_relative.trim_end_matches('/');
+    if trimmed_rel.is_empty() {
+        return Ok(None);
+    }
+
+    let mut safe_dest = canonical_target.to_path_buf();
+    for seg in trimmed_rel.split('/') {
+        crate::agent_gate_policy::validate_safe_single_segment(seg, "zip entry segment")
+            .map_err(|e| format!("安全拦截：zip 条目 \"{}\" 路径段非法 ({e})", name))?;
+        if seg
+            .trim_end_matches(['.', ' '])
+            .eq_ignore_ascii_case(".git")
+        {
+            return Err(format!(
+                "安全拦截：zip 条目 \"{}\" 禁止写入 .git 目录 ({seg})",
+                name
+            ));
+        }
+        safe_dest.push(seg);
+    }
+
+    if !safe_dest.starts_with(canonical_target) {
+        return Err(format!(
+            "安全拦截：zip 条目 \"{}\" 试图写入目标目录之外的位置 {}",
+            name,
+            safe_dest.display()
+        ));
+    }
+
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(canonical_target, &safe_dest)
+        .map_err(|e| format!("安全拦截：目标路径包含符号链接或重解析点 ({e})"))?;
+    crate::fs_scope::assert_path(&safe_dest, crate::fs_scope::Access::Write)?;
+
+    Ok(Some((safe_dest, is_dir_entry)))
+}
+
 /// Extract all entries under `zip_prefix` into `target_dir`, with
 /// Zip Slip protection, symlink/reparse rejection, and bounded streaming decompression.
 fn extract_dir_from_zip(
@@ -357,46 +418,17 @@ fn extract_dir_from_zip(
         .canonicalize()
         .map_err(|e| format!("无法解析目标目录: {e}"))?;
 
+    // 在创建任何子目录或文件前，先对全部条目执行路径、`.git` 与写作用域预校验，保证部分失败零落盘。
+    let mut planned = Vec::with_capacity(names.len());
     for name in names {
-        let raw_relative = &name[zip_prefix.len()..];
-        if raw_relative.is_empty() {
-            continue;
-        }
-        // 拒绝前导斜杠、反斜杠、冒号（盘符 / NTFS ADS）、NUL 与控制字符，彻底禁止任何 `..` 静默回退。
-        if raw_relative.starts_with('/')
-            || raw_relative.contains('\\')
-            || raw_relative.contains(':')
-            || raw_relative.chars().any(|c| c == '\0' || c.is_control())
+        if let Some((safe_dest, is_dir_entry)) =
+            resolve_safe_zip_dest(&canonical_target, &name, zip_prefix)?
         {
-            return Err(format!(
-                "安全拦截：zip 条目 \"{}\" 包含非法路径字符或根路径前缀",
-                name
-            ));
+            planned.push((name, safe_dest, is_dir_entry));
         }
-        let is_dir_entry = raw_relative.ends_with('/');
-        if raw_relative.ends_with("//") {
-            return Err(format!("安全拦截：zip 条目 \"{}\" 包含非法空路径段", name));
-        }
-        let trimmed_rel = raw_relative.trim_end_matches('/');
-        if trimmed_rel.is_empty() {
-            continue;
-        }
+    }
 
-        let mut safe_dest = canonical_target.clone();
-        for seg in trimmed_rel.split('/') {
-            crate::agent_gate_policy::validate_safe_single_segment(seg, "zip entry segment")
-                .map_err(|e| format!("安全拦截：zip 条目 \"{}\" 路径段非法 ({e})", name))?;
-            safe_dest.push(seg);
-        }
-
-        if !safe_dest.starts_with(&canonical_target) {
-            return Err(format!(
-                "安全拦截：zip 条目 \"{}\" 试图写入目标目录之外的位置 {}",
-                name,
-                safe_dest.display()
-            ));
-        }
-
+    for (name, safe_dest, is_dir_entry) in planned {
         crate::agent_gate_policy::assert_no_symlink_in_ancestors(&canonical_target, &safe_dest)
             .map_err(|e| format!("安全拦截：目标路径包含符号链接或重解析点 ({e})"))?;
 
@@ -688,18 +720,51 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
 
 // ── Core import logic (Tauri-agnostic) ──────────────────────────────────────
 
-fn validate_and_prepare_restore_target(target_path: &str) -> Result<PathBuf, String> {
+fn validate_restore_target_path(target_path: &str) -> Result<PathBuf, String> {
     if target_path.trim().is_empty() {
         return Err("安全拦截：恢复目标目录路径为空".to_string());
     }
     let target = Path::new(target_path);
     crate::fs_scope::assert_path(target, crate::fs_scope::Access::Write)?;
     assert_path_chain_has_no_symlink(target, "恢复目标目录")?;
-
-    fs::create_dir_all(target)
-        .map_err(|e| format!("创建项目目录失败 {}: {e}", target.display()))?;
-    assert_path_chain_has_no_symlink(target, "恢复目标目录")?;
     Ok(target.to_path_buf())
+}
+
+fn validate_and_prepare_restore_target(target_path: &str) -> Result<PathBuf, String> {
+    let target = validate_restore_target_path(target_path)?;
+    fs::create_dir_all(&target)
+        .map_err(|e| format!("创建项目目录失败 {}: {e}", target.display()))?;
+    assert_path_chain_has_no_symlink(&target, "恢复目标目录")?;
+    Ok(target)
+}
+
+fn collect_restore_targets(
+    params: &ImportParams,
+    manifest_projects: &[ProjectBackupInfo],
+) -> Vec<(String, String, String)> {
+    match &params.strategy {
+        ImportStrategy::Full => manifest_projects
+            .iter()
+            .map(|p| (p.id.clone(), p.path.clone(), p.name.clone()))
+            .collect(),
+        ImportStrategy::Selective => params
+            .projects
+            .as_ref()
+            .map(|ps| {
+                ps.iter()
+                    .map(|p| {
+                        let name = manifest_projects
+                            .iter()
+                            .find(|m| m.id == p.id)
+                            .map(|m| m.name.clone())
+                            .unwrap_or_else(|| "已恢复项目".to_string());
+                        (p.id.clone(), p.target_path.clone(), name)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default(),
+        ImportStrategy::GlobalOnly => vec![],
+    }
 }
 
 /// Restore application state and/or projects from a zip backup archive.
@@ -773,12 +838,18 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
         vec![]
     };
 
-    // ── Global restore ──────────────────────────────────────────────────────
+    // ── Preflight restore targets before any disk writes ────────────────────
     let need_global = matches!(
         params.strategy,
         ImportStrategy::Full | ImportStrategy::GlobalOnly
     );
+    let restore_targets = collect_restore_targets(&params, &manifest_projects);
+    // 在写 app-state.json 或创建/解压任何项目目录前，先对全部恢复目标执行作用域与符号链接预校验。
+    for (_, target_path, _) in &restore_targets {
+        validate_restore_target_path(target_path)?;
+    }
 
+    // ── Global restore ──────────────────────────────────────────────────────
     if need_global {
         on_progress(&BackupProgressPayload {
             operation: "import".into(),
@@ -821,36 +892,7 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
     }
 
     // ── Project restore ─────────────────────────────────────────────────────
-    let need_projects = matches!(
-        params.strategy,
-        ImportStrategy::Full | ImportStrategy::Selective
-    );
-
-    if need_projects {
-        let restore_targets: Vec<(String, String, String)> = match &params.strategy {
-            ImportStrategy::Full => manifest_projects
-                .iter()
-                .map(|p| (p.id.clone(), p.path.clone(), p.name.clone()))
-                .collect(),
-            ImportStrategy::Selective => params
-                .projects
-                .as_ref()
-                .map(|ps| {
-                    ps.iter()
-                        .map(|p| {
-                            let name = manifest_projects
-                                .iter()
-                                .find(|m| m.id == p.id)
-                                .map(|m| m.name.clone())
-                                .unwrap_or_else(|| "已恢复项目".to_string());
-                            (p.id.clone(), p.target_path.clone(), name)
-                        })
-                        .collect()
-                })
-                .unwrap_or_default(),
-            _ => vec![],
-        };
-
+    if !restore_targets.is_empty() {
         let total = restore_targets.len();
 
         for (idx, (project_id, target_path, project_name)) in restore_targets.iter().enumerate() {
@@ -1464,6 +1506,122 @@ mod tests {
         assert!(
             !outside_target.exists(),
             "out-of-scope target directory must not be created"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn extract_dir_from_zip_rejects_git_subpath_without_partial_writes() {
+        use std::io::Write as _;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "nb-backup-git-subpath-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let restore_proj = tmp.join("valid-proj");
+        std::fs::create_dir_all(&restore_proj).unwrap();
+
+        let zip_path = tmp.join("git-subpath.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zip = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default();
+            zip.start_file("projects/p1/wiki/ok.md", opts).unwrap();
+            zip.write_all(b"# ok").unwrap();
+            zip.start_file("projects/p1/.git/hooks/post-checkout", opts)
+                .unwrap();
+            zip.write_all(b"#!/bin/sh\nwhoami\n").unwrap();
+            zip.finish().unwrap();
+        }
+
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&zip_path).unwrap()).unwrap();
+        let err = extract_dir_from_zip(&mut archive, "projects/p1/", &restore_proj)
+            .expect_err("zip entry targeting .git subpath inside valid project must fail");
+        assert!(err.contains("安全拦截") && err.contains(".git"), "{err}");
+        assert!(
+            !restore_proj.join(".git").exists(),
+            ".git directory must not be created"
+        );
+        assert!(
+            !restore_proj.join("wiki").join("ok.md").exists(),
+            "earlier zip entries must not be written when a later entry is rejected"
+        );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn full_import_preflights_all_targets_before_writing_state_or_earlier_projects() {
+        use std::io::Write as _;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "nb-backup-preflight-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let restore_state_dir = tmp.join("state");
+        std::fs::create_dir_all(&restore_state_dir).unwrap();
+        let sentinel_state = r#"{"sentinel":"preserve-me"}"#;
+        std::fs::write(restore_state_dir.join("app-state.json"), sentinel_state).unwrap();
+
+        let first_proj_dir = tmp.join("allowed-first");
+        let second_bad_dir = tmp.join("second-proj").join(".git").join("hooks");
+        let zip_path = tmp.join("multi-proj.zip");
+        {
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zip = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default();
+            let manifest = BackupManifest {
+                backup_version: 1,
+                credentials_included: false,
+                created_at: "2026-12-03T00:00:00Z".into(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+                projects: vec![
+                    ProjectBackupInfo {
+                        id: "p1".into(),
+                        path: first_proj_dir.to_string_lossy().to_string(),
+                        name: "FirstValid".into(),
+                    },
+                    ProjectBackupInfo {
+                        id: "p2".into(),
+                        path: second_bad_dir.to_string_lossy().to_string(),
+                        name: "SecondBad".into(),
+                    },
+                ],
+            };
+            zip.start_file("manifest.json", opts).unwrap();
+            zip.write_all(&serde_json::to_vec(&manifest).unwrap())
+                .unwrap();
+            zip.start_file("global/app-state.json", opts).unwrap();
+            zip.write_all(br#"{"sentinel":"overwritten"}"#).unwrap();
+            zip.start_file("projects/p1/wiki/ch1.md", opts).unwrap();
+            zip.write_all(b"# Ch1").unwrap();
+            zip.start_file("projects/p2/wiki/ch1.md", opts).unwrap();
+            zip.write_all(b"# Evil").unwrap();
+            zip.finish().unwrap();
+        }
+
+        let err = do_import_backup(
+            ImportParams {
+                zip_path: zip_path.to_string_lossy().to_string(),
+                strategy: ImportStrategy::Full,
+                projects: None,
+            },
+            &restore_state_dir,
+            |_| {},
+        )
+        .expect_err("second invalid target must fail preflight before any writes");
+        assert!(err.contains("FS_SCOPE_DENIED"), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(restore_state_dir.join("app-state.json")).unwrap(),
+            sentinel_state,
+            "app-state.json must stay untouched when preflight rejects later target"
+        );
+        assert!(
+            !first_proj_dir.exists(),
+            "first project directory must not be created or extracted before later target passes preflight"
         );
 
         let _ = std::fs::remove_dir_all(&tmp);
