@@ -5,6 +5,7 @@ pub mod batch_replace;
 mod canon;
 pub mod commands;
 pub mod credential_vault;
+pub(crate) mod fs_scope;
 pub mod mcp_remote;
 // 对外 MCP 控制面（方案 d23eb1df）：仅回环监听、bearer token、P0 零写入。
 pub mod mcp_server;
