@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
-> 生成时间：2026-12-01（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**157**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 生成时间：2026-12-02（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
+> 注册数：**162**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（157）
+## 注册命令（162）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -82,6 +82,8 @@
 | `delete_file` | fs | ✓ |
 | `file_exists` | fs | ✓ |
 | `find_related_wiki_pages` | fs | ✓ |
+| `fs_pick_open` | fs | ✓ |
+| `fs_pick_save` | fs | ✓ |
 | `get_executable_dir` | fs | ✓ |
 | `get_file_md5` | fs | ✓ |
 | `get_file_modified_time` | fs | ✓ |
@@ -116,8 +118,11 @@
 | `trusted_workspace_roots_remove` | mcp_server | ✓ |
 | `mcp_state_respond` | mcp_server::state_bridge | ✓ |
 | `mcp_stdio_kill` | mcp_stdio | ✓ |
+| `mcp_stdio_list_registered` | mcp_stdio | ✓ |
 | `mcp_stdio_read` | mcp_stdio | ✓ |
+| `mcp_stdio_register` | mcp_stdio | ✓ |
 | `mcp_stdio_spawn` | mcp_stdio | ✓ |
+| `mcp_stdio_unregister` | mcp_stdio | ✓ |
 | `mcp_stdio_write` | mcp_stdio | ✓ |
 | `export_pdf` | pdf_export::api | ✓ |
 | `acquire_wake_lock` | power | ✓ |

@@ -1836,28 +1836,70 @@ async function main() {
     assert.ok(fingerprint.trim().length >= 8, `Unexpected short fingerprint: ${fingerprint}`)
     log(`[PASS] 5/12 Rust IPC get_device_fingerprint_cmd -> len=${fingerprint.length}`)
 
-    // 6. Real Rust IPC: temp-workspace disk FS round-trip + agent_gate irreversible delete guard
-    const testDir = path.join(workspaceDir, "notes")
-    const testFile = path.join(testDir, "smoke-check.md")
-    const expectedText = "Niko Buddy real desktop IPC smoke check: 第1章正文测试。\n"
-    await ui.invokeFromWebview("create_directory", { path: testDir })
-    await ui.invokeFromWebview("write_file", { path: testFile, contents: expectedText })
-    const existsBefore = await ui.invokeFromWebview("file_exists", { path: testFile })
-    assert.equal(existsBefore, true, "Expected smoke file to exist via Rust file_exists")
-    const readBack = await ui.invokeFromWebview("read_file", { path: testFile, exactUtf8: true })
-    assert.equal(readBack, expectedText, "Read-back content did not match written bytes")
-    let gateError = null
-    try {
-      await ui.invokeFromWebview("delete_file", { path: testFile })
-    } catch (err) {
-      gateError = err?.message || String(err)
+    // 6. Real Rust IPC: FsScope pre-bind fail-closed guards (unbound workspaceDir + protected app_data_dir/app_config_dir)
+    const expectFsScopeDenied = async (label, cmd, invokeArgs) => {
+      let errMsg = null
+      try {
+        await ui.invokeFromWebview(cmd, invokeArgs)
+      } catch (err) {
+        errMsg = err?.message || String(err)
+      }
+      assert.ok(errMsg !== null, `Expected ${cmd} (${label}) to reject with FS_SCOPE_DENIED, but it succeeded`)
+      assert.match(
+        errMsg,
+        /FS_SCOPE_DENIED/,
+        `Expected FS_SCOPE_DENIED for ${cmd} (${label}), got: ${errMsg}`,
+      )
     }
-    assert.match(
-      String(gateError ?? ""),
-      /GATE_REQUIRE_CONFIRM/,
-      `Expected delete_file to require confirm gate, got: ${gateError}`,
+
+    const resolvedAppDataDir =
+      (await ui.evalJs(`return (await window.__TAURI__?.path?.appDataDir?.()) ?? null;`)) ||
+      (HOST_ROAMING_APPDATA
+        ? path.join(HOST_ROAMING_APPDATA, SMOKE_IDENTIFIER)
+        : path.join(isolatedRoaming, SMOKE_IDENTIFIER))
+    const resolvedAppConfigDir =
+      (await ui.evalJs(`return (await window.__TAURI__?.path?.appConfigDir?.()) ?? null;`)) ||
+      (HOST_ROAMING_APPDATA
+        ? path.join(HOST_ROAMING_APPDATA, SMOKE_IDENTIFIER)
+        : path.join(isolatedRoaming, SMOKE_IDENTIFIER))
+
+    const unboundWorkspaceFile = path.join(workspaceDir, "notes", "unbound-smoke-check.md")
+    const protectedTrustedWorkspaces = path.join(resolvedAppDataDir, "trusted-workspaces.json")
+    const protectedMcpStdioRegistry = path.join(resolvedAppConfigDir, ".rust-internal", "mcp-stdio-registry.json")
+
+    await expectFsScopeDenied("pre-bind unbound workspaceDir write_file", "write_file", {
+      path: unboundWorkspaceFile,
+      contents: "should be rejected by FsScope\n",
+    })
+    await expectFsScopeDenied("pre-bind unbound workspaceDir read_file", "read_file", {
+      path: unboundWorkspaceFile,
+      exactUtf8: true,
+    })
+    await expectFsScopeDenied("pre-bind app_data_dir/trusted-workspaces.json read_file", "read_file", {
+      path: protectedTrustedWorkspaces,
+      exactUtf8: true,
+    })
+    await expectFsScopeDenied("pre-bind app_data_dir/trusted-workspaces.json write_file", "write_file", {
+      path: protectedTrustedWorkspaces,
+      contents: "[]",
+    })
+    await expectFsScopeDenied(
+      "pre-bind app_config_dir/.rust-internal/mcp-stdio-registry.json read_file",
+      "read_file",
+      {
+        path: protectedMcpStdioRegistry,
+        exactUtf8: true,
+      },
     )
-    log("[PASS] 6/12 Rust IPC FS round-trip + agent_gate confirm guard verified")
+    await expectFsScopeDenied(
+      "pre-bind app_config_dir/.rust-internal/mcp-stdio-registry.json write_file",
+      "write_file",
+      {
+        path: protectedMcpStdioRegistry,
+        contents: "{}",
+      },
+    )
+    log("[PASS] 6/12 Rust IPC FsScope pre-bind fail-closed guards (unbound workspaceDir + app_data_dir/app_config_dir) verified")
 
     // 7. Real Rust IPC: canon_get_revision
     const canonRev = await ui.invokeFromWebview("canon_get_revision", { projectId: workspaceDir })
@@ -1865,7 +1907,7 @@ async function main() {
     assert.ok(canonRev !== null, "canon_get_revision returned null")
     log(`[PASS] 7/12 Rust IPC canon_get_revision -> keys=${Object.keys(canonRev).join(",")}`)
 
-    // 8. Real UI project creation (WelcomeScreen -> CreateProjectDialog -> AppLayout) + TrustedWorkspaceRootsCard
+    // 8. Real UI project creation (WelcomeScreen -> CreateProjectDialog -> AppLayout) + bound SmokeBookA FS round-trip + post-bind FS_SCOPE_DENIED + TrustedWorkspaceRootsCard
     const bookAName = "SmokeBookA"
     const bookAPath = path.join(uiBooksDir, bookAName)
 
@@ -1899,6 +1941,43 @@ async function main() {
         fs.existsSync(path.join(bookAPath, ".niko-buddy"))
       )
     }, `${bookAName} .novel/status.json & .niko-buddy/ on disk`, 20000)
+
+    // Bound SmokeBookA disk FS round-trip (write/read/list) + agent_gate delete guard + post-bind FsScope denial outside SmokeBookA
+    const smokeBookNotesDir = path.join(bookAPath, "notes")
+    const smokeBookTestFile = path.join(smokeBookNotesDir, "smoke-check.md")
+    const expectedText = "Niko Buddy real desktop IPC smoke check: 第1章正文测试。\n"
+    await ui.invokeFromWebview("create_directory", { path: smokeBookNotesDir })
+    await ui.invokeFromWebview("write_file", { path: smokeBookTestFile, contents: expectedText })
+    const existsBefore = await ui.invokeFromWebview("file_exists", { path: smokeBookTestFile })
+    assert.equal(existsBefore, true, "Expected SmokeBookA smoke file to exist via Rust file_exists")
+    const readBack = await ui.invokeFromWebview("read_file", { path: smokeBookTestFile, exactUtf8: true })
+    assert.equal(readBack, expectedText, "Read-back content in SmokeBookA did not match written bytes")
+    const listedNotes = await ui.invokeFromWebview("list_directory", { path: smokeBookNotesDir, maxDepth: 1 })
+    assert.ok(
+      Array.isArray(listedNotes) && listedNotes.some((entry) => entry?.name === "smoke-check.md" && !entry?.is_dir),
+      `Expected list_directory(${smokeBookNotesDir}) to include smoke-check.md, got: ${JSON.stringify(listedNotes)}`,
+    )
+    let gateError = null
+    try {
+      await ui.invokeFromWebview("delete_file", { path: smokeBookTestFile })
+    } catch (err) {
+      gateError = err?.message || String(err)
+    }
+    assert.match(
+      String(gateError ?? ""),
+      /GATE_REQUIRE_CONFIRM/,
+      `Expected delete_file to require confirm gate, got: ${gateError}`,
+    )
+
+    // Negative check (a): unbound workspaceDir path outside bound SmokeBookA must reject with FS_SCOPE_DENIED
+    await expectFsScopeDenied("post-bind unbound workspaceDir write_file", "write_file", {
+      path: unboundWorkspaceFile,
+      contents: "must stay denied after SmokeBookA bind\n",
+    })
+    await expectFsScopeDenied("post-bind unbound workspaceDir read_file", "read_file", {
+      path: unboundWorkspaceFile,
+      exactUtf8: true,
+    })
 
     // Navigate to Settings -> external-control -> ExternalControlTrustedRootsCard
     await ui.navigateToView("settings")
@@ -1941,7 +2020,35 @@ async function main() {
       Array.isArray(trustedRootsFromIpc) && trustedRootsFromIpc.some((r) => samePath(r, trustedBooksDir)),
       `trusted_workspace_roots_get missing ${trustedBooksDir}: ${JSON.stringify(trustedRootsFromIpc)}`,
     )
-    log(`[PASS] 8/12 UI project created (${bookAName}) + .novel/status.json/.niko-buddy + TrustedRootsCard CRUD verified`)
+
+    // Negative check (b): protected app_data_dir/app_config_dir truth files remain denied with FS_SCOPE_DENIED
+    await expectFsScopeDenied("post-bind app_data_dir/trusted-workspaces.json read_file", "read_file", {
+      path: protectedTrustedWorkspaces,
+      exactUtf8: true,
+    })
+    await expectFsScopeDenied("post-bind app_data_dir/trusted-workspaces.json write_file", "write_file", {
+      path: protectedTrustedWorkspaces,
+      contents: "[]",
+    })
+    await expectFsScopeDenied(
+      "post-bind app_config_dir/.rust-internal/mcp-stdio-registry.json read_file",
+      "read_file",
+      {
+        path: protectedMcpStdioRegistry,
+        exactUtf8: true,
+      },
+    )
+    await expectFsScopeDenied(
+      "post-bind app_config_dir/.rust-internal/mcp-stdio-registry.json write_file",
+      "write_file",
+      {
+        path: protectedMcpStdioRegistry,
+        contents: "{}",
+      },
+    )
+    log(
+      `[PASS] 8/12 UI project created (${bookAName}) + SmokeBookA FS round-trip/agent_gate + FS_SCOPE_DENIED + TrustedRootsCard CRUD verified`,
+    )
 
     // 9. Real HTTP MCP + Stage 1 lifecycle + Zero-Key Draft-first loop + UI manual adopt
     const hostAntigravityConfigPath = HOST_USER_HOME
@@ -2560,7 +2667,7 @@ async function main() {
     // DESKTOP-E2E-12 Wave 4 Studios under zero LLM key on active project bookBPath (before Check #12 full view sweep & cleanup)
     await runWave4StudiosSmoke(ui, bookBPath)
 
-    // 12. HTTP MCP deduction.{list,read} + exact profile tool counts (56/41/34/28) + AppLayout view/geometry/error sweep + pipelineMotion + ModuleHeatmapView
+    // 12. HTTP MCP deduction.{list,read} + default WriterSub(41) + explicit full-legacy(52->56) + unregistered mcp_stdio_spawn + AppLayout view/geometry/error sweep + pipelineMotion + ModuleHeatmapView
     const simFrameworksDir = path.join(bookBPath, ".niko-buddy", "simulations", "frameworks")
     const simResultsDir = path.join(bookBPath, ".niko-buddy", "simulations", "results")
     fs.mkdirSync(simFrameworksDir, { recursive: true })
@@ -2612,20 +2719,44 @@ async function main() {
       `deduction.read traversal rejection message mismatch: ${dedTraversalCall.textContent}`,
     )
 
-    // Profile tool count matrix: FullLegacy=56 (via mcp_session_grant_full), WriterSub=41, Architect=34, Reviewer=28
+    // Profile tool count matrix: default(no ?profile=)=WriterSub(41), WriterSub=41, Architect=34, Reviewer=28, FullLegacy(?profile=full-legacy)=52->56
+    const defaultWriterSession = {
+      ...(await mcpInitSession(null, bearerToken, "smoke-default-writer")),
+      token: bearerToken,
+    }
     const architectSession = {
       ...(await mcpInitSession("architect", bearerToken, "smoke-architect")),
       token: bearerToken,
     }
     const fullLegacySession = {
-      ...(await mcpInitSession(null, bearerToken, "smoke-full-legacy")),
+      ...(await mcpInitSession("full-legacy", bearerToken, "smoke-full-legacy")),
       token: bearerToken,
     }
 
+    const defaultWriterTools = await mcpListTools(defaultWriterSession)
     const writerTools = await mcpListTools(writerSession)
     const architectTools = await mcpListTools(architectSession)
     const reviewerTools = await mcpListTools(reviewerSession)
     const fullProjectScopeTools = await mcpListTools(fullLegacySession)
+
+    assert.equal(
+      defaultWriterTools.length,
+      41,
+      `Expected default MCP initialize (no ?profile=) to converge to WriterSub 41 tools, got ${defaultWriterTools.length}`,
+    )
+    const defaultWriterToolNames = defaultWriterTools.map((tool) => tool?.name).filter(Boolean)
+    assert.equal(
+      defaultWriterToolNames.includes("draft.record_review"),
+      false,
+      "Default WriterSub tools/list must omit draft.record_review",
+    )
+    const defaultWriterStatus = await mcpCallTool(defaultWriterSession, "app.status", {})
+    assert.ok(!defaultWriterStatus.result.isError, `default app.status failed: ${defaultWriterStatus.textContent}`)
+    assert.equal(
+      defaultWriterStatus.payload?.profile,
+      "writer-sub",
+      `Expected default session app.status profile === "writer-sub", got: ${defaultWriterStatus.textContent}`,
+    )
 
     assert.equal(writerTools.length, 41, `Expected WriterSub tool count 41, got ${writerTools.length}`)
     const writerToolNames = writerTools.map((tool) => tool?.name).filter(Boolean)
@@ -2649,10 +2780,36 @@ async function main() {
       52,
       `Expected FullLegacy (Project scope) tool count 52 before grant, got ${fullProjectScopeTools.length}`,
     )
+    const fullLegacyStatus = await mcpCallTool(fullLegacySession, "app.status", {})
+    assert.ok(!fullLegacyStatus.result.isError, `full-legacy app.status failed: ${fullLegacyStatus.textContent}`)
+    assert.equal(
+      fullLegacyStatus.payload?.profile,
+      "full-legacy",
+      `Expected explicit ?profile=full-legacy app.status profile === "full-legacy", got: ${fullLegacyStatus.textContent}`,
+    )
 
     await ui.invokeFromWebview("mcp_session_grant_full", { sessionId: fullLegacySession.sessionId })
     const fullGrantedTools = await mcpListTools(fullLegacySession)
     assert.equal(fullGrantedTools.length, 56, `Expected FullLegacy (Full scope) tool count 56, got ${fullGrantedTools.length}`)
+
+    // Unregistered mcp_stdio_spawn must fail closed with MCP_STDIO_NOT_REGISTERED (never triggers register dialog)
+    let unregisteredStdioErr = null
+    try {
+      await ui.invokeFromWebview("mcp_stdio_spawn", {
+        options: {
+          command: "nonexistent-smoke-mcp-command-xyz",
+          args: ["--smoke-unregistered"],
+        },
+      })
+    } catch (err) {
+      unregisteredStdioErr = err?.message || String(err)
+    }
+    assert.ok(unregisteredStdioErr !== null, "Expected unregistered mcp_stdio_spawn to reject, but it succeeded")
+    assert.match(
+      String(unregisteredStdioErr),
+      /MCP_STDIO_NOT_REGISTERED/,
+      `Expected unregistered mcp_stdio_spawn error to match MCP_STDIO_NOT_REGISTERED, got: ${unregisteredStdioErr}`,
+    )
 
     // Expand all sidebar modes/groups/more drawers and sweep EVERY exposed view cleanly
     const viewIds = await waitUntil(async () => {
@@ -2754,7 +2911,7 @@ async function main() {
     await runModuleHeatmapSmoke(ui)
 
     log(
-      `[PASS] 12/12 deduction.{list,read} + profiles(56/41/34/28) + ${viewIds.length}-view (incl. search/trash) + pipelineMotion + moduleHeatmap geometry & zero-error guard verified`,
+      `[PASS] 12/12 deduction.{list,read} + default-writer(41)/full-legacy(52->56)/profiles(41/34/28) + unregistered mcp_stdio_spawn(MCP_STDIO_NOT_REGISTERED) + ${viewIds.length}-view (incl. search/trash) + pipelineMotion + moduleHeatmap geometry & zero-error guard verified`,
     )
     log("RESULT: 12/12 + DESKTOP-E2E-12 Wave 4 Studios real Windows WebView2 + Rust IPC smoke checks passed")
   } finally {

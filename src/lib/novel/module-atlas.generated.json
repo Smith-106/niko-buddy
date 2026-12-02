@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 4898,
-  "loc": 329219
+  "edges": 4904,
+  "loc": 329327
  },
  "modules": [
   {
@@ -190,7 +190,7 @@
   {
    "p": "src/commands/fs.ts",
    "s": 18,
-   "l": 203,
+   "l": 233,
    "r": true,
    "o": false,
    "x": false,
@@ -207,12 +207,14 @@
   {
    "p": "src/commands/mcp-server.ts",
    "s": 18,
-   "l": 144,
+   "l": 147,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
-   "i": [],
+   "i": [
+    368
+   ],
    "e": [
     "@tauri-apps/api"
    ]
@@ -252,6 +254,7 @@
    "x": false,
    "b": false,
    "i": [
+    5,
     7,
     311,
     313,
@@ -260,7 +263,6 @@
     987
    ],
    "e": [
-    "@tauri-apps/plugin-dialog",
     "react",
     "react-i18next"
    ]
@@ -2055,12 +2057,13 @@
   {
    "p": "src/components/layout/sidebar-panel-import.ts",
    "s": 16,
-   "l": 963,
+   "l": 959,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    5,
     95,
     576,
     729,
@@ -2072,7 +2075,6 @@
     1045
    ],
    "e": [
-    "@tauri-apps/plugin-dialog",
     "react",
     "react-i18next"
    ]
@@ -2745,6 +2747,7 @@
    "x": false,
    "b": false,
    "i": [
+    5,
     311,
     312,
     313,
@@ -2753,7 +2756,6 @@
     729
    ],
    "e": [
-    "@tauri-apps/plugin-dialog",
     "lucide-react",
     "react",
     "react-i18next"
@@ -4967,7 +4969,7 @@
   {
    "p": "src/components/project/create-project-dialog.tsx",
    "s": 16,
-   "l": 362,
+   "l": 361,
    "r": true,
    "o": false,
    "x": false,
@@ -5445,7 +5447,7 @@
   {
    "p": "src/components/settings/sections/external-control-section.tsx",
    "s": 16,
-   "l": 1235,
+   "l": 1260,
    "r": true,
    "o": false,
    "x": false,
@@ -5637,7 +5639,7 @@
   {
    "p": "src/components/settings/sections/mcp-section.tsx",
    "s": 16,
-   "l": 477,
+   "l": 494,
    "r": true,
    "o": false,
    "x": false,
@@ -5657,6 +5659,7 @@
     1045
    ],
    "e": [
+    "@tauri-apps/api",
     "lucide-react",
     "react",
     "react-i18next"
@@ -6164,7 +6167,7 @@
   {
    "p": "src/components/skill-library/unified-skill-library-view.tsx",
    "s": 16,
-   "l": 550,
+   "l": 549,
    "r": true,
    "o": false,
    "x": false,
@@ -6181,7 +6184,6 @@
     1045
    ],
    "e": [
-    "@tauri-apps/plugin-dialog",
     "lucide-react",
     "react",
     "react-i18next"
@@ -6202,7 +6204,7 @@
   {
    "p": "src/components/skill-library/writing-skill-library-view.tsx",
    "s": 16,
-   "l": 782,
+   "l": 780,
    "r": true,
    "o": false,
    "x": false,
@@ -6220,7 +6222,6 @@
    ],
    "e": [
     "@tauri-apps/api",
-    "@tauri-apps/plugin-dialog",
     "react",
     "react-i18next"
    ]
@@ -6228,7 +6229,7 @@
   {
    "p": "src/components/skill-library/writing-skill-sidebar-panel.tsx",
    "s": 16,
-   "l": 439,
+   "l": 438,
    "r": true,
    "o": false,
    "x": false,
@@ -6243,7 +6244,6 @@
    "e": [
     "@dnd-kit/core",
     "@dnd-kit/sortable",
-    "@tauri-apps/plugin-dialog",
     "react",
     "react-i18next"
    ]
@@ -7389,7 +7389,7 @@
   {
    "p": "src/lib/backup/export.ts",
    "s": 18,
-   "l": 217,
+   "l": 216,
    "r": true,
    "o": false,
    "x": false,
@@ -7402,8 +7402,7 @@
     1046
    ],
    "e": [
-    "@tauri-apps/api",
-    "@tauri-apps/plugin-dialog"
+    "@tauri-apps/api"
    ]
   },
   {
@@ -7415,6 +7414,7 @@
    "x": false,
    "b": false,
    "i": [
+    5,
     377,
     956,
     961,
@@ -7422,8 +7422,7 @@
     1045
    ],
    "e": [
-    "@tauri-apps/api",
-    "@tauri-apps/plugin-dialog"
+    "@tauri-apps/api"
    ]
   },
   {
@@ -8973,7 +8972,7 @@
   {
    "p": "src/lib/mcp/transport/stdio.ts",
    "s": 18,
-   "l": 48,
+   "l": 91,
    "r": true,
    "o": false,
    "x": false,
@@ -16630,9 +16629,8 @@
    "o": false,
    "x": false,
    "b": false,
-   "i": [],
-   "e": [
-    "@tauri-apps/plugin-dialog"
+   "i": [
+    5
    ]
   },
   {
