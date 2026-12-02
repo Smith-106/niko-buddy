@@ -45,9 +45,14 @@ import {
   isMetaDraftContent,
   shouldRepairTaskBrief,
   shouldUseDeterministicTaskBriefFallback,
+  taskBriefHasLiteraryContract,
   taskBriefHasPlanningBlock,
   taskBriefHasStructurePlan,
+  appendLiteraryContractToTaskBrief,
+  validateLiteraryContract,
 } from "./deep-chapter-task-brief"
+import { extractLiteraryContractFromOutlineChapter } from "./literary-contract"
+import { flattenOutlineChapters } from "./outline-model"
 import {
   assertNotAborted,
   countChapterChars,
@@ -751,6 +756,37 @@ export async function generateTaskBrief(
   if (effectivePlan && !taskBriefHasPlanningBlock(taskBrief)) {
     taskBrief = appendPlanningBlockToTaskBrief(taskBrief, effectivePlan)
     await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_task_brief", { taskBrief }))
+  }
+
+  // G4：从结构化大纲提取本章冲突/钩子契约，经机械校验后注入任务书（fail-open，不阻断旧项目）。
+  if (input.projectPath && input.chapterNumber != null && !taskBriefHasLiteraryContract(taskBrief)) {
+    try {
+      const { loadOutlineModel } = await import("./outline-model-store")
+      const loadedOutline = await loadOutlineModel(input.projectPath)
+      if (loadedOutline.model) {
+        const outlineChapter = flattenOutlineChapters(loadedOutline.model).find(
+          (ch) => ch.chapter === input.chapterNumber,
+        )
+        const contract = extractLiteraryContractFromOutlineChapter(outlineChapter)
+        if (contract) {
+          const check = validateLiteraryContract(contract)
+          if (check.valid) {
+            taskBrief = appendLiteraryContractToTaskBrief(taskBrief, check.normalized)
+            await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_task_brief", { taskBrief }))
+          } else {
+            callbacks.onThinking?.(formatStageThinking(
+              "阶段2：文学契约校验提示",
+              [
+                `第 ${input.chapterNumber} 章大纲文学契约未通过机械校验，已跳过注入以避免空壳误导：`,
+                ...check.issues.map((issue) => `- [${issue.field}/${issue.code}] ${issue.message}`),
+              ].join("\n"),
+            ))
+          }
+        }
+      }
+    } catch {
+      // 无侧车或读取失败静默降级（fail-open）
+    }
   }
 
   return taskBrief

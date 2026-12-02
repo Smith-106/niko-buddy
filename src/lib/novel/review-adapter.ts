@@ -192,6 +192,11 @@ export interface ReviewChapterOptions extends NovelReviewCallbacks {
    * P0 机械预检结果（避免重复检查，且 P0 error 可在 reviewChapter 内短路 LLM 审查）。
    */
   readonly injectedWorldConstraintResults?: NovelReviewResult[]
+  /**
+   * G4：调用方已先行跑过 runFactCheckMechanicalPreflight 拿到的事实核查结果
+   * （序数/境界回退或快照 blocking 级矛盾以 P0 error 前置短路语义审查）。
+   */
+  readonly injectedFactCheckResults?: NovelReviewResult[]
   /** 可选：进程内运行期 LLM 请求归因 ID，透传至 RequestOverrides.traceRunId。 */
   traceRunId?: string
 }
@@ -642,6 +647,7 @@ export async function reviewChapter(
     ...continuityResults,
     ...bookRulesResults,
     ...(options.injectedWorldConstraintResults ?? []),
+    ...(options.injectedFactCheckResults ?? []),
   ]
 
   // A19 机械层零 LLM 前置门控: P1 slop + 角色行为模式检测

@@ -1,4 +1,5 @@
 import { computeCheckpointDigestOf } from "./checkpoint-digest"
+import type { ChapterLiteraryContract } from "./literary-contract"
 
 /**
  * 大纲模型（outline-model）——结构化大纲真源的类型与纯函数层。
@@ -55,6 +56,8 @@ export interface OutlineModelChapter {
   /** 显式约束 / 禁止项（如「苏七本章不出场」）。 */
   constraints: string[]
   prose: OutlineModelProse
+  /** G4 可选文学契约（核心冲突 / 章尾钩子 / 爽点节拍 / 兑现点），缺省 undefined 不改变既有 v2 digest。 */
+  literaryContract?: ChapterLiteraryContract
   /** ISO 时间戳；由写入方用 utils.todayStamp 或调用方注入。 */
   updatedAt: string
 }
@@ -240,6 +243,23 @@ export function validateOutlineModel(model: OutlineModel): OutlineModelValidatio
         if (!isStringArray(built.plant)) issues.push(`${where} 的 foreshadow.plant 必须是 string[]`)
         if (!isStringArray(built.payoff)) issues.push(`${where} 的 foreshadow.payoff 必须是 string[]`)
       }
+
+      if (chapter.literaryContract !== undefined) {
+        const lc = chapter.literaryContract
+        if (!lc || typeof lc !== "object" || Array.isArray(lc)) {
+          issues.push(`${where} 的 literaryContract 必须是对象`)
+        } else {
+          const built = lc as Record<string, unknown>
+          if (typeof built.conflict !== "string") issues.push(`${where} 的 literaryContract.conflict 必须是字符串`)
+          if (typeof built.hook !== "string") issues.push(`${where} 的 literaryContract.hook 必须是字符串`)
+          if (built.thrillBeat !== undefined && typeof built.thrillBeat !== "string") {
+            issues.push(`${where} 的 literaryContract.thrillBeat 必须是字符串`)
+          }
+          if (built.payoff !== undefined && typeof built.payoff !== "string") {
+            issues.push(`${where} 的 literaryContract.payoff 必须是字符串`)
+          }
+        }
+      }
     }
   }
 
@@ -296,6 +316,7 @@ export function outlineModelContentKey(model: OutlineModel): string {
         foreshadow: chapter.foreshadow,
         constraints: chapter.constraints,
         prose: chapter.prose,
+        ...(chapter.literaryContract !== undefined ? { literaryContract: chapter.literaryContract } : {}),
       })),
     })),
   })

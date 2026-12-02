@@ -40,6 +40,7 @@
     "eval:baseline": "node scripts/eval-baseline.mjs",
     "eval:l3": "cross-env REAL_LLM=1 vitest run eval-harness/novel-eval/eval-harness.real-llm.spec.ts --no-file-parallelism --reporter=verbose",
     "eval:gov": "node scripts/eval-gov-gate.mjs",
+    "eval:multi-scorer": "node scripts/eval/multi-scorer.mjs",
     "bench:startup": "vitest run src/test-helpers/startup.bench.ts",
     "test:coverage": "vitest run --exclude=\"**/*.real-llm.test.ts\" --exclude=\"**/*.real-llm.spec.ts\" --exclude=\"**/*.bench.ts\" --exclude=\"**/archive/**\" --exclude=\"**/.worktrees/**\" --exclude=\"**/.codex-temp/**\" --exclude=\"**/superpowers-main/**\" --exclude=\"**/SKILL/**\" --exclude=\"**/superpowers/**\" --exclude=\"scripts/l9-*\" --exclude=\"**/graph-view.spec.tsx\" --coverage"
   },

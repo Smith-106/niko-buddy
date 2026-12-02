@@ -27,6 +27,17 @@ export {
   taskBriefHasPlanningBlock,
 } from "./planning/prefill"
 
+/** G4：大纲与章节 Brief 冲突/钩子文学契约 re-export 面。 */
+export {
+  LITERARY_CONTRACT_HEADER,
+  appendLiteraryContractToTaskBrief,
+  buildLiteraryContractPromptBlock,
+  parseLiteraryContractFromTaskBrief,
+  taskBriefHasLiteraryContract,
+  validateLiteraryContract,
+  type ChapterLiteraryContract,
+} from "./literary-contract"
+
 const TASK_BRIEF_META_REQUEST_RE = /请(?:先)?补充|给我.{0,12}(?:五句|五句话)|待补全后再推进|等你补完/u
 const TASK_BRIEF_META_REFUSAL_RE = /只给任务书|不写正文|本轮只|无法开写|无法推进/u
 const DRAFT_META_REQUEST_RE = /请(?:先)?补充|给我.{0,12}(?:五句|五句话)|待补全后再推进|等你补完/u
@@ -287,6 +298,10 @@ export interface ChapterContractSection {
   emotionTarget?: string
   payoffPoints?: string[]
   hookGoal?: string
+  /** G4 可选扩展：核心冲突目标（仅显式提供时渲染）。 */
+  conflictGoal?: string
+  /** G4 可选扩展：爽点节拍目标（仅显式提供时渲染）。 */
+  thrillBeat?: string
   /** 过渡章自声明（DEBT-89b 关闭）：任务书契约段 `过渡章：是` 行解析而来；
    *  缺省 undefined=非过渡（保守，与历史行为一致，零回归）。 */
   transitional?: boolean
@@ -345,6 +360,8 @@ export function buildChapterContractSection(contract: ChapterContractSection): s
   if (contract.emotionTarget) lines.push(`情绪主色：${contract.emotionTarget}`)
   for (const payoff of contract.payoffPoints ?? []) lines.push(`兑现点：${payoff}`)
   if (contract.hookGoal) lines.push(`钩子目标：${contract.hookGoal}`)
+  if (contract.conflictGoal) lines.push(`核心冲突：${contract.conflictGoal}`)
+  if (contract.thrillBeat) lines.push(`爽点节拍：${contract.thrillBeat}`)
   if (contract.transitional) lines.push(`过渡章：是`)
   lines.push(CHAPTER_CONTRACT_WAIVER)
   return lines.join("\n")
@@ -377,6 +394,8 @@ export function parseChapterContractSection(taskBrief: string): ChapterContractS
         else if (seg.startsWith("情绪主色：") && !contract.emotionTarget) contract.emotionTarget = seg.slice("情绪主色：".length).trim() || undefined
         else if (seg.startsWith("兑现点：")) contract.payoffPoints!.push(seg.slice("兑现点：".length).trim())
         else if (seg.startsWith("钩子目标：") && !contract.hookGoal) contract.hookGoal = seg.slice("钩子目标：".length).trim() || undefined
+        else if (seg.startsWith("核心冲突：") && !contract.conflictGoal) contract.conflictGoal = seg.slice("核心冲突：".length).trim() || undefined
+        else if (seg.startsWith("爽点节拍：") && !contract.thrillBeat) contract.thrillBeat = seg.slice("爽点节拍：".length).trim() || undefined
       }
       continue
     }
@@ -391,6 +410,8 @@ export function parseChapterContractSection(taskBrief: string): ChapterContractS
     else if (line.startsWith("情绪主色：")) contract.emotionTarget = line.slice("情绪主色：".length).trim() || undefined
     else if (line.startsWith("兑现点：")) contract.payoffPoints!.push(line.slice("兑现点：".length).trim())
     else if (line.startsWith("钩子目标：")) contract.hookGoal = line.slice("钩子目标：".length).trim() || undefined
+    else if (line.startsWith("核心冲突：")) contract.conflictGoal = line.slice("核心冲突：".length).trim() || undefined
+    else if (line.startsWith("爽点节拍：")) contract.thrillBeat = line.slice("爽点节拍：".length).trim() || undefined
     // 非契约行（后续任务书段落）→ 段结束，未消费行丢弃
     else break
   }

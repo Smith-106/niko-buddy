@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "1.0",
+  "samples": [
+    {
+      "chapterId": "ch-001",
+      "annotatorId": "human-editor-stub",
+      "p0ConsistencyFailed": false,
+      "scores": { "overall": 8.7, "thrill": 8.6, "pacing": 8.6, "hook": 8.8, "conflict": 8.7, "character": 8.6, "continuity": 9.0 },
+      "rationale": "压迫源与反制链路扎实，章尾抉择有效"
+    },
+    {
+      "chapterId": "ch-002",
+      "annotatorId": "human-editor-stub",
+      "p0ConsistencyFailed": false,
+      "scores": { "overall": 7.5, "thrill": 7.2, "pacing": 7.1, "hook": 7.8, "conflict": 7.7, "character": 8.2, "continuity": 8.6 },
+      "rationale": "前两段环境与心理过渡偏长，反制回报滞后"
+    },
+    {
+      "chapterId": "ch-003",
+      "annotatorId": "human-editor-stub",
+      "p0ConsistencyFailed": false,
+      "scores": { "overall": 8.5, "thrill": 8.5, "pacing": 8.4, "hook": 8.5, "conflict": 8.5, "character": 8.5, "continuity": 8.8 },
+      "rationale": "节拍紧凑，悬念切换自然"
+    },
+    {
+      "chapterId": "ch-004",
+      "annotatorId": "human-editor-stub",
+      "p0ConsistencyFailed": true,
+      "scores": { "overall": 8.9, "thrill": 9.0, "pacing": 8.9, "hook": 9.0, "conflict": 9.0, "character": 8.8, "continuity": 4.0 },
+      "rationale": "节奏紧凑爽感高，但命中 P0 境界回退硬伤，必须否决进返修"
+    },
+    {
+      "chapterId": "ch-005",
+      "annotatorId": "human-editor-stub",
+      "p0ConsistencyFailed": false,
+      "scores": { "overall": 8.0, "thrill": 7.8, "pacing": 7.7, "hook": 8.2, "conflict": 8.0, "character": 8.3, "continuity": 8.5 },
+      "rationale": "中段过渡偏慢，需补强爽点收益"
+    }
+  ]
+}

@@ -1,0 +1,261 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import type { ContextPack } from "./context-engine"
+import type { DeepChapterGenerationDeps } from "./deep-chapter-generation"
+import { buildDecisionGates, collectBlockingIssues } from "./deep-chapter-decision-gates"
+import type { ChapterSnapshot } from "./chapter-ingest"
+import type { FactCheckResult } from "./fact-snapshot"
+import type { NumericFactFinding } from "./numeric-fact-checker"
+
+const fsReadFileMock = vi.hoisted(() => vi.fn<(path: string) => Promise<string>>(async () => {
+  const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+  err.code = "ENOENT"
+  throw err
+}))
+const fsListMock = vi.hoisted(() => vi.fn<() => Promise<unknown[]>>(async () => []))
+
+vi.mock("@/commands/fs", async () => {
+  const actual = await vi.importActual<typeof import("@/commands/fs")>("@/commands/fs")
+  return {
+    ...actual,
+    readFile: fsReadFileMock,
+    listDirectory: fsListMock,
+  }
+})
+
+import {
+  loadProjectChaptersForFactCheck,
+  numericFindingsToReviewResults,
+  runFactCheckMechanicalPreflight,
+  snapshotFactCheckToReviewResults,
+} from "./fact-check-preflight"
+import { runFullReviewWithSixDim } from "./deep-chapter-review"
+import { reviewChapter } from "./review-adapter"
+
+describe("fact-check-preflight 映射与共享读盘", () => {
+  beforeEach(() => {
+    fsReadFileMock.mockReset()
+    fsReadFileMock.mockImplementation(async () => {
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+    fsListMock.mockReset()
+    fsListMock.mockResolvedValue([])
+  })
+
+  it("numericFindingsToReviewResults 将序数回退升为 P0 error、基数飘移保留 warning，并按 targetChapter 过滤", () => {
+    const raw: NumericFactFinding[] = [
+      {
+        type: "numeric_drift",
+        subtype: "consistency_mechanical",
+        severity: "warning",
+        ref: "numeric:他",
+        message: "他的层从第 1 章 (五) 回退到第 2 章 (三)，序数类只允许递增。",
+        chapter: 2,
+        evidence: "subject=他; ch1=五; ch2=三",
+        verdict: "candidate_conflict",
+      },
+      {
+        type: "numeric_drift",
+        subtype: "consistency_mechanical",
+        severity: "warning",
+        ref: "numeric:他",
+        message: "他的数量 (把) 跨章不一致: 第1章 3把 / 第2章 5把。",
+        chapter: 2,
+        evidence: "subject=他; kind=count; unit=把; values=3,5",
+        verdict: "candidate_conflict",
+      },
+      {
+        type: "numeric_drift",
+        subtype: "consistency_mechanical",
+        severity: "warning",
+        ref: "numeric:旧章",
+        message: "旧章历史回退，序数类只允许递增。",
+        chapter: 1,
+        evidence: "old",
+        verdict: "candidate_conflict",
+      },
+    ]
+
+    const mapped = numericFindingsToReviewResults(raw, 2)
+    expect(mapped).toHaveLength(2)
+    expect(mapped[0]!.severity).toBe("error")
+    expect(mapped[0]!.type).toBe("consistency_mechanical")
+    expect(mapped[0]!.continuityMeta?.subtype).toBe("fact_check_ordinal_regression")
+    expect(mapped[1]!.severity).toBe("warning")
+    expect(mapped[1]!.continuityMeta?.subtype).toBe("fact_check_numeric_drift")
+  })
+
+  it("snapshotFactCheckToReviewResults 将 blocking 映射为 P0 error 并过滤无关章节", () => {
+    const results: FactCheckResult[] = [
+      {
+        severity: "blocking",
+        type: "location_conflict",
+        message: "角色同时间出现在两个相距千里地点",
+        evidenceA: "第1章：北境雪原",
+        evidenceB: "第2章：南海孤岛",
+        chapters: [1, 2],
+        confidence: 0.95,
+        suggestion: "补充跨州传送或修正时间间隔",
+      },
+      {
+        severity: "blocking",
+        type: "timeline_conflict",
+        message: "前两章历史冲突",
+        evidenceA: "a",
+        evidenceB: "b",
+        chapters: [0, 1],
+        confidence: 0.9,
+        suggestion: "fix",
+      },
+    ]
+
+    const mapped = snapshotFactCheckToReviewResults(results, 2)
+    expect(mapped).toHaveLength(1)
+    expect(mapped[0]!.severity).toBe("error")
+    expect(mapped[0]!.type).toBe("consistency_mechanical")
+    expect(mapped[0]!.continuityMeta?.subtype).toBe("fact_check_location_conflict")
+  })
+
+  it("空目录 / ENOENT 静默降级为 [] 不阻断审稿", async () => {
+    const chapters = await loadProjectChaptersForFactCheck("/mock/project")
+    expect(chapters).toEqual([])
+
+    const preflight = await runFactCheckMechanicalPreflight("/mock/project", 1, {
+      chapterText: "主角林砚练气三层推开门。",
+    })
+    expect(preflight.reviewResults).toEqual([])
+    expect(preflight.blockingCount).toBe(0)
+  })
+})
+
+describe("P0 前置事实核查拦截语义审稿与返修闭环", () => {
+  beforeEach(() => {
+    fsReadFileMock.mockReset()
+    fsReadFileMock.mockImplementation(async () => {
+      const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+      err.code = "ENOENT"
+      throw err
+    })
+    fsListMock.mockReset()
+    fsListMock.mockResolvedValue([])
+  })
+
+  it("runFullReviewWithSixDim 在检测到第 2 章序数回退 P0 时，前置短路 reviewChapter 与 6-dim 并触发 consistency failed 门控", async () => {
+    fsListMock.mockImplementation(async (dir?: string) => {
+      if (String(dir).endsWith("/wiki/chapters")) {
+        return [{ name: "chapter-001.md", path: "/proj/wiki/chapters/chapter-001.md", is_dir: false }]
+      }
+      return []
+    })
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("chapter-001.md")) {
+        return "---\nchapter_number: 1\n---\n他已经突破到练气五层。"
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const reviewChapterMock = vi.fn(async () => [])
+    const runSixDimMock = vi.fn(async () => ({}))
+    const thinking: string[] = []
+    const deps = {
+      buildContextPack: vi.fn(),
+      contextPackToPrompt: vi.fn(),
+      reviewChapter: reviewChapterMock,
+      runSixDimensionReview: runSixDimMock,
+      streamChat: vi.fn(),
+    } as unknown as DeepChapterGenerationDeps
+
+    const reviewOut = await runFullReviewWithSixDim(
+      "次日清晨，他仍是练气三层修为，迎面走入演武场。",
+      2,
+      "/proj",
+      deps,
+      undefined,
+      { task: "审稿第2章" } as unknown as ContextPack,
+      { onThinking: (t) => thinking.push(t) },
+    )
+
+    expect(reviewChapterMock).not.toHaveBeenCalled()
+    expect(runSixDimMock).not.toHaveBeenCalled()
+    expect(reviewOut.semanticReviewCompleted).toBe(false)
+    expect(reviewOut.reviewResults.some((r) => r.severity === "error" && r.type === "consistency_mechanical")).toBe(true)
+    expect(thinking.join("\n")).toContain("前置事实核查拦截")
+
+    const gates = buildDecisionGates(
+      reviewOut.reviewResults,
+      0,
+      undefined,
+      undefined,
+      reviewOut.semanticReviewCompleted,
+    )
+    expect(gates.consistency.status).toBe("failed")
+    expect(gates.overall).toBe("fail")
+    expect(collectBlockingIssues(gates).length).toBeGreaterThan(0)
+  })
+
+  it("runFactCheckMechanicalPreflight 对比历史快照与 draftSnapshot 命中 blocking 状态跳变时短路 reviewChapter LLM", async () => {
+    const baseSnap: ChapterSnapshot = {
+      chapterId: "chapter-1",
+      chapterNumber: 1,
+      summary: "第1章摘要",
+      characters: ["林砚"],
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: ["林砚：健康"],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: [],
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "雨夜尾声",
+      graphNodes: [],
+      graphEdges: [],
+    }
+    const ch2DraftSnap: ChapterSnapshot = {
+      ...baseSnap,
+      chapterId: "chapter-2",
+      chapterNumber: 2,
+      characterStateChanges: ["林砚：重伤"],
+    }
+    fsListMock.mockImplementation(async (dir?: string) => {
+      if (String(dir).endsWith("/.novel/snapshots")) {
+        return [{ name: "001.snapshot.json", path: "/proj/.novel/snapshots/001.snapshot.json", is_dir: false }]
+      }
+      return []
+    })
+    fsReadFileMock.mockImplementation(async (path: string) => {
+      if (path.endsWith("/001.snapshot.json") || path === "/proj/.novel/snapshots/001.snapshot.json") {
+        return JSON.stringify(baseSnap)
+      }
+      const err: NodeJS.ErrnoException = new Error("ENOENT")
+      err.code = "ENOENT"
+      throw err
+    })
+
+    const preflight = await runFactCheckMechanicalPreflight("/proj", 2, {
+      chapterText: "第2章正文草稿",
+      draftSnapshot: ch2DraftSnap,
+    })
+    expect(preflight.blockingCount).toBeGreaterThan(0)
+    expect(preflight.reviewResults[0]!.severity).toBe("error")
+
+    let semanticCompleted = false
+    const reviewResults = await reviewChapter("/proj", "第2章正文草稿", 2, {
+      novelMode: true,
+      characterNames: [],
+      injectedContinuityResults: [],
+      injectedBookRulesResults: [],
+      injectedWorldConstraintResults: [],
+      injectedFactCheckResults: preflight.reviewResults,
+      onSemanticReviewCompleted: () => { semanticCompleted = true },
+    })
+    expect(semanticCompleted).toBe(false)
+    expect(reviewResults.some((r) => r.severity === "error" && r.continuityMeta?.subtype === "fact_check_character_jump")).toBe(true)
+  })
+})

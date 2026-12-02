@@ -1,0 +1,93 @@
+[
+  {
+    "chapterId": "ch-001",
+    "scorerId": "rubric-claude-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 8.9, "thrill": 8.8, "pacing": 8.9, "hook": 9.0, "conflict": 8.9, "character": 8.8, "continuity": 9.0 }
+  },
+  {
+    "chapterId": "ch-001",
+    "scorerId": "rubric-deepseek-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 9.1, "thrill": 9.0, "pacing": 9.0, "hook": 9.1, "conflict": 9.0, "character": 8.9, "continuity": 9.1 }
+  },
+  {
+    "chapterId": "ch-001",
+    "scorerId": "rubric-qwen-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 9.0, "thrill": 8.9, "pacing": 8.8, "hook": 9.0, "conflict": 9.0, "character": 8.8, "continuity": 9.0 }
+  },
+  {
+    "chapterId": "ch-002",
+    "scorerId": "rubric-claude-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 7.8, "thrill": 7.5, "pacing": 7.4, "hook": 8.1, "conflict": 8.0, "character": 8.4, "continuity": 8.6 }
+  },
+  {
+    "chapterId": "ch-002",
+    "scorerId": "rubric-deepseek-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 8.0, "thrill": 7.7, "pacing": 7.6, "hook": 8.2, "conflict": 8.1, "character": 8.5, "continuity": 8.7 }
+  },
+  {
+    "chapterId": "ch-002",
+    "scorerId": "rubric-qwen-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 7.9, "thrill": 7.6, "pacing": 7.5, "hook": 8.1, "conflict": 8.0, "character": 8.4, "continuity": 8.6 }
+  },
+  {
+    "chapterId": "ch-003",
+    "scorerId": "rubric-claude-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 8.6, "thrill": 8.7, "pacing": 8.6, "hook": 8.7, "conflict": 8.6, "character": 8.5, "continuity": 8.8 }
+  },
+  {
+    "chapterId": "ch-003",
+    "scorerId": "rubric-deepseek-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 8.8, "thrill": 8.8, "pacing": 8.7, "hook": 8.8, "conflict": 8.7, "character": 8.6, "continuity": 8.9 }
+  },
+  {
+    "chapterId": "ch-003",
+    "scorerId": "rubric-qwen-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 8.7, "thrill": 8.7, "pacing": 8.6, "hook": 8.7, "conflict": 8.6, "character": 8.6, "continuity": 8.8 }
+  },
+  {
+    "chapterId": "ch-004",
+    "scorerId": "rubric-claude-stub",
+    "p0ConsistencyFailed": true,
+    "scores": { "overall": 9.3, "thrill": 9.4, "pacing": 9.2, "hook": 9.3, "conflict": 9.3, "character": 9.0, "continuity": 4.0 },
+    "notes": "高爽感但出现境界从练气五层无故回退到练气三层的 P0 事实矛盾"
+  },
+  {
+    "chapterId": "ch-004",
+    "scorerId": "rubric-deepseek-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 9.4, "thrill": 9.5, "pacing": 9.3, "hook": 9.4, "conflict": 9.4, "character": 9.1, "continuity": 8.8 }
+  },
+  {
+    "chapterId": "ch-004",
+    "scorerId": "rubric-qwen-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 9.3, "thrill": 9.3, "pacing": 9.2, "hook": 9.3, "conflict": 9.3, "character": 9.0, "continuity": 8.9 }
+  },
+  {
+    "chapterId": "ch-005",
+    "scorerId": "rubric-claude-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 8.2, "thrill": 8.0, "pacing": 7.9, "hook": 8.4, "conflict": 8.3, "character": 8.4, "continuity": 8.5 }
+  },
+  {
+    "chapterId": "ch-005",
+    "scorerId": "rubric-deepseek-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 8.4, "thrill": 8.2, "pacing": 8.1, "hook": 8.5, "conflict": 8.4, "character": 8.5, "continuity": 8.6 }
+  },
+  {
+    "chapterId": "ch-005",
+    "scorerId": "rubric-qwen-stub",
+    "p0ConsistencyFailed": false,
+    "scores": { "overall": 8.3, "thrill": 8.1, "pacing": 8.0, "hook": 8.4, "conflict": 8.3, "character": 8.4, "continuity": 8.5 }
+  }
+]

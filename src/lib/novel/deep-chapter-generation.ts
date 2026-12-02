@@ -1180,63 +1180,11 @@ export async function runDeepChapterGeneration(
       `审计跳过 (非致命): ${toErrorMessage(err)}`,
     ))
   }
-  // 55 号设计 W2-5 (B-01) + R2：数值事实检查 (warn-only, 不硬短路)。
-  // 优先读取 wiki/chapters/ 下已按章号排序的正式章节（过滤草稿后缀）；
-  // 仅当 wiki/chapters/ 不存在或无可读 .md 正式章时平滑回退读取历史 .novel/chapters/{n}/draft.md。
+  // 55 号设计 W2-5 (B-01) + R2 + G4 共享读盘器：终稿全书数值一致性检查 (warn-only)。
   try {
     const { runNumericFactCheck } = await import("./numeric-fact-checker")
-    const { readFile, listDirectory } = await import("@/commands/fs")
-    const { normalizePath } = await import("@/lib/path-utils")
-    const { parseFrontmatter } = await import("@/lib/frontmatter")
-    const { extractChapterNumber, flattenMdFiles, isDraftChapterFile } = await import("./chapter-utils")
-    const { parseChapterNumber } = await import("./chapter-meta")
-
-    const root = normalizePath(input.projectPath).replace(/\/+$/, "")
-    const chapters: { chapter: number; text: string }[] = []
-
-    const wikiChaptersDir = `${root}/wiki/chapters`
-    const wikiNodes = await listDirectory(wikiChaptersDir).catch((err: unknown) => {
-      logger.warn("DeepChapter", `Stage 6.6 list wiki/chapters failed (non-fatal): ${toErrorMessage(err)}`)
-      return []
-    })
-    const formalFiles = flattenMdFiles(wikiNodes).filter((f) => !isDraftChapterFile(f.name))
-    const formalByChapter = new Map<number, string>()
-    for (const file of formalFiles) {
-      const raw = await readFile(file.path).catch((err: unknown) => {
-        logger.warn("DeepChapter", `Stage 6.6 read formal chapter ${file.name} failed (non-fatal): ${toErrorMessage(err)}`)
-        return ""
-      })
-      if (!raw) continue
-      const parsed = parseFrontmatter(raw)
-      const fmNum = parseChapterNumber(parsed.frontmatter?.chapter_number)
-      const chNum = fmNum ?? extractChapterNumber(file.name.replace(/\.md$/i, ""))
-      const body = parsed.body.trim()
-      if (chNum !== null && Number.isSafeInteger(chNum) && chNum > 0 && body) {
-        formalByChapter.set(chNum, body)
-      }
-    }
-    for (const [chapter, text] of [...formalByChapter.entries()].sort((a, b) => a[0] - b[0])) {
-      chapters.push({ chapter, text })
-    }
-
-    if (chapters.length === 0) {
-      const chaptersDir = `${root}/.novel/chapters`
-      const dirs = await listDirectory(chaptersDir).catch((err: unknown) => {
-        logger.warn("DeepChapter", `Stage 6.6 list chapters dir failed (non-fatal): ${toErrorMessage(err)}`)
-        return []
-      })
-      const chapterDirs = dirs
-        .filter((d) => d.is_dir && /^\d+$/.test(d.name))
-        .map((d) => ({ chapter: Number(d.name), dir: d.name }))
-        .sort((a, b) => a.chapter - b.chapter)
-      for (const { chapter, dir } of chapterDirs) {
-        const text = await readFile(`${chaptersDir}/${dir}/draft.md`).catch((err: unknown) => {
-          logger.warn("DeepChapter", `Stage 6.6 read chapter ${chapter} failed (non-fatal): ${toErrorMessage(err)}`)
-          return ""
-        })
-        if (text) chapters.push({ chapter, text })
-      }
-    }
+    const { loadProjectChaptersForFactCheck } = await import("./fact-check-preflight")
+    const chapters = await loadProjectChaptersForFactCheck(input.projectPath)
 
     if (chapters.length > 0) {
       // R2-W05：按目标 chapterNumber 精准定位替换（存在同号则替换，不存在则追加），

@@ -1789,3 +1789,47 @@ export { auditRetrievedChunk } from "./prompt-injection-auditor"
 export type { InjectionAuditVerdict } from "./prompt-injection-auditor"
 export { auditRagSource, isRagTrustAllowed } from "./rag-trust-audit"
 export type { RagTrustInput, RagTrustVerdict } from "./rag-trust-audit"
+
+// ── G4：大纲与 Brief 冲突/钩子契约、前置事实拦截与爽感节奏专项返修 ──
+export {
+  LITERARY_CONTRACT_FOOTER,
+  LITERARY_CONTRACT_HEADER,
+  appendLiteraryContractToTaskBrief,
+  buildLiteraryContractPromptBlock,
+  extractLiteraryContractFromOutlineChapter,
+  normalizeLiteraryContractInput,
+  parseLiteraryContractFromTaskBrief,
+  taskBriefHasLiteraryContract,
+  validateLiteraryContract,
+} from "./literary-contract"
+export type {
+  ChapterLiteraryContract,
+  LiteraryContractCarrier,
+  LiteraryContractIssueCode,
+  LiteraryContractIssueField,
+  LiteraryContractValidationIssue,
+  LiteraryContractValidationResult,
+} from "./literary-contract"
+export {
+  loadProjectChaptersForFactCheck,
+  numericFindingsToReviewResults,
+  runFactCheckMechanicalPreflight,
+  snapshotFactCheckToReviewResults,
+} from "./fact-check-preflight"
+export type {
+  FactCheckPreflightOptions,
+  FactCheckPreflightResult,
+  LoadedProjectChapter,
+} from "./fact-check-preflight"
+export {
+  DEFAULT_PACING_TARGET,
+  DEFAULT_THRILL_TARGET,
+  THRILL_PACING_DIRECTIVE_HEADER,
+  buildThrillPacingRepairDirective,
+  diagnoseThrillPacingNeeds,
+} from "./thrill-pacing-repair"
+export type {
+  BuildThrillPacingDirectiveInput,
+  ThrillPacingDiagnosis,
+  ThrillPacingThresholds,
+} from "./thrill-pacing-repair"

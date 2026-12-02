@@ -1,0 +1,40 @@
+{
+  "schemaVersion": "1.0",
+  "description": "小样本人工真值打分模板（0-10 分制），用于校准多评分器自动评审模型的系统偏差（meanBias）与秩相关一致性（Spearman）；本指标不作为 Track A 产品硬门（productHardGate=false）。",
+  "scoringRubric": {
+    "scale": "0.0 - 10.0（建议步长 0.5）",
+    "bands": {
+      "9.0-10.0": "出版级/高追读强章：冲突尖锐、主角能动性强、节奏紧致、钩子有力、零 P0 硬伤",
+      "8.0-8.9": "良好可交付：主线稳健、人设可信，但爽感/节奏仍有局部抬升空间",
+      "7.0-7.9": "及格偏平：铺垫偏长、压迫或回报兑现偏弱、需专项返修提分",
+      "<7.0": "存在明显结构拖沓、人物走形或钩子失效",
+      "p0ConsistencyFailed": "布尔值；一旦存在设定/境界回退/物品持有者/时间线等 P0 硬伤即置 true，无论文学分多高均被否决"
+    },
+    "dimensions": [
+      "overall",
+      "thrill",
+      "pacing",
+      "hook",
+      "conflict",
+      "character",
+      "continuity"
+    ]
+  },
+  "samples": [
+    {
+      "chapterId": "ch-001",
+      "annotatorId": "human-editor-1",
+      "p0ConsistencyFailed": false,
+      "scores": {
+        "overall": 0,
+        "thrill": 0,
+        "pacing": 0,
+        "hook": 0,
+        "conflict": 0,
+        "character": 0,
+        "continuity": 0
+      },
+      "rationale": "填写人工复评依据与具体的爽感/节奏改进建议"
+    }
+  ]
+}

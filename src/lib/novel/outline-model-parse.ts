@@ -10,6 +10,7 @@ import {
   type OutlineModelChapter,
   type OutlineModelVolume,
 } from "./outline-model"
+import { normalizeLiteraryContractInput, type ChapterLiteraryContract } from "./literary-contract"
 
 /**
  * Markdown → 大纲模型解析器。
@@ -101,6 +102,10 @@ const EMOTION_KEYS = ["情绪", "情绪线", "情绪曲线", "情绪变化"]
 const ENTITY_KEYS = ["登场", "登场角色", "实体", "出场角色", "人物状态"]
 const FORESHADOW_KEYS = ["伏笔", "伏笔引用", "伏笔与追踪"]
 const CONSTRAINT_KEYS = ["约束", "禁止", "限制", "约束与禁止"]
+const CONFLICT_CONTRACT_KEYS = ["核心冲突", "冲突契约"]
+const HOOK_CONTRACT_KEYS = ["钩子契约", "钩子目标"]
+const THRILL_BEAT_KEYS = ["爽点节拍", "爽感节拍"]
+const PAYOFF_CONTRACT_KEYS = ["兑现点", "爽点兑现"]
 /** 卷级目标：OutlineModel 无独立字段（用户锁定「只加 pov」），只能写 volume.arc。 */
 const VOLUME_GOAL_KEYS = ["本卷目标"]
 
@@ -113,6 +118,10 @@ const ALL_SECTION_KEYS = [
   ENTITY_KEYS,
   FORESHADOW_KEYS,
   CONSTRAINT_KEYS,
+  CONFLICT_CONTRACT_KEYS,
+  HOOK_CONTRACT_KEYS,
+  THRILL_BEAT_KEYS,
+  PAYOFF_CONTRACT_KEYS,
   VOLUME_GOAL_KEYS,
 ]
 
@@ -245,6 +254,31 @@ function createChapter(
   }
 }
 
+function readStructuredLiteraryContract(
+  source: Record<string, unknown>,
+): ChapterLiteraryContract | undefined {
+  const nestedRaw = source.literaryContract ?? source.literary_contract
+  let nestedObj: unknown = nestedRaw
+  if (typeof nestedRaw === "string") {
+    const trimmed = nestedRaw.trim()
+    if (trimmed.startsWith("{")) {
+      try {
+        nestedObj = JSON.parse(trimmed)
+      } catch {
+        nestedObj = undefined
+      }
+    }
+  }
+  const fromNested = normalizeLiteraryContractInput(nestedObj)
+  if (fromNested) return fromNested
+  return normalizeLiteraryContractInput({
+    conflict: source.conflict,
+    hook: source.hook,
+    thrillBeat: source.thrillBeat ?? source.thrill_beat,
+    payoff: source.payoff,
+  })
+}
+
 function readStructuredChapter(
   fm: Record<string, unknown>,
   fallbackTitle: string,
@@ -262,6 +296,8 @@ function readStructuredChapter(
     plant: readStringArray(fm.foreshadow_plant ?? fm.foreshadowPlant),
     payoff: readStringArray(fm.foreshadow_payoff ?? fm.foreshadowPayoff),
   }
+  const literaryContract = readStructuredLiteraryContract(fm)
+  if (literaryContract) built.literaryContract = literaryContract
   return built
 }
 
@@ -324,6 +360,46 @@ function applySection(chapter: OutlineModelChapter, label: string, body: string[
   }
   if (matchKey(label, CONSTRAINT_KEYS)) {
     chapter.constraints = mergeList(chapter.constraints, collectListItems(body))
+    return
+  }
+  if (matchKey(label, CONFLICT_CONTRACT_KEYS)) {
+    const next = sectionText(body)
+    if (next) {
+      chapter.literaryContract = {
+        ...(chapter.literaryContract ?? { conflict: "", hook: "" }),
+        conflict: appendText(chapter.literaryContract?.conflict ?? "", next),
+      }
+    }
+    return
+  }
+  if (matchKey(label, HOOK_CONTRACT_KEYS)) {
+    const next = sectionText(body)
+    if (next) {
+      chapter.literaryContract = {
+        ...(chapter.literaryContract ?? { conflict: "", hook: "" }),
+        hook: appendText(chapter.literaryContract?.hook ?? "", next),
+      }
+    }
+    return
+  }
+  if (matchKey(label, THRILL_BEAT_KEYS)) {
+    const next = sectionText(body)
+    if (next) {
+      chapter.literaryContract = {
+        ...(chapter.literaryContract ?? { conflict: "", hook: "" }),
+        thrillBeat: appendText(chapter.literaryContract?.thrillBeat ?? "", next),
+      }
+    }
+    return
+  }
+  if (matchKey(label, PAYOFF_CONTRACT_KEYS)) {
+    const next = sectionText(body)
+    if (next) {
+      chapter.literaryContract = {
+        ...(chapter.literaryContract ?? { conflict: "", hook: "" }),
+        payoff: appendText(chapter.literaryContract?.payoff ?? "", next),
+      }
+    }
     return
   }
   if (matchKey(label, FORESHADOW_KEYS)) {
@@ -799,6 +875,8 @@ function readModelObject(raw: Record<string, unknown>, updatedAt: string): Outli
         scenes: readStringArray(prose.scenes),
         emotion: readString(prose.emotion),
       }
+      const literaryContract = readStructuredLiteraryContract(chapter)
+      if (literaryContract) built.literaryContract = literaryContract
       built.updatedAt = readString(chapter.updatedAt) || updatedAt
       return built
     })

@@ -42,6 +42,8 @@ import {
   collectRepairIssues,
   emptyDecisionGates,
 } from "./deep-chapter-decision-gates"
+import { parseLiteraryContractFromTaskBrief } from "./literary-contract"
+import { buildThrillPacingRepairDirective } from "./thrill-pacing-repair"
 import {
   buildDeepChapterRevisionPrompt,
 } from "./deep-chapter-prompts"
@@ -206,6 +208,7 @@ export async function runReviewAndRepair(
   const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
   const polishConfig = resolveOptionalRoleModel(writingConfig, novelConfig, "polish")
   const effectiveGenre = input.genre ?? novelConfig.genre
+  const chapterLiteraryContract = parseLiteraryContractFromTaskBrief(taskBrief)
   // 仅在真正进入阶段 5 自动返修或阶段 5.7 Track B 抛光时才按需加载并记忆化覆写模板，
   // 确保 0 次返修且未启用 Track B 时零额外读盘。
   let revisionOverrideLoaded = false
@@ -648,23 +651,31 @@ export async function runReviewAndRepair(
       // （repairIssueMessages 正是由 repairIssues 构建的），有效语义就是「不与 blockingIssues 重消息」。
       ...repairIssues.filter((i) => blockingIssues.every((b) => b.message !== i.message)),
     ]
+    const stage5ThrillPacing = buildThrillPacingRepairDirective({
+      dimensionResults: latestDimensionResults,
+      p0Blocked: decisionGates.consistency.status === "failed",
+      literaryContract: chapterLiteraryContract,
+    })
+    const stage5BasePrompt = buildDeepChapterRevisionPrompt(
+      outlinePrompt,
+      contextPrompt,
+      taskBrief,
+      currentContent,
+      revisionIssues,
+      input.userRequest,
+      input.chapterNumber,
+      input.goldenThreeChapter,
+      writingTaskExtra,
+      input.novelConfig.autoGenerateChapterTitle,
+      await getRevisionOverride(),
+    )
     const revisedContent = await collectModelText(
       polishConfig,
       [{
         role: "user",
-        content: buildDeepChapterRevisionPrompt(
-          outlinePrompt,
-          contextPrompt,
-          taskBrief,
-          currentContent,
-          revisionIssues,
-          input.userRequest,
-          input.chapterNumber,
-          input.goldenThreeChapter,
-          writingTaskExtra,
-          input.novelConfig.autoGenerateChapterTitle,
-          await getRevisionOverride(),
-        ),
+        content: stage5ThrillPacing
+          ? `${stage5BasePrompt}\n\n${stage5ThrillPacing}`
+          : stage5BasePrompt,
       }],
       deps,
       signal,
@@ -942,23 +953,31 @@ export async function runReviewAndRepair(
           residualDecision,
         )
       }
+      const stage57ThrillPacing = buildThrillPacingRepairDirective({
+        dimensionResults: latestDimensionResults,
+        p0Blocked: false,
+        literaryContract: chapterLiteraryContract,
+      })
+      const stage57Prompt = buildDeepChapterRevisionPrompt(
+        outlinePrompt,
+        contextPrompt,
+        taskBrief,
+        currentContent,
+        literaryIssues,
+        input.userRequest,
+        input.chapterNumber,
+        input.goldenThreeChapter,
+        undefined,
+        input.novelConfig.autoGenerateChapterTitle,
+        await getRevisionOverride(),
+      ) + trackBConstraint + residualConstraint + writingTaskExtra
       const polishedContent = await collectModelText(
         polishConfig,
         [{
           role: "user",
-          content: buildDeepChapterRevisionPrompt(
-            outlinePrompt,
-            contextPrompt,
-            taskBrief,
-            currentContent,
-            literaryIssues,
-            input.userRequest,
-            input.chapterNumber,
-            input.goldenThreeChapter,
-            undefined,
-            input.novelConfig.autoGenerateChapterTitle,
-            await getRevisionOverride(),
-          ) + trackBConstraint + residualConstraint + writingTaskExtra,
+          content: stage57ThrillPacing
+            ? `${stage57Prompt}\n\n${stage57ThrillPacing}`
+            : stage57Prompt,
         }],
         deps,
         signal,

@@ -18,6 +18,7 @@ import { buildWorldConstraintPack } from "./world-constraint-gate"
 import { runContinuityMechanicalPreflight, isReviewParseError, type NovelReviewResult } from "./review-adapter"
 import { dimensionResultsToReviewResults, type SixReviewDimensionKey, type DimensionReviewResult } from "./dimension-review-adapter"
 import { recordAntiAiShadowTelemetry } from "./anti-ai-shadow-telemetry"
+import { runFactCheckMechanicalPreflight } from "./fact-check-preflight"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { DeepChapterGenerationCallbacks, DeepChapterGenerationDeps } from "./deep-chapter-generation"
 
@@ -92,16 +93,29 @@ export async function runFullReviewWithSixDim(
   const runSixDim = deps.runSixDimensionReview
   const sixDimController = new AbortController()
   const sixDimSignal = combineAbortSignals(signal, sixDimController.signal)
-  const [preflightContinuity, preflightBookRules, preflightWorldConstraints] = await Promise.all([
+  const [preflightContinuity, preflightBookRules, preflightWorldConstraints, preflightFactCheck] = await Promise.all([
     runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: content }),
     runBookRulesMechanicalPreflight(projectPath, { chapterText: content }),
     runWorldConstraintMechanicalPreflight(projectPath, content),
+    runFactCheckMechanicalPreflight(projectPath, chapterNumber, { chapterText: content }),
   ])
   const priorMechanicalResults = [
     ...preflightContinuity,
     ...preflightBookRules.reviewResults,
     ...preflightWorldConstraints,
+    ...preflightFactCheck.reviewResults,
   ]
+  if (preflightFactCheck.blockingCount > 0) {
+    callbacks.onThinking?.(formatStageThinking(
+      "阶段4：前置事实核查拦截",
+      `检测到 ${preflightFactCheck.blockingCount} 处 P0 事实/序数矛盾，已前置短路语义审查与六维审查并转入自动返修。`,
+    ))
+    return {
+      reviewResults: priorMechanicalResults,
+      dimensionResults: {},
+      semanticReviewCompleted: false,
+    }
+  }
   const sixDimP: Promise<SixDimOutcome> = runSixDim
     ? runSixDim({
         projectPath,
@@ -131,6 +145,9 @@ export async function runFullReviewWithSixDim(
     injectedContinuityResults: preflightContinuity,
     injectedBookRulesResults: preflightBookRules.reviewResults,
     injectedWorldConstraintResults: preflightWorldConstraints,
+    ...(preflightFactCheck.reviewResults.length > 0
+      ? { injectedFactCheckResults: preflightFactCheck.reviewResults }
+      : {}),
     ...(genre ? { genre } : {}),
     ...(runtimeConfig?.novelConfig ? { novelConfig: runtimeConfig.novelConfig } : {}),
     ...(runtimeConfig?.llmConfig ? { llmConfig: runtimeConfig.llmConfig } : {}),
@@ -183,6 +200,7 @@ export async function runFullReviewWithSixDim(
           ...preflightContinuity,
           ...preflightBookRules.reviewResults,
           ...preflightWorldConstraints,
+          ...preflightFactCheck.reviewResults,
           {
             severity: "warning" as const,
             type: "review_parse_failed",
