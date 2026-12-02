@@ -434,13 +434,42 @@ pub(crate) fn lock_file_mutations() -> Result<MutexGuard<'static, ()>, String> {
     Ok(guard)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteMode {
+    Plain,
+    Atomic,
+}
+
+fn guard_write(p: &Path, raw_path: &str, mode: WriteMode) -> Result<(), String> {
+    crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
+    assert_safe_fs_path(p)?;
+    // 守卫：正面写权威接线（草稿 accept / 用户回写权威审计）；仅在明确 Deny 时硬拒，
+    // 不误拦 user-assets 的 RequireGate。
+    if crate::canon::write_authority::may_write(
+        crate::canon::write_authority::WriteSource::UserEdit,
+        p,
+    ) == crate::canon::write_authority::WriteDecision::Deny
+    {
+        return Err(format!("Write authority denied for '{}'", raw_path));
+    }
+    if matches!(mode, WriteMode::Plain)
+        && crate::canon::write_authority::classify_target(p)
+            == crate::canon::write_authority::WriteTarget::StatusJson
+    {
+        return Err(format!(
+            "STATUS_JSON_REQUIRES_ATOMIC: '{}' must use write_file_atomic",
+            raw_path
+        ));
+    }
+    Ok(())
+}
+
 pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
     run_guarded("write_file", || {
         let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
-        assert_safe_fs_path(p)?;
+        guard_write(p, &path, WriteMode::Plain)?;
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent)
                 .map_err(|e| format!("Failed to create parent dirs for '{}': {}", path, e))?;
@@ -469,17 +498,7 @@ pub fn do_write_file_atomic(path: &str, contents: &str) -> Result<(), String> {
         let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
-        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
-        assert_safe_fs_path(p)?;
-        // 守卫：正面写权威接线（草稿 accept / 用户回写权威审计）；仅在明确 Deny 时硬拒，
-        // 不误拦 user-assets 的 RequireGate。
-        if crate::canon::write_authority::may_write(
-            crate::canon::write_authority::WriteSource::UserEdit,
-            p,
-        ) == crate::canon::write_authority::WriteDecision::Deny
-        {
-            return Err(format!("Write authority denied for '{}'", path));
-        }
+        guard_write(p, &path, WriteMode::Atomic)?;
         if p.file_name().is_none() {
             return Err(format!("Atomic write target has no file name: '{path}'"));
         }
@@ -757,8 +776,8 @@ fn canonicalize_existing_ancestor_readonly(path: &Path) -> Result<PathBuf, Strin
 fn resolve_batch_target_readonly(raw_path: &str) -> Result<PathBuf, String> {
     let resolved = resolve_project_storage_path(raw_path)?;
     let path = Path::new(&resolved);
-    crate::fs_scope::assert_path(path, crate::fs_scope::Access::Write)?;
-    assert_safe_fs_path(path)?;
+    // 批量写入唯一的目标解析入口：在任何祖先规范化与磁盘元数据探测之前执行一次 guard_write(Atomic)。
+    guard_write(path, &resolved, WriteMode::Atomic)?;
     let file_name = path
         .file_name()
         .ok_or_else(|| format!("Batch target has no file name: {resolved}"))?;
@@ -4671,6 +4690,144 @@ mod tests {
             .unwrap_err()
             .contains("FS_SCOPE_DENIED"));
         let _ = fs::remove_dir_all(&kind_dir);
+    }
+
+    #[test]
+    fn guard_write_plain_blocks_status_json_with_status_json_requires_atomic() {
+        let dir = make_temp_dir("gw-plain-status");
+        let novel_dir = dir.join(".novel");
+        let status_path = novel_dir.join("status.json");
+        let status_str = status_path.to_string_lossy().into_owned();
+
+        // 目标不存在时拦截，且不得提前创建 .novel 目录或 status.json。
+        let err_missing = do_write_file(&status_str, r#"{"bad":true}"#).unwrap_err();
+        assert!(
+            err_missing.contains("STATUS_JSON_REQUIRES_ATOMIC"),
+            "expected STATUS_JSON_REQUIRES_ATOMIC, got: {err_missing}"
+        );
+        assert!(!status_path.exists());
+        assert!(!novel_dir.exists());
+
+        // 已存在 status.json 时拦截，且原文件内容不得被覆盖。
+        fs::create_dir_all(&novel_dir).unwrap();
+        fs::write(&status_path, r#"{"original":1}"#).unwrap();
+        let err_existing = do_write_file(&status_str, r#"{"overwritten":2}"#).unwrap_err();
+        assert!(
+            err_existing.contains("STATUS_JSON_REQUIRES_ATOMIC"),
+            "expected STATUS_JSON_REQUIRES_ATOMIC, got: {err_existing}"
+        );
+        assert_eq!(fs::read_to_string(&status_path).unwrap(), r#"{"original":1}"#);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_write_atomic_allows_status_json() {
+        let dir = make_temp_dir("gw-atomic-status");
+        let status_path = dir.join(".novel").join("status.json");
+        let status_str = status_path.to_string_lossy().into_owned();
+
+        do_write_file_atomic(&status_str, r#"{"chapter":1,"state":"draft"}"#).unwrap();
+        assert_eq!(
+            fs::read_to_string(&status_path).unwrap(),
+            r#"{"chapter":1,"state":"draft"}"#
+        );
+        assert_no_batch_temps(status_path.parent().unwrap());
+
+        do_write_file_atomic(&status_str, r#"{"chapter":2,"state":"ready"}"#).unwrap();
+        assert_eq!(
+            fs::read_to_string(&status_path).unwrap(),
+            r#"{"chapter":2,"state":"ready"}"#
+        );
+        assert_no_batch_temps(status_path.parent().unwrap());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_write_plain_allows_canon_and_qm_for_user_edit() {
+        let dir = make_temp_dir("gw-plain-canon-qm");
+        let canon_file = dir.join("canon").join("ch-01.md");
+        let qm_file = dir.join("QM").join("notes").join("a.md");
+
+        assert_eq!(
+            crate::canon::write_authority::classify_target(&canon_file),
+            crate::canon::write_authority::WriteTarget::Canon
+        );
+        assert_eq!(
+            crate::canon::write_authority::classify_target(&qm_file),
+            crate::canon::write_authority::WriteTarget::Reference
+        );
+
+        do_write_file(&canon_file.to_string_lossy(), "canon chapter 1").unwrap();
+        do_write_file(&qm_file.to_string_lossy(), "qm note a").unwrap();
+
+        assert_eq!(fs::read_to_string(&canon_file).unwrap(), "canon chapter 1");
+        assert_eq!(fs::read_to_string(&qm_file).unwrap(), "qm note a");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn guard_write_batch_atomic_enforces_scope_and_atomicity() {
+        let dir = make_temp_dir("gw-batch-atomic");
+        let canon_ok = dir.join("canon").join("ch-01.md");
+        let status_ok = dir.join(".novel").join("status.json");
+
+        // 批量原子写允许同时落盘 canon/ 与 .novel/status.json。
+        let ok_batch = [
+            batch_entry(&canon_ok, "batch canon v1"),
+            batch_entry(&status_ok, r#"{"batch":1}"#),
+        ];
+        do_write_files_atomic(&ok_batch, None).unwrap();
+        assert_eq!(fs::read_to_string(&canon_ok).unwrap(), "batch canon v1");
+        assert_eq!(fs::read_to_string(&status_ok).unwrap(), r#"{"batch":1}"#);
+        assert_no_batch_temps(canon_ok.parent().unwrap());
+        assert_no_batch_temps(status_ok.parent().unwrap());
+
+        // 同批包含越界目标时必须整体拒绝，既有文件不被改写且未建目录不得创建。
+        #[cfg(windows)]
+        let outside = r"C:\Windows\System32\drivers\etc\hosts";
+        #[cfg(not(windows))]
+        let outside = "/etc/passwd";
+        #[cfg(windows)]
+        let outside_cred = r"C:\Users\alice\.ssh\id_rsa";
+        #[cfg(not(windows))]
+        let outside_cred = "/home/alice/.ssh/id_rsa";
+
+        let uncreated_parent = dir.join("never-created-batch");
+        let staged_sibling = uncreated_parent.join("new-note.md");
+        for denied in [outside, outside_cred] {
+            let bad_batch = [
+                batch_entry(&canon_ok, "should not overwrite"),
+                batch_entry(&staged_sibling, "should not create"),
+                (denied.to_string(), "pwn".to_string()),
+            ];
+            let err = do_write_files_atomic(&bad_batch, None).unwrap_err();
+            assert!(
+                err.contains("FS_SCOPE_DENIED"),
+                "expected FS_SCOPE_DENIED, got: {err}"
+            );
+            assert_eq!(fs::read_to_string(&canon_ok).unwrap(), "batch canon v1");
+            assert!(!uncreated_parent.exists());
+        }
+
+        // 同批包含 `..` 路径穿越段时同样必须整体拒绝且零落盘。
+        let traversal_target = dir.join("sub").join("..").join("escape.md");
+        let traversal_batch = [
+            batch_entry(&canon_ok, "should not overwrite on traversal"),
+            batch_entry(&staged_sibling, "should not create on traversal"),
+            batch_entry(&traversal_target, "escape"),
+        ];
+        let err_traversal = do_write_files_atomic(&traversal_batch, None).unwrap_err();
+        assert!(
+            err_traversal.contains("..") || err_traversal.contains("FS_SCOPE_DENIED"),
+            "unexpected traversal error: {err_traversal}"
+        );
+        assert_eq!(fs::read_to_string(&canon_ok).unwrap(), "batch canon v1");
+        assert!(!uncreated_parent.exists());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 
