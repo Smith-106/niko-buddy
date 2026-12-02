@@ -75,3 +75,107 @@ describe("TauriStdioTransport 生命周期幂等", () => {
     expect(vi.mocked(invoke)).not.toHaveBeenCalled()
   })
 })
+
+describe("TauriStdioTransport 登记制与至多一次重试", () => {
+  beforeEach(() => {
+    vi.mocked(invoke).mockReset()
+  })
+
+  it("首次 spawn 报 MCP_STDIO_NOT_REGISTERED 时调用 mcp_stdio_register 并重试 spawn 一次成功", async () => {
+    vi.mocked(invoke)
+      .mockRejectedValueOnce(new Error("MCP_STDIO_NOT_REGISTERED: unregistered"))
+      .mockResolvedValueOnce({
+        tuple_sha256: "abc123",
+        command: "node",
+        program: "/usr/bin/node",
+        args: ["server.js"],
+        cwd: null,
+        env_keys: [],
+        registered_at: "2026-12-02T00:00:00Z",
+      })
+      .mockResolvedValueOnce(789)
+
+    const options = { command: "node", args: ["server.js"] }
+    const transport = new TauriStdioTransport(options)
+
+    await expect(transport.start()).resolves.toBe(789)
+    expect(vi.mocked(invoke)).toHaveBeenCalledTimes(3)
+    expect(vi.mocked(invoke)).toHaveBeenNthCalledWith(1, "mcp_stdio_spawn", { options })
+    expect(vi.mocked(invoke)).toHaveBeenNthCalledWith(2, "mcp_stdio_register", { options })
+    expect(vi.mocked(invoke)).toHaveBeenNthCalledWith(3, "mcp_stdio_spawn", { options })
+  })
+
+  it("重试 spawn 仍返回 MCP_STDIO_NOT_REGISTERED 时不再二次登记，并复位 startPromise", async () => {
+    vi.mocked(invoke)
+      .mockRejectedValueOnce("MCP_STDIO_NOT_REGISTERED: first")
+      .mockResolvedValueOnce({ tuple_sha256: "abc123" })
+      .mockRejectedValueOnce("MCP_STDIO_NOT_REGISTERED: still missing")
+      .mockResolvedValueOnce(901)
+
+    const options = { command: "node", args: ["server.js"] }
+    const transport = new TauriStdioTransport(options)
+
+    await expect(transport.start()).rejects.toBe("MCP_STDIO_NOT_REGISTERED: still missing")
+    expect(vi.mocked(invoke)).toHaveBeenCalledTimes(3)
+
+    // startPromise 复位后，再次调用 start 可以重新发起一次正常 spawn
+    await expect(transport.start()).resolves.toBe(901)
+    expect(vi.mocked(invoke)).toHaveBeenCalledTimes(4)
+  })
+
+  it("用户拒绝登记（MCP_STDIO_REGISTER_DECLINED）时直接失败不重试 spawn，并复位 startPromise", async () => {
+    vi.mocked(invoke)
+      .mockRejectedValueOnce(new Error("MCP_STDIO_NOT_REGISTERED: missing"))
+      .mockRejectedValueOnce(new Error("MCP_STDIO_REGISTER_DECLINED: cancelled"))
+      .mockResolvedValueOnce(555)
+
+    const options = { command: "node" }
+    const transport = new TauriStdioTransport(options)
+
+    await expect(transport.start()).rejects.toThrow("MCP_STDIO_REGISTER_DECLINED")
+    expect(vi.mocked(invoke)).toHaveBeenCalledTimes(2)
+
+    await expect(transport.start()).resolves.toBe(555)
+    expect(vi.mocked(invoke)).toHaveBeenCalledTimes(3)
+  })
+
+  it("非 MCP_STDIO_NOT_REGISTERED 错误不触发登记且复位 startPromise", async () => {
+    vi.mocked(invoke)
+      .mockRejectedValueOnce(new Error("GATE_DENIED: protected"))
+      .mockResolvedValueOnce(666)
+
+    const transport = new TauriStdioTransport({ command: "node" })
+
+    await expect(transport.start()).rejects.toThrow("GATE_DENIED")
+    expect(vi.mocked(invoke)).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(invoke)).not.toHaveBeenCalledWith("mcp_stdio_register", expect.anything())
+
+    await expect(transport.start()).resolves.toBe(666)
+    expect(vi.mocked(invoke)).toHaveBeenCalledTimes(2)
+  })
+
+  it("并发 start() 共享同一次登记与 spawn Promise", async () => {
+    let resolveRegister!: (value: unknown) => void
+    vi.mocked(invoke)
+      .mockRejectedValueOnce(new Error("MCP_STDIO_NOT_REGISTERED: missing"))
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveRegister = resolve
+          }),
+      )
+      .mockResolvedValueOnce(321)
+
+    const transport = new TauriStdioTransport({ command: "node" })
+    const p1 = transport.start()
+    const p2 = transport.start()
+
+    await vi.waitFor(() => {
+      expect(resolveRegister).toBeTypeOf("function")
+    })
+    resolveRegister({ tuple_sha256: "abc123" })
+
+    await expect(Promise.all([p1, p2])).resolves.toEqual([321, 321])
+    expect(vi.mocked(invoke)).toHaveBeenCalledTimes(3)
+  })
+})

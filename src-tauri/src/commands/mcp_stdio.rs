@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 #[cfg(windows)]
 use std::ffi::{OsStr, OsString};
 #[cfg(windows)]
@@ -8,9 +8,10 @@ use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::State;
+use tauri::{Manager, State};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
@@ -21,6 +22,15 @@ const MAX_MCP_STDIO_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MCP_STDIO_CHILDREN: usize = 16;
 const MAX_MCP_STDIO_TIMEOUT_MS: u64 = 300_000;
 const MAX_MCP_STDIO_WRITE_BYTES: usize = 4 * 1024 * 1024;
+const MCP_STDIO_REGISTRY_VERSION: u32 = 1;
+const MCP_STDIO_INTERNAL_DIR: &str = ".rust-internal";
+const MCP_STDIO_REGISTRY_FILE: &str = "mcp-stdio-registry.json";
+
+static REGISTRY_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn default_registry_version() -> u32 {
+    MCP_STDIO_REGISTRY_VERSION
+}
 
 #[cfg(windows)]
 const MAX_CMD_SHIM_INSPECT_BYTES: u64 = 64 * 1024;
@@ -50,12 +60,41 @@ struct McpChildProcess {
     tree: Option<ProcessTree>,
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 pub struct McpStdioSpawnOptions {
     command: String,
     args: Option<Vec<String>>,
     cwd: Option<String>,
     env: Option<HashMap<String, String>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct McpStdioRegisteredEntry {
+    #[serde(alias = "tupleSha256")]
+    pub tuple_sha256: String,
+    pub command: String,
+    pub program: String,
+    pub args: Vec<String>,
+    pub cwd: Option<String>,
+    #[serde(alias = "envKeys")]
+    pub env_keys: Vec<String>,
+    #[serde(alias = "registeredAt")]
+    pub registered_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct McpStdioRegistryFile {
+    #[serde(default = "default_registry_version")]
+    version: u32,
+    #[serde(default)]
+    entries: Vec<McpStdioRegisteredEntry>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(untagged)]
+enum PersistedMcpStdioRegistry {
+    Versioned(McpStdioRegistryFile),
+    LegacyList(Vec<McpStdioRegisteredEntry>),
 }
 
 fn suppress_windows_console(_cmd: &mut Command) {
@@ -905,16 +944,449 @@ async fn cleanup_dead_handle(state: &McpStdioState, pid: u32, handle: &Arc<McpCh
     }
 }
 
-async fn spawn_mcp_stdio_process(
-    state: &McpStdioState,
-    options: McpStdioSpawnOptions,
-) -> Result<u32, String> {
-    let args = options.args.unwrap_or_default();
-    let (command, cwd) = validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
+struct ResolvedLaunchSpec {
+    program: PathBuf,
+    args: Vec<String>,
+}
+
+struct PreparedMcpRegistration {
+    tuple_sha256: String,
+    command: String,
+    program: String,
+    args: Vec<String>,
+    cwd: Option<String>,
+    env_keys: Vec<String>,
+}
+
+fn lock_registry_file() -> std::sync::MutexGuard<'static, ()> {
+    REGISTRY_FILE_LOCK.lock().unwrap_or_else(|poisoned| {
+        log::error!("[mcp_stdio] REGISTRY_FILE_LOCK poisoned; recovering");
+        poisoned.into_inner()
+    })
+}
+
+fn mcp_stdio_registry_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let dir = app
+        .path()
+        .app_config_dir()
+        .map_err(|e| format!("MCP 登记表路径解析失败：{e}"))?;
+    Ok(dir
+        .join(MCP_STDIO_INTERNAL_DIR)
+        .join(MCP_STDIO_REGISTRY_FILE))
+}
+
+fn normalize_optional_cwd(cwd: Option<&str>) -> Option<String> {
+    let trimmed = cwd.map(str::trim).filter(|s| !s.is_empty())?;
+    let path = match std::fs::canonicalize(trimmed) {
+        Ok(canon) => crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&canon),
+        Err(_) => crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(Path::new(trimmed))
+            .components()
+            .collect::<PathBuf>(),
+    };
+    Some(path.to_string_lossy().into_owned())
+}
+
+fn canonical_sorted_env(env: Option<&HashMap<String, String>>) -> BTreeMap<String, String> {
+    let mut pairs: Vec<(&str, &str, &str)> = env
+        .into_iter()
+        .flat_map(|map| map.iter())
+        .map(|(k, v)| (k.trim(), k.as_str(), v.as_str()))
+        .collect();
+    pairs.sort_unstable();
+    let mut sorted = BTreeMap::new();
+    for (trimmed, _, v) in pairs {
+        sorted.insert(trimmed.to_string(), v.to_string());
+    }
+    sorted
+}
+
+fn update_length_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
+    hasher.update((bytes.len() as u64).to_le_bytes());
+    hasher.update(bytes);
+}
+
+fn compute_mcp_tuple_sha256(
+    command: &str,
+    program: &str,
+    args: &[String],
+    cwd: Option<&str>,
+    sorted_env: &BTreeMap<String, String>,
+) -> String {
+    let mut hasher = Sha256::new();
+    update_length_prefixed(&mut hasher, b"mcp-stdio-tuple-v1");
+    update_length_prefixed(&mut hasher, command.as_bytes());
+    update_length_prefixed(&mut hasher, program.as_bytes());
+    hasher.update((args.len() as u64).to_le_bytes());
+    for arg in args {
+        update_length_prefixed(&mut hasher, arg.as_bytes());
+    }
+    match cwd {
+        Some(dir) => {
+            hasher.update([1u8]);
+            update_length_prefixed(&mut hasher, dir.as_bytes());
+        }
+        None => {
+            hasher.update([0u8]);
+        }
+    }
+    hasher.update((sorted_env.len() as u64).to_le_bytes());
+    for (k, v) in sorted_env {
+        update_length_prefixed(&mut hasher, k.as_bytes());
+        update_length_prefixed(&mut hasher, v.as_bytes());
+    }
+    let digest = hasher.finalize();
+    digest.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn resolve_launch_spec(
+    command: &str,
+    args: &[String],
+    cwd: Option<&str>,
+) -> Result<ResolvedLaunchSpec, String> {
+    let effective_cwd = cwd.map(Path::new).unwrap_or_else(|| Path::new("."));
+    #[cfg(windows)]
+    {
+        let search_paths = build_windows_search_paths();
+        let spec = resolve_windows_launch(command, args, search_paths.as_deref(), effective_cwd)?;
+        Ok(ResolvedLaunchSpec {
+            program: spec.program,
+            args: spec.args,
+        })
+    }
+    #[cfg(not(windows))]
+    {
+        let canonical = resolve_unix_executable(command, effective_cwd)?;
+        Ok(ResolvedLaunchSpec {
+            program: canonical,
+            args: args.to_vec(),
+        })
+    }
+}
+
+fn canonical_program_string(program: &Path) -> String {
+    crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(program)
+        .to_string_lossy()
+        .into_owned()
+}
+
+fn load_registry_entries_locked(registry_path: &Path) -> Result<Vec<McpStdioRegisteredEntry>, String> {
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
+    match std::fs::symlink_metadata(registry_path) {
+        Ok(meta) => {
+            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+                return Err(format!(
+                    "MCP 登记表路径禁止使用符号链接或重解析点：{}",
+                    registry_path.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => {
+            return Err(format!("MCP 登记表元数据读取失败：{e}"));
+        }
+    }
+
+    let raw = match std::fs::read_to_string(registry_path) {
+        Ok(s) => s,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("MCP 登记表读取失败：{e}")),
+    };
+    if raw.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let parsed: PersistedMcpStdioRegistry =
+        serde_json::from_str(&raw).map_err(|e| format!("MCP 登记表解析失败：{e}"))?;
+    let entries = match parsed {
+        PersistedMcpStdioRegistry::Versioned(file) => file.entries,
+        PersistedMcpStdioRegistry::LegacyList(entries) => entries,
+    };
+    Ok(entries)
+}
+
+fn save_registry_entries_locked(
+    registry_path: &Path,
+    entries: &[McpStdioRegisteredEntry],
+) -> Result<(), String> {
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
+    if let Some(parent) = registry_path.parent() {
+        crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(parent, None)?;
+        std::fs::create_dir_all(parent).map_err(|e| {
+            format!(
+                "MCP 登记表目录创建失败（{}）：{e}",
+                parent.display()
+            )
+        })?;
+    }
+    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
+    if let Ok(meta) = std::fs::symlink_metadata(registry_path) {
+        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
+            return Err(format!(
+                "MCP 登记表路径禁止使用符号链接或重解析点：{}",
+                registry_path.display()
+            ));
+        }
+    }
+    let payload = McpStdioRegistryFile {
+        version: MCP_STDIO_REGISTRY_VERSION,
+        entries: entries.to_vec(),
+    };
+    let mut serialized = serde_json::to_string_pretty(&payload)
+        .map_err(|e| format!("MCP 登记表序列化失败：{e}"))?;
+    serialized.push('\n');
+    crate::commands::fs::write_atomic_physical_bytes(registry_path, serialized.as_bytes())
+}
+
+fn list_registered_mcp_stdio(registry_path: &Path) -> Result<Vec<McpStdioRegisteredEntry>, String> {
+    let _guard = lock_registry_file();
+    load_registry_entries_locked(registry_path)
+}
+
+fn is_tuple_registered(registry_path: &Path, tuple_sha256: &str) -> Result<bool, String> {
+    let _guard = lock_registry_file();
+    let entries = load_registry_entries_locked(registry_path)?;
+    Ok(entries.iter().any(|entry| entry.tuple_sha256 == tuple_sha256))
+}
+
+fn upsert_registry_entry(
+    registry_path: &Path,
+    entry: McpStdioRegisteredEntry,
+) -> Result<McpStdioRegisteredEntry, String> {
+    let _guard = lock_registry_file();
+    let mut entries = load_registry_entries_locked(registry_path)?;
+    entries.retain(|existing| existing.tuple_sha256 != entry.tuple_sha256);
+    entries.push(entry.clone());
+    save_registry_entries_locked(registry_path, &entries)?;
+    Ok(entry)
+}
+
+fn prepare_mcp_registration(
+    options: &McpStdioSpawnOptions,
+) -> Result<PreparedMcpRegistration, String> {
+    let args = options.args.clone().unwrap_or_default();
+    let (command, raw_cwd) = validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
     if let Some(env) = options.env.as_ref() {
         validate_spawn_env(env)?;
     }
 
+    check_resolved_program_gate(Path::new(command))?;
+    if let Some(dir) = raw_cwd {
+        check_resolved_program_gate(Path::new(dir))?;
+        if let Ok(canon_dir) = std::fs::canonicalize(dir) {
+            check_resolved_program_gate(&canon_dir)?;
+        }
+    }
+
+    let normalized_cwd = normalize_optional_cwd(raw_cwd);
+    let cwd = normalized_cwd.as_deref();
+    let launch_spec = resolve_launch_spec(command, &args, cwd)?;
+    check_resolved_program_gate(&launch_spec.program)?;
+
+    let program = canonical_program_string(&launch_spec.program);
+    let sorted_env = canonical_sorted_env(options.env.as_ref());
+    let env_keys: Vec<String> = sorted_env.keys().cloned().collect();
+    let tuple_sha256 = compute_mcp_tuple_sha256(command, &program, &args, cwd, &sorted_env);
+
+    Ok(PreparedMcpRegistration {
+        tuple_sha256,
+        command: command.to_string(),
+        program,
+        args,
+        cwd: normalized_cwd,
+        env_keys,
+    })
+}
+
+fn format_register_dialog_message(prepared: &PreparedMcpRegistration) -> String {
+    let args_display = if prepared.args.is_empty() {
+        "(无)".to_string()
+    } else {
+        prepared.args.join(" ")
+    };
+    let cwd_display = prepared.cwd.as_deref().unwrap_or("(默认)");
+    let env_display = if prepared.env_keys.is_empty() {
+        "(无)".to_string()
+    } else {
+        prepared.env_keys.join(", ")
+    };
+    let short_hash = prepared
+        .tuple_sha256
+        .get(..12)
+        .unwrap_or(&prepared.tuple_sha256);
+    format!(
+        "即将授权并登记外部 MCP 本地子进程：\n\n\
+        命令：{}\n\
+        解析程序：{}\n\
+        参数：{args_display}\n\
+        工作目录：{cwd_display}\n\
+        环境变量键：{env_display}\n\
+        指纹：{short_hash}...\n\n\
+        仅当您信任该 MCP 服务配置时点击确定。",
+        prepared.command, prepared.program
+    )
+}
+
+async fn register_mcp_stdio_with_confirm<F, Fut>(
+    registry_path: &Path,
+    options: McpStdioSpawnOptions,
+    confirm: F,
+) -> Result<McpStdioRegisteredEntry, String>
+where
+    F: FnOnce(&PreparedMcpRegistration) -> Fut,
+    Fut: std::future::Future<Output = bool>,
+{
+    let prepared = prepare_mcp_registration(&options)?;
+    if !confirm(&prepared).await {
+        return Err("MCP_STDIO_REGISTER_DECLINED: 用户取消了 MCP 子进程登记授权".to_string());
+    }
+    let entry = McpStdioRegisteredEntry {
+        tuple_sha256: prepared.tuple_sha256,
+        command: prepared.command,
+        program: prepared.program,
+        args: prepared.args,
+        cwd: prepared.cwd,
+        env_keys: prepared.env_keys,
+        registered_at: chrono::Utc::now().to_rfc3339(),
+    };
+    upsert_registry_entry(registry_path, entry)
+}
+
+struct OptionsUnregisterMatcher {
+    exact_sha256: Option<String>,
+    command: String,
+    args: Vec<String>,
+    cwd: Option<String>,
+    env_keys: Vec<String>,
+}
+
+fn build_options_unregister_matcher(
+    options: McpStdioSpawnOptions,
+) -> Result<OptionsUnregisterMatcher, String> {
+    let args = options.args.unwrap_or_default();
+    let (command, raw_cwd) = validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
+    if let Some(env) = options.env.as_ref() {
+        validate_spawn_env(env)?;
+    }
+    let normalized_cwd = normalize_optional_cwd(raw_cwd);
+    let cwd = normalized_cwd.as_deref();
+    let sorted_env = canonical_sorted_env(options.env.as_ref());
+    let env_keys: Vec<String> = sorted_env.keys().cloned().collect();
+    let exact_sha256 = resolve_launch_spec(command, &args, cwd).ok().map(|spec| {
+        let program = canonical_program_string(&spec.program);
+        compute_mcp_tuple_sha256(command, &program, &args, cwd, &sorted_env)
+    });
+    Ok(OptionsUnregisterMatcher {
+        exact_sha256,
+        command: command.to_string(),
+        args,
+        cwd: normalized_cwd,
+        env_keys,
+    })
+}
+
+fn unregister_mcp_stdio_in_registry(
+    registry_path: &Path,
+    tuple_sha256: Option<String>,
+    options: Option<McpStdioSpawnOptions>,
+) -> Result<bool, String> {
+    let clean_hash = tuple_sha256
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let options_matcher = options.map(build_options_unregister_matcher).transpose()?;
+    if clean_hash.is_none() && options_matcher.is_none() {
+        return Err("MCP 注销失败：请提供 tupleSha256 或 options".to_string());
+    }
+
+    let _guard = lock_registry_file();
+    let entries = load_registry_entries_locked(registry_path)?;
+    if entries.is_empty() {
+        return Ok(false);
+    }
+
+    let before_len = entries.len();
+    let remaining: Vec<McpStdioRegisteredEntry> = entries
+        .into_iter()
+        .filter(|entry| {
+            let hash_match = clean_hash
+                .as_ref()
+                .is_some_and(|target_hash| entry.tuple_sha256 == *target_hash);
+            let options_match = options_matcher.as_ref().is_some_and(|matcher| {
+                if let Some(ref exact_hash) = matcher.exact_sha256 {
+                    entry.tuple_sha256 == *exact_hash
+                } else {
+                    entry.command == matcher.command
+                        && entry.args == matcher.args
+                        && entry.cwd == matcher.cwd
+                        && entry.env_keys == matcher.env_keys
+                }
+            });
+            !(hash_match || options_match)
+        })
+        .collect();
+
+    if remaining.len() == before_len {
+        return Ok(false);
+    }
+    save_registry_entries_locked(registry_path, &remaining)?;
+    Ok(true)
+}
+
+#[cfg(test)]
+async fn spawn_mcp_stdio_process(
+    state: &McpStdioState,
+    options: McpStdioSpawnOptions,
+) -> Result<u32, String> {
+    let missing_registry = std::env::temp_dir().join(format!(
+        "nb-mcp-stdio-missing-registry-{}-{}.json",
+        std::process::id(),
+        uuid::Uuid::new_v4().simple()
+    ));
+    spawn_mcp_stdio_process_with_registry(state, &missing_registry, options).await
+}
+
+async fn spawn_mcp_stdio_process_with_registry(
+    state: &McpStdioState,
+    registry_path: &Path,
+    options: McpStdioSpawnOptions,
+) -> Result<u32, String> {
+    let args = options.args.unwrap_or_default();
+    let (command, raw_cwd) = validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
+    if let Some(env) = options.env.as_ref() {
+        validate_spawn_env(env)?;
+    }
+
+    let normalized_cwd = normalize_optional_cwd(raw_cwd);
+    let cwd = normalized_cwd.as_deref();
+
+    check_resolved_program_gate(Path::new(command))?;
+    if let Some(dir) = raw_cwd {
+        check_resolved_program_gate(Path::new(dir))?;
+    }
+    if let Some(canon_dir) = cwd.and_then(|dir| std::fs::canonicalize(dir).ok()) {
+        check_resolved_program_gate(&canon_dir)?;
+    }
+
+    let resolved_launch = resolve_launch_spec(command, &args, cwd);
+    let program_for_hash = match &resolved_launch {
+        Ok(spec) => {
+            check_resolved_program_gate(&spec.program)?;
+            canonical_program_string(&spec.program)
+        }
+        Err(_) => command.to_string(),
+    };
+
+    let sorted_env = canonical_sorted_env(options.env.as_ref());
+    let tuple_sha256 =
+        compute_mcp_tuple_sha256(command, &program_for_hash, &args, cwd, &sorted_env);
+
+    if !is_tuple_registered(registry_path, &tuple_sha256)? {
+        return Err(format!(
+            "MCP_STDIO_NOT_REGISTERED: command `{command}` (tuple {tuple_sha256}) has not been registered by the user"
+        ));
+    }
+
+    // 仅在白名单校验通过后执行 agent_gate 速率/熔断守卫，避免首次未登记报错耗尽 LOOP_THRESHOLD 预算。
     let gate_target = build_mcp_gate_target(command, &args, cwd);
     let gate = crate::agent_gate::gate_authorize(
         "runCommand",
@@ -925,32 +1397,13 @@ async fn spawn_mcp_stdio_process(
         return Err(crate::agent_gate::gate_error(&gate));
     }
 
-    if let Some(canon_dir) = cwd.and_then(|dir| std::fs::canonicalize(dir).ok()) {
-        check_resolved_program_gate(&canon_dir)?;
-    }
+    let launch_spec = resolved_launch?;
 
     let active_children = reap_exited_children(state).await;
     ensure_child_capacity(active_children)?;
 
-    #[cfg(windows)]
-    let mut cmd = {
-        let search_paths = build_windows_search_paths();
-        let effective_cwd = cwd.map(Path::new).unwrap_or_else(|| Path::new("."));
-        let spec = resolve_windows_launch(command, &args, search_paths.as_deref(), effective_cwd)?;
-        check_resolved_program_gate(&spec.program)?;
-        let mut cmd = Command::new(&spec.program);
-        cmd.args(&spec.args);
-        cmd
-    };
-    #[cfg(not(windows))]
-    let mut cmd = {
-        let effective_cwd = cwd.map(Path::new).unwrap_or_else(|| Path::new("."));
-        let canonical = resolve_unix_executable(command, effective_cwd)?;
-        check_resolved_program_gate(&canonical)?;
-        let mut cmd = Command::new(&canonical);
-        cmd.args(&args);
-        cmd
-    };
+    let mut cmd = Command::new(&launch_spec.program);
+    cmd.args(&launch_spec.args);
 
     suppress_windows_console(&mut cmd);
     cmd.kill_on_drop(true);
@@ -1045,11 +1498,57 @@ async fn write_mcp_stdio_payload(
 }
 
 #[tauri::command]
+pub async fn mcp_stdio_register(
+    app: tauri::AppHandle,
+    options: McpStdioSpawnOptions,
+) -> Result<McpStdioRegisteredEntry, String> {
+    let registry_path = mcp_stdio_registry_path(&app)?;
+    register_mcp_stdio_with_confirm(&registry_path, options, |prepared| {
+        let message = format_register_dialog_message(prepared);
+        let app_handle = app.clone();
+        async move {
+            let (tx, rx) = tokio::sync::oneshot::channel::<bool>();
+            app_handle
+                .dialog()
+                .message(message)
+                .title("确认授权 MCP 本地子进程")
+                .kind(MessageDialogKind::Warning)
+                .buttons(MessageDialogButtons::OkCancel)
+                .show(move |confirmed| {
+                    let _ = tx.send(confirmed);
+                });
+            rx.await.unwrap_or(false)
+        }
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn mcp_stdio_unregister(
+    app: tauri::AppHandle,
+    tuple_sha256: Option<String>,
+    options: Option<McpStdioSpawnOptions>,
+) -> Result<bool, String> {
+    let registry_path = mcp_stdio_registry_path(&app)?;
+    unregister_mcp_stdio_in_registry(&registry_path, tuple_sha256, options)
+}
+
+#[tauri::command]
+pub async fn mcp_stdio_list_registered(
+    app: tauri::AppHandle,
+) -> Result<Vec<McpStdioRegisteredEntry>, String> {
+    let registry_path = mcp_stdio_registry_path(&app)?;
+    list_registered_mcp_stdio(&registry_path)
+}
+
+#[tauri::command]
 pub async fn mcp_stdio_spawn(
+    app: tauri::AppHandle,
     state: State<'_, McpStdioState>,
     options: McpStdioSpawnOptions,
 ) -> Result<u32, String> {
-    spawn_mcp_stdio_process(&state, options).await
+    let registry_path = mcp_stdio_registry_path(&app)?;
+    spawn_mcp_stdio_process_with_registry(&state, &registry_path, options).await
 }
 
 #[tauri::command]
@@ -1438,6 +1937,393 @@ mod tests {
         assert!(
             protected_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX),
             "{protected_err}"
+        );
+    }
+
+    struct RegistryTestDir(PathBuf);
+
+    impl RegistryTestDir {
+        fn new(tag: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "nb-mcp-registry-{tag}-{}-{}",
+                std::process::id(),
+                uuid::Uuid::new_v4().simple()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+    }
+
+    impl Drop for RegistryTestDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn create_test_executable(dir: &Path, base_name: &str) -> PathBuf {
+        #[cfg(windows)]
+        {
+            let path = dir.join(format!("{base_name}.cmd"));
+            std::fs::write(&path, "@echo off\r\necho mcp-ok\r\n").unwrap();
+            path
+        }
+        #[cfg(not(windows))]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join(base_name);
+            std::fs::write(&path, "#!/bin/sh\necho mcp-ok\n").unwrap();
+            let mut perms = std::fs::metadata(&path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&path, perms).unwrap();
+            path
+        }
+    }
+
+    #[test]
+    fn canonical_tuple_hash_is_deterministic_and_sensitive_to_every_component() {
+        let mut env_a = HashMap::new();
+        env_a.insert(" B_KEY ".to_string(), "val2".to_string());
+        env_a.insert("A_KEY".to_string(), "val1".to_string());
+
+        let mut env_b = HashMap::new();
+        env_b.insert("A_KEY".to_string(), "val1".to_string());
+        env_b.insert("B_KEY".to_string(), "val2".to_string());
+
+        let base = compute_mcp_tuple_sha256(
+            "node",
+            "/usr/bin/node",
+            &["a".to_string(), "bc".to_string()],
+            Some("/work"),
+            &canonical_sorted_env(Some(&env_a)),
+        );
+        let reordered = compute_mcp_tuple_sha256(
+            "node",
+            "/usr/bin/node",
+            &["a".to_string(), "bc".to_string()],
+            Some("/work"),
+            &canonical_sorted_env(Some(&env_b)),
+        );
+        assert_eq!(base, reordered);
+
+        // 长度前缀与字段分离防碰撞：["a", "bc"] != ["ab", "c"]
+        let split_args = compute_mcp_tuple_sha256(
+            "node",
+            "/usr/bin/node",
+            &["ab".to_string(), "c".to_string()],
+            Some("/work"),
+            &canonical_sorted_env(Some(&env_a)),
+        );
+        assert_ne!(base, split_args);
+
+        let diff_cmd = compute_mcp_tuple_sha256(
+            "node2",
+            "/usr/bin/node",
+            &["a".to_string(), "bc".to_string()],
+            Some("/work"),
+            &canonical_sorted_env(Some(&env_a)),
+        );
+        assert_ne!(base, diff_cmd);
+
+        let diff_prog = compute_mcp_tuple_sha256(
+            "node",
+            "/opt/node",
+            &["a".to_string(), "bc".to_string()],
+            Some("/work"),
+            &canonical_sorted_env(Some(&env_a)),
+        );
+        assert_ne!(base, diff_prog);
+
+        let diff_cwd = compute_mcp_tuple_sha256(
+            "node",
+            "/usr/bin/node",
+            &["a".to_string(), "bc".to_string()],
+            None,
+            &canonical_sorted_env(Some(&env_a)),
+        );
+        assert_ne!(base, diff_cwd);
+
+        let mut env_tampered = env_b.clone();
+        env_tampered.insert("B_KEY".to_string(), "val2-tampered".to_string());
+        let diff_env_val = compute_mcp_tuple_sha256(
+            "node",
+            "/usr/bin/node",
+            &["a".to_string(), "bc".to_string()],
+            Some("/work"),
+            &canonical_sorted_env(Some(&env_tampered)),
+        );
+        assert_ne!(base, diff_env_val);
+    }
+
+    #[tokio::test]
+    async fn register_validates_before_dialog_and_rejects_decline() {
+        let _serial = crate::agent_gate::gate_test_serial_async().await;
+        let tmp = RegistryTestDir::new("validate-decline");
+        let registry_path = tmp.0.join(".rust-internal").join("mcp-stdio-registry.json");
+
+        // 1) 非法环境变量在弹窗前即拒绝，绝不弹窗
+        let mut confirm_called = false;
+        let mut bad_env = HashMap::new();
+        bad_env.insert("NODE_OPTIONS".to_string(), "--inspect".to_string());
+        let env_err = register_mcp_stdio_with_confirm(
+            &registry_path,
+            McpStdioSpawnOptions {
+                command: "node".to_string(),
+                args: None,
+                cwd: None,
+                env: Some(bad_env),
+            },
+            |_| {
+                confirm_called = true;
+                async { true }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(env_err.contains("禁止覆写"), "{env_err}");
+        assert!(!confirm_called, "输入校验失败时不得弹出确认框");
+
+        // 2) 受保护路径在弹窗前即拒绝
+        let mut gate_called = false;
+        let gate_err = register_mcp_stdio_with_confirm(
+            &registry_path,
+            McpStdioSpawnOptions {
+                command: "QM/evil-mcp".to_string(),
+                args: None,
+                cwd: None,
+                env: None,
+            },
+            |_| {
+                gate_called = true;
+                async { true }
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            gate_err.starts_with(crate::agent_gate::GATE_DENIED_PREFIX),
+            "{gate_err}"
+        );
+        assert!(!gate_called, "受保护路径拒绝时不得弹出确认框");
+
+        // 3) 真实可执行文件拒绝弹窗 -> MCP_STDIO_REGISTER_DECLINED 且不写盘
+        let bin = create_test_executable(&tmp.0, "safe-mcp");
+        let decline_err = register_mcp_stdio_with_confirm(
+            &registry_path,
+            McpStdioSpawnOptions {
+                command: bin.to_string_lossy().into_owned(),
+                args: Some(vec!["--stdio".to_string()]),
+                cwd: Some(tmp.0.to_string_lossy().into_owned()),
+                env: None,
+            },
+            |_| async { false },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            decline_err.contains("MCP_STDIO_REGISTER_DECLINED"),
+            "{decline_err}"
+        );
+        assert!(!registry_path.exists(), "拒绝授权时不得生成登记表文件");
+    }
+
+    #[tokio::test]
+    async fn register_persists_no_plaintext_env_and_list_unregister_work() {
+        let _serial = crate::agent_gate::gate_test_serial_async().await;
+        let tmp = RegistryTestDir::new("persist-no-env");
+        let registry_path = tmp.0.join(".rust-internal").join("mcp-stdio-registry.json");
+        let bin = create_test_executable(&tmp.0, "safe-mcp-server");
+
+        let secret_val = "SECRET-TOKEN-VALUE-MUST-NOT-LEAK";
+        let mut env = HashMap::new();
+        env.insert("Z_TOKEN".to_string(), secret_val.to_string());
+        env.insert(" A_MODE ".to_string(), "prod".to_string());
+
+        let entry = register_mcp_stdio_with_confirm(
+            &registry_path,
+            McpStdioSpawnOptions {
+                command: bin.to_string_lossy().into_owned(),
+                args: Some(vec!["--mode".to_string(), "stdio".to_string()]),
+                cwd: Some(tmp.0.to_string_lossy().into_owned()),
+                env: Some(env.clone()),
+            },
+            |prepared| {
+                let msg = format_register_dialog_message(prepared);
+                assert!(!msg.contains(secret_val), "弹窗正文绝不可回显明文 env 值");
+                assert!(msg.contains("Z_TOKEN"));
+                async { true }
+            },
+        )
+        .await
+        .expect("确认后应成功登记");
+
+        assert_eq!(entry.env_keys, vec!["A_MODE", "Z_TOKEN"]);
+        assert_eq!(entry.args, vec!["--mode", "stdio"]);
+        assert!(!entry.tuple_sha256.is_empty());
+        assert!(!entry.registered_at.is_empty());
+
+        let raw_json = std::fs::read_to_string(&registry_path).unwrap();
+        assert!(
+            !raw_json.contains(secret_val),
+            "登记表文件绝不可持久化明文 env 值"
+        );
+        assert!(
+            !raw_json.contains("prod"),
+            "登记表文件绝不可持久化任何 env 值"
+        );
+        assert!(raw_json.contains("Z_TOKEN"));
+
+        let listed = list_registered_mcp_stdio(&registry_path).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0], entry);
+        let listed_json = serde_json::to_string(&listed).unwrap();
+        assert!(!listed_json.contains(secret_val));
+
+        // 错误哈希注销返回 false，不误删
+        assert!(!unregister_mcp_stdio_in_registry(
+            &registry_path,
+            Some("0000".to_string()),
+            None
+        )
+        .unwrap());
+        assert_eq!(list_registered_mcp_stdio(&registry_path).unwrap().len(), 1);
+
+        // 按 options 注销成功并清空列表
+        assert!(unregister_mcp_stdio_in_registry(
+            &registry_path,
+            None,
+            Some(McpStdioSpawnOptions {
+                command: bin.to_string_lossy().into_owned(),
+                args: Some(vec!["--mode".to_string(), "stdio".to_string()]),
+                cwd: Some(tmp.0.to_string_lossy().into_owned()),
+                env: Some(env),
+            }),
+        )
+        .unwrap());
+        assert!(list_registered_mcp_stdio(&registry_path)
+            .unwrap()
+            .is_empty());
+        assert!(!unregister_mcp_stdio_in_registry(
+            &registry_path,
+            Some(entry.tuple_sha256),
+            None
+        )
+        .unwrap());
+    }
+
+    #[tokio::test]
+    async fn spawn_enforces_registry_and_rejects_tampered_4_tuples() {
+        let _serial = crate::agent_gate::gate_test_serial_async().await;
+        let tmp = RegistryTestDir::new("spawn-gate");
+        std::fs::create_dir_all(tmp.0.join(".novel/audit")).unwrap();
+        crate::agent_gate::set_gate_project_root(tmp.0.clone());
+        crate::agent_gate::__reset_state_for_test();
+
+        let registry_path = tmp.0.join(".rust-internal").join("mcp-stdio-registry.json");
+        let state = McpStdioState::default();
+
+        // 1) 未登记且不存在的虚构命令必须返回 MCP_STDIO_NOT_REGISTERED（而非 ENOENT）
+        let missing_err = spawn_mcp_stdio_process_with_registry(
+            &state,
+            &registry_path,
+            McpStdioSpawnOptions {
+                command: "nonexistent-smoke-mcp-command-xyz".to_string(),
+                args: None,
+                cwd: None,
+                env: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            missing_err.contains("MCP_STDIO_NOT_REGISTERED"),
+            "未登记虚构命令应返回 MCP_STDIO_NOT_REGISTERED：{missing_err}"
+        );
+
+        // 2) 登记真实可执行文件
+        let bin = create_test_executable(&tmp.0, "registered-mcp");
+        let mut env = HashMap::new();
+        env.insert("MCP_ENV_KEY".to_string(), "original-secret".to_string());
+        let registered_opts = McpStdioSpawnOptions {
+            command: bin.to_string_lossy().into_owned(),
+            args: Some(vec!["--flag".to_string(), "one".to_string()]),
+            cwd: Some(tmp.0.to_string_lossy().into_owned()),
+            env: Some(env.clone()),
+        };
+        let entry = register_mcp_stdio_with_confirm(
+            &registry_path,
+            registered_opts.clone(),
+            |_| async { true },
+        )
+        .await
+        .unwrap();
+
+        // 3) 篡改 args / cwd / env 值 / 额外 env 键 均必须返回 MCP_STDIO_NOT_REGISTERED
+        let mut tampered_env = env.clone();
+        tampered_env.insert("MCP_ENV_KEY".to_string(), "tampered-secret".to_string());
+        for (label, tampered_opts) in [
+            (
+                "args",
+                McpStdioSpawnOptions {
+                    args: Some(vec!["--flag".to_string(), "two".to_string()]),
+                    ..registered_opts.clone()
+                },
+            ),
+            (
+                "cwd",
+                McpStdioSpawnOptions {
+                    cwd: None,
+                    ..registered_opts.clone()
+                },
+            ),
+            (
+                "env_value",
+                McpStdioSpawnOptions {
+                    env: Some(tampered_env),
+                    ..registered_opts.clone()
+                },
+            ),
+            (
+                "env_absent",
+                McpStdioSpawnOptions {
+                    env: None,
+                    ..registered_opts.clone()
+                },
+            ),
+        ] {
+            let err = spawn_mcp_stdio_process_with_registry(&state, &registry_path, tampered_opts)
+                .await
+                .unwrap_err();
+            assert!(
+                err.contains("MCP_STDIO_NOT_REGISTERED"),
+                "篡改 {label} 必须触发 MCP_STDIO_NOT_REGISTERED：{err}"
+            );
+        }
+
+        // 4) 完全匹配登记 4 元组时放行 spawn
+        let pid = spawn_mcp_stdio_process_with_registry(&state, &registry_path, registered_opts.clone())
+            .await
+            .expect("已登记且未篡改的 4 元组应允许 spawn");
+        if let Some(handle) = {
+            let mut children = state.children.lock().await;
+            children.remove(&pid)
+        } {
+            let _ = terminate_child_process(&handle).await;
+        }
+
+        // 5) 按 tuple_sha256 注销后，原配置再次 spawn 也被拦截
+        assert!(unregister_mcp_stdio_in_registry(
+            &registry_path,
+            Some(entry.tuple_sha256),
+            None
+        )
+        .unwrap());
+        let after_unreg =
+            spawn_mcp_stdio_process_with_registry(&state, &registry_path, registered_opts)
+                .await
+                .unwrap_err();
+        assert!(
+            after_unreg.contains("MCP_STDIO_NOT_REGISTERED"),
+            "{after_unreg}"
         );
     }
 }

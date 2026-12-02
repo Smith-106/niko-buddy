@@ -1,4 +1,5 @@
 import { useId, useMemo, useState } from "react"
+import { invoke } from "@tauri-apps/api/core"
 import { AlertTriangle, Plus, Trash2, Loader2 } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
@@ -166,7 +167,23 @@ export function McpSection() {
 
   function removeServer(serverId: string) {
     if (!window.confirm(t("settings.sections.mcp.deleteConfirm"))) return
+    const target = mcpConfig.servers.find((server: McpServerConfig) => server.id === serverId)
     void persist({ servers: mcpConfig.servers.filter((server: McpServerConfig) => server.id !== serverId) })
+    const command = target?.command?.trim()
+    if (target && command) {
+      try {
+        void invoke<boolean>("mcp_stdio_unregister", {
+          options: {
+            command,
+            args: target.args,
+            cwd: target.cwd,
+            env: target.env,
+          },
+        }).catch(() => undefined)
+      } catch {
+        // best-effort 注销白名单，不阻塞 UI 删除
+      }
+    }
     setToolJsonDrafts((prev) => {
       const next = { ...prev }
       delete next[serverId]

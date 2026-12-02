@@ -18,6 +18,7 @@ const mocks = vi.hoisted(() => {
     runtimeWarnings: null as string[] | null,
     setMcpConfig,
     saveMcpConfig: vi.fn(async () => {}),
+    invoke: vi.fn(async () => true),
     testConnection: vi.fn(),
     closeAll: vi.fn(async () => {}),
     state: {
@@ -26,6 +27,10 @@ const mocks = vi.hoisted(() => {
     },
   }
 })
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: mocks.invoke,
+}))
 
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },
@@ -86,6 +91,8 @@ beforeEach(() => {
   mocks.t.mockClear()
   mocks.setMcpConfig.mockClear()
   mocks.saveMcpConfig.mockClear()
+  mocks.invoke.mockReset()
+  mocks.invoke.mockResolvedValue(true)
   mocks.testConnection.mockClear()
   mocks.closeAll.mockClear()
   mocks.state.mcpConfig = { servers: [{ ...SERVER }] }
@@ -275,12 +282,13 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
     expect(screen.queryByText("settings.sections.mcp.saved")).toBeNull()
   })
 
-  it("删除：confirm 取消则不落盘；确认则移除服务并清理草稿", async () => {
+  it("删除：confirm 取消则不落盘；确认则移除服务、注销白名单并清理草稿", async () => {
     const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
     try {
       render(<McpSection />)
       fireEvent.click(screen.getByTitle("settings.sections.mcp.delete"))
       expect(mocks.saveMcpConfig).not.toHaveBeenCalled()
+      expect(mocks.invoke).not.toHaveBeenCalled()
     } finally {
       cleanup()
       confirmSpy.mockReturnValue(true)
@@ -292,7 +300,55 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
     })
     const saved = (mocks.saveMcpConfig.mock.calls as unknown as Array<[McpConfig]>)[0][0]
     expect(saved.servers).toHaveLength(0)
+    expect(mocks.invoke).toHaveBeenCalledWith("mcp_stdio_unregister", {
+      options: {
+        command: "node",
+        args: ["server.js"],
+        cwd: undefined,
+        env: undefined,
+      },
+    })
     confirmSpy.mockRestore()
+  })
+
+  it("删除无启动命令的服务：不调用 mcp_stdio_unregister，仍正常移除并落盘", async () => {
+    const { command: _omit, ...noCommand } = SERVER
+    setConfig([{ ...noCommand }])
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    try {
+      render(<McpSection />)
+      fireEvent.click(screen.getByTitle("settings.sections.mcp.delete"))
+      await waitFor(() => {
+        expect(mocks.saveMcpConfig).toHaveBeenCalledTimes(1)
+      })
+      expect(mocks.invoke).not.toHaveBeenCalled()
+    } finally {
+      confirmSpy.mockRestore()
+    }
+  })
+
+  it("删除服务时 mcp_stdio_unregister 失败：best-effort 静默降级，不阻塞移除", async () => {
+    mocks.invoke.mockRejectedValueOnce(new Error("ipc-down"))
+    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    try {
+      render(<McpSection />)
+      fireEvent.click(screen.getByTitle("settings.sections.mcp.delete"))
+      await waitFor(() => {
+        expect(mocks.saveMcpConfig).toHaveBeenCalledTimes(1)
+      })
+      const saved = (mocks.saveMcpConfig.mock.calls as unknown as Array<[McpConfig]>)[0][0]
+      expect(saved.servers).toHaveLength(0)
+      expect(mocks.invoke).toHaveBeenCalledWith("mcp_stdio_unregister", {
+        options: {
+          command: "node",
+          args: ["server.js"],
+          cwd: undefined,
+          env: undefined,
+        },
+      })
+    } finally {
+      confirmSpy.mockRestore()
+    }
   })
 
   it("改 id：工具的 serverId 跟着重映射（patch.id 分支）", async () => {

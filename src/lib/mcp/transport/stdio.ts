@@ -8,21 +8,64 @@ interface TauriStdioTransportOptions {
   env?: Record<string, string>
 }
 
+export interface McpStdioRegisteredEntry {
+  tuple_sha256: string
+  command: string
+  program: string
+  args: string[]
+  cwd: string | null
+  env_keys: string[]
+  registered_at: string
+}
+
+function isNotRegisteredError(error: unknown): boolean {
+  const message =
+    typeof error === "string"
+      ? error
+      : error instanceof Error
+        ? error.message
+        : typeof error === "object" && error !== null && "message" in error
+          ? String((error as { message: unknown }).message)
+          : String(error)
+  return message.includes("MCP_STDIO_NOT_REGISTERED")
+}
+
 export class TauriStdioTransport implements StdioTransport {
   private pid: number | null = null
   private startPromise: Promise<number> | null = null
 
   constructor(private readonly options: TauriStdioTransportOptions) {}
 
+  private async spawnWithAutoRegister(): Promise<number> {
+    try {
+      return await invoke<number>("mcp_stdio_spawn", {
+        options: this.options,
+      })
+    } catch (error) {
+      if (!isNotRegisteredError(error)) {
+        throw error
+      }
+      await invoke<McpStdioRegisteredEntry>("mcp_stdio_register", {
+        options: this.options,
+      })
+      return await invoke<number>("mcp_stdio_spawn", {
+        options: this.options,
+      })
+    }
+  }
+
   async start(): Promise<number> {
     if (this.pid !== null) return this.pid
     if (!this.startPromise) {
-      this.startPromise = invoke<number>("mcp_stdio_spawn", {
-        options: this.options,
-      }).then((pid) => {
-        this.pid = pid
-        return pid
-      })
+      this.startPromise = this.spawnWithAutoRegister()
+        .then((pid) => {
+          this.pid = pid
+          return pid
+        })
+        .catch((error) => {
+          this.startPromise = null
+          throw error
+        })
     }
     return this.startPromise
   }
