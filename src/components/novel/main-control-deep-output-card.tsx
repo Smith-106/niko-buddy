@@ -29,6 +29,68 @@ export interface MainControlDeepOutputCardProps {
   tab: MainControlTab
 }
 
+function DeepGateDetailsPanel({
+  decisionGates,
+  t,
+}: {
+  decisionGates: DeepChapterGenerationResult["decisionGates"]
+  t: TFunction
+}) {
+  return (
+    <div
+      id="main-control-deep-gates-panel"
+      role="region"
+      aria-label={t("mainControl.deepChapterViewGateDetails")}
+      data-testid="main-control-deep-gates-panel"
+      className="my-2 space-y-1.5 rounded-md border border-border/70 bg-muted/30 p-2 text-xs"
+    >
+      {DEEP_GATE_ORDER.map((gateKey) => {
+        const gate = decisionGates[gateKey]
+        return (
+          <div
+            key={gateKey}
+            data-testid={`main-control-deep-gate-detail-${gateKey}`}
+            className="rounded border border-border/50 bg-background/80 p-1.5"
+          >
+            <div className="flex items-center gap-2 font-medium">
+              <span>{t(DEEP_GATE_LABEL_KEYS[gateKey])}</span>
+              <span
+                className={
+                  gate.status === "passed"
+                    ? "text-success"
+                    : gate.status === "failed"
+                      ? "text-destructive"
+                      : "text-muted-foreground"
+                }
+              >
+                {t(DEEP_GATE_VERDICT_KEYS[gate.verdict])}
+              </span>
+              <span className="text-muted-foreground">· {gate.findings.length}</span>
+            </div>
+            {gate.findings.length === 0 ? (
+              <p className="mt-0.5 text-muted-foreground">{t("mainControl.deepChapterNoFindings")}</p>
+            ) : (
+              <ul className="mt-1 space-y-0.5">
+                {gate.findings.map((finding, idx) => (
+                  <li key={`${gateKey}-${idx}`} className="text-muted-foreground">
+                    <span className="mr-1 font-medium uppercase text-foreground">
+                      [{finding.severity}]
+                    </span>
+                    <span className="text-foreground">{finding.message}</span>
+                    {finding.suggestion ? (
+                      <span className="ml-1 text-success-foreground">{finding.suggestion}</span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 export function MainControlDeepOutputCard(props: MainControlDeepOutputCardProps) {
   const {
     deepAutoSaveError,
@@ -117,6 +179,7 @@ export function MainControlDeepOutputCard(props: MainControlDeepOutputCardProps)
               <button
                 type="button"
                 aria-expanded={deepGatesOpen}
+                aria-controls="main-control-deep-gates-panel"
                 data-testid="main-control-deep-gates-toggle"
                 onClick={() => setDeepGatesOpen((open) => !open)}
                 className="inline-flex h-7 items-center gap-1 rounded-md border border-border px-2 text-xs text-foreground hover:bg-accent"
@@ -170,56 +233,7 @@ export function MainControlDeepOutputCard(props: MainControlDeepOutputCardProps)
               {t("mainControl.deepChapterManualReview")}
             </p>
           ) : null}
-          {deepGatesOpen ? (
-            <div
-              data-testid="main-control-deep-gates-panel"
-              className="my-2 space-y-1.5 rounded-md border border-border/70 bg-muted/30 p-2 text-xs"
-            >
-              {DEEP_GATE_ORDER.map((gateKey) => {
-                const gate = deepOutput.decisionGates[gateKey]
-                return (
-                  <div
-                    key={gateKey}
-                    data-testid={`main-control-deep-gate-detail-${gateKey}`}
-                    className="rounded border border-border/50 bg-background/80 p-1.5"
-                  >
-                    <div className="flex items-center gap-2 font-medium">
-                      <span>{t(DEEP_GATE_LABEL_KEYS[gateKey])}</span>
-                      <span
-                        className={
-                          gate.status === "passed"
-                            ? "text-success"
-                            : gate.status === "failed"
-                              ? "text-destructive"
-                              : "text-muted-foreground"
-                        }
-                      >
-                        {t(DEEP_GATE_VERDICT_KEYS[gate.verdict])}
-                      </span>
-                      <span className="text-muted-foreground">· {gate.findings.length}</span>
-                    </div>
-                    {gate.findings.length === 0 ? (
-                      <p className="mt-0.5 text-muted-foreground">{t("mainControl.deepChapterNoFindings")}</p>
-                    ) : (
-                      <ul className="mt-1 space-y-0.5">
-                        {gate.findings.map((finding, idx) => (
-                          <li key={`${gateKey}-${idx}`} className="text-muted-foreground">
-                            <span className="mr-1 font-medium uppercase text-foreground">
-                              [{finding.severity}]
-                            </span>
-                            <span className="text-foreground">{finding.message}</span>
-                            {finding.suggestion ? (
-                              <span className="ml-1 text-success-foreground">{finding.suggestion}</span>
-                            ) : null}
-                          </li>
-                        ))}
-                      </ul>
-                    )}
-                  </div>
-                )
-              })}
-            </div>
-          ) : null}
+          {deepGatesOpen ? <DeepGateDetailsPanel decisionGates={deepOutput.decisionGates} t={t} /> : null}
           <WikiReader body={deepOutput.finalContent} />
           <p className="mt-1 text-xs text-muted-foreground" data-testid="main-control-deep-output-hint">
             {deepSavedDraftId

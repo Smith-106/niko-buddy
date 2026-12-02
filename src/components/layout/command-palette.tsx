@@ -9,10 +9,13 @@ import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { FileNode } from "@/types/wiki"
 import {
+  NAV_EXPERIENCE_MODE_EVENT,
+  NAV_EXPERIENCE_MODE_KEY,
   NAV_ITEMS,
   SEARCH_NAV_ITEM,
   readNavExperienceMode,
   writeNavExperienceMode,
+  type NavExperienceMode,
   type NavItem,
   type NavView,
 } from "./nav-items"
@@ -95,6 +98,35 @@ export function buildChapterKeywords(title: string, path: string): string {
   return `第${n}章 第${pad3}章 chapter${n} ch${n} ${path}`
 }
 
+function useNavExperienceModeState(open: boolean) {
+  const [navMode, setNavMode] = useState<NavExperienceMode>(() => readNavExperienceMode())
+  useEffect(() => {
+    if (open) setNavMode(readNavExperienceMode())
+  }, [open])
+  useEffect(() => {
+    if (typeof window === "undefined") return undefined
+    const handleModeEvent = (event: Event) => {
+      const detail = (event as CustomEvent<NavExperienceMode | undefined>).detail
+      setNavMode(detail === "advanced" || detail === "writer" ? detail : readNavExperienceMode())
+    }
+    const handleStorage = (event: StorageEvent) => {
+      if (event.key === null || event.key === NAV_EXPERIENCE_MODE_KEY) {
+        setNavMode(readNavExperienceMode())
+      }
+    }
+    window.addEventListener(NAV_EXPERIENCE_MODE_EVENT, handleModeEvent)
+    window.addEventListener("storage", handleStorage)
+    return () => {
+      window.removeEventListener(NAV_EXPERIENCE_MODE_EVENT, handleModeEvent)
+      window.removeEventListener("storage", handleStorage)
+    }
+  }, [])
+  const toggleNavMode = useCallback(() => {
+    setNavMode((prev) => writeNavExperienceMode(prev === "writer" ? "advanced" : "writer"))
+  }, [])
+  return [navMode, toggleNavMode] as const
+}
+
 export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const { t } = useTranslation()
   const setActiveView = useWikiStore((s) => s.setActiveView)
@@ -104,6 +136,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
   const fileTree = useWikiStore((s) => s.fileTree)
   const [query, setQuery] = useState("")
   const [activeIndex, setActiveIndex] = useState(0)
+  const [navMode, toggleNavMode] = useNavExperienceModeState(open)
   const listRef = useRef<HTMLDivElement | null>(null)
 
   useEffect(() => {
@@ -144,15 +177,12 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
       {
         id: "action:toggle-nav-mode",
         label:
-          readNavExperienceMode() === "writer"
+          navMode === "writer"
             ? t("novel.nav.switchToAdvanced")
             : t("novel.nav.switchToWriter"),
         hint: t("commandPalette.kindAction", { defaultValue: "操作" }),
         keywords: `writer advanced expert mode nav 作家模式 高级模式 专家模式 精简视图 核心视图 ${t("novel.nav.writerMode")} ${t("novel.nav.advancedMode")} ${t("novel.nav.switchToAdvanced")} ${t("novel.nav.switchToWriter")}`,
-        run: () => {
-          const next = readNavExperienceMode() === "writer" ? "advanced" : "writer"
-          writeNavExperienceMode(next)
-        },
+        run: toggleNavMode,
       },
     ]
     const navs: PaletteEntry[] = NAV_ITEMS.map((item: NavItem) => ({
@@ -187,7 +217,7 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
       },
     }))
     return { actionEntries: actions, navEntries: navs, chapterEntries: chapters }
-  }, [fileTree, focusMode, setActiveView, setFocusMode, setSelectedFile, t])
+  }, [fileTree, focusMode, navMode, setActiveView, setFocusMode, setSelectedFile, t, toggleNavMode])
 
   const filtered = useMemo(() => {
     const q = normalizeQuery(query)

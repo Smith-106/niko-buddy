@@ -121,7 +121,7 @@ export function AntigravityAcpOpsPanel(props: AntigravityAcpOpsPanelProps) {
   } = props
 
   return (
-      <div id="acp-ops-panel" data-testid="acp-ops-panel" hidden={!opsExpanded} className="space-y-3">
+      <div id="acp-ops-panel" role="region" aria-label={t("antigravityAcp.statusCapsule.showDetails")} data-testid="acp-ops-panel" hidden={!opsExpanded} className="space-y-3">
         {/* CLI detection & connection controls */}
         <div className="grid gap-3 rounded-lg border border-border/60 bg-muted/20 p-3 text-xs md:grid-cols-2">
         <div className="space-y-1">

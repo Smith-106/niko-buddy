@@ -356,7 +356,17 @@ jobs:
             fi
           }
           releases_json="$RUNNER_TEMP/release-drafts-and-published.json"
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases_json"
+          releases_tmp="$RUNNER_TEMP/release-drafts-and-published.tmp.json"
+          fetch_releases_pages() {
+            rm -f "$releases_tmp"
+            if gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases_tmp" 2>/dev/null && [[ -s "$releases_tmp" ]]; then
+              mv "$releases_tmp" "$releases_json"
+              return 0
+            fi
+            rm -f "$releases_tmp"
+            return 1
+          }
+          fetch_releases_pages
           node -e 'const pages=require(process.argv[1]); if (!Array.isArray(pages) || pages.some(p=>!Array.isArray(p))) throw new Error("Invalid release list"); if (pages.flat().some(r=>r.tag_name===process.env.GITHUB_REF_NAME)) throw new Error("Release already exists; refusing to change it")' "$releases_json"
           check_remote_tag
           gh release create "$GITHUB_REF_NAME" "$installer" "$installer.sig" \
@@ -364,7 +374,10 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --title "Niko Buddy $GITHUB_REF_NAME" \
             --notes-file release-assets/release-notes.txt --verify-tag --target "$head_sha" --draft --latest=false
           resolve_draft_id_from_pages() {
-            node -e 'const r=require(process.argv[1]).flat().filter(r=>r.tag_name===process.env.GITHUB_REF_NAME); if(r.length===1 && r[0].draft===true && r[0].prerelease===false && r[0].published_at==null && Number.isSafeInteger(r[0].id) && r[0].id>0) console.log(r[0].id)' "$releases_json"
+            if [[ ! -s "$releases_json" ]]; then
+              return 0
+            fi
+            node -e 'const fs=require("node:fs"); let pages; try { pages=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); } catch { process.exit(0); } if (!Array.isArray(pages)) process.exit(0); const r=pages.flat().filter(r=>r && r.tag_name===process.env.GITHUB_REF_NAME); if(r.length===1 && r[0].draft===true && r[0].prerelease===false && r[0].published_at==null && Number.isSafeInteger(r[0].id) && r[0].id>0) console.log(r[0].id)' "$releases_json" 2>/dev/null || true
           }
           resolve_draft_id_single() {
             local raw_json
@@ -375,7 +388,8 @@ jobs:
             node -e 'const raw=JSON.parse(process.argv[1]); const pub=raw.publishedAt; const emptyPub=pub==null || pub==="" || pub==="0001-01-01T00:00:00Z"; if(raw.tagName===process.env.GITHUB_REF_NAME && raw.isDraft===true && raw.isPrerelease===false && emptyPub && Number.isSafeInteger(raw.databaseId) && raw.databaseId>0) console.log(raw.databaseId)' "$raw_json" 2>/dev/null || true
           }
           draft_id=""
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases_json"
+          rm -f "$releases_json"
+          fetch_releases_pages || true
           draft_id="$(resolve_draft_id_from_pages)"
           if [[ -z "$draft_id" ]]; then
             draft_id="$(resolve_draft_id_single)"
@@ -385,7 +399,7 @@ jobs:
               break
             fi
             sleep "$backoff_sec"
-            gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" > "$releases_json" || true
+            fetch_releases_pages || true
             draft_id="$(resolve_draft_id_from_pages)"
             if [[ -z "$draft_id" ]]; then
               draft_id="$(resolve_draft_id_single)"

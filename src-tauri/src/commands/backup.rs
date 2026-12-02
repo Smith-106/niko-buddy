@@ -688,6 +688,20 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
 
 // ── Core import logic (Tauri-agnostic) ──────────────────────────────────────
 
+fn validate_and_prepare_restore_target(target_path: &str) -> Result<PathBuf, String> {
+    if target_path.trim().is_empty() {
+        return Err("安全拦截：恢复目标目录路径为空".to_string());
+    }
+    let target = Path::new(target_path);
+    crate::fs_scope::assert_path(target, crate::fs_scope::Access::Write)?;
+    assert_path_chain_has_no_symlink(target, "恢复目标目录")?;
+
+    fs::create_dir_all(target)
+        .map_err(|e| format!("创建项目目录失败 {}: {e}", target.display()))?;
+    assert_path_chain_has_no_symlink(target, "恢复目标目录")?;
+    Ok(target.to_path_buf())
+}
+
 /// Restore application state and/or projects from a zip backup archive.
 ///
 /// * `params`         – what to restore and from where.
@@ -849,16 +863,11 @@ pub fn do_import_backup<F: Fn(&BackupProgressPayload)>(
             });
 
             let zip_prefix = format!("projects/{}/", project_id);
-            let target = Path::new(target_path);
-            assert_path_chain_has_no_symlink(target, "恢复目标目录")?;
+            let target = validate_and_prepare_restore_target(target_path)?;
 
-            fs::create_dir_all(target)
-                .map_err(|e| format!("创建项目目录失败 {}: {e}", target.display()))?;
-            assert_path_chain_has_no_symlink(target, "恢复目标目录")?;
-
-            match extract_dir_from_zip(&mut archive, &zip_prefix, target) {
+            match extract_dir_from_zip(&mut archive, &zip_prefix, &target) {
                 Ok(_count) => {
-                    extracted_for_migration.push((target.to_path_buf(), project_name.clone()));
+                    extracted_for_migration.push((target, project_name.clone()));
                     project_results.push(ProjectRestoreResult {
                         id: project_id.clone(),
                         path: target_path.clone(),
@@ -1366,6 +1375,96 @@ mod tests {
 
             let _ = std::fs::remove_dir(&link_dir);
         }
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn full_import_rejects_out_of_scope_and_git_manifest_paths() {
+        use std::io::Write as _;
+
+        let tmp = std::env::temp_dir().join(format!(
+            "nb-backup-full-scope-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        let src_proj = tmp.join("src-proj");
+        std::fs::create_dir_all(src_proj.join("QM")).unwrap();
+        std::fs::write(src_proj.join("QM").join("ch1.md"), "# Chapter 1").unwrap();
+        let app_state_path = tmp.join("app-state.json");
+        std::fs::write(&app_state_path, r#"{"theme":"light"}"#).unwrap();
+
+        let write_malicious_zip = |zip_name: &str, manifest_target: &Path| {
+            let zip_path = tmp.join(zip_name);
+            let file = std::fs::File::create(&zip_path).unwrap();
+            let mut zip = ZipWriter::new(file);
+            let opts = SimpleFileOptions::default();
+            let manifest = BackupManifest {
+                backup_version: 1,
+                credentials_included: false,
+                created_at: "2026-12-03T00:00:00Z".into(),
+                app_version: env!("CARGO_PKG_VERSION").into(),
+                projects: vec![ProjectBackupInfo {
+                    id: "p1".into(),
+                    path: manifest_target.to_string_lossy().to_string(),
+                    name: "EvilProj".into(),
+                }],
+            };
+            zip.start_file("manifest.json", opts).unwrap();
+            zip.write_all(&serde_json::to_vec(&manifest).unwrap())
+                .unwrap();
+            zip.start_file("projects/p1/QM/ch1.md", opts).unwrap();
+            zip.write_all(b"# Overwritten").unwrap();
+            zip.finish().unwrap();
+            zip_path
+        };
+
+        let restore_state_dir = tmp.join("restored-state");
+
+        // 1. manifest 指定 .git 敏感子路径时，ImportStrategy::Full 必须在建目录/解压前拦截。
+        let git_target = src_proj.join(".git").join("hooks");
+        let git_zip = write_malicious_zip("evil-git.zip", &git_target);
+        let git_err = do_import_backup(
+            ImportParams {
+                zip_path: git_zip.to_string_lossy().to_string(),
+                strategy: ImportStrategy::Full,
+                projects: None,
+            },
+            &restore_state_dir,
+            |_| {},
+        )
+        .expect_err("Full import targeting .git must be denied");
+        assert!(git_err.contains("FS_SCOPE_DENIED"), "{git_err}");
+        assert!(
+            !git_target.exists(),
+            ".git target directory must not be created"
+        );
+
+        // 2. 开启 strict_no_temp_dir 后，manifest 指向未登记的工作区外路径必须被拒。
+        let outside_target = tmp.join("evil-outside-proj");
+        let outside_zip = write_malicious_zip("evil-outside.zip", &outside_target);
+        let override_dirs = crate::fs_scope::AppDirs {
+            app_data_dir: Some(restore_state_dir.clone()),
+            ..Default::default()
+        };
+        let scope_err =
+            crate::fs_scope::with_test_scope_override(true, Some(override_dirs), || {
+                do_import_backup(
+                    ImportParams {
+                        zip_path: outside_zip.to_string_lossy().to_string(),
+                        strategy: ImportStrategy::Full,
+                        projects: None,
+                    },
+                    &restore_state_dir,
+                    |_| {},
+                )
+                .expect_err("Full import targeting out-of-scope path must be denied")
+            });
+        assert!(scope_err.contains("FS_SCOPE_DENIED"), "{scope_err}");
+        assert!(
+            !outside_target.exists(),
+            "out-of-scope target directory must not be created"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

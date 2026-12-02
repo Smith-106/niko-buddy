@@ -2908,10 +2908,7 @@ pub async fn antigravity_acp_authenticate(
         return Err("Authentication methodId cannot be empty".to_string());
     }
 
-    let explicit_slot = match slot.as_deref() {
-        Some(raw) => Some(resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?),
-        None => None,
-    };
+    let explicit_slot = resolve_explicit_writer_slot(slot.as_deref())?;
 
     let candidate_slots: Vec<AcpRoleSlot> = if let Some(s) = explicit_slot {
         vec![s]
@@ -2960,6 +2957,25 @@ pub async fn antigravity_acp_authenticate(
     }
 }
 
+fn resolve_explicit_writer_slot(slot: Option<&str>) -> Result<Option<AcpRoleSlot>, String> {
+    slot.map(|raw| resolve_acp_slot(Some(raw), AcpRoleSlot::Writer))
+        .transpose()
+}
+
+fn validate_session_workspace_cwd(cwd: &str) -> Result<String, String> {
+    let trimmed_cwd = cwd.trim().to_string();
+    let cwd_path = Path::new(&trimmed_cwd);
+    if !trimmed_cwd.is_empty() && cwd_path.is_absolute() {
+        crate::fs_scope::assert_path(cwd_path, crate::fs_scope::Access::Read)?;
+        if cwd_path.is_dir() {
+            return Ok(trimmed_cwd);
+        }
+    }
+    Err(format!(
+        "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
+    ))
+}
+
 #[tauri::command]
 pub async fn antigravity_acp_new_session(
     app: AppHandle,
@@ -2971,22 +2987,12 @@ pub async fn antigravity_acp_new_session(
     slot: Option<String>,
 ) -> Result<AcpSessionResult, String> {
     // Validate explicit slot & profile strictly BEFORE spawning processes, locking connection, or issuing RPC.
-    let explicit_slot = match slot.as_deref() {
-        Some(raw) => Some(resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?),
-        None => None,
-    };
-    let target_slot = explicit_slot.unwrap_or_else(|| state.active_slot());
+    let target_slot =
+        resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
     let resolved_profile = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
 
-    let trimmed_cwd = cwd.trim().to_string();
-    let cwd_path = Path::new(&trimmed_cwd);
-    if trimmed_cwd.is_empty() || !cwd_path.is_absolute() || !cwd_path.is_dir() {
-        return Err(format!(
-            "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
-        ));
-    }
-    crate::fs_scope::assert_path(cwd_path, crate::fs_scope::Access::Read)?;
-    let warning_cwd = cwd_path.to_path_buf();
+    let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
+    let warning_cwd = PathBuf::from(&trimmed_cwd);
     let parent_code_repo_warning =
         tokio::task::spawn_blocking(move || detect_parent_code_repo_warning(&warning_cwd))
             .await
@@ -3401,24 +3407,14 @@ pub async fn antigravity_acp_load_session(
     mcp_profile: Option<String>,
     slot: Option<String>,
 ) -> Result<AcpSessionResult, String> {
-    let explicit_slot = match slot.as_deref() {
-        Some(raw) => Some(resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?),
-        None => None,
-    };
-    let target_slot = explicit_slot.unwrap_or_else(|| state.active_slot());
+    let target_slot =
+        resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
     let _ = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
     let trimmed_sid = session_id.trim().to_string();
     if trimmed_sid.is_empty() {
         return Err("ACP sessionId cannot be empty".to_string());
     }
-    let trimmed_cwd = cwd.trim().to_string();
-    let cwd_path = Path::new(&trimmed_cwd);
-    if trimmed_cwd.is_empty() || !cwd_path.is_absolute() || !cwd_path.is_dir() {
-        return Err(format!(
-            "Invalid session workspace directory (must be an existing absolute path): {trimmed_cwd}"
-        ));
-    }
-    crate::fs_scope::assert_path(cwd_path, crate::fs_scope::Access::Read)?;
+    let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
 
     ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
     let container = state.slot_container(target_slot);
@@ -3711,10 +3707,7 @@ pub async fn antigravity_acp_cancel(
     session_id: String,
     slot: Option<String>,
 ) -> Result<(), String> {
-    let explicit_slot = match slot.as_deref() {
-        Some(raw) => Some(resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?),
-        None => None,
-    };
+    let explicit_slot = resolve_explicit_writer_slot(slot.as_deref())?;
     let sid = session_id.trim().to_string();
     if sid.is_empty() {
         return Ok(());

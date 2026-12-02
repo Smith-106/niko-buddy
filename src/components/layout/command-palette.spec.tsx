@@ -358,10 +358,19 @@ describe("CommandPalette", () => {
     const { onOpenChange } = renderPalette()
 
     fireEvent.change(input(), { target: { value: "专家模式" } })
-    const toggleOption = document.getElementById("command-palette-action:toggle-nav-mode")
-    expect(toggleOption).toBeTruthy()
-    fireEvent.click(toggleOption!)
+    const toggleToAdvanced = document.getElementById("command-palette-action:toggle-nav-mode")
+    expect(toggleToAdvanced?.textContent).toContain("novel.nav.switchToAdvanced")
+    fireEvent.click(toggleToAdvanced!)
     expect(localStorage.getItem("niko-buddy-nav-mode")).toBe("advanced")
+    expect(onOpenChange).toHaveBeenCalledWith(false)
+
+    // 切换后在同一挂载实例中标签应实时更新为切回作家模式，并支持再切回 writer
+    onOpenChange.mockClear()
+    fireEvent.change(input(), { target: { value: "作家模式" } })
+    const toggleToWriter = document.getElementById("command-palette-action:toggle-nav-mode")
+    expect(toggleToWriter?.textContent).toContain("novel.nav.switchToWriter")
+    fireEvent.click(toggleToWriter!)
+    expect(localStorage.getItem("niko-buddy-nav-mode")).toBe("writer")
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 })

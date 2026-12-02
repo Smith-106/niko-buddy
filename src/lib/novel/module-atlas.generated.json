@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 5040,
-  "loc": 333909
+  "loc": 333953
  },
  "modules": [
   {
@@ -1605,7 +1605,7 @@
   {
    "p": "src/components/layout/command-palette.tsx",
    "s": 16,
-   "l": 301,
+   "l": 331,
    "r": true,
    "o": false,
    "x": false,
@@ -3974,7 +3974,7 @@
   {
    "p": "src/components/novel/main-control-deep-output-card.tsx",
    "s": 16,
-   "l": 233,
+   "l": 247,
    "r": true,
    "o": false,
    "x": false,
