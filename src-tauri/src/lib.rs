@@ -162,6 +162,21 @@ pub fn run() {
             } else {
                 log::warn!("[proxy] could not resolve app_data_dir");
             }
+            // G1 / TASK-002：在 setup 阶段一次性初始化进程级 FsScope 应用目录边界。
+            let fs_scope_app_data_dir = app.path().app_data_dir().ok();
+            let fs_scope_user_assets_root = fs_scope_app_data_dir
+                .as_ref()
+                .map(|d| d.join(".niko-buddy").join("user-assets"));
+            crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs {
+                app_data_dir: fs_scope_app_data_dir,
+                app_config_dir: app.path().app_config_dir().ok(),
+                app_local_data_dir: app.path().app_local_data_dir().ok(),
+                resource_dir: app.path().resource_dir().ok(),
+                executable_dir: std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(std::path::Path::to_path_buf)),
+                user_assets_root: fs_scope_user_assets_root,
+            });
             // Registry of running `claude` subprocesses, keyed by the
             // frontend-generated stream id. Populated by claude_cli_spawn,
             // drained on process exit or by claude_cli_kill.

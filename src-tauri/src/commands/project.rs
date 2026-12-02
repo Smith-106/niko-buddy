@@ -81,6 +81,12 @@ pub async fn open_file_location(app: AppHandle, path: String) -> Result<(), Stri
 /// 将确认门绑定到真实项目根目录（规范化失败时回退原路径）。
 fn bind_gate_project_root(root: &Path) {
     let canonical = fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+    if let Err(e) = crate::fs_scope::register_project_root(&canonical) {
+        log::warn!(
+            "[fs-scope] failed to register project root '{}': {e}",
+            canonical.display()
+        );
+    }
     crate::agent_gate::set_gate_project_root(canonical);
 }
 
@@ -209,6 +215,9 @@ pub fn create_project_impl(name: String, path: String) -> Result<WikiProject, St
         }
     }
 
+    // G1 / WARN-001：在祖先与目标符号链接检查之后、任何 create_dir_all 之前校验项目根策略。
+    crate::fs_scope::validate_project_root(&root)?;
+
     // Bootstrap the standard directory layout.
     let subdirs: &[&str] = &[
         "raw/sources",
@@ -289,6 +298,7 @@ pub(crate) fn prepare_project_open(path: &str) -> Result<WikiProject, String> {
     let root = Path::new(path);
 
     assert_project_open_path_safe(root)?;
+    crate::fs_scope::validate_project_root(root)?;
     validate_wiki_project_root(root)?;
     migrate_project_dirs(root)?;
     bind_gate_project_root(root);
@@ -1999,6 +2009,35 @@ mod migration_tests {
         assert!(
             assert_project_open_path_safe(&safe_proj).is_ok(),
             "clean project root must be allowed"
+        );
+    }
+
+    #[test]
+    fn create_and_open_reject_fs_scope_credential_root_before_mutations() {
+        let _serial = crate::agent_gate::gate_test_serial();
+        let parent = TempRoot::new("proj-fs-scope-cred");
+
+        let cred_parent = parent.path().join(".ssh");
+        let create_err = create_project_impl(
+            "book".to_string(),
+            cred_parent.to_string_lossy().into(),
+        )
+        .expect_err("credential dir parent must be rejected before mkdir");
+        assert!(create_err.contains("FS_SCOPE_DENIED"), "{create_err}");
+        assert!(
+            !cred_parent.exists(),
+            "create_project_impl must not create directories when fs_scope rejects root"
+        );
+
+        let existing_cred_proj = parent.path().join("wrapped").join(".ssh");
+        fs::create_dir_all(&existing_cred_proj).unwrap();
+        fs::write(existing_cred_proj.join("schema.md"), "# trap").unwrap();
+        let open_err = prepare_project_open(&existing_cred_proj.to_string_lossy())
+            .expect_err("prepare_project_open must reject credential project root");
+        assert!(open_err.contains("FS_SCOPE_DENIED"), "{open_err}");
+        assert!(
+            !existing_cred_proj.join(KNOWLEDGE_DIR).exists(),
+            "prepare_project_open must not auto-create QM dir when fs_scope rejects root"
         );
     }
 }

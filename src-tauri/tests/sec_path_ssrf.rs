@@ -16,6 +16,7 @@ use niko_buddy_lib::agent_gate;
 use niko_buddy_lib::commands::fs::{
     do_copy_directory, do_copy_file, do_create_directory, do_delete_file, do_file_exists,
     do_list_directory, do_path_is_directory, do_read_file, do_write_file, do_write_file_atomic,
+    grant_fs_scope_dir_for_test, register_fs_scope_project_root_for_test,
 };
 use niko_buddy_lib::commands::web_fetch::{
     fetch_public_web_page_with_resolver, is_blocked_ip, safe_fetch_web_page,
@@ -308,13 +309,44 @@ fn fs_commands_reject_links_in_both_active_project_and_temp_dir_scopes() {
     fs::create_dir_all(&temp_normal_dir).unwrap();
     fs::write(&temp_normal_file, "temp normal").unwrap();
 
+    // 集成测试不带 #[cfg(test)] 编译，未授权路径（含 temp_dir 子目录）必须默认 fail-closed 拒绝。
+    let err_unregistered_proj = do_read_file(&proj_normal_file.to_string_lossy())
+        .expect_err("unregistered project file must be rejected by fs_scope");
+    assert!(
+        err_unregistered_proj.contains("FS_SCOPE_DENIED"),
+        "expected FS_SCOPE_DENIED for unregistered project, got: {err_unregistered_proj}"
+    );
+    let err_outside_read = do_read_file(&outside_secret.to_string_lossy())
+        .expect_err("outside temp file must be rejected by fs_scope");
+    assert!(
+        err_outside_read.contains("FS_SCOPE_DENIED"),
+        "expected FS_SCOPE_DENIED for outside read, got: {err_outside_read}"
+    );
+    let err_outside_write = do_write_file(&outside_secret.to_string_lossy(), "pwn")
+        .expect_err("outside temp write must be rejected by fs_scope");
+    assert!(
+        err_outside_write.contains("FS_SCOPE_DENIED"),
+        "expected FS_SCOPE_DENIED for outside write, got: {err_outside_write}"
+    );
+
     create_dir_link(&mut guard, &proj_link, &outside);
     create_dir_link(&mut guard, &temp_link, &outside);
 
+    register_fs_scope_project_root_for_test(&project)
+        .expect("register test project root in fs_scope");
+    grant_fs_scope_dir_for_test(&standalone_temp)
+        .expect("grant standalone test dir in fs_scope");
     agent_gate::set_gate_project_root(project.clone());
 
     assert_fs_ops_reject_link(&proj_link, &proj_normal_file, &proj_normal_dir);
     assert_fs_ops_reject_link(&temp_link, &temp_normal_file, &temp_normal_dir);
+
+    let err_outside_after_grant = do_read_file(&outside_secret.to_string_lossy())
+        .expect_err("sibling outside dir must remain denied after granting project and standalone_temp");
+    assert!(
+        err_outside_after_grant.contains("FS_SCOPE_DENIED"),
+        "expected FS_SCOPE_DENIED for sibling outside dir, got: {err_outside_after_grant}"
+    );
 
     let root_link = guard.path().join("linked_project");
     create_dir_link(&mut guard, &root_link, &project);

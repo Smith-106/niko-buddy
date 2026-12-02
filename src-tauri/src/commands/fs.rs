@@ -218,11 +218,24 @@ pub(crate) fn assert_safe_fs_path(path: &Path) -> Result<(), String> {
     crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(path, active_root.as_deref())
 }
 
+/// 仅供集成测试在无 `#[cfg(test)]` 编译条件下显式注册测试项目根，严禁暴露为 Tauri IPC 命令。
+#[doc(hidden)]
+pub fn register_fs_scope_project_root_for_test(root: &Path) -> Result<(), String> {
+    crate::fs_scope::register_project_root(root)
+}
+
+/// 仅供集成测试在无 `#[cfg(test)]` 编译条件下显式授权临时目录子树，严禁暴露为 Tauri IPC 命令。
+#[doc(hidden)]
+pub fn grant_fs_scope_dir_for_test(dir: &Path) -> Result<(), String> {
+    crate::fs_scope::grant_dir_subtree(dir)
+}
+
 /// Core logic for `read_file`, callable from both Tauri commands and Axum handlers.
 pub fn do_read_file(path: &str) -> Result<String, String> {
     run_guarded("read_file", || {
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
         assert_safe_fs_path(p)?;
         let ext = p
             .extension()
@@ -291,7 +304,9 @@ pub async fn read_file(path: String, exact_utf8: Option<bool>) -> Result<String,
         if exact_utf8.unwrap_or(false) {
             run_guarded("read_file_exact_utf8", || {
                 let path = resolve_project_storage_path(&p)?;
-                assert_safe_fs_path(Path::new(&path))?;
+                let path_ref = Path::new(&path);
+                crate::fs_scope::assert_path(path_ref, crate::fs_scope::Access::Read)?;
+                assert_safe_fs_path(path_ref)?;
                 fs::read_to_string(&path).map_err(|err| match err.kind() {
                     ErrorKind::NotFound => format!("ENOENT: '{path}'"),
                     ErrorKind::InvalidData => format!("INVALID_UTF8: '{path}'"),
@@ -311,6 +326,7 @@ pub fn do_preprocess_file(path: &str) -> Result<String, String> {
     run_guarded("preprocess_file", || {
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
         assert_safe_fs_path(p)?;
         let ext = p
             .extension()
@@ -423,6 +439,7 @@ pub fn do_write_file(path: &str, contents: &str) -> Result<(), String> {
         let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(p)?;
         if let Some(parent) = p.parent() {
             fs::create_dir_all(parent)
@@ -452,6 +469,7 @@ pub fn do_write_file_atomic(path: &str, contents: &str) -> Result<(), String> {
         let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(p)?;
         // 守卫：正面写权威接线（草稿 accept / 用户回写权威审计）；仅在明确 Deny 时硬拒，
         // 不误拦 user-assets 的 RequireGate。
@@ -739,6 +757,7 @@ fn canonicalize_existing_ancestor_readonly(path: &Path) -> Result<PathBuf, Strin
 fn resolve_batch_target_readonly(raw_path: &str) -> Result<PathBuf, String> {
     let resolved = resolve_project_storage_path(raw_path)?;
     let path = Path::new(&resolved);
+    crate::fs_scope::assert_path(path, crate::fs_scope::Access::Write)?;
     assert_safe_fs_path(path)?;
     let file_name = path
         .file_name()
@@ -960,6 +979,7 @@ pub fn do_list_directory_with_depth(
     run_guarded("list_directory", || {
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
         assert_safe_fs_path(p)?;
         if !p.exists() {
             return Err(format!("Path does not exist: '{}'", path));
@@ -1105,8 +1125,11 @@ pub fn do_copy_file(source: &str, destination: &str, exclusive: bool) -> Result<
         let _mutation = lock_file_mutations()?;
         let source = resolve_project_storage_path(source)?;
         let destination = resolve_project_storage_path(destination)?;
-        assert_safe_fs_path(Path::new(&source))?;
+        let src = Path::new(&source);
         let dest = Path::new(&destination);
+        crate::fs_scope::assert_path(src, crate::fs_scope::Access::Read)?;
+        crate::fs_scope::assert_path(dest, crate::fs_scope::Access::Write)?;
+        assert_safe_fs_path(src)?;
         assert_safe_fs_path(dest)?;
         if dest.file_name().is_none() {
             return Err(format!(
@@ -1265,6 +1288,8 @@ pub fn do_copy_directory(source: &str, destination: &str) -> Result<Vec<String>,
         let destination = resolve_project_storage_path(destination)?;
         let src = Path::new(&source);
         let dest = Path::new(&destination);
+        crate::fs_scope::assert_path(src, crate::fs_scope::Access::Read)?;
+        crate::fs_scope::assert_path(dest, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(src)?;
         assert_safe_fs_path(dest)?;
 
@@ -1390,6 +1415,7 @@ fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Result<(), Str
     let mut was_dir = false;
     for attempt in 0..4 {
         let mutation_guard = lock_file_mutations()?;
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(p)?;
         file_sync::mark_app_write_path(p);
         let is_dir = match check_target_not_symlink_or_reparse(p, "delete")? {
@@ -1444,7 +1470,9 @@ fn delete_path_locked_with_retries(p: &Path, path_label: &str) -> Result<(), Str
 pub fn do_delete_file(path: &str) -> Result<(), String> {
     run_guarded("delete_file", || {
         let path = resolve_project_storage_path(path)?;
-        assert_safe_fs_path(Path::new(&path))?;
+        let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
+        assert_safe_fs_path(p)?;
         let gate = crate::agent_gate::gate_authorize(
             "deleteFile",
             &path,
@@ -1453,7 +1481,7 @@ pub fn do_delete_file(path: &str) -> Result<(), String> {
         if !gate.may_proceed() {
             return Err(crate::agent_gate::gate_error(&gate));
         }
-        delete_path_locked_with_retries(Path::new(&path), &path)
+        delete_path_locked_with_retries(p, &path)
     })
 }
 
@@ -1463,6 +1491,7 @@ pub fn do_delete_file_if_unchanged(path: &str, expected: &str) -> Result<(), Str
         let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
         let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
         assert_safe_fs_path(p)?;
         let key = physical_rollback_key(p);
         let digest = sha256_bytes(expected.as_bytes());
@@ -1647,13 +1676,16 @@ pub fn do_find_related_wiki_pages(
     source_name: &str,
 ) -> Result<Vec<String>, String> {
     run_guarded("find_related_wiki_pages", || {
-        assert_safe_fs_path(Path::new(project_path))?;
-        let wiki_dir = Path::new(project_path).join(KNOWLEDGE_DIR);
+        let proj_path = Path::new(project_path);
+        crate::fs_scope::assert_path(proj_path, crate::fs_scope::Access::Read)?;
+        assert_safe_fs_path(proj_path)?;
+        let wiki_dir = proj_path.join(KNOWLEDGE_DIR);
         let wiki_dir = if wiki_dir.is_dir() {
             wiki_dir
         } else {
-            Path::new(project_path).join(LEGACY_KNOWLEDGE_DIR)
+            proj_path.join(LEGACY_KNOWLEDGE_DIR)
         };
+        crate::fs_scope::assert_path(&wiki_dir, crate::fs_scope::Access::Read)?;
         assert_safe_fs_path(&wiki_dir)?;
         if !wiki_dir.is_dir() {
             return Ok(vec![]);
@@ -1832,7 +1864,9 @@ pub fn do_create_directory(path: &str) -> Result<(), String> {
     run_guarded("create_directory", || {
         let _mutation = lock_file_mutations()?;
         let path = resolve_project_storage_path(path)?;
-        assert_safe_fs_path(Path::new(&path))?;
+        let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Write)?;
+        assert_safe_fs_path(p)?;
         fs::create_dir_all(&path)
             .map_err(|e| format!("Failed to create directory '{}': {}", path, e))
     })
@@ -1870,9 +1904,10 @@ pub fn do_read_file_as_base64(path: &str) -> Result<FileBase64, String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
     run_guarded("read_file_as_base64", || {
         let path = resolve_project_storage_path(path)?;
-        assert_safe_fs_path(Path::new(&path))?;
-        let bytes = fs::read(&path).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
         let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
+        assert_safe_fs_path(p)?;
+        let bytes = fs::read(&path).map_err(|e| format!("Failed to read '{}': {}", path, e))?;
         let ext = p
             .extension()
             .and_then(|e| e.to_str())
@@ -1910,8 +1945,10 @@ pub async fn read_file_as_base64(path: String) -> Result<FileBase64, String> {
 pub fn do_file_exists(path: &str) -> Result<bool, String> {
     run_guarded("file_exists", || {
         let path = resolve_project_storage_path(path)?;
-        assert_safe_fs_path(Path::new(&path))?;
-        Ok(Path::new(&path).exists())
+        let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
+        assert_safe_fs_path(p)?;
+        Ok(p.exists())
     })
 }
 
@@ -1933,7 +1970,9 @@ pub async fn file_exists(path: String) -> Result<bool, String> {
 pub fn do_path_is_directory(path: &str) -> Result<bool, String> {
     run_guarded("path_is_directory", || {
         let path = resolve_project_storage_path(path)?;
-        assert_safe_fs_path(Path::new(&path))?;
+        let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
+        assert_safe_fs_path(p)?;
         match fs::metadata(&path) {
             // 已先经过 `assert_safe_fs_path` 拒斥作用域内符号链接/重解析点。
             Ok(metadata) => Ok(metadata.file_type().is_dir()),
@@ -1956,7 +1995,9 @@ pub async fn path_is_directory(path: String) -> Result<bool, String> {
 pub fn do_get_file_modified_time(path: &str) -> Result<u64, String> {
     run_guarded("get_file_modified_time", || {
         let path = resolve_project_storage_path(path)?;
-        assert_safe_fs_path(Path::new(&path))?;
+        let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
+        assert_safe_fs_path(p)?;
         let metadata = fs::metadata(&path)
             .map_err(|e| format!("Failed to get metadata for '{}': {}", path, e))?;
         let modified = metadata
@@ -1981,7 +2022,9 @@ pub async fn get_file_modified_time(path: String) -> Result<u64, String> {
 pub fn do_get_file_size(path: &str) -> Result<u64, String> {
     run_guarded("get_file_size", || {
         let path = resolve_project_storage_path(path)?;
-        assert_safe_fs_path(Path::new(&path))?;
+        let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
+        assert_safe_fs_path(p)?;
         let metadata = fs::metadata(&path)
             .map_err(|e| format!("Failed to get metadata for '{}': {}", path, e))?;
         Ok(metadata.len())
@@ -2002,7 +2045,9 @@ pub fn do_get_file_md5(path: &str) -> Result<String, String> {
     use md5::{Digest, Md5};
     run_guarded("get_file_md5", || {
         let path = resolve_project_storage_path(path)?;
-        assert_safe_fs_path(Path::new(&path))?;
+        let p = Path::new(&path);
+        crate::fs_scope::assert_path(p, crate::fs_scope::Access::Read)?;
+        assert_safe_fs_path(p)?;
         let mut file =
             fs::File::open(&path).map_err(|e| format!("Failed to open file '{}': {}", path, e))?;
         let mut hasher = Md5::new();
@@ -3082,7 +3127,77 @@ mod tests {
     #[test]
     fn write_file_atomic_rejects_empty_file_name() {
         let err = do_write_file_atomic("/", "data").unwrap_err();
-        assert!(err.contains("no file name"), "{err}");
+        assert!(
+            err.contains("FS_SCOPE_DENIED") || err.contains("no file name"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn fs_commands_reject_out_of_scope_paths_fail_closed() {
+        #[cfg(windows)]
+        let outside = r"C:\Windows\System32\drivers\etc\hosts";
+        #[cfg(not(windows))]
+        let outside = "/etc/passwd";
+
+        let temp_ok = make_temp_dir("fs-scope-in");
+        let in_scope_file = temp_ok.join("ok.md");
+        fs::write(&in_scope_file, "ok").unwrap();
+        let in_scope_str = in_scope_file.to_string_lossy().to_string();
+        let batch_outside = vec![(outside.to_string(), "pwn".to_string())];
+
+        for err in [
+            do_read_file(outside).err().expect("read_file err"),
+            do_write_file(outside, "pwn").err().expect("write_file err"),
+            do_write_file_atomic(outside, "pwn")
+                .err()
+                .expect("write_file_atomic err"),
+            do_write_files_atomic(&batch_outside, None)
+                .err()
+                .expect("write_files_atomic err"),
+            do_delete_file(outside).err().expect("delete_file err"),
+            do_delete_file_if_unchanged(outside, "x")
+                .err()
+                .expect("delete_file_if_unchanged err"),
+            do_copy_file(outside, &in_scope_str, false)
+                .err()
+                .expect("copy_file src err"),
+            do_copy_file(&in_scope_str, outside, false)
+                .err()
+                .expect("copy_file dst err"),
+            do_copy_directory(outside, &temp_ok.to_string_lossy())
+                .err()
+                .expect("copy_directory src err"),
+            do_copy_directory(&temp_ok.to_string_lossy(), outside)
+                .err()
+                .expect("copy_directory dst err"),
+            do_list_directory(outside).err().expect("list_directory err"),
+            do_create_directory(outside)
+                .err()
+                .expect("create_directory err"),
+            do_file_exists(outside).err().expect("file_exists err"),
+            do_path_is_directory(outside)
+                .err()
+                .expect("path_is_directory err"),
+            do_get_file_modified_time(outside)
+                .err()
+                .expect("get_file_modified_time err"),
+            do_get_file_size(outside).err().expect("get_file_size err"),
+            do_get_file_md5(outside).err().expect("get_file_md5 err"),
+            do_read_file_as_base64(outside)
+                .err()
+                .expect("read_file_as_base64 err"),
+            do_preprocess_file(outside).err().expect("preprocess_file err"),
+            do_find_related_wiki_pages(outside, "x.md")
+                .err()
+                .expect("find_related_wiki_pages err"),
+        ] {
+            assert!(
+                err.contains("FS_SCOPE_DENIED"),
+                "expected FS_SCOPE_DENIED, got: {err}"
+            );
+        }
+        let _ = fs::remove_dir_all(&temp_ok);
     }
 
     #[test]
