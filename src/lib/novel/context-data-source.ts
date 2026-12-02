@@ -125,6 +125,7 @@ export interface ContextRawData extends Record<string, unknown> {
   revisionFeedback?: unknown
   cognitionText?: unknown
   soulDoc?: unknown
+  segmentSummaries?: unknown
 }
 
 /**

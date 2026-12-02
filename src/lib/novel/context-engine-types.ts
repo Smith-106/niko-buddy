@@ -232,6 +232,11 @@ export interface ContextPack {
    */
   dismantlingReference?: string
   /**
+   * G2: 跨章/弧末滚动段摘要文本（`.novel/segment-summaries.json` 投影）。
+   * 空表 / 无数据时为 undefined（FIELD_CONFIGS renderIf 非空才渲染）。
+   */
+  segmentSummaries?: string
+  /**
    * Phase 1-3 可观测性快照（纯只读诊断，不渲染进 prompt，供 ContextPackReplayPanel 透出）。
    */
   runtimeDiagnostics?: ContextPackRuntimeDiagnostics

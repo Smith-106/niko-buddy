@@ -41,6 +41,7 @@ export const SECTION_PRIORITY: Record<string, number> = {
   "曾成立的事实（已失效，仅供人物误信/发现变化/回忆对照，禁止作为当前叙述事实）": 18,
   // P2-IMP-10 (M2): stateDelta 键控子表紧随「最近剧情摘要」呈现（6 → 6.1）。
   "最近章节状态变更": 6.1,
+  "跨章段摘要": 6.2,
   // P1-IMP-13 (A1a): 素材引用绑定紧随「引用检索」呈现（14.5 → 14.6）。
   "素材引用绑定": 14.6,
 }
@@ -57,6 +58,7 @@ export const SECTION_PRIORITY_BY_FIELD: Record<string, number> = {
   hardInject: 5.5,
   recentSummaries: 6,
   recentStateDeltas: 6.1,
+  segmentSummaries: 6.2,
   previousChapterEnding: 7,
   characterStates: 8,
   characterAuras: 9,

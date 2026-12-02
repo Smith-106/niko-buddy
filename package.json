@@ -25,6 +25,7 @@
     "test:cargo": "cargo test --manifest-path src-tauri/Cargo.toml --quiet",
     "e2e:serve": "vite build && npm run preview",
     "test:e2e": "playwright test",
+    "test:e2e:stub-llm": "vitest run src/lib/novel/e2e-main-control-multi-chapter.spec.ts --reporter=verbose",
     "test:desktop-smoke": "node scripts/tauri-desktop-smoke.mjs --build",
     "tauri": "tauri",
     "build:portable": "node scripts/build-release-env.mjs --portable",

@@ -195,3 +195,150 @@ export async function saveSegmentSummaries(
 ): Promise<void> {
   await saveSegmentSummariesChecked(projectPath, data)
 }
+
+export interface FormatSegmentSummariesOptions {
+  /** 仅注入早于当前章（< beforeChapter）的段摘要与章节结算，防止未来章节剧透。 */
+  beforeChapter?: number
+  /** 最大输出字符预算（默认 3000）。 */
+  maxChars?: number
+}
+
+const DEFAULT_SEGMENT_SUMMARY_MAX_CHARS = 3000
+
+/**
+ * 将 `.novel/segment-summaries.json` 格式化为可供 ContextPack 注入的跨章段摘要文本。
+ *
+ * - 空表或无匹配条目返回 `""`（保证无数据时零字节增量）；
+ * - 当传入有效 `beforeChapter`（>=1）时，过滤 `segmentRange(idx).startChapter >= beforeChapter`
+ *   的数字段及 `chapter:<N>` / `arc_review:<N>` 中 `N >= beforeChapter` 的条目；
+ * - 对 `workflow_settle_arc` 写入的别名键（如 `arc:*`、`volume:*`、`v*`）按正文去重，避免重复占预算。
+ */
+export function formatSegmentSummariesForContext(
+  store: SegmentSummaries | null | undefined,
+  options?: FormatSegmentSummariesOptions,
+): string {
+  if (!store || typeof store !== "object") return ""
+  const beforeChapter =
+    typeof options?.beforeChapter === "number" &&
+    Number.isFinite(options.beforeChapter) &&
+    options.beforeChapter >= 1
+      ? Math.floor(options.beforeChapter)
+      : undefined
+  const maxChars =
+    typeof options?.maxChars === "number" &&
+    Number.isFinite(options.maxChars) &&
+    options.maxChars > 0
+      ? Math.floor(options.maxChars)
+      : DEFAULT_SEGMENT_SUMMARY_MAX_CHARS
+
+  const entries = Object.entries(store)
+  if (entries.length === 0) return ""
+
+  // 记录仅属于未来章（>= beforeChapter）的值，防止其别名键（arc:/volume:/v*）绕过章号过滤
+  const futureOnlyValues = new Set<string>()
+  const passedChapterValues = new Set<string>()
+  for (const [key, rawVal] of entries) {
+    const val = typeof rawVal === "string" ? rawVal.trim() : ""
+    if (!val) continue
+    const chMatch = /^(?:chapter|arc_review):(\d+)$/.exec(key)
+    if (chMatch) {
+      const ch = Number(chMatch[1])
+      if (beforeChapter !== undefined && ch >= beforeChapter) {
+        futureOnlyValues.add(val)
+      } else {
+        passedChapterValues.add(val)
+      }
+    }
+  }
+  for (const val of passedChapterValues) {
+    futureOnlyValues.delete(val)
+  }
+
+  const numericLines: Array<{ order: number; line: string; val: string }> = []
+  const chapterLines: Array<{ order: number; line: string; val: string }> = []
+  const arcReviewLines: Array<{ order: number; line: string; val: string }> = []
+  const aliasLines: Array<{ key: string; line: string; val: string }> = []
+
+  for (const [key, rawVal] of entries) {
+    const val = typeof rawVal === "string" ? rawVal.trim() : ""
+    if (!val) continue
+
+    if (/^\d+$/.test(key)) {
+      const idx = Number(key)
+      const range = segmentRange(idx)
+      if (beforeChapter !== undefined && range.startChapter >= beforeChapter) continue
+      numericLines.push({
+        order: idx,
+        val,
+        line: `- [第${range.startChapter}-${range.endChapter}章段摘要] ${val}`,
+      })
+      continue
+    }
+
+    const chMatch = /^chapter:(\d+)$/.exec(key)
+    if (chMatch) {
+      const ch = Number(chMatch[1])
+      if (beforeChapter !== undefined && ch >= beforeChapter) continue
+      chapterLines.push({
+        order: ch,
+        val,
+        line: `- [第${ch}章阶段小结] ${val}`,
+      })
+      continue
+    }
+
+    const revChMatch = /^arc_review:(\d+)$/.exec(key)
+    if (revChMatch) {
+      const ch = Number(revChMatch[1])
+      if (beforeChapter !== undefined && ch >= beforeChapter) continue
+      arcReviewLines.push({
+        order: ch,
+        val,
+        line: `- [第${ch}章弧审视] ${val}`,
+      })
+      continue
+    }
+
+    if (beforeChapter !== undefined && beforeChapter <= 1) continue
+    if (futureOnlyValues.has(val)) continue
+    aliasLines.push({
+      key,
+      val,
+      line: `- [${key}] ${val}`,
+    })
+  }
+
+  numericLines.sort((a, b) => a.order - b.order)
+  chapterLines.sort((a, b) => a.order - b.order)
+  arcReviewLines.sort((a, b) => a.order - b.order)
+  aliasLines.sort((a, b) => a.key.localeCompare(b.key))
+
+  const ordered = [
+    ...numericLines,
+    ...chapterLines,
+    ...arcReviewLines,
+    ...aliasLines,
+  ]
+
+  const seenValues = new Set<string>()
+  const outputLines: string[] = []
+  let totalChars = 0
+
+  for (const item of ordered) {
+    if (seenValues.has(item.val)) continue
+    seenValues.add(item.val)
+    const sepLen = outputLines.length > 0 ? 1 : 0
+    if (totalChars + sepLen + item.line.length <= maxChars) {
+      outputLines.push(item.line)
+      totalChars += sepLen + item.line.length
+    } else {
+      const remaining = maxChars - totalChars - sepLen
+      if (remaining >= 16) {
+        outputLines.push(`${item.line.slice(0, remaining - 1)}…`)
+      }
+      break
+    }
+  }
+
+  return outputLines.join("\n")
+}

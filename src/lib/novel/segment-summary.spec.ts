@@ -10,6 +10,7 @@ import {
   SEGMENT_SIZE,
   SEGMENT_SUMMARIES_FILE,
   buildSegmentSummaryInput,
+  formatSegmentSummariesForContext,
   getLatestSegmentSummaryText,
   groupChapterNumbersBySegment,
   loadSegmentSummaries,
@@ -211,5 +212,57 @@ describe("持久层", () => {
 
     fsMocks.createDirectory.mockRejectedValueOnce(new Error("no perm"))
     await expect(saveSegmentSummariesChecked("/proj", {})).resolves.toBe(false)
+  })
+})
+
+describe("formatSegmentSummariesForContext", () => {
+  it("空表或非对象返回空串", () => {
+    expect(formatSegmentSummariesForContext(undefined)).toBe("")
+    expect(formatSegmentSummariesForContext(null)).toBe("")
+    expect(formatSegmentSummariesForContext({})).toBe("")
+    expect(formatSegmentSummariesForContext({ "0": "   " })).toBe("")
+  })
+
+  it("按 beforeChapter 过滤数字段与章节结算，阻断未来章节别名泄漏并去重", () => {
+    const store: SegmentSummaries = {
+      "0": "第1-10章：初入宗门。",
+      "1": "第11-20章：秘境试炼。",
+      "chapter:3": "第1卷小结：宗门大比夺魁。",
+      "arc:大比": "第1卷小结：宗门大比夺魁。",
+      "v1:大比": "第1卷小结：宗门大比夺魁。",
+      "volume:1": "第1卷总评：根基已成。",
+      "v1": "第1卷总评：根基已成。",
+      "arc_review:3": "弧审视：节奏紧凑，伏笔留存。",
+      "arc_review:v1": "弧审视：节奏紧凑，伏笔留存。",
+      "chapter:12": "未来第12章剧透。",
+      "arc:未来弧": "未来第12章剧透。",
+    }
+
+    const ch1Text = formatSegmentSummariesForContext(store, { beforeChapter: 1 })
+    expect(ch1Text).toBe("")
+
+    const ch4Text = formatSegmentSummariesForContext(store, { beforeChapter: 4 })
+    expect(ch4Text).toContain("[第1-10章段摘要] 第1-10章：初入宗门。")
+    expect(ch4Text).toContain("[第3章阶段小结] 第1卷小结：宗门大比夺魁。")
+    expect(ch4Text).toContain("[第3章弧审视] 弧审视：节奏紧凑，伏笔留存。")
+    expect(ch4Text).toContain("第1卷总评：根基已成。")
+    expect(ch4Text).not.toContain("第11-20章")
+    expect(ch4Text).not.toContain("未来第12章剧透")
+    expect(ch4Text.match(/第1卷小结：宗门大比夺魁。/g)).toHaveLength(1)
+    expect(ch4Text.match(/第1卷总评：根基已成。/g)).toHaveLength(1)
+
+    const ch12Text = formatSegmentSummariesForContext(store, { beforeChapter: 12 })
+    expect(ch12Text).toContain("[第11-20章段摘要] 第11-20章：秘境试炼。")
+    expect(ch12Text).not.toContain("未来第12章剧透")
+  })
+
+  it("按 maxChars 预算截断并保持确定性", () => {
+    const store: SegmentSummaries = {
+      "0": "甲".repeat(80),
+      "1": "乙".repeat(80),
+    }
+    const text = formatSegmentSummariesForContext(store, { maxChars: 60 })
+    expect(text.length).toBeLessThanOrEqual(60)
+    expect(text.endsWith("…")).toBe(true)
   })
 })

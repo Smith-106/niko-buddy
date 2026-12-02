@@ -1,0 +1,1041 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+/**
+ * MainControl 闭环确认式写工具集（G2）：
+ * - `workflow_settle_arc`: 弧末/卷末/完本结算（落盘 `.novel/status.json` 与 `.novel/segment-summaries.json`）；
+ * - `draft_record_review`: 独立评审上下文审阅 + 机械门控核验 + 门控写回（防自证，绝不自动采纳）；
+ * - `export_book`: 安全沙箱目录内的书稿导出（TXT / Markdown / PDF / DOCX / EPUB / 定稿包）。
+ *
+ * 硬边界：
+ * - 全部 3 项工具均强制 `category: "write"`、`permission: "confirm"` 与零副作用 `generatePreview`；
+ * - 严禁暴露 `draft.accept` 或自动采纳草稿，严禁加入 `POST_APPROVAL_CONTINUATION_TOOLS`；
+ * - 顶层仅使用 `import type`，底层 `@/lib/mcp/*` 与重型模块全部在 `execute()` 内按需动态
+ *   `await import(...)`，防止经 `src/lib/novel/index.ts` 形成静态循环依赖或 TDZ。
+ */
+
+import { jsonrepair } from "jsonrepair"
+import type { AgentMessage, Tool } from "@/lib/agent/types"
+import type {
+  BinaryReviewGateInput,
+  DraftRecordReviewDeps,
+  DraftRecordReviewResult,
+  QualityReviewGateInput,
+} from "@/lib/mcp/draft-record-review-tool"
+import type { WorkflowSettleArcResult } from "@/lib/mcp/workflow-settle-arc-tool"
+import {
+  arePathsEqual,
+  hasUnsafeEncodedPathTokens,
+  isAbsolutePath,
+  isPathInside,
+  normalizeLexicalPath,
+  normalizePath,
+} from "@/lib/path-utils"
+import { toErrorMessage } from "@/lib/utils"
+import type { LlmConfig } from "@/stores/wiki-store"
+import type { SixReviewDimensionKey } from "./dimension-review-adapter"
+import type { ChapterDraft } from "./lifecycle-types"
+import type {
+  DocxExportOptions,
+  DocxExportResult,
+  EbookExportOptions,
+  EbookExportResult,
+  ExportOptions,
+  ExportResult,
+  FinalizeManuscriptOptions,
+  FinalizeManuscriptResult,
+  ManuscriptExportOutcome,
+  ManuscriptExportScope,
+  PdfManuscriptExportOptions,
+  TxtExportOptions,
+} from "./export"
+import {
+  assertStage2ProjectPath,
+  formatMainControlMcpOutput,
+} from "./main-control-mcp-tools"
+
+export const MAIN_CONTROL_CLOSURE_TOOL_NAMES = [
+  "workflow_settle_arc",
+  "draft_record_review",
+  "export_book",
+] as const
+
+export type MainControlClosureToolName = (typeof MAIN_CONTROL_CLOSURE_TOOL_NAMES)[number]
+
+export type ExportBookFormat = "txt" | "markdown" | "pdf" | "docx" | "epub" | "finalize"
+
+export interface IsolatedDraftReviewInput {
+  projectPath: string
+  draftId: string
+  chapterName: string
+  chapterNumber?: number
+  content: string
+  bodySha256: string
+  focusNotes?: string
+  llmConfig?: LlmConfig
+}
+
+export interface IsolatedDraftReviewVerdict {
+  gates: {
+    consistency: BinaryReviewGateInput
+    anti_ai: BinaryReviewGateInput
+    quality?: QualityReviewGateInput
+  }
+  overallScore?: number
+  dimensionScores?: Partial<Record<SixReviewDimensionKey, number>>
+  summary?: string
+  blockingIssues?: string[]
+  isolatedContext: true
+  writerHistoryIncluded: false
+}
+
+export interface MainControlClosureToolDeps {
+  expectedProjectPath?: string
+  maxOutputChars?: number
+  llmConfig?: LlmConfig
+  runWorkflowSettleArc?: (
+    projectPath: string,
+    params?: Record<string, unknown>,
+  ) => Promise<WorkflowSettleArcResult>
+  runDraftRecordReview?: (
+    projectPath: string,
+    params?: Record<string, unknown>,
+    depsOverrides?: Partial<DraftRecordReviewDeps>,
+  ) => Promise<DraftRecordReviewResult>
+  listDrafts?: (projectPath: string) => Promise<ChapterDraft[]>
+  readDraft?: (projectPath: string, draftId: string) => Promise<ChapterDraft | null>
+  runIsolatedReview?: (input: IsolatedDraftReviewInput) => Promise<IsolatedDraftReviewVerdict>
+  exportNovelTxt?: (options: TxtExportOptions) => Promise<ManuscriptExportOutcome>
+  exportProject?: (options: ExportOptions) => Promise<ExportResult>
+  exportNovelPdf?: (options: PdfManuscriptExportOptions) => Promise<ManuscriptExportOutcome>
+  exportNovelDocx?: (options: DocxExportOptions) => Promise<DocxExportResult>
+  exportNovelEpub?: (options: EbookExportOptions) => Promise<EbookExportResult>
+  finalizeManuscript?: (options: FinalizeManuscriptOptions) => Promise<FinalizeManuscriptResult>
+}
+
+const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+const DRAFT_ID_RE = /^[A-Za-z0-9_-]{1,128}$/
+const SHA256_HEX_RE = /^[a-fA-F0-9]{64}$/
+const MAX_FOCUS_NOTES_CHARS = 1_000
+const MAX_EXPORT_DRAFT_EXCERPT_CHARS = 18_000
+
+const SETTLE_ARC_ALLOWED_KEYS = new Set([
+  "chapterNumber",
+  "volumeNumber",
+  "arcLabel",
+  "arcReview",
+  "arcReviewNotes",
+  "arcSummary",
+  "arcSummaryCompleted",
+  "volumeSummary",
+  "volumeSummaryCompleted",
+  "bookCompleted",
+])
+
+const DRAFT_REVIEW_ALLOWED_KEYS = new Set([
+  "draftId",
+  "expectedSha256",
+  "focusNotes",
+  "autoArmEnabled",
+])
+
+const EXPORT_BOOK_ALLOWED_KEYS = new Set([
+  "format",
+  "exportPath",
+  "mode",
+  "startChapter",
+  "endChapter",
+  "includeDrafts",
+  "title",
+  "author",
+])
+
+const EXPORT_BOOK_FORMATS = new Set<ExportBookFormat>([
+  "txt",
+  "markdown",
+  "pdf",
+  "docx",
+  "epub",
+  "finalize",
+])
+
+const BINARY_GATE_VALUES = new Set<BinaryReviewGateInput>(["pass", "fail", "not_evaluated"])
+const QUALITY_GATE_VALUES = new Set<QualityReviewGateInput>([
+  "pass",
+  "fail",
+  "warning",
+  "not_evaluated",
+])
+const SIX_DIM_KEYS = new Set<SixReviewDimensionKey>([
+  "thrill",
+  "consistency",
+  "pacing",
+  "character",
+  "continuity",
+  "pull",
+])
+
+const PROTECTED_EXPORT_SUBDIRS = [
+  ".novel",
+  "QM",
+  "wiki",
+  "drafts",
+  ".qm-drafts",
+  ".niko-buddy",
+] as const
+
+const ISOLATED_REVIEWER_SYSTEM_PROMPT = [
+  "你是独立审校员（isolated reviewer），完全脱离写手主控对话上下文工作。",
+  "你只依据当前提供的单份草稿正文（与可选核对要点）做严格客观审查，严禁编造设定或放水自证。",
+  "仅输出单个合法 JSON 对象，字段如下：",
+  '{"gates":{"consistency":"pass|fail","anti_ai":"pass|fail","quality":"pass|warning|fail"},"overallScore":0-10,"dimensionScores":{"thrill":0-10,"consistency":0-10,"pacing":0-10,"character":0-10,"continuity":0-10,"pull":0-10},"summary":"100字以内审阅摘要","blockingIssues":["若存在P0/P1阻断项则逐条列出"]}',
+  "Consistency(P0) > Anti-AI(P1) > Quality(P2)：若发现设定矛盾、时间线错乱或人物状态冲突，consistency 必须为 fail。",
+].join("\n")
+
+function assertAllowedObjectParams(
+  params: Record<string, unknown>,
+  allowedKeys: ReadonlySet<string>,
+  toolName: string,
+): void {
+  if (!params || typeof params !== "object" || Array.isArray(params)) {
+    throw new Error(`${toolName}: 参数必须为对象`)
+  }
+  for (const key of Object.keys(params)) {
+    if (!allowedKeys.has(key)) {
+      throw new Error(`${toolName}: 不支持参数 ${key}`)
+    }
+  }
+}
+
+function readOptionalInt(
+  params: Record<string, unknown>,
+  field: string,
+  min: number,
+  max: number,
+  toolName: string,
+): number | undefined {
+  const raw = params[field]
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < min || raw > max) {
+    throw new Error(`${toolName}: ${field} 必须是 ${min}..${max} 之间的整数`)
+  }
+  return raw
+}
+
+function readOptionalBoolean(
+  params: Record<string, unknown>,
+  field: string,
+  toolName: string,
+): boolean | undefined {
+  const raw = params[field]
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== "boolean") {
+    throw new Error(`${toolName}: ${field} 必须是 boolean`)
+  }
+  return raw
+}
+
+function readOptionalText(
+  params: Record<string, unknown>,
+  field: string,
+  maxChars: number,
+  singleLine: boolean,
+  toolName: string,
+): string | undefined {
+  const raw = params[field]
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw !== "string") {
+    throw new Error(`${toolName}: ${field} 必须是字符串`)
+  }
+  if (raw.includes("\0") || raw.length > maxChars) {
+    throw new Error(`${toolName}: ${field} 长度不能超过 ${maxChars} 且不能包含 NUL 字节`)
+  }
+  if (singleLine && CONTROL_CHAR_RE.test(raw)) {
+    throw new Error(`${toolName}: ${field} 不能包含控制字符`)
+  }
+  const trimmed = raw.trim()
+  if (!trimmed) {
+    throw new Error(`${toolName}: ${field} 不能为空白字符串`)
+  }
+  return trimmed
+}
+
+function parseSettleArcParams(params: Record<string, unknown>): Record<string, unknown> {
+  const toolName = "workflow_settle_arc"
+  assertAllowedObjectParams(params, SETTLE_ARC_ALLOWED_KEYS, toolName)
+
+  const chapterNumber = readOptionalInt(params, "chapterNumber", 1, 100_000, toolName)
+  const volumeNumber = readOptionalInt(params, "volumeNumber", 1, 1_000, toolName)
+  const arcLabel = readOptionalText(params, "arcLabel", 200, true, toolName)
+  const arcReview = readOptionalBoolean(params, "arcReview", toolName)
+  const arcReviewNotes = readOptionalText(params, "arcReviewNotes", 8_000, false, toolName)
+  const arcSummary = readOptionalText(params, "arcSummary", 20_000, false, toolName)
+  const arcSummaryCompleted = readOptionalBoolean(params, "arcSummaryCompleted", toolName)
+  const volumeSummary = readOptionalText(params, "volumeSummary", 20_000, false, toolName)
+  const volumeSummaryCompleted = readOptionalBoolean(params, "volumeSummaryCompleted", toolName)
+  const bookCompleted = readOptionalBoolean(params, "bookCompleted", toolName)
+
+  if (arcReview === false && arcReviewNotes !== undefined) {
+    throw new Error(`${toolName}: arcReview=false 与 arcReviewNotes 不可同时传入`)
+  }
+  if (arcSummaryCompleted === false && arcSummary !== undefined) {
+    throw new Error(`${toolName}: arcSummaryCompleted=false 与 arcSummary 不可同时传入`)
+  }
+  if (volumeSummaryCompleted === false && volumeSummary !== undefined) {
+    throw new Error(`${toolName}: volumeSummaryCompleted=false 与 volumeSummary 不可同时传入`)
+  }
+
+  const hasAnyAction =
+    arcReview !== undefined ||
+    arcReviewNotes !== undefined ||
+    arcSummary !== undefined ||
+    arcSummaryCompleted !== undefined ||
+    volumeSummary !== undefined ||
+    volumeSummaryCompleted !== undefined ||
+    bookCompleted !== undefined
+
+  if (!hasAnyAction) {
+    throw new Error(
+      `${toolName}: 至少需提供 arcReview / arcReviewNotes / arcSummary / arcSummaryCompleted / volumeSummary / volumeSummaryCompleted / bookCompleted 之一`,
+    )
+  }
+
+  const clean: Record<string, unknown> = {}
+  if (chapterNumber !== undefined) clean.chapterNumber = chapterNumber
+  if (volumeNumber !== undefined) clean.volumeNumber = volumeNumber
+  if (arcLabel !== undefined) clean.arcLabel = arcLabel
+  if (arcReview !== undefined) clean.arcReview = arcReview
+  if (arcReviewNotes !== undefined) clean.arcReviewNotes = arcReviewNotes
+  if (arcSummary !== undefined) clean.arcSummary = arcSummary
+  if (arcSummaryCompleted !== undefined) clean.arcSummaryCompleted = arcSummaryCompleted
+  if (volumeSummary !== undefined) clean.volumeSummary = volumeSummary
+  if (volumeSummaryCompleted !== undefined) clean.volumeSummaryCompleted = volumeSummaryCompleted
+  if (bookCompleted !== undefined) clean.bookCompleted = bookCompleted
+  return clean
+}
+
+function parseDraftRecordReviewRequest(params: Record<string, unknown>): {
+  draftId: string
+  expectedSha256?: string
+  focusNotes?: string
+  autoArmEnabled: boolean
+} {
+  const toolName = "draft_record_review"
+  assertAllowedObjectParams(params, DRAFT_REVIEW_ALLOWED_KEYS, toolName)
+
+  if (typeof params.draftId !== "string" || !DRAFT_ID_RE.test(params.draftId.trim())) {
+    throw new Error(`${toolName}: draftId 必须是 1-128 位字母、数字、下划线或连字符`)
+  }
+  const draftId = params.draftId.trim()
+
+  let expectedSha256: string | undefined
+  if (params.expectedSha256 !== undefined && params.expectedSha256 !== null) {
+    if (
+      typeof params.expectedSha256 !== "string" ||
+      !SHA256_HEX_RE.test(params.expectedSha256.trim())
+    ) {
+      throw new Error(`${toolName}: expectedSha256 必须是 64 位十六进制 SHA-256 字符串`)
+    }
+    expectedSha256 = params.expectedSha256.trim().toLowerCase()
+  }
+
+  const focusNotes = readOptionalText(
+    params,
+    "focusNotes",
+    MAX_FOCUS_NOTES_CHARS,
+    false,
+    toolName,
+  )
+  const autoArmEnabled = readOptionalBoolean(params, "autoArmEnabled", toolName) ?? true
+
+  return {
+    draftId,
+    ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+    ...(focusNotes !== undefined ? { focusNotes } : {}),
+    autoArmEnabled,
+  }
+}
+
+function buildIsolatedReviewUserPrompt(input: {
+  draftId: string
+  chapterName: string
+  chapterNumber?: number
+  bodySha256: string
+  content: string
+  focusNotes?: string
+}): string {
+  const truncated =
+    input.content.length > MAX_EXPORT_DRAFT_EXCERPT_CHARS
+      ? `${input.content.slice(0, MAX_EXPORT_DRAFT_EXCERPT_CHARS)}\n[...正文过长已截断至 ${MAX_EXPORT_DRAFT_EXCERPT_CHARS} 字符...]`
+      : input.content
+  const lines = [
+    `草稿ID: ${input.draftId}`,
+    `章节名: ${input.chapterName}`,
+    ...(input.chapterNumber !== undefined ? [`章节号: 第 ${input.chapterNumber} 章`] : []),
+    `SHA256: ${input.bodySha256}`,
+    ...(input.focusNotes ? [`补充核对要点: ${input.focusNotes}`] : []),
+    "",
+    "待审草稿正文：",
+    truncated,
+  ]
+  return lines.join("\n")
+}
+
+function extractJsonObjectCandidate(rawText: string): string {
+  const stripped = rawText
+    .replace(/^```(?:json)?\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim()
+  const firstBrace = stripped.indexOf("{")
+  const lastBrace = stripped.lastIndexOf("}")
+  if (firstBrace >= 0 && lastBrace > firstBrace) {
+    return stripped.slice(firstBrace, lastBrace + 1)
+  }
+  return stripped
+}
+
+export function parseIsolatedReviewLlmResponse(rawText: string): IsolatedDraftReviewVerdict {
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    throw new Error("独立评审模型返回空响应")
+  }
+  let parsed: unknown
+  const candidate = extractJsonObjectCandidate(rawText)
+  try {
+    parsed = JSON.parse(candidate)
+  } catch {
+    parsed = JSON.parse(jsonrepair(candidate))
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error("独立评审结果必须是 JSON 对象")
+  }
+  const obj = parsed as Record<string, unknown>
+  const gatesRaw = obj.gates
+  if (!gatesRaw || typeof gatesRaw !== "object" || Array.isArray(gatesRaw)) {
+    throw new Error("独立评审结果缺少 gates 对象")
+  }
+  const gatesObj = gatesRaw as Record<string, unknown>
+  if (
+    typeof gatesObj.consistency !== "string" ||
+    !BINARY_GATE_VALUES.has(gatesObj.consistency as BinaryReviewGateInput)
+  ) {
+    throw new Error("独立评审 gates.consistency 非法")
+  }
+  if (
+    typeof gatesObj.anti_ai !== "string" ||
+    !BINARY_GATE_VALUES.has(gatesObj.anti_ai as BinaryReviewGateInput)
+  ) {
+    throw new Error("独立评审 gates.anti_ai 非法")
+  }
+
+  let qualityGate: QualityReviewGateInput | undefined
+  if (gatesObj.quality !== undefined) {
+    if (
+      typeof gatesObj.quality !== "string" ||
+      !QUALITY_GATE_VALUES.has(gatesObj.quality as QualityReviewGateInput)
+    ) {
+      throw new Error("独立评审 gates.quality 非法")
+    }
+    qualityGate = gatesObj.quality as QualityReviewGateInput
+  }
+
+  let overallScore: number | undefined
+  if (obj.overallScore !== undefined) {
+    if (
+      typeof obj.overallScore !== "number" ||
+      !Number.isFinite(obj.overallScore) ||
+      obj.overallScore < 0 ||
+      obj.overallScore > 10
+    ) {
+      throw new Error("独立评审 overallScore 必须是 0..10 的数字")
+    }
+    overallScore = obj.overallScore
+  }
+
+  let dimensionScores: Partial<Record<SixReviewDimensionKey, number>> | undefined
+  if (obj.dimensionScores !== undefined) {
+    if (!obj.dimensionScores || typeof obj.dimensionScores !== "object" || Array.isArray(obj.dimensionScores)) {
+      throw new Error("独立评审 dimensionScores 必须是对象")
+    }
+    const collected: Partial<Record<SixReviewDimensionKey, number>> = {}
+    for (const [k, v] of Object.entries(obj.dimensionScores as Record<string, unknown>)) {
+      if (!SIX_DIM_KEYS.has(k as SixReviewDimensionKey)) {
+        throw new Error(`独立评审包含非法维度键：${k}`)
+      }
+      if (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 10) {
+        throw new Error(`独立评审维度分数非法：${k}`)
+      }
+      collected[k as SixReviewDimensionKey] = v
+    }
+    if (Object.keys(collected).length > 0) {
+      dimensionScores = collected
+    }
+  }
+
+  let summary: string | undefined
+  if (obj.summary !== undefined) {
+    if (typeof obj.summary !== "string") {
+      throw new Error("独立评审 summary 必须是字符串")
+    }
+    const trimmed = obj.summary.trim().slice(0, 4_000)
+    if (trimmed) summary = trimmed
+  }
+
+  let blockingIssues: string[] | undefined
+  if (obj.blockingIssues !== undefined) {
+    if (!Array.isArray(obj.blockingIssues)) {
+      throw new Error("独立评审 blockingIssues 必须是数组")
+    }
+    blockingIssues = obj.blockingIssues
+      .filter((item): item is string => typeof item === "string" && item.trim().length > 0)
+      .slice(0, 50)
+      .map((item) => item.trim().slice(0, 1_000))
+  }
+
+  return {
+    gates: {
+      consistency: gatesObj.consistency as BinaryReviewGateInput,
+      anti_ai: gatesObj.anti_ai as BinaryReviewGateInput,
+      ...(qualityGate !== undefined ? { quality: qualityGate } : {}),
+    },
+    ...(overallScore !== undefined ? { overallScore } : {}),
+    ...(dimensionScores !== undefined ? { dimensionScores } : {}),
+    ...(summary !== undefined ? { summary } : {}),
+    ...(blockingIssues !== undefined ? { blockingIssues } : {}),
+    isolatedContext: true,
+    writerHistoryIncluded: false,
+  }
+}
+
+async function runDefaultIsolatedReview(
+  input: IsolatedDraftReviewInput,
+): Promise<IsolatedDraftReviewVerdict> {
+  if (!input.llmConfig || !input.llmConfig.model.trim()) {
+    throw new Error(
+      "draft_record_review 缺少可用独立评审模型配置（且未注入 runIsolatedReview），拒绝自证通过",
+    )
+  }
+  const { streamChat } = await import("@/lib/llm-client")
+  // 硬约束：构造全新的 2 条消息数组，绝不传入任何主控写手历史会话。
+  const isolatedMessages: AgentMessage[] = [
+    { role: "system", content: ISOLATED_REVIEWER_SYSTEM_PROMPT },
+    { role: "user", content: buildIsolatedReviewUserPrompt(input) },
+  ]
+  let responseText = ""
+  let streamError: Error | undefined
+  await streamChat(
+    input.llmConfig,
+    isolatedMessages,
+    {
+      onToken: (token) => {
+        responseText += token
+      },
+      onDone: () => {},
+      onError: (err) => {
+        streamError = err
+      },
+    },
+  )
+  if (streamError) {
+    throw streamError
+  }
+  return parseIsolatedReviewLlmResponse(responseText)
+}
+
+function defaultExportTargetForFormat(root: string, format: ExportBookFormat): string {
+  switch (format) {
+    case "txt":
+      return `${root}/exports/manuscript.txt`
+    case "markdown":
+      return `${root}/exports/manuscript-md`
+    case "pdf":
+      return `${root}/exports/manuscript.pdf`
+    case "docx":
+      return `${root}/exports/manuscript.docx`
+    case "epub":
+      return `${root}/exports/manuscript.epub`
+    case "finalize":
+      return `${root}/exports/finalize-bundle`
+  }
+}
+
+export function resolveSafeExportTarget(
+  projectPath: string,
+  rawExportPath: unknown,
+  format: ExportBookFormat,
+  expectedProjectPath?: string,
+): string {
+  const toolName = "export_book"
+  const root = assertStage2ProjectPath(projectPath, toolName, expectedProjectPath)
+
+  if (rawExportPath === undefined || rawExportPath === null) {
+    return defaultExportTargetForFormat(root, format)
+  }
+  if (typeof rawExportPath !== "string") {
+    throw new Error(`${toolName}: exportPath 必须是字符串`)
+  }
+  if (CONTROL_CHAR_RE.test(rawExportPath)) {
+    throw new Error(`${toolName}: exportPath 包含非法控制字符`)
+  }
+  const trimmed = rawExportPath.trim()
+  if (!trimmed) {
+    throw new Error(`${toolName}: exportPath 不能为空白字符串`)
+  }
+  if (hasUnsafeEncodedPathTokens(trimmed)) {
+    throw new Error(`${toolName}: exportPath 包含非法编码路径字符`)
+  }
+  if (trimmed.split(/[\\/]+/).some((seg) => seg === "." || seg === "..")) {
+    throw new Error(`${toolName}: exportPath 不允许包含 '.' 或 '..' 相对跃迁`)
+  }
+
+  const candidateRaw = isAbsolutePath(trimmed) ? trimmed : `${root}/${trimmed}`
+  const resolved = normalizeLexicalPath(candidateRaw)
+  if (!resolved) {
+    throw new Error(`${toolName}: exportPath 路径格式非法`)
+  }
+  const cleanResolved = resolved.replace(/\/+$/, "")
+  if (arePathsEqual(cleanResolved, root)) {
+    throw new Error(`${toolName}: exportPath 不能直接指向项目根目录本身`)
+  }
+  if (!isPathInside(cleanResolved, root)) {
+    throw new Error(`${toolName}: exportPath 必须位于受信任项目根目录内`)
+  }
+  for (const protectedDir of PROTECTED_EXPORT_SUBDIRS) {
+    const forbidden = `${root}/${protectedDir}`
+    if (arePathsEqual(cleanResolved, forbidden) || isPathInside(cleanResolved, forbidden)) {
+      throw new Error(`${toolName}: 禁止向受保护目录写入导出文件（${protectedDir}/）`)
+    }
+  }
+  return cleanResolved
+}
+
+interface ParsedExportBookRequest {
+  root: string
+  format: ExportBookFormat
+  exportPath: string
+  scope: ManuscriptExportScope
+  title?: string
+  author?: string
+}
+
+function parseExportBookRequest(
+  projectPath: string,
+  params: Record<string, unknown>,
+  expectedProjectPath?: string,
+): ParsedExportBookRequest {
+  const toolName = "export_book"
+  assertAllowedObjectParams(params, EXPORT_BOOK_ALLOWED_KEYS, toolName)
+
+  const rawFormat = params.format ?? "txt"
+  if (typeof rawFormat !== "string" || !EXPORT_BOOK_FORMATS.has(rawFormat as ExportBookFormat)) {
+    throw new Error(
+      `${toolName}: format 必须是 txt | markdown | pdf | docx | epub | finalize`,
+    )
+  }
+  const format = rawFormat as ExportBookFormat
+
+  let mode: "all" | "range" = "all"
+  if (params.mode !== undefined && params.mode !== null) {
+    if (params.mode !== "all" && params.mode !== "range") {
+      throw new Error(`${toolName}: mode 必须是 all 或 range`)
+    }
+    mode = params.mode
+  }
+  const startChapter = readOptionalInt(params, "startChapter", 1, 100_000, toolName)
+  const endChapter = readOptionalInt(params, "endChapter", 1, 100_000, toolName)
+  if (
+    startChapter !== undefined &&
+    endChapter !== undefined &&
+    startChapter > endChapter
+  ) {
+    throw new Error(`${toolName}: startChapter (${startChapter}) 不能大于 endChapter (${endChapter})`)
+  }
+  const includeDrafts = readOptionalBoolean(params, "includeDrafts", toolName) ?? false
+  const title = readOptionalText(params, "title", 200, true, toolName)
+  const author = readOptionalText(params, "author", 200, true, toolName)
+  const exportPath = resolveSafeExportTarget(
+    projectPath,
+    params.exportPath,
+    format,
+    expectedProjectPath,
+  )
+  const root = assertStage2ProjectPath(projectPath, toolName, expectedProjectPath)
+
+  return {
+    root,
+    format,
+    exportPath,
+    scope: {
+      mode,
+      ...(startChapter !== undefined ? { startChapter } : {}),
+      ...(endChapter !== undefined ? { endChapter } : {}),
+      includeDrafts,
+    },
+    ...(title !== undefined ? { title } : {}),
+    ...(author !== undefined ? { author } : {}),
+  }
+}
+
+/**
+ * 构建主控 Agent 闭环 3 项确认式写工具：`workflow_settle_arc`、`draft_record_review`、`export_book`。
+ */
+export function createMainControlClosureTools(
+  projectPath: string,
+  deps?: Partial<MainControlClosureToolDeps>,
+): Tool[] {
+  const expectedProjectPath = deps?.expectedProjectPath
+  const maxOutputChars = deps?.maxOutputChars
+
+  const workflowSettleArcTool: Tool = {
+    name: "workflow_settle_arc",
+    description:
+      "需确认弧/卷末结算写入（对应 MCP workflow.settle_arc）：将弧审阅/弧摘要/卷摘要/完本标记原子写入 .novel/status.json 与 .novel/segment-summaries.json，绝不修改正式章节。",
+    category: "write",
+    permission: "confirm",
+    parameters: {
+      chapterNumber: { type: "integer", description: "结算归属章号（>=1）" },
+      volumeNumber: { type: "integer", description: "卷号（>=1）" },
+      arcLabel: { type: "string", description: "弧名称标签" },
+      arcReview: { type: "boolean", description: "标记已完成弧审阅" },
+      arcReviewNotes: { type: "string", description: "弧审阅备注（会写入 segment-summaries）" },
+      arcSummary: { type: "string", description: "本弧滚动摘要正文" },
+      arcSummaryCompleted: { type: "boolean", description: "标记已完成弧摘要" },
+      volumeSummary: { type: "string", description: "本卷摘要正文" },
+      volumeSummaryCompleted: { type: "boolean", description: "标记已完成卷摘要" },
+      bookCompleted: { type: "boolean", description: "是否标记全书完本结算" },
+    },
+    generatePreview: async (params) => {
+      const root = assertStage2ProjectPath(
+        projectPath,
+        "workflow_settle_arc",
+        expectedProjectPath,
+      )
+      const parsed = parseSettleArcParams(params)
+      const lines = [
+        "即将执行弧/卷末结算（尚未写入磁盘）：",
+        `- 目标项目：${root}`,
+        `- 落盘文件：${root}/.novel/status.json${
+          parsed.arcSummary !== undefined ||
+          parsed.volumeSummary !== undefined ||
+          parsed.arcReviewNotes !== undefined
+            ? ` + ${root}/.novel/segment-summaries.json`
+            : ""
+        }`,
+      ]
+      if (parsed.chapterNumber !== undefined) lines.push(`- 章节号：第 ${parsed.chapterNumber} 章`)
+      if (parsed.volumeNumber !== undefined) lines.push(`- 卷号：第 ${parsed.volumeNumber} 卷`)
+      if (parsed.arcLabel !== undefined) lines.push(`- 弧标签：${String(parsed.arcLabel)}`)
+      if (parsed.bookCompleted === true) lines.push("- 完本标记：bookCompleted=true")
+      lines.push("", "确认后执行，绝不修改正式章节正文。")
+      return lines.join("\n")
+    },
+    execute: async (params) => {
+      try {
+        const root = assertStage2ProjectPath(
+          projectPath,
+          "workflow_settle_arc",
+          expectedProjectPath,
+        )
+        const parsed = parseSettleArcParams(params)
+        const settleRunner =
+          deps?.runWorkflowSettleArc ??
+          (await import("@/lib/mcp/workflow-settle-arc-tool")).runWorkflowSettleArc
+        const result = await settleRunner(root, parsed)
+        return formatMainControlMcpOutput(result, maxOutputChars)
+      } catch (err) {
+        return `错误：workflow_settle_arc 执行失败 - ${toErrorMessage(err)}`
+      }
+    },
+  }
+
+  const draftRecordReviewTool: Tool = {
+    name: "draft_record_review",
+    description:
+      "需确认草稿独立审阅与门控写回（对应 MCP draft.record_review）：在零写手历史消息的独立评审上下文复核指定草稿并跑机械门控兜底，更新草稿评审门控，绝不自动采纳正文。",
+    category: "write",
+    permission: "confirm",
+    parameters: {
+      draftId: { type: "string", description: "待审草稿 ID", required: true },
+      expectedSha256: {
+        type: "string",
+        description: "可选草稿正文 SHA-256 校验和，用于防 TOCTOU 篡改",
+      },
+      focusNotes: {
+        type: "string",
+        description: "可选审阅关注要点（传递给独立评审上下文）",
+      },
+      autoArmEnabled: {
+        type: "boolean",
+        description: "门控全绿时是否武装 ready（绝不自动 accepted），默认 true",
+      },
+    },
+    generatePreview: async (params) => {
+      const root = assertStage2ProjectPath(
+        projectPath,
+        "draft_record_review",
+        expectedProjectPath,
+      )
+      const parsed = parseDraftRecordReviewRequest(params)
+      const lines = [
+        `即将启动独立上下文审阅草稿「${parsed.draftId}」（尚未写入磁盘）：`,
+        `- 目标项目：${root}`,
+        "- 评审隔离：独立双消息评审上下文（零写手对话历史）+ 确定性机械门控兜底",
+        `- 写回范围：更新 ${root}/.novel/status.json 与草稿 frontmatter（绝不自动采纳）`,
+      ]
+      if (parsed.expectedSha256) lines.push(`- 期望 SHA-256：${parsed.expectedSha256}`)
+      if (parsed.focusNotes) lines.push(`- 重点核查：${parsed.focusNotes}`)
+      return lines.join("\n")
+    },
+    execute: async (params) => {
+      try {
+        const root = assertStage2ProjectPath(
+          projectPath,
+          "draft_record_review",
+          expectedProjectPath,
+        )
+        const parsed = parseDraftRecordReviewRequest(params)
+
+        const draftManager = await import("./draft-manager")
+        const draft = deps?.readDraft
+          ? await deps.readDraft(root, parsed.draftId)
+          : deps?.listDrafts
+            ? (await deps.listDrafts(root)).find((d) => d.id === parsed.draftId) ?? null
+            : (await draftManager.listChapterDrafts(root)).find((d) => d.id === parsed.draftId) ?? null
+
+        if (!draft) {
+          throw new Error(`找不到草稿：${parsed.draftId}`)
+        }
+        if (draft.status !== "draft") {
+          throw new Error(
+            `DRAFT_NOT_REVIEWABLE: 草稿 ${parsed.draftId} 当前状态为 ${draft.status}，仅允许审阅 status="draft" 的草稿`,
+          )
+        }
+
+        const { computeCheckpointDigest } = await import("./checkpoint-digest")
+        const actualSha256 = (await computeCheckpointDigest(draft.content)).toLowerCase()
+        if (parsed.expectedSha256 && actualSha256 !== parsed.expectedSha256) {
+          throw new Error(
+            `DRAFT_SHA256_MISMATCH: 草稿 ${parsed.draftId} 正文校验和不匹配（期望 ${parsed.expectedSha256}，实际 ${actualSha256}）`,
+          )
+        }
+
+        const chapterNumber = draftManager.readDraftChapterNumber(draft.chapterName)
+        const isolatedInput: IsolatedDraftReviewInput = {
+          projectPath: root,
+          draftId: draft.id,
+          chapterName: draft.chapterName,
+          ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+          content: draft.content,
+          bodySha256: actualSha256,
+          ...(parsed.focusNotes !== undefined ? { focusNotes: parsed.focusNotes } : {}),
+          ...(deps?.llmConfig ? { llmConfig: deps.llmConfig } : {}),
+        }
+
+        const verdict = deps?.runIsolatedReview
+          ? await deps.runIsolatedReview(isolatedInput)
+          : await runDefaultIsolatedReview(isolatedInput)
+
+        if (!verdict || verdict.isolatedContext !== true || verdict.writerHistoryIncluded !== false) {
+          throw new Error("draft_record_review: 独立评审未返回有效上下文隔离声明")
+        }
+
+        const validatedVerdict = parseIsolatedReviewLlmResponse(JSON.stringify(verdict))
+        const recordRunner =
+          deps?.runDraftRecordReview ??
+          (await import("@/lib/mcp/draft-record-review-tool")).runDraftRecordReview
+
+        const reviewResult = await recordRunner(
+          root,
+          {
+            draftId: draft.id,
+            expectedSha256: actualSha256,
+            gates: validatedVerdict.gates,
+            ...(validatedVerdict.overallScore !== undefined
+              ? { overallScore: validatedVerdict.overallScore }
+              : {}),
+            ...(validatedVerdict.dimensionScores !== undefined
+              ? { dimensionScores: validatedVerdict.dimensionScores }
+              : {}),
+            ...(validatedVerdict.summary !== undefined
+              ? { summary: validatedVerdict.summary }
+              : {}),
+            ...(validatedVerdict.blockingIssues !== undefined
+              ? { blockingIssues: validatedVerdict.blockingIssues }
+              : {}),
+            reviewerRole: "isolated_reviewer",
+            autoArmEnabled: parsed.autoArmEnabled,
+          },
+          {
+            callerProfile: "reviewer",
+            ...(deps?.listDrafts ? { listDrafts: deps.listDrafts } : {}),
+            ...(deps?.readDraft ? { readDraft: deps.readDraft } : {}),
+          },
+        )
+
+        return formatMainControlMcpOutput(
+          {
+            isolatedContext: true,
+            writerHistoryIncluded: false,
+            review: reviewResult,
+          },
+          maxOutputChars,
+        )
+      } catch (err) {
+        return `错误：draft_record_review 执行失败 - ${toErrorMessage(err)}`
+      }
+    },
+  }
+
+  const exportBookTool: Tool = {
+    name: "export_book",
+    description:
+      "需确认书稿导出（沙箱受限）：在项目安全导出目录导出 TXT / Markdown / PDF / DOCX / EPUB 或定稿包，只读正式/作用域章节，绝不写入 .novel/QM/wiki/drafts。",
+    category: "write",
+    permission: "confirm",
+    parameters: {
+      format: {
+        type: "string",
+        description: "导出格式（txt | markdown | pdf | docx | epub | finalize，默认 txt）",
+        enum: ["txt", "markdown", "pdf", "docx", "epub", "finalize"],
+      },
+      exportPath: {
+        type: "string",
+        description: "项目内导出路径（可选，默认写至 exports/ 下且严禁写入受保护目录）",
+      },
+      mode: {
+        type: "string",
+        description: "导出章节范围（all 全本，默认；range 指定章区间）",
+        enum: ["all", "range"],
+      },
+      startChapter: { type: "integer", description: "起始章号（range 模式）" },
+      endChapter: { type: "integer", description: "结束章号（range 模式）" },
+      includeDrafts: {
+        type: "boolean",
+        description: "是否包含非终稿（仅 txt/markdown/pdf 支持；默认 false）",
+      },
+      title: { type: "string", description: "书稿标题元数据（可选）" },
+      author: { type: "string", description: "作者署名元数据（可选）" },
+    },
+    generatePreview: async (params) => {
+      const parsed = parseExportBookRequest(projectPath, params, expectedProjectPath)
+      const rangeText =
+        parsed.scope.mode === "range"
+          ? `第 ${parsed.scope.startChapter ?? 1} 至 ${parsed.scope.endChapter ?? "末"} 章`
+          : "全部可导出章节"
+      return [
+        "即将导出书稿（尚未写入磁盘）：",
+        `- 导出格式：${parsed.format}`,
+        `- 目标路径：${normalizePath(parsed.exportPath)}`,
+        `- 章节范围：${rangeText}${parsed.scope.includeDrafts ? "（含未终稿标注）" : "（仅终稿）"}`,
+        "",
+        "确认后执行，仅读取章节导出文件，不修改正式正文或正式记忆。",
+      ].join("\n")
+    },
+    execute: async (params) => {
+      try {
+        const parsed = parseExportBookRequest(projectPath, params, expectedProjectPath)
+        const exportMod = await import("./export")
+
+        let outcome: Record<string, unknown>
+        switch (parsed.format) {
+          case "txt": {
+            const runner = deps?.exportNovelTxt ?? exportMod.exportNovelTxt
+            const res = await runner({
+              projectPath: parsed.root,
+              exportPath: parsed.exportPath,
+              scope: parsed.scope,
+            })
+            outcome = { format: "txt", ...res }
+            break
+          }
+          case "markdown": {
+            const runner = deps?.exportProject ?? exportMod.exportProject
+            const res = await runner({
+              projectPath: parsed.root,
+              exportPath: parsed.exportPath,
+              scope: parsed.scope,
+            })
+            outcome = { format: "markdown", ...res }
+            break
+          }
+          case "pdf": {
+            const runner = deps?.exportNovelPdf ?? exportMod.exportNovelPdf
+            const res = await runner({
+              projectPath: parsed.root,
+              exportPath: parsed.exportPath,
+              scope: parsed.scope,
+              ...(parsed.title ? { title: parsed.title } : {}),
+              ...(parsed.author ? { author: parsed.author } : {}),
+            })
+            outcome = { format: "pdf", ...res }
+            break
+          }
+          case "docx": {
+            const runner = deps?.exportNovelDocx ?? exportMod.exportNovelDocx
+            const res = await runner({
+              projectPath: parsed.root,
+              exportPath: parsed.exportPath,
+              scope: parsed.scope,
+            })
+            outcome = { format: "docx", ...res }
+            break
+          }
+          case "epub": {
+            const runner = deps?.exportNovelEpub ?? exportMod.exportNovelEpub
+            const res = await runner({
+              projectPath: parsed.root,
+              exportPath: parsed.exportPath,
+              scope: parsed.scope,
+              ...(parsed.title || parsed.author
+                ? {
+                    meta: {
+                      ...(parsed.title ? { title: parsed.title } : {}),
+                      ...(parsed.author ? { author: parsed.author } : {}),
+                    },
+                  }
+                : {}),
+            })
+            outcome = { format: "epub", ...res }
+            break
+          }
+          case "finalize": {
+            const runner = deps?.finalizeManuscript ?? exportMod.finalizeManuscript
+            const res = await runner({
+              projectPath: parsed.root,
+              exportDir: parsed.exportPath,
+              scope: parsed.scope,
+              ...(parsed.title || parsed.author
+                ? {
+                    meta: {
+                      ...(parsed.title ? { title: parsed.title } : {}),
+                      ...(parsed.author ? { author: parsed.author } : {}),
+                    },
+                  }
+                : {}),
+            })
+            outcome = {
+              format: "finalize",
+              exportedPath: res.exportedDir,
+              ...res,
+            }
+            break
+          }
+        }
+
+        return formatMainControlMcpOutput(
+          {
+            ...outcome,
+            meta: {
+              formalChaptersMutated: false,
+            },
+          },
+          maxOutputChars,
+        )
+      } catch (err) {
+        return `错误：export_book 执行失败 - ${toErrorMessage(err)}`
+      }
+    },
+  }
+
+  return [workflowSettleArcTool, draftRecordReviewTool, exportBookTool]
+}

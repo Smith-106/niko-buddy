@@ -62,17 +62,31 @@ import {
   type MainControlAntigravitySubagentToolDeps,
   type MainControlAntigravitySubagentToolName,
 } from "./main-control-antigravity-tool"
+import {
+  MAIN_CONTROL_CLOSURE_TOOL_NAMES,
+  createMainControlClosureTools,
+  type IsolatedDraftReviewInput,
+  type IsolatedDraftReviewVerdict,
+  type MainControlClosureToolDeps,
+  type MainControlClosureToolName,
+} from "./main-control-closure-tools"
 
 export {
   MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES,
+  MAIN_CONTROL_CLOSURE_TOOL_NAMES,
   MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
   MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
   assertTrustedWorkspaceProjectPath,
   createMainControlAntigravitySubagentTools,
+  createMainControlClosureTools,
   createMainControlMcpWriteTools,
   createMainControlProjectTools,
+  type IsolatedDraftReviewInput,
+  type IsolatedDraftReviewVerdict,
   type MainControlAntigravitySubagentToolDeps,
   type MainControlAntigravitySubagentToolName,
+  type MainControlClosureToolDeps,
+  type MainControlClosureToolName,
   type MainControlMcpWriteToolDeps,
   type MainControlMcpWriteToolName,
   type MainControlProjectLifecycleToolName,
@@ -198,13 +212,18 @@ export function resolveMainControlToolMask(
     enableStage2WriteTools?: boolean
     enableProjectLifecycleTools?: boolean
     enableAntigravitySubagentTool?: boolean
+    enableClosureTools?: boolean
   },
 ): readonly string[] {
   const masks = options?.enableStage2WriteTools
     ? MAIN_CONTROL_STAGE2_TOOL_MASKS
     : MAIN_CONTROL_TOOL_MASKS
   const base = masks[profile] ?? masks.full
-  if (!options?.enableProjectLifecycleTools && !options?.enableAntigravitySubagentTool) {
+  if (
+    !options?.enableProjectLifecycleTools &&
+    !options?.enableAntigravitySubagentTool &&
+    !options?.enableClosureTools
+  ) {
     return base
   }
   return buildSortedToolMask([
@@ -213,6 +232,7 @@ export function resolveMainControlToolMask(
     ...(options?.enableAntigravitySubagentTool
       ? MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES
       : []),
+    ...(options?.enableClosureTools ? MAIN_CONTROL_CLOSURE_TOOL_NAMES : []),
   ])
 }
 
@@ -225,7 +245,8 @@ export const MAIN_CONTROL_SYSTEM_PROMPT = `你是 Niko Buddy 的主控 Agent（�
 4. 用两三句话给出执行计划，再动手。
 5. 需要产出正文时，只能调用 write_chapter——它写入草稿区，等用户确认后才进正式库。绝不可声称已写入正式章节或正式记忆（严禁直写正式记忆）。
 6. 拿不到的信息如实说明缺失，不要编造设定、人物或既定事实。
-7. 收尾时用一段话汇报：做了哪些工具调用、产出草稿在哪、还有哪些需要用户确认。`
+7. 若已显式启用闭环写工具，可通过 draft_record_review（独立评审上下文审稿记录）、workflow_settle_arc（弧/卷末结算）与 export_book（沙箱目录导出书稿）推进闭环，三者均须经人工确认执行，绝不自动采纳草稿。
+8. 收尾时用一段话汇报：做了哪些工具调用、产出草稿在哪、还有哪些需要用户确认。`
 
 export interface MainControlStep {
   callId: string
@@ -275,6 +296,8 @@ export interface MainControlDeps {
   projectToolsDeps?: Partial<MainControlProjectToolDeps>
   /** 测试注入：opt-in Antigravity 受控子智能体工具依赖覆写。 */
   antigravitySubagentDeps?: Partial<MainControlAntigravitySubagentToolDeps>
+  /** 测试注入：opt-in 闭环确认式写工具依赖覆写（G2）。 */
+  closureToolsDeps?: Partial<MainControlClosureToolDeps>
   now?: () => number
 }
 
@@ -355,6 +378,8 @@ export interface RunMainControlOptions {
   enableProjectLifecycleTools?: boolean
   /** 显式开启确认式受控未修改 agy 子智能体委派工具（delegate_antigravity_subagent），默认 false。 */
   enableAntigravitySubagentTool?: boolean
+  /** 显式开启闭环确认式写工具（workflow_settle_arc / draft_record_review / export_book），默认 false。 */
+  enableClosureTools?: boolean
   /**
    * 批准白名单分析工具（如 `delegate_antigravity_subagent`）后，是否回流 `AgentRunner`
    * 续推合成终稿（默认 false；严守 Draft-first 且不自动批准后续 confirm 工具）。
@@ -783,6 +808,9 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   const antigravitySubagentTools = options.enableAntigravitySubagentTool
     ? [...MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES]
     : []
+  const closureTools = options.enableClosureTools
+    ? [...MAIN_CONTROL_CLOSURE_TOOL_NAMES]
+    : []
   const allowed = new Set<string>(
     [
       ...MAIN_CONTROL_TOOLS,
@@ -791,6 +819,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       ...stage2WriteTools,
       ...projectLifecycleTools,
       ...antigravitySubagentTools,
+      ...closureTools,
     ].filter((name) => !DISALLOWED_MAIN_CONTROL_TOOL_SET.has(name)),
   )
   // 可选收窄（不扩大）：调用方点名要用的工具子集，未注册的依赖工具自动剔除，
@@ -802,6 +831,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
           enableStage2WriteTools: options.enableStage2WriteTools,
           enableProjectLifecycleTools: options.enableProjectLifecycleTools,
           enableAntigravitySubagentTool: options.enableAntigravitySubagentTool,
+          enableClosureTools: options.enableClosureTools,
         },
       )
     : undefined
@@ -904,6 +934,15 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
           ? createMainControlAntigravitySubagentTools(
               options.projectPath,
               options.deps?.antigravitySubagentDeps,
+            )
+          : []),
+        ...(options.enableClosureTools
+          ? createMainControlClosureTools(
+              options.projectPath,
+              {
+                llmConfig: options.llmConfig,
+                ...options.deps?.closureToolsDeps,
+              },
             )
           : []),
       ],

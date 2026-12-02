@@ -66,6 +66,7 @@ export const CONTEXT_DROP_ORDER: Readonly<Record<string, number>> = {
   relatedChapters: 50,
   marketRadar: 55,
   communitySummaries: 60,
+  segmentSummaries: 65,
   kbReferences: 70,
   recentChapterContents: 80,
   recentSummaries: 90,

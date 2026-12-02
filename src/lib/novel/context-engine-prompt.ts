@@ -105,6 +105,12 @@ const FIELD_CONFIGS: FieldConfig[] = [
     layer: "L2",
     renderIf: (pack) => Boolean(pack.recentStateDeltas),
   },
+  {
+    titleKey: "novel.contextPack.segmentSummaries",
+    fieldKey: "segmentSummaries",
+    layer: "L2",
+    renderIf: (pack) => Boolean(pack.segmentSummaries),
+  },
   { titleKey: "novel.contextPack.previousChapterEnding", fieldKey: "previousChapterEnding", layer: "L2" },
   { titleKey: "novel.contextPack.characterStates", fieldKey: "characterStates", layer: "L3" },
   { titleKey: "novel.contextPack.characterAuras", fieldKey: "characterAuras", layer: "L3" },

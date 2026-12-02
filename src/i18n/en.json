@@ -3409,6 +3409,7 @@
       "requiredOutline": "## Required Outline",
       "recentPlotSummaries": "## Recent Plot Summaries",
       "recentStateDeltas": "## Recent Chapter State Deltas",
+      "segmentSummaries": "## Cross-Chapter Segment Summaries",
       "recentChapterContents": "## Recent Chapter Text Excerpts",
       "previousChapterEnding": "## Previous Chapter Ending",
       "characterStates": "## Current Character States",

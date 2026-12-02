@@ -497,12 +497,15 @@ export type {
 export { checkFinaleAutoComplete, getChapterVolumes, parseVolumeMeta } from "./volume"
 export type { FinaleAutoCompleteInput, VolumeMeta } from "./volume"
 export {
+  formatSegmentSummariesForContext,
   loadSegmentSummaries,
   saveSegmentSummaries,
   saveSegmentSummariesChecked,
   segmentIndexForChapter,
+  segmentRange,
+  segmentSummariesFilePath,
 } from "./segment-summary"
-export type { SegmentSummaries } from "./segment-summary"
+export type { FormatSegmentSummariesOptions, SegmentSummaries } from "./segment-summary"
 // §GAP-89-02 四级上下文压缩 + 恢复包 + 熔断器（ainovel ctxpack 模式吸收）
 export {
   allowHalfOpenProbe,
@@ -1325,6 +1328,7 @@ export type { ModuleHeatSnapshot } from "./module-heat-persist"
 // 主控 Agent（阶段 1 基础只读 + 草稿写入，阶段 2 opt-in 确认式写门面）
 export {
   MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES,
+  MAIN_CONTROL_CLOSURE_TOOL_NAMES,
   MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
   MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
   MAIN_CONTROL_STAGE2_TOOL_MASKS,
@@ -1332,6 +1336,7 @@ export {
   MAIN_CONTROL_TOOLS,
   assertTrustedWorkspaceProjectPath,
   createMainControlAntigravitySubagentTools,
+  createMainControlClosureTools,
   createMainControlMcpWriteTools,
   createMainControlProjectTools,
   parseDraftReceipts,
@@ -1339,8 +1344,12 @@ export {
   runMainControlAgent,
 } from "./main-control"
 export type {
+  IsolatedDraftReviewInput,
+  IsolatedDraftReviewVerdict,
   MainControlAntigravitySubagentToolDeps,
   MainControlAntigravitySubagentToolName,
+  MainControlClosureToolDeps,
+  MainControlClosureToolName,
   MainControlDeps,
   MainControlDraft,
   MainControlMcpWriteToolDeps,

@@ -740,6 +740,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
         aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),
         intentToolMask: true,
         enableStage2WriteTools: true,
+        enableClosureTools: true,
         enableProjectLifecycleTools,
         enableAntigravitySubagentTool,
         continueAfterApproval: enableAntigravitySubagentTool,

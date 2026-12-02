@@ -40,6 +40,7 @@ import {
   joinNonEmpty,
 } from "./context-task-brief-builders"
 import { tieredSlice } from "./context-engine-gaps"
+import { formatSegmentSummariesForContext, loadSegmentSummaries } from "./segment-summary"
 import type { CharacterState, CharacterStateStore } from "./character-state"
 
 const FALLBACK_CHARACTER_STATES_MAX_CHARS = 3000
@@ -964,6 +965,28 @@ export const storySimulationBindingDataSource: DataSource<string> = {
 }
 
 /**
+ * 跨章段摘要数据源（G2）：读取 `.novel/segment-summaries.json`，
+ * 按当前章号过滤未来章节并去重格式化，无数据时返回空串（零字节增量）。
+ */
+export const segmentSummariesDataSource: DataSource<string> = {
+  name: "segmentSummaries",
+  priority: 20,
+  async load(context: ContextLoadContext): Promise<string> {
+    try {
+      const store = await loadSegmentSummaries(context.projectPath)
+      const beforeChapter =
+        typeof context.chapterNumber === "number" && context.chapterNumber >= 1
+          ? context.chapterNumber
+          : undefined
+      return formatSegmentSummariesForContext(store, { beforeChapter })
+    } catch {
+      context.recordGap?.("segmentSummaries", "datasource_error")
+      return ""
+    }
+  },
+}
+
+/**
  * 获取所有数据源
  */
 export function getAllDataSources(): DataSource<unknown>[] {
@@ -989,5 +1012,6 @@ export function getAllDataSources(): DataSource<unknown>[] {
     soulDocDataSource,
     characterAurasDataSource,
     storySimulationBindingDataSource,
+    segmentSummariesDataSource,
   ]
 }

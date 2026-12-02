@@ -25,6 +25,7 @@ import {
   soulDocDataSource,
   characterAurasDataSource,
   storySimulationBindingDataSource,
+  segmentSummariesDataSource,
   getAllDataSources,
 } from "./context-data-sources"
 import { DEFAULT_REVISION_FEEDBACK_WINDOW_CONFIG } from "./revision-feedback"
@@ -1493,9 +1494,9 @@ describe("soulDocDataSource / characterAurasDataSource / getAllDataSources", () 
     await expect(characterAurasDataSource.load(context)).resolves.toBe("")
   })
 
-  it("getAllDataSources 返回全部 21 个数据源", async () => {
+  it("getAllDataSources 返回全部 22 个数据源", async () => {
     const sources = getAllDataSources()
-    expect(sources).toHaveLength(21)
+    expect(sources).toHaveLength(22)
     expect(sources.map((s) => s.name)).toEqual([
       "outline",
       "chapterOutline",
@@ -1518,7 +1519,44 @@ describe("soulDocDataSource / characterAurasDataSource / getAllDataSources", () 
       "soulDoc",
       "characterAuras",
       "storySimulationBinding",
+      "segmentSummaries",
     ])
+  })
+})
+
+describe("segmentSummariesDataSource", () => {
+  it("无 .novel/segment-summaries.json 时返回空串且零 gap", async () => {
+    const recordGap = vi.fn()
+    mocks.readFile.mockRejectedValueOnce(new Error("not found"))
+    await expect(
+      segmentSummariesDataSource.load({ ...context, chapterNumber: 4, recordGap }),
+    ).resolves.toBe("")
+    expect(recordGap).not.toHaveBeenCalled()
+  })
+
+  it("按 beforeChapter 过滤未来章节并去重别名键", async () => {
+    const recordGap = vi.fn()
+    mocks.readFile.mockResolvedValueOnce(
+      JSON.stringify({
+        "0": "第1-10章总括：主角初入宗门并突破炼气。",
+        "chapter:3": "第1卷小结：宗门大比夺魁。",
+        "arc:初入宗门": "第1卷小结：宗门大比夺魁。",
+        "volume:1": "卷一收束：启程前往王都。",
+        "chapter:5": "未来第5章剧透：不应注入第4章。",
+        "arc:v2": "未来第5章剧透：不应注入第4章。",
+      }),
+    )
+    const result = await segmentSummariesDataSource.load({
+      ...context,
+      chapterNumber: 4,
+      recordGap,
+    })
+    expect(result).toContain("第1-10章总括")
+    expect(result).toContain("第1卷小结")
+    expect(result).toContain("卷一收束")
+    expect(result).not.toContain("未来第5章剧透")
+    expect(result.match(/第1卷小结：宗门大比夺魁/g)).toHaveLength(1)
+    expect(recordGap).not.toHaveBeenCalled()
   })
 })
 

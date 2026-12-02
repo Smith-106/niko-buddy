@@ -26,7 +26,7 @@ import {
 // 单边增键/删键/改名即红；改顺序需同步更新本快照 + droporder.spec。
 const TRIM_FIELDS_SNAPSHOT: string[] = [
   "graphSearchResults", "searchResults", "references", "referenceBindings", "relatedChapters",
-  "marketRadar", "communitySummaries", "kbReferences", "recentChapterContents", "recentSummaries", "characterAuras",
+  "marketRadar", "communitySummaries", "segmentSummaries", "kbReferences", "recentChapterContents", "recentSummaries", "characterAuras",
   "cognitionStates", "relatedSettings", "techniqueBlocks", "previousChapterEnding", "timeline",
   "characterStates", "foreshadowingStates", "soulDoc", "writingStyle", "voiceStyleGuide",
   "revisionDirectives", "nextChapterAdvice", "mustDo", "chapterGoal", "recentStateDeltas",
