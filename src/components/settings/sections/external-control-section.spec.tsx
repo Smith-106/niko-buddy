@@ -243,6 +243,7 @@ describe("ExternalControlSection", () => {
         {
           id: "11112222-3333-4444-5555-666677778888",
           scope: "project",
+          profile: "writer-sub",
           connected_at: 1,
           last_call_at: 2,
           calls: 3,
@@ -258,7 +259,14 @@ describe("ExternalControlSection", () => {
     })
     render(<ExternalControlSection />)
 
-    const toggle = await screen.findByTestId("external-control-session-full-toggle")
+    expect(await screen.findByTestId("external-control-session-profile-badge")).toHaveTextContent(
+      "writer-sub",
+    )
+    expect(screen.getByTestId("external-control-session-full-profile-hint")).toHaveTextContent(
+      "?profile=full-legacy",
+    )
+    const toggle = screen.getByTestId("external-control-session-full-toggle")
+    expect(toggle).not.toBeDisabled()
     expect(toggle).toHaveAttribute("aria-pressed", "false")
     fireEvent.click(toggle)
 
@@ -279,6 +287,7 @@ describe("ExternalControlSection", () => {
         {
           id: "aaaabbbb-cccc-dddd-eeee-ffff00001111",
           scope: "project",
+          profile: "full-legacy",
           connected_at: 1,
           last_call_at: 2,
           calls: 1,
@@ -295,6 +304,10 @@ describe("ExternalControlSection", () => {
     render(<ExternalControlSection />)
 
     await screen.findByTestId("external-control-session-full-badge")
+    expect(screen.getByTestId("external-control-session-profile-badge")).toHaveTextContent(
+      "full-legacy",
+    )
+    expect(screen.queryByTestId("external-control-session-full-profile-hint")).toBeNull()
     const toggle = screen.getByTestId("external-control-session-full-toggle")
     expect(toggle).toHaveAttribute("aria-pressed", "true")
     fireEvent.click(toggle)
@@ -858,6 +871,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
           {
             id: "sess-ui-e2e",
             scope,
+            profile: "writer-sub",
             connected_at: 1700000000,
             last_call_at: 1700000010,
             calls: 2,
@@ -874,6 +888,13 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     expect(await screen.findByTestId("external-control-endpoint")).toHaveTextContent(
       "http://127.0.0.1:45871/mcp",
     )
+    expect(screen.getByTestId("external-control-session-profile-badge")).toHaveTextContent(
+      "writer-sub",
+    )
+    expect(screen.getByTestId("external-control-session-full-profile-hint")).toHaveTextContent(
+      "?profile=full-legacy",
+    )
+    expect(screen.getByTestId("external-control-session-full-toggle")).not.toBeDisabled()
 
     fireEvent.click(screen.getByTestId("external-control-session-full-toggle"))
     await screen.findByTestId("external-control-session-full-badge")
@@ -1058,7 +1079,7 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
     }
   })
 
-  it("Antigravity profile 选择器默认选中 writer-sub，切换 full-legacy 恢复裸 URL，切换其余档位仅追加 ?profile= 且不影响上方裸端点", async () => {
+  it("Antigravity profile 选择器默认选中 writer-sub，包含 full-legacy 在内全部档位均追加 ?profile= 且不影响上方裸端点", async () => {
     const writeText = stubClipboard()
     invokeMock.mockResolvedValue(RUNNING_STATUS)
     render(<ExternalControlSection />)
@@ -1073,13 +1094,16 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       '"serverUrl": "http://127.0.0.1:45871/mcp?profile=writer-sub"',
     )
     expect(screen.getByTestId("external-control-antigravity-profile-count")).toHaveTextContent("41")
+    expect(zhLocale.settings.sections.externalControl.antigravityProfileFullLegacy).toContain(
+      "?profile=full-legacy",
+    )
+    expect(enLocale.settings.sections.externalControl.antigravityProfileFullLegacy).toContain(
+      "?profile=full-legacy",
+    )
 
     for (const profile of ["full-legacy", "reviewer", "architect"] as const) {
       fireEvent.change(select, { target: { value: profile } })
-      const expectedUrl =
-        profile === "full-legacy"
-          ? '"serverUrl": "http://127.0.0.1:45871/mcp"'
-          : `"serverUrl": "http://127.0.0.1:45871/mcp?profile=${profile}"`
+      const expectedUrl = `"serverUrl": "http://127.0.0.1:45871/mcp?profile=${profile}"`
       expect(screen.getByTestId("external-control-antigravity-snippet")).toHaveTextContent(
         expectedUrl,
       )
@@ -1094,6 +1118,59 @@ describe("ExternalControlSection 错误与边界路径（覆盖战役补齐）",
       expect(writeText).toHaveBeenCalledWith(
         expect.stringContaining('"serverUrl": "http://127.0.0.1:45871/mcp?profile=architect"'),
       )
+    })
+  })
+
+  it("会话行展示 profile 徽标并保留 grant_full 作用域按钮可点击，非 full-legacy 会话旁展示 ?profile=full-legacy 提示", async () => {
+    const withMixedProfiles = {
+      ...RUNNING_STATUS,
+      sessions: [
+        {
+          id: "rev11111-0000-1111-2222-333344445555",
+          scope: "read",
+          profile: "reviewer",
+          connected_at: 1,
+          last_call_at: 2,
+          calls: 1,
+          full_granted: false,
+          auto_granted: false,
+        },
+        {
+          id: "leg22222-0000-1111-2222-333344445555",
+          scope: "project",
+          profile: "full-legacy",
+          connected_at: 2,
+          last_call_at: 3,
+          calls: 4,
+          full_granted: false,
+          auto_granted: false,
+        },
+      ],
+    }
+    invokeMock.mockImplementation((cmd: string) => {
+      if (cmd === "mcp_session_grant_full") return Promise.resolve(undefined)
+      if (cmd === "mcp_server_token_status") return Promise.resolve(TOKEN_STATUS_CONFIGURED)
+      return Promise.resolve(withMixedProfiles)
+    })
+    render(<ExternalControlSection />)
+
+    const badges = await screen.findAllByTestId("external-control-session-profile-badge")
+    expect(badges).toHaveLength(2)
+    expect(badges[0]).toHaveTextContent("reviewer")
+    expect(badges[1]).toHaveTextContent("full-legacy")
+
+    const hints = screen.getAllByTestId("external-control-session-full-profile-hint")
+    expect(hints).toHaveLength(1)
+    expect(hints[0]).toHaveTextContent("?profile=full-legacy")
+
+    const fullToggles = screen.getAllByTestId("external-control-session-full-toggle")
+    expect(fullToggles[0]).not.toBeDisabled()
+    expect(fullToggles[1]).not.toBeDisabled()
+    fireEvent.click(fullToggles[0]!)
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("mcp_session_grant_full", {
+        sessionId: "rev11111-0000-1111-2222-333344445555",
+      })
     })
   })
 

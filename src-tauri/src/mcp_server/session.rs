@@ -133,14 +133,14 @@ impl SessionScope {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ToolProfile {
-    /// 订阅写作主模式（41 工具）：隐藏所有内部 API LLM 管线、全量直写工具与独立审校写回工具（`draft.record_review`），保留零 LLM 上下文/门控、Draft-first 写工具、规划治理/结算写工具与项目生命周期工具。
+    /// 订阅写作主模式（41 工具）：默认收敛档案，隐藏所有内部 API LLM 管线、全量直写工具与独立审校写回工具（`draft.record_review`），保留零 LLM 上下文/门控、Draft-first 写工具、规划治理/结算写工具与项目生命周期工具。
+    #[default]
     WriterSub,
     /// 只读审查模式（28 工具：27 只读 + `draft.record_review`）：禁止正文/规划/结算写、正式章自动采纳与项目生命周期切换（用于独立上下文复核）。
     Reviewer,
     /// 架构规划模式（34 工具）：聚焦开书/世界观/大纲/角色/书规/指南针/伏笔/支线规划、弧末结算、长篇健康诊断与项目生命周期工具，不含章节正文写入与草稿修审工具。
     Architect,
-    /// 全量兼容模式（全部 56 工具）：保持既有外部客户端（Claude Code / 旧配置）100% 行为兼容。
-    #[default]
+    /// 全量兼容模式（全部 56 工具）：需显式通过 `?profile=full-legacy` 或 `X-Niko-Profile: full-legacy` 声明。
     FullLegacy,
 }
 
@@ -242,7 +242,7 @@ impl SessionRegistry {
         self.create_at(scope, now_ms())
     }
 
-    /// 新建带客户端身份元数据的会话（默认 `ToolProfile::FullLegacy`），返回会话 id。
+    /// 新建带客户端身份元数据的会话（默认 `ToolProfile::WriterSub`），返回会话 id。
     pub fn create_with_client(
         &self,
         scope: SessionScope,
@@ -254,7 +254,7 @@ impl SessionRegistry {
             now_ms(),
             client_name,
             client_version,
-            ToolProfile::FullLegacy,
+            ToolProfile::WriterSub,
         )
     }
 
@@ -292,7 +292,7 @@ impl SessionRegistry {
         self.create_at_with_client(scope, now, None, None)
     }
 
-    /// 指定时间戳新建带客户端身份元数据的会话（默认 `ToolProfile::FullLegacy`）：
+    /// 指定时间戳新建带客户端身份元数据的会话（默认 `ToolProfile::WriterSub`）：
     /// 先淘汰超过 [`SESSION_IDLE_TTL_MS`] 的空闲会话，若仍达到 [`MAX_SESSIONS`] 则淘汰最久未活跃项。
     pub fn create_at_with_client(
         &self,
@@ -306,7 +306,7 @@ impl SessionRegistry {
             now,
             client_name,
             client_version,
-            ToolProfile::FullLegacy,
+            ToolProfile::WriterSub,
         )
     }
 
@@ -931,7 +931,7 @@ mod tests {
         let serialized = serde_json::to_value(client).expect("serialize SessionInfo");
         assert_eq!(serialized["client_name"], "antigravity-ide");
         assert_eq!(serialized["client_version"], "1.2.3");
-        assert_eq!(serialized["profile"], "full-legacy");
+        assert_eq!(serialized["profile"], "writer-sub");
         assert!(
             serialized.get("clientName").is_none(),
             "SessionInfo 必须保持 snake_case"
@@ -941,7 +941,7 @@ mod tests {
     #[test]
     fn tool_profile_parse_serde_and_session_freezing_work() {
         assert_eq!(ToolProfile::ALL.len(), 4);
-        assert_eq!(ToolProfile::default(), ToolProfile::FullLegacy);
+        assert_eq!(ToolProfile::default(), ToolProfile::WriterSub);
         for (raw, expected) in [
             ("writer-sub", ToolProfile::WriterSub),
             ("reviewer", ToolProfile::Reviewer),
@@ -974,7 +974,16 @@ mod tests {
 
         let reg = SessionRegistry::new();
         let default_id = reg.create(SessionScope::Read);
-        assert_eq!(reg.profile_of(&default_id), Some(ToolProfile::FullLegacy));
+        assert_eq!(reg.profile_of(&default_id), Some(ToolProfile::WriterSub));
+        let default_info = reg
+            .list()
+            .into_iter()
+            .find(|s| s.id == default_id)
+            .expect("default session");
+        assert_eq!(
+            serde_json::to_value(&default_info).expect("serialize default")["profile"],
+            "writer-sub"
+        );
         assert_eq!(reg.profile_of("unknown-session"), None);
 
         let sub_id = reg.create_with_client_and_profile(
@@ -984,6 +993,14 @@ mod tests {
             ToolProfile::WriterSub,
         );
         assert_eq!(reg.profile_of(&sub_id), Some(ToolProfile::WriterSub));
+
+        let legacy_id = reg.create_with_client_and_profile(
+            SessionScope::Project,
+            Some("legacy-client".to_string()),
+            None,
+            ToolProfile::FullLegacy,
+        );
+        assert_eq!(reg.profile_of(&legacy_id), Some(ToolProfile::FullLegacy));
 
         let rev_id = reg.create_at_with_client_and_profile(
             SessionScope::Read,

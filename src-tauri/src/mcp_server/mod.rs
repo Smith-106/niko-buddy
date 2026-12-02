@@ -228,17 +228,17 @@ impl RunningServer {
 ///
 /// 返回 `None` 表示这是通知（无 `id`），按 MCP 规范不得回响应体。
 pub async fn dispatch(state: &ServerState, req: &JsonRpcRequest) -> Option<Value> {
-    // 默认按**最小权限** + `FullLegacy` 分发：调用方没声明身份时不得获得写权限。
+    // 默认按**最小权限** + `WriterSub` 分发：调用方没声明身份时不得获得写权限。
     dispatch_as(state, req, session::SessionScope::Read).await
 }
 
-/// 按调用方权限域分发（默认 `ToolProfile::FullLegacy`，保持既有全量兼容行为）。
+/// 按调用方权限域分发（默认 `ToolProfile::WriterSub`，仅显式声明 `?profile=full-legacy` 才开启全量兼容）。
 pub async fn dispatch_as(
     state: &ServerState,
     req: &JsonRpcRequest,
     caller: session::SessionScope,
 ) -> Option<Value> {
-    dispatch_as_with_profile(state, req, caller, session::ToolProfile::FullLegacy).await
+    dispatch_as_with_profile(state, req, caller, session::ToolProfile::WriterSub).await
 }
 
 /// 按调用方 `(SessionScope, ToolProfile)` 分发（保留测试兼容签名的无会话重载）。
@@ -697,7 +697,7 @@ async fn handle_mcp(
                     .and_then(|v| v.as_str()),
                 MAX_CLIENT_INFO_VERSION_CHARS,
             );
-            let frozen_profile = requested_profile.unwrap_or(session::ToolProfile::FullLegacy);
+            let frozen_profile = requested_profile.unwrap_or(session::ToolProfile::WriterSub);
             let new_session_id = state.sessions.create_with_client_and_profile(
                 state.granted_scope,
                 client_name,
@@ -883,10 +883,10 @@ pub async fn start(
             app: Some(app),
             bridge,
             port,
-            // 共享上下文的基线是「无调用方」= 最小权限 + FullLegacy。每次请求由
+            // 共享上下文的基线是「无调用方」= 最小权限 + WriterSub。每次请求由
             // `handle_tools_call` 用 `for_caller_with_request_context` 派生局部副本。
             caller_scope: session::SessionScope::Read,
-            caller_profile: session::ToolProfile::FullLegacy,
+            caller_profile: session::ToolProfile::WriterSub,
             session_id: None,
             sessions: Some(Arc::clone(&sessions)),
             trusted_workspaces: Some(Arc::clone(&trusted_workspaces)),
@@ -917,7 +917,7 @@ pub async fn start_headless_for_test(
             bridge: state_bridge::StateBridgeState::new(),
             port: 0,
             caller_scope: session::SessionScope::Read,
-            caller_profile: session::ToolProfile::FullLegacy,
+            caller_profile: session::ToolProfile::WriterSub,
             session_id: None,
             sessions: Some(Arc::clone(&sessions)),
             trusted_workspaces: Some(Arc::clone(&trusted_workspaces)),
@@ -1350,10 +1350,7 @@ pub fn write_antigravity_mcp_config_to_path(
     if trimmed_token.is_empty() {
         return Err("MCP bearer token is empty; refusing to write Antigravity config".to_string());
     }
-    let endpoint = match profile {
-        session::ToolProfile::FullLegacy => format!("http://127.0.0.1:{port}/mcp"),
-        _ => format!("http://127.0.0.1:{port}/mcp?profile={}", profile.as_str()),
-    };
+    let endpoint = format!("http://127.0.0.1:{port}/mcp?profile={}", profile.as_str());
 
     crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, config_path)?;
     if let Some(parent) = config_path.parent() {
@@ -1468,7 +1465,7 @@ where
         + 'static,
 {
     let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        None => session::ToolProfile::FullLegacy,
+        None => session::ToolProfile::WriterSub,
         Some(raw) => session::ToolProfile::parse(raw)
             .ok_or_else(|| format!("Unknown MCP tool profile: {raw}"))?,
     };
@@ -1630,7 +1627,24 @@ mod tests {
             .map(|t| t["name"].as_str().unwrap_or(""))
             .collect();
         assert!(names.contains(&"app.ping"));
-        assert!(names.contains(&"settings.get"));
+        assert!(names.contains(&"chapter.read"));
+        assert!(!names.contains(&"settings.get"));
+
+        let legacy_out = dispatch_as_with_profile(
+            &state("t"),
+            &req("tools/list", None),
+            session::SessionScope::Read,
+            session::ToolProfile::FullLegacy,
+        )
+        .await
+        .expect("has response");
+        let legacy_names: Vec<&str> = legacy_out["result"]["tools"]
+            .as_array()
+            .expect("array")
+            .iter()
+            .map(|t| t["name"].as_str().unwrap_or(""))
+            .collect();
+        assert!(legacy_names.contains(&"settings.get"));
     }
 
     #[tokio::test]
@@ -1679,9 +1693,9 @@ mod tests {
         assert!(!text.contains('\n'), "compact JSON 必须是单行: {text}");
         let parsed: Value = serde_json::from_str(text).expect("valid JSON");
         assert_eq!(parsed["readOnly"], json!(true), "{text}");
-        // 默认 dispatch 没有声明调用方 → 最小权限 + full-legacy profile。
+        // 默认 dispatch 没有声明调用方 → 最小权限 + writer-sub profile。
         assert_eq!(parsed["scope"], json!("read"), "{text}");
-        assert_eq!(parsed["profile"], json!("full-legacy"), "{text}");
+        assert_eq!(parsed["profile"], json!("writer-sub"), "{text}");
     }
 
     /// 五档 scope 各自正确，且请求局部 scope 不污染共享上下文。
@@ -1744,12 +1758,14 @@ mod tests {
     #[tokio::test]
     async fn settings_get_without_key_is_invalid_params() {
         // 参数缺失属协议层错误 → JSON-RPC error（不是 200 + isError）。
-        let out = dispatch(
+        let out = dispatch_as_with_profile(
             &state("t"),
             &req(
                 "tools/call",
                 Some(json!({"name": "settings.get", "arguments": {}})),
             ),
+            session::SessionScope::Read,
+            session::ToolProfile::FullLegacy,
         )
         .await
         .expect("has response");
@@ -1760,12 +1776,14 @@ mod tests {
     async fn settings_list_without_app_is_business_error() {
         // 测试上下文无 AppHandle：工具应报内部错误并走 200 + isError，
         // 而不是 panic 或静默返回空值。
-        let out = dispatch(
+        let out = dispatch_as_with_profile(
             &state("t"),
             &req(
                 "tools/call",
                 Some(json!({"name": "settings.list", "arguments": {}})),
             ),
+            session::SessionScope::Read,
+            session::ToolProfile::FullLegacy,
         )
         .await
         .expect("has response");
@@ -1874,8 +1892,8 @@ mod tests {
 
     #[tokio::test]
     async fn settings_set_is_rejected_for_read_scope_sessions() {
-        // 最小权限：dispatch（默认 Read）调写工具必须被拒，且错误要说清怎么开权限。
-        let out = dispatch(
+        // 最小权限：Read + FullLegacy 调写工具必须被拒，且错误要说清怎么开权限。
+        let out = dispatch_as_with_profile(
             &state("t"),
             &req(
                 "tools/call",
@@ -1883,6 +1901,8 @@ mod tests {
                     json!({"name": "settings.set", "arguments": {"key": "theme", "value": "dark"}}),
                 ),
             ),
+            session::SessionScope::Read,
+            session::ToolProfile::FullLegacy,
         )
         .await
         .expect("has response");
@@ -1896,7 +1916,7 @@ mod tests {
     #[tokio::test]
     async fn settings_set_passes_the_gate_with_settings_scope() {
         // 有权限时不再被闸门拦，而是走到工具实现（此处无 AppHandle → 桥不可用）。
-        let out = dispatch_as(
+        let out = dispatch_as_with_profile(
             &state("t"),
             &req(
                 "tools/call",
@@ -1905,6 +1925,7 @@ mod tests {
                 ),
             ),
             session::SessionScope::Settings,
+            session::ToolProfile::FullLegacy,
         )
         .await
         .expect("has response");
@@ -1935,10 +1956,11 @@ mod tests {
         ];
         for caller in [session::SessionScope::Read, session::SessionScope::Settings] {
             for (name, args) in project_tools.clone() {
-                let out = dispatch_as(
+                let out = dispatch_as_with_profile(
                     &state("t"),
                     &req("tools/call", Some(json!({"name": name, "arguments": args}))),
                     caller,
+                    session::ToolProfile::FullLegacy,
                 )
                 .await
                 .expect("has response");
@@ -1960,7 +1982,7 @@ mod tests {
     /// 只读会话不得因为新增项目工具而顺带拿到设置写权限，反之亦然。
     #[tokio::test]
     async fn settings_set_still_works_under_settings_scope_with_project_tools_present() {
-        let out = dispatch_as(
+        let out = dispatch_as_with_profile(
             &state("t"),
             &req(
                 "tools/call",
@@ -1969,6 +1991,7 @@ mod tests {
                 ),
             ),
             session::SessionScope::Settings,
+            session::ToolProfile::FullLegacy,
         )
         .await
         .expect("has response");
@@ -1980,7 +2003,7 @@ mod tests {
             "Settings 应能调 settings.set: {text}"
         );
         // 而 Project scope 不得顺带拿到设置写权限
-        let out2 = dispatch_as(
+        let out2 = dispatch_as_with_profile(
             &state("t"),
             &req(
                 "tools/call",
@@ -1989,6 +2012,7 @@ mod tests {
                 ),
             ),
             session::SessionScope::Project,
+            session::ToolProfile::FullLegacy,
         )
         .await
         .expect("has response");
@@ -2015,13 +2039,14 @@ mod tests {
             ),
         ];
         for (args, needle) in cases {
-            let out = dispatch_as(
+            let out = dispatch_as_with_profile(
                 &state("t"),
                 &req(
                     "tools/call",
                     Some(json!({"name": "pipeline.run_chapter", "arguments": args})),
                 ),
                 session::SessionScope::Project,
+                session::ToolProfile::FullLegacy,
             )
             .await
             .expect("has response");
@@ -2034,10 +2059,11 @@ mod tests {
     #[tokio::test]
     async fn pipeline_status_and_gate_run_require_task_id() {
         for name in ["pipeline.status", "gate.run"] {
-            let out = dispatch_as(
+            let out = dispatch_as_with_profile(
                 &state("t"),
                 &req("tools/call", Some(json!({"name": name, "arguments": {}}))),
                 session::SessionScope::Project,
+                session::ToolProfile::FullLegacy,
             )
             .await
             .expect("has response");
@@ -2074,10 +2100,11 @@ mod tests {
             ),
         ];
         for (name, args, caller) in cases {
-            let out = dispatch_as(
+            let out = dispatch_as_with_profile(
                 &state("t"),
                 &req("tools/call", Some(json!({"name": name, "arguments": args}))),
                 caller,
+                session::ToolProfile::FullLegacy,
             )
             .await
             .expect("has response");
@@ -2106,10 +2133,11 @@ mod tests {
             session::SessionScope::Project,
         ] {
             for (name, args) in full_tools.clone() {
-                let out = dispatch_as(
+                let out = dispatch_as_with_profile(
                     &state("t"),
                     &req("tools/call", Some(json!({"name": name, "arguments": args}))),
                     caller,
+                    session::ToolProfile::FullLegacy,
                 )
                 .await
                 .expect("has response");
@@ -2131,13 +2159,14 @@ mod tests {
     /// P3：full 会话不被闸门拦（会因缺少 AppHandle 在桥这一层失败，说明已过闸门）。
     #[tokio::test]
     async fn full_scope_passes_the_gate() {
-        let out = dispatch_as(
+        let out = dispatch_as_with_profile(
             &state("t"),
             &req(
                 "tools/call",
                 Some(json!({"name": "undo_last", "arguments": {"n": 1}})),
             ),
             session::SessionScope::Full,
+            session::ToolProfile::FullLegacy,
         )
         .await
         .expect("has response");
@@ -2154,9 +2183,14 @@ mod tests {
         // - Read + FullLegacy 包含 settings.get、排除 settings.set；
         // - Settings + FullLegacy 同时包含 settings.get 与 settings.set。
         let srv = state("t");
-        let read_out = dispatch(&srv, &req("tools/list", None))
-            .await
-            .expect("has response");
+        let read_out = dispatch_as_with_profile(
+            &srv,
+            &req("tools/list", None),
+            session::SessionScope::Read,
+            session::ToolProfile::FullLegacy,
+        )
+        .await
+        .expect("has response");
         let read_names: Vec<&str> = read_out["result"]["tools"]
             .as_array()
             .expect("array")
@@ -2166,10 +2200,11 @@ mod tests {
         assert!(read_names.contains(&"settings.get"));
         assert!(!read_names.contains(&"settings.set"));
 
-        let settings_out = dispatch_as(
+        let settings_out = dispatch_as_with_profile(
             &srv,
             &req("tools/list", None),
             session::SessionScope::Settings,
+            session::ToolProfile::FullLegacy,
         )
         .await
         .expect("has response");
@@ -2468,6 +2503,7 @@ mod tests {
         assert_eq!(sessions.len(), 1);
         assert_eq!(sessions[0].id, sid);
         assert_eq!(sessions[0].scope, session::SessionScope::Read);
+        assert_eq!(sessions[0].profile, session::ToolProfile::WriterSub);
         server.stop();
     }
 
@@ -3098,10 +3134,11 @@ mod tests {
         for name in &all_names {
             let required = reg.required_scope(name).expect("registered scope");
             for caller in all_scopes {
-                let out = dispatch_as(
+                let out = dispatch_as_with_profile(
                     &srv_state,
                     &req("tools/call", Some(json!({ "name": name, "arguments": {} }))),
                     caller,
+                    session::ToolProfile::FullLegacy,
                 )
                 .await
                 .expect("response");
@@ -3137,13 +3174,14 @@ mod tests {
         assert!(full_only_tools.contains(&"memory.write"));
         assert!(full_only_tools.contains(&"undo_last"));
         for full_tool in full_only_tools {
-            let out = dispatch_as(
+            let out = dispatch_as_with_profile(
                 &srv_state,
                 &req(
                     "tools/call",
                     Some(json!({ "name": full_tool, "arguments": {} })),
                 ),
                 session::SessionScope::Auto,
+                session::ToolProfile::FullLegacy,
             )
             .await
             .expect("response");
@@ -3896,7 +3934,7 @@ mod tests {
             }
         }
 
-        // 8) 核对 FullLegacy + Full scope 服务端下全量 tools/list 为 56 个工具。
+        // 8) 核对 Full scope 下：裸端点 initialize 默认收敛为 WriterSub (41 工具)，显式 ?profile=full-legacy 才返回全量 56 工具。
         let full_state = ServerState {
             token: "secret-token".into(),
             port: 0,
@@ -3909,7 +3947,42 @@ mod tests {
             rate_limiter: Mutex::new(RateLimiter::default_policy()),
         };
         let full_server = serve(full_state, 0).await.expect("start full server");
-        let full_url = format!("http://127.0.0.1:{}/mcp", full_server.port);
+        let bare_full_url = format!("http://127.0.0.1:{}/mcp", full_server.port);
+        let bare_sid = http_initialize(&full_server).await;
+        assert_eq!(
+            full_server.state.sessions.profile_of(&bare_sid),
+            Some(ToolProfile::WriterSub)
+        );
+        let bare_list: Value = client
+            .post(&bare_full_url)
+            .bearer_auth("secret-token")
+            .header("mcp-session-id", &bare_sid)
+            .body(r#"{"jsonrpc":"2.0","id":10,"method":"tools/list"}"#)
+            .send()
+            .await
+            .expect("bare list")
+            .json()
+            .await
+            .expect("json");
+        let bare_names: Vec<&str> = bare_list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|t| t["name"].as_str())
+            .collect();
+        assert_eq!(
+            bare_names.len(),
+            41,
+            "bare initialize under Full scope must default to WriterSub (41 tools)"
+        );
+        assert!(!bare_names.contains(&"chapter.write_direct"));
+        assert!(!bare_names.contains(&"settings.get"));
+        let bare_status = tool_payload(
+            &http_call_tool(&client, &bare_full_url, &bare_sid, "app.status", json!({})).await,
+        );
+        assert_eq!(bare_status["profile"], json!("writer-sub"));
+
+        let full_url = format!("http://127.0.0.1:{}/mcp?profile=full-legacy", full_server.port);
         let full_init = client
             .post(&full_url)
             .bearer_auth("secret-token")
@@ -3924,8 +3997,12 @@ mod tests {
             .and_then(|v| v.to_str().ok())
             .expect("full sid")
             .to_string();
+        assert_eq!(
+            full_server.state.sessions.profile_of(&full_sid),
+            Some(ToolProfile::FullLegacy)
+        );
         let full_list: Value = client
-            .post(&full_url)
+            .post(&bare_full_url)
             .bearer_auth("secret-token")
             .header("mcp-session-id", &full_sid)
             .body(r#"{"jsonrpc":"2.0","id":11,"method":"tools/list"}"#)
@@ -4003,7 +4080,20 @@ mod tests {
         //    draft.patch 与 draft.record_review 在 Read 下被权限闸门拦截。
         let read_server = start_test_server().await;
         let read_url = format!("http://127.0.0.1:{}/mcp", read_server.port);
-        let read_sid = http_initialize(&read_server).await;
+        let read_init = client
+            .post(format!("{read_url}?profile=full-legacy"))
+            .bearer_auth("secret-token")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+            .send()
+            .await
+            .expect("init read full-legacy");
+        assert_eq!(read_init.status(), 200);
+        let read_sid = read_init
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .expect("read sid")
+            .to_string();
 
         let valid_read_calls: [(&str, Value); 7] = [
             (
@@ -4112,7 +4202,20 @@ mod tests {
         };
         let project_server = serve(project_state, 0).await.expect("start project server");
         let project_url = format!("http://127.0.0.1:{}/mcp", project_server.port);
-        let project_sid = http_initialize(&project_server).await;
+        let project_init = client
+            .post(format!("{project_url}?profile=full-legacy"))
+            .bearer_auth("secret-token")
+            .body(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+            .send()
+            .await
+            .expect("init project full-legacy");
+        assert_eq!(project_init.status(), 200);
+        let project_sid = project_init
+            .headers()
+            .get("mcp-session-id")
+            .and_then(|v| v.to_str().ok())
+            .expect("project sid")
+            .to_string();
 
         for (name, bad_args) in [
             (
@@ -4395,6 +4498,26 @@ mod tests {
             format!("Bearer {token}")
         );
 
+        let legacy_written = write_antigravity_mcp_config_to_path(
+            &temp_home,
+            &cfg_path,
+            45871,
+            session::ToolProfile::FullLegacy,
+            token,
+        )
+        .expect("write full-legacy config");
+        assert_eq!(
+            legacy_written.endpoint,
+            "http://127.0.0.1:45871/mcp?profile=full-legacy"
+        );
+        assert_eq!(legacy_written.profile, "full-legacy");
+        let legacy_disk_json: Value =
+            serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+        assert_eq!(
+            legacy_disk_json["mcpServers"]["niko-buddy"]["serverUrl"],
+            "http://127.0.0.1:45871/mcp?profile=full-legacy"
+        );
+
         let _ = std::fs::remove_dir_all(&temp_home);
     }
 
@@ -4421,7 +4544,7 @@ mod tests {
         let writer = tokio::spawn(async move {
             write_antigravity_config_with_handle(
                 &h1,
-                Some("writer-sub".to_string()),
+                None,
                 move |port, profile| {
                     e1.lock().unwrap().push("writer-start");
                     entered_w.notify_one();

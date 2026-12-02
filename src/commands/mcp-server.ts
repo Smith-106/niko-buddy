@@ -8,11 +8,14 @@
  * 并在函数体内使用静态字面量 `invoke("...")`，以便一致性与 IPC 契约扫描器静态核对。
  */
 import { invoke } from "@tauri-apps/api/core"
+import type { McpToolProfile } from "@/lib/antigravity-acp-client"
 
 /** 外部控制面已连接客户端会话快照（与 `src-tauri/src/mcp_server/mod.rs` 对齐）。 */
 export interface McpSession {
   id: string
   scope: string
+  /** 该会话在 `initialize` 握手中冻结的工具曝光 Profile（默认 `writer-sub`）。 */
+  profile?: McpToolProfile | string
   connected_at: number
   last_call_at: number
   calls: number

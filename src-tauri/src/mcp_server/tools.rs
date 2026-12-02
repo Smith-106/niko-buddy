@@ -7733,7 +7733,7 @@ impl super::registry::McpTool for ChapterWriteDirectTool {
     }
 
     fn description(&self) -> &'static str {
-        "Write a chapter's formal text directly (no draft, no user confirmation). Requires full scope, which must be granted per-session in Settings > External Control. Every write snapshots the previous content and appends to .novel/audit/external-writes.jsonl; undo_last can roll it back. Prefer chapter.write (draft) unless the user explicitly asked for direct writes."
+        "Write a chapter's formal text directly (bypasses Draft-first, no draft, no user confirmation). Requires full scope, which must be granted per-session in Settings > External Control. Every write snapshots the previous content and appends to .novel/audit/external-writes.jsonl; undo_last can roll it back. Prefer chapter.write (draft) unless the user explicitly asked for direct writes."
     }
 
     fn input_schema(&self) -> Value {
@@ -7794,7 +7794,7 @@ impl super::registry::McpTool for MemoryWriteTool {
     }
 
     fn description(&self) -> &'static str {
-        "Write one formal memory entry directly. Requires full scope, which must be granted per-session in Settings > External Control. Every write snapshots the previous content and appends to .novel/audit/external-writes.jsonl; undo_last can roll it back."
+        "Write one formal memory entry directly (bypasses Draft-first, no draft confirmation). Requires full scope, which must be granted per-session in Settings > External Control. Every write snapshots the previous content and appends to .novel/audit/external-writes.jsonl; undo_last can roll it back."
     }
 
     fn input_schema(&self) -> Value {

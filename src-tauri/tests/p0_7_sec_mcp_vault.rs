@@ -182,7 +182,7 @@ fn p07_token_status_and_antigravity_config_writer_preserve_zero_plaintext_bounda
         format!("Bearer {secret_token}")
     );
 
-    // FullLegacy omits ?profile query parameter.
+    // FullLegacy explicitly includes ?profile=full-legacy query parameter.
     let legacy_res = write_antigravity_mcp_config_to_path(
         &guard.0,
         &config_path,
@@ -191,7 +191,11 @@ fn p07_token_status_and_antigravity_config_writer_preserve_zero_plaintext_bounda
         secret_token,
     )
     .expect("write full-legacy config");
-    assert_eq!(legacy_res.endpoint, "http://127.0.0.1:45871/mcp");
+    assert_eq!(
+        legacy_res.endpoint,
+        "http://127.0.0.1:45871/mcp?profile=full-legacy"
+    );
+    assert_eq!(legacy_res.profile, "full-legacy");
 
     // Malformed existing JSON must fail closed without overwriting.
     fs::write(&config_path, "{ not-valid-json").expect("write malformed");

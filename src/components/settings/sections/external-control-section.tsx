@@ -91,7 +91,6 @@ const ANTIGRAVITY_PROFILE_META: Record<
 }
 
 function buildProfiledEndpoint(baseEndpoint: string, profile: McpToolProfile): string {
-  if (profile === "full-legacy") return baseEndpoint
   try {
     const url = new URL(baseEndpoint)
     url.searchParams.set("profile", profile)
@@ -833,7 +832,7 @@ export function ExternalControlSection() {
           >
             <option value="full-legacy">
               {t("settings.sections.externalControl.antigravityProfileFullLegacy", {
-                defaultValue: "Full legacy (56 tools · bare URL, no ?profile)",
+                defaultValue: "Full legacy (56 tools · ?profile=full-legacy)",
               })}
             </option>
             <option value="writer-sub">
@@ -1121,24 +1120,36 @@ export function ExternalControlSection() {
           </p>
         ) : (
           <ul className="divide-y divide-border/60 rounded-md border border-border/60">
-            {sessions.map((session) => (
-              <li
-                key={session.id}
-                className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-xs"
-                data-testid="external-control-session-row"
-              >
-                <code className="truncate font-mono">{session.id.slice(0, 8)}</code>
-                {session.client_name ? (
+            {sessions.map((session) => {
+              const effectiveProfile = session.profile?.trim() || "writer-sub"
+              const isFullLegacyProfile = effectiveProfile === "full-legacy"
+              return (
+                <li
+                  key={session.id}
+                  className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-xs"
+                  data-testid="external-control-session-row"
+                >
+                  <code className="truncate font-mono">{session.id.slice(0, 8)}</code>
+                  {session.client_name ? (
+                    <span
+                      className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                      data-testid="external-control-session-client"
+                    >
+                      {session.client_version
+                        ? `${session.client_name} v${session.client_version}`
+                        : session.client_name}
+                    </span>
+                  ) : null}
                   <span
-                    className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground"
-                    data-testid="external-control-session-client"
+                    className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+                    data-testid="external-control-session-profile-badge"
                   >
-                    {session.client_version
-                      ? `${session.client_name} v${session.client_version}`
-                      : session.client_name}
+                    {t("settings.sections.externalControl.sessionProfileBadge", {
+                      profile: effectiveProfile,
+                      defaultValue: `Profile ${effectiveProfile}`,
+                    })}
                   </span>
-                ) : null}
-                <span className="text-muted-foreground">{session.scope}</span>
+                  <span className="text-muted-foreground">{session.scope}</span>
                 {session.bound_project_path?.trim() ? (
                   <span
                     className="max-w-[200px] truncate rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
@@ -1205,27 +1216,41 @@ export function ExternalControlSection() {
                         defaultValue: "Grant auto (settings + actions)"
                       })}
                 </Button>
-                <Button
-                  variant={session.full_granted ? "outline" : "secondary"}
-                  size="sm"
-                  className="h-6 px-2 text-[11px]"
-                  data-testid="external-control-session-full-toggle"
-                  aria-pressed={session.full_granted}
-                  disabled={busy}
-                  onClick={() =>
-                    void toggleFull(session.id, !session.full_granted)
-                  }
-                >
-                  {session.full_granted
-                    ? t("settings.sections.externalControl.revokeFull", {
-                        defaultValue: "Revoke full write",
-                      })
-                    : t("settings.sections.externalControl.grantFull", {
-                        defaultValue: "Grant full write",
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Button
+                    variant={session.full_granted ? "outline" : "secondary"}
+                    size="sm"
+                    className="h-6 px-2 text-[11px]"
+                    data-testid="external-control-session-full-toggle"
+                    aria-pressed={session.full_granted}
+                    disabled={busy}
+                    onClick={() =>
+                      void toggleFull(session.id, !session.full_granted)
+                    }
+                  >
+                    {session.full_granted
+                      ? t("settings.sections.externalControl.revokeFull", {
+                          defaultValue: "Revoke full write",
+                        })
+                      : t("settings.sections.externalControl.grantFull", {
+                          defaultValue: "Grant full write",
+                        })}
+                  </Button>
+                  {!isFullLegacyProfile ? (
+                    <span
+                      className="text-[11px] text-muted-foreground"
+                      data-testid="external-control-session-full-profile-hint"
+                    >
+                      {t("settings.sections.externalControl.grantFullRequiresFullLegacyHint", {
+                        defaultValue:
+                          "Full toolset also requires connecting with ?profile=full-legacy",
                       })}
-                </Button>
+                    </span>
+                  ) : null}
+                </div>
               </li>
-            ))}
+              )
+            })}
           </ul>
         )}
       </div>
