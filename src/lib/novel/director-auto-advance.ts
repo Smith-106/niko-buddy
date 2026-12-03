@@ -44,7 +44,7 @@ import type { StageJournalRuntime } from "./stage-output-journal"
 import { recordModuleHit } from "./module-heat"
 import { upsertCanonEntities, type CanonEntityUpsertInput } from "./canon-dual-write"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
-import type { LlmConfig } from "@/stores/wiki-store"
+import { useWikiStore, type EmbeddingConfig, type LlmConfig } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
 import { yamlEscape } from "@/lib/wiki-filename"
 
@@ -122,11 +122,17 @@ function outlineDoc(title: string, body: readonly string[]): string {
   return [`# ${title}`, "", ...body.map((line) => `- ${line}`), ""].join("\n")
 }
 
+function resolveDirectorUpsertOptions(embeddingConfig?: EmbeddingConfig): [] | [{ embeddingConfig: EmbeddingConfig }] {
+  const embCfg = embeddingConfig ?? useWikiStore.getState()?.embeddingConfig
+  return embCfg?.enabled ? [{ embeddingConfig: embCfg }] : []
+}
+
 /** 默认落盘：角色 → wiki/entities/characters/*.md；大纲 → wiki/outlines/*.md；其余阶段只存档。 */
 export async function persistStageArtifacts(
   projectPath: string,
   stage: DirectorStageKey,
   output: unknown,
+  options?: { embeddingConfig?: EmbeddingConfig },
 ): Promise<void> {
   if (stage === "character") {
     const characters = (output as DirectorStageOutputMap["character"]).characters
@@ -151,7 +157,7 @@ export async function persistStageArtifacts(
     }
     if (entities.length > 0) {
       try {
-        await upsertCanonEntities(projectPath, entities)
+        await upsertCanonEntities(projectPath, entities, ...resolveDirectorUpsertOptions(options?.embeddingConfig))
       } catch {
         // 非致命：导演阶段实体同步失败不阻断落盘
       }
@@ -231,7 +237,9 @@ export interface DirectorAutoAdvanceDeps {
   /** 门输入采集（默认 collectProjectSnapshot；测试可注入）。 */
   collectSnapshot?: (projectPath: string, idea: { title: string; genre: string; coreConflict: string }) => Promise<DirectorSnapshot>
   /** 产物落盘（默认 persistStageArtifacts；测试可注入）。 */
-  persistArtifacts?: (projectPath: string, stage: DirectorStageKey, output: unknown) => Promise<void>
+  persistArtifacts?: (projectPath: string, stage: DirectorStageKey, output: unknown, options?: { embeddingConfig?: EmbeddingConfig }) => Promise<void>
+  /** 可选：仅当 enabled 为 true 时透传给角色实体向量化（缺省读 store `embeddingConfig`）。 */
+  embeddingConfig?: EmbeddingConfig
   /** 首章草稿写入（默认 draft-manager.writeDraft；测试可注入）。 */
   writeFirstChapterDraft?: (projectPath: string, chapterName: string, content: string) => Promise<{ id: string; chars: number }>
   /** world 阶段派生（默认 deriveAndSaveWorldBlueprint；测试可注入）。 */
@@ -423,7 +431,7 @@ export async function advanceDirectorAutomatically(
       cached = result.cached
       artifacts[stage] = result.output
       await saveStageArtifacts(projectPath, artifacts)
-      await persistArtifacts(projectPath, stage, result.output)
+      await persistArtifacts(projectPath, stage, result.output, ...resolveDirectorUpsertOptions(deps.embeddingConfig))
 
       if (stage === "idea") {
         const output = result.output as DirectorStageOutputMap["idea"]

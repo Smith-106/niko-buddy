@@ -1133,6 +1133,30 @@ describe("ingestChapter — 提交点实源绑定与归一化消费者连接", (
       ]),
     )
   })
+
+  it("P2-OBS-003: embeddingConfig.enabled=true 时将 embeddingConfig 透传给 deps.upsertEntities", async () => {
+    mockChapterSource(chapterContent())
+    mockLlmJsonResponse(llmSnapshotJson({ characters: ["阿宁"], newCanonFacts: [], beliefFacts: [], hypothesisFacts: [] }))
+    const upsertEntities = vi.fn(async () => ({ ok: true, upserted: 1, maxRevision: 5 }))
+    const deps = makeDeps({ upsertEntities })
+    const embeddingConfig = {
+      enabled: true,
+      endpoint: "https://emb.example/v1",
+      apiKey: "k-test",
+      model: "text-embedding-3-small",
+    }
+
+    const result = await ingestChapter(PROJECT, CHAPTER_PATH, undefined, undefined, {
+      canonDualWriteDeps: deps,
+      embeddingConfig,
+    })
+    expect(result.snapshot).not.toBeNull()
+    expect(upsertEntities).toHaveBeenCalledWith(
+      PROJECT,
+      expect.arrayContaining([expect.objectContaining({ id: "character:阿宁" })]),
+      { embeddingConfig },
+    )
+  })
 })
 
 describe("SPEC-4(e): MOD-16 evidenceSpan 双写附加与 queryCanonFactsByEvidenceSpan 回读桥", () => {

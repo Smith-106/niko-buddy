@@ -31,7 +31,7 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
 })
 
 import { runDimensionConsensus } from "./consensus-review"
-import { SIX_REVIEW_DIMENSIONS } from "./dimension-review-adapter"
+import { DIMENSION_REVIEW_JSON_SCHEMA, SIX_REVIEW_DIMENSIONS } from "./dimension-review-adapter"
 import { DEFAULT_NOVEL_CONFIG, type LlmConfig } from "@/stores/wiki-store"
 
 function cfg(model: string): LlmConfig {
@@ -329,7 +329,11 @@ describe("辩论席位流中断与 R2-REV-004 强化", () => {
     }
     expect(streamChatMock).toHaveBeenCalledTimes(2)
     for (const call of streamChatMock.mock.calls) {
-      expect(call[4]).toMatchObject({ traceRunId: "run-consensus-trace" })
+      expect(call[4]).toMatchObject({
+        traceRunId: "run-consensus-trace",
+        utilityRole: "review",
+        jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
+      })
     }
   })
 })

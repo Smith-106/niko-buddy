@@ -3384,8 +3384,8 @@
       "reviewChapterInstruction": "请审阅以下章节内容，检查以下维度：",
       "specialChecksTitle": "请特别核查：",
       "chapterContent": "章节正文：",
-      "outputFormat": "请输出 JSON 数组，每个问题一个对象：",
-      "emptyArrayFallback": "如果没有发现问题，输出空数组 []。",
+      "outputFormat": "请输出 JSON 对象（{ \"issues\": [...] }），issues 数组内每个问题一个对象：",
+      "emptyArrayFallback": "如果没有发现问题，输出 {\"issues\": []}。",
       "specialChecks": {
         "mustDo": "“本章必须完成”中的事项是否已完成，若未完成请明确指出缺失推进。",
         "mustAvoid": "“本章避免违背”中的事项是否存在违背，若违背请指出具体证据。",

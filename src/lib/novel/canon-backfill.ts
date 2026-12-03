@@ -68,6 +68,7 @@ import {
   type CanonMigrationMode,
   type NovelSessionStatus,
 } from "./novel-session-status"
+import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
 import { promote, promotionAudit } from "./promotion-bridge"
 import { logger } from "@/lib/utils"
 import { toErrorMessage } from "@/lib/utils"
@@ -166,6 +167,8 @@ export interface CanonBackfillOptions {
    * （既有项目当前写作位置 N 尚无快照，故发现集天然 ≤ N-1）。
    */
   exclusiveUpperBound?: number
+  /** 可选：用于 `upsertEntities` 实体嵌入增强；缺省读 store `embeddingConfig`。 */
+  embeddingConfig?: EmbeddingConfig
 }
 
 /** 按选项过滤章节集（保持升序）。 */
@@ -778,6 +781,11 @@ export interface CanonBackfillReport {
  * @param options    范围选项（`exclusiveUpperBound` 实现「第 1..N-1 章」语义）。
  * @param now        当前时间（epoch ms），透传给 T15 退避调度；测试注入定钟。
  */
+function resolveBackfillUpsertOptions(options: CanonBackfillOptions): [] | [{ embeddingConfig: EmbeddingConfig }] {
+  const embCfg = options.embeddingConfig ?? useWikiStore.getState()?.embeddingConfig
+  return embCfg?.enabled ? [{ embeddingConfig: embCfg }] : []
+}
+
 export async function backfillCanonHistory(
   deps: CanonBackfillDeps,
   projectPath: string,
@@ -804,7 +812,7 @@ export async function backfillCanonHistory(
       const entities = buildCanonEntitiesFromSnapshot(snapshot)
       if (entities.length > 0) {
         try {
-          await deps.dualWrite.upsertEntities(pp, entities)
+          await deps.dualWrite.upsertEntities(pp, entities, ...resolveBackfillUpsertOptions(options))
         } catch {
           // 非致命：实体 FTS 同步失败不中断历史回填
         }
@@ -1013,12 +1021,13 @@ export async function runCanonHistoryBackfill(
   projectPath: string,
   deps: CanonBackfillDeps = defaultCanonBackfillDeps(),
   now: number = Date.now(),
+  options: CanonBackfillOptions = {},
 ): Promise<CanonBackfillReport> {
   const trimmed = projectPath.trim()
   if (!trimmed) {
     throw new Error("canon backfill requires an open project path")
   }
-  return backfillCanonHistory(deps, trimmed, {}, now)
+  return backfillCanonHistory(deps, trimmed, options, now)
 }
 
 /** 受控 `canon_migration='dual'` 激活编排依赖（全部可注入，默认走真实 fs/canon/status 实现）。 */
@@ -1102,6 +1111,7 @@ export async function activateCanonDualMigration(
   const backfillOptions: CanonBackfillOptions = {
     ...(options?.firstChapter !== undefined ? { firstChapter: options.firstChapter } : {}),
     ...(options?.exclusiveUpperBound !== undefined ? { exclusiveUpperBound: options.exclusiveUpperBound } : {}),
+    ...(options?.embeddingConfig ? { embeddingConfig: options.embeddingConfig } : {}),
   }
   const backfillReport = await backfillCanonHistory(backfillDeps, pp, backfillOptions, now)
 

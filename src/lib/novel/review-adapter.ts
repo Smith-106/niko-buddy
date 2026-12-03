@@ -833,7 +833,7 @@ export async function reviewChapter(
     "reviewChapterSystem",
     { langReminder },
     () => `你是一个专业的小说审稿编辑。你的任务是检查章节内容是否存在连贯性问题。
-请在一次回复里先完成分阶段审查分析，再在最后只输出最终审查 JSON 数组，JSON 之外不要有多余内容。
+请在一次回复里先完成分阶段审查分析，再在最后只输出最终审查 JSON 对象（{"issues": [...]}），JSON 之外不要有多余内容。
 ${langReminder}`,
   )
 
@@ -865,7 +865,7 @@ ${langReminder}`,
           "- 再做阶段7二次复核：删除没有正文证据或没有上下文 / 记忆 / 大纲依据的主观评价，补上遗漏的阻断问题。",
           "",
           "最终审查 JSON：",
-          "在完成上述全部分析之后，最后只输出最终 JSON 数组，不要输出解释、标题或 markdown。",
+          "在完成上述全部分析之后，最后只输出最终 JSON 对象（{\"issues\": [...]}），不要输出解释、标题或 markdown。",
         ].join("\n"),
         stageTitle,
         options,

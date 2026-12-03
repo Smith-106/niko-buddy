@@ -3778,8 +3778,8 @@
       "reviewChapterInstruction": "Please review the following chapter content across these dimensions:",
       "specialChecksTitle": "Please pay special attention to:",
       "chapterContent": "Chapter content:",
-      "outputFormat": "Please output a JSON array, one object per issue:",
-      "emptyArrayFallback": "If no issues are found, output an empty array [].",
+      "outputFormat": "Please output a JSON object ({ \"issues\": [...] }), one object per issue inside issues:",
+      "emptyArrayFallback": "If no issues are found, output {\"issues\": []}.",
       "specialChecks": {
         "mustDo": "Whether the items under 'Must Do In This Chapter' are completed; if not, clearly point out the missing progression.",
         "mustAvoid": "Whether the items under 'Must Avoid In This Chapter' are violated; if so, point out the specific evidence.",

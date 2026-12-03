@@ -657,8 +657,9 @@ export async function runCanonDualWriteHook(
   snapshot: ChapterSnapshot,
   now: number,
   chapterText?: string,
+  hookOptions?: { embeddingConfig?: EmbeddingConfig },
 ): Promise<void> {
-  await runCanonDualWriteHookOutcome(deps, projectPath, fm, snapshot, now, chapterText)
+  await runCanonDualWriteHookOutcome(deps, projectPath, fm, snapshot, now, chapterText, hookOptions)
 }
 
 /**
@@ -673,6 +674,7 @@ export async function runCanonDualWriteHookOutcome(
   snapshot: ChapterSnapshot,
   now: number,
   chapterText?: string,
+  hookOptions?: { embeddingConfig?: EmbeddingConfig },
 ): Promise<CanonDualWriteOutcome> {
   if (!deps) return { status: "skipped", reason: "no_deps" }
   if (!isCanonDualWriteEligible(fm)) return { status: "skipped", reason: "not_eligible" }
@@ -684,7 +686,11 @@ export async function runCanonDualWriteHookOutcome(
       const entities = buildCanonEntitiesFromSnapshot(snapshot)
       if (entities.length > 0) {
         try {
-          const entityOutcome = await deps.upsertEntities(projectPath, entities)
+          const entityOutcome = await deps.upsertEntities(
+            projectPath,
+            entities,
+            ...(hookOptions?.embeddingConfig?.enabled ? [{ embeddingConfig: hookOptions.embeddingConfig }] : []),
+          )
           if (!entityOutcome.ok && entityOutcome.error) {
             logger.warn("Chapter Ingest", `Canon entity upsert failed (non-fatal): ${entityOutcome.error}`)
           }
@@ -997,6 +1003,7 @@ async function ingestChapterInternal(
     error?: string,
     expected?: ProjectionStatusLedger["chapters"],
   ) => saveProjectionLedgerWithSingleRetry(pp, buildIngestStatusDelta(status, error), expected)
+  const embCfg = options.embeddingConfig ?? useWikiStore.getState()?.embeddingConfig
   const commitResult: CommitIngestSnapshotResult = await commitIngestSnapshot({
     pp,
     snapshot,
@@ -1005,7 +1012,7 @@ async function ingestChapterInternal(
     runCanonDualWriteHook: runCanonDualWriteHookOutcome,
     sourceRead,
     signal,
-    verifySourceIdentity,
+    verifySourceIdentity, ...(embCfg?.enabled ? { embeddingConfig: embCfg } : {}),
     onPersistenceStart: verifySourceIdentity ? async () => {
       const pendingDelta = buildIngestStatusDelta("pending", undefined, crypto.randomUUID())
       if (await saveProjectionLedgerWithSingleRetry(pp, pendingDelta) !== true) {
@@ -1044,7 +1051,6 @@ async function ingestChapterInternal(
     })
   }
 
-  const embCfg = options.embeddingConfig ?? useWikiStore.getState().embeddingConfig
 
   // F-002 (ANL-010 / C-002): commit-then-project. 提交点（上方 commitIngestSnapshot）
   // 是不可变事实层；以下全是 DERIVED 投影，各自独立执行并经 ProjectionStatusLedger

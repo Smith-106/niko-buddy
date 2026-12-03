@@ -2435,4 +2435,24 @@ describe("review-adapter — R1 utilityRole & parseJsonResponseWithGate 门控�
     expect(advisory.salvaged).toBe(true)
     expect(advisory.value).toEqual({ severity: "warning", note: "cut" })
   })
+
+  it("P2-OBS-001: buildReviewPrompt 与 reviewChapter 系统/用户提示词与 REVIEW_PAYLOAD_JSON_SCHEMA 的 { issues } 信封对齐", async () => {
+    const prompt = buildReviewPrompt(contextPack, "主角在祠堂停步观察。")
+    expect(prompt).toContain('"issues": [')
+    expect(prompt).toContain('{"issues": []}')
+
+    streamChatMock.mockReset()
+    streamChatMock.mockImplementationOnce(async (
+      _config: LlmConfig,
+      _messages: Array<{ role: string; content: string }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      callbacks.onToken('{"issues":[]}')
+      callbacks.onDone()
+    })
+    await reviewChapter("E:/Novel", "主角在祠堂停步观察。", 8, { contextPack })
+    const sentMessages = streamChatMock.mock.calls[0]?.[1] as Array<{ role: string; content: string }>
+    expect(sentMessages[0]?.content).toContain('最终审查 JSON 对象（{"issues": [...]}）')
+    expect(sentMessages[1]?.content).toContain('最后只输出最终 JSON 对象（{"issues": [...]}）')
+  })
 })

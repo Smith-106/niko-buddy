@@ -264,16 +264,18 @@ ${i18n.t("novel.reviewPrompt.chapterContent")}
 ${sliceChapterForReview(chapterContent)}
 
 ${i18n.t("novel.reviewPrompt.outputFormat")}
-[
-  {
-    "severity": "error|warning|info",
-    "type": "character_consistency|timeline|foreshadowing|setting|plot|style",
-    "message": "问题描述",
-    "evidence": "正文片段",
-    "relatedMemory": "相关记忆引用",
-    "suggestion": "修改建议"
-  }
-]
+{
+  "issues": [
+    {
+      "severity": "error|warning|info",
+      "type": "character_consistency|timeline|foreshadowing|setting|plot|style",
+      "message": "问题描述",
+      "evidence": "正文片段",
+      "relatedMemory": "相关记忆引用",
+      "suggestion": "修改建议"
+    }
+  ]
+}
 
 ${i18n.t("novel.reviewPrompt.emptyArrayFallback")}${buildGenreActivationSection(genre, characterOnly)}`
 }
