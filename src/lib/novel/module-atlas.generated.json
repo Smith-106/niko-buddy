@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 5134,
-  "loc": 349159
+  "loc": 349160
  },
  "modules": [
   {
@@ -2099,7 +2099,7 @@
   {
    "p": "src/components/layout/sidebar-panel-import.ts",
    "s": 16,
-   "l": 964,
+   "l": 961,
    "r": true,
    "o": false,
    "x": false,
@@ -9978,7 +9978,7 @@
   {
    "p": "src/lib/novel/book-analysis/analysis-engine.ts",
    "s": 15,
-   "l": 424,
+   "l": 428,
    "r": true,
    "o": false,
    "x": false,
