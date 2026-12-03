@@ -23,16 +23,21 @@ import fc from "fast-check"
 import {
   combinePacks,
   craftFinaleEscalation,
+  createLearnedTrainingRulePack,
   gateProjection,
   getGatePriority,
+  getRuleLayerPriority,
   GATE_RUN_STATUSES,
   hardShortCircuit,
+  RULE_LAYER_PRIORITY,
+  RULE_LAYER_PRIORITY_ORDER,
   RULE_SEVERITIES,
   RuleStackIntegrityError,
   RuleStackNotFrozenError,
   runRuleStack,
   type GateRunStatus,
   type GateVerdict,
+  type LearnedTrainingRuleEntry,
   type RawRuleFinding,
   type RuleDefinition,
   type RuleFinding,
@@ -824,6 +829,182 @@ describe("T23 rule-stack (F-16 / A-04.2)", () => {
         }),
         { numRuns: 150 },
       )
+    })
+  })
+
+  // ============================================================================
+  // ⑥ learned_training 层级边界（严格低于 Consistency / Anti-AI / 作者显式书规）
+  // ============================================================================
+
+  describe("learned_training 层级优先级与安全边界", () => {
+    it("RULE_LAYER_PRIORITY_ORDER 严格维持 Consistency > Anti-AI > UserBookRule > QualityCore > LearnedTraining", () => {
+      expect(RULE_LAYER_PRIORITY_ORDER).toEqual([
+        "consistency",
+        "anti_ai",
+        "user_book_rule",
+        "quality_core",
+        "learned_training",
+      ])
+      expect(getRuleLayerPriority("consistency")).toBeLessThan(getRuleLayerPriority("anti_ai"))
+      expect(getRuleLayerPriority("anti_ai")).toBeLessThan(getRuleLayerPriority("user_book_rule"))
+      expect(getRuleLayerPriority("user_book_rule")).toBeLessThan(getRuleLayerPriority("quality_core"))
+      expect(getRuleLayerPriority("quality_core")).toBeLessThan(getRuleLayerPriority("learned_training"))
+      expect(RULE_LAYER_PRIORITY.learned_training).toBe(4)
+    })
+
+    it("同在 quality 门内，user_book_rule 与 quality_core 仍严格排在 learned_training 之前（无视 id 字典序）", () => {
+      const learnedPack = createLearnedTrainingRulePack([
+        {
+          id: "aa-learned-first-by-alpha",
+          status: "accepted",
+          dimension: "pacing",
+          pattern: "cadence",
+          directive: "保持短句节奏",
+          confidence: 0.85,
+        },
+      ])
+      const bookPack: RulePackDefinition = {
+        id: "pack.book-rules",
+        rules: [
+          {
+            id: "zz-book-rule-last-by-alpha",
+            gate: "quality",
+            layer: "user_book_rule",
+            dimensionId: "scene_craft",
+            run: () => [{ dimensionId: "scene_craft", severity: "info", message: "author explicit book rule" }],
+          },
+        ],
+      }
+      const corePack: RulePackDefinition = {
+        id: "pack.quality-core",
+        rules: [fixedRule("mm-core-quality", "quality", [{ severity: "info", message: "core" }])],
+      }
+      const stackA = combinePacks([learnedPack, corePack, bookPack])
+      const stackB = combinePacks([bookPack, learnedPack, corePack])
+      expect(stackA).toEqual(stackB)
+      expect(stackA.rules.map((r) => r.id)).toEqual([
+        "zz-book-rule-last-by-alpha",
+        "mm-core-quality",
+        "aa-learned-first-by-alpha",
+      ])
+    })
+
+    it("createLearnedTrainingRulePack 仅接纳 status=accepted；pending 与 rejected 绝不入栈", () => {
+      const entries: readonly LearnedTrainingRuleEntry[] = [
+        {
+          id: "lt-pending",
+          status: "pending",
+          dimension: "style",
+          pattern: "p1",
+          directive: "未审核规则不得生效",
+          confidence: 0.9,
+        },
+        {
+          id: "lt-rejected",
+          status: "rejected",
+          dimension: "voice",
+          pattern: "p2",
+          directive: "已拒绝规则不得生效",
+          confidence: 0.9,
+        },
+        {
+          id: "lt-accepted",
+          status: "accepted",
+          dimension: "pacing",
+          pattern: "p3",
+          directive: "已采纳规则生效",
+          confidence: 0.82,
+        },
+      ]
+      const pack = createLearnedTrainingRulePack(entries)
+      expect(pack.rules.map((r) => r.id)).toEqual(["lt-accepted"])
+
+      const res = runRuleStack(combinePacks([pack]), { isFinale: false })
+      expect(res.allFindings).toHaveLength(1)
+      expect(res.allFindings[0]).toMatchObject({
+        ruleId: "lt-accepted",
+        gate: "quality",
+        layer: "learned_training",
+        severity: "info",
+      })
+    })
+
+    it("防越级：learned_training 声明 consistency / anti_ai 门或跨门维度时组合期抛 RuleStackIntegrityError", () => {
+      expect(() =>
+        combinePacks([
+          {
+            id: "bad-learned",
+            rules: [
+              {
+                id: "escalate-p0",
+                gate: "consistency",
+                layer: "learned_training",
+                run: () => [],
+              },
+            ],
+          },
+        ]),
+      ).toThrow(RuleStackIntegrityError)
+
+      expect(() =>
+        createLearnedTrainingRulePack([
+          {
+            id: "forged-anti-ai",
+            status: "accepted",
+            dimension: "style",
+            pattern: "x",
+            directive: "y",
+            confidence: 0.8,
+            gate: "anti_ai",
+          },
+        ]),
+      ).toThrow(RuleStackIntegrityError)
+    })
+
+    it("P0/P1 fail 短路跳过 learned_training；且终局章永不把 learned_training 升格为 error", () => {
+      const learnedPack = createLearnedTrainingRulePack(
+        [
+          {
+            id: "lt-soft-warn",
+            status: "accepted",
+            dimension: "style",
+            pattern: "p",
+            directive: "软性建议",
+            confidence: 0.7,
+          },
+        ],
+        {
+          evaluateRule: () => [{ severity: "error", message: "attempt error should clamp to warning" }],
+        },
+      )
+
+      const blockedByP0 = runRuleStack(
+        combinePacks([
+          { id: "p0", rules: [fixedRule("c-fail", "consistency", [{ severity: "error", message: "canon err" }])] },
+          learnedPack,
+        ]),
+        { isFinale: true },
+      )
+      expect(blockedByP0.verdicts).toEqual({ consistency: "fail", anti_ai: "skipped", quality: "skipped" })
+      expect(blockedByP0.executedRuleCount).toBe(1)
+
+      const blockedByP1 = runRuleStack(
+        combinePacks([
+          { id: "p1", rules: [fixedRule("a-fail", "anti_ai", [{ severity: "error", message: "slop err" }])] },
+          learnedPack,
+        ]),
+        { isFinale: true },
+      )
+      expect(blockedByP1.verdicts).toEqual({ consistency: "pass", anti_ai: "fail", quality: "skipped" })
+      expect(blockedByP1.executedRuleCount).toBe(1)
+
+      const finaleOnlyLearned = runRuleStack(combinePacks([learnedPack]), { isFinale: true })
+      expect(finaleOnlyLearned.verdicts.quality).toBe("pass")
+      expect(finaleOnlyLearned.escalatedCount).toBe(0)
+      expect(finaleOnlyLearned.allFindings[0]).toMatchObject({
+        severity: "warning",
+        layer: "learned_training",
+      })
     })
   })
 })

@@ -14,6 +14,12 @@ import {
   getChapterVolumes,
 } from "@/lib/novel/volume"
 import { toErrorMessage } from "@/lib/utils"
+import {
+  buildRedactedDiagnosticBundle,
+  DiagnosticBundleAuthorizationError,
+  type RedactedDiagnosticBundle,
+} from "@/lib/novel/diagnostic-bundle"
+import type { PipelineTimingSummary } from "@/lib/novel/pipeline-concurrency"
 
 export interface VectorPathExistenceStats {
   expectedCount: number
@@ -187,4 +193,37 @@ export async function safeRunVectorReconcile(
   } catch (err) {
     return { ok: false, detail: toErrorMessage(err) }
   }
+}
+
+export interface CollectUserAuthorizedDiagnosticBundleOptions {
+  userAuthorized: boolean
+  startupTimings?: PipelineTimingSummary | null
+  configSummary?: Record<string, unknown>
+  snapshotSummary?: Record<string, unknown>
+  generatedAt?: string
+}
+
+/**
+ * 采集并构建用户显式授权的脱敏诊断包（fail-closed：未授权时不触碰任何项目文件）。
+ */
+export async function collectUserAuthorizedDiagnosticBundle(
+  projectPath: string,
+  options: CollectUserAuthorizedDiagnosticBundleOptions,
+): Promise<RedactedDiagnosticBundle> {
+  if (!options || options.userAuthorized !== true) {
+    throw new DiagnosticBundleAuthorizationError()
+  }
+  const pp = normalizePath(projectPath)
+  const doctorExtras = await collectDoctorExtras(pp)
+  return buildRedactedDiagnosticBundle({
+    userAuthorized: true,
+    generatedAt: options.generatedAt,
+    doctorExtras,
+    startupTimings: options.startupTimings ?? null,
+    configSummary: options.configSummary,
+    snapshotSummary: {
+      projectPathHint: pp,
+      ...options.snapshotSummary,
+    },
+  })
 }

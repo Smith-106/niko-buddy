@@ -67,6 +67,36 @@ export interface RawRuleFinding {
 }
 
 /**
+ * 规则层级优先级（与三门控协同，门内再分细粒度优先级）：
+ *   Consistency(P0) > Anti-AI(P1) > 作者显式书规 > 内置质量规则 > 续写闭环学习规则。
+ * `"learned_training"` 严禁越级到 consistency / anti_ai 门，且排在作者显式书规之下。
+ */
+export type RuleLayer =
+  | "consistency"
+  | "anti_ai"
+  | "user_book_rule"
+  | "quality_core"
+  | "learned_training"
+
+/** 规则层级标准优先级顺序（自高到低）。 */
+export const RULE_LAYER_PRIORITY_ORDER: readonly RuleLayer[] = [
+  "consistency",
+  "anti_ai",
+  "user_book_rule",
+  "quality_core",
+  "learned_training",
+] as const
+
+/** 规则层级数值权重表（越小优先级越高）。 */
+export const RULE_LAYER_PRIORITY: Readonly<Record<RuleLayer, number>> = {
+  consistency: 0,
+  anti_ai: 1,
+  user_book_rule: 2,
+  quality_core: 3,
+  learned_training: 4,
+}
+
+/**
  * 盖章后 finding（运行器注入 ruleId 与 gate，规则自身无法谎报归属门）。
  * escalated=true 表示该条被 craftFinaleEscalation 从 warning 升格为 error。
  */
@@ -75,6 +105,8 @@ export interface RuleFinding extends RawRuleFinding {
   readonly ruleId: string
   /** 归属门控键（来自规则定义的 gate，经 combinePacks 校验与维度一致）。 */
   readonly gate: GateKey
+  /** 规则层级（仅当规则显式声明 layer 时由运行器盖章透传）。 */
+  readonly layer?: RuleLayer
   /** 是否经终局章升格（warning → error）。 */
   readonly escalated?: boolean
 }
@@ -83,6 +115,8 @@ export interface RuleFinding extends RawRuleFinding {
 export interface RuleRunContext {
   /** 是否终局章（craft.finale / final_image 段落或全书末章口径，由调用方判定）。 */
   readonly isFinale: boolean
+  /** 可选章节正文快照（供需要做文风/指令匹配的规则读取，纯只读）。 */
+  readonly chapterContent?: string
 }
 
 /** 单条规则定义（纯函数谓词：上下文 → findings）。 */
@@ -91,6 +125,8 @@ export interface RuleDefinition {
   readonly id: string
   /** 归属门控键（决定排序优先级与投影分组）。 */
   readonly gate: GateKey
+  /** 可选细粒度规则层级（缺省按 gate 推导，保证向后兼容）。 */
+  readonly layer?: RuleLayer
   /** 归属审计维度（可选；提供时必须与 gate 经 T22 GATE_MAPPING 一致）。 */
   readonly dimensionId?: AuditDimensionId
   /** 纯函数执行体：零副作用，输出只读 findings。 */
@@ -202,6 +238,11 @@ function isRuleSeverity(value: unknown): value is RuleSeverity {
 }
 
 
+/** 是否合法规则层级。 */
+function isRuleLayer(value: unknown): value is RuleLayer {
+  return typeof value === "string" && (RULE_LAYER_PRIORITY_ORDER as readonly string[]).includes(value)
+}
+
 /** 校验单条规则定义的结构完整性（组合期机械守卫）。 */
 function validateRuleDefinition(rule: unknown, packId: string): asserts rule is RuleDefinition {
   if (rule === null || typeof rule !== "object") {
@@ -216,6 +257,26 @@ function validateRuleDefinition(rule: unknown, packId: string): asserts rule is 
   }
   if (typeof r.run !== "function") {
     throw new RuleStackIntegrityError(`rule pack "${packId}" 的规则 "${r.id}" 缺少 run 函数`)
+  }
+  if (r.layer !== undefined) {
+    if (!isRuleLayer(r.layer)) {
+      throw new RuleStackIntegrityError(`rule pack "${packId}" 的规则 "${r.id}" layer 非法: ${String(r.layer)}`)
+    }
+    if (r.layer === "learned_training" && r.gate !== "quality") {
+      throw new RuleStackIntegrityError(
+        `rule pack "${packId}" 的规则 "${r.id}" layer=learned_training 严禁越级到 gate=${r.gate}`,
+      )
+    }
+    if (r.layer === "consistency" && r.gate !== "consistency") {
+      throw new RuleStackIntegrityError(
+        `rule pack "${packId}" 的规则 "${r.id}" layer=consistency 与 gate=${r.gate} 冲突`,
+      )
+    }
+    if (r.layer === "anti_ai" && r.gate !== "anti_ai") {
+      throw new RuleStackIntegrityError(
+        `rule pack "${packId}" 的规则 "${r.id}" layer=anti_ai 与 gate=${r.gate} 冲突`,
+      )
+    }
   }
   if (r.dimensionId !== undefined) {
     if (
@@ -260,6 +321,19 @@ export function getGatePriority(gate: GateKey): 0 | 1 | 2 {
   return GATE_MAPPING[gate].priority
 }
 
+/** 读取规则层级数值权重（0 最高 → 4 最低）。 */
+export function getRuleLayerPriority(layer: RuleLayer): number {
+  return RULE_LAYER_PRIORITY[layer]
+}
+
+/** 解析规则的有效层级（未显式声明时按 gate 映射，保持既有规则包行为不变）。 */
+export function resolveRuleLayer(rule: Pick<RuleDefinition, "gate" | "layer">): RuleLayer {
+  if (rule.layer !== undefined) return rule.layer
+  if (rule.gate === "consistency") return "consistency"
+  if (rule.gate === "anti_ai") return "anti_ai"
+  return "quality_core"
+}
+
 /**
  * pack 组合：纯函数拼接 + gate 优先级稳定排序，产物深度冻结。
  *
@@ -301,12 +375,15 @@ export function combinePacks(packs: readonly RulePackDefinition[]): RuleStack {
     }
   }
 
-  // gate 优先级稳定排序（Array.prototype.sort ES2019+ 稳定）+ ruleId 字典序 tie-break。
-  // 注：同 id 规则在上方已被拒绝，故相等分支不可达，无需返回 0。
+  // gate 优先级稳定排序 + 同门内规则层级（user_book_rule > quality_core > learned_training）
+  // + ruleId 字典序 tie-break。
   combined.sort((a, b) => {
     const pa = getGatePriority(a.gate)
     const pb = getGatePriority(b.gate)
     if (pa !== pb) return pa - pb
+    const la = getRuleLayerPriority(resolveRuleLayer(a))
+    const lb = getRuleLayerPriority(resolveRuleLayer(b))
+    if (la !== lb) return la - lb
     return a.id < b.id ? -1 : 1
   })
 
@@ -342,7 +419,7 @@ export function craftFinaleEscalation(
     return findings.slice()
   }
   return findings.map((finding) => {
-    if (finding.gate === "quality" && finding.severity === "warning") {
+    if (finding.gate === "quality" && finding.severity === "warning" && finding.layer !== "learned_training") {
       return { ...finding, severity: "error", escalated: true }
     }
     return finding
@@ -404,6 +481,7 @@ function stampFinding(rule: RuleDefinition, raw: unknown): RuleFinding {
     message: candidate.message,
     ruleId: rule.id,
     gate: rule.gate,
+    ...(rule.layer !== undefined ? { layer: rule.layer } : {}),
   }
 }
 
@@ -476,4 +554,106 @@ export function runRuleStack(stack: RuleStack, ctx: RuleRunContext): StackRunRes
     executedRuleCount,
   }
   return deepFreeze(result)
+}
+
+// ============================================================================
+// 续写闭环学习规则包投影（strictly below P0/P1 & author book rules）
+// ============================================================================
+
+export type LearnedRuleStatus = "pending" | "accepted" | "rejected"
+export type LearnedRuleDimension = "style" | "pacing" | "voice" | "preference"
+
+export interface LearnedTrainingRuleEntry {
+  readonly id: string
+  readonly status: LearnedRuleStatus
+  readonly dimension: LearnedRuleDimension
+  readonly pattern: string
+  readonly directive: string
+  readonly confidence: number
+  readonly sourceChapter?: number
+  readonly dimensionId?: AuditDimensionId
+  readonly gate?: GateKey
+  readonly layer?: RuleLayer
+}
+
+export const LEARNED_TRAINING_PACK_ID = "pack.learned-training"
+
+const LEARNED_DIM_TO_AUDIT: Readonly<Record<LearnedRuleDimension, AuditDimensionId>> = {
+  style: "consistency_of_voice",
+  voice: "consistency_of_voice",
+  pacing: "pacing_tension",
+  preference: "scene_craft",
+}
+
+function clampLearnedSeverity(severity: RuleSeverity): RuleSeverity {
+  return severity === "error" ? "warning" : severity
+}
+
+/**
+ * 仅筛选 `status === "accepted"` 的已确认学习规则投影为 `"learned_training"` 层规则包。
+ * pending / rejected 规则绝不进入活跃栈；越级声明 consistency/anti_ai 立即抛错拒绝。
+ */
+export function createLearnedTrainingRulePack(
+  entries: readonly LearnedTrainingRuleEntry[],
+  options?: {
+    readonly packId?: string
+    readonly evaluateRule?: (entry: LearnedTrainingRuleEntry, ctx: RuleRunContext) => readonly RawRuleFinding[]
+  },
+): RulePackDefinition {
+  const packId = options?.packId && options.packId.length > 0 ? options.packId : LEARNED_TRAINING_PACK_ID
+  const rules: RuleDefinition[] = []
+
+  for (const entry of entries) {
+    if (entry.status !== "accepted") continue
+    if (typeof entry.id !== "string" || entry.id.length === 0) {
+      throw new RuleStackIntegrityError("accepted learned training rule 缺少合法 id")
+    }
+    if (entry.gate !== undefined && entry.gate !== "quality") {
+      throw new RuleStackIntegrityError(
+        `learned training rule "${entry.id}" 严禁越级到 gate=${entry.gate}`,
+      )
+    }
+    if (entry.layer !== undefined && entry.layer !== "learned_training") {
+      throw new RuleStackIntegrityError(
+        `learned training rule "${entry.id}" 严禁越级到 layer=${entry.layer}`,
+      )
+    }
+    const dimensionId = entry.dimensionId ?? LEARNED_DIM_TO_AUDIT[entry.dimension] ?? "consistency_of_voice"
+    if (
+      !Object.prototype.hasOwnProperty.call(AUDIT_TAXONOMY, dimensionId) ||
+      getGateForDimension(dimensionId) !== "quality"
+    ) {
+      throw new RuleStackIntegrityError(
+        `learned training rule "${entry.id}" dimensionId=${String(dimensionId)} 必须归属 quality 门`,
+      )
+    }
+    const frozenEntry = deepFreeze({ ...entry, dimensionId, gate: "quality" as const, layer: "learned_training" as const })
+    rules.push({
+      id: frozenEntry.id,
+      gate: "quality",
+      layer: "learned_training",
+      dimensionId,
+      run: (ctx: RuleRunContext): readonly RawRuleFinding[] => {
+        if (options?.evaluateRule) {
+          return options.evaluateRule(frozenEntry, ctx).map((finding) => ({
+            ...finding,
+            dimensionId: finding.dimensionId ?? dimensionId,
+            severity: clampLearnedSeverity(finding.severity),
+          }))
+        }
+        if (ctx.chapterContent !== undefined && ctx.chapterContent.trim().length === 0) {
+          return []
+        }
+        return [
+          {
+            dimensionId,
+            severity: "info",
+            message: `[learned_training:${frozenEntry.dimension}] ${frozenEntry.directive}`,
+          },
+        ]
+      },
+    })
+  }
+
+  return { id: packId, rules }
 }

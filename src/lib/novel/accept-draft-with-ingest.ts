@@ -49,6 +49,17 @@ import {
   type BoundedReplanDraft,
   type EditImpactStores,
 } from "./edit-impact-analyzer"
+import {
+  acceptPendingTrainingRule,
+  assertSafeTrainingRulePayload,
+  rejectPendingTrainingRule,
+  runBlindContinuationTraining,
+  type AcceptedLearnedTrainingRule,
+  type BlindContinuationTrainingInput,
+  type PendingTrainingRuleCandidate,
+  type RejectedTrainingRuleCandidate,
+} from "./continuation-training"
+import { createLearnedTrainingRulePack, type RulePackDefinition } from "./rule-stack"
 
 export type AcceptDraftIngestStatus = "ok" | "skipped-config" | "skipped-no-model" | "skipped-not-final" | "pending" | "partial" | "failed"
 type MemoryIngestReason = IngestFailReason | "memory_incomplete" | "memory_pending" | "ingest_error"
@@ -89,6 +100,8 @@ export interface AcceptDraftAndIngestInput {
   editImpactStores?: EditImpactStores
   /** MOD-03 可选：下游 stale 章节有界重规划上限（默认 5，范围 1–20）。 */
   maxReplanChapters?: number
+  /** P1-1 可选：10 章盲续写训练输入（采纳后仅生成 pending 候选规则草案）。 */
+  continuationTraining?: BlindContinuationTrainingInput
 }
 
 export interface AcceptDraftAndIngestResult extends MemoryIngestOutcome {
@@ -108,6 +121,8 @@ export interface AcceptDraftAndIngestResult extends MemoryIngestOutcome {
   judgeAgreement?: JudgeHumanAgreementReport
   /** MOD-03 Draft-first 待审写作规则草案（基于吻合率与未告警删改提炼，永不直写正式库）。 */
   candidateWritingRules?: CandidateWritingRulesDraft
+  /** P1-1 Draft-first 盲续写训练待审规则候选（status === "pending"，人工确认前绝不激活）。 */
+  continuationTrainingRules?: readonly PendingTrainingRuleCandidate[]
   /** MOD-16 / SPEC-A3 经 queryCanonFactsByEvidenceSpan 回读确认的原文溯源条数。 */
   evidenceReadBackCount?: number
 }
@@ -241,6 +256,15 @@ export function formatPostAcceptAnalysisSummary(
       t("mainControl.postAcceptCandidateRules", {
         count: ruleCount,
         defaultValue: `已提炼 ${ruleCount} 条候选写作规则（待审）`,
+      }),
+    )
+  }
+  const trainingCount = result.continuationTrainingRules?.length ?? 0
+  if (trainingCount > 0) {
+    segments.push(
+      t("mainControl.postAcceptTrainingRules", {
+        count: trainingCount,
+        defaultValue: `已提炼 ${trainingCount} 条续写训练规则（待审）`,
       }),
     )
   }
@@ -418,37 +442,89 @@ async function hydrateReviewFindings(
 
 const POST_ACCEPT_PROPOSALS_CAP = 50
 
+export type StagedTrainingRuleRecord =
+  | PendingTrainingRuleCandidate
+  | AcceptedLearnedTrainingRule
+  | RejectedTrainingRuleCandidate
+
+export interface PostAcceptProposalEntry {
+  id: string
+  status: "pending_review" | "reviewed"
+  draftOnly: boolean
+  createdAt: string
+  formalChapterPath?: string
+  chapterNumber?: number
+  kind?: "continuation_training_rules" | "mixed_post_accept"
+  replanDraft?: BoundedReplanDraft
+  judgeAgreement?: JudgeHumanAgreementReport
+  candidateWritingRules?: CandidateWritingRulesDraft
+  continuationTrainingRules?: StagedTrainingRuleRecord[]
+}
+
+type PostAcceptAnalysisPayload = Pick<
+  AcceptDraftAndIngestResult,
+  "replanDraft" | "judgeAgreement" | "candidateWritingRules" | "continuationTrainingRules"
+>
+
+function hasExplicitPostAcceptInput(input: AcceptDraftAndIngestInput): boolean {
+  return (
+    input.previousContent !== undefined
+    || input.editImpactStores !== undefined
+    || (input.reviewFindings?.length ?? 0) > 0
+    || (input.continuationTraining?.chapters.length ?? 0) > 0
+  )
+}
+
+async function mutatePostAcceptProposals<T>(
+  projectPath: string,
+  mutator: (prevEntries: PostAcceptProposalEntry[]) => { nextEntries?: PostAcceptProposalEntry[]; result: T },
+): Promise<T> {
+  const pp = normalizePath(projectPath)
+  const proposalsPath = `${pp}/.novel/post-accept-proposals.json`
+  return withProjectLock(`post-accept-proposals:${pp}`, async () => {
+    const existing = await safeReadJson<{ entries?: unknown[] }>(proposalsPath)
+    const prevEntries = Array.isArray(existing?.entries) ? (existing.entries as PostAcceptProposalEntry[]) : []
+    const { nextEntries, result } = mutator(prevEntries)
+    if (nextEntries !== undefined) {
+      await createDirectory(`${pp}/.novel`)
+      await writeFileAtomic(
+        proposalsPath,
+        JSON.stringify({ schemaVersion: "post-accept-proposals/1.0", entries: nextEntries.slice(-POST_ACCEPT_PROPOSALS_CAP) }, null, 2),
+      )
+    }
+    return result
+  })
+}
+
 async function persistPostAcceptProposals(
   input: AcceptDraftAndIngestInput,
-  analysis: Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules">,
+  analysis: PostAcceptAnalysisPayload,
   chapterNumber?: number,
 ): Promise<void> {
   const hasReplan = (analysis.replanDraft?.items.length ?? 0) > 0
   const hasRules = (analysis.candidateWritingRules?.rules.length ?? 0) > 0
-  if (!hasReplan && !hasRules) return
-  const pp = normalizePath(input.projectPath)
-  const proposalsPath = `${pp}/.novel/post-accept-proposals.json`
+  const hasTrainingRules = (analysis.continuationTrainingRules?.length ?? 0) > 0
+  if (!hasReplan && !hasRules && !hasTrainingRules) return
   try {
-    await withProjectLock(`post-accept-proposals:${pp}`, async () => {
-      const existing = await safeReadJson<{ entries?: unknown[] }>(proposalsPath)
-      const prevEntries = Array.isArray(existing?.entries) ? existing.entries : []
-      const entry = {
+    await mutatePostAcceptProposals(input.projectPath, (prevEntries) => {
+      const entry: PostAcceptProposalEntry = {
         id: `proposal:${Date.now()}:${chapterNumber ?? "ch"}`,
-        status: "pending_review" as const,
-        draftOnly: true as const,
+        status: "pending_review",
+        draftOnly: true,
         createdAt: new Date().toISOString(),
         formalChapterPath: input.formalChapterPath,
         ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+        ...(hasTrainingRules
+          ? {
+              kind: hasReplan || hasRules ? "mixed_post_accept" : "continuation_training_rules",
+              continuationTrainingRules: [...analysis.continuationTrainingRules!],
+            }
+          : {}),
         ...(analysis.replanDraft ? { replanDraft: analysis.replanDraft } : {}),
         ...(analysis.judgeAgreement ? { judgeAgreement: analysis.judgeAgreement } : {}),
         ...(analysis.candidateWritingRules ? { candidateWritingRules: analysis.candidateWritingRules } : {}),
       }
-      const nextEntries = [...prevEntries, entry].slice(-POST_ACCEPT_PROPOSALS_CAP)
-      await createDirectory(`${pp}/.novel`)
-      await writeFileAtomic(
-        proposalsPath,
-        JSON.stringify({ schemaVersion: "post-accept-proposals/1.0", entries: nextEntries }, null, 2),
-      )
+      return { nextEntries: [...prevEntries, entry], result: undefined }
     })
   } catch (err) {
     logger.warn("Chapter Ingest", "Persist post-accept proposals failed (non-fatal)", {
@@ -463,19 +539,15 @@ async function runPostAcceptAnalysis(
   acceptedContent: string,
   contentReadFailed: boolean,
   chapterNumber?: number,
-): Promise<Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules">> {
-  const hasExplicitAnalysisInput =
-    input.previousContent !== undefined
-    || input.editImpactStores !== undefined
-    || (input.reviewFindings?.length ?? 0) > 0
+): Promise<PostAcceptAnalysisPayload> {
   const hasObservedRewrite = effectivePrev !== undefined && !contentReadFailed && effectivePrev !== acceptedContent
-  if (contentReadFailed || (!hasExplicitAnalysisInput && !hasObservedRewrite)) return {}
+  if (contentReadFailed || (!hasExplicitPostAcceptInput(input) && !hasObservedRewrite)) return {}
 
   const [hydratedStores, hydratedFindings] = await Promise.all([
     hydrateEditImpactStores(input.projectPath, input.editImpactStores),
     hydrateReviewFindings(input.projectPath, input.reviewFindings),
   ])
-  const analysis = buildPostAcceptDraftAnalysis(
+  const analysis: PostAcceptAnalysisPayload = buildPostAcceptDraftAnalysis(
     {
       ...input,
       ...(effectivePrev !== undefined ? { previousContent: effectivePrev } : {}),
@@ -486,6 +558,18 @@ async function runPostAcceptAnalysis(
     chapterNumber,
     input.previousContent !== undefined || input.editImpactStores !== undefined || hasObservedRewrite,
   )
+  if (input.continuationTraining && input.continuationTraining.chapters.length > 0) {
+    try {
+      const trained = await runBlindContinuationTraining(input.continuationTraining)
+      if (trained.candidates.length > 0) {
+        analysis.continuationTrainingRules = trained.candidates
+      }
+    } catch (err) {
+      logger.warn("Chapter Ingest", "Post-accept continuation training failed (non-fatal)", {
+        error: toErrorMessage(err),
+      })
+    }
+  }
   await persistPostAcceptProposals(input, analysis, chapterNumber)
   return analysis
 }
@@ -511,10 +595,7 @@ export async function acceptDraftAndIngest(
 
   const shouldSyncExternal = Boolean(input.draftId)
   const shouldFinalizeExternal = Boolean(input.draftId) && input.skipFinalize !== true
-  const hasExplicitAnalysisInput =
-    input.previousContent !== undefined
-    || input.editImpactStores !== undefined
-    || (input.reviewFindings?.length ?? 0) > 0
+  const hasExplicitAnalysisInput = hasExplicitPostAcceptInput(input)
   let acceptedContent = ""
   let contentReadFailed = false
   if (shouldSyncExternal || shouldFinalizeExternal || hasExplicitAnalysisInput || preAcceptContent !== undefined) {
@@ -901,4 +982,113 @@ export function extractCandidateWritingRulesFromAgreement(
     rules,
     createdFromFindings: agreement.totalFindings,
   }
+}
+
+/**
+ * 将盲续写训练提取的 `pending` 候选规则暂存至 `.novel/post-accept-proposals.json`（Draft-first 单写入口）。
+ * 严禁直接写入正式规则库或注入未确认规则。
+ */
+export async function stagePendingTrainingRulesToProposals(
+  projectPath: string,
+  candidates: readonly PendingTrainingRuleCandidate[],
+  meta?: { readonly formalChapterPath?: string; readonly chapterNumber?: number },
+): Promise<number> {
+  const staged: PendingTrainingRuleCandidate[] = candidates.map((candidate) => {
+    if (candidate.status !== "pending") {
+      throw new Error(`仅允许暂存 status="pending" 的训练规则（收到 ${String(candidate.status)}）`)
+    }
+    const clean = assertSafeTrainingRulePayload(candidate)
+    return { ...candidate, pattern: clean.pattern, directive: clean.directive, status: "pending" }
+  })
+  if (staged.length === 0) return 0
+  await mutatePostAcceptProposals(projectPath, (prevEntries) => ({
+    nextEntries: [
+      ...prevEntries,
+      {
+        id: `proposal:training:${Date.now()}:${meta?.chapterNumber ?? "batch"}`,
+        status: "pending_review",
+        draftOnly: true,
+        createdAt: new Date().toISOString(),
+        kind: "continuation_training_rules",
+        ...(meta?.formalChapterPath ? { formalChapterPath: meta.formalChapterPath } : {}),
+        ...(meta?.chapterNumber !== undefined ? { chapterNumber: meta.chapterNumber } : {}),
+        continuationTrainingRules: staged,
+      },
+    ],
+    result: staged.length,
+  }))
+  return staged.length
+}
+
+/**
+ * 人工审阅 `.novel/post-accept-proposals.json` 中的待审训练规则并转换已采纳项为 `RulePackDefinition`。
+ */
+export async function reviewTrainingRulesInProposals(
+  projectPath: string,
+  decisions: { readonly acceptIds?: readonly string[]; readonly rejectIds?: readonly string[]; readonly rejectionReason?: string },
+): Promise<{
+  readonly acceptedRules: readonly AcceptedLearnedTrainingRule[]
+  readonly rejectedIds: readonly string[]
+  readonly pendingCount: number
+  readonly rulePack: RulePackDefinition
+}> {
+  const acceptSet = new Set(decisions.acceptIds ?? [])
+  const rejectSet = new Set(decisions.rejectIds ?? [])
+  return mutatePostAcceptProposals(projectPath, (prevEntries) => {
+    const newlyAccepted: AcceptedLearnedTrainingRule[] = []
+    const rejectedIds: string[] = []
+    let changed = false
+    const nextEntries = prevEntries.map((entry) => {
+      if (!Array.isArray(entry.continuationTrainingRules)) return entry
+      const updated = entry.continuationTrainingRules.map((item) => {
+        if (item.status !== "pending") return item
+        if (acceptSet.has(item.id)) {
+          changed = true
+          const acc = acceptPendingTrainingRule(item)
+          newlyAccepted.push(acc)
+          return acc
+        }
+        if (rejectSet.has(item.id)) {
+          changed = true
+          rejectedIds.push(item.id)
+          return rejectPendingTrainingRule(item, decisions.rejectionReason)
+        }
+        return item
+      })
+      const stillPending = updated.some((r) => r.status === "pending")
+      return { ...entry, status: stillPending ? ("pending_review" as const) : ("reviewed" as const), continuationTrainingRules: updated }
+    })
+    const allAccepted = nextEntries
+      .flatMap((e) => e.continuationTrainingRules ?? [])
+      .filter((r): r is AcceptedLearnedTrainingRule => r.status === "accepted")
+      .map((r) => {
+        const clean = assertSafeTrainingRulePayload(r)
+        return { ...r, pattern: clean.pattern, directive: clean.directive, layer: "learned_training" as const, gate: "quality" as const }
+      })
+    const pendingCount = nextEntries.flatMap((e) => e.continuationTrainingRules ?? []).filter((r) => r.status === "pending").length
+    return {
+      ...(changed ? { nextEntries } : {}),
+      result: { acceptedRules: newlyAccepted, rejectedIds, pendingCount, rulePack: createLearnedTrainingRulePack(allAccepted) },
+    }
+  })
+}
+
+/**
+ * 从 `.novel/post-accept-proposals.json` 加载全部人工已采纳（status === "accepted"）的学习规则为 `RulePackDefinition`。
+ * 严禁将 pending/rejected 或越级篡改条目放行进入活跃 RuleStack。
+ */
+export async function loadAcceptedTrainingRulePackFromProposals(projectPath: string): Promise<RulePackDefinition> {
+  const pp = normalizePath(projectPath)
+  const stored = await safeReadJson<{ entries?: PostAcceptProposalEntry[] }>(`${pp}/.novel/post-accept-proposals.json`)
+  const entries = Array.isArray(stored?.entries) ? stored.entries : []
+  const accepted: AcceptedLearnedTrainingRule[] = []
+  for (const entry of entries) {
+    if (!Array.isArray(entry.continuationTrainingRules)) continue
+    for (const rule of entry.continuationTrainingRules) {
+      if (rule.status !== "accepted") continue
+      const clean = assertSafeTrainingRulePayload(rule)
+      accepted.push({ ...rule, pattern: clean.pattern, directive: clean.directive, layer: "learned_training", gate: "quality" })
+    }
+  }
+  return createLearnedTrainingRulePack(accepted)
 }

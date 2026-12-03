@@ -6697,3 +6697,54 @@ describe("DeepChapterGenerationResult stage45 drift telemetry", () => {
     expect(typeof result.styleDriftReport?.summary).toBe("string")
   })
 })
+
+describe("P1-2 deep-chapter-generation pipeline guard & opt-in timing wiring", () => {
+  it("架构红线：入参含 salvage_failed_gate 时在任何 LLM/上下文调用前即时抛错拦截", async () => {
+    const deps = createDeps()
+    await expect(
+      runDeepChapterGeneration(
+        {
+          projectPath: "E:/Novel",
+          userRequest: "生成第3章",
+          chapterNumber: 3,
+          llmConfig,
+          novelConfig,
+          salvage_failed_gate: true,
+        } as never,
+        {},
+        deps,
+      ),
+    ).rejects.toThrow("salvage_failed_gate")
+
+    expect(deps.buildContextPack).not.toHaveBeenCalled()
+    expect(deps.streamChat).not.toHaveBeenCalled()
+  })
+
+  it("opt-in 阶段耗时采样：未开启时 pipelineTimings 为 undefined，开启后记录完整阶段耗时", async () => {
+    const depsDefault = createDeps()
+    const defaultResult = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      depsDefault,
+    )
+    expect(defaultResult.pipelineTimings).toBeUndefined()
+
+    const depsTraced = createDeps()
+    const tracedResult = await runDeepChapterGeneration(
+      {
+        projectPath: "E:/Novel",
+        userRequest: "生成第3章",
+        chapterNumber: 3,
+        llmConfig,
+        novelConfig,
+        enableTimingTrace: true,
+      },
+      {},
+      depsTraced,
+    )
+    expect(tracedResult.pipelineTimings?.enabled).toBe(true)
+    expect(Object.keys(tracedResult.pipelineTimings?.byPhase ?? {})).toEqual(
+      expect.arrayContaining(["context", "task_brief", "draft", "review_repair", "final_polish"]),
+    )
+  })
+})

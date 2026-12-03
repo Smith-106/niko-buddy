@@ -1,0 +1,343 @@
+// Copyright (c) 2024 Niko-hub contributors. MIT License.
+
+import type { RequestOverrides } from "./llm-providers"
+
+/** 非正文工具调用的分类输出 token 上限，防止摘要/抽取/门控等辅助请求长尾成本失控。 */
+export const UTILITY_TOKEN_BUDGET = {
+  extraction: 4096, continuity: 2048, critique: 2048, summary: 1024, rerank: 512, classification: 256, utility: 2048,
+} as const
+
+export type UtilityBudgetCategory = keyof typeof UTILITY_TOKEN_BUDGET
+export type UtilityCallRole = UtilityBudgetCategory | "prose"
+
+export interface ResilientRequestOverrides extends RequestOverrides {
+  /** 可选调用角色/阶段（非正文工具调用触发 UTILITY_TOKEN_BUDGET 封顶，不进入 wire body） */
+  utilityRole?: UtilityCallRole | string
+  /** 可选输入上下文 token 上限（用于 OOM / prompt_limit_tokens 退避起点，不进入 wire body） */
+  promptLimitTokens?: number
+}
+
+const UTILITY_ROLE_ALIASES: Record<string, UtilityBudgetCategory> = {
+  extraction: "extraction", extract: "extraction", ingest_extract: "extraction",
+  continuity: "continuity", continuity_check: "continuity", consistency: "continuity", consistency_check: "continuity",
+  critique: "critique", gate: "critique", review: "critique", audit: "critique", score: "critique",
+  summary: "summary", summarize: "summary", compression: "summary",
+  rerank: "rerank", reranking: "rerank",
+  classification: "classification", classify: "classification", intent: "classification", route: "classification",
+  utility: "utility",
+}
+
+const PROSE_ROLES = new Set(["prose", "writing", "chapter", "draft", "polish", "generation"])
+
+/** 按角色解析输出 token 上限：正文角色不受工具上限裁剪；非正文工具按档位封顶。 */
+export function resolveUtilityTokenBudget(role?: string, maxTokens?: number): number | undefined {
+  const normalizedMax = typeof maxTokens === "number" && Number.isFinite(maxTokens) && maxTokens > 0
+    ? Math.floor(maxTokens)
+    : undefined
+  const normalizedRole = typeof role === "string" ? role.trim().toLowerCase() : ""
+  if (!normalizedRole || PROSE_ROLES.has(normalizedRole)) return normalizedMax
+  const category = UTILITY_ROLE_ALIASES[normalizedRole] ?? "utility"
+  const cap = UTILITY_TOKEN_BUDGET[category]
+  return normalizedMax !== undefined ? Math.min(normalizedMax, cap) : cap
+}
+
+/** 剥离仅用于网关弹性层的本地元数据，防止随 RequestOverrides 泄漏到 wire payload。 */
+export function stripResilienceOverrides(overrides?: ResilientRequestOverrides): RequestOverrides | undefined {
+  if (!overrides) return undefined
+  if (overrides.utilityRole === undefined && overrides.promptLimitTokens === undefined) return overrides
+  const { utilityRole: _role, promptLimitTokens: _limit, ...wireOverrides } = overrides
+  return wireOverrides
+}
+
+export function isOutputTruncatedError(error: unknown): boolean {
+  return error instanceof Error && /truncated|max_tokens|output token limit/i.test(error.message)
+}
+
+export function stripCodeFence(text: string): string {
+  const fenceMatch = text.trim().match(/```(?:json)?\s*([\s\S]*?)```/)
+  return fenceMatch ? fenceMatch[1].trim() : text.trim()
+}
+
+/** 从上游 400 的报错正文解析「本次输入长度 / 上限」，兼容多厂商格式。 */
+export function parseInputLengthLimit(errorDetail: string): { inputLength: number; maxLength: number } | null {
+  const patterns = [
+    /input length\s*([\d,]+)\s*exceeds(?:\s+the)?\s+maximum length\s*([\d,]+)/i,
+    /input length\s*([\d,]+)\s*exceeds(?:\s+the)?\s+max(?:imum)?\s*([\d,]+)/i,
+    /maximum context length is\s*([\d,]+)\s*tokens?[\s\S]*?resulted in\s*([\d,]+)\s*tokens?/i,
+    /prompt is too long:\s*([\d,]+)\s*tokens?\s*>\s*([\d,]+)/i,
+    /token count\s*([\d,]+)\s*exceeds[\s\S]{0,80}?(\d[\d,]*)/i,
+    /(?:input\s+)?token count\s*([\d,]+)\s*exceeds(?:\s+the)?\s*(?:maximum|max)?\s*([\d,]+)/i,
+    /([\d,]+)\s*tokens?\s*(?:>|exceeds?)\s*(?:the\s+)?(?:maximum\s+|max\s+|limit\s+)?([\d,]+)\s*tokens?/i,
+  ]
+  for (const pattern of patterns) {
+    const match = pattern.exec(errorDetail)
+    if (!match) continue
+    let inputLength = Number(match[1]?.replace(/,/g, ""))
+    let maxLength = Number(match[2]?.replace(/,/g, ""))
+    if (Number.isFinite(inputLength) && Number.isFinite(maxLength) && inputLength < maxLength) {
+      ;[inputLength, maxLength] = [maxLength, inputLength]
+    }
+    if (!Number.isFinite(inputLength) || !Number.isFinite(maxLength) || maxLength <= 0) continue
+    return { inputLength, maxLength }
+  }
+  return null
+}
+
+export function inputLengthLimitMessage(limit: { inputLength: number; maxLength: number }): string {
+  return `输入内容过长：本次请求约 ${limit.inputLength} 字符，接口最大允许 ${limit.maxLength} 字符。请减少历史上下文、缩短章节正文，或确认当前接口是否真的支持所选模型的上下文长度。`
+}
+
+function extractErrorStatusAndText(error: unknown): { status?: number; text: string } {
+  if (typeof error === "string") return { text: error }
+  if (error instanceof Error) {
+    const rawStatus = (error as Error & { status?: unknown }).status
+    return { status: typeof rawStatus === "number" ? rawStatus : undefined, text: error.message }
+  }
+  if (error && typeof error === "object") {
+    const rec = error as Record<string, unknown>
+    const status = typeof rec.status === "number" ? rec.status : undefined
+    const text = [rec.message, rec.detail, rec.error].filter((v): v is string => typeof v === "string" && v.length > 0).join(" ")
+    return { status, text }
+  }
+  return { text: "" }
+}
+
+/** 确定性判定错误是否为「上下文超窗 / HTTP 413 / GPU-VRAM-KV Cache OOM」，不误伤普通 400。 */
+export function isPromptOverflowOrOomError(error: unknown): boolean {
+  const { status, text } = extractErrorStatusAndText(error)
+  if (status === 413) return true
+  if (!text) return false
+  if (/\bHTTP\s*413\b|\b413\s+payload too large\b/i.test(text) || parseInputLengthLimit(text) !== null) return true
+  if (/\bcontext_length_exceeded\b|\bprompt_too_long\b|prompt is too long|prompt too long|maximum context length|context window(?:\s+size)?\s+exceeded|\bprompt_limit_tokens\b|\bpayload too large\b|\brequest entity too large\b/i.test(text)) {
+    return true
+  }
+  return /\b(?:cuda|gpu)\b[\s\S]{0,40}\b(?:oom|out of memory|out_of_memory|memory|exhausted|overflow|error)\b|\bvram\b|\b(?:oom|out_of_memory|gpu_oom|cuda_oom)\b|\bout of memory\b|\bkv[-_\s]?cache\b/i.test(text)
+}
+
+export const DEFAULT_PROMPT_LIMIT_FLOOR_TOKENS = 1024
+export const DEFAULT_PROMPT_BACKOFF_FACTOR = 0.75
+export const DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS = 3
+
+export interface PromptLimitBackoffResult {
+  prompt_limit_tokens: number
+  previousLimitTokens: number
+  attempt: number
+  scaleFactor: number
+  reachedFloor: boolean
+  schedule: number[]
+}
+
+/** 按 0.75^attempt 计算输入上下文退避上限，受安全下限约束且绝不反向放大。 */
+export function computePromptLimitBackoff(
+  currentMaxInputTokens: number,
+  attempt: number,
+  minFloor: number = DEFAULT_PROMPT_LIMIT_FLOOR_TOKENS,
+): PromptLimitBackoffResult {
+  const baseTokens = Number.isFinite(currentMaxInputTokens) && currentMaxInputTokens > 0
+    ? Math.floor(currentMaxInputTokens) : DEFAULT_PROMPT_LIMIT_FLOOR_TOKENS
+  const requestedFloor = Number.isFinite(minFloor) && minFloor > 0 ? Math.floor(minFloor) : DEFAULT_PROMPT_LIMIT_FLOOR_TOKENS
+  const effectiveFloor = Math.min(baseTokens, requestedFloor)
+  const safeAttempt = Number.isFinite(attempt) && attempt >= 0 ? Math.floor(attempt) : 1
+  const budgetAt = (step: number): number =>
+    Math.max(effectiveFloor, Math.floor(baseTokens * Math.pow(DEFAULT_PROMPT_BACKOFF_FACTOR, step)))
+  const promptLimitTokens = budgetAt(safeAttempt)
+  const scheduleLength = Math.max(DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS, safeAttempt)
+  return {
+    prompt_limit_tokens: promptLimitTokens,
+    previousLimitTokens: baseTokens,
+    attempt: safeAttempt,
+    scaleFactor: Math.pow(DEFAULT_PROMPT_BACKOFF_FACTOR, safeAttempt),
+    reachedFloor: promptLimitTokens <= effectiveFloor,
+    schedule: Array.from({ length: scheduleLength }, (_, idx) => budgetAt(idx + 1)),
+  }
+}
+
+export type JsonSalvageResult<T = unknown> =
+  | { ok: true; value: T; salvaged: boolean; repairedClosures: string[]; repairedText?: string }
+  | { ok: false; salvaged: false; reason: string }
+
+interface ScanState { stack: Array<"}" | "]">; inString: boolean; escape: boolean; balancedEndIndex: number; mismatch: boolean }
+
+function scanJsonContainer(text: string): ScanState {
+  const stack: Array<"}" | "]"> = []
+  let inString = false
+  let escape = false
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i]
+    if (escape) { escape = false; continue }
+    if (inString) {
+      if (ch === "\\") escape = true
+      else if (ch === '"') inString = false
+      continue
+    }
+    if (ch === '"') inString = true
+    else if (ch === "{") stack.push("}")
+    else if (ch === "[") stack.push("]")
+    else if (ch === "}" || ch === "]") {
+      if (stack.length > 0 && stack[stack.length - 1] === ch) {
+        stack.pop()
+        if (stack.length === 0) return { stack, inString, escape, balancedEndIndex: i, mismatch: false }
+      } else {
+        return { stack, inString, escape, balancedEndIndex: -1, mismatch: true }
+      }
+    }
+  }
+  return { stack, inString, escape, balancedEndIndex: -1, mismatch: false }
+}
+
+function stripTrailingCommasOutsideStrings(text: string): { result: string; changed: boolean } {
+  let current = text
+  while (true) {
+    const next = current.replace(/("(?:[^"\\]|\\.)*")|,\s*([}\]])/g, (m, str: string | undefined, closer: string | undefined) => str ?? closer ?? m)
+    if (next === current) return { result: current, changed: current !== text }
+    current = next
+  }
+}
+
+function stripIncompleteJsonTail(text: string, topCloser: "}" | "]" | undefined, repairedClosures: string[]): string {
+  let next = text.trimEnd()
+  if (/,\s*$/.test(next)) { next = next.replace(/,\s*$/, "").trimEnd(); repairedClosures.push("trailing_comma") }
+  if (topCloser === "}") {
+    const colonCut = /(?:,\s*)?"(?:[^"\\]|\\.)*"\s*:\s*$/
+    const danglingKey = /(?:,\s*|(\{)\s*)"(?:[^"\\]|\\.)*"\s*$/
+    if (colonCut.test(next)) { next = next.replace(colonCut, "").trimEnd(); repairedClosures.push("incomplete_property") }
+    else if (danglingKey.test(next)) { next = next.replace(danglingKey, "$1").trimEnd(); repairedClosures.push("incomplete_key") }
+  }
+  if (/,\s*$/.test(next)) {
+    next = next.replace(/,\s*$/, "").trimEnd()
+    if (!repairedClosures.includes("trailing_comma")) repairedClosures.push("trailing_comma")
+  }
+  return next
+}
+
+function tryParseJson<T>(text: string): { ok: true; value: T } | { ok: false } {
+  try { return { ok: true, value: JSON.parse(text) as T } } catch { return { ok: false } }
+}
+
+function repairUnclosedJson<T>(candidate: string, scan: ScanState): JsonSalvageResult<T> {
+  const repairedClosures: string[] = []
+  let work = candidate
+  if (scan.inString) {
+    if (scan.escape) work = work.slice(0, -1)
+    const unicodeTail = /(\\*)\\u[0-9a-fA-F]{0,3}$/.exec(work)
+    if (unicodeTail && unicodeTail[1].length % 2 === 0) work = work.slice(0, unicodeTail.index + unicodeTail[1].length)
+    work += '"'
+    repairedClosures.push('"')
+  }
+  const commaCleaned = stripTrailingCommasOutsideStrings(work)
+  if (commaCleaned.changed) { work = commaCleaned.result; repairedClosures.push("trailing_comma") }
+
+  const closingSuffix: string[] = []
+  for (let i = scan.stack.length - 1; i >= 0; i -= 1) closingSuffix.push(scan.stack[i])
+  const suffix = closingSuffix.join("")
+
+  const makeSalvaged = (value: T, repairedText: string): JsonSalvageResult<T> => ({
+    ok: true, value, salvaged: true, repairedClosures: [...repairedClosures, ...closingSuffix], repairedText,
+  })
+  const directAttempt = work + suffix
+  const directParse = tryParseJson<T>(directAttempt)
+  if (directParse.ok && repairedClosures.length + closingSuffix.length > 0) return makeSalvaged(directParse.value, directAttempt)
+
+  const tailCleaned = stripIncompleteJsonTail(work, scan.stack[scan.stack.length - 1], repairedClosures)
+  const tailAttempt = tailCleaned + suffix
+  const tailParse = tryParseJson<T>(tailAttempt)
+  if (tailParse.ok) return makeSalvaged(tailParse.value, tailAttempt)
+
+  // 半截字面量（true/false/null/不完整小数）在尾部剥离后重试闭合
+  const tokenRe = scan.stack[scan.stack.length - 1] === "}"
+    ? /(?:,\s*)?"(?:[^"\\]|\\.)*"\s*:\s*(?:[+-]?\d+(?:\.\d*)?[eE][+-]?|[+-]?\d+\.|[+-]|t|tr|tru|f|fa|fal|fals|n|nu|nul)$/
+    : /(?:,\s*)?(?:[+-]?\d+(?:\.\d*)?[eE][+-]?|[+-]?\d+\.|[+-]|t|tr|tru|f|fa|fal|fals|n|nu|nul)$/
+  if (tokenRe.test(tailCleaned)) {
+    const tokenAttempt = tailCleaned.replace(tokenRe, "").replace(/,\s*$/, "").trimEnd() + suffix
+    repairedClosures.push("incomplete_token")
+    const tokenParse = tryParseJson<T>(tokenAttempt)
+    if (tokenParse.ok) return makeSalvaged(tokenParse.value, tokenAttempt)
+  }
+  return { ok: false, salvaged: false, reason: "unrepairable_json" }
+}
+
+/** 对截断的 LLM JSON 做结构闭合与尾逗号修复；凡执行修补必标记 `salvaged: true`。 */
+export function salvageTruncatedJson<T = unknown>(rawText: string): JsonSalvageResult<T> {
+  if (typeof rawText !== "string") return { ok: false, salvaged: false, reason: "non_string_input" }
+  const trimmed = rawText.trim()
+  if (!trimmed) return { ok: false, salvaged: false, reason: "empty_input" }
+  const direct = tryParseJson<T>(trimmed)
+  if (direct.ok) return { ok: true, value: direct.value, salvaged: false, repairedClosures: [] }
+
+  let unwrapped = stripCodeFence(trimmed)
+  if (unwrapped !== trimmed) {
+    const fenced = tryParseJson<T>(unwrapped)
+    if (fenced.ok) return { ok: true, value: fenced.value, salvaged: false, repairedClosures: [] }
+  }
+  unwrapped = unwrapped.replace(/^```(?:json)?\s*/i, "").trim()
+  const startIdx = unwrapped.search(/[{[]/)
+  if (startIdx < 0) return { ok: false, salvaged: false, reason: "no_json_container" }
+
+  const candidate = unwrapped.slice(startIdx)
+  const scan = scanJsonContainer(candidate)
+  if (scan.mismatch) return { ok: false, salvaged: false, reason: "mismatched_brackets" }
+  if (scan.balancedEndIndex >= 0) {
+    const balancedSlice = candidate.slice(0, scan.balancedEndIndex + 1)
+    const balancedParse = tryParseJson<T>(balancedSlice)
+    if (balancedParse.ok) return { ok: true, value: balancedParse.value, salvaged: false, repairedClosures: [] }
+    const commaStripped = stripTrailingCommasOutsideStrings(balancedSlice)
+    if (commaStripped.changed) {
+      const repairedParse = tryParseJson<T>(commaStripped.result)
+      if (repairedParse.ok) {
+        return { ok: true, value: repairedParse.value, salvaged: true, repairedClosures: ["trailing_comma"], repairedText: commaStripped.result }
+      }
+    }
+    return { ok: false, salvaged: false, reason: "unrepairable_json" }
+  }
+  return repairUnclosedJson<T>(candidate, scan)
+}
+
+export type HardGateLevel = "P0" | "consistency" | "hard_gate"
+export type AdvisoryGateLevel = "P1" | "P2" | "utility" | "advisory"
+export type GateLevel = HardGateLevel | AdvisoryGateLevel
+
+export interface GateValidatedPayload<T> {
+  value: T
+  tainted: boolean
+  salvaged: boolean
+  gateLevel: GateLevel
+  repairedClosures: string[]
+  context?: string
+}
+
+export class SalvageGateError extends Error {
+  constructor(
+    readonly code: "salvage_failed_gate" | "salvage_parse_failed",
+    readonly gateLevel: GateLevel,
+    message: string,
+    readonly salvaged: boolean,
+    readonly repairedClosures: string[] = [],
+  ) { super(message); this.name = "SalvageGateError" }
+}
+
+const ADVISORY_GATE_LEVELS = new Set(["p1", "p2", "utility", "advisory"])
+
+/**
+ * 架构红线守卫（Fail-Closed）：P0 / consistency / hard_gate 严禁放行 salvaged=true 或失败产物（抛 salvage_failed_gate）；
+ * 仅 P1 / P2 / utility / advisory 非阻断路径可读取修补结果，并显式传播 tainted=true 污染标记。
+ */
+export function assertSalvageAllowedForGate<T>(
+  gateLevel: GateLevel,
+  salvageResult: JsonSalvageResult<T>,
+  context?: string,
+): GateValidatedPayload<T> {
+  const isAdvisory = ADVISORY_GATE_LEVELS.has(String(gateLevel).trim().toLowerCase())
+  const scopeTag = context ? ` (${context})` : ""
+  if (!salvageResult.ok) {
+    const code = isAdvisory ? "salvage_parse_failed" : "salvage_failed_gate"
+    throw new SalvageGateError(code, gateLevel, `[${code}] JSON parse failed on ${gateLevel}${scopeTag}: ${salvageResult.reason}`, false, [])
+  }
+  if (salvageResult.salvaged && !isAdvisory) {
+    const msg = `[salvage_failed_gate] Refusing truncated/salvaged JSON on ${gateLevel}${scopeTag}: repaired [${salvageResult.repairedClosures.join(", ")}]`
+    throw new SalvageGateError("salvage_failed_gate", gateLevel, msg, true, [...salvageResult.repairedClosures])
+  }
+  return {
+    value: salvageResult.value, tainted: salvageResult.salvaged, salvaged: salvageResult.salvaged,
+    gateLevel, repairedClosures: [...salvageResult.repairedClosures], ...(context ? { context } : {}),
+  }
+}

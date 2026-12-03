@@ -69,6 +69,7 @@ import {
 } from "./watchdog"
 import { createStatusWriteMerger } from "./status-write-merge"
 import { loadPromptOverridesStore } from "./prompt-overrides-store"
+import { createChapterPipelineGuard, type PipelineTimingCollector, type PipelineTimingSummary } from "./pipeline-concurrency"
 
 export interface DeepChapterGenerationInput {
   projectPath: string
@@ -156,6 +157,8 @@ export interface DeepChapterGenerationInput {
    * 结构镜像 anti-ai-telemetry-sink 的注入注释风格：全部副作用经 deps 注入。
    */
   stageJournal?: StageJournalRuntime,
+  enableTimingTrace?: boolean
+  timingCollector?: PipelineTimingCollector
 }
 export interface DeepChapterGenerationCallbacks {
   onThinking?: (content: string) => void
@@ -197,6 +200,7 @@ export interface DeepChapterGenerationResult {
   llmCacheTelemetry?: LlmSessionCacheTelemetry
   fingerprintDriftGate?: FingerprintDriftGateResult
   styleDriftReport?: ChapterStyleDriftReport
+  pipelineTimings?: PipelineTimingSummary
 }
 
 export type DeepChapterDecisionGateKey = "consistency" | "anti_ai" | "quality"
@@ -480,6 +484,17 @@ function pickStage45DriftFields(stage45: Pick<DeepChapterGenerationResult, "fing
   }
 }
 
+function persistChapterGateEvidence(
+  input: DeepChapterGenerationInput, novelConfig: DeepChapterGenerationInput["novelConfig"],
+  writingConfig: LlmConfig, deps: DeepChapterGenerationDeps, decisionGates: DeepChapterDecisionGates, retryCount: number,
+) {
+  return recordChapterGateEvidence({
+    projectPath: input.projectPath, decisionGates, retryCount, chapterNumber: input.chapterNumber,
+    modelId: writingConfig.model, llmMediated: Boolean((novelConfig as { deepChapterReview?: boolean }).deepChapterReview),
+    intent: input.resumeCheckpoint ? "resume" : undefined,
+  }, deps.gateEvidence)
+}
+
 export async function runDeepChapterGeneration(
   input: DeepChapterGenerationInput,
   callbacks: DeepChapterGenerationCallbacks = {},
@@ -487,6 +502,7 @@ export async function runDeepChapterGeneration(
   signal?: AbortSignal,
 ): Promise<DeepChapterGenerationResult> {
   assertNotAborted(signal, USER_ABORT_MESSAGE)
+  const pipelineGuard = createChapterPipelineGuard(input)
   // ISS-20260709-019/020: configure the observability sinks for this run.
   // setMetricsFilePath enables LLM metrics buffering (collectLLMMetric in
   // streamChat); setMetricsTraceId + setLogTraceId stamp every metric/log
@@ -718,6 +734,7 @@ export async function runDeepChapterGeneration(
     trackedDeps, input, callbacks, resumeCheckpoint, signal, previousChaptersAnalysis, loadUnifiedDeAiSkillPrompt,
   )
   const { contextPack, customDeAiSkill, userMemoryStore, outlinePrompt, contextPrompt: rawContextPrompt, cachePrefix } = ctx1
+  pipelineGuard.mark("context")
   const contextPackLoadFailed = hasContextPackLoadFailure(contextPack)
   const manualReviewReasons: string[] = []
   if (contextPackLoadFailed) {
@@ -771,6 +788,7 @@ export async function runDeepChapterGeneration(
     watchdog,
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
+  pipelineGuard.mark("task_brief")
   pollWatchdogAtBoundary()
   await statusMerger?.drain()
 
@@ -811,6 +829,7 @@ export async function runDeepChapterGeneration(
     ))
   }
   const draftContent = normalized.text
+  pipelineGuard.mark("draft")
   assertNotAborted(signal, USER_ABORT_MESSAGE)
 
   // Quality Foundation v1 / FR-C1: post-draft StateDelta light-check (warn-only by default).
@@ -839,6 +858,7 @@ export async function runDeepChapterGeneration(
     recheckStateDelta,
     llmTraceRunId,
   )
+  pipelineGuard.mark("review_repair")
   // MAX_GATE_RETRY 转人工：原内联此处 callbacks.onFinalContent + 完整 return。
   // 提取后在编排器层构造 result（能访问 partialReason，partial 语义绝对正确）。
   const includeInitialStateDelta =
@@ -852,18 +872,7 @@ export async function runDeepChapterGeneration(
     const guardedHandoffGates = applyContextPackFailureGateGuard(stage45.decisionGates, contextPackLoadFailed)
     // 三门证据落账（manualHandoff 路径）：确保账本与最终返回值一致。
     // recordChapterGateEvidence 自身非致命（IO 失败只回 error，不抛）。
-    await recordChapterGateEvidence(
-      {
-        projectPath: input.projectPath,
-        decisionGates: guardedHandoffGates,
-        retryCount: stage45.retryCount,
-        chapterNumber: input.chapterNumber,
-        modelId: writingConfig.model,
-        llmMediated: Boolean((novelConfig as { deepChapterReview?: boolean }).deepChapterReview),
-        intent: input.resumeCheckpoint ? "resume" : undefined,
-      },
-      trackedDeps.gateEvidence,
-    )
+    await persistChapterGateEvidence(input, novelConfig, writingConfig, trackedDeps, guardedHandoffGates, stage45.retryCount)
     callbacks.onFinalContent?.(stage45.currentContent)
     // DEBT-20260822-t34-wiring: run-end flush of pending status writes.
     // R1-F2：flush 失败不再裸吞，记 warn 留痕（仍不阻断 run 返回）。
@@ -874,6 +883,7 @@ export async function runDeepChapterGeneration(
       })
     }
     const manualLlmCacheTelemetry = collectRunLlmCacheTelemetry()
+    const manualTimings = pipelineGuard.snapshot()
     return {
       finalContent: stage45.currentContent,
       taskBrief,
@@ -890,6 +900,7 @@ export async function runDeepChapterGeneration(
       ...(stage45.dimensionResults && Object.keys(stage45.dimensionResults).length > 0
         ? { dimensionResults: stage45.dimensionResults }
         : {}),
+      ...(manualTimings ? { pipelineTimings: manualTimings } : {}),
       ...pickStage45DriftFields(stage45),
     }
   }
@@ -1127,18 +1138,7 @@ export async function runDeepChapterGeneration(
 
   // 三门证据落账（阶段7.6落定后）：确保账本与最终返回值完全一致。
   // recordChapterGateEvidence 自身非致命（IO 失败只回 error，不抛）。
-  await recordChapterGateEvidence(
-    {
-      projectPath: input.projectPath,
-      decisionGates: finalDecisionGates,
-      retryCount: stage45.retryCount,
-      chapterNumber: input.chapterNumber,
-      modelId: writingConfig.model,
-      llmMediated: Boolean((novelConfig as { deepChapterReview?: boolean }).deepChapterReview),
-      intent: input.resumeCheckpoint ? "resume" : undefined,
-    },
-    trackedDeps.gateEvidence,
-  )
+  await persistChapterGateEvidence(input, novelConfig, writingConfig, trackedDeps, finalDecisionGates, stage45.retryCount)
 
   callbacks.onFinalContent?.(deliveredContent)
   // 54 号设计 ⑨: avoid-ai 审计 (51 type 目录吸收, 审计型只读)。
@@ -1217,6 +1217,8 @@ export async function runDeepChapterGeneration(
     })
   }
   const runLlmCacheTelemetry = collectRunLlmCacheTelemetry()
+  pipelineGuard.mark("final_polish")
+  const runTimings = pipelineGuard.snapshot()
   return {
     finalContent: deliveredContent,
     taskBrief,
@@ -1234,6 +1236,7 @@ export async function runDeepChapterGeneration(
     ...(finalDimensionResults && Object.keys(finalDimensionResults).length > 0
       ? { dimensionResults: finalDimensionResults }
       : {}),
+    ...(runTimings ? { pipelineTimings: runTimings } : {}),
     ...pickStage45DriftFields(stage45),
   }
   } finally {
@@ -1385,22 +1388,10 @@ async function runPreviousChaptersAnalysis(
   const normalizedTraceRunId = traceRunId?.trim() || undefined
   let previousChaptersAnalysis = ""
   try {
-    previousChaptersAnalysis = normalizedTraceRunId
-      ? await analyzePreviousChapters(
-          input.projectPath,
-          input.chapterNumber,
-          writingConfig,
-          3,
-          signal,
-          normalizedTraceRunId,
-        )
-      : await analyzePreviousChapters(
-          input.projectPath,
-          input.chapterNumber,
-          writingConfig,
-          3,
-          signal,
-        )
+    previousChaptersAnalysis = await analyzePreviousChapters(
+      input.projectPath, input.chapterNumber, writingConfig, 3, signal,
+      ...(normalizedTraceRunId ? [normalizedTraceRunId] : []),
+    )
     if (previousChaptersAnalysis) {
       callbacks.onThinking?.(formatStageThinking(
         "阶段0：前情分析",
@@ -1413,9 +1404,6 @@ async function runPreviousChaptersAnalysis(
   }
   return previousChaptersAnalysis
 }
-
-
-
 
 async function finalPolishChapter(
   writingConfig: LlmConfig,

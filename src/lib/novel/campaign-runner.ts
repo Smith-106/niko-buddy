@@ -64,6 +64,13 @@ import {
   runDeepChapterGeneration,
   type DeepChapterDecisionGates,
 } from "./deep-chapter-generation"
+import {
+  assertNoSalvageFailedGate,
+  PipelineTimingCollector,
+  runOverlappedChapterPipeline,
+  type OverlappedGateOutcome,
+  type PipelineTimingSummary,
+} from "./pipeline-concurrency"
 import type { NovelReviewResult } from "./review-adapter"
 import {
   buildArbitrationRequest,
@@ -147,6 +154,7 @@ export function resolveCampaignDraftAdoptionGate(input: {
   finalConsistencyReviewed?: boolean
   decisionGates?: DeepChapterDecisionGates
 }): DraftGateStatus {
+  assertNoSalvageFailedGate(input, "resolveCampaignDraftAdoptionGate")
   const isPartial = Boolean(input.partial || input.status === "partial")
   if (isPartial) return "partial"
   if (input.status === "ready" && Boolean(input.reviewedBodySha256)) {
@@ -211,6 +219,20 @@ export interface CampaignRunOptions {
   /** 整体进度或状态更新回调 */
   onProgress?: (info: { stage: string; current: number; total: number; message: string }) => void
   signal?: AbortSignal
+  /** P1-2 opt-in：开启 gate(n-1) || writer(n) 重叠调度（默认关闭，保持串行等价）。 */
+  overlapGateWithWriter?: boolean
+  /** P1-2 opt-in：门控阻断时中止在途 writer(n)（默认 false，保留隔离 pending 草稿）。 */
+  abortInFlightWriterOnGateFailure?: boolean
+  /** P1-2 opt-in：开启阶段墙钟耗时采样。 */
+  enableTimingTrace?: boolean
+  /** P1-2 opt-in：自定义重叠门控评估器（缺省基于 decisionGates 机械判定）。 */
+  overlapGateEvaluator?: (draft: CampaignOverlappedDraft) => Promise<OverlappedGateOutcome>
+}
+
+export interface CampaignOverlappedDraft {
+  chapterNumber: number
+  userRequest: string
+  genResult: Awaited<ReturnType<typeof runDeepChapterGeneration>>
 }
 
 export interface CampaignReport {
@@ -227,6 +249,8 @@ export interface CampaignReport {
   arcSettlementTriggered?: boolean
   /** 本次战役触发弧末结算边界的章号列表 */
   arcSettlementChapters?: number[]
+  overlappedPairs?: Array<{ gateChapter: number; writerChapter: number }>
+  pipelineTimings?: PipelineTimingSummary
   summary: {
     allPassed: boolean
     readyCount: number
@@ -292,27 +316,16 @@ function buildCampaignChapterStageMetric(
   startedAtMs: number,
 ) {
   const telemetry = result.llmCacheTelemetry
-  const realTokenCost =
-    typeof result.tokenCost === "number" && Number.isFinite(result.tokenCost) && result.tokenCost > 0
-      ? result.tokenCost
-      : undefined
-  const tokenCost = realTokenCost ?? (result.content ? estimateTokens(result.content) : 0)
+  const realTokenCost = typeof result.tokenCost === "number" && Number.isFinite(result.tokenCost) && result.tokenCost > 0 ? result.tokenCost : undefined
   return {
     stage: "campaign:chapter" as const,
     chapterId: `chapter-${String(chapterNumber).padStart(3, "0")}`,
-    tokenCost,
-    ...(telemetry
-      ? {
-          inputTokens: telemetry.inputTokens,
-          outputTokens: telemetry.outputTokens,
-          cachedInputTokens: telemetry.cachedInputTokens,
-          cacheHitRatePct: telemetry.hitRatePct,
-          savedTokens: telemetry.savedTokens,
-        }
-      : {}),
-    latencyMs: stageLatencyMs(startedAtMs),
-    partial: campaignPartial(result.status, result.skipped),
-    timestamp: new Date().toISOString(),
+    tokenCost: realTokenCost ?? (result.content ? estimateTokens(result.content) : 0),
+    ...(telemetry ? {
+      inputTokens: telemetry.inputTokens, outputTokens: telemetry.outputTokens,
+      cachedInputTokens: telemetry.cachedInputTokens, cacheHitRatePct: telemetry.hitRatePct, savedTokens: telemetry.savedTokens,
+    } : {}),
+    latencyMs: stageLatencyMs(startedAtMs), partial: campaignPartial(result.status, result.skipped), timestamp: new Date().toISOString(),
   }
 }
 
@@ -321,33 +334,210 @@ function describeCruisePause(chapter: CampaignChapterResult): string {
   return chapter.reviewedBodySha256 ? "正式正文未验收落盘" : "缺少与正文绑定的复核凭证"
 }
 
+async function resolveCampaignChapterInputs(
+  pp: string, currentChapterNum: number, endChapter: number, previousDraftSummary: string, options: CampaignRunOptions,
+): Promise<{ userRequest: string; dismantlingDirective?: string; dismantlingStructureDirective?: string }> {
+  let userRequest: string
+  if (options.buildChapterRequest) {
+    userRequest = await options.buildChapterRequest(currentChapterNum)
+  } else {
+    let characterNames: string[] = []
+    try { characterNames = await listBindableNovelCharacters(pp) } catch { characterNames = [] }
+    let povName: string | null = null
+    try { povName = extractBindingPovName(await loadBinding(pp)) } catch { povName = null }
+    const povOthers = povName ? characterNames.filter((n) => n !== povName) : characterNames
+    userRequest = assembleChapterRequest({
+      base: buildBaseRequest(currentChapterNum), character: buildCharacterConstraint(characterNames),
+      pov: buildPovConstraint(povName, povOthers), interview: buildInterviewAnchor([]),
+      stage: buildStageHint(currentChapterNum, endChapter), carryover: previousDraftSummary,
+    })
+    if (options.enableEventPool) {
+      userRequest = await enrichWithEventPool({
+        request: userRequest, projectPath: pp, llmConfig: options.llmConfig,
+        characters: characterNames, chapterNumber: currentChapterNum, totalChapters: endChapter,
+      })
+    }
+  }
+  const dismantlingDirective = previousDraftSummary
+    ? `【前序连贯性前情承接】上一章正文概要/选段：\n${previousDraftSummary.slice(0, 1500)}` : undefined
+  let dismantlingStructureDirective: string | undefined
+  try {
+    dismantlingStructureDirective = buildEnabledDismantlingDirective(await loadDismantlingLibrary(pp), DISMANTLING_DIRECTIVE_MAX_CHARS) || undefined
+  } catch (dismantlingErr) {
+    logger.warn("campaign-runner", "loadDismantlingLibrary failed (non-fatal)", { error: toErrorMessage(dismantlingErr) })
+  }
+  return { userRequest, dismantlingDirective, dismantlingStructureDirective }
+}
+
+async function persistCampaignPendingDraft(
+  pp: string, currentChapterNum: number, genResult: CampaignOverlappedDraft["genResult"],
+  attemptStatus: CampaignChapterResult["status"], reviewedBodySha256?: string, forceUnassessed = false,
+): Promise<{ draftId?: string; draftPath?: string }> {
+  const persistableBody = genResult.finalContent.trim().length > 0 ? genResult.finalContent : genResult.draftContent
+  if (persistableBody.trim().length === 0) return {}
+  const isPartial = attemptStatus === "partial" || Boolean(genResult.partial)
+  const adoptionGate: DraftGateStatus = forceUnassessed ? "unassessed" : resolveCampaignDraftAdoptionGate({
+    status: attemptStatus, reviewedBodySha256, partial: isPartial, manualReviewRequired: genResult.manualReviewRequired,
+    finalConsistencyReviewed: genResult.finalConsistencyReviewed, decisionGates: genResult.decisionGates,
+  })
+  try {
+    const sourceConversationId = `autonomous-campaign:chapter-${currentChapterNum}`
+    const writtenDraft = await writeDraft(pp, `第${currentChapterNum}章`, persistableBody, { sourceConversationId, partial: isPartial, adoptionGate })
+    const draftId = writtenDraft.id, draftPath = `${pp.replace(/\/+$/, "")}/${DRAFTS_DIR}/${writtenDraft.id}.md`
+    try {
+      await syncExternalDraftToSessionStatus({
+        projectPath: pp, draftId, draftPath, chapterName: writtenDraft.chapterName ?? `第${currentChapterNum}章`,
+        chapterNumber: currentChapterNum, targetKey: `chapter:${currentChapterNum}`, sourceConversationId,
+      })
+    } catch (syncErr) {
+      logger.warn("campaign-runner", "sync external chapter draft to session status failed (non-fatal)", {
+        projectPath: pp, draftId, chapterNumber: currentChapterNum, error: toErrorMessage(syncErr),
+      })
+    }
+    return { draftId, draftPath }
+  } catch (draftErr) {
+    logger.warn("campaign-runner", "persist unaccepted chapter draft failed (non-fatal)", {
+      projectPath: pp, chapterNumber: currentChapterNum, error: toErrorMessage(draftErr),
+    })
+    return {}
+  }
+}
+
+async function recordCampaignStageMetricSafe(pp: string, chapterNumber: number, result: CampaignChapterResult, t0: number): Promise<void> {
+  try {
+    if (typeof appendStageMetric === "function") await appendStageMetric(pp, buildCampaignChapterStageMetric(chapterNumber, result, t0))
+  } catch { /* non-fatal: telemetry never blocks cruise */ }
+}
+
+function toOverlappedChapterResult(
+  draft: CampaignOverlappedDraft, status: CampaignChapterResult["status"],
+  extra: Partial<Pick<CampaignChapterResult, "reviewedBodySha256" | "autoAccepted" | "autoIngested" | "draftId" | "draftPath">> = {},
+): CampaignChapterResult {
+  const { chapterNumber, genResult } = draft
+  return {
+    chapterNumber, content: genResult.finalContent, taskBrief: genResult.taskBrief, draftContent: genResult.draftContent,
+    decisionGates: genResult.decisionGates, reviewResults: genResult.reviewResults, revised: genResult.revised,
+    wordCount: countWords(genResult.finalContent), status, ...extra,
+  }
+}
+
+async function evaluateOverlappedChapterGate(
+  pp: string, options: CampaignRunOptions, draft: CampaignOverlappedDraft,
+  canAutoAccept: boolean, downstreamBlocked: boolean,
+): Promise<{ outcome: OverlappedGateOutcome; result: CampaignChapterResult; blocked: boolean }> {
+  const { chapterNumber, genResult } = draft
+  const novelConfig = options.novelConfig ?? CRUISE_FULL_CONFIG
+  const outcome: OverlappedGateOutcome = options.overlapGateEvaluator
+    ? await options.overlapGateEvaluator(draft)
+    : (() => {
+        const decided = decideDraftAdoptionGate(genResult.decisionGates, { reviewed: genResult.finalConsistencyReviewed === true })
+        const consistencyBlocked = genResult.decisionGates.consistency.status === "failed"
+        const antiAiBlocked = genResult.decisionGates.anti_ai.status === "failed"
+        return {
+          chapterNumber, passed: !genResult.manualReviewRequired && !consistencyBlocked && !antiAiBlocked && decided === "passed",
+          consistencyBlocked, antiAiBlocked, manualReviewRequired: genResult.manualReviewRequired,
+        }
+      })()
+  const blocked = !outcome.passed || outcome.consistencyBlocked || Boolean(outcome.antiAiBlocked) || Boolean(outcome.manualReviewRequired) || genResult.manualReviewRequired
+  const isBlockedNow = downstreamBlocked || blocked
+  const status: CampaignChapterResult["status"] = blocked ? "blocked" : genResult.partial ? "partial" : "ready"
+  const reviewedBodySha256 = !isBlockedNow && status === "ready" && genResult.finalContent.trim().length > 0
+    ? await digestManagedDraftBody(chapterNumber, genResult.finalContent) : undefined
+  let autoAccepted = false, autoIngested = false
+  if (!isBlockedNow && canAutoAccept && reviewedBodySha256) {
+    const res = await batchAcceptCampaignDrafts(pp, [toOverlappedChapterResult(draft, "ready", { reviewedBodySha256 })],
+      { autoIngest: true, llmConfig: options.llmConfig, novelConfig, incubationSkeletons: options.incubationSkeletons })
+    autoAccepted = res.acceptedCount > 0; autoIngested = res.ingestedCount > 0
+  }
+  const persisted = autoAccepted ? {} : await persistCampaignPendingDraft(pp, chapterNumber, genResult, status, reviewedBodySha256, isBlockedNow)
+  return { outcome, blocked, result: toOverlappedChapterResult(draft, status, { reviewedBodySha256, autoAccepted, autoIngested, ...persisted }) }
+}
+
+async function runOverlappedCampaignMode(
+  options: CampaignRunOptions, pp: string, startTime: string, timing: PipelineTimingCollector,
+): Promise<CampaignReport> {
+  const total = Math.max(1, options.chapterCount), endChapter = options.startChapter + total - 1
+  const novelConfig = options.novelConfig ?? CRUISE_FULL_CONFIG, canAutoAccept = options.cruiseMode === true && options.confirmAutoAccept === true
+  const results: CampaignChapterResult[] = [], chapterT0 = new Map<number, number>()
+  let totalWords = 0, downstreamBlocked = false
+  const chapterNumbers = Array.from({ length: total }, (_, i) => options.startChapter + i)
+
+  const pipelineRes = await runOverlappedChapterPipeline<CampaignOverlappedDraft, unknown>({
+    chapterNumbers, timingCollector: timing, signal: options.signal,
+    abortInFlightWriterOnGateFailure: options.abortInFlightWriterOnGateFailure,
+    onGateBlocked: () => { downstreamBlocked = true },
+    runWriter: async ({ chapterNumber, index, carryoverSummary, signal: writerSignal }) => {
+      chapterT0.set(chapterNumber, Date.now())
+      options.onChapterStart?.(chapterNumber, index + 1, total)
+      options.onProgress?.({ stage: "generating", current: index + 1, total, message: `正在调度生成第 ${chapterNumber} 章 (${index + 1}/${total})...` })
+      const inputs = await resolveCampaignChapterInputs(pp, chapterNumber, endChapter, carryoverSummary, options)
+      const effectiveGenre = options.genre ?? novelConfig.genre
+      const genResult = await runDeepChapterGeneration({
+        projectPath: pp, userRequest: inputs.userRequest, chapterNumber, ...(effectiveGenre ? { genre: effectiveGenre } : {}),
+        llmConfig: options.llmConfig, novelConfig, dismantlingStructureDirective: inputs.dismantlingStructureDirective,
+        dismantlingReferenceDirective: inputs.dismantlingDirective,
+        ...(options.enableTimingTrace ? { enableTimingTrace: true, timingCollector: timing } : {}),
+      }, { onThinking: (t) => options.onProgress?.({ stage: "thinking", current: index + 1, total, message: `[第 ${chapterNumber} 章] ${t.slice(0, 80)}` }) }, undefined, writerSignal)
+      return {
+        chapterNumber, draftStatus: "pending", draft: { chapterNumber, userRequest: inputs.userRequest, genResult },
+        carryoverSummary: buildCarryoverContext({ chapterNumber, content: genResult.finalContent, segmentSummary: "" }),
+      }
+    },
+    runGate: async ({ draft }) => {
+      const evaluated = await evaluateOverlappedChapterGate(pp, options, draft.draft, canAutoAccept, downstreamBlocked)
+      if (evaluated.blocked) downstreamBlocked = true
+      totalWords += evaluated.result.wordCount
+      results.push(evaluated.result); options.onChapterComplete?.(draft.chapterNumber, evaluated.result)
+      await recordCampaignStageMetricSafe(pp, draft.chapterNumber, evaluated.result, chapterT0.get(draft.chapterNumber) ?? Date.now())
+      return evaluated.outcome
+    },
+  })
+
+  for (const ch of pipelineRes.chapters) {
+    if (ch.draft && !ch.gate) {
+      const { genResult, chapterNumber } = ch.draft
+      const status: CampaignChapterResult["status"] = genResult.manualReviewRequired ? "blocked" : genResult.partial ? "partial" : "ready"
+      const persisted = await persistCampaignPendingDraft(pp, chapterNumber, genResult, status, undefined, true)
+      const item = toOverlappedChapterResult(ch.draft, status, { autoAccepted: false, autoIngested: false, ...persisted })
+      totalWords += item.wordCount; results.push(item); options.onChapterComplete?.(chapterNumber, item)
+      await recordCampaignStageMetricSafe(pp, chapterNumber, item, chapterT0.get(chapterNumber) ?? Date.now())
+    } else if (ch.writerError && !results.some((r) => r.chapterNumber === ch.chapterNumber)) {
+      const failed: CampaignChapterResult = {
+        chapterNumber: ch.chapterNumber, content: "", taskBrief: "", draftContent: "", reviewResults: [],
+        revised: false, wordCount: 0, status: "failed", error: ch.writerError, autoAccepted: false, autoIngested: false,
+      }
+      results.push(failed); options.onChapterComplete?.(ch.chapterNumber, failed)
+    }
+  }
+  const readyCount = results.filter((r) => r.status === "ready").length, failedCount = results.filter((r) => r.status === "failed" || r.status === "blocked").length
+  return {
+    projectPath: pp, startChapter: options.startChapter, endChapter, totalChapters: total, completedChapters: results.length,
+    totalWords, startTime, endTime: new Date().toISOString(), results, overlappedPairs: pipelineRes.overlappedPairs,
+    ...(timing.isEnabled() ? { pipelineTimings: timing.snapshot() } : {}),
+    summary: { allPassed: !pipelineRes.downstreamPromotionPaused && !pipelineRes.haltedByGateBlock && failedCount === 0 && readyCount === total, readyCount, failedCount },
+  }
+}
+
 /**
  * 启动预演式批量战役调度
  */
 export async function runAutonomousDraftCampaign(
   options: CampaignRunOptions,
 ): Promise<CampaignReport> {
+  assertNoSalvageFailedGate(options, "runAutonomousDraftCampaign")
   const {
-    projectPath,
-    startChapter,
-    chapterCount,
-    llmConfig,
-    novelConfig = CRUISE_FULL_CONFIG,
-    cruiseMode = false,
-    confirmAutoAccept = false,
-    arcEndChapters,
-    incubationSkeletons,
-    arbitrationProvider,
-    buildChapterRequest,
-    enableEventPool = false,
-    onChapterStart,
-    onChapterComplete,
-    onProgress,
-    signal,
+    projectPath, startChapter, chapterCount, llmConfig, novelConfig = CRUISE_FULL_CONFIG,
+    cruiseMode = false, confirmAutoAccept = false, arcEndChapters, incubationSkeletons,
+    arbitrationProvider, buildChapterRequest, enableEventPool = false,
+    onChapterStart, onChapterComplete, onProgress, signal,
   } = options
 
   const pp = normalizePath(projectPath)
   const startTime = new Date().toISOString()
+  const timing = new PipelineTimingCollector({ enabled: options.enableTimingTrace === true })
+  if (options.overlapGateWithWriter) {
+    return runOverlappedCampaignMode(options, pp, startTime, timing)
+  }
   const results: CampaignChapterResult[] = []
   const arcSettlementChapters: number[] = []
   let totalWords = 0
@@ -408,71 +598,10 @@ export async function runAutonomousDraftCampaign(
     // R3：章起始墙钟（enrichWithEventPool 与 auto-accept 耗时计入本章，不单列）
     const chapterT0 = Date.now()
 
-    // 构建该章节的用户提示词（显式 buildChapterRequest 优先；缺省走 S2 默认装配）
-    let userRequest: string
-    if (buildChapterRequest) {
-      userRequest = await buildChapterRequest(currentChapterNum)
-    } else {
-      let characterNames: string[] = []
-      try {
-        characterNames = await listBindableNovelCharacters(pp)
-      } catch {
-        characterNames = []
-      }
-      // F2 零成本约束注入：视点约束（binding 尽力而为读取，取不到传 null；零 LLM 成本）
-      let povName: string | null = null
-      try {
-        povName = extractBindingPovName(await loadBinding(pp))
-      } catch {
-        povName = null
-      }
-      // F2 零成本约束注入：访谈锚点（interview-store 经 grep 确认无 loadRecentSnippets
-      // 导出，仅有 save/load/delete + loadInterviews，故 snippets 传 [] 零成本跳过）
-      const interviewSnippets: string[] = []
-      const povOthers = povName ? characterNames.filter((n) => n !== povName) : characterNames
-      userRequest = assembleChapterRequest({
-        base: buildBaseRequest(currentChapterNum),
-        character: buildCharacterConstraint(characterNames),
-        pov: buildPovConstraint(povName, povOthers),
-        interview: buildInterviewAnchor(interviewSnippets),
-        stage: buildStageHint(currentChapterNum, endChapter),
-        carryover: previousDraftSummary,
-      })
-      // E2 事件池动态注入：成本闸默认关闭；开启后失败自动直通不断巡航。
-      if (enableEventPool) {
-        userRequest = await enrichWithEventPool({
-          request: userRequest,
-          projectPath: pp,
-          llmConfig,
-          characters: characterNames,
-          chapterNumber: currentChapterNum,
-          totalChapters: endChapter,
-        })
-      }
-    }
-
-    // 若有前序沙箱草稿，注入连续性承接指令（保持与拆文结构指令解耦，防止互相覆盖）
-    let dismantlingDirective: string | undefined
-    if (previousDraftSummary) {
-      dismantlingDirective = `【前序连贯性前情承接】上一章正文概要/选段：\n${previousDraftSummary.slice(0, 1500)}`
-    }
-
-    let dismantlingStructureDirective: string | undefined
-    try {
-      const dismantlingLibrary = await loadDismantlingLibrary(pp)
-      const builtDirective = buildEnabledDismantlingDirective(
-        dismantlingLibrary,
-        DISMANTLING_DIRECTIVE_MAX_CHARS,
-      )
-      if (builtDirective) {
-        dismantlingStructureDirective = builtDirective
-      }
-    } catch (dismantlingErr) {
-      logger.warn("campaign-runner", "loadDismantlingLibrary failed (non-fatal)", {
-        error: toErrorMessage(dismantlingErr),
-      })
-    }
-
+    const { userRequest, dismantlingDirective, dismantlingStructureDirective } = await resolveCampaignChapterInputs(
+      pp, currentChapterNum, endChapter, previousDraftSummary,
+      { ...options, buildChapterRequest, enableEventPool, llmConfig },
+    )
     // F3：本章是否已用仲裁 revisedBrief 重跑过（单章最多重跑一次，第二次仍失败则 paused）
     let retriedOnce = false
 
@@ -489,6 +618,7 @@ export async function runAutonomousDraftCampaign(
           novelConfig,
           dismantlingStructureDirective,
           dismantlingReferenceDirective: dismantlingDirective,
+          ...(options.enableTimingTrace ? { enableTimingTrace: true, timingCollector: timing } : {}),
         },
         {
           onThinking: (thinking) => {
@@ -560,54 +690,9 @@ export async function runAutonomousDraftCampaign(
         }
       }
 
-      let draftId: string | undefined
-      let draftPath: string | undefined
-      const persistableBody = finalTxt.trim().length > 0 ? finalTxt : genResult.draftContent
-      if (!isAutoAccepted && persistableBody.trim().length > 0) {
-        const isPartial = attemptStatus === "partial" || Boolean(genResult.partial)
-        const adoptionGate = resolveCampaignDraftAdoptionGate({
-          status: attemptStatus,
-          reviewedBodySha256,
-          partial: isPartial,
-          manualReviewRequired: genResult.manualReviewRequired,
-          finalConsistencyReviewed: genResult.finalConsistencyReviewed,
-          decisionGates: genResult.decisionGates,
-        })
-        try {
-          const sourceConversationId = `autonomous-campaign:chapter-${currentChapterNum}`
-          const writtenDraft = await writeDraft(pp, `第${currentChapterNum}章`, persistableBody, {
-            sourceConversationId,
-            partial: isPartial,
-            adoptionGate,
-          })
-          draftId = writtenDraft.id
-          draftPath = `${pp.replace(/\/+$/, "")}/${DRAFTS_DIR}/${writtenDraft.id}.md`
-          try {
-            await syncExternalDraftToSessionStatus({
-              projectPath: pp,
-              draftId,
-              draftPath,
-              chapterName: writtenDraft.chapterName ?? `第${currentChapterNum}章`,
-              chapterNumber: currentChapterNum,
-              targetKey: `chapter:${currentChapterNum}`,
-              sourceConversationId,
-            })
-          } catch (syncErr) {
-            logger.warn("campaign-runner", "sync external chapter draft to session status failed (non-fatal)", {
-              projectPath: pp,
-              draftId,
-              chapterNumber: currentChapterNum,
-              error: toErrorMessage(syncErr),
-            })
-          }
-        } catch (draftErr) {
-          logger.warn("campaign-runner", "persist unaccepted chapter draft failed (non-fatal)", {
-            projectPath: pp,
-            chapterNumber: currentChapterNum,
-            error: toErrorMessage(draftErr),
-          })
-        }
-      }
+      const { draftId, draftPath } = isAutoAccepted
+        ? {}
+        : await persistCampaignPendingDraft(pp, currentChapterNum, genResult, attemptStatus, reviewedBodySha256)
 
       const realTokenCost =
         genResult.llmCacheTelemetry
@@ -699,16 +784,7 @@ export async function runAutonomousDraftCampaign(
             onChapterComplete?.(currentChapterNum, retryResult)
             // R3：retry 终局 1 条（成功流经下方承接与弧结算、失败 break 共用，首跑不写；attemptChapter 内禁写盘；吞错永不阻断主链）
             stageMetricRecorded = true
-            try {
-              if (typeof appendStageMetric === "function") {
-                await appendStageMetric(
-                  pp,
-                  buildCampaignChapterStageMetric(currentChapterNum, retryResult, chapterT0),
-                )
-              }
-            } catch {
-              /* non-fatal: telemetry never blocks cruise */
-            }
+            await recordCampaignStageMetricSafe(pp, currentChapterNum, retryResult, chapterT0)
             if (retryResult.status === "ready" && (!canAutoAccept || retryResult.autoAccepted === true)) {
               activeResult = retryResult
               retrySucceeded = true
@@ -734,16 +810,7 @@ export async function runAutonomousDraftCampaign(
             onChapterComplete?.(currentChapterNum, skippedResult)
             // R3：skip 终局 1 条（partial:true，chapterId 保留原章号；吞错永不阻断主链）
             stageMetricRecorded = true
-            try {
-              if (typeof appendStageMetric === "function") {
-                await appendStageMetric(
-                  pp,
-                  buildCampaignChapterStageMetric(currentChapterNum, skippedResult, chapterT0),
-                )
-              }
-            } catch {
-              /* non-fatal: telemetry never blocks cruise */
-            }
+            await recordCampaignStageMetricSafe(pp, currentChapterNum, skippedResult, chapterT0)
             onProgress?.({
               stage: "arbitration-skip",
               current: idx + 1,
@@ -775,32 +842,14 @@ export async function runAutonomousDraftCampaign(
           })
           // R3：暂停挂起章终局 1 条（原始 activeResult 为终局；retry/skip 已写过的不重复；吞错永不阻断主链）
           stageMetricRecorded = true
-          try {
-            if (typeof appendStageMetric === "function") {
-              await appendStageMetric(
-                pp,
-                buildCampaignChapterStageMetric(currentChapterNum, activeResult, chapterT0),
-              )
-            }
-          } catch {
-            /* non-fatal: telemetry never blocks cruise */
-          }
+          await recordCampaignStageMetricSafe(pp, currentChapterNum, activeResult, chapterT0)
           break
         }
       }
 
       // R3：直通章终局 1 条（cruise ready + 非 cruise 全量；仲裁改写章已记终局的不重复写；吞错永不阻断主链）
       if (!stageMetricRecorded) {
-        try {
-          if (typeof appendStageMetric === "function") {
-            await appendStageMetric(
-              pp,
-              buildCampaignChapterStageMetric(currentChapterNum, activeResult, chapterT0),
-            )
-          }
-        } catch {
-          /* non-fatal: telemetry never blocks cruise */
-        }
+        await recordCampaignStageMetricSafe(pp, currentChapterNum, activeResult, chapterT0)
       }
 
       // 更新前情记忆给下一章沙箱消费（结构化承接：承接章号 + 任务简报? + 远期段摘要? + 末段收束 + 开端锚点；
@@ -862,16 +911,7 @@ export async function runAutonomousDraftCampaign(
       results.push(failedResult)
       onChapterComplete?.(currentChapterNum, failedResult)
       // R3：catch failed 终局 1 条（wordCount=0，partial:true；吞错永不阻断主链）
-      try {
-        if (typeof appendStageMetric === "function") {
-          await appendStageMetric(
-            pp,
-            buildCampaignChapterStageMetric(currentChapterNum, failedResult, chapterT0),
-          )
-        }
-      } catch {
-        /* non-fatal: telemetry never blocks cruise */
-      }
+      await recordCampaignStageMetricSafe(pp, currentChapterNum, failedResult, chapterT0)
       // 若出现不可恢复的异常（例如用户手动中断或巡航遇到系统错误），跳出
       if (signal?.aborted || cruiseMode) break
     }
@@ -910,6 +950,7 @@ export async function runAutonomousDraftCampaign(
     results,
     arcSettlementTriggered: arcSettlementChapters.length > 0,
     arcSettlementChapters,
+    ...(timing.isEnabled() ? { pipelineTimings: timing.snapshot() } : {}),
     summary: {
       allPassed,
       readyCount,
@@ -933,6 +974,7 @@ export async function batchAcceptCampaignDrafts(
     onProgress?: (current: number, total: number, path: string) => void
   },
 ): Promise<BatchAcceptResult> {
+  assertNoSalvageFailedGate(options, "batchAcceptCampaignDrafts")
   const pp = normalizePath(projectPath)
   const chapterDir = `${pp}/wiki/chapters`
   await createDirectory(chapterDir)

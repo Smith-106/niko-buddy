@@ -2340,3 +2340,80 @@ describe("campaign-runner 覆盖率增补第二轮：绑定无视点回退", () 
     }
   })
 })
+
+describe("P1-2 campaign-runner overlapped gate(n-1) || writer(n) wiring", () => {
+  it("overlapGateWithWriter 开启时真实重叠执行 gate(1) 与 writer(2)，并在 gate(1) 一致性失败时保留第2章隔离 pending 草稿不晋升", async () => {
+    const events: string[] = []
+    let releaseGate1!: () => void
+    let releaseWriter2!: () => void
+    const gate1Wait = new Promise<void>((r) => { releaseGate1 = r })
+    const writer2Wait = new Promise<void>((r) => { releaseWriter2 = r })
+
+    mocks.runDeepChapterGeneration.mockImplementation(async (input: { chapterNumber: number }) => {
+      events.push(`writer:${input.chapterNumber}:start`)
+      if (input.chapterNumber === 2) await writer2Wait
+      events.push(`writer:${input.chapterNumber}:end`)
+      return generatedBody(`第${input.chapterNumber}章正文`, { finalConsistencyReviewed: true })
+    })
+
+    const runPromise = runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 3,
+      llmConfig: mockLlmConfig,
+      cruiseMode: true,
+      confirmAutoAccept: true,
+      overlapGateWithWriter: true,
+      enableTimingTrace: true,
+      buildChapterRequest: async (ch) => `写第${ch}章`,
+      overlapGateEvaluator: async (draft) => {
+        events.push(`gate:${draft.chapterNumber}:start`)
+        await gate1Wait
+        events.push(`gate:${draft.chapterNumber}:end`)
+        return { chapterNumber: draft.chapterNumber, passed: false, consistencyBlocked: true, reason: "P0 设定矛盾" }
+      },
+    })
+
+    await vi.waitFor(() => {
+      expect(events).toContain("gate:1:start")
+      expect(events).toContain("writer:2:start")
+    })
+    expect(events).not.toContain("gate:1:end")
+
+    releaseGate1()
+    releaseWriter2()
+    const report = await runPromise
+
+    expect(report.overlappedPairs).toEqual([{ gateChapter: 1, writerChapter: 2 }])
+    expect(report.results).toHaveLength(2)
+    expect(report.results[0]).toMatchObject({ chapterNumber: 1, status: "blocked", autoAccepted: false })
+    expect(report.results[1]).toMatchObject({ chapterNumber: 2, autoAccepted: false })
+    expect(report.results[1]?.reviewedBodySha256).toBeUndefined()
+    expect(mocks.commitAcceptedDeepChapterDraft).not.toHaveBeenCalled()
+    expect(report.summary.allPassed).toBe(false)
+    expect(report.pipelineTimings?.enabled).toBe(true)
+  })
+
+  it("架构红线：任何 salvage_failed_gate 绕过参数均被 campaign-runner 入口即时拦截", async () => {
+    await expect(
+      runAutonomousDraftCampaign({
+        projectPath: "/mock/project",
+        startChapter: 1,
+        chapterCount: 1,
+        llmConfig: mockLlmConfig,
+        salvage_failed_gate: true,
+      } as never),
+    ).rejects.toThrow("salvage_failed_gate")
+
+    expect(() =>
+      resolveCampaignDraftAdoptionGate({
+        status: "blocked",
+        salvage_failed_gate: true,
+      } as never),
+    ).toThrow("salvage_failed_gate")
+
+    await expect(
+      batchAcceptCampaignDrafts("/mock/project", [], { bypass_consistency_gate: true } as never),
+    ).rejects.toThrow("bypass_consistency_gate")
+  })
+})

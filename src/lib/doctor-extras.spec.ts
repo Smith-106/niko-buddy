@@ -51,7 +51,13 @@ vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async () => ({ skipped: true, deleted_pages: [], upserted_pages: [], failed_pages: [] })),
 }))
 
-import { collectDoctorExtras, safeRebuildFtsIndex, safeRunVectorReconcile, safeTriggerVectorCompaction } from "./doctor-extras"
+import {
+  collectDoctorExtras,
+  collectUserAuthorizedDiagnosticBundle,
+  safeRebuildFtsIndex,
+  safeRunVectorReconcile,
+  safeTriggerVectorCompaction,
+} from "./doctor-extras"
 
 describe("doctor-extras", () => {
   it("聚合9项真实extras", async () => {
@@ -271,5 +277,27 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
     expect(e.openKbLintSummary?.scannedPages).toBe(1)
     expect(e.openKbLintSummary?.byDimension.broken_wikilink).toBe(1)
     expect(e.openKbLintSummary?.byDimension.orphan_entry).toBe(1)
+  })
+
+  it("collectUserAuthorizedDiagnosticBundle：未授权时 fail-closed 不读盘，授权后返回全脱敏诊断包", async () => {
+    vi.mocked(loadNovelSessionStatus).mockClear()
+    await expect(
+      collectUserAuthorizedDiagnosticBundle("C:\\Users\\niko\\books\\demo", { userAuthorized: false }),
+    ).rejects.toThrow("userAuthorized")
+    expect(loadNovelSessionStatus).not.toHaveBeenCalled()
+
+    const bundle = await collectUserAuthorizedDiagnosticBundle("C:\\Users\\niko\\books\\demo", {
+      userAuthorized: true,
+      configSummary: { apiKey: "sk-proj-leak123456", note: "Bearer tok_xyz_12345" },
+      snapshotSummary: { content: "绝对禁止泄露的章节正文" },
+    })
+    const raw = JSON.stringify(bundle)
+    expect(bundle.authorizedByUser).toBe(true)
+    expect(raw).not.toContain("C:\\\\Users\\\\niko")
+    expect(raw).not.toContain("sk-proj-leak123456")
+    expect(raw).not.toContain("tok_xyz_12345")
+    expect(raw).not.toContain("绝对禁止泄露的章节正文")
+    expect(bundle.payload.snapshotSummary?.projectPathHint).toBe("<USER_HOME>/books/demo")
+    expect(bundle.payload.doctorExtras?.canonDualWriteEnabled).toBe(true)
   })
 })

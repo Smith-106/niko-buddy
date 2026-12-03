@@ -2586,3 +2586,127 @@ describe("STD-W2-03: subscribeLlmRequestTrace 订阅归因、异常隔离与 tra
     expect(a2).toEqual(a1)
   })
 })
+
+describe("P0-2 Model Gateway Resilience Trio — llm-client 生产接线集成测试", () => {
+  it("utilityRole 封顶 UTILITY_TOKEN_BUDGET 且不泄漏控制字段到 HTTP body；prose 角色保持原预算", async () => {
+    const capturedBodies: Array<Record<string, unknown>> = []
+    setupHttpFetch(((_url: unknown, init?: RequestInit) => {
+      if (typeof init?.body === "string") {
+        capturedBodies.push(JSON.parse(init.body) as Record<string, unknown>)
+      }
+      return Promise.resolve(streamResponse(sseLines(openAiToken("ok"), "data: [DONE]")))
+    }) as typeof fetch)
+
+    // summary 角色把过大的 maxOutputTokens/max_tokens 钳制为 1024，且 utilityRole/promptLimitTokens 不进 wire body
+    await streamChat(
+      llmConfig({ maxOutputTokens: 16384 }),
+      [{ role: "user", content: "总结这一章" }],
+      makeCallbacks(),
+      undefined,
+      { utilityRole: "summary", promptLimitTokens: 12000 },
+    )
+    expect(capturedBodies[0].max_tokens).toBe(1024)
+    expect("utilityRole" in capturedBodies[0]).toBe(false)
+    expect("promptLimitTokens" in capturedBodies[0]).toBe(false)
+
+    // extraction 未传 maxOutputTokens 时注入对应分类上限 4096
+    await streamChat(
+      llmConfig(),
+      [{ role: "user", content: "抽取人物关系" }],
+      makeCallbacks(),
+      undefined,
+      { utilityRole: "extraction" },
+    )
+    expect(capturedBodies[1].max_tokens).toBe(4096)
+
+    // prose 正文角色不受工具预算裁剪
+    await streamChat(
+      llmConfig({ maxOutputTokens: 16384 }),
+      [{ role: "user", content: "继续写正文" }],
+      makeCallbacks(),
+      undefined,
+      { utilityRole: "prose" },
+    )
+    expect(capturedBodies[2].max_tokens).toBe(16384)
+  })
+
+  it("GPU OOM / KV-cache / HTTP 413 触发 prompt_limit_tokens 渐进退避裁剪并恢复成功", async () => {
+    const bodyLengths: number[] = []
+    let calls = 0
+    setupHttpFetch(((_url: unknown, init?: RequestInit) => {
+      calls += 1
+      const raw = typeof init?.body === "string" ? init.body : ""
+      bodyLengths.push(raw.length)
+      if (calls === 1) {
+        return Promise.resolve(new Response("CUDA error: out of memory", { status: 500, statusText: "Internal Server Error" }))
+      }
+      if (calls === 2) {
+        return Promise.resolve(new Response("KV-cache exhausted during prefill", { status: 503, statusText: "Service Unavailable" }))
+      }
+      return Promise.resolve(streamResponse(sseLines(openAiToken("oom-recovered"), "data: [DONE]")))
+    }) as typeof fetch)
+
+    const callbacks = makeCallbacks()
+    await streamChat(
+      llmConfig(),
+      [
+        { role: "system", content: "核心规则保持" },
+        { role: "user", content: `前情提要一：${"甲".repeat(3000)}` },
+        { role: "assistant", content: `前情提要二：${"乙".repeat(3000)}` },
+        { role: "user", content: "写下一段" },
+      ],
+      callbacks,
+    )
+
+    expect(calls).toBe(3)
+    expect(bodyLengths[1]).toBeLessThan(bodyLengths[0])
+    expect(bodyLengths[2]).toBeLessThan(bodyLengths[1])
+    expect(callbacks.onStatus).toHaveBeenCalledWith(expect.stringContaining("prompt_limit_tokens="))
+    expect(callbacks.onToken).toHaveBeenCalledWith("oom-recovered")
+    expect(callbacks.onDone).toHaveBeenCalledTimes(1)
+    expect(callbacks.onError).not.toHaveBeenCalled()
+  })
+
+  it("HTTP 413 与传输层抛出的 VRAM OOM 错误同样触发上下文收缩重试", async () => {
+    let calls = 0
+    setupHttpFetch((() => {
+      calls += 1
+      if (calls === 1) return Promise.reject(new Error("GPU OOM: insufficient VRAM"))
+      if (calls === 2) return Promise.resolve(new Response("Payload Too Large", { status: 413, statusText: "Payload Too Large" }))
+      return Promise.resolve(streamResponse(sseLines(openAiToken("ok-413"), "data: [DONE]")))
+    }) as typeof fetch)
+
+    const callbacks = makeCallbacks()
+    await streamChat(
+      llmConfig(),
+      [
+        { role: "system", content: "系统指令" },
+        { role: "user", content: `历史上下文：${"文".repeat(4000)}` },
+        { role: "user", content: "继续" },
+      ],
+      callbacks,
+    )
+
+    expect(calls).toBe(3)
+    expect(callbacks.onToken).toHaveBeenCalledWith("ok-413")
+    expect(callbacks.onError).not.toHaveBeenCalled()
+  })
+
+  it("parseJsonResponseWithGate 对 P0 截断修补 fail-closed，对 P2 传播 tainted 标记", async () => {
+    const { parseJsonResponseWithGate, SalvageGateError } = await import("./llm-client")
+    const truncated = '{"verdict": "pass", "reason": "cut'
+
+    expect(() => parseJsonResponseWithGate(truncated, "P0", "consistency")).toThrow(SalvageGateError)
+    expect(() => parseJsonResponseWithGate(truncated, "consistency")).toThrow(/salvage_failed_gate/)
+
+    const advisory = parseJsonResponseWithGate<{ verdict: string; reason: string }>(truncated, "P2", "style-note")
+    expect(advisory.tainted).toBe(true)
+    expect(advisory.salvaged).toBe(true)
+    expect(advisory.value).toEqual({ verdict: "pass", reason: "cut" })
+
+    const pristine = parseJsonResponseWithGate<{ verdict: string }>('{"verdict": "pass"}', "P0")
+    expect(pristine.tainted).toBe(false)
+    expect(pristine.salvaged).toBe(false)
+    expect(pristine.value).toEqual({ verdict: "pass" })
+  })
+})
