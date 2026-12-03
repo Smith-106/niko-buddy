@@ -1663,6 +1663,50 @@ describe("TASK-002: Anthropic tool breakpoint、<=4 裁剪与 OpenAI prompt_cach
     }
     expect(responsesBody.input.find((item) => item.type === "function_call_output")?.output).toBe("第1章内容")
   })
+
+  it("P0-1 审计：RequestOverrides.jsonSchema 覆写覆盖 azure / cursor-cli / custom(chat_completions)，且 anthropic/minimax 不泄漏原始 jsonSchema", () => {
+    const schema: Record<string, unknown> = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      title: "audit_schema",
+      type: "object",
+      properties: { ok: { type: "boolean" } },
+      required: ["ok"],
+    }
+    const msg = [{ role: "user" as const, content: "check" }]
+
+    const azureBody = getProviderConfig({
+      ...customConfig(),
+      provider: "azure",
+      customEndpoint: "https://my-res.openai.azure.com",
+      model: "gpt-4o",
+    }).buildBody(msg, { jsonSchema: schema }) as Record<string, unknown>
+    expect((azureBody.response_format as { type?: string })?.type).toBe("json_schema")
+    expect(azureBody).not.toHaveProperty("jsonSchema")
+
+    const cursorBody = getProviderConfig({
+      ...customConfig(),
+      provider: "cursor-cli",
+      model: "gpt-4o",
+    }).buildBody(msg, { jsonSchema: schema }) as Record<string, unknown>
+    expect((cursorBody.response_format as { type?: string })?.type).toBe("json_schema")
+    expect(cursorBody).not.toHaveProperty("jsonSchema")
+
+    const customChatBody = getProviderConfig(
+      customConfig({ apiMode: "chat_completions", model: "deepseek-chat", customEndpoint: "https://api.deepseek.com/v1" }),
+    ).buildBody(msg, { jsonSchema: schema }) as Record<string, unknown>
+    expect((customChatBody.response_format as { type?: string })?.type).toBe("json_schema")
+    expect(customChatBody).not.toHaveProperty("jsonSchema")
+
+    const anthropicBody = getProviderConfig({ ...customConfig(), provider: "anthropic" })
+      .buildBody(msg, { jsonSchema: schema }) as Record<string, unknown>
+    expect(anthropicBody).not.toHaveProperty("jsonSchema")
+    expect(anthropicBody).not.toHaveProperty("response_format")
+
+    const minimaxBody = getProviderConfig({ ...customConfig(), provider: "minimax" })
+      .buildBody(msg, { jsonSchema: schema }) as Record<string, unknown>
+    expect(minimaxBody).not.toHaveProperty("jsonSchema")
+    expect(minimaxBody).not.toHaveProperty("response_format")
+  })
 })
 
 describe("MOD-18 PBT: llm-providers fast-check 不变量", () => {

@@ -90,6 +90,9 @@ pub struct PdfExportReport {
     pub line_height_ratio: f32,
     /// 是否真的写进了文件（调用方据此避免「命令成功但没产物」）。
     pub bytes_written: u64,
+    /// 字体子集化与字形覆盖遥测（加性字段，向后兼容旧版 TS/JSON 调用方）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_subset: Option<crate::pdf_subset::PdfFontSubsetReport>,
 }
 
 fn normalized(path: &Path) -> String {
@@ -527,6 +530,14 @@ pub fn export_pdf(request: &PdfExportRequest) -> Result<PdfExportReport, PdfExpo
         Path::new(&request.target),
     )?;
     let font_path = resolve_cjk_font(&request.project_root, request.font_path.as_deref())?;
+    let mut text_slices: Vec<&str> = Vec::with_capacity(request.paragraphs.len() + 1);
+    if !request.title.trim().is_empty() {
+        text_slices.push(request.title.as_str());
+    }
+    for p in &request.paragraphs {
+        text_slices.push(p.as_str());
+    }
+    let font_subset = crate::pdf_subset::inspect_or_subset_font_file(&font_path, &text_slices).ok();
 
     let mut temp_guard = PdfTempGuard::new(&target)?;
 
@@ -615,6 +626,7 @@ pub fn export_pdf(request: &PdfExportRequest) -> Result<PdfExportReport, PdfExpo
         font: CJK_FONT_FILE.to_string(),
         line_height_ratio: LINE_HEIGHT_RATIO,
         bytes_written,
+        font_subset,
     })
 }
 
@@ -1232,5 +1244,33 @@ mod pdfexport {
         assert!(assert_standalone_export_path_safe(Path::new(".git/out.docx")).is_err());
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn collects_otf_font_subset_telemetry_and_deserializes_legacy_report_compatibly() {
+        let legacy_json = serde_json::json!({
+            "target": "exports/book.pdf",
+            "pages": 2,
+            "paragraphs": 3,
+            "font": CJK_FONT_FILE,
+            "line_height_ratio": 1.5,
+            "bytes_written": 2048
+        });
+        let decoded: PdfExportReport = serde_json::from_value(legacy_json).expect("legacy serde");
+        assert!(decoded.font_subset.is_none());
+
+        let root = repo_root();
+        let font = resolve_cjk_font(&root, None).expect("embedded NotoSerifCJKsc-Regular.otf");
+        let report = crate::pdf_subset::inspect_or_subset_font_file(
+            &font,
+            &["第一章 林舟推开门", "夜色从窗缝里渗进来"],
+        )
+        .expect("OTF telemetry from embedded CJK font");
+        assert_eq!(report.outline_format, "cff_otf");
+        assert!(!report.subset_applied);
+        assert!(report.original_bytes > 1_000_000);
+        assert!(report.unique_codepoints >= 10);
+        assert!(report.mapped_glyphs >= 10);
+        assert!(report.total_glyphs > 10_000);
     }
 }

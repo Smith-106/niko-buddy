@@ -39,6 +39,7 @@ export type MainControlReferenceToolName = (typeof MAIN_CONTROL_REFERENCE_TOOL_N
 
 export interface MainControlReferenceToolDeps {
   defaultPackPath?: string
+  resolvePackPath?: (projectPath: string) => Promise<string | null>
   maxOutputChars?: number
   inspectPack?: (packPath: string, options?: { strict?: boolean }) => Promise<ReferencePackInspectResult | null>
   searchPack?: (options: SearchReferencePackOptions) => Promise<ReferencePackSearchOutput>
@@ -52,16 +53,52 @@ export interface MainControlReferenceToolDeps {
 
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
 
-function resolvePackPath(raw: unknown, fallback: string): { ok: true; packPath: string } | { ok: false; error: string } {
-  const chosen = typeof raw === "string" && raw.trim().length > 0 ? raw.trim() : fallback
-  if (CONTROL_CHAR_RE.test(chosen) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(chosen)) {
+function validatePackPathString(chosen: string): { ok: true; packPath: string } | { ok: false; error: string } {
+  const trimmed = chosen.trim()
+  if (CONTROL_CHAR_RE.test(trimmed)) {
     return { ok: false, error: "参考包路径不合法（含控制字符或相对越权段）" }
   }
-  const normalized = chosen.replace(/\\/g, "/")
+  const normalized = trimmed.replace(/\\/g, "/")
+  const segments = normalized.split("/")
+  for (const seg of segments) {
+    if (seg === "..") {
+      return { ok: false, error: "参考包路径不合法（含控制字符或相对越权段）" }
+    }
+    if (seg.trim().replace(/[. ]+$/, "").toLowerCase() === ".git") {
+      return { ok: false, error: "参考包路径禁止包含 .git 目录段" }
+    }
+  }
   if (!/\.(?:sqlite|sqlite3|db)$/i.test(normalized)) {
     return { ok: false, error: "参考包路径仅允许 .sqlite/.sqlite3/.db 文件" }
   }
   return { ok: true, packPath: normalized }
+}
+
+async function resolveEffectivePackPath(
+  rawParam: unknown,
+  projectPath: string,
+  deps?: Partial<MainControlReferenceToolDeps>,
+): Promise<{ ok: true; packPath: string | null } | { ok: false; error: string }> {
+  if (typeof rawParam === "string" && rawParam.trim().length > 0) {
+    return validatePackPathString(rawParam)
+  }
+  if (deps?.defaultPackPath) {
+    return validatePackPathString(deps.defaultPackPath)
+  }
+  const discover =
+    deps?.resolvePackPath ??
+    (async (proj: string) => {
+      const mod = await import("./reference-pack-reader")
+      return mod.resolveReferencePackPath({ projectPath: proj })
+    })
+  const discovered = await discover(projectPath)
+  if (discovered && discovered.trim().length > 0) {
+    return validatePackPathString(discovered)
+  }
+  if (deps?.inspectPack || deps?.searchPack) {
+    return validatePackPathString(DEFAULT_WEKNORA_REF_PACK_PATH)
+  }
+  return { ok: true, packPath: null }
 }
 
 function normalizeCollectionKey(raw: string): string {
@@ -224,7 +261,8 @@ async function defaultCallWeKnoraTool(
 }
 
 function buildInspectReferencePackTool(
-  defaultPackPath: string,
+  projectPath: string,
+  defaultHintPath: string,
   maxOutputChars: number | undefined,
   deps?: Partial<MainControlReferenceToolDeps>,
 ): Tool {
@@ -237,13 +275,35 @@ function buildInspectReferencePackTool(
     parameters: {
       packPath: {
         type: "string",
-        description: `可选离线参考包绝对路径（省略时默认 ${defaultPackPath}）`,
+        description: `可选离线参考包绝对路径（省略时自动探测 165k/WeKnora 参考包，兜底 ${defaultHintPath}）`,
       },
     },
     execute: async (params) => {
-      const resolved = resolvePackPath(params.packPath, defaultPackPath)
+      let resolved: { ok: true; packPath: string | null } | { ok: false; error: string }
+      try {
+        resolved = await resolveEffectivePackPath(params.packPath, projectPath, deps)
+      } catch (err) {
+        const message = toErrorMessage(err)
+        if (message.includes("tech 隔离断言失败") || message.includes("REFERENCE_PACK_BLOCKED_COLLECTION")) {
+          return `错误：inspect_reference_pack 触发 K-11 安全拦截 - ${message}`
+        }
+        return formatMainControlMcpOutput(
+          { unavailable: true, packPath: null, message: `离线参考包不可用：${message}` },
+          maxOutputChars,
+        )
+      }
       if (!resolved.ok) {
         return `错误：inspect_reference_pack 参数不合法 - ${resolved.error}`
+      }
+      if (!resolved.packPath) {
+        return formatMainControlMcpOutput(
+          {
+            unavailable: true,
+            packPath: null,
+            message: "未在工作区、应用资源或默认参考目录发现离线 SQLite 参考包",
+          },
+          maxOutputChars,
+        )
       }
       try {
         const inspectFn =
@@ -282,7 +342,8 @@ function buildInspectReferencePackTool(
 }
 
 function buildSearchReferencePackTool(
-  defaultPackPath: string,
+  projectPath: string,
+  defaultHintPath: string,
   maxOutputChars: number | undefined,
   deps?: Partial<MainControlReferenceToolDeps>,
 ): Tool {
@@ -296,7 +357,7 @@ function buildSearchReferencePackTool(
       query: { type: "string", description: "检索关键词或考据短语（必填）", required: true },
       packPath: {
         type: "string",
-        description: `可选离线参考包绝对路径（省略时默认 ${defaultPackPath}）`,
+        description: `可选离线参考包绝对路径（省略时自动探测 165k/WeKnora 参考包，兜底 ${defaultHintPath}）`,
       },
       collections: {
         type: "array",
@@ -309,9 +370,33 @@ function buildSearchReferencePackTool(
       if (!query) {
         return "错误：search_reference_pack 需要非空 query 参数"
       }
-      const resolved = resolvePackPath(params.packPath, defaultPackPath)
+      let resolved: { ok: true; packPath: string | null } | { ok: false; error: string }
+      try {
+        resolved = await resolveEffectivePackPath(params.packPath, projectPath, deps)
+      } catch (err) {
+        const message = toErrorMessage(err)
+        if (message.includes("tech 隔离断言失败") || message.includes("REFERENCE_PACK_BLOCKED_COLLECTION")) {
+          return `错误：search_reference_pack 触发 K-11 安全拦截 - ${message}`
+        }
+        return formatMainControlMcpOutput(
+          { unavailable: true, packPath: null, query, hits: [], message: `离线参考包不可用：${message}` },
+          maxOutputChars,
+        )
+      }
       if (!resolved.ok) {
         return `错误：search_reference_pack 参数不合法 - ${resolved.error}`
+      }
+      if (!resolved.packPath) {
+        return formatMainControlMcpOutput(
+          {
+            unavailable: true,
+            packPath: null,
+            query,
+            hits: [],
+            message: "未在工作区、应用资源或默认参考目录发现离线 SQLite 参考包",
+          },
+          maxOutputChars,
+        )
       }
       const collections = normalizeCollectionsFilter(params.collections)
       const limit = clampInt(params.limit, 8, 1, 25)
@@ -476,14 +561,14 @@ function buildSearchWeKnoraReferenceTool(
 
 /** 创建 MainControl 按需只读参考知识库工具集（不影响静态 22 项基础白名单）。 */
 export function createMainControlReferenceTools(
-  _projectPath: string,
+  projectPath: string,
   deps?: Partial<MainControlReferenceToolDeps>,
 ): Tool[] {
-  const defaultPackPath = deps?.defaultPackPath ?? DEFAULT_WEKNORA_REF_PACK_PATH
+  const defaultHintPath = deps?.defaultPackPath ?? DEFAULT_WEKNORA_REF_PACK_PATH
   const maxOutputChars = deps?.maxOutputChars
   return [
-    buildInspectReferencePackTool(defaultPackPath, maxOutputChars, deps),
-    buildSearchReferencePackTool(defaultPackPath, maxOutputChars, deps),
+    buildInspectReferencePackTool(projectPath, defaultHintPath, maxOutputChars, deps),
+    buildSearchReferencePackTool(projectPath, defaultHintPath, maxOutputChars, deps),
     buildSearchWeKnoraReferenceTool(maxOutputChars, deps),
   ]
 }
