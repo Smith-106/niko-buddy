@@ -1810,3 +1810,13 @@ export type {
   OpenKbWikiPageInput,
 } from "./openkb-linter"
 export { rebindChapterSourceTaintInStore } from "./source-taint-tracker"
+
+// ── StoryForge 超越冲刺新增公共模块显式命名导出（零 export *，遵守体积棘轮）──
+export { BLIND_CONTINUATION_PROMOTED_FROM, DEFAULT_BLIND_SPLIT_RATIO, DEFAULT_BLIND_TRAINING_CHAPTER_CAP, DEFAULT_MIN_CHAPTER_CHARS, TrainingRuleSafetyError, acceptPendingTrainingRule, analyzeBlindContinuationPairs, assertSafeTrainingRulePayload, buildBlindContinuationPrompts, computeContinuationDiffMetrics, rejectPendingTrainingRule, runBlindContinuationTraining, sanitizeTrainingRuleText, synthesizePendingTrainingRules } from "./continuation-training"
+export type { AcceptedLearnedTrainingRule, BlindContinuationComparison, BlindContinuationPredictor, BlindContinuationPrompt, BlindContinuationTrainingInput, BlindContinuationTrainingResult, BlindTrainingChapterInput, ContinuationDiffMetrics, PendingTrainingRuleCandidate, RejectedTrainingRuleCandidate, TrainingRuleDimension, TrainingRuleStatus } from "./continuation-training"
+export { OverlapPipelineScheduler, PipelineSafetyViolationError, PipelineTimingCollector, assertDraftPendingForGate, assertGateAllowsPromotion, assertNoSalvageFailedGate, createChapterPipelineGuard, recordStartupPhaseTiming, runOverlappedChapterPipeline } from "./pipeline-concurrency"
+export type { ChapterPipelineGuard, OverlapPipelineRunConfig, OverlappedChapterReportItem, OverlappedDraftStatus, OverlappedGateOutcome, OverlappedPipelineResult, OverlappedWriterDraft, PipelineSafetyViolationCode, PipelineTimingEntry, PipelineTimingSummary } from "./pipeline-concurrency"
+export { DiagnosticBundleAuthorizationError, NOVEL_DIAGNOSTIC_BUNDLE_SCHEMA, buildRedactedDiagnosticBundle, computeSha256HexSync, redactDiagnosticString } from "./diagnostic-bundle"
+export type { BuildRedactedDiagnosticBundleInput, RedactedDiagnosticBundle, RedactedDiagnosticBundlePayload } from "./diagnostic-bundle"
+export { SKILL_MD_SCHEMA_ID, exportSkillToSkillMd, importSkillFromSkillMd, parseSkillMdDocument } from "./skill-md-exporter"
+export type { SkillMdExportOptions, SkillMdFrontmatter, SkillMdImportOptions, SkillMdNikoBuddyMetadata, SkillMdParseResult } from "./skill-md-exporter"
