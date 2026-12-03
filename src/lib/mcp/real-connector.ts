@@ -2,7 +2,6 @@ import type { McpConfig, McpServerConfig } from "./config"
 import type { McpJsonSchema, McpToolCaller, McpToolCallRequest, McpToolCallResult, McpToolDescriptor } from "./types"
 import { DEFAULT_JSON_RPC_TIMEOUT_MS, JsonRpcClient, JsonRpcServerError } from "./transport/json-rpc"
 import { TauriStdioTransport } from "./transport/stdio"
-import { assertStdioJsonNoTechLeak, auditStdioMcpPayload } from "./stdio-audit-guard"
 import { toErrorMessage } from "@/lib/utils"
 
 export const DEFAULT_MCP_CALL_TIMEOUT_MS =
@@ -192,6 +191,7 @@ export class RealMcpConnector {
         throw rpcError
       }
       const content = extractMcpText(result)
+      const { assertStdioJsonNoTechLeak, auditStdioMcpPayload } = await import("./stdio-audit-guard")
       const audit = auditStdioMcpPayload(content, { license: server?.license })
       if (!audit.allowed) {
         throw new Error(audit.reason)

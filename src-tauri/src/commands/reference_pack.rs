@@ -23,6 +23,9 @@ const DEFAULT_SEARCH_LIMIT: usize = 12;
 const MAX_SEARCH_LIMIT: usize = 50;
 const SNIPPET_MAX_CHARS: usize = 240;
 const ALLOWED_EXTENSIONS: &[&str] = &["sqlite", "sqlite3", "db"];
+const FAST_FTS_CANDIDATE_MULTIPLIER: usize = 8;
+const FAST_FTS_CANDIDATE_MIN: usize = 80;
+const FAST_FTS_CANDIDATE_MAX: usize = 1000;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -289,24 +292,12 @@ fn normalize_requested_collections(
     }
 }
 
-fn query_fts_rows(
-    conn: &Connection,
-    match_expr: &str,
+fn append_page_filters(
+    sql: &mut String,
+    bind_values: &mut Vec<Value>,
     collections: Option<&[String]>,
     include_drafts: bool,
-    limit: usize,
-) -> Result<Vec<ReferencePackHit>, String> {
-    let mut sql = String::from(
-        "SELECT wp.id, wp.collection, wp.title, wp.slug, wp.wiki_path, wp.page_type, wp.status,
-                wp.summary, SUBSTR(wp.content, 1, 600) AS excerpt,
-                bm25(wiki_pages_fts, 4.0, 2.0, 1.0) AS rank
-         FROM wiki_pages_fts
-         JOIN wiki_pages wp ON wp.rowid_id = wiki_pages_fts.rowid
-         WHERE wiki_pages_fts MATCH ?
-           AND LOWER(wp.collection) NOT IN ('tech', 'blocked')",
-    );
-    let mut bind_values: Vec<Value> = vec![Value::Text(match_expr.to_string())];
-
+) {
     if !include_drafts {
         sql.push_str(" AND LOWER(wp.status) != 'draft'");
     }
@@ -319,11 +310,15 @@ fn query_fts_rows(
             bind_values.push(Value::Text(col.clone()));
         }
     }
-    sql.push_str(" ORDER BY rank ASC LIMIT ?");
-    bind_values.push(Value::Integer(limit as i64));
+}
 
+fn execute_fts_hit_query(
+    conn: &Connection,
+    sql: &str,
+    bind_values: &[Value],
+) -> Result<Vec<ReferencePackHit>, String> {
     let mut stmt = conn
-        .prepare(&sql)
+        .prepare(sql)
         .map_err(|e| format!("REFERENCE_PACK_PREPARE_FAILED: {e}"))?;
     let rows = stmt
         .query_map(params_from_iter(bind_values.iter()), |row| {
@@ -361,6 +356,68 @@ fn query_fts_rows(
         hits.push(item.map_err(|e| format!("REFERENCE_PACK_ROW_DECODE_FAILED: {e}"))?);
     }
     Ok(hits)
+}
+
+fn query_fts_rows(
+    conn: &Connection,
+    match_expr: &str,
+    collections: Option<&[String]>,
+    include_drafts: bool,
+    limit: usize,
+) -> Result<Vec<ReferencePackHit>, String> {
+    // 先物化 FTS5 Top-K 候选行再回表过滤，避免大命中集合触发全量 B-tree 随机 IO 与 temp B-tree 排序；
+    // 若稀疏 collection / draft 过滤后不足 limit 条，回退精确全量 JOIN 保证无损召回。
+    let candidate_limit = limit
+        .saturating_mul(FAST_FTS_CANDIDATE_MULTIPLIER)
+        .clamp(FAST_FTS_CANDIDATE_MIN, FAST_FTS_CANDIDATE_MAX);
+    let mut fast_sql = String::from(
+        "WITH top_fts AS MATERIALIZED (
+             SELECT rowid, bm25(wiki_pages_fts, 4.0, 2.0, 1.0) AS rank
+             FROM wiki_pages_fts
+             WHERE wiki_pages_fts MATCH ?
+             ORDER BY rank ASC
+             LIMIT ?
+         )
+         SELECT wp.id, wp.collection, wp.title, wp.slug, wp.wiki_path, wp.page_type, wp.status,
+                wp.summary, SUBSTR(wp.content, 1, 600) AS excerpt,
+                top_fts.rank AS rank
+         FROM top_fts
+         JOIN wiki_pages wp ON wp.rowid_id = top_fts.rowid
+         WHERE LOWER(wp.collection) NOT IN ('tech', 'blocked')",
+    );
+    let mut fast_binds: Vec<Value> = vec![
+        Value::Text(match_expr.to_string()),
+        Value::Integer(candidate_limit as i64),
+    ];
+    append_page_filters(&mut fast_sql, &mut fast_binds, collections, include_drafts);
+    fast_sql.push_str(" ORDER BY top_fts.rank ASC LIMIT ?");
+    fast_binds.push(Value::Integer(limit as i64));
+
+    let fast_hits = execute_fts_hit_query(conn, &fast_sql, &fast_binds)?;
+    if fast_hits.len() >= limit {
+        return Ok(fast_hits);
+    }
+
+    let mut exact_sql = String::from(
+        "SELECT wp.id, wp.collection, wp.title, wp.slug, wp.wiki_path, wp.page_type, wp.status,
+                wp.summary, SUBSTR(wp.content, 1, 600) AS excerpt,
+                bm25(wiki_pages_fts, 4.0, 2.0, 1.0) AS rank
+         FROM wiki_pages_fts
+         JOIN wiki_pages wp ON wp.rowid_id = wiki_pages_fts.rowid
+         WHERE wiki_pages_fts MATCH ?
+           AND LOWER(wp.collection) NOT IN ('tech', 'blocked')",
+    );
+    let mut exact_binds: Vec<Value> = vec![Value::Text(match_expr.to_string())];
+    append_page_filters(
+        &mut exact_sql,
+        &mut exact_binds,
+        collections,
+        include_drafts,
+    );
+    exact_sql.push_str(" ORDER BY rank ASC LIMIT ?");
+    exact_binds.push(Value::Integer(limit as i64));
+
+    execute_fts_hit_query(conn, &exact_sql, &exact_binds)
 }
 
 pub(crate) fn inspect_pack_sync(pack_path: &str) -> Result<ReferencePackInspectResult, String> {
@@ -761,5 +818,161 @@ mod tests {
         }
         let view_err = inspect_pack_sync(spoof.to_str().unwrap()).unwrap_err();
         assert!(view_err.contains("REFERENCE_PACK_INVALID_SCHEMA"));
+    }
+
+    #[test]
+    fn test_sparse_collection_triggers_exact_fallback_without_recall_loss() {
+        let path = temp_pack_path("sparse_fallback", "sqlite");
+        seed_test_pack(&path);
+        let conn = Connection::open(&path).unwrap();
+        let insert_doc = |id: &str, col: &str, title: &str, summary: &str, content: &str| {
+            conn.execute(
+                "INSERT INTO wiki_pages (
+                   id, collection, kb_id, kb_name, slug, title, page_type, status,
+                   wiki_path, category_path, summary, content, aliases, updated_at
+                 ) VALUES (?, ?, 'kb1', 'KB', ?, ?, 'concept', 'published', ?, '[]', ?, ?, '[]', '')",
+                rusqlite::params![
+                    id,
+                    col,
+                    id,
+                    title,
+                    format!("{col}/{id}"),
+                    summary,
+                    content
+                ],
+            )
+            .unwrap();
+            let rowid = conn.last_insert_rowid();
+            let t_tok = crate::canon::store_state::tokenize_fts_cjk(title);
+            let s_tok = crate::canon::store_state::tokenize_fts_cjk(summary);
+            let c_tok = crate::canon::store_state::tokenize_fts_cjk(content);
+            conn.execute(
+                "INSERT INTO wiki_pages_fts(rowid, title_tokens, summary_tokens, content_tokens) VALUES (?, ?, ?, ?)",
+                rusqlite::params![rowid, t_tok, s_tok, c_tok],
+            )
+            .unwrap();
+        };
+
+        // 95 篇在 title+summary+content 高频命中“稀疏词汇”的 corpus 文档占满 Top-80
+        for idx in 0..95 {
+            let id = format!("c_{idx}");
+            insert_doc(
+                &id,
+                "corpus",
+                "稀疏词汇 高频词条",
+                "稀疏词汇 高频摘要",
+                "稀疏词汇 稀疏词汇 语料正文",
+            );
+        }
+        // 仅 2 篇 lexicon 文档在 content 低权命中“稀疏词汇”，必落于全局 Top-80 之外
+        insert_doc(
+            "lex_1",
+            "lexicon",
+            "无关联标题一",
+            "普通辞书条目",
+            "正文末尾附注：稀疏词汇 补充词条，其余为大量无关衬字用于稀释长度。",
+        );
+        insert_doc(
+            "lex_2",
+            "lexicon",
+            "无关联标题二",
+            "另一条辞书",
+            "同样只在正文出现的 稀疏词汇 记录。",
+        );
+        drop(conn);
+
+        let res = search_pack_sync(
+            path.to_str().unwrap(),
+            "稀疏词汇",
+            Some(vec!["lexicon".to_string()]),
+            Some(5),
+            Some(false),
+        )
+        .unwrap();
+        let ids: Vec<&str> = res.hits.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(ids.len(), 2);
+        assert!(ids.contains(&"lex_1"));
+        assert!(ids.contains(&"lex_2"));
+    }
+
+    #[test]
+    #[ignore = "Requires live D:\\writing\\_reference-packs\\corpus-165k-bm25.sqlite built by Phase 2B"]
+    fn bench_real_corpus_165k_bm25_pack_via_reference_pack_search() {
+        let pack_path = "D:/writing/_reference-packs/corpus-165k-bm25.sqlite";
+        let path_obj = Path::new(pack_path);
+        assert!(
+            path_obj.exists(),
+            "missing Phase 2B SQLite pack at {pack_path}"
+        );
+
+        crate::fs_scope::with_test_scope_override(true, None, || {
+            crate::fs_scope::grant_open_file(path_obj).unwrap();
+
+            let inspected = inspect_pack_sync(pack_path).unwrap();
+            assert_eq!(inspected.pack_id, "corpus-165k-bm25");
+            assert!(
+                inspected.total_pages >= 100_000,
+                "expected >= 100k docs, got {}",
+                inspected.total_pages
+            );
+            assert!(
+                inspected.size_bytes <= 6_227_702_579,
+                "expected <= 5.8 GiB, got {} bytes",
+                inspected.size_bytes
+            );
+            assert!(!inspected.collection_counts.contains_key("tech"));
+            assert!(!inspected.collection_counts.contains_key("blocked"));
+
+            let cases: [(&str, &str); 4] = [
+                ("宗廟 祭祀", "corpus"),
+                ("长安 明月", "corpus"),
+                ("同义词 成语", "lexicon"),
+                ("克苏鲁 神话", "world_ref"),
+            ];
+
+            // Warmup read cache before timed iterations
+            let _ = search_pack_sync(pack_path, cases[0].0, None, Some(10), Some(false)).unwrap();
+
+            for (query, col) in cases {
+                let cols = Some(vec![col.to_string()]);
+                let mut timings = Vec::with_capacity(10);
+                let mut last_hits = 0usize;
+                let mut top_title = String::new();
+                for _ in 0..10 {
+                    let t0 = Instant::now();
+                    let res =
+                        search_pack_sync(pack_path, query, cols.clone(), Some(10), Some(false))
+                            .unwrap();
+                    timings.push(t0.elapsed().as_secs_f64() * 1000.0);
+                    assert!(res
+                        .hits
+                        .iter()
+                        .all(|h| h.collection != "tech" && h.collection != "blocked"));
+                    last_hits = res.hits.len();
+                    top_title = res
+                        .hits
+                        .first()
+                        .map(|h| h.title.clone())
+                        .unwrap_or_default();
+                }
+                timings.sort_by(|a, b| a.total_cmp(b));
+                let median_ms = timings[timings.len() / 2];
+                println!(
+                    "[rust-bench] query=\"{query}\" col={col} hits={last_hits} median_ms={median_ms:.2} top=\"{top_title}\""
+                );
+                assert!(last_hits > 0, "expected hits > 0 for query {query}");
+                assert!(
+                    median_ms < 25.0,
+                    "expected median_ms < 25ms for {query}, got {median_ms:.2}ms"
+                );
+            }
+            println!(
+                "[rust-bench] total_pages={} size_bytes={} size_gib={:.3} counts={:?}",
+                inspected.total_pages,
+                inspected.size_bytes,
+                inspected.size_bytes as f64 / 1_073_741_824.0,
+                inspected.collection_counts
+            );
+        });
     }
 }
