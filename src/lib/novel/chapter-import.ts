@@ -12,11 +12,15 @@ import type { IngestChapterOptions, IngestResult } from "./chapter-ingest"
 import { parseChapterNumber } from "./chapter-meta"
 import { isBareChapterLabel, resolveChapterTitle } from "./chapter-typography"
 import { flattenMdFilesBase, invalidateChapterCache } from "./chapter-utils"
+import { runDocumentQualityGate, type DocumentQualityGateResult } from "./document-quality-gate"
 import type { FileNode } from "@/types/wiki"
 
-export const CHAPTER_IMPORT_EXTENSIONS = ["txt", "md", "mdx", "doc", "docx"] as const
+export const CHAPTER_IMPORT_EXTENSIONS = ["txt", "md", "mdx", "doc", "docx", "html", "htm", "epub"] as const
 
 const CHAPTER_IMPORT_EXTENSION_SET = new Set<string>(CHAPTER_IMPORT_EXTENSIONS)
+
+const EPUB_MAX_ENTRIES = 4096
+const EPUB_MAX_TOTAL_BYTES = 64 * 1024 * 1024
 
 export interface ChapterImportCandidate {
   path: string
@@ -54,12 +58,14 @@ export interface WholeTxtPreviewResult {
   chapters: SplitNovelTextChapter[]
   totalWords: number
   warnings: string[]
+  qualityReport?: DocumentQualityGateResult
 }
 
 export interface WholeTxtChapterImportOptions {
   /** false = 草稿 (draft)；true = 已定稿 (final)。严禁在导入函数内自动调 ingestChapter！ */
   finalForMemoryExtraction?: boolean
   rawText?: string
+  rawBytes?: Uint8Array
   /** 默认 "auto-offset"（顺延至 maxExisting + 1 起，绝不覆写/造同号冲突） */
   conflictStrategy?: "auto-offset" | "append-after-max" | "keep-detected"
   startChapterNumber?: number
@@ -73,6 +79,7 @@ export interface WholeTxtChapterImportResult {
   skippedCount: number
   remappedCount: number
   warnings: string[]
+  qualityReport?: DocumentQualityGateResult
 }
 
 type IngestChapterDependency = (
@@ -222,7 +229,7 @@ function stripChapterPrefix(title: string): string {
 
 function cleanImportedChapterTitleSuffix(title: string): string {
   return title
-    .replace(/\.(txt|mdx?|docx?|rtf)$/i, "")
+    .replace(/\.(txt|mdx?|docx?|rtf|html?|epub)$/i, "")
     .replace(/^[-_—–\s:：，、.。]+/, "")
     .trim()
 }
@@ -381,6 +388,239 @@ export function extractImportFingerprint(markdown: string): string | null {
   return m ? m[1].trim() : null
 }
 
+function getPathExtension(path: string): string {
+  const fileName = getFileName(path)
+  if (!fileName || !fileName.includes(".")) return ""
+  return fileName.split(".").pop()?.toLowerCase() ?? ""
+}
+
+const HTML_ENTITIES: Readonly<Record<string, string>> = {
+  nbsp: " ",
+  amp: "&",
+  lt: "<",
+  gt: ">",
+  quot: '"',
+  apos: "'",
+  mdash: "—",
+  ndash: "–",
+  hellip: "…",
+  ldquo: "“",
+  rdquo: "”",
+  lsquo: "‘",
+  rsquo: "’",
+  copy: "©",
+}
+
+function decodeHtmlEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (full, entity: string) => {
+    const lower = entity.toLowerCase()
+    if (HTML_ENTITIES[lower] !== undefined) return HTML_ENTITIES[lower]
+    if (lower.startsWith("#x")) {
+      const cp = Number.parseInt(lower.slice(2), 16)
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    if (lower.startsWith("#")) {
+      const cp = Number.parseInt(lower.slice(1), 10)
+      return Number.isFinite(cp) && cp > 0 && cp <= 0x10ffff ? String.fromCodePoint(cp) : full
+    }
+    return full
+  })
+}
+
+/**
+ * 确定性 HTML/XHTML 纯文本提取（剥离 script/style/注释，保留块级换行并解码实体）。
+ */
+export function extractPlainTextFromHtml(rawHtml: string): string {
+  if (!rawHtml) return ""
+  const withoutBlocks = rawHtml
+    .replace(/<!--[\s\S]*?-->/g, " ")
+    .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, " ")
+    .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, " ")
+    .replace(/<noscript\b[^>]*>[\s\S]*?<\/noscript>/gi, " ")
+  const withLineBreaks = withoutBlocks
+    .replace(/<(?:br|hr)\b[^>]*\/?>/gi, "\n")
+    .replace(/<\/(?:p|div|h[1-6]|li|tr|section|article|blockquote|header|footer|aside|main|nav)\s*>/gi, "\n")
+    .replace(/<(?:p|div|h[1-6]|li|tr|section|article|blockquote)\b[^>]*>/gi, "\n")
+  const noTags = withLineBreaks.replace(/<\/?[a-zA-Z!][a-zA-Z0-9:-]*(?:\s+[^<>]*)?\/?>/g, "")
+  const decoded = decodeHtmlEntities(noTags)
+  return decoded
+    .replace(/\r\n?/g, "\n")
+    .split("\n")
+    .map((line) => line.replace(/[ \t]+/g, " ").trim())
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+}
+
+interface ZipEntryMeta {
+  name: string
+  compression: number
+  compressedSize: number
+  uncompressedSize: number
+  localHeaderOffset: number
+}
+
+function readZipCentralDirectory(bytes: Uint8Array): ZipEntryMeta[] {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  let eocdOffset = -1
+  const minOffset = Math.max(0, bytes.length - 65557)
+  for (let i = bytes.length - 22; i >= minOffset; i -= 1) {
+    if (view.getUint32(i, true) === 0x06054b50) {
+      eocdOffset = i
+      break
+    }
+  }
+  if (eocdOffset < 0) throw new Error("EPUB 解析失败：无效的 ZIP 归档（缺少 EOCD）")
+  const entryCount = view.getUint16(eocdOffset + 10, true)
+  const cdOffset = view.getUint32(eocdOffset + 16, true)
+  if (entryCount > EPUB_MAX_ENTRIES) {
+    throw new Error(`EPUB 条目数 ${entryCount} 超出安全上限 ${EPUB_MAX_ENTRIES}`)
+  }
+
+  const decoder = new TextDecoder("utf-8")
+  const entries: ZipEntryMeta[] = []
+  let cursor = cdOffset
+  let declaredTotal = 0
+  for (let i = 0; i < entryCount; i += 1) {
+    if (cursor + 46 > bytes.length || view.getUint32(cursor, true) !== 0x02014b50) {
+      throw new Error("EPUB 解析失败：Central Directory 条目损坏")
+    }
+    const compression = view.getUint16(cursor + 10, true)
+    const compressedSize = view.getUint32(cursor + 20, true)
+    const uncompressedSize = view.getUint32(cursor + 24, true)
+    const nameLen = view.getUint16(cursor + 28, true)
+    const extraLen = view.getUint16(cursor + 30, true)
+    const commentLen = view.getUint16(cursor + 32, true)
+    const localHeaderOffset = view.getUint32(cursor + 42, true)
+    declaredTotal += uncompressedSize
+    if (declaredTotal > EPUB_MAX_TOTAL_BYTES) {
+      throw new Error(`EPUB 解压体积超出安全上限 ${EPUB_MAX_TOTAL_BYTES}`)
+    }
+    const name = decoder.decode(bytes.subarray(cursor + 46, cursor + 46 + nameLen))
+    entries.push({ name, compression, compressedSize, uncompressedSize, localHeaderOffset })
+    cursor += 46 + nameLen + extraLen + commentLen
+  }
+  return entries
+}
+
+async function readZipEntryText(bytes: Uint8Array, entry: ZipEntryMeta): Promise<string> {
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength)
+  const off = entry.localHeaderOffset
+  if (off + 30 > bytes.length || view.getUint32(off, true) !== 0x04034b50) {
+    throw new Error(`EPUB 条目 '${entry.name}' 本地头损坏`)
+  }
+  const nameLen = view.getUint16(off + 26, true)
+  const extraLen = view.getUint16(off + 28, true)
+  const dataStart = off + 30 + nameLen + extraLen
+  const slice = bytes.subarray(dataStart, dataStart + entry.compressedSize)
+
+  if (entry.compression === 0) {
+    return new TextDecoder("utf-8").decode(slice)
+  }
+  if (entry.compression === 8) {
+    if (typeof DecompressionStream === "undefined") {
+      throw new Error("当前运行时不支持 deflate-raw 解压")
+    }
+    const copy = new Uint8Array(slice.byteLength)
+    copy.set(slice)
+    const stream = new Blob([copy]).stream().pipeThrough(new DecompressionStream("deflate-raw"))
+    const outBuf = await new Response(stream).arrayBuffer()
+    if (outBuf.byteLength > EPUB_MAX_TOTAL_BYTES) {
+      throw new Error(`EPUB 条目 '${entry.name}' 实际解压体积超限`)
+    }
+    return new TextDecoder("utf-8").decode(new Uint8Array(outBuf))
+  }
+  throw new Error(`不支持的 EPUB 压缩方式 (${entry.compression})`)
+}
+
+function resolveOpfRelativePath(opfPath: string, href: string): string {
+  const cleanHref = href.split("#")[0]?.trim() ?? ""
+  const baseParts = opfPath.split("/")
+  baseParts.pop()
+  const rawParts = [...baseParts, ...cleanHref.split("/")]
+  const resolved: string[] = []
+  for (const part of rawParts) {
+    if (!part || part === ".") continue
+    if (part === "..") resolved.pop()
+    else resolved.push(part)
+  }
+  return resolved.join("/")
+}
+
+function extractXmlAttr(tagBody: string, attrName: string): string | null {
+  const re = new RegExp(`\\b${attrName}\\s*=\\s*(?:"([^"]*)"|'([^']*)')`, "i")
+  const m = tagBody.match(re)
+  return m ? (m[1] ?? m[2] ?? null) : null
+}
+
+function parseOpfSpinePaths(opfPath: string, opfXml: string): string[] {
+  const manifest = new Map<string, string>()
+  for (const m of opfXml.matchAll(/<item\b([^>]*?)>/gi)) {
+    const id = extractXmlAttr(m[1] ?? "", "id")
+    const href = extractXmlAttr(m[1] ?? "", "href")
+    if (id && href) manifest.set(id, href)
+  }
+  const ordered: string[] = []
+  for (const m of opfXml.matchAll(/<itemref\b([^>]*?)>/gi)) {
+    const idref = extractXmlAttr(m[1] ?? "", "idref")
+    const href = idref ? manifest.get(idref) : undefined
+    if (href) ordered.push(resolveOpfRelativePath(opfPath, href))
+  }
+  return ordered
+}
+
+/**
+ * 纯 TS 确定性 EPUB 正文提取（解析 ZIP → container.xml → OPF → spine 顺序 XHTML）。
+ */
+export async function extractEpubTextFromBytes(bytes: Uint8Array): Promise<string> {
+  const entries = readZipCentralDirectory(bytes)
+  const byName = new Map(entries.map((e) => [e.name, e]))
+
+  const containerEntry = byName.get("META-INF/container.xml")
+  let contentPaths: string[] = []
+  if (containerEntry) {
+    const containerXml = await readZipEntryText(bytes, containerEntry)
+    const rootTag = containerXml.match(/<rootfile\b([^>]*?)>/i)?.[1] ?? ""
+    const opfPath = extractXmlAttr(rootTag, "full-path")
+    if (opfPath && byName.has(opfPath)) {
+      const opfXml = await readZipEntryText(bytes, byName.get(opfPath)!)
+      contentPaths = parseOpfSpinePaths(opfPath, opfXml)
+    }
+  }
+  if (contentPaths.length === 0) {
+    contentPaths = entries
+      .map((e) => e.name)
+      .filter((name) => !name.startsWith("META-INF/") && /\.(?:xhtml|html?)$/i.test(name))
+      .sort()
+  }
+
+  const pages: string[] = []
+  for (const docPath of contentPaths) {
+    const entry = byName.get(docPath)
+    if (!entry) continue
+    const xhtml = await readZipEntryText(bytes, entry)
+    const plain = extractPlainTextFromHtml(xhtml)
+    if (plain) pages.push(plain)
+  }
+  return pages.join("\f")
+}
+
+async function readNormalizedImportSource(
+  sourcePath: string,
+  options?: { rawText?: string; rawBytes?: Uint8Array },
+): Promise<{ rawText: string; gate: DocumentQualityGateResult }> {
+  const ext = getPathExtension(sourcePath)
+  let raw = ""
+  if (options?.rawBytes && ext === "epub") {
+    raw = await extractEpubTextFromBytes(options.rawBytes)
+  } else {
+    raw = options?.rawText !== undefined ? options.rawText : await readFile(sourcePath)
+  }
+  const extracted = ext === "html" || ext === "htm" ? extractPlainTextFromHtml(raw) : raw
+  const gate = runDocumentQualityGate(extracted, { sourcePath })
+  return { rawText: raw, gate }
+}
+
 async function importChapterCandidates(
   projectPath: string,
   candidates: readonly ChapterImportCandidate[],
@@ -398,11 +638,10 @@ async function importChapterCandidates(
     const detectedNumber = chapterSortNumber(candidate)
     const chapterNumber = detectedNumber ?? index + 1
     try {
-      const content = await readFile(candidate.path)
-      // 正文标题可补全文件名缺失的章节名
+      const { rawText, gate } = await readNormalizedImportSource(candidate.path)
+      const content = gate.cleanedText || rawText
       const title = titleFromCandidate(candidate, chapterNumber, content)
-      const fingerprint = buildImportFingerprint(candidate.path, content)
-      // 幂等：同指纹已落盘（任意 -N 后缀变体）→ 复用既有路径，不复写
+      const fingerprint = buildImportFingerprint(candidate.path, rawText)
       const stem = makeSafeFileSlug(stripChapterPrefix(title), "")
         ? `chapter-${String(chapterNumber).padStart(3, "0")}-${makeSafeFileSlug(stripChapterPrefix(title), "")}`
         : `chapter-${String(chapterNumber).padStart(3, "0")}`
@@ -471,21 +710,33 @@ async function collectExistingChapterNumbers(chaptersDir: string): Promise<{ use
   return { usedNumbers, maxExisting }
 }
 
+function collectQualityGateWarnings(gate: DocumentQualityGateResult): string[] {
+  const warnings: string[] = []
+  if (gate.headerFooterRemovedCount > 0) {
+    warnings.push(`已自动清理 ${gate.headerFooterRemovedCount} 行跨页重复页眉/页脚`)
+  }
+  if (gate.watermarkRemovedCount > 0) {
+    warnings.push(`已自动清理 ${gate.watermarkRemovedCount} 行版权/盗版水印横幅`)
+  }
+  return warnings
+}
+
 /**
  * 整本 TXT 拆章预览（P1-03：纯读零写，绝不触碰 book-analysis/library.json）。
  */
 export async function previewWholeTxtChapters(
   sourcePath: string,
-  options?: { rawText?: string },
+  options?: { rawText?: string; rawBytes?: Uint8Array },
 ): Promise<WholeTxtPreviewResult> {
-  const raw = options?.rawText !== undefined ? options.rawText : await readFile(sourcePath)
-  const chapters = splitNovelTextToChapters(raw)
+  const { gate } = await readNormalizedImportSource(sourcePath, options)
+  const chapters = splitNovelTextToChapters(gate.cleanedText)
   const totalWords = chapters.reduce((sum, chapter) => sum + chapter.wordCount, 0)
-  const warnings: string[] = []
+  const warnings = collectQualityGateWarnings(gate)
 
   if (chapters.length === 0) {
+    if (gate.diagnosisMessage) warnings.push(gate.diagnosisMessage)
     warnings.push("未识别到章节标题，请确认文件包含行首「第X章」或「Chapter X」等章节标记")
-    return { chapters, totalWords, warnings }
+    return { chapters, totalWords, warnings, qualityReport: gate }
   }
 
   const seenNumbers = new Map<number, number>()
@@ -509,16 +760,13 @@ export async function previewWholeTxtChapters(
     warnings.push(`有 ${missingNumberCount} 个章节未能解析出数字章号，导入时将按顺序自动编号`)
   }
 
-  return { chapters, totalWords, warnings }
+  return { chapters, totalWords, warnings, qualityReport: gate }
 }
 
 /**
- * 整本 TXT 拆章导入到 `wiki/chapters/`（P1-03）。
+ * 整本 TXT/HTML/EPUB 拆章导入到 `wiki/chapters/`（P1-03 + MOD-14）。
  *
- * - 默认 `conflictStrategy: "auto-offset"`：与既有章号冲突时自动顺延至 `maxExisting + 1` 起，
- *   绝不覆写既有章节，也绝不制造 `duplicateChapters`。
- * - 全部新章节经 `writeFileAtomic` 原子落盘，附规范 frontmatter 与 `import_source_fingerprint`。
- * - 严守 Draft-first：本函数只落盘章节文件，**绝不自动调用 `ingestChapter`**。
+ * - 严守 Draft-first：默认写为 `chapter_status: draft`，**绝不自动调用 `ingestChapter`**。
  */
 export async function importWholeTxtNovel(
   projectPath: string,
@@ -530,29 +778,26 @@ export async function importWholeTxtNovel(
   const chaptersDir = `${pp}/wiki/chapters`
   const finalForMemoryExtraction = options.finalForMemoryExtraction ?? false
   const conflictStrategy = options.conflictStrategy ?? "auto-offset"
-  const raw = options.rawText !== undefined ? options.rawText : await readFile(sourcePath)
-  const splitChapters = splitNovelTextToChapters(raw)
+  const { gate } = await readNormalizedImportSource(sourcePath, {
+    rawText: options.rawText,
+    rawBytes: options.rawBytes,
+  })
+  const splitChapters = splitNovelTextToChapters(gate.cleanedText)
   const detectedCount = splitChapters.length
-  const warnings: string[] = []
+  const warnings = collectQualityGateWarnings(gate)
 
   if (detectedCount === 0) {
-    return {
-      imported: [],
-      detectedCount: 0,
-      skippedCount: 0,
-      remappedCount: 0,
-      warnings: ["未识别到可导入的章节标题"],
-    }
+    if (gate.diagnosisMessage) warnings.push(gate.diagnosisMessage)
+    warnings.push("未识别到可导入的章节标题")
+    return { imported: [], detectedCount: 0, skippedCount: 0, remappedCount: 0, warnings, qualityReport: gate }
   }
 
-  try {
-    await createDirectory(chaptersDir)
-  } catch (err) {
+  await createDirectory(chaptersDir).catch((err) => {
     logger.warn("Chapter Import", "create chapters directory failed (continuing)", {
       chaptersDir,
       error: toErrorMessage(err),
     })
-  }
+  })
 
   const { usedNumbers, maxExisting } = await collectExistingChapterNumbers(chaptersDir)
   const allocatedNumbers = new Set<number>(usedNumbers)
@@ -565,9 +810,7 @@ export async function importWholeTxtNovel(
 
   let appendCursor = Math.max(maxExisting + 1, explicitStart ?? 1)
   const allocateNextFree = (): number => {
-    while (allocatedNumbers.has(appendCursor)) {
-      appendCursor += 1
-    }
+    while (allocatedNumbers.has(appendCursor)) appendCursor += 1
     const picked = appendCursor
     appendCursor += 1
     return picked
@@ -669,6 +912,7 @@ export async function importWholeTxtNovel(
     skippedCount,
     remappedCount,
     warnings,
+    qualityReport: gate,
   }
 }
 

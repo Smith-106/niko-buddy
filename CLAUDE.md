@@ -42,7 +42,7 @@
 | 章节摄取/快照 | `src/lib/novel/chapter-ingest-output.ts` + `chapter-snapshot-normalize.ts`（ARCH-1 拆分） |
 | 深章 task-brief | `src/lib/novel/deep-chapter-task-brief.ts`（ARCH-1 从 `deep-chapter-generation` 拆出） |
 | 大纲多智能体编排 | `src/lib/novel/outline-multi-agent-orchestrator.ts` + `outline-dynamic-agent-planner.ts` + `outline-result-protocol.ts` + `outline-agent-context.ts` + `outline-workflow-state.ts`（纯逻辑，自 v3 提取模式）+ `outline-multi-agent-adapter.ts`（v2 接线：streamChat + deep-outline 降级） |
-| 大纲结构化真源（P0） | `src/lib/novel/outline-model.ts` + `outline-model-parse.ts` + `outline-model-render.ts`（P0 登记：类型/校验/digest；md→model 三级识别解析；model→md 确定性幂等渲染。sidecar JSON 为真源，md 为投影；命名避让 `src-tauri/src/canon/*` 三表） |
+| 大纲结构化真源（P0） | `src/lib/novel/outline-model.ts` + `outline-model-parse.ts`（P0 登记：类型/校验/digest；md→model 三级识别解析；sidecar JSON 为真源，md 为投影；命名避让 `src-tauri/src/canon/*` 三表） |
 | UI 闭环 | `src/components/chat/chat-panel.tsx` + `chat-message.tsx` + `chat-resume.ts` |
 | 公开 Barrel 与依赖边界 | `src/lib/novel/index.ts`（唯一公开顶层 barrel，原 `mod.ts` 已退役；外部层仅经 `@/lib/novel` 或 `eslint.config.js` 受控 `novel-deferred` 21 模块白名单导入）+ `eslint.config.js`（Tier 1 `error` + Tier 2 `warn` + `boundaries/dependencies`） |
 | 测试脚手架目录 | `src/test-helpers/`（`chat-panel/chat-panel-test-setup.tsx` + `chat-panel-test-fixtures.ts` + `stage-output-journal-test-helpers.ts` + `component-test-utils.tsx`；与生产源码隔离，由 `gen-module-atlas.mjs` 与 `check-consistency.mjs` 自动排除） |
@@ -92,6 +92,16 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 | 主控三档固定工具掩码 | `src/lib/novel/main-control.ts`（`MAIN_CONTROL_TOOL_MASKS` 与 `RunMainControlOptions.intentToolMask`，`main-control-view.tsx` 仅经 `@/lib/novel` barrel 调用；`tools-schema.ts`/`runner.ts` 过滤 `virtual`、`apply-skill.ts` Schema 静态化） |
 | 零 Key ACP 直达与新手引导闭环 | `src/components/project/create-project-dialog.tsx`（草稿保留 + 零 Key `landingView: "antigravityAcp"` 跳转）与 `src/App.tsx` / `welcome-screen.tsx` / `director-view.tsx` / `autonomous-incubator-dialog.tsx` |
 
+## v2.39.0 Wave 2–5 架构收口新增锚点（2026-12-03 同步）
+
+| 能力 | 锚点 |
+|------|------|
+| 结构化 JSON Schema 适配与修复 | `src/lib/llm-schema-adapter.ts`（`applyJsonSchemaOverride` 覆盖 OpenAI/Responses/Ollama/Google Gemini + `parseStructuredJsonOutput` `jsonrepair` 容错；接入 `llm-providers.ts` 与 `chapter-ingest-extraction.ts`） |
+| 书籍规则未知字段纠偏校验 | `src/lib/novel/book-rules.ts`（`validateBookRulesSchema` / `collectUnknownBookRulesFields` / `levenshteinDistance` 递归拼写建议） |
+| 审查门控 rule-stack 接线 | `src/lib/novel/review-adapter.ts`（`evaluateReviewFindingsThroughRuleStack` 接入 `combinePacks` + `runRuleStack` 执行 `P0>P1>P2` 硬短路与 `isFinale` 升格） |
+| 确定性租约与 CAS 修订守卫 | `src/lib/novel/lease-cas.ts`（`LeaseToken` / `CasConflictError` / `assertCasRevision` / `compareAndSwapState`；相对 `./lease-cas` 接入 `stage-output-journal.ts` 与 `main-control.ts`） |
+| 属性测试与体积棘轮收紧 | `src/lib/novel/{trust-grader,outline-model-parse}.spec.ts` 与 `src/lib/llm-providers.spec.ts` 新增 `fast-check` 不变量；`scripts/size-ratchet-baseline.json` 收紧 `graph-view.tsx`（1312 / `GraphView` 1133） |
+
 ## 修改优先顺序
 
 1. `task-router` / `context-engine` / `deep-chapter-generation`
@@ -123,7 +133,7 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 
 ## 当前执行视图
 
-- **当前主干版本**：`v2.37.1`（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `src/lib/changelog.ts`、`CHANGELOG.md` 保持单源一致，由 `npm run consistency` 机械校验）。
+- **当前主干版本**：`v2.39.0`（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `src/lib/changelog.ts`、`CHANGELOG.md` 保持单源一致，由 `npm run consistency` 机械校验）。
 - 近期版本演进（`v2.29.0`–`v2.36.0`）与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；路线与交付归档见 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`。
 
 ## 验收与证据

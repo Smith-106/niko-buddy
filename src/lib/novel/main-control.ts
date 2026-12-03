@@ -21,6 +21,12 @@ import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import type { BuildContextOptions } from "./context-engine-types"
 import type { StageJournalRuntime } from "./stage-output-journal"
+import {
+  acquireProjectRunLease,
+  releaseProjectRunLease,
+  verifyProjectRunLease,
+  type LeaseToken,
+} from "./lease-cas"
 import { recordModuleHit } from "./module-heat"
 import {
   DEFAULT_MAX_POST_APPROVAL_CONTINUATIONS,
@@ -389,6 +395,12 @@ export interface RunMainControlOptions {
   maxPostApprovalContinuations?: number
   /** W2-3：运行时激活写作技能提示词回调；缺省且传入 novelConfig 时自动从技能解析器解析。 */
   getSelectedSkillsPrompt?: () => string | undefined
+  /** 可选：调用方持有的执行租约令牌；未提供时自动按 projectPath 申请并于 finally 释放。 */
+  leaseToken?: LeaseToken
+  /** 可选：租约持有者标识（并发防冲突用）。 */
+  leaseHolder?: string
+  /** 可选：自动申请执行租约的 TTL（ms）。 */
+  leaseTtlMs?: number
   deps?: MainControlDeps
 }
 
@@ -615,21 +627,16 @@ function createMainControlRunCollector(options: {
   }
 }
 
-export async function runMainControlAgent(options: RunMainControlOptions): Promise<MainControlResult> {
-  const goal = options.goal.trim()
-  if (!goal) {
-    return { ok: false, finalText: "", steps: [], drafts: [], roundsUsed: 0, error: "目标为空" }
-  }
-  const now = options.deps?.now ?? Date.now
-  // F04：主控入口与 chat 侧之间没有 prop 链路——chat 的 `effectiveTaskRoute` 是 `handleSend`
-  // 里的局部常量，`MainControlView` 只收 projectId，没有任何 prop 能传到这里；而两边共用同一个
-  // 纯函数 `routeTask`，就地推导等价且不另立第二套判定。
-  // TASK-002：此前这里还套了一层 `buildMainControlTaskRoute`，用于补回 `routeTask` 早退分支
-  // 丢掉的顶层章号。TASK-001 已让 general_chat 早退同样带顶层 `chapterNumber`，该补丁成为
-  // no-op，已删除，装配层直接使用路由结果。
-  // 后果（预期收益）：`load_context` 真正注册（依赖 `vtc.taskRoute`），`list_outlines` 的
-  // `getDefaultChapterNumber` 也复活（读 `vtc.taskRoute.chapterNumber`）。
-  const taskRoute = routeTask(goal)
+async function preloadMainControlRuntimeInputs(
+  options: RunMainControlOptions,
+  taskRoute: ReturnType<typeof routeTask>,
+  goal: string,
+): Promise<{
+  outlineConversations: Awaited<ReturnType<typeof loadOutlineConversations>>
+  getSkillConfig: () => DeAiSkillConfig | null
+  getUserSkills: () => UserSkill[] | null
+  getSelectedSkillsPrompt: () => string | undefined
+}> {
   const [outlineConversations, preloadedSkillConfig, preloadedUserSkills, preloadedSelectedSkillsPrompt] =
     await Promise.all([
       loadOutlineConversations(),
@@ -654,9 +661,44 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
             .catch(() => undefined)
         : Promise.resolve<string | undefined>(undefined),
     ])
-  const getSkillConfig = options.getSkillConfig ?? (() => preloadedSkillConfig)
-  const getUserSkills = options.getUserSkills ?? (() => preloadedUserSkills)
-  const getSelectedSkillsPrompt = options.getSelectedSkillsPrompt ?? (() => preloadedSelectedSkillsPrompt)
+  return {
+    outlineConversations,
+    getSkillConfig: options.getSkillConfig ?? (() => preloadedSkillConfig),
+    getUserSkills: options.getUserSkills ?? (() => preloadedUserSkills),
+    getSelectedSkillsPrompt: options.getSelectedSkillsPrompt ?? (() => preloadedSelectedSkillsPrompt),
+  }
+}
+
+function acquireOrVerifyMainControlLease(options: RunMainControlOptions, nowMs: number): LeaseToken | null {
+  if (options.leaseToken) {
+    verifyProjectRunLease(options.leaseToken, nowMs)
+    return null
+  }
+  const normalizedProject = options.projectPath.replace(/\\/g, "/").replace(/\/+$/, "") || options.projectPath
+  return acquireProjectRunLease({
+    scope: `main-control:${normalizedProject}`,
+    holder: options.leaseHolder,
+    now: nowMs,
+    ttlMs: options.leaseTtlMs,
+  })
+}
+
+export async function runMainControlAgent(options: RunMainControlOptions): Promise<MainControlResult> {
+  const goal = options.goal.trim()
+  if (!goal) {
+    return { ok: false, finalText: "", steps: [], drafts: [], roundsUsed: 0, error: "目标为空" }
+  }
+  const now = options.deps?.now ?? Date.now
+  let ownedLease: LeaseToken | null = null
+  try {
+    ownedLease = acquireOrVerifyMainControlLease(options, now())
+  } catch (err) {
+    return { ok: false, finalText: "", steps: [], drafts: [], roundsUsed: 0, error: toErrorMessage(err) }
+  }
+  try {
+  const taskRoute = routeTask(goal)
+  const { outlineConversations, getSkillConfig, getUserSkills, getSelectedSkillsPrompt } =
+    await preloadMainControlRuntimeInputs(options, taskRoute, goal)
   const registry = options.deps?.registry ?? new ToolRegistry()
   const runner = options.deps?.runner ?? new AgentRunner()
   let runConfig: AgentConfig | undefined
@@ -1044,5 +1086,8 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     approveToolCall: confirmController.approveToolCall,
     rejectToolCall: confirmController.rejectToolCall,
     ...(finalized.activities.length > 0 ? { activities: finalized.activities } : {}),
+  }
+  } finally {
+    if (ownedLease) releaseProjectRunLease(ownedLease)
   }
 }

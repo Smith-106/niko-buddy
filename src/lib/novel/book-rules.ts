@@ -533,3 +533,161 @@ export async function loadBookRules(projectPath: string): Promise<BookRules | nu
     return null
   }
 }
+
+// ── Schema / 未知字段检验（MOD-15 parse-time 拼写纠偏提示）──────────────────
+
+interface BookRulesSchemaNode {
+  readonly fields: readonly string[]
+  readonly children?: Readonly<Record<string, BookRulesSchemaNode>>
+}
+
+const BOOK_RULES_SCHEMA_TREE: BookRulesSchemaNode = {
+  fields: [
+    "version",
+    "prohibitions",
+    "allowedDeviations",
+    "protagonist",
+    "genreLock",
+    "eraConstraints",
+    "fanficMode",
+    "canonLockNames",
+    "auDeviations",
+    "oocMarkers",
+    "pairing",
+  ],
+  children: {
+    protagonist: {
+      fields: ["name", "personalityLock", "behavioralConstraints"],
+    },
+    genreLock: {
+      fields: ["primary", "forbidden"],
+    },
+    eraConstraints: {
+      fields: ["enabled", "anachronismTerms", "period", "region"],
+    },
+  },
+}
+
+export const KNOWN_BOOK_RULES_FIELDS: readonly string[] = BOOK_RULES_SCHEMA_TREE.fields
+
+export interface BookRulesFieldIssue {
+  path: string
+  key: string
+  suggestion?: string
+  message: string
+}
+
+export interface BookRulesSchemaValidation {
+  valid: boolean
+  errors: BookRulesFieldIssue[]
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+/** 计算两字符串间的 Levenshtein 编辑距离。 */
+export function levenshteinDistance(a: string, b: string): number {
+  const m = a.length
+  const n = b.length
+  if (m === 0) return n
+  if (n === 0) return m
+  let prev = Array.from({ length: n + 1 }, (_, j) => j)
+  for (let i = 1; i <= m; i += 1) {
+    const curr = [i]
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost)
+    }
+    prev = curr
+  }
+  return prev[n]!
+}
+
+function suggestBookRulesField(key: string, candidates: readonly string[]): string | undefined {
+  const lowerKey = key.toLowerCase()
+  let bestField: string | undefined
+  let bestDist = Number.POSITIVE_INFINITY
+  for (const cand of candidates) {
+    const dist = levenshteinDistance(lowerKey, cand.toLowerCase())
+    if (dist < bestDist) {
+      bestDist = dist
+      bestField = cand
+    }
+  }
+  if (!bestField) return undefined
+  const maxDist = Math.min(4, Math.max(2, Math.floor(Math.max(key.length, bestField.length) / 3)))
+  return bestDist <= maxDist ? bestField : undefined
+}
+
+function walkUnknownBookRulesFields(
+  obj: Record<string, unknown>,
+  schema: BookRulesSchemaNode,
+  prefix: string,
+  out: BookRulesFieldIssue[],
+): void {
+  const allowed = new Set(schema.fields)
+  for (const key of Object.keys(obj)) {
+    const path = prefix ? `${prefix}.${key}` : key
+    if (!allowed.has(key)) {
+      const suggestion = suggestBookRulesField(key, schema.fields)
+      out.push({
+        path,
+        key,
+        ...(suggestion ? { suggestion } : {}),
+        message: suggestion
+          ? `Unknown book-rules field "${path}"; did you mean "${suggestion}"?`
+          : `Unknown book-rules field "${path}".`,
+      })
+      continue
+    }
+    const childSchema = schema.children?.[key]
+    const childVal = obj[key]
+    if (childSchema && isPlainRecord(childVal)) {
+      walkUnknownBookRulesFields(childVal, childSchema, path, out)
+    }
+  }
+}
+
+/** 递归收集 `book-rules.json` 对象中的未知字段并附带拼写建议。 */
+export function collectUnknownBookRulesFields(raw: unknown): BookRulesFieldIssue[] {
+  if (!isPlainRecord(raw)) return []
+  const issues: BookRulesFieldIssue[] = []
+  walkUnknownBookRulesFields(raw, BOOK_RULES_SCHEMA_TREE, "", issues)
+  return issues
+}
+
+/** 解析期校验 `book-rules.json` 原始对象（递归未知字段检测 + 拼写纠偏 + 关键字段形态校验）。 */
+export function validateBookRulesSchema(raw: unknown): BookRulesSchemaValidation {
+  if (!isPlainRecord(raw)) {
+    return {
+      valid: false,
+      errors: [{ path: "$", key: "$", message: "book-rules.json root must be a plain JSON object." }],
+    }
+  }
+  const errors = collectUnknownBookRulesFields(raw)
+  for (const nestedKey of ["protagonist", "genreLock", "eraConstraints"] as const) {
+    const val = raw[nestedKey]
+    if (val !== undefined && !isPlainRecord(val)) {
+      errors.push({
+        path: nestedKey,
+        key: nestedKey,
+        message: `Field "${nestedKey}" must be a plain object.`,
+      })
+    }
+  }
+  if (
+    raw.fanficMode !== undefined
+    && raw.fanficMode !== "canon"
+    && raw.fanficMode !== "au"
+    && raw.fanficMode !== "ooc"
+    && raw.fanficMode !== "cp"
+  ) {
+    errors.push({
+      path: "fanficMode",
+      key: "fanficMode",
+      message: `Invalid "fanficMode": expected one of canon | au | ooc | cp.`,
+    })
+  }
+  return { valid: errors.length === 0, errors }
+}

@@ -1,9 +1,15 @@
 import { describe, expect, it, vi } from "vitest"
 
-vi.mock("@/commands/fs", () => ({
+const fsMocks = vi.hoisted(() => ({
   listDirectory: vi.fn(async (p: string) =>
     p.endsWith("translation-drafts") ? [{ name: "1.md", path: p + "/1.md", is_dir: false }] : [],
   ),
+  readFile: vi.fn<(p: string) => Promise<string>>(async () => ""),
+}))
+
+vi.mock("@/commands/fs", () => ({
+  listDirectory: fsMocks.listDirectory,
+  readFile: fsMocks.readFile,
 }))
 vi.mock("@/lib/novel/canon-dual-write", () => ({ getCanonRevision: vi.fn(async () => 3) }))
 vi.mock("@/lib/novel/fts-index", () => ({
@@ -61,6 +67,8 @@ describe("doctor-extras", () => {
     expect(e.volumeArc?.completedInVolume).toBe(5)
     // budget 台账真源：stage_metrics 累计。
     expect(e.budgetTotals).toEqual({ tokenCost: 300, latencyMs: 120, entries: 2 })
+    expect(e.openKbLintIssues).toBe(0)
+    expect(e.openKbLintSummary?.scannedPages).toBe(0)
   })
 
   it("自愈动作成功路径", async () => {
@@ -188,5 +196,32 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
     const r = await safeRunVectorReconcile("/p/book")
     expect(r.ok).toBe(false)
     expect(r.detail).toContain("invoke down")
+  })
+
+  it("OpenKB wiki 存在断链与孤立条目时汇总 openKbLintIssues 与分维统计", async () => {
+    fsMocks.listDirectory.mockImplementation(async (p: string) => {
+      if (p.endsWith("/wiki")) {
+        return [
+          {
+            name: "entities",
+            path: "/p/book/wiki/entities",
+            is_dir: true,
+            children: [{ name: "hero.md", path: "/p/book/wiki/entities/hero.md", is_dir: false }],
+          },
+        ]
+      }
+      return []
+    })
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p.endsWith("hero.md")) {
+        return "---\ntype: character\ntitle: 主角\nupdated: 2026-12-01\n---\n提及 [[broken-ref]]"
+      }
+      return ""
+    })
+    const e = await collectDoctorExtras("/p/book")
+    expect(e.openKbLintIssues).toBeGreaterThanOrEqual(2)
+    expect(e.openKbLintSummary?.scannedPages).toBe(1)
+    expect(e.openKbLintSummary?.byDimension.broken_wikilink).toBe(1)
+    expect(e.openKbLintSummary?.byDimension.orphan_entry).toBe(1)
   })
 })

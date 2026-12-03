@@ -15,6 +15,7 @@ pub mod pdf_export;
 mod proxy;
 pub mod snapshot_timemachine;
 mod status_watcher;
+pub mod text_chunk_simd;
 mod types;
 
 use crate::canon::commands::CanonCommandState;

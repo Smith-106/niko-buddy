@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest"
-import { runEvalCase, runEvalSuite } from "./eval-harness"
+import {
+  computeBinocularsContrastMetric,
+  evaluateOfflineAiDetectionFpr,
+  runEvalCase,
+  runEvalSuite,
+  type OfflineAiEvalSample,
+} from "./eval-harness"
 import type { ContextPack } from "../../src/lib/novel/context-engine"
 import type { ContinuityFinding } from "../../src/lib/novel/deterministic-continuity-engine"
 import type { EvalCase, EvalRunConfig, GoldChunk, PoisonChunk } from "./eval-schema"
@@ -214,5 +220,58 @@ describe("runEvalSuite", () => {
     expect(result.cases).toEqual([])
     expect(result.aggregate.overall).toBe(true)
     expect(result.aggregate.layers.L1).toMatchObject({ pass: true, score: 1 })
+  })
+})
+
+describe("MOD-14 离线零 API Binoculars 滑动窗口对比与 FPR 评测", () => {
+  const samples: OfflineAiEvalSample[] = [
+    {
+      id: "human-1",
+      label: "human",
+      text: "雨停后，阿青把潮湿的麻绳挂在木门槛上。老周蹲在灶膛边添柴，火星劈啪蹦出来，吓得檐下那只花猫蹿上了矮墙。街口卖豆腐的吆喝声刚起，远处钟楼敲了三下，巷口积水里映出半截破灯笼。",
+    },
+    {
+      id: "human-2",
+      label: "human",
+      text: "船老大吐掉嘴里的草根，顺手扯紧帆绳。风从东南角刮过来，带着咸腥和炭火味。舱底的铁桶哐当撞了两声，没人去扶，大伙儿都盯着乌云压低的海平线。",
+    },
+    {
+      id: "ai-1",
+      label: "ai",
+      text: "众所周知，这一切毫无疑问是至关重要的。然而，她不禁感到一丝不易察觉的疑惑，空气仿佛凝固，心中五味杂陈。与此同时，命运的齿轮开始转动，一切才刚刚开始，令人印象深刻且显而易见。",
+    },
+    {
+      id: "ai-2",
+      label: "ai",
+      text: "总而言之，这个方案不仅彰显了深层次的价值，还从多维度确保了最终的成功。不可否认的是，时间一分一秒过去，双方陷入僵持，她深吸一口气，眼神变得坚定，心中充满了疑惑和焦虑。",
+    },
+  ]
+
+  it("computeBinocularsContrastMetric 对人类样本产出更高对比度与低 AI 概率", () => {
+    const humanMetric = computeBinocularsContrastMetric(samples[0]!.text)
+    const aiMetric = computeBinocularsContrastMetric(samples[2]!.text)
+    expect(humanMetric.predictedLabel).toBe("human")
+    expect(aiMetric.predictedLabel).toBe("ai")
+    expect(humanMetric.contrastRatio).toBeGreaterThan(aiMetric.contrastRatio)
+    expect(aiMetric.aiLikelihoodScore).toBeGreaterThan(humanMetric.aiLikelihoodScore)
+    expect(humanMetric.windowCount).toBeGreaterThanOrEqual(1)
+  })
+
+  it("computeBinocularsContrastMetric 安全处理空串", () => {
+    const empty = computeBinocularsContrastMetric("   ")
+    expect(empty.windowCount).toBe(0)
+    expect(empty.predictedLabel).toBe("human")
+    expect(empty.aiLikelihoodScore).toBe(0)
+  })
+
+  it("evaluateOfflineAiDetectionFpr 离线汇总零 API 误报率与 AI 召回率", () => {
+    const report = evaluateOfflineAiDetectionFpr(samples)
+    expect(report.humanTotal).toBe(2)
+    expect(report.aiTotal).toBe(2)
+    expect(report.fpr).toBe(0)
+    expect(report.recall).toBe(1)
+    expect(report.f1).toBe(1)
+    expect(report.meanHumanContrast).toBeGreaterThan(report.meanAiContrast)
+    expect(report.perSample).toHaveLength(4)
   })
 })

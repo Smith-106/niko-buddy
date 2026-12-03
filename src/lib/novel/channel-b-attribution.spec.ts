@@ -145,7 +145,7 @@ describe("R1-c 通道 B 归因实指（三态）", () => {
       // 既有 cthulhu 条目可共存命中（题材并行），但每条探针必须至少命中一张修仙世界卡
       expect(a.names["world_ref"]!.some((n) => n.startsWith("xianxia-world-"))).toBe(true)
     }
-    expect(kbRoutingView.builtFrom).toBe("sha256:f5f40f2122e34edf")
+    expect(kbRoutingView.builtFrom).toBe("sha256:49deed8fefa40953")
   })
 
   it("零回归：craft/lexicon 命中数不下降（补料不挤占既有 collection）", () => {
@@ -159,15 +159,15 @@ describe("R1-c 通道 B 归因实指（三态）", () => {
     }
   })
 
-  it("扩容计数守恒：world_ref 8→18→27（R1 +10，B5-a +9），lexicon 38→44→53（R1 +6，B5-a +9）", () => {
+  it("扩容计数守恒：world_ref 8→18→27→32（R1 +10，B5-a +9，MOD-17 +5），lexicon 38→44→53", () => {
     const counts = (v: View) =>
       Object.fromEntries(Object.entries(v.collections ?? {}).map(([k, arr]) => [k, arr.length]))
     expect(counts(baselineView as View)["world_ref"]).toBe(8)
-    expect(counts(kbRoutingView as View)["world_ref"]).toBe(27)
+    expect(counts(kbRoutingView as View)["world_ref"]).toBe(32)
     expect(counts(baselineView as View)["lexicon"]).toBe(38)
     expect(counts(kbRoutingView as View)["lexicon"]).toBe(53)
-    // corpus headroom 保护：默认不增；2026-11-08 经掌舵人批准的一次性扩容 6→7
-    expect(counts(kbRoutingView as View)["corpus"]).toBe(7)
+    // MOD-19 合规过滤（CUSTOM/copyleft 阻断）：corpus 从历史 7 收敛为 5
+    expect(counts(kbRoutingView as View)["corpus"]).toBe(5)
   })
 
   it("新流派探针（奇幻/武侠/科幻）：全部 hit 且各命中所属流派世界卡", () => {

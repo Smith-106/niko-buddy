@@ -7,7 +7,7 @@ import { Label } from "@/components/ui/label"
 import { FileText, AlertCircle } from "lucide-react"
 import { isImeComposing } from "@/lib/keyboard-utils"
 import { pickOpen } from "@/commands/fs"
-import { loadDepthPreference, saveDepthPreference } from "@/lib/novel"
+import { CHAPTER_IMPORT_EXTENSIONS, loadDepthPreference, saveDepthPreference } from "@/lib/novel"
 import type { AnalysisDepth } from "@/lib/novel"
 
 interface BookAnalysisInputDialogProps {
@@ -47,8 +47,8 @@ export function BookAnalysisInputDialog({
         multiple: false,
         filters: [
           {
-            name: "文本文件",
-            extensions: ["txt"],
+            name: t("bookAnalysis.fileFilterName", { defaultValue: "支持的小说文件" }),
+            extensions: [...CHAPTER_IMPORT_EXTENSIONS],
           },
         ],
       })
@@ -67,7 +67,7 @@ export function BookAnalysisInputDialog({
     setError("")
 
     if (!filePath.trim()) {
-      setError("请选择一个TXT文件")
+      setError(t("bookAnalysis.selectFileRequired", { defaultValue: "请选择一个小说文件（支持 TXT / MD / HTML / EPUB）" }))
       return
     }
 
@@ -122,7 +122,9 @@ export function BookAnalysisInputDialog({
               </Button>
             </div>
             <p className="text-xs text-muted-foreground">
-              支持UTF-8和GBK编码的TXT文件，建议大小在50MB以内
+              {t("bookAnalysis.supportedFormatHint", {
+                defaultValue: "支持 TXT（UTF-8/GBK）、MD、HTML/HTM 与 EPUB 格式，建议大小在 50MB 以内",
+              })}
             </p>
           </div>
 
@@ -164,19 +166,7 @@ export function BookAnalysisInputDialog({
             </div>
           </div>
 
-          {/* 说明 */}
-          <div className="p-4 bg-muted rounded-md text-sm text-muted-foreground space-y-2">
-            <p className="font-medium text-foreground">{t("bookAnalysis.afterImport")}</p>
-            <ul className="list-disc list-inside space-y-1 ml-2">
-              <li>{t("bookAnalysis.capabilityChapters")}</li>
-              <li>{t("bookAnalysis.capabilityCharacters")}</li>
-              <li>{t("bookAnalysis.capabilitySkills")}</li>
-              <li>{t("bookAnalysis.capabilityLibrary")}</li>
-            </ul>
-            <p className="text-xs mt-3 text-muted-foreground">
-              💡 提示：大型小说（500+章）分析耗时较长，支持随时暂停和继续
-            </p>
-          </div>
+          <BookAnalysisCapabilityNote />
         </div>
 
         <DialogFooter>
@@ -187,5 +177,23 @@ export function BookAnalysisInputDialog({
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function BookAnalysisCapabilityNote() {
+  const { t } = useTranslation()
+  return (
+    <div className="p-4 bg-muted rounded-md text-sm text-muted-foreground space-y-2">
+      <p className="font-medium text-foreground">{t("bookAnalysis.afterImport")}</p>
+      <ul className="list-disc list-inside space-y-1 ml-2">
+        <li>{t("bookAnalysis.capabilityChapters")}</li>
+        <li>{t("bookAnalysis.capabilityCharacters")}</li>
+        <li>{t("bookAnalysis.capabilitySkills")}</li>
+        <li>{t("bookAnalysis.capabilityLibrary")}</li>
+      </ul>
+      <p className="text-xs mt-3 text-muted-foreground">
+        💡 提示：大型小说（500+章）分析耗时较长，支持随时暂停和继续
+      </p>
+    </div>
   )
 }

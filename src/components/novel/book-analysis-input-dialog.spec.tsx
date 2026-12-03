@@ -69,7 +69,7 @@ describe("BookAnalysisInputDialog", () => {
   it("shows an error when submitting with an empty path", () => {
     renderDialog()
     fireEvent.click(screen.getByRole("button", { name: /开始拆书/ }))
-    expect(screen.getByText("请选择一个TXT文件")).toBeInTheDocument()
+    expect(screen.getByText(/请选择一个小说文件/)).toBeInTheDocument()
   })
 
   it("selects a file via the browse button and submits the config", async () => {
@@ -80,15 +80,30 @@ describe("BookAnalysisInputDialog", () => {
     expect(await screen.findByDisplayValue("E:/Novel/凡人修仙传.txt")).toBeInTheDocument()
     expect(dialogMocks.openDialog).toHaveBeenCalledWith({
       multiple: false,
-      filters: [{ name: "文本文件", extensions: ["txt"] }],
+      filters: [
+        {
+          name: "支持的小说文件",
+          extensions: expect.arrayContaining(["txt", "md", "html", "htm", "epub"]),
+        },
+      ],
     })
 
     // 先制造一次空提交错误，再成功提交验证错误被清除
     fireEvent.click(screen.getByRole("button", { name: /开始拆书/ }))
     expect(onSubmit).toHaveBeenCalledWith({ sourceType: "file", sourcePath: "E:/Novel/凡人修仙传.txt", depth: "standard" })
-    expect(screen.queryByText("请选择一个TXT文件")).not.toBeInTheDocument()
+    expect(screen.queryByText(/请选择一个小说文件/)).not.toBeInTheDocument()
     // 表单重置
     await waitFor(() => expect(screen.queryByDisplayValue("E:/Novel/凡人修仙传.txt")).not.toBeInTheDocument())
+  })
+
+  it("supports selecting .html/.htm/.epub files and submits", async () => {
+    const onSubmit = vi.fn()
+    renderDialog({ onSubmit })
+    dialogMocks.openDialog.mockResolvedValue("E:/Novel/归途.epub")
+    fireEvent.click(screen.getByRole("button", { name: /浏览/ }))
+    expect(await screen.findByDisplayValue("E:/Novel/归途.epub")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /开始拆书/ }))
+    expect(onSubmit).toHaveBeenCalledWith({ sourceType: "file", sourcePath: "E:/Novel/归途.epub", depth: "standard" })
   })
 
   it("ignores a null selection from the file dialog", async () => {
@@ -96,7 +111,7 @@ describe("BookAnalysisInputDialog", () => {
     dialogMocks.openDialog.mockResolvedValue(null)
     fireEvent.click(screen.getByRole("button", { name: /浏览/ }))
     await waitFor(() => expect(dialogMocks.openDialog).toHaveBeenCalled())
-    expect(screen.getByPlaceholderText(/点击右侧按钮选择TXT文件/)).toHaveValue("")
+    expect(screen.getByPlaceholderText(/点击右侧按钮选择小说文件/)).toHaveValue("")
   })
 
   it("ignores a non-string selection (e.g. array path)", async () => {
@@ -104,16 +119,16 @@ describe("BookAnalysisInputDialog", () => {
     dialogMocks.openDialog.mockResolvedValue(["E:/a.txt"])
     fireEvent.click(screen.getByRole("button", { name: /浏览/ }))
     await waitFor(() => expect(dialogMocks.openDialog).toHaveBeenCalled())
-    expect(screen.getByPlaceholderText(/点击右侧按钮选择TXT文件/)).toHaveValue("")
+    expect(screen.getByPlaceholderText(/点击右侧按钮选择小说文件/)).toHaveValue("")
   })
 
   it("clears the error after a successful file selection", async () => {
     renderDialog()
     fireEvent.click(screen.getByRole("button", { name: /开始拆书/ }))
-    expect(screen.getByText("请选择一个TXT文件")).toBeInTheDocument()
+    expect(screen.getByText(/请选择一个小说文件/)).toBeInTheDocument()
     dialogMocks.openDialog.mockResolvedValue("E:/book.txt")
     fireEvent.click(screen.getByRole("button", { name: /浏览/ }))
-    await waitFor(() => expect(screen.queryByText("请选择一个TXT文件")).not.toBeInTheDocument())
+    await waitFor(() => expect(screen.queryByText(/请选择一个小说文件/)).not.toBeInTheDocument())
   })
 
   it("reports a selection failure with console.error", async () => {
@@ -137,20 +152,20 @@ describe("BookAnalysisInputDialog", () => {
     const onOpenChange = vi.fn()
     renderDialog({ onOpenChange })
     fireEvent.click(screen.getByRole("button", { name: /开始拆书/ }))
-    expect(screen.getByText("请选择一个TXT文件")).toBeInTheDocument()
+    expect(screen.getByText(/请选择一个小说文件/)).toBeInTheDocument()
     dialogMocks.openDialog.mockResolvedValue("E:/book.txt")
     fireEvent.click(screen.getByRole("button", { name: /浏览/ }))
     await screen.findByDisplayValue("E:/book.txt")
     fireEvent.click(screen.getByRole("button", { name: /取消/ }))
     expect(onOpenChange).toHaveBeenCalledWith(false)
     await waitFor(() => expect(screen.queryByDisplayValue("E:/book.txt")).not.toBeInTheDocument())
-    expect(screen.queryByText("请选择一个TXT文件")).not.toBeInTheDocument()
+    expect(screen.queryByText(/请选择一个小说文件/)).not.toBeInTheDocument()
   })
 
   it("renders the informational copy", () => {
     renderDialog()
     expect(screen.getByText("拆书作品")).toBeInTheDocument()
-    expect(screen.getByText(/支持UTF-8和GBK编码的TXT文件/)).toBeInTheDocument()
+    expect(screen.getByText(/支持 TXT（UTF-8\/GBK）、MD、HTML\/HTM 与 EPUB 格式/)).toBeInTheDocument()
     expect(screen.getByText("导入后可进行：")).toBeInTheDocument()
     expect(screen.getByText(/自动识别章节/)).toBeInTheDocument()
     expect(screen.getByText(/提示：大型小说/)).toBeInTheDocument()
@@ -163,7 +178,7 @@ describe("BookAnalysisInputDialog", () => {
     fireEvent.click(screen.getByRole("button", { name: /浏览/ }))
     await screen.findByDisplayValue("E:/Novel/斗破.txt")
 
-    fireEvent.keyDown(screen.getByPlaceholderText(/点击右侧按钮选择TXT文件/), { key: "Enter" })
+    fireEvent.keyDown(screen.getByPlaceholderText(/点击右侧按钮选择小说文件/), { key: "Enter" })
     expect(onSubmit).toHaveBeenCalledWith({ sourceType: "file", sourcePath: "E:/Novel/斗破.txt", depth: "standard" })
     await waitFor(() => expect(screen.queryByDisplayValue("E:/Novel/斗破.txt")).not.toBeInTheDocument())
   })
@@ -171,17 +186,17 @@ describe("BookAnalysisInputDialog", () => {
   it("Enter 提交：未选文件时报错而不回调", () => {
     const onSubmit = vi.fn()
     renderDialog({ onSubmit })
-    fireEvent.keyDown(screen.getByPlaceholderText(/点击右侧按钮选择TXT文件/), { key: "Enter" })
-    expect(screen.getByText("请选择一个TXT文件")).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByPlaceholderText(/点击右侧按钮选择小说文件/), { key: "Enter" })
+    expect(screen.getByText(/请选择一个小说文件/)).toBeInTheDocument()
     expect(onSubmit).not.toHaveBeenCalled()
   })
 
   it("非 Enter 键不触发提交", () => {
     const onSubmit = vi.fn()
     renderDialog({ onSubmit })
-    fireEvent.keyDown(screen.getByPlaceholderText(/点击右侧按钮选择TXT文件/), { key: "a" })
+    fireEvent.keyDown(screen.getByPlaceholderText(/点击右侧按钮选择小说文件/), { key: "a" })
     expect(onSubmit).not.toHaveBeenCalled()
-    expect(screen.queryByText("请选择一个TXT文件")).not.toBeInTheDocument()
+    expect(screen.queryByText(/请选择一个小说文件/)).not.toBeInTheDocument()
   })
 
   it("输入法组合中的 Enter 不做提交（IME 守卫）", async () => {
@@ -192,11 +207,11 @@ describe("BookAnalysisInputDialog", () => {
     await screen.findByDisplayValue("E:/Novel/遮天.txt")
 
     // isComposing=true / keyCode 229 两种信号均视为组合中
-    fireEvent.keyDown(screen.getByPlaceholderText(/点击右侧按钮选择TXT文件/), {
+    fireEvent.keyDown(screen.getByPlaceholderText(/点击右侧按钮选择小说文件/), {
       key: "Enter",
       isComposing: true,
     } as never)
-    fireEvent.keyDown(screen.getByPlaceholderText(/点击右侧按钮选择TXT文件/), {
+    fireEvent.keyDown(screen.getByPlaceholderText(/点击右侧按钮选择小说文件/), {
       key: "Enter",
       keyCode: 229,
     } as never)

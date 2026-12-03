@@ -1,0 +1,126 @@
+import { describe, expect, it } from "vitest"
+import {
+  applyJsonSchemaOverride,
+  parseStructuredJsonOutput,
+  toGeminiResponseSchema,
+} from "./llm-schema-adapter"
+
+describe("llm-schema-adapter", () => {
+  const sampleSchema: Record<string, unknown> = {
+    $schema: "https://json-schema.org/draft/2020-12/schema",
+    title: "Chapter Snapshot",
+    type: "object",
+    additionalProperties: false,
+    properties: {
+      summary: { type: "string" },
+      characters: { type: "array", items: { type: "string" } },
+      mood: { type: ["string", "null"] },
+    },
+    required: ["summary", "characters"],
+  }
+
+  it("applies OpenAI response_format without mutating existing response_format", () => {
+    const body: Record<string, unknown> = { model: "gpt-4o", messages: [] }
+    applyJsonSchemaOverride("openai", body, sampleSchema)
+    expect(body.response_format).toEqual({
+      type: "json_schema",
+      json_schema: {
+        name: "Chapter_Snapshot",
+        strict: true,
+        schema: {
+          title: "Chapter Snapshot",
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            summary: { type: "string" },
+            characters: { type: "array", items: { type: "string" } },
+            mood: { type: ["string", "null"] },
+          },
+          required: ["summary", "characters"],
+        },
+      },
+    })
+
+    const preset = { type: "json_object" }
+    const withExisting: Record<string, unknown> = { response_format: preset }
+    applyJsonSchemaOverride("openai_compatible", withExisting, sampleSchema)
+    expect(withExisting.response_format).toBe(preset)
+  })
+
+  it("applies Responses API text.format cleanly", () => {
+    const body: Record<string, unknown> = { model: "gpt-5.4", input: [] }
+    applyJsonSchemaOverride("responses", body, sampleSchema)
+    expect(body.text).toEqual({
+      format: {
+        type: "json_schema",
+        name: "Chapter_Snapshot",
+        strict: true,
+        schema: expect.objectContaining({
+          type: "object",
+          required: ["summary", "characters"],
+        }),
+      },
+    })
+  })
+
+  it("applies Ollama format schema cleanly", () => {
+    const body: Record<string, unknown> = { model: "qwen2.5", messages: [] }
+    applyJsonSchemaOverride("ollama", body, sampleSchema)
+    expect(body.format).toEqual(
+      expect.objectContaining({
+        type: "object",
+        required: ["summary", "characters"],
+      }),
+    )
+    expect((body.format as Record<string, unknown>).$schema).toBeUndefined()
+  })
+
+  it("applies Google Gemini generationConfig.responseMimeType and sanitized responseSchema", () => {
+    const body: Record<string, unknown> = { contents: [] }
+    applyJsonSchemaOverride("google", body, sampleSchema)
+    expect(body.generationConfig).toEqual({
+      responseMimeType: "application/json",
+      responseSchema: {
+        title: "Chapter Snapshot",
+        type: "object",
+        properties: {
+          summary: { type: "string" },
+          characters: { type: "array", items: { type: "string" } },
+          mood: { type: "string", nullable: true },
+        },
+        required: ["summary", "characters"],
+      },
+    })
+    expect(toGeminiResponseSchema(sampleSchema)).not.toHaveProperty("additionalProperties")
+    expect(toGeminiResponseSchema(sampleSchema)).not.toHaveProperty("$schema")
+  })
+
+  it("parses fenced, trailing-comma, and single-quoted JSON via jsonrepair fallback", () => {
+    const dirty = [
+      "下面是结果：",
+      "```json",
+      "{",
+      "  'summary': '夜雨入城',",
+      "  'characters': ['林澈',],",
+      "}",
+      "```",
+    ].join("\n")
+
+    const parsed = parseStructuredJsonOutput<{ summary: string; characters: string[] }>(
+      dirty,
+      (v): v is { summary: string; characters: string[] } =>
+        Boolean(v && typeof v === "object" && "summary" in v && Array.isArray((v as { characters?: unknown }).characters)),
+    )
+    expect(parsed).toEqual({ summary: "夜雨入城", characters: ["林澈"] })
+  })
+
+  it("parses JSON arrays and supports transformer validators; throws SyntaxError on empty or failing validation", () => {
+    expect(parseStructuredJsonOutput<number[]>("```json\n[1, 2, 3,]\n```")).toEqual([1, 2, 3])
+    expect(() => parseStructuredJsonOutput("   ")).toThrow(SyntaxError)
+    expect(() =>
+      parseStructuredJsonOutput('{"ok": true}', (v): v is { missing: string } =>
+        Boolean(v && typeof v === "object" && "missing" in v),
+      ),
+    ).toThrow(SyntaxError)
+  })
+})

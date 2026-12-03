@@ -42,7 +42,7 @@ export { backupChapterFile } from "./chapter-backup"
 export { cleanGeneratedChapterContentForSave, cleanGeneratedChapterContentWithTitle } from "./chapter-content-cleanup"
 export type { CleanedChapterContent } from "./chapter-content-cleanup"
 export { normalizeChapterEditFile } from "./chapter-edit-file"
-export { CHAPTER_IMPORT_EXTENSIONS, collectChapterImportCandidatesFromFolder, importChapterFiles, importWholeTxtNovel, previewWholeTxtChapters, runImportedChapterMemoryExtraction } from "./chapter-import"
+export { CHAPTER_IMPORT_EXTENSIONS, collectChapterImportCandidatesFromFolder, extractEpubTextFromBytes, extractPlainTextFromHtml, importChapterFiles, importWholeTxtNovel, previewWholeTxtChapters, runImportedChapterMemoryExtraction } from "./chapter-import"
 export type { ChapterImportCandidate, ImportedChapter, ImportedChapterMemoryProgress, ImportedChapterMemoryResult, WholeTxtChapterImportOptions, WholeTxtChapterImportResult, WholeTxtPreviewResult } from "./chapter-import"
 export { deleteChapterSnapshots, emitTruthFoldDriftAlarm, ingestChapter, listSnapshotHistory, listSnapshots, loadSnapshot, restoreSnapshotHistory, sampleTruthFoldDrift, syncSnapshotToMemory } from "./chapter-ingest"
 export { verifyRebuildOutcome } from "./rebuild"
@@ -1746,3 +1746,47 @@ export type {
   ThrillPacingDiagnosis,
   ThrillPacingThresholds,
 } from "./thrill-pacing-repair"
+
+// ── MOD-14 & MOD-17：文本规范化、摄取质量门控与 OpenKB 设定百科 Linter 显式命名导出 ──
+export {
+  normalizeSourceText,
+  normalizeText,
+  stripInvisibleBypassChars,
+} from "./normalize-source-text"
+export type {
+  NormalizeTextResult,
+  StripInvisibleResult,
+} from "./normalize-source-text"
+export {
+  formatNormalize,
+  normalizeMojibakeWithScore,
+  textBadnessScore,
+} from "./format-normalizer"
+export type {
+  FormatNormalizeOptions,
+  FormatNormalizeResult,
+  MojibakeRepairResult,
+} from "./format-normalizer"
+export {
+  runDocumentQualityGate,
+  runDocumentQualityGateWithSidecar,
+} from "./document-quality-gate"
+export type {
+  DocumentQualityGateOptions,
+  DocumentQualityGateResult,
+  PaddleOcrSidecarHook,
+  PaddleOcrSidecarRequest,
+  PaddleOcrSidecarResponse,
+} from "./document-quality-gate"
+export {
+  lintOpenKbWiki,
+  lintProjectOpenKbWiki,
+} from "./openkb-linter"
+export type {
+  OpenKbLintDimension,
+  OpenKbLintIssue,
+  OpenKbLintOptions,
+  OpenKbLintReport,
+  OpenKbLintSeverity,
+  OpenKbWikiPageInput,
+} from "./openkb-linter"

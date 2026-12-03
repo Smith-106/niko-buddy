@@ -33,6 +33,7 @@ import {
   type StageJournalDeps,
   type StageOutputRecord,
 } from "./stage-output-journal"
+import { CasConflictError, LeaseConflictError, createLeaseRegistry } from "./lease-cas"
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
@@ -523,5 +524,45 @@ describe("listResumeCandidates：文件内混入他人 digest", () => {
     }
     const out = await listResumeCandidates(deps, "C:/proj", NOW)
     expect(out.map((c) => c.digest)).toEqual(["d1"])
+  })
+})
+
+describe("MOD-15: stage-output-journal CAS revision & lease guard", () => {
+  it("saveJournalEntry enforces monotonic CAS revision and rejects stale writers", async () => {
+    let stored = ""
+    const deps = mockDeps({
+      read: async () => stored,
+      writeFile: async (_path, content) => {
+        stored = content
+      },
+    })
+    await saveJournalEntry(deps, "C:/proj", rec({ payload: { step: 1 } }), { expectedRevision: 0 })
+    const rev1 = parseJournalLines(stored)[0]!.casRevision
+    expect(rev1).toBe(1)
+
+    await saveJournalEntry(deps, "C:/proj", rec({ payload: { step: 2 } }), { expectedRevision: 1 })
+    expect(parseJournalLines(stored)[0]!.casRevision).toBe(2)
+
+    await expect(
+      saveJournalEntry(deps, "C:/proj", rec({ payload: { step: "stale" } }), { expectedRevision: 1 }),
+    ).rejects.toThrow(CasConflictError)
+    expect(parseJournalLines(stored)[0]!.payload).toEqual({ step: 2 })
+  })
+
+  it("saveJournalEntry and resolveStageOutput reject expired leaseToken", async () => {
+    const reg = createLeaseRegistry()
+    const expiredLease = reg.acquire({ scope: "proj", holder: "w1", now: NOW - 1000, ttlMs: 100 })
+    const deps = mockDeps({ read: async () => "", writeFile: vi.fn(async () => {}) })
+
+    await expect(
+      saveJournalEntry(deps, "C:/proj", rec(), { leaseToken: expiredLease, now: NOW }),
+    ).rejects.toThrow(LeaseConflictError)
+
+    await expect(
+      resolveStageOutput(deps, "C:/proj", "abc", "gen", async () => ({ ok: true }), NOW, 1000, {
+        leaseToken: expiredLease,
+        now: NOW,
+      }),
+    ).rejects.toThrow(LeaseConflictError)
   })
 })

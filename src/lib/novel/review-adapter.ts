@@ -49,9 +49,17 @@ import { listSnapshots, loadSnapshot } from "./chapter-ingest"
 // M10-2 桥接：prompt 纯组装块（门控键解析/维度常量/分段/canon 模态/prompt 组装）
 // 已剥至 ./review-prompt-assembly（零 IO 零 LLM，无新依赖）；splitChapterForReview
 // 供内部 reviewChapter 复用，re-export 保对外 import 面（符号名与签名不变）。
-import { buildReviewPrompt, splitChapterForReview } from "./review-prompt-assembly"
+import { buildReviewPrompt, splitChapterForReview, resolveReviewGateKey } from "./review-prompt-assembly"
 import { sliceChapterForReview } from "./chapter-window"
 import { resolvePromptOverrideTemplate } from "./prompt-overrides-store"
+import {
+  combinePacks,
+  runRuleStack,
+  type RuleDefinition,
+  type RulePackDefinition,
+  type StackRunResult,
+} from "./rule-stack"
+import type { GateKey } from "./audit-taxonomy"
 export {
   CORR108_LEGACY_ANTI_AI_REVIEW_TYPES,
   CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES,
@@ -199,6 +207,10 @@ export interface ReviewChapterOptions extends NovelReviewCallbacks {
   readonly injectedFactCheckResults?: NovelReviewResult[]
   /** 可选：进程内运行期 LLM 请求归因 ID，透传至 RequestOverrides.traceRunId。 */
   traceRunId?: string
+  /** 可选：是否终局章（透传 rule-stack 终局升格：quality warning → error）。 */
+  isFinale?: boolean
+  /** 可选：接收 rule-stack 门控评估快照。 */
+  onRuleStackResult?: (stackResult: StackRunResult) => void
 }
 
 // M10-2：prompt 纯组装块（维度常量/分段/canon 模态/buildReviewPrompt/题材激活段）
@@ -598,25 +610,70 @@ export async function runContinuityMechanicalPreflight(
   }
 }
 
-export async function reviewChapter(
+export interface RuleStackReviewEvaluation {
+  stackResult: StackRunResult
+  orderedFindings: NovelReviewResult[]
+  escalatedCount: number
+}
+
+/**
+ * 将审稿 findings 经 T23 `combinePacks` + `runRuleStack` 进行门控优先级归位、
+ * P0>P1>P2 硬短路与终局章升格（quality warning → error）。
+ */
+export function evaluateReviewFindingsThroughRuleStack(
+  findings: readonly NovelReviewResult[],
+  options?: { readonly isFinale?: boolean; readonly gateOverrides?: ReadonlyArray<GateKey | undefined> },
+): RuleStackReviewEvaluation {
+  const byId = new Map<string, NovelReviewResult>()
+  const buckets: Record<GateKey, RuleDefinition[]> = {
+    consistency: [],
+    anti_ai: [],
+    quality: [],
+  }
+  findings.forEach((finding, index) => {
+    const gate = options?.gateOverrides?.[index] ?? resolveReviewGateKey(finding.type)
+    const ruleId = `review-${gate}-${String(index).padStart(4, "0")}`
+    byId.set(ruleId, finding)
+    buckets[gate].push({
+      id: ruleId,
+      gate,
+      run: () => [
+        {
+          severity: finding.severity,
+          message: finding.message || finding.type || "review finding",
+        },
+      ],
+    })
+  })
+  const packs: RulePackDefinition[] = [
+    { id: "review-consistency", rules: buckets.consistency },
+    { id: "review-anti-ai", rules: buckets.anti_ai },
+    { id: "review-quality", rules: buckets.quality },
+  ]
+  const stackResult = runRuleStack(combinePacks(packs), { isFinale: Boolean(options?.isFinale) })
+  const orderedFindings: NovelReviewResult[] = []
+  for (const outcome of stackResult.outcomes) {
+    if (!outcome.evaluated) continue
+    for (const rf of outcome.findings) {
+      const origin = byId.get(rf.ruleId)
+      if (!origin) continue
+      orderedFindings.push(rf.escalated ? { ...origin, severity: "error" } : origin)
+    }
+  }
+  return { stackResult, orderedFindings, escalatedCount: stackResult.escalatedCount }
+}
+
+async function runMechanicalReviewPreflightBundle(
   projectPath: string,
   chapterContent: string,
-  chapterNumber?: number,
-  options: ReviewChapterOptions = {},
-  signal?: AbortSignal,
-): Promise<NovelReviewResult[]> {
-
-  if (signal?.aborted) throw new Error("已停止生成")
-
-  const novelMode = options.novelMode ?? useWikiStore.getState().novelMode
-  if (!novelMode) return []
-
-  // W1-03 门控优先级守恒（Consistency P0 > Anti-AI P1 > Quality P2）：
-  // 先跑 P0 确定性连续性引擎 + 书籍治理规则（BookRules）机械预检，
-  // 再跑 P1 机械 slop 与角色行为模式检测；当 P0 存在 error 或 P1 slop 阻断时短路 LLM，
-  // 且始终以 [...p0Results, ...slopBlocking, ...behaviorReview] 返回，
-  // 保证 P0 发现恒前置、绝不被 P1 短路遮蔽，且严格早于 !hasUsableLlm 返回。
-  // R2-W08：先解析当前书目角色名单（供同人 BookRules 与角色行为重复检测复用）。
+  chapterNumber: number | undefined,
+  options: ReviewChapterOptions,
+): Promise<{
+  p0Results: NovelReviewResult[]
+  slopBlocking: NovelReviewResult[]
+  behaviorReview: NovelReviewResult[]
+  preEval: RuleStackReviewEvaluation
+}> {
   let behaviorCharacterNames: readonly string[]
   if (options.characterNames !== undefined) {
     behaviorCharacterNames = options.characterNames
@@ -650,10 +707,6 @@ export async function reviewChapter(
     ...(options.injectedFactCheckResults ?? []),
   ]
 
-  // A19 机械层零 LLM 前置门控: P1 slop + 角色行为模式检测
-  // slop 与行为模式同属 Anti-AI(P1) — slop 归 slop_mechanical, 行为模式 raw type
-  // character_behavior 归 T22 规范维 behavioral_repetition (detectionMethod mechanical),
-  // 两者都经 resolveReviewGateKey 落 anti_ai 门; 不覆盖 Consistency(P0)。
   const slopReport = slopScore(chapterContent)
   const slopBlocking: NovelReviewResult[] = classifySlop(slopReport) === "block"
     ? [{
@@ -679,9 +732,41 @@ export async function reviewChapter(
       }]
     : []
 
-  const hasContinuityError = p0Results.some(r => r.severity === "error")
-  if (hasContinuityError || slopBlocking.length > 0) {
-    // P0/P1 阻断均短路 LLM 审查，且 P0 发现恒前置
+  const preMechanical = [...p0Results, ...slopBlocking, ...behaviorReview]
+  const gateOverrides: GateKey[] = [
+    ...p0Results.map(() => "consistency" as const),
+    ...slopBlocking.map(() => "anti_ai" as const),
+    ...behaviorReview.map(() => "anti_ai" as const),
+  ]
+  const preEval = evaluateReviewFindingsThroughRuleStack(preMechanical, {
+    isFinale: options.isFinale,
+    gateOverrides,
+  })
+  return { p0Results, slopBlocking, behaviorReview, preEval }
+}
+
+export async function reviewChapter(
+  projectPath: string,
+  chapterContent: string,
+  chapterNumber?: number,
+  options: ReviewChapterOptions = {},
+  signal?: AbortSignal,
+): Promise<NovelReviewResult[]> {
+
+  if (signal?.aborted) throw new Error("已停止生成")
+
+  const novelMode = options.novelMode ?? useWikiStore.getState().novelMode
+  if (!novelMode) return []
+
+  // W1-03 门控优先级守恒（Consistency P0 > Anti-AI P1 > Quality P2）：经 rule-stack 短路与归位。
+  const { p0Results, slopBlocking, behaviorReview, preEval } = await runMechanicalReviewPreflightBundle(
+    projectPath,
+    chapterContent,
+    chapterNumber,
+    options,
+  )
+  if (preEval.stackResult.shortCircuited) {
+    options.onRuleStackResult?.(preEval.stackResult)
     return [...p0Results, ...slopBlocking, ...behaviorReview]
   }
 
@@ -693,7 +778,8 @@ export async function reviewChapter(
     "canon_audit",
   )
   if (!hasUsableLlm(llmConfig)) {
-    return [...p0Results, ...slopBlocking, ...behaviorReview]
+    options.onRuleStackResult?.(preEval.stackResult)
+    return preEval.orderedFindings
   }
 
   // 复用调用方已构建的 contextPack；没有才自行构建（R2-W09：补全 DI 透传）。
@@ -812,7 +898,19 @@ ${langReminder}`,
     // 审查结果之前 — critical 已在上面短路返回, 这里只剩提醒级。合并后经
     // collectBlockingIssues 收集 (只有 severity:'error' 阻断, warning/info 可见)。
     if (chapterContent.trim() && chunks.join("") === chapterContent && chunkResults.every((chunk) => chunk.fullChunk)) options.onSemanticReviewCompleted?.()
-    return [...p0Results, ...behaviorReview, ...chunkResults.flatMap((chunk) => chunk.findings)]
+    const llmFindings = chunkResults.flatMap((chunk) => chunk.findings)
+    const combinedFindings = [...p0Results, ...behaviorReview, ...llmFindings]
+    const combinedGates: Array<GateKey | undefined> = [
+      ...p0Results.map(() => "consistency" as const),
+      ...behaviorReview.map(() => "anti_ai" as const),
+      ...llmFindings.map(() => undefined),
+    ]
+    const postEval = evaluateReviewFindingsThroughRuleStack(combinedFindings, {
+      isFinale: options.isFinale,
+      gateOverrides: combinedGates,
+    })
+    options.onRuleStackResult?.(postEval.stackResult)
+    return postEval.orderedFindings
   } catch (err) {
     // F-16 (CWE-532): message-only; the full error is still propagated via
     // toError(err) for the caller, so the stderr log only needs the message.

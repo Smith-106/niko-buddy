@@ -31,6 +31,13 @@
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { computeCheckpointDigestOf } from "./checkpoint-digest"
+import {
+  CasConflictError,
+  LeaseConflictError,
+  assertCasRevision,
+  isLeaseExpired,
+  type LeaseToken,
+} from "./lease-cas"
 
 // ──────────────────────────────────────────────────────────────────────────
 // 常量 / 路径
@@ -111,6 +118,8 @@ export interface StageOutputRecord {
   ttlMs: number
   /** schema 版本。 */
   schemaVersion: number
+  /** 可选乐观 CAS 修订号（仅使用 CAS 写通道时写入，保持无 CAS 旧记录字节兼容）。 */
+  casRevision?: number
   /** LLM 产物本体（任意 JSON-compatible helmet 对象）。 */
   payload: unknown
 }
@@ -143,6 +152,8 @@ export interface StageJournalRuntime {
   now?: () => number
   /** 生效 TTL（默认 effectiveJournalTtlMs()）。 */
   ttlMs?: number
+  /** 可选租约令牌（写入时校验未过期）。 */
+  leaseToken?: LeaseToken
 }
 
 export interface StageCacheLookup {
@@ -324,15 +335,48 @@ export function serializeRecord(record: StageOutputRecord): string {
  * 用新记录替换同 `digest + stage` 的旧行（保持其余行序），末尾补换行，原子写盘。
  * 返回写入后的行数。
  */
+export interface SaveJournalEntryOptions {
+  expectedRevision?: number
+  leaseToken?: LeaseToken
+  now?: number
+}
+
+/**
+ * 以 `digest + stage` 为键 upsert 记录并写回 JSONL：先读现有文件（容错），解析，
+ * 用新记录替换同 `digest + stage` 的旧行（保持其余行序），末尾补换行，原子写盘。
+ * 传入 `options`（或已有记录含 `casRevision`）时执行乐观 CAS 修订号与租约防漂移校验。
+ * 返回写入后的行数。
+ */
 export async function saveJournalEntry(
   deps: StageJournalDeps,
   projectId: string,
   record: StageOutputRecord,
+  options?: SaveJournalEntryOptions,
 ): Promise<number> {
+  if (options?.leaseToken && isLeaseExpired(options.leaseToken, options.now ?? Date.now())) {
+    throw new LeaseConflictError(
+      options.leaseToken.scope,
+      options.leaseToken.holder,
+      options.leaseToken.expiresAt,
+      `Journal lease expired for "${options.leaseToken.scope}"`,
+    )
+  }
   const file = journalFilePath(projectId, record.digest)
   const existing = parseJournalLines(await deps.read(file))
+  const prev = findLatestRecord(existing, record.digest, record.stage)
+  const casScope = `${normalizePath(projectId)}:${record.digest}:${record.stage}`
+  const actualRevision = prev?.casRevision ?? 0
+
+  let recordToWrite = record
+  if (options?.expectedRevision !== undefined) {
+    const nextRev = assertCasRevision(casScope, options.expectedRevision, actualRevision)
+    recordToWrite = { ...record, casRevision: nextRev }
+  } else if (prev?.casRevision !== undefined && record.casRevision !== undefined && record.casRevision <= prev.casRevision) {
+    throw new CasConflictError(casScope, record.casRevision, prev.casRevision)
+  }
+
   const kept = existing.filter((r) => !(r.digest === record.digest && r.stage === record.stage))
-  const rows = [...kept, record]
+  const rows = [...kept, recordToWrite]
   const contents = rows.map(serializeRecord).join("\n") + "\n"
   await deps.writeFile(file, contents)
   return rows.length
@@ -381,13 +425,17 @@ export async function resolveStageOutput(
   now: number,
   // F12：同 buildStageRecord —— 缺席在函数体内解析，不再经默认参直读全局。
   ttlMs?: number,
+  casOptions?: SaveJournalEntryOptions,
 ): Promise<StageCacheLookup> {
   const hit = await loadJournalEntry(deps, projectId, digest, stage, now)
   if (hit) return { hit: true, record: hit }
   const payload = await producer()
-  const record = buildStageRecord(digest, stage, payload, now, ttlMs)
-  await saveJournalEntry(deps, projectId, record)
-  return { hit: false, record }
+  const baseRecord = buildStageRecord(digest, stage, payload, now, ttlMs)
+  const nextRecord = casOptions?.expectedRevision !== undefined
+    ? { ...baseRecord, casRevision: casOptions.expectedRevision + 1 }
+    : baseRecord
+  await saveJournalEntry(deps, projectId, baseRecord, casOptions)
+  return { hit: false, record: nextRecord }
 }
 /**
  * 恢复候选可见化（R2/P0：对标 ANW 恢复候选思想位，MIT 原生实现）。

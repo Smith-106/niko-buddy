@@ -6,7 +6,9 @@
  * （GOV-TRUST-02/05）；未知 license → blocked（保守默认，GOV-TRUST-06）。
  */
 import { describe, it, expect } from "vitest"
+import fc from "fast-check"
 import {
+  GRADE_ORDER,
   normalizeADR,
   licensePolicy,
   synthesizeTrust,
@@ -16,6 +18,7 @@ import {
   dispositionOf,
   validateTrustThresholds,
   TRUST_SEED_LOCK,
+  type TrustGrade,
 } from "./trust-grader"
 
 describe("E-06 normalizeADR（GOV-TRUST-01 档位化）", () => {
@@ -169,5 +172,63 @@ describe("P1-IMP-06 buildTrustGradeMap + trustKeyOfPath", () => {
     const { trustKeyOfPath } = await import("./trust-grader")
     expect(trustKeyOfPath(".\\Craft\\X.md")).toBe("craft/x.md")
     expect(trustKeyOfPath("./Lexicon/Y.json")).toBe("lexicon/y.json")
+  })
+})
+
+describe("MOD-18 PBT: trust-grader fast-check 不变量", () => {
+  const gradeArb = fc.constantFrom<TrustGrade>("blocked", "reference_only", "full")
+
+  it("normalizeADR 对任意有效阈值与分数区间保持单调不减", () => {
+    fc.assert(
+      fc.property(
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        fc.double({ min: 0, max: 1, noNaN: true }),
+        (t1, t2, s1, s2) => {
+          const [adrReferenceMin, adrFullMin] = t1 <= t2 ? [t1, t2] : [t2, t1]
+          const [lowScore, highScore] = s1 <= s2 ? [s1, s2] : [s2, s1]
+          const th = validateTrustThresholds({ adrReferenceMin, adrFullMin })
+          const lowGrade = normalizeADR(lowScore, th)
+          const highGrade = normalizeADR(highScore, th)
+          expect(GRADE_ORDER[lowGrade]).toBeLessThanOrEqual(GRADE_ORDER[highGrade])
+        },
+      ),
+      { numRuns: 100 },
+    )
+  })
+
+  it("synthesizeTrust 满足交换律、幂等律与 blocked 绝对支配性", () => {
+    fc.assert(
+      fc.property(gradeArb, gradeArb, (a, b) => {
+        expect(synthesizeTrust(a, b)).toBe(synthesizeTrust(b, a))
+        expect(synthesizeTrust(a, a)).toBe(a)
+        expect(synthesizeTrust(a, "blocked")).toBe("blocked")
+        expect(synthesizeTrust("blocked", b)).toBe("blocked")
+        expect(GRADE_ORDER[synthesizeTrust(a, b)]).toBe(Math.min(GRADE_ORDER[a], GRADE_ORDER[b]))
+      }),
+      { numRuns: 100 },
+    )
+  })
+
+  it("filterByTrust 恒排除 blocked 且保留非 blocked 项相对序与计数", () => {
+    fc.assert(
+      fc.property(
+        fc.array(
+          fc.record({
+            id: fc.string({ minLength: 1, maxLength: 12 }),
+            trust: fc.option(gradeArb, { nil: undefined }),
+          }),
+          { maxLength: 40 },
+        ),
+        (items) => {
+          const filtered = filterByTrust(items)
+          const expected = items.filter((item) => item.trust !== "blocked")
+          expect(filtered).toEqual(expected)
+          expect(filtered.every((item) => item.trust === undefined || isRetrievable(item.trust))).toBe(true)
+        },
+      ),
+      { numRuns: 100 },
+    )
   })
 })

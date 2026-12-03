@@ -28,6 +28,7 @@
  * transforms data.
  */
 
+import { pinyin } from "pinyin-pro"
 import { parseFrontmatter } from "./frontmatter"
 import { todayStamp } from "./utils"
 import {
@@ -274,32 +275,274 @@ Rules:
 - If no duplicates exist, output {"groups": []}.
 - Pages of different \`type\` (e.g. an entity and a concept) usually should NOT be grouped — only group across types when they're unambiguously the same thing.`
 
+// ──────────────────────────────────────────────────────────────────
+// Zero-LLM Pre-Clustering: 2/3-gram Dice/Jaccard + Pinyin Phonetic
+// ──────────────────────────────────────────────────────────────────
+
+export interface DuplicateCandidatePair {
+  slugA: string
+  slugB: string
+  score: number
+  ngramScore: number
+  phoneticScore: number
+  acronymScore: number
+}
+
+export interface PreClusterOptions {
+  /** 候选对最低综合相似度阈值（默认 0.38） */
+  minScore?: number
+}
+
+export interface PreClusterResult {
+  pairs: DuplicateCandidatePair[]
+  clusters: EntitySummary[][]
+  candidateSlugs: Set<string>
+}
+
+export interface DetectDuplicateGroupsOptions {
+  signal?: AbortSignal
+  notDuplicates?: string[][]
+  /** 显式启用/关闭零 LLM 预聚类；缺省在条目数 >= preClusterThreshold (默认 20) 时自动开启 */
+  preCluster?: boolean
+  preClusterThreshold?: number
+  preClusterMinScore?: number
+}
+
+export function buildCharNgrams(text: string, sizes: readonly number[] = [2, 3]): Set<string> {
+  const norm = normalizeEntityLinkKey(text)
+  const out = new Set<string>()
+  if (!norm) return out
+  const chars = Array.from(norm)
+  if (chars.length < 2) {
+    out.add(norm)
+    return out
+  }
+  for (const n of sizes) {
+    if (chars.length < n) continue
+    for (let i = 0; i <= chars.length - n; i += 1) {
+      out.add(chars.slice(i, i + n).join(""))
+    }
+  }
+  if (out.size === 0) out.add(norm)
+  return out
+}
+
+export function jaccardSimilarity(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+  if (a.size === 0 || b.size === 0) return 0
+  let inter = 0
+  const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a]
+  for (const item of smaller) {
+    if (larger.has(item)) inter += 1
+  }
+  const union = a.size + b.size - inter
+  return union === 0 ? 0 : inter / union
+}
+
+export function diceSimilarity(a: ReadonlySet<string>, b: ReadonlySet<string>): number {
+  if (a.size === 0 || b.size === 0) return 0
+  let inter = 0
+  const [smaller, larger] = a.size <= b.size ? [a, b] : [b, a]
+  for (const item of smaller) {
+    if (larger.has(item)) inter += 1
+  }
+  return (2 * inter) / (a.size + b.size)
+}
+
+function toDedupPinyin(text: string): { full: string; initials: string } {
+  const cleaned = text.trim()
+  if (!cleaned) return { full: "", initials: "" }
+  try {
+    const syllables = pinyin(cleaned, { toneType: "none", type: "array" })
+      .map((s) => s.toLowerCase().replace(/[^a-z0-9]/g, ""))
+      .filter(Boolean)
+    if (syllables.length === 0) {
+      const ascii = normalizeEntityLinkKey(cleaned)
+      return { full: ascii, initials: ascii }
+    }
+    const full = syllables.join("")
+    const initials = syllables.map((s) => s[0] ?? "").join("")
+    return { full, initials }
+  } catch {
+    const fallback = normalizeEntityLinkKey(cleaned)
+    return { full: fallback, initials: fallback }
+  }
+}
+
+function asciiInitialsOf(text: string): string {
+  const words = text
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(Boolean)
+  if (words.length <= 1) return words[0] ?? ""
+  return words.map((w) => w[0] ?? "").join("")
+}
+
+function entityVariants(summary: EntitySummary): string[] {
+  const raw = [summary.title, summary.slug, ...(summary.aliases ?? [])]
+  const unique = new Set<string>()
+  for (const item of raw) {
+    const trimmed = item.trim()
+    if (trimmed) unique.add(trimmed)
+  }
+  return [...unique]
+}
+
+export function scoreDuplicatePair(a: EntitySummary, b: EntitySummary): DuplicateCandidatePair {
+  const variantsA = entityVariants(a)
+  const variantsB = entityVariants(b)
+
+  let maxNgram = 0
+  let maxPhonetic = 0
+  let maxAcronym = 0
+
+  for (const va of variantsA) {
+    const normA = normalizeEntityLinkKey(va)
+    const ngA = buildCharNgrams(va)
+    const pyA = toDedupPinyin(va)
+    const pyNgA = buildCharNgrams(pyA.full)
+    const initA = asciiInitialsOf(va)
+
+    for (const vb of variantsB) {
+      const normB = normalizeEntityLinkKey(vb)
+      if (normA && normA === normB) {
+        maxNgram = 1
+      } else {
+        const ngB = buildCharNgrams(vb)
+        const sim = Math.max(diceSimilarity(ngA, ngB), jaccardSimilarity(ngA, ngB))
+        if (sim > maxNgram) maxNgram = sim
+      }
+
+      const pyB = toDedupPinyin(vb)
+      if (pyA.full && pyB.full) {
+        if (pyA.full === pyB.full) {
+          maxPhonetic = 1
+        } else {
+          const pyNgB = buildCharNgrams(pyB.full)
+          const pySim = Math.max(diceSimilarity(pyNgA, pyNgB), jaccardSimilarity(pyNgA, pyNgB))
+          if (pySim > maxPhonetic) maxPhonetic = pySim
+        }
+      }
+
+      const initB = asciiInitialsOf(vb)
+      if (
+        (normA.length >= 2 && initB.length >= 2 && normA === initB) ||
+        (normB.length >= 2 && initA.length >= 2 && normB === initA)
+      ) {
+        maxAcronym = 1
+      }
+    }
+  }
+
+  const score = Math.max(maxNgram, maxPhonetic * 0.95, maxAcronym * 0.9)
+  return {
+    slugA: a.slug,
+    slugB: b.slug,
+    score,
+    ngramScore: maxNgram,
+    phoneticScore: maxPhonetic,
+    acronymScore: maxAcronym,
+  }
+}
+
+/**
+ * 零 LLM 候选对预聚类：组合 2/3-gram 字符相似度与 pinyin-pro 音近相似度，
+ * 使用并查集产出待 LLM 终审的连通候选簇。
+ */
+export function preClusterDuplicateCandidates(
+  summaries: readonly EntitySummary[],
+  options: PreClusterOptions = {},
+): PreClusterResult {
+  const minScore = options.minScore ?? 0.38
+  const n = summaries.length
+  const parent = Array.from({ length: n }, (_, i) => i)
+  const find = (x: number): number => {
+    while (parent[x] !== x) {
+      parent[x] = parent[parent[x]!]!
+      x = parent[x]!
+    }
+    return x
+  }
+  const union = (x: number, y: number) => {
+    const rx = find(x)
+    const ry = find(y)
+    if (rx !== ry) parent[ry] = rx
+  }
+
+  const pairs: DuplicateCandidatePair[] = []
+  for (let i = 0; i < n; i += 1) {
+    for (let j = i + 1; j < n; j += 1) {
+      const pair = scoreDuplicatePair(summaries[i]!, summaries[j]!)
+      if (pair.score >= minScore) {
+        pairs.push(pair)
+        union(i, j)
+      }
+    }
+  }
+
+  pairs.sort((x, y) => y.score - x.score)
+  const groups = new Map<number, EntitySummary[]>()
+  for (let i = 0; i < n; i += 1) {
+    const root = find(i)
+    const list = groups.get(root) ?? []
+    list.push(summaries[i]!)
+    groups.set(root, list)
+  }
+
+  const clusters = [...groups.values()].filter((g) => g.length >= 2)
+  const candidateSlugs = new Set<string>()
+  for (const c of clusters) {
+    for (const s of c) candidateSlugs.add(s.slug)
+  }
+
+  return { pairs, clusters, candidateSlugs }
+}
+
 /**
  * Run the LLM duplicate-detector. The caller hands in summaries
  * (typically every entity + concept page in the wiki) and a
- * function that wraps an LLM call. Returns parsed, validated
- * groups — invalid entries (slugs not in the input, single-element
- * groups) are filtered out so the caller never sees garbage.
- *
- * Already-confirmed-not-duplicate groups passed in `notDuplicates`
- * are filtered out before returning so the same false positive
- * doesn't keep appearing on every run.
+ * function that wraps an LLM call. When pre-clustering is active,
+ * low-similarity unrelated entries are filtered before LLM adjudication.
  */
 export async function detectDuplicateGroups(
   summaries: EntitySummary[],
   llmCall: DedupLlmCall,
-  options: { signal?: AbortSignal; notDuplicates?: string[][] } = {},
+  options: DetectDuplicateGroupsOptions = {},
 ): Promise<DuplicateGroup[]> {
   if (summaries.length < 2) return []
-
-  const userMessage = buildDetectorUserMessage(summaries)
-  const response = await llmCall(DETECTOR_SYSTEM_PROMPT, userMessage, options.signal)
-  const parsed = parseDetectorResponse(response)
 
   const validSlugs = new Set(summaries.map((s) => s.slug))
   const notDupSet = new Set(
     (options.notDuplicates ?? []).map((g) => normalizeGroupKey(g)),
   )
+
+  const threshold = options.preClusterThreshold ?? 20
+  const usePreCluster =
+    options.preCluster === true ||
+    (options.preCluster !== false && summaries.length >= threshold)
+
+  if (usePreCluster) {
+    const pre = preClusterDuplicateCandidates(summaries, { minScore: options.preClusterMinScore })
+    if (pre.clusters.length === 0) return []
+    const collected: DuplicateGroup[] = []
+    const seenKeys = new Set<string>()
+    for (const cluster of pre.clusters) {
+      const userMessage = buildDetectorUserMessage(cluster)
+      const response = await llmCall(DETECTOR_SYSTEM_PROMPT, userMessage, options.signal)
+      for (const g of parseDetectorResponse(response)) {
+        const filtered = g.slugs.filter((s) => validSlugs.has(s))
+        if (filtered.length < 2) continue
+        const key = normalizeGroupKey(filtered)
+        if (notDupSet.has(key) || seenKeys.has(key)) continue
+        seenKeys.add(key)
+        collected.push({ ...g, slugs: filtered })
+      }
+    }
+    return collected
+  }
+
+  const userMessage = buildDetectorUserMessage(summaries)
+  const response = await llmCall(DETECTOR_SYSTEM_PROMPT, userMessage, options.signal)
+  const parsed = parseDetectorResponse(response)
 
   return parsed
     .map((g) => ({ ...g, slugs: g.slugs.filter((s) => validSlugs.has(s)) }))

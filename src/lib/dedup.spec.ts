@@ -1,14 +1,19 @@
 import { describe, expect, it, vi } from "vitest"
 import {
+  buildCharNgrams,
   buildEntityLinkIndex,
   detectDuplicateGroups,
+  diceSimilarity,
   extractEntitySummary,
+  jaccardSimilarity,
   mergeDuplicateGroup,
   normalizeEntityLinkKey,
   parseDetectorResponse,
+  preClusterDuplicateCandidates,
   resolveEntityLink,
   rewriteCrossReferences,
   rewriteIndexMd,
+  scoreDuplicatePair,
   type DedupLlmCall,
   type EntitySummary,
 } from "./dedup"
@@ -401,5 +406,66 @@ describe("entity linking — index edge cases", () => {
     const index = buildEntityLinkIndex(summaries)
     expect(resolveEntityLink(index, "alpha", "character")).toMatchObject({ canonicalName: "alpha" })
     expect(resolveEntityLink(index, "beta", "character")).toMatchObject({ canonicalName: "beta" })
+  })
+})
+
+describe("MOD-14 零 LLM 2/3-gram + pinyin-pro 音近预聚类", () => {
+  it("计算 2/3-gram Jaccard 与 Dice 相似度", () => {
+    const ng1 = buildCharNgrams("聚磷细菌")
+    const ng2 = buildCharNgrams("聚磷菌")
+    expect(jaccardSimilarity(ng1, ng2)).toBeGreaterThan(0)
+    expect(diceSimilarity(ng1, ng2)).toBeGreaterThan(jaccardSimilarity(ng1, ng2))
+    expect(jaccardSimilarity(new Set(), ng2)).toBe(0)
+  })
+
+  it("scoreDuplicatePair 捕获同音汉字与跨语言拼音、缩写匹配", () => {
+    const a: EntitySummary = { slug: "lin-yun", path: "wiki/entities/lin-yun.md", type: "character", title: "林云", tags: [] }
+    const b: EntitySummary = { slug: "linyun-en", path: "wiki/entities/linyun-en.md", type: "character", title: "Lin Yun", tags: [] }
+    const c: EntitySummary = { slug: "lin-yun-2", path: "wiki/entities/lin-yun-2.md", type: "character", title: "琳芸", tags: [] }
+    const unrelated: EntitySummary = { slug: "mountain", path: "wiki/entities/mountain.md", type: "location", title: "青云峰", tags: [] }
+
+    expect(scoreDuplicatePair(a, b).phoneticScore).toBe(1)
+    expect(scoreDuplicatePair(a, c).phoneticScore).toBe(1)
+    expect(scoreDuplicatePair(a, unrelated).score).toBeLessThan(0.38)
+  })
+
+  it("preClusterDuplicateCandidates 聚类相似条目并排除无关项", () => {
+    const items: EntitySummary[] = [
+      { slug: "lin-yun", path: "wiki/entities/lin-yun.md", type: "character", title: "林云", tags: [] },
+      { slug: "linyun", path: "wiki/entities/linyun.md", type: "character", title: "Lin Yun", tags: [] },
+      { slug: "vfa", path: "wiki/concepts/vfa.md", type: "concept", title: "VFA", tags: [] },
+      { slug: "volatile-fatty-acids", path: "wiki/concepts/volatile-fatty-acids.md", type: "concept", title: "Volatile Fatty Acids", tags: [] },
+      { slug: "iron-sword", path: "wiki/entities/iron-sword.md", type: "item", title: "玄铁重剑", tags: [] },
+    ]
+    const pre = preClusterDuplicateCandidates(items)
+    expect(pre.clusters).toHaveLength(2)
+    expect(pre.candidateSlugs.has("iron-sword")).toBe(false)
+  })
+
+  it("detectDuplicateGroups 启用 preCluster 时无相似候选直接零 LLM 返回 []", async () => {
+    const items: EntitySummary[] = [
+      { slug: "a", path: "wiki/entities/a.md", type: "character", title: "张三", tags: [] },
+      { slug: "b", path: "wiki/entities/b.md", type: "location", title: "昆仑山", tags: [] },
+    ]
+    const llm = vi.fn<DedupLlmCall>()
+    const res = await detectDuplicateGroups(items, llm, { preCluster: true })
+    expect(res).toEqual([])
+    expect(llm).not.toHaveBeenCalled()
+  })
+
+  it("detectDuplicateGroups 启用 preCluster 时仅将候选簇喂给 LLM 终审", async () => {
+    const items: EntitySummary[] = [
+      { slug: "lin-yun", path: "wiki/entities/lin-yun.md", type: "character", title: "林云", tags: [] },
+      { slug: "linyun", path: "wiki/entities/linyun.md", type: "character", title: "Lin Yun", tags: [] },
+      { slug: "unrelated", path: "wiki/entities/unrelated.md", type: "location", title: "东海孤岛", tags: [] },
+    ]
+    const llm = vi.fn<DedupLlmCall>().mockResolvedValue(
+      JSON.stringify({ groups: [{ slugs: ["lin-yun", "linyun"], reason: "同音", confidence: "high" }] }),
+    )
+    const res = await detectDuplicateGroups(items, llm, { preCluster: true })
+    expect(llm).toHaveBeenCalledTimes(1)
+    expect(llm.mock.calls[0]![1]).toContain("## Wiki pages to scan (2 entries)")
+    expect(llm.mock.calls[0]![1]).not.toContain("东海孤岛")
+    expect(res).toEqual([{ slugs: ["lin-yun", "linyun"], reason: "同音", confidence: "high" }])
   })
 })

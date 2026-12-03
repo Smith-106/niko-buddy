@@ -23,6 +23,7 @@ import {
 } from "@/lib/llm-client"
 import { clearGraphCache } from "@/lib/graph-relevance"
 import type { ChatMessage } from "@/lib/llm-providers"
+import { parseStructuredJsonOutput } from "@/lib/llm-schema-adapter"
 import { writeSnapshotToWiki } from "./graph-adapter"
 import { normalizeChapterSnapshot } from "./chapter-snapshot-normalize"
 import { sliceChapterForReview } from "./chapter-window"
@@ -114,6 +115,77 @@ export function normalizeOutlineIngestError(err: unknown): Error {
     return new Error("大纲摄取失败：模型返回了无法解析的 JSON，请重试或调整提示")
   }
   return new Error(message)
+}
+
+const SNAPSHOT_EXTRACTION_SCHEMA = {
+  type: "object",
+  properties: {
+    chapterId: { type: "string" },
+    chapterNumber: { type: "number" },
+    summary: { type: "string" },
+    characters: { type: "array", items: { type: "string" } },
+    characterAliases: {
+      type: "object",
+      additionalProperties: { type: "array", items: { type: "string" } },
+    },
+    locations: { type: "array", items: { type: "string" } },
+    organizations: { type: "array", items: { type: "string" } },
+    items: { type: "array", items: { type: "string" } },
+    events: { type: "array", items: { type: "string" } },
+    characterStateChanges: { type: "array", items: { type: "string" } },
+    relationshipChanges: { type: "array", items: { type: "string" } },
+    knowledgeChanges: { type: "array", items: { type: "string" } },
+    foreshadowingChanges: { type: "array", items: { type: "string" } },
+    newCanonFacts: { type: "array", items: { type: "string" } },
+    beliefFacts: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { subject: { type: "string" }, predicate: { type: "string" }, object: { type: "string" } },
+        required: ["subject", "predicate", "object"],
+      },
+    },
+    hypothesisFacts: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { subject: { type: "string" }, predicate: { type: "string" }, object: { type: "string" } },
+        required: ["subject", "predicate", "object"],
+      },
+    },
+    timelineEvents: { type: "array", items: { type: "string" } },
+    conflicts: { type: "array", items: { type: "string" } },
+    endingHook: { type: "string" },
+    graphNodes: { type: "array", items: { type: "string" } },
+    graphEdges: { type: "array", items: { type: "string" } },
+  },
+  required: [
+    "chapterId", "chapterNumber", "summary", "characters", "characterAliases",
+    "locations", "organizations", "items", "events", "characterStateChanges",
+    "relationshipChanges", "knowledgeChanges", "foreshadowingChanges", "newCanonFacts",
+    "timelineEvents", "conflicts", "endingHook", "graphNodes", "graphEdges",
+  ],
+} satisfies Record<string, unknown>
+
+function isRepairedSnapshotCandidate(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const rec = value as Record<string, unknown>
+  const hasSnapshotStructure =
+    Array.isArray(rec.characters)
+    || typeof rec.chapterId === "string"
+    || typeof rec.chapterNumber === "number"
+    || Array.isArray(rec.locations)
+    || Array.isArray(rec.events)
+  return hasSnapshotStructure && (typeof rec.summary === "string" || Array.isArray(rec.characters))
+}
+
+function parseSnapshotJsonWithRepair(jsonText: string): unknown {
+  try {
+    return JSON.parse(jsonText)
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error
+    return parseStructuredJsonOutput<Record<string, unknown>>(jsonText, isRepairedSnapshotCandidate)
+  }
 }
 
 // ── extractSnapshotWithLLM ──
@@ -245,82 +317,6 @@ ${sliceChapterForReview(chapterBody)}
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt },
     ]
-    const snapshotSchema = {
-      type: "object",
-      properties: {
-        chapterId: { type: "string" },
-        chapterNumber: { type: "number" },
-        summary: { type: "string" },
-        characters: { type: "array", items: { type: "string" } },
-        characterAliases: {
-          type: "object",
-          additionalProperties: {
-            type: "array",
-            items: { type: "string" },
-          },
-        },
-        locations: { type: "array", items: { type: "string" } },
-        organizations: { type: "array", items: { type: "string" } },
-        items: { type: "array", items: { type: "string" } },
-        events: { type: "array", items: { type: "string" } },
-        characterStateChanges: { type: "array", items: { type: "string" } },
-        relationshipChanges: { type: "array", items: { type: "string" } },
-        knowledgeChanges: { type: "array", items: { type: "string" } },
-        foreshadowingChanges: { type: "array", items: { type: "string" } },
-        newCanonFacts: { type: "array", items: { type: "string" } },
-        beliefFacts: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              subject: { type: "string" },
-              predicate: { type: "string" },
-              object: { type: "string" },
-            },
-            required: ["subject", "predicate", "object"],
-          },
-        },
-        hypothesisFacts: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              subject: { type: "string" },
-              predicate: { type: "string" },
-              object: { type: "string" },
-            },
-            required: ["subject", "predicate", "object"],
-          },
-        },
-        timelineEvents: { type: "array", items: { type: "string" } },
-        conflicts: { type: "array", items: { type: "string" } },
-        endingHook: { type: "string" },
-        graphNodes: { type: "array", items: { type: "string" } },
-        graphEdges: { type: "array", items: { type: "string" } },
-      },
-      required: [
-        "chapterId",
-        "chapterNumber",
-        "summary",
-        "characters",
-        "characterAliases",
-        "locations",
-        "organizations",
-        "items",
-        "events",
-        "characterStateChanges",
-        "relationshipChanges",
-        "knowledgeChanges",
-        "foreshadowingChanges",
-        "newCanonFacts",
-        "timelineEvents",
-        "conflicts",
-        "endingHook",
-        "graphNodes",
-        "graphEdges",
-      ],
-    } satisfies Record<string, unknown>
-
     let result = ""
     let streamError: Error | null = null
     const callbacks: StreamCallbacks = {
@@ -332,39 +328,20 @@ ${sliceChapterForReview(chapterBody)}
         streamError = error
       },
     }
-
     await streamChat(llmConfig, messages, callbacks, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), {
-      jsonSchema: snapshotSchema,
+      jsonSchema: SNAPSHOT_EXTRACTION_SCHEMA,
     })
     if (streamError) throw streamError
 
     const jsonText = extractJsonObjectFromModelText(result)
     if (!jsonText) {
-      // ISS-20260712-001 (PAT-G2 twin recurrence #10, sibling of ISS-026 @841):
-      // LLM returned no parseable JSON object at all (empty / prose-only /
-      // truncated before any `{...}`). Previously threw, which violated the
-      // Promise<ChapterSnapshot | null> contract and bypassed the caller's
-      // (ingestChapter @400 → :403) friendly `failReason: "extract_failed"`
-      // degrade — the user saw the raw technical error instead of the i18n
-      // UX. Return null here honors the contract (same as the JSON.parse
-      // SyntaxError path @845) and lets ingestChapter route to the friendly
-      // UX. Spec S-20260711-6ed4.
       logger.error("Chapter Ingest", "extractSnapshotWithLLM: model returned no parseable JSON object")
       return null
     }
 
-    // ISS-026 (PAT-IM3): a malformed/truncated/code-fence-leaking model output
-    // throws a bare SyntaxError here that escapes ingestChapter (no try-catch
-    // at the call site @400), bypassing the friendly failReason:"extract_failed"
-    // branch (@403-404) — which only covers the narrow "valid but non-object
-    // JSON" path via normalizeChapterSnapshot returning null. Wrap the parse so
-    // a SyntaxError (the common case) returns null, honoring the
-    // Promise<ChapterSnapshot | null> contract and letting ingestChapter route
-    // to the friendly UX. A non-SyntaxError (transport/stream failure) is
-    // re-thrown unchanged so abort/timeout paths stay distinct.
     let parsed: unknown
     try {
-      parsed = JSON.parse(jsonText)
+      parsed = parseSnapshotJsonWithRepair(jsonText)
     } catch (error) {
       /* v8 ignore next */
       if (error instanceof SyntaxError) {
