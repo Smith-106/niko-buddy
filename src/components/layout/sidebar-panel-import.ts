@@ -63,6 +63,11 @@ export interface SidebarImportApi {
   handleImportOutlineFolder: () => Promise<void>
 }
 
+function extractWholeTxtSourcePath(selected: string | string[] | null): string | null {
+  const sourcePath = Array.isArray(selected) ? selected[0] : selected
+  return sourcePath && typeof sourcePath === "string" ? sourcePath : null
+}
+
 export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImportDeps): SidebarImportApi {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -366,15 +371,10 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
     const selected = await pickOpen({
       multiple: false,
       title: t("sidebar.importWholeTxtTitle", { defaultValue: "整本小说拆章导入" }),
-      filters: [
-        {
-          name: t("sidebar.txtNovelFilter", { defaultValue: "小说文本 (TXT/MD/HTML/EPUB)" }),
-          extensions: ["txt", "md", "html", "htm", "epub"],
-        },
-      ],
+      filters: [{ name: t("sidebar.txtNovelFilter", { defaultValue: "小说文本 (TXT/MD/HTML/EPUB)" }), extensions: ["txt", "md", "html", "htm", "epub"] }],
     })
-    const sourcePath = Array.isArray(selected) ? selected[0] : selected
-    if (!sourcePath || typeof sourcePath !== "string") return
+    const sourcePath = extractWholeTxtSourcePath(selected)
+    if (!sourcePath) return
 
     let detectedCount = 1
     let sourceSummary: string | undefined
@@ -406,10 +406,7 @@ export function useSidebarImport({ refreshTree, onOpenBatchExtract }: SidebarImp
     setChapterImporting(true)
     try {
       const projectPath = normalizePath(project.path)
-      const result = await importWholeTxtNovel(projectPath, sourcePath, {
-        finalForMemoryExtraction,
-        conflictStrategy: "auto-offset",
-      })
+      const result = await importWholeTxtNovel(projectPath, sourcePath, { finalForMemoryExtraction, conflictStrategy: "auto-offset" })
       invalidateChapterCache(projectPath)
       await finishChapterImport(projectPath, result.imported, decision, result.warnings)
     } catch (error) {
