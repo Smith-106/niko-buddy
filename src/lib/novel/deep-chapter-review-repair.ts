@@ -714,7 +714,7 @@ export async function runReviewAndRepair(
     callbacks.onThinking?.(formatStageThinking(
       stage5Triage.stageLabel,
       [
-        `检测到 ${blockingIssues.length} 个阻断问题，已执行第 ${nextRetryCount} 次${lastRepairScope === "hot_fix" ? "局部热修" : "自动返修"}。`,
+        `检测到 ${blockingIssues.length} 个阻断问题，已执行第 ${nextRetryCount} 次${lastRepairScope === "hot_fix" ? "局部热修 (hot_fix)" : "自动返修"}。`,
         "",
         formatReviewIssueList(blockingIssues),
         "",
