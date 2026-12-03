@@ -1,16 +1,12 @@
-use arrow_array::{
-    ArrayRef, FixedSizeListArray, Float32Array, RecordBatch, StringArray, UInt32Array,
-};
-use arrow_schema::{DataType, Field, Schema};
-use lancedb::connect;
-use lancedb::query::{ExecutableQuery, QueryBase};
+use arrow_array::{Float32Array, StringArray, UInt32Array};
+use lancedb::query::ExecutableQuery;
 use lancedb::table::{CompactionOptions, OptimizeAction};
 use lancedb::Table;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::path::Path;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex};
 use std::time::Duration;
 use tokio::sync::{Semaphore, SemaphorePermit};
 
@@ -62,10 +58,7 @@ pub async fn maybe_compact_chunks(
 /// Missing table returns an empty report (Ok), matching lenient semantics.
 pub async fn compact_chunks(project_path: &str) -> Result<ChunkCompactionReport, String> {
     crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
-    let db = connect(&db_path(project_path))
-        .execute()
-        .await
-        .map_err(|e| format!("DB connect error: {e}"))?;
+    let db = super::vectorstore_ann::get_or_connect_db(project_path).await?;
 
     let tables = db
         .table_names()
@@ -92,6 +85,9 @@ pub async fn compact_chunks(project_path: &str) -> Result<ChunkCompactionReport,
         })
         .await
         .map_err(|e| format!("compact chunks: {e}"))?;
+
+    // Step 1.5: build/refresh Cosine IvfPq ANN index once row count >= 256
+    let _ = super::vectorstore_ann::ensure_ivf_pq_index(&table).await;
 
     // Step 2: old-version prune (keep newest K manifest versions)
     let (pruned_bytes, pruned_versions) = prune_chunk_table_versions(&table).await?;
@@ -344,10 +340,7 @@ pub async fn scan_actual_chunks(project_path: &str) -> Result<Vec<ActualChunk>, 
     use futures::TryStreamExt;
 
     crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
-    let db = connect(&db_path(project_path))
-        .execute()
-        .await
-        .map_err(|e| format!("DB connect error: {e}"))?;
+    let db = super::vectorstore_ann::get_or_connect_db(project_path).await?;
 
     let tables = db
         .table_names()
@@ -638,10 +631,6 @@ pub struct ChunkUpsertInput {
     pub embedding: Vec<f32>,
 }
 
-fn db_path(project_path: &str) -> String {
-    format!("{}/.niko-buddy/lancedb", project_path.replace('\\', "/"))
-}
-
 /// v1 (legacy) table name. One row per page.
 const TABLE_V1: &str = "wiki_vectors";
 /// v2 (current) table name. One row per CHUNK — a page is typically
@@ -693,79 +682,6 @@ fn validate_page_id_for_v2(page_id: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn make_schema_v2(dim: i32) -> Arc<Schema> {
-    Arc::new(Schema::new(vec![
-        Field::new("chunk_id", DataType::Utf8, false),
-        Field::new("page_id", DataType::Utf8, false),
-        Field::new("chunk_index", DataType::UInt32, false),
-        Field::new("chunk_text", DataType::Utf8, false),
-        Field::new("heading_path", DataType::Utf8, false),
-        Field::new(
-            "vector",
-            DataType::FixedSizeList(Arc::new(Field::new("item", DataType::Float32, true)), dim),
-            false,
-        ),
-    ]))
-}
-
-fn make_batch_v2(
-    schema: Arc<Schema>,
-    page_id: &str,
-    chunks: &[ChunkUpsertInput],
-    dim: i32,
-) -> Result<RecordBatch, String> {
-    let mut chunk_ids: Vec<String> = Vec::with_capacity(chunks.len());
-    let mut page_ids: Vec<String> = Vec::with_capacity(chunks.len());
-    let mut indexes: Vec<u32> = Vec::with_capacity(chunks.len());
-    let mut texts: Vec<String> = Vec::with_capacity(chunks.len());
-    let mut heading_paths: Vec<String> = Vec::with_capacity(chunks.len());
-    let mut flat_vectors: Vec<f32> = Vec::with_capacity(chunks.len() * dim as usize);
-
-    for c in chunks {
-        if c.embedding.len() as i32 != dim {
-            return Err(format!(
-                "Chunk #{} has embedding dim {} but batch dim is {}",
-                c.chunk_index,
-                c.embedding.len(),
-                dim
-            ));
-        }
-        chunk_ids.push(format!("{}#{}", page_id, c.chunk_index));
-        page_ids.push(page_id.to_string());
-        indexes.push(c.chunk_index);
-        texts.push(c.chunk_text.clone());
-        heading_paths.push(c.heading_path.clone());
-        flat_vectors.extend_from_slice(&c.embedding);
-    }
-
-    let chunk_ids_arr: ArrayRef = Arc::new(StringArray::from(chunk_ids));
-    let page_ids_arr: ArrayRef = Arc::new(StringArray::from(page_ids));
-    let indexes_arr: ArrayRef = Arc::new(UInt32Array::from(indexes));
-    let texts_arr: ArrayRef = Arc::new(StringArray::from(texts));
-    let heading_paths_arr: ArrayRef = Arc::new(StringArray::from(heading_paths));
-
-    let values = Float32Array::from(flat_vectors);
-    let vector_arr: ArrayRef = Arc::new(FixedSizeListArray::new(
-        Arc::new(Field::new("item", DataType::Float32, true)),
-        dim,
-        Arc::new(values),
-        None,
-    ));
-
-    RecordBatch::try_new(
-        schema,
-        vec![
-            chunk_ids_arr,
-            page_ids_arr,
-            indexes_arr,
-            texts_arr,
-            heading_paths_arr,
-            vector_arr,
-        ],
-    )
-    .map_err(|e| format!("Batch error: {e}"))
-}
-
 /// Upsert a batch of chunks for a single page. Existing chunks for this
 /// page are deleted first so the on-disk state reflects the latest split.
 /// An empty `chunks` argument is a no-op — it does NOT clear the page's
@@ -794,14 +710,7 @@ pub async fn do_vector_upsert_chunks(
         return Err("Chunk #0 has empty embedding".to_string());
     }
 
-    let db = connect(&db_path(&project_path))
-        .execute()
-        .await
-        .map_err(|e| format!("DB connect error: {e}"))?;
-
-    let schema = make_schema_v2(dim);
-    let batch = make_batch_v2(schema.clone(), &page_id, &chunks, dim)?;
-    let data = vec![batch];
+    let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     let tables = db
         .table_names()
@@ -816,6 +725,21 @@ pub async fn do_vector_upsert_chunks(
             .await
             .map_err(|e| format!("Open table error: {e}"))?;
 
+        let batch =
+            match super::vectorstore_ann::build_matching_batch_v2(&table, &page_id, &chunks, dim)
+                .await
+            {
+                Ok(b) => b,
+                Err(e) => {
+                    append_reconcile_pending(
+                        &project_path,
+                        &page_id,
+                        &chunk_set_digest(&page_id, &chunks),
+                    );
+                    return Err(e);
+                }
+            };
+
         // 语义变更：delete 失败必须中止 upsert 并向上传播错误，而不是静默继续。
         // 若在此处宽容失败，旧 chunk（按 page_id 归组）会残留进索引，后续检索
         // 会被过期内容污染。正确性优先于健壮性——调用方收到 Err 后可自行决定
@@ -825,7 +749,7 @@ pub async fn do_vector_upsert_chunks(
             .await
             .map_err(|e| format!("Delete error for page '{}': {e}", page_id))?;
 
-        if let Err(e) = table.add(data).execute().await {
+        if let Err(e) = table.add(vec![batch]).execute().await {
             // P1-IMP-10: delete succeeded but add failed → the page's rows
             // are gone with no replacement. Queue the page in
             // .novel/vector-index/reconcile-pending.jsonl (digest-idempotent)
@@ -839,7 +763,9 @@ pub async fn do_vector_upsert_chunks(
             return Err(format!("Add error: {e}"));
         }
     } else {
-        db.create_table(TABLE_V2, data)
+        let schema = super::vectorstore_ann::make_schema_v2_f16(dim);
+        let batch = super::vectorstore_ann::make_batch_v2_f16(schema, &page_id, &chunks, dim)?;
+        db.create_table(TABLE_V2, vec![batch])
             .execute()
             .await
             .map_err(|e| format!("Create table error: {e}"))?;
@@ -905,10 +831,7 @@ pub async fn do_vector_search_chunks(
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     // Guard first: fail fast before touching disk when saturated.
     let _permit = acquire_search_permit(&SEARCH_GUARD, SEARCH_QUEUE_TIMEOUT).await?;
-    let db = connect(&db_path(&project_path))
-        .execute()
-        .await
-        .map_err(|e| format!("DB connect error: {e}"))?;
+    let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     let tables = db
         .table_names()
@@ -926,19 +849,9 @@ pub async fn do_vector_search_chunks(
         .await
         .map_err(|e| format!("Open table error: {e}"))?;
 
-    let results_stream = table
-        .vector_search(query_embedding)
-        .map_err(|e| format!("Search error: {e}"))?
-        .limit(top_k)
-        .execute()
-        .await
-        .map_err(|e| format!("Execute search error: {e}"))?;
-
-    use futures::TryStreamExt;
-    let batches: Vec<RecordBatch> = results_stream
-        .try_collect()
-        .await
-        .map_err(|e| format!("Collect error: {e}"))?;
+    let batches =
+        super::vectorstore_ann::execute_cosine_vector_search(&table, query_embedding, top_k)
+            .await?;
 
     let mut out: Vec<ChunkSearchResult> = Vec::new();
     for batch in &batches {
@@ -975,7 +888,7 @@ pub async fn do_vector_search_chunks(
                 chunk_index: chunk_indexes.value(i),
                 chunk_text: chunk_texts.value(i).to_string(),
                 heading_path: heading_paths.value(i).to_string(),
-                score: 1.0 / (1.0 + distance),
+                score: 1.0 / (1.0 + distance.max(0.0)),
             });
         }
     }
@@ -1002,10 +915,7 @@ pub async fn do_vector_delete_page(project_path: String, page_id: String) -> Res
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
     validate_page_id_for_v2(&page_id)?;
 
-    let db = connect(&db_path(&project_path))
-        .execute()
-        .await
-        .map_err(|e| format!("DB connect error: {e}"))?;
+    let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     let tables = db
         .table_names()
@@ -1054,10 +964,7 @@ pub async fn vector_delete_page(project_path: String, page_id: String) -> Result
 /// "vector index has N chunks" status text.
 pub async fn do_vector_count_chunks(project_path: String) -> Result<usize, String> {
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-    let db = connect(&db_path(&project_path))
-        .execute()
-        .await
-        .map_err(|e| format!("DB connect error: {e}"))?;
+    let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     let tables = db
         .table_names()
@@ -1094,10 +1001,7 @@ pub async fn vector_count_chunks(project_path: String) -> Result<usize, String> 
 /// empty; otherwise returns the row count.
 pub async fn do_vector_legacy_row_count(project_path: String) -> Result<usize, String> {
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-    let db = connect(&db_path(&project_path))
-        .execute()
-        .await
-        .map_err(|e| format!("DB connect error: {e}"))?;
+    let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     let tables = db
         .table_names()
@@ -1137,10 +1041,7 @@ pub async fn vector_legacy_row_count(project_path: String) -> Result<usize, Stri
 /// taking disk space. No-op if v1 isn't present.
 pub async fn do_vector_drop_legacy(project_path: String) -> Result<(), String> {
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-    let db = connect(&db_path(&project_path))
-        .execute()
-        .await
-        .map_err(|e| format!("DB connect error: {e}"))?;
+    let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     let tables = db
         .table_names()
@@ -1157,6 +1058,7 @@ pub async fn do_vector_drop_legacy(project_path: String) -> Result<(), String> {
     db.drop_table(TABLE_V1, &[])
         .await
         .map_err(|e| format!("Drop table error: {e}"))?;
+    super::vectorstore_ann::invalidate_db_conn(&project_path).await;
 
     Ok(())
 }
@@ -1771,7 +1673,9 @@ mod tests_v2 {
         vector_upsert_chunks(pp.clone(), "page-a".into(), make_chunks("page-a", 3, 16))
             .await
             .unwrap();
-        let db = connect(&db_path(&pp)).execute().await.unwrap();
+        let db = super::super::vectorstore_ann::get_or_connect_db(&pp)
+            .await
+            .unwrap();
         let table = db.open_table(TABLE_V2).execute().await.unwrap();
         table
             .delete("page_id = 'page-a' AND chunk_index = 1")
@@ -2066,10 +1970,12 @@ mod tests_v2 {
         .unwrap();
 
         // 直接向真实 LanceDB 表注入旧前缀 community:2（历史存量行）。
-        let db = connect(&db_path(&pp)).execute().await.unwrap();
+        let db = super::super::vectorstore_ann::get_or_connect_db(&pp)
+            .await
+            .unwrap();
         let table = db.open_table(TABLE_V2).execute().await.unwrap();
-        let legacy_batch = make_batch_v2(
-            make_schema_v2(16),
+        let legacy_batch = super::super::vectorstore_ann::make_batch_v2_f16(
+            super::super::vectorstore_ann::make_schema_v2_f16(16),
             "community:2",
             &make_chunks("community:2", 1, 16),
             16,

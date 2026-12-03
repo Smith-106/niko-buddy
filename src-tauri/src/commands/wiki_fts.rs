@@ -97,7 +97,8 @@ fn init_write_connection(db_path: &Path) -> Result<Connection, String> {
     let conn = Connection::open(db_path)
         .map_err(|e| format!("打开 wiki-fts 数据库失败 {}: {e}", db_path.display()))?;
     conn.execute_batch(
-        "PRAGMA journal_mode = WAL;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA journal_mode = WAL;
          PRAGMA synchronous = NORMAL;
          PRAGMA temp_store = MEMORY;",
     )
@@ -139,7 +140,8 @@ fn open_read_only(db_path: &Path) -> Result<Connection, String> {
     let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|e| format!("只读打开 wiki-fts 失败 {}: {e}", db_path.display()))?;
     conn.execute_batch(
-        "PRAGMA query_only = ON;
+        "PRAGMA busy_timeout = 5000;
+         PRAGMA query_only = ON;
          PRAGMA trusted_schema = OFF;
          PRAGMA mmap_size = 0;",
     )
@@ -353,7 +355,7 @@ fn make_snippet(content: &str, raw_query: &str) -> String {
     let char_offset = if !needle.is_empty() {
         lowered_content
             .find(&needle)
-            .map(|byte_idx| lowered_content[..byte_idx].chars().count())
+            .map(|byte_idx| lowered_content[..byte_idx].chars().count().min(chars.len()))
             .unwrap_or(0)
     } else {
         0

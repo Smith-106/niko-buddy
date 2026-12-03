@@ -36,6 +36,7 @@ docx-rs = "0.4.20"
 cfb = "0.7.3"
 encoding_rs = "0.8.35"
 lancedb = "0.27.2"
+half = "2"
 # petgraph (T12, blueprint §10 line 441): read-side in-memory graph
 # traversal over temporally/cognitively filtered edge sets (BFS depth=3 /
 # connected components / topo sort). Storage semantics unchanged.

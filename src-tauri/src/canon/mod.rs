@@ -6,6 +6,7 @@
 //! 由 `lib.rs` 注册 `mod canon;`（P2-5 Rust 分域移动）。
 
 pub mod archive;
+pub mod backfill;
 pub mod commands;
 pub mod commands_core;
 pub mod export;

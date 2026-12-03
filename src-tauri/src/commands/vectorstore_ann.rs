@@ -1,0 +1,526 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+//! LanceDB v2 Float16 / Cosine / IVF-PQ ANN helpers & connection cache (Phase 1C).
+//!
+//! Extracted from `vectorstore.rs` to keep the baseline file under the size
+//! ratchet while adding:
+//! - Cached per-project LanceDB connections (`get_or_connect_db`)
+//! - L2 normalization + compact `Float16` chunk vector storage (with legacy
+//!   `Float32` read/write compatibility for un-migrated tables)
+//! - Explicit `DistanceType::Cosine` search + `IvfPq` ANN index builder
+
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+
+use arrow_array::{
+    ArrayRef, FixedSizeListArray, Float16Array, Float32Array, RecordBatch, StringArray, UInt32Array,
+};
+use arrow_schema::{DataType, Field, Schema};
+use futures::TryStreamExt;
+use half::f16;
+use lancedb::index::vector::IvfPqIndexBuilder;
+use lancedb::index::Index;
+use lancedb::query::{ExecutableQuery, QueryBase};
+use lancedb::{connect, Connection, DistanceType, Table};
+use tokio::sync::RwLock;
+
+use super::vectorstore::ChunkUpsertInput;
+
+/// Minimum rows required before training an 8-bit IVF-PQ vector index.
+pub const IVF_PQ_MIN_ROWS: usize = 256;
+
+static DB_CONN_CACHE: LazyLock<RwLock<HashMap<String, Connection>>> =
+    LazyLock::new(|| RwLock::new(HashMap::new()));
+
+pub(crate) fn normalized_db_path(project_path: &str) -> String {
+    format!(
+        "{}/.niko-buddy/lancedb",
+        project_path.trim().replace('\\', "/").trim_end_matches('/')
+    )
+}
+
+/// Return a cached `lancedb::Connection` for `project_path`, connecting on miss.
+pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String> {
+    let uri = normalized_db_path(project_path);
+    {
+        let guard = DB_CONN_CACHE.read().await;
+        if let Some(conn) = guard.get(&uri) {
+            return Ok(conn.clone());
+        }
+    }
+    let conn = connect(&uri)
+        .execute()
+        .await
+        .map_err(|e| format!("DB connect error: {e}"))?;
+    let mut guard = DB_CONN_CACHE.write().await;
+    Ok(guard.entry(uri).or_insert(conn).clone())
+}
+
+/// Drop a cached connection when a table is recreated or dropped.
+pub(crate) async fn invalidate_db_conn(project_path: &str) {
+    let uri = normalized_db_path(project_path);
+    DB_CONN_CACHE.write().await.remove(&uri);
+}
+
+/// L2-normalize an embedding slice; zero-norm vectors pass through unchanged.
+pub(crate) fn l2_normalize(v: &[f32]) -> Vec<f32> {
+    let norm_sq: f64 = v.iter().map(|&x| (x as f64) * (x as f64)).sum();
+    if norm_sq <= 0.0 || !norm_sq.is_finite() {
+        return v.to_vec();
+    }
+    let inv = (1.0 / norm_sq.sqrt()) as f32;
+    v.iter().map(|&x| x * inv).collect()
+}
+
+fn make_schema_v2_with_type(dim: i32, elem_type: DataType) -> Arc<Schema> {
+    Arc::new(Schema::new(vec![
+        Field::new("chunk_id", DataType::Utf8, false),
+        Field::new("page_id", DataType::Utf8, false),
+        Field::new("chunk_index", DataType::UInt32, false),
+        Field::new("chunk_text", DataType::Utf8, false),
+        Field::new("heading_path", DataType::Utf8, false),
+        Field::new(
+            "vector",
+            DataType::FixedSizeList(Arc::new(Field::new("item", elem_type, true)), dim),
+            false,
+        ),
+    ]))
+}
+
+/// Build the v2 chunk schema using compact `Float16` vectors.
+pub(crate) fn make_schema_v2_f16(dim: i32) -> Arc<Schema> {
+    make_schema_v2_with_type(dim, DataType::Float16)
+}
+
+/// Build the legacy `Float32` v2 chunk schema for backwards-compatible writes.
+pub(crate) fn make_schema_v2_f32(dim: i32) -> Arc<Schema> {
+    make_schema_v2_with_type(dim, DataType::Float32)
+}
+
+fn build_batch_columns_rows(
+    rows: &[(&str, &ChunkUpsertInput)],
+    dim: i32,
+) -> Result<(Vec<ArrayRef>, Vec<f32>), String> {
+    let mut chunk_ids: Vec<String> = Vec::with_capacity(rows.len());
+    let mut page_ids: Vec<String> = Vec::with_capacity(rows.len());
+    let mut indexes: Vec<u32> = Vec::with_capacity(rows.len());
+    let mut texts: Vec<String> = Vec::with_capacity(rows.len());
+    let mut heading_paths: Vec<String> = Vec::with_capacity(rows.len());
+    let mut flat_vectors: Vec<f32> = Vec::with_capacity(rows.len() * dim as usize);
+
+    for &(page_id, c) in rows {
+        if c.embedding.len() as i32 != dim {
+            return Err(format!(
+                "Chunk #{} on page '{}' has embedding dim {} but batch dim is {}",
+                c.chunk_index,
+                page_id,
+                c.embedding.len(),
+                dim
+            ));
+        }
+        chunk_ids.push(format!("{}#{}", page_id, c.chunk_index));
+        page_ids.push(page_id.to_string());
+        indexes.push(c.chunk_index);
+        texts.push(c.chunk_text.clone());
+        heading_paths.push(c.heading_path.clone());
+        flat_vectors.extend_from_slice(&l2_normalize(&c.embedding));
+    }
+
+    let cols: Vec<ArrayRef> = vec![
+        Arc::new(StringArray::from(chunk_ids)),
+        Arc::new(StringArray::from(page_ids)),
+        Arc::new(UInt32Array::from(indexes)),
+        Arc::new(StringArray::from(texts)),
+        Arc::new(StringArray::from(heading_paths)),
+    ];
+    Ok((cols, flat_vectors))
+}
+
+fn finish_batch_v2_f16(
+    schema: Arc<Schema>,
+    mut cols: Vec<ArrayRef>,
+    flat_f32: Vec<f32>,
+    dim: i32,
+) -> Result<RecordBatch, String> {
+    let values = Float16Array::from(flat_f32.into_iter().map(f16::from_f32).collect::<Vec<_>>());
+    let vector_arr: ArrayRef = Arc::new(FixedSizeListArray::new(
+        Arc::new(Field::new("item", DataType::Float16, true)),
+        dim,
+        Arc::new(values),
+        None,
+    ));
+    cols.push(vector_arr);
+    RecordBatch::try_new(schema, cols).map_err(|e| format!("Batch error: {e}"))
+}
+
+/// Build an L2-normalized `Float16` chunk `RecordBatch`.
+pub(crate) fn make_batch_v2_f16(
+    schema: Arc<Schema>,
+    page_id: &str,
+    chunks: &[ChunkUpsertInput],
+    dim: i32,
+) -> Result<RecordBatch, String> {
+    let rows: Vec<(&str, &ChunkUpsertInput)> = chunks.iter().map(|c| (page_id, c)).collect();
+    let (cols, flat_f32) = build_batch_columns_rows(&rows, dim)?;
+    finish_batch_v2_f16(schema, cols, flat_f32, dim)
+}
+
+/// Build an L2-normalized legacy `Float32` chunk `RecordBatch`.
+pub(crate) fn make_batch_v2_f32(
+    schema: Arc<Schema>,
+    page_id: &str,
+    chunks: &[ChunkUpsertInput],
+    dim: i32,
+) -> Result<RecordBatch, String> {
+    let rows: Vec<(&str, &ChunkUpsertInput)> = chunks.iter().map(|c| (page_id, c)).collect();
+    let (mut cols, flat_f32) = build_batch_columns_rows(&rows, dim)?;
+    let values = Float32Array::from(flat_f32);
+    let vector_arr: ArrayRef = Arc::new(FixedSizeListArray::new(
+        Arc::new(Field::new("item", DataType::Float32, true)),
+        dim,
+        Arc::new(values),
+        None,
+    ));
+    cols.push(vector_arr);
+    RecordBatch::try_new(schema, cols).map_err(|e| format!("Batch error: {e}"))
+}
+
+/// Inspect a Lance table's `"vector"` column element type and fixed dimension.
+pub async fn detect_vector_column_spec(table: &Table) -> Result<Option<(DataType, i32)>, String> {
+    let schema = table
+        .schema()
+        .await
+        .map_err(|e| format!("Schema error: {e}"))?;
+    let Ok(field) = schema.field_with_name("vector") else {
+        return Ok(None);
+    };
+    if let DataType::FixedSizeList(inner, dim) = field.data_type() {
+        return Ok(Some((inner.data_type().clone(), *dim)));
+    }
+    Ok(None)
+}
+
+/// Build a v2 batch matching an existing table's vector element type and dim.
+pub(crate) async fn build_matching_batch_v2(
+    table: &Table,
+    page_id: &str,
+    chunks: &[ChunkUpsertInput],
+    fallback_dim: i32,
+) -> Result<RecordBatch, String> {
+    match detect_vector_column_spec(table).await? {
+        Some((DataType::Float16, table_dim)) => {
+            if fallback_dim != table_dim {
+                return Err(format!(
+                    "Embedding dim {fallback_dim} does not match existing Float16 table dim {table_dim}"
+                ));
+            }
+            make_batch_v2_f16(make_schema_v2_f16(table_dim), page_id, chunks, table_dim)
+        }
+        Some((DataType::Float32, table_dim)) => {
+            if fallback_dim != table_dim {
+                return Err(format!(
+                    "Embedding dim {fallback_dim} does not match existing Float32 table dim {table_dim}"
+                ));
+            }
+            make_batch_v2_f32(make_schema_v2_f32(table_dim), page_id, chunks, table_dim)
+        }
+        Some((other, table_dim)) => Err(format!(
+            "Unsupported vector column type {other:?} (dim={table_dim})"
+        )),
+        None => make_batch_v2_f16(
+            make_schema_v2_f16(fallback_dim),
+            page_id,
+            chunks,
+            fallback_dim,
+        ),
+    }
+}
+
+/// Execute an L2-normalized Cosine vector search over `table`.
+pub(crate) async fn execute_cosine_vector_search(
+    table: &Table,
+    query_embedding: Vec<f32>,
+    top_k: usize,
+) -> Result<Vec<RecordBatch>, String> {
+    if query_embedding.is_empty() || top_k == 0 {
+        return Ok(Vec::new());
+    }
+    if let Some((_, table_dim)) = detect_vector_column_spec(table).await? {
+        if query_embedding.len() as i32 != table_dim {
+            return Err(format!(
+                "Query embedding dim {} does not match table dim {}",
+                query_embedding.len(),
+                table_dim
+            ));
+        }
+    }
+    let normalized = l2_normalize(&query_embedding);
+    let stream = table
+        .vector_search(normalized)
+        .map_err(|e| format!("Search error: {e}"))?
+        .distance_type(DistanceType::Cosine)
+        .limit(top_k)
+        .execute()
+        .await
+        .map_err(|e| format!("Execute search error: {e}"))?;
+    stream
+        .try_collect()
+        .await
+        .map_err(|e| format!("Collect error: {e}"))
+}
+
+/// Deterministic IVF-PQ parameter calculation `(num_partitions, num_sub_vectors)`.
+pub(crate) fn compute_ivf_pq_params(row_count: usize, dim: i32) -> (u32, u32) {
+    let max_partitions = ((row_count / 4).max(1)) as u32;
+    let raw_partitions = (row_count as f64).sqrt().round() as u32;
+    let num_partitions = raw_partitions.clamp(4, 128).min(max_partitions.max(1));
+    let num_sub_vectors = if dim >= 1024 && dim % 16 == 0 {
+        (dim / 16) as u32
+    } else if dim >= 64 && dim % 8 == 0 {
+        (dim / 8) as u32
+    } else if dim >= 4 && dim % 4 == 0 {
+        (dim / 4) as u32
+    } else {
+        1
+    };
+    (num_partitions, num_sub_vectors)
+}
+
+/// Build or refresh a Cosine `IvfPq` ANN index on `"vector"` when row count >= 256.
+pub async fn ensure_ivf_pq_index(table: &Table) -> Result<bool, String> {
+    let row_count = table
+        .count_rows(None)
+        .await
+        .map_err(|e| format!("Count rows for ANN index: {e}"))?;
+    if row_count < IVF_PQ_MIN_ROWS {
+        return Ok(false);
+    }
+    let Some((_, dim)) = detect_vector_column_spec(table).await? else {
+        return Ok(false);
+    };
+    if dim <= 0 {
+        return Ok(false);
+    }
+    let (num_partitions, num_sub_vectors) = compute_ivf_pq_params(row_count, dim);
+    table
+        .create_index(
+            &["vector"],
+            Index::IvfPq(
+                IvfPqIndexBuilder::default()
+                    .distance_type(DistanceType::Cosine)
+                    .num_partitions(num_partitions)
+                    .num_sub_vectors(num_sub_vectors),
+            ),
+        )
+        .replace(true)
+        .execute()
+        .await
+        .map_err(|e| format!("Build IvfPq index error: {e}"))?;
+    Ok(true)
+}
+
+/// Rebuild `wiki_chunks_v2` cleanly from staged page chunks in `Float16` + Cosine `IvfPq`.
+pub async fn rebuild_chunks_table_f16(
+    project_path: &str,
+    pages: &[(String, Vec<ChunkUpsertInput>)],
+) -> Result<usize, String> {
+    crate::fs_scope::assert_path(
+        std::path::Path::new(project_path),
+        crate::fs_scope::Access::Write,
+    )?;
+    let mut flat_rows: Vec<(&str, &ChunkUpsertInput)> = Vec::new();
+    for (page_id, chunks) in pages {
+        for c in chunks {
+            flat_rows.push((page_id.as_str(), c));
+        }
+    }
+    if flat_rows.is_empty() {
+        return Ok(0);
+    }
+    let dim = flat_rows[0].1.embedding.len() as i32;
+    if dim <= 0 {
+        return Err("First staged chunk has empty embedding".to_string());
+    }
+
+    let schema = make_schema_v2_f16(dim);
+    let mut batches = Vec::new();
+    for group in flat_rows.chunks(500) {
+        let (cols, flat_f32) = build_batch_columns_rows(group, dim)?;
+        batches.push(finish_batch_v2_f16(schema.clone(), cols, flat_f32, dim)?);
+    }
+
+    let db = get_or_connect_db(project_path).await?;
+    let tables = db
+        .table_names()
+        .execute()
+        .await
+        .map_err(|e| format!("List tables for rebuild: {e}"))?;
+    if tables.iter().any(|t| t == "wiki_chunks_v2") {
+        db.drop_table("wiki_chunks_v2", &[])
+            .await
+            .map_err(|e| format!("Drop old wiki_chunks_v2: {e}"))?;
+        invalidate_db_conn(project_path).await;
+    }
+
+    let db = get_or_connect_db(project_path).await?;
+    db.create_table("wiki_chunks_v2", batches)
+        .execute()
+        .await
+        .map_err(|e| format!("Create Float16 wiki_chunks_v2: {e}"))?;
+    let _ = super::vectorstore::compact_chunks(project_path).await?;
+    Ok(flat_rows.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::commands::vectorstore::{
+        compact_chunks, do_vector_search_chunks, do_vector_upsert_chunks, ChunkUpsertInput,
+    };
+    use arrow_schema::DataType;
+    use lancedb::index::IndexType;
+    use std::path::PathBuf;
+
+    fn tmp_ann_project() -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let p = std::env::temp_dir().join(format!("niko-ann-test-{ts}-{id}"));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    fn basis_vec(dim: usize, hot_idx: usize, scale: f32) -> Vec<f32> {
+        let mut v = vec![0.0_f32; dim];
+        v[hot_idx % dim] = scale;
+        v
+    }
+
+    #[tokio::test]
+    async fn f16_upsert_and_cosine_search_roundtrip() {
+        let p = tmp_ann_project();
+        let pp = p.to_string_lossy().to_string();
+
+        // Unnormalized input magnitudes must still rank by cosine angle (`hot_idx`),
+        // and the stored vector column must be Float16.
+        let chunks = vec![
+            ChunkUpsertInput {
+                chunk_index: 0,
+                chunk_text: "alpha target".into(),
+                heading_path: "## A".into(),
+                embedding: basis_vec(64, 3, 50.0),
+            },
+            ChunkUpsertInput {
+                chunk_index: 1,
+                chunk_text: "beta other".into(),
+                heading_path: "## B".into(),
+                embedding: basis_vec(64, 7, 0.25),
+            },
+        ];
+        do_vector_upsert_chunks(pp.clone(), "page-f16".into(), chunks)
+            .await
+            .unwrap();
+
+        let db = get_or_connect_db(&pp).await.unwrap();
+        let table = db.open_table("wiki_chunks_v2").execute().await.unwrap();
+        let spec = detect_vector_column_spec(&table).await.unwrap();
+        assert_eq!(spec, Some((DataType::Float16, 64)));
+
+        let hits = do_vector_search_chunks(pp.clone(), basis_vec(64, 3, 0.01), 2)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].chunk_id, "page-f16#0");
+        assert!(hits[0].score > 0.99, "cosine top-1 score={}", hits[0].score);
+    }
+
+    #[tokio::test]
+    async fn ivf_pq_index_built_above_threshold() {
+        let p = tmp_ann_project();
+        let pp = p.to_string_lossy().to_string();
+        let dim = 64usize;
+
+        for page_idx in 0..10u32 {
+            let batch: Vec<ChunkUpsertInput> = (0..30u32)
+                .map(|j| {
+                    let mut v = vec![0.02_f32; dim];
+                    let idx = ((page_idx * 30 + j) as usize) % dim;
+                    v[idx] = 2.5 + (j as f32) * 0.05;
+                    ChunkUpsertInput {
+                        chunk_index: j,
+                        chunk_text: format!("p{page_idx} chunk {j}"),
+                        heading_path: "## Sec".into(),
+                        embedding: v,
+                    }
+                })
+                .collect();
+            do_vector_upsert_chunks(pp.clone(), format!("page-{page_idx}"), batch)
+                .await
+                .unwrap();
+        }
+
+        let _report = compact_chunks(&pp).await.unwrap();
+        let db = get_or_connect_db(&pp).await.unwrap();
+        let table = db.open_table("wiki_chunks_v2").execute().await.unwrap();
+        let indices = table.list_indices().await.unwrap();
+        assert!(
+            indices
+                .iter()
+                .any(|idx| idx.index_type == IndexType::IvfPq && idx.columns == vec!["vector"]),
+            "expected IvfPq index on vector, got: {indices:?}"
+        );
+
+        let hits = do_vector_search_chunks(pp, basis_vec(dim, 0, 1.0), 5)
+            .await
+            .unwrap();
+        assert!(!hits.is_empty());
+    }
+
+    #[tokio::test]
+    async fn legacy_f32_table_upsert_and_search_compat() {
+        let p = tmp_ann_project();
+        let pp = p.to_string_lossy().to_string();
+        let db = get_or_connect_db(&pp).await.unwrap();
+        let schema = make_schema_v2_f32(16);
+        let init_batch = make_batch_v2_f32(
+            schema,
+            "legacy-p1",
+            &[ChunkUpsertInput {
+                chunk_index: 0,
+                chunk_text: "legacy row".into(),
+                heading_path: "".into(),
+                embedding: basis_vec(16, 2, 1.0),
+            }],
+            16,
+        )
+        .unwrap();
+        db.create_table("wiki_chunks_v2", vec![init_batch])
+            .execute()
+            .await
+            .unwrap();
+
+        do_vector_upsert_chunks(
+            pp.clone(),
+            "legacy-p2".into(),
+            vec![ChunkUpsertInput {
+                chunk_index: 0,
+                chunk_text: "second row".into(),
+                heading_path: "".into(),
+                embedding: basis_vec(16, 5, 1.0),
+            }],
+        )
+        .await
+        .unwrap();
+
+        let hits = do_vector_search_chunks(pp, basis_vec(16, 2, 1.0), 2)
+            .await
+            .unwrap();
+        assert_eq!(hits[0].page_id, "legacy-p1");
+        assert!(hits[0].score > 0.99);
+    }
+}

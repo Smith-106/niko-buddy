@@ -557,6 +557,7 @@ pub async fn canon_load_divergence_trace(project_id: String) -> Result<String, S
 
 /// 混合全文 + 衰减 + per-(project, revision) 缓存检索命令。
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn canon_search(
     state: State<'_, CanonCommandState>,
     project_id: String,
@@ -565,6 +566,7 @@ pub async fn canon_search(
     chapter_min: Option<i32>,
     chapter_max: Option<i32>,
     limit: Option<usize>,
+    query_embedding: Option<Vec<f32>>,
 ) -> Result<CanonSearchResponse, String> {
     assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
     canon_search_impl(
@@ -575,6 +577,7 @@ pub async fn canon_search(
         chapter_min,
         chapter_max,
         limit,
+        query_embedding,
     )
     .await
 }
@@ -1641,6 +1644,7 @@ mod tests {
             None,
             None,
             Some(10),
+            None,
         )
         .await
         .unwrap();
@@ -1673,6 +1677,7 @@ mod tests {
             None,
             None,
             Some(5),
+            None,
         )
         .await
         .unwrap();
@@ -1709,6 +1714,7 @@ mod tests {
             None,
             None,
             Some(8),
+            None,
         )
         .await
         .unwrap();
@@ -1723,6 +1729,7 @@ mod tests {
             None,
             None,
             Some(8),
+            None,
         )
         .await
         .unwrap();
@@ -1743,9 +1750,18 @@ mod tests {
         .unwrap();
         assert!(write_resp.max_revision > first.max_revision);
 
-        let third = canon_search_impl(&state, pid, "青云宗".into(), None, None, None, Some(8))
-            .await
-            .unwrap();
+        let third = canon_search_impl(
+            &state,
+            pid,
+            "青云宗".into(),
+            None,
+            None,
+            None,
+            Some(8),
+            None,
+        )
+        .await
+        .unwrap();
         assert!(!third.cache_hit, "写后 revision 变更必须令缓存失效");
         assert_eq!(third.max_revision, write_resp.max_revision);
         assert_eq!(third.hits.len(), 2);
@@ -1782,6 +1798,7 @@ mod tests {
             Some(2),
             Some(6),
             Some(5),
+            None,
         )
         .await
         .unwrap();
@@ -1796,6 +1813,7 @@ mod tests {
             None,
             None,
             Some(2),
+            None,
         )
         .await
         .unwrap();
@@ -1822,9 +1840,18 @@ mod tests {
 
         // 3 字 / 2 字 / alias / 单字 CJK 经 fts_text Tantivy 分词召回
         for q in ["玄剑宗", "青莲剑客", "剑"] {
-            let resp = canon_search_impl(&state, pid.clone(), q.into(), None, None, None, Some(10))
-                .await
-                .unwrap();
+            let resp = canon_search_impl(
+                &state,
+                pid.clone(),
+                q.into(),
+                None,
+                None,
+                None,
+                Some(10),
+                None,
+            )
+            .await
+            .unwrap();
             assert!(!resp.hits.is_empty(), "v5 fts_text 应召回查询 `{q}`");
         }
 
@@ -1845,6 +1872,7 @@ mod tests {
                 None,
                 None,
                 Some(10),
+                None,
             )
             .await
             .unwrap();
@@ -1978,6 +2006,7 @@ mod tests {
             None,
             None,
             Some(10),
+            None,
         )
         .await
         .unwrap();
@@ -2005,6 +2034,7 @@ mod tests {
                 None,
                 None,
                 Some(10),
+                None,
             )
             .await
             .unwrap();

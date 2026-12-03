@@ -107,7 +107,12 @@ export function chunkMarkdown(
   const { body, bodyOffset } = stripFrontmatter(content)
   if (body.trim().length === 0) return []
 
-  const sections = splitIntoSections(body, bodyOffset)
+  const sections = coalesceShortSections(
+    splitIntoSections(body, bodyOffset),
+    body,
+    bodyOffset,
+    opts,
+  )
 
   const chunks: Chunk[] = []
   let runningIndex = 0
@@ -236,6 +241,58 @@ function splitIntoSections(body: string, bodyOffset: number): Section[] {
 
   flush()
   return sections
+}
+
+/**
+ * Coalesce adjacent short heading sections within `targetChars` so fragmented
+ * entity/tracker cards (`## 身份`, `## 阵营`, `## 目标`, etc.) stay in one
+ * coherent semantic chunk instead of emitting 30-char vector noise.
+ */
+function coalesceShortSections(
+  sections: Section[],
+  body: string,
+  bodyOffset: number,
+  opts: ChunkingOptions,
+): Section[] {
+  if (opts.minChars <= 0 || sections.length < 2) return sections
+
+  const out: Section[] = []
+  for (const curr of sections) {
+    const prev = out[out.length - 1]
+    if (!prev) {
+      out.push(curr)
+      continue
+    }
+
+    const eitherShort = prev.text.length < opts.minChars || curr.text.length < opts.minChars
+    const crossesDistinctH1 = /^#\s+/.test(curr.text) && prev.headingPath !== ""
+    const spanLen = curr.bodyStart + curr.text.length - prev.bodyStart
+    if (!eitherShort || crossesDistinctH1 || spanLen > opts.targetChars) {
+      out.push(curr)
+      continue
+    }
+
+    const relStart = prev.bodyStart - bodyOffset
+    const relEnd = curr.bodyStart + curr.text.length - bodyOffset
+    const mergedText = body.slice(relStart, relEnd)
+    const prevIsSingleHeadingLine = prev.text.trim().split("\n").length <= 1
+    let headingPath = prev.headingPath
+    if (!headingPath) {
+      headingPath = curr.headingPath
+    } else if (
+      prevIsSingleHeadingLine &&
+      curr.headingPath.startsWith(`${prev.headingPath} > `)
+    ) {
+      headingPath = curr.headingPath
+    }
+
+    out[out.length - 1] = {
+      text: mergedText,
+      bodyStart: prev.bodyStart,
+      headingPath,
+    }
+  }
+  return out
 }
 
 // ── Section → chunks ─────────────────────────────────────────────────────

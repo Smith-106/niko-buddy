@@ -5192,6 +5192,7 @@ dependencies = [
  "docx-rs",
  "encoding_rs",
  "futures",
+ "half",
  "image",
  "keepawake",
  "keyring",

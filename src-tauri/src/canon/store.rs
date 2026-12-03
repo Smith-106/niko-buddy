@@ -523,10 +523,7 @@ impl CanonStore {
         })
     }
 
-    /// 打开/初始化 canon 库：确保三表 + meta 表存在（建满当前 schema），
-    /// 加载 schema 清单。若版本落后于 `CURRENT_SCHEMA_VERSION`，经进程级迁移锁
-    /// 双检磁盘 manifest 后自动执行 `migrate_up(CURRENT_SCHEMA_VERSION)`；
-    /// 若版本高于 `CURRENT_SCHEMA_VERSION`，fail-closed 拒绝降级打开。
+    /// 打开/初始化 canon 库并在版本落后时在迁移锁内自动升级至 `CURRENT_SCHEMA_VERSION`（高于则 fail-closed）。
     pub async fn open(project_path: &str) -> Result<Self, String> {
         let mut store = Self::open_without_auto_migrate(project_path).await?;
         if store.manifest.version < CURRENT_SCHEMA_VERSION {
@@ -545,6 +542,9 @@ impl CanonStore {
             store.manifest = latest;
             if store.manifest.version < CURRENT_SCHEMA_VERSION {
                 store.migrate_up(CURRENT_SCHEMA_VERSION).await?;
+                let _ =
+                    crate::canon::backfill::backfill_and_index_post_migrate(&store.project_path)
+                        .await;
             }
         }
         Ok(store)

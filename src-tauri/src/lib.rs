@@ -2,7 +2,7 @@ pub mod agent_gate;
 pub mod agent_gate_policy;
 pub mod app_lock;
 pub mod batch_replace;
-mod canon;
+pub mod canon;
 pub mod commands;
 pub mod credential_vault;
 pub(crate) mod fs_scope;

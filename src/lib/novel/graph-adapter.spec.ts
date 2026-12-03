@@ -823,6 +823,7 @@ describe("writePatchFieldsToWiki", () => {
             aliases: ["林少", " 阿烬 "],
             keyEvents: [{ chapterId: "ch-1", description: "夜巡" }],
             identity: "巡夜人",
+            arcChange: "经历了长夜伏击与背叛之后，他决定放弃单打独斗，转而联合北境旧部追查幕后真凶，并在关键时刻救下了幸存的同伴，随后带着残部潜入王城密道寻找失落的契约母本与真相证据，彻底扭转战局。",
             customUnknownField: "保留原 key",
             cognition: { knows: ["沈微"], doesNotKnow: ["真相"] },
           },
@@ -841,9 +842,11 @@ describe("writePatchFieldsToWiki", () => {
     expect(content).toContain("- **关键事件**:")
     // formatFieldValue 的 object 值路径: keyEvents 对象数组 JSON.stringify
     expect(content).toContain('{"chapterId":"ch-1"')
-    // detailKeys → ## 段（identity 在 detailKeys 集合内）
-    expect(content).toContain("## 身份")
-    expect(content).toContain("巡夜人")
+    // 短 detailKeys 字段保持紧凑列表行，不再切出 15 字微段
+    expect(content).toContain("- **身份**: 巡夜人")
+    // 超过 80 字的多细节 detailKeys 字段保留 ## 分段
+    expect(content).toContain("## 弧光变化")
+    expect(content).toContain("联合北境旧部追查幕后真凶")
     // 未知字段回退原 key
     expect(content).toContain("- **customUnknownField**: 保留原 key")
     // 非数组 object 字段 → JSON.stringify 展示

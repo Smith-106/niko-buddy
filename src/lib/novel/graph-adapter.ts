@@ -885,7 +885,8 @@ function buildChapterInfoSection(entry: WikiUpdateEntry): string {
     const displayValue = formatFieldValue(value)
     if (displayValue === "") continue
     const label = fieldLabelMap[key] ?? key
-    if (detailKeys.has(key)) {
+    const isSubstantiveDetail = displayValue.length >= 80 || displayValue.includes("\n")
+    if (detailKeys.has(key) && isSubstantiveDetail) {
       detailLines.push(`## ${label}`, "", displayValue, "")
     } else {
       lines.push(`- **${label}**: ${displayValue}`)

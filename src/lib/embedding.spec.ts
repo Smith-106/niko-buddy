@@ -33,6 +33,7 @@ import {
   getLastEmbeddingError,
   getLastReconcileOutcome,
   legacyVectorRowCount,
+  listExpectedVectorPageIds,
   looksLikeOversizeError,
   removePageEmbedding,
   searchByEmbedding,
@@ -877,5 +878,62 @@ describe("K-5 错误保留、局部日志与指纹索引并发 FIFO 队列", () 
     ).flat()
     expect(afterOwners).toContain("pageB")
     expect(afterOwners).toContain("pageC")
+  })
+
+  it("Phase 1C: sends Matryoshka dimensions on OpenAI-compatible endpoints and normalizes 4096->1024 fallback", async () => {
+    const raw4096 = Array.from({ length: 4096 }, (_, i) => (i === 0 ? 3 : i === 1 ? 4 : i < 1024 ? 0 : 99))
+    fetchMock.mockResolvedValueOnce(okJsonResponse({ data: [{ embedding: raw4096 }] }))
+
+    const vec = await fetchEmbedding("hello", cfg({ outputDimensionality: 1024 }))
+    expect(vec).not.toBeNull()
+    expect(vec!).toHaveLength(1024)
+    const body = JSON.parse(fetchMock.mock.calls[0][1].body)
+    expect(body.dimensions).toBe(1024)
+    expect(vec![0]).toBeCloseTo(0.6, 5)
+    expect(vec![1]).toBeCloseTo(0.8, 5)
+  })
+
+  it("Phase 1C: excludes rolling memory/* trackers and chapter-snapshots/foreshadowing-tracker, and supports QM/ fallback", async () => {
+    await embedPage("/P-qm", "chapter-snapshots", "Snapshots", "body", cfg())
+    await embedPage("/P-qm", "foreshadowing-tracker", "Tracker", "body", cfg())
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    fsState.listDirectory.mockImplementation(async (dir: string) => {
+      if (dir.endsWith("/wiki")) throw new Error("ENOENT")
+      if (dir.endsWith("/QM")) {
+        return [
+          {
+            name: "memory",
+            path: "/P-qm/QM/memory",
+            is_dir: true,
+            children: [
+              { name: "chapter-snapshots.md", path: "/P-qm/QM/memory/chapter-snapshots.md", is_dir: false },
+              { name: "timeline.md", path: "/P-qm/QM/memory/timeline.md", is_dir: false },
+            ],
+          },
+          {
+            name: "chapters",
+            path: "/P-qm/QM/chapters",
+            is_dir: true,
+            children: [
+              { name: "chapter-001.md", path: "/P-qm/QM/chapters/chapter-001.md", is_dir: false },
+              { name: "chapter-001.draft.md", path: "/P-qm/QM/chapters/chapter-001.draft.md", is_dir: false },
+            ],
+          },
+          {
+            name: "outlines",
+            path: "/P-qm/QM/outlines",
+            is_dir: true,
+            children: [
+              { name: "story-outline.md", path: "/P-qm/QM/outlines/story-outline.md", is_dir: false },
+            ],
+          },
+        ]
+      }
+      return []
+    })
+
+    const expected = await listExpectedVectorPageIds("/P-qm")
+    expect(expected).toEqual(["chapter-001", "story-outline"])
   })
 })

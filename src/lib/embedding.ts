@@ -29,6 +29,13 @@ import { normalizePath } from "@/lib/path-utils"
 import { getHttpFetch, isFetchNetworkError } from "@/lib/tauri-fetch"
 import { chunkMarkdown, type Chunk } from "@/lib/text-chunker"
 import { ChunkFingerprintIndex, chunkFingerprint } from "@/lib/chunk-fingerprint"
+import {
+  isExcludedVectorPageId,
+  isExcludedVectorSubdir,
+  isLocalDraftFilename,
+  normalizeMatryoshkaVector,
+  resolveEmbeddingTargetDim,
+} from "@/lib/vector-index-filter"
 import { toErrorMessage } from "@/lib/utils"
 
 // ── Error surfacing ──────────────────────────────────────────────────────
@@ -108,7 +115,7 @@ const dashScopeEmbeddingAdapter: EmbeddingProviderAdapter = {
   matches: (cfg) => isDashScopeEmbeddingConfig(cfg),
   resolveEndpoint: (cfg) => cfg.endpoint,
   buildHeaders: (cfg) => bearerHeaders(cfg),
-  buildRequest: (cfg, text) => dashScopeEmbeddingBody(cfg.model, text),
+  buildRequest: (cfg, text) => dashScopeEmbeddingBody(cfg.model, text, resolveEmbeddingTargetDim(cfg)),
   parseResponse: (payload) => readPath(payload, ["output", "embeddings", 0, "embedding"]) as number[] | null | undefined,
   expectedShapeName: "output.embeddings[0].embedding",
 }
@@ -121,7 +128,12 @@ const genericEmbeddingAdapter: EmbeddingProviderAdapter = {
   // an explicit `…/embeddings` URL is used verbatim.
   resolveEndpoint: (cfg) => resolveGenericEmbeddingUrl(cfg.endpoint),
   buildHeaders: (cfg) => bearerHeaders(cfg),
-  buildRequest: (cfg, text) => ({ model: cfg.model, input: text }),
+  buildRequest: (cfg, text) => {
+    const dim = resolveEmbeddingTargetDim(cfg)
+    return dim !== undefined
+      ? { model: cfg.model, input: text, dimensions: dim }
+      : { model: cfg.model, input: text }
+  },
   parseResponse: (payload) => readPath(payload, ["data", 0, "embedding"]) as number[] | null | undefined,
   expectedShapeName: "data[0].embedding",
 }
@@ -246,7 +258,7 @@ export async function fetchEmbedding(
         const embedding = adapter.parseResponse(data)
         if (isNonEmptyNumberArray(embedding)) {
           report(null)
-          return embedding
+          return normalizeMatryoshkaVector(embedding, resolveEmbeddingTargetDim(cfg))
         }
         const expectedShape = adapter.expectedShapeName
         reportError(`Embedding response missing ${expectedShape} (got ${JSON.stringify(data).slice(0, 200)})`)
@@ -315,13 +327,17 @@ function isDashScopeEmbeddingConfig(cfg: EmbeddingConfig): boolean {
   return endpoint.includes("dashscope.aliyuncs.com") && endpoint.includes("/embeddings/")
 }
 
-function dashScopeEmbeddingBody(model: string, text: string): Record<string, unknown> {
-  return {
+function dashScopeEmbeddingBody(model: string, text: string, dimension?: number): Record<string, unknown> {
+  const body: Record<string, unknown> = {
     model: model.trim(),
     input: {
-      texts: [text]
-    }
+      texts: [text],
+    },
   }
+  if (dimension !== undefined) {
+    body.parameters = { dimension }
+  }
+  return body
 }
 
 function googleEmbeddingEndpoint(cfg: EmbeddingConfig): string {
@@ -697,6 +713,7 @@ export async function embedPage(
   onFailure?: (error: unknown) => void,
 ): Promise<void> {
   if (!cfg.enabled || !cfg.model) return
+  if (isExcludedVectorPageId(pageId)) return
 
   const page = await collectPageChunkRows(projectPath, pageId, title, content, cfg)
   if (page.chunksTotal === 0) return
@@ -737,41 +754,48 @@ export interface PageReconcileReport {
   skipped: boolean
 }
 
-const LOCAL_DRAFT_FILENAME_SUFFIXES = ["-去AI味稿.md", ".draft.md", ".tmp"] as const
-const STRUCTURAL_WIKI_PAGE_IDS = new Set(["index", "log", "overview", "purpose", "schema"])
-
-function isLocalDraftFile(name: string): boolean {
-  const lower = name.toLowerCase()
-  return LOCAL_DRAFT_FILENAME_SUFFIXES.some((s) => lower.endsWith(s.toLowerCase()))
-}
-
 function collectWikiContentFiles(nodes: FileNode[], out: Array<{ id: string; path: string }>): void {
   for (const node of nodes) {
     if (node.is_dir && node.children) {
-      collectWikiContentFiles(node.children, out)
-    } else if (!node.is_dir && node.name.endsWith(".md") && !isLocalDraftFile(node.name)) {
+      if (!isExcludedVectorSubdir(node.name)) {
+        collectWikiContentFiles(node.children, out)
+      }
+    } else if (!node.is_dir && node.name.endsWith(".md") && !isLocalDraftFilename(node.name)) {
       const id = node.name.replace(/\.md$/, "")
-      if (!STRUCTURAL_WIKI_PAGE_IDS.has(id)) {
+      if (!isExcludedVectorPageId(id)) {
         out.push({ id, path: node.path })
       }
     }
   }
 }
 
+async function listActiveWikiTree(pp: string): Promise<FileNode[] | null> {
+  try {
+    const wikiTree = await listDirectory(`${pp}/wiki`)
+    if (Array.isArray(wikiTree) && wikiTree.length > 0) return wikiTree
+  } catch {
+    // Fall back to external QM/ root when internal wiki/ is absent or empty.
+  }
+  try {
+    const qmTree = await listDirectory(`${pp}/QM`)
+    if (Array.isArray(qmTree) && qmTree.length > 0) return qmTree
+  } catch {
+    // ignore
+  }
+  return null
+}
+
 /**
- * Enumerate expected vector page IDs from `<project>/wiki/**\/*.md`,
- * excluding structural aggregate views and draft chapter files.
+ * Enumerate expected vector page IDs from `<project>/wiki/**\/*.md` or `<project>/QM/**\/*.md`,
+ * excluding structural aggregate views, rolling `memory/*` trackers, and draft chapter files.
  */
 export async function listExpectedVectorPageIds(projectPath: string): Promise<string[]> {
   const pp = normalizePath(projectPath)
-  try {
-    const tree = await listDirectory(`${pp}/wiki`)
-    const mdFiles: Array<{ id: string; path: string }> = []
-    collectWikiContentFiles(tree, mdFiles)
-    return Array.from(new Set(mdFiles.map((f) => f.id))).sort()
-  } catch {
-    return []
-  }
+  const tree = await listActiveWikiTree(pp)
+  if (!tree) return []
+  const mdFiles: Array<{ id: string; path: string }> = []
+  collectWikiContentFiles(tree, mdFiles)
+  return Array.from(new Set(mdFiles.map((f) => f.id))).sort()
 }
 
 /**
@@ -837,12 +861,8 @@ export async function embedAllPages(
 
   const pp = normalizePath(projectPath)
 
-  let tree: FileNode[]
-  try {
-    tree = await listDirectory(`${pp}/wiki`)
-  } catch {
-    return 0
-  }
+  const tree = await listActiveWikiTree(pp)
+  if (!tree) return 0
 
   const mdFiles: { id: string; path: string }[] = []
   collectWikiContentFiles(tree, mdFiles)

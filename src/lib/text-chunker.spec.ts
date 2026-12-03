@@ -452,4 +452,53 @@ describe("invariants", () => {
     expect(joined).toContain(url)
     expect(joined).toContain(time)
   })
+
+  it("coalesces fragmented short entity sections across headings into coherent chunks", () => {
+    const entityCard = [
+      "---",
+      "type: entity",
+      'title: "AI客服"',
+      "---",
+      "",
+      "# AI客服",
+      "",
+      "## 身份",
+      "",
+      "天枢/甲方系统AI客服",
+      "",
+      "## 阵营",
+      "",
+      "天枢/甲方",
+      "",
+      "## 目标",
+      "",
+      "宣告合同与系统通知",
+      "",
+      "## 弧光变化",
+      "",
+      "确认H-0000为甲方候选，第三道锁归甲方",
+    ].join("\n")
+
+    const chunks = chunkMarkdown(entityCard)
+    expect(chunks).toHaveLength(1)
+    expect(chunks[0].text).toContain("## 身份")
+    expect(chunks[0].text).toContain("## 弧光变化")
+    expect(chunks[0].charStart).toBe(entityCard.indexOf("# AI客服"))
+    expect(chunks[0].charEnd).toBe(entityCard.length)
+  })
+
+  it("does not merge short sections across distinct top-level H1 headings", () => {
+    const doc = [
+      "# First Top Section",
+      "short a",
+      "",
+      "# Second Top Section",
+      "short b",
+    ].join("\n")
+
+    const chunks = chunkMarkdown(doc, { targetChars: 1000, maxChars: 1500, minChars: 200, overlapChars: 0 })
+    expect(chunks).toHaveLength(2)
+    expect(chunks[0].headingPath).toBe("# First Top Section")
+    expect(chunks[1].headingPath).toBe("# Second Top Section")
+  })
 })

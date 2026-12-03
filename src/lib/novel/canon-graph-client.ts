@@ -349,6 +349,7 @@ export async function searchCanonHybrid(
     chapterMin?: number
     chapterMax?: number
     limit?: number
+    queryEmbedding?: number[]
   },
 ): Promise<CanonSearchHit[]> {
   if (!projectPath.trim() || !query.trim()) {
@@ -363,6 +364,7 @@ export async function searchCanonHybrid(
       chapterMin: options?.chapterMin ?? null,
       chapterMax: options?.chapterMax ?? null,
       limit: options?.limit ?? 8,
+      ...(options?.queryEmbedding ? { queryEmbedding: options.queryEmbedding } : {}),
     },
     { hits: [], cache_hit: false, max_revision: 0 },
   )

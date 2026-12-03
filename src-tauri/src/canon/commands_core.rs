@@ -620,66 +620,35 @@ async fn recall_table_fts_or_like(
         .collect()
 }
 
-/// 混合全文召回 + 时间衰减 + per-(project, revision) 内存缓存查询入口。
-///
-/// 先查 `CanonCommandState` 内存缓存（键 = 规范查询串 + `chapter_max` + 当前 `revision`）；
-/// 命中零 IO 返回，未命中走 LanceDB `CanonSearch`（Tantivy FTS + 中文 `LIKE` 降级）与
-/// `CanonSearchEngine` RRF/时间衰减排序，并在 F-13 边界内投影返回（不暴露 `known_by`/`digest`）。
-pub async fn canon_search_impl(
-    state: &CanonCommandState,
-    project_id: String,
-    query: String,
-    entity_type: Option<String>,
+fn embedding_cache_hash(embedding: Option<&[f32]>) -> Option<String> {
+    let vec = embedding.filter(|v| !v.is_empty())?;
+    let mut hash: u64 = 0xcbf29ce484222325;
+    hash ^= vec.len() as u64;
+    hash = hash.wrapping_mul(0x100000001b3);
+    for &x in vec {
+        hash ^= x.to_bits() as u64;
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    Some(format!("{:016x}", hash))
+}
+
+struct HybridFilter<'a> {
+    entity_type_norm: Option<&'a str>,
     chapter_min: Option<i32>,
     chapter_max: Option<i32>,
-    limit: Option<usize>,
-) -> Result<CanonSearchResponse, String> {
-    let trimmed = query.trim();
-    let top_k = limit.unwrap_or(10).clamp(1, 50);
+    top_k: usize,
+}
 
-    let store = CanonStore::open(&project_id).await?;
-    if !state.is_loaded(&project_id) {
-        state.lazy_load_revision(&project_id, &store).await?;
-    }
-    let rev = state.current_revision(&project_id);
-
+async fn recall_fts_all_tables(
+    search: &CanonSearch,
+    trimmed: &str,
+    entity_type_norm: Option<&str>,
+    recall_limit: usize,
+) -> Vec<RecallItem> {
     if trimmed.is_empty() {
-        return Ok(CanonSearchResponse {
-            hits: Vec::new(),
-            cache_hit: false,
-            max_revision: rev,
-        });
+        return Vec::new();
     }
-
-    let entity_type_norm = entity_type
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_lowercase);
-    let cache_key = CacheKey {
-        filter_canonical: serde_json::json!({
-            "q": trimmed.to_lowercase(),
-            "entity_type": entity_type_norm,
-            "chapter_min": chapter_min,
-            "chapter_max": chapter_max,
-            "limit": top_k,
-        })
-        .to_string(),
-        at_chapter: chapter_max,
-        canon_revision: rev,
-    };
-
-    if let Some(hits) = state.get_cached_search(&project_id, &cache_key) {
-        return Ok(CanonSearchResponse {
-            hits,
-            cache_hit: true,
-            max_revision: rev,
-        });
-    }
-
-    let search = CanonSearch::open(&project_id).await?;
-    let recall_limit = (top_k * 4).clamp(20, 200);
-    let tables: &[(&str, CanonFtsTable)] = match entity_type_norm.as_deref() {
+    let tables: &[(&str, CanonFtsTable)] = match entity_type_norm {
         Some("episode") => &[("episode", CanonFtsTable::Episodes)],
         Some("edge") => &[("edge", CanonFtsTable::Edges)],
         _ => &[
@@ -688,16 +657,18 @@ pub async fn canon_search_impl(
             ("edge", CanonFtsTable::Edges),
         ],
     };
-
     let mut all_fts = Vec::new();
     for (kind, table) in tables {
-        all_fts
-            .extend(recall_table_fts_or_like(&search, *table, kind, trimmed, recall_limit).await);
+        all_fts.extend(recall_table_fts_or_like(search, *table, kind, trimmed, recall_limit).await);
     }
+    all_fts
+}
 
-    let engine = CanonSearchEngine::default();
-    let fused = engine.search(&all_fts, &[], chapter_max, recall_limit);
-
+async fn materialize_fused_hits(
+    search: &CanonSearch,
+    fused: Vec<FusedResult>,
+    filter: &HybridFilter<'_>,
+) -> Result<(Vec<CanonSearchHit>, Vec<FusedResult>), String> {
     let mut entity_ids = HashSet::new();
     let mut episode_ids = HashSet::new();
     let mut edge_ids = HashSet::new();
@@ -719,26 +690,26 @@ pub async fn canon_search_impl(
     }
 
     let mut entity_map: HashMap<String, CanonEntity> = HashMap::new();
-    for json in load_raw_rows_by_ids(&search, CANON_TABLE_ENTITIES, &entity_ids).await? {
+    for json in load_raw_rows_by_ids(search, CANON_TABLE_ENTITIES, &entity_ids).await? {
         if let Ok(ent) = serde_json::from_str::<CanonEntity>(&json) {
             entity_map.insert(namespaced_recall_id("entity", &ent.id), ent);
         }
     }
     let mut episode_map: HashMap<String, CanonEpisode> = HashMap::new();
-    for json in load_raw_rows_by_ids(&search, CANON_TABLE_EPISODES, &episode_ids).await? {
+    for json in load_raw_rows_by_ids(search, CANON_TABLE_EPISODES, &episode_ids).await? {
         if let Ok(ep) = serde_json::from_str::<CanonEpisode>(&json) {
             episode_map.insert(namespaced_recall_id("episode", &ep.id), ep);
         }
     }
     let mut edge_map: HashMap<String, CanonEdge> = HashMap::new();
-    for json in load_raw_rows_by_ids(&search, CANON_TABLE_EDGES, &edge_ids).await? {
+    for json in load_raw_rows_by_ids(search, CANON_TABLE_EDGES, &edge_ids).await? {
         if let Ok(edge) = serde_json::from_str::<CanonEdge>(&json) {
             edge_map.insert(namespaced_recall_id("edge", &edge.id), edge);
         }
     }
 
-    let mut hits = Vec::with_capacity(top_k);
-    let mut fused_kept: Vec<FusedResult> = Vec::with_capacity(top_k);
+    let mut hits = Vec::with_capacity(filter.top_k);
+    let mut fused_kept: Vec<FusedResult> = Vec::with_capacity(filter.top_k);
     for item in fused {
         let hit_opt = if let Some(ent) = entity_map.remove(&item.id) {
             build_entity_hit(ent, item.decayed_score)
@@ -753,27 +724,117 @@ pub async fn canon_search_impl(
         let Some(hit) = hit_opt else {
             continue;
         };
-        if let Some(min) = chapter_min {
+        if let Some(min) = filter.chapter_min {
             if hit.reference_chapter.is_some_and(|ch| ch < min) {
                 continue;
             }
         }
-        if let Some(max) = chapter_max {
+        if let Some(max) = filter.chapter_max {
             if hit.reference_chapter.is_some_and(|ch| ch > max) {
                 continue;
             }
         }
-        if let Some(et) = entity_type_norm.as_deref() {
+        if let Some(et) = filter.entity_type_norm {
             if !hit.kind.eq_ignore_ascii_case(et) && !hit.entity_type.eq_ignore_ascii_case(et) {
                 continue;
             }
         }
         hits.push(hit);
         fused_kept.push(item);
-        if hits.len() >= top_k {
+        if hits.len() >= filter.top_k {
             break;
         }
     }
+
+    Ok((hits, fused_kept))
+}
+
+/// 混合全文召回 + 实体向量召回 + 时间衰减 + per-(project, revision) 内存缓存查询入口。
+#[allow(clippy::too_many_arguments)]
+pub async fn canon_search_impl(
+    state: &CanonCommandState,
+    project_id: String,
+    query: String,
+    entity_type: Option<String>,
+    chapter_min: Option<i32>,
+    chapter_max: Option<i32>,
+    limit: Option<usize>,
+    query_embedding: Option<Vec<f32>>,
+) -> Result<CanonSearchResponse, String> {
+    let trimmed = query.trim();
+    let top_k = limit.unwrap_or(10).clamp(1, 50);
+
+    let store = CanonStore::open(&project_id).await?;
+    if !state.is_loaded(&project_id) {
+        state.lazy_load_revision(&project_id, &store).await?;
+    }
+    let rev = state.current_revision(&project_id);
+
+    let has_embedding = query_embedding.as_ref().is_some_and(|v| !v.is_empty());
+    if trimmed.is_empty() && !has_embedding {
+        return Ok(CanonSearchResponse {
+            hits: Vec::new(),
+            cache_hit: false,
+            max_revision: rev,
+        });
+    }
+
+    let entity_type_norm = entity_type
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_lowercase);
+    let vec_hash = embedding_cache_hash(query_embedding.as_deref());
+    let cache_key = CacheKey {
+        filter_canonical: serde_json::json!({
+            "q": trimmed.to_lowercase(),
+            "entity_type": entity_type_norm,
+            "chapter_min": chapter_min,
+            "chapter_max": chapter_max,
+            "limit": top_k,
+            "vec_hash": vec_hash,
+        })
+        .to_string(),
+        at_chapter: chapter_max,
+        canon_revision: rev,
+    };
+
+    if let Some(hits) = state.get_cached_search(&project_id, &cache_key) {
+        return Ok(CanonSearchResponse {
+            hits,
+            cache_hit: true,
+            max_revision: rev,
+        });
+    }
+
+    let search = CanonSearch::open(&project_id).await?;
+    let recall_limit = (top_k * 4).clamp(20, 200);
+    let all_fts =
+        recall_fts_all_tables(&search, trimmed, entity_type_norm.as_deref(), recall_limit).await;
+
+    let vec_hits = if let Some(emb) = query_embedding.as_deref().filter(|v| !v.is_empty()) {
+        crate::canon::backfill::recall_canon_vectors(
+            &project_id,
+            emb,
+            entity_type_norm.as_deref(),
+            chapter_max,
+            recall_limit,
+        )
+        .await
+        .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+
+    let engine = CanonSearchEngine::default();
+    let fused = engine.search(&all_fts, &vec_hits, chapter_max, recall_limit);
+    let filter = HybridFilter {
+        entity_type_norm: entity_type_norm.as_deref(),
+        chapter_min,
+        chapter_max,
+        top_k,
+    };
+    let (hits, fused_kept) = materialize_fused_hits(&search, fused, &filter).await?;
 
     state.put_cached_search(&project_id, cache_key, fused_kept, hits.clone());
 

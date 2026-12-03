@@ -19,7 +19,7 @@ import { parseFrontmatter } from "@/lib/frontmatter"
  *      保持 vector-relevance / contextGaps 不下沉到检索适配层）。
  *   2. perItemGuard（逐条异常守卫）：adapter 单条 throw → 跳过该条；
  *      context 无内层 try → 冒泡外层 catch → 整批 []。默认 false（context 语义）。
- *   3. sanitize / dirs 可注入（默认共用 sanitizeEntitySlug + 13 目录序）—— 两侧当前
+ *   3. sanitize / dirs 可注入（默认共用 sanitizeEntitySlug + 14 目录序）—— 两侧当前
  *      完全一致，参数化只为后续单侧调整时有显式接缝。
  * 命中投影（NovelSearchResult vs {title,snippet,path}）留在各自薄包装里，
  * 投影是纯函数（不抛错），后置映射与原先循环内 push 逐元素等价（顺序守恒）。
