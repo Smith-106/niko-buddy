@@ -420,6 +420,31 @@ function formatUnifiedContextLines(
   return truncationNotice ? [body, truncationNotice].filter(Boolean).join("\n") : body
 }
 
+/**
+ * R4: 为 Canon 混合检索按需解析 query embedding（非阻断；离线/未启用/缺失模型或异常时返回 undefined）。
+ */
+export async function resolveCanonQueryEmbedding(
+  query: string,
+  options: Pick<ContextRetrievalOptions, "offlineMode" | "embeddingConfig">,
+): Promise<number[] | undefined> {
+  const trimmed = query.trim()
+  const offlineMode = options.offlineMode ?? useWikiStore.getState().offlineMode
+  const embCfg = options.embeddingConfig ?? useWikiStore.getState().embeddingConfig
+  if (!trimmed || offlineMode || !embCfg?.enabled || !embCfg.model) {
+    return undefined
+  }
+  try {
+    const { fetchEmbedding } = await import("@/lib/embedding")
+    const vec = await fetchEmbedding(trimmed, embCfg, 3, undefined, { offlineMode })
+    return Array.isArray(vec) && vec.length > 0 && vec.every((v) => typeof v === "number" && Number.isFinite(v))
+      ? vec
+      : undefined
+  } catch (err) {
+    logDegradation("canon query embedding failed, degrading to lexical search", err)
+    return undefined
+  }
+}
+
 export async function searchRelevantContentUnified(
   pp: string,
   task: string,
@@ -543,15 +568,18 @@ export async function searchRelevantContentUnified(
       recordRetrievalGap(options, "searchResults:vector", "datasource_error")
       return []
     }),
-    typeof searchCanonHybrid === "function"
-      ? searchCanonHybrid(pp, canonQuery, {
-          chapterMax: chapterNumber,
-          limit: Math.max(Math.min(limit, 6), 3),
-        }).catch((err: unknown): CanonSearchHit[] => {
-          logDegradation("canon hybrid search failed, degrading to empty", err)
-          return []
-        })
-      : Promise.resolve<CanonSearchHit[]>([]),
+    (async (): Promise<CanonSearchHit[]> => {
+      if (typeof searchCanonHybrid !== "function") return []
+      const queryEmbedding = await resolveCanonQueryEmbedding(canonQuery, options)
+      return searchCanonHybrid(pp, canonQuery, {
+        chapterMax: chapterNumber,
+        limit: Math.max(Math.min(limit, 6), 3),
+        ...(queryEmbedding ? { queryEmbedding } : {}),
+      }).catch((err: unknown): CanonSearchHit[] => {
+        logDegradation("canon hybrid search failed, degrading to empty", err)
+        return []
+      })
+    })(),
   ])
 
   const hasAnyCandidates = semanticResults.length > 0 || indexResults.length > 0 || vectorResults.length > 0

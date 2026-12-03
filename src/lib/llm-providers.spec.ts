@@ -1701,11 +1701,33 @@ describe("TASK-002: Anthropic tool breakpoint、<=4 裁剪与 OpenAI prompt_cach
       .buildBody(msg, { jsonSchema: schema }) as Record<string, unknown>
     expect(anthropicBody).not.toHaveProperty("jsonSchema")
     expect(anthropicBody).not.toHaveProperty("response_format")
+    expect(anthropicBody.output_config).toEqual({
+      format: { type: "json_schema", schema },
+    })
 
     const minimaxBody = getProviderConfig({ ...customConfig(), provider: "minimax" })
       .buildBody(msg, { jsonSchema: schema }) as Record<string, unknown>
     expect(minimaxBody).not.toHaveProperty("jsonSchema")
     expect(minimaxBody).not.toHaveProperty("response_format")
+    expect(minimaxBody.output_config).toEqual({
+      format: { type: "json_schema", schema },
+    })
+
+    const anthropicReasoningBody = getProviderConfig({
+      ...customConfig(),
+      provider: "custom",
+      apiMode: "anthropic_messages",
+      reasoning: { mode: "medium" },
+    }).buildBody(msg, { jsonSchema: schema }) as Record<string, unknown>
+    expect(anthropicReasoningBody).not.toHaveProperty("jsonSchema")
+    expect(anthropicReasoningBody.thinking).toEqual({ type: "enabled", budget_tokens: 4096 })
+    expect(anthropicReasoningBody.output_config).toEqual({
+      format: { type: "json_schema", schema },
+    })
+
+    const anthropicNoSchemaBody = getProviderConfig({ ...customConfig(), provider: "anthropic" })
+      .buildBody(msg) as Record<string, unknown>
+    expect(anthropicNoSchemaBody).not.toHaveProperty("output_config")
   })
 })
 

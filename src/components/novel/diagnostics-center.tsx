@@ -40,12 +40,14 @@ import {
   previewDiagnosticBundle,
   sanitizeForBundle,
   serializeDiagnosticBundle,
+  type DiagnosticBundle,
   type DiagnosticBundlePreview,
 } from "@/lib/diagnostics/diagnostic-bundle"
+import { collectUserAuthorizedDiagnosticBundle } from "@/lib/doctor-extras"
 import { loadExportHistoryView, type ExportHistoryViewEntry } from "@/lib/export/export-history-view"
 import { loadNovelSessionStatus } from "@/lib/novel"
 import { KbHealthView } from "./kb-health-view"
-import { collectKbMetricsLive, type KbMetrics } from "@/lib/novel"
+import { collectKbMetricsLive, type KbMetrics, type RedactedDiagnosticBundle } from "@/lib/novel"
 import { toErrorMessage } from "@/lib/utils"
 import { normalizePath } from "@/lib/path-utils"
 
@@ -288,6 +290,7 @@ function BundleSection({
   onPreviewBundle: () => void
   onExportBundle: () => void
 }) {
+  const authorizedHealth = (preview?.bundle as EnrichedDiagnosticBundle | undefined)?.authorizedHealthBundle
   return (
     <div className="rounded-md border border-border bg-background px-3 py-2">
       <div className="mb-1 flex items-center justify-between gap-2">
@@ -349,6 +352,12 @@ function BundleSection({
           <p>
             保存位置：{preview.targetPath}（约 {preview.approxBytes} 字节）
           </p>
+          {authorizedHealth ? (
+            <p data-testid="bundle-authorized-health">
+              授权健康摘要：{authorizedHealth.schemaVersion} · SHA-256{" "}
+              {authorizedHealth.payloadSha256.slice(0, 12)}…
+            </p>
+          ) : null}
           <button
             type="button"
             data-testid="bundle-export-btn"
@@ -479,6 +488,88 @@ export function DiagnosticsCenter(props: DiagnosticsCenterProps) {
 // ── 宿主容器（接 store + IO，逻辑薄层） ──────────────────────────────────────
 
 const BUNDLE_PROJECT_MARKERS = [".niko-buddy/", "QM/", ".novel/"]
+
+export interface AuthorizedHealthBundleAttachment {
+  schemaVersion: RedactedDiagnosticBundle["schemaVersion"]
+  generatedAt: string
+  authorizedByUser: true
+  redactedFieldsCount: number
+  payloadSha256: string
+  payloadBytes: number
+  excludedCategories: string[]
+  doctorExtras?: Record<string, unknown>
+}
+
+type EnrichedDiagnosticBundle = DiagnosticBundle & {
+  authorizedHealthBundle?: AuthorizedHealthBundleAttachment
+}
+
+async function collectAuthorizedHealthAttachment(
+  projectPath: string,
+  report: HealthReport,
+  exportEntryCount: number,
+  hasSession: boolean,
+): Promise<AuthorizedHealthBundleAttachment | undefined> {
+  if (typeof collectUserAuthorizedDiagnosticBundle !== "function") return undefined
+  try {
+    const authorized = await collectUserAuthorizedDiagnosticBundle(projectPath, {
+      userAuthorized: true,
+      configSummary: {
+        reportOverall: report.overall,
+        healthItemCount: report.items.length,
+      },
+      snapshotSummary: {
+        exportEntryCount,
+        hasSession,
+      },
+    })
+    if (!authorized?.payload?.metadata?.payloadSha256) return undefined
+    return {
+      schemaVersion: authorized.schemaVersion,
+      generatedAt: authorized.generatedAt,
+      authorizedByUser: authorized.authorizedByUser,
+      redactedFieldsCount: authorized.redactedFieldsCount,
+      payloadSha256: authorized.payload.metadata.payloadSha256,
+      payloadBytes: authorized.payload.metadata.payloadBytes,
+      excludedCategories: authorized.payload.metadata.excludedCategories,
+      ...(authorized.payload.doctorExtras ? { doctorExtras: authorized.payload.doctorExtras } : {}),
+    }
+  } catch {
+    return undefined
+  }
+}
+
+async function createAuthorizedBundlePreview(params: {
+  projectPath: string
+  report: HealthReport
+  sessionStatus: Awaited<ReturnType<typeof loadNovelSessionStatus>>
+  exportEntryCount: number
+}): Promise<DiagnosticBundlePreview> {
+  const { projectPath, report, sessionStatus, exportEntryCount } = params
+  const baseBundle = buildDiagnosticBundle({
+    report,
+    appVersion: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "unknown",
+    platform: typeof navigator !== "undefined" ? sanitizeForBundle(navigator.userAgent || "unknown") : "unknown",
+    projectMarkers: BUNDLE_PROJECT_MARKERS,
+    run: sessionStatus
+      ? { status: sessionStatus.status, sessionId: sessionStatus.session_id, hasCurrentTask: sessionStatus.current_task != null }
+      : null,
+    exportEntryCount,
+  })
+  const authorizedHealthBundle = await collectAuthorizedHealthAttachment(
+    projectPath,
+    report,
+    exportEntryCount,
+    Boolean(sessionStatus),
+  )
+  const bundle: EnrichedDiagnosticBundle = authorizedHealthBundle
+    ? { ...baseBundle, authorizedHealthBundle }
+    : baseBundle
+  return previewDiagnosticBundle({
+    bundle,
+    targetPath: "diagnostic-bundle.json（由保存对话框确认）",
+  })
+}
 
 export function DiagnosticsCenterView() {
   const { t } = useTranslation()
@@ -630,19 +721,11 @@ export function DiagnosticsCenterView() {
     try {
       const st = await loadNovelSessionStatus(projectPath).catch(() => null)
       if (!isCurrent()) return
-      const bundle = buildDiagnosticBundle({
+      const preview = await createAuthorizedBundlePreview({
+        projectPath,
         report,
-        appVersion: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "unknown",
-        platform: typeof navigator !== "undefined" ? sanitizeForBundle(navigator.userAgent || "unknown") : "unknown",
-        projectMarkers: BUNDLE_PROJECT_MARKERS,
-        run: st
-          ? { status: st.status, sessionId: st.session_id, hasCurrentTask: st.current_task != null }
-          : null,
+        sessionStatus: st,
         exportEntryCount: historyView.length,
-      })
-      const preview = previewDiagnosticBundle({
-        bundle,
-        targetPath: "diagnostic-bundle.json（由保存对话框确认）",
       })
       if (!isCurrent()) return
       setBundlePreview(preview)

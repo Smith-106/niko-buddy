@@ -297,7 +297,19 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
     expect(raw).not.toContain("sk-proj-leak123456")
     expect(raw).not.toContain("tok_xyz_12345")
     expect(raw).not.toContain("绝对禁止泄露的章节正文")
-    expect(bundle.payload.snapshotSummary?.projectPathHint).toBe("<USER_HOME>/books/demo")
+    expect(raw).not.toContain("books/demo")
+    expect(bundle.payload.snapshotSummary?.projectPathHint).toBe("<PROJECT_ROOT>")
     expect(bundle.payload.doctorExtras?.canonDualWriteEnabled).toBe(true)
+
+    const nonUsersBundle = await collectUserAuthorizedDiagnosticBundle("D:\\writing\\机密书名", {
+      userAuthorized: true,
+    })
+    const nonUsersRaw = JSON.stringify(nonUsersBundle)
+    expect(nonUsersBundle.payload.snapshotSummary?.projectPathHint).toBe("<PROJECT_ROOT>")
+    expect(nonUsersRaw).not.toContain("writing")
+    expect(nonUsersRaw).not.toContain("机密书名")
+
+    const emptyPathBundle = await collectUserAuthorizedDiagnosticBundle("", { userAuthorized: true })
+    expect(emptyPathBundle.payload.snapshotSummary?.projectPathHint).toBe("<NONE>")
   })
 })

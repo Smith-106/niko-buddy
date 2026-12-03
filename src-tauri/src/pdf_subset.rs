@@ -393,15 +393,30 @@ pub fn subset_ttf_font_bytes(font: &[u8], texts: &[&str]) -> Result<TtfSubsetOut
     })
 }
 
-/// 统一字体分析与子集化入口：TrueType 执行真实 `glyf`/`loca` 子集化；CFF/OTF（`OTTO`）显式回退并统计真实覆盖。
-pub fn inspect_or_subset_font_bytes(font: &[u8], texts: &[&str]) -> Result<PdfFontSubsetReport, String> {
+/// 统一字体分析与子集化入口（带可选子集字节返回）：TrueType 且体积真正缩小时返回 `Some(subset_bytes)`，
+/// CFF/OTF（`OTTO`）或无体积缩减时返回 `None` 与真实覆盖遥测。
+pub fn inspect_or_subset_font_bytes_with_bytes(
+    font: &[u8],
+    texts: &[&str],
+) -> Result<(PdfFontSubsetReport, Option<Vec<u8>>), String> {
     let (version, spans) = parse_sfnt_directory(font)?;
     let is_cff = version == SFNT_TAG_OTTO
         || find_table(font, &spans, b"CFF ").is_some()
         || find_table(font, &spans, b"CFF2").is_some()
         || find_table(font, &spans, b"glyf").is_none();
     if !is_cff {
-        return subset_ttf_font_bytes(font, texts).map(|res| res.report);
+        let mut outcome = subset_ttf_font_bytes(font, texts)?;
+        if outcome.report.subset_applied && outcome.report.bytes_saved > 0 {
+            return Ok((outcome.report, Some(outcome.subset_bytes)));
+        }
+        outcome.report.subset_applied = false;
+        outcome.report.subset_bytes = outcome.report.original_bytes;
+        outcome.report.bytes_saved = 0;
+        outcome.report.reduction_ratio = 0.0;
+        outcome.report.retained_glyphs = outcome.report.total_glyphs;
+        outcome.report.fallback_reason =
+            Some("TrueType subset was not smaller than original font; original retained".into());
+        return Ok((outcome.report, None));
     }
     let maxp = find_table(font, &spans, b"maxp").ok_or("Missing maxp table")?;
     let cmap = find_table(font, &spans, b"cmap").ok_or("Missing cmap table")?;
@@ -410,25 +425,41 @@ pub fn inspect_or_subset_font_bytes(font: &[u8], texts: &[&str]) -> Result<PdfFo
     let codepoints = collect_unique_codepoints(texts);
     let mapped = resolve_cmap_glyphs(cmap, num_glyphs, &codepoints)?;
     let orig_len = font.len() as u64;
-    Ok(PdfFontSubsetReport {
-        outline_format: "cff_otf".to_string(),
-        subset_applied: false,
-        original_bytes: orig_len,
-        subset_bytes: orig_len,
-        bytes_saved: 0,
-        reduction_ratio: 0.0,
-        unique_codepoints: codepoints.len(),
-        mapped_glyphs: mapped.len(),
-        retained_glyphs: num_glyphs as usize,
-        total_glyphs: num_glyphs as usize,
-        fallback_reason: Some("CFF/OTF outlines retained unmodified; cmap/glyph coverage telemetry collected".into()),
-    })
+    Ok((
+        PdfFontSubsetReport {
+            outline_format: "cff_otf".to_string(),
+            subset_applied: false,
+            original_bytes: orig_len,
+            subset_bytes: orig_len,
+            bytes_saved: 0,
+            reduction_ratio: 0.0,
+            unique_codepoints: codepoints.len(),
+            mapped_glyphs: mapped.len(),
+            retained_glyphs: num_glyphs as usize,
+            total_glyphs: num_glyphs as usize,
+            fallback_reason: Some("CFF/OTF outlines retained unmodified; cmap/glyph coverage telemetry collected".into()),
+        },
+        None,
+    ))
+}
+
+/// 统一字体分析与子集化入口：TrueType 执行真实 `glyf`/`loca` 子集化；CFF/OTF（`OTTO`）显式回退并统计真实覆盖。
+pub fn inspect_or_subset_font_bytes(font: &[u8], texts: &[&str]) -> Result<PdfFontSubsetReport, String> {
+    inspect_or_subset_font_bytes_with_bytes(font, texts).map(|(report, _)| report)
+}
+
+/// 从磁盘字体文件采集子集化或 CFF/OTF 覆盖遥测，并在真正缩减体积时返回 TrueType 子集字节流。
+pub fn inspect_or_subset_font_file_with_bytes(
+    font_path: &Path,
+    texts: &[&str],
+) -> Result<(PdfFontSubsetReport, Option<Vec<u8>>), String> {
+    let bytes = std::fs::read(font_path).map_err(|e| format!("read font '{}' failed: {e}", font_path.display()))?;
+    inspect_or_subset_font_bytes_with_bytes(&bytes, texts)
 }
 
 /// 从磁盘字体文件采集子集化或 CFF/OTF 覆盖遥测。
 pub fn inspect_or_subset_font_file(font_path: &Path, texts: &[&str]) -> Result<PdfFontSubsetReport, String> {
-    let bytes = std::fs::read(font_path).map_err(|e| format!("read font '{}' failed: {e}", font_path.display()))?;
-    inspect_or_subset_font_bytes(&bytes, texts)
+    inspect_or_subset_font_file_with_bytes(font_path, texts).map(|(report, _)| report)
 }
 
 #[cfg(test)]
@@ -588,5 +619,33 @@ mod tests {
         assert_eq!(report.mapped_glyphs, 3);
         assert_eq!(report.total_glyphs, 12);
         assert!(report.fallback_reason.as_deref().unwrap_or("").contains("CFF/OTF"));
+    }
+
+    #[test]
+    fn inspect_or_subset_font_file_with_bytes_returns_payload_only_for_smaller_ttf() {
+        let dir = std::env::temp_dir().join(format!("nb-pdf-subset-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let ttf_path = dir.join("synthetic.ttf");
+        let ttf = build_synthetic_ttf(true);
+        std::fs::write(&ttf_path, &ttf).unwrap();
+        let (ttf_report, ttf_payload) =
+            inspect_or_subset_font_file_with_bytes(&ttf_path, &["A中"]).expect("ttf with bytes");
+        assert!(ttf_report.subset_applied);
+        assert!(ttf_report.bytes_saved > 0);
+        let subset_bytes = ttf_payload.expect("smaller ttf must return Some(subset_bytes)");
+        assert!(!subset_bytes.is_empty());
+        assert!(subset_bytes.len() < ttf.len());
+
+        let otf_path = dir.join("synthetic.otf");
+        let otf = build_synthetic_otf();
+        std::fs::write(&otf_path, &otf).unwrap();
+        let (otf_report, otf_payload) =
+            inspect_or_subset_font_file_with_bytes(&otf_path, &["A中"]).expect("otf with bytes");
+        assert!(!otf_report.subset_applied);
+        assert_eq!(otf_report.bytes_saved, 0);
+        assert!(otf_payload.is_none());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

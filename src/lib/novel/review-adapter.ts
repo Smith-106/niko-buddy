@@ -1,4 +1,4 @@
-import { streamChat, extractJsonArraySpan, type StreamCallbacks } from "@/lib/llm-client"
+import { streamChat, extractJsonArraySpan, parseJsonResponseWithGate, SalvageGateError, type GateLevel, type GateValidatedPayload, type StreamCallbacks } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { useWikiStore, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
@@ -935,17 +935,30 @@ ${langReminder}`,
  * `SyntaxError` so callers keep distinguishing malformed-JSON from
  * runtime failures.
  */
-function parseReviewChunkResult(result: string, chunkIndex: number): unknown[] {
+/** 非阻断 advisory(P2/quality/advisory) 与严格门控(P0/P1/consistency) 共用的审稿 JSON 校验入口。 */
+export function parseReviewPayloadWithGate<T = unknown>(
+  rawJson: string,
+  gateLevel: GateLevel = "consistency",
+  context = "review-adapter",
+): GateValidatedPayload<T> {
+  return parseJsonResponseWithGate<T>(rawJson, gateLevel, context)
+}
+
+function parseReviewChunkResult(
+  result: string,
+  chunkIndex: number,
+  gateLevel: GateLevel = "consistency",
+): unknown[] {
   const jsonMatch = extractJsonArray(result)
   if (!jsonMatch) {
     throw new ReviewParseError(result, `Chunk ${chunkIndex + 1} did not return a JSON array.`)
   }
   let parsed: unknown
   try {
-    parsed = JSON.parse(jsonMatch)
+    parsed = parseReviewPayloadWithGate<unknown>(jsonMatch, gateLevel, `review-chunk-${chunkIndex + 1}`).value
   } catch (error) {
     /* v8 ignore next */
-    if (error instanceof SyntaxError) {
+    if (error instanceof SyntaxError || error instanceof SalvageGateError) {
       throw new ReviewParseError(jsonMatch, error.message)
     }
     /* v8 ignore start */
@@ -1059,6 +1072,7 @@ async function runReviewStage(
       {
         temperature: getNovelRoleTemperature("canon_audit"),
         reasoning: { mode: reasoningMode },
+        utilityRole: "review",
         ...(promptCacheKey ? { promptCacheKey } : {}),
         ...(traceRunId ? { traceRunId } : {}),
       },

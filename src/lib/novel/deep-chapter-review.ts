@@ -13,7 +13,8 @@ import type { ContextPack } from "./context-engine"
 import { runBookRulesMechanicalPreflight } from "./book-rules"
 import type { WorldSampleEntry } from "./asset-library"
 import { loadAssetLibraryArtifact } from "./asset-library-store"
-import { combinePacks, runRuleStack, type RuleFinding } from "./rule-stack"
+import { combinePacks, runRuleStack, type RuleFinding, type RulePackDefinition } from "./rule-stack"
+import { loadAcceptedTrainingRulePackFromProposals } from "./accept-draft-with-ingest"
 import { buildWorldConstraintPack } from "./world-constraint-gate"
 import { runContinuityMechanicalPreflight, isReviewParseError, type NovelReviewResult } from "./review-adapter"
 import { dimensionResultsToReviewResults, type SixReviewDimensionKey, type DimensionReviewResult } from "./dimension-review-adapter"
@@ -33,8 +34,19 @@ export function assertNeverSixDimOutcome(value: never): never {
 }
 
 const WORLD_SAMPLE_MEMORY_PATH = ".novel/asset-library/world_sample.json"
+const POST_ACCEPT_PROPOSALS_MEMORY_PATH = ".novel/post-accept-proposals.json"
 
 function worldRuleFindingToReviewResult(finding: RuleFinding): NovelReviewResult {
+  if (finding.layer === "learned_training") {
+    return {
+      severity: finding.severity === "error" ? "warning" : finding.severity,
+      type: finding.dimensionId ?? "quality",
+      message: finding.message,
+      evidence: finding.ruleId,
+      relatedMemory: POST_ACCEPT_PROPOSALS_MEMORY_PATH,
+      suggestion: "来自已人工采纳的续写学习规则（质量参考，不阻塞一致性或反AI门控）",
+    }
+  }
   const isError = finding.severity === "error"
   return {
     severity: finding.severity,
@@ -58,8 +70,16 @@ async function runWorldConstraintMechanicalPreflight(
       ? (artifact.entries as readonly WorldSampleEntry[])
       : []
     const pack = buildWorldConstraintPack({ text: chapterText, samples })
-    const stack = combinePacks([pack])
-    const stackResult = runRuleStack(stack, { isFinale: false })
+    let learnedPack: RulePackDefinition | null = null
+    try {
+      learnedPack = await loadAcceptedTrainingRulePackFromProposals(projectPath)
+    } catch (err) {
+      logger.warn("Deep Chapter", "Learned training rule pack degraded (non-blocking)", {
+        error: toErrorMessage(err),
+      })
+    }
+    const stack = combinePacks([pack, ...(learnedPack ? [learnedPack] : [])])
+    const stackResult = runRuleStack(stack, { isFinale: false, chapterContent: chapterText })
     return stackResult.allFindings.map(worldRuleFindingToReviewResult)
   } catch (err) {
     logger.warn("Deep Chapter", "World constraint preflight degraded (non-blocking)", {

@@ -298,6 +298,7 @@ async function runLlmJsonRerank<T extends RerankCandidate>(
   }, AbortSignal.timeout(45000), {
     temperature: 0,
     max_tokens: 1200,
+    utilityRole: "rerank",
   })
 
   if (streamErrorMessage) {

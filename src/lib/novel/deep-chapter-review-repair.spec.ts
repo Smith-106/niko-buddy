@@ -1821,4 +1821,92 @@ describe("SPEC-4(a): MOD-03 阶段5声纹漂移门控与章节文风漂移检测
     expect(res.styleDriftReport?.drifted).toBe(true)
     expect(cb.thinking.some((t) => t.includes("声纹与文风漂移检查"))).toBe(true)
   })
+
+  it("MOD-16：返修后触发 verifyProperNounInvariance，专名丢失/篡改时记录 onThinking 并回传诊断，保留时通过", async () => {
+    const contextWithEntities = {
+      task: "生成第3章",
+      activeEntities: [
+        { entityId: "c1", name: "林渊", type: "character" },
+        { entityId: "l1", name: "黑石镇", type: "location" },
+      ],
+    } as unknown as ContextPack
+    const before = "林渊拎起灯笼走出客栈，黑石镇的夜雨越下越大。"
+    const mutatedAfter = "林远拎起灯笼走出客栈，黑石镇的夜雨越下越大。"
+    const blockingError: NovelReviewResult = {
+      severity: "error",
+      type: "consistency",
+      message: "细节衔接缺失",
+      evidence: "第1段",
+      relatedMemory: "",
+      suggestion: "补齐动作过渡",
+    }
+
+    let callsA = 0
+    const cbA = makeCallbacks()
+    const driftedRes = await runReviewAndRepair(
+      makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+      makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+      {
+        buildContextPack: vi.fn(async () => ({})),
+        contextPackToPrompt: vi.fn(() => ""),
+        reviewChapter: vi.fn(async () => (callsA++ === 0 ? [blockingError] : [])),
+        streamChat: vi.fn(async (_cfg: LlmConfig, _msgs: ChatMessage[], streamCbs: StreamCallbacks) => {
+          streamCbs.onToken(mutatedAfter)
+          streamCbs.onDone()
+        }),
+      } as unknown as DeepChapterGenerationDeps,
+      undefined,
+      cbA.callbacks,
+      contextWithEntities,
+      before,
+      undefined,
+      LLM,
+      "大纲提示",
+      "上下文提示",
+      "任务书",
+      DEFAULT_CHAPTER_LENGTH_SPEC,
+      undefined,
+      vi.fn(),
+    )
+
+    expect(driftedRes.properNounInvariance).toBeDefined()
+    expect(driftedRes.properNounInvariance?.invariant).toBe(false)
+    expect(driftedRes.properNounInvariance?.dropped).toContain("林渊")
+    expect(driftedRes.properNounInvariance?.altered).toContain("林渊")
+    expect(driftedRes.properNounInvariance?.preserved).toContain("黑石镇")
+    expect(cbA.thinking.some((t) => t.includes("专名不变性违背"))).toBe(true)
+
+    let callsB = 0
+    const cbB = makeCallbacks()
+    const preservedAfter = "林渊撑起油纸伞，踩过黑石镇湿滑的青石路。"
+    const preservedRes = await runReviewAndRepair(
+      makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+      makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+      {
+        buildContextPack: vi.fn(async () => ({})),
+        contextPackToPrompt: vi.fn(() => ""),
+        reviewChapter: vi.fn(async () => (callsB++ === 0 ? [blockingError] : [])),
+        streamChat: vi.fn(async (_cfg: LlmConfig, _msgs: ChatMessage[], streamCbs: StreamCallbacks) => {
+          streamCbs.onToken(preservedAfter)
+          streamCbs.onDone()
+        }),
+      } as unknown as DeepChapterGenerationDeps,
+      undefined,
+      cbB.callbacks,
+      contextWithEntities,
+      before,
+      undefined,
+      LLM,
+      "大纲提示",
+      "上下文提示",
+      "任务书",
+      DEFAULT_CHAPTER_LENGTH_SPEC,
+      undefined,
+      vi.fn(),
+    )
+
+    expect(preservedRes.properNounInvariance?.invariant).toBe(true)
+    expect(preservedRes.properNounInvariance?.preserved).toEqual(expect.arrayContaining(["林渊", "黑石镇"]))
+    expect(cbB.thinking.some((t) => t.includes("专名不变性违背"))).toBe(false)
+  })
 })

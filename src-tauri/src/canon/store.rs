@@ -437,6 +437,7 @@ fn merge_canon_entity(existing: &CanonEntity, incoming: &CanonEntity) -> CanonEn
             &existing.embedding_version,
             &incoming.embedding_version,
         ),
+        embedding: None,
     }
 }
 

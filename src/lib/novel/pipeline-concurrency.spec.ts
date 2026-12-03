@@ -204,6 +204,8 @@ describe("pipeline-concurrency (P1-2 gate(n-1) || writer(n))", () => {
 
     expect(await writer2Aborted.promise).toBe(true)
     expect(res.blockedChapters).toEqual([1])
+    expect(res.haltedByGateBlock).toBe(true)
+    expect(res.downstreamPromotionPaused).toBe(true)
     expect(res.chapters[1]?.writerError).toContain("aborted")
 
     const parentController = new AbortController()
@@ -270,5 +272,42 @@ describe("pipeline-concurrency (P1-2 gate(n-1) || writer(n))", () => {
     expect(res.timings?.byPhase["writer"]?.totalMs).toBeGreaterThanOrEqual(30)
     expect(res.timings?.byPhase["gate"]?.count).toBe(2)
     expect(res.timings?.byPhase["gate"]?.totalMs).toBeGreaterThanOrEqual(30)
+  })
+
+  it("assertNoSalvageFailedGate 支持深层嵌套扫描与循环引用防护", () => {
+    const deepBad = { l1: { l2: { l3: { l4: { salvage_failed_gate: true } } } } }
+    expect(() => assertNoSalvageFailedGate(deepBad)).toThrowError(PipelineSafetyViolationError)
+
+    const cyclic: Record<string, unknown> = { ok: true }
+    cyclic.self = cyclic
+    expect(() => assertNoSalvageFailedGate(cyclic)).not.toThrow()
+
+    const cyclicWithNestedBad: Record<string, unknown> = {
+      nested: { a: { b: { bypass_consistency_gate: true } } },
+    }
+    cyclicWithNestedBad.self = cyclicWithNestedBad
+    expect(() => assertNoSalvageFailedGate(cyclicWithNestedBad)).toThrowError(PipelineSafetyViolationError)
+  })
+
+  it("stopOnGateFailure=false 且 abortInFlightWriterOnGateFailure=true 时，在途写手中止仍保持 haltedByGateBlock=false", async () => {
+    const res = await runOverlappedChapterPipeline({
+      chapterNumbers: [1, 2],
+      stopOnGateFailure: false,
+      abortInFlightWriterOnGateFailure: true,
+      runWriter: async ({ chapterNumber, signal }) => {
+        if (chapterNumber === 2) {
+          return await new Promise<OverlappedWriterDraft<string>>((_, reject) => {
+            signal.addEventListener("abort", () => reject(new Error("writer-aborted")))
+          })
+        }
+        return { chapterNumber, draftStatus: "pending", draft: "d1" }
+      },
+      runGate: async ({ draft }) => ({ chapterNumber: draft.chapterNumber, passed: false, consistencyBlocked: true }),
+    })
+
+    expect(res.blockedChapters).toEqual([1])
+    expect(res.haltedByGateBlock).toBe(false)
+    expect(res.downstreamPromotionPaused).toBe(true)
+    expect(res.chapters[1]?.writerError).toContain("writer-aborted")
   })
 })

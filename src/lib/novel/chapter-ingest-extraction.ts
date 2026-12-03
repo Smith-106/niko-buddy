@@ -18,6 +18,8 @@ import { getOutputLanguage, buildLanguageReminder } from "@/lib/output-language"
 import {
   combineAbortSignals,
   DEFAULT_LLM_REQUEST_TIMEOUT_MS,
+  parseJsonResponseWithGate,
+  SalvageGateError,
   streamChat,
   type StreamCallbacks,
 } from "@/lib/llm-client"
@@ -185,9 +187,10 @@ function isRepairedSnapshotCandidate(value: unknown): value is Record<string, un
 
 function parseSnapshotJsonWithRepair(jsonText: string): unknown {
   try {
-    return JSON.parse(jsonText)
+    return parseJsonResponseWithGate<Record<string, unknown>>(jsonText, "consistency", "extractSnapshotWithLLM").value
   } catch (error) {
-    if (!(error instanceof SyntaxError)) throw error
+    if (error instanceof SalvageGateError && error.salvaged) throw error
+    if (!(error instanceof SyntaxError) && !(error instanceof SalvageGateError)) throw error
     return parseStructuredJsonOutput<Record<string, unknown>>(jsonText, isRepairedSnapshotCandidate)
   }
 }
@@ -334,6 +337,7 @@ ${sliceChapterForReview(chapterBody)}
     }
     await streamChat(llmConfig, messages, callbacks, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), {
       jsonSchema: SNAPSHOT_EXTRACTION_SCHEMA,
+      utilityRole: "extract",
     })
     if (streamError) throw streamError
 
@@ -350,6 +354,13 @@ ${sliceChapterForReview(chapterBody)}
       /* v8 ignore next */
       if (error instanceof SyntaxError) {
         logger.error("Chapter Ingest", "Malformed snapshot JSON", { error: error.message })
+        return null
+      }
+      if (error instanceof SalvageGateError) {
+        logger.error("Chapter Ingest", "Salvaged snapshot JSON rejected on consistency gate", {
+          code: error.code,
+          error: error.message,
+        })
         return null
       }
       /* v8 ignore start */

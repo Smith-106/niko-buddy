@@ -421,24 +421,49 @@ function toOverlappedChapterResult(
   }
 }
 
+async function updateCampaignSessionPointerSafe(
+  pp: string, updatedAt: string, status: "running" | "completed" | "blocked", activeStepIndex: number, phase: "start" | "end",
+): Promise<void> {
+  try {
+    await updateNovelSessionStatus(pp, (s) =>
+      s ? buildNextStatus(s, { updated_at: updatedAt, status, active_step_index: activeStepIndex }) : null,
+    )
+  } catch (err) {
+    console.warn(`[campaign-runner] R3 ${phase} pointer telemetry failed (non-fatal):`, err)
+  }
+}
+
+async function loadLatestSegmentSummarySafe(pp: string): Promise<string> {
+  try {
+    return getLatestSegmentSummaryText(await loadSegmentSummaries(pp))
+  } catch {
+    return ""
+  }
+}
+
 async function evaluateOverlappedChapterGate(
   pp: string, options: CampaignRunOptions, draft: CampaignOverlappedDraft,
   canAutoAccept: boolean, downstreamBlocked: boolean,
 ): Promise<{ outcome: OverlappedGateOutcome; result: CampaignChapterResult; blocked: boolean }> {
   const { chapterNumber, genResult } = draft
   const novelConfig = options.novelConfig ?? CRUISE_FULL_CONFIG
-  const outcome: OverlappedGateOutcome = options.overlapGateEvaluator
+  const rawOutcome: OverlappedGateOutcome = options.overlapGateEvaluator
     ? await options.overlapGateEvaluator(draft)
     : (() => {
         const decided = decideDraftAdoptionGate(genResult.decisionGates, { reviewed: genResult.finalConsistencyReviewed === true })
         const consistencyBlocked = genResult.decisionGates.consistency.status === "failed"
         const antiAiBlocked = genResult.decisionGates.anti_ai.status === "failed"
         return {
-          chapterNumber, passed: !genResult.manualReviewRequired && !consistencyBlocked && !antiAiBlocked && decided === "passed",
+          chapterNumber, passed: !consistencyBlocked && !antiAiBlocked && decided === "passed",
           consistencyBlocked, antiAiBlocked, manualReviewRequired: genResult.manualReviewRequired,
         }
       })()
-  const blocked = !outcome.passed || outcome.consistencyBlocked || Boolean(outcome.antiAiBlocked) || Boolean(outcome.manualReviewRequired) || genResult.manualReviewRequired
+  const outcome: OverlappedGateOutcome = {
+    ...rawOutcome,
+    passed: rawOutcome.passed && !genResult.manualReviewRequired,
+    manualReviewRequired: Boolean(rawOutcome.manualReviewRequired || genResult.manualReviewRequired),
+  }
+  const blocked = !outcome.passed || outcome.consistencyBlocked || Boolean(outcome.antiAiBlocked) || Boolean(outcome.manualReviewRequired)
   const isBlockedNow = downstreamBlocked || blocked
   const status: CampaignChapterResult["status"] = blocked ? "blocked" : genResult.partial ? "partial" : "ready"
   const reviewedBodySha256 = !isBlockedNow && status === "ready" && genResult.finalContent.trim().length > 0
@@ -461,6 +486,7 @@ async function runOverlappedCampaignMode(
   const results: CampaignChapterResult[] = [], chapterT0 = new Map<number, number>()
   let totalWords = 0, downstreamBlocked = false
   const chapterNumbers = Array.from({ length: total }, (_, i) => options.startChapter + i)
+  await updateCampaignSessionPointerSafe(pp, startTime, "running", options.startChapter, "start")
 
   const pipelineRes = await runOverlappedChapterPipeline<CampaignOverlappedDraft, unknown>({
     chapterNumbers, timingCollector: timing, signal: options.signal,
@@ -478,9 +504,10 @@ async function runOverlappedCampaignMode(
         dismantlingReferenceDirective: inputs.dismantlingDirective,
         ...(options.enableTimingTrace ? { enableTimingTrace: true, timingCollector: timing } : {}),
       }, { onThinking: (t) => options.onProgress?.({ stage: "thinking", current: index + 1, total, message: `[第 ${chapterNumber} 章] ${t.slice(0, 80)}` }) }, undefined, writerSignal)
+      const latestSegmentSummary = await loadLatestSegmentSummarySafe(pp)
       return {
         chapterNumber, draftStatus: "pending", draft: { chapterNumber, userRequest: inputs.userRequest, genResult },
-        carryoverSummary: buildCarryoverContext({ chapterNumber, content: genResult.finalContent, segmentSummary: "" }),
+        carryoverSummary: buildCarryoverContext({ chapterNumber, content: genResult.finalContent, segmentSummary: latestSegmentSummary }),
       }
     },
     runGate: async ({ draft }) => {
@@ -509,12 +536,16 @@ async function runOverlappedCampaignMode(
       results.push(failed); options.onChapterComplete?.(ch.chapterNumber, failed)
     }
   }
+  const endTime = new Date().toISOString()
   const readyCount = results.filter((r) => r.status === "ready").length, failedCount = results.filter((r) => r.status === "failed" || r.status === "blocked").length
+  const allPassed = !pipelineRes.downstreamPromotionPaused && !pipelineRes.haltedByGateBlock && failedCount === 0 && readyCount === total
+    && (!canAutoAccept || results.every((result) => result.autoAccepted === true))
+  await updateCampaignSessionPointerSafe(pp, endTime, allPassed ? "completed" : "blocked", endChapter, "end")
   return {
     projectPath: pp, startChapter: options.startChapter, endChapter, totalChapters: total, completedChapters: results.length,
-    totalWords, startTime, endTime: new Date().toISOString(), results, overlappedPairs: pipelineRes.overlappedPairs,
+    totalWords, startTime, endTime, results, overlappedPairs: pipelineRes.overlappedPairs,
     ...(timing.isEnabled() ? { pipelineTimings: timing.snapshot() } : {}),
-    summary: { allPassed: !pipelineRes.downstreamPromotionPaused && !pipelineRes.haltedByGateBlock && failedCount === 0 && readyCount === total, readyCount, failedCount },
+    summary: { allPassed, readyCount, failedCount },
   }
 }
 
@@ -574,13 +605,7 @@ export async function runAutonomousDraftCampaign(
   }
 
   // R3：战役起笔顶层指针（running + active_step_index=startChapter，经 buildNextStatus 工厂；失败非致命，永不阻断巡航）
-  try {
-    await updateNovelSessionStatus(pp, (s) =>
-      s ? buildNextStatus(s, { updated_at: startTime, status: "running", active_step_index: startChapter }) : null,
-    )
-  } catch (err) {
-    console.warn(`[campaign-runner] R3 start pointer telemetry failed (non-fatal):`, err)
-  }
+  await updateCampaignSessionPointerSafe(pp, startTime, "running", startChapter, "start")
 
   for (let idx = 0; idx < total; idx++) {
     if (signal?.aborted) {
@@ -854,12 +879,7 @@ export async function runAutonomousDraftCampaign(
 
       // 更新前情记忆给下一章沙箱消费（结构化承接：承接章号 + 任务简报? + 远期段摘要? + 末段收束 + 开端锚点；
       // C6 接线：最新段摘要 best-effort 读入，失败/为空时直通不断链）。
-      let latestSegmentSummary = ""
-      try {
-        latestSegmentSummary = getLatestSegmentSummaryText(await loadSegmentSummaries(pp))
-      } catch {
-        latestSegmentSummary = ""
-      }
+      const latestSegmentSummary = await loadLatestSegmentSummarySafe(pp)
       previousDraftSummary = buildCarryoverContext({
         chapterNumber: currentChapterNum,
         content: activeResult.content,
@@ -924,19 +944,7 @@ export async function runAutonomousDraftCampaign(
     && (!canAutoAccept || results.every((result) => result.autoAccepted === true))
 
   // R3：战役收笔顶层指针（completed/blocked + active_step_index=endChapter；paused 仍由人工挂起路径写入，本轮只用二值）
-  try {
-    await updateNovelSessionStatus(pp, (s) =>
-      s
-        ? buildNextStatus(s, {
-            updated_at: endTime,
-            status: allPassed ? "completed" : "blocked",
-            active_step_index: endChapter,
-          })
-        : null,
-    )
-  } catch (err) {
-    console.warn(`[campaign-runner] R3 end pointer telemetry failed (non-fatal):`, err)
-  }
+  await updateCampaignSessionPointerSafe(pp, endTime, allPassed ? "completed" : "blocked", endChapter, "end")
 
   return {
     projectPath: pp,

@@ -1,9 +1,17 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, describe, expect, it } from "vitest"
 import {
   assertSalvageAllowedForGate,
   computePromptLimitBackoff,
+  DEFAULT_KEEPALIVE_COOLDOWN_MS,
+  DEFAULT_MODEL_HEALTH_TTL_MS,
   DEFAULT_PROMPT_LIMIT_FLOOR_TOKENS,
+  defaultModelHealthRegistry,
+  type GateLevel,
+  getModelHealthSnapshot,
   isPromptOverflowOrOomError,
+  ModelHealthRegistry,
+  resetModelHealthRegistry,
+  resolveEffectivePromptLimit,
   resolveUtilityTokenBudget,
   SalvageGateError,
   salvageTruncatedJson,
@@ -213,12 +221,12 @@ describe("P0-2 Model Gateway Resilience Trio — Truncated JSON Salvage & Fail-C
     })
   })
 
-  it("enforces fail-closed red line on P0 / consistency / hard_gate while allowing tainted P1/P2/utility reads", () => {
+  it("enforces fail-closed red line on P0 / P1 / consistency / anti_ai / hard_gate / unknown while allowing tainted P2 / quality / advisory reads", () => {
     const intact = salvageTruncatedJson<{ passed: boolean }>('{"passed": true}')
     const salvaged = salvageTruncatedJson<{ passed: boolean; note: string }>('{"passed": true, "note": "trun')
     const broken = salvageTruncatedJson("not json")
 
-    // Pristine JSON allowed on P0/consistency/hard_gate with tainted: false
+    // Pristine JSON allowed on P0/P1/consistency/anti_ai/hard_gate with tainted: false
     expect(assertSalvageAllowedForGate("P0", intact, "canon-gate")).toEqual({
       value: { passed: true },
       tainted: false,
@@ -227,22 +235,24 @@ describe("P0-2 Model Gateway Resilience Trio — Truncated JSON Salvage & Fail-C
       repairedClosures: [],
       context: "canon-gate",
     })
+    expect(assertSalvageAllowedForGate("P1", intact, "anti-ai-gate").tainted).toBe(false)
 
-    // Salvaged or failed JSON MUST throw salvage_failed_gate on P0 / consistency / hard_gate
-    for (const hardGate of ["P0", "consistency", "hard_gate"] as const) {
-      expect(() => assertSalvageAllowedForGate(hardGate, salvaged, "consistency-check")).toThrow(SalvageGateError)
+    // Salvaged or failed JSON MUST throw salvage_failed_gate on P0 / P1 / consistency / anti_ai / hard_gate / unknown
+    const hardGates = ["P0", "consistency", "hard_gate", "P1", "anti_ai", "utility", "unknown_gate"] as const
+    for (const hardGate of hardGates) {
+      expect(() => assertSalvageAllowedForGate(hardGate as GateLevel, salvaged, "strict-check")).toThrow(SalvageGateError)
       try {
-        assertSalvageAllowedForGate(hardGate, salvaged, "consistency-check")
+        assertSalvageAllowedForGate(hardGate as GateLevel, salvaged, "strict-check")
       } catch (err) {
         expect(err).toBeInstanceOf(SalvageGateError)
         expect((err as SalvageGateError).code).toBe("salvage_failed_gate")
         expect((err as SalvageGateError).message).toContain("salvage_failed_gate")
       }
-      expect(() => assertSalvageAllowedForGate(hardGate, broken)).toThrow(/salvage_failed_gate/)
+      expect(() => assertSalvageAllowedForGate(hardGate as GateLevel, broken)).toThrow(/salvage_failed_gate/)
     }
 
-    // Advisory P1 / P2 / utility paths may read salvaged output with explicit taint propagation
-    for (const advisory of ["P1", "P2", "utility"] as const) {
+    // Only P2 / quality / advisory paths may read salvaged output with explicit taint propagation
+    for (const advisory of ["P2", "quality", "advisory"] as const) {
       const validated = assertSalvageAllowedForGate(advisory, salvaged, "telemetry")
       expect(validated.tainted).toBe(true)
       expect(validated.salvaged).toBe(true)
@@ -250,5 +260,75 @@ describe("P0-2 Model Gateway Resilience Trio — Truncated JSON Salvage & Fail-C
       expect(validated.repairedClosures).toEqual(['"', "}"])
       expect(() => assertSalvageAllowedForGate(advisory, broken)).toThrow(/salvage_parse_failed/)
     }
+  })
+})
+
+describe("ModelHealthRegistry — Cross-Request OOM TTL & Keepalive Cooldown", () => {
+  afterEach(() => {
+    resetModelHealthRegistry()
+  })
+
+  it("tracks learned promptLimitTokens (monotonic min), oomCount, lastOomAt, and keepalive cooldown by provider::model", () => {
+    const registry = new ModelHealthRegistry({
+      ttlMs: DEFAULT_MODEL_HEALTH_TTL_MS,
+      keepaliveCooldownMs: 60_000,
+    })
+    expect(DEFAULT_MODEL_HEALTH_TTL_MS).toBe(30 * 60 * 1000)
+    expect(DEFAULT_KEEPALIVE_COOLDOWN_MS).toBe(5 * 60 * 1000)
+    expect(registry.shouldThrottleKeepalive("openai", "gpt-4o", 1_000)).toBe(false)
+    expect(registry.getLearnedPromptLimit("openai", "gpt-4o", 1_000)).toBeUndefined()
+
+    const first = registry.recordOomPromptLimit("openai", "gpt-4o", 12_000, 1_000)
+    expect(first).toMatchObject({
+      key: "openai::gpt-4o",
+      provider: "openai",
+      model: "gpt-4o",
+      promptLimitTokens: 12_000,
+      oomCount: 1,
+      lastOomAt: 1_000,
+      keepaliveCooldownUntil: 61_000,
+    })
+    expect(registry.shouldThrottleKeepalive("openai", "gpt-4o", 30_000)).toBe(true)
+    // Cooldown ends at 61_000 while learned prompt limit remains valid until 30-min TTL
+    expect(registry.shouldThrottleKeepalive("openai", "gpt-4o", 61_000)).toBe(false)
+    expect(registry.getLearnedPromptLimit("openai", "gpt-4o", 61_000)).toBe(12_000)
+
+    // Subsequent OOM never inflates learned cap upward; another model stays isolated
+    const second = registry.recordOomPromptLimit("openai", "gpt-4o", 16_000, 70_000)
+    expect(second?.promptLimitTokens).toBe(12_000)
+    expect(second?.oomCount).toBe(2)
+    const third = registry.recordOomPromptLimit("openai", "gpt-4o", 9_000, 75_000)
+    expect(third?.promptLimitTokens).toBe(9_000)
+    expect(third?.oomCount).toBe(3)
+    expect(registry.getLearnedPromptLimit("anthropic", "claude-sonnet-4-6", 75_000)).toBeUndefined()
+
+    // Snapshot returns isolated copy keyed by provider::model
+    const snapshot = registry.getModelHealthSnapshot(80_000)
+    expect(Object.keys(snapshot)).toEqual(["openai::gpt-4o"])
+    expect(snapshot["openai::gpt-4o"]?.promptLimitTokens).toBe(9_000)
+    snapshot["openai::gpt-4o"]!.promptLimitTokens = 999_999
+    expect(registry.getLearnedPromptLimit("openai", "gpt-4o", 80_000)).toBe(9_000)
+  })
+
+  it("expires entries after 30-min TTL and supports singleton reset + Math.min resolution", () => {
+    const t0 = 1_000_000
+    defaultModelHealthRegistry.recordOomPromptLimit("custom", "local-qwen", 8_000, t0)
+    expect(defaultModelHealthRegistry.getLearnedPromptLimit("custom", "local-qwen", t0 + DEFAULT_MODEL_HEALTH_TTL_MS - 1)).toBe(8_000)
+    expect(getModelHealthSnapshot(t0 + 100)["custom::local-qwen"]?.oomCount).toBe(1)
+
+    expect(resolveEffectivePromptLimit("custom", "local-qwen", 12_000, new ModelHealthRegistry())).toBe(12_000)
+    const testRegistry = new ModelHealthRegistry()
+    testRegistry.recordOomPromptLimit("custom", "local-qwen", 8_000)
+    expect(resolveEffectivePromptLimit("custom", "local-qwen", 12_000, testRegistry)).toBe(8_000)
+    expect(resolveEffectivePromptLimit("custom", "local-qwen", 4_000, testRegistry)).toBe(4_000)
+
+    // Expired at t0 + 30 min
+    expect(defaultModelHealthRegistry.getLearnedPromptLimit("custom", "local-qwen", t0 + DEFAULT_MODEL_HEALTH_TTL_MS)).toBeUndefined()
+    expect(defaultModelHealthRegistry.shouldThrottleKeepalive("custom", "local-qwen", t0 + DEFAULT_MODEL_HEALTH_TTL_MS)).toBe(false)
+    expect(getModelHealthSnapshot(t0 + DEFAULT_MODEL_HEALTH_TTL_MS)).toEqual({})
+
+    defaultModelHealthRegistry.recordOomPromptLimit("custom", "local-qwen", 6_000)
+    resetModelHealthRegistry()
+    expect(getModelHealthSnapshot()).toEqual({})
   })
 })

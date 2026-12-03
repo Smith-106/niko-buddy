@@ -23,6 +23,7 @@ use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase};
 use serde::{Deserialize, Serialize};
 
+use crate::canon::backfill::{upsert_canon_vectors, CanonVectorRow};
 use crate::canon::bitemporal::{is_txn_retracted, BitemporalFilter};
 use crate::canon::search::{
     CacheKey, CanonFtsTable, CanonGraph, CanonSearch, CanonSearchEngine, DEFAULT_GRAPH_BUDGET_MS,
@@ -423,11 +424,53 @@ pub async fn canon_load_divergence_trace_impl(project_id: String) -> Result<Stri
     store.load_divergence_trace().await
 }
 
-/// 批量 upsert 实体（写路径，同步更新 `fts_text` 并自增 revision）。
+fn is_valid_canon_embedding(vec: &[f32]) -> bool {
+    if vec.is_empty() || !vec.iter().all(|x| x.is_finite()) {
+        return false;
+    }
+    let norm_sq: f64 = vec.iter().map(|&x| (x as f64) * (x as f64)).sum();
+    norm_sq.is_finite() && norm_sq > 0.0
+}
+
+fn collect_canon_vector_rows(entities: &mut [CanonEntity]) -> Vec<CanonVectorRow> {
+    let mut order: Vec<String> = Vec::new();
+    let mut by_id: HashMap<String, CanonVectorRow> = HashMap::new();
+    for ent in entities.iter_mut() {
+        let Some(vec) = ent.embedding.take() else {
+            continue;
+        };
+        if !is_valid_canon_embedding(&vec) {
+            log::warn!(
+                "[canon] skipping empty/non-finite/zero-norm embedding for entity '{}'",
+                ent.id
+            );
+            continue;
+        }
+        if !by_id.contains_key(&ent.id) {
+            order.push(ent.id.clone());
+        }
+        by_id.insert(
+            ent.id.clone(),
+            CanonVectorRow {
+                entity_id: ent.id.clone(),
+                entity_type: ent.entity_type.clone(),
+                canonical_name: ent.canonical_name.clone(),
+                first_seen_chapter: ent.first_seen_chapter,
+                valid_at: ent.valid_at,
+                invalid_at: ent.invalid_at,
+                archived: ent.archived,
+                vector: vec,
+            },
+        );
+    }
+    order.into_iter().filter_map(|id| by_id.remove(&id)).collect()
+}
+
+/// 批量 upsert 实体（写路径，同步更新 `fts_text`、可选 `canon_vectors` 并自增 revision）。
 pub async fn canon_upsert_entities_impl(
     state: &CanonCommandState,
     project_id: String,
-    entities: Vec<CanonEntity>,
+    mut entities: Vec<CanonEntity>,
 ) -> Result<CanonUpsertEntitiesResponse, String> {
     for ent in &entities {
         if ent.id.trim().is_empty() || ent.canonical_name.trim().is_empty() {
@@ -449,6 +492,8 @@ pub async fn canon_upsert_entities_impl(
         });
     }
 
+    let vector_rows = collect_canon_vector_rows(&mut entities);
+
     let lock = state.write_lock(&project_id);
     let _guard = lock.lock().await;
 
@@ -467,6 +512,11 @@ pub async fn canon_upsert_entities_impl(
     if let Err(err) = store.save_revision(next_revision).await {
         state.invalidate_project(&project_id);
         return Err(err);
+    }
+    if !vector_rows.is_empty() {
+        if let Err(err) = upsert_canon_vectors(&project_id, &vector_rows).await {
+            log::warn!("[canon] upsert_canon_vectors failed after upsert_entities: {err}");
+        }
     }
     state.set_revision(&project_id, next_revision);
     if upserted > 0 && state.record_writes_and_should_compact(&project_id, upserted as u64) {
@@ -1142,4 +1192,123 @@ pub async fn canon_search_with_budget_and_embedding_impl(
         graph_truncated: graph_outcome.truncated,
         truncation_reason: graph_outcome.reason,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::canon::backfill::CANON_TABLE_VECTORS;
+    use crate::commands::vectorstore_ann::get_or_connect_db;
+    use std::path::PathBuf;
+
+    fn tmp_canon_core_project() -> PathBuf {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static COUNTER: AtomicU64 = AtomicU64::new(0);
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let p = std::env::temp_dir().join(format!(
+            "niko-canon-core-{}-{ts}-{id}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&p).unwrap();
+        p
+    }
+
+    #[test]
+    fn canon_entity_embedding_serde_is_backwards_compatible() {
+        let legacy_json = serde_json::json!({
+            "id": "ent-legacy",
+            "type": "character",
+            "canonical_name": "林渊",
+            "first_seen_chapter": 1
+        });
+        let decoded: CanonEntity = serde_json::from_value(legacy_json).expect("legacy entity json");
+        assert!(decoded.embedding.is_none());
+
+        let encoded = serde_json::to_value(&decoded).expect("serialize without embedding");
+        assert!(encoded.get("embedding").is_none());
+
+        let mut with_vec = decoded;
+        with_vec.embedding = Some(vec![0.25, -0.75]);
+        let with_vec_json = serde_json::to_string(&with_vec).expect("serialize with embedding");
+        let roundtrip: CanonEntity = serde_json::from_str(&with_vec_json).expect("roundtrip");
+        assert_eq!(roundtrip.embedding, Some(vec![0.25, -0.75]));
+    }
+
+    #[tokio::test]
+    async fn canon_upsert_entities_persists_canon_vectors_and_recalls_via_hybrid_search() {
+        let dir = tmp_canon_core_project();
+        let pp = dir.to_string_lossy().to_string();
+        let state = CanonCommandState::default();
+
+        let mut vec_ent = CanonEntity::new("ent-vec-upsert", "character", "顾清河", 3);
+        vec_ent.wish = vec!["隐居南山药谷".into()];
+        let mut emb = vec![0.0_f32; 32];
+        emb[7] = 3.5;
+        vec_ent.embedding = Some(emb.clone());
+
+        let mut zero_norm_ent = CanonEntity::new("ent-zero-vec", "location", "青石镇", 2);
+        zero_norm_ent.embedding = Some(vec![0.0_f32; 32]);
+
+        let no_vec_ent = CanonEntity::new("ent-no-vec", "item", "古铜铃", 1);
+
+        let write = canon_upsert_entities_impl(
+            &state,
+            pp.clone(),
+            vec![vec_ent, zero_norm_ent, no_vec_ent],
+        )
+        .await
+        .expect("upsert entities with optional embeddings");
+        assert_eq!(write.upserted, 3);
+        assert_eq!(write.max_revision, 1);
+
+        // 验证 canon_vectors 已落盘且仅写入有效非零向量行。
+        let db = get_or_connect_db(&pp).await.expect("connect lancedb");
+        let vec_tbl = db
+            .open_table(CANON_TABLE_VECTORS)
+            .execute()
+            .await
+            .expect("canon_vectors table created");
+        assert_eq!(vec_tbl.count_rows(None).await.expect("count rows"), 1);
+
+        // 无 query_embedding 时，无关关键词 FTS 返回空；传入 query_embedding 时召回实体与向量分。
+        let fts_only = canon_search_with_budget_and_embedding_impl(
+            &state,
+            pp.clone(),
+            "完全无关语义探针".into(),
+            None,
+            None,
+            None,
+            Some(10),
+            Some(500),
+            None,
+        )
+        .await
+        .expect("fts only search");
+        assert!(fts_only.hits.is_empty());
+
+        let hybrid = canon_search_with_budget_and_embedding_impl(
+            &state,
+            pp.clone(),
+            "完全无关语义探针".into(),
+            None,
+            None,
+            None,
+            Some(10),
+            Some(500),
+            Some(emb),
+        )
+        .await
+        .expect("hybrid vector search");
+        assert!(!hybrid.cache_hit);
+        assert_eq!(hybrid.hits.len(), 1);
+        assert_eq!(hybrid.hits[0].id, "ent-vec-upsert");
+        assert_eq!(hybrid.hits[0].kind, "entity");
+        assert!(hybrid.hits[0].score > 0.0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

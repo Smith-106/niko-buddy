@@ -25,9 +25,12 @@ vi.mock("./draft-manager", async (importOriginal) => {
 })
 
 const actualDraftManager = await vi.importActual<typeof import("./draft-manager")>("./draft-manager")
-const { adoptMainControlDraft, createMainControlAcceptSeam, resolveMainControlDraftTarget } = await import(
-  "./main-control-draft-actions"
-)
+const {
+  adoptMainControlDraft,
+  createMainControlAcceptSeam,
+  resolveMainControlDraftTarget,
+  reviewPendingTrainingProposalRules,
+} = await import("./main-control-draft-actions")
 
 const llmConfig = { provider: "openai", apiKey: "k", model: "m", baseUrl: "" } as unknown as LlmConfig
 
@@ -231,5 +234,131 @@ describe("adoptMainControlDraft", () => {
         maxReplanChapters: 3,
       }),
     )
+  })
+
+  it("R3: 透传 continuationTraining 至 acceptDraftAndIngest，且未确认时不触发训练或写盘", async () => {
+    const adoptAndIngest = vi.fn(async () => ({
+      formalChapterPath: "/proj/wiki/chapters/第3章.md",
+      ingest: "skipped-config" as const,
+    }))
+    const continuationTraining = {
+      chapters: [
+        {
+          chapterNumber: 1,
+          content: "冷雨顺着瓦檐滴落。林渊蹲在墙根下。「走吧，」顾言低声催促。",
+        },
+      ],
+      predictor: vi.fn(async () => "显然这一切早已注定。"),
+    }
+
+    await adoptMainControlDraft(
+      {
+        projectPath: "/proj",
+        draftId: "draft_ct_1",
+        chapterName: "第3章",
+        confirmed: true,
+        novelConfig: novelConfig(),
+        llmConfig,
+        continuationTraining,
+      },
+      { adoptAndIngest },
+    )
+    expect(adoptAndIngest).toHaveBeenCalledWith(
+      expect.objectContaining({ continuationTraining }),
+    )
+
+    // 未确认时走真实 acceptDraftAndIngest + 假 FS acceptChapterDraft：accept 直接抛错，predictor 零调用
+    const acceptDraftReject: typeof actualDraftManager.acceptChapterDraft = (input) =>
+      actualDraftManager.acceptChapterDraft(input, {
+        fileExists: vi.fn(async () => true),
+        createDirectory: vi.fn(async () => {}),
+        writeFile: vi.fn(async () => {}),
+        writeFileAtomic: vi.fn(async () => {}),
+        readFile: vi.fn(async () => ""),
+        listDirectory: vi.fn(async () => []),
+      })
+
+    await expect(
+      adoptMainControlDraft(
+        {
+          projectPath: "/proj",
+          draftId: "draft_ct_2",
+          chapterName: "第3章",
+          confirmed: false,
+          novelConfig: novelConfig(),
+          llmConfig,
+          continuationTraining,
+        },
+        { acceptDraft: acceptDraftReject },
+      ),
+    ).rejects.toThrow("采纳草稿必须先确认")
+    expect(continuationTraining.predictor).not.toHaveBeenCalled()
+  })
+})
+
+describe("reviewPendingTrainingProposalRules", () => {
+  it("严格校验 projectPath、confirmed 与 accept/reject 裁决合法性", async () => {
+    const reviewSpy = vi.fn()
+    await expect(
+      reviewPendingTrainingProposalRules({ projectPath: "   ", acceptIds: ["r1"] }, { reviewTrainingRules: reviewSpy }),
+    ).rejects.toThrow("projectPath 不能为空")
+    await expect(
+      reviewPendingTrainingProposalRules({ projectPath: "/proj\0bad", acceptIds: ["r1"] }, { reviewTrainingRules: reviewSpy }),
+    ).rejects.toThrow("projectPath 不能为空")
+    await expect(
+      reviewPendingTrainingProposalRules(
+        { projectPath: "/proj", confirmed: false, acceptIds: ["r1"] },
+        { reviewTrainingRules: reviewSpy },
+      ),
+    ).rejects.toThrow("必须先经作者显式确认")
+    await expect(
+      reviewPendingTrainingProposalRules({ projectPath: "/proj" }, { reviewTrainingRules: reviewSpy }),
+    ).rejects.toThrow("不能同时为空")
+    await expect(
+      reviewPendingTrainingProposalRules(
+        { projectPath: "/proj", acceptIds: ["  "] },
+        { reviewTrainingRules: reviewSpy },
+      ),
+    ).rejects.toThrow("非法规则 ID")
+    await expect(
+      reviewPendingTrainingProposalRules(
+        { projectPath: "/proj", acceptIds: ["r1"], rejectIds: ["r1"] },
+        { reviewTrainingRules: reviewSpy },
+      ),
+    ).rejects.toThrow("不能同时出现在采纳与拒绝列表中")
+    await expect(
+      reviewPendingTrainingProposalRules(
+        { projectPath: "/proj", rejectIds: ["r2"], rejectionReason: "bad\0reason" },
+        { reviewTrainingRules: reviewSpy },
+      ),
+    ).rejects.toThrow("rejectionReason 格式非法")
+    expect(reviewSpy).not.toHaveBeenCalled()
+  })
+
+  it("清洗去重后转调 reviewTrainingRulesInProposals 并返回结果", async () => {
+    const fakeResult = {
+      acceptedRules: [],
+      rejectedIds: ["lt-2"],
+      pendingCount: 0,
+      rulePack: { id: "pack.learned-training", rules: [] },
+    }
+    const reviewSpy = vi.fn(async () => fakeResult)
+    const out = await reviewPendingTrainingProposalRules(
+      {
+        projectPath: " /proj ",
+        confirmed: true,
+        acceptIds: [" lt-1 ", "lt-1"],
+        rejectIds: ["lt-2"],
+        rejectionReason: "暂不适用本章",
+      },
+      { reviewTrainingRules: reviewSpy },
+    )
+
+    expect(reviewSpy).toHaveBeenCalledWith("/proj", {
+      acceptIds: ["lt-1"],
+      rejectIds: ["lt-2"],
+      rejectionReason: "暂不适用本章",
+    })
+    expect(out).toBe(fakeResult)
   })
 })

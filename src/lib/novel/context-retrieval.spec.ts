@@ -9,6 +9,7 @@ const mocks = vi.hoisted(() => ({
   rerankCandidates: vi.fn(),
   runVectorSearchShared: vi.fn(),
   searchCanonHybrid: vi.fn(async (): Promise<CanonSearchHit[]> => []),
+  fetchEmbedding: vi.fn(async (): Promise<number[] | null> => null),
 }))
 
 vi.mock("./search-adapter", async (importOriginal) => {
@@ -52,6 +53,14 @@ vi.mock("./canon-graph-client", async (importOriginal) => {
   }
 })
 
+vi.mock("@/lib/embedding", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/embedding")>()
+  return {
+    ...actual,
+    fetchEmbedding: mocks.fetchEmbedding,
+  }
+})
+
 import { searchRelevantContentUnified } from "./context-retrieval"
 
 const DUAL_ON = { dualKbRoutingEnabled: true } as never
@@ -64,10 +73,14 @@ describe("searchRelevantContentUnified 双轨分支（E-02 / C-3）与 K-4 回�
     mocks.searchWiki.mockReset()
     mocks.rerankCandidates.mockReset()
     mocks.runVectorSearchShared.mockReset()
+    mocks.searchCanonHybrid.mockReset()
+    mocks.fetchEmbedding.mockReset()
 
     mocks.novelMixedSearch.mockResolvedValue([])
     mocks.searchWiki.mockResolvedValue([])
     mocks.runVectorSearchShared.mockResolvedValue([])
+    mocks.searchCanonHybrid.mockResolvedValue([])
+    mocks.fetchEmbedding.mockResolvedValue(null)
     mocks.rerankCandidates.mockImplementation(async (_q: string, candidates: unknown[]) => candidates)
   })
 
@@ -267,11 +280,13 @@ describe("MOD-05 & MOD-06-ts: context-retrieval 防火墙、置信重排闸门�
     mocks.rerankCandidates.mockReset()
     mocks.runVectorSearchShared.mockReset()
     mocks.searchCanonHybrid.mockReset()
+    mocks.fetchEmbedding.mockReset()
 
     mocks.novelMixedSearch.mockResolvedValue([])
     mocks.searchWiki.mockResolvedValue([])
     mocks.runVectorSearchShared.mockResolvedValue([])
     mocks.searchCanonHybrid.mockResolvedValue([])
+    mocks.fetchEmbedding.mockResolvedValue(null)
     mocks.rerankCandidates.mockImplementation(async (_q: string, candidates: unknown[]) => candidates)
   })
 
@@ -503,5 +518,107 @@ describe("MOD-05 & MOD-06-ts: context-retrieval 防火墙、置信重排闸门�
     expect(outFromCandidateHistory.indexOf("林澈: 现行正史设定")).toBeLessThan(
       outFromCandidateHistory.indexOf("第一章 污点旧章"),
     )
+  })
+})
+
+describe("R4: Canon 混合检索 queryEmbedding 解析与非阻断降级", () => {
+  const enabledEmbCfg: EmbeddingConfig = {
+    enabled: true,
+    endpoint: "http://127.0.0.1:1234/v1/embeddings",
+    apiKey: "k",
+    model: "emb-m",
+  }
+
+  beforeEach(() => {
+    mocks.retrieveDualTrack.mockReset()
+    mocks.novelMixedSearch.mockReset()
+    mocks.searchWiki.mockReset()
+    mocks.rerankCandidates.mockReset()
+    mocks.runVectorSearchShared.mockReset()
+    mocks.searchCanonHybrid.mockReset()
+    mocks.fetchEmbedding.mockReset()
+
+    mocks.novelMixedSearch.mockResolvedValue([])
+    mocks.searchWiki.mockResolvedValue([])
+    mocks.runVectorSearchShared.mockResolvedValue([])
+    mocks.searchCanonHybrid.mockResolvedValue([])
+    mocks.fetchEmbedding.mockResolvedValue(null)
+    mocks.rerankCandidates.mockImplementation(async (_q: string, candidates: unknown[]) => candidates)
+  })
+
+  it("offlineMode=true 时不调用 fetchEmbedding，且不透传 queryEmbedding", async () => {
+    await searchRelevantContentUnified("/p/book", "北境", 5, 4, {
+      novelConfig: DUAL_OFF,
+      offlineMode: true,
+      embeddingConfig: enabledEmbCfg,
+    })
+
+    expect(mocks.fetchEmbedding).not.toHaveBeenCalled()
+    expect(mocks.searchCanonHybrid).toHaveBeenCalledWith("/p/book", "北境", {
+      chapterMax: 5,
+      limit: 4,
+    })
+  })
+
+  it("启用 embeddingConfig 时将真实 queryEmbedding 传入 searchCanonHybrid", async () => {
+    const queryVec = [0.25, -0.5, 0.75]
+    mocks.fetchEmbedding.mockResolvedValueOnce(queryVec)
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      {
+        id: "ent-1",
+        kind: "entity",
+        entityType: "character",
+        title: "顾清河",
+        snippet: "隐居南山药谷",
+        referenceChapter: 3,
+        score: 0.91,
+      },
+    ])
+
+    const out = await searchRelevantContentUnified("/p/book", "药谷隐士", 5, 4, {
+      novelConfig: DUAL_OFF,
+      embeddingConfig: enabledEmbCfg,
+    })
+
+    expect(mocks.fetchEmbedding).toHaveBeenCalledWith(
+      "药谷隐士",
+      enabledEmbCfg,
+      3,
+      undefined,
+      { offlineMode: false },
+    )
+    expect(mocks.searchCanonHybrid).toHaveBeenCalledWith("/p/book", "药谷隐士", {
+      chapterMax: 5,
+      limit: 4,
+      queryEmbedding: queryVec,
+    })
+    expect(out).toContain("[Canon·第3章] 顾清河: 隐居南山药谷")
+  })
+
+  it("fetchEmbedding 抛错或返回 null 时优雅降级为 queryEmbedding: undefined，不阻断检索", async () => {
+    mocks.novelMixedSearch.mockResolvedValue([
+      { type: "keyword", path: "/p/book/wiki/entities/a.md", title: "甲", snippet: "主路片段", relevance: 0.9 },
+    ])
+    mocks.fetchEmbedding.mockRejectedValueOnce(new Error("embedding key missing"))
+
+    const outOnReject = await searchRelevantContentUnified("/p/book", "北境", 5, 4, {
+      novelConfig: DUAL_OFF,
+      embeddingConfig: enabledEmbCfg,
+    })
+
+    expect(mocks.searchCanonHybrid).toHaveBeenCalledWith("/p/book", "北境", {
+      chapterMax: 5,
+      limit: 4,
+    })
+    expect(outOnReject).toContain("甲: 主路片段")
+
+    mocks.searchCanonHybrid.mockClear()
+    mocks.fetchEmbedding.mockResolvedValueOnce(null)
+    await searchRelevantContentUnified("/p/book", "北境", 5, 4, {
+      novelConfig: DUAL_OFF,
+      embeddingConfig: enabledEmbCfg,
+    })
+    const secondOpts = mocks.searchCanonHybrid.mock.calls[0]?.[2] as { queryEmbedding?: number[] }
+    expect(secondOpts?.queryEmbedding).toBeUndefined()
   })
 })

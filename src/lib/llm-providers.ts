@@ -934,6 +934,9 @@ function buildAnthropicBody(
     ...(overrides?.stop !== undefined
       ? { stop_sequences: Array.isArray(overrides.stop) ? overrides.stop : [overrides.stop] }
       : {}),
+    ...(overrides?.jsonSchema && typeof overrides.jsonSchema === "object" && !Array.isArray(overrides.jsonSchema)
+      ? { output_config: { format: { type: "json_schema", schema: overrides.jsonSchema } } }
+      : {}),
   }
 }
 

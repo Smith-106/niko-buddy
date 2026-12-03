@@ -99,7 +99,14 @@ export function recordStartupPhaseTiming(
 
 const SALVAGE_GATE_KEY_RE = /salvage.*gate|bypass.*gate|bypass.*consistency|promote.*failed.*gate|ignore.*consistency/i
 
-function scanForbiddenSalvageKey(record: Record<string, unknown>, context: string, depth: number): void {
+function scanForbiddenSalvageKey(
+  record: Record<string, unknown>,
+  context: string,
+  depth: number,
+  seen: WeakSet<object>,
+): void {
+  if (seen.has(record)) return
+  seen.add(record)
   for (const [key, value] of Object.entries(record)) {
     if (SALVAGE_GATE_KEY_RE.test(key)) {
       if (value !== undefined && value !== null && value !== false && value !== 0 && value !== "") {
@@ -108,8 +115,8 @@ function scanForbiddenSalvageKey(record: Record<string, unknown>, context: strin
           `[${context}] 架构红线拦截：严禁启用失败门控抢救/绕过参数 "${key}" (P0 Consistency > P1 Anti-AI > P2 Quality)`,
         )
       }
-    } else if (depth === 0 && value && typeof value === "object" && !Array.isArray(value)) {
-      scanForbiddenSalvageKey(value as Record<string, unknown>, context, 1)
+    } else if (depth < 4 && value && typeof value === "object" && !Array.isArray(value)) {
+      scanForbiddenSalvageKey(value as Record<string, unknown>, context, depth + 1, seen)
     }
   }
 }
@@ -117,7 +124,7 @@ function scanForbiddenSalvageKey(record: Record<string, unknown>, context: strin
 /** 架构红线守卫：严格拒绝任何试图抢救、绕过或强推失败门控的参数。 */
 export function assertNoSalvageFailedGate(options: unknown, context = "pipeline"): void {
   if (options && typeof options === "object" && !Array.isArray(options)) {
-    scanForbiddenSalvageKey(options as Record<string, unknown>, context, 0)
+    scanForbiddenSalvageKey(options as Record<string, unknown>, context, 0, new WeakSet<object>())
   }
 }
 
@@ -231,8 +238,8 @@ export class OverlapPipelineScheduler {
       const step: { nextDraft?: OverlappedWriterDraft<TDraft>; gateBlocked: boolean; writerFailed: boolean; downstreamPromotionPaused: boolean } =
         await this.runOverlapPair<TDraft, TGate>(config, timing, activeDraft, i, { chapters, blockedChapters, overlappedPairs, downstreamPromotionPaused })
       downstreamPromotionPaused = step.downstreamPromotionPaused
-      if (step.writerFailed) { writerFailed = true; break }
       if (step.gateBlocked && stopOnGateFailure) { haltedByGateBlock = true; break }
+      if (step.writerFailed) { writerFailed = true; break }
       if (step.nextDraft) activeDraft = step.nextDraft
     }
 

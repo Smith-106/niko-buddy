@@ -518,6 +518,119 @@ impl Drop for PdfTempGuard {
     }
 }
 
+struct SubsetFontTempGuard {
+    path: PathBuf,
+}
+
+impl SubsetFontTempGuard {
+    fn new_in(dir: &Path, bytes: &[u8]) -> Result<Self, String> {
+        use std::io::Write;
+        static FONT_SEQ: AtomicU64 = AtomicU64::new(0);
+        std::fs::create_dir_all(dir).map_err(|e| format!("create subset temp dir: {e}"))?;
+        for _ in 0..1024 {
+            let seq = FONT_SEQ.fetch_add(1, Ordering::Relaxed);
+            let tmp = dir.join(format!(".nb-pdf-subset-{}-{seq}.ttf", std::process::id()));
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&tmp)
+            {
+                Ok(mut file) => {
+                    if let Err(e) = file.write_all(bytes).and_then(|_| file.flush()) {
+                        drop(file);
+                        let _ = std::fs::remove_file(&tmp);
+                        return Err(format!("write subset temp font: {e}"));
+                    }
+                    drop(file);
+                    return Ok(Self { path: tmp });
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("create subset temp font: {e}")),
+            }
+        }
+        Err("failed to allocate unique temporary subset font file".to_string())
+    }
+}
+
+impl Drop for SubsetFontTempGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn demote_font_subset_report(
+    report: &mut crate::pdf_subset::PdfFontSubsetReport,
+    reason: String,
+) {
+    report.subset_applied = false;
+    report.subset_bytes = report.original_bytes;
+    report.bytes_saved = 0;
+    report.reduction_ratio = 0.0;
+    report.retained_glyphs = report.total_glyphs;
+    report.fallback_reason = Some(reason);
+}
+
+fn prepare_subset_font(
+    font_path: &Path,
+    text_slices: &[&str],
+) -> (
+    Option<crate::pdf_subset::PdfFontSubsetReport>,
+    Option<SubsetFontTempGuard>,
+) {
+    let (mut font_subset, subset_bytes_opt) =
+        match crate::pdf_subset::inspect_or_subset_font_file_with_bytes(font_path, text_slices) {
+            Ok((report, bytes)) => (Some(report), bytes),
+            Err(err) => {
+                log::warn!("[pdf_export] font subset inspect failed, using original font: {err}");
+                return (None, None);
+            }
+        };
+    let guard = match subset_bytes_opt {
+        Some(bytes) => match SubsetFontTempGuard::new_in(&std::env::temp_dir(), &bytes) {
+            Ok(guard) => Some(guard),
+            Err(err) => {
+                log::warn!("[pdf_export] write subset temp font failed, falling back: {err}");
+                if let Some(report) = font_subset.as_mut() {
+                    demote_font_subset_report(report, format!("subset temp write failed: {err}"));
+                }
+                None
+            }
+        },
+        None => None,
+    };
+    (font_subset, guard)
+}
+
+fn load_export_font(
+    document: &mut pdfium_render::prelude::PdfDocument<'_>,
+    font_path: &Path,
+    subset_guard: &mut Option<SubsetFontTempGuard>,
+    font_subset: &mut Option<crate::pdf_subset::PdfFontSubsetReport>,
+) -> Result<pdfium_render::prelude::PdfFontToken, PdfExportError> {
+    if let Some(guard) = subset_guard.as_ref() {
+        match document.fonts_mut().load_type1_from_file(&guard.path, true) {
+            Ok(token) => return Ok(token),
+            Err(subset_err) => {
+                log::warn!(
+                    "[pdf_export] load subset font '{}' failed, falling back to original: {subset_err}",
+                    guard.path.display()
+                );
+                subset_guard.take();
+                if let Some(report) = font_subset.as_mut() {
+                    demote_font_subset_report(
+                        report,
+                        format!("subset font load failed, fell back to original font: {subset_err}"),
+                    );
+                }
+            }
+        }
+    }
+    document
+        .fonts_mut()
+        .load_type1_from_file(font_path, true)
+        .map_err(|e| PdfExportError::Render(format!("load font failed: {e}")))
+}
+
 /// 生成 PDF。同步实现（BLOCKING-5 锁序不变量）：
 /// 1. 先持 `PDFIUM_LOCK` (T5) 渲染到同目录唯一临时文件 `.nb-pdf-{pid}-{seq}.tmp`；
 /// 2. 显式 `drop(document)` 与 `drop(_guard)` 释放 `PDFIUM_LOCK` (T5)；
@@ -537,7 +650,7 @@ pub fn export_pdf(request: &PdfExportRequest) -> Result<PdfExportReport, PdfExpo
     for p in &request.paragraphs {
         text_slices.push(p.as_str());
     }
-    let font_subset = crate::pdf_subset::inspect_or_subset_font_file(&font_path, &text_slices).ok();
+    let (mut font_subset, mut subset_guard) = prepare_subset_font(&font_path, &text_slices);
 
     let mut temp_guard = PdfTempGuard::new(&target)?;
 
@@ -550,10 +663,12 @@ pub fn export_pdf(request: &PdfExportRequest) -> Result<PdfExportReport, PdfExpo
 
         let font_size = DEFAULT_FONT_SIZE_PT;
         let line_height = font_size * LINE_HEIGHT_RATIO;
-        let font_token = document
-            .fonts_mut()
-            .load_type1_from_file(&font_path, true)
-            .map_err(|e| PdfExportError::Render(format!("load font failed: {e}")))?;
+        let font_token = load_export_font(
+            &mut document,
+            &font_path,
+            &mut subset_guard,
+            &mut font_subset,
+        )?;
 
         let width = chars_per_line(font_size, PdfPagePaperSize::a4().width().value);
         let mut pages = 0usize;
@@ -601,6 +716,7 @@ pub fn export_pdf(request: &PdfExportRequest) -> Result<PdfExportReport, PdfExpo
         drop(_guard);
         pages
     };
+    drop(subset_guard);
 
     let bytes_written = {
         let _mutation = crate::commands::fs::lock_file_mutations().map_err(PdfExportError::Io)?;
@@ -1272,5 +1388,241 @@ mod pdfexport {
         assert!(report.unique_codepoints >= 10);
         assert!(report.mapped_glyphs >= 10);
         assert!(report.total_glyphs > 10_000);
+    }
+
+    fn build_valid_minimal_ttf_for_export() -> Vec<u8> {
+        fn sfnt_checksum(data: &[u8]) -> u32 {
+            let mut sum = 0u32;
+            let mut chunks = data.chunks_exact(4);
+            for c in &mut chunks {
+                sum = sum.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]]));
+            }
+            if !chunks.remainder().is_empty() {
+                let mut tail = [0u8; 4];
+                tail[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+                sum = sum.wrapping_add(u32::from_be_bytes(tail));
+            }
+            sum
+        }
+
+        // 构造带合法轮廓 + hhea/hmtx/name/post 的最小 TrueType 字体（16 个字形，其中 1..15 冗余以验证真实子集缩减）
+        let simple_box = |pad_bytes: usize| -> Vec<u8> {
+            let mut g = Vec::new();
+            // numberOfContours=1, xMin=0, yMin=0, xMax=500, yMax=700
+            for v in [1i16, 0, 0, 500, 700] {
+                g.extend_from_slice(&v.to_be_bytes());
+            }
+            g.extend_from_slice(&3u16.to_be_bytes()); // endPtsOfContours[0] = 3
+            g.extend_from_slice(&(pad_bytes as u16).to_be_bytes()); // instructionLength
+            g.resize(g.len() + pad_bytes, 0x00); // 0x00 = SVTCA[y] no-op instructions
+            // 4 points: (0,0), (500,0), (500,700), (0,700); flags=0x01 (on-curve) | 0x10/0x20? use 16-bit deltas (flags=0x01)
+            for _ in 0..4 {
+                g.push(0x01);
+            }
+            // x deltas (i16): 0, +500, 0, -500
+            for dx in [0i16, 500, 0, -500] {
+                g.extend_from_slice(&dx.to_be_bytes());
+            }
+            // y deltas (i16): 0, 0, +700, 0
+            for dy in [0i16, 0, 700, 0] {
+                g.extend_from_slice(&dy.to_be_bytes());
+            }
+            while g.len() % 4 != 0 {
+                g.push(0);
+            }
+            g
+        };
+
+        let mut glyphs = vec![simple_box(0), simple_box(0)]; // gid 0 (.notdef), gid 1 ('A')
+        for _ in 2..16 {
+            glyphs.push(simple_box(1024));
+        }
+        let num_glyphs = glyphs.len() as u16;
+        let mut glyf = Vec::new();
+        let mut offsets = Vec::new();
+        for g in &glyphs {
+            offsets.push(glyf.len());
+            glyf.extend_from_slice(g);
+        }
+        offsets.push(glyf.len());
+
+        let mut loca = Vec::new();
+        for off in &offsets {
+            loca.extend_from_slice(&(*off as u32).to_be_bytes());
+        }
+
+        let mut head = vec![0u8; 54];
+        head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        head[12..16].copy_from_slice(&0x5F0F_3CF5u32.to_be_bytes());
+        head[18..20].copy_from_slice(&1000u16.to_be_bytes()); // unitsPerEm
+        head[40..42].copy_from_slice(&700i16.to_be_bytes());
+        head[50..52].copy_from_slice(&1i16.to_be_bytes()); // long loca
+
+        let mut maxp = vec![0u8; 32];
+        maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
+        maxp[6..8].copy_from_slice(&4u16.to_be_bytes()); // maxPoints
+        maxp[8..10].copy_from_slice(&1u16.to_be_bytes()); // maxContours
+        maxp[26..28].copy_from_slice(&1024u16.to_be_bytes()); // maxSizeOfInstructions
+
+        let mut hhea = vec![0u8; 36];
+        hhea[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
+        hhea[4..6].copy_from_slice(&800i16.to_be_bytes()); // ascender
+        hhea[6..8].copy_from_slice(&(-200i16).to_be_bytes()); // descender
+        hhea[10..12].copy_from_slice(&600u16.to_be_bytes()); // advanceWidthMax
+        hhea[34..36].copy_from_slice(&num_glyphs.to_be_bytes()); // numberOfHMetrics
+
+        let mut hmtx = Vec::with_capacity(num_glyphs as usize * 4);
+        for _ in 0..num_glyphs {
+            hmtx.extend_from_slice(&600u16.to_be_bytes());
+            hmtx.extend_from_slice(&0i16.to_be_bytes());
+        }
+
+        let mut post = vec![0u8; 32];
+        post[0..4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+
+        // Minimal format 4 cmap mapping U+0041 ('A') -> GID 1 and U+0042 ('B') -> GID 2
+        let mut sub_f4 = Vec::new();
+        let seg_count = 3u16;
+        let seg_x2 = seg_count * 2;
+        for w in [4u16, 0, 0, seg_x2, 4, 1, 0] {
+            sub_f4.extend_from_slice(&w.to_be_bytes());
+        }
+        for cp in [0x0041u16, 0x0042, 0xFFFF] {
+            sub_f4.extend_from_slice(&cp.to_be_bytes());
+        }
+        sub_f4.extend_from_slice(&0u16.to_be_bytes());
+        for cp in [0x0041u16, 0x0042, 0xFFFF] {
+            sub_f4.extend_from_slice(&cp.to_be_bytes());
+        }
+        for delta in [1i16 - 0x0041, 2i16 - 0x0042, 1i16] {
+            sub_f4.extend_from_slice(&delta.to_be_bytes());
+        }
+        sub_f4.resize(sub_f4.len() + seg_count as usize * 2, 0);
+        let f4_len = sub_f4.len() as u16;
+        sub_f4[2..4].copy_from_slice(&f4_len.to_be_bytes());
+
+        let mut cmap = Vec::new();
+        cmap.extend_from_slice(&0u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&3u16.to_be_bytes());
+        cmap.extend_from_slice(&1u16.to_be_bytes());
+        cmap.extend_from_slice(&12u32.to_be_bytes());
+        cmap.extend_from_slice(&sub_f4);
+
+        let mut tables = vec![
+            (*b"cmap", cmap),
+            (*b"glyf", glyf),
+            (*b"head", head),
+            (*b"hhea", hhea),
+            (*b"hmtx", hmtx),
+            (*b"loca", loca),
+            (*b"maxp", maxp),
+            (*b"post", post),
+        ];
+        tables.sort_by_key(|t| t.0);
+        let num_tables = tables.len() as u16;
+        let entry_selector = num_tables.ilog2() as u16;
+        let search_range = (1u16 << entry_selector) * 16;
+        let range_shift = num_tables * 16 - search_range;
+        let mut out = Vec::new();
+        out.extend_from_slice(&0x0001_0000u32.to_be_bytes());
+        for w in [num_tables, search_range, entry_selector, range_shift] {
+            out.extend_from_slice(&w.to_be_bytes());
+        }
+        let dir_base = out.len();
+        out.resize(dir_base + tables.len() * 16, 0);
+        let mut head_off = 0usize;
+        for (idx, (tag, data)) in tables.into_iter().enumerate() {
+            let off = out.len();
+            if &tag == b"head" {
+                head_off = off;
+            }
+            let csum = sfnt_checksum(&data);
+            let len = data.len() as u32;
+            out.extend_from_slice(&data);
+            while out.len() % 4 != 0 {
+                out.push(0);
+            }
+            let rec = dir_base + idx * 16;
+            out[rec..rec + 4].copy_from_slice(&tag);
+            out[rec + 4..rec + 8].copy_from_slice(&csum.to_be_bytes());
+            out[rec + 8..rec + 12].copy_from_slice(&(off as u32).to_be_bytes());
+            out[rec + 12..rec + 16].copy_from_slice(&len.to_be_bytes());
+        }
+        let adj = 0xB1B0_AFBAu32.wrapping_sub(sfnt_checksum(&out));
+        out[head_off + 8..head_off + 12].copy_from_slice(&adj.to_be_bytes());
+        out
+    }
+
+    #[test]
+    fn subset_font_temp_guard_cleans_up_and_ttf_export_leaves_zero_temp_files() {
+        let dir = temp_dir("ttf-subset-raii");
+        let guard_dir = dir.join("guard");
+        let ttf_bytes = build_valid_minimal_ttf_for_export();
+        let ttf_path = dir.join("input-test.ttf");
+        std::fs::write(&ttf_path, &ttf_bytes).expect("write synthetic ttf");
+
+        // 1) 验证 inspect_or_subset_font_file_with_bytes 产出真实缩小的 Some(subset_bytes)
+        let (report, payload) =
+            crate::pdf_subset::inspect_or_subset_font_file_with_bytes(&ttf_path, &["A"])
+                .expect("subset synthetic ttf");
+        assert!(report.subset_applied);
+        assert!(report.bytes_saved > 10_000);
+        let subset_bytes = payload.expect("expected Some(subset_bytes) for synthetic ttf");
+        assert!(!subset_bytes.is_empty());
+
+        // 2) 验证 SubsetFontTempGuard 写入独立临时 .ttf 并于 Drop 时零残留清理
+        let leaked_path = {
+            let guard = SubsetFontTempGuard::new_in(&guard_dir, &subset_bytes)
+                .expect("create subset temp guard");
+            assert!(guard.path.is_file());
+            assert_eq!(guard.path.extension().and_then(|s| s.to_str()), Some("ttf"));
+            guard.path.clone()
+        };
+        assert!(
+            !leaked_path.exists(),
+            "SubsetFontTempGuard dropped without removing {}",
+            leaked_path.display()
+        );
+
+        // 3) 若 pdfium 可用，验证真实 export_pdf 消费 .ttf 子集（或诚实回退）后临时 .ttf 零残留
+        if pdfium_available() {
+            let prefix = format!(".nb-pdf-subset-{}-", std::process::id());
+            let before_count = std::fs::read_dir(std::env::temp_dir())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                .count();
+            let target = dir.join("exports").join("ttf-export.pdf");
+            let pdf_report = export_pdf(&PdfExportRequest {
+                project_root: dir.clone(),
+                target: target.to_string_lossy().to_string(),
+                title: "A".to_string(),
+                paragraphs: vec!["A".to_string()],
+                font_path: Some(ttf_path.clone()),
+            })
+            .expect("export_pdf with synthetic ttf must succeed");
+            assert!(pdf_report.bytes_written > 0);
+            let sub = pdf_report.font_subset.expect("font_subset present");
+            assert_eq!(sub.outline_format, "truetype_glyf");
+            assert!(
+                sub.subset_applied,
+                "expected subset_applied=true for valid synthetic ttf, got fallback: {:?}",
+                sub.fallback_reason
+            );
+            assert!(sub.bytes_saved > 10_000);
+            let after_count = std::fs::read_dir(std::env::temp_dir())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().starts_with(&prefix))
+                .count();
+            assert_eq!(
+                after_count, before_count,
+                "export_pdf left temporary .ttf files behind"
+            );
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

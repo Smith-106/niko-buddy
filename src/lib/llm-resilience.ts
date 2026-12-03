@@ -292,8 +292,8 @@ export function salvageTruncatedJson<T = unknown>(rawText: string): JsonSalvageR
   return repairUnclosedJson<T>(candidate, scan)
 }
 
-export type HardGateLevel = "P0" | "consistency" | "hard_gate"
-export type AdvisoryGateLevel = "P1" | "P2" | "utility" | "advisory"
+export type HardGateLevel = "P0" | "P1" | "consistency" | "anti_ai" | "hard_gate"
+export type AdvisoryGateLevel = "P2" | "quality" | "advisory"
 export type GateLevel = HardGateLevel | AdvisoryGateLevel
 
 export interface GateValidatedPayload<T> {
@@ -315,11 +315,12 @@ export class SalvageGateError extends Error {
   ) { super(message); this.name = "SalvageGateError" }
 }
 
-const ADVISORY_GATE_LEVELS = new Set(["p1", "p2", "utility", "advisory"])
+const ADVISORY_GATE_LEVELS = new Set(["p2", "advisory", "quality"])
 
 /**
- * 架构红线守卫（Fail-Closed）：P0 / consistency / hard_gate 严禁放行 salvaged=true 或失败产物（抛 salvage_failed_gate）；
- * 仅 P1 / P2 / utility / advisory 非阻断路径可读取修补结果，并显式传播 tainted=true 污染标记。
+ * 架构红线守卫（Fail-Closed）：P0 / P1 / consistency / anti_ai / hard_gate 及未知等级严禁放行
+ * salvaged=true 或失败产物（抛 salvage_failed_gate）；仅 P2 / quality / advisory 非阻断路径
+ * 可读取修补结果，并显式传播 tainted=true 污染标记。
  */
 export function assertSalvageAllowedForGate<T>(
   gateLevel: GateLevel,
@@ -340,4 +341,141 @@ export function assertSalvageAllowedForGate<T>(
     value: salvageResult.value, tainted: salvageResult.salvaged, salvaged: salvageResult.salvaged,
     gateLevel, repairedClosures: [...salvageResult.repairedClosures], ...(context ? { context } : {}),
   }
+}
+
+export const DEFAULT_MODEL_HEALTH_TTL_MS = 30 * 60 * 1000
+export const DEFAULT_KEEPALIVE_COOLDOWN_MS = 5 * 60 * 1000
+
+export interface ModelHealthRecord {
+  key: string
+  provider: string
+  model: string
+  promptLimitTokens: number
+  oomCount: number
+  lastOomAt: number
+  keepaliveCooldownMs: number
+  keepaliveCooldownUntil: number
+  expiresAt: number
+}
+
+export interface ModelHealthRegistryOptions {
+  ttlMs?: number
+  keepaliveCooldownMs?: number
+}
+
+export interface RecordOomOptions {
+  now?: number
+  keepaliveCooldownMs?: number
+}
+
+/** 跨请求模型健康度 TTL 注册表：按 `${provider}::${model}` 记忆 OOM 学到的 prompt 上限与 keepalive 冷却期。 */
+export class ModelHealthRegistry {
+  private readonly ttlMs: number
+  private readonly keepaliveCooldownMs: number
+  private readonly entries = new Map<string, ModelHealthRecord>()
+
+  constructor(options: ModelHealthRegistryOptions = {}) {
+    this.ttlMs = typeof options.ttlMs === "number" && Number.isFinite(options.ttlMs) && options.ttlMs > 0
+      ? Math.floor(options.ttlMs)
+      : DEFAULT_MODEL_HEALTH_TTL_MS
+    this.keepaliveCooldownMs = typeof options.keepaliveCooldownMs === "number" && Number.isFinite(options.keepaliveCooldownMs) && options.keepaliveCooldownMs >= 0
+      ? Math.floor(options.keepaliveCooldownMs)
+      : DEFAULT_KEEPALIVE_COOLDOWN_MS
+  }
+
+  static keyFor(provider: string, model: string): string {
+    return `${String(provider).trim()}::${String(model).trim()}`
+  }
+
+  private pruneExpired(now: number): void {
+    for (const [key, entry] of this.entries) {
+      if (now >= entry.expiresAt) this.entries.delete(key)
+    }
+  }
+
+  recordOomPromptLimit(
+    provider: string,
+    model: string,
+    promptLimitTokens: number,
+    nowOrOptions?: number | RecordOomOptions,
+  ): ModelHealthRecord | undefined {
+    if (typeof promptLimitTokens !== "number" || !Number.isFinite(promptLimitTokens) || promptLimitTokens <= 0) {
+      return undefined
+    }
+    const opts = typeof nowOrOptions === "number" ? { now: nowOrOptions } : (nowOrOptions ?? {})
+    const now = typeof opts.now === "number" && Number.isFinite(opts.now) ? opts.now : Date.now()
+    this.pruneExpired(now)
+
+    const normProvider = String(provider).trim()
+    const normModel = String(model).trim()
+    const key = ModelHealthRegistry.keyFor(normProvider, normModel)
+    const safeLimit = Math.max(1, Math.floor(promptLimitTokens))
+    const prev = this.entries.get(key)
+    const learnedLimit = prev ? Math.min(prev.promptLimitTokens, safeLimit) : safeLimit
+    const rawCooldown = opts.keepaliveCooldownMs
+    const cooldownMs = typeof rawCooldown === "number" && Number.isFinite(rawCooldown) && rawCooldown >= 0
+      ? Math.min(this.ttlMs, Math.floor(rawCooldown))
+      : Math.min(this.ttlMs, this.keepaliveCooldownMs)
+
+    const record: ModelHealthRecord = {
+      key,
+      provider: normProvider,
+      model: normModel,
+      promptLimitTokens: learnedLimit,
+      oomCount: (prev?.oomCount ?? 0) + 1,
+      lastOomAt: now,
+      keepaliveCooldownMs: cooldownMs,
+      keepaliveCooldownUntil: now + cooldownMs,
+      expiresAt: now + this.ttlMs,
+    }
+    this.entries.set(key, record)
+    return { ...record }
+  }
+
+  getLearnedPromptLimit(provider: string, model: string, now: number = Date.now()): number | undefined {
+    this.pruneExpired(now)
+    return this.entries.get(ModelHealthRegistry.keyFor(provider, model))?.promptLimitTokens
+  }
+
+  shouldThrottleKeepalive(provider: string, model: string, now: number = Date.now()): boolean {
+    this.pruneExpired(now)
+    const entry = this.entries.get(ModelHealthRegistry.keyFor(provider, model))
+    return entry ? now < entry.keepaliveCooldownUntil : false
+  }
+
+  getModelHealthSnapshot(now: number = Date.now()): Record<string, ModelHealthRecord> {
+    this.pruneExpired(now)
+    const snapshot: Record<string, ModelHealthRecord> = {}
+    for (const [key, entry] of this.entries) snapshot[key] = { ...entry }
+    return snapshot
+  }
+
+  reset(): void {
+    this.entries.clear()
+  }
+}
+
+export const defaultModelHealthRegistry = new ModelHealthRegistry()
+
+export function resetModelHealthRegistry(): void {
+  defaultModelHealthRegistry.reset()
+}
+
+export function getModelHealthSnapshot(now?: number): Record<string, ModelHealthRecord> {
+  return defaultModelHealthRegistry.getModelHealthSnapshot(now)
+}
+
+/** 结合跨请求学习到的 OOM 上限与显式请求级 promptLimitTokens 覆写，取更严者。 */
+export function resolveEffectivePromptLimit(
+  provider: string,
+  model: string,
+  explicitPromptLimitTokens?: number,
+  registry: ModelHealthRegistry = defaultModelHealthRegistry,
+): number | undefined {
+  const learned = registry.getLearnedPromptLimit(provider, model)
+  const explicit = typeof explicitPromptLimitTokens === "number" && Number.isFinite(explicitPromptLimitTokens) && explicitPromptLimitTokens > 0
+    ? Math.floor(explicitPromptLimitTokens)
+    : undefined
+  if (learned !== undefined && explicit !== undefined) return Math.min(learned, explicit)
+  return learned ?? explicit
 }

@@ -105,6 +105,7 @@ import {
   collectLLMMetric,
   combineAbortSignals,
   defaultLlmCall,
+  defaultModelHealthRegistry,
   EndpointUnreachableError,
   extractJsonArraySpan,
   flushContinuityMetrics,
@@ -114,6 +115,7 @@ import {
   isOutputTruncatedError,
   isRequestCancelledError,
   isTransportInactivityError,
+  resetModelHealthRegistry,
   setContinuityMetricsFilePath,
   setMetricsFilePath,
   setMetricsTraceId,
@@ -230,6 +232,7 @@ const anthropicUsage = (input: number, output: number, cacheRead: number, cacheW
   })}`
 
 beforeEach(() => {
+  resetModelHealthRegistry()
   __clearMetricsBufferForTest()
   __clearContinuityMetricsBufferForTest()
   // 模块级 trace 环形缓冲不清会让前一个用例的 trace 被当成「上一次同前缀请求」
@@ -263,6 +266,7 @@ beforeEach(() => {
 })
 
 afterEach(() => {
+  resetModelHealthRegistry()
   vi.useRealTimers()
   mocks.globalFetch.mockReset()
 })
@@ -2708,5 +2712,56 @@ describe("P0-2 Model Gateway Resilience Trio — llm-client 生产接线集成�
     expect(pristine.tainted).toBe(false)
     expect(pristine.salvaged).toBe(false)
     expect(pristine.value).toEqual({ verdict: "pass" })
+  })
+
+  it("跨请求 ModelHealthRegistry 在 OOM 退避后持久化 learned cap，且后续请求在派发前自动收敛并取 Math.min", async () => {
+    const capturedBodyLengths: number[] = []
+    let callIdx = 0
+    setupHttpFetch(((_url: unknown, init?: RequestInit) => {
+      callIdx += 1
+      const raw = typeof init?.body === "string" ? init.body : ""
+      capturedBodyLengths.push(raw.length)
+      if (callIdx === 1) {
+        return Promise.resolve(new Response("CUDA out of memory", { status: 500, statusText: "Internal Server Error" }))
+      }
+      return Promise.resolve(streamResponse(sseLines(openAiToken("recovered"), "data: [DONE]")))
+    }) as typeof fetch)
+
+    const targetCfg = llmConfig({ provider: "openai", model: "gpt-oom-test" })
+    const longMessages = [
+      { role: "system" as const, content: "系统规则保持" },
+      { role: "user" as const, content: `前情提要：${"甲".repeat(2400)}` },
+      { role: "user" as const, content: "继续写" },
+    ]
+
+    // 请求 1：触发 1 次 OOM 退避并记录 learned promptLimitTokens
+    const cb1 = makeCallbacks()
+    await streamChat(targetCfg, longMessages, cb1)
+    expect(callIdx).toBe(2)
+    expect(cb1.onToken).toHaveBeenCalledWith("recovered")
+    const learned = defaultModelHealthRegistry.getLearnedPromptLimit("openai", "gpt-oom-test")
+    expect(learned).toBeGreaterThan(0)
+    expect(defaultModelHealthRegistry.shouldThrottleKeepalive("openai", "gpt-oom-test")).toBe(true)
+    const snap = defaultModelHealthRegistry.getModelHealthSnapshot()
+    expect(snap["openai::gpt-oom-test"]?.oomCount).toBe(1)
+
+    // 请求 2：发往同一 (provider, model)，即使未显式传 promptLimitTokens，派发前已按 learned cap 裁剪，首包即过
+    const cb2 = makeCallbacks()
+    await streamChat(targetCfg, longMessages, cb2)
+    expect(callIdx).toBe(3)
+    expect(capturedBodyLengths[2]).toBeLessThan(capturedBodyLengths[0])
+    expect(cb2.onToken).toHaveBeenCalledWith("recovered")
+
+    // 请求 3：显式传更大的 promptLimitTokens 不能放大 learned cap；显式传更小的则按 Math.min 取更严值
+    const cb3 = makeCallbacks()
+    await streamChat(targetCfg, longMessages, cb3, undefined, { promptLimitTokens: (learned ?? 1000) + 5000 })
+    expect(capturedBodyLengths[3]).toBeLessThanOrEqual(capturedBodyLengths[2])
+
+    const cb4 = makeCallbacks()
+    await streamChat(targetCfg, longMessages, cb4, undefined, { promptLimitTokens: 200 })
+    expect(capturedBodyLengths[4]).toBeLessThan(capturedBodyLengths[3])
+
+    // 不同模型相互隔离
+    expect(defaultModelHealthRegistry.getLearnedPromptLimit("openai", "other-model")).toBeUndefined()
   })
 })

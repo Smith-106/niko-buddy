@@ -1010,4 +1010,199 @@ describe("P1-1 盲续写训练规则 Draft-first 暂存、人工采纳与 RuleSt
     expect(runResult.verdicts.quality).toBe("pass")
     expect(runResult.allFindings.map((f) => f.ruleId)).toEqual(["zz-book-rule", "lt-cadence-1"])
   })
+
+  it("R3: mixed_post_accept 在审清 continuationTrainingRules 后若仍有 pending replanDraft 或 candidateWritingRules，条目必须保持 pending_review", async () => {
+    const store = new Map<string, string>()
+    const formalPath = "/proj/wiki/chapters/chapter-3.md"
+    const oldChapter = "林渊带着赤铜虎符踏入北城门。显然这一切都在预料之中。"
+    const newChapter = "林渊独自踏入北城门，指节泛白。"
+    store.set(formalPath, oldChapter)
+    store.set("/proj/.novel/character-states.json", JSON.stringify({ characters: [{ characterName: "赤铜虎符" }] }))
+    store.set("/proj/.novel/foreshadowing-tracker.json", JSON.stringify({ items: [] }))
+    store.set("/proj/.novel/subplot-board.json", JSON.stringify({ items: [] }))
+    store.set(
+      "/proj/.novel/facts.json",
+      JSON.stringify({
+        schema_version: "facts/1.0",
+        facts: [{ id: "f1", subject: "林渊", predicate: "持有", object: "赤铜虎符", valid_at: 1 }],
+        episodes: [],
+        next_id: 2,
+      }),
+    )
+    store.set(
+      "/proj/.novel/chapter-summaries.json",
+      JSON.stringify({
+        entries: [{ chapter: 4, happened: "林渊亮出赤铜虎符调动守军", stateChanges: [], keyReveals: [] }],
+      }),
+    )
+    store.set(
+      "/proj/.novel/status.json",
+      JSON.stringify({
+        review_results: [
+          { severity: "warning", type: "anti_ai", message: "去除总结腔", evidence: "显然这一切都在预料之中" },
+        ],
+      }),
+    )
+
+    readFileMock.mockImplementation(async (path: string) => {
+      const hit = store.get(path)
+      if (hit === undefined) throw new Error(`ENOENT: ${path}`)
+      return hit
+    })
+    writeFileAtomicMock.mockImplementation(async (path: string, content: string) => {
+      store.set(path, content)
+    })
+
+    const out = await acceptDraftAndIngest({
+      projectPath: "/proj",
+      formalChapterPath: formalPath,
+      chapterNumber: 3,
+      accept: vi.fn(async () => {
+        store.set(formalPath, newChapter)
+      }),
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+      continuationTraining: {
+        chapters: [
+          {
+            chapterNumber: 1,
+            content:
+              "冷雨顺着瓦檐滴落。林渊蹲在墙根下，盯着巷口晃动的灯笼。「来不及了，」顾言低声催促，「子时之前必须出城。」他收起短匕转身掠过矮墙。",
+          },
+        ],
+        predictor: async () =>
+          "显然这一切早已注定，我心中五味杂陈，于是我在漫长的等待里不停思索着过去那些复杂而又纠结的往事仿佛整个世界的声音都彻底凝固了。",
+      },
+    })
+
+    const proposalPath = "/proj/.novel/post-accept-proposals.json"
+    const beforeReview = JSON.parse(store.get(proposalPath)!) as {
+      entries: Array<{
+        id: string
+        status: string
+        kind?: string
+        replanDraft?: { status: string; items: unknown[] }
+        candidateWritingRules?: { status: string; rules: unknown[] }
+        continuationTrainingRules?: Array<{ id: string; status: string }>
+      }>
+    }
+    expect(beforeReview.entries[0]?.kind).toBe("mixed_post_accept")
+    expect(beforeReview.entries[0]?.replanDraft?.status).toBe("pending_draft")
+    expect(beforeReview.entries[0]?.replanDraft?.items.length).toBeGreaterThanOrEqual(1)
+    expect(beforeReview.entries[0]?.candidateWritingRules?.status).toBe("pending")
+    expect(beforeReview.entries[0]?.candidateWritingRules?.rules.length).toBeGreaterThanOrEqual(1)
+
+    const allTrainingIds = (out.continuationTrainingRules ?? []).map((r) => r.id)
+    expect(allTrainingIds.length).toBeGreaterThanOrEqual(1)
+    const reviewed = await reviewTrainingRulesInProposals("/proj", {
+      acceptIds: [allTrainingIds[0]!],
+      rejectIds: allTrainingIds.slice(1),
+    })
+    expect(reviewed.pendingCount).toBe(0)
+
+    const afterReview = JSON.parse(store.get(proposalPath)!) as typeof beforeReview
+    expect(afterReview.entries[0]?.status).toBe("pending_review")
+    expect(afterReview.entries[0]?.replanDraft?.items.length).toBeGreaterThanOrEqual(1)
+    expect(afterReview.entries[0]?.candidateWritingRules?.rules.length).toBeGreaterThanOrEqual(1)
+    expect(afterReview.entries[0]?.continuationTrainingRules?.every((r) => r.status !== "pending")).toBe(true)
+
+    const loadedPack = await loadAcceptedTrainingRulePackFromProposals("/proj")
+    expect(loadedPack.rules.map((r) => r.id)).toEqual([allTrainingIds[0]])
+  })
+
+  it("R3: 当 sibling replanDraft/candidateWritingRules 已非 pending（或为空项）时，审清训练规则后条目才转为 reviewed", async () => {
+    const store = new Map<string, string>()
+    store.set(
+      "/proj/.novel/post-accept-proposals.json",
+      JSON.stringify({
+        schemaVersion: "post-accept-proposals/1.0",
+        entries: [
+          {
+            id: "mixed-replan-only",
+            status: "pending_review",
+            draftOnly: true,
+            createdAt: "2026-12-03T00:00:00.000Z",
+            kind: "mixed_post_accept",
+            replanDraft: {
+              status: "pending_draft",
+              draftOnly: true,
+              riskLevel: "medium",
+              totalStaleChapters: 1,
+              boundedCount: 1,
+              truncated: false,
+              items: [{ chapterNumber: 4, action: "recheck_continuity", reason: "r", affectedEntities: ["剑"], suggestedPrompts: [] }],
+              summary: "s",
+            },
+            continuationTrainingRules: [
+              {
+                id: "lt-keep-pending-review",
+                sourceChapter: 1,
+                dimension: "pacing",
+                pattern: "cadence_tighten",
+                directive: "保持短句推进",
+                confidence: 0.8,
+                status: "pending",
+                promotedFrom: BLIND_CONTINUATION_PROMOTED_FROM,
+              },
+            ],
+          },
+          {
+            id: "mixed-siblings-already-reviewed",
+            status: "pending_review",
+            draftOnly: true,
+            createdAt: "2026-12-03T00:00:00.000Z",
+            kind: "mixed_post_accept",
+            replanDraft: {
+              status: "reviewed",
+              draftOnly: true,
+              riskLevel: "low",
+              totalStaleChapters: 0,
+              boundedCount: 0,
+              truncated: false,
+              items: [],
+              summary: "done",
+            },
+            candidateWritingRules: {
+              status: "reviewed",
+              draftOnly: true,
+              targetLayer: "pending_writing_rules",
+              agreementRate: 1,
+              createdFromFindings: 1,
+              rules: [],
+            },
+            continuationTrainingRules: [
+              {
+                id: "lt-ready-to-close",
+                sourceChapter: 2,
+                dimension: "style",
+                pattern: "dialogue_density",
+                directive: "提高对话比重",
+                confidence: 0.85,
+                status: "pending",
+                promotedFrom: BLIND_CONTINUATION_PROMOTED_FROM,
+              },
+            ],
+          },
+        ],
+      }),
+    )
+    readFileMock.mockImplementation(async (path: string) => {
+      const hit = store.get(path)
+      if (hit === undefined) throw new Error(`ENOENT: ${path}`)
+      return hit
+    })
+    writeFileAtomicMock.mockImplementation(async (path: string, content: string) => {
+      store.set(path, content)
+    })
+
+    const res = await reviewTrainingRulesInProposals("/proj", {
+      acceptIds: ["lt-keep-pending-review", "lt-ready-to-close"],
+    })
+    expect(res.pendingCount).toBe(0)
+    const saved = JSON.parse(store.get("/proj/.novel/post-accept-proposals.json")!) as {
+      entries: Array<{ id: string; status: string }>
+    }
+    expect(saved.entries.find((e) => e.id === "mixed-replan-only")?.status).toBe("pending_review")
+    expect(saved.entries.find((e) => e.id === "mixed-siblings-already-reviewed")?.status).toBe("reviewed")
+  })
 })

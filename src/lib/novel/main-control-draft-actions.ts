@@ -24,7 +24,13 @@
  */
 
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
-import { acceptDraftAndIngest, type AcceptDraftAndIngestResult, type AgreementFindingInput } from "./accept-draft-with-ingest"
+import {
+  acceptDraftAndIngest,
+  reviewTrainingRulesInProposals,
+  type AcceptDraftAndIngestResult,
+  type AgreementFindingInput,
+} from "./accept-draft-with-ingest"
+import type { BlindContinuationTrainingInput } from "./continuation-training"
 import type { EditImpactStores } from "./edit-impact-analyzer"
 import { acceptChapterDraft, formalChapterPathForDraft, readDraftChapterNumber, resolveChapterDraftAdoptionTarget } from "./draft-manager"
 import type { DraftAdoptionGate } from "./lifecycle-types"
@@ -91,6 +97,8 @@ export interface MainControlAdoptDraftInput {
   editImpactStores?: EditImpactStores
   /** MOD-03 可选：下游 stale 章节有界重规划上限（默认 5，范围 1–20）。 */
   maxReplanChapters?: number
+  /** P1-1 可选：10 章盲续写训练输入（仅在确认采纳落盘后暂存 pending 规则至 .novel/post-accept-proposals.json）。 */
+  continuationTraining?: BlindContinuationTrainingInput
 }
 
 export interface MainControlAdoptDraftDeps {
@@ -129,6 +137,7 @@ export async function adoptMainControlDraft(
     ...(input.reviewFindings !== undefined ? { reviewFindings: input.reviewFindings } : {}),
     ...(input.editImpactStores !== undefined ? { editImpactStores: input.editImpactStores } : {}),
     ...(input.maxReplanChapters !== undefined ? { maxReplanChapters: input.maxReplanChapters } : {}),
+    ...(input.continuationTraining !== undefined ? { continuationTraining: input.continuationTraining } : {}),
     accept: createMainControlAcceptSeam({
       projectPath: input.projectPath,
       draftId: input.draftId,
@@ -139,5 +148,74 @@ export async function adoptMainControlDraft(
     novelConfig: input.novelConfig,
     llmConfig: input.llmConfig,
     signal: input.signal,
+  })
+}
+
+export interface ReviewPendingTrainingProposalRulesInput {
+  projectPath: string
+  /** 作者显式确认标志；传入 false 时拒绝写入（未确认前不晋升规则）。 */
+  confirmed?: boolean
+  acceptIds?: readonly string[]
+  rejectIds?: readonly string[]
+  rejectionReason?: string
+}
+
+export interface ReviewPendingTrainingProposalRulesDeps {
+  /** 测试注入点；生产恒为 `reviewTrainingRulesInProposals`。 */
+  reviewTrainingRules?: typeof reviewTrainingRulesInProposals
+}
+
+function normalizeDecisionIds(ids: readonly string[] | undefined, fieldName: string): string[] {
+  if (ids === undefined) return []
+  if (!Array.isArray(ids)) {
+    throw new Error(`${fieldName} 必须是字符串数组`)
+  }
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of ids) {
+    if (typeof raw !== "string" || raw.includes("\0") || raw.trim().length === 0) {
+      throw new Error(`${fieldName} 包含非法规则 ID`)
+    }
+    const id = raw.trim()
+    if (!seen.has(id)) {
+      seen.add(id)
+      out.push(id)
+    }
+  }
+  return out
+}
+
+/**
+ * 显式人工审阅 `.novel/post-accept-proposals.json` 中的待审续写训练规则（accept/reject 确认）。
+ * 严格校验 `projectPath` 与裁决列表合法性，严禁未经确认或冲突裁决直接晋升规则。
+ */
+export async function reviewPendingTrainingProposalRules(
+  input: ReviewPendingTrainingProposalRulesInput,
+  deps: ReviewPendingTrainingProposalRulesDeps = {},
+): ReturnType<typeof reviewTrainingRulesInProposals> {
+  if (input.confirmed === false) {
+    throw new Error("审阅待审训练规则必须先经作者显式确认")
+  }
+  if (typeof input.projectPath !== "string" || input.projectPath.includes("\0") || input.projectPath.trim().length === 0) {
+    throw new Error("projectPath 不能为空")
+  }
+  if (input.rejectionReason !== undefined && (typeof input.rejectionReason !== "string" || input.rejectionReason.includes("\0"))) {
+    throw new Error("rejectionReason 格式非法")
+  }
+  const acceptIds = normalizeDecisionIds(input.acceptIds, "acceptIds")
+  const rejectIds = normalizeDecisionIds(input.rejectIds, "rejectIds")
+  if (acceptIds.length === 0 && rejectIds.length === 0) {
+    throw new Error("acceptIds 与 rejectIds 不能同时为空")
+  }
+  const acceptSet = new Set(acceptIds)
+  const overlap = rejectIds.filter((id) => acceptSet.has(id))
+  if (overlap.length > 0) {
+    throw new Error(`同一规则 ID 不能同时出现在采纳与拒绝列表中: ${overlap.join(", ")}`)
+  }
+  const reviewTrainingRules = deps.reviewTrainingRules ?? reviewTrainingRulesInProposals
+  return reviewTrainingRules(input.projectPath.trim(), {
+    acceptIds,
+    rejectIds,
+    ...(input.rejectionReason !== undefined ? { rejectionReason: input.rejectionReason } : {}),
   })
 }

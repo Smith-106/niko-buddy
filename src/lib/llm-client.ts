@@ -14,7 +14,8 @@ import { trimChatMessagesToBudget, trimChatMessagesToTokenBudget, estimateChatMe
 import { clampHttpTimeoutMs, resolveProviderOverride } from "@/lib/llm-config/preset-resolver"
 import {
   assertSalvageAllowedForGate, computePromptLimitBackoff, DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS,
-  inputLengthLimitMessage, isOutputTruncatedError, isPromptOverflowOrOomError, parseInputLengthLimit,
+  defaultModelHealthRegistry, inputLengthLimitMessage, isOutputTruncatedError, isPromptOverflowOrOomError,
+  ModelHealthRegistry, parseInputLengthLimit, resetModelHealthRegistry, resolveEffectivePromptLimit,
   resolveUtilityTokenBudget, SalvageGateError, salvageTruncatedJson, stripCodeFence,
   stripResilienceOverrides, UTILITY_TOKEN_BUDGET,
   type GateLevel, type GateValidatedPayload, type JsonSalvageResult,
@@ -63,9 +64,9 @@ export interface StreamCallbacks {
 }
 
 export {
-  assertSalvageAllowedForGate, computePromptLimitBackoff, isOutputTruncatedError,
-  isPromptOverflowOrOomError, resolveUtilityTokenBudget, SalvageGateError,
-  salvageTruncatedJson, stripCodeFence, UTILITY_TOKEN_BUDGET,
+  assertSalvageAllowedForGate, computePromptLimitBackoff, defaultModelHealthRegistry, isOutputTruncatedError,
+  isPromptOverflowOrOomError, ModelHealthRegistry, resetModelHealthRegistry, resolveUtilityTokenBudget,
+  SalvageGateError, salvageTruncatedJson, stripCodeFence, UTILITY_TOKEN_BUDGET,
 }
 export type {
   GateLevel, GateValidatedPayload, JsonSalvageResult,
@@ -635,9 +636,12 @@ async function readResponseErrorDetail(response: Response): Promise<string> {
 }
 
 async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Promise<Response | null> {
-  let activeMessages = ctx.messages
+  const rawEst = estimateChatMessagesTokens(ctx.messages)
+  let activeMessages = ctx.promptLimitTokens && ctx.promptLimitTokens > 0 && rawEst > ctx.promptLimitTokens
+    ? trimChatMessagesToTokenBudget(ctx.messages, ctx.promptLimitTokens)
+    : ctx.messages
   let requestInit = ctx.buildRequestInit(activeMessages)
-  const est = estimateChatMessagesTokens(activeMessages)
+  const est = activeMessages === ctx.messages ? rawEst : estimateChatMessagesTokens(activeMessages)
   const basePromptTokens = ctx.promptLimitTokens && ctx.promptLimitTokens > 0
     ? Math.min(ctx.promptLimitTokens, est > 0 ? est : ctx.promptLimitTokens)
     : (est > 0 ? est : ctx.runtimeConfig.maxContextSize)
@@ -686,6 +690,10 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
       const nextMessages = currentLimit
         ? trimChatMessagesToBudget(activeMessages, Math.max(1, Math.floor(currentLimit.maxLength * 0.85 * Math.pow(0.75, backoffAttempt - 1))))
         : trimChatMessagesToTokenBudget(activeMessages, backoff.prompt_limit_tokens)
+      const learnedCap = currentLimit
+        ? Math.min(backoff.prompt_limit_tokens, Math.max(1, estimateChatMessagesTokens(nextMessages)))
+        : backoff.prompt_limit_tokens
+      defaultModelHealthRegistry.recordOomPromptLimit(ctx.runtimeConfig.provider, ctx.runtimeConfig.model, learnedCap)
       const nextInit = ctx.buildRequestInit(nextMessages)
       if (nextInit.body !== requestInit.body) {
         activeMessages = nextMessages
@@ -1013,7 +1021,7 @@ async function streamChatHeld(
       runtimeConfig,
       providerConfig,
       messages,
-      promptLimitTokens: requestOverrides?.promptLimitTokens,
+      promptLimitTokens: resolveEffectivePromptLimit(runtimeConfig.provider, runtimeConfig.model, requestOverrides?.promptLimitTokens),
       timeoutMs,
       signal,
       combinedSignal,

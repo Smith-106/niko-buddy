@@ -325,6 +325,9 @@ pub struct CanonEntity {
     /// 嵌入模型版本注记（T04 §3 裁决）。
     #[serde(default)]
     pub embedding_version: Option<String>,
+    /// 可选实体语义向量（写入 `canon_vectors` 表；JSON 默认省略以保持向后兼容）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Vec<f32>>,
 }
 
 impl CanonEntity {
@@ -357,6 +360,7 @@ impl CanonEntity {
             archived: false,
             embedding_model: None,
             embedding_version: None,
+            embedding: None,
         }
     }
 }

@@ -467,7 +467,10 @@ export {
   deleteWritingSkill,
   ensureBuiltinSkills,
   exportSkillToJson,
+  exportSkillToMarkdown,
   importSkillFromJson,
+  importSkillFromMarkdown,
+  importSkillMarkdownIntoConfig,
   importWritingSkill,
   loadAllLinkedSkillsContent,
   loadLinkedSkillContent,
@@ -1477,10 +1480,13 @@ export {
   adoptMainControlDraft,
   createMainControlAcceptSeam,
   resolveMainControlDraftTarget,
+  reviewPendingTrainingProposalRules,
 } from "./main-control-draft-actions"
 export type {
   MainControlAdoptDraftDeps,
   MainControlAdoptDraftInput,
+  ReviewPendingTrainingProposalRulesDeps,
+  ReviewPendingTrainingProposalRulesInput,
 } from "./main-control-draft-actions"
 export { buildMainControlGateRows, rerunMainControlGates } from "./main-control-gate-rerun"
 export type {

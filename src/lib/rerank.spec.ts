@@ -331,8 +331,9 @@ describe("rerankCandidates — streamed chat path", () => {
       [{ role: "user", content: expect.stringContaining("查询：q") }],
       expect.any(Object),
       expect.any(AbortSignal),
-      { temperature: 0, max_tokens: 1200 },
+      { temperature: 0, max_tokens: 1200, utilityRole: "rerank" },
     )
+    expect(mocks.streamChat.mock.calls[0]?.[4]?.utilityRole).toBe("rerank")
   })
 
   it("skips unknown and duplicate ids, appending leftovers", async () => {

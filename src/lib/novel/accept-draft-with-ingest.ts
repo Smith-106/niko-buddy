@@ -1020,6 +1020,21 @@ export async function stagePendingTrainingRulesToProposals(
   return staged.length
 }
 
+function hasPendingCandidateWritingRules(entry: PostAcceptProposalEntry): boolean {
+  const draft = entry.candidateWritingRules
+  if (!draft) return false
+  if (Array.isArray(draft.rules) && draft.rules.length === 0) return false
+  return (draft.status as string) === "pending"
+}
+
+function hasPendingReplanDraft(entry: PostAcceptProposalEntry): boolean {
+  const replan = entry.replanDraft
+  if (!replan) return false
+  if (Array.isArray(replan.items) && replan.items.length === 0) return false
+  const status = replan.status as string
+  return status === "pending_draft" || status === "pending"
+}
+
 /**
  * 人工审阅 `.novel/post-accept-proposals.json` 中的待审训练规则并转换已采纳项为 `RulePackDefinition`。
  */
@@ -1055,8 +1070,15 @@ export async function reviewTrainingRulesInProposals(
         }
         return item
       })
-      const stillPending = updated.some((r) => r.status === "pending")
-      return { ...entry, status: stillPending ? ("pending_review" as const) : ("reviewed" as const), continuationTrainingRules: updated }
+      const stillPending =
+        updated.some((r) => r.status === "pending")
+        || hasPendingCandidateWritingRules(entry)
+        || hasPendingReplanDraft(entry)
+      return {
+        ...entry,
+        status: stillPending ? ("pending_review" as const) : ("reviewed" as const),
+        continuationTrainingRules: updated,
+      }
     })
     const allAccepted = nextEntries
       .flatMap((e) => e.continuationTrainingRules ?? [])

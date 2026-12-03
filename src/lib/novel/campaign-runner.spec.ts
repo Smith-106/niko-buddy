@@ -2342,6 +2342,22 @@ describe("campaign-runner 覆盖率增补第二轮：绑定无视点回退", () 
 })
 
 describe("P1-2 campaign-runner overlapped gate(n-1) || writer(n) wiring", () => {
+  beforeEach(() => {
+    mocks.runDeepChapterGeneration.mockReset()
+    mocks.commitAcceptedDeepChapterDraft.mockReset()
+    mocks.updateNovelSessionStatus.mockReset()
+    mocks.updateNovelSessionStatus.mockResolvedValue(undefined)
+    mocks.buildNextStatus.mockReset()
+    mocks.buildNextStatus.mockImplementation((base: unknown, overrides: unknown) => ({
+      ...((base ?? {}) as Record<string, unknown>),
+      ...((overrides ?? {}) as Record<string, unknown>),
+    }))
+    mocks.loadSegmentSummaries.mockReset()
+    mocks.loadSegmentSummaries.mockResolvedValue({})
+    mocks.getLatestSegmentSummaryText.mockReset()
+    mocks.getLatestSegmentSummaryText.mockReturnValue("")
+  })
+
   it("overlapGateWithWriter 开启时真实重叠执行 gate(1) 与 writer(2)，并在 gate(1) 一致性失败时保留第2章隔离 pending 草稿不晋升", async () => {
     const events: string[] = []
     let releaseGate1!: () => void
@@ -2415,5 +2431,71 @@ describe("P1-2 campaign-runner overlapped gate(n-1) || writer(n) wiring", () => 
     await expect(
       batchAcceptCampaignDrafts("/mock/project", [], { bypass_consistency_gate: true } as never),
     ).rejects.toThrow("bypass_consistency_gate")
+  })
+
+  it("overlapGateWithWriter 下即使自定义 overlapGateEvaluator 返回 passed=true，genResult.manualReviewRequired=true 仍必须折叠阻断并停机", async () => {
+    mocks.runDeepChapterGeneration.mockImplementation(async (input: { chapterNumber: number }) =>
+      generatedBody(`第${input.chapterNumber}章正文`, {
+        finalConsistencyReviewed: true,
+        manualReviewRequired: input.chapterNumber === 1,
+      }),
+    )
+
+    const report = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 3,
+      llmConfig: mockLlmConfig,
+      cruiseMode: true,
+      confirmAutoAccept: true,
+      overlapGateWithWriter: true,
+      overlapGateEvaluator: async (draft) => ({
+        chapterNumber: draft.chapterNumber,
+        passed: true,
+        consistencyBlocked: false,
+      }),
+    })
+
+    expect(report.results).toHaveLength(2)
+    expect(report.results[0]).toMatchObject({ chapterNumber: 1, status: "blocked", autoAccepted: false })
+    expect(report.results[1]).toMatchObject({ chapterNumber: 2, autoAccepted: false })
+    expect(report.results[1]?.reviewedBodySha256).toBeUndefined()
+    expect(mocks.commitAcceptedDeepChapterDraft).not.toHaveBeenCalled()
+    expect(report.summary.allPassed).toBe(false)
+    expect(mocks.updateNovelSessionStatus).toHaveBeenCalledTimes(2)
+    const endMutator = mocks.updateNovelSessionStatus.mock.calls[1]?.[1] as (s: Record<string, unknown>) => Record<string, unknown>
+    expect(endMutator({ status: "running" })).toMatchObject({ status: "blocked", active_step_index: 3 })
+  })
+
+  it("runOverlappedCampaignMode 消费真实段摘要并保持起止 session status 指针与串行一致", async () => {
+    mocks.loadSegmentSummaries.mockResolvedValue({ "1-2": "远期段摘要：主角潜入黑石镇" } as never)
+    mocks.getLatestSegmentSummaryText.mockReturnValue("远期段摘要：主角潜入黑石镇")
+    const seenDirectives: Array<string | undefined> = []
+
+    mocks.runDeepChapterGeneration.mockImplementation(async (input: { chapterNumber: number; dismantlingReferenceDirective?: string }) => {
+      seenDirectives.push(input.dismantlingReferenceDirective)
+      return generatedBody(`第${input.chapterNumber}章完整正文内容。`, {
+        decisionGates: buildDecisionGates([], 0),
+        finalConsistencyReviewed: true,
+      })
+    })
+
+    const report = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 2,
+      llmConfig: mockLlmConfig,
+      overlapGateWithWriter: true,
+    })
+
+    expect(report.summary.allPassed).toBe(true)
+    expect(report.results).toHaveLength(2)
+    expect(mocks.loadSegmentSummaries).toHaveBeenCalled()
+    expect(seenDirectives[1]).toContain("远期段摘要：主角潜入黑石镇")
+    expect(mocks.updateNovelSessionStatus).toHaveBeenCalledTimes(2)
+    const startMutator = mocks.updateNovelSessionStatus.mock.calls[0]?.[1] as (s: Record<string, unknown>) => Record<string, unknown>
+    const endMutator = mocks.updateNovelSessionStatus.mock.calls[1]?.[1] as (s: Record<string, unknown>) => Record<string, unknown>
+    expect(startMutator({ status: "idle" })).toMatchObject({ status: "running", active_step_index: 1 })
+    expect(endMutator({ status: "running" })).toMatchObject({ status: "completed", active_step_index: 2 })
   })
 })

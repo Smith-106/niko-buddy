@@ -136,16 +136,41 @@ export function redactDiagnosticString(input: string): { value: string; redactio
     })
   }
 
-  // Authorization / Bearer 凭据
-  apply(/Authorization\s*:\s*Bearer\s+[^\s"'`,;\]]+/gi, "Authorization: Bearer [REDACTED]")
-  apply(/Authorization\s*:\s*(?!Bearer\b)[^\s"'`,;\]]+/gi, "Authorization: [REDACTED]")
+  // Authorization / Bearer 凭据（兼容单双引号键值对、Bearer 与 Basic/Digest 等方案）
+  apply(
+    /(["']?)\b(authorization)\1(\s*[:=]\s*)(["'])\s*Bearer\s+(?!\[REDACTED\])(?:\\.|(?!\4)[^\\\r\n])+\4/gi,
+    (_m, qKey, k, sep, qVal) => `${qKey}${k}${qKey}${sep}${qVal}Bearer [REDACTED]${qVal}`,
+  )
+  apply(
+    /(["']?)\b(authorization)\1(\s*[:=]\s*)Bearer\s+(?!\[REDACTED\])[^\s"'`,;\]]+/gi,
+    (_m, qKey, k, sep) => `${qKey}${k}${qKey}${sep}Bearer [REDACTED]`,
+  )
+  apply(
+    /(["']?)\b(authorization)\1(\s*[:=]\s*)(["'])(?!\s*Bearer\b)(?!\s*\[REDACTED\]\s*\4)(?:\\.|(?!\4)[^\\\r\n])+\4/gi,
+    (_m, qKey, k, sep, qVal) => `${qKey}${k}${qKey}${sep}${qVal}[REDACTED]${qVal}`,
+  )
+  apply(
+    /(["']?)\b(authorization)\1(\s*[:=]\s*)(?!Bearer\b)(?!\[REDACTED\])(?!["'])(?:(?:Basic|Digest|Token|Signature)\s+)?[^\s"'`,;\]]+/gi,
+    (_m, qKey, k, sep) => `${qKey}${k}${qKey}${sep}[REDACTED]`,
+  )
   apply(/\bBearer\s+(?!\[REDACTED\])[A-Za-z0-9._~+/-]{4,}=*/gi, "Bearer [REDACTED]")
 
-  // 常见键值对凭据与 HTTP header（x-api-key / token= / api_key= / secret= / password=）
-  apply(/\b(x-api-key)\s*[:=]\s*[^\s"'`,;&\]]+/gi, (_m, k) => `${k}=[REDACTED]`)
+  // 常见键值对凭据与 HTTP header（兼容带引号 JSON/KV、转义引号 JSON 及未加引号形式）
   apply(
-    /\b(access[-_]?token|refresh[-_]?token|api[-_]?key|apikey|token|secret|password|passwd)\s*([:=])\s*[^\s"'`,;&\]]+/gi,
-    (_m, k, sep) => `${k}${sep}[REDACTED]`,
+    /\\(["'])\b(authorization|x-api-key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|api[-_]?key|apikey|client[-_]?secret|private[-_]?key|secret[-_]?key|token|secret|password|passwd|credential)\\\1(\s*[:=]\s*)\\(["'])(?!\[REDACTED\]\\\4)(?:(?!\\\4)[^\r\n])+\\\4/gi,
+    (_m, qKey, k, sep, qVal) => `\\${qKey}${k}\\${qKey}${sep}\\${qVal}[REDACTED]\\${qVal}`,
+  )
+  apply(
+    /(["']?)\b(x-api-key|access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|api[-_]?key|apikey|client[-_]?secret|private[-_]?key|secret[-_]?key|token|secret|password|passwd|credential)\1(\s*[:=]\s*)(["'])(?!\[REDACTED\]\4)(?:\\.|(?!\4)[^\\\r\n])+\4/gi,
+    (_m, qKey, k, sep, qVal) => `${qKey}${k}${qKey}${sep}${qVal}[REDACTED]${qVal}`,
+  )
+  apply(
+    /(["']?)\b(x-api-key)\1\s*[:=]\s*(?!\[REDACTED\])(?!["'])[^\s"'`,;&\]]+/gi,
+    (_m, qKey, k) => `${qKey}${k}${qKey}=[REDACTED]`,
+  )
+  apply(
+    /(["']?)\b(access[-_]?token|refresh[-_]?token|id[-_]?token|auth[-_]?token|api[-_]?key|apikey|client[-_]?secret|private[-_]?key|secret[-_]?key|token|secret|password|passwd|credential)\1(\s*[:=]\s*)(?!\[REDACTED\])(?!["'])[^\s"'`,;&\]]+/gi,
+    (_m, qKey, k, sep) => `${qKey}${k}${qKey}${sep}[REDACTED]`,
   )
 
   // 已知云/代码/模型平台前缀密钥（sk-*, AIza*, ghp_*, gho_*, github_pat_*, eyJ* JWT）
@@ -155,8 +180,23 @@ export function redactDiagnosticString(input: string): { value: string; redactio
   apply(/\bgithub_pat_[A-Za-z0-9_]{10,}\b/g, "[REDACTED_KEY]")
   apply(/\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}(?:\.[A-Za-z0-9_-]+)?\b/g, "[REDACTED_JWT]")
 
-  // OS 用户家目录脱敏：C:\Users\<name>\... -> <USER_HOME>\...，/Users/<name>/... -> <USER_HOME>/...
-  apply(/[A-Za-z]:\\Users\\[^\\\s"'`]+/gi, "<USER_HOME>")
+  // OS 用户家目录脱敏：支持含空格用户名，在 / \ 换行或闭合引号前截断
+  const userSegSpaced = String.raw`[^\s\\\/\r\n"'\x60:;,()[\]{}<>|*?]+(?: +[^\s\\\/\r\n"'\x60:;,()[\]{}<>|*?]+)*`
+  const userSegExact = String.raw`[^\r\n\\\/"'\x60:;,()[\]{}<>|*?]+`
+  apply(new RegExp(String.raw`[A-Za-z]:\\{1,2}Users\\{1,2}${userSegSpaced}(?=[\\/])`, "gi"), "<USER_HOME>")
+  apply(new RegExp(String.raw`[A-Za-z]:\/Users\/${userSegSpaced}(?=\/)`, "gi"), "<USER_HOME>")
+  apply(new RegExp(String.raw`\/(?:Users|home)\/${userSegSpaced}(?=\/)`, "g"), "<USER_HOME>")
+  apply(
+    new RegExp(String.raw`(["'])(?:[A-Za-z]:\\{1,2}Users\\{1,2}${userSegExact}|[A-Za-z]:\/Users\/${userSegExact})\1`, "gi"),
+    (_m, q) => `${q}<USER_HOME>${q}`,
+  )
+  apply(new RegExp(String.raw`(["'])\/(?:Users|home)\/${userSegExact}\1`, "g"), (_m, q) => `${q}<USER_HOME>${q}`)
+  apply(
+    new RegExp(String.raw`^(?:[A-Za-z]:\\{1,2}Users\\{1,2}${userSegExact}|[A-Za-z]:\/Users\/${userSegExact})$`, "gi"),
+    "<USER_HOME>",
+  )
+  apply(new RegExp(String.raw`^\/(?:Users|home)\/${userSegExact}$`, "g"), "<USER_HOME>")
+  apply(/[A-Za-z]:\\{1,2}Users\\{1,2}[^\\\s"'`]+/gi, "<USER_HOME>")
   apply(/[A-Za-z]:\/Users\/[^\/\s"'`]+/gi, "<USER_HOME>")
   apply(/\/(?:Users|home)\/[^\/\s"'`]+/g, "<USER_HOME>")
 

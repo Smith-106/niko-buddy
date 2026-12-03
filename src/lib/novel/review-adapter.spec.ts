@@ -3,7 +3,7 @@ import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import type { StreamCallbacks } from "@/lib/llm-client"
 import type { ContextPack } from "./context-engine"
 import type { ChapterSnapshot } from "./chapter-ingest"
-import { buildReviewPrompt, buildCanonModalityContext, clampReviewStageTimeoutMs, evaluateReviewFindingsThroughRuleStack, ReviewParseError, REVIEW_STAGE_TIMEOUT_DEFAULT_MS, reviewChapter, resolveReviewGateKey, runAuditTriadPreflight, runContinuityMechanicalPreflight, CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES, CORR108_LEGACY_ANTI_AI_REVIEW_TYPES } from "./review-adapter"
+import { buildReviewPrompt, buildCanonModalityContext, clampReviewStageTimeoutMs, evaluateReviewFindingsThroughRuleStack, parseReviewPayloadWithGate, ReviewParseError, REVIEW_STAGE_TIMEOUT_DEFAULT_MS, reviewChapter, resolveReviewGateKey, runAuditTriadPreflight, runContinuityMechanicalPreflight, CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES, CORR108_LEGACY_ANTI_AI_REVIEW_TYPES } from "./review-adapter"
 import type { NovelReviewResult } from "./review-adapter"
 import { ALL_AUDIT_DIMENSION_IDS, AUDIT_TAXONOMY, type AuditDimensionId } from "./audit-taxonomy"
 import { buildDecisionGates } from "./deep-chapter-decision-gates"
@@ -1973,6 +1973,7 @@ describe("B1 零 LLM 机械降级与只读预检契约", () => {
     expect(streamChatMock.mock.calls[0]?.[4]).toEqual({
       temperature: 0.15,
       reasoning: { mode: "medium" },
+      utilityRole: "review",
       promptCacheKey: expect.stringMatching(/^niko:review_chapter:ch8:/),
     })
   })
@@ -2335,5 +2336,65 @@ describe("MOD-15: review-adapter rule-stack 接线（短路与终局升格）", 
     expect(results).toHaveLength(1)
     expect(results[0]!.severity).toBe("error")
     expect(snapshots.some((s) => s.escalatedCount === 1)).toBe(true)
+  })
+})
+
+describe("review-adapter — R1 utilityRole & parseJsonResponseWithGate 门控收口", () => {
+  beforeEach(() => {
+    streamChatMock.mockReset()
+    mocks.continuityFindingsOverride = []
+    mocks.actionHitsOverride = []
+    mocks.actionTextOverride = ""
+    mocks.llmUsable = true
+    mocks.slopBlock = false
+    mocks.novelConfig.reviewReasoningEffort = "high"
+  })
+
+  it("reviewChapter 向 streamChat 透传 utilityRole: 'review'", async () => {
+    streamChatMock.mockImplementation(async (
+      _config: LlmConfig,
+      _messages: Array<{ role: string; content: string }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      callbacks.onToken("[]")
+      callbacks.onDone()
+    })
+
+    await reviewChapter("E:/Novel", "主角在祠堂停步观察。", 8, { contextPack })
+
+    expect(streamChatMock).toHaveBeenCalledTimes(1)
+    expect(streamChatMock.mock.calls[0]?.[4]?.utilityRole).toBe("review")
+  })
+
+  it("reviewChapter 对带尾逗号截断修补的 JSON 严格 fail-closed 拒绝并抛 ReviewParseError", async () => {
+    vi.useFakeTimers()
+    try {
+      streamChatMock.mockImplementation(async (
+        _config: LlmConfig,
+        _messages: Array<{ role: string; content: string }>,
+        callbacks: StreamCallbacks,
+      ) => {
+        callbacks.onToken('[{"severity":"warning","type":"cognition","message":"issue",},]')
+        callbacks.onDone()
+      })
+
+      const pending = expect(reviewChapter("E:/Novel", "正文", 8, { contextPack })).rejects.toBeInstanceOf(ReviewParseError)
+      await vi.runAllTimersAsync()
+      await pending
+      expect(streamChatMock).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("parseReviewPayloadWithGate 对 strict(P0/P1/consistency) 拒绝修补并对 advisory(P2) 传播 taint", () => {
+    const salvagedJson = '{"severity":"warning","note":"cut'
+    expect(() => parseReviewPayloadWithGate(salvagedJson, "consistency", "review-chunk")).toThrow(/salvage_failed_gate/)
+    expect(() => parseReviewPayloadWithGate(salvagedJson, "P1", "anti-ai")).toThrow(/salvage_failed_gate/)
+
+    const advisory = parseReviewPayloadWithGate<{ severity: string; note: string }>(salvagedJson, "P2", "quality-note")
+    expect(advisory.tainted).toBe(true)
+    expect(advisory.salvaged).toBe(true)
+    expect(advisory.value).toEqual({ severity: "warning", note: "cut" })
   })
 })

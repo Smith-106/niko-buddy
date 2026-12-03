@@ -222,7 +222,7 @@ export async function collectUserAuthorizedDiagnosticBundle(
     startupTimings: options.startupTimings ?? null,
     configSummary: options.configSummary,
     snapshotSummary: {
-      projectPathHint: pp,
+      projectPathHint: pp ? "<PROJECT_ROOT>" : "<NONE>",
       ...options.snapshotSummary,
     },
   })
