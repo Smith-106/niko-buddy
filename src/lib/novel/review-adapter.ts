@@ -49,7 +49,7 @@ import { listSnapshots, loadSnapshot } from "./chapter-ingest"
 // M10-2 桥接：prompt 纯组装块（门控键解析/维度常量/分段/canon 模态/prompt 组装）
 // 已剥至 ./review-prompt-assembly（零 IO 零 LLM，无新依赖）；splitChapterForReview
 // 供内部 reviewChapter 复用，re-export 保对外 import 面（符号名与签名不变）。
-import { buildReviewPrompt, splitChapterForReview, resolveReviewGateKey } from "./review-prompt-assembly"
+import { buildReviewPrompt, splitChapterForReview, resolveReviewGateKey, REVIEW_PAYLOAD_JSON_SCHEMA } from "./review-prompt-assembly"
 import { sliceChapterForReview } from "./chapter-window"
 import { resolvePromptOverrideTemplate } from "./prompt-overrides-store"
 import {
@@ -63,6 +63,7 @@ import type { GateKey } from "./audit-taxonomy"
 export {
   CORR108_LEGACY_ANTI_AI_REVIEW_TYPES,
   CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES,
+  REVIEW_PAYLOAD_JSON_SCHEMA,
   buildCanonModalityContext,
   buildReviewPrompt,
   resolveReviewGateKey,
@@ -949,21 +950,29 @@ function parseReviewChunkResult(
   chunkIndex: number,
   gateLevel: GateLevel = "consistency",
 ): unknown[] {
-  const jsonMatch = extractJsonArray(result)
-  if (!jsonMatch) {
+  const unwrapped = result.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim()
+  const isObjectEnvelope = unwrapped.startsWith("{")
+  const candidate = isObjectEnvelope ? result : extractJsonArray(result)
+  if (!candidate) {
     throw new ReviewParseError(result, `Chunk ${chunkIndex + 1} did not return a JSON array.`)
   }
   let parsed: unknown
   try {
-    parsed = parseReviewPayloadWithGate<unknown>(jsonMatch, gateLevel, `review-chunk-${chunkIndex + 1}`).value
+    parsed = parseReviewPayloadWithGate<unknown>(candidate, gateLevel, `review-chunk-${chunkIndex + 1}`).value
   } catch (error) {
     /* v8 ignore next */
     if (error instanceof SyntaxError || error instanceof SalvageGateError) {
-      throw new ReviewParseError(jsonMatch, error.message)
+      throw new ReviewParseError(candidate, error.message)
     }
     /* v8 ignore start */
     throw error
     /* v8 ignore stop */
+  }
+  if (isObjectEnvelope) {
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed) || !Array.isArray((parsed as { issues?: unknown }).issues)) {
+      throw new ReviewParseError(result, `Chunk ${chunkIndex + 1} did not return a JSON array or { issues } object.`)
+    }
+    parsed = (parsed as { issues: unknown[] }).issues
   }
   /* v8 ignore next */
   if (!Array.isArray(parsed)) {
@@ -985,17 +994,6 @@ function parseReviewChunkResult(
  */
 function extractJsonArray(text: string): string | null {
   return extractJsonArraySpan(text)
-}
-
-export const REVIEW_PAYLOAD_JSON_SCHEMA: Record<string, unknown> = {
-  type: "object",
-  properties: {
-    overallScore: { type: "number" },
-    summary: { type: "string" },
-    issues: { type: "array", items: { type: "object", properties: { severity: { type: "string" }, type: { type: "string" }, message: { type: "string" }, evidence: { type: "string" }, relatedMemory: { type: "string" }, suggestion: { type: "string" } }, required: ["severity", "type", "message"] } },
-    dimensions: { type: "object", additionalProperties: { type: "number" } },
-  },
-  required: ["overallScore", "summary", "issues", "dimensions"],
 }
 
 async function runReviewStage(

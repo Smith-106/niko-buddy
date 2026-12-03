@@ -317,6 +317,7 @@ export function MainControlDraftAdoptBlock({
 
   async function askAdopt(draft: ChapterDraft): Promise<void> {
     if (!projectPath) return
+    setRunContinuationTraining(false)
     const token = adoptGuardRef.current.begin()
     diffGuardRef.current.invalidate()
     setLastIngestStatus(null)

@@ -2366,10 +2366,42 @@ describe("review-adapter — R1 utilityRole & parseJsonResponseWithGate 门控�
     expect(streamChatMock).toHaveBeenCalledTimes(1)
     expect(streamChatMock.mock.calls[0]?.[4]?.utilityRole).toBe("review")
     expect(streamChatMock.mock.calls[0]?.[4]?.jsonSchema).toEqual(REVIEW_PAYLOAD_JSON_SCHEMA)
-    expect((REVIEW_PAYLOAD_JSON_SCHEMA.properties as Record<string, unknown>)).toHaveProperty("overallScore")
-    expect((REVIEW_PAYLOAD_JSON_SCHEMA.properties as Record<string, unknown>)).toHaveProperty("summary")
-    expect((REVIEW_PAYLOAD_JSON_SCHEMA.properties as Record<string, unknown>)).toHaveProperty("issues")
-    expect((REVIEW_PAYLOAD_JSON_SCHEMA.properties as Record<string, unknown>)).toHaveProperty("dimensions")
+    expect(REVIEW_PAYLOAD_JSON_SCHEMA.additionalProperties).toBe(false)
+    expect(REVIEW_PAYLOAD_JSON_SCHEMA.required).toEqual(["issues"])
+    const issuesProp = (REVIEW_PAYLOAD_JSON_SCHEMA.properties as Record<string, { items?: { additionalProperties?: boolean; properties?: Record<string, unknown>; required?: string[] } }>).issues
+    expect(issuesProp?.items?.additionalProperties).toBe(false)
+    expect(issuesProp?.items?.required).toEqual(Object.keys(issuesProp?.items?.properties ?? {}))
+  })
+
+  it("reviewChapter 兼容 { issues: [...] } 结构化包装返回，并在截断时 fail-closed 抛 ReviewParseError", async () => {
+    streamChatMock.mockImplementationOnce(async (
+      _config: LlmConfig,
+      _messages: Array<{ role: string; content: string }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      callbacks.onToken('```json\n{"issues":[{"severity":"warning","type":"plot","message":"节奏略缓","evidence":"祠堂停步","relatedMemory":"大纲第8章","suggestion":"提前抛出线索"}]}\n```')
+      callbacks.onDone()
+    })
+    const okFindings = await reviewChapter("E:/Novel", "主角在祠堂停步观察。", 8, { contextPack })
+    expect(okFindings.some((item) => item.message === "节奏略缓" && item.evidence === "祠堂停步")).toBe(true)
+
+    vi.useFakeTimers()
+    try {
+      streamChatMock.mockReset()
+      streamChatMock.mockImplementation(async (
+        _config: LlmConfig,
+        _messages: Array<{ role: string; content: string }>,
+        callbacks: StreamCallbacks,
+      ) => {
+        callbacks.onToken('{"issues":[{"severity":"error"')
+        callbacks.onDone()
+      })
+      const pending = expect(reviewChapter("E:/Novel", "正文", 8, { contextPack })).rejects.toBeInstanceOf(ReviewParseError)
+      await vi.runAllTimersAsync()
+      await pending
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("reviewChapter 对带尾逗号截断修补的 JSON 严格 fail-closed 拒绝并抛 ReviewParseError", async () => {

@@ -622,8 +622,13 @@ describe("six-dimension review adapter", () => {
     expect(streamChatMock.mock.calls[0]?.[4]?.utilityRole).toBe("review")
     expect(streamChatMock.mock.calls[0]?.[4]?.jsonSchema).toEqual(DIMENSION_REVIEW_JSON_SCHEMA)
     expect(DIMENSION_REVIEW_JSON_SCHEMA.type).toBe("object")
-    expect(Object.keys((DIMENSION_REVIEW_JSON_SCHEMA.properties as Record<string, unknown>) ?? {})).toEqual(
-      expect.arrayContaining(["score", "summary", "issues"]),
+    expect(DIMENSION_REVIEW_JSON_SCHEMA.additionalProperties).toBe(false)
+    expect(DIMENSION_REVIEW_JSON_SCHEMA.required).toEqual(["score", "status", "summary", "issues"])
+    const props = DIMENSION_REVIEW_JSON_SCHEMA.properties as Record<string, { items?: { additionalProperties?: boolean; properties?: Record<string, unknown>; required?: string[] } }>
+    expect(Object.keys(props ?? {})).toEqual(expect.arrayContaining(["score", "status", "summary", "issues"]))
+    expect(props.issues?.items?.additionalProperties).toBe(false)
+    expect(props.issues?.items?.required).toEqual(
+      expect.arrayContaining(["severity", "type", "message", "evidence", "relatedMemory", "suggestion", "impact", "rewriteTarget"]),
     )
     expect(thinking.join("\n")).toContain("爽感密度")
     expect(thinking.join("\n")).toContain("阶段分析：已检查压抑与释放链")

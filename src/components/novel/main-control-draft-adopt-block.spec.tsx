@@ -665,6 +665,22 @@ describe("MainControlDraftAdoptBlock D4 盲续写训练开关与待审规则审�
     expect(secondCallArg.continuationTraining).toBeUndefined()
   })
 
+  it("在草稿 A 勾选续写训练后直接切换草稿 B，askAdopt 重置开关为未勾选", async () => {
+    const draftB = { id: "draft_2_xyz", chapterName: "第4章 新程", content: "新章正文", createdAt: 2, status: "draft" }
+    listChapterDrafts.mockResolvedValue([draftRow, draftB])
+    render(<MainControlDraftAdoptBlock projectPath="/proj" selectedFile={CHAPTER_FILE} />)
+    await openConfirmPanel()
+
+    const toggleA = screen.getByTestId("main-control-draft-continuation-training-toggle") as HTMLInputElement
+    fireEvent.click(toggleA)
+    expect(toggleA.checked).toBe(true)
+
+    fireEvent.click(screen.getByTestId("main-control-draft-adopt-draft_2_xyz"))
+    await waitFor(() => expect(screen.getByTestId("main-control-draft-adopt-confirm").textContent ?? "").toContain("第4章 新程"))
+    const toggleB = screen.getByTestId("main-control-draft-continuation-training-toggle") as HTMLInputElement
+    expect(toggleB.checked).toBe(false)
+  })
+
   it("挂载并刷新 MainControlTrainingRulesPanel，支持人工审阅 pending 规则", async () => {
     listPendingTrainingProposalRules.mockResolvedValue({
       proposalPath: "/proj/.novel/post-accept-proposals.json",

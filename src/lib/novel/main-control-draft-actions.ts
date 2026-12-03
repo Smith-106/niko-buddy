@@ -513,8 +513,8 @@ export async function listPendingTrainingProposalRules(
 
 export interface ReviewPendingTrainingProposalRulesInput {
   projectPath: string
-  /** 作者显式确认标志；传入 false 时拒绝写入（未确认前不晋升规则）。 */
-  confirmed?: boolean
+  /** 作者显式确认标志；非 `true` 时拒绝写入（未确认前严禁晋升规则）。 */
+  confirmed: boolean
   acceptIds?: readonly string[]
   rejectIds?: readonly string[]
   rejectionReason?: string
@@ -553,7 +553,7 @@ export async function reviewPendingTrainingProposalRules(
   input: ReviewPendingTrainingProposalRulesInput,
   deps: ReviewPendingTrainingProposalRulesDeps = {},
 ): ReturnType<typeof reviewTrainingRulesInProposals> {
-  if (input.confirmed === false) {
+  if (input.confirmed !== true) {
     throw new Error("审阅待审训练规则必须先经作者显式确认")
   }
   const cleanProjectPath = assertValidProjectPath(input.projectPath)

@@ -303,10 +303,10 @@ describe("reviewPendingTrainingProposalRules", () => {
   it("严格校验 projectPath、confirmed 与 accept/reject 裁决合法性", async () => {
     const reviewSpy = vi.fn()
     await expect(
-      reviewPendingTrainingProposalRules({ projectPath: "   ", acceptIds: ["r1"] }, { reviewTrainingRules: reviewSpy }),
+      reviewPendingTrainingProposalRules({ projectPath: "   ", confirmed: true, acceptIds: ["r1"] }, { reviewTrainingRules: reviewSpy }),
     ).rejects.toThrow("projectPath 不能为空")
     await expect(
-      reviewPendingTrainingProposalRules({ projectPath: "/proj\0bad", acceptIds: ["r1"] }, { reviewTrainingRules: reviewSpy }),
+      reviewPendingTrainingProposalRules({ projectPath: "/proj\0bad", confirmed: true, acceptIds: ["r1"] }, { reviewTrainingRules: reviewSpy }),
     ).rejects.toThrow("projectPath 不能为空")
     await expect(
       reviewPendingTrainingProposalRules(
@@ -315,23 +315,29 @@ describe("reviewPendingTrainingProposalRules", () => {
       ),
     ).rejects.toThrow("必须先经作者显式确认")
     await expect(
-      reviewPendingTrainingProposalRules({ projectPath: "/proj" }, { reviewTrainingRules: reviewSpy }),
+      reviewPendingTrainingProposalRules(
+        { projectPath: "/proj", confirmed: undefined as unknown as boolean, acceptIds: ["r1"] },
+        { reviewTrainingRules: reviewSpy },
+      ),
+    ).rejects.toThrow("必须先经作者显式确认")
+    await expect(
+      reviewPendingTrainingProposalRules({ projectPath: "/proj", confirmed: true }, { reviewTrainingRules: reviewSpy }),
     ).rejects.toThrow("不能同时为空")
     await expect(
       reviewPendingTrainingProposalRules(
-        { projectPath: "/proj", acceptIds: ["  "] },
+        { projectPath: "/proj", confirmed: true, acceptIds: ["  "] },
         { reviewTrainingRules: reviewSpy },
       ),
     ).rejects.toThrow("非法规则 ID")
     await expect(
       reviewPendingTrainingProposalRules(
-        { projectPath: "/proj", acceptIds: ["r1"], rejectIds: ["r1"] },
+        { projectPath: "/proj", confirmed: true, acceptIds: ["r1"], rejectIds: ["r1"] },
         { reviewTrainingRules: reviewSpy },
       ),
     ).rejects.toThrow("不能同时出现在采纳与拒绝列表中")
     await expect(
       reviewPendingTrainingProposalRules(
-        { projectPath: "/proj", rejectIds: ["r2"], rejectionReason: "bad\0reason" },
+        { projectPath: "/proj", confirmed: true, rejectIds: ["r2"], rejectionReason: "bad\0reason" },
         { reviewTrainingRules: reviewSpy },
       ),
     ).rejects.toThrow("rejectionReason 格式非法")

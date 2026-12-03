@@ -1188,13 +1188,12 @@ export async function runSixDimensionReview({
 }
 
 export const DIMENSION_REVIEW_JSON_SCHEMA: Record<string, unknown> = {
-  type: "object",
+  type: "object", additionalProperties: false,
   properties: {
-    score: { type: "number" },
-    summary: { type: "string" },
-    issues: { type: "array", items: { type: "object", properties: { severity: { type: "string" }, type: { type: "string" }, message: { type: "string" }, evidence: { type: "string" }, relatedMemory: { type: "string" }, suggestion: { type: "string" } }, required: ["severity", "type", "message"] } },
+    score: { type: "number" }, status: { type: "string", enum: ["error", "high", "medium", "low", "pass"] }, summary: { type: "string" },
+    issues: { type: "array", items: { type: "object", additionalProperties: false, properties: { severity: { type: "string", enum: ["error", "warning", "info"] }, type: { type: "string" }, message: { type: "string" }, evidence: { type: "string" }, relatedMemory: { type: "string" }, suggestion: { type: "string" }, impact: { type: "string" }, rewriteTarget: { type: "string" } }, required: ["severity", "type", "message", "evidence", "relatedMemory", "suggestion", "impact", "rewriteTarget"] } },
   },
-  required: ["score", "summary", "issues"],
+  required: ["score", "status", "summary", "issues"],
 }
 
 async function runDimensionStage(

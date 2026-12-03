@@ -295,3 +295,27 @@ function buildGenreActivationSection(genre: string | undefined, characterOnly: b
   return `\n\n## 本轮审查维度激活集（按题材《${genre}》裁剪）\n仅以下维度参与阻断与修复路由（未列出的 Quality 维度本轮跳过）: ${labels}`
 }
 
+export const REVIEW_PAYLOAD_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    issues: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          severity: { type: "string", enum: ["error", "warning", "info"] },
+          type: { type: "string" },
+          message: { type: "string" },
+          evidence: { type: "string" },
+          relatedMemory: { type: "string" },
+          suggestion: { type: "string" },
+        },
+        required: ["severity", "type", "message", "evidence", "relatedMemory", "suggestion"],
+      },
+    },
+  },
+  required: ["issues"],
+}
+
