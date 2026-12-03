@@ -182,7 +182,8 @@ describe("source-taint-tracker（MOD-09 源绑定收据与污点传播）", () =
     }
 
     await recordIngestSourceReceipt("/proj", "/proj/wiki/chapters/chapter-002.md", ch2Snapshot, "2026-12-03T01:00:00.000Z")
-    const savedRaw = String(fsMocks.writeFileAtomic.mock.calls.at(-1)?.[1] ?? "")
+    const writeCalls = fsMocks.writeFileAtomic.mock.calls
+    const savedRaw = String(writeCalls[writeCalls.length - 1]?.[1] ?? "")
     const saved = JSON.parse(savedRaw) as { entries: Record<string, { needs_review: boolean; dirtySources: string[] }> }
     expect(saved.entries["1"]?.needs_review).toBe(true)
     expect(saved.entries["1"]?.dirtySources).toContain(sharedFactRef.sourceId)
