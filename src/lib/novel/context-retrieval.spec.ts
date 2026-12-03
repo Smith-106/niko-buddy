@@ -8,7 +8,13 @@ const mocks = vi.hoisted(() => ({
   searchWiki: vi.fn(),
   rerankCandidates: vi.fn(),
   runVectorSearchShared: vi.fn(),
-  searchCanonHybrid: vi.fn(async (): Promise<CanonSearchHit[]> => []),
+  searchCanonHybrid: vi.fn(
+    async (
+      _projectPath: string,
+      _query: string,
+      _options?: { chapterMax?: number; limit?: number; queryEmbedding?: number[] },
+    ): Promise<CanonSearchHit[]> => [],
+  ),
   fetchEmbedding: vi.fn(async (): Promise<number[] | null> => null),
 }))
 
@@ -618,7 +624,7 @@ describe("R4: Canon 混合检索 queryEmbedding 解析与非阻断降级", () =>
       novelConfig: DUAL_OFF,
       embeddingConfig: enabledEmbCfg,
     })
-    const secondOpts = mocks.searchCanonHybrid.mock.calls[0]?.[2] as { queryEmbedding?: number[] }
+    const secondOpts = mocks.searchCanonHybrid.mock.calls[0]?.[2]
     expect(secondOpts?.queryEmbedding).toBeUndefined()
   })
 })
