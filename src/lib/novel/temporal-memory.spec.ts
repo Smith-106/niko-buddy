@@ -2,16 +2,22 @@ import { describe, expect, it } from "vitest"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import type { ProjectionStatusLedger } from "./projection-status-ledger"
 import {
+  computeTemporalTightnessRank,
+  consolidateFactsToObservations,
+  createTemporalConflictEdgeMap,
+  expireFactInView,
   factsFromCommittedSnapshots,
   factsFromFactsFile,
   fromCanonGraph,
   getFactsAt,
   invalidateFact,
   queryFactsAt,
+  reconcileTemporalMarkdownIndex,
   recordSupersession,
   renderTemporalCanonBlock,
   rerankActiveEntitiesByTemporalFacts,
   resolveNegation,
+  resolveTemporalConflictEdgeIds,
   type TemporalFact,
 } from "./temporal-memory"
 import type { CanonFact } from "./canon-graph-client"
@@ -722,5 +728,95 @@ describe("fromCanonGraph (T25)", () => {
     expect(facts).toHaveLength(1)
     expect(facts[0]!.validFrom).toBe(2)
     expect(facts[0]!.subject).toBe("林澈")
+  })
+})
+
+describe("MOD-10-ts: 真双时态 expired_at vs invalid_at、tightness_rank 与对账/巩固桥", () => {
+  it("区分剧情内 invalid_at 失效与现实现实改稿 expired_at 撤回", () => {
+    const rawFacts = [
+      makeCanonFact({
+        id: "e-story-invalid",
+        targetId: "青云观",
+        validAt: 1,
+        invalidAt: 5,
+      }),
+      {
+        ...makeCanonFact({
+          id: "e-reality-expired",
+          targetId: "伪设定长剑",
+          validAt: 1,
+          invalidAt: 99,
+        }),
+        expiredAt: 1700000500,
+      },
+    ]
+
+    // 默认视角：已现实撤回边被隐藏
+    const defaultView = fromCanonGraph(rawFacts, undefined, { chapter: 6, includeInvalidated: true })
+    expect(defaultView.map((f) => f.id)).toEqual(["e-story-invalid"])
+    expect(defaultView[0]!.former).toBe(true)
+
+    // 事务时间回溯（早于 expiredAt=1700000500）：现实撤回前的快照中两者皆可见
+    const historicalTx = fromCanonGraph(rawFacts, undefined, {
+      chapter: 3,
+      asOfTransactionTime: 1700000100,
+    })
+    expect(historicalTx.map((f) => f.id)).toEqual(["e-reality-expired", "e-story-invalid"].sort())
+
+    // includeExpired=true 装载进视图后，queryFactsAt 仍默认屏蔽 expired_at，且支持显式事务回溯
+    const fullView = fromCanonGraph(rawFacts, undefined, { includeExpired: true })
+    expect(queryFactsAt(3, undefined, fullView).map((f) => f.id)).toEqual(["e-story-invalid"])
+    expect(
+      queryFactsAt(3, undefined, fullView, undefined, { asOfTransactionTime: 1700000100 }).map((f) => f.id),
+    ).toContain("e-reality-expired")
+    // 剧情第 6 章：即使 includeInvalidated=true 召回 former 事实，expired_at 现实撤回边仍不可见
+    expect(
+      queryFactsAt(6, undefined, fullView, undefined, { includeInvalidated: true }).map((f) => f.id),
+    ).toEqual(["e-story-invalid"])
+  })
+
+  it("expireFactInView 仅标记现实撤回戳而不改变剧情 validUntil", () => {
+    const facts: TemporalFact[] = [makeFact({ id: "f1", validFrom: 1, validUntil: 10 })]
+    expect(expireFactInView(facts, "f1", 2000, "author retcon").ok).toBe(true)
+    expect(facts[0]!.validUntil).toBe(10)
+    expect(facts[0]!.expired_at).toBe(2000)
+    expect(queryFactsAt(3, undefined, facts)).toEqual([])
+  })
+
+  it("tightness_rank 时间粒度紧密度权重排序", () => {
+    const broad = makeFact({ id: "broad", validFrom: 1, validUntil: 50 })
+    const tight = makeFact({ id: "tight", validFrom: 4, validUntil: 6 })
+    const explicit = makeFact({ id: "explicit", validFrom: 1, tightness_rank: 10 })
+
+    expect(computeTemporalTightnessRank(tight)).toBeGreaterThan(computeTemporalTightnessRank(broad))
+    const ranked = queryFactsAt(5, undefined, [broad, tight, explicit])
+    expect(ranked.map((f) => f.id)).toEqual(["explicit", "tight", "broad"])
+
+    const fromGraph = fromCanonGraph([
+      { ...makeCanonFact({ id: "g-low", validAt: 2 }), tightness_rank: 0.2 },
+      { ...makeCanonFact({ id: "g-high", validAt: 2 }), tightness_rank: 0.9 },
+    ])
+    expect(fromGraph.map((f) => f.id)).toEqual(["g-high", "g-low"])
+  })
+
+  it("temporal-memory 生产消费桥联调 md-lancedb-reconcile", () => {
+    const rec = reconcileTemporalMarkdownIndex(
+      [{ path: "wiki/entities/a.md", contentHash: "h2" }],
+      [
+        { rowId: "r1", path: "wiki/entities/a.md", contentHash: "h1" },
+        { rowId: "r2", path: "wiki/entities/old.md", contentHash: "h0" },
+      ],
+    )
+    expect(rec.counts.stale_hash).toBe(1)
+    expect(rec.counts.orphan_row).toBe(1)
+
+    const edgeMap = createTemporalConflictEdgeMap([{ id: "edge-uuid-1" }, { id: "edge-uuid-2" }])
+    expect(resolveTemporalConflictEdgeIds(edgeMap, [1]).resolvedIds).toEqual(["edge-uuid-2"])
+
+    const obs = consolidateFactsToObservations([
+      makeFact({ id: "o1", subject: "林澈", predicate: "持有", object: "轩辕剑", validFrom: 1 }),
+      makeFact({ id: "o2", subject: "林澈", predicate: "持有", object: "轩辕剑", validFrom: 2 }),
+    ])
+    expect(obs.observations[0]!.proof_count).toBe(2)
   })
 })

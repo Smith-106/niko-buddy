@@ -6,10 +6,12 @@
 //! 由 `lib.rs` 注册 `mod canon;`（P2-5 Rust 分域移动）。
 
 pub mod archive;
+pub mod bitemporal;
 pub mod commands;
 pub mod commands_core;
 pub mod export;
 pub mod export_fs;
+pub mod rerank_local;
 pub mod search;
 pub mod search_scoring;
 pub mod store;

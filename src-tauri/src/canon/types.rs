@@ -1343,7 +1343,7 @@ mod tests {
 
     #[test]
     fn canon_edge_recorded_revision_serde_default_on_old_data() {
-        // 旧数据（无 recorded_revision / modality）→ 反序列化回填 None / Assertive。
+        // 旧数据（无 recorded_revision / modality / expired_at）→ 反序列化回填 None / Assertive。
         let old_json = r#"{
             "id":"e1","source_id":"s","target_id":"t","predicate":"rel",
             "edge_kind":"world_fact"
@@ -1352,6 +1352,14 @@ mod tests {
         assert_eq!(
             e.recorded_revision, None,
             "旧数据 recorded_revision 回填 None"
+        );
+        assert_eq!(
+            e.expired_at, None,
+            "旧数据 expired_at 回填 None"
+        );
+        assert_eq!(
+            e.created_at, None,
+            "旧数据 created_at 回填 None"
         );
         assert_eq!(
             e.modality,

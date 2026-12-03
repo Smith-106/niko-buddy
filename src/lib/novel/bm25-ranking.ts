@@ -15,6 +15,13 @@
  * BM25 评分拼成纯本地检索路径。
  */
 
+import {
+  routeNovelQueryTier,
+  splitDualLevelKeywords,
+  type DualLevelKeywords,
+  type NovelQueryTier,
+} from "./retrieval-confidence-gate"
+
 /** BM25 参数（标准默认：Okapi k1=1.5, b=0.75）。 */
 export const BM25_K1 = 1.5
 export const BM25_B = 0.75
@@ -224,6 +231,10 @@ export interface QueryPlan {
   /** 各分支是否参与检索（按 intent 剪枝）。 */
   route: { keyword: boolean; vector: boolean; canon: boolean; graph: boolean; recentChapters: boolean }
   verbatimGate: { pass: boolean; hits: string[]; missed: string[] }
+  /** MOD-06-ts 三级零成本查询路由档位（skip / llm / default）。 */
+  tier?: NovelQueryTier
+  /** MOD-06-ts 双层关键词抽取（ll_keywords 具体实体 vs hl_keywords 跨章主题）。 */
+  dualLevel?: DualLevelKeywords
 }
 
 export function buildQueryPlan(
@@ -232,23 +243,35 @@ export function buildQueryPlan(
 ): QueryPlan {
   const decomposition = decomposeNovelQuery(query)
   const intent = classifyNovelIntent(decomposition)
+  const tierDecision = routeNovelQueryTier(query)
+  const dualLevel = splitDualLevelKeywords(query)
 
   let route: QueryPlan["route"]
-  switch (intent) {
-    case "verbatim_lookup":
-      route = { keyword: true, vector: false, canon: true, graph: false, recentChapters: true }
-      break
-    case "entity_fact":
-      route = { keyword: true, vector: true, canon: true, graph: true, recentChapters: false }
-      break
-    case "continuity_check":
-      route = { keyword: true, vector: true, canon: true, graph: false, recentChapters: true }
-      break
-    case "style_lookup":
-      route = { keyword: true, vector: false, canon: false, graph: false, recentChapters: false }
-      break
-    default:
-      route = { keyword: true, vector: true, canon: true, graph: true, recentChapters: true }
+  if (tierDecision.tier === "skip") {
+    route = { keyword: false, vector: false, canon: false, graph: false, recentChapters: false }
+  } else {
+    switch (intent) {
+      case "verbatim_lookup":
+        route = { keyword: true, vector: false, canon: true, graph: false, recentChapters: true }
+        break
+      case "entity_fact":
+        route = { keyword: true, vector: true, canon: true, graph: true, recentChapters: false }
+        break
+      case "continuity_check":
+        route = { keyword: true, vector: true, canon: true, graph: false, recentChapters: true }
+        break
+      case "style_lookup":
+        route = { keyword: true, vector: false, canon: false, graph: false, recentChapters: false }
+        break
+      default:
+        route = {
+          keyword: true,
+          vector: true,
+          canon: true,
+          graph: true,
+          recentChapters: true,
+        }
+    }
   }
 
   // verbatim 前置闸门
@@ -263,5 +286,12 @@ export function buildQueryPlan(
   }
   const pass = decomposition.verbatim.length > 0 && hits.length === decomposition.verbatim.length
 
-  return { intent, decomposition, route, verbatimGate: { pass, hits, missed } }
+  return {
+    intent,
+    decomposition,
+    route,
+    verbatimGate: { pass, hits, missed },
+    tier: tierDecision.tier,
+    dualLevel,
+  }
 }

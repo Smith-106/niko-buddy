@@ -2588,7 +2588,29 @@
       "vector": "Vector",
       "graph": "Graph",
       "recentChapters": "Recent Chapters",
-      "canon": "Canon"
+      "canon": "Canon",
+      "hitl": {
+        "upvote": "Upvote (+1)",
+        "downvote": "Downvote (-1)",
+        "boostBadge": "Boost {{score}}",
+        "editReason": "Reason",
+        "reasonPlaceholder": "Enter revision reason (optional)...",
+        "tagsPlaceholder": "Tags, comma-separated...",
+        "saveAnnotation": "Save",
+        "cancel": "Cancel",
+        "historyToggle": "History ({{count}})",
+        "historyEmpty": "No annotation history yet",
+        "aliasMergeToggle": "Merge Tag Aliases",
+        "aliasFromPlaceholder": "Alias tag...",
+        "aliasToPlaceholder": "Canonical tag...",
+        "aliasMergeAction": "Merge Alias",
+        "aliasMergeSuccess": "Tag alias merged and persisted",
+        "actionCreate": "Created",
+        "actionPolarity": "Polarity Changed",
+        "actionReason": "Reason Revised",
+        "actionTags": "Tags Updated",
+        "actionAliasMerge": "Alias Merged"
+      }
     },
     "settings": {
       "title": "Novel Writing Settings",

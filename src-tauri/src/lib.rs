@@ -413,7 +413,7 @@ pub fn run() {
             canon::commands::canon_get_revision,
             canon::commands::canon_save_divergence_trace,
             canon::commands::canon_load_divergence_trace,
-            canon::commands::canon_search,
+            canon::commands::canon_search, canon::commands::canon_rerank_local,
             canon::commands::canon_upsert_entities,
             commands::web_fetch::safe_fetch_web_page,
         ])

@@ -447,6 +447,16 @@ pub fn tokenizer_verdict(custom_recall: f64, jieba_recall: f64, tolerance: f64) 
 // 读侧图遍历（petgraph，时态/认知过滤后边集物化为内存图）
 // ──────────────────────────────────────────────────────────────────────────
 
+/// 图邻域检索默认时间预算（MOD-06-rust：500ms）与节点上限。
+pub const DEFAULT_GRAPH_BUDGET_MS: u64 = 500;
+pub const DEFAULT_GRAPH_MAX_NODES: usize = 512;
+
+/// 带预算限制的图邻域遍历结果（显式声明截断与原因）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphTraversalResult {
+    pub nodes: Vec<String>, pub truncated: bool, pub truncation_reason: Option<String>,
+}
+
 /// 读侧内存图：由「时态 + 认知轴过滤后」的边集物化。存储语义零改动。
 ///
 /// 蓝图 §6 T12：BFS depth=3 / 连通分量 / 拓扑序。petgraph DiGraph 承载
@@ -522,26 +532,48 @@ impl CanonGraph {
     /// T32：每跳直接迭代物化好的邻接切片（O(1) 取邻居），输出语义与原
     /// petgraph 边迭代实现一致（升序去重 id 列表）。
     pub fn bfs_depth(&self, start: &str, max_depth: u32) -> Vec<String> {
+        self.bfs_depth_with_budget_hook(start, max_depth, None, Some(usize::MAX), || false)
+            .nodes
+    }
+
+    /// 带时间预算与节点上限的 BFS 图邻域检索（默认 `500ms` 硬预算）。
+    pub fn bfs_depth_with_budget(&self, start: &str, max_depth: u32, budget_ms: Option<u64>, max_nodes: Option<usize>) -> GraphTraversalResult {
+        let budget = std::time::Duration::from_millis(budget_ms.unwrap_or(DEFAULT_GRAPH_BUDGET_MS));
+        let started = std::time::Instant::now();
+        self.bfs_depth_with_budget_hook(start, max_depth, budget_ms, max_nodes, || started.elapsed() >= budget)
+    }
+
+    /// 可注入超时判断的图邻域检索实现（便于单测确定性覆盖预算与上限降级）。
+    pub fn bfs_depth_with_budget_hook<F>(&self, start: &str, max_depth: u32, budget_ms: Option<u64>, max_nodes: Option<usize>, mut is_timed_out: F) -> GraphTraversalResult where F: FnMut() -> bool {
         if !self.adjacency.contains_key(start) {
-            return Vec::new();
+            return GraphTraversalResult { nodes: Vec::new(), truncated: false, truncation_reason: None };
         }
-        let mut visited: HashSet<&str> = HashSet::new();
+        let budget_label = budget_ms.unwrap_or(DEFAULT_GRAPH_BUDGET_MS);
+        let cap = max_nodes.unwrap_or(DEFAULT_GRAPH_MAX_NODES).max(1);
+        let mut visited: HashSet<&str> = HashSet::from([start]);
         let mut frontier: VecDeque<(&str, u32)> = VecDeque::from([(start, 0)]);
-        visited.insert(start);
-        while let Some((node, depth)) = frontier.pop_front() {
-            if depth >= max_depth {
-                continue;
+        let (mut truncated, mut truncation_reason) = (false, None);
+        'bfs: while let Some((node, depth)) = frontier.pop_front() {
+            if depth >= max_depth { continue; }
+            if is_timed_out() {
+                truncated = true;
+                truncation_reason = Some(format!("graph neighborhood traversal exceeded {budget_label}ms budget"));
+                break;
             }
-            // 邻接表已物化：无需再走 petgraph 边迭代器（T32）。
             for nxt in &self.adjacency[node] {
-                if visited.insert(nxt.as_str()) {
-                    frontier.push_back((nxt.as_str(), depth + 1));
+                if visited.contains(nxt.as_str()) { continue; }
+                if visited.len() >= cap {
+                    truncated = true;
+                    truncation_reason = Some(format!("graph neighborhood traversal reached node limit ({cap})"));
+                    break 'bfs;
                 }
+                visited.insert(nxt.as_str());
+                frontier.push_back((nxt.as_str(), depth + 1));
             }
         }
-        let mut out: Vec<String> = visited.into_iter().map(|s| s.to_string()).collect();
-        out.sort();
-        out
+        let mut nodes: Vec<String> = visited.into_iter().map(str::to_string).collect();
+        nodes.sort();
+        GraphTraversalResult { nodes, truncated, truncation_reason }
     }
 
     /// 连通分量（无向投影）：返回每组的节点 id 列表（组内字典序，组间按首元字典序）。
@@ -2686,5 +2718,53 @@ mod perf_tests {
             "2000x bfs_depth(depth=3) took {total_ms}ms, exceeds budget {BUDGET_MS}ms"
         );
         println!("perf_bfs_adjacency: 2000 traversals in {total_ms}ms (budget {BUDGET_MS}ms)");
+    }
+
+    #[test]
+    fn bfs_depth_with_budget_handles_timeout_and_node_limit_truncation() {
+        let edges = vec![
+            CanonEdge::new("e1", "n0", "n1", "rel", EdgeKind::WorldFact),
+            CanonEdge::new("e2", "n1", "n2", "rel", EdgeKind::WorldFact),
+            CanonEdge::new("e3", "n2", "n3", "rel", EdgeKind::WorldFact),
+            CanonEdge::new("e4", "n3", "n4", "rel", EdgeKind::WorldFact),
+        ];
+        let g = CanonGraph::from_edges(&edges);
+
+        // 1) 充裕 500ms 默认预算完整返回全部节点
+        let full = g.bfs_depth_with_budget("n0", 4, None, None);
+        assert!(!full.truncated);
+        assert_eq!(full.truncation_reason, None);
+        assert_eq!(full.nodes, vec!["n0", "n1", "n2", "n3", "n4"]);
+
+        // 2) 0ms 时间预算触发降级并给出非空截断原因
+        let zero_budget = g.bfs_depth_with_budget("n0", 4, Some(0), None);
+        assert!(zero_budget.truncated);
+        assert!(zero_budget
+            .truncation_reason
+            .as_deref()
+            .is_some_and(|r| !r.is_empty() && r.contains("0ms")));
+        assert_eq!(zero_budget.nodes, vec!["n0"]);
+
+        // 3) 注入中途超时：先扩展 1 步，随后超时截断保留已访问节点
+        let mut checks = 0usize;
+        let partial_timeout = g.bfs_depth_with_budget_hook("n0", 4, Some(500), None, || {
+            checks += 1;
+            checks > 1
+        });
+        assert!(partial_timeout.truncated);
+        assert!(partial_timeout
+            .truncation_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("500ms")));
+        assert_eq!(partial_timeout.nodes, vec!["n0", "n1"]);
+
+        // 4) 节点上限限流触发截断
+        let capped = g.bfs_depth_with_budget("n0", 4, Some(500), Some(2));
+        assert!(capped.truncated);
+        assert!(capped
+            .truncation_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("node limit (2)")));
+        assert_eq!(capped.nodes, vec!["n0", "n1"]);
     }
 }

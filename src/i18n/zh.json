@@ -2194,7 +2194,29 @@
       "vector": "向量",
       "graph": "图谱",
       "recentChapters": "最近章节",
-      "canon": "正史库"
+      "canon": "正史库",
+      "hitl": {
+        "upvote": "正向标注 (+1)",
+        "downvote": "负向标注 (-1)",
+        "boostBadge": "权重 {{score}}",
+        "editReason": "批注原因",
+        "reasonPlaceholder": "输入修订原因（可选）...",
+        "tagsPlaceholder": "标签，逗号分隔（如：伏笔,主线）",
+        "saveAnnotation": "保存标注",
+        "cancel": "取消",
+        "historyToggle": "标注历史 ({{count}})",
+        "historyEmpty": "暂无标注历史",
+        "aliasMergeToggle": "别名标签合并",
+        "aliasFromPlaceholder": "旧别名标签（如：阿澈）",
+        "aliasToPlaceholder": "规范主标签（如：林澈）",
+        "aliasMergeAction": "合并别名",
+        "aliasMergeSuccess": "已合并标签别名并同步持久化",
+        "actionCreate": "创建标注",
+        "actionPolarity": "极性变更",
+        "actionReason": "修订原因",
+        "actionTags": "更新标签",
+        "actionAliasMerge": "合并别名"
+      }
     },
     "settings": {
       "title": "小说写作设置",

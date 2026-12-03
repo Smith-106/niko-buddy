@@ -204,4 +204,22 @@ describe("decomposeNovelQuery 覆盖补齐第二轮（85/174/182）", () => {
     expect(d.entityMentions).toEqual(["character:林澈", "character:林澈"])
     expect(d.facets.character).toBe("林澈")
   })
+
+  it("MOD-06-ts：buildQueryPlan 消费三级零成本查询路由与双层关键词", async () => {
+    const { buildQueryPlan } = await import("./bm25-ranking")
+    const skipPlan = buildQueryPlan("你好")
+    expect(skipPlan.tier).toBe("skip")
+    expect(skipPlan.route).toEqual({
+      keyword: false,
+      vector: false,
+      canon: false,
+      graph: false,
+      recentChapters: false,
+    })
+
+    const llmPlan = buildQueryPlan("为什么林澈和沈鸢的关系网在第8章发生变化？")
+    expect(llmPlan.tier).toBe("llm")
+    expect(llmPlan.dualLevel?.ll_keywords).toContain("第8章")
+    expect(llmPlan.dualLevel?.hl_keywords).toContain("为什么")
+  })
 })

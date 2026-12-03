@@ -39,11 +39,29 @@ import { logDegradation } from "./context-engine-gaps"
 import { searchCanonHybrid, type CanonSearchHit } from "./canon-graph-client"
 import type { ContextBuildSession, ContextGapReason } from "./context-data-source"
 import type { BuildContextOptions, ContextEntity, ContextGap, ContextPack } from "./context-engine"
+import {
+  sanitizeContextWithFirewall,
+  sanitizeRetrievalBatchWithFirewall,
+} from "./context-firewall"
+import {
+  DEFAULT_CONFIDENCE_RERANK_TAU,
+  buildGraphTruncationState,
+  formatGraphTruncationNotice,
+  routeNovelQueryTier,
+  shouldTriggerConfidenceRerank,
+  splitDualLevelKeywords,
+} from "./retrieval-confidence-gate"
 
 /** R2-W06：检索函数可选参数，在 BuildContextOptions 基础上透传 per-build gap 记录器与会话。 */
 export interface ContextRetrievalOptions extends BuildContextOptions {
   recordGap?: (ref: string, reason?: ContextGapReason) => void
   buildSession?: ContextBuildSession
+  /** MOD-06-ts: 启用 skip tier 零成本短路（空/寒暄查询直接返回空串）。 */
+  enableQueryTierSkip?: boolean
+  /** MOD-06-ts: 置信重排触发阈值 τ（默认 0.5）。 */
+  confidenceRerankTau?: number
+  /** MOD-06-ts: 严格置信闸门（<=1 候选也短路跳过 rerankCandidates）。 */
+  strictConfidenceGate?: boolean
 }
 
 /**
@@ -154,6 +172,104 @@ function recordRetrievalGap(
   }
 }
 
+interface UnifiedCandidateItem {
+  id: string
+  path: string
+  title: string
+  snippet: string
+  source: string
+  relevance?: number
+}
+
+async function runUnifiedRerankWithConfidenceGate(
+  query: string,
+  dedupedCandidates: UnifiedCandidateItem[],
+  limit: number,
+  options: ContextRetrievalOptions,
+): Promise<UnifiedCandidateItem[]> {
+  const gate = shouldTriggerConfidenceRerank(
+    dedupedCandidates,
+    options.confidenceRerankTau ?? DEFAULT_CONFIDENCE_RERANK_TAU,
+  )
+  const shouldInvoke =
+    dedupedCandidates.length <= 1 ? options.strictConfidenceGate !== true : gate.shouldRerank
+  if (!shouldInvoke) {
+    return dedupedCandidates.slice(0, Math.max(limit * 2, limit))
+  }
+
+  const rerankStartedAt = Date.now()
+  const budgetLedger = getRetrievalBudgetLedger()
+  budgetLedger.ensureRollback(
+    RETRIEVAL_BUDGET_PATHS.contextRerank,
+    (ctx: UnifiedCandidateItem[]) => ctx,
+  )
+  return rerankCandidates(query, dedupedCandidates, {
+    topK: Math.max(limit * 2, limit),
+    purpose: "用于构建小说写作上下文，优先保留最能支撑当前章节任务的记忆、设定、伏笔和正史约束。",
+    ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+    ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+    ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+  }).catch(() => {
+    budgetLedger.check(RETRIEVAL_BUDGET_PATHS.contextRerank, Date.now() - rerankStartedAt)
+    return budgetLedger.rollback<UnifiedCandidateItem[], UnifiedCandidateItem[]>(
+      RETRIEVAL_BUDGET_PATHS.contextRerank,
+      dedupedCandidates,
+    )
+  })
+}
+
+function formatUnifiedContextLines(
+  ordered: ReadonlyArray<{ title: string; snippet?: string; path?: string }>,
+  canonHits: readonly CanonSearchHit[],
+  limit: number,
+  truncationNotice: string,
+): string {
+  const safeOrdered = sanitizeRetrievalBatchWithFirewall(
+    ordered.map((r) => ({ ...r, snippet: r.snippet ?? "" })),
+  ).items
+  const merged: string[] = []
+  const seen = new Set<string>()
+  for (const result of safeOrdered) {
+    /* v8 ignore next */
+    const key = `${result.title}|${(result.snippet ?? "").slice(0, 50)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    merged.push(`- ${result.title}: ${result.snippet}`)
+  }
+
+  const canonLines: string[] = []
+  for (const hit of canonHits) {
+    if (!hit?.title && !hit?.snippet) continue
+    const rawSnippet = hit.snippet ?? ""
+    const fw = sanitizeContextWithFirewall(rawSnippet, { sourceType: "canon" })
+    if (fw.blockedByTrust) continue
+    const snippet = fw.strippedCount > 0 ? fw.sanitizedText : rawSnippet
+    if (fw.strippedCount > 0 && !snippet && rawSnippet.trim().length > 0) continue
+    const label = hit.referenceChapter
+      ? `[Canon·第${hit.referenceChapter}章] ${hit.title}`
+      : `[Canon] ${hit.title}`
+    const key = `${label}|${snippet.slice(0, 50)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    canonLines.push(`- ${label}: ${snippet}`)
+  }
+
+  const maxTotal = Math.max(limit * 2, limit)
+  let body: string
+  if (canonLines.length === 0) {
+    body = merged.slice(0, maxTotal).join("\n")
+  } else {
+    const canonQuota = Math.min(canonLines.length, Math.max(1, Math.min(3, Math.floor(maxTotal / 3))))
+    const primaryBudget = Math.max(0, maxTotal - canonQuota)
+    const combined = [
+      ...merged.slice(0, primaryBudget),
+      ...canonLines.slice(0, maxTotal - Math.min(merged.length, primaryBudget)),
+    ]
+    body = combined.slice(0, maxTotal).join("\n")
+  }
+  return truncationNotice ? [body, truncationNotice].filter(Boolean).join("\n") : body
+}
+
 export async function searchRelevantContentUnified(
   pp: string,
   task: string,
@@ -161,12 +277,15 @@ export async function searchRelevantContentUnified(
   limit: number,
   options: ContextRetrievalOptions = {},
 ): Promise<string> {
+  const tierDecision = routeNovelQueryTier(task)
+  if (options.enableQueryTierSkip && tierDecision.tier === "skip") {
+    return ""
+  }
+  const dualKeywords = splitDualLevelKeywords(task)
   const tokens = tokenizeQuery(task)
   const entityHints = tokens.filter((t) => t.length >= 2).slice(0, 5)
   const queryParts = [task]
-  if (chapterNumber) {
-    queryParts.push(`chapter ${chapterNumber}`)
-  }
+  if (chapterNumber) queryParts.push(`chapter ${chapterNumber}`)
   if (entityHints.length > 0) {
     queryParts.push(entityHints.join(" "), "伏笔", "人物", "设定", "时间线")
   } else {
@@ -174,22 +293,20 @@ export async function searchRelevantContentUnified(
   }
   const query = queryParts.join(" ")
 
-  // E-02 (C-3/C-10): 双轨编排 flag 前置读取（同步 store 读，无行为变更）。
   const novelConfig = options.novelConfig ?? useWikiStore.getState().novelConfig
   const rerankConfig = options.rerankConfig ?? useWikiStore.getState().rerankConfig
   const recipe = rerankConfig?.recipe
   const anchors = [
     ...(options.entityNames ?? []),
     ...entityHints,
+    ...dualKeywords.ll_keywords.filter((k) => !entityHints.includes(k)),
   ]
   const canonQuery = task.trim() || entityHints.join(" ")
+  let downstreamTruncationNotice = ""
+
   const [semanticResults, indexResults, vectorResults, canonHits] = await Promise.all([
     (async (): Promise<NovelSearchResult[]> => {
       if (novelConfig.dualKbRoutingEnabled) {
-        // E-02 (C-3): 写作路径经 dual-track 编排 — canon 不参与 RRF 排名。
-        // 本层不传 povCharacter → 通道 A 空（通道 A 由 buildContextPackUnlocked
-        // 第四源承载，避免二次 load）；只消费通道 B（includeCanon:false）。
-        // K-4：补齐与非双轨分支对等的检索选项透传（含 embCfg）。
         const dual = await retrieveDualTrack({
           projectPath: pp,
           query,
@@ -212,6 +329,21 @@ export async function searchRelevantContentUnified(
           recordRetrievalGap(options, "searchResults:semantic", "datasource_error")
           return null
         })
+        if (dual?.usage && dual.usage.truncatedCount > 0) {
+          options.buildSession?.recordTruncated(
+            "hardInject",
+            "protected",
+            dual.usage.hardInjectChars + dual.usage.truncatedCount,
+            dual.usage.hardInjectChars,
+          )
+          downstreamTruncationNotice = formatGraphTruncationNotice({
+            truncated: true,
+            stage: "hybrid",
+            originalCount: dual.hardInject.length + dual.usage.truncatedCount,
+            retainedCount: dual.hardInject.length,
+            reason: "hard_inject_budget_cap",
+          })
+        }
         return dual ? dual.ranked : []
       }
       return novelMixedSearch({
@@ -267,13 +399,14 @@ export async function searchRelevantContentUnified(
       : Promise.resolve<CanonSearchHit[]>([]),
   ])
 
-  const candidates = [
+  const candidates: UnifiedCandidateItem[] = [
     ...semanticResults.map((result) => ({
       id: `${result.type}:${result.path}`,
       path: result.path,
       title: result.title,
       snippet: result.snippet ?? "",
       source: result.type,
+      relevance: result.relevance,
     })),
     ...indexResults.map((result) => ({
       id: `index:${result.path}`,
@@ -286,12 +419,12 @@ export async function searchRelevantContentUnified(
       id: `vector-context:${index}:${result.title}`,
       path: result.path,
       title: result.title,
-      snippet: result.snippet ?? "", /* v8 ignore start */ /* v8 ignore stop */
+      snippet: result.snippet ?? "",
       source: "vector_context",
     })),
   ].filter((item) => {
     const path = typeof (item as { path?: unknown }).path === "string"
-      ? (item as { path?: string }).path ?? "" /* v8 ignore start */ /* v8 ignore stop */
+      ? (item as { path?: string }).path ?? ""
       : ""
     /* v8 ignore next */
     const snippet = item.snippet ?? ""
@@ -299,101 +432,37 @@ export async function searchRelevantContentUnified(
     return isAuthoritativeGenerationPath(path)
   })
 
-  // PERF (odyssey-review): dedupe candidates by path before rerank. The three
-  // sources (semantic > index > vector) can return the same path with different
-  // ids/titles; keeping only the first-seen (source-priority order) avoids
-  // wasting rerank scoring budget on cross-source duplicates.
-  const dedupedCandidates = (() => {
-    const seenPaths = new Set<string>()
-    return candidates.filter((item) => {
-      const p = item.path
-      if (seenPaths.has(p)) return false
-      seenPaths.add(p)
-      return true
-    })
-  })()
-
-  const rerankStartedAt = Date.now()
-  const budgetLedger = getRetrievalBudgetLedger()
-  // R0-d：回退策略为“保留去重后候选”（每次调用传 ctx，共享账本不持调用级数据）。
-  budgetLedger.ensureRollback(
-    RETRIEVAL_BUDGET_PATHS.contextRerank,
-    (ctx: typeof dedupedCandidates) => ctx,
-  )
-  const reranked = await rerankCandidates(query, dedupedCandidates, {
-    topK: Math.max(limit * 2, limit),
-    purpose: "用于构建小说写作上下文，优先保留最能支撑当前章节任务的记忆、设定、伏笔和正史约束。",
-    ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
-    ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
-    ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
-  }).catch(() => {
-    // R0-d：LLM rerank 失败/超时→回退已去重候选（与 rerank 输入同口径，避免重复路径回灌）；账本记账实测耗时。
-    budgetLedger.check(RETRIEVAL_BUDGET_PATHS.contextRerank, Date.now() - rerankStartedAt)
-    return budgetLedger.rollback<typeof dedupedCandidates, typeof dedupedCandidates>(
-      RETRIEVAL_BUDGET_PATHS.contextRerank,
-      dedupedCandidates,
-    )
+  const seenPaths = new Set<string>()
+  const dedupedCandidates = candidates.filter((item) => {
+    if (seenPaths.has(item.path)) return false
+    seenPaths.add(item.path)
+    return true
   })
 
-  // E-02 (C-7): 写作特化 usefulness rerank（flag 门控，默认 false → 现状排序）。
-  // canon_consistency 否决制（冲突候选剔除，不加权平均）；置于 rerankCandidates 之后。
+  const reranked = await runUnifiedRerankWithConfidenceGate(query, dedupedCandidates, limit, options)
   const usefulnessOrdered = novelConfig.usefulnessRerankEnabled
     ? reorderByUsefulness(reranked, { entityHints, chapterNumber })
     : reranked
 
-  // Quality Foundation v1: additive entity boost after LLM/heuristic rerank (flag-off = no-op).
-  const boostEntities = [
-    ...(options.entityNames ?? []),
-    ...entityHints,
-  ]
-  const ordered =
-    novelConfig.entityBoostEnabled
-      ? reorderByEntityBoost(
-          usefulnessOrdered.map((r) => ({
-            title: r.title,
-            snippet: r.snippet ?? "",
-            path: (r as { path?: string }).path,
-            id: (r as { id?: string }).id,
-          })),
-          boostEntities,
-          novelConfig.entityBoostWeight ?? 0.4,
-        )
-      : usefulnessOrdered.map((r) => ({
+  const boostEntities = [...(options.entityNames ?? []), ...entityHints]
+  const ordered = novelConfig.entityBoostEnabled
+    ? reorderByEntityBoost(
+        usefulnessOrdered.map((r) => ({
           title: r.title,
           snippet: r.snippet ?? "",
-        }))
+          path: (r as { path?: string }).path,
+          id: (r as { id?: string }).id,
+        })),
+        boostEntities,
+        novelConfig.entityBoostWeight ?? 0.4,
+      )
+    : usefulnessOrdered.map((r) => ({
+        title: r.title,
+        snippet: r.snippet ?? "",
+        path: (r as { path?: string }).path,
+      }))
 
-  const merged: string[] = []
-  const seen = new Set<string>()
-  for (const result of ordered) {
-    /* v8 ignore next */
-    const key = `${result.title}|${(result.snippet ?? "").slice(0, 50)}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    merged.push(`- ${result.title}: ${result.snippet}`)
-  }
-
-  const canonLines: string[] = []
-  for (const hit of canonHits) {
-    if (!hit?.title && !hit?.snippet) continue
-    const label = hit.referenceChapter
-      ? `[Canon·第${hit.referenceChapter}章] ${hit.title}`
-      : `[Canon] ${hit.title}`
-    const snippet = hit.snippet ?? ""
-    const key = `${label}|${snippet.slice(0, 50)}`
-    if (seen.has(key)) continue
-    seen.add(key)
-    canonLines.push(`- ${label}: ${snippet}`)
-  }
-
-  const maxTotal = Math.max(limit * 2, limit)
-  if (canonLines.length === 0) {
-    return merged.slice(0, maxTotal).join("\n")
-  }
-  const canonQuota = Math.min(canonLines.length, Math.max(1, Math.min(3, Math.floor(maxTotal / 3))))
-  const primaryBudget = Math.max(0, maxTotal - canonQuota)
-  const combined = [...merged.slice(0, primaryBudget), ...canonLines.slice(0, maxTotal - Math.min(merged.length, primaryBudget))]
-  return combined.slice(0, maxTotal).join("\n")
+  return formatUnifiedContextLines(ordered, canonHits, limit, downstreamTruncationNotice)
 }
 
 /**
@@ -447,6 +516,55 @@ export async function runVectorSearchForContext(
   return hits.map((hit) => ({ title: hit.title, snippet: hit.snippet, path: hit.path }))
 }
 
+function propagateGraphTruncation(
+  graph: unknown,
+  scoredCount: number,
+  retainedCount: number,
+  options?: Pick<ContextRetrievalOptions, "buildSession">,
+): string {
+  const meta = graph as {
+    truncated?: boolean
+    originalCount?: number
+    retainedCount?: number
+    truncationReason?: string
+  }
+  const downstreamTruncated = meta?.truncated === true
+  const sliceTruncated = scoredCount > retainedCount
+  if (!downstreamTruncated && !sliceTruncated) return ""
+
+  const originalCount = downstreamTruncated
+    ? Math.max(meta.originalCount ?? scoredCount, scoredCount)
+    : scoredCount
+  const effectiveRetained = downstreamTruncated
+    ? Math.min(meta.retainedCount ?? retainedCount, retainedCount)
+    : retainedCount
+  const state = buildGraphTruncationState({
+    truncated: true,
+    stage: "graph_nodes",
+    originalCount,
+    retainedCount: effectiveRetained,
+    reason: meta?.truncationReason ?? (downstreamTruncated ? "downstream_graph_truncated" : "top_k_cap"),
+  })
+
+  if (options?.buildSession) {
+    options.buildSession.recordTruncated(
+      "graphSearchResults",
+      "compressible",
+      state.originalCount,
+      state.retainedCount,
+    )
+  } else if (gapsActive && gapSink) {
+    gapSink.push({
+      type: "truncated",
+      ref: "graphSearchResults",
+      reason: "tier_compressible",
+      originalLength: state.originalCount,
+      retainedLength: state.retainedCount,
+    })
+  }
+  return formatGraphTruncationNotice(state)
+}
+
 export async function searchGraphRelevantContent(
   pp: string,
   task: string,
@@ -462,25 +580,14 @@ export async function searchGraphRelevantContent(
     if (graph.nodes.size === 0) return ""
 
     const tokens = tokenizeQuery(task)
-    // PERF-004 (ISS-011): two-phase candidate collection — Phase 1 seeds
-    // from query tokens, Phase 2 expands by scanning graph nodes ONCE into
-    // a SEPARATE `nextNames` Set (do NOT mutate candidateNames during
-    // iteration — Set mutation during for...of is a correctness hazard and
-    // can skip nodes depending on insertion order).
     const candidateNames = new Set<string>()
     for (const token of tokens) {
       if (token.length >= 2) candidateNames.add(token)
     }
 
     const nextNames = new Set<string>()
-    // Snapshot the seed set so expansion never reads a mutating collection.
     const seedNames = Array.from(candidateNames)
     for (const [, node] of graph.nodes) {
-      // CORR-110: guard against empty/short titles polluting the candidate set.
-      // `task.includes('')` is ALWAYS true (empty string is a substring of every
-      // string), so a malformed entity page with an empty title would match
-      // every task and pull in every empty-titled node. Apply the same
-      // `length >= 2` minimum the token-seed path (line ~1083) uses.
       if (node.title.length >= 2 && task.includes(node.title)) {
         nextNames.add(node.title)
         nextNames.add(node.id)
@@ -497,14 +604,7 @@ export async function searchGraphRelevantContent(
         }
       }
     }
-    // ISS-20260709-039 去孪生：候选扩展保留本检索簇口径（tokenizeQuery + CORR-110
-    // 空标题守卫 + nextNames 两阶段扩展；adapter 侧为 split 小写包含——通道语义不同，
-    // 刻意不收敛，见 graph-search-shared）。matched 单遍 + related 并行已收敛到共享核心。
     const allNames = [...candidateNames, ...nextNames]
-
-    // ISS-20260709-039: 孪生体收一到 collectGraphScoredSnippets（与 search-adapter
-    // runGraphSearch 同源：单遍 matched + 并行 related + relevance 降序；读错 warn 留痕
-    // 经 onReadError 注入，语义与改前 catch 内 logger.warn 一致）。
     const scoredNodes = await collectGraphScoredSnippets(
       graph,
       allNames,
@@ -515,9 +615,10 @@ export async function searchGraphRelevantContent(
         },
       },
     )
+    const slicedNodes = scoredNodes.slice(0, 10)
     const topNodes = await rerankCandidates(
       task,
-      scoredNodes.slice(0, 10).map((node, index) => ({
+      slicedNodes.map((node, index) => ({
         id: `graph:${index}:${node.title}`,
         title: node.title,
         snippet: node.snippet,
@@ -531,19 +632,19 @@ export async function searchGraphRelevantContent(
         ...(options?.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
         ...(options?.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
       },
-    ).catch(() => scoredNodes.slice(0, 10))
+    ).catch(() => slicedNodes)
 
-    const nodeResults = topNodes.length > 0
-      ? topNodes.map(
-          n => `- 【${n.title}】(关联度 ${n.relevance}): ${n.snippet}`,
-        ).join("\n")
+    const safeNodes = sanitizeRetrievalBatchWithFirewall(
+      topNodes.map((n) => ({ ...n, source: "graph" })),
+    ).items
+    const nodeResults = safeNodes.length > 0
+      ? safeNodes.map((n) => `- 【${n.title}】(关联度 ${n.relevance}): ${n.snippet}`).join("\n")
       : ""
 
-    // 追加社区摘要向量检索
     let communityResults = ""
     try {
       const { searchCommunitySummaries } = await import("./community-summary")
-      communityResults =
+      const rawCommunity =
         options?.embeddingConfig !== undefined || options?.offlineMode !== undefined
           ? await searchCommunitySummaries(
               pp,
@@ -553,12 +654,17 @@ export async function searchGraphRelevantContent(
               options?.offlineMode !== undefined ? { offlineMode: options.offlineMode } : undefined,
             )
           : await searchCommunitySummaries(pp, task, 3)
+      if (rawCommunity) {
+        const fw = sanitizeContextWithFirewall(rawCommunity, { sourceType: "community_summary" })
+        communityResults = fw.strippedCount > 0 ? fw.sanitizedText : rawCommunity
+      }
     } catch (err) {
       logDegradation("community summary vector search failed, skipping", err, { retrievalFailed: true })
       recordRetrievalGap(options, "graphSearchResults:community", "datasource_error")
     }
 
-    return [nodeResults, communityResults].filter(Boolean).join("\n")
+    const truncationNotice = propagateGraphTruncation(graph, scoredNodes.length, slicedNodes.length, options)
+    return [nodeResults, communityResults, truncationNotice].filter(Boolean).join("\n")
   } catch (err) {
     logDegradation("graph retrieval failed, degrading to empty", err, { retrievalFailed: true })
     recordRetrievalGap(options, "graphSearchResults", "datasource_error")

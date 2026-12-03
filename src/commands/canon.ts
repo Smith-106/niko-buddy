@@ -42,6 +42,7 @@ export type {
   CanonSupersedeResultDto,
   CanonUpsertEntitiesResponse,
   CanonWriteResponse,
+  RawCanonEdge,
 }
 
 /** 边类别 DTO（对齐 Rust `EdgeKind` snake_case 序列化，同源复用 `@/lib/novel`）。 */
@@ -121,4 +122,185 @@ export async function canonSupersedeEdges(
     projectId,
     request,
   })
+}
+
+/** `canon_search` 单条命中 Wire DTO（Option<T> 字段标注 `| null`）。 */
+export interface CanonSearchHitDto {
+  id: string
+  kind: string
+  entity_type: string
+  title: string
+  snippet: string
+  reference_chapter?: number | null
+  score: number
+}
+
+/** `canon_search` 原始 Wire DTO（对齐 Rust `CanonSearchResponse`）。 */
+export interface CanonSearchResponseDto {
+  hits: CanonSearchHitDto[]
+  cache_hit: boolean
+  max_revision: number
+  graph_truncated?: boolean
+  truncation_reason?: string | null
+}
+
+/** 规范化后的 `canon_search` 返回（`null` 已归一为 `undefined`）。 */
+export interface CanonSearchResult {
+  hits: Array<{
+    id: string
+    kind: string
+    entity_type: string
+    title: string
+    snippet: string
+    reference_chapter?: number
+    score: number
+  }>
+  cache_hit: boolean
+  max_revision: number
+  graph_truncated: boolean
+  truncation_reason?: string
+}
+
+export interface CanonSearchOptions {
+  entityType?: string
+  chapterMin?: number
+  chapterMax?: number
+  limit?: number
+  budgetMs?: number
+}
+
+export function normalizeCanonSearchResponse(raw: CanonSearchResponseDto): CanonSearchResult {
+  return {
+    hits: (raw.hits ?? []).map((h) => ({
+      id: h.id,
+      kind: h.kind,
+      entity_type: h.entity_type,
+      title: h.title,
+      snippet: h.snippet,
+      reference_chapter: h.reference_chapter ?? undefined,
+      score: h.score,
+    })),
+    cache_hit: Boolean(raw.cache_hit),
+    max_revision: raw.max_revision,
+    graph_truncated: Boolean(raw.graph_truncated),
+    truncation_reason: raw.truncation_reason == null ? undefined : raw.truncation_reason,
+  }
+}
+
+/** 调用 Rust `canon_search`（含默认 500ms 图检索硬预算与显式截断声明）。 */
+export async function canonSearch(
+  projectId: string,
+  query: string,
+  options: CanonSearchOptions = {},
+): Promise<CanonSearchResult> {
+  const raw = await invoke<CanonSearchResponseDto>("canon_search", {
+    projectId,
+    query,
+    entityType: options.entityType ?? null,
+    chapterMin: options.chapterMin ?? null,
+    chapterMax: options.chapterMax ?? null,
+    limit: options.limit ?? null,
+    budgetMs: options.budgetMs ?? null,
+  })
+  return normalizeCanonSearchResponse(raw)
+}
+
+/** `canon_rerank_local` 输入候选 Wire DTO。 */
+export interface CanonRerankLocalCandidateDto {
+  id: string
+  title: string
+  snippet: string
+  source?: string | null
+  path?: string | null
+}
+
+/** `canon_rerank_local` 本地模型探针 Wire DTO（`model_path: string | null`）。 */
+export interface CanonRerankLocalModelProbeDto {
+  local_files_only: boolean
+  model_path?: string | null
+  model_exists: boolean
+  manifest_exists: boolean
+  backend: string
+}
+
+/** `canon_rerank_local` 单条候选打分明细 Wire DTO。 */
+export interface CanonRerankLocalScoredItemDto {
+  id: string
+  score: number
+  scored: boolean
+  best_window_index: number
+}
+
+/** `canon_rerank_local` 原始 Wire DTO。 */
+export interface CanonRerankLocalResponseDto {
+  ordered_ids: string[]
+  items: CanonRerankLocalScoredItemDto[]
+  partial: boolean
+  scored_count: number
+  provider: string
+  model_probe: CanonRerankLocalModelProbeDto
+}
+
+/** 规范化后的本地重排响应（`model_path: null` 归一为 `undefined`）。 */
+export interface CanonRerankLocalResult {
+  ordered_ids: string[]
+  items: CanonRerankLocalScoredItemDto[]
+  partial: boolean
+  scored_count: number
+  provider: string
+  model_probe: {
+    local_files_only: boolean
+    model_path?: string
+    model_exists: boolean
+    manifest_exists: boolean
+    backend: string
+  }
+}
+
+export interface CanonRerankLocalRequest {
+  query: string
+  candidates: CanonRerankLocalCandidateDto[]
+  modelPath?: string
+  timeoutMs?: number
+  localFilesOnly?: boolean
+}
+
+export function normalizeCanonRerankLocalResponse(
+  raw: CanonRerankLocalResponseDto,
+): CanonRerankLocalResult {
+  const probe = raw.model_probe
+  return {
+    ordered_ids: raw.ordered_ids ?? [],
+    items: raw.items ?? [],
+    partial: Boolean(raw.partial),
+    scored_count: raw.scored_count ?? 0,
+    provider: raw.provider,
+    model_probe: {
+      local_files_only: Boolean(probe?.local_files_only),
+      model_path: probe?.model_path == null ? undefined : probe.model_path,
+      model_exists: Boolean(probe?.model_exists),
+      manifest_exists: Boolean(probe?.manifest_exists),
+      backend: probe?.backend ?? "rust_sliding_window_cross_encoder",
+    },
+  }
+}
+
+/** 调用 Rust `canon_rerank_local`（512-token 滑窗 max-pooling + 离线本地模型探针）。 */
+export async function canonRerankLocal(
+  request: CanonRerankLocalRequest,
+): Promise<CanonRerankLocalResult> {
+  const raw = await invoke<CanonRerankLocalResponseDto>("canon_rerank_local", {
+    query: request.query,
+    candidates: request.candidates.map((c) => ({
+      id: c.id,
+      title: c.title,
+      snippet: c.snippet,
+      source: c.source ?? null,
+      path: c.path ?? null,
+    })),
+    modelPath: request.modelPath ?? null,
+    timeoutMs: request.timeoutMs ?? null,
+    localFilesOnly: request.localFilesOnly ?? null,
+  })
+  return normalizeCanonRerankLocalResponse(raw)
 }

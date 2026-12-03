@@ -2,7 +2,20 @@ import { streamChat } from "@/lib/llm-client"
 import { useWikiStore, type LlmConfig, type RerankConfig } from "@/stores/wiki-store"
 import { isRerankCapableEndpoint, requestDirectRerank } from "@/lib/rerank-api"
 import { resolveDefaultModel } from "@/lib/novel/model-resolver"
+import { isTauri } from "@/lib/platform"
+import { canonRerankLocal } from "@/commands/canon"
 import { toErrorMessage } from "@/lib/utils"
+
+/** 分数语义 / provider 隔离枚举（互不混用原始分数尺度）。 */
+export const RANK_SCORE_PROVIDERS = {
+  LOCAL_RUST_CROSS_ENCODER: "local_rust_cross_encoder",
+  DIRECT_HTTP: "direct_http",
+  LLM_JSON: "llm_json",
+  RRF_FALLBACK: "rrf_fallback",
+} as const
+
+export type RankScoreProvider =
+  (typeof RANK_SCORE_PROVIDERS)[keyof typeof RANK_SCORE_PROVIDERS]
 
 export interface RerankCandidate {
   id: string
@@ -30,6 +43,23 @@ export interface RerankOptions {
   llmConfig?: LlmConfig
   /** 显式重排配置；缺省回退全局 store。 */
   rerankConfig?: RerankConfig
+  /** 显式启用或禁用 Rust 同进程本地重排（Tauri 宿主可用时）。 */
+  useLocalRustRerank?: boolean
+  /** 本地模型权重或目录路径（仅本地探针，绝不触发网络请求）。 */
+  localModelPath?: string
+  /** 本地重排超时预算（毫秒）。 */
+  localTimeoutMs?: number
+  /** 强制仅使用本地文件探针（offlineMode 下强制为 true）。 */
+  localFilesOnly?: boolean
+}
+
+export interface RankedRerankResult<T extends RerankCandidate = RerankCandidate> {
+  candidates: T[]
+  provider: RankScoreProvider
+  partial: boolean
+  scoredCount: number
+  /** 仅包含当前 `provider` 同源分数尺度下的原始/模型得分。 */
+  scoresById: Record<string, number>
 }
 
 function extractJsonObject(raw: string): RerankResponse {
@@ -98,104 +128,162 @@ export function isRerankEnabled(rerankConfig: RerankConfig): boolean {
 }
 
 // ── rerank 结果缓存 (G8, 39 号修复) ───────────────────────────────
-// 每次搜索都调 rerankCandidates → 一次 LLM 往返。同一 query + 同一候选集
-// (path 指纹) 在 TTL 窗口内直接复用, 避免重复付费。
 const RERANK_CACHE_TTL_MS = 60_000
 const RERANK_CACHE_MAX_ENTRIES = 50
 
-interface RerankCacheEntry<T> {
+interface RerankCacheEntry<T extends RerankCandidate> {
   candidatesKey: string
-  result: T[]
+  result: RankedRerankResult<T>
   cachedAt: number
 }
 
-const rerankCache = new Map<string, RerankCacheEntry<unknown>>()
-// G8 修复 (40 号): dataVersion 联动失效 — 与 search.ts 的 wikiContentCache 共用同一契约
+const rerankCache = new Map<string, RerankCacheEntry<RerankCandidate>>()
 let rerankCacheDataVersion = -1
 
 export function invalidateRerankCache(): void {
   rerankCache.clear()
 }
 
-export async function rerankCandidates<T extends RerankCandidate>(
+function writeCacheEntry<T extends RerankCandidate>(
+  cacheKey: string,
+  candidatesKey: string,
+  result: RankedRerankResult<T>,
+): void {
+  if (result.partial) return
+  if (rerankCache.size >= RERANK_CACHE_MAX_ENTRIES) {
+    const oldest = rerankCache.keys().next().value
+    if (oldest !== undefined) rerankCache.delete(oldest)
+  }
+  rerankCache.set(cacheKey, { candidatesKey, result, cachedAt: Date.now() })
+}
+
+function buildRrfFallbackResult<T extends RerankCandidate>(
+  candidates: T[],
+  topK?: number,
+): RankedRerankResult<T> {
+  const sliced = candidates.slice(0, topK ?? candidates.length)
+  const scoresById: Record<string, number> = {}
+  sliced.forEach((candidate, index) => {
+    scoresById[candidate.id] = 1 / (60 + index + 1)
+  })
+  return {
+    candidates: sliced,
+    provider: RANK_SCORE_PROVIDERS.RRF_FALLBACK,
+    partial: false,
+    scoredCount: sliced.length,
+    scoresById,
+  }
+}
+
+async function runLocalRustRerank<T extends RerankCandidate>(
   query: string,
   candidates: T[],
-  options: RerankOptions = {},
-): Promise<T[]> {
-  if (candidates.length <= 1) return candidates.slice(0, options.topK ?? candidates.length)
-
-  // G10 (39 号修复): 统一离线模式短路可选网络依赖（优先消费 DI offlineMode）
-  const offlineMode = options.offlineMode ?? useWikiStore.getState().offlineMode
-  if (offlineMode) {
-    return candidates.slice(0, options.topK ?? candidates.length)
+  candidateLimit: number,
+  options: RerankOptions,
+  offlineMode: boolean,
+): Promise<RankedRerankResult<T> | null> {
+  const candidateSlice = candidates.slice(0, candidateLimit)
+  try {
+    const resp = await canonRerankLocal({
+      query,
+      candidates: candidateSlice.map((c) => ({
+        id: c.id,
+        title: c.title,
+        snippet: c.snippet,
+        source: c.source ?? null,
+        path: c.path ?? null,
+      })),
+      modelPath: options.localModelPath,
+      timeoutMs: options.localTimeoutMs,
+      localFilesOnly: offlineMode ? true : (options.localFilesOnly ?? true),
+    })
+    const byId = new Map(candidateSlice.map((candidate) => [candidate.id, candidate]))
+    const ordered: T[] = []
+    const used = new Set<string>()
+    for (const id of resp.ordered_ids) {
+      if (!id || used.has(id)) continue
+      const match = byId.get(id)
+      if (!match) continue
+      used.add(id)
+      ordered.push(match)
+    }
+    for (const candidate of candidateSlice) {
+      if (used.has(candidate.id)) continue
+      ordered.push(candidate)
+    }
+    const merged = [...ordered, ...candidates.slice(candidateLimit)]
+    const finalCandidates = merged.slice(0, options.topK ?? merged.length)
+    const scoresById: Record<string, number> = {}
+    for (const item of resp.items) {
+      if (item.scored && typeof item.score === "number") {
+        scoresById[item.id] = item.score
+      }
+    }
+    return {
+      candidates: finalCandidates,
+      provider: RANK_SCORE_PROVIDERS.LOCAL_RUST_CROSS_ENCODER,
+      partial: resp.partial,
+      scoredCount: resp.scored_count,
+      scoresById,
+    }
+  } catch (error) {
+    console.warn("[rerank] local rust rerank failed, falling back to RRF order:", toErrorMessage(error))
+    return null
   }
+}
 
-  // G8 修复 (40 号): 应用内任一 dataVersion bump (写 wiki/图谱/知识树/lint 等)
-  // 都意味着候选内容可能已变化 — 复用陈旧排序会让用户在编辑后 ≤60s 内看到旧排序。
-  const dataVersion = useWikiStore.getState().dataVersion
-  if (dataVersion !== rerankCacheDataVersion) {
-    invalidateRerankCache()
-    rerankCacheDataVersion = dataVersion
+async function runDirectHttpRerank<T extends RerankCandidate>(
+  modelConfig: LlmConfig,
+  query: string,
+  candidates: T[],
+  candidateLimit: number,
+  topK?: number,
+): Promise<RankedRerankResult<T> | null> {
+  const candidateSlice = candidates.slice(0, candidateLimit)
+  try {
+    const directResults = await requestDirectRerank(
+      modelConfig,
+      query,
+      candidateSlice.map((candidate) => [candidate.title, candidate.snippet, candidate.source, candidate.path].filter(Boolean).join("\n")),
+      AbortSignal.timeout(45000),
+    )
+    const ordered: T[] = []
+    const used = new Set<number>()
+    const scoresById: Record<string, number> = {}
+    for (const item of directResults) {
+      if (!Number.isInteger(item.index) || item.index < 0 || item.index >= candidateSlice.length || used.has(item.index)) continue
+      used.add(item.index)
+      const matched = candidateSlice[item.index] as T
+      ordered.push(matched)
+      scoresById[matched.id] = item.relevanceScore
+    }
+    for (let index = 0; index < candidateSlice.length; index += 1) {
+      if (used.has(index)) continue
+      ordered.push(candidateSlice[index] as T)
+    }
+    const merged = [...ordered, ...candidates.slice(candidateLimit)]
+    return {
+      candidates: merged.slice(0, topK ?? merged.length),
+      provider: RANK_SCORE_PROVIDERS.DIRECT_HTTP,
+      partial: false,
+      scoredCount: used.size,
+      scoresById,
+    }
+  } catch (error) {
+    console.warn("[rerank] direct rerank endpoint failed, using original order:", toErrorMessage(error))
+    return null
   }
+}
 
-  // G8 (39 号修复): 缓存命中直接复用 (query + 候选 path 指纹 + purpose + topK)
-  const candidatesKey = candidates.map((c) => c.path ?? c.title).join("|")
-  const cacheKey = `${query}::${candidatesKey}::${options.purpose ?? ""}::${options.topK ?? "all"}`
-  const cached = rerankCache.get(cacheKey)
-  if (cached && Date.now() - cached.cachedAt < RERANK_CACHE_TTL_MS) {
-    return (cached.result as T[]).slice(0, options.topK ?? cached.result.length)
-  }
-
-  const storeState = options.llmConfig && options.rerankConfig ? null : useWikiStore.getState()
-  const rawLlmConfig = options.llmConfig ?? storeState!.llmConfig
-  const rerankConfig = options.rerankConfig ?? storeState!.rerankConfig
-  const llmConfig = resolveDefaultModel(rawLlmConfig)
-  const modelConfig = resolveRerankModel(llmConfig, rerankConfig)
-  if (!modelConfig) {
-    return candidates.slice(0, options.topK ?? candidates.length)
-  }
-
-  const candidateLimit = Math.min(
-    candidates.length,
-    Math.max(options.topK ?? 0, rerankConfig.maxCandidates),
-  )
+async function runLlmJsonRerank<T extends RerankCandidate>(
+  modelConfig: LlmConfig,
+  query: string,
+  candidates: T[],
+  candidateLimit: number,
+  options: RerankOptions,
+): Promise<RankedRerankResult<T> | null> {
   const candidateSlice = candidates.slice(0, candidateLimit)
   const prompt = buildPrompt(query, candidateSlice, options.purpose)
-
-  if (isRerankCapableEndpoint(modelConfig)) {
-    try {
-      const directResults = await requestDirectRerank(
-        modelConfig,
-        query,
-        candidateSlice.map((candidate) => [candidate.title, candidate.snippet, candidate.source, candidate.path].filter(Boolean).join("\n")),
-        AbortSignal.timeout(45000),
-      )
-      const ordered: T[] = []
-      const used = new Set<number>()
-      for (const item of directResults) {
-        if (!Number.isInteger(item.index) || item.index < 0 || item.index >= candidateSlice.length || used.has(item.index)) continue
-        used.add(item.index)
-        ordered.push(candidateSlice[item.index] as T)
-      }
-      for (let index = 0; index < candidateSlice.length; index += 1) {
-        if (used.has(index)) continue
-        ordered.push(candidateSlice[index] as T)
-      }
-      const result = [...ordered, ...candidates.slice(candidateLimit)]
-      const finalResult = result.slice(0, options.topK ?? result.length)
-      // G8: 写缓存 (容量上限 LRU 近似: 超限删最旧)
-      if (rerankCache.size >= RERANK_CACHE_MAX_ENTRIES) {
-        const oldest = rerankCache.keys().next().value
-        if (oldest !== undefined) rerankCache.delete(oldest)
-      }
-      rerankCache.set(cacheKey, { candidatesKey, result: finalResult, cachedAt: Date.now() })
-      return finalResult
-    } catch (error) {
-      console.warn("[rerank] direct rerank endpoint failed, using original order:", toErrorMessage(error))
-      return candidates.slice(0, options.topK ?? candidates.length)
-    }
-  }
-
   let content = ""
   let streamErrorMessage: string | null = null
 
@@ -205,8 +293,6 @@ export async function rerankCandidates<T extends RerankCandidate>(
     },
     onDone: () => {},
     onError: (error) => {
-      // 存 message 而非 Error 对象：本函数只用文案做 warn，且 string 闭包变量
-      // 不触发 TS 对 Error | null 闭包赋值的 CFA 窄化（await 后误判为 null）。
       streamErrorMessage = toErrorMessage(error)
     },
   }, AbortSignal.timeout(45000), {
@@ -216,7 +302,7 @@ export async function rerankCandidates<T extends RerankCandidate>(
 
   if (streamErrorMessage) {
     console.warn("[rerank] falling back to original order:", streamErrorMessage)
-    return candidates.slice(0, options.topK ?? candidates.length)
+    return null
   }
 
   let parsed: RerankResponse
@@ -224,12 +310,13 @@ export async function rerankCandidates<T extends RerankCandidate>(
     parsed = extractJsonObject(content)
   } catch (error) {
     console.warn("[rerank] could not parse response, using original order:", error)
-    return candidates.slice(0, options.topK ?? candidates.length)
+    return null
   }
 
   const byId = new Map(candidateSlice.map((candidate) => [candidate.id, candidate]))
   const ordered: T[] = []
   const used = new Set<string>()
+  const scoresById: Record<string, number> = {}
 
   for (const item of parsed.order ?? []) {
     if (!item?.id || used.has(item.id)) continue
@@ -237,6 +324,9 @@ export async function rerankCandidates<T extends RerankCandidate>(
     if (!candidate) continue
     used.add(item.id)
     ordered.push(candidate)
+    if (typeof item.score === "number") {
+      scoresById[item.id] = item.score
+    }
   }
 
   for (const candidate of candidateSlice) {
@@ -244,13 +334,101 @@ export async function rerankCandidates<T extends RerankCandidate>(
     ordered.push(candidate)
   }
 
-  const result = [...ordered, ...candidates.slice(candidateLimit)]
-  const finalResult = result.slice(0, options.topK ?? result.length)
-  // G8: 写缓存 (容量上限 LRU 近似: 超限删最旧)
-  if (rerankCache.size >= RERANK_CACHE_MAX_ENTRIES) {
-    const oldest = rerankCache.keys().next().value
-    if (oldest !== undefined) rerankCache.delete(oldest)
+  const merged = [...ordered, ...candidates.slice(candidateLimit)]
+  return {
+    candidates: merged.slice(0, options.topK ?? merged.length),
+    provider: RANK_SCORE_PROVIDERS.LLM_JSON,
+    partial: false,
+    scoredCount: used.size,
+    scoresById,
   }
-  rerankCache.set(cacheKey, { candidatesKey, result: finalResult, cachedAt: Date.now() })
-  return finalResult
+}
+
+export async function rerankCandidatesWithMeta<T extends RerankCandidate>(
+  query: string,
+  candidates: T[],
+  options: RerankOptions = {},
+): Promise<RankedRerankResult<T>> {
+  if (candidates.length <= 1) {
+    return buildRrfFallbackResult(candidates, options.topK)
+  }
+
+  const offlineMode = options.offlineMode ?? useWikiStore.getState().offlineMode
+  const storeState = options.llmConfig && options.rerankConfig ? null : useWikiStore.getState()
+  const rerankConfig = options.rerankConfig ?? storeState?.rerankConfig
+  const tauriRuntime = isTauri()
+
+  if (options.useLocalRustRerank !== true && rerankConfig?.enabled === false) {
+    return buildRrfFallbackResult(candidates, options.topK)
+  }
+
+  const wantsLocalRust =
+    options.useLocalRustRerank === true ||
+    (options.useLocalRustRerank !== false &&
+      tauriRuntime &&
+      (offlineMode || rerankConfig?.recipe === "local" || Boolean(options.localModelPath)))
+
+  if (offlineMode && !(wantsLocalRust && tauriRuntime)) {
+    return buildRrfFallbackResult(candidates, options.topK)
+  }
+
+  const dataVersion = useWikiStore.getState().dataVersion
+  if (dataVersion !== rerankCacheDataVersion) {
+    invalidateRerankCache()
+    rerankCacheDataVersion = dataVersion
+  }
+
+  const modeTag = wantsLocalRust && tauriRuntime ? "local_rust" : "remote"
+  const candidatesKey = candidates.map((c) => c.path ?? c.title).join("|")
+  const cacheKey = `${modeTag}::${query}::${candidatesKey}::${options.purpose ?? ""}::${options.topK ?? "all"}`
+  const cached = rerankCache.get(cacheKey)
+  if (cached && Date.now() - cached.cachedAt < RERANK_CACHE_TTL_MS) {
+    const cachedResult = cached.result as RankedRerankResult<T>
+    return {
+      ...cachedResult,
+      candidates: cachedResult.candidates.slice(0, options.topK ?? cachedResult.candidates.length),
+    }
+  }
+
+  const maxCandidates = rerankConfig?.maxCandidates ?? candidates.length
+  const candidateLimit = Math.min(candidates.length, Math.max(options.topK ?? 0, maxCandidates))
+
+  if (wantsLocalRust && tauriRuntime) {
+    const localResult = await runLocalRustRerank(query, candidates, candidateLimit, options, offlineMode)
+    if (localResult) {
+      writeCacheEntry(cacheKey, candidatesKey, localResult)
+      return localResult
+    }
+    return buildRrfFallbackResult(candidates, options.topK)
+  }
+
+  if (offlineMode) {
+    return buildRrfFallbackResult(candidates, options.topK)
+  }
+
+  const rawLlmConfig = options.llmConfig ?? storeState!.llmConfig
+  const llmConfig = resolveDefaultModel(rawLlmConfig)
+  const modelConfig = rerankConfig ? resolveRerankModel(llmConfig, rerankConfig) : null
+  if (!modelConfig) {
+    return buildRrfFallbackResult(candidates, options.topK)
+  }
+
+  const remoteResult = isRerankCapableEndpoint(modelConfig)
+    ? await runDirectHttpRerank(modelConfig, query, candidates, candidateLimit, options.topK)
+    : await runLlmJsonRerank(modelConfig, query, candidates, candidateLimit, options)
+
+  if (!remoteResult) {
+    return buildRrfFallbackResult(candidates, options.topK)
+  }
+  writeCacheEntry(cacheKey, candidatesKey, remoteResult)
+  return remoteResult
+}
+
+export async function rerankCandidates<T extends RerankCandidate>(
+  query: string,
+  candidates: T[],
+  options: RerankOptions = {},
+): Promise<T[]> {
+  const result = await rerankCandidatesWithMeta(query, candidates, options)
+  return result.candidates
 }
