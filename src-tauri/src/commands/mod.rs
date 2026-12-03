@@ -26,6 +26,7 @@ pub mod mcp_stdio;
 pub mod power;
 pub mod process_tree;
 pub mod project;
+pub mod reference_pack;
 pub mod secret_store;
 pub mod skill_bundle;
 pub mod skill_bundle_manifest;

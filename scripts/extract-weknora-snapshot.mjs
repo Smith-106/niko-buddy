@@ -73,7 +73,7 @@ print(json.dumps(out, ensure_ascii=False))
 
 let extracted
 try {
-  const stdout = execFileSync("python", ["-c", PY_EXTRACT], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
+  const stdout = execFileSync("python", ["-X", "utf8", "-c", PY_EXTRACT], { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 })
   extracted = JSON.parse(stdout)
 } catch (error) {
   fail(1, `抽取失败：${error instanceof Error ? error.message : String(error)}`)

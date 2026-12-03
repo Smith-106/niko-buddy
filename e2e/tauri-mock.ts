@@ -318,6 +318,24 @@ export const MOCK_INIT = `
         case "read_file_as_base64": return { path: args && args.path, base64: "" };
         case "get_executable_dir": return "C:/mock/exe";
         case "get_resource_dir": return "C:/mock/res";
+        case "reference_pack_inspect":
+          return {
+            packPath: (args && args.packPath) || "D:/writing/_reference-packs/weknora-wiki-v1.sqlite",
+            packId: "weknora-wiki-v1",
+            schemaVersion: "reference-pack/1.0",
+            totalPages: 103135,
+            sizeBytes: 512000000,
+            collectionCounts: { craft: 8584, world_ref: 74234, stem_ref: 20317 },
+            builtAt: "2026-12-03T05:00:00Z",
+          };
+        case "reference_pack_search":
+          return {
+            packPath: (args && args.packPath) || "D:/writing/_reference-packs/weknora-wiki-v1.sqlite",
+            query: (args && args.query) || "",
+            matchMode: "and",
+            elapsedMs: 4.2,
+            hits: [],
+          };
         default: return null;
       }
     }

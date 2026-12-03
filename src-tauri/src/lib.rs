@@ -82,6 +82,110 @@ fn set_proxy_env(config: proxy::ProxyConfig) -> String {
     summary
 }
 
+fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    // Let the PDF extractor find the bundled pdfium dynamic
+    // library via Tauri's platform-correct resource path.
+    use tauri::Manager;
+    if let Some(window) = app.get_webview_window("main") {
+        reinforce_window_focus(&window);
+    }
+    if let Ok(dir) = app.path().resource_dir() {
+        commands::fs::set_resource_dir_hint(dir);
+    }
+    // Apply user-configured global HTTP proxy by setting
+    // HTTP_PROXY / HTTPS_PROXY / NO_PROXY env vars BEFORE
+    // any HTTP request is made. tauri-plugin-http's reqwest
+    // client reads these on first construction. Lives next
+    // to the resource-dir hint so the proxy applies to
+    // everything: LLM, embedding, update check, deep
+    // research, captioning. See src-tauri/src/proxy.rs.
+    if let Ok(dir) = app.path().app_data_dir() {
+        let store_path = dir.join("app-state.json");
+        log::debug!("[proxy] reading from {}", store_path.display());
+        let summary = proxy::apply_proxy_env_from_store(&store_path);
+        log::info!("[proxy] {summary}");
+    } else {
+        log::warn!("[proxy] could not resolve app_data_dir");
+    }
+    // G1 / TASK-002：在 setup 阶段一次性初始化进程级 FsScope 应用目录边界。
+    let fs_scope_app_data_dir = app.path().app_data_dir().ok();
+    let fs_scope_user_assets_root = fs_scope_app_data_dir
+        .as_ref()
+        .map(|d| d.join(".niko-buddy").join("user-assets"));
+    crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs {
+        app_data_dir: fs_scope_app_data_dir,
+        app_config_dir: app.path().app_config_dir().ok(),
+        app_local_data_dir: app.path().app_local_data_dir().ok(),
+        resource_dir: app.path().resource_dir().ok(),
+        executable_dir: std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(std::path::Path::to_path_buf)),
+        user_assets_root: fs_scope_user_assets_root,
+    });
+    // Registry of running `claude` subprocesses, keyed by the
+    // frontend-generated stream id. Populated by claude_cli_spawn,
+    // drained on process exit or by claude_cli_kill.
+    app.manage(CanonCommandState::default());
+    app.manage(commands::claude_cli::ClaudeCliState::default());
+    app.manage(commands::antigravity_acp::AntigravityAcpState::default());
+    app.manage(commands::antigravity_subagent::AntigravitySubagentState::default());
+    app.manage(commands::codex_cli::CodexCliState::default());
+    app.manage(commands::mcp_stdio::McpStdioState::default());
+    app.manage(commands::cursor_cli::CursorProxyState::default());
+    app.manage(commands::file_sync::FileSyncState::default());
+    // G2a：手动 / 后台调度器状态（间隔触发 push/pull；全局开关关闭即停机）。
+    app.manage(commands::sync_scheduler::SyncSchedulerState::default());
+    // 架构-1：{project}/.novel/status.json 独立监听器（novel-status-changed 事件）。
+    app.manage(status_watcher::StatusWatcherState::default());
+    // 对外 MCP 控制面句柄：默认未启动，由设置页「外部控制」开关显式开启。
+    app.manage(mcp_server::McpServerHandle::default());
+    // MCP 控制面的 Rust⇄WebView 状态桥（待决请求表）。
+    app.manage(mcp_server::state_bridge::StateBridgeState::new());
+    // 受信任工作区根目录白名单存储（Stage 1 Lifecycle）：持久化至 app_data_dir/trusted-workspaces.json。
+    let trusted_workspaces = match app.path().app_data_dir() {
+        Ok(dir) => {
+            let store_path = dir.join("trusted-workspaces.json");
+            match mcp_server::trusted_workspaces::TrustedWorkspacesStore::load_or_new_with_protected_dirs(
+                store_path,
+                vec![dir.clone()],
+            ) {
+                Ok(store) => std::sync::Arc::new(store),
+                Err(e) => {
+                    log::error!(
+                        "[trusted-workspaces] failed to initialize store (falling back to in-memory with protected app_data_dir): {e}"
+                    );
+                    std::sync::Arc::new(
+                        mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory_with_protected_dirs(
+                            vec![dir],
+                        ),
+                    )
+                }
+            }
+        }
+        Err(e) => {
+            log::warn!("[trusted-workspaces] could not resolve app_data_dir: {e}");
+            std::sync::Arc::new(mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory())
+        }
+    };
+    app.manage(trusted_workspaces);
+    // P1-IMP-10：启动向量对账在后台执行，绝不阻塞窗口创建（tokio::spawn
+    // 同一运行时；setup 完成后即返回）。
+    tauri::async_runtime::spawn(async move {
+        // 先让 setup 完成，避免与窗口初始化争抢（纯卫生性延迟）。
+        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        match commands::vectorstore::run_startup_reconcile(String::new(), Vec::new()).await {
+            Ok(report) => log::debug!(
+                "[vectorstore] startup reconcile primed (skipped={})",
+                report.skipped
+            ),
+            Err(e) => {
+                log::debug!("[vectorstore] startup reconcile prime failed (non-fatal): {e}")
+            }
+        }
+    });
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // G-5 / TASK-002 fail-loud 自检：写入权限矩阵的硬规则必须在启动时成立。
@@ -137,119 +241,7 @@ pub fn run() {
     ));
 
     builder
-        .setup(|app| {
-            // Let the PDF extractor find the bundled pdfium dynamic
-            // library via Tauri's platform-correct resource path.
-            use tauri::Manager;
-            if let Some(window) = app.get_webview_window("main") {
-                reinforce_window_focus(&window);
-            }
-            if let Ok(dir) = app.path().resource_dir() {
-                commands::fs::set_resource_dir_hint(dir);
-            }
-            // Apply user-configured global HTTP proxy by setting
-            // HTTP_PROXY / HTTPS_PROXY / NO_PROXY env vars BEFORE
-            // any HTTP request is made. tauri-plugin-http's reqwest
-            // client reads these on first construction. Lives next
-            // to the resource-dir hint so the proxy applies to
-            // everything: LLM, embedding, update check, deep
-            // research, captioning. See src-tauri/src/proxy.rs.
-            if let Ok(dir) = app.path().app_data_dir() {
-                let store_path = dir.join("app-state.json");
-                log::debug!("[proxy] reading from {}", store_path.display());
-                let summary = proxy::apply_proxy_env_from_store(&store_path);
-                log::info!("[proxy] {summary}");
-            } else {
-                log::warn!("[proxy] could not resolve app_data_dir");
-            }
-            // G1 / TASK-002：在 setup 阶段一次性初始化进程级 FsScope 应用目录边界。
-            let fs_scope_app_data_dir = app.path().app_data_dir().ok();
-            let fs_scope_user_assets_root = fs_scope_app_data_dir
-                .as_ref()
-                .map(|d| d.join(".niko-buddy").join("user-assets"));
-            crate::fs_scope::init_app_dirs(crate::fs_scope::AppDirs {
-                app_data_dir: fs_scope_app_data_dir,
-                app_config_dir: app.path().app_config_dir().ok(),
-                app_local_data_dir: app.path().app_local_data_dir().ok(),
-                resource_dir: app.path().resource_dir().ok(),
-                executable_dir: std::env::current_exe()
-                    .ok()
-                    .and_then(|p| p.parent().map(std::path::Path::to_path_buf)),
-                user_assets_root: fs_scope_user_assets_root,
-            });
-            // Registry of running `claude` subprocesses, keyed by the
-            // frontend-generated stream id. Populated by claude_cli_spawn,
-            // drained on process exit or by claude_cli_kill.
-            app.manage(CanonCommandState::default());
-            app.manage(commands::claude_cli::ClaudeCliState::default());
-            app.manage(commands::antigravity_acp::AntigravityAcpState::default());
-            app.manage(commands::antigravity_subagent::AntigravitySubagentState::default());
-            app.manage(commands::codex_cli::CodexCliState::default());
-            app.manage(commands::mcp_stdio::McpStdioState::default());
-            app.manage(commands::cursor_cli::CursorProxyState::default());
-            app.manage(commands::file_sync::FileSyncState::default());
-            // G2a：手动 / 后台调度器状态（间隔触发 push/pull；全局开关关闭即停机）。
-            app.manage(commands::sync_scheduler::SyncSchedulerState::default());
-            // 架构-1：{project}/.novel/status.json 独立监听器（novel-status-changed 事件）。
-            app.manage(status_watcher::StatusWatcherState::default());
-            // 对外 MCP 控制面句柄：默认未启动，由设置页「外部控制」开关显式开启。
-            app.manage(mcp_server::McpServerHandle::default());
-            // MCP 控制面的 Rust⇄WebView 状态桥（待决请求表）。
-            app.manage(mcp_server::state_bridge::StateBridgeState::new());
-            // 受信任工作区根目录白名单存储（Stage 1 Lifecycle）：持久化至 app_data_dir/trusted-workspaces.json。
-            let trusted_workspaces = match app.path().app_data_dir() {
-                Ok(dir) => {
-                    let store_path = dir.join("trusted-workspaces.json");
-                    match mcp_server::trusted_workspaces::TrustedWorkspacesStore::load_or_new_with_protected_dirs(
-                        store_path,
-                        vec![dir.clone()],
-                    ) {
-                        Ok(store) => std::sync::Arc::new(store),
-                        Err(e) => {
-                            log::error!(
-                                "[trusted-workspaces] failed to initialize store (falling back to in-memory with protected app_data_dir): {e}"
-                            );
-                            std::sync::Arc::new(
-                                mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory_with_protected_dirs(
-                                    vec![dir],
-                                ),
-                            )
-                        }
-                    }
-                }
-                Err(e) => {
-                    log::warn!("[trusted-workspaces] could not resolve app_data_dir: {e}");
-                    std::sync::Arc::new(
-                        mcp_server::trusted_workspaces::TrustedWorkspacesStore::in_memory(),
-                    )
-                }
-            };
-            app.manage(trusted_workspaces);
-            // P1-IMP-10：启动向量对账在后台执行，绝不阻塞窗口创建（tokio::spawn
-            // 同一运行时；setup 完成后即返回）。setup 阶段 Rust 侧没有任何项目
-            // 清单 —— 项目路径与 expected chunk 清单均由前端驱动 —— 因此后台
-            // pass 以空清单调用 run_startup_reconcile：其空清单契约是安全
-            // no-op（skipped=true，永不读删库），保证该入口在真实清单到达前
-            // 始终可用且无害。全量对账（scan → reconcile_chunks 产计划 →
-            // to_upsert 按 page_id 归组原子执行 → to_delete_pages）由前端在
-            // 重建/重索引流程尾部经 vector_run_startup_reconcile 同步调用
-            // （重建命令尾部同步调用；reconcile-pending.jsonl 优先消费）。
-            tauri::async_runtime::spawn(async move {
-                // 先让 setup 完成，避免与窗口初始化争抢（纯卫生性延迟）。
-                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                match commands::vectorstore::run_startup_reconcile(String::new(), Vec::new()).await
-                {
-                    Ok(report) => log::debug!(
-                        "[vectorstore] startup reconcile primed (skipped={})",
-                        report.skipped
-                    ),
-                    Err(e) => {
-                        log::debug!("[vectorstore] startup reconcile prime failed (non-fatal): {e}")
-                    }
-                }
-            });
-            Ok(())
-        })
+        .setup(setup_app)
         .invoke_handler(tauri::generate_handler![
             agent_gate::confirm_gate_classify,
             agent_gate::confirm_gate_pending,
@@ -416,6 +408,8 @@ pub fn run() {
             canon::commands::canon_search,
             canon::commands::canon_upsert_entities,
             commands::web_fetch::safe_fetch_web_page,
+            commands::reference_pack::reference_pack_inspect,
+            commands::reference_pack::reference_pack_search,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

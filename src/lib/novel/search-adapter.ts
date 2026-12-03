@@ -14,6 +14,7 @@ import { loadSnapshot, listSnapshots } from "./chapter-ingest"
 import { rankByBm25, tokenizeForBm25 } from "./bm25-ranking"
 import { loadFtsIndex, searchFtsIndex } from "./fts-index"
 import { computeQueryHash, createRetrievalTrace } from "./retrieval-trace"
+import { searchReferencePack } from "./reference-pack-reader"
 import type { RetrievalSpanSink } from "./retrieval-span"
 import { applyShardRecall, type ShardRecallSpec } from "./shard-routing"
 import {
@@ -780,6 +781,8 @@ export interface DualTrackParams extends Omit<NovelSearchParams, "includeCanon">
   trustFilterEnabled?: boolean
   /** E-06 (C-2): path → trust 档位映射 (消费方提供; blocked 条目被剔除)。 */
   trustGrades?: Record<string, TrustGrade>
+  /** Phase 1A / G1：可选离线 SQLite 参考包路径（如 `weknora-wiki-v1.sqlite`），纳入通道 B。 */
+  referencePackPath?: string
 }
 
 export interface DualTrackResult {
@@ -867,6 +870,7 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
     hardInjectCapChars: _hardInjectCapChars,
     trustFilterEnabled: _trustFilterEnabled,
     trustGrades: _trustGrades,
+    referencePackPath: _referencePackPath,
     ...searchOptions
   } = params
   const ranked = await novelMixedSearch({
@@ -917,47 +921,8 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
   // 字段 → 结构性 no-op 安全网）。
   assertNoTechLeak(filteredRanked)
 
-  // P1-IMP-17: 通道 B 双源 — KB-VIEW 条目关键词/域匹配零 LLM 检索。
-  // 对 routed.collections 允许的 KB-VIEW 非 tech 条目做 query 关键词命中。
-  // 零命中 → kbReferences=[] 字节级不变；独立预算不复用 hardInject（LightRAG 分通道）。
-  const kbReferences: KbReferenceEntry[] = []
-  if (params.intent) {
-    const routed = routeByQueryIntent(params.intent)
-    const referenceBudget = 2048
-    let refChars = 0
-    // P1-IMP-17 修复（三模型共识 F1）：复用 tokenizeForBm25（零依赖 CJK
-    // bigram + ASCII 词元）替代 split(/\s+/)——中文无空格 query 不再成单巨型 token。
-    // K-4：提至循环外单次分词，避免全库条目 O(N) 重复分词。
-    const tokens = tokensForKbMatch(params.query)
-    const cols = (kbRoutingView as { collections?: Record<string, Array<Record<string, unknown>>> }).collections ?? {}
-    for (const collection of routed.collections) {
-      /* v8 ignore next -- 台账 search-adapter.ts L767：routeByQueryIntent 的 collections 按 K-11 安全不变量恒不含 tech（见 search-strategy.ts L147 注释），此处是出口兜底断言 */
-      if (collection === "tech") continue // K-11 安全不变量
-      const entries = cols[collection] ?? []
-      for (const entry of entries) {
-        const name = String(entry["name"] ?? "")
-        const title = String(entry["title"] ?? "")
-        const domain = Array.isArray(entry["domain"]) ? (entry["domain"] as string[]).join(" ") : ""
-        const hay = `${name} ${title} ${domain}`.toLowerCase()
-        // 关键词命中：query 任一 ≥2 字 token 出现在 name/title/domain
-        const hit = tokens.some((t) => hay.includes(t))
-        if (!hit) continue
-        const summary = entry["purpose"] ? String(entry["purpose"]).slice(0, 200) : undefined
-        const entryText = `${title} ${summary ?? ""}`
-        if (refChars + entryText.length > referenceBudget) break
-        kbReferences.push({
-          collection,
-          name,
-          title,
-          summary,
-          path: `reference/${collection}/${name}`,
-          trust: String(entry["trust"] ?? "reference_only"),
-          query_intent: Array.isArray(entry["query_intent"]) ? (entry["query_intent"] as string[]) : [],
-        })
-        refChars += entryText.length
-      }
-    }
-  }
+  // P1-IMP-17: 通道 B 双源 — KB-VIEW 条目 + 可选离线 SQLite 参考包零 LLM 检索。
+  const kbReferences = await collectKbReferencesForDualTrack(params, gaps)
 
   return {
     hardInject,
@@ -971,6 +936,93 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
       truncatedCount,
     },
   }
+}
+
+async function collectKbReferencesForDualTrack(
+  params: DualTrackParams,
+  gaps: KbGap[],
+): Promise<KbReferenceEntry[]> {
+  const kbReferences: KbReferenceEntry[] = []
+  if (!params.intent) return kbReferences
+  const routed = routeByQueryIntent(params.intent)
+  const referenceBudget = 2048
+  let refChars = 0
+  const tokens = tokensForKbMatch(params.query)
+  const cols = (kbRoutingView as { collections?: Record<string, Array<Record<string, unknown>>> }).collections ?? {}
+  for (const collection of routed.collections) {
+    /* v8 ignore next -- 台账 search-adapter.ts L767：routeByQueryIntent 的 collections 按 K-11 安全不变量恒不含 tech（见 search-strategy.ts L147 注释），此处是出口兜底断言 */
+    if (collection === "tech") continue // K-11 安全不变量
+    const entries = cols[collection] ?? []
+    for (const entry of entries) {
+      const name = String(entry["name"] ?? "")
+      const title = String(entry["title"] ?? "")
+      const domain = Array.isArray(entry["domain"]) ? (entry["domain"] as string[]).join(" ") : ""
+      const hay = `${name} ${title} ${domain}`.toLowerCase()
+      const hit = tokens.some((t) => hay.includes(t))
+      if (!hit) continue
+      const summary = entry["purpose"] ? String(entry["purpose"]).slice(0, 200) : undefined
+      const entryText = `${title} ${summary ?? ""}`
+      if (refChars + entryText.length > referenceBudget) break
+      kbReferences.push({
+        collection,
+        name,
+        title,
+        summary,
+        path: `reference/${collection}/${name}`,
+        trust: String(entry["trust"] ?? "reference_only"),
+        query_intent: Array.isArray(entry["query_intent"]) ? (entry["query_intent"] as string[]) : [],
+      })
+      refChars += entryText.length
+    }
+  }
+  if (params.referencePackPath && refChars < referenceBudget) {
+    const allowedCols = routed.collections.filter((c) => c !== "tech" && c !== "blocked")
+    if (allowedCols.length > 0) {
+      try {
+        const packOut = await searchReferencePack({
+          packPath: params.referencePackPath,
+          query: params.query,
+          collections: allowedCols,
+          limit: 6,
+        })
+        assertNoTechLeak(packOut.hits)
+        for (const hit of packOut.hits) {
+          const summary = (hit.snippet || hit.summary || "").slice(0, 200) || undefined
+          const entryText = `${hit.title} ${summary ?? ""}`
+          if (refChars + entryText.length > referenceBudget) break
+          kbReferences.push({
+            collection: hit.collection,
+            name: hit.slug || hit.id,
+            title: hit.title,
+            summary,
+            path: hit.path,
+            trust: hit.trust || "reference_only",
+            query_intent: [params.intent],
+          })
+          refChars += entryText.length
+        }
+      } catch (err) {
+        const msg = toErrorMessage(err)
+        if (
+          msg.includes("FS_SCOPE_DENIED") ||
+          msg.includes("REFERENCE_PACK_BLOCKED_COLLECTION") ||
+          msg.includes("tech 隔离断言失败")
+        ) {
+          throw err
+        }
+        logger.warn("Novel Search", "[retrieveDualTrack] referencePack unavailable, degrading locally", {
+          packPath: params.referencePackPath,
+          error: msg,
+        })
+        gaps.push({
+          collection: "reference_pack",
+          impactedIntents: [params.intent],
+          message: `reference_pack_unavailable: ${msg}`,
+        })
+      }
+    }
+  }
+  return kbReferences
 }
 
 // M11-3: 效用重排（E-02 C-7）+ multi-query 机械层（64 号）已迁至

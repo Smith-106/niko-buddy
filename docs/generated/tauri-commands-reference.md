@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
-> 生成时间：2026-12-02（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**162**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 生成时间：2026-12-03（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
+> 注册数：**164**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（162）
+## 注册命令（164）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -131,6 +131,8 @@
 | `open_file_location` | project | ✓ |
 | `open_project` | project | ✓ |
 | `open_project_folder` | project | ✓ |
+| `reference_pack_inspect` | reference_pack | ✓ |
+| `reference_pack_search` | reference_pack | ✓ |
 | `secret_available` | secret_store | ✓ |
 | `secret_delete` | secret_store | ✓ |
 | `secret_put` | secret_store | ✓ |

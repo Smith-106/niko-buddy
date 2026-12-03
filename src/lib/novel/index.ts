@@ -1776,12 +1776,7 @@ export type {
 } from "./character-workstation-store"
 
 // ── W4-13：会话上下文摘要显式命名导出（供 chat-panel 经 barrel 消费）──
-export {
-  buildSessionContextSummary,
-  selectContextHistoryMessages,
-  isSessionSummaryFresh,
-  normalizeSessionContextSummary,
-} from "./session-summary"
+export { buildSessionContextSummary, selectContextHistoryMessages, isSessionSummaryFresh, normalizeSessionContextSummary } from "./session-summary"
 export type { SessionContextSummary } from "./session-summary-types"
 
 // ── STD-W4-16：MCP 远程载荷审计显式命名导出（供 remote-transport 经 barrel 消费）──
@@ -1791,46 +1786,13 @@ export { auditRagSource, isRagTrustAllowed } from "./rag-trust-audit"
 export type { RagTrustInput, RagTrustVerdict } from "./rag-trust-audit"
 
 // ── G4：大纲与 Brief 冲突/钩子契约、前置事实拦截与爽感节奏专项返修 ──
-export {
-  LITERARY_CONTRACT_FOOTER,
-  LITERARY_CONTRACT_HEADER,
-  appendLiteraryContractToTaskBrief,
-  buildLiteraryContractPromptBlock,
-  extractLiteraryContractFromOutlineChapter,
-  normalizeLiteraryContractInput,
-  parseLiteraryContractFromTaskBrief,
-  taskBriefHasLiteraryContract,
-  validateLiteraryContract,
-  validateOutlineLiteraryContract,
-} from "./literary-contract"
-export type {
-  ChapterLiteraryContract,
-  LiteraryContractCarrier,
-  LiteraryContractIssueCode,
-  LiteraryContractIssueField,
-  LiteraryContractValidationIssue,
-  LiteraryContractValidationResult,
-} from "./literary-contract"
-export {
-  loadProjectChaptersForFactCheck,
-  numericFindingsToReviewResults,
-  runFactCheckMechanicalPreflight,
-  snapshotFactCheckToReviewResults,
-} from "./fact-check-preflight"
-export type {
-  FactCheckPreflightOptions,
-  FactCheckPreflightResult,
-  LoadedProjectChapter,
-} from "./fact-check-preflight"
-export {
-  DEFAULT_PACING_TARGET,
-  DEFAULT_THRILL_TARGET,
-  THRILL_PACING_DIRECTIVE_HEADER,
-  buildThrillPacingRepairDirective,
-  diagnoseThrillPacingNeeds,
-} from "./thrill-pacing-repair"
-export type {
-  BuildThrillPacingDirectiveInput,
-  ThrillPacingDiagnosis,
-  ThrillPacingThresholds,
-} from "./thrill-pacing-repair"
+export { LITERARY_CONTRACT_FOOTER, LITERARY_CONTRACT_HEADER, appendLiteraryContractToTaskBrief, buildLiteraryContractPromptBlock, extractLiteraryContractFromOutlineChapter, normalizeLiteraryContractInput, parseLiteraryContractFromTaskBrief, taskBriefHasLiteraryContract, validateLiteraryContract, validateOutlineLiteraryContract } from "./literary-contract"
+export type { ChapterLiteraryContract, LiteraryContractCarrier, LiteraryContractIssueCode, LiteraryContractIssueField, LiteraryContractValidationIssue, LiteraryContractValidationResult } from "./literary-contract"
+export { loadProjectChaptersForFactCheck, numericFindingsToReviewResults, runFactCheckMechanicalPreflight, snapshotFactCheckToReviewResults } from "./fact-check-preflight"
+export type { FactCheckPreflightOptions, FactCheckPreflightResult, LoadedProjectChapter } from "./fact-check-preflight"
+export { DEFAULT_PACING_TARGET, DEFAULT_THRILL_TARGET, THRILL_PACING_DIRECTIVE_HEADER, buildThrillPacingRepairDirective, diagnoseThrillPacingNeeds } from "./thrill-pacing-repair"
+export type { BuildThrillPacingDirectiveInput, ThrillPacingDiagnosis, ThrillPacingThresholds } from "./thrill-pacing-repair"
+
+// ── Phase 1A / G1：本地 SQLite FTS5 只读参考包检索客户端 ──
+export { DEFAULT_REFERENCE_LIMIT, DEFAULT_WEKNORA_PACK_ID, MAX_REFERENCE_LIMIT, inspectReferencePack, searchReferencePack } from "./reference-pack-reader"
+export type { ReferencePackHit, ReferencePackHitRaw, ReferencePackInspectResult, ReferencePackSearchIpcResponse, ReferencePackSearchOutput, SearchReferencePackOptions } from "./reference-pack-reader"
