@@ -8,6 +8,7 @@ import {
 } from "@/lib/azure-openai"
 import { normalizeEndpoint } from "@/lib/endpoint-normalizer"
 import { DEFAULT_MAX_CONTEXT_TOKENS } from "./llm-context-limits"
+import { applyJsonSchemaOverride } from "./llm-schema-adapter"
 import {
   createResponsesTextParser,
   createResponsesToolDeltaParser,
@@ -21,18 +22,8 @@ import {
   parseOpenAiLine,
   parseOpenAiToolDelta,
 } from "@/lib/llm-stream-parsers"
-import type {
-  AnthropicThinkingBlock,
-  StreamThinkingDelta,
-  StreamToolCallDelta,
-  StreamUsage,
-} from "@/lib/llm-stream-parsers"
-export type {
-  AnthropicThinkingBlock,
-  StreamThinkingDelta,
-  StreamToolCallDelta,
-  StreamUsage,
-} from "@/lib/llm-stream-parsers"
+import type { AnthropicThinkingBlock, StreamThinkingDelta, StreamToolCallDelta, StreamUsage } from "@/lib/llm-stream-parsers"
+export type { AnthropicThinkingBlock, StreamThinkingDelta, StreamToolCallDelta, StreamUsage } from "@/lib/llm-stream-parsers"
 
 export type ContentBlock =
   | { type: "text"; text: string; cacheControl?: boolean }
@@ -76,7 +67,6 @@ export interface RequestOverrides {
   /** Optional run-scoped telemetry attribution ID; never serialized to provider wire payloads. */
   traceRunId?: string
 }
-
 
 export type PromptCacheStrategy = "explicit" | "implicit" | "none"
 
@@ -424,6 +414,7 @@ function buildResponsesBody(
   if (promptCacheKey && supportsOpenAiPromptCacheKey(config)) {
     body.prompt_cache_key = promptCacheKey
   }
+  applyJsonSchemaOverride("responses", body, overrides?.jsonSchema)
 
   return body
 }
@@ -568,6 +559,7 @@ function buildOpenAiCompatibleBody(
   }
   adaptOpenAiStrictCompletionBody(config, body)
   adaptKimiBody(config, body)
+  applyJsonSchemaOverride(config.provider === "ollama" ? "ollama" : "openai", body, overrides?.jsonSchema)
 
   if (isDeepSeekEndpoint(config)) {
     if (reasoning.mode === "off") {
@@ -1160,12 +1152,12 @@ function buildGoogleBody(
     ? [{ functionDeclarations: toGoogleFunctionDeclarations(overrides.tools) }]
     : []
 
-  return {
+  return applyJsonSchemaOverride("google", {
     contents,
     ...(systemInstruction !== undefined ? { systemInstruction } : {}),
     ...(googleTools.length > 0 ? { tools: googleTools } : {}),
     ...(Object.keys(generationConfig).length > 0 ? { generationConfig } : {}),
-  }
+  }, overrides?.jsonSchema)
 }
 
 export function getProviderConfig(config: LlmConfig): ProviderConfig {

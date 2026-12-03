@@ -7,10 +7,12 @@
 
 pub mod archive;
 pub mod backfill;
+pub mod bitemporal;
 pub mod commands;
 pub mod commands_core;
 pub mod export;
 pub mod export_fs;
+pub mod rerank_local;
 pub mod search;
 pub mod search_scoring;
 pub mod store;

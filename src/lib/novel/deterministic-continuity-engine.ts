@@ -66,6 +66,19 @@ export {
   mergeContinuityFindings,
   suppressContinuityFindings,
 } from "./deterministic-continuity-denoise"
+import {
+  characterClaimConflictsToFindings,
+  reconcileCharacterClaims,
+  type CharacterClaim,
+} from "./physical-continuity-extractor"
+export {
+  reconcileCharacterClaims,
+  type CharacterClaim,
+  type CharacterClaimCategory,
+  type CharacterClaimConflict,
+  type CharacterClaimGrade,
+  type CharacterClaimReconciliationResult,
+} from "./physical-continuity-extractor"
 
 // ============================================================================
 // 类型导出 (ADR-30 ContinuityFinding discriminated union on type)
@@ -238,6 +251,8 @@ export interface ReadonlyStore {
   readonly containerEvents?: readonly ContainerStateEvent[]
   /** 51 号报告 G1: 集合基数快照 (set_count_drift)。缺失时跳过该检测器 (additive)。 */
   readonly setCountSnapshots?: readonly SetCountSnapshot[]
+  /** MOD-01 分级角色 Claim 对账切片 (additive, 可选)。 */
+  readonly characterClaims?: readonly CharacterClaim[]
 }
 
 /**
@@ -277,6 +292,12 @@ export interface ContinuityInput {
   characters: CharacterState[]
   snapshots: ChapterSnapshot[]
   currentChapter: number
+  timelineEvents?: readonly TimelineDriftEvent[]
+  barrierEvents?: readonly BarrierStateEvent[]
+  presenceEvents?: readonly PresenceEvent[]
+  containerEvents?: readonly ContainerStateEvent[]
+  setCountSnapshots?: readonly SetCountSnapshot[]
+  characterClaims?: readonly CharacterClaim[]
 }
 
 // ============================================================================
@@ -820,6 +841,12 @@ export function toConsistencyReviewResult(
  * ContinuityFinding[]。可选 overrideStore 参数: 传入则对 findings 应用 override
  * 降级 (ADR-34 跨检测持久自动降级 AC-006.5)。
  */
+function detectCharacterClaimsForStore(store: ReadonlyStore): ContinuityFinding[] {
+  const claims = store.characterClaims
+  if (!claims || claims.length === 0) return []
+  return characterClaimConflictsToFindings(reconcileCharacterClaims(claims).conflicts)
+}
+
 export function checkContinuity(
   store: ReadonlyStore,
   config: ContinuityEngineConfig = DEFAULT_CONTINUITY_CONFIG,
@@ -844,6 +871,8 @@ export function checkContinuity(
     detectPresencePath,
     detectContainerState,
     detectSetCountDrift,
+    // MOD-01 分级角色 Claim 对账 (additive, 缺失返回 [])
+    detectCharacterClaimsForStore,
   ]
   const rawFindings = detectors.flatMap((d) => d(store, config))
   // 53 号报告 P0-1: 三段式去噪链 (detect → merge → suppress, 镜像 pagegod
@@ -859,9 +888,8 @@ export function checkContinuity(
 
 /**
  * buildReadonlyStoreFromInput: ContinuityInput → ReadonlyStore 转换 helper。
- * 字段同构 (foreshadowing/subplots/characters/snapshots/currentChapter), 仅补
- * readonly 修饰供 checkContinuity 权威 API 消费。提取自 runContinuityEngine 供
- * 调用点迁移复用 (ADR-29 逐步迁移), 守 DRY 不在 4 调用点重复转换逻辑。
+ * 字段同构 (foreshadowing/subplots/characters/snapshots/currentChapter) 并透传
+ * 5 大物理切片与 characterClaims (仅在非 undefined 时展开以保旧调用方对象结构兼容)。
  */
 export function buildReadonlyStoreFromInput(input: ContinuityInput): ReadonlyStore {
   return {
@@ -870,6 +898,12 @@ export function buildReadonlyStoreFromInput(input: ContinuityInput): ReadonlySto
     characters: input.characters,
     snapshots: input.snapshots,
     currentChapter: input.currentChapter,
+    ...(input.timelineEvents !== undefined ? { timelineEvents: input.timelineEvents } : {}),
+    ...(input.barrierEvents !== undefined ? { barrierEvents: input.barrierEvents } : {}),
+    ...(input.presenceEvents !== undefined ? { presenceEvents: input.presenceEvents } : {}),
+    ...(input.containerEvents !== undefined ? { containerEvents: input.containerEvents } : {}),
+    ...(input.setCountSnapshots !== undefined ? { setCountSnapshots: input.setCountSnapshots } : {}),
+    ...(input.characterClaims !== undefined ? { characterClaims: input.characterClaims } : {}),
   }
 }
 

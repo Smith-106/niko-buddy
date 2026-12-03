@@ -24,9 +24,11 @@ import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import type { AgentActivityEvent, AgentActivityKind } from "@/lib/agent/types"
 import type { TFunction } from "i18next"
 import i18n from "@/i18n"
-import { readFile } from "@/commands/fs"
+import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { withProjectLock } from "./novel-locks"
+import type { Foreshadowing } from "./foreshadowing-tracker"
 import type { IngestFailReason, IngestResult } from "./chapter-ingest"
 import { ingestChapter, type IngestProjectionReceipt } from "./chapter-ingest"
 import type {
@@ -41,6 +43,12 @@ import { markExternalDraftAcceptedInStatus } from "./novel-session-status"
 import { resolveNovelModel } from "./model-resolver"
 import { resolveReviewModel } from "./review-model"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
+import {
+  analyzeEditImpact,
+  buildBoundedReplanDraft,
+  type BoundedReplanDraft,
+  type EditImpactStores,
+} from "./edit-impact-analyzer"
 
 export type AcceptDraftIngestStatus = "ok" | "skipped-config" | "skipped-no-model" | "skipped-not-final" | "pending" | "partial" | "failed"
 type MemoryIngestReason = IngestFailReason | "memory_incomplete" | "memory_pending" | "ingest_error"
@@ -73,6 +81,14 @@ export interface AcceptDraftAndIngestInput {
   chapterName?: string
   /** 调用方若已在 `accept` seam 内执行过 `finalizeAcceptedChapter`（如 `commitAcceptedDeepChapterDraft`）可置 true 跳过重复后处理。 */
   skipFinalize?: boolean
+  /** MOD-03 可选：采纳前旧版或初稿正文（用于计算有界重规划草案与判官-人改吻合率）。 */
+  previousContent?: string
+  /** MOD-03 可选：本次审稿判官 findings（存在时在采纳后计算吻合率与 pending 候选规则草案）。 */
+  reviewFindings?: readonly AgreementFindingInput[]
+  /** MOD-03 可选：编辑影响图谱与下游章节清单（存在时经 buildBoundedReplanDraft 生成待审草案）。 */
+  editImpactStores?: EditImpactStores
+  /** MOD-03 可选：下游 stale 章节有界重规划上限（默认 5，范围 1–20）。 */
+  maxReplanChapters?: number
 }
 
 export interface AcceptDraftAndIngestResult extends MemoryIngestOutcome {
@@ -86,6 +102,14 @@ export interface AcceptDraftAndIngestResult extends MemoryIngestOutcome {
   /** 提取提交点的瞬时 receipt，不证明投影已完成。 */
   receipt?: IngestCommitReceipt
   projectionReceipt?: IngestProjectionReceipt
+  /** MOD-03 Draft-first 下游有界重规划待审草案（仅当提供对比上下文时产出）。 */
+  replanDraft?: BoundedReplanDraft
+  /** MOD-03 判官与人改吻合率报告（仅当提供 reviewFindings 时产出）。 */
+  judgeAgreement?: JudgeHumanAgreementReport
+  /** MOD-03 Draft-first 待审写作规则草案（基于吻合率与未告警删改提炼，永不直写正式库）。 */
+  candidateWritingRules?: CandidateWritingRulesDraft
+  /** MOD-16 / SPEC-A3 经 queryCanonFactsByEvidenceSpan 回读确认的原文溯源条数。 */
+  evidenceReadBackCount?: number
 }
 
 /** 摄取状态 → 事件文案键（固定映射，不用模板字面量拼 key）。 */
@@ -196,6 +220,52 @@ export function formatMemoryIngest(t: TFunction, result: MemoryIngestOutcome): s
   return t(INGEST_ACTIVITY_STATUS_KEYS[result.ingest], { reason: result.failReason ?? "" })
 }
 
+/** 格式化采纳后分析与原文溯源摘要段（无数据时返回空串）。 */
+export function formatPostAcceptAnalysisSummary(
+  t: TFunction,
+  result: AcceptDraftAndIngestResult,
+): string {
+  const segments: string[] = []
+  const replanCount = result.replanDraft?.items.length ?? 0
+  if (replanCount > 0) {
+    segments.push(
+      t("mainControl.postAcceptReplanDraft", {
+        count: replanCount,
+        defaultValue: `已生成 ${replanCount} 章重规划草案（待审）`,
+      }),
+    )
+  }
+  const ruleCount = result.candidateWritingRules?.rules.length ?? 0
+  if (ruleCount > 0) {
+    segments.push(
+      t("mainControl.postAcceptCandidateRules", {
+        count: ruleCount,
+        defaultValue: `已提炼 ${ruleCount} 条候选写作规则（待审）`,
+      }),
+    )
+  }
+  if (typeof result.evidenceReadBackCount === "number" && result.evidenceReadBackCount > 0) {
+    segments.push(
+      t("mainControl.postAcceptEvidenceReadBack", {
+        count: result.evidenceReadBackCount,
+        defaultValue: `已回读确认 ${result.evidenceReadBackCount} 条正史原文溯源`,
+      }),
+    )
+  }
+  return segments.join(" · ")
+}
+
+/** 格式化「采纳正式章 + 记忆回填 + 采纳后分析」共享状态提示。 */
+export function formatDraftAdoptNote(
+  t: TFunction,
+  result: AcceptDraftAndIngestResult,
+  formalChapterPath?: string,
+): string {
+  const base = `${t("mainControl.draftAcceptDone", { path: formalChapterPath ?? result.formalChapterPath })} · ${formatMemoryIngest(t, result)}`
+  const postSummary = formatPostAcceptAnalysisSummary(t, result)
+  return postSummary ? `${base} · ${postSummary}` : base
+}
+
 /**
  * 摄取结果 → 阶段事件（RV-002 ②，与深章阶段产出走同一条 activities 通道）。
  *
@@ -206,15 +276,218 @@ export function buildIngestActivity(
   result: AcceptDraftAndIngestResult,
   timestamp: number = Date.now(),
 ): AgentActivityEvent {
-  const status = formatMemoryIngest(i18n.t.bind(i18n), result)
+  const t = i18n.t.bind(i18n)
+  const status = formatMemoryIngest(t, result)
+  const postSummary = formatPostAcceptAnalysisSummary(t, result)
   return {
     id: `memory_ingest:${timestamp}`,
     stageId: "memory_ingest",
     kind: INGEST_ACTIVITY_KINDS[result.ingest],
-    title: i18n.t("mainControl.activityIngestTitle"),
-    content: `${status} · ${result.formalChapterPath}`,
+    title: t("mainControl.activityIngestTitle"),
+    content: postSummary
+      ? `${status} · ${result.formalChapterPath} · ${postSummary}`
+      : `${status} · ${result.formalChapterPath}`,
     timestamp,
   }
+}
+
+async function safeReadJson<T>(filePath: string): Promise<T | null> {
+  try {
+    const raw = await readFile(filePath)
+    return JSON.parse(raw.replace(/^\uFEFF/, "")) as T
+  } catch {
+    return null
+  }
+}
+
+async function hydrateEditImpactStores(
+  projectPath: string,
+  provided?: EditImpactStores,
+): Promise<EditImpactStores> {
+  if (provided !== undefined) return provided
+  const pp = normalizePath(projectPath)
+  const [charData, fsData, subData, factsData, summaryData] = await Promise.all([
+    safeReadJson<{ characters?: Array<{ id?: unknown; characterName?: unknown }> }>(`${pp}/.novel/character-states.json`),
+    safeReadJson<{ items?: unknown[] }>(`${pp}/.novel/foreshadowing-tracker.json`),
+    safeReadJson<{ items?: Array<{ id?: unknown; title?: unknown }> }>(`${pp}/.novel/subplot-board.json`),
+    safeReadJson<{ facts?: Array<{ id?: unknown; subject?: unknown; predicate?: unknown; object?: unknown; valid_at?: unknown; invalid_at?: unknown }> }>(`${pp}/.novel/facts.json`),
+    safeReadJson<{ entries?: Array<{ chapter?: unknown; happened?: unknown; keyReveals?: unknown[]; stateChanges?: Array<{ entity?: unknown; change?: unknown }> }> }>(`${pp}/.novel/chapter-summaries.json`),
+  ])
+  const characters = Array.isArray(charData?.characters)
+    ? charData.characters
+        .filter((c) => c && typeof c.characterName === "string" && c.characterName.trim().length > 0)
+        .map((c) => ({
+          id: typeof c.id === "string" && c.id.trim().length > 0 ? c.id : (c.characterName as string),
+          characterName: c.characterName as string,
+        }))
+    : undefined
+  const foreshadows = Array.isArray(fsData?.items)
+    ? fsData.items.filter((x): x is Foreshadowing => !!x && typeof (x as { name?: unknown }).name === "string")
+    : undefined
+  const subplots = Array.isArray(subData?.items)
+    ? subData.items
+        .filter((s) => s && typeof s.id === "string" && typeof s.title === "string")
+        .map((s) => ({ id: s.id as string, title: s.title as string }))
+    : undefined
+  const canonEdges = Array.isArray(factsData?.facts)
+    ? factsData.facts
+        .filter((f) => f && typeof f.id === "string" && typeof f.subject === "string" && typeof f.predicate === "string" && typeof f.object === "string")
+        .map((f) => ({
+          id: f.id as string,
+          source_id: f.subject as string,
+          target_id: f.object as string,
+          predicate: f.predicate as string,
+          edge_kind: "world_fact" as const,
+          ...(typeof f.valid_at === "number" ? { valid_at: f.valid_at } : {}),
+          ...(typeof f.invalid_at === "number" ? { invalid_at: f.invalid_at } : {}),
+        }))
+    : undefined
+  const downstreamChapters = Array.isArray(summaryData?.entries)
+    ? summaryData.entries
+        .filter((e) => e && typeof e.chapter === "number" && Number.isFinite(e.chapter))
+        .map((e) => ({
+          chapterNumber: e.chapter as number,
+          title: `第${e.chapter}章`,
+          summary: [
+            typeof e.happened === "string" ? e.happened : "",
+            ...(Array.isArray(e.keyReveals) ? e.keyReveals.filter((x): x is string => typeof x === "string") : []),
+            ...(Array.isArray(e.stateChanges)
+              ? e.stateChanges
+                  .map((s) => (s && typeof s.entity === "string" && typeof s.change === "string" ? `${s.entity}:${s.change}` : ""))
+                  .filter(Boolean)
+              : []),
+          ].filter(Boolean).join("\n"),
+          entities: Array.isArray(e.stateChanges)
+            ? e.stateChanges.map((s) => (s && typeof s.entity === "string" ? s.entity : "")).filter(Boolean)
+            : [],
+        }))
+    : undefined
+  return {
+    ...(characters ? { characters } : {}),
+    ...(foreshadows ? { foreshadows } : {}),
+    ...(subplots ? { subplots } : {}),
+    ...(canonEdges ? { canonEdges } : {}),
+    ...(downstreamChapters ? { downstreamChapters } : {}),
+  }
+}
+
+function toAgreementFindingInput(raw: unknown): AgreementFindingInput | null {
+  if (!raw || typeof raw !== "object") return null
+  const r = raw as Record<string, unknown>
+  if (typeof r.message !== "string" || !r.message.trim()) return null
+  return {
+    message: r.message,
+    ...(typeof r.severity === "string" ? { severity: r.severity } : {}),
+    ...(typeof r.type === "string" ? { type: r.type } : {}),
+    ...(typeof r.evidence === "string" ? { evidence: r.evidence } : {}),
+    ...(typeof r.suggestion === "string" ? { suggestion: r.suggestion } : {}),
+  }
+}
+
+async function hydrateReviewFindings(
+  projectPath: string,
+  provided?: readonly AgreementFindingInput[],
+): Promise<readonly AgreementFindingInput[]> {
+  if (provided !== undefined) return provided
+  const pp = normalizePath(projectPath)
+  const status = await safeReadJson<{
+    review_results?: unknown[]
+    decision_gates?: Record<string, { findings?: unknown[] } | undefined>
+  }>(`${pp}/.novel/status.json`)
+  if (!status || typeof status !== "object") return []
+  const rawList: unknown[] = []
+  if (Array.isArray(status.review_results)) rawList.push(...status.review_results)
+  if (status.decision_gates && typeof status.decision_gates === "object") {
+    for (const key of ["consistency", "anti_ai", "quality"]) {
+      const gate = status.decision_gates[key]
+      if (Array.isArray(gate?.findings)) rawList.push(...gate.findings)
+    }
+  }
+  const seen = new Set<string>()
+  const out: AgreementFindingInput[] = []
+  for (const item of rawList) {
+    const f = toAgreementFindingInput(item)
+    if (!f) continue
+    const sig = `${f.severity ?? ""}|${f.type ?? ""}|${f.message}|${f.evidence ?? ""}`
+    if (seen.has(sig)) continue
+    seen.add(sig)
+    out.push(f)
+  }
+  return out
+}
+
+const POST_ACCEPT_PROPOSALS_CAP = 50
+
+async function persistPostAcceptProposals(
+  input: AcceptDraftAndIngestInput,
+  analysis: Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules">,
+  chapterNumber?: number,
+): Promise<void> {
+  const hasReplan = (analysis.replanDraft?.items.length ?? 0) > 0
+  const hasRules = (analysis.candidateWritingRules?.rules.length ?? 0) > 0
+  if (!hasReplan && !hasRules) return
+  const pp = normalizePath(input.projectPath)
+  const proposalsPath = `${pp}/.novel/post-accept-proposals.json`
+  try {
+    await withProjectLock(`post-accept-proposals:${pp}`, async () => {
+      const existing = await safeReadJson<{ entries?: unknown[] }>(proposalsPath)
+      const prevEntries = Array.isArray(existing?.entries) ? existing.entries : []
+      const entry = {
+        id: `proposal:${Date.now()}:${chapterNumber ?? "ch"}`,
+        status: "pending_review" as const,
+        draftOnly: true as const,
+        createdAt: new Date().toISOString(),
+        formalChapterPath: input.formalChapterPath,
+        ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+        ...(analysis.replanDraft ? { replanDraft: analysis.replanDraft } : {}),
+        ...(analysis.judgeAgreement ? { judgeAgreement: analysis.judgeAgreement } : {}),
+        ...(analysis.candidateWritingRules ? { candidateWritingRules: analysis.candidateWritingRules } : {}),
+      }
+      const nextEntries = [...prevEntries, entry].slice(-POST_ACCEPT_PROPOSALS_CAP)
+      await createDirectory(`${pp}/.novel`)
+      await writeFileAtomic(
+        proposalsPath,
+        JSON.stringify({ schemaVersion: "post-accept-proposals/1.0", entries: nextEntries }, null, 2),
+      )
+    })
+  } catch (err) {
+    logger.warn("Chapter Ingest", "Persist post-accept proposals failed (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+  }
+}
+
+async function runPostAcceptAnalysis(
+  input: AcceptDraftAndIngestInput,
+  effectivePrev: string | undefined,
+  acceptedContent: string,
+  contentReadFailed: boolean,
+  chapterNumber?: number,
+): Promise<Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules">> {
+  const hasExplicitAnalysisInput =
+    input.previousContent !== undefined
+    || input.editImpactStores !== undefined
+    || (input.reviewFindings?.length ?? 0) > 0
+  const hasObservedRewrite = effectivePrev !== undefined && !contentReadFailed && effectivePrev !== acceptedContent
+  if (contentReadFailed || (!hasExplicitAnalysisInput && !hasObservedRewrite)) return {}
+
+  const [hydratedStores, hydratedFindings] = await Promise.all([
+    hydrateEditImpactStores(input.projectPath, input.editImpactStores),
+    hydrateReviewFindings(input.projectPath, input.reviewFindings),
+  ])
+  const analysis = buildPostAcceptDraftAnalysis(
+    {
+      ...input,
+      ...(effectivePrev !== undefined ? { previousContent: effectivePrev } : {}),
+      editImpactStores: hydratedStores,
+      reviewFindings: hydratedFindings,
+    },
+    acceptedContent,
+    chapterNumber,
+    input.previousContent !== undefined || input.editImpactStores !== undefined || hasObservedRewrite,
+  )
+  await persistPostAcceptProposals(input, analysis, chapterNumber)
+  return analysis
 }
 
 /**
@@ -226,13 +499,25 @@ export function buildIngestActivity(
 export async function acceptDraftAndIngest(
   input: AcceptDraftAndIngestInput,
 ): Promise<AcceptDraftAndIngestResult> {
+  let preAcceptContent: string | undefined
+  if (input.previousContent === undefined) {
+    try {
+      preAcceptContent = await readFile(input.formalChapterPath)
+    } catch {
+      // 首次新建正式章或预读失败时静默忽略（non-fatal）
+    }
+  }
   await input.accept(input.formalChapterPath)
 
   const shouldSyncExternal = Boolean(input.draftId)
   const shouldFinalizeExternal = Boolean(input.draftId) && input.skipFinalize !== true
+  const hasExplicitAnalysisInput =
+    input.previousContent !== undefined
+    || input.editImpactStores !== undefined
+    || (input.reviewFindings?.length ?? 0) > 0
   let acceptedContent = ""
   let contentReadFailed = false
-  if (shouldSyncExternal || shouldFinalizeExternal) {
+  if (shouldSyncExternal || shouldFinalizeExternal || hasExplicitAnalysisInput || preAcceptContent !== undefined) {
     try {
       acceptedContent = await readFile(input.formalChapterPath)
     } catch (readError) {
@@ -285,16 +570,25 @@ export async function acceptDraftAndIngest(
     })
   }
 
+  const effectivePrev = input.previousContent ?? preAcceptContent
+  const postAcceptAnalysis = await runPostAcceptAnalysis(
+    input,
+    effectivePrev,
+    acceptedContent,
+    contentReadFailed,
+    resolvedChapterNumber,
+  )
+
   if (input.novelConfig.autoIngestOnSave !== true) {
     await runFinalizeAfterAccept()
-    return { formalChapterPath: input.formalChapterPath, ingest: "skipped-config" }
+    return { formalChapterPath: input.formalChapterPath, ingest: "skipped-config", ...postAcceptAnalysis }
   }
 
   try {
     const extract = resolveNovelModel(input.llmConfig, input.novelConfig, "extract")
     if (!hasUsableLlm(extract)) {
       await runFinalizeAfterAccept()
-      return { formalChapterPath: input.formalChapterPath, ingest: "skipped-no-model" }
+      return { formalChapterPath: input.formalChapterPath, ingest: "skipped-no-model", ...postAcceptAnalysis }
     }
     const result = await ingestChapter(input.projectPath, input.formalChapterPath, resolveReviewModel(), input.signal, {
       canonDualWriteDeps: defaultCanonDualWriteDeps(),
@@ -310,10 +604,301 @@ export async function acceptDraftAndIngest(
       ...(result.sourceBinding ? { sourceBinding: result.sourceBinding } : {}),
       ...(result.receipt ? { receipt: result.receipt } : {}),
       ...(result.projectionReceipt ? { projectionReceipt: result.projectionReceipt } : {}),
+      ...(result.evidenceReadBackCount !== undefined ? { evidenceReadBackCount: result.evidenceReadBackCount } : {}),
+      ...postAcceptAnalysis,
     }
   } catch (error) {
     logger.warn("Chapter Ingest", "Automatic memory ingest failed after adoption", { error: toErrorMessage(error) })
     await runFinalizeAfterAccept()
-    return { formalChapterPath: input.formalChapterPath, ingest: "failed", failReason: "ingest_error" }
+    return { formalChapterPath: input.formalChapterPath, ingest: "failed", failReason: "ingest_error", ...postAcceptAnalysis }
+  }
+}
+
+function buildPostAcceptDraftAnalysis(
+  input: AcceptDraftAndIngestInput,
+  acceptedContent: string,
+  chapterNumber?: number,
+  runImpact = true,
+): Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules"> {
+  try {
+    const before = input.previousContent ?? acceptedContent
+    const out: Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules"> = {}
+    if (runImpact && (input.previousContent !== undefined || input.editImpactStores !== undefined)) {
+      const impact = analyzeEditImpact(
+        {
+          before,
+          after: acceptedContent,
+          ...(chapterNumber !== undefined ? { editedChapterNumber: chapterNumber } : {}),
+        },
+        input.editImpactStores ?? {},
+      )
+      out.replanDraft = buildBoundedReplanDraft(impact, {
+        ...(input.maxReplanChapters !== undefined ? { maxChapters: input.maxReplanChapters } : {}),
+      })
+    }
+    if (input.reviewFindings && input.reviewFindings.length > 0) {
+      const judgeAgreement = computeJudgeHumanAgreement(input.reviewFindings, {
+        before,
+        after: acceptedContent,
+        ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+      })
+      out.judgeAgreement = judgeAgreement
+      out.candidateWritingRules = extractCandidateWritingRulesFromAgreement(judgeAgreement, {
+        ...(chapterNumber !== undefined ? { sourceChapter: chapterNumber } : {}),
+      })
+    }
+    return out
+  } catch (err) {
+    logger.warn("Chapter Ingest", "Post-accept edit analysis failed (non-fatal)", { error: toErrorMessage(err) })
+    return {}
+  }
+}
+
+export interface AgreementFindingInput {
+  severity?: string
+  type?: string
+  message: string
+  evidence?: string
+  suggestion?: string
+}
+
+export interface HumanEditedDiffInput {
+  before: string
+  after: string
+  chapterNumber?: number
+}
+
+export interface FindingAgreementItem {
+  message: string
+  type: string
+  severity: string
+  agreed: boolean
+  matchedAnchors: string[]
+  reason: string
+}
+
+export interface JudgeHumanAgreementReport {
+  totalFindings: number
+  agreedCount: number
+  overriddenCount: number
+  agreementRate: number
+  hasHumanEdits: boolean
+  removedSegments: string[]
+  addedSegments: string[]
+  unflaggedHumanEdits: string[]
+  items: FindingAgreementItem[]
+}
+
+export interface CandidateWritingRuleDraft {
+  ruleId: string
+  status: "pending"
+  category: string
+  ruleText: string
+  rationale: string
+  confidence: number
+  supportCount: number
+  sourceTypes: string[]
+}
+
+export interface CandidateWritingRulesDraft {
+  status: "pending"
+  draftOnly: true
+  targetLayer: "pending_writing_rules"
+  agreementRate: number
+  rules: CandidateWritingRuleDraft[]
+  createdFromFindings: number
+}
+
+const KNOWN_SLOP_RECURRENCES = [
+  "显然",
+  "事实上",
+  "总而言之",
+  "综上所述",
+  "与此同时",
+  "仿佛",
+  "不由自主地",
+  "心中五味杂陈",
+  "空气仿佛凝固",
+] as const
+
+function splitClauses(text: string): string[] {
+  return text
+    .split(/[\r\n。！？；]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+}
+
+function extractFindingAnchors(finding: AgreementFindingInput): string[] {
+  const anchors = new Set<string>()
+  const sources = [finding.evidence ?? "", finding.message]
+  for (const src of sources) {
+    for (const m of src.matchAll(/[「“"『]([^」”"』]{2,40})[」”"』]/g)) {
+      const span = m[1]?.trim()
+      if (span) anchors.add(span)
+    }
+    const cleanEvidence = src.replace(/第\s*\d+\s*段[:：]?/g, "").trim()
+    if (cleanEvidence.length >= 2 && cleanEvidence.length <= 40 && src === (finding.evidence ?? "")) {
+      anchors.add(cleanEvidence)
+    }
+    for (const part of cleanEvidence.split(/[，。！？；：、\s()（）]+/)) {
+      const p = part.trim()
+      if (p.length >= 2 && p.length <= 24 && !/^(阻断|警告|建议|正文|修改|需要|存在)$/.test(p)) {
+        anchors.add(p)
+      }
+    }
+  }
+  return [...anchors]
+}
+
+function countLiteralOccurrences(haystack: string, needle: string): number {
+  if (!needle) return 0
+  let count = 0
+  let idx = haystack.indexOf(needle)
+  while (idx !== -1) {
+    count += 1
+    idx = haystack.indexOf(needle, idx + needle.length)
+  }
+  return count
+}
+
+/**
+ * MOD-03 确定性判官命中与人改吻合率统计（零 LLM / 零 IO）。
+ */
+export function computeJudgeHumanAgreement(
+  reviewFindings: readonly AgreementFindingInput[],
+  humanEditedDiff: HumanEditedDiffInput,
+): JudgeHumanAgreementReport {
+  const { before, after } = humanEditedDiff
+  const hasHumanEdits = before !== after
+  const beforeClauses = splitClauses(before)
+  const afterClauses = splitClauses(after)
+  const afterSet = new Set(afterClauses)
+  const beforeSet = new Set(beforeClauses)
+  const removedSegments = hasHumanEdits ? beforeClauses.filter((c) => !afterSet.has(c)) : []
+  const addedSegments = hasHumanEdits ? afterClauses.filter((c) => !beforeSet.has(c)) : []
+  const beforeParas = before.split(/\n+/).map((p) => p.trim()).filter(Boolean)
+  const afterParas = after.split(/\n+/).map((p) => p.trim()).filter(Boolean)
+
+  const items: FindingAgreementItem[] = []
+  const matchedRemovedIndices = new Set<number>()
+
+  for (const finding of reviewFindings) {
+    const anchors = extractFindingAnchors(finding)
+    const matchedAnchors: string[] = []
+    let paraMatched = false
+
+    if (hasHumanEdits) {
+      for (const anchor of anchors) {
+        const beforeCount = countLiteralOccurrences(before, anchor)
+        const afterCount = countLiteralOccurrences(after, anchor)
+        const hitRemoved = removedSegments.some((seg, idx) => {
+          const hit = seg.includes(anchor)
+          if (hit) matchedRemovedIndices.add(idx)
+          return hit
+        })
+        if ((beforeCount > 0 && afterCount < beforeCount) || hitRemoved) {
+          matchedAnchors.push(anchor)
+        }
+      }
+      const paraMatch = (finding.evidence ?? finding.message).match(/第\s*(\d+)\s*段/)
+      if (paraMatch?.[1]) {
+        const idx = Number(paraMatch[1]) - 1
+        if (idx >= 0 && beforeParas[idx] !== undefined && beforeParas[idx] !== afterParas[idx]) {
+          paraMatched = true
+          matchedAnchors.push(`第${idx + 1}段`)
+        }
+      }
+    }
+
+    const agreed = matchedAnchors.length > 0 || paraMatched
+    items.push({
+      message: finding.message,
+      type: finding.type ?? "general",
+      severity: finding.severity ?? "warning",
+      agreed,
+      matchedAnchors: [...new Set(matchedAnchors)],
+      reason: agreed ? "人工修订命中了审稿定位线索" : hasHumanEdits ? "人工修订未改动该问题线索" : "正文无人工改动",
+    })
+  }
+
+  const agreedCount = items.filter((it) => it.agreed).length
+  const totalFindings = items.length
+  const overriddenCount = totalFindings - agreedCount
+  const agreementRate =
+    totalFindings > 0 ? Math.round((agreedCount / totalFindings) * 1000) / 1000 : hasHumanEdits ? 0 : 1
+  const unflaggedHumanEdits = removedSegments.filter((_, idx) => !matchedRemovedIndices.has(idx))
+
+  return {
+    totalFindings,
+    agreedCount,
+    overriddenCount,
+    agreementRate,
+    hasHumanEdits,
+    removedSegments,
+    addedSegments,
+    unflaggedHumanEdits,
+    items,
+  }
+}
+
+/**
+ * MOD-03 Draft-first 通用写作规则草案提炼：仅产出 `status: "pending"` 候选规则，
+ * 绝不直接写入正式定稿或覆盖正式规则库。
+ */
+export function extractCandidateWritingRulesFromAgreement(
+  agreement: JudgeHumanAgreementReport,
+  options?: { minSupport?: number; sourceChapter?: number },
+): CandidateWritingRulesDraft {
+  const minSupport = Math.max(1, options?.minSupport ?? 1)
+  const grouped = new Map<string, FindingAgreementItem[]>()
+  for (const item of agreement.items) {
+    if (!item.agreed) continue
+    const key = item.type || "general"
+    const bucket = grouped.get(key) ?? []
+    bucket.push(item)
+    grouped.set(key, bucket)
+  }
+
+  const rules: CandidateWritingRuleDraft[] = []
+  let seq = 1
+  for (const [category, list] of grouped.entries()) {
+    if (list.length < minSupport) continue
+    const sampleMsgs = list.slice(0, 2).map((x) => x.message.replace(/^(阻断|警告|提示)[:：]\s*/, "").trim())
+    const anchors = [...new Set(list.flatMap((x) => x.matchedAnchors))].slice(0, 4)
+    rules.push({
+      ruleId: `pending-rule-${seq++}`,
+      status: "pending",
+      category,
+      ruleText: `避免在正文中重复出现「${category}」类瑕疵（如：${sampleMsgs.join("；")}）`,
+      rationale: `基于判官与人工修订吻合统计（支持样本 ${list.length} 条${anchors.length > 0 ? `，命中线索：${anchors.join("、")}` : ""}）`,
+      confidence: Math.min(0.95, 0.55 + list.length * 0.12 + agreement.agreementRate * 0.2),
+      supportCount: list.length,
+      sourceTypes: [category],
+    })
+  }
+
+  const deletedSlops = KNOWN_SLOP_RECURRENCES.filter((kw) =>
+    agreement.unflaggedHumanEdits.some((seg) => seg.includes(kw)),
+  )
+  if (deletedSlops.length > 0 && agreement.unflaggedHumanEdits.length >= minSupport) {
+    rules.push({
+      ruleId: `pending-rule-${seq++}`,
+      status: "pending",
+      category: "anti_ai_human_preference",
+      ruleText: `作者人工删改倾向：尽量去除模板/AI 腔表达（${deletedSlops.join("、")}）`,
+      rationale: `作者在未触发判官告警的段落中主动删除了 ${deletedSlops.length} 类模板词`,
+      confidence: 0.72,
+      supportCount: agreement.unflaggedHumanEdits.length,
+      sourceTypes: ["human_unflagged_edit"],
+    })
+  }
+
+  return {
+    status: "pending",
+    draftOnly: true,
+    targetLayer: "pending_writing_rules",
+    agreementRate: agreement.agreementRate,
+    rules,
+    createdFromFindings: agreement.totalFindings,
   }
 }

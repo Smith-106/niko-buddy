@@ -178,6 +178,8 @@ import {
   syncSnapshotToMemory,
   type ChapterSnapshot,
 } from "./chapter-ingest"
+import { withProjectLock } from "./novel-locks"
+import { sourceTaintLockKey } from "./source-taint-tracker"
 import { PROJECTION_REGISTRY } from "./projection-status-ledger"
 import { saveSnapshot, withSnapshotWriteLock } from "./chapter-ingest-snapshot-io"
 import { computeCheckpointDigest } from "./checkpoint-digest"
@@ -972,6 +974,74 @@ describe("deleteChapterSnapshots (rebuild path)", () => {
     }
     expect(order[0]).toBe("holder-finished")
     expect(order).toContain("delete-checked")
+  })
+
+  it("Axis B #2: 快照 JSON 缺失时仍清理污点台账 stale 条目，且 taint 传播在释放 snapshot 写锁之后执行", async () => {
+    const ledgerPath = `${PROJECT}/.novel/source-taint-ledger.json`
+    const initialLedger = {
+      version: 1,
+      entries: {
+        "1": {
+          chapterNumber: 1,
+          path: `${PROJECT}/wiki/chapters/chapter-001.md`,
+          sourceRefs: [],
+          sourceReceiptHash: "h1",
+          needs_review: true,
+          taintReasons: ["stale"],
+          dirtySources: ["canon:old"],
+        },
+        "2": {
+          chapterNumber: 2,
+          path: `${PROJECT}/wiki/chapters/chapter-002.md`,
+          sourceRefs: [],
+          sourceReceiptHash: "h2",
+          needs_review: false,
+          taintReasons: [],
+          dirtySources: [],
+        },
+      },
+    }
+    let currentLedgerRaw = JSON.stringify(initialLedger)
+
+    fsMocks.fileExists.mockResolvedValue(false)
+    fsMocks.readFile.mockImplementation(async (p: unknown) => {
+      if (String(p) === ledgerPath) return currentLedgerRaw
+      throw new Error("ENOENT")
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (p: unknown, content: unknown) => {
+      if (String(p) === ledgerPath) currentLedgerRaw = String(content)
+    })
+
+    // 1) 持有 source-taint 锁时启动 deleteChapterSnapshots，验证其在释放 snapshot 写锁之后才等待 source-taint 锁（无嵌套锁）
+    let releaseTaintLock!: () => void
+    const taintGate = new Promise<void>((resolve) => { releaseTaintLock = resolve })
+    let taintEntered!: () => void
+    const taintEnteredPromise = new Promise<void>((resolve) => { taintEntered = resolve })
+    let bumpDone!: () => void
+    const bumpDonePromise = new Promise<void>((resolve) => { bumpDone = resolve })
+
+    const taintHolder = withProjectLock(sourceTaintLockKey(PROJECT), async () => {
+      taintEntered()
+      await taintGate
+    })
+    await taintEnteredPromise
+
+    const deleting = deleteChapterSnapshots(PROJECT, 1, () => bumpDone())
+    await bumpDonePromise
+
+    // 此时 bump 已触发且 snapshot 写锁已释放，第二个 snapshot 写锁可立即获取，即使 source-taint 锁尚未释放
+    let secondSnapshotAcquired = false
+    await withSnapshotWriteLock(PROJECT, 1, async () => {
+      secondSnapshotAcquired = true
+    })
+    expect(secondSnapshotAcquired).toBe(true)
+
+    releaseTaintLock()
+    await Promise.all([taintHolder, deleting])
+
+    const saved = JSON.parse(currentLedgerRaw) as { entries: Record<string, unknown> }
+    expect(saved.entries["1"]).toBeUndefined()
+    expect(saved.entries["2"]).toBeDefined()
   })
 })
 

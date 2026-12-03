@@ -8,6 +8,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { MonacoDiffEditor } from "./monaco-diff-editor"
 import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import { cn } from "@/lib/utils"
 import type { DeAiMode, DeAiDetectResult, DeAiSpanApplyResult, DeAiEditError } from "@/lib/novel/de-ai-adapter"
 import { DEFAULT_DE_AI_MODE } from "@/lib/novel/de-ai-adapter"
@@ -33,6 +34,65 @@ export interface DeAiPreviewDialogProps {
   onApply: () => void
   onSaveDraft: () => void
   onClose: () => void
+}
+
+function DeAiStructuralSignalsPanel({ detectResult, t }: { detectResult?: DeAiDetectResult | null; t: TFunction }) {
+  const tierAudit = detectResult?.tierAudit
+  const repeatedOpenings = detectResult?.repeatedOpenings ?? []
+  const distanceRepetitions = detectResult?.distanceRepetitions ?? []
+  if (!tierAudit && repeatedOpenings.length === 0 && distanceRepetitions.length === 0) {
+    return null
+  }
+  return (
+    <div data-testid="de-ai-structural-signals" className="flex flex-col gap-1.5 rounded-md border bg-muted/20 px-3 py-2 text-xs">
+      {tierAudit && (
+        <div className="text-muted-foreground" data-testid="de-ai-tier-audit">
+          {t("novel.deai.tierAuditSummary", {
+            score1a: tierAudit.tier1a.subscore,
+            hits1a: tierAudit.tier1a.hitCount,
+            score1b: tierAudit.tier1b.subscore,
+            hits1b: tierAudit.tier1b.hitCount,
+            verbosity: (tierAudit.tier1b.verbosityRatio * 100).toFixed(0),
+            defaultValue: tierAudit.summary,
+          })}
+        </div>
+      )}
+      {repeatedOpenings.length > 0 && (
+        <div className="flex flex-col gap-0.5" data-testid="de-ai-repeated-openings">
+          <div className="font-semibold text-muted-foreground">
+            {t("novel.deai.repeatedOpeningsTitle", { defaultValue: "同章段首重复" })}
+          </div>
+          {repeatedOpenings.map((item) => (
+            <div key={item.opening} className="text-muted-foreground">
+              {t("novel.deai.repeatedOpeningItem", {
+                opening: item.opening,
+                count: item.count,
+                paragraphs: item.paragraphs.join("、"),
+                defaultValue: `「${item.opening}」×${item.count}（第 ${item.paragraphs.join("、")} 段）`,
+              })}
+            </div>
+          ))}
+        </div>
+      )}
+      {distanceRepetitions.length > 0 && (
+        <div className="flex flex-col gap-0.5" data-testid="de-ai-distance-repetitions">
+          <div className="font-semibold text-muted-foreground">
+            {t("novel.deai.distanceRepetitionsTitle", { defaultValue: "跨段远距句式重复" })}
+          </div>
+          {distanceRepetitions.map((item) => (
+            <div key={item.phrase} className="text-muted-foreground">
+              {t("novel.deai.distanceRepetitionItem", {
+                phrase: item.phrase,
+                count: item.count,
+                gap: item.maxParaGap,
+                defaultValue: `「${item.phrase}」×${item.count}（跨 ${item.maxParaGap} 段）`,
+              })}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  )
 }
 
 export function DeAiPreviewDialog({
@@ -155,7 +215,7 @@ export function DeAiPreviewDialog({
                 {slopClassKey ? t(slopClassKey) : slopClass}
               </span>
             </div>
-
+            <DeAiStructuralSignalsPanel detectResult={detectResult} t={t} />
             {hitsCount > 0 && (
               <div className="flex flex-col gap-1.5">
                 <div className="text-xs font-semibold text-muted-foreground">
@@ -253,11 +313,7 @@ export function DeAiPreviewDialog({
             >
               {t("novel.deai.saveDraft")}
             </Button>
-            <Button
-              disabled={writeBlocked}
-              onClick={onApply}
-              data-testid="de-ai-apply"
-            >
+            <Button disabled={writeBlocked} onClick={onApply} data-testid="de-ai-apply">
               {t("novel.deai.replaceBody")}
             </Button>
           </DialogFooter>

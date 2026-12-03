@@ -9,6 +9,7 @@ const fsMocks = vi.hoisted(() => ({
   fileExists: vi.fn(),
   listDirectory: vi.fn(),
   readFile: vi.fn(),
+  readFileAsBase64: vi.fn(),
   writeFile: vi.fn(),
   writeFileAtomic: vi.fn(),
 }))
@@ -23,6 +24,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       fileExists: fsMocks.fileExists,
       listDirectory: fsMocks.listDirectory,
       readFile: fsMocks.readFile,
+      readFileAsBase64: fsMocks.readFileAsBase64,
       writeFile: fsMocks.writeFile,
       writeFileAtomic: fsMocks.writeFileAtomic,
   }
@@ -41,9 +43,12 @@ vi.mock("./canon-backfill", async (importOriginal) => {
 })
 
 import {
+  CHAPTER_IMPORT_EXTENSIONS,
   buildImportFingerprint,
   buildImportedChapterMarkdown,
+  extractEpubTextFromBytes,
   extractImportFingerprint,
+  extractPlainTextFromHtml,
   collectChapterImportCandidatesFromFolder,
   extractImportedChapterNumber,
   importChapterFiles,
@@ -732,5 +737,167 @@ describe("P1-03 整本 TXT 拆章预览与导入（previewWholeTxtChapters / imp
 
     // 导入后再次查询章节号：因缓存已失效，重新枚举并返回 3（而非过期缓存值 2）
     expect(await getNextChapterNumber("E:/Novel")).toBe(3)
+  })
+})
+
+function buildMinimalZipStored(entries: ReadonlyArray<{ name: string; content: string }>): Uint8Array {
+  const enc = new TextEncoder()
+  const parts: Uint8Array[] = []
+  const centralParts: Uint8Array[] = []
+  let offset = 0
+
+  for (const entry of entries) {
+    const nameBytes = enc.encode(entry.name)
+    const dataBytes = enc.encode(entry.content)
+    const localHeader = new Uint8Array(30 + nameBytes.length)
+    const lv = new DataView(localHeader.buffer)
+    lv.setUint32(0, 0x04034b50, true)
+    lv.setUint16(4, 20, true)
+    lv.setUint16(8, 0, true)
+    lv.setUint32(18, dataBytes.length, true)
+    lv.setUint32(22, dataBytes.length, true)
+    lv.setUint16(26, nameBytes.length, true)
+    localHeader.set(nameBytes, 30)
+
+    parts.push(localHeader, dataBytes)
+
+    const cd = new Uint8Array(46 + nameBytes.length)
+    const cv = new DataView(cd.buffer)
+    cv.setUint32(0, 0x02014b50, true)
+    cv.setUint16(4, 20, true)
+    cv.setUint16(6, 20, true)
+    cv.setUint16(10, 0, true)
+    cv.setUint32(20, dataBytes.length, true)
+    cv.setUint32(24, dataBytes.length, true)
+    cv.setUint16(28, nameBytes.length, true)
+    cv.setUint32(42, offset, true)
+    cd.set(nameBytes, 46)
+    centralParts.push(cd)
+
+    offset += localHeader.length + dataBytes.length
+  }
+
+  const cdOffset = offset
+  const cdSize = centralParts.reduce((s, p) => s + p.length, 0)
+  const eocd = new Uint8Array(22)
+  const ev = new DataView(eocd.buffer)
+  ev.setUint32(0, 0x06054b50, true)
+  ev.setUint16(8, entries.length, true)
+  ev.setUint16(10, entries.length, true)
+  ev.setUint32(12, cdSize, true)
+  ev.setUint32(16, cdOffset, true)
+
+  const totalLen = cdOffset + cdSize + eocd.length
+  const out = new Uint8Array(totalLen)
+  let pos = 0
+  for (const p of [...parts, ...centralParts, eocd]) {
+    out.set(p, pos)
+    pos += p.length
+  }
+  return out
+}
+
+describe("MOD-14 HTML/EPUB 扩展名支持与摄取质量门控接线", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    fsMocks.createDirectory.mockResolvedValue(undefined)
+    fsMocks.fileExists.mockResolvedValue(false)
+    fsMocks.listDirectory.mockResolvedValue([])
+    fsMocks.writeFileAtomic.mockResolvedValue(undefined)
+  })
+
+  it("CHAPTER_IMPORT_EXTENSIONS 包含 txt/md/html/htm/epub", () => {
+    expect(CHAPTER_IMPORT_EXTENSIONS).toContain("html")
+    expect(CHAPTER_IMPORT_EXTENSIONS).toContain("htm")
+    expect(CHAPTER_IMPORT_EXTENSIONS).toContain("epub")
+  })
+
+  it("HTML 导入剥离 script/style 与水印、解码实体并保留 Draft-first", async () => {
+    const rawHtml = `
+      <html>
+        <head><style>.ad { display: none; }</style><script>alert(1)</script></head>
+        <body>
+          <h1>第一章 雾夜归途</h1>
+          <p>请记住本站域名：www.pirate-novel.com 手机版阅读网址</p>
+          <p>林深推开木门 &amp; 看见桌上的密信 &lt;绝密&gt;。</p>
+          <h2>第二章 雨声</h2>
+          <p>檐下雨水滴落，街巷一片寂静。</p>
+        </body>
+      </html>
+    `
+    const plain = extractPlainTextFromHtml(rawHtml)
+    expect(plain).not.toContain("alert")
+    expect(plain).not.toContain("display: none")
+    expect(plain).toContain("林深推开木门 & 看见桌上的密信 <绝密>。")
+
+    const res = await importWholeTxtNovel("E:/Novel", "E:/books/story.html", {
+      rawText: rawHtml,
+    })
+    expect(res.detectedCount).toBe(2)
+    expect(res.qualityReport?.watermarkRemovedCount).toBeGreaterThanOrEqual(1)
+    expect(String(fsMocks.writeFileAtomic.mock.calls[0]?.[1])).toContain("chapter_status: draft")
+    expect(String(fsMocks.writeFileAtomic.mock.calls[0]?.[1])).not.toContain("pirate-novel")
+  })
+
+  it("EPUB ZIP container/OPF/spine XHTML 提取并接入整本预览与草稿导入", async () => {
+    const epubBytes = buildMinimalZipStored([
+      {
+        name: "META-INF/container.xml",
+        content: `<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`,
+      },
+      {
+        name: "OEBPS/content.opf",
+        content: `<package><manifest><item id="c1" href="Text/ch1.xhtml"/><item id="c2" href="Text/ch2.xhtml"/></manifest><spine><itemref idref="c1"/><itemref idref="c2"/></spine></package>`,
+      },
+      {
+        name: "OEBPS/Text/ch1.xhtml",
+        content: `<html><body><h1>第一章 启程</h1><p>长街尽头亮起一盏孤灯。</p></body></html>`,
+      },
+      {
+        name: "OEBPS/Text/ch2.xhtml",
+        content: `<html><body><h1>第二章 回响</h1><p>钟声穿过雨幕。</p></body></html>`,
+      },
+    ])
+
+    const extracted = await extractEpubTextFromBytes(epubBytes)
+    expect(extracted).toContain("第一章 启程")
+    expect(extracted).toContain("第二章 回响")
+
+    const preview = await previewWholeTxtChapters("E:/books/novel.epub", { rawBytes: epubBytes })
+    expect(preview.chapters).toHaveLength(2)
+    expect(preview.chapters[0]?.title).toContain("第一章 启程")
+
+    const imported = await importWholeTxtNovel("E:/Novel", "E:/books/novel.epub", { rawBytes: epubBytes })
+    expect(imported.imported).toHaveLength(2)
+    expect(String(fsMocks.writeFileAtomic.mock.calls[0]?.[1])).toContain("chapter_status: draft")
+  })
+
+  it("SPEC-2: 磁盘 .epub 路径（不传 rawBytes）自动走 readFileAsBase64 二进制读取并拆章", async () => {
+    const epubBytes = buildMinimalZipStored([
+      {
+        name: "META-INF/container.xml",
+        content: `<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`,
+      },
+      {
+        name: "OEBPS/content.opf",
+        content: `<package><manifest><item id="c1" href="Text/ch1.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>`,
+      },
+      {
+        name: "OEBPS/Text/ch1.xhtml",
+        content: `<html><body><h1>第一章 归舟</h1><p>江面起雾。</p></body></html>`,
+      },
+    ])
+    const base64 = Buffer.from(epubBytes).toString("base64")
+    fsMocks.readFileAsBase64.mockResolvedValue({ base64, mimeType: "application/epub+zip" })
+
+    const preview = await previewWholeTxtChapters("E:/books/disk-novel.epub")
+    expect(fsMocks.readFileAsBase64).toHaveBeenCalledWith("E:/books/disk-novel.epub")
+    expect(fsMocks.readFile).not.toHaveBeenCalled()
+    expect(preview.chapters).toHaveLength(1)
+    expect(preview.chapters[0]?.title).toContain("第一章 归舟")
+
+    const imported = await importWholeTxtNovel("E:/Novel", "E:/books/disk-novel.epub")
+    expect(imported.imported).toHaveLength(1)
+    expect(String(fsMocks.writeFileAtomic.mock.calls[0]?.[1])).toContain("江面起雾。")
   })
 })

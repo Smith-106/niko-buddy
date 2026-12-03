@@ -12,7 +12,16 @@ import {
   type DeAiTieredOverrides,
   type TieredDeAiEntry,
 } from "./de-ai-tiered-table"
-import { slopScore, classifySlop } from "./mechanical-slop-detector"
+import {
+  auditTier1A1BSubscores,
+  classifySlop,
+  detectRepeatedParagraphOpenings,
+  detectRepetitionAtDistance,
+  slopScore,
+  type DistanceRepetitionHit,
+  type RepeatedOpeningHit,
+  type TieredDeAiSubscoreAudit,
+} from "./mechanical-slop-detector"
 import {
   parseReviewRewritePlan,
   applyReviewRewriteEditsToMarkdown,
@@ -162,6 +171,12 @@ export interface DeAiDetectResult {
   readonly slopPenalty: number
   readonly slopClass: "clean" | "warn" | "block"
   readonly markedText: string
+  /** MOD-16：1A（AI 高频指纹词）与 1B（啰嗦清晰度）独立审计子分。 */
+  readonly tierAudit?: TieredDeAiSubscoreAudit
+  /** H11：同章段落高频相似开头重复命中。 */
+  readonly repeatedOpenings?: readonly RepeatedOpeningHit[]
+  /** X20：同章跨段远距固定句式/意象复用重复命中。 */
+  readonly distanceRepetitions?: readonly DistanceRepetitionHit[]
 }
 
 /** 原位定点替换单项 */
@@ -244,6 +259,9 @@ export function runDeAiDetection(
       slopPenalty: 0,
       slopClass: "clean",
       markedText: text || "",
+      tierAudit: auditTier1A1BSubscores(""),
+      repeatedOpenings: [],
+      distanceRepetitions: [],
     }
   }
 
@@ -341,11 +359,18 @@ export function runDeAiDetection(
     markedText += text.slice(lastIndex)
   }
 
+  const tierAudit = auditTier1A1BSubscores(text)
+  const repeatedOpenings = detectRepeatedParagraphOpenings(text)
+  const distanceRepetitions = detectRepetitionAtDistance(text)
+
   return {
     hits,
     slopPenalty,
     slopClass,
     markedText,
+    tierAudit,
+    repeatedOpenings,
+    distanceRepetitions,
   }
 }
 

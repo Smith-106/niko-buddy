@@ -27,6 +27,7 @@ import {
   type LibraryHealthReport,
   type LibraryId,
 } from "./asset-library"
+import { deepFreeze } from "./deep-freeze"
 
 /** 资产库目录名（`.novel/asset-library/`）。 */
 export const ASSET_LIBRARY_DIRNAME = "asset-library"
@@ -82,16 +83,6 @@ function createFsDeps(): Required<AssetLibraryStoreDeps> {
   }
 }
 
-/** 深冻结（与 asset-library 的 deepFreeze 同语义；磁盘产物读入后先冻结再跑只读守卫）。 */
-function deepFreezeValue<T>(value: T): T {
-  if (value !== null && typeof value === "object" && !Object.isFrozen(value)) {
-    Object.freeze(value)
-    for (const key of Object.keys(value as Record<string, unknown>)) {
-      deepFreezeValue((value as Record<string, unknown>)[key])
-    }
-  }
-  return value
-}
 
 /** 读取单库快照（缺失 → present:false；损坏 → present:false + error，绝不造条目）。 */
 export async function loadAssetLibrarySnapshot(
@@ -137,7 +128,7 @@ export async function loadAssetLibrarySnapshot(
   const conservation = verifyLibraryConservation(artifact)
   // 信任边界：磁盘读入的产物先深冻结再跑只读守卫——冻结防的是「进程内被改」，
   // 而「磁盘上被手改」由上面的守恒校验检出（篡改必然 hash 失配，已在 spec 覆盖）。
-  const frozen = deepFreezeValue(artifact)
+  const frozen = deepFreeze(artifact)
   return {
     libraryId,
     present: true,

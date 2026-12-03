@@ -4077,3 +4077,38 @@ describe("TASK-W4-01 MarketRadar 预算注入与 fail-open 降级", () => {
     hoisted.readFile.mockResolvedValue("")
   })
 })
+
+describe("MOD-03 ContextPack 双态文风样本区块挂载", () => {
+  it("exemplarEnabled=true 且有口语+叙述双态样本时，安全挂载双态对照区块；无样本时保持原样", async () => {
+    hoisted.loadStyleExemplars.mockResolvedValue([
+      {
+        exemplarId: "col-1",
+        chapterId: "ch1",
+        markType: "voice",
+        text: "“走呗，还站这儿干嘛？”他哼了一声，“再晚就没车了！”",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+      {
+        exemplarId: "nar-1",
+        chapterId: "ch2",
+        markType: "style",
+        text: "冬夜的薄雾沿着石阶缓慢向下游漫延，屋檐下的旧灯笼在风里轻晃出昏黄而长久的光晕。",
+        createdAt: "2026-12-01T00:00:00.000Z",
+      },
+    ])
+    const pack = await buildContextPack("/p", "写第3章", 3, {
+      novelConfig: mkNovelConfig({ exemplarEnabled: true }),
+    })
+    expect(pack.styleExemplars).toHaveLength(2)
+    expect(pack.writingStyle).toContain("## 双态文风对照样本")
+    expect(pack.writingStyle).toContain("口语短节拍")
+    expect(pack.writingStyle).toContain("叙述长句")
+
+    hoisted.loadStyleExemplars.mockResolvedValue([])
+    const emptyExPack = await buildContextPack("/p", "写第3章", 3, {
+      novelConfig: mkNovelConfig({ exemplarEnabled: true }),
+    })
+    expect(emptyExPack.styleExemplars).toEqual([])
+    expect(emptyExPack.writingStyle).toBe("写作风格")
+  })
+})

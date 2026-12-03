@@ -129,24 +129,11 @@ impl CanonState {
     /// 单调封顶：若已有 invalid_at ≤ cap_chapter，则幂等跳过（不降级封顶）。
     /// 返回是否命中（实际执行了封顶操作）。
     pub fn invalidate_edge(&mut self, edge_id: &str, cap_chapter: i32) -> bool {
-        if let Some(e) = self.edges.iter_mut().find(|x| x.id == edge_id) {
-            // 单调封顶：已有更早封顶则幂等跳过
-            if let Some(existing) = e.invalid_at {
-                if existing <= cap_chapter {
-                    return true; // 命中但跳过（已封顶）
-                }
-            }
-            e.invalid_at = Some(cap_chapter);
-            // 52 号报告 G3: supersede 闭合——封顶时同时写入 expired_at
-            // （Unix 秒），生产 supersede 流不再只靠测试手动设置。
-            // 幂等跳过分支（已封顶且更早）不更新：时间戳保持首次封顶值。
-            if e.expired_at.is_none() {
-                e.expired_at = Some(now_unix_secs());
-            }
-            true
-        } else {
-            false
-        }
+        let Some(e) = self.edges.iter_mut().find(|x| x.id == edge_id) else {
+            return false;
+        };
+        crate::canon::bitemporal::apply_monotonic_story_cap(e, cap_chapter, Some(now_unix_secs()));
+        true
     }
 
     // ── 批量 supersede ──
@@ -194,6 +181,15 @@ impl CanonState {
     /// 按 filter 查询边（时态 + 认知轴 + 类别 + 谓词 + 端点 + archived）。
     pub fn query_edges(&self, filter: &CanonEdgeFilter) -> Vec<CanonEdge> {
         filter.select(&self.edges)
+    }
+
+    /// 真双时态查询薄委托（MOD-10-rust：区分故事内失效与现实现改稿撤回）。
+    pub fn query_edges_bitemporal(
+        &self,
+        filter: &CanonEdgeFilter,
+        bi_filter: &crate::canon::bitemporal::BitemporalFilter,
+    ) -> Vec<CanonEdge> {
+        crate::canon::bitemporal::filter_edges_bitemporal(&self.query_edges(filter), bi_filter)
     }
 
     // ── ingest_digest 去重 ──
@@ -833,23 +829,13 @@ impl CanonStore {
             return Ok(false);
         }
         let mut e = edges.remove(0);
-        if let Some(valid_at) = e.valid_at {
-            if cap_chapter < valid_at {
-                return Err(format!(
-                    "invalid invalidate_edge cap_chapter: edge {} has valid_at {} > cap_chapter {}",
-                    edge_id, valid_at, cap_chapter
-                ));
-            }
-        }
-        // 单调封顶：已有更早封顶则幂等跳过
-        if let Some(existing) = e.invalid_at {
-            if existing <= cap_chapter {
-                return Ok(true); // 命中但跳过（已封顶）
-            }
-        }
-        e.invalid_at = Some(cap_chapter);
-        if e.expired_at.is_none() {
-            e.expired_at = Some(now_unix_secs());
+        crate::canon::bitemporal::validate_cap_chapter(&e, cap_chapter)?;
+        if !crate::canon::bitemporal::apply_monotonic_story_cap(
+            &mut e,
+            cap_chapter,
+            Some(now_unix_secs()),
+        ) {
+            return Ok(true); // 命中但跳过（已封顶）
         }
         // delete 旧行 + add 封顶后行
         table
@@ -983,6 +969,18 @@ impl CanonStore {
             .map_err(|x| format!("collect edges: {x}"))?;
         let edges = read_edges(&batches)?;
         Ok(filter.select(&edges))
+    }
+
+    /// 真双时态查询薄委托（MOD-10-rust：过滤故事内失效 vs 现实现改稿撤回）。
+    pub async fn query_edges_bitemporal(
+        &self,
+        filter: &CanonEdgeFilter,
+        bi_filter: &crate::canon::bitemporal::BitemporalFilter,
+    ) -> Result<Vec<CanonEdge>, String> {
+        Ok(crate::canon::bitemporal::filter_edges_bitemporal(
+            &self.query_edges(filter).await?,
+            bi_filter,
+        ))
     }
 
     /// v2.8 P1-2：分页读边。语义 = 过滤后幸存集上的 skip-then-take。
@@ -3745,6 +3743,69 @@ mod tests {
                 vec![format!("心愿-初-{i:03}"), format!("心愿-续-{i:03}")]
             );
         }
+    }
+
+    #[tokio::test]
+    async fn canon_lancedb_evidence_span_roundtrip_and_legacy_backward_compat() {
+        let p = tmp_project();
+        let store = CanonStore::open(&p.to_string_lossy()).await.unwrap();
+        let span = crate::canon::types::CanonEvidenceSpan {
+            chapter_number: 2,
+            paragraph_index: 3,
+            char_start: 10,
+            char_end: 25,
+            quote: Some("黑剑出鞘".into()),
+        };
+
+        let mut new_edge = edge("edge-span-1", Some(2), None);
+        new_edge.evidence_span = Some(span.clone());
+        let sup = store
+            .supersede_edges(SupersedeRequest {
+                old_edge_ids: vec![],
+                cap_chapter: 2,
+                new_edges: vec![new_edge],
+                caused_by: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(sup.inserted, 1);
+
+        let mut ep = CanonEpisode::new("ep-span-1", 2, "hero", "d-span-1");
+        ep.summary = "黑剑出鞘".into();
+        ep.evidence_span = Some(span.clone());
+        assert!(store.ingest_episode(ep).await.unwrap());
+
+        let queried_edges = store.query_edges(&CanonEdgeFilter::default()).await.unwrap();
+        let found_edge = queried_edges
+            .iter()
+            .find(|e| e.id == "edge-span-1")
+            .expect("edge-span-1 should roundtrip");
+        assert_eq!(found_edge.evidence_span, Some(span.clone()));
+
+        let (queried_eps, _) = store.query_episodes_by_chapter(2, None, None).await.unwrap();
+        let found_ep = queried_eps
+            .iter()
+            .find(|e| e.id == "ep-span-1")
+            .expect("ep-span-1 should roundtrip");
+        assert_eq!(found_ep.evidence_span, Some(span));
+
+        let legacy_edge_json = r#"{
+            "id": "legacy-edge",
+            "source_id": "A",
+            "target_id": "B",
+            "predicate": "knows",
+            "edge_kind": "world_fact"
+        }"#;
+        let legacy_edge: CanonEdge = serde_json::from_str(legacy_edge_json).unwrap();
+        assert_eq!(legacy_edge.evidence_span, None);
+
+        let legacy_ep_json = r#"{
+            "id": "legacy-ep",
+            "chapter_number": 1,
+            "entity_id": "hero"
+        }"#;
+        let legacy_ep: CanonEpisode = serde_json::from_str(legacy_ep_json).unwrap();
+        assert_eq!(legacy_ep.evidence_span, None);
     }
 }
 

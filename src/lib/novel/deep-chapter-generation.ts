@@ -18,8 +18,8 @@ import {
   hasContextPackLoadFailure,
   type ContextPack,
 } from "./context-engine"
-import {  } from "./voiceprint-alignment"
-import {  } from "./adversarial/author-fingerprint"
+import type { ChapterStyleDriftReport } from "./style-drift-guard"
+import type { FingerprintDriftGateResult } from "./adversarial/author-fingerprint"
 import { reviewChapter, isReviewParseError, type NovelReviewResult } from "./review-adapter"
 import {
   runSixDimensionReview,
@@ -46,11 +46,8 @@ import {
   type RouteShellMode,
   type AntiAiMode,
 } from "./novel-session-status"
-import {
-  type StageJournalRuntime,
-} from "./stage-output-journal"
-import {
-} from "./character-cognition"
+import type { StageJournalRuntime } from "./stage-output-journal"
+import {} from "./character-cognition"
 import { loadCharacterStates } from "./character-state"
 import {
   extractEmbeddedStateDeltaJson,
@@ -63,12 +60,8 @@ import {
   isThrillSoftGateAcknowledged,
   runOutlineThrillSoftGate,
 } from "./outline-thrill-checkpoints"
-import {
-  type ChapterStructurePlan,
-} from "./chapter-structure-plan"
-import {
-  type ResidualRewriteMode,
-} from "./residual-rewrite-policy"
+import type { ChapterStructurePlan } from "./chapter-structure-plan"
+import type { ResidualRewriteMode } from "./residual-rewrite-policy"
 import {  } from "./structure-first-rewrite"
 import {
   pollWatchdog,
@@ -202,6 +195,8 @@ export interface DeepChapterGenerationResult {
   contextUsage?: import("../context-usage").ContextUsage
   /** W2-2: 本次生成运行采集并汇总的真实 LLM 前缀缓存与 token 遥测。 */
   llmCacheTelemetry?: LlmSessionCacheTelemetry
+  fingerprintDriftGate?: FingerprintDriftGateResult
+  styleDriftReport?: ChapterStyleDriftReport
 }
 
 export type DeepChapterDecisionGateKey = "consistency" | "anti_ai" | "quality"
@@ -413,9 +408,7 @@ export { runFullReviewWithSixDim } from "./deep-chapter-review"
 // ── 连贯性预检子模块（arch-risk W4 god-object 拆分）───────────────────────
 // runContinuityPreCheck/checkContinuityCritical/buildPlotForecastHint 已抽离到
 // deep-chapter-continuity.ts；import 供编排使用。
-import {
-  runContinuityPreCheck,
-} from "./deep-chapter-continuity"
+import { runContinuityPreCheck } from "./deep-chapter-continuity"
 
 // ── 运行时支撑 / 上下文装配 / 审稿返修子模块（P1 巨文件拆分）───────────────
 // 常量与纯函数（残差策略/checkpoint 谓词/契约核对/流式收集）已抽离到
@@ -477,6 +470,13 @@ function applyContextPackFailureGateGuard(
     ...gates,
     consistency,
     overall,
+  }
+}
+
+function pickStage45DriftFields(stage45: Pick<DeepChapterGenerationResult, "fingerprintDriftGate" | "styleDriftReport">): Pick<DeepChapterGenerationResult, "fingerprintDriftGate" | "styleDriftReport"> {
+  return {
+    ...(stage45.fingerprintDriftGate ? { fingerprintDriftGate: stage45.fingerprintDriftGate } : {}),
+    ...(stage45.styleDriftReport ? { styleDriftReport: stage45.styleDriftReport } : {}),
   }
 }
 
@@ -667,11 +667,7 @@ export async function runDeepChapterGeneration(
     : undefined
 
   /** DEBT-20260822-t34-wiring: 阶段边界轮询 watchdog + drain merger。缺省无操作。 */
-  const pollWatchdogAtBoundary = () => {
-    if (watchdog) {
-      pollWatchdog(watchdog, Date.now())
-    }
-  }
+  const pollWatchdogAtBoundary = () => { if (watchdog) pollWatchdog(watchdog, Date.now()) }
 
   // ── T10 薄编排化：route() 接入（默认 legacy 分支，A-35 字节级等价不破）──
   // legacy（route_shell_mode 缺省/非 "route"）：routeInstruction === null，
@@ -894,6 +890,7 @@ export async function runDeepChapterGeneration(
       ...(stage45.dimensionResults && Object.keys(stage45.dimensionResults).length > 0
         ? { dimensionResults: stage45.dimensionResults }
         : {}),
+      ...pickStage45DriftFields(stage45),
     }
   }
   assertNotAborted(signal, USER_ABORT_MESSAGE)
@@ -1237,6 +1234,7 @@ export async function runDeepChapterGeneration(
     ...(finalDimensionResults && Object.keys(finalDimensionResults).length > 0
       ? { dimensionResults: finalDimensionResults }
       : {}),
+    ...pickStage45DriftFields(stage45),
   }
   } finally {
     unsubscribeLlmTrace?.()

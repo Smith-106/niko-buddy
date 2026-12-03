@@ -390,3 +390,17 @@ describe("classifyMainControlIntent 主控固定掩码归档", () => {
     expect(classifyMainControlIntent("自由描述目标", { explicitIntent: "write_chapter" })).toBe("write_edit")
   })
 })
+
+describe("MOD-09 task-router 热修 (hot_fix) vs 整章重构 (revise) 分诊", () => {
+  it("局部润色/改词请求路由为 hot_fix，结构重写路由为 revise 并生成对应 directive", () => {
+    const hot = routeTask("润色第3章第2段的措辞细节瑕疵")
+    expect(hot.intent).toBe("polish_chapter")
+    expect(hot.interventionScope).toBe("hot_fix")
+    expect(buildTaskDirective(hot)).toContain("hot_fix")
+
+    const rev = routeTask("重写第3章，剧情结构崩坏需要整章重构")
+    expect(rev.intent).toBe("rewrite_chapter")
+    expect(rev.interventionScope).toBe("revise")
+    expect(buildTaskDirective(rev)).toContain("revise")
+  })
+})

@@ -6,7 +6,7 @@
  */
 
 import { describe, expect, it } from "vitest"
-import { analyzeEditImpact } from "./edit-impact-analyzer"
+import { analyzeEditImpact, buildBoundedReplanDraft } from "./edit-impact-analyzer"
 import type { CanonEdge } from "../../components/canon-editor/canon-types"
 import type { Foreshadowing } from "./foreshadowing-tracker"
 
@@ -109,5 +109,37 @@ describe("空角色名的防御", () => {
       { characters: [{ id: "c-empty", characterName: "" }] },
     )
     expect(r.affectedCharacters).toHaveLength(0)
+  })
+})
+
+describe("MOD-03 下游 stale 传播与有界重规划草案 (buildBoundedReplanDraft)", () => {
+  it("旧章大改波及下游章节时标记 stale=true，并生成 Draft-first 有界重规划草案", () => {
+    const impact = analyzeEditImpact(
+      { before: "第2章：艾琳把青铜钥匙藏进地窖。", after: "第2章：艾琳空手走出院子。", editedChapterNumber: 2 },
+      {
+        foreshadows,
+        canonEdges: edges,
+        characters,
+        downstreamChapters: [
+          { chapterNumber: 1, title: "序幕", entities: ["艾琳", "青铜钥匙"] },
+          { chapterNumber: 3, chapterId: "ch3", title: "开门", summary: "艾琳用青铜钥匙打开地窖。", entities: ["艾琳", "青铜钥匙"] },
+          { chapterNumber: 4, chapterId: "ch4", title: "暗道", summary: "地窖深处的秘密。", entities: ["地窖"] },
+          { chapterNumber: 5, chapterId: "ch5", title: "路人甲", summary: "集市见闻。", entities: ["商贩"] },
+        ],
+      },
+    )
+
+    expect(impact.riskLevel).toBe("high")
+    expect(impact.staleChapters.map((s) => s.chapterNumber)).toEqual([3, 4])
+    expect(impact.staleChapters[0]?.stale).toBe(true)
+    expect(impact.staleChapters[0]?.affectedEntities).toEqual(expect.arrayContaining(["艾琳", "青铜钥匙"]))
+
+    const draft = buildBoundedReplanDraft(impact, { maxChapters: 1 })
+    expect(draft.status).toBe("pending_draft")
+    expect(draft.draftOnly).toBe(true)
+    expect(draft.totalStaleChapters).toBe(2)
+    expect(draft.boundedCount).toBe(1)
+    expect(draft.truncated).toBe(true)
+    expect(draft.items[0]?.action).toBe("replan_outline")
   })
 })

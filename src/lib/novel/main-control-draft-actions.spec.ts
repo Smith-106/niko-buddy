@@ -199,4 +199,37 @@ describe("adoptMainControlDraft", () => {
       }),
     )
   })
+
+  it("SPEC-A1: 透传 previousContent / reviewFindings / editImpactStores / maxReplanChapters 至 acceptDraftAndIngest", async () => {
+    const adoptAndIngest = vi.fn(async () => ({
+      formalChapterPath: "/proj/wiki/chapters/第3章.md",
+      ingest: "skipped-config" as const,
+    }))
+    const findings = [{ severity: "warning", type: "anti_ai", message: "去除模板腔" }]
+    const stores = { characters: [{ id: "c1", characterName: "林渊" }] }
+    await adoptMainControlDraft(
+      {
+        projectPath: "/proj",
+        draftId: "draft_forward_analysis",
+        chapterName: "第3章",
+        confirmed: true,
+        novelConfig: novelConfig(),
+        llmConfig,
+        previousContent: "旧稿正文",
+        reviewFindings: findings,
+        editImpactStores: stores,
+        maxReplanChapters: 3,
+      },
+      { adoptAndIngest },
+    )
+
+    expect(adoptAndIngest).toHaveBeenCalledWith(
+      expect.objectContaining({
+        previousContent: "旧稿正文",
+        reviewFindings: findings,
+        editImpactStores: stores,
+        maxReplanChapters: 3,
+      }),
+    )
+  })
 })

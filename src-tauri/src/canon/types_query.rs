@@ -279,3 +279,14 @@ impl CanonEvent {
         }
     }
 }
+
+/// 章节段落级原文偏移溯源结构（对齐 TS `EvidenceSpan` / `RawCanonEvidenceSpan`）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CanonEvidenceSpan {
+    pub chapter_number: i32,
+    pub paragraph_index: i32,
+    pub char_start: usize,
+    pub char_end: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quote: Option<String>,
+}

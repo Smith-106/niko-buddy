@@ -1,18 +1,22 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   BOOK_RULES_FILE,
+  BookRulesSchemaError,
   bookRulesPath,
   bookRulesToPromptFragment,
   bookRulesWithAuDeviations,
+  collectUnknownBookRulesFields,
   EMPTY_BOOK_RULES,
   evaluateBookRulesMechanicalPreflight,
   fanficPolicyFromRules,
+  levenshteinDistance,
   loadBookRules,
   loadBookRulesReadOnly,
   normalizeBookRules,
   runBookRulesMechanicalPreflight,
   saveBookRules,
   validateAgainstBookRules,
+  validateBookRulesSchema,
   validateFanficChapter,
   type BookRules,
 } from "./book-rules"
@@ -441,5 +445,131 @@ describe("W2-1: BookRules P0 机械预检共享引擎", () => {
     })
     expect(oocRes.loaded).toBe(true)
     expect(oocRes.reviewResults.some((r) => r.severity === "error" && r.evidence === "fanfic_ooc_unmarked: 克制")).toBe(true)
+  })
+})
+
+describe("MOD-15: BookRules parse-time unknown-field validator & Levenshtein suggestions", () => {
+  it("accepts valid full BookRules schema without unknown-field errors", () => {
+    const validRaw = {
+      version: "1.1",
+      prohibitions: ["禁词"],
+      allowedDeviations: [],
+      protagonist: {
+        name: "林澈",
+        personalityLock: ["冷静"],
+        behavioralConstraints: ["不背信"],
+      },
+      genreLock: { primary: "悬疑", forbidden: ["修仙"] },
+      eraConstraints: { enabled: true, anachronismTerms: ["智能手机"], period: "1990s", region: "南方" },
+      fanficMode: "cp",
+      canonLockNames: ["角色甲"],
+      auDeviations: ["现代设定"],
+      oocMarkers: ["【OOC】"],
+      pairing: ["林澈", "苏遥"],
+    }
+    expect(collectUnknownBookRulesFields(validRaw)).toEqual([])
+    expect(validateBookRulesSchema(validRaw)).toEqual({ valid: true, errors: [] })
+  })
+
+  it("reports typo keys recursively with Levenshtein did-you-mean suggestions", () => {
+    expect(levenshteinDistance("protagonst", "protagonist")).toBe(1)
+    const rawWithTypos = {
+      version: "1.1",
+      prohibtions: ["禁词"],
+      protagonst: { name: "林澈" },
+      protagonist: {
+        name: "林澈",
+        personaltyLock: ["冷静"],
+      },
+      genreLock: {
+        primary: "都市",
+        forbiden: ["机甲"],
+      },
+      eraConstraints: {
+        enabled: true,
+        anachronismTerm: ["无人机"],
+      },
+      totallyUnknownFlag: true,
+    }
+
+    const res = validateBookRulesSchema(rawWithTypos)
+    expect(res.valid).toBe(false)
+    expect(res.errors).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          path: "prohibtions",
+          suggestion: "prohibitions",
+          message: expect.stringContaining('did you mean "prohibitions"'),
+        }),
+        expect.objectContaining({
+          path: "protagonst",
+          suggestion: "protagonist",
+          message: expect.stringContaining('did you mean "protagonist"'),
+        }),
+        expect.objectContaining({
+          path: "protagonist.personaltyLock",
+          suggestion: "personalityLock",
+          message: expect.stringContaining('did you mean "personalityLock"'),
+        }),
+        expect.objectContaining({
+          path: "genreLock.forbiden",
+          suggestion: "forbidden",
+          message: expect.stringContaining('did you mean "forbidden"'),
+        }),
+        expect.objectContaining({
+          path: "eraConstraints.anachronismTerm",
+          suggestion: "anachronismTerms",
+          message: expect.stringContaining('did you mean "anachronismTerms"'),
+        }),
+        expect.objectContaining({
+          path: "totallyUnknownFlag",
+        }),
+      ]),
+    )
+    const unknownFlag = res.errors.find((e) => e.path === "totallyUnknownFlag")
+    expect(unknownFlag?.suggestion).toBeUndefined()
+  })
+
+  it("rejects non-object roots, invalid nested containers, and invalid fanficMode without breaking normalizeBookRules", () => {
+    expect(validateBookRulesSchema(null).valid).toBe(false)
+    expect(validateBookRulesSchema([]).valid).toBe(false)
+    const badNested = validateBookRulesSchema({
+      version: "1.0",
+      protagonist: "not-an-object",
+      fanficMode: "bad-mode",
+    })
+    expect(badNested.valid).toBe(false)
+    expect(badNested.errors.some((e) => e.path === "protagonist")).toBe(true)
+    expect(badNested.errors.some((e) => e.path === "fanficMode")).toBe(true)
+    expect(normalizeBookRules({ version: "1.0", prohibitions: [], allowedDeviations: [], fanficMode: "bad-mode" })).toEqual({
+      version: "1.0",
+      prohibitions: [],
+      allowedDeviations: [],
+    })
+  })
+
+  it("SPEC-3: loadBookRules 与 loadBookRulesReadOnly(strict) 在错拼属性名时抛 BookRulesSchemaError 并给出候选词", async () => {
+    mem.files.set(
+      "proj-typo/.novel/book-rules.json",
+      JSON.stringify({
+        version: "1.0",
+        prohibtions: ["主角死亡"],
+        protagonist: { name: "林澈", personaltyLock: ["冷静"] },
+      }),
+    )
+
+    await expect(loadBookRules("proj-typo")).rejects.toThrow(BookRulesSchemaError)
+    await expect(loadBookRules("proj-typo")).rejects.toThrow('did you mean "prohibitions"')
+    await expect(loadBookRulesReadOnly("proj-typo", undefined, { strictSchema: true })).rejects.toThrow(
+      BookRulesSchemaError,
+    )
+
+    const preflight = await runBookRulesMechanicalPreflight("proj-typo", { chapterText: "林澈推门而入。" })
+    expect(preflight.loaded).toBe(true)
+    expect(
+      preflight.reviewResults.some(
+        (r) => r.severity === "error" && r.evidence === "book_rules_schema_error: prohibtions",
+      ),
+    ).toBe(true)
   })
 })

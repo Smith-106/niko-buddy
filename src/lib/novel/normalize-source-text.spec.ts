@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   normalizeSourceText,
   normalizeText,
+  stripInvisibleBypassChars,
   type NormalizeTextResult,
 } from "./normalize-source-text"
 
@@ -137,5 +138,59 @@ describe("normalizeSourceText — ④ 边界 (空串/纯ASCII/纯CJK/混合)", (
     // NFKC: ：→: ，→. ！→! ０１２→012 ; 西里尔 ас 不受 NFKC 影响, 留给同形字映射。
     expect(normalizeSourceText(input).text).toBe("他说:你好012!ac")
     expect(normalizeSourceText(input).homoglyphCount).toBe(2) // а, с 为 suspicious
+  })
+})
+
+describe("MOD-14 Bidi 方向控制符与 Unicode Tag 隐形水印剥离", () => {
+  it("剥离 Bidi 控制字符 (U+200E/200F/202A-202E/2066-2069) 并计入 zeroWidthCount 与 bypassCount", () => {
+    const bidiChars = "\u200E\u200F\u202A\u202B\u202C\u202D\u202E\u2066\u2067\u2068\u2069"
+    const input = `正${bidiChars}文`
+    const viaNorm = normalizeText(input)
+    const viaSrc = normalizeSourceText(input)
+    expect(viaNorm.text).toBe("正文")
+    expect(viaSrc.text).toBe("正文")
+    expect(viaNorm.zeroWidthCount).toBe(11)
+    expect(viaNorm.bypassCount).toBe(11)
+    expect(viaNorm.bidiAndTagCount).toBe(11)
+    expect(viaSrc.zeroWidthCount).toBe(11)
+    expect(viaSrc.bypassCount).toBe(11)
+  })
+
+  it("按 Unicode 码点 (/u) 剥离并计数 Unicode Tag 字符 (U+E0000..U+E007F)", () => {
+    const tags = "\u{E0001}\u{E0041}\u{E0042}\u{E007F}"
+    const input = `第${tags}一章`
+    const res = normalizeSourceText(input)
+    expect(res.text).toBe("第一章")
+    // 4 个 Tag 码点虽占 8 个 UTF-16 code unit，但 /u 正则按码点精准计为 4
+    expect(res.zeroWidthCount).toBe(4)
+    expect(res.bidiAndTagCount).toBe(4)
+    expect(res.bypassCount).toBe(4)
+  })
+
+  it("混合零宽 + Bidi + Unicode Tag + 西里尔同形字累计计数准确且幂等", () => {
+    const input = "总\u200B而\u202E言\u{E0020}之 c\u0435ll"
+    const first = normalizeSourceText(input)
+    expect(first.text).toBe("总而言之 cell")
+    expect(first.zeroWidthCount).toBe(3)
+    expect(first.bidiAndTagCount).toBe(2)
+    expect(first.homoglyphCount).toBe(1)
+    expect(first.bypassCount).toBe(4)
+
+    const second = normalizeSourceText(first.text)
+    expect(second).toEqual({
+      text: "总而言之 cell",
+      zeroWidthCount: 0,
+      homoglyphCount: 0,
+      bypassCount: 0,
+    })
+  })
+
+  it("stripInvisibleBypassChars 仅剥离隐形绕过字符而不篡改繁体原文", () => {
+    const trad = "他們說\u200E這段\u{E0041}時間\u200B"
+    const stripped = stripInvisibleBypassChars(trad)
+    expect(stripped.text).toBe("他們說這段時間")
+    expect(stripped.zeroWidthCount).toBe(1)
+    expect(stripped.bidiAndTagCount).toBe(2)
+    expect(stripped.totalStripped).toBe(3)
   })
 })

@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
   applyWikiUpdatePatch,
   buildChapterIngestOutput,
+  extractPhysicalEventsFromChapterDraft,
   type SharedWikiState,
   type WikiUpdatePatch,
 } from "./chapter-ingest-output"
@@ -410,5 +411,17 @@ describe("applyWikiUpdatePatch", () => {
     expect(itemEntry.fields).not.toHaveProperty("holder")
     const eventEntry = output.wikiUpdatePatch.entries.find((e) => e.entryType === "event")!
     expect(eventEntry.fields).not.toHaveProperty("cause")
+  })
+
+  it("extractPhysicalEventsFromChapterDraft 与 draftText 选项产出物理切片且不影响默认字节", () => {
+    const draft = "保险箱上锁紧闭。阿宁直接从保险箱取出密函。"
+    const extracted = extractPhysicalEventsFromChapterDraft(draft, 1, { knownCharacters: ["阿宁"] })
+    expect(extracted.containerEvents.some((e) => !e.isOpen && e.takenOutItem === "密函")).toBe(true)
+
+    const withDraft = buildChapterIngestOutput(makeSnapshot(), { draftText: draft })
+    expect(withDraft.snapshotWikiFields.physicalSlices?.containerEvents.length).toBeGreaterThan(0)
+
+    const withoutDraft = buildChapterIngestOutput(makeSnapshot())
+    expect(withoutDraft.snapshotWikiFields.physicalSlices).toBeUndefined()
   })
 })

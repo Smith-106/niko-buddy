@@ -55,5 +55,24 @@ describe("temporal-facts-audit", () => {
     expect(line).toContain("temporal-audit")
     expect(line).toContain("productHardGate=false")
   })
+
+  it("STD-7: ok 状态直接返回轻量审计结果（不执行丢弃结果的往返映射或观测归并）", async () => {
+    const { formatTemporalAuditLine } = await import("./temporal-facts-audit")
+    const s = auditTemporalFactsStatus({
+      enabled: true,
+      chapterNumber: 5,
+      facts: [
+        { id: "f-a", subject: "林渊", predicate: "持有", object: "赤铜虎符", validFrom: 2, source: "s2" },
+        { id: "f-b", subject: "林渊", predicate: "持有", object: "赤铜虎符", validFrom: 4, source: "s4" },
+      ],
+    })
+    expect(s.level).toBe("ok")
+    expect(s.factCount).toBe(2)
+    expect(s.shouldRecordGap).toBe(false)
+    expect(s.productHardGate).toBe(false)
+    expect(s).not.toHaveProperty("consolidatedObservationCount")
+    expect(s).not.toHaveProperty("indexedEdgeCount")
+    expect(formatTemporalAuditLine(s)).toBe("temporal-audit: level=ok | facts=2 | ch=5 | temporal facts ok: 2 | productHardGate=false")
+  })
 })
 

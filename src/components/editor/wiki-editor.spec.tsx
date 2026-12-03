@@ -11,6 +11,7 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { formatChapterWriting } from "@/lib/chapter-formatting"
 import { WikiEditor } from "./wiki-editor"
+import { clearAllEditorUnsaved, hasRegisteredUnsavedEdits } from "@/components/layout/use-unsaved-close-guard"
 import type { ChapterSelectionAction } from "@/lib/chapter-selection"
 import type { PendingEditorHighlight } from "@/stores/wiki-store"
 
@@ -141,11 +142,13 @@ function ControlledEditor({
 describe("WikiEditor", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    clearAllEditorUnsaved()
     setupDomGlobals()
   })
 
   afterEach(() => {
     cleanup()
+    clearAllEditorUnsaved()
     vi.restoreAllMocks()
   })
 
@@ -718,5 +721,67 @@ describe("WikiEditor", () => {
     await act(async () => {
       await new Promise((resolve) => setTimeout(resolve, 50))
     })
+  })
+
+  // ── 内联审校（Tidy Scan）与未保存脏态信号 ──
+
+  it("Tidy Scan 零 LLM 展示 Show/Tell 边栏标记、定位选区、采纳建议笔记（严禁改写正文/触发 onSave）与忽略", async () => {
+    const onSave = vi.fn()
+    const onAdoptHintNote = vi.fn()
+    const sample = "# 第1章\n\n他感到非常愤怒，心里十分悲伤。"
+    const { container } = render(
+      <WikiEditor
+        content={sample}
+        onSave={onSave}
+        immersiveWriting
+        onAdoptHintNote={onAdoptHintNote}
+      />,
+    )
+
+    const textarea = queryTextarea(container)
+    const initialBody = textarea.value
+    expect(screen.getByTestId("tidy-scan-bar")).toBeInTheDocument()
+    expect(screen.getByTestId("inline-hint-gutter")).toBeInTheDocument()
+
+    // 点击边栏 L1 标记 → 弹出审校列表并定位选区，且绝不调用 onSave 或修改正文
+    fireEvent.click(screen.getByTestId("inline-hint-gutter-line-1"))
+    expect(screen.getByTestId("inline-hints-popover")).toBeInTheDocument()
+    expect(textarea.selectionStart).toBe(1)
+    expect(textarea.selectionEnd).toBe(7)
+    expect(textarea.value).toBe(initialBody)
+    expect(onSave).not.toHaveBeenCalled()
+
+    // 点击「采纳为建议笔记」→ 记入 Draft-first 建议笔记列表，正文和 onSave 仍零改动
+    const adoptButtons = screen.getAllByText("采纳为建议笔记")
+    expect(adoptButtons.length).toBeGreaterThanOrEqual(2)
+    fireEvent.click(adoptButtons[0]!)
+    expect(onAdoptHintNote).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId("inline-hint-notes-list")).toBeInTheDocument()
+    expect(textarea.value).toBe(initialBody)
+    expect(onSave).not.toHaveBeenCalled()
+
+    // 点击「忽略本条」移除剩余提示；切换开关关闭并重新打开
+    const dismissButtons = screen.getAllByText("忽略本条")
+    fireEvent.click(dismissButtons[0]!)
+    expect(screen.getByTestId("inline-hints-empty")).toBeInTheDocument()
+
+    fireEvent.click(screen.getByTestId("tidy-scan-toggle"))
+    expect(screen.queryByTestId("inline-hints-popover")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("tidy-scan-toggle"))
+    expect(screen.getByTestId("tidy-scan-popover-trigger")).toBeInTheDocument()
+  })
+
+  it("WritingTextarea 编辑输入同步注册未保存脏状态，卸载后自动复位", () => {
+    const { container, unmount } = render(
+      <WikiEditor content={"# 第1章\n\n初始内容"} onSave={() => {}} immersiveWriting />,
+    )
+    expect(hasRegisteredUnsavedEdits()).toBe(false)
+
+    const textarea = queryTextarea(container)
+    setTextareaValue(textarea, "初始内容补充")
+    expect(hasRegisteredUnsavedEdits()).toBe(true)
+
+    unmount()
+    expect(hasRegisteredUnsavedEdits()).toBe(false)
   })
 })

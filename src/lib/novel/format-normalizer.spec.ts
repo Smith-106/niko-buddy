@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { formatNormalize, arabicToChineseDigits, formatYearToChinese, formatMonthDayToChinese, MAX_EXCLAMATION_PER_CHAPTER, REPLACEMENT_WHITELIST } from "./format-normalizer"
+import { formatNormalize, arabicToChineseDigits, formatYearToChinese, formatMonthDayToChinese, MAX_EXCLAMATION_PER_CHAPTER, REPLACEMENT_WHITELIST, normalizeMojibakeWithScore, textBadnessScore } from "./format-normalizer"
 import { replacementDictStats, buildReplacementIndex, ALL_REPLACEMENTS } from "./replacement-dict"
 
 describe("S1b replacement-dict 数据完整性 (humanizer-zh absorb)", () => {
@@ -364,5 +364,59 @@ describe("55 W2-8: 全角化 + mojibake 修复 (默认 false)", () => {
   it("两选项叠加: 全角化 + mojibake 同时生效", () => {
     const r = formatNormalize("cafÃ©, ok.", { enableFullwidth: true, enableMojibakeFix: true })
     expect(r.text).toContain("café， ok。")
+  })
+})
+
+describe("MOD-14 ftfy 乱码评分修复与语法隔离全角标点", () => {
+  it("normalizeMojibakeWithScore: 修复 UTF-8 误作 Latin1/Win1252 的中文与标点", () => {
+    const res = normalizeMojibakeWithScore("ä¸­æ–‡ 测试 donâ€™t")
+    expect(res.changed).toBe(true)
+    expect(res.text).toContain("中文")
+    expect(res.text).toContain("don’t")
+    expect(res.afterScore).toBeLessThan(res.beforeScore)
+  })
+
+  it("normalizeMojibakeWithScore: 修复 UTF-8 误作 GBK 的中文乱码 (涓枃 / 娴嬭瘯)", () => {
+    const res = normalizeMojibakeWithScore("标题：涓枃 娴嬭瘯")
+    expect(res.changed).toBe(true)
+    expect(res.text).toBe("标题：中文 测试")
+    expect(res.afterScore).toBe(0)
+  })
+
+  it("normalizeMojibakeWithScore: 修复 GBK 误作 Latin1 的乱码 (ÖÐÎÄ → 中文)", () => {
+    const res = normalizeMojibakeWithScore("ÖÐÎÄ")
+    expect(res.changed).toBe(true)
+    expect(res.text).toBe("中文")
+    expect(res.afterScore).toBe(0)
+  })
+
+  it("normalizeMojibakeWithScore: 正常简繁中文/ASCII/法语 café 坏度为 0 且严格保持原样", () => {
+    for (const clean of [
+      "床前明月光，疑是地上霜。",
+      "他們說這段時間，彷彿早就注定了一切。",
+      "café and naïve prose",
+    ]) {
+      const res = normalizeMojibakeWithScore(clean)
+      expect(res.changed).toBe(false)
+      expect(res.text).toBe(clean)
+      expect(textBadnessScore(clean)).toBe(0)
+    }
+  })
+
+  it("enableFullwidth=true 语法隔离: 保护 URL / 版本号 / 小数 / 时间 / Email / 行内代码与路径", () => {
+    const input =
+      "版本 v2.39.0 发布于 12:30, 阈值 1.5, 访问 https://a.b/c:8080/x?a=1 或联系 a@b.c, 路径 src/lib/a.ts 与 `fn(a, b)`."
+    const res = formatNormalize(input, { enableFullwidth: true })
+    expect(res.text).toContain("v2.39.0")
+    expect(res.text).toContain("12:30")
+    expect(res.text).toContain("1.5")
+    expect(res.text).toContain("https://a.b/c:8080/x?a=1")
+    expect(res.text).toContain("a@b.c")
+    expect(res.text).toContain("src/lib/a.ts")
+    expect(res.text).toContain("`fn(a, b)`")
+    expect(res.text).toContain("12:30，")
+    expect(res.text).toContain("`fn(a, b)`。")
+    expect(res.text).not.toContain("1。5")
+    expect(res.text).not.toContain("https：//")
   })
 })

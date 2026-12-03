@@ -21,9 +21,13 @@ use std::collections::{HashMap, HashSet};
 
 use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-use crate::canon::search::{CacheKey, CanonFtsTable, CanonSearch, CanonSearchEngine};
+use crate::canon::bitemporal::{is_txn_retracted, BitemporalFilter};
+use crate::canon::search::{
+    CacheKey, CanonFtsTable, CanonGraph, CanonSearch, CanonSearchEngine, DEFAULT_GRAPH_BUDGET_MS,
+    DEFAULT_GRAPH_MAX_NODES,
+};
 use crate::canon::search_scoring::{FusedResult, RecallItem};
 use crate::canon::store::CanonStore;
 use crate::canon::store_state::{read_data_column, sql_str};
@@ -113,7 +117,7 @@ pub struct CanonQueryEpisodesResponse {
 }
 
 /// `canon_search` 单条命中投影（F-13 边界：绝不暴露 `known_by` / `digest`）。
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanonSearchHit {
     pub id: String,
     /// 来源类型：`"entity"` | `"episode"` | `"edge"`。
@@ -126,12 +130,16 @@ pub struct CanonSearchHit {
     pub score: f64,
 }
 
-/// `canon_search` 响应（含缓存命中诊断与当前 `max_revision`）。
-#[derive(Debug, Clone, Serialize)]
+/// `canon_search` 响应（含缓存命中诊断、当前 `max_revision` 与图检索截断声明）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CanonSearchResponse {
     pub hits: Vec<CanonSearchHit>,
     pub cache_hit: bool,
     pub max_revision: u64,
+    #[serde(default)]
+    pub graph_truncated: bool,
+    #[serde(default)]
+    pub truncation_reason: Option<String>,
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -632,11 +640,318 @@ fn embedding_cache_hash(embedding: Option<&[f32]>) -> Option<String> {
     Some(format!("{:016x}", hash))
 }
 
-struct HybridFilter<'a> {
-    entity_type_norm: Option<&'a str>,
+struct LoadedSearchMaps {
+    entities: HashMap<String, CanonEntity>,
+    episodes: HashMap<String, CanonEpisode>,
+    edges: HashMap<String, CanonEdge>,
+}
+
+struct GraphExpansionOutcome {
+    neighbor_ids: Vec<String>,
+    truncated: bool,
+    reason: Option<String>,
+}
+
+async fn load_search_maps(
+    search: &CanonSearch,
+    fused: &[FusedResult],
+) -> Result<LoadedSearchMaps, String> {
+    let mut entity_ids = HashSet::new();
+    let mut episode_ids = HashSet::new();
+    let mut edge_ids = HashSet::new();
+    for item in fused {
+        if let Some((kind, raw_id)) = item.id.split_once("::") {
+            match kind {
+                "entity" => {
+                    entity_ids.insert(raw_id.to_string());
+                }
+                "episode" => {
+                    episode_ids.insert(raw_id.to_string());
+                }
+                "edge" => {
+                    edge_ids.insert(raw_id.to_string());
+                }
+                _ => {}
+            }
+        }
+    }
+
+    let mut entities = HashMap::new();
+    for json in load_raw_rows_by_ids(search, CANON_TABLE_ENTITIES, &entity_ids).await? {
+        if let Ok(ent) = serde_json::from_str::<CanonEntity>(&json) {
+            entities.insert(namespaced_recall_id("entity", &ent.id), ent);
+        }
+    }
+    let mut episodes = HashMap::new();
+    for json in load_raw_rows_by_ids(search, CANON_TABLE_EPISODES, &episode_ids).await? {
+        if let Ok(ep) = serde_json::from_str::<CanonEpisode>(&json) {
+            episodes.insert(namespaced_recall_id("episode", &ep.id), ep);
+        }
+    }
+    let mut edges = HashMap::new();
+    for json in load_raw_rows_by_ids(search, CANON_TABLE_EDGES, &edge_ids).await? {
+        if let Ok(edge) = serde_json::from_str::<CanonEdge>(&json) {
+            edges.insert(namespaced_recall_id("edge", &edge.id), edge);
+        }
+    }
+
+    Ok(LoadedSearchMaps {
+        entities,
+        episodes,
+        edges,
+    })
+}
+
+fn hit_matches_filters(
+    hit: &CanonSearchHit,
     chapter_min: Option<i32>,
     chapter_max: Option<i32>,
+    entity_type_norm: Option<&str>,
+) -> bool {
+    if let Some(min) = chapter_min {
+        if hit.reference_chapter.is_some_and(|ch| ch < min) {
+            return false;
+        }
+    }
+    if let Some(max) = chapter_max {
+        if hit.reference_chapter.is_some_and(|ch| ch > max) {
+            return false;
+        }
+    }
+    if let Some(et) = entity_type_norm {
+        if !hit.kind.eq_ignore_ascii_case(et) && !hit.entity_type.eq_ignore_ascii_case(et) {
+            return false;
+        }
+    }
+    true
+}
+
+async fn expand_graph_neighborhood_within_budget(
+    store: &CanonStore,
+    seed_entity_ids: &[String],
+    chapter_max: Option<i32>,
+    budget_ms: Option<u64>,
+) -> GraphExpansionOutcome {
+    let effective_budget_ms = budget_ms.unwrap_or(DEFAULT_GRAPH_BUDGET_MS);
+    if effective_budget_ms == 0 {
+        return GraphExpansionOutcome {
+            neighbor_ids: Vec::new(),
+            truncated: true,
+            reason: Some("graph neighborhood search exceeded 0ms budget".to_string()),
+        };
+    }
+    if seed_entity_ids.is_empty() {
+        return GraphExpansionOutcome {
+            neighbor_ids: Vec::new(),
+            truncated: false,
+            reason: None,
+        };
+    }
+
+    let started = std::time::Instant::now();
+    let budget = std::time::Duration::from_millis(effective_budget_ms);
+    let edges = match store
+        .query_edges_bitemporal(
+            &CanonEdgeFilter {
+                valid_at_chapter: chapter_max,
+                ..Default::default()
+            },
+            &BitemporalFilter {
+                at_chapter: chapter_max,
+                ..Default::default()
+            },
+        )
+        .await
+    {
+        Ok(list) => list,
+        Err(err) => {
+            return GraphExpansionOutcome {
+                neighbor_ids: Vec::new(),
+                truncated: true,
+                reason: Some(format!("graph neighborhood store fallback: {err}")),
+            };
+        }
+    };
+
+    if started.elapsed() >= budget {
+        return GraphExpansionOutcome {
+            neighbor_ids: Vec::new(),
+            truncated: true,
+            reason: Some(format!(
+                "graph neighborhood load exceeded {}ms budget",
+                effective_budget_ms
+            )),
+        };
+    }
+    if edges.is_empty() {
+        return GraphExpansionOutcome {
+            neighbor_ids: Vec::new(),
+            truncated: false,
+            reason: None,
+        };
+    }
+
+    let graph = CanonGraph::from_edges(&edges);
+    let seed_set: HashSet<&str> = seed_entity_ids.iter().map(|s| s.as_str()).collect();
+    let mut neighbor_set: HashSet<String> = HashSet::new();
+    let mut neighbor_ids = Vec::new();
+    let mut truncated = false;
+    let mut reason = None;
+
+    for seed in seed_entity_ids {
+        let elapsed = started.elapsed();
+        if elapsed >= budget {
+            truncated = true;
+            reason = Some(format!(
+                "graph neighborhood search exceeded {}ms budget",
+                effective_budget_ms
+            ));
+            break;
+        }
+        let remaining_ms = budget
+            .saturating_sub(elapsed)
+            .as_millis()
+            .max(1)
+            .min(u64::MAX as u128) as u64;
+        let res = graph.bfs_depth_with_budget(
+            seed,
+            2,
+            Some(remaining_ms),
+            Some(DEFAULT_GRAPH_MAX_NODES),
+        );
+        for node in res.nodes {
+            if !seed_set.contains(node.as_str()) && neighbor_set.insert(node.clone()) {
+                neighbor_ids.push(node);
+            }
+        }
+        if res.truncated {
+            truncated = true;
+            reason = res.truncation_reason;
+            break;
+        }
+    }
+
+    GraphExpansionOutcome {
+        neighbor_ids,
+        truncated,
+        reason,
+    }
+}
+
+/// 混合全文召回 + 实体向量召回 + 时间衰减 + per-(project, revision) 内存缓存查询入口（默认 500ms 图检索预算）。
+#[allow(clippy::too_many_arguments)]
+pub async fn canon_search_impl(
+    state: &CanonCommandState,
+    project_id: String,
+    query: String,
+    entity_type: Option<String>,
+    chapter_min: Option<i32>,
+    chapter_max: Option<i32>,
+    limit: Option<usize>,
+    query_embedding: Option<Vec<f32>>,
+) -> Result<CanonSearchResponse, String> {
+    canon_search_with_budget_and_embedding_impl(
+        state,
+        project_id,
+        query,
+        entity_type,
+        chapter_min,
+        chapter_max,
+        limit,
+        None,
+        query_embedding,
+    )
+    .await
+}
+
+struct SeedHitsBundle {
+    hits: Vec<CanonSearchHit>,
+    fused_kept: Vec<FusedResult>,
+    seed_entity_ids: Vec<String>,
+}
+
+fn build_seed_search_hits(
+    fused: Vec<FusedResult>,
+    maps: &mut LoadedSearchMaps,
+    chapter_min: Option<i32>,
+    chapter_max: Option<i32>,
+    entity_type_norm: Option<&str>,
     top_k: usize,
+) -> SeedHitsBundle {
+    let mut hits = Vec::with_capacity(top_k);
+    let mut fused_kept = Vec::with_capacity(top_k);
+    let mut seed_entity_ids = Vec::new();
+    for item in fused {
+        let hit_opt = if let Some(ent) = maps.entities.remove(&item.id) {
+            let ent_id = ent.id.clone();
+            let built = build_entity_hit(ent, item.decayed_score);
+            if built.is_some() {
+                seed_entity_ids.push(ent_id);
+            }
+            built
+        } else if let Some(ep) = maps.episodes.remove(&item.id) {
+            build_episode_hit(ep, item.decayed_score)
+        } else if let Some(edge) = maps.edges.remove(&item.id) {
+            if is_txn_retracted(&edge, None) {
+                None
+            } else {
+                build_edge_hit(edge, item.decayed_score)
+            }
+        } else {
+            None
+        };
+        let Some(hit) = hit_opt else {
+            continue;
+        };
+        if !hit_matches_filters(&hit, chapter_min, chapter_max, entity_type_norm) {
+            continue;
+        }
+        hits.push(hit);
+        fused_kept.push(item);
+        if hits.len() >= top_k {
+            break;
+        }
+    }
+    SeedHitsBundle {
+        hits,
+        fused_kept,
+        seed_entity_ids,
+    }
+}
+
+async fn append_graph_neighbor_hits(
+    search: &CanonSearch,
+    neighbor_ids: &[String],
+    hits: &mut Vec<CanonSearchHit>,
+    chapter_min: Option<i32>,
+    chapter_max: Option<i32>,
+    entity_type_norm: Option<&str>,
+    top_k: usize,
+) -> Result<(), String> {
+    if hits.len() >= top_k || neighbor_ids.is_empty() {
+        return Ok(());
+    }
+    let neighbor_set: HashSet<String> = neighbor_ids.iter().cloned().collect();
+    let existing_ids: HashSet<String> = hits.iter().map(|h| h.id.clone()).collect();
+    let base_score = hits.last().map(|h| h.score * 0.5).unwrap_or(0.25);
+    for json in load_raw_rows_by_ids(search, CANON_TABLE_ENTITIES, &neighbor_set).await? {
+        if hits.len() >= top_k {
+            break;
+        }
+        let Ok(ent) = serde_json::from_str::<CanonEntity>(&json) else {
+            continue;
+        };
+        if existing_ids.contains(&ent.id) {
+            continue;
+        }
+        let Some(hit) = build_entity_hit(ent, base_score) else {
+            continue;
+        };
+        if hit_matches_filters(&hit, chapter_min, chapter_max, entity_type_norm) {
+            hits.push(hit);
+        }
+    }
+    Ok(())
 }
 
 async fn recall_fts_all_tables(
@@ -664,94 +979,9 @@ async fn recall_fts_all_tables(
     all_fts
 }
 
-async fn materialize_fused_hits(
-    search: &CanonSearch,
-    fused: Vec<FusedResult>,
-    filter: &HybridFilter<'_>,
-) -> Result<(Vec<CanonSearchHit>, Vec<FusedResult>), String> {
-    let mut entity_ids = HashSet::new();
-    let mut episode_ids = HashSet::new();
-    let mut edge_ids = HashSet::new();
-    for item in &fused {
-        if let Some((kind, raw_id)) = item.id.split_once("::") {
-            match kind {
-                "entity" => {
-                    entity_ids.insert(raw_id.to_string());
-                }
-                "episode" => {
-                    episode_ids.insert(raw_id.to_string());
-                }
-                "edge" => {
-                    edge_ids.insert(raw_id.to_string());
-                }
-                _ => {}
-            }
-        }
-    }
-
-    let mut entity_map: HashMap<String, CanonEntity> = HashMap::new();
-    for json in load_raw_rows_by_ids(search, CANON_TABLE_ENTITIES, &entity_ids).await? {
-        if let Ok(ent) = serde_json::from_str::<CanonEntity>(&json) {
-            entity_map.insert(namespaced_recall_id("entity", &ent.id), ent);
-        }
-    }
-    let mut episode_map: HashMap<String, CanonEpisode> = HashMap::new();
-    for json in load_raw_rows_by_ids(search, CANON_TABLE_EPISODES, &episode_ids).await? {
-        if let Ok(ep) = serde_json::from_str::<CanonEpisode>(&json) {
-            episode_map.insert(namespaced_recall_id("episode", &ep.id), ep);
-        }
-    }
-    let mut edge_map: HashMap<String, CanonEdge> = HashMap::new();
-    for json in load_raw_rows_by_ids(search, CANON_TABLE_EDGES, &edge_ids).await? {
-        if let Ok(edge) = serde_json::from_str::<CanonEdge>(&json) {
-            edge_map.insert(namespaced_recall_id("edge", &edge.id), edge);
-        }
-    }
-
-    let mut hits = Vec::with_capacity(filter.top_k);
-    let mut fused_kept: Vec<FusedResult> = Vec::with_capacity(filter.top_k);
-    for item in fused {
-        let hit_opt = if let Some(ent) = entity_map.remove(&item.id) {
-            build_entity_hit(ent, item.decayed_score)
-        } else if let Some(ep) = episode_map.remove(&item.id) {
-            build_episode_hit(ep, item.decayed_score)
-        } else if let Some(edge) = edge_map.remove(&item.id) {
-            build_edge_hit(edge, item.decayed_score)
-        } else {
-            None
-        };
-
-        let Some(hit) = hit_opt else {
-            continue;
-        };
-        if let Some(min) = filter.chapter_min {
-            if hit.reference_chapter.is_some_and(|ch| ch < min) {
-                continue;
-            }
-        }
-        if let Some(max) = filter.chapter_max {
-            if hit.reference_chapter.is_some_and(|ch| ch > max) {
-                continue;
-            }
-        }
-        if let Some(et) = filter.entity_type_norm {
-            if !hit.kind.eq_ignore_ascii_case(et) && !hit.entity_type.eq_ignore_ascii_case(et) {
-                continue;
-            }
-        }
-        hits.push(hit);
-        fused_kept.push(item);
-        if hits.len() >= filter.top_k {
-            break;
-        }
-    }
-
-    Ok((hits, fused_kept))
-}
-
-/// 混合全文召回 + 实体向量召回 + 时间衰减 + per-(project, revision) 内存缓存查询入口。
+/// 带显式 `budget_ms` 图邻域硬预算的混合检索入口（MOD-06-rust；不含外部向量，向后兼容）。
 #[allow(clippy::too_many_arguments)]
-pub async fn canon_search_impl(
+pub async fn canon_search_with_budget_impl(
     state: &CanonCommandState,
     project_id: String,
     query: String,
@@ -759,6 +989,33 @@ pub async fn canon_search_impl(
     chapter_min: Option<i32>,
     chapter_max: Option<i32>,
     limit: Option<usize>,
+    budget_ms: Option<u64>,
+) -> Result<CanonSearchResponse, String> {
+    canon_search_with_budget_and_embedding_impl(
+        state,
+        project_id,
+        query,
+        entity_type,
+        chapter_min,
+        chapter_max,
+        limit,
+        budget_ms,
+        None,
+    )
+    .await
+}
+
+/// 统一混合检索核心：FTS 全表 + 实体向量 RRF 融合 + 图邻域硬预算扩展 + revision 缓存。
+#[allow(clippy::too_many_arguments)]
+pub async fn canon_search_with_budget_and_embedding_impl(
+    state: &CanonCommandState,
+    project_id: String,
+    query: String,
+    entity_type: Option<String>,
+    chapter_min: Option<i32>,
+    chapter_max: Option<i32>,
+    limit: Option<usize>,
+    budget_ms: Option<u64>,
     query_embedding: Option<Vec<f32>>,
 ) -> Result<CanonSearchResponse, String> {
     let trimmed = query.trim();
@@ -776,6 +1033,8 @@ pub async fn canon_search_impl(
             hits: Vec::new(),
             cache_hit: false,
             max_revision: rev,
+            graph_truncated: false,
+            truncation_reason: None,
         });
     }
 
@@ -799,12 +1058,16 @@ pub async fn canon_search_impl(
         canon_revision: rev,
     };
 
-    if let Some(hits) = state.get_cached_search(&project_id, &cache_key) {
-        return Ok(CanonSearchResponse {
-            hits,
-            cache_hit: true,
-            max_revision: rev,
-        });
+    if budget_ms != Some(0) {
+        if let Some(hits) = state.get_cached_search(&project_id, &cache_key) {
+            return Ok(CanonSearchResponse {
+                hits,
+                cache_hit: true,
+                max_revision: rev,
+                graph_truncated: false,
+                truncation_reason: None,
+            });
+        }
     }
 
     let search = CanonSearch::open(&project_id).await?;
@@ -826,21 +1089,57 @@ pub async fn canon_search_impl(
         Vec::new()
     };
 
-    let engine = CanonSearchEngine::default();
-    let fused = engine.search(&all_fts, &vec_hits, chapter_max, recall_limit);
-    let filter = HybridFilter {
-        entity_type_norm: entity_type_norm.as_deref(),
+    let fused = CanonSearchEngine::default().search(&all_fts, &vec_hits, chapter_max, recall_limit);
+    let mut maps = load_search_maps(&search, &fused).await?;
+    let mut bundle = build_seed_search_hits(
+        fused,
+        &mut maps,
         chapter_min,
         chapter_max,
+        entity_type_norm.as_deref(),
         top_k,
-    };
-    let (hits, fused_kept) = materialize_fused_hits(&search, fused, &filter).await?;
+    );
 
-    state.put_cached_search(&project_id, cache_key, fused_kept, hits.clone());
+    let allow_entity_graph = !matches!(
+        entity_type_norm.as_deref(),
+        Some("episode") | Some("edge")
+    );
+    let graph_outcome = if allow_entity_graph {
+        expand_graph_neighborhood_within_budget(
+            &store,
+            &bundle.seed_entity_ids,
+            chapter_max,
+            budget_ms,
+        )
+        .await
+    } else {
+        GraphExpansionOutcome {
+            neighbor_ids: Vec::new(),
+            truncated: false,
+            reason: None,
+        }
+    };
+
+    append_graph_neighbor_hits(
+        &search,
+        &graph_outcome.neighbor_ids,
+        &mut bundle.hits,
+        chapter_min,
+        chapter_max,
+        entity_type_norm.as_deref(),
+        top_k,
+    )
+    .await?;
+
+    if !graph_outcome.truncated {
+        state.put_cached_search(&project_id, cache_key, bundle.fused_kept, bundle.hits.clone());
+    }
 
     Ok(CanonSearchResponse {
-        hits,
+        hits: bundle.hits,
         cache_hit: false,
         max_revision: rev,
+        graph_truncated: graph_outcome.truncated,
+        truncation_reason: graph_outcome.reason,
     })
 }

@@ -129,6 +129,25 @@ export const MOCK_INIT = `
         case "canon_ingest_episode": return { inserted: true, max_revision: 1 };
         case "canon_supersede_edges": return { result: null, max_revision: 1 };
         case "canon_save_divergence_trace": return null;
+        case "canon_search": return { hits: [], cache_hit: false, max_revision: 0, graph_truncated: false, truncation_reason: null };
+        case "canon_rerank_local": {
+          const cands = (args && Array.isArray(args.candidates) ? args.candidates : []);
+          const ids = cands.map((c) => String((c && c.id) || "")).filter(Boolean);
+          return {
+            ordered_ids: ids,
+            items: ids.map((id, idx) => ({ id, score: 1 / (idx + 1), scored: true, best_window_index: 0 })),
+            partial: false,
+            scored_count: ids.length,
+            provider: "local_rust_cross_encoder",
+            model_probe: {
+              local_files_only: !(args && args.localFilesOnly === false),
+              model_path: (args && args.modelPath) || null,
+              model_exists: false,
+              manifest_exists: false,
+              backend: "rust_sliding_window_cross_encoder",
+            },
+          };
+        }
         case "export_novel_docx": return { success: true, exportedPath: "C:/mock/proj/export.docx", chapterCount: 1, message: "mock export ok" };
         case "canon_export_project": return { success: true, warnings: [], fileCount: 5, totalSize: 1024, checksumSha256: "mock-sha256", sidecarPath: null, error: null };
         case "canon_verify_export": return { success: true, containerChecksumMatches: true, computedChecksum: "mock-sha256", manifestFound: true, fileCount: 5, contentDigestVerified: true, warnings: [], error: null };

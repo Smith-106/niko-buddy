@@ -1,9 +1,15 @@
 import { describe, expect, it, vi } from "vitest"
 
-vi.mock("@/commands/fs", () => ({
+const fsMocks = vi.hoisted(() => ({
   listDirectory: vi.fn(async (p: string) =>
     p.endsWith("translation-drafts") ? [{ name: "1.md", path: p + "/1.md", is_dir: false }] : [],
   ),
+  readFile: vi.fn<(p: string) => Promise<string>>(async () => ""),
+}))
+
+vi.mock("@/commands/fs", () => ({
+  listDirectory: fsMocks.listDirectory,
+  readFile: fsMocks.readFile,
 }))
 vi.mock("@/lib/novel/canon-dual-write", () => ({ getCanonRevision: vi.fn(async () => 3) }))
 vi.mock("@/lib/novel/fts-index", () => ({
@@ -61,6 +67,8 @@ describe("doctor-extras", () => {
     expect(e.volumeArc?.completedInVolume).toBe(5)
     // budget 台账真源：stage_metrics 累计。
     expect(e.budgetTotals).toEqual({ tokenCost: 300, latencyMs: 120, entries: 2 })
+    expect(e.openKbLintIssues).toBe(0)
+    expect(e.openKbLintSummary?.scannedPages).toBe(0)
   })
 
   it("自愈动作成功路径", async () => {
@@ -167,7 +175,7 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
     expect(vectorReconcilePages).toHaveBeenCalledWith("/p/book", ["ch-001"], { pruneStale: true })
   })
 
-  it("对账非跳过且存在缺失页 → detail 同时附 missing 计数", async () => {
+  it("对账非跳过且存在缺失页 → detail 同时附 missing 计数并输出真实路径存在性统计", async () => {
     vi.mocked(listExpectedVectorPageIds).mockResolvedValueOnce(["ch-001", "ch-002"])
     vi.mocked(vectorReconcilePages).mockResolvedValueOnce({
       deleted_pages: ["stale-1"],
@@ -181,6 +189,54 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
     const r = await safeRunVectorReconcile("/p/book")
     expect(r.ok).toBe(true)
     expect(r.detail).toBe("deleted=1,missing=1")
+    expect(r.pathStats).toEqual({
+      expectedCount: 2,
+      presentCount: 1,
+      missingCount: 1,
+      deletedCount: 1,
+      failedCount: 0,
+      inSync: false,
+    })
+  })
+
+  it("对账非跳过全同步与存在 failed_pages 分支 → 诚实统计路径存在性", async () => {
+    vi.mocked(listExpectedVectorPageIds).mockResolvedValueOnce(["ch-001"])
+    vi.mocked(vectorReconcilePages).mockResolvedValueOnce({
+      deleted_pages: [],
+      missing_pages: [],
+      unchanged_pages: ["ch-001"],
+      failed_pages: [],
+      drifted: 0,
+      pending_consumed: 0,
+      skipped: false,
+    })
+    const synced = await safeRunVectorReconcile("/p/book")
+    expect(synced.ok).toBe(true)
+    expect(synced.detail).toBe("deleted=0")
+    expect(synced.pathStats).toEqual({
+      expectedCount: 1,
+      presentCount: 1,
+      missingCount: 0,
+      deletedCount: 0,
+      failedCount: 0,
+      inSync: true,
+    })
+
+    vi.mocked(listExpectedVectorPageIds).mockResolvedValueOnce(["ch-001", "ch-002"])
+    vi.mocked(vectorReconcilePages).mockResolvedValueOnce({
+      deleted_pages: [],
+      missing_pages: [],
+      unchanged_pages: ["ch-001"],
+      failed_pages: ["ch-002"],
+      drifted: 1,
+      pending_consumed: 0,
+      skipped: false,
+    })
+    const withFailed = await safeRunVectorReconcile("/p/book")
+    expect(withFailed.ok).toBe(true)
+    expect(withFailed.detail).toBe("deleted=0,failed=1")
+    expect(withFailed.pathStats?.inSync).toBe(false)
+    expect(withFailed.pathStats?.failedCount).toBe(1)
   })
 
   it("对账抛错 → ok=false + 错误信息", async () => {
@@ -188,5 +244,32 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
     const r = await safeRunVectorReconcile("/p/book")
     expect(r.ok).toBe(false)
     expect(r.detail).toContain("invoke down")
+  })
+
+  it("OpenKB wiki 存在断链与孤立条目时汇总 openKbLintIssues 与分维统计", async () => {
+    fsMocks.listDirectory.mockImplementation(async (p: string) => {
+      if (p.endsWith("/wiki")) {
+        return [
+          {
+            name: "entities",
+            path: "/p/book/wiki/entities",
+            is_dir: true,
+            children: [{ name: "hero.md", path: "/p/book/wiki/entities/hero.md", is_dir: false }],
+          },
+        ]
+      }
+      return []
+    })
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p.endsWith("hero.md")) {
+        return "---\ntype: character\ntitle: 主角\nupdated: 2026-12-01\n---\n提及 [[broken-ref]]"
+      }
+      return ""
+    })
+    const e = await collectDoctorExtras("/p/book")
+    expect(e.openKbLintIssues).toBeGreaterThanOrEqual(2)
+    expect(e.openKbLintSummary?.scannedPages).toBe(1)
+    expect(e.openKbLintSummary?.byDimension.broken_wikilink).toBe(1)
+    expect(e.openKbLintSummary?.byDimension.orphan_entry).toBe(1)
   })
 })

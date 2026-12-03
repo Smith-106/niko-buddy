@@ -1,11 +1,17 @@
 import { describe, expect, it } from "vitest"
-import { checkContinuity, DEFAULT_CONTINUITY_CONFIG } from "./deterministic-continuity-engine"
+import {
+  buildReadonlyStoreFromInput,
+  checkContinuity,
+  DEFAULT_CONTINUITY_CONFIG,
+  runContinuityEngine,
+} from "./deterministic-continuity-engine"
 import type { ContinuityFinding } from "./deterministic-continuity-engine"
 import type {
   BarrierStateEvent,
   ContainerStateEvent,
   PresenceEvent,
   SetCountSnapshot,
+  TimelineDriftEvent,
 } from "./deterministic-continuity-engine"
 
 // 最小空 store 辅助（必需字段空数组满足 readonly 切片，可选切片按用例注入）。
@@ -106,5 +112,43 @@ describe("deterministic-continuity-engine G1 / 51 号 4 类检测器", () => {
       "set_count_drift",
     ]
     expect(findings.filter((f) => g1types.includes(f.type))).toHaveLength(0)
+  })
+
+  it("MOD-01 buildReadonlyStoreFromInput + runContinuityEngine 端到端唤醒全部 5 大物理切片检测器", () => {
+    const timelineEvents: TimelineDriftEvent[] = [
+      { ref: "character:主角", chapter: 5, referencedChapter: 5 },
+      { ref: "character:主角", chapter: 6, referencedChapter: 2 },
+    ]
+    const input = {
+      foreshadowing: [],
+      subplots: [],
+      characters: [],
+      snapshots: [],
+      currentChapter: 10,
+      timelineEvents,
+      barrierEvents: [{ ref: "barrier:东城门", chapter: 9, isOpen: false, crossedChapter: 10 }],
+      presenceEvents: [
+        { ref: "character:苏七", chapter: 10, location: "城主府" },
+        { ref: "character:苏七", chapter: 10, location: "荒山" },
+      ],
+      containerEvents: [{ ref: "container:暗格", chapter: 10, isOpen: false, takenOutItem: "玉佩" }],
+      setCountSnapshots: [
+        { ref: "party:护卫", chapter: 9, count: 5 },
+        { ref: "party:护卫", chapter: 10, count: 3 },
+      ],
+    }
+    const store = buildReadonlyStoreFromInput(input)
+    expect(store.barrierEvents).toHaveLength(1)
+    expect(store.presenceEvents).toHaveLength(2)
+    expect(store.containerEvents).toHaveLength(1)
+    expect(store.setCountSnapshots).toHaveLength(2)
+    expect(store.timelineEvents).toHaveLength(2)
+
+    const findings = runContinuityEngine(input)
+    expect(findings.some((f) => f.type === "timeline_drift")).toBe(true)
+    expect(findings.some((f) => f.type === "barrier_state" && f.severity === "critical")).toBe(true)
+    expect(findings.some((f) => f.type === "presence_path")).toBe(true)
+    expect(findings.some((f) => f.type === "container_state")).toBe(true)
+    expect(findings.some((f) => f.type === "set_count_drift")).toBe(true)
   })
 })

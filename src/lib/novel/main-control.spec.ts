@@ -33,6 +33,7 @@ import { routeTask } from "./task-router"
 // 真实交接文案的生产者（纯字符串函数，无 React 依赖）：用例锁「生产者 → 门控」整条链。
 import { buildChapterDraftGoal } from "@/components/novel/main-control-handoff"
 import { setModuleHeatSink } from "./module-heat"
+import { acquireProjectRunLease, releaseProjectRunLease, resetProjectRunLeasesForTest } from "./lease-cas"
 
 // F04 断言需要真实大纲目录内容（list_outlines 的默认章号只在非空清单里输出）；
 // RV-03 会执行 run_chapter_workflow 触发 writeDraft，需一并隔离 fileExists/createDirectory/writeFileAtomic。
@@ -112,6 +113,7 @@ beforeEach(() => {
   vi.mocked(writeFileAtomic).mockResolvedValue(undefined)
   // F08 数据源隔离：store 是全局单例，逐个用例重置，避免串味。
   useOutlineChatStore.setState({ conversations: [], activeConversationId: null, loaded: false })
+  resetProjectRunLeasesForTest()
 })
 
 describe("parseDraftReceipts", () => {
@@ -2386,6 +2388,97 @@ describe("REV-001：finalize 返回独立浅拷贝避免 approveToolCall 后活�
     expect(res.activities?.map((a) => a.id)).toEqual(["act_init"])
     const mergedIds = [...(res.activities ?? []), ...(outcome.activities ?? [])].map((a) => a.id)
     expect(mergedIds).toEqual(["act_init", "act_approve"])
+  })
+})
+
+describe("MOD-15: main-control execution lease & finally release", () => {
+  it("rejects overlapping concurrent runs on the same project and releases lease in finally", async () => {
+    let releaseFirst!: () => void
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    const blockingRunner = {
+      async run(): Promise<AgentRunRecord> {
+        await firstGate
+        return { roundsUsed: 1, finalText: "首个运行完成", toolCalls: [] }
+      },
+    }
+
+    const firstPromise = runMainControlAgent({
+      projectPath: "/proj-lease",
+      wikiPath: "/proj-lease/wiki",
+      goal: "读第 1 章",
+      llmConfig: LLM,
+      leaseHolder: "run-1",
+      deps: { runner: blockingRunner as never, registry: new ToolRegistry(), now: () => 10_000 },
+    })
+
+    // 等待首个运行完成 preload 并持锁进入 runner.run
+    await Promise.resolve()
+    await Promise.resolve()
+
+    const secondOut = await runMainControlAgent({
+      projectPath: "/proj-lease",
+      wikiPath: "/proj-lease/wiki",
+      goal: "读第 2 章",
+      llmConfig: LLM,
+      leaseHolder: "run-2",
+      deps: { runner: fakeRunner([]), registry: new ToolRegistry(), now: () => 10_050 },
+    })
+    expect(secondOut.ok).toBe(false)
+    expect(secondOut.error).toContain("Lease conflict")
+
+    releaseFirst()
+    const firstOut = await firstPromise
+    expect(firstOut.ok).toBe(true)
+
+    const thirdOut = await runMainControlAgent({
+      projectPath: "/proj-lease",
+      wikiPath: "/proj-lease/wiki",
+      goal: "读第 3 章",
+      llmConfig: LLM,
+      leaseHolder: "run-3",
+      deps: { runner: fakeRunner([]), registry: new ToolRegistry(), now: () => 10_100 },
+    })
+    expect(thirdOut.ok).toBe(true)
+  })
+
+  it("releases project lease in finally when runner throws, and rejects expired caller leaseToken", async () => {
+    const failingRunner = {
+      async run(): Promise<AgentRunRecord> {
+        throw new Error("boom")
+      },
+    }
+    const errOut = await runMainControlAgent({
+      projectPath: "/proj-finally",
+      wikiPath: "/proj-finally/wiki",
+      goal: "读第 1 章",
+      llmConfig: LLM,
+      deps: { runner: failingRunner as never, registry: new ToolRegistry(), now: () => 20_000 },
+    })
+    expect(errOut.ok).toBe(false)
+
+    const okAfterFail = await runMainControlAgent({
+      projectPath: "/proj-finally",
+      wikiPath: "/proj-finally/wiki",
+      goal: "读第 2 章",
+      llmConfig: LLM,
+      deps: { runner: fakeRunner([]), registry: new ToolRegistry(), now: () => 20_100 },
+    })
+    expect(okAfterFail.ok).toBe(true)
+
+    const expiredToken = acquireProjectRunLease({ scope: "main-control:/proj-expired", holder: "h", now: 1000, ttlMs: 100 })
+    releaseProjectRunLease(expiredToken)
+    const expiredOut = await runMainControlAgent({
+      projectPath: "/proj-expired",
+      wikiPath: "/proj-expired/wiki",
+      goal: "读第 1 章",
+      llmConfig: LLM,
+      leaseToken: expiredToken,
+      deps: { runner: fakeRunner([]), registry: new ToolRegistry(), now: () => 2000 },
+    })
+    expect(expiredOut.ok).toBe(false)
+    expect(expiredOut.error).toContain("expired")
   })
 })
 

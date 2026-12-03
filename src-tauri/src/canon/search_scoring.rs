@@ -249,3 +249,96 @@ pub fn window_decay(
         })
         .collect()
 }
+
+/// 窗口衰减查找表：对冻结形式 `decay(d)=1/(1+α·d)^β` 在 d ∈ [0, max_distance]
+/// 上一次性预计算权重，查询 O(1)。
+#[allow(dead_code)]
+#[derive(Debug, Clone, PartialEq)]
+pub struct WindowDecayTable {
+    alpha: f64,
+    beta: f64,
+    max_distance: u32,
+    /// 索引 = 章节距离 d；长度 = max_distance + 1。
+    weights: Vec<f64>,
+}
+
+#[allow(dead_code)]
+impl WindowDecayTable {
+    pub fn new(alpha: f64, beta: f64, max_distance: u32) -> Self {
+        let weights = (0..=max_distance)
+            .map(|d| decay(d as i32, alpha, beta))
+            .collect();
+        Self {
+            alpha,
+            beta,
+            max_distance,
+            weights,
+        }
+    }
+
+    /// O(1) 权重查询（d 越界钳制到边界表项）。
+    #[inline]
+    pub fn weight(&self, d: i32) -> f64 {
+        if d <= 0 {
+            return self.weights[0];
+        }
+        let idx = (d as u32).min(self.max_distance) as usize;
+        self.weights[idx]
+    }
+
+    pub fn alpha(&self) -> f64 {
+        self.alpha
+    }
+
+    pub fn beta(&self) -> f64 {
+        self.beta
+    }
+
+    pub fn max_distance(&self) -> u32 {
+        self.max_distance
+    }
+
+    /// 表项数 = max_distance + 1（诊断用）。
+    pub fn len(&self) -> usize {
+        self.weights.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.weights.is_empty()
+    }
+}
+
+/// 分级增益 NDCG@k：增益 `2^gain − 1`（gain=1 → 1，gain=2 → 3），
+/// 理想 DCG 由增益降序的前 min(|relevant|, k) 个位置构成。
+pub fn ndcg_at_k(results: &[FusedResult], relevant: &[(String, u32)], k: usize) -> f64 {
+    if relevant.is_empty() {
+        return 0.0;
+    }
+    let rel: HashMap<&str, f64> = relevant
+        .iter()
+        .map(|(id, g)| (id.as_str(), 2f64.powf(*g as f64) - 1.0))
+        .collect();
+    let dcg: f64 = results
+        .iter()
+        .take(k)
+        .enumerate()
+        .map(|(i, r)| {
+            rel.get(r.id.as_str())
+                .map(|g| g / ((i + 2) as f64).log2())
+                .unwrap_or(0.0)
+        })
+        .sum();
+    let mut ideal_gains: Vec<f64> = rel.values().copied().collect();
+    ideal_gains.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    let idcg: f64 = ideal_gains
+        .into_iter()
+        .take(k)
+        .enumerate()
+        .map(|(i, g)| g / ((i + 2) as f64).log2())
+        .sum();
+    if idcg == 0.0 {
+        0.0
+    } else {
+        dcg / idcg
+    }
+}

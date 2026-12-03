@@ -22,6 +22,8 @@ import {
  * （ADR-08 Draft-first），accept 前不污染正式层。非会话状态真源（HARD-1 status.json
  * sole truth-source — 真源是 .novel/status.json，scenes.json 是章节级产物）。
  */
+import { compactStoreSummaryZeroLlm, estimateCjkTokens } from "./arbiter-triage"
+
 export interface Scene {
   sceneId: string
   sceneTitle: string
@@ -30,6 +32,10 @@ export interface Scene {
   goal: string
   tension: string
   beat: string
+  /** MOD-09：场景核心因果决策节点（可选，向后兼容既有 7 字段场景结构）。 */
+  causalDecisionPoint?: string
+  /** MOD-09：触发该决策的前置因果条件列表（可选，向后兼容）。 */
+  decisionTriggers?: string[]
 }
 
 /**
@@ -103,11 +109,16 @@ async function ensureChapterScenesDir(projectPath: string, chapterId: string | n
  * streamed text is directly parseable (mirrors dimension-review-adapter.ts
  * final JSON prompt pattern).
  */
+function compactContextField(text: string, maxTokens = 900): string {
+  if (!text || estimateCjkTokens(text) <= maxTokens) return text
+  return compactStoreSummaryZeroLlm(text, { maxTokens }).compactedText
+}
+
 function buildSceneBreakdownPrompt(blueprint: string, contextPack: ContextPack): string {
   return [
     "你是网文结构拆解编辑。根据给定的章节蓝图与上下文，把这一章拆成 3-8 个连续场景。",
     "只输出一个 JSON 数组，不要输出解释、标题或 markdown 代码块。",
-    '数组元素结构（7 字段，键名固定）：',
+    '数组元素结构（7 核心字段 + 可选因果决策链字段）：',
     '{',
     '  "sceneId": "scene-1",',
     '  "sceneTitle": "场景标题",',
@@ -115,7 +126,9 @@ function buildSceneBreakdownPrompt(blueprint: string, contextPack: ContextPack):
     '  "characters": ["出场角色名"],',
     '  "goal": "本场景目标",',
     '  "tension": "本场景冲突/张力",',
-    '  "beat": "本场景叙事节拍"',
+    '  "beat": "本场景叙事节拍",',
+    '  "causalDecisionPoint": "（可选）角色关键选择与因果转向点",',
+    '  "decisionTriggers": ["（可选）触发该决策的前因条件"]',
     '}',
     "sceneId 形如 scene-1、scene-2，按场景顺序递增。",
     "characters 是出场角色名数组，至少包含主角（除非该场景确无角色出场）。",
@@ -136,10 +149,10 @@ function buildSceneBreakdownPrompt(blueprint: string, contextPack: ContextPack):
     contextPack.mustAvoid,
     "",
     "上一章结尾：",
-    contextPack.previousChapterEnding,
+    compactContextField(contextPack.previousChapterEnding, 600),
     "",
     "角色状态：",
-    contextPack.characterStates,
+    compactContextField(contextPack.characterStates, 900),
   ].join("\n")
 }
 
@@ -181,11 +194,45 @@ function parseScenes(raw: string): Scene[] {
     const goal = typeof candidate.goal === "string" ? candidate.goal : ""
     const tension = typeof candidate.tension === "string" ? candidate.tension : ""
     const beat = typeof candidate.beat === "string" ? candidate.beat : ""
+    const causalDecisionPoint =
+      typeof candidate.causalDecisionPoint === "string" && candidate.causalDecisionPoint.trim()
+        ? candidate.causalDecisionPoint.trim()
+        : undefined
+    const decisionTriggers = Array.isArray(candidate.decisionTriggers)
+      ? candidate.decisionTriggers.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+      : undefined
     // Skip totally-empty elements (no title and no goal) — not a real scene.
     if (!sceneTitle && !goal) continue
-    scenes.push({ sceneId, sceneTitle, location, characters, goal, tension, beat })
+    scenes.push({
+      sceneId,
+      sceneTitle,
+      location,
+      characters,
+      goal,
+      tension,
+      beat,
+      ...(causalDecisionPoint ? { causalDecisionPoint } : {}),
+      ...(decisionTriggers && decisionTriggers.length > 0 ? { decisionTriggers } : {}),
+    })
   }
   return scenes
+}
+
+/** 提取场景序列中的因果决策链摘要（向后兼容未填决策点的旧场景）。 */
+export function extractSceneCausalChain(scenes: readonly Scene[]): Array<{
+  sceneId: string
+  sceneTitle: string
+  causalDecisionPoint: string
+  decisionTriggers: string[]
+}> {
+  return scenes
+    .filter((s) => Boolean(s.causalDecisionPoint) || (s.decisionTriggers?.length ?? 0) > 0)
+    .map((s) => ({
+      sceneId: s.sceneId,
+      sceneTitle: s.sceneTitle,
+      causalDecisionPoint: s.causalDecisionPoint ?? "",
+      decisionTriggers: [...(s.decisionTriggers ?? [])],
+    }))
 }
 
 /**

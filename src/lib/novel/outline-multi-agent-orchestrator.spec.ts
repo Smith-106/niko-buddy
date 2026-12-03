@@ -6,9 +6,11 @@ import {
   resumeOutlineMultiAgentWorkflow,
   runOutlineMultiAgentWorkflow,
   validateOutlineSubAgentPlan,
+  validateOrchestratedOutlineIoContract,
   type OutlineSubAgentPlan,
   type OutlineSubAgentStatusEvent,
 } from "./outline-multi-agent-orchestrator"
+import { OUTLINE_MODEL_SCHEMA_VERSION, outlineChapterId, type OutlineModel } from "./outline-model"
 import type { OutlineSubAgentResult } from "./outline-result-protocol"
 
 const baseSkillNames = [
@@ -550,5 +552,67 @@ describe("buildBoundedSubAgentMergePayload 边界", () => {
     expect(buildBoundedSubAgentMergePayload(results, 0)).toBe(full)
     expect(buildBoundedSubAgentMergePayload(results, Number.NaN)).toBe(full)
     expect(buildBoundedSubAgentMergePayload(results, Number.POSITIVE_INFINITY)).toBe(full)
+  })
+})
+
+describe("MOD-02 outline-multi-agent-orchestrator 进出口合同验证门", () => {
+  const brokenModel: OutlineModel = {
+    schemaVersion: OUTLINE_MODEL_SCHEMA_VERSION,
+    updatedAt: "2026-12-03",
+    volumes: [
+      {
+        number: 1,
+        title: "卷一",
+        arc: "主线",
+        chapters: [
+          {
+            id: outlineChapterId(1, 1),
+            volume: 1,
+            chapter: 1,
+            title: "章一",
+            pov: "",
+            arc: "",
+            entities: [],
+            foreshadow: { plant: [], payoff: [] },
+            constraints: [],
+            prose: { goal: "开局", scenes: [], emotion: "" },
+            ioContract: {
+              entryRequirements: { heldItems: ["无来源道具"] },
+              threadHandovers: [{ threadId: "TH-1", dueChapter: 1, status: "open" }],
+            },
+            updatedAt: "2026-12-03",
+          },
+          {
+            id: outlineChapterId(1, 2),
+            volume: 1,
+            chapter: 2,
+            title: "章二",
+            pov: "",
+            arc: "",
+            entities: [],
+            foreshadow: { plant: [], payoff: [] },
+            constraints: [],
+            prose: { goal: "推进", scenes: [], emotion: "" },
+            updatedAt: "2026-12-03",
+          },
+        ],
+      },
+    ],
+  }
+
+  it("strictIoContractGate 在合并产出违规 OutlineModel 时拦截并触发 fallback", async () => {
+    const res = await runOutlineMultiAgentWorkflow({
+      plan: [makePlan("outline")],
+      outlineModel: brokenModel,
+      strictIoContractGate: true,
+      runSubAgent: async (item) => makeSubAgentJson(item.id, item.name),
+      runSingleAgentFallback: async () => "单 Agent 兜底大纲",
+      mergeResults: async () => "合并完成",
+    })
+    expect(res.mode).toBe("single-agent-fallback")
+    expect(res.fallbackReason).toContain("进出口合同验证门未通过")
+    expect(res.ioContractValidation?.ok).toBe(false)
+    expect(res.failureDetails?.some((d) => d.includes("无来源道具"))).toBe(true)
+    expect(validateOrchestratedOutlineIoContract({ mergedText: JSON.stringify(brokenModel) })?.ok).toBe(false)
   })
 })

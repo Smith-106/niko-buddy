@@ -45,6 +45,7 @@ import {
   type ChapterLengthSpec,
   type CharacterActionHit,
   type ChorusHit,
+  type DeAiDetectResult,
   type DeepChapterDecisionGates,
   type NovelReviewResult,
   type RuleFinding,
@@ -156,6 +157,11 @@ export interface MechanicalGateMetricsSummary {
   bookRulesLoaded: boolean
   bookRulesVerdict: "comply" | "violate"
   bookRulesFindingCount: number
+  tier1aHits?: number
+  tier1bHits?: number
+  tier1ABWeightedScore?: number
+  repeatedOpeningCount?: number
+  distanceRepetitionCount?: number
 }
 
 export interface MechanicalGateCompactReport {
@@ -243,6 +249,12 @@ export interface MechanicalGateReport {
       loaded: boolean
       verdict: "comply" | "violate"
       findings: RuleFinding[]
+      schemaErrors?: Awaited<ReturnType<typeof loadBookRulesReadOnly>>["schemaErrors"]
+    }
+    deAiSignals?: {
+      tierAudit?: DeAiDetectResult["tierAudit"]
+      repeatedOpenings: NonNullable<DeAiDetectResult["repeatedOpenings"]>
+      distanceRepetitions: NonNullable<DeAiDetectResult["distanceRepetitions"]>
     }
   }
   meta: {
@@ -513,6 +525,83 @@ function summarizeBucket(
   }
 }
 
+function resolveBookRulesGateMetric(
+  bookRulesLoad: Awaited<ReturnType<typeof loadBookRulesReadOnly>>,
+  bookRulesValidation: ReturnType<typeof evaluateBookRulesMechanicalPreflight>["validation"],
+): MechanicalGateReport["metrics"]["bookRules"] {
+  const hasSchemaErrors = (bookRulesLoad.schemaErrors?.length ?? 0) > 0
+  return {
+    loaded: bookRulesLoad.loaded,
+    verdict: bookRulesValidation.verdict === "violate" || hasSchemaErrors ? "violate" : "comply",
+    findings: bookRulesValidation.findings,
+    ...(hasSchemaErrors ? { schemaErrors: bookRulesLoad.schemaErrors } : {}),
+  }
+}
+
+function applyDeAiStructuralSignals(
+  deAiDetection: DeAiDetectResult,
+  p1ReviewResults: NovelReviewResult[],
+): void {
+  const { tierAudit, repeatedOpenings = [], distanceRepetitions = [] } = deAiDetection
+  if (tierAudit && (tierAudit.tier1a.hitCount > 0 || tierAudit.combinedWeightedScore >= 3)) {
+    p1ReviewResults.push({
+      severity: "warning",
+      type: "anti_ai",
+      message: `分级去 AI 味子分警告: ${tierAudit.summary}`,
+      evidence: `tier1a=${tierAudit.tier1a.hitCount}(${tierAudit.tier1a.subscore}), tier1b=${tierAudit.tier1b.hitCount}(${tierAudit.tier1b.subscore}), weighted=${tierAudit.combinedWeightedScore}`,
+      relatedMemory: "",
+      suggestion: "优先清理 Tier-1A 高频 AI 指纹词，并适度精简 Tier-1B 装饰性长句",
+    })
+  }
+  if (repeatedOpenings.length > 0) {
+    const top = repeatedOpenings.slice(0, 3)
+    p1ReviewResults.push({
+      severity: "warning",
+      type: "anti_ai",
+      message: `同章段首重复 (H11): ${top.map((h) => `「${h.opening}」×${h.count}（第${h.paragraphs.join("、")}段）`).join("；")}`,
+      evidence: JSON.stringify(top),
+      relatedMemory: "",
+      suggestion: "改写同章高频相似段落开头，避免连续或跨段采用相同句式起手",
+    })
+  }
+  if (distanceRepetitions.length > 0) {
+    const top = distanceRepetitions.slice(0, 3)
+    p1ReviewResults.push({
+      severity: "warning",
+      type: "anti_ai",
+      message: `跨段远距句式重复 (X20): ${top.map((h) => `「${h.phrase}」×${h.count}（跨${h.maxParaGap}段：第${h.paragraphs.join("、")}段）`).join("；")}`,
+      evidence: JSON.stringify(top),
+      relatedMemory: "",
+      suggestion: "替换远距复现的固定句式或意象短语，保持段落间表达差异",
+    })
+  }
+}
+
+function buildDeAiSummaryFields(
+  deAiDetection: DeAiDetectResult,
+): Pick<
+  MechanicalGateMetricsSummary,
+  "tier1aHits" | "tier1bHits" | "tier1ABWeightedScore" | "repeatedOpeningCount" | "distanceRepetitionCount"
+> {
+  return {
+    tier1aHits: deAiDetection.tierAudit?.tier1a.hitCount ?? 0,
+    tier1bHits: deAiDetection.tierAudit?.tier1b.hitCount ?? 0,
+    tier1ABWeightedScore: deAiDetection.tierAudit?.combinedWeightedScore ?? 0,
+    repeatedOpeningCount: deAiDetection.repeatedOpenings?.length ?? 0,
+    distanceRepetitionCount: deAiDetection.distanceRepetitions?.length ?? 0,
+  }
+}
+
+function buildDeAiSignalsMetric(
+  deAiDetection: DeAiDetectResult,
+): NonNullable<MechanicalGateReport["metrics"]["deAiSignals"]> {
+  return {
+    ...(deAiDetection.tierAudit ? { tierAudit: deAiDetection.tierAudit } : {}),
+    repeatedOpenings: deAiDetection.repeatedOpenings ?? [],
+    distanceRepetitions: deAiDetection.distanceRepetitions ?? [],
+  }
+}
+
 /**
  * 执行零 LLM、零写盘的确定性机械门控检查（供 MCP `gate.check_mechanical` 调用）。
  */
@@ -572,11 +661,9 @@ export async function runMechanicalGateForMcp(
   const p0ReviewResults: NovelReviewResult[] = [...continuityResults]
   const { validation: bookRulesValidation, reviewResults: bookRulesReviewResults } =
     evaluateBookRulesMechanicalPreflight(
-      bookRulesLoad.rules,
-      body,
-      characterNames,
-      bookRulesLoad.loaded,
+      bookRulesLoad.rules, body, characterNames, bookRulesLoad.loaded, bookRulesLoad.schemaErrors,
     )
+  const bookRulesMetric = resolveBookRulesGateMetric(bookRulesLoad, bookRulesValidation)
   p0ReviewResults.push(...bookRulesReviewResults)
 
   const p0Issues: MechanicalGateIssue[] = p0ReviewResults.map((r) => ({
@@ -623,6 +710,7 @@ export async function runMechanicalGateForMcp(
   const deAiDetection = tieredDeAiTable
     ? runDeAiDetection(body, { tieredTable: tieredDeAiTable })
     : runDeAiDetection(body)
+  applyDeAiStructuralSignals(deAiDetection, p1ReviewResults)
   const lineStarts = buildLineStartOffsets(body)
   const pinpointTotalCount = deAiDetection.hits.length
   const pinpointCap = detailLevel === "compact" ? COMPACT_MAX_PINPOINT_HITS : MAX_PINPOINT_HITS
@@ -843,9 +931,10 @@ export async function runMechanicalGateForMcp(
       silentStretchCount: silentStretches.length,
       statisticalWarningCount: statReport?.warningCount ?? 0,
       avoidWordHitCount: avoidWordHits.length,
-      bookRulesLoaded: bookRulesLoad.loaded,
-      bookRulesVerdict: bookRulesValidation.verdict,
-      bookRulesFindingCount: bookRulesValidation.findings.length,
+      bookRulesLoaded: bookRulesMetric.loaded,
+      bookRulesVerdict: bookRulesMetric.verdict,
+      bookRulesFindingCount: bookRulesMetric.findings.length,
+      ...buildDeAiSummaryFields(deAiDetection),
     }
     return {
       detailLevel: "compact",
@@ -926,11 +1015,8 @@ export async function runMechanicalGateForMcp(
         factors: statReport?.factors ?? [],
       },
       avoidWordHits,
-      bookRules: {
-        loaded: bookRulesLoad.loaded,
-        verdict: bookRulesValidation.verdict,
-        findings: bookRulesValidation.findings,
-      },
+      bookRules: bookRulesMetric,
+      deAiSignals: buildDeAiSignalsMetric(deAiDetection),
     },
     meta,
   }

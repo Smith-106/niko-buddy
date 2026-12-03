@@ -159,14 +159,14 @@ describe("R1-c 通道 B 归因实指（三态）", () => {
     }
   })
 
-  it("扩容计数守恒：world_ref 8→18→27→32（R1 +10，B5-a +9，流派校准 +5），lexicon 38→44→53（R1 +6，B5-a +9）", () => {
+  it("扩容计数守恒：world_ref 8→18→27→32（R1 +10，B5-a +9，MOD-17/流派校准 +5），lexicon 38→44→53（R1 +6，B5-a +9）", () => {
     const counts = (v: View) =>
       Object.fromEntries(Object.entries(v.collections ?? {}).map(([k, arr]) => [k, arr.length]))
     expect(counts(baselineView as View)["world_ref"]).toBe(8)
     expect(counts(kbRoutingView as View)["world_ref"]).toBe(32)
     expect(counts(baselineView as View)["lexicon"]).toBe(38)
     expect(counts(kbRoutingView as View)["lexicon"]).toBe(53)
-    // corpus headroom 保护：2026-12-03 参考池许可校准后移出 autonovel/Novel-OS，收窄至 5
+    // MOD-19 合规过滤 + 参考池许可校准（CUSTOM/copyleft 阻断，移出 autonovel/Novel-OS）：corpus 收敛为 5
     expect(counts(kbRoutingView as View)["corpus"]).toBe(5)
   })
 

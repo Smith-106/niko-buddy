@@ -49,6 +49,8 @@ export const KB_INTENT_ALIASES: Record<NovelTaskIntent, KbIntent> = {
   general_chat: "lookup",
 }
 
+import { triageInterventionScope, type ArbiterInterventionScope } from "./arbiter-triage"
+
 export function toKbIntent(intent: NovelTaskIntent): KbIntent {
   return KB_INTENT_ALIASES[intent]
 }
@@ -58,6 +60,8 @@ export interface TaskRouteResult {
   confidence: number
   chapterNumber?: number
   extractedParams: Record<string, string>
+  /** MOD-09 Arbiter 分诊：区分局部热修 (hot_fix) vs 整章重构 (revise)。 */
+  interventionScope?: ArbiterInterventionScope
 }
 
 interface IntentPattern {
@@ -74,7 +78,7 @@ const INTENT_PATTERNS: IntentPattern[] = [
       /^(写|生成|创作|撰写)\s*(第\s*\d+\s*章|新章节|下一章)/,
       /^(开始|帮我)(写|创作|生成)\s*(第\s*\d+\s*章|章节)/,
       /生成\s*(第\s*\d+\s*章|新的?一?章)/,
-      /写\s*第\s*\d+\s*章/,
+      /(?<![重改续新])写\s*第\s*\d+\s*章/,
       /^(write|generate|create|draft)\s*(chapter|ch\.?)\s*\d+/i,
       /^(write|generate|create)\s*(a\s*)?(new|next)\s*chapter\b/i,
       /(根据|按照).*(第\s*[\d一二三四五六七八九十百〇零两]+\s*章).*(章纲|大纲|细纲).*(生成|写|创作|撰写).*(正文|章节)?/,
@@ -398,13 +402,26 @@ export function routeTask(userInput: string): TaskRouteResult {
   // ISS-20260709-006：经 MAX_SCORE_MULTIPLIER 收敛（= 1 + KEYWORD_SCORE_RATIO）。
   const maxPossible = Math.max(...INTENT_PATTERNS.map((p) => p.weight * MAX_SCORE_MULTIPLIER))
   const confidence = Math.min(best.score / maxPossible, 1)
+  const interventionScope = resolveRouteInterventionScope(trimmed, best.intent)
 
   return {
     intent: best.intent,
     confidence,
     chapterNumber,
     extractedParams,
+    ...(interventionScope ? { interventionScope } : {}),
   }
+}
+
+/** MOD-09：为改写/润色类请求分诊 `hot_fix`（段落级局部热修）vs `revise`（整章重构）。 */
+export function resolveRouteInterventionScope(
+  userInput: string,
+  intent: NovelTaskIntent,
+): ArbiterInterventionScope | undefined {
+  if (intent !== "rewrite_chapter" && intent !== "polish_chapter") return undefined
+  const triaged = triageInterventionScope({ userRequest: userInput })
+  if (triaged.scope !== "none") return triaged.scope
+  return intent === "polish_chapter" ? "hot_fix" : "revise"
 }
 
 function extractChapterNumber(text: string): number | undefined {
@@ -500,8 +517,8 @@ function isOpeningChapterRequest(text: string): boolean {
     /第\s*1\s*章/,
     /开篇章节/,
     /小说开头/,
-    /(生成|写|创作|撰写)\s*(第二章|第\s*2\s*章|第\s*二\s*章)/,
-    /(生成|写|创作|撰写)\s*(第三章|第\s*3\s*章|第\s*三\s*章)/,
+    /(?<![重改])(生成|写|创作|撰写)\s*(第二章|第\s*2\s*章|第\s*二\s*章)/,
+    /(?<![重改])(生成|写|创作|撰写)\s*(第三章|第\s*3\s*章|第\s*三\s*章)/,
   ].some((pattern) => hasUnnegatedPatternMatch(text, pattern))) {
     return true
   }
@@ -627,7 +644,13 @@ export function buildTaskDirective(route: TaskRouteResult): string {
   // ISS-20260709-008：真值守卫收敛（与 routeTask 空输入早退同一谓词）。
   if (!hasTruthyText(directive)) return ""
 
-  return `\n## 任务类型识别\n意图：${intentToLabel(route.intent)}（置信度 ${Math.round(route.confidence * 100)}%）\n指令：${directive}\n`
+  const scopeLine =
+    route.interventionScope === "hot_fix"
+      ? "\n干预分级：hot_fix（仅做段落级局部热修，保持其余未涉事段落不变）"
+      : route.interventionScope === "revise"
+        ? "\n干预分级：revise（结构性/整章重构修订）"
+        : ""
+  return `\n## 任务类型识别\n意图：${intentToLabel(route.intent)}（置信度 ${Math.round(route.confidence * 100)}%）\n指令：${directive}${scopeLine}\n`
 }
 
 function intentToLabel(intent: NovelTaskIntent): string {

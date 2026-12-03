@@ -8,6 +8,11 @@ import {
   snapshotToGraphNodes,
   type NovelNodeType,
 } from "./graph-adapter"
+import {
+  extractPhysicalContinuitySlicesFromText,
+  type ExtractedPhysicalSlices,
+  type PhysicalContinuityExtractOptions,
+} from "./physical-continuity-extractor"
 
 export type WikiEntryType =
   | "chapter"
@@ -42,6 +47,8 @@ export interface ChapterWikiFields {
   sourceQuotes: string[]
   createdAt: string
   updatedAt: string
+  /** MOD-01 additive: 仅当传入 draftText 时产出物理事件切片，缺省 undefined 保既有 JSON 字节兼容。 */
+  physicalSlices?: ExtractedPhysicalSlices
 }
 
 export interface WikiUpdateEntry {
@@ -115,6 +122,8 @@ export interface ChapterIngestOutputOptions {
   outlineNodeIds?: string[]
   sourceQuotes?: string[]
   now?: string
+  draftText?: string
+  physicalExtractOptions?: PhysicalContinuityExtractOptions
 }
 
 export interface ChapterIngestOutput {
@@ -125,11 +134,26 @@ export interface ChapterIngestOutput {
   vectorIndexText: VectorIndexText
 }
 
+export function extractPhysicalEventsFromChapterDraft(
+  draftText: string,
+  chapterNumber: number,
+  options: PhysicalContinuityExtractOptions = {},
+): ExtractedPhysicalSlices {
+  return extractPhysicalContinuitySlicesFromText(draftText, chapterNumber, options)
+}
+
 export function buildChapterIngestOutput(snapshot: ChapterSnapshot, options: ChapterIngestOutputOptions = {}): ChapterIngestOutput {
   const normalizedSnapshot = canonicalizeSnapshotCharacters(snapshot)
   const now = options.now ?? new Date().toISOString()
   const source = sourceRef(normalizedSnapshot, options.sourceQuotes?.[0])
   const title = options.title ?? `第${normalizedSnapshot.chapterNumber}章`
+  const physicalSlices = options.draftText !== undefined
+    ? extractPhysicalEventsFromChapterDraft(options.draftText, normalizedSnapshot.chapterNumber, {
+        knownCharacters: normalizedSnapshot.characters,
+        knownLocations: normalizedSnapshot.locations,
+        ...options.physicalExtractOptions,
+      })
+    : undefined
   const snapshotWikiFields: ChapterWikiFields = {
     chapterNumber: normalizedSnapshot.chapterNumber,
     title,
@@ -144,6 +168,7 @@ export function buildChapterIngestOutput(snapshot: ChapterSnapshot, options: Cha
     sourceQuotes: options.sourceQuotes ?? [],
     createdAt: now,
     updatedAt: now,
+    ...(physicalSlices !== undefined ? { physicalSlices } : {}),
   }
 
   return {

@@ -58,82 +58,18 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::EdgeRef;
 
+use crate::canon::bitemporal::{score_fused_with_temporal_proximity, TemporalProximityConfig};
 use crate::canon::store_state::{
     edge_fts_text, entity_fts_text, episode_fts_text, tokenize_fts_query,
 };
 use crate::canon::types::{CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode};
 
-// M1-2: retrieval scoring pure layer moved to `search_scoring.rs` (fs_archive: new file + re-export, external imports unchanged).
+// M1-2 / T32: retrieval scoring pure layer in `search_scoring.rs` (re-exported for API stability).
 pub use super::search_scoring::{
-    decay, rrf_fuse, window_decay, FusedResult, RecallItem, RecallSource, SearchConfig,
+    ndcg_at_k, rrf_fuse, window_decay, FusedResult, RecallItem, RecallSource, SearchConfig,
 };
-
-// ──────────────────────────────────────────────────────────────────────────
-// 窗口衰减查找表（T32：预计算纯函数）
-// ──────────────────────────────────────────────────────────────────────────
-
-/// 窗口衰减查找表：对冻结形式 `decay(d)=1/(1+α·d)^β` 在 d ∈ [0, max_distance]
-/// 上一次性预计算权重，查询 O(1)。
-///
-/// - d ≤ 0 → 表首项（=1.0，与 [`decay`] 同语义）。
-/// - d > `max_distance` → 钳制到表尾项（窗口外近似：权重冻结在边界值，
-///   不随距离继续衰减；由于闭式单调非增，该值 ≥ 窗口外任意 d 的闭式真值，
-///   调用方按典型叙事窗口选 `max_distance`，长篇建议 ≥ 300 章以压低近似误差）。
-/// - 窗口内与 [`decay`] 闭式逐点一致（spec 文件属性测试验证偏差 ≤ 1e-12）；
-///   函数形式冻结不变（蓝图 §9 因子 ⑤），本表只是同一纯函数的查表化。
-#[derive(Debug, Clone, PartialEq)]
-pub struct WindowDecayTable {
-    alpha: f64,
-    beta: f64,
-    max_distance: u32,
-    /// 索引 = 章节距离 d；长度 = max_distance + 1。
-    weights: Vec<f64>,
-}
-
-impl WindowDecayTable {
-    pub fn new(alpha: f64, beta: f64, max_distance: u32) -> Self {
-        let weights = (0..=max_distance)
-            .map(|d| decay(d as i32, alpha, beta))
-            .collect();
-        Self {
-            alpha,
-            beta,
-            max_distance,
-            weights,
-        }
-    }
-
-    /// O(1) 权重查询（d 越界钳制到边界表项）。
-    #[inline]
-    pub fn weight(&self, d: i32) -> f64 {
-        if d <= 0 {
-            return self.weights[0];
-        }
-        let idx = (d as u32).min(self.max_distance) as usize;
-        self.weights[idx]
-    }
-
-    pub fn alpha(&self) -> f64 {
-        self.alpha
-    }
-
-    pub fn beta(&self) -> f64 {
-        self.beta
-    }
-
-    pub fn max_distance(&self) -> u32 {
-        self.max_distance
-    }
-
-    /// 表项数 = max_distance + 1（诊断用）。
-    pub fn len(&self) -> usize {
-        self.weights.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.weights.is_empty()
-    }
-}
+#[cfg(test)]
+pub use super::search_scoring::{decay, WindowDecayTable};
 
 // ──────────────────────────────────────────────────────────────────────────
 // α/β 参数扫（T32：Niko Buddy 召回池重调参；形式不换，非照搬 graphiti）
@@ -184,43 +120,6 @@ impl DecaySweepReport {
         self.candidates
             .iter()
             .find(|c| c.alpha == alpha && c.beta == beta)
-    }
-}
-
-/// 分级增益 NDCG@k：增益 `2^gain − 1`（gain=1 → 1，gain=2 → 3），
-/// 理想 DCG 由增益降序的前 min(|relevant|, k) 个位置构成。
-///
-/// `relevant` 为空 → 返回 0.0（池构造保证不出现该退化情形）。
-pub fn ndcg_at_k(results: &[FusedResult], relevant: &[(String, u32)], k: usize) -> f64 {
-    if relevant.is_empty() {
-        return 0.0;
-    }
-    let rel: std::collections::HashMap<&str, f64> = relevant
-        .iter()
-        .map(|(id, g)| (id.as_str(), 2f64.powf(*g as f64) - 1.0))
-        .collect();
-    let dcg: f64 = results
-        .iter()
-        .take(k)
-        .enumerate()
-        .map(|(i, r)| {
-            rel.get(r.id.as_str())
-                .map(|g| g / ((i + 2) as f64).log2())
-                .unwrap_or(0.0)
-        })
-        .sum();
-    let mut ideal_gains: Vec<f64> = rel.values().copied().collect();
-    ideal_gains.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    let idcg: f64 = ideal_gains
-        .into_iter()
-        .take(k)
-        .enumerate()
-        .map(|(i, g)| g / ((i + 2) as f64).log2())
-        .sum();
-    if idcg == 0.0 {
-        0.0
-    } else {
-        dcg / idcg
     }
 }
 
@@ -294,6 +193,19 @@ pub struct CanonSearchEngine {
     config: SearchConfig,
 }
 
+fn sort_and_truncate_fused(mut results: Vec<FusedResult>, top_k: usize) -> Vec<FusedResult> {
+    results.sort_by(|a, b| {
+        b.decayed_score
+            .partial_cmp(&a.decayed_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    if top_k < results.len() {
+        results.truncate(top_k);
+    }
+    results
+}
+
 impl CanonSearchEngine {
     pub fn new(config: SearchConfig) -> Self {
         Self { config }
@@ -314,17 +226,42 @@ impl CanonSearchEngine {
         top_k: usize,
     ) -> Vec<FusedResult> {
         let accum = rrf_fuse(self.config.rrf_rank_const, fts, vector);
-        let mut results = window_decay(accum, at_chapter, &self.config);
-        results.sort_by(|a, b| {
-            b.decayed_score
-                .partial_cmp(&a.decayed_score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.id.cmp(&b.id))
+        let results = window_decay(accum, at_chapter, &self.config);
+        sort_and_truncate_fused(results, top_k)
+    }
+
+    /// 可选双时态时间紧密度加权检索：
+    /// - 当 `edges` 为 `None` 时与 [`Self::search`] 行为完全等价；
+    /// - 当 `edges` 为 `Some` 时，对命中的边（支持裸 id 与 `edge::<id>` 命名空间）
+    ///   按 [`temporal_proximity_weight`] 调整 `decayed_score`，其余条目回退标准窗口衰减。
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_with_temporal_proximity(
+        &self,
+        fts: &[RecallItem],
+        vector: &[RecallItem],
+        edges: Option<&HashMap<String, CanonEdge>>,
+        at_chapter: Option<i32>,
+        as_of_txn_time: Option<i64>,
+        proximity_cfg: Option<&TemporalProximityConfig>,
+        top_k: usize,
+    ) -> Vec<FusedResult> {
+        let Some(edge_map) = edges else {
+            return self.search(fts, vector, at_chapter, top_k);
+        };
+        let resolved_cfg = proximity_cfg.copied().unwrap_or_else(|| {
+            TemporalProximityConfig::from_decay(self.config.decay_alpha, self.config.decay_beta)
         });
-        if top_k < results.len() {
-            results.truncate(top_k);
-        }
-        results
+        let accum = rrf_fuse(self.config.rrf_rank_const, fts, vector);
+        let results = score_fused_with_temporal_proximity(
+            accum,
+            edge_map,
+            at_chapter,
+            as_of_txn_time,
+            &resolved_cfg,
+            self.config.decay_alpha,
+            self.config.decay_beta,
+        );
+        sort_and_truncate_fused(results, top_k)
     }
 }
 
@@ -447,6 +384,16 @@ pub fn tokenizer_verdict(custom_recall: f64, jieba_recall: f64, tolerance: f64) 
 // 读侧图遍历（petgraph，时态/认知过滤后边集物化为内存图）
 // ──────────────────────────────────────────────────────────────────────────
 
+/// 图邻域检索默认时间预算（MOD-06-rust：500ms）与节点上限。
+pub const DEFAULT_GRAPH_BUDGET_MS: u64 = 500;
+pub const DEFAULT_GRAPH_MAX_NODES: usize = 512;
+
+/// 带预算限制的图邻域遍历结果（显式声明截断与原因）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GraphTraversalResult {
+    pub nodes: Vec<String>, pub truncated: bool, pub truncation_reason: Option<String>,
+}
+
 /// 读侧内存图：由「时态 + 认知轴过滤后」的边集物化。存储语义零改动。
 ///
 /// 蓝图 §6 T12：BFS depth=3 / 连通分量 / 拓扑序。petgraph DiGraph 承载
@@ -522,26 +469,48 @@ impl CanonGraph {
     /// T32：每跳直接迭代物化好的邻接切片（O(1) 取邻居），输出语义与原
     /// petgraph 边迭代实现一致（升序去重 id 列表）。
     pub fn bfs_depth(&self, start: &str, max_depth: u32) -> Vec<String> {
+        self.bfs_depth_with_budget_hook(start, max_depth, None, Some(usize::MAX), || false)
+            .nodes
+    }
+
+    /// 带时间预算与节点上限的 BFS 图邻域检索（默认 `500ms` 硬预算）。
+    pub fn bfs_depth_with_budget(&self, start: &str, max_depth: u32, budget_ms: Option<u64>, max_nodes: Option<usize>) -> GraphTraversalResult {
+        let budget = std::time::Duration::from_millis(budget_ms.unwrap_or(DEFAULT_GRAPH_BUDGET_MS));
+        let started = std::time::Instant::now();
+        self.bfs_depth_with_budget_hook(start, max_depth, budget_ms, max_nodes, || started.elapsed() >= budget)
+    }
+
+    /// 可注入超时判断的图邻域检索实现（便于单测确定性覆盖预算与上限降级）。
+    pub fn bfs_depth_with_budget_hook<F>(&self, start: &str, max_depth: u32, budget_ms: Option<u64>, max_nodes: Option<usize>, mut is_timed_out: F) -> GraphTraversalResult where F: FnMut() -> bool {
         if !self.adjacency.contains_key(start) {
-            return Vec::new();
+            return GraphTraversalResult { nodes: Vec::new(), truncated: false, truncation_reason: None };
         }
-        let mut visited: HashSet<&str> = HashSet::new();
+        let budget_label = budget_ms.unwrap_or(DEFAULT_GRAPH_BUDGET_MS);
+        let cap = max_nodes.unwrap_or(DEFAULT_GRAPH_MAX_NODES).max(1);
+        let mut visited: HashSet<&str> = HashSet::from([start]);
         let mut frontier: VecDeque<(&str, u32)> = VecDeque::from([(start, 0)]);
-        visited.insert(start);
-        while let Some((node, depth)) = frontier.pop_front() {
-            if depth >= max_depth {
-                continue;
+        let (mut truncated, mut truncation_reason) = (false, None);
+        'bfs: while let Some((node, depth)) = frontier.pop_front() {
+            if depth >= max_depth { continue; }
+            if is_timed_out() {
+                truncated = true;
+                truncation_reason = Some(format!("graph neighborhood traversal exceeded {budget_label}ms budget"));
+                break;
             }
-            // 邻接表已物化：无需再走 petgraph 边迭代器（T32）。
             for nxt in &self.adjacency[node] {
-                if visited.insert(nxt.as_str()) {
-                    frontier.push_back((nxt.as_str(), depth + 1));
+                if visited.contains(nxt.as_str()) { continue; }
+                if visited.len() >= cap {
+                    truncated = true;
+                    truncation_reason = Some(format!("graph neighborhood traversal reached node limit ({cap})"));
+                    break 'bfs;
                 }
+                visited.insert(nxt.as_str());
+                frontier.push_back((nxt.as_str(), depth + 1));
             }
         }
-        let mut out: Vec<String> = visited.into_iter().map(|s| s.to_string()).collect();
-        out.sort();
-        out
+        let mut nodes: Vec<String> = visited.into_iter().map(str::to_string).collect();
+        nodes.sort();
+        GraphTraversalResult { nodes, truncated, truncation_reason }
     }
 
     /// 连通分量（无向投影）：返回每组的节点 id 列表（组内字典序，组间按首元字典序）。
@@ -1264,6 +1233,72 @@ mod tests {
         assert_eq!(r.len(), 3);
         // 降序：rank0 最高分
         assert_eq!(r[0].id, "e0");
+    }
+
+    #[test]
+    fn engine_search_with_temporal_proximity_none_matches_default_search() {
+        let engine = CanonSearchEngine::default();
+        let fts_items = vec![fts("e1", 0, Some(9)), fts("e2", 1, Some(2))];
+        let vec_items = vec![vec_("e2", 0, Some(2))];
+        let base = engine.search(&fts_items, &vec_items, Some(10), 5);
+        let opt = engine.search_with_temporal_proximity(
+            &fts_items,
+            &vec_items,
+            None,
+            Some(10),
+            None,
+            None,
+            5,
+        );
+        assert_eq!(base, opt);
+    }
+
+    #[test]
+    fn engine_search_with_temporal_proximity_discounts_invalidated_and_zeros_retracted() {
+        let engine = CanonSearchEngine::default();
+        let mut active_edge = CanonEdge::new("active-1", "hero", "jade", "holds", EdgeKind::WorldFact);
+        active_edge.valid_at = Some(8);
+        active_edge.source_chapter = Some(8);
+
+        let mut invalidated_edge =
+            CanonEdge::new("story-inv-1", "hero", "old-sword", "holds", EdgeKind::WorldFact);
+        invalidated_edge.valid_at = Some(8);
+        invalidated_edge.source_chapter = Some(8);
+        crate::canon::bitemporal::invalidate_in_story(&mut invalidated_edge, 9).unwrap();
+
+        let mut retracted_edge =
+            CanonEdge::new("retracted-1", "hero", "retcon", "holds", EdgeKind::WorldFact);
+        retracted_edge.valid_at = Some(9);
+        retracted_edge.source_chapter = Some(9);
+        assert!(crate::canon::bitemporal::retract_transaction(&mut retracted_edge, 2_000));
+
+        let mut edge_map = HashMap::new();
+        edge_map.insert(active_edge.id.clone(), active_edge);
+        edge_map.insert(invalidated_edge.id.clone(), invalidated_edge);
+        edge_map.insert(retracted_edge.id.clone(), retracted_edge);
+
+        let fts_items = vec![
+            fts("edge::retracted-1", 0, Some(9)),
+            fts("edge::story-inv-1", 1, Some(8)),
+            fts("edge::active-1", 2, Some(8)),
+            fts("entity::hero", 3, Some(10)),
+        ];
+        let ranked = engine.search_with_temporal_proximity(
+            &fts_items,
+            &[],
+            Some(&edge_map),
+            Some(10),
+            None,
+            None,
+            10,
+        );
+        let by_id: HashMap<&str, &FusedResult> =
+            ranked.iter().map(|r| (r.id.as_str(), r)).collect();
+
+        assert_eq!(by_id["edge::retracted-1"].decayed_score, 0.0);
+        assert!(by_id["edge::active-1"].decayed_score > by_id["edge::story-inv-1"].decayed_score);
+        assert!(by_id["edge::story-inv-1"].decayed_score > 0.0);
+        assert!(by_id["entity::hero"].decayed_score > 0.0);
     }
 
     // ── 查询缓存 ──
@@ -2686,5 +2721,53 @@ mod perf_tests {
             "2000x bfs_depth(depth=3) took {total_ms}ms, exceeds budget {BUDGET_MS}ms"
         );
         println!("perf_bfs_adjacency: 2000 traversals in {total_ms}ms (budget {BUDGET_MS}ms)");
+    }
+
+    #[test]
+    fn bfs_depth_with_budget_handles_timeout_and_node_limit_truncation() {
+        let edges = vec![
+            CanonEdge::new("e1", "n0", "n1", "rel", EdgeKind::WorldFact),
+            CanonEdge::new("e2", "n1", "n2", "rel", EdgeKind::WorldFact),
+            CanonEdge::new("e3", "n2", "n3", "rel", EdgeKind::WorldFact),
+            CanonEdge::new("e4", "n3", "n4", "rel", EdgeKind::WorldFact),
+        ];
+        let g = CanonGraph::from_edges(&edges);
+
+        // 1) 充裕 500ms 默认预算完整返回全部节点
+        let full = g.bfs_depth_with_budget("n0", 4, None, None);
+        assert!(!full.truncated);
+        assert_eq!(full.truncation_reason, None);
+        assert_eq!(full.nodes, vec!["n0", "n1", "n2", "n3", "n4"]);
+
+        // 2) 0ms 时间预算触发降级并给出非空截断原因
+        let zero_budget = g.bfs_depth_with_budget("n0", 4, Some(0), None);
+        assert!(zero_budget.truncated);
+        assert!(zero_budget
+            .truncation_reason
+            .as_deref()
+            .is_some_and(|r| !r.is_empty() && r.contains("0ms")));
+        assert_eq!(zero_budget.nodes, vec!["n0"]);
+
+        // 3) 注入中途超时：先扩展 1 步，随后超时截断保留已访问节点
+        let mut checks = 0usize;
+        let partial_timeout = g.bfs_depth_with_budget_hook("n0", 4, Some(500), None, || {
+            checks += 1;
+            checks > 1
+        });
+        assert!(partial_timeout.truncated);
+        assert!(partial_timeout
+            .truncation_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("500ms")));
+        assert_eq!(partial_timeout.nodes, vec!["n0", "n1"]);
+
+        // 4) 节点上限限流触发截断
+        let capped = g.bfs_depth_with_budget("n0", 4, Some(500), Some(2));
+        assert!(capped.truncated);
+        assert!(capped
+            .truncation_reason
+            .as_deref()
+            .is_some_and(|r| r.contains("node limit (2)")));
+        assert_eq!(capped.nodes, vec!["n0", "n1"]);
     }
 }

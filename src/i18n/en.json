@@ -78,7 +78,14 @@
       "title": "Need help using the app?",
       "description": "Open the full tutorial, user manual, and novel feature guide."
     },
-    "resizeSidebar": "Resize sidebar width"
+    "resizeSidebar": "Resize sidebar width",
+    "closeGuard": {
+      "title": "Unsaved Edits or Pending Drafts",
+      "description": "You have unsaved editor changes or unhandled drafts. Exiting now may discard recent work. Are you sure you want to close?",
+      "unsavedHint": "Unsaved edits / unhandled drafts: stay in the editor to save or review drafts before closing.",
+      "stay": "Stay in Editor",
+      "confirmExit": "Confirm Exit"
+    }
   },
   "layout": {
     "focusMode": {
@@ -776,7 +783,46 @@
     "restoreBackup": "Restore previous data",
     "restoreConfirmTitle": "Restore previous data?",
     "restoreConfirmBody": "This restores project data from a backup file. You will pick a backup file next; existing projects with the same name may be overwritten — make sure current work is backed up.",
-    "restoreConfirmGo": "Choose backup & restore"
+    "restoreConfirmGo": "Choose backup & restore",
+    "wizard": {
+      "title": "Writer-first 3-Step Setup",
+      "subtitle": "Set up your writing workspace in 3 steps, or collapse anytime.",
+      "collapse": "Collapse",
+      "expand": "Show 3-Step Writer Guide",
+      "stepProgress": "Step {{current}} of {{total}}",
+      "step1Tab": "1. Book & Tone",
+      "step2Tab": "2. Model / ACP",
+      "step3Tab": "3. Draft-first Safety",
+      "step1Title": "Create or open a project and pick your tone",
+      "step1Desc": "Choose your writing mode and genre tone, then pick a local folder for chapters, outlines, and memory.",
+      "modeLabel": "Writing Mode",
+      "modeNovel": "Novel Mode (Chapters + Memory + Gating)",
+      "modeWiki": "General Wiki Mode (Wiki + Graph)",
+      "toneLabel": "Genre Tone",
+      "toneFantasy": "Eastern Fantasy / Xianxia",
+      "toneMystery": "Urban Mystery / Thriller",
+      "toneScifi": "Sci-Fi / Space",
+      "toneRealistic": "Realistic / Drama",
+      "toneGeneral": "Freeform / Custom",
+      "createAction": "New Novel Project",
+      "openAction": "Open Existing Folder",
+      "step2Title": "Choose API Key or Zero-Key Official ACP",
+      "step2Desc": "Use your own API key or write with zero API keys via official Antigravity (ACP) - no Node gateway.",
+      "ownKeyTitle": "Own API Key",
+      "ownKeyDesc": "Configure OpenAI, Anthropic, Google Gemini, or local Ollama for drafting and review.",
+      "ownKeyAction": "Configure Model",
+      "acpTitle": "Zero-Key Official Antigravity (ACP)",
+      "acpDesc": "No API key required: open the Antigravity (ACP) panel after creating a project to run official unmodified agy acp with per-tool approval.",
+      "acpBadge": "Official Compliance · No Node Gateway",
+      "step3Title": "Draft-first Safeguards & Quality Gates",
+      "step3Desc": "AI outputs always land in drafts or suggestion notes first, writing to canon only after your explicit acceptance.",
+      "draftFirstRule1": "Draft before canon: AI completions and polishes never overwrite your chapter silently.",
+      "draftFirstRule2": "Fixed gate priority: Consistency (P0) > Anti-AI (P1) > Quality (P2).",
+      "draftFirstRule3": "Close guard active: closing with unsaved edits or pending drafts prompts before exit.",
+      "prev": "Previous",
+      "next": "Next",
+      "finishAndHide": "Finish & Hide Guide"
+    }
   },
   "wiki": {
     "gatingProgress": {
@@ -1167,7 +1213,17 @@
     "inspectorClose": "Close Inspector",
     "searchNoResults": "No matching nodes found",
     "nodeSearchPlaceholder": "Search nodes in graph...",
-    "searchClear": "Clear search"
+    "searchClear": "Clear search",
+    "jsonCanvasBadge": "JSON Canvas 1.0 (.canvas)",
+    "exportCanvas": "Export .canvas",
+    "importCanvas": "Import .canvas",
+    "pickCanvasFile": "Select .canvas File",
+    "pasteCanvasPlaceholder": "Or paste JSON Canvas 1.0 content to validate and preview...",
+    "previewCanvasImport": "Parse Preview",
+    "canvasImportSummary": "+{{addedNodes}} new nodes · ~{{updatedNodes}} updated nodes · +{{addedEdges}} new edges · {{groups}} groups",
+    "confirmCanvasMerge": "Merge Preview into Graph",
+    "exportCanvasSuccess": "Exported .canvas: {{path}}",
+    "importCanvasMerged": "Merged .canvas preview into the current graph view"
   },
   "lint": {
     "title": "Check",
@@ -2588,7 +2644,29 @@
       "vector": "Vector",
       "graph": "Graph",
       "recentChapters": "Recent Chapters",
-      "canon": "Canon"
+      "canon": "Canon",
+      "hitl": {
+        "upvote": "Upvote (+1)",
+        "downvote": "Downvote (-1)",
+        "boostBadge": "Boost {{score}}",
+        "editReason": "Reason",
+        "reasonPlaceholder": "Enter revision reason (optional)...",
+        "tagsPlaceholder": "Tags, comma-separated...",
+        "saveAnnotation": "Save",
+        "cancel": "Cancel",
+        "historyToggle": "History ({{count}})",
+        "historyEmpty": "No annotation history yet",
+        "aliasMergeToggle": "Merge Tag Aliases",
+        "aliasFromPlaceholder": "Alias tag...",
+        "aliasToPlaceholder": "Canonical tag...",
+        "aliasMergeAction": "Merge Alias",
+        "aliasMergeSuccess": "Tag alias merged and persisted",
+        "actionCreate": "Created",
+        "actionPolarity": "Polarity Changed",
+        "actionReason": "Reason Revised",
+        "actionTags": "Tags Updated",
+        "actionAliasMerge": "Alias Merged"
+      }
     },
     "settings": {
       "title": "Novel Writing Settings",
@@ -3266,7 +3344,21 @@
       "created": "Created scene {{num}}",
       "chapterNotFound": "Chapter file {{num}} not found",
       "deleted": "Deleted chapter file {{num}}",
-      "deleteFailed": "Failed to delete chapter {{num}}"
+      "deleteFailed": "Failed to delete chapter {{num}}",
+      "modeGrid": "Sortable Grid",
+      "modeCanvas": "Free 2D Canvas",
+      "dragCard": "Drag chapter {{num}}",
+      "moveUp": "Move Earlier in Draft",
+      "moveDown": "Move Later in Draft",
+      "move2d": "Move chapter {{num}} position",
+      "nudge2d": "Nudge Card Position",
+      "draftTitle": "Chapter Reorder Draft Preview (Draft-first, formal chapters unchanged)",
+      "draftCompare": "Before: {{before}} | After: {{after}}",
+      "applyDraft": "Apply Reorder Draft",
+      "discardDraft": "Discard Draft",
+      "draftSaved": "Saved reorder draft to .niko-buddy/corkboard-draft.json (formal chapters unchanged)",
+      "draftSaveFailed": "Failed to save reorder draft",
+      "draftDiscarded": "Discarded reorder draft and restored original chapter order"
     },
     "plotgrid": {
       "title": "Plot Grid",
@@ -3277,7 +3369,18 @@
       "chapterShort": "Ch.{{num}}",
       "noChapters": "No chapter columns yet",
       "noChaptersHint": "Chapter columns appear after canon chapter snapshots are saved",
-      "openChapter": "Open chapter {{num}}"
+      "openChapter": "Open chapter {{num}}",
+      "modeMatrix": "Matrix Table",
+      "modeSubway": "Plotline Subway Map",
+      "subwayLegendTitle": "Story Threads (6 States):",
+      "threadState": {
+        "planted": "Planted",
+        "foreshadowed": "Foreshadowed",
+        "advanced": "Advanced",
+        "active": "Active",
+        "cliffhanger": "Cliffhanger",
+        "resolved": "Resolved"
+      }
     },
     "coverWorkbench": {
       "title": "Cover Prompt Workbench",
@@ -3541,7 +3644,29 @@
       "stage_pre_write_prompt": "Pre-Write Prompt (pre_write_prompt)",
       "stage_post_draft_light_check": "Post-Draft Light Check (post_draft_light_check)",
       "stage_pre_six_dim_review": "Pre-Six-Dim Review (pre_six_dim_review)",
-      "stage_post_gate_literary_polish": "Post-Gate Polish (post_gate_literary_polish)"
+      "stage_post_gate_literary_polish": "Post-Gate Polish (post_gate_literary_polish)",
+      "tabForm": "Form Config",
+      "tabDag": "DAG Topology",
+      "tabFilm": "Interactive Film Canvas",
+      "dagTitle": "Deep Chapter DAG Topology & Variable Scopes",
+      "dagHint": "Click a node to highlight adjacent edges and switch focus; P0 consistency hard gate is locked",
+      "dagGroupFixed": "Fixed",
+      "dagGroupFree": "Free",
+      "dagDisableStage": "Disable Stage",
+      "dagEnableStage": "Enable Stage",
+      "dagInspectorHint": "Shows input context variables and output artifacts; combine with form save to persist.",
+      "dagInboundLabel": "Upstream",
+      "dagOutboundLabel": "Downstream",
+      "dagEntryNode": "Entry node",
+      "dagTerminalNode": "Terminal output",
+      "filmTitle": "Interactive Film Branching Canvas",
+      "filmSampleBadge": "Built-in Sample Topology",
+      "filmProjectBadge": "Project .novel/interactive-graph.json",
+      "filmUseProject": "Use Project Film Graph",
+      "filmUseSample": "Preview Built-in Sample",
+      "canvasFallback": "Topology preview ready (ResizeObserver fallback)",
+      "filmDiagOk": "Branch validation passed ({{count}} story nodes, 0 warnings)",
+      "filmDiagWarn": "Detected {{count}} graph validation warning(s)"
     },
     "styleEngine": {
       "title": "Style Engine · Presets & Exemplars",
@@ -4085,6 +4210,11 @@
       "slopClassBlock": "Severe",
       "editParseError": "Model output could not be parsed into in-place edits; nothing was written (apply and save draft disabled)",
       "editNoChanges": "The model returned no applicable in-place edits; nothing to apply (apply and save draft disabled)",
+      "tierAuditSummary": "Tier audit: 1A {{score1a}}/10 ({{hits1a}} hits) · 1B {{score1b}}/10 ({{hits1b}} hits, verbosity {{verbosity}}%)",
+      "repeatedOpeningsTitle": "Repeated paragraph openings",
+      "repeatedOpeningItem": "\"{{opening}}\" ×{{count}} (para {{paragraphs}})",
+      "distanceRepetitionsTitle": "Cross-paragraph repeated phrases",
+      "distanceRepetitionItem": "\"{{phrase}}\" ×{{count}} (gap {{gap}} paras)",
       "category": {
         "summaryTone": "Summarizing tone",
         "explainingTone": "Explaining tone",
@@ -4572,7 +4702,10 @@
     "skillPreview": "Skill content preview",
     "selectCharacterHint": "Please select a character from the left.",
     "selectNovelFile": "Select novel file",
-    "selectTxtHint": "Click the button on the right to select a TXT file...",
+    "selectTxtHint": "Click the button on the right to select a novel file (TXT / MD / HTML / EPUB)...",
+    "fileFilterName": "Supported Novel Files",
+    "selectFileRequired": "Please select a novel file (TXT / MD / HTML / EPUB)",
+    "supportedFormatHint": "Supports TXT (UTF-8/GBK), MD, HTML/HTM, and EPUB files (recommended under 50MB)",
     "afterImport": "After importing you can:",
     "capabilityChapters": "Auto-detect chapters and choose the range to analyze",
     "capabilityCharacters": "Extract all characters and their traits from the novel",
@@ -5314,6 +5447,9 @@
     "draftIngestCanonUnreconciled": "Canon is not reconciled ({{queued}} operations queued)",
     "draftIngestMissingEvidence": "Required memory steps did not report success",
     "draftIngestUnexpectedError": "Memory ingest stopped unexpectedly. Check the logs and retry.",
+    "postAcceptReplanDraft": "Queued {{count}} chapter replan draft(s) (pending review)",
+    "postAcceptCandidateRules": "Extracted {{count}} candidate writing rule(s) (pending review)",
+    "postAcceptEvidenceReadBack": "Verified {{count}} canon evidence span(s)",
     "activityIngestTitle": "Memory ingest",
     "draftGateRerun": "Re-run gates",
     "draftGateRerunRunning": "Re-running gates…",
@@ -5995,6 +6131,27 @@
       "drawerTitle": "Diagnostics (stderr, {{count}})",
       "empty": "No stderr diagnostics recorded.",
       "clear": "Clear"
+    }
+  },
+  "editor": {
+    "inlineHints": {
+      "toggleLabel": "Tidy Scan",
+      "toggleTooltip": "Toggle local deterministic Show/Tell and voice hints (zero LLM calls)",
+      "statusClean": "Clean",
+      "statusCount": "{{count}} hints",
+      "notesCount": "{{count}} notes",
+      "popoverTitle": "Tidy Scan Inline Review (Zero LLM)",
+      "popoverSubtitle": "Click an item to locate the paragraph; adopting saves a suggestion note without altering your text.",
+      "emptyHint": "No obvious Show/Tell or voice consistency issues found.",
+      "kindShowTell": "Show / Tell",
+      "kindVoice": "Voice",
+      "lineLabel": "Line {{line}}",
+      "locate": "Locate",
+      "adoptNote": "Save as Note",
+      "dismiss": "Dismiss",
+      "notesSectionTitle": "Saved Suggestion Notes (Draft-first · Text Unchanged)",
+      "removeNote": "Remove Note",
+      "closePopover": "Close hints"
     }
   }
 }

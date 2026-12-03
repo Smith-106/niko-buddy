@@ -52,9 +52,8 @@ import { loadUserMemoryForProject } from "@/lib/user-memory/session"
 import { loadWorldBlueprint, worldBlueprintToPromptFragment } from "./world-blueprint"
 import { loadNarrativeState } from "./narrative-state"
 import { loadMarketRadarStore, formatMarketRadarContext } from "./market-radar-store"
-// EPIC-001 / TASK-004 / ADR-29: Style Exemplars loader（正向锚点注入，
-// de-ai-adapter 单次 pass 不变 — exemplar 经 contextPack 消费）。
 import { loadStyleExemplars, pickTopKExemplars, type StyleExemplar } from "./style-exemplars-loader"
+import { mountDualModeExemplarsToContext } from "./style-drift-guard"
 // EPIC-003 / TASK-008: ROI 遥测经 context-telemetry 分层投递（ISS-20260713-005：
 // engine 只产出样本数据，落盘归 telemetry sink；默认 sink 写 cognition-state.json
 // 既有 key，HARD-1 守恒）。POV 解析仍直引 character-cognition（纯读快照，无环）。
@@ -364,8 +363,7 @@ async function buildContextPackUnlocked(
   ])
 
   pack.gaps = session.collectGaps()
-  // EPIC-001 / ADR-29: exemplar 注入（top-K=3 按 markType 多样性排名，text 截断）。
-  pack.styleExemplars = exemplars
+  mountDualModeExemplarsToContext(pack, exemplars)
   pack.relatedChapters = relatedChaptersText
   // P1-IMP-03: 结构化返回（截断/失败显式记账，IC-02 绝不静默）。
   const referencesText = referencesResult?.text ?? ""

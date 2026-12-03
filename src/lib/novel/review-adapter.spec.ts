@@ -3,7 +3,7 @@ import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import type { StreamCallbacks } from "@/lib/llm-client"
 import type { ContextPack } from "./context-engine"
 import type { ChapterSnapshot } from "./chapter-ingest"
-import { buildReviewPrompt, buildCanonModalityContext, clampReviewStageTimeoutMs, ReviewParseError, REVIEW_STAGE_TIMEOUT_DEFAULT_MS, reviewChapter, resolveReviewGateKey, runAuditTriadPreflight, runContinuityMechanicalPreflight, CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES, CORR108_LEGACY_ANTI_AI_REVIEW_TYPES } from "./review-adapter"
+import { buildReviewPrompt, buildCanonModalityContext, clampReviewStageTimeoutMs, evaluateReviewFindingsThroughRuleStack, ReviewParseError, REVIEW_STAGE_TIMEOUT_DEFAULT_MS, reviewChapter, resolveReviewGateKey, runAuditTriadPreflight, runContinuityMechanicalPreflight, CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES, CORR108_LEGACY_ANTI_AI_REVIEW_TYPES } from "./review-adapter"
 import type { NovelReviewResult } from "./review-adapter"
 import { ALL_AUDIT_DIMENSION_IDS, AUDIT_TAXONOMY, type AuditDimensionId } from "./audit-taxonomy"
 import { buildDecisionGates } from "./deep-chapter-decision-gates"
@@ -2259,5 +2259,81 @@ describe("STD-W4-11: injectedWorldConstraintResults P0 门禁短路", () => {
     } finally {
       mocks.slopBlock = prevSlop
     }
+  })
+})
+
+describe("MOD-15: review-adapter rule-stack 接线（短路与终局升格）", () => {
+  beforeEach(() => {
+    streamChatMock.mockReset()
+    mocks.continuityFindingsOverride = []
+    mocks.actionHitsOverride = []
+    mocks.actionTextOverride = ""
+    mocks.llmUsable = true
+    mocks.slopBlock = false
+  })
+
+  it("evaluateReviewFindingsThroughRuleStack 严格按 P0>P1>P2 短路并支持 isFinale 终局升格", () => {
+    const p2Warn: NovelReviewResult = {
+      severity: "warning",
+      type: "thrill_density",
+      message: "终局章爽点偏弱",
+      evidence: "段落 2",
+      relatedMemory: "",
+      suggestion: "补强高潮兑现",
+    }
+    const nonFinale = evaluateReviewFindingsThroughRuleStack([p2Warn], { isFinale: false })
+    expect(nonFinale.escalatedCount).toBe(0)
+    expect(nonFinale.orderedFindings[0]!.severity).toBe("warning")
+
+    const finale = evaluateReviewFindingsThroughRuleStack([p2Warn], { isFinale: true })
+    expect(finale.escalatedCount).toBe(1)
+    expect(finale.stackResult.verdicts.quality).toBe("fail")
+    expect(finale.orderedFindings[0]!.severity).toBe("error")
+
+    const p0Error: NovelReviewResult = {
+      severity: "error",
+      type: "consistency_mechanical",
+      message: "时间线矛盾",
+      evidence: "ch8",
+      relatedMemory: "",
+      suggestion: "修正时间线",
+    }
+    const shortCircuited = evaluateReviewFindingsThroughRuleStack([p2Warn, p0Error], { isFinale: true })
+    expect(shortCircuited.stackResult.shortCircuited).toBe(true)
+    expect(shortCircuited.stackResult.shortCircuitGate).toBe("consistency")
+    expect(shortCircuited.orderedFindings).toEqual([p0Error])
+  })
+
+  it("reviewChapter 实链在 isFinale=true 时经 rule-stack 升格 quality warning 并回调快照", async () => {
+    streamChatMock.mockImplementationOnce(async (_c: unknown, _m: unknown, callbacks: StreamCallbacks) => {
+      callbacks.onToken?.(JSON.stringify([
+        {
+          severity: "warning",
+          type: "thrill_density",
+          message: "终局节奏收束偏平",
+          evidence: "结尾段落",
+          relatedMemory: "",
+          suggestion: "拉高终局爆发",
+        },
+      ]))
+      callbacks.onDone?.()
+    })
+
+    const snapshots: Array<{ shortCircuited: boolean; escalatedCount: number }> = []
+    const results = await reviewChapter("E:/Novel", "主角决战。", 8, {
+      contextPack,
+      llmConfig,
+      novelMode: true,
+      isFinale: true,
+      injectedContinuityResults: [],
+      injectedBookRulesResults: [],
+      onRuleStackResult: (res) => {
+        snapshots.push({ shortCircuited: res.shortCircuited, escalatedCount: res.escalatedCount })
+      },
+    })
+
+    expect(results).toHaveLength(1)
+    expect(results[0]!.severity).toBe("error")
+    expect(snapshots.some((s) => s.escalatedCount === 1)).toBe(true)
   })
 })

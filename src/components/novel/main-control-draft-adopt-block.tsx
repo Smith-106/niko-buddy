@@ -15,7 +15,7 @@ import {
   type ChapterDraft,
   type DraftGateStatus,
 } from "@/lib/novel"
-import { formatMemoryIngest } from "@/lib/novel"
+import { formatDraftAdoptNote } from "@/lib/novel"
 import { getChapterWriteCoordinator } from "@/components/layout/preview-panel-helpers"
 import { ChapterDraftIngestGuidance } from "@/components/novel/chapter-draft-ingest-guidance"
 import { DraftPreviewDiffDialog } from "@/components/novel/draft-preview-diff-dialog"
@@ -355,11 +355,9 @@ export function MainControlDraftAdoptBlock({
       const outcome = await outcomePromise
       if (isStale()) return
       const formalChapterPath = normalizePath(outcome.formalChapterPath || adoptPending.target)
-      const done = t("mainControl.draftAcceptDone", { path: formalChapterPath })
-      const ingest = formatMemoryIngest(t, outcome)
       setPending(null)
       setNoteIsError(false)
-      setNote(`${done} · ${ingest}`)
+      setNote(formatDraftAdoptNote(t, outcome, formalChapterPath))
       setLastIngestStatus(outcome.ingest)
       // RV-002 ②：ingest 结果不只停在一句文案——同时进主控阶段观测通道。
       onActivityEvent?.(buildIngestActivity(outcome))

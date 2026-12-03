@@ -20,30 +20,98 @@ import {
   type ContinuityFinding,
   type ContinuityOverrideStore,
 } from "./deterministic-continuity-engine"
-import { forecastBranches } from "./plot-forecast"
+import { forecastFutureBranches, type CanonChangeContext } from "./plot-forecast"
 import { collectContinuityMetric } from "@/lib/llm-client"
 import { runAuditTriadPreflight, type NovelReviewResult } from "./review-adapter"
+import { listSnapshots, loadSnapshot } from "./chapter-ingest-snapshot-io"
+import type { ChapterSnapshot } from "./chapter-ingest"
+import { mergeChapterPhysicalSlices } from "./physical-continuity-extractor"
 import { logger, toErrorMessage } from "@/lib/utils"
+
+export interface ContinuityPhysicalCheckOptions {
+  snapshots?: ChapterSnapshot[]
+  currentText?: string
+  priorTexts?: Array<{ chapter: number; text: string }>
+  canonChange?: CanonChangeContext
+}
+
+/**
+ * 安全装载已有正向章号快照（过滤 listSnapshots 负章号大纲快照，失败/空项目优雅降级返回 []）。
+ */
+export async function loadChapterPhysicalSnapshots(
+  projectPath: string,
+  maxChapter?: number,
+): Promise<ChapterSnapshot[]> {
+  if (!projectPath.trim()) return []
+  try {
+    const numbers = await listSnapshots(projectPath).catch(() => [] as number[])
+    const validNums = numbers.filter(
+      (n) => Number.isSafeInteger(n) && n > 0 && (maxChapter === undefined || maxChapter <= 0 || n <= maxChapter),
+    )
+    if (validNums.length === 0) return []
+    const loaded = await Promise.all(
+      validNums.map((n) => loadSnapshot(projectPath, n).catch(() => null)),
+    )
+    return loaded.filter(
+      (s): s is ChapterSnapshot => s !== null && Number.isSafeInteger(s.chapterNumber) && s.chapterNumber > 0,
+    )
+  } catch {
+    return []
+  }
+}
+
+function buildPhysicalContinuityInput(
+  base: Omit<ContinuityInput, "snapshots">,
+  snapshots: ChapterSnapshot[],
+  currentChapter: number,
+  options?: ContinuityPhysicalCheckOptions,
+): ContinuityInput {
+  if (snapshots.length === 0 && !options?.currentText?.trim()) {
+    return { ...base, snapshots: [] }
+  }
+  const merged = mergeChapterPhysicalSlices(snapshots, options?.currentText, currentChapter, {
+    priorTexts: options?.priorTexts,
+  })
+  return {
+    ...base,
+    snapshots,
+    ...(merged.timelineEvents.length > 0 ? { timelineEvents: merged.timelineEvents } : {}),
+    ...(merged.barrierEvents.length > 0 ? { barrierEvents: merged.barrierEvents } : {}),
+    ...(merged.presenceEvents.length > 0 ? { presenceEvents: merged.presenceEvents } : {}),
+    ...(merged.containerEvents.length > 0 ? { containerEvents: merged.containerEvents } : {}),
+    ...(merged.setCountSnapshots.length > 0 ? { setCountSnapshots: merged.setCountSnapshots } : {}),
+    ...(merged.characterClaims.length > 0 ? { characterClaims: merged.characterClaims } : {}),
+  }
+}
 
 export async function runContinuityPreCheck(
   projectPath: string,
   currentChapter: number | undefined,
+  options?: ContinuityPhysicalCheckOptions,
+  canonChange?: CanonChangeContext,
 ): Promise<string> {
   const startMs = Date.now()
   try {
     const chapterNum = currentChapter ?? 0
-    const [foreshadowingStore, subplotStore, characterStore] = await Promise.all([
+    const [foreshadowingStore, subplotStore, characterStore, loadedSnapshots] = await Promise.all([
       loadForeshadowingTracker(projectPath)/* v8 ignore start */ /* v8 ignore stop */.catch(() => ({ items: [], lastUpdated: "" })),
       loadSubplotBoard(projectPath)/* v8 ignore start */ /* v8 ignore stop */.catch(() => ({ items: [], lastUpdated: "" })),
       loadCharacterStates(projectPath).catch(() => ({ characters: [], lastUpdated: "" })),
+      options?.snapshots !== undefined
+        ? Promise.resolve(options.snapshots)
+        : loadChapterPhysicalSnapshots(projectPath, chapterNum > 0 ? chapterNum : undefined),
     ])
-    const continuityInput: ContinuityInput = {
-      foreshadowing: foreshadowingStore.items,
-      subplots: subplotStore.items,
-      characters: characterStore.characters,
-      snapshots: [],
-      currentChapter: chapterNum,
-    }
+    const continuityInput = buildPhysicalContinuityInput(
+      {
+        foreshadowing: foreshadowingStore.items,
+        subplots: subplotStore.items,
+        characters: characterStore.characters,
+        currentChapter: chapterNum,
+      },
+      loadedSnapshots,
+      chapterNum,
+      options,
+    )
     // G3 override 写入端接线 (AC-006.5): loadContinuityOverrides try/catch 降级, 失败
     // 返 undefined 走 rawFindings 不阻断 (守 fold_rebuildable)。生成层不双跑
     // (不关心 overrides_hit metric, Decision 5)。overrideStore 仅传非空。
@@ -87,7 +155,12 @@ export async function runContinuityPreCheck(
     // 64 号实施接线（plot-forecast 消费）：写章前对未回收支线做并发/逾期
     // 预检（确定性零 LLM）。error 级风险追加到注入文本（仅提示，非阻断，
     // 守 Draft-first）；无风险不产生输出。
-    const forecastText = buildPlotForecastHint(subplotStore, chapterNum)
+    const resolvedCanonChange = options?.canonChange ?? canonChange
+    const forecastText = buildPlotForecastHint(
+      subplotStore,
+      chapterNum,
+      resolvedCanonChange ? { canonChange: resolvedCanonChange } : undefined,
+    )
     const base = formatContinuityFindingsForPrompt(findings, { includeChapter: false })
     return forecastText ? [base, forecastText].filter(Boolean).join("\n\n") : base
   } catch (err) {
@@ -111,22 +184,30 @@ export async function checkContinuityCritical(
   projectPath: string,
   currentChapter: number | undefined,
   chapterText?: string,
+  options?: Omit<ContinuityPhysicalCheckOptions, "currentText">,
 ): Promise<{ tripped: boolean; reason: string }> {
   const startMs = Date.now()
   try {
     const chapterNum = currentChapter ?? 0
-    const [foreshadowingStore, subplotStore, characterStore] = await Promise.all([
+    const [foreshadowingStore, subplotStore, characterStore, loadedSnapshots] = await Promise.all([
       loadForeshadowingTracker(projectPath)/* v8 ignore start */ /* v8 ignore stop */.catch(() => ({ items: [], lastUpdated: "" })),
       loadSubplotBoard(projectPath)/* v8 ignore start */ /* v8 ignore stop */.catch(() => ({ items: [], lastUpdated: "" })),
       loadCharacterStates(projectPath).catch(() => ({ characters: [], lastUpdated: "" })),
+      options?.snapshots !== undefined
+        ? Promise.resolve(options.snapshots)
+        : loadChapterPhysicalSnapshots(projectPath, chapterNum > 0 ? chapterNum : undefined),
     ])
-    const continuityInput: ContinuityInput = {
-      foreshadowing: foreshadowingStore.items,
-      subplots: subplotStore.items,
-      characters: characterStore.characters,
-      snapshots: [],
-      currentChapter: chapterNum,
-    }
+    const continuityInput = buildPhysicalContinuityInput(
+      {
+        foreshadowing: foreshadowingStore.items,
+        subplots: subplotStore.items,
+        characters: characterStore.characters,
+        currentChapter: chapterNum,
+      },
+      loadedSnapshots,
+      chapterNum,
+      { ...options, currentText: chapterText },
+    )
     // G3 override 写入端接线 (AC-006.5): loadContinuityOverrides try/catch 降级, 失败
     // 返 undefined 走 rawFindings 不阻断 (守 fold_rebuildable)。生成层不双跑
     // (不关心 overrides_hit metric, Decision 5)。overrideStore 仅传非空。
@@ -207,6 +288,7 @@ export async function checkContinuityCritical(
 export function buildPlotForecastHint(
   subplotStore: { items: { id: string; title: string; status: string; abandoned?: boolean; targetResolutionChapter?: number }[] },
   currentChapter: number,
+  options?: { canonChange?: CanonChangeContext },
 ): string {
   if (!subplotStore.items || subplotStore.items.length === 0) return ""
   const branches = subplotStore.items
@@ -215,15 +297,29 @@ export function buildPlotForecastHint(
       id: s.id,
       subplotId: s.id,
       direction: `推进支线「${s.title}」`,
-      projectedChapter: s.targetResolutionChapter ?? currentChapter + 2,
+      projectedChapter:
+        typeof s.targetResolutionChapter === "number"
+          ? Math.max(currentChapter, s.targetResolutionChapter)
+          : currentChapter + 2,
     }))
   if (branches.length === 0) return ""
-  const results = forecastBranches(
+  const primaryIds = new Set(branches.map((b) => b.id))
+  const report = forecastFutureBranches(
     { items: subplotStore.items as never, lastUpdated: "" },
     branches,
+    options?.canonChange ? { canonChange: options.canonChange } : undefined,
   )
-  const errors = results.flatMap((r) =>
-    r.risks.filter((risk) => risk.severity === "error").map((risk) => `- [支线预检] ${risk.message}`),
-  )
-  return errors.length > 0 ? `## 支线推进预检\n${errors.join("\n")}` : ""
+  const hints = new Set<string>()
+  for (const branch of report.branches) {
+    const isPrimary = primaryIds.has(branch.branchId)
+    for (const risk of branch.risks) {
+      if (risk.severity === "error" || (isPrimary && risk.code === "target_overshoot")) {
+        hints.add(`- [支线预检] ${risk.message}`)
+      }
+    }
+    if (isPrimary && branch.staleByCanonChange && branch.staleReason) {
+      hints.add(`- [支线过期] ${branch.staleReason}`)
+    }
+  }
+  return hints.size > 0 ? `## 支线推进预检\n${[...hints].join("\n")}` : ""
 }

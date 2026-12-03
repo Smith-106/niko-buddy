@@ -17,6 +17,24 @@ import {
   buildStyleExtractionPrompt,
   parseStyleProfileResult,
 } from "./style-prompts"
+import {
+  evaluateStyleDimensions24,
+  extractDualModeSamples,
+  type DualModeExemplarPair,
+  type StyleDimensions24Report,
+} from "../style-dual-mode"
+export {
+  evaluateStyleDimensions24,
+  extractDualModeSamples,
+  selectDualModeExemplars,
+  type DualModeExemplarPair,
+  type StyleDimensions24Report,
+} from "../style-dual-mode"
+
+export interface BookStyleProfileWithDualMode extends BookStyleProfile {
+  dualModeSamples?: DualModeExemplarPair
+  dimensions24?: StyleDimensions24Report
+}
 
 const MAX_SAMPLE_CHAPTERS = 8
 const PER_CHAPTER_CHAR_LIMIT = 6000
@@ -52,7 +70,7 @@ export async function analyzeWritingStyle(
   bookPath: string,
   llmConfig: LlmConfig,
   options: AnalyzeWritingStyleOptions = {},
-): Promise<BookStyleProfile> {
+): Promise<BookStyleProfileWithDualMode> {
   const { onProgress, signal } = options
   if (signal?.aborted) throw new Error("用户取消提取")
 
@@ -115,8 +133,16 @@ export async function analyzeWritingStyle(
   if (signal?.aborted) throw new Error("用户取消提取")
   if (streamError) throw streamError
 
-  const profile = parseStyleProfileResult(result, sampled.map((c) => c.chapterId))
-  profile.generatedAt = Date.now()
+  const parsedProfile = parseStyleProfileResult(result, sampled.map((c) => c.chapterId))
+  const combinedRawSample = sampleBlocks.join("\n\n")
+  const dualModeSamples = extractDualModeSamples(combinedRawSample, { perModeCount: 2 })
+  const dimensions24 = evaluateStyleDimensions24(combinedRawSample)
+  const profile: BookStyleProfileWithDualMode = {
+    ...parsedProfile,
+    generatedAt: Date.now(),
+    dualModeSamples,
+    dimensions24,
+  }
 
   onProgress?.("保存文风画像…")
   await writeFile(joinPath(bookPath, "style-profile.json"), JSON.stringify(profile, null, 2))
@@ -126,7 +152,7 @@ export async function analyzeWritingStyle(
 }
 
 /** 把 profile 渲染成人类可读的 markdown（下一期编辑器会用到）。 */
-export function styleProfileToMarkdown(profile: BookStyleProfile, bookTitle: string): string {
+export function styleProfileToMarkdown(profile: BookStyleProfileWithDualMode, bookTitle: string): string {
   const lines: string[] = [
     `# 《${bookTitle}》作品文风画像`,
     "",
@@ -145,6 +171,14 @@ export function styleProfileToMarkdown(profile: BookStyleProfile, bookTitle: str
     lines.push("（无）")
   } else {
     profile.samples.forEach((sample, i) => lines.push(`${i + 1}. ${sample}`, ""))
+  }
+  if (profile.dualModeSamples) {
+    lines.push("", "## 双态原文样本", "")
+    lines.push(`- 口语短节拍样本：${profile.dualModeSamples.colloquialShortBeat.length} 条`)
+    lines.push(`- 叙述长句样本：${profile.dualModeSamples.narrativeLongSentence.length} 条`)
+  }
+  if (profile.dimensions24) {
+    lines.push("", "## 24 维风格指标摘要", "", profile.dimensions24.summary)
   }
   return lines.join("\n")
 }

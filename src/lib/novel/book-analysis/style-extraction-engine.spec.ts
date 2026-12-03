@@ -288,4 +288,30 @@ describe("派发前已取消", () => {
       analyzeWritingStyle("E:/Novel/book-analysis/b1", stubLlmConfig, { signal: controller.signal }),
     ).rejects.toThrow("用户取消提取")
   })
+
+  it("MOD-03 analyzeWritingStyle 附加双态原文样本与 24 维档案（零额外 LLM 调用）", async () => {
+    mocks.loadChapterList.mockResolvedValue(chapters)
+    mocks.loadMetadata.mockResolvedValue({ title: "双态书" })
+    mocks.readFile.mockResolvedValue([
+      "---",
+      "type: chapter",
+      "---",
+      "",
+      "「你咋又回来啦？门锁不是刚换过嘛！」他冷哼道：「少来这套呗！」",
+      "",
+      "深秋的冷雨沿着青石阶缓缓流淌，远处檐角悬着的旧灯笼在夜风里轻轻晃动，将巷口那块斑驳界碑映得忽明忽暗，而林默只是沉默穿过长街。",
+    ].join("\n"))
+    mocks.buildStyleExtractionPrompt.mockReturnValue("p")
+    mocks.parseStyleProfileResult.mockReturnValue(baseProfile())
+    mocks.writeFile.mockResolvedValue(undefined)
+    mocks.streamChat.mockImplementation(async (_c, _m, cb) => cb.onDone())
+
+    const profile = await analyzeWritingStyle("E:/Novel/book-analysis/b1", stubLlmConfig)
+    expect(mocks.streamChat).toHaveBeenCalledTimes(1)
+    expect(profile.dualModeSamples?.hasCompletePair).toBe(true)
+    expect(profile.dimensions24?.dimensionCount).toBe(24)
+    const mdCall = mocks.writeFile.mock.calls.find((c) => c[0].endsWith("style.md"))
+    expect(mdCall?.[1]).toContain("双态原文样本")
+    expect(mdCall?.[1]).toContain("24 维风格指标摘要")
+  })
 })

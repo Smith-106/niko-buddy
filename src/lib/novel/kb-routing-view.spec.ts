@@ -188,7 +188,7 @@ describe("P1-IMP-08 仓内 generated 产物（真实文件，非 mock）", () =>
       // purpose 为指针字段：长度受限（消费端 slice(0,200)），非 content 全文
       expect(String(e.purpose ?? "").length).toBeLessThanOrEqual(200)
     }
-    // 语义不变量（与条目规模及 tech 占比波动解耦）：7 字段结构 + purpose 指针（≤200 字符）→
+    // 语义不变量（与条目规模及 tech 占比波动解耦）：7 字段结构 + purpose 指针（≤200 字符）+ multi-intent byQueryIntent 投影 →
     // 按真实分母双口径守恒 400B/条上限（「collections 本身均摊」及「collections + byQueryIntent 全部投影条目均摊」）。
     const byIntentEntries = Object.values(view.byQueryIntent as CollectionMap).flat()
     expect(byIntentEntries.length).toBeGreaterThan(0)

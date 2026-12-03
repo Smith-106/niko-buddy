@@ -1,6 +1,16 @@
 /** C4 冒烟覆盖：src/lib/novel/outline-quality-check.ts（自动生成，核心行为由专项 spec 加深） */
 import { describe, expect, it } from "vitest"
-import { runVolumeOutlineQualityCheck, runChapterOutlineQualityCheck, summarizeChapterOutlineQuality, isLikelyChapterOutline, extractChapterOutlineStatus, checkFinaleVolumeDiscipline, formatOutlineQualityReport } from "./outline-quality-check"
+import {
+  runVolumeOutlineQualityCheck,
+  runOutlineModelIoContractCheck,
+  runChapterOutlineQualityCheck,
+  summarizeChapterOutlineQuality,
+  isLikelyChapterOutline,
+  extractChapterOutlineStatus,
+  checkFinaleVolumeDiscipline,
+  formatOutlineQualityReport,
+} from "./outline-quality-check"
+import { OUTLINE_MODEL_SCHEMA_VERSION, outlineChapterId, type OutlineModel } from "./outline-model"
 describe("outline-quality-check.ts smoke", () => {
   it("exports runVolumeOutlineQualityCheck", () => {
     expect(runVolumeOutlineQualityCheck).toBeDefined()
@@ -414,5 +424,44 @@ describe("章纲伏笔含糊其辞 warn", () => {
     const item = items.find((i) => i.category === "伏笔与追踪")!
     expect(item.status).toBe("warn")
     expect(item.message).toBe("伏笔处理不明确")
+  })
+})
+
+describe("MOD-02 outline-quality-check 进出口合同树接入", () => {
+  it("runVolumeOutlineQualityCheck 带 model 时追加进出口合同检查项", () => {
+    const model: OutlineModel = {
+      schemaVersion: OUTLINE_MODEL_SCHEMA_VERSION,
+      updatedAt: "2026-12-03",
+      volumes: [
+        {
+          number: 1,
+          title: "卷一",
+          arc: "主线",
+          chapters: [
+            {
+              id: outlineChapterId(1, 1),
+              volume: 1,
+              chapter: 1,
+              title: "开端",
+              pov: "",
+              arc: "",
+              entities: [],
+              foreshadow: { plant: [], payoff: [] },
+              constraints: [],
+              prose: { goal: "测试", scenes: [], emotion: "" },
+              ioContract: {
+                entryRequirements: { heldItems: ["悬空道具"] },
+              },
+              updatedAt: "2026-12-03",
+            },
+          ],
+        },
+      ],
+    }
+    const items = runVolumeOutlineQualityCheck("## 本卷目标\n测试", { model })
+    const ioItem = items.find((i) => i.category === "进出口合同")
+    expect(ioItem?.status).toBe("error")
+    expect(ioItem?.details?.join("")).toContain("悬空道具")
+    expect(runOutlineModelIoContractCheck(model).status).toBe("error")
   })
 })

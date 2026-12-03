@@ -17,11 +17,15 @@ const ingestChapter = vi.fn()
 const {
   verifyRebuildOutcome,
   readFileMock,
+  writeFileAtomicMock,
+  createDirectoryMock,
   markExternalDraftAcceptedInStatus,
   finalizeAcceptedChapter,
 } = vi.hoisted(() => ({
   verifyRebuildOutcome: vi.fn(),
-  readFileMock: vi.fn(async () => "---\ntype: chapter\nchapter_number: 3\nchapter_status: final\n---\n正文内容。"),
+  readFileMock: vi.fn(async (_path: string) => "---\ntype: chapter\nchapter_number: 3\nchapter_status: final\n---\n正文内容。"),
+  writeFileAtomicMock: vi.fn(async (_path: string, _content: string) => undefined),
+  createDirectoryMock: vi.fn(async (_path: string) => undefined),
   markExternalDraftAcceptedInStatus: vi.fn(async () => null),
   finalizeAcceptedChapter: vi.fn(async () => undefined),
 }))
@@ -29,6 +33,8 @@ const {
 vi.mock("@/commands/fs", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/commands/fs")>()),
   readFile: readFileMock,
+  writeFileAtomic: writeFileAtomicMock,
+  createDirectory: createDirectoryMock,
 }))
 vi.mock("./chapter-ingest", () => ({
   ingestChapter: (...args: unknown[]) => ingestChapter(...args),
@@ -46,7 +52,14 @@ vi.mock("./rebuild", async (importOriginal) => ({
   verifyRebuildOutcome,
 }))
 
-const { acceptDraftAndIngest, buildIngestActivity } = await import("./accept-draft-with-ingest")
+const {
+  acceptDraftAndIngest,
+  buildIngestActivity,
+  computeJudgeHumanAgreement,
+  extractCandidateWritingRulesFromAgreement,
+  formatDraftAdoptNote,
+  formatPostAcceptAnalysisSummary,
+} = await import("./accept-draft-with-ingest")
 const completedMemory = {
   ledgerSaveFailed: false,
   factsStoreFailed: false,
@@ -76,6 +89,8 @@ beforeEach(() => {
   ingestChapter.mockReset()
   verifyRebuildOutcome.mockReset().mockResolvedValue(undefined)
   readFileMock.mockReset().mockResolvedValue("---\ntype: chapter\nchapter_number: 3\nchapter_status: final\n---\n正文内容。")
+  writeFileAtomicMock.mockReset().mockResolvedValue(undefined)
+  createDirectoryMock.mockReset().mockResolvedValue(undefined)
   markExternalDraftAcceptedInStatus.mockReset().mockResolvedValue(null)
   finalizeAcceptedChapter.mockReset().mockResolvedValue(undefined)
   // resolveNovelModel 的 store 兜底置空 → 回落到传入 llmConfig
@@ -483,7 +498,9 @@ describe("acceptDraftAndIngest", () => {
 
   it("正式章回读失败时记录 logger.warn 并跳过向派生工作区写入空内容快照", async () => {
     const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
-    readFileMock.mockRejectedValueOnce(new Error("EACCES: formal chapter locked"))
+    readFileMock
+      .mockRejectedValueOnce(new Error("EACCES: formal chapter locked"))
+      .mockRejectedValueOnce(new Error("EACCES: formal chapter locked"))
     try {
       const out = await acceptDraftAndIngest({
         projectPath: "/proj",
@@ -619,5 +636,226 @@ describe("readBackMemoryIngest reconciliation", () => {
         formalChapterPath: "/proj/wiki/chapters/prologue.md",
       }),
     )
+  })
+})
+
+describe("MOD-03 判官与人改吻合率统计及 pending 候选规则提炼", () => {
+  it("计算命中吻合率、识别未告警的人改偏好，并生成 Draft-first pending 规则草案", () => {
+    const before = [
+      "第1段：林渊推开铁门，心中五味杂陈。",
+      "第2段：显然这一切都是敌人的阴谋。",
+      "第3段：月色冷冷地落在窗台上。",
+    ].join("\n")
+    const after = [
+      "第1段：林渊推开铁门，手指攥紧了门框。",
+      "第2段：铁门后的脚印已经朝西延伸过去。",
+      "第3段：月色冷冷地落在窗台上。",
+    ].join("\n")
+
+    const findings = [
+      { severity: "warning", type: "anti_ai", message: "情绪总结腔过重", evidence: "心中五味杂陈" },
+      { severity: "warning", type: "pacing", message: "建议增加环境描写", evidence: "月色冷冷地落在窗台上" },
+    ]
+    const agreement = computeJudgeHumanAgreement(findings, { before, after, chapterNumber: 3 })
+    expect(agreement.totalFindings).toBe(2)
+    expect(agreement.agreedCount).toBe(1)
+    expect(agreement.overriddenCount).toBe(1)
+    expect(agreement.agreementRate).toBe(0.5)
+    expect(agreement.unflaggedHumanEdits.some((s) => s.includes("显然"))).toBe(true)
+
+    const rulesDraft = extractCandidateWritingRulesFromAgreement(agreement, { minSupport: 1, sourceChapter: 3 })
+    expect(rulesDraft.status).toBe("pending")
+    expect(rulesDraft.draftOnly).toBe(true)
+    expect(rulesDraft.targetLayer).toBe("pending_writing_rules")
+    expect(rulesDraft.rules.length).toBeGreaterThanOrEqual(2)
+    expect(rulesDraft.rules.every((r) => r.status === "pending")).toBe(true)
+  })
+
+  it("SPEC-4(b): acceptDraftAndIngest 在传入前稿/审稿/下游影响上下文时产出 Draft-first 重规划草案与判官吻合率", async () => {
+    const before = "林渊带着赤铜虎符踏入北城门。显然这一切都在预料之中。"
+    const after = "林渊独自踏入北城门，指节泛白。"
+    readFileMock.mockResolvedValueOnce(`---\ntype: chapter\nchapter_number: 3\nchapter_status: final\n---\n${after}`)
+
+    const out = await acceptDraftAndIngest({
+      projectPath: "/proj",
+      formalChapterPath: "/proj/wiki/chapters/chapter-3.md",
+      chapterNumber: 3,
+      accept: vi.fn(async () => {}),
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+      previousContent: before,
+      reviewFindings: [
+        { severity: "warning", type: "anti_ai", message: "去除总结腔", evidence: "显然这一切都在预料之中" },
+      ],
+      editImpactStores: {
+        characters: [{ id: "char-1", characterName: "赤铜虎符" }],
+        canonEdges: [
+          {
+            id: "edge-1",
+            source_id: "林渊",
+            target_id: "赤铜虎符",
+            predicate: "持有",
+            edge_kind: "world_fact",
+          },
+        ],
+        downstreamChapters: [
+          { chapterNumber: 4, title: "第4章 虎符调兵", summary: "林渊亮出赤铜虎符调动守军" },
+          { chapterNumber: 5, title: "第5章 后续", summary: "守军凭赤铜虎符放行" },
+        ],
+      },
+      maxReplanChapters: 1,
+    })
+
+    expect(out.ingest).toBe("skipped-config")
+    expect(out.replanDraft).toMatchObject({
+      status: "pending_draft",
+      draftOnly: true,
+      riskLevel: "high",
+      totalStaleChapters: 2,
+      boundedCount: 1,
+      truncated: true,
+    })
+    expect(out.replanDraft?.items[0]?.chapterNumber).toBe(4)
+    expect(out.replanDraft?.items[0]?.action).toBe("replan_outline")
+    expect(out.judgeAgreement?.totalFindings).toBe(1)
+    expect(out.judgeAgreement?.agreedCount).toBe(1)
+    expect(out.judgeAgreement?.agreementRate).toBe(1)
+    expect(out.candidateWritingRules?.status).toBe("pending")
+    expect(out.candidateWritingRules?.draftOnly).toBe(true)
+    expect(out.candidateWritingRules?.rules.length).toBeGreaterThanOrEqual(1)
+  })
+
+  it("SPEC-A1: 覆写既有正式章时自动捕获 preAcceptContent、水合 .novel 仓库并写入 Draft-first .novel/post-accept-proposals.json", async () => {
+    const formalPath = "/proj/wiki/chapters/chapter-003.md"
+    const oldChapter = "林渊带着赤铜虎符踏入北城门。显然这一切都在预料之中。"
+    const newChapter = "林渊独自踏入北城门，指节泛白。"
+    const files = new Map<string, string>([
+      [formalPath, oldChapter],
+      ["/proj/.novel/character-states.json", JSON.stringify({ characters: [{ characterName: "赤铜虎符" }] })],
+      ["/proj/.novel/foreshadowing-tracker.json", JSON.stringify({ items: [] })],
+      ["/proj/.novel/subplot-board.json", JSON.stringify({ items: [] })],
+      [
+        "/proj/.novel/facts.json",
+        JSON.stringify({
+          schema_version: "facts/1.0",
+          facts: [{ id: "f1", subject: "林渊", predicate: "持有", object: "赤铜虎符", valid_at: 1 }],
+          episodes: [],
+          next_id: 2,
+        }),
+      ],
+      [
+        "/proj/.novel/chapter-summaries.json",
+        JSON.stringify({
+          entries: [{ chapter: 4, happened: "林渊亮出赤铜虎符调动守军", stateChanges: [], keyReveals: [] }],
+        }),
+      ],
+      [
+        "/proj/.novel/status.json",
+        JSON.stringify({
+          review_results: [
+            { severity: "warning", type: "anti_ai", message: "去除总结腔", evidence: "显然这一切都在预料之中" },
+          ],
+        }),
+      ],
+    ])
+    readFileMock.mockImplementation(async (path: string) => {
+      const hit = files.get(path)
+      if (hit === undefined) throw new Error(`ENOENT: ${path}`)
+      return hit
+    })
+
+    const out = await acceptDraftAndIngest({
+      projectPath: "/proj",
+      formalChapterPath: formalPath,
+      chapterNumber: 3,
+      accept: vi.fn(async () => {
+        files.set(formalPath, newChapter)
+      }),
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+    })
+
+    expect(out.replanDraft?.items).toHaveLength(1)
+    expect(out.replanDraft?.items[0]?.chapterNumber).toBe(4)
+    expect(out.candidateWritingRules?.rules.length).toBeGreaterThanOrEqual(1)
+    // 仅写 Draft-first 待审队列，绝不直接覆写正式章节或正式写作规则文件
+    const proposalWrite = writeFileAtomicMock.mock.calls.find(([p]) =>
+      String(p).endsWith("/.novel/post-accept-proposals.json"),
+    )
+    expect(proposalWrite).toBeDefined()
+    const saved = JSON.parse(String(proposalWrite![1])) as {
+      schemaVersion: string
+      entries: Array<{ status: string; draftOnly: boolean; replanDraft?: { items: unknown[] }; candidateWritingRules?: { rules: unknown[] } }>
+    }
+    expect(saved.schemaVersion).toBe("post-accept-proposals/1.0")
+    expect(saved.entries).toHaveLength(1)
+    expect(saved.entries[0]?.status).toBe("pending_review")
+    expect(saved.entries[0]?.draftOnly).toBe(true)
+    expect(saved.entries[0]?.replanDraft?.items).toHaveLength(1)
+    expect(saved.entries[0]?.candidateWritingRules?.rules.length).toBeGreaterThanOrEqual(1)
+    expect(writeFileAtomicMock.mock.calls.every(([p]) => String(p).endsWith("/.novel/post-accept-proposals.json"))).toBe(true)
+  })
+
+  it("SPEC-A1/A3: 透传 evidenceReadBackCount 且格式化摘要与活动事件", async () => {
+    ingestChapter.mockResolvedValue({
+      ...completedMemory,
+      snapshot: { id: "s1", chapterNumber: 3 },
+      evidenceReadBackCount: 2,
+    })
+    const out = await acceptDraftAndIngest({
+      projectPath: "/proj",
+      formalChapterPath: "/proj/wiki/chapters/chapter-3.md",
+      accept: vi.fn(async () => {}),
+      novelConfig: novelConfig(),
+      llmConfig,
+    })
+    expect(out.evidenceReadBackCount).toBe(2)
+
+    const fakeT = ((key: string, opts?: Record<string, unknown>) =>
+      (opts?.defaultValue as string | undefined) ?? `${key}:${JSON.stringify(opts ?? {})}`) as Parameters<
+      typeof formatPostAcceptAnalysisSummary
+    >[0]
+    const enriched = {
+      ...out,
+      replanDraft: {
+        status: "pending_draft" as const,
+        draftOnly: true as const,
+        riskLevel: "medium" as const,
+        totalStaleChapters: 1,
+        boundedCount: 1,
+        truncated: false,
+        items: [{ chapterNumber: 4, action: "recheck_continuity" as const, reason: "r", affectedEntities: ["剑"], suggestedPrompts: [] }],
+        summary: "s",
+      },
+      candidateWritingRules: {
+        status: "pending" as const,
+        draftOnly: true as const,
+        targetLayer: "pending_writing_rules" as const,
+        agreementRate: 1,
+        createdFromFindings: 1,
+        rules: [
+          {
+            ruleId: "r1",
+            status: "pending" as const,
+            category: "anti_ai",
+            ruleText: "少用模板词",
+            rationale: "test",
+            confidence: 0.8,
+            supportCount: 1,
+            sourceTypes: ["anti_ai"],
+          },
+        ],
+      },
+    }
+    const summary = formatPostAcceptAnalysisSummary(fakeT, enriched)
+    expect(summary).toContain("1 章重规划草案")
+    expect(summary).toContain("1 条候选写作规则")
+    expect(summary).toContain("2 条正史原文溯源")
+    const note = formatDraftAdoptNote(fakeT, enriched)
+    expect(note).toContain("mainControl.draftAcceptDone")
+    expect(note).toContain(summary)
+    const activity = buildIngestActivity(enriched, 42)
+    expect(activity.content).toContain("1 章重规划草案")
+    expect(activity.content).toContain("2 条正史原文溯源")
   })
 })

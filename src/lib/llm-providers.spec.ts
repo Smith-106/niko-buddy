@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest"
+import fc from "fast-check"
 import {
   getCustomCompatibleHeaders,
   resolvePromptCacheStrategy,
+  promptCacheTraceLabel,
   getProviderConfig,
   withCustomOriginHeader,
   buildAnthropicUrl,
@@ -1660,5 +1662,118 @@ describe("TASK-002: Anthropic tool breakpoint、<=4 裁剪与 OpenAI prompt_cach
       input: Array<{ type?: string; output?: string }>
     }
     expect(responsesBody.input.find((item) => item.type === "function_call_output")?.output).toBe("第1章内容")
+  })
+})
+
+describe("MOD-18 PBT: llm-providers fast-check 不变量", () => {
+  it("OpenAI 出站白名单清洗永不泄漏 traceRunId / promptCacheKey / jsonSchema 等内部字段", () => {
+    fc.assert(
+      fc.property(
+        fc.string({ minLength: 1, maxLength: 32 }),
+        fc.string({ minLength: 1, maxLength: 32 }),
+        fc.stringMatching(/^[a-zA-Z][a-zA-Z0-9_]{2,15}$/),
+        fc.string({ maxLength: 20 }),
+        (traceRunId, promptCacheKey, rogueKey, rogueVal) => {
+          const safeRogueKey = ["model", "messages", "stream", "prompt_cache_key", "response_format", "temperature"].includes(rogueKey)
+            ? `extra_${rogueKey}`
+            : rogueKey
+          const overrides = {
+            traceRunId,
+            promptCacheKey,
+            jsonSchema: { type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] },
+            toolChoice: "auto",
+            reasoning: { mode: "high" as const },
+            [safeRogueKey]: rogueVal,
+          } as import("./llm-providers").RequestOverrides
+
+          const body = getProviderConfig({
+            ...customConfig(),
+            provider: "openai",
+            model: "gpt-4o",
+          }).buildBody([{ role: "user", content: "hi" }], overrides) as Record<string, unknown>
+
+          expect(body).not.toHaveProperty("traceRunId")
+          expect(body).not.toHaveProperty("promptCacheKey")
+          expect(body).not.toHaveProperty("jsonSchema")
+          expect(body).not.toHaveProperty("toolChoice")
+          expect(body).not.toHaveProperty("reasoning")
+          expect(body).not.toHaveProperty(safeRogueKey)
+          if (promptCacheKey.trim().length > 0) {
+            expect(body.prompt_cache_key).toBe(promptCacheKey.trim())
+          } else {
+            expect(body).not.toHaveProperty("prompt_cache_key")
+          }
+        },
+      ),
+      { numRuns: 80 },
+    )
+  })
+
+  it("RequestOverrides.jsonSchema 跨 OpenAI / Responses / Ollama / Google 适配恒保留 required 与 properties 键", () => {
+    const fieldNameArb = fc.stringMatching(/^[a-z][a-zA-Z0-9_]{1,12}$/)
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(fieldNameArb, { minLength: 1, maxLength: 6 }),
+        fc.array(fc.boolean(), { minLength: 1, maxLength: 6 }),
+        (fields, reqMask) => {
+          const properties: Record<string, unknown> = {}
+          for (const f of fields) properties[f] = { type: "string" }
+          const required = fields.filter((_, idx) => reqMask[idx % reqMask.length])
+          const schema: Record<string, unknown> = {
+            $schema: "https://json-schema.org/draft/2020-12/schema",
+            type: "object",
+            additionalProperties: false,
+            properties,
+            required,
+          }
+          const msg = [{ role: "user" as const, content: "extract" }]
+
+          const openAiBody = getProviderConfig({ ...customConfig(), provider: "openai", model: "gpt-4o" })
+            .buildBody(msg, { jsonSchema: schema }) as { response_format?: { type?: string; json_schema?: { schema?: { required?: string[]; properties?: Record<string, unknown> } } } }
+          expect(openAiBody.response_format?.type).toBe("json_schema")
+          expect(openAiBody.response_format?.json_schema?.schema?.required).toEqual(required)
+          expect(Object.keys(openAiBody.response_format?.json_schema?.schema?.properties ?? {})).toEqual(fields)
+
+          const respBody = getProviderConfig(customConfig({ apiMode: "responses", model: "gpt-5.4" }))
+            .buildBody(msg, { jsonSchema: schema }) as { text?: { format?: { type?: string; schema?: { required?: string[]; properties?: Record<string, unknown> } } } }
+          expect(respBody.text?.format?.type).toBe("json_schema")
+          expect(respBody.text?.format?.schema?.required).toEqual(required)
+          expect(Object.keys(respBody.text?.format?.schema?.properties ?? {})).toEqual(fields)
+
+          const ollamaBody = getProviderConfig({ ...customConfig(), provider: "ollama" })
+            .buildBody(msg, { jsonSchema: schema }) as { format?: { required?: string[]; properties?: Record<string, unknown> } }
+          expect(ollamaBody.format?.required).toEqual(required)
+          expect(Object.keys(ollamaBody.format?.properties ?? {})).toEqual(fields)
+
+          const googleBody = getProviderConfig({ ...customConfig(), provider: "google" })
+            .buildBody(msg, { jsonSchema: schema }) as { generationConfig?: { responseMimeType?: string; responseSchema?: { required?: string[]; properties?: Record<string, unknown> } } }
+          expect(googleBody.generationConfig?.responseMimeType).toBe("application/json")
+          expect(googleBody.generationConfig?.responseSchema?.required).toEqual(required)
+          expect(Object.keys(googleBody.generationConfig?.responseSchema?.properties ?? {})).toEqual(fields)
+          expect(googleBody.generationConfig?.responseSchema).not.toHaveProperty("additionalProperties")
+        },
+      ),
+      { numRuns: 60 },
+    )
+  })
+
+  it("resolvePromptCacheStrategy 与 promptCacheTraceLabel 对任意 provider/apiMode 组合保持确定性与值域不变量", () => {
+    const providerArb = fc.constantFrom<LlmConfig["provider"]>(
+      "openai", "anthropic", "google", "azure", "ollama", "minimax",
+      "custom", "claude-code", "codex-cli", "antigravity-cli", "cursor-cli",
+    )
+    const apiModeArb = fc.constantFrom<LlmConfig["apiMode"]>(
+      undefined, "chat_completions", "responses", "anthropic_messages",
+    )
+    fc.assert(
+      fc.property(providerArb, apiModeArb, (provider, apiMode) => {
+        const s1 = resolvePromptCacheStrategy({ provider, apiMode })
+        const s2 = resolvePromptCacheStrategy({ provider, apiMode })
+        expect(s1).toBe(s2)
+        expect(["explicit", "implicit", "none"]).toContain(s1)
+        expect(promptCacheTraceLabel({ provider, apiMode })).toBe(`${provider}:${s1}`)
+      }),
+      { numRuns: 80 },
+    )
   })
 })

@@ -7,12 +7,29 @@ import { loadFanficMergeProposal } from "@/lib/novel/fanfic-canon-import"
 import { loadInteractiveGraph } from "@/lib/novel/interactive-io"
 import { validateInteractiveGraph } from "@/lib/novel/interactive-film-graph"
 import { loadNovelSessionStatus } from "@/lib/novel/novel-session-status"
+import { lintProjectOpenKbWiki, type OpenKbLintReport } from "@/lib/novel/openkb-linter"
 import {
   allocateVolumeArc,
   arcSegmentForChapter,
   getChapterVolumes,
 } from "@/lib/novel/volume"
 import { toErrorMessage } from "@/lib/utils"
+
+export interface VectorPathExistenceStats {
+  expectedCount: number
+  presentCount: number
+  missingCount: number
+  deletedCount: number
+  failedCount: number
+  inSync: boolean
+}
+
+export interface DoctorOpenKbLintSummary {
+  scannedPages: number
+  errorCount: number
+  warnCount: number
+  byDimension: OpenKbLintReport["byDimension"]
+}
 
 export interface DoctorExtrasCollected extends Record<string, unknown> {
   canonDualWriteEnabled: boolean
@@ -25,12 +42,14 @@ export interface DoctorExtrasCollected extends Record<string, unknown> {
   fanficMergePending: { sourceBookId: string; mode: string } | null
   translationDraftCount: number
   playGraphErrors: number
+  openKbLintIssues: number
+  openKbLintSummary: DoctorOpenKbLintSummary | null
 }
 
 export async function collectDoctorExtras(projectPath: string): Promise<DoctorExtrasCollected> {
   const pp = normalizePath(projectPath)
   // 首 tick 并行派发全部 IO：避免串行 await 把读盘拖到测试 mockClear() 之后（dashboard-view 竞态）且更快。
-  const [canonRev, ftsIdx, ftsNativeStats, status, proposal, drafts, graph] = await Promise.all([
+  const [canonRev, ftsIdx, ftsNativeStats, status, proposal, drafts, graph, openKbLint] = await Promise.all([
     getCanonRevision(pp).catch(() => 0),
     loadFtsIndex(pp).catch(() => null),
     getWikiFtsStatsNative(pp).catch(() => null),
@@ -40,6 +59,7 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
       .then((tree) => tree.filter((n) => !n.is_dir).length)
       .catch(() => 0),
     loadInteractiveGraph(pp).catch(() => null),
+    lintProjectOpenKbWiki(pp).catch(() => null),
   ])
   const canonDualWriteEnabled = canonRev > 0
   const ftsIndexReady = ftsIdx !== null || Boolean(ftsNativeStats?.ready)
@@ -90,6 +110,15 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
         ["missing_start", "dangling_edge", "empty_choice"].includes(d.code),
       ).length
     : 0
+  const openKbLintIssues = openKbLint ? openKbLint.issueCount : 0
+  const openKbLintSummary: DoctorOpenKbLintSummary | null = openKbLint
+    ? {
+        scannedPages: openKbLint.scannedPages,
+        errorCount: openKbLint.errorCount,
+        warnCount: openKbLint.warnCount,
+        byDimension: openKbLint.byDimension,
+      }
+    : null
   return {
     canonDualWriteEnabled,
     ftsIndexReady,
@@ -100,6 +129,8 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
     fanficMergePending,
     translationDraftCount: drafts,
     playGraphErrors,
+    openKbLintIssues,
+    openKbLintSummary,
   }
 }
 
@@ -122,7 +153,9 @@ export async function safeTriggerVectorCompaction(projectPath: string): Promise<
   }
 }
 
-export async function safeRunVectorReconcile(projectPath: string): Promise<{ ok: boolean; detail: string }> {
+export async function safeRunVectorReconcile(
+  projectPath: string,
+): Promise<{ ok: boolean; detail: string; pathStats?: VectorPathExistenceStats }> {
   try {
     const pp = normalizePath(projectPath)
     const mod = await import("@/lib/embedding")
@@ -131,10 +164,25 @@ export async function safeRunVectorReconcile(projectPath: string): Promise<{ ok:
     if (report.skipped === true) {
       return { ok: true, detail: "已跳过（无预置索引清单，请先触发索引构建）" }
     }
-    const base = `deleted=${report.deleted_pages.length}`
+    const missingSet = new Set(report.missing_pages ?? [])
+    const deletedPages = report.deleted_pages ?? []
+    const failedSet = new Set(report.failed_pages ?? [])
+    const presentCount = expectedPageIds.filter((id) => !missingSet.has(id) && !failedSet.has(id)).length
+    const pathStats: VectorPathExistenceStats = {
+      expectedCount: expectedPageIds.length,
+      presentCount,
+      missingCount: missingSet.size,
+      deletedCount: deletedPages.length,
+      failedCount: failedSet.size,
+      inSync: missingSet.size === 0 && deletedPages.length === 0 && failedSet.size === 0,
+    }
+    const parts = [`deleted=${deletedPages.length}`]
+    if (missingSet.size > 0) parts.push(`missing=${missingSet.size}`)
+    if (failedSet.size > 0) parts.push(`failed=${failedSet.size}`)
     return {
       ok: true,
-      detail: report.missing_pages.length > 0 ? `${base},missing=${report.missing_pages.length}` : base,
+      detail: parts.join(","),
+      pathStats,
     }
   } catch (err) {
     return { ok: false, detail: toErrorMessage(err) }

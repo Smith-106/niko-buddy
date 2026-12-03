@@ -54,13 +54,23 @@ const mocks = vi.hoisted(() => {
     readFile: vi.fn(async (_path: string) => "file-content"),
     searchWiki: vi.fn(async () => [] as any[]),
     searchPlot: vi.fn(async () => [] as any[]),
+    loadChunkAnnotations: vi.fn(async () => ({
+      version: 1 as const,
+      annotations: [] as any[],
+      lastUpdated: "2026-12-03T00:00:00.000Z",
+    })),
+    saveChunkAnnotations: vi.fn(async (_pp: string, _store: any) => {}),
     normalizePath: vi.fn((p: string) => p),
     resolveMarkdownImageSrc: vi.fn((url: string) => url),
     findRawSourceForImage: vi.fn(async () => null as string | null),
     imageUrlToAbsolute: vi.fn((url: string) => `abs:${url}`),
     isImeComposing: vi.fn(() => false),
     t: vi.fn((key: string, opts?: any) =>
-      opts?.count !== undefined ? `${key}:${opts.count}` : key,
+      opts?.count !== undefined
+        ? `${key}:${opts.count}`
+        : opts?.score !== undefined
+          ? `${key}:${opts.score}`
+          : key,
     ),
   }
 })
@@ -68,7 +78,80 @@ const mocks = vi.hoisted(() => {
 vi.mock("@/stores/wiki-store", () => ({ useWikiStore: mocks.useWikiStore }))
 vi.mock("@/commands/fs", () => ({ readFile: mocks.readFile }))
 vi.mock("@/lib/search", () => ({ searchWiki: mocks.searchWiki }))
-vi.mock("@/lib/novel/search-adapter", () => ({ searchPlot: mocks.searchPlot }))
+vi.mock("@/lib/novel/search-adapter", () => ({
+  searchPlot: mocks.searchPlot,
+  loadChunkAnnotations: mocks.loadChunkAnnotations,
+  saveChunkAnnotations: mocks.saveChunkAnnotations,
+  createEmptyChunkAnnotationStore: () => ({
+    version: 1 as const,
+    annotations: [],
+    lastUpdated: "2026-12-03T00:00:00.000Z",
+  }),
+  applyHitlChunkAnnotation: (store: any, input: any) => {
+    const now = "2026-12-03T01:00:00.000Z"
+    const weight = input.polarity === "positive" ? 1 : -1
+    const existing = store.annotations.find((a: any) => a.chunkId === input.chunkId)
+    if (!existing) {
+      return {
+        ...store,
+        annotations: [
+          ...store.annotations,
+          {
+            chunkId: input.chunkId,
+            polarity: input.polarity,
+            chapter: input.chapter ?? 0,
+            weight,
+            ...(input.reason ? { reason: input.reason } : {}),
+            ...(input.tags?.length ? { tags: [...input.tags] } : {}),
+            history: [{ at: now, action: "create", polarity: input.polarity, weight }],
+            createdAt: now,
+          },
+        ],
+        lastUpdated: now,
+      }
+    }
+    const nextHistory = [...(existing.history ?? [])]
+    if (existing.polarity !== input.polarity) {
+      nextHistory.push({ at: now, action: "polarity_change", polarity: input.polarity, weight })
+    }
+    if (input.reason !== undefined && input.reason !== existing.reason) {
+      nextHistory.push({ at: now, action: "revise_reason", polarity: input.polarity, weight, reason: input.reason })
+    }
+    if (input.tags !== undefined) {
+      nextHistory.push({ at: now, action: "tags_update", polarity: input.polarity, weight, tags: [...input.tags] })
+    }
+    return {
+      ...store,
+      annotations: store.annotations.map((a: any) =>
+        a.chunkId === input.chunkId
+          ? {
+              ...a,
+              polarity: input.polarity,
+              weight,
+              ...(input.reason !== undefined ? { reason: input.reason } : {}),
+              ...(input.tags !== undefined ? { tags: [...input.tags] } : {}),
+              history: nextHistory,
+              updatedAt: now,
+            }
+          : a,
+      ),
+      lastUpdated: now,
+    }
+  },
+  mergeAnnotationTagAliases: (store: any, aliasMap: Record<string, string>) => {
+    const nextAliases = { ...(store.tagAliases ?? {}), ...aliasMap }
+    return {
+      ...store,
+      tagAliases: nextAliases,
+      annotations: store.annotations.map((a: any) => ({
+        ...a,
+        tags: a.tags
+          ? [...new Set(a.tags.map((tag: string) => nextAliases[tag] ?? tag))]
+          : a.tags,
+      })),
+    }
+  },
+}))
 vi.mock("@/lib/path-utils", () => ({ normalizePath: mocks.normalizePath }))
 vi.mock("@/lib/markdown-image-resolver", () => ({
   resolveMarkdownImageSrc: mocks.resolveMarkdownImageSrc,
@@ -112,6 +195,12 @@ function resetState(): void {
   mocks.state.searchTrigger = null
   mocks.searchWiki.mockResolvedValue([])
   mocks.searchPlot.mockResolvedValue([])
+  mocks.loadChunkAnnotations.mockResolvedValue({
+    version: 1,
+    annotations: [],
+    lastUpdated: "2026-12-03T00:00:00.000Z",
+  })
+  mocks.saveChunkAnnotations.mockResolvedValue(undefined)
   mocks.readFile.mockResolvedValue("file-content")
   mocks.findRawSourceForImage.mockResolvedValue(null)
   mocks.isImeComposing.mockReturnValue(false)
@@ -860,5 +949,118 @@ describe("SearchView 覆盖补齐（残留交互）", () => {
     fireEvent.pointerDown(dialog)
     // lightbox 仍开着
     expect(document.querySelector('div[class*="bg-black"]')).not.toBeNull()
+  })
+})
+
+describe("SearchView HITL 标注闭环与标签治理 (MOD-05)", () => {
+  beforeEach(() => {
+    resetState()
+    mocks.state.novelMode = true
+  })
+
+  afterEach(() => {
+    cleanup()
+    vi.restoreAllMocks()
+  })
+
+  it("支持 +1/-1 极性标注、修订原因输入、历史折叠日志、别名标签合并并即时刷新状态", async () => {
+    mocks.searchPlot.mockResolvedValue([
+      {
+        path: "/p/mybook/wiki/entities/lin-che.md",
+        title: "林澈设定",
+        snippet: "林澈手持轩辕剑守卫北境",
+        relevance: 0.85,
+      },
+    ])
+
+    render(<SearchView />)
+    fireEvent.click(screen.getByText("novel.search.vector"))
+    typeAndSearch("林澈")
+    await waitFor(() => expect(bodyContains("search.pageCount:1")).toBe(true))
+
+    // 1. 点击 +1 极性标注 → 持久化 saveChunkAnnotations 并立即显示 boostBadge
+    fireEvent.click(screen.getByRole("button", { name: "novel.search.hitl.upvote" }))
+    await waitFor(() => expect(mocks.saveChunkAnnotations).toHaveBeenCalledTimes(1))
+    expect(bodyContains("novel.search.hitl.boostBadge:+1")).toBe(true)
+
+    // 2. 打开批注原因输入框并填写修订原因与标签 → 保存持久化
+    fireEvent.click(screen.getByText("novel.search.hitl.editReason"))
+    const reasonInput = screen.getByPlaceholderText("novel.search.hitl.reasonPlaceholder")
+    const tagsInput = screen.getByPlaceholderText("novel.search.hitl.tagsPlaceholder")
+    fireEvent.change(reasonInput, { target: { value: "核心兵器锚点" } })
+    fireEvent.change(tagsInput, { target: { value: "阿澈, 伏笔" } })
+    fireEvent.click(screen.getByText("novel.search.hitl.saveAnnotation"))
+
+    await waitFor(() => expect(mocks.saveChunkAnnotations).toHaveBeenCalledTimes(2))
+    expect(bodyContains("核心兵器锚点")).toBe(true)
+    expect(bodyContains("阿澈")).toBe(true)
+
+    // 3. 切换 -1 极性 → 净分即刻变为 -1
+    fireEvent.click(screen.getByRole("button", { name: "novel.search.hitl.downvote" }))
+    await waitFor(() => expect(mocks.saveChunkAnnotations).toHaveBeenCalledTimes(3))
+    expect(bodyContains("novel.search.hitl.boostBadge:-1")).toBe(true)
+
+    // 4. 展开标注历史折叠日志面板
+    fireEvent.click(screen.getByText(/novel\.search\.hitl\.historyToggle/))
+    expect(bodyContains("novel.search.hitl.actionCreate")).toBe(true)
+    expect(bodyContains("novel.search.hitl.actionPolarity")).toBe(true)
+
+    // 5. 展开别名标签合并工具栏并合并 阿澈 -> 林澈
+    fireEvent.click(screen.getByText("novel.search.hitl.aliasMergeToggle"))
+    fireEvent.change(screen.getByPlaceholderText("novel.search.hitl.aliasFromPlaceholder"), {
+      target: { value: "阿澈" },
+    })
+    fireEvent.change(screen.getByPlaceholderText("novel.search.hitl.aliasToPlaceholder"), {
+      target: { value: "林澈" },
+    })
+    fireEvent.click(screen.getByText("novel.search.hitl.aliasMergeAction"))
+
+    await waitFor(() => expect(mocks.saveChunkAnnotations).toHaveBeenCalledTimes(4))
+    const lastSavedStore = mocks.saveChunkAnnotations.mock.calls[3]?.[1] as {
+      tagAliases?: Record<string, string>
+      annotations: Array<{ tags?: string[] }>
+    }
+    expect(lastSavedStore.tagAliases).toEqual({ 阿澈: "林澈" })
+    expect(lastSavedStore.annotations[0]!.tags).toEqual(["林澈", "伏笔"])
+  })
+
+  it("支持打开批注原因后取消、查看空历史提示与预加载旧标注", async () => {
+    const { chunkFingerprint } = await import("@/lib/chunk-fingerprint")
+    const snippet = "预置标注文本"
+    mocks.loadChunkAnnotations.mockResolvedValueOnce({
+      version: 1,
+      annotations: [
+        {
+          chunkId: chunkFingerprint(snippet),
+          polarity: "positive",
+          chapter: 1,
+          weight: 1,
+          createdAt: "2026-12-01T00:00:00.000Z",
+        },
+      ],
+      lastUpdated: "2026-12-01T00:00:00.000Z",
+    })
+    mocks.searchPlot.mockResolvedValue([
+      { path: "/p/mybook/wiki/entities/a.md", title: "预置卡", snippet, relevance: 0.9 },
+      { path: "/p/mybook/wiki/entities/b.md", title: "空历史卡", snippet: "无标注", relevance: 0.7 },
+    ])
+
+    render(<SearchView />)
+    fireEvent.click(screen.getByText("novel.search.vector"))
+    typeAndSearch("预置")
+    await waitFor(() => expect(bodyContains("search.pageCount:2")).toBe(true))
+    expect(bodyContains("novel.search.hitl.boostBadge:+1")).toBe(true)
+
+    // 打开第二张卡空历史
+    const histButtons = screen.getAllByText(/novel\.search\.hitl\.historyToggle/)
+    fireEvent.click(histButtons[1]!)
+    expect(bodyContains("novel.search.hitl.historyEmpty")).toBe(true)
+
+    // 打开批注编辑器后点取消
+    const reasonButtons = screen.getAllByText("novel.search.hitl.editReason")
+    fireEvent.click(reasonButtons[1]!)
+    expect(screen.getByText("novel.search.hitl.cancel")).toBeInTheDocument()
+    fireEvent.click(screen.getByText("novel.search.hitl.cancel"))
+    expect(screen.queryByText("novel.search.hitl.cancel")).not.toBeInTheDocument()
   })
 })

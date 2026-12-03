@@ -3,6 +3,12 @@ import {
   type OutlineSubAgentResult,
 } from "./outline-result-protocol"
 import { toErrorMessage } from "@/lib/utils"
+import type { OutlineModel } from "./outline-model"
+import {
+  tryExtractOutlineModelForIoGate,
+  validateOutlineIoContractTree,
+  type OutlineIoContractValidationResult,
+} from "./outline-io-contract"
 
 export type { OutlineSubAgentResult } from "./outline-result-protocol"
 
@@ -54,6 +60,10 @@ interface OutlineMultiAgentRunInput {
   runSingleAgentFallback: () => Promise<string>
   mergeResults: (results: OutlineSubAgentResult[]) => Promise<string>
   onStatusChange?: (event: OutlineSubAgentStatusEvent) => void
+  /** MOD-02 可选：显式传入大纲模型做进出口合同树验证门。 */
+  outlineModel?: OutlineModel
+  /** MOD-02 可选：开启后若进出口合同校验失败，触发 fallback / 失败明细透出。 */
+  strictIoContractGate?: boolean
 }
 
 interface OutlineMultiAgentRunResult {
@@ -63,6 +73,7 @@ interface OutlineMultiAgentRunResult {
   failedAgents: string[]
   fallbackReason?: string
   failureDetails?: string[]
+  ioContractValidation?: OutlineIoContractValidationResult
 }
 
 interface OutlinePlanValidationResult {
@@ -204,12 +215,30 @@ export async function runOutlineMultiAgentWorkflow(
 
   try {
     const finalText = await input.mergeResults(successful)
+    const ioContractValidation = validateOrchestratedOutlineIoContract({
+      model: input.outlineModel,
+      mergedText: finalText,
+    })
+    if (ioContractValidation && !ioContractValidation.ok && input.strictIoContractGate) {
+      const ioErrors = ioContractValidation.issues.map((i) => i.message)
+      const fallbackText = await input.runSingleAgentFallback()
+      return {
+        mode: "single-agent-fallback",
+        finalText: fallbackText,
+        successfulAgents: successful.map((item) => item.agentId),
+        failedAgents,
+        fallbackReason: `进出口合同验证门未通过：${ioContractValidation.summary}`,
+        failureDetails: [...failureDetails, ...ioErrors],
+        ioContractValidation,
+      }
+    }
     return {
       mode: "multi-agent",
       finalText,
       successfulAgents: successful.map((item) => item.agentId),
       failedAgents,
       failureDetails,
+      ...(ioContractValidation ? { ioContractValidation } : {}),
     }
   } catch (error) {
     const detail = formatError(error)
@@ -223,6 +252,15 @@ export async function runOutlineMultiAgentWorkflow(
       failureDetails: [...failureDetails, `合并 Agent：${detail}`],
     }
   }
+}
+
+export function validateOrchestratedOutlineIoContract(input: {
+  model?: OutlineModel
+  mergedText?: string
+}): OutlineIoContractValidationResult | undefined {
+  const model = input.model ?? (input.mergedText ? tryExtractOutlineModelForIoGate(input.mergedText) : null)
+  if (!model) return undefined
+  return validateOutlineIoContractTree(model)
 }
 
 interface AgentOutcome {
@@ -447,6 +485,8 @@ interface OutlineMultiAgentResumeInput {
   runSubAgent: (plan: OutlineSubAgentPlan) => Promise<string>
   mergeResults: (results: OutlineSubAgentResult[]) => Promise<string>
   onStatusChange?: (event: OutlineSubAgentStatusEvent) => void
+  outlineModel?: OutlineModel
+  strictIoContractGate?: boolean
 }
 
 /**
@@ -531,12 +571,28 @@ export async function resumeOutlineMultiAgentWorkflow(
 
   try {
     const finalText = await input.mergeResults(allSuccessful)
+    const ioContractValidation = validateOrchestratedOutlineIoContract({
+      model: input.outlineModel,
+      mergedText: finalText,
+    })
+    if (ioContractValidation && !ioContractValidation.ok && input.strictIoContractGate) {
+      return {
+        mode: "single-agent-fallback",
+        finalText: "",
+        successfulAgents: allSuccessful.map((item) => item.agentId),
+        failedAgents: stillFailedAgents,
+        fallbackReason: `进出口合同验证门未通过：${ioContractValidation.summary}`,
+        failureDetails: [...failureDetails, ...ioContractValidation.issues.map((i) => i.message)],
+        ioContractValidation,
+      }
+    }
     return {
       mode: "multi-agent",
       finalText,
       successfulAgents: allSuccessful.map((item) => item.agentId),
       failedAgents: stillFailedAgents,
       failureDetails,
+      ...(ioContractValidation ? { ioContractValidation } : {}),
     }
   } catch (error) {
     const detail = formatError(error)
