@@ -59,6 +59,31 @@ function isValidSourceBoundEntry(value: unknown): value is SourceBoundChapterEnt
   return typeof rec.chapterNumber === "number" && Number.isFinite(rec.chapterNumber)
 }
 
+function sanitizeSourceRefs(raw: unknown): SourceCanonRef[] {
+  if (!Array.isArray(raw)) return []
+  const refs: SourceCanonRef[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) continue
+    const rec = item as Record<string, unknown>
+    if (typeof rec.sourceId !== "string" || rec.sourceId.length === 0) continue
+    if (typeof rec.versionOrHash !== "string") continue
+    const ref: SourceCanonRef = { sourceId: rec.sourceId, versionOrHash: rec.versionOrHash }
+    if (typeof rec.chapterNumber === "number" && Number.isFinite(rec.chapterNumber)) {
+      ref.chapterNumber = rec.chapterNumber
+    }
+    if (typeof rec.label === "string") {
+      ref.label = rec.label
+    }
+    refs.push(ref)
+  }
+  return refs
+}
+
+function sanitizeStringArray(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  return raw.filter((item): item is string => typeof item === "string")
+}
+
 function sanitizeTaintEntries(rawEntries: unknown): Record<string, SourceBoundChapterEntry> {
   const result: Record<string, SourceBoundChapterEntry> = {}
   if (!rawEntries || typeof rawEntries !== "object" || Array.isArray(rawEntries)) {
@@ -69,11 +94,11 @@ function sanitizeTaintEntries(rawEntries: unknown): Record<string, SourceBoundCh
     if (!isValidSourceBoundEntry(value)) continue
     result[key] = {
       ...value,
-      sourceRefs: Array.isArray(value.sourceRefs) ? value.sourceRefs : [],
+      sourceRefs: sanitizeSourceRefs(value.sourceRefs),
       sourceReceiptHash: typeof value.sourceReceiptHash === "string" ? value.sourceReceiptHash : "",
       needs_review: Boolean(value.needs_review),
-      taintReasons: Array.isArray(value.taintReasons) ? value.taintReasons : [],
-      dirtySources: Array.isArray(value.dirtySources) ? value.dirtySources : [],
+      taintReasons: sanitizeStringArray(value.taintReasons),
+      dirtySources: sanitizeStringArray(value.dirtySources),
     }
   }
   return result
