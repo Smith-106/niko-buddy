@@ -581,6 +581,69 @@ describe("开书导演自动推进 · 真实落盘 persistStageArtifacts", () =>
       fetchSpy.mockRestore()
     }
   })
+
+  it("REV-POST-003: advanceDirectorAutomatically 显式传入 embeddingConfig.enabled=false 时不被 store 启用态覆盖", async () => {
+    invokeMock.mockClear()
+    invokeMock.mockResolvedValueOnce({ upserted: 2, max_revision: 5 })
+    const wikiStoreMod = await import("@/stores/wiki-store")
+    const embeddingMod = await import("@/lib/embedding")
+    const prevEmb = wikiStoreMod.useWikiStore.getState().embeddingConfig
+    const fetchSpy = vi.spyOn(embeddingMod, "fetchEmbedding").mockResolvedValue([0.99, 0.01])
+    const counter = { calls: 0 }
+    try {
+      wikiStoreMod.useWikiStore.setState({
+        embeddingConfig: {
+          ...prevEmb,
+          enabled: true,
+          endpoint: "https://store.example/v1",
+          apiKey: "k-store",
+          model: "text-embedding-3-small",
+        },
+      })
+      const state = { ...createDirectorPipeline(), currentPhase: "character" as const }
+      const outcome = await advanceDirectorAutomatically(
+        PROJECT,
+        state,
+        { title: "身体都是租的", genre: "都市异能", coreConflict: "赎身" },
+        {
+          llmConfig: LLM,
+          complete: stageCompleter(counter),
+          collectSnapshot: async (_p, idea) => ({
+            idea,
+            worldComplete: true,
+            protagonistNamed: true,
+            antagonistNamed: true,
+            frameworkChosen: false,
+            volumesPlanned: false,
+            firstChapterReady: false,
+          }),
+          embeddingConfig: {
+            ...prevEmb,
+            enabled: false,
+            endpoint: "",
+            apiKey: "",
+            model: "",
+          },
+        },
+      )
+      expect(outcome.advanced).toBe(true)
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(invokeMock).toHaveBeenCalledWith("canon_upsert_entities", {
+        projectId: PROJECT,
+        entities: expect.arrayContaining([
+          expect.objectContaining({ id: "character:陈默" }),
+        ]),
+      })
+      const upsertCall = (
+        invokeMock.mock.calls as unknown as Array<[string, { entities?: Array<Record<string, unknown>> }]>
+      ).find(([cmd]) => cmd === "canon_upsert_entities")
+      expect(upsertCall?.[1]?.entities?.length).toBeGreaterThan(0)
+      expect(upsertCall?.[1]?.entities?.every((entity) => !("embedding" in entity))).toBe(true)
+    } finally {
+      fetchSpy.mockRestore()
+      wikiStoreMod.useWikiStore.setState({ embeddingConfig: prevEmb })
+    }
+  })
 })
 
 describe("开书导演自动推进 · buildFirstChapterPrompt 行为", () => {

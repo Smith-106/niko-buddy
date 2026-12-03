@@ -442,7 +442,7 @@ export async function advanceDirectorAutomatically(
       cached = result.cached
       artifacts[stage] = result.output
       await saveStageArtifacts(projectPath, artifacts)
-      await persistArtifacts(projectPath, stage, result.output, ...resolveDirectorUpsertOptions(deps.embeddingConfig))
+      await persistArtifacts(projectPath, stage, result.output, ...(!deps.persistArtifacts && deps.embeddingConfig !== undefined ? ([{ embeddingConfig: deps.embeddingConfig }] as const) : resolveDirectorUpsertOptions(deps.embeddingConfig)))
 
       if (stage === "idea") {
         const output = result.output as DirectorStageOutputMap["idea"]

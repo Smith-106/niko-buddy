@@ -798,7 +798,15 @@ describe("MOD-03 判官与人改吻合率统计及 pending 候选规则提炼", 
     expect(saved.entries[0]?.draftOnly).toBe(true)
     expect(saved.entries[0]?.replanDraft?.items).toHaveLength(1)
     expect(saved.entries[0]?.candidateWritingRules?.rules.length).toBeGreaterThanOrEqual(1)
-    expect(writeFileAtomicMock.mock.calls.every(([p]) => String(p).endsWith("/.novel/post-accept-proposals.json"))).toBe(true)
+    expect(
+      writeFileAtomicMock.mock.calls.every(([p]) => {
+        const target = String(p)
+        return target.endsWith("/.novel/post-accept-proposals.json") || target.endsWith("/.novel/run-events.jsonl")
+      }),
+    ).toBe(true)
+    expect(
+      writeFileAtomicMock.mock.calls.some(([p]) => String(p).includes("/wiki/") || String(p).includes("/.novel/rules")),
+    ).toBe(false)
   })
 
   it("SPEC-A1/A3: 透传 evidenceReadBackCount 且格式化摘要与活动事件", async () => {
@@ -1266,5 +1274,95 @@ describe("P1-1 盲续写训练规则 Draft-first 暂存、人工采纳与 RuleSt
     }
     expect(saved.entries.find((e) => e.id === "mixed-replan-only")?.status).toBe("pending_review")
     expect(saved.entries.find((e) => e.id === "mixed-siblings-already-reviewed")?.status).toBe("reviewed")
+  })
+
+  it("REV-POST-002: 同章不同 pattern/directive 的盲续写训练规则不误去重，完全重复才去重", async () => {
+    const store = new Map<string, string>()
+    const proposalPath = "/proj/.novel/post-accept-proposals.json"
+    readFileMock.mockImplementation(async (path: string) => {
+      const hit = store.get(path)
+      if (hit === undefined) {
+        if (path.endsWith(".md")) {
+          return "---\ntype: chapter\nchapter_number: 5\nchapter_status: final\n---\n林渊握紧长剑推开铁门。"
+        }
+        throw new Error(`ENOENT: ${path}`)
+      }
+      return hit
+    })
+    writeFileAtomicMock.mockImplementation(async (path: string, content: string) => {
+      store.set(path, content)
+    })
+
+    const continuationTraining = {
+      chapters: [
+        {
+          chapterNumber: 1,
+          content:
+            "冷雨顺着瓦檐滴落。林渊蹲在墙根下，盯着巷口晃动的灯笼。「来不及了，」顾言低声催促，「子时之前必须出城。」他收起短匕转身掠过矮墙。",
+        },
+        {
+          chapterNumber: 2,
+          content:
+            "北门外的马蹄声越来越近。林渊把火折子揣回怀里，侧耳分辨人数。「三个，」顾言伸出手指比划，「左翼有个暗桩。」两人同时抽出长剑。",
+        },
+      ],
+      predictor: async () =>
+        "显然这一切早已注定，我心中五味杂陈，于是我在漫长的等待里不停思索着过去那些复杂而又纠结的往事仿佛整个世界的声音都彻底凝固了。",
+    }
+
+    await acceptDraftAndIngest({
+      projectPath: "/proj",
+      formalChapterPath: "/proj/wiki/chapters/chapter-5.md",
+      chapterNumber: 5,
+      accept: vi.fn(async () => {}),
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+      continuationTraining,
+    })
+
+    const firstSaved = JSON.parse(store.get(proposalPath)!) as {
+      schemaVersion: string
+      entries: Array<{ continuationTrainingRules?: Array<Record<string, unknown>> }>
+    }
+    expect(firstSaved.entries).toHaveLength(1)
+    expect(firstSaved.entries[0]?.continuationTrainingRules?.length).toBeGreaterThanOrEqual(1)
+
+    // 保留同 id / dimension / status，仅修改 pattern 与 directive 模拟新内容差异
+    firstSaved.entries[0]!.continuationTrainingRules = firstSaved.entries[0]!.continuationTrainingRules!.map(
+      (rule, idx) => (idx === 0 ? { ...rule, pattern: "altered_pattern_variant", directive: "改写为动作白描" } : rule),
+    )
+    store.set(proposalPath, JSON.stringify(firstSaved, null, 2))
+
+    await new Promise((r) => setTimeout(r, 5))
+    await acceptDraftAndIngest({
+      projectPath: "/proj",
+      formalChapterPath: "/proj/wiki/chapters/chapter-5.md",
+      chapterNumber: 5,
+      accept: vi.fn(async () => {}),
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+      continuationTraining,
+    })
+
+    const afterDifferentContent = JSON.parse(store.get(proposalPath)!) as {
+      entries: Array<{ id: string }>
+    }
+    expect(afterDifferentContent.entries).toHaveLength(2)
+
+    await new Promise((r) => setTimeout(r, 5))
+    await acceptDraftAndIngest({
+      projectPath: "/proj",
+      formalChapterPath: "/proj/wiki/chapters/chapter-5.md",
+      chapterNumber: 5,
+      accept: vi.fn(async () => {}),
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+      continuationTraining,
+    })
+
+    const afterIdentical = JSON.parse(store.get(proposalPath)!) as {
+      entries: Array<{ id: string }>
+    }
+    expect(afterIdentical.entries).toHaveLength(2)
   })
 })

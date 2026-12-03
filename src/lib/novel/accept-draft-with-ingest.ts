@@ -515,7 +515,7 @@ function computePostAcceptProposalSignature(raw: unknown): string | null {
     .sort()
   const trainingSigs = (Array.isArray(r.continuationTrainingRules) ? r.continuationTrainingRules : [])
     .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === "object" && !Array.isArray(x))
-    .map((tr) => `${String(tr.id ?? "")}:${String(tr.category ?? "")}:${String(tr.rule ?? tr.ruleText ?? tr.summary ?? "")}:${String(tr.status ?? "")}`)
+    .map((tr) => `${String(tr.id ?? "")}:${String(tr.dimension ?? tr.category ?? "")}:${String(tr.pattern ?? tr.rule ?? tr.ruleText ?? tr.summary ?? "")}:${String(tr.directive ?? "")}:${String(tr.status ?? "")}`)
     .sort()
   if (!formalChapterPath && !chapterKey && itemSigs.length === 0 && ruleSigs.length === 0 && trainingSigs.length === 0) return null
   return JSON.stringify(trainingSigs.length > 0 ? [formalChapterPath, chapterKey, itemSigs, ruleSigs, trainingSigs] : [formalChapterPath, chapterKey, itemSigs, ruleSigs])
