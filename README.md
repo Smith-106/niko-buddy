@@ -15,7 +15,7 @@
   <a href="https://github.com/Smith-106/niko-buddy/releases">
     <img src="https://img.shields.io/github/v/release/Smith-106/niko-buddy?style=flat-square" alt="Release" />
   </a>
-  <img src="https://img.shields.io/badge/version-2.39.0-blue?style=flat-square" alt="Version" />
+  <img src="https://img.shields.io/badge/version-2.40.0-blue?style=flat-square" alt="Version" />
   <img src="https://img.shields.io/badge/platform-Windows-blue?style=flat-square" alt="Platform" />
   <img src="https://img.shields.io/badge/license-MIT-green?style=flat-square" alt="License" />
 </p>
@@ -23,15 +23,15 @@
 > 版本摘要口径：本文件按版本摘选要点，并非逐版完整记录 —— v2.26.5、v2.27.0 等条目未在此逐版列出；完整逐版历史见 [CHANGELOG.md](CHANGELOG.md) 与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 <!-- release-sync:current:start -->
-## v2.39.0（2026-12-02 发布，当前主干版本）
+## v2.40.0（2026-12-03 发布，当前主干版本）
 
-**当前主干版本（2026-12-02 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.39.0_windows_X64.exe`、便携版 `niko-buddy_2.39.0_windows_X64_portable.zip`）。
+**当前主干版本（2026-12-03 同步）**：版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 为唯一真源，实际发布产物见 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)（Windows 安装包 `niko-buddy_2.40.0_windows_X64.exe`、便携版 `niko-buddy_2.40.0_windows_X64_portable.zip`）。
 
-- 补齐主控 Agent 写作闭环工具与段摘要上下文注入（G2）：新增 workflow_settle_arc、限 Reviewer/FullLegacy 档案调用的 draft_record_review 与带确认门及沙箱校验的 export_book；向 buildContextPack 与 getAllDataSources 注入无剧透段摘要，并接入多章 stub-LLM 端到端链路测试。
-- 落地文学质量契约与前置事实拦截框架（G4）：在大纲与章节 Brief 层校验并注入 conflict、hook、thrillBeat 与 payoff 契约；将一致性事实核验前置为 P0 硬拦截并驱动自动返修，补齐离线多评分器校准框架与人工真值模板及爽感节奏专项返修路径。
-- 实现默认 6 核心写作视图体验减法（G5 体验）：侧栏默认进入 6 个核心视图的作家模式，支持在 IconSidebar 与 CommandPalette 间持久切换高级模式（纯事件流更新、零 state updater 副作用），同时保留命令面板对全量视图与章节的直达检索。
-- 引入可维护性体积棘轮并拆分核心巨型模块（G5 架构）：将 Rust mcp_server tools 按域拆分，并将 antigravity-acp-view、preview-panel 与 main-control-view 三大组件全部收敛至 1200 行以内，新增第 18 项一致性门控 maintainability/size-ratchet（只降不升）。
-- 深化 FsScope、备份恢复安全边界与发布治理（G5 安全 / G3）：将 STD-004 历史 IPC 模块与 .git 写入拦截纳入 fs_scope::assert_path；加固全量备份恢复写前全目标预校验与 zip 解压 .git/作用域拦截，同步参考知识库指纹 sha256:f5f40f2122e34edf 并修复 Release 分页草稿检索。
+- 新增离线参考包 SQLite FTS5 只读检索与两阶段精确 Top-K 加速（Phase 1A / 2B）：落地 reference_pack Rust 只读通道（含 fs_scope、符号链接防护、K-11 禁入 tech、FTS5 转义及稀疏集合无损回退），在 103,135 篇 WeKnora 参考包与 146,126 篇古籍纯 BM25 索引包上完成零 Docker 基准验证。
+- 对齐 QM 与 wiki 路径边界并将本地全文检索迁入 Rust wiki_fts（Phase 1B）：落地 wiki_paths 与 5 条 wiki_fts IPC 命令及前端降级链路，将 VECTOR_WIKI_DIRS 扩展至含 outlines 的 14 类目录并统一双路径权威生成校验。
+- 完成 LanceDB Float16 x 1024 IvfPq Cosine 瘦身与 Canon 混合召回加固（Phase 1C）：合并跨节短块并过滤记忆追踪路径，引入连接与表缓存，回填 Canon 零空值全文索引并接入 canon_vectors RRF 召回。
+- 接入主控 Agent 参考检索只读工具并加固 MCP stdio 安全审计（Phase 2A）：MAIN_CONTROL_TOOLS 扩充至 22 个只读工具，落地 JSON-RPC 串行互斥锁与 90,000ms 超时、C6+K-11 多块结构化出口审计，并在 RealMcpConnector.call 改为懒加载审计守卫以消除静态依赖回归。
+- 同步参考知识库视图指纹至 sha256:49deed8fefa40953：对齐校准后的 102 篇写作参考面（5 范文 / 12 技法 / 53 词表 / 32 世界设定），重生成内部评测集（N=361）并更新策展与归因快照。
 <!-- release-sync:current:end -->
 
 **v2.31.0 Antigravity 写作角色隔离与工作流适配 Phase 1 摘要：**

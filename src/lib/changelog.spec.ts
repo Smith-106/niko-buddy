@@ -8,7 +8,7 @@ describe("changelog", () => {
 
     // 上限已放开：头部是当前最新发布链，不再冻结在 2.6.3
     expect(versions.slice(0, 10)).toEqual([
-      "2.39.0", "2.38.1", "2.38.0", "2.37.1", "2.37.0", "2.36.0", "2.35.0", "2.34.0", "2.33.0", "2.32.0",
+      "2.40.0", "2.39.0", "2.38.1", "2.38.0", "2.37.1", "2.37.0", "2.36.0", "2.35.0", "2.34.0", "2.33.0",
     ])
     // 2.6.3 发布后整体后移的中段链保持可见
     expect(versions).toEqual(expect.arrayContaining([
@@ -331,6 +331,29 @@ describe("changelog", () => {
     expect(zh).toContain("workflow_settle_arc")
     expect(zh).toContain("size-ratchet")
     expect(zh).toContain("fs_scope::assert_path")
+    expect(en).not.toContain("`")
+    expect(zh).not.toContain("`")
+  })
+
+  it("returns the 2.40.0 changelog entry with balanced zh/en highlights and zero backticks", () => {
+    const entries = currentVersionChangelog("2.40.0")
+    expect(entries).toHaveLength(1)
+
+    const release = entries[0]!
+    expect(release.version).toBe("2.40.0")
+    expect(release.highlights.en.length).toBeGreaterThanOrEqual(4)
+    expect(release.highlights.zh.length).toBe(release.highlights.en.length)
+
+    const en = release.highlights.en.join("\n")
+    const zh = release.highlights.zh.join("\n")
+    expect(en).toContain("reference_pack")
+    expect(en).toContain("wiki_fts")
+    expect(en).toContain("Float16")
+    expect(en).toContain("49deed8fefa40953")
+    expect(zh).toContain("reference_pack")
+    expect(zh).toContain("wiki_fts")
+    expect(zh).toContain("Float16")
+    expect(zh).toContain("49deed8fefa40953")
     expect(en).not.toContain("`")
     expect(zh).not.toContain("`")
   })

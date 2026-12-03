@@ -285,6 +285,17 @@
         "same-day-duplicate",
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.40.0",
+      "reason": "用户于 2026-12-03 明确指令升级 v2.40.0 并推送至 smith：正式发布 Hybrid A+B 跨系统知识架构与 QMAI 本地检索瘦身（Phase 1A-2B / G1-G5）及参考知识库视图指纹 49deed8fefa40953 同步。规则事实：v2.40.0 与 v2.38.1/v2.39.0 属同一 ISO 周 2026-11-30（JST 同日 2026-12-03 / UTC 2026-12-03）及 30 天窗口，均为不同 Git Tag 且未重打任何已发布 Tag；本次完整通过 gen:check、verify:fast、全量 test:mocks、Rust cargo test、165k 实盘基准与 Windows WebView2 桌面烟测及五阶段独立只读复核。",
+      "approvedBy": "user",
+      "approvedAt": "2026-12-03",
+      "scope": [
+        "weekly-stable",
+        "same-day-duplicate",
+        "thirty-day-stable"
+      ]
     }
   ]
 }

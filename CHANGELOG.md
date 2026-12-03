@@ -7,6 +7,25 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.40.0] - 2026-12-03
+
+> Hybrid A+B 跨系统知识架构与 QMAI 本地检索瘦身全量交付（Phase 1A–2B / G1–G5）：落地零 Docker 离线 SQLite FTS5 参考包通道与 146k 古籍纯 BM25 索引加速、对齐 `QM/` 与 `/wiki/` 路径边界并迁移本地全文检索至 Rust SQLite FTS5、完成 LanceDB `Float16 x 1024` + `IvfPq Cosine` 与 Canon RRF 瘦身重建、接入 MainControl 3 个参考检索只读工具及 `stdio` C6+K-11 审计守卫，并同步参考知识库视图指纹至 `sha256:49deed8fefa40953`。
+
+### Added
+
+- **离线参考包 SQLite FTS5 只读通道与两阶段 Top-K 加速（Phase 1A / 2B）**：新增 `src-tauri/src/commands/reference_pack.rs`（`fs_scope` / symlink / K-11 禁入 `tech` / FTS5 词法转义）与 `src/lib/novel/reference-pack-reader.ts` 接入 `retrieveDualTrack`；上线 `WITH top_fts AS MATERIALIZED` 两阶段精确 Top-K CTE 与稀疏 `collection` 无损全表回退，经 103,135 篇 WeKnora 参考包（`768.98 MiB`）与 146,126 篇古籍纯 BM25 包（`2.800 GiB`）实盘基准验证零 `tech` 泄漏与低延迟检索。
+- **Rust 原生 `wiki_fts` 全文检索与路径边界模块（Phase 1B）**：新增 `src-tauri/src/commands/wiki_paths.rs` 与 `wiki_fts.rs`（5 条 `wiki_fts_*` IPC 命令）及前端 `wiki-fts-native.ts`（含降级回退）；统一将 `VECTOR_WIKI_DIRS`（纳入 `outlines` 等 14 类目录）与 `isAuthoritativeGenerationPath` 对齐 `QM/` 与 `/wiki/` 双目录边界。
+- **主控 Agent 参考检索只读工具与 `stdio` 安全审计守卫（Phase 2A）**：新增 `main-control-reference-tools.ts` 3 个只读工具（`MAIN_CONTROL_TOOLS = 22`）及 WeKnora MCP 桥接支持，并在 `stdio-audit-guard.ts` 与 `json-rpc.ts` 落地 C6+K-11 多块结构化 JSON 出口审计、串行互斥锁与 `90_000ms` 请求超时。
+
+### Changed
+
+- **LanceDB `Float16` 瘦身与 Canon FTS / 向量联合召回（Phase 1C）**：实施跨 Section 短块合并、`memory/*` 与 tracker 过滤、1024 维 Matryoshka、`vectorstore_ann` `Float16 x 1024` + `IvfPq Cosine` 及连接/表缓存；回填 Canon `fts_text` 零空值并接入 `canon_vectors` RRF 召回，将实盘 `wiki_chunks_v2.lance` 体积压降至 `10.41 MiB`。
+- **参考知识库视图指纹与评测快照同步**：对齐 `reference/REFERENCE-KB-VIEW.json` 至 `sha256:49deed8fefa40953`（四写作面 `corpus=5 / craft=12 / lexicon=53 / world_ref=32`，`entryCount=102`），同步 `kb-routing-view.generated.json`、`internal-eval-set.generated.json`（`N=361`）及策展债务与通道 B 归因单测。
+
+### Fixed
+
+- **修复 `RealMcpConnector.call` 静态导入拉起 `@/lib/novel` barrel 回归**：在 `src/lib/mcp/real-connector.ts` 将 `./stdio-audit-guard` 改为在 `extractMcpText(result)` 之后懒加载，彻底消除无关前端测试套件触发重型 barrel 图的循环依赖与初始化回归，并补正 `kb-routing-view.spec.ts` 条均体积预算的真实投影分母口径。
+
 ## [2.39.0] - 2026-12-02
 
 > G2–G5 全链路交付正式版：补齐主控 Agent 写作闭环、文学质量契约与前置事实拦截、默认 6 核心视图体验减法、可维护性体积棘轮与模块拆分，以及 `backup` / `STD-004` 安全作用域深化收口。

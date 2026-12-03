@@ -15,6 +15,27 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.40.0（2026-12-03）：Hybrid A+B 跨系统知识架构与 QMAI 本地检索瘦身（Phase 1A–2B / G1–G5）与参考知识库指纹 49deed8fefa40953 同步正式版。
+    version: "2.40.0",
+    date: "2026-12-03",
+    highlights: {
+      en: [
+        "Added read-only SQLite FTS5 reference pack retrieval with two-stage materialized Top-K acceleration (Phase 1A / 2B): introduced reference_pack IPC commands with fs_scope, symlink, K-11 tech exclusion, FTS5 escaping, and sparse-collection exact fallback, validated across 103,135 WeKnora docs and 146,126 corpus BM25 entries.",
+        "Migrated local wiki full-text search to Rust wiki_fts and aligned QM/wiki boundaries (Phase 1B): added wiki_paths and 5 wiki_fts IPC commands with TypeScript fallback, and unified VECTOR_WIKI_DIRS across 14 directories including outlines alongside dual-path authoritative generation checks.",
+        "Slimmed LanceDB vector storage with Float16 x 1024 IvfPq Cosine and upgraded Canon hybrid recall (Phase 1C): merged short cross-section chunks, filtered memory and tracker paths, cached vector connections, backfilled Canon fts_text, and wired canon_vectors RRF scoring.",
+        "Wired 3 read-only reference tools into Main Control and hardened MCP stdio transport (Phase 2A): expanded MAIN_CONTROL_TOOLS to 22, enforced JSON-RPC serial locking with 90,000ms timeouts and C6 plus K-11 multi-block JSON egress auditing, and lazy-loaded stdio audit guard in RealMcpConnector.call.",
+        "Synchronized reference KB view fingerprint to sha256:49deed8fefa40953: aligned kb-routing-view.generated.json, internal-eval-set (N=361 across 7 genres), and curation-gate snapshots to the calibrated 102 writing entries.",
+      ],
+      zh: [
+        "新增离线参考包 SQLite FTS5 只读检索与两阶段精确 Top-K 加速（Phase 1A / 2B）：落地 reference_pack Rust 只读通道（含 fs_scope、符号链接防护、K-11 禁入 tech、FTS5 转义及稀疏集合无损回退），在 103,135 篇 WeKnora 参考包与 146,126 篇古籍纯 BM25 索引包上完成零 Docker 基准验证。",
+        "对齐 QM 与 wiki 路径边界并将本地全文检索迁入 Rust wiki_fts（Phase 1B）：落地 wiki_paths 与 5 条 wiki_fts IPC 命令及前端降级链路，将 VECTOR_WIKI_DIRS 扩展至含 outlines 的 14 类目录并统一双路径权威生成校验。",
+        "完成 LanceDB Float16 x 1024 IvfPq Cosine 瘦身与 Canon 混合召回加固（Phase 1C）：合并跨节短块并过滤记忆追踪路径，引入连接与表缓存，回填 Canon 零空值全文索引并接入 canon_vectors RRF 召回。",
+        "接入主控 Agent 参考检索只读工具并加固 MCP stdio 安全审计（Phase 2A）：MAIN_CONTROL_TOOLS 扩充至 22 个只读工具，落地 JSON-RPC 串行互斥锁与 90,000ms 超时、C6+K-11 多块结构化出口审计，并在 RealMcpConnector.call 改为懒加载审计守卫以消除静态依赖回归。",
+        "同步参考知识库视图指纹至 sha256:49deed8fefa40953：对齐校准后的 102 篇写作参考面（5 范文 / 12 技法 / 53 词表 / 32 世界设定），重生成内部评测集（N=361）并更新策展与归因快照。",
+      ],
+    },
+  },
+  {
     // 2.39.0（2026-12-02）：G2–G5 全链路闭环、文学质量门控、6 核心视图体验减法、代码结构拆分与备份作用域安全加固正式版。
     version: "2.39.0",
     date: "2026-12-02",
