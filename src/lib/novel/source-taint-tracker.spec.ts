@@ -128,4 +128,65 @@ describe("source-taint-tracker（MOD-09 源绑定收据与污点传播）", () =
     await saveSourceTaintLedger("/proj", createEmptySourceTaintLedger())
     expect(fsMocks.createDirectory).toHaveBeenCalledWith("/proj/.novel")
   })
+
+  it("SPEC-1: recordIngestSourceReceipt 在共享正史引用哈希变化时自动污染先序依赖章节且不误伤无关章节", async () => {
+    const sharedFact = "林渊掌控玄铁剑"
+    const ch1Snapshot: ChapterSnapshot = {
+      chapterId: "chapter-001",
+      chapterNumber: 1,
+      summary: "第1章首次确立玄铁剑正史",
+      characters: ["林渊"],
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: [],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: [sharedFact],
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "",
+      graphNodes: [],
+      graphEdges: [],
+      revision: 1,
+      snapshotId: "chapter-001-r1",
+    }
+    const ch1Refs = buildChapterSourceRefsFromSnapshot(ch1Snapshot)
+    const sharedFactRef = ch1Refs.find((r) => r.sourceId.startsWith("canon_fact:"))!
+
+    let existingLedger = bindChapterSourceReceipt(createEmptySourceTaintLedger(), {
+      chapterNumber: 1,
+      chapterId: "chapter-001",
+      path: "/proj/wiki/chapters/chapter-001.md",
+      summary: ch1Snapshot.summary,
+      sourceRefs: [...ch1Refs, { sourceId: "canon:旧宗门", versionOrHash: "stable_sect_hash" }],
+    }).ledger
+    existingLedger = bindChapterSourceReceipt(existingLedger, {
+      chapterNumber: 3,
+      chapterId: "chapter-003",
+      path: "/proj/wiki/chapters/chapter-003.md",
+      summary: "第3章仅引用独立地点",
+      sourceRefs: [{ sourceId: "canon:北境山谷", versionOrHash: "valley_v1" }],
+    }).ledger
+
+    fsMocks.readFile.mockResolvedValue(JSON.stringify(existingLedger))
+    const ch2Snapshot: ChapterSnapshot = {
+      ...ch1Snapshot,
+      chapterId: "chapter-002",
+      chapterNumber: 2,
+      summary: "第2章修订共享正史条目版本",
+      revision: 2,
+      snapshotId: "chapter-002-r2",
+    }
+
+    await recordIngestSourceReceipt("/proj", "/proj/wiki/chapters/chapter-002.md", ch2Snapshot, "2026-12-03T01:00:00.000Z")
+    const savedRaw = String(fsMocks.writeFileAtomic.mock.calls.at(-1)?.[1] ?? "")
+    const saved = JSON.parse(savedRaw) as { entries: Record<string, { needs_review: boolean; dirtySources: string[] }> }
+    expect(saved.entries["1"]?.needs_review).toBe(true)
+    expect(saved.entries["1"]?.dirtySources).toContain(sharedFactRef.sourceId)
+    expect(saved.entries["2"]?.needs_review).toBe(false)
+    expect(saved.entries["3"]?.needs_review).toBe(false)
+  })
 })

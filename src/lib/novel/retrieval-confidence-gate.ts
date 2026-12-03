@@ -404,13 +404,14 @@ export function shouldTriggerMultiQueryFanout(params: {
   tau?: number
   maxQueries?: number
   aliases?: ReadonlyMap<string, string>
+  tierDecision?: QueryTierDecision
 }): MultiQueryFanoutDecision {
   const tau =
     typeof params.tau === "number" && Number.isFinite(params.tau) && params.tau >= 0
       ? params.tau
       : DEFAULT_MULTI_QUERY_FANOUT_TAU
   const maxQueries = Math.max(2, Math.trunc(params.maxQueries ?? 3))
-  const tierDecision = routeNovelQueryTier(params.query, { aliases: params.aliases })
+  const tierDecision = params.tierDecision ?? routeNovelQueryTier(params.query, { aliases: params.aliases })
 
   if (tierDecision.tier === "skip") {
     return {

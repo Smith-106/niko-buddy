@@ -61,26 +61,41 @@ fn has_zero_byte(v: u64) -> bool {
     v.wrapping_sub(LO_BITS) & !v & HI_BITS != 0
 }
 
+const NL_MASK: u64 = 0x0A0A_0A0A_0A0A_0A0A;
+const DOT_MASK: u64 = 0x2E2E_2E2E_2E2E_2E2E;
+const BANG_MASK: u64 = 0x2121_2121_2121_2121;
+const QUES_MASK: u64 = 0x3F3F_3F3F_3F3F_3F3F;
+const SEMI_MASK: u64 = 0x3B3B_3B3B_3B3B_3B3B;
+const SPACE_MASK: u64 = 0x2020_2020_2020_2020;
+const TAB_MASK: u64 = 0x0909_0909_0909_0909;
+const NON_ASCII_MSB_MASK: u64 = 0x8080_8080_8080_8080;
+
+#[inline]
+fn word_has_ascii_break(word: u64) -> bool {
+    has_zero_byte(word ^ NL_MASK)
+        || has_zero_byte(word ^ DOT_MASK)
+        || has_zero_byte(word ^ BANG_MASK)
+        || has_zero_byte(word ^ QUES_MASK)
+        || has_zero_byte(word ^ SEMI_MASK)
+}
+
+#[inline]
+fn word_can_skip_ascii_swar(word: u64) -> bool {
+    (word & NON_ASCII_MSB_MASK) == 0
+        && !word_has_ascii_break(word)
+        && !has_zero_byte(word ^ SPACE_MASK)
+        && !has_zero_byte(word ^ TAB_MASK)
+}
+
 /// 利用 8 字节 SWAR 批量扫描 ASCII `\n` 或常见句末 ASCII 标点，返回首个命中位置。
 pub fn find_ascii_break_swar(bytes: &[u8]) -> Option<usize> {
-    const NL_MASK: u64 = 0x0A0A_0A0A_0A0A_0A0A;
-    const DOT_MASK: u64 = 0x2E2E_2E2E_2E2E_2E2E;
-    const BANG_MASK: u64 = 0x2121_2121_2121_2121;
-    const QUES_MASK: u64 = 0x3F3F_3F3F_3F3F_3F3F;
-    const SEMI_MASK: u64 = 0x3B3B_3B3B_3B3B_3B3B;
-
     let mut offset = 0usize;
     let chunks = bytes.chunks_exact(8);
     let rem_start = chunks.len() * 8;
 
     for chunk in chunks {
         let word = u64::from_le_bytes(chunk.try_into().unwrap());
-        let hit = has_zero_byte(word ^ NL_MASK)
-            || has_zero_byte(word ^ DOT_MASK)
-            || has_zero_byte(word ^ BANG_MASK)
-            || has_zero_byte(word ^ QUES_MASK)
-            || has_zero_byte(word ^ SEMI_MASK);
-        if hit {
+        if word_has_ascii_break(word) {
             for (j, &b) in chunk.iter().enumerate() {
                 if matches!(b, b'\n' | b'.' | b'!' | b'?' | b';') {
                     return Some(offset + j);
@@ -134,10 +149,20 @@ fn pick_split_byte(text: &str, start_byte: usize, target_end: usize, max_end: us
     let mut best_sent: Option<usize> = None;
     let mut best_space: Option<usize> = None;
 
-    // 快速用 SWAR 扫描确认是否存在任何 ASCII 换行/句末符，并结合 CJK UTF-8 三字节扫描
-    let has_ascii = find_ascii_break_swar(bytes).is_some();
+    // 快速用 8 字节 SWAR 跳过纯 ASCII 且不含分隔符/空白的区段，命中断点或非 ASCII 时再精确解析
     let mut i = 0usize;
     while i < bytes.len() {
+        while i + 8 <= bytes.len() {
+            let word = u64::from_le_bytes(bytes[i..i + 8].try_into().unwrap());
+            if word_can_skip_ascii_swar(word) {
+                i += 8;
+            } else {
+                break;
+            }
+        }
+        if i >= bytes.len() {
+            break;
+        }
         let b = bytes[i];
         if b < 0x80 {
             if b == b'\n' {
@@ -145,8 +170,7 @@ fn pick_split_byte(text: &str, start_byte: usize, target_end: usize, max_end: us
                 if end >= min_accept {
                     best_para = Some(end);
                 }
-            } else if has_ascii
-                && matches!(b, b'.' | b'!' | b'?' | b';')
+            } else if matches!(b, b'.' | b'!' | b'?' | b';')
                 && (i + 1 >= bytes.len() || bytes[i + 1].is_ascii_whitespace())
             {
                 let end = i + 1;

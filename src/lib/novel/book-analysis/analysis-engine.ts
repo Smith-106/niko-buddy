@@ -13,6 +13,7 @@ import { createDirectory, writeFile, readFile, listDirectory } from "@/commands/
 import { normalizePath, joinPath } from "@/lib/path-utils"
 import { fingerprintFileSample } from "./content-fingerprint"
 import { findBookLibraryEntry, upsertBookLibraryEntry } from "./library-store"
+import { readNormalizedImportSource } from "../chapter-import"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface SplitNovelTextChapter {
@@ -192,10 +193,11 @@ export async function splitNovelIntoChapters(
     percentage: 0,
   })
 
-  // 读取源文件 + 算指纹（feature/book-analysis-reuse：先读后算 hash）
+  // 读取并归一化源文件（支持 TXT/MD/HTML/EPUB 与质量门清洗；feature/book-analysis-reuse：先读后算 hash）
   let content: string
   try {
-    content = await readFile(sourcePath)
+    const { gate } = await readNormalizedImportSource(sourcePath)
+    content = gate.cleanedText
   } catch (error) {
     throw new Error(`读取文件失败: ${toErrorMessage(error)}`)
   }

@@ -38,7 +38,9 @@ import {
   shouldTriggerConfidenceRerank,
   shouldTriggerMultiQueryFanout,
   type DualLevelKeywords,
+  type QueryTierDecision,
 } from "./retrieval-confidence-gate"
+import { loadSourceTaintLedger, type SourceTaintLedger } from "./source-taint-tracker"
 // P1-IMP-14: 向量检索孪生（本文件 runVectorSearch / context-engine runVectorSearchForContext）
 // 公共核心抽到独立模块 —— 不挂本文件导出面，避免 context-engine.spec / 
 // context-pack-freeze.spec 的 vi.mock("./search-adapter") 整体替换后拿到 undefined。
@@ -169,6 +171,10 @@ export interface NovelSearchParams {
   strictConfidenceGate?: boolean
   /** MOD-06-ts: 启用 τ=0.5 门控的 multi-query 扇出与融合。 */
   enableMultiQueryFanout?: boolean
+  /** MOD-09: 可选显式污点台账；省略且存在召回候选时按需加载 `.novel/source-taint-ledger.json`。 */
+  taintLedger?: SourceTaintLedger | null
+  /** MOD-09: 是否将 `needs_review: true` 污点章节完全剔除出检索直通池（默认仅 RRF 0.1x 降权后置）。 */
+  excludeTaintedFromDirectPool?: boolean
 }
 
 export interface NovelSearchResult {
@@ -328,6 +334,7 @@ async function runMultiQueryFanoutIfEnabled(
   params: NovelSearchParams,
   initialResults: NovelSearchResult[],
   topK: number,
+  tierDecision?: QueryTierDecision,
 ): Promise<NovelSearchResult[]> {
   if (!params.enableMultiQueryFanout) return initialResults
   const tau = params.confidenceRerankTau ?? DEFAULT_CONFIDENCE_RERANK_TAU
@@ -335,6 +342,7 @@ async function runMultiQueryFanoutIfEnabled(
     query: params.query,
     initialCandidates: initialResults,
     tau,
+    tierDecision,
   })
   if (!fanout.shouldFanout) return initialResults
 
@@ -367,8 +375,7 @@ async function runMultiQueryFanoutIfEnabled(
     }),
   )
   const fused = fuseAcrossQueries([initialResults, ...extraBatches], params.rrfK ?? SOURCE_RRF_K_DEFAULT)
-  const scoped = authoritativeOnly ? filterAuthoritative(fused) : fused
-  return scoped.slice(0, topK)
+  return authoritativeOnly ? filterAuthoritative(fused) : fused
 }
 
 function recordNovelSearchSpansAndTrace(
@@ -490,20 +497,41 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
 
   const shardReport = params.shards ? applyShardRecall(results, params.shards) : null
   const recalled: RankedNovelSearchResult[] = shardReport ? shardReport.items : results
-  const merged = deduplicateResults(recalled, params.rrfK ?? SOURCE_RRF_K_DEFAULT)
+  const resolvedTaintLedger =
+    params.taintLedger !== undefined
+      ? params.taintLedger
+      : recalled.length > 0
+        ? await loadSourceTaintLedger(pp)
+        : null
+  const activeTaintLedger =
+    resolvedTaintLedger && Object.keys(resolvedTaintLedger.entries).length > 0
+      ? resolvedTaintLedger
+      : null
+  const merged = deduplicateResults(
+    recalled,
+    params.rrfK ?? SOURCE_RRF_K_DEFAULT,
+    activeTaintLedger || params.excludeTaintedFromDirectPool
+      ? {
+          ...(activeTaintLedger ? { taintLedger: activeTaintLedger } : {}),
+          ...(params.excludeTaintedFromDirectPool !== undefined
+            ? { excludeTaintedFromDirectPool: params.excludeTaintedFromDirectPool }
+            : {}),
+        }
+      : undefined,
+  )
   const filtered = params.authoritativeOnly ? filterAuthoritative(merged) : merged
   recordNovelSearchSpansAndTrace(pp, params, recalled, results.length, merged.length, filtered.length, shardReport)
 
-  const annotated = await applyChunkAnnotationBoost(pp, filtered)
+  const fanned = await runMultiQueryFanoutIfEnabled(pp, params, filtered, topK, tierDecision)
+  const annotated = await applyChunkAnnotationBoost(pp, fanned)
   const truncated = await selectSearchCandidatesWithRecipe(pp, params, annotated, topK)
   const reranked = await runConfidenceGatedRerank(params, truncated, topK)
-  const fanned = await runMultiQueryFanoutIfEnabled(pp, params, reranked, topK)
-  const firewalled = sanitizeRetrievalBatchWithFirewall(fanned).items
+  const firewalled = sanitizeRetrievalBatchWithFirewall(reranked).items
 
   params.spans?.span("cap_degrade", {
-    before: filtered.length,
-    after: truncated.length,
-    dropped: Math.max(0, filtered.length - truncated.length),
+    before: fanned.length,
+    after: firewalled.length,
+    dropped: Math.max(0, fanned.length - firewalled.length),
   })
 
   if (params.traceChannel) {

@@ -592,13 +592,27 @@ pub async fn canon_rerank_local(
     timeout_ms: Option<u64>,
     local_files_only: Option<bool>,
 ) -> Result<LocalRerankResponse, String> {
-    Ok(rerank_local_sync(
-        &query,
-        &candidates,
-        model_path.as_deref(),
-        timeout_ms,
-        local_files_only.unwrap_or(true),
-    ))
+    if let Some(ref raw_path) = model_path {
+        let trimmed = raw_path.trim();
+        if !trimmed.is_empty() {
+            crate::fs_scope::assert_path(
+                std::path::Path::new(trimmed),
+                crate::fs_scope::Access::Read,
+            )?;
+        }
+    }
+    let offline_only = local_files_only.unwrap_or(true);
+    tokio::task::spawn_blocking(move || {
+        rerank_local_sync(
+            &query,
+            &candidates,
+            model_path.as_deref(),
+            timeout_ms,
+            offline_only,
+        )
+    })
+    .await
+    .map_err(|e| format!("canon_rerank_local task join error: {e}"))
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -2116,5 +2130,47 @@ mod tests {
         assert_eq!(full.truncation_reason, None);
         assert!(full.hits.iter().any(|h| h.id == "ent-seed"));
         assert!(full.hits.iter().any(|h| h.id == "ent-neighbor"));
+    }
+
+    #[test]
+    fn canon_rerank_local_enforces_fs_scope_and_runs_blocking_off_executor() {
+        let dir = tmp_project();
+        let outside_model = dir.join("model.onnx");
+
+        let denied = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(canon_rerank_local(
+                "玄铁钥匙".into(),
+                vec![LocalRerankCandidate {
+                    id: "c1".into(),
+                    title: "线索".into(),
+                    snippet: "暗格里藏着玄铁钥匙。".into(),
+                    source: None,
+                    path: None,
+                }],
+                Some(outside_model.to_string_lossy().to_string()),
+                Some(2000),
+                Some(true),
+            ))
+        })
+        .expect_err("unregistered model_path must be rejected by fs_scope");
+        assert!(denied.contains("FS_SCOPE_DENIED"), "got: {denied}");
+
+        let ok = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(canon_rerank_local(
+                "玄铁钥匙".into(),
+                vec![LocalRerankCandidate {
+                    id: "c1".into(),
+                    title: "线索".into(),
+                    snippet: "暗格里藏着玄铁钥匙。".into(),
+                    source: None,
+                    path: None,
+                }],
+                None,
+                Some(2000),
+                Some(true),
+            ))
+        })
+        .expect("None model_path must succeed via spawn_blocking");
+        assert_eq!(ok.ordered_ids, vec!["c1"]);
     }
 }

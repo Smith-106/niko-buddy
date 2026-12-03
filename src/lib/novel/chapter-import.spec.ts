@@ -9,6 +9,7 @@ const fsMocks = vi.hoisted(() => ({
   fileExists: vi.fn(),
   listDirectory: vi.fn(),
   readFile: vi.fn(),
+  readFileAsBase64: vi.fn(),
   writeFile: vi.fn(),
   writeFileAtomic: vi.fn(),
 }))
@@ -23,6 +24,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       fileExists: fsMocks.fileExists,
       listDirectory: fsMocks.listDirectory,
       readFile: fsMocks.readFile,
+      readFileAsBase64: fsMocks.readFileAsBase64,
       writeFile: fsMocks.writeFile,
       writeFileAtomic: fsMocks.writeFileAtomic,
   }
@@ -868,5 +870,34 @@ describe("MOD-14 HTML/EPUB 扩展名支持与摄取质量门控接线", () => {
     const imported = await importWholeTxtNovel("E:/Novel", "E:/books/novel.epub", { rawBytes: epubBytes })
     expect(imported.imported).toHaveLength(2)
     expect(String(fsMocks.writeFileAtomic.mock.calls[0]?.[1])).toContain("chapter_status: draft")
+  })
+
+  it("SPEC-2: 磁盘 .epub 路径（不传 rawBytes）自动走 readFileAsBase64 二进制读取并拆章", async () => {
+    const epubBytes = buildMinimalZipStored([
+      {
+        name: "META-INF/container.xml",
+        content: `<?xml version="1.0"?><container><rootfiles><rootfile full-path="OEBPS/content.opf"/></rootfiles></container>`,
+      },
+      {
+        name: "OEBPS/content.opf",
+        content: `<package><manifest><item id="c1" href="Text/ch1.xhtml"/></manifest><spine><itemref idref="c1"/></spine></package>`,
+      },
+      {
+        name: "OEBPS/Text/ch1.xhtml",
+        content: `<html><body><h1>第一章 归舟</h1><p>江面起雾。</p></body></html>`,
+      },
+    ])
+    const base64 = Buffer.from(epubBytes).toString("base64")
+    fsMocks.readFileAsBase64.mockResolvedValue({ base64, mimeType: "application/epub+zip" })
+
+    const preview = await previewWholeTxtChapters("E:/books/disk-novel.epub")
+    expect(fsMocks.readFileAsBase64).toHaveBeenCalledWith("E:/books/disk-novel.epub")
+    expect(fsMocks.readFile).not.toHaveBeenCalled()
+    expect(preview.chapters).toHaveLength(1)
+    expect(preview.chapters[0]?.title).toContain("第一章 归舟")
+
+    const imported = await importWholeTxtNovel("E:/Novel", "E:/books/disk-novel.epub")
+    expect(imported.imported).toHaveLength(1)
+    expect(String(fsMocks.writeFileAtomic.mock.calls[0]?.[1])).toContain("江面起雾。")
   })
 })

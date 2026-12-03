@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   BOOK_RULES_FILE,
+  BookRulesSchemaError,
   bookRulesPath,
   bookRulesToPromptFragment,
   bookRulesWithAuDeviations,
@@ -545,5 +546,30 @@ describe("MOD-15: BookRules parse-time unknown-field validator & Levenshtein sug
       prohibitions: [],
       allowedDeviations: [],
     })
+  })
+
+  it("SPEC-3: loadBookRules 与 loadBookRulesReadOnly(strict) 在错拼属性名时抛 BookRulesSchemaError 并给出候选词", async () => {
+    mem.files.set(
+      "proj-typo/.novel/book-rules.json",
+      JSON.stringify({
+        version: "1.0",
+        prohibtions: ["主角死亡"],
+        protagonist: { name: "林澈", personaltyLock: ["冷静"] },
+      }),
+    )
+
+    await expect(loadBookRules("proj-typo")).rejects.toThrow(BookRulesSchemaError)
+    await expect(loadBookRules("proj-typo")).rejects.toThrow('did you mean "prohibitions"')
+    await expect(loadBookRulesReadOnly("proj-typo", undefined, { strictSchema: true })).rejects.toThrow(
+      BookRulesSchemaError,
+    )
+
+    const preflight = await runBookRulesMechanicalPreflight("proj-typo", { chapterText: "林澈推门而入。" })
+    expect(preflight.loaded).toBe(true)
+    expect(
+      preflight.reviewResults.some(
+        (r) => r.severity === "error" && r.evidence === "book_rules_schema_error: prohibtions",
+      ),
+    ).toBe(true)
   })
 })

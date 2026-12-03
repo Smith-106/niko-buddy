@@ -1,4 +1,4 @@
-import { createDirectory, fileExists, listDirectory, readFile, writeFile, writeFileAtomic } from "@/commands/fs"
+import { createDirectory, fileExists, listDirectory, readFile, readFileAsBase64, writeFile, writeFileAtomic } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { getFileName, getFileStem, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -605,14 +605,28 @@ export async function extractEpubTextFromBytes(bytes: Uint8Array): Promise<strin
   return pages.join("\f")
 }
 
-async function readNormalizedImportSource(
+function decodeBase64ToBytes(base64: string): Uint8Array {
+  const binary = atob(base64)
+  const out = new Uint8Array(binary.length)
+  for (let i = 0; i < binary.length; i += 1) {
+    out[i] = binary.charCodeAt(i)
+  }
+  return out
+}
+
+export async function readNormalizedImportSource(
   sourcePath: string,
   options?: { rawText?: string; rawBytes?: Uint8Array },
 ): Promise<{ rawText: string; gate: DocumentQualityGateResult }> {
   const ext = getPathExtension(sourcePath)
   let raw = ""
-  if (options?.rawBytes && ext === "epub") {
-    raw = await extractEpubTextFromBytes(options.rawBytes)
+  if (ext === "epub") {
+    if (options?.rawText !== undefined) {
+      raw = options.rawText
+    } else {
+      const bytes = options?.rawBytes ?? decodeBase64ToBytes((await readFileAsBase64(sourcePath)).base64)
+      raw = await extractEpubTextFromBytes(bytes)
+    }
   } else {
     raw = options?.rawText !== undefined ? options.rawText : await readFile(sourcePath)
   }

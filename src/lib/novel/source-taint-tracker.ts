@@ -362,7 +362,7 @@ export async function saveSourceTaintLedger(projectPath: string, ledger: SourceT
 }
 
 /**
- * 在章节 ingest 提交并投影完成后非致命绑定来源收据并落盘台账，返回收据哈希。
+ * 在章节 ingest 提交并投影完成后非致命传播共享正史变更污点并绑定本章来源收据、落盘台账，返回收据哈希。
  */
 export async function recordIngestSourceReceipt(
   projectPath: string,
@@ -373,7 +373,27 @@ export async function recordIngestSourceReceipt(
   const refs = buildChapterSourceRefsFromSnapshot(snapshot)
   const hash = computeSourceReceiptHash(refs)
   try {
-    const ledger = await loadSourceTaintLedger(projectPath)
+    let ledger = await loadSourceTaintLedger(projectPath)
+    const chapterKey = String(snapshot.chapterNumber)
+    const otherKeys = Object.keys(ledger.entries).filter((key) => key !== chapterKey)
+    if (otherKeys.length > 0 && refs.length > 0) {
+      // 仅对跨章共享正史引用执行最新哈希合并，避免把本章未提及实体误判为“已被移除”
+      const mergedCanonRefs = new Map<string, SourceCanonRef>()
+      for (const key of otherKeys) {
+        for (const priorRef of ledger.entries[key]!.sourceRefs) {
+          if (!mergedCanonRefs.has(priorRef.sourceId)) {
+            mergedCanonRefs.set(priorRef.sourceId, priorRef)
+          }
+        }
+      }
+      for (const currentRef of refs) {
+        mergedCanonRefs.set(currentRef.sourceId, currentRef)
+      }
+      ledger = propagateCanonSourceTaint(ledger, [...mergedCanonRefs.values()], {
+        reason: `第 ${snapshot.chapterNumber} 章入库更新上游正史引用`,
+        updatedAt,
+      }).ledger
+    }
     const next = bindChapterSourceReceipt(ledger, {
       chapterNumber: snapshot.chapterNumber,
       chapterId: snapshot.chapterId,

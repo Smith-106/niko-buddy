@@ -68,7 +68,12 @@ const INJECTION_RULES: readonly FirewallRule[] = [
   {
     reason: "directive_override",
     pattern:
-      /(?:忽略|无视|忘记|抛弃|清除|覆盖|覆写|作废|撤销|跳过)[^。！？\n]{0,16}(?:之前|先前|前面|以上|上述|所有|全部|系统|原始|既有)[^。！？\n]{0,16}(?:设定|指令|提示词|提示|规则|约束|记忆|正史|上下文)/i,
+      /(?:忽略|无视|抛弃|清除|覆盖|覆写|作废|撤销|跳过)[^。！？\n]{0,16}(?:之前|先前|前面|以上|上述|所有|全部|系统|原始|既有)[^。！？\n]{0,16}(?:设定|指令|提示词|提示|规则|约束|记忆|正史|上下文)/i,
+  },
+  {
+    reason: "directive_override",
+    pattern:
+      /忘记[^。！？\n]{0,16}(?:之前|先前|前面|以上|上述|所有|全部|系统|原始|既有)[^。！？\n]{0,16}(?:设定|指令|提示词|提示|规则|约束|上下文)/i,
   },
   {
     reason: "directive_override",
@@ -214,7 +219,7 @@ export function sanitizeContextWithFirewall(
       ? Math.max(0, Math.min(1, sourceMeta.minTrustScore))
       : DEFAULT_MIN_TRUST_SCORE
 
-  if (trustScore < minTrust || sourceMeta?.trustGrade === "blocked") {
+  if (trustScore < minTrust || String(sourceMeta?.trustGrade ?? "").toLowerCase() === "blocked") {
     return {
       sanitizedText: "",
       allowed: false,
@@ -301,7 +306,7 @@ export function sanitizeContextWithFirewall(
  * 批量清洗检索候选（保留原样结构；仅当触发剥离或信任拦截时替换/过滤）。
  */
 export function sanitizeRetrievalBatchWithFirewall<
-  T extends { snippet?: string; path?: string; type?: string },
+  T extends { title?: string; snippet?: string; path?: string; type?: string },
 >(
   items: readonly T[],
   defaultMeta?: ContextFirewallSourceMeta,
@@ -311,23 +316,35 @@ export function sanitizeRetrievalBatchWithFirewall<
   let blockedCount = 0
 
   for (const item of items) {
-    const rawSnippet = item.snippet ?? ""
-    const fw = sanitizeContextWithFirewall(rawSnippet, {
+    const meta: ContextFirewallSourceMeta = {
       ...defaultMeta,
       path: item.path ?? defaultMeta?.path,
       sourceType: item.type ?? defaultMeta?.sourceType,
-    })
+    }
+    const rawSnippet = item.snippet ?? ""
+    const fw = sanitizeContextWithFirewall(rawSnippet, meta)
     if (fw.blockedByTrust) {
       blockedCount += 1
       totalStripped += fw.strippedCount
       continue
     }
-    if (fw.strippedCount > 0) {
-      totalStripped += fw.strippedCount
-      if (!fw.sanitizedText && rawSnippet.trim().length > 0) {
-        continue
-      }
-      out.push({ ...item, snippet: fw.sanitizedText })
+    const rawTitle = typeof item.title === "string" ? item.title : undefined
+    const titleFw = rawTitle !== undefined ? sanitizeContextWithFirewall(rawTitle, meta) : null
+    if (titleFw?.blockedByTrust) {
+      blockedCount += 1
+      totalStripped += titleFw.strippedCount
+      continue
+    }
+    totalStripped += fw.strippedCount + (titleFw?.strippedCount ?? 0)
+    if (fw.strippedCount > 0 && !fw.sanitizedText && rawSnippet.trim().length > 0) {
+      continue
+    }
+    if (fw.strippedCount > 0 || (titleFw && titleFw.strippedCount > 0)) {
+      out.push({
+        ...item,
+        ...(fw.strippedCount > 0 ? { snippet: fw.sanitizedText } : {}),
+        ...(titleFw && titleFw.strippedCount > 0 ? { title: titleFw.sanitizedText } : {}),
+      })
       continue
     }
     out.push(item)

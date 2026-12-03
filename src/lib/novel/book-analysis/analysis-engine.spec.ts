@@ -10,6 +10,7 @@ const fsMocks = vi.hoisted(() => ({
   createDirectory: vi.fn(),
   writeFile: vi.fn(),
   readFile: vi.fn(),
+  readFileAsBase64: vi.fn(),
   listDirectory: vi.fn(),
 }))
 
@@ -20,6 +21,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       createDirectory: fsMocks.createDirectory,
       writeFile: fsMocks.writeFile,
       readFile: fsMocks.readFile,
+      readFileAsBase64: fsMocks.readFileAsBase64,
       listDirectory: fsMocks.listDirectory,
     
   }
@@ -177,6 +179,27 @@ describe("splitNovelIntoChapters", () => {
     fsMocks.readFile.mockResolvedValue(sourceText)
     const result = await splitNovelIntoChapters("E:/Novel/", "E:/Novel", {} as never)
     expect(result.metadata.title).toBe("未命名作品")
+  })
+
+  it("SPEC-2: HTML 与 EPUB 源文件经 readNormalizedImportSource 清洗剥离脚本水印并成功拆章", async () => {
+    fsMocks.createDirectory.mockResolvedValue(undefined)
+    fsMocks.writeFile.mockResolvedValue(undefined)
+    fsMocks.readFile.mockResolvedValue(`
+      <html>
+        <head><style>.ad{display:none}</style><script>evil()</script></head>
+        <body>
+          <p>请记住本站域名：www.pirate-novel.com 手机版阅读网址</p>
+          <h1>第1章 雨夜</h1><p>灯火明灭。</p>
+          <h1>第2章 破晓</h1><p>天边泛白。</p>
+        </body>
+      </html>
+    `)
+
+    const result = await splitNovelIntoChapters("E:/Novel/story.html", "E:/Novel", {} as never)
+    expect(result.metadata.totalChapters).toBe(2)
+    expect(result.chapters[0]?.title).toBe("第1章 雨夜")
+    expect(String(fsMocks.writeFile.mock.calls[0]?.[1])).not.toContain("evil()")
+    expect(String(fsMocks.writeFile.mock.calls[0]?.[1])).not.toContain("pirate-novel")
   })
 })
 

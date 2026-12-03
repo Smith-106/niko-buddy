@@ -136,7 +136,7 @@ export function createLeaseRegistry(): LeaseRegistry {
     const holder = options.holder?.trim() || `holder-${seq}`
     const leaseId = options.leaseId?.trim() || `lease-${seq}`
 
-    if (entry.lease && !isLeaseExpired(entry.lease, now) && entry.lease.holder !== holder) {
+    if (entry.lease && !isLeaseExpired(entry.lease, now)) {
       throw new LeaseConflictError(scope, entry.lease.holder, entry.lease.expiresAt)
     }
 
@@ -163,12 +163,24 @@ export function createLeaseRegistry(): LeaseRegistry {
         `Lease "${token.leaseId}" on "${token.scope}" expired at ${token.expiresAt}`,
       )
     }
-    if (!entry) return token
+    if (!entry) {
+      throw new LeaseConflictError(
+        token.scope,
+        token.holder,
+        token.expiresAt,
+        `Unknown lease scope "${token.scope}" for "${token.leaseId}"`,
+      )
+    }
     if (entry.revision !== token.casRevision) {
       throw new CasConflictError(token.scope, token.casRevision, entry.revision)
     }
-    if (entry.lease && entry.lease.leaseId !== token.leaseId) {
-      throw new LeaseConflictError(token.scope, entry.lease.holder, entry.lease.expiresAt)
+    if (!entry.lease || entry.lease.leaseId !== token.leaseId) {
+      throw new LeaseConflictError(
+        token.scope,
+        entry.lease?.holder ?? token.holder,
+        entry.lease?.expiresAt ?? token.expiresAt,
+        `Lease "${token.leaseId}" on "${token.scope}" is no longer active`,
+      )
     }
     return token
   }

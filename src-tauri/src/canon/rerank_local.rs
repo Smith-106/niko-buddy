@@ -216,7 +216,7 @@ pub fn score_token_window(query_tokens: &[String], window_tokens: &[String]) -> 
 }
 
 /// 对单条候选做滑窗 `max-pooling` 打分，返回 `(总分, 最佳窗口索引)`。
-/// 当正文超过 4KB 时，先走 `text_chunk_simd::chunk_text_fast` 预切块再逐块滑窗，避免长篇场景单次全量分词扩张。
+/// 当正文超过 4KB 时，先走 `text_chunk_simd::chunk_text_fast` 预切块，再经滚动 token 缓冲维持完整 `512-token`（`overlap=80`）滑窗，避免长英文/ASCII 窗口缩水。
 pub fn score_candidate_max_pooling(
     query_tokens: &[String],
     candidate: &LocalRerankCandidate,
@@ -235,22 +235,33 @@ pub fn score_candidate_max_pooling(
             crate::text_chunk_simd::TextChunkOptions {
                 target_chars: 1200,
                 max_chars: 2048,
-                overlap_chars: 128,
+                overlap_chars: 0,
             },
         );
-        let mut window_offset = 0usize;
+        let win_size = cfg.window_tokens.max(1);
+        let overlap = cfg.overlap_tokens.min(win_size.saturating_sub(1));
+        let stride = (win_size - overlap).max(1);
+        let mut rolling: Vec<String> = Vec::with_capacity(win_size * 2);
+        let mut window_idx = 0usize;
+
         for chunk in chunks {
-            let chunk_tokens = tokenize_for_rerank(&chunk.text);
-            let windows = build_token_windows(&chunk_tokens, cfg);
-            let win_count = windows.len();
-            for (idx, win) in windows {
-                let s = score_token_window(query_tokens, win);
+            rolling.extend(tokenize_for_rerank(&chunk.text));
+            while rolling.len() >= win_size {
+                let s = score_token_window(query_tokens, &rolling[..win_size]);
                 if s > best_score {
                     best_score = s;
-                    best_window_index = window_offset + idx;
+                    best_window_index = window_idx;
                 }
+                window_idx += 1;
+                rolling.drain(..stride);
             }
-            window_offset += win_count;
+        }
+        if !rolling.is_empty() && (window_idx == 0 || rolling.len() > overlap) {
+            let s = score_token_window(query_tokens, &rolling);
+            if s > best_score {
+                best_score = s;
+                best_window_index = window_idx;
+            }
         }
     } else {
         let snippet_tokens = tokenize_for_rerank(&candidate.snippet);
@@ -608,6 +619,38 @@ mod tests {
         assert_eq!(resp.scored_count, 2);
         assert_eq!(resp.ordered_ids[0], "oversized-hit");
         assert!(resp.items[0].best_window_index >= 1);
+        assert!(resp.items[0].score > resp.items[1].score);
+    }
+
+    #[test]
+    fn rolling_token_window_preserves_512_token_english_spans_across_simd_chunk_boundary() {
+        // 构造 > 4KB 纯英文长文本：约 200 词（~1150 字节）处跨过 target_chars=1200 的 SIMD 切片边界，
+        // 让 query bigram ("obsidian" "compass") 分别位于切片前尾与后首（间距约 40 token），
+        // 只有保持完整 512-token 滚动缓冲而非孤立按 char-chunk 重置窗口才能同窗命中并获满分 bigram 加成。
+        let lead = "the quiet stone corridor stretches endlessly beneath ancient pines. ".repeat(16);
+        let tail = "shadows flicker softly across damp moss and weathered lanterns. ".repeat(65);
+        assert!(lead.len() + tail.len() > 4096);
+
+        let adjacent_phrase_doc = cand(
+            "en-bridge",
+            "Vault Note",
+            &format!("{lead} obsidian {} compass {tail}", "filler ".repeat(14)),
+        );
+        let split_far_doc = cand(
+            "en-split",
+            "Routine Log",
+            &format!("{lead} obsidian {tail}"),
+        );
+
+        let resp = rerank_local_sync(
+            "obsidian compass",
+            &[split_far_doc, adjacent_phrase_doc],
+            None,
+            Some(5000),
+            true,
+        );
+        assert!(!resp.partial);
+        assert_eq!(resp.ordered_ids[0], "en-bridge");
         assert!(resp.items[0].score > resp.items[1].score);
     }
 }

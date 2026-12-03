@@ -57,5 +57,18 @@ describe("lease-cas", () => {
     // Expired lease can be taken over without explicit release
     const leaseC = reg.acquire({ scope: "proj-1", holder: "run-c", now: t0 + 500, ttlMs: 200 })
     expect(leaseC.casRevision).toBe(4)
+
+    // Same holder cannot silently overwrite active lease via acquire(); must renew() instead
+    expect(() => reg.acquire({ scope: "proj-1", holder: "run-c", now: t0 + 550, ttlMs: 200 })).toThrow(
+      LeaseConflictError,
+    )
+
+    // Released lease cannot pass verify() or be resurrected via renew()
+    expect(reg.release(leaseC)).toBe(true)
+    expect(() => reg.verify(leaseC, t0 + 560)).toThrow(LeaseConflictError)
+    expect(() => reg.renew(leaseC, t0 + 560, 200)).toThrow(LeaseConflictError)
+
+    // Unknown/unregistered scope cannot pass verify()
+    expect(() => reg.verify({ ...leaseC, scope: "never-registered" }, t0 + 560)).toThrow(LeaseConflictError)
   })
 })
