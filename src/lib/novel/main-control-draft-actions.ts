@@ -24,7 +24,8 @@
  */
 
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
-import { acceptDraftAndIngest, type AcceptDraftAndIngestResult } from "./accept-draft-with-ingest"
+import { acceptDraftAndIngest, type AcceptDraftAndIngestResult, type AgreementFindingInput } from "./accept-draft-with-ingest"
+import type { EditImpactStores } from "./edit-impact-analyzer"
 import { acceptChapterDraft, formalChapterPathForDraft, readDraftChapterNumber, resolveChapterDraftAdoptionTarget } from "./draft-manager"
 import type { DraftAdoptionGate } from "./lifecycle-types"
 
@@ -82,6 +83,14 @@ export interface MainControlAdoptDraftInput {
   formalChapterPath?: string
   /** R2-W01：门控草稿元数据；未显式传 formalChapterPath 时经 resolveChapterDraftAdoptionTarget 消除 gated 路径分叉。 */
   adoptionGate?: DraftAdoptionGate
+  /** MOD-03 可选：采纳前旧版或初稿正文。 */
+  previousContent?: string
+  /** MOD-03 可选：本次审稿判官 findings。 */
+  reviewFindings?: readonly AgreementFindingInput[]
+  /** MOD-03 可选：编辑影响图谱与下游章节清单。 */
+  editImpactStores?: EditImpactStores
+  /** MOD-03 可选：下游 stale 章节有界重规划上限（默认 5，范围 1–20）。 */
+  maxReplanChapters?: number
 }
 
 export interface MainControlAdoptDraftDeps {
@@ -116,6 +125,10 @@ export async function adoptMainControlDraft(
     draftId: input.draftId,
     chapterName: input.chapterName,
     ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+    ...(input.previousContent !== undefined ? { previousContent: input.previousContent } : {}),
+    ...(input.reviewFindings !== undefined ? { reviewFindings: input.reviewFindings } : {}),
+    ...(input.editImpactStores !== undefined ? { editImpactStores: input.editImpactStores } : {}),
+    ...(input.maxReplanChapters !== undefined ? { maxReplanChapters: input.maxReplanChapters } : {}),
     accept: createMainControlAcceptSeam({
       projectPath: input.projectPath,
       draftId: input.draftId,

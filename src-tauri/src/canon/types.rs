@@ -440,6 +440,9 @@ pub struct CanonEdge {
     /// 事务结束时间（被 supersede/invalidate 后置入；None=当前有效记录）。
     #[serde(default)]
     pub expired_at: Option<i64>,
+    /// MOD-16 / SPEC-A3: 章节段落级原文偏移溯源（additive optional，旧 JSON 缺失回填 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_span: Option<CanonEvidenceSpan>,
 }
 
 impl CanonEdge {
@@ -474,6 +477,7 @@ impl CanonEdge {
             recorded_revision: None,
             created_at: None,
             expired_at: None,
+            evidence_span: None,
         }
     }
 
@@ -571,6 +575,9 @@ pub struct CanonEpisode {
     pub embedding_model: Option<String>,
     #[serde(default)]
     pub embedding_version: Option<String>,
+    /// MOD-16 / SPEC-A3: 章节段落级原文偏移溯源（additive optional，旧 JSON 缺失回填 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_span: Option<CanonEvidenceSpan>,
 }
 
 fn default_narrative_stage() -> String {
@@ -602,13 +609,15 @@ impl CanonEpisode {
             archived: false,
             embedding_model: None,
             embedding_version: None,
+            evidence_span: None,
         }
     }
 }
 
 // M5-3：查询过滤与写路径契约类型层已剥离至 `types_query.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 pub use super::types_query::{
-    CanonEdgeFilter, CanonEvent, ConflictClass, SupersedeRequest, SupersedeResult,
+    CanonEdgeFilter, CanonEvent, CanonEvidenceSpan, ConflictClass, SupersedeRequest,
+    SupersedeResult,
 };
 
 // ──────────────────────────────────────────────────────────────────────────

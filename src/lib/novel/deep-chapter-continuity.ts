@@ -32,6 +32,7 @@ export interface ContinuityPhysicalCheckOptions {
   snapshots?: ChapterSnapshot[]
   currentText?: string
   priorTexts?: Array<{ chapter: number; text: string }>
+  canonChange?: CanonChangeContext
 }
 
 /**
@@ -87,6 +88,7 @@ export async function runContinuityPreCheck(
   projectPath: string,
   currentChapter: number | undefined,
   options?: ContinuityPhysicalCheckOptions,
+  canonChange?: CanonChangeContext,
 ): Promise<string> {
   const startMs = Date.now()
   try {
@@ -153,7 +155,12 @@ export async function runContinuityPreCheck(
     // 64 号实施接线（plot-forecast 消费）：写章前对未回收支线做并发/逾期
     // 预检（确定性零 LLM）。error 级风险追加到注入文本（仅提示，非阻断，
     // 守 Draft-first）；无风险不产生输出。
-    const forecastText = buildPlotForecastHint(subplotStore, chapterNum)
+    const resolvedCanonChange = options?.canonChange ?? canonChange
+    const forecastText = buildPlotForecastHint(
+      subplotStore,
+      chapterNum,
+      resolvedCanonChange ? { canonChange: resolvedCanonChange } : undefined,
+    )
     const base = formatContinuityFindingsForPrompt(findings, { includeChapter: false })
     return forecastText ? [base, forecastText].filter(Boolean).join("\n\n") : base
   } catch (err) {

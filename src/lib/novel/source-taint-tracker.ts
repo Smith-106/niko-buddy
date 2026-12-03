@@ -12,6 +12,7 @@
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import type { ChapterSnapshot } from "./chapter-ingest"
+import { withProjectLock } from "./novel-locks"
 
 export interface SourceCanonRef {
   sourceId: string
@@ -46,6 +47,37 @@ export interface SourceTaintPropagationReport {
 }
 
 const TAINT_LEDGER_FILENAME = "source-taint-ledger.json"
+const RESERVED_RECORD_KEYS = new Set(["__proto__", "constructor", "prototype"])
+
+export function sourceTaintLockKey(projectPath: string): string {
+  return `source-taint:${normalizePath(projectPath).replace(/\/+$/, "")}`
+}
+
+function isValidSourceBoundEntry(value: unknown): value is SourceBoundChapterEntry {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const rec = value as Record<string, unknown>
+  return typeof rec.chapterNumber === "number" && Number.isFinite(rec.chapterNumber)
+}
+
+function sanitizeTaintEntries(rawEntries: unknown): Record<string, SourceBoundChapterEntry> {
+  const result: Record<string, SourceBoundChapterEntry> = {}
+  if (!rawEntries || typeof rawEntries !== "object" || Array.isArray(rawEntries)) {
+    return result
+  }
+  for (const [key, value] of Object.entries(rawEntries as Record<string, unknown>)) {
+    if (RESERVED_RECORD_KEYS.has(key)) continue
+    if (!isValidSourceBoundEntry(value)) continue
+    result[key] = {
+      ...value,
+      sourceRefs: Array.isArray(value.sourceRefs) ? value.sourceRefs : [],
+      sourceReceiptHash: typeof value.sourceReceiptHash === "string" ? value.sourceReceiptHash : "",
+      needs_review: Boolean(value.needs_review),
+      taintReasons: Array.isArray(value.taintReasons) ? value.taintReasons : [],
+      dirtySources: Array.isArray(value.dirtySources) ? value.dirtySources : [],
+    }
+  }
+  return result
+}
 
 const SHA256_K = [
   0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -427,8 +459,8 @@ export async function loadSourceTaintLedger(projectPath: string): Promise<Source
   try {
     const raw = await readFile(filePath)
     const parsed = JSON.parse(raw) as Partial<SourceTaintLedger>
-    if (parsed && typeof parsed === "object" && parsed.entries && typeof parsed.entries === "object") {
-      return { version: 1, entries: parsed.entries }
+    if (parsed && typeof parsed === "object" && parsed.entries && typeof parsed.entries === "object" && !Array.isArray(parsed.entries)) {
+      return { version: 1, entries: sanitizeTaintEntries(parsed.entries) }
     }
   } catch {
     // 缺失或损坏降级为空台账，不阻断主链
@@ -439,7 +471,11 @@ export async function loadSourceTaintLedger(projectPath: string): Promise<Source
 export async function saveSourceTaintLedger(projectPath: string, ledger: SourceTaintLedger): Promise<void> {
   const pp = normalizePath(projectPath)
   await createDirectory(`${pp}/.novel`)
-  await writeFileAtomic(`${pp}/.novel/${TAINT_LEDGER_FILENAME}`, JSON.stringify(ledger, null, 2))
+  const sanitized: SourceTaintLedger = {
+    version: 1,
+    entries: sanitizeTaintEntries(ledger.entries),
+  }
+  await writeFileAtomic(`${pp}/.novel/${TAINT_LEDGER_FILENAME}`, JSON.stringify(sanitized, null, 2))
 }
 
 /** 持久化更新章节重命名/移动后的污点台账路径绑定（非致命）。 */
@@ -454,11 +490,13 @@ export async function rebindChapterSourceTaintInStore(
   },
 ): Promise<boolean> {
   try {
-    const ledger = await loadSourceTaintLedger(projectPath)
-    const res = rebindChapterSourceTaint(ledger, params)
-    if (!res.updated) return false
-    await saveSourceTaintLedger(projectPath, res.ledger)
-    return true
+    return await withProjectLock(sourceTaintLockKey(projectPath), async () => {
+      const ledger = await loadSourceTaintLedger(projectPath)
+      const res = rebindChapterSourceTaint(ledger, params)
+      if (!res.updated) return false
+      await saveSourceTaintLedger(projectPath, res.ledger)
+      return true
+    })
   } catch {
     return false
   }
@@ -471,41 +509,43 @@ export async function propagateDeletedChapterSourceTaintInStore(
   removedSourceIds: readonly string[],
   updatedAt?: string,
 ): Promise<boolean> {
-  const filePath = `${normalizePath(projectPath)}/.novel/${TAINT_LEDGER_FILENAME}`
-  let ledger: SourceTaintLedger
   try {
-    const raw = await readFile(filePath)
-    const parsed = JSON.parse(raw) as Partial<SourceTaintLedger>
-    if (!parsed || typeof parsed !== "object" || !parsed.entries || typeof parsed.entries !== "object") {
-      return false
-    }
-    ledger = { version: 1, entries: { ...parsed.entries } }
-  } catch {
-    return false
-  }
+    return await withProjectLock(sourceTaintLockKey(projectPath), async () => {
+      const filePath = `${normalizePath(projectPath)}/.novel/${TAINT_LEDGER_FILENAME}`
+      let ledger: SourceTaintLedger
+      try {
+        const raw = await readFile(filePath)
+        const parsed = JSON.parse(raw) as Partial<SourceTaintLedger>
+        if (!parsed || typeof parsed !== "object" || !parsed.entries || typeof parsed.entries !== "object" || Array.isArray(parsed.entries)) {
+          return false
+        }
+        ledger = { version: 1, entries: sanitizeTaintEntries(parsed.entries) }
+      } catch {
+        return false
+      }
 
-  const chapterKey = String(chapterNumber)
-  const hadOwnEntry = Object.prototype.hasOwnProperty.call(ledger.entries, chapterKey)
-  if (hadOwnEntry) {
-    delete ledger.entries[chapterKey]
-  }
+      const chapterKey = String(chapterNumber)
+      const hadOwnEntry = !RESERVED_RECORD_KEYS.has(chapterKey) && Object.prototype.hasOwnProperty.call(ledger.entries, chapterKey)
+      if (hadOwnEntry) {
+        delete ledger.entries[chapterKey]
+      }
 
-  let propagated = false
-  if (removedSourceIds.length > 0 && Object.keys(ledger.entries).length > 0) {
-    const res = propagateCanonSourceTaint(ledger, [], {
-      onlyCheckProvidedRefs: true,
-      removedSourceIds,
-      reason: `第 ${chapterNumber} 章正史快照已删除，涉及的正史引用已失效`,
-      updatedAt,
+      let propagated = false
+      if (removedSourceIds.length > 0 && Object.keys(ledger.entries).length > 0) {
+        const res = propagateCanonSourceTaint(ledger, [], {
+          onlyCheckProvidedRefs: true,
+          removedSourceIds,
+          reason: `第 ${chapterNumber} 章正史快照已删除，涉及的正史引用已失效`,
+          updatedAt,
+        })
+        ledger = res.ledger
+        propagated = res.taintedChapters.length > 0
+      }
+
+      if (!hadOwnEntry && !propagated) return false
+      await saveSourceTaintLedger(projectPath, ledger)
+      return true
     })
-    ledger = res.ledger
-    propagated = res.taintedChapters.length > 0
-  }
-
-  if (!hadOwnEntry && !propagated) return false
-  try {
-    await saveSourceTaintLedger(projectPath, ledger)
-    return true
   } catch {
     return false
   }
@@ -528,40 +568,42 @@ export async function recordIngestSourceReceipt(
   const refs = buildChapterSourceRefsFromSnapshot(snapshot)
   const hash = computeSourceReceiptHash(refs)
   try {
-    let ledger = await loadSourceTaintLedger(projectPath)
-    const chapterKey = String(snapshot.chapterNumber)
-    const prevEntry = ledger.entries[chapterKey]
-    const nextRefIds = new Set(refs.map((ref) => ref.sourceId))
-    const droppedSourceIds = prevEntry
-      ? prevEntry.sourceRefs
-          .map((ref) => ref.sourceId)
-          .filter((id) => !id.startsWith("chapter:") && !nextRefIds.has(id))
-      : []
-    const combinedRemovedIds = [...(options?.removedSourceIds ?? []), ...droppedSourceIds]
-    const otherKeys = Object.keys(ledger.entries).filter((key) => key !== chapterKey)
-    const hasIncrementalSignals =
-      refs.length > 0 ||
-      Boolean(options?.changedSourceIds?.length) ||
-      combinedRemovedIds.length > 0
-    if (otherKeys.length > 0 && hasIncrementalSignals) {
-      // 仅对本次入库章节产生的正史引用（及显式/隐式删除/变更 ID）执行污点比对，保留其他章节未在本章提及的引用，避免先序哈希覆盖误污
-      ledger = propagateCanonSourceTaint(ledger, refs, {
-        reason: options?.reason ?? `第 ${snapshot.chapterNumber} 章入库更新上游正史引用`,
-        changedSourceIds: options?.changedSourceIds,
-        removedSourceIds: combinedRemovedIds.length > 0 ? combinedRemovedIds : undefined,
+    await withProjectLock(sourceTaintLockKey(projectPath), async () => {
+      let ledger = await loadSourceTaintLedger(projectPath)
+      const chapterKey = String(snapshot.chapterNumber)
+      const prevEntry = ledger.entries[chapterKey]
+      const nextRefIds = new Set(refs.map((ref) => ref.sourceId))
+      const droppedSourceIds = prevEntry
+        ? prevEntry.sourceRefs
+            .map((ref) => ref.sourceId)
+            .filter((id) => !id.startsWith("chapter:") && !nextRefIds.has(id))
+        : []
+      const combinedRemovedIds = [...(options?.removedSourceIds ?? []), ...droppedSourceIds]
+      const otherKeys = Object.keys(ledger.entries).filter((key) => key !== chapterKey)
+      const hasIncrementalSignals =
+        refs.length > 0 ||
+        Boolean(options?.changedSourceIds?.length) ||
+        combinedRemovedIds.length > 0
+      if (otherKeys.length > 0 && hasIncrementalSignals) {
+        // 仅对本次入库章节产生的正史引用（及显式/隐式删除/变更 ID）执行污点比对，保留其他章节未在本章提及的引用，避免先序哈希覆盖误污
+        ledger = propagateCanonSourceTaint(ledger, refs, {
+          reason: options?.reason ?? `第 ${snapshot.chapterNumber} 章入库更新上游正史引用`,
+          changedSourceIds: options?.changedSourceIds,
+          removedSourceIds: combinedRemovedIds.length > 0 ? combinedRemovedIds : undefined,
+          updatedAt,
+          onlyCheckProvidedRefs: true,
+        }).ledger
+      }
+      const next = bindChapterSourceReceipt(ledger, {
+        chapterNumber: snapshot.chapterNumber,
+        chapterId: snapshot.chapterId,
+        path: chapterPath,
+        summary: snapshot.summary,
+        sourceRefs: refs,
         updatedAt,
-        onlyCheckProvidedRefs: true,
-      }).ledger
-    }
-    const next = bindChapterSourceReceipt(ledger, {
-      chapterNumber: snapshot.chapterNumber,
-      chapterId: snapshot.chapterId,
-      path: chapterPath,
-      summary: snapshot.summary,
-      sourceRefs: refs,
-      updatedAt,
+      })
+      await saveSourceTaintLedger(projectPath, next.ledger)
     })
-    await saveSourceTaintLedger(projectPath, next.ledger)
   } catch {
     // 非致命：单测或只读环境中不得因污点台账 IO 失败阻断 ingest
   }

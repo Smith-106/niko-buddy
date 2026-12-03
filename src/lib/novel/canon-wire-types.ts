@@ -63,6 +63,15 @@ export type CanonArcClosureDto = {
   state: CanonClosureStateDto
 }
 
+/** 章节段落级原文偏移溯源 Wire DTO（对齐 Rust `CanonEvidenceSpan`，serde snake_case）。 */
+export type RawCanonEvidenceSpan = {
+  chapter_number: number
+  paragraph_index: number
+  char_start: number
+  char_end: number
+  quote?: string | null
+}
+
 /** 写入 `canon_entities` 的实体 DTO（对齐 Rust `CanonEntity` v5）。 */
 export type CanonEntityUpsertDto = {
   id: string
@@ -140,6 +149,8 @@ export type RawCanonEdge = {
   created_at?: number | null
   /** 封顶/supersede 时间戳（Unix 秒）；有效边为 null。 */
   expired_at?: number | null
+  /** MOD-16 / SPEC-A3：章节段落级原文偏移溯源。 */
+  evidence_span?: RawCanonEvidenceSpan | null
 }
 
 /**
@@ -173,6 +184,7 @@ export type CanonWriteEdgeDto = {
   recorded_revision?: number | null
   created_at?: number | null
   expired_at?: number | null
+  evidence_span?: RawCanonEvidenceSpan | null
 }
 
 /** `canon_query` 与 `canon_get_revision` 的 IPC 返回载荷。 */
@@ -244,6 +256,7 @@ export type CanonEpisodeDto = {
   archived?: boolean
   embedding_model?: string | null
   embedding_version?: string | null
+  evidence_span?: RawCanonEvidenceSpan | null
 }
 
 /** `canon_supersede_edges` 的严格写请求 DTO（`new_edges` 禁用非 `Option` 字段的 `null`）。 */

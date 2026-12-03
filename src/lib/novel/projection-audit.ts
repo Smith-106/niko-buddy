@@ -259,6 +259,64 @@ export function filterFactsByEvidenceSpan<T extends { evidenceSpan?: EvidenceSpa
   return items.filter((item) => matchesEvidenceSpanQuery(item.evidenceSpan, query))
 }
 
+export type RawEvidenceSpanWire = {
+  chapter_number: number
+  paragraph_index: number
+  char_start: number
+  char_end: number
+  quote?: string
+}
+
+/** 将内部 `EvidenceSpan` 序列化为 Rust/IPC snake_case 载荷（省略空 quote）。 */
+export function toRawEvidenceSpan(span: EvidenceSpan): RawEvidenceSpanWire {
+  const quote = span.quote?.trim()
+  return {
+    chapter_number: span.chapterNumber,
+    paragraph_index: span.paragraphIndex,
+    char_start: span.charStart,
+    char_end: span.charEnd,
+    ...(quote ? { quote } : {}),
+  }
+}
+
+/** 校验并归一化入站/出站 `evidence_span` 载荷：undefined/非法忽略，null 原样保留。 */
+export function sanitizeRawEvidenceSpan(raw: unknown): RawEvidenceSpanWire | null | undefined {
+  if (raw === undefined) return undefined
+  if (raw === null) return null
+  const norm = normalizeEvidenceSpan(raw)
+  return norm ? toRawEvidenceSpan(norm) : undefined
+}
+
+/** 将 `evidence_span` 注入 `episode` 或 `supersede.new_edges` 写负载。 */
+export function embedEvidenceSpanInCanonPayload<T>(payload: T, span: EvidenceSpan): T {
+  if (!payload || typeof payload !== "object") return payload
+  const rawSpan = toRawEvidenceSpan(span)
+  const p = payload as Record<string, unknown>
+  if (p.kind === "episode" && p.episode && typeof p.episode === "object") {
+    return {
+      ...p,
+      episode: { ...(p.episode as Record<string, unknown>), evidence_span: rawSpan },
+    } as T
+  }
+  if (p.kind === "supersede" && p.request && typeof p.request === "object") {
+    const req = p.request as Record<string, unknown>
+    if (Array.isArray(req.new_edges)) {
+      return {
+        ...p,
+        request: {
+          ...req,
+          new_edges: req.new_edges.map((edge) =>
+            edge && typeof edge === "object"
+              ? { ...(edge as Record<string, unknown>), evidence_span: rawSpan }
+              : edge,
+          ),
+        },
+      } as T
+    }
+  }
+  return payload
+}
+
 export async function persistProjectionAuditLog(
   projectPath: string,
   log: MultiWayProjectionAuditLog,

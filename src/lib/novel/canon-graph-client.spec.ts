@@ -9,6 +9,7 @@ import {
   assertNoHandleLeak,
   getFactsKnownBy,
   getFactsKnownByPaged,
+  projectEdge,
   queryCanonEdgesBatch,
   queryCanonFactsByEvidenceSpan,
   queryEpisodesByChapter,
@@ -321,5 +322,27 @@ describe("MOD-16 evidenceSpan 投影与偏移查询辅助", () => {
     })
     expect(facts[0]).not.toHaveProperty("known_by")
     expect(facts[0]).not.toHaveProperty("digest")
+
+    const directFact = projectEdge({
+      id: "e-direct",
+      source_id: "林渊",
+      target_id: "黑剑",
+      predicate: "持有",
+      edge_kind: "world_fact",
+      evidence_span: {
+        chapter_number: 2,
+        paragraph_index: 3,
+        char_start: 10,
+        char_end: 25,
+        quote: "黑剑出鞘",
+      },
+    })
+    expect(directFact.evidenceSpan).toEqual({
+      chapterNumber: 2,
+      paragraphIndex: 3,
+      charStart: 10,
+      charEnd: 25,
+      quote: "黑剑出鞘",
+    })
   })
 })

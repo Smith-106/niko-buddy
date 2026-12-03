@@ -6668,3 +6668,32 @@ describe("prompt-overrides.json deepChapterFinalPolish 终审去 AI 味覆写消
     expect(messagesPromptText(degraded.capturedMessages[2] ?? [])).toBe(defaultPolishPrompt)
   })
 })
+
+describe("DeepChapterGenerationResult stage45 drift telemetry", () => {
+  it("Stage 5 返修后将 stage45.fingerprintDriftGate 与 stage45.styleDriftReport 透传到生成结果", async () => {
+    const deps = createDeps([
+      {
+        severity: "error",
+        type: "plot",
+        message: "补充门缝声线索承接。",
+        evidence: "初稿正文内容",
+        relatedMemory: "上一章结尾",
+        suggestion: "在第二段补入门缝异响的呼应。",
+      },
+    ])
+
+    const result = await runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )
+
+    expect(result.revised).toBe(true)
+    expect(result.fingerprintDriftGate).toBeDefined()
+    expect(typeof result.fingerprintDriftGate?.passed).toBe("boolean")
+    expect(typeof result.fingerprintDriftGate?.summary).toBe("string")
+    expect(result.styleDriftReport).toBeDefined()
+    expect(typeof result.styleDriftReport?.drifted).toBe("boolean")
+    expect(typeof result.styleDriftReport?.summary).toBe("string")
+  })
+})

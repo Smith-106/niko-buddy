@@ -145,12 +145,13 @@ pub fn filter_edges_bitemporal(edges: &[CanonEdge], filter: &BitemporalFilter) -
         .collect()
 }
 
-/// 计算时间紧密度权重：结合故事章节距离衰减与双时态状态折扣。
-pub fn temporal_proximity_weight(
+/// 计算时间紧密度权重（支持外部回退参考章节，供 RRF 融合评分与直接调用方共享口径）。
+pub fn temporal_proximity_weight_with_fallback(
     edge: &CanonEdge,
     at_chapter: Option<i32>,
     as_of_txn_time: Option<i64>,
     cfg: &TemporalProximityConfig,
+    fallback_ref_chapter: Option<i32>,
 ) -> f64 {
     if !is_created_as_of(edge, as_of_txn_time) {
         return 0.0;
@@ -166,10 +167,21 @@ pub fn temporal_proximity_weight(
     let ref_ch = edge
         .source_chapter
         .or(edge.reference_time)
-        .or(edge.valid_at);
+        .or(edge.valid_at)
+        .or(fallback_ref_chapter);
     let d = crate::canon::search_scoring::chapter_distance(at_chapter, ref_ch);
     let base = crate::canon::search_scoring::decay(d, cfg.chapter_decay_alpha, cfg.chapter_decay_beta);
     base * factor
+}
+
+/// 计算时间紧密度权重：结合故事章节距离衰减与双时态状态折扣。
+pub fn temporal_proximity_weight(
+    edge: &CanonEdge,
+    at_chapter: Option<i32>,
+    as_of_txn_time: Option<i64>,
+    cfg: &TemporalProximityConfig,
+) -> f64 {
+    temporal_proximity_weight_with_fallback(edge, at_chapter, as_of_txn_time, cfg, None)
 }
 
 /// 校验封顶章节不早于生效章节（`cap_chapter >= valid_at`）。
@@ -246,7 +258,13 @@ pub fn score_fused_with_temporal_proximity(
                     .or(edge.valid_at)
                     .or(a.reference_chapter);
                 let d = chapter_distance(at_chapter, ref_ch);
-                let w = temporal_proximity_weight(edge, at_chapter, as_of_txn_time, cfg);
+                let w = temporal_proximity_weight_with_fallback(
+                    edge,
+                    at_chapter,
+                    as_of_txn_time,
+                    cfg,
+                    a.reference_chapter,
+                );
                 FusedResult {
                     decayed_score: a.fusion_score * w,
                     fusion_score: a.fusion_score,
@@ -410,5 +428,45 @@ mod tests {
         assert!((w_active - crate::canon::search_scoring::decay(1, 0.1, 1.0)).abs() < 1e-12);
         // 当前最新现实态 (None) 下已撤回 → 0.0
         assert_eq!(temporal_proximity_weight(&edge, Some(6), None, &cfg), 0.0);
+    }
+
+    #[test]
+    fn score_fused_with_temporal_proximity_uses_fallback_reference_chapter() {
+        let cfg = TemporalProximityConfig::from_decay(0.1, 1.0);
+        let edge = CanonEdge::new("edge-no-ref", "hero", "sword", "holds", EdgeKind::WorldFact);
+        assert_eq!(edge.source_chapter, None);
+        assert_eq!(edge.reference_time, None);
+        assert_eq!(edge.valid_at, None);
+
+        let mut edges = HashMap::new();
+        edges.insert(edge.id.clone(), edge.clone());
+
+        let mut accum = HashMap::new();
+        accum.insert(
+            "edge::edge-no-ref".to_string(),
+            FusedAccum {
+                fusion_score: 2.0,
+                fts_rank: Some(0),
+                vector_rank: None,
+                reference_chapter: Some(7),
+            },
+        );
+
+        let results = score_fused_with_temporal_proximity(
+            accum,
+            &edges,
+            Some(10),
+            None,
+            &cfg,
+            0.1,
+            1.0,
+        );
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].chapter_distance, 3);
+        let expected_w =
+            temporal_proximity_weight_with_fallback(&edge, Some(10), None, &cfg, Some(7));
+        assert!((results[0].decayed_score - 2.0 * expected_w).abs() < 1e-12);
+        let expected_decay = crate::canon::search_scoring::decay(3, 0.1, 1.0);
+        assert!((expected_w - expected_decay).abs() < 1e-12);
     }
 }

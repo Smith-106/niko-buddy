@@ -3744,6 +3744,69 @@ mod tests {
             );
         }
     }
+
+    #[tokio::test]
+    async fn canon_lancedb_evidence_span_roundtrip_and_legacy_backward_compat() {
+        let p = tmp_project();
+        let store = CanonStore::open(&p.to_string_lossy()).await.unwrap();
+        let span = crate::canon::types::CanonEvidenceSpan {
+            chapter_number: 2,
+            paragraph_index: 3,
+            char_start: 10,
+            char_end: 25,
+            quote: Some("黑剑出鞘".into()),
+        };
+
+        let mut new_edge = edge("edge-span-1", Some(2), None);
+        new_edge.evidence_span = Some(span.clone());
+        let sup = store
+            .supersede_edges(SupersedeRequest {
+                old_edge_ids: vec![],
+                cap_chapter: 2,
+                new_edges: vec![new_edge],
+                caused_by: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(sup.inserted, 1);
+
+        let mut ep = CanonEpisode::new("ep-span-1", 2, "hero", "d-span-1");
+        ep.summary = "黑剑出鞘".into();
+        ep.evidence_span = Some(span.clone());
+        assert!(store.ingest_episode(ep).await.unwrap());
+
+        let queried_edges = store.query_edges(&CanonEdgeFilter::default()).await.unwrap();
+        let found_edge = queried_edges
+            .iter()
+            .find(|e| e.id == "edge-span-1")
+            .expect("edge-span-1 should roundtrip");
+        assert_eq!(found_edge.evidence_span, Some(span.clone()));
+
+        let (queried_eps, _) = store.query_episodes_by_chapter(2, None, None).await.unwrap();
+        let found_ep = queried_eps
+            .iter()
+            .find(|e| e.id == "ep-span-1")
+            .expect("ep-span-1 should roundtrip");
+        assert_eq!(found_ep.evidence_span, Some(span));
+
+        let legacy_edge_json = r#"{
+            "id": "legacy-edge",
+            "source_id": "A",
+            "target_id": "B",
+            "predicate": "knows",
+            "edge_kind": "world_fact"
+        }"#;
+        let legacy_edge: CanonEdge = serde_json::from_str(legacy_edge_json).unwrap();
+        assert_eq!(legacy_edge.evidence_span, None);
+
+        let legacy_ep_json = r#"{
+            "id": "legacy-ep",
+            "chapter_number": 1,
+            "entity_id": "hero"
+        }"#;
+        let legacy_ep: CanonEpisode = serde_json::from_str(legacy_ep_json).unwrap();
+        assert_eq!(legacy_ep.evidence_span, None);
+    }
 }
 
 // ──────────────────────────────────────────────────────────────────────────

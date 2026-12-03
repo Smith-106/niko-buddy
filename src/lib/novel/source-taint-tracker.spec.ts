@@ -24,8 +24,10 @@ import {
   propagateCanonSourceTaint,
   propagateDeletedChapterSourceTaintInStore,
   rebindChapterSourceTaint,
+  rebindChapterSourceTaintInStore,
   recordIngestSourceReceipt,
   saveSourceTaintLedger,
+  sourceTaintLockKey,
 } from "./source-taint-tracker"
 
 beforeEach(() => {
@@ -406,5 +408,106 @@ describe("source-taint-tracker（MOD-09 源绑定收据与污点传播）", () =
     expect(deletedSaved.entries["1"]).toBeUndefined()
     expect(deletedSaved.entries["2"]?.needs_review).toBe(true)
     expect(deletedSaved.entries["2"]?.dirtySources).toContain("canon_fact:deadbeef")
+  })
+
+  it("Axis B #2: 并发 recordIngestSourceReceipt / rebind / propagateDeleted 经 source-taint 锁串行化不丢更新", async () => {
+    const files = new Map<string, string>()
+    fsMocks.readFile.mockImplementation(async (p: unknown) => {
+      const key = String(p)
+      await Promise.resolve()
+      if (!files.has(key)) throw new Error("ENOENT")
+      return files.get(key)!
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (p: unknown, content: unknown) => {
+      await Promise.resolve()
+      files.set(String(p), String(content))
+    })
+
+    const mkSnap = (chapterNumber: number, facts: string[]): ChapterSnapshot => ({
+      chapterId: `chapter-${chapterNumber}`,
+      chapterNumber,
+      summary: `第${chapterNumber}章`,
+      characters: ["林渊"],
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: [],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: facts,
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "",
+      graphNodes: [],
+      graphEdges: [],
+      revision: 1,
+      snapshotId: `chapter-${chapterNumber}-r1`,
+    })
+
+    expect(sourceTaintLockKey("E:\\Proj\\")).toBe("source-taint:E:/Proj")
+
+    await recordIngestSourceReceipt("E:/Proj", "E:/Proj/wiki/chapters/chapter-001.md", mkSnap(1, ["剑诀初成"]))
+    const [r2, r3, rebound] = await Promise.all([
+      recordIngestSourceReceipt("E:/Proj", "E:/Proj/wiki/chapters/chapter-002.md", mkSnap(2, ["秘境开启"])),
+      recordIngestSourceReceipt("E:/Proj", "E:/Proj/wiki/chapters/chapter-003.md", mkSnap(3, ["宗门大比"])),
+      rebindChapterSourceTaintInStore("E:/Proj", {
+        chapterNumber: 1,
+        oldPath: "E:/Proj/wiki/chapters/chapter-001.md",
+        newPath: "E:/Proj/wiki/chapters/renamed-001.md",
+      }),
+    ])
+    expect(r2).toHaveLength(64)
+    expect(r3).toHaveLength(64)
+    expect(rebound).toBe(true)
+
+    const loadedAfterParallel = await loadSourceTaintLedger("E:/Proj")
+    expect(Object.keys(loadedAfterParallel.entries).sort()).toEqual(["1", "2", "3"])
+    expect(loadedAfterParallel.entries["1"]?.path).toBe("E:/Proj/wiki/chapters/renamed-001.md")
+
+    const deleted = await propagateDeletedChapterSourceTaintInStore("E:/Proj", 2, [])
+    expect(deleted).toBe(true)
+    const afterDelete = await loadSourceTaintLedger("E:/Proj")
+    expect(afterDelete.entries["2"]).toBeUndefined()
+    expect(afterDelete.entries["1"]).toBeDefined()
+    expect(afterDelete.entries["3"]).toBeDefined()
+  })
+
+  it("Axis B #2: 加载/删除/落盘台账过滤 __proto__ / constructor / prototype 防原型污染", async () => {
+    const poisonedJson = `{
+      "version": 1,
+      "entries": {
+        "__proto__": { "chapterNumber": 99, "polluted": true, "needs_review": true },
+        "constructor": { "chapterNumber": 98, "needs_review": true },
+        "prototype": { "chapterNumber": 97, "needs_review": true },
+        "1": {
+          "chapterNumber": 1,
+          "path": "/proj/wiki/chapters/chapter-001.md",
+          "sourceRefs": [],
+          "sourceReceiptHash": "abc",
+          "needs_review": false,
+          "taintReasons": [],
+          "dirtySources": []
+        },
+        "badEntry": { "notChapterNumber": "oops" }
+      }
+    }`
+
+    fsMocks.readFile.mockResolvedValue(poisonedJson)
+    const loaded = await loadSourceTaintLedger("/proj")
+    expect(Object.keys(loaded.entries)).toEqual(["1"])
+    expect(Object.prototype.hasOwnProperty.call(loaded.entries, "__proto__")).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(loaded.entries, "constructor")).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(loaded.entries, "prototype")).toBe(false)
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+
+    const purged = await propagateDeletedChapterSourceTaintInStore("/proj", 1, [])
+    expect(purged).toBe(true)
+    const written = String(fsMocks.writeFileAtomic.mock.calls[fsMocks.writeFileAtomic.mock.calls.length - 1]?.[1] ?? "")
+    expect(written).not.toContain("__proto__")
+    expect(written).not.toContain("\"constructor\"")
+    expect(written).not.toContain("\"prototype\"")
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
   })
 })

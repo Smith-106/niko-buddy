@@ -2105,4 +2105,92 @@ describe("MOD-16 多路投影对账日志与 evidenceSpan 附加", () => {
     expect(report.projectionAudit?.backends.sqlite_canon.ok).toBe(true)
     expect(report.projectionAudit?.backends.lancedb.ok).toBe(true)
   })
+
+  it("SPEC-A3: attachEvidenceSpanToOp 将 snake_case evidence_span 注入 episode 与 supersede.new_edges，且 DTO 清洗与待写队列保留该字段", () => {
+    const chapterText = "第一段。\n\n第二段：林渊接过黑剑并收入鞘中。"
+    const epOp: CanonDualWriteOp = {
+      digest: "d-span-ep",
+      legacyPayload: { kind: "snapshot_fact", chapterNumber: 2, fact: "林渊接过黑剑" },
+      canonPayload: episodePayload(),
+    }
+    const spannedEpOp = attachEvidenceSpanToOp(epOp, chapterText, 2, "林渊接过黑剑")
+    expect(spannedEpOp.canonPayload.kind).toBe("episode")
+    if (spannedEpOp.canonPayload.kind === "episode") {
+      expect(spannedEpOp.canonPayload.episode.evidence_span).toEqual({
+        chapter_number: 2,
+        paragraph_index: 2,
+        char_start: 10,
+        char_end: 16,
+        quote: "林渊接过黑剑",
+      })
+      const builtEp = buildCanonEpisodeDto(spannedEpOp.canonPayload.episode)
+      expect(builtEp.evidence_span).toEqual(spannedEpOp.canonPayload.episode.evidence_span)
+    }
+
+    const supOp: CanonDualWriteOp = {
+      digest: "d-span-sup",
+      legacyPayload: { kind: "snapshot_world_fact", chapterNumber: 2 },
+      canonPayload: {
+        kind: "supersede",
+        request: {
+          old_edge_ids: [],
+          cap_chapter: 2,
+          new_edges: [
+            {
+              id: "edge-span-1",
+              source_id: "林渊",
+              target_id: "黑剑",
+              predicate: "接过",
+              edge_kind: "world_fact",
+            },
+          ],
+        },
+      },
+    }
+    const spannedSupOp = attachEvidenceSpanToOp(supOp, chapterText, 2, "林渊接过黑剑")
+    expect(spannedSupOp.canonPayload.kind).toBe("supersede")
+    if (spannedSupOp.canonPayload.kind === "supersede") {
+      const expectedSpan = {
+        chapter_number: 2,
+        paragraph_index: 2,
+        char_start: 10,
+        char_end: 16,
+        quote: "林渊接过黑剑",
+      }
+      expect(spannedSupOp.canonPayload.request.new_edges?.[0]?.evidence_span).toEqual(expectedSpan)
+      const builtReq = buildCanonSupersedeRequestDto(spannedSupOp.canonPayload.request)
+      expect(builtReq.new_edges[0]?.evidence_span).toEqual(expectedSpan)
+    }
+
+    const cleanedEdge = sanitizeCanonWriteEdge({
+      id: "e-clean",
+      source_id: "A",
+      target_id: "B",
+      predicate: "持有",
+      edge_kind: "world_fact",
+      evidence_span: {
+        chapter_number: 2,
+        paragraph_index: 1,
+        char_start: 0,
+        char_end: 5,
+        quote: "   ",
+      },
+    })
+    expect(cleanedEdge.evidence_span).toEqual({
+      chapter_number: 2,
+      paragraph_index: 1,
+      char_start: 0,
+      char_end: 5,
+    })
+
+    const pending = buildPendingRecord(
+      { digest: "d-span-sup", legacy: okOutcome(), canon: failOutcome("C"), consistent: false },
+      spannedSupOp,
+      1000,
+    )
+    expect(pending.canonPayload.kind).toBe("supersede")
+    if (pending.canonPayload.kind === "supersede") {
+      expect(pending.canonPayload.request.new_edges?.[0]?.evidence_span?.chapter_number).toBe(2)
+    }
+  })
 })

@@ -17,7 +17,7 @@ import {
   type DraftGateStatus,
   type MainControlStep,
 } from "@/lib/novel"
-import { formatMemoryIngest } from "@/lib/novel"
+import { formatDraftAdoptNote } from "@/lib/novel"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -450,9 +450,7 @@ export function ChapterDraftDock({
             ? "warning"
             : INGEST_NOTE_TONES[outcome.ingest],
         )
-        setNote(
-          `${t("mainControl.draftAcceptDone", { path: outcome.formalChapterPath })} · ${formatMemoryIngest(t, outcome)}`,
-        )
+        setNote(formatDraftAdoptNote(t, outcome))
         setLastIngestStatus(outcome.ingest)
         setReloadKey((key) => key + 1)
         bumpDataVersion?.()

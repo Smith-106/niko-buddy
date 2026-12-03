@@ -340,6 +340,24 @@ describe("T23 rule-stack (F-16 / A-04.2)", () => {
           },
         ]),
       ).toThrow(RuleStackIntegrityError)
+
+      for (const protoKey of ["toString", "constructor", "valueOf"]) {
+        expect(() =>
+          combinePacks([
+            {
+              id: "pa",
+              rules: [
+                {
+                  id: `proto-${protoKey}`,
+                  gate: "quality",
+                  dimensionId: protoKey as unknown as AuditDimensionId,
+                  run: () => [],
+                },
+              ],
+            },
+          ]),
+        ).toThrow(RuleStackIntegrityError)
+      }
     })
 
     it("合法维度直通: dimensionId 与声明门一致时保留并可通过校验", () => {

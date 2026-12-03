@@ -1547,6 +1547,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/outline-model.json": ["src/lib/novel/outline-model-store.ts"],
   ".novel/particle-ledger.json": ["src/lib/novel/particle-ledger.ts"],
   ".novel/play-session.json": ["src/lib/novel/interactive-io.ts"],
+  ".novel/post-accept-proposals.json": ["src/lib/novel/accept-draft-with-ingest.ts"],
   ".novel/project-meta.json": ["src/lib/novel/project-meta.ts"],
   ".novel/prompt-overrides.json": ["src/lib/novel/prompt-overrides-store.ts"],
   ".novel/promotions.json": ["src/lib/novel/promotion-bridge.ts"],

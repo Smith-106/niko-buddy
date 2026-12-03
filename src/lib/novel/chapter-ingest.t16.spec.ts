@@ -1152,6 +1152,21 @@ describe("SPEC-4(e): MOD-16 evidenceSpan 双写附加与 queryCanonFactsByEviden
     expect(ops[0]?.evidenceSpan).toMatchObject({ chapterNumber: 1, paragraphIndex: 2, quote: "主角佩剑名为黑剑" })
     expect(ops[1]?.evidenceSpan).toMatchObject({ chapterNumber: 1, paragraphIndex: 2 })
     expect(ops[2]?.evidenceSpan).toMatchObject({ chapterNumber: 1, paragraphIndex: 2 })
+    expect(ops[0]?.canonPayload.kind).toBe("episode")
+    if (ops[0]?.canonPayload.kind === "episode") {
+      expect(ops[0].canonPayload.episode.evidence_span).toMatchObject({
+        chapter_number: 1,
+        paragraph_index: 2,
+        quote: "主角佩剑名为黑剑",
+      })
+    }
+    expect(ops[1]?.canonPayload.kind).toBe("supersede")
+    if (ops[1]?.canonPayload.kind === "supersede") {
+      expect(ops[1].canonPayload.request.new_edges?.[0]?.evidence_span).toMatchObject({
+        chapter_number: 1,
+        paragraph_index: 2,
+      })
+    }
 
     const deps = makeDeps()
     const outcome = await runCanonDualWriteHookOutcome(deps, PROJECT, { chapter_status: "final" }, snap, 1000, body)

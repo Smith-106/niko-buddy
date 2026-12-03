@@ -425,4 +425,83 @@ describe("MOD-05 & MOD-06-ts: context-retrieval 防火墙、置信重排闸门�
       allowHoldoutOut.indexOf("第一章 污点旧章"),
     )
   })
+
+  it("excludeTaintedFromDirectPool=false 且 rerank 重建对象剥离 needs_review 时仍重水合污点并保持干净项在前", async () => {
+    const taintedChapter = {
+      type: "keyword" as const,
+      path: "/p/book/wiki/chapters/chapter-001.md",
+      title: "第一章 污点旧章",
+      snippet: "林澈持玄铁剑入北境",
+      relevance: 0.62,
+      needs_review: true,
+    }
+    const cleanEntity = {
+      type: "keyword" as const,
+      path: "/p/book/wiki/entities/lin.md",
+      title: "林澈",
+      snippet: "现行正史设定",
+      relevance: 0.60,
+    }
+
+    mocks.novelMixedSearch.mockResolvedValue([taintedChapter, cleanEntity])
+    // 模拟 rerankCandidates 构造全新对象并剥离 needs_review，同时将污点项排在第一
+    mocks.rerankCandidates.mockImplementation(async (_q, candidates) =>
+      candidates.map((c: { id: string; path: string; title: string; snippet: string; source: string; relevance?: number }) => ({
+        id: c.id,
+        path: c.path,
+        title: c.title,
+        snippet: c.snippet,
+        source: c.source,
+        relevance: c.relevance,
+      })),
+    )
+
+    const outFromLedger = await searchRelevantContentUnified("/p/book", "林澈 玄铁剑", 5, 4, {
+      novelConfig: {
+        dualKbRoutingEnabled: false,
+        usefulnessRerankEnabled: true,
+        entityBoostEnabled: true,
+        entityBoostWeight: 0.9,
+      } as never,
+      entityNames: ["玄铁剑"],
+      excludeTaintedFromDirectPool: false,
+      confidenceRerankTau: 0.5,
+      taintLedger: {
+        version: 1,
+        entries: {
+          "1": {
+            chapterNumber: 1,
+            path: "/p/book/wiki/chapters/chapter-001.md",
+            sourceRefs: [],
+            sourceReceiptHash: "h1",
+            needs_review: true,
+            taintReasons: ["正史变更"],
+            dirtySources: ["canon:sword"],
+          },
+        },
+      },
+    })
+
+    expect(mocks.rerankCandidates).toHaveBeenCalledTimes(1)
+    expect(outFromLedger.indexOf("林澈: 现行正史设定")).toBeLessThan(
+      outFromLedger.indexOf("第一章 污点旧章"),
+    )
+
+    // 即使未传 taintLedger（为 null），仅靠上游候选携带的 needs_review 也能在 rerank 剥离后重水合并守住隔离栏
+    const outFromCandidateHistory = await searchRelevantContentUnified("/p/book", "林澈 玄铁剑", 5, 4, {
+      novelConfig: {
+        dualKbRoutingEnabled: false,
+        usefulnessRerankEnabled: true,
+        entityBoostEnabled: true,
+        entityBoostWeight: 0.9,
+      } as never,
+      entityNames: ["玄铁剑"],
+      excludeTaintedFromDirectPool: false,
+      confidenceRerankTau: 0.5,
+      taintLedger: null,
+    })
+    expect(outFromCandidateHistory.indexOf("林澈: 现行正史设定")).toBeLessThan(
+      outFromCandidateHistory.indexOf("第一章 污点旧章"),
+    )
+  })
 })

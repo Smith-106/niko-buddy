@@ -273,10 +273,39 @@ function orderUnifiedCandidatesWithTaintBarrier(
   chapterNumber: number | undefined,
   boostEntities: readonly string[],
   excludeTainted: boolean,
+  taintLedger?: SourceTaintLedger | null,
+  sourceCandidates?: readonly UnifiedCandidateItem[],
 ): UnifiedCandidateItem[] {
+  const sourceTaintMap = new Map<string, UnifiedCandidateItem>()
+  for (const c of sourceCandidates ?? []) {
+    if (c.needs_review && c.path) sourceTaintMap.set(c.path, c)
+  }
+
+  const rehydrated = reranked.map((r) => {
+    const ledgerHit = r.path ? isChapterSourceTainted(taintLedger, r.path) : null
+    const prevTaint = r.path ? sourceTaintMap.get(r.path) : undefined
+    const isTainted = Boolean(r.needs_review || ledgerHit || prevTaint?.needs_review)
+    const taintReasons = r.taintReasons?.length
+      ? r.taintReasons
+      : ledgerHit?.taintReasons.length
+        ? ledgerHit.taintReasons
+        : prevTaint?.taintReasons
+    const dirtySources = r.dirtySources?.length
+      ? r.dirtySources
+      : ledgerHit?.dirtySources.length
+        ? ledgerHit.dirtySources
+        : prevTaint?.dirtySources
+    return {
+      ...r,
+      ...(isTainted ? { needs_review: true } : {}),
+      ...(taintReasons?.length ? { taintReasons } : {}),
+      ...(dirtySources?.length ? { dirtySources } : {}),
+    }
+  })
+
   const usefulnessOrdered = novelConfig?.usefulnessRerankEnabled
-    ? reorderByUsefulness(reranked, { entityHints, chapterNumber })
-    : [...reranked]
+    ? reorderByUsefulness(rehydrated, { entityHints, chapterNumber })
+    : rehydrated
 
   const mapped = usefulnessOrdered.map((r) => ({
     id: r.id,
@@ -549,6 +578,8 @@ export async function searchRelevantContentUnified(
     chapterNumber,
     boostEntities,
     excludeTainted,
+    taintLedger,
+    dedupedCandidates,
   )
 
   return formatUnifiedContextLines(ordered, canonHits, limit, downstreamTruncationNotice)

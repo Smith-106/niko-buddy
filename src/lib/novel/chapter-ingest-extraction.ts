@@ -509,9 +509,12 @@ export async function deleteChapterSnapshots(
     typeof onDataVersionBumpOrOptions === "object" && onDataVersionBumpOrOptions !== null
       ? (onDataVersionBumpOrOptions.chapterPath ?? extraOptions?.chapterPath)
       : extraOptions?.chapterPath
-  const deleted = await withSnapshotWriteLock(pp, chapterNumber, () =>
+  const outcome = await withSnapshotWriteLock(pp, chapterNumber, () =>
     deleteChapterSnapshotsUnlocked(pp, chapterNumber, onDataVersionBump, chapterPath))
-  return hasOptionsObject ? deleted : undefined
+  if (outcome.deleted) {
+    await propagateDeletedSnapshotSourceTaintNonFatal(pp, chapterNumber, outcome.preDeleteSnapshotRaw)
+  }
+  return hasOptionsObject ? outcome.deleted : undefined
 }
 
 async function deleteChapterSnapshotsUnlocked(
@@ -519,7 +522,7 @@ async function deleteChapterSnapshotsUnlocked(
   chapterNumber: number,
   onDataVersionBump?: () => void,
   chapterPath?: string,
-): Promise<boolean> {
+): Promise<{ deleted: boolean; preDeleteSnapshotRaw: string | null }> {
   const jsonPath = snapshotJsonPath(pp, chapterNumber)
   const mdPath = snapshotMarkdownPath(pp, chapterNumber)
   const historyDir = snapshotHistoryDir(pp, chapterNumber)
@@ -538,7 +541,7 @@ async function deleteChapterSnapshotsUnlocked(
     }
     if (boundPath && canonicalChapterSourcePath(pp, boundPath) !== canonicalChapterSourcePath(pp, chapterPath)) {
       await removeMismatchedChapterStemEmbedding(pp, chapterNumber, chapterPath, boundPath)
-      return false
+      return { deleted: false, preDeleteSnapshotRaw: null }
     }
   }
   if (preDeleteSnapshotRaw === null) {
@@ -661,13 +664,12 @@ async function deleteChapterSnapshotsUnlocked(
   await cleanupDeletedChapterResidualEntities(pp, chapterNumber)
   // P2-IMP-15：delete 后 drift>0 → 自动经注册表 rebuild 漂移类 → 复测仍>0 才告警升级。
   await autoRepairTruthFoldDrift(pp, { trigger: "delete" })
-  await propagateDeletedSnapshotSourceTaintNonFatal(pp, chapterNumber, preDeleteSnapshotRaw)
   clearGraphCache()
   clearTemporalFactsCache(pp)
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入 callback 优先, 缺省回退 store。
   const bump = onDataVersionBump ?? (() => useWikiStore.getState().bumpDataVersion())
   bump()
-  return true
+  return { deleted: true, preDeleteSnapshotRaw }
 }
 
 async function removeMismatchedChapterStemEmbedding(
@@ -713,12 +715,21 @@ async function propagateDeletedSnapshotSourceTaintNonFatal(
   chapterNumber: number,
   preDeleteSnapshotRaw: string | null,
 ): Promise<void> {
-  if (!preDeleteSnapshotRaw) return
   try {
-    const deletedSnap = JSON.parse(preDeleteSnapshotRaw) as ChapterSnapshot
-    const removedIds = buildChapterSourceRefsFromSnapshot(deletedSnap)
-      .map((r) => r.sourceId)
-      .filter((id) => !id.startsWith("chapter:"))
+    let removedIds: string[] = []
+    if (preDeleteSnapshotRaw) {
+      try {
+        const deletedSnap = JSON.parse(preDeleteSnapshotRaw) as ChapterSnapshot
+        removedIds = buildChapterSourceRefsFromSnapshot(deletedSnap)
+          .map((r) => r.sourceId)
+          .filter((id) => !id.startsWith("chapter:"))
+      } catch (parseErr) {
+        logger.warn("Chapter Ingest", "parse pre-delete snapshot for taint propagation failed (non-fatal)", {
+          chapterNumber,
+          error: toErrorMessage(parseErr),
+        })
+      }
+    }
     await propagateDeletedChapterSourceTaintInStore(pp, chapterNumber, removedIds)
   } catch (err) {
     logger.warn("Chapter Ingest", "propagate deleted chapter source taint failed (non-fatal)", {

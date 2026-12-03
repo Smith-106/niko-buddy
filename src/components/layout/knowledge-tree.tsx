@@ -1185,12 +1185,7 @@ export function BatchExtractScopeDialog({
       } catch (err) {
         console.warn("[BatchExtractScopeDialog] getNextChapterNumber fallback:", toErrorMessage(err))
       }
-      const maxKnown = Math.max(
-        0,
-        currentChapter,
-        ...(scan?.chapters ?? []),
-        ...(scan?.excluded?.duplicateChapters ?? []),
-      )
+      const maxKnown = Math.max(0, currentChapter, ...(scan?.chapters ?? []), ...(scan?.excluded?.duplicateChapters ?? []))
       const nextChapterNumber = Math.max(nextFromDisk, maxKnown + 1)
       const rawContent = await readFile(normalizedFrom)
       const parsed = parsePageInfo(normalizedFrom, getFileName(normalizedFrom), rawContent)
@@ -1205,6 +1200,7 @@ export function BatchExtractScopeDialog({
         fromPath: normalizedFrom,
         toPath: targetPath,
         intent: renameIntent,
+        rebindTaint: { projectPath, chapterNumber: nextChapterNumber },
         run: async ({ markRelocated }) => {
           const latestContent = await readFile(normalizedFrom)
           const updatedContent = updatePageTitleContent(latestContent, nextTitle, nextChapterNumber)

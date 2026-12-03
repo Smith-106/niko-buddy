@@ -39,23 +39,17 @@ import {
   type CanonWriteEdgeDto,
   type CanonWriteSupersedeRequestDto,
   type RawCanonEdge,
+  type RawCanonEvidenceSpan,
 } from "./canon-wire-types"
 import { appendFoldConflictLog, promote } from "./promotion-bridge"
 import { isMissingFile } from "./chapter-ingest-utils"
 import { canonicalLockKey, withProjectLock } from "./novel-locks"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {
-  buildMultiWayProjectionAudit,
-  locateEvidenceSpan,
-  type EvidenceSpan,
-  type MultiWayProjectionAuditLog,
+  buildMultiWayProjectionAudit, embedEvidenceSpanInCanonPayload, locateEvidenceSpan, sanitizeRawEvidenceSpan,
+  type EvidenceSpan, type MultiWayProjectionAuditLog,
 } from "./projection-audit"
-export {
-  buildMultiWayProjectionAudit,
-  locateEvidenceSpan,
-  type EvidenceSpan,
-  type MultiWayProjectionAuditLog,
-}
+export { buildMultiWayProjectionAudit, locateEvidenceSpan, type EvidenceSpan, type MultiWayProjectionAuditLog }
 
 // ──────────────────────────────────────────────────────────────────────────
 // canon revision 持久化 TS 侧预热（DEBT-20260820-13）
@@ -305,6 +299,7 @@ export type PreWriteCandidateNewEdge = {
   valid_at?: number | null
   invalid_at?: number | null
   modality?: string | null
+  evidence_span?: RawCanonEvidenceSpan | null
 }
 
 /** 写入 `canon_ingest_episode` 的兼容负载（收敛到 `CanonEpisodeDto` 与部分字段测例）。 */
@@ -540,6 +535,8 @@ export function sanitizeCanonWriteEdge(raw: CanonEdgeSanitizeInput): CanonWriteE
   if (raw.recorded_revision !== undefined) out.recorded_revision = raw.recorded_revision
   if (raw.created_at !== undefined) out.created_at = raw.created_at
   if (raw.expired_at !== undefined) out.expired_at = raw.expired_at
+  const span = sanitizeRawEvidenceSpan(raw.evidence_span)
+  if (span !== undefined) out.evidence_span = span
 
   // 非 Option #[serde(default)] 字段：严禁写 null，仅写入合法非空值
   if (Array.isArray(raw.known_by)) {
@@ -583,6 +580,8 @@ export function buildCanonEpisodeDto(raw: CanonEpisodeInput): CanonEpisodeDto {
   if (raw.craft_meta !== undefined) out.craft_meta = raw.craft_meta
   if (raw.embedding_model !== undefined) out.embedding_model = raw.embedding_model
   if (raw.embedding_version !== undefined) out.embedding_version = raw.embedding_version
+  const span = sanitizeRawEvidenceSpan(raw.evidence_span)
+  if (span !== undefined) out.evidence_span = span
 
   // 非 Option #[serde(default)] 字段：仅写入有效非 null 值
   if (typeof raw.narrative_stage === "string") out.narrative_stage = raw.narrative_stage
@@ -1063,7 +1062,7 @@ export function attachEvidenceSpanToOp(
   const hint = snippetHint ?? (op.canonPayload.kind === "episode" ? op.canonPayload.episode.summary : undefined)
   if (!hint) return op
   const span = locateEvidenceSpan(chapterText, hint, chapterNumber)
-  return span ? { ...op, evidenceSpan: span } : op
+  return span ? { ...op, canonPayload: embedEvidenceSpanInCanonPayload(op.canonPayload, span), evidenceSpan: span } : op
 }
 
 /**

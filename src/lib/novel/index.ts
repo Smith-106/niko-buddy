@@ -1461,8 +1461,8 @@ export { projectMainControlSettings, clampChapterTargetChars, MAIN_CONTROL_CHAPT
 export type { MainControlSettingsView, MainControlPreWriteGateMode } from "./main-control-settings"
 
 // ── 采纳+记忆回填组合（chat 与主控草稿面板共用）──
-export { acceptDraftAndIngest, buildIngestActivity, classifyMemoryIngest, formatMemoryIngest, readBackMemoryIngest } from "./accept-draft-with-ingest"
-export type { AcceptDraftAndIngestInput, AcceptDraftAndIngestResult, AcceptDraftIngestStatus } from "./accept-draft-with-ingest"
+export { acceptDraftAndIngest, buildIngestActivity, classifyMemoryIngest, formatDraftAdoptNote, formatMemoryIngest, formatPostAcceptAnalysisSummary, readBackMemoryIngest } from "./accept-draft-with-ingest"
+export type { AcceptDraftAndIngestInput, AcceptDraftAndIngestResult, AcceptDraftIngestStatus, AgreementFindingInput } from "./accept-draft-with-ingest"
 
 // ── 章节门控重跑（薄编排，三门判定仍归 buildDecisionGates）──
 export { evaluateChapterGates, UNASSESSED_DIMENSION_AI_REVIEW, UNASSESSED_DIMENSION_CHAPTER_CONTRACT } from "./chapter-gate-evaluation"

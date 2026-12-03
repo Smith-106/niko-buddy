@@ -24,9 +24,11 @@ import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import type { AgentActivityEvent, AgentActivityKind } from "@/lib/agent/types"
 import type { TFunction } from "i18next"
 import i18n from "@/i18n"
-import { readFile } from "@/commands/fs"
+import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { withProjectLock } from "./novel-locks"
+import type { Foreshadowing } from "./foreshadowing-tracker"
 import type { IngestFailReason, IngestResult } from "./chapter-ingest"
 import { ingestChapter, type IngestProjectionReceipt } from "./chapter-ingest"
 import type {
@@ -106,6 +108,8 @@ export interface AcceptDraftAndIngestResult extends MemoryIngestOutcome {
   judgeAgreement?: JudgeHumanAgreementReport
   /** MOD-03 Draft-first 待审写作规则草案（基于吻合率与未告警删改提炼，永不直写正式库）。 */
   candidateWritingRules?: CandidateWritingRulesDraft
+  /** MOD-16 / SPEC-A3 经 queryCanonFactsByEvidenceSpan 回读确认的原文溯源条数。 */
+  evidenceReadBackCount?: number
 }
 
 /** 摄取状态 → 事件文案键（固定映射，不用模板字面量拼 key）。 */
@@ -216,6 +220,52 @@ export function formatMemoryIngest(t: TFunction, result: MemoryIngestOutcome): s
   return t(INGEST_ACTIVITY_STATUS_KEYS[result.ingest], { reason: result.failReason ?? "" })
 }
 
+/** 格式化采纳后分析与原文溯源摘要段（无数据时返回空串）。 */
+export function formatPostAcceptAnalysisSummary(
+  t: TFunction,
+  result: AcceptDraftAndIngestResult,
+): string {
+  const segments: string[] = []
+  const replanCount = result.replanDraft?.items.length ?? 0
+  if (replanCount > 0) {
+    segments.push(
+      t("mainControl.postAcceptReplanDraft", {
+        count: replanCount,
+        defaultValue: `已生成 ${replanCount} 章重规划草案（待审）`,
+      }),
+    )
+  }
+  const ruleCount = result.candidateWritingRules?.rules.length ?? 0
+  if (ruleCount > 0) {
+    segments.push(
+      t("mainControl.postAcceptCandidateRules", {
+        count: ruleCount,
+        defaultValue: `已提炼 ${ruleCount} 条候选写作规则（待审）`,
+      }),
+    )
+  }
+  if (typeof result.evidenceReadBackCount === "number" && result.evidenceReadBackCount > 0) {
+    segments.push(
+      t("mainControl.postAcceptEvidenceReadBack", {
+        count: result.evidenceReadBackCount,
+        defaultValue: `已回读确认 ${result.evidenceReadBackCount} 条正史原文溯源`,
+      }),
+    )
+  }
+  return segments.join(" · ")
+}
+
+/** 格式化「采纳正式章 + 记忆回填 + 采纳后分析」共享状态提示。 */
+export function formatDraftAdoptNote(
+  t: TFunction,
+  result: AcceptDraftAndIngestResult,
+  formalChapterPath?: string,
+): string {
+  const base = `${t("mainControl.draftAcceptDone", { path: formalChapterPath ?? result.formalChapterPath })} · ${formatMemoryIngest(t, result)}`
+  const postSummary = formatPostAcceptAnalysisSummary(t, result)
+  return postSummary ? `${base} · ${postSummary}` : base
+}
+
 /**
  * 摄取结果 → 阶段事件（RV-002 ②，与深章阶段产出走同一条 activities 通道）。
  *
@@ -226,15 +276,218 @@ export function buildIngestActivity(
   result: AcceptDraftAndIngestResult,
   timestamp: number = Date.now(),
 ): AgentActivityEvent {
-  const status = formatMemoryIngest(i18n.t.bind(i18n), result)
+  const t = i18n.t.bind(i18n)
+  const status = formatMemoryIngest(t, result)
+  const postSummary = formatPostAcceptAnalysisSummary(t, result)
   return {
     id: `memory_ingest:${timestamp}`,
     stageId: "memory_ingest",
     kind: INGEST_ACTIVITY_KINDS[result.ingest],
-    title: i18n.t("mainControl.activityIngestTitle"),
-    content: `${status} · ${result.formalChapterPath}`,
+    title: t("mainControl.activityIngestTitle"),
+    content: postSummary
+      ? `${status} · ${result.formalChapterPath} · ${postSummary}`
+      : `${status} · ${result.formalChapterPath}`,
     timestamp,
   }
+}
+
+async function safeReadJson<T>(filePath: string): Promise<T | null> {
+  try {
+    const raw = await readFile(filePath)
+    return JSON.parse(raw.replace(/^\uFEFF/, "")) as T
+  } catch {
+    return null
+  }
+}
+
+async function hydrateEditImpactStores(
+  projectPath: string,
+  provided?: EditImpactStores,
+): Promise<EditImpactStores> {
+  if (provided !== undefined) return provided
+  const pp = normalizePath(projectPath)
+  const [charData, fsData, subData, factsData, summaryData] = await Promise.all([
+    safeReadJson<{ characters?: Array<{ id?: unknown; characterName?: unknown }> }>(`${pp}/.novel/character-states.json`),
+    safeReadJson<{ items?: unknown[] }>(`${pp}/.novel/foreshadowing-tracker.json`),
+    safeReadJson<{ items?: Array<{ id?: unknown; title?: unknown }> }>(`${pp}/.novel/subplot-board.json`),
+    safeReadJson<{ facts?: Array<{ id?: unknown; subject?: unknown; predicate?: unknown; object?: unknown; valid_at?: unknown; invalid_at?: unknown }> }>(`${pp}/.novel/facts.json`),
+    safeReadJson<{ entries?: Array<{ chapter?: unknown; happened?: unknown; keyReveals?: unknown[]; stateChanges?: Array<{ entity?: unknown; change?: unknown }> }> }>(`${pp}/.novel/chapter-summaries.json`),
+  ])
+  const characters = Array.isArray(charData?.characters)
+    ? charData.characters
+        .filter((c) => c && typeof c.characterName === "string" && c.characterName.trim().length > 0)
+        .map((c) => ({
+          id: typeof c.id === "string" && c.id.trim().length > 0 ? c.id : (c.characterName as string),
+          characterName: c.characterName as string,
+        }))
+    : undefined
+  const foreshadows = Array.isArray(fsData?.items)
+    ? fsData.items.filter((x): x is Foreshadowing => !!x && typeof (x as { name?: unknown }).name === "string")
+    : undefined
+  const subplots = Array.isArray(subData?.items)
+    ? subData.items
+        .filter((s) => s && typeof s.id === "string" && typeof s.title === "string")
+        .map((s) => ({ id: s.id as string, title: s.title as string }))
+    : undefined
+  const canonEdges = Array.isArray(factsData?.facts)
+    ? factsData.facts
+        .filter((f) => f && typeof f.id === "string" && typeof f.subject === "string" && typeof f.predicate === "string" && typeof f.object === "string")
+        .map((f) => ({
+          id: f.id as string,
+          source_id: f.subject as string,
+          target_id: f.object as string,
+          predicate: f.predicate as string,
+          edge_kind: "world_fact" as const,
+          ...(typeof f.valid_at === "number" ? { valid_at: f.valid_at } : {}),
+          ...(typeof f.invalid_at === "number" ? { invalid_at: f.invalid_at } : {}),
+        }))
+    : undefined
+  const downstreamChapters = Array.isArray(summaryData?.entries)
+    ? summaryData.entries
+        .filter((e) => e && typeof e.chapter === "number" && Number.isFinite(e.chapter))
+        .map((e) => ({
+          chapterNumber: e.chapter as number,
+          title: `第${e.chapter}章`,
+          summary: [
+            typeof e.happened === "string" ? e.happened : "",
+            ...(Array.isArray(e.keyReveals) ? e.keyReveals.filter((x): x is string => typeof x === "string") : []),
+            ...(Array.isArray(e.stateChanges)
+              ? e.stateChanges
+                  .map((s) => (s && typeof s.entity === "string" && typeof s.change === "string" ? `${s.entity}:${s.change}` : ""))
+                  .filter(Boolean)
+              : []),
+          ].filter(Boolean).join("\n"),
+          entities: Array.isArray(e.stateChanges)
+            ? e.stateChanges.map((s) => (s && typeof s.entity === "string" ? s.entity : "")).filter(Boolean)
+            : [],
+        }))
+    : undefined
+  return {
+    ...(characters ? { characters } : {}),
+    ...(foreshadows ? { foreshadows } : {}),
+    ...(subplots ? { subplots } : {}),
+    ...(canonEdges ? { canonEdges } : {}),
+    ...(downstreamChapters ? { downstreamChapters } : {}),
+  }
+}
+
+function toAgreementFindingInput(raw: unknown): AgreementFindingInput | null {
+  if (!raw || typeof raw !== "object") return null
+  const r = raw as Record<string, unknown>
+  if (typeof r.message !== "string" || !r.message.trim()) return null
+  return {
+    message: r.message,
+    ...(typeof r.severity === "string" ? { severity: r.severity } : {}),
+    ...(typeof r.type === "string" ? { type: r.type } : {}),
+    ...(typeof r.evidence === "string" ? { evidence: r.evidence } : {}),
+    ...(typeof r.suggestion === "string" ? { suggestion: r.suggestion } : {}),
+  }
+}
+
+async function hydrateReviewFindings(
+  projectPath: string,
+  provided?: readonly AgreementFindingInput[],
+): Promise<readonly AgreementFindingInput[]> {
+  if (provided !== undefined) return provided
+  const pp = normalizePath(projectPath)
+  const status = await safeReadJson<{
+    review_results?: unknown[]
+    decision_gates?: Record<string, { findings?: unknown[] } | undefined>
+  }>(`${pp}/.novel/status.json`)
+  if (!status || typeof status !== "object") return []
+  const rawList: unknown[] = []
+  if (Array.isArray(status.review_results)) rawList.push(...status.review_results)
+  if (status.decision_gates && typeof status.decision_gates === "object") {
+    for (const key of ["consistency", "anti_ai", "quality"]) {
+      const gate = status.decision_gates[key]
+      if (Array.isArray(gate?.findings)) rawList.push(...gate.findings)
+    }
+  }
+  const seen = new Set<string>()
+  const out: AgreementFindingInput[] = []
+  for (const item of rawList) {
+    const f = toAgreementFindingInput(item)
+    if (!f) continue
+    const sig = `${f.severity ?? ""}|${f.type ?? ""}|${f.message}|${f.evidence ?? ""}`
+    if (seen.has(sig)) continue
+    seen.add(sig)
+    out.push(f)
+  }
+  return out
+}
+
+const POST_ACCEPT_PROPOSALS_CAP = 50
+
+async function persistPostAcceptProposals(
+  input: AcceptDraftAndIngestInput,
+  analysis: Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules">,
+  chapterNumber?: number,
+): Promise<void> {
+  const hasReplan = (analysis.replanDraft?.items.length ?? 0) > 0
+  const hasRules = (analysis.candidateWritingRules?.rules.length ?? 0) > 0
+  if (!hasReplan && !hasRules) return
+  const pp = normalizePath(input.projectPath)
+  const proposalsPath = `${pp}/.novel/post-accept-proposals.json`
+  try {
+    await withProjectLock(`post-accept-proposals:${pp}`, async () => {
+      const existing = await safeReadJson<{ entries?: unknown[] }>(proposalsPath)
+      const prevEntries = Array.isArray(existing?.entries) ? existing.entries : []
+      const entry = {
+        id: `proposal:${Date.now()}:${chapterNumber ?? "ch"}`,
+        status: "pending_review" as const,
+        draftOnly: true as const,
+        createdAt: new Date().toISOString(),
+        formalChapterPath: input.formalChapterPath,
+        ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+        ...(analysis.replanDraft ? { replanDraft: analysis.replanDraft } : {}),
+        ...(analysis.judgeAgreement ? { judgeAgreement: analysis.judgeAgreement } : {}),
+        ...(analysis.candidateWritingRules ? { candidateWritingRules: analysis.candidateWritingRules } : {}),
+      }
+      const nextEntries = [...prevEntries, entry].slice(-POST_ACCEPT_PROPOSALS_CAP)
+      await createDirectory(`${pp}/.novel`)
+      await writeFileAtomic(
+        proposalsPath,
+        JSON.stringify({ schemaVersion: "post-accept-proposals/1.0", entries: nextEntries }, null, 2),
+      )
+    })
+  } catch (err) {
+    logger.warn("Chapter Ingest", "Persist post-accept proposals failed (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+  }
+}
+
+async function runPostAcceptAnalysis(
+  input: AcceptDraftAndIngestInput,
+  effectivePrev: string | undefined,
+  acceptedContent: string,
+  contentReadFailed: boolean,
+  chapterNumber?: number,
+): Promise<Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules">> {
+  const hasExplicitAnalysisInput =
+    input.previousContent !== undefined
+    || input.editImpactStores !== undefined
+    || (input.reviewFindings?.length ?? 0) > 0
+  const hasObservedRewrite = effectivePrev !== undefined && !contentReadFailed && effectivePrev !== acceptedContent
+  if (contentReadFailed || (!hasExplicitAnalysisInput && !hasObservedRewrite)) return {}
+
+  const [hydratedStores, hydratedFindings] = await Promise.all([
+    hydrateEditImpactStores(input.projectPath, input.editImpactStores),
+    hydrateReviewFindings(input.projectPath, input.reviewFindings),
+  ])
+  const analysis = buildPostAcceptDraftAnalysis(
+    {
+      ...input,
+      ...(effectivePrev !== undefined ? { previousContent: effectivePrev } : {}),
+      editImpactStores: hydratedStores,
+      reviewFindings: hydratedFindings,
+    },
+    acceptedContent,
+    chapterNumber,
+    input.previousContent !== undefined || input.editImpactStores !== undefined || hasObservedRewrite,
+  )
+  await persistPostAcceptProposals(input, analysis, chapterNumber)
+  return analysis
 }
 
 /**
@@ -246,17 +499,25 @@ export function buildIngestActivity(
 export async function acceptDraftAndIngest(
   input: AcceptDraftAndIngestInput,
 ): Promise<AcceptDraftAndIngestResult> {
+  let preAcceptContent: string | undefined
+  if (input.previousContent === undefined) {
+    try {
+      preAcceptContent = await readFile(input.formalChapterPath)
+    } catch {
+      // 首次新建正式章或预读失败时静默忽略（non-fatal）
+    }
+  }
   await input.accept(input.formalChapterPath)
 
   const shouldSyncExternal = Boolean(input.draftId)
   const shouldFinalizeExternal = Boolean(input.draftId) && input.skipFinalize !== true
-  const hasPostAcceptAnalysisInput =
+  const hasExplicitAnalysisInput =
     input.previousContent !== undefined
     || input.editImpactStores !== undefined
     || (input.reviewFindings?.length ?? 0) > 0
   let acceptedContent = ""
   let contentReadFailed = false
-  if (shouldSyncExternal || shouldFinalizeExternal || hasPostAcceptAnalysisInput) {
+  if (shouldSyncExternal || shouldFinalizeExternal || hasExplicitAnalysisInput || preAcceptContent !== undefined) {
     try {
       acceptedContent = await readFile(input.formalChapterPath)
     } catch (readError) {
@@ -309,9 +570,14 @@ export async function acceptDraftAndIngest(
     })
   }
 
-  const postAcceptAnalysis = hasPostAcceptAnalysisInput && !contentReadFailed
-    ? buildPostAcceptDraftAnalysis(input, acceptedContent, resolvedChapterNumber)
-    : {}
+  const effectivePrev = input.previousContent ?? preAcceptContent
+  const postAcceptAnalysis = await runPostAcceptAnalysis(
+    input,
+    effectivePrev,
+    acceptedContent,
+    contentReadFailed,
+    resolvedChapterNumber,
+  )
 
   if (input.novelConfig.autoIngestOnSave !== true) {
     await runFinalizeAfterAccept()
@@ -338,6 +604,7 @@ export async function acceptDraftAndIngest(
       ...(result.sourceBinding ? { sourceBinding: result.sourceBinding } : {}),
       ...(result.receipt ? { receipt: result.receipt } : {}),
       ...(result.projectionReceipt ? { projectionReceipt: result.projectionReceipt } : {}),
+      ...(result.evidenceReadBackCount !== undefined ? { evidenceReadBackCount: result.evidenceReadBackCount } : {}),
       ...postAcceptAnalysis,
     }
   } catch (error) {
@@ -351,11 +618,12 @@ function buildPostAcceptDraftAnalysis(
   input: AcceptDraftAndIngestInput,
   acceptedContent: string,
   chapterNumber?: number,
+  runImpact = true,
 ): Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules"> {
   try {
     const before = input.previousContent ?? acceptedContent
     const out: Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules"> = {}
-    if (input.previousContent !== undefined || input.editImpactStores !== undefined) {
+    if (runImpact && (input.previousContent !== undefined || input.editImpactStores !== undefined)) {
       const impact = analyzeEditImpact(
         {
           before,

@@ -163,4 +163,40 @@ describe("deep-chapter-continuity.ts smoke & MOD-01 physical integration", () =>
     expect(staleByCanon).toContain("[支线过期]")
     expect(staleByCanon).toContain("玄铁密室")
   })
+
+  it("runContinuityPreCheck 将 canonChange 透传至 buildPlotForecastHint / forecastFutureBranches", async () => {
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p.endsWith(".novel/subplot-board.json")) {
+        return JSON.stringify({
+          items: [
+            {
+              id: "sub-canon",
+              title: "玄铁密室",
+              status: "active",
+              targetResolutionChapter: 12,
+            },
+          ],
+          lastUpdated: "2026-12-01T00:00:00.000Z",
+        })
+      }
+      throw Object.assign(new Error("ENOENT"), { code: "ENOENT" })
+    })
+
+    const viaOptions = await runContinuityPreCheck("/Proj", 5, {
+      snapshots: [],
+      canonChange: { changedEntities: ["玄铁密室"] },
+    })
+    expect(viaOptions).toContain("## 支线推进预检")
+    expect(viaOptions).toContain("[支线过期]")
+    expect(viaOptions).toContain("玄铁密室")
+
+    const viaPositional = await runContinuityPreCheck(
+      "/Proj",
+      5,
+      { snapshots: [] },
+      { changedEntities: ["玄铁密室"] },
+    )
+    expect(viaPositional).toContain("[支线过期]")
+    expect(viaPositional).toContain("玄铁密室")
+  })
 })

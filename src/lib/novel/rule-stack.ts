@@ -218,7 +218,10 @@ function validateRuleDefinition(rule: unknown, packId: string): asserts rule is 
     throw new RuleStackIntegrityError(`rule pack "${packId}" 的规则 "${r.id}" 缺少 run 函数`)
   }
   if (r.dimensionId !== undefined) {
-    if (!(r.dimensionId in AUDIT_TAXONOMY)) {
+    if (
+      typeof r.dimensionId !== "string" ||
+      !Object.prototype.hasOwnProperty.call(AUDIT_TAXONOMY, r.dimensionId)
+    ) {
       throw new RuleStackIntegrityError(
         `rule pack "${packId}" 的规则 "${r.id}" dimensionId 不在 T22 注册表内: ${String(r.dimensionId)}`,
       )
