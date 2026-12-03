@@ -8,7 +8,8 @@ import {
 } from "@/lib/azure-openai"
 import { normalizeEndpoint } from "@/lib/endpoint-normalizer"
 import { DEFAULT_MAX_CONTEXT_TOKENS } from "./llm-context-limits"
-import { applyJsonSchemaOverride } from "./llm-schema-adapter"
+import { applyJsonSchemaOverride, normalizeStandardJsonSchema } from "./llm-schema-adapter"
+import { defaultModelHealthRegistry } from "./llm-resilience"
 import {
   createResponsesTextParser,
   createResponsesToolDeltaParser,
@@ -560,6 +561,9 @@ function buildOpenAiCompatibleBody(
   adaptOpenAiStrictCompletionBody(config, body)
   adaptKimiBody(config, body)
   applyJsonSchemaOverride(config.provider === "ollama" ? "ollama" : "openai", body, overrides?.jsonSchema)
+  if (config.provider === "ollama" && defaultModelHealthRegistry.shouldThrottleKeepalive(config.provider, config.model)) {
+    body.keep_alive = 0
+  }
 
   if (isDeepSeekEndpoint(config)) {
     if (reasoning.mode === "off") {
@@ -935,7 +939,7 @@ function buildAnthropicBody(
       ? { stop_sequences: Array.isArray(overrides.stop) ? overrides.stop : [overrides.stop] }
       : {}),
     ...(overrides?.jsonSchema && typeof overrides.jsonSchema === "object" && !Array.isArray(overrides.jsonSchema)
-      ? { output_config: { format: { type: "json_schema", schema: overrides.jsonSchema } } }
+      ? { output_config: { format: { type: "json_schema", schema: normalizeStandardJsonSchema(overrides.jsonSchema) } } }
       : {}),
   }
 }

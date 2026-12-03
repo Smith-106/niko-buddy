@@ -1749,4 +1749,25 @@ describe("CampaignDashboardDialog S-5 磁盘草稿重开回读与 Draft-first �
       expect(batchBtn.disabled).toBe(true)
     })
   })
+
+  it("D3：勾选并行重叠调度开关后将 overlapGateWithWriter: true 透传给 runAutonomousDraftCampaign", async () => {
+    render(<CampaignDashboardDialog open={true} onOpenChange={vi.fn()} />)
+    await waitFor(() => expect(mocks.getNextChapterNumber).toHaveBeenCalled())
+
+    const overlapToggle = screen.getByTestId("campaign-overlap-gate-toggle") as HTMLInputElement
+    expect(overlapToggle.checked).toBe(false)
+
+    fireEvent.click(overlapToggle)
+    expect(overlapToggle.checked).toBe(true)
+
+    fireEvent.click(screen.getByRole("button", { name: "启动战役" }))
+    await waitFor(() => {
+      expect(mocks.runAutonomousDraftCampaign).toHaveBeenCalledWith(
+        expect.objectContaining({
+          overlapGateWithWriter: true,
+        }),
+      )
+    })
+  })
 })
+

@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import fc from "fast-check"
+import {
+  DEFAULT_KEEPALIVE_COOLDOWN_MS,
+  defaultModelHealthRegistry,
+  resetModelHealthRegistry,
+} from "./llm-resilience"
+import { normalizeStandardJsonSchema } from "./llm-schema-adapter"
 import {
   getCustomCompatibleHeaders,
   resolvePromptCacheStrategy,
@@ -1697,12 +1703,13 @@ describe("TASK-002: Anthropic tool breakpoint、<=4 裁剪与 OpenAI prompt_cach
     expect((customChatBody.response_format as { type?: string })?.type).toBe("json_schema")
     expect(customChatBody).not.toHaveProperty("jsonSchema")
 
+    const normalizedSchema = normalizeStandardJsonSchema(schema)
     const anthropicBody = getProviderConfig({ ...customConfig(), provider: "anthropic" })
       .buildBody(msg, { jsonSchema: schema }) as Record<string, unknown>
     expect(anthropicBody).not.toHaveProperty("jsonSchema")
     expect(anthropicBody).not.toHaveProperty("response_format")
     expect(anthropicBody.output_config).toEqual({
-      format: { type: "json_schema", schema },
+      format: { type: "json_schema", schema: normalizedSchema },
     })
 
     const minimaxBody = getProviderConfig({ ...customConfig(), provider: "minimax" })
@@ -1710,7 +1717,7 @@ describe("TASK-002: Anthropic tool breakpoint、<=4 裁剪与 OpenAI prompt_cach
     expect(minimaxBody).not.toHaveProperty("jsonSchema")
     expect(minimaxBody).not.toHaveProperty("response_format")
     expect(minimaxBody.output_config).toEqual({
-      format: { type: "json_schema", schema },
+      format: { type: "json_schema", schema: normalizedSchema },
     })
 
     const anthropicReasoningBody = getProviderConfig({
@@ -1722,12 +1729,72 @@ describe("TASK-002: Anthropic tool breakpoint、<=4 裁剪与 OpenAI prompt_cach
     expect(anthropicReasoningBody).not.toHaveProperty("jsonSchema")
     expect(anthropicReasoningBody.thinking).toEqual({ type: "enabled", budget_tokens: 4096 })
     expect(anthropicReasoningBody.output_config).toEqual({
-      format: { type: "json_schema", schema },
+      format: { type: "json_schema", schema: normalizedSchema },
     })
 
     const anthropicNoSchemaBody = getProviderConfig({ ...customConfig(), provider: "anthropic" })
       .buildBody(msg) as Record<string, unknown>
     expect(anthropicNoSchemaBody).not.toHaveProperty("output_config")
+  })
+
+  it("D4: Anthropic output_config.format.schema 剥离 $schema 与 $id 元字段", () => {
+    const rawSchema: Record<string, unknown> = {
+      $schema: "https://json-schema.org/draft/2020-12/schema",
+      $id: "https://example.test/schemas/audit.json",
+      type: "object",
+      properties: { score: { type: "number" } },
+      required: ["score"],
+    }
+    const body = getProviderConfig({ ...customConfig(), provider: "anthropic" })
+      .buildBody([{ role: "user", content: "hi" }], { jsonSchema: rawSchema }) as {
+      output_config?: { format?: { type?: string; schema?: Record<string, unknown> } }
+    }
+    expect(body.output_config?.format?.type).toBe("json_schema")
+    expect(body.output_config?.format?.schema).not.toHaveProperty("$schema")
+    expect(body.output_config?.format?.schema).not.toHaveProperty("$id")
+    expect(body.output_config?.format?.schema).toEqual({
+      type: "object",
+      properties: { score: { type: "number" } },
+      required: ["score"],
+    })
+  })
+})
+
+describe("D4: Ollama keep_alive OOM 冷却节流", () => {
+  beforeEach(() => {
+    resetModelHealthRegistry()
+    vi.useFakeTimers()
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    resetModelHealthRegistry()
+  })
+
+  it("Ollama 在 OOM keepalive 冷却期内注入 keep_alive: 0，并在 reset 与过期后恢复省略", () => {
+    const t0 = 1_000_000
+    vi.setSystemTime(t0)
+    const ollamaCfg = { ...customConfig(), provider: "ollama" as const, model: "qwen3:8b" }
+    const msg = [{ role: "user" as const, content: "hi" }]
+
+    expect(getProviderConfig(ollamaCfg).buildBody(msg)).not.toHaveProperty("keep_alive")
+
+    defaultModelHealthRegistry.recordOomPromptLimit("ollama", "qwen3:8b", 4096, { now: t0 })
+    expect((getProviderConfig(ollamaCfg).buildBody(msg) as Record<string, unknown>).keep_alive).toBe(0)
+
+    const otherModelCfg = { ...customConfig(), provider: "ollama" as const, model: "qwen3:14b" }
+    expect(getProviderConfig(otherModelCfg).buildBody(msg)).not.toHaveProperty("keep_alive")
+
+    vi.setSystemTime(t0 + DEFAULT_KEEPALIVE_COOLDOWN_MS)
+    expect(getProviderConfig(ollamaCfg).buildBody(msg)).not.toHaveProperty("keep_alive")
+
+    const t1 = t0 + DEFAULT_KEEPALIVE_COOLDOWN_MS + 100
+    vi.setSystemTime(t1)
+    defaultModelHealthRegistry.recordOomPromptLimit("ollama", "qwen3:8b", 4096, { now: t1 })
+    expect((getProviderConfig(ollamaCfg).buildBody(msg) as Record<string, unknown>).keep_alive).toBe(0)
+
+    resetModelHealthRegistry()
+    expect(getProviderConfig(ollamaCfg).buildBody(msg)).not.toHaveProperty("keep_alive")
   })
 })
 

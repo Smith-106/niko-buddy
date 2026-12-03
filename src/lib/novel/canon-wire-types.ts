@@ -96,6 +96,7 @@ export type CanonEntityUpsertDto = {
   archived?: boolean
   embedding_model?: string | null
   embedding_version?: string | null
+  embedding?: number[] | null
 }
 
 /** `canon_query` / `canon_query_batch` 过滤条件 DTO（对齐 Rust `CanonEdgeFilter`）。 */

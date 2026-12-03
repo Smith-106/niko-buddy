@@ -8,7 +8,8 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { invoke } from "@tauri-apps/api/core"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
-import { useWikiStore } from "@/stores/wiki-store"
+import { fetchEmbedding } from "@/lib/embedding"
+import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
 import * as promotionBridge from "./promotion-bridge"
 import {
   BACKOFF_BASE_MS,
@@ -51,6 +52,7 @@ import {
 } from "./canon-dual-write"
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
+vi.mock("@/lib/embedding", () => ({ fetchEmbedding: vi.fn() }))
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
@@ -1879,6 +1881,71 @@ describe("W2-2: canonStoreWriter entities 分支与 upsertCanonEntities / buildC
     const errOutcome = await canonStoreWriter("P\\proj", { kind: "entities", entities: items })
     expect(errOutcome.ok).toBe(false)
     expect(errOutcome.error).toContain("entities writer down")
+  })
+
+  it("D2: canonStoreWriter 与 upsertCanonEntities 在启用 embedding 时计算并透传实体向量，失败/离线优雅降级", async () => {
+    const fetchEmbeddingMock = vi.mocked(fetchEmbedding)
+    fetchEmbeddingMock.mockReset()
+
+    const embCfg: EmbeddingConfig = {
+      enabled: true,
+      endpoint: "https://embed.example.test/v1/embeddings",
+      apiKey: "sk-embed",
+      model: "text-embedding-3-small",
+    }
+    const items: CanonEntityUpsertInput[] = [
+      {
+        id: "character:林澈",
+        type: "character",
+        canonical_name: "林澈",
+        first_seen_chapter: 2,
+        significant_details: ["青云宗", "佩剑霜刃"],
+      },
+    ]
+
+    fetchEmbeddingMock.mockResolvedValueOnce([0.25, 0.5, 0.75])
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 15 })
+    const okOutcome = await canonStoreWriter("P\\proj", {
+      kind: "entities",
+      entities: items,
+      embeddingConfig: embCfg,
+      offlineMode: false,
+    })
+    expect(okOutcome).toEqual({ ok: true, revision: 15 })
+    expect(invokeMock).toHaveBeenLastCalledWith("canon_upsert_entities", {
+      projectId: "P/proj",
+      entities: [
+        {
+          ...items[0],
+          embedding: [0.25, 0.5, 0.75],
+          embedding_model: "text-embedding-3-small",
+        },
+      ],
+    })
+
+    // offlineMode=true 跳过计算
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 16 })
+    await upsertCanonEntities("P\\proj", items, { embeddingConfig: embCfg, offlineMode: true })
+    expect(fetchEmbeddingMock).toHaveBeenCalledTimes(1)
+    expect(invokeMock).toHaveBeenLastCalledWith("canon_upsert_entities", {
+      projectId: "P/proj",
+      entities: items,
+    })
+
+    // fetchEmbedding 抛错时不阻断 canon_upsert_entities 写入
+    fetchEmbeddingMock.mockRejectedValueOnce(new Error("embed gateway 503"))
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 17 })
+    const degraded = await canonStoreWriter("P\\proj", {
+      kind: "entities",
+      entities: items,
+      embeddingConfig: embCfg,
+      offlineMode: false,
+    })
+    expect(degraded).toEqual({ ok: true, revision: 17 })
+    expect(invokeMock).toHaveBeenLastCalledWith("canon_upsert_entities", {
+      projectId: "P/proj",
+      entities: items,
+    })
   })
 })
 

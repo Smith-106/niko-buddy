@@ -122,6 +122,98 @@ function mergeCampaignReport(
   }
 }
 
+interface CampaignModeOptionsProps {
+  readonly cruiseMode: boolean
+  readonly autoIngest: boolean
+  readonly confirmCruiseAutoAccept: boolean
+  readonly overlapGateWithWriter: boolean
+  readonly disabled: boolean
+  readonly onCruiseModeChange: (checked: boolean) => void
+  readonly onAutoIngestChange: (checked: boolean) => void
+  readonly onConfirmCruiseAutoAcceptChange: (checked: boolean) => void
+  readonly onOverlapGateWithWriterChange: (checked: boolean) => void
+}
+
+function CampaignModeOptions({
+  cruiseMode,
+  autoIngest,
+  confirmCruiseAutoAccept,
+  overlapGateWithWriter,
+  disabled,
+  onCruiseModeChange,
+  onAutoIngestChange,
+  onConfirmCruiseAutoAcceptChange,
+  onOverlapGateWithWriterChange,
+}: CampaignModeOptionsProps) {
+  const { t } = useTranslation()
+  return (
+    <div className="col-span-2 flex flex-col gap-2 pt-1 border-t border-border/40">
+      <div className="flex items-center justify-between gap-2">
+        <label className="flex items-center gap-1.5 cursor-pointer text-xs">
+          <input
+            type="checkbox"
+            checked={cruiseMode}
+            disabled={disabled}
+            onChange={(e) => onCruiseModeChange(e.target.checked)}
+            className="rounded border-border text-primary focus:ring-primary"
+          />
+          <span className="font-semibold text-primary">
+            {t("campaign.dialog.cruiseMode", {
+              defaultValue: "开启全自动巡航推进（质检全通过时自动转入正式章节并同步设定记忆）",
+            })}
+          </span>
+        </label>
+        <label className="flex items-center gap-1.5 cursor-pointer text-xs text-muted-foreground">
+          <input
+            type="checkbox"
+            checked={autoIngest}
+            disabled={disabled}
+            onChange={(e) => onAutoIngestChange(e.target.checked)}
+            className="rounded border-border text-primary focus:ring-primary"
+          />
+          <span>{t("campaign.dialog.autoIngest", { defaultValue: "验收后自动同步设定记忆" })}</span>
+        </label>
+      </div>
+      <label className="flex items-center gap-1.5 cursor-pointer text-xs text-muted-foreground">
+        <input
+          type="checkbox"
+          data-testid="campaign-overlap-gate-toggle"
+          checked={overlapGateWithWriter}
+          disabled={disabled}
+          onChange={(e) => onOverlapGateWithWriterChange(e.target.checked)}
+          className="rounded border-border text-primary focus:ring-primary"
+        />
+        <span>
+          {t("campaign.dialog.overlapGateWithWriter", {
+            defaultValue: "并行重叠调度：门控审查与下一章起草并发执行（不跳过门控）",
+          })}
+        </span>
+      </label>
+      {cruiseMode && (
+        <label
+          data-testid="campaign-cruise-confirm-auto-accept-label"
+          className="flex items-start gap-1.5 cursor-pointer rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
+        >
+          <input
+            type="checkbox"
+            data-testid="campaign-cruise-confirm-auto-accept"
+            checked={confirmCruiseAutoAccept}
+            disabled={disabled}
+            onChange={(e) => onConfirmCruiseAutoAcceptChange(e.target.checked)}
+            className="mt-0.5 rounded border-border text-primary focus:ring-primary"
+          />
+          <span>
+            {t("campaign.dialog.confirmCruiseAutoAccept", {
+              defaultValue:
+                "二次确认：允许巡航在门控全绿后自动写入正式章节与事实库（未勾选时仅生成待审草稿）",
+            })}
+          </span>
+        </label>
+      )}
+    </div>
+  )
+}
+
 export function CampaignDashboardDialog({
   open,
   onOpenChange,
@@ -138,6 +230,7 @@ export function CampaignDashboardDialog({
   const [autoIngest, setAutoIngest] = useState(true)
   const [cruiseMode, setCruiseMode] = useState(false)
   const [confirmCruiseAutoAccept, setConfirmCruiseAutoAccept] = useState(false)
+  const [overlapGateWithWriter, setOverlapGateWithWriter] = useState(false)
 
   const [isRunning, setIsRunning] = useState(false)
   const [isCancelling, setIsCancelling] = useState(false)
@@ -252,6 +345,7 @@ export function CampaignDashboardDialog({
         novelConfig,
         cruiseMode,
         confirmAutoAccept: effectiveCruiseAutoAccept,
+        overlapGateWithWriter,
         onChapterStart: (chapterNumber, current, total) => {
           setActiveChapterIndex(current)
           setProgressMessage(`正在生成第 ${chapterNumber} 章 (${current}/${total})...`)
@@ -517,59 +611,20 @@ export function CampaignDashboardDialog({
               className="h-8 text-xs"
             />
           </div>
-          <div className="col-span-2 flex flex-col gap-2 pt-1 border-t border-border/40">
-            <div className="flex items-center justify-between gap-2">
-              <label className="flex items-center gap-1.5 cursor-pointer text-xs">
-                <input
-                  type="checkbox"
-                  checked={cruiseMode}
-                  disabled={isBusy}
-                  onChange={(e) => {
-                    const checked = e.target.checked
-                    setCruiseMode(checked)
-                    if (!checked) setConfirmCruiseAutoAccept(false)
-                  }}
-                  className="rounded border-border text-primary focus:ring-primary"
-                />
-                <span className="font-semibold text-primary">
-                  {t("campaign.dialog.cruiseMode", {
-                    defaultValue: "开启全自动巡航推进（质检全通过时自动转入正式章节并同步设定记忆）",
-                  })}
-                </span>
-              </label>
-              <label className="flex items-center gap-1.5 cursor-pointer text-xs text-muted-foreground">
-                <input
-                  type="checkbox"
-                  checked={autoIngest}
-                  disabled={isBusy}
-                  onChange={(e) => setAutoIngest(e.target.checked)}
-                  className="rounded border-border text-primary focus:ring-primary"
-                />
-                <span>{t("campaign.dialog.autoIngest", { defaultValue: "验收后自动同步设定记忆" })}</span>
-              </label>
-            </div>
-            {cruiseMode && (
-              <label
-                data-testid="campaign-cruise-confirm-auto-accept-label"
-                className="flex items-start gap-1.5 cursor-pointer rounded border border-warning/40 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground"
-              >
-                <input
-                  type="checkbox"
-                  data-testid="campaign-cruise-confirm-auto-accept"
-                  checked={confirmCruiseAutoAccept}
-                  disabled={isBusy}
-                  onChange={(e) => setConfirmCruiseAutoAccept(e.target.checked)}
-                  className="mt-0.5 rounded border-border text-primary focus:ring-primary"
-                />
-                <span>
-                  {t("campaign.dialog.confirmCruiseAutoAccept", {
-                    defaultValue:
-                      "二次确认：允许巡航在门控全绿后自动写入正式章节与事实库（未勾选时仅生成待审草稿）",
-                  })}
-                </span>
-              </label>
-            )}
-          </div>
+          <CampaignModeOptions
+            cruiseMode={cruiseMode}
+            autoIngest={autoIngest}
+            confirmCruiseAutoAccept={confirmCruiseAutoAccept}
+            overlapGateWithWriter={overlapGateWithWriter}
+            disabled={isBusy}
+            onCruiseModeChange={(checked) => {
+              setCruiseMode(checked)
+              if (!checked) setConfirmCruiseAutoAccept(false)
+            }}
+            onAutoIngestChange={setAutoIngest}
+            onConfirmCruiseAutoAcceptChange={setConfirmCruiseAutoAccept}
+            onOverlapGateWithWriterChange={setOverlapGateWithWriter}
+          />
         </div>
 
         {/* 推进状态条 */}

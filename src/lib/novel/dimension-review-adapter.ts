@@ -683,7 +683,6 @@ function buildStyleExemplarBlock(styleExemplars: StyleExemplar[] | undefined): s
   return `\n风格标杆样本（人类标注的真实好段落，仅作 9-10 档参照，不得直接改写正文）：\n${lines.join("\n")}`
 }
 
-
 /**
  * Track B gold-scale block for thril/pull dimensions (humanGoldFloor=9).
  * Not a product hard gate. Empty anchors → honest NOT_READY note.
@@ -1188,6 +1187,16 @@ export async function runSixDimensionReview({
   return results
 }
 
+export const DIMENSION_REVIEW_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    score: { type: "number" },
+    summary: { type: "string" },
+    issues: { type: "array", items: { type: "object", properties: { severity: { type: "string" }, type: { type: "string" }, message: { type: "string" }, evidence: { type: "string" }, relatedMemory: { type: "string" }, suggestion: { type: "string" } }, required: ["severity", "type", "message"] } },
+  },
+  required: ["score", "summary", "issues"],
+}
+
 async function runDimensionStage(
   llmConfig: LlmConfig,
   dimension: SixReviewDimensionDefinition,
@@ -1208,13 +1217,7 @@ async function runDimensionStage(
   const systemContent = reviewSkillsPrompt?.trim()
     ? [{ type: "text" as const, text: `${baseSystemText}\n\n${reviewSkillsPrompt.trim()}`, cacheControl: true }]
     : baseSystemText
-  const messages: ChatMessage[] = [
-    {
-      role: "system",
-      content: systemContent,
-    },
-    { role: "user", content: userPrompt },
-  ]
+  const messages: ChatMessage[] = [{ role: "system", content: systemContent }, { role: "user", content: userPrompt }]
   let result = ""
   let streamError: Error | null = null
   const streamCallbacks: StreamCallbacks = {
@@ -1240,18 +1243,14 @@ async function runDimensionStage(
   // (start-six-dimension-review-run.ts manual UI trigger, no external signal)
   // are unaffected.
   const roleKey = isCanonAuditDimension(dimension.key) ? "canon_audit" : "review"
-  await streamChat(
-    llmConfig,
-    messages,
-    streamCallbacks,
-    combineAbortSignals(signal, AbortSignal.timeout(120000)),
-    {
-      temperature: getNovelRoleTemperature(roleKey),
-      reasoning: { mode: (novelConfig ?? useWikiStore.getState().novelConfig).reviewReasoningEffort ?? "high" },
-      ...(promptCacheKey ? { promptCacheKey } : {}),
-      ...(traceRunId ? { traceRunId } : {}),
-    },
-  )
+  await streamChat(llmConfig, messages, streamCallbacks, combineAbortSignals(signal, AbortSignal.timeout(120000)), {
+    temperature: getNovelRoleTemperature(roleKey),
+    reasoning: { mode: (novelConfig ?? useWikiStore.getState().novelConfig).reviewReasoningEffort ?? "high" },
+    utilityRole: "review",
+    jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
+    ...(promptCacheKey ? { promptCacheKey } : {}),
+    ...(traceRunId ? { traceRunId } : {}),
+  })
   // R2-W04：流式回调上报错误时必须显式抛出，禁止用截断残片继续解析或掩盖真实流错。
   if (streamError) throw streamError
   return result.trim()

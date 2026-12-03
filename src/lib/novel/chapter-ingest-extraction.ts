@@ -185,12 +185,47 @@ function isRepairedSnapshotCandidate(value: unknown): value is Record<string, un
   return hasSnapshotStructure && (typeof rec.summary === "string" || Array.isArray(rec.characters))
 }
 
-function parseSnapshotJsonWithRepair(jsonText: string): unknown {
+function isSingleQuotedDirtyJsonCandidate(jsonText: string): boolean {
+  const trimmed = jsonText.trim()
+  if (!/'[^']*'\s*:/.test(trimmed) && !/:\s*'[^']*'/.test(trimmed)) return false
+  const stack: Array<"}" | "]"> = []
+  let stringQuote: "\"" | "'" | null = null
+  let escape = false
+  let sawContainer = false
+  let rootClosed = false
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!
+    if (stringQuote !== null) {
+      if (escape) { escape = false; continue }
+      if (ch === "\\") { escape = true; continue }
+      if (ch === stringQuote) stringQuote = null
+      continue
+    }
+    if (rootClosed) {
+      if (!/\s/.test(ch)) return false
+      continue
+    }
+    if (ch === "\"" || ch === "'") { stringQuote = ch; continue }
+    if (ch === "{") { sawContainer = true; stack.push("}"); continue }
+    if (ch === "[") { sawContainer = true; stack.push("]"); continue }
+    if (ch === "}" || ch === "]") {
+      if (stack.length === 0 || stack[stack.length - 1] !== ch) return false
+      stack.pop()
+      if (stack.length === 0) rootClosed = true
+    }
+  }
+  return sawContainer && stringQuote === null && stack.length === 0
+}
+
+export function parseSnapshotJsonWithRepair(jsonText: string): unknown {
   try {
     return parseJsonResponseWithGate<Record<string, unknown>>(jsonText, "consistency", "extractSnapshotWithLLM").value
   } catch (error) {
-    if (error instanceof SalvageGateError && error.salvaged) throw error
-    if (!(error instanceof SyntaxError) && !(error instanceof SalvageGateError)) throw error
+    if (error instanceof SalvageGateError) {
+      if (error.salvaged || !isSingleQuotedDirtyJsonCandidate(jsonText)) throw error
+    } else if (!(error instanceof SyntaxError)) {
+      throw error
+    }
     return parseStructuredJsonOutput<Record<string, unknown>>(jsonText, isRepairedSnapshotCandidate)
   }
 }

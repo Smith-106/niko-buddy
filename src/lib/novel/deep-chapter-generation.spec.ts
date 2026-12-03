@@ -6670,7 +6670,7 @@ describe("prompt-overrides.json deepChapterFinalPolish 终审去 AI 味覆写消
 })
 
 describe("DeepChapterGenerationResult stage45 drift telemetry", () => {
-  it("Stage 5 返修后将 stage45.fingerprintDriftGate 与 stage45.styleDriftReport 透传到生成结果", async () => {
+  it("Stage 5 返修后将 stage45.fingerprintDriftGate、styleDriftReport 与 properNounInvariance 透传到生成结果", async () => {
     const deps = createDeps([
       {
         severity: "error",
@@ -6695,6 +6695,10 @@ describe("DeepChapterGenerationResult stage45 drift telemetry", () => {
     expect(result.styleDriftReport).toBeDefined()
     expect(typeof result.styleDriftReport?.drifted).toBe("boolean")
     expect(typeof result.styleDriftReport?.summary).toBe("string")
+    expect(result.properNounInvariance).toBeDefined()
+    expect(typeof result.properNounInvariance?.invariant).toBe("boolean")
+    expect(Array.isArray(result.properNounInvariance?.preserved)).toBe(true)
+    expect(typeof result.properNounInvariance?.summary).toBe("string")
   })
 })
 

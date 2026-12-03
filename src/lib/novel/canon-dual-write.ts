@@ -16,9 +16,10 @@ import {
 } from "@/commands/canon"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { useWikiStore } from "@/stores/wiki-store"
+import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
 import { computeCheckpointDigestOf } from "./checkpoint-digest"
 import { twoPhaseReconcile } from "./canon-reconcile"
+import { enrichCanonEntitiesWithEmbeddings } from "./canon-entity-embedding"
 import {
   checkCanonPreWrite,
   DEFAULT_PRE_WRITE_GATE_MODE,
@@ -274,10 +275,12 @@ export function buildCanonEntitiesFromSnapshot(
 export async function upsertCanonEntities(
   projectPath: string,
   entities: CanonEntityUpsertInput[],
+  options?: { embeddingConfig?: EmbeddingConfig; offlineMode?: boolean },
 ): Promise<CanonUpsertEntitiesOutcome> {
   if (entities.length === 0) return { ok: true, upserted: 0 }
   try {
-    const res = await canonUpsertEntities(normalizePath(projectPath), entities)
+    const payload = options?.embeddingConfig?.enabled ? await enrichCanonEntitiesWithEmbeddings(entities, options) : entities
+    const res = await canonUpsertEntities(normalizePath(projectPath), payload)
     return {
       ok: true,
       upserted: res.upserted,
@@ -318,7 +321,7 @@ export type CanonSupersedeRequestInput =
 /** 新 canon_store 写负载（与 T13 IPC 命令一一对应）。 */
 export type CanonCanonPayload =
   | { kind: "episode"; episode: CanonEpisodeInput }
-  | { kind: "entities"; entities: CanonEntityUpsertInput[] }
+  | { kind: "entities"; entities: CanonEntityUpsertInput[]; embeddingConfig?: EmbeddingConfig; offlineMode?: boolean }
   | { kind: "supersede"; request: CanonSupersedeRequestInput }
   | { kind: "supersede_by_digest"; request: { oldDigest: string; capChapter: number; newDigest: string; knownBy?: string[]; revealedAt?: number; causedBy?: string } }
 // 注：`supersede` 分支兼容 `CanonSupersedeRequestDto` 与写前门控候选新边负载，
@@ -365,7 +368,7 @@ export interface CanonDualWriteDeps {
   /** 写新 canon_store（默认 `canonStoreWriter`：IPC）。 */
   writeCanon: (projectPath: string, payload: CanonCanonPayload) => Promise<WriteOutcome>
   /** 可选：同步实体到 `canon_entities` + `fts_text`（默认 `upsertCanonEntities`）。 */
-  upsertEntities?: (projectPath: string, entities: CanonEntityUpsertInput[]) => Promise<CanonUpsertEntitiesOutcome>
+  upsertEntities?: (projectPath: string, entities: CanonEntityUpsertInput[], options?: { embeddingConfig?: EmbeddingConfig; offlineMode?: boolean }) => Promise<CanonUpsertEntitiesOutcome>
   /** 读待写队列原始文本（不存在/失败返回空串）。 */
   queueRead: (queuePath: string) => Promise<string>
   /** 持久化待写队列（原子写）。 */
@@ -723,7 +726,7 @@ export async function canonStoreWriter(
     }
     if (payload.kind === "entities") {
       // 复用 upsertCanonEntities，避免与 canonStoreWriter 重复封装 IPC 调用与路径归一化
-      const res = await upsertCanonEntities(projectPath, payload.entities)
+      const res = await upsertCanonEntities(projectPath, payload.entities, { embeddingConfig: payload.embeddingConfig, offlineMode: payload.offlineMode })
       if (!res.ok) {
         return { ok: false, error: res.error }
       }

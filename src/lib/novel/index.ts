@@ -30,6 +30,8 @@ export type { NovelIncubatorOptions, NovelIncubatorResult, IncubatedCharacter } 
 export { parseOutlineToChapters, unpackOutlineToChapterFiles } from "./outline-chapter-unpack"
 export type { UnpackedOutlineChapter, UnpackOutlineOptions, UnpackOutlineResult } from "./outline-chapter-unpack"
 export { defaultCanonDualWriteDeps, getCanonRevision, loadDivergenceTrace, snapshotLegacyBatchWriter } from "./canon-dual-write"
+export { enrichCanonEntitiesWithEmbeddings, formatCanonEntityEmbeddingText } from "./canon-entity-embedding"
+export type { EnrichCanonEntitiesEmbeddingOptions } from "./canon-entity-embedding"
 export { activateCanonDualMigration, runCanonHistoryBackfill } from "./canon-backfill"
 export type { ActivateCanonDualMigrationDeps, CanonBackfillReport, CanonDualMigrationActivationReport } from "./canon-backfill"
 export { CANON_EDGE_KINDS, CANON_MODALITIES, normalizeEdgeKind, normalizeModality } from "./canon-wire-types"
@@ -1479,12 +1481,18 @@ export type { EvaluateChapterGatesInput, EvaluateChapterGatesResult } from "./ch
 export {
   adoptMainControlDraft,
   createMainControlAcceptSeam,
+  listPendingTrainingProposalRules,
   resolveMainControlDraftTarget,
   reviewPendingTrainingProposalRules,
 } from "./main-control-draft-actions"
 export type {
+  CandidateLearnedRuleRecord,
+  ListPendingTrainingProposalRulesDeps,
   MainControlAdoptDraftDeps,
   MainControlAdoptDraftInput,
+  MainControlContinuationTrainingOptIn,
+  MainControlContinuationTrainingOption,
+  PendingTrainingProposalRulesSnapshot,
   ReviewPendingTrainingProposalRulesDeps,
   ReviewPendingTrainingProposalRulesInput,
 } from "./main-control-draft-actions"

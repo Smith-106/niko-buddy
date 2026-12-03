@@ -3,7 +3,7 @@ import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import type { StreamCallbacks } from "@/lib/llm-client"
 import type { ContextPack } from "./context-engine"
 import type { ChapterSnapshot } from "./chapter-ingest"
-import { buildReviewPrompt, buildCanonModalityContext, clampReviewStageTimeoutMs, evaluateReviewFindingsThroughRuleStack, parseReviewPayloadWithGate, ReviewParseError, REVIEW_STAGE_TIMEOUT_DEFAULT_MS, reviewChapter, resolveReviewGateKey, runAuditTriadPreflight, runContinuityMechanicalPreflight, CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES, CORR108_LEGACY_ANTI_AI_REVIEW_TYPES } from "./review-adapter"
+import { buildReviewPrompt, buildCanonModalityContext, clampReviewStageTimeoutMs, evaluateReviewFindingsThroughRuleStack, parseReviewPayloadWithGate, REVIEW_PAYLOAD_JSON_SCHEMA, ReviewParseError, REVIEW_STAGE_TIMEOUT_DEFAULT_MS, reviewChapter, resolveReviewGateKey, runAuditTriadPreflight, runContinuityMechanicalPreflight, CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES, CORR108_LEGACY_ANTI_AI_REVIEW_TYPES } from "./review-adapter"
 import type { NovelReviewResult } from "./review-adapter"
 import { ALL_AUDIT_DIMENSION_IDS, AUDIT_TAXONOMY, type AuditDimensionId } from "./audit-taxonomy"
 import { buildDecisionGates } from "./deep-chapter-decision-gates"
@@ -1974,6 +1974,7 @@ describe("B1 零 LLM 机械降级与只读预检契约", () => {
       temperature: 0.15,
       reasoning: { mode: "medium" },
       utilityRole: "review",
+      jsonSchema: REVIEW_PAYLOAD_JSON_SCHEMA,
       promptCacheKey: expect.stringMatching(/^niko:review_chapter:ch8:/),
     })
   })
@@ -2364,6 +2365,11 @@ describe("review-adapter — R1 utilityRole & parseJsonResponseWithGate 门控�
 
     expect(streamChatMock).toHaveBeenCalledTimes(1)
     expect(streamChatMock.mock.calls[0]?.[4]?.utilityRole).toBe("review")
+    expect(streamChatMock.mock.calls[0]?.[4]?.jsonSchema).toEqual(REVIEW_PAYLOAD_JSON_SCHEMA)
+    expect((REVIEW_PAYLOAD_JSON_SCHEMA.properties as Record<string, unknown>)).toHaveProperty("overallScore")
+    expect((REVIEW_PAYLOAD_JSON_SCHEMA.properties as Record<string, unknown>)).toHaveProperty("summary")
+    expect((REVIEW_PAYLOAD_JSON_SCHEMA.properties as Record<string, unknown>)).toHaveProperty("issues")
+    expect((REVIEW_PAYLOAD_JSON_SCHEMA.properties as Record<string, unknown>)).toHaveProperty("dimensions")
   })
 
   it("reviewChapter 对带尾逗号截断修补的 JSON 严格 fail-closed 拒绝并抛 ReviewParseError", async () => {

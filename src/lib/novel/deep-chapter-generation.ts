@@ -20,6 +20,7 @@ import {
 } from "./context-engine"
 import type { ChapterStyleDriftReport } from "./style-drift-guard"
 import type { FingerprintDriftGateResult } from "./adversarial/author-fingerprint"
+import type { ProperNounInvarianceResult } from "./mechanical-slop-detector"
 import { reviewChapter, isReviewParseError, type NovelReviewResult } from "./review-adapter"
 import {
   runSixDimensionReview,
@@ -200,6 +201,7 @@ export interface DeepChapterGenerationResult {
   llmCacheTelemetry?: LlmSessionCacheTelemetry
   fingerprintDriftGate?: FingerprintDriftGateResult
   styleDriftReport?: ChapterStyleDriftReport
+  properNounInvariance?: ProperNounInvarianceResult
   pipelineTimings?: PipelineTimingSummary
 }
 
@@ -477,10 +479,13 @@ function applyContextPackFailureGateGuard(
   }
 }
 
-function pickStage45DriftFields(stage45: Pick<DeepChapterGenerationResult, "fingerprintDriftGate" | "styleDriftReport">): Pick<DeepChapterGenerationResult, "fingerprintDriftGate" | "styleDriftReport"> {
+function pickStage45DriftFields(
+  stage45: Pick<DeepChapterGenerationResult, "fingerprintDriftGate" | "styleDriftReport" | "properNounInvariance">,
+): Pick<DeepChapterGenerationResult, "fingerprintDriftGate" | "styleDriftReport" | "properNounInvariance"> {
   return {
     ...(stage45.fingerprintDriftGate ? { fingerprintDriftGate: stage45.fingerprintDriftGate } : {}),
     ...(stage45.styleDriftReport ? { styleDriftReport: stage45.styleDriftReport } : {}),
+    ...(stage45.properNounInvariance ? { properNounInvariance: stage45.properNounInvariance } : {}),
   }
 }
 

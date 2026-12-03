@@ -16,6 +16,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { useWikiStore } from "@/stores/wiki-store"
+import type { FileNode } from "@/types/wiki"
+import { BLIND_CONTINUATION_PROMOTED_FROM, type PendingTrainingRuleCandidate } from "./continuation-training"
 
 const acceptChapterDraft = vi.fn()
 
@@ -28,6 +30,7 @@ const actualDraftManager = await vi.importActual<typeof import("./draft-manager"
 const {
   adoptMainControlDraft,
   createMainControlAcceptSeam,
+  listPendingTrainingProposalRules,
   resolveMainControlDraftTarget,
   reviewPendingTrainingProposalRules,
 } = await import("./main-control-draft-actions")
@@ -362,3 +365,231 @@ describe("reviewPendingTrainingProposalRules", () => {
     expect(out).toBe(fakeResult)
   })
 })
+
+describe("listPendingTrainingProposalRules", () => {
+  it("校验 projectPath 并安全处理文件缺失或损坏 JSON（绝不写盘）", async () => {
+    await expect(listPendingTrainingProposalRules("")).rejects.toThrow("projectPath 不能为空")
+    await expect(listPendingTrainingProposalRules("/proj\0bad")).rejects.toThrow("projectPath 不能为空")
+
+    const missing = await listPendingTrainingProposalRules("/proj", {
+      fileExists: vi.fn(async () => false),
+      readFile: vi.fn(),
+    })
+    expect(missing).toEqual({
+      proposalPath: "/proj/.novel/post-accept-proposals.json",
+      status: "empty",
+      pendingRules: [],
+      totalRules: 0,
+    })
+
+    const corrupt = await listPendingTrainingProposalRules("/proj/", {
+      fileExists: vi.fn(async () => true),
+      readFile: vi.fn(async () => "{bad-json"),
+    })
+    expect(corrupt).toEqual({
+      proposalPath: "/proj/.novel/post-accept-proposals.json",
+      status: "empty",
+      pendingRules: [],
+      totalRules: 0,
+    })
+  })
+
+  it("仅筛选 status=pending 规则并统计 totalRules（排除 accepted/rejected）", async () => {
+    const readFile = vi.fn(async () =>
+      JSON.stringify({
+        schemaVersion: "post-accept-proposals/1.0",
+        entries: [
+          {
+            id: "prop-1",
+            status: "pending_review",
+            draftOnly: true,
+            createdAt: "2026-12-03T00:00:00.000Z",
+            continuationTrainingRules: [
+              {
+                id: "lt-pending-1",
+                sourceChapter: 2,
+                dimension: "pacing",
+                pattern: "cadence_tighten",
+                directive: "保持短句快节奏",
+                confidence: 0.85,
+                status: "pending",
+                promotedFrom: BLIND_CONTINUATION_PROMOTED_FROM,
+              },
+              {
+                id: "lt-accepted-1",
+                sourceChapter: 1,
+                dimension: "style",
+                pattern: "dialogue_density",
+                directive: "提高对白密度",
+                confidence: 0.9,
+                status: "accepted",
+                promotedFrom: BLIND_CONTINUATION_PROMOTED_FROM,
+                layer: "learned_training",
+                gate: "quality",
+                dimensionId: "consistency_of_voice",
+              },
+              {
+                id: "lt-rejected-1",
+                sourceChapter: 1,
+                dimension: "voice",
+                pattern: "pov_lock",
+                directive: "锁定第三人称",
+                confidence: 0.7,
+                status: "rejected",
+                promotedFrom: BLIND_CONTINUATION_PROMOTED_FROM,
+              },
+            ],
+          },
+        ],
+      }),
+    )
+
+    const snapshot = await listPendingTrainingProposalRules("C:\\book", {
+      fileExists: vi.fn(async () => true),
+      readFile,
+    })
+    expect(snapshot.proposalPath).toBe("C:/book/.novel/post-accept-proposals.json")
+    expect(snapshot.status).toBe("pending_review")
+    expect(snapshot.totalRules).toBe(3)
+    expect(snapshot.pendingRules).toHaveLength(1)
+    expect(snapshot.pendingRules[0]?.id).toBe("lt-pending-1")
+  })
+})
+
+describe("adoptMainControlDraft continuationTraining convenience opt-in", () => {
+  it("enabled=true 且存在 >=2 已采纳正式章与可用 llmConfig 时自动取最新两章运行盲续写训练并仅暂存 pending 规则", async () => {
+    const adoptAndIngest = vi.fn(async () => ({
+      formalChapterPath: "/proj/wiki/chapters/chapter-003.md",
+      ingest: "skipped-config" as const,
+    }))
+    const chapterFiles: FileNode[] = [
+      { name: "chapter-001.md", path: "/proj/wiki/chapters/chapter-001.md", is_dir: false },
+      { name: "chapter-002.md", path: "/proj/wiki/chapters/chapter-002.md", is_dir: false },
+      { name: "chapter-003.md", path: "/proj/wiki/chapters/chapter-003.md", is_dir: false },
+      { name: "chapter-004.md", path: "/proj/wiki/chapters/chapter-004.md", is_dir: false },
+    ]
+    const contents: Record<string, string> = {
+      "/proj/wiki/chapters/chapter-001.md":
+        "---\ntype: chapter\nchapter_number: 1\nchapter_status: final\n---\n第一章：冷风掠过石桥。「别回头，」顾言压低声音。林渊握紧铁剑迈入夜色。",
+      "/proj/wiki/chapters/chapter-002.md":
+        "---\ntype: chapter\nchapter_number: 2\nchapter_status: final\n---\n第二章：城门火把摇曳。「快走，」沈清伸手拉住他的袖口。两人贴着墙影急行。",
+      "/proj/wiki/chapters/chapter-003.md":
+        "---\ntype: chapter\nchapter_number: 3\nchapter_status: final\n---\n第三章：雨落青砖。「三更了，」林渊低头看表。巷尾传来急促的马蹄声与低喝。",
+      "/proj/wiki/chapters/chapter-004.md":
+        "---\ntype: chapter\nchapter_number: 4\nchapter_status: draft\n---\n第四章尚在草稿阶段，不应纳入正式章续写训练。",
+    }
+    const readFile = vi.fn(async (p: string) => contents[p] ?? "")
+    const streamChat = vi.fn(async (_cfg, _msgs, handlers: { onToken: (t: string) => void; onDone: () => void }) => {
+      handlers.onToken("显然这一切早已注定，我心中五味杂陈，仿佛空气凝固一般沉寂。")
+      handlers.onDone()
+    })
+    const stagePendingTrainingRules = vi.fn(
+      async (_projectPath: string, candidates: readonly PendingTrainingRuleCandidate[]) => candidates.length,
+    )
+
+    const out = await adoptMainControlDraft(
+      {
+        projectPath: "/proj",
+        draftId: "draft_ct_auto",
+        chapterName: "第3章",
+        confirmed: true,
+        novelConfig: novelConfig(),
+        llmConfig,
+        continuationTraining: { enabled: true },
+      },
+      {
+        adoptAndIngest,
+        listDirectory: vi.fn(async () => chapterFiles),
+        readFile,
+        streamChat: streamChat as never,
+        stagePendingTrainingRules,
+      },
+    )
+
+    expect(streamChat).toHaveBeenCalledTimes(2)
+    expect(stagePendingTrainingRules).toHaveBeenCalledTimes(1)
+    const stagedCandidates = stagePendingTrainingRules.mock.calls[0]?.[1] ?? []
+    expect(stagedCandidates.length).toBeGreaterThan(0)
+    expect(stagedCandidates.every((c) => c.status === "pending")).toBe(true)
+    expect(stagedCandidates.every((c) => c.sourceChapters?.every((n) => n === 2 || n === 3))).toBe(true)
+    expect(out.continuationTrainingRules).toEqual(stagedCandidates)
+  })
+
+  it("confirmed=false 或正式章不足 2 章或 llm 不可用时不触发训练且不阻塞采纳", async () => {
+    const streamChat = vi.fn()
+    const stagePendingTrainingRules = vi.fn()
+    const listDirectory = vi.fn(async () => [
+      { name: "chapter-001.md", path: "/proj/wiki/chapters/chapter-001.md", is_dir: false },
+    ])
+
+    const acceptDraftReject: typeof actualDraftManager.acceptChapterDraft = (input) =>
+      actualDraftManager.acceptChapterDraft(input, {
+        fileExists: vi.fn(async () => true),
+        createDirectory: vi.fn(async () => {}),
+        writeFile: vi.fn(async () => {}),
+        writeFileAtomic: vi.fn(async () => {}),
+        readFile: vi.fn(async () => ""),
+        listDirectory: vi.fn(async () => []),
+      })
+
+    await expect(
+      adoptMainControlDraft(
+        {
+          projectPath: "/proj",
+          draftId: "draft_ct_unconfirmed",
+          chapterName: "第3章",
+          confirmed: false,
+          novelConfig: novelConfig(),
+          llmConfig,
+          continuationTraining: { enabled: true },
+        },
+        { acceptDraft: acceptDraftReject, listDirectory, streamChat: streamChat as never, stagePendingTrainingRules },
+      ),
+    ).rejects.toThrow("采纳草稿必须先确认")
+    expect(listDirectory).not.toHaveBeenCalled()
+    expect(streamChat).not.toHaveBeenCalled()
+
+    const adoptAndIngest = vi.fn(async () => ({
+      formalChapterPath: "/proj/wiki/chapters/第1章.md",
+      ingest: "skipped-config" as const,
+    }))
+    const outFew = await adoptMainControlDraft(
+      {
+        projectPath: "/proj",
+        draftId: "draft_ct_few",
+        chapterName: "第1章",
+        confirmed: true,
+        novelConfig: novelConfig(),
+        llmConfig,
+        continuationTraining: { enabled: true },
+      },
+      {
+        adoptAndIngest,
+        listDirectory,
+        readFile: vi.fn(async () => "---\ntype: chapter\nchapter_number: 1\nchapter_status: final\n---\n第一章：足够长度的正式正文内容，包含对白与动作细节描写。"),
+        streamChat: streamChat as never,
+        stagePendingTrainingRules,
+      },
+    )
+    expect(outFew.ingest).toBe("skipped-config")
+    expect(streamChat).not.toHaveBeenCalled()
+    expect(stagePendingTrainingRules).not.toHaveBeenCalled()
+
+    const noKeyLlm = { provider: "openai", apiKey: "", model: "m", baseUrl: "" } as unknown as LlmConfig
+    await adoptMainControlDraft(
+      {
+        projectPath: "/proj",
+        draftId: "draft_ct_nollm",
+        chapterName: "第2章",
+        confirmed: true,
+        novelConfig: novelConfig(),
+        llmConfig: noKeyLlm,
+        continuationTraining: { enabled: true },
+      },
+      { adoptAndIngest, listDirectory, streamChat: streamChat as never, stagePendingTrainingRules },
+    )
+    expect(streamChat).not.toHaveBeenCalled()
+    expect(stagePendingTrainingRules).not.toHaveBeenCalled()
+  })
+})
+

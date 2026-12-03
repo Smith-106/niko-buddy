@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { LlmConfig } from "@/stores/wiki-store"
-import type { StreamCallbacks } from "@/lib/llm-client"
+import { SalvageGateError, type StreamCallbacks } from "@/lib/llm-client"
 
 const mocks = vi.hoisted(() => ({
   streamChat: vi.fn(),
@@ -25,7 +25,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   }
 })
 
-import { extractSnapshotWithLLM } from "./chapter-ingest-extraction"
+import { extractSnapshotWithLLM, parseSnapshotJsonWithRepair } from "./chapter-ingest-extraction"
 
 const testLlmConfig: LlmConfig = {
   provider: "openai",
@@ -93,6 +93,20 @@ describe("chapter-ingest-extraction — extractSnapshotWithLLM", () => {
     expect(snap).not.toBeNull()
     expect(snap?.summary).toBe("单引号修复")
     expect(snap?.characters).toEqual(["林晚"])
+  })
+
+  it("对内层结构括号不配平的受损 JSON 严格抛出 SalvageGateError 并 fail-closed 返回 null", async () => {
+    const unbalancedDoubleQuoted = '{"chapterId":"chapter-3","summary":"ok","characters":["林晚"}'
+    const unbalancedSingleQuoted = "{'chapterId':'chapter-3','summary':'ok','characters':['林晚'}"
+
+    expect(() => parseSnapshotJsonWithRepair(unbalancedDoubleQuoted)).toThrow(SalvageGateError)
+    expect(() => parseSnapshotJsonWithRepair(unbalancedSingleQuoted)).toThrow(SalvageGateError)
+
+    mocks.streamChat.mockImplementationOnce(async (_cfg: unknown, _msgs: unknown, callbacks: StreamCallbacks) => {
+      callbacks.onToken(unbalancedDoubleQuoted)
+      callbacks.onDone()
+    })
+    await expect(extractSnapshotWithLLM(3, "正文", testLlmConfig)).resolves.toBeNull()
   })
 
   it("流传输错误原样上抛而不降级为 null", async () => {

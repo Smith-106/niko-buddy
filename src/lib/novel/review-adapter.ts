@@ -987,6 +987,17 @@ function extractJsonArray(text: string): string | null {
   return extractJsonArraySpan(text)
 }
 
+export const REVIEW_PAYLOAD_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  properties: {
+    overallScore: { type: "number" },
+    summary: { type: "string" },
+    issues: { type: "array", items: { type: "object", properties: { severity: { type: "string" }, type: { type: "string" }, message: { type: "string" }, evidence: { type: "string" }, relatedMemory: { type: "string" }, suggestion: { type: "string" } }, required: ["severity", "type", "message"] } },
+    dimensions: { type: "object", additionalProperties: { type: "number" } },
+  },
+  required: ["overallScore", "summary", "issues", "dimensions"],
+}
+
 async function runReviewStage(
   llmConfig: ReturnType<typeof resolveNovelModel>,
   systemPrompt: string,
@@ -1073,6 +1084,7 @@ async function runReviewStage(
         temperature: getNovelRoleTemperature("canon_audit"),
         reasoning: { mode: reasoningMode },
         utilityRole: "review",
+        jsonSchema: REVIEW_PAYLOAD_JSON_SCHEMA,
         ...(promptCacheKey ? { promptCacheKey } : {}),
         ...(traceRunId ? { traceRunId } : {}),
       },
