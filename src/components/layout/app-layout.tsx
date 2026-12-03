@@ -10,7 +10,7 @@ import { SidebarPanel } from "./sidebar-panel"
 import { ContentArea } from "./content-area"
 import { ActivityPanel } from "./activity-panel"
 import { useOutlineGenerationStore, type OutlineGenerationTask, type OutlineGenerationState } from "@/stores/outline-generation-store"
-import { openGeneratedOutline, runOutlineIngestTask } from "@/lib/novel"
+import { openGeneratedOutline, runOutlineIngestTask, type BookAnalysisTask } from "@/lib/novel"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { ResizeSplitter } from "@/components/ui/resize-splitter"
@@ -19,16 +19,153 @@ import { recordRecentView } from "./workbench-helpers"
 import { TitleBar } from "./title-bar"
 import { CommandPalette } from "./command-palette"
 import { useTranslation } from "react-i18next"
-import { HelpCircle, X } from "lucide-react"
+import { AlertTriangle, HelpCircle, X } from "lucide-react"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
+import {
+  useUnsavedCloseGuard,
+  useUnsavedRegistryDirty,
+  type UnsavedCloseGuardOptions,
+} from "./use-unsaved-close-guard"
 
 const USAGE_GUIDE_PROMPT_DISMISSED_KEY = "niko-buddy-usage-guide-prompt-dismissed"
 
 interface AppLayoutProps {
   onSwitchProject: () => void
+  /** 可选外部注入未保存变更标记（与 store/编辑器实时脏态合并）。 */
+  hasUnsavedChanges?: boolean
+  /** 可选关闭保护钩子配置（用于测试或定制窗口关闭收尾）。 */
+  closeGuardOptions?: Pick<UnsavedCloseGuardOptions, "isTauriEnv" | "getWindow" | "onConfirmClose">
 }
 
-export function AppLayout({ onSwitchProject }: AppLayoutProps) {
+function resolveBookAnalysisCopy(
+  task: BookAnalysisTask | null,
+  t: (key: string) => string,
+): { title: string; description: string; dismissLabel: string } {
+  if (!task) return { title: "", description: "", dismissLabel: "" }
+  const title = task.status === "running"
+    ? task.progress.stage === "extracting_characters"
+      ? t("appLayout.bookAnalysis.extractingCharacters")
+      : task.progress.stage === "analyzing_six_dimension"
+        ? t("appLayout.bookAnalysis.analyzingSixDimension")
+        : task.progress.stage === "generating_skills"
+          ? t("appLayout.bookAnalysis.generatingSkills")
+          : t("appLayout.bookAnalysis.running")
+    : task.status === "error"
+      ? t("appLayout.bookAnalysis.error")
+      : t("appLayout.bookAnalysis.completed")
+
+  const description = task.status === "running"
+    ? task.progress.stageLabel || t("appLayout.bookAnalysis.processing")
+    : task.status === "error"
+      ? task.error?.includes("应用重启")
+        ? t("appLayout.bookAnalysis.restartInterrupted")
+        : task.error || t("appLayout.bookAnalysis.errorDescription")
+      : task.progress.stageLabel || t("appLayout.bookAnalysis.completedDescription")
+
+  const dismissLabel = task.status === "running"
+    ? t("appLayout.bookAnalysis.handleLater")
+    : t("common.close")
+
+  return { title, description, dismissLabel }
+}
+
+function useAggregatedUnsavedChanges(explicitHasUnsavedChanges?: boolean): boolean {
+  const skillDirty = useWikiStore((s) => Boolean(s?.skillLibraryDraftDirty))
+  const writingSkillDirty = useWikiStore((s) => Boolean(s?.writingSkillLibraryDraftDirty))
+  const finalSaving = useWikiStore((s) => Boolean(s?.finalChapterSave?.saving))
+  const acpDraftPending = useAntigravityAcpStore((s) => Boolean(s?.hasRecentDraftWrite))
+  const editorDirty = useUnsavedRegistryDirty()
+  return Boolean(
+    explicitHasUnsavedChanges ||
+    skillDirty ||
+    writingSkillDirty ||
+    finalSaving ||
+    acpDraftPending ||
+    editorDirty,
+  )
+}
+
+function UnsavedCloseConfirmDialog({
+  open,
+  onStay,
+  onConfirmExit,
+}: {
+  open: boolean
+  onStay: () => void
+  onConfirmExit: () => void
+}) {
   const { t } = useTranslation()
+
+  useEffect(() => {
+    if (!open) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        onStay()
+      }
+    }
+    window.addEventListener("keydown", handleKeyDown)
+    return () => window.removeEventListener("keydown", handleKeyDown)
+  }, [open, onStay])
+
+  if (!open) return null
+
+  return (
+    <div
+      data-testid="unsaved-close-guard-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="unsaved-close-guard-title"
+      aria-describedby="unsaved-close-guard-desc"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onStay()
+      }}
+    >
+      <div className="w-full max-w-md rounded-lg border bg-background p-5 elevation-3">
+        <div className="flex items-start gap-2.5">
+          <AlertTriangle className="mt-0.5 h-5 w-5 shrink-0 text-warning-foreground" />
+          <div className="min-w-0">
+            <h2 id="unsaved-close-guard-title" className="text-base font-semibold">
+              {t("appLayout.closeGuard.title")}
+            </h2>
+            <p id="unsaved-close-guard-desc" className="mt-1.5 text-sm text-muted-foreground">
+              {t("appLayout.closeGuard.description")}
+            </p>
+            <p className="mt-2 rounded-md border border-warning/30 bg-warning/10 px-2.5 py-1.5 text-xs text-warning-foreground">
+              {t("appLayout.closeGuard.unsavedHint")}
+            </p>
+          </div>
+        </div>
+        <div className="mt-4 flex justify-end gap-2">
+          <button
+            type="button"
+            data-testid="unsaved-close-guard-stay"
+            onClick={onStay}
+            className="rounded-md border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent"
+          >
+            {t("appLayout.closeGuard.stay")}
+          </button>
+          <button
+            type="button"
+            data-testid="unsaved-close-guard-confirm"
+            onClick={onConfirmExit}
+            className="rounded-md bg-destructive px-3 py-1.5 text-xs font-medium text-white hover:bg-destructive/90"
+          >
+            {t("appLayout.closeGuard.confirmExit")}
+          </button>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOptions }: AppLayoutProps) {
+  const { t } = useTranslation()
+  const effectiveHasUnsavedChanges = useAggregatedUnsavedChanges(hasUnsavedChanges)
+  const closeGuard = useUnsavedCloseGuard({
+    hasUnsavedChanges: effectiveHasUnsavedChanges,
+    ...closeGuardOptions,
+  })
   const project = useWikiStore((s) => s.project)
   const activeView = useWikiStore((s) => s.activeView)
   // 工作台「最近使用」：只记视图 id 到 localStorage（批次三·12）
@@ -143,36 +280,17 @@ export function AppLayout({ onSwitchProject }: AppLayoutProps) {
     localStorage.setItem(USAGE_GUIDE_PROMPT_DISMISSED_KEY, "1")
   }, [])
 
-  const bookAnalysisTitle = latestBookAnalysisTask
-    ? latestBookAnalysisTask.status === "running"
-      ? latestBookAnalysisTask.progress.stage === "extracting_characters"
-        ? t("appLayout.bookAnalysis.extractingCharacters")
-        : latestBookAnalysisTask.progress.stage === "analyzing_six_dimension"
-          ? t("appLayout.bookAnalysis.analyzingSixDimension")
-          : latestBookAnalysisTask.progress.stage === "generating_skills"
-            ? t("appLayout.bookAnalysis.generatingSkills")
-            : t("appLayout.bookAnalysis.running")
-      : latestBookAnalysisTask.status === "error"
-        ? t("appLayout.bookAnalysis.error")
-        : t("appLayout.bookAnalysis.completed")
-    : ""
-
-  const bookAnalysisDescription = latestBookAnalysisTask
-    ? latestBookAnalysisTask.status === "running"
-      ? latestBookAnalysisTask.progress.stageLabel || t("appLayout.bookAnalysis.processing")
-      : latestBookAnalysisTask.status === "error"
-        ? latestBookAnalysisTask.error?.includes("应用重启")
-          ? t("appLayout.bookAnalysis.restartInterrupted")
-          : latestBookAnalysisTask.error || t("appLayout.bookAnalysis.errorDescription")
-        : latestBookAnalysisTask.progress.stageLabel || t("appLayout.bookAnalysis.completedDescription")
-    : ""
-
-  const bookAnalysisDismissLabel = latestBookAnalysisTask?.status === "running"
-    ? t("appLayout.bookAnalysis.handleLater")
-    : t("common.close")
+  const {
+    title: bookAnalysisTitle,
+    description: bookAnalysisDescription,
+    dismissLabel: bookAnalysisDismissLabel,
+  } = resolveBookAnalysisCopy(latestBookAnalysisTask, t)
 
   return (
-    <div className="flex h-screen flex-col bg-background text-foreground">
+    <div
+      className="flex h-screen flex-col bg-background text-foreground"
+      data-has-unsaved-changes={effectiveHasUnsavedChanges ? "true" : "false"}
+    >
       <TitleBar onOpenCommandPalette={() => setCommandPaletteOpen(true)} />
       {latestOutlineTask && (
         <div className="fixed bottom-3 right-3 z-50 w-80 rounded-lg border bg-background p-3 elevation-3">
@@ -385,6 +503,11 @@ export function AppLayout({ onSwitchProject }: AppLayoutProps) {
         </div>
       </div>
       <CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} />
+      <UnsavedCloseConfirmDialog
+        open={closeGuard.closeConfirmOpen}
+        onStay={closeGuard.cancelClose}
+        onConfirmExit={() => void closeGuard.confirmClose()}
+      />
     </div>
   )
 }

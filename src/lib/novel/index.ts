@@ -33,27 +33,7 @@ export { defaultCanonDualWriteDeps, getCanonRevision, loadDivergenceTrace, snaps
 export { activateCanonDualMigration, runCanonHistoryBackfill } from "./canon-backfill"
 export type { ActivateCanonDualMigrationDeps, CanonBackfillReport, CanonDualMigrationActivationReport } from "./canon-backfill"
 export { CANON_EDGE_KINDS, CANON_MODALITIES, normalizeEdgeKind, normalizeModality } from "./canon-wire-types"
-export type {
-  CanonArcClosureDto,
-  CanonBeatHitDto,
-  CanonClosureStateDto,
-  CanonConflictCaliberDto,
-  CanonEdgeFilter,
-  CanonEdgeKind,
-  CanonEntityUpsertDto,
-  CanonEpisodeDto,
-  CanonFactsKnownByResponse,
-  CanonModality,
-  CanonNarrativeModeDto,
-  CanonQueryBatchResponse,
-  CanonQueryResponse,
-  CanonSupersedeRequestDto,
-  CanonSupersedeResponse,
-  CanonSupersedeResultDto,
-  CanonUpsertEntitiesResponse,
-  CanonWriteResponse,
-  RawCanonEdge,
-} from "./canon-wire-types"
+export type { CanonArcClosureDto, CanonBeatHitDto, CanonClosureStateDto, CanonConflictCaliberDto, CanonEdgeFilter, CanonEdgeKind, CanonEntityUpsertDto, CanonEpisodeDto, CanonFactsKnownByResponse, CanonModality, CanonNarrativeModeDto, CanonQueryBatchResponse, CanonQueryResponse, CanonSupersedeRequestDto, CanonSupersedeResponse, CanonSupersedeResultDto, CanonUpsertEntitiesResponse, CanonWriteResponse, RawCanonEdge } from "./canon-wire-types"
 export { buildCanonEdgeFilter, getFactsKnownByPaged, queryCanonEdges, searchCanonHybrid } from "./canon-graph-client"
 export type { CanonFact, CanonQueryBatchResponseRaw, CanonSearchHit } from "./canon-graph-client"
 export { asOfSnapshot, diffCanonRevisions, distinctRecordedRevisions } from "./canon-revision-diff"
@@ -102,91 +82,20 @@ export { DATA_DOMAINS, domainRequiresTypedConfirm } from "./data-domain-registry
 export type { DataDomain } from "./data-domain-registry"
 export { listTrash, moveAllToTrash, moveDomainToTrash, purgeTrashStamp, restoreDomainFromTrash, statAllDomains } from "./data-manager"
 export type { DomainStat, TrashEntry } from "./data-manager"
-export {
-  buildDeAiRewriteMessages,
-  buildDeAiEditMessages,
-  buildQmQuaiSystemPrompt,
-  injectDeAiDirective,
-  loadSmartDeAiSkill,
-  loadUnifiedDeAiSkillPrompt,
-  resolveUnifiedDeAiRuntime,
-  runDeAiDetection,
-  runProjectDeAiDetection,
-  runProjectDeAiDualPass,
-  parseDeAiEditPlan,
-  parseDeAiEditPlanChecked,
-  applyDeAiSpanEdits,
-  extractDeAiChapterBody,
-  DEFAULT_DE_AI_MODE,
-} from "./de-ai-adapter"
-export type {
-  DeAiMode,
-  DeAiDetectionHit,
-  DeAiDetectResult,
-  DeAiSpanEdit,
-  DeAiSpanApplyResult,
-  DeAiEditPlanParseResult,
-  DeAiEditError,
-  UnifiedDeAiRuntimeResult,
-} from "./de-ai-adapter"
+export { buildDeAiRewriteMessages, buildDeAiEditMessages, buildQmQuaiSystemPrompt, injectDeAiDirective, loadSmartDeAiSkill, loadUnifiedDeAiSkillPrompt, resolveUnifiedDeAiRuntime, runDeAiDetection, runProjectDeAiDetection, runProjectDeAiDualPass, parseDeAiEditPlan, parseDeAiEditPlanChecked, applyDeAiSpanEdits, extractDeAiChapterBody, DEFAULT_DE_AI_MODE } from "./de-ai-adapter"
+export type { DeAiMode, DeAiDetectionHit, DeAiDetectResult, DeAiSpanEdit, DeAiSpanApplyResult, DeAiEditPlanParseResult, DeAiEditError, UnifiedDeAiRuntimeResult } from "./de-ai-adapter"
 export { acceptAllDeAiBatchDrafts, acceptDeAiBatchDraft, loadDeAiBatchState, rejectDeAiBatchDraft, runDeAiBatch } from "./de-ai-batch"
 export type { DeAiBatchOptions, DeAiBatchProgress, DeAiBatchSummary } from "./de-ai-batch"
 export { CHINESE_NOVEL_DE_AI_RULES, DE_AI_CATEGORIES, DE_AI_SEVERITIES, DE_AI_STRUCTURED_RULES, HUMANIZER_CAVITY_GUARD, filterRulesBySeverity, getGenreBaseline } from "./de-ai-rules"
 export type { DeAiCategory, DeAiSeverity, DeAiStructuredRule, GenreBaseline, WebNovelGenre } from "./de-ai-rules"
 export { BUILT_IN_DE_AI_SKILLS, createBlankProjectDeAiSkill, deAiSkillToUserSkill, deleteProjectDeAiSkill, getAllDeAiSkills, isDeAiSkillConfigCorruptError, loadDeAiSkillConfig, normalizeDeAiSkillConfig, recreateDeAiSkillConfig, resetBuiltInDeAiSkill, resolveAvailableDeAiSkills, resolveEffectiveDeAiSkill, restoreDeAiSkillConfigFromBackup, saveDeAiSkillConfig, setDeAiSkillEnabled, setDefaultDeAiSkill, updateDeAiSkill } from "./de-ai-skill-library"
 export type { DeAiSkill, DeAiSkillConfig } from "./de-ai-skill-library"
-export {
-  DE_AI_TIERED_OVERRIDES_FILE,
-  TIERED_DEAI_TABLE,
-  buildTieredDeAiOverrideDirective,
-  computeTieredDeAiStats,
-  createEmptyDeAiTieredOverrides,
-  detectTieredDeAi,
-  loadDeAiTieredOverrides,
-  loadEffectiveTieredDeAiTable,
-  mergeTieredDeAiTable,
-  normalizeDeAiTieredOverrides,
-  saveDeAiTieredOverrides,
-} from "./de-ai-tiered-table"
+export { DE_AI_TIERED_OVERRIDES_FILE, TIERED_DEAI_TABLE, buildTieredDeAiOverrideDirective, computeTieredDeAiStats, createEmptyDeAiTieredOverrides, detectTieredDeAi, loadDeAiTieredOverrides, loadEffectiveTieredDeAiTable, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, saveDeAiTieredOverrides } from "./de-ai-tiered-table"
 export type { DeAiTieredOverrides, TieredDeAiCategory, TieredDeAiEntry, TieredDeAiHit, TieredDeAiTier } from "./de-ai-tiered-table"
-export {
-  DEFAULT_TIERED_SECTION_CHAR_BUDGETS,
-  computeEffectiveContextTokenBudget,
-  computeRuntimeSkillBudgetTokens,
-  mapRuntimeStageToTaskKey,
-  resolveRuntimeSkillsForStage,
-} from "./runtime-skill-resolver"
-export type {
-  ExplicitSkillRef,
-  ResolveRuntimeSkillsInput,
-  ResolveRuntimeSkillsResult,
-  RuntimeSkillStage,
-} from "./runtime-skill-resolver"
-export {
-  BUILT_IN_CRAFT_PRESETS,
-  CUSTOM_CRAFT_PRESETS_FILE,
-  NOVEL_CONFIG_RELATIVE_FILE,
-  PRESET_BACKUPS_DIR,
-  PRESET_JOURNAL_FILE,
-  applyCraftPresetToProject,
-  computeMissingPresetSkills,
-  findCraftPresetById,
-  loadCraftPresetJournal,
-  loadCustomCraftPresets,
-  mergeFencedPresetHint,
-  parseCustomCraftPresetsJson,
-  rollbackLastCraftPreset,
-  saveCustomCraftPresets,
-  stripFencedPresetHint,
-} from "./craft-preset-applier"
-export type {
-  ApplyCraftPresetOptions,
-  ApplyCraftPresetResult,
-  CraftPresetDefinition,
-  CraftPresetJournalEntry,
-  CraftPresetJournalFile,
-  RollbackCraftPresetResult,
-} from "./craft-preset-applier"
+export { DEFAULT_TIERED_SECTION_CHAR_BUDGETS, computeEffectiveContextTokenBudget, computeRuntimeSkillBudgetTokens, mapRuntimeStageToTaskKey, resolveRuntimeSkillsForStage } from "./runtime-skill-resolver"
+export type { ExplicitSkillRef, ResolveRuntimeSkillsInput, ResolveRuntimeSkillsResult, RuntimeSkillStage } from "./runtime-skill-resolver"
+export { BUILT_IN_CRAFT_PRESETS, CUSTOM_CRAFT_PRESETS_FILE, NOVEL_CONFIG_RELATIVE_FILE, PRESET_BACKUPS_DIR, PRESET_JOURNAL_FILE, applyCraftPresetToProject, computeMissingPresetSkills, findCraftPresetById, loadCraftPresetJournal, loadCustomCraftPresets, mergeFencedPresetHint, parseCustomCraftPresetsJson, rollbackLastCraftPreset, saveCustomCraftPresets, stripFencedPresetHint } from "./craft-preset-applier"
+export type { ApplyCraftPresetOptions, ApplyCraftPresetResult, CraftPresetDefinition, CraftPresetJournalEntry, CraftPresetJournalFile, RollbackCraftPresetResult } from "./craft-preset-applier"
 export { DEFAULT_DEEP_CHAPTER_DEPS, runDeepChapterGeneration } from "./deep-chapter-generation"
 export type { DeepChapterDecisionGateKey, DeepChapterGateVerdict, DeepChapterDecisionGates, DeepChapterGenerationCallbacks, DeepChapterGenerationDeps, DeepChapterGenerationInput, DeepChapterGenerationResult, DeepChapterGenerationResumeCheckpoint } from "./deep-chapter-generation"
 export { resolveChapterLengthSpec } from "./deep-chapter-prompts"
@@ -323,8 +232,11 @@ export type { GoldenThreeChapterRequest } from "./golden-three-chapters"
 export { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS, narrativeEventsToGraphNodes, narrativeEventsToGraphEdges } from "./graph-adapter"
 export { queryInspectorState } from "./inspector-query"
 export type { InspectorSnapshot } from "./inspector-query"
-export type { InteractiveStoryGraph } from "./interactive-film-graph"
+export { buildInteractiveExport, exportInteractiveHtml, exportInteractiveInk, validateInteractiveGraph } from "./interactive-film-graph"
+export type { InkDiagnostic, InkExportResult, InkNodeKind, InteractiveEdge, InteractiveNode, InteractiveStoryGraph } from "./interactive-film-graph"
 export { loadInteractiveGraph, loadPlaySession, savePlaySession } from "./interactive-io"
+export { graphToJsonCanvas, jsonCanvasToGraph, parseJsonCanvas, previewJsonCanvasImport, serializeJsonCanvas } from "./json-canvas-interop"
+export type { GraphToJsonCanvasOptions, JsonCanvasBackgroundStyle, JsonCanvasDocument, JsonCanvasEdge, JsonCanvasEdgeMeta, JsonCanvasEnd, JsonCanvasFileNode, JsonCanvasGroupNode, JsonCanvasImportPreview, JsonCanvasLinkNode, JsonCanvasNode, JsonCanvasNodeBase, JsonCanvasNodeMeta, JsonCanvasNodeType, JsonCanvasParseResult, JsonCanvasSide, JsonCanvasTextNode } from "./json-canvas-interop"
 export { assertInvariantsNotDisabled, pickInvariantOverrides } from "./kb-governance"
 export { collectKbMetrics, collectKbMetricsLive } from "./kb-observability"
 export {

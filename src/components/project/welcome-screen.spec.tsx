@@ -14,6 +14,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils"
 import { WelcomeScreen } from "./welcome-screen"
+import { resetWelcomeWizardStorage } from "./welcome-wizard"
 import type { WikiProject } from "@/types/wiki"
 
 const mocks = vi.hoisted(() => {
@@ -93,6 +94,8 @@ function renderWelcome(
 }
 
 beforeEach(() => {
+  localStorage.clear()
+  resetWelcomeWizardStorage()
   mocks.state.novelMode = false
   // mockReset clears queued once-values from the previous test
   mocks.getRecentProjects.mockReset()
@@ -377,5 +380,16 @@ describe("WelcomeScreen", () => {
     await waitFor(() => {
       expect(screen.getByText("welcome.restoreBackup")).toBeInTheDocument()
     })
+  })
+
+  it("integrates WelcomeWizard: auto-collapses when recent projects exist and expands on click", async () => {
+    mocks.getRecentProjects.mockResolvedValue(PROJECTS)
+    renderWelcome()
+    await waitFor(() => {
+      expect(screen.getByText("Alpha Book")).toBeInTheDocument()
+    })
+    expect(screen.queryByTestId("welcome-wizard")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByTestId("welcome-wizard-expand"))
+    expect(screen.getByTestId("welcome-wizard")).toBeInTheDocument()
   })
 })

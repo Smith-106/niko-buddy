@@ -1,0 +1,204 @@
+// @vitest-environment jsdom
+// MIT License - Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: MIT
+
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { act, cleanup, renderHook } from "@testing-library/react"
+import {
+  clearAllEditorUnsaved,
+  hasRegisteredUnsavedEdits,
+  markEditorUnsaved,
+  useEditorUnsavedSignal,
+  useUnsavedCloseGuard,
+  useUnsavedRegistryDirty,
+  type ClosableWindowHandle,
+  type CloseRequestedEventLike,
+} from "./use-unsaved-close-guard"
+
+describe("useUnsavedCloseGuard", () => {
+  beforeEach(() => {
+    clearAllEditorUnsaved()
+  })
+
+  afterEach(() => {
+    cleanup()
+    clearAllEditorUnsaved()
+    vi.restoreAllMocks()
+  })
+
+  it("beforeunload：仅在 hasUnsavedChanges 为 true 时拦截并置空 returnValue", () => {
+    const { rerender } = renderHook(
+      ({ dirty }) => useUnsavedCloseGuard({ hasUnsavedChanges: dirty }),
+      { initialProps: { dirty: false } },
+    )
+
+    const cleanEvent = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent
+    window.dispatchEvent(cleanEvent)
+    expect(cleanEvent.defaultPrevented).toBe(false)
+
+    rerender({ dirty: true })
+    const dirtyEvent = new Event("beforeunload", { cancelable: true }) as BeforeUnloadEvent
+    window.dispatchEvent(dirtyEvent)
+    expect(dirtyEvent.defaultPrevented).toBe(true)
+  })
+
+  it("非 Tauri 环境安全降级：无报错且 requestClose 可正常收尾", async () => {
+    const onConfirmClose = vi.fn()
+    const { result, rerender } = renderHook(
+      ({ dirty }) =>
+        useUnsavedCloseGuard({
+          hasUnsavedChanges: dirty,
+          isTauriEnv: () => false,
+          onConfirmClose,
+        }),
+      { initialProps: { dirty: true } },
+    )
+
+    await act(async () => {
+      await result.current.requestClose()
+    })
+    expect(result.current.closeConfirmOpen).toBe(true)
+    expect(onConfirmClose).not.toHaveBeenCalled()
+
+    act(() => {
+      result.current.cancelClose()
+    })
+    expect(result.current.closeConfirmOpen).toBe(false)
+
+    rerender({ dirty: false })
+    await act(async () => {
+      await result.current.requestClose()
+    })
+    expect(onConfirmClose).toHaveBeenCalledTimes(1)
+  })
+
+  it("Tauri onCloseRequested：脏态拦截弹窗；取消留原地；确认放行再关闭不重复拦截", async () => {
+    let registeredHandler: ((event: CloseRequestedEventLike) => void | Promise<void>) | null = null
+    const unlisten = vi.fn()
+    const close = vi.fn(async () => {
+      const reentrantEvent = { preventDefault: vi.fn() }
+      await registeredHandler?.(reentrantEvent)
+      expect(reentrantEvent.preventDefault).not.toHaveBeenCalled()
+    })
+    const fakeWindow: ClosableWindowHandle = {
+      onCloseRequested: vi.fn(async (handler) => {
+        registeredHandler = handler
+        return unlisten
+      }),
+      close,
+    }
+    const onConfirmClose = vi.fn()
+
+    const { result, unmount } = renderHook(() =>
+      useUnsavedCloseGuard({
+        hasUnsavedChanges: true,
+        isTauriEnv: () => true,
+        getWindow: () => fakeWindow,
+        onConfirmClose,
+      }),
+    )
+
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(fakeWindow.onCloseRequested).toHaveBeenCalledTimes(1)
+    expect(registeredHandler).not.toBeNull()
+
+    // 触发第一次关闭请求 → 阻止默认关闭并弹出确认框
+    const firstEvent = { preventDefault: vi.fn() }
+    act(() => {
+      void registeredHandler?.(firstEvent)
+    })
+    expect(firstEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(result.current.closeConfirmOpen).toBe(true)
+
+    // 取消关闭 → 对话框关闭、窗口未关
+    act(() => {
+      result.current.cancelClose()
+    })
+    expect(result.current.closeConfirmOpen).toBe(false)
+    expect(close).not.toHaveBeenCalled()
+
+    // 再次请求关闭 → 弹窗；点击确认退出 → 执行回调并放行关闭
+    const secondEvent = { preventDefault: vi.fn() }
+    act(() => {
+      void registeredHandler?.(secondEvent)
+    })
+    expect(secondEvent.preventDefault).toHaveBeenCalledTimes(1)
+    expect(result.current.closeConfirmOpen).toBe(true)
+
+    await act(async () => {
+      await result.current.confirmClose()
+    })
+    expect(result.current.closeConfirmOpen).toBe(false)
+    expect(onConfirmClose).toHaveBeenCalledTimes(1)
+    expect(close).toHaveBeenCalledTimes(1)
+
+    unmount()
+    expect(unlisten).toHaveBeenCalledTimes(1)
+  })
+
+  it("异步 getWindow 在卸载后才完成时自动执行 unlisten 防止泄漏", async () => {
+    const unlisten = vi.fn()
+    let resolveWindow: (win: ClosableWindowHandle) => void = () => {}
+    const { unmount } = renderHook(() =>
+      useUnsavedCloseGuard({
+        hasUnsavedChanges: true,
+        isTauriEnv: () => true,
+        getWindow: () =>
+          new Promise<ClosableWindowHandle>((resolve) => {
+            resolveWindow = resolve
+          }),
+      }),
+    )
+
+    unmount()
+    await act(async () => {
+      resolveWindow({
+        onCloseRequested: async () => unlisten,
+        close: async () => {},
+      })
+      await Promise.resolve()
+    })
+    expect(unlisten).toHaveBeenCalledTimes(1)
+  })
+
+  it("markEditorUnsaved 与 useEditorUnsavedSignal 正确同步注册表、DOM 属性与 dataVersion 复位", () => {
+    const { result: registryHook } = renderHook(() => useUnsavedRegistryDirty())
+    expect(registryHook.current).toBe(false)
+    expect(hasRegisteredUnsavedEdits()).toBe(false)
+
+    act(() => {
+      markEditorUnsaved("manual-1", true)
+    })
+    expect(registryHook.current).toBe(true)
+    expect(document.body.dataset.unsavedChanges).toBe("true")
+
+    act(() => {
+      markEditorUnsaved("manual-1", false)
+    })
+    expect(registryHook.current).toBe(false)
+    expect(document.body.dataset.unsavedChanges).toBeUndefined()
+
+    const { result: signalHook, rerender, unmount } = renderHook(
+      ({ version }) => useEditorUnsavedSignal(version),
+      { initialProps: { version: 1 } },
+    )
+    act(() => {
+      signalHook.current.markDirty()
+    })
+    expect(registryHook.current).toBe(true)
+
+    // dataVersion 推进（模拟落盘完成）自动清脏
+    rerender({ version: 2 })
+    expect(registryHook.current).toBe(false)
+
+    // 再次标脏后卸载，也应自动清理
+    act(() => {
+      signalHook.current.markDirty()
+    })
+    expect(registryHook.current).toBe(true)
+    unmount()
+    expect(registryHook.current).toBe(false)
+  })
+})

@@ -78,7 +78,14 @@
       "title": "软件不知道怎么使用？点我",
       "description": "查看完整教程、用户手册和小说功能介绍。"
     },
-    "resizeSidebar": "调整侧边栏宽度"
+    "resizeSidebar": "调整侧边栏宽度",
+    "closeGuard": {
+      "title": "仍有未保存编辑或未处理草稿",
+      "description": "检测到当前存在未落盘的编辑内容或未处理草稿。直接退出可能导致最近修改丢失，确定要离开吗？",
+      "unsavedHint": "未保存编辑 / 未处理草稿：建议先留在编辑器完成保存或草稿处理。",
+      "stay": "留在编辑器",
+      "confirmExit": "确认退出"
+    }
   },
   "layout": {
     "focusMode": {
@@ -289,7 +296,46 @@
     "restoreBackup": "恢复先前数据",
     "restoreConfirmTitle": "恢复先前数据？",
     "restoreConfirmBody": "将从备份文件恢复项目数据。下一步会选择备份文件；现有同名项目可能被覆盖，请先确认已备份当前工作。",
-    "restoreConfirmGo": "选择备份并恢复"
+    "restoreConfirmGo": "选择备份并恢复",
+    "wizard": {
+      "title": "Writer-first 3 步创作引导",
+      "subtitle": "按创作工作流完成起步，随时可收起或跳过。",
+      "collapse": "收起引导",
+      "expand": "展开 3 步新手引导",
+      "stepProgress": "第 {{current}} / {{total}} 步",
+      "step1Tab": "1. 作品与基调",
+      "step2Tab": "2. 模型 / ACP",
+      "step3Tab": "3. Draft-first 保障",
+      "step1Title": "创建或打开作品，选定题材基调",
+      "step1Desc": "先选定创作模式与题材基调，再用本地目录保存章节正文、大纲与记忆资产。",
+      "modeLabel": "创作模式",
+      "modeNovel": "长篇小说模式（章节 + 记忆 + 门控）",
+      "modeWiki": "通用知识库模式（Wiki + 图谱）",
+      "toneLabel": "题材基调",
+      "toneFantasy": "东方玄幻 / 仙侠",
+      "toneMystery": "都市悬疑 / 推理",
+      "toneScifi": "科幻星际",
+      "toneRealistic": "现实情感 / 群像",
+      "toneGeneral": "自由创作 / 未定",
+      "createAction": "新建小说项目",
+      "openAction": "打开已有目录",
+      "step2Title": "模型配置或零 API Key 官方 ACP 就绪",
+      "step2Desc": "支持自有 API Key 直连，也可零 API Key 使用官方 Antigravity (ACP) 订阅，绝无中间代理。",
+      "ownKeyTitle": "自有 API Key 配置",
+      "ownKeyDesc": "配置 OpenAI、Anthropic、Google Gemini 或本地 Ollama，即刻驱动正文与审校。",
+      "ownKeyAction": "配置模型服务",
+      "acpTitle": "零 API Key 官方 Antigravity (ACP)",
+      "acpDesc": "无需填写 Key：建项后在左侧打开「Antigravity 面板 (ACP)」，启动官方未修改 agy acp 订阅协作，工具调用需人工逐条授权。",
+      "acpBadge": "官方合规直连 · 零 Node Gateway",
+      "step3Title": "Draft-first 创作保障与门控防线",
+      "step3Desc": "AI 生成的文本与修改建议默认进入草稿箱或建议笔记，仅在你确认采纳后才写入正式正文与正史记忆。",
+      "draftFirstRule1": "先草稿后正文：AI 续写与润色不会静默覆盖你当前编辑的章节。",
+      "draftFirstRule2": "固定门控优先级：Consistency (P0) > Anti-AI (P1) > Quality (P2)，设定一致性永远优先。",
+      "draftFirstRule3": "退出保护就绪：窗口关闭前如仍有未保存编辑或未处理草稿，将弹出防丢确认。",
+      "prev": "上一步",
+      "next": "下一步",
+      "finishAndHide": "完成并隐藏引导"
+    }
   },
   "sidebar": {
     "knowledge": "章节",
@@ -2018,7 +2064,17 @@
     "inspectorClose": "关闭详情面板",
     "searchNoResults": "未匹配到相关节点",
     "nodeSearchPlaceholder": "在图谱中搜索节点...",
-    "searchClear": "清空搜索"
+    "searchClear": "清空搜索",
+    "jsonCanvasBadge": "JSON Canvas 1.0 (.canvas)",
+    "exportCanvas": "导出 .canvas",
+    "importCanvas": "导入 .canvas",
+    "pickCanvasFile": "选择 .canvas 文件",
+    "pasteCanvasPlaceholder": "或直接粘贴 JSON Canvas 1.0 内容进行校验预览…",
+    "previewCanvasImport": "解析预览",
+    "canvasImportSummary": "新增节点 +{{addedNodes}} · 更新节点 ~{{updatedNodes}} · 新增连线 +{{addedEdges}} · 分组 {{groups}}",
+    "confirmCanvasMerge": "确认合并到视图",
+    "exportCanvasSuccess": "已导出 .canvas：{{path}}",
+    "importCanvasMerged": "已合并 .canvas 预览到当前图谱视图"
   },
   "time": {
     "justNow": "刚刚",
@@ -2894,7 +2950,21 @@
       "created": "已创建场景 {{num}}",
       "chapterNotFound": "未找到第{{num}}章文件",
       "deleted": "已删除第{{num}}章文件",
-      "deleteFailed": "删除第{{num}}章失败"
+      "deleteFailed": "删除第{{num}}章失败",
+      "modeGrid": "排序网格",
+      "modeCanvas": "自由 2D 画布",
+      "dragCard": "拖拽第{{num}}章",
+      "moveUp": "前移草案序位",
+      "moveDown": "后移草案序位",
+      "move2d": "移动第{{num}}章坐标",
+      "nudge2d": "偏移卡片位置",
+      "draftTitle": "章节重排草案预览（Draft-first · 未改动正式正文）",
+      "draftCompare": "重排前：{{before}} ｜ 重排后：{{after}}",
+      "applyDraft": "应用排序草案",
+      "discardDraft": "放弃草案",
+      "draftSaved": "已保存排序草案至 .niko-buddy/corkboard-draft.json（正式章节未改写）",
+      "draftSaveFailed": "保存排序草案失败",
+      "draftDiscarded": "已放弃排序草案，恢复原始章节序位"
     },
     "plotgrid": {
       "title": "情节矩阵",
@@ -2905,7 +2975,18 @@
       "chapterShort": "第{{num}}章",
       "noChapters": "暂无章节列",
       "noChaptersHint": "保存正式章节快照后，矩阵将出现章节列",
-      "openChapter": "打开第{{num}}章"
+      "openChapter": "打开第{{num}}章",
+      "modeMatrix": "矩阵表格",
+      "modeSubway": "情节线地铁图",
+      "subwayLegendTitle": "Story Threads 六态：",
+      "threadState": {
+        "planted": "埋设",
+        "foreshadowed": "暗伏",
+        "advanced": "推进",
+        "active": "活跃",
+        "cliffhanger": "悬念",
+        "resolved": "回收"
+      }
     },
     "coverWorkbench": {
       "title": "封面 Prompt 工作台",
@@ -3169,7 +3250,27 @@
       "stage_pre_write_prompt": "正文前提示注入 (pre_write_prompt)",
       "stage_post_draft_light_check": "成稿后轻量检查 (post_draft_light_check)",
       "stage_pre_six_dim_review": "六维审查前 (pre_six_dim_review)",
-      "stage_post_gate_literary_polish": "门控后文学润色 (post_gate_literary_polish)"
+      "stage_post_gate_literary_polish": "门控后文学润色 (post_gate_literary_polish)",
+      "tabForm": "表单配置",
+      "tabDag": "DAG 拓扑",
+      "tabFilm": "互动影游画布",
+      "dagTitle": "深章生成 DAG 拓扑与变量作用域",
+      "dagHint": "点击节点高亮上下游连线并切换焦点；P0 一致性硬门强制锁定不可禁用",
+      "dagGroupFixed": "固定 Fixed",
+      "dagGroupFree": "自由 Free",
+      "dagDisableStage": "禁用阶段",
+      "dagEnableStage": "启用阶段",
+      "dagInspectorHint": "阶段变量作用域展示输入上下文与输出产物，可结合表单保存策略。",
+      "dagInboundLabel": "上游依赖",
+      "dagOutboundLabel": "下游去向",
+      "filmTitle": "互动影游分支画布",
+      "filmSampleBadge": "内置示例拓扑",
+      "filmProjectBadge": "项目 .novel/interactive-graph.json",
+      "filmUseProject": "切回项目影游图",
+      "filmUseSample": "预览内置示例分支",
+      "canvasFallback": "画布拓扑预览已就绪（无 ResizeObserver 环境降级）",
+      "filmDiagOk": "分支校验通过（共 {{count}} 个叙事节点，0 项告警）",
+      "filmDiagWarn": "检测到 {{count}} 项图校验告警"
     },
     "styleEngine": {
       "title": "写法引擎 · 风格预设",
@@ -6017,6 +6118,27 @@
       "drawerTitle": "诊断输出 (stderr, {{count}})",
       "empty": "暂无 stderr 诊断输出。",
       "clear": "清空日志"
+    }
+  },
+  "editor": {
+    "inlineHints": {
+      "toggleLabel": "内联审校",
+      "toggleTooltip": "开启或关闭本地确定性 Show/Tell 与口吻一致性提示（零 LLM 调用）",
+      "statusClean": "无待提醒项",
+      "statusCount": "{{count}} 条提示",
+      "notesCount": "{{count}} 条建议笔记",
+      "popoverTitle": "Tidy Scan 本地内联审校（零 LLM）",
+      "popoverSubtitle": "点击条目可高亮定位段落；采纳仅存入建议笔记，绝不自动改写正文。",
+      "emptyHint": "当前段落未检测到明显抽象告知词或口吻违和信号。",
+      "kindShowTell": "Show / Tell",
+      "kindVoice": "角色口吻",
+      "lineLabel": "第 {{line}} 行",
+      "locate": "定位",
+      "adoptNote": "采纳为建议笔记",
+      "dismiss": "忽略本条",
+      "notesSectionTitle": "已采纳建议笔记（Draft-first · 未改写正文）",
+      "removeNote": "移除笔记",
+      "closePopover": "收起审校列表"
     }
   }
 }

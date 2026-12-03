@@ -16,6 +16,10 @@ import { isImeComposing } from "@/lib/keyboard-utils"
 import { FrontmatterPanel } from "@/components/editor/frontmatter-panel"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { ChapterGatingProgress } from "./wiki-gating-progress"
+import { useWikiStore } from "@/stores/wiki-store"
+import { useEditorUnsavedSignal } from "@/components/layout/use-unsaved-close-guard"
+import { WikiEditorInlineHints, type InlineSuggestionNote } from "./wiki-editor-inline-hints"
+import type { InlineHintDiagnostic } from "./wiki-editor-gutter-helpers"
 import {
   rebuildChapterBody,
   splitChapterHeading,
@@ -37,11 +41,36 @@ interface WritingTextareaProps {
   selectionActionDisabled?: boolean
   highlightRequest?: PendingEditorHighlight | null
   onHighlightHandled?: () => void
+  onAdoptHintNote?: (note: InlineSuggestionNote) => void
 }
 
 interface FloatingToolbarPosition {
   top: number
   left: number
+}
+
+function autoResizeTextarea(el: HTMLTextAreaElement | null): void {
+  if (!el) return
+  let scrollContainer: HTMLElement | null = null
+  let savedScrollTop = 0
+  let savedScrollLeft = 0
+  let parent: HTMLElement | null = el.parentElement
+  while (parent) {
+    const overflowY = window.getComputedStyle(parent).overflowY
+    if (overflowY === "auto" || overflowY === "scroll") {
+      scrollContainer = parent
+      savedScrollTop = parent.scrollTop
+      savedScrollLeft = parent.scrollLeft
+      break
+    }
+    parent = parent.parentElement
+  }
+  el.style.height = "auto"
+  el.style.height = `${el.scrollHeight}px`
+  if (scrollContainer) {
+    scrollContainer.scrollTop = savedScrollTop
+    scrollContainer.scrollLeft = savedScrollLeft
+  }
 }
 
 function WritingTextarea({
@@ -52,7 +81,10 @@ function WritingTextarea({
   selectionActionDisabled = false,
   highlightRequest,
   onHighlightHandled,
+  onAdoptHintNote,
 }: WritingTextareaProps) {
+  const dataVersion = useWikiStore((s) => s?.dataVersion ?? 0)
+  const { markDirty } = useEditorUnsavedSignal(dataVersion)
   const initial = useMemo(() => splitChapterHeading(content), [content])
   const [heading, setHeading] = useState(initial.heading)
   const [value, setValue] = useState(initial.body)
@@ -100,35 +132,9 @@ function WritingTextarea({
     onSave(h ? `# ${h}\n\n${b}` : b)
   }, [onSave])
 
-  const resize = useMemo(
-    () => () => {
-      const el = textareaRef.current
-      if (!el) return
-      // 找到外层滚动容器，保存滚动位置防止跳动
-      let scrollContainer: HTMLElement | null = null
-      let savedScrollTop = 0
-      let savedScrollLeft = 0
-      let parent: HTMLElement | null = el.parentElement
-      while (parent) {
-        const overflowY = window.getComputedStyle(parent).overflowY
-        if (overflowY === "auto" || overflowY === "scroll") {
-          scrollContainer = parent
-          savedScrollTop = parent.scrollTop
-          savedScrollLeft = parent.scrollLeft
-          break
-        }
-        parent = parent.parentElement
-      }
-      el.style.height = "auto"
-      el.style.height = `${el.scrollHeight}px`
-      // 恢复外层滚动容器的滚动位置
-      if (scrollContainer) {
-        scrollContainer.scrollTop = savedScrollTop
-        scrollContainer.scrollLeft = savedScrollLeft
-      }
-    },
-    [],
-  )
+  const resize = useCallback(() => {
+    autoResizeTextarea(textareaRef.current)
+  }, [])
 
   useEffect(() => {
     resize()
@@ -243,8 +249,26 @@ function WritingTextarea({
     setToolbarPosition(null)
   }, [selection, onSelectionAction])
 
+  const locateHint = useCallback((hint: InlineHintDiagnostic) => {
+    const textarea = textareaRef.current
+    if (!textarea) return
+    const start = Math.max(0, Math.min(hint.startOffset, textarea.value.length))
+    const end = Math.max(start, Math.min(hint.endOffset, textarea.value.length))
+    textarea.focus()
+    textarea.setSelectionRange(start, end)
+    const lineHeight = Number.parseFloat(window.getComputedStyle(textarea).lineHeight || "32") || 32
+    textarea.scrollTop = Math.max(0, (hint.line - 1) * lineHeight - textarea.clientHeight / 3)
+    refreshSelection()
+  }, [refreshSelection])
+
   return (
     <div className="relative flex w-full flex-col">
+      <WikiEditorInlineHints
+        text={value}
+        onLocateHint={locateHint}
+        onAdoptHintNote={onAdoptHintNote}
+        showWavyGutter
+      />
       {selection && toolbarPosition && onSelectionAction ? (
         <div
           data-selection-toolbar="true"
@@ -280,6 +304,7 @@ function WritingTextarea({
           setValue(next)
           setSelection(null)
           setToolbarPosition(null)
+          markDirty()
           rebuild(heading, next)
         }}
         onSelect={refreshSelection}
@@ -307,6 +332,7 @@ function WritingTextarea({
           const end = target.selectionEnd
           const next = `${value.slice(0, start)}\n　　${value.slice(end)}`
           setValue(next)
+          markDirty()
           rebuild(heading, next)
           requestAnimationFrame(() => {
             const caret = start + 3
@@ -328,6 +354,9 @@ function WritingTextarea({
 }
 
 function WikiEditorInner({ content, onSave }: WikiEditorInnerProps) {
+  const dataVersion = useWikiStore((s) => s?.dataVersion ?? 0)
+  const { markDirty } = useEditorUnsavedSignal(dataVersion)
+
   useEditor(
     (root) =>
       Editor.make()
@@ -336,6 +365,7 @@ function WikiEditorInner({ content, onSave }: WikiEditorInnerProps) {
           ctx.set(rootCtx, root)
           ctx.set(defaultValueCtx, content)
           ctx.get(listenerCtx).markdownUpdated((_ctx, markdown) => {
+            markDirty()
             onSave(markdown)
           })
         })
@@ -359,6 +389,7 @@ interface WikiEditorProps {
   selectionActionDisabled?: boolean
   highlightRequest?: PendingEditorHighlight | null
   onHighlightHandled?: () => void
+  onAdoptHintNote?: (note: InlineSuggestionNote) => void
 }
 
 function wrapBareMathBlocks(text: string): string {
@@ -377,6 +408,7 @@ export function WikiEditor({
   selectionActionDisabled = false,
   highlightRequest,
   onHighlightHandled,
+  onAdoptHintNote,
 }: WikiEditorProps) {
   // Default to read mode (ReactMarkdown render). Edit mode swaps
   // in Milkdown WYSIWYG. We default to read because:
@@ -465,6 +497,7 @@ export function WikiEditor({
                 selectionActionDisabled={selectionActionDisabled}
                 highlightRequest={highlightRequest}
                 onHighlightHandled={onHighlightHandled}
+                onAdoptHintNote={onAdoptHintNote}
               />
             </div>
           </div>
@@ -472,6 +505,7 @@ export function WikiEditor({
           <MilkdownProvider>
             <div className="prose prose-invert min-w-0 max-w-none overflow-hidden p-6">
               {!immersiveWriting && frontmatter && <FrontmatterPanel data={frontmatter} />}
+              <WikiEditorInlineHints text={body} onAdoptHintNote={onAdoptHintNote} />
               <WikiEditorInner content={processedBody} onSave={handleSave} />
             </div>
           </MilkdownProvider>

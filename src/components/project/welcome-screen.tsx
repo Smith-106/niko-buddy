@@ -8,6 +8,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { importBackup } from "@/lib/backup/import"
 import { toErrorMessage } from "@/lib/utils"
 import { toast } from "@/lib/toast"
+import { WelcomeWizard } from "./welcome-wizard"
 
 interface WelcomeScreenProps {
   onCreateProject: () => void
@@ -98,54 +99,13 @@ export function WelcomeScreen({
           </Button>
         </div>
 
-        {/* 新手引导：首次无项目时显示3步快速上手（ISO 3.4.2 learnability + 3.4.8 self-descriptiveness） */}
-        {recentProjects.length === 0 && (
-          <div className="w-full max-w-md rounded-lg border bg-muted/30 p-4">
-            <div className="mb-3 text-sm font-medium">
-              {t("welcome.quickStart", { defaultValue: "快速上手" })}
-            </div>
-            <ol className="space-y-2 text-xs text-muted-foreground">
-              <li className="flex gap-2">
-                <span className="font-medium text-foreground">1.</span>
-                {/* F2（Round-1 评估）：第 1 步可点击，直达新建项目（含内联 LLM 配置 + 跳过提示） */}
-                <button
-                  type="button"
-                  onClick={onCreateProject}
-                  className="text-left underline decoration-dotted underline-offset-2 hover:text-foreground"
-                  aria-label={t("welcome.quickStart1Action", { defaultValue: "新建项目，开始快速上手第一步" })}
-                >
-                  {t("welcome.quickStart1", {
-                    defaultValue: novelMode
-                      ? "新建小说：选一个文件夹存放书稿和记忆"
-                      : "新建项目 —— 选择目录，创建 wiki 知识库工作区",
-                  })}
-                </button>
-              </li>
-              <li className="flex gap-2">
-                <span className="font-medium text-foreground">2.</span>
-                <button
-                  type="button"
-                  data-testid="welcome-configure-llm"
-                  onClick={onConfigureLlm ?? onCreateProject}
-                  className="text-left underline decoration-dotted underline-offset-2 hover:text-foreground"
-                >
-                {t("welcome.quickStart2", {
-                  defaultValue:
-                    "配置 AI 模型（零 API Key 也可直接写作）：可在新建窗口配置 API Key，或建项后打开左侧「Antigravity 面板 (ACP)」直接使用官方 Antigravity 订阅",
-                })}
-                </button>
-              </li>
-              <li className="flex gap-2">
-                <span className="font-medium text-foreground">3.</span>
-                {t("welcome.quickStart3", {
-                  defaultValue: novelMode
-                    ? "开始写作：AI 写的内容先放进草稿，你点「采纳」后才写入正文和记忆"
-                    : "使用功能 —— 搜索/图谱/导入导出在顶部工具栏",
-                })}
-              </li>
-            </ol>
-          </div>
-        )}
+        {/* Writer-first 3 步交互引导（兼容 quick-start 入口与折叠持久化） */}
+        <WelcomeWizard
+          onCreateProject={onCreateProject}
+          onOpenProject={onOpenProject}
+          onConfigureLlm={onConfigureLlm}
+          hasRecentProjects={recentProjects.length > 0}
+        />
 
         {recentProjects.length > 0 && (
           <div className="w-full max-w-md">
