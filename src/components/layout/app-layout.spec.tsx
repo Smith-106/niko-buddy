@@ -134,6 +134,8 @@ vi.mock("@/components/error-boundary", () => ({
 }))
 
 import { AppLayout } from "./app-layout"
+import { clearAllEditorUnsaved, markEditorUnsaved } from "./use-unsaved-close-guard"
+import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
 
 function outlineTask(overrides: Record<string, unknown> = {}): Record<string, unknown> {
   return {
@@ -171,6 +173,8 @@ beforeEach(() => {
   vi.clearAllMocks()
   setupDomGlobals()
   localStorage.clear()
+  clearAllEditorUnsaved()
+  useAntigravityAcpStore.setState({ hasRecentDraftWrite: false })
   mocks.wikiState.project = { id: "p1", name: "Novel", path: "/proj" }
   mocks.wikiState.activeView = "wiki"
   mocks.outlineState.tasks = []
@@ -182,6 +186,8 @@ beforeEach(() => {
 
 afterEach(() => {
   rtlCleanup()
+  clearAllEditorUnsaved()
+  useAntigravityAcpStore.setState({ hasRecentDraftWrite: false })
   vi.restoreAllMocks()
 })
 
@@ -603,5 +609,90 @@ describe("命令面板与专注模式热键", () => {
       child.removeEventListener("keydown", stopInBubble)
       view.unmount()
     }
+  })
+})
+
+describe("窗口退出防丢保护集成", () => {
+  it("从编辑器脏注册表与 ACP 草稿信号汇聚 hasUnsavedChanges", () => {
+    const view = render(<AppLayout onSwitchProject={() => {}} />)
+    const root = view.container.firstElementChild as HTMLElement
+    expect(root.dataset.hasUnsavedChanges).toBe("false")
+
+    act(() => {
+      markEditorUnsaved("wiki-1", true)
+    })
+    expect(root.dataset.hasUnsavedChanges).toBe("true")
+
+    act(() => {
+      markEditorUnsaved("wiki-1", false)
+    })
+    expect(root.dataset.hasUnsavedChanges).toBe("false")
+
+    act(() => {
+      useAntigravityAcpStore.setState({ hasRecentDraftWrite: true })
+    })
+    expect(root.dataset.hasUnsavedChanges).toBe("true")
+    view.unmount()
+  })
+
+  it("Tauri 关闭拦截弹出 role=dialog 确认框：留在编辑器与确认退出路径完整", async () => {
+    let closeHandler: ((ev: { preventDefault: () => void }) => void) | null = null
+    const closeWin = vi.fn(async () => {})
+    const onConfirmClose = vi.fn()
+    const view = render(
+      <AppLayout
+        onSwitchProject={() => {}}
+        hasUnsavedChanges
+        closeGuardOptions={{
+          isTauriEnv: () => true,
+          getWindow: () => ({
+            onCloseRequested: async (cb) => {
+              closeHandler = cb
+              return () => {}
+            },
+            close: closeWin,
+          }),
+          onConfirmClose,
+        }}
+      />,
+    )
+
+    await flushAsync()
+    expect(closeHandler).not.toBeNull()
+
+    const preventDefault = vi.fn()
+    act(() => {
+      closeHandler?.({ preventDefault })
+    })
+    expect(preventDefault).toHaveBeenCalledTimes(1)
+
+    const dialog = screen.getByRole("dialog")
+    expect(dialog).toBeInTheDocument()
+    expect(screen.getByText("appLayout.closeGuard.title")).toBeInTheDocument()
+
+    // 点击「留在编辑器」关闭弹窗且不触发窗口关闭
+    fireEvent.click(screen.getByTestId("unsaved-close-guard-stay"))
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+    expect(closeWin).not.toHaveBeenCalled()
+
+    // 再次请求关闭后按 Escape 同样取消退出
+    act(() => {
+      closeHandler?.({ preventDefault: vi.fn() })
+    })
+    expect(screen.getByRole("dialog")).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument()
+
+    // 再次请求关闭后点「确认退出」触发收尾回调与窗口关闭
+    act(() => {
+      closeHandler?.({ preventDefault: vi.fn() })
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByTestId("unsaved-close-guard-confirm"))
+      await Promise.resolve()
+    })
+    expect(onConfirmClose).toHaveBeenCalledTimes(1)
+    expect(closeWin).toHaveBeenCalledTimes(1)
+    view.unmount()
   })
 })

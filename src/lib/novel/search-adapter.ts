@@ -11,7 +11,7 @@ import {
   type ChunkAnnotationStore,
 } from "./chunk-annotation"
 import { loadSnapshot, listSnapshots } from "./chapter-ingest"
-import { rankByBm25, tokenizeForBm25 } from "./bm25-ranking"
+import { decomposeNovelQuery, rankByBm25, tokenizeForBm25 } from "./bm25-ranking"
 import { loadFtsIndex, searchFtsIndex, searchWikiFtsNative } from "./fts-index"
 import { computeQueryHash, createRetrievalTrace } from "./retrieval-trace"
 import { searchReferencePack } from "./reference-pack-reader"
@@ -28,7 +28,21 @@ import {
   normalizeResultPath,
   rankSourceResults,
   withTimeout,
+  type DeduplicateRetrievalOptions,
 } from "./retrieval-source-pipeline"
+import {
+  sanitizeContextWithFirewall,
+  sanitizeRetrievalBatchWithFirewall,
+} from "./context-firewall"
+import {
+  DEFAULT_CONFIDENCE_RERANK_TAU,
+  routeNovelQueryTier,
+  shouldTriggerConfidenceRerank,
+  shouldTriggerMultiQueryFanout,
+  type DualLevelKeywords,
+  type QueryTierDecision,
+} from "./retrieval-confidence-gate"
+import { loadSourceTaintLedger, type SourceTaintLedger } from "./source-taint-tracker"
 // P1-IMP-14: 向量检索孪生（本文件 runVectorSearch / context-engine runVectorSearchForContext）
 // 公共核心抽到独立模块 —— 不挂本文件导出面，避免 context-engine.spec / 
 // context-pack-freeze.spec 的 vi.mock("./search-adapter") 整体替换后拿到 undefined。
@@ -41,6 +55,8 @@ import { collectGraphScoredSnippets } from "./graph-search-shared"
 import {
   assertNoTechLeak,
   filterAuthoritative,
+  fuseAcrossQueries,
+  generateMultiQueries,
   kbRoutingView,
   routeByQueryIntent,
   tokensForKbMatch,
@@ -48,6 +64,28 @@ import {
   SEARCH_RECIPES,
 } from "./search-strategy"
 import type { KbGap } from "./search-strategy"
+export {
+  annotateChunk,
+  annotationBoost,
+  applyHitlChunkAnnotation,
+  chunkAnnotationsPath,
+  createEmptyChunkAnnotationStore,
+  getAnnotationHistory,
+  getChunkAnnotationSummary,
+  loadChunkAnnotations,
+  mergeAnnotationTagAliases,
+  pruneStaleAnnotations,
+  saveChunkAnnotations,
+} from "./chunk-annotation"
+export type {
+  AnnotationPolarity,
+  ChunkAnnotation,
+  ChunkAnnotationHistoryAction,
+  ChunkAnnotationHistoryEntry,
+  ChunkAnnotationStore,
+  ChunkAnnotationSummary,
+  HitlAnnotationInput,
+} from "./chunk-annotation"
 export {
   assertNoTechLeak,
   filterAuthoritative,
@@ -127,6 +165,18 @@ export interface NovelSearchParams {
   rerankConfig?: RerankConfig
   /** W2-2: 显式 LLM 配置，透传至 rerankCandidates 避免读全局 store。 */
   llmConfig?: LlmConfig
+  /** MOD-06-ts: 启用 skip tier 零成本短路（空/寒暄查询直接返回空集）。 */
+  enableQueryTierSkip?: boolean
+  /** MOD-06-ts: 置信重排与 multi-query 扇出触发阈值 τ（默认 0.5）。 */
+  confidenceRerankTau?: number
+  /** MOD-06-ts: 严格置信闸门（<=1 候选同样短路跳过 rerankCandidates）。 */
+  strictConfidenceGate?: boolean
+  /** MOD-06-ts: 启用 τ=0.5 门控的 multi-query 扇出与融合。 */
+  enableMultiQueryFanout?: boolean
+  /** MOD-09: 可选显式污点台账；省略且存在召回候选时按需加载 `.novel/source-taint-ledger.json`。 */
+  taintLedger?: SourceTaintLedger | null
+  /** MOD-09: 是否将 `needs_review: true` 污点章节完全剔除出检索直通池（默认仅 RRF 0.1x 降权后置）。 */
+  excludeTaintedFromDirectPool?: boolean
 }
 
 export interface NovelSearchResult {
@@ -196,79 +246,150 @@ async function applyChunkAnnotationBoost(
     .map((entry) => entry.item)
 }
 
-export async function novelMixedSearch(params: NovelSearchParams): Promise<NovelSearchResult[]> {
-  const pp = normalizePath(params.projectPath)
-  const topK = params.topK ?? 5
+async function selectSearchCandidatesWithRecipe(
+  pp: string,
+  params: NovelSearchParams,
+  annotated: NovelSearchResult[],
+  topK: number,
+): Promise<NovelSearchResult[]> {
+  const recipe = params.recipe ?? "default"
+  if (recipe === "default" || !Object.prototype.hasOwnProperty.call(SEARCH_RECIPES, recipe)) {
+    return annotated.slice(0, topK)
+  }
+  let graph: unknown = params.graph
+  let graphBuildFailed = false
+  const hasAnchorsOrTask =
+    (params.anchors && params.anchors.length > 0) ||
+    (typeof params.task === "string" && params.task.trim().length > 0)
+
+  if (!graph && (recipe === "local" || recipe === "balanced") && hasAnchorsOrTask) {
+    try {
+      const { buildRetrievalGraph } = await import("@/lib/graph-relevance")
+      graph = await buildRetrievalGraph(pp)
+    } catch (err) {
+      logger.warn(
+        "Novel Search",
+        "[novelMixedSearch] Failed to build retrieval graph for recipe, falling back to default slice",
+        { error: toErrorMessage(err) },
+      )
+      graphBuildFailed = true
+    }
+  }
+  if (graphBuildFailed) return annotated.slice(0, topK)
+  try {
+    return applySearchRecipe(annotated, {
+      recipe,
+      topK,
+      anchors: params.anchors,
+      task: params.task,
+      graph,
+    })
+  } catch (err) {
+    logger.warn(
+      "Novel Search",
+      "[novelMixedSearch] Recipe execution failed, falling back to default slice",
+      { error: toErrorMessage(err) },
+    )
+    return annotated.slice(0, topK)
+  }
+}
+
+async function runConfidenceGatedRerank(
+  params: NovelSearchParams,
+  truncated: NovelSearchResult[],
+  topK: number,
+): Promise<NovelSearchResult[]> {
+  const gate = shouldTriggerConfidenceRerank(
+    truncated,
+    params.confidenceRerankTau ?? DEFAULT_CONFIDENCE_RERANK_TAU,
+  )
+  const shouldInvoke = truncated.length <= 1 ? params.strictConfidenceGate !== true : gate.shouldRerank
+
+  params.spans?.span("rerank_trigger", {
+    candidates: truncated.length,
+    decision: truncated.length > 1 && gate.shouldRerank ? "rerank" : "skip",
+  })
+
+  if (!shouldInvoke) {
+    return truncated.slice(0, topK)
+  }
+
+  return rerankCandidates(
+    params.query,
+    truncated.map((item) => ({
+      ...item,
+      id: `${item.type}:${normalizeResultPath(item.path)}`,
+      source: item.type,
+    })),
+    {
+      topK,
+      purpose: "用于小说剧情搜索，优先返回最能支撑当前剧情推进、设定一致性和记忆调用的结果。",
+      ...(params.offlineMode !== undefined ? { offlineMode: params.offlineMode } : {}),
+      ...(params.rerankConfig !== undefined ? { rerankConfig: params.rerankConfig } : {}),
+      ...(params.llmConfig !== undefined ? { llmConfig: params.llmConfig } : {}),
+    },
+  )
+}
+
+async function runMultiQueryFanoutIfEnabled(
+  pp: string,
+  params: NovelSearchParams,
+  initialResults: NovelSearchResult[],
+  topK: number,
+  tierDecision?: QueryTierDecision,
+  taintOptions?: DeduplicateRetrievalOptions,
+): Promise<NovelSearchResult[]> {
+  if (!params.enableMultiQueryFanout) return initialResults
+  const tau = params.confidenceRerankTau ?? DEFAULT_CONFIDENCE_RERANK_TAU
+  const fanout = shouldTriggerMultiQueryFanout({
+    query: params.query,
+    initialCandidates: initialResults,
+    tau,
+    tierDecision,
+  })
+  if (!fanout.shouldFanout) return initialResults
+
+  const subQueries = generateMultiQueries(params.query, decomposeNovelQuery(params.query), {
+    maxQueries: fanout.maxQueries,
+  })
+  const extraQueries = subQueries.slice(1)
+  if (extraQueries.length === 0) return initialResults
+
   const authoritativeOnly = params.authoritativeOnly === true
-  // authoritativeOnly 开启时对多源分支过采样前置过滤，防止非权威结果占满单源 topK 挤出权威命中。
   const branchLimit = authoritativeOnly ? Math.max(topK * 3, 15) : topK
-  const results: RankedNovelSearchResult[] = []
-
-  // R0-c：链头 span（分词）——复用 BM25 同一分词器（tokenizeForBm25），观测不改变分词。
-  params.spans?.span("tokenize", { tokens: tokenizeForBm25(params.query).length })
-
-  const promises: Promise<void>[] = []
-
-  if (params.includeKeyword !== false) {
-    const pKeyword = runSearchBranch(
-      "keyword",
-      searchKeywordWithFtsFallback(pp, params.query, topK, branchLimit, authoritativeOnly, params.offlineMode),
-    ).then((scoped) => {
-      results.push(...rankSourceResults(scoped))
-    })
-    promises.push(pKeyword)
-  }
-
-  if (params.includeVector) {
-    const pVector = runSearchBranch("vector", runVectorSearch(pp, params.query, branchLimit, params.embCfg, params.offlineMode)).then(items => {
-      const scopedVector = authoritativeOnly ? filterAuthoritative(items).slice(0, topK) : items
-      if (scopedVector.length === 0) {
-        // 54 号设计 ①: 向量失败→BM25 降级——keyword 分支未启用时补跑 FTS / searchWiki+BM25 作为 lexical 兜底。
-        if (params.includeKeyword === false) {
-          return runSearchBranch(
-            "keyword",
-            searchKeywordWithFtsFallback(pp, params.query, topK, branchLimit, authoritativeOnly, params.offlineMode),
-          ).then((scopedKw) => {
-            results.push(...rankSourceResults(scopedKw))
-          })
-        }
-        return
+  const extraBatches = await Promise.all(
+    extraQueries.map(async (subQ) => {
+      const subItems: NovelSearchResult[] = []
+      if (params.includeKeyword !== false) {
+        const kw = await runSearchBranch(
+          "keyword",
+          searchKeywordWithFtsFallback(pp, subQ, topK, branchLimit, authoritativeOnly, params.offlineMode),
+        )
+        subItems.push(...kw)
       }
-      results.push(...rankSourceResults(scopedVector))
-    })
-    promises.push(pVector)
-  }
+      if (params.includeVector) {
+        const vec = await runSearchBranch(
+          "vector",
+          runVectorSearch(pp, subQ, branchLimit, params.embCfg, params.offlineMode),
+        )
+        subItems.push(...(authoritativeOnly ? filterAuthoritative(vec) : vec))
+      }
+      return subItems
+    }),
+  )
+  const fused = fuseAcrossQueries([initialResults, ...extraBatches], params.rrfK ?? SOURCE_RRF_K_DEFAULT, taintOptions)
+  return authoritativeOnly ? filterAuthoritative(fused) : fused
+}
 
-  if (params.includeGraph) {
-    const pGraph = runSearchBranch("graph", runGraphSearch(pp, params.query, branchLimit)).then(items => {
-      const scoped = authoritativeOnly ? filterAuthoritative(items).slice(0, topK) : items
-      results.push(...rankSourceResults(scoped))
-    })
-    promises.push(pGraph)
-  }
-
-  if (params.includeRecentChapters) {
-    const pRecent = runSearchBranch("recent_chapter", runRecentChapterSearch(pp, topK)).then(items => {
-      results.push(...rankSourceResults(items))
-    })
-    promises.push(pRecent)
-  }
-
-  if (params.includeCanon) {
-    const pCanon = runSearchBranch("canon", runCanonSearch(pp, params.query)).then(items => {
-      results.push(...rankSourceResults(items))
-    })
-    promises.push(pCanon)
-  }
-
-  await Promise.all(promises)
-
-  // B3-a 分片召回（可选）：resolve → 片内上限 → 跨片确定性归并。
-  // 不传 `shards` 时完全不走此路径（严格字节等价现状）；片内排序仅在有 perShardTopK 时发生。
-  const shardReport = params.shards ? applyShardRecall(results, params.shards) : null
-  const recalled: RankedNovelSearchResult[] = shardReport ? shardReport.items : results
-
-  // R0-c：五源 span（各源召回计数；RRF 前快照）——启用分片时附标量分片观测字段。
+function recordNovelSearchSpansAndTrace(
+  pp: string,
+  params: NovelSearchParams,
+  recalled: RankedNovelSearchResult[],
+  rawCount: number,
+  mergedCount: number,
+  filteredCount: number,
+  shardReport: ReturnType<typeof applyShardRecall> | null,
+): void {
   if (params.spans) {
     const byType: Record<string, number> = {}
     for (const item of recalled) byType[item.type] = (byType[item.type] ?? 0) + 1
@@ -287,107 +408,133 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
         : {}),
     })
   }
-
-  const merged = deduplicateResults(recalled, params.rrfK ?? SOURCE_RRF_K_DEFAULT)
-  // R0-c：RRF span（融合前后计数；K 常量与实现同源）。
   params.spans?.span("rrf", {
-    raw: results.length,
-    merged: merged.length,
+    raw: rawCount,
+    merged: mergedCount,
     rrfK: params.rrfK ?? SOURCE_RRF_K_DEFAULT,
   })
-  const filtered = params.authoritativeOnly ? filterAuthoritative(merged) : merged
-  // R0-c：分档 span（≤3 / 4-20 / >20 三档；与 golden F5 rank 分档同口径）。
   params.spans?.span("tiering", {
-    filtered: filtered.length,
-    tier1: Math.min(3, filtered.length),
-    tier2: Math.max(0, Math.min(20, filtered.length) - 3),
-    tier3: Math.max(0, filtered.length - 20),
+    filtered: filteredCount,
+    tier1: Math.min(3, filteredCount),
+    tier2: Math.max(0, Math.min(20, filteredCount) - 3),
+    tier3: Math.max(0, filteredCount - 20),
   })
-  const annotated = await applyChunkAnnotationBoost(pp, filtered)
-  let truncated: NovelSearchResult[]
-  const recipe = params.recipe ?? "default"
-  if (recipe === "default" || !Object.prototype.hasOwnProperty.call(SEARCH_RECIPES, recipe)) {
-    truncated = annotated.slice(0, topK)
-  } else {
-    let graph: unknown = params.graph
-    let graphBuildFailed = false
-    const hasAnchorsOrTask =
-      (params.anchors && params.anchors.length > 0) ||
-      (typeof params.task === "string" && params.task.trim().length > 0)
+  void pp
+}
 
-    if (
-      !graph &&
-      (recipe === "local" || recipe === "balanced") &&
-      hasAnchorsOrTask
-    ) {
-      try {
-        const { buildRetrievalGraph } = await import("@/lib/graph-relevance")
-        graph = await buildRetrievalGraph(pp)
-      } catch (err) {
-        logger.warn(
-          "Novel Search",
-          "[novelMixedSearch] Failed to build retrieval graph for recipe, falling back to default slice",
-          { error: toErrorMessage(err) },
-        )
-        graphBuildFailed = true
-      }
-    }
+export async function novelMixedSearch(params: NovelSearchParams): Promise<NovelSearchResult[]> {
+  const pp = normalizePath(params.projectPath)
+  const topK = params.topK ?? 5
+  const authoritativeOnly = params.authoritativeOnly === true
+  const branchLimit = authoritativeOnly ? Math.max(topK * 3, 15) : topK
+  const results: RankedNovelSearchResult[] = []
 
-    if (graphBuildFailed) {
-      // RV-002: on graph-build failure, degrade whole recipe to default slice
-      truncated = annotated.slice(0, topK)
-    } else {
-      try {
-        truncated = applySearchRecipe(annotated, {
-          recipe,
-          topK,
-          anchors: params.anchors,
-          task: params.task,
-          graph,
-        })
-      } catch (err) {
-        logger.warn(
-          "Novel Search",
-          "[novelMixedSearch] Recipe execution failed, falling back to default slice",
-          { error: toErrorMessage(err) },
-        )
-        truncated = annotated.slice(0, topK)
-      }
-    }
+  // MOD-06-ts：零成本查询路由（dualLevel 随 tierDecision 复用至图谱检索，tokenize span 保持精简契约）
+  const tierDecision = routeNovelQueryTier(params.query)
+  params.spans?.span("tokenize", { tokens: tokenizeForBm25(params.query).length })
+
+  if (params.enableQueryTierSkip && tierDecision.tier === "skip") {
+    recordNovelSearchSpansAndTrace(pp, params, [], 0, 0, 0, null)
+    params.spans?.span("rerank_trigger", { candidates: 0, decision: "skip" })
+    params.spans?.span("cap_degrade", { before: 0, after: 0, dropped: 0 })
+    return []
   }
 
-  // R0-c：rerank 触发-or-跳过 span（候选≤1 时下游 rerankCandidates 即短路跳过）。
-  params.spans?.span("rerank_trigger", {
-    candidates: truncated.length,
-    decision: truncated.length > 1 ? "rerank" : "skip",
-  })
+  const promises: Promise<void>[] = []
 
-  const reranked = await rerankCandidates(
-    params.query,
-    truncated.map((item) => ({
-      ...item,
-      id: `${item.type}:${normalizeResultPath(item.path)}`,
-      source: item.type,
-    })),
-    {
-      topK,
-      purpose: "用于小说剧情搜索，优先返回最能支撑当前剧情推进、设定一致性和记忆调用的结果。",
-      ...(params.offlineMode !== undefined ? { offlineMode: params.offlineMode } : {}),
-      ...(params.rerankConfig !== undefined ? { rerankConfig: params.rerankConfig } : {}),
-      ...(params.llmConfig !== undefined ? { llmConfig: params.llmConfig } : {}),
-    },
-  )
+  if (params.includeKeyword !== false) {
+    promises.push(
+      runSearchBranch(
+        "keyword",
+        searchKeywordWithFtsFallback(pp, params.query, topK, branchLimit, authoritativeOnly, params.offlineMode),
+      ).then((scoped) => {
+        results.push(...rankSourceResults(scoped))
+      }),
+    )
+  }
 
-  // R0-c：封顶降级 span（分档集 → topK 窗口的截断计数；降级绝不静默）。
+  if (params.includeVector) {
+    promises.push(
+      runSearchBranch("vector", runVectorSearch(pp, params.query, branchLimit, params.embCfg, params.offlineMode)).then(
+        (items) => {
+          const scopedVector = authoritativeOnly ? filterAuthoritative(items).slice(0, topK) : items
+          if (scopedVector.length === 0 && params.includeKeyword === false) {
+            return runSearchBranch(
+              "keyword",
+              searchKeywordWithFtsFallback(pp, params.query, topK, branchLimit, authoritativeOnly, params.offlineMode),
+            ).then((scopedKw) => {
+              results.push(...rankSourceResults(scopedKw))
+            })
+          }
+          results.push(...rankSourceResults(scopedVector))
+        },
+      ),
+    )
+  }
+
+  if (params.includeGraph) {
+    promises.push(
+      runSearchBranch("graph", runGraphSearch(pp, params.query, branchLimit, tierDecision.dualLevel)).then((items) => {
+        results.push(...rankSourceResults(authoritativeOnly ? filterAuthoritative(items).slice(0, topK) : items))
+      }),
+    )
+  }
+
+  if (params.includeRecentChapters) {
+    promises.push(
+      runSearchBranch("recent_chapter", runRecentChapterSearch(pp, topK)).then((items) => {
+        results.push(...rankSourceResults(items))
+      }),
+    )
+  }
+
+  if (params.includeCanon) {
+    promises.push(
+      runSearchBranch("canon", runCanonSearch(pp, params.query)).then((items) => {
+        results.push(...rankSourceResults(items))
+      }),
+    )
+  }
+
+  await Promise.all(promises)
+
+  const shardReport = params.shards ? applyShardRecall(results, params.shards) : null
+  const recalled: RankedNovelSearchResult[] = shardReport ? shardReport.items : results
+  const resolvedTaintLedger =
+    params.taintLedger !== undefined
+      ? params.taintLedger
+      : recalled.length > 0 || params.enableMultiQueryFanout
+        ? await loadSourceTaintLedger(pp)
+        : null
+  const activeTaintLedger =
+    resolvedTaintLedger && Object.keys(resolvedTaintLedger.entries).length > 0
+      ? resolvedTaintLedger
+      : null
+  const taintOptions: DeduplicateRetrievalOptions | undefined =
+    activeTaintLedger || params.excludeTaintedFromDirectPool
+      ? {
+          ...(activeTaintLedger ? { taintLedger: activeTaintLedger } : {}),
+          ...(params.excludeTaintedFromDirectPool !== undefined
+            ? { excludeTaintedFromDirectPool: params.excludeTaintedFromDirectPool }
+            : {}),
+        }
+      : undefined
+  const merged = deduplicateResults(recalled, params.rrfK ?? SOURCE_RRF_K_DEFAULT, taintOptions)
+  const filtered = params.authoritativeOnly ? filterAuthoritative(merged) : merged
+  recordNovelSearchSpansAndTrace(pp, params, recalled, results.length, merged.length, filtered.length, shardReport)
+
+  const fanned = await runMultiQueryFanoutIfEnabled(pp, params, filtered, topK, tierDecision, taintOptions)
+  const annotated = await applyChunkAnnotationBoost(pp, fanned)
+  const truncated = await selectSearchCandidatesWithRecipe(pp, params, annotated, topK)
+  const reranked = await runConfidenceGatedRerank(params, truncated, topK)
+  const firewalled = sanitizeRetrievalBatchWithFirewall(reranked).items
+
   params.spans?.span("cap_degrade", {
-    before: filtered.length,
-    after: truncated.length,
-    dropped: Math.max(0, filtered.length - truncated.length),
+    before: fanned.length,
+    after: firewalled.length,
+    dropped: Math.max(0, fanned.length - firewalled.length),
   })
 
-  // 64 号实施接线（retrieval-trace 消费）：仅当调用方显式传 traceChannel
-  // 时留痕（flag 默认关，检索行为不变）。append 失败静默（ADR-45：检索
-  // 不得写崩 canon——trace 只是观测层）。
   if (params.traceChannel) {
     const trace = createRetrievalTrace({
       traceId: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -398,7 +545,7 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
       queryHash: computeQueryHash(params.query),
       modelId: params.traceModelId,
       corpusFilter: { authoritativeOnly: params.authoritativeOnly === true },
-      hits: reranked.slice(0, topK).map((r) => ({
+      hits: firewalled.slice(0, topK).map((r) => ({
         sourceId: normalizeResultPath(r.path),
         sourceType: "material" as const,
         score: typeof r.relevance === "number" ? r.relevance : 0,
@@ -407,12 +554,8 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
     void appendRetrievalTraceQuietly(pp, trace)
   }
 
-  // P1-IMP-13 (A1a / P1-N2 缺口修复): assertNoTechLeak 常驻调用 — 主检索出口
-  // 兜底断言（tech/blocked 元数据若经任何分支漏入结果即 fail-loud；当前
-  // NovelSearchResult 无 collection/trust 字段 → 结构性 no-op 安全网）。
-  assertNoTechLeak(reranked)
-
-  return reranked
+  assertNoTechLeak(firewalled)
+  return firewalled
 }
 
 /**
@@ -581,15 +724,18 @@ async function runGraphSearch(
   pp: string,
   query: string,
   topK: number,
+  dualLevel?: DualLevelKeywords,
 ): Promise<NovelSearchResult[]> {
   try {
     const { buildRetrievalGraph, getRelatedNodes } = await import("@/lib/graph-relevance")
     const graph = await buildRetrievalGraph(pp)
     if (graph.nodes.size === 0) return []
 
-    const tokens = query
+    const rawTokens = query
       .split(/[\s,，。！？、]+/)
       .filter(t => t.length >= 2)
+    const dualTokens = (dualLevel?.ll_keywords ?? []).filter(t => t.length >= 2)
+    const tokens = Array.from(new Set([...rawTokens, ...dualTokens]))
 
     const candidateNames = new Set(tokens)
     for (const [, node] of graph.nodes) {
@@ -830,42 +976,95 @@ export interface KbReferenceEntry {
  * 预算 cap 条目级裁剪, 超限记 truncatedCount 不静默); 通道 B novelMixedSearch
  * (includeCanon:false, 既有 RRF 主体零改动)。硬注入项从不 push 进 RRF results。
  */
+function pushFirewalledKbRef(
+  kbReferences: KbReferenceEntry[],
+  state: { chars: number; budget: number },
+  candidate: Omit<KbReferenceEntry, "summary"> & { rawSummary?: string },
+): boolean {
+  let summary = candidate.rawSummary
+  if (summary) {
+    const fw = sanitizeContextWithFirewall(summary, {
+      path: candidate.path,
+      sourceType: "kb_reference",
+      trustGrade: candidate.trust,
+    })
+    if (fw.blockedByTrust) return true
+    if (fw.strippedCount > 0) summary = fw.sanitizedText || undefined
+  }
+  const entryText = `${candidate.title} ${summary ?? ""}`
+  if (state.chars + entryText.length > state.budget) return false
+  const { rawSummary: _ignored, ...rest } = candidate
+  kbReferences.push({ ...rest, summary })
+  state.chars += entryText.length
+  return true
+}
+
+function collectKbReferencesWithFirewall(
+  query: string,
+  intent: string | undefined,
+  budgetState: { chars: number; budget: number } = { chars: 0, budget: 2048 },
+): KbReferenceEntry[] {
+  const kbReferences: KbReferenceEntry[] = []
+  if (!intent) return kbReferences
+  const tokens = tokensForKbMatch(query)
+  const cols = (kbRoutingView as { collections?: Record<string, Array<Record<string, unknown>>> }).collections ?? {}
+  for (const collection of routeByQueryIntent(intent).collections) {
+    /* v8 ignore next -- 台账 search-adapter.ts L767：routeByQueryIntent 的 collections 按 K-11 安全不变量恒不含 tech（见 search-strategy.ts L147 注释），此处是出口兜底断言 */
+    if (collection === "tech") continue
+    for (const entry of cols[collection] ?? []) {
+      const name = String(entry["name"] ?? "")
+      const title = String(entry["title"] ?? "")
+      const domain = Array.isArray(entry["domain"]) ? (entry["domain"] as string[]).join(" ") : ""
+      if (!tokens.some((t) => `${name} ${title} ${domain}`.toLowerCase().includes(t))) continue
+      const ok = pushFirewalledKbRef(kbReferences, budgetState, {
+        collection,
+        name,
+        title,
+        rawSummary: entry["purpose"] ? String(entry["purpose"]).slice(0, 200) : undefined,
+        path: `reference/${collection}/${name}`,
+        trust: String(entry["trust"] ?? "reference_only"),
+        query_intent: Array.isArray(entry["query_intent"]) ? (entry["query_intent"] as string[]) : [],
+      })
+      if (!ok) break
+    }
+  }
+  return kbReferences
+}
+
 export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTrackResult> {
   const capChars = params.hardInjectCapChars ?? 3072
   const hardInject: HardInjectItem[] = []
   let hardInjectChars = 0
   let truncatedCount = 0
 
-  // P1-IMP-17: 前置路由门 — 意图驱动 collection allowlist（routeByQueryIntent）。
-  // 空收藏 gap 进 gaps（首版透明化不过滤检索主体）；routed.gaps 镜像进最终 gaps。
   const gaps: KbGap[] = []
   if (params.intent) {
-    const routed = routeByQueryIntent(params.intent)
-    gaps.push(...routed.gaps)
+    gaps.push(...routeByQueryIntent(params.intent).gaps)
   }
 
-  // 通道 A: 硬注入 (RRF 前物理隔离)
   const canonFacts: CanonFact[] = params.povCharacter
     ? await getFactsKnownBy(params.projectPath, params.povCharacter, params.chapterNumber).catch(() => [])
     : []
   for (const fact of canonFacts) {
-    // CanonFact 无 subject/object 字段（sourceId/targetId 为实体 id，predicate 为关系）
     const text = `${fact.sourceId} ${fact.predicate} ${fact.targetId}`
-    const item: HardInjectItem = {
-      source: "canon",
-      ref: `canon:${fact.id ?? fact.sourceId}:${fact.predicate}`,
-      text,
-      origin: fact.id ?? "canon-fact",
-    }
     if (hardInjectChars + text.length > capChars) {
       truncatedCount += 1
       continue
     }
-    hardInject.push(item)
+    hardInject.push({
+      source: "canon",
+      ref: `canon:${fact.id ?? fact.sourceId}:${fact.predicate}`,
+      text,
+      origin: fact.id ?? "canon-fact",
+    })
     hardInjectChars += text.length
   }
   if (params.povCharacter && params.chapterNumber) {
-    const povText = await visibleInfoFor(params.projectPath, params.povCharacter, params.chapterNumber).catch(() => "")
+    const rawPovText = await visibleInfoFor(params.projectPath, params.povCharacter, params.chapterNumber).catch(() => "")
+    const fwPov = rawPovText
+      ? sanitizeContextWithFirewall(rawPovText, { sourceType: "process_library" })
+      : null
+    const povText = fwPov ? (fwPov.strippedCount > 0 ? fwPov.sanitizedText : rawPovText) : ""
     if (povText) {
       if (hardInjectChars + povText.length > capChars) {
         truncatedCount += 1
@@ -881,7 +1080,6 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
     }
   }
 
-  // 通道 B: 语义检索 (canon 不参与排名 — 透传全部检索选项并锁死 includeCanon:false)
   const {
     povCharacter: _povCharacter,
     intent: _intent,
@@ -898,21 +1096,14 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
     ...(params.offlineMode !== undefined ? { offlineMode: params.offlineMode } : {}),
   })
 
-  // P1-IMP-13 (A1a / P1-N2 缺口修复): assertNoTechLeak 常驻调用 — 硬注入条目
-  // source 面断言（canon / process_library 恒非 tech；未来新增来源即被拦截）。
   assertNoTechLeak(hardInject.map((item) => ({ collection: item.source })))
 
-  // E-06 (C-2): trust 后置过滤 (GOV-TRUST-05: blocked 条目不进检索视图)。
-  // flag 门控 (trustFilterEnabled 默认 false → 字节级回退); 过滤掉的条目进 gaps
-  // (IC-02 绝不静默: type=filtered, ref=trust_blocked)。
-  // P1-IMP-06: 过滤改归一键查找（直连 r.path 必 miss → normalize 后按 collection/name 与 name 双查找）。
   const trustLookup = (path: string): TrustGrade | undefined => {
-    /* v8 ignore next -- 台账 search-adapter.ts L726：trustLookup 的两个调用点（L734/L735）都在 if (params.trustFilterEnabled && params.trustGrades) 内，trustGrades 必为真 */
+    /* v8 ignore next */
     if (!params.trustGrades) return undefined
     const k = trustKeyOfPath(path)
     if (params.trustGrades[k] !== undefined) return params.trustGrades[k]
-    const base = k.split("/").pop() ?? k
-    return params.trustGrades[base]
+    return params.trustGrades[k.split("/").pop() ?? k]
   }
   let filteredRanked = ranked
   if (params.trustFilterEnabled && params.trustGrades) {
@@ -926,7 +1117,6 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
       })
     }
   } else if (params.trustFilterEnabled && !params.trustGrades) {
-    // P1-IMP-02: trust 过滤开启但无 grades → 显式报缺（IC-02 绝不静默，GOV-TRUST-05 空转暴露）
     gaps.push({
       collection: "trust",
       impactedIntents: [params.intent ?? "lookup"],
@@ -934,12 +1124,8 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
     })
   }
 
-  // P1-IMP-13 (A1a / P1-N2 缺口修复): assertNoTechLeak 常驻调用 — 双轨检索出口
-  // 兜底断言（trust 过滤后仍拦截 tech/blocked 泄漏；当前结果无 collection/trust
-  // 字段 → 结构性 no-op 安全网）。
   assertNoTechLeak(filteredRanked)
-
-  // P1-IMP-17: 通道 B 双源 — KB-VIEW 条目 + 可选离线 SQLite 参考包零 LLM 检索。
+  // P1-IMP-17 + MOD-15：通道 B 双源（KB-VIEW + Context Firewall）+ 可选离线 SQLite 参考包零 LLM 检索。
   const kbReferences = await collectKbReferencesForDualTrack(params, gaps)
 
   return {
@@ -956,89 +1142,32 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
   }
 }
 
-async function collectKbReferencesForDualTrack(
-  params: DualTrackParams,
-  gaps: KbGap[],
-): Promise<KbReferenceEntry[]> {
-  const kbReferences: KbReferenceEntry[] = []
-  if (!params.intent) return kbReferences
-  const routed = routeByQueryIntent(params.intent)
-  const referenceBudget = 2048
-  let refChars = 0
-  const tokens = tokensForKbMatch(params.query)
-  const cols = (kbRoutingView as { collections?: Record<string, Array<Record<string, unknown>>> }).collections ?? {}
-  for (const collection of routed.collections) {
-    /* v8 ignore next -- 台账 search-adapter.ts L767：routeByQueryIntent 的 collections 按 K-11 安全不变量恒不含 tech（见 search-strategy.ts L147 注释），此处是出口兜底断言 */
-    if (collection === "tech") continue // K-11 安全不变量
-    const entries = cols[collection] ?? []
-    for (const entry of entries) {
-      const name = String(entry["name"] ?? "")
-      const title = String(entry["title"] ?? "")
-      const domain = Array.isArray(entry["domain"]) ? (entry["domain"] as string[]).join(" ") : ""
-      const hay = `${name} ${title} ${domain}`.toLowerCase()
-      const hit = tokens.some((t) => hay.includes(t))
-      if (!hit) continue
-      const summary = entry["purpose"] ? String(entry["purpose"]).slice(0, 200) : undefined
-      const entryText = `${title} ${summary ?? ""}`
-      if (refChars + entryText.length > referenceBudget) break
-      kbReferences.push({
-        collection,
-        name,
-        title,
-        summary,
-        path: `reference/${collection}/${name}`,
-        trust: String(entry["trust"] ?? "reference_only"),
-        query_intent: Array.isArray(entry["query_intent"]) ? (entry["query_intent"] as string[]) : [],
+async function collectKbReferencesForDualTrack(params: DualTrackParams, gaps: KbGap[]): Promise<KbReferenceEntry[]> {
+  const budgetState = { chars: 0, budget: 2048 }
+  const kbReferences = collectKbReferencesWithFirewall(params.query, params.intent, budgetState)
+  if (!params.intent || !params.referencePackPath || budgetState.chars >= budgetState.budget) return kbReferences
+  const allowedCols = routeByQueryIntent(params.intent).collections.filter((c) => c !== "tech" && c !== "blocked")
+  if (allowedCols.length === 0) return kbReferences
+  try {
+    const packOut = await searchReferencePack({ packPath: params.referencePackPath, query: params.query, collections: allowedCols, limit: 6 })
+    assertNoTechLeak(packOut.hits)
+    for (const hit of packOut.hits) {
+      const ok = pushFirewalledKbRef(kbReferences, budgetState, {
+        collection: hit.collection,
+        name: hit.slug || hit.id,
+        title: hit.title,
+        rawSummary: (hit.snippet || hit.summary || "").slice(0, 200) || undefined,
+        path: hit.path,
+        trust: hit.trust || "reference_only",
+        query_intent: [params.intent],
       })
-      refChars += entryText.length
+      if (!ok) break
     }
-  }
-  if (params.referencePackPath && refChars < referenceBudget) {
-    const allowedCols = routed.collections.filter((c) => c !== "tech" && c !== "blocked")
-    if (allowedCols.length > 0) {
-      try {
-        const packOut = await searchReferencePack({
-          packPath: params.referencePackPath,
-          query: params.query,
-          collections: allowedCols,
-          limit: 6,
-        })
-        assertNoTechLeak(packOut.hits)
-        for (const hit of packOut.hits) {
-          const summary = (hit.snippet || hit.summary || "").slice(0, 200) || undefined
-          const entryText = `${hit.title} ${summary ?? ""}`
-          if (refChars + entryText.length > referenceBudget) break
-          kbReferences.push({
-            collection: hit.collection,
-            name: hit.slug || hit.id,
-            title: hit.title,
-            summary,
-            path: hit.path,
-            trust: hit.trust || "reference_only",
-            query_intent: [params.intent],
-          })
-          refChars += entryText.length
-        }
-      } catch (err) {
-        const msg = toErrorMessage(err)
-        if (
-          msg.includes("FS_SCOPE_DENIED") ||
-          msg.includes("REFERENCE_PACK_BLOCKED_COLLECTION") ||
-          msg.includes("tech 隔离断言失败")
-        ) {
-          throw err
-        }
-        logger.warn("Novel Search", "[retrieveDualTrack] referencePack unavailable, degrading locally", {
-          packPath: params.referencePackPath,
-          error: msg,
-        })
-        gaps.push({
-          collection: "reference_pack",
-          impactedIntents: [params.intent],
-          message: `reference_pack_unavailable: ${msg}`,
-        })
-      }
-    }
+  } catch (err) {
+    const msg = toErrorMessage(err)
+    if (msg.includes("FS_SCOPE_DENIED") || msg.includes("REFERENCE_PACK_BLOCKED_COLLECTION") || msg.includes("tech 隔离断言失败")) throw err
+    logger.warn("Novel Search", "[retrieveDualTrack] referencePack unavailable, degrading locally", { packPath: params.referencePackPath, error: msg })
+    gaps.push({ collection: "reference_pack", impactedIntents: [params.intent], message: `reference_pack_unavailable: ${msg}` })
   }
   return kbReferences
 }

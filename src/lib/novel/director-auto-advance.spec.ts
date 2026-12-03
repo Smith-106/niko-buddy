@@ -548,6 +548,39 @@ describe("开书导演自动推进 · 真实落盘 persistStageArtifacts", () =>
       ],
     })
   })
+
+  it("P2-OBS-003: persistStageArtifacts 在 embeddingConfig.enabled=true 时为角色实体补全嵌入后 upsert", async () => {
+    invokeMock.mockClear()
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 4 })
+    const embeddingMod = await import("@/lib/embedding")
+    const fetchSpy = vi.spyOn(embeddingMod, "fetchEmbedding").mockResolvedValue([0.25, 0.75])
+    const embeddingConfig = {
+      enabled: true,
+      endpoint: "https://emb.example/v1",
+      apiKey: "k-director",
+      model: "text-embedding-3-small",
+    }
+    try {
+      await persistReal(
+        PROJECT,
+        "character",
+        { characters: [{ name: "陈默", role: "protagonist", desire: "赎身", flaw: "撒谎" }] },
+        { embeddingConfig },
+      )
+      expect(fetchSpy).toHaveBeenCalledTimes(1)
+      expect(invokeMock).toHaveBeenCalledWith("canon_upsert_entities", {
+        projectId: PROJECT,
+        entities: [
+          expect.objectContaining({
+            id: "character:陈默",
+            embedding: [0.25, 0.75],
+          }),
+        ],
+      })
+    } finally {
+      fetchSpy.mockRestore()
+    }
+  })
 })
 
 describe("开书导演自动推进 · buildFirstChapterPrompt 行为", () => {

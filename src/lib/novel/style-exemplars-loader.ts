@@ -17,6 +17,22 @@
  */
 import { readFile, writeFileAtomic, createDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
+export {
+  evaluateStyleDimensions24,
+  extractDualModeSamples,
+  selectDualModeExemplars,
+  STYLE_DIMENSIONS_24_META,
+  type DualModeExemplarPair,
+  type DualModeSampleMetrics,
+  type DualModeStyleExemplar,
+  type SelectDualModeExemplarsOptions,
+  type StyleBeatMode,
+  type StyleDimension24Entry,
+  type StyleDimension24Group,
+  type StyleDimension24Key,
+  type StyleDimension24Meta,
+  type StyleDimensions24Report,
+} from "./style-dual-mode"
 // crypto.randomUUID 是 Web Crypto 全局 API，在渲染器（浏览器/Tauri webview）
 // 与 vitest（Node ≥ 20）两端均可用，与 outline-chat-store.ts / analytics.ts
 // 现有约定一致（无需 import）。
@@ -31,7 +47,8 @@ import { normalizePath } from "@/lib/path-utils"
  */
 export type StyleExemplarMarkType = "style" | "voice" | "pacing" | "thrill" | "pull" | "consistency"
 
-/** style exemplar 单条记录。 */
+import type { StyleBeatMode } from "./style-dual-mode"
+
 export interface StyleExemplar {
   exemplarId: string
   chapterId: string
@@ -39,6 +56,10 @@ export interface StyleExemplar {
   markType: StyleExemplarMarkType
   note?: string
   createdAt: string
+  /** MOD-03 additive: 双态文风样本模式标记（缺省时由 selectDualModeExemplars 自动分类）。 */
+  beatMode?: StyleBeatMode
+  /** MOD-03 additive: 样本质量分（0-100）。 */
+  qualityScore?: number
 }
 
 /** exemplar 存储文件名（相对 .novel/）。 */
@@ -90,7 +111,7 @@ function unwrapExemplars(parsed: unknown): unknown[] | null {
  * 新格式字段优先；旧格式（id/markedAt）映射补齐；其余字段原样保留。
  */
 function normalizeExemplar(e: Record<string, unknown>): StyleExemplar {
-  return {
+  const base: StyleExemplar = {
     exemplarId: String(e.exemplarId ?? e.id ?? ""),
     chapterId: String(e.chapterId ?? ""),
     text: String(e.text ?? ""),
@@ -100,6 +121,13 @@ function normalizeExemplar(e: Record<string, unknown>): StyleExemplar {
     note: typeof e.note === "string" ? e.note : undefined,
     createdAt: String(e.createdAt ?? e.markedAt ?? ""),
   }
+  if (e.beatMode === "colloquialShortBeat" || e.beatMode === "narrativeLongSentence") {
+    base.beatMode = e.beatMode
+  }
+  if (typeof e.qualityScore === "number" && Number.isFinite(e.qualityScore)) {
+    base.qualityScore = e.qualityScore
+  }
+  return base
 }
 
 /**

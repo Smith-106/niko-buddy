@@ -9,6 +9,7 @@ import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import type { Foreshadowing } from "@/lib/novel"
 import { derivePlotlineParticipation, derivePlotlineRows } from "./plotgrid-view"
+import { PlotgridSubwayMap, deriveStoryThreadSixState } from "./plotgrid-subway-map"
 
 const tMock = vi.hoisted(() => ({
   t: vi.fn((key: string, opts?: Record<string, unknown>) => (opts ? `${key}::${JSON.stringify(opts)}` : key)),
@@ -360,5 +361,95 @@ describe("derivePlotlineRows — 派生纯逻辑", () => {
       { chapterNumber: 2, mark: "planted" },
       { chapterNumber: 3, mark: "resolved" },
     ])
+  })
+})
+
+describe("MOD-12 PlotgridSubwayMap 情节线地铁图与 Story Threads 6 态", () => {
+  it("deriveStoryThreadSixState 精确映射 Story Threads 6 态", () => {
+    const chapters = [1, 2, 3, 4, 5]
+    expect(deriveStoryThreadSixState({ id: "1", name: "a", status: "planted", participation: [{ chapterNumber: 5, mark: "planted" }] }, chapters)).toBe("planted")
+    expect(deriveStoryThreadSixState({ id: "2", name: "b", status: "planted", participation: [{ chapterNumber: 1, mark: "planted" }] }, chapters)).toBe("foreshadowed")
+    expect(deriveStoryThreadSixState({ id: "3", name: "c", status: "advanced", participation: [{ chapterNumber: 2, mark: "planted" }] }, chapters)).toBe("advanced")
+    expect(deriveStoryThreadSixState({ id: "4", name: "d", status: "advanced", participation: [{ chapterNumber: 1, mark: "planted" }, { chapterNumber: 5, mark: "advanced" }] }, chapters)).toBe("active")
+    expect(deriveStoryThreadSixState({ id: "5", name: "e", status: "planted", participation: [{ chapterNumber: 1, mark: "planted" }, { chapterNumber: 5, mark: "advanced" }] }, chapters)).toBe("cliffhanger")
+    expect(deriveStoryThreadSixState({ id: "6", name: "f", status: "resolved", participation: [{ chapterNumber: 1, mark: "planted" }, { chapterNumber: 4, mark: "resolved" }] }, chapters)).toBe("resolved")
+  })
+
+  it("切换地铁图视图：渲染 SVG 轨道、交汇枢纽、6 态徽章，点击站点打开对应章节", async () => {
+    tracker.loadForeshadowingTracker.mockResolvedValue({
+      items: [
+        foreshadowing({ id: "f1", name: "玉佩之谜", status: "planted", plantedChapter: 1, advancedChapters: [3] }),
+        foreshadowing({ id: "f2", name: "密信线索", status: "resolved", plantedChapter: 1, advancedChapters: [2], resolvedChapter: 4 }),
+      ],
+      lastUpdated: "",
+    })
+    ingest.listSnapshots.mockResolvedValue([1, 2, 3, 4])
+    chapterFile.findChapterFileByNumber.mockResolvedValue("E:/Novel/wiki/chapters/ch3.md")
+
+    render(<PlotgridView />)
+    await screen.findByText("玉佩之谜")
+
+    fireEvent.click(screen.getByTestId("plotgrid-mode-subway"))
+    expect(screen.getByTestId("plotgrid-subway-map")).toBeTruthy()
+    expect(screen.getByTestId("plotgrid-subway-svg")).toBeTruthy()
+    expect(screen.getByTestId("plotgrid-subway-legend")).toBeTruthy()
+    expect(screen.getByTestId("subway-legend-foreshadowed")).toBeTruthy()
+    expect(screen.getByTestId("subway-legend-cliffhanger")).toBeTruthy()
+    // 第1章有两条线同时经过 → 交汇枢纽存在
+    expect(screen.getByTestId("subway-hub-1")).toBeTruthy()
+    expect(screen.getByTestId("subway-thread-badge-f2").getAttribute("data-thread-state")).toBe("resolved")
+
+    fireEvent.click(screen.getByTestId("subway-station-f1-3"))
+    await waitFor(() => expect(chapterFile.findChapterFileByNumber).toHaveBeenCalledWith("E:/Novel", 3))
+    expect(wiki.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/chapters/ch3.md")
+
+    // 可切回矩阵表格
+    fireEvent.click(screen.getByTestId("plotgrid-mode-matrix"))
+    expect(document.querySelector("[data-plotgrid-matrix]")).toBeTruthy()
+  })
+
+  it("PlotgridSubwayMap 对乱序/重复章节 participation 升序连线且无重复 key 告警", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    const onOpenChapter = vi.fn()
+    render(
+      <PlotgridSubwayMap
+        chapters={[1, 2, 3, 5]}
+        onOpenChapter={onOpenChapter}
+        rows={[
+          {
+            id: "unsorted-dup",
+            name: "乱序重复线",
+            status: "planted",
+            participation: [
+              { chapterNumber: 5, mark: "resolved" },
+              { chapterNumber: 2, mark: "planted" },
+              { chapterNumber: 2, mark: "advanced" },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    const lane = screen.getByTestId("subway-lane-unsorted-dup")
+    const paths = [...lane.querySelectorAll("path")]
+    expect(paths).toHaveLength(2)
+    // 升序排序后首段 x1===x2 (2->2)，末段 x1<x2 (2->5)，不会出现反向连线
+    const parseEndpoints = (d: string) => {
+      const nums = d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? []
+      return { startX: nums[0], endX: nums[nums.length - 2] }
+    }
+    const seg0 = parseEndpoints(paths[0].getAttribute("d") ?? "")
+    const seg1 = parseEndpoints(paths[1].getAttribute("d") ?? "")
+    expect(seg0.startX).toBeLessThanOrEqual(seg0.endX)
+    expect(seg1.startX).toBeLessThan(seg1.endX)
+    // 乱序 participation 下 max(chapterNumber)=5 >= lastVisible(5) → cliffhanger
+    expect(screen.getByTestId("subway-thread-badge-unsorted-dup").getAttribute("data-thread-state")).toBe("cliffhanger")
+    expect(screen.getAllByTestId("subway-station-unsorted-dup-2")).toHaveLength(2)
+
+    const keyWarnings = errorSpy.mock.calls.filter((args) =>
+      args.some((a) => typeof a === "string" && a.includes("same key")),
+    )
+    expect(keyWarnings).toEqual([])
+    errorSpy.mockRestore()
   })
 })

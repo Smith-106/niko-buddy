@@ -58,11 +58,15 @@ use crate::canon::types::{CanonEdgeFilter, CanonEntity, CanonEpisode, SupersedeR
 pub(crate) use super::commands_core::{
     canon_facts_known_by_impl, canon_get_revision_impl, canon_ingest_episode_impl,
     canon_load_divergence_trace_impl, canon_query_batch_impl, canon_query_episodes_impl,
-    canon_query_impl, canon_save_divergence_trace_impl, canon_search_impl,
-    canon_supersede_edges_impl, canon_upsert_entities_impl, CanonFactsKnownByResponse,
-    CanonQueryBatchResponse, CanonQueryEpisodesResponse, CanonQueryResponse, CanonSearchHit,
-    CanonSearchResponse, CanonSupersedeResponse, CanonUpsertEntitiesResponse, CanonWriteResponse,
+    canon_query_impl, canon_save_divergence_trace_impl,
+    canon_search_with_budget_and_embedding_impl, canon_supersede_edges_impl,
+    canon_upsert_entities_impl, CanonFactsKnownByResponse, CanonQueryBatchResponse,
+    CanonQueryEpisodesResponse, CanonQueryResponse, CanonSearchHit, CanonSearchResponse,
+    CanonSupersedeResponse, CanonUpsertEntitiesResponse, CanonWriteResponse,
 };
+#[cfg(test)]
+use super::commands_core::{canon_search_impl, canon_search_with_budget_impl};
+use crate::canon::rerank_local::{rerank_local_sync, LocalRerankCandidate, LocalRerankResponse};
 
 // ──────────────────────────────────────────────────────────────────────────
 // 项目键归一化（M2-01：避免不同路径写法分裂锁槽与 revision 缓存）
@@ -555,7 +559,7 @@ pub async fn canon_load_divergence_trace(project_id: String) -> Result<String, S
     canon_load_divergence_trace_impl(project_id).await
 }
 
-/// 混合全文 + 衰减 + per-(project, revision) 缓存检索命令。
+/// 混合全文 + 衰减 + 图邻域预算 + per-(project, revision) 缓存检索命令。
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub async fn canon_search(
@@ -566,10 +570,11 @@ pub async fn canon_search(
     chapter_min: Option<i32>,
     chapter_max: Option<i32>,
     limit: Option<usize>,
+    budget_ms: Option<u64>,
     query_embedding: Option<Vec<f32>>,
 ) -> Result<CanonSearchResponse, String> {
     assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
-    canon_search_impl(
+    canon_search_with_budget_and_embedding_impl(
         state.inner(),
         project_id,
         query,
@@ -577,9 +582,42 @@ pub async fn canon_search(
         chapter_min,
         chapter_max,
         limit,
+        budget_ms,
         query_embedding,
     )
     .await
+}
+
+/// 同进程本地候选重排命令（MOD-04：512-token 滑窗 max-pooling + local_files_only 探针 + 超时部分保留）。
+#[tauri::command]
+pub async fn canon_rerank_local(
+    query: String,
+    candidates: Vec<LocalRerankCandidate>,
+    model_path: Option<String>,
+    timeout_ms: Option<u64>,
+    local_files_only: Option<bool>,
+) -> Result<LocalRerankResponse, String> {
+    if let Some(ref raw_path) = model_path {
+        let trimmed = raw_path.trim();
+        if !trimmed.is_empty() {
+            crate::fs_scope::assert_path(
+                std::path::Path::new(trimmed),
+                crate::fs_scope::Access::Read,
+            )?;
+        }
+    }
+    let offline_only = local_files_only.unwrap_or(true);
+    tokio::task::spawn_blocking(move || {
+        rerank_local_sync(
+            &query,
+            &candidates,
+            model_path.as_deref(),
+            timeout_ms,
+            offline_only,
+        )
+    })
+    .await
+    .map_err(|e| format!("canon_rerank_local task join error: {e}"))
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -2062,5 +2100,109 @@ mod tests {
         })
         .expect_err("unregistered write canon scope must fail fs_scope");
         assert!(err_write.contains("FS_SCOPE_DENIED"), "got: {err_write}");
+    }
+
+    #[tokio::test]
+    async fn canon_search_with_budget_reports_graph_truncation_and_recovers_on_normal_budget() {
+        let dir = tmp_project();
+        let pid = dir.to_string_lossy().to_string();
+        let state = CanonCommandState::default();
+
+        canon_upsert_entities_impl(
+            &state,
+            pid.clone(),
+            vec![
+                CanonEntity::new("ent-seed", "character", "沈青", 1),
+                CanonEntity::new("ent-neighbor", "location", "静水阁", 1),
+            ],
+        )
+        .await
+        .unwrap();
+        let store = CanonStore::open(&pid).await.unwrap();
+        let mut link = edge("edge-link", Some(1), None, &["沈青"]);
+        link.source_id = "ent-seed".into();
+        link.target_id = "ent-neighbor".into();
+        link.predicate = "居于".into();
+        store.upsert_edge(link).await.unwrap();
+
+        // 0ms 预算触发图检索截断声明，同时保留直接 FTS 命中且不污染后续正常缓存
+        let degraded = canon_search_with_budget_impl(
+            &state,
+            pid.clone(),
+            "沈青".into(),
+            None,
+            None,
+            None,
+            Some(5),
+            Some(0),
+        )
+        .await
+        .unwrap();
+        assert!(degraded.graph_truncated);
+        assert!(degraded
+            .truncation_reason
+            .as_deref()
+            .is_some_and(|r| !r.is_empty()));
+        assert!(degraded.hits.iter().any(|h| h.id == "ent-seed"));
+
+        // 默认 500ms 预算内完整返回并带出图邻接实体，且无截断
+        let full = canon_search_with_budget_impl(
+            &state,
+            pid.clone(),
+            "沈青".into(),
+            None,
+            None,
+            None,
+            Some(5),
+            None,
+        )
+        .await
+        .unwrap();
+        assert!(!full.graph_truncated);
+        assert_eq!(full.truncation_reason, None);
+        assert!(full.hits.iter().any(|h| h.id == "ent-seed"));
+        assert!(full.hits.iter().any(|h| h.id == "ent-neighbor"));
+    }
+
+    #[test]
+    fn canon_rerank_local_enforces_fs_scope_and_runs_blocking_off_executor() {
+        let dir = tmp_project();
+        let outside_model = dir.join("model.onnx");
+
+        let denied = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(canon_rerank_local(
+                "玄铁钥匙".into(),
+                vec![LocalRerankCandidate {
+                    id: "c1".into(),
+                    title: "线索".into(),
+                    snippet: "暗格里藏着玄铁钥匙。".into(),
+                    source: None,
+                    path: None,
+                }],
+                Some(outside_model.to_string_lossy().to_string()),
+                Some(2000),
+                Some(true),
+            ))
+        })
+        .expect_err("unregistered model_path must be rejected by fs_scope");
+        assert!(denied.contains("FS_SCOPE_DENIED"), "got: {denied}");
+
+        let ok = crate::fs_scope::with_test_scope_override(true, None, || {
+            tauri::async_runtime::block_on(canon_rerank_local(
+                "玄铁钥匙".into(),
+                vec![LocalRerankCandidate {
+                    id: "c1".into(),
+                    title: "线索".into(),
+                    snippet: "暗格里藏着玄铁钥匙。".into(),
+                    source: None,
+                    path: None,
+                }],
+                None,
+                Some(2000),
+                Some(true),
+            ))
+        })
+        .expect("None model_path must succeed via spawn_blocking");
+        assert_eq!(ok.ordered_ids, vec!["c1"]);
     }
 }

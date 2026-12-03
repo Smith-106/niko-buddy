@@ -11,6 +11,13 @@ import { findRawSourceForImage, imageUrlToAbsolute } from "@/lib/raw-source-reso
 import { isImeComposing } from "@/lib/keyboard-utils"
 import { Pagination } from "@/components/ui/pagination"
 import { toErrorMessage } from "@/lib/utils"
+import {
+  SearchHitlAliasToolbar,
+  SearchHitlControls,
+  useChunkAnnotationHitl,
+  type HitlAnnotationTarget,
+} from "./search-hitl-controls"
+import type { AnnotationPolarity, ChunkAnnotationSummary } from "@/lib/novel/search-adapter"
 
 const MAX_HISTORY = 20
 // 搜索结果池上限（解除原 20 硬顶）：一次最多取回的候选数，展示层再按 SEARCH_PAGE_SIZE 分页。
@@ -155,6 +162,54 @@ interface SearchViewProps {
   onOpenFile?: (payload: { path: string; scrollImageSrc?: string | null }) => Promise<void> | void
 }
 
+async function jumpFromLightboxToSource(
+  hit: ImageHit,
+  projectPath: string | undefined,
+  callbacks: {
+    onOpenFile?: SearchViewProps["onOpenFile"]
+    onClose?: () => void
+    setActiveView: (view: "wiki") => void
+    setSearchPanelOpen: (open: boolean) => void
+    setPendingScrollImageSrc: (src: string | null) => void
+    setSelectedFile: (path: string) => void
+    setFileContent: (content: string) => void
+    closeLightbox: () => void
+  },
+): Promise<void> {
+  let openPath = hit.sourcePath
+  let scrollTarget = hit.url
+
+  if (projectPath) {
+    const pp = normalizePath(projectPath)
+    const rawPath = await findRawSourceForImage(hit.url, pp)
+    if (rawPath) {
+      openPath = rawPath
+      scrollTarget = imageUrlToAbsolute(scrollTarget, pp)
+    } else {
+      console.warn(
+        `[search:jump] no raw source found for image ${hit.url} — falling back to wiki page`,
+      )
+    }
+  }
+
+  try {
+    if (callbacks.onOpenFile) {
+      await callbacks.onOpenFile({ path: openPath, scrollImageSrc: scrollTarget })
+      return
+    }
+    const content = await readFile(openPath)
+    callbacks.setActiveView("wiki")
+    callbacks.setSearchPanelOpen(false)
+    callbacks.setPendingScrollImageSrc(scrollTarget)
+    callbacks.setSelectedFile(openPath)
+    callbacks.setFileContent(content)
+    callbacks.closeLightbox()
+    callbacks.onClose?.()
+  } catch (err) {
+    console.error("Failed to jump to source:", err)
+  }
+}
+
 export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
   const { t } = useTranslation()
   const novelMode = useWikiStore((s) => s.novelMode)
@@ -182,6 +237,8 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
     includeRecentChapters: false,
     includeCanon: false,
   })
+
+  const hitl = useChunkAnnotationHitl(project ? normalizePath(project.path) : null)
 
   const toggleSearchOpt = useCallback((key: keyof NovelSearchUiOptions) => {
     setSearchOpts((prev) => ({ ...prev, [key]: !prev[key] }))
@@ -235,20 +292,6 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
     }
   }, [searchTrigger, doSearch, setSearchTriggerInStore])
 
-  // Flatten + dedupe images across results. Two results referencing
-  // the same image (e.g. the source-summary AND a concept page that
-  // cited the figure) collapse to one card; we keep the FIRST
-  // result we saw it in as the click target since results are
-  // already sorted by RRF descending.
-  //
-  // Caption matching uses the SAME tokenizer the main search uses
-  // (`tokenizeQuery`), not raw substring containment. Without this
-  // a query like "鎬昏祫浜с€? wouldn't match the caption "鍥撅細2023
-  // 骞存€昏祫浜у悎璁? 鈥?the trailing 銆?has no business in a substring
-  // test against alt text that doesn't end at that exact spot.
-  // Falls back to the raw lowercased query when tokenization
-  // returns nothing (e.g. user typed only punctuation), so the
-  // filter never silently goes empty when the user expected hits.
   const imageHits = useMemo(() => {
     if (!query.trim()) return [] as ImageHit[]
     const fallback = query.trim().toLowerCase()
@@ -276,11 +319,6 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
     return out.sort((a, b) => Number(b.altMatchesQuery) - Number(a.altMatchesQuery))
   }, [results, query])
 
-  // Image hits whose CAPTION matches the query are the ones we
-  // confidently surface. Hits from matched pages whose alt text
-  // doesn't match the query are "supporting" (visible after a
-  // toggle) 鈥?showing them ALL by default would dilute the image
-  // grid with logos / page-corner decorations.
   const [showSupportingImages, setShowSupportingImages] = useState(false)
   const matchingImages = imageHits.filter((h) => h.altMatchesQuery)
   const supportingImages = imageHits.filter((h) => !h.altMatchesQuery)
@@ -310,68 +348,17 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
     [onClose, onOpenFile, setActiveView, setFileContent, setSearchPanelOpen, setSelectedFile],
   )
 
-  /**
-   * Lightbox jump-to-source: open the ORIGINAL raw source file
-   * (the PDF / DOCX / PPTX in `raw/sources/`), not the LLM-
-   * summarized `wiki/sources/<slug>.md`. The wiki summary is
-   * abbreviated by design 鈥?the user's mental model when they
-   * click a search-result image is "show me where this came
-   * from in the actual document," and that's the raw file.
-   *
-   * Path derivation: image URLs always live under
-   * `<project>/wiki/media/<slug>/img-N.<ext>`. The slug matches
-   * the basename of the original raw source (we wrote it that
-   * way at extraction time in extract_pdf_markdown / fs.rs's
-   * raw-sources-layout heuristic). We list `raw/sources/` once
-   * and pick the file whose stem equals the slug.
-   *
-   * The raw file's preview goes through `read_file` 鈫?the
-   * combined-extraction path (text + per-page image refs with
-   * absolute URLs), which means the `<img data-mdsrc=...>` we
-   * scroll-target lives in the same DOM. To match what the
-   * preview emits, we normalize `hit.url` to its absolute form
-   * before staging the pending scroll 鈥?wiki-relative URLs
-   * (from the safety-net section) wouldn't otherwise match the
-   * absolute URLs the raw extractor uses.
-   *
-   * Fallback: if we can't find a raw source file (e.g. the user
-   * deleted it after ingest, leaving only the wiki summary), we
-   * open the wiki page so SOMETHING happens.
-   */
   async function handleJumpFromLightbox(hit: ImageHit) {
-    const projectPath = project?.path
-    let openPath = hit.sourcePath
-    let scrollTarget = hit.url
-
-    if (projectPath) {
-      const pp = normalizePath(projectPath)
-      const rawPath = await findRawSourceForImage(hit.url, pp)
-      if (rawPath) {
-        openPath = rawPath
-        scrollTarget = imageUrlToAbsolute(scrollTarget, pp)
-      } else {
-        console.warn(
-          `[search:jump] no raw source found for image ${hit.url} 鈥?falling back to wiki page`,
-        )
-      }
-    }
-
-    try {
-      if (onOpenFile) {
-        await onOpenFile({ path: openPath, scrollImageSrc: scrollTarget })
-        return
-      }
-      const content = await readFile(openPath)
-      setActiveView("wiki")
-      setSearchPanelOpen(false)
-      setPendingScrollImageSrc(scrollTarget)
-      setSelectedFile(openPath)
-      setFileContent(content)
-      setLightbox(null)
-      onClose?.()
-    } catch (err) {
-      console.error("Failed to jump to source:", err)
-    }
+    await jumpFromLightboxToSource(hit, project?.path, {
+      onOpenFile,
+      onClose,
+      setActiveView,
+      setSearchPanelOpen,
+      setPendingScrollImageSrc,
+      setSelectedFile,
+      setFileContent,
+      closeLightbox: () => setLightbox(null),
+    })
   }
 
   return (
@@ -535,12 +522,21 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
             </>
           )}
 
-          {/* 鈹€鈹€ Pages: takes remaining vertical space, scrolls inside 鈹€鈹€ */}
+          {/* ── Pages: takes remaining vertical space, scrolls inside ── */}
           <div className="shrink-0 px-3 pt-1">
             <SectionHeader
               icon={<FileText className="h-3.5 w-3.5" />}
               label={t("search.pagesSection")}
               count={results.length}
+              trailing={
+                project ? (
+                  <SearchHitlAliasToolbar
+                    disabled={hitl.saving}
+                    statusMessage={hitl.statusMessage}
+                    onMergeAlias={hitl.mergeTagAlias}
+                  />
+                ) : null
+              }
             />
           </div>
           <div className="min-h-0 flex-1 overflow-y-auto px-3 pt-2 pb-3">
@@ -552,6 +548,9 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
                   query={query}
                   path={result.path}
                   onOpen={handleOpen}
+                  annotationSummary={project ? hitl.getSummary(result) : null}
+                  hitlSaving={hitl.saving}
+                  onAnnotate={project ? hitl.annotateResult : undefined}
                 />
               ))}
             </div>
@@ -779,34 +778,54 @@ const SearchResultCard = memo(function SearchResultCard({
   query,
   path,
   onOpen,
+  annotationSummary,
+  hitlSaving,
+  onAnnotate,
 }: {
   result: SearchResult
   query: string
   path: string
   onOpen: (path: string) => void
+  annotationSummary: ChunkAnnotationSummary | null
+  hitlSaving?: boolean
+  onAnnotate?: (
+    target: HitlAnnotationTarget,
+    polarity: AnnotationPolarity,
+    options?: { reason?: string; tags?: readonly string[] },
+  ) => Promise<void> | void
 }) {
   /* v8 ignore next */
   const shortPath = result.path.split("/wiki/").pop() ?? result.path
 
   return (
-    <button
-      type="button"
-      onClick={() => onOpen(path)}
-      className="w-full rounded-lg border p-3 text-left text-sm hover:bg-accent transition-colors"
-    >
-      <div className="flex items-start gap-2 mb-1.5">
-        <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-        <div className="flex-1 min-w-0">
-          <div className="font-medium truncate">
-            <HighlightedText text={result.title} query={query} />
+    <div className="w-full rounded-lg border p-3 text-left text-sm transition-colors hover:bg-accent/40">
+      <button
+        type="button"
+        onClick={() => onOpen(path)}
+        className="w-full text-left"
+      >
+        <div className="flex items-start gap-2 mb-1.5">
+          <FileText className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
+          <div className="flex-1 min-w-0">
+            <div className="font-medium truncate">
+              <HighlightedText text={result.title} query={query} />
+            </div>
+            <div className="text-xs text-muted-foreground truncate">{shortPath}</div>
           </div>
-          <div className="text-xs text-muted-foreground truncate">{shortPath}</div>
         </div>
-      </div>
-      <p className="text-xs text-muted-foreground line-clamp-2">
-        <HighlightedText text={result.snippet} query={query} />
-      </p>
-    </button>
+        <p className="text-xs text-muted-foreground line-clamp-2">
+          <HighlightedText text={result.snippet} query={query} />
+        </p>
+      </button>
+      {onAnnotate && (
+        <SearchHitlControls
+          target={result}
+          summary={annotationSummary}
+          disabled={hitlSaving}
+          onAnnotate={onAnnotate}
+        />
+      )}
+    </div>
   )
 })
 

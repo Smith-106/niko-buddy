@@ -325,6 +325,9 @@ pub struct CanonEntity {
     /// 嵌入模型版本注记（T04 §3 裁决）。
     #[serde(default)]
     pub embedding_version: Option<String>,
+    /// 可选实体语义向量（写入 `canon_vectors` 表；JSON 默认省略以保持向后兼容）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedding: Option<Vec<f32>>,
 }
 
 impl CanonEntity {
@@ -357,6 +360,7 @@ impl CanonEntity {
             archived: false,
             embedding_model: None,
             embedding_version: None,
+            embedding: None,
         }
     }
 }
@@ -440,6 +444,9 @@ pub struct CanonEdge {
     /// 事务结束时间（被 supersede/invalidate 后置入；None=当前有效记录）。
     #[serde(default)]
     pub expired_at: Option<i64>,
+    /// MOD-16 / SPEC-A3: 章节段落级原文偏移溯源（additive optional，旧 JSON 缺失回填 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_span: Option<CanonEvidenceSpan>,
 }
 
 impl CanonEdge {
@@ -474,6 +481,7 @@ impl CanonEdge {
             recorded_revision: None,
             created_at: None,
             expired_at: None,
+            evidence_span: None,
         }
     }
 
@@ -571,6 +579,9 @@ pub struct CanonEpisode {
     pub embedding_model: Option<String>,
     #[serde(default)]
     pub embedding_version: Option<String>,
+    /// MOD-16 / SPEC-A3: 章节段落级原文偏移溯源（additive optional，旧 JSON 缺失回填 None）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_span: Option<CanonEvidenceSpan>,
 }
 
 fn default_narrative_stage() -> String {
@@ -602,13 +613,15 @@ impl CanonEpisode {
             archived: false,
             embedding_model: None,
             embedding_version: None,
+            evidence_span: None,
         }
     }
 }
 
 // M5-3：查询过滤与写路径契约类型层已剥离至 `types_query.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 pub use super::types_query::{
-    CanonEdgeFilter, CanonEvent, ConflictClass, SupersedeRequest, SupersedeResult,
+    CanonEdgeFilter, CanonEvent, CanonEvidenceSpan, ConflictClass, SupersedeRequest,
+    SupersedeResult,
 };
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -1343,7 +1356,7 @@ mod tests {
 
     #[test]
     fn canon_edge_recorded_revision_serde_default_on_old_data() {
-        // 旧数据（无 recorded_revision / modality）→ 反序列化回填 None / Assertive。
+        // 旧数据（无 recorded_revision / modality / expired_at）→ 反序列化回填 None / Assertive。
         let old_json = r#"{
             "id":"e1","source_id":"s","target_id":"t","predicate":"rel",
             "edge_kind":"world_fact"
@@ -1352,6 +1365,14 @@ mod tests {
         assert_eq!(
             e.recorded_revision, None,
             "旧数据 recorded_revision 回填 None"
+        );
+        assert_eq!(
+            e.expired_at, None,
+            "旧数据 expired_at 回填 None"
+        );
+        assert_eq!(
+            e.created_at, None,
+            "旧数据 created_at 回填 None"
         );
         assert_eq!(
             e.modality,

@@ -23,10 +23,75 @@
  * 任何「自动确认」开关。
  */
 
+import { fileExists, listDirectory, readFile } from "@/commands/fs"
+import { parseFrontmatter } from "@/lib/frontmatter"
+import { hasUsableLlm } from "@/lib/has-usable-llm"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, streamChat } from "@/lib/llm-client"
+import { normalizePath } from "@/lib/path-utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
-import { acceptDraftAndIngest, type AcceptDraftAndIngestResult } from "./accept-draft-with-ingest"
+import {
+  acceptDraftAndIngest,
+  reviewTrainingRulesInProposals,
+  stagePendingTrainingRulesToProposals,
+  type AcceptDraftAndIngestResult,
+  type AgreementFindingInput,
+} from "./accept-draft-with-ingest"
+import { isFinalChapter, isOutlinePage, parseChapterNumber } from "./chapter-meta"
+import { extractChapterNumber, flattenMdFiles } from "./chapter-utils"
+import {
+  DEFAULT_BLIND_TRAINING_CHAPTER_CAP,
+  DEFAULT_MIN_CHAPTER_CHARS,
+  runBlindContinuationTraining,
+  type BlindContinuationPredictor,
+  type BlindContinuationTrainingInput,
+  type BlindTrainingChapterInput,
+  type PendingTrainingRuleCandidate,
+} from "./continuation-training"
+import type { EditImpactStores } from "./edit-impact-analyzer"
 import { acceptChapterDraft, formalChapterPathForDraft, readDraftChapterNumber, resolveChapterDraftAdoptionTarget } from "./draft-manager"
 import type { DraftAdoptionGate } from "./lifecycle-types"
+
+export interface CandidateLearnedRuleRecord extends PendingTrainingRuleCandidate {
+  readonly ruleText?: string
+  readonly rationale?: string
+  readonly diffScore?: number
+}
+
+export interface PendingTrainingProposalRulesSnapshot {
+  readonly proposalPath: string
+  readonly status: string
+  readonly pendingRules: CandidateLearnedRuleRecord[]
+  readonly totalRules: number
+}
+
+export interface ListPendingTrainingProposalRulesDeps {
+  fileExists?: typeof fileExists
+  readFile?: typeof readFile
+}
+
+export interface MainControlContinuationTrainingOptIn {
+  readonly enabled: boolean
+  readonly chapters?: readonly BlindTrainingChapterInput[]
+  readonly predictor?: BlindContinuationPredictor
+  readonly chapterCap?: number
+  readonly splitRatio?: number
+  readonly minChapterChars?: number
+  readonly minSupport?: number
+  /** 可选自定义训练执行回调（严格 Draft-first：仅产 pending 候选，绝不自动晋升）。 */
+  readonly run?: (context: {
+    readonly projectPath: string
+    readonly formalChapterPath: string
+    readonly chapterNumber?: number
+    readonly llmConfig: LlmConfig
+    readonly novelConfig: NovelConfig
+    readonly signal?: AbortSignal
+  }) => Promise<readonly PendingTrainingRuleCandidate[] | void> | readonly PendingTrainingRuleCandidate[] | void
+}
+
+export type MainControlContinuationTrainingOption =
+  | BlindContinuationTrainingInput
+  | MainControlContinuationTrainingOptIn
 
 /**
  * 主控采纳 seam：转调 `acceptChapterDraft`（与 ChapterDraftDock 同一实现）。
@@ -82,6 +147,16 @@ export interface MainControlAdoptDraftInput {
   formalChapterPath?: string
   /** R2-W01：门控草稿元数据；未显式传 formalChapterPath 时经 resolveChapterDraftAdoptionTarget 消除 gated 路径分叉。 */
   adoptionGate?: DraftAdoptionGate
+  /** MOD-03 可选：采纳前旧版或初稿正文。 */
+  previousContent?: string
+  /** MOD-03 可选：本次审稿判官 findings。 */
+  reviewFindings?: readonly AgreementFindingInput[]
+  /** MOD-03 可选：编辑影响图谱与下游章节清单。 */
+  editImpactStores?: EditImpactStores
+  /** MOD-03 可选：下游 stale 章节有界重规划上限（默认 5，范围 1–20）。 */
+  maxReplanChapters?: number
+  /** P1-1 可选：10 章盲续写训练输入或 UI opt-in（仅在确认采纳落盘后暂存 pending 规则至 .novel/post-accept-proposals.json）。 */
+  continuationTraining?: MainControlContinuationTrainingOption
 }
 
 export interface MainControlAdoptDraftDeps {
@@ -91,6 +166,225 @@ export interface MainControlAdoptDraftDeps {
   adoptAndIngest?: typeof acceptDraftAndIngest
   /** 测试注入点；生产恒为 `resolveChapterDraftAdoptionTarget`。 */
   resolveTarget?: typeof resolveChapterDraftAdoptionTarget
+  /** 测试注入点；生产恒为 `@/commands/fs.listDirectory`。 */
+  listDirectory?: typeof listDirectory
+  /** 测试注入点；生产恒为 `@/commands/fs.readFile`。 */
+  readFile?: typeof readFile
+  /** 测试注入点；生产恒为 `@/lib/llm-client.streamChat`。 */
+  streamChat?: typeof streamChat
+  /** 测试注入点；生产恒为 `stagePendingTrainingRulesToProposals`。 */
+  stagePendingTrainingRules?: typeof stagePendingTrainingRulesToProposals
+}
+
+function assertValidProjectPath(projectPath: string): string {
+  if (typeof projectPath !== "string" || projectPath.includes("\0") || projectPath.trim().length === 0) {
+    throw new Error("projectPath 不能为空")
+  }
+  return projectPath.trim()
+}
+
+function isContinuationTrainingOptIn(
+  ct: MainControlContinuationTrainingOption | undefined,
+): ct is MainControlContinuationTrainingOptIn {
+  return Boolean(ct && typeof ct === "object" && "enabled" in ct)
+}
+
+function hasExplicitChaptersInput(
+  ct: MainControlContinuationTrainingOption | undefined,
+): ct is BlindContinuationTrainingInput {
+  if (!ct || typeof ct !== "object") return false
+  if (isContinuationTrainingOptIn(ct) && ct.enabled === false) return false
+  return "chapters" in ct && Array.isArray(ct.chapters) && ct.chapters.length > 0
+}
+
+function shouldRunConvenienceTraining(ct: MainControlContinuationTrainingOption | undefined): boolean {
+  if (!ct || typeof ct !== "object") return false
+  if (isContinuationTrainingOptIn(ct)) return ct.enabled === true
+  const opt = ct as Partial<MainControlContinuationTrainingOptIn>
+  return typeof opt.run === "function" || typeof opt.predictor === "function"
+}
+
+function createLlmContinuationPredictor(
+  llmConfig: LlmConfig,
+  signal: AbortSignal | undefined,
+  runStreamChat: typeof streamChat,
+): BlindContinuationPredictor {
+  return async (prompt) => {
+    if (signal?.aborted) {
+      throw new Error("Continuation training aborted")
+    }
+    let output = ""
+    let streamError: Error | null = null
+    const timeoutSignal = AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)
+    const combinedSignal = combineAbortSignals(signal, timeoutSignal)
+    const targetChars = Math.max(120, Math.min(800, prompt.heldOutSuffix.length))
+    await runStreamChat(
+      llmConfig,
+      [
+        {
+          role: "system",
+          content: "你是一个小说风格分析助手。请根据给定前文自然续写后续正文，只输出续写正文，不要解释或评价。",
+        },
+        {
+          role: "user",
+          content: `请紧接以下前文片段续写约 ${targetChars} 字正文：\n\n${prompt.prefixExcerpt}`,
+        },
+      ],
+      {
+        onToken: (tok) => {
+          output += tok
+        },
+        onDone: () => {},
+        onError: (err) => {
+          streamError = err
+        },
+      },
+      combinedSignal,
+    )
+    if (streamError) throw streamError
+    return output.trim()
+  }
+}
+
+async function readAcceptedChaptersFromDir(
+  dirPath: string,
+  minChars: number,
+  listDir: typeof listDirectory,
+  readText: typeof readFile,
+): Promise<BlindTrainingChapterInput[]> {
+  let nodes: Awaited<ReturnType<typeof listDirectory>>
+  try {
+    nodes = await listDir(dirPath)
+  } catch {
+    return []
+  }
+  const files = flattenMdFiles(nodes)
+  if (files.length === 0) return []
+  const candidates = files.length > 24 ? files.slice(-24) : files
+  const reads = await Promise.all(
+    candidates.map(async (f) => {
+      try {
+        return { file: f, raw: await readText(f.path) }
+      } catch {
+        return null
+      }
+    }),
+  )
+  const accepted: BlindTrainingChapterInput[] = []
+  for (const item of reads) {
+    if (!item) continue
+    const normalized = item.raw.replace(/^\uFEFF/, "")
+    const parsed = parseFrontmatter(normalized)
+    if (!parsed.frontmatter || isOutlinePage(parsed.frontmatter) || !isFinalChapter(parsed.frontmatter)) {
+      continue
+    }
+    const chapterNumber =
+      parseChapterNumber(parsed.frontmatter.chapter_number)
+      ?? extractChapterNumber(item.file.name.replace(/\.md$/i, ""))
+    if (chapterNumber === null || !Number.isInteger(chapterNumber) || chapterNumber < 1) {
+      continue
+    }
+    const body = parsed.body.trim()
+    if (body.length < minChars) continue
+    const title = typeof parsed.frontmatter.title === "string" && parsed.frontmatter.title.trim().length > 0
+      ? parsed.frontmatter.title.trim()
+      : undefined
+    accepted.push({ chapterNumber, ...(title ? { title } : {}), content: body })
+  }
+  return accepted
+}
+
+async function loadLatestAcceptedFormalChapters(
+  projectPath: string,
+  desiredCount: number,
+  minChars: number,
+  deps: MainControlAdoptDraftDeps,
+): Promise<BlindTrainingChapterInput[]> {
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const listDir = deps.listDirectory ?? listDirectory
+  const readText = deps.readFile ?? readFile
+  const byNumber = new Map<number, BlindTrainingChapterInput>()
+  for (const ch of await readAcceptedChaptersFromDir(`${pp}/wiki/chapters`, minChars, listDir, readText)) {
+    byNumber.set(ch.chapterNumber, ch)
+  }
+  if (byNumber.size < 2) {
+    for (const ch of await readAcceptedChaptersFromDir(`${pp}/QM/chapters`, minChars, listDir, readText)) {
+      if (!byNumber.has(ch.chapterNumber)) byNumber.set(ch.chapterNumber, ch)
+    }
+  }
+  const sorted = [...byNumber.values()].sort((a, b) => a.chapterNumber - b.chapterNumber)
+  if (sorted.length < 2) return []
+  return sorted.slice(-Math.max(2, desiredCount))
+}
+
+async function runPostAdoptConvenienceTraining(
+  input: MainControlAdoptDraftInput,
+  outcome: AcceptDraftAndIngestResult,
+  formalChapterPath: string,
+  chapterNumber: number | undefined,
+  deps: MainControlAdoptDraftDeps,
+): Promise<AcceptDraftAndIngestResult> {
+  if (input.signal?.aborted) return outcome
+  const ct = input.continuationTraining as MainControlContinuationTrainingOptIn
+  const stageRules = deps.stagePendingTrainingRules ?? stagePendingTrainingRulesToProposals
+  const targetFormalPath = outcome.formalChapterPath || formalChapterPath
+
+  try {
+    if (typeof ct.run === "function") {
+      const customCandidates = await ct.run({
+        projectPath: input.projectPath,
+        formalChapterPath: targetFormalPath,
+        ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+        llmConfig: input.llmConfig,
+        novelConfig: input.novelConfig,
+        ...(input.signal ? { signal: input.signal } : {}),
+      })
+      if (!Array.isArray(customCandidates) || customCandidates.length === 0) return outcome
+      const pendingOnly = customCandidates.filter(
+        (c): c is PendingTrainingRuleCandidate => Boolean(c && typeof c === "object" && c.status === "pending"),
+      )
+      if (pendingOnly.length === 0) return outcome
+      await stageRules(input.projectPath, pendingOnly, {
+        formalChapterPath: targetFormalPath,
+        ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+      })
+      return { ...outcome, continuationTrainingRules: pendingOnly }
+    }
+
+    const explicitPredictor = ct.predictor
+    if (!explicitPredictor && !hasUsableLlm(input.llmConfig)) return outcome
+    const minChars = Math.max(8, Math.floor(ct.minChapterChars ?? DEFAULT_MIN_CHAPTER_CHARS))
+    const desiredCap = ct.chapterCap !== undefined
+      ? Math.min(DEFAULT_BLIND_TRAINING_CHAPTER_CAP, Math.max(1, Math.floor(ct.chapterCap)))
+      : 2
+    const chapters = await loadLatestAcceptedFormalChapters(input.projectPath, desiredCap, minChars, deps)
+    if (chapters.length < 2 || input.signal?.aborted) return outcome
+
+    const predictor = explicitPredictor ?? createLlmContinuationPredictor(
+      input.llmConfig,
+      input.signal,
+      deps.streamChat ?? streamChat,
+    )
+    const trained = await runBlindContinuationTraining({
+      chapters,
+      predictor,
+      chapterCap: desiredCap,
+      ...(ct.splitRatio !== undefined ? { splitRatio: ct.splitRatio } : {}),
+      ...(ct.minChapterChars !== undefined ? { minChapterChars: ct.minChapterChars } : {}),
+      ...(ct.minSupport !== undefined ? { minSupport: ct.minSupport } : {}),
+    })
+    if (input.signal?.aborted || trained.candidates.length === 0) return outcome
+    await stageRules(input.projectPath, trained.candidates, {
+      formalChapterPath: targetFormalPath,
+      ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+    })
+    return { ...outcome, continuationTrainingRules: trained.candidates }
+  } catch (err) {
+    logger.warn("MainControl", "Post-accept convenience continuation training failed (non-fatal)", {
+      error: toErrorMessage(err),
+    })
+    return outcome
+  }
 }
 
 /**
@@ -110,12 +404,34 @@ export async function adoptMainControlDraft(
     input.selectedFile ?? null,
   )
   const chapterNumber = readDraftChapterNumber(input.chapterName)
-  return adoptAndIngest({
+  const explicitTraining = hasExplicitChaptersInput(input.continuationTraining) && !isContinuationTrainingOptIn(input.continuationTraining)
+    ? input.continuationTraining
+    : isContinuationTrainingOptIn(input.continuationTraining)
+      && input.continuationTraining.enabled !== false
+      && Array.isArray(input.continuationTraining.chapters)
+      && input.continuationTraining.chapters.length > 0
+      && typeof input.continuationTraining.run !== "function"
+      ? {
+          chapters: input.continuationTraining.chapters,
+          ...(input.continuationTraining.predictor ? { predictor: input.continuationTraining.predictor } : {}),
+          ...(input.continuationTraining.chapterCap !== undefined ? { chapterCap: input.continuationTraining.chapterCap } : {}),
+          ...(input.continuationTraining.splitRatio !== undefined ? { splitRatio: input.continuationTraining.splitRatio } : {}),
+          ...(input.continuationTraining.minChapterChars !== undefined ? { minChapterChars: input.continuationTraining.minChapterChars } : {}),
+          ...(input.continuationTraining.minSupport !== undefined ? { minSupport: input.continuationTraining.minSupport } : {}),
+        }
+      : undefined
+
+  const outcome = await adoptAndIngest({
     projectPath: input.projectPath,
     formalChapterPath,
     draftId: input.draftId,
     chapterName: input.chapterName,
     ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+    ...(input.previousContent !== undefined ? { previousContent: input.previousContent } : {}),
+    ...(input.reviewFindings !== undefined ? { reviewFindings: input.reviewFindings } : {}),
+    ...(input.editImpactStores !== undefined ? { editImpactStores: input.editImpactStores } : {}),
+    ...(input.maxReplanChapters !== undefined ? { maxReplanChapters: input.maxReplanChapters } : {}),
+    ...(explicitTraining !== undefined ? { continuationTraining: explicitTraining } : {}),
     accept: createMainControlAcceptSeam({
       projectPath: input.projectPath,
       draftId: input.draftId,
@@ -126,5 +442,138 @@ export async function adoptMainControlDraft(
     novelConfig: input.novelConfig,
     llmConfig: input.llmConfig,
     signal: input.signal,
+  })
+
+  if (explicitTraining === undefined && shouldRunConvenienceTraining(input.continuationTraining)) {
+    return runPostAdoptConvenienceTraining(input, outcome, formalChapterPath, chapterNumber, deps)
+  }
+  return outcome
+}
+
+/**
+ * 只读列出 `.novel/post-accept-proposals.json` 中的待审（`status === "pending"`）盲续写训练规则。
+ * 绝不写入 `.novel/`；文件缺失或损坏时安全返回空默认值。
+ */
+export async function listPendingTrainingProposalRules(
+  projectPath: string,
+  deps: ListPendingTrainingProposalRulesDeps = {},
+): Promise<PendingTrainingProposalRulesSnapshot> {
+  const cleanPath = assertValidProjectPath(projectPath)
+  const pp = normalizePath(cleanPath).replace(/\/+$/, "")
+  const proposalPath = `${pp}/.novel/post-accept-proposals.json`
+  const checkExists = deps.fileExists ?? fileExists
+  const readText = deps.readFile ?? readFile
+  const emptySnapshot: PendingTrainingProposalRulesSnapshot = {
+    proposalPath,
+    status: "empty",
+    pendingRules: [],
+    totalRules: 0,
+  }
+
+  const exists = await checkExists(proposalPath).catch(() => false)
+  if (!exists) return emptySnapshot
+
+  let raw: string
+  try {
+    raw = await readText(proposalPath)
+  } catch {
+    return emptySnapshot
+  }
+
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(raw.replace(/^\uFEFF/, ""))
+  } catch {
+    return emptySnapshot
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray((parsed as { entries?: unknown }).entries)) {
+    return emptySnapshot
+  }
+
+  const pendingRules: CandidateLearnedRuleRecord[] = []
+  let totalRules = 0
+  for (const entry of (parsed as { entries: unknown[] }).entries) {
+    if (!entry || typeof entry !== "object") continue
+    const rules = (entry as { continuationTrainingRules?: unknown }).continuationTrainingRules
+    if (!Array.isArray(rules)) continue
+    for (const item of rules) {
+      if (!item || typeof item !== "object") continue
+      const rec = item as Record<string, unknown>
+      if (typeof rec.id !== "string" || rec.id.trim().length === 0) continue
+      totalRules += 1
+      if (rec.status === "pending") {
+        pendingRules.push(item as CandidateLearnedRuleRecord)
+      }
+    }
+  }
+
+  const status = pendingRules.length > 0 ? "pending_review" : totalRules > 0 ? "reviewed" : "empty"
+  return { proposalPath, status, pendingRules, totalRules }
+}
+
+export interface ReviewPendingTrainingProposalRulesInput {
+  projectPath: string
+  /** 作者显式确认标志；非 `true` 时拒绝写入（未确认前严禁晋升规则）。 */
+  confirmed: boolean
+  acceptIds?: readonly string[]
+  rejectIds?: readonly string[]
+  rejectionReason?: string
+}
+
+export interface ReviewPendingTrainingProposalRulesDeps {
+  /** 测试注入点；生产恒为 `reviewTrainingRulesInProposals`。 */
+  reviewTrainingRules?: typeof reviewTrainingRulesInProposals
+}
+
+function normalizeDecisionIds(ids: readonly string[] | undefined, fieldName: string): string[] {
+  if (ids === undefined) return []
+  if (!Array.isArray(ids)) {
+    throw new Error(`${fieldName} 必须是字符串数组`)
+  }
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const raw of ids) {
+    if (typeof raw !== "string" || raw.includes("\0") || raw.trim().length === 0) {
+      throw new Error(`${fieldName} 包含非法规则 ID`)
+    }
+    const id = raw.trim()
+    if (!seen.has(id)) {
+      seen.add(id)
+      out.push(id)
+    }
+  }
+  return out
+}
+
+/**
+ * 显式人工审阅 `.novel/post-accept-proposals.json` 中的待审续写训练规则（accept/reject 确认）。
+ * 严格校验 `projectPath` 与裁决列表合法性，严禁未经确认或冲突裁决直接晋升规则。
+ */
+export async function reviewPendingTrainingProposalRules(
+  input: ReviewPendingTrainingProposalRulesInput,
+  deps: ReviewPendingTrainingProposalRulesDeps = {},
+): ReturnType<typeof reviewTrainingRulesInProposals> {
+  if (input.confirmed !== true) {
+    throw new Error("审阅待审训练规则必须先经作者显式确认")
+  }
+  const cleanProjectPath = assertValidProjectPath(input.projectPath)
+  if (input.rejectionReason !== undefined && (typeof input.rejectionReason !== "string" || input.rejectionReason.includes("\0"))) {
+    throw new Error("rejectionReason 格式非法")
+  }
+  const acceptIds = normalizeDecisionIds(input.acceptIds, "acceptIds")
+  const rejectIds = normalizeDecisionIds(input.rejectIds, "rejectIds")
+  if (acceptIds.length === 0 && rejectIds.length === 0) {
+    throw new Error("acceptIds 与 rejectIds 不能同时为空")
+  }
+  const acceptSet = new Set(acceptIds)
+  const overlap = rejectIds.filter((id) => acceptSet.has(id))
+  if (overlap.length > 0) {
+    throw new Error(`同一规则 ID 不能同时出现在采纳与拒绝列表中: ${overlap.join(", ")}`)
+  }
+  const reviewTrainingRules = deps.reviewTrainingRules ?? reviewTrainingRulesInProposals
+  return reviewTrainingRules(cleanProjectPath, {
+    acceptIds,
+    rejectIds,
+    ...(input.rejectionReason !== undefined ? { rejectionReason: input.rejectionReason } : {}),
   })
 }

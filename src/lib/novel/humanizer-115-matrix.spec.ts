@@ -44,7 +44,7 @@ const MATRIX: readonly MatrixRow[] = [
   ["humanizer", "H8", "Avoiding is and are", "statistical_ai_signature", "豁免"],
   ["humanizer", "H9", "Not X but Y and clipped endings", "de_ai_residual", "已覆盖"],
   ["humanizer", "H10", "Forced groups of three", "de_ai_residual", "已覆盖"],
-  ["humanizer", "H11", "Changing names and repeated openings", "behavioral_repetition", "缺口"],
+  ["humanizer", "H11", "Changing names and repeated openings", "behavioral_repetition", "已覆盖"],
   ["humanizer", "H12", "False from X to Y ranges", "statistical_ai_signature", "豁免"],
   ["humanizer", "H13", "Passive voice and missing subjects", "statistical_ai_signature", "豁免"],
   ["humanizer", "H14", "Em/en dashes", "slop_mechanical", "已覆盖"],
@@ -89,7 +89,7 @@ const MATRIX: readonly MatrixRow[] = [
   ["humanizer-x", "X17", "False Ranges", "statistical_ai_signature", "豁免"],
   ["humanizer-x", "X18", "Filler Phrases", "slop_mechanical", "已覆盖"],
   ["humanizer-x", "X19", "Excessive Hedging", "statistical_ai_signature", "豁免"],
-  ["humanizer-x", "X20", "Repetition at Distance", "behavioral_repetition", "缺口"],
+  ["humanizer-x", "X20", "Repetition at Distance", "behavioral_repetition", "已覆盖"],
   ["humanizer-x", "X21", "Perfect Topic Transitions", "formulaic_transition", "已覆盖"],
   ["humanizer-x", "X22", "Overuse of Boldface", "statistical_ai_signature", "豁免"],
   ["humanizer-x", "X23", "Title Case in Headings", "statistical_ai_signature", "豁免"],
@@ -196,13 +196,17 @@ describe("55 W3-4 humanizer 簇 115 条模式池 × anti_ai 维度对照矩阵",
     }
   })
 
-  it("分布快照：45 已覆盖 / 68 豁免 / 2 缺口（漂移即红）", () => {
+  it("分布快照：47 已覆盖 / 68 豁免 / 0 缺口（漂移即红）", () => {
     const counts = { 已覆盖: 0, 豁免: 0, 缺口: 0 }
     for (const [, , , , status] of MATRIX) counts[status]++
-    expect(counts).toEqual({ 已覆盖: 45, 豁免: 68, 缺口: 2 })
+    expect(counts).toEqual({ 已覆盖: 47, 豁免: 68, 缺口: 0 })
   })
 
-  it("已覆盖模式均有确定性检测器（真实代码联动抽查）：夸大腔/格言腔/二元对立/三连/填充词/引号", () => {
+  it("已覆盖模式均有确定性检测器（真实代码联动抽查）：夸大腔/格言腔/二元对立/三连/填充词/引号 + H11/X20", async () => {
+    const {
+      detectRepeatedParagraphOpenings,
+      detectRepetitionAtDistance,
+    } = await import("./mechanical-slop-detector")
     // 抽查 6 条已覆盖模式的 Niko Buddy 检测器真实存在（防矩阵空转）:
     // 1) 矩阵行名自检 (数据锁) + 2) 真实检测器词表命中 (代码联动)
     const covered = MATRIX.filter(([, , , , s]) => s === "已覆盖")
@@ -219,6 +223,15 @@ describe("55 W3-4 humanizer 簇 115 条模式池 × anti_ai 维度对照矩阵",
     expect(names).toContain("Filler phrases")
     // 引号（H19/X25/P20）
     expect(names).toContain("Curly quotes")
+    // H11 & X20 清零补齐联动检测
+    const h11Hits = detectRepeatedParagraphOpenings(
+      "他缓缓推开木门。\n\n他缓缓走过走廊。\n\n他缓缓坐到桌边。",
+    )
+    expect(h11Hits.length).toBeGreaterThan(0)
+    const x20Hits = detectRepetitionAtDistance(
+      "月光冷冷地洒在青石板上，风停了。\n\n众人没有说话。\n\n门栓落下。\n\n月光冷冷地洒在青石板上，他转身离开。",
+    )
+    expect(x20Hits.length).toBeGreaterThan(0)
     // 真实检测器词表联动: de-ai-tiered-table 夸大腔/格言腔/二元对立词存在 (删除即红)
     const table = DE_AI_EXTENDED_TABLE
     expect(table.some((e) => e.category === "夸大腔" && e.term === "史无前例")).toBe(true)

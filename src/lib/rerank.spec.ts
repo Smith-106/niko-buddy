@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   isDirectRerankEndpoint: vi.fn(),
   isRerankCapableEndpoint: vi.fn(),
   requestDirectRerank: vi.fn(),
+  isTauri: vi.fn(() => false),
+  canonRerankLocal: vi.fn(),
 }))
 
 vi.mock("@/lib/llm-client", async (importOriginal) => {
@@ -42,7 +44,25 @@ vi.mock("@/lib/novel/model-resolver", async (importOriginal) => {
   }
 })
 
-import { isRerankEnabled, rerankCandidates, invalidateRerankCache } from "./rerank"
+vi.mock("@/lib/platform", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/platform")>()
+  return {
+    ...actual,
+    isTauri: mocks.isTauri,
+  }
+})
+
+vi.mock("@/commands/canon", () => ({
+  canonRerankLocal: mocks.canonRerankLocal,
+}))
+
+import {
+  RANK_SCORE_PROVIDERS,
+  isRerankEnabled,
+  rerankCandidates,
+  rerankCandidatesWithMeta,
+  invalidateRerankCache,
+} from "./rerank"
 import type { RerankCandidate } from "./rerank"
 import type { LlmConfig, RerankConfig } from "@/stores/wiki-store"
 
@@ -77,6 +97,8 @@ beforeEach(() => {
   mocks.resolveDefaultModel.mockImplementation((c: LlmConfig) => c)
   mocks.isDirectRerankEndpoint.mockReturnValue(false)
   mocks.isRerankCapableEndpoint.mockReturnValue(false)
+  mocks.isTauri.mockReturnValue(false)
+  mocks.canonRerankLocal.mockReset()
   // G8 (39 号修复): 模块级 rerank 缓存跨测试隔离
   invalidateRerankCache()
 })
@@ -309,8 +331,9 @@ describe("rerankCandidates — streamed chat path", () => {
       [{ role: "user", content: expect.stringContaining("查询：q") }],
       expect.any(Object),
       expect.any(AbortSignal),
-      { temperature: 0, max_tokens: 1200 },
+      { temperature: 0, max_tokens: 1200, utilityRole: "rerank" },
     )
+    expect(mocks.streamChat.mock.calls[0]?.[4]?.utilityRole).toBe("rerank")
   })
 
   it("skips unknown and duplicate ids, appending leftovers", async () => {
@@ -437,5 +460,131 @@ describe("rerankCandidates — streamed chat path", () => {
     const out3 = await rerankCandidates("q", list)
     expect(out3.map((c) => c.id)).toEqual(["c", "a", "b"])
     expect(mocks.streamChat).toHaveBeenCalledTimes(2)
+  })
+})
+
+describe("MOD-04 — RANK_SCORE_PROVIDERS 隔离与本地 Rust 重排路径", () => {
+  it("exports distinct RANK_SCORE_PROVIDERS constants without score mixing", () => {
+    expect(RANK_SCORE_PROVIDERS).toEqual({
+      LOCAL_RUST_CROSS_ENCODER: "local_rust_cross_encoder",
+      DIRECT_HTTP: "direct_http",
+      LLM_JSON: "llm_json",
+      RRF_FALLBACK: "rrf_fallback",
+    })
+    expect(new Set(Object.values(RANK_SCORE_PROVIDERS)).size).toBe(4)
+  })
+
+  it("offlineMode + Tauri 宿主优先走 canonRerankLocal 且严格零 HTTP/HEAD 请求", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.isRerankCapableEndpoint.mockReturnValue(true)
+    mocks.canonRerankLocal.mockResolvedValueOnce({
+      ordered_ids: ["c", "a", "b"],
+      items: [
+        { id: "c", score: 0.91, scored: true, best_window_index: 1 },
+        { id: "a", score: 0.44, scored: true, best_window_index: 0 },
+        { id: "b", score: 0.12, scored: true, best_window_index: 0 },
+      ],
+      partial: false,
+      scored_count: 3,
+      provider: RANK_SCORE_PROVIDERS.LOCAL_RUST_CROSS_ENCODER,
+      model_probe: {
+        local_files_only: true,
+        model_exists: false,
+        manifest_exists: false,
+        backend: "rust_sliding_window_cross_encoder",
+      },
+    })
+
+    const list = [candidate("a"), candidate("b"), candidate("c")]
+    const res = await rerankCandidatesWithMeta("青铜钥匙", list, {
+      offlineMode: true,
+      useLocalRustRerank: true,
+      localTimeoutMs: 800,
+    })
+
+    expect(mocks.canonRerankLocal).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: "青铜钥匙",
+        timeoutMs: 800,
+        localFilesOnly: true,
+      }),
+    )
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(mocks.requestDirectRerank).not.toHaveBeenCalled()
+    expect(res.provider).toBe(RANK_SCORE_PROVIDERS.LOCAL_RUST_CROSS_ENCODER)
+    expect(res.partial).toBe(false)
+    expect(res.scoredCount).toBe(3)
+    expect(res.scoresById).toEqual({ c: 0.91, a: 0.44, b: 0.12 })
+    expect(res.candidates.map((c) => c.id)).toEqual(["c", "a", "b"])
+  })
+
+  it("recipe='local' 在 Tauri 宿主走本地重排且局部超时保留全量候选而不缓存半截结果", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.getState.mockReturnValue({
+      llmConfig: baseConfig,
+      dataVersion: 0,
+      offlineMode: false,
+      rerankConfig: { ...rerankConfig, recipe: "local" },
+    })
+    mocks.canonRerankLocal.mockResolvedValue({
+      ordered_ids: ["b", "a", "c"],
+      items: [
+        { id: "b", score: 0.88, scored: true, best_window_index: 0 },
+        { id: "a", score: 0.21, scored: true, best_window_index: 0 },
+        { id: "c", score: 0, scored: false, best_window_index: 0 },
+      ],
+      partial: true,
+      scored_count: 2,
+      provider: RANK_SCORE_PROVIDERS.LOCAL_RUST_CROSS_ENCODER,
+      model_probe: {
+        local_files_only: true,
+        model_exists: false,
+        manifest_exists: false,
+        backend: "rust_sliding_window_cross_encoder",
+      },
+    })
+
+    const list = [candidate("a"), candidate("b"), candidate("c")]
+    const first = await rerankCandidatesWithMeta("q-partial", list)
+    expect(first.partial).toBe(true)
+    expect(first.scoredCount).toBe(2)
+    expect(first.candidates.map((c) => c.id)).toEqual(["b", "a", "c"])
+    expect(first.scoresById).toEqual({ b: 0.88, a: 0.21 })
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+
+    // partial: true 结果不进缓存 → 第二次继续请求
+    await rerankCandidatesWithMeta("q-partial", list)
+    expect(mocks.canonRerankLocal).toHaveBeenCalledTimes(2)
+  })
+
+  it("非 Tauri 宿主 offlineMode=true 下即使请求 useLocalRustRerank 也安全回落 RRF 原序且零网络", async () => {
+    mocks.isTauri.mockReturnValue(false)
+    const list = [candidate("a"), candidate("b"), candidate("c")]
+    const res = await rerankCandidatesWithMeta("q", list, {
+      offlineMode: true,
+      useLocalRustRerank: true,
+      topK: 2,
+    })
+    expect(mocks.canonRerankLocal).not.toHaveBeenCalled()
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(mocks.requestDirectRerank).not.toHaveBeenCalled()
+    expect(res.provider).toBe(RANK_SCORE_PROVIDERS.RRF_FALLBACK)
+    expect(res.candidates.map((c) => c.id)).toEqual(["a", "b"])
+  })
+
+  it("local rust 重排抛错时优雅回落 RRF 原序（offline / local recipe 不外泄至远端 HTTP）", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.canonRerankLocal.mockRejectedValueOnce(new Error("ipc unavailable"))
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const list = [candidate("a"), candidate("b")]
+    const res = await rerankCandidatesWithMeta("q", list, {
+      offlineMode: true,
+      useLocalRustRerank: true,
+    })
+    expect(res.provider).toBe(RANK_SCORE_PROVIDERS.RRF_FALLBACK)
+    expect(res.candidates.map((c) => c.id)).toEqual(["a", "b"])
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(mocks.requestDirectRerank).not.toHaveBeenCalled()
+    warn.mockRestore()
   })
 })

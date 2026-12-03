@@ -55,8 +55,25 @@ import {
   type RawCanonEdge,
 } from "./canon-wire-types"
 
-export { CANON_EDGE_KINDS, CANON_MODALITIES, normalizeEdgeKind, normalizeModality }
-export type { CanonEdgeFilter, CanonEdgeKind, CanonModality, RawCanonEdge }
+import {
+  filterFactsByEvidenceSpan,
+  formatEvidenceSpanRef,
+  locateEvidenceSpan,
+  normalizeEvidenceSpan,
+  type EvidenceSpan,
+  type EvidenceSpanQuery,
+} from "./projection-audit"
+
+export {
+  CANON_EDGE_KINDS,
+  CANON_MODALITIES,
+  normalizeEdgeKind,
+  normalizeModality,
+  filterFactsByEvidenceSpan,
+  formatEvidenceSpanRef,
+  locateEvidenceSpan,
+}
+export type { CanonEdgeFilter, CanonEdgeKind, CanonModality, RawCanonEdge, EvidenceSpan, EvidenceSpanQuery }
 
 /** canon_query / canon_facts_known_by 原始响应（同源别名）。 */
 export type CanonQueryResponseRaw = CanonQueryResponse
@@ -95,6 +112,8 @@ export interface CanonFact {
   modality?: CanonModality | null
   /** 写入该边的写尝试 revision（attempt-count）。 */
   recordedRevision?: number | null
+  /** MOD-16：可选章节段落级原文偏移溯源字段。 */
+  evidenceSpan?: EvidenceSpan | null
 }
 
 /**
@@ -129,6 +148,8 @@ export function assertNoHandleLeak(fact: unknown): asserts fact is CanonFact {
  * 返回前立即经 `assertNoHandleLeak` 守护，任何句柄外泄都会被即时拦下。
  */
 export function projectEdge(raw: RawCanonEdge): CanonFact {
+  const rawRecord = raw as Record<string, unknown>
+  const evidenceSpan = normalizeEvidenceSpan(rawRecord.evidence_span ?? rawRecord.evidenceSpan)
   const fact: CanonFact = {
     id: raw.id,
     sourceId: raw.source_id,
@@ -149,6 +170,7 @@ export function projectEdge(raw: RawCanonEdge): CanonFact {
     archived: raw.archived ?? false,
     modality: normalizeModality(raw.modality),
     recordedRevision: raw.recorded_revision ?? null,
+    ...(evidenceSpan ? { evidenceSpan } : {}),
   }
   assertNoHandleLeak(fact)
   return fact
@@ -338,7 +360,7 @@ export interface CanonSearchHit {
 }
 
 /**
- * 调用 Rust `canon_search`（FTS + LIKE 降级 + 衰减 + 内存缓存）混合检索 Canon。
+ * 调用 Rust `canon_search`（FTS + LIKE 降级 + 可选 `recall_canon_vectors` 向量 RRF + 衰减 + 图预算 + 内存缓存）混合检索 Canon。
  * 非 Tauri 宿主或查询为空时优雅降级返回空数组。
  */
 export async function searchCanonHybrid(
@@ -349,6 +371,7 @@ export async function searchCanonHybrid(
     chapterMin?: number
     chapterMax?: number
     limit?: number
+    budgetMs?: number
     queryEmbedding?: number[]
   },
 ): Promise<CanonSearchHit[]> {
@@ -364,6 +387,7 @@ export async function searchCanonHybrid(
       chapterMin: options?.chapterMin ?? null,
       chapterMax: options?.chapterMax ?? null,
       limit: options?.limit ?? 8,
+      ...(typeof options?.budgetMs === "number" ? { budgetMs: options.budgetMs } : {}),
       ...(options?.queryEmbedding ? { queryEmbedding: options.queryEmbedding } : {}),
     },
     { hits: [], cache_hit: false, max_revision: 0 },
@@ -377,4 +401,16 @@ export async function searchCanonHybrid(
     ...(typeof h.reference_chapter === "number" ? { referenceChapter: h.reference_chapter } : {}),
     score: typeof h.score === "number" ? h.score : 0,
   }))
+}
+
+/**
+ * MOD-16：按章节段落偏移范围检索带 `evidenceSpan` 的正典投影事实。
+ */
+export async function queryCanonFactsByEvidenceSpan(
+  projectId: string,
+  filter: CanonEdgeFilter,
+  spanQuery: EvidenceSpanQuery,
+): Promise<CanonFact[]> {
+  const facts = await queryCanonEdges(projectId, filter)
+  return filterFactsByEvidenceSpan(facts, spanQuery)
 }

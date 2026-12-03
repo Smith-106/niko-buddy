@@ -17,7 +17,7 @@ import { ChatModelSelector } from "./chat-model-selector"
 import { useChatStore, chatMessagesToLLM, type DisplayMessage } from "@/stores/chat-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { chapterMarkdownHasBody, resolveChapterLengthSpec, resolveChapterTitle, routeTask, detectLastGeneratedChapterNumber, findChapterFileByNumber, invalidateChapterCache, resolveTargetChapterNumberForChat, injectDeAiDirective, acceptDraftAndIngest, detectGoldenThreeChapterRequest, isChatEditRequest, detectGeneratedTargetChapterNumber, commitAcceptedDeepChapterDraft, rejectDeepChapterDraft, resolveInterruptedSessionResumeCheckpoint, loadNovelSessionStatus, subscribeStatusJson, buildManagedChapterDocument, readManagedChapterForWrite, getManagedDraftAdoptionGate, requireManagedDeepChapterDraft, rerunMainControlGates } from "@/lib/novel"
-import { formatMemoryIngest } from "@/lib/novel"
+import { formatMemoryIngest, formatPostAcceptAnalysisSummary } from "@/lib/novel"
 import {
   buildSessionContextSummary,
   selectContextHistoryMessages,
@@ -335,11 +335,10 @@ export function ChatPanel() {
       if (useWikiStore.getState().project?.path !== project.path
         || useChatStore.getState().activeConversationId !== latestDraftContext.conversationId) return null
       const finalChapterContent = buildManagedChapterDocument(targetChapterNumber, chapterTitle, draft.content)
-      // 采纳 + 记忆回填组合收敛到共享函数（G2）：采纳实现仍由本文件注入（accept seam），
-      // 顺序、降级分类与 store 回滚语义都在 lib 内单一实现；三句状态文案逐字保留（R-04）。
       const ingestOutcome = await acceptDraftAndIngest({
         projectPath: pp,
         formalChapterPath: chapterPath,
+        chapterNumber: targetChapterNumber, previousContent: existingContent ?? undefined,
         novelConfig,
         llmConfig: useWikiStore.getState().llmConfig,
         accept: async () => {
@@ -380,11 +379,11 @@ export function ChatPanel() {
       } else if (ingestOutcome.ingest === "skipped-no-model") {
         nextStatus = `已接受草稿并保存为 ${chapterTitle}，但未配置可用 AI 模型`
       }
+      const postSummary = formatPostAcceptAnalysisSummary(t, ingestOutcome); if (postSummary) nextStatus += ` · ${postSummary}`
       setChapterSaveState({
         conversationId: latestDraftContext.conversationId,
         messageId: latestDraftContext.assistantMessage.id,
-        status: nextStatus,
-        pendingAction: null,
+        status: nextStatus, pendingAction: null,
       })
       useWikiStore.getState().setSelectedFile(chapterPath)
 

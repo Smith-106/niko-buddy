@@ -3,6 +3,24 @@ import {
   validateOutlineLiteraryContract,
   type ChapterLiteraryContract,
 } from "./literary-contract"
+import {
+  validateOutlineIoContractNodeShape,
+  validateOutlineIoContractTree,
+  type OutlineArcContractNode,
+  type OutlineIoContract,
+} from "./outline-io-contract"
+export type {
+  OutlineArcContractNode,
+  OutlineEntryRequirements,
+  OutlineExitDeliverables,
+  OutlineIoContract,
+  OutlineIoContractIssue,
+  OutlineIoContractIssueCode,
+  OutlineIoContractValidationResult,
+  OutlineThreadHandover,
+  ThreadHandoverStatus,
+} from "./outline-io-contract"
+export { validateOutlineIoContractTree } from "./outline-io-contract"
 
 /**
  * 大纲模型（outline-model）——结构化大纲真源的类型与纯函数层。
@@ -61,6 +79,8 @@ export interface OutlineModelChapter {
   prose: OutlineModelProse
   /** G4 可选文学契约（核心冲突 / 章尾钩子 / 爽点节拍 / 兑现点），缺省 undefined 不改变既有 v2 digest。 */
   literaryContract?: ChapterLiteraryContract
+  /** MOD-02 可选进出口合同（入口要求 / 出口交付 / 线头交接），缺省 undefined 不改变既有 v2 digest。 */
+  ioContract?: OutlineIoContract
   /** ISO 时间戳；由写入方用 utils.todayStamp 或调用方注入。 */
   updatedAt: string
 }
@@ -70,6 +90,10 @@ export interface OutlineModelVolume {
   title: string
   /** 本卷弧线概述。 */
   arc: string
+  /** MOD-02 可选弧级进出口合同节点列表。 */
+  arcs?: OutlineArcContractNode[]
+  /** MOD-02 可选卷级进出口合同。 */
+  ioContract?: OutlineIoContract
   chapters: OutlineModelChapter[]
 }
 
@@ -140,6 +164,94 @@ function isStringArray(value: unknown): boolean {
  * R-01/R-03/R-13：本函数是「损坏 JSON 不得变成可用模型」的最后一道闸。入参按未知形状处理，
  * 任何形状异常都只转成 issue 返回，**绝不抛异常**（数组闸在遍历前早退，正是 TypeError 的源头）。
  */
+function validateOutlineChapterShape(
+  chapterItem: unknown,
+  volumeNumber: number,
+  seenChapters: Set<number>,
+  issues: string[],
+): void {
+  if (!chapterItem || typeof chapterItem !== "object" || Array.isArray(chapterItem)) {
+    issues.push("章节点不是对象")
+    return
+  }
+  const chapter = chapterItem as Record<string, unknown>
+  const where = `v${String(volumeNumber)}c${String(chapter.chapter)}`
+  const chapterNumber = chapter.chapter as number
+  if (!Number.isInteger(chapterNumber) || chapterNumber <= 0) {
+    issues.push(`章号非法：${where}`)
+  }
+  if (seenChapters.has(chapterNumber)) {
+    issues.push(`章号重复：${where}`)
+  }
+  seenChapters.add(chapterNumber)
+
+  const expected = outlineChapterId(volumeNumber, chapterNumber)
+  if (chapter.id !== expected) {
+    issues.push(`id 与卷章号不一致：${String(chapter.id)}（期望 ${expected}）`)
+  }
+  if (chapter.volume !== volumeNumber) {
+    issues.push(
+      `章归属卷号不一致：${String(chapter.id)} 声明 ${String(chapter.volume)}，实际在 ${volumeNumber}`,
+    )
+  }
+  if (typeof chapter.title !== "string") {
+    issues.push(`章标题类型非法：${where}`)
+  } else if (!chapter.title.trim()) {
+    issues.push(`章标题为空：${where}`)
+  }
+
+  if (!isStringArray(chapter.entities)) issues.push(`${where} 的 entities 必须是 string[]`)
+  if (!isStringArray(chapter.constraints)) issues.push(`${where} 的 constraints 必须是 string[]`)
+  if (typeof chapter.pov !== "string") issues.push(`${where} 的 pov 必须是字符串`)
+  if (typeof chapter.arc !== "string") issues.push(`${where} 的 arc 必须是字符串`)
+
+  const prose = chapter.prose
+  if (!prose || typeof prose !== "object" || Array.isArray(prose)) {
+    issues.push(`${where} 的 prose 必须是对象`)
+  } else {
+    const built = prose as Record<string, unknown>
+    if (typeof built.goal !== "string") issues.push(`${where} 的 prose.goal 必须是字符串`)
+    if (!isStringArray(built.scenes)) issues.push(`${where} 的 prose.scenes 必须是 string[]`)
+    if (typeof built.emotion !== "string") issues.push(`${where} 的 prose.emotion 必须是字符串`)
+  }
+
+  const foreshadow = chapter.foreshadow
+  if (!foreshadow || typeof foreshadow !== "object" || Array.isArray(foreshadow)) {
+    issues.push(`${where} 的 foreshadow 必须是对象`)
+  } else {
+    const built = foreshadow as Record<string, unknown>
+    if (!isStringArray(built.plant)) issues.push(`${where} 的 foreshadow.plant 必须是 string[]`)
+    if (!isStringArray(built.payoff)) issues.push(`${where} 的 foreshadow.payoff 必须是 string[]`)
+  }
+
+  if (chapter.literaryContract !== undefined) {
+    const lc = chapter.literaryContract
+    if (!lc || typeof lc !== "object" || Array.isArray(lc)) {
+      issues.push(`${where} 的 literaryContract 必须是对象`)
+    } else {
+      const built = lc as Record<string, unknown>
+      const beforeTypeIssues = issues.length
+      if (typeof built.conflict !== "string") issues.push(`${where} 的 literaryContract.conflict 必须是字符串`)
+      if (typeof built.hook !== "string") issues.push(`${where} 的 literaryContract.hook 必须是字符串`)
+      if (built.thrillBeat !== undefined && typeof built.thrillBeat !== "string") {
+        issues.push(`${where} 的 literaryContract.thrillBeat 必须是字符串`)
+      }
+      if (built.payoff !== undefined && typeof built.payoff !== "string") {
+        issues.push(`${where} 的 literaryContract.payoff 必须是字符串`)
+      }
+      if (issues.length === beforeTypeIssues) {
+        for (const lcIssue of validateOutlineLiteraryContract(lc)) {
+          issues.push(`${where} 的 literaryContract[${lcIssue.field}/${lcIssue.code}]: ${lcIssue.message}`)
+        }
+      }
+    }
+  }
+
+  if (chapter.ioContract !== undefined) {
+    issues.push(...validateOutlineIoContractNodeShape(chapter.ioContract, where))
+  }
+}
+
 export function validateOutlineModel(model: OutlineModel): OutlineModelValidation {
   const issues: string[] = []
   const raw = model as unknown as Record<string, unknown> | null | undefined
@@ -156,7 +268,6 @@ export function validateOutlineModel(model: OutlineModel): OutlineModelValidatio
   }
 
   if (!Array.isArray(raw.volumes)) {
-    // 必须早退：`for (const volume of undefined)` 正是 R-03 的 TypeError 源。
     issues.push("volumes 不是数组")
     return { ok: false, issues }
   }
@@ -183,6 +294,28 @@ export function validateOutlineModel(model: OutlineModel): OutlineModelValidatio
     if (typeof volume.arc !== "string") {
       issues.push(`卷 ${String(volume.number)} 的 arc 必须是字符串`)
     }
+    if (volume.ioContract !== undefined) {
+      issues.push(...validateOutlineIoContractNodeShape(volume.ioContract, `卷 ${String(volume.number)}`))
+    }
+    if (volume.arcs !== undefined) {
+      if (!Array.isArray(volume.arcs)) {
+        issues.push(`卷 ${String(volume.number)} 的 arcs 必须是数组`)
+      } else {
+        volume.arcs.forEach((arcItem, idx) => {
+          if (!arcItem || typeof arcItem !== "object" || Array.isArray(arcItem)) {
+            issues.push(`卷 ${String(volume.number)} 的 arcs[${idx}] 必须是对象`)
+            return
+          }
+          const arcRec = arcItem as Record<string, unknown>
+          if (typeof arcRec.arc !== "string") {
+            issues.push(`卷 ${String(volume.number)} 的 arcs[${idx}].arc 必须是字符串`)
+          }
+          if (arcRec.ioContract !== undefined) {
+            issues.push(...validateOutlineIoContractNodeShape(arcRec.ioContract, `卷 ${String(volume.number)} 弧[${idx}]`))
+          }
+        })
+      }
+    }
 
     if (!Array.isArray(volume.chapters)) {
       issues.push(`卷 ${String(volume.number)} 的 chapters 不是数组`)
@@ -191,84 +324,14 @@ export function validateOutlineModel(model: OutlineModel): OutlineModelValidatio
 
     const seenChapters = new Set<number>()
     for (const chapterItem of volume.chapters) {
-      if (!chapterItem || typeof chapterItem !== "object" || Array.isArray(chapterItem)) {
-        issues.push("章节点不是对象")
-        continue
-      }
-      const chapter = chapterItem as Record<string, unknown>
-      const where = `v${String(volume.number)}c${String(chapter.chapter)}`
-      const chapterNumber = chapter.chapter as number
-      if (!Number.isInteger(chapterNumber) || chapterNumber <= 0) {
-        issues.push(`章号非法：${where}`)
-      }
-      if (seenChapters.has(chapterNumber)) {
-        issues.push(`章号重复：${where}`)
-      }
-      seenChapters.add(chapterNumber)
+      validateOutlineChapterShape(chapterItem, volumeNumber, seenChapters, issues)
+    }
+  }
 
-      const expected = outlineChapterId(volumeNumber, chapterNumber)
-      if (chapter.id !== expected) {
-        issues.push(`id 与卷章号不一致：${String(chapter.id)}（期望 ${expected}）`)
-      }
-      if (chapter.volume !== volumeNumber) {
-        issues.push(
-          `章归属卷号不一致：${String(chapter.id)} 声明 ${String(chapter.volume)}，实际在 ${volumeNumber}`,
-        )
-      }
-      if (typeof chapter.title !== "string") {
-        // 不得对非字符串调用 .trim()：那正是 R-03 重演的形态。
-        issues.push(`章标题类型非法：${where}`)
-      } else if (!chapter.title.trim()) {
-        issues.push(`章标题为空：${where}`)
-      }
-
-      // 嵌套类型闸（R-13 根因）：非 string[] 交给消费侧 `.some` 会抛 TypeError。
-      if (!isStringArray(chapter.entities)) issues.push(`${where} 的 entities 必须是 string[]`)
-      if (!isStringArray(chapter.constraints)) issues.push(`${where} 的 constraints 必须是 string[]`)
-      if (typeof chapter.pov !== "string") issues.push(`${where} 的 pov 必须是字符串`)
-      if (typeof chapter.arc !== "string") issues.push(`${where} 的 arc 必须是字符串`)
-
-      const prose = chapter.prose
-      if (!prose || typeof prose !== "object" || Array.isArray(prose)) {
-        issues.push(`${where} 的 prose 必须是对象`)
-      } else {
-        const built = prose as Record<string, unknown>
-        if (typeof built.goal !== "string") issues.push(`${where} 的 prose.goal 必须是字符串`)
-        if (!isStringArray(built.scenes)) issues.push(`${where} 的 prose.scenes 必须是 string[]`)
-        if (typeof built.emotion !== "string") issues.push(`${where} 的 prose.emotion 必须是字符串`)
-      }
-
-      const foreshadow = chapter.foreshadow
-      if (!foreshadow || typeof foreshadow !== "object" || Array.isArray(foreshadow)) {
-        issues.push(`${where} 的 foreshadow 必须是对象`)
-      } else {
-        const built = foreshadow as Record<string, unknown>
-        if (!isStringArray(built.plant)) issues.push(`${where} 的 foreshadow.plant 必须是 string[]`)
-        if (!isStringArray(built.payoff)) issues.push(`${where} 的 foreshadow.payoff 必须是 string[]`)
-      }
-
-      if (chapter.literaryContract !== undefined) {
-        const lc = chapter.literaryContract
-        if (!lc || typeof lc !== "object" || Array.isArray(lc)) {
-          issues.push(`${where} 的 literaryContract 必须是对象`)
-        } else {
-          const built = lc as Record<string, unknown>
-          const beforeTypeIssues = issues.length
-          if (typeof built.conflict !== "string") issues.push(`${where} 的 literaryContract.conflict 必须是字符串`)
-          if (typeof built.hook !== "string") issues.push(`${where} 的 literaryContract.hook 必须是字符串`)
-          if (built.thrillBeat !== undefined && typeof built.thrillBeat !== "string") {
-            issues.push(`${where} 的 literaryContract.thrillBeat 必须是字符串`)
-          }
-          if (built.payoff !== undefined && typeof built.payoff !== "string") {
-            issues.push(`${where} 的 literaryContract.payoff 必须是字符串`)
-          }
-          if (issues.length === beforeTypeIssues) {
-            for (const lcIssue of validateOutlineLiteraryContract(lc)) {
-              issues.push(`${where} 的 literaryContract[${lcIssue.field}/${lcIssue.code}]: ${lcIssue.message}`)
-            }
-          }
-        }
-      }
+  if (issues.length === 0) {
+    const ioValidation = validateOutlineIoContractTree(model)
+    for (const ioIssue of ioValidation.issues) {
+      issues.push(`[ioContract/${ioIssue.code}] ${ioIssue.message}`)
     }
   }
 
@@ -316,6 +379,8 @@ export function outlineModelContentKey(model: OutlineModel): string {
       number: volume.number,
       title: volume.title,
       arc: volume.arc,
+      ...(volume.arcs !== undefined ? { arcs: volume.arcs } : {}),
+      ...(volume.ioContract !== undefined ? { ioContract: volume.ioContract } : {}),
       chapters: volume.chapters.map((chapter) => ({
         id: chapter.id,
         title: chapter.title,
@@ -326,6 +391,7 @@ export function outlineModelContentKey(model: OutlineModel): string {
         constraints: chapter.constraints,
         prose: chapter.prose,
         ...(chapter.literaryContract !== undefined ? { literaryContract: chapter.literaryContract } : {}),
+        ...(chapter.ioContract !== undefined ? { ioContract: chapter.ioContract } : {}),
       })),
     })),
   })

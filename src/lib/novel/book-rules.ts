@@ -440,23 +440,52 @@ export interface RunBookRulesMechanicalPreflightOptions {
   readFileText?: (path: string) => Promise<string>
 }
 
-/** 只读加载并校验 `.novel/book-rules.json` 结构（缺失或损坏时优雅降级）。 */
+/** 书籍治理规则 Schema 校验异常（携带拼写纠偏建议）。 */
+export class BookRulesSchemaError extends Error {
+  readonly issues: readonly BookRulesFieldIssue[]
+
+  constructor(issues: readonly BookRulesFieldIssue[]) {
+    const summary = issues.map((issue) => issue.message).join("; ")
+    super(`Invalid .novel/book-rules.json schema: ${summary}`)
+    this.name = "BookRulesSchemaError"
+    this.issues = issues
+  }
+}
+
+export interface BookRulesReadOnlyResult {
+  loaded: boolean
+  rules: BookRules
+  schemaErrors?: BookRulesFieldIssue[]
+}
+
+/** 只读加载并校验 `.novel/book-rules.json` 结构（缺失/损坏优雅降级；开启 strictSchema 时校验失败抛 BookRulesSchemaError）。 */
 export async function loadBookRulesReadOnly(
   projectPath: string,
   readFileText: (path: string) => Promise<string> = readFile,
-): Promise<{ loaded: boolean; rules: BookRules }> {
+  options: { strictSchema?: boolean } = {},
+): Promise<BookRulesReadOnlyResult> {
   const root = normalizePath(projectPath).replace(/\/+$/, "")
   if (!root) return { loaded: false, rules: EMPTY_BOOK_RULES }
   const rulesPath = `${root}/${BOOK_RULES_FILE}`
+  let jsonValue: unknown
   try {
     const raw = await readFileText(rulesPath)
     if (typeof raw !== "string" || !raw.trim()) return { loaded: false, rules: EMPTY_BOOK_RULES }
-    const parsed = normalizeBookRules(JSON.parse(raw))
-    if (parsed) return { loaded: true, rules: parsed }
-    return { loaded: false, rules: EMPTY_BOOK_RULES }
+    jsonValue = JSON.parse(raw)
   } catch {
     return { loaded: false, rules: EMPTY_BOOK_RULES }
   }
+  const schema = validateBookRulesSchema(jsonValue)
+  if (!schema.valid && options.strictSchema) {
+    throw new BookRulesSchemaError(schema.errors)
+  }
+  const parsed = normalizeBookRules(jsonValue)
+  if (parsed) {
+    return schema.valid
+      ? { loaded: true, rules: parsed }
+      : { loaded: true, rules: parsed, schemaErrors: schema.errors }
+  }
+  return { loaded: false, rules: EMPTY_BOOK_RULES }
 }
 
 /** 基于已加载的书籍治理规则执行纯确定性 P0 检查并映射为审稿结果。 */
@@ -465,6 +494,7 @@ export function evaluateBookRulesMechanicalPreflight(
   chapterText: string,
   characterNames?: readonly string[],
   loaded = true,
+  schemaErrors?: readonly BookRulesFieldIssue[],
 ): BookRulesMechanicalPreflightResult {
   const validation = rules.fanficMode
     ? validateFanficChapter(rules, chapterText, [...(characterNames ?? [])])
@@ -481,6 +511,21 @@ export function evaluateBookRulesMechanicalPreflight(
         ? `违反书籍治理约束「${finding.term}」，请修改正文或在 book-rules.json 中显式加入 allowedDeviations`
         : `疑似违反时代/同人约束「${finding.term}」，请核对设定一致性`,
   }))
+
+  if (schemaErrors && schemaErrors.length > 0) {
+    for (const issue of schemaErrors) {
+      reviewResults.push({
+        severity: "error",
+        type: "consistency_mechanical",
+        message: issue.message,
+        evidence: `book_rules_schema_error: ${issue.path}`,
+        relatedMemory: BOOK_RULES_FILE,
+        suggestion: issue.suggestion
+          ? `请检查 .novel/book-rules.json 字段拼写（是否想写 "${issue.suggestion}"？）`
+          : `请修正 .novel/book-rules.json 未知或非法字段「${issue.path}」`,
+      })
+    }
+  }
 
   return { loaded, rules, validation, reviewResults }
 }
@@ -515,6 +560,7 @@ export async function runBookRulesMechanicalPreflight(
     options.chapterText ?? "",
     resolvedCharacterNames,
     true,
+    bookRulesLoad.schemaErrors,
   )
 }
 
@@ -524,12 +570,181 @@ export async function saveBookRules(projectPath: string, rules: BookRules): Prom
   await bookRulesStore.save(projectPath, normalized)
 }
 
-/** 读取持久化书籍治理规则；未写过或损坏时返回 null。 */
-export async function loadBookRules(projectPath: string): Promise<BookRules | null> {
+/** 读取持久化书籍治理规则；未写过或损坏返回 null，发现未知/错拼/非法字段时默认抛 BookRulesSchemaError。 */
+export async function loadBookRules(
+  projectPath: string,
+  options: { strictSchema?: boolean } = {},
+): Promise<BookRules | null> {
+  let raw: BookRules | null = null
   try {
-    const raw = await bookRulesStore.load(projectPath)
-    return normalizeBookRules(raw)
+    raw = await bookRulesStore.load(projectPath)
   } catch {
     return null
   }
+  if (raw === null) return null
+  if (options.strictSchema ?? true) {
+    const schema = validateBookRulesSchema(raw)
+    if (!schema.valid) {
+      throw new BookRulesSchemaError(schema.errors)
+    }
+  }
+  return normalizeBookRules(raw)
+}
+
+// ── Schema / 未知字段检验（MOD-15 parse-time 拼写纠偏提示）──────────────────
+
+interface BookRulesSchemaNode {
+  readonly fields: readonly string[]
+  readonly children?: Readonly<Record<string, BookRulesSchemaNode>>
+}
+
+const BOOK_RULES_SCHEMA_TREE: BookRulesSchemaNode = {
+  fields: [
+    "version",
+    "prohibitions",
+    "allowedDeviations",
+    "protagonist",
+    "genreLock",
+    "eraConstraints",
+    "fanficMode",
+    "canonLockNames",
+    "auDeviations",
+    "oocMarkers",
+    "pairing",
+  ],
+  children: {
+    protagonist: {
+      fields: ["name", "personalityLock", "behavioralConstraints"],
+    },
+    genreLock: {
+      fields: ["primary", "forbidden"],
+    },
+    eraConstraints: {
+      fields: ["enabled", "anachronismTerms", "period", "region"],
+    },
+  },
+}
+
+export const KNOWN_BOOK_RULES_FIELDS: readonly string[] = BOOK_RULES_SCHEMA_TREE.fields
+
+export interface BookRulesFieldIssue {
+  path: string
+  key: string
+  suggestion?: string
+  message: string
+}
+
+export interface BookRulesSchemaValidation {
+  valid: boolean
+  errors: BookRulesFieldIssue[]
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+}
+
+/** 计算两字符串间的 Levenshtein 编辑距离。 */
+export function levenshteinDistance(a: string, b: string): number {
+  const m = a.length
+  const n = b.length
+  if (m === 0) return n
+  if (n === 0) return m
+  let prev = Array.from({ length: n + 1 }, (_, j) => j)
+  for (let i = 1; i <= m; i += 1) {
+    const curr = [i]
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1
+      curr[j] = Math.min(prev[j]! + 1, curr[j - 1]! + 1, prev[j - 1]! + cost)
+    }
+    prev = curr
+  }
+  return prev[n]!
+}
+
+function suggestBookRulesField(key: string, candidates: readonly string[]): string | undefined {
+  const lowerKey = key.toLowerCase()
+  let bestField: string | undefined
+  let bestDist = Number.POSITIVE_INFINITY
+  for (const cand of candidates) {
+    const dist = levenshteinDistance(lowerKey, cand.toLowerCase())
+    if (dist < bestDist) {
+      bestDist = dist
+      bestField = cand
+    }
+  }
+  if (!bestField) return undefined
+  const maxDist = Math.min(4, Math.max(2, Math.floor(Math.max(key.length, bestField.length) / 3)))
+  return bestDist <= maxDist ? bestField : undefined
+}
+
+function walkUnknownBookRulesFields(
+  obj: Record<string, unknown>,
+  schema: BookRulesSchemaNode,
+  prefix: string,
+  out: BookRulesFieldIssue[],
+): void {
+  const allowed = new Set(schema.fields)
+  for (const key of Object.keys(obj)) {
+    const path = prefix ? `${prefix}.${key}` : key
+    if (!allowed.has(key)) {
+      const suggestion = suggestBookRulesField(key, schema.fields)
+      out.push({
+        path,
+        key,
+        ...(suggestion ? { suggestion } : {}),
+        message: suggestion
+          ? `Unknown book-rules field "${path}"; did you mean "${suggestion}"?`
+          : `Unknown book-rules field "${path}".`,
+      })
+      continue
+    }
+    const childSchema = schema.children?.[key]
+    const childVal = obj[key]
+    if (childSchema && isPlainRecord(childVal)) {
+      walkUnknownBookRulesFields(childVal, childSchema, path, out)
+    }
+  }
+}
+
+/** 递归收集 `book-rules.json` 对象中的未知字段并附带拼写建议。 */
+export function collectUnknownBookRulesFields(raw: unknown): BookRulesFieldIssue[] {
+  if (!isPlainRecord(raw)) return []
+  const issues: BookRulesFieldIssue[] = []
+  walkUnknownBookRulesFields(raw, BOOK_RULES_SCHEMA_TREE, "", issues)
+  return issues
+}
+
+/** 解析期校验 `book-rules.json` 原始对象（递归未知字段检测 + 拼写纠偏 + 关键字段形态校验）。 */
+export function validateBookRulesSchema(raw: unknown): BookRulesSchemaValidation {
+  if (!isPlainRecord(raw)) {
+    return {
+      valid: false,
+      errors: [{ path: "$", key: "$", message: "book-rules.json root must be a plain JSON object." }],
+    }
+  }
+  const errors = collectUnknownBookRulesFields(raw)
+  for (const nestedKey of ["protagonist", "genreLock", "eraConstraints"] as const) {
+    const val = raw[nestedKey]
+    if (val !== undefined && !isPlainRecord(val)) {
+      errors.push({
+        path: nestedKey,
+        key: nestedKey,
+        message: `Field "${nestedKey}" must be a plain object.`,
+      })
+    }
+  }
+  if (
+    raw.fanficMode !== undefined
+    && raw.fanficMode !== "canon"
+    && raw.fanficMode !== "au"
+    && raw.fanficMode !== "ooc"
+    && raw.fanficMode !== "cp"
+  ) {
+    errors.push({
+      path: "fanficMode",
+      key: "fanficMode",
+      message: `Invalid "fanficMode": expected one of canon | au | ooc | cp.`,
+    })
+  }
+  return { valid: errors.length === 0, errors }
 }

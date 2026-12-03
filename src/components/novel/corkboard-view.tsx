@@ -1,33 +1,30 @@
 import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Check, FileText, LayoutGrid, Plus, Trash2, X } from "lucide-react"
+import { LayoutGrid, Move, Plus } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { listSnapshots, loadSnapshot, loadEmotionalArcs, findChapterFileByNumber, getNextChapterNumber, invalidateChapterCache, extractChapterNumber } from "@/lib/novel"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
-import { deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { createDirectory, deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import {
+  CorkboardDndCanvas,
+  defaultCanvasPosition,
+  type CorkboardCard,
+  type CorkboardCardPosition,
+  type CorkboardReorderDraft,
+  type CorkboardViewMode,
+} from "./corkboard-dnd-canvas"
 
 /**
- * CorkboardView — 场景卡片墙（F-010，审查/记忆面板可选可视化子面板）。
+ * CorkboardView — 场景卡片墙（F-010 + MOD-12 @dnd-kit 排序网格与 2D 画布）。
  *
- * 数据真源复用（不建第二份真源）：卡片从 `.novel/snapshots` 只读派生
- * （chapter-ingest 的 listSnapshots/loadSnapshot —— 与 TimelineView
- * getTimelineEvents 同一派生源，ingest 时 mergeSnapshotTimeline 亦从快照写入）；
- * 字数从 wiki/chapters 章节文件按既有 chapter_number frontmatter 约定计数；
- * 情绪标签复用 emotional-arcs 投影。全部只读，无写入路径。
+ * 数据真源复用（不建第二份真源）：卡片从 `.novel/snapshots` 与 `wiki/chapters` 只读派生；
+ * 拖拽排序/2D 坐标仅生成 Draft-first 草案，显式应用后落盘 `.niko-buddy/corkboard-draft.json`，
+ * 严禁静默覆写正式正文章节，严禁写入 `.novel/`。
  */
 
-/** 单张场景卡片（一章一卡，从快照派生）。 */
-export interface CorkboardCard {
-  chapterNumber: number
-  /** 章节标题（快照缺省时由渲染层回退到「第 N 章」）。 */
-  title?: string
-  summary: string
-  /** 正文字数（章节文件缺失/解析失败时为 undefined，卡片不显示字数徽标）。 */
-  wordCount?: number
-  /** 本章情绪标签（emotional-arcs 派生，去重后截断）。 */
-  emotions: string[]
-}
+export type { CorkboardCard, CorkboardCardPosition, CorkboardReorderDraft, CorkboardViewMode }
 
+const CORKBOARD_DRAFT_FILE = ".niko-buddy/corkboard-draft.json"
 const MAX_CARD_EMOTIONS = 3
 
 /** 与 knowledge-tree 相同的 chapter_number frontmatter 约定（容忍带引号标量）。 */
@@ -161,6 +158,43 @@ export async function loadCorkboardCards(projectPath: string): Promise<Corkboard
   return [...cards.values()].sort((a, b) => a.chapterNumber - b.chapterNumber)
 }
 
+async function loadCorkboardDraft(projectPath: string): Promise<CorkboardReorderDraft | null> {
+  try {
+    const raw = await readFile(`${projectPath}/${CORKBOARD_DRAFT_FILE}`)
+    if (!raw.trim()) return null
+    const parsed = JSON.parse(raw) as Partial<CorkboardReorderDraft>
+    if (
+      parsed.version !== 1 ||
+      !Array.isArray(parsed.draftOrder) ||
+      !Array.isArray(parsed.originalOrder) ||
+      typeof parsed.positions !== "object" ||
+      parsed.positions === null
+    ) {
+      return null
+    }
+    return parsed as CorkboardReorderDraft
+  } catch {
+    return null
+  }
+}
+
+async function saveCorkboardDraft(projectPath: string, draft: CorkboardReorderDraft): Promise<void> {
+  try {
+    await createDirectory(`${projectPath}/.niko-buddy`)
+  } catch {
+    /* 测试替身或目录已存在时容错继续写盘 */
+  }
+  await writeFileAtomic(`${projectPath}/${CORKBOARD_DRAFT_FILE}`, JSON.stringify(draft, null, 2))
+}
+
+function buildPositionsMap(cards: readonly CorkboardCard[], prev?: Readonly<Record<number, CorkboardCardPosition>>): Record<number, CorkboardCardPosition> {
+  const out: Record<number, CorkboardCardPosition> = {}
+  cards.forEach((c, idx) => {
+    out[c.chapterNumber] = prev?.[c.chapterNumber] ?? defaultCanvasPosition(idx)
+  })
+  return out
+}
+
 export function CorkboardView() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -172,17 +206,23 @@ export function CorkboardView() {
   const [busyChapter, setBusyChapter] = useState<number | null>(null)
   const [localVersion, setLocalVersion] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
+  const [viewMode, setViewMode] = useState<CorkboardViewMode>("grid")
+  const [reorderDraft, setReorderDraft] = useState<CorkboardReorderDraft | null>(null)
 
-  // dataVersion 监听与 TimelineView 同款：ingest bumpDataVersion 后重取，
-  // cancelled flag 防旧 fetch 的 setCards 覆盖最新。
   useEffect(() => {
     if (!project) return
     let cancelled = false
     setLoading(true)
     ;(async () => {
       try {
-        const derived = await loadCorkboardCards(project.path)
-        if (!cancelled) setCards(derived)
+        const [derived, savedDraft] = await Promise.all([
+          loadCorkboardCards(project.path),
+          loadCorkboardDraft(project.path),
+        ])
+        if (!cancelled) {
+          setCards(derived)
+          setReorderDraft(savedDraft)
+        }
       } catch {
         if (!cancelled) setCards([])
       } finally {
@@ -195,33 +235,22 @@ export function CorkboardView() {
   const refresh = useCallback(() => setLocalVersion((v) => v + 1), [])
 
   const handleOpenChapter = useCallback(async (chapterNumber: number) => {
-    /* v8 ignore next -- 台账 corkboard-view.tsx L198（handleOpenChapter）：组件在 L258 `if (!project) return null` 提前返回，无 project 时整个渲染树不存在。注：同形 L179 是 useEffect（project 为 null 时确实跑过）故已覆盖 */
+    /* v8 ignore next -- 守卫：!project 已提前返回 */
     if (!project) return
     const path = await findChapterFileByNumber(project.path, chapterNumber)
     if (path) setSelectedFile(path)
   }, [project, setSelectedFile])
 
   const handleCreateScene = useCallback(async () => {
-    /* v8 ignore next -- 台账 corkboard-view.tsx L204（handleCreateScene）：组件在 L258 `if (!project) return null` 提前返回，无 project 时整个渲染树不存在。注：同形 L179 是 useEffect（project 为 null 时确实跑过）故已覆盖 */
+    /* v8 ignore next -- 守卫：!project 已提前返回 */
     if (!project) return
     setBusyChapter(-1)
     setNotice(null)
     try {
       const next = await getNextChapterNumber(project.path)
-      const fileName = `chapter-${String(next).padStart(3, "0")}.md`
-      const chapterPath = `${project.path}/wiki/chapters/${fileName}`
+      const chapterPath = `${project.path}/wiki/chapters/chapter-${String(next).padStart(3, "0")}.md`
       const title = t("novel.corkboard.newSceneTitle", { num: next, defaultValue: `第${next}章` })
-      const content = [
-        "---",
-        "type: chapter",
-        `title: "${title}"`,
-        `chapter_number: ${next}`,
-        "chapter_status: draft",
-        "---",
-        "",
-        `# ${title}`,
-        "",
-      ].join("\n")
+      const content = ["---", "type: chapter", `title: "${title}"`, `chapter_number: ${next}`, "chapter_status: draft", "---", "", `# ${title}`, ""].join("\n")
       await writeFileAtomic(chapterPath, content)
       invalidateChapterCache(project.path)
       setNotice(t("novel.corkboard.created", { num: next, defaultValue: `已创建 ${title}` }))
@@ -235,7 +264,7 @@ export function CorkboardView() {
   }, [project, refresh, t])
 
   const handleDeleteChapter = useCallback(async (chapterNumber: number) => {
-    /* v8 ignore next -- 台账 corkboard-view.tsx L236（handleDeleteChapter）：组件在 L258 `if (!project) return null` 提前返回，无 project 时整个渲染树不存在。注：同形 L179 是 useEffect（project 为 null 时确实跑过）故已覆盖 */
+    /* v8 ignore next -- 守卫：!project 已提前返回 */
     if (!project) return
     setBusyChapter(chapterNumber)
     setNotice(null)
@@ -258,125 +287,96 @@ export function CorkboardView() {
     }
   }, [project, refresh, t])
 
+  const handleUpdateOrder = useCallback((nextOrder: number[]) => {
+    const originalOrder = cards.map((c) => c.chapterNumber)
+    setReorderDraft((prev) => ({
+      version: 1,
+      status: "pending",
+      originalOrder: prev?.originalOrder ?? originalOrder,
+      draftOrder: nextOrder,
+      positions: buildPositionsMap(cards, prev?.positions),
+      updatedAt: new Date().toISOString(),
+    }))
+    setNotice(null)
+  }, [cards])
+
+  const handleUpdatePosition = useCallback((chapterNumber: number, nextPos: CorkboardCardPosition) => {
+    const originalOrder = cards.map((c) => c.chapterNumber)
+    setReorderDraft((prev) => ({
+      version: 1,
+      status: "pending",
+      originalOrder: prev?.originalOrder ?? originalOrder,
+      draftOrder: prev?.draftOrder ?? originalOrder,
+      positions: { ...buildPositionsMap(cards, prev?.positions), [chapterNumber]: nextPos },
+      updatedAt: new Date().toISOString(),
+    }))
+    setNotice(null)
+  }, [cards])
+
+  const handleApplyDraft = useCallback(async () => {
+    /* v8 ignore next */
+    if (!project || !reorderDraft) return
+    const saved: CorkboardReorderDraft = { ...reorderDraft, status: "saved", updatedAt: new Date().toISOString() }
+    try {
+      await saveCorkboardDraft(project.path, saved)
+      setReorderDraft(saved)
+      setNotice(t("novel.corkboard.draftSaved", { defaultValue: "已保存排序草案至 .niko-buddy/corkboard-draft.json（正式章节未改写）" }))
+    } catch {
+      setNotice(t("novel.corkboard.draftSaveFailed", { defaultValue: "保存排序草案失败" }))
+    }
+  }, [project, reorderDraft, t])
+
+  const handleDiscardDraft = useCallback(() => {
+    setReorderDraft(null)
+    setNotice(t("novel.corkboard.draftDiscarded", { defaultValue: "已放弃排序草案，恢复原始章节序位" }))
+  }, [t])
+
   if (!project) return null
 
   return (
     <div className="flex h-full flex-col">
       <div className="border-b px-4 py-3">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
             <LayoutGrid className="h-4 w-4 text-muted-foreground" />
             <h2 className="text-sm font-semibold">{t("novel.corkboard.title")}</h2>
           </div>
-          <button
-            type="button"
-            onClick={() => void handleCreateScene()}
-            disabled={busyChapter === -1}
-            title={t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })}
-            className="flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50"
-          >
-            <Plus className="h-3 w-3" />
-            {t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })}
-          </button>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <div className="flex items-center rounded border bg-muted/40 p-0.5 text-xs">
+              <button type="button" data-testid="corkboard-mode-grid" onClick={() => setViewMode("grid")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "grid" ? "bg-background font-medium text-foreground shadow-xs" : "text-muted-foreground"}`}>
+                <LayoutGrid className="h-3 w-3" />
+                {t("novel.corkboard.modeGrid", { defaultValue: "排序网格" })}
+              </button>
+              <button type="button" data-testid="corkboard-mode-canvas" onClick={() => setViewMode("canvas")} className={`flex items-center gap-1 rounded px-2 py-0.5 ${viewMode === "canvas" ? "bg-background font-medium text-foreground shadow-xs" : "text-muted-foreground"}`}>
+                <Move className="h-3 w-3" />
+                {t("novel.corkboard.modeCanvas", { defaultValue: "自由 2D 画布" })}
+              </button>
+            </div>
+            <button type="button" onClick={() => void handleCreateScene()} disabled={busyChapter === -1} title={t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })} className="flex items-center gap-1 rounded border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-50">
+              <Plus className="h-3 w-3" />
+              {t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })}
+            </button>
+          </div>
         </div>
-        {notice && (
-          <div className="mt-1.5 truncate text-xs text-muted-foreground">{notice}</div>
-        )}
+        {notice && <div className="mt-1.5 truncate text-xs text-muted-foreground">{notice}</div>}
       </div>
       <div className="flex-1 overflow-y-auto scroll-fade-y p-3">
         {loading ? (
           <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3" role="status" aria-label={t("novel.corkboard.loading")}>
-            {[0, 1, 2, 3].map((i) => (
-              <div key={`corkboard-skeleton-${i}`} className="skeleton-bar h-28 w-full rounded-lg" />
-            ))}
+            {[0, 1, 2, 3].map((i) => <div key={`corkboard-skeleton-${i}`} className="skeleton-bar h-28 w-full rounded-lg" />)}
           </div>
         ) : cards.length === 0 ? (
           <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
             <LayoutGrid className="h-8 w-8 text-muted-foreground" />
             <p>{t("novel.corkboard.noData")}</p>
             <p className="text-xs italic">{t("novel.corkboard.noDataHint")}</p>
-            <button
-              type="button"
-              onClick={() => void handleCreateScene()}
-              disabled={busyChapter === -1}
-              className="mt-1 flex items-center gap-1 rounded border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:opacity-50"
-            >
+            <button type="button" onClick={() => void handleCreateScene()} disabled={busyChapter === -1} className="mt-1 flex items-center gap-1 rounded border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:opacity-50">
               <Plus className="h-3.5 w-3.5" />
               {t("novel.corkboard.createScene", { defaultValue: "新建场景卡片" })}
             </button>
           </div>
         ) : (
-          <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
-            {cards.map((card) => (
-              <div
-                key={card.chapterNumber}
-                data-corkboard-card={card.chapterNumber}
-                className="group relative flex flex-col gap-2 rounded-lg border bg-card p-3 transition-colors hover:border-primary/40"
-              >
-                <div className="absolute right-2 top-2 flex gap-1 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
-                  {pendingDelete === card.chapterNumber ? (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void handleDeleteChapter(card.chapterNumber)}
-                        disabled={busyChapter === card.chapterNumber}
-                        title={t("novel.corkboard.confirmDelete", { defaultValue: "确认删除" })}
-                        className="rounded bg-destructive p-1 text-destructive-foreground hover:opacity-90 disabled:opacity-50"
-                      >
-                        <Check className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPendingDelete(null)}
-                        title={t("novel.corkboard.cancelDelete", { defaultValue: "取消" })}
-                        className="rounded bg-muted p-1 text-foreground hover:opacity-80"
-                      >
-                        <X className="h-3.5 w-3.5" />
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => void handleOpenChapter(card.chapterNumber)}
-                        title={t("novel.corkboard.openChapter", { defaultValue: "打开章节" })}
-                        className="rounded bg-muted p-1 text-foreground hover:bg-accent hover:text-foreground"
-                      >
-                        <FileText className="h-3.5 w-3.5" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setPendingDelete(card.chapterNumber)}
-                        title={t("novel.corkboard.deleteChapter", { defaultValue: "删除" })}
-                        className="rounded bg-muted p-1 text-foreground hover:bg-destructive/20 hover:text-destructive"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </>
-                  )}
-                </div>
-                <div className="flex items-center justify-between gap-2 pr-12">
-                  <span className="shrink-0 rounded bg-primary/10 px-1.5 py-0.5 text-xs font-medium text-primary">
-                    {t("novel.corkboard.chapter", { num: card.chapterNumber })}
-                  </span>
-                  {typeof card.wordCount === "number" && (
-                    <span className="text-xs text-muted-foreground">{t("novel.corkboard.words", { count: card.wordCount })}</span>
-                  )}
-                </div>
-                {card.title && <h3 className="truncate text-sm font-semibold">{card.title}</h3>}
-                <p className="line-clamp-4 text-xs leading-relaxed text-muted-foreground">{card.summary || t("novel.corkboard.noSummary")}</p>
-                {card.emotions.length > 0 && (
-                  <div className="mt-auto flex flex-wrap gap-1 pt-1" data-corkboard-emotions={card.chapterNumber}>
-                    {card.emotions.map((emotion) => (
-                      <span key={emotion} className="rounded bg-accent px-1.5 py-0.5 text-xs text-accent-foreground">
-                        {emotion}
-                      </span>
-                    ))}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
+          <CorkboardDndCanvas mode={viewMode} cards={cards} draft={reorderDraft} pendingDelete={pendingDelete} busyChapter={busyChapter} onOpenChapter={(n) => void handleOpenChapter(n)} onDeleteChapter={(n) => void handleDeleteChapter(n)} onSetPendingDelete={setPendingDelete} onUpdateOrder={handleUpdateOrder} onUpdatePosition={handleUpdatePosition} onApplyDraft={() => void handleApplyDraft()} onDiscardDraft={handleDiscardDraft} />
         )}
       </div>
     </div>

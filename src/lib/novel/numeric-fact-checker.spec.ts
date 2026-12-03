@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest"
-import { extractNumericFacts, runNumericFactCheck, checkOrdinalMonotonicity } from "./numeric-fact-checker"
+import {
+  extractNumericFacts,
+  extractResourceFlowEvents,
+  runNumericFactCheck,
+  checkOrdinalMonotonicity,
+} from "./numeric-fact-checker"
 
 describe("numeric-fact-checker (55 号设计 W2-5 / B-01)", () => {
   it("基数类: 同 subject 同单位不同值 → candidate_conflict (warn-only)", () => {
@@ -102,5 +107,39 @@ describe("W1 补强：中文数字多字序数解析与单调性", () => {
       { chapter: 1, subject: "主角", kind: "count", unit: "个", rawValue: "3", normalizedValue: 3 },
       { chapter: 2, subject: "主角", kind: "count", unit: "个", rawValue: "5", normalizedValue: 5 },
     ])).toEqual([])
+  })
+})
+
+describe("MOD-02 盘点句硬锚点与动作增减算术对账", () => {
+  it("区分动作消耗与盘点句：消耗 1 发 + 剩余 119 发不误报矛盾", () => {
+    const findings = runNumericFactCheck([
+      { chapter: 1, text: "主角清点弹匣，剩余 120 发子弹。" },
+      { chapter: 2, text: "主角射出 1 发子弹。他低头检查，剩余 119 发子弹。" },
+    ], ["主角"])
+    expect(findings).toHaveLength(0)
+  })
+
+  it("真实算术不平账：120 - 1 != 100 时真捕获 candidate_conflict", () => {
+    const findings = runNumericFactCheck([
+      { chapter: 1, text: "主角清点弹匣，剩余 120 发子弹。" },
+      { chapter: 2, text: "主角射出 1 发子弹。随后清点弹匣，剩余 100 发子弹。" },
+    ], ["主角"])
+    expect(findings).toHaveLength(1)
+    expect(findings[0]?.verdict).toBe("candidate_conflict")
+    expect(findings[0]?.message).toContain("算术不平账")
+    expect(findings[0]?.evidence).toContain("expected=119")
+    expect(findings[0]?.evidence).toContain("actual=100")
+  })
+
+  it("挥出一剑与消耗三枚灵石/收入十两银子正确分类", () => {
+    const events = extractResourceFlowEvents(
+      "主角挥出一剑，又消耗三枚灵石，随后收入十两银子，清点剩余七枚灵石。",
+      1,
+      ["主角"],
+    )
+    expect(events.some((e) => e.kind === "loss" && e.delta === -3 && e.unit === "枚")).toBe(true)
+    expect(events.some((e) => e.kind === "gain" && e.delta === 10 && e.unit === "两")).toBe(true)
+    expect(events.some((e) => e.kind === "stock" && e.amount === 7 && e.unit === "枚")).toBe(true)
+    expect(events.some((e) => e.unit === "剑")).toBe(false)
   })
 })

@@ -1691,4 +1691,46 @@ describe("Finding 2: 多章顺序回填与修订章重回填真实 old_edge_ids 
       ]),
     )
   })
+
+  it("P2-OBS-003: backfillCanonHistory 在 embeddingConfig.enabled=true 时向 upsertEntities 透传配置（含 store 兜底）", async () => {
+    const upsertEntities = vi.fn(async () => ({ ok: true, upserted: 1, maxRevision: 3 }))
+    const dualWrite: CanonDualWriteDeps = {
+      writeCanon: async () => ({ ok: true }),
+      writeLegacy: async () => ({ ok: true }),
+      queueRead: async () => "",
+      queueWrite: async () => {},
+      upsertEntities,
+    }
+    const deps = makeFsDeps(
+      { 1: JSON.stringify({ chapterNumber: 1, newCanonFacts: [], characters: ["林舟"] }) },
+      dualWrite,
+    )
+    const embeddingConfig = {
+      enabled: true,
+      endpoint: "https://emb.example/v1",
+      apiKey: "k-backfill",
+      model: "text-embedding-3-small",
+    }
+
+    await backfillCanonHistory(deps, PROJECT, { embeddingConfig }, 1_000)
+    expect(upsertEntities).toHaveBeenCalledWith(
+      PROJECT,
+      expect.arrayContaining([expect.objectContaining({ id: "character:林舟" })]),
+      { embeddingConfig },
+    )
+
+    upsertEntities.mockClear()
+    const prevEmb = useWikiStore.getState().embeddingConfig
+    useWikiStore.setState({ embeddingConfig })
+    try {
+      await backfillCanonHistory(deps, PROJECT, {}, 1_000)
+      expect(upsertEntities).toHaveBeenCalledWith(
+        PROJECT,
+        expect.arrayContaining([expect.objectContaining({ id: "character:林舟" })]),
+        { embeddingConfig },
+      )
+    } finally {
+      useWikiStore.setState({ embeddingConfig: prevEmb })
+    }
+  })
 })

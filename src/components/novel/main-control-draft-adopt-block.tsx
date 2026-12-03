@@ -15,11 +15,15 @@ import {
   type ChapterDraft,
   type DraftGateStatus,
 } from "@/lib/novel"
-import { formatMemoryIngest } from "@/lib/novel"
+import { formatDraftAdoptNote } from "@/lib/novel"
 import { getChapterWriteCoordinator } from "@/components/layout/preview-panel-helpers"
 import { ChapterDraftIngestGuidance } from "@/components/novel/chapter-draft-ingest-guidance"
 import { DraftPreviewDiffDialog } from "@/components/novel/draft-preview-diff-dialog"
 import { createDraftDialogGuard } from "@/components/novel/draft-dialog-guard"
+import {
+  DraftContinuationTrainingToggle,
+  MainControlTrainingRulesPanel,
+} from "@/components/novel/main-control-training-rules-panel"
 import type { AgentActivityEvent } from "@/lib/agent/types"
 import { normalizePath } from "@/lib/path-utils"
 import { useWikiStore } from "@/stores/wiki-store"
@@ -84,6 +88,136 @@ export interface MainControlDraftAdoptBlockProps {
   readonly onAdopted?: (formalChapterPath: string) => void | Promise<void>
 }
 
+const INITIAL_DIALOG_STATE = {
+  open: false,
+  mode: "preview" as "preview" | "diff",
+  draft: null as ChapterDraft | null,
+  targetPath: null as string | null,
+  existingContent: null as string | null,
+  loading: false,
+  error: null as string | null,
+}
+
+interface MainControlDraftRowProps {
+  readonly draft: ChapterDraft
+  readonly discardingId: string | null
+  readonly onOpenPreview: (draft: ChapterDraft) => void
+  readonly onEditDraft: (draft: ChapterDraft) => void
+  readonly onDiscardDraft: (draft: ChapterDraft) => void
+  readonly onOpenGateRerun?: () => void
+  readonly onAskAdopt: (draft: ChapterDraft) => void
+}
+
+function MainControlDraftRow({
+  draft,
+  discardingId,
+  onOpenPreview,
+  onEditDraft,
+  onDiscardDraft,
+  onOpenGateRerun,
+  onAskAdopt,
+}: MainControlDraftRowProps) {
+  const { t } = useTranslation()
+  const gateStatus = getDraftGateStatus(draft)
+  const wordCount = draft.content.replace(/\s/g, "").length
+  const createdLabel = formatDraftCreatedAt(draft.createdAt)
+  return (
+    <li
+      className="flex flex-col gap-1 rounded border border-border/60 p-1.5 text-xs"
+      data-testid={`main-control-draft-row-${draft.id}`}
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium text-primary">{draft.chapterName}</span>
+        <code className="truncate text-xs text-muted-foreground">{draft.id}</code>
+        <span
+          data-testid={`main-control-draft-gate-badge-${draft.id}`}
+          data-gate-status={gateStatus}
+          className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${GATE_BADGE_CLASSES[gateStatus]}`}
+        >
+          {t(GATE_BADGE_KEYS[gateStatus])}
+        </span>
+        <span className="text-muted-foreground" data-testid={`main-control-draft-words-${draft.id}`}>
+          {t("mainControl.draftWords", { count: wordCount })}
+        </span>
+        {createdLabel ? (
+          <span className="text-muted-foreground" data-testid={`main-control-draft-time-${draft.id}`}>
+            {createdLabel}
+          </span>
+        ) : null}
+      </div>
+      {draft.partial ? (
+        <p
+          className="rounded border border-warning/40 bg-warning/10 px-1.5 py-1 text-warning-foreground"
+          data-testid={`main-control-draft-partial-${draft.id}`}
+        >
+          {t("mainControl.draftPartialHint")}
+        </p>
+      ) : null}
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button
+          type="button"
+          className="h-7 rounded-md border border-border px-2 text-xs hover:bg-accent"
+          data-testid={`main-control-draft-preview-${draft.id}`}
+          onClick={() => onOpenPreview(draft)}
+        >
+          {t("mainControl.draftPreview")}
+        </button>
+        {draft.status === "saved" ? (
+          <span className="ml-auto flex items-center gap-1 text-success" data-testid={`main-control-draft-saved-${draft.id}`}>
+            <CheckCircle2 className="h-3 w-3" />
+            {t("mainControl.draftSavedAlready")}
+          </span>
+        ) : gateStatus === "partial" ? (
+          <div className="ml-auto flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              className="h-7 shrink-0 rounded-md border border-primary/60 px-2 text-xs text-primary hover:bg-accent"
+              data-testid={`main-control-draft-edit-${draft.id}`}
+              onClick={() => onEditDraft(draft)}
+            >
+              {t("mainControl.draftEditInEditor")}
+            </button>
+            <button
+              type="button"
+              disabled={discardingId !== null}
+              className="h-7 shrink-0 rounded-md border border-destructive/50 px-2 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-40"
+              data-testid={`main-control-draft-discard-${draft.id}`}
+              onClick={() => onDiscardDraft(draft)}
+            >
+              {t("mainControl.draftDiscard")}
+            </button>
+          </div>
+        ) : draftNeedsGateReview(draft) ? (
+          <div className="ml-auto flex flex-wrap items-center gap-2">
+            <span className="text-xs text-muted-foreground" data-testid={`main-control-draft-gate-${draft.id}`}>
+              {t("mainControl.draftGateRequired")}
+            </span>
+            {onOpenGateRerun ? (
+              <button
+                type="button"
+                className="h-7 shrink-0 rounded-md border border-primary/60 px-2 text-xs text-primary hover:bg-accent"
+                data-testid={`main-control-draft-gate-go-${draft.id}`}
+                onClick={onOpenGateRerun}
+              >
+                {t("mainControl.draftGateGoRerun")}
+              </button>
+            ) : null}
+          </div>
+        ) : (
+          <button
+            type="button"
+            className="ml-auto h-7 rounded-md border px-2 text-xs"
+            data-testid={`main-control-draft-adopt-${draft.id}`}
+            onClick={() => onAskAdopt(draft)}
+          >
+            {t("mainControl.draftAccept")}
+          </button>
+        )}
+      </div>
+    </li>
+  )
+}
+
 export function MainControlDraftAdoptBlock({
   projectPath,
   selectedFile = null,
@@ -108,23 +242,8 @@ export function MainControlDraftAdoptBlock({
   const [busy, setBusy] = useState(false)
   const [discardingId, setDiscardingId] = useState<string | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
-  const [dialogState, setDialogState] = useState<{
-    open: boolean
-    mode: "preview" | "diff"
-    draft: ChapterDraft | null
-    targetPath: string | null
-    existingContent: string | null
-    loading: boolean
-    error: string | null
-  }>({
-    open: false,
-    mode: "preview",
-    draft: null,
-    targetPath: null,
-    existingContent: null,
-    loading: false,
-    error: null,
-  })
+  const [runContinuationTraining, setRunContinuationTraining] = useState(false)
+  const [dialogState, setDialogState] = useState(INITIAL_DIALOG_STATE)
 
   const mountedRef = useRef(true)
   const projectPathRef = useRef(projectPath)
@@ -160,6 +279,7 @@ export function MainControlDraftAdoptBlock({
     setLastIngestStatus(null)
     setBusy(false)
     setDiscardingId(null)
+    setRunContinuationTraining(false)
     setDialogState((prev) => (prev.open || prev.loading ? { ...prev, open: false, loading: false } : prev))
   }, [projectPath])
 
@@ -197,6 +317,7 @@ export function MainControlDraftAdoptBlock({
 
   async function askAdopt(draft: ChapterDraft): Promise<void> {
     if (!projectPath) return
+    setRunContinuationTraining(false)
     const token = adoptGuardRef.current.begin()
     diffGuardRef.current.invalidate()
     setLastIngestStatus(null)
@@ -350,16 +471,16 @@ export function MainControlDraftAdoptBlock({
           llmConfig,
           formalChapterPath: adoptPending.target,
           expectedDraftContent: adoptPending.draft.content,
+          ...(runContinuationTraining ? { continuationTraining: { enabled: true } } : {}),
         })
       const outcomePromise = lease ? adoptionCoordinator.runAdoption(lease, runAdopt) : runAdopt()
       const outcome = await outcomePromise
       if (isStale()) return
       const formalChapterPath = normalizePath(outcome.formalChapterPath || adoptPending.target)
-      const done = t("mainControl.draftAcceptDone", { path: formalChapterPath })
-      const ingest = formatMemoryIngest(t, outcome)
       setPending(null)
+      setRunContinuationTraining(false)
       setNoteIsError(false)
-      setNote(`${done} · ${ingest}`)
+      setNote(formatDraftAdoptNote(t, outcome, formalChapterPath))
       setLastIngestStatus(outcome.ingest)
       // RV-002 ②：ingest 结果不只停在一句文案——同时进主控阶段观测通道。
       onActivityEvent?.(buildIngestActivity(outcome))
@@ -393,107 +514,18 @@ export function MainControlDraftAdoptBlock({
         </p>
       ) : (
         <ul className="flex flex-col gap-1.5">
-          {drafts.map((draft) => {
-            const gateStatus = getDraftGateStatus(draft)
-            const wordCount = draft.content.replace(/\s/g, "").length
-            const createdLabel = formatDraftCreatedAt(draft.createdAt)
-            return (
-              <li
-                key={draft.id}
-                className="flex flex-col gap-1 rounded border border-border/60 p-1.5 text-xs"
-                data-testid={`main-control-draft-row-${draft.id}`}
-              >
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="font-medium text-primary">{draft.chapterName}</span>
-                  <code className="truncate text-xs text-muted-foreground">{draft.id}</code>
-                  <span
-                    data-testid={`main-control-draft-gate-badge-${draft.id}`}
-                    data-gate-status={gateStatus}
-                    className={`rounded border px-1.5 py-0.5 text-[11px] font-medium ${GATE_BADGE_CLASSES[gateStatus]}`}
-                  >
-                    {t(GATE_BADGE_KEYS[gateStatus])}
-                  </span>
-                  <span className="text-muted-foreground" data-testid={`main-control-draft-words-${draft.id}`}>
-                    {t("mainControl.draftWords", { count: wordCount })}
-                  </span>
-                  {createdLabel ? (
-                    <span className="text-muted-foreground" data-testid={`main-control-draft-time-${draft.id}`}>
-                      {createdLabel}
-                    </span>
-                  ) : null}
-                </div>
-                {draft.partial ? (
-                  <p
-                    className="rounded border border-warning/40 bg-warning/10 px-1.5 py-1 text-warning-foreground"
-                    data-testid={`main-control-draft-partial-${draft.id}`}
-                  >
-                    {t("mainControl.draftPartialHint")}
-                  </p>
-                ) : null}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    className="h-7 rounded-md border border-border px-2 text-xs hover:bg-accent"
-                    data-testid={`main-control-draft-preview-${draft.id}`}
-                    onClick={() => openPreview(draft)}
-                  >
-                    {t("mainControl.draftPreview")}
-                  </button>
-                  {draft.status === "saved" ? (
-                    <span className="ml-auto flex items-center gap-1 text-success" data-testid={`main-control-draft-saved-${draft.id}`}>
-                      <CheckCircle2 className="h-3 w-3" />
-                      {t("mainControl.draftSavedAlready")}
-                    </span>
-                  ) : gateStatus === "partial" ? (
-                    <div className="ml-auto flex flex-wrap items-center gap-1.5">
-                      <button
-                        type="button"
-                        className="h-7 shrink-0 rounded-md border border-primary/60 px-2 text-xs text-primary hover:bg-accent"
-                        data-testid={`main-control-draft-edit-${draft.id}`}
-                        onClick={() => handleEditDraftInEditor(draft)}
-                      >
-                        {t("mainControl.draftEditInEditor")}
-                      </button>
-                      <button
-                        type="button"
-                        disabled={discardingId !== null}
-                        className="h-7 shrink-0 rounded-md border border-destructive/50 px-2 text-xs text-destructive hover:bg-destructive/10 disabled:opacity-40"
-                        data-testid={`main-control-draft-discard-${draft.id}`}
-                        onClick={() => void handleDiscardDraft(draft)}
-                      >
-                        {t("mainControl.draftDiscard")}
-                      </button>
-                    </div>
-                  ) : draftNeedsGateReview(draft) ? (
-                    <div className="ml-auto flex flex-wrap items-center gap-2">
-                      <span className="text-xs text-muted-foreground" data-testid={`main-control-draft-gate-${draft.id}`}>
-                        {t("mainControl.draftGateRequired")}
-                      </span>
-                      {onOpenGateRerun ? (
-                        <button
-                          type="button"
-                          className="h-7 shrink-0 rounded-md border border-primary/60 px-2 text-xs text-primary hover:bg-accent"
-                          data-testid={`main-control-draft-gate-go-${draft.id}`}
-                          onClick={onOpenGateRerun}
-                        >
-                          {t("mainControl.draftGateGoRerun")}
-                        </button>
-                      ) : null}
-                    </div>
-                  ) : (
-                    <button
-                      type="button"
-                      className="ml-auto h-7 rounded-md border px-2 text-xs"
-                      data-testid={`main-control-draft-adopt-${draft.id}`}
-                      onClick={() => void askAdopt(draft)}
-                    >
-                      {t("mainControl.draftAccept")}
-                    </button>
-                  )}
-                </div>
-              </li>
-            )
-          })}
+          {drafts.map((draft) => (
+            <MainControlDraftRow
+              key={draft.id}
+              draft={draft}
+              discardingId={discardingId}
+              onOpenPreview={openPreview}
+              onEditDraft={handleEditDraftInEditor}
+              onDiscardDraft={(d) => void handleDiscardDraft(d)}
+              onOpenGateRerun={onOpenGateRerun}
+              onAskAdopt={(d) => void askAdopt(d)}
+            />
+          ))}
         </ul>
       )}
 
@@ -507,6 +539,11 @@ export function MainControlDraftAdoptBlock({
           <p className="text-muted-foreground">
             {pending.occupied ? t("mainControl.draftAcceptOccupied") : t("mainControl.draftAcceptHint")}
           </p>
+          <DraftContinuationTrainingToggle
+            checked={runContinuationTraining}
+            disabled={busy}
+            onChange={setRunContinuationTraining}
+          />
           <div className="mt-1 flex flex-wrap items-center gap-1">
             <button
               type="button"
@@ -534,6 +571,7 @@ export function MainControlDraftAdoptBlock({
                 adoptGuardRef.current.invalidate()
                 diffGuardRef.current.invalidate()
                 setPending(null)
+                setRunContinuationTraining(false)
               }}
             >
               {t("mainControl.draftAcceptCancel")}
@@ -560,6 +598,15 @@ export function MainControlDraftAdoptBlock({
         ingestStatus={lastIngestStatus}
         onOpenExtractSettings={onOpenExtractSettings}
         onOpenSnapshotIngest={onOpenSnapshotIngest}
+      />
+
+      <MainControlTrainingRulesPanel
+        projectPath={projectPath}
+        reloadKey={reloadKey}
+        onReviewed={() => {
+          setReloadKey((k) => k + 1)
+          bumpDataVersion?.()
+        }}
       />
 
       <DraftPreviewDiffDialog

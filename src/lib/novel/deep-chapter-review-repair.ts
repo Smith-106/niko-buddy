@@ -6,35 +6,21 @@
  */
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import {
+  evaluateFingerprintDriftGate,
   extractAuthorFingerprint,
+  type FingerprintDriftGateResult,
 } from "./adversarial/author-fingerprint"
 import {
-  detectRegression,
-  scoreCandidate,
-} from "./candidate-selector"
-import type {
-  CandidateVersion,
-} from "./candidate-selector"
-import {
-  createDefaultStructureThrilPacingPlan,
-} from "./chapter-structure-plan"
-import {
-  formatStageThinking,
-} from "./chapter-utils"
-import {
-  appendRewriteRateASample,
-} from "./character-cognition"
-import {
-  loadCharacterStates,
-} from "./character-state"
-import type {
-  ContextPack,
-} from "./context-engine"
-import {
-} from "./control-kernel"
-import {
-  checkContinuityCritical,
-} from "./deep-chapter-continuity"
+  checkChapterStyleDrift,
+  type ChapterStyleDriftReport,
+} from "./style-drift-guard"
+import { detectRegression, scoreCandidate, type CandidateVersion } from "./candidate-selector"
+import { createDefaultStructureThrilPacingPlan } from "./chapter-structure-plan"
+import { formatStageThinking } from "./chapter-utils"
+import { appendRewriteRateASample } from "./character-cognition"
+import { loadCharacterStates } from "./character-state"
+import type { ContextPack } from "./context-engine"
+import { checkContinuityCritical } from "./deep-chapter-continuity"
 import {
   buildDecisionGates,
   collectBlockingIssues,
@@ -44,6 +30,7 @@ import {
 } from "./deep-chapter-decision-gates"
 import { parseLiteraryContractFromTaskBrief } from "./literary-contract"
 import { buildThrillPacingRepairDirective } from "./thrill-pacing-repair"
+import { triageInterventionScope, type ArbiterInterventionScope } from "./arbiter-triage"
 import {
   buildDeepChapterRevisionPrompt,
 } from "./deep-chapter-prompts"
@@ -71,20 +58,16 @@ import {
   countEchoFamily,
   detectChorusSing,
   detectSilentStretch,
+  verifyProperNounInvariance,
+  type ProperNounInvarianceResult,
 } from "./mechanical-slop-detector"
 import {
   DEFAULT_PLATEAU_CONFIG,
   SlopHistoryTracker,
   recommendPostPlateauAction,
 } from "./plateau-stop"
-import {
-  loadPromptOverridesStore,
-} from "./prompt-overrides-store"
-import {
-} from "./review-adapter"
-import type {
-  NovelReviewResult,
-} from "./review-adapter"
+import { loadPromptOverridesStore } from "./prompt-overrides-store"
+import type { NovelReviewResult } from "./review-adapter"
 import {
   buildStructureFirstRewriteConstraint,
 } from "./structure-first-rewrite"
@@ -180,6 +163,91 @@ interface ReviewAndRepairResult {
   semanticallyReviewedContent?: string
   /** DC-2 / W2-1: 最新六维评审结果映射，透传至阶段7.6及 status.json。 */
   dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
+  /** MOD-09 Arbiter 分诊出的最终返修粒度（hot_fix / revise）。 */
+  repairScope?: ArbiterInterventionScope
+  /** MOD-03 结构化原笔声纹漂移门控评估（阶段5/5.7 返修后诊断）。 */
+  fingerprintDriftGate?: FingerprintDriftGateResult
+  /** MOD-03 章节文风漂移检测报告（阶段5/5.7 返修后诊断）。 */
+  styleDriftReport?: ChapterStyleDriftReport
+  /** MOD-16 修文前后专名不变性校验结果（阶段5/5.7 返修后诊断）。 */
+  properNounInvariance?: ProperNounInvarianceResult
+}
+
+function resolveStage5TriagePrompt(
+  basePrompt: string,
+  thrillPacing: string,
+  issues: readonly NovelReviewResult[],
+  currentContent: string,
+): { scope: ArbiterInterventionScope; prompt: string; stageLabel: string } {
+  const totalParagraphs = currentContent.split(/\n+/).filter((p) => p.trim().length > 0).length
+  const triage = triageInterventionScope({ issues, totalParagraphs })
+  if (triage.scope === "hot_fix" && triage.directive) {
+    return {
+      scope: "hot_fix",
+      prompt: [basePrompt, triage.directive, thrillPacing].filter(Boolean).join("\n\n"),
+      stageLabel: "阶段5：自动返修（局部热修 hot_fix）",
+    }
+  }
+  return {
+    scope: "revise",
+    prompt: thrillPacing ? `${basePrompt}\n\n${thrillPacing}` : basePrompt,
+    stageLabel: "阶段5：自动返修",
+  }
+}
+
+function collectKnownProperNouns(contextPack: ContextPack, characterNames: readonly string[]): string[] {
+  const entityNames = Array.isArray(contextPack.activeEntities)
+    ? contextPack.activeEntities.map((e) => e?.name ?? "").filter((n) => n.trim().length > 0)
+    : []
+  return [...new Set([...characterNames, ...entityNames].map((n) => n.trim()).filter((n) => n.length > 0))]
+}
+
+function evaluatePostRewriteStyleDrift(params: {
+  baselineText: string
+  beforeText: string
+  afterText: string
+  iteration: number
+  callbacks: DeepChapterGenerationCallbacks
+  knownNouns?: readonly string[]
+  stageLabel?: string
+}): {
+  fingerprintDriftGate: FingerprintDriftGateResult
+  styleDriftReport: ChapterStyleDriftReport
+  properNounInvariance: ProperNounInvarianceResult
+} {
+  const baseline = extractAuthorFingerprint(params.baselineText)
+  const voiceprint = checkVoiceprintConvergence({
+    baseline,
+    beforeRewrite: params.beforeText,
+    afterRewrite: params.afterText,
+    iteration: params.iteration,
+  })
+  if (!voiceprint.converged) {
+    params.callbacks.onThinking?.(formatStageThinking(
+      "阶段5：声纹对齐检查",
+      [
+        `返修后声纹未收敛：风格漂移 ${voiceprint.driftVsBaseline.toFixed(3)}（默认阈值 0.3），改写偏差 ${voiceprint.driftVsBefore.toFixed(3)}。`,
+        voiceprint.recommendation === "manual"
+          ? "已达返修上限，建议人工复核声纹漂移。"
+          : "继续返修以收敛声纹。",
+      ].join("\n"),
+    ))
+  }
+  const fingerprintDriftGate = evaluateFingerprintDriftGate(baseline, params.afterText)
+  const styleDriftReport = checkChapterStyleDrift(params.beforeText, params.afterText)
+  const properNounInvariance = verifyProperNounInvariance(params.beforeText, params.afterText, params.knownNouns ?? [])
+  if (!fingerprintDriftGate.passed || styleDriftReport.drifted || !properNounInvariance.invariant) {
+    const notes = [
+      !fingerprintDriftGate.passed ? fingerprintDriftGate.summary : "",
+      styleDriftReport.drifted ? styleDriftReport.summary : "",
+      !properNounInvariance.invariant ? properNounInvariance.summary : "",
+    ].filter(Boolean)
+    params.callbacks.onThinking?.(formatStageThinking(
+      params.stageLabel ?? "阶段5：声纹与文风漂移检查",
+      notes.join("\n"),
+    ))
+  }
+  return { fingerprintDriftGate, styleDriftReport, properNounInvariance }
 }
 
 export async function runReviewAndRepair(
@@ -341,6 +409,8 @@ export async function runReviewAndRepair(
 
   let currentContent = draftContent
   let revised = false
+  let lastRepairScope: ArbiterInterventionScope | undefined
+  let latestStyleDrift: ReturnType<typeof evaluatePostRewriteStyleDrift> | undefined
 
   if (hasCheckpointRevision(resumeCheckpoint)) {
     currentContent = resumeCheckpoint.currentContent
@@ -478,6 +548,7 @@ export async function runReviewAndRepair(
   } catch {
     plateauCharacterNames = []
   }
+  const knownProperNouns = collectKnownProperNouns(contextPack, plateauCharacterNames)
 
   // P1-1: 3 处熔断转人工检查点统一落盘工厂；revised=true 时显式写 revisionReviewPending: false，
   // 防止恢复时误判为未复审草稿而重跑阶段 5.5 绕过 manualReviewRequired。
@@ -636,17 +707,10 @@ export async function runReviewAndRepair(
     }
 
     const nextRetryCount = retryCount + 1
-    // F-003 (ANL-010): route WARNING-severity findings to the stage-5 repair
-    // loop alongside the error-severity blockingIssues. collectBlockingIssues
-    // stays error-only (warnings never block); collectRepairIssues gathers
-    // the warnings so the repair model can fix non-blocking quality issues
-    // (TS-01: warning dims reach stage-5) in the same pass. Dedup by message
-    // to avoid double-listing an issue that is both blocking and warned.
+    // F-003 (ANL-010): 将 WARNING 与 blockingIssues 合并去重后交 Arbiter 分诊（hot_fix vs revise）。
     const repairIssues = collectRepairIssues(decisionGates, effectiveGenre)
     const revisionIssues = [
       ...blockingIssues,
-      // R4 共识（deepseek+glm）: 旧谓词首个条件 `!repairIssueMessages.has(i.message)` 恒为 false
-      // （repairIssueMessages 正是由 repairIssues 构建的），有效语义就是「不与 blockingIssues 重消息」。
       ...repairIssues.filter((i) => blockingIssues.every((b) => b.message !== i.message)),
     ]
     const stage5ThrillPacing = buildThrillPacingRepairDirective({
@@ -667,17 +731,14 @@ export async function runReviewAndRepair(
       input.novelConfig.autoGenerateChapterTitle,
       await getRevisionOverride(),
     )
+    const stage5Triage = resolveStage5TriagePrompt(stage5BasePrompt, stage5ThrillPacing, revisionIssues, currentContent)
+    lastRepairScope = stage5Triage.scope
     const revisedContent = await collectModelText(
       polishConfig,
-      [{
-        role: "user",
-        content: stage5ThrillPacing
-          ? `${stage5BasePrompt}\n\n${stage5ThrillPacing}`
-          : stage5BasePrompt,
-      }],
+      [{ role: "user", content: stage5Triage.prompt }],
       deps,
       signal,
-      (partial) => callbacks.onThinking?.(formatStageThinking("阶段5：自动返修", partial)),
+      (partial) => callbacks.onThinking?.(formatStageThinking(stage5Triage.stageLabel, partial)),
       {
         max_tokens: lengthSpec.maxOutputTokens,
         temperature: getNovelRoleTemperature("polish"),
@@ -691,37 +752,17 @@ export async function runReviewAndRepair(
     assertNotAborted(signal, USER_ABORT_MESSAGE)
     await emitPipelineStageEvent({ projectPath: input.projectPath, kind: "retry", actor: "reviser", chapterId: input.chapterNumber, modulePath: "src/lib/novel/deep-chapter-review-repair.ts", detail: `自动返修第 ${nextRetryCount} 次`, payload: { retryCount: nextRetryCount, blockingCount: blockingIssues.length } })
     callbacks.onThinking?.(formatStageThinking(
-      "阶段5：自动返修",
+      stage5Triage.stageLabel,
       [
-        `检测到 ${blockingIssues.length} 个阻断问题，已自动返修第 ${nextRetryCount} 次。`,
+        `检测到 ${blockingIssues.length} 个阻断问题，已执行第 ${nextRetryCount} 次${lastRepairScope === "hot_fix" ? "局部热修 (hot_fix)" : "自动返修"}。`,
         "",
         formatReviewIssueList(blockingIssues),
         "",
         `返修后正文约 ${countChapterChars(revisedContent)} 字。`,
       ].join("\n"),
     ))
-    // 51 号报告 G2: 声纹对齐闭环（additive 监控，不改变门控决策）——
-    // 返修前后双向声纹测量：driftVsBaseline（风格不漂移）+ driftVsBefore
-    // （不过度改写）。未收敛 → onThinking 提示（继续返修或转人工），
-    // 不置 manualReviewRequired（该标志为门控 CB 专用，保持既有语义）。
-    // baseline 取初稿（作者原笔近似）；beforeRewrite=返修前 currentContent。
-    const voiceprint = checkVoiceprintConvergence({
-      baseline: extractAuthorFingerprint(draftContent),
-      beforeRewrite: currentContent,
-      afterRewrite: revisedContent,
-      iteration: retryCount,
-    })
-    if (!voiceprint.converged) {
-      callbacks.onThinking?.(formatStageThinking(
-        "阶段5：声纹对齐检查",
-        [
-          `返修后声纹未收敛：风格漂移 ${voiceprint.driftVsBaseline.toFixed(3)}（默认阈值 0.3），改写偏差 ${voiceprint.driftVsBefore.toFixed(3)}。`,
-          voiceprint.recommendation === "manual"
-            ? "已达返修上限，建议人工复核声纹漂移。"
-            : "继续返修以收敛声纹。",
-        ].join("\n"),
-      ))
-    }
+    // 51 号报告 G2 + MOD-03：声纹对齐 + 结构化指纹漂移门控 + 章节文风漂移检测 + 专名不变性校验（additive 监控）。
+    latestStyleDrift = evaluatePostRewriteStyleDrift({ baselineText: draftContent, beforeText: currentContent, afterText: revisedContent, iteration: retryCount, callbacks, knownNouns: knownProperNouns })
     // 借鉴点 #4 退化检测: 返修后跑 detectRegression 比当前版 vs 前版 slop 分。
     // 退化 (当前版 slop 比前版高 +threshold) → 回退前版 (不采用更差返修), 但 retryCount
     // 仍 +1 (占一次重试额度防无限循环)。不退化 → 采用当前版 + 更新 prevCandidate (滑动窗口)。
@@ -1077,6 +1118,7 @@ export async function runReviewAndRepair(
                 decisionGates = nextDecisionGates
                 mergeLatestDimensionResults(stage57.dimensionResults)
                 semanticallyReviewedContent = stage57SemanticCompleted ? currentContent : undefined
+                latestStyleDrift = evaluatePostRewriteStyleDrift({ baselineText: draftContent, beforeText: snapshot.currentContent, afterText: polishedContent, iteration: retryCount, callbacks, knownNouns: knownProperNouns, stageLabel: "阶段5.7：声纹与文风漂移检查" })
                 callbacks.onThinking?.(formatStageThinking(
                   "阶段5.7：Track B 多目标通过",
                   guard.reason,
@@ -1123,5 +1165,7 @@ export async function runReviewAndRepair(
     manualHandoff: false,
     semanticallyReviewedContent,
     ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
+    ...(lastRepairScope ? { repairScope: lastRepairScope } : {}),
+    ...(latestStyleDrift ? { fingerprintDriftGate: latestStyleDrift.fingerprintDriftGate, styleDriftReport: latestStyleDrift.styleDriftReport, properNounInvariance: latestStyleDrift.properNounInvariance } : {}),
   }
 }

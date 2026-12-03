@@ -23,6 +23,18 @@ const runMainControlAgent = vi.fn()
 const resolveWikiPath = vi.fn(async () => "/proj/wiki")
 const saveTraceSnapshot = vi.fn(async (_projectPath: string, _snapshot: unknown) => true)
 const rerunMainControlGates = vi.fn()
+const listPendingTrainingProposalRules = vi.fn(async (_projectPath: string) => ({
+  proposalPath: "/proj/.novel/post-accept-proposals.json",
+  status: "empty",
+  pendingRules: [] as unknown[],
+  totalRules: 0,
+}))
+const reviewPendingTrainingProposalRules = vi.fn(async () => ({
+  acceptedRules: [],
+  rejectedIds: [],
+  pendingCount: 0,
+  rulePack: { id: "pack.learned-training", rules: [] },
+}))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
@@ -40,6 +52,8 @@ vi.mock("@/lib/novel", async (importOriginal) => {
     resolveWikiPath,
     saveTraceSnapshot,
     rerunMainControlGates,
+    listPendingTrainingProposalRules,
+    reviewPendingTrainingProposalRules,
   }
 })
 
@@ -132,6 +146,20 @@ beforeEach(() => {
   saveTraceSnapshot.mockReset()
   saveTraceSnapshot.mockResolvedValue(true)
   rerunMainControlGates.mockReset()
+  listPendingTrainingProposalRules.mockReset()
+  listPendingTrainingProposalRules.mockResolvedValue({
+    proposalPath: "/proj/.novel/post-accept-proposals.json",
+    status: "empty",
+    pendingRules: [],
+    totalRules: 0,
+  })
+  reviewPendingTrainingProposalRules.mockReset()
+  reviewPendingTrainingProposalRules.mockResolvedValue({
+    acceptedRules: [],
+    rejectedIds: [],
+    pendingCount: 0,
+    rulePack: { id: "pack.learned-training", rules: [] },
+  })
   wikiState.selectedFile = null
   wikiState.dataVersion = 1
   wikiState.setActiveView.mockReset()
@@ -607,3 +635,84 @@ describe("MainControlDraftAdoptBlock TASK-W3-09 回归：onAdopted 与异步竞�
     expect(wikiState.bumpDataVersion).not.toHaveBeenCalled()
   })
 })
+
+describe("MainControlDraftAdoptBlock D4 盲续写训练开关与待审规则审阅面板", () => {
+  it("勾选盲续写训练开关后采纳透传 continuationTraining: { enabled: true }，且不勾选时不透传", async () => {
+    render(<MainControlDraftAdoptBlock projectPath="/proj" selectedFile={CHAPTER_FILE} />)
+    await openConfirmPanel()
+
+    const toggle = screen.getByTestId("main-control-draft-continuation-training-toggle") as HTMLInputElement
+    expect(toggle.checked).toBe(false)
+    fireEvent.click(toggle)
+    expect(toggle.checked).toBe(true)
+
+    fireEvent.click(screen.getByTestId("main-control-draft-adopt-confirm-accept"))
+    await waitFor(() => expect(adoptMainControlDraft).toHaveBeenCalledTimes(1))
+    expect(adoptMainControlDraft).toHaveBeenCalledWith(
+      expect.objectContaining({
+        confirmed: true,
+        continuationTraining: { enabled: true },
+      }),
+    )
+
+    // 下一轮不勾选时恢复默认不透传
+    await openConfirmPanel()
+    const nextToggle = screen.getByTestId("main-control-draft-continuation-training-toggle") as HTMLInputElement
+    expect(nextToggle.checked).toBe(false)
+    fireEvent.click(screen.getByTestId("main-control-draft-adopt-confirm-accept"))
+    await waitFor(() => expect(adoptMainControlDraft).toHaveBeenCalledTimes(2))
+    const secondCallArg = adoptMainControlDraft.mock.calls[1]?.[0] as Record<string, unknown>
+    expect(secondCallArg.continuationTraining).toBeUndefined()
+  })
+
+  it("在草稿 A 勾选续写训练后直接切换草稿 B，askAdopt 重置开关为未勾选", async () => {
+    const draftB = { id: "draft_2_xyz", chapterName: "第4章 新程", content: "新章正文", createdAt: 2, status: "draft" }
+    listChapterDrafts.mockResolvedValue([draftRow, draftB])
+    render(<MainControlDraftAdoptBlock projectPath="/proj" selectedFile={CHAPTER_FILE} />)
+    await openConfirmPanel()
+
+    const toggleA = screen.getByTestId("main-control-draft-continuation-training-toggle") as HTMLInputElement
+    fireEvent.click(toggleA)
+    expect(toggleA.checked).toBe(true)
+
+    fireEvent.click(screen.getByTestId("main-control-draft-adopt-draft_2_xyz"))
+    await waitFor(() => expect(screen.getByTestId("main-control-draft-adopt-confirm").textContent ?? "").toContain("第4章 新程"))
+    const toggleB = screen.getByTestId("main-control-draft-continuation-training-toggle") as HTMLInputElement
+    expect(toggleB.checked).toBe(false)
+  })
+
+  it("挂载并刷新 MainControlTrainingRulesPanel，支持人工审阅 pending 规则", async () => {
+    listPendingTrainingProposalRules.mockResolvedValue({
+      proposalPath: "/proj/.novel/post-accept-proposals.json",
+      status: "pending_review",
+      pendingRules: [
+        {
+          id: "lt-panel-1",
+          sourceChapter: 3,
+          dimension: "pacing",
+          pattern: "cadence_tighten",
+          directive: "打斗场景保持短句推进",
+          confidence: 0.85,
+          status: "pending",
+          promotedFrom: "blind_continuation_10ch",
+        },
+      ],
+      totalRules: 1,
+    })
+
+    render(<MainControlDraftAdoptBlock projectPath="/proj" />)
+    expect(await screen.findByTestId("main-control-training-rule-lt-panel-1")).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId("main-control-training-rule-accept-lt-panel-1"))
+    await waitFor(() =>
+      expect(reviewPendingTrainingProposalRules).toHaveBeenCalledWith({
+        projectPath: "/proj",
+        confirmed: true,
+        acceptIds: ["lt-panel-1"],
+        rejectIds: [],
+      }),
+    )
+    expect(wikiState.bumpDataVersion).toHaveBeenCalled()
+  })
+})
+

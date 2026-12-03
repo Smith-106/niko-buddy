@@ -4,6 +4,12 @@ const tauriInvoke = vi.hoisted(() => vi.fn())
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriInvoke }))
 
 import { inspectReferencePack, searchReferencePack } from "./index"
+import {
+  DEFAULT_165K_PACK_ID,
+  DEFAULT_WEKNORA_PACK_ID,
+  buildDefaultReferencePackCandidates,
+  resolveReferencePackPath,
+} from "./reference-pack-reader"
 import { retrieveDualTrack } from "./search-adapter"
 
 describe("reference-pack-reader (Phase 1A / G1)", () => {
@@ -246,5 +252,81 @@ describe("reference-pack-reader (Phase 1A / G1)", () => {
         referencePackPath: "D:/secret/forbidden.sqlite",
       }),
     ).rejects.toThrow(/FS_SCOPE_DENIED/)
+  })
+
+  it("auto-discovers 165k pack before weknora fallback across workspace/app/resource paths while honoring explicit override and FS_SCOPE", async () => {
+    const candidates = buildDefaultReferencePackCandidates({
+      projectPath: "E:/Novel/MyBook",
+      userAssetsDir: "C:/AppData/.niko-buddy/user-assets",
+      resourceDir: "C:/Program Files/Niko/resources",
+      executableDir: "C:/Program Files/Niko",
+    })
+    expect(candidates[0]).toBe(`E:/Novel/MyBook/.niko-buddy/reference-packs/${DEFAULT_165K_PACK_ID}.sqlite`)
+    expect(candidates[1]).toBe(`E:/Novel/MyBook/.niko-buddy/reference-packs/${DEFAULT_WEKNORA_PACK_ID}.sqlite`)
+    expect(candidates).toContain(`C:/AppData/.niko-buddy/user-assets/reference-packs/${DEFAULT_165K_PACK_ID}.sqlite`)
+    expect(candidates).toContain(`C:/Program Files/Niko/resources/reference-packs/${DEFAULT_165K_PACK_ID}.sqlite`)
+
+    // 显式 packPath 覆盖优先级最高，非法路径（../ / .git / 非 sqlite）直接拒绝
+    await expect(
+      resolveReferencePackPath({ packPath: "D:/custom/override-165k.sqlite" }),
+    ).resolves.toBe("D:/custom/override-165k.sqlite")
+    await expect(
+      resolveReferencePackPath({ packPath: "E:/Novel/.git/leak.sqlite" }),
+    ).rejects.toThrow(/REFERENCE_PACK_INVALID_PATH/)
+    await expect(
+      resolveReferencePackPath({ packPath: "E:/Novel/../escape.sqlite" }),
+    ).rejects.toThrow(/REFERENCE_PACK_INVALID_PATH/)
+
+    // 探测遇到 FS_SCOPE_DENIED 时安全跳过并继续匹配后续合法资源路径
+    const picked = await resolveReferencePackPath({
+      projectPath: "E:/Novel/MyBook",
+      userAssetsDir: null,
+      resourceDir: "C:/Program Files/Niko/resources",
+      executableDir: null,
+      fileExists: async (candidate) => {
+        if (candidate.startsWith("E:/Novel/MyBook/")) {
+          throw new Error("FS_SCOPE_DENIED: ungranted")
+        }
+        return candidate === `C:/Program Files/Niko/resources/reference-packs/${DEFAULT_165K_PACK_ID}.sqlite`
+      },
+    })
+    expect(picked).toBe(`C:/Program Files/Niko/resources/reference-packs/${DEFAULT_165K_PACK_ID}.sqlite`)
+
+    // 无任何可用参考包时温和降级：inspect 返回 null，search 返回 degraded 空结果
+    const emptyResolveOpts = {
+      projectPath: "/tmp/no-pack-proj",
+      resourceDir: null,
+      executableDir: null,
+      userAssetsDir: null,
+      fileExists: async () => false,
+    }
+    await expect(inspectReferencePack(undefined, { resolveOptions: emptyResolveOpts })).resolves.toBeNull()
+    const degradedSearch = await searchReferencePack({
+      query: "宋代市井",
+      resolveOptions: emptyResolveOpts,
+    })
+    expect(degradedSearch.degraded).toBe(true)
+    expect(degradedSearch.hits).toEqual([])
+    expect(tauriInvoke).not.toHaveBeenCalled()
+  })
+
+  it("enforces K-11 assertNoTechLeak during auto-discovery inspection when pack exposes tech collection", async () => {
+    await expect(
+      resolveReferencePackPath({
+        projectPath: "E:/Novel/MyBook",
+        resourceDir: null,
+        executableDir: null,
+        userAssetsDir: null,
+        fileExists: async (p) => p.endsWith(`${DEFAULT_165K_PACK_ID}.sqlite`),
+        inspectPack: async (p) => ({
+          packPath: p,
+          packId: "bad-pack",
+          schemaVersion: "1.0",
+          totalPages: 10,
+          sizeBytes: 1024,
+          collectionCounts: { craft: 8, tech: 2 },
+        }),
+      }),
+    ).rejects.toThrow(/tech 隔离断言失败/)
   })
 })

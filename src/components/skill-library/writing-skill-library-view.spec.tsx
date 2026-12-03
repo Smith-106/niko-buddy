@@ -814,3 +814,177 @@ describe("WritingSkillLibraryView 分支覆盖补齐（20261105-ralph-coverage-1
     cleanup(root, container)
   })
 })
+
+describe("WritingSkillLibraryView SKILL.md 导出与导入（R3）", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    savedConfigContent = ""
+    readFileMock.mockImplementation(async () => {
+      if (savedConfigContent) return savedConfigContent
+      throw new Error("missing")
+    })
+    writeFileAtomicMock.mockImplementation(async (_path: string, content: string) => {
+      savedConfigContent = content
+    })
+    useWikiStore.getState().setProject({
+      id: "p1",
+      name: "测试项目",
+      path: "C:/project",
+    })
+    useWikiStore.getState().setWritingSkillLibraryDraftDirty(false)
+    useWikiStore.getState().setSelectedWritingSkillLibrarySkillId(null)
+  })
+
+  function seedSkill(overrides: Record<string, unknown> = {}) {
+    savedConfigContent = JSON.stringify({
+      version: 1,
+      selectedSkillId: "skill:md-one",
+      disabledSkillIds: [],
+      skills: [{
+        id: "skill:md-one",
+        name: "白描压缩术",
+        description: "删除解释性形容词",
+        content: "# 白描法则\n\n仅保留动作与物件细节。",
+        kind: ["style", "rewrite"],
+        stages: ["drafting", "rewrite"],
+        modes: ["standard", "strict"],
+        priority: 77,
+        tags: ["白描", "去AI味"],
+        categoryId: "cat-a",
+        source: "uploaded",
+        createdAt: 1,
+        updatedAt: 1,
+        ...overrides,
+      }],
+      categories: [{ id: "cat-a", name: "文风" }],
+    })
+  }
+
+  it("导出选中技能为 SKILL.md 文件、支持复制与预览且取消/失败不误报成功", async () => {
+    seedSkill()
+    const writeClipboardMock = vi.fn(async () => {})
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText: writeClipboardMock },
+      configurable: true,
+    })
+
+    const { container, root } = await renderLibrary()
+    writeFileAtomicMock.mockClear()
+
+    // 1. 导出 SKILL.md 文件
+    saveDialogMock.mockResolvedValueOnce("D:/out/白描压缩术.SKILL.md")
+    await click(container.querySelector('[data-testid="writing-skill-export-md-button"]'))
+    expect(saveDialogMock).toHaveBeenCalledWith(expect.objectContaining({ defaultPath: "白描压缩术.SKILL.md" }))
+    expect(writeFileAtomicMock).toHaveBeenCalledWith(
+      "D:/out/白描压缩术.SKILL.md",
+      expect.stringContaining("name: 白描压缩术"),
+    )
+    const exportedContent = String(writeFileAtomicMock.mock.calls[0]?.[1] ?? "")
+    expect(exportedContent).toContain("---\n")
+    expect(exportedContent).toContain("# 白描法则")
+    expect(container.textContent).toContain("SKILL.md 导出成功")
+
+    // 2. 取消导出不写盘
+    writeFileAtomicMock.mockClear()
+    saveDialogMock.mockResolvedValueOnce(null)
+    await click(container.querySelector('[data-testid="writing-skill-export-md-button"]'))
+    expect(writeFileAtomicMock).not.toHaveBeenCalled()
+
+    // 3. 写入失败提示导出失败
+    saveDialogMock.mockResolvedValueOnce("D:/out/fail.SKILL.md")
+    writeFileAtomicMock.mockRejectedValueOnce(new Error("disk full"))
+    await click(container.querySelector('[data-testid="writing-skill-export-md-button"]'))
+    expect(container.textContent).toContain("导出 SKILL.md 失败")
+
+    // 4. 复制 SKILL.md 到剪贴板
+    await click(container.querySelector('[data-testid="writing-skill-copy-md-button"]'))
+    expect(writeClipboardMock).toHaveBeenCalledWith(expect.stringContaining("name: 白描压缩术"))
+    expect(container.textContent).toContain("SKILL.md 已复制到剪贴板")
+
+    // 5. 预览面板展示完整 YAML frontmatter + Markdown 正文
+    await click(container.querySelector('[data-testid="writing-skill-toggle-md-panel-button"]'))
+    const preview = container.querySelector('[data-testid="writing-skill-md-preview"]')
+    expect(preview?.textContent).toContain("name: 白描压缩术")
+    expect(preview?.textContent).toContain("仅保留动作与物件细节。")
+
+    cleanup(root, container)
+  })
+
+  it("支持通过 .md 文件选择与粘贴流程导入 SKILL.md 并拒绝非法 Markdown", async () => {
+    seedSkill()
+    const validSkillMd = [
+      "---",
+      'name: "冷硬对白术"',
+      'description: "压缩对白并删除抒情尾句"',
+      "metadata:",
+      "  nikoBuddy:",
+      '    schema: "niko-buddy-skill-md/1"',
+      '    id: "skill:cold-dialogue"',
+      "    kind: [style]",
+      "    stages: [drafting]",
+      "    modes: [strict]",
+      "    priority: 18",
+      "    tags: [对白, 硬派]",
+      "---",
+      "",
+      "# 对白规范",
+      "",
+      "每句对白不超过 18 字，禁用情绪副词。",
+    ].join("\n")
+
+    const { container, root } = await renderLibrary()
+    writeFileAtomicMock.mockClear()
+
+    // 1. 非法 SKILL.md 文件不写盘且提示格式无效
+    dialogOpenMock.mockResolvedValueOnce("D:/in/bad.SKILL.md")
+    readFileMock.mockImplementation(async (path: string) => {
+      if (path === "D:/in/bad.SKILL.md") return "# no frontmatter"
+      if (savedConfigContent) return savedConfigContent
+      throw new Error("missing")
+    })
+    await click(container.querySelector('[data-testid="writing-skill-import-md-button"]'))
+    expect(writeFileAtomicMock).not.toHaveBeenCalled()
+    expect(container.textContent).toContain("SKILL.md 格式无效，导入失败")
+
+    // 2. 合法 .md 文件导入落盘并回填至编辑器
+    dialogOpenMock.mockResolvedValueOnce("D:/in/cold.SKILL.md")
+    readFileMock.mockImplementation(async (path: string) => {
+      if (path === "D:/in/cold.SKILL.md") return validSkillMd
+      if (savedConfigContent) return savedConfigContent
+      throw new Error("missing")
+    })
+    await click(container.querySelector('[data-testid="writing-skill-import-md-button"]'))
+    expect(writeFileAtomicMock).toHaveBeenCalled()
+    let saved = JSON.parse(savedConfigContent)
+    expect(saved.selectedSkillId).toBe("skill:cold-dialogue")
+    expect(saved.skills.find((s: { id: string }) => s.id === "skill:cold-dialogue")).toMatchObject({
+      name: "冷硬对白术",
+      priority: 18,
+      categoryId: "cat-a",
+      tags: ["对白", "硬派"],
+    })
+
+    // 3. 粘贴流程导入第二份 SKILL.md（并先验证非法粘贴不写盘）
+    await click(container.querySelector('[data-testid="writing-skill-toggle-md-panel-button"]'))
+    const pasteTextarea = container.querySelector<HTMLTextAreaElement>('[data-testid="writing-skill-md-paste-input"]')!
+    expect(pasteTextarea).not.toBeNull()
+
+    writeFileAtomicMock.mockClear()
+    await setTextareaValue(pasteTextarea, "broken yaml without delimiters")
+    await click(container.querySelector('[data-testid="writing-skill-md-paste-submit"]'))
+    expect(writeFileAtomicMock).not.toHaveBeenCalled()
+    expect(container.textContent).toContain("SKILL.md 格式无效，导入失败")
+
+    const pastedSkillMd = validSkillMd
+      .replace("skill:cold-dialogue", "skill:pasted-dialogue")
+      .replace("冷硬对白术", "短句节拍术")
+    await setTextareaValue(pasteTextarea, pastedSkillMd)
+    await click(container.querySelector('[data-testid="writing-skill-md-paste-submit"]'))
+    expect(writeFileAtomicMock).toHaveBeenCalled()
+    saved = JSON.parse(savedConfigContent)
+    expect(saved.selectedSkillId).toBe("skill:pasted-dialogue")
+    expect(saved.skills.some((s: { id: string; name: string }) => s.id === "skill:pasted-dialogue" && s.name === "短句节拍术")).toBe(true)
+
+    cleanup(root, container)
+  })
+})

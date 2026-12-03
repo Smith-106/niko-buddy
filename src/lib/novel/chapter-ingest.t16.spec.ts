@@ -207,6 +207,7 @@ import {
   isCanonDualWriteEligible,
   parseCanonFactTriple,
   parseFactsSubject,
+  readBackChapterCanonEvidence,
   runCanonDualWriteHook,
   runCanonDualWriteHookOutcome,
   type ChapterSnapshot,
@@ -1131,5 +1132,143 @@ describe("ingestChapter — 提交点实源绑定与归一化消费者连接", (
         expect.objectContaining({ id: "character:沈舟", type: "character", canonical_name: "沈舟" }),
       ]),
     )
+  })
+
+  it("P2-OBS-003: embeddingConfig.enabled=true 时将 embeddingConfig 透传给 deps.upsertEntities", async () => {
+    mockChapterSource(chapterContent())
+    mockLlmJsonResponse(llmSnapshotJson({ characters: ["阿宁"], newCanonFacts: [], beliefFacts: [], hypothesisFacts: [] }))
+    const upsertEntities = vi.fn(async () => ({ ok: true, upserted: 1, maxRevision: 5 }))
+    const deps = makeDeps({ upsertEntities })
+    const embeddingConfig = {
+      enabled: true,
+      endpoint: "https://emb.example/v1",
+      apiKey: "k-test",
+      model: "text-embedding-3-small",
+    }
+
+    const result = await ingestChapter(PROJECT, CHAPTER_PATH, undefined, undefined, {
+      canonDualWriteDeps: deps,
+      embeddingConfig,
+    })
+    expect(result.snapshot).not.toBeNull()
+    expect(upsertEntities).toHaveBeenCalledWith(
+      PROJECT,
+      expect.arrayContaining([expect.objectContaining({ id: "character:阿宁" })]),
+      { embeddingConfig },
+    )
+  })
+})
+
+describe("SPEC-4(e): MOD-16 evidenceSpan 双写附加与 queryCanonFactsByEvidenceSpan 回读桥", () => {
+  it("buildCanonDualWriteOps(chapterText) 与 runCanonDualWriteHookOutcome 为匹配事实附加段落级 evidenceSpan", async () => {
+    const snap = {
+      ...snapshotWithFacts(["主角佩剑名为黑剑"]),
+      beliefFacts: [{ subject: "阿宁", predicate: "怀疑", object: "沈舟暗藏密信" }],
+    } as ChapterSnapshot
+    const body = [
+      "第一段描写码头夜雾。",
+      "",
+      "第二段写到主角佩剑名为黑剑，且阿宁怀疑沈舟暗藏密信。",
+    ].join("\n")
+
+    const ops = await buildCanonDualWriteOps(snap, { chapterText: body })
+    expect(ops).toHaveLength(3)
+    expect(ops[0]?.evidenceSpan).toMatchObject({ chapterNumber: 1, paragraphIndex: 2, quote: "主角佩剑名为黑剑" })
+    expect(ops[1]?.evidenceSpan).toMatchObject({ chapterNumber: 1, paragraphIndex: 2 })
+    expect(ops[2]?.evidenceSpan).toMatchObject({ chapterNumber: 1, paragraphIndex: 2 })
+    expect(ops[0]?.canonPayload.kind).toBe("episode")
+    if (ops[0]?.canonPayload.kind === "episode") {
+      expect(ops[0].canonPayload.episode.evidence_span).toMatchObject({
+        chapter_number: 1,
+        paragraph_index: 2,
+        quote: "主角佩剑名为黑剑",
+      })
+    }
+    expect(ops[1]?.canonPayload.kind).toBe("supersede")
+    if (ops[1]?.canonPayload.kind === "supersede") {
+      expect(ops[1].canonPayload.request.new_edges?.[0]?.evidence_span).toMatchObject({
+        chapter_number: 1,
+        paragraph_index: 2,
+      })
+    }
+
+    const deps = makeDeps()
+    const outcome = await runCanonDualWriteHookOutcome(deps, PROJECT, { chapter_status: "final" }, snap, 1000, body)
+    expect(outcome.status).toBe("completed")
+    if (outcome.status === "completed") {
+      expect(outcome.report.results[0]?.evidenceSpan?.paragraphIndex).toBe(2)
+    }
+  })
+
+  it("readBackChapterCanonEvidence 与 ingestChapter 端到端经 queryCanonFactsByEvidenceSpan 回读正文段落偏移", async () => {
+    const rawChapter = [
+      "---",
+      "type: chapter",
+      "chapter_number: 1",
+      "chapter_status: final",
+      "title: 第1章 开局",
+      "---",
+      "",
+      "首段铺陈码头夜色。",
+      "",
+      "次段明确写下主角佩剑名为黑剑，寒光冷冽。",
+    ].join("\n")
+    mockChapterSource(rawChapter)
+    mockLlmJsonResponse(llmSnapshotJson({ newCanonFacts: ["主角佩剑名为黑剑"] }))
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "canon_query") {
+        return {
+          edges: [
+            {
+              id: "ch1-wf-1",
+              source_id: "主角佩剑",
+              target_id: "黑剑",
+              predicate: "名为",
+              edge_kind: "world_fact",
+              valid_at: 1,
+              archived: false,
+              evidence_span: {
+                chapter_number: 1,
+                paragraph_index: 2,
+                char_start: 11,
+                char_end: 19,
+                quote: "主角佩剑名为黑剑",
+              },
+            },
+            {
+              id: "ch1-wf-other",
+              source_id: "无关",
+              target_id: "段落1",
+              predicate: "位于",
+              edge_kind: "world_fact",
+              valid_at: 1,
+              archived: false,
+              evidence_span: {
+                chapter_number: 1,
+                paragraph_index: 1,
+                char_start: 0,
+                char_end: 4,
+              },
+            },
+          ],
+          max_revision: 3,
+        }
+      }
+      throw new Error(`unexpected invoke ${cmd}`)
+    })
+
+    const deps = makeDeps()
+    const res = await ingestChapter(PROJECT, CHAPTER_PATH, undefined, undefined, { canonDualWriteDeps: deps })
+    expect(res.canonOutcome?.status).toBe("completed")
+    if (res.canonOutcome?.status === "completed") {
+      // body 不含 frontmatter，次段应命中 paragraphIndex=2
+      expect(res.canonOutcome.report.results[0]?.evidenceSpan?.paragraphIndex).toBe(2)
+    }
+    expect(res.evidenceReadBackCount).toBe(2)
+
+    const p2Facts = await readBackChapterCanonEvidence(PROJECT, 1, { paragraphIndex: 2 })
+    expect(p2Facts).toHaveLength(1)
+    expect(p2Facts[0]?.id).toBe("ch1-wf-1")
+    expect(p2Facts[0]?.evidenceSpan?.paragraphIndex).toBe(2)
   })
 })

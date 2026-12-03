@@ -393,6 +393,28 @@ describe("DEFAULT_DE_AI_MODE & runDeAiDetection (detect 模式: 零 LLM 纯静�
     expect(res).not.toBeInstanceOf(Promise)
     expect(res.hits.length).toBeGreaterThan(0)
   })
+
+  it("SPEC-4(d): runDeAiDetection 接入 auditTier1A1BSubscores、H11 重复开头与 X20 远距重复", () => {
+    const sample = [
+      "显而易见，他转身推开铁门。",
+      "毫无疑问，夜色冷冷落在地上。",
+      "他转身推开院门，随后抬头望天。",
+      "他转身走向街尾，夜风阵阵吹来。",
+      "他转身望向长街，灯火摇晃不止。",
+      "院中寂静无声，他转身推开铁门。",
+    ].join("\n")
+    const result = runDeAiDetection(sample)
+    expect(result.tierAudit).toBeDefined()
+    expect(result.tierAudit?.tier1a.hitCount).toBeGreaterThanOrEqual(2)
+    expect(result.tierAudit?.combinedWeightedScore).toBeGreaterThan(0)
+    expect(result.repeatedOpenings?.some((hit) => hit.opening.startsWith("他转身"))).toBe(true)
+    expect(result.distanceRepetitions?.some((hit) => hit.phrase === "他转身推开铁门")).toBe(true)
+
+    const emptyRes = runDeAiDetection("")
+    expect(emptyRes.tierAudit?.combinedWeightedScore).toBe(0)
+    expect(emptyRes.repeatedOpenings).toEqual([])
+    expect(emptyRes.distanceRepetitions).toEqual([])
+  })
 })
 
 describe("buildDeAiEditMessages (edit 模式 Prompt 建造器)", () => {

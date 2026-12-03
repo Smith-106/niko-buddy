@@ -4,6 +4,7 @@ import { resolve } from "node:path"
 import {
   createEmptyResourceLedgerStore,
   loadResourceLedger,
+  reconcileResourceLedgerAcrossChapters,
   resourceLedgerToContextText,
   saveResourceLedger,
   type ResourceLedgerStore,
@@ -135,5 +136,50 @@ describe("R4 ResourceLedger projection (S4 / ANL-013)", () => {
   beforeEach(() => {
     vi.clearAllMocks()
     fsMocks.readFile.mockRejectedValue(new Error("ENOENT"))
+  })
+
+  it("MOD-02 reconcileResourceLedgerAcrossChapters 跨章校验结余+净增减===盘点库存", () => {
+    const okResult = reconcileResourceLedgerAcrossChapters([
+      { chapter: 1, text: "林默清点灵石，剩余 100 枚灵石。" },
+      { chapter: 2, text: "林默消耗 30 枚灵石，又收入 10 枚灵石。" },
+      { chapter: 3, text: "林默盘点储物袋，剩余 80 枚灵石。" },
+    ], ["林默"])
+    expect(okResult.ok).toBe(true)
+    expect(okResult.balancedPairs).toBe(1)
+    expect(okResult.discrepancies).toHaveLength(0)
+    expect(okResult.updatedStore.entries[0]?.currentBalance).toBe(80)
+
+    const badResult = reconcileResourceLedgerAcrossChapters([
+      { chapter: 1, text: "林默清点灵石，剩余 100 枚灵石。" },
+      { chapter: 2, text: "林默消耗 30 枚灵石。" },
+      { chapter: 3, text: "林默盘点储物袋，剩余 50 枚灵石。" },
+    ], ["林默"])
+    expect(badResult.ok).toBe(false)
+    expect(badResult.discrepancies).toHaveLength(1)
+    expect(badResult.discrepancies[0]?.expectedBalance).toBe(70)
+    expect(badResult.discrepancies[0]?.actualStock).toBe(50)
+    expect(badResult.discrepancies[0]?.diff).toBe(-20)
+  })
+
+  it("MOD-02 支持直接传入带 delta/stockBalance 的 ResourceLedgerStore 校验", () => {
+    const store: ResourceLedgerStore = {
+      entries: [
+        {
+          item: "子弹",
+          currentHolder: "林默",
+          acquiredChapter: 1,
+          unit: "发",
+          transferHistory: [
+            { fromChapter: 1, fromHolder: "", toHolder: "林默", kind: "stock", stockBalance: 120, unit: "发" },
+            { fromChapter: 2, fromHolder: "林默", toHolder: "", kind: "loss", delta: -1, unit: "发" },
+            { fromChapter: 2, fromHolder: "", toHolder: "林默", kind: "stock", stockBalance: 119, unit: "发" },
+          ],
+        },
+      ],
+      lastUpdated: "2026-12-03T00:00:00.000Z",
+    }
+    const res = reconcileResourceLedgerAcrossChapters(store)
+    expect(res.ok).toBe(true)
+    expect(res.balancedPairs).toBe(1)
   })
 })

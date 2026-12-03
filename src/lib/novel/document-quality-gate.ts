@@ -1,0 +1,352 @@
+/**
+ * document-quality-gate.ts — MOD-14 零 LLM 确定性文档摄取质量门控。
+ *
+ * 职责：
+ *  1. 跨页/分块高频页眉页脚去重（>=90% 页频 + 归一化页码模式）
+ *  2. 盗版/采集站点水印与版权套话行清理（前置剥离隐形水印字符）
+ *  3. 空页/低密度/疑似扫描页检测（生成可读诊断 + 可选外部 PaddleOCR sidecar 注入契约，默认休眠零打包）
+ *
+ * 边界：纯确定性零 LLM；零 Python/PyMuPDF 依赖；不直接写正式章节。
+ */
+
+import { stripInvisibleBypassChars } from "./normalize-source-text"
+
+export interface PaddleOcrSidecarRequest {
+  sourcePath?: string
+  pageIndices: readonly number[]
+  pages: readonly string[]
+}
+
+export interface PaddleOcrSidecarResponse {
+  pages: readonly string[]
+  engine?: string
+}
+
+export interface PaddleOcrSidecarHook {
+  invokeOcr: (request: PaddleOcrSidecarRequest) => Promise<PaddleOcrSidecarResponse>
+}
+
+export interface DocumentQualityGateOptions {
+  sourcePath?: string
+  pages?: readonly string[]
+  /** 触发跨页页眉页脚统计的最小页数（默认 3） */
+  minPagesForRecurringBanner?: number
+  /** 页眉页脚跨页频次阈值（默认 0.9，即 >=90% 页面出现） */
+  recurringThreshold?: number
+  /** 单页最低可读字符数，低于此值判为低密度/扫描页（默认 20） */
+  minReadableCharsPerPage?: number
+  /** 可读页占比低于此值时建议 OCR（默认 0.6） */
+  minReadablePageRatio?: number
+  extraWatermarkPatterns?: readonly RegExp[]
+  /** 外部 PaddleOCR sidecar 契约（默认休眠，仅当显式提供且 runOcrIfRecommended=true 时调用） */
+  ocrSidecar?: PaddleOcrSidecarHook
+  runOcrIfRecommended?: boolean
+}
+
+export interface DocumentQualityGateResult {
+  cleanedText: string
+  pages: string[]
+  pageCount: number
+  headerFooterRemovedCount: number
+  removedHeaderFooterPatterns: string[]
+  watermarkRemovedCount: number
+  removedWatermarkLines: string[]
+  invisibleCharsStripped: number
+  emptyPageIndices: number[]
+  lowDensityPageIndices: number[]
+  affectedPageIndices: number[]
+  ocrRecommended: boolean
+  ocrInvoked: boolean
+  ocrEngine?: string
+  diagnosisMessage: string | null
+  warnings: string[]
+}
+
+const CHAPTER_HEADING_GUARD_RE =
+  /^\s*(?:#{1,6}\s*)?(?:第\s*[0-9零〇一二三四五六七八九十百千万两]+\s*[章节回]|chapter\s*0*\d+)/i
+
+const PAGE_NUMBER_BANNER_RE =
+  /^(?:[-—–·\s]*第\s*\d+\s*[页頁](?:\s*[/／]\s*共?\s*\d+\s*[页頁])?[-—–·\s]*|[-—–·\s]*page\s*\d+(?:\s*(?:of|\/)\s*\d+)?[-—–·\s]*|[-—–·]+\s*\d+\s*[-—–·]+|\d+\s*\/\s*\d+)$/i
+
+const PIRACY_WATERMARK_LINE_RE: readonly RegExp[] = [
+  /(?:笔趣阁|顶点小说|飘天文学|起点中文网|晋江文学城|纵横中文网|纵横小说|17K小说网|红袖添香|潇湘书院|uu看书|八一中文网|全本小说网|飞卢小说网|小说狂人|卡提诺|新笔趣阁).*(?:www\.|https?:|\.com|\.cn|\.net|\.cc|\.org|记住|收藏|更新|阅读|网址|首发)/i,
+  /^(?:【[^】]{1,24}】\s*)?(?:一秒记住|请记住本站域名|天才一秒记住本站地址|手机版阅读网址|手机用户请浏览阅读|欢迎广大书友光临阅读|最新章节请到|本章未完[，,]请点击下一页继续阅读|本站所有小说为转载作品).{0,80}$/i,
+  /^(?:本章完[，,]?(?:求收藏|求推荐票|求月票)|本书由.{1,30}整理(?:制作)?|请支持正版阅读|更多精彩小说请访问\s*(?:www\.|https?:)).{0,60}$/i,
+  /^(?:Copyright\s*©|All\s+Rights\s+Reserved|未经授权禁止转载|版权所有[，,\s]*侵权必究).{0,100}$/i,
+]
+
+function splitDocumentPages(rawText: string, explicitPages?: readonly string[]): { pages: string[]; separator: string } {
+  if (explicitPages && explicitPages.length > 0) {
+    return { pages: [...explicitPages], separator: "\f" }
+  }
+  const normalized = rawText.replace(/^\uFEFF/, "").replace(/\r\n?/g, "\n")
+  if (normalized.includes("\f")) {
+    return { pages: normalized.split("\f"), separator: "\f" }
+  }
+  const pageBreakRe = /\n---+\s*page(?:\s+break|\s+\d+)?\s*---+\n/i
+  if (pageBreakRe.test(normalized)) {
+    return { pages: normalized.split(pageBreakRe), separator: "\n\n" }
+  }
+  return { pages: [normalized], separator: "\n\n" }
+}
+
+function normalizeBannerLine(line: string): string {
+  return line
+    .trim()
+    .replace(/\d+/g, "#")
+    .replace(/\s+/g, " ")
+    .toLowerCase()
+}
+
+function isWatermarkLine(line: string, hadInvisibleChars: boolean, extraPatterns?: readonly RegExp[]): boolean {
+  const trimmed = line.trim()
+  if (!trimmed) return hadInvisibleChars
+  if (CHAPTER_HEADING_GUARD_RE.test(trimmed)) return false
+  for (const re of PIRACY_WATERMARK_LINE_RE) {
+    if (re.test(trimmed)) return true
+  }
+  if (extraPatterns) {
+    for (const re of extraPatterns) {
+      if (re.test(trimmed)) return true
+    }
+  }
+  // 高密度隐形水印残留且为站点域名/采集提示横幅
+  if (hadInvisibleChars && trimmed.length <= 60 && /(?:www\.|https?:|\.com|\.cn|\.net|小说|首发|盗版|抓取)/i.test(trimmed)) {
+    return true
+  }
+  return false
+}
+
+function detectRecurringBanners(
+  pageLines: readonly string[][],
+  minPages: number,
+  threshold: number,
+): Set<string> {
+  const pageCount = pageLines.length
+  const patternsToStrip = new Set<string>()
+  if (pageCount < minPages) return patternsToStrip
+
+  const docFreq = new Map<string, number>()
+  const pageNumFreq = new Map<string, number>()
+
+  for (const lines of pageLines) {
+    const nonEmpty = lines.map((l) => l.trim()).filter(Boolean)
+    if (nonEmpty.length === 0) continue
+    // 聚焦页眉（前 2 行）与页脚（后 2 行）及短横幅行
+    const candidates = new Set<string>()
+    for (const line of [...nonEmpty.slice(0, 2), ...nonEmpty.slice(-2)]) {
+      if (line.length <= 100 && !CHAPTER_HEADING_GUARD_RE.test(line)) {
+        candidates.add(line)
+      }
+    }
+    const seenNormalized = new Set<string>()
+    for (const raw of candidates) {
+      const norm = normalizeBannerLine(raw)
+      if (!norm || seenNormalized.has(norm)) continue
+      seenNormalized.add(norm)
+      docFreq.set(norm, (docFreq.get(norm) ?? 0) + 1)
+      if (PAGE_NUMBER_BANNER_RE.test(raw)) {
+        pageNumFreq.set(norm, (pageNumFreq.get(norm) ?? 0) + 1)
+      }
+    }
+  }
+
+  const requiredPages = Math.ceil(pageCount * threshold)
+  for (const [norm, count] of docFreq.entries()) {
+    if (count >= requiredPages) {
+      patternsToStrip.add(norm)
+    }
+  }
+  for (const [norm, count] of pageNumFreq.entries()) {
+    if (count >= 2) {
+      patternsToStrip.add(norm)
+    }
+  }
+  return patternsToStrip
+}
+
+function analyzePageDensity(
+  cleanedPages: readonly string[],
+  minReadableCharsPerPage: number,
+  minReadablePageRatio: number,
+): {
+  emptyPageIndices: number[]
+  lowDensityPageIndices: number[]
+  affectedPageIndices: number[]
+  ocrRecommended: boolean
+  diagnosisMessage: string | null
+} {
+  const emptyPageIndices: number[] = []
+  const lowDensityPageIndices: number[] = []
+  const affectedPageIndices: number[] = []
+  let totalAlnumCjk = 0
+
+  for (let i = 0; i < cleanedPages.length; i += 1) {
+    const page = cleanedPages[i] ?? ""
+    const nonWs = page.replace(/\s+/g, "")
+    const alnumCjk = (nonWs.match(/[\p{L}\p{N}]/gu) ?? []).length
+    totalAlnumCjk += alnumCjk
+
+    if (nonWs.length === 0) {
+      emptyPageIndices.push(i)
+      affectedPageIndices.push(i)
+    } else if (
+      (cleanedPages.length > 1 && alnumCjk < minReadableCharsPerPage) ||
+      (cleanedPages.length === 1 && alnumCjk < 8 && nonWs.length < minReadableCharsPerPage)
+    ) {
+      lowDensityPageIndices.push(i)
+      affectedPageIndices.push(i)
+    }
+  }
+
+  const pageCount = cleanedPages.length
+  const readablePages = pageCount - affectedPageIndices.length
+  const readableRatio = pageCount > 0 ? readablePages / pageCount : 0
+  const ocrRecommended =
+    totalAlnumCjk === 0 ||
+    (affectedPageIndices.length > 0 &&
+      (readableRatio < minReadablePageRatio || (pageCount > 1 && affectedPageIndices.length >= Math.ceil(pageCount * 0.4))))
+
+  const diagnosisMessage = ocrRecommended
+    ? `检测到 ${affectedPageIndices.length}/${pageCount} 页为空白或低密度疑似扫描页，建议通过外部 PaddleOCR sidecar 执行文字识别`
+    : null
+
+  return {
+    emptyPageIndices,
+    lowDensityPageIndices,
+    affectedPageIndices,
+    ocrRecommended,
+    diagnosisMessage,
+  }
+}
+
+/**
+ * 零 LLM 确定性文档摄取质量门控（同步纯函数）。
+ */
+export function runDocumentQualityGate(
+  rawText: string,
+  options: DocumentQualityGateOptions = {},
+): DocumentQualityGateResult {
+  const minPages = options.minPagesForRecurringBanner ?? 3
+  const recurringThreshold = options.recurringThreshold ?? 0.9
+  const minReadableCharsPerPage = options.minReadableCharsPerPage ?? 20
+  const minReadablePageRatio = options.minReadablePageRatio ?? 0.6
+
+  const { pages: splitPages, separator } = splitDocumentPages(rawText, options.pages)
+  let invisibleCharsStripped = 0
+  let watermarkRemovedCount = 0
+  const removedWatermarkLines: string[] = []
+
+  const afterWatermarkPages: string[][] = splitPages.map((page) => {
+    const lines = page.replace(/\r\n?/g, "\n").split("\n")
+    const kept: string[] = []
+    for (const rawLine of lines) {
+      const stripped = stripInvisibleBypassChars(rawLine)
+      invisibleCharsStripped += stripped.totalStripped
+      const hadInvisibleTrap = stripped.totalStripped >= 1 && rawLine.trim().length > 0
+      if (isWatermarkLine(stripped.text, hadInvisibleTrap, options.extraWatermarkPatterns)) {
+        if (stripped.text.trim()) removedWatermarkLines.push(stripped.text.trim())
+        watermarkRemovedCount += 1
+        continue
+      }
+      kept.push(stripped.text)
+    }
+    return kept
+  })
+
+  const bannerPatterns = detectRecurringBanners(afterWatermarkPages, minPages, recurringThreshold)
+  let headerFooterRemovedCount = 0
+  const removedHeaderFooterSet = new Set<string>()
+
+  const cleanedPages = afterWatermarkPages.map((lines) => {
+    const kept: string[] = []
+    for (const line of lines) {
+      const trimmed = line.trim()
+      if (trimmed && !CHAPTER_HEADING_GUARD_RE.test(trimmed)) {
+        const norm = normalizeBannerLine(trimmed)
+        if (bannerPatterns.has(norm)) {
+          headerFooterRemovedCount += 1
+          removedHeaderFooterSet.add(trimmed)
+          continue
+        }
+      }
+      kept.push(line)
+    }
+    return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim()
+  })
+
+  const cleanedText = cleanedPages.filter((p, idx) => p.length > 0 || cleanedPages.length === 1 || idx === 0).join(separator === "\f" ? "\n\n" : separator).trim()
+  const density = analyzePageDensity(cleanedPages, minReadableCharsPerPage, minReadablePageRatio)
+
+  const warnings: string[] = []
+  if (headerFooterRemovedCount > 0) {
+    warnings.push(`已自动清理 ${headerFooterRemovedCount} 行跨页重复页眉/页脚`)
+  }
+  if (watermarkRemovedCount > 0) {
+    warnings.push(`已自动清理 ${watermarkRemovedCount} 行版权/盗版水印横幅`)
+  }
+  if (density.diagnosisMessage) {
+    warnings.push(density.diagnosisMessage)
+  }
+
+  return {
+    cleanedText,
+    pages: cleanedPages,
+    pageCount: cleanedPages.length,
+    headerFooterRemovedCount,
+    removedHeaderFooterPatterns: [...removedHeaderFooterSet],
+    watermarkRemovedCount,
+    removedWatermarkLines,
+    invisibleCharsStripped,
+    emptyPageIndices: density.emptyPageIndices,
+    lowDensityPageIndices: density.lowDensityPageIndices,
+    affectedPageIndices: density.affectedPageIndices,
+    ocrRecommended: density.ocrRecommended,
+    ocrInvoked: false,
+    diagnosisMessage: density.diagnosisMessage,
+    warnings,
+  }
+}
+
+/**
+ * 可选外部 PaddleOCR sidecar 异步增强入口（默认休眠，仅当 ocrRecommended && ocrSidecar && runOcrIfRecommended=true 时触发）。
+ */
+export async function runDocumentQualityGateWithSidecar(
+  rawText: string,
+  options: DocumentQualityGateOptions = {},
+): Promise<DocumentQualityGateResult> {
+  const initial = runDocumentQualityGate(rawText, options)
+  if (!initial.ocrRecommended || !options.ocrSidecar || options.runOcrIfRecommended !== true) {
+    return initial
+  }
+
+  const ocrResult = await options.ocrSidecar.invokeOcr({
+    sourcePath: options.sourcePath,
+    pageIndices: initial.affectedPageIndices,
+    pages: initial.pages,
+  })
+  const mergedPages = [...initial.pages]
+  for (let idx = 0; idx < initial.affectedPageIndices.length; idx += 1) {
+    const pageIndex = initial.affectedPageIndices[idx]!
+    const ocrText = ocrResult.pages[idx] ?? ocrResult.pages[pageIndex]
+    if (typeof ocrText === "string" && ocrText.trim().length > 0) {
+      mergedPages[pageIndex] = ocrText.trim()
+    }
+  }
+  const rerun = runDocumentQualityGate(mergedPages.join("\f"), {
+    ...options,
+    pages: mergedPages,
+    ocrSidecar: undefined,
+    runOcrIfRecommended: false,
+  })
+  return {
+    ...rerun,
+    headerFooterRemovedCount: initial.headerFooterRemovedCount + rerun.headerFooterRemovedCount,
+    removedHeaderFooterPatterns: [...new Set([...initial.removedHeaderFooterPatterns, ...rerun.removedHeaderFooterPatterns])],
+    watermarkRemovedCount: initial.watermarkRemovedCount + rerun.watermarkRemovedCount,
+    removedWatermarkLines: [...initial.removedWatermarkLines, ...rerun.removedWatermarkLines],
+    invisibleCharsStripped: initial.invisibleCharsStripped + rerun.invisibleCharsStripped,
+    ocrInvoked: true,
+    ocrEngine: ocrResult.engine ?? "paddleocr-sidecar",
+  }
+}

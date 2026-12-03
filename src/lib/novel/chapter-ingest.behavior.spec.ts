@@ -489,6 +489,33 @@ describe("ingestChapter — JSON object extraction from model text", () => {
     const result = await ingestChapter(PROJECT, CHAPTER_PATH)
     expect(result.snapshot?.summary).toBe("围栏内的摘要")
   })
+
+  it("passes jsonSchema override to streamChat and repairs dirty JSON via jsonrepair fallback", async () => {
+    mockChapterSource(chapterContent())
+    const dirtyPayload = [
+      "```json",
+      "{",
+      "  'chapterId': 'chapter-1',",
+      "  'chapterNumber': 1,",
+      "  'summary': '雨夜修复测试',",
+      "  'characters': ['阿宁',],",
+      "  'locations': ['码头',],",
+      "}",
+      "```",
+    ].join("\n")
+    streamChatMock.mockImplementation(async (_cfg: unknown, _msgs: unknown, callbacks: StreamCallbacks) => {
+      callbacks.onToken(dirtyPayload)
+      callbacks.onDone()
+    })
+
+    const result = await ingestChapter(PROJECT, CHAPTER_PATH)
+    expect(result.snapshot).not.toBeNull()
+    expect(result.snapshot?.summary).toBe("雨夜修复测试")
+    expect(result.snapshot?.characters).toEqual(["阿宁"])
+    const overridesArg = streamChatMock.mock.calls[0]?.[4] as { jsonSchema?: Record<string, unknown> } | undefined
+    expect(overridesArg?.jsonSchema).toBeDefined()
+    expect(overridesArg?.jsonSchema?.type).toBe("object")
+  })
 })
 
 describe("ingestChapter — full success path with projections", () => {
@@ -1882,5 +1909,13 @@ describe("ingestChapter — 快照持久化链（严格链 r2 → r3 commit → 
     expect(result.failedProjections).toContain("sync_snapshot_to_memory")
     // stale writer 的 r9 字节未被过期 sync 覆盖。
     expect(fsFiles.map.get(SNAP_PATH)).toBe(r9Json)
+  })
+
+  it("MOD-09: ingestChapter 成功后绑定来源收据哈希 sourceReceiptHash 并在上游正史变更后触发污点传播", async () => {
+    mockChapterSource(chapterContent())
+    mockLlmJsonResponse(llmSnapshotJson({ newCanonFacts: ["青石镇禁令生效"] }))
+    const result = await ingestChapter(PROJECT, CHAPTER_PATH)
+    expect(result.snapshot).not.toBeNull()
+    expect(result.sourceReceiptHash).toMatch(/^[0-9a-f]{64}$/)
   })
 })

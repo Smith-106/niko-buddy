@@ -63,6 +63,7 @@ const mocks = vi.hoisted(() => {
     listDirectory: vi.fn(),
     deleteFile: vi.fn(),
     fileExists: vi.fn(),
+    createDirectory: vi.fn(async () => {}),
     copyFile: vi.fn(),
     openFileLocation: vi.fn(),
     moveFileToTrash: vi.fn(),
@@ -152,6 +153,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       listDirectory: mocks.listDirectory,
       deleteFile: mocks.deleteFile,
       fileExists: mocks.fileExists,
+      createDirectory: mocks.createDirectory,
       copyFile: mocks.copyFile,
       openFileLocation: mocks.openFileLocation,
     
@@ -2216,6 +2218,77 @@ describe("BatchExtractScopeDialog 草稿保留/丢弃回归", () => {
     await waitFor(() => expect(mocks.scanBackfill).toHaveBeenCalledTimes(2))
     await waitFor(() => expect(screen.getByRole("button", { name: "开始批量提取" })).toBeDisabled())
     expect(screen.getByRole("status")).toHaveTextContent("synthetic receipt write failure")
+    view.unmount()
+  })
+
+  it("SPEC-judgement: 同号副本顺延章号通过 coordinateChapterRelocation.rebindTaint 同步重绑污点台账", async () => {
+    const dupA = `${CHAPTERS}/第3章-正本.md`
+    const dupB = `${CHAPTERS}/第3章-副本.md`
+    const ledgerPath = `${PROJ}/.novel/source-taint-ledger.json`
+    const initialLedger = {
+      version: 1,
+      entries: {
+        "3": {
+          chapterNumber: 3,
+          chapterId: "chapter-003-dup",
+          path: dupB,
+          sourceRefs: [],
+          sourceReceiptHash: "h3",
+          needs_review: true,
+          taintReasons: ["上游正史变更"],
+          dirtySources: ["canon:ring"],
+        },
+      },
+    }
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === ledgerPath) return JSON.stringify(initialLedger)
+      if (p === dupB) {
+        return "---\ntype: chapter\ntitle: \"第3章-副本\"\nchapter_number: 3\nchapter_status: final\n---\n# 第3章-副本\n副本正文"
+      }
+      return CONTENTS[p] ?? ""
+    })
+    mocks.scanBackfill
+      .mockResolvedValueOnce({
+        total: 1,
+        chapters: [1],
+        pending: [],
+        errors: [`第 3 章发现 2 个正式章文件，全部跳过：${dupA}, ${dupB}`],
+        paths: { 1: `${CHAPTERS}/卷1/第一章-开端.md` },
+        excluded: {
+          invalid: 0,
+          nonFinal: 0,
+          unreadable: 0,
+          duplicateChapters: [3],
+          duplicateChapterPaths: { 3: [dupA, dupB] },
+        },
+      })
+      .mockResolvedValueOnce({
+        total: 2,
+        chapters: [1, 3],
+        pending: [],
+        errors: [],
+        paths: { 1: `${CHAPTERS}/卷1/第一章-开端.md`, 3: dupA },
+        excluded: { invalid: 0, nonFinal: 0, unreadable: 0, duplicateChapters: [], duplicateChapterPaths: {} },
+      })
+
+    const view = render(<BatchExtractScopeDialog open projectPath={PROJ} onClose={vi.fn()} />)
+    const card = await screen.findByTestId("batch-duplicate-conflict-card")
+    fireEvent.click(within(card).getByTestId("batch-relocate-duplicate"))
+
+    await waitFor(() =>
+      expect(mocks.writeFileAtomic).toHaveBeenCalledWith(ledgerPath, expect.any(String)),
+    )
+    const chapterWriteCall = mocks.writeFileAtomic.mock.calls.find(([p]) =>
+      String(p).startsWith(`${CHAPTERS}/`) && String(p) !== dupB,
+    )
+    const ledgerWriteCall = mocks.writeFileAtomic.mock.calls.find(([p]) => String(p) === ledgerPath)
+    expect(chapterWriteCall).toBeDefined()
+    const writtenLedger = JSON.parse(String(ledgerWriteCall?.[1] ?? "{}")) as {
+      entries: Record<string, { path?: string; needs_review: boolean; dirtySources: string[] }>
+    }
+    expect(writtenLedger.entries["3"]?.path).toBe(String(chapterWriteCall?.[0]))
+    expect(writtenLedger.entries["3"]?.needs_review).toBe(true)
+    expect(writtenLedger.entries["3"]?.dirtySources).toEqual(["canon:ring"])
     view.unmount()
   })
 })

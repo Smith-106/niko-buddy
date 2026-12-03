@@ -18,11 +18,14 @@ import { getOutputLanguage, buildLanguageReminder } from "@/lib/output-language"
 import {
   combineAbortSignals,
   DEFAULT_LLM_REQUEST_TIMEOUT_MS,
+  parseJsonResponseWithGate,
+  SalvageGateError,
   streamChat,
   type StreamCallbacks,
 } from "@/lib/llm-client"
 import { clearGraphCache } from "@/lib/graph-relevance"
 import type { ChatMessage } from "@/lib/llm-providers"
+import { parseStructuredJsonOutput } from "@/lib/llm-schema-adapter"
 import { writeSnapshotToWiki } from "./graph-adapter"
 import { normalizeChapterSnapshot } from "./chapter-snapshot-normalize"
 import { sliceChapterForReview } from "./chapter-window"
@@ -53,6 +56,10 @@ import {
   rebuildDerivedMemoryFromSnapshots,
 } from "./chapter-ingest-fold-registry"
 import { autoRepairTruthFoldDrift } from "./chapter-ingest-drift"
+import {
+  buildChapterSourceRefsFromSnapshot,
+  propagateDeletedChapterSourceTaintInStore,
+} from "./source-taint-tracker"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
 // ── extractFirstBalancedJsonObject ──
@@ -114,6 +121,113 @@ export function normalizeOutlineIngestError(err: unknown): Error {
     return new Error("大纲摄取失败：模型返回了无法解析的 JSON，请重试或调整提示")
   }
   return new Error(message)
+}
+
+const SNAPSHOT_EXTRACTION_SCHEMA = {
+  type: "object",
+  properties: {
+    chapterId: { type: "string" },
+    chapterNumber: { type: "number" },
+    summary: { type: "string" },
+    characters: { type: "array", items: { type: "string" } },
+    characterAliases: {
+      type: "object",
+      additionalProperties: { type: "array", items: { type: "string" } },
+    },
+    locations: { type: "array", items: { type: "string" } },
+    organizations: { type: "array", items: { type: "string" } },
+    items: { type: "array", items: { type: "string" } },
+    events: { type: "array", items: { type: "string" } },
+    characterStateChanges: { type: "array", items: { type: "string" } },
+    relationshipChanges: { type: "array", items: { type: "string" } },
+    knowledgeChanges: { type: "array", items: { type: "string" } },
+    foreshadowingChanges: { type: "array", items: { type: "string" } },
+    newCanonFacts: { type: "array", items: { type: "string" } },
+    beliefFacts: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { subject: { type: "string" }, predicate: { type: "string" }, object: { type: "string" } },
+        required: ["subject", "predicate", "object"],
+      },
+    },
+    hypothesisFacts: {
+      type: "array",
+      items: {
+        type: "object",
+        properties: { subject: { type: "string" }, predicate: { type: "string" }, object: { type: "string" } },
+        required: ["subject", "predicate", "object"],
+      },
+    },
+    timelineEvents: { type: "array", items: { type: "string" } },
+    conflicts: { type: "array", items: { type: "string" } },
+    endingHook: { type: "string" },
+    graphNodes: { type: "array", items: { type: "string" } },
+    graphEdges: { type: "array", items: { type: "string" } },
+  },
+  required: [
+    "chapterId", "chapterNumber", "summary", "characters", "characterAliases",
+    "locations", "organizations", "items", "events", "characterStateChanges",
+    "relationshipChanges", "knowledgeChanges", "foreshadowingChanges", "newCanonFacts",
+    "timelineEvents", "conflicts", "endingHook", "graphNodes", "graphEdges",
+  ],
+} satisfies Record<string, unknown>
+
+function isRepairedSnapshotCandidate(value: unknown): value is Record<string, unknown> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false
+  const rec = value as Record<string, unknown>
+  const hasSnapshotStructure =
+    Array.isArray(rec.characters)
+    || typeof rec.chapterId === "string"
+    || typeof rec.chapterNumber === "number"
+    || Array.isArray(rec.locations)
+    || Array.isArray(rec.events)
+  return hasSnapshotStructure && (typeof rec.summary === "string" || Array.isArray(rec.characters))
+}
+
+function isSingleQuotedDirtyJsonCandidate(jsonText: string): boolean {
+  const trimmed = jsonText.trim()
+  if (!/'[^']*'\s*:/.test(trimmed) && !/:\s*'[^']*'/.test(trimmed)) return false
+  const stack: Array<"}" | "]"> = []
+  let stringQuote: "\"" | "'" | null = null
+  let escape = false
+  let sawContainer = false
+  let rootClosed = false
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const ch = trimmed[i]!
+    if (stringQuote !== null) {
+      if (escape) { escape = false; continue }
+      if (ch === "\\") { escape = true; continue }
+      if (ch === stringQuote) stringQuote = null
+      continue
+    }
+    if (rootClosed) {
+      if (!/\s/.test(ch)) return false
+      continue
+    }
+    if (ch === "\"" || ch === "'") { stringQuote = ch; continue }
+    if (ch === "{") { sawContainer = true; stack.push("}"); continue }
+    if (ch === "[") { sawContainer = true; stack.push("]"); continue }
+    if (ch === "}" || ch === "]") {
+      if (stack.length === 0 || stack[stack.length - 1] !== ch) return false
+      stack.pop()
+      if (stack.length === 0) rootClosed = true
+    }
+  }
+  return sawContainer && stringQuote === null && stack.length === 0
+}
+
+export function parseSnapshotJsonWithRepair(jsonText: string): unknown {
+  try {
+    return parseJsonResponseWithGate<Record<string, unknown>>(jsonText, "consistency", "extractSnapshotWithLLM").value
+  } catch (error) {
+    if (error instanceof SalvageGateError) {
+      if (error.salvaged || !isSingleQuotedDirtyJsonCandidate(jsonText)) throw error
+    } else if (!(error instanceof SyntaxError)) {
+      throw error
+    }
+    return parseStructuredJsonOutput<Record<string, unknown>>(jsonText, isRepairedSnapshotCandidate)
+  }
 }
 
 // ── extractSnapshotWithLLM ──
@@ -245,82 +359,6 @@ ${sliceChapterForReview(chapterBody)}
       { role: "system", content: systemPrompt },
       { role: "user", content: userPrompt },
     ]
-    const snapshotSchema = {
-      type: "object",
-      properties: {
-        chapterId: { type: "string" },
-        chapterNumber: { type: "number" },
-        summary: { type: "string" },
-        characters: { type: "array", items: { type: "string" } },
-        characterAliases: {
-          type: "object",
-          additionalProperties: {
-            type: "array",
-            items: { type: "string" },
-          },
-        },
-        locations: { type: "array", items: { type: "string" } },
-        organizations: { type: "array", items: { type: "string" } },
-        items: { type: "array", items: { type: "string" } },
-        events: { type: "array", items: { type: "string" } },
-        characterStateChanges: { type: "array", items: { type: "string" } },
-        relationshipChanges: { type: "array", items: { type: "string" } },
-        knowledgeChanges: { type: "array", items: { type: "string" } },
-        foreshadowingChanges: { type: "array", items: { type: "string" } },
-        newCanonFacts: { type: "array", items: { type: "string" } },
-        beliefFacts: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              subject: { type: "string" },
-              predicate: { type: "string" },
-              object: { type: "string" },
-            },
-            required: ["subject", "predicate", "object"],
-          },
-        },
-        hypothesisFacts: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              subject: { type: "string" },
-              predicate: { type: "string" },
-              object: { type: "string" },
-            },
-            required: ["subject", "predicate", "object"],
-          },
-        },
-        timelineEvents: { type: "array", items: { type: "string" } },
-        conflicts: { type: "array", items: { type: "string" } },
-        endingHook: { type: "string" },
-        graphNodes: { type: "array", items: { type: "string" } },
-        graphEdges: { type: "array", items: { type: "string" } },
-      },
-      required: [
-        "chapterId",
-        "chapterNumber",
-        "summary",
-        "characters",
-        "characterAliases",
-        "locations",
-        "organizations",
-        "items",
-        "events",
-        "characterStateChanges",
-        "relationshipChanges",
-        "knowledgeChanges",
-        "foreshadowingChanges",
-        "newCanonFacts",
-        "timelineEvents",
-        "conflicts",
-        "endingHook",
-        "graphNodes",
-        "graphEdges",
-      ],
-    } satisfies Record<string, unknown>
-
     let result = ""
     let streamError: Error | null = null
     const callbacks: StreamCallbacks = {
@@ -332,43 +370,32 @@ ${sliceChapterForReview(chapterBody)}
         streamError = error
       },
     }
-
     await streamChat(llmConfig, messages, callbacks, combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)), {
-      jsonSchema: snapshotSchema,
+      jsonSchema: SNAPSHOT_EXTRACTION_SCHEMA,
+      utilityRole: "extract",
     })
     if (streamError) throw streamError
 
     const jsonText = extractJsonObjectFromModelText(result)
     if (!jsonText) {
-      // ISS-20260712-001 (PAT-G2 twin recurrence #10, sibling of ISS-026 @841):
-      // LLM returned no parseable JSON object at all (empty / prose-only /
-      // truncated before any `{...}`). Previously threw, which violated the
-      // Promise<ChapterSnapshot | null> contract and bypassed the caller's
-      // (ingestChapter @400 → :403) friendly `failReason: "extract_failed"`
-      // degrade — the user saw the raw technical error instead of the i18n
-      // UX. Return null here honors the contract (same as the JSON.parse
-      // SyntaxError path @845) and lets ingestChapter route to the friendly
-      // UX. Spec S-20260711-6ed4.
       logger.error("Chapter Ingest", "extractSnapshotWithLLM: model returned no parseable JSON object")
       return null
     }
 
-    // ISS-026 (PAT-IM3): a malformed/truncated/code-fence-leaking model output
-    // throws a bare SyntaxError here that escapes ingestChapter (no try-catch
-    // at the call site @400), bypassing the friendly failReason:"extract_failed"
-    // branch (@403-404) — which only covers the narrow "valid but non-object
-    // JSON" path via normalizeChapterSnapshot returning null. Wrap the parse so
-    // a SyntaxError (the common case) returns null, honoring the
-    // Promise<ChapterSnapshot | null> contract and letting ingestChapter route
-    // to the friendly UX. A non-SyntaxError (transport/stream failure) is
-    // re-thrown unchanged so abort/timeout paths stay distinct.
     let parsed: unknown
     try {
-      parsed = JSON.parse(jsonText)
+      parsed = parseSnapshotJsonWithRepair(jsonText)
     } catch (error) {
       /* v8 ignore next */
       if (error instanceof SyntaxError) {
         logger.error("Chapter Ingest", "Malformed snapshot JSON", { error: error.message })
+        return null
+      }
+      if (error instanceof SalvageGateError) {
+        logger.error("Chapter Ingest", "Salvaged snapshot JSON rejected on consistency gate", {
+          code: error.code,
+          error: error.message,
+        })
         return null
       }
       /* v8 ignore start */
@@ -528,9 +555,12 @@ export async function deleteChapterSnapshots(
     typeof onDataVersionBumpOrOptions === "object" && onDataVersionBumpOrOptions !== null
       ? (onDataVersionBumpOrOptions.chapterPath ?? extraOptions?.chapterPath)
       : extraOptions?.chapterPath
-  const deleted = await withSnapshotWriteLock(pp, chapterNumber, () =>
+  const outcome = await withSnapshotWriteLock(pp, chapterNumber, () =>
     deleteChapterSnapshotsUnlocked(pp, chapterNumber, onDataVersionBump, chapterPath))
-  return hasOptionsObject ? deleted : undefined
+  if (outcome.deleted) {
+    await propagateDeletedSnapshotSourceTaintNonFatal(pp, chapterNumber, outcome.preDeleteSnapshotRaw)
+  }
+  return hasOptionsObject ? outcome.deleted : undefined
 }
 
 async function deleteChapterSnapshotsUnlocked(
@@ -538,48 +568,30 @@ async function deleteChapterSnapshotsUnlocked(
   chapterNumber: number,
   onDataVersionBump?: () => void,
   chapterPath?: string,
-): Promise<boolean> {
+): Promise<{ deleted: boolean; preDeleteSnapshotRaw: string | null }> {
   const jsonPath = snapshotJsonPath(pp, chapterNumber)
   const mdPath = snapshotMarkdownPath(pp, chapterNumber)
   const historyDir = snapshotHistoryDir(pp, chapterNumber)
 
   // R3-M05: 当调用方传入 chapterPath 时，若现有快照绑定了明确的源文件路径且与待删路径不一致，
   // 则跳过删除该章快照与派生记忆，防止同章号冲突文件误删另一份正式章的记忆。
+  let preDeleteSnapshotRaw: string | null = null
   if (chapterPath && chapterPath.trim().length > 0) {
     let boundPath: string | null = null
     try {
       const raw = await readFile(jsonPath)
+      preDeleteSnapshotRaw = raw
       boundPath = extractSnapshotBoundPath(raw)
     } catch (err) {
-      logger.warn("Chapter Ingest", "read snapshot for bound path check skipped (non-fatal)", {
-        path: jsonPath,
-        error: toErrorMessage(err),
-      })
+      logger.warn("Chapter Ingest", "read snapshot for bound path check skipped (non-fatal)", { path: jsonPath, error: toErrorMessage(err) })
     }
-    if (
-      boundPath &&
-      canonicalChapterSourcePath(pp, boundPath) !== canonicalChapterSourcePath(pp, chapterPath)
-    ) {
-      logger.warn("Chapter Ingest", "skip snapshot delete: bound chapter source path mismatch", {
-        chapterNumber,
-        requestedPath: chapterPath,
-        boundPath,
-      })
-      const deletedStem = normalizePath(chapterPath).split("/").pop()?.replace(/\.md$/i, "") ?? ""
-      const prefix = String(chapterNumber).padStart(3, "0")
-      if (chapterNumber > 0 && deletedStem && deletedStem !== `chapter-${prefix}` && deletedStem !== prefix) {
-        try {
-          const { removePageEmbedding } = await import("@/lib/embedding")
-          await removePageEmbedding(pp, deletedStem)
-        } catch (err) {
-          logger.warn("Chapter Ingest", "remove mismatched chapter stem embedding failed (non-fatal)", {
-            pageId: deletedStem,
-            error: toErrorMessage(err),
-          })
-        }
-      }
-      return false
+    if (boundPath && canonicalChapterSourcePath(pp, boundPath) !== canonicalChapterSourcePath(pp, chapterPath)) {
+      await removeMismatchedChapterStemEmbedding(pp, chapterNumber, chapterPath, boundPath)
+      return { deleted: false, preDeleteSnapshotRaw: null }
     }
+  }
+  if (preDeleteSnapshotRaw === null) {
+    preDeleteSnapshotRaw = await tryReadSnapshotJsonBeforeDelete(jsonPath)
   }
 
   // ISS-20260712-REL-1: 空 catch 收敛 — 记诊断（warn + 脱敏 message），控制流不变
@@ -703,5 +715,72 @@ async function deleteChapterSnapshotsUnlocked(
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入 callback 优先, 缺省回退 store。
   const bump = onDataVersionBump ?? (() => useWikiStore.getState().bumpDataVersion())
   bump()
-  return true
+  return { deleted: true, preDeleteSnapshotRaw }
+}
+
+async function removeMismatchedChapterStemEmbedding(
+  pp: string,
+  chapterNumber: number,
+  chapterPath: string,
+  boundPath: string,
+): Promise<void> {
+  logger.warn("Chapter Ingest", "skip snapshot delete: bound chapter source path mismatch", {
+    chapterNumber,
+    requestedPath: chapterPath,
+    boundPath,
+  })
+  const deletedStem = normalizePath(chapterPath).split("/").pop()?.replace(/\.md$/i, "") ?? ""
+  const prefix = String(chapterNumber).padStart(3, "0")
+  if (chapterNumber > 0 && deletedStem && deletedStem !== `chapter-${prefix}` && deletedStem !== prefix) {
+    try {
+      const { removePageEmbedding } = await import("@/lib/embedding")
+      await removePageEmbedding(pp, deletedStem)
+    } catch (err) {
+      logger.warn("Chapter Ingest", "remove mismatched chapter stem embedding failed (non-fatal)", {
+        pageId: deletedStem,
+        error: toErrorMessage(err),
+      })
+    }
+  }
+}
+
+async function tryReadSnapshotJsonBeforeDelete(jsonPath: string): Promise<string | null> {
+  try {
+    return (await fileExists(jsonPath)) ? await readFile(jsonPath) : null
+  } catch (err) {
+    logger.warn("Chapter Ingest", "read snapshot before delete for taint propagation skipped (non-fatal)", {
+      path: jsonPath,
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+async function propagateDeletedSnapshotSourceTaintNonFatal(
+  pp: string,
+  chapterNumber: number,
+  preDeleteSnapshotRaw: string | null,
+): Promise<void> {
+  try {
+    let removedIds: string[] = []
+    if (preDeleteSnapshotRaw) {
+      try {
+        const deletedSnap = JSON.parse(preDeleteSnapshotRaw) as ChapterSnapshot
+        removedIds = buildChapterSourceRefsFromSnapshot(deletedSnap)
+          .map((r) => r.sourceId)
+          .filter((id) => !id.startsWith("chapter:"))
+      } catch (parseErr) {
+        logger.warn("Chapter Ingest", "parse pre-delete snapshot for taint propagation failed (non-fatal)", {
+          chapterNumber,
+          error: toErrorMessage(parseErr),
+        })
+      }
+    }
+    await propagateDeletedChapterSourceTaintInStore(pp, chapterNumber, removedIds)
+  } catch (err) {
+    logger.warn("Chapter Ingest", "propagate deleted chapter source taint failed (non-fatal)", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+  }
 }

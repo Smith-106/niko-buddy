@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-12-03（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**169**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 注册数：**168**（`generate_handler!` 块）；未注册声明（死命令）：**1**
 
-## 注册命令（169）
+## 注册命令（168）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -41,7 +41,6 @@
 | `canon_query_batch` | canon::commands | ✓ |
 | `canon_query_episodes` | canon::commands | ✓ |
 | `canon_save_divergence_trace` | canon::commands | ✓ |
-| `canon_search` | canon::commands | ✓ |
 | `canon_supersede_edges` | canon::commands | ✓ |
 | `canon_upsert_entities` | canon::commands | ✓ |
 | `canon_auto_backup` | canon::export | ✓ |
@@ -177,9 +176,9 @@
 | `writer_plugin_status` | writer_plugin | ✓ |
 | `writer_plugin_sync_project` | writer_plugin | ✓ |
 
-## 死命令审计（声明未注册，0）
+## 死命令审计（声明未注册，1）
 
-（无）
+- `canon_rerank_local` — src-tauri/src/canon/commands.rs
 
 ## 再生成
 

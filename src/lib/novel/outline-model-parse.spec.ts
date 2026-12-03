@@ -1,5 +1,13 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import fc from "fast-check"
 import type { FrontmatterParseResult, FrontmatterValue } from "@/lib/frontmatter"
+import {
+  computeOutlineModelDigest,
+  flattenOutlineChapters,
+  normalizeOutlineModel,
+  outlineChapterId,
+  outlineModelContentKey,
+} from "./outline-model"
 import { parseOutlineMarkdownToModel } from "./outline-model-parse"
 
 // R-补：frontmatter 对象分支（parse 内联 outline_model 为对象时）经真实
@@ -451,5 +459,93 @@ describe("outline-model-parse 分支覆盖补齐（R-26：分支 miss 清零）"
     expect(ch.title).toBe("")
     expect(ch.updatedAt).toBe(UPDATED_AT)
     expect(ch.foreshadow).toEqual({ plant: [], payoff: [] })
+  })
+})
+
+describe("MOD-18 PBT: outline-model-parse fast-check 不变量", () => {
+  it("任意随机 Markdown / frontmatter 模糊文本永不抛未捕获异常且置信度与章数自洽", () => {
+    const fuzzArb = fc.oneof(
+      fc.string({ maxLength: 300 }),
+      fc
+        .tuple(fc.string({ maxLength: 80 }), fc.string({ maxLength: 160 }))
+        .map(([fm, body]) => `---\n${fm}\n---\n${body}`),
+    )
+    fc.assert(
+      fc.property(fuzzArb, (markdown) => {
+        const parsed = parseOutlineMarkdownToModel(markdown, { updatedAt: UPDATED_AT })
+        expect(Number.isFinite(parsed.confidenceScore)).toBe(true)
+        expect(parsed.confidenceScore).toBeGreaterThanOrEqual(0)
+        expect(parsed.confidenceScore).toBeLessThanOrEqual(1)
+        expect(parsed.signals.chapterCount).toBe(flattenOutlineChapters(parsed.model).length)
+      }),
+      { numRuns: 100 },
+    )
+  })
+
+  it("任意生成的卷/章号大纲保持卷号升序、章号正整数有界且 chapter.id 与卷章号对齐", () => {
+    fc.assert(
+      fc.property(
+        fc.uniqueArray(fc.integer({ min: 1, max: 20 }), { minLength: 1, maxLength: 4 }),
+        fc.uniqueArray(fc.integer({ min: 1, max: 200 }), { minLength: 1, maxLength: 6 }),
+        fc.stringMatching(/^[\u4e00-\u9fa5A-Za-z0-9]{1,12}$/),
+        (volNums, chNums, goalWord) => {
+          const lines: string[] = []
+          for (const v of volNums) {
+            lines.push(`# 第${v}卷 卷名${v}`)
+            for (const c of chNums) {
+              lines.push(`## 第${c}章 标题${c}`)
+              lines.push("### 本章目标")
+              lines.push(`目标_${goalWord}`)
+            }
+          }
+          const parsed = parseOutlineMarkdownToModel(lines.join("\n"), { updatedAt: UPDATED_AT })
+          const parsedVolNums = parsed.model.volumes.map((v) => v.number)
+          for (let i = 1; i < parsedVolNums.length; i += 1) {
+            expect(parsedVolNums[i]!).toBeGreaterThanOrEqual(parsedVolNums[i - 1]!)
+          }
+          for (const v of parsed.model.volumes) {
+            for (const ch of v.chapters) {
+              expect(Number.isInteger(ch.chapter)).toBe(true)
+              expect(ch.chapter).toBeGreaterThanOrEqual(1)
+              expect(ch.chapter).toBeLessThanOrEqual(200)
+              expect(ch.id).toBe(outlineChapterId(v.number, ch.chapter))
+            }
+          }
+        },
+      ),
+      { numRuns: 60 },
+    )
+  })
+
+  it("重复解析与 updatedAt 变更下 contentKey / digest 保持确定性且 normalizeOutlineModel 幂等", async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.integer({ min: 1, max: 5 }),
+        fc.array(fc.integer({ min: 1, max: 50 }), { minLength: 1, maxLength: 5 }),
+        fc.stringMatching(/^[A-Za-z\u4e00-\u9fa5]{1,10}$/),
+        async (vol, chapters, povName) => {
+          const md = [
+            `# 第${vol}卷 主卷`,
+            ...chapters.flatMap((c) => [
+              `## 第${c}章 章节${c}`,
+              "### 视角",
+              `  ${povName}  `,
+              "### 本章目标",
+              `推进第${c}章冲突`,
+            ]),
+          ].join("\n")
+
+          const p1 = parseOutlineMarkdownToModel(md, { updatedAt: "2026-01-01" })
+          const p2 = parseOutlineMarkdownToModel(md, { updatedAt: "2026-12-31" })
+          expect(outlineModelContentKey(p1.model)).toBe(outlineModelContentKey(p2.model))
+          expect(await computeOutlineModelDigest(p1.model)).toBe(await computeOutlineModelDigest(p2.model))
+
+          const normOnce = normalizeOutlineModel(p1.model)
+          const normTwice = normalizeOutlineModel(normOnce)
+          expect(outlineModelContentKey(normTwice)).toBe(outlineModelContentKey(normOnce))
+        },
+      ),
+      { numRuns: 40 },
+    )
   })
 })

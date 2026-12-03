@@ -518,3 +518,68 @@ describe("CorkboardView 覆盖增补（W-未覆盖分支：新建/删除/打开/
     expect(chips[0]?.textContent).toBe("怒")
   })
 })
+
+describe("MOD-12 Corkboard @dnd-kit 排序网格、2D 画布与 Draft-first 草案", () => {
+  it("网格重排生成 Draft-first 草案预览，仅点击应用时落盘 .niko-buddy/corkboard-draft.json，可放弃恢复", async () => {
+    const pp = "E:/CBDndGrid"
+    wiki.state.project = { id: "d1", name: "D", path: pp }
+    ingest.listSnapshots.mockResolvedValue([1, 2])
+    ingest.loadSnapshot.mockImplementation(async (_p, n) => snapshotRaw(n, { chapterTitle: `章${n}` }))
+    fs.readFile.mockRejectedValue(new Error("ENOENT"))
+    render(<CorkboardView />)
+    await waitFor(() => expect(document.querySelector('[data-corkboard-card="1"]')).toBeTruthy())
+
+    expect(screen.queryByTestId("corkboard-draft-preview")).toBeNull()
+    fireEvent.click(screen.getByTestId("corkboard-move-down-1"))
+
+    // 拖拽/重排瞬间不静默覆写正式章节或 .novel/
+    expect(extraMocks.writeFileAtomic).not.toHaveBeenCalled()
+    expect(screen.getByTestId("corkboard-draft-preview").textContent).toContain("1 → 2")
+    expect(screen.getByTestId("corkboard-draft-preview").textContent).toContain("2 → 1")
+
+    const orderAfterMove = [...document.querySelectorAll("[data-corkboard-card]")].map((el) =>
+      el.getAttribute("data-corkboard-card"),
+    )
+    expect(orderAfterMove).toEqual(["2", "1"])
+
+    // 点击应用草案 → 只写 .niko-buddy/corkboard-draft.json
+    fireEvent.click(screen.getByTestId("corkboard-apply-draft"))
+    await waitFor(() =>
+      expect(extraMocks.writeFileAtomic).toHaveBeenCalledWith(
+        `${pp}/.niko-buddy/corkboard-draft.json`,
+        expect.stringContaining('"draftOrder"'),
+      ),
+    )
+    for (const [writtenPath] of extraMocks.writeFileAtomic.mock.calls) {
+      expect(writtenPath).not.toContain("/.novel/")
+      expect(writtenPath).not.toContain("/wiki/chapters/")
+    }
+
+    // 放弃草案 → 恢复原始章节序位
+    fireEvent.click(screen.getByTestId("corkboard-discard-draft"))
+    expect(screen.queryByTestId("corkboard-draft-preview")).toBeNull()
+    const restoredOrder = [...document.querySelectorAll("[data-corkboard-card]")].map((el) =>
+      el.getAttribute("data-corkboard-card"),
+    )
+    expect(restoredOrder).toEqual(["1", "2"])
+  })
+
+  it("支持切换自由 2D 画布并调整卡片坐标生成草案", async () => {
+    const pp = "E:/CBDnd2D"
+    wiki.state.project = { id: "d2", name: "D2", path: pp }
+    ingest.listSnapshots.mockResolvedValue([1, 2])
+    ingest.loadSnapshot.mockImplementation(async (_p, n) => snapshotRaw(n))
+    fs.readFile.mockRejectedValue(new Error("ENOENT"))
+    render(<CorkboardView />)
+    await waitFor(() => expect(document.querySelector('[data-corkboard-card="1"]')).toBeTruthy())
+
+    fireEvent.click(screen.getByTestId("corkboard-mode-canvas"))
+    expect(screen.getByTestId("corkboard-2d-canvas")).toBeTruthy()
+    const beforeX = Number(document.querySelector('[data-corkboard-card="1"]')?.getAttribute("data-pos-x"))
+    fireEvent.click(screen.getByTestId("corkboard-2d-nudge-1"))
+    const afterX = Number(document.querySelector('[data-corkboard-card="1"]')?.getAttribute("data-pos-x"))
+    expect(afterX).toBe(beforeX + 40)
+    expect(screen.getByTestId("corkboard-draft-preview")).toBeTruthy()
+    expect(extraMocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+})

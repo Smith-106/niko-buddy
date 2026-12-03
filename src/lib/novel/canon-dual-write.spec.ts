@@ -8,7 +8,8 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { invoke } from "@tauri-apps/api/core"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
-import { useWikiStore } from "@/stores/wiki-store"
+import { fetchEmbedding } from "@/lib/embedding"
+import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
 import * as promotionBridge from "./promotion-bridge"
 import {
   BACKOFF_BASE_MS,
@@ -41,6 +42,7 @@ import {
   sanitizeCanonWriteEdge,
   buildCanonEpisodeDto,
   buildCanonSupersedeRequestDto,
+  attachEvidenceSpanToOp,
   type CanonCanonPayload,
   type CanonDualWriteDeps,
   type CanonDualWriteOp,
@@ -50,6 +52,7 @@ import {
 } from "./canon-dual-write"
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn() }))
+vi.mock("@/lib/embedding", () => ({ fetchEmbedding: vi.fn() }))
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
@@ -1879,6 +1882,71 @@ describe("W2-2: canonStoreWriter entities 分支与 upsertCanonEntities / buildC
     expect(errOutcome.ok).toBe(false)
     expect(errOutcome.error).toContain("entities writer down")
   })
+
+  it("D2: canonStoreWriter 与 upsertCanonEntities 在启用 embedding 时计算并透传实体向量，失败/离线优雅降级", async () => {
+    const fetchEmbeddingMock = vi.mocked(fetchEmbedding)
+    fetchEmbeddingMock.mockReset()
+
+    const embCfg: EmbeddingConfig = {
+      enabled: true,
+      endpoint: "https://embed.example.test/v1/embeddings",
+      apiKey: "sk-embed",
+      model: "text-embedding-3-small",
+    }
+    const items: CanonEntityUpsertInput[] = [
+      {
+        id: "character:林澈",
+        type: "character",
+        canonical_name: "林澈",
+        first_seen_chapter: 2,
+        significant_details: ["青云宗", "佩剑霜刃"],
+      },
+    ]
+
+    fetchEmbeddingMock.mockResolvedValueOnce([0.25, 0.5, 0.75])
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 15 })
+    const okOutcome = await canonStoreWriter("P\\proj", {
+      kind: "entities",
+      entities: items,
+      embeddingConfig: embCfg,
+      offlineMode: false,
+    })
+    expect(okOutcome).toEqual({ ok: true, revision: 15 })
+    expect(invokeMock).toHaveBeenLastCalledWith("canon_upsert_entities", {
+      projectId: "P/proj",
+      entities: [
+        {
+          ...items[0],
+          embedding: [0.25, 0.5, 0.75],
+          embedding_model: "text-embedding-3-small",
+        },
+      ],
+    })
+
+    // offlineMode=true 跳过计算
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 16 })
+    await upsertCanonEntities("P\\proj", items, { embeddingConfig: embCfg, offlineMode: true })
+    expect(fetchEmbeddingMock).toHaveBeenCalledTimes(1)
+    expect(invokeMock).toHaveBeenLastCalledWith("canon_upsert_entities", {
+      projectId: "P/proj",
+      entities: items,
+    })
+
+    // fetchEmbedding 抛错时不阻断 canon_upsert_entities 写入
+    fetchEmbeddingMock.mockRejectedValueOnce(new Error("embed gateway 503"))
+    invokeMock.mockResolvedValueOnce({ upserted: 1, max_revision: 17 })
+    const degraded = await canonStoreWriter("P\\proj", {
+      kind: "entities",
+      entities: items,
+      embeddingConfig: embCfg,
+      offlineMode: false,
+    })
+    expect(degraded).toEqual({ ok: true, revision: 17 })
+    expect(invokeMock).toHaveBeenLastCalledWith("canon_upsert_entities", {
+      projectId: "P/proj",
+      entities: items,
+    })
+  })
 })
 
 describe("STD-W4-12: 严格写 DTO 与非 Option 默认字段防 null 序列化", () => {
@@ -2075,5 +2143,121 @@ describe("STD-W4-12: 严格写 DTO 与非 Option 默认字段防 null 序列化"
       request: buildCanonSupersedeRequestDto({ old_edge_ids: [], cap_chapter: 1, new_edges: [] }),
     })
     expect(validEmptySup).toEqual({ ok: true, revision: 21 })
+  })
+})
+
+describe("MOD-16 多路投影对账日志与 evidenceSpan 附加", () => {
+  it("shadowWriteCanon 产出包含 markdown / sqlite_canon / lancedb 的结构化对账日志与重试建议", async () => {
+    const deps: CanonDualWriteDeps = {
+      writeLegacy: async () => ({ ok: false, error: "markdown disk full" }),
+      writeCanon: async () => ({ ok: true, revision: 1 }),
+      queueRead: async () => "",
+      queueWrite: async () => {},
+    }
+    const baseOp: CanonDualWriteOp = {
+      digest: "d-audit-1",
+      legacyPayload: { kind: "snapshot_fact", chapterNumber: 2, fact: "林渊接过黑剑" },
+      canonPayload: episodePayload(),
+    }
+    const chapterText = "第一段。\n\n第二段：林渊接过黑剑并收入鞘中。"
+    const spannedOp = attachEvidenceSpanToOp(baseOp, chapterText, 2, "林渊接过黑剑")
+    expect(spannedOp.evidenceSpan?.chapterNumber).toBe(2)
+    expect(spannedOp.evidenceSpan?.paragraphIndex).toBe(2)
+
+    const report = await shadowWriteCanon(deps, "/proj", [spannedOp], 5000)
+    expect(report.results[0]?.evidenceSpan).toEqual(spannedOp.evidenceSpan)
+    expect(report.projectionAudit?.consistent).toBe(false)
+    expect(report.projectionAudit?.backends.markdown.ok).toBe(false)
+    expect(report.projectionAudit?.backends.markdown.retryAdvice).toContain("legacyPayload")
+    expect(report.projectionAudit?.backends.sqlite_canon.ok).toBe(true)
+    expect(report.projectionAudit?.backends.lancedb.ok).toBe(true)
+  })
+
+  it("SPEC-A3: attachEvidenceSpanToOp 将 snake_case evidence_span 注入 episode 与 supersede.new_edges，且 DTO 清洗与待写队列保留该字段", () => {
+    const chapterText = "第一段。\n\n第二段：林渊接过黑剑并收入鞘中。"
+    const epOp: CanonDualWriteOp = {
+      digest: "d-span-ep",
+      legacyPayload: { kind: "snapshot_fact", chapterNumber: 2, fact: "林渊接过黑剑" },
+      canonPayload: episodePayload(),
+    }
+    const spannedEpOp = attachEvidenceSpanToOp(epOp, chapterText, 2, "林渊接过黑剑")
+    expect(spannedEpOp.canonPayload.kind).toBe("episode")
+    if (spannedEpOp.canonPayload.kind === "episode") {
+      expect(spannedEpOp.canonPayload.episode.evidence_span).toEqual({
+        chapter_number: 2,
+        paragraph_index: 2,
+        char_start: 10,
+        char_end: 16,
+        quote: "林渊接过黑剑",
+      })
+      const builtEp = buildCanonEpisodeDto(spannedEpOp.canonPayload.episode)
+      expect(builtEp.evidence_span).toEqual(spannedEpOp.canonPayload.episode.evidence_span)
+    }
+
+    const supOp: CanonDualWriteOp = {
+      digest: "d-span-sup",
+      legacyPayload: { kind: "snapshot_world_fact", chapterNumber: 2 },
+      canonPayload: {
+        kind: "supersede",
+        request: {
+          old_edge_ids: [],
+          cap_chapter: 2,
+          new_edges: [
+            {
+              id: "edge-span-1",
+              source_id: "林渊",
+              target_id: "黑剑",
+              predicate: "接过",
+              edge_kind: "world_fact",
+            },
+          ],
+        },
+      },
+    }
+    const spannedSupOp = attachEvidenceSpanToOp(supOp, chapterText, 2, "林渊接过黑剑")
+    expect(spannedSupOp.canonPayload.kind).toBe("supersede")
+    if (spannedSupOp.canonPayload.kind === "supersede") {
+      const expectedSpan = {
+        chapter_number: 2,
+        paragraph_index: 2,
+        char_start: 10,
+        char_end: 16,
+        quote: "林渊接过黑剑",
+      }
+      expect(spannedSupOp.canonPayload.request.new_edges?.[0]?.evidence_span).toEqual(expectedSpan)
+      const builtReq = buildCanonSupersedeRequestDto(spannedSupOp.canonPayload.request)
+      expect(builtReq.new_edges[0]?.evidence_span).toEqual(expectedSpan)
+    }
+
+    const cleanedEdge = sanitizeCanonWriteEdge({
+      id: "e-clean",
+      source_id: "A",
+      target_id: "B",
+      predicate: "持有",
+      edge_kind: "world_fact",
+      evidence_span: {
+        chapter_number: 2,
+        paragraph_index: 1,
+        char_start: 0,
+        char_end: 5,
+        quote: "   ",
+      },
+    })
+    expect(cleanedEdge.evidence_span).toEqual({
+      chapter_number: 2,
+      paragraph_index: 1,
+      char_start: 0,
+      char_end: 5,
+    })
+
+    const pending = buildPendingRecord(
+      { digest: "d-span-sup", legacy: okOutcome(), canon: failOutcome("C"), consistent: false },
+      spannedSupOp,
+      1000,
+    )
+    expect(pending.canonPayload.kind).toBe("supersede")
+    if (pending.canonPayload.kind === "supersede") {
+      expect(pending.canonPayload.request.new_edges?.[0]?.evidence_span?.chapter_number).toBe(2)
+    }
   })
 })

@@ -15,6 +15,12 @@ import {
   inferSkillRoute,
   SKILL_ROUTE_CATEGORY_IDS,
 } from "./skill-route"
+import {
+  exportSkillToSkillMd,
+  importSkillFromSkillMd,
+  type SkillMdExportOptions,
+  type SkillMdImportOptions,
+} from "./skill-md-exporter"
 
 // G7 (39 号修复): 配置迁入 .niko-buddy/ 治理目录; 旧根路径回退 + 惰性迁移。
 export const USER_SKILL_CONFIG_FILE = ".niko-buddy/writing-skills.json"
@@ -616,6 +622,34 @@ export function importSkillFromJson(jsonStr: string): UserSkill | null {
   } catch {
     return null
   }
+}
+
+/** 将写作技能无损导出为标准 `SKILL.md`（YAML frontmatter + Markdown 正文）。 */
+export function exportSkillToMarkdown(skill: UserSkill, options?: SkillMdExportOptions): string {
+  return exportSkillToSkillMd(skill, options)
+}
+
+/** 从标准 `SKILL.md` 解析并导入写作技能（校验失败返回 null）。 */
+export function importSkillFromMarkdown(
+  markdown: string,
+  options?: SkillMdImportOptions,
+): UserSkill | null {
+  return importSkillFromSkillMd(markdown, options)
+}
+
+/** 解析 `SKILL.md` 并合并写入 `UserSkillConfig`（按 id upsert 并置为选中）。 */
+export function importSkillMarkdownIntoConfig(
+  config: UserSkillConfig,
+  markdown: string,
+  options?: SkillMdImportOptions,
+): UserSkillConfig {
+  const imported = importSkillFromSkillMd(markdown, options)
+  if (!imported) return config
+  const merged = upsertWritingSkills(config, [imported])
+  return normalizeUserSkillConfig({
+    ...merged,
+    selectedSkillId: imported.id,
+  })
 }
 
 export const WRITING_SKILL_KIND_OPTIONS: SkillKind[] = [

@@ -20,6 +20,7 @@ import { z } from "zod"
 import type { GateKey } from "./audit-taxonomy"
 import { eventsByReplayId, type RunEvent, type RunEventLedger } from "./run-event-ledger"
 import { toErrorMessage } from "@/lib/utils"
+import { deepFreeze } from "./deep-freeze"
 
 // ============================================================================
 // 工件 zod 契约
@@ -290,19 +291,3 @@ export function lineageOfGateRunEvent(
   }
 }
 
-// ============================================================================
-// 内部工具
-// ============================================================================
-
-/** 深度冻结（与 rule-stack.ts deepFreeze 同型；函数值跳过）。 */
-function deepFreeze<T>(value: T): T {
-  if (value !== null && typeof value === "object") {
-    if (!Object.isFrozen(value)) {
-      Object.freeze(value)
-    }
-    for (const key of Object.keys(value as Record<string, unknown>)) {
-      deepFreeze((value as Record<string, unknown>)[key])
-    }
-  }
-  return value
-}

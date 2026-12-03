@@ -21,6 +21,7 @@
 import { z } from "zod"
 import { ADVANCE_MODE_SCHEMA, type AdvanceMode } from "./director-modes"
 import { fnv1aHex, toErrorMessage } from "@/lib/utils"
+import { deepFreeze } from "./deep-freeze"
 
 // ============================================================================
 // 五库条目 schema
@@ -312,19 +313,3 @@ export function probeLibraryHealth(artifact: LibraryArtifact): LibraryHealthRepo
   }
 }
 
-// ============================================================================
-// 内部工具
-// ============================================================================
-
-/** 深度冻结（与 rule-stack.ts deepFreeze 同型；函数值跳过）。 */
-function deepFreeze<T>(value: T): T {
-  if (value !== null && typeof value === "object") {
-    if (!Object.isFrozen(value)) {
-      Object.freeze(value)
-    }
-    for (const key of Object.keys(value as Record<string, unknown>)) {
-      deepFreeze((value as Record<string, unknown>)[key])
-    }
-  }
-  return value
-}

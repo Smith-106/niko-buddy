@@ -34,6 +34,37 @@ import type { ContextEntity } from "./context-engine"
 // T25 (A-04.4): canon 图投影事实类型（T14 读出口产物，已剥离 known_by/digest）。
 // 仅 type-only import —— 本模块仍是纯 VIEW，不引入任何 IPC/IO 依赖。
 import type { CanonFact, CanonModality } from "./canon-graph-client"
+import {
+  consolidateTemporalObservations,
+  createSequentialEdgeIdMap,
+  reconcileMdLanceDb,
+  resolveSequentialEdgeIds,
+  type ConsolidateObservationsOptions,
+  type ConsolidateObservationsResult,
+  type LanceDbIndexRow,
+  type MdDiskFileEntry,
+  type ReconcileMdLanceDbOptions,
+  type ReconcileMdLanceDbResult,
+  type ResolveSequentialEdgeIdsResult,
+  type SequentialEdgeIdMap,
+} from "./md-lancedb-reconcile"
+
+export {
+  consolidateTemporalObservations,
+  createSequentialEdgeIdMap,
+  reconcileMdLanceDb,
+  resolveSequentialEdgeIds,
+}
+export type {
+  ConsolidateObservationsOptions,
+  ConsolidateObservationsResult,
+  LanceDbIndexRow,
+  MdDiskFileEntry,
+  ReconcileMdLanceDbOptions,
+  ReconcileMdLanceDbResult,
+  ResolveSequentialEdgeIdsResult,
+  SequentialEdgeIdMap,
+}
 
 export interface TemporalFact {
   /** Stable id (e.g. `fact-ch5-<idx>`). */
@@ -71,6 +102,12 @@ export interface TemporalFact {
   /** 写入该事实边的 write attempt revision（as-of-revision 溯源戳，来自 canon 图 projection）。
    *  former/retcon 事实渲染时打「第N版修订前成立」标记。 */
   recordedRevision?: number | null
+  /** 现实现实改稿撤回时间戳/版本号（transaction time）：与剧情内 invalid_at（validUntil）正交。 */
+  expired_at?: number | null
+  expiredAt?: number | null
+  /** 时间粒度紧密度排序权重（越高越紧密，优先排序）。 */
+  tightness_rank?: number
+  tightnessRank?: number
 }
 
 /**
@@ -86,45 +123,129 @@ export interface NegationPair {
   note?: string
 }
 
+export interface TemporalQueryOptions {
+  /** 现实现实事务时间视窗：仅当事实未撤回或 `asOfTransactionTime < expired_at` 时可见。 */
+  asOfTransactionTime?: number
+  /** 是否包含已被 `expired_at` 现实撤回的事实（默认 false）。 */
+  includeExpired?: boolean
+  /** 是否包含剧情内 `validUntil <= chapter` 已失效的事实（默认 false）。 */
+  includeInvalidated?: boolean
+  /** 是否按 `tightness_rank` 时间粒度紧密度排序（queryFactsAt 默认 true）。 */
+  sortByTightness?: boolean
+}
+
+/**
+ * 计算时间粒度紧密度排序权重（越高越紧密优先）。
+ * 优先使用显式 `tightness_rank` / `tightnessRank`；缺省按时间窗跨度与距当前章节距离确定性推导。
+ */
+export function computeTemporalTightnessRank(
+  fact: TemporalFact,
+  atChapter?: number,
+): number {
+  const explicit = fact.tightness_rank ?? fact.tightnessRank
+  if (typeof explicit === "number" && Number.isFinite(explicit)) {
+    return explicit
+  }
+  if (fact.validUntil !== undefined && Number.isFinite(fact.validUntil)) {
+    const span = Math.max(1, fact.validUntil - fact.validFrom)
+    return Math.round((1 / (1 + span)) * 1_000_000) / 1_000_000
+  }
+  const distance =
+    atChapter !== undefined && Number.isFinite(atChapter)
+      ? Math.max(0, atChapter - fact.validFrom)
+      : Math.max(0, 100 - Math.min(100, fact.validFrom))
+  return Math.round((1 / (10 + distance)) * 1_000_000) / 1_000_000
+}
+
 /**
  * Return all facts authoritative at `chapterNumber`.
  *
- * A fact is authoritative when `validFrom <= chapterNumber` AND
- * (`validUntil` is unset OR `validUntil > chapterNumber`). When `subject` is
- * provided, results are filtered by canonical name (resolved through the
- * optional alias map) so aliases fold to the same subject.
+ * 严格区分剧情内世界时间失效（`validUntil` / `invalid_at`）与现实现实改稿撤回（`expired_at`）：
+ * - 现实现实撤回（`expired_at != null`）默认对所有章节隐藏，仅当 `includeExpired: true`
+ *   或 `asOfTransactionTime < expired_at` 时可见；
+ * - 剧情内有效区间 `[validFrom, validUntil)` 半开区间；`includeInvalidated: true` 可召回旧事实。
  */
 export function getFactsAt(
   chapterNumber: number,
   subject: string | undefined,
   facts: readonly TemporalFact[],
   aliasMap?: NameAliasMap,
+  opts?: TemporalQueryOptions,
 ): TemporalFact[] {
   const canonicalSubject = subject !== undefined
     ? resolveCanonicalName(subject, aliasMap)
     : undefined
 
-  return facts.filter((fact) => {
+  const filtered = facts.filter((fact) => {
+    const exp = fact.expired_at ?? fact.expiredAt
+    if (exp != null) {
+      if (opts?.includeExpired === true) {
+        // 显式保留已撤回记录
+      } else if (opts?.asOfTransactionTime !== undefined && Number.isFinite(opts.asOfTransactionTime)) {
+        if (opts.asOfTransactionTime >= exp) return false
+      } else {
+        return false
+      }
+    }
     if (fact.validFrom > chapterNumber) return false
-    if (fact.validUntil !== undefined && fact.validUntil <= chapterNumber) return false
+    if (!opts?.includeInvalidated && fact.validUntil !== undefined && fact.validUntil <= chapterNumber) {
+      return false
+    }
     if (canonicalSubject !== undefined) {
       if (resolveCanonicalName(fact.subject, aliasMap) !== canonicalSubject) return false
     }
     return true
   })
+
+  if (opts?.sortByTightness) {
+    return filtered
+      .map((fact, idx) => ({
+        fact,
+        idx,
+        tightness: computeTemporalTightnessRank(fact, chapterNumber),
+      }))
+      .sort((a, b) => b.tightness - a.tightness || a.idx - b.idx)
+      .map((entry) => entry.fact)
+  }
+
+  return filtered
 }
 
 /**
  * Alias for getFactsAt — Graphiti-style "what is true at chapter N" query surface.
- * VIEW only: does not own storage (ANL-013 C4).
+ * 默认按时间粒度紧密度 `tightness_rank` 降序排序（可通过 `opts.sortByTightness = false` 关闭）。
  */
 export function queryFactsAt(
   chapterNumber: number,
   subject: string | undefined,
   facts: readonly TemporalFact[],
   aliasMap?: NameAliasMap,
+  opts?: TemporalQueryOptions,
 ): TemporalFact[] {
-  return getFactsAt(chapterNumber, subject, facts, aliasMap)
+  return getFactsAt(chapterNumber, subject, facts, aliasMap, {
+    ...opts,
+    sortByTightness: opts?.sortByTightness ?? true,
+  })
+}
+
+/**
+ * 标记现实改稿撤回（transaction-time `expired_at`），不改动剧情内 `validUntil`。
+ * 单调收窄：若已有更早的 `expired_at` 则保留最小值。
+ */
+export function expireFactInView(
+  facts: TemporalFact[],
+  id: string,
+  expiredAt: number,
+  note?: string,
+): { ok: boolean; note?: string } {
+  const fact = facts.find((f) => f.id === id)
+  if (!fact) return { ok: false }
+  const ts = Number.isFinite(expiredAt) ? expiredAt : Date.now()
+  const existing = fact.expired_at ?? fact.expiredAt
+  const nextVal = existing != null ? Math.min(existing, ts) : ts
+  fact.expired_at = nextVal
+  fact.expiredAt = nextVal
+  return { ok: true, note }
 }
 
 /**
@@ -307,11 +428,22 @@ export function factsFromCommittedSnapshots(
  * 默认路径不变：调用方在 canon_migration 缺省/legacy 时仍走
  * factsFromCommittedSnapshots 折叠（向后兼容），仅迁移态 ≥ dual 改用本视图。
  */
+export interface CanonFactBiTemporalInput extends CanonFact {
+  expiredAt?: number | null
+  expired_at?: number | null
+  tightnessRank?: number | null
+  tightness_rank?: number | null
+}
+
 export interface FromCanonGraphOpts {
   /** 查询章节号：用于判定已失效窗口边（invalid_at <= chapter 即 former）。 */
   chapter?: number
   /** 召回已失效窗口边并打 `former` 标记（"曾以为"）。需配合 `chapter` 使用。 */
   includeInvalidated?: boolean
+  /** 召回现实改稿已 `expired_at` 撤回的边（默认 false，隐藏已撤回边）。 */
+  includeExpired?: boolean
+  /** 事务时间视角：仅保留未撤回或 `asOfTransactionTime < expired_at` 的边。 */
+  asOfTransactionTime?: number
 }
 
 /**
@@ -320,10 +452,11 @@ export interface FromCanonGraphOpts {
  * 扩展（C / 方案 X 全做 M+）：`opts.includeInvalidated=true` 且给定 `chapter` 时，
  * 对 `invalidAt != null && invalidAt <= chapter` 的边保留并打 `former: true` 标记
  * （"曾成立的事实"），交由消费方独立分块渲染 —— 不并入当前有效时序事实。
- * 缺省（无 opts）行为完全不变：仅做 allowlist 投影 + 去重 + 确定排序。
+ * 扩展（MOD-10-ts）：透传/过滤现实撤回 `expired_at` 并透传 `tightness_rank`。
+ * 缺省（无 opts）无新字段输入时行为完全不变：仅做 allowlist 投影 + 去重 + 确定排序。
  */
 export function fromCanonGraph(
-  facts: readonly CanonFact[],
+  facts: readonly CanonFactBiTemporalInput[],
   aliasMap?: NameAliasMap,
   opts?: FromCanonGraphOpts,
 ): TemporalFact[] {
@@ -331,16 +464,30 @@ export function fromCanonGraph(
   const seen = new Set<string>()
   const chapter = opts?.chapter
   const includeInvalidated = opts?.includeInvalidated === true
+  const includeExpired = opts?.includeExpired === true
+  const asOfTx = opts?.asOfTransactionTime
+
   for (const fact of facts) {
     if (fact.archived) continue
     if (seen.has(fact.id)) continue
     seen.add(fact.id)
+
+    const exp = fact.expiredAt ?? fact.expired_at ?? null
+    if (exp != null && !includeExpired) {
+      if (asOfTx === undefined || !Number.isFinite(asOfTx) || asOfTx >= exp) {
+        continue
+      }
+    }
+
     const validUntil = fact.invalidAt ?? undefined
     // former 标记：include_invalidated 模式下，边在查询章节之前已失效 → 曾成立。
     const former =
       includeInvalidated && chapter != null && validUntil != null && validUntil <= chapter
         ? true
         : undefined
+    const tight = fact.tightnessRank ?? fact.tightness_rank
+    const hasTight = typeof tight === "number" && Number.isFinite(tight)
+
     out.push({
       id: fact.id,
       subject: resolveCanonicalName(fact.sourceId, aliasMap),
@@ -354,11 +501,21 @@ export function fromCanonGraph(
       // D1：携带认知模态；A：携带 as-of-revision 溯源戳。
       modality: fact.modality ?? undefined,
       recordedRevision: fact.recordedRevision ?? undefined,
+      ...(exp != null ? { expired_at: exp, expiredAt: exp } : {}),
+      ...(hasTight ? { tightness_rank: tight, tightnessRank: tight } : {}),
     })
   }
-  // 确定性输出序：(validFrom 升序, id 升序，码点序 —— 不依赖 locale)。id 经上
-  // 方去重保证唯一，故 validFrom 相同时两两必不相等，二元比较器即完备。
-  out.sort((a, b) => a.validFrom - b.validFrom || (a.id < b.id ? -1 : 1))
+  // 确定性输出序：(validFrom 升序, tightness_rank 降序, id 升序，码点序 —— 不依赖 locale)。
+  out.sort((a, b) => {
+    if (a.validFrom !== b.validFrom) return a.validFrom - b.validFrom
+    const ta = a.tightness_rank ?? a.tightnessRank
+    const tb = b.tightness_rank ?? b.tightnessRank
+    if (ta !== undefined || tb !== undefined) {
+      const diff = (tb ?? 0) - (ta ?? 0)
+      if (diff !== 0) return diff
+    }
+    return a.id < b.id ? -1 : 1
+  })
   return out
 }
 
@@ -412,7 +569,31 @@ export function renderTemporalCanonBlock(
 ): string {
   const active = getFactsAt(chapterNumber, undefined, facts, aliasMap)
   if (active.length === 0) return ""
-  const lines = active.map((f) => {
+  const assertiveForObs = active.filter(
+    (f) =>
+      f.former !== true &&
+      f.modality !== "belief" &&
+      f.modality !== "hypothesis" &&
+      f.modality !== "retconned",
+  )
+  const consolidated =
+    assertiveForObs.length >= 2
+      ? consolidateFactsToObservations(assertiveForObs, { minProofCount: 2, aliasMap })
+      : null
+  const consolidatedFactIds = new Set(
+    consolidated ? consolidated.observations.flatMap((obs) => obs.evidenceIds) : [],
+  )
+  const lines: string[] = []
+  for (const obs of consolidated?.observations ?? []) {
+    const windowTag =
+      obs.firstValidFrom === obs.latestValidFrom
+        ? `第${obs.firstValidFrom}章起`
+        : `第${obs.firstValidFrom}-${obs.latestValidFrom}章`
+    const tail = [obs.predicate, obs.object].filter(Boolean).join(" ")
+    lines.push(`- [${windowTag}] ${obs.subject}${tail ? "：" + tail : ""}（证据×${obs.proof_count}）`)
+  }
+  for (const f of active) {
+    if (f.id && consolidatedFactIds.has(f.id.trim())) continue
     const tail = f.object ? `${f.predicate} ${f.object}`.trim() : ""
     // 落点①：belief/hypothesis 认知标记 —— 角色「认为」而非陈述事实。
     const cognitive = f.modality === "belief" || f.modality === "hypothesis"
@@ -423,8 +604,8 @@ export function renderTemporalCanonBlock(
       const stamp = f.recordedRevision != null ? `第${f.recordedRevision}版` : ""
       line += `（${stamp}修订前成立）`
     }
-    return line
-  })
+    lines.push(line)
+  }
   return `# 时序事实（截至第${chapterNumber}章有效）\n${lines.join("\n")}`
 }
 
@@ -485,4 +666,41 @@ export function rerankActiveEntitiesByTemporalFacts(
   // 稳定排序显式编码: finalRank 升序主键 + originalIndex 升序次键保稳定。
   tuples.sort((a, b) => a.finalRank - b.finalRank || a.originalIndex - b.originalIndex)
   return tuples.map((t) => t.entity)
+}
+
+/**
+ * MOD-10-ts 生产消费桥：从活跃时序事实归并稳健 Observations（带 `proof_count`）。
+ */
+export function consolidateFactsToObservations(
+  facts: readonly TemporalFact[],
+  opts?: ConsolidateObservationsOptions,
+): ConsolidateObservationsResult {
+  return consolidateTemporalObservations(facts, opts)
+}
+
+/**
+ * MOD-10-ts 生产消费桥：为冲突合并生成 0..N 整数序号 ↔ CanonEdge ID 双向映射并支持还原。
+ */
+export function createTemporalConflictEdgeMap(
+  facts: readonly (string | { id: string })[],
+): SequentialEdgeIdMap {
+  return createSequentialEdgeIdMap(facts)
+}
+
+export function resolveTemporalConflictEdgeIds(
+  map: SequentialEdgeIdMap,
+  indices: readonly (number | string)[],
+): ResolveSequentialEdgeIdsResult {
+  return resolveSequentialEdgeIds(map, indices)
+}
+
+/**
+ * MOD-10-ts 生产消费桥：Markdown 文件与 LanceDB 索引行五态纯函数对账。
+ */
+export function reconcileTemporalMarkdownIndex(
+  diskFiles: readonly MdDiskFileEntry[],
+  indexRows: readonly LanceDbIndexRow[],
+  opts?: ReconcileMdLanceDbOptions,
+): ReconcileMdLanceDbResult {
+  return reconcileMdLanceDb(diskFiles, indexRows, opts)
 }

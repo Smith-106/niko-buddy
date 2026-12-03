@@ -36,6 +36,7 @@ import {
 } from "./chapter-ingest-snapshot-io"
 import { materializeNextCurrentSnapshot } from "./chapter-ingest-history"
 import { withProjectLock } from "./novel-locks"
+import type { EmbeddingConfig } from "@/stores/wiki-store"
 import type { CanonDualWriteDeps, ShadowWriteReport } from "./canon-dual-write"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
@@ -46,6 +47,8 @@ import type { ChapterSnapshot } from "./chapter-ingest"
  */
 export interface IngestSourceRead extends IngestSourceBinding {
   originalContent: string
+  /** 仅内部传递给双写偏移定位（绝不进入 sourceBinding 或对外 receipt）。 */
+  body?: string
 }
 
 /** 可发布的无正文源引用（receipt / sourceBinding 的唯一形态）。 */
@@ -129,6 +132,8 @@ export interface CommitIngestSnapshotParams {
     fm: Record<string, unknown>,
     snapshot: ChapterSnapshot,
     now: number,
+    chapterText?: string,
+    hookOptions?: { embeddingConfig?: EmbeddingConfig },
   ) => Promise<CanonDualWriteOutcome>
   /**
    * 本次实际读取的章节源（生产 ingest 必须传入）。缺省 = 既有 leaf 直调兼容
@@ -137,6 +142,8 @@ export interface CommitIngestSnapshotParams {
   sourceRead?: IngestSourceRead
   /** 同一 AbortSignal（提交前取消检查用；缺省 = 无取消语义）。 */
   signal?: AbortSignal
+  /** 可选：仅当 enabled 为 true 时透传给双写实体向量化。 */
+  embeddingConfig?: EmbeddingConfig
 }
 
 /** 内部源观察值 → 可发布的无正文引用。 */
@@ -149,6 +156,15 @@ function toSourceBinding(sourceRead: IngestSourceRead): IngestSourceBinding {
   }
 }
 
+function invokeCanonDualWriteHook(params: CommitIngestSnapshotParams, committedSnapshot: ChapterSnapshot) {
+  const chapterText = params.sourceRead ? (params.sourceRead.body ?? params.sourceRead.originalContent) : undefined
+  const tailArgs: [chapterText?: string, hookOptions?: { embeddingConfig?: EmbeddingConfig }] =
+    params.embeddingConfig?.enabled
+      ? [chapterText, { embeddingConfig: params.embeddingConfig }]
+      : params.sourceRead ? [chapterText] : []
+  return params.runCanonDualWriteHook(params.canonDualWriteDeps, params.pp, params.fm, committedSnapshot, Date.now(), ...tailArgs)
+}
+
 /**
  * 提交一章的摄取结果。归档/快照/产物写入失败向上抛出；校验、rehearsal、
  * facts-store 仍非致命（降级为 warn + factsStoreFailed 标志）。
@@ -159,7 +175,7 @@ function toSourceBinding(sourceRead: IngestSourceRead): IngestSourceBinding {
  * 本次提交的明确拒绝，不会降级成警告后继续落盘。
  */
 export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): Promise<CommitIngestSnapshotResult> {
-  const { pp, snapshot, fm, canonDualWriteDeps, runCanonDualWriteHook, sourceRead, signal, verifySourceIdentity, onPersistenceStart, onPersistenceFailure } = params
+  const { pp, snapshot, fm, sourceRead, signal, verifySourceIdentity, onPersistenceStart, onPersistenceFailure } = params
   const sourceReadRef = sourceRead ? toSourceBinding(sourceRead) : null
 
   try {
@@ -331,13 +347,7 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
 
   // T16 / F-14: canon 影子双写钩子（仅 final/accepted 章触发，deps 缺省空操作）。
   // reject 先于双写断言：draft 章提前 return（not_final）不触达此处。
-  const canonOutcome = await runCanonDualWriteHook(
-    canonDualWriteDeps,
-    pp,
-    fm as Record<string, unknown>,
-    committedSnapshot,
-    Date.now(),
-  )
+  const canonOutcome = await invokeCanonDualWriteHook(params, committedSnapshot)
 
   const sourceBinding = sourceRead ? toSourceBinding(sourceRead) : null
   const receipt: IngestCommitReceipt | null = sourceRead && sourceBinding

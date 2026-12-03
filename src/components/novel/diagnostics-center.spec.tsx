@@ -334,7 +334,21 @@ const diagStubs = vi.hoisted(() => ({
   loadExportHistoryView: vi.fn(),
   loadNovelSessionStatus: vi.fn(),
   buildDiagnosticBundleOverride: null as null | ((...args: unknown[]) => unknown),
+  collectAuthorizedBundleOverride: null as null | ((...args: unknown[]) => unknown),
 }))
+
+vi.mock("@/lib/doctor-extras", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/doctor-extras")>()
+  return {
+    ...actual,
+    collectUserAuthorizedDiagnosticBundle: ((
+      ...args: Parameters<typeof actual.collectUserAuthorizedDiagnosticBundle>
+    ) =>
+      diagStubs.collectAuthorizedBundleOverride
+        ? diagStubs.collectAuthorizedBundleOverride(...args)
+        : actual.collectUserAuthorizedDiagnosticBundle(...args)) as typeof actual.collectUserAuthorizedDiagnosticBundle,
+  }
+})
 
 vi.mock("@/lib/diagnostics/diagnostic-bundle", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/diagnostics/diagnostic-bundle")>()
@@ -667,6 +681,7 @@ describe("DiagnosticsCenterView — 宿主容器（增补）", () => {
     diagStubs.loadExportHistoryView.mockReset()
     diagStubs.loadNovelSessionStatus.mockReset()
     diagStubs.buildDiagnosticBundleOverride = null
+    diagStubs.collectAuthorizedBundleOverride = null
     vi.mocked(ask).mockReset()
     vi.mocked(pickSave).mockReset()
     vi.mocked(writeFileAtomic).mockReset()
@@ -1290,5 +1305,103 @@ describe("DiagnosticsCenter — PromptRegistryPanel projectPath 传递（TASK-W4
     expect(screen.getByTestId("prompt-registry-readonly-notice")).toBeTruthy()
     expect(vi.mocked(readFile)).not.toHaveBeenCalled()
     view.unmount()
+  })
+})
+
+describe("DiagnosticsCenterView — collectUserAuthorizedDiagnosticBundle 集成", () => {
+  afterEach(() => {
+    cleanup()
+    diagStubs.collectAuthorizedBundleOverride = null
+    vi.mocked(ask).mockReset()
+    vi.mocked(pickSave).mockReset()
+    vi.mocked(writeFileAtomic).mockReset()
+  })
+
+  it("用户触发预览与导出时附带脱敏 authorizedHealthBundle 摘要与 SHA-256 校验和", async () => {
+    vi.mocked(ask).mockReset()
+    vi.mocked(pickSave).mockReset()
+    vi.mocked(writeFileAtomic).mockReset()
+    wikiState.project = { id: "p-auth", name: "p", path: "C:/proj" }
+    diagStubs.collectHealthReport.mockResolvedValue(makeReport())
+    diagStubs.collectKbMetricsLive.mockResolvedValue(nullMetrics)
+    diagStubs.loadExportHistoryView.mockResolvedValue(makeHistory())
+    diagStubs.loadNovelSessionStatus.mockResolvedValue(null)
+
+    const authSpy = vi.fn(async () => ({
+      schemaVersion: "niko-buddy/novel-diagnostic-bundle@1" as const,
+      generatedAt: "2026-12-03T12:00:00.000Z",
+      authorizedByUser: true as const,
+      redactedFieldsCount: 2,
+      payload: {
+        doctorExtras: { canonDualWriteEnabled: true, ftsIndexReady: true },
+        snapshotSummary: { projectPathHint: "<PROJECT_ROOT>", exportEntryCount: 1 },
+        metadata: {
+          payloadSha256: "a".repeat(64),
+          payloadBytes: 128,
+          excludedCategories: ["raw_chapter_prose", "api_keys_and_tokens"],
+        },
+      },
+    }))
+    diagStubs.collectAuthorizedBundleOverride = authSpy
+    vi.mocked(pickSave).mockResolvedValueOnce("C:/out/auth-bundle.json")
+    vi.mocked(ask).mockResolvedValueOnce(true)
+    vi.mocked(writeFileAtomic).mockResolvedValueOnce(undefined as never)
+
+    try {
+      render(<DiagnosticsCenterView />)
+      await waitForHost(() => expect(screen.getByTestId("diagnostics-center")).toBeTruthy())
+      fireEvent.click(screen.getByTestId("bundle-preview-btn"))
+      await waitForHost(() => expect(screen.getByTestId("bundle-authorized-health")).toBeTruthy())
+
+      expect(authSpy).toHaveBeenCalledWith(
+        "C:/proj",
+        expect.objectContaining({ userAuthorized: true }),
+      )
+      expect(screen.getByTestId("bundle-authorized-health").textContent).toContain("a".repeat(12))
+
+      fireEvent.click(screen.getByTestId("bundle-export-btn"))
+      await waitForHost(() => expect(vi.mocked(writeFileAtomic)).toHaveBeenCalledTimes(1))
+      const writtenJson = vi.mocked(writeFileAtomic).mock.calls[0]?.[1]
+      const parsed = JSON.parse(writtenJson)
+      expect(parsed.schema).toBe("niko-buddy/diagnostic-bundle@1")
+      expect(parsed.authorizedHealthBundle).toMatchObject({
+        schemaVersion: "niko-buddy/novel-diagnostic-bundle@1",
+        authorizedByUser: true,
+        payloadSha256: "a".repeat(64),
+        doctorExtras: { canonDualWriteEnabled: true, ftsIndexReady: true },
+      })
+    } finally {
+      diagStubs.collectAuthorizedBundleOverride = null
+    }
+  })
+
+  it("collectUserAuthorizedDiagnosticBundle 失败时优雅降级为 undefined，不阻断基础诊断包预览导出", async () => {
+    wikiState.project = { id: "p-fallback", name: "p", path: "C:/proj" }
+    diagStubs.collectHealthReport.mockResolvedValue(makeReport())
+    diagStubs.collectKbMetricsLive.mockResolvedValue(nullMetrics)
+    diagStubs.loadExportHistoryView.mockResolvedValue([])
+    diagStubs.loadNovelSessionStatus.mockResolvedValue(null)
+    diagStubs.collectAuthorizedBundleOverride = async () => {
+      throw new Error("doctor extras failed")
+    }
+    vi.mocked(pickSave).mockResolvedValueOnce("C:/out/fallback-bundle.json")
+    vi.mocked(ask).mockResolvedValueOnce(true)
+    vi.mocked(writeFileAtomic).mockResolvedValueOnce(undefined as never)
+
+    try {
+      render(<DiagnosticsCenterView />)
+      await waitForHost(() => expect(screen.getByTestId("diagnostics-center")).toBeTruthy())
+      fireEvent.click(screen.getByTestId("bundle-preview-btn"))
+      await waitForHost(() => expect(screen.getByTestId("bundle-preview")).toBeTruthy())
+      expect(screen.queryByTestId("bundle-authorized-health")).toBeNull()
+
+      fireEvent.click(screen.getByTestId("bundle-export-btn"))
+      await waitForHost(() => expect(vi.mocked(writeFileAtomic)).toHaveBeenCalledTimes(1))
+      const parsed = JSON.parse(vi.mocked(writeFileAtomic).mock.calls[0]?.[1])
+      expect(parsed.schema).toBe("niko-buddy/diagnostic-bundle@1")
+      expect(parsed.authorizedHealthBundle).toBeUndefined()
+    } finally {
+      diagStubs.collectAuthorizedBundleOverride = null
+    }
   })
 })

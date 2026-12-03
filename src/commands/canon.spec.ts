@@ -6,7 +6,9 @@ import {
   canonLoadDivergenceTrace,
   canonQuery,
   canonQueryBatch,
+  canonRerankLocal,
   canonSaveDivergenceTrace,
+  canonSearch,
   canonSupersedeEdges,
   canonUpsertEntities,
   type CanonEdgeDto,
@@ -17,6 +19,7 @@ import {
   type CanonQueryResponse,
   type CanonSupersedeRequestDto,
   type CanonSupersedeResponse,
+  type RawCanonEdge,
 } from "./canon"
 
 vi.mock("@tauri-apps/api/core", () => ({
@@ -223,5 +226,151 @@ describe("src/commands/canon IPC 包装层", () => {
     expect(res.result.missing).toEqual([])
     expect(res.result.duplicate_skipped).toBe(0)
     expect(res.result.conflict_notes).toEqual([])
+  })
+
+  it("RawCanonEdge / CanonEdgeDto 支持双时态 expired_at (number | null | undefined)", () => {
+    const activeEdge: RawCanonEdge = {
+      id: "e-bi-1",
+      source_id: "林渊",
+      target_id: "玄铁剑",
+      predicate: "持有",
+      edge_kind: "world_fact",
+      valid_at: 1,
+      invalid_at: 5,
+      expired_at: null,
+    }
+    const retractedEdge: RawCanonEdge = {
+      ...activeEdge,
+      id: "e-bi-2",
+      expired_at: 1_700_000_999,
+    }
+    expect(activeEdge.expired_at).toBeNull()
+    expect(retractedEdge.expired_at).toBe(1_700_000_999)
+  })
+
+  it("canonSearch 透传 budgetMs 并正确归一 graph_truncated 与 truncation_reason null -> undefined", async () => {
+    invokeMock.mockResolvedValueOnce({
+      hits: [
+        {
+          id: "ent-1",
+          kind: "entity",
+          entity_type: "character",
+          title: "林渊",
+          snippet: "主角",
+          reference_chapter: null,
+          score: 0.9,
+        },
+      ],
+      cache_hit: false,
+      max_revision: 3,
+      graph_truncated: false,
+      truncation_reason: null,
+    })
+
+    const res = await canonSearch("E:/Novel", "林渊", { budgetMs: 500, limit: 8 })
+    expect(invokeMock).toHaveBeenCalledWith("canon_search", {
+      projectId: "E:/Novel",
+      query: "林渊",
+      entityType: null,
+      chapterMin: null,
+      chapterMax: null,
+      limit: 8,
+      budgetMs: 500,
+    })
+    expect(res.graph_truncated).toBe(false)
+    expect(res.truncation_reason).toBeUndefined()
+    expect(res.hits[0]?.reference_chapter).toBeUndefined()
+
+    invokeMock.mockResolvedValueOnce({
+      hits: [],
+      cache_hit: false,
+      max_revision: 3,
+      graph_truncated: true,
+      truncation_reason: "graph neighborhood search exceeded 0ms budget",
+    })
+    const degraded = await canonSearch("E:/Novel", "林渊", { budgetMs: 0 })
+    expect(degraded.graph_truncated).toBe(true)
+    expect(degraded.truncation_reason).toBe("graph neighborhood search exceeded 0ms budget")
+  })
+
+  it("canonRerankLocal 透传参数并将 model_path: null 归一为 undefined", async () => {
+    invokeMock.mockResolvedValueOnce({
+      ordered_ids: ["b", "a"],
+      items: [
+        { id: "b", score: 0.92, scored: true, best_window_index: 1 },
+        { id: "a", score: 0.15, scored: true, best_window_index: 0 },
+      ],
+      partial: false,
+      scored_count: 2,
+      provider: "local_rust_cross_encoder",
+      model_probe: {
+        local_files_only: true,
+        model_path: null,
+        model_exists: false,
+        manifest_exists: false,
+        backend: "rust_sliding_window_cross_encoder",
+      },
+    })
+
+    const res = await canonRerankLocal({
+      query: "青铜钥匙",
+      candidates: [
+        { id: "a", title: "A", snippet: "普通文本" },
+        { id: "b", title: "B", snippet: "林渊找到青铜钥匙", source: "wiki" },
+      ],
+      timeoutMs: 1200,
+      localFilesOnly: true,
+    })
+
+    expect(invokeMock).toHaveBeenCalledWith("canon_rerank_local", {
+      query: "青铜钥匙",
+      candidates: [
+        { id: "a", title: "A", snippet: "普通文本", source: null, path: null },
+        { id: "b", title: "B", snippet: "林渊找到青铜钥匙", source: "wiki", path: null },
+      ],
+      modelPath: null,
+      timeoutMs: 1200,
+      localFilesOnly: true,
+    })
+    expect(res.ordered_ids).toEqual(["b", "a"])
+    expect(res.provider).toBe("local_rust_cross_encoder")
+    expect(res.model_probe.model_path).toBeUndefined()
+  })
+
+  it("canonSearch 支持可选 queryEmbedding 透传至 Rust canon_search 向量 RRF 通道", async () => {
+    invokeMock.mockResolvedValueOnce({
+      hits: [
+        {
+          id: "ent-vec-1",
+          kind: "entity",
+          entity_type: "character",
+          title: "沈鸢",
+          snippet: "青铜钥匙持有者",
+          reference_chapter: 2,
+          score: 0.88,
+        },
+      ],
+      cache_hit: false,
+      max_revision: 5,
+      graph_truncated: false,
+      truncation_reason: null,
+    })
+
+    const res = await canonSearch("E:/Novel", "青铜钥匙", {
+      limit: 6,
+      budgetMs: 400,
+      queryEmbedding: [0.25, 0.5, 0.75],
+    })
+    expect(invokeMock).toHaveBeenCalledWith("canon_search", {
+      projectId: "E:/Novel",
+      query: "青铜钥匙",
+      entityType: null,
+      chapterMin: null,
+      chapterMax: null,
+      limit: 6,
+      budgetMs: 400,
+      queryEmbedding: [0.25, 0.5, 0.75],
+    })
+    expect(res.hits[0]?.id).toBe("ent-vec-1")
   })
 })

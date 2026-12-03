@@ -94,6 +94,7 @@ describe("six-dimension-engine", () => {
       bookTitle: "X",
     })
     expect(streamChat).toHaveBeenCalledTimes(6)
+    expect((streamChat as any).mock.calls.every((call: unknown[]) => (call[4] as { utilityRole?: string } | undefined)?.utilityRole === "extract")).toBe(true)
     expect(result.webSearchUsed).toBe(false)
     expect(result.character.sixDimensionMeta?.depth).toBe("standard")
   })

@@ -17,13 +17,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useWikiStore } from "@/stores/wiki-store"
-import { createDefaultWorkflowConfig } from "@/lib/novel"
+import { setupDomGlobals, cleanupDomGlobals } from "@/test-helpers/component-test-utils"
+import { WORKFLOW_SKILL_STAGES, createDefaultWorkflowConfig } from "@/lib/novel"
+import {
+  DEFAULT_INTERACTIVE_FILM_SAMPLE,
+  buildInteractiveFilmFlowGraph,
+  buildWorkflowDagGraph,
+} from "./workflow-canvas-helpers"
 
 const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn(),
   writeFileAtomic: vi.fn(),
   createDirectory: vi.fn(),
   listDirectory: vi.fn(),
+  fileExists: vi.fn(),
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -34,6 +41,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     writeFileAtomic: fsMocks.writeFileAtomic,
     createDirectory: fsMocks.createDirectory,
     listDirectory: fsMocks.listDirectory,
+    fileExists: fsMocks.fileExists,
   }
 })
 
@@ -42,13 +50,17 @@ import { WorkflowEditorView } from "./workflow-editor-view"
 const VALID_EVENT_LINE =
   '{"seq":0,"eventId":"generate:0:test","ts":"2026-10-19T00:00:00.000Z","kind":"generate","actor":"writer"}\n'
 
-afterEach(cleanup)
+afterEach(() => {
+  cleanup()
+  cleanupDomGlobals()
+})
 
 beforeEach(() => {
   fsMocks.readFile.mockReset()
   fsMocks.writeFileAtomic.mockReset().mockResolvedValue(undefined)
   fsMocks.createDirectory.mockReset().mockResolvedValue(undefined)
   fsMocks.listDirectory.mockReset()
+  fsMocks.fileExists.mockReset().mockResolvedValue(false)
 })
 
 describe("WorkflowEditorView", () => {
@@ -313,5 +325,123 @@ describe("装载抛错兜底", () => {
     render(<WorkflowEditorView projectPath="C:/proj" />)
     await waitFor(() => expect(screen.getByTestId("workflow-editor-view")).toBeTruthy())
     expect(screen.getByTestId("workflow-templates")).toBeTruthy()
+  })
+})
+
+describe("MOD-11 DAG 拓扑画布与互动影游画布", () => {
+  it("buildWorkflowDagGraph 为全部技能阶段与 P0 硬门生成变量作用域及锁定标记", () => {
+    const dag = buildWorkflowDagGraph({
+      workflowModeOverride: "strict",
+      consensusEnabled: "enabled",
+      literaryPolishAfterGate: "inherit",
+      disabledSkillStages: ["pre_write_prompt"],
+      disabledHookIds: ["builtin.ced-soft-report"],
+      customDisabledHookIdsText: "",
+      chapterExtraInstructions: "",
+      volumeExtraInstructions: "",
+      customChapterSectionsText: "",
+      customVolumeSectionsText: "",
+      updatedAt: "",
+    })
+
+    const p0Node = dag.nodes.find((n) => n.id === "p0-consistency-gate")
+    expect(p0Node?.data).toMatchObject({
+      group: "fixed",
+      locked: true,
+      toggled: false,
+      enabled: true,
+    })
+    expect(p0Node?.data.lockReason).toContain("P0")
+    expect(p0Node?.data.inputs).toContain("draftContent")
+    expect(p0Node?.data.outputs).toContain("consistencyVerdict")
+
+    for (const stage of WORKFLOW_SKILL_STAGES) {
+      const stageNode = dag.nodes.find((n) => n.id === stage)
+      expect(stageNode?.data.group).toBe("free")
+      expect(stageNode?.data.locked).toBe(false)
+      expect(stageNode?.data.toggled).toBe(true)
+      expect(stageNode?.data.enabled).toBe(stage !== "pre_write_prompt")
+    }
+
+    const sampleFilm = buildInteractiveFilmFlowGraph(null)
+    expect(sampleFilm.usingSample).toBe(true)
+    expect(sampleFilm.diagnostics).toEqual([])
+    expect(sampleFilm.nodes).toHaveLength(DEFAULT_INTERACTIVE_FILM_SAMPLE.nodes.length)
+    expect(sampleFilm.inkPreview).toContain("=== start ===")
+  })
+
+  it("DAG tab 在无 ResizeObserver 与有 ResizeObserver 时均稳定渲染变量作用域与 P0 锁，支持切换 Free 阶段", async () => {
+    fsMocks.readFile.mockRejectedValue(new Error("missing"))
+    render(<WorkflowEditorView projectPath="C:/proj" />)
+    await waitFor(() => expect(screen.getByTestId("workflow-tab-dag")).toBeTruthy())
+
+    // 1) 无 ResizeObserver 环境下切换到 DAG tab 不报错，且无嵌套交互按钮（a11y 守卫）
+    fireEvent.click(screen.getByTestId("workflow-tab-dag"))
+    expect(screen.getByTestId("workflow-dag-canvas")).toBeTruthy()
+    const nodeList = screen.getByTestId("workflow-dag-node-list")
+    expect(
+      nodeList.querySelectorAll('button button, button [role="button"], [role="button"] button, [role="button"] [role="button"]').length,
+    ).toBe(0)
+    const p0Card = screen.getByTestId("workflow-dag-node-p0-consistency-gate")
+    expect(p0Card.getAttribute("role")).toBeNull()
+    expect(p0Card.getAttribute("data-locked")).toBe("true")
+    expect(p0Card.getAttribute("data-toggled")).toBe("false")
+    expect(p0Card.textContent).toContain("固定 Fixed")
+    expect(screen.getByTestId("workflow-dag-node-pre_write_prompt").textContent).toContain("自由 Free")
+    expect(screen.getByTestId("workflow-dag-p0-lock").textContent).toContain("P0")
+
+    // 2) 点击 Free 阶段开关同步回表单
+    fireEvent.click(screen.getByTestId("workflow-dag-toggle-pre_write_prompt"))
+    fireEvent.click(screen.getByTestId("workflow-tab-form"))
+    expect((screen.getByTestId("workflow-disable-stage-pre_write_prompt") as HTMLInputElement).checked).toBe(true)
+
+    // 3) 安装 ResizeObserver 后挂载真实 @xyflow/react 画布，并校验独立头部选择按钮与画布卡片 i18n
+    cleanup()
+    setupDomGlobals()
+    render(<WorkflowEditorView projectPath="C:/proj" />)
+    await waitFor(() => expect(screen.getByTestId("workflow-tab-dag")).toBeTruthy())
+    fireEvent.click(screen.getByTestId("workflow-tab-dag"))
+    expect(screen.getByTestId("workflow-dag-inspector")).toBeTruthy()
+    const flowP0Card = screen.queryByTestId("workflow-flow-card-p0-consistency-gate")
+    if (flowP0Card) {
+      expect(flowP0Card.textContent).toContain("固定 Fixed")
+    }
+    fireEvent.click(screen.getByTestId("workflow-dag-select-draft-write"))
+    expect(screen.getByTestId("workflow-dag-inspector").textContent).toContain("draft-write")
+    expect(screen.getByTestId("workflow-dag-select-draft-write").getAttribute("aria-pressed")).toBe("true")
+  })
+
+  it("互动影游画布 tab：缺省使用内置示例，存在项目图时加载并展示校验告警且可切换示例", async () => {
+    setupDomGlobals()
+    fsMocks.readFile.mockRejectedValue(new Error("missing"))
+    const { rerender } = render(<WorkflowEditorView projectPath="C:/proj" />)
+    await waitFor(() => expect(screen.getByTestId("workflow-tab-film")).toBeTruthy())
+
+    fireEvent.click(screen.getByTestId("workflow-tab-film"))
+    expect(screen.getByTestId("film-dag-canvas")).toBeTruthy()
+    expect(screen.getByTestId("film-diagnostics-panel")).toBeTruthy()
+    expect(screen.getByTestId("film-diagnostics-panel").textContent).toContain("0 项告警")
+    expect(screen.getByTestId("film-ink-preview").textContent).toContain("=== start ===")
+
+    // 存在项目影游图（含孤儿告警）→ 加载并支持切换内置示例
+    fsMocks.fileExists.mockImplementation(async (p: string) => p.endsWith("interactive-graph.json"))
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      if (p.endsWith("interactive-graph.json")) {
+        return JSON.stringify({
+          version: 1,
+          startId: "s0",
+          nodes: [
+            { id: "s0", kind: "knot", title: "开端", text: "起点" },
+            { id: "orphan_n", kind: "stitch", title: "孤儿分支", text: "孤立" },
+          ],
+          edges: [],
+        })
+      }
+      throw new Error("missing")
+    })
+    rerender(<WorkflowEditorView projectPath="C:/proj2" />)
+    await waitFor(() => expect(screen.getByTestId("film-diagnostics-panel").textContent).toContain("1 项图校验告警"))
+    fireEvent.click(screen.getByTestId("film-toggle-sample"))
+    expect(screen.getByTestId("film-diagnostics-panel").textContent).toContain("0 项告警")
   })
 })

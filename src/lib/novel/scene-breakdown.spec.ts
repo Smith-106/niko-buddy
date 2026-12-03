@@ -650,3 +650,32 @@ describe("EPIC-002 / ADR-30: deleteChapterScenes (cascade-delete co-located)", (
     await expect(deleteChapterScenes("/P", "3")).resolves.toBeUndefined()
   })
 })
+
+describe("MOD-09 决策点因果链字段解析与向后兼容", () => {
+  it("解析 causalDecisionPoint 与 decisionTriggers，并可提取因果链摘要", async () => {
+    const { runSceneBreakdown, extractSceneCausalChain } = await import("./scene-breakdown")
+    const stream = JSON.stringify([
+      {
+        sceneId: "scene-1",
+        sceneTitle: "密道抉择",
+        location: "旧屋地下室",
+        characters: ["林渊"],
+        goal: "决定是否交出钥匙",
+        tension: "追兵已至门外",
+        beat: "转折",
+        causalDecisionPoint: "林渊伪装妥协以换取对方口供",
+        decisionTriggers: ["发现对方袖口有宗门徽记", "退路已被封死"],
+      },
+    ])
+    streamChatMock.mockImplementation(async (_c: unknown, _m: unknown, callbacks: StreamCallbacks) => {
+      streamTokens(stream, callbacks)
+    })
+
+    const result = await runSceneBreakdown("蓝图", contextPack)
+    expect(result.scenes[0]?.causalDecisionPoint).toBe("林渊伪装妥协以换取对方口供")
+    expect(result.scenes[0]?.decisionTriggers).toEqual(["发现对方袖口有宗门徽记", "退路已被封死"])
+    const chain = extractSceneCausalChain(result.scenes)
+    expect(chain).toHaveLength(1)
+    expect(chain[0]?.sceneId).toBe("scene-1")
+  })
+})

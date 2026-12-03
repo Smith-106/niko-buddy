@@ -12,6 +12,7 @@ import {
   setupDomGlobals,
 } from "@/test-helpers/component-test-utils"
 import { GraphView } from "./graph-view"
+import { GraphInsightsPanel } from "./graph-insights-panel"
 import Graph from "graphology"
 import { HighlightManager } from "./sigma-graph-views"
 import { MindMapGraphView } from "./mindmap-views"
@@ -93,6 +94,8 @@ const mocks = vi.hoisted(() => {
     writeFileAtomic: vi.fn(),
     createDirectory: vi.fn(),
     fileExists: vi.fn(),
+    pickOpen: vi.fn(),
+    pickSave: vi.fn(),
     buildWikiGraph: vi.fn(),
     loadForeshadowingTracker: vi.fn(),
     embedPage: vi.fn(),
@@ -140,6 +143,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       writeFileAtomic: mocks.writeFileAtomic,
       createDirectory: mocks.createDirectory,
       fileExists: mocks.fileExists,
+      pickOpen: mocks.pickOpen,
+      pickSave: mocks.pickSave,
       openProject: mocks.openMocks.openProject,
     
   }
@@ -409,6 +414,8 @@ function resetBaseline(): void {
   mocks.writeFileAtomic.mockReset()
   mocks.createDirectory.mockReset()
   mocks.fileExists.mockReset()
+  mocks.pickOpen.mockReset()
+  mocks.pickSave.mockReset()
   mocks.loadForeshadowingTracker.mockReset()
   mocks.embedPage.mockReset()
   mocks.fa2.assign.mockClear()
@@ -3811,6 +3818,116 @@ describe("GraphView — W6 分支补齐（本轮战役）", () => {
     await waitFor(() => {
       expect(liveGraph().getNodeAttribute("n1", "insightHighlight")).toBe(true)
     })
+    unmount()
+  })
+})
+
+describe("MOD-12 GraphView .canvas 导出/导入预览与 GraphInsightsPanel", () => {
+  beforeEach(() => {
+    resetBaseline()
+    setupDomGlobals()
+    if (typeof Element !== "undefined" && typeof Element.prototype.scrollIntoView !== "function") {
+      Element.prototype.scrollIntoView = vi.fn() as never
+    }
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    localStorage.clear()
+    delete (Element.prototype as unknown as Record<string, unknown>).scrollIntoView
+  })
+
+  it("导出 .canvas 通过 pickSave 写入合法 JSON Canvas 1.0 文档并提示成功", async () => {
+    mocks.findSurprisingConnections.mockReturnValue([])
+    mocks.detectKnowledgeGaps.mockReturnValue([])
+    mocks.pickSave.mockResolvedValueOnce("/p/test/out.canvas")
+    mocks.writeFileAtomic.mockResolvedValueOnce(undefined)
+    const { unmount } = await renderLoadedGraph()
+
+    fireEvent.click(screen.getByTestId("graph-export-canvas-btn"))
+    await waitFor(() => expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(1))
+    const [outPath, raw] = mocks.writeFileAtomic.mock.calls[0] as [string, string]
+    expect(outPath).toBe("/p/test/out.canvas")
+    const parsed = JSON.parse(raw) as { nodes: unknown[]; edges: unknown[]; groups: unknown[] }
+    expect(Array.isArray(parsed.nodes)).toBe(true)
+    expect(Array.isArray(parsed.edges)).toBe(true)
+    expect(Array.isArray(parsed.groups)).toBe(true)
+    expect(mocks.openMocks.toastSuccess).toHaveBeenCalled()
+    unmount()
+  })
+
+  it("导入 .canvas 先校验与预览差异，仅点击确认合并后才更新图谱", async () => {
+    mocks.findSurprisingConnections.mockReturnValue([])
+    mocks.detectKnowledgeGaps.mockReturnValue([])
+    const { unmount } = await renderLoadedGraph()
+
+    fireEvent.click(screen.getByTestId("graph-import-canvas-btn"))
+    expect(screen.getByTestId("graph-canvas-import-panel")).toBeTruthy()
+
+    // 1) 非法 JSON → 展示校验错误，不修改图谱
+    fireEvent.change(screen.getByTestId("graph-import-canvas-textarea"), { target: { value: "{bad" } })
+    fireEvent.click(screen.getByTestId("graph-import-canvas-parse-btn"))
+    expect(screen.getByTestId("graph-canvas-import-error")).toBeTruthy()
+    expect(screen.queryByTestId("graph-canvas-import-preview")).toBeNull()
+
+    // 2) 合法 JSON Canvas 1.0（通过选择文件触发）→ 预览新增节点与连线
+    const incomingCanvas = JSON.stringify({
+      nodes: [
+        { id: "n1", type: "text", x: 0, y: 0, width: 200, height: 80, text: "Alpha", color: "1" },
+        { id: "canvas-new", type: "text", x: 260, y: 0, width: 200, height: 80, text: "新设定节点", color: "1" },
+      ],
+      edges: [
+        { id: "e-new", fromNode: "n1", fromSide: "right", toNode: "canvas-new", toSide: "left", label: "BELONGS_TO" },
+      ],
+    })
+    mocks.pickOpen.mockResolvedValueOnce("/p/test/import.canvas")
+    mocks.readFile.mockResolvedValueOnce(incomingCanvas)
+    fireEvent.click(screen.getByTestId("graph-import-canvas-pick-btn"))
+    await waitFor(() => expect(screen.getByTestId("graph-canvas-import-preview")).toBeTruthy())
+
+    // 未点确认前，图谱节点尚未合并
+    const liveBefore = sigma.getGraph() as { hasNode: (id: string) => boolean }
+    expect(liveBefore.hasNode("canvas-new")).toBe(false)
+
+    // 确认合并 → 图谱出现新节点
+    fireEvent.click(screen.getByTestId("graph-canvas-confirm-merge"))
+    await waitFor(() => {
+      const liveAfter = sigma.getGraph() as { hasNode: (id: string) => boolean }
+      expect(liveAfter.hasNode("canvas-new")).toBe(true)
+    })
+    unmount()
+  })
+
+  it("GraphInsightsPanel 支持渲染意外连接与知识缺口、点击高亮与关闭/忽略", () => {
+    const onClose = vi.fn()
+    const onDismiss = vi.fn()
+    const onHighlight = vi.fn()
+    const { unmount } = render(
+      <GraphInsightsPanel
+        surprisingConns={[
+          { source: makeNode({ id: "n1", label: "Alpha" }), target: makeNode({ id: "n2", label: "Beta" }), reasons: ["跨社区"], key: "k1" } as never,
+        ]}
+        knowledgeGaps={[
+          { type: "isolated-node", title: "孤立缺口", description: "缺少连线", nodeIds: ["n1"], suggestion: "补充关系" } as never,
+        ]}
+        dismissedInsights={new Set()}
+        highlightedNodes={new Set()}
+        onClose={onClose}
+        onDismissConnection={onDismiss}
+        onHighlightNodes={onHighlight}
+      />,
+    )
+    expect(screen.getByText("Alpha ↔ Beta")).toBeTruthy()
+    expect(screen.getByText("孤立缺口")).toBeTruthy()
+    fireEvent.click(screen.getByText("Alpha ↔ Beta"))
+    expect(onHighlight).toHaveBeenCalledWith(new Set(["n1", "n2"]))
+    fireEvent.click(screen.getByText("孤立缺口"))
+    expect(onHighlight).toHaveBeenCalledWith(new Set(["n1"]))
+    const closeBtns = screen.getAllByLabelText("关闭洞察")
+    fireEvent.click(closeBtns[0])
+    expect(onClose).toHaveBeenCalledTimes(1)
+    fireEvent.click(closeBtns[1])
+    expect(onDismiss).toHaveBeenCalledWith("k1", false)
     unmount()
   })
 })

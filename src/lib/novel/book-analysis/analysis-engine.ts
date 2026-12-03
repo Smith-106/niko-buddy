@@ -13,6 +13,7 @@ import { createDirectory, writeFile, readFile, listDirectory } from "@/commands/
 import { normalizePath, joinPath } from "@/lib/path-utils"
 import { fingerprintFileSample } from "./content-fingerprint"
 import { findBookLibraryEntry, upsertBookLibraryEntry } from "./library-store"
+import { readNormalizedImportSource } from "../chapter-import"
 import { logger, toErrorMessage } from "@/lib/utils"
 
 export interface SplitNovelTextChapter {
@@ -171,6 +172,16 @@ async function createAnalysisDirectories(projectPath: string, bookId: string): P
   return bookPath
 }
 
+/** 读取并归一化拆书输入文件（TXT/MD/HTML/EPUB + QualityGate 清洗） */
+async function readNormalizedAnalysisSource(sourcePath: string): Promise<string> {
+  try {
+    const { gate } = await readNormalizedImportSource(sourcePath)
+    return gate.cleanedText
+  } catch (error) {
+    throw new Error(`读取文件失败: ${toErrorMessage(error)}`)
+  }
+}
+
 /**
  * 读取并拆分小说章节
  */
@@ -192,13 +203,8 @@ export async function splitNovelIntoChapters(
     percentage: 0,
   })
 
-  // 读取源文件 + 算指纹（feature/book-analysis-reuse：先读后算 hash）
-  let content: string
-  try {
-    content = await readFile(sourcePath)
-  } catch (error) {
-    throw new Error(`读取文件失败: ${toErrorMessage(error)}`)
-  }
+  // 读取并归一化源文件（支持 TXT/MD/HTML/EPUB 与质量门清洗；feature/book-analysis-reuse：先读后算 hash）
+  const content = await readNormalizedAnalysisSource(sourcePath)
   const contentHash = fingerprintFileSample(content)
   const normalizedSource = normalizePath(sourcePath)
 

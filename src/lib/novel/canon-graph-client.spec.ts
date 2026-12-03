@@ -9,7 +9,9 @@ import {
   assertNoHandleLeak,
   getFactsKnownBy,
   getFactsKnownByPaged,
+  projectEdge,
   queryCanonEdgesBatch,
+  queryCanonFactsByEvidenceSpan,
   queryEpisodesByChapter,
   searchCanonHybrid,
 } from "./canon-graph-client"
@@ -265,8 +267,105 @@ describe("searchCanonHybrid（S2-PR3 Canon 混合检索）", () => {
     ])
   })
 
+  it("支持透传可选 queryEmbedding 与 budgetMs 至 canon_search", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      cache_hit: false,
+      max_revision: 6,
+      hits: [],
+    })
+    await searchCanonHybrid("proj-1", "林渊", {
+      limit: 4,
+      budgetMs: 300,
+      queryEmbedding: [0.1, 0.2, 0.3],
+    })
+    expect(invoke).toHaveBeenCalledWith("canon_search", {
+      projectId: "proj-1",
+      query: "林渊",
+      entityType: null,
+      chapterMin: null,
+      chapterMax: null,
+      limit: 4,
+      budgetMs: 300,
+      queryEmbedding: [0.1, 0.2, 0.3],
+    })
+  })
+
   it("invoke 抛错时优雅降级返回 []", async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("tauri unavailable"))
     await expect(searchCanonHybrid("proj-1", "林渊")).resolves.toEqual([])
+  })
+})
+
+describe("MOD-16 evidenceSpan 投影与偏移查询辅助", () => {
+  it("projectEdge 透传规范化 evidenceSpan 且守卫禁句柄，queryCanonFactsByEvidenceSpan 按章/段检索", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      max_revision: 10,
+      edges: [
+        {
+          id: "e-span-1",
+          source_id: "林渊",
+          target_id: "青铜钥匙",
+          predicate: "持有",
+          edge_kind: "world_fact",
+          known_by: ["林渊"],
+          digest: "d-span-1",
+          evidence_span: {
+            chapter_number: 4,
+            paragraph_index: 2,
+            char_start: 12,
+            char_end: 24,
+            quote: "林渊取出青铜钥匙",
+          },
+        },
+        {
+          id: "e-span-2",
+          source_id: "沈鸢",
+          target_id: "旧屋",
+          predicate: "前往",
+          edge_kind: "world_fact",
+          evidence_span: {
+            chapter_number: 5,
+            paragraph_index: 1,
+            char_start: 0,
+            char_end: 10,
+          },
+        },
+      ],
+    })
+
+    const facts = await queryCanonFactsByEvidenceSpan("proj-1", {}, { chapterNumber: 4, paragraphIndex: 2 })
+    expect(facts).toHaveLength(1)
+    expect(facts[0]?.id).toBe("e-span-1")
+    expect(facts[0]?.evidenceSpan).toEqual({
+      chapterNumber: 4,
+      paragraphIndex: 2,
+      charStart: 12,
+      charEnd: 24,
+      quote: "林渊取出青铜钥匙",
+    })
+    expect(facts[0]).not.toHaveProperty("known_by")
+    expect(facts[0]).not.toHaveProperty("digest")
+
+    const directFact = projectEdge({
+      id: "e-direct",
+      source_id: "林渊",
+      target_id: "黑剑",
+      predicate: "持有",
+      edge_kind: "world_fact",
+      evidence_span: {
+        chapter_number: 2,
+        paragraph_index: 3,
+        char_start: 10,
+        char_end: 25,
+        quote: "黑剑出鞘",
+      },
+    })
+    expect(directFact.evidenceSpan).toEqual({
+      chapterNumber: 2,
+      paragraphIndex: 3,
+      charStart: 10,
+      charEnd: 25,
+      quote: "黑剑出鞘",
+    })
   })
 })

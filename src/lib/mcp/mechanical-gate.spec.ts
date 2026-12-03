@@ -16,17 +16,29 @@ import {
   type MechanicalGateSummary,
 } from "./mechanical-gate"
 
-/** 生成一段自然、干净、在默认字数规格区间（2200–3500 字）内且句长分布自然的中文正文。 */
+/** 生成一段自然、干净、无同章段首/跨段句式重复且在默认字数规格区间（2200–3500 字）内的中文正文。 */
 function buildCleanChapterProse(repeat = 46): string {
-  const paragraphs = [
-    "雨点敲在青石板上，檐水顺着瓦沟滴进窄巷。陈砚把油纸伞靠在门槛边，掏出铜钥匙试了两下，生锈的锁芯卡住半圈才咔嗒松开。",
-    "堂屋里黑着。桌上只剩半碗凉茶，旁边压着一张折成方块的借条。他伸手碰了碰碗沿，瓷壁已经透凉，屋主离去至少有两个时辰。",
-    "巷口忽有木轮碾过石缝的吱呀声。卖豆腐的老周推车路过，隔着雨帘朝街尾喊了半句收摊，脚步随即拐进东侧岔道，巷子里很快恢复冷清。",
-    "借条背面用炭笔抄着三个门牌号，墨迹被雨水洇开一角，最底下这道数字只剩半道弧线。他把纸折回原样，塞进袖袋内侧，顺手掩上木门。",
+  const leadsA = [
+    "青石", "檐水", "窄巷", "门槛", "铜锁", "堂屋", "凉茶", "借条",
+    "木轮", "豆腐", "岔道", "炭笔", "袖袋", "屋檐", "窗纸", "灯芯",
+    "账册", "石阶", "灰瓦", "竹篱", "风铃", "井栏", "药碾", "茶盏",
   ]
+  const leadsB = ["边上", "深处", "外头", "旁边"]
+  const tags = "零一二三四五六七八九十甲乙丙丁戊己庚辛壬癸子丑寅卯辰巳午未申酉戌亥"
   const out: string[] = []
   for (let i = 0; i < repeat; i += 1) {
-    out.push(paragraphs[i % paragraphs.length]!)
+    const lead = `${leadsA[i % leadsA.length]}${leadsB[Math.floor(i / leadsA.length) % leadsB.length]}`
+    const tag = `${leadsA[(i * 5 + 1) % leadsA.length]}${tags[i % tags.length]}`
+    const variant = i % 4
+    if (variant === 0) {
+      out.push(`${lead}静落，雨点敲${tag}石阶。陈砚倚伞${tag}，掏铜匙试${tag}旧锁芯，半圈松脱。檐水滴${tag}青苔，院门仍虚掩。`)
+    } else if (variant === 1) {
+      out.push(`${lead}幽暗，案上留${tag}凉茶。他探指触${tag}瓷壁，冰凉彻骨，主客散于${tag}前。借条压${tag}桌角，折痕犹新。`)
+    } else if (variant === 2) {
+      out.push(`${lead}微响，卖菜老周推${tag}木车过街。车轮碾${tag}石缝，隔雨喊收摊，拐入${tag}东巷。街尾复归${tag}静谧。`)
+    } else {
+      out.push(`${lead}湿润，纸背抄${tag}门牌号。墨迹洇开${tag}角落，他折纸入${tag}袖袋，轻掩木门。风过${tag}檐角，夜色沉静。`)
+    }
   }
   return out.join("\n\n")
 }
@@ -429,6 +441,41 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     }
   })
 
+  it("AXIS-A-OBS-1: book-rules.json 存在错拼字段时透传 schemaErrors 触发 P0 consistency 阻断", async () => {
+    const report = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: buildCleanChapterProse(46), chapterNumber: 2 },
+      makeDeps({
+        readFileText: async (path) => {
+          if (path.endsWith("/.novel/book-rules.json")) {
+            return JSON.stringify({ version: "1.0", prohibtions: ["灭世禁忌词"] })
+          }
+          throw new Error("ENOENT")
+        },
+      }),
+    )
+    expect(report.metrics.bookRules.loaded).toBe(true)
+    expect(report.metrics.bookRules.verdict).toBe("violate")
+    expect(report.metrics.bookRules.schemaErrors?.some((e) => e.path === "prohibtions")).toBe(true)
+    expect(report.summary.verdict).toBe("fail")
+    expect(report.summary.blockingGate).toBe("consistency")
+    expect(
+      report.issues.some((i) => i.priority === "P0" && i.evidence === "book_rules_schema_error: prohibtions"),
+    ).toBe(true)
+
+    const compactReport = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: buildCleanChapterProse(46), chapterNumber: 2, detailLevel: "compact" },
+      makeDeps({
+        readFileText: async (path) => {
+          if (path.endsWith("/.novel/book-rules.json")) {
+            return JSON.stringify({ version: "1.0", prohibtions: ["灭世禁忌词"] })
+          }
+          throw new Error("ENOENT")
+        },
+      }),
+    )
+    expect(compactReport.metricsSummary.bookRulesVerdict).toBe("violate")
+  })
+
   // ── P1-B2: detailLevel("compact" | "full") / summary / dedupe / workflowHint ──
 
   it("P1-B2(1): 缺省与显式 detailLevel=full 均保留全量结构，并附带 detailLevel/summary/workflowHint", async () => {
@@ -674,5 +721,56 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     expect(buildMechanicalGateWorkflowHint(warnOnly)).toContain("2 项 P1 警告")
     expect(buildMechanicalGateWorkflowHint(passPending)).toContain("pending")
     expect(buildMechanicalGateWorkflowHint(passPending)).toContain("context.prepare_write")
+  })
+
+  it("SPEC-A2: compact 与 full 模式均暴露 tierAudit / repeatedOpenings(H11) / distanceRepetitions(X20) 与 P1 警告，且干净正文零误报", async () => {
+    const cleanFull = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: buildCleanChapterProse(46), chapterNumber: 5 },
+      makeDeps(),
+    )
+    const cleanCompact = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: buildCleanChapterProse(46), chapterNumber: 5, detailLevel: "compact" },
+      makeDeps(),
+    )
+    expect(cleanFull.verdict).toBe("mechanical_pass_pending_semantic")
+    expect(cleanFull.metrics.deAiSignals?.repeatedOpenings).toEqual([])
+    expect(cleanFull.metrics.deAiSignals?.distanceRepetitions).toEqual([])
+    expect(cleanCompact.metricsSummary.tier1aHits).toBe(0)
+    expect(cleanCompact.metricsSummary.repeatedOpeningCount).toBe(0)
+    expect(cleanCompact.metricsSummary.distanceRepetitionCount).toBe(0)
+
+    const noisyProse = [
+      "陈砚站在廊下，窗外的铜铃轻响不停，毫无疑问事情远没有表面那么简单。",
+      "陈砚站在廊下，只见檐角滴水落进青苔。",
+      "卖茶人收起竹筐，沿石阶转身离开。",
+      "陈砚站在廊下，窗外的铜铃轻响不停，众人一时无言。",
+    ].join("\n\n")
+
+    const fullReport = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: noisyProse, targetChars: 300 },
+      makeDeps(),
+    )
+    const compactReport = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: noisyProse, targetChars: 300, detailLevel: "compact" },
+      makeDeps(),
+    )
+
+    expect(fullReport.metrics.deAiSignals?.tierAudit?.tier1a.hitCount).toBeGreaterThan(0)
+    expect(fullReport.metrics.deAiSignals?.repeatedOpenings.some((h) => h.opening.startsWith("陈砚"))).toBe(true)
+    expect(fullReport.metrics.deAiSignals?.distanceRepetitions.some((h) => h.phrase === "窗外的铜铃轻响不停")).toBe(true)
+
+    const p1AntiAiMsgs = fullReport.gates.anti_ai.issues
+      .filter((i) => i.severity === "warning" && i.type === "anti_ai")
+      .map((i) => i.message)
+      .join("\n")
+    expect(p1AntiAiMsgs).toContain("分级去 AI 味子分警告")
+    expect(p1AntiAiMsgs).toContain("同章段首重复")
+    expect(p1AntiAiMsgs).toContain("跨段远距句式重复")
+
+    expect(compactReport.metricsSummary.tier1aHits).toBeGreaterThan(0)
+    expect(compactReport.metricsSummary.tier1ABWeightedScore).toBeGreaterThanOrEqual(0)
+    expect(compactReport.metricsSummary.repeatedOpeningCount).toBeGreaterThan(0)
+    expect(compactReport.metricsSummary.distanceRepetitionCount).toBeGreaterThan(0)
+    expect(compactReport.issues.some((i) => i.priority === "P1" && i.severity === "warning" && i.type === "anti_ai")).toBe(true)
   })
 })

@@ -3,6 +3,7 @@ import type { ContextPack } from "@/lib/novel/context-engine"
 import { streamChat, combineAbortSignals, isRequestCancelledError, type ChatMessage } from "@/lib/llm-client"
 import {
   buildDimensionReviewPrompt,
+  DIMENSION_REVIEW_JSON_SCHEMA,
   parseDimensionReviewResult,
   reviewChapterDimension,
   type SixReviewDimensionDefinition,
@@ -116,6 +117,8 @@ async function debateCall(
     {
       temperature: getNovelRoleTemperature(roleKey),
       reasoning: { mode: (novelConfig ?? useWikiStore.getState().novelConfig).reviewReasoningEffort ?? "high" },
+      utilityRole: "review",
+      jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
       ...(promptCacheKey ? { promptCacheKey } : {}),
       ...(traceRunId ? { traceRunId } : {}),
     },

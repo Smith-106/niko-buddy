@@ -17,6 +17,47 @@ import type { Foreshadowing } from "./foreshadowing-tracker"
 export interface EditDiff {
   before: string
   after: string
+  /** 可选：本次被修改的章节号（下游大于该章号的章节参与 stale 判定）。 */
+  editedChapterNumber?: number
+}
+
+export interface DownstreamChapterRef {
+  chapterNumber: number
+  chapterId?: string
+  title?: string
+  summary?: string
+  content?: string
+  entities?: readonly string[]
+}
+
+export interface StaleChapterMark {
+  chapterNumber: number
+  chapterId?: string
+  title?: string
+  stale: true
+  reason: string
+  affectedEntities: string[]
+}
+
+export interface ReplanChapterDraftItem {
+  chapterNumber: number
+  chapterId?: string
+  title?: string
+  action: "recheck_continuity" | "replan_outline"
+  reason: string
+  affectedEntities: string[]
+  suggestedPrompts: string[]
+}
+
+export interface BoundedReplanDraft {
+  status: "pending_draft"
+  draftOnly: true
+  riskLevel: EditRiskLevel
+  totalStaleChapters: number
+  boundedCount: number
+  truncated: boolean
+  items: ReplanChapterDraftItem[]
+  summary: string
 }
 
 export interface EditImpactStores {
@@ -24,6 +65,10 @@ export interface EditImpactStores {
   foreshadows?: readonly Foreshadowing[]
   subplots?: readonly { id: string; title: string }[]
   characters?: readonly { id: string; characterName: string }[]
+  /** 可选：下游章节摘要/实体引用清单，用于标记受波及下游章节 stale=true。 */
+  downstreamChapters?: readonly DownstreamChapterRef[]
+  editedChapterNumber?: number
+  changedTerms?: readonly string[]
 }
 
 export type EditImpactCategory = "canon_edge" | "foreshadowing" | "subplot" | "character"
@@ -45,6 +90,7 @@ export interface EditImpactResult {
   affectedCharacters: { id: string; characterName: string }[]
   riskLevel: EditRiskLevel
   rationale: string[]
+  staleChapters: StaleChapterMark[]
 }
 
 /** 从文本中提取实体提及（子串匹配，大小写不敏感）。 */
@@ -75,6 +121,7 @@ export function analyzeEditImpact(diff: EditDiff, stores: EditImpactStores = {})
       affectedCharacters: [],
       riskLevel: "low",
       rationale: ["编辑前后文本一致，零冲击。"],
+      staleChapters: [],
     }
   }
 
@@ -122,9 +169,19 @@ export function analyzeEditImpact(diff: EditDiff, stores: EditImpactStores = {})
   let riskLevel: EditRiskLevel = "low"
   if (affectedEdges.some((e) => e.edge_kind === "world_fact" || e.edge_kind === "arc")) {
     riskLevel = "high"
-  } else if (affected.length > 0) {
+  } else if (affected.length > 0 || (stores.changedTerms?.length ?? 0) > 0) {
     riskLevel = "medium"
   }
+
+  const impactedNames = collectImpactedEntityNames(
+    affectedCharacters,
+    affectedForeshadows,
+    affectedSubplots,
+    affectedEdges,
+    stores.changedTerms,
+  )
+  const editedChapter = diff.editedChapterNumber ?? stores.editedChapterNumber ?? 0
+  const staleChapters = computeStaleDownstreamChapters(stores.downstreamChapters, impactedNames, editedChapter)
 
   return {
     affectedEntities: affected,
@@ -134,5 +191,98 @@ export function analyzeEditImpact(diff: EditDiff, stores: EditImpactStores = {})
     affectedCharacters,
     riskLevel,
     rationale,
+    staleChapters,
+  }
+}
+
+function collectImpactedEntityNames(
+  characters: readonly { characterName: string }[],
+  foreshadows: readonly Foreshadowing[],
+  subplots: readonly { title: string }[],
+  edges: readonly CanonEdge[],
+  changedTerms?: readonly string[],
+): string[] {
+  const names = new Set<string>()
+  for (const c of characters) if (c.characterName.trim()) names.add(c.characterName.trim())
+  for (const f of foreshadows) if (f.name.trim()) names.add(f.name.trim())
+  for (const s of subplots) if (s.title.trim()) names.add(s.title.trim())
+  for (const e of edges) {
+    if (e.source_id.trim()) names.add(e.source_id.trim())
+    if (e.target_id.trim()) names.add(e.target_id.trim())
+  }
+  for (const t of changedTerms ?? []) if (t.trim()) names.add(t.trim())
+  return [...names]
+}
+
+function computeStaleDownstreamChapters(
+  downstream: readonly DownstreamChapterRef[] | undefined,
+  impactedNames: readonly string[],
+  editedChapter: number,
+): StaleChapterMark[] {
+  if (!downstream || downstream.length === 0 || impactedNames.length === 0) return []
+  const marks: StaleChapterMark[] = []
+  const sorted = [...downstream].sort((a, b) => a.chapterNumber - b.chapterNumber)
+  for (const ch of sorted) {
+    if (ch.chapterNumber <= editedChapter) continue
+    const corpus = [ch.title ?? "", ch.summary ?? "", ch.content ?? "", ...(ch.entities ?? [])].join("\n")
+    const hits = impactedNames.filter(
+      (name) => (ch.entities ?? []).some((e) => e.toLowerCase() === name.toLowerCase()) || mentions(corpus, name),
+    )
+    if (hits.length === 0) continue
+    marks.push({
+      chapterNumber: ch.chapterNumber,
+      ...(ch.chapterId ? { chapterId: ch.chapterId } : {}),
+      ...(ch.title ? { title: ch.title } : {}),
+      stale: true,
+      reason: `上游设定/前章变更波及实体：${hits.join("、")}`,
+      affectedEntities: hits,
+    })
+  }
+  return marks
+}
+
+/**
+ * MOD-03 Draft-first 有界重规划草案生成器：只产待审草案（status="pending_draft"），
+ * 绝不直接覆写正式章节或正式大纲。
+ */
+export function buildBoundedReplanDraft(
+  impactResult: EditImpactResult,
+  options?: { maxChapters?: number },
+): BoundedReplanDraft {
+  const maxChapters = Math.max(1, Math.min(20, options?.maxChapters ?? 5))
+  const sortedStale = [...impactResult.staleChapters].sort((a, b) => a.chapterNumber - b.chapterNumber)
+  const bounded = sortedStale.slice(0, maxChapters)
+  const action: ReplanChapterDraftItem["action"] =
+    impactResult.riskLevel === "high" ? "replan_outline" : "recheck_continuity"
+
+  const items: ReplanChapterDraftItem[] = bounded.map((mark) => ({
+    chapterNumber: mark.chapterNumber,
+    ...(mark.chapterId ? { chapterId: mark.chapterId } : {}),
+    ...(mark.title ? { title: mark.title } : {}),
+    action,
+    reason: mark.reason,
+    affectedEntities: [...mark.affectedEntities],
+    suggestedPrompts: [
+      `核查第 ${mark.chapterNumber} 章中「${mark.affectedEntities.join("、")}」的承接因果是否仍与上游新设定一致。`,
+      action === "replan_outline"
+        ? `仅在草案层调整第 ${mark.chapterNumber} 章章纲衔接，待用户 accept 后再落正式稿。`
+        : `保留既定主线走向，仅补齐受影响实体引用的衔接细节草案。`,
+    ],
+  }))
+
+  const summary =
+    items.length === 0
+      ? "下游无 stale 章节，无需生成重规划草案。"
+      : `已生成 ${items.length}/${sortedStale.length} 章有界重规划草案（Draft-first 待审，风险等级 ${impactResult.riskLevel}）。`
+
+  return {
+    status: "pending_draft",
+    draftOnly: true,
+    riskLevel: impactResult.riskLevel,
+    totalStaleChapters: sortedStale.length,
+    boundedCount: items.length,
+    truncated: sortedStale.length > items.length,
+    items,
+    summary,
   }
 }

@@ -240,4 +240,63 @@ describe("main-control-reference-tools", () => {
     expect(blockedBlock2Out.blocked).toBe(true)
     expect(blockedBlock2Out.message).toContain("tech 隔离断言失败")
   })
+
+  it("支持默认 165k SQLite 路径自动探测、显式 packPath 覆写、.git 路径阻断与缺失温和降级", async () => {
+    const inspectSpy = vi.fn().mockResolvedValue({
+      packPath: "E:/Book/.niko-buddy/reference-packs/corpus-165k-bm25.sqlite",
+      packId: "corpus-165k-bm25",
+      schemaVersion: "reference-pack/1.0",
+      totalPages: 165000,
+      sizeBytes: 1024000,
+      collectionCounts: { craft: 9000, lore: 120000, stem_ref: 36000 },
+    })
+    const searchSpy = vi.fn().mockResolvedValue({
+      packPath: "E:/Book/.niko-buddy/reference-packs/corpus-165k-bm25.sqlite",
+      query: "明代海禁",
+      matchMode: "and",
+      elapsedMs: 4.2,
+      rerankedWithMmr: true,
+      degraded: false,
+      hits: [],
+    })
+    const resolveSpy = vi.fn().mockResolvedValue("E:/Book/.niko-buddy/reference-packs/corpus-165k-bm25.sqlite")
+
+    const tools = createMainControlReferenceTools("E:/Book", {
+      resolvePackPath: resolveSpy,
+      inspectPack: inspectSpy,
+      searchPack: searchSpy,
+    })
+
+    const autoInspect = JSON.parse(await byName(tools, "inspect_reference_pack").execute!({}) as string)
+    expect(resolveSpy).toHaveBeenCalledWith("E:/Book")
+    expect(inspectSpy).toHaveBeenCalledWith(
+      "E:/Book/.niko-buddy/reference-packs/corpus-165k-bm25.sqlite",
+      { strict: true },
+    )
+    expect(autoInspect.packId).toBe("corpus-165k-bm25")
+
+    // 显式传入 params.packPath 时直接覆盖自动探测路径
+    await byName(tools, "search_reference_pack").execute!({
+      query: "明代海禁",
+      packPath: "D:/custom/my-165k.sqlite",
+    })
+    expect(searchSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({ packPath: "D:/custom/my-165k.sqlite", query: "明代海禁" }),
+    )
+
+    // .git 目录段路径应被立即拒绝
+    const gitErr = (await byName(tools, "search_reference_pack").execute!({
+      query: "明代海禁",
+      packPath: "E:/Book/.git/pack.sqlite",
+    })) as string
+    expect(gitErr).toContain("参数不合法")
+
+    // 未配置 mock inspect/search 且自动探测返回 null 时温和返回 unavailable
+    const noPackTools = createMainControlReferenceTools("E:/EmptyBook", {
+      resolvePackPath: vi.fn().mockResolvedValue(null),
+    })
+    const noPackOut = JSON.parse(await byName(noPackTools, "search_reference_pack").execute!({ query: "宋词" }) as string)
+    expect(noPackOut.unavailable).toBe(true)
+    expect(noPackOut.hits).toEqual([])
+  })
 })

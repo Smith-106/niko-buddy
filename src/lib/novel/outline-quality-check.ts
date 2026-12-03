@@ -12,6 +12,11 @@ import {
   checkEightNodeStructure,
   checkEmotionArc,
 } from "./rhythm-checker";
+import type { OutlineModel } from "./outline-model";
+import {
+  tryExtractOutlineModelForIoGate,
+  validateOutlineIoContractTree,
+} from "./outline-io-contract";
 
 export interface QualityCheckItem {
   category: string;
@@ -33,8 +38,26 @@ interface ChapterOutlineQualitySummary {
  * @param content - 卷纲 Markdown 完整内容
  * @returns 质量检查结果列表
  */
+export function runOutlineModelIoContractCheck(model: OutlineModel): QualityCheckItem {
+  const result = validateOutlineIoContractTree(model);
+  if (result.ok) {
+    return {
+      category: "进出口合同",
+      status: "pass",
+      message: result.summary,
+    };
+  }
+  return {
+    category: "进出口合同",
+    status: "error",
+    message: result.summary,
+    details: result.issues.map((i) => i.message),
+  };
+}
+
 export function runVolumeOutlineQualityCheck(
   content: string,
+  options?: { model?: OutlineModel },
 ): QualityCheckItem[] {
   const results: QualityCheckItem[] = [];
 
@@ -66,6 +89,12 @@ export function runVolumeOutlineQualityCheck(
 
   // 6. §GAP-89-01 收官卷专项检查（非收官卷恒 pass，零误伤）
   results.push(checkFinaleVolumeDiscipline(content));
+
+  // 7. MOD-02 卷/弧/章进出口合同树验证（仅在显式提供 model 或文本含结构化 OutlineModel 时追加，保持旧测试 6 项输出不变）
+  const resolvedModel = options?.model ?? tryExtractOutlineModelForIoGate(content);
+  if (resolvedModel) {
+    results.push(runOutlineModelIoContractCheck(resolvedModel));
+  }
 
   return results;
 }

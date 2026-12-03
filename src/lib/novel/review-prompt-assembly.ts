@@ -264,16 +264,18 @@ ${i18n.t("novel.reviewPrompt.chapterContent")}
 ${sliceChapterForReview(chapterContent)}
 
 ${i18n.t("novel.reviewPrompt.outputFormat")}
-[
-  {
-    "severity": "error|warning|info",
-    "type": "character_consistency|timeline|foreshadowing|setting|plot|style",
-    "message": "问题描述",
-    "evidence": "正文片段",
-    "relatedMemory": "相关记忆引用",
-    "suggestion": "修改建议"
-  }
-]
+{
+  "issues": [
+    {
+      "severity": "error|warning|info",
+      "type": "character_consistency|timeline|foreshadowing|setting|plot|style",
+      "message": "问题描述",
+      "evidence": "正文片段",
+      "relatedMemory": "相关记忆引用",
+      "suggestion": "修改建议"
+    }
+  ]
+}
 
 ${i18n.t("novel.reviewPrompt.emptyArrayFallback")}${buildGenreActivationSection(genre, characterOnly)}`
 }
@@ -293,5 +295,29 @@ function buildGenreActivationSection(genre: string | undefined, characterOnly: b
   }
   const labels = active.map((id) => AUDIT_TAXONOMY[id]?.label ?? id).join("、")
   return `\n\n## 本轮审查维度激活集（按题材《${genre}》裁剪）\n仅以下维度参与阻断与修复路由（未列出的 Quality 维度本轮跳过）: ${labels}`
+}
+
+export const REVIEW_PAYLOAD_JSON_SCHEMA: Record<string, unknown> = {
+  type: "object",
+  additionalProperties: false,
+  properties: {
+    issues: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        properties: {
+          severity: { type: "string", enum: ["error", "warning", "info"] },
+          type: { type: "string" },
+          message: { type: "string" },
+          evidence: { type: "string" },
+          relatedMemory: { type: "string" },
+          suggestion: { type: "string" },
+        },
+        required: ["severity", "type", "message", "evidence", "relatedMemory", "suggestion"],
+      },
+    },
+  },
+  required: ["issues"],
 }
 

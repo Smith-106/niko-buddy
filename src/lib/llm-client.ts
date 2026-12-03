@@ -10,8 +10,17 @@ import { probeEndpointReachability } from "./endpoint-probe"
 import { countReasoningCharsInLine, extractReasoningTextFromLine } from "./reasoning-detector"
 import { isReasoningDisabled, isReasoningOnlyResponseError, withReasoningDisabled } from "./reasoning-retry"
 import { resolveRuntimeLocalCliConfig } from "./local-cli-config"
-import { trimChatMessagesToBudget } from "./chat-request-budget"
+import { trimChatMessagesToBudget, trimChatMessagesToTokenBudget, estimateChatMessagesTokens } from "./chat-request-budget"
 import { clampHttpTimeoutMs, resolveProviderOverride } from "@/lib/llm-config/preset-resolver"
+import {
+  assertSalvageAllowedForGate, computePromptLimitBackoff, DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS,
+  defaultModelHealthRegistry, inputLengthLimitMessage, isOutputTruncatedError, isPromptOverflowOrOomError,
+  ModelHealthRegistry, parseInputLengthLimit, resetModelHealthRegistry, resolveEffectivePromptLimit,
+  resolveUtilityTokenBudget, SalvageGateError, salvageTruncatedJson, stripCodeFence,
+  stripResilienceOverrides, UTILITY_TOKEN_BUDGET,
+  type GateLevel, type GateValidatedPayload, type JsonSalvageResult,
+  type PromptLimitBackoffResult, type ResilientRequestOverrides, type UtilityCallRole,
+} from "./llm-resilience"
 
 /**
  * 从运行时 LlmConfig 解析三档 HTTP 超时 (毫秒)。
@@ -54,8 +63,14 @@ export interface StreamCallbacks {
   onStatus?: (status: string) => void
 }
 
-export function isOutputTruncatedError(error: unknown): boolean {
-  return error instanceof Error && /truncated|max_tokens|output token limit/i.test(error.message)
+export {
+  assertSalvageAllowedForGate, computePromptLimitBackoff, defaultModelHealthRegistry, isOutputTruncatedError,
+  isPromptOverflowOrOomError, ModelHealthRegistry, resetModelHealthRegistry, resolveUtilityTokenBudget,
+  SalvageGateError, salvageTruncatedJson, stripCodeFence, UTILITY_TOKEN_BUDGET,
+}
+export type {
+  GateLevel, GateValidatedPayload, JsonSalvageResult,
+  PromptLimitBackoffResult, ResilientRequestOverrides, UtilityCallRole,
 }
 
 import { collectLLMMetric } from "./llm-metrics"
@@ -128,9 +143,7 @@ function classifyLlmError(err: unknown): string {
     if (/HTTP (401|403)\b|unauthorized|invalid api.?key|invalid_api_key|forbidden|认证失败|凭据/i.test(msg)) return "auth"
     if (/timed out|timeout/i.test(msg)) return "timeout"
     if (/网络连接|Connection lost|connection/i.test(msg)) return "network"
-    // 超窗独立成一类：它是配置问题（maxContextSize 设大了），不是网络/凭据问题，
-    // 混进泛化 "http" 会让指标看不出「到底是哪类失败」。
-    if (/maximum context length|prompt is too long|input length.*exceeds|context_length_exceeded|token count.*exceeds/i.test(msg)) {
+    if (isPromptOverflowOrOomError(err) || /输入内容过长/.test(msg)) {
       return "context_overflow"
     }
     if (/HTTP \d{3}/.test(msg)) return "http"
@@ -321,11 +334,6 @@ export function combineAbortSignals(
   return controller.signal
 }
 
-export function stripCodeFence(text: string): string {
-  const fenceMatch = text.trim().match(/```(?:json)?\s*([\s\S]*?)```/)
-  return fenceMatch ? fenceMatch[1].trim() : text.trim()
-}
-
 export function extractJsonArraySpan(text: string): string | null {
   const cleaned = stripCodeFence(text)
   const end = cleaned.lastIndexOf("]")
@@ -389,54 +397,13 @@ function waitForRetry(ms: number, signal?: AbortSignal): Promise<boolean> {
   })
 }
 
-/**
- * 从上游 400 的报错正文里解析出「本次输入多长 / 上限多少」。
- *
- * 解析成功才能自动裁剪重试；解析失败用户只会拿到一条裸 400。
- * 此前只认 DashScope 一种措辞（"input length X exceeds the maximum length Y"），
- * OpenAI / Anthropic / Google 的格式全落空——于是 32K 模型撞 OpenAI 风格
- * 超窗时既不重试也没有可读提示。
- *
- * 单位注意：Anthropic / OpenAI 报的是 **token**，DashScope 报的是**字符**。
- * 下游把 `maxLength` 直接当字符预算用——这是刻意的保守选择：CJK 约 1 字符
- * ≈ 1 token，英文约 4 字符/token，所以「token 数当字符数」只会少发不会多发，
- * 方向安全（多发才会再次 400）。
- */
-function parseInputLengthLimit(errorDetail: string): { inputLength: number; maxLength: number } | null {
-  const patterns = [
-    // DashScope / 部分代理（字符）
-    /input length\s*([\d,]+)\s*exceeds(?:\s+the)?\s+maximum length\s*([\d,]+)/i,
-    /input length\s*([\d,]+)\s*exceeds(?:\s+the)?\s+max(?:imum)?\s*([\d,]+)/i,
-    // OpenAI：This model's maximum context length is 32768 tokens. However, your
-    // messages resulted in 41000 tokens.
-    /maximum context length is\s*([\d,]+)\s*tokens?[\s\S]*?resulted in\s*([\d,]+)\s*tokens?/i,
-    // Anthropic：prompt is too long: 210000 tokens > 200000 maximum
-    /prompt is too long:\s*([\d,]+)\s*tokens?\s*>\s*([\d,]+)/i,
-    // Google：The input token count 41000 exceeds the maximum number of tokens allowed 32768.
-    // 中间有 "number of tokens allowed" 填充，不能用 \s* 直接接数字。
-    /token count\s*([\d,]+)\s*exceeds[\s\S]{0,80}?(\d[\d,]*)/i,
-    // 同族短句式：input token count 41000 exceeds the maximum 32768
-    /(?:input\s+)?token count\s*([\d,]+)\s*exceeds(?:\s+the)?\s*(?:maximum|max)?\s*([\d,]+)/i,
-    // 通用兜底：requested X tokens, limit Y / X tokens > Y tokens
-    /([\d,]+)\s*tokens?\s*(?:>|exceeds?)\s*(?:the\s+)?(?:maximum\s+|max\s+|limit\s+)?([\d,]+)\s*tokens?/i,
-  ]
-  for (const pattern of patterns) {
-    const match = pattern.exec(errorDetail)
-    if (!match) continue
-    let inputLength = Number(match[1]?.replace(/,/g, ""))
-    let maxLength = Number(match[2]?.replace(/,/g, ""))
-    // 少数句式把上限写在前面；数值方向明显反了就交换，保证 inputLength >= maxLength。
-    if (Number.isFinite(inputLength) && Number.isFinite(maxLength) && inputLength < maxLength) {
-      ;[inputLength, maxLength] = [maxLength, inputLength]
-    }
-    if (!Number.isFinite(inputLength) || !Number.isFinite(maxLength) || maxLength <= 0) continue
-    return { inputLength, maxLength }
-  }
-  return null
-}
-
-function inputLengthLimitMessage(limit: { inputLength: number; maxLength: number }): string {
-  return `输入内容过长：本次请求约 ${limit.inputLength} 字符，接口最大允许 ${limit.maxLength} 字符。请减少历史上下文、缩短章节正文，或确认当前接口是否真的支持所选模型的上下文长度。`
+/** 带门控级别约束的结构化 JSON 解析入口（P0/consistency 对截断修补 fail-closed）。 */
+export function parseJsonResponseWithGate<T = unknown>(
+  rawText: string,
+  gateLevel: GateLevel,
+  context?: string,
+): GateValidatedPayload<T> {
+  return assertSalvageAllowedForGate(gateLevel, salvageTruncatedJson<T>(rawText), context)
 }
 
 /**
@@ -454,12 +421,24 @@ export function mergeConfigMaxTokens(
   return { ...requestOverrides, max_tokens: config.maxOutputTokens }
 }
 
+/** 合并模型输出上限与非正文工具调用角色预算封顶（UTILITY_TOKEN_BUDGET）。 */
+export function applyResilienceOverrides(
+  config: Pick<LlmConfig, "maxOutputTokens">,
+  requestOverrides?: ResilientRequestOverrides,
+): ResilientRequestOverrides | undefined {
+  const merged = mergeConfigMaxTokens(config, requestOverrides) as ResilientRequestOverrides | undefined
+  if (!merged?.utilityRole) return merged
+  const budgeted = resolveUtilityTokenBudget(merged.utilityRole, merged.max_tokens)
+  if (budgeted === undefined || budgeted === merged.max_tokens) return merged
+  return { ...merged, max_tokens: budgeted }
+}
+
 export async function streamChat(
   config: LlmConfig,
   messages: import("./llm-providers").ChatMessage[],
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
-  requestOverrides?: RequestOverrides,
+  requestOverrides?: ResilientRequestOverrides,
 ): Promise<void> {
   const { withWritingWakeLock } = await import("./writing-wake-lock")
   return withWritingWakeLock(true, () =>
@@ -468,7 +447,7 @@ export async function streamChat(
       messages,
       callbacks,
       signal,
-      mergeConfigMaxTokens(config, requestOverrides),
+      applyResilienceOverrides(config, requestOverrides),
     ),
   )
 }
@@ -495,7 +474,7 @@ async function streamChatWithReasoningFallback(
   messages: import("./llm-providers").ChatMessage[],
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
-  requestOverrides?: RequestOverrides,
+  requestOverrides?: ResilientRequestOverrides,
 ): Promise<void> {
   const capturedReasoningOnly: Error[] = []
   const firstPassCallbacks: StreamCallbacks = {
@@ -575,7 +554,7 @@ export async function streamChatWithFailover(
   messages: import("./llm-providers").ChatMessage[],
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
-  requestOverrides?: RequestOverrides,
+  requestOverrides?: ResilientRequestOverrides,
   options?: StreamChatFailoverOptions,
 ): Promise<void> {
   const failoverEnabled = options?.failoverEnabled ?? false
@@ -642,13 +621,119 @@ export async function streamChatWithFailover(
   }
 }
 
+interface HttpResilienceContext {
+  runtimeConfig: LlmConfig; providerConfig: ReturnType<typeof defaultRegistry.getProviderConfig>
+  messages: import("./llm-providers").ChatMessage[]; promptLimitTokens?: number; timeoutMs: number
+  signal?: AbortSignal; combinedSignal?: AbortSignal; isTimeoutFired: () => boolean
+  buildRequestInit: (nextMessages: import("./llm-providers").ChatMessage[]) => RequestInit
+  sendRequest: (requestInit: RequestInit) => Promise<Response>; callbacks: StreamCallbacks; onError: (error: Error) => void
+}
+
+async function readResponseErrorDetail(response: Response): Promise<string> {
+  let detail = `HTTP ${response.status}: ${response.statusText}`
+  try { const body = await response.text(); if (body) detail += ` — ${body}` } catch { /* ignore */ }
+  return detail
+}
+
+async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Promise<Response | null> {
+  const rawEst = estimateChatMessagesTokens(ctx.messages)
+  let activeMessages = ctx.promptLimitTokens && ctx.promptLimitTokens > 0 && rawEst > ctx.promptLimitTokens
+    ? trimChatMessagesToTokenBudget(ctx.messages, ctx.promptLimitTokens)
+    : ctx.messages
+  let requestInit = ctx.buildRequestInit(activeMessages)
+  const est = activeMessages === ctx.messages ? rawEst : estimateChatMessagesTokens(activeMessages)
+  const basePromptTokens = ctx.promptLimitTokens && ctx.promptLimitTokens > 0
+    ? Math.min(ctx.promptLimitTokens, est > 0 ? est : ctx.promptLimitTokens)
+    : (est > 0 ? est : ctx.runtimeConfig.maxContextSize)
+  const timeoutError = () => new Error(`Request timed out after ${Math.round(ctx.timeoutMs / 60000)} min. Try a faster model or a smaller context.`)
+  let backoffAttempt = 0
+  let lastInputLimit: { inputLength: number; maxLength: number } | null = null
+  let lastPromptLimit: number | undefined
+
+  while (true) {
+    let response: Response
+    let errorDetail = ""
+    let caughtOverflowError: Error | null = null
+    try {
+      response = await ctx.sendRequest(requestInit)
+      if (response.ok) return response
+      errorDetail = await readResponseErrorDetail(response)
+    } catch (err) {
+      if (ctx.signal?.aborted || (ctx.combinedSignal?.aborted && !ctx.isTimeoutFired())) { ctx.onError(makeRequestCancelledError()); return null }
+      if (err instanceof Error && err.name === "AbortError") { ctx.onError(ctx.isTimeoutFired() ? timeoutError() : makeRequestCancelledError()); return null }
+      if (isFetchNetworkError(err)) {
+        /* v8 ignore start */
+        ctx.onError(ctx.isTimeoutFired() ? timeoutError() : new Error(`网络连接中断，请检查网络、代理或接口地址后重试。接口地址：${ctx.providerConfig.url}`))
+        return null
+        /* v8 ignore stop */
+      }
+      const normalizedErr = err instanceof Error ? err : new Error(String(err))
+      if (!isPromptOverflowOrOomError(normalizedErr)) { ctx.onError(normalizedErr); return null }
+      caughtOverflowError = normalizedErr
+      errorDetail = normalizedErr.message
+      response = new Response(errorDetail, { status: 500 })
+    }
+
+    const currentLimit = parseInputLengthLimit(errorDetail)
+    if (currentLimit) lastInputLimit = currentLimit
+    const overflowOrOom = currentLimit !== null || caughtOverflowError !== null || isPromptOverflowOrOomError({ status: response.status, detail: errorDetail })
+
+    if (overflowOrOom && backoffAttempt < DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS) {
+      backoffAttempt += 1
+      const activeTokens = estimateChatMessagesTokens(activeMessages)
+      const runtimeFloor = basePromptTokens <= 1024 ? Math.max(64, Math.floor(basePromptTokens * 0.25)) : undefined
+      const scheduled = computePromptLimitBackoff(basePromptTokens, backoffAttempt, runtimeFloor)
+      const backoff = activeTokens > 0 && scheduled.prompt_limit_tokens >= activeTokens
+        ? computePromptLimitBackoff(activeTokens, 1, activeTokens <= 1024 ? Math.max(64, Math.floor(activeTokens * 0.25)) : runtimeFloor)
+        : scheduled
+      lastPromptLimit = backoff.prompt_limit_tokens
+      const nextMessages = currentLimit
+        ? trimChatMessagesToBudget(activeMessages, Math.max(1, Math.floor(currentLimit.maxLength * 0.85 * Math.pow(0.75, backoffAttempt - 1))))
+        : trimChatMessagesToTokenBudget(activeMessages, backoff.prompt_limit_tokens)
+      const learnedCap = currentLimit
+        ? Math.min(backoff.prompt_limit_tokens, Math.max(1, estimateChatMessagesTokens(nextMessages)))
+        : backoff.prompt_limit_tokens
+      defaultModelHealthRegistry.recordOomPromptLimit(ctx.runtimeConfig.provider, ctx.runtimeConfig.model, learnedCap)
+      const nextInit = ctx.buildRequestInit(nextMessages)
+      if (nextInit.body !== requestInit.body) {
+        activeMessages = nextMessages
+        requestInit = nextInit
+        if (!currentLimit) {
+          ctx.callbacks.onStatus?.(`上下文超限或显存不足，已自动收缩输入至 prompt_limit_tokens=${backoff.prompt_limit_tokens} 重试（第 ${backoffAttempt}/${DEFAULT_MAX_PROMPT_BACKOFF_ATTEMPTS} 次）`)
+        }
+        continue
+      }
+    }
+
+    if (lastInputLimit) { ctx.onError(new Error(inputLengthLimitMessage(lastInputLimit))); return null }
+    if (backoffAttempt > 0 && lastPromptLimit !== undefined) {
+      ctx.onError(new Error(`${errorDetail}（已尝试按 prompt_limit_tokens=${lastPromptLimit} 收缩上下文重试仍失败）`)); return null
+    }
+    if (!caughtOverflowError && response.status === 404 && (ctx.runtimeConfig.provider === "azure" || (ctx.runtimeConfig.provider === "custom" && isAzureOpenAiEndpoint(ctx.runtimeConfig.customEndpoint)))) {
+      ctx.onError(new Error(`${errorDetail}。Azure OpenAI 返回 404 通常表示部署名称不正确。请确认模型栏填写的是 Azure deployment name，而不是模型 SKU；接口地址填写 https://<resource>.openai.azure.com 或包含 /openai/deployments/<deployment-name> 的地址。`))
+      return null
+    }
+    if (!caughtOverflowError && shouldRetryWithBrowserFetch(errorDetail) && typeof globalThis.fetch === "function") {
+      try {
+        const fallbackRes = await globalThis.fetch(ctx.providerConfig.url, requestInit)
+        if (fallbackRes.ok) return fallbackRes
+        ctx.onError(new Error(await readResponseErrorDetail(fallbackRes)))
+      } catch (err) { ctx.onError(err instanceof Error ? err : new Error(String(err))) }
+      return null
+    }
+    ctx.onError(new Error(errorDetail))
+    return null
+  }
+}
+
 async function streamChatHeld(
   config: LlmConfig,
   messages: import("./llm-providers").ChatMessage[],
   callbacks: StreamCallbacks,
   signal?: AbortSignal,
-  requestOverrides?: RequestOverrides,
+  requestOverrides?: ResilientRequestOverrides,
 ): Promise<void> {
+  const wireOverrides = stripResilienceOverrides(requestOverrides)
   const resolvedLocal = await resolveRuntimeLocalCliConfig(config)
   const metricsStart = Date.now()
   let metricsErrorKind: string | undefined
@@ -662,7 +747,7 @@ async function streamChatHeld(
   // 包 try/catch：诊断不能因为哈希失败而拖垮请求。
   let cachePrefix: { prefixFingerprint?: string; prefixEstimatedTokens?: number } = {}
   try {
-    cachePrefix = await buildLlmRequestPrefixDescriptor(resolvedLocal, messages, requestOverrides)
+    cachePrefix = await buildLlmRequestPrefixDescriptor(resolvedLocal, messages, wireOverrides)
   } catch {
     cachePrefix = {}
   }
@@ -750,7 +835,7 @@ async function streamChatHeld(
   if (runtimeConfig.provider === "claude-code") {
     const wrappedCallbacks = { ...callbacks, onError }
     try {
-      return await streamViaClaudeCodeCli(runtimeConfig, messages, wrappedCallbacks, signal, requestOverrides)
+      return await streamViaClaudeCodeCli(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides)
     } finally {
       recordMetric()
     }
@@ -759,7 +844,7 @@ async function streamChatHeld(
   if (runtimeConfig.provider === "codex-cli") {
     const wrappedCallbacks = { ...callbacks, onError }
     try {
-      return await streamViaCodexCli(runtimeConfig, messages, wrappedCallbacks, signal, requestOverrides)
+      return await streamViaCodexCli(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides)
     } finally {
       recordMetric()
     }
@@ -768,7 +853,7 @@ async function streamChatHeld(
   if (runtimeConfig.provider === "antigravity-cli") {
     const wrappedCallbacks = { ...callbacks, onError }
     try {
-      return await streamViaAntigravityCli(runtimeConfig, messages, wrappedCallbacks, signal, requestOverrides)
+      return await streamViaAntigravityCli(runtimeConfig, messages, wrappedCallbacks, signal, wireOverrides)
     } finally {
       recordMetric()
     }
@@ -838,7 +923,7 @@ async function streamChatHeld(
     const buildRequestInit = (nextMessages: import("./llm-providers").ChatMessage[]): RequestInit => ({
       method: "POST",
       headers: providerConfig.headers,
-      body: JSON.stringify(providerConfig.buildBody(nextMessages, requestOverrides)),
+      body: JSON.stringify(providerConfig.buildBody(nextMessages, wireOverrides)),
       signal: combinedSignal,
     })
 
@@ -932,115 +1017,21 @@ async function streamChatHeld(
       }
     }
 
-    let requestInit = buildRequestInit(messages)
-    let response: Response
-    try {
-      response = await sendRequest(requestInit)
-    } catch (err) {
-      if (signal?.aborted || (combinedSignal?.aborted && !timeoutFired)) {
-        // LL-2: 调用方取消 ≠ 正常完成——上报可识别的取消错误而非 onDone。
-        onError(makeRequestCancelledError())
-        return
-      }
-      if (err instanceof Error && err.name === "AbortError") {
-        if (timeoutFired) {
-          onError(new Error(`Request timed out after ${Math.round(timeoutMs / 60000)} min. Try a faster model or a smaller context.`))
-          return
-        }
-        // LL-2: 直接 AbortError（无超时标志）同属中止路径，不得谎报成功。
-        onError(makeRequestCancelledError())
-        return
-      }
-      if (isFetchNetworkError(err)) {
-        /* v8 ignore start */
-        if (timeoutFired) {
-          onError(new Error(`Request timed out after ${Math.round(timeoutMs / 60000)} min. Try a faster model or a smaller context.`))
-          return
-        }
-        onError(new Error(`网络连接中断，请检查网络、代理或接口地址后重试。接口地址：${providerConfig.url}`))
-        return
-        /* v8 ignore stop */
-      }
-      onError(err instanceof Error ? err : new Error(String(err)))
-      return
-    }
-
-    if (!response.ok) {
-      let errorDetail = `HTTP ${response.status}: ${response.statusText}`
-      try {
-        const body = await response.text()
-        if (body) errorDetail += ` — ${body}`
-      } catch {
-        // ignore body read failure
-      }
-      let inputLimitRetrySucceeded = false
-      const inputLimit = parseInputLengthLimit(errorDetail)
-      if (inputLimit) {
-        const retryRequestInit = buildRequestInit(
-          trimChatMessagesToBudget(messages, Math.floor(inputLimit.maxLength * 0.85)),
-        )
-        if (retryRequestInit.body === requestInit.body) {
-          onError(new Error(inputLengthLimitMessage(inputLimit)))
-          return
-        }
-        requestInit = retryRequestInit
-        try {
-          response = await sendRequest(requestInit)
-        } catch (err) {
-          onError(err instanceof Error ? err : new Error(String(err)))
-          return
-        }
-        if (response.ok) {
-          inputLimitRetrySucceeded = true
-        } else {
-          let retryErrorDetail = `HTTP ${response.status}: ${response.statusText}`
-          try {
-            const retryBody = await response.text()
-            if (retryBody) retryErrorDetail += ` — ${retryBody}`
-          } catch {
-            // ignore body read failure
-          }
-          onError(new Error(inputLengthLimitMessage(parseInputLengthLimit(retryErrorDetail) ?? inputLimit)))
-          return
-        }
-      }
-      if (
-        !inputLimitRetrySucceeded &&
-        response.status === 404 &&
-        (runtimeConfig.provider === "azure" ||
-          (runtimeConfig.provider === "custom" && isAzureOpenAiEndpoint(runtimeConfig.customEndpoint)))
-      ) {
-        onError(
-          new Error(
-            `${errorDetail}。Azure OpenAI 返回 404 通常表示部署名称不正确。请确认模型栏填写的是 Azure deployment name，而不是模型 SKU；接口地址填写 https://<resource>.openai.azure.com 或包含 /openai/deployments/<deployment-name> 的地址。`,
-          ),
-        )
-        return
-      }
-      if (!inputLimitRetrySucceeded && shouldRetryWithBrowserFetch(errorDetail) && typeof globalThis.fetch === "function") {
-        try {
-          response = await globalThis.fetch(providerConfig.url, requestInit)
-        } catch (err) {
-          onError(err instanceof Error ? err : new Error(String(err)))
-          return
-        }
-
-        if (!response.ok) {
-          let retryErrorDetail = `HTTP ${response.status}: ${response.statusText}`
-          try {
-            const retryBody = await response.text()
-            if (retryBody) retryErrorDetail += ` — ${retryBody}`
-          } catch {
-            // ignore body read failure
-          }
-          onError(new Error(retryErrorDetail))
-          return
-        }
-      } else if (!inputLimitRetrySucceeded) {
-        onError(new Error(errorDetail))
-        return
-      }
-    }
+    const response = await executeHttpRequestWithResilience({
+      runtimeConfig,
+      providerConfig,
+      messages,
+      promptLimitTokens: resolveEffectivePromptLimit(runtimeConfig.provider, runtimeConfig.model, requestOverrides?.promptLimitTokens),
+      timeoutMs,
+      signal,
+      combinedSignal,
+      isTimeoutFired: () => timeoutFired,
+      buildRequestInit,
+      sendRequest,
+      callbacks,
+      onError,
+    })
+    if (!response) return
 
     if (!response.body) {
       onError(new Error("Response body is null"))

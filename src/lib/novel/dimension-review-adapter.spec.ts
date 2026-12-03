@@ -7,6 +7,7 @@ import type { ContextPack } from "./context-engine"
 import * as contextEngineMock from "./context-engine"
 import {
   buildDimensionReviewPrompt,
+  DIMENSION_REVIEW_JSON_SCHEMA,
   deriveScoreVerdict,
   DimParseError,
   dimensionResultsToReviewResults,
@@ -618,6 +619,17 @@ describe("six-dimension review adapter", () => {
 
     expect(streamChatMock).toHaveBeenCalledTimes(1)
     expect(streamChatMock.mock.calls.every((call) => call[4]?.reasoning?.mode === "high")).toBe(true)
+    expect(streamChatMock.mock.calls[0]?.[4]?.utilityRole).toBe("review")
+    expect(streamChatMock.mock.calls[0]?.[4]?.jsonSchema).toEqual(DIMENSION_REVIEW_JSON_SCHEMA)
+    expect(DIMENSION_REVIEW_JSON_SCHEMA.type).toBe("object")
+    expect(DIMENSION_REVIEW_JSON_SCHEMA.additionalProperties).toBe(false)
+    expect(DIMENSION_REVIEW_JSON_SCHEMA.required).toEqual(["score", "status", "summary", "issues"])
+    const props = DIMENSION_REVIEW_JSON_SCHEMA.properties as Record<string, { items?: { additionalProperties?: boolean; properties?: Record<string, unknown>; required?: string[] } }>
+    expect(Object.keys(props ?? {})).toEqual(expect.arrayContaining(["score", "status", "summary", "issues"]))
+    expect(props.issues?.items?.additionalProperties).toBe(false)
+    expect(props.issues?.items?.required).toEqual(
+      expect.arrayContaining(["severity", "type", "message", "evidence", "relatedMemory", "suggestion", "impact", "rewriteTarget"]),
+    )
     expect(thinking.join("\n")).toContain("爽感密度")
     expect(thinking.join("\n")).toContain("阶段分析：已检查压抑与释放链")
     expect(result).toMatchObject({
@@ -2233,6 +2245,8 @@ describe("R2-W09 & R2-REV-004: continuity 机械短路严重度分级 / CED 真�
       expect(call[4]).toEqual({
         temperature: 0.15,
         reasoning: { mode: "low" },
+        utilityRole: "review",
+        jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
         promptCacheKey: expect.stringMatching(/^niko:review_6dim:ch8:/),
       })
     }

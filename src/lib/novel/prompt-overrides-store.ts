@@ -503,7 +503,7 @@ export const PROMPT_OVERRIDE_DESCRIPTORS: readonly PromptOverrideDescriptor[] = 
     ],
     defaultTemplate: [
       "你是一个专业的小说审稿编辑。你的任务是检查章节内容是否存在连贯性问题。",
-      "请在一次回复里先完成分阶段审查分析，再在最后只输出最终审查 JSON 数组，JSON 之外不要有多余内容。",
+      "请在一次回复里先完成分阶段审查分析，再在最后只输出最终审查 JSON 对象（{\"issues\": [...]}），JSON 之外不要有多余内容。",
       "{{langReminder}}",
     ].join("\n"),
   }),

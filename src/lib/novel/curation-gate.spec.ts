@@ -227,7 +227,7 @@ describe("R1-d 真实产物面（生成器管线门禁）", () => {
     expect(score.withinCap).toBe(true)
     expect(score.findings).toEqual([])
     expect(content.builtFrom).toBe("sha256:49deed8fefa40953")
-    // 2026-12-03 参考池校准与流派扩展：四写作面 5+12+53+32=102
+    // 2026-12-03 MOD-19 合规阻断 + 参考池许可校准 + MOD-17 5 题材扩容后：四写作面 5+12+53+32=102
     expect(content.entryCount).toBe(102)
     expect(score.entryCount).toBeGreaterThan(70)
   })

@@ -20,8 +20,12 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 import {
   annotateChunk,
   annotationBoost,
+  applyHitlChunkAnnotation,
   createEmptyChunkAnnotationStore,
+  getAnnotationHistory,
+  getChunkAnnotationSummary,
   loadChunkAnnotations,
+  mergeAnnotationTagAliases,
   pruneStaleAnnotations,
   saveChunkAnnotations,
   type ChunkAnnotation,
@@ -121,5 +125,75 @@ describe("chunk-annotation (64 号实施：hit-rag 标注回注闭环)", () => {
     const next = annotateChunk(store, ann(fp("F"), "positive"))
     expect(store.annotations).toHaveLength(0)
     expect(next.annotations).toHaveLength(1)
+  })
+
+  it("MOD-05 HITL：支持 reason 修订原因、tags 标签、history 审计日志与极性切换", async () => {
+    const id = fp("林澈拔出轩辕剑")
+    let store = createEmptyChunkAnnotationStore()
+    store = applyHitlChunkAnnotation(store, {
+      chunkId: id,
+      polarity: "positive",
+      chapter: 5,
+      reason: "关键兵器首次觉醒",
+      tags: ["阿澈", " 伏笔 ", "阿澈"],
+      now: "2026-12-03T01:00:00.000Z",
+    })
+    expect(annotationBoost(id, store)).toBe(1)
+
+    // 切换极性 + 修订原因 + 更新标签
+    store = applyHitlChunkAnnotation(store, {
+      chunkId: id,
+      polarity: "negative",
+      chapter: 5,
+      reason: "属于草稿误标片段",
+      tags: ["阿澈", "误召回"],
+      now: "2026-12-03T02:00:00.000Z",
+    })
+    expect(annotationBoost(id, store)).toBe(-1)
+
+    const summary = getChunkAnnotationSummary(id, store)
+    expect(summary.polarity).toBe("negative")
+    expect(summary.reason).toBe("属于草稿误标片段")
+    expect(summary.tags).toEqual(["阿澈", "误召回"])
+    expect(summary.history.map((h) => h.action)).toEqual([
+      "create",
+      "polarity_change",
+      "revise_reason",
+      "tags_update",
+    ])
+
+    // 别名标签合并归一化 + 持久化 round-trip
+    store = mergeAnnotationTagAliases(store, { 阿澈: "林澈" }, "2026-12-03T03:00:00.000Z")
+    expect(getChunkAnnotationSummary(id, store).tags).toEqual(["林澈", "误召回"])
+    expect(getAnnotationHistory(store, id).some((h) => h.action === "tag_alias_merge")).toBe(true)
+
+    let saved = ""
+    fsMocks.writeFileAtomic.mockImplementation(async (_p: string, content: string) => {
+      saved = content
+    })
+    await saveChunkAnnotations("/proj", store)
+    fsMocks.readFile.mockImplementation(async () => saved)
+    const reloaded = await loadChunkAnnotations("/proj")
+    expect(reloaded.tagAliases).toEqual({ 阿澈: "林澈" })
+    expect(getAnnotationHistory(reloaded, id).length).toBe(5)
+    expect(getAnnotationHistory(reloaded).length).toBeGreaterThanOrEqual(6)
+
+    // annotateChunk 就地修订 reason/tags + 旧版无 history 标注兼容
+    const legacyStore = {
+      version: 1 as const,
+      annotations: [{ chunkId: fp("旧文本"), polarity: "positive" as const, chapter: 1, weight: 1 as const, createdAt: "2026-01-01T00:00:00.000Z" }],
+      lastUpdated: "2026-01-01T00:00:00.000Z",
+    }
+    const updatedLegacy = annotateChunk(legacyStore, {
+      chunkId: fp("旧文本"),
+      polarity: "positive",
+      chapter: 1,
+      weight: 1,
+      reason: "补充原因",
+      tags: ["旧标签"],
+      createdAt: "2026-01-01T00:00:00.000Z",
+    })
+    expect(updatedLegacy.annotations[0]!.reason).toBe("补充原因")
+    expect(getAnnotationHistory(legacyStore, fp("旧文本"))).toHaveLength(1)
   })
 })

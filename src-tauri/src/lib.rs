@@ -12,9 +12,11 @@ pub mod mcp_server;
 pub mod mcp_transport;
 mod panic_guard;
 pub mod pdf_export;
+pub mod pdf_subset;
 mod proxy;
 pub mod snapshot_timemachine;
 mod status_watcher;
+pub mod text_chunk_simd;
 mod types;
 
 use crate::canon::commands::CanonCommandState;
@@ -405,7 +407,7 @@ pub fn run() {
             canon::commands::canon_get_revision,
             canon::commands::canon_save_divergence_trace,
             canon::commands::canon_load_divergence_trace,
-            canon::commands::canon_search,
+            canon::commands::canon_search, canon::commands::canon_rerank_local,
             canon::commands::canon_upsert_entities,
             commands::web_fetch::safe_fetch_web_page,
             commands::reference_pack::reference_pack_inspect,

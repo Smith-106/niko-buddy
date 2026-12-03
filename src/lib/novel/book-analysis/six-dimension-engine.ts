@@ -128,7 +128,8 @@ async function callLlmForDimension(
         logger.error("Six-Dimension", "LLM error", { error: toErrorMessage(err) })
       },
     },
-    combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS))
+    combineAbortSignals(signal, AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)),
+    { utilityRole: "extract" },
   )
   return response.trim()
 }

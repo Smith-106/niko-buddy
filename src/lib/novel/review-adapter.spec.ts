@@ -3,7 +3,7 @@ import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import type { StreamCallbacks } from "@/lib/llm-client"
 import type { ContextPack } from "./context-engine"
 import type { ChapterSnapshot } from "./chapter-ingest"
-import { buildReviewPrompt, buildCanonModalityContext, clampReviewStageTimeoutMs, ReviewParseError, REVIEW_STAGE_TIMEOUT_DEFAULT_MS, reviewChapter, resolveReviewGateKey, runAuditTriadPreflight, runContinuityMechanicalPreflight, CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES, CORR108_LEGACY_ANTI_AI_REVIEW_TYPES } from "./review-adapter"
+import { buildReviewPrompt, buildCanonModalityContext, clampReviewStageTimeoutMs, evaluateReviewFindingsThroughRuleStack, parseReviewPayloadWithGate, REVIEW_PAYLOAD_JSON_SCHEMA, ReviewParseError, REVIEW_STAGE_TIMEOUT_DEFAULT_MS, reviewChapter, resolveReviewGateKey, runAuditTriadPreflight, runContinuityMechanicalPreflight, CORR108_LEGACY_CONSISTENCY_REVIEW_TYPES, CORR108_LEGACY_ANTI_AI_REVIEW_TYPES } from "./review-adapter"
 import type { NovelReviewResult } from "./review-adapter"
 import { ALL_AUDIT_DIMENSION_IDS, AUDIT_TAXONOMY, type AuditDimensionId } from "./audit-taxonomy"
 import { buildDecisionGates } from "./deep-chapter-decision-gates"
@@ -1973,6 +1973,8 @@ describe("B1 零 LLM 机械降级与只读预检契约", () => {
     expect(streamChatMock.mock.calls[0]?.[4]).toEqual({
       temperature: 0.15,
       reasoning: { mode: "medium" },
+      utilityRole: "review",
+      jsonSchema: REVIEW_PAYLOAD_JSON_SCHEMA,
       promptCacheKey: expect.stringMatching(/^niko:review_chapter:ch8:/),
     })
   })
@@ -2259,5 +2261,198 @@ describe("STD-W4-11: injectedWorldConstraintResults P0 门禁短路", () => {
     } finally {
       mocks.slopBlock = prevSlop
     }
+  })
+})
+
+describe("MOD-15: review-adapter rule-stack 接线（短路与终局升格）", () => {
+  beforeEach(() => {
+    streamChatMock.mockReset()
+    mocks.continuityFindingsOverride = []
+    mocks.actionHitsOverride = []
+    mocks.actionTextOverride = ""
+    mocks.llmUsable = true
+    mocks.slopBlock = false
+  })
+
+  it("evaluateReviewFindingsThroughRuleStack 严格按 P0>P1>P2 短路并支持 isFinale 终局升格", () => {
+    const p2Warn: NovelReviewResult = {
+      severity: "warning",
+      type: "thrill_density",
+      message: "终局章爽点偏弱",
+      evidence: "段落 2",
+      relatedMemory: "",
+      suggestion: "补强高潮兑现",
+    }
+    const nonFinale = evaluateReviewFindingsThroughRuleStack([p2Warn], { isFinale: false })
+    expect(nonFinale.escalatedCount).toBe(0)
+    expect(nonFinale.orderedFindings[0]!.severity).toBe("warning")
+
+    const finale = evaluateReviewFindingsThroughRuleStack([p2Warn], { isFinale: true })
+    expect(finale.escalatedCount).toBe(1)
+    expect(finale.stackResult.verdicts.quality).toBe("fail")
+    expect(finale.orderedFindings[0]!.severity).toBe("error")
+
+    const p0Error: NovelReviewResult = {
+      severity: "error",
+      type: "consistency_mechanical",
+      message: "时间线矛盾",
+      evidence: "ch8",
+      relatedMemory: "",
+      suggestion: "修正时间线",
+    }
+    const shortCircuited = evaluateReviewFindingsThroughRuleStack([p2Warn, p0Error], { isFinale: true })
+    expect(shortCircuited.stackResult.shortCircuited).toBe(true)
+    expect(shortCircuited.stackResult.shortCircuitGate).toBe("consistency")
+    expect(shortCircuited.orderedFindings).toEqual([p0Error])
+  })
+
+  it("reviewChapter 实链在 isFinale=true 时经 rule-stack 升格 quality warning 并回调快照", async () => {
+    streamChatMock.mockImplementationOnce(async (_c: unknown, _m: unknown, callbacks: StreamCallbacks) => {
+      callbacks.onToken?.(JSON.stringify([
+        {
+          severity: "warning",
+          type: "thrill_density",
+          message: "终局节奏收束偏平",
+          evidence: "结尾段落",
+          relatedMemory: "",
+          suggestion: "拉高终局爆发",
+        },
+      ]))
+      callbacks.onDone?.()
+    })
+
+    const snapshots: Array<{ shortCircuited: boolean; escalatedCount: number }> = []
+    const results = await reviewChapter("E:/Novel", "主角决战。", 8, {
+      contextPack,
+      llmConfig,
+      novelMode: true,
+      isFinale: true,
+      injectedContinuityResults: [],
+      injectedBookRulesResults: [],
+      onRuleStackResult: (res) => {
+        snapshots.push({ shortCircuited: res.shortCircuited, escalatedCount: res.escalatedCount })
+      },
+    })
+
+    expect(results).toHaveLength(1)
+    expect(results[0]!.severity).toBe("error")
+    expect(snapshots.some((s) => s.escalatedCount === 1)).toBe(true)
+  })
+})
+
+describe("review-adapter — R1 utilityRole & parseJsonResponseWithGate 门控收口", () => {
+  beforeEach(() => {
+    streamChatMock.mockReset()
+    mocks.continuityFindingsOverride = []
+    mocks.actionHitsOverride = []
+    mocks.actionTextOverride = ""
+    mocks.llmUsable = true
+    mocks.slopBlock = false
+    mocks.novelConfig.reviewReasoningEffort = "high"
+  })
+
+  it("reviewChapter 向 streamChat 透传 utilityRole: 'review'", async () => {
+    streamChatMock.mockImplementation(async (
+      _config: LlmConfig,
+      _messages: Array<{ role: string; content: string }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      callbacks.onToken("[]")
+      callbacks.onDone()
+    })
+
+    await reviewChapter("E:/Novel", "主角在祠堂停步观察。", 8, { contextPack })
+
+    expect(streamChatMock).toHaveBeenCalledTimes(1)
+    expect(streamChatMock.mock.calls[0]?.[4]?.utilityRole).toBe("review")
+    expect(streamChatMock.mock.calls[0]?.[4]?.jsonSchema).toEqual(REVIEW_PAYLOAD_JSON_SCHEMA)
+    expect(REVIEW_PAYLOAD_JSON_SCHEMA.additionalProperties).toBe(false)
+    expect(REVIEW_PAYLOAD_JSON_SCHEMA.required).toEqual(["issues"])
+    const issuesProp = (REVIEW_PAYLOAD_JSON_SCHEMA.properties as Record<string, { items?: { additionalProperties?: boolean; properties?: Record<string, unknown>; required?: string[] } }>).issues
+    expect(issuesProp?.items?.additionalProperties).toBe(false)
+    expect(issuesProp?.items?.required).toEqual(Object.keys(issuesProp?.items?.properties ?? {}))
+  })
+
+  it("reviewChapter 兼容 { issues: [...] } 结构化包装返回，并在截断时 fail-closed 抛 ReviewParseError", async () => {
+    streamChatMock.mockImplementationOnce(async (
+      _config: LlmConfig,
+      _messages: Array<{ role: string; content: string }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      callbacks.onToken('```json\n{"issues":[{"severity":"warning","type":"plot","message":"节奏略缓","evidence":"祠堂停步","relatedMemory":"大纲第8章","suggestion":"提前抛出线索"}]}\n```')
+      callbacks.onDone()
+    })
+    const okFindings = await reviewChapter("E:/Novel", "主角在祠堂停步观察。", 8, { contextPack })
+    expect(okFindings.some((item) => item.message === "节奏略缓" && item.evidence === "祠堂停步")).toBe(true)
+
+    vi.useFakeTimers()
+    try {
+      streamChatMock.mockReset()
+      streamChatMock.mockImplementation(async (
+        _config: LlmConfig,
+        _messages: Array<{ role: string; content: string }>,
+        callbacks: StreamCallbacks,
+      ) => {
+        callbacks.onToken('{"issues":[{"severity":"error"')
+        callbacks.onDone()
+      })
+      const pending = expect(reviewChapter("E:/Novel", "正文", 8, { contextPack })).rejects.toBeInstanceOf(ReviewParseError)
+      await vi.runAllTimersAsync()
+      await pending
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("reviewChapter 对带尾逗号截断修补的 JSON 严格 fail-closed 拒绝并抛 ReviewParseError", async () => {
+    vi.useFakeTimers()
+    try {
+      streamChatMock.mockImplementation(async (
+        _config: LlmConfig,
+        _messages: Array<{ role: string; content: string }>,
+        callbacks: StreamCallbacks,
+      ) => {
+        callbacks.onToken('[{"severity":"warning","type":"cognition","message":"issue",},]')
+        callbacks.onDone()
+      })
+
+      const pending = expect(reviewChapter("E:/Novel", "正文", 8, { contextPack })).rejects.toBeInstanceOf(ReviewParseError)
+      await vi.runAllTimersAsync()
+      await pending
+      expect(streamChatMock).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it("parseReviewPayloadWithGate 对 strict(P0/P1/consistency) 拒绝修补并对 advisory(P2) 传播 taint", () => {
+    const salvagedJson = '{"severity":"warning","note":"cut'
+    expect(() => parseReviewPayloadWithGate(salvagedJson, "consistency", "review-chunk")).toThrow(/salvage_failed_gate/)
+    expect(() => parseReviewPayloadWithGate(salvagedJson, "P1", "anti-ai")).toThrow(/salvage_failed_gate/)
+
+    const advisory = parseReviewPayloadWithGate<{ severity: string; note: string }>(salvagedJson, "P2", "quality-note")
+    expect(advisory.tainted).toBe(true)
+    expect(advisory.salvaged).toBe(true)
+    expect(advisory.value).toEqual({ severity: "warning", note: "cut" })
+  })
+
+  it("P2-OBS-001: buildReviewPrompt 与 reviewChapter 系统/用户提示词与 REVIEW_PAYLOAD_JSON_SCHEMA 的 { issues } 信封对齐", async () => {
+    const prompt = buildReviewPrompt(contextPack, "主角在祠堂停步观察。")
+    expect(prompt).toContain('"issues": [')
+    expect(prompt).toContain('{"issues": []}')
+
+    streamChatMock.mockReset()
+    streamChatMock.mockImplementationOnce(async (
+      _config: LlmConfig,
+      _messages: Array<{ role: string; content: string }>,
+      callbacks: StreamCallbacks,
+    ) => {
+      callbacks.onToken('{"issues":[]}')
+      callbacks.onDone()
+    })
+    await reviewChapter("E:/Novel", "主角在祠堂停步观察。", 8, { contextPack })
+    const sentMessages = streamChatMock.mock.calls[0]?.[1] as Array<{ role: string; content: string }>
+    expect(sentMessages[0]?.content).toContain('最终审查 JSON 对象（{"issues": [...]}）')
+    expect(sentMessages[1]?.content).toContain('最后只输出最终 JSON 对象（{"issues": [...]}）')
   })
 })

@@ -500,4 +500,47 @@ describe("DeAiPreviewDialog 模式切换：从 detect 点回 rewrite", () => {
     expect(onModeChange).toHaveBeenCalledTimes(1)
     expect(onModeChange).toHaveBeenCalledWith("rewrite")
   })
+
+  it("SPEC-A2: detect 模式渲染 tierAudit、repeatedOpenings(H11) 与 distanceRepetitions(X20) 结构信号", () => {
+    const detectResult = {
+      hits: [],
+      slopPenalty: 2.5,
+      slopClass: "warn" as const,
+      markedText: "正文预览",
+      tierAudit: {
+        tier1a: { hitCount: 2, weightedSum: 2.4, densityPer1000: 1.5, subscore: 3.2, weight: 0.75, hits: [] },
+        tier1b: { hitCount: 1, weightedSum: 0.8, densityPer1000: 0.8, verbosityRatio: 0.25, subscore: 1.3, weight: 0.25, hits: [] },
+        combinedWeightedScore: 2.73,
+        summary: "1A指纹词子分 3.2/10（权重0.75），1B啰嗦清晰度子分 1.3/10（权重0.25，长句占比 25%），加权总分 2.73/10。",
+      },
+      repeatedOpenings: [
+        { opening: "陈砚站在", count: 3, paragraphs: [1, 2, 4], ratio: 0.6 },
+      ],
+      distanceRepetitions: [
+        { phrase: "窗外的铜铃轻响不停", count: 2, paragraphs: [1, 4], maxParaGap: 3 },
+      ],
+    }
+
+    render(
+      <DeAiPreviewDialog
+        open
+        sourceContent="原文"
+        candidateContent=""
+        mode="detect"
+        detectResult={detectResult}
+        onModeChange={() => {}}
+        onApply={() => {}}
+        onSaveDraft={() => {}}
+        onClose={() => {}}
+      />,
+    )
+
+    const panel = screen.getByTestId("de-ai-structural-signals")
+    expect(panel).toBeInTheDocument()
+    expect(screen.getByTestId("de-ai-tier-audit")).toHaveTextContent("分级审计：1A 指纹词 3.2/10（2 处）· 1B 清晰度 1.3/10（1 处，长句占比 25%）")
+    expect(screen.getByTestId("de-ai-repeated-openings")).toHaveTextContent("同章段首重复")
+    expect(screen.getByTestId("de-ai-repeated-openings")).toHaveTextContent("「陈砚站在」×3（第 1、2、4 段）")
+    expect(screen.getByTestId("de-ai-distance-repetitions")).toHaveTextContent("跨段远距句式重复")
+    expect(screen.getByTestId("de-ai-distance-repetitions")).toHaveTextContent("「窗外的铜铃轻响不停」×2（跨 3 段）")
+  })
 })
