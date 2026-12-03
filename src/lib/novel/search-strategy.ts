@@ -262,9 +262,9 @@ export function fuseAcrossQueries(
     for (let rank = 0; rank < results.length; rank++) {
       const r = results[rank] as AuditableRetrievalResult
       const key = normalizeResultPath(r.path)
-      const taint = resolveCandidateTaintState(r, key, options)
-      const score = taint.weight / (rrfK + rank + 1)
       const existing = fused.get(key)
+      const taint = resolveCandidateTaintState(r, key, options, existing)
+      const score = taint.weight / (rrfK + rank + 1)
       if (!existing) {
         fused.set(key, { result: taint.cleanResult, fusionScore: score, tainted: taint.isTainted })
       } else {

@@ -9,7 +9,7 @@ import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import type { Foreshadowing } from "@/lib/novel"
 import { derivePlotlineParticipation, derivePlotlineRows } from "./plotgrid-view"
-import { deriveStoryThreadSixState } from "./plotgrid-subway-map"
+import { PlotgridSubwayMap, deriveStoryThreadSixState } from "./plotgrid-subway-map"
 
 const tMock = vi.hoisted(() => ({
   t: vi.fn((key: string, opts?: Record<string, unknown>) => (opts ? `${key}::${JSON.stringify(opts)}` : key)),
@@ -406,5 +406,50 @@ describe("MOD-12 PlotgridSubwayMap 情节线地铁图与 Story Threads 6 态", (
     // 可切回矩阵表格
     fireEvent.click(screen.getByTestId("plotgrid-mode-matrix"))
     expect(document.querySelector("[data-plotgrid-matrix]")).toBeTruthy()
+  })
+
+  it("PlotgridSubwayMap 对乱序/重复章节 participation 升序连线且无重复 key 告警", () => {
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    const onOpenChapter = vi.fn()
+    render(
+      <PlotgridSubwayMap
+        chapters={[1, 2, 3, 5]}
+        onOpenChapter={onOpenChapter}
+        rows={[
+          {
+            id: "unsorted-dup",
+            name: "乱序重复线",
+            status: "planted",
+            participation: [
+              { chapterNumber: 5, mark: "resolved" },
+              { chapterNumber: 2, mark: "planted" },
+              { chapterNumber: 2, mark: "advanced" },
+            ],
+          },
+        ]}
+      />,
+    )
+
+    const lane = screen.getByTestId("subway-lane-unsorted-dup")
+    const paths = [...lane.querySelectorAll("path")]
+    expect(paths).toHaveLength(2)
+    // 升序排序后首段 x1===x2 (2->2)，末段 x1<x2 (2->5)，不会出现反向连线
+    const parseEndpoints = (d: string) => {
+      const nums = d.match(/-?\d+(?:\.\d+)?/g)?.map(Number) ?? []
+      return { startX: nums[0], endX: nums[nums.length - 2] }
+    }
+    const seg0 = parseEndpoints(paths[0].getAttribute("d") ?? "")
+    const seg1 = parseEndpoints(paths[1].getAttribute("d") ?? "")
+    expect(seg0.startX).toBeLessThanOrEqual(seg0.endX)
+    expect(seg1.startX).toBeLessThan(seg1.endX)
+    // 乱序 participation 下 max(chapterNumber)=5 >= lastVisible(5) → cliffhanger
+    expect(screen.getByTestId("subway-thread-badge-unsorted-dup").getAttribute("data-thread-state")).toBe("cliffhanger")
+    expect(screen.getAllByTestId("subway-station-unsorted-dup-2")).toHaveLength(2)
+
+    const keyWarnings = errorSpy.mock.calls.filter((args) =>
+      args.some((a) => typeof a === "string" && a.includes("same key")),
+    )
+    expect(keyWarnings).toEqual([])
+    errorSpy.mockRestore()
   })
 })

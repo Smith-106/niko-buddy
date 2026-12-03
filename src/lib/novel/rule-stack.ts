@@ -35,6 +35,7 @@ import {
   type AuditDimensionId,
   type GateKey,
 } from "./audit-taxonomy"
+import { deepFreeze } from "./deep-freeze"
 
 // ============================================================================
 // 类型契约
@@ -200,18 +201,6 @@ function isRuleSeverity(value: unknown): value is RuleSeverity {
   return typeof value === "string" && (RULE_SEVERITIES as readonly string[]).includes(value)
 }
 
-/** 深度冻结（MDN deepFreeze 同型；函数值跳过）。 */
-function deepFreeze<T>(value: T): T {
-  if (value !== null && typeof value === "object") {
-    if (!Object.isFrozen(value)) {
-      Object.freeze(value)
-    }
-    for (const key of Object.keys(value as Record<string, unknown>)) {
-      deepFreeze((value as Record<string, unknown>)[key])
-    }
-  }
-  return value
-}
 
 /** 校验单条规则定义的结构完整性（组合期机械守卫）。 */
 function validateRuleDefinition(rule: unknown, packId: string): asserts rule is RuleDefinition {
@@ -389,6 +378,22 @@ function stampFinding(rule: RuleDefinition, raw: unknown): RuleFinding {
   }
   if (typeof candidate.message !== "string" || candidate.message.length === 0) {
     throw new RuleStackIntegrityError(`rule "${rule.id}" 产出空 message`)
+  }
+  if (candidate.dimensionId !== undefined) {
+    if (
+      typeof candidate.dimensionId !== "string" ||
+      !Object.prototype.hasOwnProperty.call(AUDIT_TAXONOMY, candidate.dimensionId)
+    ) {
+      throw new RuleStackIntegrityError(
+        `rule "${rule.id}" 产出未知 dimensionId: ${String(candidate.dimensionId)}`,
+      )
+    }
+    const dimGate = getGateForDimension(candidate.dimensionId)
+    if (dimGate !== rule.gate) {
+      throw new RuleStackIntegrityError(
+        `rule "${rule.id}" 产出维度 ${candidate.dimensionId} 归属门 ${dimGate} 与规则声明门 ${rule.gate} 不一致`,
+      )
+    }
   }
   return {
     dimensionId: candidate.dimensionId,

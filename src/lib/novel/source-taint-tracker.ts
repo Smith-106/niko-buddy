@@ -171,7 +171,8 @@ export function buildChapterSourceRefsFromSnapshot(snapshot: ChapterSnapshot): S
     })
   }
   for (const belief of snapshot.beliefFacts ?? []) {
-    const sig = `${belief.subject}|${belief.predicate}|${belief.object}`
+    const sig = `${belief.subject.trim()}|${belief.predicate.trim()}|${belief.object.trim()}`
+    if (!sig.replace(/\|/g, "")) continue
     refs.push({
       sourceId: `belief:${sha256HexSync(sig).slice(0, 12)}`,
       versionOrHash: sha256HexSync(sig).slice(0, 16),
@@ -179,7 +180,8 @@ export function buildChapterSourceRefsFromSnapshot(snapshot: ChapterSnapshot): S
     })
   }
   for (const hypo of snapshot.hypothesisFacts ?? []) {
-    const sig = `${hypo.subject}|${hypo.predicate}|${hypo.object}`
+    const sig = `${hypo.subject.trim()}|${hypo.predicate.trim()}|${hypo.object.trim()}`
+    if (!sig.replace(/\|/g, "")) continue
     refs.push({
       sourceId: `hypothesis:${sha256HexSync(sig).slice(0, 12)}`,
       versionOrHash: sha256HexSync(sig).slice(0, 16),
@@ -239,6 +241,7 @@ export function propagateCanonSourceTaint(
   options?: {
     reason?: string
     changedSourceIds?: readonly string[]
+    removedSourceIds?: readonly string[]
     updatedAt?: string
     /** 仅比对本次传入的引用，不把未出现在本批增量列表中的旧引用误判为已移除。 */
     onlyCheckProvidedRefs?: boolean
@@ -250,6 +253,7 @@ export function propagateCanonSourceTaint(
     if (norm) currentMap.set(norm.sourceId, norm)
   }
   const explicitDirty = new Set((options?.changedSourceIds ?? []).map((id) => id.trim()).filter(Boolean))
+  const explicitRemoved = new Set((options?.removedSourceIds ?? []).map((id) => id.trim()).filter(Boolean))
 
   const nextEntries: Record<string, SourceBoundChapterEntry> = {}
   const taintedChapters: number[] = []
@@ -265,9 +269,13 @@ export function propagateCanonSourceTaint(
 
     for (const ref of entry.sourceRefs) {
       const latest = currentMap.get(ref.sourceId)
-      if (explicitDirty.has(ref.sourceId)) {
+      if (explicitRemoved.has(ref.sourceId)) {
+        dirtyForEntry.add(ref.sourceId)
+        reasons.add(options?.reason ?? `上游正史「${ref.sourceId}」已被移除或失效`)
+      } else if (explicitDirty.has(ref.sourceId)) {
         dirtyForEntry.add(ref.sourceId)
         reasons.add(options?.reason ?? `上游正史「${ref.sourceId}」已变更`)
+        alignedRefs.push(latest ?? ref)
       } else if (!latest) {
         if (options?.onlyCheckProvidedRefs) {
           alignedRefs.push(ref)
@@ -281,8 +289,11 @@ export function propagateCanonSourceTaint(
           options?.reason ??
             `上游正史「${ref.sourceId}」版本变更（${ref.versionOrHash} → ${latest.versionOrHash}）`,
         )
+        alignedRefs.push(latest)
+      } else {
+        // 版本未变更时保留原绑定 ref（避免跨章共享 belief/hypothesis 等因 chapterNumber 不同触发虚假 hashMismatch）
+        alignedRefs.push(ref)
       }
-      if (latest) alignedRefs.push(latest)
     }
 
     const recomputedHash = alignedRefs.length > 0 ? computeSourceReceiptHash(alignedRefs) : entry.sourceReceiptHash
@@ -321,10 +332,76 @@ export function propagateCanonSourceTaint(
   }
 }
 
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+}
+
+function hasChapterPathBoundaryMatch(normPath: string, entry: SourceBoundChapterEntry): boolean {
+  const chInt = String(Number(entry.chapterNumber))
+  const chapterNumPattern = new RegExp(`(^|[^a-z0-9])chapter[-_]?0*${chInt}(?=$|[^0-9])`, "i")
+  const zhChapterPattern = new RegExp(`第\\s*0*${chInt}\\s*章`)
+  if (chapterNumPattern.test(normPath) || zhChapterPattern.test(normPath)) {
+    return true
+  }
+  if (entry.chapterId) {
+    const idPattern = new RegExp(`(^|[^a-z0-9])${escapeRegExp(entry.chapterId.toLowerCase())}(?=$|[^a-z0-9])`)
+    if (idPattern.test(normPath)) return true
+  }
+  return false
+}
+
+/** 在章节重命名/移动路径后重绑污点台账条目路径（完整保留 needs_review 与脏源证据）。 */
+export function rebindChapterSourceTaint(
+  ledger: SourceTaintLedger,
+  params: {
+    chapterNumber?: number
+    oldPath?: string
+    newPath: string
+    chapterId?: string
+    updatedAt?: string
+  },
+): { ledger: SourceTaintLedger; updated: boolean; entry: SourceBoundChapterEntry | null } {
+  const normNewPath = normalizePath(params.newPath)
+  if (!normNewPath) return { ledger, updated: false, entry: null }
+  const normOldPath = params.oldPath ? normalizePath(params.oldPath).toLowerCase() : null
+
+  let targetKey: string | null = null
+  if (typeof params.chapterNumber === "number" && ledger.entries[String(params.chapterNumber)]) {
+    targetKey = String(params.chapterNumber)
+  } else if (normOldPath) {
+    for (const [key, entry] of Object.entries(ledger.entries)) {
+      if (entry.path && normalizePath(entry.path).toLowerCase() === normOldPath) {
+        targetKey = key
+        break
+      }
+    }
+  }
+  if (!targetKey) return { ledger, updated: false, entry: null }
+  const existing = ledger.entries[targetKey]!
+  const nextEntry: SourceBoundChapterEntry = {
+    ...existing,
+    path: normNewPath,
+    ...(params.chapterId ? { chapterId: params.chapterId } : {}),
+    ...(params.updatedAt ? { updatedAt: params.updatedAt } : {}),
+  }
+  return {
+    ledger: {
+      version: 1,
+      entries: {
+        ...ledger.entries,
+        [targetKey]: nextEntry,
+      },
+    },
+    updated: true,
+    entry: nextEntry,
+  }
+}
+
 /** 判定路径或章号在污点台账中是否被标记为 `needs_review: true`。 */
 export function isChapterSourceTainted(
   ledger: SourceTaintLedger | null | undefined,
   pathOrChapter: string | number,
+  hint?: { chapterNumber?: number; chapterId?: string },
 ): SourceBoundChapterEntry | null {
   if (!ledger) return null
   if (typeof pathOrChapter === "number") {
@@ -332,17 +409,13 @@ export function isChapterSourceTainted(
     return hit?.needs_review ? hit : null
   }
   const normPath = normalizePath(pathOrChapter).toLowerCase()
+  const hintChapterId = hint?.chapterId?.toLowerCase()
   for (const entry of Object.values(ledger.entries)) {
     if (!entry.needs_review) continue
     if (entry.path && normalizePath(entry.path).toLowerCase() === normPath) return entry
-    const chTag = String(entry.chapterNumber)
-    const padded = chTag.padStart(3, "0")
-    if (
-      normPath.includes(`chapter-${padded}`) ||
-      normPath.includes(`chapter-${chTag}.`) ||
-      normPath.includes(`第${chTag}章`) ||
-      (entry.chapterId && normPath.includes(entry.chapterId.toLowerCase()))
-    ) {
+    if (hint?.chapterNumber !== undefined && entry.chapterNumber === hint.chapterNumber) return entry
+    if (hintChapterId && entry.chapterId && entry.chapterId.toLowerCase() === hintChapterId) return entry
+    if (hasChapterPathBoundaryMatch(normPath, entry)) {
       return entry
     }
   }
@@ -369,6 +442,75 @@ export async function saveSourceTaintLedger(projectPath: string, ledger: SourceT
   await writeFileAtomic(`${pp}/.novel/${TAINT_LEDGER_FILENAME}`, JSON.stringify(ledger, null, 2))
 }
 
+/** 持久化更新章节重命名/移动后的污点台账路径绑定（非致命）。 */
+export async function rebindChapterSourceTaintInStore(
+  projectPath: string,
+  params: {
+    chapterNumber?: number
+    oldPath?: string
+    newPath: string
+    chapterId?: string
+    updatedAt?: string
+  },
+): Promise<boolean> {
+  try {
+    const ledger = await loadSourceTaintLedger(projectPath)
+    const res = rebindChapterSourceTaint(ledger, params)
+    if (!res.updated) return false
+    await saveSourceTaintLedger(projectPath, res.ledger)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 章节快照删除后清理本章节条目并向下游依赖章节传播正史移除污点（非致命）。 */
+export async function propagateDeletedChapterSourceTaintInStore(
+  projectPath: string,
+  chapterNumber: number,
+  removedSourceIds: readonly string[],
+  updatedAt?: string,
+): Promise<boolean> {
+  const filePath = `${normalizePath(projectPath)}/.novel/${TAINT_LEDGER_FILENAME}`
+  let ledger: SourceTaintLedger
+  try {
+    const raw = await readFile(filePath)
+    const parsed = JSON.parse(raw) as Partial<SourceTaintLedger>
+    if (!parsed || typeof parsed !== "object" || !parsed.entries || typeof parsed.entries !== "object") {
+      return false
+    }
+    ledger = { version: 1, entries: { ...parsed.entries } }
+  } catch {
+    return false
+  }
+
+  const chapterKey = String(chapterNumber)
+  const hadOwnEntry = Object.prototype.hasOwnProperty.call(ledger.entries, chapterKey)
+  if (hadOwnEntry) {
+    delete ledger.entries[chapterKey]
+  }
+
+  let propagated = false
+  if (removedSourceIds.length > 0 && Object.keys(ledger.entries).length > 0) {
+    const res = propagateCanonSourceTaint(ledger, [], {
+      onlyCheckProvidedRefs: true,
+      removedSourceIds,
+      reason: `第 ${chapterNumber} 章正史快照已删除，涉及的正史引用已失效`,
+      updatedAt,
+    })
+    ledger = res.ledger
+    propagated = res.taintedChapters.length > 0
+  }
+
+  if (!hadOwnEntry && !propagated) return false
+  try {
+    await saveSourceTaintLedger(projectPath, ledger)
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
  * 在章节 ingest 提交并投影完成后非致命传播共享正史变更污点并绑定本章来源收据、落盘台账，返回收据哈希。
  */
@@ -377,17 +519,36 @@ export async function recordIngestSourceReceipt(
   chapterPath: string,
   snapshot: ChapterSnapshot,
   updatedAt?: string,
+  options?: {
+    reason?: string
+    changedSourceIds?: readonly string[]
+    removedSourceIds?: readonly string[]
+  },
 ): Promise<string> {
   const refs = buildChapterSourceRefsFromSnapshot(snapshot)
   const hash = computeSourceReceiptHash(refs)
   try {
     let ledger = await loadSourceTaintLedger(projectPath)
     const chapterKey = String(snapshot.chapterNumber)
+    const prevEntry = ledger.entries[chapterKey]
+    const nextRefIds = new Set(refs.map((ref) => ref.sourceId))
+    const droppedSourceIds = prevEntry
+      ? prevEntry.sourceRefs
+          .map((ref) => ref.sourceId)
+          .filter((id) => !id.startsWith("chapter:") && !nextRefIds.has(id))
+      : []
+    const combinedRemovedIds = [...(options?.removedSourceIds ?? []), ...droppedSourceIds]
     const otherKeys = Object.keys(ledger.entries).filter((key) => key !== chapterKey)
-    if (otherKeys.length > 0 && refs.length > 0) {
-      // 仅对本次入库章节产生的正史引用执行污点比对，保留其他章节未在本章提及的引用，避免先序哈希覆盖误污
+    const hasIncrementalSignals =
+      refs.length > 0 ||
+      Boolean(options?.changedSourceIds?.length) ||
+      combinedRemovedIds.length > 0
+    if (otherKeys.length > 0 && hasIncrementalSignals) {
+      // 仅对本次入库章节产生的正史引用（及显式/隐式删除/变更 ID）执行污点比对，保留其他章节未在本章提及的引用，避免先序哈希覆盖误污
       ledger = propagateCanonSourceTaint(ledger, refs, {
-        reason: `第 ${snapshot.chapterNumber} 章入库更新上游正史引用`,
+        reason: options?.reason ?? `第 ${snapshot.chapterNumber} 章入库更新上游正史引用`,
+        changedSourceIds: options?.changedSourceIds,
+        removedSourceIds: combinedRemovedIds.length > 0 ? combinedRemovedIds : undefined,
         updatedAt,
         onlyCheckProvidedRefs: true,
       }).ledger

@@ -660,6 +660,52 @@ describe("T23 rule-stack (F-16 / A-04.2)", () => {
       ])
       expect(() => runRuleStack(nonObject, { isFinale: false })).toThrow(RuleStackIntegrityError)
     })
+
+    it("STD-10 运行时 stampFinding 校验动态 dimensionId 合法性及与 rule.gate 的一致性", () => {
+      const unknownDim = combinePacks([
+        {
+          id: "bad-runtime-dim",
+          rules: [
+            {
+              id: "r-unknown-dim",
+              gate: "quality",
+              run: () => [{ dimensionId: "toString" as unknown as AuditDimensionId, severity: "warning", message: "bad" }],
+            },
+          ],
+        },
+      ])
+      expect(() => runRuleStack(unknownDim, { isFinale: false })).toThrow(RuleStackIntegrityError)
+
+      const crossGateDim = combinePacks([
+        {
+          id: "cross-gate-dim",
+          rules: [
+            {
+              id: "r-cross-gate",
+              gate: "quality",
+              run: () => [{ dimensionId: "timeline_consistency", severity: "warning", message: "wrong gate" }],
+            },
+          ],
+        },
+      ])
+      expect(() => runRuleStack(crossGateDim, { isFinale: false })).toThrow(RuleStackIntegrityError)
+
+      const validDynamicDim = combinePacks([
+        {
+          id: "valid-runtime-dim",
+          rules: [
+            {
+              id: "r-valid-dim",
+              gate: "quality",
+              run: () => [{ dimensionId: "thrill_density", severity: "warning", message: "ok" }],
+            },
+          ],
+        },
+      ])
+      const ok = runRuleStack(validDynamicDim, { isFinale: false })
+      expect(ok.allFindings[0]?.dimensionId).toBe("thrill_density")
+      expect(ok.allFindings[0]?.gate).toBe("quality")
+    })
   })
 
   // ============================================================================

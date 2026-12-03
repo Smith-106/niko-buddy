@@ -41,6 +41,12 @@ import { markExternalDraftAcceptedInStatus } from "./novel-session-status"
 import { resolveNovelModel } from "./model-resolver"
 import { resolveReviewModel } from "./review-model"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
+import {
+  analyzeEditImpact,
+  buildBoundedReplanDraft,
+  type BoundedReplanDraft,
+  type EditImpactStores,
+} from "./edit-impact-analyzer"
 
 export type AcceptDraftIngestStatus = "ok" | "skipped-config" | "skipped-no-model" | "skipped-not-final" | "pending" | "partial" | "failed"
 type MemoryIngestReason = IngestFailReason | "memory_incomplete" | "memory_pending" | "ingest_error"
@@ -73,6 +79,14 @@ export interface AcceptDraftAndIngestInput {
   chapterName?: string
   /** 调用方若已在 `accept` seam 内执行过 `finalizeAcceptedChapter`（如 `commitAcceptedDeepChapterDraft`）可置 true 跳过重复后处理。 */
   skipFinalize?: boolean
+  /** MOD-03 可选：采纳前旧版或初稿正文（用于计算有界重规划草案与判官-人改吻合率）。 */
+  previousContent?: string
+  /** MOD-03 可选：本次审稿判官 findings（存在时在采纳后计算吻合率与 pending 候选规则草案）。 */
+  reviewFindings?: readonly AgreementFindingInput[]
+  /** MOD-03 可选：编辑影响图谱与下游章节清单（存在时经 buildBoundedReplanDraft 生成待审草案）。 */
+  editImpactStores?: EditImpactStores
+  /** MOD-03 可选：下游 stale 章节有界重规划上限（默认 5，范围 1–20）。 */
+  maxReplanChapters?: number
 }
 
 export interface AcceptDraftAndIngestResult extends MemoryIngestOutcome {
@@ -86,6 +100,12 @@ export interface AcceptDraftAndIngestResult extends MemoryIngestOutcome {
   /** 提取提交点的瞬时 receipt，不证明投影已完成。 */
   receipt?: IngestCommitReceipt
   projectionReceipt?: IngestProjectionReceipt
+  /** MOD-03 Draft-first 下游有界重规划待审草案（仅当提供对比上下文时产出）。 */
+  replanDraft?: BoundedReplanDraft
+  /** MOD-03 判官与人改吻合率报告（仅当提供 reviewFindings 时产出）。 */
+  judgeAgreement?: JudgeHumanAgreementReport
+  /** MOD-03 Draft-first 待审写作规则草案（基于吻合率与未告警删改提炼，永不直写正式库）。 */
+  candidateWritingRules?: CandidateWritingRulesDraft
 }
 
 /** 摄取状态 → 事件文案键（固定映射，不用模板字面量拼 key）。 */
@@ -230,9 +250,13 @@ export async function acceptDraftAndIngest(
 
   const shouldSyncExternal = Boolean(input.draftId)
   const shouldFinalizeExternal = Boolean(input.draftId) && input.skipFinalize !== true
+  const hasPostAcceptAnalysisInput =
+    input.previousContent !== undefined
+    || input.editImpactStores !== undefined
+    || (input.reviewFindings?.length ?? 0) > 0
   let acceptedContent = ""
   let contentReadFailed = false
-  if (shouldSyncExternal || shouldFinalizeExternal) {
+  if (shouldSyncExternal || shouldFinalizeExternal || hasPostAcceptAnalysisInput) {
     try {
       acceptedContent = await readFile(input.formalChapterPath)
     } catch (readError) {
@@ -285,16 +309,20 @@ export async function acceptDraftAndIngest(
     })
   }
 
+  const postAcceptAnalysis = hasPostAcceptAnalysisInput && !contentReadFailed
+    ? buildPostAcceptDraftAnalysis(input, acceptedContent, resolvedChapterNumber)
+    : {}
+
   if (input.novelConfig.autoIngestOnSave !== true) {
     await runFinalizeAfterAccept()
-    return { formalChapterPath: input.formalChapterPath, ingest: "skipped-config" }
+    return { formalChapterPath: input.formalChapterPath, ingest: "skipped-config", ...postAcceptAnalysis }
   }
 
   try {
     const extract = resolveNovelModel(input.llmConfig, input.novelConfig, "extract")
     if (!hasUsableLlm(extract)) {
       await runFinalizeAfterAccept()
-      return { formalChapterPath: input.formalChapterPath, ingest: "skipped-no-model" }
+      return { formalChapterPath: input.formalChapterPath, ingest: "skipped-no-model", ...postAcceptAnalysis }
     }
     const result = await ingestChapter(input.projectPath, input.formalChapterPath, resolveReviewModel(), input.signal, {
       canonDualWriteDeps: defaultCanonDualWriteDeps(),
@@ -310,11 +338,51 @@ export async function acceptDraftAndIngest(
       ...(result.sourceBinding ? { sourceBinding: result.sourceBinding } : {}),
       ...(result.receipt ? { receipt: result.receipt } : {}),
       ...(result.projectionReceipt ? { projectionReceipt: result.projectionReceipt } : {}),
+      ...postAcceptAnalysis,
     }
   } catch (error) {
     logger.warn("Chapter Ingest", "Automatic memory ingest failed after adoption", { error: toErrorMessage(error) })
     await runFinalizeAfterAccept()
-    return { formalChapterPath: input.formalChapterPath, ingest: "failed", failReason: "ingest_error" }
+    return { formalChapterPath: input.formalChapterPath, ingest: "failed", failReason: "ingest_error", ...postAcceptAnalysis }
+  }
+}
+
+function buildPostAcceptDraftAnalysis(
+  input: AcceptDraftAndIngestInput,
+  acceptedContent: string,
+  chapterNumber?: number,
+): Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules"> {
+  try {
+    const before = input.previousContent ?? acceptedContent
+    const out: Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules"> = {}
+    if (input.previousContent !== undefined || input.editImpactStores !== undefined) {
+      const impact = analyzeEditImpact(
+        {
+          before,
+          after: acceptedContent,
+          ...(chapterNumber !== undefined ? { editedChapterNumber: chapterNumber } : {}),
+        },
+        input.editImpactStores ?? {},
+      )
+      out.replanDraft = buildBoundedReplanDraft(impact, {
+        ...(input.maxReplanChapters !== undefined ? { maxChapters: input.maxReplanChapters } : {}),
+      })
+    }
+    if (input.reviewFindings && input.reviewFindings.length > 0) {
+      const judgeAgreement = computeJudgeHumanAgreement(input.reviewFindings, {
+        before,
+        after: acceptedContent,
+        ...(chapterNumber !== undefined ? { chapterNumber } : {}),
+      })
+      out.judgeAgreement = judgeAgreement
+      out.candidateWritingRules = extractCandidateWritingRulesFromAgreement(judgeAgreement, {
+        ...(chapterNumber !== undefined ? { sourceChapter: chapterNumber } : {}),
+      })
+    }
+    return out
+  } catch (err) {
+    logger.warn("Chapter Ingest", "Post-accept edit analysis failed (non-fatal)", { error: toErrorMessage(err) })
+    return {}
   }
 }
 

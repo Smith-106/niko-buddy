@@ -20,7 +20,7 @@ import {
   type ContinuityFinding,
   type ContinuityOverrideStore,
 } from "./deterministic-continuity-engine"
-import { forecastBranches } from "./plot-forecast"
+import { forecastFutureBranches, type CanonChangeContext } from "./plot-forecast"
 import { collectContinuityMetric } from "@/lib/llm-client"
 import { runAuditTriadPreflight, type NovelReviewResult } from "./review-adapter"
 import { listSnapshots, loadSnapshot } from "./chapter-ingest-snapshot-io"
@@ -281,6 +281,7 @@ export async function checkContinuityCritical(
 export function buildPlotForecastHint(
   subplotStore: { items: { id: string; title: string; status: string; abandoned?: boolean; targetResolutionChapter?: number }[] },
   currentChapter: number,
+  options?: { canonChange?: CanonChangeContext },
 ): string {
   if (!subplotStore.items || subplotStore.items.length === 0) return ""
   const branches = subplotStore.items
@@ -289,15 +290,29 @@ export function buildPlotForecastHint(
       id: s.id,
       subplotId: s.id,
       direction: `推进支线「${s.title}」`,
-      projectedChapter: s.targetResolutionChapter ?? currentChapter + 2,
+      projectedChapter:
+        typeof s.targetResolutionChapter === "number"
+          ? Math.max(currentChapter, s.targetResolutionChapter)
+          : currentChapter + 2,
     }))
   if (branches.length === 0) return ""
-  const results = forecastBranches(
+  const primaryIds = new Set(branches.map((b) => b.id))
+  const report = forecastFutureBranches(
     { items: subplotStore.items as never, lastUpdated: "" },
     branches,
+    options?.canonChange ? { canonChange: options.canonChange } : undefined,
   )
-  const errors = results.flatMap((r) =>
-    r.risks.filter((risk) => risk.severity === "error").map((risk) => `- [支线预检] ${risk.message}`),
-  )
-  return errors.length > 0 ? `## 支线推进预检\n${errors.join("\n")}` : ""
+  const hints = new Set<string>()
+  for (const branch of report.branches) {
+    const isPrimary = primaryIds.has(branch.branchId)
+    for (const risk of branch.risks) {
+      if (risk.severity === "error" || (isPrimary && risk.code === "target_overshoot")) {
+        hints.add(`- [支线预检] ${risk.message}`)
+      }
+    }
+    if (isPrimary && branch.staleByCanonChange && branch.staleReason) {
+      hints.add(`- [支线过期] ${branch.staleReason}`)
+    }
+  }
+  return hints.size > 0 ? `## 支线推进预检\n${[...hints].join("\n")}` : ""
 }

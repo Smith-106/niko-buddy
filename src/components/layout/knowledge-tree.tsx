@@ -17,7 +17,7 @@ import { makeChapterFileName, makeDefaultChapterTitle, makeSafeFileSlug } from "
 import {
   extractPageOrderFromTitle, extractChapterNumberFromContent, getDirName,
   getUniquePagePath, flattenMdFiles, flattenAllFiles, cleanupDeletedSourceMemory, parsePageInfo,
-  findNodeByPath, coordinateChapterRelocation, coordinateChapterReorder, coordinateChapterDelete,
+  findNodeByPath, coordinateChapterRelocation, getRelocationFailureMessage, coordinateChapterReorder, coordinateChapterDelete,
   getChapterWriteCoordinator, isChapterPath, updatePageTitleContent,
   type WikiPageInfo, type KnowledgeTreeProps, type CreateMenuState,
 } from "./knowledge-tree-helpers"
@@ -246,6 +246,7 @@ export function KnowledgeTree({
           fromPath: normalizedSource,
           toPath: destPath,
           intent: moveIntent,
+          rebindTaint: { projectPath: project.path },
           run: async ({ markRelocated }) => {
             await copyFile(normalizedSource, destPath)
             await deleteFile(normalizedSource)
@@ -257,11 +258,7 @@ export function KnowledgeTree({
           },
         })
         if (outcome.status !== "committed") {
-          toast.error(
-            outcome.status === "relocated"
-              ? "该章节已发生重命名或移动，请刷新后重试"
-              : "该章节正在被保存或采纳，请稍后重试",
-          )
+          toast.error(getRelocationFailureMessage(outcome.status))
           return
         }
       } else {
@@ -580,6 +577,7 @@ ${frontmatterBody}
           fromPath: normalizedRenamingPath,
           toPath: targetPath,
           intent: renameIntent,
+          rebindTaint: project ? { projectPath: project.path, chapterNumber: typeof chapterNumber === "number" ? chapterNumber : undefined } : undefined,
           run: async ({ markRelocated }) => {
             // 在前驱写盘全部落定后重读最新磁盘正文，避免覆盖编辑区刚落盘的正文或终稿状态
             const latestContent = await readFile(renamingPath)
@@ -597,11 +595,7 @@ ${frontmatterBody}
           },
         })
         if (outcome.status !== "committed") {
-          toast.error(
-            outcome.status === "relocated"
-              ? "该章节已发生重命名或移动，请刷新后重试"
-              : "该章节正在被保存或采纳，请稍后重试",
-          )
+          toast.error(getRelocationFailureMessage(outcome.status))
           return
         }
       } else {

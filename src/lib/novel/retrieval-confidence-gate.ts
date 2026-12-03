@@ -161,6 +161,60 @@ const HL_SIGNAL_TERMS = [
   "overall",
 ]
 
+interface CompiledHlSignalTerm {
+  term: string
+  testRe: RegExp | null
+  replaceRe: RegExp | null
+}
+
+const COMPILED_HL_SIGNAL_TERMS: readonly CompiledHlSignalTerm[] = HL_SIGNAL_TERMS.map((term) => {
+  const isAscii = /^[a-z]+$/i.test(term)
+  return {
+    term,
+    testRe: isAscii ? new RegExp(`\\b${term}\\b`, "i") : null,
+    replaceRe: isAscii ? new RegExp(`\\b${term}\\b`, "gi") : null,
+  }
+})
+
+function isAsciiWordCharCode(code: number): boolean {
+  return (
+    (code >= 48 && code <= 57) ||
+    (code >= 65 && code <= 90) ||
+    (code >= 97 && code <= 122) ||
+    code === 95
+  )
+}
+
+function replaceAliasWithBoundary(text: string, alias: string): { next: string; matched: boolean } {
+  if (!alias) return { next: text, matched: false }
+  const startsAscii = isAsciiWordCharCode(alias.charCodeAt(0))
+  const endsAscii = isAsciiWordCharCode(alias.charCodeAt(alias.length - 1))
+  let cursor = 0
+  let lastAppend = 0
+  let matched = false
+  let out = ""
+
+  while (cursor <= text.length - alias.length) {
+    const pos = text.indexOf(alias, cursor)
+    if (pos === -1) break
+    const leftBlocked = startsAscii && pos > 0 && isAsciiWordCharCode(text.charCodeAt(pos - 1))
+    const rightPos = pos + alias.length
+    const rightBlocked = endsAscii && rightPos < text.length && isAsciiWordCharCode(text.charCodeAt(rightPos))
+    if (leftBlocked || rightBlocked) {
+      cursor = pos + 1
+      continue
+    }
+    out += text.slice(lastAppend, pos) + " "
+    matched = true
+    lastAppend = rightPos
+    cursor = rightPos
+  }
+
+  if (!matched) return { next: text, matched: false }
+  out += text.slice(lastAppend)
+  return { next: out, matched: true }
+}
+
 const LLM_COMPLEXITY_RE =
   /(?:为什么|为何|因果|关系网|如何演进|怎么发展|跨章|多线|伏笔.{0,6}(?:回收|关联)|对比|比较|前因后果|整体脉络|性格转变|why\s+|how\s+did|compare\s+|across\s+chapters|timeline)/i
 
@@ -243,27 +297,27 @@ export function splitDualLevelKeywords(
     work = work.replace(cm[0], " ")
   }
 
-  if (opts.aliases) {
-    for (const [alias, canon] of opts.aliases) {
-      if (alias && work.includes(alias)) {
+  if (opts.aliases && opts.aliases.size > 0) {
+    const sortedAliases = [...opts.aliases.entries()]
+      .filter(([alias]) => alias.length > 0)
+      .sort((a, b) => b[0].length - a[0].length)
+    for (const [alias, canon] of sortedAliases) {
+      const res = replaceAliasWithBoundary(work, alias)
+      if (res.matched) {
         pushUnique(ll_keywords, seenLl, canon)
-        work = work.split(alias).join(" ")
+        work = res.next
       }
     }
   }
 
-  // 2) 高层主题/因果/跨章关系词命中 → hl_keywords
-  const lowerWork = work.toLowerCase()
-  for (const term of HL_SIGNAL_TERMS) {
-    const isAscii = /^[a-z]+$/i.test(term)
-    const matched = isAscii
-      ? new RegExp(`\\b${term}\\b`, "i").test(lowerWork)
-      : work.includes(term)
+  // 2) 高层主题/因果/跨章关系词命中 → hl_keywords（使用模块顶层预编译正则表）
+  for (const entry of COMPILED_HL_SIGNAL_TERMS) {
+    const matched = entry.testRe ? entry.testRe.test(work) : work.includes(entry.term)
     if (matched) {
-      pushUnique(hl_keywords, seenHl, term)
-      work = isAscii
-        ? work.replace(new RegExp(`\\b${term}\\b`, "gi"), " ")
-        : work.split(term).join(" ")
+      pushUnique(hl_keywords, seenHl, entry.term)
+      work = entry.replaceRe
+        ? work.replace(entry.replaceRe, " ")
+        : work.split(entry.term).join(" ")
     }
   }
 

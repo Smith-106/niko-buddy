@@ -109,4 +109,58 @@ describe("deep-chapter-continuity.ts smoke & MOD-01 physical integration", () =>
     expect(res.tripped).toBe(true)
     expect(res.reason).toContain("barrier_state")
   })
+
+  it("SPEC-4(c): buildPlotForecastHint 接入 forecastFutureBranches，去重单支线自动补全错误提示并透传正史变更过期告警", () => {
+    const empty = buildPlotForecastHint({ items: [] }, 5)
+    expect(empty).toBe("")
+
+    const overdue = buildPlotForecastHint(
+      {
+        items: [
+          {
+            id: "sub-1",
+            title: "北境密信",
+            status: "active",
+            targetResolutionChapter: 4,
+          },
+        ],
+      },
+      6,
+    )
+    expect(overdue).toContain("## 支线推进预检")
+    expect(overdue.match(/\[支线预检\]/g)).toHaveLength(1)
+    expect(overdue).toContain("超出目标回收章 4")
+
+    const healthy = buildPlotForecastHint(
+      {
+        items: [
+          {
+            id: "sub-healthy",
+            title: "常规支线",
+            status: "active",
+            targetResolutionChapter: 12,
+          },
+        ],
+      },
+      5,
+    )
+    expect(healthy).toBe("")
+
+    const staleByCanon = buildPlotForecastHint(
+      {
+        items: [
+          {
+            id: "sub-2",
+            title: "玄铁密室",
+            status: "active",
+            targetResolutionChapter: 12,
+          },
+        ],
+      },
+      5,
+      { canonChange: { changedEntities: ["玄铁密室"] } },
+    )
+    expect(staleByCanon).toContain("[支线过期]")
+    expect(staleByCanon).toContain("玄铁密室")
+  })
 })

@@ -140,4 +140,50 @@ describe("retrieval-source-pipeline", () => {
     expect(taintedHoldout.map((x) => x.path)).toEqual(["/proj/wiki/chapters/chapter-002.md"])
     expect(taintedHoldout[0]?.needs_review).toBe(true)
   })
+
+  it("OBS-STD-1: 仅内联 needs_review=true（无 ledger/taintedPaths）时同路径后续干净分支仍按 0.1x 计分且不丢失审计字段", () => {
+    const taintedFirst = deduplicateResults([
+      {
+        ...item("keyword", "/proj/wiki/chapters/chapter-001.md", 0.5, "首分支污点"),
+        sourceRank: 1,
+        needs_review: true,
+        taintReasons: ["正史已改"],
+        dirtySources: ["canon:sword"],
+      },
+      {
+        ...item("vector", "/proj/wiki/chapters/chapter-001.md", 0.99, "次分支干净高分"),
+        sourceRank: 0,
+      },
+      {
+        ...item("keyword", "/proj/wiki/chapters/chapter-002.md", 0.7, "正常章"),
+        sourceRank: 0,
+      },
+    ])
+
+    const cleanFirst = deduplicateResults([
+      {
+        ...item("vector", "/proj/wiki/chapters/chapter-001.md", 0.99, "首分支干净高分"),
+        sourceRank: 0,
+      },
+      {
+        ...item("keyword", "/proj/wiki/chapters/chapter-001.md", 0.5, "次分支污点"),
+        sourceRank: 1,
+        needs_review: true,
+        taintReasons: ["正史已改"],
+        dirtySources: ["canon:sword"],
+      },
+      {
+        ...item("keyword", "/proj/wiki/chapters/chapter-002.md", 0.7, "正常章"),
+        sourceRank: 0,
+      },
+    ])
+
+    expect(taintedFirst[0]?.path).toBe("/proj/wiki/chapters/chapter-002.md")
+    expect(taintedFirst[1]?.needs_review).toBe(true)
+    expect(taintedFirst[1]?.taintReasons).toEqual(["正史已改"])
+    expect(taintedFirst[1]?.dirtySources).toEqual(["canon:sword"])
+    expect(taintedFirst[1]?.relevance).toBeCloseTo(0.1 / 62 + 0.1 / 61, 6)
+    expect(cleanFirst[1]?.relevance).toBe(taintedFirst[1]?.relevance)
+    expect(cleanFirst[1]?.dirtySources).toEqual(["canon:sword"])
+  })
 })

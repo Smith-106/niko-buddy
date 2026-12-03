@@ -11,6 +11,9 @@
 //!    - 设置 `expired_at` 表示「现实现改稿/纠错撤回」，在当前现实视角下不再属于有效正史，
 //!      仅在显式 `as_of_txn_time` 回溯或 `include_txn_retracted = true` 时可见。
 
+use std::collections::HashMap;
+
+use crate::canon::search_scoring::{chapter_distance, decay, FusedAccum, FusedResult};
 use crate::canon::types::CanonEdge;
 
 /// 双时态边语义状态分类。
@@ -57,6 +60,17 @@ impl Default for TemporalProximityConfig {
             chapter_decay_beta: 0.75,
             story_invalidated_factor: 0.65,
             txn_retracted_factor: 0.0,
+        }
+    }
+}
+
+impl TemporalProximityConfig {
+    /// 与 [`crate::canon::search_scoring::SearchConfig`] 的衰减系数对齐构造紧密度配置。
+    pub fn from_decay(alpha: f64, beta: f64) -> Self {
+        Self {
+            chapter_decay_alpha: alpha,
+            chapter_decay_beta: beta,
+            ..Self::default()
         }
     }
 }
@@ -153,15 +167,8 @@ pub fn temporal_proximity_weight(
         .source_chapter
         .or(edge.reference_time)
         .or(edge.valid_at);
-    let d = match (at_chapter, ref_ch) {
-        (Some(a), Some(r)) => (a - r).abs(),
-        _ => 0,
-    };
-    let base = if d == 0 || cfg.chapter_decay_alpha == 0.0 {
-        1.0
-    } else {
-        1.0 / (1.0 + cfg.chapter_decay_alpha * d as f64).powf(cfg.chapter_decay_beta)
-    };
+    let d = crate::canon::search_scoring::chapter_distance(at_chapter, ref_ch);
+    let base = crate::canon::search_scoring::decay(d, cfg.chapter_decay_alpha, cfg.chapter_decay_beta);
     base * factor
 }
 
@@ -200,18 +207,68 @@ pub fn apply_monotonic_story_cap(
 }
 
 /// 仅标记故事内自然演进失效（写 `invalid_at`，保持 `expired_at` 为 `None` 以保留正史历史）。
+#[allow(dead_code)]
 pub fn invalidate_in_story(edge: &mut CanonEdge, cap_chapter: i32) -> Result<bool, String> {
     validate_cap_chapter(edge, cap_chapter)?;
     Ok(apply_monotonic_story_cap(edge, cap_chapter, None))
 }
 
 /// 标记现实现改稿撤回（写 `expired_at`，保留故事章节区间供审计回溯）。
+#[allow(dead_code)]
 pub fn retract_transaction(edge: &mut CanonEdge, txn_secs: i64) -> bool {
     if edge.expired_at.is_some_and(|existing| existing <= txn_secs) {
         return false;
     }
     edge.expired_at = Some(txn_secs);
     true
+}
+
+/// 对 RRF 融合累加项按双时态边时间紧密度与事务轴撤回语义加权（非边项回退标准窗口衰减）。
+pub fn score_fused_with_temporal_proximity(
+    accum: HashMap<String, FusedAccum>,
+    edges: &HashMap<String, CanonEdge>,
+    at_chapter: Option<i32>,
+    as_of_txn_time: Option<i64>,
+    cfg: &TemporalProximityConfig,
+    fallback_alpha: f64,
+    fallback_beta: f64,
+) -> Vec<FusedResult> {
+    accum
+        .into_iter()
+        .map(|(id, a)| {
+            let maybe_edge = edges
+                .get(&id)
+                .or_else(|| id.strip_prefix("edge::").and_then(|raw| edges.get(raw)));
+            if let Some(edge) = maybe_edge {
+                let ref_ch = edge
+                    .source_chapter
+                    .or(edge.reference_time)
+                    .or(edge.valid_at)
+                    .or(a.reference_chapter);
+                let d = chapter_distance(at_chapter, ref_ch);
+                let w = temporal_proximity_weight(edge, at_chapter, as_of_txn_time, cfg);
+                FusedResult {
+                    decayed_score: a.fusion_score * w,
+                    fusion_score: a.fusion_score,
+                    fts_rank: a.fts_rank,
+                    vector_rank: a.vector_rank,
+                    chapter_distance: d,
+                    id,
+                }
+            } else {
+                let d = chapter_distance(at_chapter, a.reference_chapter);
+                let w = decay(d, fallback_alpha, fallback_beta);
+                FusedResult {
+                    decayed_score: a.fusion_score * w,
+                    fusion_score: a.fusion_score,
+                    fts_rank: a.fts_rank,
+                    vector_rank: a.vector_rank,
+                    chapter_distance: d,
+                    id,
+                }
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -337,5 +394,21 @@ mod tests {
         assert!(w_near > w_inv);
         assert!(w_inv > 0.0);
         assert_eq!(w_ret, 0.0);
+    }
+
+    #[test]
+    fn temporal_proximity_respects_not_yet_valid_and_as_of_txn_time_rollback() {
+        let cfg = TemporalProximityConfig::from_decay(0.1, 1.0);
+        let mut edge = mk_edge("sword-arc", Some(5), Some(8));
+        edge.created_at = Some(1_000);
+        edge.expired_at = Some(2_000);
+
+        // 故事尚未到第 5 章 → 0.0
+        assert_eq!(temporal_proximity_weight(&edge, Some(3), Some(1_500), &cfg), 0.0);
+        // 现实时间回溯到撤回前 (t=1_500) 且故事第 6 章活跃 → 对齐 search_scoring::decay(1, 0.1, 1.0)
+        let w_active = temporal_proximity_weight(&edge, Some(6), Some(1_500), &cfg);
+        assert!((w_active - crate::canon::search_scoring::decay(1, 0.1, 1.0)).abs() < 1e-12);
+        // 当前最新现实态 (None) 下已撤回 → 0.0
+        assert_eq!(temporal_proximity_weight(&edge, Some(6), None, &cfg), 0.0);
     }
 }

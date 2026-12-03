@@ -3263,6 +3263,8 @@
       "dagInspectorHint": "阶段变量作用域展示输入上下文与输出产物，可结合表单保存策略。",
       "dagInboundLabel": "上游依赖",
       "dagOutboundLabel": "下游去向",
+      "dagEntryNode": "入口节点",
+      "dagTerminalNode": "终态输出",
       "filmTitle": "互动影游分支画布",
       "filmSampleBadge": "内置示例拓扑",
       "filmProjectBadge": "项目 .novel/interactive-graph.json",

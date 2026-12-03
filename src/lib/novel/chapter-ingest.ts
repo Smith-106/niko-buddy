@@ -159,10 +159,17 @@ import {
 // B2（守门四件套接线 · projection-self-heal 派生）：跳过集合与门槛的唯一事实源。
 // mayEnterFoldReplay(projection, isRebuildable)：isSelfHealSkipClass 命中 →
 // false（禁入自愈重算）；其余交由 isAutoRebuildableProjection 既有门槛。
-import type { RawCanonEdge } from "./canon-graph-client"
+import {
+  queryCanonFactsByEvidenceSpan,
+  type CanonEdgeFilter,
+  type CanonFact,
+  type EvidenceSpanQuery,
+  type RawCanonEdge,
+} from "./canon-graph-client"
 import { computeCheckpointDigest, computeCheckpointDigestOf } from "./checkpoint-digest"
 import type { CanonDualWriteDeps, CanonDualWriteOp } from "./canon-dual-write"
 import {
+  attachEvidenceSpanToOp,
   buildCanonEntitiesFromSnapshot,
   canonPendingQueuePath,
   defaultCanonDualWriteDeps,
@@ -345,6 +352,8 @@ export interface IngestResult {
   projectionReceipt?: IngestProjectionReceipt
   /** MOD-09：本次摄取绑定的上游正史收据 SHA-256 哈希。 */
   sourceReceiptHash?: string
+  /** MOD-16：写入附带 evidenceSpan 时经 queryCanonFactsByEvidenceSpan 回读确认的事实条数。 */
+  evidenceReadBackCount?: number
 }
 
 /**
@@ -435,6 +444,23 @@ export interface BuildCanonDualWriteOpsOptions {
   projectPath?: string
   /** 可选：直接注入现存边快照（优先于 `projectPath` IPC 查询，用于单测与离线计算）。 */
   existingEdges?: readonly RawCanonEdge[]
+  /** MOD-16 可选：章节正文文本，用于为双写操作附加段落级原文偏移溯源 `evidenceSpan`。 */
+  chapterText?: string
+}
+
+function attachOpsEvidenceSpans(
+  ops: CanonDualWriteOp[],
+  chapterNumber: number,
+  chapterText?: string,
+): CanonDualWriteOp[] {
+  if (!chapterText || !chapterText.trim()) return ops
+  return ops.map((op) => {
+    const factHint =
+      op.content && typeof op.content === "object" && "fact" in op.content
+        ? (op.content as { fact?: unknown }).fact
+        : undefined
+    return attachEvidenceSpanToOp(op, chapterText, chapterNumber, typeof factHint === "string" ? factHint : undefined)
+  })
 }
 
 /**
@@ -610,7 +636,7 @@ export async function buildCanonDualWriteOps(
     },
   }))
 
-  return [...episodeOps, ...worldFactOps, ...modalityOps]
+  return attachOpsEvidenceSpans([...episodeOps, ...worldFactOps, ...modalityOps], snapshot.chapterNumber, options?.chapterText)
 }
 
 /**
@@ -630,8 +656,9 @@ export async function runCanonDualWriteHook(
   fm: Record<string, unknown>,
   snapshot: ChapterSnapshot,
   now: number,
+  chapterText?: string,
 ): Promise<void> {
-  await runCanonDualWriteHookOutcome(deps, projectPath, fm, snapshot, now)
+  await runCanonDualWriteHookOutcome(deps, projectPath, fm, snapshot, now, chapterText)
 }
 
 /**
@@ -645,6 +672,7 @@ export async function runCanonDualWriteHookOutcome(
   fm: Record<string, unknown>,
   snapshot: ChapterSnapshot,
   now: number,
+  chapterText?: string,
 ): Promise<CanonDualWriteOutcome> {
   if (!deps) return { status: "skipped", reason: "no_deps" }
   if (!isCanonDualWriteEligible(fm)) return { status: "skipped", reason: "not_eligible" }
@@ -667,7 +695,7 @@ export async function runCanonDualWriteHookOutcome(
         }
       }
     }
-    const ops = await buildCanonDualWriteOps(snapshot, { projectPath })
+    const ops = await buildCanonDualWriteOps(snapshot, { projectPath, ...(chapterText ? { chapterText } : {}) })
     if (ops.length === 0) return { status: "skipped", reason: "no_facts" }
     // E-05 (C-4/C-6) + R3-M01: T16 钩子传 promoteChannel="canon-dual-write" 与真实 snapshot.revision ——
     // reconcile 一致时对 episode 类 ops 批量晋升（凭证层落盘 + 事件日志）。
@@ -767,8 +795,41 @@ async function bindIngestSource(
     readPath: chapterPath,
     chapterNumber,
     originalContent: content,
+    body,
     bodySha256: await computeCheckpointDigest(body),
     contentSha256: await computeCheckpointDigest(content),
+  }
+}
+
+/** MOD-16：按章节与段落偏移范围回读已落库正典事实的原文溯源视图。 */
+export async function readBackChapterCanonEvidence(
+  projectPath: string,
+  chapterNumber: number,
+  spanQuery: Omit<EvidenceSpanQuery, "chapterNumber"> = {},
+  filterOverrides: Partial<CanonEdgeFilter> = {},
+): Promise<CanonFact[]> {
+  const pp = normalizePath(projectPath)
+  return queryCanonFactsByEvidenceSpan(
+    pp,
+    { valid_at_chapter: chapterNumber, archived: false, ...filterOverrides },
+    { chapterNumber, ...spanQuery },
+  )
+}
+
+async function maybeReadBackCanonEvidenceCount(
+  pp: string,
+  chapterNumber: number,
+  canonOutcome: CanonDualWriteOutcome,
+): Promise<number | undefined> {
+  if (canonOutcome.status !== "completed" || !canonOutcome.report.results.some((r) => r.evidenceSpan !== undefined)) {
+    return undefined
+  }
+  try {
+    const facts = await readBackChapterCanonEvidence(pp, chapterNumber)
+    return facts.length
+  } catch (err) {
+    logger.warn("Chapter Ingest", "Canon evidenceSpan read-back skipped (non-fatal)", { error: toErrorMessage(err) })
+    return undefined
   }
 }
 
@@ -1055,6 +1116,7 @@ async function ingestChapterInternal(
     : lockedProjectionRun
 
   const sourceReceiptHash = await recordIngestSourceReceipt(pp, chapterPath, commitResult.snapshot, projectionRun.memorySyncedAt)
+  const evidenceReadBackCount = await maybeReadBackCanonEvidenceCount(pp, chapterNumber, commitResult.canonOutcome)
   return {
     snapshot: { ...snapshot, memorySyncedAt: projectionRun.memorySyncedAt },
     selfHeal: entrySelfHeal,
@@ -1068,6 +1130,7 @@ async function ingestChapterInternal(
     ...(commitResult.sourceBinding ? { sourceBinding: commitResult.sourceBinding } : {}),
     canonOutcome: commitResult.canonOutcome,
     ...(commitResult.receipt ? { receipt: commitResult.receipt } : {}),
+    ...(evidenceReadBackCount !== undefined ? { evidenceReadBackCount } : {}),
     ...(sourceReceiptHash ? { sourceReceiptHash } : {}),
   }
 }

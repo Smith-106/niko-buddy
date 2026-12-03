@@ -1765,3 +1765,60 @@ describe("MOD-09 Stage 5 Arbiter hot_fix vs revise 分诊路由", () => {
     expect(revRes.result.repairScope).toBe("revise")
   })
 })
+
+describe("SPEC-4(a): MOD-03 阶段5声纹漂移门控与章节文风漂移检测接线", () => {
+  it("返修后触发 evaluateFingerprintDriftGate 与 checkChapterStyleDrift，大幅文风漂移时回传诊断并记录 onThinking", async () => {
+    const baselineDraft = [
+      "林渊推门走了出去。夜风吹过院墙，槐树叶落了一地。",
+      "他摸了摸腰间铁牌，转身走向长街。",
+      "巷口灯笼微微摇晃，远处的更鼓刚刚敲过三下。",
+    ].join("\n")
+    const driftedRewrite = [
+      "“天呐，这咋回事嘛！你说咱俩行不行啊，成不成呀！”阿七大声嚷嚷着问个不停，“难道真的没准了嘛，少来这一套了吧，得了吧你呀！”",
+      "“喂喂喂，啥时候能走啊，俺可真是受不了啦，哎呀呀，别这么磨磨蹭蹭的成不成呀！”",
+    ].join("\n")
+
+    const blockingError: NovelReviewResult = {
+      severity: "error",
+      type: "consistency",
+      message: "时间线锚点缺失",
+      evidence: "第1段",
+      relatedMemory: "",
+      suggestion: "补齐夜风与更鼓时间提示",
+    }
+    let reviewCount = 0
+    const cb = makeCallbacks()
+    const res = await runReviewAndRepair(
+      makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+      makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+      {
+        buildContextPack: vi.fn(async () => ({})),
+        contextPackToPrompt: vi.fn(() => ""),
+        reviewChapter: vi.fn(async () => (reviewCount++ === 0 ? [blockingError] : [])),
+        streamChat: vi.fn(async (_cfg: LlmConfig, _msgs: ChatMessage[], streamCbs: StreamCallbacks) => {
+          streamCbs.onToken(driftedRewrite)
+          streamCbs.onDone()
+        }),
+      } as unknown as DeepChapterGenerationDeps,
+      undefined,
+      cb.callbacks,
+      CONTEXT_PACK,
+      baselineDraft,
+      undefined,
+      LLM,
+      "大纲提示",
+      "上下文提示",
+      "任务书",
+      DEFAULT_CHAPTER_LENGTH_SPEC,
+      undefined,
+      vi.fn(),
+    )
+
+    expect(res.revised).toBe(true)
+    expect(res.fingerprintDriftGate).toBeDefined()
+    expect(res.fingerprintDriftGate?.passed).toBe(false)
+    expect(res.styleDriftReport).toBeDefined()
+    expect(res.styleDriftReport?.drifted).toBe(true)
+    expect(cb.thinking.some((t) => t.includes("声纹与文风漂移检查"))).toBe(true)
+  })
+})

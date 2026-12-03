@@ -49,6 +49,26 @@ describe("retrieval-confidence-gate (MOD-06-ts)", () => {
     expect(splitDualLevelKeywords("   ").recommendedMode).toBe("bypass")
   })
 
+  it("STD-13: 别名替换具备词界保护与长词优先，预编译高层规则保持英文词界精确匹配", () => {
+    const aliasBoundary = splitDualLevelKeywords("Linhai 和 Alina 寻找 Lin 的 foreshadowing", {
+      aliases: new Map([
+        ["Lin", "林澈"],
+        ["Linhai", "林海"],
+      ]),
+    })
+    // "Lin" 不得误匹配 "Alina"，"Linhai" 优先命中 "林海" 后独立 "Lin" 命中 "林澈"
+    expect(aliasBoundary.ll_keywords).toEqual(["林海", "林澈", "Alina", "寻找"])
+    // "foreshadowing" 精确命中，不得误匹配 "foreshadow"
+    expect(aliasBoundary.hl_keywords).toEqual(["foreshadowing"])
+    expect(aliasBoundary.recommendedMode).toBe("hybrid")
+
+    const partialEnglish = splitDualLevelKeywords("search Alina for arc", {
+      aliases: new Map([["Lin", "林澈"]]),
+    })
+    expect(partialEnglish.ll_keywords).toEqual(["search", "Alina", "for"])
+    expect(partialEnglish.hl_keywords).toEqual(["arc"])
+  })
+
   it("shouldTriggerConfidenceRerank：top1 - top2 < τ 触发重排，高置信单跳跳过重排", () => {
     expect(DEFAULT_CONFIDENCE_RERANK_TAU).toBe(0.5)
     expect(shouldTriggerConfidenceRerank([{ relevance: 0.9 }]).shouldRerank).toBe(false)

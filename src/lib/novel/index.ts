@@ -1790,3 +1790,4 @@ export type {
   OpenKbLintSeverity,
   OpenKbWikiPageInput,
 } from "./openkb-linter"
+export { rebindChapterSourceTaintInStore } from "./source-taint-tracker"

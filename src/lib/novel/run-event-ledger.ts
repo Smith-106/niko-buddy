@@ -39,6 +39,7 @@ import { z } from "zod"
 import type { GateKey } from "./audit-taxonomy"
 import type { GateRunStatus } from "./rule-stack"
 import { toErrorMessage } from "@/lib/utils"
+import { deepFreeze } from "./deep-freeze"
 
 // ============================================================================
 // 事件类别（共识四维切片 + 辅助类别）
@@ -461,19 +462,3 @@ export function latestEventOf(ledger: RunEventLedger, kind: RunEventKind): RunEv
   return null
 }
 
-// ============================================================================
-// 内部工具
-// ============================================================================
-
-/** 深度冻结（与 rule-stack.ts deepFreeze 同型；函数值跳过）。 */
-function deepFreeze<T>(value: T): T {
-  if (value !== null && typeof value === "object") {
-    if (!Object.isFrozen(value)) {
-      Object.freeze(value)
-    }
-    for (const key of Object.keys(value as Record<string, unknown>)) {
-      deepFreeze((value as Record<string, unknown>)[key])
-    }
-  }
-  return value
-}

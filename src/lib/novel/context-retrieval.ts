@@ -51,6 +51,12 @@ import {
   shouldTriggerConfidenceRerank,
   splitDualLevelKeywords,
 } from "./retrieval-confidence-gate"
+import type { AuditableRetrievalResult } from "./retrieval-source-pipeline"
+import {
+  isChapterSourceTainted,
+  loadSourceTaintLedger,
+  type SourceTaintLedger,
+} from "./source-taint-tracker"
 
 /** R2-W06：检索函数可选参数，在 BuildContextOptions 基础上透传 per-build gap 记录器与会话。 */
 export interface ContextRetrievalOptions extends BuildContextOptions {
@@ -62,6 +68,10 @@ export interface ContextRetrievalOptions extends BuildContextOptions {
   confidenceRerankTau?: number
   /** MOD-06-ts: 严格置信闸门（<=1 候选也短路跳过 rerankCandidates）。 */
   strictConfidenceGate?: boolean
+  /** MOD-09: 默认从上下文直通注入池剔除 `needs_review: true` 污点章节（默认 true）。 */
+  excludeTaintedFromDirectPool?: boolean
+  /** MOD-09: 可选显式污点台账，避免重复读盘。 */
+  taintLedger?: SourceTaintLedger | null
 }
 
 /**
@@ -179,6 +189,117 @@ interface UnifiedCandidateItem {
   snippet: string
   source: string
   relevance?: number
+  needs_review?: boolean
+  taintReasons?: readonly string[]
+  dirtySources?: readonly string[]
+}
+
+function buildUnifiedCandidates(
+  semanticResults: readonly NovelSearchResult[],
+  indexResults: ReadonlyArray<{ path: string; title: string; snippet?: string; needs_review?: boolean }>,
+  vectorResults: ReadonlyArray<{ path: string; title: string; snippet?: string; needs_review?: boolean }>,
+  taintLedger: SourceTaintLedger | null,
+  excludeTainted: boolean,
+): UnifiedCandidateItem[] {
+  const raw: UnifiedCandidateItem[] = [
+    ...semanticResults.map((result) => {
+      const aud = result as AuditableRetrievalResult
+      return {
+        id: `${result.type}:${result.path}`,
+        path: result.path,
+        title: result.title,
+        snippet: result.snippet ?? "",
+        source: result.type,
+        relevance: result.relevance,
+        ...(aud.needs_review ? { needs_review: true } : {}),
+        ...(aud.taintReasons?.length ? { taintReasons: aud.taintReasons } : {}),
+        ...(aud.dirtySources?.length ? { dirtySources: aud.dirtySources } : {}),
+      }
+    }),
+    ...indexResults.map((result) => ({
+      id: `index:${result.path}`,
+      path: result.path,
+      title: result.title,
+      snippet: result.snippet ?? "",
+      source: "index",
+      ...(result.needs_review ? { needs_review: true } : {}),
+    })),
+    ...vectorResults.map((result, index) => ({
+      id: `vector-context:${index}:${result.title}`,
+      path: result.path,
+      title: result.title,
+      snippet: result.snippet ?? "",
+      source: "vector_context",
+      ...(result.needs_review ? { needs_review: true } : {}),
+    })),
+  ]
+
+  const seenPaths = new Set<string>()
+  const out: UnifiedCandidateItem[] = []
+  for (const item of raw) {
+    const path = typeof item.path === "string" ? item.path : ""
+    /* v8 ignore next */
+    const snippet = item.snippet ?? ""
+    if (!snippet || !path || isHistoricalProjectionSnippet(path, snippet)) continue
+    if (!isAuthoritativeGenerationPath(path)) continue
+    if (seenPaths.has(path)) continue
+    seenPaths.add(path)
+
+    const ledgerHit = isChapterSourceTainted(taintLedger, path)
+    const isTainted = Boolean(item.needs_review || ledgerHit)
+    if (excludeTainted && isTainted) continue
+    out.push(
+      isTainted
+        ? {
+            ...item,
+            needs_review: true,
+            ...(!item.taintReasons?.length && ledgerHit?.taintReasons.length
+              ? { taintReasons: ledgerHit.taintReasons }
+              : {}),
+            ...(!item.dirtySources?.length && ledgerHit?.dirtySources.length
+              ? { dirtySources: ledgerHit.dirtySources }
+              : {}),
+          }
+        : item,
+    )
+  }
+  return out
+}
+
+function orderUnifiedCandidatesWithTaintBarrier(
+  reranked: readonly UnifiedCandidateItem[],
+  novelConfig: ContextRetrievalOptions["novelConfig"],
+  entityHints: readonly string[],
+  chapterNumber: number | undefined,
+  boostEntities: readonly string[],
+  excludeTainted: boolean,
+): UnifiedCandidateItem[] {
+  const usefulnessOrdered = novelConfig?.usefulnessRerankEnabled
+    ? reorderByUsefulness(reranked, { entityHints, chapterNumber })
+    : [...reranked]
+
+  const mapped = usefulnessOrdered.map((r) => ({
+    id: r.id,
+    path: r.path,
+    title: r.title,
+    snippet: r.snippet ?? "",
+    source: r.source,
+    ...(r.relevance !== undefined ? { relevance: r.relevance } : {}),
+    ...(r.needs_review ? { needs_review: true } : {}),
+    ...(r.taintReasons?.length ? { taintReasons: r.taintReasons } : {}),
+    ...(r.dirtySources?.length ? { dirtySources: r.dirtySources } : {}),
+  }))
+
+  const boosted = novelConfig?.entityBoostEnabled
+    ? reorderByEntityBoost(mapped, [...boostEntities], novelConfig.entityBoostWeight ?? 0.4)
+    : mapped
+
+  if (excludeTainted) {
+    return boosted.filter((item) => !item.needs_review)
+  }
+  const clean = boosted.filter((item) => !item.needs_review)
+  const tainted = boosted.filter((item) => Boolean(item.needs_review))
+  return [...clean, ...tainted]
 }
 
 async function runUnifiedRerankWithConfidenceGate(
@@ -302,6 +423,7 @@ export async function searchRelevantContentUnified(
     ...dualKeywords.ll_keywords.filter((k) => !entityHints.includes(k)),
   ]
   const canonQuery = task.trim() || entityHints.join(" ")
+  const excludeTainted = options.excludeTaintedFromDirectPool !== false
   let downstreamTruncationNotice = ""
 
   const [semanticResults, indexResults, vectorResults, canonHits] = await Promise.all([
@@ -318,6 +440,8 @@ export async function searchRelevantContentUnified(
           includeVector: true,
           includeGraph: true,
           includeRecentChapters: true,
+          excludeTaintedFromDirectPool: excludeTainted,
+          ...(options.taintLedger !== undefined ? { taintLedger: options.taintLedger } : {}),
           embCfg: options.embeddingConfig,
           ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
           ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
@@ -358,6 +482,8 @@ export async function searchRelevantContentUnified(
         includeGraph: true,
         includeRecentChapters: true,
         includeCanon: true,
+        excludeTaintedFromDirectPool: excludeTainted,
+        ...(options.taintLedger !== undefined ? { taintLedger: options.taintLedger } : {}),
         embCfg: options.embeddingConfig,
         ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
         ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
@@ -399,68 +525,31 @@ export async function searchRelevantContentUnified(
       : Promise.resolve<CanonSearchHit[]>([]),
   ])
 
-  const candidates: UnifiedCandidateItem[] = [
-    ...semanticResults.map((result) => ({
-      id: `${result.type}:${result.path}`,
-      path: result.path,
-      title: result.title,
-      snippet: result.snippet ?? "",
-      source: result.type,
-      relevance: result.relevance,
-    })),
-    ...indexResults.map((result) => ({
-      id: `index:${result.path}`,
-      path: result.path,
-      title: result.title,
-      snippet: result.snippet ?? "",
-      source: "index",
-    })),
-    ...vectorResults.map((result, index) => ({
-      id: `vector-context:${index}:${result.title}`,
-      path: result.path,
-      title: result.title,
-      snippet: result.snippet ?? "",
-      source: "vector_context",
-    })),
-  ].filter((item) => {
-    const path = typeof (item as { path?: unknown }).path === "string"
-      ? (item as { path?: string }).path ?? ""
-      : ""
-    /* v8 ignore next */
-    const snippet = item.snippet ?? ""
-    if (!snippet || !path || isHistoricalProjectionSnippet(path, snippet)) return false
-    return isAuthoritativeGenerationPath(path)
-  })
-
-  const seenPaths = new Set<string>()
-  const dedupedCandidates = candidates.filter((item) => {
-    if (seenPaths.has(item.path)) return false
-    seenPaths.add(item.path)
-    return true
-  })
+  const hasAnyCandidates = semanticResults.length > 0 || indexResults.length > 0 || vectorResults.length > 0
+  const taintLedger =
+    options.taintLedger !== undefined
+      ? options.taintLedger
+      : hasAnyCandidates
+        ? await loadSourceTaintLedger(pp)
+        : null
+  const dedupedCandidates = buildUnifiedCandidates(
+    semanticResults,
+    indexResults,
+    vectorResults,
+    taintLedger,
+    excludeTainted,
+  )
 
   const reranked = await runUnifiedRerankWithConfidenceGate(query, dedupedCandidates, limit, options)
-  const usefulnessOrdered = novelConfig.usefulnessRerankEnabled
-    ? reorderByUsefulness(reranked, { entityHints, chapterNumber })
-    : reranked
-
   const boostEntities = [...(options.entityNames ?? []), ...entityHints]
-  const ordered = novelConfig.entityBoostEnabled
-    ? reorderByEntityBoost(
-        usefulnessOrdered.map((r) => ({
-          title: r.title,
-          snippet: r.snippet ?? "",
-          path: (r as { path?: string }).path,
-          id: (r as { id?: string }).id,
-        })),
-        boostEntities,
-        novelConfig.entityBoostWeight ?? 0.4,
-      )
-    : usefulnessOrdered.map((r) => ({
-        title: r.title,
-        snippet: r.snippet ?? "",
-        path: (r as { path?: string }).path,
-      }))
+  const ordered = orderUnifiedCandidatesWithTaintBarrier(
+    reranked,
+    novelConfig,
+    entityHints,
+    chapterNumber,
+    boostEntities,
+    excludeTainted,
+  )
 
   return formatUnifiedContextLines(ordered, canonHits, limit, downstreamTruncationNotice)
 }

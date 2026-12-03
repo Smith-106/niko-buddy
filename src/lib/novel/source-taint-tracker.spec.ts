@@ -22,6 +22,8 @@ import {
   isChapterSourceTainted,
   loadSourceTaintLedger,
   propagateCanonSourceTaint,
+  propagateDeletedChapterSourceTaintInStore,
+  rebindChapterSourceTaint,
   recordIngestSourceReceipt,
   saveSourceTaintLedger,
 } from "./source-taint-tracker"
@@ -255,5 +257,154 @@ describe("source-taint-tracker（MOD-09 源绑定收据与污点传播）", () =
     expect(saved.entries["1"]?.needs_review).toBe(false)
     expect(saved.entries["2"]?.needs_review).toBe(false)
     expect(saved.entries["3"]?.needs_review).toBe(false)
+  })
+
+  it("OBS-STD-2 / OBS-TAINT-MODALITY-HASH-1: 跨章重复同一 beliefFacts/hypothesisFacts 三元组不触发虚假 hashMismatch", async () => {
+    const baseSnap: ChapterSnapshot = {
+      chapterId: "chapter-001",
+      chapterNumber: 1,
+      summary: "第1章模态认知",
+      characters: ["林渊"],
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: [],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: [],
+      beliefFacts: [{ subject: "林渊", predicate: "怀疑", object: "掌门隐瞒真相" }],
+      hypothesisFacts: [{ subject: "林渊", predicate: "猜测", object: "密室藏有古剑" }],
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "",
+      graphNodes: [],
+      graphEdges: [],
+      revision: 1,
+      snapshotId: "chapter-001-r1",
+    }
+    const ch2Snap: ChapterSnapshot = {
+      ...baseSnap,
+      chapterId: "chapter-002",
+      chapterNumber: 2,
+      summary: "第2章沿用同一认知与假设",
+      snapshotId: "chapter-002-r1",
+    }
+
+    const ledger = bindChapterSourceReceipt(createEmptySourceTaintLedger(), {
+      chapterNumber: 1,
+      chapterId: "chapter-001",
+      path: "/proj/wiki/chapters/chapter-001.md",
+      sourceRefs: buildChapterSourceRefsFromSnapshot(baseSnap),
+    }).ledger
+
+    const directPropagate = propagateCanonSourceTaint(ledger, buildChapterSourceRefsFromSnapshot(ch2Snap), {
+      onlyCheckProvidedRefs: true,
+    })
+    expect(directPropagate.taintedChapters).toEqual([])
+    expect(directPropagate.ledger.entries["1"]?.needs_review).toBe(false)
+
+    fsMocks.readFile.mockResolvedValue(JSON.stringify(ledger))
+    await recordIngestSourceReceipt("/proj", "/proj/wiki/chapters/chapter-002.md", ch2Snap, "2026-12-03T03:00:00.000Z")
+    const writeCalls = fsMocks.writeFileAtomic.mock.calls
+    const saved = JSON.parse(String(writeCalls[writeCalls.length - 1]?.[1] ?? "{}")) as {
+      entries: Record<string, { needs_review: boolean; taintReasons: string[] }>
+    }
+    expect(saved.entries["1"]?.needs_review).toBe(false)
+    expect(saved.entries["1"]?.taintReasons).toEqual([])
+    expect(saved.entries["2"]?.needs_review).toBe(false)
+  })
+
+  it("OBS-STD-3: 支持 removedSourceIds 增量删除传播、重命名重绑与路径数字边界匹配", async () => {
+    let ledger = bindChapterSourceReceipt(createEmptySourceTaintLedger(), {
+      chapterNumber: 1,
+      chapterId: "chapter-1",
+      path: "/proj/wiki/chapters/chapter-001.md",
+      sourceRefs: [
+        { sourceId: "canon:ring", versionOrHash: "v1" },
+        { sourceId: "canon:keep", versionOrHash: "k1" },
+      ],
+    }).ledger
+
+    const deleted = propagateCanonSourceTaint(ledger, [{ sourceId: "canon:keep", versionOrHash: "k1" }], {
+      onlyCheckProvidedRefs: true,
+      removedSourceIds: ["canon:ring"],
+    })
+    expect(deleted.taintedChapters).toEqual([1])
+    expect(deleted.ledger.entries["1"]?.dirtySources).toContain("canon:ring")
+
+    // 路径数字边界：第1章被污染时不得误伤 chapter-0010.md / chapter-10.md / 第10章.md
+    expect(isChapterSourceTainted(deleted.ledger, "/proj/wiki/chapters/chapter-0010.md")).toBeNull()
+    expect(isChapterSourceTainted(deleted.ledger, "/proj/wiki/chapters/chapter-10.md")).toBeNull()
+    expect(isChapterSourceTainted(deleted.ledger, "/proj/wiki/chapters/第10章.md")).toBeNull()
+    expect(isChapterSourceTainted(deleted.ledger, "/proj/wiki/chapters/chapter-001-alt.md")?.chapterNumber).toBe(1)
+
+    // 重命名至不含章号的新文件名时经 rebindChapterSourceTaint 保留污点
+    const rebound = rebindChapterSourceTaint(deleted.ledger, {
+      oldPath: "/proj/wiki/chapters/chapter-001.md",
+      newPath: "/proj/wiki/chapters/序章_风起青云.md",
+    })
+    expect(rebound.updated).toBe(true)
+    const renamedHit = isChapterSourceTainted(rebound.ledger, "/proj/wiki/chapters/序章_风起青云.md")
+    expect(renamedHit?.needs_review).toBe(true)
+    expect(renamedHit?.dirtySources).toContain("canon:ring")
+
+    // re-ingest 静默移除先前声明的正史条目 + 快照删除传播
+    const prevLedger = bindChapterSourceReceipt(createEmptySourceTaintLedger(), {
+      chapterNumber: 1,
+      chapterId: "chapter-001",
+      path: "/proj/wiki/chapters/chapter-001.md",
+      sourceRefs: [
+        { sourceId: "canon_fact:deadbeef", versionOrHash: "h1" },
+        { sourceId: "canon:ring", versionOrHash: "v1" },
+      ],
+    }).ledger
+    const downstreamLedger = bindChapterSourceReceipt(prevLedger, {
+      chapterNumber: 2,
+      chapterId: "chapter-002",
+      path: "/proj/wiki/chapters/chapter-002.md",
+      sourceRefs: [{ sourceId: "canon_fact:deadbeef", versionOrHash: "h1" }],
+    }).ledger
+    fsMocks.readFile.mockResolvedValueOnce(JSON.stringify(downstreamLedger))
+    await recordIngestSourceReceipt("/proj", "/proj/wiki/chapters/chapter-001.md", {
+      chapterId: "chapter-001",
+      chapterNumber: 1,
+      summary: "修订后移除该正史事实",
+      characters: [],
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: [],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: [],
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "",
+      graphNodes: [],
+      graphEdges: [],
+      revision: 2,
+      snapshotId: "chapter-001-r2",
+    })
+    const reingestCalls = fsMocks.writeFileAtomic.mock.calls
+    const reingestSaved = JSON.parse(String(reingestCalls[reingestCalls.length - 1]?.[1] ?? "{}")) as {
+      entries: Record<string, { needs_review: boolean; dirtySources: string[] }>
+    }
+    expect(reingestSaved.entries["2"]?.needs_review).toBe(true)
+    expect(reingestSaved.entries["2"]?.dirtySources).toContain("canon_fact:deadbeef")
+
+    fsMocks.readFile.mockResolvedValueOnce(JSON.stringify(downstreamLedger))
+    const deletedPropagated = await propagateDeletedChapterSourceTaintInStore("/proj", 1, ["canon_fact:deadbeef"])
+    expect(deletedPropagated).toBe(true)
+    const deletedCalls = fsMocks.writeFileAtomic.mock.calls
+    const deletedSaved = JSON.parse(String(deletedCalls[deletedCalls.length - 1]?.[1] ?? "{}")) as {
+      entries: Record<string, { needs_review: boolean; dirtySources: string[] }>
+    }
+    expect(deletedSaved.entries["1"]).toBeUndefined()
+    expect(deletedSaved.entries["2"]?.needs_review).toBe(true)
+    expect(deletedSaved.entries["2"]?.dirtySources).toContain("canon_fact:deadbeef")
   })
 })

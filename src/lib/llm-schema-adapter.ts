@@ -155,12 +155,86 @@ export function applyJsonSchemaOverride(
   return body
 }
 
+function isJsonLikeSpanBalanced(text: string): boolean {
+  const objStart = text.indexOf("{")
+  const arrStart = text.indexOf("[")
+  let start = -1
+  if (objStart >= 0 && arrStart >= 0) start = Math.min(objStart, arrStart)
+  else start = Math.max(objStart, arrStart)
+  if (start < 0) return false
+
+  const stack: string[] = []
+  let stringQuote: "\"" | "'" | null = null
+  let escape = false
+
+  for (let i = start; i < text.length; i += 1) {
+    const ch = text[i]
+    if (stringQuote !== null) {
+      if (escape) {
+        escape = false
+        continue
+      }
+      if (ch === "\\") {
+        escape = true
+        continue
+      }
+      if (ch === stringQuote) {
+        stringQuote = null
+      }
+      continue
+    }
+    if (ch === "\"" || ch === "'") {
+      stringQuote = ch
+      continue
+    }
+    if (ch === "{" || ch === "[") {
+      stack.push(ch === "{" ? "}" : "]")
+    } else if (ch === "}" || ch === "]") {
+      if (stack.length === 0 || stack[stack.length - 1] !== ch) return false
+      stack.pop()
+      if (stack.length === 0) return true
+    }
+  }
+  return false
+}
+
+function collectClosingFenceOffsets(text: string): number[] {
+  const lineAnchored: number[] = []
+  const lineRe = /^[ \t]*```[ \t]*$/gm
+  let lm: RegExpExecArray | null
+  while ((lm = lineRe.exec(text)) !== null) {
+    lineAnchored.push(lm.index)
+  }
+  if (lineAnchored.length > 0) return lineAnchored
+
+  const inlineOffsets: number[] = []
+  let pos = text.indexOf("```")
+  while (pos >= 0) {
+    inlineOffsets.push(pos)
+    pos = text.indexOf("```", pos + 3)
+  }
+  return inlineOffsets
+}
+
 function stripMarkdownJsonFence(rawText: string): string {
-  const closed = rawText.match(/```(?:json)?\s*([\s\S]*?)```/i)
-  if (closed?.[1] !== undefined) return closed[1].trim()
-  const openOnly = rawText.match(/^```(?:json)?\s*([\s\S]*)$/i)
-  if (openOnly?.[1] !== undefined) return openOnly[1].trim()
-  return rawText.trim()
+  const openMatch = rawText.match(/```(?:json)?(?=[ \t]*(?:\r?\n|$)|[ \t]*[{[])\s*/i)
+  if (!openMatch || openMatch.index === undefined) return rawText.trim()
+
+  const afterOpen = rawText.slice(openMatch.index + openMatch[0].length)
+  const closingOffsets = collectClosingFenceOffsets(afterOpen)
+  if (closingOffsets.length === 0) return afterOpen.trim()
+
+  for (const offset of closingOffsets) {
+    const candidate = afterOpen.slice(0, offset).trim()
+    if (candidate && tryJsonParseOnly(candidate).ok) return candidate
+  }
+  for (const offset of closingOffsets) {
+    const candidate = afterOpen.slice(0, offset).trim()
+    if (candidate && isJsonLikeSpanBalanced(candidate)) return candidate
+  }
+  const fullTrimmed = afterOpen.trim()
+  if (fullTrimmed && tryJsonParseOnly(fullTrimmed).ok) return fullTrimmed
+  return afterOpen.slice(0, closingOffsets[closingOffsets.length - 1]!).trim()
 }
 
 function extractFirstBalancedJsonSpan(text: string): string | null {

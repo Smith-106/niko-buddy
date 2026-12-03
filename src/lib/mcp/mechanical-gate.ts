@@ -243,6 +243,7 @@ export interface MechanicalGateReport {
       loaded: boolean
       verdict: "comply" | "violate"
       findings: RuleFinding[]
+      schemaErrors?: Awaited<ReturnType<typeof loadBookRulesReadOnly>>["schemaErrors"]
     }
   }
   meta: {
@@ -513,6 +514,19 @@ function summarizeBucket(
   }
 }
 
+function resolveBookRulesGateMetric(
+  bookRulesLoad: Awaited<ReturnType<typeof loadBookRulesReadOnly>>,
+  bookRulesValidation: ReturnType<typeof evaluateBookRulesMechanicalPreflight>["validation"],
+): MechanicalGateReport["metrics"]["bookRules"] {
+  const hasSchemaErrors = (bookRulesLoad.schemaErrors?.length ?? 0) > 0
+  return {
+    loaded: bookRulesLoad.loaded,
+    verdict: bookRulesValidation.verdict === "violate" || hasSchemaErrors ? "violate" : "comply",
+    findings: bookRulesValidation.findings,
+    ...(hasSchemaErrors ? { schemaErrors: bookRulesLoad.schemaErrors } : {}),
+  }
+}
+
 /**
  * 执行零 LLM、零写盘的确定性机械门控检查（供 MCP `gate.check_mechanical` 调用）。
  */
@@ -574,6 +588,7 @@ export async function runMechanicalGateForMcp(
     evaluateBookRulesMechanicalPreflight(
       bookRulesLoad.rules, body, characterNames, bookRulesLoad.loaded, bookRulesLoad.schemaErrors,
     )
+  const bookRulesMetric = resolveBookRulesGateMetric(bookRulesLoad, bookRulesValidation)
   p0ReviewResults.push(...bookRulesReviewResults)
 
   const p0Issues: MechanicalGateIssue[] = p0ReviewResults.map((r) => ({
@@ -840,9 +855,9 @@ export async function runMechanicalGateForMcp(
       silentStretchCount: silentStretches.length,
       statisticalWarningCount: statReport?.warningCount ?? 0,
       avoidWordHitCount: avoidWordHits.length,
-      bookRulesLoaded: bookRulesLoad.loaded,
-      bookRulesVerdict: bookRulesValidation.verdict,
-      bookRulesFindingCount: bookRulesValidation.findings.length,
+      bookRulesLoaded: bookRulesMetric.loaded,
+      bookRulesVerdict: bookRulesMetric.verdict,
+      bookRulesFindingCount: bookRulesMetric.findings.length,
     }
     return {
       detailLevel: "compact",
@@ -923,11 +938,7 @@ export async function runMechanicalGateForMcp(
         factors: statReport?.factors ?? [],
       },
       avoidWordHits,
-      bookRules: {
-        loaded: bookRulesLoad.loaded,
-        verdict: bookRulesValidation.verdict,
-        findings: bookRulesValidation.findings,
-      },
+      bookRules: bookRulesMetric,
     },
     meta,
   }

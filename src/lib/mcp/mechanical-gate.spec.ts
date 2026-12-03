@@ -442,11 +442,26 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
       }),
     )
     expect(report.metrics.bookRules.loaded).toBe(true)
+    expect(report.metrics.bookRules.verdict).toBe("violate")
+    expect(report.metrics.bookRules.schemaErrors?.some((e) => e.path === "prohibtions")).toBe(true)
     expect(report.summary.verdict).toBe("fail")
     expect(report.summary.blockingGate).toBe("consistency")
     expect(
       report.issues.some((i) => i.priority === "P0" && i.evidence === "book_rules_schema_error: prohibtions"),
     ).toBe(true)
+
+    const compactReport = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: buildCleanChapterProse(46), chapterNumber: 2, detailLevel: "compact" },
+      makeDeps({
+        readFileText: async (path) => {
+          if (path.endsWith("/.novel/book-rules.json")) {
+            return JSON.stringify({ version: "1.0", prohibtions: ["灭世禁忌词"] })
+          }
+          throw new Error("ENOENT")
+        },
+      }),
+    )
+    expect(compactReport.metricsSummary.bookRulesVerdict).toBe("violate")
   })
 
   // ── P1-B2: detailLevel("compact" | "full") / summary / dedupe / workflowHint ──

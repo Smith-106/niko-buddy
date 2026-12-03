@@ -658,4 +658,58 @@ describe("MOD-03 判官与人改吻合率统计及 pending 候选规则提炼", 
     expect(rulesDraft.rules.length).toBeGreaterThanOrEqual(2)
     expect(rulesDraft.rules.every((r) => r.status === "pending")).toBe(true)
   })
+
+  it("SPEC-4(b): acceptDraftAndIngest 在传入前稿/审稿/下游影响上下文时产出 Draft-first 重规划草案与判官吻合率", async () => {
+    const before = "林渊带着赤铜虎符踏入北城门。显然这一切都在预料之中。"
+    const after = "林渊独自踏入北城门，指节泛白。"
+    readFileMock.mockResolvedValueOnce(`---\ntype: chapter\nchapter_number: 3\nchapter_status: final\n---\n${after}`)
+
+    const out = await acceptDraftAndIngest({
+      projectPath: "/proj",
+      formalChapterPath: "/proj/wiki/chapters/chapter-3.md",
+      chapterNumber: 3,
+      accept: vi.fn(async () => {}),
+      novelConfig: novelConfig({ autoIngestOnSave: false }),
+      llmConfig,
+      previousContent: before,
+      reviewFindings: [
+        { severity: "warning", type: "anti_ai", message: "去除总结腔", evidence: "显然这一切都在预料之中" },
+      ],
+      editImpactStores: {
+        characters: [{ id: "char-1", characterName: "赤铜虎符" }],
+        canonEdges: [
+          {
+            id: "edge-1",
+            source_id: "林渊",
+            target_id: "赤铜虎符",
+            predicate: "持有",
+            edge_kind: "world_fact",
+          },
+        ],
+        downstreamChapters: [
+          { chapterNumber: 4, title: "第4章 虎符调兵", summary: "林渊亮出赤铜虎符调动守军" },
+          { chapterNumber: 5, title: "第5章 后续", summary: "守军凭赤铜虎符放行" },
+        ],
+      },
+      maxReplanChapters: 1,
+    })
+
+    expect(out.ingest).toBe("skipped-config")
+    expect(out.replanDraft).toMatchObject({
+      status: "pending_draft",
+      draftOnly: true,
+      riskLevel: "high",
+      totalStaleChapters: 2,
+      boundedCount: 1,
+      truncated: true,
+    })
+    expect(out.replanDraft?.items[0]?.chapterNumber).toBe(4)
+    expect(out.replanDraft?.items[0]?.action).toBe("replan_outline")
+    expect(out.judgeAgreement?.totalFindings).toBe(1)
+    expect(out.judgeAgreement?.agreedCount).toBe(1)
+    expect(out.judgeAgreement?.agreementRate).toBe(1)
+    expect(out.candidateWritingRules?.status).toBe("pending")
+    expect(out.candidateWritingRules?.draftOnly).toBe(true)
+    expect(out.candidateWritingRules?.rules.length).toBeGreaterThanOrEqual(1)
+  })
 })

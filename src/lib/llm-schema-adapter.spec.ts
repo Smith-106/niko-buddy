@@ -123,4 +123,45 @@ describe("llm-schema-adapter", () => {
       ),
     ).toThrow(SyntaxError)
   })
+
+  it("STD-12: preserves JSON fields after embedded triple-backticks inside fenced valid and dirty outputs", () => {
+    const fencedWithEmbedded = [
+      "输出如下：",
+      "```json",
+      "{",
+      '  "summary": "示例：\\n```ts\\nconst x = 1\\n```\\n完毕",',
+      '  "characters": ["林澈", "苏未晞"],',
+      '  "extra": "after-fence"',
+      "}",
+      "```",
+      "附加说明：```txt\nignored\n```",
+    ].join("\n")
+
+    expect(parseStructuredJsonOutput(fencedWithEmbedded)).toEqual({
+      summary: "示例：\n```ts\nconst x = 1\n```\n完毕",
+      characters: ["林澈", "苏未晞"],
+      extra: "after-fence",
+    })
+
+    const dirtyWithEmbedded = [
+      "说明：",
+      "```txt",
+      "无关示例",
+      "```",
+      "```json",
+      "{",
+      "  'summary': '片段：",
+      "```ts",
+      "const y = 2",
+      "```",
+      "结束',",
+      "  'characters': ['沈舟',],",
+      "}",
+      "```",
+    ].join("\n")
+
+    const parsedDirty = parseStructuredJsonOutput<{ summary: string; characters: string[] }>(dirtyWithEmbedded)
+    expect(parsedDirty.characters).toEqual(["沈舟"])
+    expect(parsedDirty.summary).toContain("const y = 2")
+  })
 })

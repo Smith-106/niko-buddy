@@ -3657,6 +3657,8 @@
       "dagInspectorHint": "Shows input context variables and output artifacts; combine with form save to persist.",
       "dagInboundLabel": "Upstream",
       "dagOutboundLabel": "Downstream",
+      "dagEntryNode": "Entry node",
+      "dagTerminalNode": "Terminal output",
       "filmTitle": "Interactive Film Branching Canvas",
       "filmSampleBadge": "Built-in Sample Topology",
       "filmProjectBadge": "Project .novel/interactive-graph.json",

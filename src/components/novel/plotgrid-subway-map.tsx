@@ -98,7 +98,7 @@ export function deriveStoryThreadSixState(
   if (row.status === "resolved") return "resolved"
   if (row.status === "abandoned") return "cliffhanger"
   const lastVisible = visibleChapters.length > 0 ? visibleChapters[visibleChapters.length - 1] : 0
-  const lastTouch = row.participation.length > 0 ? row.participation[row.participation.length - 1]!.chapterNumber : 0
+  const lastTouch = row.participation.reduce((max, p) => Math.max(max, p.chapterNumber), 0)
   if (row.status === "advanced") {
     if (row.participation.length >= 2 && lastVisible > 0 && lastTouch >= lastVisible) return "active"
     return row.participation.length >= 3 ? "active" : "advanced"
@@ -132,6 +132,7 @@ interface SubwayLaneTrackProps {
   readonly leftAxisW: number
   readonly svgWidth: number
   readonly chapters: readonly number[]
+  readonly chapterIndexMap: ReadonlyMap<number, number>
   readonly chapterX: ReadonlyMap<number, number>
   readonly onOpenChapter: (chapterNumber: number) => void
 }
@@ -143,6 +144,7 @@ function SubwayLaneTrack({
   leftAxisW,
   svgWidth,
   chapters,
+  chapterIndexMap,
   chapterX,
   onOpenChapter,
 }: SubwayLaneTrackProps) {
@@ -151,12 +153,13 @@ function SubwayLaneTrack({
   const sixState = deriveStoryThreadSixState(row, chapters)
   const stateMeta = STORY_THREAD_SIX_STATE_META[sixState]
   const stations = row.participation
-    .filter((p) => chapterX.has(p.chapterNumber))
+    .filter((p) => chapterX.has(p.chapterNumber) && chapterIndexMap.has(p.chapterNumber))
     .map((p) => ({
       ...p,
       x: chapterX.get(p.chapterNumber)!,
-      colIndex: chapters.indexOf(p.chapterNumber),
+      colIndex: chapterIndexMap.get(p.chapterNumber)!,
     }))
+    .sort((a, b) => a.colIndex - b.colIndex)
 
   return (
     <g data-testid={`subway-lane-${row.id}`}>
@@ -181,7 +184,7 @@ function SubwayLaneTrack({
         const next = stations[idx + 1]!
         return (
           <path
-            key={`seg-${row.id}-${st.chapterNumber}-${next.chapterNumber}`}
+            key={`seg-${row.id}-${st.chapterNumber}-${next.chapterNumber}-${idx}`}
             d={buildTrackSegmentPath(st.x, next.x, y, next.colIndex - st.colIndex > 1, rowIdx)}
             fill="none"
             stroke={color}
@@ -191,13 +194,13 @@ function SubwayLaneTrack({
         )
       })}
 
-      {stations.map((st) => {
+      {stations.map((st, idx) => {
         const markState: StoryThreadSixState = st.mark === "resolved" ? "resolved" : st.mark === "advanced" ? "advanced" : "planted"
         const markColor = STORY_THREAD_SIX_STATE_META[markState].color
         const label = `${row.name} · ${t("novel.plotgrid.openChapter", { num: st.chapterNumber, defaultValue: `打开第${st.chapterNumber}章` })}`
         return (
           <g
-            key={`st-${row.id}-${st.chapterNumber}`}
+            key={`st-${row.id}-${st.chapterNumber}-${idx}`}
             role="button"
             tabIndex={0}
             aria-label={label}
@@ -229,6 +232,12 @@ export function PlotgridSubwayMap({ rows, chapters, onOpenChapter }: PlotgridSub
   const rowStep = 56
   const svgWidth = Math.max(460, leftAxisW + chapters.length * colStep + 36)
   const svgHeight = Math.max(140, topMargin + rows.length * rowStep + 24)
+
+  const chapterIndexMap = useMemo(() => {
+    const map = new Map<number, number>()
+    chapters.forEach((ch, idx) => map.set(ch, idx))
+    return map
+  }, [chapters])
 
   const chapterX = useMemo(() => {
     const map = new Map<number, number>()
@@ -299,6 +308,7 @@ export function PlotgridSubwayMap({ rows, chapters, onOpenChapter }: PlotgridSub
               leftAxisW={leftAxisW}
               svgWidth={svgWidth}
               chapters={chapters}
+              chapterIndexMap={chapterIndexMap}
               chapterX={chapterX}
               onOpenChapter={onOpenChapter}
             />

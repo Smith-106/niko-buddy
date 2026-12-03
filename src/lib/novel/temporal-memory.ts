@@ -569,7 +569,31 @@ export function renderTemporalCanonBlock(
 ): string {
   const active = getFactsAt(chapterNumber, undefined, facts, aliasMap)
   if (active.length === 0) return ""
-  const lines = active.map((f) => {
+  const assertiveForObs = active.filter(
+    (f) =>
+      f.former !== true &&
+      f.modality !== "belief" &&
+      f.modality !== "hypothesis" &&
+      f.modality !== "retconned",
+  )
+  const consolidated =
+    assertiveForObs.length >= 2
+      ? consolidateFactsToObservations(assertiveForObs, { minProofCount: 2, aliasMap })
+      : null
+  const consolidatedFactIds = new Set(
+    consolidated ? consolidated.observations.flatMap((obs) => obs.evidenceIds) : [],
+  )
+  const lines: string[] = []
+  for (const obs of consolidated?.observations ?? []) {
+    const windowTag =
+      obs.firstValidFrom === obs.latestValidFrom
+        ? `第${obs.firstValidFrom}章起`
+        : `第${obs.firstValidFrom}-${obs.latestValidFrom}章`
+    const tail = [obs.predicate, obs.object].filter(Boolean).join(" ")
+    lines.push(`- [${windowTag}] ${obs.subject}${tail ? "：" + tail : ""}（证据×${obs.proof_count}）`)
+  }
+  for (const f of active) {
+    if (f.id && consolidatedFactIds.has(f.id.trim())) continue
     const tail = f.object ? `${f.predicate} ${f.object}`.trim() : ""
     // 落点①：belief/hypothesis 认知标记 —— 角色「认为」而非陈述事实。
     const cognitive = f.modality === "belief" || f.modality === "hypothesis"
@@ -580,8 +604,8 @@ export function renderTemporalCanonBlock(
       const stamp = f.recordedRevision != null ? `第${f.recordedRevision}版` : ""
       line += `（${stamp}修订前成立）`
     }
-    return line
-  })
+    lines.push(line)
+  }
   return `# 时序事实（截至第${chapterNumber}章有效）\n${lines.join("\n")}`
 }
 

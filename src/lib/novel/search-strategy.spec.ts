@@ -915,6 +915,39 @@ describe("fuseAcrossQueries", () => {
     expect(fused[0].relevance).toBe(Math.round((1 / 62) * 1_000_000) / 1_000_000)
     expect(fused[1].relevance).toBe(Math.round((0.95 / 61) * 1_000_000) / 1_000_000)
   })
+
+  it("OBS-STD-1: 仅内联 needs_review=true 时同路径后续干净分支仍按 0.1x 融合且与反向顺序等价", () => {
+    const taintedFirst = fuseAcrossQueries([
+      [
+        {
+          ...nr({ path: "A.md", type: "keyword" }),
+          needs_review: true,
+          taintReasons: ["正史更新"],
+          dirtySources: ["canon:x"],
+        } as NovelSearchResult,
+      ],
+      [nr({ path: "A.md", type: "vector" })],
+      [nr({ path: "B.md", type: "keyword" })],
+    ])
+    const cleanFirst = fuseAcrossQueries([
+      [nr({ path: "A.md", type: "vector" })],
+      [
+        {
+          ...nr({ path: "A.md", type: "keyword" }),
+          needs_review: true,
+          taintReasons: ["正史更新"],
+          dirtySources: ["canon:x"],
+        } as NovelSearchResult,
+      ],
+      [nr({ path: "B.md", type: "keyword" })],
+    ])
+
+    expect(taintedFirst.map((r) => r.path)).toEqual(["B.md", "A.md"])
+    expect(taintedFirst[1]?.relevance).toBe(Math.round((0.1 / 61 + 0.1 / 61) * 1_000_000) / 1_000_000)
+    expect(cleanFirst[1]?.relevance).toBe(taintedFirst[1]?.relevance)
+    expect((cleanFirst[1] as { needs_review?: boolean; dirtySources?: string[] }).needs_review).toBe(true)
+    expect((cleanFirst[1] as { dirtySources?: string[] }).dirtySources).toEqual(["canon:x"])
+  })
 })
 
 describe("mmrRerank 增补", () => {

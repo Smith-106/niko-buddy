@@ -369,4 +369,60 @@ describe("MOD-05 & MOD-06-ts: context-retrieval 防火墙、置信重排闸门�
       readSpy.mockRestore()
     }
   })
+
+  it("OBS-CLOSURE-3: 默认向 retrieveDualTrack/novelMixedSearch 透传 excludeTaintedFromDirectPool=true 并阻止稀疏回退污点章进入直通池", async () => {
+    const taintedChapter = {
+      type: "keyword" as const,
+      path: "/p/book/wiki/chapters/chapter-001.md",
+      title: "第一章 污点旧章",
+      snippet: "林澈持玄铁剑入北境",
+      relevance: 0.95,
+      needs_review: true,
+      dirtySources: ["canon:sword"],
+    }
+    const cleanEntity = {
+      type: "keyword" as const,
+      path: "/p/book/wiki/entities/lin.md",
+      title: "林澈",
+      snippet: "现行正史设定",
+      relevance: 0.4,
+    }
+
+    mocks.novelMixedSearch.mockResolvedValue([taintedChapter, cleanEntity])
+    const defaultOut = await searchRelevantContentUnified("/p/book", "林澈 玄铁剑", 5, 4, {
+      novelConfig: {
+        dualKbRoutingEnabled: false,
+        usefulnessRerankEnabled: true,
+        entityBoostEnabled: true,
+        entityBoostWeight: 0.4,
+      } as never,
+      entityNames: ["林澈", "玄铁剑"],
+    })
+
+    expect(mocks.novelMixedSearch).toHaveBeenCalledWith(
+      expect.objectContaining({ excludeTaintedFromDirectPool: true }),
+    )
+    expect(defaultOut).toContain("林澈: 现行正史设定")
+    expect(defaultOut).not.toContain("第一章 污点旧章")
+
+    // 显式开启 excludeTaintedFromDirectPool=false 且稀疏回退时，仍保持干净项严格排在污点项之前（不被 entityBoost 反超）
+    mocks.retrieveDualTrack.mockResolvedValue({ ranked: [taintedChapter, cleanEntity] })
+    const allowHoldoutOut = await searchRelevantContentUnified("/p/book", "林澈 玄铁剑", 5, 4, {
+      novelConfig: {
+        dualKbRoutingEnabled: true,
+        usefulnessRerankEnabled: true,
+        entityBoostEnabled: true,
+        entityBoostWeight: 0.8,
+      } as never,
+      entityNames: ["玄铁剑"],
+      excludeTaintedFromDirectPool: false,
+    })
+
+    expect(mocks.retrieveDualTrack).toHaveBeenCalledWith(
+      expect.objectContaining({ excludeTaintedFromDirectPool: false }),
+    )
+    expect(allowHoldoutOut.indexOf("林澈: 现行正史设定")).toBeLessThan(
+      allowHoldoutOut.indexOf("第一章 污点旧章"),
+    )
+  })
 })

@@ -406,6 +406,20 @@ describe("renderTemporalCanonBlock", () => {
     const block = renderTemporalCanonBlock(2, facts)
     expect(block).toContain("修订前成立")
   })
+
+  it("STD-7: Prompt 装配点对重复断言事实归并观测并保留 proof_count，belief 与孤立事实保持独立", () => {
+    const facts: TemporalFact[] = [
+      makeFact({ id: "o1", validFrom: 2, subject: "林渊", predicate: "持有", object: "赤铜虎符" }),
+      makeFact({ id: "o2", validFrom: 4, subject: "林渊", predicate: "持有", object: "赤铜虎符" }),
+      makeFact({ id: "b1", validFrom: 3, subject: "林渊", predicate: "持有", object: "赤铜虎符", modality: "belief" }),
+      makeFact({ id: "u1", validFrom: 5, subject: "白砚", predicate: "位于", object: "青州" }),
+    ]
+    const block = renderTemporalCanonBlock(5, facts)
+    expect(block).toContain("[第2-4章] 林渊：持有 赤铜虎符（证据×2）")
+    expect(block).toContain("林渊认为：持有 赤铜虎符")
+    expect(block).toContain("- [第5章起] 白砚：位于 青州")
+    expect(block.match(/\[第[24]章起\] 林渊：持有/g)).toBeNull()
+  })
 })
 
 describe("rerankActiveEntitiesByTemporalFacts", () => {

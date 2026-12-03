@@ -12,11 +12,16 @@ import {
   arcSegmentForChapter,
   getChapterVolumes,
 } from "@/lib/novel/volume"
-import {
-  reconcileTemporalMarkdownIndex,
-  type ReconcileMdLanceDbResult,
-} from "@/lib/novel/temporal-memory"
 import { toErrorMessage } from "@/lib/utils"
+
+export interface VectorPathExistenceStats {
+  expectedCount: number
+  presentCount: number
+  missingCount: number
+  deletedCount: number
+  failedCount: number
+  inSync: boolean
+}
 
 export interface DoctorOpenKbLintSummary {
   scannedPages: number
@@ -148,7 +153,7 @@ export async function safeTriggerVectorCompaction(projectPath: string): Promise<
 
 export async function safeRunVectorReconcile(
   projectPath: string,
-): Promise<{ ok: boolean; detail: string; mdReconcile?: ReconcileMdLanceDbResult }> {
+): Promise<{ ok: boolean; detail: string; pathStats?: VectorPathExistenceStats }> {
   try {
     const pp = normalizePath(projectPath)
     const mod = await import("@/lib/embedding")
@@ -159,21 +164,23 @@ export async function safeRunVectorReconcile(
     }
     const missingSet = new Set(report.missing_pages ?? [])
     const deletedPages = report.deleted_pages ?? []
-    const mdReconcile = reconcileTemporalMarkdownIndex(
-      expectedPageIds.map((pageId) => ({ path: pageId, contentHash: "present" })),
-      [
-        ...expectedPageIds
-          .filter((pageId) => !missingSet.has(pageId))
-          .map((pageId) => ({ rowId: pageId, path: pageId, contentHash: "present" })),
-        ...deletedPages.map((pageId) => ({ rowId: `stale:${pageId}`, path: pageId, contentHash: "stale" })),
-      ],
-      { deletedPaths: deletedPages },
-    )
-    const base = `deleted=${deletedPages.length}`
+    const failedSet = new Set(report.failed_pages ?? [])
+    const presentCount = expectedPageIds.filter((id) => !missingSet.has(id) && !failedSet.has(id)).length
+    const pathStats: VectorPathExistenceStats = {
+      expectedCount: expectedPageIds.length,
+      presentCount,
+      missingCount: missingSet.size,
+      deletedCount: deletedPages.length,
+      failedCount: failedSet.size,
+      inSync: missingSet.size === 0 && deletedPages.length === 0 && failedSet.size === 0,
+    }
+    const parts = [`deleted=${deletedPages.length}`]
+    if (missingSet.size > 0) parts.push(`missing=${missingSet.size}`)
+    if (failedSet.size > 0) parts.push(`failed=${failedSet.size}`)
     return {
       ok: true,
-      detail: report.missing_pages.length > 0 ? `${base},missing=${report.missing_pages.length}` : base,
-      mdReconcile,
+      detail: parts.join(","),
+      pathStats,
     }
   } catch (err) {
     return { ok: false, detail: toErrorMessage(err) }

@@ -54,6 +54,10 @@ import {
   rebuildDerivedMemoryFromSnapshots,
 } from "./chapter-ingest-fold-registry"
 import { autoRepairTruthFoldDrift } from "./chapter-ingest-drift"
+import {
+  buildChapterSourceRefsFromSnapshot,
+  propagateDeletedChapterSourceTaintInStore,
+} from "./source-taint-tracker"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
 // ── extractFirstBalancedJsonObject ──
@@ -522,41 +526,23 @@ async function deleteChapterSnapshotsUnlocked(
 
   // R3-M05: 当调用方传入 chapterPath 时，若现有快照绑定了明确的源文件路径且与待删路径不一致，
   // 则跳过删除该章快照与派生记忆，防止同章号冲突文件误删另一份正式章的记忆。
+  let preDeleteSnapshotRaw: string | null = null
   if (chapterPath && chapterPath.trim().length > 0) {
     let boundPath: string | null = null
     try {
       const raw = await readFile(jsonPath)
+      preDeleteSnapshotRaw = raw
       boundPath = extractSnapshotBoundPath(raw)
     } catch (err) {
-      logger.warn("Chapter Ingest", "read snapshot for bound path check skipped (non-fatal)", {
-        path: jsonPath,
-        error: toErrorMessage(err),
-      })
+      logger.warn("Chapter Ingest", "read snapshot for bound path check skipped (non-fatal)", { path: jsonPath, error: toErrorMessage(err) })
     }
-    if (
-      boundPath &&
-      canonicalChapterSourcePath(pp, boundPath) !== canonicalChapterSourcePath(pp, chapterPath)
-    ) {
-      logger.warn("Chapter Ingest", "skip snapshot delete: bound chapter source path mismatch", {
-        chapterNumber,
-        requestedPath: chapterPath,
-        boundPath,
-      })
-      const deletedStem = normalizePath(chapterPath).split("/").pop()?.replace(/\.md$/i, "") ?? ""
-      const prefix = String(chapterNumber).padStart(3, "0")
-      if (chapterNumber > 0 && deletedStem && deletedStem !== `chapter-${prefix}` && deletedStem !== prefix) {
-        try {
-          const { removePageEmbedding } = await import("@/lib/embedding")
-          await removePageEmbedding(pp, deletedStem)
-        } catch (err) {
-          logger.warn("Chapter Ingest", "remove mismatched chapter stem embedding failed (non-fatal)", {
-            pageId: deletedStem,
-            error: toErrorMessage(err),
-          })
-        }
-      }
+    if (boundPath && canonicalChapterSourcePath(pp, boundPath) !== canonicalChapterSourcePath(pp, chapterPath)) {
+      await removeMismatchedChapterStemEmbedding(pp, chapterNumber, chapterPath, boundPath)
       return false
     }
+  }
+  if (preDeleteSnapshotRaw === null) {
+    preDeleteSnapshotRaw = await tryReadSnapshotJsonBeforeDelete(jsonPath)
   }
 
   // ISS-20260712-REL-1: 空 catch 收敛 — 记诊断（warn + 脱敏 message），控制流不变
@@ -675,10 +661,69 @@ async function deleteChapterSnapshotsUnlocked(
   await cleanupDeletedChapterResidualEntities(pp, chapterNumber)
   // P2-IMP-15：delete 后 drift>0 → 自动经注册表 rebuild 漂移类 → 复测仍>0 才告警升级。
   await autoRepairTruthFoldDrift(pp, { trigger: "delete" })
+  await propagateDeletedSnapshotSourceTaintNonFatal(pp, chapterNumber, preDeleteSnapshotRaw)
   clearGraphCache()
   clearTemporalFactsCache(pp)
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入 callback 优先, 缺省回退 store。
   const bump = onDataVersionBump ?? (() => useWikiStore.getState().bumpDataVersion())
   bump()
   return true
+}
+
+async function removeMismatchedChapterStemEmbedding(
+  pp: string,
+  chapterNumber: number,
+  chapterPath: string,
+  boundPath: string,
+): Promise<void> {
+  logger.warn("Chapter Ingest", "skip snapshot delete: bound chapter source path mismatch", {
+    chapterNumber,
+    requestedPath: chapterPath,
+    boundPath,
+  })
+  const deletedStem = normalizePath(chapterPath).split("/").pop()?.replace(/\.md$/i, "") ?? ""
+  const prefix = String(chapterNumber).padStart(3, "0")
+  if (chapterNumber > 0 && deletedStem && deletedStem !== `chapter-${prefix}` && deletedStem !== prefix) {
+    try {
+      const { removePageEmbedding } = await import("@/lib/embedding")
+      await removePageEmbedding(pp, deletedStem)
+    } catch (err) {
+      logger.warn("Chapter Ingest", "remove mismatched chapter stem embedding failed (non-fatal)", {
+        pageId: deletedStem,
+        error: toErrorMessage(err),
+      })
+    }
+  }
+}
+
+async function tryReadSnapshotJsonBeforeDelete(jsonPath: string): Promise<string | null> {
+  try {
+    return (await fileExists(jsonPath)) ? await readFile(jsonPath) : null
+  } catch (err) {
+    logger.warn("Chapter Ingest", "read snapshot before delete for taint propagation skipped (non-fatal)", {
+      path: jsonPath,
+      error: toErrorMessage(err),
+    })
+    return null
+  }
+}
+
+async function propagateDeletedSnapshotSourceTaintNonFatal(
+  pp: string,
+  chapterNumber: number,
+  preDeleteSnapshotRaw: string | null,
+): Promise<void> {
+  if (!preDeleteSnapshotRaw) return
+  try {
+    const deletedSnap = JSON.parse(preDeleteSnapshotRaw) as ChapterSnapshot
+    const removedIds = buildChapterSourceRefsFromSnapshot(deletedSnap)
+      .map((r) => r.sourceId)
+      .filter((id) => !id.startsWith("chapter:"))
+    await propagateDeletedChapterSourceTaintInStore(pp, chapterNumber, removedIds)
+  } catch (err) {
+    logger.warn("Chapter Ingest", "propagate deleted chapter source taint failed (non-fatal)", {
+      chapterNumber,
+      error: toErrorMessage(err),
+    })
+  }
 }

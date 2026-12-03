@@ -46,6 +46,8 @@ import type { ChapterSnapshot } from "./chapter-ingest"
  */
 export interface IngestSourceRead extends IngestSourceBinding {
   originalContent: string
+  /** 仅内部传递给双写偏移定位（绝不进入 sourceBinding 或对外 receipt）。 */
+  body?: string
 }
 
 /** 可发布的无正文源引用（receipt / sourceBinding 的唯一形态）。 */
@@ -129,6 +131,7 @@ export interface CommitIngestSnapshotParams {
     fm: Record<string, unknown>,
     snapshot: ChapterSnapshot,
     now: number,
+    chapterText?: string,
   ) => Promise<CanonDualWriteOutcome>
   /**
    * 本次实际读取的章节源（生产 ingest 必须传入）。缺省 = 既有 leaf 直调兼容
@@ -336,7 +339,7 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
     pp,
     fm as Record<string, unknown>,
     committedSnapshot,
-    Date.now(),
+    Date.now(), ...(sourceRead ? ([sourceRead.body ?? sourceRead.originalContent] as const) : ([] as const)),
   )
 
   const sourceBinding = sourceRead ? toSourceBinding(sourceRead) : null

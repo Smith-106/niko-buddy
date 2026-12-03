@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button"
 import { fileExists } from "@/commands/fs"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
-import { normalizeChapterStatus, resolveChapterTitle } from "@/lib/novel"
+import { normalizeChapterStatus, rebindChapterSourceTaintInStore, resolveChapterTitle } from "@/lib/novel"
 import { buildChapterWordCountLabel, getChapterStatusLabel } from "@/lib/chapter-display"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
 import type { ChapterStatus } from "@/lib/novel"
@@ -40,6 +40,8 @@ export async function coordinateChapterRelocation<T = void>(params: {
   toPath: string
   /** 调用方在首个 await 之前预先捕获的意图（可选；缺省时就地捕获）。 */
   intent?: ChapterWriteIntent
+  /** OBS-STD-3: 可选同步重绑污点台账中的章节路径，避免重命名/移动后丢污点。 */
+  rebindTaint?: { projectPath: string; chapterNumber?: number }
   /** 临界区执行体：写新/删旧后调用 markRelocated() 立即广播重定位，再同步选中路径。 */
   run: (controls: { intent: ChapterWriteIntent; markRelocated: () => void }) => Promise<T>
 }): Promise<ChapterRelocationOutcome<T>> {
@@ -62,6 +64,15 @@ export async function coordinateChapterRelocation<T = void>(params: {
   }
   try {
     const value = await admission.result
+    if (params.rebindTaint && from !== to) {
+      await rebindChapterSourceTaintInStore(normalizePath(params.rebindTaint.projectPath), {
+        ...(params.rebindTaint.chapterNumber !== undefined
+          ? { chapterNumber: params.rebindTaint.chapterNumber }
+          : {}),
+        oldPath: from,
+        newPath: to,
+      })
+    }
     return { status: "committed", value }
   } catch (error) {
     if (isChapterAdoptionUnavailableError(error) && error.reason === "relocated") {
@@ -69,6 +80,12 @@ export async function coordinateChapterRelocation<T = void>(params: {
     }
     throw error
   }
+}
+
+export function getRelocationFailureMessage(status: "fenced" | "relocated"): string {
+  return status === "relocated"
+    ? "该章节已发生重命名或移动，请刷新后重试"
+    : "该章节正在被保存或采纳，请稍后重试"
 }
 
 /**

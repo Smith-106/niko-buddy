@@ -58,82 +58,18 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use petgraph::graph::{DiGraph, NodeIndex};
 use petgraph::visit::EdgeRef;
 
+use crate::canon::bitemporal::{score_fused_with_temporal_proximity, TemporalProximityConfig};
 use crate::canon::store_state::{
     edge_fts_text, entity_fts_text, episode_fts_text, tokenize_fts_query,
 };
 use crate::canon::types::{CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode};
 
-// M1-2: retrieval scoring pure layer moved to `search_scoring.rs` (fs_archive: new file + re-export, external imports unchanged).
+// M1-2 / T32: retrieval scoring pure layer in `search_scoring.rs` (re-exported for API stability).
 pub use super::search_scoring::{
-    decay, rrf_fuse, window_decay, FusedResult, RecallItem, RecallSource, SearchConfig,
+    ndcg_at_k, rrf_fuse, window_decay, FusedResult, RecallItem, RecallSource, SearchConfig,
 };
-
-// ──────────────────────────────────────────────────────────────────────────
-// 窗口衰减查找表（T32：预计算纯函数）
-// ──────────────────────────────────────────────────────────────────────────
-
-/// 窗口衰减查找表：对冻结形式 `decay(d)=1/(1+α·d)^β` 在 d ∈ [0, max_distance]
-/// 上一次性预计算权重，查询 O(1)。
-///
-/// - d ≤ 0 → 表首项（=1.0，与 [`decay`] 同语义）。
-/// - d > `max_distance` → 钳制到表尾项（窗口外近似：权重冻结在边界值，
-///   不随距离继续衰减；由于闭式单调非增，该值 ≥ 窗口外任意 d 的闭式真值，
-///   调用方按典型叙事窗口选 `max_distance`，长篇建议 ≥ 300 章以压低近似误差）。
-/// - 窗口内与 [`decay`] 闭式逐点一致（spec 文件属性测试验证偏差 ≤ 1e-12）；
-///   函数形式冻结不变（蓝图 §9 因子 ⑤），本表只是同一纯函数的查表化。
-#[derive(Debug, Clone, PartialEq)]
-pub struct WindowDecayTable {
-    alpha: f64,
-    beta: f64,
-    max_distance: u32,
-    /// 索引 = 章节距离 d；长度 = max_distance + 1。
-    weights: Vec<f64>,
-}
-
-impl WindowDecayTable {
-    pub fn new(alpha: f64, beta: f64, max_distance: u32) -> Self {
-        let weights = (0..=max_distance)
-            .map(|d| decay(d as i32, alpha, beta))
-            .collect();
-        Self {
-            alpha,
-            beta,
-            max_distance,
-            weights,
-        }
-    }
-
-    /// O(1) 权重查询（d 越界钳制到边界表项）。
-    #[inline]
-    pub fn weight(&self, d: i32) -> f64 {
-        if d <= 0 {
-            return self.weights[0];
-        }
-        let idx = (d as u32).min(self.max_distance) as usize;
-        self.weights[idx]
-    }
-
-    pub fn alpha(&self) -> f64 {
-        self.alpha
-    }
-
-    pub fn beta(&self) -> f64 {
-        self.beta
-    }
-
-    pub fn max_distance(&self) -> u32 {
-        self.max_distance
-    }
-
-    /// 表项数 = max_distance + 1（诊断用）。
-    pub fn len(&self) -> usize {
-        self.weights.len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.weights.is_empty()
-    }
-}
+#[cfg(test)]
+pub use super::search_scoring::{decay, WindowDecayTable};
 
 // ──────────────────────────────────────────────────────────────────────────
 // α/β 参数扫（T32：Niko Buddy 召回池重调参；形式不换，非照搬 graphiti）
@@ -184,43 +120,6 @@ impl DecaySweepReport {
         self.candidates
             .iter()
             .find(|c| c.alpha == alpha && c.beta == beta)
-    }
-}
-
-/// 分级增益 NDCG@k：增益 `2^gain − 1`（gain=1 → 1，gain=2 → 3），
-/// 理想 DCG 由增益降序的前 min(|relevant|, k) 个位置构成。
-///
-/// `relevant` 为空 → 返回 0.0（池构造保证不出现该退化情形）。
-pub fn ndcg_at_k(results: &[FusedResult], relevant: &[(String, u32)], k: usize) -> f64 {
-    if relevant.is_empty() {
-        return 0.0;
-    }
-    let rel: std::collections::HashMap<&str, f64> = relevant
-        .iter()
-        .map(|(id, g)| (id.as_str(), 2f64.powf(*g as f64) - 1.0))
-        .collect();
-    let dcg: f64 = results
-        .iter()
-        .take(k)
-        .enumerate()
-        .map(|(i, r)| {
-            rel.get(r.id.as_str())
-                .map(|g| g / ((i + 2) as f64).log2())
-                .unwrap_or(0.0)
-        })
-        .sum();
-    let mut ideal_gains: Vec<f64> = rel.values().copied().collect();
-    ideal_gains.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
-    let idcg: f64 = ideal_gains
-        .into_iter()
-        .take(k)
-        .enumerate()
-        .map(|(i, g)| g / ((i + 2) as f64).log2())
-        .sum();
-    if idcg == 0.0 {
-        0.0
-    } else {
-        dcg / idcg
     }
 }
 
@@ -294,6 +193,19 @@ pub struct CanonSearchEngine {
     config: SearchConfig,
 }
 
+fn sort_and_truncate_fused(mut results: Vec<FusedResult>, top_k: usize) -> Vec<FusedResult> {
+    results.sort_by(|a, b| {
+        b.decayed_score
+            .partial_cmp(&a.decayed_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    if top_k < results.len() {
+        results.truncate(top_k);
+    }
+    results
+}
+
 impl CanonSearchEngine {
     pub fn new(config: SearchConfig) -> Self {
         Self { config }
@@ -314,17 +226,42 @@ impl CanonSearchEngine {
         top_k: usize,
     ) -> Vec<FusedResult> {
         let accum = rrf_fuse(self.config.rrf_rank_const, fts, vector);
-        let mut results = window_decay(accum, at_chapter, &self.config);
-        results.sort_by(|a, b| {
-            b.decayed_score
-                .partial_cmp(&a.decayed_score)
-                .unwrap_or(std::cmp::Ordering::Equal)
-                .then_with(|| a.id.cmp(&b.id))
+        let results = window_decay(accum, at_chapter, &self.config);
+        sort_and_truncate_fused(results, top_k)
+    }
+
+    /// 可选双时态时间紧密度加权检索：
+    /// - 当 `edges` 为 `None` 时与 [`Self::search`] 行为完全等价；
+    /// - 当 `edges` 为 `Some` 时，对命中的边（支持裸 id 与 `edge::<id>` 命名空间）
+    ///   按 [`temporal_proximity_weight`] 调整 `decayed_score`，其余条目回退标准窗口衰减。
+    #[allow(clippy::too_many_arguments)]
+    pub fn search_with_temporal_proximity(
+        &self,
+        fts: &[RecallItem],
+        vector: &[RecallItem],
+        edges: Option<&HashMap<String, CanonEdge>>,
+        at_chapter: Option<i32>,
+        as_of_txn_time: Option<i64>,
+        proximity_cfg: Option<&TemporalProximityConfig>,
+        top_k: usize,
+    ) -> Vec<FusedResult> {
+        let Some(edge_map) = edges else {
+            return self.search(fts, vector, at_chapter, top_k);
+        };
+        let resolved_cfg = proximity_cfg.copied().unwrap_or_else(|| {
+            TemporalProximityConfig::from_decay(self.config.decay_alpha, self.config.decay_beta)
         });
-        if top_k < results.len() {
-            results.truncate(top_k);
-        }
-        results
+        let accum = rrf_fuse(self.config.rrf_rank_const, fts, vector);
+        let results = score_fused_with_temporal_proximity(
+            accum,
+            edge_map,
+            at_chapter,
+            as_of_txn_time,
+            &resolved_cfg,
+            self.config.decay_alpha,
+            self.config.decay_beta,
+        );
+        sort_and_truncate_fused(results, top_k)
     }
 }
 
@@ -1296,6 +1233,72 @@ mod tests {
         assert_eq!(r.len(), 3);
         // 降序：rank0 最高分
         assert_eq!(r[0].id, "e0");
+    }
+
+    #[test]
+    fn engine_search_with_temporal_proximity_none_matches_default_search() {
+        let engine = CanonSearchEngine::default();
+        let fts_items = vec![fts("e1", 0, Some(9)), fts("e2", 1, Some(2))];
+        let vec_items = vec![vec_("e2", 0, Some(2))];
+        let base = engine.search(&fts_items, &vec_items, Some(10), 5);
+        let opt = engine.search_with_temporal_proximity(
+            &fts_items,
+            &vec_items,
+            None,
+            Some(10),
+            None,
+            None,
+            5,
+        );
+        assert_eq!(base, opt);
+    }
+
+    #[test]
+    fn engine_search_with_temporal_proximity_discounts_invalidated_and_zeros_retracted() {
+        let engine = CanonSearchEngine::default();
+        let mut active_edge = CanonEdge::new("active-1", "hero", "jade", "holds", EdgeKind::WorldFact);
+        active_edge.valid_at = Some(8);
+        active_edge.source_chapter = Some(8);
+
+        let mut invalidated_edge =
+            CanonEdge::new("story-inv-1", "hero", "old-sword", "holds", EdgeKind::WorldFact);
+        invalidated_edge.valid_at = Some(8);
+        invalidated_edge.source_chapter = Some(8);
+        crate::canon::bitemporal::invalidate_in_story(&mut invalidated_edge, 9).unwrap();
+
+        let mut retracted_edge =
+            CanonEdge::new("retracted-1", "hero", "retcon", "holds", EdgeKind::WorldFact);
+        retracted_edge.valid_at = Some(9);
+        retracted_edge.source_chapter = Some(9);
+        assert!(crate::canon::bitemporal::retract_transaction(&mut retracted_edge, 2_000));
+
+        let mut edge_map = HashMap::new();
+        edge_map.insert(active_edge.id.clone(), active_edge);
+        edge_map.insert(invalidated_edge.id.clone(), invalidated_edge);
+        edge_map.insert(retracted_edge.id.clone(), retracted_edge);
+
+        let fts_items = vec![
+            fts("edge::retracted-1", 0, Some(9)),
+            fts("edge::story-inv-1", 1, Some(8)),
+            fts("edge::active-1", 2, Some(8)),
+            fts("entity::hero", 3, Some(10)),
+        ];
+        let ranked = engine.search_with_temporal_proximity(
+            &fts_items,
+            &[],
+            Some(&edge_map),
+            Some(10),
+            None,
+            None,
+            10,
+        );
+        let by_id: HashMap<&str, &FusedResult> =
+            ranked.iter().map(|r| (r.id.as_str(), r)).collect();
+
+        assert_eq!(by_id["edge::retracted-1"].decayed_score, 0.0);
+        assert!(by_id["edge::active-1"].decayed_score > by_id["edge::story-inv-1"].decayed_score);
+        assert!(by_id["edge::story-inv-1"].decayed_score > 0.0);
+        assert!(by_id["entity::hero"].decayed_score > 0.0);
     }
 
     // ── 查询缓存 ──

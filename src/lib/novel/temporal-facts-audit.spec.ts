@@ -56,7 +56,8 @@ describe("temporal-facts-audit", () => {
     expect(line).toContain("productHardGate=false")
   })
 
-  it("MOD-10 生产消费桥归并高频事实观测并完成序号双射", () => {
+  it("STD-7: ok 状态直接返回轻量审计结果（不执行丢弃结果的往返映射或观测归并）", async () => {
+    const { formatTemporalAuditLine } = await import("./temporal-facts-audit")
     const s = auditTemporalFactsStatus({
       enabled: true,
       chapterNumber: 5,
@@ -66,8 +67,12 @@ describe("temporal-facts-audit", () => {
       ],
     })
     expect(s.level).toBe("ok")
-    expect(s.consolidatedObservationCount).toBe(1)
-    expect(s.indexedEdgeCount).toBe(2)
+    expect(s.factCount).toBe(2)
+    expect(s.shouldRecordGap).toBe(false)
+    expect(s.productHardGate).toBe(false)
+    expect(s).not.toHaveProperty("consolidatedObservationCount")
+    expect(s).not.toHaveProperty("indexedEdgeCount")
+    expect(formatTemporalAuditLine(s)).toBe("temporal-audit: level=ok | facts=2 | ch=5 | temporal facts ok: 2 | productHardGate=false")
   })
 })
 

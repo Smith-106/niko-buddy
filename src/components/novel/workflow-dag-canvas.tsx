@@ -31,10 +31,20 @@ import {
   type WorkflowDraftForm,
 } from "./workflow-canvas-helpers"
 
+function getWorkflowStageGroupLabel(
+  t: (key: string, opts?: { defaultValue?: string }) => string,
+  group: "fixed" | "free",
+): string {
+  return group === "fixed"
+    ? t("novel.workflowEditor.dagGroupFixed", { defaultValue: "固定 Fixed" })
+    : t("novel.workflowEditor.dagGroupFree", { defaultValue: "自由 Free" })
+}
+
 const WorkflowStageNodeCard = memo(function WorkflowStageNodeCard({
   data,
   selected,
 }: NodeProps<WorkflowDagFlowNode>) {
+  const { t } = useTranslation()
   const isP0 = data.id === "p0-consistency-gate"
   return (
     <div
@@ -54,7 +64,7 @@ const WorkflowStageNodeCard = memo(function WorkflowStageNodeCard({
         <span className="truncate font-semibold text-foreground">{data.title}</span>
         <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-muted px-1.5 py-0.5 text-[10px]">
           {data.locked ? <Lock className="h-2.5 w-2.5 text-amber-600" /> : <Unlock className="h-2.5 w-2.5" />}
-          {data.group === "fixed" ? "Fixed" : "Free"}
+          {getWorkflowStageGroupLabel(t, data.group)}
         </span>
       </div>
       <p className="mt-0.5 truncate text-[11px] text-muted-foreground">{data.subtitle}</p>
@@ -140,16 +150,7 @@ function WorkflowTopologyList({
             data-stage-group={d.group}
             data-locked={String(d.locked)}
             data-toggled={String(d.toggled)}
-            onClick={() => onSelect(node.id)}
-            role="button"
-            tabIndex={0}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.preventDefault()
-                onSelect(node.id)
-              }
-            }}
-            className={`cursor-pointer rounded-md border p-2.5 text-xs transition-colors ${
+            className={`rounded-md border p-2.5 text-xs transition-colors ${
               isP0
                 ? "border-amber-500/60 bg-amber-500/5"
                 : isSelected
@@ -158,11 +159,17 @@ function WorkflowTopologyList({
             }`}
           >
             <div className="flex items-center justify-between gap-2">
-              <span className="font-medium text-foreground">{d.title}</span>
-              <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px]">
-                {d.group === "fixed"
-                  ? t("novel.workflowEditor.dagGroupFixed", { defaultValue: "固定 Fixed" })
-                  : t("novel.workflowEditor.dagGroupFree", { defaultValue: "自由 Free" })}
+              <button
+                type="button"
+                data-testid={`workflow-dag-select-${node.id}`}
+                aria-pressed={isSelected}
+                onClick={() => onSelect(node.id)}
+                className="min-w-0 flex-1 cursor-pointer rounded-sm text-left font-medium text-foreground hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                {d.title}
+              </button>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded bg-muted px-1.5 py-0.5 text-[10px]">
+                {getWorkflowStageGroupLabel(t, d.group)}
               </span>
             </div>
             <div className="mt-1.5 flex flex-wrap gap-1 text-[10px]">
@@ -201,10 +208,7 @@ function WorkflowTopologyList({
                       variant={d.enabled ? "outline" : "secondary"}
                       data-testid={`workflow-dag-toggle-${d.stageKey}`}
                       className="h-6 px-2 text-[11px]"
-                      onClick={(e) => {
-                        e.stopPropagation()
-                        onToggleSkillStage(d.stageKey!)
-                      }}
+                      onClick={() => onToggleSkillStage(d.stageKey!)}
                     >
                       {d.enabled
                         ? t("novel.workflowEditor.dagDisableStage", { defaultValue: "禁用阶段" })
@@ -253,13 +257,21 @@ function WorkflowDagInspector({
           <span className="font-medium text-foreground">
             {t("novel.workflowEditor.dagInboundLabel", { defaultValue: "上游依赖" })}：
           </span>
-          <span className="text-muted-foreground">{inbound.length > 0 ? inbound.join(" → ") : "入口节点"}</span>
+          <span className="text-muted-foreground">
+            {inbound.length > 0
+              ? inbound.join(" → ")
+              : t("novel.workflowEditor.dagEntryNode", { defaultValue: "入口节点" })}
+          </span>
         </div>
         <div>
           <span className="font-medium text-foreground">
             {t("novel.workflowEditor.dagOutboundLabel", { defaultValue: "下游去向" })}：
           </span>
-          <span className="text-muted-foreground">{outbound.length > 0 ? outbound.join(" → ") : "终态输出"}</span>
+          <span className="text-muted-foreground">
+            {outbound.length > 0
+              ? outbound.join(" → ")
+              : t("novel.workflowEditor.dagTerminalNode", { defaultValue: "终态输出" })}
+          </span>
         </div>
       </div>
     </div>

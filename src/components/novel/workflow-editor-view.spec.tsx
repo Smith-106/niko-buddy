@@ -375,12 +375,19 @@ describe("MOD-11 DAG 拓扑画布与互动影游画布", () => {
     render(<WorkflowEditorView projectPath="C:/proj" />)
     await waitFor(() => expect(screen.getByTestId("workflow-tab-dag")).toBeTruthy())
 
-    // 1) 无 ResizeObserver 环境下切换到 DAG tab 不报错
+    // 1) 无 ResizeObserver 环境下切换到 DAG tab 不报错，且无嵌套交互按钮（a11y 守卫）
     fireEvent.click(screen.getByTestId("workflow-tab-dag"))
     expect(screen.getByTestId("workflow-dag-canvas")).toBeTruthy()
+    const nodeList = screen.getByTestId("workflow-dag-node-list")
+    expect(
+      nodeList.querySelectorAll('button button, button [role="button"], [role="button"] button, [role="button"] [role="button"]').length,
+    ).toBe(0)
     const p0Card = screen.getByTestId("workflow-dag-node-p0-consistency-gate")
+    expect(p0Card.getAttribute("role")).toBeNull()
     expect(p0Card.getAttribute("data-locked")).toBe("true")
     expect(p0Card.getAttribute("data-toggled")).toBe("false")
+    expect(p0Card.textContent).toContain("固定 Fixed")
+    expect(screen.getByTestId("workflow-dag-node-pre_write_prompt").textContent).toContain("自由 Free")
     expect(screen.getByTestId("workflow-dag-p0-lock").textContent).toContain("P0")
 
     // 2) 点击 Free 阶段开关同步回表单
@@ -388,15 +395,20 @@ describe("MOD-11 DAG 拓扑画布与互动影游画布", () => {
     fireEvent.click(screen.getByTestId("workflow-tab-form"))
     expect((screen.getByTestId("workflow-disable-stage-pre_write_prompt") as HTMLInputElement).checked).toBe(true)
 
-    // 3) 安装 ResizeObserver 后挂载真实 @xyflow/react 画布
+    // 3) 安装 ResizeObserver 后挂载真实 @xyflow/react 画布，并校验独立头部选择按钮与画布卡片 i18n
     cleanup()
     setupDomGlobals()
     render(<WorkflowEditorView projectPath="C:/proj" />)
     await waitFor(() => expect(screen.getByTestId("workflow-tab-dag")).toBeTruthy())
     fireEvent.click(screen.getByTestId("workflow-tab-dag"))
     expect(screen.getByTestId("workflow-dag-inspector")).toBeTruthy()
-    fireEvent.click(screen.getByTestId("workflow-dag-node-draft-write"))
+    const flowP0Card = screen.queryByTestId("workflow-flow-card-p0-consistency-gate")
+    if (flowP0Card) {
+      expect(flowP0Card.textContent).toContain("固定 Fixed")
+    }
+    fireEvent.click(screen.getByTestId("workflow-dag-select-draft-write"))
     expect(screen.getByTestId("workflow-dag-inspector").textContent).toContain("draft-write")
+    expect(screen.getByTestId("workflow-dag-select-draft-write").getAttribute("aria-pressed")).toBe("true")
   })
 
   it("互动影游画布 tab：缺省使用内置示例，存在项目图时加载并展示校验告警且可切换示例", async () => {
