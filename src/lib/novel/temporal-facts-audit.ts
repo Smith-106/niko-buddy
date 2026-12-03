@@ -5,7 +5,12 @@
  * (no snapshots / mid-chapter soft path). That is a soft instrument gap, not
  * Track A FAIL.
  */
-import type { TemporalFact } from "./temporal-memory"
+import {
+  consolidateFactsToObservations,
+  createTemporalConflictEdgeMap,
+  resolveTemporalConflictEdgeIds,
+  type TemporalFact,
+} from "./temporal-memory"
 
 export const TEMPORAL_FACTS_AUDIT_SCHEMA = "temporal-facts-audit/1.0" as const
 
@@ -21,6 +26,8 @@ export interface TemporalFactsAuditStatus {
   shouldRecordGap: boolean
   message: string
   productHardGate: false
+  consolidatedObservationCount?: number
+  indexedEdgeCount?: number
 }
 
 export function auditTemporalFactsStatus(options: {
@@ -58,11 +65,30 @@ export function auditTemporalFactsStatus(options: {
     }
   }
   if (factCount > 0) {
+    const validFacts = (options.facts ?? []).filter(
+      (f): f is TemporalFact => Boolean(f && typeof f === "object" && typeof f.id === "string"),
+    )
+    const consolidatedInput = validFacts
+      .filter((f) => typeof f.subject === "string" || typeof f.predicate === "string" || typeof f.object === "string")
+      .map((f) => ({
+        ...f,
+        subject: typeof f.subject === "string" ? f.subject : "",
+        predicate: typeof f.predicate === "string" ? f.predicate : "",
+        object: typeof f.object === "string" ? f.object : "",
+      }))
+    const consolidated = consolidateFactsToObservations(consolidatedInput)
+    const edgeMap = createTemporalConflictEdgeMap(validFacts)
+    const resolved = resolveTemporalConflictEdgeIds(
+      edgeMap,
+      edgeMap.entries.map((e) => e.index),
+    )
     return {
       ...base,
       level: "ok",
       shouldRecordGap: false,
       message: `temporal facts ok: ${factCount}`,
+      consolidatedObservationCount: consolidated.observations.length,
+      indexedEdgeCount: resolved.resolvedIds.length,
     }
   }
   return {

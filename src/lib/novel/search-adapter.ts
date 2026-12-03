@@ -37,7 +37,7 @@ import {
   routeNovelQueryTier,
   shouldTriggerConfidenceRerank,
   shouldTriggerMultiQueryFanout,
-  splitDualLevelKeywords,
+  type DualLevelKeywords,
 } from "./retrieval-confidence-gate"
 // P1-IMP-14: 向量检索孪生（本文件 runVectorSearch / context-engine runVectorSearchForContext）
 // 公共核心抽到独立模块 —— 不挂本文件导出面，避免 context-engine.spec / 
@@ -419,10 +419,8 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
   const branchLimit = authoritativeOnly ? Math.max(topK * 3, 15) : topK
   const results: RankedNovelSearchResult[] = []
 
-  // MOD-06-ts：零成本查询路由 + 双层关键词分析 + R0-c 链头分词 span
+  // MOD-06-ts：零成本查询路由（dualLevel 随 tierDecision 复用至图谱检索，tokenize span 保持精简契约）
   const tierDecision = routeNovelQueryTier(params.query)
-  const _dualKeywords = splitDualLevelKeywords(params.query)
-  void _dualKeywords
   params.spans?.span("tokenize", { tokens: tokenizeForBm25(params.query).length })
 
   if (params.enableQueryTierSkip && tierDecision.tier === "skip") {
@@ -466,7 +464,7 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
 
   if (params.includeGraph) {
     promises.push(
-      runSearchBranch("graph", runGraphSearch(pp, params.query, branchLimit)).then((items) => {
+      runSearchBranch("graph", runGraphSearch(pp, params.query, branchLimit, tierDecision.dualLevel)).then((items) => {
         results.push(...rankSourceResults(authoritativeOnly ? filterAuthoritative(items).slice(0, topK) : items))
       }),
     )
@@ -679,15 +677,18 @@ async function runGraphSearch(
   pp: string,
   query: string,
   topK: number,
+  dualLevel?: DualLevelKeywords,
 ): Promise<NovelSearchResult[]> {
   try {
     const { buildRetrievalGraph, getRelatedNodes } = await import("@/lib/graph-relevance")
     const graph = await buildRetrievalGraph(pp)
     if (graph.nodes.size === 0) return []
 
-    const tokens = query
+    const rawTokens = query
       .split(/[\s,，。！？、]+/)
       .filter(t => t.length >= 2)
+    const dualTokens = (dualLevel?.ll_keywords ?? []).filter(t => t.length >= 2)
+    const tokens = Array.from(new Set([...rawTokens, ...dualTokens]))
 
     const candidateNames = new Set(tokens)
     for (const [, node] of graph.nodes) {

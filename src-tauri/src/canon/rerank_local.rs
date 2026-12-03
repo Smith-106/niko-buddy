@@ -216,6 +216,7 @@ pub fn score_token_window(query_tokens: &[String], window_tokens: &[String]) -> 
 }
 
 /// 对单条候选做滑窗 `max-pooling` 打分，返回 `(总分, 最佳窗口索引)`。
+/// 当正文超过 4KB 时，先走 `text_chunk_simd::chunk_text_fast` 预切块再逐块滑窗，避免长篇场景单次全量分词扩张。
 pub fn score_candidate_max_pooling(
     query_tokens: &[String],
     candidate: &LocalRerankCandidate,
@@ -225,16 +226,41 @@ pub fn score_candidate_max_pooling(
         return (0.0, 0);
     }
 
-    let snippet_tokens = tokenize_for_rerank(&candidate.snippet);
-    let windows = build_token_windows(&snippet_tokens, cfg);
     let mut best_score = 0.0_f64;
     let mut best_window_index = 0usize;
 
-    for (idx, win) in windows {
-        let s = score_token_window(query_tokens, win);
-        if s > best_score {
-            best_score = s;
-            best_window_index = idx;
+    if candidate.snippet.len() > 4096 {
+        let chunks = crate::text_chunk_simd::chunk_text_fast(
+            &candidate.snippet,
+            crate::text_chunk_simd::TextChunkOptions {
+                target_chars: 1200,
+                max_chars: 2048,
+                overlap_chars: 128,
+            },
+        );
+        let mut window_offset = 0usize;
+        for chunk in chunks {
+            let chunk_tokens = tokenize_for_rerank(&chunk.text);
+            let windows = build_token_windows(&chunk_tokens, cfg);
+            let win_count = windows.len();
+            for (idx, win) in windows {
+                let s = score_token_window(query_tokens, win);
+                if s > best_score {
+                    best_score = s;
+                    best_window_index = window_offset + idx;
+                }
+            }
+            window_offset += win_count;
+        }
+    } else {
+        let snippet_tokens = tokenize_for_rerank(&candidate.snippet);
+        let windows = build_token_windows(&snippet_tokens, cfg);
+        for (idx, win) in windows {
+            let s = score_token_window(query_tokens, win);
+            if s > best_score {
+                best_score = s;
+                best_window_index = idx;
+            }
         }
     }
 
@@ -563,5 +589,25 @@ mod tests {
         assert!(!traversal_probe.manifest_exists);
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn simd_prechunking_handles_oversized_cjk_document_beyond_4kb() {
+        let padding = "夜雨拍打青石长街，风铃在檐角低鸣，远处的灯笼在薄雾里明灭不定。".repeat(120);
+        assert!(padding.len() > 4096);
+        let hit_body = format!("{}\n\n深夜古井旁，林渊取出玄铁星纹钥匙拧开了暗门铜锁。", padding);
+        let noise_body = format!("{}\n\n次日清晨集市喧闹如常，众人各自散去。", padding);
+
+        let candidates = vec![
+            cand("oversized-noise", "清晨集市", &noise_body),
+            cand("oversized-hit", "古井暗门", &hit_body),
+        ];
+
+        let resp = rerank_local_sync("玄铁星纹钥匙", &candidates, None, Some(5000), true);
+        assert!(!resp.partial);
+        assert_eq!(resp.scored_count, 2);
+        assert_eq!(resp.ordered_ids[0], "oversized-hit");
+        assert!(resp.items[0].best_window_index >= 1);
+        assert!(resp.items[0].score > resp.items[1].score);
     }
 }

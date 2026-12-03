@@ -55,5 +55,19 @@ describe("temporal-facts-audit", () => {
     expect(line).toContain("temporal-audit")
     expect(line).toContain("productHardGate=false")
   })
+
+  it("MOD-10 生产消费桥归并高频事实观测并完成序号双射", () => {
+    const s = auditTemporalFactsStatus({
+      enabled: true,
+      chapterNumber: 5,
+      facts: [
+        { id: "f-a", subject: "林渊", predicate: "持有", object: "赤铜虎符", validFrom: 2, source: "s2" },
+        { id: "f-b", subject: "林渊", predicate: "持有", object: "赤铜虎符", validFrom: 4, source: "s4" },
+      ],
+    })
+    expect(s.level).toBe("ok")
+    expect(s.consolidatedObservationCount).toBe(1)
+    expect(s.indexedEdgeCount).toBe(2)
+  })
 })
 

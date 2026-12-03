@@ -189,6 +189,11 @@ describe("doctor-extras 覆盖补齐：IO 兜底 + 自愈失败分支", () => {
     const r = await safeRunVectorReconcile("/p/book")
     expect(r.ok).toBe(true)
     expect(r.detail).toBe("deleted=1,missing=1")
+    expect(r.mdReconcile?.counts.in_sync).toBe(1)
+    expect(r.mdReconcile?.counts.missing_in_index).toBe(1)
+    expect(r.mdReconcile?.counts.orphan_deleted_file).toBe(1)
+    expect(r.mdReconcile?.actions.deleteRowIds).toEqual(["stale:stale-1"])
+    expect(r.mdReconcile?.inSync).toBe(false)
   })
 
   it("对账抛错 → ok=false + 错误信息", async () => {

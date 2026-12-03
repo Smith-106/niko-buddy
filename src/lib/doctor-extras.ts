@@ -12,6 +12,10 @@ import {
   arcSegmentForChapter,
   getChapterVolumes,
 } from "@/lib/novel/volume"
+import {
+  reconcileTemporalMarkdownIndex,
+  type ReconcileMdLanceDbResult,
+} from "@/lib/novel/temporal-memory"
 import { toErrorMessage } from "@/lib/utils"
 
 export interface DoctorOpenKbLintSummary {
@@ -142,7 +146,9 @@ export async function safeTriggerVectorCompaction(projectPath: string): Promise<
   }
 }
 
-export async function safeRunVectorReconcile(projectPath: string): Promise<{ ok: boolean; detail: string }> {
+export async function safeRunVectorReconcile(
+  projectPath: string,
+): Promise<{ ok: boolean; detail: string; mdReconcile?: ReconcileMdLanceDbResult }> {
   try {
     const pp = normalizePath(projectPath)
     const mod = await import("@/lib/embedding")
@@ -151,10 +157,23 @@ export async function safeRunVectorReconcile(projectPath: string): Promise<{ ok:
     if (report.skipped === true) {
       return { ok: true, detail: "已跳过（无预置索引清单，请先触发索引构建）" }
     }
-    const base = `deleted=${report.deleted_pages.length}`
+    const missingSet = new Set(report.missing_pages ?? [])
+    const deletedPages = report.deleted_pages ?? []
+    const mdReconcile = reconcileTemporalMarkdownIndex(
+      expectedPageIds.map((pageId) => ({ path: pageId, contentHash: "present" })),
+      [
+        ...expectedPageIds
+          .filter((pageId) => !missingSet.has(pageId))
+          .map((pageId) => ({ rowId: pageId, path: pageId, contentHash: "present" })),
+        ...deletedPages.map((pageId) => ({ rowId: `stale:${pageId}`, path: pageId, contentHash: "stale" })),
+      ],
+      { deletedPaths: deletedPages },
+    )
+    const base = `deleted=${deletedPages.length}`
     return {
       ok: true,
       detail: report.missing_pages.length > 0 ? `${base},missing=${report.missing_pages.length}` : base,
+      mdReconcile,
     }
   } catch (err) {
     return { ok: false, detail: toErrorMessage(err) }

@@ -2427,4 +2427,27 @@ describe("MOD-05 & MOD-06-ts: Context Firewall + 置信重排闸门 + 查询路�
     const res = await novelMixedSearch({ projectPath: pp, query: "剑" })
     expect(res[0]!.title).toBe("乙")
   })
+
+  it("MOD-06 双层关键词 ll_keywords 真实注入图谱分支，不破坏 tokenize span 契约", async () => {
+    mocks.buildRetrievalGraph.mockResolvedValue({
+      nodes: new Map([
+        ["n1", { id: "n1", title: "白砚", type: "character", path: `${pp}/wiki/entities/白砚.md`, sources: [], outLinks: new Set(["n2"]), inLinks: new Set(), relationEdges: [] }],
+      ]),
+      dataVersion: 1,
+    })
+    mocks.getRelatedNodes.mockImplementation((id: string) =>
+      id === "n1" ? [{ node: { id: "n2", title: "苏未晞", path: `${pp}/wiki/entities/苏未晞.md` }, relevance: 0.85 }] : [],
+    )
+    mocks.readFile.mockResolvedValue("# 苏未晞\n相关人物")
+    const collector = createRetrievalSpanCollector(() => "2026-12-03T00:00:00Z")
+    const res = await novelMixedSearch({
+      projectPath: pp,
+      query: "查找「白砚」与因果脉络",
+      includeKeyword: false,
+      includeGraph: true,
+      spans: collector,
+    })
+    expect(res.some((r) => r.type === "graph" && r.title === "苏未晞")).toBe(true)
+    expect(collector.spans[0]?.detail).toEqual({ tokens: expect.any(Number) })
+  })
 })
