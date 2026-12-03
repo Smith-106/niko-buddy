@@ -510,4 +510,69 @@ describe("source-taint-tracker（MOD-09 源绑定收据与污点传播）", () =
     expect(written).not.toContain("\"prototype\"")
     expect(({} as Record<string, unknown>).polluted).toBeUndefined()
   })
+
+  it("Low #2: 清洗 sourceRefs / taintReasons / dirtySources 内的 null 与畸形元素防止传播与落盘崩溃", async () => {
+    const poisonedJson = JSON.stringify({
+      version: 1,
+      entries: {
+        "1": {
+          chapterNumber: 1,
+          path: "/proj/wiki/chapters/chapter-001.md",
+          sourceRefs: [
+            null,
+            123,
+            {},
+            { sourceId: "", versionOrHash: "v1" },
+            { sourceId: "canon:hero", versionOrHash: "h1", chapterNumber: "bad", label: 42 },
+          ],
+          sourceReceiptHash: "abc",
+          needs_review: false,
+          taintReasons: [null, 123, "stale"],
+          dirtySources: [null, 99, "canon:hero"],
+        },
+      },
+    })
+
+    fsMocks.readFile.mockResolvedValue(poisonedJson)
+    const loaded = await loadSourceTaintLedger("/proj")
+    expect(loaded.entries["1"]?.sourceRefs).toEqual([{ sourceId: "canon:hero", versionOrHash: "h1" }])
+    expect(loaded.entries["1"]?.taintReasons).toEqual(["stale"])
+    expect(loaded.entries["1"]?.dirtySources).toEqual(["canon:hero"])
+
+    const propagated = propagateCanonSourceTaint(loaded, [{ sourceId: "canon:hero", versionOrHash: "h2" }])
+    expect(propagated.taintedChapters).toEqual([1])
+
+    const snapshot: ChapterSnapshot = {
+      chapterId: "chapter-002",
+      chapterNumber: 2,
+      summary: "第二章摘要",
+      characters: ["林渊"],
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: [],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: ["林渊觉醒灵脉"],
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "",
+      graphNodes: [],
+      graphEdges: [],
+      revision: 1,
+      snapshotId: "chapter-002-r1",
+    }
+    await recordIngestSourceReceipt("/proj", "/proj/wiki/chapters/chapter-002.md", snapshot, "2026-12-03T14:00:00Z", {
+      changedSourceIds: ["canon:hero"],
+    })
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
+    const saved = JSON.parse(String(fsMocks.writeFileAtomic.mock.calls[0]?.[1] ?? "{}")) as {
+      entries: Record<string, { sourceRefs: unknown[]; taintReasons: string[]; dirtySources: string[] }>
+    }
+    expect(saved.entries["1"]?.sourceRefs).toEqual([{ sourceId: "canon:hero", versionOrHash: "h1" }])
+    expect(saved.entries["1"]?.dirtySources).toEqual(["canon:hero"])
+    expect(saved.entries["2"]).toBeDefined()
+  })
 })

@@ -163,14 +163,19 @@ export function buildMultiWayProjectionAudit(input: BuildMultiWayAuditInput): Mu
   }
 }
 
+function readStrictInteger(primary: unknown, fallback: unknown): number {
+  const val = primary ?? fallback
+  return typeof val === "number" && Number.isInteger(val) ? val : Number.NaN
+}
+
 /** 校验并归一化序列化后的 `evidenceSpan` / `evidence_span` 对象。 */
 export function normalizeEvidenceSpan(raw: unknown): EvidenceSpan | null {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
   const r = raw as Record<string, unknown>
-  const chapterNumber = Number(r.chapterNumber ?? r.chapter_number)
-  const paragraphIndex = Number(r.paragraphIndex ?? r.paragraph_index)
-  const charStart = Number(r.charStart ?? r.char_start)
-  const charEnd = Number(r.charEnd ?? r.char_end)
+  const chapterNumber = readStrictInteger(r.chapterNumber, r.chapter_number)
+  const paragraphIndex = readStrictInteger(r.paragraphIndex, r.paragraph_index)
+  const charStart = readStrictInteger(r.charStart, r.char_start)
+  const charEnd = readStrictInteger(r.charEnd, r.char_end)
   if (
     !Number.isInteger(chapterNumber) ||
     chapterNumber < 1 ||

@@ -858,4 +858,66 @@ describe("MOD-03 判官与人改吻合率统计及 pending 候选规则提炼", 
     expect(activity.content).toContain("1 章重规划草案")
     expect(activity.content).toContain("2 条正史原文溯源")
   })
+
+  it("Low #3: 同章同签名提案重复落盘时保留最新 1 条，内容变更时新增为第 2 条", async () => {
+    const formalPath = "/proj/wiki/chapters/chapter-003.md"
+    const proposalsPath = "/proj/.novel/post-accept-proposals.json"
+    const files = new Map<string, string>([
+      [
+        "/proj/.novel/status.json",
+        JSON.stringify({
+          review_results: [
+            { severity: "warning", type: "anti_ai", message: "去除总结腔", evidence: "显然这一切都在预料之中" },
+          ],
+        }),
+      ],
+    ])
+    readFileMock.mockImplementation(async (p: string) => {
+      const hit = files.get(p)
+      if (hit === undefined) throw new Error(`ENOENT: ${p}`)
+      return hit
+    })
+    writeFileAtomicMock.mockImplementation(async (p: string, content: string) => {
+      files.set(String(p), String(content))
+    })
+
+    const runRewrite = (oldText: string, newText: string) => {
+      files.set(formalPath, oldText)
+      return acceptDraftAndIngest({
+        projectPath: "/proj",
+        formalChapterPath: formalPath,
+        chapterNumber: 3,
+        accept: vi.fn(async () => {
+          files.set(formalPath, newText)
+        }),
+        novelConfig: novelConfig({ autoIngestOnSave: false }),
+        llmConfig,
+      })
+    }
+
+    const oldV1 = "林渊带着赤铜虎符踏入北城门。显然这一切都在预料之中。"
+    const newV1 = "林渊独自踏入北城门，指节泛白。"
+    await runRewrite(oldV1, newV1)
+    const first = JSON.parse(files.get(proposalsPath) ?? "{}") as { entries: Array<{ id: string }> }
+    expect(first.entries).toHaveLength(1)
+    const firstId = first.entries[0]?.id
+
+    await new Promise((r) => setTimeout(r, 5))
+    await runRewrite(oldV1, newV1)
+    const afterDedup = JSON.parse(files.get(proposalsPath) ?? "{}") as { entries: Array<{ id: string }> }
+    expect(afterDedup.entries).toHaveLength(1)
+    expect(afterDedup.entries[0]?.id).not.toBe(firstId)
+
+    files.set(
+      "/proj/.novel/status.json",
+      JSON.stringify({
+        review_results: [
+          { severity: "warning", type: "anti_ai", message: "避免过度转折", evidence: "就在这时忽然间" },
+        ],
+      }),
+    )
+    await runRewrite("林渊停步门前。就在这时忽然间传来号角。", "林渊停步门前，城头号角骤响。")
+    const afterChanged = JSON.parse(files.get(proposalsPath) ?? "{}") as { entries: Array<{ id: string }> }
+    expect(afterChanged.entries).toHaveLength(2)
+  })
 })

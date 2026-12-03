@@ -341,16 +341,16 @@ describe("T23 rule-stack (F-16 / A-04.2)", () => {
         ]),
       ).toThrow(RuleStackIntegrityError)
 
-      for (const protoKey of ["toString", "constructor", "valueOf"]) {
+      for (const invalidDim of ["toString", "constructor", "valueOf", "__proto__", 123, null, {}] as const) {
         expect(() =>
           combinePacks([
             {
               id: "pa",
               rules: [
                 {
-                  id: `proto-${protoKey}`,
+                  id: `proto-${String(invalidDim)}`,
                   gate: "quality",
-                  dimensionId: protoKey as unknown as AuditDimensionId,
+                  dimensionId: invalidDim as unknown as AuditDimensionId,
                   run: () => [],
                 },
               ],
@@ -680,19 +680,21 @@ describe("T23 rule-stack (F-16 / A-04.2)", () => {
     })
 
     it("STD-10 运行时 stampFinding 校验动态 dimensionId 合法性及与 rule.gate 的一致性", () => {
-      const unknownDim = combinePacks([
-        {
-          id: "bad-runtime-dim",
-          rules: [
-            {
-              id: "r-unknown-dim",
-              gate: "quality",
-              run: () => [{ dimensionId: "toString" as unknown as AuditDimensionId, severity: "warning", message: "bad" }],
-            },
-          ],
-        },
-      ])
-      expect(() => runRuleStack(unknownDim, { isFinale: false })).toThrow(RuleStackIntegrityError)
+      for (const invalidDim of ["toString", "__proto__", 123, null] as const) {
+        const unknownDim = combinePacks([
+          {
+            id: `bad-runtime-dim-${String(invalidDim)}`,
+            rules: [
+              {
+                id: `r-unknown-dim-${String(invalidDim)}`,
+                gate: "quality",
+                run: () => [{ dimensionId: invalidDim as unknown as AuditDimensionId, severity: "warning", message: "bad" }],
+              },
+            ],
+          },
+        ])
+        expect(() => runRuleStack(unknownDim, { isFinale: false })).toThrow(RuleStackIntegrityError)
+      }
 
       const crossGateDim = combinePacks([
         {

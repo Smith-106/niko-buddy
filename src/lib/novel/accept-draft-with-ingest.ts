@@ -418,6 +418,40 @@ async function hydrateReviewFindings(
 
 const POST_ACCEPT_PROPOSALS_CAP = 50
 
+function computePostAcceptProposalSignature(raw: unknown): string | null {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null
+  const r = raw as Record<string, unknown>
+  const formalChapterPath = typeof r.formalChapterPath === "string" ? normalizePath(r.formalChapterPath) : ""
+  const chapterKey = typeof r.chapterNumber === "number" && Number.isFinite(r.chapterNumber) ? String(r.chapterNumber) : ""
+
+  const rawReplan = r.replanDraft && typeof r.replanDraft === "object" ? (r.replanDraft as Record<string, unknown>) : null
+  const rawItems = Array.isArray(rawReplan?.items) ? rawReplan.items : []
+  const itemSigs = rawItems
+    .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === "object" && !Array.isArray(x))
+    .map((it) => {
+      const entities = Array.isArray(it.affectedEntities)
+        ? it.affectedEntities.filter((e): e is string => typeof e === "string").slice().sort().join(",")
+        : ""
+      return `${String(it.chapterNumber ?? "")}:${String(it.action ?? "")}:${String(it.reason ?? "")}:${entities}`
+    })
+    .sort()
+
+  const rawRulesObj =
+    r.candidateWritingRules && typeof r.candidateWritingRules === "object"
+      ? (r.candidateWritingRules as Record<string, unknown>)
+      : null
+  const rawRules = Array.isArray(rawRulesObj?.rules) ? rawRulesObj.rules : []
+  const ruleSigs = rawRules
+    .filter((x): x is Record<string, unknown> => Boolean(x) && typeof x === "object" && !Array.isArray(x))
+    .map((rl) => `${String(rl.category ?? "")}:${String(rl.ruleText ?? "")}`)
+    .sort()
+
+  if (!formalChapterPath && !chapterKey && itemSigs.length === 0 && ruleSigs.length === 0) {
+    return null
+  }
+  return JSON.stringify([formalChapterPath, chapterKey, itemSigs, ruleSigs])
+}
+
 async function persistPostAcceptProposals(
   input: AcceptDraftAndIngestInput,
   analysis: Pick<AcceptDraftAndIngestResult, "replanDraft" | "judgeAgreement" | "candidateWritingRules">,
@@ -443,7 +477,20 @@ async function persistPostAcceptProposals(
         ...(analysis.judgeAgreement ? { judgeAgreement: analysis.judgeAgreement } : {}),
         ...(analysis.candidateWritingRules ? { candidateWritingRules: analysis.candidateWritingRules } : {}),
       }
-      const nextEntries = [...prevEntries, entry].slice(-POST_ACCEPT_PROPOSALS_CAP)
+      const entrySig = computePostAcceptProposalSignature(entry)
+      const dedupedPrev: unknown[] = []
+      const seenPrev = new Set<string>()
+      for (let i = prevEntries.length - 1; i >= 0; i -= 1) {
+        const prev = prevEntries[i]
+        const sig = computePostAcceptProposalSignature(prev)
+        if (sig !== null) {
+          if (sig === entrySig || seenPrev.has(sig)) continue
+          seenPrev.add(sig)
+        }
+        dedupedPrev.push(prev)
+      }
+      dedupedPrev.reverse()
+      const nextEntries = [...dedupedPrev, entry].slice(-POST_ACCEPT_PROPOSALS_CAP)
       await createDirectory(`${pp}/.novel`)
       await writeFileAtomic(
         proposalsPath,

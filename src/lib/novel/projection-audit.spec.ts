@@ -89,6 +89,16 @@ describe("projection-audit（MOD-16 多路投影对账与 evidenceSpan）", () =
       quote: "青铜钥匙",
     })
     expect(normalizeEvidenceSpan({ chapterNumber: 0, paragraphIndex: 1, charStart: 0, charEnd: 1 })).toBeNull()
+    // Low #4: 非 number / 浮点数不得被 Number(...) 隐式强转为合法整数
+    expect(normalizeEvidenceSpan({ chapterNumber: 5, paragraphIndex: 1, charStart: null, charEnd: 5 })).toBeNull()
+    expect(normalizeEvidenceSpan({ chapterNumber: 5, paragraphIndex: 1, char_start: null, char_end: 5 })).toBeNull()
+    expect(normalizeEvidenceSpan({ chapterNumber: 5, paragraphIndex: 1, charStart: "", charEnd: 5 })).toBeNull()
+    expect(normalizeEvidenceSpan({ chapterNumber: 5, paragraphIndex: 1, charStart: false, charEnd: 5 })).toBeNull()
+    expect(normalizeEvidenceSpan({ chapterNumber: 5, paragraphIndex: 1, charStart: true, charEnd: 5 })).toBeNull()
+    expect(normalizeEvidenceSpan({ chapterNumber: 5, paragraphIndex: 1, charStart: "0", charEnd: 5 })).toBeNull()
+    expect(normalizeEvidenceSpan({ chapterNumber: 5, paragraphIndex: 1, charStart: 1.5, charEnd: 5 })).toBeNull()
+    expect(normalizeEvidenceSpan({ chapterNumber: true, paragraphIndex: 1, charStart: 0, charEnd: 5 })).toBeNull()
+    expect(normalizeEvidenceSpan({ chapterNumber: 5, paragraphIndex: "1", charStart: 0, charEnd: 5 })).toBeNull()
 
     const filtered = filterFactsByEvidenceSpan(
       [
