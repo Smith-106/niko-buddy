@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 5134,
-  "loc": 349160
+  "loc": 349217
  },
  "modules": [
   {
@@ -9252,7 +9252,7 @@
   {
    "p": "src/lib/mcp/mechanical-gate.ts",
    "s": 18,
-   "l": 938,
+   "l": 935,
    "r": true,
    "o": false,
    "x": false,
@@ -15558,7 +15558,7 @@
   {
    "p": "src/lib/novel/retrieval-source-pipeline.ts",
    "s": 13,
-   "l": 241,
+   "l": 291,
    "r": true,
    "o": false,
    "x": false,
@@ -15890,7 +15890,7 @@
   {
    "p": "src/lib/novel/search-strategy.ts",
    "s": 13,
-   "l": 1039,
+   "l": 1051,
    "r": true,
    "o": false,
    "x": false,
@@ -16220,7 +16220,7 @@
   {
    "p": "src/lib/novel/source-taint-tracker.ts",
    "s": 18,
-   "l": 411,
+   "l": 409,
    "r": true,
    "o": false,
    "x": false,
