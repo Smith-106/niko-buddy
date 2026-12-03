@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 5131,
-  "loc": 348957
+  "edges": 5132,
+  "loc": 349003
  },
  "modules": [
   {
@@ -8358,7 +8358,7 @@
   {
    "p": "src/lib/doctor-extras.ts",
    "s": 18,
-   "l": 163,
+   "l": 182,
    "r": true,
    "o": false,
    "x": false,
@@ -8373,6 +8373,7 @@
     760,
     809,
     814,
+    962,
     981,
     998,
     1057
@@ -15851,7 +15852,7 @@
   {
    "p": "src/lib/novel/search-adapter.ts",
    "s": 13,
-   "l": 1092,
+   "l": 1093,
    "r": true,
    "o": false,
    "x": false,
@@ -16885,7 +16886,7 @@
   {
    "p": "src/lib/novel/temporal-facts-audit.ts",
    "s": 7,
-   "l": 94,
+   "l": 120,
    "r": true,
    "o": false,
    "x": false,
