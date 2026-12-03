@@ -86,8 +86,12 @@ function createMcpToolFromParameters(
           serverName: descriptor.serverName,
           toolName: descriptor.name,
           content: result.content,
-          summary: result.summary,
-          message: result.message,
+          ...(result.summary !== undefined &&
+          result.summary !== "" &&
+          result.summary !== result.content
+            ? { summary: result.summary }
+            : {}),
+          ...(result.message !== undefined ? { message: result.message } : {}),
         })
       } catch (error) {
         return JSON.stringify({
@@ -96,7 +100,6 @@ function createMcpToolFromParameters(
           serverName: descriptor.serverName,
           toolName: descriptor.name,
           content: "",
-          summary: "",
           message: `MCP 调用失败，普通 AI 会话可以继续。原因：${toErrorMessage(error)}`,
         })
       }

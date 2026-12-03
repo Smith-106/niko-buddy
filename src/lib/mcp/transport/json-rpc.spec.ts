@@ -1,5 +1,11 @@
 import { describe, expect, it, vi } from "vitest"
-import { JsonRpcClient, type StdioTransport } from "./json-rpc"
+import {
+  DEFAULT_JSON_RPC_TIMEOUT_MS,
+  JsonRpcClient,
+  JsonRpcServerError,
+  JsonRpcTransportError,
+  type StdioTransport,
+} from "./json-rpc"
 
 function createTransport(lines: Array<string | null>) {
   const sent: string[] = []
@@ -118,5 +124,80 @@ describe("JsonRpcClient 覆盖补齐", () => {
     await client.close()
 
     expect(transport.close).toHaveBeenCalledTimes(1)
+  })
+
+  it("默认超时为 90_000ms，并区分 JsonRpcTransportError 与 JsonRpcServerError", async () => {
+    expect(DEFAULT_JSON_RPC_TIMEOUT_MS).toBe(90_000)
+
+    const { transport: timeoutTransport } = createTransport([])
+    const timeoutClient = new JsonRpcClient(timeoutTransport)
+    await expect(timeoutClient.call("ping")).rejects.toBeInstanceOf(JsonRpcTransportError)
+    expect(timeoutTransport.receive).toHaveBeenCalledWith(90_000)
+
+    const { transport: errTransport } = createTransport([
+      JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32602, message: "bad param" } }),
+    ])
+    const errClient = new JsonRpcClient(errTransport)
+    await expect(errClient.call("tools/call")).rejects.toBeInstanceOf(JsonRpcServerError)
+  })
+
+  it("同一客户端并发 call 严格串行排队且异常不阻塞后续请求", async () => {
+    const events: string[] = []
+    let releaseFirst: (() => void) | undefined
+    const transport: StdioTransport = {
+      send: vi.fn(async (data: string) => {
+        const parsed = JSON.parse(data) as { id: number; method: string }
+        events.push(`send:${parsed.id}:${parsed.method}`)
+      }),
+      receive: vi.fn(async () => {
+        const callIndex = (transport.receive as ReturnType<typeof vi.fn>).mock.calls.length
+        events.push(`recv-start:${callIndex}`)
+        if (callIndex === 1) {
+          await new Promise<void>((resolve) => {
+            releaseFirst = resolve
+          })
+          return JSON.stringify({ jsonrpc: "2.0", id: 1, result: "first" })
+        }
+        return JSON.stringify({ jsonrpc: "2.0", id: 2, result: "second" })
+      }),
+      close: vi.fn(async () => {}),
+    }
+
+    const client = new JsonRpcClient(transport)
+    const firstPromise = client.call("slow")
+    const secondPromise = client.call("fast")
+
+    await Promise.resolve()
+    await Promise.resolve()
+    // 第二个请求在第一个结束前不得提前 send
+    expect(events).toEqual(["send:1:slow", "recv-start:1"])
+
+    releaseFirst?.()
+    await expect(Promise.all([firstPromise, secondPromise])).resolves.toEqual(["first", "second"])
+    expect(events).toEqual(["send:1:slow", "recv-start:1", "send:2:fast", "recv-start:2"])
+
+    // 显式触发首个 queued call 失败时，第二个 queued call 仍按序执行并正常 resolve
+    const failEvents: string[] = []
+    const errTransport: StdioTransport = {
+      send: vi.fn(async (data: string) => {
+        const parsed = JSON.parse(data) as { id: number; method: string }
+        failEvents.push(`send:${parsed.id}:${parsed.method}`)
+      }),
+      receive: vi.fn(async () => {
+        const idx = (errTransport.receive as ReturnType<typeof vi.fn>).mock.calls.length
+        failEvents.push(`recv:${idx}`)
+        if (idx === 1) {
+          return JSON.stringify({ jsonrpc: "2.0", id: 1, error: { code: -32603, message: "boom" } })
+        }
+        return JSON.stringify({ jsonrpc: "2.0", id: 2, result: "recovered" })
+      }),
+      close: vi.fn(async () => {}),
+    }
+    const recoveryClient = new JsonRpcClient(errTransport)
+    const p1 = recoveryClient.call("fail_first")
+    const p2 = recoveryClient.call("ok_second")
+    await expect(p1).rejects.toBeInstanceOf(JsonRpcServerError)
+    await expect(p2).resolves.toBe("recovered")
+    expect(failEvents).toEqual(["send:1:fail_first", "recv:1", "send:2:ok_second", "recv:2"])
   })
 })

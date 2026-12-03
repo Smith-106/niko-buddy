@@ -1332,6 +1332,7 @@ export {
   MAIN_CONTROL_CLOSURE_TOOL_NAMES,
   MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
   MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
+  MAIN_CONTROL_REFERENCE_TOOL_NAMES,
   MAIN_CONTROL_STAGE2_TOOL_MASKS,
   MAIN_CONTROL_SYSTEM_PROMPT,
   MAIN_CONTROL_TOOLS,
@@ -1340,6 +1341,7 @@ export {
   createMainControlClosureTools,
   createMainControlMcpWriteTools,
   createMainControlProjectTools,
+  createMainControlReferenceTools,
   parseDraftReceipts,
   resolveWikiPath,
   runMainControlAgent,
@@ -1357,6 +1359,8 @@ export type {
   MainControlMcpWriteToolName,
   MainControlProjectLifecycleToolName,
   MainControlProjectToolDeps,
+  MainControlReferenceToolDeps,
+  MainControlReferenceToolName,
   MainControlResult,
   MainControlStep,
   ProjectLifecycleActivationResult,
@@ -1796,3 +1800,6 @@ export type { BuildThrillPacingDirectiveInput, ThrillPacingDiagnosis, ThrillPaci
 // ── Phase 1A / G1：本地 SQLite FTS5 只读参考包检索客户端 ──
 export { DEFAULT_REFERENCE_LIMIT, DEFAULT_WEKNORA_PACK_ID, MAX_REFERENCE_LIMIT, inspectReferencePack, searchReferencePack } from "./reference-pack-reader"
 export type { ReferencePackHit, ReferencePackHitRaw, ReferencePackInspectResult, ReferencePackSearchIpcResponse, ReferencePackSearchOutput, SearchReferencePackOptions } from "./reference-pack-reader"
+
+// ── K-11 安全不变量显式导出（供 MCP stdio 出口审计复用）──
+export { assertNoTechLeak } from "./kb-routing-pure"

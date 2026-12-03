@@ -14,6 +14,10 @@ export interface McpServerConfig {
   args?: string[]
   cwd?: string
   env?: Record<string, string>
+  /** 来源许可证标识（供 stdio C6 审计使用，如 `"MIT"` / `"Apache-2.0"`）。 */
+  license?: string
+  /** 覆盖该 MCP 服务的默认调用超时时间（毫秒）。 */
+  timeoutMs?: number
   tools: McpToolDescriptor[]
 }
 
@@ -48,6 +52,9 @@ export function normalizeMcpServerConfig(input: unknown): McpServerConfig | null
       .filter((tool): tool is McpToolDescriptor => Boolean(tool))
     : []
 
+  const license = readOptionalTrimmedString(input.license)
+  const timeoutMs = readOptionalPositiveTimeoutMs(input.timeoutMs)
+
   return {
     id,
     name,
@@ -57,6 +64,8 @@ export function normalizeMcpServerConfig(input: unknown): McpServerConfig | null
     args: readStringArray(input.args),
     cwd: readOptionalTrimmedString(input.cwd),
     env: readStringRecord(input.env),
+    ...(license !== undefined ? { license } : {}),
+    ...(timeoutMs !== undefined ? { timeoutMs } : {}),
     tools,
   }
 }
@@ -158,4 +167,12 @@ function readStringRecord(input: unknown): Record<string, string> | undefined {
 
 function isRecord(input: unknown): input is Record<string, unknown> {
   return typeof input === "object" && input !== null
+}
+
+function readOptionalPositiveTimeoutMs(input: unknown): number | undefined {
+  if (typeof input !== "number" || !Number.isFinite(input)) {
+    return undefined
+  }
+  const floored = Math.floor(input)
+  return floored >= 1 ? floored : undefined
 }

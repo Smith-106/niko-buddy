@@ -156,4 +156,31 @@ describe("MCP config 逐层降级（非记录 / 坏工具 / 坏 schema）", () =
 
     expect(server?.tools[0].inputSchema).toEqual({ type: "object", properties: undefined, required: undefined })
   })
+
+  it("保留合法的 license 与正整数 timeoutMs，忽略空白/非正异常值", () => {
+    const valid = normalizeMcpServerConfig({
+      id: "weknora",
+      name: "WeKnora",
+      license: "  MIT ",
+      timeoutMs: 90_000.9,
+    })
+    expect(valid?.license).toBe("MIT")
+    expect(valid?.timeoutMs).toBe(90_000)
+
+    const invalid = normalizeMcpServerConfig({
+      id: "weknora",
+      name: "WeKnora",
+      license: "   ",
+      timeoutMs: -10,
+    })
+    expect(invalid?.license).toBeUndefined()
+    expect(invalid?.timeoutMs).toBeUndefined()
+
+    const subMillisecond = normalizeMcpServerConfig({
+      id: "weknora",
+      name: "WeKnora",
+      timeoutMs: 0.5,
+    })
+    expect(subMillisecond?.timeoutMs).toBeUndefined()
+  })
 })

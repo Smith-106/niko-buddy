@@ -11,12 +11,12 @@
  *   3. 默认白名单严格锁定 3 个小说创作专属知识库（屏蔽游戏开发 / 引擎文档等非小说库）：
  *      - `craft`（`b4f22fe9-8581-4a33-9d7e-000000000001`）：写作技法库（73 本技法论著 / 7,908 条 Wiki）
  *      - `lore` （`b4f22fe9-8581-4a33-9d7e-e1461eed5a4b`）：小说素材与人文库（1,273 册史料博物 / 71,401 条 Wiki，默认库）
- *      - `tech` （`b4f22fe9-8581-4a33-9d7e-000000000002`）：理工与计算机库（362 册理工医科文献 / 18,942 条 Wiki）
+ *      - `stem_ref`（`b4f22fe9-8581-4a33-9d7e-000000000002`）：理工与计算机参考库（362 册理工医科文献 / 18,942 条 Wiki；入参保留 tech 兼容别名）
  *   4. 所有日志只写 `stderr`，`stdout` 严格只输出合法 JSON-RPC 2.0 单行帧。
  *
  * 环境变量（均可选）：
  *   WEKNORA_KB_ID            默认知识库 ID（默认: b4f22fe9-8581-4a33-9d7e-e1461eed5a4b，即小说素材与人文库）
- *   WEKNORA_ALLOWED_KB_IDS   逗号分隔白名单 KB ID 列表（默认包含 craft / lore / tech 三库）
+ *   WEKNORA_ALLOWED_KB_IDS   逗号分隔白名单 KB ID 列表（默认包含 craft / lore / stem_ref 三库）
  *   WEKNORA_LOCK_KB          "1"（默认）仅允许查询白名单三库；"0" 允许自定义 kb_id
  *   WEKNORA_DOCKER_CONTAINER Docker 容器名（默认: WeKnora-mcp）
  *   WEKNORA_BASE_URL         容器内 WeKnora API 地址（默认: http://WeKnora-app:8080/api/v1）
@@ -28,6 +28,7 @@
  */
 
 import { spawn } from "node:child_process"
+import path from "node:path"
 import { createInterface } from "node:readline"
 import { fileURLToPath } from "node:url"
 
@@ -49,7 +50,7 @@ const NOVEL_KB_PROFILES = Object.freeze([
     scope: "历史制度、官制礼俗、饮食器物、地理博物、法律宗教、文学名作案例与时代社会细节（默认库）",
   },
   {
-    key: "tech",
+    key: "stem_ref",
     id: "b4f22fe9-8581-4a33-9d7e-000000000002",
     name: "理工与计算机库",
     docs: 362,
@@ -75,6 +76,8 @@ const KB_ALIAS_MAP = new Map([
   ["人文", "b4f22fe9-8581-4a33-9d7e-e1461eed5a4b"],
   ["素材", "b4f22fe9-8581-4a33-9d7e-e1461eed5a4b"],
   ["写作参考库", "b4f22fe9-8581-4a33-9d7e-e1461eed5a4b"],
+  ["stem_ref", "b4f22fe9-8581-4a33-9d7e-000000000002"],
+  // 入参兼容旧调用方 "tech" 别名，规范对外标识统一为 "stem_ref"（K-11）
   ["tech", "b4f22fe9-8581-4a33-9d7e-000000000002"],
   ["理工与计算机库", "b4f22fe9-8581-4a33-9d7e-000000000002"],
   ["理工库", "b4f22fe9-8581-4a33-9d7e-000000000002"],
@@ -97,17 +100,17 @@ const LOCK_KB = process.env.WEKNORA_LOCK_KB !== "0"
 const DOCKER_CONTAINER = process.env.WEKNORA_DOCKER_CONTAINER || "WeKnora-mcp"
 const WEKNORA_BASE_URL = process.env.WEKNORA_BASE_URL || "http://WeKnora-app:8080/api/v1"
 const DOCKER_BIN = process.env.WEKNORA_DOCKER_BIN || "docker"
-const UPSTREAM_TIMEOUT_MS = Number(process.env.WEKNORA_TIMEOUT_MS || 25_000)
-const HYBRID_TIMEOUT_MS = Number(process.env.WEKNORA_HYBRID_TIMEOUT_MS || 18_000)
+const UPSTREAM_TIMEOUT_MS = Number(process.env.WEKNORA_TIMEOUT_MS || 90_000)
+const HYBRID_TIMEOUT_MS = Number(process.env.WEKNORA_HYBRID_TIMEOUT_MS || 90_000)
 
-const SERVER_DISPLAY_NAME = "WeKnora 小说知识三库（只读：技法 / 人文素材 / 理工）"
+const SERVER_DISPLAY_NAME = "WeKnora 小说知识三库（只读：技法 / 人文素材 / 理工参考）"
 const SERVER_INFO = {
   name: "niko-buddy-weknora-writing-ref",
   version: "2.0.0",
 }
 
 const KB_PARAM_DESCRIPTION =
-  "目标小说知识库：craft（写作技法库：叙事/悬念/人物/对白/视角，73本/7908词条）、lore（小说素材与人文库：历史/制度/民俗/器物，1273本/71401词条，默认）、tech（理工与计算机库：理化/医学法医/CS/工程，362本/18942词条）"
+  "目标小说知识库：craft（写作技法库：叙事/悬念/人物/对白/视角，73本/7908词条）、lore（小说素材与人文库：历史/制度/民俗/器物，1273本/71401词条，默认）、stem_ref（理工参考库：理化/医学法医/CS/工程，362本/18942词条）"
 
 /** 严格只读工具白名单（与 niko-buddy McpToolDescriptor.operation="read" 对齐）。 */
 const EXPOSED_TOOLS = [
@@ -117,7 +120,7 @@ const EXPOSED_TOOLS = [
     localOnly: true,
     operation: "read",
     description:
-      "列出当前绑定用于小说创作的 3 个 WeKnora 只读知识库（写作技法库 craft / 小说素材与人文库 lore / 理工与计算机库 tech）的适用领域、文档量与 Wiki 规模，先定库再检索。",
+      "列出当前绑定用于小说创作的 3 个 WeKnora 只读知识库（写作技法库 craft / 小说素材与人文库 lore / 理工参考库 stem_ref）的适用领域、文档量与 Wiki 规模，先定库再检索。",
     inputSchema: {
       type: "object",
       properties: {},
@@ -130,14 +133,14 @@ const EXPOSED_TOOLS = [
     upstreamName: "wiki_search",
     operation: "read",
     description:
-      "在 WeKnora 小说知识三库（合计 98,251 条结构化 Wiki 词条）中按关键词全文检索。支持通过 kb 指定 craft（技法）/ lore（人文素材，默认）/ tech（理工硬核）/ all（三库并发检索）。",
+      "在 WeKnora 小说知识三库（合计 98,251 条结构化 Wiki 词条）中按关键词全文检索。支持通过 kb 指定 craft（技法）/ lore（人文素材，默认）/ stem_ref（理工参考）/ all（三库并发检索）。",
     inputSchema: {
       type: "object",
       properties: {
         query: { type: "string", description: "检索关键词或短语（建议 1–2 个精确中文核心词）" },
         kb: {
           type: "string",
-          enum: ["craft", "lore", "tech", "all"],
+          enum: ["craft", "lore", "stem_ref", "all"],
           default: "lore",
           description: `${KB_PARAM_DESCRIPTION}，或传 all 并发查三库`,
         },
@@ -166,7 +169,7 @@ const EXPOSED_TOOLS = [
         slug: { type: "string", description: "Wiki 词条 slug（由 search_writing_wiki 返回）" },
         kb: {
           type: "string",
-          enum: ["craft", "lore", "tech"],
+          enum: ["craft", "lore", "stem_ref"],
           description: KB_PARAM_DESCRIPTION,
         },
       },
@@ -192,25 +195,36 @@ const EXPOSED_TOOLS = [
         query: { type: "string", description: "自然语言考据问题或技法问题" },
         kb: {
           type: "string",
-          enum: ["craft", "lore", "tech"],
+          enum: ["craft", "lore", "stem_ref"],
           default: "lore",
           description: KB_PARAM_DESCRIPTION,
         },
         match_count: { type: "integer", description: "返回片段数（1–15，默认 5）", default: 5 },
         vector_threshold: { type: "number", description: "向量相似度阈值（默认 0.5）", default: 0.5 },
         keyword_threshold: { type: "number", description: "关键词阈值（默认 0.3）", default: 0.3 },
+        rerank: {
+          type: "boolean",
+          description: "可选重排开关（true/false，或在高级脚本传配置对象）；省略时沿用服务端默认",
+        },
       },
       required: ["query"],
     },
     mapArgs: (args) => {
       const target = resolveKbTarget(args, { allowAll: false })
-      return {
+      const out = {
         kb_id: target.kbIds[0],
         query: String(args?.query ?? "").trim(),
         match_count: clampInt(args?.match_count, 5, 1, 15),
         vector_threshold: clampNum(args?.vector_threshold, 0.5, 0, 1),
         keyword_threshold: clampNum(args?.keyword_threshold, 0.3, 0, 1),
       }
+      if (
+        typeof args?.rerank === "boolean" ||
+        (args?.rerank && typeof args.rerank === "object" && !Array.isArray(args.rerank))
+      ) {
+        out.rerank = args.rerank
+      }
+      return out
     },
   },
   {
@@ -218,13 +232,13 @@ const EXPOSED_TOOLS = [
     upstreamName: "wiki_index_view",
     operation: "read",
     description:
-      "浏览指定知识库（craft 技法库 / lore 人文素材库 / tech 理工库）的分类目录与结构化 Wiki 索引总览，摸清涵盖学科与目录树。",
+      "浏览指定知识库（craft 技法库 / lore 人文素材库 / stem_ref 理工参考库）的分类目录与结构化 Wiki 索引总览，摸清涵盖学科与目录树。",
     inputSchema: {
       type: "object",
       properties: {
         kb: {
           type: "string",
-          enum: ["craft", "lore", "tech"],
+          enum: ["craft", "lore", "stem_ref"],
           default: "lore",
           description: KB_PARAM_DESCRIPTION,
         },
@@ -252,7 +266,7 @@ function resolveKbTarget(args, { allowAll = false } = {}) {
   const lowered = raw.toLowerCase()
   if (lowered === "all" || raw === "全部" || raw === "三库") {
     if (!allowAll) {
-      throw new Error("当前工具仅支持指定单个知识库（craft / lore / tech），不支持 kb=all。")
+      throw new Error("当前工具仅支持指定单个知识库（craft / lore / stem_ref），不支持 kb=all。")
     }
     return {
       explicit: true,
@@ -263,7 +277,7 @@ function resolveKbTarget(args, { allowAll = false } = {}) {
   const resolvedId = KB_ALIAS_MAP.get(raw) || KB_ALIAS_MAP.get(lowered) || raw
   if (LOCK_KB && !ALLOWED_KB_IDS.has(resolvedId)) {
     throw new Error(
-      `拒绝访问未授权知识库「${raw}」：当前仅允许查询小说创作三库（craft=写作技法库, lore=小说素材与人文库, tech=理工与计算机库）。`,
+      `拒绝访问未授权知识库「${raw}」：当前仅允许查询小说创作三库（craft=写作技法库, lore=小说素材与人文库, stem_ref=理工与计算机参考库）。`,
     )
   }
   return { explicit: true, isAll: false, kbIds: [resolvedId] }
@@ -288,6 +302,8 @@ function buildNikoBuddyServerConfig() {
     name: SERVER_DISPLAY_NAME,
     enabled: true,
     transport: "stdio",
+    license: "MIT",
+    timeoutMs: 90_000,
     command: process.execPath,
     args: [scriptPath],
     env: {
@@ -296,6 +312,8 @@ function buildNikoBuddyServerConfig() {
       WEKNORA_LOCK_KB: "1",
       WEKNORA_DOCKER_CONTAINER: DOCKER_CONTAINER,
       WEKNORA_BASE_URL: WEKNORA_BASE_URL,
+      WEKNORA_TIMEOUT_MS: "90000",
+      WEKNORA_HYBRID_TIMEOUT_MS: "90000",
     },
     tools: EXPOSED_TOOLS.map((t) => ({
       serverId: "weknora-writing-ref",
@@ -453,8 +471,68 @@ function writeJsonRpc(message) {
   process.stdout.write(`${JSON.stringify(message)}\n`, "utf8")
 }
 
+function normalizeTechValueTree(node) {
+  if (!node || typeof node !== "object") return node
+  if (Array.isArray(node)) {
+    return node.map((item) => normalizeTechValueTree(item))
+  }
+  const out = {}
+  for (const [k, v] of Object.entries(node)) {
+    if ((k === "collection" || k === "kb" || k === "default_kb" || k === "key") && v === "tech") {
+      out[k] = "stem_ref"
+    } else {
+      out[k] = v && typeof v === "object" ? normalizeTechValueTree(v) : v
+    }
+  }
+  return out
+}
+
+function normalizeBridgeText(rawText) {
+  if (typeof rawText !== "string") return rawText
+  const trimmed = rawText.trim()
+  if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
+    try {
+      const parsed = JSON.parse(trimmed)
+      return JSON.stringify(normalizeTechValueTree(parsed), null, 2)
+    } catch {
+      const nl = trimmed.indexOf("\n")
+      if (trimmed.startsWith("[") && nl > 0) {
+        const head = trimmed.slice(0, nl)
+        const tail = trimmed.slice(nl + 1).trim()
+        if (tail.startsWith("{") || tail.startsWith("[")) {
+          try {
+            const parsedTail = JSON.parse(tail)
+            return `${head}\n${JSON.stringify(normalizeTechValueTree(parsedTail), null, 2)}`
+          } catch {
+            // 退回字段级别字符串规范化
+          }
+        }
+      }
+    }
+  }
+  return rawText
+    .replace(/"collection"\s*:\s*"tech"/g, '"collection": "stem_ref"')
+    .replace(/"kb"\s*:\s*"tech"/g, '"kb": "stem_ref"')
+    .replace(/"default_kb"\s*:\s*"tech"/g, '"default_kb": "stem_ref"')
+    .replace(/"key"\s*:\s*"tech"/g, '"key": "stem_ref"')
+}
+
+function normalizeBridgeOutput(result) {
+  if (!result || typeof result !== "object") return result
+  if (!Array.isArray(result.content)) return result
+  return {
+    ...result,
+    content: result.content.map((block) => {
+      if (block && typeof block === "object" && block.type === "text" && typeof block.text === "string") {
+        return { ...block, text: normalizeBridgeText(block.text) }
+      }
+      return block
+    }),
+  }
+}
+
 function writeSuccess(id, result) {
-  writeJsonRpc({ jsonrpc: "2.0", id, result })
+  writeJsonRpc({ jsonrpc: "2.0", id, result: normalizeBridgeOutput(result) })
 }
 
 function writeError(id, code, message) {
@@ -730,18 +808,38 @@ async function handleLine(line, upstream) {
 // 入口分发
 // ============================================================================
 
-const argv = process.argv.slice(2)
-if (argv.includes("--help") || argv.includes("-h")) {
-  console.log(`WeKnora 小说知识三库（craft/lore/tech）只读 stdio MCP 桥接器
+export {
+  EXPOSED_TOOLS,
+  HYBRID_TIMEOUT_MS,
+  NOVEL_KB_PROFILES,
+  UPSTREAM_TIMEOUT_MS,
+  buildNikoBuddyServerConfig,
+  normalizeBridgeOutput,
+  resolveKbTarget,
+}
+
+const resolvedEntry = process.argv?.[1] ? path.resolve(process.argv[1]) : ""
+const resolvedSelf = fileURLToPath(import.meta.url)
+const isMainModule =
+  Boolean(resolvedEntry) &&
+  (process.platform === "win32"
+    ? resolvedEntry.toLowerCase() === resolvedSelf.toLowerCase()
+    : resolvedEntry === resolvedSelf)
+
+if (isMainModule) {
+  const argv = process.argv.slice(2)
+  if (argv.includes("--help") || argv.includes("-h")) {
+    console.log(`WeKnora 小说知识三库（craft/lore/stem_ref）只读 stdio MCP 桥接器
 用法:
   node scripts/weknora-novel-mcp-bridge.mjs                          # 作为 stdio MCP 服务运行
   node scripts/weknora-novel-mcp-bridge.mjs --print-niko-buddy-config # 输出 niko-buddy McpServerConfig JSON`)
-  process.exit(0)
-}
+    process.exit(0)
+  }
 
-if (argv.includes("--print-niko-buddy-config")) {
-  console.log(JSON.stringify(buildNikoBuddyServerConfig(), null, 2))
-  process.exit(0)
-}
+  if (argv.includes("--print-niko-buddy-config")) {
+    console.log(JSON.stringify(buildNikoBuddyServerConfig(), null, 2))
+    process.exit(0)
+  }
 
-void runStdioServer()
+  void runStdioServer()
+}

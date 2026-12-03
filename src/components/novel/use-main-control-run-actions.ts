@@ -323,6 +323,7 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
         intentToolMask: true,
         enableStage2WriteTools: true,
         enableClosureTools: true,
+        enableReferenceTools: true,
         enableProjectLifecycleTools,
         enableAntigravitySubagentTool,
         continueAfterApproval: enableAntigravitySubagentTool,
@@ -336,20 +337,10 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
           stepsRef.current = nextSteps
           setSteps(nextSteps)
         },
-        // 装配接口（RV-01/02/03/07/08 四个选项；接口已在 main-control.ts 落地）：
-        // - gateIntent：**结构化信号**，绝不用文本正则推断——只有目标确实来自
-        //   章节页「生成本章草稿」交接（goalSource）时才要求写章工具，其余不传（undefined）。
-        // - novelMode：本组件同一份 store 选择器（也是决定是否注入深章流水线的那个开关），
-        //   让「是否注册深章工具」与「门控是否武装」同源。
-        // - planExecuteActive：主控无计划确认阶段（计划阶段禁止调该工具），显式给 false。
-        // - getPlanBlueprint：从 `.novel/plans/chapter-<N>.md` 读回模型上次在 run_chapter_workflow
-        //   的 tool_call 里自带的那份计划原文（TASK-004 的持久化真源，`loadConfirmedPlanRecord`）。
-        //   读不到（文件不存在 / 读失败 / 章号缺失）就不传，返回 undefined——不伪造一份空计划。
-        //   这里给的是**已读进闭包的值**（同步签名，见上方 planRecord 的读盘位置）。
-        //   RVF-01：它的来源是 "model"（模型自拟），所以提示词侧不得标成「用户已确认」，
-        //   本面板也只给中性标识（见 planBlueprintNotice）。
-        // - getFallbackParams：拿不到就省略对应键（章号只从结构化来源解析，不猜）；
-        //   计划与 getPlanBlueprint 同源（同一份闭包值），有才带。
+        // 装配接口（RV-01/02/03/07/08）：
+        // - gateIntent：仅章节页交接传 write_chapter，绝不用文本正则推断。
+        // - novelMode：与深章工具注入同源，决定门控是否武装；planExecuteActive 显式为 false。
+        // - getPlanBlueprint / getFallbackParams：复用闭包读回的 chapter-<N>.md 计划与章号（不猜章）。
         gateIntent,
         novelMode,
         planExecuteActive: false,

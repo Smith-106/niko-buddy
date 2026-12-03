@@ -98,7 +98,33 @@ describe("MCP 调用失败兜底", () => {
     if (!result.ok) throw new Error(result.error)
     const output = JSON.parse((await result.tool.execute!({ query: "x" })) as string)
     expect(output.status).toBe("error")
+    expect(output.summary).toBeUndefined()
     expect(output.message).toContain("MCP 调用失败")
     expect(output.message).toContain("server exploded")
+  })
+
+  it("omits redundant summary when identical to content and keeps distinct summary", async () => {
+    const sameCaller = vi.fn().mockResolvedValue({
+      status: "ok",
+      content: "Same body",
+      summary: "Same body",
+    })
+    const sameRes = adaptMcpTool(descriptor({ operation: "analysis" }), sameCaller)
+    expect(sameRes.ok).toBe(true)
+    if (!sameRes.ok) throw new Error(sameRes.error)
+    const sameOut = JSON.parse(await sameRes.tool.execute!({ query: "q" }) as string)
+    expect(sameOut.summary).toBeUndefined()
+    expect(sameOut.content).toBe("Same body")
+
+    const diffCaller = vi.fn().mockResolvedValue({
+      status: "ok",
+      content: "Full content body",
+      summary: "Short synopsis",
+    })
+    const diffRes = adaptMcpTool(descriptor({ operation: "analysis" }), diffCaller)
+    expect(diffRes.ok).toBe(true)
+    if (!diffRes.ok) throw new Error(diffRes.error)
+    const diffOut = JSON.parse(await diffRes.tool.execute!({ query: "q" }) as string)
+    expect(diffOut.summary).toBe("Short synopsis")
   })
 })

@@ -70,17 +70,25 @@ import {
   type MainControlClosureToolDeps,
   type MainControlClosureToolName,
 } from "./main-control-closure-tools"
+import {
+  MAIN_CONTROL_REFERENCE_TOOL_NAMES,
+  createMainControlReferenceTools,
+  type MainControlReferenceToolDeps,
+  type MainControlReferenceToolName,
+} from "./main-control-reference-tools"
 
 export {
   MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES,
   MAIN_CONTROL_CLOSURE_TOOL_NAMES,
   MAIN_CONTROL_MCP_WRITE_TOOL_NAMES,
   MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES,
+  MAIN_CONTROL_REFERENCE_TOOL_NAMES,
   assertTrustedWorkspaceProjectPath,
   createMainControlAntigravitySubagentTools,
   createMainControlClosureTools,
   createMainControlMcpWriteTools,
   createMainControlProjectTools,
+  createMainControlReferenceTools,
   type IsolatedDraftReviewInput,
   type IsolatedDraftReviewVerdict,
   type MainControlAntigravitySubagentToolDeps,
@@ -91,6 +99,8 @@ export {
   type MainControlMcpWriteToolName,
   type MainControlProjectLifecycleToolName,
   type MainControlProjectToolDeps,
+  type MainControlReferenceToolDeps,
+  type MainControlReferenceToolName,
   type ProjectLifecycleActivationResult,
 }
 
@@ -213,6 +223,7 @@ export function resolveMainControlToolMask(
     enableProjectLifecycleTools?: boolean
     enableAntigravitySubagentTool?: boolean
     enableClosureTools?: boolean
+    enableReferenceTools?: boolean
   },
 ): readonly string[] {
   const masks = options?.enableStage2WriteTools
@@ -222,7 +233,8 @@ export function resolveMainControlToolMask(
   if (
     !options?.enableProjectLifecycleTools &&
     !options?.enableAntigravitySubagentTool &&
-    !options?.enableClosureTools
+    !options?.enableClosureTools &&
+    !options?.enableReferenceTools
   ) {
     return base
   }
@@ -233,6 +245,7 @@ export function resolveMainControlToolMask(
       ? MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES
       : []),
     ...(options?.enableClosureTools ? MAIN_CONTROL_CLOSURE_TOOL_NAMES : []),
+    ...(options?.enableReferenceTools ? MAIN_CONTROL_REFERENCE_TOOL_NAMES : []),
   ])
 }
 
@@ -298,6 +311,8 @@ export interface MainControlDeps {
   antigravitySubagentDeps?: Partial<MainControlAntigravitySubagentToolDeps>
   /** 测试注入：opt-in 闭环确认式写工具依赖覆写（G2）。 */
   closureToolsDeps?: Partial<MainControlClosureToolDeps>
+  /** 测试注入：opt-in 只读参考知识库工具依赖覆写（Phase 2A / G4）。 */
+  referenceToolsDeps?: Partial<MainControlReferenceToolDeps>
   now?: () => number
 }
 
@@ -380,6 +395,8 @@ export interface RunMainControlOptions {
   enableAntigravitySubagentTool?: boolean
   /** 显式开启闭环确认式写工具（workflow_settle_arc / draft_record_review / export_book），默认 false。 */
   enableClosureTools?: boolean
+  /** 显式开启只读本地参考包 + 按需 WeKnora 检索工具（默认 false，保持 22 基础工具不变）。 */
+  enableReferenceTools?: boolean
   /**
    * 批准白名单分析工具（如 `delegate_antigravity_subagent`）后，是否回流 `AgentRunner`
    * 续推合成终稿（默认 false；严守 Draft-first 且不自动批准后续 confirm 工具）。
@@ -615,6 +632,40 @@ function createMainControlRunCollector(options: {
   }
 }
 
+function assembleOptInMainControlTools(options: RunMainControlOptions) {
+  const optInNames = [
+    ...(options.enableStage2WriteTools ? MAIN_CONTROL_MCP_WRITE_TOOL_NAMES : []),
+    ...(options.enableProjectLifecycleTools ? MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES : []),
+    ...(options.enableAntigravitySubagentTool ? MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES : []),
+    ...(options.enableClosureTools ? MAIN_CONTROL_CLOSURE_TOOL_NAMES : []),
+    ...(options.enableReferenceTools ? MAIN_CONTROL_REFERENCE_TOOL_NAMES : []),
+  ]
+  const optInMcpTools = [
+    ...(options.enableStage2WriteTools
+      ? createMainControlMcpWriteTools(options.projectPath, options.deps?.mcpWriteDeps)
+      : []),
+    ...(options.enableProjectLifecycleTools
+      ? createMainControlProjectTools(options.deps?.projectToolsDeps)
+      : []),
+    ...(options.enableAntigravitySubagentTool
+      ? createMainControlAntigravitySubagentTools(
+          options.projectPath,
+          options.deps?.antigravitySubagentDeps,
+        )
+      : []),
+    ...(options.enableClosureTools
+      ? createMainControlClosureTools(options.projectPath, {
+          llmConfig: options.llmConfig,
+          ...options.deps?.closureToolsDeps,
+        })
+      : []),
+    ...(options.enableReferenceTools
+      ? createMainControlReferenceTools(options.projectPath, options.deps?.referenceToolsDeps)
+      : []),
+  ]
+  return { optInNames, optInMcpTools }
+}
+
 export async function runMainControlAgent(options: RunMainControlOptions): Promise<MainControlResult> {
   const goal = options.goal.trim()
   if (!goal) {
@@ -801,25 +852,13 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   const callbacks = initialCollector.callbacks
   const deepTools = options.runDeepChapterGeneration ? [...MAIN_CONTROL_DEEP_TOOLS] : []
   const qualityTools = options.quality ? [...MAIN_CONTROL_QUALITY_TOOLS] : []
-  const stage2WriteTools = options.enableStage2WriteTools ? [...MAIN_CONTROL_MCP_WRITE_TOOL_NAMES] : []
-  const projectLifecycleTools = options.enableProjectLifecycleTools
-    ? [...MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES]
-    : []
-  const antigravitySubagentTools = options.enableAntigravitySubagentTool
-    ? [...MAIN_CONTROL_ANTIGRAVITY_SUBAGENT_TOOL_NAMES]
-    : []
-  const closureTools = options.enableClosureTools
-    ? [...MAIN_CONTROL_CLOSURE_TOOL_NAMES]
-    : []
+  const { optInNames, optInMcpTools } = assembleOptInMainControlTools(options)
   const allowed = new Set<string>(
     [
       ...MAIN_CONTROL_TOOLS,
       ...qualityTools,
       ...deepTools,
-      ...stage2WriteTools,
-      ...projectLifecycleTools,
-      ...antigravitySubagentTools,
-      ...closureTools,
+      ...optInNames,
     ].filter((name) => !DISALLOWED_MAIN_CONTROL_TOOL_SET.has(name)),
   )
   // 可选收窄（不扩大）：调用方点名要用的工具子集，未注册的依赖工具自动剔除，
@@ -832,6 +871,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
           enableProjectLifecycleTools: options.enableProjectLifecycleTools,
           enableAntigravitySubagentTool: options.enableAntigravitySubagentTool,
           enableClosureTools: options.enableClosureTools,
+          enableReferenceTools: options.enableReferenceTools,
         },
       )
     : undefined
@@ -924,27 +964,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       ...(options.buildContextOptions ? { buildContextOptions: options.buildContextOptions } : {}),
       mcpTools: [
         ...createMainControlMcpTools(options.projectPath),
-        ...(options.enableStage2WriteTools
-          ? createMainControlMcpWriteTools(options.projectPath, options.deps?.mcpWriteDeps)
-          : []),
-        ...(options.enableProjectLifecycleTools
-          ? createMainControlProjectTools(options.deps?.projectToolsDeps)
-          : []),
-        ...(options.enableAntigravitySubagentTool
-          ? createMainControlAntigravitySubagentTools(
-              options.projectPath,
-              options.deps?.antigravitySubagentDeps,
-            )
-          : []),
-        ...(options.enableClosureTools
-          ? createMainControlClosureTools(
-              options.projectPath,
-              {
-                llmConfig: options.llmConfig,
-                ...options.deps?.closureToolsDeps,
-              },
-            )
-          : []),
+        ...optInMcpTools,
       ],
       getSkillConfig,
       getUserSkills,
