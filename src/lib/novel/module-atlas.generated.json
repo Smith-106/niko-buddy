@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 5144,
-  "loc": 349925
+  "edges": 5148,
+  "loc": 350493
  },
  "modules": [
   {
@@ -724,7 +724,7 @@
   {
    "p": "src/components/chat/chat-panel.tsx",
    "s": 16,
-   "l": 1403,
+   "l": 1402,
    "r": true,
    "o": false,
    "x": false,
@@ -1583,7 +1583,7 @@
   {
    "p": "src/components/layout/chapter-draft-dock.tsx",
    "s": 16,
-   "l": 965,
+   "l": 963,
    "r": true,
    "o": false,
    "x": false,
@@ -1861,7 +1861,7 @@
   {
    "p": "src/components/layout/knowledge-tree.tsx",
    "s": 16,
-   "l": 1877,
+   "l": 1873,
    "r": true,
    "o": false,
    "x": false,
@@ -3604,7 +3604,7 @@
   {
    "p": "src/components/novel/de-ai-preview-dialog.tsx",
    "s": 16,
-   "l": 269,
+   "l": 325,
    "r": true,
    "o": false,
    "x": false,
@@ -3618,6 +3618,7 @@
     1058
    ],
    "e": [
+    "i18next",
     "react-i18next"
    ]
   },
@@ -4079,7 +4080,7 @@
   {
    "p": "src/components/novel/main-control-draft-adopt-block.tsx",
    "s": 16,
-   "l": 581,
+   "l": 579,
    "r": true,
    "o": false,
    "x": false,
@@ -9251,7 +9252,7 @@
   {
    "p": "src/lib/mcp/mechanical-gate.ts",
    "s": 18,
-   "l": 946,
+   "l": 1024,
    "r": true,
    "o": false,
    "x": false,
@@ -9550,7 +9551,7 @@
   {
    "p": "src/lib/novel/accept-draft-with-ingest.ts",
    "s": 6,
-   "l": 637,
+   "l": 905,
    "r": true,
    "o": false,
    "x": false,
@@ -9565,8 +9566,10 @@
     601,
     729,
     730,
+    747,
     748,
     797,
+    808,
     810,
     862,
     880,
@@ -10489,7 +10492,7 @@
   {
    "p": "src/lib/novel/canon-dual-write.ts",
    "s": 9,
-   "l": 1579,
+   "l": 1578,
    "r": true,
    "o": false,
    "x": false,
@@ -10577,7 +10580,7 @@
   {
    "p": "src/lib/novel/canon-wire-types.ts",
    "s": 9,
-   "l": 264,
+   "l": 277,
    "r": true,
    "o": false,
    "x": false,
@@ -10744,7 +10747,7 @@
   {
    "p": "src/lib/novel/chapter-ingest-extraction.ts",
    "s": 8,
-   "l": 730,
+   "l": 741,
    "r": true,
    "o": false,
    "x": false,
@@ -11989,7 +11992,7 @@
   {
    "p": "src/lib/novel/context-retrieval.ts",
    "s": 5,
-   "l": 763,
+   "l": 794,
    "r": true,
    "o": false,
    "x": false,
@@ -12536,7 +12539,7 @@
   {
    "p": "src/lib/novel/deep-chapter-continuity.ts",
    "s": 18,
-   "l": 319,
+   "l": 326,
    "r": true,
    "o": false,
    "x": false,
@@ -12590,7 +12593,7 @@
   {
    "p": "src/lib/novel/deep-chapter-generation.ts",
    "s": 6,
-   "l": 1496,
+   "l": 1494,
    "r": true,
    "o": false,
    "x": false,
@@ -12640,8 +12643,8 @@
     921,
     923,
     949,
+    950,
     959,
-    980,
     983,
     1009,
     1054,
@@ -14134,7 +14137,7 @@
   {
    "p": "src/lib/novel/main-control-draft-actions.ts",
    "s": 6,
-   "l": 131,
+   "l": 144,
    "r": true,
    "o": false,
    "x": false,
@@ -14142,6 +14145,7 @@
    "i": [
     513,
     729,
+    730,
     769,
     1088
    ]
@@ -15265,7 +15269,7 @@
   {
    "p": "src/lib/novel/projection-audit.ts",
    "s": 7,
-   "l": 297,
+   "l": 355,
    "r": true,
    "o": false,
    "x": false,
@@ -15785,7 +15789,7 @@
   {
    "p": "src/lib/novel/rule-stack.ts",
    "s": 7,
-   "l": 477,
+   "l": 480,
    "r": true,
    "o": false,
    "x": false,
@@ -16240,7 +16244,7 @@
   {
    "p": "src/lib/novel/source-taint-tracker.ts",
    "s": 18,
-   "l": 570,
+   "l": 612,
    "r": true,
    "o": false,
    "x": false,
@@ -16248,6 +16252,7 @@
    "i": [
     5,
     601,
+    808,
     999
    ]
   },
