@@ -5,7 +5,7 @@
  * 输入：P0#3 发现「修仙 world_ref 空置」（golden 34/34 无失败项，故以该发现为输入，
  * 而非伪造失败项）。判定方法：对固定修仙探针集，分别在
  *   基线视图（__fixtures__/kb-routing-view.baseline-dfd24e776c100d12.json，sha 后缀冻结）
- *   现役视图（kb-routing-view.generated.json，builtFrom=sha256:f5f40f2122e34edf；2026-11-08 参考池再重建并批准 corpus 扩容 6→7、craft 12→14）
+ *   现役视图（kb-routing-view.generated.json，builtFrom=sha256:49deed8fefa40953；2026-12-03 参考池校准与新增 5 个流派世界卡：corpus=5、craft=12、lexicon=53、world_ref=32）
  * 上跑通道 B 纯逻辑（routeByQueryIntent + tokensForKbMatch，与 golden-retrieval.spec 同 import 面），
  * 记录路由面 / token 面 / collection 命中面（含命中条目名）→ 三态归因：
  *   - routed_missing：目标 collection 不在路由 allowlist（路由缺配）
@@ -145,7 +145,7 @@ describe("R1-c 通道 B 归因实指（三态）", () => {
       // 既有 cthulhu 条目可共存命中（题材并行），但每条探针必须至少命中一张修仙世界卡
       expect(a.names["world_ref"]!.some((n) => n.startsWith("xianxia-world-"))).toBe(true)
     }
-    expect(kbRoutingView.builtFrom).toBe("sha256:f5f40f2122e34edf")
+    expect(kbRoutingView.builtFrom).toBe("sha256:49deed8fefa40953")
   })
 
   it("零回归：craft/lexicon 命中数不下降（补料不挤占既有 collection）", () => {
@@ -159,15 +159,15 @@ describe("R1-c 通道 B 归因实指（三态）", () => {
     }
   })
 
-  it("扩容计数守恒：world_ref 8→18→27（R1 +10，B5-a +9），lexicon 38→44→53（R1 +6，B5-a +9）", () => {
+  it("扩容计数守恒：world_ref 8→18→27→32（R1 +10，B5-a +9，流派校准 +5），lexicon 38→44→53（R1 +6，B5-a +9）", () => {
     const counts = (v: View) =>
       Object.fromEntries(Object.entries(v.collections ?? {}).map(([k, arr]) => [k, arr.length]))
     expect(counts(baselineView as View)["world_ref"]).toBe(8)
-    expect(counts(kbRoutingView as View)["world_ref"]).toBe(27)
+    expect(counts(kbRoutingView as View)["world_ref"]).toBe(32)
     expect(counts(baselineView as View)["lexicon"]).toBe(38)
     expect(counts(kbRoutingView as View)["lexicon"]).toBe(53)
-    // corpus headroom 保护：默认不增；2026-11-08 经掌舵人批准的一次性扩容 6→7
-    expect(counts(kbRoutingView as View)["corpus"]).toBe(7)
+    // corpus headroom 保护：2026-12-03 参考池许可校准后移出 autonovel/Novel-OS，收窄至 5
+    expect(counts(kbRoutingView as View)["corpus"]).toBe(5)
   })
 
   it("新流派探针（奇幻/武侠/科幻）：全部 hit 且各命中所属流派世界卡", () => {
