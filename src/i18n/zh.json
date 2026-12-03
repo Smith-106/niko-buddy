@@ -5449,6 +5449,7 @@
     "draftIngestUnexpectedError": "记忆回填异常中止，请查看日志后重试。",
     "postAcceptReplanDraft": "已生成 {{count}} 章重规划草案（待审）",
     "postAcceptCandidateRules": "已提炼 {{count}} 条候选写作规则（待审）",
+    "postAcceptTrainingRules": "已提炼 {{count}} 条续写训练规则（待审）",
     "postAcceptEvidenceReadBack": "已回读确认 {{count}} 条正史原文溯源",
     "activityIngestTitle": "记忆回填",
     "draftGateRerun": "重跑门控",

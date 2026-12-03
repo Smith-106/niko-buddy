@@ -5449,6 +5449,7 @@
     "draftIngestUnexpectedError": "Memory ingest stopped unexpectedly. Check the logs and retry.",
     "postAcceptReplanDraft": "Queued {{count}} chapter replan draft(s) (pending review)",
     "postAcceptCandidateRules": "Extracted {{count}} candidate writing rule(s) (pending review)",
+    "postAcceptTrainingRules": "Extracted {{count}} continuation training rule(s) (pending review)",
     "postAcceptEvidenceReadBack": "Verified {{count}} canon evidence span(s)",
     "activityIngestTitle": "Memory ingest",
     "draftGateRerun": "Re-run gates",
