@@ -42,8 +42,25 @@ import {
   type DeepChapterDecisionGateKey,
   type DeepChapterDecisionGates,
 } from "./deep-chapter-decision-gates"
+import { recordModuleHit } from "./module-heat"
 import { parseChapterContractSection } from "./deep-chapter-task-brief"
 import type { NovelReviewResult } from "./review-adapter"
+
+function finishGateEvalHit(
+  startedAt: number,
+  ok: boolean,
+  detail: string,
+  result: EvaluateChapterGatesResult,
+): EvaluateChapterGatesResult {
+  recordModuleHit({
+    path: "src/lib/novel/chapter-gate-evaluation.ts",
+    at: Date.now(),
+    ok,
+    ms: Math.max(0, Date.now() - startedAt),
+    detail,
+  })
+  return result
+}
 
 /** 三门顺序固定（Consistency P0 > Anti-AI P1 > Quality P2）。 */
 const GATE_KEYS: readonly DeepChapterDecisionGateKey[] = ["consistency", "anti_ai", "quality"]
@@ -100,6 +117,7 @@ export interface EvaluateChapterGatesResult {
 export async function evaluateChapterGates(
   input: EvaluateChapterGatesInput,
 ): Promise<EvaluateChapterGatesResult> {
+  const startedAt = Date.now()
   const chapterNumber = input.chapterNumber
   const taskBrief = input.taskBrief ?? ""
   const retryCount = input.retryCount ?? 0
@@ -110,14 +128,14 @@ export async function evaluateChapterGates(
   // 与管线同形（deep-chapter-review-repair.ts:196）：AI 审稿关闭时三门保持未评估，
   // 绝不把「没审」渲染成「通过」。
   if (!llmMediated) {
-    return {
+    return finishGateEvalHit(startedAt, false, `第${chapterNumber}章门控: 未启用 AI 审稿`, {
       reviewResults: [],
       decisionGates: emptyDecisionGates(),
       llmMediated: false,
       contractEvaluated,
       unassessedGates: [...GATE_KEYS],
       unassessedDimensions: [...unassessedDimensions, UNASSESSED_DIMENSION_AI_REVIEW],
-    }
+    })
   }
 
   const effectiveGenre = input.genre ?? input.novelConfig?.genre
@@ -146,7 +164,7 @@ export async function evaluateChapterGates(
   // 审稿输出不可解析 ⇒ 三门没有任何依据（48 号报告 §六-⑥ 同一降级语义）：
   // 落空门（pending → skipped），不落 pass。
   if (stage.reviewParseFailed === true) {
-    return {
+    return finishGateEvalHit(startedAt, false, `第${chapterNumber}章门控: 审稿解析失败`, {
       reviewResults: stage.reviewResults,
       decisionGates: emptyDecisionGates(),
       reviewParseFailed: true,
@@ -154,14 +172,15 @@ export async function evaluateChapterGates(
       contractEvaluated,
       unassessedGates: [...GATE_KEYS],
       unassessedDimensions: [...unassessedDimensions, UNASSESSED_DIMENSION_AI_REVIEW],
-    }
+    })
   }
 
   const semanticReviewCompleted = stage.semanticReviewCompleted === true
   const reviewResults = applyChapterContractCheck(taskBrief, input.chapterContent, stage.reviewResults)
   const decisionGates = buildDecisionGates(reviewResults, retryCount, undefined, effectiveGenre, semanticReviewCompleted)
 
-  return {
+  const passed = decisionGates.consistency.status !== "failed" && decisionGates.anti_ai.status !== "failed"
+  return finishGateEvalHit(startedAt, passed, `第${chapterNumber}章三门评估`, {
     reviewResults,
     decisionGates,
     reviewParseFailed: stage.reviewParseFailed,
@@ -170,5 +189,5 @@ export async function evaluateChapterGates(
     contractEvaluated,
     unassessedGates: GATE_KEYS.filter(key => decisionGates[key].status === "pending"),
     unassessedDimensions: semanticReviewCompleted ? unassessedDimensions : [...unassessedDimensions, UNASSESSED_DIMENSION_AI_REVIEW],
-  }
+  })
 }

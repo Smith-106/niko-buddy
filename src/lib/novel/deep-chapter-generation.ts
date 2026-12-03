@@ -34,11 +34,8 @@ import { recordChapterGateEvidence, type ChapterGateEvidenceDeps } from "./deep-
 import { formatNormalize } from "./format-normalizer"
 import { resolveDeAiGenre } from "./genre-codes"
 import type { GoldenThreeChapterRequest } from "./golden-three-chapters"
-import {
-  resolveChapterLengthSpec,
-  type ChapterLengthSpec,
-  buildDeepChapterFinalPolishPrompt,
-} from "./deep-chapter-prompts"
+import { resolveChapterLengthSpec, type ChapterLengthSpec, buildDeepChapterFinalPolishPrompt } from "./deep-chapter-prompts"
+import { emitPipelineStageEvent } from "./pipeline-event-recorder"
 import {  } from "@/lib/user-memory/session"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
 import {
@@ -715,7 +712,6 @@ export async function runDeepChapterGeneration(
   assertNotAborted(signal, USER_ABORT_MESSAGE)
   pollWatchdogAtBoundary()
   await statusMerger?.drain()
-
   // 阶段1：上下文装配（Phase 1 统一 De-AI 运行时：优先 de-ai-skills.json → de-ai-skill.txt → 场景 bundle + 分级覆盖）
   const { loadUnifiedDeAiSkillPrompt } = await import("./de-ai-adapter")
   const ctx1 = await assembleContext(
@@ -723,6 +719,7 @@ export async function runDeepChapterGeneration(
   )
   const { contextPack, customDeAiSkill, userMemoryStore, outlinePrompt, contextPrompt: rawContextPrompt, cachePrefix } = ctx1
   const contextPackLoadFailed = hasContextPackLoadFailure(contextPack)
+  await emitPipelineStageEvent({ projectPath: input.projectPath, kind: "retrieval", actor: "system", chapterId: input.chapterNumber, modulePath: "src/lib/novel/context-engine.ts", ok: !contextPackLoadFailed, detail: "章节上下文装配" })
   const manualReviewReasons: string[] = []
   if (contextPackLoadFailed) {
     manualReviewReasons.push("上下文包构建失败（IC-02 降级空包），禁止自动采纳")
@@ -797,7 +794,7 @@ export async function runDeepChapterGeneration(
       clearPartial()
     }
   }
-
+  await emitPipelineStageEvent({ projectPath: input.projectPath, kind: "generate", actor: "writer", chapterId: input.chapterNumber, modulePath: "src/lib/novel/deep-chapter-generation.ts", ok: rawDraftContent.trim().length > 0, detail: "章节初稿生成" })
   // 54 号设计 ②: format-normalizer 机械层接线 (character-arc humanizer-zh 吸收)。
   // Draft-first: 规范化只作用于草稿 (pending 阶段), 不直接回填正式正文;
   // 替换字典+AI 套话删除在审稿/返修前完成, 后续流程基于规范化草稿。

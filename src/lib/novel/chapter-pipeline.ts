@@ -46,6 +46,7 @@ export function createBatchChapterPipeline(deps: ChapterPipelineDeps): (
   chapterPaths: readonly string[],
 ) => Promise<BatchPipelineSummary> {
   return async (projectPath, chapterPaths) => {
+    const startedAt = Date.now();
     const reviewModel = resolveReviewModel();
     if (deps.runBatch) {
       const results = await deps.runBatch(projectPath, chapterPaths, reviewModel);
@@ -55,6 +56,7 @@ export function createBatchChapterPipeline(deps: ChapterPipelineDeps): (
         path: "src/lib/novel/chapter-pipeline.ts",
         at: Date.now(),
         ok: succeeded === chapterPaths.length,
+        ms: Math.max(0, Date.now() - startedAt),
         detail: `批量章节管线 ${succeeded}/${chapterPaths.length}`,
       });
       return { total: chapterPaths.length, succeeded, failed: results.length - succeeded, results };
@@ -78,6 +80,13 @@ export function createBatchChapterPipeline(deps: ChapterPipelineDeps): (
     }
     let succeeded = 0;
     for (const r of results) if (r.result.snapshot) succeeded += 1;
+    recordModuleHit({
+      path: "src/lib/novel/chapter-pipeline.ts",
+      at: Date.now(),
+      ok: succeeded === chapterPaths.length,
+      ms: Math.max(0, Date.now() - startedAt),
+      detail: `顺序章节管线 ${succeeded}/${chapterPaths.length}`,
+    });
     return { total: chapterPaths.length, succeeded, failed: results.length - succeeded, results };
   };
 }

@@ -12,7 +12,8 @@
  * 轮询间隔 10 秒，读到新事件才重渲染（投影层是纯函数，同输入同输出）。
  */
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
 
 import {
   createFsRunEventLedgerStoreDeps,
@@ -24,6 +25,9 @@ import {
 } from "@/lib/novel"
 
 import { PipelineMotionPanel } from "./pipeline-motion-panel"
+import { DevToolsHeader } from "./devtools-header"
+import { useModuleHeatStore } from "@/stores/module-heat-store"
+import { useWikiStore } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
 
 export interface PipelineMotionViewProps {
@@ -37,6 +41,8 @@ export interface PipelineMotionViewProps {
   readonly deps?: RunEventLedgerStoreDeps
   /** 轮询间隔毫秒（测试可调小；预设 10 秒）。 */
   readonly pollMs?: number
+  /** 嵌入主控时的紧凑模式（隐藏重复头部提示等）。 */
+  readonly embedded?: boolean
 }
 
 const DEFAULT_POLL_MS = 10_000
@@ -47,34 +53,53 @@ export function PipelineMotionView({
   traceEntries,
   deps,
   pollMs = DEFAULT_POLL_MS,
+  embedded = false,
 }: PipelineMotionViewProps) {
+  const { t } = useTranslation()
+  const focusStage = useModuleHeatStore((s) => s.focusStage)
+  const setFocusStage = useModuleHeatStore((s) => s.setFocusStage)
   const [events, setEvents] = useState<readonly RunEvent[] | null>(ledgerEvents ?? null)
   const [entries, setEntries] = useState<readonly TraceEntry[] | null>(traceEntries ?? null)
   const [ready, setReady] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
-  // 有无成功写入过数据 / 连续失败轮数（跨轮询累积，切项目重置）。
-  // ready 的诚实规则：只在「成功写入」或「失败已成定局」（首轮失败、
-  // 连败且无数据）时离开 loading。轮询是串行的（上一轮结算才排下一轮），
-  // 从构造上杜绝重叠请求——没有 stale 响应，就没有「丢弃谁/提前报谁」的
-  // 一整类诚实性问题；世代号不需要。
+  const [refreshTick, setRefreshTick] = useState(0)
   const hasDataRef = useRef(false)
   const failStreakRef = useRef(0)
+  const traceEntriesRef = useRef(traceEntries)
+  traceEntriesRef.current = traceEntries
+  const prevSourceKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
-    if (ledgerEvents !== undefined || traceEntries !== undefined) {
-      // 测试注入路径：prop 变更即同步，不走磁盘。
-      if (ledgerEvents !== undefined) setEvents(ledgerEvents)
-      if (traceEntries !== undefined) setEntries(traceEntries)
+    if (traceEntries !== undefined) setEntries(traceEntries)
+  }, [traceEntries])
+
+  useEffect(() => {
+    if (ledgerEvents !== undefined) {
+      prevSourceKeyRef.current = "fixed"
+      setEvents(ledgerEvents)
+      if (traceEntriesRef.current !== undefined) setEntries(traceEntriesRef.current)
+      setLoadError(null)
       setReady(true)
       return
     }
-    // 切项目即重置：旧项目的管线不许残留，新一轮装载前回到 loading。
-    setEvents(null)
-    setEntries(null)
-    setLoadError(null)
-    setReady(false)
-    hasDataRef.current = false
-    failStreakRef.current = 0
+    if (!projectPath) {
+      prevSourceKeyRef.current = ""
+      setEvents(null)
+      setEntries(traceEntriesRef.current ?? null)
+      setLoadError(null)
+      setReady(true)
+      return
+    }
+    const sourceKey = `poll:${projectPath}`
+    if (prevSourceKeyRef.current !== sourceKey) {
+      prevSourceKeyRef.current = sourceKey
+      setEvents(null)
+      setEntries(traceEntriesRef.current ?? null)
+      setLoadError(null)
+      setReady(false)
+      hasDataRef.current = false
+      failStreakRef.current = 0
+    }
     let cancelled = false
     let timer: ReturnType<typeof setTimeout> | null = null
     const storeDeps = deps ?? createFsRunEventLedgerStoreDeps()
@@ -92,9 +117,11 @@ export function PipelineMotionView({
         hasDataRef.current = true
         failStreakRef.current = 0
         setEvents(ledger.events)
-        // RV-06：`loadTraceSnapshot` 现在返回判别式结果（missing / corrupt / ready），
-        // 轨迹条目在 `.snapshot.entries`；三种状态在这里都等价于「没有可回放条目」。
-        setEntries(snapshot?.snapshot?.entries ?? [])
+        if (traceEntriesRef.current === undefined) {
+          setEntries(snapshot?.snapshot?.entries ?? [])
+        } else {
+          setEntries(traceEntriesRef.current)
+        }
         setLoadError(null)
         setReady(true)
       } catch (error) {
@@ -116,32 +143,47 @@ export function PipelineMotionView({
         void tick(false)
       }, pollMs)
     }
-    void tick(true)
+    void tick(!hasDataRef.current)
     return () => {
       cancelled = true
       if (timer !== null) clearTimeout(timer)
     }
-  }, [projectPath, ledgerEvents, traceEntries, deps, pollMs])
+  }, [projectPath, ledgerEvents, deps, pollMs, refreshTick])
 
-  // 内容区祖先（app-layout）是 overflow-hidden，本视图必须自带纵向滚动，
-  // 否则宽窗口下 SVG 高度按宽度等比放大，下半部分（含日志列表）被裁掉且无法滚动。
+  const livePolling = ledgerEvents === undefined && Boolean(projectPath)
+  const panelInput = useMemo(
+    () => ({ events: events ?? [], traceEntries: entries ?? [] }),
+    [events, entries],
+  )
+
   return (
     <div
       data-testid="pipeline-motion-view"
-      className="h-full w-full min-w-0 space-y-2 overflow-y-auto"
+      className={embedded ? "h-full w-full min-w-0 space-y-2 overflow-y-auto" : "h-full w-full min-w-0 space-y-2 overflow-y-auto p-4"}
     >
+      {!embedded ? <DevToolsHeader active="pipelineMotion" isLivePolling={livePolling} /> : null}
       {loadError ? (
         <p data-testid="motion-load-error" className="text-xs text-destructive">
-          事件装载失败（保留上次数据）：{loadError}
+          {t("pipelineMotion.loadError", { defaultValue: "事件装载失败（保留上次数据）：" })}{loadError}
         </p>
       ) : null}
       {!ready ? (
         <p data-testid="motion-view-loading" className="text-xs text-muted-foreground">
-          管线事件装载中…
+          {t("pipelineMotion.loading", { defaultValue: "管线事件装载中…" })}
         </p>
       ) : (
         <PipelineMotionPanel
-          input={{ events: events ?? [], traceEntries: entries ?? [] }}
+          input={panelInput}
+          projectPath={projectPath}
+          embedded={embedded}
+          isLivePolling={livePolling}
+          onRefresh={livePolling ? () => setRefreshTick((n) => n + 1) : undefined}
+          focusedStage={focusStage}
+          onClearFocus={() => setFocusStage(null)}
+          onJumpToHeatmap={(atlasStageId) => {
+            setFocusStage(atlasStageId)
+            useWikiStore.getState().setActiveView("moduleHeatmap")
+          }}
         />
       )}
     </div>

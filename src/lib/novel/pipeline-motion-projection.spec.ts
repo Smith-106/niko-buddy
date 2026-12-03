@@ -10,6 +10,7 @@
  * kb-rebuild 点亮知识库 / 未知工具名不落节点 / log 截断 30 条。
  */
 import { describe, expect, it } from "vitest"
+import { MAIN_CONTROL_RERUN_INTENT } from "./gate-run-authority"
 import { appendRunEvents, createRunEventLedger, type RunEventInput } from "./run-event-ledger"
 import {
   EXTERNAL_NODES,
@@ -210,8 +211,72 @@ describe("projectPipelineMotion 生产门与转移诚实性", () => {
       ],
     })
     expect(projection.checked).toBe(true)
+    expect(projection.runningStageId).toBe("draft")
     for (const node of [...projection.nodes, ...projection.externals]) {
       expect(node.state).toBe("idle")
     }
+  })
+
+  it("TOOL_TO_STAGE 白名单真实工具点亮对应阶段（含闭环与评估工具）", () => {
+    const projection = projectPipelineMotion({
+      events: [],
+      traceEntries: [
+        { name: "score_chapter", title: "自检", status: "done", startedAt: 1 },
+        { name: "gate_check_mechanical", title: "机械门", status: "done", startedAt: 2 },
+        { name: "draft_record_review", title: "审稿记录", status: "done", startedAt: 3 },
+        { name: "export_book", title: "导出", status: "done", startedAt: 4 },
+        { name: "workflow_settle_arc", title: "收束复盘", status: "done", startedAt: 5 },
+      ],
+    })
+    const state = (id: string) => projection.nodes.find((n) => n.id === id)?.state
+    expect(state("self-gate")).toBe("visited")
+    expect(state("review-gate")).toBe("visited")
+    expect(state("deliver")).toBe("visited")
+    expect(state("retrospective")).toBe("visited")
+  })
+
+  it("stage 与 kb-rebuild 事件映射到对应主阶段/回流/外部节点，且外部节点不抹除主链 hotEdge", () => {
+    let ledger = createRunEventLedger()
+    ledger = appendRunEvents(ledger, [
+      { seq: 0, eventId: "e:0", ts: "2026-10-19T00:00:00Z", kind: "stage", actor: "system", payload: { stage: "outline" }, evidenceRefs: [] },
+      { seq: 1, eventId: "e:1", ts: "2026-10-19T00:00:01Z", kind: "generate", actor: "writer", chapterId: 2, evidenceRefs: [] },
+      { seq: 2, eventId: "e:2", ts: "2026-10-19T00:00:02Z", kind: "stage", actor: "system", payload: { alert: "aura" }, evidenceRefs: [] },
+      { seq: 3, eventId: "e:3", ts: "2026-10-19T00:00:03Z", kind: "quota", actor: "system", evidenceRefs: [] },
+      { seq: 4, eventId: "e:4", ts: "2026-10-19T00:00:04Z", kind: "kb-rebuild", actor: "system", chapterId: 2, payload: { stage: "reflow" }, evidenceRefs: [] },
+    ])
+    const p = projectPipelineMotion({ events: ledger.events })
+    expect(p.nodes.find((n) => n.id === "outline")?.state).toBe("visited")
+    expect(p.nodes.find((n) => n.id === "draft")?.state).toBe("visited")
+    expect(p.nodes.find((n) => n.id === "reflow")?.state).toBe("current")
+    expect(p.externals.find((n) => n.id === "model-router")?.state).toBe("visited")
+    expect(p.externals.find((n) => n.id === "knowledge-base")?.state).toBe("visited")
+    expect(p.hotEdge).toEqual({ from: "draft", to: "reflow" })
+    expect(p.nodeDetails?.draft).toMatchObject({
+      eventCount: 1,
+      errorCount: 0,
+      chapters: [2],
+      actors: ["writer"],
+    })
+  })
+
+  it("chapterId 与 authoritativeOnly 筛选过滤事件与非权威门控", () => {
+    let ledger = createRunEventLedger()
+    ledger = appendRunEvents(ledger, [
+      { seq: 0, eventId: "c:0", ts: "2026-10-19T00:00:00Z", kind: "generate", actor: "writer", chapterId: 1, evidenceRefs: [] },
+      { seq: 1, eventId: "c:1", ts: "2026-10-19T00:00:01Z", kind: "gate-run", actor: "system", chapterId: 1, evidenceRefs: [`intent:${MAIN_CONTROL_RERUN_INTENT}`], payload: { gate: "consistency", status: "pass" } },
+      { seq: 2, eventId: "c:2", ts: "2026-10-19T00:00:02Z", kind: "gate-run", actor: "system", chapterId: 2, evidenceRefs: [], payload: { gate: "consistency", status: "pass" } },
+      { seq: 3, eventId: "c:3", ts: "2026-10-19T00:00:03Z", kind: "accept", actor: "system", chapterId: 2, evidenceRefs: [] },
+    ])
+
+    const ch1 = projectPipelineMotion({ events: ledger.events, chapterId: 1, authoritativeOnly: true })
+    expect(ch1.counts.events).toBe(1)
+    expect(ch1.counts.gates).toBe(0)
+    expect(ch1.chapterIds).toEqual([1, 2])
+    expect(ch1.acceptedChapters).toEqual([2])
+
+    const ch2 = projectPipelineMotion({ events: ledger.events, chapterId: 2, authoritativeOnly: true })
+    expect(ch2.counts.events).toBe(2)
+    expect(ch2.counts.gates).toBe(1)
+    expect(ch2.counts.accepts).toBe(1)
   })
 })

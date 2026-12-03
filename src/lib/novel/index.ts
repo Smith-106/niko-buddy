@@ -1397,10 +1397,13 @@ export {
   EXTERNAL_NODES,
   PIPELINE_STAGES,
   REWORK_EDGES,
+  TOOL_TO_STAGE,
+  eventToStage,
   projectPipelineMotion,
 } from "./pipeline-motion-projection"
 export type {
   MotionLogEntry,
+  MotionNodeDetail,
   MotionNodeKind,
   MotionNodeProjection,
   MotionNodeState,
@@ -1803,3 +1806,18 @@ export type { ReferencePackHit, ReferencePackHitRaw, ReferencePackInspectResult,
 
 // ── K-11 安全不变量显式导出（供 MCP stdio 出口审计复用）──
 export { assertNoTechLeak } from "./kb-routing-pure"
+
+// ── DevViews 管线全链路事件与模块热度遥测发射 ──
+export {
+  STAGE_HEAT_MODULE,
+  emitClosureToolTelemetry,
+  emitPipelineStageEvent,
+  recordPipelineRunEvents,
+  recordStageHeatMetric,
+  resolvePositiveChapterNumber,
+} from "./pipeline-event-recorder"
+export type {
+  ClosureToolTelemetryInput,
+  PipelineRecorderDeps,
+  PipelineStageEmissionInput,
+} from "./pipeline-event-recorder"

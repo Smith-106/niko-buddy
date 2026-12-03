@@ -109,10 +109,8 @@ import type {
 import {
   isRequestCancelledError,
 } from "@/lib/llm-client"
-import {
-  logger,
-  toErrorMessage,
-} from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
+import { emitPipelineStageEvent } from "./pipeline-event-recorder"
 import {
   LlmConfig,
   useWikiStore,
@@ -683,11 +681,7 @@ export async function runReviewAndRepair(
       {
         max_tokens: lengthSpec.maxOutputTokens,
         temperature: getNovelRoleTemperature("polish"),
-        promptCacheKey: buildPromptCacheKey({
-          projectPath: input.projectPath,
-          scope: "deep_chapter",
-          chapterNumber: input.chapterNumber,
-        }),
+        promptCacheKey: buildPromptCacheKey({ projectPath: input.projectPath, scope: "deep_chapter", chapterNumber: input.chapterNumber }),
       },
       cachePrefix,
       notePartial,
@@ -695,6 +689,7 @@ export async function runReviewAndRepair(
       watchdog,
     )
     assertNotAborted(signal, USER_ABORT_MESSAGE)
+    await emitPipelineStageEvent({ projectPath: input.projectPath, kind: "retry", actor: "reviser", chapterId: input.chapterNumber, modulePath: "src/lib/novel/deep-chapter-review-repair.ts", detail: `自动返修第 ${nextRetryCount} 次`, payload: { retryCount: nextRetryCount, blockingCount: blockingIssues.length } })
     callbacks.onThinking?.(formatStageThinking(
       "阶段5：自动返修",
       [

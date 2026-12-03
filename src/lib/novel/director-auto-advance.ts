@@ -363,12 +363,23 @@ async function defaultDeriveWorld(
  * 自动推进一层：生成当前阶段产物 → 采门输入 → 判门 → 推进（或 failed 留恢复游标）。
  * 只推进一步（一次调用一个阶段），由调用方循环 —— 让面板能逐步展示每阶段状态。
  */
+function emitDirectorAdvanceHit(phase: string, startedAt: number, ok: boolean, detail: string): void {
+  recordModuleHit({
+    path: "src/lib/novel/director-auto-advance.ts",
+    at: Date.now(),
+    ok,
+    ms: Math.max(0, Date.now() - startedAt),
+    detail: `${phase}: ${detail}`,
+  })
+}
+
 export async function advanceDirectorAutomatically(
   projectPath: string,
   state: DirectorPipelineState,
   idea: { title: string; genre: string; coreConflict: string },
   deps: DirectorAutoAdvanceDeps,
 ): Promise<DirectorAutoAdvanceOutcome> {
+  const startedAt = Date.now()
   const phase = state.currentPhase
   const collectSnapshot = deps.collectSnapshot ?? collectProjectSnapshot
   const persistArtifacts = deps.persistArtifacts ?? persistStageArtifacts
@@ -471,12 +482,7 @@ export async function advanceDirectorAutomatically(
     assertIrreversible(state, result.state)
     const nextState = result.advanced ? { ...result.state, lastError: undefined } : result.state
     await persistDirectorState(projectPath, nextState, effectiveIdea)
-    recordModuleHit({
-      path: "src/lib/novel/director-auto-advance.ts",
-      at: Date.now(),
-      ok: result.advanced,
-      detail: `开书导演自动推进 ${phase} → ${result.state.currentPhase}${result.blockedReason ? ` (${result.blockedReason})` : ""}`,
-    })
+    emitDirectorAdvanceHit(phase, startedAt, result.advanced, `开书导演自动推进 ${phase} → ${result.state.currentPhase}${result.blockedReason ? ` (${result.blockedReason})` : ""}`)
 
     return {
       state: nextState,
@@ -491,6 +497,7 @@ export async function advanceDirectorAutomatically(
     }
   } catch (err) {
     const message = toErrorMessage(err)
+    emitDirectorAdvanceHit(phase, startedAt, false, `开书导演失败 ${message}`)
     const failedState = failDirectorPhase(state, message)
     await persistDirectorState(projectPath, failedState, effectiveIdea).catch(() => {})
     const findings = (err as { findings?: StageValidationFinding[] }).findings

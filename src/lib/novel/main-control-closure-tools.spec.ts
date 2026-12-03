@@ -23,6 +23,10 @@ import {
   resolveMainControlToolMask,
   runMainControlAgent,
 } from "./main-control"
+import type {
+  BinaryReviewGateInput,
+  QualityReviewGateInput,
+} from "@/lib/mcp/draft-record-review-tool"
 import type { WorkflowSettleArcResult } from "@/lib/mcp/workflow-settle-arc-tool"
 import type { ChapterDraft } from "./lifecycle-types"
 
@@ -30,11 +34,29 @@ const llmMocks = vi.hoisted(() => ({
   streamChat: vi.fn(),
 }))
 
+const telemetryMocks = vi.hoisted(() => ({
+  emitClosureToolTelemetry: vi.fn(async (_input?: Record<string, unknown>) => undefined),
+}))
+
 vi.mock("@/lib/llm-client", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/llm-client")>()
   return {
     ...actual,
     streamChat: llmMocks.streamChat,
+  }
+})
+
+vi.mock("./pipeline-event-recorder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./pipeline-event-recorder")>()
+  return {
+    ...actual,
+    emitClosureToolTelemetry: async (
+      input: Parameters<typeof actual.emitClosureToolTelemetry>[0],
+      deps?: Parameters<typeof actual.emitClosureToolTelemetry>[1],
+    ) => {
+      await telemetryMocks.emitClosureToolTelemetry(input as unknown as Record<string, unknown>)
+      return actual.emitClosureToolTelemetry(input, deps)
+    },
   }
 })
 
@@ -349,6 +371,136 @@ describe("draft_record_review（独立评审上下文 + 防自证）", () => {
     const out = await reviewTool.execute({ draftId: "draft_ch1" })
     expect(out).toContain("错误：draft_record_review 执行失败")
     expect(runDraftRecordReview).not.toHaveBeenCalled()
+  })
+
+  it("draft_record_review 按真实 verdict/actor 发射非权威 review-gate 遥测", async () => {
+    llmMocks.streamChat.mockImplementationOnce(
+      async (_cfg: LlmConfig, _msgs: AgentMessage[], cb: { onToken: (t: string) => void; onDone: () => void }) => {
+        cb.onToken(
+          JSON.stringify({
+            gates: { consistency: "fail", anti_ai: "pass", quality: "warning" },
+            overallScore: 6.2,
+            blockingIssues: ["时间线冲突"],
+          }),
+        )
+        cb.onDone()
+      },
+    )
+    const runDraftRecordReview = vi.fn(async () => ({
+      projectPath: TEST_PROJECT,
+      draftId: "draft_ch1",
+      chapterName: "第4章",
+      chapterNumber: 4,
+      overallVerdict: "fail",
+      blockingGate: "consistency",
+      gates: { consistency: "fail", anti_ai: "pass", quality: "warning" },
+    }))
+    const reviewTool = createMainControlClosureTools(TEST_PROJECT, {
+      llmConfig: TEST_LLM,
+      readDraft: async () => makeDraft(),
+      runDraftRecordReview: runDraftRecordReview as never,
+    })[1]
+
+    await reviewTool.execute({ draftId: "draft_ch1" })
+    expect(telemetryMocks.emitClosureToolTelemetry).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: "gate-run",
+        actor: "judge",
+        ok: false,
+        chapterId: 4,
+        evidenceRefs: ["intent:main-control-rerun"],
+        payload: expect.objectContaining({
+          gate: "draft-record-review",
+          status: "fail",
+          overallVerdict: "fail",
+          pass: false,
+          blockingGate: "consistency",
+        }),
+      }),
+    )
+  })
+
+  it("draft_record_review 视 manual_review 为阻断失败，并与 fallbackGates 对齐 pending/warning/pass", async () => {
+    const cases: Array<{
+      gates: { consistency: BinaryReviewGateInput; anti_ai: BinaryReviewGateInput; quality?: QualityReviewGateInput }
+      overallVerdict?: string
+      expectedOk: boolean
+      expectedStatus: string
+      expectedVerdict: string
+      expectedPass?: boolean
+    }> = [
+      {
+        gates: { consistency: "fail", anti_ai: "pass", quality: "pass" },
+        overallVerdict: "manual_review",
+        expectedOk: false,
+        expectedStatus: "fail",
+        expectedVerdict: "manual_review",
+        expectedPass: false,
+      },
+      {
+        gates: { consistency: "pass", anti_ai: "pass", quality: "pass" },
+        expectedOk: true,
+        expectedStatus: "pass",
+        expectedVerdict: "pass",
+        expectedPass: true,
+      },
+      {
+        gates: { consistency: "not_evaluated", anti_ai: "pass", quality: "pass" },
+        expectedOk: true,
+        expectedStatus: "skipped",
+        expectedVerdict: "pending",
+      },
+      {
+        gates: { consistency: "pass", anti_ai: "pass", quality: "not_evaluated" },
+        expectedOk: true,
+        expectedStatus: "skipped",
+        expectedVerdict: "pending",
+      },
+      {
+        gates: { consistency: "pass", anti_ai: "pass", quality: "warning" },
+        expectedOk: true,
+        expectedStatus: "skipped",
+        expectedVerdict: "warning",
+      },
+    ]
+
+    for (const c of cases) {
+      telemetryMocks.emitClosureToolTelemetry.mockClear()
+      llmMocks.streamChat.mockImplementationOnce(
+        async (_cfg: LlmConfig, _msgs: AgentMessage[], cb: { onToken: (t: string) => void; onDone: () => void }) => {
+          cb.onToken(JSON.stringify({ gates: c.gates, overallScore: 7.5, blockingIssues: [] }))
+          cb.onDone()
+        },
+      )
+      const runDraftRecordReview = vi.fn(async () => ({
+        projectPath: TEST_PROJECT,
+        draftId: "draft_ch1",
+        chapterName: "第5章",
+        chapterNumber: 5,
+        gates: c.gates,
+        ...(c.overallVerdict ? { overallVerdict: c.overallVerdict } : {}),
+      }))
+      const reviewTool = createMainControlClosureTools(TEST_PROJECT, {
+        llmConfig: TEST_LLM,
+        readDraft: async () => makeDraft(),
+        runDraftRecordReview: runDraftRecordReview as never,
+      })[1]
+
+      await reviewTool.execute({ draftId: "draft_ch1" })
+      const telemetryCalls = telemetryMocks.emitClosureToolTelemetry.mock.calls
+      const recorded = telemetryCalls[telemetryCalls.length - 1]?.[0] as
+        | { ok?: boolean; actor?: string; payload?: Record<string, unknown> }
+        | undefined
+      expect(recorded?.actor).toBe("judge")
+      expect(recorded?.ok).toBe(c.expectedOk)
+      expect(recorded?.payload?.status).toBe(c.expectedStatus)
+      expect(recorded?.payload?.overallVerdict).toBe(c.expectedVerdict)
+      if (c.expectedPass !== undefined) {
+        expect(recorded?.payload?.pass).toBe(c.expectedPass)
+      } else {
+        expect(recorded?.payload).not.toHaveProperty("pass")
+      }
+    }
   })
 })
 

@@ -19,11 +19,8 @@ import type {
 import type { NovelReviewResult } from "./review-adapter"
 import type { DimensionReviewResult, SixReviewDimensionKey } from "./dimension-review-adapter"
 import type { LlmSessionCacheTelemetry } from "@/lib/llm-request-trace"
-import {
-  markReviewQueued,
-  markWriteReady,
-  type ReviewJobState,
-} from "./write-review-split"
+import { recordStageHeatMetric } from "./pipeline-event-recorder"
+import { markReviewQueued, markWriteReady, type ReviewJobState } from "./write-review-split"
 import {
   canReuseExistingSession,
   cloneDecisionGates,
@@ -1015,6 +1012,7 @@ export async function appendStageMetric(
   entry: StageMetricEntry,
 ): Promise<void> {
   try {
+    recordStageHeatMetric(entry)
     // ST-1: load→modify→write 收进同一把 session-status 锁（共识写作 N 路并行
     // 调用本函数是常态，锁外 RMW 会令 N 路阶段指标仅存最后一路）。
     await updateNovelSessionStatus(projectPath, (existing) => {

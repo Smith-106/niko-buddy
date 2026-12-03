@@ -695,6 +695,71 @@ function parseExportBookRequest(
   }
 }
 
+async function emitClosureTelemetry(
+  projectPath: string,
+  modulePath: string,
+  startedAtMs: number,
+  ok: boolean,
+  detail: string,
+  kind: "stage" | "gate-run",
+  actor: "system" | "critic" | "judge",
+  extra?: { chapterId?: string | number; evidenceRefs?: readonly string[]; payload?: Record<string, unknown> },
+): Promise<void> {
+  try {
+    const { emitClosureToolTelemetry } = await import("./pipeline-event-recorder")
+    await emitClosureToolTelemetry({ projectPath, modulePath, startedAtMs, ok, detail, kind, actor, ...extra })
+  } catch {
+    // 闭环遥测非致命
+  }
+}
+
+async function emitDraftReviewTelemetry(
+  projectPath: string,
+  startedAtMs: number,
+  draftChapterName: string,
+  reviewResult: DraftRecordReviewResult,
+  fallbackGates: { consistency: BinaryReviewGateInput; anti_ai: BinaryReviewGateInput; quality?: QualityReviewGateInput },
+): Promise<void> {
+  const verdict =
+    reviewResult?.overallVerdict ??
+    (() => {
+      const gates = reviewResult?.gates ?? fallbackGates
+      const quality = gates.quality ?? "not_evaluated"
+      if (gates.consistency === "fail" || gates.anti_ai === "fail" || quality === "fail") {
+        return "fail" as const
+      }
+      if (gates.consistency === "not_evaluated" || gates.anti_ai === "not_evaluated") {
+        return "pending" as const
+      }
+      if (quality === "warning") return "warning" as const
+      if (quality === "not_evaluated") return "pending" as const
+      return "pass" as const
+    })()
+  const isBlocked = verdict === "fail" || verdict === "manual_review"
+  const gateStatus = verdict === "pass" ? "pass" : isBlocked ? "fail" : "skipped"
+  const { GATE_RUN_INTENT_REF_PREFIX, MAIN_CONTROL_RERUN_INTENT } = await import("./gate-run-authority")
+  await emitClosureTelemetry(
+    projectPath,
+    "src/lib/novel/main-control-closure-tools.ts",
+    startedAtMs,
+    !isBlocked,
+    `draft_record_review:${verdict}`,
+    "gate-run",
+    "judge",
+    {
+      chapterId: reviewResult?.chapterNumber ?? draftChapterName,
+      evidenceRefs: [`${GATE_RUN_INTENT_REF_PREFIX}${MAIN_CONTROL_RERUN_INTENT}`],
+      payload: {
+        gate: "draft-record-review",
+        status: gateStatus,
+        overallVerdict: verdict,
+        ...(verdict === "pass" || isBlocked ? { pass: verdict === "pass" } : {}),
+        ...(reviewResult?.blockingGate ? { blockingGate: reviewResult.blockingGate } : {}),
+      },
+    },
+  )
+}
+
 /**
  * 构建主控 Agent 闭环 3 项确认式写工具：`workflow_settle_arc`、`draft_record_review`、`export_book`。
  */
@@ -749,17 +814,15 @@ export function createMainControlClosureTools(
       return lines.join("\n")
     },
     execute: async (params) => {
+      const t0 = Date.now()
       try {
-        const root = assertStage2ProjectPath(
-          projectPath,
-          "workflow_settle_arc",
-          expectedProjectPath,
-        )
+        const root = assertStage2ProjectPath(projectPath, "workflow_settle_arc", expectedProjectPath)
         const parsed = parseSettleArcParams(params)
         const settleRunner =
           deps?.runWorkflowSettleArc ??
           (await import("@/lib/mcp/workflow-settle-arc-tool")).runWorkflowSettleArc
         const result = await settleRunner(root, parsed)
+        await emitClosureTelemetry(root, "src/lib/novel/main-control-closure-tools.ts", t0, true, "workflow_settle_arc", "stage", "system", { chapterId: result.chapterNumber ?? undefined, payload: { stage: result.bookCompletedState ? "deliver" : "retrospective" } })
         return formatMainControlMcpOutput(result, maxOutputChars)
       } catch (err) {
         return `错误：workflow_settle_arc 执行失败 - ${toErrorMessage(err)}`
@@ -858,30 +921,19 @@ export function createMainControlClosureTools(
         if (!verdict || verdict.isolatedContext !== true || verdict.writerHistoryIncluded !== false) {
           throw new Error("draft_record_review: 独立评审未返回有效上下文隔离声明")
         }
-
         const validatedVerdict = parseIsolatedReviewLlmResponse(JSON.stringify(verdict))
-        const recordRunner =
-          deps?.runDraftRecordReview ??
-          (await import("@/lib/mcp/draft-record-review-tool")).runDraftRecordReview
-
+        const recordRunner = deps?.runDraftRecordReview ?? (await import("@/lib/mcp/draft-record-review-tool")).runDraftRecordReview
+        const t0 = Date.now()
         const reviewResult = await recordRunner(
           root,
           {
             draftId: draft.id,
             expectedSha256: actualSha256,
             gates: validatedVerdict.gates,
-            ...(validatedVerdict.overallScore !== undefined
-              ? { overallScore: validatedVerdict.overallScore }
-              : {}),
-            ...(validatedVerdict.dimensionScores !== undefined
-              ? { dimensionScores: validatedVerdict.dimensionScores }
-              : {}),
-            ...(validatedVerdict.summary !== undefined
-              ? { summary: validatedVerdict.summary }
-              : {}),
-            ...(validatedVerdict.blockingIssues !== undefined
-              ? { blockingIssues: validatedVerdict.blockingIssues }
-              : {}),
+            ...(validatedVerdict.overallScore !== undefined ? { overallScore: validatedVerdict.overallScore } : {}),
+            ...(validatedVerdict.dimensionScores !== undefined ? { dimensionScores: validatedVerdict.dimensionScores } : {}),
+            ...(validatedVerdict.summary !== undefined ? { summary: validatedVerdict.summary } : {}),
+            ...(validatedVerdict.blockingIssues !== undefined ? { blockingIssues: validatedVerdict.blockingIssues } : {}),
             reviewerRole: "isolated_reviewer",
             autoArmEnabled: parsed.autoArmEnabled,
           },
@@ -891,15 +943,8 @@ export function createMainControlClosureTools(
             ...(deps?.readDraft ? { readDraft: deps.readDraft } : {}),
           },
         )
-
-        return formatMainControlMcpOutput(
-          {
-            isolatedContext: true,
-            writerHistoryIncluded: false,
-            review: reviewResult,
-          },
-          maxOutputChars,
-        )
+        await emitDraftReviewTelemetry(root, t0, draft.chapterName, reviewResult, validatedVerdict.gates)
+        return formatMainControlMcpOutput({ isolatedContext: true, writerHistoryIncluded: false, review: reviewResult }, maxOutputChars)
       } catch (err) {
         return `错误：draft_record_review 执行失败 - ${toErrorMessage(err)}`
       }
@@ -952,6 +997,7 @@ export function createMainControlClosureTools(
       ].join("\n")
     },
     execute: async (params) => {
+      const t0 = Date.now()
       try {
         const parsed = parseExportBookRequest(projectPath, params, expectedProjectPath)
         const exportMod = await import("./export")
@@ -1048,22 +1094,12 @@ export function createMainControlClosureTools(
         }
 
         if (outcome.success === false) {
-          const detail =
-            typeof outcome.message === "string" && outcome.message.trim()
-              ? outcome.message.trim()
-              : "导出器返回失败"
+          const detail = typeof outcome.message === "string" && outcome.message.trim() ? outcome.message.trim() : "导出器返回失败"
+          await emitClosureTelemetry(parsed.root, "src/lib/novel/export.ts", t0, false, `export_book:${parsed.format}`, "stage", "system", { payload: { stage: "deliver", format: parsed.format } })
           return `错误：export_book 执行失败 - ${detail}`
         }
-
-        return formatMainControlMcpOutput(
-          {
-            ...outcome,
-            meta: {
-              formalChaptersMutated: false,
-            },
-          },
-          maxOutputChars,
-        )
+        await emitClosureTelemetry(parsed.root, "src/lib/novel/export.ts", t0, true, `export_book:${parsed.format}`, "stage", "system", { payload: { stage: "deliver", format: parsed.format } })
+        return formatMainControlMcpOutput({ ...outcome, meta: { formalChaptersMutated: false } }, maxOutputChars)
       } catch (err) {
         return `错误：export_book 执行失败 - ${toErrorMessage(err)}`
       }

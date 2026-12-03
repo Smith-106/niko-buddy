@@ -7,6 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import type { ModuleAtlas } from "@/lib/novel"
+import { heatBackgroundStyle } from "./module-heatmap-helpers"
 
 const mocks = vi.hoisted(() => ({
   writeFile: vi.fn(async () => undefined),
@@ -425,5 +426,97 @@ describe("ModuleHeatmapView 覆盖补齐：未接线清单下钻", () => {
     const panel = screen.getByTestId("heatmap-unwired")
     expect(panel.textContent).toContain("全部模块都在用")
     expect(panel.querySelector("ul")).toBeNull()
+  })
+})
+
+describe("ModuleHeatmapView G2/G4 交互与联动", () => {
+  const heatStore = () => useModuleHeatStore.getState()
+
+  it("状态筛选条：全部 / 活跃 / 出错 / 冷门过滤泳道与节点", () => {
+    heatStore().install()
+    const now = Date.now()
+    recordModuleHit({ path: "src/lib/novel/campaign-runner.ts", at: now - 10, ok: true, ms: 42 })
+    recordModuleHit({ path: "src/lib/novel/chapter-pipeline.ts", at: now, ok: false, ms: 15 })
+    render(<ModuleHeatmapView />)
+
+    fireEvent.click(screen.getByTestId("heatmap-filter-error"))
+    expect(screen.queryByTestId("heatmap-node-chapter-pipeline")).toBeTruthy()
+    expect(screen.queryByTestId("heatmap-node-campaign-runner")).toBeNull()
+
+    fireEvent.click(screen.getByTestId("heatmap-filter-active"))
+    expect(screen.queryByTestId("heatmap-node-campaign-runner")).toBeTruthy()
+    expect(screen.queryByTestId("heatmap-node-chapter-pipeline")).toBeTruthy()
+    expect(screen.queryByTestId("heatmap-lane-bootstrap")).toBeNull()
+
+    fireEvent.click(screen.getByTestId("heatmap-filter-cold"))
+    expect(screen.queryByTestId("heatmap-node-campaign-runner")).toBeNull()
+    expect(screen.queryByTestId("heatmap-lane-bootstrap")).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId("heatmap-filter-all"))
+    expect(screen.queryByTestId("heatmap-node-campaign-runner")).toBeTruthy()
+    expect(screen.queryByTestId("heatmap-lane-bootstrap")).toBeTruthy()
+  })
+
+  it("单泳道展开与收起切换（heatmap-hidden-* ↔ heatmap-collapse-*）", () => {
+    render(<ModuleHeatmapView />)
+    const expandBtn = screen.getByTestId("heatmap-hidden-draft")
+    expect(expandBtn.getAttribute("aria-expanded")).toBe("false")
+
+    fireEvent.click(expandBtn)
+    const collapseBtn = screen.getByTestId("heatmap-collapse-draft")
+    expect(collapseBtn.getAttribute("aria-expanded")).toBe("true")
+
+    fireEvent.click(collapseBtn)
+    expect(screen.getByTestId("heatmap-hidden-draft")).toBeTruthy()
+  })
+
+  it("!entry.r 不可达节点点击下钻显示 unwiredReasonUnreachable，hot 样式使用 oklch color-mix", () => {
+    mockAtlas.value = {
+      schemaVersion: 1,
+      generator: "spec-unreachable",
+      stages: [{ id: "draft", label: "正文起草" }],
+      stats: { modules: 1, reachable: 0, unwired: 1, orphan: 0, specOnly: 0 },
+      modules: [
+        { p: "src/synthetic/unreachable-entry.ts", s: 0, l: 25, r: false, o: false, x: false, i: [] },
+      ],
+    }
+    useModuleHeatStore.getState().setFocusStage("draft")
+    render(<ModuleHeatmapView />)
+    fireEvent.click(within(screen.getByTestId("heatmap-unwired")).getAllByRole("button")[0])
+    expect(useModuleHeatStore.getState().focusStage).toBeNull()
+    expect(screen.getByTestId("heatmap-drill-unwired-reason").textContent).toContain("进不去")
+
+    expect(heatBackgroundStyle(0, false)).toBeUndefined()
+    expect(heatBackgroundStyle(0.75, true)?.backgroundColor).toContain("color-mix(in oklch, var(--accent)")
+  })
+
+  it("无项目路径时落盘按钮禁用", async () => {
+    const { useWikiStore } = await import("@/stores/wiki-store")
+    useWikiStore.setState({ project: null })
+    render(<ModuleHeatmapView />)
+    const flushBtn = screen.getByTestId("heatmap-flush") as HTMLButtonElement
+    expect(flushBtn.disabled).toBe(true)
+  })
+
+  it("泳道跳转按钮写入 focusStage 并切换到 pipelineMotion，DevToolsHeader 标签可切换视图并清除 focusStage", async () => {
+    const { useWikiStore } = await import("@/stores/wiki-store")
+    const beforeView = useWikiStore.getState().activeView
+    useWikiStore.setState({ activeView: "moduleHeatmap" })
+    try {
+      render(<ModuleHeatmapView />)
+      expect(screen.getByTestId("devtools-header")).toBeTruthy()
+
+      fireEvent.click(screen.getByTestId("heatmap-lane-jump-draft"))
+      expect(useModuleHeatStore.getState().focusStage).toBe("draft")
+      expect(useWikiStore.getState().activeView).toBe("pipelineMotion")
+
+      useWikiStore.setState({ activeView: "moduleHeatmap" })
+      fireEvent.click(screen.getByTestId("devtools-tab-pipeline"))
+      expect(useWikiStore.getState().activeView).toBe("pipelineMotion")
+      expect(useModuleHeatStore.getState().focusStage).toBeNull()
+    } finally {
+      useModuleHeatStore.getState().setFocusStage(null)
+      useWikiStore.setState({ activeView: beforeView })
+    }
   })
 })

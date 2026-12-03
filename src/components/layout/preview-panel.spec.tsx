@@ -441,6 +441,10 @@ vi.mock("@/lib/novel/draft-manager", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel/draft-manager")>()
   return { ...actual, acceptChapterDraft: mocks.acceptChapterDraft, listChapterDrafts: vi.fn(async () => []) }
 })
+vi.mock("@/lib/novel/pipeline-event-recorder", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/pipeline-event-recorder")>()
+  return { ...actual, recordPipelineRunEvents: vi.fn(async () => true) }
+})
 vi.mock("./chapter-draft-dock", () => ({
   ChapterDraftDock: ({ adoptAndIngest, onAdopted }: {
     adoptAndIngest?: ChapterDraftDockAdoptAndIngest

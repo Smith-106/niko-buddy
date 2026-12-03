@@ -3,7 +3,7 @@
  * 视图接线契约：注入账本直接渲染（不碰磁盘）；磁盘装载中显示 loading；
  * 装载失败显式报错且不编造管线（零数据时为空态）。
  */
-import { cleanup, render, screen, waitFor } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -19,6 +19,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 
 import { appendRunEvents, createRunEventLedger, type RunEventInput } from "@/lib/novel"
 
+import { useModuleHeatStore } from "@/stores/module-heat-store"
+import { useWikiStore } from "@/stores/wiki-store"
 import { PipelineMotionView } from "./pipeline-motion-view"
 
 afterEach(cleanup)
@@ -198,5 +200,118 @@ describe("卸载竞态守卫", () => {
     } finally {
       vi.useRealTimers()
     }
+  })
+
+  it("仅传入 traceEntries（未注入 ledgerEvents）时仍持续读取与轮询 run-events.jsonl", async () => {
+    const line = '{"seq":0,"eventId":"e:0","ts":"2026-10-19T00:00:00.000Z","kind":"generate","actor":"system","evidenceRefs":[]}\n'
+    const readText = vi.fn().mockResolvedValue(line)
+    render(
+      <PipelineMotionView
+        projectPath="/fake"
+        traceEntries={[
+          {
+            callId: "c1",
+            name: "read_outline",
+            input: "{}",
+            title: "读大纲",
+            summary: "读取大纲",
+            details: [],
+            status: "done",
+            startedAt: 1,
+          },
+        ]}
+        pollMs={0}
+        deps={{ readText, appendText: () => Promise.resolve() }}
+      />,
+    )
+    await waitFor(() => expect(readText).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.getByTestId("motion-node-draft").getAttribute("data-state")).toBe("current"))
+  })
+
+  it("!embedded 显示 DevToolsHeader 且可切换回模块接线，embedded 时隐藏顶栏，刷新按钮触发重载", async () => {
+    const beforeView = useWikiStore.getState().activeView
+    const line = '{"seq":0,"eventId":"e:0","ts":"2026-10-19T00:00:00.000Z","kind":"generate","actor":"system","evidenceRefs":[]}\n'
+    const readText = vi.fn().mockResolvedValue(line)
+    try {
+      useWikiStore.setState({ activeView: "pipelineMotion" })
+      const { rerender } = render(
+        <PipelineMotionView
+          projectPath="/fake"
+          pollMs={0}
+          deps={{ readText, appendText: () => Promise.resolve() }}
+        />,
+      )
+      await waitFor(() => expect(readText).toHaveBeenCalledTimes(1))
+      expect(screen.getByTestId("devtools-header")).toBeTruthy()
+
+      fireEvent.click(screen.getByTestId("motion-refresh"))
+      await waitFor(() => expect(readText).toHaveBeenCalledTimes(2))
+
+      fireEvent.click(screen.getByTestId("devtools-tab-heatmap"))
+      expect(useWikiStore.getState().activeView).toBe("moduleHeatmap")
+
+      rerender(
+        <PipelineMotionView
+          projectPath="/fake"
+          embedded
+          pollMs={0}
+          deps={{ readText, appendText: () => Promise.resolve() }}
+        />,
+      )
+      expect(screen.queryByTestId("devtools-header")).toBeNull()
+    } finally {
+      useModuleHeatStore.getState().setFocusStage(null)
+      useWikiStore.setState({ activeView: beforeView })
+    }
+  })
+
+  it("已装载数据后刷新保留图谱与检视状态；刷新失败保留旧图且报错；traceEntries 变更不重复读盘", async () => {
+    const line = '{"seq":0,"eventId":"e:0","ts":"2026-10-19T00:00:00.000Z","kind":"generate","actor":"system","evidenceRefs":[]}\n'
+    const readText = vi
+      .fn()
+      .mockResolvedValueOnce(line)
+      .mockRejectedValueOnce(new Error("refresh boom"))
+    const viewDeps = { readText, appendText: () => Promise.resolve() }
+    const { rerender } = render(
+      <PipelineMotionView
+        projectPath="/fake"
+        pollMs={60_000}
+        traceEntries={[]}
+        deps={viewDeps}
+      />,
+    )
+    await waitFor(() => expect(screen.getByTestId("motion-diagram")).toBeTruthy())
+    expect(readText).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByTestId("motion-node-draft"))
+    expect(screen.getByTestId("motion-node-inspector")).toBeTruthy()
+
+    rerender(
+      <PipelineMotionView
+        projectPath="/fake"
+        pollMs={60_000}
+        traceEntries={[
+          {
+            callId: "c2",
+            name: "read_outline",
+            input: "{}",
+            title: "读大纲",
+            summary: "读取大纲",
+            details: [],
+            status: "done",
+            startedAt: 2,
+          },
+        ]}
+        deps={viewDeps}
+      />,
+    )
+    expect(readText).toHaveBeenCalledTimes(1)
+    expect(screen.getByTestId("motion-node-inspector")).toBeTruthy()
+
+    fireEvent.click(screen.getByTestId("motion-refresh"))
+    expect(screen.queryByTestId("motion-view-loading")).toBeNull()
+    await waitFor(() => expect(screen.getByTestId("motion-load-error").textContent).toContain("refresh boom"))
+    expect(screen.getByTestId("motion-diagram")).toBeTruthy()
+    expect(screen.getByTestId("motion-node-inspector")).toBeTruthy()
   })
 })

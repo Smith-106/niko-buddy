@@ -69,6 +69,7 @@ const NOVEL_NAME_RULES = [
   [/incubat|soul-doc|cold-?start/, "incubate"],
   [/world-blueprint|entity-|character-|cast-|name-?canon|alias-resolver/, "world"],
   [/outline/, "outline"],
+  [/project-meta|project-tools|genre-codes|golden-three|bootstrap/, "bootstrap"],
   [/chapter-unpack|chapter-pipeline|chapter-plan|beat-|task-brief|task-router|task-custom|context-/,
     "plan"],
   [/campaign|draft|generation|prose|polish|format-normaliz|normalize-markdown|chapter-typography|chapter-content|chapter-edit|chapter-import|chapter-meta|chapter-excerpt|chapter-display|word-count/,

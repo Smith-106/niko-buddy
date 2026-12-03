@@ -74,6 +74,9 @@ interface ModuleHeatState {
   flush: (projectPath: string | null) => Promise<void>
   /** 当前聚合热度（派生值，按需计算避免每帧重算）。 */
   heatMap: () => Map<string, ModuleHeat>
+  /** 跨开发者视图（模块接线 ↔ 管线动态）共享的聚焦阶段 ID。 */
+  focusStage: string | null
+  setFocusStage: (stage: string | null) => void
 }
 
 /**
@@ -190,6 +193,8 @@ export const useModuleHeatStore = create<ModuleHeatState>((set, get) => ({
   },
 
   heatMap: () => aggregateHeat(get().hits),
+  focusStage: null,
+  setFocusStage: (focusStage) => set({ focusStage }),
 }))
 
 /** 是否该触发一次节流落盘（供视图/定时器判断）。 */

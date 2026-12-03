@@ -785,10 +785,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
         </button>
         {motionOpen && projectPath ? (
           <div id={motionPanelId} role="region" aria-label={t("mainControl.motionTitle", "管线动态（实况拓扑）")} className="mt-2">
-            <PipelineMotionView
-              projectPath={projectPath}
-              traceEntries={(steps.length > 0 ? liveTrace : trace).length > 0 ? (steps.length > 0 ? liveTrace : trace) : undefined}
-            />
+            <PipelineMotionView projectPath={projectPath} embedded traceEntries={(steps.length > 0 ? liveTrace : trace).length > 0 ? (steps.length > 0 ? liveTrace : trace) : undefined} />
           </div>
         ) : null}
       </div>

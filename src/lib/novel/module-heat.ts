@@ -257,8 +257,9 @@ export function heatTotals(atlas: ModuleAtlas, heat: Map<string, ModuleHeat>): H
   let calledModules = 0
   let totalCalls = 0
   let errors = 0
+  const atlasPaths = new Set(atlas.modules.map((entry) => entry.p))
   for (const [path, moduleHeat] of heat) {
-    if (!atlas.modules.some((entry) => entry.p === path)) continue
+    if (!atlasPaths.has(path)) continue
     calledModules += 1
     totalCalls += moduleHeat.count
     errors += moduleHeat.errors

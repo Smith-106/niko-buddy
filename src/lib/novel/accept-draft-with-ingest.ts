@@ -27,6 +27,8 @@ import i18n from "@/i18n"
 import { readFile } from "@/commands/fs"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { recordModuleHit } from "./module-heat"
+import { recordPipelineRunEvents, resolvePositiveChapterNumber } from "./pipeline-event-recorder"
 import type { IngestFailReason, IngestResult } from "./chapter-ingest"
 import { ingestChapter, type IngestProjectionReceipt } from "./chapter-ingest"
 import type {
@@ -223,9 +225,35 @@ export function buildIngestActivity(
  * 顺序不可交换：ingest 读的是正式章文件，accept 未落盘就摄取会读到旧内容。
  * accept 抛错原样上抛（调用方按「采纳失败」处理，而不是「摄取失败」）。
  */
+async function emitAcceptIngestTelemetry(
+  input: AcceptDraftAndIngestInput,
+  startedAt: number,
+  ingestStatus: AcceptDraftAndIngestResult["ingest"],
+  chapterNum?: number,
+): Promise<void> {
+  const now = Date.now()
+  const ms = Math.max(0, now - startedAt)
+  const ok = ingestStatus !== "failed"
+  const chapterNumber = chapterNum ?? resolvePositiveChapterNumber(input.formalChapterPath)
+  recordModuleHit({ path: "src/lib/novel/accept-draft-with-ingest.ts", at: now, ok, ms, detail: `采纳正文 (${ingestStatus})` })
+  const ranIngest = ingestStatus === "ok" || ingestStatus === "partial" || ingestStatus === "failed"
+  if (ranIngest) {
+    recordModuleHit({ path: "src/lib/novel/chapter-ingest.ts", at: now, ok, ms, detail: `摄取与回流 (${ingestStatus})` })
+  }
+  const ts = new Date(now).toISOString()
+  const chapterField = chapterNumber !== undefined ? { chapterId: chapterNumber } : {}
+  const formalRef = input.formalChapterPath.trim().slice(0, 256)
+  const events = [
+    { ts, kind: "accept" as const, actor: "user" as const, ...chapterField, evidenceRefs: formalRef ? [formalRef] : [], payload: { ingest: ingestStatus } },
+    ...(ranIngest ? [{ ts, kind: "kb-rebuild" as const, actor: "system" as const, ...chapterField, payload: { stage: "reflow", ingest: ingestStatus } }] : []),
+  ]
+  await recordPipelineRunEvents(input.projectPath, events)
+}
+
 export async function acceptDraftAndIngest(
   input: AcceptDraftAndIngestInput,
 ): Promise<AcceptDraftAndIngestResult> {
+  const startedAt = Date.now()
   await input.accept(input.formalChapterPath)
 
   const shouldSyncExternal = Boolean(input.draftId)
@@ -287,6 +315,7 @@ export async function acceptDraftAndIngest(
 
   if (input.novelConfig.autoIngestOnSave !== true) {
     await runFinalizeAfterAccept()
+    await emitAcceptIngestTelemetry(input, startedAt, "skipped-config", resolvedChapterNumber)
     return { formalChapterPath: input.formalChapterPath, ingest: "skipped-config" }
   }
 
@@ -294,6 +323,7 @@ export async function acceptDraftAndIngest(
     const extract = resolveNovelModel(input.llmConfig, input.novelConfig, "extract")
     if (!hasUsableLlm(extract)) {
       await runFinalizeAfterAccept()
+      await emitAcceptIngestTelemetry(input, startedAt, "skipped-no-model", resolvedChapterNumber)
       return { formalChapterPath: input.formalChapterPath, ingest: "skipped-no-model" }
     }
     const result = await ingestChapter(input.projectPath, input.formalChapterPath, resolveReviewModel(), input.signal, {
@@ -303,6 +333,7 @@ export async function acceptDraftAndIngest(
     })
     const memory = await readBackMemoryIngest(input.projectPath, input.formalChapterPath, result)
     await runFinalizeAfterAccept(result.snapshot?.chapterNumber)
+    await emitAcceptIngestTelemetry(input, startedAt, memory.ingest, resolvedChapterNumber ?? result.snapshot?.chapterNumber)
     return {
       formalChapterPath: input.formalChapterPath,
       ...memory,
@@ -314,6 +345,7 @@ export async function acceptDraftAndIngest(
   } catch (error) {
     logger.warn("Chapter Ingest", "Automatic memory ingest failed after adoption", { error: toErrorMessage(error) })
     await runFinalizeAfterAccept()
+    await emitAcceptIngestTelemetry(input, startedAt, "failed", resolvedChapterNumber)
     return { formalChapterPath: input.formalChapterPath, ingest: "failed", failReason: "ingest_error" }
   }
 }

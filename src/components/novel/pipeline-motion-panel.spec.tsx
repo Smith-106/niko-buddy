@@ -201,4 +201,107 @@ describe("PipelineMotionPanel 双编码与分支覆盖", () => {
     )
     expect(screen.getByTestId("motion-status").textContent).toContain("未在运行")
   })
+
+  it("渲染 13 个 STAGE_CAPSULES，支持节点检视跳转、章节/权威筛选、日志折叠及模式徽标", () => {
+    const onJumpToHeatmap = vi.fn()
+    let ledger = createRunEventLedger()
+    ledger = appendRunEvents(ledger, [
+      { seq: 0, eventId: "p:0", ts: "2026-10-19T00:00:00.000Z", kind: "generate", actor: "writer", chapterId: 1, evidenceRefs: [] },
+      { seq: 1, eventId: "p:1", ts: "2026-10-19T00:00:01.000Z", kind: "gate-run", actor: "system", chapterId: 1, evidenceRefs: ["intent:main-control-rerun"], payload: { gate: "consistency", status: "pass" } },
+      { seq: 2, eventId: "p:2", ts: "2026-10-19T00:00:02.000Z", kind: "generate", actor: "writer", chapterId: 2, evidenceRefs: [] },
+      { seq: 3, eventId: "p:3", ts: "2026-10-19T00:00:03.000Z", kind: "gate-run", actor: "system", chapterId: 2, evidenceRefs: [], payload: { gate: "consistency", status: "pass" } },
+      { seq: 4, eventId: "p:4", ts: "2026-10-19T00:00:04.000Z", kind: "retry", actor: "system", chapterId: 2, evidenceRefs: [] },
+      { seq: 5, eventId: "p:5", ts: "2026-10-19T00:00:05.000Z", kind: "generate", actor: "writer", chapterId: 2, evidenceRefs: [] },
+      { seq: 6, eventId: "p:6", ts: "2026-10-19T00:00:06.000Z", kind: "gate-run", actor: "critic", chapterId: 2, evidenceRefs: [], payload: { gate: "anti_ai", status: "pass" } },
+      { seq: 7, eventId: "p:7", ts: "2026-10-19T00:00:07.000Z", kind: "accept", actor: "system", chapterId: 2, evidenceRefs: [] },
+      { seq: 8, eventId: "p:8", ts: "2026-10-19T00:00:08.000Z", kind: "kb-rebuild", actor: "system", chapterId: 2, evidenceRefs: [] },
+      { seq: 9, eventId: "p:9", ts: "2026-10-19T00:00:09.000Z", kind: "stage", actor: "system", chapterId: 2, payload: { stage: "deliver" }, evidenceRefs: [] },
+    ])
+
+    const { rerender } = render(
+      <PipelineMotionPanel
+        input={{ events: ledger.events }}
+        isLivePolling
+        onJumpToHeatmap={onJumpToHeatmap}
+      />,
+    )
+
+    // 13 个阶段胶囊全部就位
+    const stageBadges = screen.getByTestId("motion-status").querySelectorAll("[data-stage]")
+    expect(stageBadges).toHaveLength(13)
+    expect([...stageBadges].map((el) => el.getAttribute("data-stage"))).toEqual([
+      "goal",
+      "evidence",
+      "outline",
+      "chapter-plan",
+      "draft",
+      "self-gate",
+      "review",
+      "review-gate",
+      "revise",
+      "ingest",
+      "deliver",
+      "reflow",
+      "retrospective",
+    ])
+
+    // 模式徽标：isLivePolling=true -> LIVE
+    expect(screen.getByTestId("motion-mode-badge").textContent).toBe("LIVE")
+
+    // 日志默认 8 条，可展开/收起全部 10 条
+    expect(within(screen.getByTestId("motion-log")).getAllByRole("listitem")).toHaveLength(8)
+    fireEvent.click(screen.getByTestId("motion-log-expand"))
+    expect(within(screen.getByTestId("motion-log")).getAllByRole("listitem")).toHaveLength(10)
+    fireEvent.click(screen.getByTestId("motion-log-expand"))
+    expect(within(screen.getByTestId("motion-log")).getAllByRole("listitem")).toHaveLength(8)
+
+    // SVG 容器采用 ARIA group（避免屏蔽子节点 button 语义）
+    expect(screen.getByTestId("motion-diagram").getAttribute("role")).toBe("group")
+
+    // 点击节点打开检视卡，并回调跳转到模块接线
+    fireEvent.click(screen.getByTestId("motion-node-draft"))
+    expect(screen.getByTestId("motion-node-inspector").textContent).toContain("第 1 章")
+    fireEvent.click(screen.getByTestId("motion-inspector-jump"))
+    expect(onJumpToHeatmap).toHaveBeenCalledWith("draft")
+
+    // 章节筛选与仅看权威门切换（仅保留第 1 章事件后回放不越界）
+    fireEvent.change(screen.getByTestId("motion-chapter-select"), { target: { value: "1" } })
+    expect(screen.getByTestId("motion-stats").textContent).toContain("事件 2")
+    fireEvent.click(screen.getByTestId("motion-authoritative-toggle"))
+    expect(screen.getByTestId("motion-stats").textContent).toContain("事件 1")
+    fireEvent.click(screen.getByTestId("motion-replay-toggle"))
+    act(() => {
+      vi.advanceTimersByTime(700 * 2)
+    })
+    expect(screen.getByTestId("motion-replay-toggle").textContent).toContain("重新回放")
+    fireEvent.click(screen.getByTestId("motion-replay-toggle"))
+
+    // SNAPSHOT 与 DEMO 模式切换
+    rerender(<PipelineMotionPanel input={{ events: [] }} />)
+    expect(screen.getByTestId("motion-mode-badge").textContent).toBe("SNAPSHOT")
+    act(() => {
+      fireEvent.click(screen.getByTestId("motion-replay-toggle"))
+    })
+    expect(screen.getByTestId("motion-mode-badge").textContent).toBe("DEMO")
+  })
+
+  it("focusedStage 点击同节点可关闭检视并触发 onClearFocus，点击异节点可切换焦点", () => {
+    const onClearFocus = vi.fn()
+    const base = panelProps([input(0, "retrieval"), input(1, "generate")])
+    const { rerender } = render(
+      <PipelineMotionPanel {...base} focusedStage="draft" onClearFocus={onClearFocus} />,
+    )
+    expect(screen.getByTestId("motion-node-inspector")).toBeTruthy()
+    fireEvent.click(screen.getByTestId("motion-node-draft"))
+    expect(onClearFocus).toHaveBeenCalledTimes(1)
+    rerender(<PipelineMotionPanel {...base} focusedStage={null} onClearFocus={onClearFocus} />)
+    expect(screen.queryByTestId("motion-node-inspector")).toBeNull()
+
+    rerender(<PipelineMotionPanel {...base} focusedStage="draft" onClearFocus={onClearFocus} />)
+    fireEvent.click(screen.getByTestId("motion-node-evidence"))
+    expect(onClearFocus).toHaveBeenCalledTimes(2)
+    rerender(<PipelineMotionPanel {...base} focusedStage={null} onClearFocus={onClearFocus} />)
+    expect(screen.getByTestId("motion-node-evidence").getAttribute("aria-pressed")).toBe("true")
+    expect(screen.getByTestId("motion-node-draft").getAttribute("aria-pressed")).toBe("false")
+  })
 })

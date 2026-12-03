@@ -3,6 +3,7 @@ import type { AgentRunCallbacks, AgentRunRecord, ToolCall } from "./types"
 import { TOOL_EXECUTE_TIMEOUT_MS } from "./types"
 import { isToolErrorResult } from "./tool-result"
 import { toErrorMessage } from "@/lib/utils"
+import { recordModuleHit } from "@/lib/novel/module-heat"
 
 function withToolTimeout<T>(operation: Promise<T>, timeoutMs: number | undefined): Promise<T> {
   const resolvedTimeoutMs = timeoutMs ?? TOOL_EXECUTE_TIMEOUT_MS
@@ -28,6 +29,45 @@ export interface ExecuteAgentToolResult {
   success: boolean
   /** finalizesRun 工具通过 onFinalContent 交付的终稿，取最后一次交付。 */
   finalContent?: string
+}
+
+function finalizeExecutedToolOutcome(
+  call: ToolCall,
+  record: AgentRunRecord["toolCalls"][number],
+  callbacks: AgentRunCallbacks,
+  startedAt: number,
+  ok: boolean,
+  responseText: string,
+  finalContent?: string,
+): ExecuteAgentToolResult {
+  if (ok) {
+    record.status = "done"
+    callbacks.onToolResult(call.id, responseText)
+  } else {
+    record.status = "error"
+    callbacks.onToolError(call.id, responseText)
+  }
+  callbacks.onToolEvent?.({
+    type: ok ? "result" : "error",
+    callId: call.id,
+    name: call.name,
+    params: call.arguments,
+    result: responseText,
+    timestamp: record.finishedAt,
+  })
+  recordModuleHit({
+    path: "src/lib/agent/tool-executor.ts",
+    at: record.finishedAt,
+    ok,
+    ms: Math.max(0, record.finishedAt - startedAt),
+    detail: call.name,
+  })
+  return {
+    record,
+    responseText,
+    success: ok,
+    ...(finalContent ? { finalContent } : {}),
+  }
 }
 
 export function rejectAgentToolCall(
@@ -95,19 +135,9 @@ export async function executeAgentTool(
   const tool = registry.get(call.name)
   if (!tool) {
     const result = `错误: 未知工具 ${call.name}`
-    record.status = "error"
     record.result = result
     record.finishedAt = Date.now()
-    callbacks.onToolError(call.id, result)
-    callbacks.onToolEvent?.({
-      type: "error",
-      callId: call.id,
-      name: call.name,
-      params: call.arguments,
-      result,
-      timestamp: record.finishedAt,
-    })
-    return { record, responseText: result, success: false }
+    return finalizeExecutedToolOutcome(call, record, callbacks, startedAt, false, result)
   }
 
   let deliveredFinalContent = ""
@@ -157,19 +187,9 @@ export async function executeAgentTool(
       }
     } catch (error) {
       const result = `预览生成失败：${toErrorMessage(error)}`
-      record.status = "error"
       record.result = result
       record.finishedAt = Date.now()
-      callbacks.onToolError(call.id, result)
-      callbacks.onToolEvent?.({
-        type: "error",
-        callId: call.id,
-        name: call.name,
-        params: call.arguments,
-        result,
-        timestamp: record.finishedAt,
-      })
-      return { record, responseText: result, success: false }
+      return finalizeExecutedToolOutcome(call, record, callbacks, startedAt, false, result)
     }
   }
 
@@ -181,59 +201,20 @@ export async function executeAgentTool(
     record.result = result
     record.finishedAt = Date.now()
     if (isToolErrorResult(result)) {
-      record.status = "error"
-      callbacks.onToolError(call.id, result)
-      callbacks.onToolEvent?.({
-        type: "error",
-        callId: call.id,
-        name: call.name,
-        params: call.arguments,
-        result,
-        timestamp: record.finishedAt,
-      })
-      return { record, responseText: result, success: false }
+      return finalizeExecutedToolOutcome(call, record, callbacks, startedAt, false, result)
     }
-    record.status = "done"
-    callbacks.onToolResult(call.id, result)
-    callbacks.onToolEvent?.({
-      type: "result",
-      callId: call.id,
-      name: call.name,
-      params: call.arguments,
-      result,
-      timestamp: record.finishedAt,
-    })
-    return {
-      record,
-      responseText: result,
-      success: true,
-      ...(deliveredFinalContent ? { finalContent: deliveredFinalContent } : {}),
-    }
+    return finalizeExecutedToolOutcome(call, record, callbacks, startedAt, true, result, deliveredFinalContent)
   } catch (error) {
     const result = `错误: ${toErrorMessage(error)}`
-    record.status = signal?.aborted ? "cancelled" : "error"
     record.result = result
     record.finishedAt = Date.now()
-    if (record.status === "cancelled") {
-      callbacks.onToolEvent?.({
-        type: "cancelled",
-        callId: call.id,
-        name: call.name,
-        params: call.arguments,
-        timestamp: record.finishedAt,
-      })
-    } else {
-      callbacks.onToolError(call.id, result)
-      callbacks.onToolEvent?.({
-        type: "error",
-        callId: call.id,
-        name: call.name,
-        params: call.arguments,
-        result,
-        timestamp: record.finishedAt,
-      })
+    if (signal?.aborted) {
+      record.status = "cancelled"
+      callbacks.onToolEvent?.({ type: "cancelled", callId: call.id, name: call.name, params: call.arguments, timestamp: record.finishedAt })
+      recordModuleHit({ path: "src/lib/agent/tool-executor.ts", at: record.finishedAt, ok: false, ms: Math.max(0, record.finishedAt - startedAt), detail: `${call.name} (cancelled)` })
+      return { record, responseText: result, success: false }
     }
-    return { record, responseText: result, success: false }
+    return finalizeExecutedToolOutcome(call, record, callbacks, startedAt, false, result)
   }
 }
 
