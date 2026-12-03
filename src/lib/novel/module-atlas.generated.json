@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 5132,
-  "loc": 349003
+  "edges": 5134,
+  "loc": 349159
  },
  "modules": [
   {
@@ -2099,7 +2099,7 @@
   {
    "p": "src/components/layout/sidebar-panel-import.ts",
    "s": 16,
-   "l": 959,
+   "l": 964,
    "r": true,
    "o": false,
    "x": false,
@@ -9978,7 +9978,7 @@
   {
    "p": "src/lib/novel/book-analysis/analysis-engine.ts",
    "s": 15,
-   "l": 422,
+   "l": 424,
    "r": true,
    "o": false,
    "x": false,
@@ -9988,6 +9988,7 @@
     550,
     553,
     565,
+    588,
     998,
     1057,
     1087
@@ -10343,7 +10344,7 @@
   {
    "p": "src/lib/novel/book-rules.ts",
    "s": 18,
-   "l": 694,
+   "l": 751,
    "r": true,
    "o": false,
    "x": false,
@@ -10652,7 +10653,7 @@
   {
    "p": "src/lib/novel/chapter-import.ts",
    "s": 6,
-   "l": 980,
+   "l": 994,
    "r": true,
    "o": false,
    "x": false,
@@ -11960,7 +11961,7 @@
   {
    "p": "src/lib/novel/context-firewall.ts",
    "s": 5,
-   "l": 338,
+   "l": 355,
    "r": true,
    "o": false,
    "x": false,
@@ -13999,7 +14000,7 @@
   {
    "p": "src/lib/novel/lease-cas.ts",
    "s": 18,
-   "l": 233,
+   "l": 245,
    "r": true,
    "o": false,
    "x": false,
@@ -15547,7 +15548,7 @@
   {
    "p": "src/lib/novel/retrieval-confidence-gate.ts",
    "s": 7,
-   "l": 540,
+   "l": 541,
    "r": true,
    "o": false,
    "x": false,
@@ -15852,7 +15853,7 @@
   {
    "p": "src/lib/novel/search-adapter.ts",
    "s": 13,
-   "l": 1093,
+   "l": 1121,
    "r": true,
    "o": false,
    "x": false,
@@ -15876,6 +15877,7 @@
     874,
     892,
     899,
+    916,
     971,
     977,
     998,
@@ -16218,7 +16220,7 @@
   {
    "p": "src/lib/novel/source-taint-tracker.ts",
    "s": 18,
-   "l": 391,
+   "l": 411,
    "r": true,
    "o": false,
    "x": false,
