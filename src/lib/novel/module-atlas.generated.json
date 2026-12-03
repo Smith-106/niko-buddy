@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 5215,
-  "loc": 356219
+  "loc": 356241
  },
  "modules": [
   {
@@ -4081,7 +4081,7 @@
   {
    "p": "src/components/novel/main-control-draft-adopt-block.tsx",
    "s": 16,
-   "l": 627,
+   "l": 628,
    "r": true,
    "o": false,
    "x": false,
@@ -13074,7 +13074,7 @@
   {
    "p": "src/lib/novel/dimension-review-adapter.ts",
    "s": 10,
-   "l": 1258,
+   "l": 1257,
    "r": true,
    "o": false,
    "x": false,
@@ -15801,7 +15801,7 @@
   {
    "p": "src/lib/novel/review-adapter.ts",
    "s": 10,
-   "l": 1199,
+   "l": 1197,
    "r": true,
    "o": false,
    "x": false,
@@ -15894,7 +15894,7 @@
   {
    "p": "src/lib/novel/review-prompt-assembly.ts",
    "s": 10,
-   "l": 298,
+   "l": 322,
    "r": true,
    "o": false,
    "x": false,
