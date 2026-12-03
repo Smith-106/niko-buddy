@@ -46,7 +46,12 @@ vi.mock("./rebuild", async (importOriginal) => ({
   verifyRebuildOutcome,
 }))
 
-const { acceptDraftAndIngest, buildIngestActivity } = await import("./accept-draft-with-ingest")
+const {
+  acceptDraftAndIngest,
+  buildIngestActivity,
+  computeJudgeHumanAgreement,
+  extractCandidateWritingRulesFromAgreement,
+} = await import("./accept-draft-with-ingest")
 const completedMemory = {
   ledgerSaveFailed: false,
   factsStoreFailed: false,
@@ -619,5 +624,38 @@ describe("readBackMemoryIngest reconciliation", () => {
         formalChapterPath: "/proj/wiki/chapters/prologue.md",
       }),
     )
+  })
+})
+
+describe("MOD-03 判官与人改吻合率统计及 pending 候选规则提炼", () => {
+  it("计算命中吻合率、识别未告警的人改偏好，并生成 Draft-first pending 规则草案", () => {
+    const before = [
+      "第1段：林渊推开铁门，心中五味杂陈。",
+      "第2段：显然这一切都是敌人的阴谋。",
+      "第3段：月色冷冷地落在窗台上。",
+    ].join("\n")
+    const after = [
+      "第1段：林渊推开铁门，手指攥紧了门框。",
+      "第2段：铁门后的脚印已经朝西延伸过去。",
+      "第3段：月色冷冷地落在窗台上。",
+    ].join("\n")
+
+    const findings = [
+      { severity: "warning", type: "anti_ai", message: "情绪总结腔过重", evidence: "心中五味杂陈" },
+      { severity: "warning", type: "pacing", message: "建议增加环境描写", evidence: "月色冷冷地落在窗台上" },
+    ]
+    const agreement = computeJudgeHumanAgreement(findings, { before, after, chapterNumber: 3 })
+    expect(agreement.totalFindings).toBe(2)
+    expect(agreement.agreedCount).toBe(1)
+    expect(agreement.overriddenCount).toBe(1)
+    expect(agreement.agreementRate).toBe(0.5)
+    expect(agreement.unflaggedHumanEdits.some((s) => s.includes("显然"))).toBe(true)
+
+    const rulesDraft = extractCandidateWritingRulesFromAgreement(agreement, { minSupport: 1, sourceChapter: 3 })
+    expect(rulesDraft.status).toBe("pending")
+    expect(rulesDraft.draftOnly).toBe(true)
+    expect(rulesDraft.targetLayer).toBe("pending_writing_rules")
+    expect(rulesDraft.rules.length).toBeGreaterThanOrEqual(2)
+    expect(rulesDraft.rules.every((r) => r.status === "pending")).toBe(true)
   })
 })

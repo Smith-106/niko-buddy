@@ -173,6 +173,8 @@ import {
 } from "./canon-dual-write"
 import { setCanonMigrationMode } from "./novel-session-status"
 import { replayPromotionRetryQueue } from "./promotion-bridge"
+import { recordIngestSourceReceipt, computeSourceReceiptHash, propagateCanonSourceTaint, bindChapterSourceReceipt, isChapterSourceTainted, loadSourceTaintLedger, saveSourceTaintLedger } from "./source-taint-tracker"
+export { computeSourceReceiptHash, propagateCanonSourceTaint, bindChapterSourceReceipt, isChapterSourceTainted, loadSourceTaintLedger, saveSourceTaintLedger }
 
 export interface ValidationWarning {
   type: "entity_new" | "canon_conflict" | "truth_authority_conflict"
@@ -341,6 +343,8 @@ export interface IngestResult {
   pendingProjections?: readonly string[]
   /** sync 持久化链 receipt（extraction 归档 + 物化快照身份/JSON SHA；无持久化链不携带）。 */
   projectionReceipt?: IngestProjectionReceipt
+  /** MOD-09：本次摄取绑定的上游正史收据 SHA-256 哈希。 */
+  sourceReceiptHash?: string
 }
 
 /**
@@ -834,11 +838,7 @@ async function ingestChapterInternal(
   const { pp, runtimeLlmConfig, llmConfig, novelConfig, chapterNumber, body, content } = target
   const fm = target.fm
 
-  // 同一 read 的完整内容/正文摘要（原始字符串直接 hash，无 trim/slice/二次提取 read）。
-  // readPath 是本函数自己的 chapterPath 实参，即 resolveIngestTarget 传给 readFile 的
-  // 同一个字符串；originalContent 只在本地 sourceRead 中存在，不落盘、不发布。
-  // 预先提取的 ready 批次（阶段 1）以同一 exact 源字节校验——源被改动则
-  // source_changed 拒绝，绝不重提取、不静默放行。校验在 Canon replay/自愈/任何正式效果之前。
+  // 同路径原始字节绑定与预先提取复核（改源即 source_changed 拒绝，在正式副作用前执行）。
   const sourceRead = await bindIngestSource(chapterPath, { chapterNumber, body, content })
   if (prepared && (prepared.source.chapterNumber !== chapterNumber
     || prepared.snapshot.chapterNumber !== chapterNumber
@@ -1054,6 +1054,7 @@ async function ingestChapterInternal(
       })
     : lockedProjectionRun
 
+  const sourceReceiptHash = await recordIngestSourceReceipt(pp, chapterPath, commitResult.snapshot, projectionRun.memorySyncedAt)
   return {
     snapshot: { ...snapshot, memorySyncedAt: projectionRun.memorySyncedAt },
     selfHeal: entrySelfHeal,
@@ -1067,6 +1068,7 @@ async function ingestChapterInternal(
     ...(commitResult.sourceBinding ? { sourceBinding: commitResult.sourceBinding } : {}),
     canonOutcome: commitResult.canonOutcome,
     ...(commitResult.receipt ? { receipt: commitResult.receipt } : {}),
+    ...(sourceReceiptHash ? { sourceReceiptHash } : {}),
   }
 }
 
@@ -1506,89 +1508,7 @@ registerProjections({
  * them to the extended rebuildFromCommittedSnapshot covering vector+graph.
  */
 
-// ============================================================================
-// P2-IMP-14: failed 自愈（ingest 入口）——账本 failed && fold_rebuildable &&
-// 注册表 rebuildable → 经注册表从 committed 快照序列确定性重建。
-// ============================================================================
-
-
-/**
- * 扫描投影账本：存在 failed && fold_rebuildable && 注册表 rebuildable 的投影时，
- * 只重建这些失败类（非确定性 graph/vector/community 不参与，注册表
- * rebuildable:false 的 fold_rebuildable 条目如 sync_snapshot_to_memory 也不参与）。
- * 成功 → 对应 cell 改记 committed 并追加 "rebuild" 审计事件；失败 → 保留 failed
- * 可见，仅告警。由 ingestChapter 入口自动调用，也可单测直调。
- */
-
-/**
- * R4（真相库失败投影账本可见与入口自愈收敛加固，方案 a）：账本失败投影重放
- * 薄包装 —— 唯一对外重放入口。零新增语义：原样委托 selfHealFailedProjections
- *（同参同返），不复制遍历/门槛/记账逻辑，门槛仍以 PROJECTION_REGISTRY +
- * mayEnterFoldReplay 为唯一事实源。ingestChapter 入口内部仍直调
- * selfHealFailedProjections（热路径零间接），本包装供外部调用方/单测显式重放。
- */
-
-// ============================================================================
-// E-03 (run-execute-1, 双库架构蓝图): truth_fold_drift 可执行定义
-// ============================================================================
-
-/**
- * E-03 (C-8): 单类真相文件的 drift 比对结果。
- * liveHash = 盘上 store 的稳定哈希; replayHash = 从 committed snapshot 序列
- * 重放 (fold from empty) 的稳定哈希。哈希经 canonicalizeForHash 剔除易变元数据
- * (lastUpdated / fileVersion / At$ 墙钟字段), 认识论字段 validAt/invalidAt/
- * revealedAt 是数据不剔除 (GLM D-GLM2 裁决)。
- */
-
-/**
- * E-03 (C-8): 逐类比对 live 盘上 store vs 从 committed snapshot 序列重放的
- * store。归属 chapter-ingest.ts 锚点 (rebuild 的只读副产品, 与
- * rebuildFromCommittedSnapshot 同域内聚; 不新建文件)。
- *
- * 判定: drifted = liveHash !== replayHash; 任一类 drifted → truth_fold_drift > 0
- * → 按 PRO-STO-04 告警并阻断 (不静默降级)。
- *
- * @param now 重放时注入的显式时间戳 (缺省 "" — 重放不产生新时间戳, 纯性优先)。
- */
-
-/**
- * P2-IMP-06：sampleTruthFoldDrift — computeTruthFoldDrift 的安全采样包装。
- * 失败债务记 trace 不阻断（restore/delete 尾部调用，不应因 drift 采样失败而回滚重建）。
- * 返回 drifted 文件数（0=健康）；不可采集/异常 → null（N/A，不告警）。
- */
-
-/**
- * P2-IMP-06：drift 告警真实触发——drift>0 时 logger.warn + 写 .novel/telemetry/
- * drift-<ts>.jsonl（GOV-OBS-01 不静默降级）。drift=0/N-A 零告警。阻断逻辑不写
- * （留 arch 产品裁决）。返回是否告警。
- */
-
-// ============================================================================
-// P2-IMP-15: drift 自动修复（启动/restore/delete/sync 后自愈闭环）。
-// 漂移类 → 经注册表确定性重建（只重建注册表 rebuildable 条目；非确定性投影
-// 不自动）→ 复测仍>0 才告警升级（IMP-06 通道）；自愈事件写 telemetry。
-// ============================================================================
-
-
-/** 自愈事件 telemetry（.novel/telemetry/selfheal-<ts>.jsonl；GOV-OBS-01 可审计）。 */
-
-/**
- * drift 自动修复主入口（P2-IMP-15）：
- *   1. 采样（IMP-06 sampleTruthFoldDrift）；N/A → 零动作不告警（诚实降级）；
- *   2. drift=0 → 零动作（误报护栏：健康态绝不碰盘、绝不写 telemetry）；
- *   3. drift>0 → 漂移文件经注册表映射到确定性 fold 类，只重建这些类
- *      （rebuildRegistryProjections 子集模式；非确定性投影不入映射集 → 不自动）；
- *   4. 复测：仍>0 → emitTruthFoldDriftAlarm 告警升级；=0 → 记自愈成功日志；
- *   5. 自愈事件（含升级/失败）一律写 selfheal telemetry。
- */
-
-
-/**
- * 列出章节快照对应章号（大纲为负数）。
- *
- * `failLoud`（默认 false）仅放行「目录不存在」→ []，其它 IO 异常继续抛出：
- * 章节目录等需要诚实错误态的调用方应传 true，否则权限/IO 失败会被显示成「暂无章节」。
- */
+// selfHealFailedProjections / drift / listSnapshots 注释锚点已迁至 ./chapter-ingest-drift 与 ./chapter-ingest-snapshot-io。
 
 
 export async function ingestOutline(

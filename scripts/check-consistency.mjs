@@ -1554,6 +1554,7 @@ export const NOVEL_JSON_WRITER_ALLOWLIST = {
   ".novel/resource-ledger.json": ["src/lib/novel/resource-ledger.ts"],
   ".novel/revision-feedback.json": ["src/lib/novel/revision-feedback.ts"],
   ".novel/segment-summaries.json": ["src/lib/novel/segment-summary.ts"],
+  ".novel/source-taint-ledger.json": ["src/lib/novel/source-taint-tracker.ts"],
   ".novel/story-compass.json": ["src/lib/novel/story-compass.ts"],
   ".novel/subplot-board.json": ["src/lib/novel/subplot-board.ts"],
   ".novel/technique-preference.json": ["src/lib/novel/technique-preference.ts"],

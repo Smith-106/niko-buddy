@@ -24,6 +24,12 @@
 import {
   normalizeSourceText,
 } from "./normalize-source-text"
+import {
+  detectExtendedDeAi,
+  detectTieredDeAi,
+  filterTieredDeAiHitsByTier,
+  type TieredDeAiHit,
+} from "./de-ai-tiered-table"
 
 // ============================================================================
 // ABI 兼容转发: normalizeText 原语提升至 normalize-source-text.ts，历史消费方
@@ -620,4 +626,264 @@ export function detectSilentStretch(rawText: string, names: readonly string[], m
   }
   flush(paras.length)
   return hits
+}
+
+// ============================================================================
+// MOD-16: 1A/1B 分层独立审计 + 专名不变性校验 + H11/X20 缺口清零检测器
+// ============================================================================
+
+export interface TieredDeAiSubscoreBucket {
+  hitCount: number
+  weightedSum: number
+  densityPer1000: number
+  subscore: number
+  weight: number
+  hits: Array<{ term: string; category: string; count: number; weight: number }>
+}
+
+export interface TieredDeAiSubscoreAudit {
+  /** 1A：AI 高频指纹词密度与独立审计子分（高权重）。 */
+  tier1a: TieredDeAiSubscoreBucket
+  /** 1B：清晰度/句式啰嗦项与装饰副词子分（轻提示权重，附啰嗦句比例）。 */
+  tier1b: TieredDeAiSubscoreBucket & { verbosityRatio: number }
+  /** 1A/1B 分层加权报告分（0..10）。 */
+  combinedWeightedScore: number
+  summary: string
+}
+
+export const TIER_1A_AUDIT_WEIGHT = 0.75
+export const TIER_1B_AUDIT_WEIGHT = 0.25
+
+function mapTierHits(hits: readonly TieredDeAiHit[]) {
+  return hits.map((h) => ({
+    term: h.entry.term,
+    category: h.entry.category,
+    count: h.count,
+    weight: h.entry.weight,
+  }))
+}
+
+/**
+ * MOD-16 分离 1A（AI 高频指纹词密度）与 1B（清晰度/句式啰嗦项）独立审计子分及权重报告。
+ * 零 LLM 纯确定性计算，不升压为 P0/P1 硬阻断。
+ */
+export function auditTier1A1BSubscores(rawText: string): TieredDeAiSubscoreAudit {
+  const { text } = normalizeSourceText(rawText)
+  const words = Math.max(SLOP_DENSITY_MIN_WORDS, text.replace(/\s+/g, "").length)
+  const baseHits = detectTieredDeAi(text)
+  const extHits = detectExtendedDeAi(text)
+  const all1a = [
+    ...filterTieredDeAiHitsByTier(baseHits, "1A"),
+    ...filterTieredDeAiHitsByTier(extHits, "1A"),
+  ]
+  const all1b = [
+    ...filterTieredDeAiHitsByTier(baseHits, "1B"),
+    ...filterTieredDeAiHitsByTier(extHits, "1B"),
+  ]
+
+  const sumBucket = (hits: readonly TieredDeAiHit[]) => {
+    const hitCount = hits.reduce((acc, h) => acc + h.count, 0)
+    const weightedSum = Math.round(hits.reduce((acc, h) => acc + h.count * h.entry.weight, 0) * 100) / 100
+    const densityPer1000 = Math.round(((hitCount / words) * SLOP_DENSITY_PER) * 100) / 100
+    return { hitCount, weightedSum, densityPer1000 }
+  }
+
+  const b1a = sumBucket(all1a)
+  const b1b = sumBucket(all1b)
+  const sentenceLens = splitSentences(text)
+  const verboseSentences = sentenceLens.filter((len) => len >= 42).length
+  const verbosityRatio = sentenceLens.length > 0 ? Math.round((verboseSentences / sentenceLens.length) * 1000) / 1000 : 0
+
+  const sub1a = Math.min(10, Math.round((b1a.weightedSum * 1.15 + Math.max(0, b1a.densityPer1000 - 1) * 0.9) * 100) / 100)
+  const sub1b = Math.min(
+    10,
+    Math.round((b1b.weightedSum * 0.8 + Math.max(0, b1b.densityPer1000 - 2) * 0.5 + verbosityRatio * 2.5) * 100) / 100,
+  )
+  const combinedWeightedScore = Math.round((sub1a * TIER_1A_AUDIT_WEIGHT + sub1b * TIER_1B_AUDIT_WEIGHT) * 100) / 100
+
+  return {
+    tier1a: {
+      ...b1a,
+      subscore: sub1a,
+      weight: TIER_1A_AUDIT_WEIGHT,
+      hits: mapTierHits(all1a),
+    },
+    tier1b: {
+      ...b1b,
+      verbosityRatio,
+      subscore: sub1b,
+      weight: TIER_1B_AUDIT_WEIGHT,
+      hits: mapTierHits(all1b),
+    },
+    combinedWeightedScore,
+    summary: `1A指纹词子分 ${sub1a}/10（权重${TIER_1A_AUDIT_WEIGHT}），1B啰嗦清晰度子分 ${sub1b}/10（权重${TIER_1B_AUDIT_WEIGHT}，长句占比 ${(verbosityRatio * 100).toFixed(0)}%），加权总分 ${combinedWeightedScore}/10。`,
+  }
+}
+
+export interface ProperNounInvarianceResult {
+  invariant: boolean
+  preserved: string[]
+  dropped: string[]
+  altered: string[]
+  addedUnknown: string[]
+  summary: string
+}
+
+function isNearMatchAlteration(noun: string, text: string): boolean {
+  if (noun.length < 2) return false
+  if (noun.length === 2) {
+    const escapedFirst = noun[0]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    return new RegExp(`${escapedFirst}[\\u4e00-\\u9fff]`).test(text)
+  }
+  for (let i = 0; i < noun.length; i += 1) {
+    const stem = noun.slice(0, i) + noun.slice(i + 1)
+    if (stem.length >= 2 && text.includes(stem)) return true
+  }
+  return false
+}
+
+/**
+ * MOD-16 修文前后专名不变性校验（零 LLM）：
+ * 检查已知专名（人名/地名/器物/势力）在去 AI 润色/返修前后是否被遗漏、篡改或凭空引入。
+ */
+export function verifyProperNounInvariance(
+  beforeText: string,
+  afterText: string,
+  knownNouns: readonly string[],
+): ProperNounInvarianceResult {
+  const before = normalizeSourceText(beforeText).text
+  const after = normalizeSourceText(afterText).text
+  const uniqueNouns = [
+    ...new Set(knownNouns.map((n) => normalizeSourceText(n).text.trim()).filter((n) => n.length > 0)),
+  ]
+  const preserved: string[] = []
+  const dropped: string[] = []
+  const altered: string[] = []
+  const addedUnknown: string[] = []
+
+  for (const noun of uniqueNouns) {
+    const inBefore = before.includes(noun)
+    const inAfter = after.includes(noun)
+    if (inBefore && inAfter) {
+      preserved.push(noun)
+    } else if (inBefore && !inAfter) {
+      dropped.push(noun)
+      if (isNearMatchAlteration(noun, after)) altered.push(noun)
+    } else if (!inBefore && inAfter) {
+      addedUnknown.push(noun)
+    }
+  }
+
+  const invariant = dropped.length === 0 && altered.length === 0 && addedUnknown.length === 0
+  const summary = invariant
+    ? `专名不变性通过（保留 ${preserved.length} 项已知专名）。`
+    : `专名不变性违背：丢失=[${dropped.join("、")}]，疑似篡改=[${altered.join("、")}]，新增未知=[${addedUnknown.join("、")}]。`
+
+  return { invariant, preserved, dropped, altered, addedUnknown, summary }
+}
+
+export interface RepeatedOpeningHit {
+  opening: string
+  count: number
+  paragraphs: number[]
+  ratio: number
+}
+
+/**
+ * H11（humanizer 115 矩阵补缺）：同章段落高频相似开头重复检测。
+ * 识别连续或同章多段共用相同开头词干/句式前缀（如 ≥minRepeats 段）。
+ */
+export function detectRepeatedParagraphOpenings(
+  rawText: string,
+  options?: { prefixChars?: number; minRepeats?: number },
+): RepeatedOpeningHit[] {
+  const { text } = normalizeSourceText(rawText)
+  const paras = text.split(/\n+/).map((p) => p.trim()).filter((p) => p.length > 0)
+  const minPrefix = Math.max(2, options?.prefixChars ?? 3)
+  const minRepeats = Math.max(2, options?.minRepeats ?? 3)
+  if (paras.length < minRepeats) return []
+
+  const stems = paras.map((p) => p.replace(/^[「“"『（(\s]+/, "").replace(/[，。！？；：、,.!?;:\s].*$/, ""))
+  const maxCheck = Math.min(6, Math.max(minPrefix, ...stems.map((s) => Math.min(6, s.length))))
+  const assigned = new Set<number>()
+  const hits: RepeatedOpeningHit[] = []
+
+  for (let len = maxCheck; len >= minPrefix; len -= 1) {
+    const buckets = new Map<string, number[]>()
+    for (let i = 0; i < stems.length; i += 1) {
+      if (assigned.has(i)) continue
+      const s = stems[i] ?? ""
+      if (s.length < len) continue
+      const prefix = s.slice(0, len)
+      const list = buckets.get(prefix) ?? []
+      list.push(i + 1)
+      buckets.set(prefix, list)
+    }
+    for (const [opening, paragraphs] of buckets.entries()) {
+      if (paragraphs.length >= minRepeats) {
+        for (const pNum of paragraphs) assigned.add(pNum - 1)
+        hits.push({
+          opening,
+          count: paragraphs.length,
+          paragraphs,
+          ratio: Math.round((paragraphs.length / paras.length) * 1000) / 1000,
+        })
+      }
+    }
+  }
+  return hits.sort((a, b) => b.count - a.count || a.opening.localeCompare(b.opening))
+}
+
+export interface DistanceRepetitionHit {
+  phrase: string
+  count: number
+  paragraphs: number[]
+  maxParaGap: number
+}
+
+/**
+ * X20（humanizer-x 115 矩阵补缺）：同章跨段远距固定句式/意象复用重复检测。
+ * 当同一 ≥minPhraseLen 字的句式/意象短语在间隔 ≥minParaGap 段的非相邻段落中多次复现时命中。
+ */
+export function detectRepetitionAtDistance(
+  rawText: string,
+  options?: { minParaGap?: number; minPhraseLen?: number; minCount?: number },
+): DistanceRepetitionHit[] {
+  const { text } = normalizeSourceText(rawText)
+  const paras = text.split(/\n+/).map((p) => p.trim()).filter((p) => p.length > 0)
+  const minParaGap = Math.max(2, options?.minParaGap ?? 2)
+  const minPhraseLen = Math.max(4, options?.minPhraseLen ?? 6)
+  const minCount = Math.max(2, options?.minCount ?? 2)
+  if (paras.length < minParaGap + 1) return []
+
+  const phraseToParas = new Map<string, Set<number>>()
+  for (let i = 0; i < paras.length; i += 1) {
+    const clauses = (paras[i] ?? "")
+      .split(/[。！？；，、,.!?;:\s「」“”"『』（）()]+/)
+      .map((c) => c.trim())
+      .filter((c) => c.length >= minPhraseLen)
+    for (const clause of clauses) {
+      const set = phraseToParas.get(clause) ?? new Set<number>()
+      set.add(i + 1)
+      phraseToParas.set(clause, set)
+    }
+  }
+
+  const rawHits: DistanceRepetitionHit[] = []
+  for (const [phrase, paraSet] of phraseToParas.entries()) {
+    const paragraphs = [...paraSet].sort((a, b) => a - b)
+    if (paragraphs.length < minCount) continue
+    const maxParaGap = (paragraphs[paragraphs.length - 1] ?? 0) - (paragraphs[0] ?? 0)
+    if (maxParaGap >= minParaGap) {
+      rawHits.push({ phrase, count: paragraphs.length, paragraphs, maxParaGap })
+    }
+  }
+
+  rawHits.sort((a, b) => b.phrase.length - a.phrase.length || b.count - a.count)
+  const deduped: DistanceRepetitionHit[] = []
+  for (const hit of rawHits) {
+    if (deduped.some((existing) => existing.phrase.includes(hit.phrase))) continue
+    deduped.push(hit)
+  }
+  return deduped.sort((a, b) => b.count - a.count || b.maxParaGap - a.maxParaGap)
 }

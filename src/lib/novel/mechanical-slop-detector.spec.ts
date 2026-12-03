@@ -16,6 +16,12 @@ import {
   detectChorusSing,
   countEchoFamily,
   detectSilentStretch,
+  auditTier1A1BSubscores,
+  verifyProperNounInvariance,
+  detectRepeatedParagraphOpenings,
+  detectRepetitionAtDistance,
+  TIER_1A_AUDIT_WEIGHT,
+  TIER_1B_AUDIT_WEIGHT,
   STYLE_STATS_MIN_CHAPTERS,
   type CharacterActionHit,
 } from "./mechanical-slop-detector"
@@ -686,5 +692,54 @@ describe("机械 slop 覆盖补齐第二轮（311/451/474）", () => {
     expect(stats).not.toBeNull()
     expect(stats!.chapters).toBe(5)
     expect(stats!.shortEndingRatio).toBe(0.8)
+  })
+})
+
+describe("MOD-16 1A/1B 分层审计、专名不变性与 H11/X20 检测器", () => {
+  it("auditTier1A1BSubscores 独立拆分 1A 指纹词与 1B 啰嗦清晰度子分及权重", () => {
+    const sample = "显然这一切早有预兆，总而言之，他缓缓地、轻轻地、微微地非常缓慢地推开了门。"
+    const audit = auditTier1A1BSubscores(sample)
+    expect(audit.tier1a.weight).toBe(TIER_1A_AUDIT_WEIGHT)
+    expect(audit.tier1b.weight).toBe(TIER_1B_AUDIT_WEIGHT)
+    expect(audit.tier1a.hitCount).toBeGreaterThanOrEqual(2)
+    expect(audit.tier1b.hitCount).toBeGreaterThanOrEqual(3)
+    expect(audit.tier1a.subscore).toBeGreaterThan(0)
+    expect(audit.tier1b.subscore).toBeGreaterThan(0)
+    expect(audit.combinedWeightedScore).toBeGreaterThan(0)
+  })
+
+  it("verifyProperNounInvariance 校验修文前后专名丢失、篡改与凭空新增", () => {
+    const before = "林渊带着青铜钥匙走进黑石镇。"
+    const preserved = "林渊攥紧青铜钥匙，大步迈入黑石镇。"
+    expect(verifyProperNounInvariance(before, preserved, ["林渊", "青铜钥匙", "黑石镇"]).invariant).toBe(true)
+
+    const mutated = "林远攥紧钥匙走进黑石镇，身后跟着沈鸢。"
+    const check = verifyProperNounInvariance(before, mutated, ["林渊", "青铜钥匙", "黑石镇", "沈鸢"])
+    expect(check.invariant).toBe(false)
+    expect(check.dropped).toEqual(expect.arrayContaining(["林渊", "青铜钥匙"]))
+    expect(check.altered).toContain("林渊")
+    expect(check.addedUnknown).toContain("沈鸢")
+  })
+
+  it("H11 detectRepeatedParagraphOpenings 与 X20 detectRepetitionAtDistance 精准命中与零误报", () => {
+    const clean = "雨砸在瓦檐上。\n\n陈默拎起灯笼推门。\n\n院角老槐树沙沙作响。"
+    expect(detectRepeatedParagraphOpenings(clean)).toEqual([])
+    expect(detectRepetitionAtDistance(clean)).toEqual([])
+
+    const repeatedOpenings = "林渊走过走廊。\n\n林渊走进密室。\n\n林渊走近石台。"
+    const h11 = detectRepeatedParagraphOpenings(repeatedOpenings)
+    expect(h11).toHaveLength(1)
+    expect(h11[0]?.paragraphs).toEqual([1, 2, 3])
+
+    const distant = [
+      "灯芯骤然一矮，屋里暗了下来。",
+      "桌边茶水早已凉透。",
+      "门外风声停了。",
+      "灯芯骤然一矮，他伸手摸向腰间刀柄。",
+    ].join("\n\n")
+    const x20 = detectRepetitionAtDistance(distant)
+    expect(x20.length).toBeGreaterThanOrEqual(1)
+    expect(x20[0]?.phrase).toBe("灯芯骤然一矮")
+    expect(x20[0]?.maxParaGap).toBeGreaterThanOrEqual(2)
   })
 })

@@ -41,6 +41,7 @@ import {
   sanitizeCanonWriteEdge,
   buildCanonEpisodeDto,
   buildCanonSupersedeRequestDto,
+  attachEvidenceSpanToOp,
   type CanonCanonPayload,
   type CanonDualWriteDeps,
   type CanonDualWriteOp,
@@ -2075,5 +2076,33 @@ describe("STD-W4-12: 严格写 DTO 与非 Option 默认字段防 null 序列化"
       request: buildCanonSupersedeRequestDto({ old_edge_ids: [], cap_chapter: 1, new_edges: [] }),
     })
     expect(validEmptySup).toEqual({ ok: true, revision: 21 })
+  })
+})
+
+describe("MOD-16 多路投影对账日志与 evidenceSpan 附加", () => {
+  it("shadowWriteCanon 产出包含 markdown / sqlite_canon / lancedb 的结构化对账日志与重试建议", async () => {
+    const deps: CanonDualWriteDeps = {
+      writeLegacy: async () => ({ ok: false, error: "markdown disk full" }),
+      writeCanon: async () => ({ ok: true, revision: 1 }),
+      queueRead: async () => "",
+      queueWrite: async () => {},
+    }
+    const baseOp: CanonDualWriteOp = {
+      digest: "d-audit-1",
+      legacyPayload: { kind: "snapshot_fact", chapterNumber: 2, fact: "林渊接过黑剑" },
+      canonPayload: episodePayload(),
+    }
+    const chapterText = "第一段。\n\n第二段：林渊接过黑剑并收入鞘中。"
+    const spannedOp = attachEvidenceSpanToOp(baseOp, chapterText, 2, "林渊接过黑剑")
+    expect(spannedOp.evidenceSpan?.chapterNumber).toBe(2)
+    expect(spannedOp.evidenceSpan?.paragraphIndex).toBe(2)
+
+    const report = await shadowWriteCanon(deps, "/proj", [spannedOp], 5000)
+    expect(report.results[0]?.evidenceSpan).toEqual(spannedOp.evidenceSpan)
+    expect(report.projectionAudit?.consistent).toBe(false)
+    expect(report.projectionAudit?.backends.markdown.ok).toBe(false)
+    expect(report.projectionAudit?.backends.markdown.retryAdvice).toContain("legacyPayload")
+    expect(report.projectionAudit?.backends.sqlite_canon.ok).toBe(true)
+    expect(report.projectionAudit?.backends.lancedb.ok).toBe(true)
   })
 })

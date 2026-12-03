@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest"
 import {
+  MAX_FUTURE_BRANCHES,
+  MIN_FUTURE_BRANCHES,
   forecastBranches,
+  forecastFutureBranches,
   forecastResultsToContextText,
   type ForecastBranch,
 } from "./plot-forecast"
@@ -151,5 +154,49 @@ describe("forecastResultsToContextText 无风险分支", () => {
     const lines = forecastResultsToContextText(results).split("\n")
     expect(lines).toHaveLength(2)
     expect(lines[0]).toBe("- [可推进] b1（支线 s1）：无预检风险")
+  })
+})
+
+describe("MOD-16 Future Branching 多线推演（2-5 分支 / 概率 / 冲突风险 / 正史过期）", () => {
+  it("2-5 条分支归一化概率、计算冲突风险分并支持正史变更 staleByCanonChange 标脏", () => {
+    const store = makeStore([
+      makeSubplot({ id: "s1", title: "青铜钥匙案", startChapter: 1, relatedCharacters: ["林渊"] }),
+      makeSubplot({ id: "s2", title: "旧巷追踪", startChapter: 2, relatedCharacters: ["沈鸢"] }),
+    ])
+    const report = forecastFutureBranches(
+      store,
+      [
+        branch({ id: "b1", subplotId: "s1", projectedChapter: 5, probability: 0.7, canonEntities: ["林渊"] }),
+        branch({ id: "b2", subplotId: "s2", projectedChapter: 5, probability: 0.3, canonEntities: ["沈鸢"] }),
+      ],
+      { canonChange: { changedEntities: ["林渊"] } },
+    )
+
+    expect(report.branches.length).toBeGreaterThanOrEqual(MIN_FUTURE_BRANCHES)
+    expect(report.branches.length).toBeLessThanOrEqual(MAX_FUTURE_BRANCHES)
+    expect(report.truncated).toBe(false)
+    const probSum = report.branches.reduce((s, b) => s + b.probability, 0)
+    expect(probSum).toBeCloseTo(1, 2)
+    expect(report.branches[0]?.staleByCanonChange).toBe(true)
+    expect(report.branches[1]?.staleByCanonChange).toBe(false)
+    expect(report.staleCount).toBe(1)
+    expect(report.branches[0]?.conflictRiskScore).toBeGreaterThan(0)
+
+    const rendered = forecastResultsToContextText(report.branches)
+    expect(rendered).toContain("正史变更已过期")
+    expect(rendered).toContain("概率")
+  })
+
+  it("单分支自动补齐至 2 条对比分支，超 5 条分支确定性截断至 5 条", () => {
+    const store = makeStore([makeSubplot({ id: "s1" })])
+    const padded = forecastFutureBranches(store, [branch({ id: "single", subplotId: "s1", projectedChapter: 4 })])
+    expect(padded.branches).toHaveLength(2)
+
+    const many = Array.from({ length: 7 }, (_, i) =>
+      branch({ id: `m-${i}`, subplotId: "s1", projectedChapter: 4 + i, probability: 0.1 * (i + 1) }),
+    )
+    const capped = forecastFutureBranches(store, many)
+    expect(capped.branches).toHaveLength(MAX_FUTURE_BRANCHES)
+    expect(capped.truncated).toBe(true)
   })
 })

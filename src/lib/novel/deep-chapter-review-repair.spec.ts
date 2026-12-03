@@ -1715,3 +1715,53 @@ describe("G4 Stage 5 & Stage 5.7 爽感节奏专项提分指令集成", () => {
     expect(highPrompts[0]).not.toContain(THRILL_PACING_DIRECTIVE_HEADER)
   })
 })
+
+describe("MOD-09 Stage 5 Arbiter hot_fix vs revise 分诊路由", () => {
+  it("局部 anti_ai 错误走 hot_fix 局部热修指令且 repairScope=hot_fix；P0 consistency 走 revise", async () => {
+    const draft = chapterText("热修路由正文，")
+    const antiAiError: NovelReviewResult = {
+      severity: "error",
+      type: "anti_ai",
+      message: "第2段出现机械重复表达",
+      evidence: "第2段",
+      relatedMemory: "",
+      suggestion: "仅微调第2段句式",
+    }
+    let stage4Calls = 0
+    const hotPrompts: string[] = []
+    const hotCallbacks = makeCallbacks()
+    const hotRes = await runReviewAndRepair(
+      makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
+      makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
+      {
+        buildContextPack: vi.fn(async () => ({})),
+        contextPackToPrompt: vi.fn(() => ""),
+        reviewChapter: vi.fn(async () => (stage4Calls++ === 0 ? [antiAiError] : [])),
+        streamChat: vi.fn(async (_cfg: LlmConfig, messages: ChatMessage[], cbs: StreamCallbacks) => {
+          hotPrompts.push(messages.map((m) => (typeof m.content === "string" ? m.content : "")).join("\n"))
+          cbs.onToken(`${draft}\n第2段微调完成。`)
+          cbs.onDone()
+        }),
+      } as unknown as DeepChapterGenerationDeps,
+      undefined,
+      hotCallbacks.callbacks,
+      CONTEXT_PACK,
+      draft,
+      undefined,
+      LLM,
+      "大纲提示",
+      "上下文提示",
+      "任务书",
+      DEFAULT_CHAPTER_LENGTH_SPEC,
+      undefined,
+      vi.fn(),
+    )
+
+    expect(hotRes.repairScope).toBe("hot_fix")
+    expect(hotPrompts[0]).toContain("【Arbiter 局部热修指令 (hot_fix)】")
+    expect(hotCallbacks.thinking.some((t) => t.includes("局部热修 (hot_fix)"))).toBe(true)
+
+    const revRes = await runRepair({ draft, errCalls: 1 })
+    expect(revRes.result.repairScope).toBe("revise")
+  })
+})

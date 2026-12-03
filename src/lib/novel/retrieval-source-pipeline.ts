@@ -8,10 +8,30 @@
  */
 import { RETRIEVAL_SOURCE_TIMEOUT_MS } from "./retrieval-budget"
 import type { NovelSearchResult } from "./search-adapter"
+import { isChapterSourceTainted, type SourceTaintLedger } from "./source-taint-tracker"
 
 export type RankedNovelSearchResult = NovelSearchResult & {
   sourceRank: number
+  needs_review?: boolean
+  taintReasons?: readonly string[]
+  dirtySources?: readonly string[]
 }
+
+export type AuditableRetrievalResult = NovelSearchResult & {
+  needs_review?: boolean
+  taintReasons?: readonly string[]
+  dirtySources?: readonly string[]
+}
+
+export interface DeduplicateRetrievalOptions {
+  taintLedger?: SourceTaintLedger | null
+  taintedPaths?: ReadonlySet<string>
+  demoteTainted?: boolean
+  excludeTaintedFromDirectPool?: boolean
+}
+
+/** 污点条目 RRF 降权系数（确保不进入前排直通注入池）。 */
+export const TAINTED_RRF_WEIGHT_FACTOR = 0.1
 export const SOURCE_RRF_K_DEFAULT = 60
 /** R0-d：单源封顶收编到 retrieval-budget（数值不变，2500ms）。 */
 export const SEARCH_SOURCE_TIMEOUT_MS = RETRIEVAL_SOURCE_TIMEOUT_MS
@@ -61,9 +81,11 @@ export function rankSourceResults(items: NovelSearchResult[]): RankedNovelSearch
 export function deduplicateResults(
   results: RankedNovelSearchResult[],
   rrfK: number = SOURCE_RRF_K_DEFAULT,
-): NovelSearchResult[] {
+  options?: DeduplicateRetrievalOptions,
+): AuditableRetrievalResult[] {
+  const demoteTainted = options?.demoteTainted !== false
   const fused = new Map<string, {
-    result: NovelSearchResult
+    result: AuditableRetrievalResult
     fusionScore: number
     /** 单源同路径取最高 RRF 贡献（不叠加），跨源正常叠加（R2-M08）。 */
     perSourceBest: Map<NovelSearchResult["type"], number>
@@ -71,15 +93,23 @@ export function deduplicateResults(
     bestRelevance: number
     bestRank: number
     bestTypePriority: number
+    tainted: boolean
   }>()
 
   for (const r of results) {
     const sourceRank = Math.max(0, r.sourceRank)
-    /* v8 ignore next */
-    const weight = SOURCE_WEIGHTS[r.type] ?? 0.8
-    const contribution = weight / (rrfK + sourceRank + 1)
     const key = normalizeResultPath(r.path)
-    const cleanResult = toPublicResult(r)
+    const taintEntry = isChapterSourceTainted(options?.taintLedger, r.path)
+    const isTainted = Boolean(r.needs_review || options?.taintedPaths?.has(key) || taintEntry)
+    const taintReasons = r.taintReasons ?? taintEntry?.taintReasons
+    const dirtySources = r.dirtySources ?? taintEntry?.dirtySources
+    /* v8 ignore next */
+    const baseWeight = SOURCE_WEIGHTS[r.type] ?? 0.8
+    const weight = isTainted && demoteTainted ? baseWeight * TAINTED_RRF_WEIGHT_FACTOR : baseWeight
+    const contribution = weight / (rrfK + sourceRank + 1)
+    const cleanResult = toPublicResult(
+      isTainted ? { ...r, needs_review: true, ...(taintReasons?.length ? { taintReasons } : {}), ...(dirtySources?.length ? { dirtySources } : {}) } : r,
+    )
     const existing = fused.get(key)
 
     if (!existing) {
@@ -92,8 +122,22 @@ export function deduplicateResults(
         bestRelevance: r.relevance,
         bestRank: sourceRank,
         bestTypePriority: SOURCE_TIE_PRIORITY[r.type] ?? 9, /* v8 ignore start */ /* v8 ignore stop */
+        tainted: isTainted,
       })
       continue
+    }
+
+    if (isTainted && !existing.tainted) {
+      existing.tainted = true
+      existing.result = {
+        ...existing.result,
+        needs_review: true,
+        ...(taintReasons?.length ? { taintReasons } : {}),
+        ...(dirtySources?.length ? { dirtySources } : {}),
+      }
+      if (demoteTainted) {
+        existing.fusionScore *= TAINTED_RRF_WEIGHT_FACTOR
+      }
     }
 
     const prevSourceContribution = existing.perSourceBest.get(r.type)
@@ -105,7 +149,9 @@ export function deduplicateResults(
       existing.fusionScore += contribution - prevSourceContribution
     }
     if (shouldReplaceRepresentative(existing, r, contribution)) {
-      existing.result = cleanResult
+      existing.result = existing.tainted
+        ? { ...cleanResult, needs_review: true, ...(taintReasons?.length ? { taintReasons } : {}), ...(dirtySources?.length ? { dirtySources } : {}) }
+        : cleanResult
       existing.bestContribution = contribution
       existing.bestRelevance = r.relevance
       existing.bestRank = sourceRank
@@ -113,33 +159,66 @@ export function deduplicateResults(
     }
   }
 
-  return Array.from(fused.values())
-    .sort((a, b) => {
-      if (b.fusionScore !== a.fusionScore) return b.fusionScore - a.fusionScore
-      if (b.bestRelevance !== a.bestRelevance) return b.bestRelevance - a.bestRelevance
-      if (a.bestRank !== b.bestRank) return a.bestRank - b.bestRank
-      /* v8 ignore next */
-      if (a.bestTypePriority !== b.bestTypePriority) return a.bestTypePriority - b.bestTypePriority
-      /* v8 ignore next */
-      return a.result.title.localeCompare(b.result.title)
-    })
-    .map((item) => ({
-      ...item.result,
-      relevance: Math.round(item.fusionScore * 1_000_000) / 1_000_000,
-    }))
+  const ordered = Array.from(fused.values()).sort((a, b) => {
+    if (a.tainted !== b.tainted) return a.tainted ? 1 : -1
+    if (b.fusionScore !== a.fusionScore) return b.fusionScore - a.fusionScore
+    if (b.bestRelevance !== a.bestRelevance) return b.bestRelevance - a.bestRelevance
+    if (a.bestRank !== b.bestRank) return a.bestRank - b.bestRank
+    /* v8 ignore next */
+    if (a.bestTypePriority !== b.bestTypePriority) return a.bestTypePriority - b.bestTypePriority
+    /* v8 ignore next */
+    return a.result.title.localeCompare(b.result.title)
+  })
+
+  const visible = options?.excludeTaintedFromDirectPool ? ordered.filter((item) => !item.tainted) : ordered
+  return visible.map((item) => ({
+    ...item.result,
+    relevance: Math.round(item.fusionScore * 1_000_000) / 1_000_000,
+  }))
+}
+
+/**
+ * 将去重排序后的结果拆分为「前排直通注入池 (directPool)」与「污点滞留池 (taintedHoldout)」，
+ * 确保 `needs_review: true` 章节不进入默认直通上下文且状态标志可审计保留。
+ */
+export function partitionDirectInjectionPool(
+  results: readonly AuditableRetrievalResult[],
+  taintLedger?: SourceTaintLedger | null,
+): { directPool: AuditableRetrievalResult[]; taintedHoldout: AuditableRetrievalResult[] } {
+  const directPool: AuditableRetrievalResult[] = []
+  const taintedHoldout: AuditableRetrievalResult[] = []
+  for (const item of results) {
+    const taintEntry = isChapterSourceTainted(taintLedger, item.path)
+    if (item.needs_review || taintEntry) {
+      taintedHoldout.push({
+        ...item,
+        needs_review: true,
+        ...(item.taintReasons?.length ? {} : taintEntry?.taintReasons.length ? { taintReasons: taintEntry.taintReasons } : {}),
+        ...(item.dirtySources?.length ? {} : taintEntry?.dirtySources.length ? { dirtySources: taintEntry.dirtySources } : {}),
+      })
+    } else {
+      directPool.push(item)
+    }
+  }
+  return { directPool, taintedHoldout }
 }
 
 export function normalizeResultPath(path: string): string {
   return path.replace(/\\/g, "/").toLowerCase()
 }
 
-export function toPublicResult(result: NovelSearchResult): NovelSearchResult {
+export function toPublicResult(
+  result: NovelSearchResult & { needs_review?: boolean; taintReasons?: readonly string[]; dirtySources?: readonly string[] },
+): AuditableRetrievalResult {
   return {
     type: result.type,
     path: result.path,
     title: result.title,
     snippet: result.snippet,
     relevance: result.relevance,
+    ...(result.needs_review ? { needs_review: true } : {}),
+    ...(result.needs_review && result.taintReasons?.length ? { taintReasons: [...result.taintReasons] } : {}),
+    ...(result.needs_review && result.dirtySources?.length ? { dirtySources: [...result.dirtySources] } : {}),
   }
 }
 

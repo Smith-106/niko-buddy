@@ -1,4 +1,10 @@
 import { createAtomicJsonStore } from "./projection-store"
+import {
+  extractResourceFlowEvents,
+  reconcileResourceFlowEvents,
+  type ResourceBalanceDiscrepancy,
+  type ResourceFlowEvent,
+} from "./numeric-fact-checker"
 
 /**
  * R4 (S4 / ANL-013): ResourceLedger projection —物品归属转移时序账本.
@@ -27,6 +33,16 @@ export interface ResourceTransfer {
   fromHolder: string
   /** New holder (canonical name). */
   toHolder: string
+  /** MOD-02 additive: 数量增量 (+N 获取 / -N 消耗)。 */
+  delta?: number
+  /** MOD-02 additive: 计量单位（如 枚 / 发 / 两）。 */
+  unit?: string
+  /** MOD-02 additive: 账目条目类型（盘点硬锚点 / 获取 / 消耗 / 归属转移）。 */
+  kind?: "stock" | "gain" | "loss" | "transfer"
+  /** MOD-02 additive: 盘点句结余硬锚点。 */
+  stockBalance?: number
+  /** MOD-02 additive: 脱敏来源依据。 */
+  evidence?: string
 }
 
 export interface ResourceEntry {
@@ -40,6 +56,12 @@ export interface ResourceEntry {
   transferredFrom?: string
   /** Append-only transfer history (oldest first). */
   transferHistory: ResourceTransfer[]
+  /** MOD-02 additive: 数量计量单位。 */
+  unit?: string
+  /** MOD-02 additive: 最新账面结余数量。 */
+  currentBalance?: number
+  /** MOD-02 additive: 最近对账章号。 */
+  lastAuditedChapter?: number
 }
 
 export interface ResourceLedgerStore {
@@ -86,7 +108,143 @@ export function resourceLedgerToContextText(store: ResourceLedgerStore): string 
       if (!e.currentHolder) return `- ${e.item}：无主`
       const last = e.transferHistory[e.transferHistory.length - 1]
       const since = last ? `（第${last.fromChapter}章转手）` : `（第${e.acquiredChapter}章获得）`
-      return `- ${e.item}：持有者 ${e.currentHolder}${since}`
+      const balanceSuffix = e.currentBalance !== undefined ? `，结余 ${e.currentBalance}${e.unit ?? ""}` : ""
+      return `- ${e.item}：持有者 ${e.currentHolder}${since}${balanceSuffix}`
     })
     .join("\n")
+}
+
+export interface ChapterResourceDraftInput {
+  chapter: number
+  text: string
+}
+
+export interface ResourceLedgerReconcileInput {
+  store?: ResourceLedgerStore
+  chapters?: readonly ChapterResourceDraftInput[]
+  knownSubjects?: readonly string[]
+}
+
+export interface ResourceLedgerReconcileResult {
+  ok: boolean
+  discrepancies: ResourceBalanceDiscrepancy[]
+  updatedStore: ResourceLedgerStore
+  checkedPairs: number
+  balancedPairs: number
+}
+
+function isLedgerStoreInput(value: unknown): value is ResourceLedgerStore {
+  return Boolean(value && typeof value === "object" && "entries" in value && Array.isArray((value as ResourceLedgerStore).entries))
+}
+
+function storeToFlowEvents(store: ResourceLedgerStore): ResourceFlowEvent[] {
+  const events: ResourceFlowEvent[] = []
+  let offset = 0
+  for (const entry of store.entries) {
+    for (const tr of entry.transferHistory) {
+      if (tr.kind !== "stock" && tr.kind !== "gain" && tr.kind !== "loss") continue
+      const amount = tr.kind === "stock"
+        ? (tr.stockBalance ?? Math.abs(tr.delta ?? 0))
+        : Math.abs(tr.delta ?? 0)
+      const delta = tr.kind === "loss" ? -amount : tr.kind === "gain" ? amount : 0
+      const subject = tr.toHolder || tr.fromHolder || entry.currentHolder || "未知"
+      events.push({
+        chapter: tr.fromChapter,
+        offset: offset++,
+        subject,
+        resource: entry.item,
+        unit: tr.unit ?? entry.unit ?? "",
+        kind: tr.kind,
+        amount,
+        delta,
+        rawValue: String(amount),
+        evidence: tr.evidence ?? `ch${tr.fromChapter}:${entry.item}`,
+      })
+    }
+  }
+  return events
+}
+
+function foldFlowEventsIntoStore(
+  baseStore: ResourceLedgerStore,
+  events: readonly ResourceFlowEvent[],
+): ResourceLedgerStore {
+  const entries: ResourceEntry[] = baseStore.entries.map((e) => ({
+    ...e,
+    transferHistory: [...e.transferHistory],
+  }))
+  const byKey = new Map<string, ResourceEntry>()
+  for (const entry of entries) {
+    byKey.set(`${entry.currentHolder}|${entry.item}`, entry)
+  }
+
+  for (const ev of events) {
+    const itemName = ev.resource !== ev.unit ? ev.resource : `${ev.unit}库存`
+    const key = `${ev.subject}|${itemName}`
+    let entry = byKey.get(key)
+    if (!entry) {
+      entry = {
+        item: itemName,
+        currentHolder: ev.subject,
+        acquiredChapter: ev.chapter,
+        transferHistory: [],
+        unit: ev.unit,
+        currentBalance: 0,
+        lastAuditedChapter: ev.chapter,
+      }
+      entries.push(entry)
+      byKey.set(key, entry)
+    }
+    const transfer: ResourceTransfer = {
+      fromChapter: ev.chapter,
+      fromHolder: ev.kind === "loss" ? ev.subject : "",
+      toHolder: ev.kind === "loss" ? "" : ev.subject,
+      delta: ev.delta,
+      unit: ev.unit,
+      kind: ev.kind,
+      ...(ev.kind === "stock" ? { stockBalance: ev.amount } : {}),
+      evidence: ev.evidence,
+    }
+    entry.transferHistory.push(transfer)
+    entry.unit = ev.unit
+    entry.lastAuditedChapter = ev.chapter
+    entry.currentBalance = ev.kind === "stock" ? ev.amount : (entry.currentBalance ?? 0) + ev.delta
+  }
+
+  return { entries, lastUpdated: new Date().toISOString() }
+}
+
+/**
+ * 跨章盘点句 + 动作增减算术硬账对账：校验 `前章结余 + 本章净增减 === 本章盘点库存`。
+ */
+export function reconcileResourceLedgerAcrossChapters(
+  input: ResourceLedgerStore | readonly ChapterResourceDraftInput[] | ResourceLedgerReconcileInput,
+  knownSubjects: readonly string[] = [],
+): ResourceLedgerReconcileResult {
+  const normalized: ResourceLedgerReconcileInput = Array.isArray(input)
+    ? { chapters: input as readonly ChapterResourceDraftInput[], knownSubjects }
+    : isLedgerStoreInput(input)
+      ? { store: input, knownSubjects }
+      : (input as ResourceLedgerReconcileInput)
+
+  const baseStore = normalized.store ?? createEmptyResourceLedgerStore()
+  const subjects = [...(normalized.knownSubjects ?? knownSubjects)]
+  const chapterEvents: ResourceFlowEvent[] = []
+  for (const ch of normalized.chapters ?? []) {
+    chapterEvents.push(...extractResourceFlowEvents(ch.text, ch.chapter, subjects))
+  }
+  const storeEvents = storeToFlowEvents(baseStore)
+  const combinedEvents = [...storeEvents, ...chapterEvents]
+  const report = reconcileResourceFlowEvents(combinedEvents)
+  const updatedStore = chapterEvents.length > 0
+    ? foldFlowEventsIntoStore(baseStore, chapterEvents)
+    : baseStore
+
+  return {
+    ok: report.discrepancies.length === 0,
+    discrepancies: report.discrepancies,
+    updatedStore,
+    checkedPairs: report.checkedPairs,
+    balancedPairs: report.balancedPairs,
+  }
 }

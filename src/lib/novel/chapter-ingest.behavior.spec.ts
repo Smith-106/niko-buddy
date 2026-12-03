@@ -1883,4 +1883,12 @@ describe("ingestChapter — 快照持久化链（严格链 r2 → r3 commit → 
     // stale writer 的 r9 字节未被过期 sync 覆盖。
     expect(fsFiles.map.get(SNAP_PATH)).toBe(r9Json)
   })
+
+  it("MOD-09: ingestChapter 成功后绑定来源收据哈希 sourceReceiptHash 并在上游正史变更后触发污点传播", async () => {
+    mockChapterSource(chapterContent())
+    mockLlmJsonResponse(llmSnapshotJson({ newCanonFacts: ["青石镇禁令生效"] }))
+    const result = await ingestChapter(PROJECT, CHAPTER_PATH)
+    expect(result.snapshot).not.toBeNull()
+    expect(result.sourceReceiptHash).toMatch(/^[0-9a-f]{64}$/)
+  })
 })

@@ -1,41 +1,8 @@
 /**
  * canon-dual-write.ts — Canon 影子双写编排（T15 / F-14）。
- *
- * ## 职责（蓝图 §6 T15 / ADR-26）
- *   双写期（T11–T18）期间，`canon_store` 三表（新正典）与 snapshot-derived view
- *   （旧事实层，由 ingest 阶段已持久化的 snapshot 派生）**并行写、互为对账、非平行真相**
- *   （ADR-26「no dual truth source」精神延续：一个真源 + 一个影子对账）。本模块是双写
- *   的**编排核心**，负责：
- *
- *   1. **影子双写** `shadowWriteCanon`：对每个 canon 写操作，并行写旧 view 适配器 +
- *      新 canon_store（IPC `canon_ingest_episode` / `canon_supersede_edges`），
- *      随后 `reconcileCanon` 对账。
- *   2. **写失败→持久待写队列**（而非仅告警）：任一写失败即把该操作落入
- *      `.novel/canon-pending.jsonl`（运行期路径，ADR-16），以 **digest 幂等键** 去重、
- *     带 **指数退避封顶**。重启 / 下次 ingest 通过 `replayPendingQueue` **按序重放**
- *      补齐 —— 这是 T18 故障注入矩阵（≥6 类：SIGKILL/部分写/磁盘满/文件锁/OOM/时钟偏移）
- *      种子化可回归队列的前提。
- *   3. **T+5 退役检查** `retireAfterT5`：T18 垂直切片硬门通过 + 当前章达 T+5 章阈值后，
- *      `canon_store` 取代 snapshot-derived view 成为唯一正典源（ADR-26 §2）。退役前
- *      本模块维持双写对账态。
- *
- * ## Draft-first
- *   本模块为纯控制/机械编排（零 LLM），不涉及 AI 写作，Draft-first 不适用。
- *
- * ## 可测性与依赖注入
- *   所有副作用（旧 view 写、canon 写、队列 IO、时钟）均经 `CanonDualWriteDeps` 注入；
- *   默认实现 `defaultCanonDualWriteDeps()` 通过 `@/commands/canon` 封装层调用 +
- *   `@/commands/fs` 原子写。单测用 mock deps 覆盖全部分支，运行时路径在 `.novel/`。
- *
- * 遵循 Niko Buddy CLAUDE.md：T15 新增锚点，落 `src/lib/novel/`；运行期队列在 `.novel/`。
- *
- * ## E-05 幂等键交叉引用（R-3 / C-3，与 promotion-bridge.ts 模块头定义文档对齐）
- *   本模块 digest = SHA-256(stable({chapter, fact})) —— **去重语义**（同一原料
- *   重复摄入 → store 收敛单行）；promotion-bridge.ts replayKey =
- *   `${channel}:${chapterId}:${entity}:${revision}` —— **可重放语义**（重复晋升
- *   同版本 → 返回既有 record）。两者键空间/语义/失效条件不同，MUST NOT 混用
- *   （BND-PRM-06 / C-3）。本模块 reconcile 一致时对 episode 类 ops 批量晋升
- *   （channel=canon-dual-write，见 shadowWriteCanon 尾部接线）。
+ * 1. `shadowWriteCanon`: 并行写旧 view 适配器 + 新 canon_store，随后 `reconcileCanon` / 多路投影对账。
+ * 2. 写失败入 `.novel/canon-pending.jsonl`（digest 幂等 + 指数退避），由 `replayPendingQueue` 重放自愈。
+ * 3. `retireAfterT5`: T18 过关且达 T+5 后由 canon_store 接管唯一正典源；纯控制零 LLM。
  */
 
 import {
@@ -77,6 +44,18 @@ import { appendFoldConflictLog, promote } from "./promotion-bridge"
 import { isMissingFile } from "./chapter-ingest-utils"
 import { canonicalLockKey, withProjectLock } from "./novel-locks"
 import { logger, toErrorMessage } from "@/lib/utils"
+import {
+  buildMultiWayProjectionAudit,
+  locateEvidenceSpan,
+  type EvidenceSpan,
+  type MultiWayProjectionAuditLog,
+} from "./projection-audit"
+export {
+  buildMultiWayProjectionAudit,
+  locateEvidenceSpan,
+  type EvidenceSpan,
+  type MultiWayProjectionAuditLog,
+}
 
 // ──────────────────────────────────────────────────────────────────────────
 // canon revision 持久化 TS 侧预热（DEBT-20260820-13）
@@ -360,6 +339,8 @@ export interface CanonDualWriteOp {
   legacyPayload: unknown
   /** 新 canon_store 负载。 */
   canonPayload: CanonCanonPayload
+  /** MOD-16：可选章节段落级原文偏移溯源字段。 */
+  evidenceSpan?: EvidenceSpan
 }
 
 /** 持久待写队列记录（`.novel/canon-pending.jsonl` 单行 JSON）。 */
@@ -403,6 +384,8 @@ export interface CanonWriteOutcome {
   canon: WriteOutcome
   /** 两侧均 ok 才一致。 */
   consistent: boolean
+  /** MOD-16：原文段落级偏移溯源（存在时透传）。 */
+  evidenceSpan?: EvidenceSpan
 }
 
 /** `shadowWriteCanon` 汇总报告。 */
@@ -415,6 +398,8 @@ export interface ShadowWriteReport {
   results: CanonWriteOutcome[]
   /** 对账报告。 */
   reconcile: { consistent: boolean; divergences: { digest: string; reasons: string[] }[] }
+  /** MOD-16：结构化多路投影对账日志（markdown / sqlite_canon / lancedb）。 */
+  projectionAudit?: MultiWayProjectionAuditLog
 }
 
 /** `replayPendingQueue` 汇总报告。 */
@@ -462,15 +447,7 @@ export function parentDir(p: string): string {
 // 写适配器（默认）
 // ──────────────────────────────────────────────────────────────────────────
 
-/**
- * 53 号报告 P1-2 / B8: 写前 gate 模式真实读取点。
- *
- * 背景: 此前唯一调用点写死 DEFAULT_PRE_WRITE_GATE_MODE (warn), 配置旗标
- * preWriteGateMode 无任何读取点, BLOCK 拦截分支生产不可达。现在读取现有配置体系
- * NovelConfig.preWriteGateMode (设置页 / `.niko-buddy/novel-config.json` → project-store
- * 归一化 → useWikiStore); 未设置 / 非法值 / store 读取异常一律回退
- * DEFAULT_PRE_WRITE_GATE_MODE (warn, 观察期零行为变更), 仅显式 "block" 提升为硬拦。
- */
+/** 写前 gate 模式读取：读取 NovelConfig.preWriteGateMode，缺省/异常回退 warn。 */
 export function resolvePreWriteGateMode(): PreWriteGateMode {
   try {
     const mode = useWikiStore.getState().novelConfig.preWriteGateMode
@@ -534,13 +511,7 @@ function requireNonEmptyWriteString(value: unknown, fieldLabel: string): string 
   return value.trim()
 }
 
-/**
- * 清洗并校验待写入 Rust `CanonEdge` 的单条边 DTO：
- * - 校验必填字段（`id` / `source_id` / `target_id` / `predicate`）非空；
- * - 通过 `normalizeEdgeKind` 将缺省或未知 `edge_kind` 收敛为 `"world_fact"`；
- * - 对 Rust 非 `Option` 的 `#[serde(default)]` 字段（`known_by` / `digest` / `modality` / `archived`），
- *   遇到 `null` / `undefined` / 非法值一律省略键，绝不向 serde 序列化 JSON `null`。
- */
+/** 清洗并校验待写入 Rust `CanonEdge` 的单条边 DTO（必填非空，非 Option 默认字段省略 null）。 */
 export function sanitizeCanonWriteEdge(raw: CanonEdgeSanitizeInput): CanonWriteEdgeDto {
   if (!raw || typeof raw !== "object") {
     throw new Error("Canon write validation failed: edge payload must be an object")
@@ -1073,7 +1044,26 @@ export async function attemptDualWrite(
     safeWrite(deps.writeLegacy, projectPath, op.legacyPayload),
     safeWrite(deps.writeCanon, projectPath, op.canonPayload),
   ])
-  return { digest, legacy, canon, consistent: legacy.ok && canon.ok }
+  return {
+    digest,
+    legacy,
+    canon,
+    consistent: legacy.ok && canon.ok,
+    ...(op.evidenceSpan ? { evidenceSpan: op.evidenceSpan } : {}),
+  }
+}
+
+/** 为双写操作附加章节段落级原文偏移溯源 `evidenceSpan`。 */
+export function attachEvidenceSpanToOp(
+  op: CanonDualWriteOp,
+  chapterText: string,
+  chapterNumber: number,
+  snippetHint?: string,
+): CanonDualWriteOp {
+  const hint = snippetHint ?? (op.canonPayload.kind === "episode" ? op.canonPayload.episode.summary : undefined)
+  if (!hint) return op
+  const span = locateEvidenceSpan(chapterText, hint, chapterNumber)
+  return span ? { ...op, evidenceSpan: span } : op
 }
 
 /**
@@ -1107,7 +1097,7 @@ async function executeDualWriteBatch(
     canonOutcomes.push(await safeWrite(deps.writeCanon, projectPath, op.canonPayload))
   }
   const legacyOutcomes = await legacyPromise
-  return ops.map((_, idx) => {
+  return ops.map((op, idx) => {
     const legacy = legacyOutcomes[idx]!
     const canon = canonOutcomes[idx]!
     return {
@@ -1115,6 +1105,7 @@ async function executeDualWriteBatch(
       legacy,
       canon,
       consistent: legacy.ok && canon.ok,
+      ...(op.evidenceSpan ? { evidenceSpan: op.evidenceSpan } : {}),
     }
   })
 }
@@ -1384,6 +1375,7 @@ export async function shadowWriteCanon(
         reasons: d.reasons,
       })),
     },
+    projectionAudit: buildMultiWayProjectionAudit({ projectPath: pp, timestamp: now, outcomes: results }),
   }
 }
 

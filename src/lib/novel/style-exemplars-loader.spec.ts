@@ -24,6 +24,8 @@ import {
   loadStyleExemplars,
   markStyleExemplar,
   pickTopKExemplars,
+  selectDualModeExemplars,
+  evaluateStyleDimensions24,
   STYLE_EXEMPLARS_TOP_K,
   STYLE_EXEMPLAR_TEXT_MAX_CHARS,
   updateStyleExemplar,
@@ -473,5 +475,30 @@ it("exemplarEnabled flag default true — verified via DEFAULT_NOVEL_CONFIG (TAS
 
     fsMocks.readFile.mockResolvedValueOnce("{corrupt")
     await expect(deleteStyleExemplar("/Proj", "e2")).rejects.toThrow("style exemplars file is corrupt")
+  })
+
+  it("MOD-03 selectDualModeExemplars 与 pickTopKExemplars 共存且支持配对双态输出", () => {
+    const exemplars: StyleExemplar[] = [
+      {
+        exemplarId: "col1",
+        chapterId: "ch1",
+        text: "「你咋才来呀！快坐下呗，再磨蹭茶都要凉啦！」",
+        markType: "voice",
+        createdAt: "2026-12-01T00:00:00Z",
+      },
+      {
+        exemplarId: "nar1",
+        chapterId: "ch1",
+        text: "深秋的冷雨沿着青石阶缓缓流淌，远处檐角悬着的旧灯笼在夜风里轻轻晃动，将巷口那块斑驳界碑映得忽明忽暗。",
+        markType: "style",
+        createdAt: "2026-12-01T00:01:00Z",
+      },
+    ]
+    expect(pickTopKExemplars(exemplars, 2)).toHaveLength(2)
+    const dual = selectDualModeExemplars(exemplars, { pairCount: 1 })
+    expect(dual.hasCompletePair).toBe(true)
+    expect(dual.paired.map((p) => p.beatMode)).toEqual(["colloquialShortBeat", "narrativeLongSentence"])
+    const dimReport = evaluateStyleDimensions24(exemplars.map((e) => e.text).join("\n"))
+    expect(dimReport.dimensionCount).toBe(24)
   })
 })

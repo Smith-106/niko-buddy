@@ -44,6 +44,7 @@ import {
 } from "./deep-chapter-decision-gates"
 import { parseLiteraryContractFromTaskBrief } from "./literary-contract"
 import { buildThrillPacingRepairDirective } from "./thrill-pacing-repair"
+import { triageInterventionScope, type ArbiterInterventionScope } from "./arbiter-triage"
 import {
   buildDeepChapterRevisionPrompt,
 } from "./deep-chapter-prompts"
@@ -182,6 +183,30 @@ interface ReviewAndRepairResult {
   semanticallyReviewedContent?: string
   /** DC-2 / W2-1: 最新六维评审结果映射，透传至阶段7.6及 status.json。 */
   dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
+  /** MOD-09 Arbiter 分诊出的最终返修粒度（hot_fix / revise）。 */
+  repairScope?: ArbiterInterventionScope
+}
+
+function resolveStage5TriagePrompt(
+  basePrompt: string,
+  thrillPacing: string,
+  issues: readonly NovelReviewResult[],
+  currentContent: string,
+): { scope: ArbiterInterventionScope; prompt: string; stageLabel: string } {
+  const totalParagraphs = currentContent.split(/\n+/).filter((p) => p.trim().length > 0).length
+  const triage = triageInterventionScope({ issues, totalParagraphs })
+  if (triage.scope === "hot_fix" && triage.directive) {
+    return {
+      scope: "hot_fix",
+      prompt: [basePrompt, triage.directive, thrillPacing].filter(Boolean).join("\n\n"),
+      stageLabel: "阶段5：自动返修（局部热修 hot_fix）",
+    }
+  }
+  return {
+    scope: "revise",
+    prompt: thrillPacing ? `${basePrompt}\n\n${thrillPacing}` : basePrompt,
+    stageLabel: "阶段5：自动返修",
+  }
 }
 
 export async function runReviewAndRepair(
@@ -343,6 +368,7 @@ export async function runReviewAndRepair(
 
   let currentContent = draftContent
   let revised = false
+  let lastRepairScope: ArbiterInterventionScope | undefined
 
   if (hasCheckpointRevision(resumeCheckpoint)) {
     currentContent = resumeCheckpoint.currentContent
@@ -638,17 +664,10 @@ export async function runReviewAndRepair(
     }
 
     const nextRetryCount = retryCount + 1
-    // F-003 (ANL-010): route WARNING-severity findings to the stage-5 repair
-    // loop alongside the error-severity blockingIssues. collectBlockingIssues
-    // stays error-only (warnings never block); collectRepairIssues gathers
-    // the warnings so the repair model can fix non-blocking quality issues
-    // (TS-01: warning dims reach stage-5) in the same pass. Dedup by message
-    // to avoid double-listing an issue that is both blocking and warned.
+    // F-003 (ANL-010): 将 WARNING 与 blockingIssues 合并去重后交 Arbiter 分诊（hot_fix vs revise）。
     const repairIssues = collectRepairIssues(decisionGates, effectiveGenre)
     const revisionIssues = [
       ...blockingIssues,
-      // R4 共识（deepseek+glm）: 旧谓词首个条件 `!repairIssueMessages.has(i.message)` 恒为 false
-      // （repairIssueMessages 正是由 repairIssues 构建的），有效语义就是「不与 blockingIssues 重消息」。
       ...repairIssues.filter((i) => blockingIssues.every((b) => b.message !== i.message)),
     ]
     const stage5ThrillPacing = buildThrillPacingRepairDirective({
@@ -669,17 +688,14 @@ export async function runReviewAndRepair(
       input.novelConfig.autoGenerateChapterTitle,
       await getRevisionOverride(),
     )
+    const stage5Triage = resolveStage5TriagePrompt(stage5BasePrompt, stage5ThrillPacing, revisionIssues, currentContent)
+    lastRepairScope = stage5Triage.scope
     const revisedContent = await collectModelText(
       polishConfig,
-      [{
-        role: "user",
-        content: stage5ThrillPacing
-          ? `${stage5BasePrompt}\n\n${stage5ThrillPacing}`
-          : stage5BasePrompt,
-      }],
+      [{ role: "user", content: stage5Triage.prompt }],
       deps,
       signal,
-      (partial) => callbacks.onThinking?.(formatStageThinking("阶段5：自动返修", partial)),
+      (partial) => callbacks.onThinking?.(formatStageThinking(stage5Triage.stageLabel, partial)),
       {
         max_tokens: lengthSpec.maxOutputTokens,
         temperature: getNovelRoleTemperature("polish"),
@@ -696,9 +712,9 @@ export async function runReviewAndRepair(
     )
     assertNotAborted(signal, USER_ABORT_MESSAGE)
     callbacks.onThinking?.(formatStageThinking(
-      "阶段5：自动返修",
+      stage5Triage.stageLabel,
       [
-        `检测到 ${blockingIssues.length} 个阻断问题，已自动返修第 ${nextRetryCount} 次。`,
+        `检测到 ${blockingIssues.length} 个阻断问题，已执行第 ${nextRetryCount} 次${lastRepairScope === "hot_fix" ? "局部热修" : "自动返修"}。`,
         "",
         formatReviewIssueList(blockingIssues),
         "",
@@ -1128,5 +1144,6 @@ export async function runReviewAndRepair(
     manualHandoff: false,
     semanticallyReviewedContent,
     ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
+    ...(lastRepairScope ? { repairScope: lastRepairScope } : {}),
   }
 }
