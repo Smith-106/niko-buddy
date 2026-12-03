@@ -19,3 +19,16 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+-------------------------------------------------------------------------------
+Upstream Provenance & Third-Party Notices
+-------------------------------------------------------------------------------
+
+- Historical upstream lineage: `nashsu/llm_wiki` (Copyright (C) 2024-2026 Yong Su)
+  -> `Mochocyang/QMAI` (Copyright (C) 2024-2026 Mochocyang, `GPL-3.0`) -> fork at
+  `1fcac3ac` (2026-06-26) -> `Smith-106/niko-buddy` (MIT declared in commit
+  `e3c8c080` on 2026-07-24; LGPL `opencc-js` removed in `25e1b017`).
+- Full provenance ledger, clean-room / relicensing boundary, and pre-commercial
+  distribution checklist: see `docs/legal/UPSTREAM-PROVENANCE-GPL3.md`.
+- Third-party dependency notices and MOD-19 / MOD-20 compliance gates: see
+  workspace `THIRD-PARTY-NOTICES` and `scripts/license-audit.js --check`.
