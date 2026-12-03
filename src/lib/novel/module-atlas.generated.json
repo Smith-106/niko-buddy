@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 5148,
-  "loc": 350493
+  "loc": 350570
  },
  "modules": [
   {
@@ -9551,7 +9551,7 @@
   {
    "p": "src/lib/novel/accept-draft-with-ingest.ts",
    "s": 6,
-   "l": 905,
+   "l": 952,
    "r": true,
    "o": false,
    "x": false,
@@ -15269,7 +15269,7 @@
   {
    "p": "src/lib/novel/projection-audit.ts",
    "s": 7,
-   "l": 355,
+   "l": 360,
    "r": true,
    "o": false,
    "x": false,
@@ -16244,7 +16244,7 @@
   {
    "p": "src/lib/novel/source-taint-tracker.ts",
    "s": 18,
-   "l": 612,
+   "l": 637,
    "r": true,
    "o": false,
    "x": false,
