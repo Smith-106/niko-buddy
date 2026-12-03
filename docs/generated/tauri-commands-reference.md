@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-12-03（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**164**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 注册数：**169**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（164）
+## 注册命令（169）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -168,6 +168,11 @@
 | `vector_trigger_idle_compaction` | vectorstore | ✓ |
 | `vector_upsert_chunks` | vectorstore | ✓ |
 | `safe_fetch_web_page` | web_fetch | ✓ |
+| `wiki_fts_delete` | wiki_fts | ✓ |
+| `wiki_fts_rebuild` | wiki_fts | ✓ |
+| `wiki_fts_search` | wiki_fts | ✓ |
+| `wiki_fts_stats` | wiki_fts | ✓ |
+| `wiki_fts_upsert` | wiki_fts | ✓ |
 | `writer_plugin_install_global` | writer_plugin | ✓ |
 | `writer_plugin_status` | writer_plugin | ✓ |
 | `writer_plugin_sync_project` | writer_plugin | ✓ |

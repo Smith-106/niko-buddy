@@ -29,6 +29,7 @@ import { loadNovelSessionStatus } from "@/lib/novel/novel-session-status"
 // 可读投影幂等门，均在此处接入 diagnostics（检查项 id 见 version/run 健康项）。
 import { structuralFingerprint } from "@/lib/quality/golden-baseline"
 import { loadFtsIndex, rebuildWikiFtsIndex } from "@/lib/novel/fts-index"
+import { getWikiFtsStatsNative } from "@/lib/novel/wiki-fts-native"
 import { loadExportHistoryView } from "@/lib/export/export-history-view"
 import { assessLlmHealth, type LlmHealthStatus } from "@/lib/llm-health"
 import { isTauri } from "@/lib/platform"
@@ -303,12 +304,14 @@ async function indexHealthItem(projectPath: string): Promise<HealthItem> {
   const ev = `${pp}/.niko-buddy/fts-index.json`
   try {
     const idx = await loadFtsIndex(pp)
-    const status: HealthStatus = idx ? "healthy" : "degraded"
+    const nativeStats = idx ? null : await getWikiFtsStatsNative(pp).catch(() => null)
+    const ftsReady = Boolean(idx || nativeStats?.ready)
+    const status: HealthStatus = ftsReady ? "healthy" : "degraded"
     return {
       id: "search_index",
       status,
       objectName: "搜索索引 (FTS)",
-      evidenceSource: ev,
+      evidenceSource: idx ? ev : (nativeStats?.ready && nativeStats.dbPath ? nativeStats.dbPath : ev),
       checkedAt: nowIso(),
       userImpact:
         status === "healthy"
@@ -319,8 +322,10 @@ async function indexHealthItem(projectPath: string): Promise<HealthItem> {
       autoRecoverable: true, // 可重建投影=安全自动恢复
       technicalDetail: idx
         ? `docs=${Object.keys(idx.docs).length} builtAt=${idx.builtAt}`
-        : "index missing/corrupt (loadFtsIndex→null)",
-      errorCode: idx ? undefined : "INDEX_STALE_OR_MISSING",
+        : nativeStats?.ready
+          ? `nativeSqlite=wiki-fts.sqlite docs=${nativeStats.docCount} wikiDir=${nativeStats.wikiDir}`
+          : "index missing/corrupt (loadFtsIndex→null)",
+      errorCode: ftsReady ? undefined : "INDEX_STALE_OR_MISSING",
       recoveries: [
         {
           id: "rebuild-fts",

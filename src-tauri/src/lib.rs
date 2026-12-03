@@ -410,6 +410,11 @@ pub fn run() {
             commands::web_fetch::safe_fetch_web_page,
             commands::reference_pack::reference_pack_inspect,
             commands::reference_pack::reference_pack_search,
+            commands::wiki_fts::wiki_fts_rebuild,
+            commands::wiki_fts::wiki_fts_upsert,
+            commands::wiki_fts::wiki_fts_delete,
+            commands::wiki_fts::wiki_fts_search,
+            commands::wiki_fts::wiki_fts_stats,
         ])
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {

@@ -174,9 +174,13 @@ describe("search-adapter pure helpers", () => {
     expect(isAuthoritativeGenerationPath(`${pp}/wiki/memory/记忆.md`)).toBe(true)
     expect(isAuthoritativeGenerationPath(`${pp}/wiki/chapters/ch-1.md`)).toBe(true)
     expect(isAuthoritativeGenerationPath(`${pp}/wiki/canon.md`)).toBe(true)
+    expect(isAuthoritativeGenerationPath(`${pp}/QM/entities/剑.md`)).toBe(true)
+    expect(isAuthoritativeGenerationPath(`${pp}/QM/chapters/ch-1.md`)).toBe(true)
+    expect(isAuthoritativeGenerationPath(`${pp}/QM/canon.md`)).toBe(true)
     expect(isAuthoritativeGenerationPath(`${pp}/.novel/snapshots/001.snapshot.json`)).toBe(true)
     expect(isAuthoritativeGenerationPath(`${pp}/wiki/sources/原始.md`)).toBe(false)
     expect(isAuthoritativeGenerationPath(`${pp}/wiki/outlines/总大纲.md`)).toBe(false)
+    expect(isAuthoritativeGenerationPath(`${pp}/QM/outlines/总大纲.md`)).toBe(false)
   })
 
   it("isHistoricalProjectionSnippet flags history paths and historical markers", () => {

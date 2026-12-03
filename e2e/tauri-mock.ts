@@ -336,6 +336,36 @@ export const MOCK_INIT = `
             elapsedMs: 4.2,
             hits: [],
           };
+        case "wiki_fts_rebuild":
+          return {
+            indexed: 0,
+            skippedDrafts: 0,
+            errors: [],
+            elapsedMs: 1.0,
+            dbPath: `${(args && args.projectPath) || ""}/.niko-buddy/wiki-fts.sqlite`,
+          };
+        case "wiki_fts_upsert":
+          return {
+            updated: true,
+            skippedDraft: false,
+            relPath: (args && args.filePath) || "",
+            virtualPath: (args && args.filePath) || "",
+          };
+        case "wiki_fts_delete":
+          return {
+            deleted: true,
+            relPath: (args && args.filePath) || "",
+          };
+        case "wiki_fts_search":
+          return [];
+        case "wiki_fts_stats":
+          return {
+            ready: true,
+            docCount: 0,
+            wikiDir: "QM",
+            dbPath: `${(args && args.projectPath) || ""}/.niko-buddy/wiki-fts.sqlite`,
+            updatedAt: 0,
+          };
         default: return null;
       }
     }

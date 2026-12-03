@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
 // 覆盖增补：rebuildWikiFtsIndex 的 IO 层错误路径（wiki 目录不可读 / 单文件读失败 / 无标题回退）。
 // 只用依赖替换拦在 @/commands/fs 边界，被测模块本身与纯函数层不动。
@@ -6,6 +6,10 @@ const fsMocks = vi.hoisted(() => ({
   readFile: vi.fn(),
   listDirectory: vi.fn(),
   writeFileAtomic: vi.fn(),
+}))
+const invokeMock = vi.hoisted(() => vi.fn())
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: (...args: unknown[]) => invokeMock(...args),
 }))
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
@@ -22,6 +26,11 @@ import {
   buildFtsIndex,
   FTS_INDEX_VERSION,
   searchFtsIndex,
+  rebuildWikiFtsNative,
+  searchWikiFtsNative,
+  upsertWikiFtsNative,
+  deleteWikiFtsNative,
+  getWikiFtsStatsNative,
   type FtsIndex,
 } from "./fts-index"
 
@@ -209,5 +218,76 @@ describe("fts-index 覆盖增补：rebuildWikiFtsIndex 的可重建副作用与�
     expect(progress.map((p) => p.completed)).toEqual([0, 1, 2, 3])
     expect(progress[progress.length - 1]!.current).toBe("完成")
     expect(progress[progress.length - 1]!.total).toBe(3)
+  })
+})
+
+describe("Phase 1B 原生 SQLite FTS5 IPC 包装与纯 JS 回退", () => {
+  beforeEach(() => {
+    invokeMock.mockReset()
+    fsMocks.listDirectory.mockReset()
+    fsMocks.readFile.mockReset()
+    fsMocks.writeFileAtomic.mockReset()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it("非 Tauri 环境全部原生入口返回 null", async () => {
+    expect(await rebuildWikiFtsNative("/proj")).toBeNull()
+    expect(await searchWikiFtsNative("/proj", "林晚秋")).toBeNull()
+    expect(await upsertWikiFtsNative("/proj", "/proj/QM/a.md")).toBeNull()
+    expect(await deleteWikiFtsNative("/proj", "/proj/QM/a.md")).toBeNull()
+    expect(await getWikiFtsStatsNative("/proj")).toBeNull()
+    expect(invokeMock).not.toHaveBeenCalled()
+  })
+
+  it("Tauri 环境正常命中原生 FTS5 并校验返回形态", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} })
+    invokeMock.mockImplementation(async (cmd: unknown) => {
+      if (cmd === "wiki_fts_rebuild") {
+        return { indexed: 12, skippedDrafts: 2, errors: [], elapsedMs: 6.4, dbPath: "/proj/.niko-buddy/wiki-fts.sqlite" }
+      }
+      if (cmd === "wiki_fts_search") {
+        return [{ path: "/proj/QM/entities/林晚秋.md", relPath: "entities/林晚秋.md", title: "林晚秋", snippet: "青霜剑", score: 4.5 }]
+      }
+      if (cmd === "wiki_fts_upsert") {
+        return { updated: true, skippedDraft: false, relPath: "entities/林晚秋.md", virtualPath: "/proj/QM/entities/林晚秋.md" }
+      }
+      if (cmd === "wiki_fts_delete") {
+        return { deleted: true, relPath: "entities/林晚秋.md" }
+      }
+      if (cmd === "wiki_fts_stats") {
+        return { ready: true, docCount: 12, wikiDir: "QM", dbPath: "/proj/.niko-buddy/wiki-fts.sqlite", updatedAt: 1700000000 }
+      }
+      return null
+    })
+
+    const rebuilt = await rebuildWikiFtsIndex("/proj")
+    expect(rebuilt).toEqual({ indexed: 12, errors: [] })
+    expect(fsMocks.listDirectory).not.toHaveBeenCalled()
+
+    const hits = await searchWikiFtsNative("/proj", "林晚秋", 5)
+    expect(hits).toHaveLength(1)
+    expect(hits?.[0]?.path).toBe("/proj/QM/entities/林晚秋.md")
+
+    expect((await upsertWikiFtsNative("/proj", "/proj/QM/entities/林晚秋.md"))?.updated).toBe(true)
+    expect((await deleteWikiFtsNative("/proj", "/proj/QM/entities/林晚秋.md"))?.deleted).toBe(true)
+    expect((await getWikiFtsStatsNative("/proj"))?.docCount).toBe(12)
+  })
+
+  it("Tauri stub 异常形态（如 skipped: true）或报错时优雅返回 null 并回退 JS FTS 重建", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} })
+    invokeMock.mockResolvedValue({ skipped: true })
+    expect(await getWikiFtsStatsNative("/proj")).toBeNull()
+    expect(await searchWikiFtsNative("/proj", "林晚秋")).toBeNull()
+
+    fsMocks.listDirectory.mockResolvedValue([{ name: "hero.md", path: "/proj/wiki/hero.md", is_dir: false }])
+    fsMocks.readFile.mockResolvedValue("# 英雄\n正文内容")
+    fsMocks.writeFileAtomic.mockResolvedValue(undefined)
+
+    const fallback = await rebuildWikiFtsIndex("/proj")
+    expect(fallback).toEqual({ indexed: 1, errors: [] })
+    expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
   })
 })

@@ -12,7 +12,7 @@ import {
 } from "./chunk-annotation"
 import { loadSnapshot, listSnapshots } from "./chapter-ingest"
 import { rankByBm25, tokenizeForBm25 } from "./bm25-ranking"
-import { loadFtsIndex, searchFtsIndex } from "./fts-index"
+import { loadFtsIndex, searchFtsIndex, searchWikiFtsNative } from "./fts-index"
 import { computeQueryHash, createRetrievalTrace } from "./retrieval-trace"
 import { searchReferencePack } from "./reference-pack-reader"
 import type { RetrievalSpanSink } from "./retrieval-span"
@@ -485,6 +485,24 @@ async function searchKeywordWithFtsFallback(
   authoritativeOnly: boolean,
   offlineMode?: boolean,
 ): Promise<NovelSearchResult[]> {
+  try {
+    const nativeHits = await searchWikiFtsNative(pp, query, branchLimit)
+    if (nativeHits && nativeHits.length > 0) {
+      const mappedNative: NovelSearchResult[] = nativeHits.map((hit) => ({
+        type: "keyword",
+        path: hit.path,
+        title: hit.title,
+        snippet: hit.snippet,
+        relevance: hit.score,
+      }))
+      const scopedNative = authoritativeOnly ? filterAuthoritative(mappedNative) : mappedNative
+      if (scopedNative.length > 0) {
+        return scopedNative.slice(0, topK)
+      }
+    }
+  } catch {
+    // 原生 SQLite FTS5 查询失败或未就绪时优雅回退 JSON FTS + BM25
+  }
   try {
     const ftsIndex = await loadFtsIndex(pp)
     if (ftsIndex) {

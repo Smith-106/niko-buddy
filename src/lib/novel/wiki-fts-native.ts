@@ -1,0 +1,194 @@
+import { invoke } from "@tauri-apps/api/core"
+import { normalizePath } from "@/lib/path-utils"
+import { isTauri } from "@/lib/platform"
+
+export interface WikiFtsRebuildResult {
+  indexed: number
+  skippedDrafts: number
+  errors: string[]
+  elapsedMs: number
+  dbPath: string
+}
+
+export interface WikiFtsHit {
+  path: string
+  relPath: string
+  title: string
+  snippet: string
+  score: number
+}
+
+export interface WikiFtsStats {
+  ready: boolean
+  docCount: number
+  wikiDir: string
+  dbPath: string
+  updatedAt: number
+}
+
+export interface WikiFtsUpsertResult {
+  updated: boolean
+  skippedDraft: boolean
+  relPath: string
+  virtualPath: string
+}
+
+export interface WikiFtsDeleteResult {
+  deleted: boolean
+  relPath: string
+}
+
+function asRecord(raw: unknown): Record<string, unknown> | null {
+  return raw !== null && typeof raw === "object" && !Array.isArray(raw)
+    ? (raw as Record<string, unknown>)
+    : null
+}
+
+/**
+ * 触发 Rust SQLite FTS5 全量重建；非 Tauri、mock 占位响应或 IPC 异常均返回 null，
+ * 以便上层无缝回退纯 JS `.niko-buddy/fts-index.json`。
+ */
+export async function rebuildWikiFtsNative(
+  projectPath: string,
+): Promise<WikiFtsRebuildResult | null> {
+  if (!isTauri()) return null
+  try {
+    const raw = await invoke<unknown>("wiki_fts_rebuild", {
+      projectPath: normalizePath(projectPath),
+    })
+    const rec = asRecord(raw)
+    if (
+      !rec
+      || typeof rec.indexed !== "number"
+      || !Number.isFinite(rec.indexed)
+      || !Array.isArray(rec.errors)
+    ) {
+      return null
+    }
+    return {
+      indexed: rec.indexed,
+      skippedDrafts: typeof rec.skippedDrafts === "number" ? rec.skippedDrafts : 0,
+      errors: rec.errors.map((e) => String(e)),
+      elapsedMs: typeof rec.elapsedMs === "number" ? rec.elapsedMs : 0,
+      dbPath: typeof rec.dbPath === "string" ? rec.dbPath : "",
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function searchWikiFtsNative(
+  projectPath: string,
+  query: string,
+  limit = 20,
+): Promise<WikiFtsHit[] | null> {
+  if (!isTauri()) return null
+  try {
+    const raw = await invoke<unknown>("wiki_fts_search", {
+      projectPath: normalizePath(projectPath),
+      query,
+      limit,
+    })
+    if (!Array.isArray(raw)) return null
+    const hits: WikiFtsHit[] = []
+    for (const item of raw) {
+      const rec = asRecord(item)
+      if (
+        !rec
+        || typeof rec.path !== "string"
+        || typeof rec.title !== "string"
+        || typeof rec.snippet !== "string"
+        || typeof rec.score !== "number"
+      ) {
+        continue
+      }
+      hits.push({
+        path: rec.path,
+        relPath: typeof rec.relPath === "string" ? rec.relPath : rec.path,
+        title: rec.title,
+        snippet: rec.snippet,
+        score: rec.score,
+      })
+    }
+    return hits
+  } catch {
+    return null
+  }
+}
+
+export async function upsertWikiFtsNative(
+  projectPath: string,
+  filePath: string,
+): Promise<WikiFtsUpsertResult | null> {
+  if (!isTauri()) return null
+  try {
+    const raw = await invoke<unknown>("wiki_fts_upsert", {
+      projectPath: normalizePath(projectPath),
+      filePath: normalizePath(filePath),
+    })
+    const rec = asRecord(raw)
+    if (!rec || typeof rec.updated !== "boolean" || typeof rec.relPath !== "string") {
+      return null
+    }
+    return {
+      updated: rec.updated,
+      skippedDraft: typeof rec.skippedDraft === "boolean" ? rec.skippedDraft : false,
+      relPath: rec.relPath,
+      virtualPath: typeof rec.virtualPath === "string" ? rec.virtualPath : rec.relPath,
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function deleteWikiFtsNative(
+  projectPath: string,
+  filePath: string,
+): Promise<WikiFtsDeleteResult | null> {
+  if (!isTauri()) return null
+  try {
+    const raw = await invoke<unknown>("wiki_fts_delete", {
+      projectPath: normalizePath(projectPath),
+      filePath: normalizePath(filePath),
+    })
+    const rec = asRecord(raw)
+    if (!rec || typeof rec.deleted !== "boolean" || typeof rec.relPath !== "string") {
+      return null
+    }
+    return {
+      deleted: rec.deleted,
+      relPath: rec.relPath,
+    }
+  } catch {
+    return null
+  }
+}
+
+export async function getWikiFtsStatsNative(
+  projectPath: string,
+): Promise<WikiFtsStats | null> {
+  if (!isTauri()) return null
+  try {
+    const raw = await invoke<unknown>("wiki_fts_stats", {
+      projectPath: normalizePath(projectPath),
+    })
+    const rec = asRecord(raw)
+    if (
+      !rec
+      || typeof rec.ready !== "boolean"
+      || typeof rec.docCount !== "number"
+      || !Number.isFinite(rec.docCount)
+    ) {
+      return null
+    }
+    return {
+      ready: rec.ready,
+      docCount: rec.docCount,
+      wikiDir: typeof rec.wikiDir === "string" ? rec.wikiDir : "wiki",
+      dbPath: typeof rec.dbPath === "string" ? rec.dbPath : "",
+      updatedAt: typeof rec.updatedAt === "number" ? rec.updatedAt : 0,
+    }
+  } catch {
+    return null
+  }
+}

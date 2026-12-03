@@ -18,6 +18,28 @@ import { flattenMdFilesBase } from "./chapter-utils"
 import { tokenizeForBm25 } from "./bm25-ranking"
 import type { RebuildProgressCallback } from "./rebuild"
 import { toErrorMessage } from "@/lib/utils"
+import {
+  deleteWikiFtsNative,
+  getWikiFtsStatsNative,
+  rebuildWikiFtsNative,
+  searchWikiFtsNative,
+  upsertWikiFtsNative,
+} from "./wiki-fts-native"
+
+export {
+  deleteWikiFtsNative,
+  getWikiFtsStatsNative,
+  rebuildWikiFtsNative,
+  searchWikiFtsNative,
+  upsertWikiFtsNative,
+}
+export type {
+  WikiFtsDeleteResult,
+  WikiFtsHit,
+  WikiFtsRebuildResult,
+  WikiFtsStats,
+  WikiFtsUpsertResult,
+} from "./wiki-fts-native"
 
 /** 索引格式版本位（chunk-fingerprint v2 同款纪律：格式变更 bump）。 */
 export const FTS_INDEX_VERSION = 1
@@ -181,13 +203,28 @@ export async function rebuildWikiFtsIndex(
   onProgress?: RebuildProgressCallback,
 ): Promise<{ indexed: number; errors: string[] }> {
   const pp = normalizePath(projectPath)
-  const wikiDir = `${pp}/wiki`
+  const nativeRes = await rebuildWikiFtsNative(pp)
+  if (nativeRes !== null) {
+    onProgress?.({
+      total: nativeRes.indexed,
+      completed: nativeRes.indexed,
+      current: "完成",
+      errors: nativeRes.errors,
+    })
+    return { indexed: nativeRes.indexed, errors: nativeRes.errors }
+  }
+
   let files: { name: string; path: string }[] = []
   try {
-    const tree = await listDirectory(wikiDir)
+    const tree = await listDirectory(`${pp}/wiki`)
     files = flattenMdFilesBase(tree)
   } catch {
-    return { indexed: 0, errors: ["无法读取 wiki 目录"] }
+    try {
+      const qmTree = await listDirectory(`${pp}/QM`)
+      files = flattenMdFilesBase(qmTree)
+    } catch {
+      return { indexed: 0, errors: ["无法读取 wiki 目录"] }
+    }
   }
 
   const errors: string[] = []

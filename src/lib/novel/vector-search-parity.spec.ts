@@ -148,9 +148,9 @@ describe("P1-IMP-14 向量孪生奇偶：公共面 deep-equal 且顺序一致", 
     filesExist({ [`${PP}/wiki/entities/evil.escape.md`]: "# Safe" })
     const { adapter, context } = await bothTwins("q", 1, embOn())
     const probed = mocks.readFile.mock.calls.map((c) => String(c[0]))
-    // 两侧各 probe VECTOR_WIKI_DIRS.length + 1 = 14 个候选（13 目录 + 根），共 28 次，且候选集完全相同。
+    // 两侧各 probe VECTOR_WIKI_DIRS.length + 1 = 15 个候选（14 目录 + 根），共 30 次，且候选集完全相同。
     const perTwin = VECTOR_WIKI_DIRS.length + 1
-    expect(perTwin).toBe(14)
+    expect(perTwin).toBe(15)
     expect(probed).toHaveLength(perTwin * 2)
     expect(probed.slice(0, perTwin)).toEqual(probed.slice(perTwin))
     expect(probed[0]).toBe(`${PP}/wiki/entities/evil.escape.md`)
@@ -249,7 +249,7 @@ describe("P1-IMP-14 向量孪生奇偶：公共面 deep-equal 且顺序一致", 
     const { adapter, context } = await bothTwins("q", 2, embOn())
     expect(adapter).toEqual([])
     expect(context).toEqual([])
-    expect(mocks.readFile).toHaveBeenCalledTimes((VECTOR_WIKI_DIRS.length + 1) * 2 * 2) // 2 vr × 13 候选 × 2 侧
+    expect(mocks.readFile).toHaveBeenCalledTimes((VECTOR_WIKI_DIRS.length + 1) * 2 * 2) // 2 vr × 15 候选 × 2 侧
   })
 
   it("组 13 · relevance 口径：adapter relevance 恒等 vr.score（共享 vr 引用）", async () => {
@@ -315,6 +315,7 @@ describe("P1-IMP-14 向量孪生奇偶：唯一参数化差异面（IC-02 门控
       ...ENTITY_SUBDIRS.map((sub) => `${PP}/wiki/entities/${sub}/solo.md`),
       `${PP}/wiki/chapters/solo.md`,
       `${PP}/wiki/memory/solo.md`,
+      `${PP}/wiki/outlines/solo.md`,
       `${PP}/wiki/concepts/solo.md`,
       `${PP}/wiki/sources/solo.md`,
       `${PP}/wiki/synthesis/solo.md`,

@@ -2,6 +2,7 @@ import { listDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { getCanonRevision } from "@/lib/novel/canon-dual-write"
 import { loadFtsIndex } from "@/lib/novel/fts-index"
+import { getWikiFtsStatsNative } from "@/lib/novel/wiki-fts-native"
 import { loadFanficMergeProposal } from "@/lib/novel/fanfic-canon-import"
 import { loadInteractiveGraph } from "@/lib/novel/interactive-io"
 import { validateInteractiveGraph } from "@/lib/novel/interactive-film-graph"
@@ -29,9 +30,10 @@ export interface DoctorExtrasCollected extends Record<string, unknown> {
 export async function collectDoctorExtras(projectPath: string): Promise<DoctorExtrasCollected> {
   const pp = normalizePath(projectPath)
   // 首 tick 并行派发全部 IO：避免串行 await 把读盘拖到测试 mockClear() 之后（dashboard-view 竞态）且更快。
-  const [canonRev, ftsIdx, status, proposal, drafts, graph] = await Promise.all([
+  const [canonRev, ftsIdx, ftsNativeStats, status, proposal, drafts, graph] = await Promise.all([
     getCanonRevision(pp).catch(() => 0),
     loadFtsIndex(pp).catch(() => null),
+    getWikiFtsStatsNative(pp).catch(() => null),
     loadNovelSessionStatus(pp).catch(() => null),
     loadFanficMergeProposal(pp).catch(() => null),
     listDirectory(`${pp}/.novel/translation-drafts`)
@@ -40,7 +42,7 @@ export async function collectDoctorExtras(projectPath: string): Promise<DoctorEx
     loadInteractiveGraph(pp).catch(() => null),
   ])
   const canonDualWriteEnabled = canonRev > 0
-  const ftsIndexReady = ftsIdx !== null
+  const ftsIndexReady = ftsIdx !== null || Boolean(ftsNativeStats?.ready)
   let budgetTasks: DoctorExtrasCollected["budgetTasks"] = []
   let budgetCompleted: string[] = []
   let budgetTotals: DoctorExtrasCollected["budgetTotals"] = { tokenCost: 0, latencyMs: 0, entries: 0 }

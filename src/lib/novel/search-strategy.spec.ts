@@ -519,6 +519,17 @@ describe("isAuthoritativeGenerationPath", () => {
     expect(isAuthoritativeGenerationPath("proj/.novel/snapshots/s1.md")).toBe(true)
   })
 
+  it("支持 /QM/ 知识库路径并继续排除 outlines、sources 与草稿", () => {
+    expect(isAuthoritativeGenerationPath("p/QM/entities/林晚秋.md")).toBe(true)
+    expect(isAuthoritativeGenerationPath("p/QM/concepts/修真体系.md")).toBe(true)
+    expect(isAuthoritativeGenerationPath("p/QM/memory/伏笔.md")).toBe(true)
+    expect(isAuthoritativeGenerationPath("p/QM/chapters/第三章.md")).toBe(true)
+    expect(isAuthoritativeGenerationPath("proj/QM/canon.md")).toBe(true)
+    expect(isAuthoritativeGenerationPath("p/QM/outlines/总大纲.md")).toBe(false)
+    expect(isAuthoritativeGenerationPath("p/QM/sources/参考.md")).toBe(false)
+    expect(isAuthoritativeGenerationPath("p/QM/chapters/第三章-去AI味稿.md")).toBe(false)
+  })
+
   it("tech / 零散路径一律不算权威", () => {
     expect(isAuthoritativeGenerationPath("wiki/tech/检索工具.md")).toBe(false)
     expect(isAuthoritativeGenerationPath("wiki/other/杂项.md")).toBe(false)

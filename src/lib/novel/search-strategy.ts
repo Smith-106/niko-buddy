@@ -43,8 +43,8 @@ export type { SearchRecipeId }
 export function isAuthoritativeGenerationPath(path: string): boolean {
   const normalized = path.replace(/\\/g, "/")
   if (isDraftChapterFile(normalized)) return false
-  return /\/wiki\/(entities|concepts|memory|chapters)\//.test(normalized)
-    || /\/wiki\/canon\.md$/.test(normalized)
+  return /\/(?:wiki|QM)\/(entities|concepts|memory|chapters)\//.test(normalized)
+    || /\/(?:wiki|QM)\/canon\.md$/.test(normalized)
     || /\/\.novel\/snapshots\//.test(normalized)
 }
 
