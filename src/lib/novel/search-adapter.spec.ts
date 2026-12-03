@@ -2522,4 +2522,56 @@ describe("MOD-05 & MOD-06-ts: Context Firewall + 置信重排闸门 + 查询路�
       dropped: rerankInput.length - res.length,
     })
   })
+
+  it("NEW-STD-1: enableMultiQueryFanout=true 时子查询扇出严格继承 taintLedger 降权隔离与 excludeTaintedFromDirectPool 剔除", async () => {
+    mocks.searchWiki.mockImplementation(async (_pp: string, q: string) => {
+      if (q === "青云山") {
+        return [
+          keywordItem({ path: `${pp}/wiki/chapters/chapter-001.md`, title: "第一章 污点旧章", snippet: "青云山旧设定", score: 9.0 }),
+          keywordItem({ path: `${pp}/wiki/entities/山门.md`, title: "青云山门", snippet: "青云山主峰", score: 1.0 }),
+        ]
+      }
+      return [keywordItem({ path: `${pp}/wiki/entities/甲.md`, title: "甲", snippet: "线索甲", score: 0.8 })]
+    })
+    mocks.readFile.mockImplementation(async (p: string) => {
+      if (p === `${pp}/.novel/source-taint-ledger.json`) {
+        return JSON.stringify({
+          version: 1,
+          entries: {
+            "1": {
+              chapterNumber: 1,
+              path: `${pp}/wiki/chapters/chapter-001.md`,
+              sourceRefs: [{ sourceId: "entity:玄铁剑", versionOrHash: "old" }],
+              sourceReceiptHash: "h1",
+              needs_review: true,
+              taintReasons: ["正史变更"],
+              dirtySources: ["entity:玄铁剑"],
+            },
+          },
+        })
+      }
+      throw new Error("ENOENT")
+    })
+
+    const demoted = (await novelMixedSearch({
+      projectPath: pp,
+      query: "找「青云山」",
+      enableMultiQueryFanout: true,
+      confidenceRerankTau: 0.99,
+      topK: 5,
+    })) as Array<NovelSearchResult & { needs_review?: boolean; dirtySources?: string[] }>
+    expect(demoted.map((r) => r.title)).toEqual(["甲", "青云山门", "第一章 污点旧章"])
+    expect(demoted[2]?.needs_review).toBe(true)
+    expect(demoted[2]?.dirtySources).toEqual(["entity:玄铁剑"])
+
+    const excluded = await novelMixedSearch({
+      projectPath: pp,
+      query: "找「青云山」",
+      enableMultiQueryFanout: true,
+      confidenceRerankTau: 0.99,
+      excludeTaintedFromDirectPool: true,
+      topK: 5,
+    })
+    expect(excluded.map((r) => r.title)).toEqual(["甲", "青云山门"])
+  })
 })

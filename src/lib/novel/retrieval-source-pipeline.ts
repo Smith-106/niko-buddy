@@ -78,6 +78,68 @@ export function rankSourceResults(items: NovelSearchResult[]): RankedNovelSearch
   return items.map((item, sourceRank) => ({ ...item, sourceRank }))
 }
 
+export interface CandidateTaintState {
+  isTainted: boolean
+  taintReasons?: readonly string[]
+  dirtySources?: readonly string[]
+  baseWeight: number
+  weight: number
+  cleanResult: AuditableRetrievalResult
+}
+
+/**
+ * 统一判定检索候选的正史污点状态、0.1x 降权权重与可审计公开字段，
+ * 供 deduplicateResults 与 multi-query fuseAcrossQueries 共用，避免逻辑分叉。
+ */
+export function resolveCandidateTaintState(
+  result: NovelSearchResult & {
+    needs_review?: boolean
+    taintReasons?: readonly string[]
+    dirtySources?: readonly string[]
+  },
+  normalizedKey: string,
+  options?: DeduplicateRetrievalOptions,
+): CandidateTaintState {
+  const demoteTainted = options?.demoteTainted !== false
+  const taintEntry = isChapterSourceTainted(options?.taintLedger, result.path)
+  const isTainted = Boolean(result.needs_review || options?.taintedPaths?.has(normalizedKey) || taintEntry)
+  const taintReasons = result.taintReasons ?? taintEntry?.taintReasons
+  const dirtySources = result.dirtySources ?? taintEntry?.dirtySources
+  /* v8 ignore next */
+  const baseWeight = SOURCE_WEIGHTS[result.type] ?? 0.8
+  const weight = isTainted && demoteTainted ? baseWeight * TAINTED_RRF_WEIGHT_FACTOR : baseWeight
+  const cleanResult = toPublicResult(
+    isTainted
+      ? {
+          ...result,
+          needs_review: true,
+          ...(taintReasons?.length ? { taintReasons } : {}),
+          ...(dirtySources?.length ? { dirtySources } : {}),
+        }
+      : result,
+  )
+  return { isTainted, taintReasons, dirtySources, baseWeight, weight, cleanResult }
+}
+
+/** 将新发现的正史污点标记与 0.1x 惩罚同步至已归并的融合候选条目。 */
+export function applyTaintToFusedEntry<T extends { result: AuditableRetrievalResult; fusionScore: number; tainted: boolean }>(
+  existing: T,
+  taint: Pick<CandidateTaintState, "taintReasons" | "dirtySources">,
+  demoteTainted: boolean,
+): void {
+  if (existing.tainted) return
+  existing.tainted = true
+  existing.result = {
+    ...existing.result,
+    needs_review: true,
+    ...(taint.taintReasons?.length ? { taintReasons: [...taint.taintReasons] } : {}),
+    ...(taint.dirtySources?.length ? { dirtySources: [...taint.dirtySources] } : {}),
+  }
+  if (demoteTainted) {
+    existing.fusionScore *= TAINTED_RRF_WEIGHT_FACTOR
+  }
+}
+
 export function deduplicateResults(
   results: RankedNovelSearchResult[],
   rrfK: number = SOURCE_RRF_K_DEFAULT,
@@ -99,17 +161,9 @@ export function deduplicateResults(
   for (const r of results) {
     const sourceRank = Math.max(0, r.sourceRank)
     const key = normalizeResultPath(r.path)
-    const taintEntry = isChapterSourceTainted(options?.taintLedger, r.path)
-    const isTainted = Boolean(r.needs_review || options?.taintedPaths?.has(key) || taintEntry)
-    const taintReasons = r.taintReasons ?? taintEntry?.taintReasons
-    const dirtySources = r.dirtySources ?? taintEntry?.dirtySources
-    /* v8 ignore next */
-    const baseWeight = SOURCE_WEIGHTS[r.type] ?? 0.8
-    const weight = isTainted && demoteTainted ? baseWeight * TAINTED_RRF_WEIGHT_FACTOR : baseWeight
-    const contribution = weight / (rrfK + sourceRank + 1)
-    const cleanResult = toPublicResult(
-      isTainted ? { ...r, needs_review: true, ...(taintReasons?.length ? { taintReasons } : {}), ...(dirtySources?.length ? { dirtySources } : {}) } : r,
-    )
+    const taint = resolveCandidateTaintState(r, key, options)
+    const contribution = taint.weight / (rrfK + sourceRank + 1)
+    const cleanResult = taint.cleanResult
     const existing = fused.get(key)
 
     if (!existing) {
@@ -122,22 +176,13 @@ export function deduplicateResults(
         bestRelevance: r.relevance,
         bestRank: sourceRank,
         bestTypePriority: SOURCE_TIE_PRIORITY[r.type] ?? 9, /* v8 ignore start */ /* v8 ignore stop */
-        tainted: isTainted,
+        tainted: taint.isTainted,
       })
       continue
     }
 
-    if (isTainted && !existing.tainted) {
-      existing.tainted = true
-      existing.result = {
-        ...existing.result,
-        needs_review: true,
-        ...(taintReasons?.length ? { taintReasons } : {}),
-        ...(dirtySources?.length ? { dirtySources } : {}),
-      }
-      if (demoteTainted) {
-        existing.fusionScore *= TAINTED_RRF_WEIGHT_FACTOR
-      }
+    if (taint.isTainted) {
+      applyTaintToFusedEntry(existing, taint, demoteTainted)
     }
 
     const prevSourceContribution = existing.perSourceBest.get(r.type)
@@ -150,7 +195,12 @@ export function deduplicateResults(
     }
     if (shouldReplaceRepresentative(existing, r, contribution)) {
       existing.result = existing.tainted
-        ? { ...cleanResult, needs_review: true, ...(taintReasons?.length ? { taintReasons } : {}), ...(dirtySources?.length ? { dirtySources } : {}) }
+        ? {
+            ...cleanResult,
+            needs_review: true,
+            ...(taint.taintReasons?.length ? { taintReasons: taint.taintReasons } : {}),
+            ...(taint.dirtySources?.length ? { dirtySources: taint.dirtySources } : {}),
+          }
         : cleanResult
       existing.bestContribution = contribution
       existing.bestRelevance = r.relevance

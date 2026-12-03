@@ -27,6 +27,7 @@ import {
   normalizeResultPath,
   rankSourceResults,
   withTimeout,
+  type DeduplicateRetrievalOptions,
 } from "./retrieval-source-pipeline"
 import {
   sanitizeContextWithFirewall,
@@ -335,6 +336,7 @@ async function runMultiQueryFanoutIfEnabled(
   initialResults: NovelSearchResult[],
   topK: number,
   tierDecision?: QueryTierDecision,
+  taintOptions?: DeduplicateRetrievalOptions,
 ): Promise<NovelSearchResult[]> {
   if (!params.enableMultiQueryFanout) return initialResults
   const tau = params.confidenceRerankTau ?? DEFAULT_CONFIDENCE_RERANK_TAU
@@ -374,7 +376,7 @@ async function runMultiQueryFanoutIfEnabled(
       return subItems
     }),
   )
-  const fused = fuseAcrossQueries([initialResults, ...extraBatches], params.rrfK ?? SOURCE_RRF_K_DEFAULT)
+  const fused = fuseAcrossQueries([initialResults, ...extraBatches], params.rrfK ?? SOURCE_RRF_K_DEFAULT, taintOptions)
   return authoritativeOnly ? filterAuthoritative(fused) : fused
 }
 
@@ -500,16 +502,14 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
   const resolvedTaintLedger =
     params.taintLedger !== undefined
       ? params.taintLedger
-      : recalled.length > 0
+      : recalled.length > 0 || params.enableMultiQueryFanout
         ? await loadSourceTaintLedger(pp)
         : null
   const activeTaintLedger =
     resolvedTaintLedger && Object.keys(resolvedTaintLedger.entries).length > 0
       ? resolvedTaintLedger
       : null
-  const merged = deduplicateResults(
-    recalled,
-    params.rrfK ?? SOURCE_RRF_K_DEFAULT,
+  const taintOptions: DeduplicateRetrievalOptions | undefined =
     activeTaintLedger || params.excludeTaintedFromDirectPool
       ? {
           ...(activeTaintLedger ? { taintLedger: activeTaintLedger } : {}),
@@ -517,12 +517,12 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
             ? { excludeTaintedFromDirectPool: params.excludeTaintedFromDirectPool }
             : {}),
         }
-      : undefined,
-  )
+      : undefined
+  const merged = deduplicateResults(recalled, params.rrfK ?? SOURCE_RRF_K_DEFAULT, taintOptions)
   const filtered = params.authoritativeOnly ? filterAuthoritative(merged) : merged
   recordNovelSearchSpansAndTrace(pp, params, recalled, results.length, merged.length, filtered.length, shardReport)
 
-  const fanned = await runMultiQueryFanoutIfEnabled(pp, params, filtered, topK, tierDecision)
+  const fanned = await runMultiQueryFanoutIfEnabled(pp, params, filtered, topK, tierDecision, taintOptions)
   const annotated = await applyChunkAnnotationBoost(pp, fanned)
   const truncated = await selectSearchCandidatesWithRecipe(pp, params, annotated, topK)
   const reranked = await runConfidenceGatedRerank(params, truncated, topK)

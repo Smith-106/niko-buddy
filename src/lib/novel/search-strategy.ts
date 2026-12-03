@@ -23,9 +23,11 @@ import type {
 } from "./kb-routing-pure"
 import {
   SOURCE_RRF_K_DEFAULT,
-  SOURCE_WEIGHTS,
+  applyTaintToFusedEntry,
   normalizeResultPath,
-  toPublicResult,
+  resolveCandidateTaintState,
+  type AuditableRetrievalResult,
+  type DeduplicateRetrievalOptions,
 } from "./retrieval-source-pipeline"
 import type { NovelSearchResult } from "./search-adapter"
 import { SEARCH_RECIPE_IDS, isSearchRecipeId } from "@/stores/wiki-store"
@@ -248,34 +250,44 @@ export function generateMultiQueries(
 export function fuseAcrossQueries(
   branchResults: NovelSearchResult[][],
   rrfK: number = SOURCE_RRF_K_DEFAULT,
-): NovelSearchResult[] {
+  options?: DeduplicateRetrievalOptions,
+): AuditableRetrievalResult[] {
+  const demoteTainted = options?.demoteTainted !== false
   const fused = new Map<
     string,
-    { result: NovelSearchResult; fusionScore: number }
+    { result: AuditableRetrievalResult; fusionScore: number; tainted: boolean }
   >()
 
   for (const results of branchResults) {
     for (let rank = 0; rank < results.length; rank++) {
-      const r = results[rank]
+      const r = results[rank] as AuditableRetrievalResult
       const key = normalizeResultPath(r.path)
-      const contribution = SOURCE_WEIGHTS[r.type] ?? 0.8
-      const score = contribution / (rrfK + rank + 1)
-      const clean = toPublicResult(r)
+      const taint = resolveCandidateTaintState(r, key, options)
+      const score = taint.weight / (rrfK + rank + 1)
       const existing = fused.get(key)
       if (!existing) {
-        fused.set(key, { result: clean, fusionScore: score })
+        fused.set(key, { result: taint.cleanResult, fusionScore: score, tainted: taint.isTainted })
       } else {
+        if (taint.isTainted) {
+          applyTaintToFusedEntry(existing, taint, demoteTainted)
+        }
         existing.fusionScore += score
       }
     }
   }
 
-  return Array.from(fused.values())
-    .sort((a, b) => b.fusionScore - a.fusionScore)
-    .map((item) => ({
-      ...item.result,
-      relevance: Math.round(item.fusionScore * 1_000_000) / 1_000_000,
-    }))
+  const ordered = Array.from(fused.values()).sort((a, b) => {
+    if (a.tainted !== b.tainted) return a.tainted ? 1 : -1
+    return b.fusionScore - a.fusionScore
+  })
+  const visible = options?.excludeTaintedFromDirectPool
+    ? ordered.filter((item) => !item.tainted)
+    : ordered
+
+  return visible.map((item) => ({
+    ...item.result,
+    relevance: Math.round(item.fusionScore * 1_000_000) / 1_000_000,
+  }))
 }
 
 // ============================================================================

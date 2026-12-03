@@ -572,10 +572,7 @@ export async function runMechanicalGateForMcp(
   const p0ReviewResults: NovelReviewResult[] = [...continuityResults]
   const { validation: bookRulesValidation, reviewResults: bookRulesReviewResults } =
     evaluateBookRulesMechanicalPreflight(
-      bookRulesLoad.rules,
-      body,
-      characterNames,
-      bookRulesLoad.loaded,
+      bookRulesLoad.rules, body, characterNames, bookRulesLoad.loaded, bookRulesLoad.schemaErrors,
     )
   p0ReviewResults.push(...bookRulesReviewResults)
 

@@ -190,4 +190,70 @@ describe("source-taint-tracker（MOD-09 源绑定收据与污点传播）", () =
     expect(saved.entries["2"]?.needs_review).toBe(false)
     expect(saved.entries["3"]?.needs_review).toBe(false)
   })
+
+  it("NEW-STD-2: 多章共享同一 canon_fact 时后续无关章节入库不会误污已有章节", async () => {
+    const sharedFact = "林渊掌控玄铁剑"
+    const ch1Snap: ChapterSnapshot = {
+      chapterId: "chapter-001",
+      chapterNumber: 1,
+      summary: "第1章共享正史",
+      characters: ["林渊"],
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: [],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: [sharedFact],
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "",
+      graphNodes: [],
+      graphEdges: [],
+      revision: 1,
+      snapshotId: "chapter-001-r1",
+    }
+    const ch2Snap: ChapterSnapshot = {
+      ...ch1Snap,
+      chapterId: "chapter-002",
+      chapterNumber: 2,
+      summary: "第2章再次提及共享正史",
+      snapshotId: "chapter-002-r1",
+    }
+    const ch3Snap: ChapterSnapshot = {
+      ...ch1Snap,
+      chapterId: "chapter-003",
+      chapterNumber: 3,
+      summary: "第3章完全无关支线",
+      characters: ["韩立"],
+      newCanonFacts: ["韩立抵达七玄门"],
+      snapshotId: "chapter-003-r1",
+    }
+
+    let ledger = bindChapterSourceReceipt(createEmptySourceTaintLedger(), {
+      chapterNumber: 1,
+      chapterId: "chapter-001",
+      path: "/proj/wiki/chapters/chapter-001.md",
+      sourceRefs: buildChapterSourceRefsFromSnapshot(ch1Snap),
+    }).ledger
+    ledger = bindChapterSourceReceipt(ledger, {
+      chapterNumber: 2,
+      chapterId: "chapter-002",
+      path: "/proj/wiki/chapters/chapter-002.md",
+      sourceRefs: buildChapterSourceRefsFromSnapshot(ch2Snap),
+    }).ledger
+
+    fsMocks.readFile.mockResolvedValue(JSON.stringify(ledger))
+    await recordIngestSourceReceipt("/proj", "/proj/wiki/chapters/chapter-003.md", ch3Snap, "2026-12-03T02:00:00.000Z")
+
+    const writeCalls = fsMocks.writeFileAtomic.mock.calls
+    const saved = JSON.parse(String(writeCalls[writeCalls.length - 1]?.[1] ?? "{}")) as {
+      entries: Record<string, { needs_review: boolean; dirtySources: string[] }>
+    }
+    expect(saved.entries["1"]?.needs_review).toBe(false)
+    expect(saved.entries["2"]?.needs_review).toBe(false)
+    expect(saved.entries["3"]?.needs_review).toBe(false)
+  })
 })

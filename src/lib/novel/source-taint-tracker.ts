@@ -236,7 +236,13 @@ export function bindChapterSourceReceipt(
 export function propagateCanonSourceTaint(
   ledger: SourceTaintLedger,
   currentCanonRefs: readonly (string | SourceCanonRef)[],
-  options?: { reason?: string; changedSourceIds?: readonly string[]; updatedAt?: string },
+  options?: {
+    reason?: string
+    changedSourceIds?: readonly string[]
+    updatedAt?: string
+    /** 仅比对本次传入的引用，不把未出现在本批增量列表中的旧引用误判为已移除。 */
+    onlyCheckProvidedRefs?: boolean
+  },
 ): { ledger: SourceTaintLedger; taintedChapters: number[]; report: SourceTaintPropagationReport } {
   const currentMap = new Map<string, SourceCanonRef>()
   for (const raw of currentCanonRefs) {
@@ -263,7 +269,9 @@ export function propagateCanonSourceTaint(
         dirtyForEntry.add(ref.sourceId)
         reasons.add(options?.reason ?? `上游正史「${ref.sourceId}」已变更`)
       } else if (!latest) {
-        if (currentMap.size > 0) {
+        if (options?.onlyCheckProvidedRefs) {
+          alignedRefs.push(ref)
+        } else if (currentMap.size > 0) {
           dirtyForEntry.add(ref.sourceId)
           reasons.add(options?.reason ?? `上游正史「${ref.sourceId}」已被移除或失效`)
         }
@@ -377,21 +385,11 @@ export async function recordIngestSourceReceipt(
     const chapterKey = String(snapshot.chapterNumber)
     const otherKeys = Object.keys(ledger.entries).filter((key) => key !== chapterKey)
     if (otherKeys.length > 0 && refs.length > 0) {
-      // 仅对跨章共享正史引用执行最新哈希合并，避免把本章未提及实体误判为“已被移除”
-      const mergedCanonRefs = new Map<string, SourceCanonRef>()
-      for (const key of otherKeys) {
-        for (const priorRef of ledger.entries[key]!.sourceRefs) {
-          if (!mergedCanonRefs.has(priorRef.sourceId)) {
-            mergedCanonRefs.set(priorRef.sourceId, priorRef)
-          }
-        }
-      }
-      for (const currentRef of refs) {
-        mergedCanonRefs.set(currentRef.sourceId, currentRef)
-      }
-      ledger = propagateCanonSourceTaint(ledger, [...mergedCanonRefs.values()], {
+      // 仅对本次入库章节产生的正史引用执行污点比对，保留其他章节未在本章提及的引用，避免先序哈希覆盖误污
+      ledger = propagateCanonSourceTaint(ledger, refs, {
         reason: `第 ${snapshot.chapterNumber} 章入库更新上游正史引用`,
         updatedAt,
+        onlyCheckProvidedRefs: true,
       }).ledger
     }
     const next = bindChapterSourceReceipt(ledger, {

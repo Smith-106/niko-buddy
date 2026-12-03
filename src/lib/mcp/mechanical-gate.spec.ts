@@ -429,6 +429,26 @@ describe("mechanical-gate (zero-LLM read-only facade)", () => {
     }
   })
 
+  it("AXIS-A-OBS-1: book-rules.json 存在错拼字段时透传 schemaErrors 触发 P0 consistency 阻断", async () => {
+    const report = await runMechanicalGateForMcp(
+      { projectPath: "/proj", text: buildCleanChapterProse(46), chapterNumber: 2 },
+      makeDeps({
+        readFileText: async (path) => {
+          if (path.endsWith("/.novel/book-rules.json")) {
+            return JSON.stringify({ version: "1.0", prohibtions: ["灭世禁忌词"] })
+          }
+          throw new Error("ENOENT")
+        },
+      }),
+    )
+    expect(report.metrics.bookRules.loaded).toBe(true)
+    expect(report.summary.verdict).toBe("fail")
+    expect(report.summary.blockingGate).toBe("consistency")
+    expect(
+      report.issues.some((i) => i.priority === "P0" && i.evidence === "book_rules_schema_error: prohibtions"),
+    ).toBe(true)
+  })
+
   // ── P1-B2: detailLevel("compact" | "full") / summary / dedupe / workflowHint ──
 
   it("P1-B2(1): 缺省与显式 detailLevel=full 均保留全量结构，并附带 detailLevel/summary/workflowHint", async () => {
