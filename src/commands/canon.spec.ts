@@ -336,4 +336,41 @@ describe("src/commands/canon IPC 包装层", () => {
     expect(res.provider).toBe("local_rust_cross_encoder")
     expect(res.model_probe.model_path).toBeUndefined()
   })
+
+  it("canonSearch 支持可选 queryEmbedding 透传至 Rust canon_search 向量 RRF 通道", async () => {
+    invokeMock.mockResolvedValueOnce({
+      hits: [
+        {
+          id: "ent-vec-1",
+          kind: "entity",
+          entity_type: "character",
+          title: "沈鸢",
+          snippet: "青铜钥匙持有者",
+          reference_chapter: 2,
+          score: 0.88,
+        },
+      ],
+      cache_hit: false,
+      max_revision: 5,
+      graph_truncated: false,
+      truncation_reason: null,
+    })
+
+    const res = await canonSearch("E:/Novel", "青铜钥匙", {
+      limit: 6,
+      budgetMs: 400,
+      queryEmbedding: [0.25, 0.5, 0.75],
+    })
+    expect(invokeMock).toHaveBeenCalledWith("canon_search", {
+      projectId: "E:/Novel",
+      query: "青铜钥匙",
+      entityType: null,
+      chapterMin: null,
+      chapterMax: null,
+      limit: 6,
+      budgetMs: 400,
+      queryEmbedding: [0.25, 0.5, 0.75],
+    })
+    expect(res.hits[0]?.id).toBe("ent-vec-1")
+  })
 })

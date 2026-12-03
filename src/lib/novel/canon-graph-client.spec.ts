@@ -267,6 +267,29 @@ describe("searchCanonHybrid（S2-PR3 Canon 混合检索）", () => {
     ])
   })
 
+  it("支持透传可选 queryEmbedding 与 budgetMs 至 canon_search", async () => {
+    vi.mocked(invoke).mockResolvedValueOnce({
+      cache_hit: false,
+      max_revision: 6,
+      hits: [],
+    })
+    await searchCanonHybrid("proj-1", "林渊", {
+      limit: 4,
+      budgetMs: 300,
+      queryEmbedding: [0.1, 0.2, 0.3],
+    })
+    expect(invoke).toHaveBeenCalledWith("canon_search", {
+      projectId: "proj-1",
+      query: "林渊",
+      entityType: null,
+      chapterMin: null,
+      chapterMax: null,
+      limit: 4,
+      budgetMs: 300,
+      queryEmbedding: [0.1, 0.2, 0.3],
+    })
+  })
+
   it("invoke 抛错时优雅降级返回 []", async () => {
     vi.mocked(invoke).mockRejectedValueOnce(new Error("tauri unavailable"))
     await expect(searchCanonHybrid("proj-1", "林渊")).resolves.toEqual([])

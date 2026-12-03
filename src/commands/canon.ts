@@ -167,6 +167,8 @@ export interface CanonSearchOptions {
   chapterMax?: number
   limit?: number
   budgetMs?: number
+  /** 可选查询语义向量（透传至 Rust `canon_search` -> `recall_canon_vectors` 做 RRF 融合）。 */
+  queryEmbedding?: number[]
 }
 
 export function normalizeCanonSearchResponse(raw: CanonSearchResponseDto): CanonSearchResult {
@@ -187,7 +189,7 @@ export function normalizeCanonSearchResponse(raw: CanonSearchResponseDto): Canon
   }
 }
 
-/** 调用 Rust `canon_search`（含默认 500ms 图检索硬预算与显式截断声明）。 */
+/** 调用 Rust `canon_search`（FTS + 可选 `canon_vectors` 向量 RRF + 默认 500ms 图检索硬预算与显式截断声明）。 */
 export async function canonSearch(
   projectId: string,
   query: string,
@@ -201,6 +203,7 @@ export async function canonSearch(
     chapterMax: options.chapterMax ?? null,
     limit: options.limit ?? null,
     budgetMs: options.budgetMs ?? null,
+    ...(options.queryEmbedding !== undefined ? { queryEmbedding: options.queryEmbedding } : {}),
   })
   return normalizeCanonSearchResponse(raw)
 }

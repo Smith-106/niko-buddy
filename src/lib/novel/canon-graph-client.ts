@@ -360,7 +360,7 @@ export interface CanonSearchHit {
 }
 
 /**
- * 调用 Rust `canon_search`（FTS + LIKE 降级 + 衰减 + 内存缓存）混合检索 Canon。
+ * 调用 Rust `canon_search`（FTS + LIKE 降级 + 可选 `recall_canon_vectors` 向量 RRF + 衰减 + 图预算 + 内存缓存）混合检索 Canon。
  * 非 Tauri 宿主或查询为空时优雅降级返回空数组。
  */
 export async function searchCanonHybrid(
@@ -371,6 +371,7 @@ export async function searchCanonHybrid(
     chapterMin?: number
     chapterMax?: number
     limit?: number
+    budgetMs?: number
     queryEmbedding?: number[]
   },
 ): Promise<CanonSearchHit[]> {
@@ -386,6 +387,7 @@ export async function searchCanonHybrid(
       chapterMin: options?.chapterMin ?? null,
       chapterMax: options?.chapterMax ?? null,
       limit: options?.limit ?? 8,
+      ...(typeof options?.budgetMs === "number" ? { budgetMs: options.budgetMs } : {}),
       ...(options?.queryEmbedding ? { queryEmbedding: options.queryEmbedding } : {}),
     },
     { hits: [], cache_hit: false, max_revision: 0 },

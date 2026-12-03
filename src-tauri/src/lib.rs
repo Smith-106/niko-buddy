@@ -12,6 +12,7 @@ pub mod mcp_server;
 pub mod mcp_transport;
 mod panic_guard;
 pub mod pdf_export;
+pub mod pdf_subset;
 mod proxy;
 pub mod snapshot_timemachine;
 mod status_watcher;

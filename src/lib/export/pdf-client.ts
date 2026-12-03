@@ -18,6 +18,20 @@ export const CJK_FONT_FILE = "NotoSerifCJKsc-Regular.otf";
 /** 后端路径越界错误前缀。 */
 export const PATH_INSIDE_DATA_SECTION_PREFIX = "PDF_EXPORT_PATH_INSIDE_DATA_SECTION";
 
+export interface PdfFontSubsetReport {
+  outline_format: string;
+  subset_applied: boolean;
+  original_bytes: number;
+  subset_bytes: number;
+  bytes_saved: number;
+  reduction_ratio: number;
+  unique_codepoints: number;
+  mapped_glyphs: number;
+  retained_glyphs: number;
+  total_glyphs: number;
+  fallback_reason?: string;
+}
+
 export interface PdfExportReport {
   target: string;
   pages: number;
@@ -25,6 +39,7 @@ export interface PdfExportReport {
   font: string;
   line_height_ratio: number;
   bytes_written: number;
+  font_subset?: PdfFontSubsetReport;
 }
 
 /** 路径是否落在数据区内（按路径段判断，不做字符串包含）。 */

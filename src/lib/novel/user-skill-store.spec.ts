@@ -58,6 +58,9 @@ import {
   ensureBuiltinSkills,
   exportSkillToJson,
   importSkillFromJson,
+  exportSkillToMarkdown,
+  importSkillFromMarkdown,
+  importSkillMarkdownIntoConfig,
   WRITING_SKILL_KIND_OPTIONS,
   WRITING_SKILL_STAGE_OPTIONS,
   WRITING_SKILL_MODE_OPTIONS,
@@ -664,6 +667,42 @@ describe("exportSkillToJson / importSkillFromJson", () => {
     expect(back!.priority).toBe(50)
     expect(back!.tags).toEqual([])
     expect(back!.description).toBe("")
+  })
+})
+
+describe("exportSkillToMarkdown / importSkillFromMarkdown / importSkillMarkdownIntoConfig", () => {
+  it("通过 user-skill-store 生产入口完成 SKILL.md 往返并合并进 UserSkillConfig", () => {
+    const base = blankConfig({
+      categories: [{ id: "cat-style", name: "文风" }],
+    })
+    const skill = normalizeUserSkill({
+      id: "skill:md-1",
+      name: "白描压缩术",
+      description: "删除解释性形容词",
+      kind: ["style", "rewrite"],
+      stages: ["drafting", "rewrite"],
+      modes: ["standard", "strict"],
+      content: "# 白描法则\n\n仅保留动作与物件细节。",
+      source: "uploaded",
+      priority: 77,
+      tags: ["白描", "去AI味"],
+      categoryId: "cat-style",
+    })
+
+    const md = exportSkillToMarkdown(skill)
+    expect(md).toContain("---\n")
+    expect(md).toContain("name: 白描压缩术")
+
+    const back = importSkillFromMarkdown(md)
+    expect(back).not.toBeNull()
+    expect(back?.name).toBe("白描压缩术")
+    expect(back?.priority).toBe(77)
+    expect(back?.categoryId).toBe("cat-style")
+
+    const nextConfig = importSkillMarkdownIntoConfig(base, md)
+    expect(nextConfig.selectedSkillId).toBe("skill:md-1")
+    expect(nextConfig.skills).toHaveLength(1)
+    expect(importSkillMarkdownIntoConfig(base, "invalid markdown")).toBe(base)
   })
 })
 
