@@ -10,6 +10,7 @@ interface AppStateStore {
   get<T>(key: string): Promise<T | null>
   set(key: string, value: unknown): Promise<void>
   delete(key: string): Promise<void>
+  keys(): Promise<string[]>
   save(): Promise<void>
 }
 
@@ -45,6 +46,9 @@ function browserStore(): AppStateStore {
       delete next[key]
       localStorage.setItem(BROWSER_STORE_KEY, JSON.stringify(next))
     },
+    async keys(): Promise<string[]> {
+      return Object.keys(readBrowserState())
+    },
     async save(): Promise<void> {},
   }
 }
@@ -64,6 +68,8 @@ export async function getStore(): Promise<AppStateStore> {
     get: async <T>(key: string): Promise<T | null> => (await inner.get<T>(key)) ?? null,
     set: async (key: string, value: unknown): Promise<void> => { await inner.set(key, value) },
     delete: async (key: string): Promise<void> => { await inner.delete(key) },
+    keys: async (): Promise<string[]> =>
+      typeof inner.keys === "function" ? await inner.keys() : [],
     save: async (): Promise<void> => { await inner.save() },
   }
 }

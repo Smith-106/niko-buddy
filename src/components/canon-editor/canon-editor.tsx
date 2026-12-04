@@ -182,7 +182,10 @@ function FilterBar({
 // ============================================================================
 
 export interface CanonEditorProps {
-  /** 项目 id（canon_commands 首参；对应 Rust project_id）。 */
+  /**
+   * 历史沿用 prop 名 `projectId`（canon_commands 首参；对应 Rust `project_id`）。
+   * 运行时必须传入项目绝对路径（`project.path`），严禁传入 UUID。
+   */
   projectId: string
   /**
    * POV 白名单（项目角色注册表投影）。

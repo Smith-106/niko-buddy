@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => {
       delete: vi.fn(async (key: string) => {
         map.delete(key)
       }),
+      keys: vi.fn(async () => Array.from(map.keys())),
       save: vi.fn(async () => {}),
     },
     isTauri: vi.fn(),
@@ -174,5 +175,19 @@ describe("project-config-gc", () => {
       "scheduledImportConfig:C:/a/b/",
       "scheduledImportConfig:C:/a/b",
     ])
+  })
+
+  it("可通过 store.keys() 在不传 knownStoreKeys 时清理失效 scheduledImportConfig 键", async () => {
+    await mocks.store.set("projectRegistry", {
+      alive: { id: "alive", path: "C:/alive/book", name: "Alive", lastOpened: 10 },
+    })
+    await mocks.store.set("scheduledImportConfig:C:/alive/book", { enabled: true })
+    await mocks.store.set("scheduledImportConfig:C:/dead/book", { enabled: true })
+
+    await cleanupStaleProjectsAndConfigs(async (p) => p === "C:/alive/book")
+
+    expect(mocks.store.keys).toHaveBeenCalled()
+    expect(mocks.map.has("scheduledImportConfig:C:/alive/book")).toBe(true)
+    expect(mocks.map.has("scheduledImportConfig:C:/dead/book")).toBe(false)
   })
 })

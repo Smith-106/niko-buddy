@@ -102,6 +102,7 @@ const mocks = vi.hoisted(() => {
     loadTaskSummaries: vi.fn(),
     attachTaskPersistence: vi.fn(),
     activateCanonDualMigration: vi.fn(async () => ({ activated: false, reason: "already_dual" })),
+    cleanupStaleProjectsAndConfigs: vi.fn(async () => ({ prunedProjectIds: [], prunedConfigKeys: [] })),
   }
 })
 
@@ -245,6 +246,10 @@ vi.mock("@/stores/book-analysis-store", async (importOriginal) => {
     
   }
 })
+
+vi.mock("@/lib/project-config-gc", () => ({
+  cleanupStaleProjectsAndConfigs: mocks.cleanupStaleProjectsAndConfigs,
+}))
 
 import { hydrateProjectOnOpen, initializeApp } from "./composition-root"
 
@@ -526,6 +531,16 @@ describe("initializeApp", () => {
     expect(errorSpy).toHaveBeenCalledWith("应用初始化失败:", expect.any(Error))
     expect(mocks.checkForAppUpdate).toHaveBeenCalledWith({ mode: "silent" })
     expect(mocks.initAnalytics).toHaveBeenCalledTimes(1)
+    expect(mocks.cleanupStaleProjectsAndConfigs).toHaveBeenCalledTimes(1)
+  })
+
+  it("swallows non-blocking cleanupStaleProjectsAndConfigs errors during initializeApp", async () => {
+    mocks.cleanupStaleProjectsAndConfigs.mockRejectedValueOnce(new Error("gc transient error"))
+    mocks.checkForAppUpdate.mockResolvedValue(undefined)
+    mocks.initAnalytics.mockResolvedValue(undefined)
+
+    await expect(initializeApp()).resolves.toBeUndefined()
+    expect(mocks.cleanupStaleProjectsAndConfigs).toHaveBeenCalledTimes(1)
   })
 })
 

@@ -67,6 +67,7 @@ const mocks = vi.hoisted(() => {
       delete: vi.fn(async (k: string) => {
         map.delete(k)
       }),
+      keys: vi.fn(async () => Array.from(map.keys())),
       save: vi.fn(async () => {}),
     },
     clearStore: () => map.clear(),
@@ -882,6 +883,7 @@ describe("rerank config", () => {
     mocks.readFile.mockRejectedValue(new Error("no file"))
     mocks.fileExists.mockResolvedValue(false)
     mocks.writeFile.mockResolvedValue(undefined)
+    mocks.writeFileAtomic.mockResolvedValue(undefined)
   })
 
   it("round-trips and returns null when absent", async () => {
@@ -905,7 +907,7 @@ describe("rerank config", () => {
     mocks.fileExists.mockResolvedValue(true)
     mocks.readFile.mockRejectedValue(new Error("boom"))
     await expect(loadRerankConfig("p1", "C:/p")).resolves.toBeNull()
-    mocks.writeFile.mockRejectedValue(new Error("disk"))
+    mocks.writeFileAtomic.mockRejectedValue(new Error("disk"))
     await expect(loadRerankConfig("p1", "C:/p")).resolves.toBeNull()
   })
 
@@ -918,7 +920,7 @@ describe("rerank config", () => {
 
     // projectId + projectPath — also writes the per-project file; a failing
     // write is non-critical
-    mocks.writeFile.mockRejectedValue(new Error("disk full"))
+    mocks.writeFileAtomic.mockRejectedValue(new Error("disk full"))
     await expect(saveRerankConfig(config as never, "p1", "C:/p")).resolves.toBeUndefined()
 
     // merging into an existing map entry
@@ -941,22 +943,22 @@ describe("rerank config", () => {
     })
     const loadedFromStore = await loadRerankConfig("p1", "C:/p")
     expect(loadedFromStore?.apiKey).toBe("sk-stored-secret")
-    expect(mocks.writeFile).toHaveBeenCalledWith(
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
       "C:/p/.niko-buddy/rerank-config.json",
       expect.stringContaining('"model": "m"'),
     )
-    const migratedBody = mocks.writeFile.mock.calls[mocks.writeFile.mock.calls.length - 1]?.[1] as string
+    const migratedBody = mocks.writeFileAtomic.mock.calls[mocks.writeFileAtomic.mock.calls.length - 1]?.[1] as string
     expect(migratedBody).not.toContain("apiKey")
     expect(migratedBody).not.toContain("sk-stored-secret")
 
     // Also verify saveRerankConfig keeps apiKey encrypted only in store and merges back on file load
-    mocks.writeFile.mockClear()
+    mocks.writeFileAtomic.mockClear()
     await saveRerankConfig(
       { enabled: true, model: "reranker-v2", apiKey: "sk-new-secret", maxCandidates: 20 } as never,
       "p1",
       "C:/p",
     )
-    const savedBody = mocks.writeFile.mock.calls[mocks.writeFile.mock.calls.length - 1]?.[1] as string
+    const savedBody = mocks.writeFileAtomic.mock.calls[mocks.writeFileAtomic.mock.calls.length - 1]?.[1] as string
     expect(savedBody).not.toContain("apiKey")
     expect(savedBody).not.toContain("sk-new-secret")
     const storedMap = (await mocks.store.get("projectRerankConfigs")) as Record<string, { apiKey: string }>
@@ -970,15 +972,54 @@ describe("rerank config", () => {
 
     // Legacy rerank-config.json carrying plaintext/encrypted apiKey is stripped on disk and retained in store
     mocks.clearStore()
-    mocks.writeFile.mockClear()
+    mocks.writeFileAtomic.mockClear()
+    mocks.fileExists.mockResolvedValue(true)
     mocks.readFile.mockResolvedValue(JSON.stringify({ enabled: true, model: "legacy-m", apiKey: "sk-legacy-disk" }))
     const migratedLegacy = await loadRerankConfig("p1", "C:/p")
     expect(migratedLegacy?.apiKey).toBe("sk-legacy-disk")
-    const strippedBody = mocks.writeFile.mock.calls[mocks.writeFile.mock.calls.length - 1]?.[1] as string
+    const strippedBody = mocks.writeFileAtomic.mock.calls[mocks.writeFileAtomic.mock.calls.length - 1]?.[1] as string
     expect(strippedBody).not.toContain("apiKey")
     expect(strippedBody).not.toContain("sk-legacy-disk")
     const migratedStoreMap = (await mocks.store.get("projectRerankConfigs")) as Record<string, { apiKey: string }>
     expect(String(migratedStoreMap.p1.apiKey)).toMatch(/^enc::v1::/)
+  })
+
+  it("全局 rerankConfig.apiKey 为空字符串时不阻断磁盘旧明文密钥迁移", async () => {
+    mocks.clearStore()
+    mocks.writeFileAtomic.mockClear()
+    await mocks.store.set("rerankConfig", { enabled: true, model: "g", apiKey: "" })
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.readFile.mockResolvedValue(JSON.stringify({ enabled: true, model: "legacy-m", apiKey: "sk-legacy-secret" }))
+
+    const loaded = await loadRerankConfig("p1", "C:/p")
+    expect(loaded?.apiKey).toBe("sk-legacy-secret")
+    const migratedStoreMap = (await mocks.store.get("projectRerankConfigs")) as Record<string, { apiKey: string }>
+    expect(String(migratedStoreMap.p1.apiKey)).toMatch(/^enc::v1::/)
+    const strippedBody = mocks.writeFileAtomic.mock.calls[mocks.writeFileAtomic.mock.calls.length - 1]?.[1] as string
+    expect(strippedBody).not.toContain("apiKey")
+  })
+
+  it("saveRerankConfig 传入 projectId 时不覆写全局 rerankConfig 键", async () => {
+    mocks.clearStore()
+    await mocks.store.set("rerankConfig", { enabled: false, model: "global-model" })
+    await saveRerankConfig(
+      { enabled: true, model: "proj-model", apiKey: "sk-proj-secret" } as never,
+      "p1",
+      "C:/p",
+    )
+    expect(await mocks.store.get("rerankConfig")).toEqual({ enabled: false, model: "global-model" })
+  })
+
+  it("migrateLegacyRerankFile 在 store.set 失败时保留磁盘文件不被剥离", async () => {
+    mocks.clearStore()
+    mocks.writeFileAtomic.mockClear()
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.readFile.mockResolvedValue(JSON.stringify({ enabled: true, model: "legacy-m", apiKey: "sk-keep-on-disk" }))
+    mocks.store.set.mockRejectedValueOnce(new Error("store write failed"))
+
+    const loaded = await loadRerankConfig("p1", "C:/p")
+    expect(loaded).toBeTruthy()
+    expect(mocks.writeFileAtomic).not.toHaveBeenCalled()
   })
 })
 

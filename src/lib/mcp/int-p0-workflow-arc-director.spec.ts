@@ -350,7 +350,11 @@ describe("INT-P0-5 / INT-P0-6：workflow.next / workflow.settle_arc / director-s
     expect(step4.targetChapter).toBe(11)
 
     // 5. 提交 bookCompleted=true 后，workflow.next 稳定收敛为 phase="complete" + action="halt"
-    await runWorkflowSettleArc(projectPath, { bookCompleted: true })
+    await runWorkflowSettleArc(projectPath, {
+      bookCompleted: true,
+      endingAnswered: true,
+      characterFatesClear: true,
+    })
     const completedStatus = await loadNovelSessionStatus(projectPath)
     expect(completedStatus?.book_completed).toBe(true)
 

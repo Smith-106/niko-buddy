@@ -17,7 +17,10 @@ import { CanonRevisionDiffView } from "./canon-revision-diff-view"
 const REVISION_EDGE_LIMIT = 500
 
 export interface CanonRevisionViewerProps {
-  /** 项目 id（canon_commands 首参；对应 Rust project_id）。 */
+  /**
+   * 历史沿用 prop 名 `projectId`（canon_commands 首参；对应 Rust `project_id`）。
+   * 运行时必须传入项目绝对路径（`project.path`），严禁传入 UUID。
+   */
   projectId: string
   /** 父组件 maxRevision 变化时 bump → 触发重查。 */
   refreshSignal?: number

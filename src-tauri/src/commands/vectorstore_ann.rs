@@ -40,8 +40,23 @@ pub(crate) fn normalized_db_path(project_path: &str) -> String {
     )
 }
 
+/// Validate that `project_path` is a non-empty absolute path before opening or caching DB handles.
+pub(crate) fn validate_absolute_project_path(
+    caller: &str,
+    project_path: &str,
+) -> Result<(), String> {
+    let trimmed = project_path.trim();
+    if trimmed.is_empty() || !std::path::Path::new(trimmed).is_absolute() {
+        return Err(format!(
+            "{caller} requires an absolute project_path (got: {project_path})"
+        ));
+    }
+    Ok(())
+}
+
 /// Return a cached `lancedb::Connection` for `project_path`, connecting on miss.
 pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String> {
+    validate_absolute_project_path("VectorStore", project_path)?;
     let uri = normalized_db_path(project_path);
     {
         let guard = DB_CONN_CACHE.read().await;
@@ -522,5 +537,30 @@ mod tests {
             .unwrap();
         assert_eq!(hits[0].page_id, "legacy-p1");
         assert!(hits[0].score > 0.99);
+    }
+
+    #[tokio::test]
+    async fn vectorstore_get_or_connect_db_rejects_relative_or_uuid_project_path() {
+        let uuid_err = get_or_connect_db("508dafa6-8006-4f6a-9219-10a58fb5e14c")
+            .await
+            .err()
+            .expect("bare UUID must be rejected as non-absolute project_path");
+        assert!(uuid_err.contains("absolute"), "{uuid_err}");
+
+        let rel_err = get_or_connect_db("relative/project/path")
+            .await
+            .err()
+            .expect("relative path must be rejected before creating DB");
+        assert!(rel_err.contains("absolute"), "{rel_err}");
+
+        let blank_err = get_or_connect_db("   ")
+            .await
+            .err()
+            .expect("blank path must be rejected");
+        assert!(blank_err.contains("absolute"), "{blank_err}");
+        assert!(
+            !std::path::Path::new("508dafa6-8006-4f6a-9219-10a58fb5e14c").exists(),
+            "must fail before creating any directory for UUID"
+        );
     }
 }

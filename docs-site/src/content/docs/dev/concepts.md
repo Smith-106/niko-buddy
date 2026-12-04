@@ -5,7 +5,7 @@ description: status.json 真源、Draft-first、门控优先级
 
 # 核心概念
 
-理解 niko-hub 的三个核心设计约束，能帮你更有效地使用它。
+理解 Niko Buddy 的三个核心设计约束，能帮你更有效地使用它。
 
 ## status.json：运行时唯一真源
 
@@ -21,7 +21,7 @@ description: status.json 真源、Draft-first、门控优先级
 
 所有 AI 输出先进 pending/ready 草稿，**accept 后才回填正式正文与正式记忆**。
 
-这是 niko-hub 区别于"AI 直写正式内容"工具的根本设计：
+这是 Niko Buddy 区别于"AI 直写正式内容"工具的根本设计：
 
 - AI 生成的内容默认是草稿，你可以预览、编辑、重新生成、审稿
 - 只有你点确认后，草稿才升级为正式章节，触发记忆摄取

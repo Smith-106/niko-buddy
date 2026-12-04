@@ -206,6 +206,9 @@ describe("workflow_settle_arc", () => {
       arcLabel: "入局",
       arcReview: true,
       arcSummary: "雾港查案阶段总结",
+      endingAnswered: true,
+      characterFatesClear: false,
+      userExpectationMet: true,
     })
     expect(runWorkflowSettleArc).toHaveBeenCalledWith(TEST_PROJECT, {
       chapterNumber: 3,
@@ -213,6 +216,9 @@ describe("workflow_settle_arc", () => {
       arcLabel: "入局",
       arcReview: true,
       arcSummary: "雾港查案阶段总结",
+      endingAnswered: true,
+      characterFatesClear: false,
+      userExpectationMet: true,
     })
     expect(out).toContain('"settlementKey": "chapter:3"')
   })

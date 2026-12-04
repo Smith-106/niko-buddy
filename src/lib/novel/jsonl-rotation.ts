@@ -287,6 +287,8 @@ export async function computeJsonlEntryHash(
 
 /**
  * 校验有序 JSONL 行序列（可拼接「最老归档 -> 最新归档 -> 活跃文件」）的链式哈希连续性。
+ * 若超出 `maxArchives` 淘汰了包含 `"GENESIS"` 的最老切片，调用方应将首个幸存记录的
+ * `prevHash` 作为 `initialPrevHash` 传入以连续校验剩余切片链。
  */
 export async function verifyAuditHashChain(
   rawLines: readonly string[],

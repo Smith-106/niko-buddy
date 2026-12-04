@@ -7,6 +7,7 @@ import { listDirectory, openProject, createDirectory } from "@/commands/fs"
 import { normalizePath, joinPath } from "@/lib/path-utils"
 import { setMetricsFilePath, flushMetrics } from "@/lib/llm-client"
 import { getLastProject, saveLastProject, loadLlmConfig, loadAiChatModel, loadDefaultLlmModel, loadLanguage, loadEmbeddingConfig, loadProviderConfigs, loadActivePresetId, loadProxyConfig, loadScheduledImportConfig, loadSourceWatchConfig, loadNovelMode, loadNovelConfig, loadRevisionFeedbackWindowConfig, loadTheme, loadMaxHistoryMessages, saveLlmConfig, saveProviderConfigs, saveActivePresetId, migratePlaintextApiKeys, loadAiWorkflowMode } from "@/lib/project-store"
+import { cleanupStaleProjectsAndConfigs } from "@/lib/project-config-gc"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { loadReviewItems, loadChatHistory } from "@/lib/persist"
 import { loadTaskSummaries, attachTaskPersistence, loadNovelSessionStatus, applyAntiAiTelemetryConsentOnProjectOpen, shutdownAntiAiTelemetrySink, activateCanonDualMigration } from "@/lib/novel"
@@ -142,6 +143,7 @@ export async function initializeApp(): Promise<void> {
     performance.mark("app-init-end") // bench: startup latency anchor
     void checkForAppUpdate({ mode: "silent" })
     void initAnalytics()
+    void cleanupStaleProjectsAndConfigs().catch(() => undefined)
   }
 }
 

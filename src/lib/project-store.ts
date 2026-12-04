@@ -616,9 +616,13 @@ function stripRerankSecret(config: RerankConfig | Record<string, unknown>): Reco
   return cleaned
 }
 
+function nonEmptyApiKey(value: unknown): string | undefined {
+  return typeof value === "string" && value.trim().length > 0 ? value : undefined
+}
+
 async function writeRerankNonSecretFile(projectPath: string, config: RerankConfig | Record<string, unknown>): Promise<void> {
   await Promise.resolve(createDirectory(rerankConfigDirPath(projectPath))).catch(() => undefined)
-  await writeFile(
+  await writeFileAtomic(
     rerankConfigFilePath(projectPath),
     JSON.stringify(stripRerankSecret(config), null, 2),
   )
@@ -627,21 +631,65 @@ async function writeRerankNonSecretFile(projectPath: string, config: RerankConfi
 async function loadRerankSecretFromStore(
   store: Awaited<ReturnType<typeof getStore>>,
   projectId?: string,
-): Promise<{ hasSecret: boolean; apiKey?: string }> {
+): Promise<{ projectSecret?: string; globalSecret?: string }> {
+  let projectSecret: string | undefined
   if (projectId) {
     const projectConfigs = await store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY)
     const entry = projectConfigs?.[projectId]
     if (entry && Object.prototype.hasOwnProperty.call(entry, "apiKey") && entry.apiKey !== undefined) {
       const decrypted = await decryptApiKeysInObject(entry)
-      return { hasSecret: true, apiKey: decrypted.apiKey }
+      projectSecret = nonEmptyApiKey(decrypted.apiKey)
     }
   }
+  let globalSecret: string | undefined
   const globalConfig = await store.get<RerankConfig>(RERANK_CONFIG_KEY)
   if (globalConfig && Object.prototype.hasOwnProperty.call(globalConfig, "apiKey") && globalConfig.apiKey !== undefined) {
     const decrypted = await decryptApiKeysInObject(globalConfig)
-    return { hasSecret: true, apiKey: decrypted.apiKey }
+    globalSecret = nonEmptyApiKey(decrypted.apiKey)
   }
-  return { hasSecret: false }
+  return { projectSecret, globalSecret }
+}
+
+async function migrateLegacyRerankFile(input: {
+  store: Awaited<ReturnType<typeof getStore>>
+  projectId?: string
+  projectPath: string
+  parsed: Record<string, unknown>
+  decryptedFile: Record<string, unknown>
+  storeSecret: { projectSecret?: string; globalSecret?: string }
+  legacyFileKey?: string
+}): Promise<void> {
+  const { store, projectId, projectPath, parsed, decryptedFile, storeSecret, legacyFileKey } = input
+  const existingStoreKey = projectId ? storeSecret.projectSecret : storeSecret.globalSecret
+  const needsStoreWrite = Boolean(legacyFileKey) && !existingStoreKey
+
+  let storePersisted = Boolean(existingStoreKey) || !legacyFileKey
+  if (needsStoreWrite && legacyFileKey) {
+    try {
+      const encryptedEntry = await encryptApiKeysInObject({
+        ...decryptedFile,
+        apiKey: legacyFileKey,
+      } as RerankConfig)
+      if (projectId) {
+        const existing = (await store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY)) ?? {}
+        await store.set(PROJECT_RERANK_CONFIG_KEY, { ...existing, [projectId]: encryptedEntry })
+      } else {
+        await store.set(RERANK_CONFIG_KEY, encryptedEntry)
+      }
+      storePersisted = true
+    } catch {
+      // store 写入失败时保留磁盘旧文件，绝不剥离导致项目密钥丢失
+      storePersisted = false
+    }
+  }
+
+  if (storePersisted) {
+    try {
+      await writeRerankNonSecretFile(projectPath, parsed)
+    } catch {
+      // non-critical secret strip
+    }
+  }
 }
 
 export async function saveRerankConfig(config: RerankConfig, projectId?: string, projectPath?: string): Promise<void> {
@@ -651,7 +699,9 @@ export async function saveRerankConfig(config: RerankConfig, projectId?: string,
     const existing = (await store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY)) ?? {}
     await store.set(PROJECT_RERANK_CONFIG_KEY, { ...existing, [projectId]: encrypted })
   }
-  await store.set(RERANK_CONFIG_KEY, encrypted)
+  if (!projectId && !projectPath) {
+    await store.set(RERANK_CONFIG_KEY, encrypted)
+  }
   if (projectPath) {
     try {
       await writeRerankNonSecretFile(projectPath, config)
@@ -673,28 +723,20 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
         const hasLegacySecretKey = Object.keys(parsed).some((k) => /api[_-]?key/i.test(k))
         const decryptedFile = await decryptApiKeysInObject(parsed)
         const storeSecret = await loadRerankSecretFromStore(store, projectId)
-        const legacyFileKey = typeof decryptedFile.apiKey === "string" ? decryptedFile.apiKey : undefined
+        const legacyFileKey = nonEmptyApiKey(decryptedFile.apiKey)
 
-        // 密钥仅存 OS 加密 store；若旧版项目文件里残留密钥且 store 尚未保存，则静默迁移到 store 并从磁盘剥离
-        const mergedApiKey = storeSecret.hasSecret ? storeSecret.apiKey : legacyFileKey
+        // 密钥仅存 OS 加密 store；优先项目非空密文，其次旧磁盘非空密钥，最后全局非空回退
+        const mergedApiKey = storeSecret.projectSecret ?? legacyFileKey ?? storeSecret.globalSecret
         if (hasLegacySecretKey) {
-          if (legacyFileKey && !storeSecret.hasSecret) {
-            const encryptedEntry = await encryptApiKeysInObject({
-              ...decryptedFile,
-              apiKey: legacyFileKey,
-            } as RerankConfig)
-            if (projectId) {
-              const existing = (await store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY)) ?? {}
-              await store.set(PROJECT_RERANK_CONFIG_KEY, { ...existing, [projectId]: encryptedEntry })
-            } else {
-              await store.set(RERANK_CONFIG_KEY, encryptedEntry)
-            }
-          }
-          try {
-            await writeRerankNonSecretFile(projectPath, parsed)
-          } catch {
-            // non-critical secret strip
-          }
+          await migrateLegacyRerankFile({
+            store,
+            projectId,
+            projectPath,
+            parsed,
+            decryptedFile,
+            storeSecret,
+            legacyFileKey,
+          })
         }
 
         return normalizeRerankConfig({
@@ -713,11 +755,11 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
     if (projectConfigs && projectConfigs[projectId]) {
       const entry = projectConfigs[projectId]
       const decryptedEntry = await decryptApiKeysInObject(entry)
-      const hasEntryKey = Object.prototype.hasOwnProperty.call(entry, "apiKey") && entry.apiKey !== undefined
-      const fallbackSecret = hasEntryKey ? undefined : (await loadRerankSecretFromStore(store)).apiKey
+      const projectKey = nonEmptyApiKey(decryptedEntry.apiKey)
+      const fallbackSecret = projectKey ? undefined : (await loadRerankSecretFromStore(store)).globalSecret
       config = normalizeRerankConfig({
         ...decryptedEntry,
-        ...(fallbackSecret !== undefined && !decryptedEntry.apiKey ? { apiKey: fallbackSecret } : {}),
+        ...(projectKey ? { apiKey: projectKey } : fallbackSecret !== undefined ? { apiKey: fallbackSecret } : {}),
       })
     }
   }

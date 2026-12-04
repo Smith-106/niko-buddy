@@ -16,11 +16,13 @@ const inner = vi.hoisted(() => ({
   get: vi.fn<(key: string) => Promise<unknown>>(async () => null),
   set: vi.fn(async () => {}),
   delete: vi.fn(async () => {}),
+  keys: vi.fn(async () => [] as string[]),
   save: vi.fn(async () => {}),
   load: vi.fn(async () => ({
     get: inner.get,
     set: inner.set,
     delete: inner.delete,
+    keys: inner.keys,
     save: inner.save,
   })),
 }))
@@ -58,10 +60,12 @@ describe("Tauri 路径（plugin-store 适配）", () => {
     await expect(store.get("k")).resolves.toEqual({ a: 1 })
   })
 
-  it("set/delete/save 委托给 inner", async () => {
+  it("set/delete/keys/save 委托给 inner", async () => {
     const store = await getStore()
     await store.set("k", { v: 2 })
     expect(inner.set).toHaveBeenCalledWith("k", { v: 2 })
+    inner.keys.mockResolvedValueOnce(["k"])
+    await expect(store.keys()).resolves.toEqual(["k"])
     await store.delete("k")
     expect(inner.delete).toHaveBeenCalledWith("k")
     await store.save()
@@ -115,11 +119,12 @@ describe("浏览器路径（localStorage 同键契约）", () => {
     }
   })
 
-  it("localStorage 缺席时读写不崩（SSR/受限环境）", async () => {
+  it("localStorage 缺席时读写与 keys 不崩（SSR/受限环境）", async () => {
     vi.stubGlobal("localStorage", undefined)
     const store = await browser()
     await expect(store.get("k")).resolves.toBeNull()
     await expect(store.set("k", 1)).resolves.toBeUndefined()
     await expect(store.delete("k")).resolves.toBeUndefined()
+    await expect(store.keys()).resolves.toEqual([])
   })
 })

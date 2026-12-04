@@ -18,7 +18,10 @@ import type { CanonFact } from "@/lib/novel"
 const FACTS_PAGE_SIZE = 200
 
 export interface CanonFactsKnownByPanelProps {
-  /** 项目 id（canon_commands 首参；对应 Rust project_id）。 */
+  /**
+   * 历史沿用 prop 名 `projectId`（canon_commands 首参；对应 Rust `project_id`）。
+   * 运行时必须传入项目绝对路径（`project.path`），严禁传入 UUID。
+   */
   projectId: string
   /** POV 白名单（项目角色注册表投影），作 POV <select> 选项。 */
   povAllowlist?: readonly string[]

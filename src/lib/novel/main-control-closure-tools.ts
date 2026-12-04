@@ -132,6 +132,9 @@ const SETTLE_ARC_ALLOWED_KEYS = new Set([
   "volumeSummary",
   "volumeSummaryCompleted",
   "bookCompleted",
+  "endingAnswered",
+  "characterFatesClear",
+  "userExpectationMet",
 ])
 
 const DRAFT_REVIEW_ALLOWED_KEYS = new Set([
@@ -283,6 +286,9 @@ function parseSettleArcParams(params: Record<string, unknown>): Record<string, u
   const volumeSummary = readOptionalText(params, "volumeSummary", 20_000, false, toolName)
   const volumeSummaryCompleted = readOptionalBoolean(params, "volumeSummaryCompleted", toolName)
   const bookCompleted = readOptionalBoolean(params, "bookCompleted", toolName)
+  const endingAnswered = readOptionalBoolean(params, "endingAnswered", toolName)
+  const characterFatesClear = readOptionalBoolean(params, "characterFatesClear", toolName)
+  const userExpectationMet = readOptionalBoolean(params, "userExpectationMet", toolName)
 
   if (arcReview === false && arcReviewNotes !== undefined) {
     throw new Error(`${toolName}: arcReview=false 与 arcReviewNotes 不可同时传入`)
@@ -320,6 +326,9 @@ function parseSettleArcParams(params: Record<string, unknown>): Record<string, u
   if (volumeSummary !== undefined) clean.volumeSummary = volumeSummary
   if (volumeSummaryCompleted !== undefined) clean.volumeSummaryCompleted = volumeSummaryCompleted
   if (bookCompleted !== undefined) clean.bookCompleted = bookCompleted
+  if (endingAnswered !== undefined) clean.endingAnswered = endingAnswered
+  if (characterFatesClear !== undefined) clean.characterFatesClear = characterFatesClear
+  if (userExpectationMet !== undefined) clean.userExpectationMet = userExpectationMet
   return clean
 }
 
@@ -787,6 +796,9 @@ export function createMainControlClosureTools(
       volumeSummary: { type: "string", description: "本卷摘要正文" },
       volumeSummaryCompleted: { type: "boolean", description: "标记已完成卷摘要" },
       bookCompleted: { type: "boolean", description: "是否标记全书完本结算" },
+      endingAnswered: { type: "boolean", description: "完结门控：终局命题是否已正面回答" },
+      characterFatesClear: { type: "boolean", description: "完结门控：主角与重要配角命运是否已明确" },
+      userExpectationMet: { type: "boolean", description: "完结门控（可选证据项）：用户启动预期是否相符" },
     },
     generatePreview: async (params) => {
       const root = assertStage2ProjectPath(

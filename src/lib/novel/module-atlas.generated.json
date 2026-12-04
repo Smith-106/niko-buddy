@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 5311,
-  "loc": 360544
+  "edges": 5316,
+  "loc": 360711
  },
  "modules": [
   {
@@ -313,7 +313,7 @@
   {
    "p": "src/components/canon-editor/canon-editor.tsx",
    "s": 16,
-   "l": 900,
+   "l": 903,
    "r": true,
    "o": false,
    "x": false,
@@ -354,7 +354,7 @@
   {
    "p": "src/components/canon-editor/canon-facts-known-by-panel.tsx",
    "s": 16,
-   "l": 305,
+   "l": 308,
    "r": true,
    "o": false,
    "x": false,
@@ -385,7 +385,7 @@
   {
    "p": "src/components/canon-editor/canon-revision-viewer.tsx",
    "s": 16,
-   "l": 366,
+   "l": 369,
    "r": true,
    "o": false,
    "x": false,
@@ -8276,7 +8276,7 @@
   {
    "p": "src/lib/composition-root.ts",
    "s": 18,
-   "l": 324,
+   "l": 326,
    "r": true,
    "o": false,
    "x": false,
@@ -8298,6 +8298,7 @@
     1025,
     1026,
     1027,
+    1029,
     1030,
     1035,
     1051,
@@ -9759,7 +9760,7 @@
   {
    "p": "src/lib/mcp/workflow-settle-arc-tool.ts",
    "s": 18,
-   "l": 470,
+   "l": 552,
    "r": true,
    "o": false,
    "x": false,
@@ -9767,7 +9768,8 @@
    "i": [
     521,
     775,
-    1025
+    1025,
+    1085
    ]
   },
   {
@@ -14286,7 +14288,7 @@
   {
    "p": "src/lib/novel/jsonl-rotation.ts",
    "s": 18,
-   "l": 472,
+   "l": 474,
    "r": true,
    "o": false,
    "x": false,
@@ -14442,7 +14444,7 @@
   {
    "p": "src/lib/novel/main-control-closure-tools.ts",
    "s": 18,
-   "l": 1111,
+   "l": 1123,
    "r": true,
    "o": false,
    "x": false,
@@ -16044,7 +16046,7 @@
   {
    "p": "src/lib/novel/review-adapter.ts",
    "s": 10,
-   "l": 1191,
+   "l": 1197,
    "r": true,
    "o": false,
    "x": false,
@@ -16069,6 +16071,7 @@
     780,
     811,
     816,
+    827,
     857,
     870,
     879,
@@ -16077,6 +16080,7 @@
     910,
     980,
     1023,
+    1025,
     1036,
     1085,
     1116
@@ -16819,7 +16823,7 @@
   {
    "p": "src/lib/novel/story-compass.ts",
    "s": 14,
-   "l": 461,
+   "l": 467,
    "r": true,
    "o": false,
    "x": false,
@@ -16829,7 +16833,8 @@
     764,
     875,
     972,
-    980
+    980,
+    1085
    ]
   },
   {
@@ -18056,7 +18061,7 @@
   {
    "p": "src/lib/project-store.ts",
    "s": 18,
-   "l": 1029,
+   "l": 1071,
    "r": true,
    "o": false,
    "x": false,
@@ -18819,7 +18824,7 @@
   {
    "p": "src/lib/web-store.ts",
    "s": 18,
-   "l": 70,
+   "l": 76,
    "r": true,
    "o": false,
    "x": false,

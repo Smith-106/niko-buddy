@@ -2081,11 +2081,23 @@ describe("workflow-draft-tools: draft.record_review (Watchlist #6 P0>P1>P2 & sta
         arcSummary: "第1-10章弧总结",
         volumeSummary: "第一卷卷总结",
         bookCompleted: true,
+        endingAnswered: true,
+        characterFatesClear: true,
       },
       {
         listChapters: async () => [],
         loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
         getChapterVolumes: async () => [],
+        loadStoryCompass: async () => ({ openThreads: [] }) as never,
+        collectCompletionChecklistInput: async (_pp, _ch, opts) => ({
+          completedChapters: 10,
+          scaleRange: opts?.scaleRange ?? null,
+          endingAnswered: opts?.endingAnswered ?? false,
+          openThreads: opts?.openThreads ?? [],
+          activeForeshadowCount: 0,
+          characterFatesClear: opts?.characterFatesClear ?? false,
+          userExpectationMet: opts?.userExpectationMet ?? null,
+        }),
         loadSegmentSummaries: async () => ({ "0": "旧段摘要" }),
         saveSegmentSummaries: async (_pp, data) => {
           savedSummaries = { ...data }

@@ -54,10 +54,10 @@ function createDeps(overrides: {
     collectCompletionChecklistInput: async (_pp, _ch, opts) => ({
       completedChapters: 10,
       scaleRange: opts?.scaleRange ?? null,
-      endingAnswered: opts?.endingAnswered ?? true,
+      endingAnswered: opts?.endingAnswered ?? false,
       openThreads: opts?.openThreads ?? [],
       activeForeshadowCount: 0,
-      characterFatesClear: opts?.characterFatesClear ?? true,
+      characterFatesClear: opts?.characterFatesClear ?? false,
       userExpectationMet: opts?.userExpectationMet ?? null,
       ...overrides.checklistInput,
     }),
@@ -215,5 +215,51 @@ describe("workflow.settle_arc — GAP-06 bookCompleted 指南针与完结清单�
     expect(result.completionGate).toBeUndefined()
     expect(result.statusJsonUpdated).toBe(true)
     expect(result.updatedFields.arcReview).toBe(true)
+  })
+
+  it("bookCompleted=true 且未显式传入完本检查布尔值时 fail-closed 拒绝结算", async () => {
+    const recordSpy = vi.fn(async () => makeStatus({ book_completed: true }))
+    const result = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 10,
+        volumeNumber: 1,
+        bookCompleted: true,
+      },
+      createDeps({ recordArcSettlement: recordSpy }),
+    )
+
+    expect(result.refused).toBe(true)
+    expect(result.completionGate?.allowed).toBe(false)
+    const failedIds = result.completionGate?.failedItems.map((i) => i.id)
+    expect(failedIds).toContain("ending_achieved")
+    expect(failedIds).toContain("character_fates")
+    expect(result.statusJsonUpdated).toBe(false)
+    expect(recordSpy).not.toHaveBeenCalled()
+  })
+
+  it("bookCompleted=true 时 loadStoryCompass 抛错必须 fail-closed 拒绝且不写入状态", async () => {
+    const recordSpy = vi.fn(async () => makeStatus({ book_completed: true }))
+    const result = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 10,
+        volumeNumber: 1,
+        bookCompleted: true,
+        endingAnswered: true,
+        characterFatesClear: true,
+      },
+      {
+        ...createDeps({ recordArcSettlement: recordSpy }),
+        loadStoryCompass: async () => {
+          throw new Error("corrupt story-compass.json")
+        },
+      },
+    )
+
+    expect(result.refused).toBe(true)
+    expect(result.completionGate?.allowed).toBe(false)
+    expect(result.statusJsonUpdated).toBe(false)
+    expect(recordSpy).not.toHaveBeenCalled()
   })
 })

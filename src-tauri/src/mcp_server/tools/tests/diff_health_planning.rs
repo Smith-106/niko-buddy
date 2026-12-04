@@ -667,6 +667,13 @@ async fn workflow_settle_arc_enforces_strict_schema_contradictions_and_project_s
         schema["properties"]["volumeNumber"]["maximum"],
         json!(PLANNING_MAX_VOLUME_NUM)
     );
+    for key in ["endingAnswered", "characterFatesClear", "userExpectationMet"] {
+        assert_eq!(
+            schema["properties"][key]["type"],
+            json!("boolean"),
+            "workflow.settle_arc schema must declare optional boolean `{key}`"
+        );
+    }
 
     let q = build_workflow_settle_arc_query(&json!({
         "chapterNumber": 10,
@@ -675,7 +682,10 @@ async fn workflow_settle_arc_enforces_strict_schema_contradictions_and_project_s
         "arcReviewNotes": " 伏笔与节奏收束正常 ",
         "arcSummary": " 第一弧完结摘要 ",
         "volumeSummary": null,
-        "bookCompleted": false
+        "bookCompleted": false,
+        "endingAnswered": true,
+        "characterFatesClear": false,
+        "userExpectationMet": true
     }))
     .expect("workflow.settle_arc valid");
     assert_eq!(q.op, "workflow-settle-arc");
@@ -685,6 +695,9 @@ async fn workflow_settle_arc_enforces_strict_schema_contradictions_and_project_s
     assert_eq!(p["arcReviewNotes"], json!("伏笔与节奏收束正常"));
     assert_eq!(p["arcSummary"], json!("第一弧完结摘要"));
     assert_eq!(p["bookCompleted"], json!(false));
+    assert_eq!(p["endingAnswered"], json!(true));
+    assert_eq!(p["characterFatesClear"], json!(false));
+    assert_eq!(p["userExpectationMet"], json!(true));
     assert!(p.get("volumeSummary").is_none());
 
     let ctx = ToolContext::for_test();
@@ -700,6 +713,8 @@ async fn workflow_settle_arc_enforces_strict_schema_contradictions_and_project_s
         json!({ "volumeSummaryCompleted": false, "volumeSummary": "vsum" }),
         json!({ "arcSummary": "   " }),
         json!({ "arcReview": "true" }),
+        json!({ "endingAnswered": "yes", "bookCompleted": true }),
+        json!({ "endingAnswered": true }),
         json!({ "unknown": true, "bookCompleted": true }),
     ] {
         let err = WorkflowSettleArcTool.call(&ctx, &bad).await.unwrap_err();

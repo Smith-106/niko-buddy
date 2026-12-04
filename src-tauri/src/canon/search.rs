@@ -621,6 +621,10 @@ impl CanonSearch {
     /// 打开 canon 库连接（与 [`CanonStore::open`] 同库路径）。三表存在性由
     /// T11 `CanonStore::open` 保证；本构造假定库已初始化。
     pub async fn open(project_path: &str) -> Result<Self, String> {
+        crate::commands::vectorstore_ann::validate_absolute_project_path(
+            "CanonSearch",
+            project_path,
+        )?;
         let db = connect(&db_path(project_path))
             .execute()
             .await
@@ -1531,6 +1535,25 @@ mod tests {
         let p = std::env::temp_dir().join(format!("canon-search-test-{}-{}", ts, id));
         std::fs::create_dir_all(&p).unwrap();
         p
+    }
+
+    #[tokio::test]
+    async fn canon_search_open_rejects_relative_or_uuid_project_path() {
+        let uuid_err = CanonSearch::open("508dafa6-8006-4f6a-9219-10a58fb5e14c")
+            .await
+            .err()
+            .expect("bare UUID must be rejected as non-absolute project_path");
+        assert!(uuid_err.contains("absolute"), "{uuid_err}");
+
+        let rel_err = CanonSearch::open("relative/project/path")
+            .await
+            .err()
+            .expect("relative path must be rejected before creating DB");
+        assert!(rel_err.contains("absolute"), "{rel_err}");
+        assert!(
+            !std::path::Path::new("508dafa6-8006-4f6a-9219-10a58fb5e14c").exists(),
+            "must fail before creating any directory for UUID"
+        );
     }
 
     #[tokio::test]

@@ -196,6 +196,45 @@ describe("E-04 appendAuditFindings（JSONL sink）", () => {
     expect(chain.valid).toBe(true)
     expect(chain.verifiedCount).toBe(7)
   })
+
+  it("并发调用 appendAuditFindings 时通过项目锁串行化写入且不破坏哈希链", async () => {
+    const disk = new Map<string, string>()
+    fsMocks.fileExists.mockReset()
+    fsMocks.readFile.mockReset()
+    fsMocks.writeFileAtomic.mockReset()
+    fsMocks.listDirectory.mockReset()
+    fsMocks.deleteFile.mockReset()
+    fsMocks.fileExists.mockImplementation(async (p: string) => disk.has(p))
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      const val = disk.get(p)
+      if (val === undefined) throw new Error(`ENOENT: ${p}`)
+      return val
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (p: string, c: string) => {
+      disk.set(p, c)
+    })
+    fsMocks.listDirectory.mockImplementation(async (dirPath: string) => {
+      const prefix = `${dirPath.replace(/\/+$/, "")}/`
+      return [...disk.keys()]
+        .filter((k) => k.startsWith(prefix) && !k.slice(prefix.length).includes("/"))
+        .map((k) => ({ name: k.slice(prefix.length), path: k, is_dir: false }))
+    })
+    fsMocks.deleteFile.mockImplementation(async (p: string) => {
+      disk.delete(p)
+    })
+
+    await Promise.all([
+      appendAuditFindings("/P", [finding({ chapter: 1 })]),
+      appendAuditFindings("/P", [finding({ chapter: 2 })]),
+      appendAuditFindings("/P", [finding({ chapter: 3 })]),
+    ])
+
+    const activeLines = splitJsonlLines(disk.get("/P/.novel/audit-findings.jsonl") ?? "")
+    expect(activeLines).toHaveLength(3)
+    const chain = await verifyAuditHashChain(activeLines)
+    expect(chain.valid).toBe(true)
+    expect(chain.verifiedCount).toBe(3)
+  })
 })
 
 describe("E-04 runAuditTriadPreflight（审查侧接线）", () => {

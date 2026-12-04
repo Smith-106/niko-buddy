@@ -45,6 +45,8 @@ import { loadParticleLedger } from "./particle-ledger"
 import { auditChapter, extractAuditInputsFromText, type AuditChapterOptions } from "./process-library"
 import { readFile, fileExists } from "@/commands/fs"
 import { computeJsonlEntryHash, readLatestArchiveEntryHash, writeJsonlWithRotation, type JsonlRotationOptions } from "./jsonl-rotation"
+import { withProjectLock } from "./novel-locks"
+import { normalizePath } from "@/lib/path-utils"
 import { z } from "zod"
 import { listSnapshots, loadSnapshot } from "./chapter-ingest"
 // M10-2 桥接：prompt 纯组装块（门控键解析/维度常量/分段/canon 模态/prompt 组装）
@@ -274,65 +276,69 @@ export async function appendAuditFindings(
 ): Promise<void> {
   if (findings.length === 0) return
   try {
-    const dir = `${projectPath.replace(/\\/g, "/").replace(/\/+$/, "")}/.novel`
-    const filePath = `${dir}/audit-findings.jsonl`
-    // 读现有链尾 prevHash（链式审计：每条 entryHash = SHA256(prevHash|content)）
-    let prevHash = "GENESIS"
-    let existing = new Set<string>()
-    const existingBusinessKeys = new Set<string>()
-    try {
-      if (await fileExists(filePath)) {
-        const content = await readFile(filePath)
-        const lines = content.split("\n").filter((l) => l.trim().length > 0)
-        existing = new Set(lines)
-        for (const l of lines) {
-          try {
-            const p = JSON.parse(l)
-            // 幂等判定用业务字段（type/severity/chapter/evidence/ref/message/subtype）
-            // —— timestamp/actor/prevHash/entryHash 不参与（审计链字段非业务重复判定）。
-            existingBusinessKeys.add(JSON.stringify({t:p.type,s:p.severity,c:p.chapter,e:p.evidence,r:p.ref,m:p.message,st:p.subtype}))
-          } catch { /* 损坏行跳过 */ }
+    const pp = normalizePath(projectPath).replace(/\/+$/, "")
+    await withProjectLock(`audit-findings:${pp}`, async () => {
+      const dir = `${pp}/.novel`
+      const filePath = `${dir}/audit-findings.jsonl`
+      // 读现有链尾 prevHash（链式审计：每条 entryHash = SHA256(prevHash|content)）
+      // 幂等去重窗口覆盖当前活跃尾部切片（已归档的历史切片不重复加载以维持有界读取）
+      let prevHash = "GENESIS"
+      let existing = new Set<string>()
+      const existingBusinessKeys = new Set<string>()
+      try {
+        if (await fileExists(filePath)) {
+          const content = await readFile(filePath)
+          const lines = content.split("\n").filter((l) => l.trim().length > 0)
+          existing = new Set(lines)
+          for (const l of lines) {
+            try {
+              const p = JSON.parse(l)
+              // 幂等判定用业务字段（type/severity/chapter/evidence/ref/message/subtype）
+              // —— timestamp/actor/prevHash/entryHash 不参与（审计链字段非业务重复判定）。
+              existingBusinessKeys.add(JSON.stringify({t:p.type,s:p.severity,c:p.chapter,e:p.evidence,r:p.ref,m:p.message,st:p.subtype}))
+            } catch { /* 损坏行跳过 */ }
+          }
+          const last = lines[lines.length - 1]
+          if (last) {
+            try {
+              const parsed = JSON.parse(last)
+              if (parsed.entryHash) prevHash = parsed.entryHash
+            } catch { /* 末行损坏则沿用 GENESIS */ }
+          }
         }
-        const last = lines[lines.length - 1]
-        if (last) {
-          try {
-            const parsed = JSON.parse(last)
-            if (parsed.entryHash) prevHash = parsed.entryHash
-          } catch { /* 末行损坏则沿用 GENESIS */ }
+      } catch {
+        existing = new Set()
+      }
+      if (prevHash === "GENESIS") {
+        prevHash = await readLatestArchiveEntryHash(`${dir}/archive`, "audit-findings")
+      }
+      const actor = "review-adapter" // 操作者标识（accountability）
+      const lines: string[] = []
+      for (const f of findings) {
+        const base = {
+          type: f.type,
+          severity: f.severity,
+          chapter: f.chapter,
+          evidence: f.evidence,
+          ref: f.ref,
+          message: f.message,
+          subtype: f.subtype,
+          timestamp: new Date().toISOString(),
+          actor,
+          prevHash,
         }
+        const businessKey = JSON.stringify({t:f.type,s:f.severity,c:f.chapter,e:f.evidence,r:f.ref,m:f.message,st:f.subtype})
+        if (existingBusinessKeys.has(businessKey)) continue // 幂等：业务字段重复跳过
+        const entryHash = await computeJsonlEntryHash(JSON.stringify(base), prevHash)
+        const line = JSON.stringify(AUDIT_FINDINGS_LINE_SCHEMA.parse({ ...base, entryHash }))
+        lines.push(line)
+        existingBusinessKeys.add(businessKey)
+        prevHash = entryHash // 链式推进
       }
-    } catch {
-      existing = new Set()
-    }
-    if (prevHash === "GENESIS") {
-      prevHash = await readLatestArchiveEntryHash(`${dir}/archive`, "audit-findings")
-    }
-    const actor = "review-adapter" // 操作者标识（accountability）
-    const lines: string[] = []
-    for (const f of findings) {
-      const base = {
-        type: f.type,
-        severity: f.severity,
-        chapter: f.chapter,
-        evidence: f.evidence,
-        ref: f.ref,
-        message: f.message,
-        subtype: f.subtype,
-        timestamp: new Date().toISOString(),
-        actor,
-        prevHash,
-      }
-      const businessKey = JSON.stringify({t:f.type,s:f.severity,c:f.chapter,e:f.evidence,r:f.ref,m:f.message,st:f.subtype})
-      if (existingBusinessKeys.has(businessKey)) continue // 幂等：业务字段重复跳过
-      const entryHash = await computeJsonlEntryHash(JSON.stringify(base), prevHash)
-      const line = JSON.stringify(AUDIT_FINDINGS_LINE_SCHEMA.parse({ ...base, entryHash }))
-      lines.push(line)
-      existingBusinessKeys.add(businessKey)
-      prevHash = entryHash // 链式推进
-    }
-    const fresh = lines
-    if (fresh.length === 0) return
-    await writeJsonlWithRotation({ filePath, archiveDir: `${dir}/archive`, stem: "audit-findings", lines: [...existing, ...fresh], ...rotationOptions })
+      const fresh = lines
+      if (fresh.length === 0) return
+      await writeJsonlWithRotation({ filePath, archiveDir: `${dir}/archive`, stem: "audit-findings", lines: [...existing, ...fresh], ...rotationOptions })
+    })
   } catch (err) {
     logger.warn("continuity-engine", `audit findings sink degraded: ${toErrorMessage(err)}`)
   }

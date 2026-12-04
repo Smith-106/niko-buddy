@@ -448,11 +448,10 @@ impl CanonStore {
     ///   任一存在视为遗留库（无 meta 清单时回落 v1）；三者皆无且无清单时视为新库写入 `CURRENT_SCHEMA_VERSION`。
     /// - 若磁盘 manifest 版本高于 `CURRENT_SCHEMA_VERSION`，在改动任何表前即 fail-closed 报错拒绝降级打开。
     pub(crate) async fn open_without_auto_migrate(project_path: &str) -> Result<Self, String> {
-        if !Path::new(project_path).is_absolute() {
-            return Err(format!(
-                "CanonStore requires an absolute project_path (got: {project_path})"
-            ));
-        }
+        crate::commands::vectorstore_ann::validate_absolute_project_path(
+            "CanonStore",
+            project_path,
+        )?;
         let db = connect(&db_path(project_path))
             .execute()
             .await

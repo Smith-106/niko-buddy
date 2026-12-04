@@ -1,4 +1,5 @@
 import { createAtomicJsonStore } from "./projection-store"
+import { toErrorMessage } from "@/lib/utils"
 // 注：CompletionChecklistInput 定义在本文件（无须 import）；
 // foreshadowing-tracker / subplot-board / story-thread-arcs / chapter-ingest
 // 仅 collectCompletionChecklistInput（IO 层）使用，全部经函数内动态 import
@@ -107,6 +108,11 @@ const compassStore = createAtomicJsonStore<StoryCompass>(
   "story-compass.json",
   createEmptyStoryCompass,
   {
+    onCorrupt: "throw",
+    isMissingError: (err) =>
+      /ENOENT|os error [23]|not found|no such file|does not exist|不存在|找不到|cannot find/i.test(
+        toErrorMessage(err),
+      ),
     arrayFieldCaps: {
       openThreads: { cap: 100, retain: retainStoryCompassOpenThreads },
     },

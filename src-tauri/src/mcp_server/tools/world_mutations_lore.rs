@@ -790,6 +790,9 @@ pub(super) fn build_workflow_settle_arc_query(args: &Value) -> Result<StateQuery
             "volumeSummary",
             "volumeSummaryCompleted",
             "bookCompleted",
+            "endingAnswered",
+            "characterFatesClear",
+            "userExpectationMet",
         ],
         &[],
     )?);
@@ -867,6 +870,15 @@ pub(super) fn build_workflow_settle_arc_query(args: &Value) -> Result<StateQuery
     let book_completed = optional_bool(&normalized, tool, "bookCompleted")?;
     if let Some(v) = book_completed {
         params.insert("bookCompleted".to_string(), json!(v));
+    }
+    if let Some(v) = optional_bool(&normalized, tool, "endingAnswered")? {
+        params.insert("endingAnswered".to_string(), json!(v));
+    }
+    if let Some(v) = optional_bool(&normalized, tool, "characterFatesClear")? {
+        params.insert("characterFatesClear".to_string(), json!(v));
+    }
+    if let Some(v) = optional_bool(&normalized, tool, "userExpectationMet")? {
+        params.insert("userExpectationMet".to_string(), json!(v));
     }
 
     let has_actionable = params.contains_key("arcReview")
@@ -952,6 +964,18 @@ impl crate::mcp_server::registry::McpTool for WorkflowSettleArcTool {
                 "bookCompleted": {
                     "type": "boolean",
                     "description": "Persist explicit top-level status.book_completed completion marker"
+                },
+                "endingAnswered": {
+                    "type": "boolean",
+                    "description": "Completion gate: whether the central ending question has been answered directly"
+                },
+                "characterFatesClear": {
+                    "type": "boolean",
+                    "description": "Completion gate: whether protagonist and key supporting character fates are settled"
+                },
+                "userExpectationMet": {
+                    "type": "boolean",
+                    "description": "Optional completion checklist evidence: whether length and ending posture match user expectations"
                 }
             },
             "additionalProperties": false

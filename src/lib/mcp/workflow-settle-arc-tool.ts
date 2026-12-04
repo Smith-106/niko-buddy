@@ -12,7 +12,6 @@
 import {
   checkCompleteBookAllowed,
   collectCompletionChecklistInput,
-  createEmptyStoryCompass,
   evaluateCompletionChecklist,
   getChapterVolumes,
   listScopeFiles,
@@ -32,6 +31,7 @@ import {
   type VolumeMeta,
 } from "@/lib/novel"
 import { normalizePath } from "@/lib/path-utils"
+import { toErrorMessage } from "@/lib/utils"
 import {
   assertObjectParams,
   assertProjectPath,
@@ -249,18 +249,46 @@ async function evaluateBookCompletionGate(
   },
   deps: Pick<WorkflowSettleArcDeps, "loadStoryCompass" | "collectCompletionChecklistInput">,
 ): Promise<WorkflowSettleArcCompletionGate> {
-  const compass = await deps
-    .loadStoryCompass(projectPath)
-    .catch(() => createEmptyStoryCompass())
+  const effectiveEndingAnswered = semanticFlags.endingAnswered ?? false
+  const effectiveCharacterFatesClear = semanticFlags.characterFatesClear ?? false
+  const effectiveUserExpectationMet = semanticFlags.userExpectationMet ?? null
+
+  let compass: StoryCompass
+  try {
+    compass = await deps.loadStoryCompass(projectPath)
+  } catch (err) {
+    const reason = `StoryCompass 读取失败或已损坏，完本门控 fail-closed 拒绝：${toErrorMessage(err)}`
+    const compassVerdict: CompleteBookVerdict = { allowed: false, reason }
+    const checklist = evaluateCompletionChecklist({
+      completedChapters: 0,
+      scaleRange: null,
+      endingAnswered: effectiveEndingAnswered,
+      openThreads: [],
+      activeForeshadowCount: 0,
+      characterFatesClear: effectiveCharacterFatesClear,
+      userExpectationMet: effectiveUserExpectationMet,
+    })
+    const failedItems = checklist.items.filter((item) => item.blocking && !item.passed)
+    const refusalReasons = [reason, ...failedItems.map((item) => `[${item.id}] ${item.detail}`)]
+    return {
+      checked: true,
+      allowed: false,
+      compassVerdict,
+      checklist,
+      failedItems,
+      refusalReasons,
+    }
+  }
+
   const compassVerdict = checkCompleteBookAllowed(compass)
   const collected = await deps.collectCompletionChecklistInput(
     projectPath,
     resolvedChapter ?? 0,
     {
       scaleRange: parseEstimatedScaleRange(compass.estimatedScale),
-      endingAnswered: semanticFlags.endingAnswered ?? true,
-      characterFatesClear: semanticFlags.characterFatesClear ?? true,
-      userExpectationMet: semanticFlags.userExpectationMet ?? null,
+      endingAnswered: effectiveEndingAnswered,
+      characterFatesClear: effectiveCharacterFatesClear,
+      userExpectationMet: effectiveUserExpectationMet,
     },
   )
   const mergedOpenThreads =
@@ -292,13 +320,26 @@ async function evaluateBookCompletionGate(
   }
 }
 
-export async function runWorkflowSettleArc(
-  projectPath: string,
-  params: Record<string, unknown> = {},
-  depsOverrides?: Partial<WorkflowSettleArcDeps>,
-): Promise<WorkflowSettleArcResult> {
-  const toolName = "workflow.settle_arc"
-  assertProjectPath(projectPath, toolName)
+interface ParsedSettleArcRequestParams {
+  explicitChapter: number | undefined
+  explicitVolume: number | undefined
+  explicitArcLabel: string | undefined
+  effectiveArcReview: boolean | undefined
+  arcReviewNotes: string | undefined
+  effectiveArcSummary: boolean | undefined
+  arcSummaryText: string | undefined
+  effectiveVolumeSummary: boolean | undefined
+  volumeSummaryText: string | undefined
+  bookCompleted: boolean | undefined
+  explicitEndingAnswered: boolean | undefined
+  explicitCharacterFatesClear: boolean | undefined
+  explicitUserExpectationMet: boolean | undefined
+}
+
+function parseSettleArcRequestParams(
+  params: Record<string, unknown>,
+  toolName: string,
+): ParsedSettleArcRequestParams {
   assertObjectParams(params, WORKFLOW_SETTLE_ARC_KEYS, toolName)
 
   const explicitChapter = readOptionalIntParam(params, "chapterNumber", 1, 100_000, toolName)
@@ -340,6 +381,47 @@ export async function runWorkflowSettleArc(
       `${toolName}: 至少需提供 arcReview / arcReviewNotes / arcSummary / arcSummaryCompleted / volumeSummary / volumeSummaryCompleted / bookCompleted 之一`,
     )
   }
+
+  return {
+    explicitChapter,
+    explicitVolume,
+    explicitArcLabel,
+    effectiveArcReview,
+    arcReviewNotes,
+    effectiveArcSummary,
+    arcSummaryText,
+    effectiveVolumeSummary,
+    volumeSummaryText,
+    bookCompleted,
+    explicitEndingAnswered,
+    explicitCharacterFatesClear,
+    explicitUserExpectationMet,
+  }
+}
+
+export async function runWorkflowSettleArc(
+  projectPath: string,
+  params: Record<string, unknown> = {},
+  depsOverrides?: Partial<WorkflowSettleArcDeps>,
+): Promise<WorkflowSettleArcResult> {
+  const toolName = "workflow.settle_arc"
+  assertProjectPath(projectPath, toolName)
+
+  const {
+    explicitChapter,
+    explicitVolume,
+    explicitArcLabel,
+    effectiveArcReview,
+    arcReviewNotes,
+    effectiveArcSummary,
+    arcSummaryText,
+    effectiveVolumeSummary,
+    volumeSummaryText,
+    bookCompleted,
+    explicitEndingAnswered,
+    explicitCharacterFatesClear,
+    explicitUserExpectationMet,
+  } = parseSettleArcRequestParams(params, toolName)
 
   const deps: WorkflowSettleArcDeps = {
     listChapters: depsOverrides?.listChapters ?? ((pp) => listScopeFiles(pp, "chapters")),
