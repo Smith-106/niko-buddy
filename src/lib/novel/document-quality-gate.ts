@@ -350,3 +350,165 @@ export async function runDocumentQualityGateWithSidecar(
     ocrEngine: ocrResult.engine ?? "paddleocr-sidecar",
   }
 }
+
+// ============================================================================
+// Stage 6 零 LLM 元评论泄漏与乱码断层检测（零 @/、零 pangu、Node 24 直引兼容）
+// ============================================================================
+
+export interface Stage6MetaLeakResult {
+  readonly leaked: boolean
+  readonly matchedPatterns: readonly string[]
+}
+
+const STAGE6_META_PATTERNS: ReadonlyArray<{ readonly label: string; readonly re: RegExp }> = [
+  { label: "## GCR 记录", re: /##\s*GCR\s*记录/iu },
+  { label: "### 批判", re: /###\s*批判\s*[①②③④⑤\d]/u },
+  { label: "### 修订", re: /###\s*修订\s*[①②③④⑤\d]/u },
+  { label: "## 最终文本", re: /##\s*最终文本/u },
+  { label: "两轮 GCR 后封顶", re: /两轮\s*GCR\s*后封顶/iu },
+  { label: "修改说明", re: /修改说明/u },
+  { label: "以下为润色", re: /以下为润色/u },
+  { label: "以下为修改", re: /以下为修改/u },
+  { label: "已为您润色", re: /已为您润色/u },
+  { label: "作为AI", re: /作为\s*(?:一名)?\s*AI/iu },
+  { label: "^[N]", re: /^\s*\[N\]/mu },
+]
+
+const STAGE6_META_REQUEST_RE = /请(?:先)?补充|给我.{0,12}(?:五句|五句话)|待补全后再推进|等你补完/u
+const STAGE6_META_REFUSAL_RE = /只给任务书|不写正文|本轮只|任务书|错误草稿/u
+const DUPLICATE_H1_CHAPTER_HEADING_RE =
+  /^#\s+(?:第\s*[0-9零〇一二三四五六七八九十百千万两]+\s*[章节回]|chapter\s*0*\d+)/gimu
+
+/**
+ * 零 LLM 检出 Stage 6 润色产物中的 GCR 过程痕、元评论、AI 自白及同章重复一级章头（S0002/S0026）。
+ */
+export function detectStage6MetaCommentaryLeak(text: string): Stage6MetaLeakResult {
+  if (!text || !text.trim()) {
+    return { leaked: false, matchedPatterns: [] }
+  }
+  const normalized = stripInvisibleBypassChars(text).text.replace(/\r\n?/g, "\n")
+  const matchedPatterns: string[] = []
+  for (const entry of STAGE6_META_PATTERNS) {
+    if (entry.re.test(normalized)) {
+      matchedPatterns.push(entry.label)
+    }
+  }
+  const compact = normalized.replace(/\s+/g, "")
+  if (STAGE6_META_REQUEST_RE.test(compact) && STAGE6_META_REFUSAL_RE.test(compact)) {
+    matchedPatterns.push("meta_request_refusal")
+  }
+  const h1ChapterMatches = normalized.match(DUPLICATE_H1_CHAPTER_HEADING_RE)
+  if ((h1ChapterMatches?.length ?? 0) >= 2) {
+    matchedPatterns.push("duplicate_h1_chapter_heading")
+  }
+  return {
+    leaked: matchedPatterns.length > 0,
+    matchedPatterns,
+  }
+}
+
+const GARBLED_MOJIBAKE_PAIR_RE =
+  /Ã[\u0080-\u00bf©¨¼¶¤§«»°±µ·]|Â[\u0080-\u00ff]|â€[™œ\u009d\u009c\u0098\u0099\u0093\u0094\u00a6]?|æ[\u0080-\u00bf–—‡†‰]|ä[\u0080-\u00bf¸]/u
+const GARBLED_SENTINEL_RE = /(?:锟斤拷|烫烫烫|锘挎)/u
+const GARBLED_CJK_DOT_BREAK_RE = /(?<!\.)[\u4e00-\u9fff]\.(?!\.)[\u4e00-\u9fff]/u
+
+let cachedGateGbkReverseMap: Map<number, [number, number]> | null = null
+
+function getGateGbkReverseMap(): Map<number, [number, number]> {
+  if (cachedGateGbkReverseMap) return cachedGateGbkReverseMap
+  const rev = new Map<number, [number, number]>()
+  try {
+    const dec = new TextDecoder("gbk")
+    for (let b1 = 0x81; b1 <= 0xfe; b1 += 1) {
+      for (let b2 = 0x40; b2 <= 0xfe; b2 += 1) {
+        if (b2 === 0x7f) continue
+        const s = dec.decode(new Uint8Array([b1, b2]))
+        if (s.length === 1) {
+          const cp = s.codePointAt(0)
+          if (cp !== undefined && !rev.has(cp)) {
+            rev.set(cp, [b1, b2])
+          }
+        }
+      }
+    }
+  } catch {
+    // 非 ICU 运行时优雅退化为空表
+  }
+  cachedGateGbkReverseMap = rev
+  return rev
+}
+
+function isDecodedCjkOrPrintable(decoded: string): boolean {
+  if (!decoded) return false
+  for (const ch of decoded) {
+    const cp = ch.codePointAt(0) ?? 0
+    const isCjk = cp >= 0x4e00 && cp <= 0x9fff
+    const isCjkPunct = (cp >= 0x3000 && cp <= 0x303f) || (cp >= 0xff01 && cp <= 0xff5e)
+    const isPrintableAscii = cp >= 0x20 && cp <= 0x7e
+    if (!isCjk && !isCjkPunct && !isPrintableAscii) return false
+  }
+  return /[\u4e00-\u9fff]/.test(decoded)
+}
+
+function hasUtf8AsGbkMojibake(text: string): boolean {
+  const runs = text.match(/[\u4e00-\u9fff\u3400-\u4dbf\ue000-\uf8ff]{3,}/g)
+  if (!runs) return false
+  const rev = getGateGbkReverseMap()
+  if (rev.size === 0) return false
+  const utf8Dec = new TextDecoder("utf-8", { fatal: true })
+  for (const run of runs) {
+    const chars = Array.from(run)
+    for (let idx = 0; idx + 2 < chars.length; idx += 1) {
+      const firstPair = rev.get(chars[idx]!.codePointAt(0) ?? -1)
+      if (!firstPair || firstPair[0] < 0xe4 || firstPair[0] > 0xe9) continue
+      const bytes: number[] = []
+      for (let end = idx; end < chars.length; end += 1) {
+        const pair = rev.get(chars[end]!.codePointAt(0) ?? -1)
+        if (!pair) break
+        bytes.push(pair[0], pair[1])
+        if (bytes.length % 3 === 0) {
+          try {
+            const decoded = utf8Dec.decode(new Uint8Array(bytes))
+            if (end - idx + 1 >= 3 && isDecodedCjkOrPrintable(decoded)) return true
+          } catch {
+            // 继续探测更长子串
+          }
+        }
+      }
+    }
+  }
+  return false
+}
+
+/**
+ * 纯函数乱码与坏字符检测（零 @/、零 pangu）：
+ * 覆盖 U+FFFD 替换符、C0/C1 控制符、PUA 私用区、UTF-8/Latin1/GBK 错码及 S0012 中日文夹杂断句符号故障。
+ */
+export function detectGarbledTextFault(text: string): boolean {
+  if (!text) return false
+  if (GARBLED_MOJIBAKE_PAIR_RE.test(text) || GARBLED_SENTINEL_RE.test(text) || GARBLED_CJK_DOT_BREAK_RE.test(text)) {
+    return true
+  }
+  let latinExtendedBurst = 0
+  for (const ch of text) {
+    const cp = ch.codePointAt(0) ?? 0
+    if (cp === 0xfffd) return true
+    if (
+      (cp >= 0x00 && cp <= 0x08) ||
+      cp === 0x0b ||
+      cp === 0x0c ||
+      (cp >= 0x0e && cp <= 0x1f) ||
+      (cp >= 0x7f && cp <= 0x9f)
+    ) {
+      return true
+    }
+    if (cp >= 0xe000 && cp <= 0xf8ff) return true
+    if (cp >= 0x00c0 && cp <= 0x00ff) {
+      latinExtendedBurst += 1
+      if (latinExtendedBurst >= 2) return true
+    } else {
+      latinExtendedBurst = 0
+    }
+  }
+  return hasUtf8AsGbkMojibake(text)
+}

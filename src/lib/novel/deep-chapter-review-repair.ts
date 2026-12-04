@@ -1,5 +1,5 @@
 /**
- * deep-chapter-review-repair.ts — 深章阶段4-5 AI审稿 + 返修循环（纯搬迁，零逻辑变更）
+ * deep-chapter-review-repair.ts — 深章阶段4-5 AI审稿、分诊返修与阶段5.7 Track B 润色循环
  *
  * 从 deep-chapter-generation.ts 抽出（P1 巨文件拆分，swarm ts-bloat-20261017 裁决）。
  * 含：MAX_GATE_RETRY 转人工、情绪熔断、平台期早退、六维评审、契约写后核对。
@@ -31,15 +31,9 @@ import {
 import { parseLiteraryContractFromTaskBrief } from "./literary-contract"
 import { buildThrillPacingRepairDirective } from "./thrill-pacing-repair"
 import { triageInterventionScope, type ArbiterInterventionScope } from "./arbiter-triage"
-import {
-  buildDeepChapterRevisionPrompt,
-} from "./deep-chapter-prompts"
-import type {
-  ChapterLengthSpec,
-} from "./deep-chapter-prompts"
-import {
-  runFullReviewWithSixDim,
-} from "./deep-chapter-review"
+import { partitionProperNounCharacters } from "./de-ai-preserve-lock"
+import { buildDeepChapterRevisionPrompt, type ChapterLengthSpec } from "./deep-chapter-prompts"
+import { runFullReviewWithSixDim } from "./deep-chapter-review"
 import type {
   DimensionReviewResult,
   SixReviewDimensionKey,
@@ -68,12 +62,8 @@ import {
 } from "./plateau-stop"
 import { loadPromptOverridesStore } from "./prompt-overrides-store"
 import type { NovelReviewResult } from "./review-adapter"
-import {
-  buildStructureFirstRewriteConstraint,
-} from "./structure-first-rewrite"
-import {
-  resolveTaskExtraPrompt,
-} from "./task-customization"
+import { buildStructureFirstRewriteConstraint } from "./structure-first-rewrite"
+import { resolveTaskExtraPrompt } from "./task-customization"
 import {
   getNovelRoleTemperature,
   resolveOptionalRoleModel,
@@ -83,17 +73,14 @@ import {
   createDefaultTrackBMultiObjectivePolicy,
   shouldAcceptTrackBPolishText,
 } from "./track-b-multi-objective"
-import {
-  checkVoiceprintConvergence,
-} from "./voiceprint-alignment"
-import type {
-  WatchdogState,
-} from "./watchdog"
-import {
-  isRequestCancelledError,
-} from "@/lib/llm-client"
+import { checkVoiceprintConvergence } from "./voiceprint-alignment"
+import type { WatchdogState } from "./watchdog"
+import { isRequestCancelledError } from "@/lib/llm-client"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { emitPipelineStageEvent } from "./pipeline-event-recorder"
+import { detectStage6MetaCommentaryLeak } from "./document-quality-gate"
+import { evaluateRevisionVerdictGuard } from "./revision-verdict-guard"
+import { resolveVoiceprintBaseline, type VoiceprintBaselineResult } from "./voiceprint-baseline-resolver"
 import {
   LlmConfig,
   useWikiStore,
@@ -195,15 +182,21 @@ function resolveStage5TriagePrompt(
   }
 }
 
-function collectKnownProperNouns(contextPack: ContextPack, characterNames: readonly string[]): string[] {
+function collectKnownProperNouns(
+  contextPack: ContextPack,
+  activeNames: readonly string[],
+  deceasedNames: readonly string[] = [],
+): string[] {
+  const deceasedSet = new Set(deceasedNames)
   const entityNames = Array.isArray(contextPack.activeEntities)
-    ? contextPack.activeEntities.map((e) => e?.name ?? "").filter((n) => n.trim().length > 0)
+    ? contextPack.activeEntities.map((e) => (e?.name ?? "").trim()).filter((n) => n.length > 0 && !deceasedSet.has(n))
     : []
-  return [...new Set([...characterNames, ...entityNames].map((n) => n.trim()).filter((n) => n.length > 0))]
+  return [...new Set([...activeNames, ...entityNames].map((n) => n.trim()).filter((n) => n.length > 0))]
 }
 
 function evaluatePostRewriteStyleDrift(params: {
-  baselineText: string
+  baselineText?: string
+  voiceprintBaseline?: VoiceprintBaselineResult
   beforeText: string
   afterText: string
   iteration: number
@@ -215,25 +208,34 @@ function evaluatePostRewriteStyleDrift(params: {
   styleDriftReport: ChapterStyleDriftReport
   properNounInvariance: ProperNounInvarianceResult
 } {
-  const baseline = extractAuthorFingerprint(params.baselineText)
-  const voiceprint = checkVoiceprintConvergence({
-    baseline,
-    beforeRewrite: params.beforeText,
-    afterRewrite: params.afterText,
-    iteration: params.iteration,
-  })
-  if (!voiceprint.converged) {
+  let fingerprintDriftGate: FingerprintDriftGateResult
+  if (params.voiceprintBaseline?.coldStart) {
+    const gap = params.voiceprintBaseline.coldStartGap
     params.callbacks.onThinking?.(formatStageThinking(
       "阶段5：声纹对齐检查",
-      [
-        `返修后声纹未收敛：风格漂移 ${voiceprint.driftVsBaseline.toFixed(3)}（默认阈值 0.3），改写偏差 ${voiceprint.driftVsBefore.toFixed(3)}。`,
-        voiceprint.recommendation === "manual"
-          ? "已达返修上限，建议人工复核声纹漂移。"
-          : "继续返修以收敛声纹。",
-      ].join("\n"),
+      `coldStartGap (${gap?.ref ?? "voiceprint_baseline"}: ${gap?.reason ?? "cold_start_no_accepted_chapters"})：跳过跨章声纹比较（非阻断），仅执行同章文风漂移与专名守恒检查。`,
     ))
+    fingerprintDriftGate = {
+      passed: true, severity: "none", overallDrift: 0, driftedMetrics: [],
+      summary: "冷启动无已定稿前章/风格样本，跳过跨章声纹漂移门控（非阻断）",
+    }
+  } else {
+    const baseline = params.voiceprintBaseline?.baselineFingerprint
+      ?? extractAuthorFingerprint(params.voiceprintBaseline?.baselineText ?? params.baselineText ?? "")
+    const voiceprint = checkVoiceprintConvergence({
+      baseline, beforeRewrite: params.beforeText, afterRewrite: params.afterText, iteration: params.iteration,
+    })
+    if (!voiceprint.converged) {
+      params.callbacks.onThinking?.(formatStageThinking(
+        "阶段5：声纹对齐检查",
+        [
+          `返修后声纹未收敛：风格漂移 ${voiceprint.driftVsBaseline.toFixed(3)}（默认阈值 0.3），改写偏差 ${voiceprint.driftVsBefore.toFixed(3)}。`,
+          voiceprint.recommendation === "manual" ? "已达返修上限，建议人工复核声纹漂移。" : "继续返修以收敛声纹。",
+        ].join("\n"),
+      ))
+    }
+    fingerprintDriftGate = evaluateFingerprintDriftGate(baseline, params.afterText)
   }
-  const fingerprintDriftGate = evaluateFingerprintDriftGate(baseline, params.afterText)
   const styleDriftReport = checkChapterStyleDrift(params.beforeText, params.afterText)
   const properNounInvariance = verifyProperNounInvariance(params.beforeText, params.afterText, params.knownNouns ?? [])
   if (!fingerprintDriftGate.passed || styleDriftReport.drifted || !properNounInvariance.invariant) {
@@ -242,12 +244,51 @@ function evaluatePostRewriteStyleDrift(params: {
       styleDriftReport.drifted ? styleDriftReport.summary : "",
       !properNounInvariance.invariant ? properNounInvariance.summary : "",
     ].filter(Boolean)
-    params.callbacks.onThinking?.(formatStageThinking(
-      params.stageLabel ?? "阶段5：声纹与文风漂移检查",
-      notes.join("\n"),
-    ))
+    params.callbacks.onThinking?.(formatStageThinking(params.stageLabel ?? "阶段5：声纹与文风漂移检查", notes.join("\n")))
   }
   return { fingerprintDriftGate, styleDriftReport, properNounInvariance }
+}
+
+function buildManualHandoffResult(p: {
+  reviewResults: NovelReviewResult[]
+  decisionGates: DeepChapterDecisionGates
+  retryCount: number
+  currentContent: string
+  revised: boolean
+  latestDimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
+  lastRepairScope?: ArbiterInterventionScope
+  latestStyleDrift?: ReturnType<typeof evaluatePostRewriteStyleDrift>
+  semanticallyReviewedContent?: undefined
+}): ReviewAndRepairResult {
+  const { reviewResults, decisionGates, retryCount, currentContent, revised, latestDimensionResults, lastRepairScope, latestStyleDrift } = p
+  return {
+    reviewResults, decisionGates, retryCount, manualReviewRequired: true, currentContent, revised, manualHandoff: true,
+    ...("semanticallyReviewedContent" in p ? { semanticallyReviewedContent: undefined } : {}),
+    ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
+    ...(lastRepairScope ? { repairScope: lastRepairScope } : {}),
+    ...(latestStyleDrift ? { fingerprintDriftGate: latestStyleDrift.fingerprintDriftGate, styleDriftReport: latestStyleDrift.styleDriftReport, properNounInvariance: latestStyleDrift.properNounInvariance } : {}),
+  }
+}
+
+type RevisionSnapshot = {
+  currentContent: string; revised: boolean; reviewResults: NovelReviewResult[]; decisionGates: DeepChapterDecisionGates
+  semanticallyReviewedContent: string | undefined; prevCandidate: CandidateVersion | null
+  latestDimensionResults: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>> | undefined
+}
+
+function runStage5VerdictGuard(
+  beforeGates: DeepChapterDecisionGates,
+  beforeContent: string,
+  afterGates: DeepChapterDecisionGates,
+  afterContent: string,
+  afterDrift: ReturnType<typeof evaluatePostRewriteStyleDrift>,
+  afterSemanticCompleted: boolean,
+) {
+  return evaluateRevisionVerdictGuard(
+    { gates: beforeGates, blockingCount: collectBlockingIssues(beforeGates).length, properNounInvariant: true, metaLeakDetected: detectStage6MetaCommentaryLeak(beforeContent).leaked },
+    { gates: afterGates, blockingCount: collectBlockingIssues(afterGates).length, properNounInvariant: afterDrift.properNounInvariance.invariant, metaLeakDetected: detectStage6MetaCommentaryLeak(afterContent).leaked },
+    { afterParseFailed: false, afterSemanticCompleted },
+  )
 }
 
 export async function runReviewAndRepair(
@@ -286,6 +327,10 @@ export async function runReviewAndRepair(
     }
     return revisionOverride
   }
+  let voiceprintBaselinePromise: Promise<VoiceprintBaselineResult> | null = null
+  const getVoiceprintBaseline = (): Promise<VoiceprintBaselineResult> => (
+    voiceprintBaselinePromise ??= resolveVoiceprintBaseline({ projectPath: input.projectPath, currentChapterNumber: input.chapterNumber, contextPack })
+  )
   let reviewResults = hasCheckpointReview(resumeCheckpoint) ? resumeCheckpoint.reviewResults : []
   let decisionGates = resumeCheckpoint?.decisionGates ?? emptyDecisionGates()
   let retryCount = resumeCheckpoint?.retryCount ?? 0
@@ -411,6 +456,7 @@ export async function runReviewAndRepair(
   let revised = false
   let lastRepairScope: ArbiterInterventionScope | undefined
   let latestStyleDrift: ReturnType<typeof evaluatePostRewriteStyleDrift> | undefined
+  const handoffArgs = () => ({ reviewResults, decisionGates, retryCount, currentContent, revised, latestDimensionResults, lastRepairScope, latestStyleDrift })
 
   if (hasCheckpointRevision(resumeCheckpoint)) {
     currentContent = resumeCheckpoint.currentContent
@@ -509,46 +555,29 @@ export async function runReviewAndRepair(
       "审查输出不可解析，跳过自动返修以保护正文，转人工处理。",
     ))
     manualReviewRequired = true
-    return {
-      reviewResults,
-      decisionGates,
-      retryCount,
-      manualReviewRequired: true,
-      currentContent,
-      revised,
-      manualHandoff: true,
-      semanticallyReviewedContent: undefined,
-      ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
-    }
+    return buildManualHandoffResult({ ...handoffArgs(), semanticallyReviewedContent: undefined })
   }
 
   // BLK-01: manualReviewRequired=true 绝不可绕过人工复核或以 manualHandoff=false 落出到阶段7。
   if (manualReviewRequired) {
-    return {
-      reviewResults,
-      decisionGates,
-      retryCount,
-      manualReviewRequired: true,
-      currentContent,
-      revised,
-      manualHandoff: true,
-      semanticallyReviewedContent: undefined,
-      ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
-    }
+    return buildManualHandoffResult({ ...handoffArgs(), semanticallyReviewedContent: undefined })
   }
 
   // RCP-20261014-1311：平台期结构信号用角色名预加载（循环前一次 IO，
   // 早退点同步调用不 await；失败回退 []=静默段检测跳过=keep-current 旧行为）。
   let plateauCharacterNames: string[] = []
+  let activeCharacterNames: string[] = []
+  let deceasedCharacterNames: string[] = []
   try {
     const charStore = await loadCharacterStates(input.projectPath)
-    plateauCharacterNames = (charStore.characters ?? [])
-      .map((c) => c.characterName)
-      .filter((n) => n.length > 0)
+    const chars = charStore.characters ?? []
+    plateauCharacterNames = chars.map((c) => c.characterName).filter((n) => n.length > 0)
+    ;({ activeNames: activeCharacterNames, deceasedNames: deceasedCharacterNames } =
+      partitionProperNounCharacters(chars, input.chapterNumber))
   } catch {
     plateauCharacterNames = []
   }
-  const knownProperNouns = collectKnownProperNouns(contextPack, plateauCharacterNames)
+  const knownProperNouns = collectKnownProperNouns(contextPack, activeCharacterNames, deceasedCharacterNames)
 
   // P1-1: 3 处熔断转人工检查点统一落盘工厂；revised=true 时显式写 revisionReviewPending: false，
   // 防止恢复时误判为未复审草稿而重跑阶段 5.5 绕过 manualReviewRequired。
@@ -608,16 +637,7 @@ export async function runReviewAndRepair(
             ].join("\n"),
           ))
           await callbacks.onCheckpoint?.(buildCircuitBreakerCheckpoint())
-          return {
-            reviewResults,
-            decisionGates,
-            retryCount,
-            manualReviewRequired: true,
-            currentContent,
-            revised,
-            manualHandoff: true,
-            ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
-          }
+          return buildManualHandoffResult(handoffArgs())
         }
       } catch {
         // emotion-ledger store 缺失/损坏 → 跳过熔断检查, 降级为原返修逻辑 (非致命)。
@@ -655,16 +675,7 @@ export async function runReviewAndRepair(
           ].join("\n"),
         ))
         await callbacks.onCheckpoint?.(buildCircuitBreakerCheckpoint())
-        return {
-          reviewResults,
-          decisionGates,
-          retryCount,
-          manualReviewRequired: true,
-          currentContent,
-          revised,
-          manualHandoff: true,
-          ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
-        }
+        return buildManualHandoffResult(handoffArgs())
       }
     }
 
@@ -694,16 +705,7 @@ export async function runReviewAndRepair(
       // 原编排器此处 callbacks.onFinalContent?.(currentContent) + 完整 return。
       // 提取后改为 manualHandoff 标志回传——编排器层据此构造完整 result（含
       // partial 字段，需访问编排器 partialReason，故不在本函数构造 earlyReturn）。
-      return {
-        reviewResults,
-        decisionGates,
-        retryCount,
-        manualReviewRequired: true,
-        currentContent,
-        revised,
-        manualHandoff: true,
-        ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
-      }
+      return buildManualHandoffResult(handoffArgs())
     }
 
     const nextRetryCount = retryCount + 1
@@ -761,8 +763,11 @@ export async function runReviewAndRepair(
         `返修后正文约 ${countChapterChars(revisedContent)} 字。`,
       ].join("\n"),
     ))
-    // 51 号报告 G2 + MOD-03：声纹对齐 + 结构化指纹漂移门控 + 章节文风漂移检测 + 专名不变性校验（additive 监控）。
-    latestStyleDrift = evaluatePostRewriteStyleDrift({ baselineText: draftContent, beforeText: currentContent, afterText: revisedContent, iteration: retryCount, callbacks, knownNouns: knownProperNouns })
+    // 51 号报告 G2 + MOD-03 + P0-2a：真实声纹基线对齐 + 结构化指纹漂移门控 + 章节文风漂移检测 + 专名不变性校验（additive 监控）。
+    const revisionSnapshot: RevisionSnapshot = {
+      currentContent, revised, reviewResults, decisionGates, semanticallyReviewedContent, prevCandidate, latestDimensionResults,
+    }
+    latestStyleDrift = evaluatePostRewriteStyleDrift({ voiceprintBaseline: await getVoiceprintBaseline(), beforeText: currentContent, afterText: revisedContent, iteration: retryCount, callbacks, knownNouns: knownProperNouns })
     // 借鉴点 #4 退化检测: 返修后跑 detectRegression 比当前版 vs 前版 slop 分。
     // 退化 (当前版 slop 比前版高 +threshold) → 回退前版 (不采用更差返修), 但 retryCount
     // 仍 +1 (占一次重试额度防无限循环)。不退化 → 采用当前版 + 更新 prevCandidate (滑动窗口)。
@@ -773,6 +778,7 @@ export async function runReviewAndRepair(
       retryCount: nextRetryCount,
     }
     const selection = detectRegression(prevCandidate, currCandidate)
+    const revisionAdopted = !selection.regressed
     if (selection.regressed) {
       currentContent = selection.keep.content
       callbacks.onThinking?.(formatStageThinking(
@@ -856,17 +862,7 @@ export async function runReviewAndRepair(
         retryCount,
         manualReviewRequired: true,
       }))
-      return {
-        reviewResults,
-        decisionGates,
-        retryCount,
-        manualReviewRequired: true,
-        currentContent,
-        revised,
-        manualHandoff: true,
-        semanticallyReviewedContent: undefined,
-        ...(latestDimensionResults ? { dimensionResults: latestDimensionResults } : {}),
-      }
+      return buildManualHandoffResult({ ...handoffArgs(), semanticallyReviewedContent: undefined })
     }
     const stage5SemanticCompleted = stage5.semanticReviewCompleted === true
     semanticallyReviewedContent = stage5SemanticCompleted ? currentContent : undefined
@@ -881,19 +877,28 @@ export async function runReviewAndRepair(
     // re-evaluates from scratch. Changing the loop to no longer return at
     // MAX_GATE_RETRY would make this divergence a real bug — keep the early
     // return, or thread manualReviewRequired explicitly here too.
-    decisionGates = buildDecisionGates(
-      reviewResults,
-      retryCount,
-      undefined,
-      effectiveGenre,
-      stage5SemanticCompleted,
-    )
+    decisionGates = buildDecisionGates(reviewResults, retryCount, undefined, effectiveGenre, stage5SemanticCompleted)
+    let verdictRolledBack = false
+    if (revisionAdopted) {
+      const guard = runStage5VerdictGuard(revisionSnapshot.decisionGates, revisionSnapshot.currentContent, decisionGates, currentContent, latestStyleDrift, stage5SemanticCompleted)
+      if (guard.worsened) {
+        verdictRolledBack = true
+        currentContent = revisionSnapshot.currentContent
+        revised = revisionSnapshot.revised
+        reviewResults = revisionSnapshot.reviewResults
+        decisionGates = revisionSnapshot.decisionGates
+        semanticallyReviewedContent = revisionSnapshot.semanticallyReviewedContent
+        prevCandidate = revisionSnapshot.prevCandidate
+        latestDimensionResults = revisionSnapshot.latestDimensionResults
+        callbacks.onThinking?.(formatStageThinking("阶段5.5：返修裁决退化回退", `${guard.reason}（${guard.violatedTier ?? "P0"}），已回滚至修前版本并保留 retryCount=${retryCount}。`))
+      }
+    }
     blockingIssues = collectBlockingIssues(decisionGates)
     await callbacks.onCheckpoint?.(createResumeCheckpoint(input, "after_revision", {
       taskBrief,
       draftContent,
       reviewResults,
-      dimensionResults: stage5.dimensionResults,
+      dimensionResults: verdictRolledBack ? latestDimensionResults : (latestDimensionResults ?? stage5.dimensionResults),
       currentContent,
       revisionReviewPending: false,
       decisionGates,
@@ -1118,7 +1123,7 @@ export async function runReviewAndRepair(
                 decisionGates = nextDecisionGates
                 mergeLatestDimensionResults(stage57.dimensionResults)
                 semanticallyReviewedContent = stage57SemanticCompleted ? currentContent : undefined
-                latestStyleDrift = evaluatePostRewriteStyleDrift({ baselineText: draftContent, beforeText: snapshot.currentContent, afterText: polishedContent, iteration: retryCount, callbacks, knownNouns: knownProperNouns, stageLabel: "阶段5.7：声纹与文风漂移检查" })
+                latestStyleDrift = evaluatePostRewriteStyleDrift({ voiceprintBaseline: await getVoiceprintBaseline(), beforeText: snapshot.currentContent, afterText: polishedContent, iteration: retryCount, callbacks, knownNouns: knownProperNouns, stageLabel: "阶段5.7：声纹与文风漂移检查" })
                 callbacks.onThinking?.(formatStageThinking(
                   "阶段5.7：Track B 多目标通过",
                   guard.reason,

@@ -28,6 +28,8 @@ describe("buildCanonEdgeFilter (v2.8 P1-2 批量筛选构造器)", () => {
       known_by: null,
       valid_at_chapter: null,
       include_invalidated: null,
+      include_txn_retracted: null,
+      as_of_txn_time: null,
       edge_kinds: null,
       predicates: null,
       entity_ids: null,
@@ -47,6 +49,8 @@ describe("buildCanonEdgeFilter (v2.8 P1-2 批量筛选构造器)", () => {
       knownBy: "narrator",
       validAtChapter: 3,
       includeInvalidated: true,
+      includeTxnRetracted: true,
+      asOfTxnTime: 1_700_000_500,
       archived: false,
       digest: ["d1", "d2"],
       limit: 50,
@@ -57,6 +61,8 @@ describe("buildCanonEdgeFilter (v2.8 P1-2 批量筛选构造器)", () => {
       known_by: "narrator",
       valid_at_chapter: 3,
       include_invalidated: true,
+      include_txn_retracted: true,
+      as_of_txn_time: 1_700_000_500,
       edge_kinds: ["world_fact", "arc"],
       predicates: ["causes"],
       entity_ids: ["alice"],
@@ -72,6 +78,8 @@ describe("buildCanonEdgeFilter (v2.8 P1-2 批量筛选构造器)", () => {
     const filter = buildCanonEdgeFilter({ predicates: ["knows"] })
     expect(filter.predicates).toEqual(["knows"])
     expect(filter.known_by).toBeNull()
+    expect(filter.include_txn_retracted).toBeNull()
+    expect(filter.as_of_txn_time).toBeNull()
     expect(filter.edge_kinds).toBeNull()
     expect(filter.limit).toBeNull()
     expect(filter.offset).toBeNull()

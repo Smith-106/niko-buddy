@@ -1788,6 +1788,35 @@ describe("SPEC-4(a): MOD-03 阶段5声纹漂移门控与章节文风漂移检测
     }
     let reviewCount = 0
     const cb = makeCallbacks()
+    const contextWithBaseline = {
+      ...CONTEXT_PACK,
+      styleExemplars: [
+        {
+          exemplarId: "spec4a-col",
+          chapterId: "ch01",
+          text: "林渊点点头：“先走。”",
+          markType: "voice" as const,
+          beatMode: "colloquialShortBeat" as const,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          exemplarId: "spec4a-nar-1",
+          chapterId: "ch01",
+          text: "林渊推门走了出去，夜风吹过院墙，槐树叶落了一地，他摸了摸腰间铁牌转身走向长街。",
+          markType: "style" as const,
+          beatMode: "narrativeLongSentence" as const,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          exemplarId: "spec4a-nar-2",
+          chapterId: "ch01",
+          text: "巷口灯笼微微摇晃，远处的更鼓刚刚敲过三下，青石板路在雨后泛着微凉的光。",
+          markType: "style" as const,
+          beatMode: "narrativeLongSentence" as const,
+          createdAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    } as unknown as ContextPack
     const res = await runReviewAndRepair(
       makeInput(makeNovelConfig({ literaryPolishAfterGate: false })),
       makeNovelConfig({ literaryPolishAfterGate: false }) as DeepChapterGenerationInput["novelConfig"],
@@ -1802,7 +1831,7 @@ describe("SPEC-4(a): MOD-03 阶段5声纹漂移门控与章节文风漂移检测
       } as unknown as DeepChapterGenerationDeps,
       undefined,
       cb.callbacks,
-      CONTEXT_PACK,
+      contextWithBaseline,
       baselineDraft,
       undefined,
       LLM,

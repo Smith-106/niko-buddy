@@ -1,0 +1,446 @@
+/**
+ * deep-chapter-stage6-polish.ts — Stage 6 原位 Span 润色与零 LLM P0 阻断回滚门
+ *
+ * 职责：
+ *  1. 收集已知专名（contextPack.activeEntities + character-states.json，失败降级 []）；
+ *  2. 无模板覆写时以 lockProtectedSpans 加锁并在 extraInstructions 注入保真与 JSON span 编辑计划指令
+ *     （保持 buildStableContextPrefix 与 [FINAL_POLISH_STAGE_MARKER] 前置不变）；有覆写时传未加锁正文；
+ *  3. 不因 slopPenalty=0 短路 LLM，始终执行 collectModelText；
+ *  4. 双轨解析（轨道 A span_edits 原子写回防半应用 / 轨道 B plain_text_compat 向后兼容）+ 零 LLM P0 硬阻断门。
+ */
+import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
+import type { UserMemoryStore } from "@/lib/user-memory/types"
+import { logger, toErrorMessage } from "@/lib/utils"
+import type { LlmConfig } from "@/stores/wiki-store"
+import { formatStageThinking } from "./chapter-utils"
+import { loadCharacterStates } from "./character-state"
+import type { ContextPack } from "./context-engine"
+import { applyDeAiSpanEdits, parseDeAiEditPlanChecked, type DeAiSpanEdit } from "./de-ai-adapter"
+import {
+  buildPreserveDirective,
+  lockProtectedSpans,
+  partitionProperNounCharacters,
+  type PreserveLock,
+} from "./de-ai-preserve-lock"
+import type {
+  DeepChapterGenerationCallbacks,
+  DeepChapterGenerationDeps,
+  DeepChapterGenerationInput,
+} from "./deep-chapter-generation"
+import { buildDeepChapterFinalPolishPrompt, type ChapterLengthSpec } from "./deep-chapter-prompts"
+import { collectModelText, USER_ABORT_MESSAGE } from "./deep-chapter-runtime-support"
+import { assertNotAborted } from "./deep-chapter-utils"
+import {
+  detectGarbledTextFault,
+  detectStage6MetaCommentaryLeak,
+  runDocumentQualityGate,
+  type DocumentQualityGateResult,
+  type Stage6MetaLeakResult,
+} from "./document-quality-gate"
+import { resolveDeAiGenre } from "./genre-codes"
+import { verifyProperNounInvariance, type ProperNounInvarianceResult } from "./mechanical-slop-core"
+import { getNovelRoleTemperature } from "./model-resolver"
+import { loadPromptOverridesStore } from "./prompt-overrides-store"
+import { resolveTaskExtraPrompt } from "./task-customization"
+import type { WatchdogState } from "./watchdog"
+
+export type { Stage6MetaLeakResult } from "./document-quality-gate"
+export { detectStage6MetaCommentaryLeak } from "./document-quality-gate"
+
+export type Stage6PolishMode =
+  | "span_edits"
+  | "plain_text_compat"
+  | "rolled_back_p0"
+  | "unchanged"
+
+export interface Stage6PolishResult {
+  readonly content: string
+  readonly mode: Stage6PolishMode
+  readonly rolledBack: boolean
+  readonly rolledBackReason?: string
+  readonly appliedEditsCount: number
+  readonly properNounCheck: ProperNounInvarianceResult
+  readonly metaLeakResult: Stage6MetaLeakResult
+  readonly qualityGateReport: DocumentQualityGateResult
+}
+
+export interface ExecuteStage6SpanPolishParams {
+  readonly writingConfig: LlmConfig
+  readonly outlinePrompt: string
+  readonly contextPrompt: string
+  readonly taskBrief: string
+  readonly currentContent: string
+  readonly input: DeepChapterGenerationInput
+  readonly contextPack: ContextPack
+  readonly callbacks: DeepChapterGenerationCallbacks
+  readonly deps: DeepChapterGenerationDeps
+  readonly signal?: AbortSignal
+  readonly knownProperNouns?: readonly string[]
+  readonly customDeAiSkill?: string
+  readonly userMemoryStore?: UserMemoryStore
+  readonly lengthSpec: ChapterLengthSpec
+  readonly cachePrefix?: string
+  readonly onPartial?: (reason: string) => void
+  readonly watchdog?: WatchdogState
+}
+
+interface Stage6P0GateEvaluation {
+  readonly blocked: boolean
+  readonly reason?: string
+  readonly properNounCheck: ProperNounInvarianceResult
+  readonly metaLeakResult: Stage6MetaLeakResult
+  readonly qualityGateReport: DocumentQualityGateResult
+}
+
+const STAGE6_STAGE_TITLE = "阶段6：简单审查与去AI味"
+
+const STAGE6_SPAN_EDIT_DIRECTIVE = [
+  "## 原位 JSON 片段润色输出格式（优先）",
+  "请仅针对需要去除 AI 味、机械套话或复读的局部片段输出原位编辑计划，未涉及修改的段落与句子必须保持一字不动。",
+  "请直接返回严格 JSON 数组（不要输出 Markdown 代码块标记或解释说明）：",
+  '[{"original_text":"待润色文本中严格唯一存在的原片段（原样保留 ⟦LOCKn⟧ 占位符）","replacement_text":"润色后的替换片段（原样保留 ⟦LOCKn⟧ 占位符）","note":"简短说明"}]',
+  "若正文已足够自然无需修改，请直接返回空数组 []。",
+].join("\n")
+
+/**
+ * 收集 Stage 6 已知专名：合并显式传入专名、在世 activeEntities 与在世角色状态库（排除已故角色，读盘失败优雅降级 []）。
+ */
+export async function collectStage6ProperNouns(
+  projectPath: string,
+  contextPack: ContextPack,
+  explicitProperNouns: readonly string[] = [],
+  chapterNumber?: number,
+): Promise<string[]> {
+  let activeCharacterNames: string[] = []
+  let deceasedNames: string[] = []
+  if (projectPath.trim().length > 0) {
+    try {
+      const store = await loadCharacterStates(projectPath)
+      const partitioned = partitionProperNounCharacters(store?.characters, chapterNumber)
+      activeCharacterNames = partitioned.activeNames
+      deceasedNames = partitioned.deceasedNames
+    } catch (error) {
+      logger.warn("DeepChapter", "Stage 6 loadCharacterStates failed (non-fatal)", {
+        error: toErrorMessage(error),
+      })
+      activeCharacterNames = []
+      deceasedNames = []
+    }
+  }
+  const deceasedSet = new Set(deceasedNames)
+  const entityNames = Array.isArray(contextPack.activeEntities)
+    ? contextPack.activeEntities
+        .map((entity) => (entity?.name ?? "").trim())
+        .filter((name) => name.length > 0 && !deceasedSet.has(name))
+    : []
+  return [
+    ...new Set(
+      [...explicitProperNouns, ...entityNames, ...activeCharacterNames]
+        .map((noun) => noun.trim())
+        .filter((noun) => noun.length > 0),
+    ),
+  ]
+}
+
+function buildStage6ExtraInstructions(
+  writingTaskExtra: string,
+  lock: PreserveLock | null,
+): string | undefined {
+  const parts: string[] = []
+  if (writingTaskExtra.trim()) parts.push(writingTaskExtra.trim())
+  if (lock) {
+    parts.push(buildPreserveDirective(lock.spans))
+    parts.push(STAGE6_SPAN_EDIT_DIRECTIVE)
+  }
+  return parts.length > 0 ? parts.join("\n\n") : undefined
+}
+
+/**
+ * 零 LLM P0 阻断门（Consistency(P0) > Anti-AI(P1) > Quality(P2)）：
+ * 轨道 A 或含 ⟦LOCK 占位符时强制 lock.verify 全项校验；纯文本兼容路径仅核查残余占位符、
+ * 专名频次守恒、元评论/重复章头与文档质量门硬故障（不因短文本 ocrRecommended 误杀）。
+ */
+export function evaluateStage6P0Gate(params: {
+  readonly currentContent: string
+  readonly candidate: string
+  readonly knownProperNouns: readonly string[]
+  readonly lock: PreserveLock | null
+  readonly verifyLock: boolean
+}): Stage6P0GateEvaluation {
+  const { currentContent, candidate, knownProperNouns, lock, verifyLock } = params
+  const residualTokens = candidate.match(/⟦LOCK\d+⟧/g) ?? []
+  const hasUnclosedLock = residualTokens.length === 0 && candidate.includes("⟦LOCK")
+  const lockCheck = verifyLock && lock ? lock.verify(candidate) : { restored: true, missing: [] }
+  const properNounCheck = verifyProperNounInvariance(currentContent, candidate, knownProperNouns)
+  const metaLeakResult = detectStage6MetaCommentaryLeak(candidate)
+  const qualityGateReport = runDocumentQualityGate(candidate)
+  const garbled = detectGarbledTextFault(candidate)
+
+  const reasons: string[] = []
+  if (residualTokens.length > 0) {
+    reasons.push(`residual_lock_tokens:${[...new Set(residualTokens)].join(",")}`)
+  } else if (hasUnclosedLock) {
+    reasons.push("residual_unclosed_lock_token")
+  }
+  if (!lockCheck.restored) {
+    reasons.push(`lock_verify_failed:${lockCheck.missing.join(",")}`)
+  }
+  if (!properNounCheck.invariant) {
+    reasons.push(`proper_noun_violation:${properNounCheck.summary}`)
+  }
+  if (metaLeakResult.leaked) {
+    reasons.push(`meta_commentary_leak:${metaLeakResult.matchedPatterns.join(",")}`)
+  }
+  if (qualityGateReport.cleanedText.trim().length === 0) {
+    reasons.push("empty_cleaned_text")
+  }
+  if (qualityGateReport.watermarkRemovedCount > 0) {
+    reasons.push(`watermark_detected:${qualityGateReport.watermarkRemovedCount}`)
+  }
+  if (qualityGateReport.invisibleCharsStripped > 0) {
+    reasons.push(`invisible_bypass_chars:${qualityGateReport.invisibleCharsStripped}`)
+  }
+  if (garbled) {
+    reasons.push("garbled_text_fault")
+  }
+
+  return {
+    blocked: reasons.length > 0,
+    reason: reasons.length > 0 ? reasons.join("; ") : undefined,
+    properNounCheck,
+    metaLeakResult,
+    qualityGateReport,
+  }
+}
+
+function buildRolledBackResult(
+  currentContent: string,
+  knownProperNouns: readonly string[],
+  reason: string,
+  callbacks: DeepChapterGenerationCallbacks,
+  failedGate?: Stage6P0GateEvaluation,
+): Stage6PolishResult {
+  logger.warn("DeepChapter", "Stage 6 P0 gate rolled back polish output", { reason })
+  callbacks.onThinking?.(
+    formatStageThinking(STAGE6_STAGE_TITLE, `P0 门控阻断并自动回滚：${reason}`),
+  )
+  return {
+    content: currentContent,
+    mode: "rolled_back_p0",
+    rolledBack: true,
+    rolledBackReason: reason,
+    appliedEditsCount: 0,
+    properNounCheck:
+      failedGate?.properNounCheck ??
+      verifyProperNounInvariance(currentContent, currentContent, knownProperNouns),
+    metaLeakResult: failedGate?.metaLeakResult ?? detectStage6MetaCommentaryLeak(currentContent),
+    qualityGateReport: failedGate?.qualityGateReport ?? runDocumentQualityGate(currentContent),
+  }
+}
+
+function applyStage6SpanEditsTrack(params: {
+  readonly currentContent: string
+  readonly edits: readonly DeAiSpanEdit[]
+  readonly knownProperNouns: readonly string[]
+  readonly lock: PreserveLock | null
+  readonly callbacks: DeepChapterGenerationCallbacks
+}): Stage6PolishResult {
+  const { currentContent, edits, knownProperNouns, lock, callbacks } = params
+  if (edits.length === 0) {
+    const baseline = evaluateStage6P0Gate({
+      currentContent,
+      candidate: currentContent,
+      knownProperNouns,
+      lock: null,
+      verifyLock: false,
+    })
+    return {
+      content: currentContent,
+      mode: "unchanged",
+      rolledBack: false,
+      appliedEditsCount: 0,
+      properNounCheck: baseline.properNounCheck,
+      metaLeakResult: baseline.metaLeakResult,
+      qualityGateReport: baseline.qualityGateReport,
+    }
+  }
+  const restoreText = (text: string): string => (lock ? lock.restore(text) : text)
+  const restoredEdits = edits.map((edit) => ({
+    ...edit,
+    originalText: restoreText(edit.originalText),
+    replacementText: restoreText(edit.replacementText),
+  }))
+  const editRes = applyDeAiSpanEdits(currentContent, restoredEdits)
+  if (!editRes.ok) {
+    const failedIds = editRes.failed.map((item) => item.id).join(",")
+    return buildRolledBackResult(
+      currentContent,
+      knownProperNouns,
+      `span_edit_apply_failed:${failedIds}`,
+      callbacks,
+    )
+  }
+  const gateLock = lock ?? lockProtectedSpans(currentContent, { extraProperNouns: knownProperNouns })
+  const gate = evaluateStage6P0Gate({
+    currentContent,
+    candidate: editRes.markdown,
+    knownProperNouns,
+    lock: gateLock,
+    verifyLock: true,
+  })
+  if (gate.blocked) {
+    return buildRolledBackResult(
+      currentContent,
+      knownProperNouns,
+      gate.reason ?? "p0_gate_blocked",
+      callbacks,
+      gate,
+    )
+  }
+  return {
+    content: editRes.markdown,
+    mode: "span_edits",
+    rolledBack: false,
+    appliedEditsCount: editRes.applied.length,
+    properNounCheck: gate.properNounCheck,
+    metaLeakResult: gate.metaLeakResult,
+    qualityGateReport: gate.qualityGateReport,
+  }
+}
+
+function applyStage6PlainTextTrack(params: {
+  readonly currentContent: string
+  readonly raw: string
+  readonly knownProperNouns: readonly string[]
+  readonly lock: PreserveLock | null
+  readonly callbacks: DeepChapterGenerationCallbacks
+}): Stage6PolishResult {
+  const { currentContent, raw, knownProperNouns, lock, callbacks } = params
+  const candidate = lock ? lock.restore(raw) : raw
+  const rawHasLockPlaceholder = /⟦LOCK\d+⟧/.test(raw) || raw.includes("⟦LOCK")
+  const gate = evaluateStage6P0Gate({
+    currentContent,
+    candidate,
+    knownProperNouns,
+    lock,
+    verifyLock: rawHasLockPlaceholder && lock !== null,
+  })
+  if (gate.blocked) {
+    return buildRolledBackResult(
+      currentContent,
+      knownProperNouns,
+      gate.reason ?? "p0_gate_blocked",
+      callbacks,
+      gate,
+    )
+  }
+  return {
+    content: candidate,
+    mode: "plain_text_compat",
+    rolledBack: false,
+    appliedEditsCount: 0,
+    properNounCheck: gate.properNounCheck,
+    metaLeakResult: gate.metaLeakResult,
+    qualityGateReport: gate.qualityGateReport,
+  }
+}
+
+export async function executeStage6SpanPolish(
+  params: ExecuteStage6SpanPolishParams,
+): Promise<Stage6PolishResult> {
+  const {
+    writingConfig,
+    outlinePrompt,
+    contextPrompt,
+    taskBrief,
+    currentContent,
+    input,
+    contextPack,
+    callbacks,
+    deps,
+    signal,
+    customDeAiSkill,
+    userMemoryStore,
+    lengthSpec,
+    cachePrefix,
+    onPartial,
+    watchdog,
+  } = params
+  assertNotAborted(signal, USER_ABORT_MESSAGE)
+
+  const knownProperNouns = await collectStage6ProperNouns(
+    input.projectPath,
+    contextPack,
+    params.knownProperNouns,
+    input.chapterNumber,
+  )
+  const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
+  const promptOverrides = await loadPromptOverridesStore(input.projectPath)
+  const polishTemplateOverride = promptOverrides.overrides.deepChapterFinalPolish?.template
+  const hasTemplateOverride = Boolean(polishTemplateOverride?.trim())
+  const lock = hasTemplateOverride
+    ? null
+    : lockProtectedSpans(currentContent, { extraProperNouns: knownProperNouns })
+  const promptContentInput = lock ? lock.maskedText : currentContent
+  const extraInstructions = buildStage6ExtraInstructions(writingTaskExtra, lock)
+
+  callbacks.onThinking?.(
+    formatStageThinking(STAGE6_STAGE_TITLE, "正在进行最后一遍简单审查，去除复读、机械套话和 AI 味。"),
+  )
+  const raw = await collectModelText(
+    writingConfig,
+    [{
+      role: "user",
+      content: buildDeepChapterFinalPolishPrompt(
+        outlinePrompt,
+        contextPrompt,
+        taskBrief,
+        promptContentInput,
+        input.userRequest,
+        input.chapterNumber,
+        input.goldenThreeChapter,
+        customDeAiSkill,
+        userMemoryStore,
+        resolveDeAiGenre(input.genre ?? input.novelConfig.genre),
+        extraInstructions,
+        input.novelConfig.autoGenerateChapterTitle,
+        polishTemplateOverride,
+      ),
+    }],
+    deps,
+    signal,
+    (partial) => callbacks.onThinking?.(formatStageThinking(STAGE6_STAGE_TITLE, partial)),
+    {
+      max_tokens: lengthSpec.maxOutputTokens,
+      temperature: getNovelRoleTemperature("polish"),
+      promptCacheKey: buildPromptCacheKey({
+        projectPath: input.projectPath,
+        scope: "deep_chapter",
+        chapterNumber: input.chapterNumber,
+      }),
+    },
+    cachePrefix,
+    onPartial,
+    undefined,
+    watchdog,
+  )
+  assertNotAborted(signal, USER_ABORT_MESSAGE)
+
+  const parsed = parseDeAiEditPlanChecked(raw)
+  if (parsed.ok) {
+    return applyStage6SpanEditsTrack({
+      currentContent,
+      edits: parsed.edits,
+      knownProperNouns,
+      lock,
+      callbacks,
+    })
+  }
+  return applyStage6PlainTextTrack({
+    currentContent,
+    raw,
+    knownProperNouns,
+    lock,
+    callbacks,
+  })
+}

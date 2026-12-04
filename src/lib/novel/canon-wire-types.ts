@@ -117,6 +117,10 @@ export type CanonEdgeFilter = {
   offset?: number | null
   /** 按 digest 列表过滤（精确匹配；DEBT-20260621-30b supersede 分歧检测用）。 */
   digest?: string[] | null
+  /** 是否包含现实改稿撤回边（expired_at 已到达）：true=保留撤回边；缺省/false=仅未被撤回边。 */
+  include_txn_retracted?: boolean | null
+  /** 现实事务时间快照（Unix 秒）；null/undefined=当前最新现实态。 */
+  as_of_txn_time?: number | null
 }
 
 /** 原始边 Wire DTO（对齐 Rust `CanonEdge`，serde snake_case；含内部句柄 `known_by`/`digest`）。 */

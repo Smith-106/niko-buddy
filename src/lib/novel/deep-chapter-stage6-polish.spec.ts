@@ -1,0 +1,542 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const fsReadFileMock = vi.hoisted(() =>
+  vi.fn<(path: string) => Promise<string>>(async () => {
+    const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+    err.code = "ENOENT"
+    throw err
+  }),
+)
+
+vi.mock("@/commands/fs", async () => {
+  const actual = await vi.importActual<typeof import("@/commands/fs")>("@/commands/fs")
+  return {
+    ...actual,
+    readFile: fsReadFileMock,
+  }
+})
+
+import type { ChatMessage, StreamCallbacks } from "@/lib/llm-client"
+import { DEFAULT_NOVEL_CONFIG, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
+import type { ContextPack } from "./context-engine"
+import { runDeAiDetection } from "./de-ai-adapter"
+import type { DeepChapterGenerationDeps, DeepChapterGenerationInput } from "./deep-chapter-generation"
+import { buildStableContextPrefix, resolveChapterLengthSpec } from "./deep-chapter-prompts"
+import {
+  collectStage6ProperNouns,
+  detectStage6MetaCommentaryLeak,
+  executeStage6SpanPolish,
+  type Stage6MetaLeakResult,
+} from "./deep-chapter-stage6-polish"
+
+const llmConfig: LlmConfig = {
+  provider: "custom",
+  apiKey: "test-key",
+  model: "test-model",
+  ollamaUrl: "",
+  customEndpoint: "https://example.test/v1",
+  maxContextSize: 120000,
+  reasoning: { mode: "high" },
+}
+
+const novelConfig: NovelConfig = {
+  ...DEFAULT_NOVEL_CONFIG,
+  autoGenerateChapterTitle: false,
+}
+
+const baseContextPack: ContextPack = {
+  task: "生成第3章",
+  chapterGoal: "主角进入旧屋查验青铜钥匙。",
+  outline: "第3章大纲：雨夜旧屋试探。",
+  recentSummaries: ["第1章：收到来信。", "第2章：抵达旧屋。"],
+  previousChapterEnding: "门缝传来响动。",
+  characterStates: "林远谨慎查探。",
+  soulDoc: "",
+  characterAuras: "",
+  cognitionStates: "",
+  foreshadowingStates: "",
+  timeline: "2026年秋夜",
+  relatedSettings: "",
+  canonRules: "",
+  writingStyle: "冷峻克制",
+  searchResults: "",
+  graphSearchResults: "",
+  mustDo: "",
+  mustAvoid: "",
+  nextChapterAdvice: "",
+  revisionDirectives: "",
+  activeEntities: [
+    { entityId: "ent-1", name: "林远", type: "character" },
+    { entityId: "ent-2", name: "青铜钥匙", type: "item" },
+  ],
+}
+
+function messagesPromptText(messages: ChatMessage[]): string {
+  return messages
+    .map((m) =>
+      typeof m.content === "string"
+        ? m.content
+        : m.content.map((b) => (b.type === "text" ? b.text : "")).join(""),
+    )
+    .join("\n")
+}
+
+function makeDeps(responseText: string, capturedMessages?: ChatMessage[][]): DeepChapterGenerationDeps {
+  return {
+    buildContextPack: vi.fn(async () => baseContextPack),
+    contextPackToPrompt: vi.fn(() => "上下文包内容"),
+    reviewChapter: vi.fn(async () => []),
+    streamChat: vi.fn(async (_c: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+      capturedMessages?.push(messages)
+      callbacks.onToken(responseText)
+      callbacks.onDone()
+    }),
+  }
+}
+
+function makeInput(overrides: Partial<DeepChapterGenerationInput> = {}): DeepChapterGenerationInput {
+  return {
+    projectPath: "E:/Novel",
+    userRequest: "生成第3章",
+    chapterNumber: 3,
+    llmConfig,
+    novelConfig,
+    ...overrides,
+  }
+}
+
+function mockStoreFile(relativePath: string, content: unknown | string): void {
+  fsReadFileMock.mockImplementation(async (path: string) => {
+    if (path.includes(`/.novel/${relativePath}`)) {
+      return typeof content === "string" ? content : JSON.stringify(content)
+    }
+    const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+    err.code = "ENOENT"
+    throw err
+  })
+}
+
+beforeEach(() => {
+  fsReadFileMock.mockImplementation(async () => {
+    const err: NodeJS.ErrnoException = new Error("ENOENT: no such file or directory")
+    err.code = "ENOENT"
+    throw err
+  })
+})
+
+describe("deep-chapter-stage6-polish", () => {
+  it("1) 轨道 A JSON span edits 精确替换并完整保留重复专名、数字与引号", async () => {
+    mockStoreFile("character-states.json", {
+      characters: [{ characterName: "沈砚", currentLocation: "旧屋", status: "清醒", equipment: [], abilities: [], relationships: {}, lastUpdatedChapter: 2, lastUpdatedAt: "2026-01-01" }],
+      lastUpdated: "2026-01-01",
+    })
+    const currentContent = [
+      "2026年秋夜，林远握紧青铜钥匙站在檐下。",
+      "林远盯着门缝里的微光，心中涌起一股莫名的不安，值得注意的是，沈砚在2026年说过：“别动。”",
+      "林远随后退回廊柱旁，听着屋檐落雨。",
+    ].join("\n")
+
+    const captured: ChatMessage[][] = []
+    const editResponse = JSON.stringify([
+      {
+        original_text: "林远盯着门缝里的微光，心中涌起一股莫名的不安，值得注意的是，沈砚在2026年说过：“别动。”",
+        replacement_text: "林远盯着门缝里的微光，指节绷紧。沈砚在2026年说过：“别动。”",
+        note: "删除总结腔与 AI 套话",
+      },
+    ])
+    const deps = makeDeps(editResponse, captured)
+
+    const result = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps,
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+
+    const sentPrompt = messagesPromptText(captured[0] ?? [])
+    expect(sentPrompt).toContain("[FINAL_POLISH_STAGE_MARKER]")
+    expect(sentPrompt).toContain("⟦LOCK0⟧")
+    expect(sentPrompt).not.toContain("林远握紧")
+
+    expect(result.mode).toBe("span_edits")
+    expect(result.rolledBack).toBe(false)
+    expect(result.appliedEditsCount).toBe(1)
+    expect(result.properNounCheck.invariant).toBe(true)
+    expect(result.metaLeakResult.leaked).toBe(false)
+    expect(result.content).toContain("指节绷紧")
+    expect(result.content).not.toContain("值得注意的是")
+    expect(result.content).toContain("青铜钥匙")
+    expect(result.content).toContain("沈砚")
+    expect(result.content).toContain("2026年")
+    expect(result.content).toContain("“别动。”")
+    expect(result.content.match(/林远/g)?.length).toBe(3)
+
+    const leakCheck: Stage6MetaLeakResult = detectStage6MetaCommentaryLeak(result.content)
+    expect(leakCheck.leaked).toBe(false)
+  })
+
+  it("2) 空编辑 [] 返回 unchanged 零改动", async () => {
+    const currentContent = "林远推开木门，青铜钥匙在掌心发凉。"
+    const deps = makeDeps("[]")
+    const result = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps,
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+
+    expect(result.mode).toBe("unchanged")
+    expect(result.rolledBack).toBe(false)
+    expect(result.appliedEditsCount).toBe(0)
+    expect(result.content).toBe(currentContent)
+  })
+
+  it("3) editRes.ok===false 整批丢弃不半应用", async () => {
+    const currentContent = "林远推开木门。屋角积着灰尘。林远把青铜钥匙放在桌上。"
+    const badBatch = JSON.stringify([
+      {
+        original_text: "屋角积着灰尘。",
+        replacement_text: "屋角堆着厚灰。",
+        note: "第一条可唯一命中",
+      },
+      {
+        original_text: "这段话原文根本不存在于正文中",
+        replacement_text: "不会被应用的替换",
+        note: "第二条失败应触发整批丢弃",
+      },
+    ])
+    const thinking: string[] = []
+    const deps = makeDeps(badBatch)
+    const result = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: { onThinking: (m) => thinking.push(m) },
+      deps,
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+
+    expect(result.mode).toBe("rolled_back_p0")
+    expect(result.rolledBack).toBe(true)
+    expect(result.appliedEditsCount).toBe(0)
+    expect(result.rolledBackReason).toContain("span_edit_apply_failed")
+    expect(result.content).toBe(currentContent)
+    expect(result.content).not.toContain("屋角堆着厚灰")
+    expect(thinking.join("\n")).toContain("阶段6：简单审查与去AI味")
+  })
+
+  it("4) 轨道 A/B 均拦截 S0002 林远(x3)->林墨(x2)+父亲林远(x1) 局部篡改", async () => {
+    const currentContent = "林远推开院门。林远把青铜钥匙递过去。父亲林远只是点了点头。"
+    const tamperedContent = "林墨推开院门。林墨把青铜钥匙递过去。父亲林远只是点了点头。"
+
+    const trackAResponse = JSON.stringify([
+      {
+        original_text: "林远推开院门。林远把青铜钥匙递过去。",
+        replacement_text: "林墨推开院门。林墨把青铜钥匙递过去。",
+        note: "局部错改主角名",
+      },
+    ])
+    const trackARes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(trackAResponse),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+
+    expect(trackARes.mode).toBe("rolled_back_p0")
+    expect(trackARes.rolledBack).toBe(true)
+    expect(trackARes.content).toBe(currentContent)
+    expect(trackARes.properNounCheck.invariant).toBe(false)
+    expect(trackARes.properNounCheck.dropped).toContain("林远(3->1)")
+    expect(trackARes.properNounCheck.altered).toContain("林远")
+
+    const trackBRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps: makeDeps(tamperedContent),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+
+    expect(trackBRes.mode).toBe("rolled_back_p0")
+    expect(trackBRes.rolledBack).toBe(true)
+    expect(trackBRes.content).toBe(currentContent)
+    expect(trackBRes.properNounCheck.invariant).toBe(false)
+    expect(trackBRes.properNounCheck.dropped).toContain("林远(3->1)")
+  })
+
+  it("5) 拦截 S0002 两轮 GCR 元评论、S0026 重复一级章头、残余 ⟦LOCK0⟧、水印、隐形旁路符与 S0012 乱码回滚，且不误杀短文本", async () => {
+    const currentContent = "# 第一章 雨夜来客\n\n林远攥紧青铜钥匙，听着檐水滴落。"
+    const blockedPayloads: Array<{ label: string; raw: string; assert: (r: Awaited<ReturnType<typeof executeStage6SpanPolish>>) => void }> = [
+      {
+        label: "S0002 GCR 元评论",
+        raw: "# 第一章 雨夜来客\n\n林远攥紧青铜钥匙。\n（本段为两轮 GCR 后封顶生成的最终稿正文。）",
+        assert: (r) => expect(r.metaLeakResult.leaked).toBe(true),
+      },
+      {
+        label: "S0026 重复一级章头",
+        raw: "# 第一章 雨夜来客\n\n林远攥紧青铜钥匙。\n\n# 第一章 雨夜来客\n\n他迈过门槛。",
+        assert: (r) => {
+          expect(r.metaLeakResult.leaked).toBe(true)
+          expect(r.metaLeakResult.matchedPatterns).toContain("duplicate_h1_chapter_heading")
+        },
+      },
+      {
+        label: "残余 LOCK 占位符",
+        raw: "# 第一章 雨夜来客\n\n林远攥紧青铜钥匙，看到⟦LOCK99⟧仍在。",
+        assert: (r) => expect(r.rolledBackReason).toContain("residual_lock_tokens"),
+      },
+      {
+        label: "带 LOCK 占位符但丢锁定片段",
+        raw: "# 第一章 雨夜来客\n\n⟦LOCK0⟧攥紧门环，听着檐水滴落。",
+        assert: (r) => expect(r.rolledBackReason).toContain("lock_verify_failed"),
+      },
+      {
+        label: "盗版水印",
+        raw: "# 第一章 雨夜来客\n\n林远攥紧青铜钥匙。\n笔趣阁 www.biquge.com 最新章节首发",
+        assert: (r) => expect(r.qualityGateReport.watermarkRemovedCount).toBeGreaterThan(0),
+      },
+      {
+        label: "隐形旁路符",
+        raw: "# 第一章 雨夜来客\n\n林远攥紧青\u200B铜钥匙。",
+        assert: (r) => expect(r.qualityGateReport.invisibleCharsStripped).toBeGreaterThan(0),
+      },
+      {
+        label: "S0012 乱码故障",
+        raw: "# 第一章 雨夜来客\n\n林远攥紧青铜钥匙，他把.地上的信拾起来。",
+        assert: (r) => expect(r.rolledBackReason).toContain("garbled_text_fault"),
+      },
+    ]
+
+    for (const item of blockedPayloads) {
+      const res = await executeStage6SpanPolish({
+        writingConfig: llmConfig,
+        outlinePrompt: baseContextPack.outline,
+        contextPrompt: "上下文包内容",
+        taskBrief: "任务书",
+        currentContent,
+        input: makeInput(),
+        contextPack: baseContextPack,
+        callbacks: {},
+        deps: makeDeps(item.raw),
+        lengthSpec: resolveChapterLengthSpec(),
+      })
+      expect(res.mode, item.label).toBe("rolled_back_p0")
+      expect(res.rolledBack, item.label).toBe(true)
+      expect(res.content, item.label).toBe(currentContent)
+      item.assert(res)
+    }
+
+    // Track B plain_text_compat：短文本（无已知专名丢失/水印/乱码）不得因 ocrRecommended 误回滚
+    mockStoreFile("character-states.json", "{corrupt-json")
+    const shortRes = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: "旧稿段落内容",
+      input: makeInput(),
+      contextPack: { ...baseContextPack, activeEntities: [] },
+      callbacks: {},
+      deps: makeDeps("值得注意的是"),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+    expect(shortRes.mode).toBe("plain_text_compat")
+    expect(shortRes.rolledBack).toBe(false)
+    expect(shortRes.qualityGateReport.ocrRecommended).toBe(true)
+    expect(shortRes.content).toBe("值得注意的是")
+  })
+
+  it("6) 不因 slopPenalty=0 短路跳过 streamChat", async () => {
+    const cleanContent = "林远推开门，屋里没有点灯，只有冷风吹过木桌上的青铜钥匙。"
+    expect(runDeAiDetection(cleanContent).slopPenalty).toBe(0)
+
+    const deps = makeDeps("[]")
+    const result = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: baseContextPack.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent: cleanContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps,
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+
+    expect(deps.streamChat).toHaveBeenCalledTimes(1)
+    expect(result.mode).toBe("unchanged")
+    expect(result.content).toBe(cleanContent)
+  })
+
+  it("7) polishTemplateOverride 未加锁与 byte-identical stablePrefix", async () => {
+    mockStoreFile("prompt-overrides.json", {
+      version: 1,
+      updatedAt: "2026-12-01T00:00:00.000Z",
+      overrides: {
+        deepChapterFinalPolish: {
+          template: "【自定义覆写】\n{{chapterTargetLine}}\n正文={{currentContent}}",
+          updatedAt: "2026-12-01T00:00:00.000Z",
+        },
+      },
+    })
+
+    const currentContent = "林远在2026年秋夜攥紧青铜钥匙，说道：“别走。”"
+    const polishedPlain = "林远在2026年秋夜握住青铜钥匙，低声道：“别走。”"
+    const outlinePrompt = baseContextPack.outline
+    const contextPrompt = "上下文包内容"
+    const stablePrefix = buildStableContextPrefix(outlinePrompt, contextPrompt)
+    const captured: ChatMessage[][] = []
+    const deps = makeDeps(polishedPlain, captured)
+
+    const result = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt,
+      contextPrompt,
+      taskBrief: "任务书",
+      currentContent,
+      input: makeInput(),
+      contextPack: baseContextPack,
+      callbacks: {},
+      deps,
+      lengthSpec: resolveChapterLengthSpec(),
+      cachePrefix: stablePrefix,
+    })
+
+    const sentMsgs = captured[0] ?? []
+    const firstBlock = Array.isArray(sentMsgs[0]?.content) ? sentMsgs[0]?.content[0] : undefined
+    expect(firstBlock).toEqual({ type: "text", text: stablePrefix, cacheControl: true })
+
+    const fullPrompt = messagesPromptText(sentMsgs)
+    expect(fullPrompt.startsWith(stablePrefix)).toBe(true)
+    expect(fullPrompt).toContain(`正文=${currentContent}`)
+    expect(fullPrompt).not.toContain("⟦LOCK")
+    expect(result.mode).toBe("plain_text_compat")
+    expect(result.rolledBack).toBe(false)
+    expect(result.content).toBe(polishedPlain)
+  })
+
+  it("8) 排除已故角色（isAlive=false / deathChapter<chapterNumber，含 activeEntities 残留），删去已故角色不触发假 proper_noun_violation 回滚", async () => {
+    mockStoreFile("character-states.json", {
+      characters: [
+        {
+          characterName: "老周",
+          isAlive: false,
+          deathChapter: 1,
+          status: "已故",
+          currentLocation: "旧宅",
+          equipment: [],
+          abilities: [],
+          relationships: {},
+          lastUpdatedChapter: 1,
+          lastUpdatedAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          characterName: "沈清",
+          isAlive: true,
+          deathChapter: 2,
+          status: "已故",
+          currentLocation: "渡口",
+          equipment: [],
+          abilities: [],
+          relationships: {},
+          lastUpdatedChapter: 2,
+          lastUpdatedAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          characterName: "陈默",
+          isAlive: true,
+          deathChapter: 5,
+          status: "在场",
+          currentLocation: "旧屋",
+          equipment: [],
+          abilities: [],
+          relationships: {},
+          lastUpdatedChapter: 2,
+          lastUpdatedAt: "2026-01-01T00:00:00.000Z",
+        },
+        {
+          characterName: "林远",
+          isAlive: true,
+          status: "在场",
+          currentLocation: "旧屋",
+          equipment: [],
+          abilities: [],
+          relationships: {},
+          lastUpdatedChapter: 2,
+          lastUpdatedAt: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+      lastUpdated: "2026-01-01T00:00:00.000Z",
+    })
+
+    const packWithDeceasedEntity: ContextPack = {
+      ...baseContextPack,
+      activeEntities: [
+        ...baseContextPack.activeEntities!,
+        { entityId: "ent-dead", name: "老周", type: "character" },
+      ],
+    }
+
+    const collected = await collectStage6ProperNouns("E:/Novel", packWithDeceasedEntity, [], 3)
+    expect(collected).toContain("林远")
+    expect(collected).toContain("青铜钥匙")
+    expect(collected).toContain("陈默")
+    expect(collected).not.toContain("老周")
+    expect(collected).not.toContain("沈清")
+
+    const currentContent = "老周已不在人世，林远与陈默一同握紧青铜钥匙推门。"
+    const editResponse = JSON.stringify([
+      {
+        original_text: "老周已不在人世，林远",
+        replacement_text: "林远",
+        note: "删除冗赘旧事提及",
+      },
+    ])
+    const result = await executeStage6SpanPolish({
+      writingConfig: llmConfig,
+      outlinePrompt: packWithDeceasedEntity.outline,
+      contextPrompt: "上下文包内容",
+      taskBrief: "任务书",
+      currentContent,
+      input: makeInput({ chapterNumber: 3 }),
+      contextPack: packWithDeceasedEntity,
+      callbacks: {},
+      deps: makeDeps(editResponse),
+      lengthSpec: resolveChapterLengthSpec(),
+    })
+
+    expect(result.mode).toBe("span_edits")
+    expect(result.rolledBack).toBe(false)
+    expect(result.properNounCheck.invariant).toBe(true)
+    expect(result.content).toBe("林远与陈默一同握紧青铜钥匙推门。")
+  })
+})

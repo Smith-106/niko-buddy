@@ -1,353 +1,919 @@
 #!/usr/bin/env node
 /**
- * ab-score-aggregate.mjs — T36 真实补验轮统计计算
- * 
- * 计算：
- *   1. 门槛①：六维 overall 中位差（精品−基线）+ bootstrap 95% CI（10000 次重采样）
- *   2. 门槛③：两评审 accept/reject 向量 Cohen's κ
- * 
- * 输入：
- *   docs/p6/ab-evidence/secret-mapping.json — ID→臂映射
- *   docs/p6/ab-evidence/judges/judge-1-scores.json — J1 评分
- *   docs/p6/ab-evidence/judges/judge-2-scores.json — J2 评分
- *   docs/p6/ab-evidence/judges/judge-1-preferences.json — J1 偏好
- *   docs/p6/ab-evidence/judges/judge-2-preferences.json — J2 偏好
- *   docs/p6/ab-evidence/pair-index.json — 配对索引
- * 
- * 输出：stdout (统计报告)
+ * ab-score-aggregate.mjs — Track C-Cont 多判官盲测统计聚合与 P0 > P1 > P2 一票否决引擎
+ *
+ * 输出 schema: track-c-cont-aggregate/1.0
+ * 约束：
+ *   - productHardGate 恒为 false（P0 违例通过 p0ConsistencyGate 与对局判负执行）；
+ *   - 遇 NaN/非有限分数/缺失偏好/缺失 slotId/pairKey/映射 ID 一律 fail-closed (exit 1)；
+ *   - 使用确定性 mulberry32(seed) 进行 10,000 次 Bootstrap 95% CI 重采样；
+ *   - 直引 ../eval-harness/novel-eval/multi-scorer.ts 完成人工真值校准。
  */
+import { existsSync, mkdirSync, readdirSync, writeFileSync } from "node:fs"
+import { dirname, join, resolve } from "node:path"
+import { fileURLToPath } from "node:url"
+import {
+  buildSecretItemLookup,
+  ensureTsHooksRegistered,
+  isDirectCliRun,
+  mulberry32,
+  parseUint32,
+  readJsonlSmart,
+  readJsonSmartStrict,
+  resolveTelemetryP0FailedIds,
+  round3,
+  writeCliError,
+} from "./track-c-cont-lib.mjs"
 
-import fs from 'fs'
-import path from 'path'
-import { dirname } from 'node:path'
-import { fileURLToPath } from 'node:url'
+export { mulberry32 }
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
+const DEFAULT_EVIDENCE_DIR = resolve(SCRIPT_DIR, "..", "docs", "p6", "ab-evidence")
+const DEFAULT_SEED = 20261204
+const SIX_DIMS = ["thrill", "arc_consistency", "hook_strength", "salient_detail", "rhythm", "immersion"]
+const BOOTSTRAP_RESAMPLES = 10000
+const WILSON_Z_95 = 1.959963984540054
 
-const EVIDENCE_DIR = path.join(__dirname, '..', 'docs', 'p6', 'ab-evidence')
-
-// ─── 读取数据 ───────────────────────────────────────────────────────────────
-
-const readJSON = (file) => JSON.parse(fs.readFileSync(path.join(EVIDENCE_DIR, file), 'utf-8'))
-
-const secret = readJSON('secret-mapping.json')
-const j1Scores = readJSON('judges/judge-1-scores.json')
-const j2Scores = readJSON('judges/judge-2-scores.json')
-const j1Prefs = readJSON('judges/judge-1-preferences.json')
-const j2Prefs = readJSON('judges/judge-2-preferences.json')
-const pairIndex = readJSON('pair-index.json')
-
-// 判官身份从判官池数据读取（DEBT-20260828-t31b-01）：
-// scores 文件的 `model` 字段即判官池成员（registry 默认池 flash+ox 的数据侧镜像），
-// 不再在脚本内硬编码双子代理标签。
-const j1Model = (j1Scores.model || 'deepseek-v4-flash')
-const j2Model = (j2Scores.model || 'ox-alpha-free')
-const judgeLabel = (full) => (full.includes('/') ? full.split('/').pop() : full)
-
-// 统一数据格式（兼容 scores 可能是数组或 {scores:[]}）
-const j1ScoresArr = j1Scores.scores || j1Scores
-const j2ScoresArr = j2Scores.scores || j2Scores
-const j1PrefsArr = j1Prefs.preferences || j1Prefs
-const j2PrefsArr = j2Prefs.preferences || j2Prefs
-const secretItems = secret.items || secret
-const pairs = pairIndex.pairs || pairIndex
-
-// 构建 ID→臂 映射
-const idToArm = {}
-for (const item of secretItems) {
-  idToArm[item.id] = item.arm
+function hashSeedOffset(label) {
+  let h = 2166136261
+  for (let i = 0; i < label.length; i += 1) {
+    h ^= label.charCodeAt(i)
+    h = Math.imul(h, 16777619)
+  }
+  return h >>> 0
 }
 
-// 构建 ID→总分 映射（按 judge）
-const j1OverallById = {}
-const j2OverallById = {}
-for (const s of j1ScoresArr) { j1OverallById[s.id] = s.scores.overall }
-for (const s of j2ScoresArr) { j2OverallById[s.id] = s.scores.overall }
+export function usage() {
+  return `ab-score-aggregate.mjs — Track C-Cont multi-judge statistical aggregation & P0 veto
 
-// ─── 按配对整理 ─────────────────────────────────────────────────────────────
+Usage:
+  node scripts/ab-score-aggregate.mjs [options]
 
-// 每个配对：{ bookId, chapterIndex, baselineId, premiumId, j1Diff, j2Diff, j1Pref, j2Pref }
-const pairedData = pairs.map(p => {
-  const baselineId = p.baselineId || p.labelA  // 兼容不同字段名
-  const premiumId = p.premiumId || p.labelB
-  const j1Baseline = j1OverallById[baselineId]
-  const j1Premium = j1OverallById[premiumId]
-  const j2Baseline = j2OverallById[baselineId]
-  const j2Premium = j2OverallById[premiumId]
-  
-  const j1Diff = j1Premium - j1Baseline
-  const j2Diff = j2Premium - j2Baseline
-  
-  // 偏好：找出这个配对在偏好数组中的对应项
-  const j1Pref = j1PrefsArr.find(x => x.textA_id === baselineId && x.textB_id === premiumId)
-  const j2Pref = j2PrefsArr.find(x => x.textA_id === baselineId && x.textB_id === premiumId)
-  
-  return {
-    bookId: p.bookId,
-    chapterIndex: p.chapterIndex,
-    baselineId,
-    premiumId,
-    j1Baseline, j1Premium, j1Diff,
-    j2Baseline, j2Premium, j2Diff,
-    j1Pref: j1Pref?.preference || null,
-    j2Pref: j2Pref?.preference || null
+Options:
+  --evidence-dir <dir>    Evidence directory (secret-mapping.json, pair-index.json, evidence-pool.json)
+  --ballots-dir <dir>     Judges/ballots directory (default: <evidence-dir>/judges)
+  --telemetry <jsonl>     Optional arm-telemetry.jsonl (default fallback: <evidence-dir>/../arms/arm-telemetry.jsonl)
+  --sealed-truth <jsonl>  Optional sealed-ground-truth.jsonl for humanTruthSentenceLengthCV
+  --human-truth <json>    Optional human truth JSON/JSONL for multi-scorer calibration
+  --target-arm <arm>      Target arm override (default: auto-detect arm2*/premium/first armA)
+  --seed <uint32>         Deterministic PRNG seed for 10,000x Bootstrap (default: ${DEFAULT_SEED})
+  --json                  Print track-c-cont-aggregate/1.0 JSON report to stdout
+  --out <path>            Write JSON report to <path>
+  --help, -h              Show this help message and exit 0`
+}
+
+export function parseCliArgs(argv) {
+  const args = {
+    evidenceDir: DEFAULT_EVIDENCE_DIR,
+    ballotsDir: null,
+    telemetry: null,
+    sealedTruth: null,
+    humanTruth: null,
+    targetArm: null,
+    seed: DEFAULT_SEED,
+    json: false,
+    out: null,
+    help: false,
   }
-})
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]
+    if (token === "--help" || token === "-h") {
+      args.help = true
+    } else if (token === "--evidence-dir") {
+      const next = argv[++i]
+      if (!next) throw new Error("--evidence-dir requires a path")
+      args.evidenceDir = resolve(process.cwd(), next)
+    } else if (token === "--ballots-dir") {
+      const next = argv[++i]
+      if (!next) throw new Error("--ballots-dir requires a path")
+      args.ballotsDir = resolve(process.cwd(), next)
+    } else if (token === "--telemetry") {
+      const next = argv[++i]
+      if (!next) throw new Error("--telemetry requires a path")
+      args.telemetry = resolve(process.cwd(), next)
+    } else if (token === "--sealed-truth") {
+      const next = argv[++i]
+      if (!next) throw new Error("--sealed-truth requires a path")
+      args.sealedTruth = resolve(process.cwd(), next)
+    } else if (token === "--human-truth") {
+      const next = argv[++i]
+      if (!next) throw new Error("--human-truth requires a path")
+      args.humanTruth = resolve(process.cwd(), next)
+    } else if (token === "--target-arm") {
+      const next = argv[++i]
+      if (!next) throw new Error("--target-arm requires an arm name")
+      args.targetArm = next
+    } else if (token === "--seed") {
+      args.seed = parseUint32(argv[++i], "--seed")
+    } else if (token === "--json") {
+      args.json = true
+    } else if (token === "--out") {
+      const next = argv[++i]
+      if (!next) throw new Error("--out requires a path")
+      args.out = resolve(process.cwd(), next)
+    } else {
+      throw new Error(`unknown argument: ${token}`)
+    }
+  }
+  if (!args.ballotsDir) {
+    args.ballotsDir = join(args.evidenceDir, "judges")
+  }
+  return args
+}
 
-// ─── 统计函数 ───────────────────────────────────────────────────────────────
+function requireFiniteNumber(val, context) {
+  if (typeof val !== "number" || !Number.isFinite(val)) {
+    throw new Error(`Fail-closed: ${context} 包含非有限或缺失数值 (${String(val)})`)
+  }
+  return val
+}
 
-const median = (arr) => {
+function median(arr) {
+  if (arr.length === 0) throw new Error("Fail-closed: 无法对空数组计算中位数")
   const sorted = [...arr].sort((a, b) => a - b)
   const mid = Math.floor(sorted.length / 2)
   return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
 }
 
-const mean = (arr) => arr.reduce((s, v) => s + v, 0) / arr.length
+function mean(arr) {
+  if (arr.length === 0) throw new Error("Fail-closed: 无法对空数组计算均值")
+  return arr.reduce((s, v) => s + v, 0) / arr.length
+}
 
-const bootstrapCI = (diffs, nResamples = 10000, alpha = 0.05) => {
-  const medians = []
-  const n = diffs.length
-  for (let i = 0; i < nResamples; i++) {
-    const sample = []
-    for (let j = 0; j < n; j++) {
-      sample.push(diffs[Math.floor(Math.random() * n)])
+export function bootstrapCI(values, nResamples = BOOTSTRAP_RESAMPLES, alpha = 0.05, seed = DEFAULT_SEED) {
+  if (values.length === 0) throw new Error("Fail-closed: Bootstrap 样本为空")
+  const rng = mulberry32(seed)
+  const n = values.length
+  const medians = new Array(nResamples)
+  for (let i = 0; i < nResamples; i += 1) {
+    const sample = new Array(n)
+    for (let j = 0; j < n; j += 1) {
+      sample[j] = values[Math.floor(rng() * n)]
     }
-    medians.push(median(sample))
+    medians[i] = median(sample)
   }
   medians.sort((a, b) => a - b)
-  const lower = medians[Math.floor(nResamples * alpha / 2)]
-  const upper = medians[Math.floor(nResamples * (1 - alpha / 2))]
-  return { lower, upper, median: median(diffs), nResamples }
+  const lowerIdx = Math.floor((nResamples * alpha) / 2)
+  const upperIdx = Math.min(nResamples - 1, Math.floor(nResamples * (1 - alpha / 2)))
+  return {
+    lower: round3(medians[lowerIdx]),
+    upper: round3(medians[upperIdx]),
+    median: round3(median(values)),
+    nResamples,
+  }
 }
 
-const cohensKappa = (ratings1, ratings2) => {
-  // ratings1, ratings2: 数组，每个元素为 0 或 1
+export function wilsonScoreInterval(wins, total, z = WILSON_Z_95) {
+  if (total <= 0) throw new Error("Fail-closed: Wilson 区间样本数必须 > 0")
+  const p = Math.max(0, Math.min(1, wins / total))
+  const z2 = z * z
+  const denom = 1 + z2 / total
+  const center = (p + z2 / (2 * total)) / denom
+  const margin = (z * Math.sqrt((p * (1 - p) + z2 / (4 * total)) / total)) / denom
+  return [round3(Math.max(0, center - margin)), round3(Math.min(1, center + margin))]
+}
+
+export function cohensKappaMulticlass(ratings1, ratings2, categories) {
   const n = ratings1.length
-  if (n === 0) return { kappa: 0, po: 0, pe: 0, n }
-  
-  // 观察一致率
+  if (n === 0 || n !== ratings2.length) {
+    throw new Error("Fail-closed: Cohen's kappa 评分向量长度不匹配或为空")
+  }
   let agreements = 0
-  let count1 = 0, count2 = 0
-  for (let i = 0; i < n; i++) {
-    if (ratings1[i] === ratings2[i]) agreements++
-    if (ratings1[i] === 1) count1++
-    if (ratings2[i] === 1) count2++
+  const counts1 = new Map(categories.map((c) => [c, 0]))
+  const counts2 = new Map(categories.map((c) => [c, 0]))
+  for (let i = 0; i < n; i += 1) {
+    const r1 = ratings1[i]
+    const r2 = ratings2[i]
+    if (!counts1.has(r1) || !counts2.has(r2)) {
+      throw new Error(`Fail-closed: kappa 含非法类别 (${String(r1)}, ${String(r2)})`)
+    }
+    if (r1 === r2) agreements += 1
+    counts1.set(r1, counts1.get(r1) + 1)
+    counts2.set(r2, counts2.get(r2) + 1)
   }
   const po = agreements / n
-  
-  // 随机一致期望
-  const p1 = count1 / n
-  const p2 = count2 / n
-  const pe = p1 * p2 + (1 - p1) * (1 - p2)
-  
+  let pe = 0
+  for (const c of categories) {
+    pe += (counts1.get(c) / n) * (counts2.get(c) / n)
+  }
   const kappa = pe === 1 ? 1 : (po - pe) / (1 - pe)
-  return { kappa, po, pe, n, p1, p2 }
+  return { kappa: round3(kappa), po: round3(po), pe: round3(pe), n }
 }
 
-// ─── 计算门槛①：中位差 + bootstrap 95%CI ────────────────────────────────────
-
-console.log('═'.repeat(60))
-console.log('T36 真实补验轮 — 统计计算报告')
-console.log('═'.repeat(60))
-
-// 每位评审的配对 diff
-const j1Diffs = pairedData.map(p => p.j1Diff).filter(d => d !== undefined && !isNaN(d))
-const j2Diffs = pairedData.map(p => p.j2Diff).filter(d => d !== undefined && !isNaN(d))
-
-// 平均 diff（取两评审均值作为综合分）
-const avgDiffs = pairedData.map(p => {
-  const d = ((p.j1Diff || 0) + (p.j2Diff || 0)) / 2
-  return d
-}).filter(d => !isNaN(d))
-
-console.log(`\n## 门槛①：六维 overall 中位差（精品−基线）`)
-console.log(`\n配对样本数 N = ${pairedData.length}`)
-console.log(`\n### J1 (${judgeLabel(j1Model)})`)
-const j1CI = bootstrapCI(j1Diffs, 10000)
-console.log(`  中位差: ${j1CI.median.toFixed(4)}`)
-console.log(`  均值差: ${mean(j1Diffs).toFixed(4)}`)
-console.log(`  95%CI: [${j1CI.lower.toFixed(4)}, ${j1CI.upper.toFixed(4)}]`)
-console.log(`  CI 含 0: ${j1CI.lower <= 0 && j1CI.upper >= 0 ? '⚠️ 是' : '✓ 否'}`)
-console.log(`  meetsMinDiff(≥+0.5): ${j1CI.median >= 0.5 ? '✓ 是' : '✗ 否'}`)
-console.log(`  significant: ${j1CI.lower > 0 ? '✓ 是' : '✗ 否（CI 含 0 或跨零）'}`)
-
-console.log(`\n### J2 (${judgeLabel(j2Model)})`)
-const j2CI = bootstrapCI(j2Diffs, 10000)
-console.log(`  中位差: ${j2CI.median.toFixed(4)}`)
-console.log(`  均值差: ${mean(j2Diffs).toFixed(4)}`)
-console.log(`  95%CI: [${j2CI.lower.toFixed(4)}, ${j2CI.upper.toFixed(4)}]`)
-console.log(`  CI 含 0: ${j2CI.lower <= 0 && j2CI.upper >= 0 ? '⚠️ 是' : '✓ 否'}`)
-console.log(`  meetsMinDiff(≥+0.5): ${j2CI.median >= 0.5 ? '✓ 是' : '✗ 否'}`)
-console.log(`  significant: ${j2CI.lower > 0 ? '✓ 是' : '✗ 否'}`)
-
-console.log(`\n### 综合（两评审均值）`)
-const avgCI = bootstrapCI(avgDiffs, 10000)
-console.log(`  中位差: ${avgCI.median.toFixed(4)}`)
-console.log(`  均值差: ${mean(avgDiffs).toFixed(4)}`)
-console.log(`  95%CI: [${avgCI.lower.toFixed(4)}, ${avgCI.upper.toFixed(4)}]`)
-console.log(`  CI 含 0: ${avgCI.lower <= 0 && avgCI.upper >= 0 ? '⚠️ 是' : '✓ 否'}`)
-console.log(`  meetsMinDiff(≥+0.5): ${avgCI.median >= 0.5 ? '✓ 是' : '✗ 否'}`)
-console.log(`  significant: ${avgCI.lower > 0 ? '✓ 是' : '✗ 否'}`)
-
-// ─── 计算门槛③：Cohen's κ ───────────────────────────────────────────────────
-
-console.log(`\n\n## 门槛③：盲评 κ（审评间一致性）`)
-
-// 将偏好转为 accept premium 向量
-// 对每个配对：preference='B'（B=premium）→ accept=1, preference='A' 或 'tie' → accept=0
-const j1Accept = pairedData.map(p => {
-  if (p.j1Pref === 'B') return 1
-  return 0
-})
-const j2Accept = pairedData.map(p => {
-  if (p.j2Pref === 'B') return 1
-  return 0
-})
-
-const kappa = cohensKappa(j1Accept, j2Accept)
-console.log(`\n  接受精品臂的判定向量（premium=1, baseline/tie=0）`)
-console.log(`  J1: [${j1Accept.join(',')}]`)
-console.log(`  J2: [${j2Accept.join(',')}]`)
-console.log(`  Po (观察一致率): ${kappa.po.toFixed(4)}`)
-console.log(`  Pe (随机一致期望): ${kappa.pe.toFixed(4)}`)
-console.log(`  Cohen's κ: ${kappa.kappa.toFixed(4)}`)
-console.log(`  κ≥0.6: ${kappa.kappa >= 0.6 ? '✓ 是' : '✗ 否'}`)
-
-// 考虑 tie 的多值 κ（三值：prefer_baseline=0, tie=1, prefer_premium=2）
-const j1Pref3 = pairedData.map(p => {
-  if (p.j1Pref === 'A') return 0
-  if (p.j1Pref === 'B') return 2
-  return 1
-})
-const j2Pref3 = pairedData.map(p => {
-  if (p.j2Pref === 'A') return 0
-  if (p.j2Pref === 'B') return 2
-  return 1
-})
-
-const kappa3 = (() => {
-  const n = j1Pref3.length
-  let agreements = 0
-  const counts = [0, 0, 0] // J1 边际
-  const counts2 = [0, 0, 0] // J2 边际
-  for (let i = 0; i < n; i++) {
-    if (j1Pref3[i] === j2Pref3[i]) agreements++
-    counts[j1Pref3[i]]++
-    counts2[j2Pref3[i]]++
+export function fleissKappa(subjectCategoriesMatrix, categories) {
+  const N = subjectCategoriesMatrix.length
+  if (N === 0) throw new Error("Fail-closed: Fleiss' kappa 样本为空")
+  const nRaters = subjectCategoriesMatrix[0].length
+  if (nRaters < 2) return null
+  let sumPi = 0
+  const colTotals = new Map(categories.map((c) => [c, 0]))
+  for (const row of subjectCategoriesMatrix) {
+    if (row.length !== nRaters) {
+      throw new Error("Fail-closed: Fleiss' kappa 每条槽位判官数不一致")
+    }
+    const counts = new Map(categories.map((c) => [c, 0]))
+    for (const label of row) {
+      if (!counts.has(label)) {
+        throw new Error(`Fail-closed: Fleiss' kappa 含非法类别 (${String(label)})`)
+      }
+      counts.set(label, counts.get(label) + 1)
+      colTotals.set(label, colTotals.get(label) + 1)
+    }
+    let sumSq = 0
+    for (const cnt of counts.values()) sumSq += cnt * cnt
+    sumPi += (sumSq - nRaters) / (nRaters * (nRaters - 1))
   }
-  const po = agreements / n
-  const pe = counts.reduce((s, c, i) => s + (c / n) * (counts2[i] / n), 0)
-  const k = pe === 1 ? 1 : (po - pe) / (1 - pe)
-  return { kappa: k, po, pe, n }
-})()
-
-console.log(`\n  三值 κ（baseline=0, tie=1, premium=2）`)
-console.log(`  J1: [${j1Pref3.join(',')}]`)
-console.log(`  J2: [${j2Pref3.join(',')}]`)
-console.log(`  Po: ${kappa3.po.toFixed(4)}`)
-console.log(`  Pe: ${kappa3.pe.toFixed(4)}`)
-console.log(`  Cohen's κ: ${kappa3.kappa.toFixed(4)}`)
-
-// ─── 详细配对数据 ────────────────────────────────────────────────────────────
-
-console.log(`\n\n## 详细配对数据`)
-console.log(`\n${'Book'.padEnd(8)} ${'Ch'.padEnd(4)} ${'J1_base'.padEnd(8)} ${'J1_prem'.padEnd(8)} ${'J1_diff'.padEnd(8)} ${'J2_base'.padEnd(8)} ${'J2_prem'.padEnd(8)} ${'J2_diff'.padEnd(8)} ${'J1_pref'.padEnd(8)} ${'J2_pref'.padEnd(8)}`)
-console.log('-'.repeat(90))
-for (const p of pairedData) {
-  console.log(`${(p.bookId || '').padEnd(8)} ${String(p.chapterIndex || '').padEnd(4)} ${String(p.j1Baseline ?? '-').padEnd(8)} ${String(p.j1Premium ?? '-').padEnd(8)} ${(p.j1Diff != null ? p.j1Diff.toFixed(1) : '-').padEnd(8)} ${String(p.j2Baseline ?? '-').padEnd(8)} ${String(p.j2Premium ?? '-').padEnd(8)} ${(p.j2Diff != null ? p.j2Diff.toFixed(1) : '-').padEnd(8)} ${(p.j1Pref || '-').padEnd(8)} ${(p.j2Pref || '-').padEnd(8)}`)
+  const pBar = sumPi / N
+  let peBar = 0
+  for (const totalCnt of colTotals.values()) {
+    const pj = totalCnt / (N * nRaters)
+    peBar += pj * pj
+  }
+  const kappa = peBar === 1 ? 1 : (pBar - peBar) / (1 - peBar)
+  return round3(kappa)
 }
 
-// ─── 按书分拆统计 ────────────────────────────────────────────────────────────
-
-console.log(`\n\n## 按书分拆统计`)
-
-for (const bookId of ['book-a', 'book-b']) {
-  const bookPairs = pairedData.filter(p => p.bookId === bookId)
-  const bookAvgDiffs = bookPairs.map(p => ((p.j1Diff || 0) + (p.j2Diff || 0)) / 2)
-  const bookCI = bootstrapCI(bookAvgDiffs, 10000)
-  console.log(`\n### ${bookId === 'book-a' ? '都市迷踪（都市冒险）' : '锦瑟长安（古风家族）'}`)
-  console.log(`  N = ${bookPairs.length}`)
-  console.log(`  中位差: ${bookCI.median.toFixed(4)}`)
-  console.log(`  95%CI: [${bookCI.lower.toFixed(4)}, ${bookCI.upper.toFixed(4)}]`)
-  console.log(`  CI 含 0: ${bookCI.lower <= 0 && bookCI.upper >= 0 ? '⚠️ 是' : '✓ 否'}`)
-}
-
-// ─── 逐维分析 ────────────────────────────────────────────────────────────────
-
-console.log(`\n\n## 逐维分析`)
-
-const dims = ['thrill', 'arc_consistency', 'hook_strength', 'salient_detail', 'rhythm', 'immersion']
-const dimLabels = {
-  thrill: '爽点闭环', arc_consistency: '弧光一致', hook_strength: '钩子强度',
-  salient_detail: '显著细节', rhythm: '节奏张弛', immersion: '文笔沉浸'
-}
-
-// 构建逐维 ID→评分 映射
-const j1DimById = {}, j2DimById = {}
-for (const s of j1ScoresArr) { j1DimById[s.id] = s.scores }
-for (const s of j2ScoresArr) { j2DimById[s.id] = s.scores }
-
-for (const dim of dims) {
-  const dimDiffs = pairedData.map(p => {
-    const j1b = j1DimById[p.baselineId]?.[dim]
-    const j1p = j1DimById[p.premiumId]?.[dim]
-    const j2b = j2DimById[p.baselineId]?.[dim]
-    const j2p = j2DimById[p.premiumId]?.[dim]
-    const avg = ((j1p - j1b) + (j2p - j2b)) / 2
-    return avg
-  }).filter(d => !isNaN(d))
-  
-  const dimCI = bootstrapCI(dimDiffs, 10000)
-  console.log(`\n### ${dimLabels[dim]} (${dim})`)
-  console.log(`  中位差: ${dimCI.median.toFixed(4)}`)
-  console.log(`  95%CI: [${dimCI.lower.toFixed(4)}, ${dimCI.upper.toFixed(4)}]`)
-  console.log(`  CI 含 0: ${dimCI.lower <= 0 && dimCI.upper >= 0 ? '⚠️ 是' : '✓ 否'}`)
-}
-
-// ─── 总判定 ──────────────────────────────────────────────────────────────────
-
-console.log(`\n\n## 总判定`)
-console.log(`\n### 门槛① 六维 overall 中位差（精品−基线 ≥+0.5 且 95%CI 不含 0）`)
-const threshold1Pass = avgCI.median >= 0.5 && avgCI.lower > 0
-console.log(`  综合中位差: ${avgCI.median.toFixed(4)}`)
-console.log(`  95%CI: [${avgCI.lower.toFixed(4)}, ${avgCI.upper.toFixed(4)}]`)
-console.log(`  判定: ${threshold1Pass ? '✓ PASS' : '✗ FAIL'}`)
-
-console.log(`\n### 门槛③ 盲评 κ≥0.6`)
-console.log(`  Cohen's κ: ${kappa.kappa.toFixed(4)} (二值：精品与否)`)
-console.log(`  Cohen's κ: ${kappa3.kappa.toFixed(4)} (三值：baseline/tie/premium)`)
-console.log(`  判定: ${kappa.kappa >= 0.6 ? '✓ PASS' : '✗ FAIL'}`)
-console.log(`  注：蓝图 A-24.2 允许 AI 评分者，κ 为真判定（非 AI-proxy 参考）`)
-
-// ─── 输出 JSON 摘要 ─────────────────────────────────────────────────────────
-
-const summary = {
-  experiment: 'T36 真实补验轮',
-  date: new Date().toISOString().split('T')[0],
-  sampleSize: pairedData.length,
-  judges: [`J1-${judgeLabel(j1Model)}`, `J2-${judgeLabel(j2Model)}`],
-  threshold1: {
-    medianDiff: avgCI.median,
-    ci95: [avgCI.lower, avgCI.upper],
-    meetsMinDiff: avgCI.median >= 0.5,
-    significant: avgCI.lower > 0,
-    pass: threshold1Pass,
-    j1: { medianDiff: j1CI.median, ci95: [j1CI.lower, j1CI.upper] },
-    j2: { medianDiff: j2CI.median, ci95: [j2CI.lower, j2CI.upper] }
-  },
-  threshold3: {
-    cohensKappa: kappa.kappa,
-    cohensKappa3: kappa3.kappa,
-    po: kappa.po,
-    pe: kappa.pe,
-    pass: kappa.kappa >= 0.6,
-    note: 'AI 评分者，蓝图 A-24.2 允许，κ 为真判定'
-  },
-  byBook: {
-    bookA: { medianDiff: bootstrapCI(pairedData.filter(p => p.bookId === 'book-a').map(p => ((p.j1Diff || 0) + (p.j2Diff || 0)) / 2), 10000).median },
-    bookB: { medianDiff: bootstrapCI(pairedData.filter(p => p.bookId === 'book-b').map(p => ((p.j1Diff || 0) + (p.j2Diff || 0)) / 2), 10000).median }
+async function loadScoringAnalyzers() {
+  ensureTsHooksRegistered()
+  const [slopMod, binoMod, multiScorerMod] = await Promise.all([
+    import("../src/lib/novel/mechanical-slop-core.ts"),
+    import("../eval-harness/novel-eval/binoculars-contrast.ts"),
+    import("../eval-harness/novel-eval/multi-scorer.ts"),
+  ])
+  if (typeof binoMod.computeBinocularsContrastMetric !== "function") {
+    throw new Error("binoculars-contrast.ts 缺少 computeBinocularsContrastMetric 导出")
+  }
+  if (typeof multiScorerMod.evaluateMultiScorerDataset !== "function") {
+    throw new Error("multi-scorer.ts 缺少 evaluateMultiScorerDataset 导出")
+  }
+  return {
+    splitSentences: slopMod.splitSentences,
+    coefficientOfVariation: slopMod.coefficientOfVariation,
+    computeContrast: binoMod.computeBinocularsContrastMetric,
+    evaluateMultiScorerDataset: multiScorerMod.evaluateMultiScorerDataset,
   }
 }
 
-console.log(`\n\n## JSON 摘要`)
-console.log(JSON.stringify(summary, null, 2))
+function loadJudgesAndBallots(ballotsDir, idToSecret) {
+  if (!existsSync(ballotsDir)) {
+    throw new Error(`--ballots-dir 目录不存在: ${ballotsDir}`)
+  }
+  const files = readdirSync(ballotsDir)
+  const scoreMap = new Map()
+  const prefMap = new Map()
+  for (const f of files) {
+    const sm = f.match(/^judge-(\d+)-scores\.json$/)
+    if (sm) scoreMap.set(Number(sm[1]), f)
+    const pm = f.match(/^judge-(\d+)-preferences\.json$/)
+    if (pm) prefMap.set(Number(pm[1]), f)
+  }
+  const judgeNums = [...new Set([...scoreMap.keys(), ...prefMap.keys()])].sort((a, b) => a - b)
+  if (judgeNums.length === 0) {
+    throw new Error(`Fail-closed: --ballots-dir 中未找到任何判官评分/偏好文件: ${ballotsDir}`)
+  }
+
+  const judges = []
+  for (const num of judgeNums) {
+    const sf = scoreMap.get(num)
+    const pf = prefMap.get(num)
+    if (!sf || !pf) {
+      throw new Error(`Fail-closed: J${num} 缺少 scores 或 preferences 文件`)
+    }
+    const scoreDoc = readJsonSmartStrict(join(ballotsDir, sf), sf)
+    const prefDoc = readJsonSmartStrict(join(ballotsDir, pf), pf)
+    const scoresArr = Array.isArray(scoreDoc) ? scoreDoc : scoreDoc.scores
+    const prefsArr = Array.isArray(prefDoc) ? prefDoc : prefDoc.preferences
+    if (!Array.isArray(scoresArr) || !Array.isArray(prefsArr)) {
+      throw new Error(`Fail-closed: J${num} scores/preferences 必须是数组`)
+    }
+
+    const overallById = new Map()
+    const dimsById = new Map()
+    const p0FailedIds = new Set()
+    for (const s of scoresArr) {
+      if (!s || typeof s.id !== "string" || !idToSecret.has(s.id)) {
+        throw new Error(`Fail-closed: J${num} 包含未知或无效盲测 ID (${String(s?.id)})`)
+      }
+      const sc = s.scores ?? {}
+      const overall = requireFiniteNumber(sc.overall, `J${num} ${s.id} scores.overall`)
+      overallById.set(s.id, overall)
+      const dimScores = {}
+      for (const dim of SIX_DIMS) {
+        if (Object.prototype.hasOwnProperty.call(sc, dim)) {
+          dimScores[dim] = requireFiniteNumber(sc[dim], `J${num} ${s.id} scores.${dim}`)
+        }
+      }
+      dimsById.set(s.id, dimScores)
+      if (s.p0ConsistencyFailed === true) p0FailedIds.add(s.id)
+    }
+
+    judges.push({
+      judgeId: scoreDoc.judgeId ?? `J${num}`,
+      model: scoreDoc.model ?? prefDoc.model ?? `judge-${num}`,
+      scoresArr,
+      prefsArr,
+      overallById,
+      dimsById,
+      p0FailedIds,
+    })
+  }
+  return judges
+}
+
+function validateAndIndexPreferences(judges, pairByKey, idToSecret) {
+  const anySwappedGlobally = judges.some((j) => j.prefsArr.some((p) => p?.direction === "swapped"))
+  const slotMetaById = new Map()
+  const judgeSlotPrefs = new Map()
+
+  for (const judge of judges) {
+    const perSlot = new Map()
+    const pairDirectionsSeen = new Map()
+    for (const row of judge.prefsArr) {
+      if (!row || typeof row !== "object") {
+        throw new Error(`Fail-closed: ${judge.judgeId} 偏好条目非对象`)
+      }
+      if (!row.slotId || !row.pairKey || (row.direction !== "forward" && row.direction !== "swapped")) {
+        throw new Error(`Fail-closed: ${judge.judgeId} 偏好条目缺少 slotId/pairKey/direction (${JSON.stringify(row)})`)
+      }
+      const pair = pairByKey.get(row.pairKey)
+      if (!pair) {
+        throw new Error(`Fail-closed: ${judge.judgeId} 引用未知 pairKey "${row.pairKey}"`)
+      }
+      if (!idToSecret.has(row.textA_id) || !idToSecret.has(row.textB_id)) {
+        throw new Error(`Fail-closed: ${judge.judgeId} ${row.slotId} 引用未知映射 ID (${row.textA_id}, ${row.textB_id})`)
+      }
+      const expectedA = row.direction === "forward" ? pair.labelA : pair.labelB
+      const expectedB = row.direction === "forward" ? pair.labelB : pair.labelA
+      if (row.textA_id !== expectedA || row.textB_id !== expectedB) {
+        throw new Error(`Fail-closed: ${judge.judgeId} ${row.slotId} (${row.direction}) textA_id/textB_id 与 pair-index 不一致`)
+      }
+      if (row.preference !== "A" && row.preference !== "B" && row.preference !== "tie") {
+        throw new Error(`Fail-closed: ${judge.judgeId} ${row.slotId} preference 非法 (${String(row.preference)})`)
+      }
+      if (perSlot.has(row.slotId)) {
+        throw new Error(`Fail-closed: ${judge.judgeId} 重复 slotId ${row.slotId}`)
+      }
+      perSlot.set(row.slotId, row)
+      if (!slotMetaById.has(row.slotId)) {
+        slotMetaById.set(row.slotId, { slotId: row.slotId, pairKey: row.pairKey, direction: row.direction })
+      }
+      let dirs = pairDirectionsSeen.get(row.pairKey)
+      if (!dirs) {
+        dirs = new Set()
+        pairDirectionsSeen.set(row.pairKey, dirs)
+      }
+      dirs.add(row.direction)
+    }
+
+    for (const [pairKey] of pairByKey) {
+      const dirs = pairDirectionsSeen.get(pairKey)
+      if (!dirs || !dirs.has("forward")) {
+        throw new Error(`Fail-closed: ${judge.judgeId} 缺失 pairKey "${pairKey}" 的 forward 槽位`)
+      }
+      if (anySwappedGlobally && !dirs.has("swapped")) {
+        throw new Error(`Fail-closed: ${judge.judgeId} 缺失 pairKey "${pairKey}" 的 swapped 槽位`)
+      }
+    }
+    judgeSlotPrefs.set(judge.judgeId, { perSlot })
+  }
+
+  return { slotMetaById, judgeSlotPrefs, anySwappedGlobally }
+}
+
+function collectP0FailedIds(judges, scorerBallots, telemetryRows, secretItems, idToSecret) {
+  const p0FailedIds = new Set()
+  for (const judge of judges) {
+    for (const id of judge.p0FailedIds) p0FailedIds.add(id)
+  }
+
+  const { keyToId } = buildSecretItemLookup(secretItems)
+  for (const b of scorerBallots) {
+    if (b?.p0ConsistencyFailed === true) {
+      if (idToSecret.has(b.chapterId)) p0FailedIds.add(b.chapterId)
+      else if (keyToId.has(b.chapterId)) p0FailedIds.add(keyToId.get(b.chapterId))
+    }
+  }
+
+  for (const id of resolveTelemetryP0FailedIds(secretItems, telemetryRows)) {
+    p0FailedIds.add(id)
+  }
+  return p0FailedIds
+}
+
+function buildMultiScorerInputs(judges, scorerBallots, humanTruthRaw, secretItems, targetArm) {
+  let ballots = scorerBallots
+  if (ballots.length === 0) {
+    ballots = []
+    for (const judge of judges) {
+      for (const s of judge.scoresArr) {
+        ballots.push({
+          chapterId: s.id,
+          scorerId: judge.judgeId,
+          p0ConsistencyFailed: s.p0ConsistencyFailed === true,
+          scores: {
+            overall: s.scores.overall,
+            thrill: s.scores.thrill,
+            pacing: s.scores.pacing ?? s.scores.rhythm,
+            hook: s.scores.hook ?? s.scores.hook_strength,
+            character: s.scores.character ?? s.scores.arc_consistency,
+            conflict: s.scores.conflict,
+            continuity: s.scores.continuity,
+          },
+        })
+      }
+    }
+  }
+
+  const ballotChapterIds = new Set(ballots.map((b) => b.chapterId))
+  const chapterKeyToTargetBlindId = new Map()
+  for (const item of secretItems) {
+    const chPad3 = String(item.chapterIndex).padStart(3, "0")
+    chapterKeyToTargetBlindId.set(`${item.bookId}-ch${chPad3}-${item.arm}`, item.id)
+    chapterKeyToTargetBlindId.set(`${item.bookId}:ch${item.chapterIndex}:${item.arm}`, item.id)
+    if (item.arm === targetArm) {
+      chapterKeyToTargetBlindId.set(`${item.bookId}-ch${chPad3}`, item.id)
+      chapterKeyToTargetBlindId.set(`${item.bookId}-ch${item.chapterIndex}`, item.id)
+    }
+  }
+
+  const humanTruth = humanTruthRaw.map((sample, idx) => {
+    if (!sample || typeof sample !== "object" || !sample.chapterId) {
+      throw new Error(`Fail-closed: human-truth 第 ${idx + 1} 条缺少 chapterId`)
+    }
+    const sc = sample.scores ?? {}
+    for (const [k, v] of Object.entries(sc)) {
+      if (v !== undefined) requireFiniteNumber(v, `human-truth ${sample.chapterId} scores.${k}`)
+    }
+    const mappedId = ballotChapterIds.has(sample.chapterId)
+      ? sample.chapterId
+      : (chapterKeyToTargetBlindId.get(sample.chapterId) ?? sample.chapterId)
+    return { ...sample, chapterId: mappedId }
+  })
+
+  return { ballots, humanTruth }
+}
+
+function decodeSlotChoice(slot, pair) {
+  if (slot.preference === "tie") return "tie"
+  const chosenId = slot.preference === "A" ? slot.textA_id : slot.textB_id
+  if (chosenId === pair.idA) return "armA"
+  if (chosenId === pair.idB) return "armB"
+  throw new Error(`Fail-closed: ${slot.slotId} 选中 ID ${chosenId} 不属于配对 (${pair.idA}, ${pair.idB})`)
+}
+
+function computeAgreementAndPositionBias(judges, pairByKey, slotMetaById, judgeSlotPrefs) {
+  let totalSwappedPairs = 0
+  let consistentPairs = 0
+  for (const judge of judges) {
+    const { perSlot } = judgeSlotPrefs.get(judge.judgeId)
+    for (const [pairKey] of pairByKey) {
+      const fwd = perSlot.get(`${pairKey}::forward`)
+      const swp = perSlot.get(`${pairKey}::swapped`)
+      if (fwd && swp) {
+        totalSwappedPairs += 1
+        const wFwd = fwd.preference === "tie" ? "tie" : (fwd.preference === "A" ? fwd.textA_id : fwd.textB_id)
+        const wSwp = swp.preference === "tie" ? "tie" : (swp.preference === "A" ? swp.textA_id : swp.textB_id)
+        if (wFwd === wSwp) consistentPairs += 1
+      }
+    }
+  }
+
+  const sortedSlotIds = [...slotMetaById.keys()].sort()
+  const categories = ["armB", "tie", "armA"]
+  const cohensKappaPairwise = {}
+  const matrix = sortedSlotIds.map((slotId) => {
+    const meta = slotMetaById.get(slotId)
+    const pair = pairByKey.get(meta.pairKey)
+    return judges.map((j) => decodeSlotChoice(judgeSlotPrefs.get(j.judgeId).perSlot.get(slotId), pair))
+  })
+
+  for (let i = 0; i < judges.length; i += 1) {
+    for (let j = i + 1; j < judges.length; j += 1) {
+      const vec1 = matrix.map((row) => row[i])
+      const vec2 = matrix.map((row) => row[j])
+      const res = cohensKappaMulticlass(vec1, vec2, categories)
+      cohensKappaPairwise[`${judges[i].judgeId}_${judges[j].judgeId}`] = res.kappa
+    }
+  }
+
+  const fleissKappaAll = judges.length >= 2 ? fleissKappa(matrix, categories) : null
+  return {
+    positionBias: {
+      totalSwappedPairs,
+      consistentPairs,
+      positionConsistencyRate: totalSwappedPairs > 0 ? round3(consistentPairs / totalSwappedPairs) : null,
+    },
+    interJudgeAgreement: {
+      cohensKappaPairwise,
+      fleissKappaAll,
+    },
+  }
+}
+
+export async function aggregateScores(options = {}) {
+  const evidenceDir = options.evidenceDir ?? DEFAULT_EVIDENCE_DIR
+  const ballotsDir = options.ballotsDir ?? join(evidenceDir, "judges")
+  const seed = (options.seed ?? DEFAULT_SEED) >>> 0
+
+  const secretDoc = readJsonSmartStrict(join(evidenceDir, "secret-mapping.json"), "secret-mapping.json")
+  const pairDoc = readJsonSmartStrict(join(evidenceDir, "pair-index.json"), "pair-index.json")
+  const secretItems = Array.isArray(secretDoc) ? secretDoc : secretDoc.items
+  const rawPairs = Array.isArray(pairDoc) ? pairDoc : pairDoc.pairs
+  if (!Array.isArray(secretItems) || secretItems.length === 0) {
+    throw new Error("Fail-closed: secret-mapping.json 为空")
+  }
+  if (!Array.isArray(rawPairs) || rawPairs.length === 0) {
+    throw new Error("Fail-closed: pair-index.json 为空")
+  }
+
+  const idToSecret = new Map()
+  for (const item of secretItems) {
+    if (!item || typeof item.id !== "string" || typeof item.arm !== "string" || item.arm.length === 0) {
+      throw new Error(`Fail-closed: secret-mapping 存在无效条目: ${JSON.stringify(item)}`)
+    }
+    if (idToSecret.has(item.id)) {
+      throw new Error(`Fail-closed: secret-mapping 存在重复 id: ${item.id}`)
+    }
+    idToSecret.set(item.id, item)
+  }
+
+  const pairs = rawPairs.map((p) => {
+    const armA = p.armA ?? "premium"
+    const armB = p.armB ?? "baseline"
+    const comparison = p.comparison ?? `${armA}_vs_${armB}`
+    const pairKey = p.pairKey ?? `${p.bookId}:ch${p.chapterIndex}:${comparison}`
+    const idA = p.idA ?? p.premiumId ?? p.labelA
+    const idB = p.idB ?? p.baselineId ?? p.labelB
+    if (!idA || !idB || !p.labelA || !p.labelB || !idToSecret.has(idA) || !idToSecret.has(idB)) {
+      throw new Error(`Fail-closed: pair-index 条目缺少或无法映射 ID: ${JSON.stringify(p)}`)
+    }
+    return { ...p, armA, armB, comparison, pairKey, idA, idB }
+  })
+  const pairByKey = new Map(pairs.map((p) => [p.pairKey, p]))
+
+  const telemetryPath = options.telemetry ?? resolve(evidenceDir, "..", "arms", "arm-telemetry.jsonl")
+  let telemetryRows = []
+  if (options.telemetry) {
+    telemetryRows = readJsonlSmart(telemetryPath, "arm-telemetry.jsonl")
+  } else if (existsSync(telemetryPath)) {
+    telemetryRows = readJsonlSmart(telemetryPath, "arm-telemetry.jsonl")
+  }
+
+  const scorerBallotsPath = join(ballotsDir, "scorer-ballots.json")
+  let scorerBallots = []
+  if (existsSync(scorerBallotsPath)) {
+    const rawSb = readJsonSmartStrict(scorerBallotsPath, "scorer-ballots.json")
+    const arr = Array.isArray(rawSb) ? rawSb : rawSb.ballots
+    if (!Array.isArray(arr)) throw new Error("Fail-closed: scorer-ballots.json ballots 必须是数组")
+    for (const b of arr) {
+      if (!b || !b.chapterId || !b.scorerId) {
+        throw new Error(`Fail-closed: scorer-ballots 缺少 chapterId/scorerId`)
+      }
+      for (const [k, v] of Object.entries(b.scores ?? {})) {
+        if (v !== undefined) requireFiniteNumber(v, `scorer-ballots ${b.chapterId} (${b.scorerId}) scores.${k}`)
+      }
+    }
+    scorerBallots = arr
+  }
+
+  const judges = loadJudgesAndBallots(ballotsDir, idToSecret)
+  const { slotMetaById, judgeSlotPrefs } = validateAndIndexPreferences(judges, pairByKey, idToSecret)
+  const p0FailedIds = collectP0FailedIds(judges, scorerBallots, telemetryRows, secretItems, idToSecret)
+
+  const allArms = [...new Set(secretItems.map((i) => i.arm))]
+  const targetArm =
+    options.targetArm
+    ?? allArms.find((a) => /^arm2/i.test(a) || a === "premium")
+    ?? pairs[0].armA
+
+  const arm2P0FailCount = secretItems.filter((item) => item.arm === targetArm && p0FailedIds.has(item.id)).length
+  const vetoedCases = []
+  const vetoedSeen = new Set()
+
+  const pairsByComp = new Map()
+  for (const p of pairs) {
+    let arr = pairsByComp.get(p.comparison)
+    if (!arr) {
+      arr = []
+      pairsByComp.set(p.comparison, arr)
+    }
+    arr.push(p)
+  }
+
+  const comparisons = {}
+  for (const [compName, compPairs] of pairsByComp) {
+    const pairDiffs = []
+    const pairWinScores = []
+    const byBookBuckets = new Map()
+    const dimDiffBuckets = new Map(SIX_DIMS.map((d) => [d, []]))
+
+    for (const p of compPairs) {
+      const jDiffs = judges.map((j) => {
+        const sA = requireFiniteNumber(j.overallById.get(p.idA), `${j.judgeId} overall (${p.idA})`)
+        const sB = requireFiniteNumber(j.overallById.get(p.idB), `${j.judgeId} overall (${p.idB})`)
+        return sA - sB
+      })
+      const avgDiff = mean(jDiffs)
+      pairDiffs.push(avgDiff)
+
+      for (const dim of SIX_DIMS) {
+        const dVals = []
+        for (const j of judges) {
+          const dA = j.dimsById.get(p.idA)?.[dim]
+          const dB = j.dimsById.get(p.idB)?.[dim]
+          if (typeof dA === "number" && typeof dB === "number") dVals.push(dA - dB)
+        }
+        if (dVals.length === judges.length) dimDiffBuckets.get(dim).push(mean(dVals))
+      }
+
+      const armAFailed = p0FailedIds.has(p.idA)
+      const armBFailed = p0FailedIds.has(p.idB)
+      let pairWinScore
+      if (armAFailed && !armBFailed) {
+        pairWinScore = 0
+        if (!vetoedSeen.has(p.pairKey)) {
+          vetoedSeen.add(p.pairKey)
+          vetoedCases.push({
+            pairKey: p.pairKey,
+            bookId: p.bookId,
+            chapterIndex: p.chapterIndex,
+            comparison: p.comparison,
+            vetoedArm: p.armA,
+            winnerArm: p.armB,
+            reason: "p0_consistency_failed",
+          })
+        }
+      } else if (!armAFailed && armBFailed) {
+        pairWinScore = 1
+        if (!vetoedSeen.has(p.pairKey)) {
+          vetoedSeen.add(p.pairKey)
+          vetoedCases.push({
+            pairKey: p.pairKey,
+            bookId: p.bookId,
+            chapterIndex: p.chapterIndex,
+            comparison: p.comparison,
+            vetoedArm: p.armB,
+            winnerArm: p.armA,
+            reason: "p0_consistency_failed",
+          })
+        }
+      } else if (armAFailed && armBFailed) {
+        pairWinScore = 0
+        if (!vetoedSeen.has(p.pairKey)) {
+          vetoedSeen.add(p.pairKey)
+          vetoedCases.push({
+            pairKey: p.pairKey,
+            bookId: p.bookId,
+            chapterIndex: p.chapterIndex,
+            comparison: p.comparison,
+            vetoedArm: "both",
+            winnerArm: null,
+            reason: "both_p0_consistency_failed",
+          })
+        }
+      } else {
+        const judgeScores = judges.map((j) => {
+          const { perSlot } = judgeSlotPrefs.get(j.judgeId)
+          const slots = [perSlot.get(`${p.pairKey}::forward`), perSlot.get(`${p.pairKey}::swapped`)].filter(Boolean)
+          const slotScores = slots.map((sl) => {
+            const c = decodeSlotChoice(sl, p)
+            return c === "armA" ? 1 : c === "armB" ? 0 : 0.5
+          })
+          return mean(slotScores)
+        })
+        pairWinScore = mean(judgeScores)
+      }
+      pairWinScores.push(pairWinScore)
+
+      let bk = byBookBuckets.get(p.bookId)
+      if (!bk) {
+        bk = { diffs: [], wins: [] }
+        byBookBuckets.set(p.bookId, bk)
+      }
+      bk.diffs.push(avgDiff)
+      bk.wins.push(pairWinScore)
+    }
+
+    const compBoot = bootstrapCI(
+      pairDiffs,
+      BOOTSTRAP_RESAMPLES,
+      0.05,
+      (seed ^ hashSeedOffset(compName)) >>> 0,
+    )
+    const totalWins = pairWinScores.reduce((a, b) => a + b, 0)
+    const debiasedWinRate = round3(totalWins / compPairs.length)
+    const wilson95CI = wilsonScoreInterval(totalWins, compPairs.length)
+
+    const byBook = {}
+    for (const bookId of [...byBookBuckets.keys()].sort()) {
+      const bk = byBookBuckets.get(bookId)
+      const bkBoot = bootstrapCI(
+        bk.diffs,
+        BOOTSTRAP_RESAMPLES,
+        0.05,
+        (seed ^ hashSeedOffset(`${compName}:${bookId}`)) >>> 0,
+      )
+      const bkWins = bk.wins.reduce((a, b) => a + b, 0)
+      const bkWilson = wilsonScoreInterval(bkWins, bk.diffs.length)
+      byBook[bookId] = {
+        nPairs: bk.diffs.length,
+        medianDelta: bkBoot.median,
+        meanDelta: round3(mean(bk.diffs)),
+        bootstrap95CI: [bkBoot.lower, bkBoot.upper],
+        debiasedWinRate: round3(bkWins / bk.diffs.length),
+        wilson95CI: bkWilson,
+        wilsonLower: bkWilson[0],
+      }
+    }
+
+    const byDimension = {}
+    for (const dim of SIX_DIMS) {
+      const vals = dimDiffBuckets.get(dim)
+      if (vals.length === compPairs.length) {
+        const dBoot = bootstrapCI(
+          vals,
+          BOOTSTRAP_RESAMPLES,
+          0.05,
+          (seed ^ hashSeedOffset(`${compName}:${dim}`)) >>> 0,
+        )
+        byDimension[dim] = {
+          medianDelta: dBoot.median,
+          meanDelta: round3(mean(vals)),
+          bootstrap95CI: [dBoot.lower, dBoot.upper],
+        }
+      }
+    }
+
+    comparisons[compName] = {
+      armA: compPairs[0].armA,
+      armB: compPairs[0].armB,
+      nPairs: compPairs.length,
+      overallMedianDelta: compBoot.median,
+      overallMeanDelta: round3(mean(pairDiffs)),
+      bootstrap95CI: [compBoot.lower, compBoot.upper],
+      debiasedWinRate,
+      wilson95CI,
+      byBook,
+      byDimension,
+    }
+  }
+
+  const { positionBias, interJudgeAgreement } = computeAgreementAndPositionBias(
+    judges,
+    pairByKey,
+    slotMetaById,
+    judgeSlotPrefs,
+  )
+
+  const analyzers = await loadScoringAnalyzers()
+  const targetTelemetry = telemetryRows.filter((r) => r.arm === targetArm)
+  const telCvs = targetTelemetry
+    .map((r) => r.sentenceLengthCV)
+    .filter((v) => typeof v === "number" && Number.isFinite(v))
+  const telBinos = targetTelemetry
+    .map((r) => r.binocularsContrast ?? r.contrastRatio ?? r.binoculars?.contrastRatio)
+    .filter((v) => typeof v === "number" && Number.isFinite(v))
+
+  let arm2SentenceLengthCV = telCvs.length > 0 ? round3(mean(telCvs)) : null
+  let arm2MeanBinocularsContrast = telBinos.length > 0 ? round3(mean(telBinos)) : null
+
+  const poolPath = join(evidenceDir, "evidence-pool.json")
+  if ((arm2SentenceLengthCV === null || arm2MeanBinocularsContrast === null) && existsSync(poolPath)) {
+    const poolDoc = readJsonSmartStrict(poolPath, "evidence-pool.json")
+    const poolItems = Array.isArray(poolDoc) ? poolDoc : poolDoc.items ?? []
+    const textById = new Map(poolItems.map((it) => [it.id, it.text]))
+    const targetTexts = secretItems
+      .filter((item) => item.arm === targetArm)
+      .map((item) => textById.get(item.id))
+      .filter((t) => typeof t === "string" && t.trim().length > 0)
+    if (targetTexts.length > 0) {
+      if (arm2SentenceLengthCV === null) {
+        const cvs = targetTexts.map((t) => analyzers.coefficientOfVariation(analyzers.splitSentences(t)))
+        arm2SentenceLengthCV = round3(mean(cvs))
+      }
+      if (arm2MeanBinocularsContrast === null) {
+        const contrasts = targetTexts.map((t) => analyzers.computeContrast(t).contrastRatio)
+        arm2MeanBinocularsContrast = round3(mean(contrasts))
+      }
+    }
+  }
+
+  let humanTruthSentenceLengthCV = null
+  if (options.sealedTruth) {
+    const sealedRows = readJsonlSmart(options.sealedTruth, "sealed-ground-truth.jsonl")
+    const sealedCvs = []
+    for (const row of sealedRows) {
+      if (typeof row.sentenceLengthCV === "number" && Number.isFinite(row.sentenceLengthCV)) {
+        sealedCvs.push(row.sentenceLengthCV)
+      } else {
+        const truthText = row.heldOutSuffix ?? row.content ?? row.text
+        if (typeof truthText === "string" && truthText.trim().length > 0) {
+          sealedCvs.push(analyzers.coefficientOfVariation(analyzers.splitSentences(truthText)))
+        }
+      }
+    }
+    if (sealedCvs.length > 0) humanTruthSentenceLengthCV = round3(mean(sealedCvs))
+  }
+
+  let humanTruthRaw = []
+  if (options.humanTruth) {
+    if (options.humanTruth.endsWith(".jsonl")) {
+      humanTruthRaw = readJsonlSmart(options.humanTruth, "human-truth")
+    } else {
+      const parsed = readJsonSmartStrict(options.humanTruth, "human-truth")
+      humanTruthRaw = Array.isArray(parsed) ? parsed : (parsed.samples ?? [])
+    }
+  }
+
+  const { ballots, humanTruth } = buildMultiScorerInputs(
+    judges,
+    scorerBallots,
+    humanTruthRaw,
+    secretItems,
+    targetArm,
+  )
+  const multiReport = analyzers.evaluateMultiScorerDataset({ ballots, humanTruth })
+
+  const summary = {
+    schema: "track-c-cont-aggregate/1.0",
+    seed,
+    targetArm,
+    sampleSize: pairs.length,
+    judges: judges.map((j) => `${j.judgeId}-${j.model.includes("/") ? j.model.split("/").pop() : j.model}`),
+    productHardGate: false,
+    gatePriority: multiReport.gatePriority,
+    p0ConsistencyGate: {
+      arm2P0FailCount,
+      vetoedCases,
+    },
+    positionBias,
+    interJudgeAgreement,
+    comparisons,
+    rhythmAndContrast: {
+      arm2SentenceLengthCV,
+      humanTruthSentenceLengthCV,
+      arm2MeanBinocularsContrast,
+    },
+    multiScorerCalibration: {
+      spearman: multiReport.humanCalibration.dimensions.overall.spearman,
+      meanBias: multiReport.humanCalibration.dimensions.overall.meanBias,
+      mae: multiReport.humanCalibration.dimensions.overall.mae,
+      sampleCount: multiReport.humanCalibration.sampleCount,
+    },
+  }
+
+  if (options.out) {
+    mkdirSync(dirname(options.out), { recursive: true })
+    writeFileSync(options.out, JSON.stringify(summary, null, 2) + "\n", "utf8")
+  }
+  return summary
+}
+
+function renderTextReport(summary) {
+  const lines = [
+    "═".repeat(60),
+    `Track C-Cont 盲测统计聚合报告 (${summary.schema})`,
+    "═".repeat(60),
+    `seed=${summary.seed} | targetArm=${summary.targetArm} | productHardGate=${summary.productHardGate}`,
+    `P0 Gate: arm2P0FailCount=${summary.p0ConsistencyGate.arm2P0FailCount}, vetoedCases=${summary.p0ConsistencyGate.vetoedCases.length}`,
+    `Position Bias: consistent=${summary.positionBias.consistentPairs}/${summary.positionBias.totalSwappedPairs} (rate=${summary.positionBias.positionConsistencyRate})`,
+    `Agreement: fleissKappa=${summary.interJudgeAgreement.fleissKappaAll}, pairwiseCohen=${JSON.stringify(summary.interJudgeAgreement.cohensKappaPairwise)}`,
+  ]
+  for (const [compName, comp] of Object.entries(summary.comparisons)) {
+    lines.push(
+      `[${compName}] n=${comp.nPairs}, medianDelta=${comp.overallMedianDelta}, bootstrap95CI=${JSON.stringify(comp.bootstrap95CI)}, winRate=${comp.debiasedWinRate}, wilson95CI=${JSON.stringify(comp.wilson95CI)}`,
+    )
+  }
+  lines.push(`Rhythm & Contrast: ${JSON.stringify(summary.rhythmAndContrast)}`)
+  lines.push(`MultiScorer Calibration: ${JSON.stringify(summary.multiScorerCalibration)}`)
+  return lines.join("\n") + "\n"
+}
+
+async function main() {
+  let args
+  try {
+    args = parseCliArgs(process.argv.slice(2))
+  } catch (err) {
+    writeCliError("ab-score-aggregate", err, usage())
+    process.exit(1)
+  }
+  if (args.help) {
+    process.stdout.write(`${usage()}\n`)
+    process.exit(0)
+  }
+  try {
+    const summary = await aggregateScores(args)
+    if (args.json) {
+      process.stdout.write(JSON.stringify(summary, null, 2) + "\n")
+    } else {
+      process.stdout.write(renderTextReport(summary))
+    }
+  } catch (err) {
+    writeCliError("ab-score-aggregate", err)
+    process.exit(1)
+  }
+}
+
+if (isDirectCliRun(import.meta.url)) {
+  await main()
+}

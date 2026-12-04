@@ -233,11 +233,13 @@ describe("TASK-006: loadCanonSourceFacts — dual/shadow 读路径与 facts.json
     expect(canonMocks.queryCanonEdges).toHaveBeenNthCalledWith(1, "E:/proj", {
       valid_at_chapter: 3,
       archived: false,
+      include_txn_retracted: false,
     })
     expect(canonMocks.queryCanonEdges).toHaveBeenNthCalledWith(2, "E:/proj", {
       valid_at_chapter: 3,
       archived: false,
       include_invalidated: true,
+      include_txn_retracted: false,
       known_by: "林澈",
     })
     expect(result.current?.map((f) => [f.id, f.modality])).toEqual([

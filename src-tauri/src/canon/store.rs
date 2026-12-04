@@ -132,7 +132,7 @@ impl CanonState {
         let Some(e) = self.edges.iter_mut().find(|x| x.id == edge_id) else {
             return false;
         };
-        crate::canon::bitemporal::apply_monotonic_story_cap(e, cap_chapter, Some(now_unix_secs()));
+        crate::canon::bitemporal::apply_monotonic_story_cap(e, cap_chapter, None);
         true
     }
 
@@ -189,7 +189,7 @@ impl CanonState {
         filter: &CanonEdgeFilter,
         bi_filter: &crate::canon::bitemporal::BitemporalFilter,
     ) -> Vec<CanonEdge> {
-        crate::canon::bitemporal::filter_edges_bitemporal(&self.query_edges(filter), bi_filter)
+        crate::canon::bitemporal::filter_edges_bitemporal(&self.query_edges(&filter.for_bitemporal_raw()), bi_filter)
     }
 
     // ── ingest_digest 去重 ──
@@ -808,7 +808,7 @@ impl CanonStore {
 
     /// 封顶单条边（原地写 invalid_at：delete + 重新 add 带 invalid_at）。
     /// 校验 `cap_chapter >= valid_at`（不产生倒置区间）；单调封顶：若已有 invalid_at ≤ cap_chapter，
-    /// 则幂等跳过（不降级封顶）；实际封顶时自动填充 `expired_at`。
+    /// 则幂等跳过（不降级封顶）；仅写故事内失效边界，保持 `expired_at` 不变（与事务撤回解耦）。
     pub async fn invalidate_edge(&self, edge_id: &str, cap_chapter: i32) -> Result<bool, String> {
         let table = self
             .db
@@ -831,11 +831,7 @@ impl CanonStore {
         }
         let mut e = edges.remove(0);
         crate::canon::bitemporal::validate_cap_chapter(&e, cap_chapter)?;
-        if !crate::canon::bitemporal::apply_monotonic_story_cap(
-            &mut e,
-            cap_chapter,
-            Some(now_unix_secs()),
-        ) {
+        if !crate::canon::bitemporal::apply_monotonic_story_cap(&mut e, cap_chapter, None) {
             return Ok(true); // 命中但跳过（已封顶）
         }
         // delete 旧行 + add 封顶后行
@@ -979,7 +975,7 @@ impl CanonStore {
         bi_filter: &crate::canon::bitemporal::BitemporalFilter,
     ) -> Result<Vec<CanonEdge>, String> {
         Ok(crate::canon::bitemporal::filter_edges_bitemporal(
-            &self.query_edges(filter).await?,
+            &self.query_edges(&filter.for_bitemporal_raw()).await?,
             bi_filter,
         ))
     }
@@ -3305,7 +3301,7 @@ mod tests {
         );
         assert_eq!(got[0].expired_at, None);
 
-        // 3) invalidate_edge 拒绝 cap_chapter < valid_at，且成功封顶时自动填充 expired_at
+        // 3) invalidate_edge 拒绝 cap_chapter < valid_at，且成功封顶时仅写 invalid_at、保持 expired_at == None
         assert!(store.invalidate_edge("e-auto-ts", 2).await.is_err());
         assert!(store.invalidate_edge("e-auto-ts", 5).await.unwrap());
         let after_cap = store
@@ -3313,10 +3309,101 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(after_cap[0].invalid_at, Some(5));
-        assert!(
-            after_cap[0].expired_at.is_some_and(|t| t > 0),
-            "invalidate_edge 封顶时应自动填充 expired_at"
+        assert_eq!(after_cap[0].expired_at, None);
+    }
+
+    #[test]
+    fn canon_state_invalidate_and_bitemporal_query_decouples_retraction() {
+        let mut s = CanonState::new();
+        let mut e_story = edge("story-1", Some(1), None);
+        e_story.created_at = Some(1_000);
+        s.upsert_edge(e_story);
+        assert!(s.invalidate_edge("story-1", 5));
+        assert_eq!(s.edges[0].invalid_at, Some(5));
+        assert_eq!(s.edges[0].expired_at, None);
+
+        let mut e_retracted = edge("retcon-1", Some(1), Some(5));
+        e_retracted.created_at = Some(1_000);
+        assert!(crate::canon::bitemporal::retract_transaction(&mut e_retracted, 2_000));
+        assert_eq!(e_retracted.expired_at, Some(2_000));
+        assert!(!crate::canon::bitemporal::retract_transaction(&mut e_retracted, 2_500));
+        s.upsert_edge(e_retracted);
+
+        // 普通 formerFacts 过滤只放行 story-1，过滤 retcon-1
+        let former = s.query_edges(&CanonEdgeFilter {
+            valid_at_chapter: Some(7),
+            include_invalidated: Some(true),
+            include_txn_retracted: Some(false),
+            ..Default::default()
+        });
+        assert_eq!(former.len(), 1);
+        assert_eq!(former[0].id, "story-1");
+
+        // 双时态查询即使外层 filter 带严格事务戳，仍通过 for_bitemporal_raw 放行待回溯边
+        let bi_rollback = s.query_edges_bitemporal(
+            &CanonEdgeFilter {
+                include_txn_retracted: Some(false),
+                as_of_txn_time: Some(500),
+                ..Default::default()
+            },
+            &crate::canon::bitemporal::BitemporalFilter {
+                at_chapter: Some(3),
+                as_of_txn_time: Some(1_500),
+                ..Default::default()
+            },
         );
+        assert_eq!(bi_rollback.len(), 2);
+    }
+
+    #[tokio::test]
+    async fn canon_store_invalidate_preserves_former_facts_and_query_edges_bitemporal_raw() {
+        let p = tmp_project();
+        let store = CanonStore::open(&p.to_string_lossy()).await.unwrap();
+
+        let mut e_story = edge("e-story", Some(1), None);
+        e_story.created_at = Some(1_000);
+        store.upsert_edge(e_story).await.unwrap();
+        assert!(store.invalidate_edge("e-story", 5).await.unwrap());
+
+        let mut e_retracted = edge("e-retracted", Some(1), Some(5));
+        e_retracted.created_at = Some(1_000);
+        assert!(crate::canon::bitemporal::retract_transaction(
+            &mut e_retracted,
+            2_000
+        ));
+        store.upsert_edge(e_retracted).await.unwrap();
+
+        // formerFacts 召回：故事内失效边保留，事务撤回边屏蔽
+        let former = store
+            .query_edges(&CanonEdgeFilter {
+                valid_at_chapter: Some(7),
+                include_invalidated: Some(true),
+                include_txn_retracted: Some(false),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(former.len(), 1);
+        assert_eq!(former[0].id, "e-story");
+        assert_eq!(former[0].expired_at, None);
+
+        // query_edges_bitemporal 回溯 t=1_500 时不被底层 query_edges 提前剪除
+        let bi_res = store
+            .query_edges_bitemporal(
+                &CanonEdgeFilter {
+                    include_txn_retracted: Some(false),
+                    as_of_txn_time: Some(500),
+                    ..Default::default()
+                },
+                &crate::canon::bitemporal::BitemporalFilter {
+                    at_chapter: Some(3),
+                    as_of_txn_time: Some(1_500),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(bi_res.len(), 2);
     }
 
     #[tokio::test]

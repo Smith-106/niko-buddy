@@ -73,9 +73,11 @@ export {
   SLOP_PENALTY_MAX,
   TIER3_EXTENDED_PATTERN_COUNT,
   classifySlop,
+  isNearMatchAlteration,
   slopScore,
+  verifyProperNounInvariance,
 } from "./mechanical-slop-core"
-export type { SlopHit, SlopReport } from "./mechanical-slop-core"
+export type { ProperNounInvarianceResult, SlopHit, SlopReport } from "./mechanical-slop-core"
 
 
 /**
@@ -718,68 +720,6 @@ export function auditTier1A1BSubscores(rawText: string): TieredDeAiSubscoreAudit
     combinedWeightedScore,
     summary: `1A指纹词子分 ${sub1a}/10（权重${TIER_1A_AUDIT_WEIGHT}），1B啰嗦清晰度子分 ${sub1b}/10（权重${TIER_1B_AUDIT_WEIGHT}，长句占比 ${(verbosityRatio * 100).toFixed(0)}%），加权总分 ${combinedWeightedScore}/10。`,
   }
-}
-
-export interface ProperNounInvarianceResult {
-  invariant: boolean
-  preserved: string[]
-  dropped: string[]
-  altered: string[]
-  addedUnknown: string[]
-  summary: string
-}
-
-function isNearMatchAlteration(noun: string, text: string): boolean {
-  if (noun.length < 2) return false
-  if (noun.length === 2) {
-    const escapedFirst = noun[0]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-    return new RegExp(`${escapedFirst}[\\u4e00-\\u9fff]`).test(text)
-  }
-  for (let i = 0; i < noun.length; i += 1) {
-    const stem = noun.slice(0, i) + noun.slice(i + 1)
-    if (stem.length >= 2 && text.includes(stem)) return true
-  }
-  return false
-}
-
-/**
- * MOD-16 修文前后专名不变性校验（零 LLM）：
- * 检查已知专名（人名/地名/器物/势力）在去 AI 润色/返修前后是否被遗漏、篡改或凭空引入。
- */
-export function verifyProperNounInvariance(
-  beforeText: string,
-  afterText: string,
-  knownNouns: readonly string[],
-): ProperNounInvarianceResult {
-  const before = normalizeSourceText(beforeText).text
-  const after = normalizeSourceText(afterText).text
-  const uniqueNouns = [
-    ...new Set(knownNouns.map((n) => normalizeSourceText(n).text.trim()).filter((n) => n.length > 0)),
-  ]
-  const preserved: string[] = []
-  const dropped: string[] = []
-  const altered: string[] = []
-  const addedUnknown: string[] = []
-
-  for (const noun of uniqueNouns) {
-    const inBefore = before.includes(noun)
-    const inAfter = after.includes(noun)
-    if (inBefore && inAfter) {
-      preserved.push(noun)
-    } else if (inBefore && !inAfter) {
-      dropped.push(noun)
-      if (isNearMatchAlteration(noun, after)) altered.push(noun)
-    } else if (!inBefore && inAfter) {
-      addedUnknown.push(noun)
-    }
-  }
-
-  const invariant = dropped.length === 0 && altered.length === 0 && addedUnknown.length === 0
-  const summary = invariant
-    ? `专名不变性通过（保留 ${preserved.length} 项已知专名）。`
-    : `专名不变性违背：丢失=[${dropped.join("、")}]，疑似篡改=[${altered.join("、")}]，新增未知=[${addedUnknown.join("、")}]。`
-
-  return { invariant, preserved, dropped, altered, addedUnknown, summary }
 }
 
 export interface RepeatedOpeningHit {

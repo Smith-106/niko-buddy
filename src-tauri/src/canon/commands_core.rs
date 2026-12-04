@@ -23,7 +23,9 @@ use futures::TryStreamExt;
 use lancedb::query::{ExecutableQuery, QueryBase};
 use serde::{Deserialize, Serialize};
 
-use crate::canon::backfill::{upsert_canon_vectors, CanonVectorRow};
+use crate::canon::backfill::{
+    delete_canon_vectors, partition_canon_vector_updates, upsert_canon_vectors,
+};
 use crate::canon::bitemporal::{is_txn_retracted, BitemporalFilter};
 use crate::canon::search::{
     CacheKey, CanonFtsTable, CanonGraph, CanonSearch, CanonSearchEngine, DEFAULT_GRAPH_BUDGET_MS,
@@ -228,6 +230,7 @@ pub async fn canon_facts_known_by_impl(
         known_by: Some(pov),
         valid_at_chapter: at_chapter,
         include_invalidated,
+        include_txn_retracted: Some(false),
         ..Default::default()
     };
     // 全量收集（filter 不含 limit），据此计算 total，再在内存做 offset/limit 截取。
@@ -424,48 +427,6 @@ pub async fn canon_load_divergence_trace_impl(project_id: String) -> Result<Stri
     store.load_divergence_trace().await
 }
 
-fn is_valid_canon_embedding(vec: &[f32]) -> bool {
-    if vec.is_empty() || !vec.iter().all(|x| x.is_finite()) {
-        return false;
-    }
-    let norm_sq: f64 = vec.iter().map(|&x| (x as f64) * (x as f64)).sum();
-    norm_sq.is_finite() && norm_sq > 0.0
-}
-
-fn collect_canon_vector_rows(entities: &mut [CanonEntity]) -> Vec<CanonVectorRow> {
-    let mut order: Vec<String> = Vec::new();
-    let mut by_id: HashMap<String, CanonVectorRow> = HashMap::new();
-    for ent in entities.iter_mut() {
-        let Some(vec) = ent.embedding.take() else {
-            continue;
-        };
-        if !is_valid_canon_embedding(&vec) {
-            log::warn!(
-                "[canon] skipping empty/non-finite/zero-norm embedding for entity '{}'",
-                ent.id
-            );
-            continue;
-        }
-        if !by_id.contains_key(&ent.id) {
-            order.push(ent.id.clone());
-        }
-        by_id.insert(
-            ent.id.clone(),
-            CanonVectorRow {
-                entity_id: ent.id.clone(),
-                entity_type: ent.entity_type.clone(),
-                canonical_name: ent.canonical_name.clone(),
-                first_seen_chapter: ent.first_seen_chapter,
-                valid_at: ent.valid_at,
-                invalid_at: ent.invalid_at,
-                archived: ent.archived,
-                vector: vec,
-            },
-        );
-    }
-    order.into_iter().filter_map(|id| by_id.remove(&id)).collect()
-}
-
 /// 批量 upsert 实体（写路径，同步更新 `fts_text`、可选 `canon_vectors` 并自增 revision）。
 pub async fn canon_upsert_entities_impl(
     state: &CanonCommandState,
@@ -492,7 +453,7 @@ pub async fn canon_upsert_entities_impl(
         });
     }
 
-    let vector_rows = collect_canon_vector_rows(&mut entities);
+    let (vector_rows, archived_ids) = partition_canon_vector_updates(&mut entities);
 
     let lock = state.write_lock(&project_id);
     let _guard = lock.lock().await;
@@ -516,6 +477,11 @@ pub async fn canon_upsert_entities_impl(
     if !vector_rows.is_empty() {
         if let Err(err) = upsert_canon_vectors(&project_id, &vector_rows).await {
             log::warn!("[canon] upsert_canon_vectors failed after upsert_entities: {err}");
+        }
+    }
+    if !archived_ids.is_empty() {
+        if let Err(err) = delete_canon_vectors(&project_id, &archived_ids).await {
+            log::warn!("[canon] delete_canon_vectors failed after upsert_entities: {err}");
         }
     }
     state.set_revision(&project_id, next_revision);

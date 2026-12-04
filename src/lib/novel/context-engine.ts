@@ -1460,7 +1460,7 @@ export function trimContextPack(
       // “截断”是空操作，但 total 已被扣减 ⇒ 预算账目与实际内容分离，pack 依旧超限。
       // STD-W4-13: 同步统一记账量纲为实际移除的 JSON 字符差值（而非元素个数），与 Pass 2 对齐。
       const beforeLen = JSON.stringify(value).length
-      const nextArr = [value[0]]
+      const nextArr = [key === "recentChapterContents" || key === "recentSummaries" ? value[value.length - 1] : value[0]]
       const afterLen = JSON.stringify(nextArr).length
       const removedChars = Math.max(0, beforeLen - afterLen)
       total -= removedChars

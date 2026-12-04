@@ -217,7 +217,7 @@ function createLlmContinuationPredictor(
     let streamError: Error | null = null
     const timeoutSignal = AbortSignal.timeout(DEFAULT_LLM_REQUEST_TIMEOUT_MS)
     const combinedSignal = combineAbortSignals(signal, timeoutSignal)
-    const targetChars = Math.max(120, Math.min(800, prompt.heldOutSuffix.length))
+    const targetChars = prompt.targetLengthHintChars
     await runStreamChat(
       llmConfig,
       [

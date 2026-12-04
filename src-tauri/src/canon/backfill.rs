@@ -13,7 +13,7 @@
 //! 3. **`canon_vectors` 实体向量存储与召回**：以 L2 归一化 `Float16` + Cosine `IvfPq` 存取实体向量，
 //!    并产出命名空间对齐（`entity::{id}`）的 [`RecallItem`] 供 `canon_search_impl` RRF 融合。
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use arrow_array::{
@@ -368,16 +368,18 @@ pub(crate) async fn backfill_and_index_post_migrate(
 ) -> Result<CanonBackfillReport, String> {
     let mut report = backfill_null_fts_text(project_path).await?;
     report.fts_indices_built = ensure_all_canon_fts_indices(project_path).await?;
+    let _ = purge_archived_canon_vectors(project_path).await?;
     Ok(report)
 }
 
-/// Canon 全量健康维护：确保迁移 -> NULL `fts_text` 回填 -> 压缩裁剪版本 -> 重建 3 个 Tantivy FTS 索引。
+/// Canon 全量健康维护：确保迁移 -> NULL `fts_text` 回填 -> 压缩裁剪版本 -> 重建 3 个 Tantivy FTS 索引 -> 清理归档向量。
 pub async fn maintain_canon_health(project_path: &str) -> Result<CanonBackfillReport, String> {
     let store = CanonStore::open(project_path).await?;
     let mut report = backfill_null_fts_text(project_path).await?;
     store.compact_tables().await?;
     report.compacted = true;
     report.fts_indices_built = ensure_all_canon_fts_indices(project_path).await?;
+    let _ = purge_archived_canon_vectors(project_path).await?;
     Ok(report)
 }
 
@@ -468,6 +470,253 @@ async fn recreate_canon_vectors_table(
         .execute()
         .await
         .map_err(|e| format!("Create {CANON_TABLE_VECTORS}: {e}"))
+}
+
+pub(crate) fn is_valid_canon_embedding(vec: &[f32]) -> bool {
+    if vec.is_empty() || !vec.iter().all(|x| x.is_finite()) {
+        return false;
+    }
+    let norm_sq: f64 = vec.iter().map(|&x| (x as f64) * (x as f64)).sum();
+    norm_sq.is_finite() && norm_sq > 0.0
+}
+
+#[derive(Clone)]
+enum PartitionVectorOp {
+    Upsert(CanonVectorRow),
+    Delete,
+    NoOp,
+}
+
+/// 按 `entity.id` 分流向量更新与归档删除（严格 last-write-wins + 首遇稳定序）：
+/// - `archived = true` → 撤销同 ID 先前写入并进入待删列表；
+/// - `archived = false` 且带有效 embedding → 覆盖/取消先前待删记录并生成写入行；
+/// - `archived = false` 且无有效 embedding → 取消先前待删记录（NoOp），保留同批已有有效向量。
+pub(crate) fn partition_canon_vector_updates(
+    entities: &mut [CanonEntity],
+) -> (Vec<CanonVectorRow>, Vec<String>) {
+    let mut order: Vec<String> = Vec::new();
+    let mut by_id: HashMap<String, PartitionVectorOp> = HashMap::new();
+
+    for ent in entities.iter_mut() {
+        let maybe_vec = ent.embedding.take();
+        if !by_id.contains_key(&ent.id) {
+            order.push(ent.id.clone());
+        }
+        if ent.archived {
+            by_id.insert(ent.id.clone(), PartitionVectorOp::Delete);
+            continue;
+        }
+        match maybe_vec {
+            Some(vec) if is_valid_canon_embedding(&vec) => {
+                by_id.insert(
+                    ent.id.clone(),
+                    PartitionVectorOp::Upsert(CanonVectorRow {
+                        entity_id: ent.id.clone(),
+                        entity_type: ent.entity_type.clone(),
+                        canonical_name: ent.canonical_name.clone(),
+                        first_seen_chapter: ent.first_seen_chapter,
+                        valid_at: ent.valid_at,
+                        invalid_at: ent.invalid_at,
+                        archived: false,
+                        vector: vec,
+                    }),
+                );
+            }
+            Some(_) => {
+                log::warn!(
+                    "[canon] skipping empty/non-finite/zero-norm embedding for entity '{}'",
+                    ent.id
+                );
+                if !matches!(by_id.get(&ent.id), Some(PartitionVectorOp::Upsert(_))) {
+                    by_id.insert(ent.id.clone(), PartitionVectorOp::NoOp);
+                }
+            }
+            None => {
+                if !matches!(by_id.get(&ent.id), Some(PartitionVectorOp::Upsert(_))) {
+                    by_id.insert(ent.id.clone(), PartitionVectorOp::NoOp);
+                }
+            }
+        }
+    }
+
+    let mut rows = Vec::new();
+    let mut delete_ids = Vec::new();
+    for id in order {
+        match by_id.remove(&id) {
+            Some(PartitionVectorOp::Upsert(row)) => rows.push(row),
+            Some(PartitionVectorOp::Delete) => delete_ids.push(id),
+            Some(PartitionVectorOp::NoOp) | None => {}
+        }
+    }
+    (rows, delete_ids)
+}
+
+/// 按 `entity_ids` 从 `canon_vectors` 分批物理删除向量行（仅走 `get_or_connect_db`，严禁 `CanonStore::open`）。
+pub async fn delete_canon_vectors(
+    project_path: &str,
+    entity_ids: &[String],
+) -> Result<usize, String> {
+    let mut seen = HashSet::new();
+    let mut unique_ids = Vec::new();
+    for id in entity_ids {
+        if !id.trim().is_empty() && seen.insert(id.clone()) {
+            unique_ids.push(id.clone());
+        }
+    }
+    if unique_ids.is_empty() {
+        return Ok(0);
+    }
+
+    let db = get_or_connect_db(project_path).await?;
+    let tables = db
+        .table_names()
+        .execute()
+        .await
+        .map_err(|e| format!("List tables for {CANON_TABLE_VECTORS}: {e}"))?;
+    if !tables.iter().any(|t| t == CANON_TABLE_VECTORS) {
+        return Ok(0);
+    }
+
+    let table = db
+        .open_table(CANON_TABLE_VECTORS)
+        .execute()
+        .await
+        .map_err(|e| format!("Open {CANON_TABLE_VECTORS}: {e}"))?;
+    let before = table
+        .count_rows(None)
+        .await
+        .map_err(|e| format!("Count {CANON_TABLE_VECTORS} before delete: {e}"))?;
+    if before == 0 {
+        return Ok(0);
+    }
+
+    for chunk in unique_ids.chunks(BACKFILL_CHUNK_SIZE) {
+        let id_list = chunk
+            .iter()
+            .map(|id| sql_str(id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        table
+            .delete(&format!("entity_id IN ({id_list})"))
+            .await
+            .map_err(|e| format!("Delete {CANON_TABLE_VECTORS}: {e}"))?;
+    }
+
+    let after = table
+        .count_rows(None)
+        .await
+        .map_err(|e| format!("Count {CANON_TABLE_VECTORS} after delete: {e}"))?;
+    Ok(before.saturating_sub(after))
+}
+
+async fn collect_archived_entity_ids(
+    db: &Connection,
+    tables: &[String],
+) -> Result<Vec<String>, String> {
+    if !tables.iter().any(|t| t == CANON_TABLE_ENTITIES) {
+        return Ok(Vec::new());
+    }
+    let ent_table = db
+        .open_table(CANON_TABLE_ENTITIES)
+        .execute()
+        .await
+        .map_err(|e| format!("Open {CANON_TABLE_ENTITIES} for archived purge: {e}"))?;
+    let ent_schema = ent_table
+        .schema()
+        .await
+        .map_err(|e| format!("Schema {CANON_TABLE_ENTITIES} for archived purge: {e}"))?;
+    if ent_schema.field_with_name("archived").is_err() {
+        return Ok(Vec::new());
+    }
+    let batches: Vec<RecordBatch> = ent_table
+        .query()
+        .only_if("archived = true")
+        .execute()
+        .await
+        .map_err(|e| format!("Query archived {CANON_TABLE_ENTITIES}: {e}"))?
+        .try_collect()
+        .await
+        .map_err(|e| format!("Collect archived {CANON_TABLE_ENTITIES}: {e}"))?;
+
+    let mut seen = HashSet::new();
+    let mut ids = Vec::new();
+    for batch in &batches {
+        let Some(id_arr) = batch
+            .column_by_name("id")
+            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+        else {
+            continue;
+        };
+        for i in 0..batch.num_rows() {
+            if id_arr.is_null(i) {
+                continue;
+            }
+            let id = id_arr.value(i);
+            if !id.trim().is_empty() && seen.insert(id.to_string()) {
+                ids.push(id.to_string());
+            }
+        }
+    }
+    Ok(ids)
+}
+
+/// 物理清理所有归档实体的残留向量（双表清理：`canon_vectors.archived = true` 及 `canon_entities.archived = true` 匹配行）。
+/// 仅通过 `get_or_connect_db` 连接（严禁 `CanonStore::open`），表不存在或为空时返回 `Ok(0)`。
+pub async fn purge_archived_canon_vectors(project_path: &str) -> Result<usize, String> {
+    let db = get_or_connect_db(project_path).await?;
+    let tables = db
+        .table_names()
+        .execute()
+        .await
+        .map_err(|e| format!("List tables for {CANON_TABLE_VECTORS}: {e}"))?;
+    if !tables.iter().any(|t| t == CANON_TABLE_VECTORS) {
+        return Ok(0);
+    }
+
+    let vec_table = db
+        .open_table(CANON_TABLE_VECTORS)
+        .execute()
+        .await
+        .map_err(|e| format!("Open {CANON_TABLE_VECTORS}: {e}"))?;
+    let before = vec_table
+        .count_rows(None)
+        .await
+        .map_err(|e| format!("Count {CANON_TABLE_VECTORS} before purge: {e}"))?;
+    if before == 0 {
+        return Ok(0);
+    }
+
+    let vec_schema = vec_table
+        .schema()
+        .await
+        .map_err(|e| format!("Schema {CANON_TABLE_VECTORS} for purge: {e}"))?;
+    if vec_schema.field_with_name("archived").is_ok() {
+        vec_table
+            .delete("archived = true")
+            .await
+            .map_err(|e| format!("Delete archived rows in {CANON_TABLE_VECTORS}: {e}"))?;
+    }
+
+    let archived_entity_ids = collect_archived_entity_ids(&db, &tables).await?;
+    for chunk in archived_entity_ids.chunks(BACKFILL_CHUNK_SIZE) {
+        let id_list = chunk
+            .iter()
+            .map(|id| sql_str(id))
+            .collect::<Vec<_>>()
+            .join(", ");
+        vec_table
+            .delete(&format!("entity_id IN ({id_list})"))
+            .await
+            .map_err(|e| {
+                format!("Delete archived entity vectors in {CANON_TABLE_VECTORS}: {e}")
+            })?;
+    }
+
+    let after = vec_table
+        .count_rows(None)
+        .await
+        .map_err(|e| format!("Count {CANON_TABLE_VECTORS} after purge: {e}"))?;
+    Ok(before.saturating_sub(after))
 }
 
 /// 批量写入/更新实体向量（`Float16` + L2 归一化；达到 256 行时构建 Cosine `IvfPq` 索引）。
@@ -915,3 +1164,7 @@ mod tests {
         assert_eq!(hybrid.hits[0].kind, "entity");
     }
 }
+
+#[cfg(test)]
+#[path = "backfill_tests.rs"]
+mod backfill_tests;

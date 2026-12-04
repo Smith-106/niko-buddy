@@ -1,5 +1,5 @@
 /**
- * context-engine-technique-sources.ts — canon 事实 / 技法块 / 快照装载源（纯搬迁，零逻辑变更）
+ * context-engine-technique-sources.ts — canon 事实 / 技法块 / 通用审查规则装载与偏好重排源
  *
  * 从 context-engine.ts 抽出（P1 巨文件拆分，swarm ts-bloat-20261017 裁决）。
  */
@@ -72,6 +72,7 @@ export async function loadCanonSourceFacts(
       const edges = await queryCanonEdges(pp, {
         valid_at_chapter: targetChapter,
         archived: false,
+        include_txn_retracted: false,
       })
       const current = fromCanonGraph(edges)
       // 第二查询：include_invalidated=true 召回已失效窗口边（"曾以为"）。
@@ -80,6 +81,7 @@ export async function loadCanonSourceFacts(
         valid_at_chapter: targetChapter,
         archived: false,
         include_invalidated: true,
+        include_txn_retracted: false,
         ...(povId ? { known_by: povId } : {}),
       })
       const former = fromCanonGraph(

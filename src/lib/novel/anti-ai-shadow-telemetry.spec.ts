@@ -21,10 +21,26 @@ import { defaultTelemetrySinkDeps } from "./anti-ai-telemetry-wiring"
 import { writeFileAtomic } from "@/commands/fs"
 
 // 隔离 node:fs 地雷：影子池以动态 import 引入，测试中以确定性假池替换。
+const poolControl = vi.hoisted(() => ({
+  constructCount: 0,
+  loadCorpusCount: 0,
+  loadCorpusDelayMs: 0,
+  loadCorpusRejectError: null as Error | null,
+}))
+
 vi.mock("./anti-ai-candidate-pool", () => {
   class FakePool {
-    loadCorpus(): void {
-      /* 生产/测试均无 corpus：降级空语料 */
+    constructor() {
+      poolControl.constructCount += 1
+    }
+    async loadCorpus(): Promise<void> {
+      poolControl.loadCorpusCount += 1
+      if (poolControl.loadCorpusDelayMs > 0) {
+        await new Promise((resolve) => setTimeout(resolve, poolControl.loadCorpusDelayMs))
+      }
+      if (poolControl.loadCorpusRejectError) {
+        throw poolControl.loadCorpusRejectError
+      }
     }
     analyze(): unknown {
       return {
@@ -69,6 +85,10 @@ function memDeps(over: Partial<TelemetrySinkDeps> = {}): TelemetrySinkDeps {
 }
 
 beforeEach(() => {
+  poolControl.constructCount = 0
+  poolControl.loadCorpusCount = 0
+  poolControl.loadCorpusDelayMs = 0
+  poolControl.loadCorpusRejectError = null
   __resetAntiAiTelemetrySinkForTest()
   __resetShadowPoolForTest()
 })
@@ -115,6 +135,67 @@ describe("生产接线：init 后 recordAntiAiShadowTelemetry 写 JSONL 行", ()
     const parsed = JSON.parse(line) as { type: string; origin: string }
     expect(parsed.type).toBe("pool_report")
     expect(parsed.origin).toBe("ai_draft")
+    await shutdownAntiAiTelemetrySink()
+  })
+})
+
+describe("单飞锁与异步 loadCorpus 降级回归", () => {
+  it("并发调用 recordAntiAiShadowTelemetry 仅初始化单次池并等待异步 loadCorpus 完成", async () => {
+    poolControl.loadCorpusDelayMs = 20
+    const written: string[] = []
+    const deps = memDeps({
+      writeFile: async (_p, c) => {
+        written.push(c)
+      },
+    })
+    const sink = initAntiAiTelemetrySink("/proj", "sess-concurrent", deps)
+
+    const sample = "他推开门。屋内漆黑。谁？没人答。风起了！灯灭了。他坐下。"
+    await Promise.all([
+      recordAntiAiShadowTelemetry(sample, 1),
+      recordAntiAiShadowTelemetry(sample, 2),
+      recordAntiAiShadowTelemetry(sample, 3),
+    ])
+    await sink.flush()
+
+    expect(poolControl.constructCount).toBe(1)
+    expect(poolControl.loadCorpusCount).toBe(1)
+    const chapters = written
+      .join("\n")
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as { type: string; chapter: number })
+      .filter((item) => item.type === "pool_report")
+      .map((item) => item.chapter)
+      .sort((a, b) => a - b)
+    expect(chapters).toEqual([1, 2, 3])
+    await shutdownAntiAiTelemetrySink()
+  })
+
+  it("loadCorpus 异步 reject 时非致命降级为空语料模式，不阻断后续分析与记录", async () => {
+    poolControl.loadCorpusRejectError = new Error("async corpus load failed")
+    const written: string[] = []
+    const deps = memDeps({
+      writeFile: async (_p, c) => {
+        written.push(c)
+      },
+    })
+    const sink = initAntiAiTelemetrySink("/proj", "sess-reject", deps)
+
+    const sample = "他推开门。屋内漆黑。谁？没人答。风起了！灯灭了。他坐下。"
+    await expect(recordAntiAiShadowTelemetry(sample, 8)).resolves.toBeUndefined()
+    await expect(recordAntiAiShadowTelemetry(sample, 9)).resolves.toBeUndefined()
+    await sink.flush()
+
+    expect(poolControl.constructCount).toBe(1)
+    expect(poolControl.loadCorpusCount).toBe(1)
+    const reports = written
+      .join("\n")
+      .split("\n")
+      .filter((line) => line.trim().length > 0)
+      .map((line) => JSON.parse(line) as { type: string; chapter: number })
+      .filter((item) => item.type === "pool_report")
+    expect(reports).toHaveLength(2)
     await shutdownAntiAiTelemetrySink()
   })
 })

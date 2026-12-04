@@ -308,6 +308,8 @@ export function buildCanonEdgeFilter(opts: {
   knownBy?: string
   validAtChapter?: number
   includeInvalidated?: boolean
+  includeTxnRetracted?: boolean
+  asOfTxnTime?: number
   archived?: boolean
   digest?: string[]
   limit?: number
@@ -319,6 +321,8 @@ export function buildCanonEdgeFilter(opts: {
     known_by: opts.knownBy ?? null,
     valid_at_chapter: opts.validAtChapter ?? null,
     include_invalidated: opts.includeInvalidated ?? null,
+    include_txn_retracted: opts.includeTxnRetracted ?? null,
+    as_of_txn_time: opts.asOfTxnTime ?? null,
     edge_kinds: opts.edgeKinds ?? null,
     predicates: opts.predicates ?? null,
     entity_ids: opts.entityIds ?? null,

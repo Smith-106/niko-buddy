@@ -27,16 +27,31 @@ export interface BlindTrainingChapterInput {
   readonly predictedContinuation?: string
 }
 
-export interface BlindContinuationPrompt {
+export type TargetCharsBand = "short_120_300" | "medium_300_550" | "long_550_800"
+
+/** 仅向预测器（及外部 3 臂 CLI）暴露的严格盲化提示结构，彻底剥离 heldOutSuffix / totalChars / splitRatio。 */
+export interface BlindPredictorPrompt {
+  readonly chapterNumber: number
+  readonly title?: string
+  readonly prefixExcerpt: string
+  readonly targetCharsBand: TargetCharsBand
+  readonly targetLengthHintChars: 240 | 450 | 680
+}
+
+/** 仅供协调者与事后 diff/eval 消费的封存真值结构（绝不进入 predictor 边界）。 */
+export interface SealedContinuationHoldout {
   readonly chapterNumber: number
   readonly title?: string
   readonly prefixExcerpt: string
   readonly heldOutSuffix: string
   readonly splitRatio: number
   readonly totalChars: number
+  readonly targetCharsBand: TargetCharsBand
 }
 
-export type BlindContinuationPredictor = (prompt: BlindContinuationPrompt) => Promise<string> | string
+export type BlindContinuationPrompt = BlindPredictorPrompt
+
+export type BlindContinuationPredictor = (prompt: BlindPredictorPrompt) => Promise<string> | string
 
 export interface ContinuationDiffMetrics {
   readonly chapterNumber: number
@@ -104,7 +119,7 @@ export interface BlindContinuationTrainingResult {
   readonly chapterCap: number
   readonly sampledChapterCount: number
   readonly skippedChapterCount: number
-  readonly prompts: readonly BlindContinuationPrompt[]
+  readonly prompts: readonly BlindPredictorPrompt[]
   readonly comparisons: readonly BlindContinuationComparison[]
   readonly candidates: readonly PendingTrainingRuleCandidate[]
   readonly rejectedUnsafeCount: number
@@ -198,10 +213,112 @@ function findNaturalSplitIndex(text: string, ratio: number): number {
   return best !== -1 ? best : Math.min(maxIdx, Math.max(minIdx, target))
 }
 
-export function buildBlindContinuationPrompts(
+const TARGET_BAND_TO_HINT_CHARS: Readonly<Record<TargetCharsBand, 240 | 450 | 680>> = {
+  short_120_300: 240,
+  medium_300_550: 450,
+  long_550_800: 680,
+}
+
+const FORBIDDEN_BLIND_PROMPT_KEYS = ["heldOutSuffix", "totalChars", "splitRatio"] as const
+const MIN_LEAK_SUBSTRING_CHARS = 16
+
+/** 将保留后缀字符数映射到 `[120, 800]` 三档量化区间，消除真实后缀长度侧信道。 */
+export function quantizeTargetCharsBand(heldOutChars: number): {
+  readonly targetCharsBand: TargetCharsBand
+  readonly targetLengthHintChars: 240 | 450 | 680
+} {
+  const clamped = Number.isFinite(heldOutChars) ? Math.max(120, Math.min(800, heldOutChars)) : 120
+  if (clamped < 300) return { targetCharsBand: "short_120_300", targetLengthHintChars: 240 }
+  if (clamped <= 550) return { targetCharsBand: "medium_300_550", targetLengthHintChars: 450 }
+  return { targetCharsBand: "long_550_800", targetLengthHintChars: 680 }
+}
+
+/** 将封存真值裁剪为冻结态的盲化预测器提示对象（绝不携带 heldOutSuffix / totalChars / splitRatio）。 */
+export function toBlindPredictorPrompt(holdout: SealedContinuationHoldout): BlindPredictorPrompt {
+  const hasValidBand = typeof holdout.targetCharsBand === "string" && Object.prototype.hasOwnProperty.call(TARGET_BAND_TO_HINT_CHARS, holdout.targetCharsBand)
+  const quantized = hasValidBand
+    ? { targetCharsBand: holdout.targetCharsBand, targetLengthHintChars: TARGET_BAND_TO_HINT_CHARS[holdout.targetCharsBand] }
+    : quantizeTargetCharsBand(holdout.heldOutSuffix.length)
+  const prompt: BlindPredictorPrompt = {
+    chapterNumber: holdout.chapterNumber,
+    ...(holdout.title ? { title: holdout.title } : {}),
+    prefixExcerpt: holdout.prefixExcerpt,
+    targetCharsBand: quantized.targetCharsBand,
+    targetLengthHintChars: quantized.targetLengthHintChars,
+  }
+  return Object.freeze(prompt)
+}
+
+function collectPromptStrings(value: unknown, out: string[], seen = new Set<unknown>()): void {
+  if (typeof value === "string") {
+    if (value.length > 0) out.push(value)
+    return
+  }
+  if (!value || typeof value !== "object" || seen.has(value)) return
+  seen.add(value)
+  if (Array.isArray(value)) {
+    for (const item of value) collectPromptStrings(item, out, seen)
+    return
+  }
+  for (const v of Object.values(value)) collectPromptStrings(v, out, seen)
+}
+
+/** 运行时双层防泄漏校验：拦截 forbidden 真值键与 >=16 字符保留后缀子串透传。 */
+export function assertBlindInputsLeakFree(
+  prompts: readonly object[],
+  sealedHoldouts: readonly { readonly heldOutSuffix?: string }[] = [],
+): void {
+  for (let i = 0; i < prompts.length; i++) {
+    const prompt = prompts[i]
+    if (!prompt || typeof prompt !== "object" || Array.isArray(prompt)) {
+      throw new TrainingRuleSafetyError(`盲化提示第 ${i + 1} 条必须是普通对象`)
+    }
+    for (const forbiddenKey of FORBIDDEN_BLIND_PROMPT_KEYS) {
+      if (forbiddenKey in prompt) {
+        throw new TrainingRuleSafetyError(`盲化提示第 ${i + 1} 条泄漏禁止字段 "${forbiddenKey}"`)
+      }
+    }
+    const rawSuffix = sealedHoldouts[i]?.heldOutSuffix
+    const suffix = typeof rawSuffix === "string" ? rawSuffix.trim() : ""
+    if (suffix.length < MIN_LEAK_SUBSTRING_CHARS) continue
+    const stringFields: string[] = []
+    collectPromptStrings(prompt, stringFields)
+    const promptWindows = new Set<string>()
+    for (const field of stringFields) {
+      if (field.includes(suffix)) {
+        throw new TrainingRuleSafetyError(`盲化提示第 ${i + 1} 条字符串字段包含完整 heldOutSuffix 原串`)
+      }
+      if (field.length >= MIN_LEAK_SUBSTRING_CHARS) {
+        for (let k = 0; k <= field.length - MIN_LEAK_SUBSTRING_CHARS; k++) {
+          promptWindows.add(field.slice(k, k + MIN_LEAK_SUBSTRING_CHARS))
+        }
+      }
+    }
+    if (promptWindows.size > 0) {
+      for (let k = 0; k <= suffix.length - MIN_LEAK_SUBSTRING_CHARS; k++) {
+        if (promptWindows.has(suffix.slice(k, k + MIN_LEAK_SUBSTRING_CHARS))) {
+          throw new TrainingRuleSafetyError(`盲化提示第 ${i + 1} 条字符串字段泄漏了 >=${MIN_LEAK_SUBSTRING_CHARS} 字符的 heldOutSuffix 子串`)
+        }
+      }
+    }
+  }
+}
+
+function assertBlindPromptFrozenAndKeySafe(prompt: BlindPredictorPrompt): void {
+  if (!Object.isFrozen(prompt)) {
+    throw new TrainingRuleSafetyError("传给 predictor 的 BlindPredictorPrompt 必须先经过 Object.freeze 冻结")
+  }
+  for (const forbiddenKey of FORBIDDEN_BLIND_PROMPT_KEYS) {
+    if (forbiddenKey in prompt) {
+      throw new TrainingRuleSafetyError(`传给 predictor 的盲化提示禁止包含 "${forbiddenKey}"`)
+    }
+  }
+}
+
+export function buildBlindContinuationHoldouts(
   chapters: readonly BlindTrainingChapterInput[],
   options?: Pick<BlindContinuationTrainingInput, "chapterCap" | "splitRatio" | "minChapterChars">,
-): { readonly prompts: readonly BlindContinuationPrompt[]; readonly skippedCount: number; readonly chapterCap: number } {
+): { readonly holdouts: readonly SealedContinuationHoldout[]; readonly skippedCount: number; readonly chapterCap: number } {
   const chapterCap = Math.min(DEFAULT_BLIND_TRAINING_CHAPTER_CAP, Math.max(1, Math.floor(options?.chapterCap ?? DEFAULT_BLIND_TRAINING_CHAPTER_CAP)))
   const splitRatio = Math.min(0.8, Math.max(0.2, options?.splitRatio ?? DEFAULT_BLIND_SPLIT_RATIO))
   const minChars = Math.max(8, Math.floor(options?.minChapterChars ?? DEFAULT_MIN_CHAPTER_CHARS))
@@ -209,17 +326,28 @@ export function buildBlindContinuationPrompts(
     .slice().sort((a, b) => a.chapterNumber - b.chapterNumber)
   const sampled = valid.length <= chapterCap ? valid : chapterCap === 1 ? [valid[0]!]
     : Array.from({ length: chapterCap }, (_, i) => valid[Math.floor((i * (valid.length - 1)) / (chapterCap - 1))]!)
-  const prompts: BlindContinuationPrompt[] = []
+  const holdouts: SealedContinuationHoldout[] = []
   let skippedCount = chapters.length - valid.length
   for (const ch of sampled) {
     const trimmed = ch.content.trim()
     const splitIdx = findNaturalSplitIndex(trimmed, splitRatio)
     const [prefixExcerpt, heldOutSuffix] = [trimmed.slice(0, splitIdx).trim(), trimmed.slice(splitIdx).trim()]
     if (!prefixExcerpt || !heldOutSuffix) { skippedCount++; continue }
-    prompts.push({
-      chapterNumber: ch.chapterNumber, ...(ch.title ? { title: ch.title } : {}), prefixExcerpt, heldOutSuffix, splitRatio, totalChars: trimmed.length,
+    const { targetCharsBand } = quantizeTargetCharsBand(heldOutSuffix.length)
+    holdouts.push({
+      chapterNumber: ch.chapterNumber, ...(ch.title ? { title: ch.title } : {}), prefixExcerpt, heldOutSuffix, splitRatio, totalChars: trimmed.length, targetCharsBand,
     })
   }
+  return { holdouts, skippedCount, chapterCap }
+}
+
+export function buildBlindContinuationPrompts(
+  chapters: readonly BlindTrainingChapterInput[],
+  options?: Pick<BlindContinuationTrainingInput, "chapterCap" | "splitRatio" | "minChapterChars">,
+): { readonly prompts: readonly BlindPredictorPrompt[]; readonly skippedCount: number; readonly chapterCap: number } {
+  const { holdouts, skippedCount, chapterCap } = buildBlindContinuationHoldouts(chapters, options)
+  const prompts = holdouts.map((holdout) => toBlindPredictorPrompt(holdout))
+  assertBlindInputsLeakFree(prompts, [])
   return { prompts, skippedCount, chapterCap }
 }
 
@@ -328,22 +456,30 @@ export function analyzeBlindContinuationPairs(
 }
 
 export async function runBlindContinuationTraining(input: BlindContinuationTrainingInput): Promise<BlindContinuationTrainingResult> {
-  const { prompts, skippedCount, chapterCap } = buildBlindContinuationPrompts(input.chapters, input)
+  const { holdouts, skippedCount, chapterCap } = buildBlindContinuationHoldouts(input.chapters, input)
+  const prompts = holdouts.map((holdout) => toBlindPredictorPrompt(holdout))
+  assertBlindInputsLeakFree(prompts, [])
   const byChapter = new Map<number, BlindTrainingChapterInput>()
   for (const ch of input.chapters) byChapter.set(ch.chapterNumber, ch)
   const comparisons: BlindContinuationComparison[] = []
-  for (const prompt of prompts) {
-    const source = byChapter.get(prompt.chapterNumber)
-    const generated = typeof source?.predictedContinuation === "string" && source.predictedContinuation.trim().length > 0
-      ? source.predictedContinuation
-      : input.predictor ? await input.predictor(prompt) : ""
+  for (let i = 0; i < holdouts.length; i++) {
+    const holdout = holdouts[i]!
+    const blindPrompt = prompts[i]!
+    const source = byChapter.get(holdout.chapterNumber)
+    let generated = ""
+    if (typeof source?.predictedContinuation === "string" && source.predictedContinuation.trim().length > 0) {
+      generated = source.predictedContinuation
+    } else if (input.predictor) {
+      assertBlindPromptFrozenAndKeySafe(blindPrompt)
+      generated = await input.predictor(blindPrompt)
+    }
     if (!generated || generated.trim().length === 0) continue
     comparisons.push({
-      chapterNumber: prompt.chapterNumber, prefixExcerpt: prompt.prefixExcerpt,
-      heldOutSuffix: prompt.heldOutSuffix, generatedContinuation: generated,
-      metrics: computeContinuationDiffMetrics(prompt.chapterNumber, generated, prompt.heldOutSuffix, prompt.prefixExcerpt),
+      chapterNumber: holdout.chapterNumber, prefixExcerpt: holdout.prefixExcerpt,
+      heldOutSuffix: holdout.heldOutSuffix, generatedContinuation: generated,
+      metrics: computeContinuationDiffMetrics(holdout.chapterNumber, generated, holdout.heldOutSuffix, holdout.prefixExcerpt),
     })
   }
   const { candidates, rejectedUnsafeCount } = synthesizePendingTrainingRules(comparisons, { minSupport: input.minSupport })
-  return { chapterCap, sampledChapterCount: prompts.length, skippedChapterCount: skippedCount, prompts, comparisons, candidates, rejectedUnsafeCount }
+  return { chapterCap, sampledChapterCount: holdouts.length, skippedChapterCount: skippedCount, prompts, comparisons, candidates, rejectedUnsafeCount }
 }

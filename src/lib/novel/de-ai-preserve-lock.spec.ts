@@ -111,3 +111,60 @@ describe("de-ai-preserve-lock（增补：重叠剪枝 / 空锁报告 / verify �
     expect(buildPreserveDirective(lock.spans)).toContain("不增删剧情事实")
   })
 })
+
+describe("de-ai-preserve-lock（P0-2b：extraProperNouns / 重复专名全量加锁 / 频次与残余占位符校验）", () => {
+  it("支持 extraProperNouns（去重、trim、正则元字符转义与长名优先）", () => {
+    const raw = "林远山带林远穿过[秘境]入口，查看A.I.核心。"
+    const lock = lockProtectedSpans(raw, {
+      extraProperNouns: ["林远", "  林远山 ", "", "   ", "[秘境]", "A.I.", "林远"],
+    })
+    expect(lock.maskedText).not.toContain("林远")
+    expect(lock.maskedText).not.toContain("[秘境]")
+    expect(lock.maskedText).not.toContain("A.I.")
+    expect(lock.spans.some((s) => s.kind === "properNoun" && s.original === "林远山")).toBe(true)
+    expect(lock.spans.some((s) => s.kind === "properNoun" && s.original === "[秘境]")).toBe(true)
+    expect(lock.spans.some((s) => s.kind === "properNoun" && s.original === "A.I.")).toBe(true)
+    expect(lock.restore(lock.maskedText)).toBe(raw)
+    expect(lock.verify(lock.restore(lock.maskedText))).toEqual({ restored: true, missing: [] })
+  })
+
+  it("重复专名全部加锁并复用同一 token，局部篡改时 verify 按频次失败", () => {
+    const raw = "林远走进旧书摊，林远翻开泛黄册子，林远认出了父亲的字迹。"
+    const lock = lockProtectedSpans(raw, { extraProperNouns: ["林远"] })
+    expect(lock.spans).toHaveLength(1)
+    expect(lock.spans[0]).toMatchObject({
+      kind: "properNoun",
+      original: "林远",
+      token: "⟦LOCK0⟧",
+      expectedCount: 3,
+    })
+    expect(lock.maskedText).toBe("⟦LOCK0⟧走进旧书摊，⟦LOCK0⟧翻开泛黄册子，⟦LOCK0⟧认出了父亲的字迹。")
+    const restored = lock.restore(lock.maskedText)
+    expect(restored).toBe(raw)
+    expect(lock.verify(restored)).toEqual({ restored: true, missing: [] })
+
+    // S0002 同款局部篡改：3 次仅剩 1 次，verify 必须拒收
+    const partialMutated = "林墨走进旧书摊，林墨翻开泛黄册子，父亲林远认出了字迹。"
+    const check = lock.verify(partialMutated)
+    expect(check.restored).toBe(false)
+    expect(check.missing).toContain("林远")
+  })
+
+  it("原文坐标区间不变式：超长专名相邻其他片段时不发生坐标漂移且外层引用仍正确剪枝", () => {
+    const raw = "白砚在“2026年东海青铜玄铁锻造工坊遗址启封”时赶到，东海青铜玄铁锻造工坊遗址灯火未熄。"
+    const lock = lockProtectedSpans(raw, { extraProperNouns: ["东海青铜玄铁锻造工坊遗址"] })
+    expect(lock.spans.map((s) => s.token)).toEqual(lock.spans.map((_, i) => `⟦LOCK${i}⟧`))
+    expect(lock.maskedText).toContain("“")
+    expect(lock.restore(lock.maskedText)).toBe(raw)
+    expect(lock.verify(lock.restore(lock.maskedText))).toEqual({ restored: true, missing: [] })
+  })
+
+  it("存在残余 ⟦LOCKn⟧ 占位符时 verify 必须拒绝通过", () => {
+    const raw = "林远在2026年赶到。"
+    const lock = lockProtectedSpans(raw, { extraProperNouns: ["林远"] })
+    const withResidual = "林远在2026年赶到 ⟦LOCK0⟧"
+    const check = lock.verify(withResidual)
+    expect(check.restored).toBe(false)
+    expect(check.missing).toContain("⟦LOCK0⟧")
+  })
+})

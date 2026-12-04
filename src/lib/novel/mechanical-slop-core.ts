@@ -473,3 +473,73 @@ export function classifySlop(report: SlopReport): "block" | "warn" | "clean" {
   if (report.slopPenalty >= 5) return "warn"
   return "clean"
 }
+
+export interface ProperNounInvarianceResult {
+  invariant: boolean
+  preserved: string[]
+  dropped: string[]
+  altered: string[]
+  addedUnknown: string[]
+  summary: string
+}
+
+/**
+ * 检测专名是否被近形改写（如「林渊」→「林远」、「林远」→「林墨」、「青铜钥匙」→「青铜密钥」）。
+ * 先剔除精确匹配的原专名，避免保留下来的原专名自身触发误报。
+ */
+export function isNearMatchAlteration(noun: string, text: string): boolean {
+  if (noun.length < 2) return false
+  const residualText = text.split(noun).join(" ")
+  if (noun.length === 2) {
+    const escapedFirst = noun[0]!.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+    return new RegExp(`${escapedFirst}[\\u4e00-\\u9fff]`).test(residualText)
+  }
+  for (let i = 0; i < noun.length; i += 1) {
+    const stem = noun.slice(0, i) + noun.slice(i + 1)
+    if (stem.length >= 2 && residualText.includes(stem)) return true
+  }
+  return false
+}
+
+/**
+ * MOD-16 修文前后专名不变性校验（零 LLM）：
+ * 检查已知专名（人名/地名/器物/势力）在去 AI 润色/返修前后是否被遗漏、局部频次缩水、篡改或凭空引入。
+ */
+export function verifyProperNounInvariance(
+  beforeText: string,
+  afterText: string,
+  knownNouns: readonly string[],
+): ProperNounInvarianceResult {
+  const before = normalizeSourceText(beforeText).text
+  const after = normalizeSourceText(afterText).text
+  const uniqueNouns = [
+    ...new Set(knownNouns.map((n) => normalizeSourceText(n).text.trim()).filter((n) => n.length > 0)),
+  ]
+  const preserved: string[] = []
+  const dropped: string[] = []
+  const altered: string[] = []
+  const addedUnknown: string[] = []
+
+  for (const noun of uniqueNouns) {
+    const beforeCount = countOccurrences(before, noun)
+    const afterCount = countOccurrences(after, noun)
+    if (beforeCount > 0 && afterCount === 0) {
+      dropped.push(noun)
+      if (isNearMatchAlteration(noun, after)) altered.push(noun)
+    } else if (beforeCount > 0 && afterCount < beforeCount) {
+      dropped.push(`${noun}(${beforeCount}->${afterCount})`)
+      if (isNearMatchAlteration(noun, after)) altered.push(noun)
+    } else if (beforeCount > 0) {
+      preserved.push(noun)
+    } else if (afterCount > 0) {
+      addedUnknown.push(noun)
+    }
+  }
+
+  const invariant = dropped.length === 0 && altered.length === 0 && addedUnknown.length === 0
+  const summary = invariant
+    ? `专名不变性通过（保留 ${preserved.length} 项已知专名）。`
+    : `专名不变性违背：丢失=[${dropped.join("、")}]，疑似篡改=[${altered.join("、")}]，新增未知=[${addedUnknown.join("、")}]。`
+
+  return { invariant, preserved, dropped, altered, addedUnknown, summary }
+}

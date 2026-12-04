@@ -7,10 +7,8 @@ import {
   type LlmRequestTraceStatus,
   type LlmSessionCacheTelemetry,
 } from "@/lib/llm-request-trace"
-import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { logger, setLogTraceId, toErrorMessage } from "@/lib/utils"
-import { resolveTaskExtraPrompt } from "./task-customization"
-import { getNovelRoleTemperature, resolveOptionalRoleModel } from "./model-resolver"
+import { resolveOptionalRoleModel } from "./model-resolver"
 import { useWikiStore } from "@/stores/wiki-store"
 import {
   buildContextPack,
@@ -33,9 +31,8 @@ import { ensureChapterTitle, generateChapterTitle, type ChapterTitleSource } fro
 import i18n from "@/i18n"
 import { recordChapterGateEvidence, type ChapterGateEvidenceDeps } from "./deep-chapter-gate-evidence"
 import { formatNormalize } from "./format-normalizer"
-import { resolveDeAiGenre } from "./genre-codes"
 import type { GoldenThreeChapterRequest } from "./golden-three-chapters"
-import { resolveChapterLengthSpec, type ChapterLengthSpec, buildDeepChapterFinalPolishPrompt } from "./deep-chapter-prompts"
+import { resolveChapterLengthSpec, type ChapterLengthSpec } from "./deep-chapter-prompts"
 import { emitPipelineStageEvent } from "./pipeline-event-recorder"
 import {  } from "@/lib/user-memory/session"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
@@ -66,7 +63,6 @@ import {
   type WatchdogState,
 } from "./watchdog"
 import { createStatusWriteMerger } from "./status-write-merge"
-import { loadPromptOverridesStore } from "./prompt-overrides-store"
 import { createChapterPipelineGuard, type PipelineTimingCollector, type PipelineTimingSummary } from "./pipeline-concurrency"
 
 export interface DeepChapterGenerationInput {
@@ -422,7 +418,6 @@ import { runContinuityPreCheck } from "./deep-chapter-continuity"
 import {
   USER_ABORT_MESSAGE,
   applyChapterContractCheck,
-  collectModelText,
   createPartialState,
   createResumeCheckpoint,
   notePartialState,
@@ -443,6 +438,7 @@ import {
   runSceneBreakdownStage,
 } from "./deep-chapter-context-assembly"
 import { runReviewAndRepair } from "./deep-chapter-review-repair"
+import { executeStage6SpanPolish } from "./deep-chapter-stage6-polish"
 
 /**
  * R2-W09 IC-02 门控守卫：当上下文包因整包构建失败降级为空包时，阻断绿灯自动采纳
@@ -1414,7 +1410,7 @@ async function finalPolishChapter(
   taskBrief: string,
   currentContent: string,
   input: DeepChapterGenerationInput,
-  _contextPack: ContextPack,
+  contextPack: ContextPack,
   callbacks: DeepChapterGenerationCallbacks,
   deps: DeepChapterGenerationDeps,
   signal?: AbortSignal,
@@ -1425,51 +1421,25 @@ async function finalPolishChapter(
   onPartial?: (reason: string) => void,
   watchdog?: WatchdogState,
 ): Promise<string> {
-  const writingTaskExtra = resolveTaskExtraPrompt(input.novelConfig, "writing")
-  assertNotAborted(signal, USER_ABORT_MESSAGE)
-  const promptOverrides = await loadPromptOverridesStore(input.projectPath)
-  const polishTemplateOverride = promptOverrides.overrides.deepChapterFinalPolish?.template
-  callbacks.onThinking?.(formatStageThinking("阶段6：简单审查与去AI味", "正在进行最后一遍简单审查，去除复读、机械套话和 AI 味。"))
-  const polished = await collectModelText(
+  const result = await executeStage6SpanPolish({
     writingConfig,
-    [{
-      role: "user",
-      content: buildDeepChapterFinalPolishPrompt(
-        outlinePrompt,
-        contextPrompt,
-        taskBrief,
-        currentContent,
-        input.userRequest,
-        input.chapterNumber,
-        input.goldenThreeChapter,
-        customDeAiSkill,
-        userMemoryStore,
-        // 55 号设计 W1-1: 入口统一解析 (英文码 → 中文流派名; undefined/未知码 → 默认基线)。
-        resolveDeAiGenre(input.genre ?? input.novelConfig.genre),
-        writingTaskExtra,
-        input.novelConfig.autoGenerateChapterTitle,
-        polishTemplateOverride,
-      ),
-    }],
+    outlinePrompt,
+    contextPrompt,
+    taskBrief,
+    currentContent,
+    input,
+    contextPack,
+    callbacks,
     deps,
     signal,
-    (partial) => callbacks.onThinking?.(formatStageThinking("阶段6：简单审查与去AI味", partial)),
-    {
-      max_tokens: lengthSpec.maxOutputTokens,
-      temperature: getNovelRoleTemperature("polish"),
-      promptCacheKey: buildPromptCacheKey({
-        projectPath: input.projectPath,
-        scope: "deep_chapter",
-        chapterNumber: input.chapterNumber,
-      }),
-    },
+    customDeAiSkill,
+    userMemoryStore,
+    lengthSpec,
     cachePrefix,
     onPartial,
-    undefined,
     watchdog,
-  )
-  assertNotAborted(signal, USER_ABORT_MESSAGE)
-  return polished.trim() ? polished : currentContent
+  })
+  return result.content
 }
 
 // ── 解析/缓存辅助子模块（arch-risk W4 god-object 拆分）────────────────────

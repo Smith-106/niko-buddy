@@ -69,6 +69,13 @@ pub struct CanonEdgeFilter {
     /// None = 不过滤；Some(vec) = 仅返回 digest 在集合内的边。
     #[serde(default)]
     pub digest: Option<Vec<String>>,
+    /// 是否包含现实事务撤回边（`expired_at` 已到达）：`Some(true)` = 保留撤回边；
+    /// `None` / `Some(false)` = 默认过滤已撤回边（由 `bitemporal::is_txn_retracted` 判定）。
+    #[serde(default)]
+    pub include_txn_retracted: Option<bool>,
+    /// 现实事务时间快照（Unix 秒）；`None` = 最新现实态（任意 `expired_at` 视为撤回）。
+    #[serde(default)]
+    pub as_of_txn_time: Option<i64>,
 }
 
 impl CanonEdgeFilter {
@@ -100,6 +107,15 @@ impl CanonEdgeFilter {
                 if !valid {
                     return false;
                 }
+            }
+            // 现实事务时间轴（创建时刻 + 改稿撤回过滤）
+            if !crate::canon::bitemporal::is_created_as_of(e, self.as_of_txn_time) {
+                return false;
+            }
+            if self.include_txn_retracted != Some(true)
+                && crate::canon::bitemporal::is_txn_retracted(e, self.as_of_txn_time)
+            {
+                return false;
             }
             // as-of-revision 过滤（A：recorded_revision 溯源戳）
             if let Some(max_rev) = self.max_recorded_revision {
@@ -151,6 +167,15 @@ impl CanonEdgeFilter {
     pub fn select(&self, edges: &[CanonEdge]) -> Vec<CanonEdge> {
         let limit = self.limit.unwrap_or(usize::MAX);
         self.apply(edges).take(limit).cloned().collect()
+    }
+
+    /// 构造双时态外层粗过滤副本：放行已撤回边并清空 `as_of_txn_time`，
+    /// 防止底层 `query_edges` 提前剪除待回溯事务边。
+    pub(crate) fn for_bitemporal_raw(&self) -> Self {
+        let mut raw = self.clone();
+        raw.include_txn_retracted = Some(true);
+        raw.as_of_txn_time = None;
+        raw
     }
 }
 
@@ -289,4 +314,98 @@ pub struct CanonEvidenceSpan {
     pub char_end: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quote: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn canon_edge_filter_decouples_story_invalidation_from_txn_retraction() {
+        let mut story_invalid = CanonEdge::new("story", "林澈", "黑剑", "佩剑", EdgeKind::WorldFact);
+        story_invalid.valid_at = Some(1);
+        story_invalid.invalid_at = Some(5);
+        story_invalid.created_at = Some(1_000);
+        story_invalid.expired_at = None;
+
+        let mut txn_retracted = CanonEdge::new("retract", "林澈", "秘宝", "持有", EdgeKind::WorldFact);
+        txn_retracted.valid_at = Some(1);
+        txn_retracted.invalid_at = Some(5);
+        txn_retracted.created_at = Some(1_000);
+        txn_retracted.expired_at = Some(2_000);
+
+        let pool = vec![story_invalid, txn_retracted];
+
+        // formerFacts 语义：include_invalidated=true 且 include_txn_retracted=false
+        let former = CanonEdgeFilter {
+            valid_at_chapter: Some(7),
+            include_invalidated: Some(true),
+            include_txn_retracted: Some(false),
+            ..Default::default()
+        }
+        .select(&pool);
+        assert_eq!(
+            former.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            vec!["story"]
+        );
+
+        // 默认 (None) 同样拦截同时带 invalid_at + expired_at 的撤回边
+        let former_default = CanonEdgeFilter {
+            valid_at_chapter: Some(7),
+            include_invalidated: Some(true),
+            ..Default::default()
+        }
+        .select(&pool);
+        assert_eq!(
+            former_default.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            vec!["story"]
+        );
+
+        // 事务时间回溯 t=1_500（早于 expired_at=2_000）→ 两条均可见
+        let as_of_1500 = CanonEdgeFilter {
+            valid_at_chapter: Some(7),
+            include_invalidated: Some(true),
+            as_of_txn_time: Some(1_500),
+            ..Default::default()
+        }
+        .select(&pool);
+        assert_eq!(as_of_1500.len(), 2);
+
+        // t=500 早于 created_at=1_000 → is_created_as_of 过滤
+        let before_create = CanonEdgeFilter {
+            as_of_txn_time: Some(500),
+            ..Default::default()
+        }
+        .select(&pool);
+        assert!(before_create.is_empty());
+
+        // for_bitemporal_raw 放行全部撤回边并清空 as_of_txn_time
+        let raw = CanonEdgeFilter {
+            valid_at_chapter: Some(7),
+            include_invalidated: Some(true),
+            include_txn_retracted: Some(false),
+            as_of_txn_time: Some(500),
+            ..Default::default()
+        }
+        .for_bitemporal_raw();
+        assert_eq!(raw.include_txn_retracted, Some(true));
+        assert_eq!(raw.as_of_txn_time, None);
+        assert_eq!(raw.select(&pool).len(), 2);
+    }
+
+    #[test]
+    fn canon_edge_filter_txn_fields_serde_compat() {
+        let legacy: CanonEdgeFilter = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.include_txn_retracted, None);
+        assert_eq!(legacy.as_of_txn_time, None);
+
+        let f = CanonEdgeFilter {
+            include_txn_retracted: Some(true),
+            as_of_txn_time: Some(1_700_000_123),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&f).unwrap();
+        let roundtrip: CanonEdgeFilter = serde_json::from_str(&json).unwrap();
+        assert_eq!(roundtrip, f);
+    }
 }

@@ -53,6 +53,36 @@ describe("trimContextPack — 数组截断必须是真截断（R4 回归）", ()
     expect((out.pack as unknown as { characterAuras: unknown[] }).characterAuras.length).toBe(3)
     expect(out.removed).toHaveLength(0)
   })
+
+  it("recentChapterContents 与 recentSummaries 超预算截断后保留最新尾元素，同时 characterAuras 仍保留首元素", () => {
+    const ch1 = `第一章旧文:${"甲".repeat(900)}`
+    const ch2 = `第二章中段:${"乙".repeat(900)}`
+    const ch3 = `第三章最新:${"丙".repeat(900)}`
+    const sum1 = `摘要一:${"一".repeat(450)}`
+    const sum2 = `摘要二:${"二".repeat(450)}`
+    const sum3 = `摘要三:${"三".repeat(450)}`
+    const auras = [
+      { name: "角色A", traits: "首条气质".repeat(120) },
+      { name: "角色B", traits: "次条气质".repeat(120) },
+      { name: "角色C", traits: "末条气质".repeat(120) },
+    ]
+    const pack = {
+      recentChapterContents: [ch1, ch2, ch3],
+      recentSummaries: [sum1, sum2, sum3],
+      characterAuras: auras,
+    } as unknown as ContextPack
+
+    const expectedAfterPass1Len = JSON.stringify({
+      recentChapterContents: [ch3],
+      recentSummaries: [sum3],
+      characterAuras: [auras[0]],
+    }).length
+    const out = trimContextPack(pack, expectedAfterPass1Len + 50)
+
+    expect(out.pack.recentChapterContents).toEqual([ch3])
+    expect(out.pack.recentSummaries).toEqual([sum3])
+    expect((out.pack as unknown as { characterAuras: unknown[] }).characterAuras).toEqual([auras[0]])
+  })
 })
 
 // R4 共识（deepseek+glm 命中 context-engine.ts:2696）：

@@ -21,8 +21,9 @@ import { getAntiAiTelemetrySink, recordPoolReport } from "./anti-ai-telemetry-si
 import type { AntiAiAnalysisReport } from "./anti-ai-candidate-pool"
 
 // 池单例：undefined=未初始化, null=构造/载入失败, AntiAiCandidatePool=可用
-type PoolLike = { analyze(text: string): AntiAiAnalysisReport; loadCorpus(): unknown }
+type PoolLike = { analyze(text: string): AntiAiAnalysisReport; loadCorpus(): unknown | Promise<unknown> }
 let _shadowPool: PoolLike | null | undefined
+let _shadowPoolInitPromise: Promise<PoolLike | null> | null = null
 
 /**
  * 影子遥测记录：fire-and-forget，永不抛、永不阻塞主评审流。
@@ -56,25 +57,31 @@ export async function recordAntiAiShadowTelemetry(
   }
 }
 
-/** 动态 import 池模块（隔离 node:fs），best-effort 构造 + 载入语料。 */
+/** 动态 import 池模块（隔离 node:fs），best-effort 单飞构造 + 异步载入语料。 */
 async function getShadowPool(): Promise<PoolLike | null> {
   if (_shadowPool !== undefined) return _shadowPool
-  try {
-    const mod = await import("./anti-ai-candidate-pool")
-    const pool = new mod.AntiAiCandidatePool()
+  _shadowPoolInitPromise ??= (async (): Promise<PoolLike | null> => {
     try {
-      pool.loadCorpus() // 生产无 corpus → 抛错被吞 → 空语料降级（因子中性）
+      const mod = await import("./anti-ai-candidate-pool")
+      const pool = new mod.AntiAiCandidatePool()
+      try {
+        await pool.loadCorpus() // 生产无 corpus → 抛错被吞 → 空语料降级（因子中性）
+      } catch {
+        /* 语料不可用：池仍可 analyze（PL/熵正常，n-gram/标点中性） */
+      }
+      _shadowPool = pool as PoolLike
     } catch {
-      /* 语料不可用：池仍可 analyze（PL/熵正常，n-gram/标点中性） */
+      _shadowPool = null // 模块 import/构造失败（node:fs 不可达）→ 永久降级
     }
-    _shadowPool = pool as PoolLike
-  } catch {
-    _shadowPool = null // 模块 import 失败（node:fs 不可达）→ 永久降级
-  }
-  return _shadowPool
+    return _shadowPool
+  })().finally(() => {
+    _shadowPoolInitPromise = null
+  })
+  return _shadowPoolInitPromise
 }
 
-/** 仅测试用：重置池单例。 */
+/** 仅测试用：重置池单例与单飞初始化锁。 */
 export function __resetShadowPoolForTest(): void {
   _shadowPool = undefined
+  _shadowPoolInitPromise = null
 }

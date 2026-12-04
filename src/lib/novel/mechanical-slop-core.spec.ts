@@ -1,0 +1,66 @@
+import { describe, expect, it } from "vitest"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
+import {
+  isNearMatchAlteration,
+  verifyProperNounInvariance,
+  type ProperNounInvarianceResult,
+} from "./mechanical-slop-core"
+
+describe("mechanical-slop-core — 零 @/ 边界与专名频次守恒", () => {
+  it("源码严格零 @/ 导入，仅保留 ./normalize-source-text 相对导入且零 LLM 依赖", () => {
+    const src = readFileSync(resolve(__dirname, "mechanical-slop-core.ts"), "utf-8")
+    const importLines = src.match(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["']/gm) ?? []
+    expect(importLines).toHaveLength(1)
+    expect(importLines[0]).toContain("./normalize-source-text")
+    expect(src).not.toMatch(/from\s+["']@\//)
+    expect(src).not.toMatch(/\bawait\s+(?:streamChat|invoke)\b/)
+  })
+
+  it("S0002 局部篡改：林远(x3) -> 林墨(x2) + 父亲林远(x1) 被精准拦截", () => {
+    const before = "林远走出东头古董铺，那是父亲林远的字，林远握紧了旧册。"
+    const after = "林墨走出东头古董铺，那是父亲林远的字，林墨握紧了旧册。"
+    const res: ProperNounInvarianceResult = verifyProperNounInvariance(before, after, ["林远"])
+    expect(res.invariant).toBe(false)
+    expect(res.dropped).toContain("林远(3->1)")
+    expect(res.altered).toContain("林远")
+    expect(res.preserved).not.toContain("林远")
+    expect(res.summary).toContain("林远(3->1)")
+  })
+
+  it("纯次数减少但无近形替身字时不误报 altered，仍判 dropped 失败", () => {
+    const before = "林远推开门。林远走上石阶。"
+    const after = "林远推开门。他走上石阶。"
+    const res = verifyProperNounInvariance(before, after, ["林远"])
+    expect(res.invariant).toBe(false)
+    expect(res.dropped).toEqual(["林远(2->1)"])
+    expect(res.altered).toEqual([])
+  })
+
+  it("全量丢失/近形篡改/凭空新增与全量保留通过路径", () => {
+    const before = "林渊带着青铜钥匙走进黑石镇。"
+    const preserved = "林渊攥紧青铜钥匙，快步走进黑石镇；林渊抬头看天。"
+    const okRes = verifyProperNounInvariance(before, preserved, ["林渊", "青铜钥匙", "黑石镇"])
+    expect(okRes.invariant).toBe(true)
+    expect(okRes.preserved).toEqual(["林渊", "青铜钥匙", "黑石镇"])
+    expect(okRes.dropped).toEqual([])
+    expect(okRes.altered).toEqual([])
+    expect(okRes.addedUnknown).toEqual([])
+
+    const mutated = "林远攥紧红铜钥匙走进黑石镇，身后跟着沈鸢。"
+    const failRes = verifyProperNounInvariance(before, mutated, ["林渊", "青铜钥匙", "黑石镇", "沈鸢"])
+    expect(failRes.invariant).toBe(false)
+    expect(failRes.dropped).toEqual(expect.arrayContaining(["林渊", "青铜钥匙"]))
+    expect(failRes.altered).toEqual(expect.arrayContaining(["林渊", "青铜钥匙"]))
+    expect(failRes.preserved).toEqual(["黑石镇"])
+    expect(failRes.addedUnknown).toEqual(["沈鸢"])
+  })
+
+  it("isNearMatchAlteration 对精确原词无误报，对近形替身精确命中", () => {
+    expect(isNearMatchAlteration("林渊", "林渊带着青铜钥匙走了。")).toBe(false)
+    expect(isNearMatchAlteration("林渊", "林远带着青铜钥匙走了。")).toBe(true)
+    expect(isNearMatchAlteration("青铜钥匙", "他取出红铜钥匙。")).toBe(true)
+    expect(isNearMatchAlteration("青铜钥匙", "他取出青铜钥。")).toBe(true)
+    expect(isNearMatchAlteration("单", "单独行动")).toBe(false)
+  })
+})

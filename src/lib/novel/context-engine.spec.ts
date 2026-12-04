@@ -3249,7 +3249,7 @@ describe("T25 三源真并行 + canon 事实块注入", () => {
     // T13/T14 IPC 契约：projectPath 即 projectId；世界时态过滤当前章有效 + 仅未归档。
     // C（include_invalidated）：第二查询召回已失效窗口边（former 标记），共 2 次调用。
     expect(t25.queryCanonEdges).toHaveBeenCalledTimes(2)
-    expect(t25.queryCanonEdges).toHaveBeenCalledWith("/p", { valid_at_chapter: 3, archived: false })
+    expect(t25.queryCanonEdges).toHaveBeenCalledWith("/p", { valid_at_chapter: 3, archived: false, include_txn_retracted: false })
     expect(t25.queryCanonEdges).toHaveBeenCalledWith("/p", expect.objectContaining({ include_invalidated: true }))
     // fromCanonGraph 视图转换（真函数）：TemporalFact 窗口语义逐字段对齐。
     expect(pack.temporalFacts).toEqual([

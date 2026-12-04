@@ -1,8 +1,13 @@
 import { describe, expect, it, vi } from "vitest"
+import { readFileSync } from "node:fs"
+import { resolve } from "node:path"
 import {
+  detectGarbledTextFault,
+  detectStage6MetaCommentaryLeak,
   runDocumentQualityGate,
   runDocumentQualityGateWithSidecar,
   type PaddleOcrSidecarHook,
+  type Stage6MetaLeakResult,
 } from "./document-quality-gate"
 
 describe("document-quality-gate (MOD-14 零 LLM 摄取质量门控)", () => {
@@ -90,5 +95,89 @@ describe("document-quality-gate (MOD-14 零 LLM 摄取质量门控)", () => {
     expect(res.ocrEngine).toBe("paddleocr-v4")
     expect(res.ocrRecommended).toBe(false)
     expect(res.cleanedText).toContain("第一章 扫描修复")
+  })
+})
+
+describe("document-quality-gate（P0-2b：Stage 6 元评论/重复章头与 S0012 乱码门）", () => {
+  it("源码严格零 @/ 与零 pangu 导入，仅保留 ./normalize-source-text 相对导入", () => {
+    const src = readFileSync(resolve(__dirname, "document-quality-gate.ts"), "utf-8")
+    const importLines = src.match(/^\s*import\s+[\s\S]*?from\s+["'][^"']+["']/gm) ?? []
+    expect(importLines).toHaveLength(1)
+    expect(importLines[0]).toContain("./normalize-source-text")
+    expect(src).not.toMatch(/from\s+["']@\//)
+    expect(src).not.toMatch(/from\s+["']pangu["']/)
+  })
+
+  it("detectStage6MetaCommentaryLeak 检出 S0002 GCR 元评论、修改说明、AI 自白、^[N] 与 meta request+refusal", () => {
+    const s0002Sample = [
+      "## GCR 记录",
+      "### 批判①",
+      "1. 细节需要加强。",
+      "### 修订①",
+      "### 修订②",
+      "## 最终文本（供评审使用）",
+      "（本段为两轮 GCR 后封顶生成的最终稿正文。）",
+      "潘家园九月的黄昏，纸灰在斜阳里碎碎地浮。",
+    ].join("\n")
+    const s0002Res: Stage6MetaLeakResult = detectStage6MetaCommentaryLeak(s0002Sample)
+    expect(s0002Res.leaked).toBe(true)
+    expect(s0002Res.matchedPatterns).toEqual(
+      expect.arrayContaining(["## GCR 记录", "### 批判", "### 修订", "## 最终文本", "两轮 GCR 后封顶"]),
+    )
+
+    expect(detectStage6MetaCommentaryLeak("以下为润色后的正文：\n夜色沉了下来。").leaked).toBe(true)
+    expect(detectStage6MetaCommentaryLeak("以下为修改说明：\n1. 删除套话。").matchedPatterns).toEqual(
+      expect.arrayContaining(["修改说明", "以下为修改"]),
+    )
+    expect(detectStage6MetaCommentaryLeak("已为您润色完毕：\n风吹过走廊。").leaked).toBe(true)
+    expect(detectStage6MetaCommentaryLeak("作为AI，我建议此处放慢节奏。").leaked).toBe(true)
+    expect(detectStage6MetaCommentaryLeak("[N] 请确认大纲后再生成。").leaked).toBe(true)
+    expect(detectStage6MetaCommentaryLeak("请先补充五句话设定，本轮只给任务书不写正文。").matchedPatterns).toContain(
+      "meta_request_refusal",
+    )
+  })
+
+  it("detectStage6MetaCommentaryLeak 检出 S0026 同章重复一级章头（中文与英文 Chapter）", () => {
+    const dupCn = [
+      "# 第3章 衣角之谜",
+      "明远收起湿透的蜀锦衣角，借着残灯细看纹理。",
+      "",
+      "# 第3章 衣角之谜",
+      "明远翻看旧账，在角落找到那只不起眼的铁匣。",
+    ].join("\n")
+    const resCn = detectStage6MetaCommentaryLeak(dupCn)
+    expect(resCn.leaked).toBe(true)
+    expect(resCn.matchedPatterns).toContain("duplicate_h1_chapter_heading")
+
+    const dupEn = "# Chapter 3 Dawn\nFirst draft.\n\n# chapter 03 Dawn\nSecond draft."
+    expect(detectStage6MetaCommentaryLeak(dupEn).matchedPatterns).toContain("duplicate_h1_chapter_heading")
+  })
+
+  it("detectGarbledTextFault 检出 U+FFFD / 控制符 / PUA / UTF-8-GBK 错码与 S0012 断层", () => {
+    expect(detectGarbledTextFault("字迹模糊\uFFFD无法辨认。")).toBe(true)
+    expect(detectGarbledTextFault("门缝里渗出\u0007一声异响。")).toBe(true)
+    expect(detectGarbledTextFault("残留私用区字符\uE012。")).toBe(true)
+    expect(detectGarbledTextFault("有一个人，把.地，押在门缝上。")).toBe(true)
+    expect(detectGarbledTextFault("cafÃ© 和 donâ€™t 混入正文")).toBe(true)
+    expect(detectGarbledTextFault("标题：涓枃 娴嬭瘯")).toBe(true)
+    expect(detectGarbledTextFault("出现锟斤拷乱码")).toBe(true)
+  })
+
+  it("正常多段小说正文与单章一级标题对元评论与乱码检测均为零误报", () => {
+    const cleanChapter = [
+      "# 第 3 章 衣角之谜",
+      "",
+      "那片衣角，明远始终贴身收着。窗外雨势渐收，檐角滴水声隔了很久才落下一声。",
+      "",
+      "## 子夜书房",
+      "",
+      "他推开书房虚掩的木门，桌案上的版本 v2.40.0 手记与 1.5 寸铜匣静静躺在月光里，详情……不必多问。",
+      "",
+      "远处的钟声撞响第三下，他收起⟦LOCK0⟧，在 café and naïve prose 的批注旁写下最后一行字，转身走入夜色。",
+    ].join("\n")
+
+    expect(detectStage6MetaCommentaryLeak(cleanChapter)).toEqual({ leaked: false, matchedPatterns: [] })
+    expect(detectGarbledTextFault(cleanChapter)).toBe(false)
+    expect(detectGarbledTextFault("")).toBe(false)
   })
 })
