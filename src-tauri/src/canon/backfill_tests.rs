@@ -42,11 +42,7 @@ fn vec32(val: f32) -> Vec<f32> {
 
 async fn read_vector_entity_ids(project_path: &str) -> Vec<String> {
     let db = get_or_connect_db(project_path).await.unwrap();
-    let tbl = db
-        .open_table(CANON_TABLE_VECTORS)
-        .execute()
-        .await
-        .unwrap();
+    let tbl = db.open_table(CANON_TABLE_VECTORS).execute().await.unwrap();
     let batches: Vec<_> = tbl
         .query()
         .execute()
@@ -128,9 +124,14 @@ fn partition_canon_vector_updates_splits_archived_and_enforces_last_write_wins()
     // 全部输入实体均已剥离 embedding
     assert!(batch.iter().all(|e| e.embedding.is_none()));
 
-    assert_eq!(delete_ids, vec!["e-drop".to_string(), "e-pure-arch".to_string()]);
     assert_eq!(
-        rows.iter().map(|r| r.entity_id.as_str()).collect::<Vec<_>>(),
+        delete_ids,
+        vec!["e-drop".to_string(), "e-pure-arch".to_string()]
+    );
+    assert_eq!(
+        rows.iter()
+            .map(|r| r.entity_id.as_str())
+            .collect::<Vec<_>>(),
         vec!["e-revec", "e-dup"]
     );
     assert_eq!(rows[0].vector[0], 2.5);
@@ -146,7 +147,9 @@ async fn delete_canon_vectors_handles_missing_table_and_deletes_targeted_ids() {
     // 表不存在或空 ID 列表均优雅返回 Ok(0)
     assert_eq!(delete_canon_vectors(&pp, &[]).await.unwrap(), 0);
     assert_eq!(
-        delete_canon_vectors(&pp, &["missing".into()]).await.unwrap(),
+        delete_canon_vectors(&pp, &["missing".into()])
+            .await
+            .unwrap(),
         0
     );
 
@@ -180,7 +183,12 @@ async fn delete_canon_vectors_handles_missing_table_and_deletes_targeted_ids() {
 
     let removed = delete_canon_vectors(
         &pp,
-        &["ent-del".into(), "ent-del".into(), "ghost".into(), "  ".into()],
+        &[
+            "ent-del".into(),
+            "ent-del".into(),
+            "ghost".into(),
+            "  ".into(),
+        ],
     )
     .await
     .unwrap();
@@ -262,10 +270,7 @@ async fn purge_archived_canon_vectors_cleans_both_vector_and_entity_archived_row
     let mut now_archived = CanonEntity::new("ent-active", "character", "顾清河", 1);
     now_archived.archived = true;
     let keep2 = CanonEntity::new("ent-keep-2", "item", "青冥剑", 2);
-    store
-        .upsert_entities(&[now_archived, keep2])
-        .await
-        .unwrap();
+    store.upsert_entities(&[now_archived, keep2]).await.unwrap();
     drop(store);
 
     upsert_canon_vectors(

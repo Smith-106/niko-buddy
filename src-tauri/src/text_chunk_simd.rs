@@ -90,11 +90,10 @@ fn word_can_skip_ascii_swar(word: u64) -> bool {
 /// 利用 8 字节 SWAR 批量扫描 ASCII `\n` 或常见句末 ASCII 标点，返回首个命中位置。
 pub fn find_ascii_break_swar(bytes: &[u8]) -> Option<usize> {
     let mut offset = 0usize;
-    let chunks = bytes.chunks_exact(8);
-    let rem_start = chunks.len() * 8;
+    let (chunks, remainder) = bytes.as_chunks::<8>();
 
     for chunk in chunks {
-        let word = u64::from_le_bytes(chunk.try_into().unwrap());
+        let word = u64::from_le_bytes(*chunk);
         if word_has_ascii_break(word) {
             for (j, &b) in chunk.iter().enumerate() {
                 if matches!(b, b'\n' | b'.' | b'!' | b'?' | b';') {
@@ -105,9 +104,9 @@ pub fn find_ascii_break_swar(bytes: &[u8]) -> Option<usize> {
         offset += 8;
     }
 
-    for (j, &b) in bytes[rem_start..].iter().enumerate() {
+    for (j, &b) in remainder.iter().enumerate() {
         if matches!(b, b'\n' | b'.' | b'!' | b'?' | b';') {
-            return Some(rem_start + j);
+            return Some(offset + j);
         }
     }
     None
@@ -230,7 +229,12 @@ fn advance_n_chars(text: &str, start_byte: usize, char_limit: usize) -> usize {
 }
 
 /// 从 `end_byte` 向前退回最多 `overlap_chars` 个字符计算下一分块起点，并严格保证 `next > start_byte`。
-fn retreat_overlap_start(text: &str, start_byte: usize, end_byte: usize, overlap_chars: usize) -> usize {
+fn retreat_overlap_start(
+    text: &str,
+    start_byte: usize,
+    end_byte: usize,
+    overlap_chars: usize,
+) -> usize {
     if overlap_chars == 0 || end_byte >= text.len() {
         return end_byte;
     }
@@ -313,7 +317,11 @@ mod tests {
             assert!(text.is_char_boundary(chunk.byte_end));
             assert_eq!(&text[chunk.byte_start..chunk.byte_end], chunk.text);
         }
-        assert!(chunks[0].text.ends_with('\n') || chunks[0].text.ends_with('！') || chunks[0].text.ends_with('。'));
+        assert!(
+            chunks[0].text.ends_with('\n')
+                || chunks[0].text.ends_with('！')
+                || chunks[0].text.ends_with('。')
+        );
     }
 
     #[test]

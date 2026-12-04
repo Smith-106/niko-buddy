@@ -322,13 +322,15 @@ mod tests {
 
     #[test]
     fn canon_edge_filter_decouples_story_invalidation_from_txn_retraction() {
-        let mut story_invalid = CanonEdge::new("story", "林澈", "黑剑", "佩剑", EdgeKind::WorldFact);
+        let mut story_invalid =
+            CanonEdge::new("story", "林澈", "黑剑", "佩剑", EdgeKind::WorldFact);
         story_invalid.valid_at = Some(1);
         story_invalid.invalid_at = Some(5);
         story_invalid.created_at = Some(1_000);
         story_invalid.expired_at = None;
 
-        let mut txn_retracted = CanonEdge::new("retract", "林澈", "秘宝", "持有", EdgeKind::WorldFact);
+        let mut txn_retracted =
+            CanonEdge::new("retract", "林澈", "秘宝", "持有", EdgeKind::WorldFact);
         txn_retracted.valid_at = Some(1);
         txn_retracted.invalid_at = Some(5);
         txn_retracted.created_at = Some(1_000);
@@ -357,7 +359,10 @@ mod tests {
         }
         .select(&pool);
         assert_eq!(
-            former_default.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            former_default
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["story"]
         );
 

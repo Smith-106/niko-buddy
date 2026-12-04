@@ -170,10 +170,7 @@ pub fn tokenize_for_rerank(text: &str) -> Vec<String> {
 }
 
 /// 生成 `window_tokens` 长度、`overlap_tokens` 重叠的滑窗切片。
-pub fn build_token_windows(
-    tokens: &[String],
-    cfg: SlidingWindowConfig,
-) -> Vec<(usize, &[String])> {
+pub fn build_token_windows(tokens: &[String], cfg: SlidingWindowConfig) -> Vec<(usize, &[String])> {
     if tokens.is_empty() {
         return vec![(0, &[])];
     }
@@ -197,10 +194,7 @@ pub fn build_token_windows(
 }
 
 /// 使用预计算 [`PreparedQuery`] 对单个滑窗打分（避免循环内重复构造查询集合）。
-pub fn score_token_window_prepared(
-    query: &PreparedQuery<'_>,
-    window_tokens: &[String],
-) -> f64 {
+pub fn score_token_window_prepared(query: &PreparedQuery<'_>, window_tokens: &[String]) -> f64 {
     if query.is_empty() || window_tokens.is_empty() {
         return 0.0;
     }
@@ -406,7 +400,10 @@ fn has_onnx_in_dir(dir: &Path) -> bool {
 }
 
 /// 严格离线本地模型路径/manifest 探针：绝对零 HTTP/HEAD 网络探测。
-pub fn probe_local_model(model_path: Option<&str>, local_files_only: bool) -> LocalModelProbeStatus {
+pub fn probe_local_model(
+    model_path: Option<&str>,
+    local_files_only: bool,
+) -> LocalModelProbeStatus {
     let cleaned = model_path.map(str::trim).filter(|s| !s.is_empty());
     let Some(raw_path) = cleaned else {
         return LocalModelProbeStatus {
@@ -601,9 +598,10 @@ pub fn rerank_local_with_onnx_backend(
             }
             break;
         }
-        let (score, best_window_index) =
-            score_candidate_with_onnx_backend(backend, query, candidate, cfg)
-                .unwrap_or_else(|_| score_candidate_max_pooling_prepared(&prepared_query, candidate, cfg));
+        let (score, best_window_index) = score_candidate_with_onnx_backend(
+            backend, query, candidate, cfg,
+        )
+        .unwrap_or_else(|_| score_candidate_max_pooling_prepared(&prepared_query, candidate, cfg));
         scored_records.push((
             idx,
             LocalRerankScoredItem {
@@ -791,7 +789,10 @@ mod tests {
     fn simd_prechunking_handles_oversized_cjk_document_beyond_4kb() {
         let padding = "夜雨拍打青石长街，风铃在檐角低鸣，远处的灯笼在薄雾里明灭不定。".repeat(120);
         assert!(padding.len() > 4096);
-        let hit_body = format!("{}\n\n深夜古井旁，林渊取出玄铁星纹钥匙拧开了暗门铜锁。", padding);
+        let hit_body = format!(
+            "{}\n\n深夜古井旁，林渊取出玄铁星纹钥匙拧开了暗门铜锁。",
+            padding
+        );
         let noise_body = format!("{}\n\n次日清晨集市喧闹如常，众人各自散去。", padding);
 
         let candidates = vec![
@@ -812,7 +813,8 @@ mod tests {
         // 构造 > 4KB 纯英文长文本：约 200 词（~1150 字节）处跨过 target_chars=1200 的 SIMD 切片边界，
         // 让 query bigram ("obsidian" "compass") 分别位于切片前尾与后首（间距约 40 token），
         // 只有保持完整 512-token 滚动缓冲而非孤立按 char-chunk 重置窗口才能同窗命中并获满分 bigram 加成。
-        let lead = "the quiet stone corridor stretches endlessly beneath ancient pines. ".repeat(16);
+        let lead =
+            "the quiet stone corridor stretches endlessly beneath ancient pines. ".repeat(16);
         let tail = "shadows flicker softly across damp moss and weathered lanterns. ".repeat(65);
         assert!(lead.len() + tail.len() > 4096);
 
@@ -843,7 +845,10 @@ mod tests {
     fn prepared_query_matches_score_token_window_and_candidate_max_pooling() {
         let q_tokens = tokenize_for_rerank("玄铁 星纹 钥匙 星纹");
         let prepared = PreparedQuery::new(&q_tokens);
-        assert_eq!(prepared.unique_tokens, vec!["玄", "铁", "星", "纹", "钥", "匙"]);
+        assert_eq!(
+            prepared.unique_tokens,
+            vec!["玄", "铁", "星", "纹", "钥", "匙"]
+        );
         assert_eq!(prepared.bigrams.len(), q_tokens.len() - 1);
 
         let w_tokens = tokenize_for_rerank("密室中林渊取出了玄铁星纹钥匙，又拭去灰尘。");
@@ -859,7 +864,10 @@ mod tests {
         let single_q = tokenize_for_rerank("钥匙");
         let prep_single = PreparedQuery::new(&single_q);
         assert_eq!(
-            (score_token_window(&single_q, &w_tokens) - score_token_window_prepared(&prep_single, &w_tokens)).abs() < 1e-12,
+            (score_token_window(&single_q, &w_tokens)
+                - score_token_window_prepared(&prep_single, &w_tokens))
+            .abs()
+                < 1e-12,
             true
         );
 

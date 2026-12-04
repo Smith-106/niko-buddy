@@ -59,17 +59,23 @@ pub fn collect_unique_codepoints(texts: &[&str]) -> Vec<u32> {
 }
 
 fn read_u16(data: &[u8], off: usize) -> Result<u16, String> {
-    let b = data.get(off..off + 2).ok_or_else(|| format!("SFNT read_u16 OOB at {off}"))?;
+    let b = data
+        .get(off..off + 2)
+        .ok_or_else(|| format!("SFNT read_u16 OOB at {off}"))?;
     Ok(u16::from_be_bytes([b[0], b[1]]))
 }
 
 fn read_i16(data: &[u8], off: usize) -> Result<i16, String> {
-    let b = data.get(off..off + 2).ok_or_else(|| format!("SFNT read_i16 OOB at {off}"))?;
+    let b = data
+        .get(off..off + 2)
+        .ok_or_else(|| format!("SFNT read_i16 OOB at {off}"))?;
     Ok(i16::from_be_bytes([b[0], b[1]]))
 }
 
 fn read_u32(data: &[u8], off: usize) -> Result<u32, String> {
-    let b = data.get(off..off + 4).ok_or_else(|| format!("SFNT read_u32 OOB at {off}"))?;
+    let b = data
+        .get(off..off + 4)
+        .ok_or_else(|| format!("SFNT read_u32 OOB at {off}"))?;
     Ok(u32::from_be_bytes([b[0], b[1], b[2], b[3]]))
 }
 
@@ -91,16 +97,26 @@ fn parse_sfnt_directory(font: &[u8]) -> Result<(u32, Vec<TableSpan>), String> {
         let tag = [font[rec], font[rec + 1], font[rec + 2], font[rec + 3]];
         let offset = read_u32(font, rec + 8)? as usize;
         let length = read_u32(font, rec + 12)? as usize;
-        if offset.checked_add(length).is_none_or(|end| end > font.len()) {
+        if offset
+            .checked_add(length)
+            .is_none_or(|end| end > font.len())
+        {
             return Err(format!("SFNT table {:?} out of bounds", tag));
         }
-        tables.push(TableSpan { tag, offset, length });
+        tables.push(TableSpan {
+            tag,
+            offset,
+            length,
+        });
     }
     Ok((version, tables))
 }
 
 fn find_table<'a>(font: &'a [u8], tables: &[TableSpan], tag: &[u8; 4]) -> Option<&'a [u8]> {
-    tables.iter().find(|t| &t.tag == tag).map(|t| &font[t.offset..t.offset + t.length])
+    tables
+        .iter()
+        .find(|t| &t.tag == tag)
+        .map(|t| &font[t.offset..t.offset + t.length])
 }
 
 fn cmap_priority(platform_id: u16, encoding_id: u16) -> u8 {
@@ -120,7 +136,7 @@ fn lookup_cmap_format4(sub: &[u8], cp: u32) -> Result<u16, String> {
     }
     let code = cp as u16;
     let seg_x2 = read_u16(sub, 6)? as usize;
-    if seg_x2 < 2 || seg_x2 % 2 != 0 {
+    if seg_x2 < 2 || !seg_x2.is_multiple_of(2) {
         return Err("Invalid cmap format 4 segCountX2".into());
     }
     let (end_off, start_off, delta_off, range_off) =
@@ -155,7 +171,11 @@ fn lookup_cmap_format4(sub: &[u8], cp: u32) -> Result<u16, String> {
         .and_then(|v| v.checked_add((code - start) as usize * 2))
         .ok_or("cmap format 4 glyphIdArray overflow")?;
     let raw_gid = read_u16(sub, glyph_off)?;
-    Ok(if raw_gid == 0 { 0 } else { raw_gid.wrapping_add(delta as u16) })
+    Ok(if raw_gid == 0 {
+        0
+    } else {
+        raw_gid.wrapping_add(delta as u16)
+    })
 }
 
 fn lookup_cmap_format12(sub: &[u8], cp: u32) -> Result<u16, String> {
@@ -163,7 +183,10 @@ fn lookup_cmap_format12(sub: &[u8], cp: u32) -> Result<u16, String> {
         return Err("cmap format 12 header truncated".into());
     }
     let num_groups = read_u32(sub, 12)? as usize;
-    if 16usize.checked_add(num_groups.saturating_mul(12)).is_none_or(|e| e > sub.len()) {
+    if 16usize
+        .checked_add(num_groups.saturating_mul(12))
+        .is_none_or(|e| e > sub.len())
+    {
         return Err("cmap format 12 groups truncated".into());
     }
     let (mut lo, mut hi) = (0usize, num_groups);
@@ -176,7 +199,9 @@ fn lookup_cmap_format12(sub: &[u8], cp: u32) -> Result<u16, String> {
         } else if cp > end_cp {
             lo = mid + 1;
         } else {
-            let gid = read_u32(sub, rec + 8)?.checked_add(cp - start_cp).ok_or("cmap f12 gid overflow")?;
+            let gid = read_u32(sub, rec + 8)?
+                .checked_add(cp - start_cp)
+                .ok_or("cmap f12 gid overflow")?;
             return Ok(u16::try_from(gid).unwrap_or(0));
         }
     }
@@ -184,7 +209,11 @@ fn lookup_cmap_format12(sub: &[u8], cp: u32) -> Result<u16, String> {
 }
 
 /// 经 `cmap` Format 12 / Format 4 将 Unicode 码点映射为有效非零 GID 集合。
-pub fn resolve_cmap_glyphs(cmap: &[u8], num_glyphs: u16, codepoints: &[u32]) -> Result<BTreeSet<u16>, String> {
+pub fn resolve_cmap_glyphs(
+    cmap: &[u8],
+    num_glyphs: u16,
+    codepoints: &[u32],
+) -> Result<BTreeSet<u16>, String> {
     if cmap.len() < 4 {
         return Err("cmap table truncated".into());
     }
@@ -195,7 +224,11 @@ pub fn resolve_cmap_glyphs(cmap: &[u8], num_glyphs: u16, codepoints: &[u32]) -> 
     let (mut f12_subs, mut f4_subs) = (Vec::new(), Vec::new());
     for i in 0..num_subtables {
         let rec = 4 + i * 8;
-        let (pid, eid, sub_off) = (read_u16(cmap, rec)?, read_u16(cmap, rec + 2)?, read_u32(cmap, rec + 4)? as usize);
+        let (pid, eid, sub_off) = (
+            read_u16(cmap, rec)?,
+            read_u16(cmap, rec + 2)?,
+            read_u32(cmap, rec + 4)? as usize,
+        );
         if sub_off + 2 > cmap.len() {
             continue;
         }
@@ -214,12 +247,16 @@ pub fn resolve_cmap_glyphs(cmap: &[u8], num_glyphs: u16, codepoints: &[u32]) -> 
         let mut gid = 0u16;
         for &(_, off) in &f12_subs {
             gid = lookup_cmap_format12(&cmap[off..], cp)?;
-            if gid != 0 { break; }
+            if gid != 0 {
+                break;
+            }
         }
         if gid == 0 && cp <= 0xFFFF {
             for &(_, off) in &f4_subs {
                 gid = lookup_cmap_format4(&cmap[off..], cp)?;
-                if gid != 0 { break; }
+                if gid != 0 {
+                    break;
+                }
             }
         }
         if gid != 0 && gid < num_glyphs {
@@ -229,14 +266,23 @@ pub fn resolve_cmap_glyphs(cmap: &[u8], num_glyphs: u16, codepoints: &[u32]) -> 
     Ok(mapped)
 }
 
-fn parse_loca_offsets(loca: &[u8], num_glyphs: usize, short_fmt: bool, glyf_len: usize) -> Result<Vec<usize>, String> {
+fn parse_loca_offsets(
+    loca: &[u8],
+    num_glyphs: usize,
+    short_fmt: bool,
+    glyf_len: usize,
+) -> Result<Vec<usize>, String> {
     let need = (num_glyphs + 1) * if short_fmt { 2 } else { 4 };
     if loca.len() < need {
         return Err(format!("loca table too short ({} < {need})", loca.len()));
     }
     let mut offsets = Vec::with_capacity(num_glyphs + 1);
     for i in 0..=num_glyphs {
-        let off = if short_fmt { (read_u16(loca, i * 2)? as usize) * 2 } else { read_u32(loca, i * 4)? as usize };
+        let off = if short_fmt {
+            (read_u16(loca, i * 2)? as usize) * 2
+        } else {
+            read_u32(loca, i * 4)? as usize
+        };
         if offsets.last().is_some_and(|&prev| off < prev) || off > glyf_len {
             return Err("loca offsets invalid or exceed glyf length".into());
         }
@@ -245,23 +291,44 @@ fn parse_loca_offsets(loca: &[u8], num_glyphs: usize, short_fmt: bool, glyf_len:
     Ok(offsets)
 }
 
-fn expand_composite_glyphs(glyf: &[u8], offsets: &[usize], retained: &mut BTreeSet<u16>, num_glyphs: u16) -> Result<(), String> {
+fn expand_composite_glyphs(
+    glyf: &[u8],
+    offsets: &[usize],
+    retained: &mut BTreeSet<u16>,
+    num_glyphs: u16,
+) -> Result<(), String> {
     let mut queue: VecDeque<u16> = retained.iter().copied().collect();
     while let Some(gid) = queue.pop_front() {
         let idx = gid as usize;
-        if idx + 1 >= offsets.len() { continue; }
+        if idx + 1 >= offsets.len() {
+            continue;
+        }
         let (start, end) = (offsets[idx], offsets[idx + 1]);
-        if end.saturating_sub(start) < 10 || read_i16(glyf, start)? >= 0 { continue; }
+        if end.saturating_sub(start) < 10 || read_i16(glyf, start)? >= 0 {
+            continue;
+        }
         let mut pos = start + 10;
         while pos + 4 <= end {
             let (flags, comp_gid) = (read_u16(glyf, pos)?, read_u16(glyf, pos + 2)?);
             pos += 4 + if (flags & 0x0001) != 0 { 4 } else { 2 };
-            pos += if (flags & 0x0008) != 0 { 2 } else if (flags & 0x0040) != 0 { 4 } else if (flags & 0x0080) != 0 { 8 } else { 0 };
-            if pos > end { return Err(format!("composite glyph {gid} truncated")); }
+            pos += if (flags & 0x0008) != 0 {
+                2
+            } else if (flags & 0x0040) != 0 {
+                4
+            } else if (flags & 0x0080) != 0 {
+                8
+            } else {
+                0
+            };
+            if pos > end {
+                return Err(format!("composite glyph {gid} truncated"));
+            }
             if comp_gid < num_glyphs && retained.insert(comp_gid) {
                 queue.push_back(comp_gid);
             }
-            if (flags & 0x0020) == 0 { break; }
+            if (flags & 0x0020) == 0 {
+                break;
+            }
         }
     }
     Ok(())
@@ -269,13 +336,13 @@ fn expand_composite_glyphs(glyf: &[u8], offsets: &[usize], retained: &mut BTreeS
 
 fn compute_sfnt_checksum(data: &[u8]) -> u32 {
     let mut sum = 0u32;
-    let mut chunks = data.chunks_exact(4);
-    for c in &mut chunks {
-        sum = sum.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]]));
+    let (chunks, remainder) = data.as_chunks::<4>();
+    for c in chunks {
+        sum = sum.wrapping_add(u32::from_be_bytes(*c));
     }
-    if !chunks.remainder().is_empty() {
+    if !remainder.is_empty() {
         let mut tail = [0u8; 4];
-        tail[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+        tail[..remainder.len()].copy_from_slice(remainder);
         sum = sum.wrapping_add(u32::from_be_bytes(tail));
     }
     sum
@@ -284,26 +351,38 @@ fn compute_sfnt_checksum(data: &[u8]) -> u32 {
 fn assemble_sfnt(sfnt_version: u32, mut tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
     tables.sort_by_key(|t| t.0);
     if let Some((_, head)) = tables.iter_mut().find(|(tag, _)| tag == b"head") {
-        if head.len() >= 12 { head[8..12].copy_from_slice(&[0, 0, 0, 0]); }
+        if head.len() >= 12 {
+            head[8..12].copy_from_slice(&[0, 0, 0, 0]);
+        }
     }
     let num_tables = tables.len() as u16;
-    let entry_selector = if num_tables > 0 { num_tables.ilog2() as u16 } else { 0 };
+    let entry_selector = if num_tables > 0 {
+        num_tables.ilog2() as u16
+    } else {
+        0
+    };
     let search_range = (1u16 << entry_selector) * 16;
     let range_shift = num_tables * 16 - search_range;
 
     let mut out = Vec::new();
-    for val in [sfnt_version] { out.extend_from_slice(&val.to_be_bytes()); }
-    for val in [num_tables, search_range, entry_selector, range_shift] { out.extend_from_slice(&val.to_be_bytes()); }
+    out.extend_from_slice(&sfnt_version.to_be_bytes());
+    for val in [num_tables, search_range, entry_selector, range_shift] {
+        out.extend_from_slice(&val.to_be_bytes());
+    }
     let dir_base = out.len();
     out.resize(dir_base + tables.len() * 16, 0);
 
     let mut head_file_off = None;
     for (idx, (tag, data)) in tables.into_iter().enumerate() {
         let table_off = out.len();
-        if &tag == b"head" { head_file_off = Some(table_off); }
+        if &tag == b"head" {
+            head_file_off = Some(table_off);
+        }
         let (checksum, len) = (compute_sfnt_checksum(&data), data.len() as u32);
         out.extend_from_slice(&data);
-        while out.len() % 4 != 0 { out.push(0); }
+        while out.len() % 4 != 0 {
+            out.push(0);
+        }
         let rec = dir_base + idx * 16;
         out[rec..rec + 4].copy_from_slice(&tag);
         out[rec + 4..rec + 8].copy_from_slice(&checksum.to_be_bytes());
@@ -340,7 +419,9 @@ pub fn subset_ttf_font_bytes(font: &[u8], texts: &[&str]) -> Result<TtfSubsetOut
     let codepoints = collect_unique_codepoints(texts);
     let mapped = resolve_cmap_glyphs(cmap, num_glyphs, &codepoints)?;
     let mut retained = mapped.clone();
-    if num_glyphs > 0 { retained.insert(0); }
+    if num_glyphs > 0 {
+        retained.insert(0);
+    }
     expand_composite_glyphs(glyf, &orig_offsets, &mut retained, num_glyphs)?;
 
     let (mut new_glyf, mut new_offsets) = (Vec::new(), Vec::with_capacity(num_glyphs as usize + 1));
@@ -349,7 +430,9 @@ pub fn subset_ttf_font_bytes(font: &[u8], texts: &[&str]) -> Result<TtfSubsetOut
         let (start, end) = (orig_offsets[gid], orig_offsets[gid + 1]);
         if retained.contains(&(gid as u16)) && start < end {
             new_glyf.extend_from_slice(&glyf[start..end]);
-            while new_glyf.len() % 4 != 0 { new_glyf.push(0); }
+            while new_glyf.len() % 4 != 0 {
+                new_glyf.push(0);
+            }
         }
     }
     new_offsets.push(new_glyf.len());
@@ -357,20 +440,31 @@ pub fn subset_ttf_font_bytes(font: &[u8], texts: &[&str]) -> Result<TtfSubsetOut
     let use_short_loca = loc_fmt == 0 && (new_glyf.len() / 2) <= u16::MAX as usize;
     let mut new_loca = Vec::with_capacity(new_offsets.len() * if use_short_loca { 2 } else { 4 });
     for off in new_offsets {
-        if use_short_loca { new_loca.extend_from_slice(&((off / 2) as u16).to_be_bytes()); }
-        else { new_loca.extend_from_slice(&(off as u32).to_be_bytes()); }
+        if use_short_loca {
+            new_loca.extend_from_slice(&((off / 2) as u16).to_be_bytes());
+        } else {
+            new_loca.extend_from_slice(&(off as u32).to_be_bytes());
+        }
     }
 
-    let rebuilt = spans.iter().map(|s| {
-        let payload = if &s.tag == b"glyf" { new_glyf.clone() }
-        else if &s.tag == b"loca" { new_loca.clone() }
-        else if &s.tag == b"head" {
-            let mut h = font[s.offset..s.offset + s.length].to_vec();
-            h[50..52].copy_from_slice(&(if use_short_loca { 0i16 } else { 1i16 }).to_be_bytes());
-            h
-        } else { font[s.offset..s.offset + s.length].to_vec() };
-        (s.tag, payload)
-    }).collect();
+    let rebuilt = spans
+        .iter()
+        .map(|s| {
+            let payload = if &s.tag == b"glyf" {
+                new_glyf.clone()
+            } else if &s.tag == b"loca" {
+                new_loca.clone()
+            } else if &s.tag == b"head" {
+                let mut h = font[s.offset..s.offset + s.length].to_vec();
+                h[50..52]
+                    .copy_from_slice(&(if use_short_loca { 0i16 } else { 1i16 }).to_be_bytes());
+                h
+            } else {
+                font[s.offset..s.offset + s.length].to_vec()
+            };
+            (s.tag, payload)
+        })
+        .collect();
 
     let subset_bytes = assemble_sfnt(version, rebuilt);
     let (orig_len, sub_len) = (font.len() as u64, subset_bytes.len() as u64);
@@ -383,7 +477,11 @@ pub fn subset_ttf_font_bytes(font: &[u8], texts: &[&str]) -> Result<TtfSubsetOut
             original_bytes: orig_len,
             subset_bytes: sub_len,
             bytes_saved: saved,
-            reduction_ratio: if orig_len > 0 { saved as f64 / orig_len as f64 } else { 0.0 },
+            reduction_ratio: if orig_len > 0 {
+                saved as f64 / orig_len as f64
+            } else {
+                0.0
+            },
             unique_codepoints: codepoints.len(),
             mapped_glyphs: mapped.len(),
             retained_glyphs: retained.len(),
@@ -420,7 +518,9 @@ pub fn inspect_or_subset_font_bytes_with_bytes(
     }
     let maxp = find_table(font, &spans, b"maxp").ok_or("Missing maxp table")?;
     let cmap = find_table(font, &spans, b"cmap").ok_or("Missing cmap table")?;
-    if maxp.len() < 6 { return Err("maxp table truncated".into()); }
+    if maxp.len() < 6 {
+        return Err("maxp table truncated".into());
+    }
     let num_glyphs = read_u16(maxp, 4)?;
     let codepoints = collect_unique_codepoints(texts);
     let mapped = resolve_cmap_glyphs(cmap, num_glyphs, &codepoints)?;
@@ -437,14 +537,20 @@ pub fn inspect_or_subset_font_bytes_with_bytes(
             mapped_glyphs: mapped.len(),
             retained_glyphs: num_glyphs as usize,
             total_glyphs: num_glyphs as usize,
-            fallback_reason: Some("CFF/OTF outlines retained unmodified; cmap/glyph coverage telemetry collected".into()),
+            fallback_reason: Some(
+                "CFF/OTF outlines retained unmodified; cmap/glyph coverage telemetry collected"
+                    .into(),
+            ),
         },
         None,
     ))
 }
 
 /// 统一字体分析与子集化入口：TrueType 执行真实 `glyf`/`loca` 子集化；CFF/OTF（`OTTO`）显式回退并统计真实覆盖。
-pub fn inspect_or_subset_font_bytes(font: &[u8], texts: &[&str]) -> Result<PdfFontSubsetReport, String> {
+pub fn inspect_or_subset_font_bytes(
+    font: &[u8],
+    texts: &[&str],
+) -> Result<PdfFontSubsetReport, String> {
     inspect_or_subset_font_bytes_with_bytes(font, texts).map(|(report, _)| report)
 }
 
@@ -453,12 +559,16 @@ pub fn inspect_or_subset_font_file_with_bytes(
     font_path: &Path,
     texts: &[&str],
 ) -> Result<(PdfFontSubsetReport, Option<Vec<u8>>), String> {
-    let bytes = std::fs::read(font_path).map_err(|e| format!("read font '{}' failed: {e}", font_path.display()))?;
+    let bytes = std::fs::read(font_path)
+        .map_err(|e| format!("read font '{}' failed: {e}", font_path.display()))?;
     inspect_or_subset_font_bytes_with_bytes(&bytes, texts)
 }
 
 /// 从磁盘字体文件采集子集化或 CFF/OTF 覆盖遥测。
-pub fn inspect_or_subset_font_file(font_path: &Path, texts: &[&str]) -> Result<PdfFontSubsetReport, String> {
+pub fn inspect_or_subset_font_file(
+    font_path: &Path,
+    texts: &[&str],
+) -> Result<PdfFontSubsetReport, String> {
     inspect_or_subset_font_file_with_bytes(font_path, texts).map(|(report, _)| report)
 }
 
@@ -472,13 +582,21 @@ mod tests {
         let seg_count = sorted_bmp.len() + 1;
         let seg_x2 = (seg_count * 2) as u16;
         let mut sub_f4 = Vec::new();
-        for w in [4u16, 0, 0, seg_x2, 0, 0, 0] { sub_f4.extend_from_slice(&w.to_be_bytes()); }
-        for &(cp, _) in &sorted_bmp { sub_f4.extend_from_slice(&cp.to_be_bytes()); }
+        for w in [4u16, 0, 0, seg_x2, 0, 0, 0] {
+            sub_f4.extend_from_slice(&w.to_be_bytes());
+        }
+        for &(cp, _) in &sorted_bmp {
+            sub_f4.extend_from_slice(&cp.to_be_bytes());
+        }
         sub_f4.extend_from_slice(&0xFFFFu16.to_be_bytes());
         sub_f4.extend_from_slice(&0u16.to_be_bytes());
-        for &(cp, _) in &sorted_bmp { sub_f4.extend_from_slice(&cp.to_be_bytes()); }
+        for &(cp, _) in &sorted_bmp {
+            sub_f4.extend_from_slice(&cp.to_be_bytes());
+        }
         sub_f4.extend_from_slice(&0xFFFFu16.to_be_bytes());
-        for &(cp, gid) in &sorted_bmp { sub_f4.extend_from_slice(&((gid as i32 - cp as i32) as i16).to_be_bytes()); }
+        for &(cp, gid) in &sorted_bmp {
+            sub_f4.extend_from_slice(&((gid as i32 - cp as i32) as i16).to_be_bytes());
+        }
         sub_f4.extend_from_slice(&1i16.to_be_bytes());
         sub_f4.resize(sub_f4.len() + seg_count * 2, 0);
         let f4_len = sub_f4.len() as u16;
@@ -514,21 +632,29 @@ mod tests {
             cmap.extend_from_slice(&f12_off.to_be_bytes());
         }
         cmap.extend_from_slice(&sub_f4);
-        if has_f12 { cmap.extend_from_slice(&sub_f12); }
+        if has_f12 {
+            cmap.extend_from_slice(&sub_f12);
+        }
         cmap
     }
 
     fn simple_glyph_bytes(payload_len: usize, fill: u8) -> Vec<u8> {
         let mut g = Vec::with_capacity(payload_len.max(12));
-        for v in [1i16, 0, 0, 100, 100] { g.extend_from_slice(&v.to_be_bytes()); }
+        for v in [1i16, 0, 0, 100, 100] {
+            g.extend_from_slice(&v.to_be_bytes());
+        }
         g.resize(payload_len.max(12), fill);
-        while g.len() % 4 != 0 { g.push(0); }
+        while g.len() % 4 != 0 {
+            g.push(0);
+        }
         g
     }
 
     fn composite_glyph_bytes(comp_gid: u16) -> Vec<u8> {
         let mut g = Vec::new();
-        for v in [-1i16, 0, 0, 100, 100] { g.extend_from_slice(&v.to_be_bytes()); }
+        for v in [-1i16, 0, 0, 100, 100] {
+            g.extend_from_slice(&v.to_be_bytes());
+        }
         g.extend_from_slice(&0x0002u16.to_be_bytes());
         g.extend_from_slice(&comp_gid.to_be_bytes());
         g.extend_from_slice(&0i16.to_be_bytes());
@@ -544,16 +670,24 @@ mod tests {
             composite_glyph_bytes(5),
             simple_glyph_bytes(120, 0x50),
         ];
-        for i in 0..10u8 { glyphs.push(simple_glyph_bytes(1024, 0xA0 + i)); }
+        for i in 0..10u8 {
+            glyphs.push(simple_glyph_bytes(1024, 0xA0 + i));
+        }
         let num_glyphs = glyphs.len() as u16;
         let (mut glyf, mut offsets) = (Vec::new(), Vec::new());
-        for g in &glyphs { offsets.push(glyf.len()); glyf.extend_from_slice(g); }
+        for g in &glyphs {
+            offsets.push(glyf.len());
+            glyf.extend_from_slice(g);
+        }
         offsets.push(glyf.len());
 
         let mut loca = Vec::new();
         for off in &offsets {
-            if short_loca { loca.extend_from_slice(&((*off / 2) as u16).to_be_bytes()); }
-            else { loca.extend_from_slice(&(*off as u32).to_be_bytes()); }
+            if short_loca {
+                loca.extend_from_slice(&((*off / 2) as u16).to_be_bytes());
+            } else {
+                loca.extend_from_slice(&(*off as u32).to_be_bytes());
+            }
         }
         let mut head = vec![0u8; 54];
         head[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
@@ -564,8 +698,20 @@ mod tests {
         maxp[0..4].copy_from_slice(&0x0001_0000u32.to_be_bytes());
         maxp[4..6].copy_from_slice(&num_glyphs.to_be_bytes());
 
-        let cmap = build_synthetic_cmap(&[(0x0041, 1), (0x4E2D, 2), (0x4E2E, 4), (0x9000, 6)], &[(0x1F600, 3)]);
-        assemble_sfnt(0x0001_0000, vec![(*b"cmap", cmap), (*b"glyf", glyf), (*b"head", head), (*b"loca", loca), (*b"maxp", maxp)])
+        let cmap = build_synthetic_cmap(
+            &[(0x0041, 1), (0x4E2D, 2), (0x4E2E, 4), (0x9000, 6)],
+            &[(0x1F600, 3)],
+        );
+        assemble_sfnt(
+            0x0001_0000,
+            vec![
+                (*b"cmap", cmap),
+                (*b"glyf", glyf),
+                (*b"head", head),
+                (*b"loca", loca),
+                (*b"maxp", maxp),
+            ],
+        )
     }
 
     fn build_synthetic_otf() -> Vec<u8> {
@@ -575,12 +721,23 @@ mod tests {
         maxp[0..4].copy_from_slice(&0x0000_5000u32.to_be_bytes());
         maxp[4..6].copy_from_slice(&12u16.to_be_bytes());
         let cmap = build_synthetic_cmap(&[(0x0041, 1), (0x4E2D, 2)], &[(0x1F600, 3)]);
-        assemble_sfnt(SFNT_TAG_OTTO, vec![(*b"CFF ", vec![1, 0, 4, 1, 0, 0, 0, 0]), (*b"cmap", cmap), (*b"head", head), (*b"maxp", maxp)])
+        assemble_sfnt(
+            SFNT_TAG_OTTO,
+            vec![
+                (*b"CFF ", vec![1, 0, 4, 1, 0, 0, 0, 0]),
+                (*b"cmap", cmap),
+                (*b"head", head),
+                (*b"maxp", maxp),
+            ],
+        )
     }
 
     #[test]
     fn collects_deduplicated_sorted_unicode_codepoints() {
-        assert_eq!(collect_unique_codepoints(&["中A中😀", "A中!"]), vec![0x0021, 0x0041, 0x4E2D, 0x1F600]);
+        assert_eq!(
+            collect_unique_codepoints(&["中A中😀", "A中!"]),
+            vec![0x0021, 0x0041, 0x4E2D, 0x1F600]
+        );
     }
 
     #[test]
@@ -600,9 +757,14 @@ mod tests {
             let head = find_table(&out.subset_bytes, &spans, b"head").unwrap();
             let loca = find_table(&out.subset_bytes, &spans, b"loca").unwrap();
             let glyf = find_table(&out.subset_bytes, &spans, b"glyf").unwrap();
-            let offs = parse_loca_offsets(loca, 16, read_i16(head, 50).unwrap() == 0, glyf.len()).unwrap();
-            for gid in 0..=5 { assert!(offs[gid + 1] > offs[gid]); }
-            for gid in 6..16 { assert_eq!(offs[gid + 1], offs[gid]); }
+            let offs =
+                parse_loca_offsets(loca, 16, read_i16(head, 50).unwrap() == 0, glyf.len()).unwrap();
+            for gid in 0..=5 {
+                assert!(offs[gid + 1] > offs[gid]);
+            }
+            for gid in 6..16 {
+                assert_eq!(offs[gid + 1], offs[gid]);
+            }
         }
     }
 
@@ -618,7 +780,11 @@ mod tests {
         assert_eq!(report.unique_codepoints, 7);
         assert_eq!(report.mapped_glyphs, 3);
         assert_eq!(report.total_glyphs, 12);
-        assert!(report.fallback_reason.as_deref().unwrap_or("").contains("CFF/OTF"));
+        assert!(report
+            .fallback_reason
+            .as_deref()
+            .unwrap_or("")
+            .contains("CFF/OTF"));
     }
 
     #[test]

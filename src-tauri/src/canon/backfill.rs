@@ -707,9 +707,7 @@ pub async fn purge_archived_canon_vectors(project_path: &str) -> Result<usize, S
         vec_table
             .delete(&format!("entity_id IN ({id_list})"))
             .await
-            .map_err(|e| {
-                format!("Delete archived entity vectors in {CANON_TABLE_VECTORS}: {e}")
-            })?;
+            .map_err(|e| format!("Delete archived entity vectors in {CANON_TABLE_VECTORS}: {e}"))?;
     }
 
     let after = vec_table

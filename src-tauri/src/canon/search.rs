@@ -65,11 +65,11 @@ use crate::canon::store_state::{
 use crate::canon::types::{CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode};
 
 // M1-2 / T32: retrieval scoring pure layer in `search_scoring.rs` (re-exported for API stability).
+#[cfg(test)]
+pub use super::search_scoring::{decay, WindowDecayTable};
 pub use super::search_scoring::{
     ndcg_at_k, rrf_fuse, window_decay, FusedResult, RecallItem, RecallSource, SearchConfig,
 };
-#[cfg(test)]
-pub use super::search_scoring::{decay, WindowDecayTable};
 
 // ──────────────────────────────────────────────────────────────────────────
 // α/β 参数扫（T32：Niko Buddy 召回池重调参；形式不换，非照搬 graphiti）
@@ -391,7 +391,9 @@ pub const DEFAULT_GRAPH_MAX_NODES: usize = 512;
 /// 带预算限制的图邻域遍历结果（显式声明截断与原因）。
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GraphTraversalResult {
-    pub nodes: Vec<String>, pub truncated: bool, pub truncation_reason: Option<String>,
+    pub nodes: Vec<String>,
+    pub truncated: bool,
+    pub truncation_reason: Option<String>,
 }
 
 /// 读侧内存图：由「时态 + 认知轴过滤后」的边集物化。存储语义零改动。
@@ -474,16 +476,38 @@ impl CanonGraph {
     }
 
     /// 带时间预算与节点上限的 BFS 图邻域检索（默认 `500ms` 硬预算）。
-    pub fn bfs_depth_with_budget(&self, start: &str, max_depth: u32, budget_ms: Option<u64>, max_nodes: Option<usize>) -> GraphTraversalResult {
+    pub fn bfs_depth_with_budget(
+        &self,
+        start: &str,
+        max_depth: u32,
+        budget_ms: Option<u64>,
+        max_nodes: Option<usize>,
+    ) -> GraphTraversalResult {
         let budget = std::time::Duration::from_millis(budget_ms.unwrap_or(DEFAULT_GRAPH_BUDGET_MS));
         let started = std::time::Instant::now();
-        self.bfs_depth_with_budget_hook(start, max_depth, budget_ms, max_nodes, || started.elapsed() >= budget)
+        self.bfs_depth_with_budget_hook(start, max_depth, budget_ms, max_nodes, || {
+            started.elapsed() >= budget
+        })
     }
 
     /// 可注入超时判断的图邻域检索实现（便于单测确定性覆盖预算与上限降级）。
-    pub fn bfs_depth_with_budget_hook<F>(&self, start: &str, max_depth: u32, budget_ms: Option<u64>, max_nodes: Option<usize>, mut is_timed_out: F) -> GraphTraversalResult where F: FnMut() -> bool {
+    pub fn bfs_depth_with_budget_hook<F>(
+        &self,
+        start: &str,
+        max_depth: u32,
+        budget_ms: Option<u64>,
+        max_nodes: Option<usize>,
+        mut is_timed_out: F,
+    ) -> GraphTraversalResult
+    where
+        F: FnMut() -> bool,
+    {
         if !self.adjacency.contains_key(start) {
-            return GraphTraversalResult { nodes: Vec::new(), truncated: false, truncation_reason: None };
+            return GraphTraversalResult {
+                nodes: Vec::new(),
+                truncated: false,
+                truncation_reason: None,
+            };
         }
         let budget_label = budget_ms.unwrap_or(DEFAULT_GRAPH_BUDGET_MS);
         let cap = max_nodes.unwrap_or(DEFAULT_GRAPH_MAX_NODES).max(1);
@@ -491,17 +515,25 @@ impl CanonGraph {
         let mut frontier: VecDeque<(&str, u32)> = VecDeque::from([(start, 0)]);
         let (mut truncated, mut truncation_reason) = (false, None);
         'bfs: while let Some((node, depth)) = frontier.pop_front() {
-            if depth >= max_depth { continue; }
+            if depth >= max_depth {
+                continue;
+            }
             if is_timed_out() {
                 truncated = true;
-                truncation_reason = Some(format!("graph neighborhood traversal exceeded {budget_label}ms budget"));
+                truncation_reason = Some(format!(
+                    "graph neighborhood traversal exceeded {budget_label}ms budget"
+                ));
                 break;
             }
             for nxt in &self.adjacency[node] {
-                if visited.contains(nxt.as_str()) { continue; }
+                if visited.contains(nxt.as_str()) {
+                    continue;
+                }
                 if visited.len() >= cap {
                     truncated = true;
-                    truncation_reason = Some(format!("graph neighborhood traversal reached node limit ({cap})"));
+                    truncation_reason = Some(format!(
+                        "graph neighborhood traversal reached node limit ({cap})"
+                    ));
                     break 'bfs;
                 }
                 visited.insert(nxt.as_str());
@@ -510,7 +542,11 @@ impl CanonGraph {
         }
         let mut nodes: Vec<String> = visited.into_iter().map(str::to_string).collect();
         nodes.sort();
-        GraphTraversalResult { nodes, truncated, truncation_reason }
+        GraphTraversalResult {
+            nodes,
+            truncated,
+            truncation_reason,
+        }
     }
 
     /// 连通分量（无向投影）：返回每组的节点 id 列表（组内字典序，组间按首元字典序）。
@@ -1260,21 +1296,35 @@ mod tests {
     #[test]
     fn engine_search_with_temporal_proximity_discounts_invalidated_and_zeros_retracted() {
         let engine = CanonSearchEngine::default();
-        let mut active_edge = CanonEdge::new("active-1", "hero", "jade", "holds", EdgeKind::WorldFact);
+        let mut active_edge =
+            CanonEdge::new("active-1", "hero", "jade", "holds", EdgeKind::WorldFact);
         active_edge.valid_at = Some(8);
         active_edge.source_chapter = Some(8);
 
-        let mut invalidated_edge =
-            CanonEdge::new("story-inv-1", "hero", "old-sword", "holds", EdgeKind::WorldFact);
+        let mut invalidated_edge = CanonEdge::new(
+            "story-inv-1",
+            "hero",
+            "old-sword",
+            "holds",
+            EdgeKind::WorldFact,
+        );
         invalidated_edge.valid_at = Some(8);
         invalidated_edge.source_chapter = Some(8);
         crate::canon::bitemporal::invalidate_in_story(&mut invalidated_edge, 9).unwrap();
 
-        let mut retracted_edge =
-            CanonEdge::new("retracted-1", "hero", "retcon", "holds", EdgeKind::WorldFact);
+        let mut retracted_edge = CanonEdge::new(
+            "retracted-1",
+            "hero",
+            "retcon",
+            "holds",
+            EdgeKind::WorldFact,
+        );
         retracted_edge.valid_at = Some(9);
         retracted_edge.source_chapter = Some(9);
-        assert!(crate::canon::bitemporal::retract_transaction(&mut retracted_edge, 2_000));
+        assert!(crate::canon::bitemporal::retract_transaction(
+            &mut retracted_edge,
+            2_000
+        ));
 
         let mut edge_map = HashMap::new();
         edge_map.insert(active_edge.id.clone(), active_edge);

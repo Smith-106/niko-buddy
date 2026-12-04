@@ -829,12 +829,8 @@ async fn expand_graph_neighborhood_within_budget(
             .as_millis()
             .max(1)
             .min(u64::MAX as u128) as u64;
-        let res = graph.bfs_depth_with_budget(
-            seed,
-            2,
-            Some(remaining_ms),
-            Some(DEFAULT_GRAPH_MAX_NODES),
-        );
+        let res =
+            graph.bfs_depth_with_budget(seed, 2, Some(remaining_ms), Some(DEFAULT_GRAPH_MAX_NODES));
         for node in res.nodes {
             if !seed_set.contains(node.as_str()) && neighbor_set.insert(node.clone()) {
                 neighbor_ids.push(node);
@@ -1116,10 +1112,7 @@ pub async fn canon_search_with_budget_and_embedding_impl(
         top_k,
     );
 
-    let allow_entity_graph = !matches!(
-        entity_type_norm.as_deref(),
-        Some("episode") | Some("edge")
-    );
+    let allow_entity_graph = !matches!(entity_type_norm.as_deref(), Some("episode") | Some("edge"));
     let graph_outcome = if allow_entity_graph {
         expand_graph_neighborhood_within_budget(
             &store,
@@ -1148,7 +1141,12 @@ pub async fn canon_search_with_budget_and_embedding_impl(
     .await?;
 
     if !graph_outcome.truncated {
-        state.put_cached_search(&project_id, cache_key, bundle.fused_kept, bundle.hits.clone());
+        state.put_cached_search(
+            &project_id,
+            cache_key,
+            bundle.fused_kept,
+            bundle.hits.clone(),
+        );
     }
 
     Ok(CanonSearchResponse {
@@ -1175,10 +1173,8 @@ mod tests {
             .unwrap()
             .as_nanos();
         let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-        let p = std::env::temp_dir().join(format!(
-            "niko-canon-core-{}-{ts}-{id}",
-            std::process::id()
-        ));
+        let p =
+            std::env::temp_dir().join(format!("niko-canon-core-{}-{ts}-{id}", std::process::id()));
         std::fs::create_dir_all(&p).unwrap();
         p
     }

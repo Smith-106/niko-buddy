@@ -170,7 +170,8 @@ pub fn temporal_proximity_weight_with_fallback(
         .or(edge.valid_at)
         .or(fallback_ref_chapter);
     let d = crate::canon::search_scoring::chapter_distance(at_chapter, ref_ch);
-    let base = crate::canon::search_scoring::decay(d, cfg.chapter_decay_alpha, cfg.chapter_decay_beta);
+    let base =
+        crate::canon::search_scoring::decay(d, cfg.chapter_decay_alpha, cfg.chapter_decay_beta);
     base * factor
 }
 
@@ -370,7 +371,10 @@ mod tests {
             },
         );
         assert_eq!(
-            ch7_history.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            ch7_history
+                .iter()
+                .map(|e| e.id.as_str())
+                .collect::<Vec<_>>(),
             vec!["story-broken"]
         );
 
@@ -422,7 +426,10 @@ mod tests {
         edge.expired_at = Some(2_000);
 
         // 故事尚未到第 5 章 → 0.0
-        assert_eq!(temporal_proximity_weight(&edge, Some(3), Some(1_500), &cfg), 0.0);
+        assert_eq!(
+            temporal_proximity_weight(&edge, Some(3), Some(1_500), &cfg),
+            0.0
+        );
         // 现实时间回溯到撤回前 (t=1_500) 且故事第 6 章活跃 → 对齐 search_scoring::decay(1, 0.1, 1.0)
         let w_active = temporal_proximity_weight(&edge, Some(6), Some(1_500), &cfg);
         assert!((w_active - crate::canon::search_scoring::decay(1, 0.1, 1.0)).abs() < 1e-12);
@@ -452,15 +459,8 @@ mod tests {
             },
         );
 
-        let results = score_fused_with_temporal_proximity(
-            accum,
-            &edges,
-            Some(10),
-            None,
-            &cfg,
-            0.1,
-            1.0,
-        );
+        let results =
+            score_fused_with_temporal_proximity(accum, &edges, Some(10), None, &cfg, 0.1, 1.0);
         assert_eq!(results.len(), 1);
         assert_eq!(results[0].chapter_distance, 3);
         let expected_w =

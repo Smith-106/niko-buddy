@@ -31,7 +31,7 @@ pdfium-render = "0.9"
 tauri-plugin-store = "2.4.2"
 tauri-plugin-http = { version = "2", features = ["unsafe-headers"] }
 zip = "9"
-calamine = "0.38.0"
+calamine = "0.39.0"
 docx-rs = "0.4.20"
 cfb = "0.7.3"
 encoding_rs = "0.8.35"
@@ -87,7 +87,7 @@ tauri-plugin-log = "2"
 # macros in commands layer, consumed by the tauri-plugin-log wiring in lib.rs.
 log = "0.4"
 tauri-plugin-window-state = "2"
-rusqlite = { version = "0.32", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 
 # GATE-I3 发布纵切面验收：MCP Bridge 依赖常驻 lock，但代码经 #[cfg(debug_assertions)]
 # 门控（lib.rs），release 剥离不编译——发布产物无 webview 调试控制面，最小攻击面。

@@ -361,7 +361,7 @@ export const MOCK_INIT = `
             skippedDrafts: 0,
             errors: [],
             elapsedMs: 1.0,
-            dbPath: `${(args && args.projectPath) || ""}/.niko-buddy/wiki-fts.sqlite`,
+            dbPath: ((args && args.projectPath) || "") + "/.niko-buddy/wiki-fts.sqlite",
           };
         case "wiki_fts_upsert":
           return {
@@ -382,7 +382,7 @@ export const MOCK_INIT = `
             ready: true,
             docCount: 0,
             wikiDir: "QM",
-            dbPath: `${(args && args.projectPath) || ""}/.niko-buddy/wiki-fts.sqlite`,
+            dbPath: ((args && args.projectPath) || "") + "/.niko-buddy/wiki-fts.sqlite",
             updatedAt: 0,
           };
         default: return null;

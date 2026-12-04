@@ -61,7 +61,7 @@ test.beforeEach(async ({ page }) => {
 test("新建小说项目：对话框填写 → 创建 → 进入主界面", async ({ page }) => {
   const errors = collectErrors(page)
 
-  await page.getByRole("button", { name: "新建小说" }).click()
+  await page.getByRole("button", { name: "新建小说", exact: true }).click()
   const dialog = page.getByRole("dialog")
   await expect(dialog).toBeVisible({ timeout: 5000 })
   // 填写小说名称 + 目录路径（文本框直接填写，mock create_project）

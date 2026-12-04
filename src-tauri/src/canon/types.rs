@@ -1366,14 +1366,8 @@ mod tests {
             e.recorded_revision, None,
             "旧数据 recorded_revision 回填 None"
         );
-        assert_eq!(
-            e.expired_at, None,
-            "旧数据 expired_at 回填 None"
-        );
-        assert_eq!(
-            e.created_at, None,
-            "旧数据 created_at 回填 None"
-        );
+        assert_eq!(e.expired_at, None, "旧数据 expired_at 回填 None");
+        assert_eq!(e.created_at, None, "旧数据 created_at 回填 None");
         assert_eq!(
             e.modality,
             Modality::Assertive,

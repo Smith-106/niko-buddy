@@ -54,6 +54,7 @@ pub(crate) use super::store_state::{
 // M14-2：确定性冲突分类（classify_conflict / intervals_overlap）已剥离至 `store_memory.rs`（fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化）。
 pub use super::store_memory::classify_conflict;
 
+use crate::canon::bitemporal::{filter_edges_bitemporal, BitemporalFilter};
 #[cfg(test)]
 use crate::canon::types::EdgeKind;
 use crate::canon::types::{
@@ -187,9 +188,9 @@ impl CanonState {
     pub fn query_edges_bitemporal(
         &self,
         filter: &CanonEdgeFilter,
-        bi_filter: &crate::canon::bitemporal::BitemporalFilter,
+        bi_filter: &BitemporalFilter,
     ) -> Vec<CanonEdge> {
-        crate::canon::bitemporal::filter_edges_bitemporal(&self.query_edges(&filter.for_bitemporal_raw()), bi_filter)
+        filter_edges_bitemporal(&self.query_edges(&filter.for_bitemporal_raw()), bi_filter)
     }
 
     // ── ingest_digest 去重 ──
@@ -976,9 +977,9 @@ impl CanonStore {
     pub async fn query_edges_bitemporal(
         &self,
         filter: &CanonEdgeFilter,
-        bi_filter: &crate::canon::bitemporal::BitemporalFilter,
+        bi_filter: &BitemporalFilter,
     ) -> Result<Vec<CanonEdge>, String> {
-        Ok(crate::canon::bitemporal::filter_edges_bitemporal(
+        Ok(filter_edges_bitemporal(
             &self.query_edges(&filter.for_bitemporal_raw()).await?,
             bi_filter,
         ))
@@ -3328,9 +3329,15 @@ mod tests {
 
         let mut e_retracted = edge("retcon-1", Some(1), Some(5));
         e_retracted.created_at = Some(1_000);
-        assert!(crate::canon::bitemporal::retract_transaction(&mut e_retracted, 2_000));
+        assert!(crate::canon::bitemporal::retract_transaction(
+            &mut e_retracted,
+            2_000
+        ));
         assert_eq!(e_retracted.expired_at, Some(2_000));
-        assert!(!crate::canon::bitemporal::retract_transaction(&mut e_retracted, 2_500));
+        assert!(!crate::canon::bitemporal::retract_transaction(
+            &mut e_retracted,
+            2_500
+        ));
         s.upsert_edge(e_retracted);
 
         // 普通 formerFacts 过滤只放行 story-1，过滤 retcon-1
@@ -3867,14 +3874,20 @@ mod tests {
         ep.evidence_span = Some(span.clone());
         assert!(store.ingest_episode(ep).await.unwrap());
 
-        let queried_edges = store.query_edges(&CanonEdgeFilter::default()).await.unwrap();
+        let queried_edges = store
+            .query_edges(&CanonEdgeFilter::default())
+            .await
+            .unwrap();
         let found_edge = queried_edges
             .iter()
             .find(|e| e.id == "edge-span-1")
             .expect("edge-span-1 should roundtrip");
         assert_eq!(found_edge.evidence_span, Some(span.clone()));
 
-        let (queried_eps, _) = store.query_episodes_by_chapter(2, None, None).await.unwrap();
+        let (queried_eps, _) = store
+            .query_episodes_by_chapter(2, None, None)
+            .await
+            .unwrap();
         let found_ep = queried_eps
             .iter()
             .find(|e| e.id == "ep-span-1")
@@ -3902,10 +3915,11 @@ mod tests {
 
     #[tokio::test]
     async fn canon_store_rejects_relative_or_uuid_project_path() {
-        let uuid_err = CanonStore::open_without_auto_migrate("508dafa6-8006-4f6a-9219-10a58fb5e14c")
-            .await
-            .err()
-            .expect("bare UUID must be rejected as non-absolute project_path");
+        let uuid_err =
+            CanonStore::open_without_auto_migrate("508dafa6-8006-4f6a-9219-10a58fb5e14c")
+                .await
+                .err()
+                .expect("bare UUID must be rejected as non-absolute project_path");
         assert!(uuid_err.contains("absolute"), "{uuid_err}");
 
         let rel_err = CanonStore::open("relative/project/path")

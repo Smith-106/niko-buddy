@@ -667,7 +667,11 @@ async fn workflow_settle_arc_enforces_strict_schema_contradictions_and_project_s
         schema["properties"]["volumeNumber"]["maximum"],
         json!(PLANNING_MAX_VOLUME_NUM)
     );
-    for key in ["endingAnswered", "characterFatesClear", "userExpectationMet"] {
+    for key in [
+        "endingAnswered",
+        "characterFatesClear",
+        "userExpectationMet",
+    ] {
         assert_eq!(
             schema["properties"][key]["type"],
             json!("boolean"),

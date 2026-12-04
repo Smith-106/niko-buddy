@@ -558,10 +558,7 @@ impl Drop for SubsetFontTempGuard {
     }
 }
 
-fn demote_font_subset_report(
-    report: &mut crate::pdf_subset::PdfFontSubsetReport,
-    reason: String,
-) {
+fn demote_font_subset_report(report: &mut crate::pdf_subset::PdfFontSubsetReport, reason: String) {
     report.subset_applied = false;
     report.subset_bytes = report.original_bytes;
     report.bytes_saved = 0;
@@ -619,7 +616,9 @@ fn load_export_font(
                 if let Some(report) = font_subset.as_mut() {
                     demote_font_subset_report(
                         report,
-                        format!("subset font load failed, fell back to original font: {subset_err}"),
+                        format!(
+                            "subset font load failed, fell back to original font: {subset_err}"
+                        ),
                     );
                 }
             }
@@ -1415,7 +1414,7 @@ mod pdfexport {
             g.extend_from_slice(&3u16.to_be_bytes()); // endPtsOfContours[0] = 3
             g.extend_from_slice(&(pad_bytes as u16).to_be_bytes()); // instructionLength
             g.resize(g.len() + pad_bytes, 0x00); // 0x00 = SVTCA[y] no-op instructions
-            // 4 points: (0,0), (500,0), (500,700), (0,700); flags=0x01 (on-curve) | 0x10/0x20? use 16-bit deltas (flags=0x01)
+                                                 // 4 points: (0,0), (500,0), (500,700), (0,700); flags=0x01 (on-curve) | 0x10/0x20? use 16-bit deltas (flags=0x01)
             for _ in 0..4 {
                 g.push(0x01);
             }
