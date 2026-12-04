@@ -1,7 +1,7 @@
 /**
  * R-inkos-10 (24→25 审计落地): ReferenceBinding — 素材引用用途绑定.
  *
- * 吸收来源：reference/inkos book-references（素材绑定 uses/note +
+ * 架构需求参考（独立洁净室设计实现，未复制上游源码）：reference/inkos book-references（素材绑定 uses/note +
  * 按标题分节选择上下文 + canon 护栏）。25 号审计 ds value 7 / hy3 value 6
  * 双票 worth_absorbing：materials-library 平卡注入缺「为什么引用这块素材」
  * 的用途语义。

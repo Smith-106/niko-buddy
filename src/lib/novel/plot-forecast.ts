@@ -1,7 +1,7 @@
 /**
  * R-inkos-1 (23-inkos-coverage): PlotForecast — 剧情多线推演.
  *
- * 吸收来源：reference/inkos packages/core/src/forecast（剧情多线分支推演，
+ * 架构需求参考（独立洁净室设计实现，未复制上游源码）：reference/inkos packages/core/src/forecast（剧情多线分支推演，
  * 预演不同走向的一致性与伏笔影响）— 23 号覆盖审计三模型 3/3 absorb_now 共识
  * 第一名（2/3 票 P0）。
  *

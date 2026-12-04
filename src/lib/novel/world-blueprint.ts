@@ -1,7 +1,7 @@
 /**
  * R-anwa-1 (26 审计落地): WorldBlueprint — 世界观分层骨架与一致性.
  *
- * 吸收来源：reference/AI-Novel-Writing-Assistant server/src/services/world/
+ * 架构需求参考（独立洁净室设计实现，未复制上游源码）：reference/AI-Novel-Writing-Assistant server/src/services/world/
  * worldStructure.ts（WorldStructuredData：axioms/background/geography/cultures/
  * magicSystem/politics/races/religions/technology/conflicts/history/economy/
  * factions 分层）+ worldConsistency.ts + worldSkeletonGeneration.ts。

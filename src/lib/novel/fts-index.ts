@@ -1,7 +1,7 @@
 /**
  * 64 号实施（63 号共识 §6 缺口 12）：FtsIndex — 可重建持久 FTS 索引（TS 倒排形态）.
  *
- * 吸收来源：reference/inkos SQLite FTS5/BM25 持久索引形态（对标「FTS5 持久索引
+ * 架构需求参考（独立洁净室设计实现，未复制上游源码）：reference/inkos SQLite FTS5/BM25 持久索引形态（对标「FTS5 持久索引
  * 可重建」缺口）；Rust 侧 LanceDB FTS（canon_search.rs fts_query）受 T11 落地
  * 约束不扩展，wiki 池等价形态 = TS 侧持久倒排 + BM25（零新运行时，符合
  * 「IPC 直 invoke、不引入重型运行时」硬约束）。

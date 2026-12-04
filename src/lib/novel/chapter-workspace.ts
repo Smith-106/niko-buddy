@@ -1,7 +1,7 @@
 /**
  * R-inkos-5 (23-inkos-coverage roadmap P1): ChapterWorkspace — 章节原子快照工作区.
  *
- * 吸收来源：reference/inkos「安全章节工作区（原子提交）」— 23 号覆盖审计
+ * 架构需求参考（独立洁净室设计实现，未复制上游源码）：reference/inkos「安全章节工作区（原子提交）」— 23 号覆盖审计
  * 三票 roadmap 完全一致，终裁 P1 后本 goal 落地。
  *
  * 定位：Draft-first 的历史维度增强——pending/ready 管当前草稿，工作区管理

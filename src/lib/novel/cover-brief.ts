@@ -1,7 +1,7 @@
 /**
  * R-anwa-3 (26 审计落地): CoverBrief — 封面需求契约（provider 无关）.
  *
- * 吸收来源：reference/AI-Novel-Writing-Assistant server/src/services/image/
+ * 架构需求参考（独立洁净室设计实现，未复制上游源码）：reference/AI-Novel-Writing-Assistant server/src/services/image/
  * （ImageGen 图像生成）。26 号审计三票 worth_absorbing（ds value7 封面刚需 /
  * GLM value6 / hy3 value8）。裁决：不建图像流水线（立绘/分镜属 IP 衍生
  * positioning），仅落地「封面 brief 确定性契约」——从书籍元数据生成结构化

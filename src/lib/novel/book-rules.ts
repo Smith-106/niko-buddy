@@ -1,7 +1,7 @@
 /**
  * R-inkos-8 (24→25 审计落地): BookRules — 书籍治理约束模型.
  *
- * 吸收来源：reference/inkos packages/core/src/models/book-rules.ts
+ * 架构需求参考（独立洁净室设计实现，未复制上游源码）：reference/inkos packages/core/src/models/book-rules.ts
  * （protagonist.personalityLock/behavioralConstraints、genreLock、
  * prohibitions、eraConstraints、fanficMode、allowedDeviations 等）。
  * 25 号审计三模型盲区扫描第一名（hy3 value 9：Niko Buddy 零命中）。

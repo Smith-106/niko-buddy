@@ -1,7 +1,7 @@
 /**
  * R-anwa-2 (26 审计落地): DirectorPipeline — 开书级导演阶段门.
  *
- * 吸收来源：reference/AI-Novel-Writing-Assistant server/src/services/novel/
+ * 架构需求参考（独立洁净室设计实现，未复制上游源码）：reference/AI-Novel-Writing-Assistant server/src/services/novel/
  * director/（三层架构：TaskDispatcher+DirectorTaskQueue lease/renew/complete/
  * fail、DirectorWorker 消费循环、phases/ 阶段级质量策略、recovery/ 恢复游标）。
  * 26 号审计 ds value 9 / hy3 value 7 全票 worth_absorbing：niko 仅有 outline

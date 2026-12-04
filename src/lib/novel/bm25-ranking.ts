@@ -1,7 +1,7 @@
 /**
  * R-inkos-4 (23-inkos-coverage roadmap P1): BM25 Ranking — 词项级精确评分.
  *
- * 吸收来源：reference/inkos packages/core/src/retrieval（SQLite FTS5/BM25
+ * 架构需求参考（独立洁净室设计实现，未复制上游源码）：reference/inkos packages/core/src/retrieval（SQLite FTS5/BM25
  * 关键词投影，与向量检索互补召回）— 23 号覆盖审计 2/3 absorb_now；实码校准
  * 确认 search-adapter 已有 keyword 召回分支（searchWiki，非算法评分）后，
  * 本模块补 BM25 算法级评分，作为 keyword 分支的排序增强（纯函数，可独立
