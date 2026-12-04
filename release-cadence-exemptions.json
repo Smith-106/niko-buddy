@@ -296,6 +296,16 @@
         "same-day-duplicate",
         "thirty-day-stable"
       ]
+    },
+    {
+      "tag": "v2.41.0",
+      "reason": "用户于 2026-12-05 明确指令「发布新版本」推进 v2.41.0 正式发版（合并汇总因 CI 门禁阻断未独立发布 Release 的 v2.40.0 内容及其后 52 项提交，含 MOD-01..20、StoryForge/Benchmark 超越合流、GAP-01..07、参考知识库指纹 sha256:a99de1f6cbb29183 对齐及全部安全/CI 漏洞清零，严格遵守 RELEASING.md 未重打或移动已公开的 v2.40.0 tag）。规则事实：上一已发布正式版 v2.39.0 发布于 UTC 2026-12-03T00:07:19Z（同属 ISO 周 2026-11-30 及 30 天窗口），UTC 2026-12-04/2026-12-05 当日无其他 stable，触发 weekly-stable 与 thirty-day-stable；已完成全量工程门禁、E2E、Rust/NPM 审计及签名四资产与节奏门验证。",
+      "approvedBy": "user",
+      "approvedAt": "2026-12-05",
+      "scope": [
+        "weekly-stable",
+        "thirty-day-stable"
+      ]
     }
   ]
 }

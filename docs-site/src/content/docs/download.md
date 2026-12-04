@@ -8,20 +8,21 @@ description: 下载 Niko Buddy 最新版本安装包
 ## 最新版本
 
 <!-- release-sync:latest:start -->
-**v2.40.0**（2026-12-03 发布 —— **当前版本，GitHub Releases**）
+**v2.41.0**（2026-12-05 发布 —— **当前版本，GitHub Releases**）
 
-- 前往 [GitHub Releases v2.40.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.40.0) 获取 Windows x64 构建资产：
-  - 安装包：`niko-buddy_2.40.0_windows_X64.exe`（配签名 `niko-buddy_2.40.0_windows_X64.exe.sig`）
-  - 便携版：`niko-buddy_2.40.0_windows_X64_portable.zip`
+- 前往 [GitHub Releases v2.41.0](https://github.com/Smith-106/niko-buddy/releases/tag/v2.41.0) 获取 Windows x64 构建资产：
+  - 安装包：`niko-buddy_2.41.0_windows_X64.exe`（配签名 `niko-buddy_2.41.0_windows_X64.exe.sig`）
+  - 便携版：`niko-buddy_2.41.0_windows_X64_portable.zip`
   - 自动更新清单：`latest.json`
 
-### v2.40.0 更新要点
+### v2.41.0 更新要点
 
-- 新增离线参考包 SQLite FTS5 只读检索与两阶段精确 Top-K 加速（Phase 1A / 2B）：落地 reference_pack Rust 只读通道（含 fs_scope、符号链接防护、K-11 禁入 tech、FTS5 转义及稀疏集合无损回退），在 103,135 篇 WeKnora 参考包与 146,126 篇古籍纯 BM25 索引包上完成零 Docker 基准验证。
-- 对齐 QM 与 wiki 路径边界并将本地全文检索迁入 Rust wiki_fts（Phase 1B）：落地 wiki_paths 与 5 条 wiki_fts IPC 命令及前端降级链路，将 VECTOR_WIKI_DIRS 扩展至含 outlines 的 14 类目录并统一双路径权威生成校验。
-- 完成 LanceDB Float16 x 1024 IvfPq Cosine 瘦身与 Canon 混合召回加固（Phase 1C）：合并跨节短块并过滤记忆追踪路径，引入连接与表缓存，回填 Canon 零空值全文索引并接入 canon_vectors RRF 召回。
-- 接入主控 Agent 参考检索只读工具并加固 MCP stdio 安全审计（Phase 2A）：MAIN_CONTROL_TOOLS 扩充至 22 个只读工具，落地 JSON-RPC 串行互斥锁与 90,000ms 超时、C6+K-11 多块结构化出口审计，并在 RealMcpConnector.call 改为懒加载审计守卫以消除静态依赖回归。
-- 同步参考知识库视图指纹至 sha256:49deed8fefa40953：对齐校准后的 102 篇写作参考面（5 范文 / 12 技法 / 53 词表 / 32 世界设定），重生成内部评测集（N=361）并更新策展与归因快照。
+- 落地 Wave 2-5 写作连续性、记忆图谱 RAG、@xyflow/react 可视化画布、清洗分词与 RuleStack/CAS 及 5 题材扩展（MOD-01..20）：升级双时态 Canon 查询、场景切分、SIMD 文本分块、关系/时间线/大纲可视化画布视图及 GPL-3.0 上游溯源台账。
+- 合流 StoryForge 与 Benchmark 超越分支：完成 SPEC-4 原语生产接线、evidenceSpan 持久化与污点锁安全收敛；落地 Track A 模型网关韧性、盲续写训练晋升与并发脱敏诊断，以及 Track B SKILL.md 包、TTF/OTF 字体子集化 PDF 导出、双源 OTA、严格模式审稿 Schema 与 D3/D4 控制面 UI。
+- 闭环 GAP-01/02/03/05/06/07 可靠性与质量门禁：新增声纹基线检查、Stage6 润色守卫、Track C-Cont 连续性评测、JSONL 有界轮转与完本 fail-closed 门禁。
+- 完成安全、合规与发布门禁加固：强化 Canon 与 LanceDB 绝对路径防线、rerank 原子迁移与配置脱敏、avoid-ai-writing MIT 归属与洁净室注释规范；升级 dompurify（3.5.1）、calamine（0.39.0）与 rusqlite（0.43.0）清零安全公告，并修复 E2E 模拟脚本与 Rust lint 格式问题。
+- 同步参考知识库视图指纹至 sha256:a99de1f6cbb29183：完成 220 个参考仓全量编目收口与 7 个画布仓分流，校准 102 篇写作参考条目、重生成 N=361 内部评测集并同步归因与策展快照。
+- 汇总装载未独立发版的 v2.40.0 Hybrid A+B 混合检索架构：随本版正式面向用户交付只读 SQLite FTS5 参考包检索、Rust 原生 wiki_fts 全文索引、LanceDB Float16 x 1024 与 Canon RRF 联合召回，以及主控 Agent 22 个只读工具与 stdio 安全审计。
 <!-- release-sync:latest:end -->
 
 > **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
@@ -485,13 +486,13 @@ description: 下载 Niko Buddy 最新版本安装包
 <!-- release-sync:assets:start -->
 ## Windows 安装包
 
-当前版本为 **v2.40.0**（2026-12-03 发布）。
+当前版本为 **v2.41.0**（2026-12-05 发布）。
 
-下载 [`niko-buddy_2.40.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.40.0/niko-buddy_2.40.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
+下载 [`niko-buddy_2.41.0_windows_X64.exe`](https://github.com/Smith-106/niko-buddy/releases/download/v2.41.0/niko-buddy_2.41.0_windows_X64.exe)，双击运行 NSIS 安装程序即可。
 
 ## 便携版
 
-下载 [`niko-buddy_2.40.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.40.0/niko-buddy_2.40.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
+下载 [`niko-buddy_2.41.0_windows_X64_portable.zip`](https://github.com/Smith-106/niko-buddy/releases/download/v2.41.0/niko-buddy_2.41.0_windows_X64_portable.zip)（整目录便携压缩包，解压后运行 `niko-buddy.exe` 即可，内含 `pdfium.dll` 与 `skills/`，适合 U 盘随身携带或免安装场景。）
 <!-- release-sync:assets:end -->
 
 ## 系统要求

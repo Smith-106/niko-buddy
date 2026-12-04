@@ -7,6 +7,25 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [2.41.0] - 2026-12-05
+
+> 里程碑合流与全链收口正式版：汇总装载未独立发版的 `v2.40.0`（Hybrid A+B 检索架构与 Rust `wiki_fts`）以及其后 `52` 项核心交付——涵盖 Wave 2–5（`MOD-01..20`）、`feat/storyforge-surpass-20261203` 与 `feat/benchmark-surpass-20261203` 超越合流、`GAP-01..07` 可靠性门禁、参考知识库指纹 `sha256:a99de1f6cbb29183` 校准对齐、第三方合规与 Rust/NPM 高危漏洞清零。
+
+### Added
+
+- **Wave 2–5 写作连续性、记忆图谱、可视化画布与清洗分词体系（`MOD-01..20`）**：引入 `@xyflow/react` 可视化画布、真双时态 Canon 查询过滤、场景边界切分、SIMD 文本分块（`text_chunk_simd.rs`）、清洗分词与 Schema/RuleStack/CAS 检查体系，新增 5 题材知识包拓展并建立 GPL-3.0 上游溯源台账。
+- **StoryForge 与 Benchmark 超越分支合流（`SPEC-4` / `Track A` / `Track B` / `D3–D4`）**：闭环 `SPEC-4` 原语生产接线、`evidenceSpan` 持久化与污点锁安全；新增 `Track A` 模型网关韧性、盲续写训练晋升与并发脱敏诊断；新增 `Track B` `SKILL.md` 打包、`pdf_subset.rs` TTF/OTF 字体子集化、双源 OTA 与溯源审计；补齐 D4 续写训练与规则审阅 UI、Ollama keepalive 冷却、D3 重叠并发开关与严格模式审稿 Schema 契约。
+- **GAP-01/02/03/05/06/07 可靠性与完本质量门禁**：落地声纹基线检查、Stage6 润色守卫、Track C-Cont 连续性评测、JSONL 有界轮转与 `GAP-06` 完本 fail-closed 确认门禁。
+
+### Changed
+
+- **汇总发布 `v2.40.0` Hybrid A+B 混合检索架构**：因 `v2.40.0` 在 `Release CI Gate` 阶段受 E2E 与审计门阻断未形成公开 Release（保留既有 `v2.40.0` tag），其只读 SQLite FTS5 参考包检索、Rust `wiki_fts`、`LanceDB` Float16 × 1024 / Canon RRF 混合召回及主控 `22` 项只读工具一并随 `v2.41.0` 正式面向用户发布。
+- **参考知识库视图指纹与评测快照同步至 `sha256:a99de1f6cbb29183`**：完成 `reference/` 全量 220 仓编目收口（分流 7 个画布参考仓），对齐校准后的 102 篇写作参考面与 `N=361` 内部评测集，补全 `avoid-ai-writing` MIT `LICENSE`/`NOTICE.md` 归属及 9 个核心模块洁净室声明注释，并将 `tauri-commands-reference.md` 恢复为完整 `170` 注册命令 / `0` 死命令。
+
+### Fixed
+
+- **安全防线、依赖漏洞与发布 CI 门禁清零**：加固 Canon 绝对路径与 LanceDB 路径防线、rerank 迁移原子性及配置脱敏；升级 `dompurify` 至 `3.5.1`、`i18next` 至 `26.7.2`、`calamine` 至 `0.39.0`（修复 `RUSTSEC-2026-0628`）与 `rusqlite` 至 `0.43.0` / `libsqlite3-sys 0.40.0`（修复 `RUSTSEC-2026-0459`）；修复 `e2e/tauri-mock.ts` 反引号语法错、`e2e/writing-flow.spec.ts` 精确按钮选择器、14 个 `.rs` 文件 `rustfmt` 格式、4 处 Rust 1.100 Clippy 告警及 `canon/store.rs` 体积棘轮回归。
+
 ## [2.40.0] - 2026-12-03
 
 > Hybrid A+B 跨系统知识架构与 QMAI 本地检索瘦身全量交付（Phase 1A–2B / G1–G5）：落地零 Docker 离线 SQLite FTS5 参考包通道与 146k 古籍纯 BM25 索引加速、对齐 `QM/` 与 `/wiki/` 路径边界并迁移本地全文检索至 Rust SQLite FTS5、完成 LanceDB `Float16 x 1024` + `IvfPq Cosine` 与 Canon RRF 瘦身重建、接入 MainControl 3 个参考检索只读工具及 `stdio` C6+K-11 审计守卫，并同步参考知识库视图指纹至 `sha256:49deed8fefa40953`。

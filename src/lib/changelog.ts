@@ -15,6 +15,29 @@ export interface ChangelogEntry {
  */
 export const ENTRIES: ChangelogEntry[] = [
   {
+    // 2.41.0（2026-12-05）：Wave 2–5（MOD-01..20）、StoryForge/Benchmark 超越合流、GAP-01..07 可靠性收口、参考知识库 sha256:a99de1f6cbb29183 对齐，以及汇总装载未单独发版的 v2.40.0 Hybrid A+B 检索架构。
+    version: "2.41.0",
+    date: "2026-12-05",
+    highlights: {
+      en: [
+        "Landed Wave 2-5 writing continuity, memory graph RAG, @xyflow/react visual canvas, cleaning/tokenization/RuleStack/CAS, and 5 genre packs (MOD-01..20): upgraded bitemporal Canon queries, scene segmentation, SIMD chunking, ReactFlow knowledge/relationship/timeline canvas views, and GPL-3.0 upstream provenance ledger.",
+        "Merged StoryForge and Benchmark Surpass tracks: wired SPEC-4 primitives into production with persisted evidenceSpan and taint-lock guards, added Track A model gateway resilience, blind-continuation training promotion, and concurrency redaction diagnostics, and shipped Track B SKILL.md bundles, TTF/OTF PDF font subsetting, dual-source OTA, strict review schemas, and D3/D4 UI controls.",
+        "Closed GAP-01/02/03/05/06/07 reliability and quality gates: added voice baseline checks, Stage 6 polish guards, Track C-Cont evaluation, bounded JSONL rotation, and fail-closed completion gating.",
+        "Hardened security, licensing compliance, and CI gates: enforced Canon/LanceDB absolute path guards, atomic rerank migration with redacted configs, avoid-ai-writing MIT attribution and clean-room headers, and upgraded dompurify (3.5.1), calamine (0.39.0), and rusqlite (0.43.0) to clear security advisories alongside Playwright E2E and rustfmt/clippy fixes.",
+        "Synchronized reference KB view fingerprint to sha256:a99de1f6cbb29183: calibrated 102 writing entries across 220 inventoried repos (triage-closing 7 canvas repos), regenerated N=361 internal evaluation sets, and updated attribution/curation fixtures.",
+        "Consolidated unreleased v2.40.0 Hybrid A+B retrieval architecture: ships read-only SQLite FTS5 reference packs, Rust wiki_fts search across QM/wiki dirs, Float16 x 1024 LanceDB/Canon RRF recall, and 22 Main Control tools with stdio egress auditing in this public release.",
+      ],
+      zh: [
+        "落地 Wave 2-5 写作连续性、记忆图谱 RAG、@xyflow/react 可视化画布、清洗分词与 RuleStack/CAS 及 5 题材扩展（MOD-01..20）：升级双时态 Canon 查询、场景切分、SIMD 文本分块、关系/时间线/大纲可视化画布视图及 GPL-3.0 上游溯源台账。",
+        "合流 StoryForge 与 Benchmark 超越分支：完成 SPEC-4 原语生产接线、evidenceSpan 持久化与污点锁安全收敛；落地 Track A 模型网关韧性、盲续写训练晋升与并发脱敏诊断，以及 Track B SKILL.md 包、TTF/OTF 字体子集化 PDF 导出、双源 OTA、严格模式审稿 Schema 与 D3/D4 控制面 UI。",
+        "闭环 GAP-01/02/03/05/06/07 可靠性与质量门禁：新增声纹基线检查、Stage6 润色守卫、Track C-Cont 连续性评测、JSONL 有界轮转与完本 fail-closed 门禁。",
+        "完成安全、合规与发布门禁加固：强化 Canon 与 LanceDB 绝对路径防线、rerank 原子迁移与配置脱敏、avoid-ai-writing MIT 归属与洁净室注释规范；升级 dompurify（3.5.1）、calamine（0.39.0）与 rusqlite（0.43.0）清零安全公告，并修复 E2E 模拟脚本与 Rust lint 格式问题。",
+        "同步参考知识库视图指纹至 sha256:a99de1f6cbb29183：完成 220 个参考仓全量编目收口与 7 个画布仓分流，校准 102 篇写作参考条目、重生成 N=361 内部评测集并同步归因与策展快照。",
+        "汇总装载未独立发版的 v2.40.0 Hybrid A+B 混合检索架构：随本版正式面向用户交付只读 SQLite FTS5 参考包检索、Rust 原生 wiki_fts 全文索引、LanceDB Float16 x 1024 与 Canon RRF 联合召回，以及主控 Agent 22 个只读工具与 stdio 安全审计。",
+      ],
+    },
+  },
+  {
     // 2.40.0（2026-12-03）：Hybrid A+B 跨系统知识架构与 QMAI 本地检索瘦身（Phase 1A–2B / G1–G5）与参考知识库指纹 49deed8fefa40953 同步正式版。
     version: "2.40.0",
     date: "2026-12-03",
