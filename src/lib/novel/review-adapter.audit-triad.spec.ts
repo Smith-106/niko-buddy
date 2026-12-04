@@ -13,7 +13,8 @@ const fsMocks = vi.hoisted(() => ({
   writeFileAtomic: vi.fn(async (_p: string, _c: string) => {}),
   createDirectory: vi.fn(async (_p: string) => {}),
   fileExists: vi.fn(async (_p: string) => false),
-  listDirectory: vi.fn(async (_p: string) => []),
+  listDirectory: vi.fn(async (_p: string): Promise<Array<{ name: string; path: string; is_dir: boolean }>> => []),
+  deleteFile: vi.fn(async (_p: string) => {}),
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
@@ -25,6 +26,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       createDirectory: (...args: [string]) => fsMocks.createDirectory(...args),
       fileExists: (...args: [string]) => fsMocks.fileExists(...args),
       listDirectory: (...args: [string]) => fsMocks.listDirectory(...args),
+      deleteFile: (...args: [string]) => fsMocks.deleteFile(...args),
     
   }
 })
@@ -35,6 +37,7 @@ import {
   runAuditTriadPreflight,
   resolveReviewGateKey,
 } from "./review-adapter"
+import { sortArchiveFiles, splitJsonlLines, verifyAuditHashChain } from "./jsonl-rotation"
 import { toConsistencyReviewResult } from "./deterministic-continuity-engine"
 import type { ContinuityFinding } from "./deterministic-continuity-engine"
 
@@ -142,6 +145,56 @@ describe("E-04 appendAuditFindings（JSONL sink）", () => {
   it("sink 失败降级：写异常仅 log warn 不抛出（观测层失败不阻断审计门）", async () => {
     fsMocks.writeFileAtomic.mockRejectedValueOnce(new Error("disk full"))
     await expect(appendAuditFindings("/P", [finding()])).resolves.toBeUndefined()
+  })
+
+  it("有界轮转：超阈归档旧切片至 .novel/archive，并保持跨归档与活跃文件的 prevHash->entryHash 连续", async () => {
+    const disk = new Map<string, string>()
+    fsMocks.fileExists.mockReset()
+    fsMocks.readFile.mockReset()
+    fsMocks.writeFileAtomic.mockReset()
+    fsMocks.listDirectory.mockReset()
+    fsMocks.deleteFile.mockReset()
+    fsMocks.fileExists.mockImplementation(async (p: string) => disk.has(p))
+    fsMocks.readFile.mockImplementation(async (p: string) => {
+      const val = disk.get(p)
+      if (val === undefined) throw new Error(`ENOENT: ${p}`)
+      return val
+    })
+    fsMocks.writeFileAtomic.mockImplementation(async (p: string, c: string) => {
+      disk.set(p, c)
+    })
+    fsMocks.listDirectory.mockImplementation(async (dirPath: string) => {
+      const prefix = `${dirPath.replace(/\/+$/, "")}/`
+      return [...disk.keys()]
+        .filter((k) => k.startsWith(prefix) && !k.slice(prefix.length).includes("/"))
+        .map((k) => ({ name: k.slice(prefix.length), path: k, is_dir: false }))
+    })
+    fsMocks.deleteFile.mockImplementation(async (p: string) => {
+      disk.delete(p)
+    })
+
+    const opts = { maxLines: 3, retainLines: 1, maxArchives: 4 }
+    await appendAuditFindings("/P", [finding({ chapter: 1 }), finding({ chapter: 2 })], opts)
+    await appendAuditFindings("/P", [finding({ chapter: 3 }), finding({ chapter: 4 })], opts)
+    await appendAuditFindings("/P", [finding({ chapter: 5 }), finding({ chapter: 6 }), finding({ chapter: 7 })], opts)
+
+    const archives = sortArchiveFiles(
+      await fsMocks.listDirectory("/P/.novel/archive"),
+      "/P/.novel/archive",
+      "audit-findings",
+    )
+    expect(archives.length).toBeGreaterThanOrEqual(2)
+    const activeLines = splitJsonlLines(disk.get("/P/.novel/audit-findings.jsonl") ?? "")
+    expect(activeLines.length).toBe(1)
+
+    const allLines = [
+      ...archives.flatMap((a) => splitJsonlLines(disk.get(a.path) ?? "")),
+      ...activeLines,
+    ]
+    expect(allLines).toHaveLength(7)
+    const chain = await verifyAuditHashChain(allLines)
+    expect(chain.valid).toBe(true)
+    expect(chain.verifiedCount).toBe(7)
   })
 })
 

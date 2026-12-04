@@ -7,7 +7,8 @@
 
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { invoke } from "@tauri-apps/api/core"
-import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { createDirectory, deleteFile, listDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { splitJsonlLines } from "./jsonl-rotation"
 import { fetchEmbedding } from "@/lib/embedding"
 import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
 import * as promotionBridge from "./promotion-bridge"
@@ -60,6 +61,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
       createDirectory: vi.fn(async () => {}),
       readFile: vi.fn(async () => ""),
       writeFileAtomic: vi.fn(async () => {}),
+      listDirectory: vi.fn(async () => []),
+      deleteFile: vi.fn(async () => {}),
     
   }
 })
@@ -68,15 +71,21 @@ const invokeMock = vi.mocked(invoke)
 const createDirectoryMock = vi.mocked(createDirectory)
 const readFileMock = vi.mocked(readFile)
 const writeFileAtomicMock = vi.mocked(writeFileAtomic)
+const listDirectoryMock = vi.mocked(listDirectory)
+const deleteFileMock = vi.mocked(deleteFile)
 
 beforeEach(() => {
   invokeMock.mockReset()
   createDirectoryMock.mockReset()
   readFileMock.mockReset()
   writeFileAtomicMock.mockReset()
+  listDirectoryMock.mockReset()
+  deleteFileMock.mockReset()
   createDirectoryMock.mockResolvedValue(undefined)
   readFileMock.mockResolvedValue("")
   writeFileAtomicMock.mockResolvedValue(undefined)
+  listDirectoryMock.mockResolvedValue([])
+  deleteFileMock.mockResolvedValue(undefined)
 })
 
 // ── helpers ──
@@ -2259,5 +2268,49 @@ describe("MOD-16 多路投影对账日志与 evidenceSpan 附加", () => {
     if (pending.canonPayload.kind === "supersede") {
       expect(pending.canonPayload.request.new_edges?.[0]?.evidence_span?.chapter_number).toBe(2)
     }
+  })
+
+  it("snapshotLegacyBatchWriter 有界轮转：超阈归档旧切片至 .novel/archive，且未超阈不触及归档目录", async () => {
+    const legacyPath = "E:/Novel/.novel/canon-legacy/canon-legacy.jsonl"
+    const archiveDir = "E:/Novel/.novel/archive"
+    const disk = new Map<string, string>()
+
+    readFileMock.mockImplementation(async (p: string) => {
+      const content = disk.get(p)
+      if (content === undefined) throw new Error(`ENOENT: ${p}`)
+      return content
+    })
+    writeFileAtomicMock.mockImplementation(async (p: string, content: string) => {
+      disk.set(p, content)
+    })
+    listDirectoryMock.mockImplementation(async (dirPath: string) => {
+      const prefix = `${dirPath.replace(/\/+$/, "")}/`
+      return [...disk.keys()]
+        .filter((k) => k.startsWith(prefix) && !k.slice(prefix.length).includes("/"))
+        .map((k) => ({ name: k.slice(prefix.length), path: k, is_dir: false }))
+    })
+    deleteFileMock.mockImplementation(async (p: string) => {
+      disk.delete(p)
+    })
+
+    const payloads = Array.from({ length: 5 }, (_, i) => ({
+      kind: "snapshot_fact",
+      chapterNumber: i + 1,
+      fact: `事实-${i + 1}`,
+    }))
+    const outcomes = await snapshotLegacyBatchWriter("E:/Novel", payloads, {
+      maxLines: 3,
+      retainLines: 2,
+      maxArchives: 2,
+    })
+    expect(outcomes).toHaveLength(5)
+    expect(outcomes.every((o) => o.ok)).toBe(true)
+
+    const archiveKeys = [...disk.keys()].filter((k) => k.startsWith(`${archiveDir}/`))
+    expect(archiveKeys).toHaveLength(1)
+    expect(splitJsonlLines(disk.get(archiveKeys[0]!) ?? "")).toHaveLength(3)
+    const activeLines = splitJsonlLines(disk.get(legacyPath) ?? "")
+    expect(activeLines).toHaveLength(2)
+    expect(JSON.parse(activeLines[1]!).fact).toBe("事实-5")
   })
 })

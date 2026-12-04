@@ -6,20 +6,29 @@
  * workflow-settle-arc-tool.ts — `workflow.settle_arc` 零 LLM 弧末/卷末结算工具实现。
  *
  * 原子持久化弧审阅/弧摘要/卷摘要/完本标记至 `.novel/status.json` 与 `.novel/segment-summaries.json`，
- * 绝不修改正式章节。
+ * 绝不修改正式章节。提交 `bookCompleted=true` 前强制校验 StoryCompass 与完结六项清单（GAP-06）。
  */
 
 import {
+  checkCompleteBookAllowed,
+  collectCompletionChecklistInput,
+  createEmptyStoryCompass,
+  evaluateCompletionChecklist,
   getChapterVolumes,
   listScopeFiles,
   loadOutlineModel,
   loadSegmentSummaries,
+  loadStoryCompass,
   recordArcSettlement,
   saveSegmentSummariesChecked,
   withProjectLock,
+  type CompleteBookVerdict,
+  type CompletionChecklistItem,
+  type CompletionChecklistResult,
   type NovelSessionStatus,
   type OutlineModelLoadResult,
   type SegmentSummaries,
+  type StoryCompass,
   type VolumeMeta,
 } from "@/lib/novel"
 import { normalizePath } from "@/lib/path-utils"
@@ -43,6 +52,9 @@ const WORKFLOW_SETTLE_ARC_KEYS = new Set([
   "volumeSummary",
   "volumeSummaryCompleted",
   "bookCompleted",
+  "endingAnswered",
+  "characterFatesClear",
+  "userExpectationMet",
 ])
 
 export interface WorkflowSettleArcDeps {
@@ -52,7 +64,18 @@ export interface WorkflowSettleArcDeps {
   loadSegmentSummaries: (projectPath: string) => Promise<SegmentSummaries>
   saveSegmentSummaries: (projectPath: string, data: SegmentSummaries) => Promise<boolean | void>
   recordArcSettlement: typeof recordArcSettlement
+  loadStoryCompass: (projectPath: string) => Promise<StoryCompass>
+  collectCompletionChecklistInput: typeof collectCompletionChecklistInput
   now: () => string
+}
+
+export interface WorkflowSettleArcCompletionGate {
+  checked: boolean
+  allowed: boolean
+  compassVerdict: CompleteBookVerdict
+  checklist: CompletionChecklistResult
+  failedItems: CompletionChecklistItem[]
+  refusalReasons: string[]
 }
 
 export interface WorkflowSettleArcResult {
@@ -72,6 +95,8 @@ export interface WorkflowSettleArcResult {
   statusJsonUpdated: boolean
   arcSettlementCompleted: NovelSessionStatus["arc_settlement_completed"] | null
   bookCompletedState: boolean | null
+  refused?: boolean
+  completionGate?: WorkflowSettleArcCompletionGate
   workflowHint: string
   meta: {
     llmCalls: 0
@@ -79,62 +104,29 @@ export interface WorkflowSettleArcResult {
   }
 }
 
-export async function runWorkflowSettleArc(
+function parseEstimatedScaleRange(text: string): { min: number; max: number } | null {
+  if (!text || /卷/.test(text)) return null
+  const m = /(\d+)\s*[-~～至到]\s*(\d+)/.exec(text)
+  if (!m) return null
+  const min = Number.parseInt(m[1], 10)
+  const max = Number.parseInt(m[2], 10)
+  if (!Number.isSafeInteger(min) || !Number.isSafeInteger(max) || min <= 0 || max < min) {
+    return null
+  }
+  return { min, max }
+}
+
+async function resolveArcBoundaryMeta(
   projectPath: string,
-  params: Record<string, unknown> = {},
-  depsOverrides?: Partial<WorkflowSettleArcDeps>,
-): Promise<WorkflowSettleArcResult> {
-  const toolName = "workflow.settle_arc"
-  assertProjectPath(projectPath, toolName)
-  assertObjectParams(params, WORKFLOW_SETTLE_ARC_KEYS, toolName)
-
-  const explicitChapter = readOptionalIntParam(params, "chapterNumber", 1, 100_000, toolName)
-  const explicitVolume = readOptionalIntParam(params, "volumeNumber", 1, 1_000, toolName)
-  const explicitArcLabel = readOptionalNonEmptyTextParam(params, "arcLabel", 200, true, toolName)
-  const arcReviewParam = readOptionalBoolParam(params, "arcReview", toolName)
-  const arcReviewNotes = readOptionalNonEmptyTextParam(params, "arcReviewNotes", 8_000, false, toolName)
-  const arcSummaryText = readOptionalNonEmptyTextParam(params, "arcSummary", 20_000, false, toolName)
-  const arcSummaryCompletedParam = readOptionalBoolParam(params, "arcSummaryCompleted", toolName)
-  const volumeSummaryText = readOptionalNonEmptyTextParam(params, "volumeSummary", 20_000, false, toolName)
-  const volumeSummaryCompletedParam = readOptionalBoolParam(params, "volumeSummaryCompleted", toolName)
-  const bookCompleted = readOptionalBoolParam(params, "bookCompleted", toolName)
-
-  if (arcReviewParam === false && arcReviewNotes !== undefined) {
-    throw new Error(`${toolName}: arcReview=false 与 arcReviewNotes 不可同时传入`)
-  }
-  if (arcSummaryCompletedParam === false && arcSummaryText !== undefined) {
-    throw new Error(`${toolName}: arcSummaryCompleted=false 与 arcSummary 不可同时传入`)
-  }
-  if (volumeSummaryCompletedParam === false && volumeSummaryText !== undefined) {
-    throw new Error(`${toolName}: volumeSummaryCompleted=false 与 volumeSummary 不可同时传入`)
-  }
-
-  const effectiveArcReview = arcReviewParam ?? (arcReviewNotes !== undefined ? true : undefined)
-  const effectiveArcSummary = arcSummaryCompletedParam ?? (arcSummaryText !== undefined ? true : undefined)
-  const effectiveVolumeSummary =
-    volumeSummaryCompletedParam ?? (volumeSummaryText !== undefined ? true : undefined)
-
-  if (
-    effectiveArcReview === undefined
-    && effectiveArcSummary === undefined
-    && effectiveVolumeSummary === undefined
-    && bookCompleted === undefined
-  ) {
-    throw new Error(
-      `${toolName}: 至少需提供 arcReview / arcReviewNotes / arcSummary / arcSummaryCompleted / volumeSummary / volumeSummaryCompleted / bookCompleted 之一`,
-    )
-  }
-
-  const deps: WorkflowSettleArcDeps = {
-    listChapters: depsOverrides?.listChapters ?? ((pp) => listScopeFiles(pp, "chapters")),
-    loadOutlineModel: depsOverrides?.loadOutlineModel ?? loadOutlineModel,
-    getChapterVolumes: depsOverrides?.getChapterVolumes ?? getChapterVolumes,
-    loadSegmentSummaries: depsOverrides?.loadSegmentSummaries ?? loadSegmentSummaries,
-    saveSegmentSummaries: depsOverrides?.saveSegmentSummaries ?? saveSegmentSummariesChecked,
-    recordArcSettlement: depsOverrides?.recordArcSettlement ?? recordArcSettlement,
-    now: depsOverrides?.now ?? (() => new Date().toISOString()),
-  }
-
+  explicitChapter: number | undefined,
+  explicitVolume: number | undefined,
+  explicitArcLabel: string | undefined,
+  deps: Pick<WorkflowSettleArcDeps, "listChapters" | "loadOutlineModel" | "getChapterVolumes">,
+): Promise<{
+  resolvedChapter: number | undefined
+  resolvedVolume: number | undefined
+  resolvedArcLabel: string
+}> {
   let resolvedChapter = explicitChapter
   if (resolvedChapter === undefined) {
     const chapters = await deps.listChapters(projectPath).catch(() => [] as Array<{ name: string; path: string }>)
@@ -184,6 +176,192 @@ export async function runWorkflowSettleArc(
     }
   }
 
+  return { resolvedChapter, resolvedVolume, resolvedArcLabel }
+}
+
+async function persistSettlementSummaries(
+  projectPath: string,
+  resolvedChapter: number | undefined,
+  resolvedVolume: number | undefined,
+  resolvedArcLabel: string,
+  texts: {
+    arcSummaryText: string | undefined
+    volumeSummaryText: string | undefined
+    arcReviewNotes: string | undefined
+  },
+  deps: Pick<WorkflowSettleArcDeps, "loadSegmentSummaries" | "saveSegmentSummaries">,
+): Promise<boolean> {
+  const { arcSummaryText, volumeSummaryText, arcReviewNotes } = texts
+  if (arcSummaryText === undefined && volumeSummaryText === undefined && arcReviewNotes === undefined) {
+    return false
+  }
+  let updated = false
+  await withProjectLock(`segment-summaries:${normalizePath(projectPath)}`, async () => {
+    const existingSummaries = await deps.loadSegmentSummaries(projectPath).catch(() => ({} as SegmentSummaries))
+    const nextSummaries: SegmentSummaries = { ...existingSummaries }
+    let wroteSummaryKey = false
+    if (arcSummaryText !== undefined) {
+      if (resolvedChapter !== undefined) {
+        nextSummaries[`chapter:${resolvedChapter}`] = arcSummaryText
+        wroteSummaryKey = true
+      }
+      if (resolvedArcLabel) {
+        nextSummaries[`arc:${resolvedArcLabel}`] = arcSummaryText
+        wroteSummaryKey = true
+        if (resolvedVolume !== undefined) {
+          nextSummaries[`v${resolvedVolume}:${resolvedArcLabel}`] = arcSummaryText
+        }
+      }
+      if (resolvedChapter === undefined && !resolvedArcLabel && resolvedVolume !== undefined) {
+        nextSummaries[`arc:v${resolvedVolume}`] = arcSummaryText
+        wroteSummaryKey = true
+      }
+    }
+    if (volumeSummaryText !== undefined && resolvedVolume !== undefined) {
+      nextSummaries[`volume:${resolvedVolume}`] = volumeSummaryText
+      nextSummaries[`v${resolvedVolume}`] = volumeSummaryText
+      wroteSummaryKey = true
+    }
+    if (arcReviewNotes !== undefined) {
+      if (resolvedChapter !== undefined) {
+        nextSummaries[`arc_review:${resolvedChapter}`] = arcReviewNotes
+        wroteSummaryKey = true
+      } else if (resolvedVolume !== undefined) {
+        nextSummaries[`arc_review:v${resolvedVolume}`] = arcReviewNotes
+        wroteSummaryKey = true
+      }
+    }
+    if (wroteSummaryKey) {
+      const saved = await deps.saveSegmentSummaries(projectPath, nextSummaries)
+      updated = saved !== false
+    }
+  })
+  return updated
+}
+
+async function evaluateBookCompletionGate(
+  projectPath: string,
+  resolvedChapter: number | undefined,
+  semanticFlags: {
+    endingAnswered: boolean | undefined
+    characterFatesClear: boolean | undefined
+    userExpectationMet: boolean | undefined
+  },
+  deps: Pick<WorkflowSettleArcDeps, "loadStoryCompass" | "collectCompletionChecklistInput">,
+): Promise<WorkflowSettleArcCompletionGate> {
+  const compass = await deps
+    .loadStoryCompass(projectPath)
+    .catch(() => createEmptyStoryCompass())
+  const compassVerdict = checkCompleteBookAllowed(compass)
+  const collected = await deps.collectCompletionChecklistInput(
+    projectPath,
+    resolvedChapter ?? 0,
+    {
+      scaleRange: parseEstimatedScaleRange(compass.estimatedScale),
+      endingAnswered: semanticFlags.endingAnswered ?? true,
+      characterFatesClear: semanticFlags.characterFatesClear ?? true,
+      userExpectationMet: semanticFlags.userExpectationMet ?? null,
+    },
+  )
+  const mergedOpenThreads =
+    compass.openThreads.length > 0
+      ? [...new Set([...compass.openThreads, ...collected.openThreads])]
+      : collected.openThreads
+  const checklist = evaluateCompletionChecklist({
+    ...collected,
+    openThreads: mergedOpenThreads,
+  })
+  const failedItems = checklist.items.filter((item) => item.blocking && !item.passed)
+  const refusalReasons: string[] = []
+  if (!compassVerdict.allowed && compassVerdict.reason) {
+    refusalReasons.push(compassVerdict.reason)
+  }
+  for (const item of failedItems) {
+    if (item.id === "threads_closed" && compass.openThreads.length > 0 && !compassVerdict.allowed) {
+      continue
+    }
+    refusalReasons.push(`[${item.id}] ${item.detail}`)
+  }
+  return {
+    checked: true,
+    allowed: compassVerdict.allowed && checklist.allPassed,
+    compassVerdict,
+    checklist,
+    failedItems,
+    refusalReasons,
+  }
+}
+
+export async function runWorkflowSettleArc(
+  projectPath: string,
+  params: Record<string, unknown> = {},
+  depsOverrides?: Partial<WorkflowSettleArcDeps>,
+): Promise<WorkflowSettleArcResult> {
+  const toolName = "workflow.settle_arc"
+  assertProjectPath(projectPath, toolName)
+  assertObjectParams(params, WORKFLOW_SETTLE_ARC_KEYS, toolName)
+
+  const explicitChapter = readOptionalIntParam(params, "chapterNumber", 1, 100_000, toolName)
+  const explicitVolume = readOptionalIntParam(params, "volumeNumber", 1, 1_000, toolName)
+  const explicitArcLabel = readOptionalNonEmptyTextParam(params, "arcLabel", 200, true, toolName)
+  const arcReviewParam = readOptionalBoolParam(params, "arcReview", toolName)
+  const arcReviewNotes = readOptionalNonEmptyTextParam(params, "arcReviewNotes", 8_000, false, toolName)
+  const arcSummaryText = readOptionalNonEmptyTextParam(params, "arcSummary", 20_000, false, toolName)
+  const arcSummaryCompletedParam = readOptionalBoolParam(params, "arcSummaryCompleted", toolName)
+  const volumeSummaryText = readOptionalNonEmptyTextParam(params, "volumeSummary", 20_000, false, toolName)
+  const volumeSummaryCompletedParam = readOptionalBoolParam(params, "volumeSummaryCompleted", toolName)
+  const bookCompleted = readOptionalBoolParam(params, "bookCompleted", toolName)
+  const explicitEndingAnswered = readOptionalBoolParam(params, "endingAnswered", toolName)
+  const explicitCharacterFatesClear = readOptionalBoolParam(params, "characterFatesClear", toolName)
+  const explicitUserExpectationMet = readOptionalBoolParam(params, "userExpectationMet", toolName)
+
+  if (arcReviewParam === false && arcReviewNotes !== undefined) {
+    throw new Error(`${toolName}: arcReview=false 与 arcReviewNotes 不可同时传入`)
+  }
+  if (arcSummaryCompletedParam === false && arcSummaryText !== undefined) {
+    throw new Error(`${toolName}: arcSummaryCompleted=false 与 arcSummary 不可同时传入`)
+  }
+  if (volumeSummaryCompletedParam === false && volumeSummaryText !== undefined) {
+    throw new Error(`${toolName}: volumeSummaryCompleted=false 与 volumeSummary 不可同时传入`)
+  }
+
+  const effectiveArcReview = arcReviewParam ?? (arcReviewNotes !== undefined ? true : undefined)
+  const effectiveArcSummary = arcSummaryCompletedParam ?? (arcSummaryText !== undefined ? true : undefined)
+  const effectiveVolumeSummary =
+    volumeSummaryCompletedParam ?? (volumeSummaryText !== undefined ? true : undefined)
+
+  if (
+    effectiveArcReview === undefined
+    && effectiveArcSummary === undefined
+    && effectiveVolumeSummary === undefined
+    && bookCompleted === undefined
+  ) {
+    throw new Error(
+      `${toolName}: 至少需提供 arcReview / arcReviewNotes / arcSummary / arcSummaryCompleted / volumeSummary / volumeSummaryCompleted / bookCompleted 之一`,
+    )
+  }
+
+  const deps: WorkflowSettleArcDeps = {
+    listChapters: depsOverrides?.listChapters ?? ((pp) => listScopeFiles(pp, "chapters")),
+    loadOutlineModel: depsOverrides?.loadOutlineModel ?? loadOutlineModel,
+    getChapterVolumes: depsOverrides?.getChapterVolumes ?? getChapterVolumes,
+    loadSegmentSummaries: depsOverrides?.loadSegmentSummaries ?? loadSegmentSummaries,
+    saveSegmentSummaries: depsOverrides?.saveSegmentSummaries ?? saveSegmentSummariesChecked,
+    recordArcSettlement: depsOverrides?.recordArcSettlement ?? recordArcSettlement,
+    loadStoryCompass: depsOverrides?.loadStoryCompass ?? loadStoryCompass,
+    collectCompletionChecklistInput:
+      depsOverrides?.collectCompletionChecklistInput ?? collectCompletionChecklistInput,
+    now: depsOverrides?.now ?? (() => new Date().toISOString()),
+  }
+
+  const { resolvedChapter, resolvedVolume, resolvedArcLabel } = await resolveArcBoundaryMeta(
+    projectPath,
+    explicitChapter,
+    explicitVolume,
+    explicitArcLabel,
+    deps,
+  )
+
   if (volumeSummaryText !== undefined && resolvedVolume === undefined) {
     throw new Error(`${toolName}: 写入 volumeSummary 时必须能解析或显式传入 volumeNumber`)
   }
@@ -201,51 +379,52 @@ export async function runWorkflowSettleArc(
     throw new Error(`${toolName}: 记录弧末/卷末结算标志时必须提供 chapterNumber 或 volumeNumber`)
   }
 
-  let segmentSummariesUpdated = false
-  if (arcSummaryText !== undefined || volumeSummaryText !== undefined || arcReviewNotes !== undefined) {
-    await withProjectLock(`segment-summaries:${normalizePath(projectPath)}`, async () => {
-      const existingSummaries = await deps.loadSegmentSummaries(projectPath).catch(() => ({} as SegmentSummaries))
-      const nextSummaries: SegmentSummaries = { ...existingSummaries }
-      let wroteSummaryKey = false
-      if (arcSummaryText !== undefined) {
-        if (resolvedChapter !== undefined) {
-          nextSummaries[`chapter:${resolvedChapter}`] = arcSummaryText
-          wroteSummaryKey = true
-        }
-        if (resolvedArcLabel) {
-          nextSummaries[`arc:${resolvedArcLabel}`] = arcSummaryText
-          wroteSummaryKey = true
-          if (resolvedVolume !== undefined) {
-            nextSummaries[`v${resolvedVolume}:${resolvedArcLabel}`] = arcSummaryText
-          }
-        }
-        if (resolvedChapter === undefined && !resolvedArcLabel && resolvedVolume !== undefined) {
-          nextSummaries[`arc:v${resolvedVolume}`] = arcSummaryText
-          wroteSummaryKey = true
-        }
+  const recordedAt = deps.now()
+  let completionGate: WorkflowSettleArcCompletionGate | undefined
+  if (bookCompleted === true) {
+    completionGate = await evaluateBookCompletionGate(
+      projectPath,
+      resolvedChapter,
+      {
+        endingAnswered: explicitEndingAnswered,
+        characterFatesClear: explicitCharacterFatesClear,
+        userExpectationMet: explicitUserExpectationMet,
+      },
+      deps,
+    )
+    if (!completionGate.allowed) {
+      return {
+        projectPath,
+        settlementKey,
+        chapterNumber: resolvedChapter ?? null,
+        volumeNumber: resolvedVolume ?? null,
+        arcLabel: resolvedArcLabel || null,
+        recordedAt,
+        updatedFields: {},
+        segmentSummariesUpdated: false,
+        statusJsonUpdated: false,
+        arcSettlementCompleted: null,
+        bookCompletedState: false,
+        refused: true,
+        completionGate,
+        workflowHint: `完本结算被 StoryCompass / 完结清单门控拒绝：${completionGate.refusalReasons.join("；")}。请先收束未完结长线与伏笔并更新指南针后再提交 bookCompleted=true。`,
+        meta: {
+          llmCalls: 0,
+          formalChaptersMutated: false,
+        },
       }
-      if (volumeSummaryText !== undefined && resolvedVolume !== undefined) {
-        nextSummaries[`volume:${resolvedVolume}`] = volumeSummaryText
-        nextSummaries[`v${resolvedVolume}`] = volumeSummaryText
-        wroteSummaryKey = true
-      }
-      if (arcReviewNotes !== undefined) {
-        if (resolvedChapter !== undefined) {
-          nextSummaries[`arc_review:${resolvedChapter}`] = arcReviewNotes
-          wroteSummaryKey = true
-        } else if (resolvedVolume !== undefined) {
-          nextSummaries[`arc_review:v${resolvedVolume}`] = arcReviewNotes
-          wroteSummaryKey = true
-        }
-      }
-      if (wroteSummaryKey) {
-        const saved = await deps.saveSegmentSummaries(projectPath, nextSummaries)
-        segmentSummariesUpdated = saved !== false
-      }
-    })
+    }
   }
 
-  const recordedAt = deps.now()
+  const segmentSummariesUpdated = await persistSettlementSummaries(
+    projectPath,
+    resolvedChapter,
+    resolvedVolume,
+    resolvedArcLabel,
+    { arcSummaryText, volumeSummaryText, arcReviewNotes },
+    deps,
+  )
+
   const updatedStatus = await deps.recordArcSettlement({
     projectPath,
     settlementKey,
@@ -265,7 +444,7 @@ export async function runWorkflowSettleArc(
 
   const workflowHint =
     bookCompleted === true
-      ? `全书完本结算已持久化至 status.json（settlementKey=${settlementKey}, book_completed=true），后续请调用 workflow.next 验证已进入完结终态。`
+      ? `全书完本结算已通过完结门控并持久化至 status.json（settlementKey=${settlementKey}, book_completed=true），后续请调用 workflow.next 验证已进入完结终态。`
       : `弧/卷末结算已原子持久化至 .novel/status.json（settlementKey=${settlementKey}）${segmentSummariesUpdated ? "并已同步更新段摘要（.novel/segment-summaries.json）" : ""}。请重新调用 workflow.next 获取下一推进步骤。`
 
   return {
@@ -280,6 +459,7 @@ export async function runWorkflowSettleArc(
     statusJsonUpdated: updatedStatus !== null,
     arcSettlementCompleted: updatedStatus?.arc_settlement_completed ?? null,
     bookCompletedState: updatedStatus?.book_completed ?? null,
+    ...(completionGate ? { refused: false, completionGate } : {}),
     workflowHint,
     meta: {
       llmCalls: 0,

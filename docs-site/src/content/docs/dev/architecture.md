@@ -5,7 +5,7 @@ description: 8 层架构设计
 
 # 架构概览
 
-niko-hub 是桌面优先、中文优先的长篇写作工作台。架构分 8 层，从交互层到本地文件系统。
+Niko Buddy（原 niko-hub / QMAI）是桌面优先、中文优先的长篇写作工作台。架构分 8 层，从交互层到本地文件系统。
 
 ## 架构分层
 
@@ -46,14 +46,17 @@ niko-hub 是桌面优先、中文优先的长篇写作工作台。架构分 8 �
 | 简繁转换 | OpenCC |
 | 拼音匹配 | pinyin-pro |
 | 后端 | Rust |
-| 向量存储 | LanceDB |
+| 向量与全文存储 | LanceDB (`Float16 x 1024`) + SQLite (`canon.db` / `FTS5`) |
+| 外部控制协议 | MCP (`Streamable HTTP` + `stdio` 四元组 SHA-256 登记) |
 | PDF 解析 | PDFium |
 | 自动更新 | tauri-plugin-updater |
 | CI/CD | GitHub Actions |
 
 ## 关键技术亮点
 
-- **混合检索引擎**：关键词 + 向量 + 图谱三路融合，RRF 排序；v2.7.8 起叠加查询分解（意图分类 → 子查询计划）与 multi-query 多路融合
+- **混合检索引擎**：关键词 + 向量 + 图谱三路融合，RRF 排序；`v2.7.8` 起叠加查询分解（意图分类 → 子查询计划）与 multi-query 多路融合，`v2.40.0` 起接入离线参考包 SQLite FTS5（`WITH top_fts AS MATERIALIZED`）、Rust 原生 `wiki_fts` 及 LanceDB `Float16 x 1024` `IvfPq Cosine` + Canon RRF 联合召回
+- **7 步作用域与 MCP 隔离**：Rust `FsScope` 路径作用域与原生 `fs_pick_open`/`fs_pick_save` 授权、`.novel/status.json` 非原子写硬阻断、`mcp_stdio` 四元组 SHA-256 登记及 `stdio-audit-guard` C6+K-11 出口审计与 `90,000ms` 超时守卫
+- **JSONL 有界轮转与哈希链衔接**：`jsonl-rotation` 为审查审计日志与 Canon 遗留镜像提供大小/行数阈值归档至 `.novel/archive/`，并在切分后严格保持 `prevHash` -> `entryHash` 连续校验
 - **Token 预算控制**：上下文包自动裁剪，发送前按模型真实输入上限二次裁剪并重试
 - **多文件原子事务（v2.7.8）**：Rust `write_files_atomic`（fs.rs）——文件集 temp 写入 + 统一 rename，任一步失败零 rename 回滚；配套 `write_file_atomic` 冒烟用例
 - **FTS5 bigram 持久索引（v2.7.8）**：中文 bigram 倒排 + BM25，`rebuildWikiFtsIndex` 可重建

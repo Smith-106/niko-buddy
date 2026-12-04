@@ -1,19 +1,19 @@
 ---
 # Starlight 首页：产品官网门面 + 技术文档入口
 layout: ../../layouts/Home.astro
-title: niko-hub
+title: Niko Buddy
 description: 面向长篇小说的记忆型 AI 写作桌面系统
 ---
 
 import { Card, CardGrid } from '@astrojs/starlight/components';
 
-# niko-hub
+# Niko Buddy
 
 **面向 200 万～300 万字量级连载小说创作的记忆型 AI 写作桌面系统。**
 
 > 写前自动提取上下文 → 写后自动沉淀章节记忆 → 图谱追踪关系变化 → 审查系统防止崩坏 → 人工确认最终定稿
 
-普通 AI 写作工具的痛点：写到后期 AI 遗忘前文、人物性格不一致、时间线混乱、伏笔丢失。niko-hub 通过结构化记忆系统与混合检索引擎，让 AI 在每次生成时都能"记住"之前的一切。
+普通 AI 写作工具的痛点：写到后期 AI 遗忘前文、人物性格不一致、时间线混乱、伏笔丢失。Niko Buddy（原 niko-hub / QMAI）通过结构化记忆系统、SQLite FTS5 / 向量 / 图谱混合检索引擎与 Draft-first 安全边界，让 AI 在每次生成时都能"记住"之前的一切。
 
 <CardGrid stagger>
   <Card title="📚 记忆系统" icon="bookmark">
@@ -38,7 +38,7 @@ import { Card, CardGrid } from '@astrojs/starlight/components';
 
 ## 立即开始
 
-- **下载安装** → [前往 GitHub Releases](https://github.com/Smith-106/niko-buddy/releases) 下载最新 Windows 安装包
+- **下载安装** → 查看 [下载与版本说明](/niko-buddy/download/) 或前往 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases/latest) 下载最新 Windows 安装包
 - **快速上手** → 看 [快速开始](/niko-buddy/quickstart/) 配置模型并写第一章
 - **了解架构** → 看 [架构概览](/niko-buddy/dev/architecture/) 理解 8 层设计
 

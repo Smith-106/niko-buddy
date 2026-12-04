@@ -1,0 +1,219 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+/**
+ * workflow-settle-arc-tool.spec.ts — `workflow.settle_arc` `GAP-06` 完本门控单元测试。
+ *
+ * 覆盖：
+ *  1. `compass.openThreads` 非空 / `finalVolumeDeclared=true` 时拒绝 `bookCompleted=true`，零状态/摘要落盘；
+ *  2. `evaluateCompletionChecklist` 任一阻塞项未过（活跃伏笔、未收束支线、endingAnswered=false、characterFatesClear=false）
+ *     返回结构化拒绝与失败项诊断；
+ *  3. 指南针与完结清单全部满足时放行 `bookCompleted=true`，写入 `status.json` 并返回 `completionGate.allowed=true`；
+ *  4. 常规弧/卷末结算（非 `bookCompleted=true`）不受完本清单阻断。
+ */
+
+import { describe, expect, it, vi } from "vitest"
+import { createEmptyStoryCompass, type CompletionChecklistInput, type NovelSessionStatus, type StoryCompass } from "@/lib/novel"
+import { runWorkflowSettleArc, type WorkflowSettleArcDeps } from "./workflow-settle-arc-tool"
+
+function makeStatus(overrides: Partial<NovelSessionStatus> = {}): NovelSessionStatus {
+  return {
+    schema_version: 1,
+    project_path: "/proj",
+    updated_at: "2026-12-04T00:00:00.000Z",
+    arc_settlement_completed: {},
+    book_completed: false,
+    ...overrides,
+  } as NovelSessionStatus
+}
+
+function createDeps(overrides: {
+  compass?: Partial<StoryCompass>
+  checklistInput?: Partial<CompletionChecklistInput>
+  recordArcSettlement?: WorkflowSettleArcDeps["recordArcSettlement"]
+  saveSegmentSummaries?: WorkflowSettleArcDeps["saveSegmentSummaries"]
+} = {}): Partial<WorkflowSettleArcDeps> {
+  return {
+    listChapters: async () => [{ name: "chapter-010.md", path: "/proj/wiki/chapters/chapter-010.md" }],
+    loadOutlineModel: async () => ({ model: null, migratedFrom: null }),
+    getChapterVolumes: async () => [],
+    loadSegmentSummaries: async () => ({}),
+    saveSegmentSummaries: overrides.saveSegmentSummaries ?? vi.fn(async () => true),
+    recordArcSettlement:
+      overrides.recordArcSettlement
+      ?? vi.fn(async (input) =>
+        makeStatus({
+          book_completed: input.bookCompleted === true,
+        }),
+      ),
+    loadStoryCompass: async () => ({
+      ...createEmptyStoryCompass("2026-12-04T00:00:00.000Z"),
+      ...overrides.compass,
+    }),
+    collectCompletionChecklistInput: async (_pp, _ch, opts) => ({
+      completedChapters: 10,
+      scaleRange: opts?.scaleRange ?? null,
+      endingAnswered: opts?.endingAnswered ?? true,
+      openThreads: opts?.openThreads ?? [],
+      activeForeshadowCount: 0,
+      characterFatesClear: opts?.characterFatesClear ?? true,
+      userExpectationMet: opts?.userExpectationMet ?? null,
+      ...overrides.checklistInput,
+    }),
+    now: () => "2026-12-04T12:00:00.000Z",
+  }
+}
+
+describe("workflow.settle_arc — GAP-06 bookCompleted 指南针与完结清单门控", () => {
+  it("openThreads 非空时硬拒绝 bookCompleted=true，不落盘 status.json 或 segment-summaries", async () => {
+    const recordSpy = vi.fn(async () => makeStatus({ book_completed: true }))
+    const summarySpy = vi.fn(async () => true)
+    const result = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 10,
+        volumeNumber: 1,
+        arcSummary: "第10章摘要",
+        bookCompleted: true,
+      },
+      createDeps({
+        compass: { openThreads: ["[主线] 古钟幕后主使身份未明"] },
+        recordArcSettlement: recordSpy,
+        saveSegmentSummaries: summarySpy,
+      }),
+    )
+
+    expect(result.refused).toBe(true)
+    expect(result.statusJsonUpdated).toBe(false)
+    expect(result.segmentSummariesUpdated).toBe(false)
+    expect(result.bookCompletedState).toBe(false)
+    expect(result.updatedFields).toEqual({})
+    expect(result.completionGate?.checked).toBe(true)
+    expect(result.completionGate?.allowed).toBe(false)
+    expect(result.completionGate?.compassVerdict.allowed).toBe(false)
+    expect(result.completionGate?.refusalReasons.join("\n")).toContain("open_threads 非空")
+    expect(result.workflowHint).toContain("门控拒绝")
+    expect(recordSpy).not.toHaveBeenCalled()
+    expect(summarySpy).not.toHaveBeenCalled()
+  })
+
+  it("finalVolumeDeclared=true 时拒绝重复宣告完本", async () => {
+    const recordSpy = vi.fn(async () => makeStatus({ book_completed: true }))
+    const result = await runWorkflowSettleArc(
+      "/proj",
+      { bookCompleted: true },
+      createDeps({
+        compass: { finalVolumeDeclared: true, finalVolumeNumber: 3 },
+        recordArcSettlement: recordSpy,
+      }),
+    )
+
+    expect(result.refused).toBe(true)
+    expect(result.completionGate?.allowed).toBe(false)
+    expect(result.completionGate?.compassVerdict.reason).toContain("收官卷已宣告")
+    expect(recordSpy).not.toHaveBeenCalled()
+  })
+
+  it("活跃伏笔未归零或支线未收束时由 evaluateCompletionChecklist 阻断完本并列出 failedItems", async () => {
+    const recordSpy = vi.fn(async () => makeStatus({ book_completed: true }))
+    const result = await runWorkflowSettleArc(
+      "/proj",
+      { bookCompleted: true },
+      createDeps({
+        checklistInput: {
+          activeForeshadowCount: 2,
+          openThreads: ["暗渠盐帮余党去向"],
+        },
+        recordArcSettlement: recordSpy,
+      }),
+    )
+
+    expect(result.refused).toBe(true)
+    expect(result.completionGate?.allowed).toBe(false)
+    expect(result.completionGate?.checklist.allPassed).toBe(false)
+    const failedIds = result.completionGate?.failedItems.map((i) => i.id)
+    expect(failedIds).toContain("foreshadowing_zero")
+    expect(failedIds).toContain("threads_closed")
+    expect(result.completionGate?.refusalReasons.join(" ")).toContain("活跃伏笔 2 条未归零")
+    expect(recordSpy).not.toHaveBeenCalled()
+  })
+
+  it("显式传入 endingAnswered=false 或 characterFatesClear=false 时拒绝完本", async () => {
+    const recordSpy = vi.fn(async () => makeStatus({ book_completed: true }))
+    const result = await runWorkflowSettleArc(
+      "/proj",
+      {
+        bookCompleted: true,
+        endingAnswered: false,
+        characterFatesClear: false,
+      },
+      createDeps({ recordArcSettlement: recordSpy }),
+    )
+
+    expect(result.refused).toBe(true)
+    const failedIds = result.completionGate?.failedItems.map((i) => i.id)
+    expect(failedIds).toEqual(["ending_achieved", "character_fates"])
+    expect(recordSpy).not.toHaveBeenCalled()
+  })
+
+  it("指南针与完结六项清单全部通过时放行 bookCompleted=true 并落盘 status.json", async () => {
+    const recordSpy = vi.fn(async (input) =>
+      makeStatus({ book_completed: input.bookCompleted === true }),
+    )
+    const result = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 40,
+        volumeNumber: 4,
+        volumeSummary: "全书终卷收束",
+        bookCompleted: true,
+        endingAnswered: true,
+        characterFatesClear: true,
+        userExpectationMet: true,
+      },
+      createDeps({
+        compass: {
+          endingDirection: "林澈揭开古钟真相后退出江湖",
+          estimatedScale: "约 35-45 章",
+          openThreads: [],
+          finalVolumeDeclared: false,
+        },
+        checklistInput: {
+          completedChapters: 40,
+          activeForeshadowCount: 0,
+          openThreads: [],
+        },
+        recordArcSettlement: recordSpy,
+      }),
+    )
+
+    expect(result.refused).toBe(false)
+    expect(result.statusJsonUpdated).toBe(true)
+    expect(result.segmentSummariesUpdated).toBe(true)
+    expect(result.bookCompletedState).toBe(true)
+    expect(result.completionGate?.allowed).toBe(true)
+    expect(result.completionGate?.checklist.recommendation).toBe("complete_book")
+    expect(recordSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it("非 bookCompleted=true 的常规弧末结算不受完本门控阻断", async () => {
+    const result = await runWorkflowSettleArc(
+      "/proj",
+      {
+        chapterNumber: 10,
+        volumeNumber: 1,
+        arcReview: true,
+      },
+      createDeps({
+        compass: { openThreads: ["长线仍在推进"] },
+        checklistInput: { activeForeshadowCount: 5 },
+      }),
+    )
+
+    expect(result.refused).toBeUndefined()
+    expect(result.completionGate).toBeUndefined()
+    expect(result.statusJsonUpdated).toBe(true)
+    expect(result.updatedFields.arcReview).toBe(true)
+  })
+})

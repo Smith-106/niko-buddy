@@ -297,7 +297,7 @@ function renderDashboard(input: {
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>青幕AI写作 - 用户统计与反馈</title>
+  <title>Niko-Buddy - 用户统计与反馈</title>
   <style>
     * { margin: 0; padding: 0; box-sizing: border-box; }
     body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #0f172a; color: #e2e8f0; padding: 2rem; min-height: 100vh; }
@@ -324,7 +324,7 @@ function renderDashboard(input: {
 </head>
 <body>
   <main>
-    <h1>青幕AI写作后台</h1>
+    <h1>Niko-Buddy 后台</h1>
     <p class="subtle">用户统计与设置页反馈都在这里查看。</p>
 
     <h2>用户统计</h2>

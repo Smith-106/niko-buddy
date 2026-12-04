@@ -24,9 +24,9 @@ description: 下载 Niko Buddy 最新版本安装包
 - 同步参考知识库视图指纹至 sha256:49deed8fefa40953：对齐校准后的 102 篇写作参考面（5 范文 / 12 技法 / 53 词表 / 32 世界设定），重生成内部评测集（N=361）并更新策展与归因快照。
 <!-- release-sync:latest:end -->
 
-> **上一稳定版 v2.27.1（2026-11-11）**：MCP 自述权限如实回报（`app.status` 不再恒报 `readOnly: true`，改报本次请求的有效 scope）+ `chapter.write` 草稿目录描述纠正（`.novel/drafts` → `.qm-drafts`）；该版的 CI / 验签 / 真实升级证据见下方「v2.27.1 更新要点」。仍可从 Releases 页取该版安装包。
+> **上一稳定版 v2.39.0（2026-12-02）**：主控 Agent 闭环三工具（`workflow_settle_arc` / `draft_record_review` / `export_book`）与防剧透段摘要注入、大纲/Brief 四契约与前置事实拦截、默认 6 核心视图「作家模式」、第 18 项体积棘轮门控，以及 `backup` / `STD-004` 安全作用域收口。
 >
-> **更早稳定版 v2.27.0（2026-11-09）**：MCP 一窗口全流程（`auto` 会话档 + 5 个编排工具真注册）、深章产出落成可采纳草稿并回 `artifactPath`、`pipeline.status` 投影补 5 个字段、草稿采纳链修掉两个会毁正文/frontmatter 的真机缺陷。仍可从 Releases 页取该版安装包。
+> **更早稳定版 v2.38.1（2026-12-02）**：7 步 `FsScope` 路径作用域与原生 `fs_pick_open` / `fs_pick_save` 授权、`mcp_stdio` 四元组 SHA-256 登记制与默认 `ToolProfile::WriterSub` 收敛、`.novel/status.json` 非原子写硬阻断与全量文件系统边界收敛。历史各版本演进详见下方列表与 [GitHub Releases](https://github.com/Smith-106/niko-buddy/releases)。
 
 ### v2.27.2 更新要点（2026-11-12 JST，stable）
 

@@ -15,6 +15,7 @@ import {
   canonUpsertEntities,
 } from "@/commands/canon"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
+import { splitJsonlLines, writeJsonlWithRotation, type JsonlRotationOptions } from "./jsonl-rotation"
 import { normalizePath } from "@/lib/path-utils"
 import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
 import { computeCheckpointDigestOf } from "./checkpoint-digest"
@@ -907,6 +908,7 @@ function isSnapshotFactPayload(
 export async function snapshotLegacyBatchWriter(
   projectPath: string,
   payloads: unknown[],
+  rotationOptions?: JsonlRotationOptions,
 ): Promise<WriteOutcome[]> {
   if (payloads.length === 0) return []
   const factIndices: number[] = []
@@ -929,17 +931,10 @@ export async function snapshotLegacyBatchWriter(
     await withProjectLock(`canon-legacy:${pp}`, async () => {
       await createDirectory(legacyDir)
       const writtenAt = Date.now()
-      const appended = factPayloads
-        .map(
-          (p) =>
-            JSON.stringify({
-              chapterNumber: p.chapterNumber,
-              fact: p.fact,
-              writtenAt,
-            }) + "\n",
-        )
-        .join("")
-      // 追加写入：先读现有内容，一次追加全部新行，再原子写回；非缺失读错 fail-closed 上抛
+      const newLines = factPayloads.map((p) =>
+        JSON.stringify({ chapterNumber: p.chapterNumber, fact: p.fact, writtenAt }),
+      )
+      // 追加写入：先读现有内容，一次追加全部新行，超阈原子轮转归档；非缺失读错 fail-closed 上抛
       let existing = ""
       try {
         existing = await readFile(legacyPath)
@@ -948,7 +943,14 @@ export async function snapshotLegacyBatchWriter(
           throw err
         }
       }
-      await writeFileAtomic(legacyPath, existing + appended)
+      await writeJsonlWithRotation({
+        filePath: legacyPath,
+        archiveDir: `${pp}/.novel/archive`,
+        stem: "canon-legacy",
+        lines: [...splitJsonlLines(existing), ...newLines],
+        ensureActiveDir: false,
+        ...rotationOptions,
+      })
     })
     return outcomes
   } catch (err) {

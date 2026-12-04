@@ -6,7 +6,7 @@
  * - PreferenceStore 读写 `${pp}/.novel/technique-preference.json`，
  *   读失败 (缺失/损坏/形状非法) 降级 {}，写经 writeFileAtomic 原子落盘
  *   (与 aura-evolution / canon-dual-write 同款 @/commands/fs 通道)。
- * - context-engine 侧仅 TODO 注释，不动执行 (见 loadTechniqueBlocks)。
+ * - context-engine 侧已在 loadTechniqueBlocks 中接入 reorderTechniqueBlocksByPreference 重排技法块。
  */
 
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"

@@ -3,7 +3,7 @@ import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { useWikiStore, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
 import { getOutputLanguage, buildLanguageReminder } from "@/lib/output-language"
-import { bytesToHex, logger, toErrorMessage, validateSeverity } from "@/lib/utils"
+import { logger, toErrorMessage, validateSeverity } from "@/lib/utils"
 import { buildContextPack, type ContextPack } from "./context-engine"
 import { buildCharacterAuraContext } from "./character-aura"
 import { getNovelRoleTemperature, resolveNovelModel } from "./model-resolver"
@@ -43,7 +43,8 @@ import { loadCognitionState } from "./character-cognition"
 import { loadResourceLedger } from "./resource-ledger"
 import { loadParticleLedger } from "./particle-ledger"
 import { auditChapter, extractAuditInputsFromText, type AuditChapterOptions } from "./process-library"
-import { readFile, writeFileAtomic, createDirectory, fileExists } from "@/commands/fs"
+import { readFile, fileExists } from "@/commands/fs"
+import { computeJsonlEntryHash, readLatestArchiveEntryHash, writeJsonlWithRotation, type JsonlRotationOptions } from "./jsonl-rotation"
 import { z } from "zod"
 import { listSnapshots, loadSnapshot } from "./chapter-ingest"
 // M10-2 桥接：prompt 纯组装块（门控键解析/维度常量/分段/canon 模态/prompt 组装）
@@ -266,20 +267,14 @@ const AUDIT_FINDINGS_LINE_SCHEMA = z.object({
   entryHash: z.string().optional(),
 })
 
-/** 审计条目内容哈希（SHA-256 via WebCrypto，链式 prevHash 防篡改）。 */
-async function auditEntryHash(payload: string, prevHash: string): Promise<string> {
-  const data = new TextEncoder().encode(prevHash + "|" + payload)
-  const digest = await crypto.subtle.digest("SHA-256", data)
-  return bytesToHex(new Uint8Array(digest))
-}
-
 export async function appendAuditFindings(
   projectPath: string,
   findings: readonly ContinuityFinding[],
+  rotationOptions?: JsonlRotationOptions,
 ): Promise<void> {
   if (findings.length === 0) return
   try {
-    const dir = `${projectPath}/.novel`
+    const dir = `${projectPath.replace(/\\/g, "/").replace(/\/+$/, "")}/.novel`
     const filePath = `${dir}/audit-findings.jsonl`
     // 读现有链尾 prevHash（链式审计：每条 entryHash = SHA256(prevHash|content)）
     let prevHash = "GENESIS"
@@ -309,6 +304,9 @@ export async function appendAuditFindings(
     } catch {
       existing = new Set()
     }
+    if (prevHash === "GENESIS") {
+      prevHash = await readLatestArchiveEntryHash(`${dir}/archive`, "audit-findings")
+    }
     const actor = "review-adapter" // 操作者标识（accountability）
     const lines: string[] = []
     for (const f of findings) {
@@ -326,7 +324,7 @@ export async function appendAuditFindings(
       }
       const businessKey = JSON.stringify({t:f.type,s:f.severity,c:f.chapter,e:f.evidence,r:f.ref,m:f.message,st:f.subtype})
       if (existingBusinessKeys.has(businessKey)) continue // 幂等：业务字段重复跳过
-      const entryHash = await auditEntryHash(JSON.stringify(base), prevHash)
+      const entryHash = await computeJsonlEntryHash(JSON.stringify(base), prevHash)
       const line = JSON.stringify(AUDIT_FINDINGS_LINE_SCHEMA.parse({ ...base, entryHash }))
       lines.push(line)
       existingBusinessKeys.add(businessKey)
@@ -334,13 +332,9 @@ export async function appendAuditFindings(
     }
     const fresh = lines
     if (fresh.length === 0) return
-    await createDirectory(dir)
-    await writeFileAtomic(filePath, [...existing, ...fresh].join("\n") + "\n")
+    await writeJsonlWithRotation({ filePath, archiveDir: `${dir}/archive`, stem: "audit-findings", lines: [...existing, ...fresh], ...rotationOptions })
   } catch (err) {
-    logger.warn(
-      "continuity-engine",
-      `audit findings sink degraded: ${toErrorMessage(err)}`,
-    )
+    logger.warn("continuity-engine", `audit findings sink degraded: ${toErrorMessage(err)}`)
   }
 }
 

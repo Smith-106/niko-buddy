@@ -3,9 +3,9 @@ title: 主控 Agent
 description: 一句话目标 → 只读取证 → 草稿产出，全程可回放
 ---
 
-# 🤖 主控 Agent（v2.17.1+）
+# 🤖 主控 Agent（v2.17.1+，v2.40.0 全链闭环）
 
-工作台 → **主控 Agent**：给它一句话目标（例如「给第 12 章补一段夜市追逐戏」），它自己规划、取证、起草。
+工作台 → **主控 Agent**：给它一句话目标（例如「给第 12 章补一段夜市追逐戏」），它按规划、只读取证、质量自检与草稿产出运行；并在调用方开启闭环/参考能力后，支持孤立评审记录、弧末/完本结算与只读参考包检索。
 
 ## 运行方式
 
@@ -17,17 +17,19 @@ description: 一句话目标 → 只读取证 → 草稿产出，全程可回放
 
 ## Draft-first 是硬边界
 
-主控 Agent 的工具白名单**只有只读工具 + `write_chapter(draftMode=true)`**：
+主控 Agent 的基础白名单（`MAIN_CONTROL_TOOLS`，22 项）**只包含只读工具、`apply_skill`、`write_outline_node`、`write_chapter(draftMode=true)` 与 8 项零 LLM 本地 MCP 只读门面**：
 
 | 工具 | 是否注册 | 原因 |
 |---|---|---|
-| `read_chapter` / `list_chapters` / `read_memory` / `read_outline` 等 | ✅ | 只读取证 |
-| `write_chapter`（草稿模式） | ✅ | 产出进草稿区 |
-| `write_memory` | ❌ | 正式记忆只能由 accept 后回填 |
-| `write_outline_node` | ❌ | 大纲变更必须人工确认 |
-| `run_chapter_workflow` | ❌（阶段 1） | 需注入深章流水线，留给后续阶段 |
+| `read_chapter` / `list_chapters` / `search_chapters` / `read_memory` / `read_outline` / `load_context` 等 11 项 | ✅ | 只读取证 |
+| `gate_check_mechanical` / `audit_longform_health` / `canon_query` / `foreshadowing_list` / `character_read` / `workflow_next` / `skills_list` / `skills_get` | ✅ | 8 项零 LLM MCP 只读门面 |
+| `write_chapter`（草稿模式） / `write_outline_node` / `apply_skill` | ✅ | 产出只进草稿区或受确认门保护 |
+| `score_chapter` / `revise_chapter` / `run_chapter_workflow` | ✅（按依赖注入启用） | 质量闭环与深章流水线，均零直写正式记忆 |
+| `workflow_settle_arc` / `draft_record_review` / `export_book` + 7 项规划写门面 | ✅（按开关确认） | `confirm` 强确认写工具，严禁绕过 `draft.accept` |
+| `inspect_reference_pack` / `search_reference_pack` / `search_weknora_reference` | ✅（v2.40.0+） | 3 项只读参考包 / WeKnora 检索工具 |
+| `write_memory` / `route_task` / `trim_context` | ❌（硬禁用） | 正式记忆只能由人工确认 `accept` 后回填 |
 
-所以 AI 产出**永远**先进草稿：accept 之前，正式正文与正式记忆都不会被改写。
+所有工具按 `read_plan` / `write_edit` / `full` 三档 ASCII 字典序固定掩码（`MAIN_CONTROL_TOOL_MASKS`）暴露，防止动态工具集抖动击穿 Prompt Cache；AI 产出**永远**先进草稿，accept 之前正式正文与正式记忆均不会被直接改写。
 
 ## 质量自主迭代闭环
 
@@ -58,13 +60,11 @@ description: 一句话目标 → 只读取证 → 草稿产出，全程可回放
 
 快照落 `.novel/telemetry/main-control-trace.json`（best-effort：写盘失败不抛，损坏快照返回 null），**重开面板自动载入上一次运行**，不需要重跑。
 
-## 当前阶段边界
+## 当前安全边界与防绕过机制
 
-阶段 1 只做「只读取证 + 草稿产出」。以下尚未接进 UI，属已知缺口：
-
-- 真实 LLM 驱动的 `score_chapter` / `revise_chapter`（工具依赖由调用方注入 `QualityToolDeps`）
-- `run_chapter_workflow`（需注入 `runDeepChapterGeneration`）
-- 真实模型端到端「读上下文 → 起草 → 产出草稿」的真机联调
+- **禁止自动采纳**：所有闭环工具均禁止暴露 `draft.accept` 或自动转正，且不进入批准后续推队列（`POST_APPROVAL_CONTINUATION_TOOLS`）
+- **独立上下文审阅（`draft_record_review`）**：强制以无写手历史上下文（`writerHistoryIncluded: false`）执行核验并阻断自证
+- **完本门控（`workflow_settle_arc`）**：传 `bookCompleted: true` 时强制对照 `StoryCompass` 完成检查清单（未回收主伏笔、未完结支线、未声明终卷等一律结构化拒收）
 
 ## 管线动态 P1 拓扑（v2.25.1+）
 

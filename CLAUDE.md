@@ -15,7 +15,7 @@
 3. **门控优先级固定** — `Consistency(P0) > Anti-AI(P1) > Quality(P2)`。Quality 不得覆盖 Consistency 的失败；机械层检测先于语义层。
 4. **收敛入口锁死** — 新增时间戳一律 `utils.todayStamp`，新增错误文案一律 `utils.toErrorMessage`；严禁在新文件中硬编码散落同类逻辑。
 
-> **版本/CHANGELOG/generated 单写者红线（P0-2f）与 commit 纪律（P0-2g）**：以 `.workflow/PARALLEL-PACT.md` 会话地盘表「单写者红线」与 P16 为准。
+> **版本/CHANGELOG/generated 单写者红线（P0-2f）与 commit 纪律（P0-2g）**：以 `@../.workflow/PARALLEL-PACT.md` 会话地盘表「单写者红线」与 P16 为准。
 
 ## 主链文件锚点（现行）
 
@@ -33,19 +33,19 @@
 | 过程库门面 | `src/lib/novel/process-library.ts`（E-02/E-04 登记：loadForPlanning / visibleInfoFor / auditChapter / computeVisibility / extractAuditInputsFromText） |
 | 晋升桥凭证层 | `src/lib/novel/promotion-bridge.ts`（E-05 登记：PromotionRecord / replayKey / transitionPromotionState / PROMOTION_GATE_ALGEBRA / evaluateGate / promote / promotionAudit；三桥共享，接线点：formal-writeback.ts / canon-dual-write.ts / canon-backfill.ts） |
 | 治理·trust 分级 | `src/lib/novel/trust-grader.ts`（E-06 登记：normalizeADR / licensePolicy / synthesizeTrust / gradeTrust / isRetrievable / filterByTrust；纯函数零 IO，消费点即时计算不写回凭证） |
-| 治理·生命周期 | `src/lib/novel/kb-lifecycle.ts`（E-06 登记：decayFactorOf / recomputeDecay / markSuperseded / isSuperseded / filterAssemblable / supersedeByRevision / LIFECYCLE_POLICY；能力库衰减 + 过程库 supersession 双轨，策略不交叉） |
-| 治理·评测 gate | `src/lib/novel/eval-gate.ts`（E-06 登记：G-1 种子 zod schema / loadGovSeedSet 三态 / computeTripleCriteria / evaluateRetrievalGate PASS\|FAIL\|BLOCKED / renderEvalGateReport；gate 常量在 offline-replay-config.ts EVAL_GATE） |
+| 治理·生命周期 | `src/lib/novel/lifecycle-types.ts`（生命周期类型基线）；原 `archive/unwired/novel/kb-lifecycle.ts` 已归档未接线实现（decayFactorOf / recomputeDecay / markSuperseded / LIFECYCLE_POLICY） |
+| 治理·评测 gate | `src/test-helpers/eval/eval-gate.ts`（E-06 登记：G-1 种子 zod schema / loadGovSeedSet 三态 / computeTripleCriteria / evaluateRetrievalGate PASS\|FAIL\|BLOCKED / renderEvalGateReport；gate 常量在 `src/test-helpers/eval/offline-replay-config.ts` EVAL_GATE，单测 `src/lib/novel/eval-gate.spec.ts`） |
 | 治理·可观测 | `src/lib/novel/kb-observability.ts`（E-06 登记：collectKbMetrics 6 指标 / checkTruthFoldDrift 告警 / 3 健康检查 / classifyKbError + recoveryPlanFor 四类错误分级） |
 | 治理·不变量与坐标 | `src/lib/novel/kb-governance.ts`（E-06 登记：SAFETY_INVARIANTS 三安全不变量 / assertInvariantsNotDisabled / DimensionCoord 27 格 zod schema + coordIndex 双射 + E06_FEATURE_IDS 注册表 / assertBridgeTimeOnlyMove） |
 | 确定性连续性引擎 | `src/lib/novel/deterministic-continuity-engine.ts` + `emotion-ledger.ts`（双层挂载：生成预检 + 审查兜底，机械层零 LLM） |
 | Scene Breakdown | `src/lib/novel/scene-breakdown.ts`（阶段 1.5，`novelConfig.sceneBreakdownEnabled` 控制） |
 | 章节摄取/快照 | `src/lib/novel/chapter-ingest-output.ts` + `chapter-snapshot-normalize.ts`（ARCH-1 拆分） |
 | 深章 task-brief | `src/lib/novel/deep-chapter-task-brief.ts`（ARCH-1 从 `deep-chapter-generation` 拆出） |
-| 大纲多智能体编排 | `src/lib/novel/outline-multi-agent-orchestrator.ts` + `outline-dynamic-agent-planner.ts` + `outline-result-protocol.ts` + `outline-agent-context.ts` + `outline-workflow-state.ts`（纯逻辑，自 v3 提取模式）+ `outline-multi-agent-adapter.ts`（v2 接线：streamChat + deep-outline 降级） |
-| 大纲结构化真源（P0） | `src/lib/novel/outline-model.ts` + `outline-model-parse.ts`（P0 登记：类型/校验/digest；md→model 三级识别解析；sidecar JSON 为真源，md 为投影；命名避让 `src-tauri/src/canon/*` 三表） |
-| UI 闭环 | `src/components/chat/chat-panel.tsx` + `chat-message.tsx` + `chat-resume.ts` |
+| 大纲多智能体编排 | `src/lib/novel/outline-multi-agent-orchestrator.ts` + `outline-result-protocol.ts` + `outline-agent-context.ts` + `outline-io-contract.ts`（纯逻辑，自 v3 提取模式）+ `outline-multi-agent-adapter.ts`（v2 接线：streamChat + deep-outline 降级） |
+| 大纲结构化真源（P0） | `src/lib/novel/outline-model.ts` + `outline-model-parse.ts`（P0 登记：类型/校验/digest；md→model 三级识别解析；sidecar JSON 为真源，md 为投影；命名避让 `src-tauri/src/canon/` 三表） |
+| UI 闭环 | `src/components/chat/chat-panel.tsx` + `chat-message.tsx` + `src/lib/chat/resume.ts` + `chat-panel-continue-unfinished.ts` |
 | 公开 Barrel 与依赖边界 | `src/lib/novel/index.ts`（唯一公开顶层 barrel，原 `mod.ts` 已退役；外部层仅经 `@/lib/novel` 或 `eslint.config.js` 受控 `novel-deferred` 21 模块白名单导入）+ `eslint.config.js`（Tier 1 `error` + Tier 2 `warn` + `boundaries/dependencies`） |
-| 测试脚手架目录 | `src/test-helpers/`（`chat-panel/chat-panel-test-setup.tsx` + `chat-panel-test-fixtures.ts` + `stage-output-journal-test-helpers.ts` + `component-test-utils.tsx`；与生产源码隔离，由 `gen-module-atlas.mjs` 与 `check-consistency.mjs` 自动排除） |
+| 测试脚手架目录 | `src/test-helpers/`（`chat-panel/chat-panel-test-setup.tsx` + `chat-panel/chat-panel-test-fixtures.ts` + `stage-output-journal-test-helpers.ts` + `component-test-utils.tsx`；与生产源码隔离，由 `gen-module-atlas.mjs` 与 `check-consistency.mjs` 自动排除） |
 | 书稿导出中心（P1-04） | `src/lib/novel/export.ts`（TXT/DOCX/EPUB/PDF 全格式导出 + 章节范围/含草稿选项）+ `src/lib/export/pdf-export-gate.ts`（`.novel/export-history.json` 持久导出历史）+ `src/components/novel/export-center-view.tsx` |
 | 批量提取与整本导入（P1-03） | `src/lib/novel/snapshot-scanner.ts`（60 章批量上限 + 起止章区间筛选 + 同号冲突路径定位）+ `src/lib/novel/chapter-import.ts`（整本 TXT 拆章导入，严禁自动触发 `ingestChapter`） |
 | 主控·配置视图（G1） | `src/lib/novel/main-control-settings.ts`（登记：`MainControlSettingsView` / `projectMainControlSettings` / `clampChapterTargetChars` / `MAIN_CONTROL_CHAPTER_TARGET_{MIN,MAX,FALLBACK}`；`writingModel` 不在此视图内 —— D2=C 死字段） |
@@ -88,9 +88,9 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 
 | 能力 | 锚点 |
 |------|------|
-| Prompt Cache 诊断卡片与追踪快照 | `src/components/settings/llm-cache-stats-card.tsx`（`LlmCacheStatsCard`，挂载于 `llm-provider-section.tsx` 并读取 `llm-client.ts#getLlmRequestTraceSnapshot()`；`llm-providers.ts` 含 `clampAnthropicCacheBreakpoints` <= 4 与 `prompt_cache_key` 出站白名单；`llm-stream-parsers.ts` 含 DeepSeek `prompt_cache_hit_tokens` 回退） |
+| Prompt Cache 诊断卡片与追踪快照 | `src/components/settings/llm-cache-stats-card.tsx`（`LlmCacheStatsCard`，挂载于 `src/components/settings/sections/llm-provider-section.tsx` 并读取 `llm-client.ts#getLlmRequestTraceSnapshot()`；`llm-providers.ts` 含 `clampAnthropicCacheBreakpoints` <= 4 与 `prompt_cache_key` 出站白名单；`llm-stream-parsers.ts` 含 DeepSeek `prompt_cache_hit_tokens` 回退） |
 | 主控三档固定工具掩码 | `src/lib/novel/main-control.ts`（`MAIN_CONTROL_TOOL_MASKS` 与 `RunMainControlOptions.intentToolMask`，`main-control-view.tsx` 仅经 `@/lib/novel` barrel 调用；`tools-schema.ts`/`runner.ts` 过滤 `virtual`、`apply-skill.ts` Schema 静态化） |
-| 零 Key ACP 直达与新手引导闭环 | `src/components/project/create-project-dialog.tsx`（草稿保留 + 零 Key `landingView: "antigravityAcp"` 跳转）与 `src/App.tsx` / `welcome-screen.tsx` / `director-view.tsx` / `autonomous-incubator-dialog.tsx` |
+| 零 Key ACP 直达与新手引导闭环 | `src/components/project/create-project-dialog.tsx`（草稿保留 + 零 Key `landingView: "antigravityAcp"` 跳转）与 `src/App.tsx` / `src/components/project/welcome-screen.tsx` / `src/components/novel/director-view.tsx` / `src/components/novel/autonomous-incubator-dialog.tsx` |
 
 ## v2.39.0 Wave 2–5 架构收口新增锚点（2026-12-03 同步）
 
@@ -102,11 +102,21 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 | 确定性租约与 CAS 修订守卫 | `src/lib/novel/lease-cas.ts`（`LeaseToken` / `CasConflictError` / `assertCasRevision` / `compareAndSwapState`；相对 `./lease-cas` 接入 `stage-output-journal.ts` 与 `main-control.ts`） |
 | 属性测试与体积棘轮收紧 | `src/lib/novel/{trust-grader,outline-model-parse}.spec.ts` 与 `src/lib/llm-providers.spec.ts` 新增 `fast-check` 不变量；`scripts/size-ratchet-baseline.json` 收紧 `graph-view.tsx`（1312 / `GraphView` 1133） |
 
+## v2.40.0 & StoryForge Surpass 新增锚点（2026-12-04 同步）
+
+| 能力 | 锚点 |
+|------|------|
+| 离线参考包与原生 `wiki_fts` | `src-tauri/src/commands/reference_pack.rs` + `src/lib/novel/reference-pack-reader.ts` + `src/lib/novel/main-control-reference-tools.ts` + `src-tauri/src/commands/wiki_paths.rs` + `src-tauri/src/commands/wiki_fts.rs` + `src/lib/novel/wiki-fts-native.ts` + `src/lib/novel/vector-search-core.ts` |
+| LanceDB Float16 ANN 与 Canon 召回 | `src-tauri/src/commands/vectorstore_ann.rs` + `src-tauri/src/commands/vectorstore_reconcile.rs` + `src-tauri/src/canon/rerank_local.rs` + `src-tauri/src/canon/bitemporal.rs` |
+| MCP 安全审计、结卷门控与 JSONL 轮转 | `src/lib/mcp/stdio-audit-guard.ts` + `src/lib/mcp/transport/json-rpc.ts` + `src/lib/mcp/real-connector.ts` + `src/lib/mcp/workflow-settle-arc-tool.ts`（`bookCompleted` 经 `src/lib/novel/story-compass.ts` 门控）+ `src/lib/novel/jsonl-rotation.ts`（`src/lib/novel/review-adapter.ts` / `src/lib/novel/canon-dual-write.ts` 有界轮转 + `prevHash` 链衔接） |
+| StoryForge Surpass 文风与质量门 | `src/lib/novel/voiceprint-baseline-resolver.ts` + `src/lib/novel/deep-chapter-stage6-polish.ts` + `src/lib/novel/document-quality-gate.ts` + `src/lib/novel/revision-verdict-guard.ts` + `src/lib/novel/mechanical-slop-core.ts` + `src/lib/novel/style-dual-mode.ts` + `src/lib/novel/style-drift-guard.ts` |
+| StoryForge Surpass 溯源、物理与容错 | `src/lib/novel/source-taint-tracker.ts` + `src/lib/novel/context-firewall.ts` + `src/lib/novel/retrieval-confidence-gate.ts` + `src/lib/novel/physical-continuity-extractor.ts` + `src/lib/novel/openkb-linter.ts` + `src/lib/novel/json-canvas-interop.ts` + `src/lib/novel/arbiter-triage.ts` + `src/lib/llm-resilience.ts` |
+
 ## 修改优先顺序
 
 1. `task-router` / `context-engine` / `deep-chapter-generation`
 2. `novel-session-status` / `chapter-save-strategy` / `review-adapter`（未来补 `status_schema`/`decision_gate` 仍归此层）
-3. `chat-panel` / `chat-resume`
+3. `src/components/chat/chat-panel.tsx` / `src/lib/chat/resume.ts`
 4. 最后才补 `sidecar-client` 一类增强文件（Stage 4-5）
 
 ## 禁止做法
@@ -133,11 +143,11 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 
 ## 当前执行视图
 
-- **当前主干版本**：`v2.39.0`（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `src/lib/changelog.ts`、`CHANGELOG.md` 保持单源一致，由 `npm run consistency` 机械校验）。
-- 近期版本演进（`v2.29.0`–`v2.36.0`）与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；路线与交付归档见 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`。
+- **当前主干版本**：`v2.40.0`（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `src/lib/changelog.ts`、`CHANGELOG.md` 保持单源一致，由 `npm run consistency` 机械校验）。
+- 近期版本演进（`v2.29.0`–`v2.40.0`）与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；路线与交付归档见 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`。
 
 ## 验收与证据
 
 - 交付验收标准见 `@../docs/niko-buddy-codex-delivery/11-test-plan.md`，绑定写作质量目标而非仅编译通过。
-- 发布证据链见 `12-acceptance-evidence-*.md`（最新 `2026-07-12-stage4-merged`，v2.3.0 era；v2.4.0/v2.4.1 release 证据见 `@../.workflow/state.json` stage_view.note + `.workflow/milestones/` 归档，未单独建 evidence 文件）。
-- 缺陷台账见 `15-release-defect-ledger.md`。
+- 发布证据链见 `@../docs/niko-buddy-codex-delivery/12-acceptance-evidence-current.md` 与 `@../docs/niko-buddy-codex-delivery/12-acceptance-evidence-20261203-v2.39.0.md`（阶段发布证据亦见 `@../.workflow/state.json` stage_view.note + `@../.workflow/milestones/` 归档）。
+- 缺陷台账见 `@../docs/niko-buddy-codex-delivery/15-release-defect-ledger.md`。
