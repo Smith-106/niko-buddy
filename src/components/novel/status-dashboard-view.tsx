@@ -184,7 +184,7 @@ export interface StatusDashboardLoaders {
   loadGraph: (projectPath: string) => Promise<StatusDashboardGraph>
   loadCharacters: (projectPath: string) => Promise<CharacterState[]>
   loadForeshadowing: (projectPath: string) => Promise<ForeshadowingStore>
-  loadCanonFacts: (projectId: string, anchor: number | null) => Promise<CanonFact[]>
+  loadCanonFacts: (projectPath: string, anchor: number | null) => Promise<CanonFact[]>
 }
 
 async function defaultLoadGraph(projectPath: string): Promise<StatusDashboardGraph> {
@@ -202,11 +202,11 @@ async function defaultLoadForeshadowing(projectPath: string): Promise<Foreshadow
 }
 
 /** canon 分页拉取：单批 ≤100，总量封顶 500（R6）；超量截断由调用方按返回长度判定。 */
-async function defaultLoadCanonFacts(projectId: string, anchor: number | null): Promise<CanonFact[]> {
+async function defaultLoadCanonFacts(projectPath: string, anchor: number | null): Promise<CanonFact[]> {
   const facts: CanonFact[] = []
   for (let page = 0; page * CANON_QUERY_LIMIT < CANON_TOTAL_CAP; page += 1) {
     const batch = await queryCanonEdges(
-      projectId,
+      projectPath,
       buildCanonEdgeFilter({
         edgeKinds: ["world_fact"],
         validAtChapter: anchor ?? undefined,
@@ -279,7 +279,6 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
     setLoading(true)
     setLoadError(null)
     const projectPath = project.path
-    const projectId = project.id
     void (async () => {
       try {
         const [graph, characters, foreshadowing] = await Promise.all([
@@ -289,7 +288,7 @@ export function StatusDashboardView(props: StatusDashboardViewProps) {
         ])
         const anchor = maxChapterFromNodes(graph.nodes)
         // canon 只读：非 Tauri 宿主直接 degraded-empty，不发起查询、不伪造零事实。
-        const canonFacts = tauriHost ? await loaders.loadCanonFacts(projectId, anchor) : []
+        const canonFacts = tauriHost ? await loaders.loadCanonFacts(projectPath, anchor) : []
         if (cancelled) return
         setData({
           nodes: graph.nodes,

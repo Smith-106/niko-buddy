@@ -181,6 +181,47 @@ describe("recent projects", () => {
     await removeFromRecentProjects("C:/p")
     expect(await getLastProject()).toEqual(other)
   })
+
+  it("purges registry entry, scheduledImportConfig, and per-project maps while preserving default", async () => {
+    await addToRecentProjects(project)
+    await saveLastProject(project)
+    await mocks.store.set("projectRegistry", {
+      p1: { id: "p1", path: "C:/p", name: "P", lastOpened: 10 },
+      p2: { id: "p2", path: "C:/other", name: "O", lastOpened: 20 },
+    })
+    await mocks.store.set("scheduledImportConfig:C:/p", { enabled: true })
+    await mocks.store.set("scheduledImportConfig:C:/other", { enabled: true })
+    await mocks.store.set("projectOutputLanguages", { default: "zh", p1: "en", p2: "zh" })
+    await mocks.store.set("projectRerankConfigs", {
+      default: { enabled: false },
+      p1: { enabled: true, apiKey: "enc::v1::secret" },
+      p2: { enabled: true },
+    })
+    await mocks.store.set("projectNovelConfigs", {
+      default: { searchTopK: 5 },
+      p1: { searchTopK: 9 },
+      p2: { searchTopK: 6 },
+    })
+
+    await removeFromRecentProjects("C:\\p\\")
+
+    expect(await getRecentProjects()).toEqual([])
+    expect(await getLastProject()).toBeNull()
+    expect(await mocks.store.get("projectRegistry")).toEqual({
+      p2: { id: "p2", path: "C:/other", name: "O", lastOpened: 20 },
+    })
+    expect(await mocks.store.get("scheduledImportConfig:C:/p")).toBeUndefined()
+    expect(await mocks.store.get("scheduledImportConfig:C:/other")).toEqual({ enabled: true })
+    expect(await mocks.store.get("projectOutputLanguages")).toEqual({ default: "zh", p2: "zh" })
+    expect(await mocks.store.get("projectRerankConfigs")).toEqual({
+      default: { enabled: false },
+      p2: { enabled: true },
+    })
+    expect(await mocks.store.get("projectNovelConfigs")).toEqual({
+      default: { searchTopK: 5 },
+      p2: { searchTopK: 6 },
+    })
+  })
 })
 
 describe("llm / provider config round-trips", () => {
@@ -315,6 +356,26 @@ describe("apiKey encryption at the persistence boundary", () => {
     const rawSearch = (await mocks.store.get("searchApiConfig")) as { apiKey: string }
     expect(String(rawSearch.apiKey)).toMatch(/^enc::v1::/)
     expect(mocks.store.set).not.toHaveBeenCalledWith("llmConfig", expect.anything())
+  })
+
+  it("migratePlaintextApiKeys encrypts rerankConfig and projectRerankConfigs without touching proxyConfig", async () => {
+    await mocks.store.set("rerankConfig", { enabled: true, apiKey: "sk-global-rr", model: "m" })
+    await mocks.store.set("projectRerankConfigs", {
+      p1: { enabled: true, apiKey: "sk-p1-rr", model: "m1" },
+      p2: { enabled: false, apiKey: "sk-p2-rr", model: "m2" },
+    })
+    await mocks.store.set("proxyConfig", { enabled: true, url: "http://127.0.0.1:7890" })
+
+    await migratePlaintextApiKeys()
+
+    const rawRerank = (await mocks.store.get("rerankConfig")) as { apiKey: string }
+    const rawProjectReranks = (await mocks.store.get("projectRerankConfigs")) as Record<string, { apiKey: string }>
+    const rawProxy = (await mocks.store.get("proxyConfig")) as { enabled: boolean; url: string }
+    expect(String(rawRerank.apiKey)).toMatch(/^enc::v1::/)
+    expect(String(rawProjectReranks.p1.apiKey)).toMatch(/^enc::v1::/)
+    expect(String(rawProjectReranks.p2.apiKey)).toMatch(/^enc::v1::/)
+    expect(rawProxy).toEqual({ enabled: true, url: "http://127.0.0.1:7890" })
+    expect(mocks.writeFile).not.toHaveBeenCalled()
   })
 })
 
@@ -874,13 +935,50 @@ describe("rerank config", () => {
     expect(loaded?.maxCandidates).toBe(12)
   })
 
-  it("migrates a stored config into the per-project file", async () => {
-    await mocks.store.set("projectRerankConfigs", { p1: { enabled: true, model: "m" } })
-    await loadRerankConfig("p1", "C:/p")
+  it("migrates a stored config into non-secret rerank-config.json and strips legacy file secrets", async () => {
+    await mocks.store.set("projectRerankConfigs", {
+      p1: { enabled: true, model: "m", apiKey: "sk-stored-secret" },
+    })
+    const loadedFromStore = await loadRerankConfig("p1", "C:/p")
+    expect(loadedFromStore?.apiKey).toBe("sk-stored-secret")
     expect(mocks.writeFile).toHaveBeenCalledWith(
       "C:/p/.niko-buddy/rerank-config.json",
       expect.stringContaining('"model": "m"'),
     )
+    const migratedBody = mocks.writeFile.mock.calls[mocks.writeFile.mock.calls.length - 1]?.[1] as string
+    expect(migratedBody).not.toContain("apiKey")
+    expect(migratedBody).not.toContain("sk-stored-secret")
+
+    // Also verify saveRerankConfig keeps apiKey encrypted only in store and merges back on file load
+    mocks.writeFile.mockClear()
+    await saveRerankConfig(
+      { enabled: true, model: "reranker-v2", apiKey: "sk-new-secret", maxCandidates: 20 } as never,
+      "p1",
+      "C:/p",
+    )
+    const savedBody = mocks.writeFile.mock.calls[mocks.writeFile.mock.calls.length - 1]?.[1] as string
+    expect(savedBody).not.toContain("apiKey")
+    expect(savedBody).not.toContain("sk-new-secret")
+    const storedMap = (await mocks.store.get("projectRerankConfigs")) as Record<string, { apiKey: string }>
+    expect(String(storedMap.p1.apiKey)).toMatch(/^enc::v1::/)
+
+    mocks.fileExists.mockResolvedValue(true)
+    mocks.readFile.mockResolvedValue(savedBody)
+    const reloaded = await loadRerankConfig("p1", "C:/p")
+    expect(reloaded?.model).toBe("reranker-v2")
+    expect(reloaded?.apiKey).toBe("sk-new-secret")
+
+    // Legacy rerank-config.json carrying plaintext/encrypted apiKey is stripped on disk and retained in store
+    mocks.clearStore()
+    mocks.writeFile.mockClear()
+    mocks.readFile.mockResolvedValue(JSON.stringify({ enabled: true, model: "legacy-m", apiKey: "sk-legacy-disk" }))
+    const migratedLegacy = await loadRerankConfig("p1", "C:/p")
+    expect(migratedLegacy?.apiKey).toBe("sk-legacy-disk")
+    const strippedBody = mocks.writeFile.mock.calls[mocks.writeFile.mock.calls.length - 1]?.[1] as string
+    expect(strippedBody).not.toContain("apiKey")
+    expect(strippedBody).not.toContain("sk-legacy-disk")
+    const migratedStoreMap = (await mocks.store.get("projectRerankConfigs")) as Record<string, { apiKey: string }>
+    expect(String(migratedStoreMap.p1.apiKey)).toMatch(/^enc::v1::/)
   })
 })
 

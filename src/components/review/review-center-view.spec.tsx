@@ -669,7 +669,7 @@ describe("ReviewCenterView — TASK-036 增补缺口", () => {
     render(<ReviewCenterView />)
     fireEvent.click(document.querySelector("[data-craft-toggle]") as HTMLElement)
     fireEvent.click(document.querySelector('[data-craft-tab="wish-drive"]') as HTMLElement)
-    await waitFor(() => expect(client.queryCanonBatch).toHaveBeenCalledWith("p1", [
+    await waitFor(() => expect(client.queryCanonBatch).toHaveBeenCalledWith("/p", [
       { edge_kinds: ["motivation", "arc"] },
     ]))
     await waitFor(() =>

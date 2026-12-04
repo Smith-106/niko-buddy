@@ -6,6 +6,8 @@ const mocks = vi.hoisted(() => ({
   storeSet: vi.fn(),
   readFile: vi.fn(),
   writeFile: vi.fn(),
+  createDirectory: vi.fn(),
+  pathIsDirectory: vi.fn(),
   isTauri: vi.fn(),
 }))
 
@@ -24,7 +26,9 @@ vi.mock("@/commands/fs", async (importOriginal) => {
     ...actual,
       readFile: mocks.readFile,
       writeFile: mocks.writeFile,
-    
+      createDirectory: mocks.createDirectory,
+      pathIsDirectory: mocks.pathIsDirectory,
+
   }
 })
 
@@ -42,6 +46,8 @@ import {
   getProjectIdByPath,
   getProjectPathById,
   loadRegistry,
+  pruneStaleProjects,
+  removeProjectFromRegistry,
   upsertProjectInfo,
 } from "./project-identity"
 
@@ -65,13 +71,18 @@ describe("ensureProjectId", () => {
   it("creates a new identity when the file is missing or corrupt", async () => {
     mocks.isTauri.mockReturnValue(true)
     mocks.readFile.mockRejectedValue(new Error("enoent"))
+    mocks.createDirectory.mockResolvedValue(undefined)
     const uuid = "12345678-1234-1234-1234-123456789abc"
     vi.spyOn(crypto, "randomUUID").mockReturnValue(uuid)
     await expect(ensureProjectId("/P")).resolves.toBe(uuid)
+    expect(mocks.createDirectory).toHaveBeenCalledWith("/P/.niko-buddy")
     expect(mocks.writeFile).toHaveBeenCalledWith(
       "/P/.niko-buddy/project.json",
       expect.stringContaining('"id": "12345678-1234-1234-1234-123456789abc"'),
     )
+    const mkdirOrder = mocks.createDirectory.mock.invocationCallOrder[0]
+    const writeOrder = mocks.writeFile.mock.invocationCallOrder[0]
+    expect(mkdirOrder).toBeLessThan(writeOrder)
   })
 
   it("logs a warning when writing the identity file fails but still returns the id", async () => {
@@ -119,6 +130,59 @@ describe("upsertProjectInfo", () => {
     expect(mocks.storeSet).toHaveBeenCalledWith("projectRegistry", {
       p1: { id: "p1", path: "C:/proj/", name: "My Project", lastOpened: now },
     })
+  })
+
+  it("deduplicates stale IDs pointing at the same canonical project path", async () => {
+    const now = 99999
+    vi.spyOn(Date, "now").mockReturnValue(now)
+    mocks.storeGet.mockResolvedValue({
+      oldId: { id: "oldId", path: "C:\\proj", name: "Old", lastOpened: 1 },
+      otherId: { id: "otherId", path: "C:/other", name: "Other", lastOpened: 2 },
+    })
+    await upsertProjectInfo("newId", "C:/proj/", "New Name")
+    expect(mocks.storeSet).toHaveBeenCalledWith("projectRegistry", {
+      otherId: { id: "otherId", path: "C:/other", name: "Other", lastOpened: 2 },
+      newId: { id: "newId", path: "C:/proj/", name: "New Name", lastOpened: now },
+    })
+  })
+})
+
+describe("registry removal & stale pruning", () => {
+  it("removes entries by id or canonical path without modifying store on miss", async () => {
+    mocks.storeGet.mockResolvedValue({
+      p1: { id: "p1", path: "C:/proj/", name: "P1", lastOpened: 1 },
+      p2: { id: "p2", path: "C:/keep", name: "P2", lastOpened: 2 },
+    })
+    const removedByPath = await removeProjectFromRegistry({ path: "C:\\proj" })
+    expect(removedByPath.map((e) => e.id)).toEqual(["p1"])
+    expect(mocks.storeSet).toHaveBeenCalledWith("projectRegistry", {
+      p2: { id: "p2", path: "C:/keep", name: "P2", lastOpened: 2 },
+    })
+
+    mocks.storeSet.mockClear()
+    const missed = await removeProjectFromRegistry("ghost-id")
+    expect(missed).toEqual([])
+    expect(mocks.storeSet).not.toHaveBeenCalled()
+  })
+
+  it("prunes stale missing directories and duplicate canonical-path entries", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.storeGet.mockResolvedValue({
+      gone: { id: "gone", path: "C:/missing", name: "Gone", lastOpened: 10 },
+      dupOld: { id: "dupOld", path: "C:\\alive\\", name: "DupOld", lastOpened: 5 },
+      dupNew: { id: "dupNew", path: "C:/alive", name: "DupNew", lastOpened: 20 },
+    })
+    const removed = await pruneStaleProjects(async (p) => p !== "C:/missing")
+    expect(removed.map((e) => e.id).sort()).toEqual(["dupOld", "gone"])
+    expect(mocks.storeSet).toHaveBeenCalledWith("projectRegistry", {
+      dupNew: { id: "dupNew", path: "C:/alive", name: "DupNew", lastOpened: 20 },
+    })
+  })
+
+  it("returns [] outside Tauri when no custom existsCheck is provided", async () => {
+    mocks.isTauri.mockReturnValue(false)
+    await expect(pruneStaleProjects()).resolves.toEqual([])
+    expect(mocks.storeGet).not.toHaveBeenCalled()
   })
 })
 

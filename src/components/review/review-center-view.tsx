@@ -147,9 +147,8 @@ export function ReviewCenterView() {
   const [craftOpen, setCraftOpen] = useState(false)
   const [craftTab, setCraftTab] = useState<CraftTab>("arc-workbench")
   // F8 wish-drive 数据源：切到卡文引导 tab 时懒取 motivation/arc 边（只读 batch 单 invoke；
-  // 失败→空数组→WishDrive 空态，不拦面板与其余 tab；projectId 口径与 CanonEditor 一致用 project.id）。
-  const wishProjectId = useWikiStore((s) => s.project?.id ?? "")
-  const radarProjectPath = useWikiStore((s) => s.project?.path ?? "")
+  // 失败→空数组→WishDrive 空态，不拦面板与其余 tab；canon_* 首参一律用 project.path）。
+  const projectPath = useWikiStore((s) => s.project?.path ?? "")
   // TASK-008：把本次六维审稿的真实分数喂给爽点仪表盘的六维雷达（无分数 → undefined → 空态）。
   const reviewRun = useWikiStore((s) => s.reviewRun)
   const sixDimScores = useMemo(
@@ -158,9 +157,9 @@ export function ReviewCenterView() {
   )
   const [wishEdges, setWishEdges] = useState<WishDriveEdgeProjection[] | null>(null)
   useEffect(() => {
-    if (!craftOpen || craftTab !== "wish-drive" || wishEdges !== null || !wishProjectId) return
+    if (!craftOpen || craftTab !== "wish-drive" || wishEdges !== null || !projectPath) return
     let cancelled = false
-    void queryCanonBatch(wishProjectId, [{ edge_kinds: ["motivation", "arc"] }]).then(
+    void queryCanonBatch(projectPath, [{ edge_kinds: ["motivation", "arc"] }]).then(
       (res) => {
         if (cancelled) return
         setWishEdges(
@@ -178,7 +177,7 @@ export function ReviewCenterView() {
     return () => {
       cancelled = true
     }
-  }, [craftOpen, craftTab, wishEdges, wishProjectId])
+  }, [craftOpen, craftTab, wishEdges, projectPath])
   const wishProfile = useMemo(
     () => (wishEdges === null ? null : projectWishDriveProfile(wishEdges)),
     [wishEdges],
@@ -360,7 +359,7 @@ export function ReviewCenterView() {
             {craftTab === "wish-drive" && <WishDrive profile={wishProfile} />}
             {craftTab === "style-radar" && (
               <StyleRadarPanel
-                loader={() => (radarProjectPath ? loadStyleRadarInput(radarProjectPath) : Promise.resolve(null))}
+                loader={() => (projectPath ? loadStyleRadarInput(projectPath) : Promise.resolve(null))}
               />
             )}
           </div>

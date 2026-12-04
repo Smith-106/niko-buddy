@@ -18,9 +18,23 @@ import { createDirectory, readFile, writeFile, writeFileAtomic, fileExists } fro
 import { encryptApiKeysInObject, decryptApiKeysInObject, countApiKeyStatus } from "@/lib/crypto"
 // F12：TTL sanitize 真源收敛到 stage-output-journal（与全局 setter 同一谓词，消灭双链不对称）。
 import { sanitizeJournalTtlMs } from "@/lib/novel/stage-output-journal"
+import { canonicalProjectPath, removeProjectFromRegistry } from "@/lib/project-identity"
+import {
+  LAST_PROJECT_KEY,
+  PROJECT_FILE_SYNC_KEY,
+  PROJECT_NOVEL_CONFIG_KEY,
+  PROJECT_NOVEL_MODE_KEY,
+  PROJECT_OUTPUT_LANGUAGE_KEY,
+  PROJECT_RERANK_CONFIG_KEY,
+  PROJECT_REVISION_FEEDBACK_WINDOW_CONFIG_KEY,
+  RECENT_PROJECTS_KEY,
+  SCHEDULED_IMPORT_KEY_PREFIX,
+  SOURCE_WATCH_CONFIG_KEY,
+  pruneOrphanedProjectConfigs,
+  purgeProjectConfig,
+} from "@/lib/project-config-gc"
 
-const RECENT_PROJECTS_KEY = "recentProjects"
-const LAST_PROJECT_KEY = "lastProject"
+export { pruneOrphanedProjectConfigs, purgeProjectConfig }
 
 export async function getRecentProjects(): Promise<WikiProject[]> {
   const store = await getStore()
@@ -172,8 +186,6 @@ export async function loadProxyConfig(): Promise<ProxyConfig | null> {
   return (await store.get<ProxyConfig>(PROXY_CONFIG_KEY)) ?? null
 }
 
-const SCHEDULED_IMPORT_KEY_PREFIX = "scheduledImportConfig:"
-
 function scheduledImportKey(projectPath: string): string {
   return `${SCHEDULED_IMPORT_KEY_PREFIX}${normalizePath(projectPath)}`
 }
@@ -205,8 +217,21 @@ export async function removeFromRecentProjects(
   path: string
 ): Promise<void> {
   const store = await getStore()
+  const canonicalTarget = canonicalProjectPath(path)
+  const matchesTargetPath = (candidate?: string): boolean => {
+    if (!candidate) return false
+    if (candidate === path) return true
+    return canonicalTarget !== "" && canonicalProjectPath(candidate) === canonicalTarget
+  }
+
   const existing = (await store.get<WikiProject[]>(RECENT_PROJECTS_KEY)) ?? []
-  const updated = existing.filter((p) => p.path !== path)
+  const matchingIds = new Set<string>()
+  for (const entry of existing) {
+    if (matchesTargetPath(entry.path) && entry.id) {
+      matchingIds.add(entry.id)
+    }
+  }
+  const updated = existing.filter((p) => !matchesTargetPath(p.path))
   await store.set(RECENT_PROJECTS_KEY, updated)
   // ALSO clear the last-project pointer if it points at the project
   // we just removed. Without this, App.tsx's startup auto-open
@@ -215,9 +240,20 @@ export async function removeFromRecentProjects(
   // making the delete look like it didn't take. Reported by user
   // as "deleted project comes back after restart."
   const last = await store.get<WikiProject>(LAST_PROJECT_KEY)
-  if (last && last.path === path) {
+  if (last && matchesTargetPath(last.path)) {
+    if (last.id) matchingIds.add(last.id)
     await store.delete(LAST_PROJECT_KEY)
   }
+
+  const removedRegistry = await removeProjectFromRegistry({ path })
+  for (const entry of removedRegistry) {
+    if (entry.id) matchingIds.add(entry.id)
+  }
+
+  await purgeProjectConfig({
+    projectPath: path,
+    projectIds: [...matchingIds],
+  })
 }
 
 const LANGUAGE_KEY = "language"
@@ -233,9 +269,6 @@ export async function loadLanguage(): Promise<string | null> {
 }
 
 const OUTPUT_LANGUAGE_KEY = "outputLanguage"
-const PROJECT_OUTPUT_LANGUAGE_KEY = "projectOutputLanguages"
-const PROJECT_FILE_SYNC_KEY = "projectFileSyncEnabled"
-const SOURCE_WATCH_CONFIG_KEY = "sourceWatchConfig"
 
 export async function saveOutputLanguage(lang: OutputLanguage, projectId?: string): Promise<void> {
   const store = await getStore()
@@ -354,9 +387,7 @@ export async function loadSourceWatchConfig(projectId?: string, projectPath?: st
 }
 
 const NOVEL_MODE_KEY = "novelMode"
-const PROJECT_NOVEL_MODE_KEY = "projectNovelModes"
 const REVISION_FEEDBACK_WINDOW_CONFIG_KEY = "revisionFeedbackWindowConfig"
-const PROJECT_REVISION_FEEDBACK_WINDOW_CONFIG_KEY = "projectRevisionFeedbackWindowConfigs"
 
 export async function saveNovelMode(mode: boolean, projectId?: string, projectPath?: string): Promise<void> {
   const store = await getStore()
@@ -491,7 +522,6 @@ function normalizeRevisionFeedbackWindowConfig(
 }
 
 const NOVEL_CONFIG_KEY = "novelConfig"
-const PROJECT_NOVEL_CONFIG_KEY = "projectNovelConfigs"
 
 const NOVEL_CONFIG_FILE = ".niko-buddy/novel-config.json"
 
@@ -567,12 +597,51 @@ export async function loadNovelConfig(projectId?: string, projectPath?: string):
 }
 
 const RERANK_CONFIG_KEY = "rerankConfig"
-const PROJECT_RERANK_CONFIG_KEY = "projectRerankConfigs"
 
-const RERANK_CONFIG_FILE = ".niko-buddy/rerank-config.json"
+function rerankConfigDirPath(projectPath: string): string {
+  return `${canonicalProjectPath(projectPath)}/.niko-buddy`
+}
 
 function rerankConfigFilePath(projectPath: string): string {
-  return `${normalizePath(projectPath)}/${RERANK_CONFIG_FILE}`
+  return `${rerankConfigDirPath(projectPath)}/rerank-config.json`
+}
+
+/** 从将写入项目目录 `.niko-buddy/rerank-config.json` 的配置对象中剥离所有 `apiKey` 字段，密钥仅留在 app-state。 */
+function stripRerankSecret(config: RerankConfig | Record<string, unknown>): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(config)) {
+    if (/api[_-]?key/i.test(key)) continue
+    cleaned[key] = value
+  }
+  return cleaned
+}
+
+async function writeRerankNonSecretFile(projectPath: string, config: RerankConfig | Record<string, unknown>): Promise<void> {
+  await Promise.resolve(createDirectory(rerankConfigDirPath(projectPath))).catch(() => undefined)
+  await writeFile(
+    rerankConfigFilePath(projectPath),
+    JSON.stringify(stripRerankSecret(config), null, 2),
+  )
+}
+
+async function loadRerankSecretFromStore(
+  store: Awaited<ReturnType<typeof getStore>>,
+  projectId?: string,
+): Promise<{ hasSecret: boolean; apiKey?: string }> {
+  if (projectId) {
+    const projectConfigs = await store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY)
+    const entry = projectConfigs?.[projectId]
+    if (entry && Object.prototype.hasOwnProperty.call(entry, "apiKey") && entry.apiKey !== undefined) {
+      const decrypted = await decryptApiKeysInObject(entry)
+      return { hasSecret: true, apiKey: decrypted.apiKey }
+    }
+  }
+  const globalConfig = await store.get<RerankConfig>(RERANK_CONFIG_KEY)
+  if (globalConfig && Object.prototype.hasOwnProperty.call(globalConfig, "apiKey") && globalConfig.apiKey !== undefined) {
+    const decrypted = await decryptApiKeysInObject(globalConfig)
+    return { hasSecret: true, apiKey: decrypted.apiKey }
+  }
+  return { hasSecret: false }
 }
 
 export async function saveRerankConfig(config: RerankConfig, projectId?: string, projectPath?: string): Promise<void> {
@@ -585,7 +654,7 @@ export async function saveRerankConfig(config: RerankConfig, projectId?: string,
   await store.set(RERANK_CONFIG_KEY, encrypted)
   if (projectPath) {
     try {
-      await writeFile(rerankConfigFilePath(projectPath), JSON.stringify(encrypted, null, 2))
+      await writeRerankNonSecretFile(projectPath, config)
     } catch {
       // non-critical
     }
@@ -593,25 +662,63 @@ export async function saveRerankConfig(config: RerankConfig, projectId?: string,
 }
 
 export async function loadRerankConfig(projectId?: string, projectPath?: string): Promise<RerankConfig | null> {
+  const store = await getStore()
+
   if (projectPath) {
     try {
       const filePath = rerankConfigFilePath(projectPath)
       if (await fileExists(filePath)) {
         const raw = await readFile(filePath)
-        const config = JSON.parse(raw)
-        return normalizeRerankConfig(await decryptApiKeysInObject(config))
+        const parsed = JSON.parse(raw) as Record<string, unknown>
+        const hasLegacySecretKey = Object.keys(parsed).some((k) => /api[_-]?key/i.test(k))
+        const decryptedFile = await decryptApiKeysInObject(parsed)
+        const storeSecret = await loadRerankSecretFromStore(store, projectId)
+        const legacyFileKey = typeof decryptedFile.apiKey === "string" ? decryptedFile.apiKey : undefined
+
+        // 密钥仅存 OS 加密 store；若旧版项目文件里残留密钥且 store 尚未保存，则静默迁移到 store 并从磁盘剥离
+        const mergedApiKey = storeSecret.hasSecret ? storeSecret.apiKey : legacyFileKey
+        if (hasLegacySecretKey) {
+          if (legacyFileKey && !storeSecret.hasSecret) {
+            const encryptedEntry = await encryptApiKeysInObject({
+              ...decryptedFile,
+              apiKey: legacyFileKey,
+            } as RerankConfig)
+            if (projectId) {
+              const existing = (await store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY)) ?? {}
+              await store.set(PROJECT_RERANK_CONFIG_KEY, { ...existing, [projectId]: encryptedEntry })
+            } else {
+              await store.set(RERANK_CONFIG_KEY, encryptedEntry)
+            }
+          }
+          try {
+            await writeRerankNonSecretFile(projectPath, parsed)
+          } catch {
+            // non-critical secret strip
+          }
+        }
+
+        return normalizeRerankConfig({
+          ...(decryptedFile as Partial<RerankConfig>),
+          ...(mergedApiKey !== undefined ? { apiKey: mergedApiKey } : {}),
+        })
       }
     } catch {
       // fall through to global store
     }
   }
 
-  const store = await getStore()
   let config: RerankConfig | null = null
   if (projectId) {
     const projectConfigs = await store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY)
     if (projectConfigs && projectConfigs[projectId]) {
-      config = normalizeRerankConfig(await decryptApiKeysInObject(projectConfigs[projectId]))
+      const entry = projectConfigs[projectId]
+      const decryptedEntry = await decryptApiKeysInObject(entry)
+      const hasEntryKey = Object.prototype.hasOwnProperty.call(entry, "apiKey") && entry.apiKey !== undefined
+      const fallbackSecret = hasEntryKey ? undefined : (await loadRerankSecretFromStore(store)).apiKey
+      config = normalizeRerankConfig({
+        ...decryptedEntry,
+        ...(fallbackSecret !== undefined && !decryptedEntry.apiKey ? { apiKey: fallbackSecret } : {}),
+      })
     }
   }
   if (!config) {
@@ -619,8 +726,7 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
   }
   if (config && projectPath) {
     try {
-      const encrypted = await encryptApiKeysInObject(config)
-      await writeFile(rerankConfigFilePath(projectPath), JSON.stringify(encrypted, null, 2))
+      await writeRerankNonSecretFile(projectPath, config)
     } catch {
       // non-critical migration
     }
@@ -639,27 +745,59 @@ export async function migratePlaintextApiKeys(): Promise<void> {
   // Inspect raw persisted values BEFORE any decryption so the guard is meaningful:
   // load* decrypts back to plaintext in memory, which would always look like it needs migration.
   const store = await getStore()
-  const rawConfigs = await Promise.all([
+  const [
+    rawLlm,
+    rawProviders,
+    rawSearch,
+    rawEmbedding,
+    rawMultimodal,
+    rawRerank,
+    rawProjectReranks,
+  ] = await Promise.all([
     store.get(LLM_CONFIG_KEY),
     store.get(PROVIDER_CONFIGS_KEY),
     store.get(SEARCH_API_KEY),
     store.get(EMBEDDING_KEY),
     store.get(MULTIMODAL_KEY),
+    store.get<RerankConfig>(RERANK_CONFIG_KEY),
+    store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY),
   ])
+  const rawConfigs = [
+    rawLlm,
+    rawProviders,
+    rawSearch,
+    rawEmbedding,
+    rawMultimodal,
+    rawRerank,
+    rawProjectReranks,
+  ]
   const needsMigration = rawConfigs.some((c) => c && countApiKeyStatus(c).plaintext > 0)
   if (!needsMigration) return
 
-  const llm = await loadLlmConfig()
-  const providers = await loadProviderConfigs()
-  const search = await loadSearchApiConfig()
-  const embedding = await loadEmbeddingConfig()
-  const multimodal = await loadMultimodalConfig()
+  const llm = rawLlm ? await loadLlmConfig() : null
+  const providers = rawProviders ? await loadProviderConfigs() : null
+  const search = rawSearch ? await loadSearchApiConfig() : null
+  const embedding = rawEmbedding ? await loadEmbeddingConfig() : null
+  const multimodal = rawMultimodal ? await loadMultimodalConfig() : null
 
   if (llm) await saveLlmConfig(llm)
   if (providers) await saveProviderConfigs(providers)
   if (search) await saveSearchApiConfig(search)
   if (embedding) await saveEmbeddingConfig(embedding)
   if (multimodal) await saveMultimodalConfig(multimodal)
+
+  if (rawRerank && countApiKeyStatus(rawRerank).plaintext > 0) {
+    await store.set(RERANK_CONFIG_KEY, await encryptApiKeysInObject(rawRerank))
+  }
+  if (rawProjectReranks && countApiKeyStatus(rawProjectReranks).plaintext > 0) {
+    const nextProjectReranks: Record<string, RerankConfig> = { ...rawProjectReranks }
+    for (const [pid, cfg] of Object.entries(rawProjectReranks)) {
+      if (cfg && countApiKeyStatus(cfg).plaintext > 0) {
+        nextProjectReranks[pid] = await encryptApiKeysInObject(cfg)
+      }
+    }
+    await store.set(PROJECT_RERANK_CONFIG_KEY, nextProjectReranks)
+  }
 }
 
 const THEME_KEY = "theme"

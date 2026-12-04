@@ -448,6 +448,11 @@ impl CanonStore {
     ///   任一存在视为遗留库（无 meta 清单时回落 v1）；三者皆无且无清单时视为新库写入 `CURRENT_SCHEMA_VERSION`。
     /// - 若磁盘 manifest 版本高于 `CURRENT_SCHEMA_VERSION`，在改动任何表前即 fail-closed 报错拒绝降级打开。
     pub(crate) async fn open_without_auto_migrate(project_path: &str) -> Result<Self, String> {
+        if !Path::new(project_path).is_absolute() {
+            return Err(format!(
+                "CanonStore requires an absolute project_path (got: {project_path})"
+            ));
+        }
         let db = connect(&db_path(project_path))
             .execute()
             .await
@@ -3894,6 +3899,25 @@ mod tests {
         }"#;
         let legacy_ep: CanonEpisode = serde_json::from_str(legacy_ep_json).unwrap();
         assert_eq!(legacy_ep.evidence_span, None);
+    }
+
+    #[tokio::test]
+    async fn canon_store_rejects_relative_or_uuid_project_path() {
+        let uuid_err = CanonStore::open_without_auto_migrate("508dafa6-8006-4f6a-9219-10a58fb5e14c")
+            .await
+            .err()
+            .expect("bare UUID must be rejected as non-absolute project_path");
+        assert!(uuid_err.contains("absolute"), "{uuid_err}");
+
+        let rel_err = CanonStore::open("relative/project/path")
+            .await
+            .err()
+            .expect("relative path must be rejected before creating DB");
+        assert!(rel_err.contains("absolute"), "{rel_err}");
+        assert!(
+            !Path::new("508dafa6-8006-4f6a-9219-10a58fb5e14c").exists(),
+            "must fail before creating any directory for UUID"
+        );
     }
 }
 

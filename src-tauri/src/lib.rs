@@ -215,7 +215,15 @@ pub fn run() {
         //     tauri.conf.json 的 decorations:false 覆盖回 true —— 老用户的状态文件
         //     里存的就是 decorated:true，无边框因此永远不生效。窗口装饰属于静态
         //     配置，不应被运行时状态恢复。
-        .plugin(tauri_plugin_log::Builder::new().build())
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(log::LevelFilter::Info)
+                .level_for("hyper", log::LevelFilter::Warn)
+                .level_for("hyper_util", log::LevelFilter::Warn)
+                .level_for("reqwest", log::LevelFilter::Warn)
+                .level_for("h2", log::LevelFilter::Warn)
+                .build(),
+        )
         .plugin(
             tauri_plugin_window_state::Builder::default()
                 .with_state_flags(

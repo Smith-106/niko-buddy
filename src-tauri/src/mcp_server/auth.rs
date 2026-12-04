@@ -2,9 +2,12 @@
 //!
 //! 三条设计约束：
 //!
-//! 1. **token 不进明文配置文件**。它落在既有 `credential_vault`（OS 凭据库）里，
-//!    与 API key 同一套存储。app-state.json 是明文 JSON，把控制面凭据写进去等于
-//!    把它摊开给任何能读该文件的东西——这与方案 C-009「凭据不出应用边界」相悖。
+//! 1. **token 只进 OS 凭据库，绝不落盘到 `app-state.json` 或任何配置文件**。
+//!    它落在既有 `credential_vault`（Windows Credential Manager / macOS Keychain /
+//!    Linux Secret Service）里；`app-state.json` 虽会对 API key 等敏感字段做本地
+//!    AES-256-GCM 加密（`enc::v1::`），但整体仍是本地 JSON 配置文件，且控制面
+//!    凭据不得落入配置目录或数据区——按方案 C-009「凭据不出应用边界」必须严格
+//!    隔离在 OS 凭据库内。
 //! 2. **比对用定长比较**。token 是本机回环上唯一的一道门，逐字节提前返回会给出
 //!    计时侧信道；虽然攻击面很小，但没有理由留这个洞。
 //! 3. **轮换即吊销**。`rotate_token` 换新值后旧 token 立即失效，不需要额外的

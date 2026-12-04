@@ -300,7 +300,7 @@ export function ContentArea() {
       case "canonEditor":
         content = (
           <Suspense fallback={<LoadingView />}>
-            <CanonEditor projectId={projectId} />
+            <CanonEditor projectId={projectPath} />
           </Suspense>
         )
         break

@@ -298,6 +298,9 @@ describe("StatusDashboardView", () => {
     expect(screen.getByTestId("dashboard-time-anchor")).toHaveTextContent("第 3 章")
     expect(screen.getByTestId("dashboard-card-foreshadowing")).toHaveTextContent("已埋设：1")
     expect(screen.getByTestId("dashboard-card-canon")).toHaveTextContent("正史事实：2")
+    const { queryCanonEdges } = await import("@/lib/novel")
+    expect(vi.mocked(queryCanonEdges)).toHaveBeenCalledWith("C:/proj", expect.any(Object))
+    expect(vi.mocked(queryCanonEdges)).not.toHaveBeenCalledWith("p1", expect.anything())
   })
 
   it("(2)次行标注：hiddenTypes 非空时展示 view-filtered", async () => {
