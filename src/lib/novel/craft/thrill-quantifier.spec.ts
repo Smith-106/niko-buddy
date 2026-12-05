@@ -433,14 +433,31 @@ describe("W1 补强：computeTensionCurve startIndex 继承分支", () => {
     expect(partial).toEqual(full)
   })
 
-  it("startIndex>0 且提供 seedSmoothed 时首点按 seed 公式计算", () => {
+  it("startIndex>0 且提供 seedSmoothed 时在 startIndex 处按 seed 公式衔接", () => {
     const hits: QuantifiedHit[] = [
-      { beatType: "midpoint", rawIntensity: 0.9, weightedIntensity: 1.0, positionRatio: 0.0, closureState: "closed", arcId: null },
+      { beatType: "midpoint", rawIntensity: 0.9, weightedIntensity: 1.0, positionRatio: 0.15, closureState: "closed", arcId: null },
     ]
     const seeded = computeTensionCurve(hits, DEFAULT_THRILL_CONFIG, 3, 0.5)
-    // smoothed[0] = alpha*raw + (1-alpha)*seed（raw[0]=1.0, alpha=0.3）
-    expect(seeded[0].smoothed).toBeCloseTo(0.3 * 1.0 + 0.7 * 0.5, 10)
+    // i=0 保持 raw[0]，在 startIndex=3（pos=0.15, raw[3]=1.0）处使用 seedSmoothed=0.5 递推
+    expect(seeded[0].smoothed).toBe(0)
+    expect(seeded[3].smoothed).toBeCloseTo(0.3 * 1.0 + 0.7 * 0.5, 10)
     expect(seeded.length).toBe(21)
+  })
+
+  it("回归(seed -821491604)：windowStart>0 且前段有非零 smoothed 时增量曲线与全量逐点一致", () => {
+    const model: BeatModel = {
+      narrativeMode: null,
+      beats: [],
+      hits: [
+        { beat_type: "opening_image", intensity: 2.2420775429197073e-44, position_ratio: 0.32500001788139343, closure_state: "closed", arc_id: null },
+        { beat_type: "opening_image", intensity: 0, position_ratio: 0, closure_state: "open", arc_id: null },
+      ],
+    }
+    const prev = quantifyThrill(model)
+    const inc = incrementalQuantifyThrill(prev, model, 0)
+    const full = quantifyThrill(model)
+    expect(inc.hits).toEqual(full.hits)
+    expect(inc.tensionCurve).toEqual(full.tensionCurve)
   })
 })
 

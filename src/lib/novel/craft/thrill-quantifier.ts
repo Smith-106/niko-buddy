@@ -222,20 +222,12 @@ export function computeTensionCurve(
     const raw = allRaw[i]
 
     let smoothed: number
-    if (i === 0) {
-      smoothed = seedSmoothed !== undefined
-        ? emaAlpha * raw + (1 - emaAlpha) * seedSmoothed
-        : raw
-    } else if (i < start && startIndex !== undefined) {
-      // 在 startIndex 之前的采样点，从 prevResult 继承
-      // 但这里我们无法访问 prevResult，所以调用方必须确保 startIndex 有效
-      // 或者我们只返回从 startIndex 开始的点
-      smoothed = emaAlpha * raw + (1 - emaAlpha) * (samples[i - 1]?.smoothed ?? raw)
+    if (i === start && seedSmoothed !== undefined) {
+      smoothed = emaAlpha * raw + (1 - emaAlpha) * seedSmoothed
+    } else if (i === 0) {
+      smoothed = raw
     } else {
-      const prev = samples[i - 1]
-      smoothed = prev
-        ? emaAlpha * raw + (1 - emaAlpha) * prev.smoothed
-        : raw
+      smoothed = emaAlpha * raw + (1 - emaAlpha) * samples[i - 1].smoothed
     }
 
     samples.push({ positionRatio: pos, raw, smoothed })
@@ -361,44 +353,12 @@ export function incrementalQuantifyThrill(
   // 计算受影响窗口
   const windowSize = cfg.incrementalWindowSize
   const windowStart = Math.max(0, affectedSampleIndex - windowSize)
-  const windowEnd = Math.min(prevResult.tensionCurve.length - 1, affectedSampleIndex + windowSize)
-
-  // 从 prevResult 继承窗口外的采样点
-  const newTensionCurve: TensionSample[] = [
-    ...prevResult.tensionCurve.slice(0, windowStart),
-  ]
-
   // 获取窗口前的最后一个 smoothed 值作为 seed
   const seedSmoothed = windowStart > 0
     ? prevResult.tensionCurve[windowStart - 1].smoothed
     : undefined
 
-  // 只重算窗口内的采样点
-  const windowedCurve = computeTensionCurve(
-    newHits,
-    cfg,
-    windowStart,
-    seedSmoothed,
-  )
-
-  // 用窗口内的新采样点替换旧值
-  for (let i = windowStart; i <= windowEnd && i < windowedCurve.length; i++) {
-    newTensionCurve.push(windowedCurve[i])
-  }
-
-  // 追加窗口外的后续采样点（从 prevResult 继承）
-  for (let i = windowEnd + 1; i < prevResult.tensionCurve.length; i++) {
-    newTensionCurve.push(prevResult.tensionCurve[i])
-  }
-
-  // 确保长度一致
-  // 如果窗口后的采样点因为 EMA 偏移需要修正，我们做一次尾随修正
-  // 但注意：EMA 依赖前一个 smoothed 值，窗口边界之后的值可能会有微小差异
-  // 为了确保增量≡全量，窗口后的所有采样点都需要重新计算
-  // 实际上，因为 EMA 的累积效应，窗口边界后的 smoothed 值也会受影响
-  // 所以正确的做法是：从 windowStart 开始重新计算到末尾
-
-  // 修正：重新计算从 windowStart 到末尾的完整 smoothed 序列
+  // 因为 EMA 的累积效应，从 windowStart 到末尾的完整 smoothed 序列都需要重算
   const recomputedCurve = computeTensionCurve(
     newHits,
     cfg,
