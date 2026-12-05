@@ -7,6 +7,20 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
+## [Unreleased]
+
+### Changed
+
+- **核心大文件模块化拆分与体积收敛（Phase B Steps B1–B3）**：
+  - 拆分 `src/lib/novel/novel-session-status.ts`（`3,027L -> 1,099L`）为 `novel-session-status-{types,chase-debt,validation,external,lifecycle-helpers}.ts`，保持 `.novel/status.json` 单一写入口与 `acceptDeepChapterDraftWithinLock` / `markExternalDraftAcceptedInStatus` 行数 `<= 150L`。
+  - 拆分 `src-tauri/src/commands/antigravity_acp.rs`（`3,936L -> 562L` 生产代码）为 `antigravity_acp_{types,sanitize,protocol,demux,session}.rs`，5 个超长函数全部收敛至 `<= 118L`。
+  - 拆分 `src-tauri/src/commands/sync_target.rs`（`3,098L -> 1,153L`）为 `sync_target_{webdav,github,local,config}.rs`，并将 `pull_verified`（`231L`）拆分为 `stage_verified_pull_blocks` / `commit_refused_pull` / `commit_verified_pull_dir`（保持远端快照/冲突 manifest 单写者与零 `file_sync` 引用不变量）；同步拆分 `writer_plugin_templates.rs` 并收敛 `writer_plugin.rs`（`830L`）、`file_sync.rs`（`1,147L`，纯路径/JSON 辅助迁入 `file_sync_watch.rs`）、`antigravity_subagent.rs`（`1,176L`）。
+  - 严格单调收紧 `scripts/size-ratchet-baseline.json`（`38 文件 / 315 函数 -> 28 文件 / 297 函数`，消除全部 `> 2,500L` 超大文件），并同步 `CLAUDE.md` 文件锚点表与模块化索引。
+
+### Fixed
+
+- **修复 `reference_pack.rs` 测试临时目录并发碰撞**：`temp_pack_path` 引入 `uuid::Uuid::new_v4().simple()` 后缀避免同进程并发竞争。
+
 ## [2.41.0] - 2026-12-05
 
 > 里程碑合流与全链收口正式版：汇总装载未独立发版的 `v2.40.0`（Hybrid A+B 检索架构与 Rust `wiki_fts`）以及其后 `52` 项核心交付——涵盖 Wave 2–5（`MOD-01..20`）、`feat/storyforge-surpass-20261203` 与 `feat/benchmark-surpass-20261203` 超越合流、`GAP-01..07` 可靠性门禁、参考知识库指纹 `sha256:a99de1f6cbb29183` 校准对齐、第三方合规与 Rust/NPM 高危漏洞清零。

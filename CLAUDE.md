@@ -26,7 +26,7 @@
 | 意图路由 | `src/lib/novel/task-router.ts` |
 | 上下文装配 | `src/lib/novel/context-engine.ts` + `context-data-sources.ts` |
 | 章节生成 | `src/lib/novel/deep-chapter-generation.ts` + `deep-chapter-prompts.ts` |
-| 草稿/会话状态 | `src/lib/novel/novel-session-status.ts` + `chapter-save-strategy.ts` |
+| 草稿/会话状态 | `src/lib/novel/novel-session-status.ts`（拆分子模块：`novel-session-status-{types,chase-debt,validation,external,lifecycle-helpers}.ts`，由 `novel-session-status.ts` 保持唯一状态写入口与对外 re-export） + `chapter-save-strategy.ts` |
 | 审查/门控写回 | `src/lib/novel/review-adapter.ts` + `start-review-run.ts` + `start-six-dimension-review-run.ts` + `review-prompt-assembly.ts`（M10 提取，登记：`resolveReviewGateKey` / `CORR108_LEGACY_{CONSISTENCY,ANTI_AI}_REVIEW_TYPES` / `buildReviewPrompt` / `buildCanonModalityContext` / `splitChapterForReview`；review-adapter 经同目录 import + re-export 保对外 import 面） |
 | Anti-AI | `src/lib/novel/de-ai-rules.ts` + `de-ai-adapter.ts` + `mechanical-slop-detector.ts` |
 | 角色认知 | `src/lib/novel/character-cognition.ts` + `character-state.ts` + `character-aura.ts`（+ ARCH-1 拆分 `bindable-characters.ts`） |
@@ -111,6 +111,15 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 | MCP 安全审计、结卷门控与 JSONL 轮转 | `src/lib/mcp/stdio-audit-guard.ts` + `src/lib/mcp/transport/json-rpc.ts` + `src/lib/mcp/real-connector.ts` + `src/lib/mcp/workflow-settle-arc-tool.ts`（`bookCompleted` 经 `src/lib/novel/story-compass.ts` 门控）+ `src/lib/novel/jsonl-rotation.ts`（`src/lib/novel/review-adapter.ts` / `src/lib/novel/canon-dual-write.ts` 有界轮转 + `prevHash` 链衔接） |
 | StoryForge Surpass 文风与质量门 | `src/lib/novel/voiceprint-baseline-resolver.ts` + `src/lib/novel/deep-chapter-stage6-polish.ts` + `src/lib/novel/document-quality-gate.ts` + `src/lib/novel/revision-verdict-guard.ts` + `src/lib/novel/mechanical-slop-core.ts` + `src/lib/novel/style-dual-mode.ts` + `src/lib/novel/style-drift-guard.ts` |
 | StoryForge Surpass 溯源、物理与容错 | `src/lib/novel/source-taint-tracker.ts` + `src/lib/novel/context-firewall.ts` + `src/lib/novel/retrieval-confidence-gate.ts` + `src/lib/novel/physical-continuity-extractor.ts` + `src/lib/novel/openkb-linter.ts` + `src/lib/novel/json-canvas-interop.ts` + `src/lib/novel/arbiter-triage.ts` + `src/lib/llm-resilience.ts` |
+
+## 巨型模块模块化拆分锚点（Step B1–B3 收口）
+
+| 能力域 | 拆分后模块群（原入口保持对外门面与单一写者不变） |
+|--------|--------------------------------------------------|
+| Novel 会话状态（Step B1） | `src/lib/novel/novel-session-status.ts` + `novel-session-status-{types,chase-debt,validation,external,lifecycle-helpers}.ts` |
+| Antigravity ACP 容器会话（Step B2） | `src-tauri/src/commands/antigravity_acp.rs` + `antigravity_acp_{types,sanitize,protocol,demux,session}.rs` |
+| 云/本地同步目标与配置（Step B3） | `src-tauri/src/commands/sync_target.rs` + `sync_target_{webdav,github,local,config}.rs` |
+| Writer 声明式插件模板（Step B3） | `src-tauri/src/commands/writer_plugin.rs` + `writer_plugin_templates.rs` |
 
 ## 修改优先顺序
 
