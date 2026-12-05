@@ -7,7 +7,9 @@
 
 > 注：v2.7 系列按 roadmap 五波组织小节（收敛泛化波等），不使用标准 Added/Changed/Fixed 分类；v2.6.x 及更早条目使用标准分类。
 
-## [Unreleased]
+## Unreleased
+
+> 注：未发布区标题采用无方括号形式，以便 `version/single-source` 门禁继续校验最新已发布版本 `[2.41.0]`。
 
 ### Changed
 
