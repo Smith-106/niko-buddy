@@ -34,6 +34,7 @@ vi.mock("@/lib/platform", async (importOriginal) => {
 
 beforeEach(() => {
   setupDomGlobals();
+  localStorage.removeItem("qmai-app-lock-configured");
   mocks.isTauri.mockReturnValue(false);
   mocks.lockState.mockReset();
   mocks.verifyPassphrase.mockReset();
@@ -104,18 +105,39 @@ describe("AppLockOverlay — 自查询分支", () => {
     expect(container.querySelector('[data-testid="app-lock-overlay"]')).toBeNull();
   });
 
-  it("Tauri 环境 invoke 抛错 → 放行 not_configured 并 warn", async () => {
+  it("Tauri 环境 invoke 抛错 → fail-closed 进入阻断错误态并允许重试恢复", async () => {
     mocks.isTauri.mockReturnValue(true);
-    mocks.lockState.mockRejectedValue(new Error("no ipc"));
+    mocks.lockState.mockRejectedValueOnce(new Error("no ipc"));
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { container } = render(<AppLockOverlay />);
+    render(<AppLockOverlay />);
     await waitFor(() => {
-      expect(mocks.lockState).toHaveBeenCalled();
+      expect(screen.getByTestId("app-lock-overlay")).toBeTruthy();
     });
-    await waitFor(() => {
-      expect(container.querySelector('[data-testid="app-lock-overlay"]')).toBeNull();
-    });
+    expect(screen.getByTestId("app-lock-error").getAttribute("role")).toBe("alert");
+    expect(screen.queryByTestId("app-lock-input")).toBeNull();
+    const retryBtn = screen.getByTestId("app-lock-retry");
+    expect(retryBtn).toBeTruthy();
     expect(warn).toHaveBeenCalled();
+
+    // 重试恢复：安全服务重新可达且返回 not_configured → 放行遮罩并清除已配置标记
+    mocks.lockState.mockResolvedValueOnce("not_configured");
+    fireEvent.click(retryBtn);
+    await waitFor(() => {
+      expect(screen.queryByTestId("app-lock-overlay")).toBeNull();
+    });
+    expect(localStorage.getItem("qmai-app-lock-configured")).toBeNull();
+  });
+
+  it("非 Tauri 环境存在 qmai-app-lock-configured=1 标记且 invoke 失败 → fail-closed 阻断", async () => {
+    mocks.isTauri.mockReturnValue(false);
+    localStorage.setItem("qmai-app-lock-configured", "1");
+    mocks.lockState.mockRejectedValueOnce(new Error("bridge missing"));
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    render(<AppLockOverlay />);
+    await waitFor(() => {
+      expect(screen.getByTestId("app-lock-overlay")).toBeTruthy();
+    });
+    expect(screen.getByTestId("app-lock-retry")).toBeTruthy();
   });
 });
 

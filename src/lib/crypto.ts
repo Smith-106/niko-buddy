@@ -14,12 +14,18 @@ import { invoke } from "@tauri-apps/api/core"
 import { isTauri } from "@/lib/platform"
 import { bytesToHex, safeStorageGet, toErrorMessage } from "@/lib/utils"
 
-const ENCRYPTED_PREFIX = "enc::v1::"
+const ENCRYPTED_PREFIX_V1 = "enc::v1::"
+const ENCRYPTED_PREFIX = "enc::v2::"
+const FALLBACK_INSTALL_SALT_KEY = "niko_buddy_install_salt_v2"
 export const VAULT_REF_PREFIX = "vault::"
 
 // Cache derived key to avoid repeated expensive operations
 let cachedKey: CryptoKey | null = null
 let cachedFingerprint: string | null = null
+let cachedKeyV2: CryptoKey | null = null
+let cachedKeyMaterialV2: string | null = null
+let ephemeralWebFingerprint: string | null = null
+let ephemeralWebSalt: string | null = null
 
 /**
  * Retrieve device fingerprint bound to this hardware/user combination.
@@ -50,50 +56,111 @@ export async function getDeviceFingerprint(): Promise<string> {
   if (!fallback) {
     const buf = new Uint8Array(32)
     crypto.getRandomValues(buf)
-    fallback = bytesToHex(buf)
-    localStorage.setItem("niko_buddy_fallback_fingerprint", fallback)
+    const generated = ephemeralWebFingerprint ?? bytesToHex(buf)
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem("niko_buddy_fallback_fingerprint", generated)
+      } else {
+        ephemeralWebFingerprint = generated
+      }
+    } catch {
+      ephemeralWebFingerprint = generated
+    }
+    fallback = generated
   }
   // Do not cache fallback fingerprint to allow retry when Tauri is ready
   return fallback
 }
 
-/**
- * Derive AES-256 key from device fingerprint using hex conversion.
- * Includes validation to prevent invalid fingerprint formats.
- */
-async function getDeviceKey(): Promise<CryptoKey> {
-  if (cachedKey) return cachedKey
-
-  const fingerprint = await getDeviceFingerprint()
-
-  // Convert fingerprint hex string to bytes with validation
+async function importAesKeyFromHex(hexKey: string): Promise<CryptoKey> {
+  if (typeof hexKey !== "string" || hexKey.length < 64) {
+    throw new Error(`Invalid device fingerprint length: ${hexKey?.length ?? 0}`)
+  }
   const keyMaterial = new Uint8Array(32)
   for (let i = 0; i < 32; i++) {
-    const hexByte = fingerprint.slice(i * 2, i * 2 + 2)
-    const parsed = parseInt(hexByte, 16)
-    if (Number.isNaN(parsed)) {
+    const hexByte = hexKey.slice(i * 2, i * 2 + 2)
+    if (!/^[0-9a-f]{2}$/i.test(hexByte)) {
       throw new Error(`Invalid device fingerprint format at position ${i * 2}`)
     }
-    keyMaterial[i] = parsed
+    keyMaterial[i] = parseInt(hexByte, 16)
   }
-
-  const key = await crypto.subtle.importKey(
+  return crypto.subtle.importKey(
     "raw",
     keyMaterial,
     { name: "AES-GCM", length: 256 },
     false,
     ["encrypt", "decrypt"],
   )
+}
 
+/**
+ * Derive legacy v1 AES-256 key from device fingerprint (decryption compatibility only).
+ */
+async function getDeviceKey(): Promise<CryptoKey> {
+  if (cachedKey) return cachedKey
+  const fingerprint = await getDeviceFingerprint()
+  const key = await importAesKeyFromHex(fingerprint)
   cachedKey = key
   return key
 }
 
+async function getWebFallbackInstallSalt(): Promise<string> {
+  let salt = safeStorageGet(FALLBACK_INSTALL_SALT_KEY)
+  if (!salt || salt.length < 64) {
+    const buf = new Uint8Array(32)
+    crypto.getRandomValues(buf)
+    const generated = ephemeralWebSalt ?? bytesToHex(buf)
+    try {
+      if (typeof localStorage !== "undefined") {
+        localStorage.setItem(FALLBACK_INSTALL_SALT_KEY, generated)
+      } else {
+        ephemeralWebSalt = generated
+      }
+      salt = generated
+    } catch {
+      ephemeralWebSalt = generated
+      salt = generated
+    }
+  }
+  return salt
+}
+
+async function getDeviceKeyMaterialV2(): Promise<string> {
+  if (isTauri()) {
+    if (cachedKeyMaterialV2) return cachedKeyMaterialV2
+    const km = await invoke<string>("get_device_key_material_v2_cmd")
+    if (!km || km.length < 64) {
+      throw new Error(`Device v2 key material unavailable or invalid (len=${km?.length ?? 0})`)
+    }
+    return km
+  }
+  const fp = await getDeviceFingerprint()
+  const salt = await getWebFallbackInstallSalt()
+  const encoded = new TextEncoder().encode(`qmai::v2::${fp}::${salt}`)
+  const digest = await crypto.subtle.digest("SHA-256", encoded)
+  return bytesToHex(new Uint8Array(digest))
+}
+
+/** Derive v2 AES-256 key bound to device fingerprint + per-install 256-bit salt. */
+async function getDeviceKeyV2(): Promise<CryptoKey> {
+  if (isTauri() && cachedKeyV2) return cachedKeyV2
+  const material = await getDeviceKeyMaterialV2()
+  const key = await importAesKeyFromHex(material)
+  if (isTauri()) {
+    cachedKeyMaterialV2 = material
+    cachedKeyV2 = key
+  }
+  return key
+}
+
 /**
- * Check if a value is encrypted with our prefix format.
+ * Check if a value is encrypted with our prefix format (`enc::v2::` or legacy `enc::v1::`).
  */
 export function isEncrypted(value: string): boolean {
-  return typeof value === "string" && value.startsWith(ENCRYPTED_PREFIX)
+  return (
+    typeof value === "string"
+    && (value.startsWith(ENCRYPTED_PREFIX) || value.startsWith(ENCRYPTED_PREFIX_V1))
+  )
 }
 
 /**
@@ -111,7 +178,7 @@ export async function encryptString(plaintext: string): Promise<string> {
   if (!plaintext) return plaintext
   if (isEncrypted(plaintext)) return plaintext // Avoid double encryption
 
-  const key = await getDeviceKey()
+  const key = await getDeviceKeyV2()
 
   // Generate 12-byte random nonce (GCM recommendation)
   const nonce = new Uint8Array(12)
@@ -145,19 +212,21 @@ export async function encryptString(plaintext: string): Promise<string> {
  */
 export async function decryptString(ciphertext: string): Promise<string> {
   if (!ciphertext) return ciphertext
-  if (!isEncrypted(ciphertext)) {
+  const isV2 = ciphertext.startsWith(ENCRYPTED_PREFIX)
+  const isV1 = !isV2 && ciphertext.startsWith(ENCRYPTED_PREFIX_V1)
+  if (!isV2 && !isV1) {
     // Unencrypted plaintext, return as-is for backward compatibility
     return ciphertext
   }
 
-  const data = ciphertext.slice(ENCRYPTED_PREFIX.length)
+  const data = ciphertext.slice((isV2 ? ENCRYPTED_PREFIX : ENCRYPTED_PREFIX_V1).length)
   const binary = Uint8Array.from(atob(data), c => c.charCodeAt(0))
 
   if (binary.length < 12) {
     throw new Error("Ciphertext too short")
   }
 
-  const key = await getDeviceKey()
+  const key = isV2 ? await getDeviceKeyV2() : await getDeviceKey()
   const nonce = binary.slice(0, 12)
   const cipherData = binary.slice(12)
 

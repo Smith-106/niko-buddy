@@ -5,8 +5,14 @@ import { isAzureOpenAiEndpoint } from "@/lib/azure-openai"
 import { type RequestOverrides } from "./llm-providers"
 import type { StreamThinkingDelta } from "./llm-stream-parsers"
 import { defaultRegistry } from "./llm/provider-registry"
-import { getHttpFetch, isFetchNetworkError } from "./tauri-fetch"
-import { probeEndpointReachability } from "./endpoint-probe"
+import { isFetchNetworkError } from "./tauri-fetch"
+import {
+  fetchWithBrowserFallback,
+  readResponseErrorDetail,
+  releaseSlotHandle,
+  sendRequestWithRetries,
+  type SlotHandle,
+} from "./llm-request-attempt"
 import { countReasoningCharsInLine, extractReasoningTextFromLine } from "./reasoning-detector"
 import { isReasoningDisabled, isReasoningOnlyResponseError, withReasoningDisabled } from "./reasoning-retry"
 import { resolveRuntimeLocalCliConfig } from "./local-cli-config"
@@ -21,7 +27,6 @@ import {
   type GateLevel, type GateValidatedPayload, type JsonSalvageResult,
   type PromptLimitBackoffResult, type ResilientRequestOverrides, type UtilityCallRole,
 } from "./llm-resilience"
-import { acquireEndpointSlot } from "./llm-endpoint-slot"
 
 /**
  * 从运行时 LlmConfig 解析三档 HTTP 超时 (毫秒)。
@@ -597,14 +602,9 @@ interface HttpResilienceContext {
   runtimeConfig: LlmConfig; providerConfig: ReturnType<typeof defaultRegistry.getProviderConfig>
   messages: import("./llm-providers").ChatMessage[]; promptLimitTokens?: number; timeoutMs: number
   signal?: AbortSignal; combinedSignal?: AbortSignal; isTimeoutFired: () => boolean
+  capacityLimit?: number; slotHandle: SlotHandle
   buildRequestInit: (nextMessages: import("./llm-providers").ChatMessage[]) => RequestInit
   sendRequest: (requestInit: RequestInit) => Promise<Response>; callbacks: StreamCallbacks; onError: (error: Error) => void
-}
-
-async function readResponseErrorDetail(response: Response): Promise<string> {
-  let detail = `HTTP ${response.status}: ${response.statusText}`
-  try { const body = await response.text(); if (body) detail += ` — ${body}` } catch { /* ignore */ }
-  return detail
 }
 
 async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Promise<Response | null> {
@@ -686,12 +686,17 @@ async function executeHttpRequestWithResilience(ctx: HttpResilienceContext): Pro
       return null
     }
     if (!caughtOverflowError && shouldRetryWithBrowserFetch(errorDetail) && typeof globalThis.fetch === "function") {
-      try {
-        const fallbackRes = await globalThis.fetch(ctx.providerConfig.url, requestInit)
-        if (fallbackRes.ok) return fallbackRes
-        ctx.onError(new Error(await readResponseErrorDetail(fallbackRes)))
-      } catch (err) { ctx.onError(err instanceof Error ? err : new Error(String(err))) }
-      return null
+      return await fetchWithBrowserFallback(
+        {
+          url: ctx.providerConfig.url,
+          capacityLimit: ctx.capacityLimit,
+          signal: ctx.signal,
+          slotHandle: ctx.slotHandle,
+          onError: ctx.onError,
+          makeRequestCancelledError,
+        },
+        requestInit,
+      )
     }
     ctx.onError(new Error(errorDetail))
     return null
@@ -891,6 +896,8 @@ async function streamChatHeld(
     combinedSignal = timeoutController.signal
   }
 
+  const slotHandle: SlotHandle = { release: null }
+
   try {
     const buildRequestInit = (nextMessages: import("./llm-providers").ChatMessage[]): RequestInit => ({
       method: "POST",
@@ -899,97 +906,29 @@ async function streamChatHeld(
       signal: combinedSignal,
     })
 
-    const sendRequest = async (requestInit: RequestInit): Promise<Response> => {
-      const httpFetch = await getHttpFetch()
-      let attempt = 0
-      let probeSettled = false
-      let capacityAttempt = 0
-      while (true) {
-        // Per-attempt header deadline: aborts the in-flight request when no
-        // response headers arrive in time (proxy black hole / hung gateway).
-        const headerDeadlineController = new AbortController()
-        let headerTimeoutFired = false
-        const headerTimer = setTimeout(() => {
-          headerTimeoutFired = true
-          headerDeadlineController.abort()
-        }, httpTimeouts.headerTimeoutMs)
-        const attemptSignal = combineAbortSignals(
+    const sendRequest = (requestInit: RequestInit): Promise<Response> =>
+      sendRequestWithRetries(
+        {
+          url: providerConfig.url,
+          capacityLimit,
           signal,
           combinedSignal,
-          headerDeadlineController.signal,
-          streamIdleController.signal,
-        )
-        const attemptInit = {
-          ...requestInit,
-          signal: attemptSignal,
-          connectTimeout: httpTimeouts.connectTimeoutMs,
-        } as RequestInit
-        const releaseSlot = capacityLimit
-          ? await acquireEndpointSlot(providerConfig.url, capacityLimit, signal, makeRequestCancelledError)
-          : null
-        try {
-          const res = await httpFetch(providerConfig.url, attemptInit)
-          if (res.status !== 429 && res.status !== 503) return res
-          // 读掉失败体的同时也把「上游容量不足」与「真实故障」区分开：判据不够
-          // 就原样把响应交回上层，由既有错误路径如实上报。
-          let detail = ""
-          try {
-            detail = await res.text()
-          } catch {
-            return res
-          }
-          const rebuilt = (): Response =>
-            new Response(detail, { status: res.status, statusText: res.statusText, headers: res.headers })
-          const delay = CAPACITY_RETRY_DELAYS_MS[capacityAttempt]
-          if (!isCapacityLimitResponse(res.status, detail) || delay === undefined) return rebuilt()
-          capacityAttempt += 1
-          const shouldRetry = await waitForRetry(delay, combinedSignal)
-          if (!shouldRetry) return rebuilt()
-          continue
-        } catch (err) {
-          if (signal?.aborted || combinedSignal?.aborted) throw err
-          /* v8 ignore next */
-          if (timeoutFired) throw err
-          const headerTimedOut = headerTimeoutFired && !isFetchNetworkError(err)
-          if (!isFetchNetworkError(err) && !headerTimedOut) throw err
-          // First failure: probe the endpoint once. Confirmed-unreachable →
-          // terminal error immediately (no pointless retry waiting); reachable
-          // → keep the short backoff (genuine flaps still recover).
-          if (!probeSettled) {
-            probeSettled = true
-            const probe = await probeEndpointReachability(providerConfig.url)
-            if (!probe.reachable) {
-              throw new EndpointUnreachableError(
-                `无法连接到模型接口：端点探测确认接口当前不可达（连接失败或探测超时）。` +
-                `常见原因是代理服务未运行、代理地址配置错误，或接口地址本身无法访问。` +
-                `请检查网络、代理地址与接口地址后再重试。接口地址：${providerConfig.url}`,
-              )
-            }
-          }
-          const retryDelay = NETWORK_RETRY_DELAYS_MS[attempt]
-          if (retryDelay === undefined) {
-            throw headerTimedOut
-              ? makeNamedError(
-                  HEADER_TIMEOUT_ERROR_NAME,
-                  `连接模型接口超过 ${Math.round(httpTimeouts.headerTimeoutMs / 1000)} 秒仍无响应，快速重试约 20 秒仍未成功。` +
-                  `这种情况常见于代理服务挂起或网络黑洞（TCP 已连通但数据无响应）。` +
-                  `请检查代理服务是否正常运行、代理地址是否正确，或尝试切换直连后重试。接口地址：${providerConfig.url}`,
-                )
-              : new Error(
-                  `无法连接到模型接口：已自动快速重试约 20 秒，但仍然连接失败。` +
-                  `常见原因是网络不稳定、代理不可用、接口地址无法访问、服务商网关暂时中断，或本机网络环境阻断了访问。` +
-                  `请检查网络、代理和接口地址后再重试。接口地址：${providerConfig.url}`,
-                )
-          }
-          attempt += 1
-          const shouldContinue = await waitForRetry(retryDelay, combinedSignal)
-          if (!shouldContinue) throw err
-        } finally {
-          clearTimeout(headerTimer)
-          releaseSlot?.()
-        }
-      }
-    }
+          timeoutFired: () => timeoutFired,
+          streamIdleSignal: streamIdleController.signal,
+          httpTimeouts,
+          slotHandle,
+          capacityRetryDelaysMs: CAPACITY_RETRY_DELAYS_MS,
+          networkRetryDelaysMs: NETWORK_RETRY_DELAYS_MS,
+          headerTimeoutErrorName: HEADER_TIMEOUT_ERROR_NAME,
+          isCapacityLimitResponse,
+          combineAbortSignals,
+          waitForRetry,
+          makeRequestCancelledError,
+          makeNamedError,
+          createUnreachableError: (msg) => new EndpointUnreachableError(msg),
+        },
+        requestInit,
+      )
 
     const response = await executeHttpRequestWithResilience({
       runtimeConfig,
@@ -1000,6 +939,8 @@ async function streamChatHeld(
       signal,
       combinedSignal,
       isTimeoutFired: () => timeoutFired,
+      capacityLimit,
+      slotHandle,
       buildRequestInit,
       sendRequest,
       callbacks,
@@ -1152,8 +1093,10 @@ async function streamChatHeld(
     } finally {
       if (streamIdleTimer !== undefined) clearTimeout(streamIdleTimer)
       reader.releaseLock()
+      releaseSlotHandle(slotHandle)
     }
   } finally {
+    releaseSlotHandle(slotHandle)
     if (streamIdleTimer !== undefined) clearTimeout(streamIdleTimer)
     if (onSignalAbort && signal) {
       signal.removeEventListener("abort", onSignalAbort)

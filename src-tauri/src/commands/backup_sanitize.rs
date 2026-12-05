@@ -4,7 +4,7 @@
 //! Backup credential sanitization helpers (P0-1).
 //!
 //! Strips API keys, secrets, passwords, passphrases, auth/access/bearer tokens,
-//! legacy `enc::v1::` ciphertexts, `vault::` pointer references, and local
+//! `enc::v1::` / `enc::v2::` ciphertexts, `vault::` pointer references, and local
 //! device-fingerprint entries before packing `global/app-state.json` or
 //! `global/local-storage.json` into a portable backup archive.
 
@@ -45,7 +45,7 @@ fn split_ident_words(key: &str) -> Vec<String> {
 /// Preserves non-secret telemetry/config counters such as `maxTokens` or `tokenCount`.
 pub fn is_sensitive_backup_key(key: &str) -> bool {
     let lower = key.trim().to_ascii_lowercase();
-    if lower == "niko_buddy_fallback_fingerprint" {
+    if lower == "niko_buddy_fallback_fingerprint" || lower == "niko_buddy_install_salt_v2" {
         return true;
     }
     if lower.contains("apikey")
@@ -70,7 +70,9 @@ pub fn is_sensitive_backup_key(key: &str) -> bool {
 
 fn is_sensitive_string_value(raw: &str) -> bool {
     let trimmed = raw.trim();
-    trimmed.starts_with("enc::v1::") || trimmed.starts_with("vault::")
+    trimmed.starts_with("enc::v1::")
+        || trimmed.starts_with("enc::v2::")
+        || trimmed.starts_with("vault::")
 }
 
 /// Recursively strips credential fields and encrypted/vault reference strings from a JSON value.
@@ -174,4 +176,27 @@ pub fn write_sanitized_global_entries<W: Write + std::io::Seek>(
         .map_err(|e| format!("写入 local-storage 到 zip 失败: {e}"))?;
     *file_count += 1;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_strips_v1_v2_vault_and_salt_entries() {
+        let mut payload = serde_json::json!({
+            "v1Field": "enc::v1::abc",
+            "v2Field": "enc::v2::xyz",
+            "vaultField": "vault::llm-key:test",
+            "safeField": "keep-me",
+            "niko_buddy_install_salt_v2": "deadbeef"
+        });
+        sanitize_backup_json(&mut payload);
+        let obj = payload.as_object().unwrap();
+        assert!(!obj.contains_key("v1Field"));
+        assert!(!obj.contains_key("v2Field"));
+        assert!(!obj.contains_key("vaultField"));
+        assert!(!obj.contains_key("niko_buddy_install_salt_v2"));
+        assert_eq!(obj.get("safeField").and_then(|v| v.as_str()), Some("keep-me"));
+    }
 }

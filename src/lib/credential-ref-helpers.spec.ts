@@ -27,6 +27,8 @@ const mocks = vi.hoisted(() => {
       }
       case "get_device_fingerprint_cmd":
         return state.fingerprint
+      case "get_device_key_material_v2_cmd":
+        return "1".repeat(64)
       default:
         throw new Error(`Unexpected invoke: ${cmd}`)
     }
@@ -120,13 +122,13 @@ describe("credential-ref-helpers", () => {
   it("falls back cleanly to enc::v1:: when OS vault is unavailable or non-Tauri", async () => {
     mocks.vaultAvailable = false
     const sealed = await sealApiKeysInObject({ apiKey: "sk-fallback" }, "llmConfig")
-    expect(sealed.apiKey).toMatch(/^enc::v1::/)
+    expect(sealed.apiKey).toMatch(/^enc::v2::/)
     expect(mocks.vault.size).toBe(0)
     expect((await resolveApiKeysInObject(sealed)).apiKey).toBe("sk-fallback")
 
     mocks.tauri = false
     const webSealed = await sealApiKeysInObject({ apiKey: "sk-web" }, "llmConfig")
-    expect(webSealed.apiKey).toMatch(/^enc::v1::/)
+    expect(webSealed.apiKey).toMatch(/^enc::v2::/)
     expect((await resolveApiKeysInObject(webSealed)).apiKey).toBe("sk-web")
   })
 
@@ -140,7 +142,7 @@ describe("credential-ref-helpers", () => {
       throw new Error("wrong call")
     })
     const sealed = await sealApiKeysInObject({ apiKey: "sk-partial" }, "llmConfig")
-    expect(sealed.apiKey).toMatch(/^enc::v1::/)
+    expect(sealed.apiKey).toMatch(/^enc::v2::/)
   })
 
   it("migrates both plaintext and legacy enc::v1:: records to vault:: and preserves enc::v1:: on failure", async () => {
@@ -273,7 +275,7 @@ describe("credential-ref-helpers", () => {
       false,
     )
     expect(offlineMig.changed).toBe(true)
-    expect(offlineMig.value.p.apiKey).toMatch(/^enc::v1::/)
+    expect(offlineMig.value.p.apiKey).toMatch(/^enc::v2::/)
     expect(offlineMig.value.e.apiKey).toBe(legacyEnc)
 
     const corruptMig = await migrateConfigSecrets({ apiKey: "enc::v1::broken" }, "migErr", true)
@@ -293,6 +295,6 @@ describe("credential-ref-helpers", () => {
       throw new Error("unexpected")
     })
     const statusErrSealed = await sealApiKeysInObject({ apiKey: "sk-status-err" }, "statusErr")
-    expect(statusErrSealed.apiKey).toMatch(/^enc::v1::/)
+    expect(statusErrSealed.apiKey).toMatch(/^enc::v2::/)
   })
 })

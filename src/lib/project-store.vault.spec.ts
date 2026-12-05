@@ -24,6 +24,8 @@ const mocks = vi.hoisted(() => {
       }
       case "get_device_fingerprint_cmd":
         return "a".repeat(64)
+      case "get_device_key_material_v2_cmd":
+        return "b".repeat(64)
       default:
         throw new Error(`Unexpected invoke in project-store.vault.spec: ${cmd}`)
     }

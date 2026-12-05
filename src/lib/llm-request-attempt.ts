@@ -1,0 +1,198 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+import { assertSafeUrl, getHttpFetch, isFetchNetworkError } from "./tauri-fetch"
+import { probeEndpointReachability } from "./endpoint-probe"
+import { acquireEndpointSlot } from "./llm-endpoint-slot"
+
+export interface SlotHandle {
+  release: (() => void) | null
+}
+
+/** 幂等释放并发槽句柄（避免重复释放或流结束前提前释放）。 */
+export function releaseSlotHandle(handle: SlotHandle): void {
+  const release = handle.release
+  handle.release = null
+  release?.()
+}
+
+export async function readResponseErrorDetail(response: Response): Promise<string> {
+  let detail = `HTTP ${response.status}: ${response.statusText}`
+  try {
+    const body = await response.text()
+    if (body) detail += ` — ${body}`
+  } catch {
+    // 忽略读取错误体失败，保留 HTTP 状态行
+  }
+  return detail
+}
+
+export interface SendRequestAttemptDeps {
+  url: string
+  capacityLimit?: number
+  signal?: AbortSignal
+  combinedSignal?: AbortSignal
+  timeoutFired: () => boolean
+  streamIdleSignal: AbortSignal
+  httpTimeouts: { connectTimeoutMs: number; headerTimeoutMs: number; streamIdleMs: number }
+  slotHandle: SlotHandle
+  capacityRetryDelaysMs: readonly number[]
+  networkRetryDelaysMs: readonly number[]
+  headerTimeoutErrorName: string
+  isCapacityLimitResponse: (status: number, detail: string) => boolean
+  combineAbortSignals: (...signals: Array<AbortSignal | undefined>) => AbortSignal | undefined
+  waitForRetry: (delayMs: number, signal?: AbortSignal) => Promise<boolean>
+  makeRequestCancelledError: () => Error
+  makeNamedError: (name: string, message: string) => Error
+  createUnreachableError: (message: string) => Error
+}
+
+/** 带重试与端点并发槽管理的 HTTP 请求发送（2xx 响应将槽位所有权移交至流读取期）。 */
+export async function sendRequestWithRetries(
+  deps: SendRequestAttemptDeps,
+  requestInit: RequestInit,
+): Promise<Response> {
+  const httpFetch = await getHttpFetch()
+  let attempt = 0
+  let probeSettled = false
+  let capacityAttempt = 0
+  while (true) {
+    const headerDeadlineController = new AbortController()
+    let headerTimeoutFired = false
+    const headerTimer = setTimeout(() => {
+      headerTimeoutFired = true
+      headerDeadlineController.abort()
+    }, deps.httpTimeouts.headerTimeoutMs)
+    const attemptSignal = deps.combineAbortSignals(
+      deps.signal,
+      deps.combinedSignal,
+      headerDeadlineController.signal,
+      deps.streamIdleSignal,
+    )
+    const attemptInit = {
+      ...requestInit,
+      signal: attemptSignal,
+      connectTimeout: deps.httpTimeouts.connectTimeoutMs,
+    } as RequestInit
+    releaseSlotHandle(deps.slotHandle)
+    const releaseRaw = deps.capacityLimit
+      ? await acquireEndpointSlot(deps.url, deps.capacityLimit, deps.signal, deps.makeRequestCancelledError)
+      : null
+    let slotReleased = false
+    const releaseAttemptSlot = () => {
+      if (slotReleased) return
+      slotReleased = true
+      releaseRaw?.()
+    }
+    let transferredToStream = false
+    try {
+      const res = await httpFetch(deps.url, attemptInit)
+      if (res.status !== 429 && res.status !== 503) {
+        if (res.ok && releaseRaw) {
+          deps.slotHandle.release = releaseAttemptSlot
+          transferredToStream = true
+        }
+        return res
+      }
+      let detail = ""
+      try {
+        detail = await res.text()
+      } catch {
+        return res
+      }
+      const rebuilt = (): Response =>
+        new Response(detail, { status: res.status, statusText: res.statusText, headers: res.headers })
+      const delay = deps.capacityRetryDelaysMs[capacityAttempt]
+      if (!deps.isCapacityLimitResponse(res.status, detail) || delay === undefined) return rebuilt()
+      capacityAttempt += 1
+      clearTimeout(headerTimer)
+      releaseAttemptSlot()
+      const shouldRetry = await deps.waitForRetry(delay, deps.combinedSignal)
+      if (!shouldRetry) return rebuilt()
+      continue
+    } catch (err) {
+      clearTimeout(headerTimer)
+      releaseAttemptSlot()
+      if (deps.signal?.aborted || deps.combinedSignal?.aborted) throw err
+      if (deps.timeoutFired()) throw err
+      const headerTimedOut = headerTimeoutFired && !isFetchNetworkError(err)
+      if (!isFetchNetworkError(err) && !headerTimedOut) throw err
+      if (!probeSettled) {
+        probeSettled = true
+        const probe = await probeEndpointReachability(deps.url)
+        if (!probe.reachable) {
+          throw deps.createUnreachableError(
+            `无法连接到模型接口：端点探测确认接口当前不可达（连接失败或探测超时）。` +
+            `常见原因是代理服务未运行、代理地址配置错误，或接口地址本身无法访问。` +
+            `请检查网络、代理地址与接口地址后再重试。接口地址：${deps.url}`,
+          )
+        }
+      }
+      const retryDelay = deps.networkRetryDelaysMs[attempt]
+      if (retryDelay === undefined) {
+        throw headerTimedOut
+          ? deps.makeNamedError(
+              deps.headerTimeoutErrorName,
+              `连接模型接口超过 ${Math.round(deps.httpTimeouts.headerTimeoutMs / 1000)} 秒仍无响应，快速重试约 20 秒仍未成功。` +
+              `这种情况常见于代理服务挂起或网络黑洞（TCP 已连通但数据无响应）。` +
+              `请检查代理服务是否正常运行、代理地址是否正确，或尝试切换直连后重试。接口地址：${deps.url}`,
+            )
+          : new Error(
+              `无法连接到模型接口：已自动快速重试约 20 秒，但仍然连接失败。` +
+              `常见原因是网络不稳定、代理不可用、接口地址无法访问、服务商网关暂时中断，或本机网络环境阻断了访问。` +
+              `请检查网络、代理和接口地址后再重试。接口地址：${deps.url}`,
+            )
+      }
+      attempt += 1
+      const shouldContinue = await deps.waitForRetry(retryDelay, deps.combinedSignal)
+      if (!shouldContinue) throw err
+    } finally {
+      clearTimeout(headerTimer)
+      if (!transferredToStream) releaseAttemptSlot()
+    }
+  }
+}
+
+export interface BrowserFallbackParams {
+  url: string
+  capacityLimit?: number
+  signal?: AbortSignal
+  slotHandle: SlotHandle
+  onError: (error: Error) => void
+  makeRequestCancelledError: () => Error
+}
+
+/** 经 SSRF 白名单校验后的浏览器 fetch 回退，成功后保留并发槽至流结束。 */
+export async function fetchWithBrowserFallback(
+  params: BrowserFallbackParams,
+  requestInit: RequestInit,
+): Promise<Response | null> {
+  try {
+    assertSafeUrl(params.url)
+    releaseSlotHandle(params.slotHandle)
+    const fallbackRaw = params.capacityLimit
+      ? await acquireEndpointSlot(params.url, params.capacityLimit, params.signal, params.makeRequestCancelledError)
+      : null
+    let released = false
+    const releaseOnce = () => {
+      if (released) return
+      released = true
+      fallbackRaw?.()
+    }
+    try {
+      const fallbackRes = await globalThis.fetch(params.url, requestInit)
+      if (fallbackRes.ok) {
+        if (fallbackRaw) params.slotHandle.release = releaseOnce
+        return fallbackRes
+      }
+      releaseOnce()
+      params.onError(new Error(await readResponseErrorDetail(fallbackRes)))
+    } catch (err) {
+      releaseOnce()
+      throw err
+    }
+  } catch (err) {
+    params.onError(err instanceof Error ? err : new Error(String(err)))
+  }
+  return null
+}

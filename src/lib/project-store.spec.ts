@@ -284,7 +284,7 @@ describe("apiKey encryption at the persistence boundary", () => {
     const config = { provider: "custom", apiKey: "secret-key-123" }
     await saveLlmConfig(config as never)
     const raw = (await mocks.store.get("llmConfig")) as { apiKey: string }
-    expect(String(raw.apiKey)).toMatch(/^enc::v1::/)
+    expect(String(raw.apiKey)).toMatch(/^enc::v2::/)
     expect(String(raw.apiKey)).not.toContain("secret-key-123")
   })
 
@@ -300,7 +300,7 @@ describe("apiKey encryption at the persistence boundary", () => {
     await mocks.store.set("llmConfig", { provider: "custom", apiKey: "plaintext-key" })
     await migratePlaintextApiKeys()
     const raw = (await mocks.store.get("llmConfig")) as { apiKey: string }
-    expect(String(raw.apiKey)).toMatch(/^enc::v1::/)
+    expect(String(raw.apiKey)).toMatch(/^enc::v2::/)
     // The decrypted round-trip still yields the original plaintext.
     const loaded = (await loadLlmConfig()) as { apiKey: string }
     expect(loaded.apiKey).toBe("plaintext-key")
@@ -312,7 +312,7 @@ describe("apiKey encryption at the persistence boundary", () => {
     await migratePlaintextApiKeys()
     const raw = (await mocks.store.get("llmConfig")) as { apiKey: string }
     // Still encrypted (AES-GCM uses a fresh nonce each call, so ciphertext bytes differ; assert prefix).
-    expect(String(raw.apiKey)).toMatch(/^enc::v1::/)
+    expect(String(raw.apiKey)).toMatch(/^enc::v2::/)
     // The decrypted round-trip still yields the original plaintext.
     const loaded = (await loadLlmConfig()) as { apiKey: string }
     expect(loaded.apiKey).toBe("already-enc")
@@ -343,11 +343,11 @@ describe("apiKey encryption at the persistence boundary", () => {
     const rawSearch = (await mocks.store.get("searchApiConfig")) as { apiKey: string }
     const rawEmb = (await mocks.store.get("embeddingConfig")) as { apiKey: string }
     const rawMm = (await mocks.store.get("multimodalConfig")) as { apiKey: string }
-    expect(String(rawLlm.apiKey)).toMatch(/^enc::v1::/)
-    expect(String(rawProviders.anthropic.apiKey)).toMatch(/^enc::v1::/)
-    expect(String(rawSearch.apiKey)).toMatch(/^enc::v1::/)
-    expect(String(rawEmb.apiKey)).toMatch(/^enc::v1::/)
-    expect(String(rawMm.apiKey)).toMatch(/^enc::v1::/)
+    expect(String(rawLlm.apiKey)).toMatch(/^enc::v2::/)
+    expect(String(rawProviders.anthropic.apiKey)).toMatch(/^enc::v2::/)
+    expect(String(rawSearch.apiKey)).toMatch(/^enc::v2::/)
+    expect(String(rawEmb.apiKey)).toMatch(/^enc::v2::/)
+    expect(String(rawMm.apiKey)).toMatch(/^enc::v2::/)
   })
 
   it("migratePlaintextApiKeys skips absent config families", async () => {
@@ -355,7 +355,7 @@ describe("apiKey encryption at the persistence boundary", () => {
     await mocks.store.set("searchApiConfig", { provider: "serpapi", apiKey: "sk-search" })
     await migratePlaintextApiKeys()
     const rawSearch = (await mocks.store.get("searchApiConfig")) as { apiKey: string }
-    expect(String(rawSearch.apiKey)).toMatch(/^enc::v1::/)
+    expect(String(rawSearch.apiKey)).toMatch(/^enc::v2::/)
     expect(mocks.store.set).not.toHaveBeenCalledWith("llmConfig", expect.anything())
   })
 
@@ -372,9 +372,9 @@ describe("apiKey encryption at the persistence boundary", () => {
     const rawRerank = (await mocks.store.get("rerankConfig")) as { apiKey: string }
     const rawProjectReranks = (await mocks.store.get("projectRerankConfigs")) as Record<string, { apiKey: string }>
     const rawProxy = (await mocks.store.get("proxyConfig")) as { enabled: boolean; url: string }
-    expect(String(rawRerank.apiKey)).toMatch(/^enc::v1::/)
-    expect(String(rawProjectReranks.p1.apiKey)).toMatch(/^enc::v1::/)
-    expect(String(rawProjectReranks.p2.apiKey)).toMatch(/^enc::v1::/)
+    expect(String(rawRerank.apiKey)).toMatch(/^enc::v2::/)
+    expect(String(rawProjectReranks.p1.apiKey)).toMatch(/^enc::v2::/)
+    expect(String(rawProjectReranks.p2.apiKey)).toMatch(/^enc::v2::/)
     expect(rawProxy).toEqual({ enabled: true, url: "http://127.0.0.1:7890" })
     expect(mocks.writeFile).not.toHaveBeenCalled()
   })
@@ -962,7 +962,7 @@ describe("rerank config", () => {
     expect(savedBody).not.toContain("apiKey")
     expect(savedBody).not.toContain("sk-new-secret")
     const storedMap = (await mocks.store.get("projectRerankConfigs")) as Record<string, { apiKey: string }>
-    expect(String(storedMap.p1.apiKey)).toMatch(/^enc::v1::/)
+    expect(String(storedMap.p1.apiKey)).toMatch(/^enc::v2::/)
 
     mocks.fileExists.mockResolvedValue(true)
     mocks.readFile.mockResolvedValue(savedBody)
@@ -981,7 +981,7 @@ describe("rerank config", () => {
     expect(strippedBody).not.toContain("apiKey")
     expect(strippedBody).not.toContain("sk-legacy-disk")
     const migratedStoreMap = (await mocks.store.get("projectRerankConfigs")) as Record<string, { apiKey: string }>
-    expect(String(migratedStoreMap.p1.apiKey)).toMatch(/^enc::v1::/)
+    expect(String(migratedStoreMap.p1.apiKey)).toMatch(/^enc::v2::/)
   })
 
   it("全局 rerankConfig.apiKey 为空字符串时不阻断磁盘旧明文密钥迁移", async () => {
@@ -994,7 +994,7 @@ describe("rerank config", () => {
     const loaded = await loadRerankConfig("p1", "C:/p")
     expect(loaded?.apiKey).toBe("sk-legacy-secret")
     const migratedStoreMap = (await mocks.store.get("projectRerankConfigs")) as Record<string, { apiKey: string }>
-    expect(String(migratedStoreMap.p1.apiKey)).toMatch(/^enc::v1::/)
+    expect(String(migratedStoreMap.p1.apiKey)).toMatch(/^enc::v2::/)
     const strippedBody = mocks.writeFileAtomic.mock.calls[mocks.writeFileAtomic.mock.calls.length - 1]?.[1] as string
     expect(strippedBody).not.toContain("apiKey")
   })

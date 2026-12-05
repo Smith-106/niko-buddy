@@ -124,6 +124,7 @@ import {
   streamChatWithFailover,
   stripCodeFence,
 } from "./llm-client"
+import { __endpointSlotStateForTest } from "./llm-endpoint-slot"
 
 // ── helpers ───────────────────────────────────────────────────────────────
 
@@ -2763,5 +2764,120 @@ describe("P0-2 Model Gateway Resilience Trio — llm-client 生产接线集成�
 
     // 不同模型相互隔离
     expect(defaultModelHealthRegistry.getLearnedPromptLimit("openai", "other-model")).toBeUndefined()
+  })
+
+  it("W5-3: 浏览器回退 fetch 拦截不安全 URL（SSRF）且不调用 globalThis.fetch", async () => {
+    mocks.globalFetch.mockReset()
+    const original = globalThis.fetch
+    ;(globalThis as { fetch: unknown }).fetch = mocks.globalFetch
+    try {
+      setupHttpFetch(async () =>
+        new Response("client not allowed by CORS policy via tauri-plugin-http", {
+          status: 403,
+          statusText: "Forbidden",
+        }),
+      )
+      for (const unsafeUrl of [
+        "https://169.254.169.254/v1/chat/completions",
+        "http://api.example.com/v1/chat/completions",
+      ]) {
+        const cb = makeCallbacks()
+        await streamChat(
+          llmConfig({ provider: "custom", customEndpoint: unsafeUrl }),
+          [{ role: "user", content: "hi" }],
+          cb,
+        )
+        expect(cb.onError).toHaveBeenCalledTimes(1)
+        expect(cb.onError.mock.calls[0]![0].message).toContain("[SEC-02]")
+      }
+      expect(mocks.globalFetch).not.toHaveBeenCalled()
+    } finally {
+      ;(globalThis as { fetch: unknown }).fetch = original
+    }
+  })
+
+  it("W5-3: SSE 并发槽在整个流读取期间保持占用，并在流结束后释放给排队请求", async () => {
+    const endpoint = "https://slot-w5-stream.example.com/v1/chat/completions"
+    let callCount = 0
+    let streamController!: ReadableStreamDefaultController<Uint8Array>
+    let markStreamOpened!: () => void
+    const streamOpened = new Promise<void>((r) => {
+      markStreamOpened = r
+    })
+    setupHttpFetch((async () => {
+      callCount += 1
+      if (callCount === 1) {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller
+            markStreamOpened()
+          },
+        })
+        return new Response(stream, { status: 200, statusText: "OK" })
+      }
+      return streamResponse(sseLines(openAiToken("second"), "data: [DONE]"))
+    }) as typeof fetch)
+
+    const cfg = llmConfig({ provider: "custom", customEndpoint: endpoint, maxConcurrency: 1 })
+    const cb1 = makeCallbacks()
+    const cb2 = makeCallbacks()
+    const p1 = streamChat(cfg, [{ role: "user", content: "first" }], cb1)
+    await streamOpened
+
+    expect(__endpointSlotStateForTest(endpoint).inFlight).toBe(1)
+    const p2 = streamChat(cfg, [{ role: "user", content: "second" }], cb2)
+    await vi.waitFor(() => {
+      expect(__endpointSlotStateForTest(endpoint)).toEqual({ inFlight: 1, waiters: 1 })
+    })
+
+    // 第一路 SSE 未结束前，第二路必须仍在排队且保持 inFlight=1
+    expect(callCount).toBe(1)
+
+    const encoder = new TextEncoder()
+    streamController.enqueue(encoder.encode(sseLines(openAiToken("first"), "data: [DONE]")))
+    streamController.close()
+    await Promise.all([p1, p2])
+
+    expect(callCount).toBe(2)
+    expect(cb1.onToken).toHaveBeenCalledWith("first")
+    expect(cb2.onToken).toHaveBeenCalledWith("second")
+    expect(__endpointSlotStateForTest(endpoint)).toEqual({ inFlight: 0, waiters: 0 })
+  })
+
+  it("W5-3: 429 容量退避睡眠前先释放并发槽，不阻塞退避期间的槽位", async () => {
+    const endpoint = "https://slot-w5-retry.example.com/v1/chat/completions"
+    vi.useFakeTimers()
+    try {
+      let attempts = 0
+      let mark429!: () => void
+      const saw429 = new Promise<void>((r) => {
+        mark429 = r
+      })
+      setupHttpFetch((async () => {
+        attempts += 1
+        if (attempts === 1) {
+          mark429()
+          return new Response("rate limit exceeded", { status: 429, statusText: "Too Many Requests" })
+        }
+        return streamResponse(sseLines(openAiToken("ok"), "data: [DONE]"))
+      }) as typeof fetch)
+
+      const cfg = llmConfig({ provider: "custom", customEndpoint: endpoint, maxConcurrency: 1 })
+      const cb = makeCallbacks()
+      const reqPromise = streamChat(cfg, [{ role: "user", content: "hi" }], cb)
+
+      await saw429
+      await vi.advanceTimersByTimeAsync(10)
+      expect(attempts).toBe(1)
+      expect(__endpointSlotStateForTest(endpoint)).toEqual({ inFlight: 0, waiters: 0 })
+
+      await vi.advanceTimersByTimeAsync(10_000)
+      await reqPromise
+      expect(attempts).toBe(2)
+      expect(cb.onToken).toHaveBeenCalledWith("ok")
+      expect(__endpointSlotStateForTest(endpoint)).toEqual({ inFlight: 0, waiters: 0 })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

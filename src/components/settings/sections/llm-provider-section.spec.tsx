@@ -1352,7 +1352,7 @@ describe("LlmProviderSection Antigravity 合规迁移引导", () => {
       expect(mocks.store.data.llmConfig).toEqual(
         expect.objectContaining({
           provider: "openai",
-          apiKey: expect.stringMatching(/^enc::v1::/),
+          apiKey: expect.stringMatching(/^enc::v2::/),
           model: "gpt-4o",
         }),
       )

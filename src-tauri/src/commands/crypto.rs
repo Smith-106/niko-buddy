@@ -22,6 +22,74 @@
 //!   app-lock passphrase verification must use the salted PBKDF2-HMAC-SHA256 v2 scheme in `app_lock`.
 
 use sha2::{Digest, Sha256};
+use std::fs::OpenOptions;
+use std::io::{ErrorKind, Write};
+use std::path::Path;
+use tauri::Manager;
+use uuid::Uuid;
+
+const INSTALL_SALT_FILE_NAME: &str = ".device-salt-v2";
+
+fn generate_install_salt_hex() -> String {
+    let mut raw = [0u8; 32];
+    raw[..16].copy_from_slice(Uuid::new_v4().as_bytes());
+    raw[16..].copy_from_slice(Uuid::new_v4().as_bytes());
+    raw.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn validate_salt_hex(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() < 64 || !trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err("安装密钥盐值格式损坏（至少需要 64 个十六进制字符）".to_string());
+    }
+    Ok(trimmed.to_ascii_lowercase())
+}
+
+fn load_or_create_install_salt(app_data_dir: &Path) -> Result<String, String> {
+    std::fs::create_dir_all(app_data_dir)
+        .map_err(|e| format!("创建应用数据目录失败: {e}"))?;
+    let salt_path = app_data_dir.join(INSTALL_SALT_FILE_NAME);
+    match std::fs::read_to_string(&salt_path) {
+        Ok(existing) => return validate_salt_hex(&existing),
+        Err(err) if err.kind() == ErrorKind::NotFound => {}
+        Err(err) => return Err(format!("读取安装密钥盐值失败: {err}")),
+    }
+
+    let generated = generate_install_salt_hex();
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    match opts.open(&salt_path) {
+        Ok(mut file) => {
+            file.write_all(generated.as_bytes())
+                .map_err(|e| format!("写入安装密钥盐值失败: {e}"))?;
+            file.sync_all()
+                .map_err(|e| format!("落盘安装密钥盐值失败: {e}"))?;
+            drop(file);
+            crate::mcp_server::acl::restrict_file_to_current_user(&salt_path)?;
+            Ok(generated)
+        }
+        Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+            let existing = std::fs::read_to_string(&salt_path)
+                .map_err(|e| format!("读取并发创建的安装密钥盐值失败: {e}"))?;
+            validate_salt_hex(&existing)
+        }
+        Err(err) => Err(format!("创建安装密钥盐值文件失败: {err}")),
+    }
+}
+
+/// Derive 64-hex-char v2 key material from legacy device fingerprint + per-install 256-bit salt.
+pub(crate) fn get_device_key_material_v2_in_dir(app_data_dir: &Path) -> Result<String, String> {
+    let salt_hex = load_or_create_install_salt(app_data_dir)?;
+    let fp = get_device_fingerprint();
+    let raw = format!("qmai::v2::{fp}::{salt_hex}");
+    let digest = Sha256::digest(raw.as_bytes());
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
 
 // ── Internal helpers ───────────────────────────────────────────────────────
 
@@ -71,6 +139,22 @@ pub async fn get_device_fingerprint_cmd() -> Result<String, String> {
     )
 }
 
+/// Return 64-hex-char device + per-install 256-bit CSPRNG salt key material (`enc::v2::`).
+#[tauri::command]
+pub async fn get_device_key_material_v2_cmd(app: tauri::AppHandle) -> Result<String, String> {
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|e| format!("无法获取 app_data_dir: {e}"))?;
+    tokio::task::spawn_blocking(move || {
+        crate::panic_guard::run_guarded("get_device_key_material_v2_cmd", || {
+            get_device_key_material_v2_in_dir(&app_data_dir)
+        })
+    })
+    .await
+    .map_err(|e| format!("派生 v2 设备密钥材料任务失败: {e}"))?
+}
+
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -117,5 +201,37 @@ mod tests {
             .map(|b| format!("{b:02x}"))
             .collect();
         assert_eq!(fp, expected);
+    }
+
+    #[test]
+    fn v2_key_material_is_idempotent_and_isolated_per_install() {
+        let base = std::env::temp_dir().join(format!("qmai-crypto-v2-{}", Uuid::new_v4()));
+        let dir_a = base.join("install-a");
+        let dir_b = base.join("install-b");
+
+        let km_a1 = get_device_key_material_v2_in_dir(&dir_a).expect("dir_a first call");
+        let km_a2 = get_device_key_material_v2_in_dir(&dir_a).expect("dir_a second call");
+        let km_b = get_device_key_material_v2_in_dir(&dir_b).expect("dir_b first call");
+
+        assert_eq!(km_a1, km_a2, "same install dir must yield identical v2 key material");
+        assert_ne!(km_a1, km_b, "different install dirs must isolate v2 keys via per-install salt");
+        assert_ne!(km_a1, get_device_fingerprint(), "v2 key must differ from v1 fingerprint");
+        assert_eq!(km_a1.len(), 64);
+        assert!(km_a1.chars().all(|c| c.is_ascii_hexdigit()));
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn v2_key_material_rejects_corrupted_salt_file() {
+        let base = std::env::temp_dir().join(format!("qmai-crypto-bad-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join(INSTALL_SALT_FILE_NAME), "not-valid-hex").unwrap();
+
+        let err = get_device_key_material_v2_in_dir(&base)
+            .expect_err("corrupted salt file must fail closed");
+        assert!(err.contains("盐值"), "got: {err}");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

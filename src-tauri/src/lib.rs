@@ -178,9 +178,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 pub fn run() {
     // G-5 / TASK-002 fail-loud 自检：写入权限矩阵的硬规则必须在启动时成立。
     // 真源边界错配属「静默数据损坏」级缺陷，不容降级运行。
-    if let Err(violation) = canon::write_authority::assert_hard_rules() {
-        panic!("[write_authority] hard rule violation at startup: {violation}");
-    }
+    canon::write_authority::assert_hard_rules().unwrap_or_else(|v| panic!("[write_authority] hard rule violation at startup: {v}"));
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             use tauri::Manager;
@@ -387,6 +385,7 @@ pub fn run() {
             canon::export::canon_verify_export,
             canon::export::canon_auto_backup,
             commands::crypto::get_device_fingerprint_cmd,
+            commands::crypto::get_device_key_material_v2_cmd,
             commands::power::acquire_wake_lock,
             commands::power::release_wake_lock,
             commands::docx_export::export_novel_docx,

@@ -294,7 +294,7 @@ export function setAllowHttpLoopbackForTests(_enabled: boolean): void {
  * Validate an outbound URL before allowing the fetch to proceed.
  * Throws a descriptive Error if the URL is unsafe.
  */
-function assertSafeUrl(raw: string | URL | Request): void {
+export function assertSafeUrl(raw: string | URL | Request): void {
   let url: URL
   try {
     url = new URL(typeof raw === "string" ? raw : raw instanceof URL ? raw.href : raw.url)

@@ -5031,6 +5031,8 @@
   "lock.overlay.placeholder": "Passphrase (at least {{count}} characters)",
   "lock.overlay.unlock": "Unlock",
   "lock.overlay.invalid": "Wrong passphrase",
+  "lock.overlay.ipcError": "Unable to verify app lock status (security service unreachable). Please retry or restart the app.",
+  "lock.overlay.retry": "Retry",
   "vault.secret.saved": "Credential saved to the OS credential store",
   "vault.backup.excluded": "Backups never contain credentials",
   "skillpack.import": "Import skill pack",

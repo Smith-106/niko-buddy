@@ -108,8 +108,9 @@ describe("getDeviceFingerprint", () => {
 })
 
 describe("encrypt/decrypt round trips", () => {
-  it("isEncrypted detects the prefix", async () => {
+  it("isEncrypted detects both v1 and v2 prefixes", async () => {
     const crypto = await loadCrypto()
+    expect(crypto.isEncrypted("enc::v2::abc")).toBe(true)
     expect(crypto.isEncrypted("enc::v1::abc")).toBe(true)
     expect(crypto.isEncrypted("plain")).toBe(false)
     expect(crypto.isEncrypted("")).toBe(false)
@@ -120,13 +121,14 @@ describe("encrypt/decrypt round trips", () => {
     const crypto = await loadCrypto()
     expect(await crypto.encryptString("")).toBe("")
     expect(await crypto.encryptString("enc::v1::existing")).toBe("enc::v1::existing")
+    expect(await crypto.encryptString("enc::v2::existing")).toBe("enc::v2::existing")
   })
 
-  it("encryptString → decryptString round trip with the device key", async () => {
+  it("encryptString → decryptString round trip with the v2 device key", async () => {
     vi.mocked(isTauri).mockReturnValue(false)
     const crypto = await loadCrypto()
     const encrypted = await crypto.encryptString("sk-secret-123")
-    expect(encrypted.startsWith("enc::v1::")).toBe(true)
+    expect(encrypted.startsWith("enc::v2::")).toBe(true)
     expect(await crypto.decryptString(encrypted)).toBe("sk-secret-123")
   })
 
@@ -141,6 +143,45 @@ describe("encrypt/decrypt round trips", () => {
     vi.mocked(isTauri).mockReturnValue(false)
     const crypto = await loadCrypto()
     await expect(crypto.decryptString("enc::v1::AAAA")).rejects.toThrow("Ciphertext too short")
+    await expect(crypto.decryptString("enc::v2::AAAA")).rejects.toThrow("Ciphertext too short")
+  })
+
+  it("W5-3: decryptString preserves legacy enc::v1:: readability while encryptString uses get_device_key_material_v2_cmd", async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      if (cmd === "get_device_fingerprint_cmd") return hex64
+      if (cmd === "get_device_key_material_v2_cmd") return hex64b
+      throw new Error(`unexpected cmd: ${String(cmd)}`)
+    })
+    const keyBytes = new Uint8Array(32).fill(0xaa)
+    const legacyKey = await globalThis.crypto.subtle.importKey("raw", keyBytes, { name: "AES-GCM", length: 256 }, false, ["encrypt"])
+    const nonce = new Uint8Array(12).fill(7)
+    const rawCipher = new Uint8Array(await globalThis.crypto.subtle.encrypt({ name: "AES-GCM", iv: nonce }, legacyKey, new TextEncoder().encode("sk-legacy-v1")))
+    const combined = new Uint8Array(12 + rawCipher.length)
+    combined.set(nonce, 0)
+    combined.set(rawCipher, 12)
+    let bin = ""
+    for (let i = 0; i < combined.length; i++) bin += String.fromCharCode(combined[i]!)
+    const legacyPayload = "enc::v1::" + btoa(bin)
+
+    const crypto = await loadCrypto()
+    expect(await crypto.decryptString(legacyPayload)).toBe("sk-legacy-v1")
+    const v2Encrypted = await crypto.encryptString("sk-modern-v2")
+    expect(v2Encrypted.startsWith("enc::v2::")).toBe(true)
+    expect(await crypto.decryptString(v2Encrypted)).toBe("sk-modern-v2")
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("get_device_fingerprint_cmd")
+    expect(vi.mocked(invoke)).toHaveBeenCalledWith("get_device_key_material_v2_cmd")
+  })
+
+  it("W5-3: Tauri v2 key material unavailable or too short fails closed without falling back", async () => {
+    vi.mocked(isTauri).mockReturnValue(true)
+    vi.mocked(invoke).mockResolvedValueOnce("short")
+    const cryptoA = await loadCrypto()
+    await expect(cryptoA.encryptString("secret")).rejects.toThrow("v2 key material")
+
+    vi.mocked(invoke).mockRejectedValueOnce(new Error("salt store offline"))
+    const cryptoB = await loadCrypto()
+    await expect(cryptoB.encryptString("secret")).rejects.toThrow("salt store offline")
   })
 
   it("rejects an invalid (non-hex) fingerprint during key derivation", async () => {
@@ -156,7 +197,7 @@ describe("safe wrappers", () => {
     vi.mocked(isTauri).mockReturnValue(false)
     const crypto = await loadCrypto()
     const out = await crypto.safeEncryptApiKey("k")
-    expect(out.startsWith("enc::v1::")).toBe(true)
+    expect(out.startsWith("enc::v2::")).toBe(true)
   })
 
   it("safeEncryptApiKey wraps failures and never returns plaintext", async () => {

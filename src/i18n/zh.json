@@ -5031,6 +5031,8 @@
   "lock.overlay.placeholder": "口令（至少 {{count}} 个字符）",
   "lock.overlay.unlock": "解锁",
   "lock.overlay.invalid": "口令错误",
+  "lock.overlay.ipcError": "无法验证应用锁状态（安全服务连接失败），请重试或重启应用",
+  "lock.overlay.retry": "重试",
   "vault.secret.saved": "凭据已存入系统凭据库",
   "vault.backup.excluded": "备份从不包含凭据",
   "skillpack.import": "导入技能包",
