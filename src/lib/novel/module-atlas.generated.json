@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 5319,
-  "loc": 361018
+  "loc": 361110
  },
  "modules": [
   {
@@ -18567,7 +18567,7 @@
   {
    "p": "src/lib/tauri-fetch.ts",
    "s": 18,
-   "l": 394,
+   "l": 486,
    "r": true,
    "o": false,
    "x": false,

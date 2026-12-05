@@ -257,8 +257,12 @@ export function isPrivateOrReservedHostname(hostname: string): boolean {
 /**
  * Loopback + RFC 1918 + mDNS hosts that may be used as explicit local
  * plain-http endpoints (LL-1). Public http:// must stay blocked.
- * Kept in sync with the http:default URL scope in
- * src-tauri/capabilities/default.json.
+ *
+ * LL-1 工程取舍说明：Ollama、LM Studio 及局域网自建网关普遍未配置 TLS 证书，
+ * 故 `src-tauri/capabilities/default.json` 对 `http:default` 保留环回与 RFC1918 /
+ * `*.local` 原文匹配；作为第二道边界，`assertSafeUrl` 与重定向守卫严禁从公网
+ * `https://` Origin 借由 3xx 跳转至任何内网/环回 HTTP 地址，并继续封锁一切 `https://`
+ * 私网/链路本地/云元数据端点。
  */
 const LOCAL_HTTP_HOST_PATTERNS = [
   /^localhost$/i,
@@ -322,14 +326,102 @@ function assertSafeUrl(raw: string | URL | Request): void {
   }
 }
 
+const MAX_REDIRECT_HOPS = 5
+const REDIRECT_STATUS_CODES = new Set([301, 302, 303, 307, 308])
+
+function isLocalHttpUrl(url: URL): boolean {
+  return url.protocol === "http:" && isLocalHttpHostname(url.hostname)
+}
+
+function resolveParsedUrl(input: RequestInfo | URL): URL {
+  if (input instanceof URL) return input
+  const raw = typeof input === "string" ? input : input.url
+  return new URL(raw)
+}
+
+function buildNextRedirectInit(
+  status: number,
+  currentInput: RequestInfo | URL,
+  currentInit: RequestInit | undefined,
+): RequestInit | undefined {
+  const prevMethod = (
+    currentInit?.method ??
+    (currentInput instanceof Request ? currentInput.method : "GET")
+  ).toUpperCase()
+  const shouldDowngradeToGet =
+    status === 303 || ((status === 301 || status === 302) && prevMethod === "POST")
+  if (!shouldDowngradeToGet) {
+    if (currentInit) return { ...currentInit, method: prevMethod }
+    return currentInput instanceof Request ? { method: prevMethod } : undefined
+  }
+
+  const nextInit: RequestInit = { ...(currentInit ?? {}), method: "GET" }
+  delete nextInit.body
+  if (nextInit.headers) {
+    const cleaned = new Headers(nextInit.headers)
+    cleaned.delete("content-type")
+    cleaned.delete("content-length")
+    nextInit.headers = cleaned
+  }
+  return nextInit
+}
+
+async function fetchWithSafeRedirects(
+  innerFetch: typeof globalThis.fetch,
+  input: RequestInfo | URL,
+  init: RequestInit | undefined,
+  disablePluginRedirects: boolean,
+): Promise<Response> {
+  let currentInput: RequestInfo | URL = input
+  let currentInit: RequestInit | undefined = init
+  let currentUrl = resolveParsedUrl(input)
+
+  for (let hop = 0; ; hop += 1) {
+    const hopInit = disablePluginRedirects
+      ? ({ ...(currentInit ?? {}), maxRedirections: 0 } as RequestInit)
+      : currentInit
+    const res = await innerFetch(currentInput, hopInit)
+    if (!REDIRECT_STATUS_CODES.has(res.status)) {
+      return res
+    }
+    const location = res.headers?.get("location")
+    if (!location) {
+      return res
+    }
+    if (hop >= MAX_REDIRECT_HOPS) {
+      throw new Error(`[SEC-02] Too many redirects (max ${MAX_REDIRECT_HOPS}).`)
+    }
+
+    let nextUrl: URL
+    try {
+      nextUrl = new URL(location, currentUrl.href)
+    } catch {
+      throw new Error(`[SEC-02] Invalid redirect Location: ${location.slice(0, 120)}`)
+    }
+    assertSafeUrl(nextUrl)
+    if (!isLocalHttpUrl(currentUrl) && isLocalHttpHostname(nextUrl.hostname)) {
+      throw new Error(
+        `[SEC-02] Blocked redirect from public origin to local/private address: ${nextUrl.hostname}. SSRF prevention.`,
+      )
+    }
+
+    currentInit = buildNextRedirectInit(res.status, currentInput, currentInit)
+    currentInput = nextUrl.href
+    currentUrl = nextUrl
+  }
+}
+
 /**
- * Wrap a fetch implementation with the SEC-02 URL validation guard.
- * Every outbound request is checked before being forwarded.
+ * Wrap a fetch implementation with the SEC-02 URL validation & safe redirect guard.
+ * Every outbound hop is checked before being forwarded.
  */
-function withUrlGuard(innerFetch: typeof globalThis.fetch): typeof globalThis.fetch {
+function withUrlGuard(
+  innerFetch: typeof globalThis.fetch,
+  disablePluginRedirects = false,
+): typeof globalThis.fetch {
   return ((input: RequestInfo | URL, init?: RequestInit) => {
     assertSafeUrl(input as string | URL | Request)
-    return innerFetch(input, init)
+    return fetchWithSafeRedirects(innerFetch, input, init, disablePluginRedirects)
   }) as typeof globalThis.fetch
 }
 
@@ -351,11 +443,11 @@ function withUrlGuard(innerFetch: typeof globalThis.fetch): typeof globalThis.fe
 export function getHttpFetch(): Promise<typeof globalThis.fetch> {
   if (!cachedFetchPromise) {
     if (isNodeRuntime || !hasTauriBridge()) {
-      cachedFetchPromise = Promise.resolve(withUrlGuard(globalThis.fetch.bind(globalThis)))
+      cachedFetchPromise = Promise.resolve(withUrlGuard(globalThis.fetch.bind(globalThis), false))
     } else {
       cachedFetchPromise = import("@tauri-apps/plugin-http")
-        .then((m) => withUrlGuard(m.fetch as unknown as typeof globalThis.fetch))
-        .catch(() => withUrlGuard(globalThis.fetch.bind(globalThis)))
+        .then((m) => withUrlGuard(m.fetch as unknown as typeof globalThis.fetch, true))
+        .catch(() => withUrlGuard(globalThis.fetch.bind(globalThis), false))
     }
   }
   return cachedFetchPromise

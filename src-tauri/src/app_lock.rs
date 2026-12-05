@@ -15,21 +15,27 @@ use std::fmt::Write as _;
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
-use std::time::{Duration, Instant};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::credential_vault::{vault_get_secret, vault_put_secret};
+use crate::credential_vault::{vault_delete_secret, vault_get_secret, vault_put_secret};
 
 /// 应用锁口令派生值在凭据库里的逻辑键。
 pub const APP_LOCK_KEY: &str = "applock:passphrase";
 
+/// 应用锁失败限流状态在凭据库里的逻辑键（防重启清零绕过）。
+pub const APP_LOCK_RATE_LIMIT_KEY: &str = "applock:rate-limit";
+
 /// 连续校验失败触发限流的阈值。
 pub const MAX_VERIFY_FAILURES: u32 = 5;
 
-/// 触发限流后的冷却时长（秒）。
+/// 触发限流后的基础冷却时长（秒）。
 pub const VERIFY_LOCKOUT_SECS: u64 = 30;
+
+/// 指数退避封顶冷却时长（秒：15 分钟）。
+pub const VERIFY_LOCKOUT_MAX_SECS: u64 = 900;
 
 /// v2 PBKDF2-HMAC-SHA256 生产默认迭代次数（OWASP 推荐量级）。
 pub const PBKDF2_ITERATIONS: u32 = 200_000;
@@ -102,56 +108,135 @@ impl LockState {
 /// 本进程是否已验证通过。进程级：重启后回到 Locked（口令仍在）。
 static UNLOCKED: AtomicBool = AtomicBool::new(false);
 
-struct VerifyRateLimit {
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+struct PersistedRateLimit {
     consecutive_failures: u32,
-    locked_until: Option<Instant>,
+    lockout_count: u32,
+    locked_until_unix_secs: Option<u64>,
 }
 
-/// T5 叶子锁：连续失败 5 次后锁定 30 秒，防进程内暴力穷举口令。
+struct VerifyRateLimit {
+    loaded: bool,
+    consecutive_failures: u32,
+    lockout_count: u32,
+    locked_until_unix_secs: Option<u64>,
+}
+
+/// T5 叶子锁：连续失败 5 次后锁定并指数退避（30s -> 60s -> ... 封顶 900s），状态持久化到凭据库。
 static APP_LOCK_RATE: Mutex<VerifyRateLimit> = Mutex::new(VerifyRateLimit {
+    loaded: false,
     consecutive_failures: 0,
-    locked_until: None,
+    lockout_count: 0,
+    locked_until_unix_secs: None,
 });
+
+fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
+}
+
+fn compute_lockout_secs(lockout_count: u32) -> u64 {
+    let shift = lockout_count.saturating_sub(1).min(10);
+    VERIFY_LOCKOUT_SECS
+        .saturating_mul(1u64 << shift)
+        .min(VERIFY_LOCKOUT_MAX_SECS)
+}
+
+fn load_rate_limit_into(guard: &mut VerifyRateLimit) {
+    if guard.loaded {
+        return;
+    }
+    guard.loaded = true;
+    if let Ok(Some(raw)) = vault_get_secret(APP_LOCK_RATE_LIMIT_KEY.to_string()) {
+        if let Ok(parsed) = serde_json::from_str::<PersistedRateLimit>(&raw) {
+            guard.consecutive_failures = parsed.consecutive_failures;
+            guard.lockout_count = parsed.lockout_count;
+            guard.locked_until_unix_secs = parsed.locked_until_unix_secs;
+        }
+    }
+}
+
+fn persist_rate_limit(guard: &VerifyRateLimit) {
+    let snapshot = PersistedRateLimit {
+        consecutive_failures: guard.consecutive_failures,
+        lockout_count: guard.lockout_count,
+        locked_until_unix_secs: guard.locked_until_unix_secs,
+    };
+    if let Ok(serialized) = serde_json::to_string(&snapshot) {
+        if let Err(err) = vault_put_secret(APP_LOCK_RATE_LIMIT_KEY.to_string(), serialized) {
+            log::warn!("[app_lock] failed to persist rate-limit state: {err}");
+        }
+    }
+}
+
+fn clear_persisted_rate_limit() {
+    if let Err(err) = vault_delete_secret(APP_LOCK_RATE_LIMIT_KEY.to_string()) {
+        log::warn!("[app_lock] failed to clear rate-limit state: {err}");
+    }
+}
 
 fn check_verify_rate_limit() -> Result<(), String> {
     let mut guard = APP_LOCK_RATE.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(until) = guard.locked_until {
-        let now = Instant::now();
+    load_rate_limit_into(&mut guard);
+    if let Some(until) = guard.locked_until_unix_secs {
+        let now = now_unix_secs();
         if now < until {
-            let remaining = until.saturating_duration_since(now).as_secs().max(1);
+            let remaining = (until - now).max(1);
             return Err(format!(
                 "[app_lock] too many failed attempts; retry in {remaining}s"
             ));
         }
-        guard.locked_until = None;
+        guard.locked_until_unix_secs = None;
         guard.consecutive_failures = 0;
+        persist_rate_limit(&guard);
     }
     Ok(())
 }
 
 fn record_verify_outcome(ok: bool) {
     let mut guard = APP_LOCK_RATE.lock().unwrap_or_else(|e| e.into_inner());
+    load_rate_limit_into(&mut guard);
     if ok {
         guard.consecutive_failures = 0;
-        guard.locked_until = None;
+        guard.lockout_count = 0;
+        guard.locked_until_unix_secs = None;
+        clear_persisted_rate_limit();
     } else {
         guard.consecutive_failures = guard.consecutive_failures.saturating_add(1);
         if guard.consecutive_failures >= MAX_VERIFY_FAILURES {
-            guard.locked_until = Some(Instant::now() + Duration::from_secs(VERIFY_LOCKOUT_SECS));
+            guard.lockout_count = guard.lockout_count.saturating_add(1);
+            let secs = compute_lockout_secs(guard.lockout_count);
+            guard.locked_until_unix_secs = Some(now_unix_secs().saturating_add(secs));
         }
+        persist_rate_limit(&guard);
     }
 }
 
 fn reset_verify_rate_limit() {
     let mut guard = APP_LOCK_RATE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.loaded = false;
     guard.consecutive_failures = 0;
-    guard.locked_until = None;
+    guard.lockout_count = 0;
+    guard.locked_until_unix_secs = None;
+    clear_persisted_rate_limit();
 }
 
-/// 仅测试可用：清空口令校验失败限流状态。
+/// 仅测试可用：清空内存与持久化失败限流状态。
 #[cfg(test)]
 pub fn __reset_rate_limit_for_test() {
     reset_verify_rate_limit();
+}
+
+/// 仅测试可用：仅清空内存限流缓存，保留凭据库持久化记录以模拟进程重启。
+#[cfg(test)]
+fn __simulate_restart_rate_limit_cache_for_test() {
+    let mut guard = APP_LOCK_RATE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.loaded = false;
+    guard.consecutive_failures = 0;
+    guard.lockout_count = 0;
+    guard.locked_until_unix_secs = None;
 }
 
 fn bytes_to_hex(bytes: &[u8]) -> String {
@@ -551,9 +636,9 @@ mod applock {
     impl Drop for Guard {
         fn drop(&mut self) {
             TEST_PBKDF2_ITERATIONS.store(PBKDF2_ITERATIONS, Ordering::SeqCst);
+            __reset_rate_limit_for_test();
             __set_test_backend(None);
             UNLOCKED.store(false, Ordering::SeqCst);
-            __reset_rate_limit_for_test();
         }
     }
 
@@ -777,5 +862,67 @@ mod applock {
         __reset_rate_limit_for_test();
         assert!(app_lock_verify("correct-horse".into()).unwrap());
         assert_eq!(app_lock_state(), LockState::Unlocked);
+    }
+
+    #[test]
+    fn rate_limit_persists_across_simulated_restart_applies_backoff_and_clears_on_unlock() {
+        let _guard = Guard::new();
+        app_lock_set_passphrase("correct-horse".into(), None).unwrap();
+        UNLOCKED.store(false, Ordering::SeqCst);
+
+        // 连续失败 4 次后模拟进程重启：失败计数必须在 MemoryVault 中保留，重启后第 5 次立即触发锁定。
+        for _ in 0..(MAX_VERIFY_FAILURES - 1) {
+            assert!(!app_lock_verify("wrong-guess".into()).unwrap());
+        }
+        assert!(vault_get_secret(APP_LOCK_RATE_LIMIT_KEY.to_string()).unwrap().is_some());
+
+        __simulate_restart_rate_limit_cache_for_test();
+        UNLOCKED.store(false, Ordering::SeqCst);
+        assert!(!app_lock_verify("wrong-guess".into()).unwrap());
+
+        // 再次模拟进程重启：locked_until 仍在，即使输入正确口令也必须被拒绝。
+        __simulate_restart_rate_limit_cache_for_test();
+        UNLOCKED.store(false, Ordering::SeqCst);
+        let err = app_lock_verify("correct-horse".into()).unwrap_err();
+        assert!(err.contains("too many failed attempts"), "{err}");
+
+        // 指数退避曲线：30s -> 60s -> 120s -> 240s -> 480s -> 900s 封顶。
+        assert_eq!(compute_lockout_secs(1), 30);
+        assert_eq!(compute_lockout_secs(2), 60);
+        assert_eq!(compute_lockout_secs(3), 120);
+        assert_eq!(compute_lockout_secs(4), 240);
+        assert_eq!(compute_lockout_secs(5), 480);
+        assert_eq!(compute_lockout_secs(6), 900);
+        assert_eq!(compute_lockout_secs(20), 900);
+
+        // 模拟冷却窗口过期：lockout_count 保留，再次连续失败将触发第 2 档 60s 退避。
+        let expired = PersistedRateLimit {
+            consecutive_failures: MAX_VERIFY_FAILURES,
+            lockout_count: 1,
+            locked_until_unix_secs: Some(now_unix_secs().saturating_sub(1)),
+        };
+        vault_put_secret(
+            APP_LOCK_RATE_LIMIT_KEY.to_string(),
+            serde_json::to_string(&expired).unwrap(),
+        )
+        .unwrap();
+        __simulate_restart_rate_limit_cache_for_test();
+
+        for _ in 0..MAX_VERIFY_FAILURES {
+            assert!(!app_lock_verify("wrong-guess".into()).unwrap());
+        }
+        let persisted_raw = vault_get_secret(APP_LOCK_RATE_LIMIT_KEY.to_string())
+            .unwrap()
+            .expect("rate limit state persisted");
+        let persisted: PersistedRateLimit = serde_json::from_str(&persisted_raw).unwrap();
+        assert_eq!(persisted.lockout_count, 2);
+
+        // 冷却清除后正确口令解锁，持久化限流记录随之彻底删除。
+        __reset_rate_limit_for_test();
+        assert!(app_lock_verify("correct-horse".into()).unwrap());
+        assert_eq!(
+            vault_get_secret(APP_LOCK_RATE_LIMIT_KEY.to_string()).unwrap(),
+            None
+        );
     }
 }

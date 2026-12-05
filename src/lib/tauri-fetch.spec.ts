@@ -228,7 +228,9 @@ describe("getHttpFetch (Tauri bridge present)", () => {
     const res = await httpFetch("https://api.example.com/x")
 
     expect(res).toBeInstanceOf(Response)
-    expect(pluginFetchMock).toHaveBeenCalledWith("https://api.example.com/x", undefined)
+    expect(pluginFetchMock).toHaveBeenCalledWith("https://api.example.com/x", {
+      maxRedirections: 0,
+    })
   })
 
   it("falls back to the platform fetch when the plugin import fails", async () => {
@@ -240,13 +242,19 @@ describe("getHttpFetch (Tauri bridge present)", () => {
     const fetchStub = vi.fn(async () => new Response("native"))
     vi.stubGlobal("fetch", fetchStub)
 
-    const mod = await import("./tauri-fetch")
-    mod.resetHttpFetchForTests()
-    const httpFetch = await mod.getHttpFetch()
-    const res = await httpFetch("https://api.example.com/x")
+    try {
+      const mod = await import("./tauri-fetch")
+      mod.resetHttpFetchForTests()
+      const httpFetch = await mod.getHttpFetch()
+      const res = await httpFetch("https://api.example.com/x")
 
-    expect(res).toBeInstanceOf(Response)
-    expect(fetchStub).toHaveBeenCalledWith("https://api.example.com/x", undefined)
+      expect(res).toBeInstanceOf(Response)
+      expect(fetchStub).toHaveBeenCalledWith("https://api.example.com/x", undefined)
+    } finally {
+      vi.doMock("@tauri-apps/plugin-http", () => ({
+        fetch: pluginFetchMock,
+      }))
+    }
   })
 })
 
@@ -348,5 +356,181 @@ describe("isFetchNetworkError", () => {
   it("returns false for unrelated errors", () => {
     expect(isFetchNetworkError(new Error("HTTP 500 Internal Server Error"))).toBe(false)
     expect(isFetchNetworkError(new Error("Request failed with status code 429"))).toBe(false)
+  })
+})
+
+describe("manual 3xx redirect SSRF guard", () => {
+  it("blocks redirects to cloud metadata, public-to-RFC1918, file://, invalid Location, and >5 hops", async () => {
+    const scenarios = [
+      {
+        location: "http://169.254.169.254/latest/meta-data",
+        pattern: /non-HTTPS|private|SSRF/i,
+      },
+      {
+        location: "https://169.254.169.254/latest/meta-data",
+        pattern: /private|reserved|SSRF/i,
+      },
+      {
+        location: "http://10.0.0.1/internal",
+        pattern: /local\/private|SSRF/i,
+      },
+      {
+        location: "https://192.168.1.1/admin",
+        pattern: /private|reserved|SSRF/i,
+      },
+      {
+        location: "file:///etc/passwd",
+        pattern: /non-HTTPS/i,
+      },
+      {
+        location: "http://[",
+        pattern: /Invalid redirect Location/i,
+      },
+    ]
+
+    for (const { location, pattern } of scenarios) {
+      const fetchStub = vi.fn(async () => {
+        const res = new Response(null, { status: 302 })
+        res.headers.set("location", location)
+        return res
+      })
+      vi.stubGlobal("fetch", fetchStub)
+      resetHttpFetchForTests()
+      const httpFetch = await getHttpFetch()
+      await expect(httpFetch("https://api.example.com/start")).rejects.toThrow(pattern)
+      expect(fetchStub).toHaveBeenCalledTimes(1)
+    }
+
+    // Exceeding max 5 redirect hops throws
+    const loopStub = vi.fn(async (_input: RequestInfo | URL) => {
+      const res = new Response(null, { status: 302 })
+      res.headers.set("location", "https://api.example.com/hop")
+      return res
+    })
+    vi.stubGlobal("fetch", loopStub)
+    resetHttpFetchForTests()
+    const httpFetch = await getHttpFetch()
+    await expect(httpFetch("https://api.example.com/hop0")).rejects.toThrow(/Too many redirects/)
+    expect(loopStub).toHaveBeenCalledTimes(6)
+  })
+
+  it("handles public HTTPS redirects, 303->GET drop-body, 307/308 preserve POST+body, Request input, and missing Location", async () => {
+    // 1. 303 downgrades POST to GET and strips body & content-type/content-length
+    const fetch303 = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 303,
+          headers: { location: "/v2/models" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response("ok", { status: 200 }))
+    vi.stubGlobal("fetch", fetch303)
+    resetHttpFetchForTests()
+    const httpFetch303 = await getHttpFetch()
+    const r303 = await httpFetch303("https://api.example.com/v1/models", {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-trace": "1" },
+      body: '{"x":1}',
+    })
+    expect(await r303.text()).toBe("ok")
+    expect(fetch303).toHaveBeenCalledTimes(2)
+    expect(fetch303.mock.calls[1]?.[0]).toBe("https://api.example.com/v2/models")
+    const init303 = fetch303.mock.calls[1]?.[1]
+    expect(init303?.method).toBe("GET")
+    expect(init303?.body).toBeUndefined()
+    expect(new Headers(init303?.headers).has("content-type")).toBe(false)
+    expect(new Headers(init303?.headers).get("x-trace")).toBe("1")
+
+    // 2. 307 preserves method & body + 303 without headers branch
+    const fetch307 = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 307,
+          headers: { location: "https://cdn.example.com/v2/chat" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 302,
+          headers: { location: "https://cdn.example.com/v2/final" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response("final", { status: 200 }))
+    vi.stubGlobal("fetch", fetch307)
+    resetHttpFetchForTests()
+    const httpFetch307 = await getHttpFetch()
+    const callerInit = { method: "POST", body: '{"prompt":"hi"}' }
+    const r307 = await httpFetch307("https://api.example.com/chat", callerInit)
+    expect(await r307.text()).toBe("final")
+    expect(fetch307).toHaveBeenCalledTimes(3)
+    expect(fetch307.mock.calls[1]?.[1]).toEqual({ method: "POST", body: '{"prompt":"hi"}' })
+    expect(fetch307.mock.calls[2]?.[1]).toEqual({ method: "GET" })
+
+    // 3. Request input over 308 preserves Request method, and 302 GET without init stays undefined
+    const fetchReq = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 308,
+          headers: { location: "https://api.example.com/b" },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 301,
+          headers: { location: "https://api.example.com/c" },
+        }),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 302 }))
+    vi.stubGlobal("fetch", fetchReq)
+    resetHttpFetchForTests()
+    const httpFetchReq = await getHttpFetch()
+    const resReq = await httpFetchReq(new Request("https://api.example.com/a", { method: "DELETE" }))
+    expect(resReq.status).toBe(302)
+    expect(fetchReq.mock.calls[1]?.[1]).toEqual({ method: "DELETE" })
+
+    // 4. Plain GET 302 without init preserves undefined init; URL + 303 without init + headerless 302 covered
+    const fetchPlainGet = vi
+      .fn<typeof globalThis.fetch>()
+      .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: "/next" } }))
+      .mockResolvedValueOnce(new Response(null, { status: 303, headers: { location: "/final" } }))
+      .mockResolvedValueOnce({ status: 302 } as Response)
+    vi.stubGlobal("fetch", fetchPlainGet)
+    resetHttpFetchForTests()
+    const httpPlainGet = await getHttpFetch()
+    const plainRes = await httpPlainGet(new URL("https://api.example.com/start"))
+    expect(plainRes.status).toBe(302)
+    expect(fetchPlainGet.mock.calls[1]?.[1]).toBeUndefined()
+    expect(fetchPlainGet.mock.calls[2]?.[1]).toEqual({ method: "GET" })
+
+    // 5. Tauri plugin path passes maxRedirections: 0 on every hop without mutating callerInit
+    vi.unstubAllGlobals()
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} })
+    vi.doMock("@tauri-apps/plugin-http", () => ({
+      fetch: pluginFetchMock,
+    }))
+    vi.resetModules()
+    pluginFetchMock.mockReset()
+    pluginFetchMock
+      .mockResolvedValueOnce(new Response(null, { status: 301, headers: { location: "/v2" } }))
+      .mockResolvedValueOnce(new Response("tauri-ok", { status: 200 }))
+    const mod = await import("./tauri-fetch")
+    mod.resetHttpFetchForTests()
+    const tauriFetch = await mod.getHttpFetch()
+    const tauriCallerInit: RequestInit = { method: "POST", body: '{"k":1}' }
+    const tauriRes = await tauriFetch("https://api.example.com/v1", tauriCallerInit)
+    expect(await tauriRes.text()).toBe("tauri-ok")
+    expect(tauriCallerInit).toEqual({ method: "POST", body: '{"k":1}' })
+    expect(pluginFetchMock).toHaveBeenNthCalledWith(1, "https://api.example.com/v1", {
+      method: "POST",
+      body: '{"k":1}',
+      maxRedirections: 0,
+    })
+    expect(pluginFetchMock).toHaveBeenNthCalledWith(2, "https://api.example.com/v2", {
+      method: "GET",
+      maxRedirections: 0,
+    })
   })
 })
