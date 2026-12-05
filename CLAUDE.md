@@ -102,7 +102,7 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 | 确定性租约与 CAS 修订守卫 | `src/lib/novel/lease-cas.ts`（`LeaseToken` / `CasConflictError` / `assertCasRevision` / `compareAndSwapState`；相对 `./lease-cas` 接入 `stage-output-journal.ts` 与 `main-control.ts`） |
 | 属性测试与体积棘轮收紧 | `src/lib/novel/{trust-grader,outline-model-parse}.spec.ts` 与 `src/lib/llm-providers.spec.ts` 新增 `fast-check` 不变量；`scripts/size-ratchet-baseline.json` 收紧 `graph-view.tsx`（1312 / `GraphView` 1133） |
 
-## v2.40.0 & StoryForge Surpass 新增锚点（2026-12-04 同步）
+## v2.41.0 & StoryForge Surpass 新增锚点（2026-12-04 同步）
 
 | 能力 | 锚点 |
 |------|------|
@@ -139,12 +139,12 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 ## 验证命令与内环纪律
 
 - `npm run verify:fast`（`npm run typecheck && npm run lint && npm run consistency`）：**仅用于编码内环快速检查（`<45s`）**。
-- 阶段结束、交付验收与 PR/CI **必须**运行完整门禁：`npm run typecheck:force` 与 `npm run test:mocks`（及 `npm run lint` / `npm run consistency` / `npm run gen:check`）。
+- 阶段结束、交付验收与 PR/CI **必须**运行完整门禁：`npm run typecheck:force`、`npm run test:mocks` 与 `npm run test:coverage:ratchet`（及 `npm run lint` / `npm run consistency` 20/20 / `npm run gen:check`）。
 
 ## 当前执行视图
 
-- **当前主干版本**：`v2.40.0`（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `src/lib/changelog.ts`、`CHANGELOG.md` 保持单源一致，由 `npm run consistency` 机械校验）。
-- 近期版本演进（`v2.29.0`–`v2.40.0`）与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；路线与交付归档见 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`。
+- **当前主干版本**：`v2.41.0`（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `src/lib/changelog.ts`、`CHANGELOG.md` 保持单源一致，由 `npm run consistency` 20/20 机械校验）。
+- 近期版本演进（`v2.29.0`–`v2.41.0`）与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；在 `niko-hub` 聚合工作区内可对照 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`（独立单仓克隆时上述 `../` 路径不存在，以仓内 `docs/` 为准）。
 
 ## 验收与证据
 

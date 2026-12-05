@@ -91,13 +91,13 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 5372,
-  "loc": 361722
+  "loc": 361637
  },
  "modules": [
   {
    "p": "src/App.tsx",
    "s": 18,
-   "l": 271,
+   "l": 263,
    "r": true,
    "o": false,
    "x": false,
@@ -315,7 +315,7 @@
   {
    "p": "src/components/canon-editor/canon-editor.tsx",
    "s": 16,
-   "l": 919,
+   "l": 909,
    "r": true,
    "o": false,
    "x": false,
@@ -1355,7 +1355,7 @@
   {
    "p": "src/components/graph/graph-view.tsx",
    "s": 16,
-   "l": 1313,
+   "l": 1310,
    "r": true,
    "o": false,
    "x": false,
@@ -2562,7 +2562,7 @@
   {
    "p": "src/components/mermaid-diagram.tsx",
    "s": 16,
-   "l": 482,
+   "l": 468,
    "r": true,
    "o": false,
    "x": false,
@@ -2802,7 +2802,7 @@
   {
    "p": "src/components/novel/antigravity-snapshot-ingest-dialog.tsx",
    "s": 16,
-   "l": 1102,
+   "l": 1095,
    "r": true,
    "o": false,
    "x": false,
@@ -4956,7 +4956,7 @@
   {
    "p": "src/components/novel/story-simulation/history-results-modal.tsx",
    "s": 16,
-   "l": 239,
+   "l": 231,
    "r": true,
    "o": false,
    "x": false,
@@ -4978,7 +4978,7 @@
   {
    "p": "src/components/novel/story-simulation/interview-history-view.tsx",
    "s": 16,
-   "l": 389,
+   "l": 380,
    "r": true,
    "o": false,
    "x": false,
@@ -5168,7 +5168,7 @@
   {
    "p": "src/components/novel/story-simulation/story-simulation-view.tsx",
    "s": 16,
-   "l": 1413,
+   "l": 1411,
    "r": true,
    "o": false,
    "x": false,
@@ -5792,7 +5792,7 @@
   {
    "p": "src/components/review/review-view.tsx",
    "s": 16,
-   "l": 1286,
+   "l": 1284,
    "r": true,
    "o": false,
    "x": false,
@@ -6977,7 +6977,7 @@
   {
    "p": "src/components/skills/SkillBundleImportDialog.tsx",
    "s": 16,
-   "l": 273,
+   "l": 264,
    "r": true,
    "o": false,
    "x": false,
@@ -7120,7 +7120,7 @@
   {
    "p": "src/components/timemachine/SnapshotTimeline.tsx",
    "s": 16,
-   "l": 317,
+   "l": 304,
    "r": true,
    "o": false,
    "x": false,

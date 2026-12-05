@@ -905,7 +905,7 @@ npm run build:github-release
   - `src/lib/novel/export-app-context-pack.real-fs.spec.ts` — 需 `EXPORT_APP_PACK=1` + `EXPORT_APP_PACK_PROJECT` + `EXPORT_APP_PACK_CHAPTER` + `EXPORT_APP_PACK_OUT`
   - `src/lib/novel/step0-ab-calibration.real-llm.spec.ts` — 需 `STEP0_REAL_LLM_KEY` + `STEP0_REAL_LLM_BASE`（可选 `STEP0_REAL_LLM_MODEL`）；注意 `.env.test.local` 若含 STEP0 凭证则默认跑批中实际运行
   - 设置对应 env 即可激活该块（烧真实 LLM token / 真实 fs 写盘，CI 默认不触发）
-- **测试覆盖率**：`test:mocks` **不采集覆盖率**，覆盖率须显式跑 `npm run test:coverage`（vitest 同排除集 + `--coverage`，不含 aura lint 前置与 graph-view 串行补跑）；统计范围（`include`/`exclude` 白名单）与 statements/branches/functions/lines 四维阈值以 `vite.config.ts` 的 `test.coverage` 为唯一真源，本文件不复制阈值数字、也不声明任何当前实测覆盖率；新增源码须同步补齐测试或如实登记于 `docs/unreachable-branch-ledger.md`。
+- **测试覆盖率**：`test:mocks` **不采集覆盖率**，覆盖率须显式跑 `npm run test:coverage`（通过 `scripts/run-coverage.mjs` 分片执行并单独串联 `graph-view.spec.tsx` 与串行扫描用例，汇总合并 V8 覆盖率；回归棘轮入口为 `npm run test:coverage:ratchet`，对照 `scripts/coverage-baseline.json`）；统计范围（`include`/`exclude` 白名单）与 statements/branches/functions/lines 四维阈值以 `vite.config.ts` 的 `test.coverage` 为唯一真源，本文件不复制阈值数字、也不声明任何当前实测覆盖率；新增源码须同步补齐测试或如实登记于 `docs/unreachable-branch-ledger.md`。
 - **类型检查**：`npm run typecheck`（= `tsc --build --force --pretty`）须零错误；**禁止裸 `tsc --noEmit`**——根 tsconfig 为纯 references 结构（`files: []`），裸 `--noEmit` 是空操作假阴性。
 - **Lint 门**：`npm run lint`（= `eslint . && node scripts/check-boundaries.mjs`，配置见 `eslint.config.js`）**存在且是 CI 硬门**——`.github/workflows/checks.yml` 显式执行 `npm run lint`，要求 0 error；静态风格检查以 `eslint` + `scripts/check-boundaries.mjs` 为准，不靠 `tsc --noEmit`。
 - **记忆引擎专项**：`src/lib/novel/` 下核心模块（记忆中心、上下文引擎、审查适配器、连续性引擎等）均有配套 .spec.ts 覆盖，改动相关逻辑时请同步维护。

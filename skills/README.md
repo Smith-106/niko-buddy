@@ -6,13 +6,14 @@
 
 ```
 skills/
-├── soulskill/              # 角色视角skill（53个内置角色）
+├── soulskill/              # 角色视角 skill（磁盘 52 个目录；BUILT_IN_CHARACTER_AURAS 登记 43 项）
 │   ├── cao-cao-perspective/
 │   ├── elon-musk-perspective/
 │   ├── paul-graham-perspective/
 │   └── ...
-│
-└── de-ai-writing/          # 去AI味skill参考文档
+├── SkillHub/               # 8 大类写作/角色技能路由（99 个 SKILL.md，构建期 import.meta.glob 内联）
+├── good-writing/           # 观点/科普写作规则集（SKILL.md，运行时由 de-ai-adapter.ts 动态读取）
+└── de-ai-writing/          # 去 AI 味规则包与参考文档（SKILL.md 由 de-ai-skill-editor.tsx ?raw 内联）
     └── references/
         ├── ai-trace-index.md       # AI痕迹轻量索引
         ├── ai-trace-detector.md    # 24项AI痕迹检测详解
@@ -27,7 +28,7 @@ skills/
 - 思维模式与决策风格
 - 价值观与行为准则
 
-### 内置角色列表（53个）
+### 内置角色列表（磁盘 52 个目录 / 内置 43 项 `BUILT_IN_CHARACTER_AURAS`）
 
 **历史人物**：秦始皇、李世民、曹操、诸葛亮、李白、苏轼、王阳明等
 
@@ -53,13 +54,11 @@ skills/
 
 ### 去AI味规则使用
 
-应用使用 `de-ai-skill.md`（项目根目录）作为默认去AI味规则。用户可通过以下方式自定义：
+默认去 AI 味规则来自 `skills/de-ai-writing/SKILL.md`（由 `src/components/novel/de-ai-skill-editor.tsx` 通过 Vite `?raw` 在构建期内联）。用户可通过项目目录覆盖或扩写（优先级：`.niko-buddy/de-ai-skills.json` → `de-ai-skills.json` → `de-ai-skill.txt`）：
 
-1. 在项目根目录创建 `de-ai-skill.txt`
+1. 在项目根目录创建 `de-ai-skill.txt`（或 `.niko-buddy/de-ai-skills.json`）
 2. 写入自定义规则
-3. 系统会优先使用自定义规则
-
-详见：[去AI味升级说明.md](../去AI味升级说明.md)
+3. 系统优先读取项目自定义规则并回退至内置规则
 
 ## 自定义角色视角
 
@@ -102,6 +101,8 @@ description: |
 
 ---
 
-**注意**：本目录的内容是应用运行时必需的资源，请勿删除或重命名。
+**注意与打包说明**：本目录包含应用运行时及构建期必需的技能资源，请勿删除或重命名。`src-tauri/tauri.conf.json` 通过 `"../skills/**/*": "skills/"` 将本目录打包进桌面安装包资源：
+- 运行时磁盘消费：`src/lib/novel/character-aura-context.ts` 通过 `getResourceDir()` / `exeDir` 读取 `skills/soulskill/*/SKILL.md` 与 `references/research/*`；`src/lib/novel/de-ai-adapter.ts` 动态解析 `skills/good-writing/SKILL.md`。
+- 构建期内联资产：`src/components/novel/de-ai-skill-editor.tsx`（`skills/de-ai-writing/SKILL.md?raw`）与 `src/lib/novel/skill-hub-seed.ts`（`import.meta.glob("../../../skills/SkillHub/**/SKILL.md")`）。
 
 **Python 文件口径**：`skills/soulskill/mrbeast-perspective/scripts/*.py`（3 个）为上游 skill 打包资产，不参与 QMAI 构建链（应用侧 scripts/*.py 已归零，exec-plan P2-2 残量规则 ADD-A2 例外）。

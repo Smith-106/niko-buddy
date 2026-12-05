@@ -35,9 +35,7 @@ export default tseslint.config(
       'docs/**',
       'docs-site/**',
       'analytics-worker/**',
-      'scripts/**',
       'archive/**',
-      'eval-harness/**',
       'e2e/**',
       'extension/**',
       'playwright.config.ts',
@@ -235,6 +233,30 @@ export default tseslint.config(
           ],
         },
       ],
+    },
+  },
+  // Node 脚本与评测 harness（scripts/**、eval-harness/**）：仅启用 Tier 1 error 级守卫，
+  // 保持 `--max-warnings=0` 零噪音，并隔离于 src/** 依赖边界规则之外。
+  {
+    files: ['scripts/**/*.{js,mjs,cjs,ts,mts}', 'eval-harness/**/*.{js,mjs,cjs,ts,mts}'],
+    linterOptions: { reportUnusedDisableDirectives: 'off' },
+    languageOptions: {
+      parser: tseslint.parser,
+      parserOptions: { sourceType: 'module', ecmaVersion: 2022 },
+      globals: { ...globals.node },
+    },
+    plugins: { '@typescript-eslint': tseslint.plugin },
+    rules: {
+      '@typescript-eslint/ban-ts-comment': [
+        'error',
+        {
+          'ts-expect-error': 'allow-with-description',
+          'ts-ignore': true,
+          'ts-nocheck': true,
+          'ts-check': false,
+        },
+      ],
+      'no-debugger': 'error',
     },
   },
 );
