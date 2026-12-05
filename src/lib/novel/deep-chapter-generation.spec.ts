@@ -170,9 +170,18 @@ vi.mock("./continuity-overrides-store", async () => {
   }
 })
 
+vi.mock("@/lib/llm-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/llm-client")>()
+  return {
+    ...actual,
+    flushMetrics: vi.fn(actual.flushMetrics),
+    flushContinuityMetrics: vi.fn(actual.flushContinuityMetrics),
+  }
+})
+
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { useWikiStore, DEFAULT_NOVEL_CONFIG } from "@/stores/wiki-store"
-import type { ChatMessage, StreamCallbacks } from "@/lib/llm-client"
+import { flushContinuityMetrics, flushMetrics, type ChatMessage, type StreamCallbacks } from "@/lib/llm-client"
 import { buildLlmRequestCacheTrace } from "@/lib/llm-request-trace"
 import type { ContextPack } from "./context-engine"
 import type { NovelReviewResult } from "./review-adapter"
@@ -1690,6 +1699,35 @@ describe("runDeepChapterGeneration", () => {
       expect.objectContaining({}),
       controller.signal,
     )
+  })
+
+  it("failure path still awaits flushMetrics and flushContinuityMetrics in finally", async () => {
+    vi.mocked(flushMetrics).mockClear()
+    vi.mocked(flushContinuityMetrics).mockClear()
+    const deps: DeepChapterGenerationDeps = {
+      buildContextPack: vi.fn(async () => contextPack),
+      contextPackToPrompt: vi.fn(() => "上下文包内容"),
+      reviewChapter: vi.fn(async () => {
+        throw new Error("review stalled")
+      }),
+      streamChat: vi.fn(async (_config: LlmConfig, messages: ChatMessage[], callbacks: StreamCallbacks) => {
+        const prompt = messagesPromptText(messages)
+        const content = prompt.includes("章节正文")
+          ? chapterText("初稿正文内容", 3000)
+          : "写作任务书内容"
+        callbacks.onToken(content)
+        callbacks.onDone()
+      }),
+    }
+
+    await expect(runDeepChapterGeneration(
+      { projectPath: "E:/Novel", userRequest: "生成第3章", chapterNumber: 3, llmConfig, novelConfig },
+      {},
+      deps,
+    )).rejects.toThrow("review stalled")
+
+    expect(flushMetrics).toHaveBeenCalledTimes(1)
+    expect(flushContinuityMetrics).toHaveBeenCalledTimes(1)
   })
 })
 

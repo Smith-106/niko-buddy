@@ -11,7 +11,6 @@ import {
   deriveScoreVerdict,
   DimParseError,
   dimensionResultsToReviewResults,
-  findNearestEvidenceFragment,
   getCachedDimensionResults,
   normalizeDimensionScore,
   reviewChapterDimension,
@@ -1291,14 +1290,14 @@ describe("six-dimension review adapter", () => {
       expect(result.originalEvidence).toBe("雨点砸在   祠堂瓦片上，他攥着旧钥匙，指节发白。")
     })
 
-    it("verbatim match fails, returns fallback with nearest fragment", () => {
+    it("verbatim match fails, returns fallback with original evidence preserved", () => {
       const result = verifyEvidenceCitations(
         "他紧握着那把旧钥匙，指节泛白。",
         chapterBody,
       )
       expect(result.passed).toBe(false)
       expect(result.matchType).toBe("fallback")
-      expect(result.resolvedEvidence.length).toBeGreaterThan(0)
+      expect(result.resolvedEvidence).toBe("他紧握着那把旧钥匙，指节泛白。")
     })
 
     it("whitespace normalization collapses all whitespace runs for matching", () => {
@@ -1322,24 +1321,6 @@ describe("six-dimension review adapter", () => {
       expect(result.passed).toBe(false)
       expect(result.matchType).toBe("fallback")
       expect(result.resolvedEvidence).toBe("")
-    })
-
-    it("findNearestEvidenceFragment returns best match for near-miss evidence", () => {
-      const fragment = findNearestEvidenceFragment(
-        chapterBody,
-        "他紧握着旧钥匙，指节发白。",
-      )
-      expect(fragment).toBeTruthy()
-      expect(fragment).toContain("旧钥匙")
-      expect(fragment).toContain("指节发白")
-    })
-
-    it("findNearestEvidenceFragment returns empty string for empty evidence", () => {
-      expect(findNearestEvidenceFragment(chapterBody, "")).toBe("")
-    })
-
-    it("findNearestEvidenceFragment returns empty string for empty chapterBody", () => {
-      expect(findNearestEvidenceFragment("", "some evidence")).toBe("")
     })
 
     it("dimensionResultsToReviewResults applies verification when chapterBody is provided", () => {

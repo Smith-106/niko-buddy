@@ -74,26 +74,56 @@ export function __peekMetricsBufferForTest(): readonly LlmMetric[] {
   return metricsBuffer
 }
 
-export async function flushMetrics(): Promise<number> {
-  if (!metricsFilePath || metricsBuffer.length === 0) return 0
-  const toFlush = metricsBuffer.splice(0, metricsBuffer.length)
+function resolveJsonlRotationTarget(filePath: string): { archiveDir: string; stem: string } {
+  const normalized = filePath.replace(/\\/g, "/")
+  const lastSlash = normalized.lastIndexOf("/")
+  const dir = lastSlash > 0 ? normalized.slice(0, lastSlash) : "."
+  const baseName = normalized.slice(lastSlash + 1)
+  const stem = baseName.replace(/\.jsonl$/, "")
+  return { archiveDir: `${dir}/archive`, stem }
+}
+
+async function flushJsonlBuffer<T>(
+  filePath: string,
+  buffer: T[],
+  logPrefix: string,
+): Promise<number> {
+  if (!filePath || buffer.length === 0) return 0
+  const toFlush = buffer.splice(0, buffer.length)
   try {
-    const { readFile, writeFileAtomic } = await import("@/commands/fs")
+    const fs = await import("@/commands/fs")
+    const { splitJsonlLines, writeJsonlWithRotation } = await import("@/lib/novel/jsonl-rotation")
     let existing = ""
     try {
-      existing = await readFile(metricsFilePath)
+      existing = await fs.readFile(filePath)
     } catch {
       existing = ""
     }
-    const lines = toFlush.map(m => JSON.stringify(m)).join("\n")
-    const next = existing ? existing.replace(/\n?$/, "\n") + lines + "\n" : lines + "\n"
-    await writeFileAtomic(metricsFilePath, next)
+    const { archiveDir, stem } = resolveJsonlRotationTarget(filePath)
+    // 与旧行为一致：非轮转路径不提前建目录，避免测试 mock 缺少 createDirectory 时报错
+    await writeJsonlWithRotation({
+      filePath,
+      archiveDir,
+      stem,
+      lines: [...splitJsonlLines(existing), ...toFlush.map((m) => JSON.stringify(m))],
+      ensureActiveDir: false,
+      deps: {
+        writeFileAtomic: (p, c) => fs.writeFileAtomic(p, c),
+        createDirectory: (p) => fs.createDirectory(p),
+        listDirectory: (p) => fs.listDirectory(p, { maxDepth: 1 }),
+        deleteFile: (p) => fs.deleteFile(p),
+      },
+    })
     return toFlush.length
   } catch (e) {
-    console.error("[metrics] flush failed:", toErrorMessage(e))
-    if (metricsBuffer.length < 1000) metricsBuffer.unshift(...toFlush)
+    console.error(logPrefix, toErrorMessage(e))
+    if (buffer.length < 1000) buffer.unshift(...toFlush)
     return 0
   }
+}
+
+export async function flushMetrics(): Promise<number> {
+  return flushJsonlBuffer(metricsFilePath, metricsBuffer, "[metrics] flush failed:")
 }
 
 export interface ContinuityMetric {
@@ -128,26 +158,9 @@ export function collectContinuityMetric(metric: ContinuityMetric): void {
 }
 
 export async function flushContinuityMetrics(): Promise<number> {
-  if (!continuityMetricsFilePath || continuityMetricBuffer.length === 0) return 0
-  const toFlush = continuityMetricBuffer.splice(0, continuityMetricBuffer.length)
-  try {
-    const { readFile, writeFileAtomic } = await import("@/commands/fs")
-    let existing = ""
-    try {
-      existing = await readFile(continuityMetricsFilePath)
-    } catch {
-      existing = ""
-    }
-    const lines = toFlush.map(m => JSON.stringify(m)).join("\n")
-    const next = existing ? existing.replace(/\n?$/, "\n") + lines + "\n" : lines + "\n"
-    await writeFileAtomic(continuityMetricsFilePath, next)
-    return toFlush.length
-  } catch (e) {
-    console.error(
-      "[continuity-metrics] flush failed:",
-      toErrorMessage(e),
-    )
-    if (continuityMetricBuffer.length < 1000) continuityMetricBuffer.unshift(...toFlush)
-    return 0
-  }
+  return flushJsonlBuffer(
+    continuityMetricsFilePath,
+    continuityMetricBuffer,
+    "[continuity-metrics] flush failed:",
+  )
 }

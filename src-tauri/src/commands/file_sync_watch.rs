@@ -12,7 +12,7 @@
 //! （外部引用留守原文件：5 个 Tauri 命令、`FileSyncState`、`mark_app_write_path`）。
 
 use std::collections::BTreeSet;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
@@ -283,4 +283,12 @@ pub(crate) fn normalize_key(path: &str) -> String {
 
 pub(crate) fn normalize_path_key(path: &Path) -> String {
     normalize_key(&path.to_string_lossy().replace('\\', "/"))
+}
+
+pub(crate) fn dedup_event_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut seen = BTreeSet::new();
+    paths
+        .into_iter()
+        .filter(|path| seen.insert(path.clone()))
+        .collect()
 }

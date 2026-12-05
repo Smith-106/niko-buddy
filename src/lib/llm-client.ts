@@ -21,6 +21,7 @@ import {
   type GateLevel, type GateValidatedPayload, type JsonSalvageResult,
   type PromptLimitBackoffResult, type ResilientRequestOverrides, type UtilityCallRole,
 } from "./llm-resilience"
+import { acquireEndpointSlot } from "./llm-endpoint-slot"
 
 /**
  * 从运行时 LlmConfig 解析三档 HTTP 超时 (毫秒)。
@@ -223,35 +224,6 @@ export function clampMaxConcurrency(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value >= 1
     ? Math.max(1, Math.min(32, Math.floor(value)))
     : undefined
-}
-
-/**
- * 按接口地址计数的并发门闸。只在 `llmConfig.maxConcurrency` 显式配置时启用，
- * 缺省完全不介入（行为与改前一致）。
- *
- * 注：名额在响应头到达时释放（不等到流结束），对流式调用是偏松的估算；
- * 这里要的是「不要一次性把账号池打穿」，不是精确带宽控制。
- */
-const endpointInFlight = new Map<string, number>()
-const endpointWaiters = new Map<string, Array<() => void>>()
-
-async function acquireEndpointSlot(endpoint: string, limit: number, signal?: AbortSignal): Promise<() => void> {
-  const release = (): void => {
-    const current = (endpointInFlight.get(endpoint) ?? 1) - 1
-    if (current <= 0) endpointInFlight.delete(endpoint)
-    else endpointInFlight.set(endpoint, current)
-    endpointWaiters.get(endpoint)?.shift()?.()
-  }
-  while ((endpointInFlight.get(endpoint) ?? 0) >= limit) {
-    await new Promise<void>((resolve) => {
-      const queue = endpointWaiters.get(endpoint) ?? []
-      queue.push(resolve)
-      endpointWaiters.set(endpoint, queue)
-    })
-    if (signal?.aborted) return release
-  }
-  endpointInFlight.set(endpoint, (endpointInFlight.get(endpoint) ?? 0) + 1)
-  return release
 }
 
 /**
@@ -952,7 +924,9 @@ async function streamChatHeld(
           signal: attemptSignal,
           connectTimeout: httpTimeouts.connectTimeoutMs,
         } as RequestInit
-        const releaseSlot = capacityLimit ? await acquireEndpointSlot(providerConfig.url, capacityLimit, signal) : null
+        const releaseSlot = capacityLimit
+          ? await acquireEndpointSlot(providerConfig.url, capacityLimit, signal, makeRequestCancelledError)
+          : null
         try {
           const res = await httpFetch(providerConfig.url, attemptInit)
           if (res.status !== 429 && res.status !== 503) return res

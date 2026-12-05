@@ -229,4 +229,21 @@ describe("useGraphLayoutWorker", () => {
     expect(out).toBe(ENGINE_POS)
     expect(engineMocks.compute).toHaveBeenCalledWith(INPUT)
   })
+
+  it("卸载时终止 Worker、清理计时器并 resolve 空对象", async () => {
+    vi.stubGlobal("Worker", FakeWorker)
+    const { result, unmount } = renderHook(() => useGraphLayoutWorker())
+    let out: NodePositions | undefined
+    const pending = result.current.computeLayout(INPUT).then((v) => {
+      out = v
+    })
+    await act(async () => {
+      unmount()
+    })
+    await pending
+    expect(out).toEqual({})
+    expect(workerControl.instances[0].terminated).toBe(true)
+    expect(vi.getTimerCount()).toBe(0)
+    expect(engineMocks.compute).not.toHaveBeenCalled()
+  })
 })

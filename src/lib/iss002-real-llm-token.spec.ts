@@ -50,6 +50,9 @@ describeOrSkip("ISS-20260719-002 真实 LLM token — Anthropic wire 真实 toke
         mkdirSync(join(path, ".."), { recursive: true })
         writeFileSync(path, contents, "utf8")
       },
+      createDirectory: async (): Promise<void> => {},
+      listDirectory: async () => [],
+      deleteFile: async (): Promise<void> => {},
     }))
 
     const { setMetricsFilePath, setMetricsTraceId, __clearMetricsBufferForTest } =

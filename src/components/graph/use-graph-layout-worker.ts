@@ -1,6 +1,6 @@
 // G3 (39 号修复): ForceAtlas2 布局 Web Worker hook — 模式对齐 use-simulation-worker。
 // Worker 不可用/超时/出错时回退主线程同步计算 (与原逻辑等价)。
-import { useRef, useCallback } from "react"
+import { useRef, useCallback, useEffect } from "react"
 import {
   computeForceAtlas2Positions,
   type ForceAtlas2LayoutInput,
@@ -99,6 +99,19 @@ export function useGraphLayoutWorker() {
     },
     [ensureWorker],
   )
+
+  useEffect(() => {
+    const pending = pendingRef.current
+    return () => {
+      workerRef.current?.terminate()
+      workerRef.current = null
+      for (const entry of pending.values()) {
+        clearTimeout(entry.timeoutId)
+        entry.resolve({})
+      }
+      pending.clear()
+    }
+  }, [])
 
   return { computeLayout }
 }

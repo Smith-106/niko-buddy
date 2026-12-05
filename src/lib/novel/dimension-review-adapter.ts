@@ -248,8 +248,8 @@ export function getCachedDimensionResults(
  * Normalization: trim + collapse all whitespace runs to single space.
  * Match strategy: substring includes on normalized strings.
  *
- * On failure: the issue severity is downgraded to "warning", and evidence is
- * replaced with the nearest matching fragment from findNearestEvidenceFragment.
+ * On failure: returns `passed: false` with the original evidence preserved in
+ * `resolvedEvidence`.
  */
 export function verifyEvidenceCitations(
   evidence: string,
@@ -281,75 +281,12 @@ export function verifyEvidenceCitations(
     }
   }
 
-  // Fallback: find nearest fragment via sliding-window Levenshtein
-  const nearest = findNearestEvidenceFragment(chapterBody, evidence)
   return {
     passed: false,
     originalEvidence: evidence,
-    resolvedEvidence: nearest || evidence,
+    resolvedEvidence: evidence,
     matchType: "fallback",
   }
-}
-
-/**
- * F-001: sliding-window Levenshtein-distance search for the fragment in
- * chapterBody that most closely matches the evidence string. Windows of
- * length evidenceLen ±20% are evaluated. Returns the closest fragment, or
- * empty string if no reasonable match is found.
- */
-export function findNearestEvidenceFragment(
-  chapterBody: string,
-  evidence: string,
-): string {
-  // Strip all whitespace for comparison (same normalize as verifyEvidenceCitations)
-  const normalize = (s: string): string => s.replace(/\s+/g, "")
-  const normalizedEvidence = normalize(evidence)
-  const normalizedBody = normalize(chapterBody)
-
-  const evidenceLen = normalizedEvidence.length
-  if (evidenceLen === 0) return ""
-  const bodyLen = normalizedBody.length
-  if (bodyLen === 0) return ""
-
-  // Sliding window: try windows of length [80%, 120%] of evidence length
-  const minLen = Math.max(1, Math.floor(evidenceLen * 0.8))
-  const maxLen = Math.min(bodyLen, Math.ceil(evidenceLen * 1.2))
-
-  let bestDistance = Infinity
-  let bestFragment = ""
-
-  for (let winLen = minLen; winLen <= maxLen; winLen++) {
-    for (let start = 0; start <= bodyLen - winLen; start++) {
-      const fragment = normalizedBody.slice(start, start + winLen)
-      const dist = levenshteinDistance(normalizedEvidence, fragment)
-      if (dist < bestDistance) {
-        bestDistance = dist
-        bestFragment = fragment
-      }
-    }
-  }
-
-  return bestFragment
-}
-
-/** F-001: standard Levenshtein edit distance (iterative DP). */
-function levenshteinDistance(a: string, b: string): number {
-  const m = a.length
-  const n = b.length
-  const dp: number[][] = Array.from({ length: m + 1 }, () => new Array(n + 1).fill(0))
-  for (let i = 0; i <= m; i++) dp[i][0] = i
-  for (let j = 0; j <= n; j++) dp[0][j] = j
-  for (let i = 1; i <= m; i++) {
-    for (let j = 1; j <= n; j++) {
-      const cost = a[i - 1] === b[j - 1] ? 0 : 1
-      dp[i][j] = Math.min(
-        dp[i - 1][j] + 1,
-        dp[i][j - 1] + 1,
-        dp[i - 1][j - 1] + cost,
-      )
-    }
-  }
-  return dp[m][n]
 }
 
 export function dimensionResultsToReviewResults(

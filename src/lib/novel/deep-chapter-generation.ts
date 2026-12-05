@@ -1206,8 +1206,6 @@ export async function runDeepChapterGeneration(
   } catch (err) {
     logger.warn("DeepChapter", `Stage 6.6 numeric fact check failed (non-fatal): ${toErrorMessage(err)}`)
   }
-  void flushMetrics()
-  void flushContinuityMetrics()
   if (statusMerger) {
     await statusMerger.flush().catch((err: unknown) => {
       /* v8 ignore next -- 台账 deep-chapter-generation.ts L834-838：同上（run-end 侧） */
@@ -1239,6 +1237,9 @@ export async function runDeepChapterGeneration(
   }
   } finally {
     unsubscribeLlmTrace?.()
+    // 两者内部已捕获全部异常并仅记日志，不会 reject，失败不影响生成结果
+    await flushMetrics()
+    await flushContinuityMetrics()
   }
 }
 

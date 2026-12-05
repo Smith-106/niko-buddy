@@ -31,7 +31,7 @@ const LINUX_RESCAN_INTERVAL_MS: i64 = 10_000;
 
 // M2-1：watch-filter 纯函数层已剥离至 `file_sync_watch.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 pub(crate) use super::file_sync_watch::{
-    merge_kind, normalize_key, normalize_path_key, normalize_rel_path,
+    dedup_event_paths, merge_kind, normalize_key, normalize_path_key, normalize_rel_path,
     normalize_source_watch_config, should_watch_rel, stable_path_hash, SourceWatchRules,
 };
 pub use super::file_sync_watch::{FileChangeKind, SourceWatchConfig};
@@ -251,7 +251,7 @@ pub fn start_project_file_watcher(
             move |res: notify::Result<Event>| {
                 match res {
                     Ok(event) => {
-                        for path in event.paths {
+                        for path in dedup_event_paths(event.paths) {
                             if tx_for_watcher.try_send(path).is_err() {
                                 // channel 溢出：设置标志而非依赖 try_send(root)，
                                 // 因为 channel 已满时第二个 try_send 也会失败
@@ -1141,13 +1141,7 @@ fn write_json<T: Serialize>(path: PathBuf, value: &T) -> Result<(), String> {
     ));
     fs::write(&tmp_path, text)
         .map_err(|e| format!("Failed to write '{}': {e}", tmp_path.display()))?;
-    #[cfg(windows)]
-    {
-        if path.exists() {
-            fs::remove_file(&path)
-                .map_err(|e| format!("Failed to replace '{}': {e}", path.display()))?;
-        }
-    }
+    // Windows 上 std::fs::rename 底层为 MOVEFILE_REPLACE_EXISTING，可直接原子替换已有文件
     fs::rename(&tmp_path, &path).map_err(|e| {
         let _ = fs::remove_file(&tmp_path);
         format!(
@@ -1681,5 +1675,41 @@ mod tests {
             "denied watcher start must not bump watcher generation"
         );
         assert!(!Path::new(outside).exists());
+    }
+
+    #[test]
+    fn write_json_replaces_existing_file_in_place() {
+        let root = temp_root("write-json-replace");
+        let target = root.join("state.json");
+        let first = serde_json::json!({ "version": 1, "note": "initial" });
+        let second = serde_json::json!({ "version": 2, "note": "updated" });
+
+        write_json(target.clone(), &first).unwrap();
+        write_json(target.clone(), &second).unwrap();
+
+        let text = fs::read_to_string(&target).unwrap();
+        let parsed: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(parsed, second);
+
+        let leftover_tmp: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftover_tmp.is_empty(), "expected no leftover .tmp files");
+
+        let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn dedup_event_paths_keeps_first_occurrence_order() {
+        let a = PathBuf::from("raw/sources/a.md");
+        let b = PathBuf::from("raw/sources/b.md");
+        let c = PathBuf::from("QM/c.md");
+
+        let deduped =
+            dedup_event_paths(vec![a.clone(), b.clone(), a.clone(), c.clone(), b.clone()]);
+
+        assert_eq!(deduped, vec![a, b, c]);
     }
 }
