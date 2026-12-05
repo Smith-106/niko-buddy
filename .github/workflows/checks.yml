@@ -134,7 +134,7 @@ jobs:
           echo "P2-4 naming gate OK (tracked=0 leaked=0)"
 
       - name: Eval gov gate (--verify-adapter)
-        run: node scripts/eval-gov-gate.mjs --report-dir /tmp/eval-gov --verify-adapter
+        run: node scripts/eval-gov-gate.mjs --report-dir /tmp/eval-gov --verify-adapter --allow-uncalibrated-atmosphere --baseline docs/p0/gov-seed/eval-gov-baseline.json
 
   analytics-worker:
     # exec-plan P1-1 + 登记簿 v2 glm-ADD-1 过渡编译门（transitional gate）。
@@ -207,7 +207,7 @@ jobs:
         run: mkdir -p src-tauri/pdfium && touch src-tauri/pdfium/libpdfium.so
 
       - name: Run cargo clippy
-        run: cargo clippy --manifest-path src-tauri/Cargo.toml --lib -- -D warnings
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
   rust-audit:
     runs-on: ubuntu-latest

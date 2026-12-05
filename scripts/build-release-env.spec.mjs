@@ -141,7 +141,35 @@ describe("build-release-env.mjs (R2-E02 Windows ENOENT & no-shell hardening)", (
     expect(spawn).toHaveBeenCalledTimes(3)
     expect(spawn.mock.calls[0][1]).toEqual([localCli, "build"])
     expect(spawn.mock.calls[0][2].env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD).toBe("")
+    expect(spawn.mock.calls[0][2].env.CARGO_PROFILE_RELEASE_LTO).toBeUndefined()
+    expect(spawn.mock.calls[0][2].env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS).toBeUndefined()
+    expect(spawn.mock.calls[0][2].env.CARGO_PROFILE_RELEASE_OPT_LEVEL).toBeUndefined()
     expect(spawn.mock.calls[2][1]).toEqual([resolve(root, "scripts/prepare-github-release.mjs")])
+  })
+
+  it("does not inject fast release overrides on tag builds even in --portable mode", () => {
+    const root = resolve("/workspace/QMAI")
+    const localCli = resolve(root, "node_modules/@tauri-apps/cli/tauri.js")
+    for (const extraEnv of [
+      { GITHUB_REF: "refs/tags/v2.41.0" },
+      { RELEASE_TAG: "v2.41.0" },
+    ]) {
+      const spawn = vi.fn(() => ({ status: 0 }))
+      const code = runReleaseBuild({
+        argv: ["--portable"],
+        root,
+        env: { ...extraEnv },
+        execPath: "/node/bin/node",
+        exists: (p) => p === localCli,
+        spawn,
+        log: () => {},
+        error: () => {},
+      })
+      expect(code).toBe(0)
+      expect(spawn.mock.calls[0][2].env.CARGO_PROFILE_RELEASE_LTO).toBeUndefined()
+      expect(spawn.mock.calls[0][2].env.CARGO_PROFILE_RELEASE_CODEGEN_UNITS).toBeUndefined()
+      expect(spawn.mock.calls[0][2].env.CARGO_PROFILE_RELEASE_OPT_LEVEL).toBeUndefined()
+    }
   })
 
   it("aborts immediately when signing key check throws or a step fails", () => {

@@ -81,11 +81,44 @@ export async function runEvalSuite(
     return true
   })
 
+  if (selected.length === 0) {
+    const l1 = aggregateLayer([], "L1")
+    const l2 = aggregateLayer([], "L2")
+    const l3 = aggregateLayer([], "L3")
+    return {
+      config,
+      cases: [],
+      aggregate: {
+        overall: false,
+        layers: { L1: l1, L2: l2, L3: l3 },
+        verdict: "FAIL (empty)",
+      },
+    }
+  }
+
   const results: EvalCaseResult[] = []
   for (const caseItem of selected) {
     const result = await runEvalCase(caseItem, options)
     if (replayOnlyFailed && result.passed) continue
     results.push(result)
+  }
+
+  // C9：存在选中用例且全部通过、replayOnlyFailed 过滤后为空 → 视为跳过通过
+  if (results.length === 0 && replayOnlyFailed) {
+    const skippedLayer = (layer: "L1" | "L2" | "L3"): LayerResult => ({
+      layer,
+      pass: true,
+      score: 1,
+      detail: { skipped: true },
+    })
+    const l1 = skippedLayer("L1")
+    const l2 = skippedLayer("L2")
+    const l3 = skippedLayer("L3")
+    return {
+      config,
+      cases: [],
+      aggregate: aggregate(l1, l2, l3, config.thresholds),
+    }
   }
 
   const l1 = aggregateLayer(results, "L1")
@@ -102,7 +135,7 @@ export async function runEvalSuite(
 
 function aggregateLayer(results: EvalCaseResult[], layer: "L1" | "L2" | "L3"): LayerResult {
   if (results.length === 0) {
-    return { layer, pass: true, score: 1, detail: { skipped: true } }
+    return { layer, pass: false, score: 0, detail: { reason: "empty" } }
   }
   const scores = results.map((r) => r.layers[layer].score)
   const score = scores.reduce((a, b) => a + b, 0) / scores.length

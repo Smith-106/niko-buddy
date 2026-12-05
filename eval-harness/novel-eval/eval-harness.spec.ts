@@ -221,6 +221,23 @@ describe("runEvalSuite", () => {
     expect(result.aggregate.overall).toBe(true)
     expect(result.aggregate.layers.L1).toMatchObject({ pass: true, score: 1 })
   })
+
+  it("空用例集或 caseIds 过滤后为空 → overall=false 且各层 fail(reason=empty)", async () => {
+    const emptyInput = await runEvalSuite([], options, { replayOnlyFailed: false, thresholds })
+    expect(emptyInput.cases).toEqual([])
+    expect(emptyInput.aggregate.overall).toBe(false)
+    expect(emptyInput.aggregate.layers.L1).toEqual({ layer: "L1", pass: false, score: 0, detail: { reason: "empty" } })
+    expect(emptyInput.aggregate.layers.L2).toEqual({ layer: "L2", pass: false, score: 0, detail: { reason: "empty" } })
+    expect(emptyInput.aggregate.layers.L3).toEqual({ layer: "L3", pass: false, score: 0, detail: { reason: "empty" } })
+
+    const emptyFiltered = await runEvalSuite([passCase], options, {
+      replayOnlyFailed: true,
+      caseIds: ["does-not-exist"],
+      thresholds,
+    })
+    expect(emptyFiltered.aggregate.overall).toBe(false)
+    expect(emptyFiltered.aggregate.layers.L1).toEqual({ layer: "L1", pass: false, score: 0, detail: { reason: "empty" } })
+  })
 })
 
 describe("MOD-14 离线零 API Binoculars 滑动窗口对比与 FPR 评测", () => {

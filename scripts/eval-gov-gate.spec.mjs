@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import { fileURLToPath } from "node:url"
@@ -9,24 +9,52 @@ import {
   probeRetrievalAdapter,
   runEvalGovGate,
 } from "./eval-gov-gate.mjs"
+import { buildCanonPool } from "./eval-gov-metrics.mjs"
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = resolve(SCRIPT_DIR, "..")
 const GATE_SCRIPT = join(SCRIPT_DIR, "eval-gov-gate.mjs")
 const REAL_SEED_PATH = join(REPO_ROOT, "docs", "p0", "gov-seed", "gov-seed-v1.jsonl")
+const REAL_BASELINE_PATH = join(REPO_ROOT, "docs", "p0", "gov-seed", "eval-gov-baseline.json")
 
 function makeTempDir() {
   return mkdtempSync(join(tmpdir(), "eval-gov-gate-spec-"))
 }
 
 describe("eval-gov-gate --verify-adapter", () => {
-  it("passes on Node 24 with real 110 seed cases and kb-routing-pure adapter (exit 0)", () => {
+  it("fails under --verify-adapter on real 110 seed cases when --baseline is omitted (honest FAIL)", () => {
     const tmpDir = makeTempDir()
     try {
       const reportDir = join(tmpDir, "reports")
       const res = spawnSync(
         process.execPath,
         [GATE_SCRIPT, "--report-dir", reportDir, "--verify-adapter"],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      )
+      expect(res.stderr).not.toContain("ERR_IMPORT_ATTRIBUTE_MISSING")
+      expect(res.status).toBe(1)
+      expect(res.stdout).toContain("retrieved=110/110")
+      expect(res.stdout).toContain("- verdict: FAIL")
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it("passes with WARN on real 110 seed cases when guarded by --baseline and --allow-uncalibrated-atmosphere", () => {
+    const tmpDir = makeTempDir()
+    try {
+      const reportDir = join(tmpDir, "reports")
+      const res = spawnSync(
+        process.execPath,
+        [
+          GATE_SCRIPT,
+          "--report-dir",
+          reportDir,
+          "--verify-adapter",
+          "--allow-uncalibrated-atmosphere",
+          "--baseline",
+          REAL_BASELINE_PATH,
+        ],
         { cwd: REPO_ROOT, encoding: "utf8" },
       )
       expect(res.stderr).not.toContain("ERR_IMPORT_ATTRIBUTE_MISSING")
@@ -37,7 +65,8 @@ describe("eval-gov-gate --verify-adapter", () => {
       expect(res.stdout).toContain("errors=0")
       expect(res.stdout).toContain("verify_adapter_mode: true（contract_ok=true）")
       expect(res.stdout).toContain("- seed_status: ready")
-      expect(res.stdout).toContain("- verdict: BLOCKED (metric-unavailable)")
+      expect(res.stdout).toContain("- verdict: FAIL")
+      expect(res.stdout).toContain("WARN: retrieval verdict=FAIL (below EVAL_GATE thresholds), regression-guarded at baseline")
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
@@ -143,16 +172,150 @@ describe("eval-gov-gate --verify-adapter", () => {
         `retrievedCount=${result.seedSet.cases.length - 1}/${result.seedSet.cases.length}`,
       )
 
-      expect(
-        evaluateVerifyAdapterContract({
-          seedStatus: "ready",
-          adapterAvailable: true,
-          retrievalErrorCount: 0,
-          retrievedCount: 109,
-          expectedCaseCount: 110,
-          verdict: { verdict: "BLOCKED", reason: "metric-unavailable" },
-        }),
-      ).toEqual({ ok: false, failures: ["retrievedCount=109/110"] })
+      const contractRes = evaluateVerifyAdapterContract({
+        seedStatus: "ready",
+        adapterAvailable: true,
+        retrievalErrorCount: 0,
+        retrievedCount: 109,
+        expectedCaseCount: 110,
+        verdict: {
+          verdict: "BLOCKED",
+          reason: "metric-unavailable",
+          unavailableMetrics: ["atmosphereScore"],
+        },
+        allowUncalibratedAtmosphere: true,
+      })
+      expect(contractRes.ok).toBe(false)
+      expect(contractRes.failures).toEqual(["retrievedCount=109/110"])
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it("rejects BLOCKED by default and allows only atmosphereScore-unavailable with flag", () => {
+    const blockedAtmosOnly = {
+      verdict: "BLOCKED",
+      reason: "metric-unavailable",
+      unavailableMetrics: ["atmosphereScore"],
+    }
+    const denied = evaluateVerifyAdapterContract({
+      seedStatus: "ready",
+      adapterAvailable: true,
+      retrievalErrorCount: 0,
+      retrievedCount: 110,
+      expectedCaseCount: 110,
+      verdict: blockedAtmosOnly,
+      allowUncalibratedAtmosphere: false,
+    })
+    expect(denied.ok).toBe(false)
+    expect(denied.failures[0]).toContain("verdict=BLOCKED")
+
+    const allowed = evaluateVerifyAdapterContract({
+      seedStatus: "ready",
+      adapterAvailable: true,
+      retrievalErrorCount: 0,
+      retrievedCount: 110,
+      expectedCaseCount: 110,
+      verdict: blockedAtmosOnly,
+      allowUncalibratedAtmosphere: true,
+    })
+    expect(allowed.ok).toBe(true)
+    expect(allowed.warning).toContain("--allow-uncalibrated-atmosphere")
+
+    const deniedMultiNull = evaluateVerifyAdapterContract({
+      seedStatus: "ready",
+      adapterAvailable: true,
+      retrievalErrorCount: 0,
+      retrievedCount: 110,
+      expectedCaseCount: 110,
+      verdict: {
+        verdict: "BLOCKED",
+        reason: "metric-unavailable",
+        unavailableMetrics: ["obligationCoverage", "atmosphereScore"],
+      },
+      allowUncalibratedAtmosphere: true,
+    })
+    expect(deniedMultiNull.ok).toBe(false)
+  })
+
+  it("handles FAIL against baseline (allow >= baseline with WARN, reject regression or missing baseline) and refuses degraded --update-baseline", async () => {
+    const failNoBaseline = evaluateVerifyAdapterContract({
+      seedStatus: "ready",
+      adapterAvailable: true,
+      retrievalErrorCount: 0,
+      retrievedCount: 110,
+      expectedCaseCount: 110,
+      verdict: { verdict: "FAIL", reason: "obligation_coverage=0.58 ≤ 0.95" },
+      criteria: { canonViolationRate: 0.5, obligationCoverage: 0.6, atmosphereScore: null },
+    })
+    expect(failNoBaseline.ok).toBe(false)
+
+    const failAtBaseline = evaluateVerifyAdapterContract({
+      seedStatus: "ready",
+      adapterAvailable: true,
+      retrievalErrorCount: 0,
+      retrievedCount: 110,
+      expectedCaseCount: 110,
+      verdict: { verdict: "FAIL", reason: "below threshold" },
+      baseline: { obligationCoverage: 0.5862, canonViolationRate: 0.8929 },
+      criteria: { canonViolationRate: 0.892857, obligationCoverage: 0.586207, atmosphereScore: null },
+    })
+    expect(failAtBaseline.ok).toBe(true)
+    expect(failAtBaseline.warning).toContain("WARN: retrieval verdict=FAIL")
+
+    const failRegressed = evaluateVerifyAdapterContract({
+      seedStatus: "ready",
+      adapterAvailable: true,
+      retrievalErrorCount: 0,
+      retrievedCount: 110,
+      expectedCaseCount: 110,
+      verdict: { verdict: "FAIL", reason: "below threshold" },
+      baseline: { obligationCoverage: 0.65, canonViolationRate: 0.8 },
+      criteria: { canonViolationRate: 0.89, obligationCoverage: 0.58, atmosphereScore: null },
+    })
+    expect(failRegressed.ok).toBe(false)
+    expect(failRegressed.failures[0]).toContain("regression vs baseline")
+
+    const tmpDir = makeTempDir()
+    try {
+      const degradedBaselinePath = join(tmpDir, "baseline.json")
+      writeFileSync(
+        degradedBaselinePath,
+        JSON.stringify({ k: 8, obligationCoverage: 0.9, canonViolationRate: 0.1 }),
+        "utf8",
+      )
+      const stubOverrides = {
+        adapter: {
+          available: true,
+          reason: null,
+          mode: "stub",
+          retrieve: () => ({ kbReferences: [], routed: { collections: [], gaps: [], blocked: [] } }),
+        },
+        shadow: {
+          async runOne() {
+            return { status: "retrieved", result: { kbReferences: [], routed: { collections: [], gaps: [], blocked: [] } } }
+          },
+        },
+        pool: buildCanonPool([]),
+      }
+      const realBaselineCopy = join(tmpDir, "strict-baseline.json")
+      writeFileSync(
+        realBaselineCopy,
+        JSON.stringify({ k: 8, obligationCoverage: 0.9, canonViolationRate: 0.1 }),
+        "utf8",
+      )
+      const res = await runEvalGovGate(
+        ["--report-dir", join(tmpDir, "reports"), "--baseline", realBaselineCopy, "--update-baseline"],
+        {
+          ...stubOverrides,
+          pool: buildCanonPool(
+            readFileSync(join(REPO_ROOT, "eval-harness", "novel-eval", "fixtures", "cases.jsonl"), "utf8").split(/\r?\n/),
+          ),
+        },
+      )
+      expect(res.exitCode).toBe(1)
+      expect(res.updateBaselineError).toContain("refused --update-baseline")
+      expect(JSON.parse(readFileSync(realBaselineCopy, "utf8")).obligationCoverage).toBe(0.9)
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }
@@ -161,17 +324,7 @@ describe("eval-gov-gate --verify-adapter", () => {
   it("preserves honest BLOCKED cold-start exit 0 behavior when --verify-adapter is omitted", () => {
     const tmpDir = makeTempDir()
     try {
-      // 1) 真实种子冷启动仍报告 BLOCKED(metric-unavailable) 并退出 0
-      const readyRes = spawnSync(
-        process.execPath,
-        [GATE_SCRIPT, "--report-dir", join(tmpDir, "reports-ready")],
-        { cwd: REPO_ROOT, encoding: "utf8" },
-      )
-      expect(readyRes.status).toBe(0)
-      expect(readyRes.stdout).toContain("verify_adapter_mode: false")
-      expect(readyRes.stdout).toContain("- verdict: BLOCKED (metric-unavailable)")
-
-      // 2) 未就绪种子无 --verify-adapter 时继续诚实 BLOCKED 并退出 0
+      // 1) 未就绪种子无 --verify-adapter 时继续诚实 BLOCKED 并退出 0
       const firstLine = readFileSync(REAL_SEED_PATH, "utf8").split(/\r?\n/).find((l) => l.trim() !== "")
       const insufficientSeed = join(tmpDir, "insufficient.jsonl")
       writeFileSync(insufficientSeed, `${firstLine}\n`, "utf8")
@@ -183,7 +336,7 @@ describe("eval-gov-gate --verify-adapter", () => {
       expect(coldRes.status).toBe(0)
       expect(coldRes.stdout).toContain("- verdict: BLOCKED (seed-insufficient")
 
-      // 3) adapter 不可用且无 --verify-adapter 时同样保持 exit 0 + BLOCKED
+      // 2) adapter 不可用且无 --verify-adapter 时同样保持 exit 0 + BLOCKED
       const brokenRes = spawnSync(
         process.execPath,
         [GATE_SCRIPT, "--kb-view", join(tmpDir, "missing.json"), "--report-dir", join(tmpDir, "reports-broken")],

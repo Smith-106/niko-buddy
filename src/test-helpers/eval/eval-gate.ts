@@ -179,13 +179,18 @@ export function computeTripleCriteria(input: {
 export type RetrievalGateVerdict =
   | { verdict: "PASS"; reason?: string }
   | { verdict: "FAIL"; reason: string }
-  | { verdict: "BLOCKED"; reason: "seed-missing" | "seed-insufficient" | "metric-unavailable"; detail?: string }
+  | {
+      verdict: "BLOCKED"
+      reason: "seed-missing" | "seed-insufficient" | "metric-unavailable"
+      detail?: string
+      unavailableMetrics?: string[]
+    }
 
 /**
  * 发布 gate 求值（GOV-EVAL-07/08）：
  *   - seedStatus !== "ready" → 恒 BLOCKED（missing / insufficient + scaleViolations），绝不 PASS
- *   - 任一判据 null（不可采集）→ BLOCKED(metric-unavailable)，不降级为 PASS
- *   - canonViolationRate ≥ 0.01 或 obligationCoverage ≤ 0.95 → FAIL（严格 < / > 口径）
+ *   - 任一已测判据不达标（FAIL 优先于 null：canonViolationRate ≥ 0.01、obligationCoverage ≤ 0.95 或 atmosphereScore < 0.7）→ FAIL
+ *   - 已测判据全部达标但存在 null（不可采集）→ BLOCKED(metric-unavailable) + unavailableMetrics
  *   - 全过 → PASS
  */
 export function evaluateRetrievalGate(input: {
@@ -204,17 +209,31 @@ export function evaluateRetrievalGate(input: {
     }
   }
   const { canonViolationRate, obligationCoverage, atmosphereScore } = input.criteria
-  if (canonViolationRate === null || obligationCoverage === null || atmosphereScore === null) {
-    return { verdict: "BLOCKED", reason: "metric-unavailable" }
+  const failReasons: string[] = []
+  if (canonViolationRate !== null && canonViolationRate >= EVAL_GATE.canonViolationMax) {
+    failReasons.push(`canon_violation_rate=${canonViolationRate} ≥ ${EVAL_GATE.canonViolationMax}`)
   }
-  if (canonViolationRate >= EVAL_GATE.canonViolationMax) {
-    return { verdict: "FAIL", reason: `canon_violation_rate=${canonViolationRate} ≥ ${EVAL_GATE.canonViolationMax}` }
+  if (obligationCoverage !== null && obligationCoverage <= EVAL_GATE.obligationCoverageMin) {
+    failReasons.push(`obligation_coverage=${obligationCoverage} ≤ ${EVAL_GATE.obligationCoverageMin}`)
   }
-  if (obligationCoverage <= EVAL_GATE.obligationCoverageMin) {
-    return { verdict: "FAIL", reason: `obligation_coverage=${obligationCoverage} ≤ ${EVAL_GATE.obligationCoverageMin}` }
+  if (atmosphereScore !== null && atmosphereScore < EVAL_GATE.atmosphereMin) {
+    failReasons.push(`atmosphere_score=${atmosphereScore} < ${EVAL_GATE.atmosphereMin}`)
   }
-  if (atmosphereScore < EVAL_GATE.atmosphereMin) {
-    return { verdict: "FAIL", reason: `atmosphere_score=${atmosphereScore} < ${EVAL_GATE.atmosphereMin}` }
+  if (failReasons.length > 0) {
+    return { verdict: "FAIL", reason: failReasons.join("; ") }
+  }
+
+  const unavailableMetrics: string[] = []
+  if (canonViolationRate === null) unavailableMetrics.push("canonViolationRate")
+  if (obligationCoverage === null) unavailableMetrics.push("obligationCoverage")
+  if (atmosphereScore === null) unavailableMetrics.push("atmosphereScore")
+  if (unavailableMetrics.length > 0) {
+    return {
+      verdict: "BLOCKED",
+      reason: "metric-unavailable",
+      detail: `unavailable: ${unavailableMetrics.join(", ")}`,
+      unavailableMetrics,
+    }
   }
   return { verdict: "PASS" }
 }

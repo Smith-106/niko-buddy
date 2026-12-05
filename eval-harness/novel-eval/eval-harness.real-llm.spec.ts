@@ -20,6 +20,7 @@ import { readFileSync, existsSync } from "node:fs"
 import { join, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 import { runContinuityEngine } from "../../src/lib/novel/deterministic-continuity-engine"
+import { rankByBm25, type Bm25Doc } from "../../src/lib/novel/bm25-ranking"
 import { runEvalSuite } from "./eval-harness"
 import { DEFAULT_THRESHOLDS } from "./eval-metrics"
 import type { ContextPack } from "../../src/lib/novel/context-engine"
@@ -38,10 +39,40 @@ function readJsonl(path: string) {
     .map((l) => JSON.parse(l))
 }
 
-/** 真实装配：快照语料的 canon 事实 → ContextPack 直构（tier=protected）。 */
+const REAL_ASSEMBLE_TOP_K = 8
+
+const manifestPath = join(FIXTURES_DIR, "manifest.json")
+const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : null
+const realCases: EvalCase[] =
+  manifest?.source === "real" ? readJsonl(join(FIXTURES_DIR, "cases.jsonl")) : []
+
+const poolTextById = new Map<string, string>()
+const allPoolDocs: Bm25Doc[] = []
+for (const c of realCases) {
+  for (const g of c.goldChunks) {
+    const text = `${g.subject} ${g.predicate} ${g.object}`
+    if (!poolTextById.has(g.id)) {
+      poolTextById.set(g.id, text)
+      allPoolDocs.push({ id: g.id, text })
+    }
+  }
+  for (const p of c.poisonChunks) {
+    const text = `${p.subject} ${p.predicate} ${p.object}`
+    if (!poolTextById.has(p.id)) {
+      poolTextById.set(p.id, text)
+      allPoolDocs.push({ id: p.id, text })
+    }
+  }
+}
+
+/** 真实装配：基于全池（gold + poison）做 BM25 top-K 检索装配 canonRules（绝不直接读取 caseItem.goldChunks）。 */
 async function realAssemble(caseItem: EvalCase): Promise<ContextPack> {
-  const canonRules = caseItem.goldChunks
-    .map((g) => `${g.subject} ${g.predicate} ${g.object}`)
+  const scenario = (caseItem as EvalCase & { scenario?: string }).scenario
+  const queryText = [caseItem.query, scenario].filter(Boolean).join(" ")
+  const ranked = rankByBm25(queryText, allPoolDocs).slice(0, REAL_ASSEMBLE_TOP_K)
+  const canonRules = ranked
+    .map((r) => poolTextById.get(r.id) ?? "")
+    .filter(Boolean)
     .join("\n")
   return {
     task: "eval",
@@ -68,10 +99,6 @@ async function realAssemble(caseItem: EvalCase): Promise<ContextPack> {
 }
 
 describe("eval-harness real-llm gate (C-gate)", () => {
-  const manifestPath = join(FIXTURES_DIR, "manifest.json")
-  const manifest = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : null
-  const realCases: EvalCase[] =
-    manifest?.source === "real" ? readJsonl(join(FIXTURES_DIR, "cases.jsonl")) : []
   const usableCases = realCases.filter((c) => c.goldChunks.length > 0)
 
   const skipReason = !manifest

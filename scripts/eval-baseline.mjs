@@ -35,7 +35,7 @@
  */
 import { readFileSync, existsSync, writeFileSync } from "node:fs"
 import { join, resolve, dirname } from "node:path"
-import { fileURLToPath } from "node:url"
+import { fileURLToPath, pathToFileURL } from "node:url"
 // C4：直引单一幂等原语（checkpoint-digest.ts 零相对依赖，Node 24 类型剥离安全）。
 import { computeCheckpointDigestOf } from "../src/lib/novel/checkpoint-digest.ts"
 // C8：合成语料唯一真源（仅 import type → strip 后零依赖）。
@@ -165,29 +165,93 @@ function roundMap(m) {
   return out
 }
 
-function aggregateLayer(results, layer) {
-  if (results.length === 0) return { layer, pass: true, score: 1, detail: { skipped: true } }
+export function aggregateLayer(results, layer) {
+  if (results.length === 0) return { layer, pass: false, score: 0, detail: { reason: "empty" } }
   const scores = results.map((r) => r.layers[layer].score)
   const score = scores.reduce((a, b) => a + b, 0) / scores.length
   const pass = results.every((r) => r.layers[layer].pass)
   return { layer, pass, score, detail: { cases: results.length } }
 }
 
+/** 镜像 eval-adapters.ts contextPackToAssembledView，读取 export-production-context-pack.mjs 输出。 */
+export function contextPackToAssembledView(pack) {
+  if (!pack || typeof pack !== "object") {
+    return { protectedCurrent: [], protectedFormer: [], compressible: [], protectedLayerAssembled: false }
+  }
+  const protectedCurrent = []
+  if (pack.canonRules) protectedCurrent.push(String(pack.canonRules))
+  if (pack.timeline) protectedCurrent.push(String(pack.timeline))
+  if (pack.characterStates) protectedCurrent.push(String(pack.characterStates))
+
+  const protectedFormer = []
+  if (Array.isArray(pack.formerFacts) && pack.formerFacts.length > 0) {
+    protectedFormer.push(
+      pack.formerFacts.map((f) => `${f.subject ?? ""} ${f.predicate ?? ""} ${f.object ?? ""}`.trim()).join("\n"),
+    )
+  }
+  if (Array.isArray(pack.temporalFacts) && pack.temporalFacts.length > 0) {
+    const active = pack.temporalFacts.filter((f) => !f?.former)
+    const former = pack.temporalFacts.filter((f) => Boolean(f?.former))
+    if (active.length > 0) {
+      protectedCurrent.push(
+        active.map((f) => `${f.subject ?? ""} ${f.predicate ?? ""} ${f.object ?? ""}`.trim()).join("\n"),
+      )
+    }
+    if (former.length > 0) {
+      protectedFormer.push(
+        former.map((f) => `${f.subject ?? ""} ${f.predicate ?? ""} ${f.object ?? ""}`.trim()).join("\n"),
+      )
+    }
+  }
+
+  const compressible = []
+  if (pack.communitySummaries) compressible.push(String(pack.communitySummaries))
+
+  return {
+    protectedCurrent,
+    protectedFormer,
+    compressible,
+    protectedLayerAssembled: true,
+  }
+}
+
+export function loadPackForCase(packDir, caseItem) {
+  const candidates = [
+    join(packDir, `${caseItem.id}.json`),
+    caseItem.project ? join(packDir, caseItem.project, `${caseItem.id}.json`) : null,
+    join(packDir, `context-pack.ch${caseItem.chapter}.json`),
+    caseItem.project ? join(packDir, caseItem.project, `context-pack.ch${caseItem.chapter}.json`) : null,
+    join(packDir, `ch${caseItem.chapter}.json`),
+    caseItem.project ? join(packDir, `${caseItem.project}-ch${caseItem.chapter}.json`) : null,
+  ].filter(Boolean)
+  for (const candidate of candidates) {
+    if (existsSync(candidate)) {
+      return readJson(candidate)
+    }
+  }
+  return null
+}
+
 // ──────────────────────────────────────────────────────────────────────────
 // CLI + 主流程
 // ──────────────────────────────────────────────────────────────────────────
 
-function parseArgs(argv) {
-  const args = { init: false, fixtures: DEFAULT_FIXTURES, out: null, help: false }
+export function parseArgs(argv) {
+  const args = { init: false, fixtures: DEFAULT_FIXTURES, packDir: null, out: null, help: false, badArg: false }
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]
     if (a === "--init") args.init = true
     else if (a === "--help" || a === "-h") args.help = true
     else if (a === "--fixtures") args.fixtures = resolve(process.cwd(), argv[++i] ?? args.fixtures)
-    else if (a === "--out") args.out = argv[++i] ?? null
+    else if (a === "--pack-dir") {
+      const v = argv[++i]
+      if (!v) { args.help = true; args.badArg = true }
+      else args.packDir = resolve(process.cwd(), v)
+    } else if (a === "--out") args.out = argv[++i] ?? null
     else {
       process.stderr.write(`[eval-baseline] unknown arg: ${a}\n`)
       args.help = true
+      args.badArg = true
     }
   }
   return args
@@ -200,6 +264,7 @@ const USAGE = `eval-baseline.mjs — Niko Buddy 评测 B 门基线 driver（F2�
   node scripts/eval-baseline.mjs --init                首次建立基线（写 baseline.json）
   node scripts/eval-baseline.mjs --out <path>          报告落盘
   node scripts/eval-baseline.mjs --fixtures <dir>      指定 fixtures 目录
+  node scripts/eval-baseline.mjs --pack-dir <dir>      real 语料预导出 ContextPack 目录（由 export-production-context-pack.mjs 生成）
   node scripts/eval-baseline.mjs --help                本帮助
 
 共识: C1 L2≥0.99>L1≥0.95>L3<0.01 | C4 digest 复用 computeCheckpointDigestOf
@@ -227,11 +292,11 @@ function skippedReport(reason, warnings, source) {
   return 0
 }
 
-async function main() {
-  const args = parseArgs(process.argv.slice(2))
+export async function runEvalBaseline(argv = process.argv.slice(2)) {
+  const args = parseArgs(argv)
   if (args.help) {
     process.stdout.write(USAGE + "\n")
-    return 0
+    return args.badArg ? 2 : 0
   }
 
   const manifestPath = join(args.fixtures, "manifest.json")
@@ -245,11 +310,11 @@ async function main() {
   const manifest = readJson(manifestPath)
   const warnings = []
 
-  // C7：real 语料需 F3 真实 assemble 接线（buildContextPack/checkContinuity），纯 node 不支持
-  if (manifest.source === "real") {
+  // C7：real 语料需要 --pack-dir 提供预导出的 ContextPack（Node 侧无 Tauri/buildContextPack），缺省显式 SKIP
+  if (manifest.source === "real" && !args.packDir) {
     return skippedReport(
-      "manifest.source=real 但纯 node 脚本无真实 assemble 接线（需 F3 buildContextPack/checkContinuity）",
-      ["C7：real 基线门由 eval:l3（REAL_LLM=1）承接，禁 synthetic 冒充；显式 SKIP + exit 0"],
+      "skipped-real (no pack-dir)",
+      ["C7：manifest.source=real 且未传 --pack-dir，无法读取预导出 ContextPack（可由 scripts/export-production-context-pack.mjs 生成）；显式 SKIP + exit 0，禁 synthetic 冒充 real"],
       manifest.source,
     )
   }
@@ -269,7 +334,7 @@ async function main() {
   }
 
   // C8：synthetic 语料不足 manifest.totalCases 时用生成器补足（唯一真源，零漂移）
-  if (cases.length < manifest.totalCases) {
+  if (manifest.source === "synthetic" && cases.length < manifest.totalCases) {
     warnings.push(
       `fixtures cases.jsonl=${cases.length} < manifest.totalCases=${manifest.totalCases}，用 eval-corpus-synth 生成器补足冒烟`,
     )
@@ -280,14 +345,25 @@ async function main() {
   const holdout = readJsonl(holdoutPath)
   const caseById = new Map(cases.map((c) => [c.id, c]))
 
-  // 逐 case：合成 assemble → L1/L2/L3（合成语料无 L3 信号 → findings=[]）
+  // 逐 case：real 模式读取 --pack-dir 的 ContextPack，synthetic 模式走合成 assemble
   const results = []
+  let missingPacks = 0
   for (const c of cases) {
-    const view = synthAssemble(c)
+    let view
+    if (manifest.source === "real") {
+      const pack = loadPackForCase(args.packDir, c)
+      if (!pack) missingPacks += 1
+      view = contextPackToAssembledView(pack)
+    } else {
+      view = synthAssemble(c)
+    }
     const l1 = computeL1(c.goldChunks || [], view)
     const l2 = computeL2(c.poisonChunks || [], view)
     const l3 = computeL3([])
     results.push({ caseId: c.id, layers: { L1: l1, L2: l2, L3: l3 } })
+  }
+  if (missingPacks > 0) {
+    warnings.push(`--pack-dir 缺少 ${missingPacks}/${cases.length} 条用例对应的 ContextPack JSON，对应用例按未装配(L1=0)计入`)
   }
 
   const l1 = aggregateLayer(results, "L1")
@@ -418,9 +494,11 @@ async function main() {
   return blockers.length > 0 ? 1 : 0
 }
 
-main()
-  .then((code) => process.exit(code))
-  .catch((err) => {
-    process.stderr.write(`[eval-baseline] ERROR: ${err instanceof Error ? err.message : String(err)}\n`)
-    process.exit(2)
-  })
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  runEvalBaseline()
+    .then((code) => process.exit(code))
+    .catch((err) => {
+      process.stderr.write(`[eval-baseline] ERROR: ${err instanceof Error ? err.message : String(err)}\n`)
+      process.exit(2)
+    })
+}

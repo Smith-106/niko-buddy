@@ -88,11 +88,14 @@ export function runReleaseBuild({
     return 2
   }
 
-  const childEnv = {
-    ...env,
-    CARGO_PROFILE_RELEASE_LTO: "false",
-    CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16",
-    CARGO_PROFILE_RELEASE_OPT_LEVEL: "1",
+  const isReleaseTag =
+    Boolean(env.GITHUB_REF?.startsWith("refs/tags/")) ||
+    Boolean(typeof env.RELEASE_TAG === "string" && env.RELEASE_TAG.trim().length > 0)
+  const childEnv = { ...env }
+  if (mode === "portable" && !isReleaseTag) {
+    childEnv.CARGO_PROFILE_RELEASE_LTO = "false"
+    childEnv.CARGO_PROFILE_RELEASE_CODEGEN_UNITS = "16"
+    childEnv.CARGO_PROFILE_RELEASE_OPT_LEVEL = "1"
   }
 
   if (mode === "github-release" && !env.TAURI_SIGNING_PRIVATE_KEY_PASSWORD) {

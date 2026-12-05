@@ -1,0 +1,7 @@
+{
+  "k": 8,
+  "obligationCoverage": 0.5862,
+  "canonViolationRate": 0.8929,
+  "measuredOn": "2026-12-05",
+  "note": "纯 BM25 node 基线；未达 EVAL_GATE 阈值，属已知能力缺口（obligationCoverage=34/58，canonViolationRate=25/28 含 crossbook 25/26 + tech assertNoTechLeak 0/2）"
+}
