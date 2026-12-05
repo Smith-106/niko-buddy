@@ -30,8 +30,11 @@ function mockFs(files: Record<string, string>) {
 describe("skills-read-tools（零 LLM / 零写盘只读技能桥）", () => {
   it("静态安全边界：零 @/lib/novel/* 深导入且零写前缀导出", async () => {
     const source = readFileSync(resolve(__dirname, "skills-read-tools.ts"), "utf8")
-    // 禁止任何 @/lib/novel/... 静态或动态深导入
-    expect(source).not.toMatch(/from\s+["']@\/lib\/novel\//)
+    // 禁止任何非 14 域公开子 barrel 的 @/lib/novel/... 静态或动态深导入
+    const ALLOWED_NOVEL_BARREL_RE = /^@\/lib\/novel(?:\/(?:canon|chapter|character|context|control-plane|de-ai|director|export-kit|governance|memory|pipeline|review|skills|tools))?$/
+    for (const match of source.matchAll(/from\s+["'](@\/lib\/novel[^"']*)["']/g)) {
+      expect(match[1]).toMatch(ALLOWED_NOVEL_BARREL_RE)
+    }
     expect(source).not.toMatch(/import\(\s*["']@\/lib\/novel\//)
     // 禁止调用任何带写盘迁移副作用的 loader
     expect(source).not.toMatch(/\bloadUserSkillConfig\s*\(/)

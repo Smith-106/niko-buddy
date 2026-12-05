@@ -28,7 +28,10 @@ const passThroughLock = async <T>(_pp: string, fn: () => Promise<T>): Promise<T>
 describe("planning-write-tools — 架构与零 LLM/零深导入边界", () => {
   it("严格零深导入 @/lib/novel/*（仅经 @/lib/novel barrel 导入）且不调用/导入采纳接口", () => {
     const src = readFileSync(resolve(process.cwd(), "src/lib/mcp/planning-write-tools.ts"), "utf8")
-    expect(src).not.toMatch(/from\s+["']@\/lib\/novel\/[^"']+["']/)
+    const ALLOWED_NOVEL_BARREL_RE = /^@\/lib\/novel(?:\/(?:canon|chapter|character|context|control-plane|de-ai|director|export-kit|governance|memory|pipeline|review|skills|tools))?$/
+    for (const match of src.matchAll(/from\s+["'](@\/lib\/novel[^"']*)["']/g)) {
+      expect(match[1]).toMatch(ALLOWED_NOVEL_BARREL_RE)
+    }
     expect(src).not.toMatch(/\bacceptChapterDraft\s*\(/)
     expect(src).not.toMatch(/import\s*\{[\s\S]*?\bacceptChapterDraft\b/)
   })

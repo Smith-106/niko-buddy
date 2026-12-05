@@ -691,10 +691,13 @@ describe("TASK-W3-12: 原位 CRUD、abandoned 状态流转与 500 条目容量�
   })
 
   it("Check #15 单写手与边界门禁：UI 源码严禁直调 writeFile 或深导入 @/lib/novel/*", () => {
+    const ALLOWED_NOVEL_BARREL_RE = /^@\/lib\/novel(?:\/(?:canon|chapter|character|context|control-plane|de-ai|director|export-kit|governance|memory|pipeline|review|skills|tools))?$/
     for (const file of ["foreshadowing-panel.tsx", "foreshadowing-helpers.ts", "foreshadowing-widgets.tsx"]) {
       const source = readFileSync(resolve(__dirname, file), "utf8")
       expect(source).not.toMatch(/\b(writeFile|writeFileAtomic|writeFilesAtomic)\b/)
-      expect(source).not.toMatch(/from\s+["']@\/lib\/novel\/[^"']+["']/)
+      for (const match of source.matchAll(/from\s+["'](@\/lib\/novel[^"']*)["']/g)) {
+        expect(match[1]).toMatch(ALLOWED_NOVEL_BARREL_RE)
+      }
     }
   })
 

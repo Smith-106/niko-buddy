@@ -9,10 +9,12 @@ const root = resolve(__dirname, "../../..")
 describe("dismantling library routing", () => {
   it("拆文库导航指向 bookAnalysis", () => {
     const storeSource = readFileSync(resolve(root, "src/stores/wiki-store.ts"), "utf8")
+    const appConfigSource = readFileSync(resolve(root, "src/types/app-config.ts"), "utf8")
     const navSource = readFileSync(resolve(root, "src/components/layout/nav-items.ts"), "utf8")
     const contentSource = readFileSync(resolve(root, "src/components/layout/content-area.tsx"), "utf8")
 
-    expect(storeSource).toContain('"bookAnalysis"')
+    expect(storeSource).toContain("activeView: AppActiveView")
+    expect(appConfigSource).toContain('"bookAnalysis"')
     expect(navSource).toContain('view: "bookAnalysis"')
     expect(navSource).toContain("novel.nav.dismantling")
     expect(contentSource).toContain("BookAnalysisView")

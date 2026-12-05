@@ -55,7 +55,7 @@ describe("planning-write-parsers — STD-W25-01 架构与枚举对齐边界", ()
         const spec = node.moduleSpecifier.text
         expect(spec.startsWith("node:")).toBe(false)
         if (spec.startsWith("@/")) {
-          expect(spec).toBe("@/lib/novel")
+          expect(spec).toMatch(/^@\/lib\/novel(?:\/(?:canon|chapter|character|context|control-plane|de-ai|director|export-kit|governance|memory|pipeline|review|skills|tools))?$/)
           expect(node.importClause?.isTypeOnly).toBe(true)
           novelTypeImportCount += 1
         }

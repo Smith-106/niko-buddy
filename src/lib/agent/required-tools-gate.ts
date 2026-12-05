@@ -1,4 +1,4 @@
-import { OUTLINE_FIND_CHAPTER_INTENTS } from "@/lib/novel/director"
+import { OUTLINE_FIND_CHAPTER_INTENTS } from "@/lib/novel/outline-find-protocol"
 import type { NovelTaskIntent } from "@/lib/novel/pipeline"
 import type { AiWorkflowMode } from "./workflow-mode"
 

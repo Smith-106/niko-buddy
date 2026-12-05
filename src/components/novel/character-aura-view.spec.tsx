@@ -170,6 +170,15 @@ vi.mock("@/lib/novel/context-engine", async (importOriginal) => {
   }
 })
 
+vi.mock("@/lib/novel/context", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel/context")>()
+  return {
+    ...actual,
+    buildContextPack: contextEngine.buildContextPack,
+    contextPackToPrompt: contextEngine.contextPackToPrompt,
+  }
+})
+
 const modelResolver = vi.hoisted(() => ({
   resolveNovelModel: vi.fn(() => ({ provider: "custom" as const, apiKey: "k", model: "m" })),
 }))

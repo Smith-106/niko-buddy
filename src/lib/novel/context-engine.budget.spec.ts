@@ -71,7 +71,7 @@ describe("TASK-007 PERF-011 computeContextBudget wiring on the read path", () =>
     // The optional maxContextSize field (added by commit 1a49601) is now
     // populated from the live LLM config so adaptive scaling is live.
     // ISS-20260709-023 (DC-7): llmConfig now injection-first with store fallback.
-    expect(src).toMatch(/options\.llmConfig\s*\?\?\s*useWikiStore\.getState\(\)\.llmConfig/)
+    expect(src).toMatch(/options\.llmConfig\s*\?\?\s*getWikiStorePort\(\)\.getState\(\)\.llmConfig/)
     expect(src).toMatch(/maxContextSize:\s*llmConfig\.maxContextSize/)
   })
 
