@@ -380,7 +380,6 @@ function useRefInit<T>(init: () => T): { current: T } {
   // `useState` returning a ref-shaped object lets us mutate `.current`
   // without triggering re-renders, which is exactly the ref semantics
   // we want for the "last seen task keys" tracking above.
-  // eslint-disable-next-line react-hooks/rules-of-hooks
   const [ref] = useState<{ current: T }>(() => ({ current: init() }))
   return ref
 }

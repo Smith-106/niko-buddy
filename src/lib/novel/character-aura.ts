@@ -35,6 +35,7 @@ import { isTauri } from "@/lib/platform"
 import type { LlmConfig, SearchApiConfig } from "@/types/app-config"
 import { getWikiStorePort } from "./host-port"
 import { pinyin } from "pinyin-pro"
+import { buildAuraResearchStageFallback } from "./character-aura-research"
 import { toSimplified as toSimplifiedUtil } from "./character-aura-utils"
 
 /**
@@ -1066,163 +1067,6 @@ function ensureResearchMarkdownShape(markdown: string, stage: AuraWorkflowStage,
   return `# ${name} - ${stageDisplayTitle(stage)}\n\n${trimmed}`
 }
 
-function buildAuraResearchStageFallback(
-  stage: AuraWorkflowStage,
-  input: CustomCharacterAuraGenerationInput,
-  previousResearchFiles: Partial<Record<CharacterAuraResearchFileName, string>>,
-): string {
-  const title = stageDisplayTitle(stage)
-  switch (stage.fileName) {
-    case "01-writings.md":
-      return [
-        `# ${input.name} - ${title}`,
-        "",
-        "## 核心结论",
-        `- 角色定位：${input.category?.trim() || "自定义灵魂"}。`,
-        `- 提示词焦点：${input.generationPrompt?.trim() || "未提供，主要依靠用户资料归纳。"}。`,
-        `- 资料来源：${input.enableWebSearch ? "用户资料 + AI 搜索补充" : "仅用户资料"}。`,
-        "",
-        "## 证据线索",
-        buildSourceEvidenceList(input),
-        "",
-        "## 可写入小说的细节",
-        `- 可优先借用的外在细节：${clipText(input.corpus?.trim() || "资料较少，建议补充公开经历、人物关系、代表事件和言行片段。", 260)}。`,
-        input.importedSearchDocuments.length > 0
-          ? `- 联网补充的外部线索显示：${clipText(input.importedSearchDocuments[0]?.content ?? "", 260)}。` /* v8 ignore start */ /* v8 ignore stop */
-          : "- 若需要更像真人语感，建议补充公开讲话、采访、回忆录、旁人描述等材料。",
-        "",
-        "## 未确认点",
-        `- 当前仍需补充：${buildMissingInputsHint(input)}。`,
-        input.generationNotes.length > 0 ? input.generationNotes.map((note) => `- ${note}`).join("\n") : "- 若资料不足，后续小节会使用「基于现有资料的推断」进行扩写。",
-        "",
-        customSourceIndexMarkdown(input),
-        "",
-        urlDocumentContentMarkdown(input),
-        "",
-        localDocumentContentMarkdown(input),
-        "",
-        searchDocumentContentMarkdown(input),
-      ].join("\n")
-    case "02-conversations.md":
-      return [
-        `# ${input.name} - ${title}`,
-        "",
-        "## 说话节奏",
-        `- 基于现有资料推断，这个角色的语言节奏应围绕「${input.generationPrompt?.trim() || input.name}」展开，优先保持稳定语气、明确立场和可辨识的节奏。`,
-        `- 用户资料中的核心语料显示：${clipText(input.corpus?.trim() || "缺少直接对白素材，因此需要后续补充采访、对话摘录或公开讲话。", 240)}。`,
-        "",
-        "## 常用表达策略",
-        "- 平静场景：先给判断，再给理由，避免空泛抒情。",
-        "- 压迫场景：句子更短，语气更硬，优先表达底线与取舍。",
-        "- 亲近场景：保留角色核心气质，但会露出更细的情绪纹理和关系判断。",
-        "",
-        "## 冲突中的说话方式",
-        "- 不直接乱发火，而是先识别权力关系、利益位置和可承受代价。",
-        previousResearchFiles["01-writings.md"] /* v8 ignore start */ /* v8 ignore stop */
-          ? `- 结合公开资料可推断：${clipText(previousResearchFiles["01-writings.md"] ?? "", 220)}。` /* v8 ignore start */ /* v8 ignore stop */
-          : "- 当前资料不足，建议后续补充冲突语境下的原始表达样本。",
-        "",
-        "## 示例句式",
-        `- 「先把事情说清楚，再谈感情。」`,
-        `- 「我不是没看见，只是还没到该翻牌的时候。」`,
-        `- 「眼下最重要的，不是好不好听，而是能不能成。」`,
-      ].join("\n")
-    case "03-expression-dna.md":
-      return [
-        `# ${input.name} - ${title}`,
-        "",
-        "## 词汇偏好",
-        `- 重点围绕提示词「${input.generationPrompt?.trim() || input.name}」构造词汇域，优先保留身份、权力、关系、代价、边界等高辨识度词汇。`,
-        "",
-        "## 情绪显影",
-        "- 情绪不是直接喊出来，而是通过停顿、语序变化、措辞锋利度和信息选择显出来。",
-        "- 资料不足时，可先把情绪线索写成「克制 / 迟疑 / 冷硬 / 温吞 / 试探」等层次，而不是只写「强势」或「温柔」。",
-        "",
-        "## 叙事镜头感",
-        "- 适合抓取动作小细节、语气落点和他人反应来表现气场，而不是单靠概念形容词。",
-        previousResearchFiles["02-conversations.md"] /* v8 ignore start */ /* v8 ignore stop */
-          ? `- 对话方式可进一步支撑表达 DNA：${clipText(previousResearchFiles["02-conversations.md"] ?? "", 220)}。` /* v8 ignore start */ /* v8 ignore stop */
-          : "- 若后续补充更多对白，可继续把常见句式、停顿习惯和回避话题补全进来。",
-        "",
-        "## 表达禁区",
-        "- 不要把角色写成万能金句机器。",
-        "- 不要让角色在不符合身份和情境时突然使用完全陌生的话语系统。",
-      ].join("\n")
-    case "04-external-views.md":
-      return [
-        `# ${input.name} - ${title}`,
-        "",
-        "## 支持者视角",
-        "- 支持者通常更容易把角色的强势、克制、效率或承担解释成可靠与可托付。",
-        previousResearchFiles["01-writings.md"] /* v8 ignore start */ /* v8 ignore stop */
-          ? `- 可参考公开资料中的正面线索：${clipText(previousResearchFiles["01-writings.md"] ?? "", 220)}。` /* v8 ignore start */ /* v8 ignore stop */
-          : "- 当前缺少正面旁观材料，建议补充采访、回忆、评价和传记型资料。",
-        "",
-        "## 对手视角",
-        "- 对手更容易把同一套行为读成压迫、算计、冷酷、危险或难以预测。",
-        "- 在小说中可通过对手的戒备、误判、恐惧和反制动作来呈现这个视角。",
-        "",
-        "## 旁观者视角",
-        "- 旁观者评价往往最能体现「公共形象」，适合沉淀成角色出场时的第一印象。",
-        input.importedSearchDocuments.length > 0
-          ? `- AI 搜索补充的舆论线索：${clipText(input.importedSearchDocuments[0]?.snippet ?? "", 220)}。` /* v8 ignore start */ /* v8 ignore stop */
-          : "- 当前没有足够的外部评价样本，可先用「传闻、印象、风评、名声」来构建出场氛围。",
-        "",
-        "## 争议点",
-        "- 一个能支撑灵魂人物的角色，必须有可争议之处，而不是人人一致夸赞。",
-        "- 争议点通常来自手段与目标的张力、亲密关系中的伤害、以及公众形象与私下动机的落差。",
-      ].join("\n")
-    case "05-decisions.md":
-      return [
-        `# ${input.name} - ${title}`,
-        "",
-        "## 核心优先级",
-        "- 先判定当下要守住什么，再决定要牺牲什么。",
-        `- 提示词强调的价值焦点：${input.generationPrompt?.trim() || "未提供，需要从资料中继续归纳"}。`,
-        "",
-        "## 高压下的选择",
-        "- 压力越大，越会暴露真实优先级：保名声、保关系、保结果、保底线，还是保自己。",
-        previousResearchFiles["04-external-views.md"] /* v8 ignore start */ /* v8 ignore stop */
-          ? `- 外部评价能反推其决策代价：${clipText(previousResearchFiles["04-external-views.md"] ?? "", 220)}。` /* v8 ignore start */ /* v8 ignore stop */
-          : "- 当前资料不足，建议补充角色在危机、冲突、背叛或资源紧缺时的真实选择案例。",
-        "",
-        "## 典型取舍",
-        "- 在关系与结果冲突时，会先看长期后果还是眼前稳定。",
-        "- 在规则与情感冲突时，会先守秩序还是先保具体的人。",
-        "- 在信息不足时，更倾向试探、拖延、拍板，还是让别人先暴露。",
-        "",
-        "## 失败代价",
-        "- 这个角色最怕的失败，往往正是他做选择时最先防御的东西。",
-        "- 把失败代价写清楚，才能让灵魂人物在关键场景里做出有区分度的动作。",
-      ].join("\n")
-    case "06-timeline.md":
-      return [
-        `# ${input.name} - ${title}`,
-        "",
-        "## 起点",
-        `- 当前可确认的起点线索：${clipText(input.corpus?.trim() || "资料较少，建议补充出身、初始处境、最早的关键关系与欲望。", 220)}。`,
-        "",
-        "## 关键转折",
-        "- 把角色从旧状态推向新状态的事件，通常比外在履历更重要。",
-        input.importedSearchDocuments.length > 0
-          ? `- AI 搜索补充的关键事件线索：${clipText(input.importedSearchDocuments[0]?.content ?? "", 220)}。` /* v8 ignore start */ /* v8 ignore stop */
-          : "- 当前仍缺关键事件链条，建议继续补充大事件、失去、获得、关系破裂与立场变化。",
-        "",
-        "## 关系变化",
-        "- 时间线不只是事件顺序，更要写清楚每段关系什么时候发生方向性变化。",
-        previousResearchFiles["05-decisions.md"] /* v8 ignore start */ /* v8 ignore stop */
-          ? `- 决策记录可反推关系转折：${clipText(previousResearchFiles["05-decisions.md"] ?? "", 220)}。` /* v8 ignore start */ /* v8 ignore stop */
-          : "- 若资料缺少关系信息，可先记录「谁塑造了他、谁限制了他、谁让他改变」。",
-        "",
-        "## 未来可延展线索",
-        "- 为小说写作预留未完成的问题、未兑现的承诺、还没爆发的矛盾和可能回收的旧线索。",
-        "- 这部分不是编造事实，而是从现有资料中找「仍然能继续长」的钩子。",
-      ].join("\n")
-    default:
-      return `# ${input.name} - ${title}\n\n## 待补充\n- 当前阶段没有可用的默认模板。` /* v8 ignore start */ /* v8 ignore stop */
-  }
-}
-
 function buildSourceEvidenceList(input: CustomCharacterAuraGenerationInput): string {
   const lines: string[] = []
   if (input.corpus?.trim()) lines.push(`- 用户资料文本：${clipText(input.corpus.trim(), 180)}`)
@@ -1236,15 +1080,6 @@ function buildSourceEvidenceList(input: CustomCharacterAuraGenerationInput): str
     lines.push(`- AI 搜索 ${result.title}（${result.source}）：${clipText(result.snippet, 180)}`)
   }
   return lines.length > 0 ? lines.join("\n") : "- 当前没有可直接引用的资料，建议至少补充一段资料文本或几个可靠来源。"
-}
-
-function buildMissingInputsHint(input: CustomCharacterAuraGenerationInput): string {
-  const missing: string[] = []
-  if (!input.corpus?.trim()) missing.push("角色资料文本")
-  if (input.importedDocuments.length === 0 && splitSourceLines(input.localDocumentPaths).length > 0) missing.push("可读取的本地文档正文")
-  if (input.importedUrls.length === 0 && splitSourceLines(input.sourceUrls).length > 0) missing.push("可抓取的网页正文")
-  if (input.enableWebSearch && input.webSearchResults.length === 0) missing.push("可用的 AI 搜索结果")
-  return missing.length > 0 ? missing.join("、") : "更多可核实的公开经历、对话样本和时间线证据"
 }
 
 function buildAuraSynthesisPrompt(

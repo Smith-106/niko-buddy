@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 5751,
-  "loc": 360577
+  "edges": 5752,
+  "loc": 361038
  },
  "modules": [
   {
@@ -6460,7 +6460,7 @@
   {
    "p": "src/components/settings/sections/maintenance-section.tsx",
    "s": 16,
-   "l": 858,
+   "l": 857,
    "r": true,
    "o": false,
    "x": false,
@@ -12087,7 +12087,7 @@
   {
    "p": "src/lib/novel/character-aura.ts",
    "s": 3,
-   "l": 1922,
+   "l": 1757,
    "r": true,
    "o": false,
    "x": false,
@@ -12098,6 +12098,7 @@
     484,
     559,
     641,
+    643,
     646,
     791,
     834,
@@ -14679,7 +14680,7 @@
   {
    "p": "src/lib/novel/index.ts",
    "s": 18,
-   "l": 26,
+   "l": 653,
    "r": true,
    "o": false,
    "x": false,
