@@ -15,7 +15,7 @@
  * 载荷），由调用方决定 UI 反馈，保证 toast 文案仍是原始错误消息。
  */
 
-import type { NovelConfig } from "@/stores/wiki-store"
+import type { NovelConfig } from "@/types/app-config"
 import { saveNovelConfig } from "@/lib/project-store"
 import { toErrorMessage } from "@/lib/utils"
 

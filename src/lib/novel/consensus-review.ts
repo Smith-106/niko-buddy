@@ -1,4 +1,5 @@
-import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import type { ContextPack } from "@/lib/novel/context-engine"
 import { streamChat, combineAbortSignals, isRequestCancelledError, type ChatMessage } from "@/lib/llm-client"
 import {
@@ -18,7 +19,7 @@ import { getNovelRoleTemperature, type NovelRoleTemperatureKey } from "./model-r
 import { resolveTaskExtraPrompt } from "./task-customization"
 import { appendTaskExtraSection } from "./deep-chapter-prompts"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { useWikiStore } from "@/stores/wiki-store"
+
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 
 /**
@@ -116,7 +117,7 @@ async function debateCall(
     combineAbortSignals(signal, AbortSignal.timeout(120000)),
     {
       temperature: getNovelRoleTemperature(roleKey),
-      reasoning: { mode: (novelConfig ?? useWikiStore.getState().novelConfig).reviewReasoningEffort ?? "high" },
+      reasoning: { mode: (novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort ?? "high" },
       utilityRole: "review",
       jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
       ...(promptCacheKey ? { promptCacheKey } : {}),

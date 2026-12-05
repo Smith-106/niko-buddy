@@ -1,4 +1,5 @@
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { streamChat, getLlmRequestTraceSnapshot, subscribeLlmRequestTrace, isRequestCancelledError, setMetricsFilePath, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
 import {
   LlmRequestTraceCollector,
@@ -9,7 +10,7 @@ import {
 } from "@/lib/llm-request-trace"
 import { logger, setLogTraceId, toErrorMessage } from "@/lib/utils"
 import { resolveOptionalRoleModel } from "./model-resolver"
-import { useWikiStore } from "@/stores/wiki-store"
+
 import {
   buildContextPack,
   contextPackToPrompt,
@@ -107,7 +108,7 @@ export interface DeepChapterGenerationInput {
    * Type is NovelConfig (store state declares it non-optional, default
    * DEFAULT_NOVEL_CONFIG), so callers always supply a concrete value.
    */
-  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"]
+  novelConfig: NovelConfig
   /**
    * Medium-deepen residual hooks (fail-open). Omitting all residual fields leaves
    * the normal draft / Track A path unchanged. When residualOverallMedian is set
@@ -328,12 +329,10 @@ export const DEFAULT_DEEP_CHAPTER_DEPS: DeepChapterGenerationDeps = {
   },
 }
 
-
 // DEBT-20260824-T24-02 偿还：本地硬编码集已迁移到 review-adapter.resolveReviewGateKey
 // （GATE_MAPPING 唯一真源），保留以下引用锚点防止遗留 import 被误删。
 // CONSISTENCY_REVIEW_TYPES / ANTI_AI_REVIEW_TYPES 已删除，resolveDecisionGateKey
 // 现在委托给 review-adapter 的 resolveReviewGateKey。
-
 
 // ── route-shell 子模块（M8-2 增量切片）─────────────────────────
 // T10 route 薄壳 + role→model 解析 + route-runtime 纯函数已抽离到
@@ -359,7 +358,6 @@ export {
   stageShortLabelForDisplay,
 } from "./deep-chapter-route-shell"
 export type { DeepChapterRouteRuntime } from "./deep-chapter-route-shell"
-
 
 // ── 决策门子模块（arch-risk W4 god-object 拆分）─────────────────────────
 // DeepChapterDecisionGate*/buildDecisionGates/collect*Issues/createEmpty* 已抽离
@@ -1250,7 +1248,7 @@ export async function runDeepChapterGeneration(
 function runPreWriteOutlineThrillSoftGate(
   outlinePrompt: string,
   chapterNumber: number | undefined,
-  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  novelConfig: NovelConfig,
   callbacks: DeepChapterGenerationCallbacks,
 ): NovelReviewResult[] {
   if (novelConfig.outlineThrillSoftGateEnabled === false) return []
@@ -1263,7 +1261,7 @@ function runPreWriteOutlineThrillSoftGate(
       outlineText,
       chapterNumber,
     )
-    const ackMap = useWikiStore.getState().thrilSoftGateAcknowledgedByChapter
+    const ackMap = getWikiStorePort().getState().thrilSoftGateAcknowledgedByChapter
     const acknowledged = isThrillSoftGateAcknowledged(ackMap, chapterNumber)
     const thinking = formatThrillSoftGateThinkingWithAck(results, acknowledged)
     callbacks.onThinking?.(formatStageThinking("阶段1.2：大纲 thril 软门", thinking))
@@ -1292,7 +1290,7 @@ async function runPostDraftStateDeltaLightCheck(
   projectPath: string,
   draftContent: string,
   chapterNumber: number | undefined,
-  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  novelConfig: NovelConfig,
   callbacks: DeepChapterGenerationCallbacks,
 ): Promise<NovelReviewResult[]> {
   if (novelConfig.stateDeltaLightCheckEnabled === false) return []
@@ -1372,7 +1370,7 @@ async function runPostDraftStateDeltaLightCheck(
 async function runPreviousChaptersAnalysis(
   input: DeepChapterGenerationInput,
   writingConfig: LlmConfig,
-  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  novelConfig: NovelConfig,
   resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
   callbacks: DeepChapterGenerationCallbacks,
   signal?: AbortSignal,

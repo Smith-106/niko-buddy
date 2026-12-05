@@ -24,7 +24,7 @@ import type {
   CanonUpsertEntitiesResponse,
   CanonWriteResponse,
   RawCanonEdge,
-} from "@/lib/novel"
+} from "@/types/canon-wire"
 
 export type {
   CanonArcClosureDto,
@@ -45,7 +45,7 @@ export type {
   RawCanonEdge,
 }
 
-/** 边类别 DTO（对齐 Rust `EdgeKind` snake_case 序列化，同源复用 `@/lib/novel`）。 */
+/** 边类别 DTO（对齐 Rust `EdgeKind` snake_case 序列化，同源复用 `@/types/canon-wire`）。 */
 export type CanonEdgeKindDto = CanonEdgeKind
 
 /** 事实认知模态 DTO（对齐 Rust `Modality` snake_case 序列化，同源复用 `@/lib/novel`）。 */

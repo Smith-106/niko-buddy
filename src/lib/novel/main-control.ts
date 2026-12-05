@@ -17,7 +17,8 @@ import type { AgentActivityEvent, AgentConfig, AgentMessage, AgentRunCallbacks, 
 import type { QualityToolDeps } from "@/lib/agent/tools/score-chapter"
 import type { RunChapterWorkflowFallbackContext, RunDeepChapterGeneration } from "@/lib/agent/tools/run-chapter-workflow"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { getOutlineChatStorePort } from "./host-port"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import type { BuildContextOptions } from "./context-engine-types"
 import type { StageJournalRuntime } from "./stage-output-journal"
@@ -40,7 +41,7 @@ import {
   type MainControlToolMaskProfile,
   type NovelTaskIntent,
 } from "./task-router"
-import { useOutlineChatStore } from "@/stores/outline-chat-store"
+
 import { toErrorMessage } from "@/lib/utils"
 import { loadDeAiSkillConfig, type DeAiSkillConfig } from "./de-ai-skill-library"
 import { loadUserSkillConfig, resolveEnabledWritingSkills } from "./user-skill-store"
@@ -446,10 +447,10 @@ export function parseDraftReceipts(texts: readonly string[]): MainControlDraft[]
 export async function loadOutlineConversations(): Promise<
   { id: string; title: string; messages: { role: string; content: string }[] }[]
 > {
-  if (!useOutlineChatStore.getState().loaded) {
-    await useOutlineChatStore.getState().loadFromDisk()
+  if (!getOutlineChatStorePort().getState().loaded) {
+    await getOutlineChatStorePort().getState().loadFromDisk()
   }
-  return useOutlineChatStore.getState().conversations.map((conv) => ({
+  return getOutlineChatStorePort().getState().conversations.map((conv) => ({
     id: conv.id,
     title: conv.title,
     messages: conv.messages.map((message) => ({ role: message.role, content: message.content })),

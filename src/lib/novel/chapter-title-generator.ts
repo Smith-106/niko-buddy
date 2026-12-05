@@ -1,4 +1,4 @@
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
 import { isRichChapterTitle, resolveChapterTitle } from "./chapter-typography"
 import { toErrorMessage } from "@/lib/utils"

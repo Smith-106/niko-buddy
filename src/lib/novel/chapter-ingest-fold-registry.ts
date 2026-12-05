@@ -28,7 +28,8 @@
 import { createDirectory, deleteFile, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { listEntityFiles } from "./entity-subdir-resolver"
 import { isMissingFile } from "./chapter-ingest-snapshot-io"
 import { writeSnapshotToWiki } from "./graph-adapter"
@@ -294,7 +295,7 @@ export async function rebuildFromCommittedSnapshot(projectPath: string, latestSn
   // the summary is the canonical re-embeddable text — P1-IMP-12 契约常量
   // REBUILD_REEMBED_SOURCE.)
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
-  const embCfg = options.embeddingConfig ?? useWikiStore.getState().embeddingConfig
+  const embCfg = options.embeddingConfig ?? getWikiStorePort().getState().embeddingConfig
   if (embCfg.enabled && embCfg.model) {
     try {
       const { embedPage } = await import("@/lib/embedding")

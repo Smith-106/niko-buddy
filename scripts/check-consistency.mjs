@@ -1202,7 +1202,22 @@ export function main(argv = process.argv.slice(2)) {
       record("views/union", false, ["wiki-store.ts 未找到 activeView 联合类型"])
       return
     }
-    const union = [...new Set(unionSource[1].match(/"([^"]+)"/g).map((s) => s.slice(1, -1)))]
+    let unionExpr = unionSource[1]
+    if (/\bAppActiveView\b/.test(unionExpr)) {
+      const appConfigTypes = readFileSync(join(SRC, "types/app-config.ts"), "utf8")
+      const extracted = appConfigTypes.match(/export type AppActiveView\s*=([\s\S]*?)(?:\r?\n\s*\r?\n|\r?\nexport |\r?\ninterface |\r?\ntype |$)/)
+      if (!extracted) {
+        record("views/union", false, ["types/app-config.ts 未找到 AppActiveView 联合类型"])
+        return
+      }
+      unionExpr = extracted[1]
+    }
+    const matchedLiterals = unionExpr.match(/"([^"]+)"/g)
+    if (!matchedLiterals || matchedLiterals.length === 0) {
+      record("views/union", false, ["activeView 未解析到任何视图字面量"])
+      return
+    }
+    const union = [...new Set(matchedLiterals.map((s) => s.slice(1, -1)))]
     const contentArea = stripComments(readFileSync(join(SRC, "components/layout/content-area.tsx"), "utf8"))
     // 引号风格不构成豁免：单引号 case 躲过门禁就等于门禁在说谎
     const cases = new Set(

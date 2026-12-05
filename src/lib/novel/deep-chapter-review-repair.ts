@@ -81,10 +81,7 @@ import { emitPipelineStageEvent } from "./pipeline-event-recorder"
 import { detectStage6MetaCommentaryLeak } from "./document-quality-gate"
 import { evaluateRevisionVerdictGuard } from "./revision-verdict-guard"
 import { resolveVoiceprintBaseline, type VoiceprintBaselineResult } from "./voiceprint-baseline-resolver"
-import {
-  LlmConfig,
-  useWikiStore,
-} from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import type {
   DeepChapterDecisionGates,
   DeepChapterGenerationCallbacks,
@@ -293,7 +290,7 @@ function runStage5VerdictGuard(
 
 export async function runReviewAndRepair(
   input: DeepChapterGenerationInput,
-  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  novelConfig: NovelConfig,
   deps: DeepChapterGenerationDeps,
   signal: AbortSignal | undefined,
   callbacks: DeepChapterGenerationCallbacks,

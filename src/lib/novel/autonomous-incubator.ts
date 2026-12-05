@@ -25,8 +25,9 @@ import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, streamChat } from "@/lib/llm-client"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
-import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
-import { DEFAULT_NOVEL_CONFIG } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
+
 import {
   runAutonomousDraftCampaign,
   type CampaignReport,

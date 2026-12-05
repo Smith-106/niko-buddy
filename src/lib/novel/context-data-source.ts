@@ -1,6 +1,6 @@
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { ContextBudget } from "@/lib/context-budget"
-import type { EmbeddingConfig, LlmConfig, NovelConfig, RerankConfig, RevisionFeedbackWindowConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, NovelConfig, RerankConfig, RevisionFeedbackWindowConfig } from "@/types/app-config"
 import type { ChapterSnapshot } from "./chapter-ingest"
 
 /**

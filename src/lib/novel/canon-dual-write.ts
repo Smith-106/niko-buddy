@@ -17,7 +17,8 @@ import {
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { splitJsonlLines, writeJsonlWithRotation, type JsonlRotationOptions } from "./jsonl-rotation"
 import { normalizePath } from "@/lib/path-utils"
-import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { computeCheckpointDigestOf } from "./checkpoint-digest"
 import { twoPhaseReconcile } from "./canon-reconcile"
 import { enrichCanonEntitiesWithEmbeddings } from "./canon-entity-embedding"
@@ -449,14 +450,13 @@ export function parentDir(p: string): string {
 /** 写前 gate 模式读取：读取 NovelConfig.preWriteGateMode，缺省/异常回退 warn。 */
 export function resolvePreWriteGateMode(): PreWriteGateMode {
   try {
-    const mode = useWikiStore.getState().novelConfig.preWriteGateMode
+    const mode = getWikiStorePort().getState().novelConfig.preWriteGateMode
     return mode === "block" ? "block" : DEFAULT_PRE_WRITE_GATE_MODE
   } catch {
     // store 不可用 (非 UI 环境/早期启动) → fail-safe 回退 warn, 不阻断写可用性
     return DEFAULT_PRE_WRITE_GATE_MODE
   }
 }
-
 
 function isCanonEdgeKind(value: unknown): value is CanonEdgeKind {
   return typeof value === "string" && (CANON_EDGE_KINDS as readonly string[]).includes(value)

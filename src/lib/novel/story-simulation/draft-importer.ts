@@ -47,7 +47,7 @@ export async function importDraftToChapters(
     /** 保留历史选项签名；Draft-first 下禁止采纳前摄取，开启时仅记录延期告警 */
     autoIngest?: boolean
     /** 保留历史选项签名 */
-    llmConfig?: import("@/stores/wiki-store").LlmConfig
+    llmConfig?: import("@/types/app-config").LlmConfig
   },
 ): Promise<ImportResult> {
   const pp = normalizePath(projectPath)

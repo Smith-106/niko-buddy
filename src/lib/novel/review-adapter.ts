@@ -1,7 +1,8 @@
 import { streamChat, extractJsonArraySpan, parseJsonResponseWithGate, SalvageGateError, type GateLevel, type GateValidatedPayload, type StreamCallbacks } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import type { ChatMessage } from "@/lib/llm-providers"
-import { useWikiStore, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { getOutputLanguage, buildLanguageReminder } from "@/lib/output-language"
 import { logger, toErrorMessage, validateSeverity } from "@/lib/utils"
 import { buildContextPack, type ContextPack } from "./context-engine"
@@ -756,7 +757,7 @@ export async function reviewChapter(
 
   if (signal?.aborted) throw new Error("已停止生成")
 
-  const novelMode = options.novelMode ?? useWikiStore.getState().novelMode
+  const novelMode = options.novelMode ?? getWikiStorePort().getState().novelMode
   if (!novelMode) return []
 
   // W1-03 门控优先级守恒（Consistency P0 > Anti-AI P1 > Quality P2）：经 rule-stack 短路与归位。
@@ -774,8 +775,8 @@ export async function reviewChapter(
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store（向后兼容）
   // 零 LLM 降级：无可用 LLM 时仍保留已完成的前置 P0/P1 机械层结果，不调用 streamChat 或 onSemanticReviewCompleted。
   const llmConfig = resolveNovelModel(
-    options.llmConfig ?? useWikiStore.getState().llmConfig,
-    options.novelConfig ?? useWikiStore.getState().novelConfig,
+    options.llmConfig ?? getWikiStorePort().getState().llmConfig,
+    options.novelConfig ?? getWikiStorePort().getState().novelConfig,
     "canon_audit",
   )
   if (!hasUsableLlm(llmConfig)) {
@@ -822,10 +823,10 @@ export async function reviewChapter(
   const langReminder = buildLanguageReminder(outputLang)
   // 审稿 reasoning 档位可配置（默认 high）；下调可省审稿推理 Token。
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
-  const reviewReasoningEffort = options.novelConfig?.reviewReasoningEffort ?? useWikiStore.getState().novelConfig.reviewReasoningEffort ?? "high"
+  const reviewReasoningEffort = options.novelConfig?.reviewReasoningEffort ?? getWikiStorePort().getState().novelConfig.reviewReasoningEffort ?? "high"
   // 阶段墙钟上限与 reasoning 档同一条 DI 规则：调用方传了用传递的，否则读 store。
   const reviewStageTimeoutMs = clampReviewStageTimeoutMs(
-    options.novelConfig?.reviewStageTimeoutMs ?? useWikiStore.getState().novelConfig.reviewStageTimeoutMs,
+    options.novelConfig?.reviewStageTimeoutMs ?? getWikiStorePort().getState().novelConfig.reviewStageTimeoutMs,
   )
 
   const systemPrompt = await resolvePromptOverrideTemplate(

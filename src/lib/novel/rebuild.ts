@@ -14,7 +14,8 @@ import { computeCheckpointDigest } from "./checkpoint-digest"
 import { flattenMdFilesBase } from "./chapter-utils"
 import { snapshotHistoryDir, snapshotJsonPath } from "./snapshot-paths"
 import { LEDGER_SCHEMA_VERSION, loadProjectionStatusLedger } from "./projection-status-ledger"
-import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { toErrorMessage } from "@/lib/utils"
 
 export interface RebuildProgress {
@@ -120,7 +121,7 @@ export async function rebuildAllSnapshots(
   options: { novelMode?: boolean } = {},
 ): Promise<{ success: number; failed: number; errors: string[]; outcomes: RebuildSnapshotOutcome[] }> {
   const pp = normalizePath(projectPath)
-  const novelMode = options.novelMode ?? useWikiStore.getState().novelMode
+  const novelMode = options.novelMode ?? getWikiStorePort().getState().novelMode
   if (!novelMode) {
     return { success: 0, failed: 0, errors: ["小说模式未开启"], outcomes: [] }
   }
@@ -265,7 +266,7 @@ export async function rebuildVectorIndex(
   embCfg?: EmbeddingConfig,
 ): Promise<{ indexed: number; errors: string[] }> {
   const pp = normalizePath(projectPath)
-  const embCfgResolved = embCfg ?? useWikiStore.getState().embeddingConfig
+  const embCfgResolved = embCfg ?? getWikiStorePort().getState().embeddingConfig
 
   if (!embCfgResolved.enabled || !embCfgResolved.model) {
     return { indexed: 0, errors: ["向量嵌入未启用或未配置模型"] }

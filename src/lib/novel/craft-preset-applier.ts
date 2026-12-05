@@ -18,7 +18,8 @@
 import { createDirectory, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
-import { DEFAULT_NOVEL_CONFIG, type NovelConfig } from "@/stores/wiki-store"
+import type { NovelConfig } from "@/types/app-config"
+import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import {
   BOOK_RULES_FILE,
   BOOK_RULES_SCHEMA_VERSION,

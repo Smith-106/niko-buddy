@@ -154,7 +154,11 @@ export default defineConfig(async () => ({
     // Loads .env.test.local into process.env for real-LLM tests.
     // The loader itself is a no-op if the file is absent, so this is
     // safe to keep on for every test run.
-    setupFiles: ["./src/test-helpers/load-test-env.ts", "./src/test-helpers/setup-i18n-mock.ts"],
+    setupFiles: [
+      "./src/test-helpers/load-test-env.ts",
+      "./src/test-helpers/setup-i18n-mock.ts",
+      "./src/test-helpers/setup-novel-host.ts",
+    ],
     // R2-E01: 三组设置组件并发竞态已根治，摘除过期 CI retry: 2，保持确定性 loud fail。
     retry: 0,
     // T18 barrel 收口（2026-09-08）：单入口 barrel 使「首个动态 import」的冷加载

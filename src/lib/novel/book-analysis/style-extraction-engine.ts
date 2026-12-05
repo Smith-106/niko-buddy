@@ -6,7 +6,7 @@
  * 生成端只消费蒸馏后的 constitution + samples（见 writing-style-store），
  * 绝不在生成时加载整本原文。
  */
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { readFile, writeFile } from "@/commands/fs"
 import { joinPath } from "@/lib/path-utils"
 import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"

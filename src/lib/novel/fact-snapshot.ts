@@ -6,7 +6,8 @@ import {
 import { resolveCanonicalName } from "./character-cognition"
 import type { NameAliasMap } from "./book-analysis/types"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { useWikiStore, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 
 export interface FactCheckResult {
   severity: "blocking" | "high" | "medium" | "low"
@@ -559,7 +560,7 @@ export async function verifyFactCheckLlm(
     let llmConfigArg: LlmConfig | undefined = injectedStore?.llmConfig
     let novelConfigArg: NovelConfig | undefined = injectedStore?.novelConfig
     if (llmConfigArg === undefined || novelConfigArg === undefined) {
-      const state = useWikiStore.getState()
+      const state = getWikiStorePort().getState()
       if (llmConfigArg === undefined) llmConfigArg = state.llmConfig
       if (novelConfigArg === undefined) novelConfigArg = state.novelConfig
     }

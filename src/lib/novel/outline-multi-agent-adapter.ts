@@ -8,7 +8,7 @@
  */
 import { streamChat, type StreamCallbacks } from "@/lib/llm-client"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { runDeepOutlineGeneration } from "./deep-outline-generation"
 import {
   buildBoundedSubAgentMergePayload,

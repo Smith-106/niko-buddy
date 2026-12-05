@@ -1,10 +1,9 @@
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { formatStageThinking, ensureString } from "./chapter-utils"
 import { resolveTaskExtraPrompt } from "./task-customization"
 import { appendTaskExtraSection } from "./deep-chapter-prompts"
-import type { NovelConfig } from "@/stores/wiki-store"
 
 // PAT-G2 mirror of deep-chapter-generation.ts F-4: throttle onUpdate so it
 // does not pass the entire growing content string to the caller on every

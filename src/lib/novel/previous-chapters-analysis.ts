@@ -1,4 +1,4 @@
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { readFile } from "@/commands/fs"
 import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } from "@/lib/llm-client"
 import { logger, toErrorMessage } from "@/lib/utils"

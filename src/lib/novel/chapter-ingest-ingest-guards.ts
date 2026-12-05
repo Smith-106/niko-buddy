@@ -17,7 +17,8 @@
 import { listDirectory, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { useWikiStore, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { computeCheckpointDigest } from "./checkpoint-digest"
 import { isChapterPage, isFinalChapter, parseChapterNumber } from "./chapter-meta"
@@ -133,11 +134,11 @@ export async function resolveIngestTarget(
 ): Promise<IngestTarget> {
   const pp = normalizePath(projectPath)
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store（向后兼容）
-  const novelMode = options.novelMode ?? useWikiStore.getState().novelMode
+  const novelMode = options.novelMode ?? getWikiStorePort().getState().novelMode
   if (!novelMode) return reject()
 
-  const llmConfig = options.llmConfig ?? useWikiStore.getState().llmConfig
-  const novelConfig = options.novelConfig ?? useWikiStore.getState().novelConfig
+  const llmConfig = options.llmConfig ?? getWikiStorePort().getState().llmConfig
+  const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
   // 使用 resolveNovelModel 正确解析提取模型（含供应商配置切换）
   const runtimeLlmConfig = resolveNovelModel(llmConfig, novelConfig, "extract")
   if (checks.requireExtractionModel !== false && !hasUsableLlm(runtimeLlmConfig)) return reject("no_llm")

@@ -7,7 +7,7 @@
  */
 
 import { combineAbortSignals } from "@/lib/llm-client"
-import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { formatStageThinking } from "./chapter-utils"
 import type { ContextPack } from "./context-engine"
 import { runBookRulesMechanicalPreflight } from "./book-rules"

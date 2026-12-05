@@ -32,7 +32,7 @@
  */
 
 import i18n from "@/i18n"
-import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { buildContextPack, type ContextPack } from "./context-engine"
 
 import { resolveChapterLengthSpec } from "./deep-chapter-prompts"

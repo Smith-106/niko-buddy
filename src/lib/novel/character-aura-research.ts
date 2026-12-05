@@ -5,7 +5,7 @@
 import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
 import { resolveDefaultModel } from "@/lib/novel/model-resolver"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getWikiStorePort } from "./host-port"
 import type {
   AuraWorkflowStage,
   CustomCharacterAuraGenerationInput,
@@ -61,7 +61,7 @@ export async function buildAuraResearchStage(
   injectedConfig: AuraInjectedConfig = {},
 ): Promise<string> {
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
-  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? useWikiStore.getState().llmConfig)
+  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? getWikiStorePort().getState().llmConfig)
   if (hasUsableLlm(llmConfig)) {
     try {
       const raw = await runAuraModelPrompt(
@@ -83,7 +83,7 @@ export async function synthesizeCustomAuraFields(
   injectedConfig: AuraInjectedConfig = {},
 ): Promise<CustomAuraGeneratedFields> {
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
-  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? useWikiStore.getState().llmConfig)
+  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? getWikiStorePort().getState().llmConfig)
   if (hasUsableLlm(llmConfig)) {
     try {
       const raw = await runAuraModelPrompt(
@@ -106,7 +106,7 @@ async function runAuraModelPrompt(
   signal?: AbortSignal,
 ): Promise<string> {
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
-  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? useWikiStore.getState().llmConfig)
+  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? getWikiStorePort().getState().llmConfig)
   let result = ""
   let streamError: Error | null = null
   const messages: ChatMessage[] = [

@@ -19,7 +19,7 @@ import {
   streamChat,
   type StreamCallbacks,
 } from "@/lib/llm-client"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { normalizePath } from "@/lib/path-utils"
 import {
   loadNovelDraftArtifact,

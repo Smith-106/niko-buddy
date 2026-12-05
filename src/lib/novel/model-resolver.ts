@@ -1,4 +1,5 @@
-import { useWikiStore, type LlmConfig, type NovelConfig, type ProviderOverride, type ProviderConfigs } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig, ProviderConfigs, ProviderOverride } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
 
@@ -90,11 +91,11 @@ export interface ModelResolverStoreSnapshot {
 export function resolveDefaultModel(baseConfig: LlmConfig, storeSnapshot?: ModelResolverStoreSnapshot): LlmConfig {
   const { providerConfigs, defaultLlmModel, aiChatModel } = storeSnapshot
     ? {
-        providerConfigs: storeSnapshot.providerConfigs ?? useWikiStore.getState().providerConfigs,
-        defaultLlmModel: storeSnapshot.defaultLlmModel ?? useWikiStore.getState().defaultLlmModel,
-        aiChatModel: storeSnapshot.aiChatModel ?? useWikiStore.getState().aiChatModel,
+        providerConfigs: storeSnapshot.providerConfigs ?? getWikiStorePort().getState().providerConfigs,
+        defaultLlmModel: storeSnapshot.defaultLlmModel ?? getWikiStorePort().getState().defaultLlmModel,
+        aiChatModel: storeSnapshot.aiChatModel ?? getWikiStorePort().getState().aiChatModel,
       }
-    : useWikiStore.getState()
+    : getWikiStorePort().getState()
   const targetModel = defaultLlmModel?.trim() || aiChatModel?.trim()
   if (targetModel) {
     return resolveModelConfig(targetModel, baseConfig, providerConfigs)
@@ -121,11 +122,11 @@ export function resolveNovelModel(
 
   const { providerConfigs, defaultLlmModel, aiChatModel } = storeSnapshot
     ? {
-        providerConfigs: storeSnapshot.providerConfigs ?? useWikiStore.getState().providerConfigs,
-        defaultLlmModel: storeSnapshot.defaultLlmModel ?? useWikiStore.getState().defaultLlmModel,
-        aiChatModel: storeSnapshot.aiChatModel ?? useWikiStore.getState().aiChatModel,
+        providerConfigs: storeSnapshot.providerConfigs ?? getWikiStorePort().getState().providerConfigs,
+        defaultLlmModel: storeSnapshot.defaultLlmModel ?? getWikiStorePort().getState().defaultLlmModel,
+        aiChatModel: storeSnapshot.aiChatModel ?? getWikiStorePort().getState().aiChatModel,
       }
-    : useWikiStore.getState()
+    : getWikiStorePort().getState()
 
   const taskModel = modelMap[taskType]
   if (!taskModel) {
@@ -183,8 +184,8 @@ export function resolveConsensusModels(
     return [resolveNovelModel(llmConfig, novelConfig, "review", storeSnapshot)]
   }
   const { providerConfigs } = storeSnapshot
-    ? { providerConfigs: storeSnapshot.providerConfigs ?? useWikiStore.getState().providerConfigs }
-    : { providerConfigs: useWikiStore.getState().providerConfigs }
+    ? { providerConfigs: storeSnapshot.providerConfigs ?? getWikiStorePort().getState().providerConfigs }
+    : { providerConfigs: getWikiStorePort().getState().providerConfigs }
   const resolved = cleaned.map((model) => resolveModelConfig(model, llmConfig, providerConfigs))
   return resolved.length > 0 ? resolved : [llmConfig]
 }

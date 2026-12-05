@@ -13,7 +13,8 @@
 import { deleteFile, fileExists, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { useWikiStore, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { getOutputLanguage, buildLanguageReminder } from "@/lib/output-language"
 import {
   combineAbortSignals,
@@ -472,7 +473,7 @@ async function restoreSnapshotHistoryUnlocked(
   clearTemporalFactsCache(pp)
   clearGraphCache()
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入 callback 优先, 缺省回退 store。
-  const bump = onDataVersionBump ?? (() => useWikiStore.getState().bumpDataVersion())
+  const bump = onDataVersionBump ?? (() => getWikiStorePort().getState().bumpDataVersion())
   bump()
   return restoredCurrent
 }
@@ -713,7 +714,7 @@ async function deleteChapterSnapshotsUnlocked(
   clearGraphCache()
   clearTemporalFactsCache(pp)
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入 callback 优先, 缺省回退 store。
-  const bump = onDataVersionBump ?? (() => useWikiStore.getState().bumpDataVersion())
+  const bump = onDataVersionBump ?? (() => getWikiStorePort().getState().bumpDataVersion())
   bump()
   return { deleted: true, preDeleteSnapshotRaw }
 }

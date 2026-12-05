@@ -30,8 +30,9 @@ import {
   type DeduplicateRetrievalOptions,
 } from "./retrieval-source-pipeline"
 import type { NovelSearchResult } from "./search-adapter"
-import { SEARCH_RECIPE_IDS, isSearchRecipeId } from "@/stores/wiki-store"
-import type { SearchRecipeId } from "@/stores/wiki-store"
+import type { SearchRecipeId } from "@/types/app-config"
+import { SEARCH_RECIPE_IDS, isSearchRecipeId } from "@/lib/novel-config-defaults"
+
 import { logger } from "@/lib/utils"
 import { isBareChapterLabel, isRichChapterTitle, parseChapterOrdinal } from "./chapter-typography"
 import { isDraftChapterFile } from "./chapter-utils"

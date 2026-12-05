@@ -12,7 +12,7 @@
  */
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { isAiWorkflowMode } from "@/lib/agent/workflow-mode"
-import type { NovelConfig } from "@/stores/wiki-store-config"
+import type { NovelConfig } from "@/types/app-config"
 import type { NovelSkillHook, NovelSkillStage } from "./novel-skill-hooks"
 import { createAtomicJsonStore } from "./projection-store"
 import { applyWorkflowModeDepth } from "./workflow-mode-depth"

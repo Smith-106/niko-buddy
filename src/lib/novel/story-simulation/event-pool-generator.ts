@@ -1,6 +1,6 @@
 import { streamChat } from "@/lib/llm-client"
 import { toErrorMessage } from "@/lib/utils"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import type { ChatMessage } from "@/lib/llm-client"
 
 export type EventStage = "setup" | "rising" | "climax" | "resolution"

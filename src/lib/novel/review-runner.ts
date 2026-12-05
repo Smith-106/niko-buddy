@@ -15,21 +15,21 @@
  * MIT License — independently implemented.
  */
 import { logger, toErrorMessage } from "@/lib/utils"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getWikiStorePort, type NovelWikiStatePort } from "./host-port"
 
 export interface ReviewRunStoreActions {
-  setReviewRun: Pick<ReturnType<typeof useWikiStore.getState>, "setReviewRun">["setReviewRun"]
-  finishReviewRun: Pick<ReturnType<typeof useWikiStore.getState>, "finishReviewRun">["finishReviewRun"]
-  getReviewRun: () => ReturnType<typeof useWikiStore.getState>["reviewRun"]
+  setReviewRun: NovelWikiStatePort["setReviewRun"]
+  finishReviewRun: NovelWikiStatePort["finishReviewRun"]
+  getReviewRun: () => NovelWikiStatePort["reviewRun"]
 }
 
 /** DI 三行回退收敛：注入优先，缺省回退 useWikiStore（向后兼容）。 */
 export function resolveReviewRunActions(storeActions?: ReviewRunStoreActions): ReviewRunStoreActions {
   return {
-    setReviewRun: storeActions?.setReviewRun ?? ((r) => useWikiStore.getState().setReviewRun(r)),
+    setReviewRun: storeActions?.setReviewRun ?? ((r) => getWikiStorePort().getState().setReviewRun(r)),
     finishReviewRun:
-      storeActions?.finishReviewRun ?? ((id, r) => useWikiStore.getState().finishReviewRun(id, r)),
-    getReviewRun: storeActions?.getReviewRun ?? (() => useWikiStore.getState().reviewRun),
+      storeActions?.finishReviewRun ?? ((id, r) => getWikiStorePort().getState().finishReviewRun(id, r)),
+    getReviewRun: storeActions?.getReviewRun ?? (() => getWikiStorePort().getState().reviewRun),
   }
 }
 

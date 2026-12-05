@@ -1,7 +1,7 @@
 import type { CharacterAura } from "@/lib/novel/character-aura"
 import type { CognitionState } from "@/lib/novel/character-cognition"
 import type { ForeshadowingStore } from "@/lib/novel/foreshadowing-tracker"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 
 // ── 仿真模式 ──
 export type SimulationMode = "event-driven" | "free-emergence" | "decision-tree" | "hybrid"

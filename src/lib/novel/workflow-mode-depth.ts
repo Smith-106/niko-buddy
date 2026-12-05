@@ -1,5 +1,5 @@
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-import type { NovelConfig } from "@/stores/wiki-store-config"
+import type { NovelConfig } from "@/types/app-config"
 
 /**
  * DEBT-20261108-01：把工作流档位（`workflowMode`）映射成深章管线的**真实**深度开关。

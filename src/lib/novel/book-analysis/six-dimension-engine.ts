@@ -12,7 +12,7 @@
  * 进度回调单位：1/6/7
  */
 
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import type {
   AnalysisDepth,
   ExtractedCharacter,

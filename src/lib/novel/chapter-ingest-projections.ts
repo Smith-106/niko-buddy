@@ -21,7 +21,8 @@
 import { readFile } from "@/commands/fs"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { logger, toErrorMessage } from "@/lib/utils"
-import { useWikiStore } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { writePatchFieldsToWiki, writeSnapshotToWiki } from "./graph-adapter"
 import { buildAliasMapsFromSnapshot } from "./chapter-snapshot-normalize"
 import { shouldRebuildCommunitySummaries, generateCommunitySummaries } from "./community-summary"
@@ -39,7 +40,7 @@ import {
   withProjectionStoreWriteLock,
 } from "./projection-status-ledger"
 import { canonicalLockKey } from "./novel-locks"
-import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/stores/wiki-store"
+
 import type { ChapterSnapshot, IngestProjectionError, IngestProjectionReceipt, SyncSnapshotToMemoryResult } from "./chapter-ingest"
 
 const activeCommunitySummaryAttempts = new Set<string>()
@@ -334,7 +335,7 @@ export async function runIngestProjections(
         }
         const notify = (message: string) => {
           logger.warn("Chapter Ingest", "社区摘要生成失败", { error: message })
-          const onErr = options.onCommunitySummaryError ?? ((msg: string) => useWikiStore.getState().setCommunitySummaryError(msg))
+          const onErr = options.onCommunitySummaryError ?? ((msg: string) => getWikiStorePort().getState().setCommunitySummaryError(msg))
           onErr(message)
         }
         if (deferCommunitySummary || awaitOutsideLock) {

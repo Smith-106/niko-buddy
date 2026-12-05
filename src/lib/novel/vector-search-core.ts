@@ -1,6 +1,7 @@
 import { listDirectory, readFile } from "@/commands/fs"
 import type { PageSearchResult } from "@/lib/embedding"
-import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { getFileStem } from "@/lib/path-utils"
 import { flattenMdFilesBase, isDraftChapterFile } from "./chapter-utils"
 import { ENTITY_SUBDIRS } from "./entity-subdir-resolver"
@@ -196,10 +197,10 @@ export async function runVectorSearchShared(
     perItemGuard = false,
   } = options
 
-  const offlineMode = options.offlineMode ?? useWikiStore.getState().offlineMode
+  const offlineMode = options.offlineMode ?? getWikiStorePort().getState().offlineMode
   if (offlineMode) return []
 
-  const embCfgResolved = embCfg ?? useWikiStore.getState().embeddingConfig
+  const embCfgResolved = embCfg ?? getWikiStorePort().getState().embeddingConfig
   if (!embCfgResolved.enabled || !embCfgResolved.model) return []
 
   try {

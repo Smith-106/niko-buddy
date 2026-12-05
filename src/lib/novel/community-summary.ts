@@ -4,7 +4,8 @@ import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type S
 import type { ChatMessage } from "@/lib/llm-providers"
 import { resolveNovelModel } from "@/lib/novel/model-resolver"
 import { indexCommunitySummary, searchByEmbedding } from "@/lib/embedding"
-import { useWikiStore, type NovelConfig, type LlmConfig, type EmbeddingConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 
@@ -148,7 +149,7 @@ export async function generateCommunitySummaries(
     }
 
     const summaryLlmConfig = resolveNovelModel(llmConfig, novelConfig, "summary")
-    const embCfgResolved = embCfg ?? useWikiStore.getState().embeddingConfig
+    const embCfgResolved = embCfg ?? getWikiStorePort().getState().embeddingConfig
     // TASK-402：并行限流、按输入序收集；任一失败都不得进入写入阶段。
     const semaphore = createSemaphore(maxConcurrency)
     let firstFailure: { cause: unknown } | undefined
@@ -392,10 +393,10 @@ export async function searchCommunitySummaries(
   options?: { offlineMode?: boolean },
 ): Promise<string> {
   const pp = normalizePath(projectPath)
-  const offlineMode = options?.offlineMode ?? useWikiStore.getState().offlineMode
+  const offlineMode = options?.offlineMode ?? getWikiStorePort().getState().offlineMode
   if (offlineMode) return ""
 
-  const embCfgResolved = embCfg ?? useWikiStore.getState().embeddingConfig
+  const embCfgResolved = embCfg ?? getWikiStorePort().getState().embeddingConfig
   if (!embCfgResolved.enabled || !embCfgResolved.model) return ""
 
   try {
@@ -472,7 +473,7 @@ export async function generateCommunitySummariesForChapter(
   novelConfig?: NovelConfig,
 ): Promise<string> {
   const pp = normalizePath(projectPath)
-  const novelConfigResolved = novelConfig ?? useWikiStore.getState().novelConfig
+  const novelConfigResolved = novelConfig ?? getWikiStorePort().getState().novelConfig
   // Respect the user's community-summary toggle. Disabled → no generate side.
   if (!novelConfigResolved?.communitySummaryEnabled) return ""
 

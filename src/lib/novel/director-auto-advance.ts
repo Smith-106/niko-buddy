@@ -44,7 +44,8 @@ import type { StageJournalRuntime } from "./stage-output-journal"
 import { recordModuleHit } from "./module-heat"
 import { upsertCanonEntities, type CanonEntityUpsertInput } from "./canon-dual-write"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
-import { useWikiStore, type EmbeddingConfig, type LlmConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { toErrorMessage } from "@/lib/utils"
 import { yamlEscape } from "@/lib/wiki-filename"
 
@@ -123,7 +124,7 @@ function outlineDoc(title: string, body: readonly string[]): string {
 }
 
 function resolveDirectorUpsertOptions(embeddingConfig?: EmbeddingConfig): [] | [{ embeddingConfig: EmbeddingConfig }] {
-  const embCfg = embeddingConfig ?? useWikiStore.getState()?.embeddingConfig
+  const embCfg = embeddingConfig ?? getWikiStorePort().getState()?.embeddingConfig
   return embCfg?.enabled ? [{ embeddingConfig: embCfg }] : []
 }
 

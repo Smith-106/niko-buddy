@@ -7,7 +7,7 @@
  * - 计数一律派生（ADR-31 twin-path 教训：双份数组落盘必然漂移）。
  */
 
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 
 export const DE_AI_BATCH_SCHEMA = "de-ai-batch/1.0" as const
 

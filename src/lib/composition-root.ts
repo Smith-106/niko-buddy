@@ -12,6 +12,7 @@ import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { loadReviewItems, loadChatHistory } from "@/lib/persist"
 import { loadTaskSummaries, attachTaskPersistence, loadNovelSessionStatus, applyAntiAiTelemetryConsentOnProjectOpen, shutdownAntiAiTelemetrySink, activateCanonDualMigration } from "@/lib/novel"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
+import { registerNovelHostPortsFromStores } from "@/stores/register-novel-host"
 import { checkForAppUpdate } from "@/lib/app-updater"
 import { initAnalytics } from "@/lib/analytics"
 import { restoreQueue as restoreIngestQueue } from "@/lib/ingest-queue"
@@ -44,6 +45,7 @@ function llmMetricsDateStamp(d: Date = new Date()): string {
 }
 
 export async function initializeApp(): Promise<void> {
+  registerNovelHostPortsFromStores()
   performance.mark("app-init-start") // bench: startup latency anchor
   try {
     // 先加载和应用主题

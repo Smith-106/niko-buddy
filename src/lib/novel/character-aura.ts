@@ -26,14 +26,14 @@ import { createDirectory, getExecutableDir, getResourceDir, readFile, writeFileA
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, type ChatMessage } from "@/lib/llm-client"
 import { resolveDefaultModel } from "@/lib/novel/model-resolver"
-import { normalizePath } from "@/lib/path-utils"
-import { joinPath } from "@/lib/path-utils"
+import { joinPath, normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { searchWiki } from "@/lib/search"
 import { getHttpFetch } from "@/lib/tauri-fetch"
 import { webSearch, type WebSearchResult } from "@/lib/web-search"
 import { isTauri } from "@/lib/platform"
-import { useWikiStore, type LlmConfig, type SearchApiConfig } from "@/stores/wiki-store"
+import type { LlmConfig, SearchApiConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { pinyin } from "pinyin-pro"
 import { toSimplified as toSimplifiedUtil } from "./character-aura-utils"
 
@@ -821,7 +821,7 @@ async function collectCustomAuraWebSearch(
   const generationNotes: string[] = []
   const searchQueries = planCustomAuraSearchQueries(input)
   const webSearchResults: WebSearchResult[] = []
-  const searchApiConfig = injectedConfig.searchApiConfig ?? useWikiStore.getState().searchApiConfig
+  const searchApiConfig = injectedConfig.searchApiConfig ?? getWikiStorePort().getState().searchApiConfig
   const failedSearchUrls: string[] = []
   const importedSearchDocuments: SearchDocumentImportResult[] = []
   /* v8 ignore next */
@@ -916,7 +916,7 @@ async function buildAuraResearchStage(
   injectedConfig: AuraInjectedConfig = {},
 ): Promise<string> {
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
-  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? useWikiStore.getState().llmConfig)
+  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? getWikiStorePort().getState().llmConfig)
   if (hasUsableLlm(llmConfig)) {
     try {
       const raw = await runAuraModelPrompt(
@@ -938,7 +938,7 @@ async function synthesizeCustomAuraFields(
   injectedConfig: AuraInjectedConfig = {},
 ): Promise<CustomAuraGeneratedFields> {
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
-  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? useWikiStore.getState().llmConfig)
+  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? getWikiStorePort().getState().llmConfig)
   if (hasUsableLlm(llmConfig)) {
     try {
       const raw = await runAuraModelPrompt(
@@ -956,7 +956,7 @@ async function synthesizeCustomAuraFields(
 
 async function runAuraModelPrompt(systemPrompt: string, userPrompt: string, injectedConfig: AuraInjectedConfig = {}, signal?: AbortSignal): Promise<string> {
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
-  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? useWikiStore.getState().llmConfig)
+  const llmConfig = resolveDefaultModel(injectedConfig.llmConfig ?? getWikiStorePort().getState().llmConfig)
   let result = ""
   let streamError: Error | null = null
   const messages: ChatMessage[] = [

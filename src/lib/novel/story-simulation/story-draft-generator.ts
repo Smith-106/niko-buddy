@@ -1,6 +1,6 @@
 import type { ChatMessage } from "@/lib/llm-client"
 import { streamChat } from "@/lib/llm-client"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import type {
   CharacterAnalysis,
   DraftChapter,
@@ -22,7 +22,7 @@ export interface DraftGenerationOptions {
   /** 项目根路径，传入后自动接入 deep-chapter-generation 核心引擎 */
   projectPath?: string
   /** 写作配置 */
-  novelConfig?: import("@/stores/wiki-store").NovelConfig
+  novelConfig?: import("@/types/app-config").NovelConfig
   /** 当前节点的真实推演事件序列（一手台词/动作/内心动机，诚实来源优先 timelineEvents） */
   nodeTimelineEvents?: TimelineEvent[]
   /** 是否启用核心深章引擎（默认 true，若无 projectPath 则自动回退轻量流） */
@@ -178,7 +178,7 @@ export async function generateStoryDraft(options: DraftGenerationOptions): Promi
     if (shouldRunDeep) {
       try {
         const { runDeepChapterGeneration } = await import("@/lib/novel/deep-chapter-generation")
-        const defaultNovelConfig = (await import("@/stores/wiki-store")).DEFAULT_NOVEL_CONFIG
+        const defaultNovelConfig = (await import("@/lib/novel-config-defaults")).DEFAULT_NOVEL_CONFIG
         const deepResult = await runDeepChapterGeneration(
           {
             projectPath: options.projectPath!,

@@ -1,4 +1,5 @@
-import { useWikiStore, type LlmConfig, type NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { streamChat, combineAbortSignals, extractJsonArraySpan, isRequestCancelledError, isTransportInactivityError, type ChatMessage, type StreamCallbacks } from "@/lib/llm-client"
 import { createDirectory, deleteFile, writeFileAtomic, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
@@ -268,8 +269,8 @@ export async function runSceneBreakdown(
   if (signal?.aborted) throw new Error(USER_ABORT_MESSAGE)
 
   const llmConfig = resolveNovelModel(
-    injectedStore?.llmConfig ?? useWikiStore.getState().llmConfig,
-    injectedStore?.novelConfig ?? useWikiStore.getState().novelConfig,
+    injectedStore?.llmConfig ?? getWikiStorePort().getState().llmConfig,
+    injectedStore?.novelConfig ?? getWikiStorePort().getState().novelConfig,
     "planner",
   )
 
@@ -312,7 +313,7 @@ export async function runSceneBreakdown(
   try {
     await streamChat(llmConfig, messages, streamCallbacks, combinedSignal, {
       temperature: getNovelRoleTemperature("planner"),
-      reasoning: { mode: (injectedStore?.novelConfig ?? useWikiStore.getState().novelConfig).reviewReasoningEffort ?? "high" },
+      reasoning: { mode: (injectedStore?.novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort ?? "high" },
       ...(traceRunId ? { traceRunId } : {}),
     })
   } catch (error) {

@@ -62,9 +62,7 @@ import type {
   RequestOverrides,
 } from "@/lib/llm-client"
 import { logger, toErrorMessage } from "@/lib/utils"
-import {
-  LlmConfig,
-} from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import type {
   DeepChapterGenerationDeps,
   DeepChapterGenerationInput,

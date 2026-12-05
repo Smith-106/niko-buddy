@@ -17,7 +17,7 @@ import {
 } from "./story-simulation/event-pool-generator"
 import { readSoulDoc } from "./soul-doc"
 import { loadWorldBlueprint } from "./world-blueprint"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 
 /** 四阶段中文映射：起/承/转/合 + 各段文案 */
 const STAGE_HINT_MAP: Record<EventStage, { short: string; desc: string }> = {

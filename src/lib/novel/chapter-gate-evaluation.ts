@@ -31,7 +31,7 @@
  * 三门返回 `emptyDecisionGates()`（status=pending ⇒ skipped），绝不返回「全通过」。
  */
 
-import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { buildContextPack, type ContextPack } from "./context-engine"
 import { DEFAULT_DEEP_CHAPTER_DEPS } from "./deep-chapter-generation"
 import { runFullReviewWithSixDim } from "./deep-chapter-review"

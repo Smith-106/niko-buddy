@@ -1,6 +1,7 @@
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { useWikiStore, type LlmConfig, type NovelConfig, type EmbeddingConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, isRequestCancelledError, type StreamCallbacks } from "@/lib/llm-client"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { ChatMessage } from "@/lib/llm-providers"
@@ -282,11 +283,9 @@ export interface ChapterSnapshot {
   povCharacter?: string
 }
 
-
 import {
   normalizeChapterSnapshot,
 } from "./chapter-snapshot-normalize"
-
 
 export type IngestFailReason =
   | "no_llm"
@@ -1003,7 +1002,7 @@ async function ingestChapterInternal(
     error?: string,
     expected?: ProjectionStatusLedger["chapters"],
   ) => saveProjectionLedgerWithSingleRetry(pp, buildIngestStatusDelta(status, error), expected)
-  const embCfg = options.embeddingConfig ?? useWikiStore.getState()?.embeddingConfig
+  const embCfg = options.embeddingConfig ?? getWikiStorePort().getState()?.embeddingConfig
   const commitResult: CommitIngestSnapshotResult = await commitIngestSnapshot({
     pp,
     snapshot,
@@ -1050,7 +1049,6 @@ async function ingestChapterInternal(
       error: toErrorMessage(err),
     })
   }
-
 
   // F-002 (ANL-010 / C-002): commit-then-project. 提交点（上方 commitIngestSnapshot）
   // 是不可变事实层；以下全是 DERIVED 投影，各自独立执行并经 ProjectionStatusLedger
@@ -1143,7 +1141,6 @@ async function ingestChapterInternal(
 
 export const ingestChapterPipeline = createChapterPipeline({ ingestChapter })
 
-
 // P2-IMP-08 登记：saveEditedSnapshot 为死导出（无调用方；仅 context-engine.ts:1307
 // 注释引用）。处置随 Q8 族产品裁决（与 syncSnapshotToMemory 的彻底层重建同族，pending）。
 
@@ -1155,7 +1152,6 @@ export const ingestChapterPipeline = createChapterPipeline({ ingestChapter })
 
 // appendPreviewSection + buildSnapshotMemorySyncPreview 已拆至 ./snapshot-preview（S5 首拆切片 #2）。
 
-
 export async function exportStructuredMemoryToWiki(projectPath: string, snapshot: ChapterSnapshot): Promise<string[]> {
   const pp = normalizePath(projectPath)
   return withProjectionStoreWriteLock(pp, async () => {
@@ -1164,7 +1160,6 @@ export async function exportStructuredMemoryToWiki(projectPath: string, snapshot
     return writeStructuredMemoryDocuments(pp, snapshots)
   })
 }
-
 
 // P2-IMP-08（CORR-2 修正落点，三模型共识）：syncSnapshotToMemory 直写 3 类
 // （character-states / cognition-state / foreshadowing-tracker），其余 6 类
@@ -1184,7 +1179,6 @@ export async function exportStructuredMemoryToWiki(projectPath: string, snapshot
 /** P2-IMP-14：sync 直写类清单由注册表 syncDirectWrite 标志派生（消除硬编码 3 元）。 */
 
 /** P2-IMP-14：sync 路径不 fold 的 drift 文件集合由注册表派生（全部 store 文件 − sync 直写 3 类）。 */
-
 
 export interface SyncSnapshotToMemoryResult {
   writtenEntityPaths: string[]
@@ -1356,7 +1350,7 @@ async function syncSnapshotToMemoryUnlocked(
   clearTemporalFactsCache(pp)
   clearGraphCache()
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入 callback 优先, 缺省回退 store。
-  const bump = onDataVersionBump ?? (() => useWikiStore.getState().bumpDataVersion())
+  const bump = onDataVersionBump ?? (() => getWikiStorePort().getState().bumpDataVersion())
   bump()
 
   // P2-IMP-08：返回前对未 fold 的 6 类做定向 drift 采样（复用 computeTruthFoldDrift
@@ -1390,7 +1384,6 @@ async function syncSnapshotToMemoryUnlocked(
       : {}),
   }
 }
-
 
 // ── apply 函数族并入 store-apply 子模块（arch-risk W4 补）─────────────────
 // parseCharacterStateChange/parseForeshadowingChange/isDeathStatus/normalizeForeshadowName/
@@ -1579,7 +1572,6 @@ registerProjections({
 
 // selfHealFailedProjections / drift / listSnapshots 注释锚点已迁至 ./chapter-ingest-drift 与 ./chapter-ingest-snapshot-io。
 
-
 export async function ingestOutline(
   projectPath: string,
   outlinePath: string,
@@ -1588,8 +1580,8 @@ export async function ingestOutline(
 ): Promise<ChapterSnapshot | null> {
   const pp = normalizePath(projectPath)
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store（向后兼容）
-  const llmConfig = options.llmConfig ?? useWikiStore.getState().llmConfig
-  const novelConfig = options.novelConfig ?? useWikiStore.getState().novelConfig
+  const llmConfig = options.llmConfig ?? getWikiStorePort().getState().llmConfig
+  const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
   // 使用 resolveNovelModel 正确解析提取模型（含供应商配置切换），与 ingestChapter 保持一致
   const runtimeLlmConfig = resolveNovelModel(llmConfig, novelConfig, "extract")
   if (!hasUsableLlm(runtimeLlmConfig)) return null

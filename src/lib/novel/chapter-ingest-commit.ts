@@ -36,7 +36,7 @@ import {
 } from "./chapter-ingest-snapshot-io"
 import { materializeNextCurrentSnapshot } from "./chapter-ingest-history"
 import { withProjectLock } from "./novel-locks"
-import type { EmbeddingConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig } from "@/types/app-config"
 import type { CanonDualWriteDeps, ShadowWriteReport } from "./canon-dual-write"
 import type { ChapterSnapshot } from "./chapter-ingest"
 

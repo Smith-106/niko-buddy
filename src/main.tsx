@@ -9,6 +9,9 @@ import { warmClaudeCliTimeouts } from "@/lib/claude-cli-transport";
 import { installStateBridge } from "@/lib/mcp/state-bridge";
 import { startModuleHeatFlushLoop, useModuleHeatStore } from "@/stores/module-heat-store";
 import { useWikiStore } from "@/stores/wiki-store";
+import { registerNovelHostPortsFromStores } from "@/stores/register-novel-host";
+
+registerNovelHostPortsFromStores();
 
 // C-101 (GRL-008): pull configurable CLI transport timeouts from app-state at
 // startup. Non-blocking — defaults remain in effect until this resolves.

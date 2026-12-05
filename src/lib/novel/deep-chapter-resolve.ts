@@ -5,12 +5,12 @@
  * resolveWritingConfig/applyCachePrefix。主文件只做编排。
  */
 
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import type { ChatMessage } from "@/lib/llm-client"
-import { useWikiStore } from "@/stores/wiki-store"
+
 import { resolveChapterLengthSpec, type ChapterLengthSpec } from "./deep-chapter-prompts"
 
-export function resolveCurrentChapterLengthSpec(novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"]): ChapterLengthSpec {
+export function resolveCurrentChapterLengthSpec(novelConfig: NovelConfig): ChapterLengthSpec {
   return resolveChapterLengthSpec(novelConfig?.chapterTargetChars)
 }
 

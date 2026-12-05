@@ -8,7 +8,7 @@
 
 import { streamChat, combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS } from "@/lib/llm-client"
 import type { ChatMessage } from "@/lib/llm-client"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { parseLlmJsonArray } from "./llm-json"
 import { stableCharacterId } from "./character-recognition-engine"
 import type { RecognizedCharacter, CharacterCategory } from "./types"

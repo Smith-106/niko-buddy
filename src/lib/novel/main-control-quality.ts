@@ -11,7 +11,7 @@
  */
 import type { QualityToolDeps } from "@/lib/agent/tools/score-chapter"
 import type { RunDeepChapterGeneration } from "@/lib/agent/tools/run-chapter-workflow"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { runSixDimensionReview, reviewChapterDimension, SIX_REVIEW_DIMENSIONS } from "./dimension-review-adapter"
 import type { ContextPack } from "./context-engine"
 import { streamChat } from "@/lib/llm-client"

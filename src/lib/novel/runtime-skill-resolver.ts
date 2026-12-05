@@ -14,7 +14,7 @@
  * 6. 零配置字节等价：当任务技能名单为空且无显式引用时直接零 IO 短路返回空串。
  */
 
-import type { LlmConfig, NovelConfig, TaskPromptKey } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig, TaskPromptKey } from "@/types/app-config"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { estimateTokens } from "@/lib/token-estimator"
 import { logger, toErrorMessage } from "@/lib/utils"

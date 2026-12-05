@@ -93,10 +93,7 @@ import {
 } from "@/lib/user-memory/types"
 import { loadPromptOverridesStore } from "./prompt-overrides-store"
 import { logger, toErrorMessage } from "@/lib/utils"
-import {
-  LlmConfig,
-  useWikiStore,
-} from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import type {
   DeepChapterGenerationCallbacks,
   DeepChapterGenerationDeps,
@@ -425,7 +422,7 @@ async function readPendingSceneBreakdown(
 
 export async function runSceneBreakdownStage(
   input: DeepChapterGenerationInput,
-  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  novelConfig: NovelConfig,
   resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
   contextPack: ContextPack,
   callbacks: DeepChapterGenerationCallbacks,

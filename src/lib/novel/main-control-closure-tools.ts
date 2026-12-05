@@ -33,7 +33,7 @@ import {
   normalizePath,
 } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import type { SixReviewDimensionKey } from "./dimension-review-adapter"
 import type { ChapterDraft } from "./lifecycle-types"
 import type {

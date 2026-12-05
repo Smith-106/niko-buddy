@@ -18,8 +18,9 @@
 import { streamChat, combineAbortSignals, type StreamCallbacks } from "@/lib/llm-client"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
-import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
-import { useWikiStore } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
+
 import { logger, toErrorMessage } from "@/lib/utils"
 import { buildContextPack, contextPackToPrompt, type ContextPack } from "./context-engine"
 import { loadReviewUniversalRulesPrompt } from "./context-engine-technique-sources"
@@ -835,14 +836,14 @@ export async function runSixDimensionReview({
   contextPack?: ContextPack
   traceRunId?: string
 }): Promise<Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>> {
-  const injectedNovelConfig = novelConfig ?? useWikiStore.getState().novelConfig
-  const resolvedBaseLlmConfig = llmConfig ?? useWikiStore.getState().llmConfig
+  const injectedNovelConfig = novelConfig ?? getWikiStorePort().getState().novelConfig
+  const resolvedBaseLlmConfig = llmConfig ?? getWikiStorePort().getState().llmConfig
   const llmConfigResolved = resolveNovelModel(
     resolvedBaseLlmConfig,
     injectedNovelConfig,
     "review",
   )
-  const resolvedNovelMode = novelMode ?? useWikiStore.getState().novelMode
+  const resolvedNovelMode = novelMode ?? getWikiStorePort().getState().novelMode
   if (!hasUsableLlm(llmConfigResolved) || !resolvedNovelMode) return {}
 
   // ISS-20260713-002 + R2-W09: 复用调用方已传包；缺省现场构建时补全 DI 透传。
@@ -1181,7 +1182,7 @@ async function runDimensionStage(
   const roleKey = isCanonAuditDimension(dimension.key) ? "canon_audit" : "review"
   await streamChat(llmConfig, messages, streamCallbacks, combineAbortSignals(signal, AbortSignal.timeout(120000)), {
     temperature: getNovelRoleTemperature(roleKey),
-    reasoning: { mode: (novelConfig ?? useWikiStore.getState().novelConfig).reviewReasoningEffort ?? "high" },
+    reasoning: { mode: (novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort ?? "high" },
     utilityRole: "review",
     jsonSchema: DIMENSION_REVIEW_JSON_SCHEMA,
     ...(promptCacheKey ? { promptCacheKey } : {}),

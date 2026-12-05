@@ -1,4 +1,4 @@
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import type { ChatMessage } from "@/lib/llm-client"
 import { streamChat, combineAbortSignals, isRequestCancelledError } from "@/lib/llm-client"
 import {

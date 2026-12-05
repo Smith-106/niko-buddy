@@ -1,7 +1,7 @@
 /**
  * 拆书分析系统 - 类型定义（精简版，聚焦角色提取）
  */
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 
 /** 6 维度分析深度档位（feature/book-analysis-6d-skill） */
 export type AnalysisDepth = "fast" | "standard" | "deep"

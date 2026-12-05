@@ -3,7 +3,7 @@
  * 专注于：章节拆分 → 角色提取 → Skill 生成
  */
 
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import type {
   BookAnalysisMetadata,
   BookAnalysisProgress,

@@ -20,7 +20,7 @@ import {
   type StageJournalRuntime,
 } from "./stage-output-journal"
 import { stripCodeFence } from "./main-control-quality"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 
 export const DIRECTOR_STAGE_KEYS = ["idea", "character", "outline", "chapters"] as const
 

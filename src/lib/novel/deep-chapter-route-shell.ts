@@ -8,8 +8,9 @@
  * 仅 type-only 依赖主链类型（编译期擦除，无运行时循环，与 deep-chapter-utils 同构）；无新增依赖。
  */
 
-import type { LlmConfig } from "@/stores/wiki-store"
-import { useWikiStore } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { getWikiStorePort, type NovelWikiStatePort } from "./host-port"
+
 import type { TaskRouteResult } from "./task-router"
 import type { RouteShellMode, AntiAiMode } from "./novel-session-status"
 import {
@@ -62,7 +63,7 @@ export function shouldUseDeepChapterGeneration(_route: TaskRouteResult | null, e
  */
 export function resolveRouteShellMode(
   input: DeepChapterGenerationInput,
-  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  novelConfig: NovelConfig,
 ): RouteShellMode {
   // R11 / NF-04 事实说明（DEC-03：只改注释，下方 fromInput / fromConfig / raw 取值与回退逻辑一字未动）：
   //   - `input.routeShellMode` 虽是 additive-optional 字段（deep-chapter-generation.ts:111），
@@ -89,7 +90,7 @@ export function resolveRouteShellMode(
  */
 export function resolveAntiAiMode(
   input: DeepChapterGenerationInput,
-  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  novelConfig: NovelConfig,
 ): AntiAiMode {
   const fromInput = input.antiAiMode
   const fromConfig = novelConfig
@@ -124,11 +125,11 @@ const ROUTE_ROLE_TO_WRITING_ROLE: Record<RouteRole, WritingRole> = {
 type RoleProjectConfig = {
   writingConfig: LlmConfig
   novelConfig?: Pick<
-    ReturnType<typeof useWikiStore.getState>["novelConfig"],
+    NovelConfig,
     "reviewModel" | "summaryModel" | "extractModel"
   > | null
   /** 测试/后台任务可注入 provider 配置表；缺省读 store（与 review-adapter 同构）。 */
-  providerConfigs?: ReturnType<typeof useWikiStore.getState>["providerConfigs"]
+  providerConfigs?: NovelWikiStatePort["providerConfigs"]
 }
 
 /**
@@ -169,7 +170,7 @@ export function resolveRoleModel(
     toProjectModelConfig(projectConfig),
   )
   if (!modelName || modelName === writingConfig.model) return writingConfig
-  const providerConfigs = projectConfig.providerConfigs ?? useWikiStore.getState().providerConfigs
+  const providerConfigs = projectConfig.providerConfigs ?? getWikiStorePort().getState().providerConfigs
   return resolveModelConfig(modelName, writingConfig, providerConfigs)
 }
 
@@ -327,7 +328,7 @@ function mapDecisionGateStatusToVerdict(
 export function buildDeepChapterRouteRuntime(
   input: DeepChapterGenerationInput,
   resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
-  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  novelConfig: NovelConfig,
 ): DeepChapterRouteRuntime {
   const gates: RouteGates = resumeCheckpoint?.decisionGates
     ? {
@@ -396,7 +397,7 @@ function buildDeepChapterControlState(runtime: DeepChapterRouteRuntime): Control
  */
 export function resolveNextStageViaRoute(
   input: DeepChapterGenerationInput,
-  novelConfig: ReturnType<typeof useWikiStore.getState>["novelConfig"],
+  novelConfig: NovelConfig,
   runtime: DeepChapterRouteRuntime,
 ): Instruction | null {
   const shellMode = resolveRouteShellMode(input, novelConfig)

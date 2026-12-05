@@ -123,14 +123,32 @@ export default tseslint.config(
         typescript: { alwaysTryTypes: true },
       },
       // v7 语义（2026-09-10 T18-G 迁移）：elements 只匹配「目录」，无法用文件粒度描述
+      // v7 语义（2026-09-10 T18-G 迁移）：elements 只匹配「目录」，无法用文件粒度描述
       // 「barrel 公开、同目录其它文件私有」。因此元素退到目录粒度，公开面改由 file
-      // descriptors（boundaries/files）+ 依赖策略里的 file 选择器表达。
+      // descriptors（boundaries/files）+ 依赖策略里的 file 选择器表达（首匹配优先）：
+      //   types  = 纯 DTO / 配置类型契约（src/types）
+      //   i18n   = 多语言词表（src/i18n）
+      //   infra  = IPC / 命令封装（src/commands）
       //   novel  = 领域本体（src/lib/novel）
-      //   shared = 共享基础层（src/lib 其余部分）——novel 自身反向依赖它（如
-      //            novel/chapter-ingest.ts 静态导入 @/lib/graph-relevance），故它属于
-      //            novel 的依赖闭包内部；若也强制走 barrel 会形成 barrel↔shared 循环导入。
-      //   app    = UI/IPC/编排层（src 其余）：唯一受「仅可经 barrel 进入 novel」约束的一层。
+      //   shared = 共享基础层（src/lib 其余部分）
+      //   stores = Zustand 状态层（src/stores）
+      //   app    = UI/编排层（src 其余）：仅可经 barrel / deferred 进入 novel。
       'boundaries/elements': [
+        {
+          type: 'types',
+          pattern: 'src/types',
+          capture: ['element'],
+        },
+        {
+          type: 'i18n',
+          pattern: 'src/i18n',
+          capture: ['element'],
+        },
+        {
+          type: 'infra',
+          pattern: 'src/commands',
+          capture: ['element'],
+        },
         {
           type: 'novel',
           pattern: 'src/lib/novel',
@@ -139,6 +157,11 @@ export default tseslint.config(
         {
           type: 'shared',
           pattern: 'src/lib',
+          capture: ['element'],
+        },
+        {
+          type: 'stores',
+          pattern: 'src/stores',
           capture: ['element'],
         },
         {
@@ -151,8 +174,8 @@ export default tseslint.config(
       //   novel-barrel   —— novel 的静态公开入口：顶层 barrel + 子目录 barrel。
       //   novel-deferred —— 受控的「延迟公开面」：T18 决策明文「动态 await import() 保留
       //     叶子模块」（走 barrel 会把 145 模块图拖进延迟路径，实测单次冷加载 8.4s），
-      //     故显式声明允许按需加载的叶子模块。本表来自实测的 app 侧动态导入清单，
-      //     新增深导入若不在表内即被拦下（新增项须在评审中给出理由）。
+      //     故显式声明允许按需加载的叶子模块。
+      //   novel-port     —— host-port 端口注册入口，仅 stores 层可引入注入具体实现。
       'boundaries/files': [
         {
           category: 'novel-barrel',
@@ -187,6 +210,10 @@ export default tseslint.config(
             'src/lib/novel/book-analysis/skill-generator.ts',
           ],
         },
+        {
+          category: 'novel-port',
+          pattern: ['src/lib/novel/host-port.ts'],
+        },
       ],
       'boundaries/include': ['src/**/*.{ts,tsx,js,jsx}'],
     },
@@ -196,13 +223,77 @@ export default tseslint.config(
         {
           default: 'disallow',
           policies: [
-            // app 层只能经 novel-barrel（静态公开入口）或 novel-deferred（受控延迟公开面）
-            // 进入 novel 领域；其余 novel 文件均为私有。
+            {
+              from: { element: { type: 'types' } },
+              allow: [{ to: { element: { type: 'types' } } }],
+            },
+            {
+              from: { element: { type: 'i18n' } },
+              allow: [
+                { to: { element: { type: 'types' } } },
+                { to: { element: { type: 'i18n' } } },
+              ],
+            },
+            {
+              from: { element: { type: 'infra' } },
+              allow: [
+                { to: { element: { type: 'types' } } },
+                { to: { element: { type: 'i18n' } } },
+                { to: { element: { type: 'infra' } } },
+                { to: { element: { type: 'shared' } } },
+              ],
+            },
+            // novel 域严禁逆向依赖 stores / app，仅通过 host-port 端口注入访问宿主状态。
+            {
+              from: { element: { type: 'novel' } },
+              allow: [
+                { to: { element: { type: 'types' } } },
+                { to: { element: { type: 'i18n' } } },
+                { to: { element: { type: 'infra' } } },
+                { to: { element: { type: 'shared' } } },
+                { to: { element: { type: 'novel' } } },
+              ],
+            },
+            // shared 维持既有非 novel 共享工具闭包（含 composition-root/embedding/auto-save）。
+            {
+              from: { element: { type: 'shared' } },
+              allow: [
+                { to: { element: { type: 'types' } } },
+                { to: { element: { type: 'i18n' } } },
+                { to: { element: { type: 'infra' } } },
+                { to: { element: { type: 'shared' } } },
+                { to: { element: { type: 'novel' } } },
+                { to: { element: { type: 'stores' } } },
+                { to: { element: { type: 'app' } } },
+              ],
+            },
+            // stores 允许注入 host-port 并按窄接口使用 novel-barrel / novel-deferred。
+            {
+              from: { element: { type: 'stores' } },
+              allow: [
+                { to: { element: { type: 'types' } } },
+                { to: { element: { type: 'i18n' } } },
+                { to: { element: { type: 'infra' } } },
+                { to: { element: { type: 'shared' } } },
+                { to: { element: { type: 'stores' } } },
+                {
+                  to: {
+                    element: { type: 'novel' },
+                    file: { categories: ['novel-barrel', 'novel-deferred', 'novel-port'] },
+                  },
+                },
+              ],
+            },
+            // app 层只能经 novel-barrel 或 novel-deferred 进入 novel，不允许直连 host-port。
             {
               from: { element: { type: 'app' } },
               allow: [
-                { to: { element: { type: 'app' } } },
+                { to: { element: { type: 'types' } } },
+                { to: { element: { type: 'i18n' } } },
+                { to: { element: { type: 'infra' } } },
                 { to: { element: { type: 'shared' } } },
+                { to: { element: { type: 'stores' } } },
+                { to: { element: { type: 'app' } } },
                 {
                   to: {
                     element: { type: 'novel' },
@@ -211,28 +302,19 @@ export default tseslint.config(
                 },
               ],
             },
-            // shared 与 novel 同属领域依赖闭包（novel→shared 反向依赖已存在），互访全部放行。
-            {
-              from: { element: { type: 'shared' } },
-              allow: [
-                { to: { element: { type: 'app' } } },
-                { to: { element: { type: 'shared' } } },
-                { to: { element: { type: 'novel' } } },
-              ],
-            },
-            // novel 域内自由组合；并暂允许 novel→app（现状 novel/ 反向依赖 stores/commands/i18n
-            // 等共 353 处，属更深的单向化债务）。T18 收口时可收紧此项为仅 novel-* 以强制单向。
-            {
-              from: { element: { type: 'novel' } },
-              allow: [
-                { to: { element: { type: 'novel' } } },
-                { to: { element: { type: 'shared' } } },
-                { to: { element: { type: 'app' } } },
-              ],
-            },
           ],
         },
       ],
+    },
+  },
+  // 测试、基准与测试脚手架文件豁免 boundaries/dependencies（允许 vi.mock("@/stores/...") 与组件单测互引）
+  {
+    files: [
+      'src/**/*.{spec,test,bench}.{ts,tsx,js,jsx}',
+      'src/test-helpers/**/*.{ts,tsx,js,jsx}',
+    ],
+    rules: {
+      'boundaries/dependencies': 'off',
     },
   },
   // Node 脚本与评测 harness（scripts/**、eval-harness/**）：仅启用 Tier 1 error 级守卫，

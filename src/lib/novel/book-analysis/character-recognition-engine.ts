@@ -1,4 +1,4 @@
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { parseLlmJsonArray } from "./llm-json"
 import type { RecognizedCharacter, CharacterCategory } from "./types"
 import { fingerprintText } from "./content-fingerprint"

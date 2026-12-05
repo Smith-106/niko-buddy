@@ -8,7 +8,7 @@ import { flattenOutlineChapters } from "./outline-model"
 import { } from "@/lib/search"
 import { normalizePath } from "@/lib/path-utils"
 import { logger } from "@/lib/utils"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getWikiStorePort } from "./host-port"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { sampleTruthFoldDrift, type ChapterSnapshot } from "./chapter-ingest"
 import { buildRevisionDirectives, type NovelRevisionFeedback } from "./revision-feedback"
@@ -132,8 +132,6 @@ export type {
   TrimResult,
 } from "./context-engine-types"
 
-
-
 // F4 (Round-1 评估)：activeEntities tier 预算截断纯函数已拆至 ./context-entity-budget
 //（巨石拆分第 1 步）。本地 import 供内部调用点使用，并 re-export 保持既有
 // import 面（7 个 spec 不动）。
@@ -153,8 +151,6 @@ export {
   extractSceneCharacters,
   narrativeVisibilitySummary,
 } from "./context-pack-format-helpers"
-
-
 
 /**
  * R2-W09 / 契约 3：构造携带显式 IC-02 `load_failed` gap 的降级空上下文包。
@@ -217,20 +213,20 @@ async function buildContextPackUnlocked(
 ): Promise<ContextPack> {
   const pp = normalizePath(projectPath)
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store（向后兼容）
-  const novelMode = options.novelMode ?? useWikiStore.getState().novelMode
+  const novelMode = options.novelMode ?? getWikiStorePort().getState().novelMode
   if (!novelMode) {
     return emptyPack(task)
   }
 
   // R2-W06：计算本次 build 专属预算并创建隔离 ContextBuildSession（零模块级共享可变态）
   const resolvedChapterNumber = chapterNumber ?? extractChapterNumberFromTask(task)
-  const llmConfig = options.llmConfig ?? useWikiStore.getState().llmConfig
+  const llmConfig = options.llmConfig ?? getWikiStorePort().getState().llmConfig
   const buildBudget = computeContextBudget(llmConfig.maxContextSize, resolvedChapterNumber)
   const session = createContextBuildSession(buildBudget)
 
   // 构建加载上下文（注入 session + recordGap + 配置）
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
-  const novelConfig = options.novelConfig ?? useWikiStore.getState().novelConfig
+  const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
   const resolvedReferencePackPath =
     options.referencePackPath !== undefined || novelConfig.dualKbRoutingEnabled
       ? await resolveBuildReferencePackPath(pp, options.referencePackPath)
@@ -499,9 +495,9 @@ function buildLoadContext(
   session?: ContextBuildSession,
 ): ContextLoadContext {
   // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store（向后兼容）
-  const novelConfig = options.novelConfig ?? useWikiStore.getState().novelConfig
-  const revisionFeedbackWindowConfig = options.revisionFeedbackWindowConfig ?? useWikiStore.getState().revisionFeedbackWindowConfig
-  const llmConfig = options.llmConfig ?? useWikiStore.getState().llmConfig
+  const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
+  const revisionFeedbackWindowConfig = options.revisionFeedbackWindowConfig ?? getWikiStorePort().getState().revisionFeedbackWindowConfig
+  const llmConfig = options.llmConfig ?? getWikiStorePort().getState().llmConfig
 
   return {
     projectPath,
@@ -562,7 +558,6 @@ function createDataSourceRegistry(): DataSourceRegistry {
 // ISS-20260709-035: 入参改类型化契约 ContextRawData（见 context-data-source.ts）。
 // ============================================================================
 
-
 function rawStrField(v: unknown): string {
   return typeof v === "string" ? v : ""
 }
@@ -580,7 +575,6 @@ export function normalizeRawSnapshots(rawData: ContextRawData): RawSnapshotView 
     ? rawData.snapshots
     : {}) as RawSnapshotView
 }
-
 
 /**
  * 职责 1 主体：摘要/正文/delta/上章结尾（原内联合并快照与降级数据逐字搬迁）。
@@ -606,7 +600,6 @@ export function resolveSummaryBasics(rawData: ContextRawData, snapshots: RawSnap
     || rawStrField(rawData.fallbackPreviousEnding)
   return { recentSummaries, recentChapterContents, recentStateDeltas, previousChapterEnding }
 }
-
 
 /**
  * 职责 2 前半：五投影 store 文本并行预取
@@ -723,7 +716,6 @@ export function resolveForeshadowingSection(
   return joinNonEmpty([trackerText, mergedSignals], "\n\n")
 }
 
-
 /**
  * 职责 4：章节目标/合并大纲/修订指令（原内联三段逐字搬迁）。
  */
@@ -781,7 +773,7 @@ export async function loadCommunitySummaryText(
   options: Pick<BuildContextOptions, "novelConfig"> = {},
 ): Promise<string> {
   try {
-    const novelConfig = options.novelConfig ?? useWikiStore.getState().novelConfig
+    const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
     // Default true in wiki-store; only skip when explicitly disabled.
     if (novelConfig?.communitySummaryEnabled === false) return ""
     const { loadPersistedCommunitySummaries } = await import("./community-summary")
@@ -814,7 +806,6 @@ export function applyTemporalFactsToCanonRules(
   }
   return baseRules
 }
-
 
 /**
  * 职责 7：派生 stores（世界骨架/叙事可见性，原 return 内联 await 逐字搬迁）。
@@ -991,7 +982,6 @@ async function buildContextPackFromRawData(
  *     仍为 true）。former 仅供独立分块（Part 3），绝不并入当前有效时序事实。
  */
 
-
 // F4-2（Round-2 评估）：任务简报组装纯函数簇已拆至 ./context-task-brief-builders
 //（巨石拆分第 2 步）。本地 import 供内部调用点使用，并 re-export 保持既有
 // import 面（spec 与 context-data-sources 不动）。
@@ -1017,7 +1007,6 @@ export {
   type NextChapterAdviceInput,
 } from "./context-task-brief-builders"
 
-
 /**
  * EPIC-003 / ADR-32 / TASK-006: 从 rawData 提取场景角色文本（双源之一）。
  *
@@ -1026,7 +1015,6 @@ export {
  * 互补构成 entity 匹配双源（grep 验证 'chapter outline mentions' + 'scene characters'
  * 两 term）。
  */
-
 
 /**
  * EPIC-003 / ADR-32 / TASK-006: 条件性 entity-tags 路由。
@@ -1255,7 +1243,6 @@ export {
   readChapterOutlineContent,
 } from "./context-engine-outline"
 
-
 export {
   computeIrrelevantRatio,
   searchGraphRelevantContent,
@@ -1316,8 +1303,6 @@ export async function runVectorSearchForContext(
 // 后者做内容检索, 本函数做跨章结构反查)。
 // ============================================================================
 
-
-
 /**
  * 构建四维反查上下文 (伏笔/出场/状态/关系 + 逾期 finding)。
  * appearances 未提供时可用 snapshots 构造; 两者皆无则跳过对应维度。
@@ -1349,13 +1334,11 @@ export function buildRelatedChaptersContext(
   return { related, overdueFindings, text }
 }
 
-
 /**
  * RV-009 量纲换算（与 contextPackToPrompt 同源 CJK 加权口径）：
  * 纯 ASCII 4 字符/token，纯中文 1.5 字符/token，按实际 CJK 占比混合换算。
  * 返回 pack 内容对应的平均 chars/token，供 token 量级预算换算为字符。
  */
-
 
 export function trimContextPack(
   pack: ContextPack,

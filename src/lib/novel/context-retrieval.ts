@@ -17,7 +17,8 @@
 //
 
 import { searchWiki, tokenizeQuery } from "@/lib/search"
-import { useWikiStore } from "@/stores/wiki-store"
+import type { NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { readFile } from "@/commands/fs"
 import { logger } from "@/lib/utils"
 import {
@@ -43,7 +44,7 @@ import type { ContextBuildSession, ContextGapReason } from "./context-data-sourc
 import type { BuildContextOptions, ContextEntity, ContextGap, ContextPack } from "./context-engine"
 import { buildTrustGradeMap } from "./trust-grader"
 import { resolveChapterPovCharacter } from "./character-cognition"
-import type { NovelConfig } from "@/stores/wiki-store"
+
 import {
   sanitizeContextWithFirewall,
   sanitizeRetrievalBatchWithFirewall,
@@ -433,8 +434,8 @@ export async function resolveCanonQueryEmbedding(
   options: Pick<ContextRetrievalOptions, "offlineMode" | "embeddingConfig">,
 ): Promise<number[] | undefined> {
   const trimmed = query.trim()
-  const offlineMode = options.offlineMode ?? useWikiStore.getState().offlineMode
-  const embCfg = options.embeddingConfig ?? useWikiStore.getState().embeddingConfig
+  const offlineMode = options.offlineMode ?? getWikiStorePort().getState().offlineMode
+  const embCfg = options.embeddingConfig ?? getWikiStorePort().getState().embeddingConfig
   if (!trimmed || offlineMode || !embCfg?.enabled || !embCfg.model) {
     return undefined
   }
@@ -471,8 +472,8 @@ export async function searchRelevantContentUnified(
   }
   const query = queryParts.join(" ")
 
-  const novelConfig = options.novelConfig ?? useWikiStore.getState().novelConfig
-  const rerankConfig = options.rerankConfig ?? useWikiStore.getState().rerankConfig
+  const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
+  const rerankConfig = options.rerankConfig ?? getWikiStorePort().getState().rerankConfig
   const recipe = rerankConfig?.recipe
   const anchors = [
     ...(options.entityNames ?? []),

@@ -8,7 +8,7 @@
  *   - 旧模式（无 6 维度）保持不变
  */
 
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import type {
   ExtractedCharacter,
   CharacterSkill,

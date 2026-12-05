@@ -12,7 +12,7 @@
  *   空框架，绝不抛出未捕获异常。
  */
 
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { streamChat, type ChatMessage } from "@/lib/llm-client"
 import type {
   ExtractionResult,

@@ -7,10 +7,9 @@ import { refreshProjectState } from "@/lib/project-refresh"
 import i18n from "@/i18n"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { PROMPTS } from "@/lib/novel/prompt-templates"
-import { useOutlineGenerationStore } from "@/stores/outline-generation-store"
-import { useImportProgressStore } from "@/stores/import-progress-store"
-import type { LlmConfig } from "@/stores/wiki-store"
-import { useWikiStore } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
+import { getImportProgressStorePort, getOutlineGenerationStorePort, getWikiStorePort, type NovelWikiStatePort } from "./host-port"
+
 import { ingestOutline } from "./chapter-ingest"
 import { formatOutlineQualityReport } from "./outline-quality-check"
 import { buildThrillChapterOutlinePromptBlock } from "./outline-thrill-checkpoints"
@@ -582,11 +581,11 @@ export async function runOutlineGenerationTask(
   llmConfig: LlmConfig,
   options?: OutlineGenerationTaskOptions,
 ): Promise<void> {
-  const task = useOutlineGenerationStore.getState().tasks.find((item) => item.id === taskId)
+  const task = getOutlineGenerationStorePort().getState().tasks.find((item) => item.id === taskId)
   if (!task) return
 
   const abortController = new AbortController()
-  const progressTaskId = useImportProgressStore.getState().startTask({
+  const progressTaskId = getImportProgressStorePort().getState().startTask({
     projectPath: task.projectPath,
     kind: "outline_generation",
     total: 100,
@@ -600,13 +599,13 @@ export async function runOutlineGenerationTask(
       ? await generateOutlineFileMultiAgent(task.projectPath, llmConfig, task.prompt, abortController.signal)
       : await generateOutlineFile(task.projectPath, llmConfig, task.prompt, abortController.signal)
     await refreshProjectState(task.projectPath)
-    useOutlineGenerationStore.getState().updateTask(taskId, {
+    getOutlineGenerationStorePort().getState().updateTask(taskId, {
       status: "generated",
       outlinePath: generated.outlinePath,
       message: appendOutlineQuality(i18n.t("novel.outlineGenerator.generatedNotification"), generated.content, "volume"),
       error: null,
     })
-    useImportProgressStore.getState().finishTask(progressTaskId, "done", {
+    getImportProgressStorePort().getState().finishTask(progressTaskId, "done", {
       completed: 100,
       total: 100,
       currentTitle: "",
@@ -615,12 +614,12 @@ export async function runOutlineGenerationTask(
   } catch (err) {
     const cancelled = abortController.signal.aborted
     const message = cancelled ? "已取消大纲生成" : toErrorMessage(err)
-    useOutlineGenerationStore.getState().updateTask(taskId, {
+    getOutlineGenerationStorePort().getState().updateTask(taskId, {
       status: "error",
       error: cancelled ? null : message,
       message,
     })
-    useImportProgressStore.getState().finishTask(progressTaskId, cancelled ? "cancelled" : "error", {
+    getImportProgressStorePort().getState().finishTask(progressTaskId, cancelled ? "cancelled" : "error", {
       completed: 0,
       total: 100,
       currentTitle: "",
@@ -630,11 +629,11 @@ export async function runOutlineGenerationTask(
 }
 
 export async function runOutlineRefinementTask(taskId: string, llmConfig: LlmConfig): Promise<void> {
-  const task = useOutlineGenerationStore.getState().tasks.find((item) => item.id === taskId)
+  const task = getOutlineGenerationStorePort().getState().tasks.find((item) => item.id === taskId)
   if (!task) return
 
   const abortController = new AbortController()
-  const progressTaskId = useImportProgressStore.getState().startTask({
+  const progressTaskId = getImportProgressStorePort().getState().startTask({
     projectPath: task.projectPath,
     kind: "outline_refinement",
     total: 100,
@@ -682,13 +681,13 @@ export async function runOutlineRefinementTask(taskId: string, llmConfig: LlmCon
     const qualityKind = task.selectedSectionKey === "chapterOutlines" || !task.selectedSectionKey
       ? "chapter" as const
       : null
-    useOutlineGenerationStore.getState().updateTask(taskId, {
+    getOutlineGenerationStorePort().getState().updateTask(taskId, {
       status: "generated",
       outlinePath,
       message: qualityKind ? appendOutlineQuality(baseMessage, await readWrittenOutline(outlinePath), qualityKind) : baseMessage,
       error: null,
     })
-    useImportProgressStore.getState().finishTask(progressTaskId, "done", {
+    getImportProgressStorePort().getState().finishTask(progressTaskId, "done", {
       completed: 100,
       total: 100,
       currentTitle: "",
@@ -697,12 +696,12 @@ export async function runOutlineRefinementTask(taskId: string, llmConfig: LlmCon
   } catch (err) {
     const cancelled = abortController.signal.aborted
     const message = cancelled ? "已取消细化生成" : toErrorMessage(err)
-    useOutlineGenerationStore.getState().updateTask(taskId, {
+    getOutlineGenerationStorePort().getState().updateTask(taskId, {
       status: "error",
       error: cancelled ? null : message,
       message,
     })
-    useImportProgressStore.getState().finishTask(progressTaskId, cancelled ? "cancelled" : "error", {
+    getImportProgressStorePort().getState().finishTask(progressTaskId, cancelled ? "cancelled" : "error", {
       completed: 0,
       total: 100,
       currentTitle: "",
@@ -719,21 +718,21 @@ export async function openGeneratedOutline(
    * 的直接耦合。
    */
   navActions?: {
-    setActiveView: Pick<ReturnType<typeof useWikiStore.getState>, "setActiveView">["setActiveView"]
-    setSelectedFile: Pick<ReturnType<typeof useWikiStore.getState>, "setSelectedFile">["setSelectedFile"]
-    setFileContent: Pick<ReturnType<typeof useWikiStore.getState>, "setFileContent">["setFileContent"]
+    setActiveView: NovelWikiStatePort["setActiveView"]
+    setSelectedFile: NovelWikiStatePort["setSelectedFile"]
+    setFileContent: NovelWikiStatePort["setFileContent"]
   },
 ): Promise<void> {
-  const task = useOutlineGenerationStore.getState().tasks.find((item) => item.id === taskId)
+  const task = getOutlineGenerationStorePort().getState().tasks.find((item) => item.id === taskId)
   if (!task?.outlinePath) return
   const content = await readFile(task.outlinePath)
-  const setActiveView = navActions?.setActiveView ?? ((v) => useWikiStore.getState().setActiveView(v))
-  const setSelectedFile = navActions?.setSelectedFile ?? ((p) => useWikiStore.getState().setSelectedFile(p))
-  const setFileContent = navActions?.setFileContent ?? ((c) => useWikiStore.getState().setFileContent(c))
+  const setActiveView = navActions?.setActiveView ?? ((v) => getWikiStorePort().getState().setActiveView(v))
+  const setSelectedFile = navActions?.setSelectedFile ?? ((p) => getWikiStorePort().getState().setSelectedFile(p))
+  const setFileContent = navActions?.setFileContent ?? ((c) => getWikiStorePort().getState().setFileContent(c))
   setActiveView("sources")
   setSelectedFile(task.outlinePath)
   setFileContent(content)
-  useOutlineGenerationStore.getState().updateTask(taskId, {
+  getOutlineGenerationStorePort().getState().updateTask(taskId, {
     status: "generated",
     message: i18n.t("novel.outlineGenerator.openedNotification"),
   })
@@ -769,13 +768,13 @@ export async function addOutlineFileToSourceList(projectPath: string, outlinePat
 }
 
 export async function addOutlineTaskToSourceList(taskId: string): Promise<string | null> {
-  const task = useOutlineGenerationStore.getState().tasks.find((item) => item.id === taskId)
+  const task = getOutlineGenerationStorePort().getState().tasks.find((item) => item.id === taskId)
   if (!task?.outlinePath) return null
   return addOutlineFileToSourceList(task.projectPath, task.outlinePath)
 }
 
 export function createOutlineIngestTask(projectPath: string, outlinePath: string): string {
-  return useOutlineGenerationStore.getState().createTask({
+  return getOutlineGenerationStorePort().getState().createTask({
     projectPath: normalizePath(projectPath),
     kind: "ingest",
     outlinePath: normalizePath(outlinePath),
@@ -859,7 +858,7 @@ export async function runOutlineIngestTask(
   taskId: string,
   options?: RunOutlineIngestTaskOptions,
 ): Promise<RunOutlineIngestTaskResult> {
-  const task = useOutlineGenerationStore.getState().tasks.find((item) => item.id === taskId)
+  const task = getOutlineGenerationStorePort().getState().tasks.find((item) => item.id === taskId)
   if (!task?.outlinePath) {
     return { ok: false, cancelled: Boolean(options?.signal?.aborted) }
   }
@@ -875,7 +874,7 @@ export async function runOutlineIngestTask(
   const reuseParentTask = Boolean(options?.reuseParentTask)
   const progressTaskId = reuseParentTask
     ? null
-    : useImportProgressStore.getState().startTask({
+    : getImportProgressStorePort().getState().startTask({
       projectPath: task.projectPath,
       kind: "outline",
       total: 1,
@@ -886,13 +885,13 @@ export async function runOutlineIngestTask(
 
   const isAborted = () => abortController.signal.aborted || Boolean(externalSignal?.aborted)
   const finishAsCancelled = (): RunOutlineIngestTaskResult => {
-    useOutlineGenerationStore.getState().updateTask(taskId, {
+    getOutlineGenerationStorePort().getState().updateTask(taskId, {
       status: "error",
       message: "已取消大纲记忆提取",
       error: null,
     })
     if (progressTaskId) {
-      useImportProgressStore.getState().finishTask(progressTaskId, "cancelled", {
+      getImportProgressStorePort().getState().finishTask(progressTaskId, "cancelled", {
         completed: 0,
         total: 1,
         currentTitle: "",
@@ -906,7 +905,7 @@ export async function runOutlineIngestTask(
     if (isAborted()) {
       return finishAsCancelled()
     }
-    useOutlineGenerationStore.getState().updateTask(taskId, {
+    getOutlineGenerationStorePort().getState().updateTask(taskId, {
       status: "ingesting",
       message: i18n.t("novel.outlineGenerator.ingestingNotification"),
       error: null,
@@ -918,7 +917,7 @@ export async function runOutlineIngestTask(
     if (snapshot) {
       await refreshProjectState(task.projectPath)
     }
-    useOutlineGenerationStore.getState().updateTask(taskId, {
+    getOutlineGenerationStorePort().getState().updateTask(taskId, {
       status: snapshot ? "done" : "error",
       message: snapshot
         ? i18n.t("novel.outlineGenerator.ingestSuccessNotification")
@@ -926,7 +925,7 @@ export async function runOutlineIngestTask(
       error: snapshot ? null : i18n.t("novel.outlineGenerator.ingestFailedNotification"),
     })
     if (progressTaskId) {
-      useImportProgressStore.getState().finishTask(progressTaskId, snapshot ? "done" : "error", {
+      getImportProgressStorePort().getState().finishTask(progressTaskId, snapshot ? "done" : "error", {
         completed: snapshot ? 1 : 0,
         total: 1,
         currentTitle: "",
@@ -939,13 +938,13 @@ export async function runOutlineIngestTask(
       return finishAsCancelled()
     }
     const message = toErrorMessage(err)
-    useOutlineGenerationStore.getState().updateTask(taskId, {
+    getOutlineGenerationStorePort().getState().updateTask(taskId, {
       status: "error",
       message,
       error: message,
     })
     if (progressTaskId) {
-      useImportProgressStore.getState().finishTask(progressTaskId, "error", {
+      getImportProgressStorePort().getState().finishTask(progressTaskId, "error", {
         completed: 0,
         total: 1,
         currentTitle: "",
@@ -979,12 +978,12 @@ export async function generateOutlineFileMultiAgent(
   const { runOutlineMultiAgentGeneration } = await import("./outline-multi-agent-adapter")
 
   // MCP 会话消费：合并全局配置与项目级 .niko-buddy/mcp-overrides.json，并在完成后统一 dispose 关闭子进程
-  const { useWikiStore } = await import("@/stores/wiki-store")
+  
   const { buildMcpAgentTools, loadEffectiveMcpConfig } = await import("@/lib/mcp/agent-consumer")
   let mcpTools = undefined as import("@/lib/mcp/agent-consumer").McpToolLike[] | undefined
   let disposeMcp: (() => Promise<void>) | undefined
   try {
-    const effectiveMcpConfig = await loadEffectiveMcpConfig(useWikiStore.getState().mcpConfig, projectPath)
+    const effectiveMcpConfig = await loadEffectiveMcpConfig(getWikiStorePort().getState().mcpConfig, projectPath)
     const built = await buildMcpAgentTools(effectiveMcpConfig)
     disposeMcp = built.dispose
     if (built.tools.length > 0) mcpTools = built.tools
@@ -1005,7 +1004,7 @@ export async function generateOutlineFileMultiAgent(
       const userSkills = await loadUserSkillConfig(projectPath)
       const enabledSkills = resolveEnabledWritingSkills(userSkills)
       const configuredOutlineSkills = resolveTaskSkillNames(
-        useWikiStore.getState().novelConfig,
+        getWikiStorePort().getState().novelConfig,
         "outline",
       )
       if (configuredOutlineSkills.length > 0) {

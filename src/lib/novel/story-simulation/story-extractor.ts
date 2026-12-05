@@ -25,7 +25,7 @@ import {
   loadCharacterAuraSkillDocument,
 } from "@/lib/novel/character-aura"
 import { streamChat } from "@/lib/llm-client"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import type {
   ExtractionResult,
   ExtractedCharacter,

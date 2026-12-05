@@ -7,7 +7,7 @@
  *   - depth: "fast" 走纯模板，depth: "standard" 走 6 LLM，depth: "deep" 走 6 LLM + web 搜索
  */
 
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { isLlmRecord, llmStringField, parseLlmJsonObject } from "./llm-json"
 import type {
   AnalysisDepth,

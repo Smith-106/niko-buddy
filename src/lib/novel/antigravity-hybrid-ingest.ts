@@ -18,12 +18,8 @@
 
 import { hasUsableLlm, type LlmProvider } from "@/lib/has-usable-llm"
 import { toErrorMessage } from "@/lib/utils"
-import {
-  DEFAULT_NOVEL_CONFIG,
-  type EmbeddingConfig,
-  type LlmConfig,
-  type NovelConfig,
-} from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, NovelConfig } from "@/types/app-config"
+import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
 import {
   classifyMemoryIngest,
   readBackMemoryIngest,

@@ -119,6 +119,42 @@ const CASES = [
       return bad.length === 0 ? null : `发现 wiki-store 运行时 import ${bad.length} 处：${bad[0]}`
     },
   },
+  {
+    name: 'C7 novel 层不得逆向依赖 stores',
+    expectation: 'flag',
+    filePath: path.join(root, 'src', 'lib', 'novel', '__boundaries_probe__', 'probe.ts'),
+    code: "import { useWikiStore } from '@/stores/wiki-store'",
+  },
+  {
+    name: 'C8 novel 层不得逆向依赖 app 视图',
+    expectation: 'flag',
+    filePath: path.join(root, 'src', 'lib', 'novel', '__boundaries_probe__', 'probe.ts'),
+    code: "import '@/App'",
+  },
+  {
+    name: 'C9 infra 命令层不得依赖 novel 领域',
+    expectation: 'flag',
+    filePath: path.join(root, 'src', 'commands', '__boundaries_probe__', 'probe.ts'),
+    code: "import '@/lib/novel'",
+  },
+  {
+    name: 'C10 infra 命令层不得依赖 stores',
+    expectation: 'flag',
+    filePath: path.join(root, 'src', 'commands', '__boundaries_probe__', 'probe.ts'),
+    code: "import { useWikiStore } from '@/stores/wiki-store'",
+  },
+  {
+    name: 'C11 types 纯类型层不得依赖 shared 运行时',
+    expectation: 'flag',
+    filePath: path.join(root, 'src', 'types', '__boundaries_probe__', 'probe.ts'),
+    code: "import { logger } from '@/lib/utils'",
+  },
+  {
+    name: 'C12 stores 层允许引入 novel host-port 端口注册入口',
+    expectation: 'allow',
+    filePath: path.join(root, 'src', 'stores', '__boundaries_probe__', 'probe.ts'),
+    code: "import { registerNovelHostPorts } from '@/lib/novel/host-port'",
+  },
 ]
 
 export async function runBoundariesCheck() {
@@ -133,7 +169,7 @@ export async function runBoundariesCheck() {
       if (!passed) failures.push(testCase.name)
       continue
     }
-    const results = await eslint.lintText(testCase.code, { filePath: PROBE_FILE })
+    const results = await eslint.lintText(testCase.code, { filePath: testCase.filePath ?? PROBE_FILE })
     const messages = results.flatMap((r) => r.messages).filter((m) => m.ruleId === RULE)
     const passed = testCase.expectation === 'allow' ? messages.length === 0 : messages.length > 0
     const detail =

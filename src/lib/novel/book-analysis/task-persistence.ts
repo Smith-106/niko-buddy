@@ -1,6 +1,6 @@
 import { writeFileAtomic, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { useBookAnalysisStore } from "@/stores/book-analysis-store"
+import { getBookAnalysisStorePort } from "../host-port"
 import type { BookAnalysisTask } from "@/lib/novel/book-analysis/types"
 
 const TASKS_FILE = ".niko-buddy/book-analysis-tasks.json"
@@ -57,9 +57,9 @@ export async function loadTaskSummaries(projectPath: string): Promise<BookAnalys
 /** Subscribes to store changes and persists task summaries (debounced). Returns an unsubscribe function. */
 export function attachTaskPersistence(projectPath: string): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null
-  let previous = useBookAnalysisStore.getState()
+  let previous = getBookAnalysisStorePort().getState()
 
-  const unsubscribe = useBookAnalysisStore.subscribe((state) => {
+  const unsubscribe = getBookAnalysisStorePort().subscribe((state) => {
     // Only persist if the task list reference changed.
     if (state.tasks === previous.tasks) {
       previous = state

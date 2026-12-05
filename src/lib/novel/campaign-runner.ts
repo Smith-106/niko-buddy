@@ -24,8 +24,9 @@
  *      真源落接受态的章节。
  */
 
-import type { LlmConfig } from "@/stores/wiki-store"
-import { DEFAULT_NOVEL_CONFIG, type NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
+import { DEFAULT_NOVEL_CONFIG } from "@/lib/novel-config-defaults"
+
 import type { LlmSessionCacheTelemetry } from "@/lib/llm-request-trace"
 import { estimateTokens } from "@/lib/token-estimator"
 import { normalizePath } from "@/lib/path-utils"

@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: MIT
 
 import type { WebSearchResult } from "@/lib/web-search"
-import type { LlmConfig, SearchApiConfig } from "@/stores/wiki-store"
+import type { LlmConfig, SearchApiConfig } from "@/types/app-config"
 
 export interface CharacterAura {
   id: string

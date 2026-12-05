@@ -11,7 +11,7 @@
 // （spec 与 context-data-sources / retrieval / prompt 等消费方不动）。
 // 本文件仅 `import type`（编译期擦除，零运行时依赖、无环）；禁加运行时 import（M5 纪律）。
 
-import type { LlmConfig, NovelConfig, EmbeddingConfig, RevisionFeedbackWindowConfig, RerankConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, NovelConfig, RerankConfig, RevisionFeedbackWindowConfig } from "@/types/app-config"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import type { TemporalFact } from "./temporal-memory"
 import type { HardInjectItem, KbGap, DualTrackResult } from "./search-adapter"

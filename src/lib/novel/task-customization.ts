@@ -1,4 +1,4 @@
-import type { NovelConfig, TaskPromptKey } from "@/stores/wiki-store"
+import type { NovelConfig, TaskPromptKey } from "@/types/app-config"
 
 /**
  * 任务级自定义（task customization）：每任务（writing/outline/review/summary/extract）

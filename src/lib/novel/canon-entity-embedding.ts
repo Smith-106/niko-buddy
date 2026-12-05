@@ -1,4 +1,4 @@
-import type { EmbeddingConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig } from "@/types/app-config"
 import type { fetchEmbedding } from "@/lib/embedding"
 import type { CanonEntityUpsertDto } from "./canon-wire-types"
 

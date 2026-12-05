@@ -20,7 +20,7 @@
  */
 
 import { verifyRebuildOutcome } from "./rebuild"
-import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import type { AgentActivityEvent, AgentActivityKind } from "@/lib/agent/types"
 import type { TFunction } from "i18next"
 import i18n from "@/i18n"

@@ -12,6 +12,7 @@ import type { TrashItem } from "@/lib/trash"
 import { CHAT_DOCK_POSITION_KEY, FOCUS_MODE_KEY, OFFLINE_MODE_KEY, UI_FONT_SIZE_SCALE_KEY } from "./wiki-store-config"
 import { DEFAULT_AI_WORKFLOW_MODE, type AiWorkflowMode } from "@/lib/agent/workflow-mode"
 
+import type { AppActiveView } from "@/types/app-config"
 import type {
   ChatDockPosition, SettingsCategoryId,
   RerankConfig, NovelConfig,
@@ -26,6 +27,7 @@ import {
   readStoredGraphEdgeColorHex, readStoredGraphEdgeStrengthPercent, readStoredGraphEdgeStyle,
   readStoredGraphEdgeLabelsAlways, confirmDiscardSkillLibraryDraft,
 } from "./wiki-store-config"
+export type { AppActiveView }
 export type {
   ChatDockPosition, SettingsCategoryId, CustomApiMode, AzureModelFamily, ReasoningMode, ReasoningConfig,
   SearchProvider, SerpApiEngine, SearXngCategory, SearchProviderOverride, SearchProviderConfigs, RerankConfig, SearchRecipeId,
@@ -58,7 +60,7 @@ export interface WikiState {
   searchPanelOpen: boolean
   /** 写作专注模式（additive）：开时隐藏图标侧边栏与侧边面板，编辑区全宽。默认 false。 */
   focusMode: boolean
-  activeView: "wiki" | "sources" | "search" | "graph" | "lint" | "soul" | "bookAnalysis" | "settings" | "trash" | "reviewCenter" | "skillLibrary" | "writingSkillLibrary" | "skillFavorites" | "storySimulation" | "backupExport" | "diagnosticsCenter" | "canonEditor" | "director" | "moduleHeatmap" | "pipelineMotion" | "mainControl" | "dataManager" | "workbench" | "followUpCenter" | "liveExecution" | "bookshelf" | "creativeHub" | "knowledgeLibrary" | "worldLibrary" | "genreLibrary" | "storyModeLibrary" | "titleStudio" | "styleEngine" | "antiAiRules" | "modelRoutes" | "mcpManager" | "antigravityAcp" | "workflowEditor" | "marketRadar" | "help" | "exportCenter" | "statusDashboard"
+  activeView: AppActiveView
   activeSettingsCategory: SettingsCategoryId | null
   selectedSoulId: string | null
   selectedSoulTab: "project" | "character"

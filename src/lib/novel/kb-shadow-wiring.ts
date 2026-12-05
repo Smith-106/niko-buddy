@@ -21,7 +21,8 @@ import {
   createDirectory,
   listDirectory,
 } from "@/commands/fs"
-import { useWikiStore, type NovelConfig } from "@/stores/wiki-store"
+import type { NovelConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { loadAntiAiTelemetryConsent } from "./anti-ai-telemetry-wiring"
 import {
   recordKbShadowArms,
@@ -59,7 +60,7 @@ export async function runKbShadowArmRetrieval(
     flags: KbShadowFlags,
   ) => Promise<{ hitIds: string[] }> | { hitIds: string[] },
 ): Promise<{ hitIds: string[] }> {
-  const store = useWikiStore.getState()
+  const store = getWikiStorePort().getState()
   const snapshot = new Map<keyof NovelConfig, unknown>()
   for (const [, storeKey] of SHADOW_FLAG_TO_STORE_KEY) {
     snapshot.set(storeKey, store.novelConfig[storeKey])
@@ -77,7 +78,7 @@ export async function runKbShadowArmRetrieval(
       ;(restore as Record<string, unknown>)[storeKey] = snapshot.get(storeKey)
     }
     // 检索期间 config 可能被其他路径整体替换（罕见）；仅在 setNovelConfig 可用时恢复，避免回滚他人变更
-    useWikiStore.getState().setNovelConfig?.(restore as Partial<NovelConfig>)
+    getWikiStorePort().getState().setNovelConfig?.(restore as Partial<NovelConfig>)
   }
 }
 

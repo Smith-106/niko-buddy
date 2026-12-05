@@ -32,6 +32,10 @@
 // 枚举注册表（R8：提案值必须回指 U-xx）
 // ============================================================================
 
+import type { ArcStage } from "@/types/canon-wire"
+
+export type { ArcStage }
+
 /**
  * 弧光阶段（蓝图 §4 `ArcStage`，**U-04 提案值，未定稿**）。
  *
@@ -46,10 +50,7 @@ export const ARC_STAGE_VALUES = [
   "crisis",
   "climax",
   "resolution",
-] as const
-
-/** 弧光阶段枚举（U-04 提案，7 值弧光情节点语义）。 */
-export type ArcStage = (typeof ARC_STAGE_VALUES)[number]
+] as const satisfies readonly ArcStage[]
 
 /** 八项素质槽位上限（蓝图 §3：`arc_fundamentals` 8 槽位；键名由 U-04 摄取回填）。 */
 export const ARC_FUNDAMENTALS_SLOT_COUNT = 8

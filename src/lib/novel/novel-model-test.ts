@@ -1,6 +1,6 @@
 import { streamChat } from "@/lib/llm-client"
 import { resolveNovelModel } from "@/lib/novel/model-resolver"
-import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
 
 export type TestableNovelModelTask =
   | "writing"

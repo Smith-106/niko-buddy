@@ -14,7 +14,7 @@
 
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
-import type { NovelConfig } from "@/stores/wiki-store"
+import type { NovelConfig } from "@/types/app-config"
 
 export type MainControlPreWriteGateMode = "warn" | "block"
 

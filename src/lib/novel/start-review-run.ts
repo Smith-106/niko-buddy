@@ -17,7 +17,7 @@ import {
 import { persistRevisionFeedbackForChapter, pickRevisionFeedbackFromReviewResults } from "@/lib/novel/revision-feedback"
 import { saveGenerationHistoryEntry } from "@/lib/novel/generation-history"
 import { getFileStem } from "@/lib/path-utils"
-import { useWikiStore } from "@/stores/wiki-store"
+import type { NovelWikiStatePort } from "./host-port"
 import { createReviewThinkingPublisher } from "./review-thinking-publisher"
 import { yieldToBrowserFrame } from "./yield-to-browser"
 
@@ -33,9 +33,9 @@ interface StartNovelReviewRunArgs {
    * useWikiStore 的直接耦合, 使编排函数可脱离 UI store 独立测试。
    */
   storeActions?: {
-    setReviewRun: Pick<ReturnType<typeof useWikiStore.getState>, "setReviewRun">["setReviewRun"]
-    finishReviewRun: Pick<ReturnType<typeof useWikiStore.getState>, "finishReviewRun">["finishReviewRun"]
-    getReviewRun: () => ReturnType<typeof useWikiStore.getState>["reviewRun"]
+    setReviewRun: NovelWikiStatePort["setReviewRun"]
+    finishReviewRun: NovelWikiStatePort["finishReviewRun"]
+    getReviewRun: () => NovelWikiStatePort["reviewRun"]
   }
 }
 

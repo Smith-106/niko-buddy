@@ -68,7 +68,8 @@ import {
   type CanonMigrationMode,
   type NovelSessionStatus,
 } from "./novel-session-status"
-import { useWikiStore, type EmbeddingConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig } from "@/types/app-config"
+import { getWikiStorePort } from "./host-port"
 import { promote, promotionAudit } from "./promotion-bridge"
 import { logger } from "@/lib/utils"
 import { toErrorMessage } from "@/lib/utils"
@@ -782,7 +783,7 @@ export interface CanonBackfillReport {
  * @param now        当前时间（epoch ms），透传给 T15 退避调度；测试注入定钟。
  */
 function resolveBackfillUpsertOptions(options: CanonBackfillOptions): [] | [{ embeddingConfig: EmbeddingConfig }] {
-  const embCfg = options.embeddingConfig ?? useWikiStore.getState()?.embeddingConfig
+  const embCfg = options.embeddingConfig ?? getWikiStorePort().getState()?.embeddingConfig
   return embCfg?.enabled ? [{ embeddingConfig: embCfg }] : []
 }
 

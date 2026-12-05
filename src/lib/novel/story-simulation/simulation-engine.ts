@@ -1,6 +1,6 @@
 import type { ChatMessage } from "@/lib/llm-client"
 import { streamChat } from "@/lib/llm-client"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { cosineSimilarity, embed } from "@/lib/embedding-client"
 import { buildAgentContext } from "@/lib/novel/story-simulation/agent-profile-builder"
 import { AgentRunner, ModelDoesNotSupportToolsError } from "@/lib/agent/runner"

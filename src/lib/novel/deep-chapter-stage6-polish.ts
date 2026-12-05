@@ -11,7 +11,7 @@
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
 import { logger, toErrorMessage } from "@/lib/utils"
-import type { LlmConfig } from "@/stores/wiki-store"
+import type { LlmConfig } from "@/types/app-config"
 import { formatStageThinking } from "./chapter-utils"
 import { loadCharacterStates } from "./character-state"
 import type { ContextPack } from "./context-engine"

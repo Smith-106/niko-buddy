@@ -5,7 +5,7 @@
 import { readFile } from "@/commands/fs"
 import { getHttpFetch } from "@/lib/tauri-fetch"
 import { webSearch, type WebSearchResult } from "@/lib/web-search"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getWikiStorePort } from "./host-port"
 import type {
   CustomCharacterAuraSkillInput,
   CustomCharacterAuraGenerationInput,
@@ -67,7 +67,7 @@ export async function collectCustomAuraWebSearch(
   const generationNotes: string[] = []
   const searchQueries = planCustomAuraSearchQueries(input)
   const webSearchResults: WebSearchResult[] = []
-  const searchApiConfig = injectedConfig.searchApiConfig ?? useWikiStore.getState().searchApiConfig
+  const searchApiConfig = injectedConfig.searchApiConfig ?? getWikiStorePort().getState().searchApiConfig
   const failedSearchUrls: string[] = []
   const importedSearchDocuments: SearchDocumentImportResult[] = []
   /* v8 ignore next */

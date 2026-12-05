@@ -4,7 +4,7 @@ import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { rerankCandidates } from "@/lib/rerank"
 import { chunkFingerprint } from "@/lib/chunk-fingerprint"
-import { type EmbeddingConfig, type LlmConfig, type RerankConfig } from "@/stores/wiki-store"
+import type { EmbeddingConfig, LlmConfig, RerankConfig } from "@/types/app-config"
 import {
   annotationBoost,
   loadChunkAnnotations,
@@ -190,7 +190,6 @@ export interface NovelSearchResult {
 type RankedNovelSearchResult = NovelSearchResult & {
   sourceRank: number
 }
-
 
 // M11-3: isAuthoritativeGenerationPath / isHistoricalProjectionSnippet 已迁至
 // ./search-strategy（上已 re-export，符号名/签名不变）。
@@ -596,8 +595,6 @@ async function runSearchBranch<T>(label: string, promise: Promise<T>): Promise<T
     return ledger.rollback<undefined, T>(RETRIEVAL_BUDGET_PATHS.searchBranch, undefined)
   }
 }
-
-
 
 /**
  * P1-IMP-14: 薄包装（签名零变化）—— 通道 B 向量分支，无相关性门控 + 逐条守卫。

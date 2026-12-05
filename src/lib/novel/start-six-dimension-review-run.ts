@@ -18,7 +18,7 @@ import {
 } from "@/lib/novel/review-job-lifecycle"
 import { runContinuityMechanicalPreflight } from "@/lib/novel/review-adapter"
 import { toErrorMessage } from "@/lib/utils"
-import { useWikiStore } from "@/stores/wiki-store"
+import { getWikiStorePort, type NovelWikiStatePort } from "./host-port"
 
 interface StartSixDimensionReviewRunArgs {
   fileContent: string
@@ -34,9 +34,9 @@ interface StartSixDimensionReviewRunArgs {
    * 缺省回退 useWikiStore.getState() 保持向后兼容。
    */
   storeActions?: {
-    setReviewRun: Pick<ReturnType<typeof useWikiStore.getState>, "setReviewRun">["setReviewRun"]
-    finishReviewRun: Pick<ReturnType<typeof useWikiStore.getState>, "finishReviewRun">["finishReviewRun"]
-    getReviewRun: () => ReturnType<typeof useWikiStore.getState>["reviewRun"]
+    setReviewRun: NovelWikiStatePort["setReviewRun"]
+    finishReviewRun: NovelWikiStatePort["finishReviewRun"]
+    getReviewRun: () => NovelWikiStatePort["reviewRun"]
   }
 }
 
@@ -62,7 +62,7 @@ export async function startSixDimensionReviewRun({
   // G4 (39 号修复): 自建 controller 注册到 store, 供 UI 取消按钮级联 abort。
   const controller = new AbortController()
   const effectiveSignal = signal ?? controller.signal
-  useWikiStore.setState({ reviewRunAbortController: controller })
+  getWikiStorePort().setState({ reviewRunAbortController: controller })
   const currentRun = getReviewRun()
   const preservedDimensionResults = dimensionKey && currentRun?.filePath === selectedFile
     ? currentRun.dimensionResults ?? {}
@@ -174,7 +174,7 @@ export async function startSixDimensionReviewRun({
       toErrorMessage(error),
     ).catch(() => {})
   } finally {
-    useWikiStore.setState({ reviewRunAbortController: null })
+    getWikiStorePort().setState({ reviewRunAbortController: null })
     // ISS-20260709-009：经公共 runner 收口（仅本 run 才覆盖，防跨 run）。
     const current = getReviewRun()
     if (current) {
