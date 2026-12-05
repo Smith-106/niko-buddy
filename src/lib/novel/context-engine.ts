@@ -32,8 +32,7 @@ import { auditTemporalFactsStatus, temporalEmptySoftGapRef } from "./temporal-fa
 import { } from "./projection-status-ledger"
 import { buildCharacterAuraContext } from "./character-aura"
 import { buildReferenceContext, type ReferenceContextResult } from "@/lib/reference/search"
-import { buildTrustGradeMap } from "./trust-grader"
-import { retrieveDualTrack, kbRoutingView, type DualTrackResult } from "./search-adapter"
+import { loadHardInjectForContextBuild } from "./context-retrieval"
 import { resolveBuildReferencePackPath } from "./reference-pack-default"
 // P1-IMP-14: 向量检索共享核心（与 search-adapter.runVectorSearch 同形孪生归一）。
 import type { FileNode } from "@/types/wiki"
@@ -58,7 +57,6 @@ import { mountDualModeExemplarsToContext } from "./style-drift-guard"
 // EPIC-003 / TASK-008: ROI 遥测经 context-telemetry 分层投递（ISS-20260713-005：
 // engine 只产出样本数据，落盘归 telemetry sink；默认 sink 写 cognition-state.json
 // 既有 key，HARD-1 守恒）。POV 解析仍直引 character-cognition（纯读快照，无环）。
-import { resolveChapterPovCharacter } from "./character-cognition"
 import { reportRoutingROI } from "./context-telemetry"
 // ISS-20260709-048: 动态 import 显式依赖声明 —— community-summary 为本模块
 // 懒加载依赖（运行时 dynamic import 见 loadCommunitySummaryText），此处
@@ -231,7 +229,17 @@ async function buildContextPackUnlocked(
   const session = createContextBuildSession(buildBudget)
 
   // 构建加载上下文（注入 session + recordGap + 配置）
-  const context = buildLoadContext(pp, task, resolvedChapterNumber, options, session)
+  // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
+  const novelConfig = options.novelConfig ?? useWikiStore.getState().novelConfig
+  const resolvedReferencePackPath =
+    options.referencePackPath !== undefined || novelConfig.dualKbRoutingEnabled
+      ? await resolveBuildReferencePackPath(pp, options.referencePackPath)
+      : undefined
+  const contextOptions: BuildContextOptions =
+    resolvedReferencePackPath !== undefined
+      ? { ...options, novelConfig, referencePackPath: resolvedReferencePackPath }
+      : { ...options, novelConfig }
+  const context = buildLoadContext(pp, task, resolvedChapterNumber, contextOptions, session)
 
   // 创建数据源注册器并加载所有数据
   const registry = createDataSourceRegistry()
@@ -254,8 +262,6 @@ async function buildContextPackUnlocked(
   // telemetry 计时点：每次 build 输出一次三源耗时（毫秒，非整数保留亚毫秒分辨率）。
   logger.info("ContextEngine", "context-pack 三源并行装配计时", { ...timings })
 
-  // ISS-20260709-023 (DC-7) 渐进式 DI: 注入优先, 缺省回退 store。
-  const novelConfig = options.novelConfig ?? useWikiStore.getState().novelConfig
   // 共享单次 foreshadowing-tracker.json 读取 Promise，同时供给 protected foreshadowingStates 与 relatedChaptersPromise
   const foreshadowingLoadPromise = foreshadowingTracker.loadForeshadowingTracker(pp)
   void foreshadowingLoadPromise.catch(() => undefined)
@@ -302,37 +308,18 @@ async function buildContextPackUnlocked(
           }
         })()
       : Promise.resolve(null)
-  const hardInjectPromise =
-    novelConfig.hardInjectEnabled
-      ? (async (): Promise<DualTrackResult | null> => {
-          try {
-            const povCharacter =
-              options.povCharacter ??
-              (await resolveChapterPovCharacter(pp, context.chapterNumber ?? 0).catch(() => null)) ??
-              undefined
-            return await retrieveDualTrack({
-              projectPath: pp,
-              query: task,
-              chapterNumber: context.chapterNumber,
-              povCharacter,
-              intent: "draft",
-              topK: novelConfig.searchTopK > 0 ? novelConfig.searchTopK : 5,
-              hardInjectCapChars: session.budget?.hardInjectionBudget.capChars,
-              trustFilterEnabled: novelConfig.trustFilterEnabled,
-              trustGrades: novelConfig.trustFilterEnabled ? buildTrustGradeMap(kbRoutingView as Parameters<typeof buildTrustGradeMap>[0]) : undefined,
-              ...(options.embeddingConfig !== undefined ? { embCfg: options.embeddingConfig } : {}),
-              ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
-              ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
-              ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
-              referencePackPath: await resolveBuildReferencePackPath(pp, options.referencePackPath),
-            })
-          } catch (error) {
-            // P1-IMP-13: 分级记录（DEGRADED — 检索路径失败，降级不注入，不终止写作）
-            logDegradation("hard-inject build failed, skipping injection", error, { retrievalFailed: true })
-            return null
-          }
-        })()
-      : Promise.resolve(null)
+  const hardInjectPromise = novelConfig.hardInjectEnabled
+    ? loadHardInjectForContextBuild({
+        pp,
+        task,
+        chapterNumber: context.chapterNumber,
+        novelConfig,
+        options,
+        hardInjectCapChars: session.budget?.hardInjectionBudget.capChars,
+        resolvedReferencePackPath,
+        resolveReferencePackPath: resolveBuildReferencePackPath,
+      })
+    : Promise.resolve(null)
   const [pack, exemplars, activeEntities, relatedChaptersText, referencesResult, hardInjectResult] = await Promise.all([
     // ISS-20260709-035: loadAll 产出 Record<string, unknown>，经显式 cast
     // 收敛到 ContextRawData 契约（键集合一致，收窄语义由 normalize 入口保证）。

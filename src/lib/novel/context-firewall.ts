@@ -57,6 +57,10 @@ export interface ContextFirewallResult {
   retainedLength: number
 }
 
+/**
+ * 可信防火墙最低保留阈值（刻意低于 0.5/0.6，仅拦截 blocked=0.0 等低可信条目）：
+ * 0.0 blocked < 0.3 丢弃线 < 0.5 reference_only < 0.6 kb_reference/external_import < 0.75 scoped < 1.0 full。
+ */
 export const DEFAULT_MIN_TRUST_SCORE = 0.3
 
 interface FirewallRule {

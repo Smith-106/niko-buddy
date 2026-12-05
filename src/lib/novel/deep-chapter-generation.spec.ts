@@ -4969,6 +4969,35 @@ describe("覆盖增补：route 壳与 snapshotWriter 注入", () => {
     // 无调度 → flush 空转（不写盘），交接结果照常返回
     expect(snapshotWriter).not.toHaveBeenCalled()
   })
+
+  it("W4-a-1: 下游阶段在 drain 前抛错时，finally 仍触发 statusMerger.flush 落盘已调度摘要", async () => {
+    const snapshotWriter = vi.fn(async (_payload: string) => {})
+
+    await expect(
+      runDeepChapterGeneration(
+        {
+          projectPath: "E:/Novel",
+          userRequest: "生成第9章",
+          chapterNumber: 9,
+          llmConfig,
+          novelConfig,
+          routeShellMode: "route",
+          snapshotWriter,
+        },
+        {
+          onThinking: (content) => {
+            if (content.includes("阶段路由(route)")) {
+              throw new Error("injected downstream failure")
+            }
+          },
+        },
+        createDeps([[], []]),
+      ),
+    ).rejects.toThrow("injected downstream failure")
+
+    expect(snapshotWriter).toHaveBeenCalledTimes(1)
+    expect(JSON.parse(snapshotWriter.mock.calls[0][0]).step_digest).toBeTypeOf("string")
+  })
 })
 
 describe("W1-02 阶段7.6 终稿一致性复核与自动回滚", () => {

@@ -6,6 +6,9 @@ import { parseFrontmatter } from "@/lib/frontmatter"
 
 function loadSkillHubModules(): Record<string, string> {
   // NOTE: `import.meta.glob` must be called unconditionally (no typeof guard).
+  // Vite inlines built-in SkillHub markdown into the JS bundle so web/dev/headless
+  // builds work without filesystem probing, while `src-tauri/tauri.conf.json`
+  // (`../skills/**/* -> skills/`) remains locked for native Rust `writer_plugin` resource lookup.
   // Vite inlines eager globs at build time, but the guard itself evaluates to
   // false in the built bundle and would fall through to the Node-only fs walk,
   // crashing module evaluation (white screen). In Node script runtimes (tsx)

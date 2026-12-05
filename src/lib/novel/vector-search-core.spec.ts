@@ -175,4 +175,63 @@ describe("K-2 runVectorSearchShared 实体子目录与 chapters 命中", () => {
     const hits = await runVectorSearchShared({ pp: PP, query: "q", limit: 5, embCfg: embOn })
     expect(hits).toEqual([])
   })
+
+  it("W4-a-4: wiki 索引非空时每条命中仅 O(1) 次 readFile，且重复 id 共享 probeCache", async () => {
+    const charPath = `${PP}/wiki/entities/characters/hero.md`
+    const chPath = `${PP}/wiki/chapters/chapter-007.md`
+    mocks.listDirectory.mockResolvedValue([
+      {
+        name: "entities",
+        path: `${PP}/wiki/entities`,
+        is_dir: true,
+        children: [
+          {
+            name: "characters",
+            path: `${PP}/wiki/entities/characters`,
+            is_dir: true,
+            children: [{ name: "hero.md", path: charPath, is_dir: false }],
+          },
+        ],
+      },
+      {
+        name: "chapters",
+        path: `${PP}/wiki/chapters`,
+        is_dir: true,
+        children: [{ name: "chapter-007.md", path: chPath, is_dir: false }],
+      },
+    ])
+    mocks.readFile.mockImplementation(async (p: unknown) => {
+      if (String(p) === charPath) return "# 主角\n设定正文"
+      if (String(p) === chPath) return "# 第七章\n章节正文"
+      throw new Error("ENOENT")
+    })
+    mocks.searchByEmbedding.mockResolvedValue([
+      { id: "hero", score: 0.95 },
+      { id: "007", score: 0.9 },
+      { id: "hero", score: 0.85 },
+      { id: "missing-ghost-id", score: 0.8 },
+    ])
+
+    const hits = await runVectorSearchShared({ pp: PP, query: "q", limit: 10, embCfg: embOn })
+    expect(hits).toHaveLength(3)
+    expect(hits.map((h) => h.path)).toEqual([charPath, chPath, charPath])
+    // listDirectory(${PP}/wiki) 只调用 1 次；readFile 仅 2 次（hero 与 chapter-007 各 1 次，重复 hero 与缺失 id 均无额外 readFile）
+    expect(mocks.listDirectory).toHaveBeenCalledTimes(1)
+    expect(mocks.readFile).toHaveBeenCalledTimes(2)
+  })
+
+  it("W4-a-4: listDirectory 抛出异常时安全降级回既有并发探测", async () => {
+    const targetPath = `${PP}/wiki/entities/item-1.md`
+    mocks.listDirectory.mockRejectedValue(new Error("FS timeout"))
+    mocks.readFile.mockImplementation(async (p: unknown) => {
+      if (String(p) === targetPath) return "# 宝物\n描述"
+      throw new Error("ENOENT")
+    })
+    mocks.searchByEmbedding.mockResolvedValue([{ id: "item-1", score: 0.88 }])
+
+    const hits = await runVectorSearchShared({ pp: PP, query: "q", limit: 3, embCfg: embOn })
+    expect(hits).toHaveLength(1)
+    expect(hits[0]?.path).toBe(targetPath)
+    expect(hits[0]?.title).toBe("宝物")
+  })
 })

@@ -12,6 +12,7 @@
 //! （外部引用留守原文件：5 个 Tauri 命令、`FileSyncState`、`mark_app_write_path`）。
 
 use std::collections::BTreeSet;
+use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 use md5::{Digest, Md5};
@@ -290,5 +291,25 @@ pub(crate) fn dedup_event_paths(paths: Vec<PathBuf>) -> Vec<PathBuf> {
     paths
         .into_iter()
         .filter(|path| seen.insert(path.clone()))
+        .collect()
+}
+
+/// 仅对指向 root 之外的 symlink/junction 补充独立 Recursive watch，
+/// 避免在已递归监听 &root 时重复挂接 raw/sources、QM、wiki。
+pub(crate) fn supplemental_watch_dirs(root: &Path) -> Vec<PathBuf> {
+    let Ok(canon_root) = fs::canonicalize(root) else {
+        return Vec::new();
+    };
+    ["raw/sources", "QM", "wiki"]
+        .into_iter()
+        .filter_map(|rel| {
+            let candidate = root.join(rel);
+            let meta = fs::symlink_metadata(&candidate).ok()?;
+            if !meta.file_type().is_symlink() {
+                return None;
+            }
+            let canon_target = fs::canonicalize(&candidate).ok()?;
+            (!canon_target.starts_with(&canon_root)).then_some(candidate)
+        })
         .collect()
 }

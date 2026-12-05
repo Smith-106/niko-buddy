@@ -32,7 +32,8 @@ const LINUX_RESCAN_INTERVAL_MS: i64 = 10_000;
 // M2-1：watch-filter 纯函数层已剥离至 `file_sync_watch.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 pub(crate) use super::file_sync_watch::{
     dedup_event_paths, merge_kind, normalize_key, normalize_path_key, normalize_rel_path,
-    normalize_source_watch_config, should_watch_rel, stable_path_hash, SourceWatchRules,
+    normalize_source_watch_config, should_watch_rel, stable_path_hash, supplemental_watch_dirs,
+    SourceWatchRules,
 };
 pub use super::file_sync_watch::{FileChangeKind, SourceWatchConfig};
 
@@ -272,15 +273,12 @@ pub fn start_project_file_watcher(
         watcher
             .watch(&root, RecursiveMode::Recursive)
             .map_err(|e| format!("Failed to watch '{}': {e}", root.display()))?;
-        for rel in ["raw/sources", "QM", "wiki"] {
-            let path = root.join(rel);
-            if path.exists() {
-                if let Err(err) = watcher.watch(&path, RecursiveMode::Recursive) {
-                    log::warn!(
-                        "[file-sync] failed to add supplemental watch '{}': {err}",
-                        path.display()
-                    );
-                }
+        for path in supplemental_watch_dirs(&root) {
+            if let Err(err) = watcher.watch(&path, RecursiveMode::Recursive) {
+                log::warn!(
+                    "[file-sync] failed to add supplemental watch '{}': {err}",
+                    path.display()
+                );
             }
         }
 
@@ -1711,5 +1709,21 @@ mod tests {
             dedup_event_paths(vec![a.clone(), b.clone(), a.clone(), c.clone(), b.clone()]);
 
         assert_eq!(deduped, vec![a, b, c]);
+    }
+
+    #[test]
+    fn supplemental_watch_dirs_skips_regular_nested_dirs_under_root() {
+        let root = temp_root("supplemental-watch-regular-dirs");
+        fs::create_dir_all(root.join("raw/sources")).unwrap();
+        fs::create_dir_all(root.join("QM")).unwrap();
+        fs::create_dir_all(root.join("wiki")).unwrap();
+
+        let extra = supplemental_watch_dirs(&root);
+        assert!(
+            extra.is_empty(),
+            "regular nested subdirs already covered by recursive root watch must not duplicate watchers: {extra:?}"
+        );
+
+        let _ = fs::remove_dir_all(root);
     }
 }

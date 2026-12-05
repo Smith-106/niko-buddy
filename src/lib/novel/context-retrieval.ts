@@ -26,6 +26,8 @@ import {
   novelMixedSearch,
   retrieveDualTrack,
   reorderByUsefulness,
+  kbRoutingView,
+  type DualTrackResult,
   type NovelSearchResult,
 } from "./search-adapter"
 import { runVectorSearchShared } from "./vector-search-core"
@@ -39,6 +41,9 @@ import { logDegradation } from "./context-engine-gaps"
 import { searchCanonHybrid, type CanonSearchHit } from "./canon-graph-client"
 import type { ContextBuildSession, ContextGapReason } from "./context-data-source"
 import type { BuildContextOptions, ContextEntity, ContextGap, ContextPack } from "./context-engine"
+import { buildTrustGradeMap } from "./trust-grader"
+import { resolveChapterPovCharacter } from "./character-cognition"
+import type { NovelConfig } from "@/stores/wiki-store"
 import {
   sanitizeContextWithFirewall,
   sanitizeRetrievalBatchWithFirewall,
@@ -818,5 +823,57 @@ export async function searchGraphRelevantContent(
     logDegradation("graph retrieval failed, degrading to empty", err, { retrievalFailed: true })
     recordRetrievalGap(options, "graphSearchResults", "datasource_error")
     return ""
+  }
+}
+
+export async function loadHardInjectForContextBuild(params: {
+  pp: string
+  task: string
+  chapterNumber?: number
+  novelConfig: NovelConfig
+  options: BuildContextOptions
+  hardInjectCapChars?: number
+  resolvedReferencePackPath?: string
+  resolveReferencePackPath: (projectPath: string, explicit?: string) => Promise<string | undefined>
+}): Promise<DualTrackResult | null> {
+  const {
+    pp,
+    task,
+    chapterNumber,
+    novelConfig,
+    options,
+    hardInjectCapChars,
+    resolvedReferencePackPath,
+    resolveReferencePackPath,
+  } = params
+  try {
+    const povCharacter =
+      options.povCharacter ??
+      (await resolveChapterPovCharacter(pp, chapterNumber ?? 0).catch(() => null)) ??
+      undefined
+    return await retrieveDualTrack({
+      projectPath: pp,
+      query: task,
+      chapterNumber,
+      povCharacter,
+      intent: "draft",
+      topK: novelConfig.searchTopK > 0 ? novelConfig.searchTopK : 5,
+      hardInjectCapChars,
+      trustFilterEnabled: novelConfig.trustFilterEnabled,
+      trustGrades: novelConfig.trustFilterEnabled
+        ? buildTrustGradeMap(kbRoutingView as Parameters<typeof buildTrustGradeMap>[0])
+        : undefined,
+      ...(options.embeddingConfig !== undefined ? { embCfg: options.embeddingConfig } : {}),
+      ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+      ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+      ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+      referencePackPath:
+        resolvedReferencePackPath ??
+        (await resolveReferencePackPath(pp, options.referencePackPath)),
+    })
+  } catch (error) {
+    // P1-IMP-13: 分级记录（DEGRADED — 检索路径失败，降级不注入，不终止写作）
+    logDegradation("hard-inject build failed, skipping injection", error, { retrievalFailed: true })
+    return null
   }
 }

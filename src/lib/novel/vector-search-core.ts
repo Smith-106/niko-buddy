@@ -90,6 +90,98 @@ export interface VectorSearchSharedOptions {
   perItemGuard?: boolean
 }
 
+type ProbedFile = { path: string; content: string }
+type WikiStemEntry = { path: string; rank: number }
+
+function createWikiPathProber(): (tryPath: string) => Promise<ProbedFile | null> {
+  const probeCache = new Map<string, Promise<ProbedFile | null>>()
+  return (tryPath: string): Promise<ProbedFile | null> => {
+    if (isDraftChapterFile(tryPath)) return Promise.resolve(null)
+    const cached = probeCache.get(tryPath)
+    if (cached) return cached
+    const task = readFile(tryPath)
+      .then((content) => ({ path: tryPath, content }))
+      .catch(() => null)
+    probeCache.set(tryPath, task)
+    return task
+  }
+}
+
+async function buildWikiStemIndex(
+  pp: string,
+  dirs: readonly string[],
+): Promise<Map<string, WikiStemEntry>> {
+  const ppNorm = pp.replace(/\\/g, "/").replace(/\/+$/, "")
+  const wikiPrefix = `${ppNorm}/wiki/`
+  const dirRankMap = new Map<string, number>()
+  dirs.forEach((dir, idx) => {
+    if (!dirRankMap.has(dir)) dirRankMap.set(dir, idx)
+  })
+  const index = new Map<string, WikiStemEntry>()
+  const register = (key: string, filePath: string, rank: number) => {
+    if (!key) return
+    const existing = index.get(key)
+    if (!existing || rank < existing.rank) {
+      index.set(key, { path: filePath, rank })
+    }
+  }
+  try {
+    const tree = await listDirectory(`${pp}/wiki`)
+    const files = flattenMdFilesBase(tree)
+    for (const file of files) {
+      if (isDraftChapterFile(file.name) || isDraftChapterFile(file.path)) continue
+      const stem = getFileStem(file.path)
+      if (!stem) continue
+      const normPath = file.path.replace(/\\/g, "/")
+      if (!normPath.startsWith(wikiPrefix)) continue
+      const rel = normPath.slice(wikiPrefix.length)
+      const suffix = `/${stem}.md`
+      if (rel === `${stem}.md`) {
+        register(stem, file.path, dirs.length + 1)
+        continue
+      }
+      if (rel.endsWith(suffix)) {
+        const relDir = rel.slice(0, -suffix.length)
+        const dirRank = dirRankMap.get(relDir)
+        if (dirRank !== undefined) {
+          register(stem, file.path, dirRank)
+          if (relDir === "chapters") {
+            const numericAlias = stem.match(/^chapter-(\d{3,})$/i)?.[1]
+            if (numericAlias) register(numericAlias, file.path, dirs.length)
+          }
+          continue
+        }
+      }
+      if (rel.startsWith("chapters/")) {
+        register(stem, file.path, dirs.length + 2)
+        const numericAlias = stem.match(/^chapter-(\d{3,})$/i)?.[1]
+        if (numericAlias) register(numericAlias, file.path, dirs.length + 2)
+      }
+    }
+  } catch {
+    // listDirectory 不可用或不可读 → 返回空索引，回退既有路径探测逻辑
+  }
+  return index
+}
+
+async function buildChapterFallbackIndex(pp: string): Promise<Map<string, string>> {
+  const index = new Map<string, string>()
+  try {
+    const tree = await listDirectory(`${pp}/wiki/chapters`)
+    const files = flattenMdFilesBase(tree)
+    for (const file of files) {
+      if (isDraftChapterFile(file.name) || isDraftChapterFile(file.path)) continue
+      const stem = getFileStem(file.path)
+      if (stem && !index.has(stem)) index.set(stem, file.path)
+      const numericAlias = stem.match(/^chapter-(\d{3,})$/i)?.[1]
+      if (numericAlias && !index.has(numericAlias)) index.set(numericAlias, file.path)
+    }
+  } catch {
+    // wiki/chapters 目录不存在或不可读 → 返回空索引，不影响主探测
+  }
+  return index
+}
+
 export async function runVectorSearchShared(
   options: VectorSearchSharedOptions,
 ): Promise<VectorSearchProbeHit[]> {
@@ -119,50 +211,15 @@ export async function runVectorSearchShared(
 
     const candidates = selectCandidates(vectorResults, limit)
 
-    // PERF-NEW-06/PAT-G2 (odyssey-improve): parallelize the per-vr path probe.
-    // 两孪生此前均为串行 `for (dir of dirs) await readFile(...)`；现每个 vr 并发
-    // probe 全部候选路径（默认 13 目录 + 根 = 14 候选），按 settled 声明序取首个
-    // 成功项，保留 dirs 优先于根的回退语义。
-    const probePath = async (
-      tryPath: string,
-    ): Promise<{ path: string; content: string } | null> => {
-      if (isDraftChapterFile(tryPath)) return null
-      try {
-        const content = await readFile(tryPath)
-        return { path: tryPath, content }
-      } catch {
-        return null
-      }
-    }
+    // PERF-NEW-06/PAT-G2 + W4-a-4: 单次检索粒度的路径探测 Promise 缓存 + 懒构建 wiki 文件索引。
+    const probePath = createWikiPathProber()
+    let wikiStemIndexPromise: Promise<Map<string, WikiStemEntry>> | null = null
+    const getWikiStemIndex = () => (wikiStemIndexPromise ??= buildWikiStemIndex(pp, dirs))
 
-    // R3-M03: 惰性递归扫描 wiki/chapters（经 flattenMdFilesBase，天然支持分卷子目录并过滤草稿文件），
-    // 仅在直接路径探测未命中时触发，且同一次检索内共享缓存，避免 N 次 listDirectory 放大。
+    // R3-M03: 惰性递归扫描 wiki/chapters（仅直接路径探测未命中时触发）。
     let chapterFallbackIndexPromise: Promise<Map<string, string>> | null = null
     const resolveNestedChapterPath = async (safeId: string): Promise<string | null> => {
-      if (!chapterFallbackIndexPromise) {
-        chapterFallbackIndexPromise = (async () => {
-          const index = new Map<string, string>()
-          try {
-            const tree = await listDirectory(`${pp}/wiki/chapters`)
-            const files = flattenMdFilesBase(tree)
-            for (const file of files) {
-              if (isDraftChapterFile(file.name) || isDraftChapterFile(file.path)) continue
-              const stem = getFileStem(file.path)
-              if (stem && !index.has(stem)) {
-                index.set(stem, file.path)
-              }
-              const numericAlias = stem.match(/^chapter-(\d{3,})$/i)?.[1]
-              if (numericAlias && !index.has(numericAlias)) {
-                index.set(numericAlias, file.path)
-              }
-            }
-          } catch {
-            // wiki/chapters 目录不存在或不可读 → 返回空索引，不影响主探测
-          }
-          return index
-        })()
-      }
-      const index = await chapterFallbackIndexPromise
+      const index = await (chapterFallbackIndexPromise ??= buildChapterFallbackIndex(pp))
       return (
         index.get(safeId) ??
         (/^\d{3,}$/.test(safeId) ? index.get(`chapter-${safeId}`) ?? null : null)
@@ -186,20 +243,29 @@ export async function runVectorSearchShared(
         try {
           const safeId = sanitize(vr.id)
           if (isDraftChapterFile(`${safeId}.md`)) return null
-          const candidatePaths = [
-            ...dirs.map((dir) => `${pp}/wiki/${dir}/${safeId}.md`),
-            // 仅对纯数字遗留 page_id（如 "001"/"1000"）额外兼容探测 wiki/chapters/chapter-${safeId}.md
-            ...(/^\d{3,}$/.test(safeId) ? [`${pp}/wiki/chapters/chapter-${safeId}.md`] : []),
-            `${pp}/wiki/${safeId}.md`,
-          ].filter((p) => !isDraftChapterFile(p))
-          const probed = await Promise.all(candidatePaths.map((p) => probePath(p)))
-          // Priority order: dirs first (in declared order), then root fallback.
-          let hit = probed.find((v): v is { path: string; content: string } => v !== null)
-          // R3-M03: 直接探测未命中时，回退查询递归扫描的分卷章节目录 wiki/chapters/<vol>/*.md
-          if (!hit) {
-            const nestedChapterPath = await resolveNestedChapterPath(safeId)
-            if (nestedChapterPath) {
-              hit = (await probePath(nestedChapterPath)) ?? undefined
+          const wikiIndex = await getWikiStemIndex()
+          let hit: { path: string; content: string } | undefined
+          if (wikiIndex.size > 0) {
+            const indexed = wikiIndex.get(safeId)
+            if (indexed) {
+              hit = (await probePath(indexed.path)) ?? undefined
+            }
+          } else {
+            const candidatePaths = [
+              ...dirs.map((dir) => `${pp}/wiki/${dir}/${safeId}.md`),
+              // 仅对纯数字遗留 page_id（如 "001"/"1000"）额外兼容探测 wiki/chapters/chapter-${safeId}.md
+              ...(/^\d{3,}$/.test(safeId) ? [`${pp}/wiki/chapters/chapter-${safeId}.md`] : []),
+              `${pp}/wiki/${safeId}.md`,
+            ].filter((p) => !isDraftChapterFile(p))
+            const probed = await Promise.all(candidatePaths.map((p) => probePath(p)))
+            // Priority order: dirs first (in declared order), then root fallback.
+            hit = probed.find((v): v is { path: string; content: string } => v !== null)
+            // R3-M03: 直接探测未命中时，回退查询递归扫描的分卷章节目录 wiki/chapters/<vol>/*.md
+            if (!hit) {
+              const nestedChapterPath = await resolveNestedChapterPath(safeId)
+              if (nestedChapterPath) {
+                hit = (await probePath(nestedChapterPath)) ?? undefined
+              }
             }
           }
           if (hit) {

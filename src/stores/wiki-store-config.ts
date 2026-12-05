@@ -500,6 +500,7 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   relatedChaptersEnabled: true,
   // Wave 2 (v2.5.0): @引用注入默认开启；关闭=现状行为（不注入引用段）。
   referenceEnabled: true,
+  // 可选阶段 1.5（额外 LLM 调用成本），默认关闭由用户按需开启
   sceneBreakdownEnabled: false,
   conditionalRoutingEnabled: true,
   inspectorEnabled: true,
@@ -507,9 +508,10 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   entityBoostEnabled: true,
   entityBoostWeight: 0.4,
   stateDeltaLightCheckEnabled: true,
+  // 软告警默认模式（Pending Track A 误报率标定后再切硬阻断）
   stateDeltaBlocksTrackA: false,
   outlineThrillSoftGateEnabled: true,
-  // E-06 (kb-governance): trustFilterEnabled 默认 false（接线完成，可逆上线）
+  // E-06 (kb-governance): trustFilterEnabled 默认 false（接线完成，待灰度对比验证后可逆上线）
   trustFilterEnabled: false,
   // E-02 / ADR-48 & AG2 硬锁默认值（严禁默认翻转）：保持 dualKbRoutingEnabled: false
   dualKbRoutingEnabled: false,

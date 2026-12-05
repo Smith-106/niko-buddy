@@ -4155,4 +4155,16 @@ describe("W2-e ContextPack referencePackPath 透传与默认解析", () => {
     })
     expect(dualCalls[1]?.referencePackPath).toBe("/proj/packs/resolved-default.sqlite")
   })
+
+  it("W4-a-3: dualKbRoutingEnabled=true 且 hardInjectEnabled=false 时仍解析默认 referencePackPath 并透传给 LoadContext", async () => {
+    resolveBuildReferencePackPathStub.impl = async (_pp, explicit) =>
+      explicit !== undefined ? explicit : "/proj/packs/dual-only-default.sqlite"
+
+    await buildContextPack("/p", "第3章推进", 3, {
+      novelConfig: mkNovelConfig({ hardInjectEnabled: false, dualKbRoutingEnabled: true }),
+    })
+    expect((hoisted.lastLoadContext as Record<string, unknown>)?.referencePackPath).toBe(
+      "/proj/packs/dual-only-default.sqlite",
+    )
+  })
 })

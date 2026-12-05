@@ -107,9 +107,9 @@ jobs:
         if: matrix.platform != 'macos-latest'
         run: npx playwright install --with-deps chromium
 
-      # E2E 为 web 层测试（vite dev + Tauri mock，不涉平台代码）；macos runner 上
-      # vite dev 长时间运行后挂起（ui-walkthrough 绿 / writing-flow root 空，本地与
-      # ubuntu/windows 均绿，无法复现）——排除 macos，保留 ubuntu+windows 双平台。
+      # E2E 为 web 层测试（vite preview 预构建产物 + Tauri mock，详见 vite.config.ts:121）；
+      # macOS runner 上预构建/渲染偶发 #root 挂起且本地无法复现，保留 ubuntu-latest +
+      # windows-latest 双平台 Playwright E2E，并由下方 desktop-smoke-windows 补齐真 WebView2 烟雾测试。
       - name: Run E2E tests
         if: matrix.platform != 'macos-latest'
         run: npm run test:e2e

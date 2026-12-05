@@ -644,6 +644,7 @@ export async function runDeepChapterGeneration(
     }
     return undefined
   }
+  let statusMerger: ReturnType<typeof createStatusWriteMerger> | undefined
   try {
   // Tracks whether any collectModelText stage took the transport-inactivity
   // partial-preserve branch. The first partial reason wins; later stages
@@ -674,7 +675,7 @@ export async function runDeepChapterGeneration(
   const watchdog = input.watchdog
   // snapshotWriter 注入点：缺省 undefined → 无 merger（现状字节级不变）。
   // 存在时创建 StatusWriteMerger 包装该 writer 并管理其生命周期。
-  const statusMerger = input.snapshotWriter
+  statusMerger = input.snapshotWriter
     ? createStatusWriteMerger(
         { write: input.snapshotWriter, now: () => Date.now() },
       )
@@ -1204,12 +1205,6 @@ export async function runDeepChapterGeneration(
   } catch (err) {
     logger.warn("DeepChapter", `Stage 6.6 numeric fact check failed (non-fatal): ${toErrorMessage(err)}`)
   }
-  if (statusMerger) {
-    await statusMerger.flush().catch((err: unknown) => {
-      /* v8 ignore next -- 台账 deep-chapter-generation.ts L834-838：同上（run-end 侧） */
-      logger.warn("deep-chapter", `status flush failed (run-end): ${toErrorMessage(err)}`)
-    })
-  }
   const runLlmCacheTelemetry = collectRunLlmCacheTelemetry()
   pipelineGuard.mark("final_polish")
   const runTimings = pipelineGuard.snapshot()
@@ -1235,6 +1230,12 @@ export async function runDeepChapterGeneration(
   }
   } finally {
     unsubscribeLlmTrace?.()
+    if (statusMerger) {
+      await statusMerger.flush().catch((err: unknown) => {
+        /* v8 ignore next -- 台账 deep-chapter-generation.ts L834-838：同上（run-end 侧） */
+        logger.warn("deep-chapter", `status flush failed (run-end): ${toErrorMessage(err)}`)
+      })
+    }
     // 两者内部已捕获全部异常并仅记日志，不会 reject，失败不影响生成结果
     await flushMetrics()
     await flushContinuityMetrics()
