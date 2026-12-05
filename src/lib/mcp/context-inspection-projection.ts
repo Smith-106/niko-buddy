@@ -19,9 +19,9 @@ import {
   computeCheckpointDigest,
   stableCheckpointStringify,
 } from "@/lib/novel/pipeline"
+import { TASK_PROMPT_KEYS } from "@/lib/novel-config-defaults"
 import { SIX_REVIEW_DIMENSION_ORDER, type SixReviewDimensionKey } from "@/lib/novel/review"
 import {
-  TASK_PROMPT_KEYS,
   useWikiStore,
   type EmbeddingConfig,
   type LlmConfig,
