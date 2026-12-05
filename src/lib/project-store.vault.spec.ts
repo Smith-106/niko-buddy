@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => {
   const storeMap = new Map<string, unknown>()
   const vaultMap = new Map<string, string>()
+  const fsMap = new Map<string, string>()
   const defaultInvoke = async (cmd: string, args?: Record<string, unknown>) => {
     switch (cmd) {
       case "vault_status":
@@ -30,6 +31,7 @@ const mocks = vi.hoisted(() => {
   return {
     storeMap,
     vaultMap,
+    fsMap,
     defaultInvoke,
     invoke: vi.fn(defaultInvoke),
     store: {
@@ -68,6 +70,22 @@ vi.mock("@/lib/web-store", async (importOriginal) => {
   }
 })
 
+vi.mock("@/commands/fs", () => ({
+  createDirectory: vi.fn(async () => {}),
+  fileExists: vi.fn(async (p: string) => mocks.fsMap.has(p)),
+  readFile: vi.fn(async (p: string) => {
+    const val = mocks.fsMap.get(p)
+    if (val === undefined) throw new Error(`ENOENT: ${p}`)
+    return val
+  }),
+  writeFile: vi.fn(async (p: string, content: string) => {
+    mocks.fsMap.set(p, content)
+  }),
+  writeFileAtomic: vi.fn(async (p: string, content: string) => {
+    mocks.fsMap.set(p, content)
+  }),
+}))
+
 import { encryptString } from "./crypto"
 import {
   loadLlmConfig,
@@ -81,6 +99,7 @@ describe("project-store OS credential_vault integration", () => {
   beforeEach(() => {
     mocks.storeMap.clear()
     mocks.vaultMap.clear()
+    mocks.fsMap.clear()
     mocks.store.get.mockClear()
     mocks.store.set.mockClear()
     mocks.store.save.mockClear()
@@ -138,5 +157,21 @@ describe("project-store OS credential_vault integration", () => {
 
     const loaded = await loadRerankConfig("p1")
     expect(loaded?.apiKey).toBe("sk-p1")
+  })
+
+  it("migrates legacy global rerank file secret without projectId into global store vault ref", async () => {
+    const legacyFilePath = "/legacy-global-proj/.niko-buddy/rerank-config.json"
+    mocks.fsMap.set(
+      legacyFilePath,
+      JSON.stringify({ enabled: true, model: "m-legacy", apiKey: "sk-legacy-global" }),
+    )
+
+    const loaded = await loadRerankConfig(undefined, "/legacy-global-proj")
+    expect(loaded?.apiKey).toBe("sk-legacy-global")
+    const globalStored = (await mocks.store.get("rerankConfig")) as { apiKey: string }
+    expect(globalStored.apiKey).toBe("vault::llm-key:rerankConfig:apiKey")
+    expect(mocks.vaultMap.get("llm-key:rerankConfig:apiKey")).toBe("sk-legacy-global")
+    const cleanedDisk = JSON.parse(mocks.fsMap.get(legacyFilePath) ?? "{}") as Record<string, unknown>
+    expect(cleanedDisk.apiKey).toBeUndefined()
   })
 })

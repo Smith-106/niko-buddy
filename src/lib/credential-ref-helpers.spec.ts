@@ -85,6 +85,7 @@ describe("credential-ref-helpers", () => {
     expect(buildVaultSecretKey("projectRerank/1", "nested\\apiKey")).toBe(
       "llm-key:projectRerank_1:nested_apiKey",
     )
+    expect(buildVaultSecretKey("", "")).toBe("llm-key:_:apiKey")
   })
 
   it("stores secrets in OS vault and strips plaintext when sealing + resolves back", async () => {
@@ -181,5 +182,117 @@ describe("credential-ref-helpers", () => {
     const failed = await migrateConfigSecrets({ apiKey: legacyEnc }, "llmConfig", true)
     expect(failed.changed).toBe(false)
     expect(failed.value.apiKey).toBe(legacyEnc)
+  })
+
+  it("handles primitives, top-level/nested arrays, delete errors, invalid vault refs, and legacy decrypt failures", async () => {
+    expect(await sealApiKeysInObject(null, "llmConfig")).toBeNull()
+    expect(await sealApiKeysInObject("plain" as never, "llmConfig")).toBe("plain")
+    expect(await resolveApiKeysInObject(null)).toBeNull()
+
+    const sealedTopArray = await sealApiKeysInObject(
+      [null, 42, { apiKey: "sk-top-arr" }, { apiKey: "" }] as unknown[],
+      "arrStore",
+    )
+    expect((sealedTopArray[2] as { apiKey: string }).apiKey).toBe("vault::llm-key:arrStore:2.apiKey")
+    expect(sealedTopArray[0]).toBeNull()
+    expect(sealedTopArray[1]).toBe(42)
+
+    const resolvedArray = await resolveApiKeysInObject([
+      null,
+      "keep",
+      { apiKey: "vault::llm-key:arrStore:2.apiKey" },
+    ])
+    expect((resolvedArray[2] as { apiKey: string }).apiKey).toBe("sk-top-arr")
+
+    // vault_delete_secret errors during empty-secret cleanup are swallowed
+    mocks.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "vault_delete_secret") throw new Error("delete failed")
+      return mocks.defaultInvoke(cmd, args)
+    })
+    await expect(sealApiKeysInObject({ apiKey: "" }, "arrStore")).resolves.toEqual({ apiKey: "" })
+
+    // Invalid/missing vault refs, vault_get_secret failure, corrupt legacy cipher, and plaintext pass-through
+    mocks.invoke.mockImplementation(async (cmd, args) => {
+      if (cmd === "vault_get_secret" && args?.key === "broken") throw new Error("read failed")
+      return mocks.defaultInvoke(cmd, args)
+    })
+    const resolvedEdge = await resolveApiKeysInObject({
+      emptyVaultApiKey: "vault::",
+      missingVaultApiKey: "vault::llm-key:missing:k",
+      brokenVaultApiKey: "vault::broken",
+      corruptApiKey: "enc::v1::corrupt",
+      rawApiKey: "sk-plain-raw",
+    })
+    expect(resolvedEdge).toEqual({
+      emptyVaultApiKey: "",
+      missingVaultApiKey: "",
+      brokenVaultApiKey: "",
+      corruptApiKey: "",
+      rawApiKey: "sk-plain-raw",
+    })
+
+    mocks.tauri = false
+    await expect(
+      resolveApiKeysInObject({ apiKey: "vault::llm-key:arrStore:2.apiKey" }),
+    ).resolves.toEqual({ apiKey: "" })
+    mocks.tauri = true
+    mocks.invoke.mockImplementation(mocks.defaultInvoke)
+
+    // hasUnmigratedSecrets + migrateConfigSecrets array paths and empty/corrupt enc::v1:: edge cases
+    const legacyEnc = await encryptString("sk-arr-legacy")
+    const emptyPlainEnc = await encryptString("")
+    expect(hasUnmigratedSecrets([null, { apiKey: legacyEnc }], false)).toBe(false)
+    expect(hasUnmigratedSecrets([null, { apiKey: "sk-plain-arr" }], false)).toBe(true)
+    expect(
+      hasUnmigratedSecrets(
+        { first: { deep: { apiKey: "sk-hit" } }, second: { apiKey: "sk-skipped" } },
+        false,
+      ),
+    ).toBe(true)
+
+    const topArrMig = await migrateConfigSecrets([null, { apiKey: "sk-m1" }], "migArr", true)
+    expect(topArrMig.changed).toBe(true)
+    expect((topArrMig.value[1] as { apiKey: string }).apiKey).toBe(
+      "vault::llm-key:migArr:1.apiKey",
+    )
+
+    const nestedArrMig = await migrateConfigSecrets(
+      { items: [null, { apiKey: legacyEnc }, { apiKey: emptyPlainEnc }] },
+      "migNested",
+      true,
+    )
+    expect(nestedArrMig.changed).toBe(true)
+    expect((nestedArrMig.value.items[1] as { apiKey: string }).apiKey).toBe(
+      "vault::llm-key:migNested:items.1.apiKey",
+    )
+
+    // With vaultAvailable=false, plaintext migrates to enc::v1:: while existing enc::v1:: is kept as-is
+    const offlineMig = await migrateConfigSecrets(
+      { p: { apiKey: "sk-p" }, e: { apiKey: legacyEnc } },
+      "migOffline",
+      false,
+    )
+    expect(offlineMig.changed).toBe(true)
+    expect(offlineMig.value.p.apiKey).toMatch(/^enc::v1::/)
+    expect(offlineMig.value.e.apiKey).toBe(legacyEnc)
+
+    const corruptMig = await migrateConfigSecrets({ apiKey: "enc::v1::broken" }, "migErr", true)
+    expect(corruptMig.changed).toBe(false)
+
+    // sealApiKeysInObject skips already-sealed vault:: and enc::v1:: entries and handles vault_status errors
+    const encPre = await encryptString("sk-already-enc")
+    const reSealed = await sealApiKeysInObject(
+      { v: { apiKey: "vault::llm-key:s:v.apiKey" }, e: { apiKey: encPre } },
+      "reSeal",
+    )
+    expect(reSealed.v.apiKey).toBe("vault::llm-key:s:v.apiKey")
+    expect(reSealed.e.apiKey).toBe(encPre)
+
+    mocks.invoke.mockImplementationOnce(async (cmd) => {
+      if (cmd === "vault_status") throw new Error("vault_status failed")
+      throw new Error("unexpected")
+    })
+    const statusErrSealed = await sealApiKeysInObject({ apiKey: "sk-status-err" }, "statusErr")
+    expect(statusErrSealed.apiKey).toMatch(/^enc::v1::/)
   })
 })

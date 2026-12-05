@@ -787,4 +787,14 @@ describe("analytics opt-in, isolation & immediate teardown", () => {
       vi.doMock("@tauri-apps/plugin-http", () => ({ fetch: mocks.tauriFetch }))
     }
   })
+
+  it("resolveAnalyticsBaseUrl normalizes configured URLs and falls back to default", async () => {
+    const mod = await reimport()
+    expect(mod.resolveAnalyticsBaseUrl(" https://metrics.example.com/// ")).toBe(
+      "https://metrics.example.com",
+    )
+    expect(mod.resolveAnalyticsBaseUrl("   ")).toBe(
+      "https://niko-buddy-analytics.niko-buddy.workers.dev",
+    )
+  })
 })

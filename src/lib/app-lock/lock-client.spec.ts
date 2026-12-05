@@ -47,6 +47,8 @@ describe("lock-client / 状态归一", () => {
   it("serde 枚举对象形态也能归一", () => {
     expect(toLockState({ Locked: null })).toBe("locked");
     expect(toLockState({ NotConfigured: null })).toBe("not_configured");
+    expect(toLockState({})).toBe("locked");
+    expect(toLockState({ Bogus: null })).toBe("locked");
   });
 
   it("只有 locked 才显示遮挡层", () => {

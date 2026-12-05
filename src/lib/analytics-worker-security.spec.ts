@@ -117,5 +117,8 @@ describe("analytics-worker security helpers", () => {
 
     const zeroCap = new TokenBucket(0, 1)
     expect(zeroCap.allow("ip-z", 1000)).toBe(false)
+
+    const zeroMaxKeys = new TokenBucket(1, 1, 0)
+    expect(zeroMaxKeys.allow("ip-0", 1000)).toBe(true)
   })
 })
