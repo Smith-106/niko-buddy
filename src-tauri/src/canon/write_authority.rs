@@ -43,12 +43,9 @@ use std::path::Path;
 pub enum WriteSource {
     /// 用户显式编辑 / 显式 accept（唯一具备完整写权威的主体）。
     ///
-    /// **接线状态：已定义、已裁决、尚未由生产路径构造**（因此非测试构建会报
-    /// `variant is never constructed` 告警，**该告警是如实标记，不得用 `#[allow(dead_code)]` 压掉**）。
-    /// 已接线的是反面：`SkillImport`（`commands/skill_bundle.rs` 导入路径）与
-    /// `SyncPull`（`commands/sync_target.rs` 拉取路径）；正面（草稿 accept → 真源回填）
-    /// 目前在 TypeScript 侧走 Draft-first 流程，没有 Rust 侧构造点。
-    /// 补齐时本变体即被构造，告警自动消失——告警消失即接线完成的验收信号。
+    /// **接线状态：已在生产路径构造**——`commands/fs.rs` 的 `guard_write` 在落盘前
+    /// 调 `may_write(WriteSource::UserEdit, p)` 执行正面写权威审计（同时反面已接线
+    /// `SkillImport` (`commands/skill_bundle.rs`) 与 `SyncPull` (`commands/sync_target.rs`)）。
     UserEdit,
     /// AI 生成管线（草稿域为主，永不直写真源）。
     AiSuggestion,
@@ -65,11 +62,9 @@ pub enum WriteSource {
     /// 的外部来源——不是因为它更可信，而是因为它的写入有审计与快照兜底，而三类
     /// 导入/同步/抓取来源没有这层兜底，故仍维持 `Deny` / `RequireGate`。
     ///
-    /// **接线状态：已定义、已裁决，生产构造点尚不存在**（目前只有测试与
-    /// [`ALL_WRITE_SOURCES`] 构造它）。真正的构造点随 `#273` 落地：`full` scope 的
-    /// 写入器在落盘前调 `may_write` / `requires_audit` / `requires_snapshot`。
-    /// 注意：`ALL_WRITE_SOURCES` 会构造全部变体，因此**编译告警不能用来判断
-    /// 接线状态**（它会被这个穷举清单意外抑制）——接线状态以本段注释为准。
+    /// **接线状态：已在生产路径构造**——`mcp_server/writes.rs` 的 MCP 直写校验路径在
+    /// 落盘前通过 `WriteSource::ExternalAgent` 调用 `may_write` 与 `requires_snapshot`
+    /// 守卫（此外测试与 [`ALL_WRITE_SOURCES`] 亦会构造它）。
     ExternalAgent,
 }
 

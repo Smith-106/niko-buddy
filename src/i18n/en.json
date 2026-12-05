@@ -2220,7 +2220,12 @@
         "license": "Source license (SPDX)",
         "licensePlaceholder": "e.g. MIT, Apache-2.0, BSD-3-Clause, CC-BY-4.0",
         "licenseHint": "Open-source or content license used by C6 stdio payload audit; GPL/AGPL and missing licenses are blocked by default.",
-        "licenseMissingWarning": "This stdio server declares no allowed license; C6 security audit will block tool payloads by default (recommended: MIT / Apache-2.0 / BSD-3-Clause / CC-BY-4.0 / CC0)."
+        "licenseMissingWarning": "This stdio server declares no allowed license; C6 security audit will block tool payloads by default (recommended: MIT / Apache-2.0 / BSD-3-Clause / CC-BY-4.0 / CC0).",
+        "startupArgsQuotingNote": " (quote paths with spaces or use [\"arg1\", \"arg2\"] JSON array format)",
+        "cwd": "Working directory (cwd, optional)",
+        "cwdPlaceholder": "Leave empty to inherit default working directory",
+        "env": "Environment variables (env key-value object, optional)",
+        "envPlaceholder": "e.g. {\"API_BASE\":\"http://127.0.0.1:8000\"}"
       },
       "externalControl": {
         "title": "External Control",

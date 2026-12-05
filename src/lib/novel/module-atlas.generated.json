@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 5752,
-  "loc": 361038
+  "loc": 361039
  },
  "modules": [
   {
@@ -6487,7 +6487,7 @@
   {
    "p": "src/components/settings/sections/mcp-section.tsx",
    "s": 16,
-   "l": 740,
+   "l": 741,
    "r": true,
    "o": false,
    "x": false,

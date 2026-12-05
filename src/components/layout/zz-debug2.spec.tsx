@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { it, vi, beforeEach, afterEach } from "vitest"
+import { expect, it, vi, beforeEach, afterEach } from "vitest"
 import { cleanup as rtlCleanup } from "@testing-library/react"
 import { render, screen, fireEvent, act, within, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import type { FileNode, WikiProject } from "@/types/wiki"
@@ -83,16 +83,19 @@ beforeEach(() => {
 })
 afterEach(() => { rtlCleanup(); vi.restoreAllMocks() })
 
-it("debug outline delete", async () => {
+it("completes two-step inline outline delete confirmation", async () => {
   const view = render(<KnowledgeTree filterType="outline" />)
   await screen.findByText("全书大纲")
   const row = view.container.querySelector(`[data-page-path="${OUTLINES}/全书大纲.md"]`) as HTMLElement
-  console.log("ROW BEFORE:", row.innerHTML.slice(0, 400))
+  expect(row).not.toBeNull()
   const delBtn = within(row).getByTitle(/knowledgeTree\.deleteTitle/)
-  console.log("DEL BTN FOUND:", delBtn.outerHTML.slice(0, 200))
   fireEvent.click(delBtn)
   await act(async () => {})
-  console.log("ROW AFTER CLICK:", row.innerHTML.slice(0, 600))
-  console.log("TITLES:", [...row.querySelectorAll("[title]")].map((e) => e.getAttribute("title")))
+  const confirmBtn = within(row).getByTitle(/knowledgeTree\.confirmDeleteTitle/)
+  expect(mocks.moveFileToTrash).not.toHaveBeenCalled()
+  fireEvent.click(confirmBtn)
+  await act(async () => {})
+  expect(mocks.moveFileToTrash).toHaveBeenCalledWith(PROJ, `${OUTLINES}/全书大纲.md`, "outline")
+  expect(mocks.deleteNovelSourceMemory).toHaveBeenCalled()
   view.unmount()
 })

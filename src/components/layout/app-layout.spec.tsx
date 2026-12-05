@@ -695,4 +695,10 @@ describe("窗口退出防丢保护集成", () => {
     expect(closeWin).toHaveBeenCalledTimes(1)
     view.unmount()
   })
+
+  it("renders main content landmark", () => {
+    const view = render(<AppLayout onSwitchProject={() => {}} />)
+    expect(screen.getByRole("main")).toBeInTheDocument()
+    view.unmount()
+  })
 })

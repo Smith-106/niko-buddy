@@ -854,4 +854,13 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
     render(<McpSection />)
     expect(screen.queryByTestId("mcp-license-warning-0")).toBeNull()
   })
+
+  it("W5-6: 使用 i18n 键渲染启动参数补充说明及 cwd/env 字段", () => {
+    render(<McpSection />)
+    expect(screen.getByText(/settings\.sections\.mcp\.startupArgsQuotingNote/)).toBeInTheDocument()
+    expect(screen.getByLabelText("settings.sections.mcp.cwd")).toBeInTheDocument()
+    expect(screen.getByPlaceholderText("settings.sections.mcp.cwdPlaceholder")).toBeInTheDocument()
+    expect(screen.getByLabelText("settings.sections.mcp.env")).toBeInTheDocument()
+    expect(screen.getByPlaceholderText("settings.sections.mcp.envPlaceholder")).toBeInTheDocument()
+  })
 })

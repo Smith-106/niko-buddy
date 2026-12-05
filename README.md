@@ -765,7 +765,7 @@ sequenceDiagram
 > 注：v2.7.8 是 v2.7 系列收官（notes-only，安装包沿用 v2.7.7），属历史记录，不代表当前版本。
 > 注：CI 发布构建当前只有 Windows x64 一个活跃 matrix 目标（[build.yml](.github/workflows/build.yml) 的 `matrix.include` 仅 `windows-x64` / `windows-latest`；2026-10-14 用户指令锁定 Windows-only，macOS/Linux 条目已移除，条件步骤不等于活跃目标）；macOS/Linux 是否正式发版以 Releases 实际资产为准。
 > 当前版本号以 `package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml` 三处 manifest 为唯一真源；**本段不硬编码版本三元组**，本文件其余段落出现的版本编号均为叙述性摘选（顶部徽章/版本摘要不构成版本权威）。
-> 源码 tip ≠ 已发布安装包：当前主干版本为 v2.30.0（含官方 Google Antigravity 订阅合规适配与零 LLM 写作闭环、v2.29.0 三轮多专家全栈加固与书稿导入导出闭环，以及 v2.27.3–v2.28.1 累计修复与功能）；源码层与发行包仍是不同层，版本权威仍以三份 manifest 为准，当前发布状态与交付资产以上方 v2.30.0 节与 [Releases](https://github.com/Smith-106/niko-buddy/releases) 为准。
+> 源码 tip ≠ 已发布安装包：源码层与发行包仍是不同层，当前主干版本以三份 manifest（`package.json` / `src-tauri/tauri.conf.json` / `src-tauri/Cargo.toml`）为唯一真源，当前发布状态与交付资产以上方当前主干版本节（`release-sync:current`）与 [Releases](https://github.com/Smith-106/niko-buddy/releases) 为准。
 
 ### 安装方式
 
@@ -907,7 +907,7 @@ npm run build:github-release
   - 设置对应 env 即可激活该块（烧真实 LLM token / 真实 fs 写盘，CI 默认不触发）
 - **测试覆盖率**：`test:mocks` **不采集覆盖率**，覆盖率须显式跑 `npm run test:coverage`（通过 `scripts/run-coverage.mjs` 分片执行并单独串联 `graph-view.spec.tsx` 与串行扫描用例，汇总合并 V8 覆盖率；回归棘轮入口为 `npm run test:coverage:ratchet`，对照 `scripts/coverage-baseline.json`）；统计范围（`include`/`exclude` 白名单）与 statements/branches/functions/lines 四维阈值以 `vite.config.ts` 的 `test.coverage` 为唯一真源，本文件不复制阈值数字、也不声明任何当前实测覆盖率；新增源码须同步补齐测试或如实登记于 `docs/unreachable-branch-ledger.md`。
 - **类型检查**：`npm run typecheck`（= `tsc --build --force --pretty`）须零错误；**禁止裸 `tsc --noEmit`**——根 tsconfig 为纯 references 结构（`files: []`），裸 `--noEmit` 是空操作假阴性。
-- **Lint 门**：`npm run lint`（= `eslint . && node scripts/check-boundaries.mjs`，配置见 `eslint.config.js`）**存在且是 CI 硬门**——`.github/workflows/checks.yml` 显式执行 `npm run lint`，要求 0 error；静态风格检查以 `eslint` + `scripts/check-boundaries.mjs` 为准，不靠 `tsc --noEmit`。
+- **Lint 门**：`npm run lint`（= `eslint . --max-warnings=0 && node scripts/check-boundaries.mjs`，配置见 `eslint.config.js`）**存在且是 CI 硬门**——`.github/workflows/checks.yml` 显式执行 `npm run lint`，要求 0 error、0 warning（`--max-warnings=0`）；静态风格检查以 `eslint` + `scripts/check-boundaries.mjs` 为准，不靠 `tsc --noEmit`。
 - **记忆引擎专项**：`src/lib/novel/` 下核心模块（记忆中心、上下文引擎、审查适配器、连续性引擎等）均有配套 .spec.ts 覆盖，改动相关逻辑时请同步维护。
 - **评测基线门（v2.6.3+）**：交付了双轨评测基线门，二者语义独立、不可互相替代：
   - **B 门（synthetic 合成基线）**：`npm run eval:baseline` —— 跑 `scripts/eval-baseline.mjs`，合成语料机械回归对照；预期 `PASS → ESTABLISHED → PASS`。合成基线合法留存作为机械回归基准。

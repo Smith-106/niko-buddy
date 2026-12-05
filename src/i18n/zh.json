@@ -1574,7 +1574,12 @@
         "license": "来源许可证（SPDX）",
         "licensePlaceholder": "例如 MIT、Apache-2.0、BSD-3-Clause、CC-BY-4.0",
         "licenseHint": "声明服务的开源许可或内容授权，供 C6 stdio 安全审计分档；GPL/AGPL 与缺省项默认拦截。",
-        "licenseMissingWarning": "当前 stdio 服务未声明允许的许可证，C6 安全审计将默认拦截工具返回正文（推荐 MIT / Apache-2.0 / BSD-3-Clause / CC-BY-4.0 / CC0）。"
+        "licenseMissingWarning": "当前 stdio 服务未声明允许的许可证，C6 安全审计将默认拦截工具返回正文（推荐 MIT / Apache-2.0 / BSD-3-Clause / CC-BY-4.0 / CC0）。",
+        "startupArgsQuotingNote": "（含空格路径请加引号或使用 [\"arg1\", \"arg2\"] 数组格式）",
+        "cwd": "工作目录（cwd，可选）",
+        "cwdPlaceholder": "留空则继承默认工作目录",
+        "env": "环境变量（env 键值对象，可选）",
+        "envPlaceholder": "例如：{\"API_BASE\":\"http://127.0.0.1:8000\"}"
       },
       "externalControl": {
         "title": "外部控制",

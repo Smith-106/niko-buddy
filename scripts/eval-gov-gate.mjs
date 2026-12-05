@@ -18,9 +18,10 @@
  *   三 flag = dualKbRoutingEnabled / hardInjectEnabled / usefulnessRerankEnabled（wiki-store 六 flag 中
  *   awaiting-eval-evidence 三者）。单次 retrieveDualTrack 无法在进程内切换 store flag
  *   （useWikiStore 为 Tauri 应用态，纯 node 环境不可用，运行时自检到 → 该臂记
- *   metric-unavailable，不伪造）。检索适配层在纯 node 下不可用（@/ alias + Tauri
- *   invoke 依赖）→ 全部用例逐例记 retrieval_adapter_unavailable → 判据全 null →
- *   BLOCKED(metric-unavailable)。atmosphereScore 无确定性实现（eval-gate.ts 注释）→ 恒 null。
+ *   metric-unavailable，不伪造）。主评测指标在纯 node 下通过 scripts/eval-gov-metrics.mjs
+ *   （bm25-ranking.ts + kb-routing-pure.ts）计算 obligationCoverage 与 canonViolationRate
+ *   离线基线（不含 Tauri/Rust Channel-A canon RRF）；atmosphereScore 无确定性实现（eval-gate.ts
+ *   注释）→ 恒 null（需传入 --allow-uncalibrated-atmosphere 显式放行）。
  *
  * import 策略（PAT-G2 纪律，与 eval-baseline.mjs 同款）:
  *   - eval-gate.ts 仅依赖 zod + offline-replay-config.ts（零相对 @/ 依赖），Node ≥23.6

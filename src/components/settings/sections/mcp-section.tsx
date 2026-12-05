@@ -522,7 +522,7 @@ export function McpSection() {
                   placeholder={t("settings.sections.mcp.startupArgsHint")}
                 />
                 <p className="text-xs text-muted-foreground">
-                  {t("settings.sections.mcp.startupArgsHint")}（含空格路径请加引号或使用 ["arg1", "arg2"] 数组格式）
+                  {t("settings.sections.mcp.startupArgsHint")}{t("settings.sections.mcp.startupArgsQuotingNote")}
                 </p>
               </div>
 
@@ -713,24 +713,25 @@ function McpServerCwdEnvFields(props: {
   onEnvChange: (value: string) => void
 }) {
   const { fid, cwd, envValue, envError, onCwdChange, onEnvChange } = props
+  const { t } = useTranslation()
   return (
     <div className="mt-3 grid gap-3 md:grid-cols-2">
       <div className="space-y-1.5">
-        <Label htmlFor={`${fid}-cwd`}>工作目录（cwd，可选）</Label>
+        <Label htmlFor={`${fid}-cwd`}>{t("settings.sections.mcp.cwd")}</Label>
         <Input
           id={`${fid}-cwd`}
           value={cwd ?? ""}
           onChange={(event) => onCwdChange(event.target.value.trim() || undefined)}
-          placeholder="留空则继承默认工作目录"
+          placeholder={t("settings.sections.mcp.cwdPlaceholder")}
         />
       </div>
       <div className="space-y-1.5">
-        <Label htmlFor={`${fid}-env`}>环境变量（env 键值对象，可选）</Label>
+        <Label htmlFor={`${fid}-env`}>{t("settings.sections.mcp.env")}</Label>
         <Input
           id={`${fid}-env`}
           value={envValue}
           onChange={(event) => onEnvChange(event.target.value)}
-          placeholder='例如：{"API_BASE":"http://127.0.0.1:8000"}'
+          placeholder={t("settings.sections.mcp.envPlaceholder")}
         />
         {envError ? <p className="text-xs text-destructive">{envError}</p> : null}
       </div>

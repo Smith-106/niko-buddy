@@ -502,11 +502,11 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
             />
           </>
         )}
-        <div className="min-w-0 flex-1 overflow-hidden">
+        <main className="min-w-0 flex-1 overflow-hidden">
           <ErrorBoundary>
             <ContentArea />
           </ErrorBoundary>
-        </div>
+        </main>
         </div>
       </div>
       <CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} />
