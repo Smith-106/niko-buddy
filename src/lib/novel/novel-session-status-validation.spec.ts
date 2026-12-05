@@ -1,0 +1,238 @@
+import { describe, expect, it } from "vitest"
+import { createEmptyDecisionGate, type DeepChapterDecisionGates } from "./deep-chapter-decision-gates"
+import type { DraftGateStatus } from "./lifecycle-types"
+import type { NovelDraftArtifact, PendingDraftFile } from "./novel-session-status-types"
+import {
+  assertManagedDeepChapterDraft,
+  buildDraftAdoptionGateReviewUpdate,
+  createManagedAdoptionGate,
+  digestManagedDraftBody,
+  getManagedDraftAdoptionGate,
+  preverifyBatchFiles,
+} from "./novel-session-status-validation"
+
+function makePassingGates(): DeepChapterDecisionGates {
+  return {
+    consistency: { ...createEmptyDecisionGate(), status: "passed", verdict: "pass" },
+    anti_ai: { ...createEmptyDecisionGate(), status: "passed", verdict: "pass" },
+    quality: { ...createEmptyDecisionGate(), status: "passed", verdict: "pass" },
+    overall: "pass",
+  }
+}
+
+function makeFailedGates(): DeepChapterDecisionGates {
+  return {
+    consistency: {
+      ...createEmptyDecisionGate(),
+      status: "failed",
+      verdict: "fail",
+      findings: [
+        {
+          type: "consistency",
+          severity: "error",
+          message: "角色冲突",
+          evidence: "第3章设定冲突",
+          relatedMemory: "人物小传",
+          suggestion: "保持人物设定一致",
+        },
+      ],
+    },
+    anti_ai: { ...createEmptyDecisionGate(), status: "passed", verdict: "pass" },
+    quality: { ...createEmptyDecisionGate(), status: "passed", verdict: "pass" },
+    overall: "fail",
+  }
+}
+
+function makeDraft(overrides: Partial<NovelDraftArtifact> = {}): NovelDraftArtifact {
+  return {
+    draft_id: "conv-1",
+    session_id: "sess-1",
+    conversation_id: "conv-1",
+    source_task_id: "tsk-conv-1",
+    user_request: "写第3章",
+    chapter_number: 3,
+    draft_status: "ready",
+    content: "第三章正文内容",
+    review_results: [],
+    checkpoint: {
+      version: 1,
+      originalRequest: "写第3章",
+      stage: "after_review",
+      chapterNumber: 3,
+    },
+    decision_gates: makePassingGates(),
+    created_at: "2026-06-01T00:00:00.000Z",
+    updated_at: "2026-06-01T00:00:00.000Z",
+    ...overrides,
+  }
+}
+
+describe("novel-session-status-validation", () => {
+  describe("createManagedAdoptionGate & getManagedDraftAdoptionGate", () => {
+    it("covers gate missing, non-passed, invalid chapter/content, and passed sha digest", async () => {
+      expect(await createManagedAdoptionGate(3, "正文", undefined, true)).toEqual({ status: "unassessed" })
+      expect(await createManagedAdoptionGate(3, "正文", makeFailedGates(), true)).toEqual({ status: "blocked" })
+      expect(await createManagedAdoptionGate(undefined, "正文", makePassingGates(), true)).toEqual({ status: "unassessed" })
+      expect(await createManagedAdoptionGate(0, "正文", makePassingGates(), true)).toEqual({ status: "unassessed" })
+      expect(await createManagedAdoptionGate(1.5, "正文", makePassingGates(), true)).toEqual({ status: "unassessed" })
+      expect(await createManagedAdoptionGate(3, "  \n ", makePassingGates(), true)).toEqual({ status: "unassessed" })
+
+      const passed = await createManagedAdoptionGate(3, "第三章正文内容", makePassingGates(), true)
+      expect(passed.status).toBe("passed")
+      expect(passed.bodySha256).toBe(await digestManagedDraftBody(3, "第三章正文内容"))
+    })
+
+    it("resolves pending, missing, blocked/partial/manual_review, unknown fallback, passed, and tampered drafts", async () => {
+      expect(await getManagedDraftAdoptionGate(makeDraft({ draft_status: "pending" }))).toBe("partial")
+      expect(await getManagedDraftAdoptionGate(makeDraft({ adoption_gate: undefined }))).toBe("unassessed")
+      expect(await getManagedDraftAdoptionGate(makeDraft({ adoption_gate: { status: "partial" } }))).toBe("partial")
+      expect(await getManagedDraftAdoptionGate(makeDraft({ adoption_gate: { status: "manual_review" } }))).toBe("manual_review")
+      expect(await getManagedDraftAdoptionGate(makeDraft({ adoption_gate: { status: "blocked" } }))).toBe("blocked")
+      expect(
+        await getManagedDraftAdoptionGate(
+          makeDraft({ adoption_gate: { status: "unknown" as unknown as DraftGateStatus } }),
+        ),
+      ).toBe("unassessed")
+
+      const validGate = await createManagedAdoptionGate(3, "第三章正文内容", makePassingGates(), true)
+      expect(await getManagedDraftAdoptionGate(makeDraft({ adoption_gate: validGate }))).toBe("passed")
+      expect(
+        await getManagedDraftAdoptionGate(makeDraft({ content: "被篡改正文", adoption_gate: validGate })),
+      ).toBe("unassessed")
+    })
+  })
+
+  describe("assertManagedDeepChapterDraft", () => {
+    it("enforces identity, session_id, and mode eligibility", () => {
+      expect(() => assertManagedDeepChapterDraft(null, "conv-1", "accept")).toThrow(
+        "No managed deep chapter draft found for this conversation.",
+      )
+      expect(() =>
+        assertManagedDeepChapterDraft(makeDraft({ draft_id: "other" }), "conv-1", "accept"),
+      ).toThrow()
+      expect(() =>
+        assertManagedDeepChapterDraft(makeDraft({ conversation_id: "other" }), "conv-1", "accept"),
+      ).toThrow()
+      expect(() =>
+        assertManagedDeepChapterDraft(makeDraft({ session_id: undefined }), "conv-1", "accept"),
+      ).toThrow()
+
+      const readyDraft = makeDraft({ draft_status: "ready" })
+      expect(assertManagedDeepChapterDraft(readyDraft, "conv-1", "accept")).toBe(readyDraft)
+      expect(assertManagedDeepChapterDraft(readyDraft, "conv-1", "reject")).toBe(readyDraft)
+
+      const pendingDraft = makeDraft({ draft_status: "pending" })
+      expect(assertManagedDeepChapterDraft(pendingDraft, "conv-1", "reject")).toBe(pendingDraft)
+      expect(() => assertManagedDeepChapterDraft(pendingDraft, "conv-1", "accept")).toThrow(
+        "Deep chapter draft is not eligible for accept in status pending.",
+      )
+      expect(() =>
+        assertManagedDeepChapterDraft(makeDraft({ draft_status: "accepted" }), "conv-1", "reject"),
+      ).toThrow("Deep chapter draft is not eligible for reject in status accepted.")
+    })
+  })
+
+  describe("preverifyBatchFiles", () => {
+    it("passes valid batch files and throws descriptive error on verification failure", () => {
+      const okFile: PendingDraftFile = {
+        path: "/proj/.novel/status.json",
+        content: "{\"ok\":true}",
+        label: "状态文件",
+        verify: (parsed) => typeof parsed === "object" && parsed !== null,
+      }
+      expect(() => preverifyBatchFiles([okFile])).not.toThrow()
+
+      const badFile: PendingDraftFile = {
+        path: "/proj/.novel/drafts/a.json",
+        content: "{\"ok\":false}",
+        label: "草稿文件",
+        verify: () => false,
+      }
+      expect(() => preverifyBatchFiles([okFile, badFile])).toThrow(
+        "草稿文件 写入前校验失败（/proj/.novel/drafts/a.json）",
+      )
+    })
+  })
+
+  describe("buildDraftAdoptionGateReviewUpdate", () => {
+    it("rejects stale draft snapshots when any guarded field diverges", async () => {
+      const gate = await createManagedAdoptionGate(3, "第三章正文内容", makePassingGates(), true)
+      const current = makeDraft({ adoption_gate: gate })
+
+      const staleCases: Array<{ reviewed?: NovelDraftArtifact; chapterNumber?: number }> = [
+        { reviewed: makeDraft({ adoption_gate: gate, session_id: "sess-2" }) },
+        { reviewed: makeDraft({ adoption_gate: gate, content: "changed" }) },
+        { reviewed: makeDraft({ adoption_gate: gate, updated_at: "2026-06-02T00:00:00.000Z" }) },
+        { reviewed: makeDraft({ adoption_gate: gate, chapter_number: 4 }) },
+        {
+          reviewed: makeDraft({
+            adoption_gate: gate,
+            checkpoint: { version: 1, originalRequest: "写第3章", stage: "after_review", chapterNumber: 4 },
+          }),
+        },
+        { reviewed: makeDraft({ adoption_gate: { ...gate, status: "blocked" } }) },
+        { reviewed: makeDraft({ adoption_gate: { ...gate, bodySha256: "mismatch" } }) },
+        { chapterNumber: 9 },
+      ]
+
+      for (const c of staleCases) {
+        await expect(
+          buildDraftAdoptionGateReviewUpdate({
+            current,
+            reviewed: c.reviewed ?? current,
+            chapterNumber: c.chapterNumber ?? 3,
+            decisionGates: makePassingGates(),
+            reviewResults: [],
+            finalConsistencyReviewed: true,
+          }),
+        ).rejects.toThrow("Draft changed during review; run the checks again")
+      }
+
+      // current.chapter_number undefined while checkpoint.chapterNumber mismatches target chapterNumber
+      const cpMismatchCurrent = makeDraft({
+        chapter_number: undefined,
+        adoption_gate: gate,
+        checkpoint: { version: 1, originalRequest: "写第3章", stage: "after_review", chapterNumber: 5 },
+      })
+      await expect(
+        buildDraftAdoptionGateReviewUpdate({
+          current: cpMismatchCurrent,
+          reviewed: cpMismatchCurrent,
+          chapterNumber: 3,
+          decisionGates: makePassingGates(),
+          reviewResults: [],
+          finalConsistencyReviewed: true,
+        }),
+      ).rejects.toThrow("Draft changed during review; run the checks again")
+    })
+
+    it("serializes updated draft JSON with recomputed adoption gate when snapshot is intact", async () => {
+      const gate = await createManagedAdoptionGate(3, "第三章正文内容", makePassingGates(), true)
+      const current = makeDraft({ adoption_gate: gate })
+      const reviewResults = [
+        {
+          type: "quality",
+          severity: "info" as const,
+          message: "节奏良好",
+          evidence: "第3章结尾张力足",
+          relatedMemory: "",
+          suggestion: "保持当前节奏",
+        },
+      ]
+      const res = await buildDraftAdoptionGateReviewUpdate({
+        current,
+        reviewed: current,
+        chapterNumber: 3,
+        decisionGates: makePassingGates(),
+        reviewResults,
+        finalConsistencyReviewed: true,
+      })
+      expect(res.gateStatus).toBe("passed")
+      const parsed = JSON.parse(res.raw) as NovelDraftArtifact
+      expect(parsed.chapter_number).toBe(3)
+      expect(parsed.review_results).toEqual(reviewResults)
+      expect(parsed.adoption_gate?.status).toBe("passed")
+      expect(parsed.adoption_gate?.bodySha256).toBe(gate.bodySha256)
+    })
+  })
+})
