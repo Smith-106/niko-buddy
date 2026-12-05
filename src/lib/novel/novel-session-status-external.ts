@@ -1,0 +1,523 @@
+/**
+ * Tier-4 slice: `.qm-drafts/` 外部草稿与 `.novel/status.json` 唯一真源桥接、
+ * 项目级迁移开关与弧末结算状态迁移逻辑。
+ *
+ * 通过注入的 `updateSessionStatus` 在 `novel-session-status` 会话锁 closure 内
+ * 完成读-改-写，本模块自身不直接调用 `writeFile*`（保持单一写者 Allowlist）。
+ */
+import { normalizePath } from "@/lib/path-utils"
+import { DRAFTS_DIR as QM_DRAFTS_DIR } from "./lifecycle-types"
+import type { NovelSessionStatus } from "./novel-session-status"
+import { accrueAllChaseDebtInterest, createChaseDebtFromHook } from "./novel-session-status-chase-debt"
+import type {
+  ArcSettlementRecord,
+  CanonMigrationMode,
+  ExternalDraftStatusEntry,
+  MarkExternalDraftAcceptedInput,
+  NovelSessionStatusMutator,
+  RecordArcSettlementInput,
+  SyncExternalDraftStatusInput,
+} from "./novel-session-status-types"
+import { computeNextStatusFields as buildLifecycleStatus } from "./novel-session-status-validation"
+import {
+  cloneDecisionGates,
+  createBaseStatus,
+  mergeEvidenceRefs,
+  stageToActiveStepIndex,
+  taskIdForConversation,
+} from "./novel-status-construction"
+
+export type ExternalStatusUpdater = (
+  projectPath: string,
+  mutator: NovelSessionStatusMutator,
+) => Promise<NovelSessionStatus | null>
+
+export interface ExternalStatusDeps {
+  createSessionId: (now?: Date) => string
+  draftArtifactPath: (projectPath: string, draftId: string) => string
+}
+
+/**
+ * 判断 `.novel/status.json` 主槽当前是否被「正在运行的应用内 Chat 深章会话」占用。
+ * 仅当 `status === "running"`、草稿路径位于 `.novel/drafts/` 且草稿态为 `pending`/`ready` 时返回 true；
+ * `.qm-drafts/` 外部草稿或已完成/已采纳/空闲的 Chat 会话均返回 false，可安全重绑主槽。
+ */
+export function isActiveChatDeepChapterSession(status: NovelSessionStatus | null): boolean {
+  if (!status) return false
+  if (status.status !== "running") return false
+  const draftPath = normalizePath(status.draft?.file_path ?? "")
+  if (!/(?:^|\/)\.novel\/drafts\//.test(draftPath)) return false
+  return status.draft.draft_status === "pending" || status.draft.draft_status === "ready"
+}
+
+/** 读取指定章节目标键的持久外部修订轮次（缺省或非法值回退 0）。 */
+export function getExternalDraftRevisionCount(
+  status: NovelSessionStatus | null,
+  targetKey: string,
+): number {
+  const raw = status?.external_draft_revisions?.[targetKey]
+  return typeof raw === "number" && Number.isInteger(raw) && raw >= 0 ? raw : 0
+}
+
+function resolveUpdatedExternalEntryForAccept(
+  prevEntry: ExternalDraftStatusEntry | undefined,
+  input: MarkExternalDraftAcceptedInput,
+  fallbackDraftPath: string,
+  normalizedFormalPath: string,
+  chapterNumber: number | undefined,
+  targetKey: string | undefined,
+  now: string,
+): ExternalDraftStatusEntry {
+  if (prevEntry) {
+    return {
+      ...prevEntry,
+      draft_status: "accepted",
+      updated_at: now,
+      accepted_at: now,
+      formal_chapter_path: normalizedFormalPath,
+      ...(chapterNumber !== undefined ? { chapter_number: chapterNumber } : {}),
+      ...(input.chapterName ? { chapter_name: input.chapterName } : {}),
+    }
+  }
+  return {
+    draft_id: input.draftId!,
+    file_path: fallbackDraftPath,
+    ...(input.chapterName ? { chapter_name: input.chapterName } : {}),
+    ...(chapterNumber !== undefined ? { chapter_number: chapterNumber } : {}),
+    ...(targetKey ? { target_key: targetKey } : {}),
+    draft_status: "accepted",
+    decision_gates: cloneDecisionGates(),
+    updated_at: now,
+    accepted_at: now,
+    formal_chapter_path: normalizedFormalPath,
+  }
+}
+
+function computeChaseDebtOnAccept(
+  status: NovelSessionStatus,
+  now: string,
+  chapterNumber: number | undefined,
+  finalChapterContent: string | undefined,
+): NonNullable<NovelSessionStatus["chase_debt"]> {
+  const withLedger: NovelSessionStatus = status.chase_debt
+    ? status
+    : {
+        ...status,
+        chase_debt: { debts: [], debt_events: [], updated_at: now },
+      }
+  if (chapterNumber === undefined) return withLedger.chase_debt!
+  const endingHook = (finalChapterContent ?? "").slice(-200)
+  const updated = accrueAllChaseDebtInterest(
+    createChaseDebtFromHook(withLedger, chapterNumber, endingHook),
+    chapterNumber,
+  )
+  return updated.chase_debt!
+}
+
+/**
+ * 将 `.qm-drafts/` 外部草稿写入/修订同步至 `.novel/status.json` 唯一真源。
+ */
+export async function syncExternalDraftToSessionStatusWithUpdater(
+  input: SyncExternalDraftStatusInput,
+  updateSessionStatus: ExternalStatusUpdater,
+  deps: ExternalStatusDeps,
+): Promise<NovelSessionStatus | null> {
+  const now = input.nowIso ?? new Date().toISOString()
+  const normalizedDraftPath = normalizePath(input.draftPath)
+  const conversationId = input.sourceConversationId || "mcp:chapter.write"
+
+  return updateSessionStatus(input.projectPath, (existing) => {
+    const prevRevisions = existing?.external_draft_revisions ?? {}
+    let nextRevisions = existing?.external_draft_revisions
+    let effectiveRound = input.revisionRound
+
+    if (input.targetKey) {
+      const prevCount = getExternalDraftRevisionCount(existing, input.targetKey)
+      const hasPrevKey = Object.prototype.hasOwnProperty.call(prevRevisions, input.targetKey)
+      const nextCount =
+        input.revisionRound !== undefined
+          ? Math.max(prevCount, input.revisionRound)
+          : hasPrevKey
+            ? prevCount + 1
+            : 0
+      effectiveRound = nextCount
+      nextRevisions = { ...prevRevisions, [input.targetKey]: nextCount }
+    }
+
+    const entry: ExternalDraftStatusEntry = {
+      draft_id: input.draftId,
+      file_path: normalizedDraftPath,
+      chapter_name: input.chapterName,
+      ...(input.chapterNumber !== undefined ? { chapter_number: input.chapterNumber } : {}),
+      ...(input.targetKey ? { target_key: input.targetKey } : {}),
+      draft_status: "pending",
+      decision_gates: cloneDecisionGates(),
+      ...(effectiveRound !== undefined ? { revision_round: effectiveRound } : {}),
+      updated_at: now,
+    }
+    const nextExternalStates: Record<string, ExternalDraftStatusEntry> = {
+      ...(existing?.external_draft_states ?? {}),
+      [input.draftId]: entry,
+    }
+
+    if (existing === null) {
+      const sessionId = deps.createSessionId(new Date(now))
+      const base = createBaseStatus(
+        {
+          projectPath: input.projectPath,
+          conversationId,
+          userRequest: `外部草稿 ${input.chapterName}`,
+          chapterNumber: input.chapterNumber,
+        },
+        sessionId,
+        now,
+        normalizedDraftPath,
+      )
+      return {
+        ...base,
+        status: "running",
+        active_step_index: stageToActiveStepIndex("after_draft"),
+        current_task: {
+          ...base.current_task,
+          chapter_number: input.chapterNumber,
+          checkpoint_stage: "after_draft",
+          status: "running",
+        },
+        draft: {
+          draft_id: input.draftId,
+          file_path: normalizedDraftPath,
+          draft_status: "pending",
+          checkpoint_stage: "after_draft",
+          updated_at: now,
+        },
+        decision_gates: cloneDecisionGates(),
+        evidence_refs: mergeEvidenceRefs(normalizedDraftPath),
+        ...(nextRevisions ? { external_draft_revisions: nextRevisions } : {}),
+        external_draft_states: nextExternalStates,
+      }
+    }
+
+    if (isActiveChatDeepChapterSession(existing)) {
+      const nextBuilt = buildLifecycleStatus(existing, {
+        updated_at: now,
+        status: existing.status,
+        ...(nextRevisions ? { external_draft_revisions: nextRevisions } : {}),
+        external_draft_states: nextExternalStates,
+      })
+      return {
+        ...existing,
+        ...nextBuilt,
+      }
+    }
+
+    const nextBuilt = buildLifecycleStatus(existing, {
+      updated_at: now,
+      status: "running",
+      active_step_index: stageToActiveStepIndex("after_draft"),
+      current_task: {
+        task_id: taskIdForConversation(conversationId),
+        conversation_id: conversationId,
+        user_request: `外部草稿 ${input.chapterName}`,
+        chapter_number: input.chapterNumber,
+        checkpoint_stage: "after_draft",
+        status: "running",
+        last_error: undefined,
+      },
+      draft: {
+        draft_id: input.draftId,
+        file_path: normalizedDraftPath,
+        draft_status: "pending",
+        checkpoint_stage: "after_draft",
+        updated_at: now,
+        accepted_at: undefined,
+        rejected_at: undefined,
+        formal_chapter_path: undefined,
+      },
+      decision_gates: cloneDecisionGates(),
+      resume_checkpoint: undefined,
+      evidence_refs: mergeEvidenceRefs(...existing.evidence_refs, normalizedDraftPath),
+      ...(nextRevisions ? { external_draft_revisions: nextRevisions } : {}),
+      external_draft_states: nextExternalStates,
+    })
+    const merged: NovelSessionStatus = {
+      ...existing,
+      ...nextBuilt,
+    }
+    delete merged.draft_auto_arm
+    return merged
+  })
+}
+
+/**
+ * 外部草稿（`.qm-drafts/`）经人工确认采纳落盘后，同步 `.novel/status.json` 唯一真源。
+ */
+export async function markExternalDraftAcceptedInStatusWithUpdater(
+  input: MarkExternalDraftAcceptedInput,
+  updateSessionStatus: ExternalStatusUpdater,
+  deps: ExternalStatusDeps,
+): Promise<NovelSessionStatus | null> {
+  const now = input.nowIso ?? new Date().toISOString()
+  const normalizedFormalPath = normalizePath(input.formalChapterPath)
+  const root = normalizePath(input.projectPath).replace(/\/+$/, "")
+  const chapterNumber =
+    typeof input.chapterNumber === "number" && Number.isInteger(input.chapterNumber) && input.chapterNumber >= 1
+      ? input.chapterNumber
+      : undefined
+  const targetKey = input.targetKey ?? (chapterNumber !== undefined ? `chapter:${chapterNumber}` : undefined)
+  const fallbackDraftPath = input.draftId
+    ? `${root}/${QM_DRAFTS_DIR}/${input.draftId}.md`
+    : normalizedFormalPath
+
+  return updateSessionStatus(input.projectPath, (existing) => {
+    let nextRevisions = existing?.external_draft_revisions
+    if (targetKey && nextRevisions && Object.prototype.hasOwnProperty.call(nextRevisions, targetKey)) {
+      const cloned = { ...nextRevisions }
+      delete cloned[targetKey]
+      nextRevisions = cloned
+    }
+
+    let nextPendingRewrites = existing?.pending_rewrites
+    if (chapterNumber !== undefined && Array.isArray(nextPendingRewrites) && nextPendingRewrites.includes(chapterNumber)) {
+      nextPendingRewrites = nextPendingRewrites.filter((n) => n !== chapterNumber)
+    }
+
+    const nextExternalStates = input.draftId
+      ? {
+          ...(existing?.external_draft_states ?? {}),
+          [input.draftId]: resolveUpdatedExternalEntryForAccept(
+            existing?.external_draft_states?.[input.draftId],
+            input,
+            fallbackDraftPath,
+            normalizedFormalPath,
+            chapterNumber,
+            targetKey,
+            now,
+          ),
+        }
+      : existing?.external_draft_states
+
+    if (existing === null) {
+      const sessionId = deps.createSessionId(new Date(now))
+      const base = createBaseStatus(
+        {
+          projectPath: input.projectPath,
+          conversationId: "mcp:draft.accept",
+          userRequest: `采纳外部草稿 ${input.chapterName ?? input.draftId ?? ""}`.trim(),
+          chapterNumber,
+        },
+        sessionId,
+        now,
+        fallbackDraftPath,
+      )
+      const initialized: NovelSessionStatus = {
+        ...base,
+        status: "completed",
+        active_step_index: stageToActiveStepIndex("completed"),
+        current_task: {
+          ...base.current_task,
+          chapter_number: chapterNumber,
+          checkpoint_stage: "completed",
+          status: "completed",
+        },
+        draft: {
+          draft_id: input.draftId ?? (chapterNumber !== undefined ? `chapter-${chapterNumber}` : "external-draft"),
+          file_path: fallbackDraftPath,
+          draft_status: "accepted",
+          checkpoint_stage: "after_review",
+          updated_at: now,
+          accepted_at: now,
+          formal_chapter_path: normalizedFormalPath,
+        },
+        decision_gates: cloneDecisionGates(),
+        evidence_refs: mergeEvidenceRefs(fallbackDraftPath, normalizedFormalPath),
+        ...(nextRevisions !== undefined ? { external_draft_revisions: nextRevisions } : {}),
+        ...(nextExternalStates !== undefined ? { external_draft_states: nextExternalStates } : {}),
+        ...(nextPendingRewrites !== undefined ? { pending_rewrites: nextPendingRewrites } : {}),
+      }
+      return {
+        ...initialized,
+        chase_debt: computeChaseDebtOnAccept(initialized, now, chapterNumber, input.finalChapterContent),
+      }
+    }
+
+    const activeChat = isActiveChatDeepChapterSession(existing)
+    if (activeChat && (!input.draftId || existing.draft.draft_id !== input.draftId)) {
+      const nextBuilt = buildLifecycleStatus(existing, {
+        updated_at: now,
+        status: existing.status,
+        evidence_refs: mergeEvidenceRefs(...existing.evidence_refs, normalizedFormalPath),
+        ...(nextRevisions !== undefined ? { external_draft_revisions: nextRevisions } : {}),
+        ...(nextExternalStates !== undefined ? { external_draft_states: nextExternalStates } : {}),
+        ...(nextPendingRewrites !== undefined ? { pending_rewrites: nextPendingRewrites } : {}),
+      })
+      const next: NovelSessionStatus = { ...existing, ...nextBuilt }
+      return {
+        ...next,
+        chase_debt: computeChaseDebtOnAccept(next, now, chapterNumber, input.finalChapterContent),
+      }
+    }
+
+    const nextBuilt = buildLifecycleStatus(existing, {
+      updated_at: now,
+      status: "completed",
+      active_step_index: stageToActiveStepIndex("completed"),
+      current_task: {
+        chapter_number: chapterNumber ?? existing.current_task.chapter_number,
+        checkpoint_stage: "completed",
+        status: "completed",
+        last_error: undefined,
+      },
+      draft: {
+        draft_id: input.draftId ?? existing.draft.draft_id,
+        file_path:
+          input.draftId && existing.draft.draft_id !== input.draftId
+            ? fallbackDraftPath
+            : existing.draft.file_path,
+        draft_status: "accepted",
+        updated_at: now,
+        accepted_at: now,
+        rejected_at: undefined,
+        formal_chapter_path: normalizedFormalPath,
+      },
+      evidence_refs: mergeEvidenceRefs(...existing.evidence_refs, normalizedFormalPath),
+      ...(nextRevisions !== undefined ? { external_draft_revisions: nextRevisions } : {}),
+      ...(nextExternalStates !== undefined ? { external_draft_states: nextExternalStates } : {}),
+      ...(nextPendingRewrites !== undefined ? { pending_rewrites: nextPendingRewrites } : {}),
+    })
+    const next: NovelSessionStatus = { ...existing, ...nextBuilt }
+    return {
+      ...next,
+      chase_debt: computeChaseDebtOnAccept(next, now, chapterNumber, input.finalChapterContent),
+    }
+  })
+}
+
+/**
+ * 原子切换 `.novel/status.json` 中的项目级 `canon_migration` 模式（T09/TASK-006）。
+ */
+export async function setCanonMigrationModeWithUpdater(
+  projectPath: string,
+  mode: CanonMigrationMode,
+  updateSessionStatus: ExternalStatusUpdater,
+  deps: ExternalStatusDeps,
+  options?: { onlyIfUnset?: boolean; createIfMissing?: boolean; now?: string },
+): Promise<NovelSessionStatus | null> {
+  const now = options?.now ?? new Date().toISOString()
+  return updateSessionStatus(projectPath, (existing) => {
+    if (existing === null) {
+      if (options?.createIfMissing !== true) return null
+      const parsedDate = new Date(now)
+      const sessionId = deps.createSessionId(Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate)
+      const conversationId = "system:canon-migration"
+      const draftPath = deps.draftArtifactPath(projectPath, conversationId)
+      const base = createBaseStatus(
+        {
+          projectPath,
+          conversationId,
+          userRequest: `canon migration -> ${mode}`,
+        },
+        sessionId,
+        now,
+        draftPath,
+      )
+      return buildLifecycleStatus(base, {
+        updated_at: now,
+        status: "completed",
+        active_step_index: stageToActiveStepIndex("completed"),
+        current_task: {
+          checkpoint_stage: "completed",
+          status: "completed",
+        },
+        canon_migration: mode,
+      })
+    }
+    if (options?.onlyIfUnset && existing.canon_migration !== undefined) {
+      return null
+    }
+    if (existing.canon_migration === mode) {
+      return null
+    }
+    const nextBuilt = buildLifecycleStatus(existing, {
+      updated_at: now,
+      status: existing.status,
+      canon_migration: mode,
+    })
+    return {
+      ...existing,
+      ...nextBuilt,
+    }
+  })
+}
+
+/**
+ * 原子记录 `.novel/status.json` 中的弧末/卷末结算完成状态与完本标记（TASK-003）。
+ */
+export async function recordArcSettlementWithUpdater(
+  input: RecordArcSettlementInput,
+  updateSessionStatus: ExternalStatusUpdater,
+  deps: ExternalStatusDeps,
+): Promise<NovelSessionStatus | null> {
+  const now = input.now ?? new Date().toISOString()
+  const hasFlagUpdate =
+    input.arcReview !== undefined
+    || input.arcSummary !== undefined
+    || input.volumeSummary !== undefined
+  return updateSessionStatus(input.projectPath, (existing) => {
+    const prevEntry = existing?.arc_settlement_completed?.[input.settlementKey]
+    const nextEntry: ArcSettlementRecord | undefined = hasFlagUpdate
+      ? {
+          ...(prevEntry ?? {}),
+          ...(input.arcReview !== undefined ? { arc_review: input.arcReview } : {}),
+          ...(input.arcSummary !== undefined ? { arc_summary: input.arcSummary } : {}),
+          ...(input.volumeSummary !== undefined ? { volume_summary: input.volumeSummary } : {}),
+          updated_at: now,
+        }
+      : prevEntry
+    const nextSettlementMap =
+      hasFlagUpdate && nextEntry
+        ? {
+            ...(existing?.arc_settlement_completed ?? {}),
+            [input.settlementKey]: nextEntry,
+          }
+        : existing?.arc_settlement_completed
+
+    if (existing === null) {
+      const parsedDate = new Date(now)
+      const sessionId = deps.createSessionId(Number.isNaN(parsedDate.getTime()) ? new Date() : parsedDate)
+      const conversationId = "mcp:workflow.settle_arc"
+      const draftPath = deps.draftArtifactPath(input.projectPath, conversationId)
+      const base = createBaseStatus(
+        {
+          projectPath: input.projectPath,
+          conversationId,
+          userRequest: `arc settlement -> ${input.settlementKey}`,
+        },
+        sessionId,
+        now,
+        draftPath,
+      )
+      return buildLifecycleStatus(base, {
+        updated_at: now,
+        status: "completed",
+        active_step_index: stageToActiveStepIndex("completed"),
+        current_task: {
+          checkpoint_stage: "completed",
+          status: "completed",
+        },
+        ...(nextSettlementMap !== undefined ? { arc_settlement_completed: nextSettlementMap } : {}),
+        ...(input.bookCompleted !== undefined ? { book_completed: input.bookCompleted } : {}),
+      })
+    }
+
+    const nextBuilt = buildLifecycleStatus(existing, {
+      updated_at: now,
+      status: existing.status,
+      ...(nextSettlementMap !== undefined ? { arc_settlement_completed: nextSettlementMap } : {}),
+      ...(input.bookCompleted !== undefined ? { book_completed: input.bookCompleted } : {}),
+    })
+    return {
+      ...existing,
+      ...nextBuilt,
+    }
+  })
+}
