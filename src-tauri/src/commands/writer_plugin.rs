@@ -16,7 +16,7 @@
 //!    repositories incur zero idle prompt overhead unless explicitly enabled by the user.
 //! 5. **Draft-first & Role Separation**: declarative playbooks document `[RO]` read-only
 //!    roles (`canon-auditor`, `literary-critic`), whose actual write prohibition is enforced
-//!    externally by the MCP `reviewer` profile + `SessionScope::Read`.
+//!    externally by the MCP `reviewer` profile (capped at `SessionScope::Project`, or `SessionScope::Read`).
 
 use std::fs;
 use std::io::ErrorKind;

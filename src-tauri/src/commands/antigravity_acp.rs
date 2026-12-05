@@ -108,11 +108,12 @@ impl AcpRoleSlot {
     }
 
     /// Effective MCP scope after intersecting the server's binding scope with slot isolation.
-    /// `Reviewer` is hard-locked to `SessionScope::Read` regardless of server scope.
+    /// `Reviewer` retains `SessionScope::Read` under `Read` and caps higher scopes at `Project`.
     pub fn effective_scope(self, binding_scope: SessionScope) -> SessionScope {
-        match self {
-            Self::Reviewer => SessionScope::Read,
-            Self::Writer | Self::Architect => binding_scope,
+        match (self, binding_scope) {
+            (Self::Reviewer, SessionScope::Read) => SessionScope::Read,
+            (Self::Reviewer, _) => SessionScope::Project,
+            (Self::Writer | Self::Architect, scope) => scope,
         }
     }
 }
@@ -5563,7 +5564,7 @@ mod tests {
         assert!(AcpRoleSlot::Reviewer.is_read_only());
         assert!(!AcpRoleSlot::Architect.is_read_only());
 
-        // Reviewer effective_scope MUST always clamp to Read, even under Project/Auto/Full.
+        // Reviewer effective_scope retains Read under Read and caps Project/Auto/Full/Settings at Project.
         for scope in [
             SessionScope::Read,
             SessionScope::Settings,
@@ -5571,9 +5572,13 @@ mod tests {
             SessionScope::Auto,
             SessionScope::Full,
         ] {
+            let expected_reviewer = match scope {
+                SessionScope::Read => SessionScope::Read,
+                _ => SessionScope::Project,
+            };
             assert_eq!(
                 AcpRoleSlot::Reviewer.effective_scope(scope),
-                SessionScope::Read
+                expected_reviewer
             );
             assert_eq!(AcpRoleSlot::Writer.effective_scope(scope), scope);
             assert_eq!(AcpRoleSlot::Architect.effective_scope(scope), scope);
@@ -5663,7 +5668,7 @@ mod tests {
                 .as_str()
                 .to_string()
         });
-        assert_eq!(eff_scope.as_deref(), Some("read"));
+        assert_eq!(eff_scope.as_deref(), Some("project"));
     }
 
     #[test]
@@ -5700,7 +5705,7 @@ mod tests {
                 config_options: vec![json!({ "id": "model", "currentValue": "gemini-2.5-flash" })],
                 attached_local_mcp: true,
                 local_mcp_scope: Some("project".to_string()),
-                effective_mcp_scope: Some("read".to_string()),
+                effective_mcp_scope: Some("project".to_string()),
                 local_mcp_profile: Some("reviewer".to_string()),
                 attached_mcp_binding: Some(binding.clone()),
                 parent_code_repo_warning: Some("parent repo".to_string()),
@@ -5754,7 +5759,7 @@ mod tests {
         assert_eq!(rev_slot_snap.session_id, "sess-reviewer");
         assert!(rev_slot_snap.read_only);
         assert_eq!(rev_slot_snap.local_mcp_scope.as_deref(), Some("project"));
-        assert_eq!(rev_slot_snap.effective_mcp_scope.as_deref(), Some("read"));
+        assert_eq!(rev_slot_snap.effective_mcp_scope.as_deref(), Some("project"));
         assert_eq!(rev_slot_snap.local_mcp_profile.as_deref(), Some("reviewer"));
         assert!(rev_slot_snap.in_flight_prompt);
         assert_eq!(rev_slot_snap.pending_permissions.len(), 1);

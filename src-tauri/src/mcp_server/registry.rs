@@ -684,6 +684,9 @@ mod tests {
             reg.names_visible_to_profile(SessionScope::Project, ToolProfile::Reviewer);
         assert_eq!(reviewer_read.len(), 27);
         assert_eq!(reviewer_full.len(), 28);
+        assert!(reviewer_proj.contains(&"draft.record_review"));
+        assert!(!reviewer_proj.contains(&"chapter.write"));
+        assert!(!reviewer_proj.contains(&"draft.patch"));
         assert_eq!(
             reviewer_full, reviewer_proj,
             "Reviewer 在 Project/Full 下开放 27 个只读工具 + draft.record_review，严禁暴露 Full 专属工具"

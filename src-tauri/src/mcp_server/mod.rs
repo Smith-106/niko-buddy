@@ -18,6 +18,8 @@
 //! 物理剥离。本模块是**产品能力**：类型化领域工具、随 release 发布、权限分层。
 //! 两者用途不同，不能互相替代，也不共用端口。
 
+pub mod acl;
+pub mod antigravity_config;
 pub mod auth;
 pub mod project_lifecycle_tools;
 pub mod protocol;
@@ -28,6 +30,7 @@ pub mod tools;
 pub mod trusted_workspaces;
 pub mod writes;
 
+pub use antigravity_config::{sync_existing_mcp_config_token, write_antigravity_mcp_config_to_path};
 pub use session::ToolProfile;
 
 use std::collections::VecDeque;
@@ -1339,130 +1342,6 @@ pub async fn mcp_server_token_status() -> Result<McpTokenStatus, String> {
     .map_err(|e| format!("mcp_server_token_status blocking task join error: {e}"))?
 }
 
-/// 原子更新 Antigravity `mcp_config.json`（保留其余 top-level 键与其它 `mcpServers` 条目）。
-pub fn write_antigravity_mcp_config_to_path(
-    home_root: &std::path::Path,
-    config_path: &std::path::Path,
-    port: u16,
-    profile: session::ToolProfile,
-    token: &str,
-) -> Result<AntigravityMcpConfigWriteResult, String> {
-    let trimmed_token = token.trim();
-    if trimmed_token.is_empty() {
-        return Err("MCP bearer token is empty; refusing to write Antigravity config".to_string());
-    }
-    let endpoint = format!("http://127.0.0.1:{port}/mcp?profile={}", profile.as_str());
-
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, config_path)?;
-    if let Some(parent) = config_path.parent() {
-        crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, parent)?;
-        std::fs::create_dir_all(parent).map_err(|e| {
-            format!(
-                "Failed to create Antigravity config directory '{}': {e}",
-                parent.display()
-            )
-        })?;
-    }
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(home_root, config_path)?;
-
-    let mut root_doc: Value = match std::fs::symlink_metadata(config_path) {
-        Ok(meta) => {
-            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
-                return Err(format!(
-                    "Symlink or reparse point rejected: {}",
-                    config_path.display()
-                ));
-            }
-            if !meta.is_file() {
-                return Err(format!(
-                    "Expected regular file at '{}', refusing to overwrite",
-                    config_path.display()
-                ));
-            }
-            let raw = std::fs::read_to_string(config_path).map_err(|e| {
-                format!(
-                    "Failed to read existing Antigravity mcp_config.json '{}': {e}",
-                    config_path.display()
-                )
-            })?;
-            if raw.trim().is_empty() {
-                json!({})
-            } else {
-                serde_json::from_str(&raw).map_err(|e| {
-                    format!(
-                        "Existing Antigravity mcp_config.json '{}' is malformed JSON (refusing to overwrite): {e}",
-                        config_path.display()
-                    )
-                })?
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => json!({}),
-        Err(e) => {
-            return Err(format!(
-                "Failed to inspect Antigravity mcp_config.json '{}': {e}",
-                config_path.display()
-            ));
-        }
-    };
-
-    let root_obj = root_doc.as_object_mut().ok_or_else(|| {
-        format!(
-            "Existing Antigravity mcp_config.json '{}' root must be a JSON object (refusing to overwrite)",
-            config_path.display()
-        )
-    })?;
-    let servers_val = root_obj
-        .entry("mcpServers".to_string())
-        .or_insert_with(|| json!({}));
-    let servers_obj = servers_val.as_object_mut().ok_or_else(|| {
-        format!(
-            "Existing Antigravity mcp_config.json '{}' `mcpServers` field must be a JSON object (refusing to overwrite)",
-            config_path.display()
-        )
-    })?;
-    servers_obj.insert(
-        "niko-buddy".to_string(),
-        json!({
-            "serverUrl": endpoint,
-            "headers": {
-                "Authorization": format!("Bearer {trimmed_token}"),
-            },
-            "timeoutSeconds": 600,
-        }),
-    );
-
-    let mut serialized = serde_json::to_string_pretty(&root_doc)
-        .map_err(|e| format!("Failed to serialize Antigravity mcp_config.json: {e}"))?;
-    serialized.push('\n');
-    crate::commands::fs::write_atomic_physical_bytes(config_path, serialized.as_bytes())?;
-
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(config_path, std::fs::Permissions::from_mode(0o600)).map_err(
-            |e| {
-                format!(
-                    "Failed to restrict permissions on '{}': {e}",
-                    config_path.display()
-                )
-            },
-        )?;
-    }
-
-    let raw_display = config_path.to_string_lossy();
-    let clean_path = raw_display
-        .strip_prefix(r"\\?\")
-        .unwrap_or(&raw_display)
-        .to_string();
-    Ok(AntigravityMcpConfigWriteResult {
-        config_path: clean_path,
-        server_name: "niko-buddy".to_string(),
-        endpoint,
-        profile: profile.as_str().to_string(),
-        token_status: build_token_status(Some(trimmed_token)),
-    })
-}
-
 async fn write_antigravity_config_with_handle<F>(
     handle: &McpServerHandle,
     profile: Option<String>,
@@ -1512,10 +1391,12 @@ pub async fn mcp_server_rotate_token(
     trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
 ) -> Result<McpTokenStatus, String> {
     let _lifecycle = handle.lifecycle.lock().await;
+    let port = handle.port().unwrap_or(DEFAULT_PORT);
     let previous_scope = handle.scope();
     handle.replace(None);
     let token = auth::rotate_token()?;
     let status = build_token_status(Some(&token));
+    let token_for_sync = token.clone();
     if let Some(granted) = previous_scope {
         let server = start(
             app,
@@ -1528,6 +1409,8 @@ pub async fn mcp_server_rotate_token(
         .await?;
         handle.replace(Some(server));
     }
+    antigravity_config::sync_default_antigravity_mcp_config_after_rotation(port, token_for_sync)
+        .await;
     Ok(status)
 }
 
