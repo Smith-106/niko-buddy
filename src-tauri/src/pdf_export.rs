@@ -1392,13 +1392,13 @@ mod pdfexport {
     fn build_valid_minimal_ttf_for_export() -> Vec<u8> {
         fn sfnt_checksum(data: &[u8]) -> u32 {
             let mut sum = 0u32;
-            let mut chunks = data.chunks_exact(4);
-            for c in &mut chunks {
-                sum = sum.wrapping_add(u32::from_be_bytes([c[0], c[1], c[2], c[3]]));
+            let (chunks, rem) = data.as_chunks::<4>();
+            for c in chunks {
+                sum = sum.wrapping_add(u32::from_be_bytes(*c));
             }
-            if !chunks.remainder().is_empty() {
+            if !rem.is_empty() {
                 let mut tail = [0u8; 4];
-                tail[..chunks.remainder().len()].copy_from_slice(chunks.remainder());
+                tail[..rem.len()].copy_from_slice(rem);
                 sum = sum.wrapping_add(u32::from_be_bytes(tail));
             }
             sum
@@ -1415,9 +1415,7 @@ mod pdfexport {
             g.extend_from_slice(&(pad_bytes as u16).to_be_bytes()); // instructionLength
             g.resize(g.len() + pad_bytes, 0x00); // 0x00 = SVTCA[y] no-op instructions
                                                  // 4 points: (0,0), (500,0), (500,700), (0,700); flags=0x01 (on-curve) | 0x10/0x20? use 16-bit deltas (flags=0x01)
-            for _ in 0..4 {
-                g.push(0x01);
-            }
+            g.extend(std::iter::repeat_n(0x01u8, 4));
             // x deltas (i16): 0, +500, 0, -500
             for dx in [0i16, 500, 0, -500] {
                 g.extend_from_slice(&dx.to_be_bytes());

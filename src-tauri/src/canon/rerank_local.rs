@@ -863,12 +863,11 @@ mod tests {
 
         let single_q = tokenize_for_rerank("钥匙");
         let prep_single = PreparedQuery::new(&single_q);
-        assert_eq!(
+        assert!(
             (score_token_window(&single_q, &w_tokens)
                 - score_token_window_prepared(&prep_single, &w_tokens))
             .abs()
-                < 1e-12,
-            true
+                < 1e-12
         );
 
         let long_doc = cand(
