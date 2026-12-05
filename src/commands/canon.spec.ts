@@ -302,13 +302,13 @@ describe("src/commands/canon IPC 包装层", () => {
       ],
       partial: false,
       scored_count: 2,
-      provider: "local_rust_cross_encoder",
+      provider: "local_lexical",
       model_probe: {
         local_files_only: true,
         model_path: null,
         model_exists: false,
         manifest_exists: false,
-        backend: "rust_sliding_window_cross_encoder",
+        backend: "rust_sliding_window_lexical",
       },
     })
 
@@ -333,7 +333,7 @@ describe("src/commands/canon IPC 包装层", () => {
       localFilesOnly: true,
     })
     expect(res.ordered_ids).toEqual(["b", "a"])
-    expect(res.provider).toBe("local_rust_cross_encoder")
+    expect(res.provider).toBe("local_lexical")
     expect(res.model_probe.model_path).toBeUndefined()
   })
 

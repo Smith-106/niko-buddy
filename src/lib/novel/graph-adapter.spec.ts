@@ -27,6 +27,14 @@ const fsMocks = vi.hoisted(() => ({
   createDirectory: vi.fn(),
 }))
 
+const syncMocks = vi.hoisted(() => ({
+  syncWikiFtsAfterWrite: vi.fn().mockResolvedValue(undefined),
+}))
+
+vi.mock("@/lib/wiki-fts-sync", () => ({
+  syncWikiFtsAfterWrite: syncMocks.syncWikiFtsAfterWrite,
+}))
+
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {
@@ -65,6 +73,7 @@ function mkSnapshot(overrides: Partial<ChapterSnapshot> = {}): ChapterSnapshot {
 
 beforeEach(() => {
   for (const mock of Object.values(fsMocks)) mock.mockReset()
+  syncMocks.syncWikiFtsAfterWrite.mockReset().mockResolvedValue(undefined)
 })
 
 describe("getCanonicalCharacterName", () => {
@@ -441,6 +450,7 @@ describe("writeSnapshotToWiki", () => {
     // 反向边: 沈微页作为 target 时走 e.source !== node.id 分支 (line 635)
     const [, shenweiContent] = fsMocks.writeFileAtomic.mock.calls[1]
     expect(shenweiContent).toContain("- [[林烬]] — 知道")
+    expect(syncMocks.syncWikiFtsAfterWrite).toHaveBeenCalledWith("E:/Novel", paths)
   })
 
   it("既有实体页: 读旧页 → merge 缺链接追加 + 应用 supersession meta", async () => {
@@ -683,6 +693,7 @@ describe("writePatchFieldsToWiki", () => {
     }
     const paths = await writePatchFieldsToWiki("E:/Novel", plainIdPatch)
     expect(paths).toEqual(["E:/Novel/wiki/entities/characters/林烬.md"])
+    expect(syncMocks.syncWikiFtsAfterWrite).toHaveBeenCalledWith("E:/Novel", paths)
   })
 
   it("字段值为 null / 空串 / 空数组 / 全空白 → 跳过渲染", async () => {

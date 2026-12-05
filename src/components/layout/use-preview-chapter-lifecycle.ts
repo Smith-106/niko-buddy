@@ -7,6 +7,7 @@ import { getFileCategory, isBinary } from "@/lib/file-types"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
+import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import {
   ChapterAdoptionUnavailableError,
   extractChapterNumberFromMarkdown,
@@ -165,11 +166,7 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
     writeOwnerRef,
   } = params
 
-  // Snapshot of what was most recently loaded from disk. Milkdown re-emits
-  // `markdownUpdated` on initial parse (before the user types anything),
-  // which used to trigger an auto-save that could write back a placeholder
-  // marker if read_file had returned one for a missing/locked file. We
-  // skip save when the incoming markdown equals the last-loaded content.
+  // Milkdown re-emits markdownUpdated on initial parse; skip save when matching lastLoadedRef.
   const lastLoadedRef = useRef<string>("")
   const fileContentRef = useRef(fileContent)
   const selectedFileRef = useRef<string | null>(selectedFile)
@@ -288,6 +285,7 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
     let deleteIssued = false
     const admission = writeCoordinator.admitMutation(intent, [path, targetPath], async () => {
       await writeFileAtomic(targetPath, normalized)
+      void syncWikiFtsAfterWrite(project?.path, [targetPath])
       // 终稿补偿重写属于同一个有效许可，不能作为绕过协议的第二处直接写。
       if (options?.verifyAfterWrite) await options.verifyAfterWrite(targetPath, normalized)
       const isRelocation = normalizePath(targetPath) !== normalizePath(path)
@@ -678,6 +676,7 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
       if (writeCoordinator.wasRelocatedSince(path, effectiveObservedSeq)) return
       const admission = writeCoordinator.admitMutation(intent, [path], async () => {
         await writeFileAtomic(path, persistedMarkdown)
+        void syncWikiFtsAfterWrite(project?.path, [path])
         clearFinalChapterSaveForPath?.(path)
         // 只有「仍是当前文件」的写盘才能成为新的已加载快照：另一目标的后台写盘完成
         // 不得改写当前文件的 lastLoaded（否则当前脏输入会被当成已保存）。
@@ -696,7 +695,7 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
         setSaveStatus(formatOperationError(t, err))
       })
     }, 1000)
-  }, [bumpDataVersion, clearFinalChapterSaveForPath, lastLoadedRef, mountedRef, observedSeqFor, saveTimerRef, selectedFileRef, setSaveStatus, t, writeCoordinator])
+  }, [bumpDataVersion, clearFinalChapterSaveForPath, lastLoadedRef, mountedRef, observedSeqFor, project, saveTimerRef, selectedFileRef, setSaveStatus, t, writeCoordinator])
 
   const handleSave = useCallback(
     (markdown: string, explicitSave = false) => {

@@ -466,7 +466,7 @@ describe("rerankCandidates — streamed chat path", () => {
 describe("MOD-04 — RANK_SCORE_PROVIDERS 隔离与本地 Rust 重排路径", () => {
   it("exports distinct RANK_SCORE_PROVIDERS constants without score mixing", () => {
     expect(RANK_SCORE_PROVIDERS).toEqual({
-      LOCAL_RUST_CROSS_ENCODER: "local_rust_cross_encoder",
+      LOCAL_LEXICAL: "local_lexical",
       DIRECT_HTTP: "direct_http",
       LLM_JSON: "llm_json",
       RRF_FALLBACK: "rrf_fallback",
@@ -486,12 +486,12 @@ describe("MOD-04 — RANK_SCORE_PROVIDERS 隔离与本地 Rust 重排路径", ()
       ],
       partial: false,
       scored_count: 3,
-      provider: RANK_SCORE_PROVIDERS.LOCAL_RUST_CROSS_ENCODER,
+      provider: RANK_SCORE_PROVIDERS.LOCAL_LEXICAL,
       model_probe: {
         local_files_only: true,
         model_exists: false,
         manifest_exists: false,
-        backend: "rust_sliding_window_cross_encoder",
+        backend: "rust_sliding_window_lexical",
       },
     })
 
@@ -511,7 +511,7 @@ describe("MOD-04 — RANK_SCORE_PROVIDERS 隔离与本地 Rust 重排路径", ()
     )
     expect(mocks.streamChat).not.toHaveBeenCalled()
     expect(mocks.requestDirectRerank).not.toHaveBeenCalled()
-    expect(res.provider).toBe(RANK_SCORE_PROVIDERS.LOCAL_RUST_CROSS_ENCODER)
+    expect(res.provider).toBe(RANK_SCORE_PROVIDERS.LOCAL_LEXICAL)
     expect(res.partial).toBe(false)
     expect(res.scoredCount).toBe(3)
     expect(res.scoresById).toEqual({ c: 0.91, a: 0.44, b: 0.12 })
@@ -535,12 +535,12 @@ describe("MOD-04 — RANK_SCORE_PROVIDERS 隔离与本地 Rust 重排路径", ()
       ],
       partial: true,
       scored_count: 2,
-      provider: RANK_SCORE_PROVIDERS.LOCAL_RUST_CROSS_ENCODER,
+      provider: RANK_SCORE_PROVIDERS.LOCAL_LEXICAL,
       model_probe: {
         local_files_only: true,
         model_exists: false,
         manifest_exists: false,
-        backend: "rust_sliding_window_cross_encoder",
+        backend: "rust_sliding_window_lexical",
       },
     })
 

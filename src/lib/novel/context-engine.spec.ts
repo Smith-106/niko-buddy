@@ -287,6 +287,20 @@ vi.mock("./character-aura", () => ({ buildCharacterAuraContext: hoisted.buildCha
 const retrieveDualTrackStub = vi.hoisted(() => ({
   impl: null as null | ((...args: unknown[]) => Promise<unknown>),
 }))
+const resolveBuildReferencePackPathStub = vi.hoisted(() => ({
+  impl: null as null | ((projectPath: string, explicit: string | undefined) => Promise<string | undefined>),
+}))
+vi.mock("./reference-pack-default", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./reference-pack-default")>()
+  return {
+    resolveBuildReferencePackPath: (projectPath: string, explicit: string | undefined) => {
+      if (resolveBuildReferencePackPathStub.impl) {
+        return resolveBuildReferencePackPathStub.impl(projectPath, explicit)
+      }
+      return actual.resolveBuildReferencePackPath(projectPath, explicit)
+    },
+  }
+})
 vi.mock("./search-adapter", () => ({
   isAuthoritativeGenerationPath: hoisted.isAuthoritativeGenerationPath,
   isHistoricalProjectionSnippet: hoisted.isHistoricalProjectionSnippet,
@@ -527,6 +541,7 @@ function resetHoistedDefaults(): void {
   // T25: canon 迁移门默认关闭（null → 默认折叠路径）；canon 查询默认空集；
   // 技法编译默认透传真实离线编译器。
   retrieveDualTrackStub.impl = null
+  resolveBuildReferencePackPathStub.impl = null
   outlineModelStoreStub.throwOnLoad = false
   buildReferenceContextStub.impl = null
   t25.loadNovelSessionStatus.mockReset().mockResolvedValue(null)
@@ -4110,5 +4125,34 @@ describe("MOD-03 ContextPack 双态文风样本区块挂载", () => {
     })
     expect(emptyExPack.styleExemplars).toEqual([])
     expect(emptyExPack.writingStyle).toBe("写作风格")
+  })
+})
+
+describe("W2-e ContextPack referencePackPath 透传与默认解析", () => {
+  it("显式传入或默认解析 referencePackPath 时均透传至 hardInject retrieveDualTrack 与 LoadContext", async () => {
+    const dualCalls: Array<Record<string, unknown>> = []
+    retrieveDualTrackStub.impl = async (...args: unknown[]) => {
+      dualCalls.push(args[0] as Record<string, unknown>)
+      return {
+        hardInject: [],
+        ranked: [],
+        gaps: [],
+        usage: { hardInjectChars: 0, capChars: 3072, ratio: 0, truncatedCount: 0 },
+      }
+    }
+    resolveBuildReferencePackPathStub.impl = async (_pp, explicit) =>
+      explicit !== undefined ? explicit : "/proj/packs/resolved-default.sqlite"
+
+    await buildContextPack("/p", "第3章推进", 3, {
+      novelConfig: mkNovelConfig({ hardInjectEnabled: true }),
+      referencePackPath: "/proj/packs/explicit.sqlite",
+    })
+    expect(dualCalls[0]?.referencePackPath).toBe("/proj/packs/explicit.sqlite")
+    expect((hoisted.lastLoadContext as Record<string, unknown>)?.referencePackPath).toBe("/proj/packs/explicit.sqlite")
+
+    await buildContextPack("/p", "第3章推进", 3, {
+      novelConfig: mkNovelConfig({ hardInjectEnabled: true }),
+    })
+    expect(dualCalls[1]?.referencePackPath).toBe("/proj/packs/resolved-default.sqlite")
   })
 })

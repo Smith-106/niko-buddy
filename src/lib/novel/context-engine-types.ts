@@ -310,6 +310,8 @@ export interface BuildContextOptions {
   rerankConfig?: RerankConfig
   /** 显式离线开关；传入后全链路优先于全局 store offlineMode，禁止修改全局状态。 */
   offlineMode?: boolean
+  /** 参考包路径（显式传入时透传至双轨检索参考库，缺省由构建管线按项目探测）。 */
+  referencePackPath?: string
 }
 
 /** 快照视图（ContextRawData.snapshots 非空收窄结果）。 */

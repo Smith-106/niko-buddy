@@ -138,13 +138,13 @@ export const MOCK_INIT = `
             items: ids.map((id, idx) => ({ id, score: 1 / (idx + 1), scored: true, best_window_index: 0 })),
             partial: false,
             scored_count: ids.length,
-            provider: "local_rust_cross_encoder",
+            provider: "local_lexical",
             model_probe: {
               local_files_only: !(args && args.localFilesOnly === false),
               model_path: (args && args.modelPath) || null,
               model_exists: false,
               manifest_exists: false,
-              backend: "rust_sliding_window_cross_encoder",
+              backend: "rust_sliding_window_lexical",
             },
           };
         }

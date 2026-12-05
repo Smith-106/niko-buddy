@@ -1,6 +1,7 @@
 import { invoke } from "@tauri-apps/api/core"
 import { normalizePath } from "@/lib/path-utils"
 import { isTauri } from "@/lib/platform"
+import { toErrorMessage } from "@/lib/utils"
 
 export interface WikiFtsRebuildResult {
   indexed: number
@@ -136,7 +137,8 @@ export async function upsertWikiFtsNative(
       relPath: rec.relPath,
       virtualPath: typeof rec.virtualPath === "string" ? rec.virtualPath : rec.relPath,
     }
-  } catch {
+  } catch (err) {
+    console.warn("[wiki-fts] wiki_fts_upsert failed:", toErrorMessage(err))
     return null
   }
 }

@@ -453,9 +453,7 @@ export async function searchRelevantContentUnified(
   options: ContextRetrievalOptions = {},
 ): Promise<string> {
   const tierDecision = routeNovelQueryTier(task)
-  if (options.enableQueryTierSkip && tierDecision.tier === "skip") {
-    return ""
-  }
+  if (options.enableQueryTierSkip && tierDecision.tier === "skip") return ""
   const dualKeywords = splitDualLevelKeywords(task)
   const tokens = tokenizeQuery(task)
   const entityHints = tokens.filter((t) => t.length >= 2).slice(0, 5)
@@ -500,6 +498,7 @@ export async function searchRelevantContentUnified(
           ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
           ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
           ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+          ...(options.referencePackPath !== undefined ? { referencePackPath: options.referencePackPath } : {}),
           recipe,
           anchors,
         }).catch((err: unknown) => {

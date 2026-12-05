@@ -43,6 +43,7 @@ const mocks = vi.hoisted(() => ({
   detectLanguage: vi.fn(),
   sameScriptFamily: vi.fn(),
   embedPage: vi.fn(),
+  syncWikiFtsAfterWrite: vi.fn(),
 }))
 
 let failEmbeddingModule = false
@@ -148,6 +149,10 @@ vi.mock("@/lib/embedding", () => {
     },
   })
 })
+
+vi.mock("@/lib/wiki-fts-sync", () => ({
+  syncWikiFtsAfterWrite: mocks.syncWikiFtsAfterWrite,
+}))
 
 // ────────────────────────────────────────────────────────────────────────────
 // Fixtures / store fakes
@@ -423,6 +428,7 @@ beforeEach(() => {
   mocks.checkIngestCache.mockResolvedValue(null)
   mocks.saveIngestCache.mockResolvedValue(undefined)
   mocks.embedPage.mockResolvedValue(undefined)
+  mocks.syncWikiFtsAfterWrite.mockResolvedValue(undefined)
   mocks.listDirectory.mockResolvedValue([])
   mocks.streamChat.mockImplementation(async (_cfg: unknown, _msgs: unknown, handlers: StreamHandlers) => {
     handlers.onDone?.()
@@ -1056,6 +1062,10 @@ describe("autoIngest full pipeline", () => {
       "doc.pdf",
       "Source body ![](P:/proj/wiki/media/doc/img.png)",
       result,
+    )
+    expect(mocks.syncWikiFtsAfterWrite).toHaveBeenCalledWith(
+      PP,
+      result.map((p) => `${PP}/${p}`),
     )
     // file tree refreshed
     expect(mocks.listDirectory).toHaveBeenCalledWith(PP)

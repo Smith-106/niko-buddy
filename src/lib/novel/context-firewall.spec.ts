@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest"
 import {
+  DEFAULT_MIN_TRUST_SCORE,
   sanitizeContextWithFirewall,
   sanitizeRetrievalBatchWithFirewall,
 } from "./context-firewall"
@@ -154,5 +155,40 @@ describe("context-firewall (MOD-05 句级防注入与信任分门控)", () => {
     expect(titleInjected.items).toHaveLength(1)
     expect(titleInjected.items[0]!.title).toBe("苏晚。")
     expect(titleInjected.items[0]!.snippet).toBe("苏晚站在城楼上望着远方。")
+  })
+
+  it("W2-e: DEFAULT_MIN_TRUST_SCORE=0.3 边界与自定义 minTrustScore / NaN / 越界 clamp", () => {
+    // DEFAULT_MIN_TRUST_SCORE = 0.3 为刻意设计：低于 reference_only (0.5) 以允许参考级资料附条件入场
+    expect(DEFAULT_MIN_TRUST_SCORE).toBe(0.3)
+    expect(sanitizeContextWithFirewall("边界放行", { trustScore: 0.3 }).allowed).toBe(true)
+    const belowDefault = sanitizeContextWithFirewall("边界拦截", { trustScore: 0.299 })
+    expect(belowDefault.allowed).toBe(false)
+    expect(belowDefault.blockedByTrust).toBe(true)
+
+    expect(sanitizeContextWithFirewall("自定义等于放行", { trustScore: 0.6, minTrustScore: 0.6 }).allowed).toBe(true)
+    expect(sanitizeContextWithFirewall("自定义减eps拦截", { trustScore: 0.599, minTrustScore: 0.6 }).allowed).toBe(false)
+
+    // NaN minTrustScore 回退 DEFAULT_MIN_TRUST_SCORE
+    expect(
+      sanitizeContextWithFirewall("NaN阈值放行", { trustScore: 0.3, minTrustScore: Number.NaN }).allowed,
+    ).toBe(true)
+    expect(
+      sanitizeContextWithFirewall("NaN阈值拦截", { trustScore: 0.29, minTrustScore: Number.NaN }).allowed,
+    ).toBe(false)
+    // NaN trustScore 回退 grade / path 默认信任度
+    expect(
+      sanitizeContextWithFirewall("NaN分数回退", { trustScore: Number.NaN, trustGrade: "reference_only" }).allowed,
+    ).toBe(true)
+
+    // 越界 clamp 至 [0, 1]
+    expect(
+      sanitizeContextWithFirewall("大于1且阈值大于1均clamp至1", { trustScore: 1.5, minTrustScore: 2 }).allowed,
+    ).toBe(true)
+    expect(
+      sanitizeContextWithFirewall("小于0且阈值大于0拦截", { trustScore: -0.2 }).allowed,
+    ).toBe(false)
+    expect(
+      sanitizeContextWithFirewall("小于0且负阈值clamp至0", { trustScore: -0.2, minTrustScore: -1 }).allowed,
+    ).toBe(true)
   })
 })

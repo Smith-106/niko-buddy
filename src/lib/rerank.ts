@@ -8,7 +8,7 @@ import { toErrorMessage } from "@/lib/utils"
 
 /** 分数语义 / provider 隔离枚举（互不混用原始分数尺度）。 */
 export const RANK_SCORE_PROVIDERS = {
-  LOCAL_RUST_CROSS_ENCODER: "local_rust_cross_encoder",
+  LOCAL_LEXICAL: "local_lexical",
   DIRECT_HTTP: "direct_http",
   LLM_JSON: "llm_json",
   RRF_FALLBACK: "rrf_fallback",
@@ -221,7 +221,7 @@ async function runLocalRustRerank<T extends RerankCandidate>(
     }
     return {
       candidates: finalCandidates,
-      provider: RANK_SCORE_PROVIDERS.LOCAL_RUST_CROSS_ENCODER,
+      provider: RANK_SCORE_PROVIDERS.LOCAL_LEXICAL,
       partial: resp.partial,
       scoredCount: resp.scored_count,
       scoresById,

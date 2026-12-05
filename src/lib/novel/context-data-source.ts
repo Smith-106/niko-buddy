@@ -70,6 +70,8 @@ export interface ContextLoadContext {
   embeddingConfig?: EmbeddingConfig
   rerankConfig?: RerankConfig
   offlineMode?: boolean
+  /** 参考包路径（显式传入时透传至搜索数据源与双轨检索）。 */
+  referencePackPath?: string
   /** R2-W06：per-build 隔离会话（gaps + budget）。 */
   buildSession?: ContextBuildSession
   /**

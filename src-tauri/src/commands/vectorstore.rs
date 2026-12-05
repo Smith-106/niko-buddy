@@ -289,7 +289,7 @@ pub async fn adaptive_idle_compaction(
 // ──────────────────────────────────────────────────────────────────────
 
 // M2-2：startup-reconcile 纯支撑层已剥离至 `vectorstore_reconcile.rs`——file_sync_watch 模式：新文件 + 原文件 re-export，外部 import 面零变化。
-// 留守原文件：8 个 Tauri 命令（vector_*）、`run_startup_reconcile`（lib.rs 外引）、
+// 留守原文件：8 个 Tauri 命令（vector_*）、`run_startup_reconcile`（由 `vector_run_startup_reconcile` 命令引用）、
 // `scan_actual_chunks` 等 LanceDB IO 执行层（避碰私有 TABLE_V2 / db_path）。
 #[cfg(test)]
 pub(crate) use super::vectorstore_reconcile::write_reconcile_pending;
@@ -339,7 +339,7 @@ fn consume_checked_pending_entries(
 pub async fn scan_actual_chunks(project_path: &str) -> Result<Vec<ActualChunk>, String> {
     use futures::TryStreamExt;
 
-    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Write)?;
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Read)?;
     let db = super::vectorstore_ann::get_or_connect_db(project_path).await?;
 
     let tables = db
@@ -544,9 +544,9 @@ pub async fn run_page_reconcile(
         });
     }
 
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
-
     let should_prune = prune_stale.unwrap_or(true);
+    let access = if should_prune { crate::fs_scope::Access::Write } else { crate::fs_scope::Access::Read };
+    crate::fs_scope::assert_path(Path::new(&project_path), access)?;
     let checked_entries = if should_prune {
         snapshot_pending_entries(&project_path)
     } else {
@@ -828,7 +828,7 @@ pub async fn do_vector_search_chunks(
     query_embedding: Vec<f32>,
     top_k: usize,
 ) -> Result<Vec<ChunkSearchResult>, String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     // Guard first: fail fast before touching disk when saturated.
     let _permit = acquire_search_permit(&SEARCH_GUARD, SEARCH_QUEUE_TIMEOUT).await?;
     let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
@@ -963,7 +963,7 @@ pub async fn vector_delete_page(project_path: String, page_id: String) -> Result
 /// Total chunk count in the v2 table (not pages — chunks). Useful for
 /// "vector index has N chunks" status text.
 pub async fn do_vector_count_chunks(project_path: String) -> Result<usize, String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     let tables = db
@@ -1000,7 +1000,7 @@ pub async fn vector_count_chunks(project_path: String) -> Result<usize, String> 
 /// Settings → Embedding after upgrading. Returns 0 when v1 is absent or
 /// empty; otherwise returns the row count.
 pub async fn do_vector_legacy_row_count(project_path: String) -> Result<usize, String> {
-    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
+    crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
     let db = super::vectorstore_ann::get_or_connect_db(&project_path).await?;
 
     let tables = db
@@ -2247,7 +2247,7 @@ mod tests_v2 {
         #[cfg(not(windows))]
         let outside = "/etc/niko-vectorstore-scope-deny".to_string();
 
-        // Empty-inventory startup prime (`lib.rs`) must stay a safe no-op even with empty path.
+        // 空清单调用保持 no-op 契约。
         let prime = run_startup_reconcile(String::new(), Vec::new())
             .await
             .expect("empty startup reconcile prime must stay an unaffected no-op");
@@ -2310,6 +2310,47 @@ mod tests_v2 {
                 "expected FS_SCOPE_DENIED, got: {err}"
             );
         }
+    }
+
+    #[test]
+    fn read_only_vector_queries_succeed_within_read_scope() {
+        let p = tmp_project();
+        let pp = p.to_string_lossy().to_string();
+
+        tauri::async_runtime::block_on(do_vector_upsert_chunks(
+            pp.clone(),
+            "page-read".into(),
+            make_chunks("page-read", 3, 16),
+        ))
+        .unwrap();
+
+        let ro_dirs = crate::fs_scope::AppDirs {
+            app_data_dir: None,
+            app_config_dir: None,
+            app_local_data_dir: None,
+            resource_dir: Some(p.clone()),
+            executable_dir: None,
+            user_assets_root: None,
+        };
+        crate::fs_scope::with_test_scope_override(true, Some(ro_dirs), || {
+            tauri::async_runtime::block_on(async {
+                let count = do_vector_count_chunks(pp.clone()).await.unwrap();
+                assert_eq!(count, 3);
+                let hits = do_vector_search_chunks(pp.clone(), fake_embedding(1, 16), 5)
+                    .await
+                    .unwrap();
+                assert!(!hits.is_empty());
+                assert_eq!(do_vector_legacy_row_count(pp.clone()).await.unwrap(), 0);
+                let dry = run_page_reconcile(pp.clone(), vec!["page-read".into()], Some(false))
+                    .await
+                    .unwrap();
+                assert_eq!(dry.unchanged_pages, vec!["page-read".to_string()]);
+                let write_denied = do_vector_upsert_chunks(pp, "page-read".into(), vec![])
+                    .await
+                    .expect_err("write must fail on read-only resource_dir");
+                assert!(write_denied.contains("FS_SCOPE_DENIED"), "got: {write_denied}");
+            })
+        });
     }
 }
 

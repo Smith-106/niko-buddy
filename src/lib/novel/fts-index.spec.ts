@@ -290,4 +290,15 @@ describe("Phase 1B 原生 SQLite FTS5 IPC 包装与纯 JS 回退", () => {
     expect(fallback).toEqual({ indexed: 1, errors: [] })
     expect(fsMocks.writeFileAtomic).toHaveBeenCalledTimes(1)
   })
+
+  it("upsertWikiFtsNative 在 IPC 抛错时打印 console.warn 并降级返回 null", async () => {
+    vi.stubGlobal("window", { __TAURI_INTERNALS__: {} })
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    invokeMock.mockRejectedValueOnce(new Error("fts ipc failed"))
+
+    const res = await upsertWikiFtsNative("/proj", "/proj/QM/a.md")
+    expect(res).toBeNull()
+    expect(warnSpy).toHaveBeenCalledWith("[wiki-fts] wiki_fts_upsert failed:", "fts ipc failed")
+    warnSpy.mockRestore()
+  })
 })

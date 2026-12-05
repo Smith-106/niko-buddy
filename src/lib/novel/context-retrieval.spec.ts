@@ -109,6 +109,7 @@ describe("searchRelevantContentUnified 双轨分支（E-02 / C-3）与 K-4 回�
       embeddingConfig: embCfg,
       rerankConfig,
       entityNames: ["林晚秋"],
+      referencePackPath: "/p/book/packs/ref.sqlite",
     })
 
     expect(mocks.retrieveDualTrack).toHaveBeenCalledWith(
@@ -124,6 +125,7 @@ describe("searchRelevantContentUnified 双轨分支（E-02 / C-3）与 K-4 回�
         includeGraph: true,
         includeRecentChapters: true,
         embCfg,
+        referencePackPath: "/p/book/packs/ref.sqlite",
         recipe: "balanced",
         anchors: expect.arrayContaining(["林晚秋"]),
       }),

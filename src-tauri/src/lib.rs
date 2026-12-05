@@ -170,21 +170,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         }
     };
     app.manage(trusted_workspaces);
-    // P1-IMP-10：启动向量对账在后台执行，绝不阻塞窗口创建（tokio::spawn
-    // 同一运行时；setup 完成后即返回）。
-    tauri::async_runtime::spawn(async move {
-        // 先让 setup 完成，避免与窗口初始化争抢（纯卫生性延迟）。
-        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-        match commands::vectorstore::run_startup_reconcile(String::new(), Vec::new()).await {
-            Ok(report) => log::debug!(
-                "[vectorstore] startup reconcile primed (skipped={})",
-                report.skipped
-            ),
-            Err(e) => {
-                log::debug!("[vectorstore] startup reconcile prime failed (non-fatal): {e}")
-            }
-        }
-    });
+    // 启动增量/全量向量对账由前端 src/lib/embedding.ts 经 vector_run_startup_reconcile 携带真实 project_path 触发。
     Ok(())
 }
 

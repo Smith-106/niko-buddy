@@ -811,6 +811,7 @@ export const searchResultsDataSource: DataSource<string> = {
           embeddingConfig: context.embeddingConfig,
           rerankConfig: context.rerankConfig,
           ...(context.offlineMode !== undefined ? { offlineMode: context.offlineMode } : {}),
+          ...(context.referencePackPath !== undefined ? { referencePackPath: context.referencePackPath } : {}),
           recordGap: context.recordGap,
           buildSession: context.buildSession,
         },

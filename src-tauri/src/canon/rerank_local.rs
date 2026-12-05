@@ -20,15 +20,15 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 /// Rust 同进程本地重排 provider 标识（与远端 HTTP / LLM JSON / RRF fallback 隔离）。
-pub const LOCAL_RERANK_PROVIDER: &str = "local_rust_cross_encoder";
+pub const LOCAL_RERANK_PROVIDER: &str = "local_lexical";
 /// 默认滑窗大小（tokens）。
 pub const RERANK_WINDOW_TOKENS: usize = 512;
 /// 默认滑窗重叠（tokens）。
 pub const RERANK_WINDOW_OVERLAP: usize = 80;
 
-/// 本地重排后端标识（默认纯 Rust 滑窗；启用 `ort-onnx` feature 时启用 ONNX 扩展后端）。
+/// 本地重排后端标识（默认纯 Rust 滑窗词法重排；启用 `ort-onnx` feature 时启用 ONNX 扩展后端）。
 #[cfg(not(feature = "ort-onnx"))]
-const LOCAL_RERANK_BACKEND: &str = "rust_sliding_window_cross_encoder";
+const LOCAL_RERANK_BACKEND: &str = "rust_sliding_window_lexical";
 #[cfg(feature = "ort-onnx")]
 const LOCAL_RERANK_BACKEND: &str = "onnx_cross_encoder_with_rust_fallback";
 

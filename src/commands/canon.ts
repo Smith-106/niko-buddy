@@ -283,7 +283,7 @@ export function normalizeCanonRerankLocalResponse(
       model_path: probe?.model_path == null ? undefined : probe.model_path,
       model_exists: Boolean(probe?.model_exists),
       manifest_exists: Boolean(probe?.manifest_exists),
-      backend: probe?.backend ?? "rust_sliding_window_cross_encoder",
+      backend: probe?.backend ?? "rust_sliding_window_lexical",
     },
   }
 }

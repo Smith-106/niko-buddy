@@ -33,6 +33,7 @@ import {
 import { captionMarkdownImages, loadCaptionCache } from "@/lib/image-caption-pipeline"
 import type { MultimodalConfig } from "@/stores/wiki-store"
 import { toErrorMessage, todayStamp } from "@/lib/utils"
+import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 
 /**
  * Resolve the LLM config that the caption pipeline should use.
@@ -703,14 +704,7 @@ async function autoIngestImpl(
   }
 
   // ── Step 5: Save to cache ───────────────────────────────────
-  // Skip cache when ANY block hit a hard FS failure: we'd otherwise
-  // freeze the partial-write result into the cache and a future
-  // re-ingest of the same source would silently replay only the
-  // pages that succeeded the first time, never giving the user a
-  // chance to recover the failed ones. Soft drops (language
-  // mismatch, path-traversal rejection, empty-path) are NOT failures
-  // — they represent deterministic decisions and caching them is
-  // safe.
+  // Skip cache on any hard FS failure so re-ingest can retry; deterministic soft drops stay cached.
   if (writtenPaths.length > 0 && hardFailures.length === 0) {
     await saveIngestCache(pp, fileName, sourceContent, writtenPaths)
   } else if (hardFailures.length > 0) {
@@ -719,6 +713,7 @@ async function autoIngestImpl(
     )
   }
 
+  await syncWikiFtsAfterWrite(pp, writtenPaths.map((p) => `${pp}/${p}`))
   // ── Step 6: Generate embeddings (if enabled) ───────────────
   const embCfg = useWikiStore.getState().embeddingConfig
   if (embCfg.enabled && embCfg.model && writtenPaths.length > 0) {

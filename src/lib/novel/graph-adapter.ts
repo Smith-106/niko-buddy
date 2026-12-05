@@ -2,6 +2,7 @@ import { readFile, writeFileAtomic, fileExists, createDirectory } from "@/comman
 import { normalizePath } from "@/lib/path-utils"
 import { mergeArrayFieldsIntoContent } from "@/lib/sources-merge"
 import { logger, toErrorMessage, uniqueNonEmpty } from "@/lib/utils"
+import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import { withProjectLock } from "./novel-locks"
 import { resolveEntityPath } from "./entity-subdir-resolver"
 import type { ChapterSnapshot } from "./chapter-ingest"
@@ -782,6 +783,7 @@ export async function writeSnapshotToWiki(
     }
   }
 
+  await syncWikiFtsAfterWrite(pp, writtenPaths)
   return writtenPaths
 }
 
@@ -985,5 +987,6 @@ export async function writePatchFieldsToWiki(
     }
   }
 
+  await syncWikiFtsAfterWrite(pp, writtenPaths)
   return writtenPaths
 }

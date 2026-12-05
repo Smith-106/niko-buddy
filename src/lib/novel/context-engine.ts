@@ -34,6 +34,7 @@ import { buildCharacterAuraContext } from "./character-aura"
 import { buildReferenceContext, type ReferenceContextResult } from "@/lib/reference/search"
 import { buildTrustGradeMap } from "./trust-grader"
 import { retrieveDualTrack, kbRoutingView, type DualTrackResult } from "./search-adapter"
+import { resolveBuildReferencePackPath } from "./reference-pack-default"
 // P1-IMP-14: 向量检索共享核心（与 search-adapter.runVectorSearch 同形孪生归一）。
 import type { FileNode } from "@/types/wiki"
 import {
@@ -234,7 +235,6 @@ async function buildContextPackUnlocked(
 
   // 创建数据源注册器并加载所有数据
   const registry = createDataSourceRegistry()
-  //
   // ── T25 / A-04.4: 三源真并行（wiki / canon / 技法 单次 Promise.all）───────
   const timings: SourceTimingsMs = { wiki: 0, canon: 0, technique: 0 }
   const timedSource = async <T>(slot: keyof SourceTimingsMs, run: () => Promise<T>): Promise<T> => {
@@ -324,6 +324,7 @@ async function buildContextPackUnlocked(
               ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
               ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
               ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+              referencePackPath: await resolveBuildReferencePackPath(pp, options.referencePackPath),
             })
           } catch (error) {
             // P1-IMP-13: 分级记录（DEGRADED — 检索路径失败，降级不注入，不终止写作）
@@ -502,9 +503,7 @@ function createLazyValidSnapshotsLoader(
   }
 }
 
-/**
- * 构建加载上下文配置
- */
+/** 构建加载上下文配置 */
 function buildLoadContext(
   projectPath: string,
   task: string,
@@ -527,6 +526,7 @@ function buildLoadContext(
     embeddingConfig: options.embeddingConfig,
     rerankConfig: options.rerankConfig,
     ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+    ...(options.referencePackPath !== undefined ? { referencePackPath: options.referencePackPath } : {}),
     buildSession: session,
     config: {
       recentSummaryWindow: novelConfig.recentSummaryWindow > 0 ? novelConfig.recentSummaryWindow : 8,
