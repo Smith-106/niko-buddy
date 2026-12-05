@@ -1,0 +1,785 @@
+/**
+ * `context.prepare_write` 写作前零 LLM 只读准备门面（从 `context-inspection.ts` 拆分）。
+ *
+ * 支持 0 章新书首章准备、第 N+1 章续写上下文、以及待审草稿 `draftId` 审读（含 5 分钟短期内存批次复用）。
+ */
+
+import { listChapterDrafts, readDraftChapterNumber, resolveReviewChapterMaxChars } from "@/lib/novel/chapter"
+import {
+  buildChapterPlan as buildChapterPlanProduction,
+  contextPackToPrompt,
+  type BuildContextOptions,
+  type ChapterPlanView,
+  type ContextPack,
+} from "@/lib/novel/context"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
+import { assessGoldScaleReadiness } from "@/lib/novel/de-ai"
+import { computeCheckpointDigest, stableCheckpointStringify } from "@/lib/novel/pipeline"
+import {
+  SIX_REVIEW_DIMENSIONS,
+  buildDimensionReviewPrompt,
+  type SixReviewDimensionKey,
+} from "@/lib/novel/review"
+import { listScopeFiles } from "@/lib/novel/tools"
+
+import {
+  DISCARD_TELEMETRY_SINK,
+  buildPackMetadata,
+  copySerializable,
+  defaultInspectionRuntimeDeps,
+  loadInspectionGold,
+  projectEffectiveConfig,
+  type ContextRuntimeConfig,
+  type FrozenDimensionPrompt,
+  type InspectionGoldSnapshot,
+} from "./context-inspection-projection"
+import {
+  MAX_PREPARE_CACHE_ENTRIES,
+  PREPARE_CACHE_TTL_MS,
+  PREPARE_RETRIEVAL_MODES,
+  buildPrepareWriteWorkflowHint,
+  createPrepareWriteCache,
+  normalizePrepareWriteContextParams,
+  resolveChapterFileNumber,
+  runWithLocalOnlyRetrieval,
+  slicePaginatedText,
+  type NormalizedPrepareWriteContextParams,
+  type PrepareRetrievalMode,
+  type PrepareWriteCache,
+  type PrepareWriteContextDeps,
+  type PrepareWriteContextParams,
+  type PrepareWriteContextResult,
+  type PrepareWriteSnapshot,
+} from "./context-inspection-prepare-params"
+
+export {
+  MAX_PREPARE_CACHE_ENTRIES,
+  PREPARE_CACHE_TTL_MS,
+  PREPARE_RETRIEVAL_MODES,
+  createPrepareWriteCache,
+  normalizePrepareWriteContextParams,
+  runWithLocalOnlyRetrieval,
+  type NormalizedPrepareWriteContextParams,
+  type PrepareRetrievalMode,
+  type PrepareWriteCache,
+  type PrepareWriteContextDeps,
+  type PrepareWriteContextParams,
+  type PrepareWriteContextResult,
+}
+
+const defaultPrepareCache = createPrepareWriteCache()
+
+const defaultPrepareDeps: PrepareWriteContextDeps = {
+  readProjectPath: defaultInspectionRuntimeDeps.readProjectPath,
+  readRuntimeConfig: defaultInspectionRuntimeDeps.readRuntimeConfig,
+  listChapters: (projectPath) => listScopeFiles(projectPath, "chapters"),
+  listDrafts: (projectPath) => listChapterDrafts(projectPath),
+  buildContextPack: defaultInspectionRuntimeDeps.buildContextPack,
+  buildChapterPlan: (projectPath, chapterNumber) => buildChapterPlanProduction(projectPath, chapterNumber),
+  loadGoldMaterials: defaultInspectionRuntimeDeps.loadGoldMaterials,
+  assessGoldReadiness: assessGoldScaleReadiness,
+  runWithLocalOnlyRetrieval,
+}
+
+function getFrozenPrepareDimensionPrompt(
+  snapshot: PrepareWriteSnapshot,
+  draft: ChapterDraft,
+  draftSha256: string,
+  dimension: SixReviewDimensionKey,
+  gold: InspectionGoldSnapshot,
+): Promise<FrozenDimensionPrompt> {
+  const cacheKey = `${draft.id}:${dimension}:${draftSha256}`
+  const existing = snapshot.dimensionPrompts.get(cacheKey)
+  if (existing) return existing
+  const definition = SIX_REVIEW_DIMENSIONS[dimension]
+  if (!definition) throw new Error(`context.prepare_write 缺少六维定义：${dimension}`)
+  const prompt = buildDimensionReviewPrompt(snapshot.pack, draft.content, definition, {
+    goldAnchors: gold.materials.merged,
+    goldReadinessHint: gold.promptHint,
+    hardInjectEnabled: snapshot.hardInjectEnabled,
+  })
+  const pending = computeCheckpointDigest(prompt).then((promptSha256) => ({ prompt, promptSha256 }))
+  snapshot.dimensionPrompts.set(cacheKey, pending)
+  return pending
+}
+
+async function resolvePrepareCachedHit(input: {
+  prepareId: string
+  projectPath: string
+  privateConfigFingerprint: string
+  normalized: NormalizedPrepareWriteContextParams
+  cache: PrepareWriteCache
+  now: () => number
+  deps: PrepareWriteContextDeps
+}): Promise<{
+  snapshot: PrepareWriteSnapshot
+  matchedDraft?: ChapterDraft
+  matchedDraftSha256?: string
+}> {
+  const { prepareId, projectPath, privateConfigFingerprint, normalized, cache, now, deps } = input
+  const cached = cache.get(prepareId)
+  if (!cached) {
+    throw new Error("context.prepare_write 拒绝：prepareId 未知或已失效；请新建 prepare 批次，不会静默重建")
+  }
+  if (cached.expiresAt <= now()) {
+    cache.delete(prepareId)
+    throw new Error("context.prepare_write 拒绝：prepareId 已过期；请新建 prepare 批次，不会静默重建")
+  }
+  const rejectPrepareDrift: (what: string) => never = (what: string): never => {
+    cache.delete(prepareId)
+    throw new Error(
+      `context.prepare_write 拒绝：${what}在 prepareId 缓存期间发生变化；请新建 prepare 批次，不会静默重建`,
+    )
+  }
+
+  if (cached.projectPath !== projectPath) rejectPrepareDrift("prepareId 的项目")
+  if (cached.privateConfigFingerprint !== privateConfigFingerprint) {
+    rejectPrepareDrift("prepareId 的生效配置")
+  }
+  if (normalized.targetChapter !== undefined && normalized.targetChapter !== cached.targetChapter) {
+    rejectPrepareDrift("prepareId 的 targetChapter")
+  }
+  if (normalized.task !== undefined && normalized.task !== cached.task) {
+    rejectPrepareDrift("prepareId 的冻结 task")
+  }
+  if (normalized.retrievalMode !== undefined && normalized.retrievalMode !== cached.retrievalMode) {
+    rejectPrepareDrift("prepareId 的 retrievalMode")
+  }
+  if (normalized.allowRetrievalNetworkExplicit && normalized.allowRetrievalNetwork !== cached.allowRetrievalNetwork) {
+    rejectPrepareDrift("prepareId 的 allowRetrievalNetwork")
+  }
+
+  let matchedDraft: ChapterDraft | undefined
+  let matchedDraftSha256: string | undefined
+  const effectiveDraftId = normalized.draftId ?? cached.initialDraftId
+  if (cached.initialDraftId !== undefined || effectiveDraftId !== undefined) {
+    const drafts = await deps.listDrafts(projectPath)
+    if (cached.initialDraftId !== undefined) {
+      const initialDraft = drafts.find((d) => d.id === cached.initialDraftId)
+      if (!initialDraft) rejectPrepareDrift("prepareId 绑定的初始草稿")
+      const initialSha = await computeCheckpointDigest(initialDraft.content)
+      if (initialSha !== cached.initialDraftSha256) {
+        rejectPrepareDrift("prepareId 绑定的草稿正文")
+      }
+      if (effectiveDraftId === cached.initialDraftId) {
+        matchedDraft = initialDraft
+        matchedDraftSha256 = initialSha
+      }
+    }
+    if (effectiveDraftId !== undefined && !matchedDraft) {
+      const requestedDraft = drafts.find((d) => d.id === effectiveDraftId)
+      if (!requestedDraft) {
+        throw new Error(`找不到草稿：${effectiveDraftId}`)
+      }
+      const requestedChapter = readDraftChapterNumber(requestedDraft.chapterName)
+      if (requestedChapter !== undefined && requestedChapter !== cached.targetChapter) {
+        rejectPrepareDrift("prepareId 跨章草稿")
+      }
+      matchedDraft = requestedDraft
+      matchedDraftSha256 = await computeCheckpointDigest(requestedDraft.content)
+    }
+  }
+
+  return { snapshot: cached, matchedDraft, matchedDraftSha256 }
+}
+
+async function resolveCachedPlanningView(input: {
+  snapshot: PrepareWriteSnapshot
+  projectPath: string
+  deps: PrepareWriteContextDeps
+  localOnlyRunner: <T>(fn: () => Promise<T>) => Promise<T>
+  warnings: string[]
+}): Promise<ChapterPlanView | null> {
+  const { snapshot, projectPath, deps, localOnlyRunner, warnings } = input
+  if (snapshot.planningViewLoaded) {
+    if (snapshot.planningViewWarning) warnings.push(snapshot.planningViewWarning)
+    return snapshot.planningView ? copySerializable(snapshot.planningView) : null
+  }
+  const loadPlan = async (): Promise<ChapterPlanView | null> => {
+    try {
+      return copySerializable(await deps.buildChapterPlan(projectPath, snapshot.targetChapter))
+    } catch {
+      snapshot.planningViewWarning = "规划视图装载失败，已优雅降级为 null。"
+      warnings.push(snapshot.planningViewWarning)
+      return null
+    }
+  }
+  const builtPlan =
+    snapshot.retrievalMode === "local_only"
+      ? await localOnlyRunner(loadPlan)
+      : await loadPlan()
+  snapshot.planningView = builtPlan
+  snapshot.planningViewLoaded = true
+  return builtPlan ? copySerializable(builtPlan) : null
+}
+
+async function resolveFreshPrepareTargets(input: {
+  projectPath: string
+  normalized: NormalizedPrepareWriteContextParams
+  configAtStart: ContextRuntimeConfig
+  effectiveNetworkEnabled: boolean
+  deps: PrepareWriteContextDeps
+}): Promise<{
+  resolvedRetrievalMode: PrepareRetrievalMode
+  retrievalNetworkAllowed: boolean
+  existingChapterCount: number
+  isNewBook: boolean
+  targetChapter: number
+  task: string
+  matchedDraft?: ChapterDraft
+  matchedDraftSha256?: string
+}> {
+  const { projectPath, normalized, configAtStart, effectiveNetworkEnabled, deps } = input
+  if (
+    normalized.retrievalMode === undefined
+    && !normalized.allowRetrievalNetwork
+    && configAtStart.novelMode
+    && effectiveNetworkEnabled
+  ) {
+    throw new Error(
+      "context.prepare_write 拒绝构建：当前生效配置启用了 embedding/rerank 检索网络，" +
+        '但调用方未显式传 allowRetrievalNetwork=true 或 retrievalMode="local_only"。',
+    )
+  }
+
+  const resolvedRetrievalMode: PrepareRetrievalMode =
+    normalized.retrievalMode !== undefined
+      ? normalized.retrievalMode
+      : normalized.allowRetrievalNetworkExplicit && normalized.allowRetrievalNetwork
+        ? "configured_network"
+        : "local_only"
+  const retrievalNetworkAllowed = resolvedRetrievalMode === "configured_network"
+
+  const chapters = await deps.listChapters(projectPath)
+  const existingChapterCount = chapters.length
+  const isNewBook = existingChapterCount === 0
+  let maxChapterNumber = 0
+  for (const ch of chapters) {
+    const n = resolveChapterFileNumber(ch.name)
+    if (n !== undefined && n > maxChapterNumber) maxChapterNumber = n
+  }
+  const defaultNextChapter = Math.max(maxChapterNumber, existingChapterCount) + 1
+
+  let matchedDraft: ChapterDraft | undefined
+  let matchedDraftSha256: string | undefined
+  if (normalized.draftId !== undefined) {
+    const drafts = await deps.listDrafts(projectPath)
+    matchedDraft = drafts.find((d) => d.id === normalized.draftId)
+    if (!matchedDraft) {
+      throw new Error(`找不到草稿：${normalized.draftId}`)
+    }
+    matchedDraftSha256 = await computeCheckpointDigest(matchedDraft.content)
+  }
+
+  const draftChapterNumber = matchedDraft ? readDraftChapterNumber(matchedDraft.chapterName) : undefined
+  const targetChapter = normalized.targetChapter ?? draftChapterNumber ?? defaultNextChapter
+  const task =
+    normalized.task
+    ?? (matchedDraft
+      ? normalized.dimension
+        ? `六维审查第${targetChapter}章（草稿 ${matchedDraft.id}）`
+        : `审阅草稿第${targetChapter}章（${matchedDraft.id}）`
+      : `准备写作第${targetChapter}章`)
+
+  return {
+    resolvedRetrievalMode,
+    retrievalNetworkAllowed,
+    existingChapterCount,
+    isNewBook,
+    targetChapter,
+    task,
+    matchedDraft,
+    matchedDraftSha256,
+  }
+}
+
+async function buildFreshPrepareSnapshot(input: {
+  projectPath: string
+  normalized: NormalizedPrepareWriteContextParams
+  configAtStart: ContextRuntimeConfig
+  privateConfigFingerprint: string
+  effectiveNetworkEnabled: boolean
+  deps: PrepareWriteContextDeps
+  localOnlyRunner: <T>(fn: () => Promise<T>) => Promise<T>
+  now: () => number
+  warnings: string[]
+}): Promise<{
+  snapshot: PrepareWriteSnapshot
+  planningView: ChapterPlanView | null | undefined
+  matchedDraft?: ChapterDraft
+  matchedDraftSha256?: string
+}> {
+  const {
+    projectPath,
+    normalized,
+    configAtStart,
+    privateConfigFingerprint,
+    effectiveNetworkEnabled,
+    deps,
+    localOnlyRunner,
+    now,
+    warnings,
+  } = input
+  const targets = await resolveFreshPrepareTargets({
+    projectPath,
+    normalized,
+    configAtStart,
+    effectiveNetworkEnabled,
+    deps,
+  })
+  const { resolvedRetrievalMode, retrievalNetworkAllowed, targetChapter, task, matchedDraft, matchedDraftSha256 } = targets
+
+  const buildOptions: BuildContextOptions = {
+    llmConfig: configAtStart.llmConfig,
+    novelConfig: configAtStart.novelConfig,
+    novelMode: configAtStart.novelMode,
+    ...(resolvedRetrievalMode === "local_only" ? { offlineMode: true } : {}),
+    embeddingConfig:
+      resolvedRetrievalMode === "local_only"
+        ? { ...configAtStart.embeddingConfig, enabled: false }
+        : configAtStart.embeddingConfig,
+    rerankConfig:
+      resolvedRetrievalMode === "local_only"
+        ? { ...configAtStart.rerankConfig, enabled: false }
+        : configAtStart.rerankConfig,
+    revisionFeedbackWindowConfig: configAtStart.revisionFeedbackWindowConfig,
+    telemetrySink: DISCARD_TELEMETRY_SINK,
+  }
+
+  let planningViewWarning: string | null = null
+  const executeBuilds = async (): Promise<{
+    pack: ContextPack
+    planningView: ChapterPlanView | null | undefined
+  }> => {
+    const builtPack = copySerializable(
+      await deps.buildContextPack(projectPath, task, targetChapter, buildOptions),
+    )
+    let builtPlanningView: ChapterPlanView | null | undefined
+    if (normalized.includePlanningView) {
+      try {
+        builtPlanningView = copySerializable(await deps.buildChapterPlan(projectPath, targetChapter))
+      } catch {
+        builtPlanningView = null
+        planningViewWarning = "规划视图装载失败，已优雅降级为 null。"
+        warnings.push(planningViewWarning)
+      }
+    }
+    return { pack: builtPack, planningView: builtPlanningView }
+  }
+
+  const built =
+    resolvedRetrievalMode === "local_only"
+      ? await localOnlyRunner(executeBuilds)
+      : await executeBuilds()
+  const packMetadata = await buildPackMetadata(built.pack, {
+    maxContextSize: configAtStart.llmConfig.maxContextSize,
+    contextTokenBudget: configAtStart.novelConfig.contextTokenBudget,
+    chapterNumber: targetChapter,
+  })
+  const fullWritingPrompt = contextPackToPrompt(
+    built.pack,
+    configAtStart.novelConfig.contextTokenBudget,
+    {
+      temporalFactsEnabled: configAtStart.novelConfig.temporalFactsEnabled === true,
+      hardInjectEnabled: configAtStart.novelConfig.hardInjectEnabled === true,
+    },
+  )
+
+  const createdAt = now()
+  const prepareId = `prep_${crypto.randomUUID().replace(/-/g, "")}`
+  const snapshot: PrepareWriteSnapshot = {
+    prepareId,
+    projectPath,
+    targetChapter,
+    existingChapterCount: targets.existingChapterCount,
+    isNewBook: targets.isNewBook,
+    task,
+    retrievalMode: resolvedRetrievalMode,
+    allowRetrievalNetwork: retrievalNetworkAllowed,
+    effectiveNetworkEnabled,
+    privateConfigFingerprint,
+    hardInjectEnabled: configAtStart.novelConfig.hardInjectEnabled === true,
+    pack: built.pack,
+    packMetadata,
+    fullWritingPrompt,
+    planningView: built.planningView,
+    planningViewLoaded: normalized.includePlanningView,
+    planningViewWarning,
+    initialDraftId: matchedDraft?.id,
+    initialDraftSha256: matchedDraftSha256,
+    dimensionPrompts: new Map(),
+    createdAt,
+    expiresAt: createdAt + PREPARE_CACHE_TTL_MS,
+  }
+  const planningView = built.planningView ? copySerializable(built.planningView) : built.planningView
+  return { snapshot, planningView, matchedDraft, matchedDraftSha256 }
+}
+
+async function resolvePreparePromptAndDimension(input: {
+  snapshot: PrepareWriteSnapshot
+  projectPath: string
+  normalized: NormalizedPrepareWriteContextParams
+  deps: PrepareWriteContextDeps
+  matchedDraft?: ChapterDraft
+  matchedDraftSha256?: string
+}): Promise<{
+  dimensionSection?: PrepareWriteContextResult["dimension"]
+  promptSlice: Awaited<ReturnType<typeof slicePaginatedText>>
+}> {
+  const { snapshot, projectPath, normalized, deps, matchedDraft, matchedDraftSha256 } = input
+  if (normalized.dimension === undefined) {
+    const promptSlice = await slicePaginatedText(
+      snapshot.fullWritingPrompt,
+      normalized.offset,
+      normalized.limit,
+      "context.prepare_write",
+    )
+    return { promptSlice }
+  }
+
+  const definition = SIX_REVIEW_DIMENSIONS[normalized.dimension]
+  if (matchedDraft && matchedDraftSha256 !== undefined) {
+    if (!snapshot.gold) {
+      snapshot.gold = await loadInspectionGold(projectPath, {
+        loadGoldMaterials: deps.loadGoldMaterials,
+        assessGoldReadiness: deps.assessGoldReadiness ?? assessGoldScaleReadiness,
+      })
+    }
+    const gold = snapshot.gold
+    const frozenPrompt = await getFrozenPrepareDimensionPrompt(
+      snapshot,
+      matchedDraft,
+      matchedDraftSha256,
+      normalized.dimension,
+      gold,
+    )
+    const reviewPage = await slicePaginatedText(
+      frozenPrompt.prompt,
+      normalized.offset,
+      normalized.limit,
+      "context.prepare_write(dimension)",
+    )
+    const maxChars = resolveReviewChapterMaxChars()
+    const dimensionSection: PrepareWriteContextResult["dimension"] = {
+      key: definition.key,
+      label: definition.label,
+      objective: definition.objective,
+      stages: [...definition.stages],
+      checks: [...definition.checks],
+      reviewPromptBuilt: true,
+      promptKind: "production-user-analysis-prompt",
+      prompt: reviewPage.text,
+      offset: reviewPage.offset,
+      limit: reviewPage.limit,
+      pageChars: reviewPage.pageChars,
+      totalChars: reviewPage.totalChars,
+      hasMore: reviewPage.hasMore,
+      nextOffset: reviewPage.nextOffset,
+      chapterWindowOmitted: matchedDraft.content.length > maxChars,
+      goldAnchorCount: gold.materials.merged.length,
+      goldMaterialsSoftFailed: gold.softFailed,
+      goldMaterialsDiagnostic: gold.diagnostic,
+      promptSha256: frozenPrompt.promptSha256,
+      pageSha256: reviewPage.pageSha256,
+      offsetDomain: "utf16-code-units",
+    }
+    // dimension 分页时以 0 起点安全截断写作上下文，避免被更长的审查 prompt offset 误伤。
+    const promptSlice = await slicePaginatedText(
+      snapshot.fullWritingPrompt,
+      0,
+      normalized.limit,
+      "context.prepare_write",
+    )
+    return { dimensionSection, promptSlice }
+  }
+
+  const dimensionSection: PrepareWriteContextResult["dimension"] = {
+    key: definition.key,
+    label: definition.label,
+    objective: definition.objective,
+    stages: [...definition.stages],
+    checks: [...definition.checks],
+    reviewPromptBuilt: false,
+    note: "未指定 draftId，仅返回维度评审标准；传入 draftId 可生成针对草稿正文的六维审查 prompt。",
+  }
+  const promptSlice = await slicePaginatedText(
+    snapshot.fullWritingPrompt,
+    normalized.offset,
+    normalized.limit,
+    "context.prepare_write",
+  )
+  return { dimensionSection, promptSlice }
+}
+
+function assertPrepareEndIntegrityAndUpdateCache(input: {
+  projectPath: string
+  deps: PrepareWriteContextDeps
+  cache: PrepareWriteCache
+  now: () => number
+  configBaseline: string
+  snapshot: PrepareWriteSnapshot
+  cacheHit: boolean
+}): void {
+  const { projectPath, deps, cache, now, configBaseline, snapshot, cacheHit } = input
+
+  // 终检：若准备期间切换项目、修改配置或批次过期，显式拒绝，不返回混合快照。
+  if (stableCheckpointStringify(deps.readRuntimeConfig()) !== configBaseline) {
+    if (cacheHit) cache.delete(snapshot.prepareId)
+    throw new Error("context.prepare_write 拒绝：生效配置在准备期间发生变化，请重跑")
+  }
+  if (deps.readProjectPath() !== projectPath) {
+    if (cacheHit) cache.delete(snapshot.prepareId)
+    throw new Error("context.prepare_write 拒绝：项目在准备期间发生变化，请重跑")
+  }
+  if (cacheHit && snapshot.expiresAt <= now()) {
+    cache.delete(snapshot.prepareId)
+    throw new Error("context.prepare_write 拒绝：prepareId 在准备期间已过期；请新建 prepare 批次，不会静默重建")
+  }
+
+  if (!cacheHit) {
+    const currentTime = now()
+    for (const [id, entry] of cache) {
+      if (entry.expiresAt <= currentTime) cache.delete(id)
+    }
+    while (cache.size >= MAX_PREPARE_CACHE_ENTRIES) {
+      const oldestId = cache.keys().next().value
+      if (oldestId === undefined) break
+      cache.delete(oldestId)
+    }
+    cache.set(snapshot.prepareId, snapshot)
+  } else {
+    // 命中且通过终检时刷新滑动 TTL（now + PREPARE_CACHE_TTL_MS）与 LRU 顺序。
+    snapshot.expiresAt = now() + PREPARE_CACHE_TTL_MS
+    cache.delete(snapshot.prepareId)
+    cache.set(snapshot.prepareId, snapshot)
+  }
+}
+
+function buildPrepareWriteContextResult(input: {
+  projectPath: string
+  normalized: NormalizedPrepareWriteContextParams
+  configAtStart: ContextRuntimeConfig
+  effectiveNetworkEnabled: boolean
+  effectiveConfig: Record<string, unknown>
+  warnings: string[]
+  snapshot: PrepareWriteSnapshot
+  cacheHit: boolean
+  planningView: ChapterPlanView | null | undefined
+  matchedDraft?: ChapterDraft
+  matchedDraftSha256?: string
+  dimensionSection?: PrepareWriteContextResult["dimension"]
+  promptSlice: Awaited<ReturnType<typeof slicePaginatedText>>
+}): PrepareWriteContextResult {
+  const {
+    projectPath,
+    normalized,
+    configAtStart,
+    effectiveNetworkEnabled,
+    effectiveConfig,
+    warnings,
+    snapshot,
+    cacheHit,
+    planningView,
+    matchedDraft,
+    matchedDraftSha256,
+    dimensionSection,
+    promptSlice,
+  } = input
+
+  const resolvedRetrievalMode = snapshot.retrievalMode
+  const retrievalNetworkAllowed = snapshot.allowRetrievalNetwork
+  const networkRetrievalSkipped = resolvedRetrievalMode === "local_only" && effectiveNetworkEnabled
+  const draftChapterNumber = matchedDraft ? readDraftChapterNumber(matchedDraft.chapterName) : undefined
+  const mode: PrepareWriteContextResult["mode"] = matchedDraft
+    ? "draft_review"
+    : snapshot.isNewBook && snapshot.targetChapter === 1
+      ? "new_book_chapter_1"
+      : "next_chapter"
+
+  const workflowHint = buildPrepareWriteWorkflowHint({
+    prepareId: snapshot.prepareId,
+    mode,
+    targetChapter: snapshot.targetChapter,
+    matchedDraft,
+    promptHasMore: promptSlice.hasMore,
+    promptNextOffset: promptSlice.nextOffset,
+    dimensionSection,
+  })
+
+  const result: PrepareWriteContextResult = {
+    projectPath,
+    prepareId: snapshot.prepareId,
+    prepareCache: {
+      hit: cacheHit,
+      createdAt: snapshot.createdAt,
+      expiresAt: snapshot.expiresAt,
+      ttlMs: PREPARE_CACHE_TTL_MS,
+    },
+    mode,
+    targetChapter: snapshot.targetChapter,
+    existingChapterCount: snapshot.existingChapterCount,
+    isNewBook: snapshot.isNewBook,
+    task: snapshot.task,
+    novelMode: configAtStart.novelMode,
+    warning: warnings.length > 0 ? warnings.join("；") : null,
+    warnings,
+    effectiveConfig,
+    buildPolicy: {
+      telemetryDiscarded: true,
+      retrievalMode: resolvedRetrievalMode,
+      retrievalNetworkAllowed,
+      effectiveNetworkEnabled,
+      networkRetrievalSkipped,
+      zeroIoClaimed: false,
+      llmCalls: 0,
+      diskWrites: 0,
+    },
+    contextPackBuilt: true,
+    packMetadata: copySerializable(snapshot.packMetadata),
+    prompt: {
+      ...promptSlice,
+      offsetDomain: "utf16-code-units",
+    },
+    workflowHint,
+    meta: {
+      llmCalls: 0,
+      diskWrites: 0,
+    },
+  }
+
+  if (normalized.includePack) result.contextPack = copySerializable(snapshot.pack)
+  if (normalized.includePlanningView) result.planningView = planningView ?? null
+  if (matchedDraft && matchedDraftSha256 !== undefined) {
+    result.draft = {
+      draftId: matchedDraft.id,
+      chapterName: matchedDraft.chapterName,
+      chapterNumber: draftChapterNumber ?? null,
+      status: matchedDraft.status,
+      createdAt: matchedDraft.createdAt,
+      chars: matchedDraft.content.length,
+      partial: matchedDraft.partial === true,
+      textSha256: matchedDraftSha256,
+    }
+  }
+  if (matchedDraft && normalized.includeDraft) result.draftText = matchedDraft.content
+  if (dimensionSection) result.dimension = dimensionSection
+
+  return result
+}
+
+/**
+ * 零 LLM、零写盘的写作/审稿上下文准备入口（供 MCP `context.prepare_write` 消费）。
+ */
+export async function runPrepareWriteContext(
+  projectPath: string,
+  params: Record<string, unknown> = {},
+  depsOverrides?: Partial<PrepareWriteContextDeps>,
+): Promise<PrepareWriteContextResult> {
+  if (!projectPath || projectPath.trim() === "") {
+    throw new Error("context.prepare_write 需要已打开的项目")
+  }
+  const normalized = normalizePrepareWriteContextParams(params)
+  const deps: PrepareWriteContextDeps = { ...defaultPrepareDeps, ...depsOverrides }
+  const cache = deps.prepareCache ?? defaultPrepareCache
+  const now = deps.now ?? Date.now
+  const localOnlyRunner = deps.runWithLocalOnlyRetrieval ?? runWithLocalOnlyRetrieval
+
+  if (deps.readProjectPath() !== projectPath) {
+    throw new Error("context.prepare_write 拒绝：当前打开的项目与请求项目不一致")
+  }
+
+  const configAtStart = deps.readRuntimeConfig()
+  const configBaseline = stableCheckpointStringify(configAtStart)
+  const privateConfigFingerprint = await computeCheckpointDigest(configBaseline)
+  const effectiveNetworkEnabled = configAtStart.embeddingConfig.enabled || configAtStart.rerankConfig.enabled
+  const warnings: string[] = []
+
+  if (!configAtStart.novelMode) {
+    warnings.push(
+      "当前项目未启用小说模式（novelMode=false），上下文包仅返回空壳；请在项目设置中开启小说模式后重试。",
+    )
+  }
+
+  let snapshot: PrepareWriteSnapshot
+  let cacheHit = false
+  let matchedDraft: ChapterDraft | undefined
+  let matchedDraftSha256: string | undefined
+  let planningView: ChapterPlanView | null | undefined
+
+  if (normalized.prepareId !== undefined) {
+    const hit = await resolvePrepareCachedHit({
+      prepareId: normalized.prepareId,
+      projectPath,
+      privateConfigFingerprint,
+      normalized,
+      cache,
+      now,
+      deps,
+    })
+    snapshot = hit.snapshot
+    cacheHit = true
+    matchedDraft = hit.matchedDraft
+    matchedDraftSha256 = hit.matchedDraftSha256
+    if (normalized.includePlanningView) {
+      planningView = await resolveCachedPlanningView({
+        snapshot,
+        projectPath,
+        deps,
+        localOnlyRunner,
+        warnings,
+      })
+    }
+  } else {
+    const fresh = await buildFreshPrepareSnapshot({
+      projectPath,
+      normalized,
+      configAtStart,
+      privateConfigFingerprint,
+      effectiveNetworkEnabled,
+      deps,
+      localOnlyRunner,
+      now,
+      warnings,
+    })
+    snapshot = fresh.snapshot
+    planningView = fresh.planningView
+    matchedDraft = fresh.matchedDraft
+    matchedDraftSha256 = fresh.matchedDraftSha256
+  }
+
+  const { dimensionSection, promptSlice } = await resolvePreparePromptAndDimension({
+    snapshot,
+    projectPath,
+    normalized,
+    deps,
+    matchedDraft,
+    matchedDraftSha256,
+  })
+  const effectiveConfig = await projectEffectiveConfig(configAtStart)
+
+  assertPrepareEndIntegrityAndUpdateCache({
+    projectPath,
+    deps,
+    cache,
+    now,
+    configBaseline,
+    snapshot,
+    cacheHit,
+  })
+
+  return buildPrepareWriteContextResult({
+    projectPath,
+    normalized,
+    configAtStart,
+    effectiveNetworkEnabled,
+    effectiveConfig,
+    warnings,
+    snapshot,
+    cacheHit,
+    planningView,
+    matchedDraft,
+    matchedDraftSha256,
+    dimensionSection,
+    promptSlice,
+  })
+}

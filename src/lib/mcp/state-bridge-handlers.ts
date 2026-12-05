@@ -1,0 +1,896 @@
+/**
+ * `state-bridge` 请求分组路由与领域处理器（从 `state-bridge.ts` 拆分，无状态导出）。
+ */
+
+import { readDraftChapterNumber, recordDraftAdoptionGate } from "@/lib/novel/chapter"
+import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+import { toErrorMessage } from "@/lib/utils"
+
+import {
+  runChapterSearch,
+  runCharacterRead,
+  runForeshadowingList,
+  runOutlineRead,
+  runStyleExemplars,
+} from "./atomic-read-tools"
+import {
+  normalizePrepareWriteContextParams,
+  runPrepareWriteContext,
+} from "./context-inspection"
+import { listSimulations, readSimulation } from "./deduction-read-tools"
+import {
+  runMechanicalGateForMcp,
+  type MechanicalGateDetailLevel,
+  type MechanicalGateInput,
+} from "./mechanical-gate"
+import { runAuditLongformHealth, runDraftDiff } from "./phase3-read-tools"
+import {
+  runCompassUpdate,
+  runDirectorCommitPhase,
+  runDirectorUpsertWorld,
+  runForeshadowingUpsert,
+  runRulesUpsertBookRules,
+  runSubplotUpsert,
+} from "./planning-write-tools"
+import {
+  SECRET_REF_CATEGORIES,
+  SETTINGS_BY_KEY,
+  SETTINGS_CATALOG,
+  isBridgeAllowedKey,
+} from "./settings-catalog"
+import { SettingsValidationError, validateValue } from "./settings-writers"
+import { runSkillsGet, runSkillsList } from "./skills-read-tools"
+import {
+  compareChapterName,
+  defaultActivateProject,
+  executeOutlineWrite,
+  inspectJobs,
+  MAX_INSPECT_JOBS,
+  nextInspectJobId,
+  prepareContextInspect,
+  pruneInspectJobsIfNeeded,
+  requireProjectPath,
+  resolveChapter,
+  resolveMechanicalGateWorkflowHint,
+  runDirectorCheckReadOnly,
+  selectChapter,
+  sliceLines,
+  summarizeDraftMetadata,
+} from "./state-bridge-ops"
+import { collectRulesSnapshotReadOnly, parseRulesSections } from "./state-bridge-rules"
+import {
+  DEFAULT_CHAPTER_LIMIT,
+  DRAFT_ID_PATTERN,
+  MAX_CHAPTER_LIMIT,
+  MAX_MECHANICAL_GATE_TEXT_CHARS,
+  type StateBridgeDeps,
+  type StateRequestPayload,
+  type StateResponse,
+} from "./state-bridge-types"
+import {
+  runDraftPatch,
+  runDraftRecordReview,
+  runWorkflowNext,
+  runWorkflowSettleArc,
+} from "./workflow-draft-tools"
+
+type DraftLister = (projectPath: string) => Promise<ChapterDraft[]>
+
+async function handleSettingsOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+): Promise<StateResponse> {
+  switch (payload.op) {
+    case "schema":
+      return { ok: true, value: SETTINGS_CATALOG }
+
+    case "list": {
+      const entries = SETTINGS_CATALOG.map((entry) => ({
+        key: entry.key,
+        storage: entry.storage,
+        scope: entry.scope,
+        value: deps.readSetting(entry.key),
+      }))
+      return { ok: true, value: entries }
+    }
+
+    case "set": {
+      const key = payload.key
+      if (!key) return { ok: false, error: "op=set 需要 key" }
+      // 凭据类永不经桥写入（C-009）：给出说清原因的错误而非笼统「键未登记」。
+      if (SECRET_REF_CATEGORIES.some((c) => c.key === key)) {
+        return {
+          ok: false,
+          error: `凭据类设置不允许外部写入（C-009）：${key}。请在应用界面内修改。`,
+        }
+      }
+      const entry = SETTINGS_BY_KEY.get(key)
+      if (!entry) return { ok: false, error: `键未登记，拒绝访问: ${key}` }
+      if (entry.scope !== "write") return { ok: false, error: `${key} 是只读键，不允许写入` }
+      if (payload.value === undefined) return { ok: false, error: "op=set 需要 value" }
+      try {
+        validateValue(entry, payload.value)
+      } catch (e) {
+        if (e instanceof SettingsValidationError) return { ok: false, error: e.message }
+        throw e
+      }
+      const before = deps.readSetting(key)
+      const after = await deps.writeSetting(key, payload.value)
+      return { ok: true, value: { key, storage: entry.storage, before, after } }
+    }
+
+    case "get": {
+      const key = payload.key
+      if (!key) return { ok: false, error: "op=get 需要 key" }
+      if (!isBridgeAllowedKey(key)) return { ok: false, error: `键未登记，拒绝访问: ${key}` }
+      const entry = SETTINGS_BY_KEY.get(key)
+      if (!entry) return { ok: false, error: `键未登记，拒绝访问: ${key}` }
+      return {
+        ok: true,
+        value: {
+          key: entry.key,
+          storage: entry.storage,
+          scope: entry.scope,
+          value: deps.readSetting(entry.key),
+        },
+      }
+    }
+
+    default:
+      return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
+  }
+}
+
+async function handleProjectActivateOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+): Promise<StateResponse> {
+  const params = payload.params ?? {}
+  const rawPath =
+    typeof payload.path === "string"
+      ? payload.path
+      : typeof params.path === "string"
+        ? params.path
+        : ""
+  const trimmedPath = rawPath.trim()
+  if (!trimmedPath) return { ok: false, error: "op=project-activate 需要非空 path" }
+  if (
+    trimmedPath.includes("\0")
+    || /[\r\n]/.test(trimmedPath)
+    || trimmedPath.split(/[\\/]/).includes("..")
+  ) {
+    return {
+      ok: false,
+      error: `op=project-activate 拒绝非法路径（禁止控制字符或 .. 越权）: ${trimmedPath}`,
+    }
+  }
+  const rawMode = params.mode ?? "open"
+  if (rawMode !== "create" && rawMode !== "open" && rawMode !== "switch") {
+    return {
+      ok: false,
+      error: `op=project-activate 不支持的 mode: ${String(rawMode)}（仅允许 create/open/switch）`,
+    }
+  }
+  let name: string | undefined
+  if (params.name !== undefined) {
+    if (typeof params.name !== "string" || params.name.trim() === "") {
+      return { ok: false, error: "op=project-activate 的 params.name 若提供则必须为非空字符串" }
+    }
+    name = params.name.trim()
+  }
+  const runner = deps.activateProject ?? ((arg) => defaultActivateProject(arg))
+  const value = await runner({
+    path: trimmedPath,
+    ...(name !== undefined ? { name } : {}),
+    mode: rawMode,
+  })
+  return { ok: true, value }
+}
+
+async function handleProjectAndChapterOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+): Promise<StateResponse> {
+  switch (payload.op) {
+    case "project": {
+      const projectPath = requireProjectPath(deps)
+      return { ok: true, value: { projectPath } }
+    }
+
+    case "project-activate":
+      return handleProjectActivateOp(payload, deps)
+
+    case "project-state": {
+      const projectPath = requireProjectPath(deps)
+      const status = await deps.loadStatus(projectPath)
+      return { ok: true, value: { projectPath, status } }
+    }
+
+    case "chapter-list": {
+      const projectPath = requireProjectPath(deps)
+      const chapters = await deps.listChapters(projectPath)
+      const sorted = [...chapters].sort((a, b) => compareChapterName(a.name, b.name))
+      return {
+        ok: true,
+        value: {
+          projectPath,
+          total: sorted.length,
+          chapters: sorted.map((c, i) => ({ index: i + 1, name: c.name, path: c.path })),
+        },
+      }
+    }
+
+    case "chapter-read": {
+      const projectPath = requireProjectPath(deps)
+      const selector = payload.path
+      if (!selector) return { ok: false, error: "chapter-read 需要章节序号或文件名（path）" }
+      const chapters = await deps.listChapters(projectPath)
+      if (chapters.length === 0) {
+        return { ok: false, error: `项目下没有章节文件：${projectPath}/wiki/chapters` }
+      }
+      const chapter = resolveChapter(chapters, selector)
+      const content = await deps.readFileText(chapter.path)
+      const offset = Math.max(0, payload.offset ?? 0)
+      const rawLimit = payload.limit ?? DEFAULT_CHAPTER_LIMIT
+      const limit = Math.max(1, Math.min(MAX_CHAPTER_LIMIT, rawLimit))
+      const sliced = sliceLines(content, offset, limit)
+      return {
+        ok: true,
+        value: {
+          projectPath,
+          name: chapter.name,
+          path: chapter.path,
+          offset,
+          limit,
+          totalLines: sliced.totalLines,
+          truncated: sliced.truncated,
+          content: sliced.text,
+        },
+      }
+    }
+
+    default:
+      return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
+  }
+}
+
+async function handlePipelineAndDirectorOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+): Promise<StateResponse> {
+  switch (payload.op) {
+    case "pipeline-start":
+    case "pipeline-start-batch":
+    case "director-advance":
+    case "outline-generate": {
+      const params = payload.params ?? {}
+      const started = (
+        payload.op === "pipeline-start"
+          ? deps.startPipeline(params)
+          : payload.op === "pipeline-start-batch"
+            ? deps.startPipelineBatch(params)
+            : payload.op === "director-advance"
+              ? deps.startDirectorAdvance(params)
+              : deps.startOutlineGeneration(params)
+      ) as { ok: true } | { ok: false; error: string }
+      if (!started.ok) return { ok: false, error: started.error }
+      return { ok: true, value: started }
+    }
+
+    case "character-upsert": {
+      const projectPath = requireProjectPath(deps)
+      const written = await deps.upsertCharacter(projectPath, payload.params ?? {})
+      deps.onDraftWritten?.()
+      return { ok: true, value: written }
+    }
+
+    case "pipeline-status": {
+      const taskId = typeof payload.params?.taskId === "string" ? payload.params.taskId : ""
+      if (!taskId) return { ok: false, error: "op=pipeline-status 需要 params.taskId" }
+      const snapshot = deps.readPipeline(taskId)
+      if (!snapshot) {
+        return { ok: false, error: `未知 taskId: ${taskId}（任务不存在或已被清理）` }
+      }
+      return { ok: true, value: snapshot }
+    }
+
+    case "director-check": {
+      if (payload.params !== undefined) {
+        if (payload.params === null || typeof payload.params !== "object" || Array.isArray(payload.params)) {
+          return { ok: false, error: "op=director-check 不接受非对象 params" }
+        }
+        const keys = Object.keys(payload.params)
+        if (keys.length > 0) {
+          return { ok: false, error: `op=director-check 不接受参数（收到未知键：${keys.join(", ")}）` }
+        }
+      }
+      const projectPath = requireProjectPath(deps)
+      return { ok: true, value: await runDirectorCheckReadOnly(projectPath, deps.directorCheckDeps) }
+    }
+
+    case "outline-write": {
+      const projectPath = requireProjectPath(deps)
+      return { ok: true, value: await executeOutlineWrite(projectPath, payload.params ?? {}, deps) }
+    }
+
+    default:
+      return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
+  }
+}
+
+async function handleDraftOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<StateResponse> {
+  switch (payload.op) {
+    case "draft-write": {
+      const projectPath = requireProjectPath(deps)
+      const result = await deps.writeChapterDraft(projectPath, payload.params ?? {})
+      deps.onDraftWritten?.()
+      if (result && typeof result === "object" && !Array.isArray(result)) {
+        const record = result as Record<string, unknown>
+        const existingHint =
+          typeof record.workflowHint === "string" && record.workflowHint.trim().length > 0
+            ? record.workflowHint
+            : null
+        const draftId =
+          typeof record.draftId === "string" && record.draftId.trim().length > 0
+            ? record.draftId.trim()
+            : null
+        const workflowHint =
+          existingHint
+          ?? (draftId
+            ? `草稿 ${draftId} 已写入待审区（非正式章节）。下一步请调用 gate.check_mechanical（draftId="${draftId}", detailLevel="compact"）完成零 LLM 机械预检；需经用户在应用内审阅采纳才会回填正式正文与记忆。`
+            : '草稿已写入待审区（非正式章节）。下一步请调用 gate.check_mechanical（detailLevel="compact"）完成零 LLM 机械预检；需经用户在应用内审阅采纳才会回填正式正文与记忆。')
+        return { ok: true, value: { ...record, workflowHint } }
+      }
+      return { ok: true, value: result }
+    }
+
+    case "draft-list": {
+      const projectPath = requireProjectPath(deps)
+      const listFn = deps.listDrafts ?? fallbackListDrafts
+      const drafts = await listFn(projectPath)
+      const sorted = [...drafts].sort((a, b) => b.createdAt - a.createdAt || b.id.localeCompare(a.id))
+      return {
+        ok: true,
+        value: {
+          projectPath,
+          total: sorted.length,
+          drafts: sorted.map((draft) => summarizeDraftMetadata(projectPath, draft)),
+        },
+      }
+    }
+
+    case "draft-read": {
+      const projectPath = requireProjectPath(deps)
+      const params = payload.params ?? {}
+      const rawDraftId =
+        typeof params.draftId === "string"
+          ? params.draftId
+          : typeof payload.path === "string"
+            ? payload.path
+            : ""
+      const draftId = rawDraftId.trim()
+      if (!draftId) return { ok: false, error: "draft-read 需要 params.draftId" }
+      if (!DRAFT_ID_PATTERN.test(draftId)) {
+        return { ok: false, error: `非法 draftId（仅允许 1-128 位字母、数字、下划线或连字符）：${draftId}` }
+      }
+      const rawOffset = params.offset ?? payload.offset ?? 0
+      if (typeof rawOffset !== "number" || !Number.isFinite(rawOffset)) {
+        return { ok: false, error: "draft-read 的 offset 必须是有限数字" }
+      }
+      const rawLimit = params.limit ?? payload.limit ?? DEFAULT_CHAPTER_LIMIT
+      if (typeof rawLimit !== "number" || !Number.isFinite(rawLimit)) {
+        return { ok: false, error: "draft-read 的 limit 必须是有限数字" }
+      }
+      const offset = Math.max(0, Math.floor(rawOffset))
+      const limit = Math.max(1, Math.min(MAX_CHAPTER_LIMIT, Math.floor(rawLimit)))
+
+      const listFn = deps.listDrafts ?? fallbackListDrafts
+      const drafts = await listFn(projectPath)
+      const matched = drafts.find((d) => d.id === draftId)
+      if (!matched) return { ok: false, error: `找不到草稿：${draftId}` }
+
+      const sliced = sliceLines(matched.content, offset, limit)
+      const bodySha256 = await computeCheckpointDigest(matched.content)
+      return {
+        ok: true,
+        value: {
+          projectPath,
+          ...summarizeDraftMetadata(projectPath, matched),
+          bodySha256,
+          offset,
+          limit,
+          totalLines: sliced.totalLines,
+          truncated: sliced.truncated,
+          content: sliced.text,
+        },
+      }
+    }
+
+    default:
+      return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
+  }
+}
+
+async function resolveMechanicalGateTarget(input: {
+  projectPath: string
+  params: Record<string, unknown>
+  explicitChapterNumber: number | undefined
+  hasDraftId: boolean
+  hasChapter: boolean
+  deps: StateBridgeDeps
+  fallbackListDrafts: DraftLister
+}): Promise<
+  | { ok: true; text: string; chapterNumber: number | undefined; target: Record<string, unknown> }
+  | { ok: false; error: string }
+> {
+  const { projectPath, params, explicitChapterNumber, hasDraftId, hasChapter, deps, fallbackListDrafts } = input
+  if (hasDraftId) {
+    if (typeof params.draftId !== "string" || !DRAFT_ID_PATTERN.test(params.draftId.trim())) {
+      return { ok: false, error: `gate-check-mechanical 的 draftId 非法：${String(params.draftId)}` }
+    }
+    const draftId = params.draftId.trim()
+    const drafts = await (deps.listDrafts ?? fallbackListDrafts)(projectPath)
+    const matched = drafts.find((d) => d.id === draftId)
+    if (!matched) return { ok: false, error: `找不到草稿：${draftId}` }
+    const text = matched.content
+    if (text.length > MAX_MECHANICAL_GATE_TEXT_CHARS) {
+      return { ok: false, error: `待检文本长度超过上限（${text.length} > ${MAX_MECHANICAL_GATE_TEXT_CHARS}）` }
+    }
+    return {
+      ok: true,
+      text,
+      chapterNumber: explicitChapterNumber ?? readDraftChapterNumber(matched.chapterName),
+      target: { kind: "draft", draftId: matched.id, chapterName: matched.chapterName },
+    }
+  }
+
+  if (hasChapter) {
+    let selector: string
+    if (typeof params.chapter === "string") {
+      selector = params.chapter
+    } else if (typeof params.chapter === "number" && Number.isInteger(params.chapter) && params.chapter >= 1) {
+      selector = String(params.chapter)
+    } else {
+      return { ok: false, error: "gate-check-mechanical 的 chapter 必须是章节序号或文件名" }
+    }
+    const chapters = await deps.listChapters(projectPath)
+    if (chapters.length === 0) {
+      return { ok: false, error: `项目下没有章节文件：${projectPath}/wiki/chapters` }
+    }
+    const selected = selectChapter(chapters, selector)
+    const text = await deps.readFileText(selected.path)
+    if (text.length > MAX_MECHANICAL_GATE_TEXT_CHARS) {
+      return { ok: false, error: `待检文本长度超过上限（${text.length} > ${MAX_MECHANICAL_GATE_TEXT_CHARS}）` }
+    }
+    return {
+      ok: true,
+      text,
+      chapterNumber: explicitChapterNumber ?? selected.number,
+      target: { kind: "chapter", index: selected.index, number: selected.number, name: selected.name, path: selected.path },
+    }
+  }
+
+  if (typeof params.text !== "string" || params.text.trim().length === 0) {
+    return { ok: false, error: "gate-check-mechanical 的 text 必须是非空字符串" }
+  }
+  if (params.text.length > MAX_MECHANICAL_GATE_TEXT_CHARS) {
+    return { ok: false, error: `待检文本长度超过上限（${params.text.length} > ${MAX_MECHANICAL_GATE_TEXT_CHARS}）` }
+  }
+  return { ok: true, text: params.text, chapterNumber: explicitChapterNumber, target: { kind: "text", chars: params.text.length } }
+}
+
+async function handleMechanicalGateOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<StateResponse> {
+  const projectPath = requireProjectPath(deps)
+  const params = payload.params ?? {}
+  const hasDraftId = params.draftId !== undefined && params.draftId !== null
+  const hasChapter = params.chapter !== undefined && params.chapter !== null
+  const hasText = params.text !== undefined && params.text !== null
+  const targetCount = (hasDraftId ? 1 : 0) + (hasChapter ? 1 : 0) + (hasText ? 1 : 0)
+  if (targetCount === 0) {
+    return { ok: false, error: "gate-check-mechanical 需要 draftId / chapter / text 三者之一" }
+  }
+  if (targetCount > 1) {
+    return { ok: false, error: "gate-check-mechanical 的 draftId / chapter / text 只能提供其一（严格 1-of-3）" }
+  }
+
+  let detailLevel: MechanicalGateDetailLevel = "full"
+  if (params.detailLevel !== undefined && params.detailLevel !== null) {
+    if (params.detailLevel !== "compact" && params.detailLevel !== "full") {
+      return { ok: false, error: "gate-check-mechanical 的 detailLevel 只接受 compact | full" }
+    }
+    detailLevel = params.detailLevel
+  }
+
+  let explicitChapterNumber: number | undefined
+  if (params.chapterNumber !== undefined && params.chapterNumber !== null) {
+    if (typeof params.chapterNumber !== "number" || !Number.isInteger(params.chapterNumber) || params.chapterNumber < 1) {
+      return { ok: false, error: "gate-check-mechanical 的 chapterNumber 必须是 >= 1 的整数" }
+    }
+    explicitChapterNumber = params.chapterNumber
+  }
+
+  let genre: string | undefined
+  if (params.genre !== undefined && params.genre !== null) {
+    if (typeof params.genre !== "string") {
+      return { ok: false, error: "gate-check-mechanical 的 genre 必须是字符串" }
+    }
+    genre = params.genre.trim() || undefined
+  }
+
+  const resolved = await resolveMechanicalGateTarget({
+    projectPath,
+    params,
+    explicitChapterNumber,
+    hasDraftId,
+    hasChapter,
+    deps,
+    fallbackListDrafts,
+  })
+  if (!resolved.ok) return { ok: false, error: resolved.error }
+
+  const gateRunner =
+    deps.runMechanicalGate
+    ?? ((input: MechanicalGateInput) => runMechanicalGateForMcp(input, { readFileText: deps.readFileText }))
+  const report = await gateRunner({
+    projectPath,
+    text: resolved.text,
+    chapterNumber: resolved.chapterNumber,
+    genre,
+    detailLevel,
+  })
+  const workflowHint = resolveMechanicalGateWorkflowHint(report, detailLevel)
+  return { ok: true, value: { ...report, target: resolved.target, workflowHint } }
+}
+
+async function handleInspectionOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<StateResponse> {
+  switch (payload.op) {
+    case "context-inspect": {
+      const prepared = await prepareContextInspect(payload, deps)
+      const value = await deps.inspectContext(prepared)
+      return { ok: true, value }
+    }
+
+    case "context-inspect-start": {
+      const prepared = await prepareContextInspect(payload, deps)
+      if ([...inspectJobs.values()].filter((job) => job.status === "running").length >= MAX_INSPECT_JOBS) {
+        return { ok: false, error: "在途 context.inspect 任务已达上限，请稍后重试" }
+      }
+      const jobId = nextInspectJobId("inspect")
+      const startedAt = Date.now()
+      inspectJobs.set(jobId, { kind: "inspect", status: "running", startedAt })
+      pruneInspectJobsIfNeeded()
+      void (async () => deps.inspectContext(prepared))()
+        .then((value) => {
+          inspectJobs.set(jobId, { kind: "inspect", status: "done", startedAt, finishedAt: Date.now(), value })
+        })
+        .catch((err: unknown) => {
+          inspectJobs.set(jobId, { kind: "inspect", status: "failed", startedAt, finishedAt: Date.now(), error: toErrorMessage(err) })
+        })
+      return { ok: true, value: { status: "running", jobId } }
+    }
+
+    case "context-inspect-poll":
+    case "context-prepare-poll": {
+      const isInspect = payload.op === "context-inspect-poll"
+      const opName = payload.op
+      const expectedKind = isInspect ? "inspect" : "prepare"
+      const jobLabel = isInspect ? "context-inspect" : "context-prepare"
+      const jobId = typeof payload.params?.jobId === "string" ? payload.params.jobId : ""
+      if (!jobId) return { ok: false, error: `op=${opName} 需要 params.jobId` }
+      const entry = inspectJobs.get(jobId)
+      if (!entry) {
+        return { ok: false, error: `未知 ${jobLabel} 任务：${jobId}（任务不存在、已被清理或前端已重载）` }
+      }
+      if (entry.kind !== expectedKind) {
+        return { ok: false, error: `任务类型不匹配：${jobId} 不是 ${jobLabel} 任务` }
+      }
+      if (entry.status === "running") return { ok: true, value: { status: "running", jobId } }
+      if (entry.status === "done") return { ok: true, value: { status: "done", jobId, value: entry.value } }
+      return { ok: true, value: { status: "failed", jobId, error: entry.error } }
+    }
+
+    case "context-prepare-start": {
+      const projectPath = requireProjectPath(deps)
+      const params = payload.params ?? {}
+      normalizePrepareWriteContextParams(params)
+      if ([...inspectJobs.values()].filter((job) => job.status === "running").length >= MAX_INSPECT_JOBS) {
+        return { ok: false, error: "在途 context.prepare_write 任务已达上限，请稍后重试" }
+      }
+      const jobId = nextInspectJobId("prepare")
+      const startedAt = Date.now()
+      inspectJobs.set(jobId, { kind: "prepare", status: "running", startedAt })
+      pruneInspectJobsIfNeeded()
+      const prepareFn =
+        deps.prepareWriteContext
+        ?? ((pp: string, p: Record<string, unknown>) =>
+          runPrepareWriteContext(pp, p, {
+            readProjectPath: deps.readProjectPath,
+            listChapters: deps.listChapters,
+            listDrafts: deps.listDrafts ?? fallbackListDrafts,
+          }))
+      void (async () => prepareFn(projectPath, params))()
+        .then((value) => {
+          inspectJobs.set(jobId, { kind: "prepare", status: "done", startedAt, finishedAt: Date.now(), value })
+        })
+        .catch((err: unknown) => {
+          inspectJobs.set(jobId, { kind: "prepare", status: "failed", startedAt, finishedAt: Date.now(), error: toErrorMessage(err) })
+        })
+      return { ok: true, value: { status: "running", jobId } }
+    }
+
+    default:
+      return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
+  }
+}
+
+async function handleAtomicReadOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<StateResponse> {
+  const projectPath = requireProjectPath(deps)
+  const params = payload.params ?? {}
+  switch (payload.op) {
+    case "rules-get": {
+      const sections = parseRulesSections(params.sections)
+      if (params.compact !== undefined && typeof params.compact !== "boolean") {
+        return { ok: false, error: "rules-get 的 params.compact 必须是 boolean" }
+      }
+      const compact = params.compact === true
+      const value = deps.readRulesSnapshot
+        ? (compact
+            ? await deps.readRulesSnapshot(projectPath, sections, { compact: true })
+            : await deps.readRulesSnapshot(projectPath, sections))
+        : await collectRulesSnapshotReadOnly(projectPath, sections, deps.readFileText, { compact })
+      return { ok: true, value }
+    }
+    case "formal-path": {
+      const kind = payload.params?.kind
+      if (kind !== "chapter" && kind !== "memory") {
+        return { ok: false, error: "op=formal-path 需要 params.kind = chapter | memory" }
+      }
+      return { ok: true, value: deps.resolveFormalPath(projectPath, payload.params ?? {}) }
+    }
+    case "foreshadowing-list":
+      return { ok: true, value: await (deps.foreshadowingList ?? ((pp, p) => runForeshadowingList(pp, p)))(projectPath, params) }
+    case "character-read":
+      return { ok: true, value: await (deps.characterRead ?? ((pp, p) => runCharacterRead(pp, p, { readFileText: deps.readFileText })))(projectPath, params) }
+    case "outline-read":
+      return { ok: true, value: await (deps.outlineRead ?? ((pp, p) => runOutlineRead(pp, p, { readFileText: deps.readFileText })))(projectPath, params) }
+    case "style-exemplars":
+      return { ok: true, value: await (deps.styleExemplars ?? ((pp, p) => runStyleExemplars(pp, p)))(projectPath, params) }
+    case "chapter-search":
+      return {
+        ok: true,
+        value: await (deps.chapterSearch ?? ((pp, p) => runChapterSearch(pp, p, {
+          listChapters: deps.listChapters,
+          listDrafts: deps.listDrafts ?? fallbackListDrafts,
+          readFileText: deps.readFileText,
+        })))(projectPath, params),
+      }
+    case "draft-diff":
+      return {
+        ok: true,
+        value: await (deps.draftDiff ?? ((pp, p) => runDraftDiff(pp, p, {
+          listDrafts: deps.listDrafts ?? fallbackListDrafts,
+          listChapters: deps.listChapters,
+          readFileText: deps.readFileText,
+        })))(projectPath, params),
+      }
+    case "audit-longform-health":
+      return {
+        ok: true,
+        value: await (deps.auditLongformHealth ?? ((pp, p) => runAuditLongformHealth(pp, p, {
+          loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
+          listDrafts: deps.listDrafts ?? fallbackListDrafts,
+          listChapters: deps.listChapters,
+        })))(projectPath, params),
+      }
+    case "skills-list":
+      return { ok: true, value: await (deps.skillsList ?? ((pp, p) => runSkillsList(pp, p, { readFileText: deps.readFileText })))(projectPath, params) }
+    case "skills-get":
+      return { ok: true, value: await (deps.skillsGet ?? ((pp, p) => runSkillsGet(pp, p, { readFileText: deps.readFileText })))(projectPath, params) }
+    case "deduction-list":
+      return { ok: true, value: await (deps.deductionList ?? ((pp, p) => listSimulations(pp, p, { readFileText: deps.readFileText, listDirectory: deps.listDirectory })))(projectPath, params) }
+    case "deduction-read":
+      return { ok: true, value: await (deps.deductionRead ?? ((pp, p) => readSimulation(pp, p, { readFileText: deps.readFileText, listDirectory: deps.listDirectory })))(projectPath, params) }
+    default:
+      return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
+  }
+}
+
+async function handleWorkflowAndDraftOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<StateResponse> {
+  const projectPath = requireProjectPath(deps)
+  const params = payload.params ?? {}
+  switch (payload.op) {
+    case "workflow-next": {
+      const runner =
+        deps.workflowNext
+        ?? ((pp: string, p: Record<string, unknown>) =>
+          runWorkflowNext(pp, p, {
+            loadStatus: async (path) => (await deps.loadStatus(path)) as NovelSessionStatus | null,
+            listChapters: deps.listChapters,
+            listDrafts: deps.listDrafts ?? fallbackListDrafts,
+            ...(deps.directorCheckDeps?.hasPersistedDirectorState
+              ? { hasPersistedDirectorState: deps.directorCheckDeps.hasPersistedDirectorState }
+              : {}),
+            ...(deps.directorCheckDeps?.loadDirectorPersisted
+              ? { loadDirectorPersisted: deps.directorCheckDeps.loadDirectorPersisted }
+              : {}),
+            ...(deps.directorCheckDeps?.loadWorldBlueprint
+              ? { loadWorldBlueprint: deps.directorCheckDeps.loadWorldBlueprint }
+              : {}),
+            ...(deps.directorCheckDeps?.collectProjectSnapshot
+              ? { collectProjectSnapshot: deps.directorCheckDeps.collectProjectSnapshot }
+              : {}),
+          }))
+      return { ok: true, value: await runner(projectPath, params) }
+    }
+    case "draft-patch": {
+      const runner =
+        deps.draftPatch
+        ?? ((pp: string, p: Record<string, unknown>) =>
+          runDraftPatch(pp, p, { listDrafts: deps.listDrafts ?? fallbackListDrafts }))
+      const value = await runner(projectPath, params)
+      deps.onDraftWritten?.()
+      return { ok: true, value }
+    }
+    case "draft-record-review": {
+      const callerProfile =
+        typeof params._trustedCallerProfile === "string" ? params._trustedCallerProfile : undefined
+      const cleanParams: Record<string, unknown> = { ...params }
+      delete cleanParams._trustedCallerProfile
+      const runner =
+        deps.draftRecordReview
+        ?? ((pp: string, p: Record<string, unknown>) =>
+          runDraftRecordReview(pp, p, {
+            listDrafts: deps.listDrafts ?? fallbackListDrafts,
+            ...(callerProfile !== undefined ? { callerProfile } : {}),
+            recordAdoptionGate: recordDraftAdoptionGate,
+          }))
+      const value = await runner(projectPath, cleanParams)
+      deps.onDraftWritten?.()
+      return { ok: true, value }
+    }
+    default:
+      return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
+  }
+}
+
+async function runProjectWriteOp(
+  deps: StateBridgeDeps,
+  params: Record<string, unknown>,
+  runner: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>,
+): Promise<StateResponse> {
+  const projectPath = requireProjectPath(deps)
+  const value = await runner(projectPath, params)
+  deps.onDraftWritten?.()
+  return { ok: true, value }
+}
+
+async function handlePlanningWriteOp(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+): Promise<StateResponse> {
+  const params = payload.params ?? {}
+  switch (payload.op) {
+    case "director-upsert-world":
+      return runProjectWriteOp(deps, params, deps.directorUpsertWorld ?? ((pp, p) => runDirectorUpsertWorld(pp, p)))
+    case "director-commit-phase":
+      return runProjectWriteOp(
+        deps,
+        params,
+        deps.directorCommitPhase
+          ?? ((pp, p) =>
+            runDirectorCommitPhase(pp, p, {
+              ...(deps.directorCheckDeps?.loadDirectorPersisted
+                ? { loadDirectorPersisted: deps.directorCheckDeps.loadDirectorPersisted }
+                : {}),
+              ...(deps.directorCheckDeps?.loadWorldBlueprint
+                ? { loadWorldBlueprint: deps.directorCheckDeps.loadWorldBlueprint }
+                : {}),
+              ...(deps.directorCheckDeps?.collectProjectSnapshot
+                ? { collectProjectSnapshot: deps.directorCheckDeps.collectProjectSnapshot }
+                : {}),
+            })),
+      )
+    case "rules-upsert-book-rules":
+      return runProjectWriteOp(deps, params, deps.rulesUpsertBookRules ?? ((pp, p) => runRulesUpsertBookRules(pp, p)))
+    case "compass-update":
+      return runProjectWriteOp(deps, params, deps.compassUpdate ?? ((pp, p) => runCompassUpdate(pp, p)))
+    case "foreshadowing-upsert":
+      return runProjectWriteOp(deps, params, deps.foreshadowingUpsert ?? ((pp, p) => runForeshadowingUpsert(pp, p)))
+    case "subplot-upsert":
+      return runProjectWriteOp(deps, params, deps.subplotUpsert ?? ((pp, p) => runSubplotUpsert(pp, p)))
+    case "workflow-settle-arc":
+      return runProjectWriteOp(deps, params, deps.workflowSettleArc ?? ((pp, p) => runWorkflowSettleArc(pp, p)))
+    default:
+      return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
+  }
+}
+
+export async function dispatchStateRequest(
+  payload: StateRequestPayload,
+  deps: StateBridgeDeps,
+  fallbackListDrafts: DraftLister,
+): Promise<StateResponse> {
+  switch (payload.op) {
+    case "schema":
+    case "list":
+    case "set":
+    case "get":
+      return handleSettingsOp(payload, deps)
+    case "project":
+    case "project-activate":
+    case "project-state":
+    case "chapter-list":
+    case "chapter-read":
+      return handleProjectAndChapterOp(payload, deps)
+    case "pipeline-start":
+    case "pipeline-start-batch":
+    case "director-advance":
+    case "outline-generate":
+    case "character-upsert":
+    case "pipeline-status":
+    case "director-check":
+    case "outline-write":
+      return handlePipelineAndDirectorOp(payload, deps)
+    case "draft-write":
+    case "draft-list":
+    case "draft-read":
+      return handleDraftOp(payload, deps, fallbackListDrafts)
+    case "gate-check-mechanical":
+      return handleMechanicalGateOp(payload, deps, fallbackListDrafts)
+    case "context-inspect":
+    case "context-inspect-start":
+    case "context-inspect-poll":
+    case "context-prepare-start":
+    case "context-prepare-poll":
+      return handleInspectionOp(payload, deps, fallbackListDrafts)
+    case "workflow-next":
+    case "draft-patch":
+    case "draft-record-review":
+      return handleWorkflowAndDraftOp(payload, deps, fallbackListDrafts)
+    case "rules-get":
+    case "formal-path":
+    case "foreshadowing-list":
+    case "character-read":
+    case "outline-read":
+    case "style-exemplars":
+    case "chapter-search":
+    case "draft-diff":
+    case "audit-longform-health":
+    case "skills-list":
+    case "skills-get":
+    case "deduction-list":
+    case "deduction-read":
+      return handleAtomicReadOp(payload, deps, fallbackListDrafts)
+    case "director-upsert-world":
+    case "director-commit-phase":
+    case "rules-upsert-book-rules":
+    case "compass-update":
+    case "foreshadowing-upsert":
+    case "subplot-upsert":
+    case "workflow-settle-arc":
+      return handlePlanningWriteOp(payload, deps)
+    default:
+      return { ok: false, error: `不支持的 op: ${String(payload.op)}` }
+  }
+}

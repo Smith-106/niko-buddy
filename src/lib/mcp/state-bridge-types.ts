@@ -1,0 +1,226 @@
+/**
+ * `state-bridge` 公共协议类型、白名单常量与共享校验常量（从 `state-bridge.ts` 拆分）。
+ */
+
+import type { ChapterDraft } from "@/lib/novel/control-plane"
+import type { DirectorPersistedFile, DirectorSnapshot, OutlineModel } from "@/lib/novel/director"
+import type { WorldBlueprint } from "@/lib/novel/canon"
+import { normalizePath } from "@/lib/path-utils"
+
+import type { ContextInspectionRequest } from "./context-inspection"
+import type { DeductionReadDeps } from "./deduction-read-tools"
+import type { MechanicalGateAnyReport, MechanicalGateInput } from "./mechanical-gate"
+
+/** Rust → WebView 的请求事件名（与 Rust 侧 `state_bridge::REQUEST_EVENT` 必须一致）。 */
+export const STATE_REQUEST_EVENT = "mcp:state-request"
+
+/** 桥支持的操作。P0 只读 / P1 增单键写入 / P2 增项目动作 / P4 增一窗口全流程编排。 */
+export type StateOp =
+  | "get"
+  | "list"
+  | "schema"
+  | "set"
+  | "project"
+  | "project-activate"
+  | "project-state"
+  | "chapter-list"
+  | "chapter-read"
+  | "pipeline-start"
+  | "pipeline-start-batch"
+  | "pipeline-status"
+  | "director-advance"
+  | "outline-generate"
+  | "character-upsert"
+  | "draft-write"
+  | "draft-list"
+  | "draft-read"
+  | "rules-get"
+  | "gate-check-mechanical"
+  | "formal-path"
+  | "context-inspect"
+  | "context-inspect-start"
+  | "context-inspect-poll"
+  | "context-prepare-start"
+  | "context-prepare-poll"
+  | "director-check"
+  | "outline-write"
+  | "workflow-next"
+  | "draft-patch"
+  | "draft-record-review"
+  | "foreshadowing-list"
+  | "character-read"
+  | "outline-read"
+  | "style-exemplars"
+  | "chapter-search"
+  | "draft-diff"
+  | "audit-longform-health"
+  | "director-upsert-world"
+  | "director-commit-phase"
+  | "rules-upsert-book-rules"
+  | "compass-update"
+  | "foreshadowing-upsert"
+  | "subplot-upsert"
+  | "skills-list"
+  | "skills-get"
+  | "deduction-list"
+  | "deduction-read"
+  | "workflow-settle-arc"
+
+export interface StateRequestPayload {
+  id: string
+  op: StateOp
+  /** `get` 用。 */
+  key?: string
+  /** `chapter-read` 用：章节序号（1 起）或文件名。 */
+  path?: string
+  /** `chapter-read` 用：起始行（0 起）。 */
+  offset?: number
+  /** `chapter-read` 用：最多返回行数。 */
+  limit?: number
+  /** `set` 用：待写入的值（已由 Rust 侧透传的 JSON）。 */
+  value?: unknown
+  /** 项目动作用：原样透传的参数对象（各 op 自行校验，桥不解释）。 */
+  params?: Record<string, unknown>
+}
+
+export interface StateResponse {
+  ok: boolean
+  value?: unknown
+  error?: string
+}
+
+/** `chapter.read` 与 `draft.read` 的默认返回行数上限：单章动辄上万字，不设限会撑爆 MCP 响应。 */
+export const DEFAULT_CHAPTER_LIMIT = 200
+/** `chapter.read` 与 `draft.read` 的硬上限：客户端可以要更多，但不能无限。 */
+export const MAX_CHAPTER_LIMIT = 2000
+/** `gate.check_mechanical` 待检正文硬上限（字符数）。 */
+export const MAX_MECHANICAL_GATE_TEXT_CHARS = 100_000
+/** `outline-write` 大纲内容硬上限（字符数）。 */
+export const MAX_OUTLINE_WRITE_CHARS = 200_000
+
+export const DRAFT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
+export const MAX_OUTLINE_FILENAME_CHARS = 128
+export const WINDOWS_RESERVED_BASENAME_RE = /^(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i
+export const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/
+export const FORBIDDEN_FILENAME_CHAR_RE = /[\\/:*?"<>|]/
+export const OUTLINE_WRITE_PARAM_KEYS = new Set(["filename", "content", "syncModel"])
+
+export const RULES_SECTIONS = ["writingStyle", "antiAi", "bookRules", "planning"] as const
+export type RulesSection = (typeof RULES_SECTIONS)[number]
+export const RULES_SECTION_SET: ReadonlySet<string> = new Set(RULES_SECTIONS)
+
+/** `rules.get` 的 `novelConfig` 公开标量白名单（严禁 spread `novelConfig` / `llmConfig` / `providerConfigs` / 凭据）。 */
+export const RULES_PUBLIC_NOVEL_CONFIG_KEYS = [
+  "genre",
+  "chapterTargetChars",
+  "contextTokenBudget",
+  "recentSummaryWindow",
+  "searchTopK",
+  "dialoguePunctuationStyle",
+  "paragraphIndent",
+  "quoteConvention",
+  "preWriteGateMode",
+  "deepChapterReview",
+  "literaryPolishAfterGate",
+  "autoPlanningEnabled",
+  "autoGenerateChapterTitle",
+  "hardInjectEnabled",
+  "outlineThrillSoftGateEnabled",
+  "stateDeltaLightCheckEnabled",
+  "stateDeltaBlocksTrackA",
+  "trustFilterEnabled",
+  "dualKbRoutingEnabled",
+] as const
+
+/**
+ * 桥的依赖注入点。
+ */
+export interface StateBridgeDeps {
+  readProjectPath: () => string
+  loadStatus: (projectPath: string) => Promise<unknown>
+  listChapters: (projectPath: string) => Promise<{ name: string; path: string }[]>
+  readFileText: (path: string) => Promise<string>
+  /** 读一个设置项的当前值（可写键走 store，其余走原始存储）。 */
+  readSetting: (key: string) => unknown
+  /** 写入一个设置项，返回落盘后的实际值（可能与传入不同，如钳制）。 */
+  writeSetting: (key: string, value: unknown) => Promise<unknown>
+  /** 起一个深章生成长任务，立刻返回 taskId。 */
+  startPipeline: (params: Record<string, unknown>) => unknown
+  /** 一次起多个深章任务（批量）；校验失败时不启动任何一个。 */
+  startPipelineBatch: (params: Record<string, unknown>) => unknown
+  /** 起一个导演阶段推进任务，立刻返回 taskId。 */
+  startDirectorAdvance: (params: Record<string, unknown>) => unknown
+  /** 起一个大纲生成任务，立刻返回 taskId。 */
+  startOutlineGeneration: (params: Record<string, unknown>) => unknown
+  /** 建/改一个角色实体（`wiki/entities/characters/*.md`）。 */
+  upsertCharacter: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  /** 查长任务快照；未知 id 返回 `null`。 */
+  readPipeline: (taskId: string) => unknown
+  /** 写章节草稿（Draft-first）。 */
+  writeChapterDraft: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  /** 草稿写入成功后的 UI 刷新回调（默认 `useWikiStore.getState().bumpDataVersion()`）。 */
+  onDraftWritten?: () => void
+  /** 只读列出项目草稿（默认 `listChapterDrafts`）。 */
+  listDrafts?: (projectPath: string) => Promise<ChapterDraft[]>
+  /** 读取公开只读规则快照（未注入时默认走纯 `deps.readFileText` 零写盘聚合）。 */
+  readRulesSnapshot?: (
+    projectPath: string,
+    sections: readonly RulesSection[],
+    options?: { compact?: boolean },
+  ) => Promise<unknown>
+  /** 运行零 LLM 机械门控（未注入时默认调用 `runMechanicalGateForMcp`）。 */
+  runMechanicalGate?: (input: MechanicalGateInput) => Promise<MechanicalGateAnyReport>
+  /** 把「章节名 / 记忆名」解析成正式文件的**虚拟路径**。 */
+  resolveFormalPath: (projectPath: string, params: Record<string, unknown>) => unknown
+  /** 只读上下文回读（`context.inspect`）。 */
+  inspectContext: (request: ContextInspectionRequest) => Promise<unknown>
+  /** 零 LLM 只读写作上下文准备（`context-prepare-start/poll`；未注入时默认走 `runPrepareWriteContext`）。 */
+  prepareWriteContext?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  /** 零 LLM 只读导演状态检查依赖（`director-check`；未注入时默认走 `@/lib/novel` 只读 loader）。 */
+  directorCheckDeps?: {
+    hasPersistedDirectorState?: (projectPath: string) => Promise<boolean>
+    loadDirectorPersisted?: (projectPath: string) => Promise<DirectorPersistedFile>
+    loadWorldBlueprint?: (projectPath: string) => Promise<WorldBlueprint | null>
+    collectProjectSnapshot?: (
+      projectPath: string,
+      idea: { title: string; genre: string; coreConflict: string },
+    ) => Promise<DirectorSnapshot>
+  }
+  /** `outline-write` 文件与大纲模型侧车写入依赖（未注入时默认走 `@/commands/fs` 与 `saveOutlineModel`）。 */
+  outlineWriteDeps?: {
+    createDirectory?: (path: string) => Promise<void>
+    writeFileAtomic?: (path: string, contents: string) => Promise<void>
+    saveOutlineModel?: (projectPath: string, model: OutlineModel) => Promise<{ path: string }>
+  }
+  workflowNext?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  draftPatch?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  draftRecordReview?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  foreshadowingList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  characterRead?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  outlineRead?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  styleExemplars?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  chapterSearch?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  draftDiff?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  auditLongformHealth?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  directorUpsertWorld?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  directorCommitPhase?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  rulesUpsertBookRules?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  compassUpdate?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  foreshadowingUpsert?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  subplotUpsert?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  skillsList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  skillsGet?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  listDirectory?: DeductionReadDeps["listDirectory"]
+  deductionList?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  deductionRead?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  workflowSettleArc?: (projectPath: string, params: Record<string, unknown>) => Promise<unknown>
+  activateProject?: (params: {
+    path: string
+    name?: string
+    mode: "create" | "open" | "switch"
+  }) => Promise<unknown>
+}
+
+export function projectRoot(projectPath: string): string {
+  return normalizePath(projectPath).replace(/\/+$/, "")
+}

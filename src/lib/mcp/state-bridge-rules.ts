@@ -1,0 +1,364 @@
+/**
+ * `state-bridge` 只读规则快照聚合器（从 `state-bridge.ts` 拆分，供 `rules-get` 使用）。
+ */
+
+import {
+  EMPTY_BOOK_RULES,
+  bookRulesToPromptFragment,
+  normalizeBookRules,
+  type BookRules,
+} from "@/lib/novel/canon"
+import { resolveChapterLengthSpec } from "@/lib/novel/chapter"
+import {
+  CHINESE_NOVEL_DE_AI_RULES,
+  DE_AI_CATEGORIES,
+  DE_AI_SEVERITIES,
+  DE_AI_STRUCTURED_RULES,
+  HUMANIZER_CAVITY_GUARD,
+  SLOP_CLASSIFY_BLOCK_THRESHOLD,
+  SLOP_CLASSIFY_WARN_THRESHOLD,
+  getGenreBaseline,
+  resolveEffectiveDeAiSkill,
+} from "@/lib/novel/de-ai"
+import { createEmptyStoryCompass, type StoryCompass } from "@/lib/novel/director"
+import { getActiveForeshadowings, type ForeshadowingStore } from "@/lib/novel/memory"
+import { resolveEnabledWritingSkills, type WritingStylePreset, type WritingStyleStore } from "@/lib/novel/skills"
+import {
+  createDefaultStore,
+  getAvoidWords,
+  getDefaultUserMemoryPath,
+  type UserMemoryStore,
+} from "@/lib/user-memory"
+import { useWikiStore, type NovelConfig } from "@/stores/wiki-store"
+
+import { loadDeAiSkillConfigReadOnly, loadWritingSkillConfigReadOnly } from "./skills-read-tools"
+import {
+  RULES_PUBLIC_NOVEL_CONFIG_KEYS,
+  RULES_SECTIONS,
+  RULES_SECTION_SET,
+  projectRoot,
+  type RulesSection,
+} from "./state-bridge-types"
+
+export function parseRulesSections(raw: unknown): RulesSection[] {
+  if (raw === undefined) return [...RULES_SECTIONS]
+  if (!Array.isArray(raw) || raw.length === 0) {
+    throw new Error(`rules-get 的 params.sections 必须是非空数组（合法值：${RULES_SECTIONS.join(", ")}）`)
+  }
+  const out: RulesSection[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== "string" || !RULES_SECTION_SET.has(item)) {
+      throw new Error(`rules-get 不支持的 section：${String(item)}（合法值：${RULES_SECTIONS.join(", ")}）`)
+    }
+    if (!seen.has(item)) {
+      seen.add(item)
+      out.push(item as RulesSection)
+    }
+  }
+  return out
+}
+
+function projectPublicNovelConfig(novelConfig: NovelConfig): Record<string, string | number | boolean> {
+  const source = novelConfig as unknown as Record<string, unknown>
+  const out: Record<string, string | number | boolean> = {}
+  for (const key of RULES_PUBLIC_NOVEL_CONFIG_KEYS) {
+    const val = source[key]
+    if (typeof val === "string" || typeof val === "number" || typeof val === "boolean") {
+      out[key] = val
+    }
+  }
+  return out
+}
+
+async function readEnabledWritingSkillsReadOnly(
+  projectPath: string,
+  readFileText: (path: string) => Promise<string>,
+  options?: { compact?: boolean },
+): Promise<Array<{
+  id: string
+  name: string
+  description: string
+  kind: string[]
+  stages: string[]
+  modes: string[]
+  content?: string
+  contentChars?: number
+}>> {
+  const compact = options?.compact === true
+  const { config } = await loadWritingSkillConfigReadOnly(projectPath, readFileText)
+  return resolveEnabledWritingSkills(config).map((skill) =>
+    compact
+      ? {
+          id: skill.id,
+          name: skill.name,
+          description: skill.description,
+          kind: [...skill.kind],
+          stages: [...skill.stages],
+          modes: [...skill.modes],
+          contentChars: skill.content.length,
+        }
+      : {
+          id: skill.id,
+          name: skill.name,
+          description: skill.description,
+          kind: [...skill.kind],
+          stages: [...skill.stages],
+          modes: [...skill.modes],
+          content: skill.content,
+        },
+  )
+}
+
+async function readUserMemoryStoreReadOnly(
+  projectPath: string,
+  readFileText: (path: string) => Promise<string>,
+): Promise<UserMemoryStore> {
+  try {
+    const raw = await readFileText(getDefaultUserMemoryPath(projectRoot(projectPath)))
+    const parsed = JSON.parse(raw) as Partial<UserMemoryStore>
+    if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.preferences)) {
+      return createDefaultStore()
+    }
+    return {
+      version: typeof parsed.version === "string" && parsed.version ? parsed.version : "user-memory/1.0",
+      preferences: parsed.preferences,
+      deAiWeights: parsed.deAiWeights ?? { categoryBoosts: {}, severityThreshold: "medium", genreOverrides: {} },
+      reviewCalibration: parsed.reviewCalibration ?? { dimensionWeights: {}, severityDeductions: {} },
+      updatedAt: typeof parsed.updatedAt === "string" ? parsed.updatedAt : "",
+    }
+  } catch {
+    return createDefaultStore()
+  }
+}
+
+async function collectWritingStyleSection(input: {
+  root: string
+  projectPath: string
+  readFileText: (path: string) => Promise<string>
+  publicNovelConfig: Record<string, string | number | boolean>
+  genre: string | null
+  chapterLengthSpec: ReturnType<typeof resolveChapterLengthSpec>
+  compact: boolean
+}): Promise<Record<string, unknown>> {
+  const { root, projectPath, readFileText, publicNovelConfig, genre, chapterLengthSpec, compact } = input
+  const enabledWritingSkills = await readEnabledWritingSkillsReadOnly(projectPath, readFileText, { compact })
+  const typography = {
+    dialoguePunctuationStyle: publicNovelConfig.dialoguePunctuationStyle ?? null,
+    paragraphIndent: publicNovelConfig.paragraphIndent ?? null,
+    quoteConvention: publicNovelConfig.quoteConvention ?? null,
+  }
+  const genreBaseline = genre ? (getGenreBaseline(genre) ?? null) : null
+  if (compact) {
+    return {
+      omittedAsProvidedByPrepareWrite: ["soulDoc", "enabledPreset"],
+      genre,
+      genreBaseline,
+      chapterLengthSpec,
+      typography,
+      enabledWritingSkills,
+    }
+  }
+
+  let soulDoc = ""
+  try {
+    soulDoc = await readFileText(`${root}/soul.md`)
+  } catch {
+    soulDoc = ""
+  }
+  let enabledPreset: WritingStylePreset | null = null
+  try {
+    const rawStyle = await readFileText(`${root}/.niko-buddy/writing-style.json`)
+    const parsedStyle = JSON.parse(rawStyle) as Partial<WritingStyleStore>
+    const enabledId = typeof parsedStyle.enabledStyleId === "string" ? parsedStyle.enabledStyleId : null
+    const styles = Array.isArray(parsedStyle.styles) ? parsedStyle.styles : []
+    enabledPreset = enabledId ? (styles.find((s) => s.id === enabledId) ?? null) : null
+  } catch {
+    enabledPreset = null
+  }
+  return {
+    soulDoc,
+    enabledPreset,
+    genre,
+    genreBaseline,
+    chapterLengthSpec,
+    typography,
+    enabledWritingSkills,
+  }
+}
+
+async function collectAntiAiSection(
+  projectPath: string,
+  readFileText: (path: string) => Promise<string>,
+  compact: boolean,
+): Promise<Record<string, unknown>> {
+  const [deAiLoad, userMemoryStore] = await Promise.all([
+    loadDeAiSkillConfigReadOnly(projectPath, readFileText),
+    readUserMemoryStoreReadOnly(projectPath, readFileText),
+  ])
+  const effectiveSkill = resolveEffectiveDeAiSkill(deAiLoad.config)
+  const antiAiPayload: Record<string, unknown> = {
+    effectiveSkill: effectiveSkill
+      ? {
+          id: effectiveSkill.id,
+          name: effectiveSkill.name,
+          description: effectiveSkill.description,
+          source: effectiveSkill.source,
+          content: effectiveSkill.content,
+        }
+      : null,
+    defaultSkillId: deAiLoad.config.defaultSkillId,
+    configSource: deAiLoad.source,
+    configCorrupt: deAiLoad.corrupt,
+    thresholds: {
+      slopWarn: SLOP_CLASSIFY_WARN_THRESHOLD,
+      slopBlock: SLOP_CLASSIFY_BLOCK_THRESHOLD,
+    },
+    categories: [...DE_AI_CATEGORIES],
+    severities: [...DE_AI_SEVERITIES],
+    structuredRuleCount: DE_AI_STRUCTURED_RULES.length,
+    cavityGuard: HUMANIZER_CAVITY_GUARD,
+    chineseNovelRules: CHINESE_NOVEL_DE_AI_RULES,
+    avoidWords: getAvoidWords(userMemoryStore),
+  }
+  if (!compact) {
+    antiAiPayload.structuredRules = DE_AI_STRUCTURED_RULES
+  }
+  return antiAiPayload
+}
+
+async function collectBookRulesSection(
+  root: string,
+  readFileText: (path: string) => Promise<string>,
+): Promise<Record<string, unknown>> {
+  let loaded = false
+  let rules: BookRules = EMPTY_BOOK_RULES
+  try {
+    const raw = await readFileText(`${root}/.novel/book-rules.json`)
+    const parsed = normalizeBookRules(JSON.parse(raw))
+    if (parsed) {
+      loaded = true
+      rules = parsed
+    }
+  } catch {
+    loaded = false
+    rules = EMPTY_BOOK_RULES
+  }
+  return {
+    loaded,
+    rules,
+    promptFragment: bookRulesToPromptFragment(rules),
+  }
+}
+
+async function collectPlanningSection(
+  root: string,
+  readFileText: (path: string) => Promise<string>,
+  novelMode: boolean,
+  chapterLengthSpec: ReturnType<typeof resolveChapterLengthSpec>,
+): Promise<Record<string, unknown>> {
+  let storyCompass: StoryCompass = createEmptyStoryCompass("")
+  try {
+    const rawCompass = await readFileText(`${root}/.novel/story-compass.json`)
+    const parsedCompass = JSON.parse(rawCompass) as Partial<StoryCompass>
+    if (parsedCompass && typeof parsedCompass === "object") {
+      storyCompass = {
+        endingDirection: typeof parsedCompass.endingDirection === "string" ? parsedCompass.endingDirection : "",
+        openThreads: Array.isArray(parsedCompass.openThreads)
+          ? parsedCompass.openThreads.filter((t): t is string => typeof t === "string")
+          : [],
+        estimatedScale: typeof parsedCompass.estimatedScale === "string" ? parsedCompass.estimatedScale : "",
+        finalVolumeDeclared: Boolean(parsedCompass.finalVolumeDeclared),
+        ...(typeof parsedCompass.finalVolumeNumber === "number"
+          ? { finalVolumeNumber: parsedCompass.finalVolumeNumber }
+          : {}),
+        lastUpdated: typeof parsedCompass.lastUpdated === "string" ? parsedCompass.lastUpdated : "",
+      }
+    }
+  } catch {
+    storyCompass = createEmptyStoryCompass("")
+  }
+
+  let activeForeshadowings: Array<{ id: string; name: string; status: string; plantedChapter: number }> = []
+  try {
+    const rawFs = await readFileText(`${root}/.novel/foreshadowing-tracker.json`)
+    const parsedFs = JSON.parse(rawFs) as Partial<ForeshadowingStore>
+    if (parsedFs && Array.isArray(parsedFs.items)) {
+      const fsStore: ForeshadowingStore = {
+        items: parsedFs.items,
+        lastUpdated: typeof parsedFs.lastUpdated === "string" ? parsedFs.lastUpdated : "",
+      }
+      activeForeshadowings = getActiveForeshadowings(fsStore).map((item) => ({
+        id: item.id,
+        name: item.name,
+        status: item.status,
+        plantedChapter: item.plantedChapter,
+      }))
+    }
+  } catch {
+    activeForeshadowings = []
+  }
+
+  return {
+    novelMode: Boolean(novelMode),
+    chapterLengthSpec,
+    storyCompass,
+    activeForeshadowings,
+  }
+}
+
+export async function collectRulesSnapshotReadOnly(
+  projectPath: string,
+  sections: readonly RulesSection[],
+  readFileText: (path: string) => Promise<string>,
+  options?: { compact?: boolean },
+): Promise<Record<string, unknown>> {
+  const compact = options?.compact === true
+  const root = projectRoot(projectPath)
+  const state = useWikiStore.getState()
+  // 严格标量白名单：严禁 spread novelConfig / llmConfig / providerConfigs / 任何凭据字段。
+  const publicNovelConfig = projectPublicNovelConfig(state.novelConfig)
+  const genre = typeof publicNovelConfig.genre === "string" && publicNovelConfig.genre.trim()
+    ? publicNovelConfig.genre.trim()
+    : null
+  const chapterLengthSpec = resolveChapterLengthSpec(
+    typeof publicNovelConfig.chapterTargetChars === "number" ? publicNovelConfig.chapterTargetChars : undefined,
+  )
+
+  const out: Record<string, unknown> = {
+    projectPath,
+    sections: [...sections],
+    publicNovelConfig,
+  }
+
+  const wanted = new Set<RulesSection>(sections)
+  if (compact) {
+    out.compact = true
+    out.omittedAsProvidedByPrepareWrite = wanted.has("writingStyle")
+      ? ["soulDoc", "enabledPreset"]
+      : []
+  }
+
+  if (wanted.has("writingStyle")) {
+    out.writingStyle = await collectWritingStyleSection({
+      root,
+      projectPath,
+      readFileText,
+      publicNovelConfig,
+      genre,
+      chapterLengthSpec,
+      compact,
+    })
+  }
+  if (wanted.has("antiAi")) {
+    out.antiAi = await collectAntiAiSection(projectPath, readFileText, compact)
+  }
+  if (wanted.has("bookRules")) {
+    out.bookRules = await collectBookRulesSection(root, readFileText)
+  }
+  if (wanted.has("planning")) {
+    out.planning = await collectPlanningSection(root, readFileText, state.novelMode, chapterLengthSpec)
+  }
+
+  return out
+}
