@@ -489,7 +489,7 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
     if (mountedRef.current && selectedFileRef.current !== null && normalizePath(selectedFileRef.current) === normalizePath(path)) {
       setFileContent(formatted)
     }
-  }, [bumpDataVersion, canFormatWriting, clearFinalChapterSaveForPath, fileContentRef, lastLoadedRef, mountedRef, observedSeqFor, selectedFile, selectedFileRef, setFileContent, setSaveStatus, t, writeCoordinator])
+  }, [bumpDataVersion, canFormatWriting, clearFinalChapterSaveForPath, fileContentRef, lastLoadedRef, mountedRef, observedSeqFor, project?.path, selectedFile, selectedFileRef, setFileContent, setSaveStatus, t, writeCoordinator])
 
   const handleIngestOutline = useCallback(() => {
     /* v8 ignore next */
