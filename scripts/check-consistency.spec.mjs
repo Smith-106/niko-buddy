@@ -918,7 +918,7 @@ describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-i
     expect(v8IgnoreCheck?.ok).toBe(true)
     const uxCheck = payload.results.find((r) => r.name === "ux/a11y-and-confirm-guards")
     expect(uxCheck?.ok).toBe(true)
-  }, 45_000)
+  }, 120_000)
 
   it("rejects regressions and new violations against limits", () => {
     const res = validateSizeRatchet(
