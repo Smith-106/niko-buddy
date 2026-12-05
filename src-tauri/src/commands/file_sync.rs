@@ -1581,8 +1581,13 @@ mod tests {
         let _ = fs::remove_dir_all(root);
     }
 
+    static WATCHER_GEN_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn file_sync_commands_reject_out_of_scope_paths_fail_closed() {
+        let _watcher_gen_guard = WATCHER_GEN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         #[cfg(windows)]
         let outside = r"C:\Windows\System32\niko-file-sync-scope-deny";
         #[cfg(not(windows))]
@@ -1668,6 +1673,9 @@ mod tests {
 
     #[test]
     fn file_sync_stop_sync_bumps_generation_even_when_poisoned() {
+        let _watcher_gen_guard = WATCHER_GEN_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         let before = WATCHER_GENERATION.load(Ordering::SeqCst);
         let state = Arc::new(FileSyncState::default());
         let cloned = Arc::clone(&state);
