@@ -44,7 +44,7 @@ export function InterfaceSection({ draft, setDraft }: Props) {
   const analyticsLabelId = `${ids}-analytics-label`
   const analyticsHintId = `${ids}-analytics-hint`
 
-  const [analyticsEnabled, setAnalyticsEnabledState] = useState(true)
+  const [analyticsEnabled, setAnalyticsEnabledState] = useState(false)
   const [analyticsError, setAnalyticsError] = useState<string | null>(null)
   const hasInteractedAnalyticsRef = useRef(false)
   const mountedRef = useRef(true)
@@ -166,7 +166,7 @@ export function InterfaceSection({ draft, setDraft }: Props) {
         </p>
       </div>
 
-      {/* Anonymous product telemetry opt-out switch (persists & takes effect immediately) */}
+      {/* Anonymous product telemetry opt-in switch (persists & takes effect immediately) */}
       <div className="space-y-2 rounded-lg border p-4">
         <div className="flex items-center justify-between gap-4">
           <div className="space-y-1">
@@ -178,7 +178,7 @@ export function InterfaceSection({ draft, setDraft }: Props) {
             <p id={analyticsHintId} className="text-xs text-muted-foreground">
               {t("settings.sections.interface.analyticsHint", {
                 defaultValue:
-                  "仅发送匿名随机设备标识与启动/在线心跳，用于统计活跃规模；不包含任何写作内容、文件名或 API 密钥。关闭后立即停止，无需重启。",
+                  "默认关闭；手动开启后仅发送匿名随机设备标识与启动/在线心跳，用于统计活跃规模；不包含任何写作内容、文件名或 API 密钥。开启或关闭均立即生效，无需重启。",
               })}
             </p>
           </div>

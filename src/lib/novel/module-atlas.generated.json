@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 5319,
-  "loc": 361017
+  "loc": 361018
  },
  "modules": [
   {
@@ -8276,7 +8276,7 @@
   {
    "p": "src/lib/composition-root.ts",
    "s": 18,
-   "l": 326,
+   "l": 327,
    "r": true,
    "o": false,
    "x": false,

@@ -11,12 +11,28 @@
  * - Cron trigger : 每小时清理超时会话
  */
 
+import {
+  TokenBucket,
+  buildAllowedOrigins,
+  corsHeadersFor,
+  hmacIp,
+  isSameOriginRequest,
+  isValidUuid,
+  parseBasicAuth,
+  timingSafeEqualStr,
+} from "./security"
+
 export interface Env {
   DB: D1Database
-  STATS_SECRET: string // 在 Cloudflare Dashboard 设置的密钥，用于查看统计
+  STATS_SECRET: string // 在 Cloudflare Dashboard 设置的密钥，用于 /stats 与默认控制台鉴权
+  DASHBOARD_ADMIN_USER?: string
+  DASHBOARD_SECRET?: string
+  IP_HASH_PEPPER?: string
+  ALLOWED_ORIGINS?: string
 }
 
 const ACTIVE_ONLINE_WINDOW_MS = 3 * 60 * 1000
+const WRITE_RATE_LIMITER = new TokenBucket(60, 1)
 
 type FeedbackType = "bug" | "suggestion" | "other"
 
@@ -37,29 +53,65 @@ interface FeedbackRow {
   created_at: string
 }
 
-// 将 IP 地址哈希化（隐私保护）
-async function hashIP(ip: string): Promise<string> {
-  const encoder = new TextEncoder()
-  const data = encoder.encode(ip + "qmai-salt-2026")
-  const hashBuffer = await crypto.subtle.digest("SHA-256", data)
-  const hashArray = Array.from(new Uint8Array(hashBuffer))
-  return hashArray.map((b) => b.toString(16).padStart(2, "0")).join("")
+async function hashClientIp(request: Request, env: Env): Promise<string | null> {
+  const ip = request.headers.get("CF-Connecting-IP") || "unknown"
+  return await hmacIp(ip, env.IP_HASH_PEPPER ?? "")
 }
 
-// CORS 响应头
-function corsHeaders(): Record<string, string> {
-  return {
-    "Access-Control-Allow-Origin": "*",
-    "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-    "Access-Control-Allow-Headers": "Content-Type, Authorization",
+function getCorsHeaders(request: Request, env: Env): Record<string, string> {
+  return corsHeadersFor(
+    request.headers.get("Origin"),
+    buildAllowedOrigins(env.ALLOWED_ORIGINS),
+  )
+}
+
+function jsonResponse(
+  data: unknown,
+  status = 200,
+  corsHeaders: Record<string, string> = {},
+): Response {
+  return new Response(JSON.stringify(data), {
+    status,
+    headers: { "Content-Type": "application/json", ...corsHeaders },
+  })
+}
+
+async function parseJsonBody<T>(request: Request): Promise<T | null> {
+  try {
+    return await request.json<T>()
+  } catch {
+    return null
   }
 }
 
-function jsonResponse(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { "Content-Type": "application/json", ...corsHeaders() },
-  })
+function requireWriteRateLimit(
+  request: Request,
+  corsHeaders: Record<string, string>,
+): Response | null {
+  const clientIp = request.headers.get("CF-Connecting-IP") || "unknown"
+  if (!WRITE_RATE_LIMITER.allow(clientIp)) {
+    return jsonResponse({ error: "rate limit exceeded" }, 429, corsHeaders)
+  }
+  return null
+}
+
+function requireDashboardBasicAuth(request: Request, env: Env): Response | null {
+  const expectedPass = (env.DASHBOARD_SECRET || env.STATS_SECRET || "").trim()
+  const expectedUser = (env.DASHBOARD_ADMIN_USER || "admin").trim()
+  const creds = parseBasicAuth(request.headers.get("Authorization"))
+  if (
+    !expectedPass ||
+    !expectedUser ||
+    !creds ||
+    !timingSafeEqualStr(creds.user, expectedUser) ||
+    !timingSafeEqualStr(creds.pass, expectedPass)
+  ) {
+    return new Response("Unauthorized", {
+      status: 401,
+      headers: { "WWW-Authenticate": 'Basic realm="niko-analytics"' },
+    })
+  }
+  return null
 }
 
 function cleanText(value: unknown, maxLength: number): string {
@@ -86,8 +138,7 @@ function activeCutoff(now = new Date()): string {
 }
 
 async function upsertUserSeen(request: Request, env: Env, uuid: string, now: string): Promise<void> {
-  const ip = request.headers.get("CF-Connecting-IP") || "unknown"
-  const ipHash = await hashIP(ip)
+  const ipHash = await hashClientIp(request, env)
 
   await env.DB.prepare(
     `INSERT INTO users (uuid, ip_hash, first_seen, last_seen)
@@ -105,18 +156,26 @@ async function countActiveUsers(env: Env, cutoff: string): Promise<number> {
 }
 
 // POST /feedback - 设置页用户反馈
-async function handleFeedback(request: Request, env: Env): Promise<Response> {
-  const body = await request.json<FeedbackBody>()
-  const type: FeedbackType = body?.type === "bug" || body?.type === "other" ? body.type : "suggestion"
-  const message = cleanText(body?.message, 3000)
-  const contact = cleanText(body?.contact, 200)
-  const appVersion = cleanText(body?.appVersion, 40)
-  const userAgent = cleanText(body?.userAgent, 300)
+async function handleFeedback(
+  request: Request,
+  env: Env,
+  corsHeaders: Record<string, string>,
+): Promise<Response> {
+  const rateLimited = requireWriteRateLimit(request, corsHeaders)
+  if (rateLimited) return rateLimited
 
-  if (!message) return jsonResponse({ error: "请输入反馈内容" }, 400)
+  const body = await parseJsonBody<FeedbackBody>(request)
+  if (!body) return jsonResponse({ error: "invalid json" }, 400, corsHeaders)
 
-  const ip = request.headers.get("CF-Connecting-IP") || "unknown"
-  const ipHash = await hashIP(ip)
+  const type: FeedbackType = body.type === "bug" || body.type === "other" ? body.type : "suggestion"
+  const message = cleanText(body.message, 3000)
+  const contact = cleanText(body.contact, 200)
+  const appVersion = cleanText(body.appVersion, 40)
+  const userAgent = cleanText(body.userAgent, 300)
+
+  if (!message) return jsonResponse({ error: "请输入反馈内容" }, 400, corsHeaders)
+
+  const ipHash = await hashClientIp(request, env)
   const now = new Date().toISOString()
 
   await env.DB.prepare(
@@ -124,14 +183,22 @@ async function handleFeedback(request: Request, env: Env): Promise<Response> {
      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)`
   ).bind(type, message, contact || null, appVersion || null, userAgent || null, ipHash, now).run()
 
-  return jsonResponse({ ok: true })
+  return jsonResponse({ ok: true }, 200, corsHeaders)
 }
 
 async function handleDeleteFeedback(request: Request, env: Env): Promise<Response> {
+  const unauthorized = requireDashboardBasicAuth(request, env)
+  if (unauthorized) return unauthorized
+
   const url = new URL(request.url)
-  const key = url.searchParams.get("key") ?? ""
-  if (key !== env.STATS_SECRET) {
-    return new Response("需要密钥", { status: 401 })
+  if (
+    !isSameOriginRequest(
+      request.headers.get("Origin"),
+      request.headers.get("Sec-Fetch-Site"),
+      url.origin,
+    )
+  ) {
+    return new Response("Forbidden", { status: 403 })
   }
 
   const body = new URLSearchParams(await request.text())
@@ -144,14 +211,21 @@ async function handleDeleteFeedback(request: Request, env: Env): Promise<Respons
     `DELETE FROM feedback WHERE id = ?1`
   ).bind(id).run()
 
-  return Response.redirect(`${url.origin}/dashboard?key=${encodeURIComponent(key)}`, 303)
+  return Response.redirect(`${url.origin}/dashboard`, 303)
 }
 
 // POST /open - 用户启动软件
-async function handleOpen(request: Request, env: Env): Promise<Response> {
-  const body = await request.json<{ uuid: string }>()
-  const uuid = body?.uuid
-  if (!uuid) return jsonResponse({ error: "missing uuid" }, 400)
+async function handleOpen(
+  request: Request,
+  env: Env,
+  corsHeaders: Record<string, string>,
+): Promise<Response> {
+  const rateLimited = requireWriteRateLimit(request, corsHeaders)
+  if (rateLimited) return rateLimited
+
+  const body = await parseJsonBody<{ uuid?: unknown }>(request)
+  if (!isValidUuid(body?.uuid)) return jsonResponse({ error: "invalid uuid" }, 400, corsHeaders)
+  const uuid = body.uuid
 
   const now = new Date().toISOString()
 
@@ -168,14 +242,21 @@ async function handleOpen(request: Request, env: Env): Promise<Response> {
     `INSERT INTO sessions (uuid, open_time, last_active, is_online) VALUES (?1, ?2, ?2, 1)`
   ).bind(uuid, now).run()
 
-  return jsonResponse({ ok: true })
+  return jsonResponse({ ok: true }, 200, corsHeaders)
 }
 
 // POST /heartbeat - 用户在线心跳
-async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
-  const body = await request.json<{ uuid: string }>()
-  const uuid = body?.uuid
-  if (!uuid) return jsonResponse({ error: "missing uuid" }, 400)
+async function handleHeartbeat(
+  request: Request,
+  env: Env,
+  corsHeaders: Record<string, string>,
+): Promise<Response> {
+  const rateLimited = requireWriteRateLimit(request, corsHeaders)
+  if (rateLimited) return rateLimited
+
+  const body = await parseJsonBody<{ uuid?: unknown }>(request)
+  if (!isValidUuid(body?.uuid)) return jsonResponse({ error: "invalid uuid" }, 400, corsHeaders)
+  const uuid = body.uuid
 
   const now = new Date().toISOString()
   await upsertUserSeen(request, env, uuid, now)
@@ -195,14 +276,21 @@ async function handleHeartbeat(request: Request, env: Env): Promise<Response> {
     ).bind(uuid, now).run()
   }
 
-  return jsonResponse({ ok: true })
+  return jsonResponse({ ok: true }, 200, corsHeaders)
 }
 
 // POST /close - 用户关闭软件
-async function handleClose(request: Request, env: Env): Promise<Response> {
-  const body = await request.json<{ uuid: string }>()
-  const uuid = body?.uuid
-  if (!uuid) return jsonResponse({ error: "missing uuid" }, 400)
+async function handleClose(
+  request: Request,
+  env: Env,
+  corsHeaders: Record<string, string>,
+): Promise<Response> {
+  const rateLimited = requireWriteRateLimit(request, corsHeaders)
+  if (rateLimited) return rateLimited
+
+  const body = await parseJsonBody<{ uuid?: unknown }>(request)
+  if (!isValidUuid(body?.uuid)) return jsonResponse({ error: "invalid uuid" }, 400, corsHeaders)
+  const uuid = body.uuid
 
   const now = new Date().toISOString()
 
@@ -211,15 +299,19 @@ async function handleClose(request: Request, env: Env): Promise<Response> {
      WHERE uuid = ?2 AND is_online = 1`
   ).bind(now, uuid).run()
 
-  return jsonResponse({ ok: true })
+  return jsonResponse({ ok: true }, 200, corsHeaders)
 }
 
 // GET /stats - 查看统计（需要密钥）
-async function handleStats(request: Request, env: Env): Promise<Response> {
-  // 验证密钥
-  const auth = request.headers.get("Authorization")
-  if (auth !== `Bearer ${env.STATS_SECRET}`) {
-    return jsonResponse({ error: "unauthorized" }, 401)
+async function handleStats(
+  request: Request,
+  env: Env,
+  corsHeaders: Record<string, string>,
+): Promise<Response> {
+  const expectedSecret = env.STATS_SECRET?.trim() ?? ""
+  const auth = request.headers.get("Authorization") ?? ""
+  if (!expectedSecret || !timingSafeEqualStr(auth, `Bearer ${expectedSecret}`)) {
+    return jsonResponse({ error: "unauthorized" }, 401, corsHeaders)
   }
 
   // 总下载用户数（按 uuid 去重）
@@ -263,7 +355,7 @@ async function handleStats(request: Request, env: Env): Promise<Response> {
     daily_stats: dailyStats.results,
     recent_online: recentOnline.results,
     server_time: new Date().toISOString(),
-  })
+  }, 200, corsHeaders)
 }
 
 function renderDashboard(input: {
@@ -273,7 +365,6 @@ function renderDashboard(input: {
   todayNew: number
   feedbackRows: FeedbackRow[]
   serverTime: string
-  dashboardKey: string
 }): string {
   const feedbackRows = input.feedbackRows.length > 0
     ? input.feedbackRows.map((row) => `
@@ -284,7 +375,7 @@ function renderDashboard(input: {
         <td>${escapeHtml(row.contact || "-")}</td>
         <td>${escapeHtml(row.app_version || "-")}</td>
         <td>
-          <form method="POST" action="/feedback/delete?key=${encodeURIComponent(input.dashboardKey)}" onsubmit="return confirm('确定删除这条反馈吗？删除后不可恢复。')">
+          <form method="POST" action="/feedback/delete" onsubmit="return confirm('确定删除这条反馈吗？删除后不可恢复。')">
             <input type="hidden" name="id" value="${row.id}">
             <button class="danger" type="submit">删除</button>
           </form>
@@ -375,10 +466,8 @@ function renderDashboard(input: {
 
 // GET /dashboard - 简易 HTML 仪表盘
 async function handleDashboard(request: Request, env: Env): Promise<Response> {
-  const auth = new URL(request.url).searchParams.get("key")
-  if (auth !== env.STATS_SECRET) {
-    return new Response("需要密钥: ?key=你的密钥", { status: 401 })
-  }
+  const unauthorized = requireDashboardBasicAuth(request, env)
+  if (unauthorized) return unauthorized
 
   const totalUsers = await env.DB.prepare(
     `SELECT COUNT(*) as count FROM users`
@@ -408,7 +497,6 @@ async function handleDashboard(request: Request, env: Env): Promise<Response> {
     todayNew: todayNew?.count ?? 0,
     feedbackRows: feedback.results,
     serverTime: new Date().toISOString(),
-    dashboardKey: auth,
   })
 
   return new Response(html, {
@@ -454,9 +542,11 @@ async function handleScheduled(env: Env): Promise<void> {
 
 export default {
   async fetch(request: Request, env: Env): Promise<Response> {
+    const cors = getCorsHeaders(request, env)
+
     // 处理 CORS 预检
     if (request.method === "OPTIONS") {
-      return new Response(null, { status: 204, headers: corsHeaders() })
+      return new Response(null, { status: 204, headers: cors })
     }
 
     const url = new URL(request.url)
@@ -468,33 +558,33 @@ export default {
           ok: true,
           service: "niko-buddy-analytics",
           endpoints: ["/health", "/open", "/heartbeat", "/close", "/feedback", "/stats"],
-        })
+        }, 200, cors)
       }
       if (request.method === "POST" && path === "/open") {
-        return await handleOpen(request, env)
+        return await handleOpen(request, env, cors)
       }
       if (request.method === "POST" && path === "/heartbeat") {
-        return await handleHeartbeat(request, env)
+        return await handleHeartbeat(request, env, cors)
       }
       if (request.method === "POST" && path === "/close") {
-        return await handleClose(request, env)
+        return await handleClose(request, env, cors)
       }
       if (request.method === "POST" && path === "/feedback") {
-        return await handleFeedback(request, env)
+        return await handleFeedback(request, env, cors)
       }
       if (request.method === "POST" && path === "/feedback/delete") {
         return await handleDeleteFeedback(request, env)
       }
       if (request.method === "GET" && path === "/stats") {
-        return await handleStats(request, env)
+        return await handleStats(request, env, cors)
       }
       if (request.method === "GET" && path === "/dashboard") {
         return await handleDashboard(request, env)
       }
 
-      return jsonResponse({ error: "not found" }, 404)
+      return jsonResponse({ error: "not found" }, 404, cors)
     } catch (err) {
-      return jsonResponse({ error: String(err) }, 500)
+      return jsonResponse({ error: String(err) }, 500, cors)
     }
   },
 

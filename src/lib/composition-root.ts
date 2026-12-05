@@ -142,6 +142,7 @@ export async function initializeApp(): Promise<void> {
   } finally {
     performance.mark("app-init-end") // bench: startup latency anchor
     void checkForAppUpdate({ mode: "silent" })
+    // Strict opt-in: initAnalytics() no-ops unless the user explicitly enabled telemetry.
     void initAnalytics()
     void cleanupStaleProjectsAndConfigs().catch(() => undefined)
   }

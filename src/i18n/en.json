@@ -1908,7 +1908,7 @@
         },
         "fontSizeHint": "Adjusts the font size of the whole app. Takes effect immediately after saving.",
         "analyticsLabel": "Anonymous product telemetry",
-        "analyticsHint": "Sends only an anonymous random device ID and app open/heartbeat signals to measure active usage; never includes your writing, file names, or API keys. Takes effect immediately without restarting.",
+        "analyticsHint": "Disabled by default; requires manual opt-in. When enabled, sends only an anonymous random device ID and app open/heartbeat signals to measure active usage; never includes your writing, file names, or API keys. Takes effect immediately without restarting.",
         "analyticsError": "Failed to save telemetry setting: {{message}}"
       },
       "dataManagement": {

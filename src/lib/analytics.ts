@@ -59,15 +59,15 @@ function isEpochActive(expectedEpoch: number): boolean {
 }
 
 /**
- * 读取匿名产品遥测是否启用（默认开启；仅显式保存为 false 时关闭）
+ * 读取匿名产品遥测是否启用（默认关闭；仅显式保存为 true 时开启，strict opt-in）
  * 与 antiAiTelemetryConsent 严格隔离，仅读取 ANALYTICS_ENABLED_KEY
  */
 export async function isAnalyticsEnabled(): Promise<boolean> {
   try {
     const store = await getStore()
-    return (await store.get<boolean>(ANALYTICS_ENABLED_KEY)) !== false
+    return (await store.get<boolean>(ANALYTICS_ENABLED_KEY)) === true
   } catch {
-    return true
+    return false
   }
 }
 

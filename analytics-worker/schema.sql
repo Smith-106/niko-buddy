@@ -1,7 +1,7 @@
 -- 用户表：记录每个独立设备（下载用户统计）
 CREATE TABLE IF NOT EXISTS users (
   uuid TEXT PRIMARY KEY,
-  ip_hash TEXT NOT NULL,
+  ip_hash TEXT,
   first_seen TEXT NOT NULL DEFAULT (datetime('now')),
   last_seen TEXT NOT NULL DEFAULT (datetime('now'))
 );

@@ -180,7 +180,7 @@ describe("InterfaceSection", () => {
 
     const sw = screen.getByRole("switch", { name: "匿名产品遥测" })
     expect(sw.tagName).toBe("BUTTON")
-    expect(sw).toHaveAttribute("aria-checked", "true")
+    expect(sw).toHaveAttribute("aria-checked", "false")
     const label = screen.getByText("匿名产品遥测").closest("label") as HTMLLabelElement
     expect(label).not.toBeNull()
     expect(label.htmlFor).toBe(sw.id)
@@ -188,22 +188,22 @@ describe("InterfaceSection", () => {
 
     fireEvent.click(sw)
     await waitFor(() => {
-      expect(sw).toHaveAttribute("aria-checked", "false")
-      expect(mocks.store.set).toHaveBeenCalledWith(ANALYTICS_ENABLED_KEY, false)
+      expect(sw).toHaveAttribute("aria-checked", "true")
+      expect(mocks.store.set).toHaveBeenCalledWith(ANALYTICS_ENABLED_KEY, true)
     })
     expect(mocks.store.data.antiAiTelemetryConsent).toBe(true)
 
-    // Re-mounting restores persisted disabled state from store and allows clicking label to toggle back on.
+    // Re-mounting restores persisted enabled state from store and allows clicking label to toggle back off.
     unmount()
     render(<ControlledSection />)
     const restoredSw = await screen.findByRole("switch", { name: "匿名产品遥测" })
-    await waitFor(() => expect(restoredSw).toHaveAttribute("aria-checked", "false"))
+    await waitFor(() => expect(restoredSw).toHaveAttribute("aria-checked", "true"))
 
     const restoredLabel = screen.getByText("匿名产品遥测")
     fireEvent.click(restoredLabel)
     await waitFor(() => {
-      expect(restoredSw).toHaveAttribute("aria-checked", "true")
-      expect(mocks.store.set).toHaveBeenCalledWith(ANALYTICS_ENABLED_KEY, true)
+      expect(restoredSw).toHaveAttribute("aria-checked", "false")
+      expect(mocks.store.set).toHaveBeenCalledWith(ANALYTICS_ENABLED_KEY, false)
     })
   })
 
@@ -212,13 +212,13 @@ describe("InterfaceSection", () => {
     render(<ControlledSection />)
 
     const sw = screen.getByRole("switch", { name: "匿名产品遥测" })
-    expect(sw).toHaveAttribute("aria-checked", "true")
+    expect(sw).toHaveAttribute("aria-checked", "false")
 
     fireEvent.click(sw)
     await waitFor(() => {
       expect(screen.getByRole("alert")).toHaveTextContent("disk read-only")
     })
-    expect(sw).toHaveAttribute("aria-checked", "true")
+    expect(sw).toHaveAttribute("aria-checked", "false")
   })
 
   it("ignores late initial load result after user interaction or unmount", async () => {
@@ -234,11 +234,11 @@ describe("InterfaceSection", () => {
 
     const sw = screen.getByRole("switch", { name: "匿名产品遥测" })
     fireEvent.click(sw)
-    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "false"))
+    await waitFor(() => expect(sw).toHaveAttribute("aria-checked", "true"))
 
-    resolveGet?.(true)
+    resolveGet?.(false)
     await Promise.resolve()
-    expect(sw).toHaveAttribute("aria-checked", "false")
+    expect(sw).toHaveAttribute("aria-checked", "true")
 
     // Unmount before pending load resolves also safely skips state updates.
     let resolveLate: ((value: unknown) => void) | undefined
@@ -252,11 +252,12 @@ describe("InterfaceSection", () => {
     const second = render(<ControlledSection />)
     await waitFor(() => expect(resolveLate).toBeDefined())
     second.unmount()
-    resolveLate?.(false)
+    resolveLate?.(true)
     await Promise.resolve()
   })
 
   it("ignores stale toggle failure after rapid subsequent toggle or unmount", async () => {
+    mocks.store.data.analytics_device_uuid = "device-rapid-toggle"
     let rejectFirstSet: ((err: Error) => void) | undefined
     mocks.store.set
       .mockImplementationOnce(
@@ -271,25 +272,25 @@ describe("InterfaceSection", () => {
 
     const { unmount } = render(<ControlledSection />)
     const sw = screen.getByRole("switch", { name: "匿名产品遥测" })
-    expect(sw).toHaveAttribute("aria-checked", "true")
+    expect(sw).toHaveAttribute("aria-checked", "false")
 
-    // Click 1 (true -> false, hangs and later rejects)
+    // Click 1 (false -> true, hangs and later rejects)
     fireEvent.click(sw)
     await waitFor(() => expect(rejectFirstSet).toBeDefined())
-    expect(sw).toHaveAttribute("aria-checked", "false")
+    expect(sw).toHaveAttribute("aria-checked", "true")
 
-    // Click 2 (false -> true) -> Click 3 (true -> false) queued behind pending Click 1
+    // Click 2 (true -> false) -> Click 3 (false -> true) queued behind pending Click 1
+    fireEvent.click(sw)
+    expect(sw).toHaveAttribute("aria-checked", "false")
     fireEvent.click(sw)
     expect(sw).toHaveAttribute("aria-checked", "true")
-    fireEvent.click(sw)
-    expect(sw).toHaveAttribute("aria-checked", "false")
 
-    // Stale Click 1 failure must NOT roll state back to true or show an error alert;
-    // subsequent queued clicks still proceed to persist false.
+    // Stale Click 1 failure must NOT roll state back to false or show an error alert;
+    // subsequent queued clicks still proceed to persist true.
     rejectFirstSet?.(new Error("stale toggle failure"))
     await waitFor(() => expect(mocks.store.set).toHaveBeenCalledTimes(3))
-    expect(mocks.store.data[ANALYTICS_ENABLED_KEY]).toBe(false)
-    expect(sw).toHaveAttribute("aria-checked", "false")
+    expect(mocks.store.data[ANALYTICS_ENABLED_KEY]).toBe(true)
+    expect(sw).toHaveAttribute("aria-checked", "true")
     expect(screen.queryByRole("alert")).toBeNull()
 
     const orphans = Array.from(document.querySelectorAll("label")).filter(

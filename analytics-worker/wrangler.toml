@@ -9,3 +9,13 @@ database_id = "fc75b68d-c1cc-4f6a-82cf-2cdf69cd2670"
 
 [triggers]
 crons = ["0 * * * *"]
+
+# 运行期 Secrets（通过 `wrangler secret put <NAME>` 注入，切勿明文写入本文件）：
+# - STATS_SECRET        : /stats Bearer Token（缺失则拒绝访问）
+# - DASHBOARD_SECRET    : /dashboard 与 /feedback/delete HTTP Basic 密码（未配时回退 STATS_SECRET）
+# - DASHBOARD_ADMIN_USER: HTTP Basic 用户名（可选，默认 admin）
+# - IP_HASH_PEPPER      : IP HMAC-SHA256 胡椒粉（未配时 fail-closed 不存储 ip_hash，写入 null）
+# - ALLOWED_ORIGINS     : 额外逗号分隔 CORS Origin 白名单（默认仅放行 tauri://localhost 等 Tauri Origin）
+#
+# 安全提示：Worker 内置 TokenBucket 仅作单 Isolate 内存尽力而为限流，
+# 生产部署请在 Cloudflare Dashboard 为 /open、/heartbeat、/close、/feedback 启用 Edge Rate Limiting WAF 规则。

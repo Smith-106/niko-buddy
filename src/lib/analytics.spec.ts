@@ -44,7 +44,7 @@ async function reimport() {
 describe("initAnalytics", () => {
   it("reuses an existing device uuid and reports open + heartbeat", async () => {
     const store = {
-      get: vi.fn(async () => "existing-uuid"),
+      get: vi.fn(async (k: string) => (k === "analytics_enabled" ? true : "existing-uuid")),
       set: vi.fn(async () => undefined),
     }
     mocks.getStore.mockResolvedValue(store)
@@ -66,7 +66,7 @@ describe("initAnalytics", () => {
 
   it("generates and persists a new uuid on first run", async () => {
     const store = {
-      get: vi.fn(async () => null),
+      get: vi.fn(async (k: string) => (k === "analytics_enabled" ? true : null)),
       set: vi.fn(async () => undefined),
     }
     mocks.getStore.mockResolvedValue(store)
@@ -80,7 +80,9 @@ describe("initAnalytics", () => {
   })
 
   it("falls back to a fresh uuid when the store is unavailable", async () => {
-    mocks.getStore.mockRejectedValue(new Error("store broken"))
+    mocks.getStore
+      .mockResolvedValueOnce(makeMemoryStore({ analytics_enabled: true }))
+      .mockRejectedValueOnce(new Error("store broken"))
     mocks.isTauri.mockReturnValue(false)
     fetchSpy.mockResolvedValue(new Response(null, { status: 200 }))
     vi.spyOn(crypto, "randomUUID").mockReturnValue("fallback-uuid" as ReturnType<typeof crypto.randomUUID>)
@@ -95,7 +97,7 @@ describe("initAnalytics", () => {
 
   it("uses the Tauri HTTP plugin inside Tauri", async () => {
     const store = {
-      get: vi.fn(async () => "tauri-uuid"),
+      get: vi.fn(async (k: string) => (k === "analytics_enabled" ? true : "tauri-uuid")),
       set: vi.fn(async () => undefined),
     }
     mocks.getStore.mockResolvedValue(store)
@@ -113,7 +115,7 @@ describe("initAnalytics", () => {
 
   it("silently ignores transport failures", async () => {
     const store = {
-      get: vi.fn(async () => "uuid"),
+      get: vi.fn(async (k: string) => (k === "analytics_enabled" ? true : "uuid")),
       set: vi.fn(async () => undefined),
     }
     mocks.getStore.mockResolvedValue(store)
@@ -126,7 +128,7 @@ describe("initAnalytics", () => {
   it("registers a heartbeat interval and a beforeunload beacon when window exists", async () => {
     vi.useFakeTimers()
     const store = {
-      get: vi.fn(async () => "uuid"),
+      get: vi.fn(async (k: string) => (k === "analytics_enabled" ? true : "uuid")),
       set: vi.fn(async () => undefined),
     }
     mocks.getStore.mockResolvedValue(store)
@@ -175,7 +177,7 @@ describe("initAnalytics", () => {
   it("clears a pre-existing heartbeat interval before re-registering", async () => {
     vi.useFakeTimers()
     const store = {
-      get: vi.fn(async () => "uuid"),
+      get: vi.fn(async (k: string) => (k === "analytics_enabled" ? true : "uuid")),
       set: vi.fn(async () => undefined),
     }
     mocks.getStore.mockResolvedValue(store)
@@ -258,7 +260,7 @@ function makeMemoryStore(initial: Record<string, unknown> = {}) {
   }
 }
 
-describe("analytics opt-out, isolation & immediate teardown", () => {
+describe("analytics opt-in, isolation & immediate teardown", () => {
   it("exports ANALYTICS_ENABLED_KEY and isolates it from antiAiTelemetryConsent", async () => {
     const store = makeMemoryStore({
       analytics_device_uuid: "u1",
@@ -270,28 +272,44 @@ describe("analytics opt-out, isolation & immediate teardown", () => {
 
     const mod = await reimport()
     expect(mod.ANALYTICS_ENABLED_KEY).toBe("analytics_enabled")
-    expect(await mod.isAnalyticsEnabled()).toBe(true)
+    expect(await mod.isAnalyticsEnabled()).toBe(false)
 
-    await mod.setAnalyticsEnabled(false)
-    expect(store.set).toHaveBeenCalledWith("analytics_enabled", false)
+    await mod.setAnalyticsEnabled(true)
+    expect(store.set).toHaveBeenCalledWith("analytics_enabled", true)
     expect(store.save).toHaveBeenCalledTimes(1)
     expect(store.data.antiAiTelemetryConsent).toBe(true)
     expect(store.get).not.toHaveBeenCalledWith("antiAiTelemetryConsent")
     expect(store.set).not.toHaveBeenCalledWith("antiAiTelemetryConsent", expect.anything())
-    expect(await mod.isAnalyticsEnabled()).toBe(false)
-
-    // Even when antiAiTelemetryConsent is false, analytics_enabled remains independent.
-    store.data.antiAiTelemetryConsent = false
-    await mod.setAnalyticsEnabled(true)
-    expect(store.data.analytics_enabled).toBe(true)
-    expect(store.data.antiAiTelemetryConsent).toBe(false)
     expect(await mod.isAnalyticsEnabled()).toBe(true)
+
+    // Even when antiAiTelemetryConsent stays false, explicit opt-in/opt-out works independently.
+    store.data.antiAiTelemetryConsent = false
+    await mod.setAnalyticsEnabled(false)
+    expect(store.data.analytics_enabled).toBe(false)
+    expect(store.data.antiAiTelemetryConsent).toBe(false)
+    expect(await mod.isAnalyticsEnabled()).toBe(false)
   })
 
-  it("isAnalyticsEnabled defaults to true when store fails", async () => {
+  it("isAnalyticsEnabled defaults to false when store fails", async () => {
     mocks.getStore.mockRejectedValue(new Error("store broken"))
     const mod = await reimport()
-    await expect(mod.isAnalyticsEnabled()).resolves.toBe(true)
+    await expect(mod.isAnalyticsEnabled()).resolves.toBe(false)
+  })
+
+  it("initAnalytics is a no-op when analytics_enabled is unset", async () => {
+    vi.useFakeTimers()
+    const store = makeMemoryStore({})
+    mocks.getStore.mockResolvedValue(store)
+    mocks.isTauri.mockReturnValue(false)
+    const { setIntervalSpy, addEventListenerSpy } = installFakeTimerWindow()
+
+    const mod = await reimport()
+    await mod.initAnalytics()
+
+    expect(fetchSpy).not.toHaveBeenCalled()
+    expect(store.get).not.toHaveBeenCalledWith("analytics_device_uuid")
+    expect(setIntervalSpy).not.toHaveBeenCalled()
+    expect(addEventListenerSpy).not.toHaveBeenCalled()
   })
 
   it("initAnalytics is a no-op when analytics_enabled is false", async () => {
@@ -312,7 +330,7 @@ describe("analytics opt-out, isolation & immediate teardown", () => {
 
   it("stops heartbeat timer and removes beforeunload listener immediately on disable (fake timers)", async () => {
     vi.useFakeTimers()
-    const store = makeMemoryStore({ analytics_device_uuid: "uuid-1" })
+    const store = makeMemoryStore({ analytics_device_uuid: "uuid-1", analytics_enabled: true })
     mocks.getStore.mockResolvedValue(store)
     mocks.isTauri.mockReturnValue(false)
     fetchSpy.mockResolvedValue(new Response(null, { status: 200 }))
@@ -380,7 +398,7 @@ describe("analytics opt-out, isolation & immediate teardown", () => {
 
   it("is idempotent across repeated disable/enable cycles without duplicating timers or listeners", async () => {
     vi.useFakeTimers()
-    const store = makeMemoryStore({ analytics_device_uuid: "uuid-idem" })
+    const store = makeMemoryStore({ analytics_device_uuid: "uuid-idem", analytics_enabled: true })
     mocks.getStore.mockResolvedValue(store)
     mocks.isTauri.mockReturnValue(false)
     fetchSpy.mockResolvedValue(new Response(null, { status: 200 }))
@@ -665,7 +683,7 @@ describe("analytics opt-out, isolation & immediate teardown", () => {
 
   it("aborts stale initAnalytics after pending /open resolves following stopAnalytics + re-enable", async () => {
     vi.useFakeTimers()
-    const store = makeMemoryStore({ analytics_device_uuid: "uuid-reopen" })
+    const store = makeMemoryStore({ analytics_device_uuid: "uuid-reopen", analytics_enabled: true })
     mocks.getStore.mockResolvedValue(store)
     mocks.isTauri.mockReturnValue(false)
 
@@ -704,7 +722,7 @@ describe("analytics opt-out, isolation & immediate teardown", () => {
 
   it("ignores stale Tauri dynamic import and stale timer/beforeunload callbacks after epoch advance", async () => {
     vi.useFakeTimers()
-    const store = makeMemoryStore({ analytics_device_uuid: "uuid-tauri-race" })
+    const store = makeMemoryStore({ analytics_device_uuid: "uuid-tauri-race", analytics_enabled: true })
     mocks.getStore.mockResolvedValue(store)
 
     const importGate = createDeferred<void>()
