@@ -66,7 +66,6 @@ import type { loadPersistedCommunitySummaries as loadPersistedCommunitySummaries
 // （truth_fold_drift ← IMP-06 采样 / hard_injection_budget_usage ← pack.hardInjectUsage /
 // gap_report_rate ← pack.gaps 计数；两评测 gate 项显式 N/A 保留，不伪造）。
 import { collectKbMetricsLive } from "./kb-observability"
-import { sanitizeContextWithFirewall } from "./context-firewall"
 // S2a (roadmap): 四维反查组合导入 — related-chapters 是独立纯函数模块,
 // context-engine 负责组合进 ContextPack (不平行实现, 与 searchRelevantContentUnified 互补)。
 import {
@@ -81,7 +80,7 @@ import { bookRulesToPromptFragment, normalizeBookRules } from "./book-rules"
 import { } from "./chapter-utils"
 // P1-IMP-13 (A1a): reference-binding 素材用途绑定进 ContextPack（additive
 // pack.referenceBindings，零绑定字节级不变）。
-import { loadReferenceBindings, bindingsToContextText } from "./reference-binding"
+import { loadSanitizedReferenceBindings } from "./reference-binding"
 // T25 (A-04.4/F-13): canon 三源并行 — 源2 走 T14 投影读出口（canon_migration ≥ dual
 // 时启用；默认仍走折叠路径），源3 走 T27b 技法离线编译（runtime 唯一合法入口）。
 import { } from "./canon-graph-client"
@@ -396,21 +395,7 @@ async function buildContextPackUnlocked(
   // P1-IMP-13 (A1a) + R2-W06 IC-02: reference-binding 素材用途绑定注入
   let referenceBindingsText = ""
   try {
-    const bindingStore = await loadReferenceBindings(pp)
-    if (bindingStore) {
-      const rawBindingsText = bindingsToContextText(bindingStore, context.chapterNumber ?? 0)
-      if (rawBindingsText) {
-        const fw = sanitizeContextWithFirewall(rawBindingsText, { sourceType: "external_import" })
-        if (fw.strippedCount > 0 || !fw.allowed) {
-          logger.warn("ContextEngine", "referenceBindings 命中上下文防火墙", {
-            allowed: fw.allowed,
-            strippedCount: fw.strippedCount,
-            flaggedReasons: fw.flaggedReasons,
-          })
-        }
-        referenceBindingsText = fw.allowed ? fw.sanitizedText : ""
-      }
-    }
+    referenceBindingsText = await loadSanitizedReferenceBindings(pp, context.chapterNumber ?? 0)
   } catch (error) {
     logDegradation("reference bindings load failed, skipping injection", error, { sourceFailed: true })
     pack.gaps.push({
@@ -472,11 +457,7 @@ async function buildContextPackUnlocked(
   }
   pack.kbMetrics = await collectKbMetricsLive({
     projectPath: pp,
-    sources: {
-      truthFoldDrift: driftSample ? driftSample.driftCount : null,
-      hardInjectionBudgetUsage: pack.hardInjectUsage ? pack.hardInjectUsage.ratio : null,
-      gapReportRate: pack.gaps?.length ?? null,
-    },
+    sources: { truthFoldDrift: driftSample ? driftSample.driftCount : null, hardInjectionBudgetUsage: pack.hardInjectUsage ? pack.hardInjectUsage.ratio : null, gapReportRate: pack.gaps?.length ?? null },
   })
   return pack
 }

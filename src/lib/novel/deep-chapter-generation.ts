@@ -341,7 +341,7 @@ export const DEFAULT_DEEP_CHAPTER_DEPS: DeepChapterGenerationDeps = {
 // 外部 import 路径不变（route-shell.spec / b-improvements 零改动）。
 import {
   buildDeepChapterRouteRuntime,
-  computeStepDigest,
+  computeStepDigest, scheduleMergedStepDigest,
   resolveNextStageViaRoute,
   resolveRoleModel,
   selectRouteStageConfig,
@@ -694,23 +694,7 @@ export async function runDeepChapterGeneration(
     // T07 × T09 step_digest：基于 checkpoint-digest 计算当前步骤幂等摘要（落 status.json 用）。
     const stepDigest = await computeStepDigest(routeInstruction.action, routeRuntime)
     // DEBT-20260820-01 + W5-1：先读取完整 NovelSessionStatus 再经 statusMerger 整快照回写，避免覆盖其他字段
-    if (statusMerger) {
-      const currentStatus = await loadNovelSessionStatus(input.projectPath).catch(() => null)
-      if (currentStatus) {
-        await statusMerger.schedule(
-          JSON.stringify(
-            {
-              ...currentStatus,
-              step_digest: stepDigest,
-              updated_at: new Date().toISOString(),
-            },
-            null,
-            2,
-          ),
-          "non_critical",
-        )
-      }
-    }
+    if (statusMerger) await scheduleMergedStepDigest(statusMerger, loadNovelSessionStatus, input.projectPath, stepDigest)
     // T33 角色绑定：按 route() 裁定的角色取真实 per-role 模型（未配置角色模型时
     // 回退写作模型，与旧行为位级等价）。内容角色会真正接管本次内容阶段的执行
     // 模型（selectRouteStageConfig）；审阅类角色仍由 review-adapter 解析，避免

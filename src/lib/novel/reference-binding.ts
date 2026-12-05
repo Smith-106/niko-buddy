@@ -12,6 +12,8 @@
  */
 
 import { createAtomicJsonStore } from "./projection-store"
+import { sanitizeContextWithFirewall } from "./context-firewall"
+import { logger } from "@/lib/utils"
 
 export interface ReferenceBinding {
   materialId: string
@@ -105,4 +107,24 @@ export function bindingsToContextText(
       return `- ${guard}素材 ${b.materialId}：用途 ${b.uses.join("、")}${note}`
     })
     .join("\n")
+}
+
+/** W5-1：读取指定章节的素材引用绑定并通过 external_import 上下文防火墙清洗。 */
+export async function loadSanitizedReferenceBindings(
+  projectPath: string,
+  chapter: number,
+): Promise<string> {
+  const bindingStore = await loadReferenceBindings(projectPath)
+  if (!bindingStore) return ""
+  const rawBindingsText = bindingsToContextText(bindingStore, chapter)
+  if (!rawBindingsText) return ""
+  const fw = sanitizeContextWithFirewall(rawBindingsText, { sourceType: "external_import" })
+  if (fw.strippedCount > 0 || !fw.allowed) {
+    logger.warn("ContextEngine", "referenceBindings 命中上下文防火墙", {
+      allowed: fw.allowed,
+      strippedCount: fw.strippedCount,
+      flaggedReasons: fw.flaggedReasons,
+    })
+  }
+  return fw.allowed ? fw.sanitizedText : ""
 }

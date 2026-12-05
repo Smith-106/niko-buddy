@@ -418,3 +418,18 @@ export function resolveNextStageViaRoute(
 export async function computeStepDigest(stageLabel: string, payload: unknown): Promise<string> {
   return computeCheckpointDigestOf({ stage: stageLabel, payload })
 }
+
+/** W5-1：先读取完整 status.json 再合并 step_digest 整快照提交 merger，避免局部写入覆盖既有字段。 */
+export async function scheduleMergedStepDigest<T extends object>(
+  statusMerger: { schedule: (content: string, priority: "non_critical") => Promise<unknown> },
+  loadStatus: (projectPath: string) => Promise<T | null>,
+  projectPath: string,
+  stepDigest: string,
+): Promise<void> {
+  const currentStatus = await loadStatus(projectPath).catch(() => null)
+  if (!currentStatus) return
+  await statusMerger.schedule(
+    JSON.stringify({ ...currentStatus, step_digest: stepDigest, updated_at: new Date().toISOString() }, null, 2),
+    "non_critical",
+  )
+}

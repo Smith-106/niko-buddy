@@ -249,11 +249,7 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
     let committed: ChapterSnapshot
     try {
       committed = await saveSnapshot(pp, current ? materializeNextCurrentSnapshot(candidate, current.snapshot) : candidate)
-      const draftText = sourceRead ? (sourceRead.body ?? sourceRead.originalContent) : undefined
-      await saveChapterIngestOutput(pp, committed, {
-        title: typeof fm.title === "string" ? fm.title : undefined,
-        ...(draftText !== undefined ? { draftText } : {}),
-      })
+      await saveChapterIngestOutput(pp, committed, buildIngestOutputOptions(fm.title, sourceRead))
     } catch (error) {
       await onPersistenceFailure?.(toErrorMessage(error))
       throw error
@@ -365,4 +361,16 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
     : null
 
   return { status: "committed", snapshot: committedSnapshot, canonOutcome, sourceBinding, receipt, factsStoreFailed }
+}
+
+/** 构造 saveChapterIngestOutput 选项（保留原始章节正文供物理属性提取，满足函数体积棘轮）。 */
+function buildIngestOutputOptions(
+  title: unknown,
+  sourceRead?: IngestSourceRead | null,
+): { title?: string; draftText?: string } {
+  const draftText = sourceRead ? (sourceRead.body ?? sourceRead.originalContent) : undefined
+  return {
+    title: typeof title === "string" ? title : undefined,
+    ...(draftText !== undefined ? { draftText } : {}),
+  }
 }
