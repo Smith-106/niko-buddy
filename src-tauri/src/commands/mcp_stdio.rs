@@ -1,21 +1,25 @@
-use std::collections::{BTreeMap, HashMap};
-#[cfg(windows)]
-use std::ffi::{OsStr, OsString};
-#[cfg(windows)]
-use std::path::Component;
-use std::path::{Path, PathBuf};
+use std::collections::HashMap;
+use std::path::Path;
+#[cfg(not(windows))]
+use std::path::PathBuf;
 use std::process::Stdio;
 use std::sync::Arc;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tauri::{Manager, State};
+use tauri::State;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
+use super::mcp_stdio_registry::{
+    canonical_sorted_env, compute_mcp_tuple_sha256, compute_resolved_launch_tuple_sha256,
+    format_register_dialog_message, is_tuple_registered, list_registered_mcp_stdio,
+    mcp_stdio_registry_path, normalize_optional_cwd, register_mcp_stdio_with_confirm,
+    resolve_launch_spec, unregister_mcp_stdio_in_registry,
+};
 use super::mcp_stdio_stderr::{
     format_mcp_error_with_stderr, read_line_bounded, spawn_stderr_capture, McpStderrCapture,
 };
@@ -25,18 +29,6 @@ const MAX_MCP_STDIO_LINE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_MCP_STDIO_CHILDREN: usize = 16;
 const MAX_MCP_STDIO_TIMEOUT_MS: u64 = 300_000;
 const MAX_MCP_STDIO_WRITE_BYTES: usize = 4 * 1024 * 1024;
-const MCP_STDIO_REGISTRY_VERSION: u32 = 1;
-const MCP_STDIO_INTERNAL_DIR: &str = ".rust-internal";
-const MCP_STDIO_REGISTRY_FILE: &str = "mcp-stdio-registry.json";
-
-static REGISTRY_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn default_registry_version() -> u32 {
-    MCP_STDIO_REGISTRY_VERSION
-}
-
-#[cfg(windows)]
-const MAX_CMD_SHIM_INSPECT_BYTES: u64 = 64 * 1024;
 
 #[derive(Default)]
 pub struct McpStdioState {
@@ -66,10 +58,10 @@ struct McpChildProcess {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct McpStdioSpawnOptions {
-    command: String,
-    args: Option<Vec<String>>,
-    cwd: Option<String>,
-    env: Option<HashMap<String, String>>,
+    pub(super) command: String,
+    pub(super) args: Option<Vec<String>>,
+    pub(super) cwd: Option<String>,
+    pub(super) env: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -84,21 +76,6 @@ pub struct McpStdioRegisteredEntry {
     pub env_keys: Vec<String>,
     #[serde(alias = "registeredAt")]
     pub registered_at: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-struct McpStdioRegistryFile {
-    #[serde(default = "default_registry_version")]
-    version: u32,
-    #[serde(default)]
-    entries: Vec<McpStdioRegisteredEntry>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-enum PersistedMcpStdioRegistry {
-    Versioned(McpStdioRegistryFile),
-    LegacyList(Vec<McpStdioRegisteredEntry>),
 }
 
 fn suppress_windows_console(_cmd: &mut Command) {
@@ -147,7 +124,7 @@ const FORBIDDEN_SPAWN_ENV_KEYS: [&str; 20] = [
 const FORBIDDEN_SPAWN_ENV_PREFIXES: [&str; 3] = ["DYLD_", "PYTHON", "BASH_FUNC_"];
 
 /// 校验子进程环境变量：拒空 key、非法字符与进程劫持类环境变量，且错误消息绝不回显 value。
-fn validate_spawn_env(env: &HashMap<String, String>) -> Result<(), String> {
+pub(super) fn validate_spawn_env(env: &HashMap<String, String>) -> Result<(), String> {
     for (key, value) in env {
         let trimmed_key = key.trim();
         if trimmed_key.is_empty() {
@@ -175,7 +152,7 @@ fn validate_spawn_env(env: &HashMap<String, String>) -> Result<(), String> {
     Ok(())
 }
 
-fn check_resolved_program_gate(program: &Path) -> Result<(), String> {
+pub(super) fn check_resolved_program_gate(program: &Path) -> Result<(), String> {
     let resolved_program = program.to_string_lossy();
     if crate::agent_gate::is_protected_target(&resolved_program) {
         let resolved_gate = crate::agent_gate::gate_authorize(
@@ -197,7 +174,7 @@ fn clamp_mcp_read_timeout_ms(timeout_ms: Option<u64>) -> u64 {
 }
 
 #[cfg(not(windows))]
-fn resolve_unix_executable(command: &str, cwd: &Path) -> Result<PathBuf, String> {
+pub(super) fn resolve_unix_executable(command: &str, cwd: &Path) -> Result<PathBuf, String> {
     let cmd_path = Path::new(command);
     let resolved = if command.contains('/') {
         let candidate = if cmd_path.is_absolute() {
@@ -219,7 +196,7 @@ fn resolve_unix_executable(command: &str, cwd: &Path) -> Result<PathBuf, String>
         .map_err(|e| format!("MCP 启动失败：无法规范化可执行文件路径 `{command}`：{e}"))
 }
 
-fn validate_spawn_inputs<'a>(
+pub(super) fn validate_spawn_inputs<'a>(
     command: &'a str,
     args: &[String],
     cwd: Option<&'a str>,
@@ -304,445 +281,6 @@ fn build_mcp_gate_target(command: &str, args: &[String], cwd: Option<&str>) -> S
     format!("mcp-stdio/{label}#req={hex}")
 }
 
-#[cfg(windows)]
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct WindowsLaunchSpec {
-    program: PathBuf,
-    shim: Option<PathBuf>,
-    args: Vec<String>,
-}
-
-#[cfg(windows)]
-fn normalized_windows_leaf_name(raw: &str) -> String {
-    let normalized = raw.trim().replace('\\', "/");
-    let file_name = normalized.rsplit('/').next().unwrap_or(&normalized);
-    // 先剥离前导盘符前缀（如 `C:cmd.exe`），再按 `:` 剥离 NTFS ADS，避免盘符绕过。
-    let without_drive = if file_name.len() >= 2
-        && file_name.as_bytes()[0].is_ascii_alphabetic()
-        && file_name.as_bytes()[1] == b':'
-    {
-        &file_name[2..]
-    } else {
-        file_name
-    };
-    let without_ads = without_drive.split(':').next().unwrap_or(without_drive);
-    without_ads
-        .trim_end_matches(['.', ' '])
-        .to_ascii_lowercase()
-}
-
-#[cfg(windows)]
-fn is_forbidden_windows_shell(command: &str) -> bool {
-    let clean = normalized_windows_leaf_name(command);
-    matches!(clean.as_str(), "cmd" | "cmd.exe" | "command.com")
-}
-
-#[cfg(windows)]
-fn is_batch_extension(path: &Path) -> bool {
-    let clean = normalized_windows_leaf_name(&path.to_string_lossy());
-    clean.ends_with(".cmd") || clean.ends_with(".bat")
-}
-
-/// 无法拆包的 `.cmd`/`.bat` 禁止包含 cmd.exe 元字符及控制字符，防止批处理参数注入。
-#[cfg(windows)]
-fn reject_windows_batch_metachars(value: &str, label: &str) -> Result<(), String> {
-    const FORBIDDEN: [char; 12] = ['&', '|', '<', '>', '^', '%', '!', '"', '(', ')', ';', '`'];
-    if let Some(ch) = value
-        .chars()
-        .find(|ch| ch.is_control() || FORBIDDEN.contains(ch))
-    {
-        return Err(format!(
-            "MCP 启动失败：{label} 包含批处理禁用字符（{ch:?}）"
-        ));
-    }
-    Ok(())
-}
-
-#[cfg(windows)]
-fn build_windows_search_paths() -> Option<OsString> {
-    let base_path = std::env::var_os("PATH");
-
-    let mut dirs: Vec<PathBuf> = base_path
-        .as_deref()
-        .map(|p| std::env::split_paths(p).collect())
-        .unwrap_or_default();
-
-    let app_data = std::env::var_os("APPDATA").map(PathBuf::from);
-    let user_profile = std::env::var_os("USERPROFILE").map(PathBuf::from);
-
-    let npm_dir = app_data
-        .map(|dir| dir.join("npm"))
-        .or_else(|| user_profile.map(|dir| dir.join("AppData").join("Roaming").join("npm")))
-        .filter(|dir| dir.is_dir());
-
-    if let Some(npm_dir) = npm_dir {
-        let npm_lower = npm_dir.to_string_lossy().to_ascii_lowercase();
-        let already_present = dirs
-            .iter()
-            .any(|d| d.to_string_lossy().to_ascii_lowercase() == npm_lower);
-        if !already_present {
-            dirs.push(npm_dir);
-        }
-    }
-
-    if dirs.is_empty() {
-        None
-    } else {
-        std::env::join_paths(dirs).ok()
-    }
-}
-
-#[cfg(windows)]
-struct ResolvedWindowsExecutable {
-    original: PathBuf,
-    canonical: PathBuf,
-}
-
-#[cfg(windows)]
-fn resolve_windows_executable(
-    command: &str,
-    search_paths: Option<&OsStr>,
-    cwd: &Path,
-) -> Result<ResolvedWindowsExecutable, String> {
-    if is_forbidden_windows_shell(command) {
-        return Err(
-            "MCP 启动失败：禁止直接调用 Windows 命令行解释器（cmd / command.com）".to_string(),
-        );
-    }
-
-    let cmd_path = Path::new(command);
-    // 显式拒绝盘符相对路径（如 `C:tool.exe`），防止依赖进程隐式每盘当前目录。
-    if !cmd_path.is_absolute() && matches!(cmd_path.components().next(), Some(Component::Prefix(_)))
-    {
-        return Err(format!(
-            "MCP 启动失败：禁止使用 Windows 盘符相对路径 `{command}`"
-        ));
-    }
-
-    // 拒绝普通路径段含 NTFS ADS (`:`) 或 Windows 自动剥离的尾部 `.` / 空格（如 `.cmd.` / `.cmd .` / `.cmd::$DATA`）。
-    for comp in cmd_path.components() {
-        if let Component::Normal(seg) = comp {
-            let seg_str = seg.to_string_lossy();
-            if seg_str.contains(':') || seg_str.ends_with('.') || seg_str.ends_with(' ') {
-                return Err(format!(
-                    "MCP 启动失败：命令路径段 `{seg_str}` 包含非法 NTFS 数据流或尾部点/空格"
-                ));
-            }
-        }
-    }
-
-    let has_path_sep = command.contains('\\') || command.contains('/');
-    let has_explicit_ext = cmd_path.extension().is_some();
-
-    let resolved = if has_explicit_ext {
-        if has_path_sep {
-            let candidate = if cmd_path.is_absolute() {
-                cmd_path.to_path_buf()
-            } else {
-                cwd.join(cmd_path)
-            };
-            if candidate.is_file() {
-                candidate
-            } else {
-                which::which_in(command, search_paths, cwd)
-                    .map_err(|_| format!("MCP 启动失败：找不到可执行文件 `{command}`"))?
-            }
-        } else {
-            which::which_in(command, search_paths, cwd)
-                .map_err(|_| format!("MCP 启动失败：在 PATH 中找不到 `{command}`"))?
-        }
-    } else {
-        // 优先直接可执行文件（.exe / .com），其次才落到 .cmd / .bat。
-        let mut found = None;
-        for ext in ["exe", "com", "cmd", "bat"] {
-            let candidate_name = format!("{command}.{ext}");
-            if has_path_sep {
-                let candidate_path = if cmd_path.is_absolute() {
-                    PathBuf::from(&candidate_name)
-                } else {
-                    cwd.join(&candidate_name)
-                };
-                if candidate_path.is_file() {
-                    found = Some(candidate_path);
-                    break;
-                }
-            } else if let Ok(path) = which::which_in(&candidate_name, search_paths, cwd) {
-                found = Some(path);
-                break;
-            }
-        }
-        if let Some(path) = found {
-            path
-        } else if has_path_sep {
-            let candidate_path = if cmd_path.is_absolute() {
-                cmd_path.to_path_buf()
-            } else {
-                cwd.join(cmd_path)
-            };
-            if candidate_path.is_file() {
-                candidate_path
-            } else {
-                which::which_in(command, search_paths, cwd)
-                    .map_err(|_| format!("MCP 启动失败：找不到可执行文件 `{command}`"))?
-            }
-        } else {
-            which::which_in(command, search_paths, cwd)
-                .map_err(|_| format!("MCP 启动失败：在 PATH 中找不到 `{command}`"))?
-        }
-    };
-
-    // 安全不变量（STD-005）：canonicalize 失败必须 fail-closed 拒收，绝不回退到未规范化路径。
-    let canonical = std::fs::canonicalize(&resolved)
-        .map(|canon| crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&canon))
-        .map_err(|e| {
-            format!(
-                "MCP 启动失败：无法规范化可执行文件路径 `{}`：{e}",
-                resolved.display()
-            )
-        })?;
-
-    if is_forbidden_windows_shell(&resolved.to_string_lossy())
-        || is_forbidden_windows_shell(&canonical.to_string_lossy())
-    {
-        return Err(
-            "MCP 启动失败：禁止直接调用 Windows 命令行解释器（cmd / command.com）".to_string(),
-        );
-    }
-    Ok(ResolvedWindowsExecutable {
-        original: resolved,
-        canonical,
-    })
-}
-
-#[cfg(windows)]
-fn ends_with_node_invoker(prefix: &str) -> bool {
-    let lower = prefix.trim_end().to_ascii_lowercase();
-    for invoker in [
-        "\"%_prog%\"",
-        "\"%~dp0\\node.exe\"",
-        "\"%~dp0/node.exe\"",
-        "\"%~dp0node.exe\"",
-        "\"%dp0%\\node.exe\"",
-        "\"%dp0%/node.exe\"",
-        "\"%dp0%node.exe\"",
-        "\"node.exe\"",
-        "\"node\"",
-        "node.exe",
-        "node",
-    ] {
-        if let Some(before) = lower.strip_suffix(invoker) {
-            if before.is_empty()
-                || before
-                    .chars()
-                    .last()
-                    .is_some_and(|ch| ch.is_ascii_whitespace() || ch == '&' || ch == '|')
-            {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-#[cfg(windows)]
-fn strip_cmd_shim_dp0_prefix(token: &str) -> Option<&str> {
-    let lower = token.to_ascii_lowercase();
-    for prefix in ["%dp0%\\", "%dp0%/", "%dp0%", "%~dp0\\", "%~dp0/", "%~dp0"] {
-        if lower.starts_with(prefix) {
-            let rest = token[prefix.len()..].trim_start_matches(['\\', '/']);
-            if !rest.is_empty() {
-                return Some(rest);
-            }
-        }
-    }
-    None
-}
-
-#[cfg(windows)]
-fn parse_npm_cmd_shim_script(content: &str) -> Option<String> {
-    for raw_line in content.lines() {
-        let line = raw_line.trim();
-        let Some(before_star) = line.strip_suffix("%*") else {
-            continue;
-        };
-        if !before_star
-            .chars()
-            .last()
-            .is_some_and(|ch| ch.is_ascii_whitespace())
-        {
-            continue;
-        }
-        let before_args = before_star.trim_end();
-        let Some(without_end_quote) = before_args.strip_suffix('"') else {
-            continue;
-        };
-        let Some(open_quote_idx) = without_end_quote.rfind('"') else {
-            continue;
-        };
-        let script_token = &without_end_quote[open_quote_idx + 1..];
-        let before_script = without_end_quote[..open_quote_idx].trim_end();
-        if !ends_with_node_invoker(before_script) {
-            continue;
-        }
-        if let Some(rel) = strip_cmd_shim_dp0_prefix(script_token) {
-            return Some(rel.to_string());
-        }
-    }
-    None
-}
-
-#[cfg(windows)]
-fn validate_unpacked_js_script(shim_dir: &Path, rel_path: &str) -> Option<PathBuf> {
-    let trimmed = rel_path.trim();
-    if trimmed.is_empty()
-        || trimmed.chars().any(|c| c.is_control())
-        || trimmed.contains(['%', '"', ':', '*', '?', '<', '>', '|'])
-    {
-        return None;
-    }
-    let rel = Path::new(trimmed);
-    if rel.is_absolute()
-        || rel.has_root()
-        || rel.components().any(|c| {
-            matches!(
-                c,
-                Component::ParentDir | Component::RootDir | Component::Prefix(_)
-            )
-        })
-    {
-        return None;
-    }
-    let ext = rel.extension().and_then(|e| e.to_str())?;
-    if !matches!(ext.to_ascii_lowercase().as_str(), "js" | "cjs" | "mjs") {
-        return None;
-    }
-    let canon_dir = std::fs::canonicalize(shim_dir).ok()?;
-    let candidate = shim_dir.join(rel);
-    let meta = std::fs::symlink_metadata(&candidate).ok()?;
-    if meta.file_type().is_symlink() || !meta.is_file() {
-        return None;
-    }
-    let canon_script = std::fs::canonicalize(&candidate).ok()?;
-    if !canon_script.starts_with(&canon_dir) {
-        return None;
-    }
-    if crate::agent_gate::is_protected_target(&canon_script.to_string_lossy()) {
-        return None;
-    }
-    Some(canon_script)
-}
-
-#[cfg(windows)]
-fn find_windows_node_exe(
-    shim_dir: &Path,
-    search_paths: Option<&OsStr>,
-    cwd: &Path,
-) -> Option<PathBuf> {
-    let candidate = {
-        let sibling = shim_dir.join("node.exe");
-        if sibling.is_file() {
-            sibling
-        } else {
-            which::which_in("node.exe", search_paths, cwd).ok()?
-        }
-    };
-    if !candidate.is_file() {
-        return None;
-    }
-    // 安全不变量（STD-005）：node.exe canonicalize 失败必须 fail-closed 返回 None。
-    let canonical = std::fs::canonicalize(&candidate)
-        .ok()
-        .map(|canon| crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&canon))?;
-    if is_forbidden_windows_shell(&candidate.to_string_lossy())
-        || is_forbidden_windows_shell(&canonical.to_string_lossy())
-        || is_batch_extension(&candidate)
-        || is_batch_extension(&canonical)
-    {
-        return None;
-    }
-    Some(canonical)
-}
-
-#[cfg(windows)]
-fn try_unpack_windows_npm_shim(
-    batch_path: &Path,
-    args: &[String],
-    search_paths: Option<&OsStr>,
-    cwd: &Path,
-) -> Option<WindowsLaunchSpec> {
-    let shim_canon = std::fs::canonicalize(batch_path)
-        .ok()
-        .map(|p| crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&p))?;
-    let shim_dir = batch_path.parent()?;
-    let file_name_lower = batch_path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .map(|s| s.to_ascii_lowercase())
-        .unwrap_or_default();
-
-    let mut script_canon = if file_name_lower == "npx.cmd" {
-        validate_unpacked_js_script(shim_dir, r"node_modules\npm\bin\npx-cli.js")
-    } else if file_name_lower == "npm.cmd" {
-        validate_unpacked_js_script(shim_dir, r"node_modules\npm\bin\npm-cli.js")
-    } else {
-        None
-    };
-
-    if script_canon.is_none() {
-        let meta = std::fs::metadata(batch_path).ok()?;
-        if meta.len() <= MAX_CMD_SHIM_INSPECT_BYTES {
-            let content = std::fs::read_to_string(batch_path).ok()?;
-            if let Some(rel_script) = parse_npm_cmd_shim_script(&content) {
-                script_canon = validate_unpacked_js_script(shim_dir, &rel_script);
-            }
-        }
-    }
-
-    let script_canon = script_canon?;
-    let node_exe = find_windows_node_exe(shim_dir, search_paths, cwd)?;
-    let script_arg = crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&script_canon)
-        .to_string_lossy()
-        .into_owned();
-    let mut launch_args = Vec::with_capacity(args.len() + 1);
-    launch_args.push(script_arg);
-    launch_args.extend(args.iter().cloned());
-    Some(WindowsLaunchSpec {
-        program: node_exe,
-        shim: Some(shim_canon),
-        args: launch_args,
-    })
-}
-
-/// Windows 安全启动解析：绝不手拼 `cmd /c`。
-#[cfg(windows)]
-fn resolve_windows_launch(
-    command: &str,
-    args: &[String],
-    search_paths: Option<&OsStr>,
-    cwd: &Path,
-) -> Result<WindowsLaunchSpec, String> {
-    let resolved = resolve_windows_executable(command, search_paths, cwd)?;
-    if is_batch_extension(&resolved.original) || is_batch_extension(&resolved.canonical) {
-        if let Some(unpacked) =
-            try_unpack_windows_npm_shim(&resolved.canonical, args, search_paths, cwd).or_else(
-                || try_unpack_windows_npm_shim(&resolved.original, args, search_paths, cwd),
-            )
-        {
-            return Ok(unpacked);
-        }
-        reject_windows_batch_metachars(&resolved.original.to_string_lossy(), "批处理路径")?;
-        reject_windows_batch_metachars(&resolved.canonical.to_string_lossy(), "批处理路径")?;
-        for (idx, arg) in args.iter().enumerate() {
-            reject_windows_batch_metachars(arg, &format!("第 {} 个参数", idx + 1))?;
-        }
-    }
-    Ok(WindowsLaunchSpec {
-        program: resolved.canonical,
-        shim: None,
-        args: args.to_vec(),
-    })
-}
-
 fn ensure_child_capacity(active_count: usize) -> Result<(), String> {
     if active_count >= MAX_MCP_STDIO_CHILDREN {
         return Err(format!(
@@ -821,435 +359,6 @@ async fn cleanup_dead_handle(state: &McpStdioState, pid: u32, handle: &Arc<McpCh
     if let Some(dead) = removed {
         let _ = terminate_child_process(&dead).await;
     }
-}
-
-struct ResolvedLaunchSpec {
-    program: PathBuf,
-    shim: Option<PathBuf>,
-    args: Vec<String>,
-}
-
-struct PreparedMcpRegistration {
-    tuple_sha256: String,
-    command: String,
-    program: String,
-    args: Vec<String>,
-    cwd: Option<String>,
-    env_keys: Vec<String>,
-}
-
-fn lock_registry_file() -> std::sync::MutexGuard<'static, ()> {
-    REGISTRY_FILE_LOCK.lock().unwrap_or_else(|poisoned| {
-        log::error!("[mcp_stdio] REGISTRY_FILE_LOCK poisoned; recovering");
-        poisoned.into_inner()
-    })
-}
-
-fn mcp_stdio_registry_path(app: &tauri::AppHandle) -> Result<PathBuf, String> {
-    let dir = app
-        .path()
-        .app_config_dir()
-        .map_err(|e| format!("MCP 登记表路径解析失败：{e}"))?;
-    Ok(dir
-        .join(MCP_STDIO_INTERNAL_DIR)
-        .join(MCP_STDIO_REGISTRY_FILE))
-}
-
-fn normalize_optional_cwd(cwd: Option<&str>) -> Option<String> {
-    let trimmed = cwd.map(str::trim).filter(|s| !s.is_empty())?;
-    let path = match std::fs::canonicalize(trimmed) {
-        Ok(canon) => crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&canon),
-        Err(_) => crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(Path::new(trimmed))
-            .components()
-            .collect::<PathBuf>(),
-    };
-    Some(path.to_string_lossy().into_owned())
-}
-
-fn canonical_sorted_env(env: Option<&HashMap<String, String>>) -> BTreeMap<String, String> {
-    let mut pairs: Vec<(&str, &str, &str)> = env
-        .into_iter()
-        .flat_map(|map| map.iter())
-        .map(|(k, v)| (k.trim(), k.as_str(), v.as_str()))
-        .collect();
-    pairs.sort_unstable();
-    let mut sorted = BTreeMap::new();
-    for (trimmed, _, v) in pairs {
-        sorted.insert(trimmed.to_string(), v.to_string());
-    }
-    sorted
-}
-
-fn update_length_prefixed(hasher: &mut Sha256, bytes: &[u8]) {
-    hasher.update((bytes.len() as u64).to_le_bytes());
-    hasher.update(bytes);
-}
-
-/// 计算 MCP 启动配置元组的规范化 SHA-256 指纹。
-///
-/// 安全不变量（STD-005）：除 `command`、`cwd`、`env` 外，必须同时绑定实际执行程序 `program`、
-/// Windows `.cmd`/`.bat` 拆包前的规范化 `shim` 路径（若有）与拆包后的实际 `launch_args`（如首参 JS 脚本），
-/// 防止替换 `.cmd` 内容或目标脚本后仍命中旧登记指纹。
-fn compute_mcp_tuple_sha256(
-    command: &str,
-    program: &str,
-    shim: Option<&str>,
-    launch_args: &[String],
-    cwd: Option<&str>,
-    sorted_env: &BTreeMap<String, String>,
-) -> String {
-    let mut hasher = Sha256::new();
-    update_length_prefixed(&mut hasher, b"mcp-stdio-tuple-v2");
-    update_length_prefixed(&mut hasher, command.as_bytes());
-    update_length_prefixed(&mut hasher, program.as_bytes());
-    match shim {
-        Some(shim_path) => {
-            hasher.update([1u8]);
-            update_length_prefixed(&mut hasher, shim_path.as_bytes());
-        }
-        None => {
-            hasher.update([0u8]);
-        }
-    }
-    hasher.update((launch_args.len() as u64).to_le_bytes());
-    for arg in launch_args {
-        update_length_prefixed(&mut hasher, arg.as_bytes());
-    }
-    match cwd {
-        Some(dir) => {
-            hasher.update([1u8]);
-            update_length_prefixed(&mut hasher, dir.as_bytes());
-        }
-        None => {
-            hasher.update([0u8]);
-        }
-    }
-    hasher.update((sorted_env.len() as u64).to_le_bytes());
-    for (k, v) in sorted_env {
-        update_length_prefixed(&mut hasher, k.as_bytes());
-        update_length_prefixed(&mut hasher, v.as_bytes());
-    }
-    let digest = hasher.finalize();
-    digest.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-fn compute_resolved_launch_tuple_sha256(
-    command: &str,
-    spec: &ResolvedLaunchSpec,
-    cwd: Option<&str>,
-    sorted_env: &BTreeMap<String, String>,
-) -> (String, String) {
-    let program = canonical_program_string(&spec.program);
-    let shim = spec.shim.as_deref().map(canonical_program_string);
-    let tuple_sha256 = compute_mcp_tuple_sha256(
-        command,
-        &program,
-        shim.as_deref(),
-        &spec.args,
-        cwd,
-        sorted_env,
-    );
-    (program, tuple_sha256)
-}
-
-fn resolve_launch_spec(
-    command: &str,
-    args: &[String],
-    cwd: Option<&str>,
-) -> Result<ResolvedLaunchSpec, String> {
-    let effective_cwd = cwd.map(Path::new).unwrap_or_else(|| Path::new("."));
-    #[cfg(windows)]
-    {
-        let search_paths = build_windows_search_paths();
-        let spec = resolve_windows_launch(command, args, search_paths.as_deref(), effective_cwd)?;
-        Ok(ResolvedLaunchSpec {
-            program: spec.program,
-            shim: spec.shim,
-            args: spec.args,
-        })
-    }
-    #[cfg(not(windows))]
-    {
-        let canonical = resolve_unix_executable(command, effective_cwd)?;
-        Ok(ResolvedLaunchSpec {
-            program: canonical,
-            shim: None,
-            args: args.to_vec(),
-        })
-    }
-}
-
-fn canonical_program_string(program: &Path) -> String {
-    crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(program)
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn load_registry_entries_locked(
-    registry_path: &Path,
-) -> Result<Vec<McpStdioRegisteredEntry>, String> {
-    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
-    match std::fs::symlink_metadata(registry_path) {
-        Ok(meta) => {
-            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
-                return Err(format!(
-                    "MCP 登记表路径禁止使用符号链接或重解析点：{}",
-                    registry_path.display()
-                ));
-            }
-        }
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => {
-            return Err(format!("MCP 登记表元数据读取失败：{e}"));
-        }
-    }
-
-    let raw = match std::fs::read_to_string(registry_path) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(format!("MCP 登记表读取失败：{e}")),
-    };
-    if raw.trim().is_empty() {
-        return Ok(Vec::new());
-    }
-    let parsed: PersistedMcpStdioRegistry =
-        serde_json::from_str(&raw).map_err(|e| format!("MCP 登记表解析失败：{e}"))?;
-    let entries = match parsed {
-        PersistedMcpStdioRegistry::Versioned(file) => file.entries,
-        PersistedMcpStdioRegistry::LegacyList(entries) => entries,
-    };
-    Ok(entries)
-}
-
-fn save_registry_entries_locked(
-    registry_path: &Path,
-    entries: &[McpStdioRegisteredEntry],
-) -> Result<(), String> {
-    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
-    if let Some(parent) = registry_path.parent() {
-        crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(parent, None)?;
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("MCP 登记表目录创建失败（{}）：{e}", parent.display()))?;
-    }
-    crate::agent_gate_policy::assert_no_symlink_or_reparse_in_scope(registry_path, None)?;
-    if let Ok(meta) = std::fs::symlink_metadata(registry_path) {
-        if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
-            return Err(format!(
-                "MCP 登记表路径禁止使用符号链接或重解析点：{}",
-                registry_path.display()
-            ));
-        }
-    }
-    let payload = McpStdioRegistryFile {
-        version: MCP_STDIO_REGISTRY_VERSION,
-        entries: entries.to_vec(),
-    };
-    let mut serialized =
-        serde_json::to_string_pretty(&payload).map_err(|e| format!("MCP 登记表序列化失败：{e}"))?;
-    serialized.push('\n');
-    crate::commands::fs::write_atomic_physical_bytes(registry_path, serialized.as_bytes())
-}
-
-fn list_registered_mcp_stdio(registry_path: &Path) -> Result<Vec<McpStdioRegisteredEntry>, String> {
-    let _guard = lock_registry_file();
-    load_registry_entries_locked(registry_path)
-}
-
-fn is_tuple_registered(registry_path: &Path, tuple_sha256: &str) -> Result<bool, String> {
-    let _guard = lock_registry_file();
-    let entries = load_registry_entries_locked(registry_path)?;
-    Ok(entries
-        .iter()
-        .any(|entry| entry.tuple_sha256 == tuple_sha256))
-}
-
-fn upsert_registry_entry(
-    registry_path: &Path,
-    entry: McpStdioRegisteredEntry,
-) -> Result<McpStdioRegisteredEntry, String> {
-    let _guard = lock_registry_file();
-    let mut entries = load_registry_entries_locked(registry_path)?;
-    entries.retain(|existing| existing.tuple_sha256 != entry.tuple_sha256);
-    entries.push(entry.clone());
-    save_registry_entries_locked(registry_path, &entries)?;
-    Ok(entry)
-}
-
-fn prepare_mcp_registration(
-    options: &McpStdioSpawnOptions,
-) -> Result<PreparedMcpRegistration, String> {
-    let args = options.args.clone().unwrap_or_default();
-    let (command, raw_cwd) =
-        validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
-    if let Some(env) = options.env.as_ref() {
-        validate_spawn_env(env)?;
-    }
-
-    check_resolved_program_gate(Path::new(command))?;
-    if let Some(dir) = raw_cwd {
-        check_resolved_program_gate(Path::new(dir))?;
-        if let Ok(canon_dir) = std::fs::canonicalize(dir) {
-            check_resolved_program_gate(&canon_dir)?;
-        }
-    }
-
-    let normalized_cwd = normalize_optional_cwd(raw_cwd);
-    let cwd = normalized_cwd.as_deref();
-    let launch_spec = resolve_launch_spec(command, &args, cwd)?;
-    check_resolved_program_gate(&launch_spec.program)?;
-    if let Some(shim_path) = launch_spec.shim.as_deref() {
-        check_resolved_program_gate(shim_path)?;
-    }
-
-    let sorted_env = canonical_sorted_env(options.env.as_ref());
-    let env_keys: Vec<String> = sorted_env.keys().cloned().collect();
-    let (program, tuple_sha256) =
-        compute_resolved_launch_tuple_sha256(command, &launch_spec, cwd, &sorted_env);
-
-    Ok(PreparedMcpRegistration {
-        tuple_sha256,
-        command: command.to_string(),
-        program,
-        args,
-        cwd: normalized_cwd,
-        env_keys,
-    })
-}
-
-fn format_register_dialog_message(prepared: &PreparedMcpRegistration) -> String {
-    let args_display = if prepared.args.is_empty() {
-        "(无)".to_string()
-    } else {
-        prepared.args.join(" ")
-    };
-    let cwd_display = prepared.cwd.as_deref().unwrap_or("(默认)");
-    let env_display = if prepared.env_keys.is_empty() {
-        "(无)".to_string()
-    } else {
-        prepared.env_keys.join(", ")
-    };
-    let short_hash = prepared
-        .tuple_sha256
-        .get(..12)
-        .unwrap_or(&prepared.tuple_sha256);
-    format!(
-        "即将授权并登记外部 MCP 本地子进程：\n\n\
-        命令：{}\n\
-        解析程序：{}\n\
-        参数：{args_display}\n\
-        工作目录：{cwd_display}\n\
-        环境变量键：{env_display}\n\
-        指纹：{short_hash}...\n\n\
-        仅当您信任该 MCP 服务配置时点击确定。",
-        prepared.command, prepared.program
-    )
-}
-
-async fn register_mcp_stdio_with_confirm<F, Fut>(
-    registry_path: &Path,
-    options: McpStdioSpawnOptions,
-    confirm: F,
-) -> Result<McpStdioRegisteredEntry, String>
-where
-    F: FnOnce(&PreparedMcpRegistration) -> Fut,
-    Fut: std::future::Future<Output = bool>,
-{
-    let prepared = prepare_mcp_registration(&options)?;
-    if !confirm(&prepared).await {
-        return Err("MCP_STDIO_REGISTER_DECLINED: 用户取消了 MCP 子进程登记授权".to_string());
-    }
-    let entry = McpStdioRegisteredEntry {
-        tuple_sha256: prepared.tuple_sha256,
-        command: prepared.command,
-        program: prepared.program,
-        args: prepared.args,
-        cwd: prepared.cwd,
-        env_keys: prepared.env_keys,
-        registered_at: chrono::Utc::now().to_rfc3339(),
-    };
-    upsert_registry_entry(registry_path, entry)
-}
-
-struct OptionsUnregisterMatcher {
-    exact_sha256: Option<String>,
-    command: String,
-    args: Vec<String>,
-    cwd: Option<String>,
-    env_keys: Vec<String>,
-}
-
-fn build_options_unregister_matcher(
-    options: McpStdioSpawnOptions,
-) -> Result<OptionsUnregisterMatcher, String> {
-    let args = options.args.unwrap_or_default();
-    let (command, raw_cwd) =
-        validate_spawn_inputs(&options.command, &args, options.cwd.as_deref())?;
-    if let Some(env) = options.env.as_ref() {
-        validate_spawn_env(env)?;
-    }
-    let normalized_cwd = normalize_optional_cwd(raw_cwd);
-    let cwd = normalized_cwd.as_deref();
-    let sorted_env = canonical_sorted_env(options.env.as_ref());
-    let env_keys: Vec<String> = sorted_env.keys().cloned().collect();
-    let exact_sha256 = resolve_launch_spec(command, &args, cwd)
-        .ok()
-        .map(|spec| compute_resolved_launch_tuple_sha256(command, &spec, cwd, &sorted_env).1);
-    Ok(OptionsUnregisterMatcher {
-        exact_sha256,
-        command: command.to_string(),
-        args,
-        cwd: normalized_cwd,
-        env_keys,
-    })
-}
-
-fn unregister_mcp_stdio_in_registry(
-    registry_path: &Path,
-    tuple_sha256: Option<String>,
-    options: Option<McpStdioSpawnOptions>,
-) -> Result<bool, String> {
-    let clean_hash = tuple_sha256
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_string);
-    let options_matcher = options.map(build_options_unregister_matcher).transpose()?;
-    if clean_hash.is_none() && options_matcher.is_none() {
-        return Err("MCP 注销失败：请提供 tupleSha256 或 options".to_string());
-    }
-
-    let _guard = lock_registry_file();
-    let entries = load_registry_entries_locked(registry_path)?;
-    if entries.is_empty() {
-        return Ok(false);
-    }
-
-    let before_len = entries.len();
-    let remaining: Vec<McpStdioRegisteredEntry> = entries
-        .into_iter()
-        .filter(|entry| {
-            let hash_match = clean_hash
-                .as_ref()
-                .is_some_and(|target_hash| entry.tuple_sha256 == *target_hash);
-            let options_match = options_matcher.as_ref().is_some_and(|matcher| {
-                if let Some(ref exact_hash) = matcher.exact_sha256 {
-                    entry.tuple_sha256 == *exact_hash
-                } else {
-                    entry.command == matcher.command
-                        && entry.args == matcher.args
-                        && entry.cwd == matcher.cwd
-                        && entry.env_keys == matcher.env_keys
-                }
-            });
-            !(hash_match || options_match)
-        })
-        .collect();
-
-    if remaining.len() == before_len {
-        return Ok(false);
-    }
-    save_registry_entries_locked(registry_path, &remaining)?;
-    Ok(true)
 }
 
 #[cfg(test)]
@@ -1551,6 +660,8 @@ pub async fn mcp_stdio_kill(state: State<'_, McpStdioState>, pid: u32) -> Result
 
 #[cfg(test)]
 mod tests {
+    use std::path::PathBuf;
+
     use super::*;
 
     #[test]
@@ -2304,6 +1415,14 @@ mod unix_tests {
 
 #[cfg(all(test, windows))]
 mod windows_tests {
+    use std::collections::BTreeMap;
+    use std::path::PathBuf;
+
+    use crate::commands::mcp_stdio_registry::ResolvedLaunchSpec;
+    use crate::commands::mcp_stdio_windows::{
+        build_windows_search_paths, is_batch_extension, is_forbidden_windows_shell,
+        resolve_windows_launch,
+    };
     use super::*;
 
     struct TempDir(PathBuf);
