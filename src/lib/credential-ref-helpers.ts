@@ -128,7 +128,6 @@ export async function sealApiKeysInObject<T = unknown>(obj: T, storeKey: string)
 }
 
 async function resolveApiKeyString(rawVal: string): Promise<string> {
-  if (!rawVal) return rawVal
   if (isVaultRef(rawVal)) {
     const vaultKey = rawVal.slice(VAULT_REF_PREFIX.length)
     if (!vaultKey || !isTauri()) return ""
