@@ -796,7 +796,7 @@ describe("P1-IMP-13 referenceBindings additive wiring", () => {
   it("W5-1: pack.kbMetrics 经 collectKbMetricsLive 装配（含 gaps 真实计数）", async () => {
     const pack = await buildContextPack("/p", "生成第3章正文", 3)
     expect(pack.kbMetrics).toBeDefined()
-    expect(pack.kbMetrics?.gap_report_rate.value).toBe(pack.gaps.length)
+    expect(pack.kbMetrics?.gap_report_rate.value).toBe(pack.gaps?.length ?? 0)
   })
 })
 

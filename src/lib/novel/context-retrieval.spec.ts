@@ -663,7 +663,7 @@ describe("R4: Canon 混合检索 queryEmbedding 解析与非阻断降级", () =>
       pp: "/p/book",
       task: "写第3章",
       chapterNumber: 3,
-      novelConfig: { ...DUAL_ON, searchTopK: 5 },
+      novelConfig: { dualKbRoutingEnabled: true, searchTopK: 5 } as never,
       options: { povCharacter: "苏七" },
       resolveReferencePackPath: async () => undefined,
     })
