@@ -639,6 +639,16 @@ pub async fn sync_now(
     Ok(result)
 }
 
+impl SyncSchedulerState {
+    /// 应用退出时的同步急停：递增 generation 让调度循环失效并清零运行态（底层 `self.lock()` 已是 poison-safe）。
+    pub fn stop_sync(&self) {
+        let mut inner = self.lock();
+        inner.generation = inner.generation.wrapping_add(1);
+        inner.running = false;
+        inner.next_run_at = None;
+    }
+}
+
 // ── Tests ──────────────────────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -941,5 +951,27 @@ mod tests {
         let journal =
             fs::read_to_string(project.root.join(".novel/sync-journal.jsonl")).expect("journal");
         assert!(journal.contains("scheduler:unchanged"));
+    }
+
+    #[test]
+    fn sync_scheduler_stop_sync_bumps_generation_even_when_poisoned() {
+        let state = Arc::new(SyncSchedulerState::default());
+        {
+            let mut inner = state.lock();
+            inner.running = true;
+            inner.generation = 4;
+            inner.next_run_at = Some("2099-01-01T00:00:00Z".to_string());
+        }
+        let cloned = Arc::clone(&state);
+        let _ = std::thread::spawn(move || {
+            let _guard = cloned.inner.lock().unwrap();
+            panic!("poison scheduler mutex");
+        })
+        .join();
+        state.stop_sync();
+        let inner = state.lock();
+        assert_eq!(inner.generation, 5);
+        assert!(!inner.running);
+        assert!(inner.next_run_at.is_none());
     }
 }

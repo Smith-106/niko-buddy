@@ -822,6 +822,24 @@ impl AntigravitySubagentState {
         clear_shared_process_tree(&tree_arc);
         !was_cancelled
     }
+
+    /// 应用退出时的同步急停：向全部活动运行广播取消信号并释放共享进程树（poison-safe，不持锁调 terminate）。
+    pub fn stop_sync(&self) {
+        let trees: Vec<Arc<Mutex<Option<process_tree::ProcessTree>>>> = {
+            let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            guard
+                .runs
+                .drain()
+                .map(|(_, entry)| {
+                    entry.cancel_tx.send_replace(true);
+                    entry.process_tree
+                })
+                .collect()
+        };
+        for tree_arc in trees {
+            clear_shared_process_tree(&tree_arc);
+        }
+    }
 }
 
 fn clear_shared_process_tree(tree_arc: &Mutex<Option<process_tree::ProcessTree>>) {
@@ -929,6 +947,7 @@ async fn execute_monitored_child(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    process_tree::configure_isolated_process_group(cmd.as_std_mut());
 
     let mut child = cmd
         .spawn()
@@ -1814,5 +1833,33 @@ mod tests {
         }
         let guard = state.inner.lock().unwrap();
         assert!(guard.pre_cancelled.len() <= MAX_PRE_CANCEL_ENTRIES);
+    }
+
+    #[test]
+    fn antigravity_subagent_stop_sync_cancels_active_runs_even_when_poisoned() {
+        let state = AntigravitySubagentState::default();
+        let (tx, mut rx) = watch::channel(false);
+        {
+            let mut guard = state.inner.lock().unwrap();
+            guard.runs.insert(
+                "exit-run-1".to_string(),
+                ActiveSubagentRun {
+                    cancel_tx: tx,
+                    process_tree: Arc::new(Mutex::new(None)),
+                },
+            );
+        }
+        state.stop_sync();
+        assert!(*rx.borrow_and_update());
+        assert!(state.inner.lock().unwrap().runs.is_empty());
+
+        let state = Arc::new(AntigravitySubagentState::default());
+        let cloned = Arc::clone(&state);
+        let _ = std::thread::spawn(move || {
+            let _guard = cloned.inner.lock().unwrap();
+            panic!("poison inner");
+        })
+        .join();
+        state.stop_sync();
     }
 }

@@ -12,11 +12,13 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{Manager, State};
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
-use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
-use super::mcp_stdio_stderr::{format_mcp_error_with_stderr, spawn_stderr_capture, McpStderrCapture};
+use super::mcp_stdio_stderr::{
+    format_mcp_error_with_stderr, read_line_bounded, spawn_stderr_capture, McpStderrCapture,
+};
 use super::process_tree::{self, ProcessTree};
 
 const MAX_MCP_STDIO_LINE_BYTES: usize = 16 * 1024 * 1024;
@@ -741,132 +743,6 @@ fn resolve_windows_launch(
     })
 }
 
-fn trim_line_endings(buf: &mut Vec<u8>) {
-    while matches!(buf.last(), Some(b'\n' | b'\r')) {
-        buf.pop();
-    }
-}
-
-/// 有界按行读取（取消安全、跨 chunk 溢出不发生帧错位）：
-/// - 单行上限 `max_bytes`，超限时清空 `partial`、置 `discarding_overflow = true` 并排空至下一个 `\n`（或 EOF）后报错；
-/// - 若排空期间被外层 `tokio::time::timeout` 取消，下次调用检测到 `discarding_overflow == true` 会先继续排空至 `\n`；
-/// - 正常半行遇 `tokio::time::timeout` 取消时保留 `partial` 中已读字节，下次读取无缝续拼；
-/// - EOF 且无残余半行返回 `Ok(None)`。
-async fn read_line_bounded<R>(
-    reader: &mut R,
-    partial: &mut Vec<u8>,
-    discarding_overflow: &mut bool,
-    max_bytes: usize,
-) -> Result<Option<String>, String>
-where
-    R: AsyncBufRead + Unpin,
-{
-    loop {
-        if *discarding_overflow {
-            partial.clear();
-            let available = reader
-                .fill_buf()
-                .await
-                .map_err(|e| format!("MCP 读取失败：{e}"))?;
-            if available.is_empty() {
-                *discarding_overflow = false;
-                return Err(format!(
-                    "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
-                ));
-            }
-            if let Some(newline_idx) = available.iter().position(|&b| b == b'\n') {
-                reader.consume(newline_idx + 1);
-                *discarding_overflow = false;
-                return Err(format!(
-                    "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
-                ));
-            }
-            let avail_len = available.len();
-            reader.consume(avail_len);
-            continue;
-        }
-
-        if let Some(pos) = partial.iter().position(|&b| b == b'\n') {
-            let mut line_bytes: Vec<u8> = partial.drain(..=pos).collect();
-            trim_line_endings(&mut line_bytes);
-            if line_bytes.len() > max_bytes {
-                return Err(format!(
-                    "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
-                ));
-            }
-            let text = String::from_utf8(line_bytes)
-                .map_err(|e| format!("MCP 读取失败：输出不是有效 UTF-8：{e}"))?;
-            return Ok(Some(text));
-        }
-
-        let available = reader
-            .fill_buf()
-            .await
-            .map_err(|e| format!("MCP 读取失败：{e}"))?;
-
-        if available.is_empty() {
-            if partial.is_empty() {
-                return Ok(None);
-            }
-            let mut line_bytes = std::mem::take(partial);
-            trim_line_endings(&mut line_bytes);
-            if line_bytes.len() > max_bytes {
-                return Err(format!(
-                    "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
-                ));
-            }
-            let text = String::from_utf8(line_bytes)
-                .map_err(|e| format!("MCP 读取失败：输出不是有效 UTF-8：{e}"))?;
-            return Ok(Some(text));
-        }
-
-        if let Some(newline_idx) = available.iter().position(|&b| b == b'\n') {
-            let take_len = newline_idx + 1;
-            let mut slice = &available[..newline_idx];
-            let mut drop_partial_cr = false;
-            if let Some(without_cr) = slice.strip_suffix(b"\r") {
-                slice = without_cr;
-            } else if slice.is_empty() && partial.last() == Some(&b'\r') {
-                drop_partial_cr = true;
-            }
-            let effective_len = partial
-                .len()
-                .saturating_sub(usize::from(drop_partial_cr))
-                .saturating_add(slice.len());
-            if effective_len > max_bytes {
-                reader.consume(take_len);
-                partial.clear();
-                return Err(format!(
-                    "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
-                ));
-            }
-            if drop_partial_cr {
-                partial.pop();
-            }
-            partial.extend_from_slice(slice);
-            reader.consume(take_len);
-            let mut line_bytes = std::mem::take(partial);
-            trim_line_endings(&mut line_bytes);
-            let text = String::from_utf8(line_bytes)
-                .map_err(|e| format!("MCP 读取失败：输出不是有效 UTF-8：{e}"))?;
-            return Ok(Some(text));
-        }
-
-        let avail_len = available.len();
-        let projected = partial.len().saturating_add(avail_len);
-        let trailing_cr_only =
-            projected == max_bytes.saturating_add(1) && available.last() == Some(&b'\r');
-        if projected > max_bytes && !trailing_cr_only {
-            reader.consume(avail_len);
-            partial.clear();
-            *discarding_overflow = true;
-            continue;
-        }
-        partial.extend_from_slice(available);
-        reader.consume(avail_len);
-    }
-}
-
 fn ensure_child_capacity(active_count: usize) -> Result<(), String> {
     if active_count >= MAX_MCP_STDIO_CHILDREN {
         return Err(format!(
@@ -1452,9 +1328,7 @@ async fn spawn_mcp_stdio_process_with_registry(
 
     suppress_windows_console(&mut cmd);
     cmd.kill_on_drop(true);
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
 
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
@@ -1465,6 +1339,7 @@ async fn spawn_mcp_stdio_process_with_registry(
         }
     }
 
+    process_tree::configure_isolated_process_group(cmd.as_std_mut());
     let mut child = cmd.spawn().map_err(|e| format!("MCP 启动失败：{e}"))?;
     let pid = child.id().ok_or("MCP 启动失败：无法获取进程 ID")?;
     let tree = process_tree::attach_pid(pid);
@@ -1643,6 +1518,22 @@ pub async fn mcp_stdio_read(
             Err(format_mcp_error_with_stderr(&e, stderr_tail.as_deref()))
         }
         Err(_) => Ok(None),
+    }
+}
+
+impl McpStdioState {
+    /// 应用退出时的同步急停：非阻塞 `try_lock` 终止各 MCP 子进程树并触发直接子进程强杀。
+    pub fn stop_sync(&self) {
+        if let Ok(mut children) = self.children.try_lock() {
+            for (_, handle) in children.drain() {
+                if let Ok(mut proc_guard) = handle.process.try_lock() {
+                    if let Some(mut tree) = proc_guard.tree.take() {
+                        tree.terminate();
+                    }
+                    let _ = proc_guard.child.start_kill();
+                }
+            }
+        }
     }
 }
 
@@ -2807,5 +2698,11 @@ mod windows_tests {
             err.contains("MCP_STDIO_NOT_REGISTERED"),
             "篡改 .cmd 目标脚本应返回 MCP_STDIO_NOT_REGISTERED：{err}"
         );
+    }
+
+    #[test]
+    fn mcp_stdio_stop_sync_is_non_blocking_on_empty_state() {
+        let state = McpStdioState::default();
+        state.stop_sync();
     }
 }

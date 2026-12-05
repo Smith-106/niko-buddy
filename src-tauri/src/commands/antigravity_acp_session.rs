@@ -74,6 +74,7 @@ async fn spawn_acp_child_process(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
+    process_tree::configure_isolated_process_group(cmd.as_std_mut());
 
     cmd.spawn()
         .map_err(|e| format!("Failed to start official `agy acp`: {e}"))

@@ -425,6 +425,39 @@ pub(crate) fn append_reconcile_pending(project_path: &str, page_id: &str, digest
     }
 }
 
+/// 在异步上下文中经由 `spawn_blocking` 读取待对账队列，避免阻塞 Tokio worker 线程。
+pub(crate) async fn read_reconcile_pending_async(project_path: String) -> Vec<ReconcilePendingEntry> {
+    tokio::task::spawn_blocking(move || read_reconcile_pending(&project_path))
+        .await
+        .unwrap_or_default()
+}
+
+/// 在异步上下文中经由 `spawn_blocking` 以文件写锁更新待对账队列。
+pub(crate) async fn update_reconcile_pending_async<F, R>(
+    project_path: String,
+    f: F,
+) -> Result<R, String>
+where
+    F: FnOnce(&mut Vec<ReconcilePendingEntry>) -> Result<R, String> + Send + 'static,
+    R: Send + 'static,
+{
+    tokio::task::spawn_blocking(move || update_reconcile_pending(&project_path, f))
+        .await
+        .map_err(|e| format!("reconcile pending task failed: {e}"))?
+}
+
+/// 在异步上下文中经由 `spawn_blocking` 尽最大努力追加待对账条目（幂等，不掩盖原始写入错误）。
+pub(crate) async fn append_reconcile_pending_async(
+    project_path: String,
+    page_id: String,
+    digest: String,
+) {
+    let _ = tokio::task::spawn_blocking(move || {
+        append_reconcile_pending(&project_path, &page_id, &digest);
+    })
+    .await;
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

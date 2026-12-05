@@ -174,6 +174,39 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     Ok(())
 }
 
+/// 应用退出时同步中止所有后台子进程树、监听器和调度器（确保 `run()` 体积受控且无孤儿进程残留）。
+fn cleanup_on_exit(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    status_watcher::stop_status_watcher(app);
+    if let Some(mcp) = app.try_state::<mcp_server::McpServerHandle>() {
+        mcp.stop();
+    }
+    if let Some(acp) = app.try_state::<commands::antigravity_acp::AntigravityAcpState>() {
+        acp.stop_sync();
+    }
+    if let Some(claude) = app.try_state::<commands::claude_cli::ClaudeCliState>() {
+        claude.stop_sync();
+    }
+    if let Some(subagent) = app.try_state::<commands::antigravity_subagent::AntigravitySubagentState>() {
+        subagent.stop_sync();
+    }
+    if let Some(codex) = app.try_state::<commands::codex_cli::CodexCliState>() {
+        codex.stop_sync();
+    }
+    if let Some(mcp_stdio) = app.try_state::<commands::mcp_stdio::McpStdioState>() {
+        mcp_stdio.stop_sync();
+    }
+    if let Some(cursor) = app.try_state::<commands::cursor_cli::CursorProxyState>() {
+        cursor.stop_sync();
+    }
+    if let Some(file_sync) = app.try_state::<commands::file_sync::FileSyncState>() {
+        file_sync.stop_sync();
+    }
+    if let Some(scheduler) = app.try_state::<commands::sync_scheduler::SyncSchedulerState>() {
+        scheduler.stop_sync();
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     // G-5 / TASK-002 fail-loud 自检：写入权限矩阵的硬规则必须在启动时成立。
@@ -504,15 +537,7 @@ pub fn run() {
             // 架构-1：进程退出时停掉 status.json 监听线程（切项目由
             // start_status_watcher 内部先停旧后启新处理）。
             if let tauri::RunEvent::Exit = event {
-                use tauri::Manager;
-                status_watcher::stop_status_watcher(app);
-                if let Some(mcp) = app.try_state::<mcp_server::McpServerHandle>() {
-                    mcp.stop();
-                }
-                if let Some(acp) = app.try_state::<commands::antigravity_acp::AntigravityAcpState>()
-                {
-                    acp.stop_sync();
-                }
+                cleanup_on_exit(app);
             }
             let _ = (app, event); // suppress unused warnings on non-macOS
         });

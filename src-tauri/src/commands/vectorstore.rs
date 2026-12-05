@@ -292,16 +292,21 @@ pub async fn adaptive_idle_compaction(
 // 留守原文件：8 个 Tauri 命令（vector_*）、`run_startup_reconcile`（由 `vector_run_startup_reconcile` 命令引用）、
 // `scan_actual_chunks` 等 LanceDB IO 执行层（避碰私有 TABLE_V2 / db_path）。
 #[cfg(test)]
-pub(crate) use super::vectorstore_reconcile::write_reconcile_pending;
+#[cfg(test)]
 pub(crate) use super::vectorstore_reconcile::{
-    append_reconcile_pending, chunk_input_to_upsert, chunk_set_digest, read_reconcile_pending,
-    update_reconcile_pending,
+    append_reconcile_pending, read_reconcile_pending, update_reconcile_pending,
+    write_reconcile_pending,
+};
+pub(crate) use super::vectorstore_reconcile::{
+    append_reconcile_pending_async, chunk_input_to_upsert, chunk_set_digest,
+    read_reconcile_pending_async, update_reconcile_pending_async,
 };
 pub use super::vectorstore_reconcile::{
     reconcile_chunks, reconcile_page_ids, ActualChunk, ExpectedChunk, ExpectedChunkInput,
     PageReconcilePlan, PageReconcileReport, ReconcilePendingEntry, ReconcilePlan, ReconcileReport,
 };
 
+#[cfg(test)]
 fn snapshot_pending_entries(project_path: &str) -> HashSet<(String, String)> {
     read_reconcile_pending(project_path)
         .into_iter()
@@ -309,6 +314,7 @@ fn snapshot_pending_entries(project_path: &str) -> HashSet<(String, String)> {
         .collect()
 }
 
+#[cfg(test)]
 fn consume_checked_pending_entries(
     project_path: &str,
     checked_entries: &HashSet<(String, String)>,
@@ -331,6 +337,40 @@ fn consume_checked_pending_entries(
         });
         Ok(consumed)
     })
+}
+
+async fn snapshot_pending_entries_async(project_path: &str) -> HashSet<(String, String)> {
+    read_reconcile_pending_async(project_path.to_string())
+        .await
+        .into_iter()
+        .map(|e| (e.page_id, e.digest))
+        .collect()
+}
+
+async fn consume_checked_pending_entries_async(
+    project_path: &str,
+    checked_entries: &HashSet<(String, String)>,
+    still_pending_pages: &HashSet<String>,
+) -> Result<usize, String> {
+    if checked_entries.is_empty() {
+        return Ok(0);
+    }
+    let checked = checked_entries.clone();
+    let pending = still_pending_pages.clone();
+    update_reconcile_pending_async(project_path.to_string(), move |entries| {
+        let mut consumed = 0usize;
+        entries.retain(|entry| {
+            let was_checked = checked.contains(&(entry.page_id.clone(), entry.digest.clone()));
+            if was_checked && !pending.contains(&entry.page_id) {
+                consumed += 1;
+                false
+            } else {
+                true
+            }
+        });
+        Ok(consumed)
+    })
+    .await
 }
 
 /// Scan the current v2 table and return the actual chunk identities
@@ -432,7 +472,7 @@ where
     crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
 
     // 异步 upsert/delete 前先快照待检查的 (page_id, digest)，防止异步期间并发新追加条目被误消费。
-    let checked_entries = snapshot_pending_entries(&project_path);
+    let checked_entries = snapshot_pending_entries_async(&project_path).await;
     post_snapshot();
 
     // Group full payloads by page (ApeRAG: document-scoped atomicity).
@@ -505,7 +545,9 @@ where
     let mut drifted_pages: HashSet<String> = final_plan.to_reupsert_pages.iter().cloned().collect();
     drifted_pages.extend(final_plan.to_delete_pages.iter().cloned());
 
-    match consume_checked_pending_entries(&project_path, &checked_entries, &drifted_pages) {
+    match consume_checked_pending_entries_async(&project_path, &checked_entries, &drifted_pages)
+        .await
+    {
         Ok(consumed) => report.pending_consumed = consumed,
         Err(e) => {
             log::warn!("[vectorstore] rewrite reconcile-pending failed (non-fatal): {e}");
@@ -548,7 +590,7 @@ pub async fn run_page_reconcile(
     let access = if should_prune { crate::fs_scope::Access::Write } else { crate::fs_scope::Access::Read };
     crate::fs_scope::assert_path(Path::new(&project_path), access)?;
     let checked_entries = if should_prune {
-        snapshot_pending_entries(&project_path)
+        snapshot_pending_entries_async(&project_path).await
     } else {
         HashSet::new()
     };
@@ -573,7 +615,9 @@ pub async fn run_page_reconcile(
         // prune_stale = false 为只读盘点，不得消费或改写 reconcile-pending.jsonl。
         let mut still_pending: HashSet<String> = report.missing_pages.iter().cloned().collect();
         still_pending.extend(report.failed_pages.iter().cloned());
-        match consume_checked_pending_entries(&project_path, &checked_entries, &still_pending) {
+        match consume_checked_pending_entries_async(&project_path, &checked_entries, &still_pending)
+            .await
+        {
             Ok(consumed) => report.pending_consumed = consumed,
             Err(err) => log::warn!("[vectorstore] page_reconcile pending write failed: {err}"),
         }
@@ -731,11 +775,12 @@ pub async fn do_vector_upsert_chunks(
             {
                 Ok(b) => b,
                 Err(e) => {
-                    append_reconcile_pending(
-                        &project_path,
-                        &page_id,
-                        &chunk_set_digest(&page_id, &chunks),
-                    );
+                    append_reconcile_pending_async(
+                        project_path.clone(),
+                        page_id.clone(),
+                        chunk_set_digest(&page_id, &chunks),
+                    )
+                    .await;
                     return Err(e);
                 }
             };
@@ -755,11 +800,12 @@ pub async fn do_vector_upsert_chunks(
             // .novel/vector-index/reconcile-pending.jsonl (digest-idempotent)
             // so the next startup reconcile re-provisions it with priority.
             // Best-effort: queueing never masks the original add error.
-            append_reconcile_pending(
-                &project_path,
-                &page_id,
-                &chunk_set_digest(&page_id, &chunks),
-            );
+            append_reconcile_pending_async(
+                project_path.clone(),
+                page_id.clone(),
+                chunk_set_digest(&page_id, &chunks),
+            )
+            .await;
             return Err(format!("Add error: {e}"));
         }
     } else {

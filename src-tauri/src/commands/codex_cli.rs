@@ -259,10 +259,8 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
     }
     cmd.args(build_codex_cli_args(&model, isolate_local_config));
 
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
+    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    process_tree::configure_isolated_process_group(cmd.as_std_mut());
 
     let mut child = cmd
         .spawn()
@@ -465,6 +463,22 @@ fn read_current_codex_local_config() -> LocalCliConfigInfo {
 /// No-op if the id is unknown (e.g. the process already exited).
 ///
 /// Shared implementation used by both the Tauri command and the server handler.
+impl CodexCliState {
+    /// 应用退出时的同步急停：非阻塞 `try_lock` 终止整棵进程树并触发子进程强杀（绝不 `.blocking_lock()` 以免 Tokio 线程死锁/panic）。
+    pub fn stop_sync(&self) {
+        if let Ok(mut jobs) = self.jobs.try_lock() {
+            for (_, mut tree) in jobs.drain() {
+                tree.terminate();
+            }
+        }
+        if let Ok(mut children) = self.children.try_lock() {
+            for (_, mut child) in children.drain() {
+                let _ = child.start_kill();
+            }
+        }
+    }
+}
+
 pub async fn do_codex_cli_kill(state: &CodexCliState, stream_id: &str) -> Result<(), String> {
     // R5：先销毁整棵进程树，再杀直接子进程（覆盖 node/.cmd 启动器派生的孙进程）。
     drop(state.jobs.lock().await.remove(stream_id));
@@ -587,5 +601,11 @@ mod tests {
         ] {
             assert_ne!(other, base);
         }
+    }
+
+    #[test]
+    fn codex_cli_stop_sync_is_non_blocking_on_empty_state() {
+        let state = CodexCliState::default();
+        state.stop_sync();
     }
 }

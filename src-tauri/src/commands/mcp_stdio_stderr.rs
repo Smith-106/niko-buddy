@@ -159,6 +159,132 @@ pub(crate) fn format_mcp_error_with_stderr(base: &str, stderr_tail: Option<&str>
     }
 }
 
+fn trim_line_endings(buf: &mut Vec<u8>) {
+    while matches!(buf.last(), Some(b'\n' | b'\r')) {
+        buf.pop();
+    }
+}
+
+/// 有界按行读取（取消安全、跨 chunk 溢出不发生帧错位）：
+/// - 单行上限 `max_bytes`，超限时清空 `partial`、置 `discarding_overflow = true` 并排空至下一个 `\n`（或 EOF）后报错；
+/// - 若排空期间被外层 `tokio::time::timeout` 取消，下次调用检测到 `discarding_overflow == true` 会先继续排空至 `\n`；
+/// - 正常半行遇 `tokio::time::timeout` 取消时保留 `partial` 中已读字节，下次读取无缝续拼；
+/// - EOF 且无残余半行返回 `Ok(None)`。
+pub(crate) async fn read_line_bounded<R>(
+    reader: &mut R,
+    partial: &mut Vec<u8>,
+    discarding_overflow: &mut bool,
+    max_bytes: usize,
+) -> Result<Option<String>, String>
+where
+    R: AsyncBufRead + Unpin,
+{
+    loop {
+        if *discarding_overflow {
+            partial.clear();
+            let available = reader
+                .fill_buf()
+                .await
+                .map_err(|e| format!("MCP 读取失败：{e}"))?;
+            if available.is_empty() {
+                *discarding_overflow = false;
+                return Err(format!(
+                    "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
+                ));
+            }
+            if let Some(newline_idx) = available.iter().position(|&b| b == b'\n') {
+                reader.consume(newline_idx + 1);
+                *discarding_overflow = false;
+                return Err(format!(
+                    "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
+                ));
+            }
+            let avail_len = available.len();
+            reader.consume(avail_len);
+            continue;
+        }
+
+        if let Some(pos) = partial.iter().position(|&b| b == b'\n') {
+            let mut line_bytes: Vec<u8> = partial.drain(..=pos).collect();
+            trim_line_endings(&mut line_bytes);
+            if line_bytes.len() > max_bytes {
+                return Err(format!(
+                    "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
+                ));
+            }
+            let text = String::from_utf8(line_bytes)
+                .map_err(|e| format!("MCP 读取失败：输出不是有效 UTF-8：{e}"))?;
+            return Ok(Some(text));
+        }
+
+        let available = reader
+            .fill_buf()
+            .await
+            .map_err(|e| format!("MCP 读取失败：{e}"))?;
+
+        if available.is_empty() {
+            if partial.is_empty() {
+                return Ok(None);
+            }
+            let mut line_bytes = std::mem::take(partial);
+            trim_line_endings(&mut line_bytes);
+            if line_bytes.len() > max_bytes {
+                return Err(format!(
+                    "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
+                ));
+            }
+            let text = String::from_utf8(line_bytes)
+                .map_err(|e| format!("MCP 读取失败：输出不是有效 UTF-8：{e}"))?;
+            return Ok(Some(text));
+        }
+
+        if let Some(newline_idx) = available.iter().position(|&b| b == b'\n') {
+            let take_len = newline_idx + 1;
+            let mut slice = &available[..newline_idx];
+            let mut drop_partial_cr = false;
+            if let Some(without_cr) = slice.strip_suffix(b"\r") {
+                slice = without_cr;
+            } else if slice.is_empty() && partial.last() == Some(&b'\r') {
+                drop_partial_cr = true;
+            }
+            let effective_len = partial
+                .len()
+                .saturating_sub(usize::from(drop_partial_cr))
+                .saturating_add(slice.len());
+            if effective_len > max_bytes {
+                reader.consume(take_len);
+                partial.clear();
+                return Err(format!(
+                    "MCP 读取失败：单行输出超过上限（{max_bytes} 字节）"
+                ));
+            }
+            if drop_partial_cr {
+                partial.pop();
+            }
+            partial.extend_from_slice(slice);
+            reader.consume(take_len);
+            let mut line_bytes = std::mem::take(partial);
+            trim_line_endings(&mut line_bytes);
+            let text = String::from_utf8(line_bytes)
+                .map_err(|e| format!("MCP 读取失败：输出不是有效 UTF-8：{e}"))?;
+            return Ok(Some(text));
+        }
+
+        let avail_len = available.len();
+        let projected = partial.len().saturating_add(avail_len);
+        let trailing_cr_only =
+            projected == max_bytes.saturating_add(1) && available.last() == Some(&b'\r');
+        if projected > max_bytes && !trailing_cr_only {
+            reader.consume(avail_len);
+            partial.clear();
+            *discarding_overflow = true;
+            continue;
+        }
+        partial.extend_from_slice(available);
+        reader.consume(avail_len);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

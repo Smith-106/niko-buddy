@@ -89,9 +89,62 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(unix)]
 mod imp {
-    /// 非 Windows：无 JobObject 等价物，保持既有“仅直接子进程”语义。
+    use std::process::{Command, Stdio};
+    use std::time::Duration;
+
+    /// Unix：基于独立进程组 (`-pgid`) 的进程树守卫，drop / terminate 时强杀整棵子树。
+    pub struct ProcessTree {
+        pgid: Option<u32>,
+    }
+
+    impl ProcessTree {
+        pub fn attach_pid(pid: u32) -> Option<Self> {
+            // 严禁把 pid <= 1 或超 i32::MAX 交给 `kill -pgid`（-0 误杀自身进程组，-1 误杀当前用户全部进程）。
+            if pid <= 1 || pid > i32::MAX as u32 {
+                return None;
+            }
+            Some(Self { pgid: Some(pid) })
+        }
+
+        pub fn terminate(&mut self) {
+            let Some(pgid) = self.pgid.take() else {
+                return;
+            };
+            if pgid <= 1 || pgid > i32::MAX as u32 {
+                return;
+            }
+            let neg_pgid = format!("-{pgid}");
+            let term_sent = Command::new("kill")
+                .args(["-TERM", &neg_pgid])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if term_sent {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let _ = Command::new("kill")
+                .args(["-KILL", &neg_pgid])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
+    impl Drop for ProcessTree {
+        fn drop(&mut self) {
+            self.terminate();
+        }
+    }
+}
+
+#[cfg(all(not(windows), not(unix)))]
+mod imp {
+    /// 非 Windows/非 Unix 兜底：无 JobObject/pgid 等价物，保持既有“仅直接子进程”语义。
     pub struct ProcessTree;
 
     impl ProcessTree {
@@ -110,6 +163,15 @@ mod imp {
 }
 
 pub use imp::ProcessTree;
+
+/// 在 Unix 上把即将 spawn 的子进程放进独立进程组 (`setpgid(0, 0)`)，使其孙进程可通过 `-pgid` 整体回收；其余平台为空操作。
+pub fn configure_isolated_process_group(_cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        _cmd.process_group(0);
+    }
+}
 
 /// 为子进程（按 pid）挂上进程树守卫。失败返回 None（fail-open，调用方照旧 `start_kill`）。
 ///
@@ -160,7 +222,36 @@ mod tests {
         assert!(child.try_wait().expect("try_wait").is_some());
     }
 
-    #[cfg(not(windows))]
+    #[cfg(unix)]
+    #[test]
+    fn unix_attach_rejects_invalid_pids_and_terminates_process_group() {
+        assert!(attach_pid(0).is_none());
+        assert!(attach_pid(1).is_none());
+
+        let mut std_cmd = std::process::Command::new("sh");
+        std_cmd
+            .args(["-c", "sleep 30"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        configure_isolated_process_group(&mut std_cmd);
+        let mut child = std_cmd.spawn().expect("spawn unix sleep child");
+        let mut tree = attach_pid(child.id()).expect("valid child pid attaches process group");
+        tree.terminate();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if matches!(child.try_wait(), Ok(Some(_))) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "Unix process group child should exit after terminate()"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(all(not(windows), not(unix)))]
     #[test]
     fn attach_is_noop_off_windows() {
         let mut child = std::process::Command::new("sh")

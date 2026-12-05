@@ -71,6 +71,15 @@ impl FileSyncState {
         inner.project_path = None;
         Ok(())
     }
+
+    /// 应用退出时的同步清理：递增监听代次以令后台监听线程尽快退出，并用 poison-safe 锁释放 watcher。
+    pub fn stop_sync(&self) {
+        WATCHER_GENERATION.fetch_add(1, Ordering::SeqCst);
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        inner.watcher = None;
+        inner.project_id = None;
+        inner.project_path = None;
+    }
 }
 
 #[derive(Default)]
@@ -1655,5 +1664,20 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn file_sync_stop_sync_bumps_generation_even_when_poisoned() {
+        let before = WATCHER_GENERATION.load(Ordering::SeqCst);
+        let state = Arc::new(FileSyncState::default());
+        let cloned = Arc::clone(&state);
+        let _ = std::thread::spawn(move || {
+            let _guard = cloned.inner.lock().unwrap();
+            panic!("poison file sync mutex");
+        })
+        .join();
+        state.stop_sync();
+        let after = WATCHER_GENERATION.load(Ordering::SeqCst);
+        assert!(after > before);
     }
 }

@@ -627,6 +627,7 @@ async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
+        process_tree::configure_isolated_process_group(cmd.as_std_mut());
 
         cmd.spawn()
             .map_err(|e| format!("Failed to start cursor-api-proxy: {e}"))
@@ -652,6 +653,7 @@ async fn spawn_proxy_process(port: u16) -> Result<Child, String> {
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
             .kill_on_drop(true);
+        process_tree::configure_isolated_process_group(cmd.as_std_mut());
 
         cmd.spawn()
             .map_err(|e| format!("Failed to start cursor-api-proxy: {e}"))
@@ -744,6 +746,21 @@ pub async fn cursor_proxy_ensure(
     Err(format!(
         "Started cursor-api-proxy on {base} but /health did not become ready within {PROXY_START_TIMEOUT_MS}ms. Ensure Node.js 18+, `agent` CLI, and that CURSOR_API_KEY / AGENT_CLI_CREDENTIAL_STORE are set in ~/.zshrc (or auth.json)."
     ))
+}
+
+impl CursorProxyState {
+    /// 应用退出时的同步急停：非阻塞 `try_lock` 终止托管代理进程树并清空本地 URL。
+    pub fn stop_sync(&self) {
+        if let Ok(mut guard) = self.managed.try_lock() {
+            if let Some(mut tree) = guard.tree.take() {
+                tree.terminate();
+            }
+            if let Some(mut child) = guard.child.take() {
+                let _ = child.start_kill();
+            }
+            guard.base_url = None;
+        }
+    }
 }
 
 /// Stop the proxy process if this app started it.
@@ -979,5 +996,11 @@ mod tests {
         assert!(choose_proxy_launcher(None, None)
             .unwrap_err()
             .contains("not found on PATH"));
+    }
+
+    #[test]
+    fn cursor_proxy_stop_sync_is_non_blocking_on_empty_state() {
+        let state = CursorProxyState::default();
+        state.stop_sync();
     }
 }
