@@ -18,6 +18,7 @@ import { readFileSync, readdirSync, statSync, existsSync } from "node:fs"
 import { join, dirname, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { runSizeRatchetCheck } from "./check-size-ratchet.mjs"
+import { runV8IgnoreRatchetCheck } from "./check-v8-ignore-ratchet.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const SRC = join(ROOT, "src")
@@ -1431,6 +1432,19 @@ export function main(argv = process.argv.slice(2)) {
     )
   }
 
+  function checkV8IgnoreRatchet() {
+    const report = runV8IgnoreRatchetCheck(ROOT)
+    record(
+      "testing/v8-ignore-ratchet",
+      report.ok,
+      report.ok
+        ? [
+            `v8 ignore 棘轮通过：当前共 ${report.summary.total} 处（基线 ${report.summary.baselineTotal} 处，涉及 ${report.summary.files} 个文件）`,
+          ]
+        : report.details,
+    )
+  }
+
   const checks = [
     checkIpcRegistry,
     checkIpcParams,
@@ -1444,6 +1458,7 @@ export function main(argv = process.argv.slice(2)) {
     checkStatusJsonClosure,
     checkAtlasRatchet,
     checkSizeRatchet,
+    checkV8IgnoreRatchet,
   ]
 
   for (const check of checks) {

@@ -223,3 +223,30 @@ jobs:
       - name: Run cargo audit
         working-directory: src-tauri
         run: cargo audit
+
+  coverage-gate:
+    # R-P1-5 覆盖率棘轮门禁（硬门禁，无 continue-on-error）：
+    #   - vite.config.ts 目标阈值（99.9 / 97 / 99.5 / 99.9）保持一字不降；
+    #   - graph-view.spec.tsx 与全仓扫描单测通过 scripts/run-coverage.mjs 走独立串行
+    #     blob 分片合并（零测试文件排除）；
+    #   - 现阶段依据 scripts/coverage-baseline.json 执行只升不降防回退棘轮 + 58 号 C 共识
+    #     地板（80/75/80/80）双校验，待历史缺口补齐后切回 `npm run test:coverage`。
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: ${{ inputs.node-version }}
+          cache: npm
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Run unit test coverage ratchet gate
+        run: npm run test:coverage:ratchet

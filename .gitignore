@@ -137,3 +137,4 @@ smoke-*.jsonl
 /scripts/l9-*
 # E2E / 覆盖率本机产物
 /blob-report/
+.vitest-reports/

@@ -24,6 +24,7 @@ import {
   main as runConsistencyMain,
 } from "./check-consistency.mjs"
 import { FILE_MAX_LINES, FUNCTION_MAX_LINES, validateSizeRatchet } from "./check-size-ratchet.mjs"
+import { validateV8IgnoreRatchet } from "./check-v8-ignore-ratchet.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -892,8 +893,8 @@ describe("check-consistency #17: atlas/wave3-ratchet", () => {
   })
 })
 
-describe("check-consistency #18: maintainability/size-ratchet", () => {
-  it("runs all 18 consistency checks cleanly and passes maintainability/size-ratchet", () => {
+describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-ignore-ratchet", () => {
+  it("runs all 19 consistency checks cleanly and passes size-ratchet and v8-ignore-ratchet", () => {
     const logs = []
     const origWrite = process.stdout.write.bind(process.stdout)
     process.stdout.write = (chunk) => {
@@ -909,9 +910,11 @@ describe("check-consistency #18: maintainability/size-ratchet", () => {
     const payload = JSON.parse(logs.join(""))
     expect(exitCode).toBe(0)
     expect(payload.ok).toBe(true)
-    expect(payload.results).toHaveLength(18)
+    expect(payload.results).toHaveLength(19)
     const sizeCheck = payload.results.find((r) => r.name === "maintainability/size-ratchet")
     expect(sizeCheck?.ok).toBe(true)
+    const v8IgnoreCheck = payload.results.find((r) => r.name === "testing/v8-ignore-ratchet")
+    expect(v8IgnoreCheck?.ok).toBe(true)
   }, 45_000)
 
   it("rejects regressions and new violations against limits", () => {
@@ -921,6 +924,45 @@ describe("check-consistency #18: maintainability/size-ratchet", () => {
     )
     expect(res.ok).toBe(false)
     expect(res.details).toHaveLength(2)
+  })
+})
+
+describe("check-consistency #19: testing/v8-ignore-ratchet", () => {
+  it("passes when v8 ignore counts match baseline", () => {
+    const baseline = { total: 3, files: { "src/a.ts": 2, "src/b.ts": 1 } }
+    const actual = { total: 3, files: { "src/a.ts": 2, "src/b.ts": 1 } }
+    const res = validateV8IgnoreRatchet(actual, baseline)
+    expect(res.ok).toBe(true)
+    expect(res.details).toHaveLength(0)
+    expect(res.decreased).toHaveLength(0)
+  })
+
+  it("rejects file count growth and total growth", () => {
+    const baseline = { total: 3, files: { "src/a.ts": 2, "src/b.ts": 1 } }
+    const actual = { total: 4, files: { "src/a.ts": 3, "src/b.ts": 1 } }
+    const res = validateV8IgnoreRatchet(actual, baseline)
+    expect(res.ok).toBe(false)
+    expect(res.details.some((d) => d.includes("src/a.ts") && d.includes("增长"))).toBe(true)
+    expect(res.details.some((d) => d.includes("总数回涨"))).toBe(true)
+  })
+
+  it("rejects newly introduced file with v8 ignore", () => {
+    const baseline = { total: 2, files: { "src/a.ts": 2 } }
+    const actual = { total: 2, files: { "src/a.ts": 1, "src/new.ts": 1 } }
+    const res = validateV8IgnoreRatchet(actual, baseline)
+    expect(res.ok).toBe(false)
+    expect(res.details.some((d) => d.includes("src/new.ts") && d.includes("新增"))).toBe(true)
+  })
+
+  it("passes and records decreased hints when v8 ignore counts drop", () => {
+    const baseline = { total: 3, files: { "src/a.ts": 2, "src/b.ts": 1 } }
+    const actual = { total: 1, files: { "src/a.ts": 1 } }
+    const res = validateV8IgnoreRatchet(actual, baseline)
+    expect(res.ok).toBe(true)
+    expect(res.details).toHaveLength(0)
+    expect(res.decreased.some((d) => d.includes("src/a.ts"))).toBe(true)
+    expect(res.decreased.some((d) => d.includes("src/b.ts"))).toBe(true)
+    expect(res.decreased.some((d) => d.includes("总数下降"))).toBe(true)
   })
 })
 

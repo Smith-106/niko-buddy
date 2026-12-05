@@ -42,7 +42,8 @@
     "eval:gov": "node scripts/eval-gov-gate.mjs",
     "eval:multi-scorer": "node scripts/eval/multi-scorer.mjs",
     "bench:startup": "vitest run src/test-helpers/startup.bench.ts",
-    "test:coverage": "vitest run --exclude=\"**/*.real-llm.test.ts\" --exclude=\"**/*.real-llm.spec.ts\" --exclude=\"**/*.bench.ts\" --exclude=\"**/archive/**\" --exclude=\"**/.worktrees/**\" --exclude=\"**/.codex-temp/**\" --exclude=\"**/superpowers-main/**\" --exclude=\"**/SKILL/**\" --exclude=\"**/superpowers/**\" --exclude=\"scripts/l9-*\" --exclude=\"**/graph-view.spec.tsx\" --coverage"
+    "test:coverage": "node scripts/run-coverage.mjs",
+    "test:coverage:ratchet": "node scripts/run-coverage.mjs --baseline scripts/coverage-baseline.json"
   },
   "overrides": {
     "handlebars": "^4.7.10",

@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "measuredOn": "2026-12-05",
+  "statements": 96.15,
+  "branches": 90.64,
+  "functions": 97.5,
+  "lines": 97.05,
+  "counts": {
+    "statements": {
+      "covered": 95794,
+      "total": 99620
+    },
+    "branches": {
+      "covered": 70225,
+      "total": 77474
+    },
+    "functions": {
+      "covered": 19512,
+      "total": 20012
+    },
+    "lines": {
+      "covered": 84984,
+      "total": 87561
+    }
+  },
+  "targetThresholds": {
+    "statements": 99.9,
+    "branches": 97,
+    "functions": 99.5,
+    "lines": 99.9
+  },
+  "note": "含 graph-view.spec.tsx 与 scripts 扫描单测串行合并后的真实全仓基线；未达 vite.config.ts 目标阈值 99.9/97/99.5/99.9，系 e425f0b4 后 CI 未接覆盖率门禁期间累积的历史缺口（只升不降防回退棘轮，达标后移除 --baseline）。"
+}
