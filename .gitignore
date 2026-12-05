@@ -28,6 +28,7 @@ src/test-helpers/*
 !src/test-helpers/load-test-env.ts
 !src/test-helpers/component-test-utils.tsx
 !src/test-helpers/setup-i18n-mock.ts
+!src/test-helpers/setup-novel-host.ts
 !src/test-helpers/mock-import-actual.ts
 !src/test-helpers/mock-import-actual.spec.ts
 !src/test-helpers/chat-panel/
