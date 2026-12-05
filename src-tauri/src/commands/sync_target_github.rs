@@ -1,0 +1,909 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+//! GitHub 私有仓传输目标实现（自 `sync_target.rs` 剥离）。
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use super::sync_target::{
+    assert_remote_key_allowed, SyncTarget, SyncTestResult, REMOTE_MANIFEST_FILE, SYNC_JOURNAL_FILE,
+};
+use super::sync_target_config::now_ts;
+use super::sync_target_decision::{redact_sync_url, validate_relative_posix_prefix};
+use super::sync_target_webdav::{
+    base64_encode, build_sync_http_client, read_response_bounded, SYNC_MAX_BLOB_BYTES,
+    SYNC_MAX_GITHUB_B64_JSON_BYTES, SYNC_MAX_METADATA_BYTES,
+};
+use crate::commands::secret_store::{self, read_secret_sync, store_status_sync};
+
+// ── G1：GitHub 私有仓传输目标（D1 传输选型锁定）───────────────────────────────
+//
+// 定位：与 [`WebDavTarget`] 并列的**第二种传输实现**，同样只实现 [`SyncTarget`]
+// 三原语（list / get / put），所以推送 / 拉取 / 冲突裁决零改动地复用。
+// 真值边界不变：远端任一副本皆非真值；远端键仍经 [`assert_remote_key_allowed`]。
+//
+// 传输选型（**R1 锁定**）：≤ [`CONTENTS_API_MAX_BYTES`] 走 contents API 单 PUT
+// （含 sha 并发保护）；更大对象（含备份 zip）走 Git Data API
+// （create blob → create tree → create commit → update ref）。两路共用
+// [`verify_manifest_digest`] 的写后校验。
+
+/// GitHub REST API 仓库根（`/repos/{owner}/{repo}` 之前的固定前缀）。
+pub const GITHUB_API_BASE: &str = "https://api.github.com/repos";
+
+/// 配置里选择 GitHub 传输目标的 `endpoint` 字面量（前端 `RawSyncConfig.endpoint`）。
+pub const GITHUB_ENDPOINT: &str = "github";
+
+/// GitHub API 版本头（固定值，避免隐式跟随默认版本漂移）。
+const GITHUB_API_VERSION: &str = "2022-11-28";
+
+/// 客户端标识（GitHub 要求带 User-Agent）。
+const GITHUB_USER_AGENT: &str = "niko-buddy-sync";
+
+/// 目录列举最大深度（异常远端结构不得把列举变成无限循环）。
+const GITHUB_LIST_MAX_DEPTH: usize = 8;
+
+/// 传输选型阈值（**R1 锁定**）：≤ 1 MiB 走 contents API 单 PUT，> 1 MiB 走 Git Data API。
+///
+/// R1 依据：contents API 的写请求要求把内容 base64 内联进 JSON，且单文件在 1 MiB 处
+/// 换档（超过时响应里 `content` 为空、`encoding: "none"`）。备份 zip 通常在数 MB 到
+/// 数十 MB，必须走 Git Data API（blob → tree → commit → ref）。**同一个分界点同时用于
+/// 读与写**，避免「写得进、读不回」的不对称。阈值是具名常量，改它等于改传输契约。
+pub const CONTENTS_API_MAX_BYTES: usize = 1024 * 1024;
+
+/// 传输选路结果（具名枚举，便于对阈值边界做单测）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TransferPath {
+    /// contents API 单 PUT（≤ 1 MiB）。
+    ContentsApi,
+    /// Git Data API（blob → tree → commit → ref；> 1 MiB）。
+    GitDataApi,
+}
+
+/// 按字节数选路（R1）。边界含在 contents 一侧（`<=`）。
+pub fn choose_transfer_path(byte_len: usize) -> TransferPath {
+    if byte_len <= CONTENTS_API_MAX_BYTES {
+        TransferPath::ContentsApi
+    } else {
+        TransferPath::GitDataApi
+    }
+}
+
+/// `endpoint` 是否选择了 GitHub 传输目标（大小写与首尾空白不敏感）。
+pub fn is_github_endpoint(endpoint: &str) -> bool {
+    endpoint.trim().eq_ignore_ascii_case(GITHUB_ENDPOINT)
+}
+
+/// GitHub 传输块（`endpoint == "github"` 时必填）。
+///
+/// 线上字段是 camelCase（`pathPrefix`），同时接受 snake_case 别名——前端
+/// `RawSyncConfig` 用 `pathPrefix`，Rust 内部字段名保持 snake_case。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct GitHubConfig {
+    /// 仓库所有者。
+    pub owner: String,
+    /// 仓库名（私有仓）。
+    pub repo: String,
+    /// 分支（ref 名）。
+    pub branch: String,
+    /// 仓内对象前缀（相对路径；空串 = 仓库根）。
+    #[serde(alias = "path_prefix")]
+    pub path_prefix: String,
+}
+
+/// GitHub 传输配置校验（**配置期**门禁，纯函数）。
+///
+/// 关键一条：`credential_ref` 必须形如 `nb:github:<account>`。把别的域的引用配给
+/// GitHub 目标会在配置期就失败，而不是等推送时才 401。
+pub fn validate_github_config(config: &GitHubConfig, credential_ref: &str) -> Result<(), String> {
+    for (label, value) in [("owner", &config.owner), ("repo", &config.repo)] {
+        if value.chars().any(|c| c.is_control() || c.is_whitespace()) {
+            return Err(format!(
+                "[sync_target] github {label} must not contain whitespace or control characters"
+            ));
+        }
+        let trimmed = value.trim();
+        if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains("..") {
+            return Err(format!(
+                "[sync_target] github {label} must not be empty or contain '..'"
+            ));
+        }
+        if !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+        {
+            return Err(format!(
+                "[sync_target] github {label} must match [A-Za-z0-9._-]: {trimmed}"
+            ));
+        }
+    }
+    if config
+        .branch
+        .chars()
+        .any(|c| c.is_control() || c.is_whitespace())
+    {
+        return Err(
+            "[sync_target] github branch must not contain whitespace or control characters"
+                .to_string(),
+        );
+    }
+    let branch = config.branch.trim();
+    if branch.is_empty() {
+        return Err("[sync_target] github branch must not be empty".to_string());
+    }
+    if branch.starts_with('/')
+        || branch.ends_with('/')
+        || branch.contains("..")
+        || branch.contains('\\')
+        || branch.contains(':')
+    {
+        return Err(format!(
+            "[sync_target] github branch must be a relative ref without '..': {branch}"
+        ));
+    }
+    if !branch
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
+    {
+        return Err(format!(
+            "[sync_target] github branch must match [A-Za-z0-9._/-]: {branch}"
+        ));
+    }
+    if config
+        .path_prefix
+        .chars()
+        .any(|c| c == '\0' || c.is_control())
+    {
+        return Err(
+            "[sync_target] github pathPrefix must not contain control characters".to_string(),
+        );
+    }
+    let prefix = config.path_prefix.trim();
+    validate_relative_posix_prefix(prefix, "github pathPrefix")?;
+    // 凭据域硬门（A2）：只有 nb:github: 引用能配给 GitHub 传输目标。
+    secret_store::require_github_credential_ref(credential_ref)?;
+    Ok(())
+}
+
+/// 一次 GitHub API 调用的原始结果。
+pub(crate) struct GitHubResponse {
+    pub(crate) status: u16,
+    pub(crate) body: String,
+    pub(crate) rate_limit_remaining: Option<String>,
+    pub(crate) rate_limit_reset: Option<String>,
+}
+
+impl GitHubResponse {
+    pub(crate) fn json(&self) -> Result<serde_json::Value, String> {
+        serde_json::from_str(&self.body).map_err(|e| {
+            format!(
+                "[sync_target] github response is not JSON (status {}): {e}",
+                self.status
+            )
+        })
+    }
+}
+
+/// GitHub 调用失败分类（可重试性 + 速率限制重置 + 面向调用方的文案）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GitHubHttpError {
+    pub status: u16,
+    /// `true` 表示可原样重试（速率限制 / 并发冲突 / 5xx）。
+    pub retryable: bool,
+    /// `x-ratelimit-reset` 原值（Unix 秒）；速率限制之外为 `None`。
+    pub rate_limit_reset: Option<String>,
+    /// 文案（**绝不含 token**：分类只吃状态码 / 限流头 / 响应体）。
+    pub message: String,
+}
+
+/// HTTP 状态码 → 错误分类（纯函数，可单测）。
+///
+/// - 403（限流耗尽或响应体提示限流）/ 429 → `retryable = true`，文案带 `x-ratelimit-reset`。
+/// - 401 / 404 → 直接失败，文案提示检查 token 权限与仓名 / 分支。
+/// - 409（contents sha 并发冲突）/ 422（非快进）/ 5xx → 可重试。
+pub fn classify_status(
+    status: u16,
+    rate_limit_remaining: Option<&str>,
+    rate_limit_reset: Option<&str>,
+    body: &str,
+    context: &str,
+) -> Result<(), GitHubHttpError> {
+    if (200..300).contains(&status) {
+        return Ok(());
+    }
+    let exhausted = rate_limit_remaining
+        .map(|value| value.trim() == "0")
+        .unwrap_or(false);
+    let rate_limited = exhausted || body.to_ascii_lowercase().contains("rate limit");
+    let reset_hint = rate_limit_reset
+        .map(|value| format!(" x-ratelimit-reset={value}"))
+        .unwrap_or_default();
+    let error = |retryable: bool, message: String| GitHubHttpError {
+        status,
+        retryable,
+        rate_limit_reset: rate_limit_reset.map(|value| value.to_string()),
+        message,
+    };
+    match status {
+        401 => Err(error(
+            false,
+            format!(
+                "[sync_target] github authentication failed (retryable=false, status=401) on {context}; check that the stored nb:github token is valid and has 'repo' scope for this private repository"
+            ),
+        )),
+        403 if rate_limited => Err(error(
+            true,
+            format!(
+                "[sync_target] github rate limited (retryable=true, status=403){reset_hint} on {context}; wait for the reset window then retry"
+            ),
+        )),
+        403 => Err(error(
+            false,
+            format!(
+                "[sync_target] github forbidden (retryable=false, status=403) on {context}; check the token permissions ('repo' scope, push access) and the branch protection rules"
+            ),
+        )),
+        404 => Err(error(
+            false,
+            format!(
+                "[sync_target] github not found (retryable=false, status=404) on {context}; check the token permissions and the repository name (owner/repo) / branch"
+            ),
+        )),
+        409 => Err(error(
+            true,
+            format!(
+                "[sync_target] github write conflict (retryable=true, status=409) on {context}; the remote object changed between read and write (sha guard), retry the push"
+            ),
+        )),
+        422 => Err(error(
+            true,
+            format!(
+                "[sync_target] github rejected the update (retryable=true, status=422) on {context}; the branch moved (non-fast-forward) or the tree/commit payload was rejected, retry the push"
+            ),
+        )),
+        429 => Err(error(
+            true,
+            format!(
+                "[sync_target] github rate limited (retryable=true, status=429){reset_hint} on {context}; wait for the reset window then retry"
+            ),
+        )),
+        code if code >= 500 => Err(error(
+            true,
+            format!(
+                "[sync_target] github server error (retryable=true, status={code}) on {context}; retry later"
+            ),
+        )),
+        code => Err(error(
+            false,
+            format!("[sync_target] github request failed (retryable=false, status={code}) on {context}"),
+        )),
+    }
+}
+
+/// 记一条传输健康 journal（速率限制 / 凭据降级 / 可重试失败）。
+///
+/// 与 [`SyncJournalEntry`] 同文件同格式（JSONL），字段集更宽：额外带 `context` /
+/// `retryable` / `rate_limit_reset` / `message`。既有读取器 [`read_journal`] 仍能解析
+/// 这些行（未知字段被忽略），[`local_state`] 按 `manifest_id` 过滤故不受影响。
+/// **文案里永不出现 token**：调用方只传分类结果，不传请求头。
+pub fn append_transport_journal(
+    project_path: Option<&Path>,
+    direction: &str,
+    context: &str,
+    rate_limit_reset: Option<&str>,
+    message: &str,
+) -> Result<(), String> {
+    let Some(project_path) = project_path else {
+        return Ok(());
+    };
+    let entry = serde_json::json!({
+        "manifest_id": "transport-health",
+        "revision": 0,
+        "device_id": "github-target",
+        "direction": direction,
+        "ts": now_ts(),
+        "content_hash": "",
+        "context": context,
+        "retryable": direction == "retryable",
+        "rate_limit_reset": rate_limit_reset,
+        "message": message,
+    });
+    let line = serde_json::to_string(&entry)
+        .map_err(|e| format!("[sync_target] transport journal encode failed: {e}"))?;
+    let path = project_path.join(SYNC_JOURNAL_FILE);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("[sync_target] create journal dir failed: {e}"))?;
+    }
+    let mut sink = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .map_err(|e| format!("[sync_target] open journal failed: {e}"))?;
+    use std::io::Write;
+    writeln!(sink, "{line}").map_err(|e| format!("[sync_target] append journal failed: {e}"))
+}
+
+/// manifest 的 `content_digest`（写后校验的唯一判据）。
+pub(crate) fn manifest_digest_of(bytes: &[u8]) -> Result<String, String> {
+    let value: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|e| format!("[sync_target] manifest is not valid JSON: {e}"))?;
+    value
+        .get("content_digest")
+        .and_then(|value| value.as_str())
+        .map(|value| value.to_string())
+        .ok_or_else(|| "[sync_target] manifest has no content_digest".to_string())
+}
+
+/// manifest 写后校验（**两路共用**）：写进去的与读回来的必须同指纹。
+pub fn verify_manifest_digest(written: &[u8], read_back: &[u8]) -> Result<(), String> {
+    let expected = manifest_digest_of(written)?;
+    let actual = manifest_digest_of(read_back)?;
+    if expected != actual {
+        return Err(format!(
+            "[sync_target] manifest content_hash mismatch after write: wrote {expected}, remote returned {actual}"
+        ));
+    }
+    Ok(())
+}
+
+/// 最小 URL 路径编码：只放行 `[A-Za-z0-9._~/-]`，其余按 `%XX` 转义。
+pub(crate) fn encode_path(path: &str) -> String {
+    let mut out = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'~' | b'/' | b'-' => {
+                out.push(byte as char)
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// 去掉 base64 文本里的换行/空白（GitHub 会在 60 字符处换行）。
+pub(crate) fn strip_whitespace(text: &str) -> String {
+    text.chars().filter(|c| !c.is_whitespace()).collect()
+}
+
+/// base64 解码（GitHub blob / contents 响应；`base64` 已是既有依赖，不新增包）。
+pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD
+        .decode(text.as_bytes())
+        .map_err(|e| format!("[sync_target] github base64 decode failed: {e}"))
+}
+
+/// GitHub 私有仓传输目标。
+pub struct GitHubTarget {
+    owner: String,
+    repo: String,
+    branch: String,
+    path_prefix: String,
+    credential_ref: String,
+    client: reqwest::Client,
+    /// 传输 journal 落点（项目根）；`None` = 不记 journal（单测/无项目上下文）。
+    journal_root: Option<PathBuf>,
+}
+
+impl GitHubTarget {
+    /// 由配置构造（不做 I/O；凭据惰性读取，但**配置期**先过校验，HTTP 客户端在实例生命周期内复用）。
+    pub fn new(config: &GitHubConfig, credential_ref: &str) -> Result<Self, String> {
+        validate_github_config(config, credential_ref)?;
+        // 引用归一化：存储查找只认 `nb:github:<account>` 的规范形态。
+        let (_, account) = secret_store::require_github_credential_ref(credential_ref)?;
+        let client = build_sync_http_client(Some(GITHUB_USER_AGENT))?;
+        Ok(GitHubTarget {
+            owner: config.owner.trim().to_string(),
+            repo: config.repo.trim().to_string(),
+            branch: config.branch.trim().to_string(),
+            path_prefix: config.path_prefix.trim().trim_matches('/').to_string(),
+            credential_ref: secret_store::github_credential_ref(&account)?,
+            client,
+            journal_root: None,
+        })
+    }
+
+    /// 绑定传输 journal 落点（项目根）。
+    pub fn with_journal_root(mut self, project_path: &Path) -> Self {
+        self.journal_root = Some(project_path.to_path_buf());
+        self
+    }
+
+    /// 远端对象路径（相对仓库根）：`<pathPrefix>/<key>`。
+    pub(crate) fn remote_path(&self, key: &str) -> String {
+        let key = key.trim_matches('/');
+        if self.path_prefix.is_empty() {
+            key.to_string()
+        } else if key.is_empty() {
+            self.path_prefix.clone()
+        } else {
+            format!("{}/{key}", self.path_prefix)
+        }
+    }
+
+    /// 仓库根相对路径 → 对象键（不在 `pathPrefix` 下则 `None`）。
+    pub(crate) fn relative_key(&self, remote: &str) -> Option<String> {
+        if self.path_prefix.is_empty() {
+            return Some(remote.trim_matches('/').to_string());
+        }
+        remote
+            .strip_prefix(&self.path_prefix)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .map(|rest| rest.to_string())
+    }
+
+    pub(crate) fn api_url(&self, suffix: &str) -> String {
+        format!("{GITHUB_API_BASE}/{}/{}{suffix}", self.owner, self.repo)
+    }
+
+    /// 惰性取 token：**凭据库探针先行**——不可用时返回降级文案（经 `spawn_blocking` 避免阻塞异步 worker）。
+    async fn token(&self) -> Result<String, String> {
+        let credential_ref = self.credential_ref.clone();
+        tokio::task::spawn_blocking(move || {
+            if !store_status_sync() {
+                return Err(secret_store::github_store_degraded_message());
+            }
+            let token = read_secret_sync("", &credential_ref)?;
+            let token = token.trim().to_string();
+            if token.is_empty() {
+                return Err(format!(
+                    "[sync_target] the stored credential for {credential_ref} is empty; store a GitHub token first"
+                ));
+            }
+            Ok(token)
+        })
+        .await
+        .map_err(|e| format!("[sync_target] github credential read task join error: {e}"))?
+    }
+
+    /// 发一次 API 调用（不做状态映射；调用方决定 404 等语义；响应体严格受 `max_response_bytes` 限制）。
+    async fn call(
+        &self,
+        method: &str,
+        suffix: &str,
+        body: Option<serde_json::Value>,
+        max_response_bytes: usize,
+    ) -> Result<GitHubResponse, String> {
+        let url = self.api_url(suffix);
+        let redacted_url = redact_sync_url(&url);
+        let method = reqwest::Method::from_bytes(method.as_bytes())
+            .map_err(|e| format!("[sync_target] github method is invalid: {e}"))?;
+        let token = self.token().await?;
+        let mut request = self
+            .client
+            .request(method, &url)
+            .header("Accept", "application/vnd.github+json")
+            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
+            // token 只进请求头：**永不**进 journal / 错误文案 / 配置文件。
+            .header("Authorization", format!("Bearer {token}"));
+        if let Some(body) = body {
+            let encoded = serde_json::to_string(&body)
+                .map_err(|e| format!("[sync_target] github request encode failed: {e}"))?;
+            request = request
+                .header("Content-Type", "application/json")
+                .body(encoded);
+        }
+        let response = request.send().await.map_err(|e| {
+            format!(
+                "[sync_target] github request {redacted_url} failed: {}",
+                e.without_url()
+            )
+        })?;
+        let status = response.status().as_u16();
+        let rate_limit_remaining = response
+            .headers()
+            .get("x-ratelimit-remaining")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.to_string());
+        let rate_limit_reset = response
+            .headers()
+            .get("x-ratelimit-reset")
+            .and_then(|value| value.to_str().ok())
+            .map(|value| value.to_string());
+        let raw_bytes = read_response_bounded(response, max_response_bytes, "github").await?;
+        let body = String::from_utf8(raw_bytes)
+            .map_err(|e| format!("[sync_target] github response is not UTF-8: {e}"))?;
+        Ok(GitHubResponse {
+            status,
+            body,
+            rate_limit_remaining,
+            rate_limit_reset,
+        })
+    }
+
+    /// 状态映射：可重试错误同时落传输 journal（含 `x-ratelimit-reset`）。
+    async fn ensure_success(&self, response: &GitHubResponse, context: &str) -> Result<(), String> {
+        match classify_status(
+            response.status,
+            response.rate_limit_remaining.as_deref(),
+            response.rate_limit_reset.as_deref(),
+            &response.body,
+            context,
+        ) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                if error.retryable {
+                    if let Some(root) = self.journal_root.clone() {
+                        let ctx = format!("{context} (status={})", error.status);
+                        let reset = error.rate_limit_reset.clone();
+                        let msg = error.message.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
+                            let _ = append_transport_journal(
+                                Some(root.as_path()),
+                                "retryable",
+                                &ctx,
+                                reset.as_deref(),
+                                &msg,
+                            );
+                        })
+                        .await;
+                    }
+                }
+                Err(error.message)
+            }
+        }
+    }
+
+    async fn get_json(
+        &self,
+        suffix: &str,
+        context: &str,
+        max_response_bytes: usize,
+    ) -> Result<serde_json::Value, String> {
+        let response = self.call("GET", suffix, None, max_response_bytes).await?;
+        self.ensure_success(&response, context).await?;
+        response.json()
+    }
+
+    async fn post_json(
+        &self,
+        suffix: &str,
+        body: serde_json::Value,
+        context: &str,
+    ) -> Result<serde_json::Value, String> {
+        let response = self
+            .call("POST", suffix, Some(body), SYNC_MAX_METADATA_BYTES)
+            .await?;
+        self.ensure_success(&response, context).await?;
+        response.json()
+    }
+
+    async fn patch_json(
+        &self,
+        suffix: &str,
+        body: serde_json::Value,
+        context: &str,
+    ) -> Result<serde_json::Value, String> {
+        let response = self
+            .call("PATCH", suffix, Some(body), SYNC_MAX_METADATA_BYTES)
+            .await?;
+        self.ensure_success(&response, context).await?;
+        response.json()
+    }
+
+    /// 读远端当前对象 sha（不存在 → `None`）；contents API 的并发保护输入。
+    async fn contents_sha(&self, remote: &str, key: &str) -> Result<Option<String>, String> {
+        let suffix = format!("/contents/{}?ref={}", encode_path(remote), self.branch);
+        let response = self
+            .call("GET", &suffix, None, SYNC_MAX_METADATA_BYTES)
+            .await?;
+        if response.status == 404 {
+            return Ok(None);
+        }
+        self.ensure_success(&response, &format!("read sha for {key}"))
+            .await?;
+        let value = response.json()?;
+        Ok(value
+            .get("sha")
+            .and_then(|value| value.as_str())
+            .map(|sha| sha.to_string()))
+    }
+
+    /// 小对象路径（≤ [`CONTENTS_API_MAX_BYTES`]）：contents API 单 PUT。
+    async fn put_via_contents(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+        let remote = self.remote_path(key);
+        let existing_sha = self.contents_sha(&remote, key).await?;
+        let mut body = serde_json::json!({
+            "message": format!("niko-buddy backup: {key}"),
+            "content": base64_encode(bytes),
+            "branch": self.branch,
+        });
+        if let Some(sha) = existing_sha {
+            // sha 并发保护：远端在两个请求之间变化时 GitHub 返回 409（可重试），
+            // 而不是让后写者静默覆盖先写者。
+            body["sha"] = serde_json::Value::String(sha);
+        }
+        let suffix = format!("/contents/{}", encode_path(&remote));
+        let response = self
+            .call("PUT", &suffix, Some(body), SYNC_MAX_METADATA_BYTES)
+            .await?;
+        self.ensure_success(&response, &format!("put {key} (contents api)"))
+            .await
+    }
+
+    /// 大对象路径（> [`CONTENTS_API_MAX_BYTES`]）：blob → tree → commit → update ref。
+    async fn put_via_git_data(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
+        let remote = self.remote_path(key);
+        // 1) create blob
+        let blob = self
+            .post_json(
+                "/git/blobs",
+                serde_json::json!({
+                    "content": base64_encode(bytes),
+                    "encoding": "base64",
+                }),
+                &format!("create blob for {key}"),
+            )
+            .await?;
+        let blob_sha = json_str(&blob, "sha", "create blob")?;
+        // 2) 当前分支头 commit（读取基线）
+        let reference = self
+            .get_json(
+                &format!("/git/ref/heads/{}", encode_path(&self.branch)),
+                "read branch ref",
+                SYNC_MAX_METADATA_BYTES,
+            )
+            .await?;
+        let head_sha = reference
+            .get("object")
+            .and_then(|object| object.get("sha"))
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| "[sync_target] github branch ref has no object sha".to_string())?
+            .to_string();
+        // 3) 基线 commit → base tree
+        let commit = self
+            .get_json(
+                &format!("/git/commits/{head_sha}"),
+                "read head commit",
+                SYNC_MAX_METADATA_BYTES,
+            )
+            .await?;
+        let base_tree = commit
+            .get("tree")
+            .and_then(|tree| tree.get("sha"))
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| "[sync_target] github head commit has no tree sha".to_string())?
+            .to_string();
+        // 4) create tree（在基线树之上只加本对象）
+        let tree = self
+            .post_json(
+                "/git/trees",
+                serde_json::json!({
+                    "base_tree": base_tree,
+                    "tree": [{
+                        "path": remote,
+                        "mode": "100644",
+                        "type": "blob",
+                        "sha": blob_sha,
+                    }],
+                }),
+                &format!("create tree for {key}"),
+            )
+            .await?;
+        let tree_sha = json_str(&tree, "sha", "create tree")?;
+        // 5) create commit
+        let new_commit = self
+            .post_json(
+                "/git/commits",
+                serde_json::json!({
+                    "message": format!("niko-buddy backup: {key}"),
+                    "tree": tree_sha,
+                    "parents": [head_sha],
+                }),
+                &format!("create commit for {key}"),
+            )
+            .await?;
+        let commit_sha = json_str(&new_commit, "sha", "create commit")?;
+        // 6) update ref（`force: false`：非快进 → 422 可重试，绝不强推覆盖别人）
+        self.patch_json(
+            &format!("/git/refs/heads/{}", encode_path(&self.branch)),
+            serde_json::json!({"sha": commit_sha, "force": false}),
+            &format!("update ref for {key}"),
+        )
+        .await?;
+        Ok(())
+    }
+
+    /// 取 blob 原始字节（contents API 对 >1 MiB 文件不返回内容时的兜底；
+    /// JSON 外壳上限 90 MiB，base64 解码后再验 `<= 64 MiB`）。
+    async fn get_blob(&self, sha: &str) -> Result<Vec<u8>, String> {
+        let value = self
+            .get_json(
+                &format!("/git/blobs/{sha}"),
+                "get blob",
+                SYNC_MAX_GITHUB_B64_JSON_BYTES,
+            )
+            .await?;
+        let encoded = value
+            .get("content")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| format!("[sync_target] github blob {sha} has no content"))?;
+        let decoded = base64_decode(&strip_whitespace(encoded))?;
+        if decoded.len() > SYNC_MAX_BLOB_BYTES {
+            return Err(format!(
+                "[sync_target] github blob {sha} exceeds {SYNC_MAX_BLOB_BYTES} bytes after decoding"
+            ));
+        }
+        Ok(decoded)
+    }
+
+    /// manifest 写后读回校验（**两路共用**；其它对象不额外往返一次）。
+    async fn verify_manifest_write_back(&self, key: &str, written: &[u8]) -> Result<(), String> {
+        if !key.ends_with(REMOTE_MANIFEST_FILE) {
+            return Ok(());
+        }
+        let read_back = self.get(key).await?;
+        verify_manifest_digest(written, &read_back)
+    }
+}
+
+fn json_str(value: &serde_json::Value, field: &str, context: &str) -> Result<String, String> {
+    value
+        .get(field)
+        .and_then(|value| value.as_str())
+        .map(|value| value.to_string())
+        .ok_or_else(|| format!("[sync_target] github {context} response has no '{field}'"))
+}
+
+impl SyncTarget for GitHubTarget {
+    async fn list(&self, path: &str) -> Result<Vec<String>, String> {
+        let mut objects: Vec<String> = Vec::new();
+        let mut queue: Vec<(String, usize)> = vec![(path.trim_matches('/').to_string(), 0)];
+        while let Some((dir, depth)) = queue.pop() {
+            if depth > GITHUB_LIST_MAX_DEPTH {
+                return Err(format!(
+                    "[sync_target] github directory listing exceeded depth {GITHUB_LIST_MAX_DEPTH} at {dir}"
+                ));
+            }
+            let remote = self.remote_path(&dir);
+            let suffix = if remote.is_empty() {
+                format!("/contents?ref={}", self.branch)
+            } else {
+                format!("/contents/{}?ref={}", encode_path(&remote), self.branch)
+            };
+            let response = self
+                .call("GET", &suffix, None, SYNC_MAX_METADATA_BYTES)
+                .await?;
+            if response.status == 404 {
+                // 目录不存在 = 空（推送首个版本时远端还没有任何对象）。
+                continue;
+            }
+            self.ensure_success(&response, &format!("list {dir}"))
+                .await?;
+            let value = response.json()?;
+            let entries = value.as_array().ok_or_else(|| {
+                format!("[sync_target] github listing for '{dir}' is not a directory")
+            })?;
+            for entry in entries {
+                let entry_path = entry
+                    .get("path")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default();
+                let entry_type = entry
+                    .get("type")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or_default();
+                let Some(key) = self.relative_key(entry_path) else {
+                    continue;
+                };
+                if key.is_empty() {
+                    continue;
+                }
+                if entry_type == "dir" {
+                    queue.push((key, depth + 1));
+                } else {
+                    objects.push(key);
+                }
+            }
+        }
+        objects.sort();
+        objects.dedup();
+        Ok(objects)
+    }
+
+    async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
+        let remote = self.remote_path(path);
+        if remote.is_empty() {
+            return Err("[sync_target] github get requires an object key".to_string());
+        }
+        let suffix = format!("/contents/{}?ref={}", encode_path(&remote), self.branch);
+        let response = self
+            .call("GET", &suffix, None, SYNC_MAX_METADATA_BYTES)
+            .await?;
+        self.ensure_success(&response, &format!("get {path}"))
+            .await?;
+        let value = response.json()?;
+        if let Some(encoded) = value.get("content").and_then(|value| value.as_str()) {
+            let cleaned = strip_whitespace(encoded);
+            if !cleaned.is_empty() {
+                let decoded = base64_decode(&cleaned)?;
+                if decoded.len() > SYNC_MAX_BLOB_BYTES {
+                    return Err(format!(
+                        "[sync_target] github object {path} exceeds {SYNC_MAX_BLOB_BYTES} bytes"
+                    ));
+                }
+                return Ok(decoded);
+            }
+        }
+        // 超过 CONTENTS_API_MAX_BYTES（R1 同一分界点）时 contents API 不返回内容
+        // （`encoding: "none"`）→ 用 blob sha 走 Git Data API 取原始字节。
+        let sha = value
+            .get("sha")
+            .and_then(|value| value.as_str())
+            .ok_or_else(|| {
+                format!("[sync_target] github get {path} returned neither content nor sha")
+            })?;
+        self.get_blob(sha).await
+    }
+
+    async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
+        assert_remote_key_allowed(path)?;
+        // R1：按字节数选路（阈值是具名常量 [`CONTENTS_API_MAX_BYTES`]）。
+        match choose_transfer_path(bytes.len()) {
+            TransferPath::ContentsApi => self.put_via_contents(path, bytes).await?,
+            TransferPath::GitDataApi => self.put_via_git_data(path, bytes).await?,
+        }
+        // 两路共用：manifest 写后读回校验 content_hash（写成功 ≠ 内容正确）。
+        self.verify_manifest_write_back(path, bytes).await
+    }
+}
+
+/// GitHub 目标的连接测试（凭据库不可用时**返回降级文案并记 journal**，不裸抛）。
+pub(crate) async fn github_test(
+    project_path: &Path,
+    github: &GitHubConfig,
+    credential_ref: &str,
+    credential_available: bool,
+) -> Result<SyncTestResult, String> {
+    let base = SyncTestResult {
+        ok: false,
+        endpoint: GITHUB_ENDPOINT.to_string(),
+        root: github.path_prefix.trim().trim_matches('/').to_string(),
+        credential_available,
+        reachable: false,
+        object_count: 0,
+        message: String::new(),
+    };
+    if !credential_available {
+        // A1 降级：凭据库不可用 → 返回**可读降级文案**并记 journal，不裸抛平台错误。
+        let project_owned = project_path.to_path_buf();
+        let message = tokio::task::spawn_blocking(move || -> Result<String, String> {
+            let message = match secret_store::github_store_probe() {
+                secret_store::CredentialProbe::Degraded(message) => message,
+                // 探针与布尔门禁不同源时（探测间竞态）仍不静默：退回通用降级文案。
+                secret_store::CredentialProbe::Available => {
+                    secret_store::github_store_degraded_message()
+                }
+            };
+            append_transport_journal(
+                Some(project_owned.as_path()),
+                "credential_degraded",
+                "sync_test",
+                None,
+                &message,
+            )?;
+            Ok(message)
+        })
+        .await
+        .map_err(|e| format!("[sync_target] github_test blocking task join error: {e}"))??;
+        return Ok(SyncTestResult { message, ..base });
+    }
+    let target = GitHubTarget::new(github, credential_ref)?.with_journal_root(project_path);
+    match target.list("").await {
+        Ok(objects) => Ok(SyncTestResult {
+            ok: true,
+            reachable: true,
+            object_count: objects.len(),
+            message: "[sync_target] github reachable".to_string(),
+            ..base
+        }),
+        Err(reason) => Ok(SyncTestResult {
+            message: reason,
+            ..base
+        }),
+    }
+}

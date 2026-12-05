@@ -42,75 +42,52 @@
 //! WebDAV URL；三者在 [`build_target`] 里收敛成同一 [`ConfiguredTarget`]，于是推送 /
 //! 拉取 / 冲突裁决 / journal 全部复用既有编排（没有第二套同步引擎）。
 
-use std::collections::BTreeMap;
-use std::collections::HashMap;
+
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+
+#[cfg(test)]
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(test)]
+use std::sync::Arc;
+#[cfg(test)]
 use std::time::Duration;
 
-use serde::{Deserialize, Serialize};
-
-use super::sync_target_decision::{redact_sync_url, validate_relative_posix_prefix};
 use crate::canon::archive;
-use crate::commands::secret_store::{self, is_available_sync, read_secret_sync, store_status_sync};
+use crate::commands::secret_store::{is_available_sync, store_status_sync};
 
-const SYNC_HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
-const SYNC_HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
-const SYNC_MAX_METADATA_BYTES: usize = 4 * 1024 * 1024;
-const SYNC_MAX_BLOB_BYTES: usize = 64 * 1024 * 1024;
-const SYNC_MAX_GITHUB_B64_JSON_BYTES: usize = 90 * 1024 * 1024;
-const LOCAL_WALK_MAX_DEPTH: usize = 64;
+pub use super::sync_target_config::{
+    assert_config_no_secret_plaintext, conflicts_impl, load_config, load_config_file,
+    save_config, save_config_file, status_impl, try_acquire_sync_run, validate_config_file,
+    validate_schedule, SyncConfigFile, SyncRunGuard, SyncScheduleFile,
+    SCHEDULE_DEFAULT_INTERVAL_MINUTES, SCHEDULE_INTERVAL_MINUTES,
+};
+use super::sync_target_config::{now_ts, open_target_file, record_pull_items, unique_run_token};
 
-/// 共享同步 HTTP 客户端：统一连接超时（10s）、请求超时（60s）并禁用一切 HTTP 重定向，
-/// 防止跨源 3xx 重定向导致 Authorization 凭据泄露或 SSRF。
-fn build_sync_http_client(user_agent: Option<&str>) -> Result<reqwest::Client, String> {
-    let mut builder = reqwest::Client::builder()
-        .connect_timeout(SYNC_HTTP_CONNECT_TIMEOUT)
-        .timeout(SYNC_HTTP_REQUEST_TIMEOUT)
-        .redirect(reqwest::redirect::Policy::none());
-    if let Some(ua) = user_agent {
-        builder = builder.user_agent(ua);
-    }
-    builder
-        .build()
-        .map_err(|e| format!("[sync_target] build http client failed: {e}"))
-}
+pub use super::sync_target_github::{
+    append_transport_journal, choose_transfer_path, classify_status, is_github_endpoint,
+    validate_github_config, verify_manifest_digest, GitHubConfig, GitHubHttpError, GitHubTarget,
+    TransferPath, CONTENTS_API_MAX_BYTES, GITHUB_API_BASE, GITHUB_ENDPOINT,
+};
+use super::sync_target_github::github_test;
+#[cfg(test)]
+use super::sync_target_github::{base64_decode, encode_path, strip_whitespace};
 
-/// 流式有界响应读取：先按 `Content-Length` 快拒，再逐 chunk 累加校验，超限立即中止。
-async fn read_response_bounded(
-    mut resp: reqwest::Response,
-    max_bytes: usize,
-    label: &str,
-) -> Result<Vec<u8>, String> {
-    if let Some(declared_len) = resp.content_length() {
-        if declared_len > max_bytes as u64 {
-            return Err(format!(
-                "[sync_target] {label} response exceeds {max_bytes} bytes (Content-Length={declared_len})"
-            ));
-        }
-    }
-    let initial_cap = resp
-        .content_length()
-        .map(|n| (n as usize).min(max_bytes).min(64 * 1024))
-        .unwrap_or(0);
-    let mut buf = Vec::with_capacity(initial_cap);
-    while let Some(chunk) = resp.chunk().await.map_err(|e| {
-        format!(
-            "[sync_target] read {label} body failed: {}",
-            e.without_url()
-        )
-    })? {
-        if buf.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(format!(
-                "[sync_target] {label} response exceeds {max_bytes} bytes"
-            ));
-        }
-        buf.extend_from_slice(&chunk);
-    }
-    Ok(buf)
-}
+pub use super::sync_target_local::{
+    is_local_endpoint, validate_local_config, LocalFolderConfig, LocalFolderTarget,
+    LOCAL_ENDPOINT,
+};
+use super::sync_target_local::{
+    is_inside_project_protected_data_zone, local_test, LOCAL_WALK_MAX_DEPTH,
+};
+
+pub use super::sync_target_webdav::{encode_authorization, extract_hrefs, WebDavTarget};
+#[cfg(test)]
+use super::sync_target_webdav::{
+    base64_encode, build_sync_http_client, read_response_bounded, SYNC_MAX_METADATA_BYTES,
+};
 
 /// 传输配置文件名（与项目内既有配置同族）。
 pub const SYNC_CONFIG_FILE: &str = ".niko-buddy/sync-config.json";
@@ -150,1333 +127,6 @@ pub trait SyncTarget {
     async fn get(&self, path: &str) -> Result<Vec<u8>, String>;
     /// 写入单个对象。
     async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String>;
-}
-
-/// WebDAV 传输目标。
-pub struct WebDavTarget {
-    endpoint: String,
-    root: String,
-    credential_ref: String,
-    client: Result<reqwest::Client, String>,
-}
-
-impl WebDavTarget {
-    /// 由配置构造（不做 I/O；凭据惰性读取，HTTP 客户端在实例生命周期内复用）。
-    pub fn new(endpoint: &str, root: &str, credential_ref: &str) -> Self {
-        WebDavTarget {
-            endpoint: endpoint.trim_end_matches('/').to_string(),
-            root: root.trim_matches('/').to_string(),
-            credential_ref: credential_ref.to_string(),
-            client: build_sync_http_client(None),
-        }
-    }
-
-    /// 换算远端对象 URL。
-    fn url_for(&self, path: &str) -> String {
-        let suffix = path.trim_start_matches('/');
-        if self.root.is_empty() {
-            format!("{}/{}", self.endpoint, suffix)
-        } else {
-            format!("{}/{}/{}", self.endpoint, self.root, suffix)
-        }
-    }
-
-    /// 惰性取凭据（不可用即失败，**不降级为匿名**；经 `spawn_blocking` 避免阻塞异步 worker）。
-    async fn authorization(&self) -> Result<String, String> {
-        let credential_ref = self.credential_ref.clone();
-        let raw = tokio::task::spawn_blocking(move || read_secret_sync("", &credential_ref))
-            .await
-            .map_err(|e| format!("[sync_target] credential read task join error: {e}"))??;
-        encode_authorization(&raw)
-    }
-
-    fn http_client(&self) -> Result<&reqwest::Client, String> {
-        self.client.as_ref().map_err(String::clone)
-    }
-}
-
-/// 凭据编码：`<user>:<password>` → Basic；已含空格的 `<Scheme> <value>` 原样传递。
-///
-/// 无冒号且无 Scheme 的值**报错**而非静默透传：凭据通道的配置错误必须暴露，
-/// 不能把一个格式非法的字符串当 Authorization 头发出去。
-pub fn encode_authorization(raw: &str) -> Result<String, String> {
-    if let Some((user, password)) = raw.split_once(':') {
-        let token = base64_encode(format!("{user}:{password}").as_bytes());
-        return Ok(format!("Basic {token}"));
-    }
-    match raw.split_once(' ') {
-        Some((scheme, value))
-            if scheme.eq_ignore_ascii_case("basic") || scheme.eq_ignore_ascii_case("bearer") =>
-        {
-            if value.trim().is_empty() {
-                return Err(
-                    "[sync_target] credential has an empty token after the scheme".to_string(),
-                );
-            }
-            Ok(raw.to_string())
-        }
-        _ => Err(
-            "[sync_target] credential must be '<user>:<password>' or an already-encoded '<Scheme> <value>' Authorization header"
-                .to_string(),
-        ),
-    }
-}
-
-/// 最小 base64 编码（只为 Authorization 头；不引入额外依赖）。
-fn base64_encode(bytes: &[u8]) -> String {
-    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(TABLE[((triple >> 18) & 0x3f) as usize] as char);
-        out.push(TABLE[((triple >> 12) & 0x3f) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            TABLE[((triple >> 6) & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            TABLE[(triple & 0x3f) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
-}
-
-/// 从 WebDAV multistatus 响应中抽取 `<href>` 值。
-///
-/// 刻意不引入 XML 解析依赖：只需对象键清单，而标签名大小写与命名空间前缀均不可靠，
-/// 故按标签名做大小写无关扫描。
-pub fn extract_hrefs(xml: &str) -> Vec<String> {
-    let lowered = xml.to_ascii_lowercase();
-    let mut found: Vec<String> = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(open_rel) = lowered[cursor..].find('<') {
-        let open = cursor + open_rel;
-        let Some(close_rel) = lowered[open..].find('>') else {
-            break;
-        };
-        let close = open + close_rel;
-        let tag = &lowered[open + 1..close];
-        if !tag.starts_with("d:href") && !tag.starts_with("href") {
-            cursor = close + 1;
-            continue;
-        }
-        let Some(end_rel) = lowered[close + 1..].find("</") else {
-            break;
-        };
-        let end = close + 1 + end_rel;
-        let value = xml[close + 1..end].trim().to_string();
-        if !value.is_empty() {
-            found.push(value);
-        }
-        cursor = end;
-    }
-    found
-}
-
-impl SyncTarget for WebDavTarget {
-    async fn list(&self, path: &str) -> Result<Vec<String>, String> {
-        let method = reqwest::Method::from_bytes(b"PROPFIND")
-            .map_err(|e| format!("[sync_target] PROPFIND method failed: {e}"))?;
-        let url = self.url_for(path);
-        let redacted = redact_sync_url(&url);
-        let auth = self.authorization().await?;
-        let response = self
-            .http_client()?
-            .request(method, &url)
-            .header("Authorization", auth)
-            .header("Depth", "1")
-            .send()
-            .await
-            .map_err(|e| {
-                format!(
-                    "[sync_target] PROPFIND {redacted} failed: {}",
-                    e.without_url()
-                )
-            })?;
-        let status = response.status();
-        if !status.is_success() && status.as_u16() != 207 {
-            return Err(format!(
-                "[sync_target] PROPFIND {redacted} returned {status}"
-            ));
-        }
-        let bytes = read_response_bounded(response, SYNC_MAX_METADATA_BYTES, "PROPFIND").await?;
-        let body = String::from_utf8(bytes)
-            .map_err(|e| format!("[sync_target] PROPFIND body is not UTF-8: {e}"))?;
-        Ok(extract_hrefs(&body))
-    }
-
-    async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
-        let url = self.url_for(path);
-        let redacted = redact_sync_url(&url);
-        let auth = self.authorization().await?;
-        let response = self
-            .http_client()?
-            .get(&url)
-            .header("Authorization", auth)
-            .send()
-            .await
-            .map_err(|e| format!("[sync_target] GET {redacted} failed: {}", e.without_url()))?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "[sync_target] GET {redacted} returned {}",
-                response.status()
-            ));
-        }
-        let max_bytes = if path.ends_with(REMOTE_MANIFEST_FILE) {
-            SYNC_MAX_METADATA_BYTES
-        } else {
-            SYNC_MAX_BLOB_BYTES
-        };
-        read_response_bounded(response, max_bytes, "GET").await
-    }
-
-    async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        assert_remote_key_allowed(path)?;
-        let url = self.url_for(path);
-        let redacted = redact_sync_url(&url);
-        let auth = self.authorization().await?;
-        let response = self
-            .http_client()?
-            .put(&url)
-            .header("Authorization", auth)
-            .header("Content-Type", "application/octet-stream")
-            .body(bytes.to_vec())
-            .send()
-            .await
-            .map_err(|e| format!("[sync_target] PUT {redacted} failed: {}", e.without_url()))?;
-        if !response.status().is_success() {
-            return Err(format!(
-                "[sync_target] PUT {redacted} returned {}",
-                response.status()
-            ));
-        }
-        Ok(())
-    }
-}
-
-// ── G1：GitHub 私有仓传输目标（D1 传输选型锁定）───────────────────────────────
-//
-// 定位：与 [`WebDavTarget`] 并列的**第二种传输实现**，同样只实现 [`SyncTarget`]
-// 三原语（list / get / put），所以推送 / 拉取 / 冲突裁决零改动地复用。
-// 真值边界不变：远端任一副本皆非真值；远端键仍经 [`assert_remote_key_allowed`]。
-//
-// 传输选型（**R1 锁定**）：≤ [`CONTENTS_API_MAX_BYTES`] 走 contents API 单 PUT
-// （含 sha 并发保护）；更大对象（含备份 zip）走 Git Data API
-// （create blob → create tree → create commit → update ref）。两路共用
-// [`verify_manifest_digest`] 的写后校验。
-
-/// GitHub REST API 仓库根（`/repos/{owner}/{repo}` 之前的固定前缀）。
-pub const GITHUB_API_BASE: &str = "https://api.github.com/repos";
-
-/// 配置里选择 GitHub 传输目标的 `endpoint` 字面量（前端 `RawSyncConfig.endpoint`）。
-pub const GITHUB_ENDPOINT: &str = "github";
-
-/// GitHub API 版本头（固定值，避免隐式跟随默认版本漂移）。
-const GITHUB_API_VERSION: &str = "2022-11-28";
-
-/// 客户端标识（GitHub 要求带 User-Agent）。
-const GITHUB_USER_AGENT: &str = "niko-buddy-sync";
-
-/// 目录列举最大深度（异常远端结构不得把列举变成无限循环）。
-const GITHUB_LIST_MAX_DEPTH: usize = 8;
-
-/// 传输选型阈值（**R1 锁定**）：≤ 1 MiB 走 contents API 单 PUT，> 1 MiB 走 Git Data API。
-///
-/// R1 依据：contents API 的写请求要求把内容 base64 内联进 JSON，且单文件在 1 MiB 处
-/// 换档（超过时响应里 `content` 为空、`encoding: "none"`）。备份 zip 通常在数 MB 到
-/// 数十 MB，必须走 Git Data API（blob → tree → commit → ref）。**同一个分界点同时用于
-/// 读与写**，避免「写得进、读不回」的不对称。阈值是具名常量，改它等于改传输契约。
-pub const CONTENTS_API_MAX_BYTES: usize = 1024 * 1024;
-
-/// 传输选路结果（具名枚举，便于对阈值边界做单测）。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransferPath {
-    /// contents API 单 PUT（≤ 1 MiB）。
-    ContentsApi,
-    /// Git Data API（blob → tree → commit → ref；> 1 MiB）。
-    GitDataApi,
-}
-
-/// 按字节数选路（R1）。边界含在 contents 一侧（`<=`）。
-pub fn choose_transfer_path(byte_len: usize) -> TransferPath {
-    if byte_len <= CONTENTS_API_MAX_BYTES {
-        TransferPath::ContentsApi
-    } else {
-        TransferPath::GitDataApi
-    }
-}
-
-/// `endpoint` 是否选择了 GitHub 传输目标（大小写与首尾空白不敏感）。
-pub fn is_github_endpoint(endpoint: &str) -> bool {
-    endpoint.trim().eq_ignore_ascii_case(GITHUB_ENDPOINT)
-}
-
-/// GitHub 传输块（`endpoint == "github"` 时必填）。
-///
-/// 线上字段是 camelCase（`pathPrefix`），同时接受 snake_case 别名——前端
-/// `RawSyncConfig` 用 `pathPrefix`，Rust 内部字段名保持 snake_case。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct GitHubConfig {
-    /// 仓库所有者。
-    pub owner: String,
-    /// 仓库名（私有仓）。
-    pub repo: String,
-    /// 分支（ref 名）。
-    pub branch: String,
-    /// 仓内对象前缀（相对路径；空串 = 仓库根）。
-    #[serde(alias = "path_prefix")]
-    pub path_prefix: String,
-}
-
-/// GitHub 传输配置校验（**配置期**门禁，纯函数）。
-///
-/// 关键一条：`credential_ref` 必须形如 `nb:github:<account>`。把别的域的引用配给
-/// GitHub 目标会在配置期就失败，而不是等推送时才 401。
-pub fn validate_github_config(config: &GitHubConfig, credential_ref: &str) -> Result<(), String> {
-    for (label, value) in [("owner", &config.owner), ("repo", &config.repo)] {
-        if value.chars().any(|c| c.is_control() || c.is_whitespace()) {
-            return Err(format!(
-                "[sync_target] github {label} must not contain whitespace or control characters"
-            ));
-        }
-        let trimmed = value.trim();
-        if trimmed.is_empty() || trimmed == "." || trimmed == ".." || trimmed.contains("..") {
-            return Err(format!(
-                "[sync_target] github {label} must not be empty or contain '..'"
-            ));
-        }
-        if !trimmed
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
-        {
-            return Err(format!(
-                "[sync_target] github {label} must match [A-Za-z0-9._-]: {trimmed}"
-            ));
-        }
-    }
-    if config
-        .branch
-        .chars()
-        .any(|c| c.is_control() || c.is_whitespace())
-    {
-        return Err(
-            "[sync_target] github branch must not contain whitespace or control characters"
-                .to_string(),
-        );
-    }
-    let branch = config.branch.trim();
-    if branch.is_empty() {
-        return Err("[sync_target] github branch must not be empty".to_string());
-    }
-    if branch.starts_with('/')
-        || branch.ends_with('/')
-        || branch.contains("..")
-        || branch.contains('\\')
-        || branch.contains(':')
-    {
-        return Err(format!(
-            "[sync_target] github branch must be a relative ref without '..': {branch}"
-        ));
-    }
-    if !branch
-        .chars()
-        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-' | '/'))
-    {
-        return Err(format!(
-            "[sync_target] github branch must match [A-Za-z0-9._/-]: {branch}"
-        ));
-    }
-    if config
-        .path_prefix
-        .chars()
-        .any(|c| c == '\0' || c.is_control())
-    {
-        return Err(
-            "[sync_target] github pathPrefix must not contain control characters".to_string(),
-        );
-    }
-    let prefix = config.path_prefix.trim();
-    validate_relative_posix_prefix(prefix, "github pathPrefix")?;
-    // 凭据域硬门（A2）：只有 nb:github: 引用能配给 GitHub 传输目标。
-    secret_store::require_github_credential_ref(credential_ref)?;
-    Ok(())
-}
-
-/// 一次 GitHub API 调用的原始结果。
-struct GitHubResponse {
-    status: u16,
-    body: String,
-    rate_limit_remaining: Option<String>,
-    rate_limit_reset: Option<String>,
-}
-
-impl GitHubResponse {
-    fn json(&self) -> Result<serde_json::Value, String> {
-        serde_json::from_str(&self.body).map_err(|e| {
-            format!(
-                "[sync_target] github response is not JSON (status {}): {e}",
-                self.status
-            )
-        })
-    }
-}
-
-/// GitHub 调用失败分类（可重试性 + 速率限制重置 + 面向调用方的文案）。
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct GitHubHttpError {
-    pub status: u16,
-    /// `true` 表示可原样重试（速率限制 / 并发冲突 / 5xx）。
-    pub retryable: bool,
-    /// `x-ratelimit-reset` 原值（Unix 秒）；速率限制之外为 `None`。
-    pub rate_limit_reset: Option<String>,
-    /// 文案（**绝不含 token**：分类只吃状态码 / 限流头 / 响应体）。
-    pub message: String,
-}
-
-/// HTTP 状态码 → 错误分类（纯函数，可单测）。
-///
-/// - 403（限流耗尽或响应体提示限流）/ 429 → `retryable = true`，文案带 `x-ratelimit-reset`。
-/// - 401 / 404 → 直接失败，文案提示检查 token 权限与仓名 / 分支。
-/// - 409（contents sha 并发冲突）/ 422（非快进）/ 5xx → 可重试。
-pub fn classify_status(
-    status: u16,
-    rate_limit_remaining: Option<&str>,
-    rate_limit_reset: Option<&str>,
-    body: &str,
-    context: &str,
-) -> Result<(), GitHubHttpError> {
-    if (200..300).contains(&status) {
-        return Ok(());
-    }
-    let exhausted = rate_limit_remaining
-        .map(|value| value.trim() == "0")
-        .unwrap_or(false);
-    let rate_limited = exhausted || body.to_ascii_lowercase().contains("rate limit");
-    let reset_hint = rate_limit_reset
-        .map(|value| format!(" x-ratelimit-reset={value}"))
-        .unwrap_or_default();
-    let error = |retryable: bool, message: String| GitHubHttpError {
-        status,
-        retryable,
-        rate_limit_reset: rate_limit_reset.map(|value| value.to_string()),
-        message,
-    };
-    match status {
-        401 => Err(error(
-            false,
-            format!(
-                "[sync_target] github authentication failed (retryable=false, status=401) on {context}; check that the stored nb:github token is valid and has 'repo' scope for this private repository"
-            ),
-        )),
-        403 if rate_limited => Err(error(
-            true,
-            format!(
-                "[sync_target] github rate limited (retryable=true, status=403){reset_hint} on {context}; wait for the reset window then retry"
-            ),
-        )),
-        403 => Err(error(
-            false,
-            format!(
-                "[sync_target] github forbidden (retryable=false, status=403) on {context}; check the token permissions ('repo' scope, push access) and the branch protection rules"
-            ),
-        )),
-        404 => Err(error(
-            false,
-            format!(
-                "[sync_target] github not found (retryable=false, status=404) on {context}; check the token permissions and the repository name (owner/repo) / branch"
-            ),
-        )),
-        409 => Err(error(
-            true,
-            format!(
-                "[sync_target] github write conflict (retryable=true, status=409) on {context}; the remote object changed between read and write (sha guard), retry the push"
-            ),
-        )),
-        422 => Err(error(
-            true,
-            format!(
-                "[sync_target] github rejected the update (retryable=true, status=422) on {context}; the branch moved (non-fast-forward) or the tree/commit payload was rejected, retry the push"
-            ),
-        )),
-        429 => Err(error(
-            true,
-            format!(
-                "[sync_target] github rate limited (retryable=true, status=429){reset_hint} on {context}; wait for the reset window then retry"
-            ),
-        )),
-        code if code >= 500 => Err(error(
-            true,
-            format!(
-                "[sync_target] github server error (retryable=true, status={code}) on {context}; retry later"
-            ),
-        )),
-        code => Err(error(
-            false,
-            format!("[sync_target] github request failed (retryable=false, status={code}) on {context}"),
-        )),
-    }
-}
-
-/// 记一条传输健康 journal（速率限制 / 凭据降级 / 可重试失败）。
-///
-/// 与 [`SyncJournalEntry`] 同文件同格式（JSONL），字段集更宽：额外带 `context` /
-/// `retryable` / `rate_limit_reset` / `message`。既有读取器 [`read_journal`] 仍能解析
-/// 这些行（未知字段被忽略），[`local_state`] 按 `manifest_id` 过滤故不受影响。
-/// **文案里永不出现 token**：调用方只传分类结果，不传请求头。
-pub fn append_transport_journal(
-    project_path: Option<&Path>,
-    direction: &str,
-    context: &str,
-    rate_limit_reset: Option<&str>,
-    message: &str,
-) -> Result<(), String> {
-    let Some(project_path) = project_path else {
-        return Ok(());
-    };
-    let entry = serde_json::json!({
-        "manifest_id": "transport-health",
-        "revision": 0,
-        "device_id": "github-target",
-        "direction": direction,
-        "ts": now_ts(),
-        "content_hash": "",
-        "context": context,
-        "retryable": direction == "retryable",
-        "rate_limit_reset": rate_limit_reset,
-        "message": message,
-    });
-    let line = serde_json::to_string(&entry)
-        .map_err(|e| format!("[sync_target] transport journal encode failed: {e}"))?;
-    let path = project_path.join(SYNC_JOURNAL_FILE);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("[sync_target] create journal dir failed: {e}"))?;
-    }
-    let mut sink = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-        .map_err(|e| format!("[sync_target] open journal failed: {e}"))?;
-    use std::io::Write;
-    writeln!(sink, "{line}").map_err(|e| format!("[sync_target] append journal failed: {e}"))
-}
-
-/// manifest 的 `content_digest`（写后校验的唯一判据）。
-fn manifest_digest_of(bytes: &[u8]) -> Result<String, String> {
-    let value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|e| format!("[sync_target] manifest is not valid JSON: {e}"))?;
-    value
-        .get("content_digest")
-        .and_then(|value| value.as_str())
-        .map(|value| value.to_string())
-        .ok_or_else(|| "[sync_target] manifest has no content_digest".to_string())
-}
-
-/// manifest 写后校验（**两路共用**）：写进去的与读回来的必须同指纹。
-pub fn verify_manifest_digest(written: &[u8], read_back: &[u8]) -> Result<(), String> {
-    let expected = manifest_digest_of(written)?;
-    let actual = manifest_digest_of(read_back)?;
-    if expected != actual {
-        return Err(format!(
-            "[sync_target] manifest content_hash mismatch after write: wrote {expected}, remote returned {actual}"
-        ));
-    }
-    Ok(())
-}
-
-/// 最小 URL 路径编码：只放行 `[A-Za-z0-9._~/-]`，其余按 `%XX` 转义。
-fn encode_path(path: &str) -> String {
-    let mut out = String::with_capacity(path.len());
-    for byte in path.bytes() {
-        match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'~' | b'/' | b'-' => {
-                out.push(byte as char)
-            }
-            other => out.push_str(&format!("%{other:02X}")),
-        }
-    }
-    out
-}
-
-/// 去掉 base64 文本里的换行/空白（GitHub 会在 60 字符处换行）。
-fn strip_whitespace(text: &str) -> String {
-    text.chars().filter(|c| !c.is_whitespace()).collect()
-}
-
-/// base64 解码（GitHub blob / contents 响应；`base64` 已是既有依赖，不新增包）。
-fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
-    use base64::Engine as _;
-    base64::engine::general_purpose::STANDARD
-        .decode(text.as_bytes())
-        .map_err(|e| format!("[sync_target] github base64 decode failed: {e}"))
-}
-
-/// GitHub 私有仓传输目标。
-pub struct GitHubTarget {
-    owner: String,
-    repo: String,
-    branch: String,
-    path_prefix: String,
-    credential_ref: String,
-    client: reqwest::Client,
-    /// 传输 journal 落点（项目根）；`None` = 不记 journal（单测/无项目上下文）。
-    journal_root: Option<PathBuf>,
-}
-
-impl GitHubTarget {
-    /// 由配置构造（不做 I/O；凭据惰性读取，但**配置期**先过校验，HTTP 客户端在实例生命周期内复用）。
-    pub fn new(config: &GitHubConfig, credential_ref: &str) -> Result<Self, String> {
-        validate_github_config(config, credential_ref)?;
-        // 引用归一化：存储查找只认 `nb:github:<account>` 的规范形态。
-        let (_, account) = secret_store::require_github_credential_ref(credential_ref)?;
-        let client = build_sync_http_client(Some(GITHUB_USER_AGENT))?;
-        Ok(GitHubTarget {
-            owner: config.owner.trim().to_string(),
-            repo: config.repo.trim().to_string(),
-            branch: config.branch.trim().to_string(),
-            path_prefix: config.path_prefix.trim().trim_matches('/').to_string(),
-            credential_ref: secret_store::github_credential_ref(&account)?,
-            client,
-            journal_root: None,
-        })
-    }
-
-    /// 绑定传输 journal 落点（项目根）。
-    pub fn with_journal_root(mut self, project_path: &Path) -> Self {
-        self.journal_root = Some(project_path.to_path_buf());
-        self
-    }
-
-    /// 远端对象路径（相对仓库根）：`<pathPrefix>/<key>`。
-    fn remote_path(&self, key: &str) -> String {
-        let key = key.trim_matches('/');
-        if self.path_prefix.is_empty() {
-            key.to_string()
-        } else if key.is_empty() {
-            self.path_prefix.clone()
-        } else {
-            format!("{}/{key}", self.path_prefix)
-        }
-    }
-
-    /// 仓库根相对路径 → 对象键（不在 `pathPrefix` 下则 `None`）。
-    fn relative_key(&self, remote: &str) -> Option<String> {
-        if self.path_prefix.is_empty() {
-            return Some(remote.trim_matches('/').to_string());
-        }
-        remote
-            .strip_prefix(&self.path_prefix)
-            .and_then(|rest| rest.strip_prefix('/'))
-            .map(|rest| rest.to_string())
-    }
-
-    fn api_url(&self, suffix: &str) -> String {
-        format!("{GITHUB_API_BASE}/{}/{}{suffix}", self.owner, self.repo)
-    }
-
-    /// 惰性取 token：**凭据库探针先行**——不可用时返回降级文案（经 `spawn_blocking` 避免阻塞异步 worker）。
-    async fn token(&self) -> Result<String, String> {
-        let credential_ref = self.credential_ref.clone();
-        tokio::task::spawn_blocking(move || {
-            if !store_status_sync() {
-                return Err(secret_store::github_store_degraded_message());
-            }
-            let token = read_secret_sync("", &credential_ref)?;
-            let token = token.trim().to_string();
-            if token.is_empty() {
-                return Err(format!(
-                    "[sync_target] the stored credential for {credential_ref} is empty; store a GitHub token first"
-                ));
-            }
-            Ok(token)
-        })
-        .await
-        .map_err(|e| format!("[sync_target] github credential read task join error: {e}"))?
-    }
-
-    /// 发一次 API 调用（不做状态映射；调用方决定 404 等语义；响应体严格受 `max_response_bytes` 限制）。
-    async fn call(
-        &self,
-        method: &str,
-        suffix: &str,
-        body: Option<serde_json::Value>,
-        max_response_bytes: usize,
-    ) -> Result<GitHubResponse, String> {
-        let url = self.api_url(suffix);
-        let redacted_url = redact_sync_url(&url);
-        let method = reqwest::Method::from_bytes(method.as_bytes())
-            .map_err(|e| format!("[sync_target] github method is invalid: {e}"))?;
-        let token = self.token().await?;
-        let mut request = self
-            .client
-            .request(method, &url)
-            .header("Accept", "application/vnd.github+json")
-            .header("X-GitHub-Api-Version", GITHUB_API_VERSION)
-            // token 只进请求头：**永不**进 journal / 错误文案 / 配置文件。
-            .header("Authorization", format!("Bearer {token}"));
-        if let Some(body) = body {
-            let encoded = serde_json::to_string(&body)
-                .map_err(|e| format!("[sync_target] github request encode failed: {e}"))?;
-            request = request
-                .header("Content-Type", "application/json")
-                .body(encoded);
-        }
-        let response = request.send().await.map_err(|e| {
-            format!(
-                "[sync_target] github request {redacted_url} failed: {}",
-                e.without_url()
-            )
-        })?;
-        let status = response.status().as_u16();
-        let rate_limit_remaining = response
-            .headers()
-            .get("x-ratelimit-remaining")
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value.to_string());
-        let rate_limit_reset = response
-            .headers()
-            .get("x-ratelimit-reset")
-            .and_then(|value| value.to_str().ok())
-            .map(|value| value.to_string());
-        let raw_bytes = read_response_bounded(response, max_response_bytes, "github").await?;
-        let body = String::from_utf8(raw_bytes)
-            .map_err(|e| format!("[sync_target] github response is not UTF-8: {e}"))?;
-        Ok(GitHubResponse {
-            status,
-            body,
-            rate_limit_remaining,
-            rate_limit_reset,
-        })
-    }
-
-    /// 状态映射：可重试错误同时落传输 journal（含 `x-ratelimit-reset`）。
-    async fn ensure_success(&self, response: &GitHubResponse, context: &str) -> Result<(), String> {
-        match classify_status(
-            response.status,
-            response.rate_limit_remaining.as_deref(),
-            response.rate_limit_reset.as_deref(),
-            &response.body,
-            context,
-        ) {
-            Ok(()) => Ok(()),
-            Err(error) => {
-                if error.retryable {
-                    if let Some(root) = self.journal_root.clone() {
-                        let ctx = format!("{context} (status={})", error.status);
-                        let reset = error.rate_limit_reset.clone();
-                        let msg = error.message.clone();
-                        let _ = tokio::task::spawn_blocking(move || {
-                            let _ = append_transport_journal(
-                                Some(root.as_path()),
-                                "retryable",
-                                &ctx,
-                                reset.as_deref(),
-                                &msg,
-                            );
-                        })
-                        .await;
-                    }
-                }
-                Err(error.message)
-            }
-        }
-    }
-
-    async fn get_json(
-        &self,
-        suffix: &str,
-        context: &str,
-        max_response_bytes: usize,
-    ) -> Result<serde_json::Value, String> {
-        let response = self.call("GET", suffix, None, max_response_bytes).await?;
-        self.ensure_success(&response, context).await?;
-        response.json()
-    }
-
-    async fn post_json(
-        &self,
-        suffix: &str,
-        body: serde_json::Value,
-        context: &str,
-    ) -> Result<serde_json::Value, String> {
-        let response = self
-            .call("POST", suffix, Some(body), SYNC_MAX_METADATA_BYTES)
-            .await?;
-        self.ensure_success(&response, context).await?;
-        response.json()
-    }
-
-    async fn patch_json(
-        &self,
-        suffix: &str,
-        body: serde_json::Value,
-        context: &str,
-    ) -> Result<serde_json::Value, String> {
-        let response = self
-            .call("PATCH", suffix, Some(body), SYNC_MAX_METADATA_BYTES)
-            .await?;
-        self.ensure_success(&response, context).await?;
-        response.json()
-    }
-
-    /// 读远端当前对象 sha（不存在 → `None`）；contents API 的并发保护输入。
-    async fn contents_sha(&self, remote: &str, key: &str) -> Result<Option<String>, String> {
-        let suffix = format!("/contents/{}?ref={}", encode_path(remote), self.branch);
-        let response = self
-            .call("GET", &suffix, None, SYNC_MAX_METADATA_BYTES)
-            .await?;
-        if response.status == 404 {
-            return Ok(None);
-        }
-        self.ensure_success(&response, &format!("read sha for {key}"))
-            .await?;
-        let value = response.json()?;
-        Ok(value
-            .get("sha")
-            .and_then(|value| value.as_str())
-            .map(|sha| sha.to_string()))
-    }
-
-    /// 小对象路径（≤ [`CONTENTS_API_MAX_BYTES`]）：contents API 单 PUT。
-    async fn put_via_contents(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
-        let remote = self.remote_path(key);
-        let existing_sha = self.contents_sha(&remote, key).await?;
-        let mut body = serde_json::json!({
-            "message": format!("niko-buddy backup: {key}"),
-            "content": base64_encode(bytes),
-            "branch": self.branch,
-        });
-        if let Some(sha) = existing_sha {
-            // sha 并发保护：远端在两个请求之间变化时 GitHub 返回 409（可重试），
-            // 而不是让后写者静默覆盖先写者。
-            body["sha"] = serde_json::Value::String(sha);
-        }
-        let suffix = format!("/contents/{}", encode_path(&remote));
-        let response = self
-            .call("PUT", &suffix, Some(body), SYNC_MAX_METADATA_BYTES)
-            .await?;
-        self.ensure_success(&response, &format!("put {key} (contents api)"))
-            .await
-    }
-
-    /// 大对象路径（> [`CONTENTS_API_MAX_BYTES`]）：blob → tree → commit → update ref。
-    async fn put_via_git_data(&self, key: &str, bytes: &[u8]) -> Result<(), String> {
-        let remote = self.remote_path(key);
-        // 1) create blob
-        let blob = self
-            .post_json(
-                "/git/blobs",
-                serde_json::json!({
-                    "content": base64_encode(bytes),
-                    "encoding": "base64",
-                }),
-                &format!("create blob for {key}"),
-            )
-            .await?;
-        let blob_sha = json_str(&blob, "sha", "create blob")?;
-        // 2) 当前分支头 commit（读取基线）
-        let reference = self
-            .get_json(
-                &format!("/git/ref/heads/{}", encode_path(&self.branch)),
-                "read branch ref",
-                SYNC_MAX_METADATA_BYTES,
-            )
-            .await?;
-        let head_sha = reference
-            .get("object")
-            .and_then(|object| object.get("sha"))
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| "[sync_target] github branch ref has no object sha".to_string())?
-            .to_string();
-        // 3) 基线 commit → base tree
-        let commit = self
-            .get_json(
-                &format!("/git/commits/{head_sha}"),
-                "read head commit",
-                SYNC_MAX_METADATA_BYTES,
-            )
-            .await?;
-        let base_tree = commit
-            .get("tree")
-            .and_then(|tree| tree.get("sha"))
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| "[sync_target] github head commit has no tree sha".to_string())?
-            .to_string();
-        // 4) create tree（在基线树之上只加本对象）
-        let tree = self
-            .post_json(
-                "/git/trees",
-                serde_json::json!({
-                    "base_tree": base_tree,
-                    "tree": [{
-                        "path": remote,
-                        "mode": "100644",
-                        "type": "blob",
-                        "sha": blob_sha,
-                    }],
-                }),
-                &format!("create tree for {key}"),
-            )
-            .await?;
-        let tree_sha = json_str(&tree, "sha", "create tree")?;
-        // 5) create commit
-        let new_commit = self
-            .post_json(
-                "/git/commits",
-                serde_json::json!({
-                    "message": format!("niko-buddy backup: {key}"),
-                    "tree": tree_sha,
-                    "parents": [head_sha],
-                }),
-                &format!("create commit for {key}"),
-            )
-            .await?;
-        let commit_sha = json_str(&new_commit, "sha", "create commit")?;
-        // 6) update ref（`force: false`：非快进 → 422 可重试，绝不强推覆盖别人）
-        self.patch_json(
-            &format!("/git/refs/heads/{}", encode_path(&self.branch)),
-            serde_json::json!({"sha": commit_sha, "force": false}),
-            &format!("update ref for {key}"),
-        )
-        .await?;
-        Ok(())
-    }
-
-    /// 取 blob 原始字节（contents API 对 >1 MiB 文件不返回内容时的兜底；
-    /// JSON 外壳上限 90 MiB，base64 解码后再验 `<= 64 MiB`）。
-    async fn get_blob(&self, sha: &str) -> Result<Vec<u8>, String> {
-        let value = self
-            .get_json(
-                &format!("/git/blobs/{sha}"),
-                "get blob",
-                SYNC_MAX_GITHUB_B64_JSON_BYTES,
-            )
-            .await?;
-        let encoded = value
-            .get("content")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| format!("[sync_target] github blob {sha} has no content"))?;
-        let decoded = base64_decode(&strip_whitespace(encoded))?;
-        if decoded.len() > SYNC_MAX_BLOB_BYTES {
-            return Err(format!(
-                "[sync_target] github blob {sha} exceeds {SYNC_MAX_BLOB_BYTES} bytes after decoding"
-            ));
-        }
-        Ok(decoded)
-    }
-
-    /// manifest 写后读回校验（**两路共用**；其它对象不额外往返一次）。
-    async fn verify_manifest_write_back(&self, key: &str, written: &[u8]) -> Result<(), String> {
-        if !key.ends_with(REMOTE_MANIFEST_FILE) {
-            return Ok(());
-        }
-        let read_back = self.get(key).await?;
-        verify_manifest_digest(written, &read_back)
-    }
-}
-
-fn json_str(value: &serde_json::Value, field: &str, context: &str) -> Result<String, String> {
-    value
-        .get(field)
-        .and_then(|value| value.as_str())
-        .map(|value| value.to_string())
-        .ok_or_else(|| format!("[sync_target] github {context} response has no '{field}'"))
-}
-
-impl SyncTarget for GitHubTarget {
-    async fn list(&self, path: &str) -> Result<Vec<String>, String> {
-        let mut objects: Vec<String> = Vec::new();
-        let mut queue: Vec<(String, usize)> = vec![(path.trim_matches('/').to_string(), 0)];
-        while let Some((dir, depth)) = queue.pop() {
-            if depth > GITHUB_LIST_MAX_DEPTH {
-                return Err(format!(
-                    "[sync_target] github directory listing exceeded depth {GITHUB_LIST_MAX_DEPTH} at {dir}"
-                ));
-            }
-            let remote = self.remote_path(&dir);
-            let suffix = if remote.is_empty() {
-                format!("/contents?ref={}", self.branch)
-            } else {
-                format!("/contents/{}?ref={}", encode_path(&remote), self.branch)
-            };
-            let response = self
-                .call("GET", &suffix, None, SYNC_MAX_METADATA_BYTES)
-                .await?;
-            if response.status == 404 {
-                // 目录不存在 = 空（推送首个版本时远端还没有任何对象）。
-                continue;
-            }
-            self.ensure_success(&response, &format!("list {dir}"))
-                .await?;
-            let value = response.json()?;
-            let entries = value.as_array().ok_or_else(|| {
-                format!("[sync_target] github listing for '{dir}' is not a directory")
-            })?;
-            for entry in entries {
-                let entry_path = entry
-                    .get("path")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or_default();
-                let entry_type = entry
-                    .get("type")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or_default();
-                let Some(key) = self.relative_key(entry_path) else {
-                    continue;
-                };
-                if key.is_empty() {
-                    continue;
-                }
-                if entry_type == "dir" {
-                    queue.push((key, depth + 1));
-                } else {
-                    objects.push(key);
-                }
-            }
-        }
-        objects.sort();
-        objects.dedup();
-        Ok(objects)
-    }
-
-    async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
-        let remote = self.remote_path(path);
-        if remote.is_empty() {
-            return Err("[sync_target] github get requires an object key".to_string());
-        }
-        let suffix = format!("/contents/{}?ref={}", encode_path(&remote), self.branch);
-        let response = self
-            .call("GET", &suffix, None, SYNC_MAX_METADATA_BYTES)
-            .await?;
-        self.ensure_success(&response, &format!("get {path}"))
-            .await?;
-        let value = response.json()?;
-        if let Some(encoded) = value.get("content").and_then(|value| value.as_str()) {
-            let cleaned = strip_whitespace(encoded);
-            if !cleaned.is_empty() {
-                let decoded = base64_decode(&cleaned)?;
-                if decoded.len() > SYNC_MAX_BLOB_BYTES {
-                    return Err(format!(
-                        "[sync_target] github object {path} exceeds {SYNC_MAX_BLOB_BYTES} bytes"
-                    ));
-                }
-                return Ok(decoded);
-            }
-        }
-        // 超过 CONTENTS_API_MAX_BYTES（R1 同一分界点）时 contents API 不返回内容
-        // （`encoding: "none"`）→ 用 blob sha 走 Git Data API 取原始字节。
-        let sha = value
-            .get("sha")
-            .and_then(|value| value.as_str())
-            .ok_or_else(|| {
-                format!("[sync_target] github get {path} returned neither content nor sha")
-            })?;
-        self.get_blob(sha).await
-    }
-
-    async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        assert_remote_key_allowed(path)?;
-        // R1：按字节数选路（阈值是具名常量 [`CONTENTS_API_MAX_BYTES`]）。
-        match choose_transfer_path(bytes.len()) {
-            TransferPath::ContentsApi => self.put_via_contents(path, bytes).await?,
-            TransferPath::GitDataApi => self.put_via_git_data(path, bytes).await?,
-        }
-        // 两路共用：manifest 写后读回校验 content_hash（写成功 ≠ 内容正确）。
-        self.verify_manifest_write_back(path, bytes).await
-    }
-}
-
-// ── G2a：本地文件夹传输目标（第三种传输实现）──────────────────────────────────
-//
-// 定位：与 [`WebDavTarget`] / [`GitHubTarget`] 并列的第三种传输实现，同样只实现
-// [`SyncTarget`] 三原语（list / get / put），所以推送 / 拉取 / 冲突裁决零改动地复用。
-// 写入通道沿用 `commands::fs` 的直读写语义（`std::fs`，不经 HTTP）。
-// 真值边界不变：目标目录里的副本**永不**是真值；对象键仍经 [`assert_remote_key_allowed`]。
-
-/// 配置里选择本地文件夹传输目标的 `endpoint` 字面量（前端 `RawSyncConfig.endpoint`）。
-pub const LOCAL_ENDPOINT: &str = "local";
-
-/// 本地文件夹传输块（`endpoint == "local"` 时必填）。
-///
-/// 线上字段是 camelCase（`localPath`），同时接受 snake_case 别名——前端
-/// `RawSyncConfig` 用 `localPath`，Rust 内部字段名保持 snake_case。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct LocalFolderConfig {
-    /// 目标目录绝对路径（用户在「本地文件夹」目标里选定的目录）。
-    #[serde(alias = "local_path")]
-    pub local_path: String,
-}
-
-/// `endpoint` 是否选择了本地文件夹传输目标（大小写与首尾空白不敏感）。
-pub fn is_local_endpoint(endpoint: &str) -> bool {
-    endpoint.trim().eq_ignore_ascii_case(LOCAL_ENDPOINT)
-}
-
-fn assert_sync_path_chain_has_no_symlink(path: &Path, label: &str) -> Result<(), String> {
-    let mut current = Some(path);
-    while let Some(candidate) = current {
-        if candidate.as_os_str().is_empty() {
-            break;
-        }
-        #[cfg(target_os = "macos")]
-        if candidate == Path::new("/var")
-            || candidate == Path::new("/tmp")
-            || candidate == Path::new("/etc")
-        {
-            current = candidate.parent();
-            continue;
-        }
-        match fs::symlink_metadata(candidate) {
-            Ok(meta) => {
-                if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta) {
-                    return Err(format!(
-                        "[sync_target] {label} must not contain symlink or reparse point: {}",
-                        candidate.display()
-                    ));
-                }
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => {
-                return Err(format!(
-                    "[sync_target] failed to inspect {label} '{}': {e}",
-                    candidate.display()
-                ));
-            }
-        }
-        current = candidate.parent();
-    }
-    Ok(())
-}
-
-/// 检查目标目录是否落入任一真实项目根（含 `.novel/` 子目录）下的受保护数据区
-/// （`QM/`、`wiki/`、`.novel/`、`.niko-buddy/`、`canon/`）。
-fn is_inside_project_protected_data_zone(path: &Path) -> bool {
-    let mut cur: Option<&Path> = Some(path);
-    while let Some(dir) = cur {
-        if let Some(parent) = dir.parent() {
-            if parent.join(".novel").is_dir() {
-                if let Some(seg) = dir.file_name().and_then(|s| s.to_str()) {
-                    if seg.eq_ignore_ascii_case("QM")
-                        || seg.eq_ignore_ascii_case("wiki")
-                        || seg.eq_ignore_ascii_case(".novel")
-                        || seg.eq_ignore_ascii_case(".niko-buddy")
-                        || seg.eq_ignore_ascii_case("canon")
-                    {
-                        return true;
-                    }
-                }
-            }
-        }
-        cur = dir.parent();
-    }
-    false
-}
-
-/// 本地文件夹配置校验（**配置期**门禁，纯函数）。返回归一化后的目标目录。
-///
-/// 关键一条：`credential_ref` 必须为空。本地文件夹不需要任何凭据，把凭据引用配给
-/// 本地目标会让 UI 露出整段凭据链（B4 要求本地目标隐藏凭据行），因此在配置期就拒绝。
-pub fn validate_local_config(
-    config: &LocalFolderConfig,
-    credential_ref: &str,
-) -> Result<PathBuf, String> {
-    let raw = config.local_path.trim();
-    if raw.is_empty() {
-        return Err("[sync_target] local localPath must not be empty".to_string());
-    }
-    if config
-        .local_path
-        .chars()
-        .any(|c| c == '\0' || c.is_control())
-    {
-        return Err(
-            "[sync_target] local localPath must not contain control characters".to_string(),
-        );
-    }
-    let path = PathBuf::from(raw);
-    if !path.is_absolute() {
-        return Err(format!(
-            "[sync_target] local localPath must be an absolute directory path: {raw}"
-        ));
-    }
-    for segment in raw.split(['/', '\\']) {
-        if segment == ".." {
-            return Err(format!(
-                "[sync_target] local localPath must not contain '..': {raw}"
-            ));
-        }
-    }
-    assert_sync_path_chain_has_no_symlink(&path, "local localPath")?;
-    if is_inside_project_protected_data_zone(&path)
-        || fs::canonicalize(&path)
-            .ok()
-            .is_some_and(|canon| is_inside_project_protected_data_zone(&canon))
-    {
-        return Err(format!(
-            "[sync_target] local localPath must not target a protected project data directory: {raw}"
-        ));
-    }
-    if !credential_ref.trim().is_empty() {
-        return Err(
-            "[sync_target] endpoint=local requires an empty credential_ref (a local folder needs no credentials)"
-                .to_string(),
-        );
-    }
-    Ok(path)
-}
-
-/// 本地文件夹传输目标（文件拷贝 + manifest content_hash 写后比对）。
-pub struct LocalFolderTarget {
-    root: PathBuf,
-}
-
-impl LocalFolderTarget {
-    /// 由配置构造（不做 I/O；配置期校验先行）。
-    pub fn new(config: &LocalFolderConfig, credential_ref: &str) -> Result<Self, String> {
-        Ok(LocalFolderTarget {
-            root: validate_local_config(config, credential_ref)?,
-        })
-    }
-
-    /// 直接以目录构造（供调度器 / 单测使用；调用方已保证路径合法）。
-    pub fn at_root(root: PathBuf) -> Self {
-        LocalFolderTarget { root }
-    }
-
-    /// 对象键 → 目标目录内的绝对路径。
-    ///
-    /// 键守卫（[`assert_remote_key_allowed`]）在**触碰文件系统之前**执行：拒绝绝对路径、
-    /// `..`、反斜杠与真值面路径段，因此 `join` 之后不可能逃出 `root`。
-    fn resolve(&self, key: &str) -> Result<PathBuf, String> {
-        assert_remote_key_allowed(key)?;
-        Ok(self.root.join(key.trim_start_matches('/')))
-    }
-}
-
-impl SyncTarget for LocalFolderTarget {
-    async fn list(&self, path: &str) -> Result<Vec<String>, String> {
-        let root = self.root.clone();
-        let prefix = path.trim_matches('/').to_string();
-        tokio::task::spawn_blocking(move || {
-            if crate::agent_gate_policy::is_symlink_or_reparse_point(&root) {
-                return Err(format!(
-                    "[sync_target] local target root must not be a symlink: {}",
-                    root.display()
-                ));
-            }
-            // 目标目录尚不存在 = 空目标（首次推送时才会创建），不是错误。
-            if !root.is_dir() {
-                return Ok(Vec::new());
-            }
-            let mut objects: Vec<String> = Vec::new();
-            let walker = walkdir::WalkDir::new(&root)
-                .follow_links(false)
-                .max_depth(LOCAL_WALK_MAX_DEPTH)
-                .into_iter()
-                .filter_entry(|e| {
-                    e.depth() == 0
-                        || (!e.path_is_symlink()
-                            && !crate::agent_gate_policy::is_symlink_or_reparse_point(e.path()))
-                });
-            for entry in walker {
-                let entry = entry.map_err(|e| format!("[sync_target] local walk failed: {e}"))?;
-                if entry.path_is_symlink()
-                    || crate::agent_gate_policy::is_symlink_or_reparse_point(entry.path())
-                    || !entry.file_type().is_file()
-                {
-                    continue;
-                }
-                let relative = entry
-                    .path()
-                    .strip_prefix(&root)
-                    .map_err(|e| format!("[sync_target] local strip_prefix failed: {e}"))?;
-                let key = relative.to_string_lossy().replace('\\', "/");
-                if prefix.is_empty() || key == prefix || key.starts_with(&format!("{prefix}/")) {
-                    objects.push(key);
-                }
-            }
-            objects.sort();
-            objects.dedup();
-            Ok(objects)
-        })
-        .await
-        .map_err(|e| format!("[sync_target] local list task join error: {e}"))?
-    }
-
-    async fn get(&self, path: &str) -> Result<Vec<u8>, String> {
-        let root = self.root.clone();
-        let source = self.resolve(path)?;
-        tokio::task::spawn_blocking(move || {
-            crate::agent_gate_policy::assert_no_symlink_in_ancestors(&root, &source)?;
-            let meta = fs::symlink_metadata(&source).map_err(|e| {
-                format!("[sync_target] local read {} failed: {e}", source.display())
-            })?;
-            if crate::agent_gate_policy::metadata_is_symlink_or_reparse_point(&meta)
-                || !meta.is_file()
-            {
-                return Err(format!(
-                    "[sync_target] local source is not a regular file: {}",
-                    source.display()
-                ));
-            }
-            if meta.len() > SYNC_MAX_BLOB_BYTES as u64 {
-                return Err(format!(
-                    "[sync_target] local object {} exceeds {SYNC_MAX_BLOB_BYTES} bytes",
-                    source.display()
-                ));
-            }
-            fs::read(&source)
-                .map_err(|e| format!("[sync_target] local read {} failed: {e}", source.display()))
-        })
-        .await
-        .map_err(|e| format!("[sync_target] local get task join error: {e}"))?
-    }
-
-    async fn put(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
-        let root = self.root.clone();
-        let destination = self.resolve(path)?;
-        let payload = bytes.to_vec();
-        let verify_manifest = path.ends_with(REMOTE_MANIFEST_FILE);
-        tokio::task::spawn_blocking(move || {
-            assert_sync_path_chain_has_no_symlink(&root, "local target root")?;
-            crate::agent_gate_policy::assert_no_symlink_in_ancestors(&root, &destination)?;
-            let _mutation = crate::commands::fs::lock_file_mutations()?;
-            if let Some(parent) = destination.parent() {
-                fs::create_dir_all(parent).map_err(|e| {
-                    format!(
-                        "[sync_target] local create {} failed: {e}",
-                        parent.display()
-                    )
-                })?;
-            }
-            crate::agent_gate_policy::assert_no_symlink_in_ancestors(&root, &destination)?;
-            crate::commands::fs::write_atomic_physical_bytes(&destination, &payload).map_err(
-                |e| {
-                    format!(
-                        "[sync_target] local write {} failed: {e}",
-                        destination.display()
-                    )
-                },
-            )?;
-            // manifest 是提交点：写完必须读回比对 content_hash（写成功 ≠ 内容正确）。
-            if verify_manifest {
-                let read_back = fs::read(&destination)
-                    .map_err(|e| format!("[sync_target] local read-back failed: {e}"))?;
-                verify_manifest_digest(&payload, &read_back)?;
-            }
-            Ok(())
-        })
-        .await
-        .map_err(|e| format!("[sync_target] local put task join error: {e}"))?
-    }
 }
 
 // ── 目标收敛：三传输实现 → 一个 [`ConfiguredTarget`] ──────────────────────────
@@ -1627,290 +277,6 @@ pub fn journal_line(entry: &SyncJournalEntry) -> Result<String, String> {
     serde_json::to_string(entry).map_err(|e| format!("[sync_target] journal encode failed: {e}"))
 }
 
-// ── 配置读写 ───────────────────────────────────────────────────────────────
-
-/// 落盘配置形态：WebDAV 四字段 + 可选的 GitHub 传输块（G1 增量）+ 可选的本地文件夹
-/// 传输块（G2a）+ 可选的后台调度块（G2a）。
-///
-/// 为什么不直接给决策层的 [`SyncConfig`] 加字段：那个结构带 `deny_unknown_fields`
-/// 且被既有调用面按四字段构造/断言（`config_has_no_secret_plaintext`）。传输选型块
-/// 放在**落盘形态**上，四字段语义与既有校验零变化；未知键仍被拒
-/// （见 [`assert_config_no_secret_plaintext`]）。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct SyncConfigFile {
-    /// `"local"`（G2a 本地文件夹）、`"github"`（G1 私有仓目标）或 WebDAV 端点 URL。
-    pub endpoint: String,
-    /// WebDAV 根前缀；GitHub 传输下由 `github.pathPrefix` 承担、本地传输下由
-    /// `local.localPath` 承担（本字段忽略）。
-    pub root: String,
-    /// 凭据引用（`nb:github:<account>` / `nb:webdav:<account>`）；**不是**凭据本体。
-    /// 本地文件夹目标不需要凭据，配置期要求其为空串。
-    pub credential_ref: String,
-    /// 全局同步开关（`sync_enabled`）：关闭时调度器与一切自动触发全停。
-    pub enabled: bool,
-    /// G1：仅当 `endpoint == "github"` 时必填。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub github: Option<GitHubConfig>,
-    /// G2a：仅当 `endpoint == "local"` 时必填。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub local: Option<LocalFolderConfig>,
-    /// G2a：后台调度间隔（未配置时按 [`SCHEDULE_DEFAULT_INTERVAL_MINUTES`]）。
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub schedule: Option<SyncScheduleFile>,
-}
-
-/// 后台调度间隔档位（分钟）。三档是**契约**：配置期硬校验，越界档位直接拒收。
-pub const SCHEDULE_INTERVAL_MINUTES: [u32; 3] = [15, 30, 60];
-
-/// 默认调度间隔（未在配置里指定 `intervalMinutes` 时使用）。
-pub const SCHEDULE_DEFAULT_INTERVAL_MINUTES: u32 = 15;
-
-/// 后台调度块（G2a）。线上字段是 camelCase（`intervalMinutes`），同时接受
-/// snake_case 别名。
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct SyncScheduleFile {
-    /// 间隔分钟数；只接受 [`SCHEDULE_INTERVAL_MINUTES`] 里的档位。
-    #[serde(alias = "interval_minutes")]
-    pub interval_minutes: u32,
-}
-
-/// 调度块校验（纯函数）：档位必须落在三档之内。
-pub fn validate_schedule(schedule: &SyncScheduleFile) -> Result<(), String> {
-    if SCHEDULE_INTERVAL_MINUTES.contains(&schedule.interval_minutes) {
-        return Ok(());
-    }
-    Err(format!(
-        "[sync_target] schedule interval_minutes must be one of {SCHEDULE_INTERVAL_MINUTES:?} (got {})",
-        schedule.interval_minutes
-    ))
-}
-
-impl SyncConfigFile {
-    /// 由决策层四字段配置构造（WebDAV / 既有调用面）。
-    ///
-    /// 非测试构建下唯一调用者是 [`save_config`]；两者共同构成**四字段兼容入口**
-    /// （`sync_configure` 现在走 [`save_config_file`]），保留给既有调用面与单测。
-    #[allow(dead_code)]
-    pub fn from_transport(config: &SyncConfig) -> Self {
-        SyncConfigFile {
-            endpoint: config.endpoint.clone(),
-            root: config.root.clone(),
-            credential_ref: config.credential_ref.clone(),
-            enabled: config.enabled,
-            github: None,
-            local: None,
-            schedule: None,
-        }
-    }
-
-    /// 决策层视图。
-    ///
-    /// GitHub 传输下 `root` 报 `pathPrefix`、本地文件夹传输下 `root` 报 `localPath`
-    /// ——状态出口（[`SyncStatus`]）只有 `root` 一个前缀字段，让 UI 看到**有效**
-    /// 目标，而不是一个永远为空的 WebDAV 残留。
-    pub fn transport_config(&self) -> SyncConfig {
-        let root = if self.is_github() {
-            self.github
-                .as_ref()
-                .map(|github| github.path_prefix.trim().trim_matches('/').to_string())
-                .unwrap_or_default()
-        } else if self.is_local() {
-            self.local
-                .as_ref()
-                .map(|local| local.local_path.trim().to_string())
-                .unwrap_or_default()
-        } else {
-            self.root.clone()
-        };
-        SyncConfig {
-            endpoint: self.endpoint.trim().to_string(),
-            root,
-            credential_ref: self.credential_ref.trim().to_string(),
-            enabled: self.enabled,
-        }
-    }
-
-    /// 是否选择了 GitHub 传输目标。
-    pub fn is_github(&self) -> bool {
-        is_github_endpoint(&self.endpoint)
-    }
-
-    /// 是否选择了本地文件夹传输目标。
-    pub fn is_local(&self) -> bool {
-        is_local_endpoint(&self.endpoint)
-    }
-
-    /// 调度间隔（分钟）：显式配置优先，否则默认档。
-    pub fn interval_minutes(&self) -> u32 {
-        self.schedule
-            .as_ref()
-            .map(|schedule| schedule.interval_minutes)
-            .unwrap_or(SCHEDULE_DEFAULT_INTERVAL_MINUTES)
-    }
-}
-
-/// 落盘配置校验（纯函数）：按 `endpoint` 分流到 WebDAV / GitHub / 本地三套规则。
-pub fn validate_config_file(file: &SyncConfigFile) -> Result<(), String> {
-    if file.is_local() {
-        let local = file.local.as_ref().ok_or_else(|| {
-            "[sync_target] endpoint=local requires a local block {localPath}".to_string()
-        })?;
-        if file.github.is_some() {
-            return Err(
-                "[sync_target] a github block is only valid when endpoint=github".to_string(),
-            );
-        }
-        validate_local_config(local, &file.credential_ref)?;
-    } else if file.is_github() {
-        if file.local.is_some() {
-            return Err(
-                "[sync_target] a local block is only valid when endpoint=local".to_string(),
-            );
-        }
-        let github = file.github.as_ref().ok_or_else(|| {
-            "[sync_target] endpoint=github requires a github block {owner, repo, branch, pathPrefix}"
-                .to_string()
-        })?;
-        validate_github_config(github, &file.credential_ref)?;
-    } else {
-        if file.github.is_some() {
-            return Err(
-                "[sync_target] a github block is only valid when endpoint=github".to_string(),
-            );
-        }
-        if file.local.is_some() {
-            return Err(
-                "[sync_target] a local block is only valid when endpoint=local".to_string(),
-            );
-        }
-        validate_config(&file.transport_config())?;
-    }
-    if let Some(schedule) = file.schedule.as_ref() {
-        validate_schedule(schedule)?;
-    }
-    Ok(())
-}
-
-/// 配置 JSON 的无明文断言（G2a 版）：既有四字段走决策层原断言；带 `github` /
-/// `local` / `schedule` 块时额外把子键限死（任何密钥材料字段名一律拒收）。
-pub fn assert_config_no_secret_plaintext(raw_json: &str) -> Result<(), String> {
-    let parsed: serde_json::Value = serde_json::from_str(raw_json)
-        .map_err(|e| format!("[sync_target] config is not valid JSON: {e}"))?;
-    let object = parsed
-        .as_object()
-        .ok_or_else(|| "[sync_target] config must be a JSON object".to_string())?;
-    let has_block = ["github", "local", "schedule"]
-        .iter()
-        .any(|key| object.contains_key(*key));
-    if !has_block {
-        // 既有四字段配置：直接复用决策层断言（零重复）。
-        return assert_no_secret_plaintext(raw_json);
-    }
-    for key in object.keys() {
-        if ![
-            "endpoint",
-            "root",
-            "credential_ref",
-            "enabled",
-            "github",
-            "local",
-            "schedule",
-        ]
-        .contains(&key.as_str())
-        {
-            return Err(format!(
-                "[sync_target] config key '{key}' is not allowed (only endpoint/root/credential_ref/enabled/github/local/schedule)"
-            ));
-        }
-    }
-    if let Some(github) = object.get("github") {
-        let github = github
-            .as_object()
-            .ok_or_else(|| "[sync_target] config key 'github' must be an object".to_string())?;
-        for key in github.keys() {
-            if !["owner", "repo", "branch", "pathPrefix"].contains(&key.as_str()) {
-                return Err(format!(
-                    "[sync_target] github config key '{key}' is not allowed (only owner/repo/branch/pathPrefix)"
-                ));
-            }
-        }
-    }
-    if let Some(local) = object.get("local") {
-        let local = local
-            .as_object()
-            .ok_or_else(|| "[sync_target] config key 'local' must be an object".to_string())?;
-        for key in local.keys() {
-            if !["localPath"].contains(&key.as_str()) {
-                return Err(format!(
-                    "[sync_target] local config key '{key}' is not allowed (only localPath)"
-                ));
-            }
-        }
-    }
-    if let Some(schedule) = object.get("schedule") {
-        let schedule = schedule
-            .as_object()
-            .ok_or_else(|| "[sync_target] config key 'schedule' must be an object".to_string())?;
-        for key in schedule.keys() {
-            if !["intervalMinutes"].contains(&key.as_str()) {
-                return Err(format!(
-                    "[sync_target] schedule config key '{key}' is not allowed (only intervalMinutes)"
-                ));
-            }
-        }
-    }
-    Ok(())
-}
-
-/// 读取配置（缺失返回 None；存在但非法则报错，不静默降级）。
-pub fn load_config(project_path: &Path) -> Result<Option<SyncConfig>, String> {
-    Ok(load_config_file(project_path)?.map(|file| file.transport_config()))
-}
-
-/// 读取落盘配置（保留 `github` 块；传输执行层需要它来构造目标）。
-pub fn load_config_file(project_path: &Path) -> Result<Option<SyncConfigFile>, String> {
-    let path = project_path.join(SYNC_CONFIG_FILE);
-    if !path.is_file() {
-        return Ok(None);
-    }
-    let raw =
-        fs::read_to_string(&path).map_err(|e| format!("[sync_target] read config failed: {e}"))?;
-    assert_config_no_secret_plaintext(&raw)?;
-    let file: SyncConfigFile = serde_json::from_str(&raw)
-        .map_err(|e| format!("[sync_target] parse config failed: {e}"))?;
-    validate_config_file(&file)?;
-    Ok(Some(file))
-}
-
-/// 写入配置（先经无明文断言与结构校验）。
-///
-/// 四字段兼容入口：`sync_configure` 现在统一走 [`save_config_file`]（需要保留
-/// `github` 块），本函数保留给「只有四字段」的调用面与既有单测。
-#[allow(dead_code)]
-pub fn save_config(project_path: &Path, config: &SyncConfig) -> Result<(), String> {
-    save_config_file(project_path, &SyncConfigFile::from_transport(config))
-}
-
-/// 写入落盘配置（含 `github` 块；先经无明文断言与结构校验，持 T4 锁原子落盘）。
-pub fn save_config_file(project_path: &Path, file: &SyncConfigFile) -> Result<(), String> {
-    validate_config_file(file)?;
-    let encoded = serde_json::to_string_pretty(file)
-        .map_err(|e| format!("[sync_target] encode config failed: {e}"))?;
-    assert_config_no_secret_plaintext(&encoded)?;
-    let path = project_path.join(SYNC_CONFIG_FILE);
-    let _mutation = crate::commands::fs::lock_file_mutations()?;
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_path, &path)?;
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("[sync_target] create config dir failed: {e}"))?;
-    }
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(project_path, &path)?;
-    crate::commands::fs::write_atomic_physical_bytes(&path, encoded.as_bytes())
-        .map_err(|e| format!("[sync_target] write config failed: {e}"))
-}
-
 // ── Tauri commands：配置 / 测试 / 状态 ─────────────────────────────────────
 
 /// 保存云端备份配置。
@@ -2031,117 +397,6 @@ pub async fn sync_test(project_path: String) -> Result<SyncTestResult, String> {
     .await
 }
 
-/// GitHub 目标的连接测试（凭据库不可用时**返回降级文案并记 journal**，不裸抛）。
-async fn github_test(
-    project_path: &Path,
-    github: &GitHubConfig,
-    credential_ref: &str,
-    credential_available: bool,
-) -> Result<SyncTestResult, String> {
-    let base = SyncTestResult {
-        ok: false,
-        endpoint: GITHUB_ENDPOINT.to_string(),
-        root: github.path_prefix.trim().trim_matches('/').to_string(),
-        credential_available,
-        reachable: false,
-        object_count: 0,
-        message: String::new(),
-    };
-    if !credential_available {
-        // A1 降级：凭据库不可用 → 返回**可读降级文案**并记 journal，不裸抛平台错误。
-        let project_owned = project_path.to_path_buf();
-        let message = tokio::task::spawn_blocking(move || -> Result<String, String> {
-            let message = match secret_store::github_store_probe() {
-                secret_store::CredentialProbe::Degraded(message) => message,
-                // 探针与布尔门禁不同源时（探测间竞态）仍不静默：退回通用降级文案。
-                secret_store::CredentialProbe::Available => {
-                    secret_store::github_store_degraded_message()
-                }
-            };
-            append_transport_journal(
-                Some(project_owned.as_path()),
-                "credential_degraded",
-                "sync_test",
-                None,
-                &message,
-            )?;
-            Ok(message)
-        })
-        .await
-        .map_err(|e| format!("[sync_target] github_test blocking task join error: {e}"))??;
-        return Ok(SyncTestResult { message, ..base });
-    }
-    let target = GitHubTarget::new(github, credential_ref)?.with_journal_root(project_path);
-    match target.list("").await {
-        Ok(objects) => Ok(SyncTestResult {
-            ok: true,
-            reachable: true,
-            object_count: objects.len(),
-            message: "[sync_target] github reachable".to_string(),
-            ..base
-        }),
-        Err(reason) => Ok(SyncTestResult {
-            message: reason,
-            ..base
-        }),
-    }
-}
-
-/// 本地文件夹目标的连接测试：本地目标**不需要凭据**，所以 `credential_available`
-/// 恒为 true（不把「凭据库不可用」误报成本地目标不可用）。
-async fn local_test(
-    local: &LocalFolderConfig,
-    credential_ref: &str,
-) -> Result<SyncTestResult, String> {
-    let local_owned = local.clone();
-    let cred_owned = credential_ref.to_string();
-    let (root, exists, creatable) = tokio::task::spawn_blocking(move || {
-        let root = validate_local_config(&local_owned, &cred_owned)?;
-        let exists = root.is_dir();
-        let creatable = root.parent().is_some_and(|parent| parent.is_dir());
-        Ok::<(PathBuf, bool, bool), String>((root, exists, creatable))
-    })
-    .await
-    .map_err(|e| format!("[sync_target] local_test blocking task join error: {e}"))??;
-
-    let target = LocalFolderTarget::at_root(root.clone());
-    let object_count = if exists {
-        target
-            .list("")
-            .await
-            .map(|objects| objects.len())
-            .unwrap_or(0)
-    } else {
-        0
-    };
-    let (ok, message) = if exists {
-        (true, "[sync_target] local folder reachable".to_string())
-    } else if creatable {
-        (
-            true,
-            "[sync_target] local folder does not exist yet; it will be created on the first push"
-                .to_string(),
-        )
-    } else {
-        (
-            false,
-            format!(
-                "[sync_target] local folder parent does not exist: {}",
-                root.display()
-            ),
-        )
-    };
-    Ok(SyncTestResult {
-        ok,
-        endpoint: LOCAL_ENDPOINT.to_string(),
-        root: root.to_string_lossy().replace('\\', "/"),
-        credential_available: true,
-        reachable: exists,
-        object_count,
-        message,
-    })
-}
-
 /// 传输状态（不触网）。
 #[tauri::command]
 pub async fn sync_status(project_path: String) -> Result<SyncStatus, String> {
@@ -2151,31 +406,6 @@ pub async fn sync_status(project_path: String) -> Result<SyncStatus, String> {
     })
     .await
     .map_err(|e| format!("[sync_target] sync_status blocking task join error: {e}"))?
-}
-
-/// [`sync_status`] 的同步实现（供命令与测试共用）。
-pub fn status_impl(project_path: &Path) -> Result<SyncStatus, String> {
-    let config = load_config(project_path)?;
-    let journal = read_journal(project_path);
-    let last = journal.last();
-    Ok(SyncStatus {
-        configured: config.is_some(),
-        enabled: config.as_ref().map(|c| c.enabled).unwrap_or(false),
-        endpoint: config
-            .as_ref()
-            .map(|c| c.endpoint.clone())
-            .unwrap_or_default(),
-        root: config.as_ref().map(|c| c.root.clone()).unwrap_or_default(),
-        credential_ref: config
-            .as_ref()
-            .map(|c| c.credential_ref.clone())
-            .unwrap_or_default(),
-        credential_available: is_available_sync(),
-        journal_entries: journal.len(),
-        last_direction: last.map(|entry| entry.direction.clone()),
-        last_manifest_id: last.map(|entry| entry.manifest_id.clone()),
-        last_revision: last.map(|entry| entry.revision),
-    })
 }
 
 // ── 推送 ───────────────────────────────────────────────────────────────────
@@ -2564,18 +794,12 @@ pub async fn pull_impl<T: SyncTarget>(
 }
 
 #[allow(clippy::too_many_arguments)]
-async fn pull_verified<T: SyncTarget>(
+async fn stage_verified_pull_blocks<T: SyncTarget>(
     target: &T,
-    project_path: &Path,
     remote_staging: &Path,
-    manifest_id: &str,
-    remote_revision: u64,
     prefix: &str,
     manifest: &archive::ArchiveManifest,
-    manifest_bytes: &[u8],
-    device_id: &str,
-    timestamp: &str,
-) -> Result<SyncPullResult, String> {
+) -> Result<(), String> {
     let blocks_dir = remote_staging.join(REMOTE_BLOCKS_DIR);
     tokio::task::spawn_blocking(move || {
         fs::create_dir_all(&blocks_dir)
@@ -2604,6 +828,123 @@ async fn pull_verified<T: SyncTarget>(
         .await
         .map_err(|e| format!("[sync_target] write pull staging task join error: {e}"))??;
     }
+    Ok(())
+}
+
+struct PullCommitCtx<'a> {
+    project_path: &'a Path,
+    remote_staging: &'a Path,
+    manifest_id: &'a str,
+    remote_revision: u64,
+    manifest: &'a archive::ArchiveManifest,
+    manifest_bytes: &'a [u8],
+    device_id: &'a str,
+    timestamp: &'a str,
+    base_rev: Option<u64>,
+    base_content_hash: Option<String>,
+    elapsed_ms: u64,
+}
+
+fn commit_refused_pull(
+    ctx: &PullCommitCtx<'_>,
+    local_rev: u64,
+    remote_rev: u64,
+) -> Result<SyncPullResult, String> {
+    append_journal(
+        ctx.project_path,
+        &SyncJournalEntry {
+            manifest_id: ctx.manifest_id.to_string(),
+            revision: remote_rev,
+            device_id: ctx.device_id.to_string(),
+            direction: "refused".to_string(),
+            ts: ctx.timestamp.to_string(),
+            content_hash: ctx.manifest.content_digest.clone(),
+            base_rev: ctx.base_rev,
+            base_content_hash: ctx.base_content_hash.clone(),
+        },
+    )?;
+    record_pull_items(
+        ctx.project_path,
+        ctx.manifest_id,
+        remote_rev,
+        "refused",
+        ctx.device_id,
+        ctx.timestamp,
+        ctx.manifest,
+        ITEM_STATUS_REFUSED,
+        ctx.elapsed_ms,
+    )?;
+    Ok(SyncPullResult {
+        manifest_id: ctx.manifest_id.to_string(),
+        remote_revision: ctx.remote_revision,
+        decision: "refuse_stale".to_string(),
+        snapshot_dir: None,
+        conflict_path: None,
+        message: format!(
+            "[sync_target] remote revision {remote_rev} is older than local {local_rev}; local newer state preserved"
+        ),
+    })
+}
+
+fn commit_verified_pull_dir(
+    ctx: &PullCommitCtx<'_>,
+    target_dir: &Path,
+    direction: &str,
+    item_status: &str,
+    dir_label: &str,
+) -> Result<String, String> {
+    let manifest_dest = target_dir.join(REMOTE_MANIFEST_FILE);
+    assert_local_target_allowed(&manifest_dest)?;
+    let _mutation = crate::commands::fs::lock_file_mutations()?;
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, target_dir)?;
+    fs::create_dir_all(target_dir)
+        .map_err(|e| format!("[sync_target] create {dir_label} dir failed: {e}"))?;
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, target_dir)?;
+    copy_dir(ctx.remote_staging, target_dir)?;
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, &manifest_dest)?;
+    crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
+        .map_err(|e| format!("[sync_target] write {dir_label} manifest failed: {e}"))?;
+    append_journal(
+        ctx.project_path,
+        &SyncJournalEntry {
+            manifest_id: ctx.manifest_id.to_string(),
+            revision: ctx.remote_revision,
+            device_id: ctx.device_id.to_string(),
+            direction: direction.to_string(),
+            ts: ctx.timestamp.to_string(),
+            content_hash: ctx.manifest.content_digest.clone(),
+            base_rev: ctx.base_rev,
+            base_content_hash: ctx.base_content_hash.clone(),
+        },
+    )?;
+    record_pull_items(
+        ctx.project_path,
+        ctx.manifest_id,
+        ctx.remote_revision,
+        direction,
+        ctx.device_id,
+        ctx.timestamp,
+        ctx.manifest,
+        item_status,
+        ctx.elapsed_ms,
+    )?;
+    Ok(target_dir.to_string_lossy().replace('\\', "/"))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn pull_verified<T: SyncTarget>(
+    target: &T,
+    project_path: &Path,
+    remote_staging: &Path,
+    manifest_id: &str,
+    remote_revision: u64,
+    prefix: &str,
+    manifest: &archive::ArchiveManifest,
+    manifest_bytes: &[u8],
+    device_id: &str,
+    timestamp: &str,
+) -> Result<SyncPullResult, String> {
+    stage_verified_pull_blocks(target, remote_staging, prefix, manifest).await?;
 
     // 所有网络 IO 已完成；以下决策与本地落盘全部在同步 `spawn_blocking` 内执行，
     // 持 T4 `FILE_MUTATION_LOCK` 原子写入且绝不跨 `.await`。
@@ -2616,114 +957,48 @@ async fn pull_verified<T: SyncTarget>(
     let timestamp_owned = timestamp.to_string();
     tokio::task::spawn_blocking(move || -> Result<SyncPullResult, String> {
         let project_path = project_owned.as_path();
-        let remote_staging = staging_owned.as_path();
         let manifest_id = manifest_id_owned.as_str();
-        let manifest = &manifest_owned;
-        let device_id = device_id_owned.as_str();
-        let timestamp = timestamp_owned.as_str();
-
         let local = local_state(project_path, manifest_id);
         let remote = RevisionState {
             revision: remote_revision,
-            content_hash: manifest.content_digest.clone(),
+            content_hash: manifest_owned.content_digest.clone(),
         };
         // G2b 基线指针：本批次所基于的上一版本（无更早记录 → 无 base，不编造）。
         let base = base_state_before(project_path, manifest_id, remote_revision);
-        let base_rev = base.as_ref().map(|state| state.revision);
-        let base_content_hash = base.as_ref().map(|state| state.content_hash.clone());
         let started = std::time::Instant::now();
-        match decide_pull(&local, &remote, device_id, timestamp)? {
+        let decision = decide_pull(&local, &remote, &device_id_owned, &timestamp_owned)?;
+        let ctx = PullCommitCtx {
+            project_path,
+            remote_staging: staging_owned.as_path(),
+            manifest_id,
+            remote_revision,
+            manifest: &manifest_owned,
+            manifest_bytes: &manifest_bytes_owned,
+            device_id: &device_id_owned,
+            timestamp: &timestamp_owned,
+            base_rev: base.as_ref().map(|state| state.revision),
+            base_content_hash: base.as_ref().map(|state| state.content_hash.clone()),
+            elapsed_ms: started.elapsed().as_millis() as u64,
+        };
+        match decision {
             PullDecision::RefuseStale { local, remote } => {
-                append_journal(
-                    project_path,
-                    &SyncJournalEntry {
-                        manifest_id: manifest_id.to_string(),
-                        revision: remote,
-                        device_id: device_id.to_string(),
-                        direction: "refused".to_string(),
-                        ts: timestamp.to_string(),
-                        content_hash: manifest.content_digest.clone(),
-                        base_rev,
-                        base_content_hash,
-                    },
-                )?;
-                record_pull_items(
-                    project_path,
-                    manifest_id,
-                    remote,
-                    "refused",
-                    device_id,
-                    timestamp,
-                    manifest,
-                    ITEM_STATUS_REFUSED,
-                    started.elapsed().as_millis() as u64,
-                )?;
-                Ok(SyncPullResult {
-                    manifest_id: manifest_id.to_string(),
-                    remote_revision,
-                    decision: "refuse_stale".to_string(),
-                    snapshot_dir: None,
-                    conflict_path: None,
-                    message: format!(
-                        "[sync_target] remote revision {remote} is older than local {local}; local newer state preserved"
-                    ),
-                })
+                commit_refused_pull(&ctx, local, remote)
             }
             PullDecision::KeepBoth { conflict_name } => {
                 let conflict_dir = project_path.join(".novel").join(&conflict_name);
-                let manifest_dest = conflict_dir.join(REMOTE_MANIFEST_FILE);
-                assert_local_target_allowed(&manifest_dest)?;
-                let _mutation = crate::commands::fs::lock_file_mutations()?;
-                crate::agent_gate_policy::assert_no_symlink_in_ancestors(
-                    project_path,
+                let saved = commit_verified_pull_dir(
+                    &ctx,
                     &conflict_dir,
-                )?;
-                fs::create_dir_all(&conflict_dir)
-                    .map_err(|e| format!("[sync_target] create conflict dir failed: {e}"))?;
-                crate::agent_gate_policy::assert_no_symlink_in_ancestors(
-                    project_path,
-                    &conflict_dir,
-                )?;
-                copy_dir(remote_staging, &conflict_dir)?;
-                crate::agent_gate_policy::assert_no_symlink_in_ancestors(
-                    project_path,
-                    &manifest_dest,
-                )?;
-                crate::commands::fs::write_atomic_physical_bytes(
-                    &manifest_dest,
-                    &manifest_bytes_owned,
-                )
-                .map_err(|e| format!("[sync_target] write conflict manifest failed: {e}"))?;
-                append_journal(
-                    project_path,
-                    &SyncJournalEntry {
-                        manifest_id: manifest_id.to_string(),
-                        revision: remote_revision,
-                        device_id: device_id.to_string(),
-                        direction: "conflict".to_string(),
-                        ts: timestamp.to_string(),
-                        content_hash: manifest.content_digest.clone(),
-                        base_rev,
-                        base_content_hash,
-                    },
-                )?;
-                record_pull_items(
-                    project_path,
-                    manifest_id,
-                    remote_revision,
                     "conflict",
-                    device_id,
-                    timestamp,
-                    manifest,
                     ITEM_STATUS_KEEP_BOTH,
-                    started.elapsed().as_millis() as u64,
+                    "conflict",
                 )?;
                 Ok(SyncPullResult {
-                    manifest_id: manifest_id.to_string(),
+                    manifest_id: manifest_id_owned,
                     remote_revision,
                     decision: "keep_both".to_string(),
                     snapshot_dir: None,
-                    conflict_path: Some(conflict_dir.to_string_lossy().replace('\\', "/")),
+                    conflict_path: Some(saved),
                     message:
                         "[sync_target] diverged content at the same revision; both copies preserved"
                             .to_string(),
@@ -2733,58 +1008,18 @@ async fn pull_verified<T: SyncTarget>(
                 let snapshot_dir = project_path
                     .join(".novel/snapshots")
                     .join(format!("remote-{manifest_id}-rev-{remote_revision}"));
-                let manifest_dest = snapshot_dir.join(REMOTE_MANIFEST_FILE);
-                assert_local_target_allowed(&manifest_dest)?;
-                let _mutation = crate::commands::fs::lock_file_mutations()?;
-                crate::agent_gate_policy::assert_no_symlink_in_ancestors(
-                    project_path,
+                let saved = commit_verified_pull_dir(
+                    &ctx,
                     &snapshot_dir,
-                )?;
-                fs::create_dir_all(&snapshot_dir)
-                    .map_err(|e| format!("[sync_target] create snapshot dir failed: {e}"))?;
-                crate::agent_gate_policy::assert_no_symlink_in_ancestors(
-                    project_path,
-                    &snapshot_dir,
-                )?;
-                copy_dir(remote_staging, &snapshot_dir)?;
-                crate::agent_gate_policy::assert_no_symlink_in_ancestors(
-                    project_path,
-                    &manifest_dest,
-                )?;
-                crate::commands::fs::write_atomic_physical_bytes(
-                    &manifest_dest,
-                    &manifest_bytes_owned,
-                )
-                .map_err(|e| format!("[sync_target] write snapshot manifest failed: {e}"))?;
-                append_journal(
-                    project_path,
-                    &SyncJournalEntry {
-                        manifest_id: manifest_id.to_string(),
-                        revision: remote_revision,
-                        device_id: device_id.to_string(),
-                        direction: "pull".to_string(),
-                        ts: timestamp.to_string(),
-                        content_hash: manifest.content_digest.clone(),
-                        base_rev,
-                        base_content_hash,
-                    },
-                )?;
-                record_pull_items(
-                    project_path,
-                    manifest_id,
-                    remote_revision,
                     "pull",
-                    device_id,
-                    timestamp,
-                    manifest,
                     ITEM_STATUS_APPLIED,
-                    started.elapsed().as_millis() as u64,
+                    "snapshot",
                 )?;
                 Ok(SyncPullResult {
-                    manifest_id: manifest_id.to_string(),
+                    manifest_id: manifest_id_owned,
                     remote_revision,
                     decision: "apply".to_string(),
-                    snapshot_dir: Some(snapshot_dir.to_string_lossy().replace('\\', "/")),
+                    snapshot_dir: Some(saved),
                     conflict_path: None,
                     message: "[sync_target] restored as a snapshot (no working tree replacement)"
                         .to_string(),
@@ -2794,51 +1029,6 @@ async fn pull_verified<T: SyncTarget>(
     })
     .await
     .map_err(|e| format!("[sync_target] pull commit task join error: {e}"))?
-}
-
-/// G2b：把一批「拉取载荷」的逐项明细落账（manifest + 每个内容块）。
-///
-/// 逐项状态与耗时逐项独立（内容块本身不单独计时 → `0`；批次总耗时由调用方汇总）；
-/// 逐项 journal 与传输 journal 分文件，绝不污染 `local_state` 的版本水位。
-#[allow(clippy::too_many_arguments)]
-fn record_pull_items(
-    project_path: &Path,
-    manifest_id: &str,
-    revision: u64,
-    direction: &str,
-    device_id: &str,
-    timestamp: &str,
-    manifest: &archive::ArchiveManifest,
-    status: &str,
-    duration_ms: u64,
-) -> Result<(), String> {
-    // 方向入批次键：同一 ts 下 push / pull / refused / conflict 是不同批次（F-002）。
-    let batch_id = batch_id_of(manifest_id, timestamp, direction);
-    let record = |path: String, status: &str, duration_ms: u64| -> Result<(), String> {
-        append_item_journal(
-            project_path,
-            &SyncItemRecord {
-                batch_id: batch_id.clone(),
-                manifest_id: manifest_id.to_string(),
-                revision,
-                direction: direction.to_string(),
-                ts: timestamp.to_string(),
-                device_id: device_id.to_string(),
-                path,
-                status: status.to_string(),
-                duration_ms,
-                error: None,
-                decision: None,
-                actor: None,
-                decided_at: None,
-            },
-        )
-    };
-    record(REMOTE_MANIFEST_FILE.to_string(), status, duration_ms)?;
-    for block in &manifest.blocks {
-        record(format!("{REMOTE_BLOCKS_DIR}/{}", block.hash), status, 0)?;
-    }
-    Ok(())
 }
 
 fn copy_dir(from: &Path, to: &Path) -> Result<(), String> {
@@ -2890,39 +1080,6 @@ pub async fn sync_conflicts(project_path: String) -> Result<Vec<SyncConflict>, S
     })
     .await
     .map_err(|e| format!("[sync_target] sync_conflicts blocking task join error: {e}"))?
-}
-
-/// [`sync_conflicts`] 的同步实现。
-pub fn conflicts_impl(project_path: &Path) -> Result<Vec<SyncConflict>, String> {
-    let mut found: Vec<SyncConflict> = Vec::new();
-    let Ok(entries) = fs::read_dir(project_path.join(".novel")) else {
-        return Ok(found);
-    };
-    let mut names: BTreeMap<String, PathBuf> = BTreeMap::new();
-    for entry in entries.filter_map(|entry| entry.ok()) {
-        let name = entry.file_name().to_string_lossy().to_string();
-        if name.starts_with(CONFLICT_PREFIX) {
-            names.insert(name, entry.path());
-        }
-    }
-    for (name, path) in names {
-        let size = walkdir::WalkDir::new(&path)
-            .follow_links(false)
-            .max_depth(LOCAL_WALK_MAX_DEPTH)
-            .into_iter()
-            .filter_map(|entry| entry.ok())
-            .filter(|entry| !entry.path_is_symlink() && entry.file_type().is_file())
-            .filter_map(|entry| fs::metadata(entry.path()).ok())
-            .map(|meta| meta.len())
-            .sum();
-        found.push(SyncConflict {
-            name,
-            path: path.to_string_lossy().replace('\\', "/"),
-            size,
-            default_resolution: "keep_both".to_string(),
-        });
-    }
-    Ok(found)
 }
 
 /// 批次明细默认回看批数（UI 首屏足够；超过即截断，不扫全部历史）。
@@ -2983,100 +1140,6 @@ pub async fn sync_apply_per_item_decision(
     .map_err(|e| {
         format!("[sync_target] sync_apply_per_item_decision blocking task join error: {e}")
     })?
-}
-
-/// 打开已启用的传输目标配置（缺失/未启用即报错，不静默降级）。
-fn open_target_file(project_path: &Path) -> Result<SyncConfigFile, String> {
-    let file = load_config_file(project_path)?
-        .ok_or_else(|| "[sync_target] cloud backup is not configured".to_string())?;
-    if !file.enabled {
-        return Err("[sync_target] cloud backup target is disabled".to_string());
-    }
-    Ok(file)
-}
-
-fn sanitize_token(value: &str) -> String {
-    let token: String = value
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
-        .collect();
-    if token.is_empty() {
-        "0".to_string()
-    } else {
-        token
-    }
-}
-
-// ── 同步周期互斥（F-009） ─────────────────────────────────────────────────
-//
-// 为什么需要它：推送 / 拉取的暂存目录、revision 水位（`local_revision + 1`）与 journal
-// 追加都是**项目级**共享写面。手动「立即同步」（`sync_now`）与后台调度（`scheduler_loop`）
-// 各自取秒级时间戳、互不感知 —— 同一秒内两次触发会：① 同一暂存目录被对方的
-// `remove_dir_all` 清空；② 同一 `rev-N+1` 被写两遍（后写覆盖先写）；③ 一方的 manifest
-// 指向另一方已删的 block。两个按钮（同步面板 / 设置页）各一个，重叠是正常使用路径。
-//
-// 语义：**按项目路径**的进程级互斥（不排队，忙即返回可读错误）。调度器与手动同步
-// 用同一个 key（项目路径）→ 共用同一把锁；不同项目之间无共享写面，不应被串行化。
-
-/// 互斥表：项目路径 → 占用标志。
-fn sync_run_locks() -> &'static Mutex<HashMap<PathBuf, Arc<AtomicBool>>> {
-    static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Arc<AtomicBool>>>> = OnceLock::new();
-    LOCKS.get_or_init(|| Mutex::new(HashMap::new()))
-}
-
-/// 同步周期互斥守卫（`Drop` 即释放；不持任何跨 await 的 std 锁）。
-pub struct SyncRunGuard {
-    flag: Arc<AtomicBool>,
-}
-
-impl Drop for SyncRunGuard {
-    fn drop(&mut self) {
-        self.flag.store(false, Ordering::SeqCst);
-    }
-}
-
-/// 尝试取得该项目的同步互斥权（已被占用 → Err，调用方自行决定是忙返回还是重试）。
-pub fn try_acquire_sync_run(project_path: &Path) -> Result<SyncRunGuard, String> {
-    // 规范化路径：同一项目经不同写法（相对 / 绝对 / 符号链接）必须落到同一把锁。
-    let key = fs::canonicalize(project_path).unwrap_or_else(|_| project_path.to_path_buf());
-    let flag = {
-        let mut locks = sync_run_locks()
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        Arc::clone(
-            locks
-                .entry(key)
-                .or_insert_with(|| Arc::new(AtomicBool::new(false))),
-        )
-    };
-    if flag
-        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
-        .is_err()
-    {
-        return Err(
-            "[sync_target] another sync cycle is already running for this project; retry after it finishes"
-                .to_string(),
-        );
-    }
-    Ok(SyncRunGuard { flag })
-}
-
-/// 暂存目录后缀：时间戳 + pid + 进程内序号 → **不可碰撞**。
-///
-/// 时间戳只到秒：同一秒内两次推送（即使互斥失效、或另一个进程）也不能共用目录。
-fn unique_run_token(timestamp: &str) -> String {
-    static SEQ: AtomicU64 = AtomicU64::new(0);
-    let seq = SEQ.fetch_add(1, Ordering::Relaxed);
-    format!(
-        "{}-{}-{}",
-        sanitize_token(timestamp),
-        std::process::id(),
-        seq
-    )
-}
-
-fn now_ts() -> String {
-    chrono::Utc::now().format("%Y%m%d%H%M%S").to_string()
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────

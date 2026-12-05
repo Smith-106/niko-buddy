@@ -576,8 +576,12 @@ mod tests {
 
     fn temp_pack_path(label: &str, ext: &str) -> PathBuf {
         let id = NEXT_TEST_ID.fetch_add(1, Ordering::Relaxed);
-        let dir =
-            std::env::temp_dir().join(format!("nb_refpack_test_{}_{}", std::process::id(), id));
+        let dir = std::env::temp_dir().join(format!(
+            "nb_refpack_test_{}_{}_{}",
+            std::process::id(),
+            id,
+            uuid::Uuid::new_v4().simple()
+        ));
         std::fs::create_dir_all(&dir).unwrap();
         dir.join(format!("{label}.{ext}"))
     }

@@ -31,10 +31,12 @@ const LINUX_RESCAN_INTERVAL_MS: i64 = 10_000;
 
 // M2-1：watch-filter 纯函数层已剥离至 `file_sync_watch.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 pub(crate) use super::file_sync_watch::{
-    dedup_event_paths, merge_kind, normalize_key, normalize_path_key, normalize_rel_path,
-    normalize_source_watch_config, should_watch_rel, stable_path_hash, supplemental_watch_dirs,
-    SourceWatchRules,
+    dedup_event_paths, merge_kind, normalize_key, normalize_rel_path,
+    normalize_source_watch_config, now_ms, path_key, read_json, should_watch_rel,
+    stable_path_hash, supplemental_watch_dirs, write_json, SourceWatchRules,
 };
+#[cfg(test)]
+pub(crate) use super::file_sync_watch::normalize_path_key;
 pub use super::file_sync_watch::{FileChangeKind, SourceWatchConfig};
 
 static QUEUE_LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -1108,52 +1110,6 @@ fn write_queue(root: &Path, queue: &FileChangeQueue) -> Result<(), String> {
     write_json(root.join(QUEUE_FILE), queue)
 }
 
-fn read_json<T>(path: PathBuf) -> Result<T, String>
-where
-    T: Default + for<'de> Deserialize<'de>,
-{
-    if !path.exists() {
-        return Ok(T::default());
-    }
-    let text = fs::read_to_string(&path)
-        .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
-    serde_json::from_str(&text).map_err(|e| format!("Failed to parse '{}': {e}", path.display()))
-}
-
-fn write_json<T: Serialize>(path: PathBuf, value: &T) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)
-            .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
-    }
-    let text =
-        serde_json::to_string_pretty(value).map_err(|e| format!("JSON encode failed: {e}"))?;
-    let file_name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().to_string())
-        .unwrap_or_else(|| "file-sync.json".to_string());
-    let tmp_path = path.with_file_name(format!(
-        ".{file_name}.{}.tmp",
-        chrono::Utc::now()
-            .timestamp_nanos_opt()
-            .unwrap_or_else(now_ms)
-    ));
-    fs::write(&tmp_path, text)
-        .map_err(|e| format!("Failed to write '{}': {e}", tmp_path.display()))?;
-    // Windows 上 std::fs::rename 底层为 MOVEFILE_REPLACE_EXISTING，可直接原子替换已有文件
-    fs::rename(&tmp_path, &path).map_err(|e| {
-        let _ = fs::remove_file(&tmp_path);
-        format!(
-            "Failed to move '{}' to '{}': {e}",
-            tmp_path.display(),
-            path.display()
-        )
-    })
-}
-
-fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
-}
-
 fn queue_lock_for(root: &Path) -> Arc<Mutex<()>> {
     let key = path_key(root);
     let mut locks = QUEUE_LOCKS
@@ -1170,32 +1126,6 @@ fn with_queue_lock<T>(root: &Path, f: impl FnOnce() -> Result<T, String>) -> Res
     let lock = queue_lock_for(root);
     let _guard = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     f()
-}
-
-fn path_key(path: &Path) -> String {
-    if let Ok(canonical) = path.canonicalize() {
-        return normalize_path_key(&canonical);
-    }
-
-    let mut existing = path.to_path_buf();
-    let mut suffix = Vec::new();
-    while !existing.exists() {
-        let Some(name) = existing.file_name().map(|name| name.to_os_string()) else {
-            return normalize_path_key(path);
-        };
-        suffix.push(name);
-        if !existing.pop() {
-            return normalize_path_key(path);
-        }
-    }
-
-    let Ok(mut canonical) = existing.canonicalize() else {
-        return normalize_path_key(path);
-    };
-    for part in suffix.iter().rev() {
-        canonical.push(part);
-    }
-    normalize_path_key(&canonical)
 }
 
 fn is_app_write_ignored(path: &Path) -> bool {

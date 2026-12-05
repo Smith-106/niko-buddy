@@ -7,7 +7,7 @@
 //! （[`should_watch_rel`] / [`normalize_rel_path`] / 通配 [`wildcard_match`] /
 //! 扩展名与目录归一化）、任务合并 [`merge_kind`]（经 [`FileChangeKind`]）、
 //! 路径键 [`normalize_key`] / [`normalize_path_key`] 与稳定哈希
-//! [`stable_path_hash`]——全部确定性、零 IO。
+//! [`stable_path_hash`]、路径键 `path_key` 与原子 JSON 读写（`read_json` / `write_json` / `now_ms`）——全部确定性。
 //! `file_sync.rs` 经 `pub` / `pub(crate) use` 回引，外部 import 面零变化
 //! （外部引用留守原文件：5 个 Tauri 命令、`FileSyncState`、`mark_app_write_path`）。
 
@@ -312,4 +312,76 @@ pub(crate) fn supplemental_watch_dirs(root: &Path) -> Vec<PathBuf> {
             (!canon_target.starts_with(&canon_root)).then_some(candidate)
         })
         .collect()
+}
+
+pub(crate) fn read_json<T>(path: PathBuf) -> Result<T, String>
+where
+    T: Default + for<'de> Deserialize<'de>,
+{
+    if !path.exists() {
+        return Ok(T::default());
+    }
+    let text = fs::read_to_string(&path)
+        .map_err(|e| format!("Failed to read '{}': {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("Failed to parse '{}': {e}", path.display()))
+}
+
+pub(crate) fn write_json<T: Serialize>(path: PathBuf, value: &T) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create '{}': {e}", parent.display()))?;
+    }
+    let text =
+        serde_json::to_string_pretty(value).map_err(|e| format!("JSON encode failed: {e}"))?;
+    let file_name = path
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "file-sync.json".to_string());
+    let tmp_path = path.with_file_name(format!(
+        ".{file_name}.{}.tmp",
+        chrono::Utc::now()
+            .timestamp_nanos_opt()
+            .unwrap_or_else(now_ms)
+    ));
+    fs::write(&tmp_path, text)
+        .map_err(|e| format!("Failed to write '{}': {e}", tmp_path.display()))?;
+    // Windows 上 std::fs::rename 底层为 MOVEFILE_REPLACE_EXISTING，可直接原子替换已有文件
+    fs::rename(&tmp_path, &path).map_err(|e| {
+        let _ = fs::remove_file(&tmp_path);
+        format!(
+            "Failed to move '{}' to '{}': {e}",
+            tmp_path.display(),
+            path.display()
+        )
+    })
+}
+
+pub(crate) fn now_ms() -> i64 {
+    chrono::Utc::now().timestamp_millis()
+}
+
+pub(crate) fn path_key(path: &Path) -> String {
+    if let Ok(canonical) = path.canonicalize() {
+        return normalize_path_key(&canonical);
+    }
+
+    let mut existing = path.to_path_buf();
+    let mut suffix = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name().map(|name| name.to_os_string()) else {
+            return normalize_path_key(path);
+        };
+        suffix.push(name);
+        if !existing.pop() {
+            return normalize_path_key(path);
+        }
+    }
+
+    let Ok(mut canonical) = existing.canonicalize() else {
+        return normalize_path_key(path);
+    };
+    for part in suffix.iter().rev() {
+        canonical.push(part);
+    }
+    normalize_path_key(&canonical)
 }

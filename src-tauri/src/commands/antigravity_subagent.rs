@@ -565,23 +565,11 @@ pub(crate) struct HeadlessEnvelopeInput<'a> {
 pub(crate) fn parse_headless_json_envelope(
     input: HeadlessEnvelopeInput<'_>,
 ) -> AntigravitySubagentResult {
-    let HeadlessEnvelopeInput {
-        role,
-        sandbox,
-        workspace_path,
-        binary_path,
-        exit_success,
-        exit_code,
-        stdout_bytes,
-        stdout_truncated,
-        stderr_bytes,
-        stderr_truncated,
-    } = input;
-    let raw_stdout = String::from_utf8_lossy(stdout_bytes);
-    let raw_stderr = String::from_utf8_lossy(stderr_bytes);
+    let raw_stdout = String::from_utf8_lossy(input.stdout_bytes);
+    let raw_stderr = String::from_utf8_lossy(input.stderr_bytes);
 
     let mut redacted_stderr = redact_sensitive_text(raw_stderr.trim());
-    if stderr_truncated && !redacted_stderr.is_empty() {
+    if input.stderr_truncated && !redacted_stderr.is_empty() {
         redacted_stderr.push_str("\n[stderr truncated]");
     }
     let stderr_summary = if redacted_stderr.is_empty() {
@@ -590,13 +578,13 @@ pub(crate) fn parse_headless_json_envelope(
         Some(truncate_chars(&redacted_stderr, MAX_STDERR_SUMMARY_CHARS))
     };
 
-    if stdout_truncated {
+    if input.stdout_truncated {
         return AntigravitySubagentResult {
             ok: false,
-            role: role.to_string(),
-            sandbox,
-            workspace_path,
-            binary_path,
+            role: input.role.to_string(),
+            sandbox: input.sandbox,
+            workspace_path: input.workspace_path,
+            binary_path: input.binary_path,
             status: "ERROR".to_string(),
             conversation_id: None,
             response: String::new(),
@@ -607,7 +595,7 @@ pub(crate) fn parse_headless_json_envelope(
             duration_seconds: None,
             num_turns: None,
             usage: None,
-            exit_code,
+            exit_code: input.exit_code,
         };
     }
 
@@ -617,7 +605,7 @@ pub(crate) fn parse_headless_json_envelope(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(if exit_success { "SUCCESS" } else { "ERROR" })
+            .unwrap_or(if input.exit_success { "SUCCESS" } else { "ERROR" })
             .to_string();
         let response = redact_sensitive_text(envelope.response.as_deref().unwrap_or(""));
         let envelope_error = envelope
@@ -626,7 +614,8 @@ pub(crate) fn parse_headless_json_envelope(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(redact_sensitive_text);
-        let ok = exit_success && status.eq_ignore_ascii_case("SUCCESS") && envelope_error.is_none();
+        let ok =
+            input.exit_success && status.eq_ignore_ascii_case("SUCCESS") && envelope_error.is_none();
         let error = if ok {
             None
         } else {
@@ -635,7 +624,7 @@ pub(crate) fn parse_headless_json_envelope(
                 .or_else(|| {
                     Some(format!(
                         "`agy -p` exited with status `{status}` (exit_code={:?})",
-                        exit_code
+                        input.exit_code
                     ))
                 })
         };
@@ -652,10 +641,10 @@ pub(crate) fn parse_headless_json_envelope(
         });
         return AntigravitySubagentResult {
             ok,
-            role: role.to_string(),
-            sandbox,
-            workspace_path,
-            binary_path,
+            role: input.role.to_string(),
+            sandbox: input.sandbox,
+            workspace_path: input.workspace_path,
+            binary_path: input.binary_path,
             status,
             conversation_id,
             response,
@@ -664,7 +653,7 @@ pub(crate) fn parse_headless_json_envelope(
             duration_seconds: envelope.duration_seconds,
             num_turns: envelope.num_turns,
             usage,
-            exit_code,
+            exit_code: input.exit_code,
         };
     }
 
@@ -677,19 +666,19 @@ pub(crate) fn parse_headless_json_envelope(
     } else {
         format!(
             "`agy -p` produced non-JSON/empty output (exit_code={:?})",
-            exit_code
+            input.exit_code
         )
     };
     AntigravitySubagentResult {
         ok: false,
-        role: role.to_string(),
-        sandbox,
-        workspace_path,
-        binary_path,
+        role: input.role.to_string(),
+        sandbox: input.sandbox,
+        workspace_path: input.workspace_path,
+        binary_path: input.binary_path,
         status: "ERROR".to_string(),
         conversation_id: None,
         response: String::new(),
-        error: Some(if exit_success {
+        error: Some(if input.exit_success {
             format!(
                 "Expected JSON envelope from `agy -p --output-format json`, got: {fallback_detail}"
             )
@@ -700,7 +689,7 @@ pub(crate) fn parse_headless_json_envelope(
         duration_seconds: None,
         num_turns: None,
         usage: None,
-        exit_code,
+        exit_code: input.exit_code,
     }
 }
 
@@ -1048,37 +1037,23 @@ pub struct AntigravitySubagentRunInput<'a> {
 pub async fn do_antigravity_subagent_run(
     input: AntigravitySubagentRunInput<'_>,
 ) -> Result<AntigravitySubagentResult, String> {
-    let AntigravitySubagentRunInput {
-        task,
-        role,
-        workspace_path,
-        context_excerpt,
-        model,
-        effort,
-        sandbox,
-        timeout_secs,
-        run_id,
-        state,
-        trusted_workspaces,
-        active_project_root,
-    } = input;
-
-    let canonical_role = normalize_subagent_role(role.as_deref())?;
-    let (clean_task, clean_context) = validate_task_and_context(&task, context_excerpt.as_deref())?;
-    let clean_model = normalize_subagent_model(model.as_deref())?;
-    let clean_effort = normalize_subagent_effort(effort.as_deref())?;
-    let clean_run_id = normalize_run_id(run_id.as_deref())?;
-    let use_sandbox = sandbox.unwrap_or(true);
-    let effective_timeout_secs = clamp_timeout_secs(timeout_secs);
+    let canonical_role = normalize_subagent_role(input.role.as_deref())?;
+    let (clean_task, clean_context) =
+        validate_task_and_context(&input.task, input.context_excerpt.as_deref())?;
+    let clean_model = normalize_subagent_model(input.model.as_deref())?;
+    let clean_effort = normalize_subagent_effort(input.effort.as_deref())?;
+    let clean_run_id = normalize_run_id(input.run_id.as_deref())?;
+    let use_sandbox = input.sandbox.unwrap_or(true);
+    let effective_timeout_secs = clamp_timeout_secs(input.timeout_secs);
     let mut registration = match clean_run_id {
-        Some(id) => Some(state.register(id)?),
+        Some(id) => Some(input.state.register(id)?),
         None => None,
     };
 
     let effective_cwd = resolve_subagent_cwd(
-        workspace_path.as_deref(),
-        trusted_workspaces,
-        active_project_root,
+        input.workspace_path.as_deref(),
+        input.trusted_workspaces,
+        input.active_project_root,
     )?;
     if let Some(reg) = registration.as_ref() {
         if reg.is_cancelled() {
