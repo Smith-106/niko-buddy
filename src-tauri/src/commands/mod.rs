@@ -1,5 +1,10 @@
 pub mod antigravity_acp;
+pub mod antigravity_acp_demux;
+pub mod antigravity_acp_protocol;
 pub mod antigravity_acp_resilience;
+pub mod antigravity_acp_sanitize;
+pub mod antigravity_acp_session;
+pub mod antigravity_acp_types;
 pub mod antigravity_cli;
 pub mod antigravity_subagent;
 pub mod backup;
