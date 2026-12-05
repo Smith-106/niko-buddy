@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 5380,
-  "loc": 361682
+  "loc": 361642
  },
  "modules": [
   {
@@ -12586,7 +12586,7 @@
   {
    "p": "src/lib/novel/craft/thrill-quantifier.ts",
    "s": 14,
-   "l": 482,
+   "l": 442,
    "r": true,
    "o": false,
    "x": false,
