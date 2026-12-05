@@ -10,7 +10,7 @@
  */
 
 import type { AcpRoleSlotId, McpToolProfile } from "@/lib/antigravity-acp-client"
-import type { ChapterDraft } from "@/lib/novel"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
 import type { AcpTranscriptItem } from "@/stores/antigravity-acp-store"
 
 export interface ReviewerHandoffContext {

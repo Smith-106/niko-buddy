@@ -32,11 +32,8 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { listDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
-import {
-  runEndToEndAutonomousNovelProduction,
-  type NovelIncubatorResult,
-  type CampaignReport,
-} from "@/lib/novel"
+import { runEndToEndAutonomousNovelProduction } from "@/lib/novel"
+import type { NovelIncubatorResult, CampaignReport } from "@/lib/novel/control-plane"
 import { assessLlmHealth } from "@/lib/llm-health"
 import { formatOperationError } from "@/lib/format-operation-error"
 

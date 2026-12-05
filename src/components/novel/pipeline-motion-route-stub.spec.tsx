@@ -13,7 +13,7 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { appendRunEvents, createRunEventLedger, type RunEventInput } from "@/lib/novel"
+import { appendRunEvents, createRunEventLedger, type RunEventInput } from "@/lib/novel/pipeline"
 
 import { PipelineMotionPanel } from "./pipeline-motion-panel"
 

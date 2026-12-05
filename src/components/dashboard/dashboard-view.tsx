@@ -1,8 +1,15 @@
 import { useState, useMemo, useCallback, useEffect, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
-import { resolveDefaultModel, runFactCheck, analyzeForeshadowingDebt, loadSnapshot, listSnapshots, loadForeshadowingTracker, loadNovelSessionStatus, saveNovelSessionStatus, updateChaseDebtStatus, subscribeStatusJson, getTopEmotionalDebt, loadEmotionLedger } from "@/lib/novel"
-import type { FactCheckReport, ForeshadowingDebtReport, ChapterSnapshot, ChaseDebt, ChaseDebtEvent, EmotionLedgerEntry } from "@/lib/novel"
+import { loadSnapshot, listSnapshots } from "@/lib/novel/chapter"
+import { getTopEmotionalDebt, loadEmotionLedger } from "@/lib/novel/character"
+import { loadNovelSessionStatus, saveNovelSessionStatus, updateChaseDebtStatus, subscribeStatusJson } from "@/lib/novel/control-plane"
+import { runFactCheck, analyzeForeshadowingDebt, loadForeshadowingTracker } from "@/lib/novel/memory"
+import { resolveDefaultModel } from "@/lib/novel/tools"
+import type { ChapterSnapshot } from "@/lib/novel/chapter"
+import type { EmotionLedgerEntry } from "@/lib/novel/character"
+import type { ChaseDebt, ChaseDebtEvent } from "@/lib/novel/control-plane"
+import type { FactCheckReport, ForeshadowingDebtReport } from "@/lib/novel/memory"
 import { readFile, writeFileAtomic } from "@/commands/fs"
 import {
   AlertTriangle,

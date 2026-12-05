@@ -14,23 +14,8 @@ import { clampChatHeight, clampChatWidth } from "@/lib/workspace-layout"
 import { isTauri } from "@/lib/platform"
 import { fileExists, getFileModifiedTime } from "@/commands/fs"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
-import {
-  analyzeForeshadowingDebt,
-  acceptDraftAndIngest,
-  createMainControlAcceptSeam,
-  createMainControlQualityDeps,
-  getForeshadowingWatermark,
-  loadForeshadowingTracker,
-  readDraftChapterNumber,
-  rerunMainControlGates,
-  resolveDeepChapterRunner,
-  resolveWikiPath,
-  runMainControlAgent,
-  type ChapterDraft,
-  type DraftGateStatus,
-  type MainControlResult,
-  type MainControlStep,
-} from "@/lib/novel"
+import { analyzeForeshadowingDebt, acceptDraftAndIngest, createMainControlAcceptSeam, createMainControlQualityDeps, getForeshadowingWatermark, loadForeshadowingTracker, readDraftChapterNumber, rerunMainControlGates, resolveDeepChapterRunner, resolveWikiPath, runMainControlAgent } from "@/lib/novel"
+import type { ChapterDraft, DraftGateStatus, MainControlResult, MainControlStep } from "@/lib/novel/control-plane"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { useWikiStore } from "@/stores/wiki-store"

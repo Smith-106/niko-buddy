@@ -10,39 +10,12 @@
  * 绝不在 `status.json` 未初始化时另建第二份状态文件。
  */
 
-import {
-  DRAFTS_DIR,
-  SIX_REVIEW_DIMENSION_ORDER,
-  applyDraftAutoArmPatch,
-  assertAutoArmPatchNeverAccepts,
-  buildDraftAutoArmPatch,
-  buildDraftAutoArmRecord,
-  buildNextStatus,
-  computeCheckpointDigest,
-  createNovelSessionId,
-  emptyDecisionGates,
-  evaluateDraftAutoArm,
-  externalDraftTargetKey,
-  isActiveChatDeepChapterSession,
-  listChapterDrafts,
-  readDraftChapterNumber,
-  recordDraftAdoptionGate,
-  updateNovelSessionStatus,
-  type ChapterDraft,
-  type DeepChapterDecisionGate,
-  type DeepChapterDecisionGates,
-  type DeepChapterGateVerdict,
-  type DimensionReviewResult,
-  type DraftAutoArmStatus,
-  type DraftGateStatus,
-  type ExternalDraftStatusEntry,
-  type GateRunStatus,
-  type NovelDraftStatus,
-  type NovelReviewResult,
-  type NovelSessionStatus,
-  type NovelSessionStatusMutator,
-  type SixReviewDimensionKey,
-} from "@/lib/novel"
+import { emptyDecisionGates, externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, recordDraftAdoptionGate, type DeepChapterDecisionGate, type DeepChapterDecisionGates, type DeepChapterGateVerdict } from "@/lib/novel/chapter"
+import { DRAFTS_DIR, buildNextStatus, createNovelSessionId, isActiveChatDeepChapterSession, updateNovelSessionStatus, type ChapterDraft, type DraftGateStatus, type ExternalDraftStatusEntry, type NovelDraftStatus, type NovelSessionStatus, type NovelSessionStatusMutator } from "@/lib/novel/control-plane"
+import { evaluateDraftAutoArm } from "@/lib/novel/director"
+import { applyDraftAutoArmPatch, assertAutoArmPatchNeverAccepts, buildDraftAutoArmPatch, buildDraftAutoArmRecord, type DraftAutoArmStatus, type GateRunStatus } from "@/lib/novel/governance"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+import { SIX_REVIEW_DIMENSION_ORDER, type DimensionReviewResult, type NovelReviewResult, type SixReviewDimensionKey } from "@/lib/novel/review"
 import {
   runMechanicalGateForMcp,
   type MechanicalGateCompactReport,

@@ -15,7 +15,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { isTauri } from "@/lib/platform"
 import { MCP_TOOL_PROFILES, type AcpStatusSnapshot, type McpToolProfile, type WriterPluginGlobalResult, type WriterPluginStatus } from "@/lib/antigravity-acp-client"
-import type { AntigravityMemoryModeInfo } from "@/lib/novel"
+import type { AntigravityMemoryModeInfo } from "@/lib/novel/memory"
 import type { WikiState } from "@/stores/wiki-store"
 import { resolveStaleReasonI18nKey, type DetectResult, type LocalMcpStatus } from "./antigravity-acp-view-helpers"
 

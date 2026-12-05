@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { Send, X, Download, Save, Loader2 } from "lucide-react";
-import type { AgentChatMessage } from "@/lib/novel";
+import type { AgentChatMessage } from "@/lib/novel/director"
 import { Button } from "@/components/ui/button";
 import { isImeComposing } from "@/lib/keyboard-utils";
 

@@ -6,7 +6,8 @@
  * Stdio MCP 响应 C6（注入 + 来源许可）与 K-11（tech 零泄露）出口审计门。
  */
 
-import { assertNoTechLeak, type RagTrustInput } from "@/lib/novel"
+import type { RagTrustInput } from "@/lib/novel/governance"
+import { assertNoTechLeak } from "@/lib/novel/memory"
 import { AUDIT_BLOCKED_PREFIX, auditRemotePayload, type AuditGateResult } from "./remote-transport"
 
 export interface StdioPayloadAuditResult {

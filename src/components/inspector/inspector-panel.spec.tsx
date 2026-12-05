@@ -15,7 +15,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils"
 import { InspectorPanel } from "./inspector-panel"
-import type { InspectorSnapshot } from "@/lib/novel"
+import type { InspectorSnapshot } from "@/lib/novel/tools"
 
 const queryMocks = vi.hoisted(() => ({
   queryInspectorState: vi.fn(async (): Promise<InspectorSnapshot | null> => null),

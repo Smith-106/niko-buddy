@@ -8,11 +8,7 @@
 import { useMemo, type ReactNode } from "react"
 import { Users } from "lucide-react"
 
-import {
-  projectAgentCapabilityMatrix,
-  type AgentCapabilityMatrixInput,
-  type AgentCapabilityMatrixProjection,
-} from "@/lib/novel"
+import { projectAgentCapabilityMatrix, type AgentCapabilityMatrixInput, type AgentCapabilityMatrixProjection } from "@/lib/novel/tools"
 
 export interface AgentCapabilityMatrixPanelProps {
   /** 注入投影结果（测试可替换）。 */

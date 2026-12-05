@@ -22,7 +22,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils"
 import { CanonFactsKnownByPanel } from "./canon-facts-known-by-panel"
-import type { CanonFact } from "@/lib/novel"
+import type { CanonFact } from "@/lib/novel/canon"
 
 // ── module mocks ──────────────────────────────────────────────────
 const getFactsKnownByPagedMock = vi.hoisted(() => vi.fn())

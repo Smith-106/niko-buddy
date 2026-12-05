@@ -15,7 +15,7 @@ import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen } from "@testing-library/react"
 
 import { CoverGenerateCard } from "./cover-generate-card"
-import type { CoverImagePort } from "@/lib/novel"
+import type { CoverImagePort } from "@/lib/novel/export-kit"
 
 const fsMock = vi.hoisted(() => ({
   fileExists: vi.fn<(path: string) => Promise<boolean>>(async () => false),

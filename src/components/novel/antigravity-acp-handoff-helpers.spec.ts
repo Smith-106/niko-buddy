@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it } from "vitest"
-import type { ChapterDraft } from "@/lib/novel"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
 import type { AcpTranscriptItem } from "@/stores/antigravity-acp-store"
 import {
   buildReviewerHandoffContextFromDrafts,

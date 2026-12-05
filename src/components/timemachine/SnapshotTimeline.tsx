@@ -1,25 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import {
-  TIMELINE_PAGE_SIZE,
-  changedWorldStates,
-  diffTotals,
-  formatBytes,
-  formatFieldDiff,
-  hasNextPage,
-  isEmptyDiff,
-  listSnapshotChain,
-  nextOffset,
-  previewSnapshotPoint,
-  restoreSnapshotAtomic,
-  touchesTruthSurface,
-  truncateValue,
-  type RestoreOutcome,
-  type SnapshotChain,
-  type SnapshotDiff,
-  type SnapshotMeta,
-} from "@/lib/novel";
+import { TIMELINE_PAGE_SIZE, changedWorldStates, diffTotals, formatBytes, formatFieldDiff, hasNextPage, isEmptyDiff, listSnapshotChain, nextOffset, previewSnapshotPoint, restoreSnapshotAtomic, touchesTruthSurface, truncateValue } from "@/lib/novel"
+import type { RestoreOutcome, SnapshotChain, SnapshotDiff, SnapshotMeta } from "@/lib/novel/memory"
 
 import { formatOperationError } from "@/lib/format-operation-error";
 import { MeterBar, StatusChip } from "@/components/ui/status-visuals";

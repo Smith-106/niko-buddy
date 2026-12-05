@@ -155,6 +155,42 @@ const CASES = [
     filePath: path.join(root, 'src', 'stores', '__boundaries_probe__', 'probe.ts'),
     code: "import { registerNovelHostPorts } from '@/lib/novel/host-port'",
   },
+  {
+    name: 'C13 app 层允许从 novel/canon 领域子入口导入',
+    expectation: 'allow',
+    code: "import { CANON_EDGE_KINDS } from '@/lib/novel/canon'",
+  },
+  {
+    name: 'C14 14 个 novel 领域子入口禁止通配符 export *',
+    expectation: 'absent',
+    check: () => {
+      const domains = [
+        'canon',
+        'chapter',
+        'character',
+        'context',
+        'control-plane',
+        'de-ai',
+        'director',
+        'export-kit',
+        'governance',
+        'memory',
+        'pipeline',
+        'review',
+        'skills',
+        'tools',
+      ]
+      for (const domain of domains) {
+        const file = path.join(root, 'src', 'lib', 'novel', domain, 'index.ts')
+        const raw = fs.readFileSync(file, 'utf-8')
+        const clean = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
+        if (/\bexport\s+\*/.test(clean)) {
+          return `${domain}/index.ts 存在禁止的 wildcard export *`
+        }
+      }
+      return null
+    },
+  },
 ]
 
 export async function runBoundariesCheck() {

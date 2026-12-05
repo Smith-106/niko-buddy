@@ -16,7 +16,7 @@ import { useTranslation } from "react-i18next"
 // @tanstack/react-table v9 API 不兼容 v8 行/列模型，此处使用原生 HTML 表格
 import { BarChart3, RefreshCw } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
-import type { ThrillQuantifierResult, TensionSample, QuantifiedHit, SixReviewDimensionKey } from "@/lib/novel"
+import type { ThrillQuantifierResult, TensionSample, QuantifiedHit, SixReviewDimensionKey } from "@/lib/novel/review"
 
 // 懒加载 ECharts 图表组件——首次渲染 thrill-dashboard 时才加载 echarts bundle
 const ThrillECharts = lazy(() =>

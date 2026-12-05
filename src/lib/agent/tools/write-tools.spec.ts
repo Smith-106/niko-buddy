@@ -19,7 +19,7 @@ vi.mock("@/lib/novel/de-ai-skill-library", async (importOriginal) => {
 })
 
 import { readFile, writeFileAtomic, fileExists, createDirectory } from "@/commands/fs"
-import { getAllDeAiSkills } from "@/lib/novel"
+import { getAllDeAiSkills } from "@/lib/novel/de-ai"
 
 describe("write tools", () => {
   beforeEach(() => {

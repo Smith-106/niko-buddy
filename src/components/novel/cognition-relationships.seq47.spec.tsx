@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen } from "@/test-helpers/component-test-utils"
-import type { CognitionState, CharacterStateStore } from "@/lib/novel"
+import type { CognitionState, CharacterStateStore } from "@/lib/novel/character"
 
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },

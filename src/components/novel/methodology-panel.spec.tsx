@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { cleanup, render, screen } from "@testing-library/react"
 
 import { MethodologyPanel } from "./methodology-panel"
-import type { MethodologyProjection } from "@/lib/novel"
+import type { MethodologyProjection } from "@/lib/novel/control-plane"
 
 const fakeProjection: MethodologyProjection = {
   stages: [

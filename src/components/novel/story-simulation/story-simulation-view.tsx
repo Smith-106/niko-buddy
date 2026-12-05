@@ -4,7 +4,7 @@ import { useTranslation } from "react-i18next";
 import { useWikiStore } from "@/stores/wiki-store";
 import { useStorySimulationStore } from "@/stores/story-simulation-store";
 import { extractStoryContent, generateStoryFramework, buildAgents, runSimulation, generateDynamicEventPool, generateSimulationReport, generateStoryDraft, saveFramework, saveSimulationResult, loadSimulationResults, resolveDefaultModel, interviewAgent, saveInterview, loadInterviews, exportInterview, serializeSimulationState, deserializeSimulationSnapshot, appendStageMetric } from "@/lib/novel"
-import type { SimulationCallbacks, AgentChatMessage, ExtractionResult, NovelAgent, RumorEvent, SimulationDebugTrace, SimulationHistoryEntry, SimulationReport, SimulationResumePoint, SimulationState, StoryBranch, StoryDraft, StoryFramework, TimelineEvent } from "@/lib/novel"
+import type { SimulationCallbacks, AgentChatMessage, ExtractionResult, NovelAgent, RumorEvent, SimulationDebugTrace, SimulationHistoryEntry, SimulationReport, SimulationResumePoint, SimulationState, StoryBranch, StoryDraft, StoryFramework, TimelineEvent } from "@/lib/novel/director"
 
 import { PROGRESS_PHASES, SimulatingTimelinePanel } from "./simulation-debug-panels";
 import { SimulationConfigPanel } from "./simulation-config-panel";

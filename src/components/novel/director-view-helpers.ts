@@ -3,7 +3,7 @@
 
 // 开书导演纯逻辑（UX 审计批次二·9）：从 director-view.tsx 拆出，主文件只做编排。
 
-import type { DirectorIdeaInput } from "@/lib/novel"
+import type { DirectorIdeaInput } from "@/lib/novel/director"
 
 type Translate = (key: string, options?: Record<string, unknown>) => string
 

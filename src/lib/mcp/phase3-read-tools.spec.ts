@@ -3,18 +3,14 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, vi } from "vitest"
-import {
-  EMOTION_CB_THRESHOLD,
-  computeCheckpointDigest,
-  type ChapterDraft,
-  type EmotionLedgerStore,
-  type EmotionalArcStore,
-  type ForeshadowingStore,
-  type NovelReviewResult,
-  type NovelSessionStatus,
-  type OutlineModel,
-  type SubplotBoardStore,
-} from "@/lib/novel"
+import type { SubplotBoardStore } from "@/lib/novel/canon"
+import { EMOTION_CB_THRESHOLD } from "@/lib/novel/chapter"
+import type { EmotionLedgerStore, EmotionalArcStore } from "@/lib/novel/character"
+import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
+import type { OutlineModel } from "@/lib/novel/director"
+import type { ForeshadowingStore } from "@/lib/novel/memory"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+import type { NovelReviewResult } from "@/lib/novel/review"
 import {
   LONGFORM_HEALTH_SECTIONS,
   runAuditLongformHealth,

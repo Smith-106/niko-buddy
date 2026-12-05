@@ -1,13 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import {
-  fetchLoopState,
-  listPendingGates,
-  resumeAfterHalt,
-  type LoopState,
-  type PendingGate,
-} from "@/lib/novel";
+import { fetchLoopState, listPendingGates, resumeAfterHalt } from "@/lib/novel"
+import type { LoopState, PendingGate } from "@/lib/novel/governance"
 import { isTauri } from "@/lib/platform";
 
 import { ConfirmGateDialog, GateHaltBanner } from "./ConfirmGateDialog";

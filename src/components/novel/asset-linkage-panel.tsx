@@ -9,11 +9,8 @@
 import { useMemo } from "react"
 import { Link2 } from "lucide-react"
 
-import {
-  auditAssetLinkage,
-  type AssetLinkageAuditInput,
-  type AssetLinkageAuditResult,
-} from "@/lib/novel"
+import { auditAssetLinkage } from "@/lib/novel"
+import type { AssetLinkageAuditInput, AssetLinkageAuditResult } from "@/lib/novel/skills"
 
 export interface AssetLinkagePanelProps {
   /** 注入审计结果（测试可替换）。 */

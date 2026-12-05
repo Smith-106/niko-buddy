@@ -7,7 +7,7 @@
 import { useState, useCallback, useEffect } from "react"
 import { useTranslation } from "react-i18next"
 import { Check, X, FileText, AlertCircle, Pencil, ChevronDown, ChevronRight } from "lucide-react"
-import type { FileEditAction, FileEditResult } from "@/lib/novel"
+import type { FileEditAction, FileEditResult } from "@/lib/novel/tools"
 
 interface FileEditPreviewProps {
   edits: FileEditAction[]

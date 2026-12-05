@@ -52,7 +52,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 vi.mock("echarts", () => ({
   init: () => ({ setOption: () => {}, resize: () => {}, dispose: () => {} }),
 }))
-import type { ArcProgressionInput, ArcProgressionResult, ThrillQuantifierResult, CompiledTechniqueRegistry } from "@/lib/novel"
+import type { ArcProgressionInput, ArcProgressionResult, ThrillQuantifierResult, CompiledTechniqueRegistry } from "@/lib/novel/review"
 
 // ============================================================================
 // Mock 数据

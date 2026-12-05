@@ -18,12 +18,8 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { Activity, RefreshCw } from "lucide-react"
 
 import { loadNovelSessionStatus } from "@/lib/novel"
-import {
-  projectWorkHeatmap,
-  toWorkHeatmapInput,
-  type WorkHeatmapInput,
-  type WorkHeatmapProjection,
-} from "@/lib/novel"
+import { projectWorkHeatmap, toWorkHeatmapInput } from "@/lib/novel"
+import type { WorkHeatmapInput, WorkHeatmapProjection } from "@/lib/novel/tools"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
 

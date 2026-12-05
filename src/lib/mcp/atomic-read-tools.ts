@@ -19,45 +19,15 @@
 
 import { listDirectory, readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import {
-  STYLE_EXEMPLAR_TEXT_MAX_CHARS,
-  STYLE_EXEMPLARS_TOP_K,
-  analyzeForeshadowingDebt,
-  excludeDeadFromCast,
-  flattenOutlineChapters,
-  flattenOutlineMarkdownFiles,
-  getCharacterAuraBindings,
-  getForeshadowingWatermark,
-  isDraftChapterFile,
-  listBindableNovelCharacters,
-  listChapterDrafts,
-  listCharacterAuras,
-  listEntityFiles,
-  listScopeFiles,
-  loadCharacterStates,
-  loadForeshadowingTracker,
-  loadOutlineModel,
-  loadStyleExemplars,
-  parseChapterOrdinal,
-  pickTopKExemplars,
-  readChapterOutlineDirect,
-  readDraftChapterNumber,
-  selectOutlineSources,
-  type ChapterDraft,
-  type CharacterAura,
-  type CharacterAuraBinding,
-  type CharacterState,
-  type CharacterStateStore,
-  type EmotionState,
-  type Foreshadowing,
-  type ForeshadowingDebtItem,
-  type ForeshadowingDebtReport,
-  type ForeshadowingStatus,
-  type ForeshadowingStore,
-  type OutlineModelChapter,
-  type StyleExemplar,
-  type StyleExemplarMarkType,
-} from "@/lib/novel"
+import { listEntityFiles } from "@/lib/novel/canon"
+import { isDraftChapterFile, listChapterDrafts, parseChapterOrdinal, readDraftChapterNumber } from "@/lib/novel/chapter"
+import { excludeDeadFromCast, getCharacterAuraBindings, listBindableNovelCharacters, listCharacterAuras, loadCharacterStates, type CharacterAura, type CharacterAuraBinding, type CharacterState, type CharacterStateStore, type EmotionState } from "@/lib/novel/character"
+import { flattenOutlineMarkdownFiles, readChapterOutlineDirect, selectOutlineSources } from "@/lib/novel/context"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
+import { STYLE_EXEMPLAR_TEXT_MAX_CHARS, STYLE_EXEMPLARS_TOP_K, loadStyleExemplars, pickTopKExemplars, type StyleExemplar, type StyleExemplarMarkType } from "@/lib/novel/de-ai"
+import { flattenOutlineChapters, loadOutlineModel, type OutlineModelChapter } from "@/lib/novel/director"
+import { analyzeForeshadowingDebt, getForeshadowingWatermark, loadForeshadowingTracker, type Foreshadowing, type ForeshadowingDebtItem, type ForeshadowingDebtReport, type ForeshadowingStatus, type ForeshadowingStore } from "@/lib/novel/memory"
+import { listScopeFiles } from "@/lib/novel/tools"
 import { getFileStem, normalizePath } from "@/lib/path-utils"
 import { searchWiki, tokenizeQuery, type SearchResult } from "@/lib/search"
 import type { FileNode } from "@/types/wiki"

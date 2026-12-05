@@ -13,7 +13,7 @@
 import { BookOpen, Plus, Trash2, X } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
-import type { BookAnalysisLibraryBook } from "@/lib/novel"
+import type { BookAnalysisLibraryBook } from "@/lib/novel/character"
 import { cn } from "@/lib/utils"
 
 export interface BookAnalysisBookshelfSwitcherProps {

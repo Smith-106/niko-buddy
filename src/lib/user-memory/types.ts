@@ -6,7 +6,7 @@
  * 喂入 de-ai-rules.ts + review-scoring.ts。
  */
 
-import type { DeAiSeverity } from "@/lib/novel"
+import type { DeAiSeverity } from "@/lib/novel/de-ai"
 
 // ── 偏好条目 ──
 

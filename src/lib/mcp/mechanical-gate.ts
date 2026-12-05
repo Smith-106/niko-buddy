@@ -18,43 +18,11 @@
 
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import {
-  AntiAiCandidatePool,
-  TIERED_DEAI_TABLE,
-  buildDecisionGates,
-  cavityPatternPenalty,
-  characterActionsToText,
-  classifySlop,
-  detectCharacterActions,
-  detectChorusSing,
-  detectSilentStretch,
-  evaluateBookRulesMechanicalPreflight,
-  extractDeAiChapterBody,
-  loadBookRulesReadOnly,
-  loadCharacterStates,
-  mergeTieredDeAiTable,
-  normalizeDeAiTieredOverrides,
-  overCorrectionReport,
-  overCorrectionToText,
-  resolveChapterLengthSpec,
-  runContinuityMechanicalPreflight,
-  runDeAiDetection,
-  slopReportToText,
-  slopScore,
-  type AntiAiAnalysisReport,
-  type ChapterLengthSpec,
-  type CharacterActionHit,
-  type ChorusHit,
-  type DeAiDetectResult,
-  type DeepChapterDecisionGates,
-  type NovelReviewResult,
-  type RuleFinding,
-  type SilentStretch,
-  type SlopHit,
-  type SlopReport,
-  type StatisticalFactorReport,
-  type TieredDeAiEntry,
-} from "@/lib/novel"
+import { evaluateBookRulesMechanicalPreflight, loadBookRulesReadOnly, type RuleFinding } from "@/lib/novel/canon"
+import { buildDecisionGates, resolveChapterLengthSpec, type ChapterLengthSpec, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
+import { loadCharacterStates } from "@/lib/novel/character"
+import { AntiAiCandidatePool, TIERED_DEAI_TABLE, cavityPatternPenalty, characterActionsToText, classifySlop, detectCharacterActions, detectChorusSing, detectSilentStretch, extractDeAiChapterBody, mergeTieredDeAiTable, normalizeDeAiTieredOverrides, overCorrectionReport, overCorrectionToText, runDeAiDetection, slopReportToText, slopScore, type AntiAiAnalysisReport, type CharacterActionHit, type ChorusHit, type DeAiDetectResult, type SilentStretch, type SlopHit, type SlopReport, type StatisticalFactorReport, type TieredDeAiEntry } from "@/lib/novel/de-ai"
+import { runContinuityMechanicalPreflight, type NovelReviewResult } from "@/lib/novel/review"
 import {
   createDefaultStore,
   getAvoidWords,

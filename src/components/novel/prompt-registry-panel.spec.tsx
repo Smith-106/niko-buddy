@@ -3,7 +3,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { PromptRegistryPanel } from "./prompt-registry-panel"
-import type { PromptRegistryEntry } from "@/lib/novel"
+import type { PromptRegistryEntry } from "@/lib/novel/skills"
 import zhLocale from "@/i18n/zh.json"
 import enLocale from "@/i18n/en.json"
 

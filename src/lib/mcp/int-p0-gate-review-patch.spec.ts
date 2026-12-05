@@ -3,16 +3,9 @@ import { dirname, join } from "node:path"
 import { tmpdir } from "node:os"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import type { FileNode } from "@/types/wiki"
-import {
-  acceptChapterDraft,
-  computeCheckpointDigest,
-  isExplicitManualSource,
-  listChapterDrafts,
-  loadNovelSessionStatus,
-  recordDraftAdoptionGate,
-  writeDraft,
-  type DraftManagerDeps,
-} from "@/lib/novel"
+import { acceptChapterDraft, isExplicitManualSource, listChapterDrafts, recordDraftAdoptionGate, writeDraft, type DraftManagerDeps } from "@/lib/novel/chapter"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { handleStateRequest, type StateBridgeDeps } from "./state-bridge"
 import { runDraftPatch, runDraftRecordReview } from "./workflow-draft-tools"
 

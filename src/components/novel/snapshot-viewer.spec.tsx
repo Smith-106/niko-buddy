@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen, fireEvent, waitFor, within, act } from "@/test-helpers/component-test-utils"
 import { HistoryEntryRow, SnapshotDiffModal, SnapshotViewer } from "./snapshot-viewer"
-import type { ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel"
+import type { ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel/chapter"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import zhLocale from "@/i18n/zh.json"
 

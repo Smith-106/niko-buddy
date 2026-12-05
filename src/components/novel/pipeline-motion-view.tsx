@@ -15,14 +15,9 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 
-import {
-  createFsRunEventLedgerStoreDeps,
-  loadRunEventLedgerStore,
-  loadTraceSnapshot,
-  type RunEvent,
-  type RunEventLedgerStoreDeps,
-  type TraceEntry,
-} from "@/lib/novel"
+import { createFsRunEventLedgerStoreDeps, loadRunEventLedgerStore, loadTraceSnapshot } from "@/lib/novel"
+import type { TraceEntry } from "@/lib/novel/control-plane"
+import type { RunEvent, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
 
 import { PipelineMotionPanel } from "./pipeline-motion-panel"
 import { DevToolsHeader } from "./devtools-header"

@@ -6,19 +6,10 @@ import { CoverGenerateCard } from "./cover-generate-card"
 import { Input } from "@/components/ui/input"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import defaultTemplatesJson from "../../../config/cover-platform-templates.json"
-import {
-  VISUAL_APPLIES_TO,
-  assertVisualAppliesTo,
-  buildCoverBrief,
-  buildVisualLineage,
-  computePromptTemplateHash,
-  coverBriefToPrompt,
-  validateCoverBrief,
-  visualLineageEvidenceRefs,
-  type CoverImagePort,
-  type PromptArtifact,
-  type RunEventLedgerStoreDeps,
-} from "@/lib/novel"
+import { buildCoverBrief, coverBriefToPrompt, validateCoverBrief, type CoverImagePort } from "@/lib/novel/export-kit"
+import type { RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
+import { computePromptTemplateHash, type PromptArtifact } from "@/lib/novel/skills"
+import { VISUAL_APPLIES_TO, assertVisualAppliesTo, buildVisualLineage, visualLineageEvidenceRefs } from "@/lib/novel/tools"
 import { toErrorMessage } from "@/lib/utils"
 
 /**

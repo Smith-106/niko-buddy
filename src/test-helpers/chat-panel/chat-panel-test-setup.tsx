@@ -22,7 +22,14 @@ import {
   setupDomGlobals,
 } from "@/test-helpers/component-test-utils"
 import { ChatPanel } from "@/components/chat/chat-panel"
-import type { TaskRouteResult, CognitionState, ExemplarABSample, CleanedChapterContent, GoldenThreeChapterRequest, ChatEditTarget, ParsedChapterEditFile, ChapterSaveStrategy, NovelSessionStatus, DeepChapterGenerationCallbacks, DeepChapterGenerationDeps, DeepChapterGenerationInput, DeepChapterGenerationResumeCheckpoint, DeepChapterGenerationResult, DeepChapterDecisionGates, ResidualCampaignNovelConfigSlice, ResidualCampaignResolvedFields, BuildContextOptions, ContextPack, ContextPackToPromptOptions, IngestChapterOptions, IngestResult, ChapterLengthSpec, ResolveTargetChapterNumberForChatInput, ModelResolverStoreSnapshot, NovelTaskType, ChapterStatus, CommitAcceptedDeepChapterDraftInput } from "@/lib/novel"
+import type { GoldenThreeChapterRequest } from "@/lib/novel/canon"
+import type { CleanedChapterContent, ChapterSaveStrategy, DeepChapterGenerationCallbacks, DeepChapterGenerationDeps, DeepChapterGenerationInput, DeepChapterGenerationResumeCheckpoint, DeepChapterGenerationResult, DeepChapterDecisionGates, IngestChapterOptions, IngestResult, ChapterLengthSpec, ResolveTargetChapterNumberForChatInput, ChapterStatus, CommitAcceptedDeepChapterDraftInput } from "@/lib/novel/chapter"
+import type { CognitionState, ExemplarABSample } from "@/lib/novel/character"
+import type { BuildContextOptions, ContextPack, ContextPackToPromptOptions } from "@/lib/novel/context"
+import type { ChatEditTarget, ParsedChapterEditFile, NovelSessionStatus } from "@/lib/novel/control-plane"
+import type { TaskRouteResult } from "@/lib/novel/pipeline"
+import type { ResidualCampaignNovelConfigSlice, ResidualCampaignResolvedFields } from "@/lib/novel/review"
+import type { ModelResolverStoreSnapshot, NovelTaskType } from "@/lib/novel/tools"
 import { appendManagedDeepChapterDraftMarker } from "@/components/chat/chat-message-markers"
 
 // ── 真实签名类型（仅类型导入，运行时被擦除；vi.mock 不受影响）──────────────

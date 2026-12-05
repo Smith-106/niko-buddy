@@ -17,13 +17,7 @@ import { useEffect, useState } from "react"
 import { Radar } from "lucide-react"
 
 import { toErrorMessage } from "@/lib/utils"
-import {
-  projectStyleRadar,
-  radarPoints,
-  toPointsAttr,
-  type StyleRadarInput,
-  type StyleRadarProjection,
-} from "@/lib/novel"
+import { projectStyleRadar, radarPoints, toPointsAttr, type StyleRadarInput, type StyleRadarProjection } from "@/lib/novel/de-ai"
 
 const SIZE = 240
 const CENTER = SIZE / 2

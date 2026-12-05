@@ -1,21 +1,10 @@
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CheckCircle2, CircleAlert, Loader2 } from "lucide-react"
-import {
-  MAIN_CONTROL_RERUN_INTENT,
-  createFsRunEventLedgerStoreDeps,
-  listChapterDrafts,
-  loadRunEventLedgerStore,
-  readLatestGateRunGroup,
-  rerunMainControlGates,
-  type ChapterDraft,
-  type DeepChapterDecisionGateKey,
-  type GateRunEvidenceGroup,
-  type MainControlGateRow,
-  type RerunMainControlGatesResult,
-  type RunEventLedger,
-  type RunEventLedgerStoreDeps,
-} from "@/lib/novel"
+import { MAIN_CONTROL_RERUN_INTENT, createFsRunEventLedgerStoreDeps, listChapterDrafts, loadRunEventLedgerStore, readLatestGateRunGroup, rerunMainControlGates } from "@/lib/novel"
+import type { DeepChapterDecisionGateKey, GateRunEvidenceGroup } from "@/lib/novel/chapter"
+import type { ChapterDraft, MainControlGateRow, RerunMainControlGatesResult } from "@/lib/novel/control-plane"
+import type { RunEventLedger, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
 

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, renderHook, screen, waitFor } from "@testing-library/react"
-import type { ChapterDraft } from "@/lib/novel"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
 import { DraftsToggleButton, WorkspaceMoreTools, usePendingDraftCount } from "./writing-workspace-widgets"
 import {
   buildChapterDraftGoal,

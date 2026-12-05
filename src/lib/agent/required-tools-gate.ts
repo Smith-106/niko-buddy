@@ -1,5 +1,5 @@
-import { OUTLINE_FIND_CHAPTER_INTENTS } from "@/lib/novel"
-import type { NovelTaskIntent } from "@/lib/novel"
+import { OUTLINE_FIND_CHAPTER_INTENTS } from "@/lib/novel/director"
+import type { NovelTaskIntent } from "@/lib/novel/pipeline"
 import type { AiWorkflowMode } from "./workflow-mode"
 
 interface RequiredToolsGateInput {

@@ -58,7 +58,8 @@ vi.mock("@/lib/novel", async (importOriginal) => {
 
 import { useFavoriteSkillStore } from "./favorite-skill-store"
 import { BUILT_IN_DE_AI_SKILLS, DEFAULT_SKILL_PRIORITY } from "@/lib/novel"
-import type { DeAiSkill, UserSkill } from "@/lib/novel"
+import type { DeAiSkill } from "@/lib/novel/de-ai"
+import type { UserSkill } from "@/lib/novel/skills"
 
 function resetStore() {
   useFavoriteSkillStore.setState({

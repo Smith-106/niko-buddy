@@ -1,8 +1,4 @@
-import type {
-  CanonSupersedeRequestDto,
-  CanonSupersedeResponse,
-  RawCanonEdge,
-} from "@/lib/novel"
+import type { CanonSupersedeRequestDto, CanonSupersedeResponse, RawCanonEdge } from "@/lib/novel/canon"
 import { fnv1aHex } from "@/lib/utils"
 
 // ============================================================================

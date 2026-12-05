@@ -1,6 +1,8 @@
 import type { Tool } from "../types"
-import { getAllDeAiSkills, resolveSkillReference } from "@/lib/novel"
-import type { DeAiSkillConfig, UserSkill } from "@/lib/novel"
+import { getAllDeAiSkills } from "@/lib/novel/de-ai"
+import { resolveSkillReference } from "@/lib/novel/skills"
+import type { DeAiSkillConfig } from "@/lib/novel/de-ai"
+import type { UserSkill } from "@/lib/novel/skills"
 
 export function createApplySkillTool(
   getConfig: () => DeAiSkillConfig | null,

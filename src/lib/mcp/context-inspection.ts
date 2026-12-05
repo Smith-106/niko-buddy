@@ -34,31 +34,14 @@
  */
 
 import { readFile } from "@/commands/fs"
-import {
-  SIX_REVIEW_DIMENSION_ORDER,
-  SIX_REVIEW_DIMENSIONS,
-  assessGoldScaleReadiness,
-  buildChapterPlan as buildChapterPlanProduction,
-  buildContextPack as buildContextPackProduction,
-  buildDimensionReviewPrompt,
-  canonicalizeContextPackForHash,
-  computeCheckpointDigest,
-  contextPackToPrompt,
-  fingerprintText,
-  listChapterDrafts,
-  listScopeFiles,
-  loadGoldScaleMaterials,
-  parseChapterOrdinal,
-  readDraftChapterNumber,
-  resolveReviewChapterMaxChars,
-  stableCheckpointStringify,
-  type BuildContextOptions,
-  type ChapterDraft,
-  type ChapterPlanView,
-  type ContextPack,
-  type RoutingTelemetrySink,
-  type SixReviewDimensionKey,
-} from "@/lib/novel"
+import { listChapterDrafts, parseChapterOrdinal, readDraftChapterNumber, resolveReviewChapterMaxChars } from "@/lib/novel/chapter"
+import { fingerprintText } from "@/lib/novel/character"
+import { buildChapterPlan as buildChapterPlanProduction, buildContextPack as buildContextPackProduction, contextPackToPrompt, type BuildContextOptions, type ChapterPlanView, type ContextPack, type RoutingTelemetrySink } from "@/lib/novel/context"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
+import { assessGoldScaleReadiness, loadGoldScaleMaterials } from "@/lib/novel/de-ai"
+import { canonicalizeContextPackForHash, computeCheckpointDigest, stableCheckpointStringify } from "@/lib/novel/pipeline"
+import { SIX_REVIEW_DIMENSION_ORDER, SIX_REVIEW_DIMENSIONS, buildDimensionReviewPrompt, type SixReviewDimensionKey } from "@/lib/novel/review"
+import { listScopeFiles } from "@/lib/novel/tools"
 import { computeContextBudget, type ContextBudget } from "@/lib/context-budget"
 import { TASK_PROMPT_KEYS, useWikiStore } from "@/stores/wiki-store"
 import type {

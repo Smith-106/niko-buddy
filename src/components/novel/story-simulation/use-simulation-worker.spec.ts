@@ -9,12 +9,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, renderHook } from "@testing-library/react"
 
 import { useSimulationWorker } from "./use-simulation-worker"
-import type {
-  DirectorEvaluation,
-  DirectorScore,
-  SimulationBranch,
-  TimelineEvent,
-} from "@/lib/novel"
+import type { DirectorEvaluation, DirectorScore, SimulationBranch, TimelineEvent } from "@/lib/novel/director"
 
 afterEach(() => {
   cleanup()

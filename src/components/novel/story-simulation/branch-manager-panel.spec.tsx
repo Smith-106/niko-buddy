@@ -4,7 +4,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 import { BranchManagerPanel } from "./branch-manager-panel"
-import type { SimulationBranch } from "@/lib/novel"
+import type { SimulationBranch } from "@/lib/novel/director"
 
 function makeBranch(overrides: Partial<SimulationBranch> = {}): SimulationBranch {
   return {

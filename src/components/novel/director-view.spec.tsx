@@ -4,7 +4,7 @@ import { render, screen, fireEvent, waitFor } from "@/test-helpers/component-tes
 import { cleanup } from "@testing-library/react"
 import { DirectorView } from "./director-view"
 import { createDirectorPipeline } from "@/lib/novel"
-import type { DirectorPipelineState, DirectorPersistedFile } from "@/lib/novel"
+import type { DirectorPipelineState, DirectorPersistedFile } from "@/lib/novel/director"
 
 const mocks = vi.hoisted(() => ({
   fileExists: vi.fn(),

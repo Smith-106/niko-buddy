@@ -14,7 +14,8 @@
  */
 
 import { describe, expect, it, vi } from "vitest"
-import { createEmptyStoryCompass, type CompletionChecklistInput, type NovelSessionStatus, type StoryCompass } from "@/lib/novel"
+import type { NovelSessionStatus } from "@/lib/novel/control-plane"
+import { createEmptyStoryCompass, type CompletionChecklistInput, type StoryCompass } from "@/lib/novel/director"
 import { runWorkflowSettleArc, type WorkflowSettleArcDeps } from "./workflow-settle-arc-tool"
 
 function makeStatus(overrides: Partial<NovelSessionStatus> = {}): NovelSessionStatus {

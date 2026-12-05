@@ -2,7 +2,7 @@ import type { Dispatch, SetStateAction } from "react"
 import type { TFunction } from "i18next"
 import { ArrowRight, CheckCircle2, Copy, Loader2, Save } from "lucide-react"
 import { WikiReader } from "@/components/editor/wiki-reader"
-import type { DeepChapterGenerationResult } from "@/lib/novel"
+import type { DeepChapterGenerationResult } from "@/lib/novel/chapter"
 import { cn } from "@/lib/utils"
 import type { MainControlTab } from "./main-control-handoff"
 import {

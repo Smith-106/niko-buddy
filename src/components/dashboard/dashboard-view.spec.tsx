@@ -3,7 +3,9 @@ import { act, fireEvent, render, screen, waitFor, within, setupDomGlobals } from
 import { cleanup } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { DashboardView } from "./dashboard-view"
-import type { NovelReviewResult, FactCheckReport, FactCheckResult, ForeshadowingDebtReport, ChapterSnapshot } from "@/lib/novel"
+import type { ChapterSnapshot } from "@/lib/novel/chapter"
+import type { FactCheckReport, FactCheckResult, ForeshadowingDebtReport } from "@/lib/novel/memory"
+import type { NovelReviewResult } from "@/lib/novel/review"
 import type { LintResult } from "@/lib/lint"
 
 interface Deferred<T> {

@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { AgentChatMessage, SimulationMode, StoryFramework, SimulationReport, SimulationResultStatus, SimulationResumePoint, StoryDraft, ExtractionResult, FrameworkBinding, SimulationDebugTrace, TimelineEvent, StagedEventPool, RumorEvent, NovelAgent, SimulationBranch, DirectorEvaluation, SimulationHistoryEntry, SerializedSimulationSnapshot, SavedInterview } from "@/lib/novel"
+import type { AgentChatMessage, SimulationMode, StoryFramework, SimulationReport, SimulationResultStatus, SimulationResumePoint, StoryDraft, ExtractionResult, FrameworkBinding, SimulationDebugTrace, TimelineEvent, StagedEventPool, RumorEvent, NovelAgent, SimulationBranch, DirectorEvaluation, SimulationHistoryEntry, SerializedSimulationSnapshot, SavedInterview } from "@/lib/novel/director"
 
 export interface SavedSimulationResult {
   id: string;

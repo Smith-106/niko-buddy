@@ -9,15 +9,7 @@ import {
   scoreBarWidth,
 } from "./simulation-phase-views"
 import { useStorySimulationStore } from "@/stores/story-simulation-store"
-import type {
-  NovelAgent,
-  RumorEvent,
-  SimulationDebugTrace,
-  SimulationReport,
-  StoryBranch,
-  StoryDraft,
-  TimelineEvent,
-} from "@/lib/novel"
+import type { NovelAgent, RumorEvent, SimulationDebugTrace, SimulationReport, StoryBranch, StoryDraft, TimelineEvent } from "@/lib/novel/director"
 
 function makeEvent(overrides: Partial<TimelineEvent> = {}): TimelineEvent {
   return {

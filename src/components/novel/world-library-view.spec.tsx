@@ -2,7 +2,7 @@
 /** WorldLibraryView：只读世界蓝图 + 设定中心（角色关系自由文本投影）+ 诚实空态/N/A。 */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
-import type { SettingProjection } from "@/lib/novel"
+import type { SettingProjection } from "@/lib/novel/control-plane"
 import type {
   RelationshipLibrarySnapshotView,
   WorldBlueprintSnapshot,

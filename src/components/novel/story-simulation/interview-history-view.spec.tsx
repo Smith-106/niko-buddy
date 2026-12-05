@@ -12,7 +12,7 @@ import {
   loadInterviews,
   loadSimulationResults,
 } from "@/lib/novel"
-import type { NovelAgent, SavedInterview } from "@/lib/novel"
+import type { NovelAgent, SavedInterview } from "@/lib/novel/director"
 import {
   resetConfirmDialogForTests,
   setConfirmDialogHandler,

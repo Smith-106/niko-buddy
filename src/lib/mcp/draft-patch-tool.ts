@@ -10,21 +10,9 @@
  * 永不直写正式章、永不绕过采纳门。
  */
 
-import {
-  DRAFTS_DIR,
-  HARD_FUSE_LIMIT,
-  computeCheckpointDigest,
-  externalDraftTargetKey,
-  getExternalDraftRevisionCount,
-  listChapterDrafts,
-  loadNovelSessionStatus,
-  readDraftChapterNumber,
-  syncExternalDraftToSessionStatus,
-  withProjectLock,
-  writeDraft,
-  type ChapterDraft,
-  type NovelSessionStatus,
-} from "@/lib/novel"
+import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, writeDraft } from "@/lib/novel/chapter"
+import { DRAFTS_DIR, HARD_FUSE_LIMIT, getExternalDraftRevisionCount, loadNovelSessionStatus, syncExternalDraftToSessionStatus, withProjectLock, type ChapterDraft, type NovelSessionStatus } from "@/lib/novel/control-plane"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { logger, toErrorMessage } from "@/lib/utils"
 import {
   DRAFT_ID_PATTERN,

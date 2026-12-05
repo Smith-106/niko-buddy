@@ -10,10 +10,7 @@
  */
 
 import { useState } from "react"
-import type {
-  PipelineMotionInput,
-  PipelineMotionProjection,
-} from "@/lib/novel"
+import type { PipelineMotionInput, PipelineMotionProjection } from "@/lib/novel/control-plane"
 import {
   usePipelineReplay,
   type MorphBranchId,

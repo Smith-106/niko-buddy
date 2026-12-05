@@ -8,19 +8,8 @@ import { Users, GitMerge, ShieldAlert, Sparkles, Copy, Check, EyeOff, BookOpen, 
 import { Button } from "@/components/ui/button"
 import { toast } from "@/lib/toast"
 import { toErrorMessage } from "@/lib/utils"
-import {
-  createMultiPovMesh,
-  detectPovIntersections,
-  generateConvergencePack,
-  sliceContextForPov,
-  verifyPovEpistemicIntegrityWithSlm,
-  type MultiPovMesh,
-  type PovThread,
-  type UpcomingSceneDescriptor,
-  type PovIntersection,
-  type NovelAgent,
-  type TimelineEvent,
-} from "@/lib/novel"
+import { createMultiPovMesh, detectPovIntersections, generateConvergencePack, sliceContextForPov, verifyPovEpistemicIntegrityWithSlm } from "@/lib/novel"
+import type { MultiPovMesh, PovThread, UpcomingSceneDescriptor, PovIntersection, NovelAgent, TimelineEvent } from "@/lib/novel/director"
 
 interface MultiPovMeshPanelProps {
   agents: Map<string, NovelAgent>

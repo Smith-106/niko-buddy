@@ -21,17 +21,8 @@ import { normalizePath } from "@/lib/path-utils"
 import { applyGraphFilters, DEFAULT_GRAPH_FILTERS, type GraphFilterState } from "@/lib/graph-filters"
 import { DASHBOARD_FILTERS_EVENT, loadDashboardHiddenTypes } from "@/components/novel/status-dashboard-view"
 import { buildGraphMindMap } from "@/lib/graph-readable"
-import {
-  NOVEL_NODE_TYPE_LABELS,
-  NOVEL_RELATION_LABELS,
-  graphToJsonCanvas,
-  loadForeshadowingTracker,
-  parseJsonCanvas,
-  previewJsonCanvasImport,
-  serializeJsonCanvas,
-  type ForeshadowingStore,
-  type JsonCanvasImportPreview,
-} from "@/lib/novel"
+import { graphToJsonCanvas, parseJsonCanvas, previewJsonCanvasImport, serializeJsonCanvas, type JsonCanvasImportPreview } from "@/lib/novel/export-kit"
+import { NOVEL_NODE_TYPE_LABELS, NOVEL_RELATION_LABELS, loadForeshadowingTracker, type ForeshadowingStore } from "@/lib/novel/memory"
 import { DEFAULT_LAYOUT_PRESET, LAYOUT_PRESET_ORDER, getGraphVisualSettings, type GraphLayoutPresetKey } from "@/lib/graph-layout"
 import { GRAPH_MODE_LABELS, GRAPH_MODE_PRESETS, type GraphMode } from "@/lib/graph-mode"
 import { extractNeighborhood, pickDefaultFocus } from "@/lib/graph-neighborhood"

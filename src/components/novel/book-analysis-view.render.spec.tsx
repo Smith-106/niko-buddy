@@ -9,8 +9,8 @@ import * as jestDomMatchers from "@testing-library/jest-dom/matchers"
 import { cleanup } from "@testing-library/react"
 import { act, fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import { BookAnalysisView } from "./book-analysis-view"
-import { loadDepthPreference, saveDepthPreference } from "@/lib/novel"
-import type { AnalysisDepth, BookAnalysisConfig, BookAnalysisMetadata, BookAnalysisProgress, BookAnalysisResult, DismantlingLibrary, RecognizedCharacter, SplitChaptersResult } from "@/lib/novel"
+import { loadDepthPreference, saveDepthPreference } from "@/lib/novel/character"
+import type { AnalysisDepth, BookAnalysisConfig, BookAnalysisMetadata, BookAnalysisProgress, BookAnalysisResult, DismantlingLibrary, RecognizedCharacter, SplitChaptersResult } from "@/lib/novel/character"
 import type { ChapterSelectionData, UseCharacterExtractionParams } from "./hooks/use-character-extraction"
 
 expect.extend(jestDomMatchers)

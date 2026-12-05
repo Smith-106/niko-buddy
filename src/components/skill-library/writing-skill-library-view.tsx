@@ -22,15 +22,8 @@ import {
   upsertUserAssetRef,
   upsertWritingSkills,
 } from "@/lib/novel"
-import type {
-  UserSkillConfig,
-  SkillKind,
-  SkillMode,
-  SkillStage,
-  UserSkill,
-  ImportResult,
-  SkillBundleImportResult,
-} from "@/lib/novel"
+import type { ImportResult } from "@/lib/novel/export-kit"
+import type { UserSkillConfig, SkillKind, SkillMode, SkillStage, UserSkill, SkillBundleImportResult } from "@/lib/novel/skills"
 import { hasDraftChanged, toggleValue } from "./writing-skill-helpers"
 import { SkillPackPanel } from "@/components/skills/SkillPackPanel"
 import { SkillBundleImportDialog } from "@/components/skills/SkillBundleImportDialog"

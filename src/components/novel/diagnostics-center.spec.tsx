@@ -326,7 +326,7 @@ import { ask } from "@tauri-apps/plugin-dialog"
 import { pickSave, readFile, writeFileAtomic } from "@/commands/fs"
 import { DiagnosticsCenterView } from "./diagnostics-center"
 import type { HealthItem } from "@/lib/diagnostics/health-check"
-import type { KbMetrics } from "@/lib/novel"
+import type { KbMetrics } from "@/lib/novel/governance"
 
 const diagStubs = vi.hoisted(() => ({
   collectHealthReport: vi.fn(),

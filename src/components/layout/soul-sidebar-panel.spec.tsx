@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
-import type { CharacterAura, CharacterAuraBinding, CharacterAuraStore } from "@/lib/novel"
+import type { CharacterAura, CharacterAuraBinding, CharacterAuraStore } from "@/lib/novel/character"
 import {
   act,
   render,

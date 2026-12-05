@@ -55,7 +55,7 @@ vi.mock("@/lib/novel/review-job-ui", async (importOriginal) => {
 })
 
 import { ReviewJobStatusStrip } from "./review-job-status-strip"
-import type { NovelSessionStatus } from "@/lib/novel"
+import type { NovelSessionStatus } from "@/lib/novel/control-plane"
 
 beforeEach(() => {
   vi.clearAllMocks()

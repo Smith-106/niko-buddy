@@ -1,6 +1,6 @@
 import type { Tool } from "../types"
-import { contextPackToPrompt } from "@/lib/novel"
-import type { ContextPack } from "@/lib/novel"
+import { contextPackToPrompt } from "@/lib/novel/context"
+import type { ContextPack } from "@/lib/novel/context"
 import { toErrorMessage } from "@/lib/utils"
 
 /**

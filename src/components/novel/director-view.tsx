@@ -7,7 +7,7 @@ import { DirectorPanel, type DirectorPanelProgress } from "@/components/novel/di
 import { EvidenceDashboardSection } from "@/components/novel/evidence-dashboard-section"
 import { SubgateAlertsSection } from "@/components/novel/subgate-alerts-section"
 import { advanceDirectorAutomatically, buildStageJournalRuntime, collectProjectSnapshot, retryDirector, hasPersistedDirectorState, loadDirectorPersisted, saveDirectorPersisted, saveDirectorIdeaInput, createDirectorPipeline, deriveAndSaveWorldBlueprint, loadStageArtifacts } from "@/lib/novel"
-import type { DirectorSnapshot, DirectorIdeaInput, DirectorPersistedFile, DirectorStageArtifacts } from "@/lib/novel"
+import type { DirectorSnapshot, DirectorIdeaInput, DirectorPersistedFile, DirectorStageArtifacts } from "@/lib/novel/director"
 import { useWikiStore } from "@/stores/wiki-store"
 import { assessLlmHealth } from "@/lib/llm-health"
 import { writeFileAtomic, createDirectory, fileExists, listDirectory } from "@/commands/fs"

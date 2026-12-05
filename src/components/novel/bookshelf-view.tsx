@@ -21,7 +21,8 @@
 
 import { useEffect, useState } from "react"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
-import { loadBookLibrary, type BookLibraryEntry } from "@/lib/novel"
+import { loadBookLibrary } from "@/lib/novel"
+import type { BookLibraryEntry } from "@/lib/novel/character"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { useWikiStore } from "@/stores/wiki-store"
 

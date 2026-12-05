@@ -12,7 +12,7 @@ import {
   setupDomGlobals,
 } from "@/test-helpers/component-test-utils"
 import { PlanningPanel, type PlanningPanelProps } from "./planning-panel"
-import type { ChapterPlanView, PlanDimensionSlice, ParticlePlanItem, StateDeltaPlanItem } from "@/lib/novel"
+import type { ChapterPlanView, PlanDimensionSlice, ParticlePlanItem, StateDeltaPlanItem } from "@/lib/novel/context"
 
 const mocks = vi.hoisted(() => ({
   t: vi.fn((key: string, opts?: { defaultValue?: string }) => opts?.defaultValue ?? key),

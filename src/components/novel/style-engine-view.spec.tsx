@@ -12,7 +12,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen, fireEvent, waitFor, within, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { StyleEngineView } from "./style-engine-view"
-import type { BookStyleProfile, StyleExemplar, WritingStylePreset } from "@/lib/novel"
+import type { BookStyleProfile } from "@/lib/novel/character"
+import type { StyleExemplar } from "@/lib/novel/de-ai"
+import type { WritingStylePreset } from "@/lib/novel/skills"
 
 // 覆盖补齐：load 失败分支经 barrel 注入（默认透传真实实现，既有用例行为不变）。
 vi.mock("@/lib/novel", async (importOriginal) => {

@@ -1,6 +1,6 @@
 import { RefreshCw } from "lucide-react"
 import { useTranslation } from "react-i18next"
-import type { PipelineMotionProjection } from "@/lib/novel"
+import type { PipelineMotionProjection } from "@/lib/novel/control-plane"
 import { cn } from "@/lib/utils"
 import {
   MORPH_BRANCHES,

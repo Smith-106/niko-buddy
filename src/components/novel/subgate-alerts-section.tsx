@@ -13,14 +13,9 @@
 
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import {
-  createFsRunEventLedgerStoreDeps,
-  deriveSubGateAlerts,
-  loadRunEventLedgerStore,
-  type RunEventLedger,
-  type RunEventLedgerStoreDeps,
-  type SubGateAlertItem,
-} from "@/lib/novel"
+import { createFsRunEventLedgerStoreDeps, deriveSubGateAlerts, loadRunEventLedgerStore } from "@/lib/novel"
+import type { SubGateAlertItem } from "@/lib/novel/governance"
+import type { RunEventLedger, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
 
 export interface SubgateAlertsSectionProps {
   readonly projectId: string

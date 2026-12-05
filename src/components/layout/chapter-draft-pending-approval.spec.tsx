@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
-import type { MainControlStep } from "@/lib/novel"
+import type { MainControlStep } from "@/lib/novel/control-plane"
 import {
   ChapterDraftPendingApproval,
   resolvePendingApprovalTargetPath,

@@ -4,7 +4,7 @@
 import { useTranslation } from "react-i18next"
 import { BookOpenCheck, Settings2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { AcceptDraftIngestStatus } from "@/lib/novel"
+import type { AcceptDraftIngestStatus } from "@/lib/novel/pipeline"
 import { cn } from "@/lib/utils"
 
 export interface ChapterDraftIngestGuidanceProps {

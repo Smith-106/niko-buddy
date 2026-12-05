@@ -12,14 +12,8 @@
 
 import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import {
-  SKILL_BUNDLE_TRUST_UNTRUSTED,
-  importSkillBundle,
-  summarizeImportGate,
-  verifySkillBundle,
-  type SkillBundleImportResult,
-  type SkillBundleVerifyResult,
-} from "@/lib/novel"
+import { SKILL_BUNDLE_TRUST_UNTRUSTED, importSkillBundle, summarizeImportGate, verifySkillBundle } from "@/lib/novel"
+import type { SkillBundleImportResult, SkillBundleVerifyResult } from "@/lib/novel/skills"
 import { toErrorMessage } from "@/lib/utils"
 import { useFocusTrap } from "@/hooks/use-focus-trap"
 

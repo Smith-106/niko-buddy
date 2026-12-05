@@ -33,7 +33,8 @@ import {
   runDeepChapterGeneration,
   saveDirectorPersisted,
 } from "@/lib/novel"
-import type { DeepChapterDecisionGates, DraftGateStatus } from "@/lib/novel"
+import type { DeepChapterDecisionGates } from "@/lib/novel/chapter"
+import type { DraftGateStatus } from "@/lib/novel/control-plane"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { writeChapterDraft } from "./draft-actions"
 import { useWikiStore } from "@/stores/wiki-store"

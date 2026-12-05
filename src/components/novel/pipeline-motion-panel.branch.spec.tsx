@@ -6,8 +6,8 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 
-import { appendRunEvents, createRunEventLedger, type RunEventInput } from "@/lib/novel"
-import type { PipelineMotionProjection } from "@/lib/novel"
+import { appendRunEvents, createRunEventLedger, type RunEventInput } from "@/lib/novel/pipeline"
+import type { PipelineMotionProjection } from "@/lib/novel/control-plane"
 
 import { PipelineMotionPanel } from "./pipeline-motion-panel"
 

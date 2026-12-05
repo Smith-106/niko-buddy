@@ -14,8 +14,9 @@ import {
   type ReviewRewriteEdit,
   type ReviewRewriteIssue,
 } from "@/lib/review-rewrite-plan"
-import { acceptFindingRewriteDraft, rejectFindingRewriteDraft, writeFindingRewriteDraft, reviewChapter } from "@/lib/novel"
-import type { NovelReviewResult } from "@/lib/novel"
+import { acceptFindingRewriteDraft, rejectFindingRewriteDraft, writeFindingRewriteDraft } from "@/lib/novel/control-plane"
+import { reviewChapter } from "@/lib/novel/review"
+import type { NovelReviewResult } from "@/lib/novel/review"
 import { applyReviewRewriteEditsToMarkdown } from "@/lib/review-rewrite-plan"
 import { writeFileAtomic, readFile } from "@/commands/fs"
 import type { NovelReviewActionItem } from "@/lib/novel-review-action-items"

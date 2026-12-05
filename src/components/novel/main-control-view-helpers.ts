@@ -1,15 +1,6 @@
 import type { AgentActivityKind } from "@/lib/agent/types"
-import type {
-  ConfirmedPlanSource,
-  DeepChapterDecisionGateKey,
-  DeepChapterGateVerdict,
-  DeepChapterGenerationResult,
-  DraftGateStatus,
-  MainControlStep,
-  MainControlTraceSnapshot,
-  TraceSnapshotIssue,
-  TraceSnapshotLoad,
-} from "@/lib/novel"
+import type { DeepChapterDecisionGateKey, DeepChapterGateVerdict, DeepChapterGenerationResult } from "@/lib/novel/chapter"
+import type { ConfirmedPlanSource, DraftGateStatus, MainControlStep, MainControlTraceSnapshot, TraceSnapshotIssue, TraceSnapshotLoad } from "@/lib/novel/control-plane"
 
 /**
  * 回放态（TASK-014 / F10 + F11 + NF-05；RV-06 加第四态）：轨迹快照读回端的唯一真源。

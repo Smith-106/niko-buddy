@@ -4,12 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@/test-helpers/
 import { cleanup } from "@testing-library/react"
 import { BranchCompareView } from "./branch-compare-view"
 import * as workerMod from "./use-simulation-worker"
-import type {
-  DirectorEvaluation,
-  DirectorScore,
-  SimulationBranch,
-  TimelineEvent,
-} from "@/lib/novel"
+import type { DirectorEvaluation, DirectorScore, SimulationBranch, TimelineEvent } from "@/lib/novel/director"
 import zh from "@/i18n/zh.json"
 
 const t = zh.storySimulation as unknown as Record<string, string>

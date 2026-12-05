@@ -7,7 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen, waitFor, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { MemoryCenterView } from "./memory-center-view"
-import type { MemoryCenterData } from "@/lib/novel"
+import type { MemoryCenterData } from "@/lib/novel/memory"
 
 const tStable = vi.hoisted(() => ({ t: (key: string) => key }))
 

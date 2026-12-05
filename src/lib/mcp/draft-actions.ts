@@ -33,7 +33,7 @@ import {
   syncExternalDraftToSessionStatus,
   writeDraft,
 } from "@/lib/novel"
-import type { ChapterDraft, DraftGateStatus } from "@/lib/novel"
+import type { ChapterDraft, DraftGateStatus } from "@/lib/novel/control-plane"
 
 export interface ChapterDraftResult {
   draftId: string

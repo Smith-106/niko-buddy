@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, within } from "@/test-helpers/component-test-utils"
 import { RumorPropagationPanel } from "./rumor-propagation-panel"
-import type { NovelAgent, RumorEvent, TimelineEvent } from "@/lib/novel"
+import type { NovelAgent, RumorEvent, TimelineEvent } from "@/lib/novel/director"
 import zh from "@/i18n/zh.json"
 
 const t = zh.storySimulation as unknown as Record<string, string>

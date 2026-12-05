@@ -6,7 +6,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
-import type { DeAiBatchProgress, DeAiBatchSummary } from "@/lib/novel"
+import type { DeAiBatchProgress, DeAiBatchSummary } from "@/lib/novel/de-ai"
 import { useTranslation } from "react-i18next"
 
 export interface DeAiBatchChapterRow {

@@ -8,11 +8,8 @@
 import { useMemo } from "react"
 import { FileSearch } from "lucide-react"
 
-import {
-  detectAssetExtractionGaps,
-  type ExtractionGapInput,
-  type ExtractionGapProjection,
-} from "@/lib/novel"
+import { detectAssetExtractionGaps } from "@/lib/novel"
+import type { ExtractionGapInput, ExtractionGapProjection } from "@/lib/novel/skills"
 
 export interface AssetExtractionGapPanelProps {
   /** 注入投影结果（测试可替换）。 */

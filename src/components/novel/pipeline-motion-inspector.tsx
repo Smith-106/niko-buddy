@@ -1,11 +1,7 @@
 import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ArrowUpRight, X } from "lucide-react"
-import type {
-  MotionNodeDetail,
-  MotionNodeProjection,
-  PipelineMotionProjection,
-} from "@/lib/novel"
+import type { MotionNodeDetail, MotionNodeProjection, PipelineMotionProjection } from "@/lib/novel/control-plane"
 import { PIPELINE_TO_HEATMAP_STAGE } from "./use-pipeline-replay"
 
 export const STAGE_CAPSULES: ReadonlyArray<{ id: string; label: string }> = [

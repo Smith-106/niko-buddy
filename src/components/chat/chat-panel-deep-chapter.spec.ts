@@ -3,7 +3,7 @@
  * mock novel 模块与深度流式渲染，覆盖：成功、checkpoint 失败、pause/abort、review-required。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { DeepChapterGenerationCallbacks } from "@/lib/novel"
+import type { DeepChapterGenerationCallbacks } from "@/lib/novel/chapter"
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { readManagedDeepChapterDraftMessage } from "./chat-message-content"
 import { runDeepChapterSend, type ChatDeepChapterContext } from "./chat-panel-deep-chapter"

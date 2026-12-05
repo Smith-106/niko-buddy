@@ -13,14 +13,7 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-import {
-  auditRagSource,
-  auditRetrievedChunk,
-  isRagTrustAllowed,
-  type InjectionAuditVerdict,
-  type RagTrustInput,
-  type RagTrustVerdict,
-} from "@/lib/novel";
+import { auditRagSource, auditRetrievedChunk, isRagTrustAllowed, type InjectionAuditVerdict, type RagTrustInput, type RagTrustVerdict } from "@/lib/novel/governance"
 import { toErrorMessage } from "@/lib/utils"
 
 export const TRANSPORT_MODES = ["stdio", "http", "sse"] as const;

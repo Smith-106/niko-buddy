@@ -1,12 +1,6 @@
 import { describe, expect, it } from "vitest"
 import type { CommunityInfo, GraphEdge, GraphNode } from "@/lib/wiki-graph"
-import {
-  graphToJsonCanvas,
-  jsonCanvasToGraph,
-  parseJsonCanvas,
-  previewJsonCanvasImport,
-  serializeJsonCanvas,
-} from "@/lib/novel"
+import { graphToJsonCanvas, jsonCanvasToGraph, parseJsonCanvas, previewJsonCanvasImport, serializeJsonCanvas } from "@/lib/novel/export-kit"
 
 const SAMPLE_NODES: GraphNode[] = [
   {

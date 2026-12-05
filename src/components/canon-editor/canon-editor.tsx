@@ -33,7 +33,7 @@ import {
   type CanonEdgeFilter,
   type EdgeKind,
 } from "./canon-types"
-import type { RawCanonEdge } from "@/lib/novel"
+import type { RawCanonEdge } from "@/lib/novel/canon"
 
 const EDGE_KIND_OPTIONS = Object.entries(EDGE_KIND_LABELS) as Array<[EdgeKind, string]>
 

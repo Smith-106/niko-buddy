@@ -1,17 +1,6 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
-import {
-  blockDeepChapterSession,
-  buildStageJournalRuntime,
-  completeDeepChapterSession,
-  createNovelSessionId,
-  loadWorkflowConfig,
-  novelSessionStatusPath,
-  pauseDeepChapterSession,
-  persistDeepChapterCheckpoint,
-  resolveEffectiveWorkflowNovelConfig,
-  startDeepChapterSession,
-  type GoldenThreeChapterRequest,
-} from "@/lib/novel"
+import { blockDeepChapterSession, buildStageJournalRuntime, completeDeepChapterSession, createNovelSessionId, loadWorkflowConfig, novelSessionStatusPath, pauseDeepChapterSession, persistDeepChapterCheckpoint, resolveEffectiveWorkflowNovelConfig, startDeepChapterSession } from "@/lib/novel"
+import type { GoldenThreeChapterRequest } from "@/lib/novel/canon"
 import {
   appendContinueUnfinishedDeepChapterContext,
 } from "@/lib/chat/resume"

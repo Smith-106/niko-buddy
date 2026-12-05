@@ -2,14 +2,8 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CircleAlert, Flame, Loader2, Play, Square, Sparkles, Wand2 } from "lucide-react"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
-import {
-  buildTraceEntries,
-  invalidateChapterCache,
-  type MainControlResult,
-  type MainControlStep,
-  type MainControlTraceActivity,
-  type TraceEntry,
-} from "@/lib/novel"
+import { buildTraceEntries, invalidateChapterCache } from "@/lib/novel"
+import type { MainControlResult, MainControlStep, MainControlTraceActivity, TraceEntry } from "@/lib/novel/control-plane"
 import { useWikiStore } from "@/stores/wiki-store"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"

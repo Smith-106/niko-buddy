@@ -47,58 +47,15 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event"
 import { createDirectory, readFile, writeFileAtomic } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { activateProjectLifecycle } from "@/lib/project-activation"
-import {
-  CHINESE_NOVEL_DE_AI_RULES,
-  DE_AI_CATEGORIES,
-  DE_AI_SEVERITIES,
-  DE_AI_STRUCTURED_RULES,
-  DIRECTOR_PHASES,
-  DRAFTS_DIR,
-  EMPTY_BOOK_RULES,
-  HUMANIZER_CAVITY_GUARD,
-  SLOP_CLASSIFY_BLOCK_THRESHOLD,
-  SLOP_CLASSIFY_WARN_THRESHOLD,
-  bookRulesToPromptFragment,
-  collectPhaseGateInput,
-  collectProjectSnapshot,
-  computeCheckpointDigest,
-  createEmptyStoryCompass,
-  draftNeedsGateReview,
-  getActiveForeshadowings,
-  getDraftGateStatus,
-  getGenreBaseline,
-  hasPersistedDirectorState,
-  isExplicitManualSource,
-  listChapterDrafts,
-  listScopeFiles,
-  loadDirectorPersisted,
-  loadNovelSessionStatus,
-  loadWorldBlueprint,
-  normalizeBookRules,
-  parseOutlineMarkdownToModel,
-  phaseGapHint,
-  readDraftChapterNumber,
-  recordDraftAdoptionGate,
-  resolveChapterLengthSpec,
-  resolveEffectiveDeAiSkill,
-  resolveEnabledWritingSkills,
-  saveOutlineModel,
-  tryAdvanceDirector,
-  upsertCharacterEntity,
-  validateOutlineModel,
-  validateWorldBlueprint,
-  type BookRules,
-  type ChapterDraft,
-  type DirectorPersistedFile,
-  type DirectorSnapshot,
-  type ForeshadowingStore,
-  type NovelSessionStatus,
-  type OutlineModel,
-  type StoryCompass,
-  type WorldBlueprint,
-  type WritingStylePreset,
-  type WritingStyleStore,
-} from "@/lib/novel"
+import { EMPTY_BOOK_RULES, bookRulesToPromptFragment, loadWorldBlueprint, normalizeBookRules, validateWorldBlueprint, type BookRules, type WorldBlueprint } from "@/lib/novel/canon"
+import { draftNeedsGateReview, getDraftGateStatus, isExplicitManualSource, listChapterDrafts, readDraftChapterNumber, recordDraftAdoptionGate, resolveChapterLengthSpec } from "@/lib/novel/chapter"
+import { DRAFTS_DIR, loadNovelSessionStatus, type ChapterDraft, type NovelSessionStatus } from "@/lib/novel/control-plane"
+import { CHINESE_NOVEL_DE_AI_RULES, DE_AI_CATEGORIES, DE_AI_SEVERITIES, DE_AI_STRUCTURED_RULES, HUMANIZER_CAVITY_GUARD, SLOP_CLASSIFY_BLOCK_THRESHOLD, SLOP_CLASSIFY_WARN_THRESHOLD, getGenreBaseline, resolveEffectiveDeAiSkill } from "@/lib/novel/de-ai"
+import { DIRECTOR_PHASES, collectPhaseGateInput, collectProjectSnapshot, createEmptyStoryCompass, hasPersistedDirectorState, loadDirectorPersisted, parseOutlineMarkdownToModel, phaseGapHint, saveOutlineModel, tryAdvanceDirector, upsertCharacterEntity, validateOutlineModel, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type StoryCompass } from "@/lib/novel/director"
+import { getActiveForeshadowings, type ForeshadowingStore } from "@/lib/novel/memory"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+import { resolveEnabledWritingSkills, type WritingStylePreset, type WritingStyleStore } from "@/lib/novel/skills"
+import { listScopeFiles } from "@/lib/novel/tools"
 import {
   createDefaultStore,
   getAvoidWords,

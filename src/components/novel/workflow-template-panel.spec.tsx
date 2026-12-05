@@ -5,7 +5,7 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { cleanup, render, screen } from "@testing-library/react"
 import { WorkflowTemplatePanel } from "./workflow-template-panel"
-import type { WorkflowTemplateEntry, WorkflowTemplateGroup } from "@/lib/novel"
+import type { WorkflowTemplateEntry, WorkflowTemplateGroup } from "@/lib/novel/pipeline"
 
 function makeEntry(
   id: string,

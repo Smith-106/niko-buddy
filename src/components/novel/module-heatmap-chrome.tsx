@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next"
 import { Activity, CircleDot, Flame, Layers, RefreshCw, Unplug } from "lucide-react"
-import type { HeatLogEntry, HeatTotals, ModuleAtlasEntry, ModuleHeat, StageCoverage } from "@/lib/novel"
+import type { HeatLogEntry, HeatTotals, ModuleAtlasEntry, ModuleHeat, StageCoverage } from "@/lib/novel/tools"
 import { useWikiStore } from "@/stores/wiki-store"
 import { cn } from "@/lib/utils"
 import {

@@ -3,7 +3,7 @@ import { useState } from "react"
 import { renderToStaticMarkup } from "react-dom/server"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import type { BookAnalysisLibraryState, DismantlingLibrary } from "@/lib/novel"
+import type { BookAnalysisLibraryState, DismantlingLibrary } from "@/lib/novel/character"
 import { BookAnalysisLibraryLayout } from "./book-analysis-library-layout"
 
 afterEach(() => cleanup())

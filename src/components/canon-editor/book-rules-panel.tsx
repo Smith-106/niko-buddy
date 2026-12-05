@@ -1,13 +1,6 @@
 import { useEffect, useMemo, useState } from "react"
-import {
-  BOOK_RULES_SCHEMA_VERSION,
-  EMPTY_BOOK_RULES,
-  bookRulesToPromptFragment,
-  loadBookRules,
-  saveBookRules,
-  type BookRules,
-  type FanficMode,
-} from "@/lib/novel"
+import { BOOK_RULES_SCHEMA_VERSION, EMPTY_BOOK_RULES, bookRulesToPromptFragment, loadBookRules, saveBookRules } from "@/lib/novel"
+import type { BookRules, FanficMode } from "@/lib/novel/canon"
 import { toErrorMessage } from "@/lib/utils"
 
 export interface BookRulesPanelProps {

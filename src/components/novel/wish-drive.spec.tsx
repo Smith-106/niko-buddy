@@ -15,7 +15,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen } from "@/test-helpers/component-test-utils"
 import { useWikiStore } from "@/stores/wiki-store"
-import type { ArcStage } from "@/lib/novel"
+import type { ArcStage } from "@/lib/novel/canon"
 import zhLocale from "@/i18n/zh.json"
 import enLocale from "@/i18n/en.json"
 import {

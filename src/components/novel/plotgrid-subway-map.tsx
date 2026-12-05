@@ -8,7 +8,7 @@
  */
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
-import type { Foreshadowing } from "@/lib/novel"
+import type { Foreshadowing } from "@/lib/novel/memory"
 
 export type PlotlineCellMark = "planted" | "advanced" | "resolved"
 

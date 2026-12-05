@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next"
-import type { TimelineEntry } from "@/lib/novel"
+import type { TimelineEntry } from "@/lib/novel/memory"
 
 /**
  * 时间线可视化板（只读、零新真源、零新依赖）。

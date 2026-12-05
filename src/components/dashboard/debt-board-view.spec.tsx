@@ -3,7 +3,9 @@ import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import { DebtBoardView, getChaseDebtSpan, getForeshadowingDebtGauge, buildEmotionSparkline } from "./debt-board-view"
-import type { ForeshadowingDebtReport, ChaseDebt, ChaseDebtEvent, EmotionLedgerEntry } from "@/lib/novel"
+import type { EmotionLedgerEntry } from "@/lib/novel/character"
+import type { ChaseDebt, ChaseDebtEvent } from "@/lib/novel/control-plane"
+import type { ForeshadowingDebtReport } from "@/lib/novel/memory"
 
 // useTranslation mock — 返回 key fallback（i18n 在 SSR 下需要 mock，
 // 与 inspector-panel.spec.tsx / review-view.dismiss.spec.tsx 同款模式）。

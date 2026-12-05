@@ -9,7 +9,7 @@ import { act } from "react"
 import { cleanup } from "@testing-library/react"
 import { render, screen, fireEvent, waitFor, within, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { CharacterAuraView } from "./character-aura-view"
-import type { CharacterAura, CharacterAuraGenerationProgress, CharacterAuraBinding, CharacterAuraInput } from "@/lib/novel"
+import type { CharacterAura, CharacterAuraGenerationProgress, CharacterAuraBinding, CharacterAuraInput } from "@/lib/novel/character"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import zhLocale from "@/i18n/zh.json"
 

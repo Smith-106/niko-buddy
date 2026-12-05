@@ -4,7 +4,7 @@ import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 import { HistoryResultsModal } from "./history-results-modal"
 import { deleteSimulationResult, loadSimulationResults } from "@/lib/novel"
-import type { SimulationReport, StoryDraft } from "@/lib/novel"
+import type { SimulationReport, StoryDraft } from "@/lib/novel/director"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 const confirmMock = vi.fn(() => true)

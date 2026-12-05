@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest"
 import { cleanup, render, screen, waitFor } from "@testing-library/react"
 
 import { StyleRadarPanel } from "./style-radar-panel"
-import { projectStyleRadar } from "@/lib/novel"
+import { projectStyleRadar } from "@/lib/novel/de-ai"
 
 vi.mock("@/stores/wiki-store", async (importOriginal) => {
   const actual = await importOriginal<Record<string, unknown>>()

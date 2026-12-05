@@ -8,7 +8,7 @@ import { afterEach, describe, expect, it } from "vitest"
 import { fireEvent, render, screen } from "@/test-helpers/component-test-utils"
 import { cleanup } from "@testing-library/react"
 import { ClueTimelinePanel } from "./detective-board-panel"
-import type { NovelAgent, RumorEvent, TimelineEvent } from "@/lib/novel"
+import type { NovelAgent, RumorEvent, TimelineEvent } from "@/lib/novel/director"
 import zh from "@/i18n/zh.json"
 
 afterEach(cleanup)

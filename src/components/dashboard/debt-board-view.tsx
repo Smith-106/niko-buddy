@@ -1,8 +1,11 @@
 import { useCallback, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AlertOctagon, Coins, HeartCrack, Loader2 } from "lucide-react"
-import { computeChaseDebtState, calculateEmotionNetValue } from "@/lib/novel"
-import type { ChaseDebt, ChaseDebtEvent, ForeshadowingDebtReport, EmotionLedgerEntry } from "@/lib/novel"
+import { calculateEmotionNetValue } from "@/lib/novel/character"
+import { computeChaseDebtState } from "@/lib/novel/control-plane"
+import type { EmotionLedgerEntry } from "@/lib/novel/character"
+import type { ChaseDebt, ChaseDebtEvent } from "@/lib/novel/control-plane"
+import type { ForeshadowingDebtReport } from "@/lib/novel/memory"
 
 /**
  * 债务看板（roadmap W3 / R16, TASK-302）：聚合三类债务的只读分区视图。

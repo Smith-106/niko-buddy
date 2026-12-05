@@ -21,13 +21,9 @@ vi.mock("@/commands/fs", async (importOriginal) => {
 })
 
 import { readFile } from "@/commands/fs"
-import {
-  buildLibraryArtifact,
-  loadAssetLibrarySnapshot,
-  CHANNELS,
-  type AssetLibrarySnapshot,
-  type ChannelGenre,
-} from "@/lib/novel"
+import { buildLibraryArtifact, loadAssetLibrarySnapshot, CHANNELS } from "@/lib/novel"
+import type { ChannelGenre } from "@/lib/novel/director"
+import type { AssetLibrarySnapshot } from "@/lib/novel/skills"
 
 // 覆盖补齐：装载失败分支经 barrel 注入（默认透传真实实现，既有用例行为不变）。
 vi.mock("@/lib/novel", async (importOriginal) => {

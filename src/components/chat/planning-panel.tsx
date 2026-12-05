@@ -5,7 +5,7 @@ import { useState } from "react"
 import { useTranslation } from "react-i18next"
 import { RefreshCw, Play, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { ChapterPlanView, ParticlePlanItem, PlanDimensionSlice, StateDeltaPlanItem } from "@/lib/novel"
+import type { ChapterPlanView, ParticlePlanItem, PlanDimensionSlice, StateDeltaPlanItem } from "@/lib/novel/context"
 
 /**
  * Wave 3 计划模式 — 计划面板（受控纯展示组件）。

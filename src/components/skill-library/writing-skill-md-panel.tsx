@@ -1,16 +1,7 @@
 import { useState, type KeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
-import {
-  SKILL_KIND_LABELS,
-  SKILL_MODE_LABELS,
-  SKILL_STAGE_LABELS,
-  WRITING_SKILL_KIND_OPTIONS,
-  WRITING_SKILL_MODE_OPTIONS,
-  WRITING_SKILL_STAGE_OPTIONS,
-  type SkillKind,
-  type SkillMode,
-  type SkillStage,
-} from "@/lib/novel"
+import { SKILL_KIND_LABELS, SKILL_MODE_LABELS, SKILL_STAGE_LABELS, WRITING_SKILL_KIND_OPTIONS, WRITING_SKILL_MODE_OPTIONS, WRITING_SKILL_STAGE_OPTIONS } from "@/lib/novel"
+import type { SkillKind, SkillMode, SkillStage } from "@/lib/novel/skills"
 import { OptionCheckbox } from "./writing-skill-widgets"
 
 export function toSkillMdFilename(name: string): string {

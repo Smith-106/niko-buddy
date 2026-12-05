@@ -2,11 +2,8 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, expect, it, vi } from "vitest"
-import {
-  BUILT_IN_DE_AI_SKILLS,
-  DEFAULT_BUILTIN_WRITING_SKILLS,
-  USER_SKILL_CONFIG_FILE,
-} from "@/lib/novel"
+import { BUILT_IN_DE_AI_SKILLS } from "@/lib/novel/de-ai"
+import { DEFAULT_BUILTIN_WRITING_SKILLS, USER_SKILL_CONFIG_FILE } from "@/lib/novel/skills"
 import {
   DEFAULT_MAX_CHARS_PER_SKILL,
   DEFAULT_MAX_TOTAL_CHARS,

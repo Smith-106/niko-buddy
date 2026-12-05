@@ -1,5 +1,5 @@
 /** 测试专用：journal 内存依赖（供 director 生成/推进 spec 复用）。 */
-import type { StageJournalDeps, StageJournalRuntime } from "@/lib/novel"
+import type { StageJournalDeps, StageJournalRuntime } from "@/lib/novel/pipeline"
 
 export interface MemoryJournal {
   runtime: StageJournalRuntime

@@ -1,15 +1,8 @@
 import { useState } from "react"
 import { Library, Plus, RefreshCw, Users } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import {
-  DISMANTLING_DIRECTIVE_MAX_CHARS,
-  buildEnabledDismantlingDirective,
-  extractStructureMemoryFromAnalysis,
-  normalizeDismantlingLibrary,
-  normalizeDismantlingProjectTitle,
-  splitDismantlingTextIntoChapters,
-} from "@/lib/novel"
-import type { BookAnalysisLibraryState, DismantlingLibrary, DismantlingProject } from "@/lib/novel"
+import { DISMANTLING_DIRECTIVE_MAX_CHARS, buildEnabledDismantlingDirective, extractStructureMemoryFromAnalysis, normalizeDismantlingLibrary, normalizeDismantlingProjectTitle, splitDismantlingTextIntoChapters } from "@/lib/novel/character"
+import type { BookAnalysisLibraryState, DismantlingLibrary, DismantlingProject } from "@/lib/novel/character"
 import { BookAnalysisActiveContext } from "./book-analysis-active-context"
 import { BookAnalysisBookshelfSwitcher } from "./book-analysis-bookshelf-switcher"
 import { BookAnalysisCharacterPanel } from "./book-analysis-character-panel"

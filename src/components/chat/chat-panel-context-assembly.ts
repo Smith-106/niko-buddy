@@ -1,15 +1,7 @@
 // Copyright (c) 2024 Niko-hub contributors. MIT License.
-import {
-  DEFAULT_TIERED_SECTION_CHAR_BUDGETS,
-  buildGoldenThreeChapterDirective,
-  buildQmQuaiSystemPrompt,
-  buildTaskDirective,
-  computeEffectiveContextTokenBudget,
-  resolveRuntimeSkillsForStage,
-  resolveUnifiedDeAiRuntime,
-  type GoldenThreeChapterRequest,
-  type TaskRouteResult,
-} from "@/lib/novel"
+import { DEFAULT_TIERED_SECTION_CHAR_BUDGETS, buildGoldenThreeChapterDirective, buildQmQuaiSystemPrompt, buildTaskDirective, computeEffectiveContextTokenBudget, resolveRuntimeSkillsForStage, resolveUnifiedDeAiRuntime } from "@/lib/novel"
+import type { GoldenThreeChapterRequest } from "@/lib/novel/canon"
+import type { TaskRouteResult } from "@/lib/novel/pipeline"
 import { readFile } from "@/commands/fs"
 import { searchWiki, tokenizeQuery } from "@/lib/search"
 import { normalizePath, getFileName, getRelativePath } from "@/lib/path-utils"

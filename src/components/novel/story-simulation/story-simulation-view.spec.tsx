@@ -12,18 +12,7 @@ import {
 } from "./story-simulation-view"
 import { useStorySimulationStore } from "@/stores/story-simulation-store"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
-import type {
-  ExtractionResult,
-  NovelAgent,
-  RumorEvent,
-  SerializedSimulationSnapshot,
-  SimulationBranch,
-  SimulationCallbacks,
-  SimulationDebugTrace,
-  SimulationReport,
-  StoryFramework,
-  TimelineEvent,
-} from "@/lib/novel"
+import type { ExtractionResult, NovelAgent, RumorEvent, SerializedSimulationSnapshot, SimulationBranch, SimulationCallbacks, SimulationDebugTrace, SimulationReport, StoryFramework, TimelineEvent } from "@/lib/novel/director"
 import type { SavedSimulationResult } from "@/stores/story-simulation-store"
 
 const wikiState = vi.hoisted(() => ({

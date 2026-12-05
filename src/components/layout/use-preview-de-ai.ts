@@ -7,23 +7,8 @@ import { formatOperationError } from "@/lib/format-operation-error"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
 import { streamChat } from "@/lib/llm-client"
-import {
-  DEFAULT_DE_AI_MODE,
-  DRAFT_FILENAME_SUFFIX,
-  acceptAllDeAiBatchDrafts,
-  acceptDeAiBatchDraft,
-  buildDeAiRewriteMessages,
-  loadDeAiBatchState,
-  rejectDeAiBatchDraft,
-  resolveDefaultModel,
-  runDeAiBatch,
-  type DeAiBatchProgress,
-  type DeAiBatchSummary,
-  type DeAiDetectResult,
-  type DeAiEditError,
-  type DeAiMode,
-  type DeAiSpanApplyResult,
-} from "@/lib/novel"
+import { DEFAULT_DE_AI_MODE, DRAFT_FILENAME_SUFFIX, acceptAllDeAiBatchDrafts, acceptDeAiBatchDraft, buildDeAiRewriteMessages, loadDeAiBatchState, rejectDeAiBatchDraft, resolveDefaultModel, runDeAiBatch } from "@/lib/novel"
+import type { DeAiBatchProgress, DeAiBatchSummary, DeAiDetectResult, DeAiEditError, DeAiMode, DeAiSpanApplyResult } from "@/lib/novel/de-ai"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import type { getChapterWriteCoordinator } from "./preview-panel-helpers"

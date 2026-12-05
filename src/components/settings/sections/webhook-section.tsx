@@ -4,7 +4,7 @@ import { Webhook, Send, ShieldCheck } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { buildSignedWebhookRequest, dispatchNotify, verifyWebhookSignature } from "@/lib/novel"
-import type { NotifyEvent, NotifyEventType } from "@/lib/novel"
+import type { NotifyEvent, NotifyEventType } from "@/lib/novel/tools"
 import { toErrorMessage } from "@/lib/utils"
 
 /**

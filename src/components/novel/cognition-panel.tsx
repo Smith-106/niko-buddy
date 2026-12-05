@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { X, RefreshCw, MapPin, Swords, Package } from "lucide-react"
 import { loadCognitionState, loadCharacterStates } from "@/lib/novel"
-import type { CognitionState, CharacterState } from "@/lib/novel"
+import type { CognitionState, CharacterState } from "@/lib/novel/character"
 import { useWikiStore } from "@/stores/wiki-store"
 import { formatOperationError } from "@/lib/format-operation-error"
 

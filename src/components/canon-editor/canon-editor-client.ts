@@ -9,7 +9,7 @@
 
 import { canonQueryBatch } from "@/commands/canon"
 import type { CanonEdgeFilter, CanonQueryBatchResponse, EdgeKind } from "./canon-types"
-import { buildCanonEdgeFilter } from "@/lib/novel"
+import { buildCanonEdgeFilter } from "@/lib/novel/canon"
 
 /**
  * 调用 `canon_query_batch`（委托 `@/commands/canon` 的 `canonQueryBatch`）：一批 filter → 一批结果 + max_revision。

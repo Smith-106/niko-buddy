@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen, fireEvent, waitFor, within, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { MemoryCenterView } from "./memory-center-view"
-import type { MemoryCenterData, MemoryCenterSnapshotCard } from "@/lib/novel"
+import type { MemoryCenterData, MemoryCenterSnapshotCard } from "@/lib/novel/memory"
 import type { FrontmatterParseResult } from "@/lib/frontmatter"
 
 const tMock = vi.hoisted(() => ({

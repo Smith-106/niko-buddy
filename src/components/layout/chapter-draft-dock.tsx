@@ -2,21 +2,9 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CheckCircle2, CircleAlert, CircleX, type LucideIcon } from "lucide-react"
 import { fileExists, readFile } from "@/commands/fs"
-import {
-  DRAFTS_DIR,
-  acceptChapterDraft,
-  discardChapterDraft,
-  draftNeedsGateReview,
-  getDraftGateStatus,
-  resolveChapterDraftAdoptionTarget,
-  listChapterDrafts,
-  readDraftChapterNumber,
-  type AcceptDraftAndIngestResult,
-  type AcceptDraftIngestStatus,
-  type ChapterDraft,
-  type DraftGateStatus,
-  type MainControlStep,
-} from "@/lib/novel"
+import { DRAFTS_DIR, acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, getDraftGateStatus, resolveChapterDraftAdoptionTarget, listChapterDrafts, readDraftChapterNumber } from "@/lib/novel"
+import type { ChapterDraft, DraftGateStatus, MainControlStep } from "@/lib/novel/control-plane"
+import type { AcceptDraftAndIngestResult, AcceptDraftIngestStatus } from "@/lib/novel/pipeline"
 import { formatDraftAdoptNote } from "@/lib/novel"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"

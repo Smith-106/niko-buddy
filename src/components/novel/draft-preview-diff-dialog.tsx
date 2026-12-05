@@ -15,7 +15,9 @@ import {
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { WikiReader } from "@/components/editor/wiki-reader"
-import { diffLines, type ChapterDraft, type LineDiffEntry } from "@/lib/novel"
+import { diffLines } from "@/lib/novel"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
+import type { LineDiffEntry } from "@/lib/novel/review"
 
 export interface DraftPreviewDiffDialogProps {
   open: boolean

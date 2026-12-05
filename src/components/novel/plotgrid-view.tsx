@@ -2,8 +2,9 @@ import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { GitFork, Table } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
-import { listSnapshots, loadForeshadowingTracker, findChapterFileByNumber } from "@/lib/novel"
-import type { Foreshadowing } from "@/lib/novel"
+import { listSnapshots, findChapterFileByNumber } from "@/lib/novel/chapter"
+import { loadForeshadowingTracker } from "@/lib/novel/memory"
+import type { Foreshadowing } from "@/lib/novel/memory"
 import {
   PlotgridSubwayMap,
   type PlotlineCellMark,

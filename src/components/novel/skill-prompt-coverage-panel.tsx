@@ -1,7 +1,8 @@
 import { useMemo } from "react"
 import { Table2 } from "lucide-react"
 
-import { buildSkillPromptCoverage, type SkillPromptCoverage } from "@/lib/novel"
+import { buildSkillPromptCoverage } from "@/lib/novel"
+import type { SkillPromptCoverage } from "@/lib/novel/skills"
 
 /**
  * skills × 提示词对齐覆盖面板（**只读**）。真源经 `@/lib/novel` barrel 进入

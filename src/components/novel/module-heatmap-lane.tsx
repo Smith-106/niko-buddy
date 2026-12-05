@@ -1,12 +1,7 @@
 import { useTranslation } from "react-i18next"
 import { ArrowUpRight, ExternalLink, type LucideIcon } from "lucide-react"
-import {
-  moduleLabel,
-  normalizeHeatLevel,
-  type ModuleAtlasEntry,
-  type ModuleHeat,
-  type StageCoverage,
-} from "@/lib/novel"
+import { moduleLabel, normalizeHeatLevel } from "@/lib/novel"
+import type { ModuleAtlasEntry, ModuleHeat, StageCoverage } from "@/lib/novel/tools"
 import { cn } from "@/lib/utils"
 import {
   REWORK_PAIRS,

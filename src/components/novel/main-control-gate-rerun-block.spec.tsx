@@ -13,7 +13,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import type { RunEventInput, RunEventLedger, RunEventLedgerStoreDeps } from "@/lib/novel"
+import type { RunEventInput, RunEventLedger, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
 
 const listChapterDrafts = vi.fn(async (): Promise<unknown[]> => [])
 const rerunMainControlGates = vi.fn()

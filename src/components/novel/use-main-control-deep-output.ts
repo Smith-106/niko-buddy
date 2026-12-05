@@ -1,11 +1,7 @@
 import type { Dispatch, RefObject, SetStateAction } from "react"
 import type { TFunction } from "i18next"
-import {
-  buildStageJournalRuntime,
-  resolveDeepChapterRunner,
-  writeDraft,
-  type DeepChapterGenerationResult,
-} from "@/lib/novel"
+import { buildStageJournalRuntime, resolveDeepChapterRunner, writeDraft } from "@/lib/novel"
+import type { DeepChapterGenerationResult } from "@/lib/novel/chapter"
 import { toErrorMessage } from "@/lib/utils"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import type { WikiState } from "@/stores/wiki-store"

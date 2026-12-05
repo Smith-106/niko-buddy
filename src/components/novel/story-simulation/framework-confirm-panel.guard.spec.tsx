@@ -16,7 +16,7 @@ import { cleanup } from "@testing-library/react"
 import { act, fireEvent, render, screen } from "@/test-helpers/component-test-utils"
 import type { ComponentType } from "react"
 import { useStorySimulationStore } from "@/stores/story-simulation-store"
-import type { StoryFramework, StoryNode } from "@/lib/novel"
+import type { StoryFramework, StoryNode } from "@/lib/novel/director"
 import zh from "@/i18n/zh.json"
 
 const T = zh.storySimulation as unknown as Record<string, string>

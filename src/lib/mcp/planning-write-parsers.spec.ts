@@ -6,7 +6,8 @@ import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import * as ts from "typescript"
 import { describe, expect, it } from "vitest"
-import { DIRECTOR_PHASES, WORLD_LAYERS } from "@/lib/novel"
+import { WORLD_LAYERS } from "@/lib/novel/canon"
+import { DIRECTOR_PHASES } from "@/lib/novel/director"
 import {
   COMMIT_PHASE_KEYS,
   COMPASS_UPDATE_KEYS,

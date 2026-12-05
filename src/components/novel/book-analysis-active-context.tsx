@@ -1,5 +1,6 @@
 import { Link2, Sparkles } from "lucide-react"
-import type { BookAnalysisAuraBindingSummary, WritingStylePreset } from "@/lib/novel"
+import type { BookAnalysisAuraBindingSummary } from "@/lib/novel/character"
+import type { WritingStylePreset } from "@/lib/novel/skills"
 import { useTranslation } from "react-i18next"
 
 interface BookAnalysisActiveContextProps {

@@ -1,6 +1,7 @@
 import { useTranslation } from "react-i18next"
 import { Check, CheckCircle2, CircleAlert, Loader2, ShieldAlert, Square, X } from "lucide-react"
-import { MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES, type MainControlStep } from "@/lib/novel"
+import { MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES } from "@/lib/novel"
+import type { MainControlStep } from "@/lib/novel/control-plane"
 
 const PROJECT_LIFECYCLE_TOOL_SET = new Set<string>(MAIN_CONTROL_PROJECT_LIFECYCLE_TOOL_NAMES)
 

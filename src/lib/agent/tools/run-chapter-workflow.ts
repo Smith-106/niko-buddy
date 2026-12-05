@@ -1,19 +1,8 @@
 import type { LlmConfig } from "@/stores/wiki-store"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-import {
-  decideDraftAdoptionGate,
-  loadWorkflowConfig,
-  resolveEffectiveWorkflowNovelConfig,
-  saveConfirmedPlan,
-  writeDraft as defaultWriteDraft,
-  type ConsensusTrace,
-  type DeepChapterGenerationCallbacks,
-  type DeepChapterGenerationDeps,
-  type DeepChapterGenerationInput,
-  type DeepChapterGenerationResult,
-  type DraftGateStatus,
-  type StageJournalRuntime,
-} from "@/lib/novel"
+import { decideDraftAdoptionGate, writeDraft as defaultWriteDraft, type DeepChapterGenerationCallbacks, type DeepChapterGenerationDeps, type DeepChapterGenerationInput, type DeepChapterGenerationResult } from "@/lib/novel/chapter"
+import { saveConfirmedPlan, type DraftGateStatus } from "@/lib/novel/control-plane"
+import { loadWorkflowConfig, resolveEffectiveWorkflowNovelConfig, type ConsensusTrace, type StageJournalRuntime } from "@/lib/novel/pipeline"
 import { toErrorMessage } from "@/lib/utils"
 import i18n from "@/i18n"
 import type { AgentActivityEvent, AgentToolEvent, Tool, ToolExecutionContext } from "../types"

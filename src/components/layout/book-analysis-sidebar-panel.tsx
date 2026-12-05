@@ -10,8 +10,8 @@ import { BookOpen, Trash2, RefreshCw, Loader2, Square, CheckCircle2, AlertTriang
 import { listDirectory, readFile, deleteFile } from "@/commands/fs"
 import { joinPath, normalizePath, getFileName } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
-import { deleteOrphanAurasForBook, listCharacterAuras } from "@/lib/novel"
-import type { BookAnalysisMetadata } from "@/lib/novel"
+import { deleteOrphanAurasForBook, listCharacterAuras } from "@/lib/novel/character"
+import type { BookAnalysisMetadata } from "@/lib/novel/character"
 import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
 import { requestConfirm } from "@/lib/confirm-dialog"
 

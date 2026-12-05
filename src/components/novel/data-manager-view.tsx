@@ -27,21 +27,10 @@ import {
 import { ask } from "@tauri-apps/plugin-dialog"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
-import {
-  DATA_DOMAINS,
-  domainRequiresTypedConfirm,
-  type DataDomain,
-} from "@/lib/novel"
-import {
-  listTrash,
-  moveAllToTrash,
-  moveDomainToTrash,
-  purgeTrashStamp,
-  restoreDomainFromTrash,
-  statAllDomains,
-  type DomainStat,
-  type TrashEntry,
-} from "@/lib/novel"
+import { DATA_DOMAINS, domainRequiresTypedConfirm } from "@/lib/novel"
+import type { DataDomain } from "@/lib/novel/export-kit"
+import { listTrash, moveAllToTrash, moveDomainToTrash, purgeTrashStamp, restoreDomainFromTrash, statAllDomains } from "@/lib/novel"
+import type { DomainStat, TrashEntry } from "@/lib/novel/export-kit"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toast } from "@/lib/toast"
 

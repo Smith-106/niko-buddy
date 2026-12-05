@@ -1,5 +1,5 @@
 import { useCallback, useEffect } from "react"
-import type { SimulationBranch, DirectorScore } from "@/lib/novel"
+import type { SimulationBranch, DirectorScore } from "@/lib/novel/director"
 
 /** 分支对比结果（与 branch-compare-view 的 diffResult 内联类型同构，worker 侧具名化）。 */
 export interface BranchDiffResult {

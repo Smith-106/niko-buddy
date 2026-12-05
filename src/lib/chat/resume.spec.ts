@@ -8,7 +8,7 @@ import {
   hydrateChatHistoryWithInterruptedDeepChapter,
   stripContinueUnfinishedDeepChapterContext,
 } from "@/lib/chat/resume"
-import type { NovelSessionStatus } from "@/lib/novel"
+import type { NovelSessionStatus } from "@/lib/novel/control-plane"
 
 describe("chat deep chapter resume", () => {
   it("only allows continuation for failed deep chapter messages with thinking content", () => {

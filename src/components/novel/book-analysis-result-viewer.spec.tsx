@@ -23,7 +23,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils"
 import { BookAnalysisResultViewer } from "./book-analysis-result-viewer"
-import { saveDepthPreference } from "@/lib/novel"
+import { saveDepthPreference } from "@/lib/novel/character"
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 

@@ -1,13 +1,7 @@
 import { useTranslation } from "react-i18next"
 import { ArrowUpRight } from "lucide-react"
-import {
-  moduleLabel,
-  type HeatLogEntry,
-  type ModuleAtlas,
-  type ModuleAtlasEntry,
-  type ModuleHeat,
-  type UnwiredModule,
-} from "@/lib/novel"
+import { moduleLabel } from "@/lib/novel"
+import type { HeatLogEntry, ModuleAtlas, ModuleAtlasEntry, ModuleHeat, UnwiredModule } from "@/lib/novel/tools"
 import {
   STAGE_TO_PIPELINE_STAGE,
   formatClock,

@@ -16,7 +16,7 @@
 
 import { create } from "zustand"
 import type { AgentActivityEvent } from "@/lib/agent/types"
-import type { DeepChapterGenerationResult } from "@/lib/novel"
+import type { DeepChapterGenerationResult } from "@/lib/novel/chapter"
 import { normalizePath } from "@/lib/path-utils"
 
 function normalizeProjectKey(projectPath: string): string {

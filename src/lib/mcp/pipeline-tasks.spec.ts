@@ -121,7 +121,7 @@ describe("getPipelineTask", () => {
 
 // ===== 增补：成功路径 / 完成与失败快照 / 上限裁剪（覆盖 nextTaskId、pruneIfNeeded、
 // 章号规整、apiKey 门禁、任务创建与 onCheckpoint/then/catch 全链路）=====
-import type { DeepChapterGenerationResult } from "@/lib/novel"
+import type { DeepChapterGenerationResult } from "@/lib/novel/chapter"
 
 /** 受控 wiki store：默认无项目无 key，各用例按需打开；跑完必须归零。 */
 const wikiState = vi.hoisted(() => ({

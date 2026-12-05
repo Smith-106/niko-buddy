@@ -8,7 +8,7 @@ import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
 
 expect.extend(jestDomMatchers)
-import type { ChapterDraft } from "@/lib/novel"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
 import { AntigravityAcpDraftDrawer } from "./antigravity-acp-draft-drawer"
 
 const mocks = vi.hoisted(() => ({

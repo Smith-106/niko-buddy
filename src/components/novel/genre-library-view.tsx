@@ -24,7 +24,9 @@
 import { useEffect, useState } from "react"
 import { Database, Loader2 } from "lucide-react"
 import { ReportPage, ReportSection } from "./report-page"
-import { CHANNELS, loadAssetLibrarySnapshot, type AssetLibrarySnapshot, type ChannelGenre, type MainGenre, type SubGenre } from "@/lib/novel"
+import { CHANNELS, loadAssetLibrarySnapshot } from "@/lib/novel"
+import type { ChannelGenre, MainGenre, SubGenre } from "@/lib/novel/director"
+import type { AssetLibrarySnapshot } from "@/lib/novel/skills"
 
 /** 频道（男频 / 女频）——真源 `outline-genres.ts` 经 barrel 转出（BGH-20261019 m5）。 */
 type GenreChannel = ChannelGenre

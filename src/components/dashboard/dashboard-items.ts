@@ -1,4 +1,5 @@
-import type { NovelReviewResult, FactCheckResult } from "@/lib/novel"
+import type { FactCheckResult } from "@/lib/novel/memory"
+import type { NovelReviewResult } from "@/lib/novel/review"
 import type { LintResult } from "@/lib/lint"
 import { getFileStem } from "@/lib/path-utils"
 import type { DashboardIssueAnchor } from "@/lib/dashboard-issue-actions"

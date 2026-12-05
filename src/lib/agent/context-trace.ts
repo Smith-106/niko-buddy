@@ -1,4 +1,6 @@
-import type { NovelTaskIntent, DataSourceCategory, RouteSource, SkillKind, SkillMode, SkillStage } from "@/lib/novel"
+import type { DataSourceCategory, RouteSource } from "@/lib/novel/context"
+import type { NovelTaskIntent } from "@/lib/novel/pipeline"
+import type { SkillKind, SkillMode, SkillStage } from "@/lib/novel/skills"
 import type { RequiredToolRunDiagnostics, ToolCallStatus } from "./types"
 import type { AiWorkflowMode } from "./workflow-mode"
 import type { CapabilityKind, CapabilityPermission } from "./capabilities/types"

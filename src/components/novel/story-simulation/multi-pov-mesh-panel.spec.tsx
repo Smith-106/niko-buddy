@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { render, fireEvent, waitFor, within, act } from "@/test-helpers/component-test-utils"
 import { MultiPovMeshPanel } from "./multi-pov-mesh-panel"
 import * as novelModule from "@/lib/novel"
-import type { NovelAgent, TimelineEvent } from "@/lib/novel"
+import type { NovelAgent, TimelineEvent } from "@/lib/novel/director"
 
 describe("MultiPovMeshPanel", () => {
   beforeEach(() => {

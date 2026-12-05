@@ -2,7 +2,7 @@ import { useTranslation } from "react-i18next"
 import { useSortable } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
 import { GripVertical, Pencil, Trash2 } from "lucide-react"
-import type { SkillCategory } from "@/lib/novel"
+import type { SkillCategory } from "@/lib/novel/skills"
 
 export function OptionCheckbox({
   label,

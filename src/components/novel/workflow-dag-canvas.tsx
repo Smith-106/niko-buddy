@@ -22,7 +22,8 @@ import {
 import "@xyflow/react/dist/style.css"
 import { AlertTriangle, CheckCircle2, GitBranch, Lock, RefreshCw, Sparkles, Unlock } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { InteractiveStoryGraph, NovelSkillStage } from "@/lib/novel"
+import type { InteractiveStoryGraph } from "@/lib/novel/export-kit"
+import type { NovelSkillStage } from "@/lib/novel/skills"
 import {
   buildInteractiveFilmFlowGraph,
   buildWorkflowDagGraph,

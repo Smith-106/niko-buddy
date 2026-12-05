@@ -23,11 +23,7 @@
  */
 
 import { z } from "zod"
-import {
-  RETRIEVAL_LAMBDA_SCHEMA,
-  RETRIEVAL_SPAN_STAGES,
-  generateMultiQueries,
-} from "@/lib/novel"
+import { RETRIEVAL_LAMBDA_SCHEMA, RETRIEVAL_SPAN_STAGES, generateMultiQueries } from "@/lib/novel/context"
 import { collectRerankTriggerEvidence, RERANK_TRIGGER_EVIDENCE_SCHEMA } from "./rerank-trigger-evidence"
 
 // ============================================================================

@@ -6,16 +6,8 @@
  * 仅依赖 `@/lib/novel` barrel 与纯数据结构校验，严禁直接读写磁盘（Check #15 单写手合规）。
  */
 
-import {
-  REQUIRED_WORLD_LAYERS,
-  WORLD_LAYERS,
-  createEmptyWorldBlueprint,
-  mergeWorldBlueprintPatch,
-  validateWorldBlueprint,
-  type WorldBlueprint,
-  type WorldLayer,
-  type WorldValidation,
-} from "@/lib/novel"
+import { REQUIRED_WORLD_LAYERS, WORLD_LAYERS, createEmptyWorldBlueprint, mergeWorldBlueprintPatch, validateWorldBlueprint } from "@/lib/novel"
+import type { WorldBlueprint, WorldLayer, WorldValidation } from "@/lib/novel/canon"
 
 export const CORRUPT_BLUEPRINT_ERROR = "世界蓝图存在，但无法解析"
 export const DEFAULT_WORLD_TYPE = "fantasy"

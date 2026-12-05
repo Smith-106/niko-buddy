@@ -4,7 +4,7 @@ import { Star, Copy, Trash2, Search } from "lucide-react"
 import { useFavoriteSkillStore } from "@/stores/favorite-skill-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toast } from "@/lib/toast"
-import type { FavoriteSkillEntry } from "@/lib/novel"
+import type { FavoriteSkillEntry } from "@/lib/novel/skills"
 import { requestConfirm } from "@/lib/confirm-dialog"
 
 export function FavoriteListView() {

@@ -1,10 +1,5 @@
 import type { CSSProperties } from "react"
-import {
-  type ModuleAtlas,
-  type ModuleAtlasEntry,
-  type ModuleHeat,
-  type ModuleHit,
-} from "@/lib/novel"
+import type { ModuleAtlas, ModuleAtlasEntry, ModuleHeat, ModuleHit } from "@/lib/novel/tools"
 import { pad } from "@/lib/utils"
 
 /** 主链泳道（按写作流程顺序）。 */

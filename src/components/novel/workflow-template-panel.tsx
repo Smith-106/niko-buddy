@@ -1,12 +1,8 @@
 import { useMemo } from "react"
 import { ListChecks } from "lucide-react"
 
-import {
-  groupWorkflowTemplates,
-  listWorkflowTemplateRegistry,
-  type WorkflowTemplateEntry,
-  type WorkflowTemplateGroup,
-} from "@/lib/novel"
+import { groupWorkflowTemplates, listWorkflowTemplateRegistry } from "@/lib/novel"
+import type { WorkflowTemplateEntry, WorkflowTemplateGroup } from "@/lib/novel/pipeline"
 
 /**
  * 工作流/大纲模板注册表面板（**只读**）。真源 = `outline-templates.ts` + `novel-skill-hooks.ts`，

@@ -15,7 +15,7 @@ import { useStorySimulationStore } from "@/stores/story-simulation-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { exportDraft, getNextChapterNumber, importDraftToChapters } from "@/lib/novel"
 import { refreshProjectState } from "@/lib/project-refresh"
-import type { StoryDraft, StoryFramework } from "@/lib/novel"
+import type { StoryDraft, StoryFramework } from "@/lib/novel/director"
 import zh from "@/i18n/zh.json"
 
 vi.mock("@/lib/novel", async (importOriginal) => {

@@ -7,12 +7,9 @@
  * re-export / 薄 wrapper 原签名透出，4 个 chat-panel spec 的导入路径零改动。
  */
 
-import type {
-  DeepChapterDecisionGates,
-  DeepChapterGenerationResult,
-  NovelReviewResult,
-  NovelSessionStatus,
-} from "@/lib/novel"
+import type { DeepChapterDecisionGates, DeepChapterGenerationResult } from "@/lib/novel/chapter"
+import type { NovelSessionStatus } from "@/lib/novel/control-plane"
+import type { NovelReviewResult } from "@/lib/novel/review"
 import zhLocaleChatPanel from "@/i18n/zh.json"
 
 export function lookupZhChatPanel(key: string): string | undefined {

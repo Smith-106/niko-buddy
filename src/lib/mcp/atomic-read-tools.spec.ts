@@ -3,7 +3,10 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, vi } from "vitest"
-import type { ChapterDraft, ForeshadowingStore, OutlineModel, StyleExemplar } from "@/lib/novel"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
+import type { StyleExemplar } from "@/lib/novel/de-ai"
+import type { OutlineModel } from "@/lib/novel/director"
+import type { ForeshadowingStore } from "@/lib/novel/memory"
 import {
   runChapterSearch,
   runCharacterRead,

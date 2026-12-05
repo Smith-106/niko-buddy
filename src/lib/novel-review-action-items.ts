@@ -1,5 +1,5 @@
-import { scoreReviewResults } from "@/lib/novel"
-import type { NovelReviewResult, DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel"
+import { scoreReviewResults } from "@/lib/novel/review"
+import type { NovelReviewResult, DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
 import { buildDashboardIssueId } from "@/lib/dashboard-issue-actions"
 import { buildReviewScoringOptions } from "@/lib/user-memory/injector"
 import type { UserMemoryStore } from "@/lib/user-memory/types"

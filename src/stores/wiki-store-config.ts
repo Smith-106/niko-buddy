@@ -1,4 +1,6 @@
-import type { NovelReviewResult, DimensionReviewResult, SixReviewDimensionKey, MeasurementFingerprint, VerifiedRebuildReceipt } from "@/lib/novel"
+import type { VerifiedRebuildReceipt } from "@/lib/novel/chapter"
+import type { MeasurementFingerprint } from "@/lib/novel/pipeline"
+import type { NovelReviewResult, DimensionReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
 import type { LintResult } from "@/lib/lint"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import type {

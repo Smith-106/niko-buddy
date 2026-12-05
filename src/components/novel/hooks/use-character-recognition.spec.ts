@@ -5,7 +5,7 @@
  */
 import { renderHook, act } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { AnalysisDepth, BookAnalysisMetadata, RecognizedCharacter } from "@/lib/novel"
+import type { AnalysisDepth, BookAnalysisMetadata, RecognizedCharacter } from "@/lib/novel/character"
 import type { ChapterSelectionData } from "./use-character-extraction"
 import { useCharacterRecognition, type UseCharacterRecognitionParams } from "./use-character-recognition"
 

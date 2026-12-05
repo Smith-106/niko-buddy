@@ -21,7 +21,7 @@ import {
   previewWholeTxtChapters,
   verifyRebuildOutcome,
 } from "@/lib/novel"
-import type { ImportedChapter, IngestResult } from "@/lib/novel"
+import type { ImportedChapter, IngestResult } from "@/lib/novel/chapter"
 // G3（TASK-004）：快照扫库/范围选择/队列的类型只做**类型位**引用（import(...) 类型查询，
 // 编译期擦除，不产生静态依赖边）；运行时一律走动态 import（boundaries 门禁：app 层
 // 不得静态深导入 novel 内部模块）。

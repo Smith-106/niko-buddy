@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import type { PendingTrainingRuleCandidate } from "@/lib/novel"
+import type { PendingTrainingRuleCandidate } from "@/lib/novel/pipeline"
 
 interface TestTrainingRuleRecord extends PendingTrainingRuleCandidate {
   readonly ruleText?: string

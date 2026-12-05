@@ -10,7 +10,7 @@ import {
   GitBranchPlus,
 } from "lucide-react";
 import { MODE_VISUAL_INFO } from "@/lib/novel"
-import type { SimulationBranch } from "@/lib/novel"
+import type { SimulationBranch } from "@/lib/novel/director"
 import { Button } from "@/components/ui/button";
 import { requestConfirm } from "@/lib/confirm-dialog";
 

@@ -7,14 +7,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
-import {
-  VISUAL_APPLIES_TO,
-  computePromptTemplateHash,
-  loadRunEventLedgerStore,
-  type CoverImagePort,
-  type PromptArtifact,
-  type RunEventLedgerStoreDeps,
-} from "@/lib/novel"
+import type { CoverImagePort } from "@/lib/novel/export-kit"
+import { loadRunEventLedgerStore, type RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
+import { computePromptTemplateHash, type PromptArtifact } from "@/lib/novel/skills"
+import { VISUAL_APPLIES_TO } from "@/lib/novel/tools"
 import type { CoverPlatformTemplate } from "./cover-prompt-workbench"
 
 const tMock = vi.hoisted(() => ({

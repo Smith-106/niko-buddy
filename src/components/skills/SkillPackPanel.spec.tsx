@@ -2,12 +2,8 @@
 import { describe, expect, it, vi, afterEach } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
-import {
-  buildPack,
-  serializePack,
-  type SkillBundleInstalledEntry,
-  type UserSkill,
-} from "@/lib/novel"
+import { buildPack, serializePack } from "@/lib/novel"
+import type { SkillBundleInstalledEntry, UserSkill } from "@/lib/novel/skills"
 import { SkillPackPanel } from "./SkillPackPanel"
 import DefaultExport from "./SkillPackPanel"
 

@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next"
-import type { PersonalityProfile } from "@/lib/novel"
+import type { PersonalityProfile } from "@/lib/novel/character"
 
 /**
  * 简单提取 profile 卡片（feature/character-recognition-and-simple-mode）

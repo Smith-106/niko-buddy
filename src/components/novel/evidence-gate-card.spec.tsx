@@ -8,14 +8,8 @@ import { afterEach, describe, expect, it } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen } from "@/test-helpers/component-test-utils"
 import { EvidenceGateCards } from "./evidence-gate-card"
-import {
-  appendRunEvents,
-  buildEvidenceSnapshot,
-  createRunEventLedger,
-  recordGateRunEvents,
-  type EvidenceSnapshot,
-  type RunEventInput,
-} from "@/lib/novel"
+import { buildEvidenceSnapshot, type EvidenceSnapshot } from "@/lib/novel/memory"
+import { appendRunEvents, createRunEventLedger, recordGateRunEvents, type RunEventInput } from "@/lib/novel/pipeline"
 
 function stageEvent(seq: number): RunEventInput {
   return { seq, eventId: `e${seq}`, ts: "2026-09-12T00:00:00.000Z", kind: "stage", actor: "system" }

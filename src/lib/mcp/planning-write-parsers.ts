@@ -12,15 +12,9 @@
  * 3. 与 `planning-write-tools.ts` 共享同一组白名单常量与校验逻辑，保证预览与执行同源（STD-W2-06）。
  */
 
-import type {
-  CompassUpdate,
-  DirectorIdeaInput,
-  DirectorPhase,
-  FanficMode,
-  ForeshadowingStatus,
-  SubplotStatus,
-  WorldLayer,
-} from "@/lib/novel"
+import type { FanficMode, SubplotStatus, WorldLayer } from "@/lib/novel/canon"
+import type { CompassUpdate, DirectorIdeaInput, DirectorPhase } from "@/lib/novel/director"
+import type { ForeshadowingStatus } from "@/lib/novel/memory"
 
 const ASCII_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/

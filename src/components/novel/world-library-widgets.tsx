@@ -12,7 +12,8 @@
 import { useEffect, useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Check, CircleAlert, Pencil, Plus, RotateCcw, Sparkles, Trash2, X } from "lucide-react"
-import { WORLD_LAYERS, type WorldBlueprint, type WorldLayer } from "@/lib/novel"
+import { WORLD_LAYERS } from "@/lib/novel"
+import type { WorldBlueprint, WorldLayer } from "@/lib/novel/canon"
 import {
   isRequiredWorldLayer,
   validateCrossRefInput,

@@ -5,19 +5,9 @@
 import { readFileSync } from "node:fs"
 import { resolve } from "node:path"
 import { describe, expect, it, vi } from "vitest"
-import {
-  createDirectorPipeline,
-  createEmptyForeshadowingStore,
-  createEmptyStoryCompass,
-  createEmptySubplotBoardStore,
-  type BookRules,
-  type DirectorPersistedFile,
-  type DirectorSnapshot,
-  type ForeshadowingStore,
-  type StoryCompass,
-  type SubplotBoardStore,
-  type WorldBlueprint,
-} from "@/lib/novel"
+import { createEmptySubplotBoardStore, type BookRules, type SubplotBoardStore, type WorldBlueprint } from "@/lib/novel/canon"
+import { createDirectorPipeline, createEmptyStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type StoryCompass } from "@/lib/novel/director"
+import { createEmptyForeshadowingStore, type ForeshadowingStore } from "@/lib/novel/memory"
 import {
   parseCompassUpdateParams,
   parseDirectorCommitPhaseParams,

@@ -3,7 +3,8 @@ import { normalizePath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { useWikiStore } from "@/stores/wiki-store"
 import { loadUserSkillConfig, saveUserSkillConfig, loadLinkedSkillContent, loadDeAiSkillConfig, saveDeAiSkillConfig, BUILT_IN_DE_AI_SKILLS, DEFAULT_SKILL_PRIORITY, loadFavorites, saveFavorites, buildWritingSnapshot, buildDeAiSnapshot } from "@/lib/novel"
-import type { UserSkill, SkillCategory, DeAiSkill, FavoriteSkillEntry, FavoriteSkillLibrary, FavoriteSkillConfig, FavoriteSkillSnapshot, FavoriteSkillSource } from "@/lib/novel"
+import type { DeAiSkill } from "@/lib/novel/de-ai"
+import type { UserSkill, SkillCategory, FavoriteSkillEntry, FavoriteSkillLibrary, FavoriteSkillConfig, FavoriteSkillSnapshot, FavoriteSkillSource } from "@/lib/novel/skills"
 
 interface ToggleFavoriteParams {
   library: FavoriteSkillLibrary

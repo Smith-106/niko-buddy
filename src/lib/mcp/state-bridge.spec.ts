@@ -31,7 +31,11 @@ import {
   type ContextInspectionResult,
   type ContextRuntimeConfig,
 } from "./context-inspection"
-import { createDirectorPipeline, draftNeedsGateReview, type ChapterDraft, type ContextPack, type DirectorPersistedFile, type WorldBlueprint } from "@/lib/novel"
+import type { WorldBlueprint } from "@/lib/novel/canon"
+import { draftNeedsGateReview } from "@/lib/novel/chapter"
+import type { ContextPack } from "@/lib/novel/context"
+import type { ChapterDraft } from "@/lib/novel/control-plane"
+import { createDirectorPipeline, type DirectorPersistedFile } from "@/lib/novel/director"
 import { DEFAULT_NOVEL_CONFIG, DEFAULT_RERANK_CONFIG } from "@/stores/wiki-store"
 
 const store = new Map<string, string>()

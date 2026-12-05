@@ -12,7 +12,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { AssetLibraryView } from "./asset-library-view"
-import { LIBRARY_IDS, type AssetLibrarySnapshot } from "@/lib/novel"
+import { LIBRARY_IDS } from "@/lib/novel"
+import type { AssetLibrarySnapshot } from "@/lib/novel/skills"
 
 // 覆盖补齐：磁盘装载分支经 barrel 注入（默认空实现；快照注入用例不受影响——
 // 它们走 snapshots !== undefined 早退，根本不调 barrel）。

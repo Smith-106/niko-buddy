@@ -11,7 +11,7 @@ import {
   previewSnapshotPoint,
   restoreSnapshotAtomic,
 } from "@/lib/novel";
-import type { RestoreOutcome, SnapshotChain, SnapshotDiff, SnapshotMeta } from "@/lib/novel";
+import type { RestoreOutcome, SnapshotChain, SnapshotDiff, SnapshotMeta } from "@/lib/novel/memory"
 
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },

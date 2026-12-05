@@ -11,16 +11,9 @@
  */
 import type { Edge, Node } from "@xyflow/react"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-import {
-  BUILTIN_WORKFLOW_HOOK_IDS,
-  WORKFLOW_SKILL_STAGES,
-  exportInteractiveInk,
-  validateInteractiveGraph,
-  type InkDiagnostic,
-  type InkNodeKind,
-  type InteractiveStoryGraph,
-  type NovelSkillStage,
-} from "@/lib/novel"
+import { exportInteractiveInk, validateInteractiveGraph, type InkDiagnostic, type InkNodeKind, type InteractiveStoryGraph } from "@/lib/novel/export-kit"
+import { BUILTIN_WORKFLOW_HOOK_IDS, WORKFLOW_SKILL_STAGES } from "@/lib/novel/pipeline"
+import type { NovelSkillStage } from "@/lib/novel/skills"
 
 export type StageToggleValue = "inherit" | "enabled" | "disabled"
 

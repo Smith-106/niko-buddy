@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { ShieldAlert, Check, X, FileText } from "lucide-react"
-import type { MainControlStep } from "@/lib/novel"
+import type { MainControlStep } from "@/lib/novel/control-plane"
 import { normalizePath } from "@/lib/path-utils"
 
 const STAGE2_STATIC_TARGET_PATHS: Readonly<Record<string, string>> = {

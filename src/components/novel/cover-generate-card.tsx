@@ -3,27 +3,15 @@ import { useTranslation } from "react-i18next"
 import { Image, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useWikiStore } from "@/stores/wiki-store"
-import {
-  VISUAL_APPLIES_TO,
-  appendRunEventsToStore,
-  assertVisualAppliesTo,
-  buildCoverImageTask,
-  buildVisualLineage,
-  computePromptTemplateHash,
-  createFsRunEventLedgerStoreDeps,
-  runCoverImageGeneration,
-  saveGenerationHistoryEntry,
-  visualLineageEvents,
-  visualLineageEvidenceRefs,
-} from "@/lib/novel"
-import type {
-  BookCoverMeta,
-  CoverAspect,
-  CoverImagePort,
-  PromptArtifact,
-  RunEventLedgerStoreDeps,
-  VisualAssetLineage,
-} from "@/lib/novel"
+import { buildCoverImageTask, runCoverImageGeneration } from "@/lib/novel/export-kit"
+import { appendRunEventsToStore, createFsRunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
+import { saveGenerationHistoryEntry } from "@/lib/novel/review"
+import { computePromptTemplateHash } from "@/lib/novel/skills"
+import { VISUAL_APPLIES_TO, assertVisualAppliesTo, buildVisualLineage, visualLineageEvents, visualLineageEvidenceRefs } from "@/lib/novel/tools"
+import type { BookCoverMeta, CoverAspect, CoverImagePort } from "@/lib/novel/export-kit"
+import type { RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
+import type { PromptArtifact } from "@/lib/novel/skills"
+import type { VisualAssetLineage } from "@/lib/novel/tools"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 

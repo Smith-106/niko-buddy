@@ -3,8 +3,13 @@ import { useTranslation } from "react-i18next"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import i18n from "@/i18n"
-import { resolveDefaultModel, loadCognitionState, deleteGenerationHistoryEntry, listGenerationHistory, startNovelReviewRun, startSixDimensionReviewRun, SIX_REVIEW_DIMENSIONS, SIX_REVIEW_DIMENSION_ORDER, formatMeasurementFingerprintSummary, exportEvidenceChainForReview, dismissFinding, loadEmotionLedger, getCircuitBreakerStatus, findChapterFileByNumber } from "@/lib/novel"
-import type { NovelReviewResult, CognitionState, GenerationHistoryEntry, SixReviewDimensionKey, ContinuityOverrideReasonCode } from "@/lib/novel"
+import { findChapterFileByNumber } from "@/lib/novel/chapter"
+import { getCircuitBreakerStatus, loadCognitionState, loadEmotionLedger, type CognitionState } from "@/lib/novel/character"
+import { exportEvidenceChainForReview } from "@/lib/novel/export-kit"
+import { dismissFinding } from "@/lib/novel/governance"
+import { formatMeasurementFingerprintSummary } from "@/lib/novel/pipeline"
+import { deleteGenerationHistoryEntry, listGenerationHistory, SIX_REVIEW_DIMENSION_ORDER, SIX_REVIEW_DIMENSIONS, startNovelReviewRun, startSixDimensionReviewRun, type ContinuityOverrideReasonCode, type GenerationHistoryEntry, type NovelReviewResult, type SixReviewDimensionKey } from "@/lib/novel/review"
+import { resolveDefaultModel } from "@/lib/novel/tools"
 import {
   AlertTriangle,
   Copy,
@@ -35,14 +40,10 @@ import {
   buildVisibleNovelReviewActionItems,
   type NovelReviewActionItem,
 } from "@/lib/novel-review-action-items"
-import {
-  findReviewRewriteAnchors,
-} from "@/lib/review-rewrite-plan"
+import { findReviewRewriteAnchors } from "@/lib/review-rewrite-plan"
 import { FindingCompareDialog } from "./finding-compare-dialog"
 import { useReviewRewrite } from "./use-review-rewrite"
 import { toErrorMessage, todayStamp } from "@/lib/utils"
-
-
 
 interface ReviewViewProps {
   title?: string

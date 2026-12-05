@@ -3,24 +3,10 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, vi } from "vitest"
-import {
-  DRAFTS_DIR,
-  HARD_FUSE_LIMIT,
-  buildNextStatus,
-  computeCheckpointDigest,
-  createDirectorPipeline,
-  emptyDecisionGates,
-  externalDraftTargetKey,
-  getExternalDraftRevisionCount,
-  isActiveChatDeepChapterSession,
-  withProjectLock,
-  type ChapterDraft,
-  type DeepChapterDecisionGates,
-  type DirectorPersistedFile,
-  type NovelDraftStatus,
-  type NovelSessionStatus,
-  type OutlineModel,
-} from "@/lib/novel"
+import { emptyDecisionGates, externalDraftTargetKey, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
+import { DRAFTS_DIR, HARD_FUSE_LIMIT, buildNextStatus, getExternalDraftRevisionCount, isActiveChatDeepChapterSession, withProjectLock, type ChapterDraft, type NovelDraftStatus, type NovelSessionStatus } from "@/lib/novel/control-plane"
+import { createDirectorPipeline, type DirectorPersistedFile, type OutlineModel } from "@/lib/novel/director"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import {
   runDraftPatch,
   runDraftRecordReview,

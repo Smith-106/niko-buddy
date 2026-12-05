@@ -1,7 +1,8 @@
 import { useMemo } from "react"
 import { Activity } from "lucide-react"
 
-import { projectMethodologyUsage, type MethodologyProjection } from "@/lib/novel"
+import { projectMethodologyUsage } from "@/lib/novel"
+import type { MethodologyProjection } from "@/lib/novel/control-plane"
 
 /**
  * 创作方法论生效面板（**只读**）。真源 = 钩子注册表投影（`projectMethodologyUsage()`，

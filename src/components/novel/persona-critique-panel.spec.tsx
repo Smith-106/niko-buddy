@@ -7,7 +7,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { act, fireEvent, render, screen, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
 import { PersonaCritiquePanel } from "./persona-critique-panel"
-import type { PersonaCritiqueResult, NovelSessionStatus } from "@/lib/novel"
+import type { PersonaCritiqueResult } from "@/lib/novel/character"
+import type { NovelSessionStatus } from "@/lib/novel/control-plane"
 
 interface CritiqueResultLike {
   ok: boolean

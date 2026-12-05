@@ -2,8 +2,9 @@
  * U1 — review_job status strip (presentation only; never blocks write).
  */
 import { useEffect, useState } from "react"
-import { loadNovelSessionStatus, formatReviewJobStatusLine, getReviewJobUiModel } from "@/lib/novel"
-import type { ReviewJobUiModel } from "@/lib/novel"
+import { loadNovelSessionStatus } from "@/lib/novel/control-plane"
+import { formatReviewJobStatusLine, getReviewJobUiModel } from "@/lib/novel/review"
+import type { ReviewJobUiModel } from "@/lib/novel/review"
 import { useWikiStore } from "@/stores/wiki-store"
 import { cn } from "@/lib/utils"
 

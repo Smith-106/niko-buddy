@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import { useStorySimulationStore } from "@/stores/story-simulation-store";
 import { actionTypePhrase, actionTypePhraseOnly, actionTypeShortLabel } from "@/lib/novel"
-import type { SimulationDebugTrace, StoryFramework, TimelineEvent } from "@/lib/novel"
+import type { SimulationDebugTrace, StoryFramework, TimelineEvent } from "@/lib/novel/director"
 import { RumorPropagationPanel } from "./rumor-propagation-panel";
 import { ClueTimelinePanel } from "./detective-board-panel";
 import { BranchManagerPanel } from "./branch-manager-panel";

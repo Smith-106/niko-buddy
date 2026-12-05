@@ -11,7 +11,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils";
 import { ConfirmGateDialog, GateHaltBanner } from "./ConfirmGateDialog";
-import type { GateOutcome, PendingGate } from "@/lib/novel";
+import type { GateOutcome, PendingGate } from "@/lib/novel/governance"
 
 const mocks = vi.hoisted(() => ({
   confirmGate: vi.fn(),

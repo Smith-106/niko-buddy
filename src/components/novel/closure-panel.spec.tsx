@@ -23,7 +23,7 @@ vi.mock("@/stores/wiki-store", async (importOriginal) => {
   }
 })
 
-import type { ClosureProjection, ClosureRow } from "@/lib/novel"
+import type { ClosureProjection, ClosureRow } from "@/lib/novel/control-plane"
 import { ClosurePanel } from "./closure-panel"
 
 const projectionWithRows: ClosureProjection = {

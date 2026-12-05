@@ -17,7 +17,7 @@ import { ChevronDown, PanelRightOpen, RefreshCw, Wrench } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useWikiStore } from "@/stores/wiki-store"
 import { queryInspectorState } from "@/lib/novel"
-import type { InspectorSnapshot } from "@/lib/novel"
+import type { InspectorSnapshot } from "@/lib/novel/tools"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { WikiReader } from "@/components/editor/wiki-reader"
 

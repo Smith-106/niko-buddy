@@ -6,7 +6,8 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen } from "@/test-helpers/component-test-utils"
-import type { BookAnalysisAuraBindingSummary, WritingStylePreset } from "@/lib/novel"
+import type { BookAnalysisAuraBindingSummary } from "@/lib/novel/character"
+import type { WritingStylePreset } from "@/lib/novel/skills"
 import { BookAnalysisActiveContext } from "./book-analysis-active-context"
 
 const profile = {

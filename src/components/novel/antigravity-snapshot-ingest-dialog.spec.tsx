@@ -10,11 +10,7 @@ import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-tes
 
 expect.extend(jestDomMatchers)
 import type { FileNode } from "@/types/wiki"
-import type {
-  CommitInteractiveSnapshotResult,
-  PreparedInteractiveChapterSnapshot,
-  PrepareInteractiveSnapshotResult,
-} from "@/lib/novel"
+import type { CommitInteractiveSnapshotResult, PreparedInteractiveChapterSnapshot, PrepareInteractiveSnapshotResult } from "@/lib/novel/memory"
 import {
   AntigravitySnapshotIngestDialog,
   collectFormalChapterCandidates,

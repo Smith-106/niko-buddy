@@ -1,6 +1,6 @@
 import { useTranslation } from "react-i18next";
 
-import type { NovelAgent, RumorEvent, SimulationDebugTrace, SimulationReport, StoryBranch, TimelineEvent } from "@/lib/novel";
+import type { NovelAgent, RumorEvent, SimulationDebugTrace, SimulationReport, StoryBranch, TimelineEvent } from "@/lib/novel/director"
 import { actionTypeIcon, actionTypeShortLabel } from "@/lib/novel";
 
 import { ProcessDebugPanel } from "./simulation-debug-panels";

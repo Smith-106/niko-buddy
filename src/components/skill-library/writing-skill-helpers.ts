@@ -1,4 +1,4 @@
-import type { UserSkillConfig, UserSkill, SkillKind, SkillStage, SkillMode } from "@/lib/novel"
+import type { UserSkillConfig, UserSkill, SkillKind, SkillStage, SkillMode } from "@/lib/novel/skills"
 
 export function resolveInitialSkillId(config: UserSkillConfig, requested: string | null): string | null {
   if (requested && config.skills.some((skill) => skill.id === requested)) return requested

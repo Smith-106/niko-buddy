@@ -3,12 +3,9 @@
 // SPDX-License-Identifier: MIT
 
 import { describe, expect, it, vi } from "vitest"
-import {
-  computeCheckpointDigest,
-  emptyDecisionGates,
-  type ChapterDraft,
-  type NovelSessionStatus,
-} from "@/lib/novel"
+import { emptyDecisionGates } from "@/lib/novel/chapter"
+import type { ChapterDraft, NovelSessionStatus } from "@/lib/novel/control-plane"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { runDraftRecordReview } from "./draft-record-review-tool"
 
 function makeStatus(overrides: Partial<NovelSessionStatus> = {}): NovelSessionStatus {

@@ -1,5 +1,5 @@
 import type { AiWorkflowMode } from "../workflow-mode"
-import type { NovelTaskIntent } from "@/lib/novel"
+import type { NovelTaskIntent } from "@/lib/novel/pipeline"
 
 export type CapabilityKind =
   | "built_in_tool"

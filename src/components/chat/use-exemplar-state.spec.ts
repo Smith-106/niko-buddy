@@ -7,7 +7,7 @@ import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { useExemplarState } from "./use-exemplar-state"
 import type { StyleExemplarRecord } from "@/commands/exemplar"
-import type { CognitionState } from "@/lib/novel"
+import type { CognitionState } from "@/lib/novel/character"
 
 const mocks = vi.hoisted(() => {
   const selected: { text: string | null } = { text: null }

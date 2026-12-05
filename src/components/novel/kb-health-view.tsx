@@ -19,7 +19,7 @@
  * 遵循 Niko Buddy CLAUDE.md 锚点：新增组件落 `src/components/novel/`（与 snapshot-viewer
  * 同目录约定），中文标签直书（与 snapshot-viewer 历史版本/POV 区块同款约定）。
  */
-import type { KbMetrics, MetricSample } from "@/lib/novel"
+import type { KbMetrics, MetricSample } from "@/lib/novel/governance"
 import { useTranslation } from "react-i18next"
 
 export interface KbHealthViewProps {

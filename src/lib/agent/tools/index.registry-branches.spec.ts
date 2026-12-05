@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { ToolRegistry } from "../registry"
 import { registerAllBuiltInTools } from "./index"
-import type { ContextPack, TaskRouteResult } from "@/lib/novel"
+import type { ContextPack } from "@/lib/novel/context"
+import type { TaskRouteResult } from "@/lib/novel/pipeline"
 
 /**
  * `registerAllBuiltInTools` 的分支补测（覆盖率战役补齐）。

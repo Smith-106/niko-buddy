@@ -12,7 +12,7 @@
 import { useRef, useEffect, useMemo, useId } from "react"
 import { useTranslation } from "react-i18next"
 import * as echarts from "echarts"
-import type { TensionSample, QuantifiedHit, SixReviewDimensionKey } from "@/lib/novel"
+import type { TensionSample, QuantifiedHit, SixReviewDimensionKey } from "@/lib/novel/review"
 
 // ============================================================================
 // 辅助：初始化/销毁 ECharts 实例

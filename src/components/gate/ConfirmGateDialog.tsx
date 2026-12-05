@@ -1,15 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import {
-  GATE_TIMEOUT_MS,
-  type GateOutcome,
-  type PendingGate,
-  confirmGate,
-  isExpired,
-  rejectGate,
-  remainingWindowMs,
-} from "@/lib/novel";
+import { GATE_TIMEOUT_MS, confirmGate, isExpired, rejectGate, remainingWindowMs } from "@/lib/novel"
+import type { GateOutcome, PendingGate } from "@/lib/novel/governance"
 import { toErrorMessage } from "@/lib/utils"
 import { MeterBar, StatusChip } from "@/components/ui/status-visuals"
 import { useFocusTrap } from "@/hooks/use-focus-trap"

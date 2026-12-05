@@ -51,7 +51,7 @@ vi.mock("react-i18next", async () => {
   }
 })
 
-import type { PendingGate } from "@/lib/novel"
+import type { PendingGate } from "@/lib/novel/governance"
 
 import { ConfirmGateDialog } from "./ConfirmGateDialog"
 

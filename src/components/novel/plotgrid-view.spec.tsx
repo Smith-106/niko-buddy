@@ -7,7 +7,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-test-utils"
-import type { Foreshadowing } from "@/lib/novel"
+import type { Foreshadowing } from "@/lib/novel/memory"
 import { derivePlotlineParticipation, derivePlotlineRows } from "./plotgrid-view"
 import { PlotgridSubwayMap, deriveStoryThreadSixState } from "./plotgrid-subway-map"
 

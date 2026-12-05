@@ -19,14 +19,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import { refreshAdoptedProjectFileTree } from "@/lib/project-activation"
-import {
-  loadCharacterWorkstationStore,
-  migrateLegacyWorkstationDrafts,
-  saveCharacterWorkstationDraft,
-  syncWorkstationDraftToCanonicalEntity,
-  toCharacterWorkstationDraftMap,
-  type RecognizedCharacter,
-} from "@/lib/novel"
+import { loadCharacterWorkstationStore, migrateLegacyWorkstationDrafts, saveCharacterWorkstationDraft, syncWorkstationDraftToCanonicalEntity, toCharacterWorkstationDraftMap, type RecognizedCharacter } from "@/lib/novel/character"
 import { CharacterSelectionPanel } from "./character-selection-panel"
 import { CharacterWorkstationView } from "./character-workstation-view"
 import type { CharacterWorkstationItem } from "./character-workstation-view"

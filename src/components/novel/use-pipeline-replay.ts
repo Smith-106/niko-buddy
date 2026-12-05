@@ -1,11 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import {
-  isAuthoritativeGateRun,
-  projectPipelineMotion,
-  type PipelineMotionInput,
-  type PipelineMotionProjection,
-  type RunEvent,
-} from "@/lib/novel"
+import { isAuthoritativeGateRun, projectPipelineMotion } from "@/lib/novel"
+import type { PipelineMotionInput, PipelineMotionProjection } from "@/lib/novel/control-plane"
+import type { RunEvent } from "@/lib/novel/pipeline"
 
 export const REFERENCE_BRANCH_POINT = "evidence->outline" as const
 

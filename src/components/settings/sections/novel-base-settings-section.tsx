@@ -4,7 +4,8 @@
 import { useEffect, useId, useMemo, useState, useSyncExternalStore } from "react"
 import { useTranslation } from "react-i18next"
 import { Label } from "@/components/ui/label"
-import { OUTLINE_GENRE_CODES, sanitizeJournalTtlMs } from "@/lib/novel"
+import { OUTLINE_GENRE_CODES } from "@/lib/novel/canon"
+import { sanitizeJournalTtlMs } from "@/lib/novel/pipeline"
 import {
   getDiscardedWritingConfig,
   getDiscardedWritingConfigRevision,

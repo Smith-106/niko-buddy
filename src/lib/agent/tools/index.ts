@@ -24,7 +24,11 @@ import { createLoadContextTool, type LoadContextToolOptions } from "./load-conte
 import { createTrimContextTool } from "./trim-context"
 import { createRunChapterWorkflowTool, type RunDeepChapterGeneration, type RunChapterWorkflowFallbackContext } from "./run-chapter-workflow"
 import { createReviseChapterTool, createScoreChapterTool, type QualityToolDeps } from "./score-chapter"
-import type { BuildContextOptions, DeAiSkillConfig, UserSkill, TaskRouteResult, ContextPack, StageJournalRuntime, writeDraft } from "@/lib/novel"
+import type { writeDraft } from "@/lib/novel/chapter"
+import type { BuildContextOptions, ContextPack } from "@/lib/novel/context"
+import type { DeAiSkillConfig } from "@/lib/novel/de-ai"
+import type { TaskRouteResult, StageJournalRuntime } from "@/lib/novel/pipeline"
+import type { UserSkill } from "@/lib/novel/skills"
 import type { LlmConfig, NovelConfig, SearchApiConfig } from "@/stores/wiki-store"
 import { resolveContextPackTokenBudget } from "@/lib/context-budget"
 

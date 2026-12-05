@@ -17,27 +17,8 @@ import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { StatusChip } from "@/components/ui/status-visuals"
-import {
-  cloudBackupStatus,
-  configureCloudBackup,
-  listCloudConflicts,
-  pullCloudBackup,
-  pushCloudBackup,
-  readCloudBackupConfig,
-  readSyncSchedulerStatus,
-  runSyncNow,
-  startSyncScheduler,
-  stopSyncScheduler,
-  summarizeConflict,
-  testCloudBackup,
-  validateSyncConfig,
-  type SyncConfig,
-  type SyncConfigFile,
-  type SyncConflict,
-  type SyncSchedulerStatus,
-  type SyncStatus,
-  type SyncTestResult,
-} from "@/lib/novel"
+import { cloudBackupStatus, configureCloudBackup, listCloudConflicts, pullCloudBackup, pushCloudBackup, readCloudBackupConfig, readSyncSchedulerStatus, runSyncNow, startSyncScheduler, stopSyncScheduler, summarizeConflict, testCloudBackup, validateSyncConfig } from "@/lib/novel"
+import type { SyncConfig, SyncConfigFile, SyncConflict, SyncSchedulerStatus, SyncStatus, SyncTestResult } from "@/lib/novel/tools"
 import {
   GITHUB_SYNC_ENDPOINT,
   LOCAL_SYNC_ENDPOINT,

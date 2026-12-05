@@ -7,7 +7,8 @@
 import { afterEach, describe, expect, it } from "vitest"
 import { cleanup, render, screen } from "@testing-library/react"
 
-import { BUILT_IN_DE_AI_SKILLS, PROMPTS, type SkillPromptCoverage } from "@/lib/novel"
+import { BUILT_IN_DE_AI_SKILLS } from "@/lib/novel/de-ai"
+import { PROMPTS, type SkillPromptCoverage } from "@/lib/novel/skills"
 import { SkillPromptCoveragePanel } from "./skill-prompt-coverage-panel"
 
 /** 注入用假覆盖表（id 与真源不重叠，便于断言 UI 真的跟随注入值）。 */

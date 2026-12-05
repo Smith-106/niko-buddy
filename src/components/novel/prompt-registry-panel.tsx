@@ -6,20 +6,8 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
-import {
-  PROMPT_OVERRIDE_DESCRIPTORS,
-  createEmptyPromptOverridesStore,
-  groupPromptRegistry,
-  listPromptRegistry,
-  loadPromptOverridesStore,
-  renderPromptWithVariables,
-  resetPromptOverride,
-  savePromptOverride,
-  type PromptOverrideDescriptor,
-  type PromptOverrideId,
-  type PromptOverridesStore,
-  type PromptRegistryEntry,
-} from "@/lib/novel"
+import { PROMPT_OVERRIDE_DESCRIPTORS, createEmptyPromptOverridesStore, groupPromptRegistry, listPromptRegistry, loadPromptOverridesStore, renderPromptWithVariables, resetPromptOverride, savePromptOverride } from "@/lib/novel"
+import type { PromptOverrideDescriptor, PromptOverrideId, PromptOverridesStore, PromptRegistryEntry } from "@/lib/novel/skills"
 import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 

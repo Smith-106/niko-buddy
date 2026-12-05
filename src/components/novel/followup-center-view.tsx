@@ -30,22 +30,11 @@ import { useEffect, useState } from "react"
 import { readFile } from "@/commands/fs"
 import { findReviewRewriteAnchors } from "@/lib/review-rewrite-plan"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
-import {
-  buildBlockingQueue,
-  buildCorrectionLoopStats,
-  buildDashboardEvidenceSnapshot,
-  createFsRunEventLedgerStoreDeps,
-  createRunEventLedger,
-  diffLatestGateRetries,
-  findChapterFileByNumber,
-  loadRunEventLedgerStore,
-  type BlockingQueueItem,
-  type CorrectionLoopStats,
-  type EvidenceSnapshot,
-  type GateRetryDiff,
-  type RunEventLedger,
-  type RunEventLedgerStoreDeps,
-} from "@/lib/novel"
+import { buildBlockingQueue, buildCorrectionLoopStats, buildDashboardEvidenceSnapshot, createFsRunEventLedgerStoreDeps, createRunEventLedger, diffLatestGateRetries, findChapterFileByNumber, loadRunEventLedgerStore } from "@/lib/novel"
+import type { BlockingQueueItem } from "@/lib/novel/director"
+import type { GateRetryDiff } from "@/lib/novel/governance"
+import type { EvidenceSnapshot } from "@/lib/novel/memory"
+import type { CorrectionLoopStats, RunEventLedger, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
 import { useReviewStore, type NovelReviewEntry, type ReviewItem } from "@/stores/review-store"
 import { useWikiStore } from "@/stores/wiki-store"
 

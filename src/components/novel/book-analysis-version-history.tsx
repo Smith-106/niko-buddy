@@ -10,7 +10,7 @@ import { useTranslation } from "react-i18next"
 import { listDirectory, readFile } from "@/commands/fs"
 import { joinPath } from "@/lib/path-utils"
 import { loadBookAnalysisResult } from "@/lib/novel"
-import type { BookAnalysisMetadata, BookAnalysisResult } from "@/lib/novel"
+import type { BookAnalysisMetadata, BookAnalysisResult } from "@/lib/novel/character"
 import { BookAnalysisResultViewer } from "./book-analysis-result-viewer"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 

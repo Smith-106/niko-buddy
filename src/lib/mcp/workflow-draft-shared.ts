@@ -10,7 +10,7 @@
  * `workflow-settle-arc-tool` 复用参数校验、路径规范化与章节号解析原语。
  */
 
-import { parseChapterOrdinal, readDraftChapterNumber } from "@/lib/novel"
+import { parseChapterOrdinal, readDraftChapterNumber } from "@/lib/novel/chapter"
 import { normalizePath } from "@/lib/path-utils"
 
 export const DRAFT_ID_PATTERN = /^[a-zA-Z0-9_-]{1,128}$/

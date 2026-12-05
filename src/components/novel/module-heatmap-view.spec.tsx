@@ -6,7 +6,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import type { ModuleAtlas } from "@/lib/novel"
+import type { ModuleAtlas } from "@/lib/novel/tools"
 import { heatBackgroundStyle } from "./module-heatmap-helpers"
 
 const mocks = vi.hoisted(() => ({

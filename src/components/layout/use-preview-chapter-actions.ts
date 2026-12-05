@@ -8,17 +8,8 @@ import { buildChapterEditorHeader } from "@/lib/chapter-editor-header"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
-import {
-  formatMemoryIngest,
-  isFinalChapter,
-  readBackMemoryIngest,
-  resolveNovelModel,
-  resolveReviewModel,
-  startOutlineIngestTask,
-  updateChapterStatus,
-  verifyRebuildOutcome,
-  type VerifiedRebuildReceipt,
-} from "@/lib/novel"
+import { formatMemoryIngest, isFinalChapter, readBackMemoryIngest, resolveNovelModel, resolveReviewModel, startOutlineIngestTask, updateChapterStatus, verifyRebuildOutcome } from "@/lib/novel"
+import type { VerifiedRebuildReceipt } from "@/lib/novel/chapter"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"

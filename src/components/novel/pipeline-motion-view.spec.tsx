@@ -17,7 +17,7 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-import { appendRunEvents, createRunEventLedger, type RunEventInput } from "@/lib/novel"
+import { appendRunEvents, createRunEventLedger, type RunEventInput } from "@/lib/novel/pipeline"
 
 import { useModuleHeatStore } from "@/stores/module-heat-store"
 import { useWikiStore } from "@/stores/wiki-store"

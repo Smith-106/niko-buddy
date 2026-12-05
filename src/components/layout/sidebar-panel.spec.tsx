@@ -15,7 +15,9 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { SidebarPanel } from "./sidebar-panel"
 import type { FileNode } from "@/types/wiki"
-import type { ChapterImportCandidate, ImportedChapter, ImportedChapterMemoryProgress, ImportedChapterMemoryResult, OutlineImportCandidate, MemoryCenterData } from "@/lib/novel"
+import type { ChapterImportCandidate, ImportedChapter, ImportedChapterMemoryProgress, ImportedChapterMemoryResult } from "@/lib/novel/chapter"
+import type { OutlineImportCandidate } from "@/lib/novel/director"
+import type { MemoryCenterData } from "@/lib/novel/memory"
 import zhLocale from "@/i18n/zh.json"
 
 function lookupZhLocale(key: string): string | undefined {

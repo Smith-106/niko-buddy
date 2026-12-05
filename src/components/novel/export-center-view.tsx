@@ -21,22 +21,8 @@ import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, FileDown, FileText, FolderOpen, History, Loader2 } from "lucide-react"
 import { fileExists, openFileLocation, openProjectFolder, readFile } from "@/commands/fs"
-import {
-  exportNovelDocx,
-  exportNovelEpub,
-  exportNovelPdf,
-  exportNovelTxt,
-  inspectExportableChapters,
-  type DocxExportOptions,
-  type DocxExportResult,
-  type EbookExportOptions,
-  type EbookExportResult,
-  type ExportableChaptersInspection,
-  type ManuscriptExportOutcome,
-  type ManuscriptExportScope,
-  type PdfManuscriptExportOptions,
-  type TxtExportOptions,
-} from "@/lib/novel"
+import { exportNovelDocx, exportNovelEpub, exportNovelPdf, exportNovelTxt, inspectExportableChapters } from "@/lib/novel"
+import type { DocxExportOptions, DocxExportResult, EbookExportOptions, EbookExportResult, ExportableChaptersInspection, ManuscriptExportOutcome, ManuscriptExportScope, PdfManuscriptExportOptions, TxtExportOptions } from "@/lib/novel/export-kit"
 import {
   appendManuscriptExportHistory,
   loadManuscriptExportHistory,

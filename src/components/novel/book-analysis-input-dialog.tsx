@@ -7,8 +7,9 @@ import { Label } from "@/components/ui/label"
 import { FileText, AlertCircle } from "lucide-react"
 import { isImeComposing } from "@/lib/keyboard-utils"
 import { pickOpen } from "@/commands/fs"
-import { CHAPTER_IMPORT_EXTENSIONS, loadDepthPreference, saveDepthPreference } from "@/lib/novel"
-import type { AnalysisDepth } from "@/lib/novel"
+import { CHAPTER_IMPORT_EXTENSIONS } from "@/lib/novel/chapter"
+import { loadDepthPreference, saveDepthPreference } from "@/lib/novel/character"
+import type { AnalysisDepth } from "@/lib/novel/character"
 
 interface BookAnalysisInputDialogProps {
   open: boolean

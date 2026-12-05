@@ -2,7 +2,7 @@ import { useState, useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { Eye, EyeOff, Filter, MessageSquare, Zap, Clock } from "lucide-react"
 import { actionTypeShortLabel } from "@/lib/novel"
-import type { RumorEvent, NovelAgent, TimelineEvent } from "@/lib/novel"
+import type { RumorEvent, NovelAgent, TimelineEvent } from "@/lib/novel/director"
 
 interface ClueTimelinePanelProps {
   agents: Map<string, NovelAgent>

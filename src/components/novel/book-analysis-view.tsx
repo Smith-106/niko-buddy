@@ -8,16 +8,9 @@ import { BookAnalysisVersionHistory } from "./book-analysis-version-history"
 import { ChapterSelectionPanel } from "./chapter-selection-panel"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import {
-  loadDepthPreference,
-  loadDismantlingLibrary,
-  normalizeDismantlingLibrary,
-  resolveModelConfig,
-  saveDepthPreference,
-  saveDismantlingLibrary,
-  toBookAnalysisResult,
-} from "@/lib/novel"
-import type { BookAnalysisLibraryState, AnalysisDepth, BookAnalysisStage, DismantlingLibrary, SixDimensionProgressItem, SixDimensionStatus, RecognizedCharacter } from "@/lib/novel"
+import { loadDepthPreference, loadDismantlingLibrary, normalizeDismantlingLibrary, saveDepthPreference, saveDismantlingLibrary, toBookAnalysisResult } from "@/lib/novel/character"
+import { resolveModelConfig } from "@/lib/novel/tools"
+import type { BookAnalysisLibraryState, AnalysisDepth, BookAnalysisStage, DismantlingLibrary, SixDimensionProgressItem, SixDimensionStatus, RecognizedCharacter } from "@/lib/novel/character"
 import { toast } from "@/lib/toast"
 import { toErrorMessage } from "@/lib/utils"
 import { BookOpen, Check, Loader2, Plus, X } from "lucide-react"

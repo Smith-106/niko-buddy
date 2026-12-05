@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { Link2, Plus, User } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import type { BookAnalysisLibraryBook } from "@/lib/novel"
+import type { BookAnalysisLibraryBook } from "@/lib/novel/character"
 import { useTranslation } from "react-i18next"
 
 interface BookAnalysisCharacterPanelProps {

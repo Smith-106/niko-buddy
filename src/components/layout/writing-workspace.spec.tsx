@@ -18,7 +18,7 @@ import type { PreviewPanelAdoptionStart, PreviewPanelWriteGate } from "./preview
 import { getChapterWriteCoordinator, resetChapterWriteCoordinator } from "./preview-panel-helpers"
 import { clearMainControlTabHandoff, peekMainControlTabHandoff } from "@/components/novel/main-control-handoff"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
-import type { ForeshadowingStore } from "@/lib/novel"
+import type { ForeshadowingStore } from "@/lib/novel/memory"
 
 const mocks = vi.hoisted(() => {
   const wikiState: {

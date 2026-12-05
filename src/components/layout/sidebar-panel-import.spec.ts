@@ -6,7 +6,7 @@
  * Hook（useSidebarImport）的导入/菜单/记忆确认路径由 sidebar-panel.spec 间接覆盖，此处只补纯函数缺口。
  */
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import type { IngestResult } from "@/lib/novel"
+import type { IngestResult } from "@/lib/novel/chapter"
 import type { SnapshotScanResult } from "./sidebar-panel-import"
 import {
   acceptBatchExtractionDrafts,

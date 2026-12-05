@@ -7,7 +7,7 @@ import { useStorySimulationStore } from "@/stores/story-simulation-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { loadInterviews, deleteInterview, exportInterview, deserializeSimulationSnapshot, loadSimulationResults } from "@/lib/novel"
-import type { SavedInterview, NovelAgent } from "@/lib/novel"
+import type { SavedInterview, NovelAgent } from "@/lib/novel/director"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { requestConfirm } from "@/lib/confirm-dialog"
 

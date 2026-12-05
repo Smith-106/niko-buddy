@@ -11,8 +11,10 @@ import { useMemo, useId } from "react"
 import { useTranslation } from "react-i18next"
 import { CheckCircle2, Circle, ArrowRight, AlertTriangle, PenLine, BookOpen } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
-import { detectArcProgression, ARC_STAGE_VALUES } from "@/lib/novel"
-import type { ArcProgressionResult, ArcProgressionInput, ArcStage } from "@/lib/novel"
+import { ARC_STAGE_VALUES } from "@/lib/novel/canon"
+import { detectArcProgression } from "@/lib/novel/review"
+import type { ArcStage } from "@/lib/novel/canon"
+import type { ArcProgressionResult, ArcProgressionInput } from "@/lib/novel/review"
 
 // ============================================================================
 // 中文化映射

@@ -15,23 +15,12 @@ import { afterEach, describe, expect, it } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { render, screen } from "@/test-helpers/component-test-utils"
 import { EvidenceGateCards } from "@/components/novel/evidence-gate-card"
-import {
-  WORLD_SAMPLE_ENTRY_SCHEMA,
-  applyDraftAutoArmPatch,
-  assertAutoArmNeverAccepts,
-  assertAutoArmPatchNeverAccepts,
-  buildDraftAutoArmPatch,
-  buildDraftAutoArmRecord,
-  buildEvidenceSnapshot,
-  checkGateEventCoverage,
-  computeQueryHash,
-  counterfactualReplay,
-  createRunEventLedger,
-  evaluateDraftAutoArm,
-  markHitRejection,
-  recordGateRunEvents,
-  sliceRunEvents,
-} from "@/lib/novel"
+import { computeQueryHash, counterfactualReplay, markHitRejection } from "@/lib/novel/context"
+import { assertAutoArmNeverAccepts, evaluateDraftAutoArm } from "@/lib/novel/director"
+import { applyDraftAutoArmPatch, assertAutoArmPatchNeverAccepts, buildDraftAutoArmPatch, buildDraftAutoArmRecord } from "@/lib/novel/governance"
+import { buildEvidenceSnapshot } from "@/lib/novel/memory"
+import { checkGateEventCoverage, createRunEventLedger, recordGateRunEvents, sliceRunEvents } from "@/lib/novel/pipeline"
+import { WORLD_SAMPLE_ENTRY_SCHEMA } from "@/lib/novel/skills"
 import { createBudgetCounters, recordRoleCall } from "@/test-helpers/eval/budget-counters"
 import { assertNoGateFieldsInSchedulingResult, evaluateSchedulingGate } from "@/test-helpers/eval/scheduling-gate"
 import { combinePacks, runRuleStack } from "./rule-stack"

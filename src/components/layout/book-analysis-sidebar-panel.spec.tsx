@@ -8,7 +8,7 @@
 import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import type { BookAnalysisTask } from "@/lib/novel"
+import type { BookAnalysisTask } from "@/lib/novel/character"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 const bookAnalysis = vi.hoisted(() => {

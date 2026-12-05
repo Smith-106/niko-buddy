@@ -5,7 +5,7 @@
  */
 import { renderHook, act } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi, type Mock } from "vitest"
-import type { AnalysisDepth, BookAnalysisConfig, BookAnalysisMetadata, BookAnalysisProgress, BookAnalysisTask, BookStyleProfile, CharacterSkill, ExtractedCharacter, RecognizedCharacter, CharacterExtractionInput, SingleProfileInput } from "@/lib/novel"
+import type { AnalysisDepth, BookAnalysisConfig, BookAnalysisMetadata, BookAnalysisProgress, BookAnalysisTask, BookStyleProfile, CharacterSkill, ExtractedCharacter, RecognizedCharacter, CharacterExtractionInput, SingleProfileInput } from "@/lib/novel/character"
 import { useCharacterExtraction, type ChapterSelectionData } from "./use-character-extraction"
 
 interface TaskLike {

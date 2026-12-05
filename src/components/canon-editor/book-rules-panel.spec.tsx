@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals, waitFor } from "@/test-helpers/component-test-utils"
 import { BookRulesPanel } from "./book-rules-panel"
-import type { BookRules } from "@/lib/novel"
+import type { BookRules } from "@/lib/novel/canon"
 
 const novelMocks = vi.hoisted(() => ({
   loadBookRules: vi.fn(),

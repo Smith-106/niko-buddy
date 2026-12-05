@@ -1,25 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
-import {
-  NBSKILL_PACK_EXTENSION,
-  SKILL_BUNDLE_TRUST_REVIEWED,
-  TRUST_LEVELS,
-  buildPack,
-  canExportDeclarativeSkillMd,
-  exportDeclarativeSkillMd,
-  importNbskillPack,
-  listInstalledSkillBundles,
-  mayEnterCanonTruth,
-  serializePack,
-  setSkillBundleReviewStatus,
-  type ImportResult,
-  type PackExportWarning,
-  type PackValidationCode,
-  type SkillBundleInstalledEntry,
-  type TrustLevel,
-  type UserSkill,
-} from "@/lib/novel";
+import { NBSKILL_PACK_EXTENSION, SKILL_BUNDLE_TRUST_REVIEWED, TRUST_LEVELS, buildPack, canExportDeclarativeSkillMd, exportDeclarativeSkillMd, importNbskillPack, listInstalledSkillBundles, mayEnterCanonTruth, serializePack, setSkillBundleReviewStatus } from "@/lib/novel"
+import type { ImportResult, PackExportWarning, PackValidationCode } from "@/lib/novel/export-kit"
+import type { TrustLevel } from "@/lib/novel/governance"
+import type { SkillBundleInstalledEntry, UserSkill } from "@/lib/novel/skills"
 import { isTauri, pickDirectory } from "@/lib/platform";
 import { toErrorMessage } from "@/lib/utils";
 

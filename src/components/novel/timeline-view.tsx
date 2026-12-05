@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next"
 import { Clock } from "lucide-react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { getTimelineEvents, findChapterFileByNumber } from "@/lib/novel"
-import type { TimelineEntry } from "@/lib/novel"
+import type { TimelineEntry } from "@/lib/novel/memory"
 import { TimelineBoard } from "./timeline-board"
 
 export function TimelineView() {

@@ -4,10 +4,11 @@ import { Button } from "@/components/ui/button"
 import { fileExists } from "@/commands/fs"
 import type { FileNode } from "@/types/wiki"
 import { normalizePath } from "@/lib/path-utils"
-import { normalizeChapterStatus, rebindChapterSourceTaintInStore, resolveChapterTitle } from "@/lib/novel"
+import { normalizeChapterStatus, resolveChapterTitle } from "@/lib/novel/chapter"
+import { rebindChapterSourceTaintInStore } from "@/lib/novel/governance"
 import { buildChapterWordCountLabel, getChapterStatusLabel } from "@/lib/chapter-display"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
-import type { ChapterStatus } from "@/lib/novel"
+import type { ChapterStatus } from "@/lib/novel/chapter"
 import {
   ChapterAdoptionUnavailableError,
   getChapterWriteCoordinator,

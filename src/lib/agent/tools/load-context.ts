@@ -1,6 +1,7 @@
 import type { Tool } from "../types"
 import { buildContextPack, contextPackToPrompt } from "@/lib/novel"
-import type { BuildContextOptions, ContextPack, ContextPackToPromptOptions, TaskRouteResult } from "@/lib/novel"
+import type { BuildContextOptions, ContextPack, ContextPackToPromptOptions } from "@/lib/novel/context"
+import type { TaskRouteResult } from "@/lib/novel/pipeline"
 import type { NovelConfig } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
 

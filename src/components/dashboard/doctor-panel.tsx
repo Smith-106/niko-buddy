@@ -4,8 +4,8 @@ import { CapabilityReplayDrawer } from "./capability-replay-drawer"
 import { Stethoscope, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useWikiStore } from "@/stores/wiki-store"
-import { runProjectDoctor } from "@/lib/novel"
-import type { DoctorReport } from "@/lib/novel"
+import { runProjectDoctor } from "@/lib/novel/governance"
+import type { DoctorReport } from "@/lib/novel/governance"
 import {
   collectDoctorExtras,
   safeRebuildFtsIndex,

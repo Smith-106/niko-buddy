@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest"
-import type { DeepChapterGenerationResult } from "@/lib/novel"
+import type { DeepChapterGenerationResult } from "@/lib/novel/chapter"
 import { useMainControlRuntimeStore } from "./main-control-runtime-store"
 
 function makeOutput(finalContent = "第3章正文内容"): DeepChapterGenerationResult {

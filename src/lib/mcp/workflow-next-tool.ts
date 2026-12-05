@@ -8,50 +8,12 @@
  * 严格零 LLM / 零磁盘写，纯调用 `@/lib/novel` 中的 `routeControlState` + `firstFailedGate`。
  */
 
-import {
-  ARBITER_CONSULT_LIMIT,
-  GATE_PRIORITY,
-  HARD_FUSE_LIMIT,
-  checkFinaleAutoComplete,
-  collectProjectSnapshot,
-  externalDraftTargetKey,
-  firstFailedGate,
-  getChapterVolumes,
-  getExternalDraftRevisionCount,
-  hasPersistedDirectorState,
-  listChapterDrafts,
-  listScopeFiles,
-  loadDirectorPersisted,
-  loadNovelSessionStatus,
-  loadOutlineModel,
-  loadSegmentSummaries,
-  loadStoryCompass,
-  loadWorldBlueprint,
-  readDraftChapterNumber,
-  routeControlState,
-  segmentIndexForChapter,
-  type ArcBoundary,
-  type ChapterDraft,
-  type DeepChapterDecisionGate,
-  type DeepChapterDecisionGates,
-  type DirectorPersistedFile,
-  type DirectorSnapshot,
-  type ExternalDraftStatusEntry,
-  type GateVerdict,
-  type KernelAntiAiMode,
-  type KernelRouteShellMode,
-  type NovelDraftStatus,
-  type NovelSessionStatus,
-  type OutlineModel,
-  type OutlineModelLoadResult,
-  type RouteControlState,
-  type RouteGates,
-  type RouteInstruction,
-  type SegmentSummaries,
-  type StoryCompass,
-  type VolumeMeta,
-  type WorldBlueprint,
-} from "@/lib/novel"
+import { loadWorldBlueprint, type WorldBlueprint } from "@/lib/novel/canon"
+import { externalDraftTargetKey, listChapterDrafts, readDraftChapterNumber, type DeepChapterDecisionGate, type DeepChapterDecisionGates } from "@/lib/novel/chapter"
+import { loadSegmentSummaries, segmentIndexForChapter, type SegmentSummaries } from "@/lib/novel/context"
+import { ARBITER_CONSULT_LIMIT, GATE_PRIORITY, HARD_FUSE_LIMIT, firstFailedGate, getExternalDraftRevisionCount, loadNovelSessionStatus, routeControlState, type ArcBoundary, type ChapterDraft, type ExternalDraftStatusEntry, type GateVerdict, type KernelAntiAiMode, type KernelRouteShellMode, type NovelDraftStatus, type NovelSessionStatus, type RouteControlState, type RouteGates, type RouteInstruction } from "@/lib/novel/control-plane"
+import { checkFinaleAutoComplete, collectProjectSnapshot, getChapterVolumes, hasPersistedDirectorState, loadDirectorPersisted, loadOutlineModel, loadStoryCompass, type DirectorPersistedFile, type DirectorSnapshot, type OutlineModel, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
+import { listScopeFiles } from "@/lib/novel/tools"
 import {
   DRAFT_ID_PATTERN,
   assertObjectParams,

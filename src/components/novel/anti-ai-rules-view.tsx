@@ -1,13 +1,5 @@
 import { useEffect, useMemo, useState } from "react"
-import {
-  DE_AI_STRUCTURED_RULES,
-  getAllDeAiSkills,
-  loadDeAiSkillConfig,
-  saveDeAiSkillConfig,
-  setDeAiSkillEnabled,
-  type DeAiSkill,
-  type DeAiSkillConfig,
-} from "@/lib/novel"
+import { DE_AI_STRUCTURED_RULES, getAllDeAiSkills, loadDeAiSkillConfig, saveDeAiSkillConfig, setDeAiSkillEnabled, type DeAiSkill, type DeAiSkillConfig } from "@/lib/novel/de-ai"
 import { toErrorMessage } from "@/lib/utils"
 import { ReportPage, ReportSection } from "./report-page"
 

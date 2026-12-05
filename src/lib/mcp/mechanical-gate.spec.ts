@@ -1,7 +1,8 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 import { createDefaultStore, type UserMemoryStore } from "@/lib/user-memory"
-import type { AntiAiAnalysisReport, NovelReviewResult } from "@/lib/novel"
+import type { AntiAiAnalysisReport } from "@/lib/novel/de-ai"
+import type { NovelReviewResult } from "@/lib/novel/review"
 import {
   COMPACT_MAX_PINPOINT_HITS,
   MAX_PINPOINT_HITS,

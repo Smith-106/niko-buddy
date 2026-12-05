@@ -17,7 +17,7 @@ import {
   loadDeAiTieredOverrides,
   saveDeAiTieredOverrides,
 } from "@/lib/novel"
-import type { TieredDeAiCategory, TieredDeAiEntry, TieredDeAiTier } from "@/lib/novel"
+import type { TieredDeAiCategory, TieredDeAiEntry, TieredDeAiTier } from "@/lib/novel/de-ai"
 
 const DEFAULT_DE_AI_SKILL = defaultDeAiSkill.trim()
 

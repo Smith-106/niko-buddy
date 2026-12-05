@@ -18,13 +18,8 @@ import { useChatStore, chatMessagesToLLM, type DisplayMessage } from "@/stores/c
 import { useWikiStore } from "@/stores/wiki-store"
 import { chapterMarkdownHasBody, resolveChapterLengthSpec, resolveChapterTitle, routeTask, detectLastGeneratedChapterNumber, findChapterFileByNumber, invalidateChapterCache, resolveTargetChapterNumberForChat, injectDeAiDirective, acceptDraftAndIngest, detectGoldenThreeChapterRequest, isChatEditRequest, detectGeneratedTargetChapterNumber, commitAcceptedDeepChapterDraft, rejectDeepChapterDraft, resolveInterruptedSessionResumeCheckpoint, loadNovelSessionStatus, subscribeStatusJson, buildManagedChapterDocument, readManagedChapterForWrite, getManagedDraftAdoptionGate, requireManagedDeepChapterDraft, rerunMainControlGates } from "@/lib/novel"
 import { formatMemoryIngest, formatPostAcceptAnalysisSummary } from "@/lib/novel"
-import {
-  buildSessionContextSummary,
-  selectContextHistoryMessages,
-  isSessionSummaryFresh,
-  normalizeSessionContextSummary,
-  type SessionContextSummary,
-} from "@/lib/novel"
+import { buildSessionContextSummary, selectContextHistoryMessages, isSessionSummaryFresh, normalizeSessionContextSummary } from "@/lib/novel"
+import type { SessionContextSummary } from "@/lib/novel/memory"
 import { streamChat, type ChatMessage as LLMMessage } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { activeRustStreamIds } from "@/lib/claude-cli-transport"

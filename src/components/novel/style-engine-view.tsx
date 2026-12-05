@@ -5,24 +5,10 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { WikiReader } from "@/components/editor/wiki-reader"
-import {
-  createWritingStylePreset,
-  deleteStyleExemplar,
-  deleteWritingStylePreset,
-  duplicateWritingStylePreset,
-  loadStyleExemplars,
-  loadWritingStyleStore,
-  markStyleExemplar,
-  renderStyleProfileSidecar,
-  setEnabledWritingStyle,
-  updateStyleExemplar,
-  updateWritingStylePreset,
-  type BookStyleProfile,
-  type StyleExemplar,
-  type StyleExemplarMarkType,
-  type WritingStylePreset,
-  type WritingStyleVoiceGuide,
-} from "@/lib/novel"
+import { createWritingStylePreset, deleteStyleExemplar, deleteWritingStylePreset, duplicateWritingStylePreset, loadStyleExemplars, loadWritingStyleStore, markStyleExemplar, renderStyleProfileSidecar, setEnabledWritingStyle, updateStyleExemplar, updateWritingStylePreset } from "@/lib/novel"
+import type { BookStyleProfile } from "@/lib/novel/character"
+import type { StyleExemplar, StyleExemplarMarkType } from "@/lib/novel/de-ai"
+import type { WritingStylePreset, WritingStyleVoiceGuide } from "@/lib/novel/skills"
 import { toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 

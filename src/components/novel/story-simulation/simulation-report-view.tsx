@@ -6,7 +6,7 @@ import { Button } from "@/components/ui/button"
 import { useStorySimulationStore, type SavedSimulationResult } from "@/stores/story-simulation-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { exportReport } from "@/lib/novel"
-import type { StoryBranch, TimelineEvent, StoryFramework, SimulationReport } from "@/lib/novel"
+import type { StoryBranch, TimelineEvent, StoryFramework, SimulationReport } from "@/lib/novel/director"
 import { cn } from "@/lib/utils"
 import { formatOperationError } from "@/lib/format-operation-error"
 

@@ -5,7 +5,7 @@
 import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { detectAssetExtractionGaps } from "@/lib/novel"
+import { detectAssetExtractionGaps } from "@/lib/novel/skills"
 
 import { AssetExtractionGapPanel } from "./asset-extraction-gap-panel"
 

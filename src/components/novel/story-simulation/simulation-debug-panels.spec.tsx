@@ -10,12 +10,7 @@ import {
   SimulatingTimelinePanel,
 } from "./simulation-debug-panels"
 import { useStorySimulationStore } from "@/stores/story-simulation-store"
-import type {
-  SimulationBranch,
-  SimulationDebugTrace,
-  StoryFramework,
-  TimelineEvent,
-} from "@/lib/novel"
+import type { SimulationBranch, SimulationDebugTrace, StoryFramework, TimelineEvent } from "@/lib/novel/director"
 
 function makeEvent(overrides: Partial<TimelineEvent> = {}): TimelineEvent {
   return {

@@ -1,19 +1,9 @@
 import { useState, useCallback, useEffect, useRef } from "react"
 import { useBookAnalysisStore } from "@/stores/book-analysis-store"
 import { useWikiStore } from "@/stores/wiki-store"
-import {
-  analyzeWritingStyle,
-  importBookAnalysisSkillsAsAuras,
-  deleteOrphanAurasForBook,
-  loadBookAnalysisLibraryState,
-  loadDepthPreference,
-  bindCharacterAura,
-  listBindableNovelCharacters,
-  listCharacterAuras,
-  setEnabledWritingStyle,
-  upsertWritingStylePreset,
-} from "@/lib/novel"
-import type { BookAnalysisLibraryState, BookAnalysisLibraryBook, BookAnalysisConfig } from "@/lib/novel"
+import { analyzeWritingStyle, importBookAnalysisSkillsAsAuras, deleteOrphanAurasForBook, loadBookAnalysisLibraryState, loadDepthPreference, bindCharacterAura, listBindableNovelCharacters, listCharacterAuras } from "@/lib/novel/character"
+import { setEnabledWritingStyle, upsertWritingStylePreset } from "@/lib/novel/skills"
+import type { BookAnalysisLibraryState, BookAnalysisLibraryBook, BookAnalysisConfig } from "@/lib/novel/character"
 import { refreshProjectState } from "@/lib/project-refresh"
 import { readFile, listDirectory, deleteFile } from "@/commands/fs"
 import { joinPath } from "@/lib/path-utils"

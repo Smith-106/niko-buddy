@@ -17,16 +17,8 @@
  */
 
 import { create } from "zustand"
-import {
-  DEFAULT_HEAT_CAPACITY,
-  aggregateHeat,
-  appendHit,
-  loadHeatSnapshot,
-  saveHeatSnapshot,
-  setModuleHeatSink,
-  type ModuleHeat,
-  type ModuleHit,
-} from "@/lib/novel"
+import { DEFAULT_HEAT_CAPACITY, aggregateHeat, appendHit, loadHeatSnapshot, saveHeatSnapshot, setModuleHeatSink } from "@/lib/novel"
+import type { ModuleHeat, ModuleHit } from "@/lib/novel/tools"
 
 /** 落盘节流窗口（ms）：命中密集时不每条都写盘。 */
 const FLUSH_INTERVAL_MS = 15_000

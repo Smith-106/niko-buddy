@@ -23,7 +23,8 @@ vi.mock("@/commands/fs", async (importOriginal) => {
   }
 })
 
-import { appendRunEvents, createRunEventLedger, type RunEventInput, type TraceEntry } from "@/lib/novel"
+import type { TraceEntry } from "@/lib/novel/control-plane"
+import { appendRunEvents, createRunEventLedger, type RunEventInput } from "@/lib/novel/pipeline"
 import { useActivityStore, type ActivityItem } from "@/stores/activity-store"
 
 import { LiveExecutionView } from "./live-execution-view"

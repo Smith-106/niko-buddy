@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import type { NovelReviewResult, DimensionReviewResult } from "@/lib/novel"
+import type { NovelReviewResult, DimensionReviewResult } from "@/lib/novel/review"
 import {
   buildNovelReviewActionItem,
   buildVisibleNovelReviewActionItemsForDimensionResults,

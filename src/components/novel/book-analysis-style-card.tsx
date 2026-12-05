@@ -2,8 +2,8 @@ import { useId, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { ChevronDown, ChevronUp, Feather, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
-import { STYLE_DIMENSIONS } from "@/lib/novel"
-import type { BookAnalysisLibraryBook } from "@/lib/novel"
+import { STYLE_DIMENSIONS } from "@/lib/novel/character"
+import type { BookAnalysisLibraryBook } from "@/lib/novel/character"
 
 interface BookAnalysisStyleCardProps {
   book: BookAnalysisLibraryBook

@@ -5,7 +5,7 @@ import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import { exportDraft, importDraftToChapters, getNextChapterNumber } from "@/lib/novel"
-import type { StoryDraft } from "@/lib/novel"
+import type { StoryDraft } from "@/lib/novel/director"
 import {
   Dialog,
   DialogContent,

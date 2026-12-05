@@ -16,52 +16,15 @@
 
 import { readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import {
-  DRAFTS_DIR,
-  EMOTION_CB_THRESHOLD,
-  analyzeForeshadowingDebt,
-  checkEmotionCircuitBreaker,
-  computeCheckpointDigest,
-  computeMyersDiff,
-  diffLines,
-  draftNeedsGateReview,
-  flattenOutlineChapters,
-  formalChapterPathForDraft,
-  getCircuitBreakerStatus,
-  getDraftGateStatus,
-  getForeshadowingWatermark,
-  getTopEmotionalDebt,
-  isDraftChapterFile,
-  listChapterDrafts,
-  listScopeFiles,
-  loadEmotionLedger,
-  loadEmotionalArcs,
-  loadForeshadowingTracker,
-  loadNovelSessionStatus,
-  loadOutlineModel,
-  loadSubplotBoard,
-  parseChapterOrdinal,
-  readDraftChapterNumber,
-  runContinuityMechanicalPreflight,
-  type ChapterDraft,
-  type ChaseDebt,
-  type ChaseDebtStatus,
-  type ChaseDebtType,
-  type DiffChange,
-  type EmotionLedgerEntry,
-  type EmotionLedgerStore,
-  type EmotionalArcBeat,
-  type EmotionalArcStore,
-  type ForeshadowingDebtItem,
-  type ForeshadowingDebtReport,
-  type ForeshadowingStore,
-  type NovelReviewResult,
-  type NovelSessionStatus,
-  type OutlineModel,
-  type Subplot,
-  type SubplotBoardStore,
-  type SubplotStatus,
-} from "@/lib/novel"
+import { loadSubplotBoard, type Subplot, type SubplotBoardStore, type SubplotStatus } from "@/lib/novel/canon"
+import { EMOTION_CB_THRESHOLD, draftNeedsGateReview, formalChapterPathForDraft, getDraftGateStatus, isDraftChapterFile, listChapterDrafts, parseChapterOrdinal, readDraftChapterNumber } from "@/lib/novel/chapter"
+import { checkEmotionCircuitBreaker, getCircuitBreakerStatus, getTopEmotionalDebt, loadEmotionLedger, loadEmotionalArcs, type EmotionLedgerEntry, type EmotionLedgerStore, type EmotionalArcBeat, type EmotionalArcStore } from "@/lib/novel/character"
+import { DRAFTS_DIR, loadNovelSessionStatus, type ChapterDraft, type ChaseDebt, type ChaseDebtStatus, type ChaseDebtType, type NovelSessionStatus } from "@/lib/novel/control-plane"
+import { flattenOutlineChapters, loadOutlineModel, type OutlineModel } from "@/lib/novel/director"
+import { analyzeForeshadowingDebt, getForeshadowingWatermark, loadForeshadowingTracker, type ForeshadowingDebtItem, type ForeshadowingDebtReport, type ForeshadowingStore } from "@/lib/novel/memory"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
+import { diffLines, runContinuityMechanicalPreflight, type NovelReviewResult } from "@/lib/novel/review"
+import { computeMyersDiff, listScopeFiles, type DiffChange } from "@/lib/novel/tools"
 import { normalizePath } from "@/lib/path-utils"
 
 const READ_ONLY_META = {

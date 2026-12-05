@@ -26,8 +26,8 @@
 import { useMemo } from "react"
 import { useTranslation } from "react-i18next"
 import { useWikiStore } from "@/stores/wiki-store"
-import { isArcStage } from "@/lib/novel"
-import type { ArcStage } from "@/lib/novel"
+import { isArcStage } from "@/lib/novel/canon"
+import type { ArcStage } from "@/lib/novel/canon"
 
 // ============================================================================
 // 输入画像（T26 canon-craft-fields entities 技法字段的卡文场景投影）

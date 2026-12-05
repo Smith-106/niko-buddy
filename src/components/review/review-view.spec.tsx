@@ -8,7 +8,8 @@ import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confi
 
 const confirmMock = vi.fn(() => true)
 import type { NovelReviewEntry, ReviewItem } from "@/stores/review-store"
-import type { NovelReviewResult, GenerationHistoryEntry, CognitionState } from "@/lib/novel"
+import type { CognitionState } from "@/lib/novel/character"
+import type { NovelReviewResult, GenerationHistoryEntry } from "@/lib/novel/review"
 import type { NovelReviewActionItem } from "@/lib/novel-review-action-items"
 import type { DashboardIssueState, DashboardIssueRewriteBackup } from "@/lib/dashboard-issue-actions"
 import type { ReviewRewriteEdit, ReviewRewriteApplyResult } from "@/lib/review-rewrite-plan"

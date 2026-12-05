@@ -1,5 +1,5 @@
 import type { AgentMessage } from "@/lib/agent/types"
-import type { DataSourceCategory, ContextPack } from "@/lib/novel"
+import type { DataSourceCategory, ContextPack } from "@/lib/novel/context"
 import {
   copyLlmRequestCacheTrace,
   isLlmRequestCacheTrace,

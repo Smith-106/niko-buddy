@@ -2,14 +2,8 @@ import { useEffect, useState } from "react"
 import { Network } from "lucide-react"
 
 import { normalizePath } from "@/lib/path-utils"
-import {
-  loadClosureProjection,
-  projectClosureState,
-  type ClosureKind,
-  type ClosureProjection,
-  type ClosureProjectionLoader,
-  type ClosureRow,
-} from "@/lib/novel"
+import { loadClosureProjection, projectClosureState } from "@/lib/novel"
+import type { ClosureKind, ClosureProjection, ClosureProjectionLoader, ClosureRow } from "@/lib/novel/control-plane"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
 

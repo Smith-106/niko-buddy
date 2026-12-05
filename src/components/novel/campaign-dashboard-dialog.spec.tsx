@@ -3,7 +3,7 @@ import { createHash } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { CampaignDashboardDialog } from "./campaign-dashboard-dialog"
-import type { CampaignChapterResult, CampaignReport, CampaignRunOptions, ChapterDraft } from "@/lib/novel"
+import type { CampaignChapterResult, CampaignReport, CampaignRunOptions, ChapterDraft } from "@/lib/novel/control-plane"
 
 function withReviewedBody<T extends CampaignChapterResult>(chapter: T) {
   return {

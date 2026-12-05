@@ -2,19 +2,9 @@ import { useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { CheckCircle2, CircleAlert, Loader2 } from "lucide-react"
 import { fileExists, readFile } from "@/commands/fs"
-import {
-  DRAFTS_DIR,
-  adoptMainControlDraft,
-  buildIngestActivity,
-  discardChapterDraft,
-  draftNeedsGateReview,
-  getDraftGateStatus,
-  listChapterDrafts,
-  resolveChapterDraftAdoptionTarget,
-  type AcceptDraftIngestStatus,
-  type ChapterDraft,
-  type DraftGateStatus,
-} from "@/lib/novel"
+import { DRAFTS_DIR, adoptMainControlDraft, buildIngestActivity, discardChapterDraft, draftNeedsGateReview, getDraftGateStatus, listChapterDrafts, resolveChapterDraftAdoptionTarget } from "@/lib/novel"
+import type { ChapterDraft, DraftGateStatus } from "@/lib/novel/control-plane"
+import type { AcceptDraftIngestStatus } from "@/lib/novel/pipeline"
 import { formatDraftAdoptNote } from "@/lib/novel"
 import { getChapterWriteCoordinator } from "@/components/layout/preview-panel-helpers"
 import { ChapterDraftIngestGuidance } from "@/components/novel/chapter-draft-ingest-guidance"

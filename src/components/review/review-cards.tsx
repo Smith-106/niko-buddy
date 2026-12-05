@@ -20,7 +20,7 @@ import {
 import i18n from "@/i18n"
 import { useWikiStore } from "@/stores/wiki-store"
 import type { NovelReviewEntry, ReviewItem } from "@/stores/review-store"
-import type { NovelReviewResult } from "@/lib/novel"
+import type { NovelReviewResult } from "@/lib/novel/review"
 import type {
   ReviewRewriteEdit,
 } from "@/lib/review-rewrite-plan"

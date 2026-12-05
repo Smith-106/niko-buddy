@@ -1,0 +1,38 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+/**
+ * novel/canon 领域公开子入口（显式具名导出，禁止通配符重导出）。
+ */
+
+export { BOOK_RULES_FILE, BOOK_RULES_SCHEMA_VERSION, EMPTY_BOOK_RULES, bookRulesPath, bookRulesToPromptFragment, evaluateBookRulesMechanicalPreflight, fanficPolicyFromRules, loadBookRules, loadBookRulesReadOnly, normalizeBookRules, runBookRulesMechanicalPreflight, saveBookRules, validateAgainstBookRules, validateFanficChapter } from "../book-rules"
+export type { BookRules, BookRulesMechanicalPreflightResult, BookRulesValidation, EraConstraints, FanficMode, FanficPolicy, GenreLock, ProtagonistRule, RuleFinding, RunBookRulesMechanicalPreflightOptions } from "../book-rules"
+export { defaultCanonDualWriteDeps, getCanonRevision, loadDivergenceTrace, snapshotLegacyBatchWriter } from "../canon-dual-write"
+export { enrichCanonEntitiesWithEmbeddings, formatCanonEntityEmbeddingText } from "../canon-entity-embedding"
+export type { EnrichCanonEntitiesEmbeddingOptions } from "../canon-entity-embedding"
+export { activateCanonDualMigration, runCanonHistoryBackfill } from "../canon-backfill"
+export type { ActivateCanonDualMigrationDeps, CanonBackfillReport, CanonDualMigrationActivationReport } from "../canon-backfill"
+export { CANON_EDGE_KINDS, CANON_MODALITIES, normalizeEdgeKind, normalizeModality } from "../canon-wire-types"
+export type { CanonArcClosureDto, CanonBeatHitDto, CanonClosureStateDto, CanonConflictCaliberDto, CanonEdgeFilter, CanonEdgeKind, CanonEntityUpsertDto, CanonEpisodeDto, CanonFactsKnownByResponse, CanonModality, CanonNarrativeModeDto, CanonQueryBatchResponse, CanonQueryResponse, CanonSupersedeRequestDto, CanonSupersedeResponse, CanonSupersedeResultDto, CanonUpsertEntitiesResponse, CanonWriteResponse, RawCanonEdge } from "../canon-wire-types"
+export { buildCanonEdgeFilter, getFactsKnownByPaged, queryCanonEdges, searchCanonHybrid } from "../canon-graph-client"
+export type { CanonFact, CanonQueryBatchResponseRaw, CanonSearchHit } from "../canon-graph-client"
+export { asOfSnapshot, diffCanonRevisions, distinctRecordedRevisions } from "../canon-revision-diff"
+export type { CanonRevisionDiff } from "../canon-revision-diff"
+export { REQUIRED_WORLD_LAYERS, WORLD_LAYERS, deriveWorldBlueprint, deriveAndSaveWorldBlueprint, loadWorldBlueprint, mergeWorldBlueprintPatch, saveWorldBlueprint, validateWorldBlueprint, worldBlueprintToPromptFragment, createEmptyWorldBlueprint } from "../world-blueprint"
+export type { WorldBlueprint, WorldBlueprintPatch, WorldBlueprintSeed, WorldLayer, WorldValidation, WorldFinding } from "../world-blueprint"
+export { loadFanficMergeProposal, proposeCanonMerge, saveFanficMergeProposal } from "../fanfic-canon-import"
+export type { CanonMergeProposal } from "../fanfic-canon-import"
+export { OUTLINE_GENRE_CODES } from "../genre-codes"
+export { buildGoldenThreeChapterDirective, detectGoldenThreeChapterRequest } from "../golden-three-chapters"
+export type { GoldenThreeChapterRequest } from "../golden-three-chapters"
+export { ARC_STAGE_VALUES, isArcStage } from "../craft/canon-craft-fields"
+export type { ArcStage } from "../craft/canon-craft-fields"
+export type { PreWriteGateCode, PreWriteGateState } from "../canon-pre-write-gate"
+export { WORLD_CONSTRAINT_PACK_ID, WorldConstraintGateError, buildWorldConstraintPack, parseWorldConstraint } from "../world-constraint-gate"
+export type { ParsedWorldConstraint, WorldConstraintKind } from "../world-constraint-gate"
+export { migrateRelationshipLibrary } from "../relationship-migration"
+export type { RelationshipMigrationDeps, RelationshipMigrationResult, RelationshipMigrationStatus } from "../relationship-migration"
+export { listEntityFiles } from "../entity-subdir-resolver"
+export { createEmptySubplotBoardStore, loadSubplotBoard, saveSubplotBoard, subplotBoardToContextText } from "../subplot-board"
+export type { Subplot, SubplotBoardStore, SubplotStatus } from "../subplot-board"

@@ -4,7 +4,7 @@
 // modality），绝不含内部句柄 `knownBy` / `digest`——与投影层 allowlist 对齐。
 
 import { useTranslation } from "react-i18next"
-import type { CanonFact, CanonRevisionDiff } from "@/lib/novel"
+import type { CanonFact, CanonRevisionDiff } from "@/lib/novel/canon"
 
 export interface CanonRevisionDiffViewProps {
   diff: CanonRevisionDiff

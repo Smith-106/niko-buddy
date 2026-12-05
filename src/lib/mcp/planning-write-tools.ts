@@ -15,52 +15,11 @@
  *    在只读 `Reviewer` Profile 中严格隐藏。
  */
 
-import {
-  EMPTY_BOOK_RULES,
-  REQUIRED_WORLD_LAYERS,
-  assertIrreversible,
-  bookRulesToPromptFragment,
-  collectProjectSnapshot,
-  computeCheckpointDigest,
-  getActiveForeshadowings,
-  isPipelineCompleted,
-  loadBookRules,
-  loadDirectorPersisted,
-  loadForeshadowingTracker,
-  loadStoryCompass,
-  loadSubplotBoard,
-  loadWorldBlueprint,
-  markAbandoned,
-  mergeWorldBlueprintPatch,
-  normalizeBookRules,
-  retryDirector,
-  saveBookRules,
-  saveDirectorPersisted,
-  saveForeshadowingTracker,
-  saveStoryCompass,
-  saveSubplotBoard,
-  saveWorldBlueprint,
-  tryAdvanceDirector,
-  updateCompass,
-  validateWorldBlueprint,
-  withProjectLock,
-  worldBlueprintToPromptFragment,
-  deriveWorldBlueprint,
-  type BookRules,
-  type DirectorIdeaInput,
-  type DirectorPersistedFile,
-  type DirectorPhase,
-  type DirectorSnapshot,
-  type Foreshadowing,
-  type ForeshadowingStore,
-  type StoryCompass,
-  type Subplot,
-  type SubplotBoardStore,
-  type WorldBlueprint,
-  type WorldBlueprintSeed,
-  type WorldLayer,
-  type WorldValidation,
-} from "@/lib/novel"
+import { EMPTY_BOOK_RULES, REQUIRED_WORLD_LAYERS, bookRulesToPromptFragment, loadBookRules, loadSubplotBoard, loadWorldBlueprint, mergeWorldBlueprintPatch, normalizeBookRules, saveBookRules, saveSubplotBoard, saveWorldBlueprint, validateWorldBlueprint, worldBlueprintToPromptFragment, deriveWorldBlueprint, type BookRules, type Subplot, type SubplotBoardStore, type WorldBlueprint, type WorldBlueprintSeed, type WorldLayer, type WorldValidation } from "@/lib/novel/canon"
+import { withProjectLock } from "@/lib/novel/control-plane"
+import { assertIrreversible, collectProjectSnapshot, isPipelineCompleted, loadDirectorPersisted, loadStoryCompass, retryDirector, saveDirectorPersisted, saveStoryCompass, tryAdvanceDirector, updateCompass, type DirectorIdeaInput, type DirectorPersistedFile, type DirectorPhase, type DirectorSnapshot, type StoryCompass } from "@/lib/novel/director"
+import { getActiveForeshadowings, loadForeshadowingTracker, markAbandoned, saveForeshadowingTracker, type Foreshadowing, type ForeshadowingStore } from "@/lib/novel/memory"
+import { computeCheckpointDigest } from "@/lib/novel/pipeline"
 import { normalizePath } from "@/lib/path-utils"
 import {
   COMMIT_PHASE_KEYS,

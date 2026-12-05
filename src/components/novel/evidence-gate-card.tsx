@@ -12,7 +12,7 @@
  */
 
 import { cn } from "@/lib/utils"
-import type { EvidenceSnapshot } from "@/lib/novel"
+import type { EvidenceSnapshot } from "@/lib/novel/memory"
 import { useTranslation } from "react-i18next"
 
 const DISPLAY_STYLES: Record<string, { dot: string; text: string }> = {

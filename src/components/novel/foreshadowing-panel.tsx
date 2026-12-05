@@ -4,20 +4,8 @@ import { CircleAlert, Lightbulb, Plus, RotateCcw, Sparkles, X } from "lucide-rea
 import { useWikiStore } from "@/stores/wiki-store"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
-import {
-  applyBulkDeleteAndAbandon,
-  applyCleanupIssue,
-  cleanupIssueKey,
-  findChapterFileByNumber,
-  getForeshadowingWatermark,
-  loadForeshadowingTracker,
-  ruleBasedCleanupIssues,
-  saveForeshadowingTracker,
-  toForeshadowingSummary,
-  type CleanupIssue,
-  type Foreshadowing,
-  type ForeshadowingStore,
-} from "@/lib/novel"
+import { applyBulkDeleteAndAbandon, applyCleanupIssue, cleanupIssueKey, findChapterFileByNumber, getForeshadowingWatermark, loadForeshadowingTracker, ruleBasedCleanupIssues, saveForeshadowingTracker, toForeshadowingSummary } from "@/lib/novel"
+import type { CleanupIssue, Foreshadowing, ForeshadowingStore } from "@/lib/novel/memory"
 import {
   FORESHADOWING_MAX_ITEMS,
   abandonForeshadowingInItems,

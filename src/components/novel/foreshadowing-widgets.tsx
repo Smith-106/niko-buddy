@@ -14,11 +14,8 @@
 import { useEffect, useId, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Ban, Check, CheckCircle2, Lightbulb, Pencil, Trash2, X } from "lucide-react"
-import {
-  ABANDONABLE_STATUSES,
-  type Foreshadowing,
-  type ForeshadowingStatus,
-} from "@/lib/novel"
+import { ABANDONABLE_STATUSES } from "@/lib/novel"
+import type { Foreshadowing, ForeshadowingStatus } from "@/lib/novel/memory"
 import {
   FORESHADOWING_GANTT_MAX_ROWS,
   computeForeshadowingGanttStats,

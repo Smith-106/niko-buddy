@@ -6,7 +6,7 @@ import { act, fireEvent, render, screen, within } from "@/test-helpers/component
 import { cleanup } from "@testing-library/react"
 import type { ComponentType } from "react"
 import { useStorySimulationStore } from "@/stores/story-simulation-store"
-import type { StoryFramework, StoryNode } from "@/lib/novel"
+import type { StoryFramework, StoryNode } from "@/lib/novel/director"
 import zh from "@/i18n/zh.json"
 
 const dndCapture: {

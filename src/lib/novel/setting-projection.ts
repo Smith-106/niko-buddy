@@ -1,11 +1,6 @@
 import { normalizePath } from "@/lib/path-utils"
-import {
-  loadCharacterStates,
-  buildLibraryArtifact,
-  type CharacterState,
-  type LibraryArtifact,
-  type RelationshipEdgeEntry,
-} from "@/lib/novel"
+import { loadCharacterStates, type CharacterState } from "@/lib/novel/character"
+import { buildLibraryArtifact, type LibraryArtifact, type RelationshipEdgeEntry } from "@/lib/novel/skills"
 
 /**
  * 设定中心（Wave 3A）：**零新真源只读投影**。

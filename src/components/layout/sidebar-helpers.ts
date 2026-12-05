@@ -1,5 +1,6 @@
 import { normalizePath } from "@/lib/path-utils"
-import { flattenMdFiles, type MemoryCenterFilePreview } from "@/lib/novel"
+import { flattenMdFiles } from "@/lib/novel/chapter"
+import type { MemoryCenterFilePreview } from "@/lib/novel/memory"
 import { fileExists, listDirectory, readFile } from "@/commands/fs"
 
 export function inferModeFromPath(path: string): "knowledge" | "files" {

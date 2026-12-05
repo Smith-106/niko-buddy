@@ -33,23 +33,9 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { listDirectory } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
-import {
-  runAutonomousDraftCampaign,
-  batchAcceptCampaignDrafts,
-  filterAcceptableChapters,
-  getNextChapterNumber,
-  invalidateChapterCache,
-  listChapterDrafts,
-  acceptChapterDraft,
-  getDraftGateStatus,
-  resolveChapterDraftAdoptionTarget,
-  type CampaignChapterResult,
-  type CampaignReport,
-  type BatchAcceptResult,
-  type DeepChapterGateVerdict,
-  type ChapterDraft,
-  type DraftGateStatus,
-} from "@/lib/novel"
+import { runAutonomousDraftCampaign, batchAcceptCampaignDrafts, filterAcceptableChapters, getNextChapterNumber, invalidateChapterCache, listChapterDrafts, acceptChapterDraft, getDraftGateStatus, resolveChapterDraftAdoptionTarget } from "@/lib/novel"
+import type { DeepChapterGateVerdict } from "@/lib/novel/chapter"
+import type { CampaignChapterResult, CampaignReport, BatchAcceptResult, ChapterDraft, DraftGateStatus } from "@/lib/novel/control-plane"
 import { toErrorMessage } from "@/lib/utils"
 
 interface CampaignDashboardDialogProps {

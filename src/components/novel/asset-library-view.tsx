@@ -23,19 +23,9 @@ import { readFile } from "@/commands/fs"
 
 import { AssetExtractionGapPanel } from "./asset-extraction-gap-panel"
 import { AssetLinkagePanel } from "./asset-linkage-panel"
-import {
-  LIBRARY_IDS,
-  loadAllAssetLibrarySnapshots,
-  chapterDraftPath,
-  loadCharacterStates,
-  loadNovelSessionStatus,
-  listBindableNovelCharacters,
-  migrateRelationshipLibrary,
-  type AssetLibrarySnapshot,
-  type CharacterState,
-  type AssetLibraryStoreDeps,
-  type LibraryId,
-} from "@/lib/novel"
+import { LIBRARY_IDS, loadAllAssetLibrarySnapshots, chapterDraftPath, loadCharacterStates, loadNovelSessionStatus, listBindableNovelCharacters, migrateRelationshipLibrary } from "@/lib/novel"
+import type { CharacterState } from "@/lib/novel/character"
+import type { AssetLibrarySnapshot, AssetLibraryStoreDeps, LibraryId } from "@/lib/novel/skills"
 
 /** 库中文名（与 asset-library 的 LIBRARY_IDS 一一对应）。 */
 const LIBRARY_LABEL: Record<LibraryId, string> = {

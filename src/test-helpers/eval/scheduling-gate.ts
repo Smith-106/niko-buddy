@@ -20,7 +20,7 @@
 
 import { z } from "zod"
 import { evaluateTokenGate, type BudgetCounters, type TokenBudgetConfig } from "./budget-counters"
-import type { GateKey } from "@/lib/novel"
+import type { GateKey } from "@/lib/novel/governance"
 import type { NovelErrorKind, TaskTier, WritingRole } from "@/lib/llm/model-resolver"
 import { toErrorMessage } from "@/lib/utils"
 

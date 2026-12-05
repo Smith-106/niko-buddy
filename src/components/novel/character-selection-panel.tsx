@@ -11,7 +11,7 @@ import {
   DialogTitle,
   DialogFooter,
 } from "@/components/ui/dialog"
-import type { RecognizedCharacter } from "@/lib/novel"
+import type { RecognizedCharacter } from "@/lib/novel/character"
 import { Search } from "lucide-react"
 
 export interface CharacterSelectionPanelProps {

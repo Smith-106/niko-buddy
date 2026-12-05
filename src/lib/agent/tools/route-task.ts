@@ -1,5 +1,5 @@
 import type { Tool } from "../types"
-import { routeTask } from "@/lib/novel"
+import { routeTask } from "@/lib/novel/pipeline"
 
 export function createRouteTaskTool(userMessage: string): Tool {
   return {

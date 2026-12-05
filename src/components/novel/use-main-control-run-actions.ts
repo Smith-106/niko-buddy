@@ -3,22 +3,8 @@ import type { TFunction } from "i18next"
 import { fileExists } from "@/commands/fs"
 import type { AgentActivityEvent } from "@/lib/agent/types"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
-import {
-  buildStageJournalRuntime,
-  buildTraceEntries,
-  buildTraceSnapshot,
-  createMainControlQualityDeps,
-  loadConfirmedPlanRecord,
-  loadTraceSnapshot,
-  resolveDeepChapterRunner,
-  resolveWikiPath,
-  runMainControlAgent,
-  saveTraceSnapshot,
-  type ConfirmedPlanRecord,
-  type MainControlResult,
-  type MainControlStep,
-  type TraceEntry,
-} from "@/lib/novel"
+import { buildStageJournalRuntime, buildTraceEntries, buildTraceSnapshot, createMainControlQualityDeps, loadConfirmedPlanRecord, loadTraceSnapshot, resolveDeepChapterRunner, resolveWikiPath, runMainControlAgent, saveTraceSnapshot } from "@/lib/novel"
+import type { ConfirmedPlanRecord, MainControlResult, MainControlStep, TraceEntry } from "@/lib/novel/control-plane"
 import { toErrorMessage } from "@/lib/utils"
 import { useMainControlRuntimeStore } from "@/stores/main-control-runtime-store"
 import type { WikiState } from "@/stores/wiki-store"

@@ -4,16 +4,9 @@ import { BookText, CircleAlert, Loader2 } from "lucide-react"
 import { fileExists, readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
 import { countChapterBodyWords } from "@/lib/chapter-word-count"
-import {
-  findChapterFileByNumber,
-  isRichChapterTitle,
-  listSnapshots,
-  loadSnapshot,
-  parseVolumeMeta,
-  resolveChapterTitle,
-  type ChapterSnapshot,
-  type VolumeMeta,
-} from "@/lib/novel"
+import { findChapterFileByNumber, isRichChapterTitle, listSnapshots, loadSnapshot, parseVolumeMeta, resolveChapterTitle } from "@/lib/novel"
+import type { ChapterSnapshot } from "@/lib/novel/chapter"
+import type { VolumeMeta } from "@/lib/novel/director"
 import { searchWiki } from "@/lib/search"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { useWikiStore } from "@/stores/wiki-store"

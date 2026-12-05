@@ -3,20 +3,9 @@ import { useTranslation } from "react-i18next"
 import { Globe2, Loader2 } from "lucide-react"
 import { fileExists } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import {
-  WORLD_LAYERS,
-  loadAssetLibraryArtifact,
-  loadAssetLibrarySnapshot,
-  loadSettingProjection,
-  loadWorldBlueprint,
-  saveWorldBlueprint,
-  validateWorldBlueprint,
-  type WorldBlueprint,
-  type WorldLayer,
-  type WorldValidation,
-  type SettingProjection,
-  type SettingProjectionLoader,
-} from "@/lib/novel"
+import { WORLD_LAYERS, loadAssetLibraryArtifact, loadAssetLibrarySnapshot, loadSettingProjection, loadWorldBlueprint, saveWorldBlueprint, validateWorldBlueprint } from "@/lib/novel"
+import type { WorldBlueprint, WorldLayer, WorldValidation } from "@/lib/novel/canon"
+import type { SettingProjection, SettingProjectionLoader } from "@/lib/novel/control-plane"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
 import {

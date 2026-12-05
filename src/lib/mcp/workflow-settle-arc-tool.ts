@@ -9,27 +9,10 @@
  * 绝不修改正式章节。提交 `bookCompleted=true` 前强制校验 StoryCompass 与完结六项清单（GAP-06）。
  */
 
-import {
-  checkCompleteBookAllowed,
-  collectCompletionChecklistInput,
-  evaluateCompletionChecklist,
-  getChapterVolumes,
-  listScopeFiles,
-  loadOutlineModel,
-  loadSegmentSummaries,
-  loadStoryCompass,
-  recordArcSettlement,
-  saveSegmentSummariesChecked,
-  withProjectLock,
-  type CompleteBookVerdict,
-  type CompletionChecklistItem,
-  type CompletionChecklistResult,
-  type NovelSessionStatus,
-  type OutlineModelLoadResult,
-  type SegmentSummaries,
-  type StoryCompass,
-  type VolumeMeta,
-} from "@/lib/novel"
+import { loadSegmentSummaries, saveSegmentSummariesChecked, type SegmentSummaries } from "@/lib/novel/context"
+import { recordArcSettlement, withProjectLock, type NovelSessionStatus } from "@/lib/novel/control-plane"
+import { checkCompleteBookAllowed, collectCompletionChecklistInput, evaluateCompletionChecklist, getChapterVolumes, loadOutlineModel, loadStoryCompass, type CompleteBookVerdict, type CompletionChecklistItem, type CompletionChecklistResult, type OutlineModelLoadResult, type StoryCompass, type VolumeMeta } from "@/lib/novel/director"
+import { listScopeFiles } from "@/lib/novel/tools"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
 import {

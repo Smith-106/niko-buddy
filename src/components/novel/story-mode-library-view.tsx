@@ -29,13 +29,9 @@
 import { useEffect, useState } from "react"
 import { AlertTriangle, CheckCircle2, Loader2, Lock } from "lucide-react"
 import { ReportPage, ReportSection } from "./report-page"
-import {
-  loadAssetLibraryArtifact,
-  loadAssetLibrarySnapshot,
-  normalizeAdvanceMode,
-  type AdvanceMode,
-  type AssetLibrarySnapshot,
-} from "@/lib/novel"
+import { loadAssetLibraryArtifact, loadAssetLibrarySnapshot, normalizeAdvanceMode } from "@/lib/novel"
+import type { AdvanceMode } from "@/lib/novel/director"
+import type { AssetLibrarySnapshot } from "@/lib/novel/skills"
 import { toErrorMessage } from "@/lib/utils"
 
 /**

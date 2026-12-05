@@ -20,14 +20,9 @@
 import { useEffect, useRef, useState } from "react"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 
-import {
-  createFsRunEventLedgerStoreDeps,
-  loadRunEventLedgerStore,
-  loadTraceSnapshot,
-  type RunEvent,
-  type RunEventLedgerStoreDeps,
-  type TraceEntry,
-} from "@/lib/novel"
+import { createFsRunEventLedgerStoreDeps, loadRunEventLedgerStore, loadTraceSnapshot } from "@/lib/novel"
+import type { TraceEntry } from "@/lib/novel/control-plane"
+import type { RunEvent, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
 import { useActivityStore, type ActivityItem } from "@/stores/activity-store"
 import { toErrorMessage } from "@/lib/utils"
 import { PipelineMotionPanel } from "./pipeline-motion-panel"

@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, waitFor, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import { ChapterSelectionPanel } from "./chapter-selection-panel"
-import type { RecognizedCharacter } from "@/lib/novel"
+import type { RecognizedCharacter } from "@/lib/novel/character"
 
 ;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 

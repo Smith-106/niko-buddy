@@ -3,7 +3,7 @@ import { Root as DialogRoot, Content as DialogContent, Title as DialogTitle } fr
 import { useTranslation } from "react-i18next"
 import { readFile } from "@/commands/fs"
 import { listSnapshotHistory, loadSnapshot, restoreSnapshotHistory, syncSnapshotToMemory, sampleTruthFoldDrift, emitTruthFoldDriftAlarm } from "@/lib/novel"
-import type { ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel"
+import type { ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel/chapter"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { MonacoDiffEditor } from "./monaco-diff-editor"
 import { toErrorMessage } from "@/lib/utils"

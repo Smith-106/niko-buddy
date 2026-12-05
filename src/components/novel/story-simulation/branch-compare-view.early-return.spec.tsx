@@ -16,7 +16,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup } from "@testing-library/react"
 import { fireEvent, render, screen, setupDomGlobals } from "@/test-helpers/component-test-utils"
-import type { SimulationBranch } from "@/lib/novel"
+import type { SimulationBranch } from "@/lib/novel/director"
 import zh from "@/i18n/zh.json"
 
 const t = zh.storySimulation as unknown as Record<string, string>

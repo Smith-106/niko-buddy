@@ -87,13 +87,8 @@ vi.mock("@/commands/fs", () => {
 })
 
 import { resetApprovedToolCalls } from "@/lib/agent/tool-executor"
-import {
-  adoptMainControlDraft,
-  listChapterDrafts,
-  loadNovelSessionStatus,
-  runMainControlAgent,
-  writeDraft,
-} from "@/lib/novel"
+import { listChapterDrafts, writeDraft } from "@/lib/novel/chapter"
+import { adoptMainControlDraft, loadNovelSessionStatus, runMainControlAgent } from "@/lib/novel/control-plane"
 
 const createdDirs: string[] = []
 

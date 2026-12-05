@@ -8,12 +8,7 @@
 //
 // 本文件为纯类型契约，不含运行时逻辑，便于在 vitest 中直接断言。
 
-import type {
-  CanonEdgeFilter,
-  CanonEdgeKind,
-  CanonQueryBatchResponse,
-  RawCanonEdge,
-} from "@/lib/novel"
+import type { CanonEdgeFilter, CanonEdgeKind, CanonQueryBatchResponse, RawCanonEdge } from "@/lib/novel/canon"
 
 export type { CanonEdgeFilter, CanonQueryBatchResponse }
 

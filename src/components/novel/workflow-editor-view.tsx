@@ -21,26 +21,9 @@ import { Textarea } from "@/components/ui/textarea"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toErrorMessage } from "@/lib/utils"
-import {
-  BUILTIN_WORKFLOW_HOOK_IDS,
-  WORKFLOW_SKILL_STAGES,
-  createDefaultWorkflowConfig,
-  createFsRunEventLedgerStoreDeps,
-  groupWorkflowTemplates,
-  listWorkflowTemplateRegistry,
-  loadInteractiveGraph,
-  loadRunEventLedgerStore,
-  loadWorkflowConfig,
-  resetWorkflowConfig,
-  saveWorkflowConfig,
-  type InteractiveStoryGraph,
-  type NovelSkillStage,
-  type RunEventLedger,
-  type WorkflowConfig,
-  type WorkflowConfigInput,
-  type WorkflowTemplateEntry,
-  type WorkflowTemplateGroup,
-} from "@/lib/novel"
+import { loadInteractiveGraph, type InteractiveStoryGraph } from "@/lib/novel/export-kit"
+import { BUILTIN_WORKFLOW_HOOK_IDS, WORKFLOW_SKILL_STAGES, createDefaultWorkflowConfig, createFsRunEventLedgerStoreDeps, groupWorkflowTemplates, listWorkflowTemplateRegistry, loadRunEventLedgerStore, loadWorkflowConfig, resetWorkflowConfig, saveWorkflowConfig, type RunEventLedger, type WorkflowConfig, type WorkflowConfigInput, type WorkflowTemplateEntry, type WorkflowTemplateGroup } from "@/lib/novel/pipeline"
+import type { NovelSkillStage } from "@/lib/novel/skills"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 import type { StageToggleValue, WorkflowDraftForm } from "./workflow-canvas-helpers"
 import { WorkflowDagCanvas } from "./workflow-dag-canvas"

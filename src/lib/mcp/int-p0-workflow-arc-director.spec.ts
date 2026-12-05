@@ -108,19 +108,10 @@ vi.mock("@/lib/search", async (importOriginal) => {
   }
 })
 
-import {
-  createDirectorPipeline,
-  loadDirectorPersisted,
-  loadNovelSessionStatus,
-  loadSegmentSummaries,
-  persistDirectorState,
-  saveDirectorPersisted,
-  saveOutlineModel,
-  saveWorldBlueprint,
-  setCanonMigrationMode,
-  type OutlineModel,
-  type OutlineModelChapter,
-} from "@/lib/novel"
+import { saveWorldBlueprint } from "@/lib/novel/canon"
+import { loadSegmentSummaries } from "@/lib/novel/context"
+import { loadNovelSessionStatus, setCanonMigrationMode } from "@/lib/novel/control-plane"
+import { createDirectorPipeline, loadDirectorPersisted, persistDirectorState, saveDirectorPersisted, saveOutlineModel, type OutlineModel, type OutlineModelChapter } from "@/lib/novel/director"
 import { runWorkflowNext, runWorkflowSettleArc } from "./workflow-draft-tools"
 
 const createdDirs: string[] = []

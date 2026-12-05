@@ -18,7 +18,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { useWikiStore } from "@/stores/wiki-store"
 import { setupDomGlobals, cleanupDomGlobals } from "@/test-helpers/component-test-utils"
-import { WORKFLOW_SKILL_STAGES, createDefaultWorkflowConfig } from "@/lib/novel"
+import { WORKFLOW_SKILL_STAGES, createDefaultWorkflowConfig } from "@/lib/novel/pipeline"
 import {
   DEFAULT_INTERACTIVE_FILM_SAMPLE,
   buildInteractiveFilmFlowGraph,

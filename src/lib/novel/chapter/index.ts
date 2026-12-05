@@ -1,0 +1,46 @@
+// MIT License
+// Copyright (c) 2026 Niko Buddy
+// SPDX-License-Identifier: MIT
+
+/**
+ * novel/chapter 领域公开子入口（显式具名导出，禁止通配符重导出）。
+ */
+
+export { parseOutlineToChapters, unpackOutlineToChapterFiles } from "../outline-chapter-unpack"
+export type { UnpackedOutlineChapter, UnpackOutlineOptions, UnpackOutlineResult } from "../outline-chapter-unpack"
+export { backupChapterFile } from "../chapter-backup"
+export { cleanGeneratedChapterContentForSave, cleanGeneratedChapterContentWithTitle } from "../chapter-content-cleanup"
+export type { CleanedChapterContent } from "../chapter-content-cleanup"
+export { normalizeChapterEditFile } from "../chapter-edit-file"
+export { CHAPTER_IMPORT_EXTENSIONS, collectChapterImportCandidatesFromFolder, extractEpubTextFromBytes, extractPlainTextFromHtml, importChapterFiles, importWholeTxtNovel, previewWholeTxtChapters, runImportedChapterMemoryExtraction } from "../chapter-import"
+export type { ChapterImportCandidate, ImportedChapter, ImportedChapterMemoryProgress, ImportedChapterMemoryResult, WholeTxtChapterImportOptions, WholeTxtChapterImportResult, WholeTxtPreviewResult } from "../chapter-import"
+export { deleteChapterSnapshots, emitTruthFoldDriftAlarm, ingestChapter, listSnapshotHistory, listSnapshots, loadSnapshot, restoreSnapshotHistory, sampleTruthFoldDrift, syncSnapshotToMemory } from "../chapter-ingest"
+export type { ChapterSnapshot, IngestChapterOptions, IngestResult, SnapshotHistoryEntry, PreparedChapterIngest, ValidationWarning } from "../chapter-ingest"
+export { verifyRebuildOutcome } from "../rebuild"
+export type { RebuildSnapshotOutcome, VerifiedRebuildReceipt } from "../rebuild"
+export { isChapterPage, isFinalChapter, normalizeChapterStatus, parseChapterMeta, updateChapterStatus } from "../chapter-meta"
+export type { ChapterStatus, OutlineType } from "../chapter-meta"
+export { chapterMarkdownHasBody, decideChapterSaveStrategy, detectGeneratedTargetChapterNumber } from "../chapter-save-strategy"
+export type { ChapterSaveStrategy } from "../chapter-save-strategy"
+export { extractH1Headings, isBareChapterLabel, isRichChapterTitle, normalizeChapterDocument, parseChapterOrdinal, readFrontmatterTitle, resolveChapterTitle } from "../chapter-typography"
+export type { NormalizeChapterOptions, NormalizeChapterResult } from "../chapter-typography"
+export { DRAFT_FILENAME_SUFFIX, DRAFT_FILENAME_SUFFIXES, detectLastGeneratedChapterNumber, extractChapterNumber, findChapterFileByNumber, flattenMdFiles, getNextChapterNumber, invalidateChapterCache, isDraftChapterFile, readSelectedChapterNumberForFile, resolveTargetChapterNumberForChat } from "../chapter-utils"
+export type { ResolveTargetChapterNumberForChatInput } from "../chapter-utils"
+export { appendChapterWorkspaceSnapshot } from "../chapter-workspace"
+export { DEFAULT_DEEP_CHAPTER_DEPS, runDeepChapterGeneration } from "../deep-chapter-generation"
+export type { DeepChapterDecisionGateKey, DeepChapterGateVerdict, DeepChapterDecisionGates, DeepChapterGenerationCallbacks, DeepChapterGenerationDeps, DeepChapterGenerationInput, DeepChapterGenerationResult, DeepChapterGenerationResumeCheckpoint } from "../deep-chapter-generation"
+export { resolveChapterLengthSpec } from "../deep-chapter-prompts"
+export type { ChapterLengthSpec } from "../deep-chapter-prompts"
+export { acceptChapterDraft, discardChapterDraft, draftNeedsGateReview, externalDraftTargetKey, formalChapterPathForDraft, getDraftGateStatus, isExplicitManualSource, listChapterDrafts, markChapterDraftSaved, readDraftChapterNumber, recordDraftAdoptionGate, resolveChapterDraftAdoptionTarget, writeDraft } from "../draft-manager"
+export type { DraftManagerDeps } from "../draft-manager"
+export { commitAcceptedDeepChapterDraft, buildManagedChapterDocument, finalizeAcceptedChapter, readManagedChapterForWrite } from "../formal-writeback"
+export type { CommitAcceptedDeepChapterDraftInput, FinalizeAcceptedChapterInput } from "../formal-writeback"
+export { mapDecisionGateToRunStatus, recordChapterGateEvidence, buildChapterGateRunEvents, readLatestGateRunGroup } from "../deep-chapter-gate-evidence"
+export type { ChapterGateEvidenceDeps, ChapterGateEvidenceInput, ChapterGateEvidenceResult, GateRunEvidenceGroup, GateRunEvidenceRow } from "../deep-chapter-gate-evidence"
+export { evaluateChapterGates, UNASSESSED_DIMENSION_AI_REVIEW, UNASSESSED_DIMENSION_CHAPTER_CONTRACT } from "../chapter-gate-evaluation"
+export type { EvaluateChapterGatesInput, EvaluateChapterGatesResult } from "../chapter-gate-evaluation"
+export { buildDecisionGates, decideDraftAdoptionGate, emptyDecisionGates } from "../deep-chapter-decision-gates"
+export type { DeepChapterDecisionGate } from "../deep-chapter-decision-gates"
+export { resolveReviewChapterMaxChars } from "../chapter-window"
+export type { IngestSourceBinding } from "../chapter-ingest-commit"
+export { EMOTION_CB_THRESHOLD } from "../deep-chapter-runtime-support"

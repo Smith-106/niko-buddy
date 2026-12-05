@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen } from "@testing-library/react"
 import * as jestDomMatchers from "@testing-library/jest-dom/matchers"
-import type { BookAnalysisLibraryBook } from "@/lib/novel"
+import type { BookAnalysisLibraryBook } from "@/lib/novel/character"
 import { useWikiStore } from "@/stores/wiki-store"
 import { BookAnalysisBookshelfSwitcher } from "./book-analysis-bookshelf-switcher"
 import { BookshelfView } from "./bookshelf-view"

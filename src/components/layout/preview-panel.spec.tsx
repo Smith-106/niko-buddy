@@ -10,7 +10,9 @@ import { cleanup as rtlCleanup, configure } from "@testing-library/react"
 // 全量负载下持久化链变慢：放宽 waitFor 默认超时，避免时序偶发
 configure({ asyncUtilTimeout: 5000 })
 import { render, screen, fireEvent, waitFor, act, setupDomGlobals } from "@/test-helpers/component-test-utils"
-import type { IngestResult, NovelReviewResult, DeAiBatchSummary, DeAiBatchOptions } from "@/lib/novel"
+import type { IngestResult } from "@/lib/novel/chapter"
+import type { DeAiBatchSummary, DeAiBatchOptions } from "@/lib/novel/de-ai"
+import type { NovelReviewResult } from "@/lib/novel/review"
 import type { ChapterBodySelection } from "@/lib/chapter-selection"
 import type { ComponentProps } from "react"
 import type { ChapterDraftDockAdoptAndIngest } from "./chapter-draft-dock"

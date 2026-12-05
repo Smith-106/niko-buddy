@@ -1,10 +1,7 @@
 import type { KeyboardEvent } from "react"
 import { useTranslation } from "react-i18next"
-import {
-  REWORK_EDGES,
-  type MotionNodeProjection,
-  type PipelineMotionProjection,
-} from "@/lib/novel"
+import { REWORK_EDGES } from "@/lib/novel"
+import type { MotionNodeProjection, PipelineMotionProjection } from "@/lib/novel/control-plane"
 import {
   MORPH_BRANCHES,
   REFERENCE_BRANCH_POINT,

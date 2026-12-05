@@ -13,7 +13,7 @@ import {
 import { Button } from "@/components/ui/button"
 import { Label } from "@/components/ui/label"
 import { addOutlineTaskToSourceList, buildOutlineGenerationPrompt, hasOutlineForRefinement, isDraftChapterFile, openGeneratedOutline, OUTLINE_SECTION_GENERATION_CONFIGS, runOutlineGenerationTask, runOutlineRefinementTask, runOutlineIngestTask } from "@/lib/novel"
-import type { OutlineRefinementWriteMode, OutlineSectionGenerationKey } from "@/lib/novel"
+import type { OutlineRefinementWriteMode, OutlineSectionGenerationKey } from "@/lib/novel/director"
 import { useOutlineGenerationStore, type OutlineGenerationState, type OutlineGenerationTask } from "@/stores/outline-generation-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { formatOperationError } from "@/lib/format-operation-error"

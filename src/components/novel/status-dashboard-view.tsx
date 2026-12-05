@@ -47,7 +47,9 @@ import {
   NOVEL_RELATION_LABELS,
   queryCanonEdges,
 } from "@/lib/novel"
-import type { CanonFact, CharacterState, ForeshadowingStore } from "@/lib/novel"
+import type { CanonFact } from "@/lib/novel/canon"
+import type { CharacterState } from "@/lib/novel/character"
+import type { ForeshadowingStore } from "@/lib/novel/memory"
 import { isTauri } from "@/lib/platform"
 
 /** Q2 已验证计数类型（十类，见文件头 provenance）。 */

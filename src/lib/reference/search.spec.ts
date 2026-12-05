@@ -41,7 +41,7 @@ vi.mock("./providers", () => ({
   ]),
 }))
 
-import { novelMixedSearch } from "@/lib/novel"
+import { novelMixedSearch } from "@/lib/novel/context"
 
 function makeRef(name: string, kind: "character" | "setting" | "chapter" = "character"): ResolvedReference {
   return {

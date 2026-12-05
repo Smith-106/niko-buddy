@@ -3,8 +3,8 @@ import { describe, it, expect, vi, beforeEach } from "vitest"
 import { render, screen, fireEvent } from "@/test-helpers/component-test-utils"
 import { cleanup } from "@testing-library/react"
 import { DirectorPanel } from "./director-panel"
-import { createDirectorPipeline, advanceDirectorPhase } from "@/lib/novel"
-import type { PhaseGateInput } from "@/lib/novel"
+import { createDirectorPipeline, advanceDirectorPhase } from "@/lib/novel/director"
+import type { PhaseGateInput } from "@/lib/novel/director"
 
 vi.mock("react-i18next", () => ({
   initReactI18next: { type: "3rdParty", init: () => {} },

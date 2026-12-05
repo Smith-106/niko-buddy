@@ -6,7 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, within } from "@testing-library/react"
 import { render, screen, waitFor } from "@/test-helpers/component-test-utils"
-import type { TimelineEntry } from "@/lib/novel"
+import type { TimelineEntry } from "@/lib/novel/memory"
 
 const tMock = vi.hoisted(() => ({
   t: vi.fn((key: string, opts?: Record<string, unknown>) => (opts ? `${key}::${JSON.stringify(opts)}` : key)),

@@ -9,14 +9,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { readFile } from "@/commands/fs"
-import {
-  appendRunEvents,
-  createRunEventLedger,
-  findChapterFileByNumber,
-  loadRunEventLedgerStore,
-  type RunEventInput,
-  type RunEventLedgerStoreDeps,
-} from "@/lib/novel"
+import { appendRunEvents, createRunEventLedger, findChapterFileByNumber, loadRunEventLedgerStore } from "@/lib/novel"
+import type { RunEventInput, RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
 import { useReviewStore, type NovelReviewEntry, type ReviewItem } from "@/stores/review-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { FollowupCenterView } from "./followup-center-view"

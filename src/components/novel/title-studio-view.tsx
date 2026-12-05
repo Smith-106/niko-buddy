@@ -22,13 +22,9 @@
 
 import { useEffect, useState } from "react"
 import { ReportPage, ReportSection } from "./report-page"
-import {
-  forgeTitles,
-  loadAssetLibraryArtifact,
-  TITLE_SEED_ENTRY_SCHEMA,
-  type TitleForgeReport,
-  type TitleSeedEntry,
-} from "@/lib/novel"
+import { forgeTitles, loadAssetLibraryArtifact, TITLE_SEED_ENTRY_SCHEMA } from "@/lib/novel"
+import type { TitleForgeReport } from "@/lib/novel/director"
+import type { TitleSeedEntry } from "@/lib/novel/skills"
 import { toErrorMessage } from "@/lib/utils"
 
 export interface TitleStudioViewProps {

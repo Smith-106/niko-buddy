@@ -19,7 +19,7 @@ import {
   waitFor,
 } from "@/test-helpers/component-test-utils"
 import { CanonRevisionViewer, groupByRecordedRevision } from "./canon-revision-viewer"
-import type { CanonFact } from "@/lib/novel"
+import type { CanonFact } from "@/lib/novel/canon"
 
 // ── module mocks ──────────────────────────────────────────────────
 const getCanonRevisionMock = vi.hoisted(() => vi.fn())

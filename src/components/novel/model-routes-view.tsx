@@ -19,7 +19,7 @@ import { useTranslation } from "react-i18next"
 import { Cpu, Settings2, Users } from "lucide-react"
 import { ReportCallout, ReportPage, ReportSection } from "./report-page"
 import { Button } from "@/components/ui/button"
-import { NOVEL_ROLE_TEMPERATURES, resolveNovelModel, type NovelTaskType } from "@/lib/novel"
+import { NOVEL_ROLE_TEMPERATURES, resolveNovelModel, type NovelTaskType } from "@/lib/novel/tools"
 import {
   useWikiStore,
   type LlmConfig,

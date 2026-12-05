@@ -46,7 +46,7 @@ vi.mock("@tauri-apps/api/path", () => ({
 
 import { DeAiSkillEditor } from "./de-ai-skill-editor"
 import defaultDeAiSkill from "../../../skills/de-ai-writing/SKILL.md?raw"
-import { TIERED_DEAI_TABLE } from "@/lib/novel"
+import { TIERED_DEAI_TABLE } from "@/lib/novel/de-ai"
 
 const DEFAULT_RULE_TEXT = defaultDeAiSkill.trim().replace(/\r/g, "")
 

@@ -20,19 +20,10 @@
  */
 
 import { useEffect, useState } from "react"
-import {
-  buildDashboardEvidenceSnapshot,
-  createDefaultNovelProjectMeta,
-  createFsRunEventLedgerStoreDeps,
-  inspectNovelProjectMeta,
-  loadRunEventLedgerStore,
-  runProjectDoctor,
-  saveNovelProjectMeta,
-  type DoctorReport,
-  type EvidenceSnapshot,
-  type NovelProjectMeta,
-  type NovelProjectMetaState,
-} from "@/lib/novel"
+import { createDefaultNovelProjectMeta, inspectNovelProjectMeta, saveNovelProjectMeta, type NovelProjectMeta, type NovelProjectMetaState } from "@/lib/novel/control-plane"
+import { buildDashboardEvidenceSnapshot, runProjectDoctor, type DoctorReport } from "@/lib/novel/governance"
+import type { EvidenceSnapshot } from "@/lib/novel/memory"
+import { createFsRunEventLedgerStoreDeps, loadRunEventLedgerStore } from "@/lib/novel/pipeline"
 import { cn, toErrorMessage } from "@/lib/utils"
 import { useWikiStore } from "@/stores/wiki-store"
 import {

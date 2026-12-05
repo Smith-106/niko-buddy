@@ -6,13 +6,8 @@ import { SimulationReportView } from "./simulation-report-view"
 import { useStorySimulationStore } from "@/stores/story-simulation-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import * as novelModule from "@/lib/novel"
-import type {
-  SimulationReport,
-  StoryBranch,
-  StoryFramework,
-  TimelineEvent,
-} from "@/lib/novel"
-import type { AgentActionType, CharacterAnalysis } from "@/lib/novel"
+import type { SimulationReport, StoryBranch, StoryFramework, TimelineEvent } from "@/lib/novel/director"
+import type { AgentActionType, CharacterAnalysis } from "@/lib/novel/director"
 import zh from "@/i18n/zh.json"
 
 const t = zh.storySimulation as unknown as Record<string, string>

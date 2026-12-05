@@ -21,7 +21,7 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { CanonEditor } from "./canon-editor"
 import type { CanonEdge, CanonQueryBatchResponse } from "./canon-types"
-import type { RawCanonEdge } from "@/lib/novel"
+import type { RawCanonEdge } from "@/lib/novel/canon"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import {
   buildSupersedeRequestForCorrection,

@@ -20,23 +20,9 @@
 
 import { readFile } from "@/commands/fs"
 import { parseFrontmatter } from "@/lib/frontmatter"
-import {
-  DEFAULT_SKILL_PRIORITY,
-  USER_SKILL_CONFIG_FILE,
-  ensureBuiltinSkills,
-  getAllDeAiSkills,
-  normalizeDeAiSkillConfig,
-  normalizeUserSkillConfig,
-  resolveSkillReference,
-  resolveTaskSkillNames,
-  type DeAiSkill,
-  type DeAiSkillConfig,
-  type SkillKind,
-  type SkillMode,
-  type SkillStage,
-  type UserSkill,
-  type UserSkillConfig,
-} from "@/lib/novel"
+import { getAllDeAiSkills, normalizeDeAiSkillConfig, type DeAiSkill, type DeAiSkillConfig } from "@/lib/novel/de-ai"
+import { resolveTaskSkillNames } from "@/lib/novel/pipeline"
+import { DEFAULT_SKILL_PRIORITY, USER_SKILL_CONFIG_FILE, ensureBuiltinSkills, normalizeUserSkillConfig, resolveSkillReference, type SkillKind, type SkillMode, type SkillStage, type UserSkill, type UserSkillConfig } from "@/lib/novel/skills"
 import { isPathInside, normalizePath } from "@/lib/path-utils"
 import { useWikiStore, type NovelConfig, type TaskPromptKey } from "@/stores/wiki-store"
 

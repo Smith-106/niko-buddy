@@ -25,7 +25,7 @@
  *
  * MIT License — independently implemented.
  */
-import type { ContextPack, ContextPackRuntimeDiagnostics } from "@/lib/novel"
+import type { ContextPack, ContextPackRuntimeDiagnostics } from "@/lib/novel/context"
 import type { ContextUsage } from "@/lib/context-usage"
 import { FileText } from "lucide-react"
 import { useTranslation } from "react-i18next"

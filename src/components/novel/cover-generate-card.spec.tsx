@@ -1,13 +1,9 @@
 /** @vitest-environment jsdom */
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
-import {
-  VISUAL_APPLIES_TO,
-  computePromptTemplateHash,
-  loadRunEventLedgerStore,
-  type PromptArtifact,
-  type RunEventLedgerStoreDeps,
-} from "@/lib/novel"
+import { loadRunEventLedgerStore, type RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
+import { computePromptTemplateHash, type PromptArtifact } from "@/lib/novel/skills"
+import { VISUAL_APPLIES_TO } from "@/lib/novel/tools"
 import { logger } from "@/lib/utils"
 import { CoverGenerateCard } from "./cover-generate-card"
 

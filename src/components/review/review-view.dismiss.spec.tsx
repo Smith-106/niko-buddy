@@ -1,7 +1,7 @@
 import { renderToStaticMarkup } from "react-dom/server"
 import { describe, expect, it, vi } from "vitest"
 import { ReviewView } from "./review-view"
-import type { NovelReviewResult } from "@/lib/novel"
+import type { NovelReviewResult } from "@/lib/novel/review"
 
 // PAT-G2 mock mirror: vi.mock @/commands/fs factory 须 mirror 全 export
 // (readFile/writeFileAtomic/createDirectory/fileExists)。漏 export →

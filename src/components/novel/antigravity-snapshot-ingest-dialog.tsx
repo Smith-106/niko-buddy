@@ -34,15 +34,8 @@ import {
   Sparkles,
   X,
 } from "lucide-react"
-import {
-  buildInteractiveIngestPrompt,
-  commitInteractiveChapterSnapshot,
-  isDraftChapterFile,
-  parseChapterOrdinal,
-  prepareInteractiveChapterSnapshot,
-  type CommitInteractiveSnapshotResult,
-  type PreparedInteractiveChapterSnapshot,
-} from "@/lib/novel"
+import { buildInteractiveIngestPrompt, commitInteractiveChapterSnapshot, isDraftChapterFile, parseChapterOrdinal, prepareInteractiveChapterSnapshot } from "@/lib/novel"
+import type { CommitInteractiveSnapshotResult, PreparedInteractiveChapterSnapshot } from "@/lib/novel/memory"
 import type { FileNode } from "@/types/wiki"
 
 export interface FormalChapterCandidate {

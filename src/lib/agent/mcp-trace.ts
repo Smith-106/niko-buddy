@@ -1,5 +1,5 @@
 import type { AgentToolEvent } from "./types"
-import type { NovelTaskIntent } from "@/lib/novel"
+import type { NovelTaskIntent } from "@/lib/novel/pipeline"
 import type { ContextTrace, TraceMcpCall } from "./context-trace"
 
 function createFallbackContextInfo(mcpCalls: TraceMcpCall[]): NonNullable<ContextTrace["contextInfo"]> {

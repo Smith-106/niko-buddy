@@ -6,8 +6,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
-import { appendRunEvents, createRunEventLedger, type RunEventInput } from "@/lib/novel"
-import type { RunEventLedgerStoreDeps } from "@/lib/novel"
+import { appendRunEvents, createRunEventLedger, type RunEventInput } from "@/lib/novel/pipeline"
+import type { RunEventLedgerStoreDeps } from "@/lib/novel/pipeline"
 import { EvidenceDashboardSection } from "./evidence-dashboard-section"
 
 const TS = "2026-09-16T00:00:00.000Z"

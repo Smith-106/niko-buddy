@@ -9,8 +9,8 @@
  */
 
 import type { UserMemoryStore, ReviewCalibration } from "./types"
-import { CALIBRATED_DIMENSION_WEIGHTS, CALIBRATED_SEVERITY_DEDUCTION } from "@/lib/novel"
-import type { ReviewScoringOptions } from "@/lib/novel"
+import { CALIBRATED_DIMENSION_WEIGHTS, CALIBRATED_SEVERITY_DEDUCTION } from "@/lib/novel/review"
+import type { ReviewScoringOptions } from "@/lib/novel/review"
 import { getPreferences } from "./store"
 
 /** 审查维度 key 集合（与 review-scoring DIMENSION_WEIGHTS 同步） */

@@ -5,7 +5,7 @@
 import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, describe, expect, it } from "vitest"
 
-import { projectAgentCapabilityMatrix } from "@/lib/novel"
+import { projectAgentCapabilityMatrix } from "@/lib/novel/tools"
 
 import { AgentCapabilityMatrixPanel } from "./agent-capability-matrix-panel"
 

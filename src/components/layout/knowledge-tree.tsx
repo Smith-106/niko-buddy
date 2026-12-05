@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogDescription, DialogTitle } from "@/compone
 import { useWikiStore } from "@/stores/wiki-store"
 import { deleteFile, fileExists, listDirectory, readFile, writeFileAtomic, openFileLocation, copyFile } from "@/commands/fs"
 import { getFileName, normalizePath } from "@/lib/path-utils"
-import { getNextChapterNumber, invalidateChapterCache } from "@/lib/novel"
+import { getNextChapterNumber, invalidateChapterCache } from "@/lib/novel/chapter"
 import { toErrorMessage } from "@/lib/utils"
 import { moveFileToTrash } from "@/lib/trash"
 import { syncWikiFtsAfterDelete, syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"

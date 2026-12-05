@@ -14,7 +14,7 @@
  */
 
 import { z } from "zod"
-import type { RetrievalTraceEntry } from "@/lib/novel"
+import type { RetrievalTraceEntry } from "@/lib/novel/context"
 
 /** rerank 触发证据的 trace 通道名（retrieval-trace 消费；唯一字面量）。 */
 export const RERANK_TRIGGER_CHANNEL = "rerank-trigger" as const

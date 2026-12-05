@@ -9,8 +9,8 @@ import {
 } from "./rules-weight"
 import { createDefaultStore, createPreference } from "./types"
 import type { UserMemoryStore, DeAiWeights } from "./types"
-import { DE_AI_STRUCTURED_RULES, filterRulesBySeverity } from "@/lib/novel"
-import type { DeAiSeverity } from "@/lib/novel"
+import { DE_AI_STRUCTURED_RULES, filterRulesBySeverity } from "@/lib/novel/de-ai"
+import type { DeAiSeverity } from "@/lib/novel/de-ai"
 
 function makeStoreWithPrefs(prefs: Array<{ key: string; value: string; category?: string }>): UserMemoryStore {
   const store = createDefaultStore()
