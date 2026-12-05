@@ -3,11 +3,14 @@
 import { act } from "react"
 import { createElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useWikiStore } from "@/stores/wiki-store"
 import { WritingSkillLibrarySidebarPanel } from "./writing-skill-sidebar-panel"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+let confirmMock = vi.fn(() => true)
+
+;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
 const dialogOpenMock = vi.hoisted(() => vi.fn())
 
@@ -152,7 +155,12 @@ beforeEach(() => {
     if (String(path).includes("writing-skills.json")) savedConfigContent = content
   })
   useWikiStore.getState().setProject({ id: "p1", name: "测试项目", path: "C:/project" })
-  vi.spyOn(window, "confirm").mockReturnValue(true)
+  confirmMock = vi.fn(() => true)
+  setConfirmDialogHandler(() => confirmMock())
+})
+
+afterEach(() => {
+  resetConfirmDialogForTests()
 })
 
 /**
@@ -240,7 +248,7 @@ describe("writing-skill-sidebar-panel branch coverage", () => {
     const { container, root } = await renderPanel()
     ;(useWikiStore.getState() as unknown as { setWritingSkillLibraryDraftDirty: (v: boolean) => void }).setWritingSkillLibraryDraftDirty(true)
     const mod = await import("@/stores/wiki-store")
-    const confirmSpy = vi.spyOn(mod, "confirmDiscardSkillLibraryDraft").mockReturnValue(true)
+    const confirmSpy = vi.spyOn(mod, "confirmDiscardSkillLibraryDraft").mockResolvedValue(true)
     try {
       await click(findButton(container, "三翻四抖"))
       expect(useWikiStore.getState().writingSkillLibraryDraftDirty).toBe(false)
@@ -287,8 +295,7 @@ describe("writing-skill-sidebar-panel branch coverage", () => {
     })
     await flushEffects()
     // 删除：换一行（正文行正处编辑态）hover 出删除按钮 → 早退，confirm 未调用
-    const confirmSpy = vi.mocked(window.confirm)
-    confirmSpy.mockClear()
+    confirmMock.mockClear()
     const outlineBtn = findButton(container, "大纲")
     expect(outlineBtn).not.toBeNull()
     const rowAfter = outlineBtn?.closest("div.group") as HTMLElement | null
@@ -299,7 +306,7 @@ describe("writing-skill-sidebar-panel branch coverage", () => {
     expect(rowAfter?.querySelector('button[aria-label="删除"]')).not.toBeNull()
     await click(rowAfter?.querySelector('button[aria-label="删除"]') as HTMLButtonElement)
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
-    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(confirmMock).not.toHaveBeenCalled()
     unmountPanel(root, container)
   })
 
@@ -361,8 +368,7 @@ describe("writing-skill-sidebar-panel branch coverage", () => {
     useWikiStore.getState().setProject(null)
     await flushEffects()
     writeFileAtomicMock.mockClear()
-    const confirmSpy = vi.mocked(window.confirm)
-    confirmSpy.mockClear()
+    confirmMock.mockClear()
     // 新建分类：先打开输入框再确认
     await click(findButton(container, "新建分类"))
     const input = container.querySelector<HTMLInputElement>('input[type="text"]')
@@ -378,13 +384,13 @@ describe("writing-skill-sidebar-panel branch coverage", () => {
       await flushEffects()
     }
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
-    expect(confirmSpy).not.toHaveBeenCalled()
+    expect(confirmMock).not.toHaveBeenCalled()
     unmountPanel(root, container)
   })
 
   it("取消删除分类时保留原分类（240 真支）", async () => {
     const { container, root } = await renderPanel()
-    vi.mocked(window.confirm).mockReturnValueOnce(false)
+    confirmMock.mockReturnValueOnce(false)
     // hover 出删除按钮：直接调用删除流程需先找到分类行；用 DOM 触发 mouseenter 再点删除
     const plotBtn = findButton(container, "情节")
     expect(plotBtn).not.toBeNull()
@@ -408,8 +414,8 @@ describe("writing-skill-sidebar-panel branch coverage", () => {
   })
 
   it("删除非选中分类时选中态不变（244 假支）", async () => {
-    vi.mocked(window.confirm).mockReset()
-    vi.mocked(window.confirm).mockReturnValue(true)
+    confirmMock.mockReset()
+    confirmMock.mockReturnValue(true)
     const { container, root } = await renderPanel()
     // 默认选中 all：hover 首个分类让删除按钮现身，但不选中它 → 删非选中
     const plotBtn = findButton(container, "情节")

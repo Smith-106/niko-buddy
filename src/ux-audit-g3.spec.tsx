@@ -100,27 +100,27 @@ afterEach(() => {
 })
 
 describe("G3-F1 审稿 delete: 分支删除确认", () => {
-  it("delete: 分支先 window.confirm 才调 deleteFile", () => {
+  it("delete: 分支先 requestConfirm 才调 deleteFile", () => {
     const src = readSrc("src/components/review/review-view.tsx")
     const branch = src.indexOf('action.startsWith("delete:")')
     expect(branch).toBeGreaterThan(-1)
     const window_ = src.slice(branch, branch + 1200)
-    expect(window_).toContain("window.confirm")
-    expect(window_.indexOf("window.confirm")).toBeLessThan(window_.indexOf("deleteFile"))
+    expect(window_).toContain("requestConfirm")
+    expect(window_.indexOf("requestConfirm")).toBeLessThan(window_.indexOf("deleteFile"))
   })
 })
 
 describe("G3-F2 回收站永久删除确认", () => {
-  it("单删与清空均先 window.confirm，且危险按钮走 i18n", () => {
+  it("单删与清空均先 requestConfirm，且危险按钮走 i18n", () => {
     const src = readSrc("src/components/layout/trash-panel.tsx")
     expect(src).toContain("trash.permanentDeleteConfirm")
     expect(src).toContain("trash.emptyTrashConfirm")
     expect(src).toContain("trash.emptyTrash")
     // 确认在删除调用之前
     const single = src.indexOf("handlePermanentDelete")
-    expect(src.slice(single, single + 1500)).toContain("window.confirm")
+    expect(src.slice(single, single + 1500)).toContain("requestConfirm")
     const all = src.indexOf("handleDeleteAll")
-    expect(src.slice(all, all + 1500)).toContain("window.confirm")
+    expect(src.slice(all, all + 1500)).toContain("requestConfirm")
   })
 })
 

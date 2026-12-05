@@ -25,6 +25,7 @@ import { KnowledgeTreeNodes } from "./knowledge-tree-nodes"
 import { BatchDuplicateConflictCard, CreateContextMenu, PageContextMenu } from "./knowledge-tree-menus"
 import { useImportProgressStore } from "@/stores/import-progress-store"
 import { toast } from "@/lib/toast"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import { discardBatchExtractionDrafts, getBatchExtractQueue, resetCorruptBatchExtractionDrafts, restoreBatchExtractQueue, setAsideUncertainBatchDrafts } from "./sidebar-panel-import"
 import type { BatchExtractQueueState } from "@/lib/novel/snapshot-scanner"
 
@@ -367,7 +368,7 @@ export function KnowledgeTree({
     const mdFiles = flattenMdFiles([folderNode]).map((file) => normalizePath(file.path))
     const folderName = folderNode.name
     const fileKind = filterType === "chapter" ? "chapter" : "outline"
-    const confirmed = window.confirm(
+    const confirmed = await requestConfirm(
       mdFiles.length > 0
         ? t("knowledgeTree.deleteFolderConfirm", { name: folderName, count: mdFiles.length })
         : t("knowledgeTree.deleteEmptyFolderConfirm", { name: folderName }),

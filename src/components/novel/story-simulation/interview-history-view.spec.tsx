@@ -13,7 +13,14 @@ import {
   loadSimulationResults,
 } from "@/lib/novel"
 import type { NovelAgent, SavedInterview } from "@/lib/novel"
+import {
+  resetConfirmDialogForTests,
+  setConfirmDialogHandler,
+  type ConfirmDialogOptions,
+} from "@/lib/confirm-dialog"
 import zh from "@/i18n/zh.json"
+
+const confirmMock = vi.fn((_opts: ConfirmDialogOptions) => true)
 
 vi.mock("@/lib/novel", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel")>()
@@ -75,12 +82,14 @@ function showWith(interviews: SavedInterview[], extra: Record<string, unknown> =
 
 beforeEach(() => {
   vi.clearAllMocks()
-  vi.spyOn(window, "confirm").mockReturnValue(true)
+  confirmMock.mockReset().mockReturnValue(true)
+  setConfirmDialogHandler(confirmMock)
   vi.spyOn(console, "error").mockImplementation(() => {})
 })
 
 afterEach(() => {
   cleanup()
+  resetConfirmDialogForTests()
   useStorySimulationStore.getState().setError(null)
   vi.restoreAllMocks()
   useStorySimulationStore.setState({
@@ -250,15 +259,19 @@ describe("InterviewHistoryView 详情视图", () => {
 
 describe("InterviewHistoryView 删除", () => {
   it("confirm 取消时不删除", async () => {
-    vi.mocked(window.confirm).mockReturnValue(false)
+    confirmMock.mockReturnValue(false)
     vi.mocked(loadInterviews).mockResolvedValue([])
     const iv = makeInterview()
     showWith([], { viewingInterview: iv })
     render(<InterviewHistoryView />)
     // 详情视图中的删除按钮
     fireEvent.click(screen.getByText(T.delete))
-    expect(vi.mocked(window.confirm)).toHaveBeenCalledWith(
-      T.deleteInterviewConfirm.replace("{{name}}", "寨主"),
+    await waitFor(() =>
+      expect(confirmMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          message: T.deleteInterviewConfirm.replace("{{name}}", "寨主"),
+        }),
+      ),
     )
     expect(vi.mocked(deleteInterview)).not.toHaveBeenCalled()
     expect(useStorySimulationStore.getState().viewingInterview).not.toBeNull()

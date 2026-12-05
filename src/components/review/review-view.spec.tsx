@@ -4,6 +4,9 @@ import { act, fireEvent, render, screen, waitFor, within, userEvent, setupDomGlo
 import { cleanup } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ReviewView } from "./review-view"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
+
+const confirmMock = vi.fn(() => true)
 import type { NovelReviewEntry, ReviewItem } from "@/stores/review-store"
 import type { NovelReviewResult, GenerationHistoryEntry, CognitionState } from "@/lib/novel"
 import type { NovelReviewActionItem } from "@/lib/novel-review-action-items"
@@ -449,11 +452,13 @@ beforeEach(() => {
   mocks.buildVisibleNovelReviewActionItems.mockReturnValue([])
   mocks.buildVisibleNovelReviewActionItemsForScoreDimensions.mockReturnValue([])
   mocks.buildVisibleNovelReviewActionItemsForDimensionResults.mockReturnValue([])
-  ;(globalThis as unknown as { confirm: () => boolean }).confirm = vi.fn(() => true)
+  confirmMock.mockReset().mockReturnValue(true)
+  setConfirmDialogHandler(confirmMock)
   setupDomGlobals()
 })
 
 afterEach(() => {
+  resetConfirmDialogForTests()
   vi.restoreAllMocks()
   cleanup()
 })
@@ -1550,13 +1555,14 @@ describe("ReviewView — 审稿历史", () => {
 
   it("删除 confirm=false → 不删除; 空结果 → emptyResult", async () => {
     mocks.listGenerationHistory.mockResolvedValue([makeHistoryEntry({ id: "h2", results: [] })])
-    ;(globalThis as unknown as { confirm: () => boolean }).confirm = vi.fn(() => false)
+    confirmMock.mockReturnValue(false)
     renderView()
     // 历史异步加载, 需 waitFor
     await waitFor(() => expect(screen.getByText("第8章审稿")).toBeInTheDocument())
     fireEvent.click(screen.getByText("第8章审稿"))
     expect(screen.getByText("novel.history.emptyResult")).toBeInTheDocument()
     fireEvent.click(screen.getByLabelText("novel.history.delete"))
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(mocks.deleteGenerationHistoryEntry).not.toHaveBeenCalled())
   })
 
@@ -2135,7 +2141,10 @@ describe("ReviewView — 严重度筛选与批量采纳（reviewCenter coreIssue
   }
 
   function confirmOnce(value: boolean) {
-    return vi.spyOn(window, "confirm").mockReturnValue(value)
+    confirmMock.mockReturnValue(value)
+    return {
+      mockRestore: () => confirmMock.mockReturnValue(true),
+    }
   }
 
   it("严重度筛选：默认全部，切 warning 只留 warning 条目", () => {
@@ -2162,14 +2171,14 @@ describe("ReviewView — 严重度筛选与批量采纳（reviewCenter coreIssue
     expect(screen.queryByText("警告问题")).not.toBeInTheDocument()
   })
 
-  it("批量采纳：confirm 后逐条 resolve 并出现撤销入口", () => {
+  it("批量采纳：confirm 后逐条 resolve 并出现撤销入口", async () => {
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([])
     mocks.reviewItems = [makeReviewItem({ id: "b1" }), makeReviewItem({ id: "b2" })]
     const spy = confirmOnce(true)
     try {
       renderView()
       fireEvent.click(screen.getByTestId("review-batch-accept"))
-      expect(mocks.resolveItem).toHaveBeenCalledWith("b1", "batch-accept")
+      await waitFor(() => expect(mocks.resolveItem).toHaveBeenCalledWith("b1", "batch-accept"))
       expect(mocks.resolveItem).toHaveBeenCalledWith("b2", "batch-accept")
       expect(screen.getByTestId("review-batch-undo")).toBeInTheDocument()
     } finally {
@@ -2177,13 +2186,14 @@ describe("ReviewView — 严重度筛选与批量采纳（reviewCenter coreIssue
     }
   })
 
-  it("批量采纳：拒绝确认则不处理且无撤销入口", () => {
+  it("批量采纳：拒绝确认则不处理且无撤销入口", async () => {
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([])
     mocks.reviewItems = [makeReviewItem({ id: "b1" })]
     const spy = confirmOnce(false)
     try {
       renderView()
       fireEvent.click(screen.getByTestId("review-batch-accept"))
+      await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
       expect(mocks.resolveItem).not.toHaveBeenCalled()
       expect(screen.queryByTestId("review-batch-undo")).not.toBeInTheDocument()
     } finally {
@@ -2191,7 +2201,7 @@ describe("ReviewView — 严重度筛选与批量采纳（reviewCenter coreIssue
     }
   })
 
-  it("撤销：仅回滚 batch-accept 标记条目，逐条处理的不动", () => {
+  it("撤销：仅回滚 batch-accept 标记条目，逐条处理的不动", async () => {
     mocks.buildVisibleNovelReviewActionItems.mockReturnValue([])
     mocks.reviewItems = [
       makeReviewItem({ id: "b1" }),
@@ -2202,6 +2212,7 @@ describe("ReviewView — 严重度筛选与批量采纳（reviewCenter coreIssue
     try {
       const view = renderView()
       fireEvent.click(screen.getByTestId("review-batch-accept"))
+      await waitFor(() => expect(mocks.resolveItem).toHaveBeenCalledWith("b2", "batch-accept"))
       mocks.reviewItems = [
         makeReviewItem({ id: "b1", resolved: true, resolvedAction: "batch-accept" }),
         makeReviewItem({ id: "b2", resolved: true, resolvedAction: "batch-accept" }),

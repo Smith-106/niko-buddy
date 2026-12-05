@@ -3,9 +3,10 @@
 import { act } from "react"
 import { createElement } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useWikiStore } from "@/stores/wiki-store"
 import { WritingSkillLibrarySidebarPanel } from "./writing-skill-sidebar-panel"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -224,7 +225,11 @@ beforeEach(() => {
   useWikiStore.getState().setProject({ id: "p1", name: "测试项目", path: "C:/project" })
   ;(useWikiStore.getState() as unknown as { setWritingSkillLibraryDraftDirty: (v: boolean) => void }).setWritingSkillLibraryDraftDirty(false)
   ;(useWikiStore.getState() as unknown as { setSelectedWritingSkillLibrarySkillId: (v: string | null) => void }).setSelectedWritingSkillLibrarySkillId(null)
-  vi.spyOn(window, "confirm").mockReturnValue(true)
+  setConfirmDialogHandler(() => true)
+})
+
+afterEach(() => {
+  resetConfirmDialogForTests()
 })
 
 describe("WritingSkillLibrarySidebarPanel 渲染与加载", () => {
@@ -411,7 +416,7 @@ describe("选择、新建与草稿门控", () => {
 
   it("草稿脏时拒绝确认则不切换技能", async () => {
     ;(useWikiStore.getState() as unknown as { setWritingSkillLibraryDraftDirty: (v: boolean) => void }).setWritingSkillLibraryDraftDirty(true)
-    vi.spyOn(window, "confirm").mockReturnValue(false)
+    setConfirmDialogHandler(() => false)
     const { container, root } = await renderPanel()
     await click(findButton(container, "伏笔检查"))
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
@@ -421,7 +426,7 @@ describe("选择、新建与草稿门控", () => {
 
   it("草稿脏时确认后切换并清脏", async () => {
     ;(useWikiStore.getState() as unknown as { setWritingSkillLibraryDraftDirty: (v: boolean) => void }).setWritingSkillLibraryDraftDirty(true)
-    vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const { container, root } = await renderPanel()
     await click(findButton(container, "伏笔检查"))
     expect(writeFileAtomicMock).toHaveBeenCalled()
@@ -431,7 +436,8 @@ describe("选择、新建与草稿门控", () => {
 
   it("草稿脏时新建技能同样受确认门控", async () => {
     ;(useWikiStore.getState() as unknown as { setWritingSkillLibraryDraftDirty: (v: boolean) => void }).setWritingSkillLibraryDraftDirty(true)
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirm = vi.fn(() => false)
+    setConfirmDialogHandler(confirm)
     const { container, root } = await renderPanel()
     await click(findButton(container, "新建技能"))
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
@@ -444,7 +450,8 @@ describe("选择、新建与草稿门控", () => {
 
   it("草稿脏时开关技能同样受确认门控", async () => {
     ;(useWikiStore.getState() as unknown as { setWritingSkillLibraryDraftDirty: (v: boolean) => void }).setWritingSkillLibraryDraftDirty(true)
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirm = vi.fn(() => false)
+    setConfirmDialogHandler(confirm)
     const { container, root } = await renderPanel()
     await toggleCheckbox(checkboxForSkill(container, "伏笔检查"))
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
@@ -456,7 +463,8 @@ describe("选择、新建与草稿门控", () => {
 
   it("草稿脏时导入同样受确认门控", async () => {
     ;(useWikiStore.getState() as unknown as { setWritingSkillLibraryDraftDirty: (v: boolean) => void }).setWritingSkillLibraryDraftDirty(true)
-    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirm = vi.fn(() => false)
+    setConfirmDialogHandler(confirm)
     dialogOpenMock.mockResolvedValue("D:/tmp/笔记.md")
     importFileContent = "外链规则正文"
     const { container, root } = await renderPanel()
@@ -698,7 +706,7 @@ describe("分类管理", () => {
   })
 
   it("删除分类时取消则保留", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(false)
+    setConfirmDialogHandler(() => false)
     const { container, root } = await renderPanel()
     await click(findButton(container, "情节"))
     await click(container.querySelector('button[aria-label="删除"]') as HTMLElement)
@@ -708,7 +716,7 @@ describe("分类管理", () => {
   })
 
   it("删除选中的分类后回到全部", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const { container, root } = await renderPanel()
     await click(findButton(container, "情节"))
     expect(container.textContent).not.toContain("伏笔检查")

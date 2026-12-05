@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { FavoriteListView } from "./favorite-list-view"
 import type { FavoriteSkillEntry } from "@/lib/novel"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 const mocks = vi.hoisted(() => ({
   favorites: [] as FavoriteSkillEntry[],
@@ -98,11 +99,12 @@ beforeEach(() => {
   vi.clearAllMocks()
   mocks.confirmResult = true
   seed([], false, null)
-  window.confirm = (() => mocks.confirmResult) as typeof window.confirm
+  setConfirmDialogHandler(() => mocks.confirmResult)
 })
 
 afterEach(() => {
   cleanup()
+  resetConfirmDialogForTests()
 })
 
 describe("FavoriteListView", () => {

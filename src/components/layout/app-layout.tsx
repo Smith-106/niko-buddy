@@ -21,6 +21,7 @@ import { CommandPalette } from "./command-palette"
 import { useTranslation } from "react-i18next"
 import { AlertTriangle, HelpCircle, X } from "lucide-react"
 import { useAntigravityAcpStore } from "@/stores/antigravity-acp-store"
+import { useFocusTrap } from "@/hooks/use-focus-trap"
 import {
   useUnsavedCloseGuard,
   useUnsavedRegistryDirty,
@@ -107,10 +108,15 @@ function UnsavedCloseConfirmDialog({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [open, onStay])
 
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(dialogRef, { active: open, autoFocus: true })
+
   if (!open) return null
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       data-testid="unsaved-close-guard-dialog"
       role="dialog"
       aria-modal="true"

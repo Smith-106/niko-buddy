@@ -11,6 +11,7 @@ import {
   scoreBarWidth,
 } from "./story-simulation-view"
 import { useStorySimulationStore } from "@/stores/story-simulation-store"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import type {
   ExtractionResult,
   NovelAgent,
@@ -954,8 +955,8 @@ describe("StorySimulationView 草稿生成", () => {
 })
 
 describe("StorySimulationView 采访聊天", () => {
-  beforeEach(() => { resetViewStore(); vi.stubGlobal("confirm", vi.fn(() => true)) })
-  afterEach(() => { cleanup(); resetViewStore(); vi.unstubAllGlobals() })
+  beforeEach(() => { resetViewStore(); setConfirmDialogHandler(() => true) })
+  afterEach(() => { cleanup(); resetViewStore(); resetConfirmDialogForTests(); vi.unstubAllGlobals() })
 
   function setupChatBase(agent = makeMockAgent()) {
     const ev = makeEvent({ id: "chat-e1" })
@@ -1105,8 +1106,8 @@ describe("StorySimulationView 采访聊天", () => {
 })
 
 describe("StorySimulationView 续聊恢复与取消", () => {
-  beforeEach(() => { resetViewStore(); vi.stubGlobal("confirm", vi.fn(() => true)) })
-  afterEach(() => { cleanup(); resetViewStore(); vi.unstubAllGlobals() })
+  beforeEach(() => { resetViewStore(); setConfirmDialogHandler(() => true) })
+  afterEach(() => { cleanup(); resetViewStore(); resetConfirmDialogForTests(); vi.unstubAllGlobals() })
 
   it("continuingInterview 从采访快照恢复", async () => {
     const agent = makeMockAgent()
@@ -1207,8 +1208,8 @@ describe("StorySimulationView 续聊恢复与取消", () => {
 })
 
 describe("StorySimulationView 中断与回调全覆盖", () => {
-  beforeEach(() => { resetViewStore(); vi.stubGlobal("confirm", vi.fn(() => false)) })
-  afterEach(() => { cleanup(); resetViewStore(); vi.unstubAllGlobals() })
+  beforeEach(() => { resetViewStore(); setConfirmDialogHandler(() => false) })
+  afterEach(() => { cleanup(); resetViewStore(); resetConfirmDialogForTests(); vi.unstubAllGlobals() })
 
   it("run 成功后被取消走保存部分分支", async () => {
     const timers = installBannerTimers()
@@ -1402,8 +1403,8 @@ describe("StorySimulationView 中断与回调全覆盖", () => {
 })
 
 describe("StorySimulationView 收尾覆盖", () => {
-  beforeEach(() => { resetViewStore(); vi.stubGlobal("confirm", vi.fn(() => true)) })
-  afterEach(() => { cleanup(); resetViewStore(); vi.unstubAllGlobals() })
+  beforeEach(() => { resetViewStore(); setConfirmDialogHandler(() => true) })
+  afterEach(() => { cleanup(); resetViewStore(); resetConfirmDialogForTests(); vi.unstubAllGlobals() })
 
   it("导出/保存早退不调用", async () => {
     const fw = makeFrameworkWithNodes()

@@ -21,6 +21,7 @@ import {
   type FileChangeTask,
 } from "@/commands/file-sync"
 import { useTranslation } from "react-i18next"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 const FS_PAGE_SIZE = 50
 
@@ -125,14 +126,14 @@ export function ActivityPanel() {
     cancelTask(taskId)
   }, [project])
 
-  const handleCancelAll = useCallback(() => {
+  const handleCancelAll = useCallback(async () => {
     if (!project) return
     const activeCount = queueSummary.pending + queueSummary.processing
     /* v8 ignore next */
     if (activeCount === 0) return
-    if (!window.confirm(
+    if (!(await requestConfirm(
       t("activity.cancelAllConfirm", { count: activeCount }),
-    )) return
+    ))) return
     cancelAllTasks()
   }, [project, queueSummary.pending, queueSummary.processing, t])
 

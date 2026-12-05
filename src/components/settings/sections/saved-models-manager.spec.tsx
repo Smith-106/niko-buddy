@@ -17,6 +17,7 @@ import {
 import type { ReactNode } from "react"
 import type { SavedModel } from "@/stores/wiki-store"
 import { SavedModelsManager } from "./saved-models-manager"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -25,7 +26,7 @@ const mocks = vi.hoisted(() => ({
   toastError: vi.fn(),
   toastSuccess: vi.fn(),
   toastInfo: vi.fn(),
-  confirm: vi.fn(() => true),
+  confirm: vi.fn((_msg?: string) => true),
 }))
 
 vi.mock("react-i18next", () => ({
@@ -112,7 +113,7 @@ beforeEach(() => {
   vi.clearAllMocks()
   setupDomGlobals()
   mocks.confirm.mockReturnValue(true)
-  vi.spyOn(window, "confirm").mockImplementation(() => mocks.confirm())
+  setConfirmDialogHandler((opts) => mocks.confirm(opts.message))
   const fetchMock = vi.fn(async () => new Response("{}", { status: 200, headers: { "Content-Type": "application/json" } }))
   vi.stubGlobal("fetch", fetchMock)
   vi.spyOn(console, "log").mockImplementation(() => {})
@@ -120,6 +121,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  resetConfirmDialogForTests()
   vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
@@ -225,17 +227,19 @@ describe("SavedModelsManager — 新增/编辑/删除", () => {
     expect(models[0].createdAt).toBeGreaterThanOrEqual(before)
   })
 
-  it("删除：confirm=true → onChange filter；confirm=false → 不调用", () => {
+  it("删除：confirm=true → onChange filter；confirm=false → 不调用", async () => {
     const onChange = vi.fn()
     renderManager([makeModel(), makeModel({ id: "m2", name: "第二个" })], onChange)
     // confirm=true
     fireEvent.click(screen.getAllByTitle("settings.sections.llm.savedModels.delete")[0])
-    expect(window.confirm).toHaveBeenCalledWith("settings.sections.llm.savedModels.confirmDelete")
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith("settings.sections.llm.savedModels.confirmDelete"))
+    await waitFor(() => expect(onChange).toHaveBeenCalledTimes(1))
     const [after] = onChange.mock.calls[0] as [SavedModel[]]
     expect(after.map((m) => m.id)).toEqual(["m2"])
     // confirm=false（组件受控，两次删除按钮都仍在 DOM）
     mocks.confirm.mockReturnValue(false)
     fireEvent.click(screen.getAllByTitle("settings.sections.llm.savedModels.delete")[0])
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(2))
     expect(onChange).toHaveBeenCalledTimes(1)
   })
 

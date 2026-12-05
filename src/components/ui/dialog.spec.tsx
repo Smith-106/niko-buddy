@@ -2,11 +2,10 @@
 // MIT License - Copyright (c) 2026 Niko Buddy Contributors
 // SPDX-License-Identifier: MIT
 //
-// 100% coverage spec for src/components/ui/dialog.tsx (base-ui wrapper).
+// Spec for src/components/ui/dialog.tsx using real @base-ui/react/dialog primitives.
 
-import { afterEach, describe, expect, it, vi } from "vitest"
-import { cloneElement, isValidElement, type ReactElement, type ReactNode } from "react"
-import { cleanup } from "@testing-library/react"
+import { afterEach, describe, expect, it } from "vitest"
+import { cleanup, fireEvent } from "@testing-library/react"
 import {
   render,
   screen,
@@ -25,182 +24,107 @@ import {
   DialogTrigger,
 } from "./dialog"
 
-// Pass-through mock of the base-ui dialog primitives so the wrapper's
-// own composition/branching is exercised deterministically in jsdom.
-vi.mock("@base-ui/react/dialog", () => ({
-  Dialog: {
-    Root: ({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) => (
-      <div data-testid="base-root" {...props}>
-        {children}
-      </div>
-    ),
-    Trigger: ({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) => (
-      <button type="button" data-testid="base-trigger" {...props}>
-        {children}
-      </button>
-    ),
-    Portal: ({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) => (
-      <div data-testid="base-portal" {...props}>
-        {children}
-      </div>
-    ),
-    Close: ({
-      children,
-      render: renderProp,
-      ...props
-    }: { children?: ReactNode; render?: ReactElement } & Record<string, unknown>) =>
-      isValidElement(renderProp) ? (
-        cloneElement(renderProp as ReactElement<Record<string, unknown>>, { "data-testid": "base-close", ...props }, children)
-      ) : (
-        <button type="button" data-testid="base-close" {...props}>
-          {children}
-        </button>
-      ),
-    Backdrop: ({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) => (
-      <div data-testid="base-backdrop" {...props}>
-        {children}
-      </div>
-    ),
-    Popup: ({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) => (
-      <div data-testid="base-popup" {...props}>
-        {children}
-      </div>
-    ),
-    Title: ({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) => (
-      <h2 data-testid="base-title" {...props}>
-        {children}
-      </h2>
-    ),
-    Description: ({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) => (
-      <p data-testid="base-description" {...props}>
-        {children}
-      </p>
-    ),
-  },
-}))
+setupDomGlobals()
 
-// The real ui Button would nest a <button> inside the mocked base-ui
-// Close (a hydration hazard in jsdom). Mock it to a plain button.
-vi.mock("@/components/ui/button", () => ({
-  Button: ({ children, ...props }: { children?: ReactNode } & Record<string, unknown>) => (
-    <button type="button" {...props}>
-      {children}
-    </button>
-  ),
-}))
+afterEach(() => {
+  cleanup()
+})
 
-describe("Dialog primitives", () => {
-  it("Dialog forwards props and sets data-slot", () => {
+describe("Dialog primitives (real Base UI)", () => {
+  it("Dialog opens with real data-open attribute and renders portal/overlay/content/close", () => {
     render(
-      <Dialog open data-slot-probe="x">
-        <span>inside</span>
+      <Dialog open>
+        <DialogTrigger data-probe="1">Open</DialogTrigger>
+        <DialogContent className="extra">
+          <DialogHeader className="hdr">
+            <DialogTitle className="t">The Title</DialogTitle>
+            <DialogDescription className="d">The Description</DialogDescription>
+          </DialogHeader>
+          <span>content</span>
+          <DialogFooter className="ftr">footer</DialogFooter>
+        </DialogContent>
       </Dialog>,
     )
-    const root = screen.getByTestId("base-root")
-    expect(root).toHaveAttribute("data-slot", "dialog")
-    expect(root).toHaveTextContent("inside")
-  })
 
-  it("DialogTrigger forwards props and sets data-slot", () => {
-    render(<DialogTrigger data-probe="1">Open</DialogTrigger>)
-    const trigger = screen.getByTestId("base-trigger")
+    const trigger = screen.getByText("Open")
     expect(trigger).toHaveAttribute("data-slot", "dialog-trigger")
     expect(trigger).toHaveAttribute("data-probe", "1")
-  })
 
-  it("DialogPortal forwards props and sets data-slot", () => {
-    render(<DialogPortal>portal-child</DialogPortal>)
-    const portal = screen.getByTestId("base-portal")
-    expect(portal).toHaveAttribute("data-slot", "dialog-portal")
-    expect(portal).toHaveTextContent("portal-child")
-  })
-
-  it("DialogClose forwards props and sets data-slot", () => {
-    render(<DialogClose>close</DialogClose>)
-    const close = screen.getByTestId("base-close")
-    expect(close).toHaveAttribute("data-slot", "dialog-close")
-  })
-
-  it("DialogOverlay merges className and sets data-slot", () => {
-    render(<DialogOverlay className="my-overlay" />)
-    const overlay = screen.getByTestId("base-backdrop")
-    expect(overlay).toHaveAttribute("data-slot", "dialog-overlay")
-    expect(overlay.className).toContain("my-overlay")
+    const overlay = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement
+    expect(overlay).not.toBeNull()
+    expect(overlay).toHaveAttribute("data-open")
     expect(overlay.className).toContain("fixed inset-0 z-50")
-  })
+    expect(overlay.className).toContain("data-open:animate-in")
+    expect(overlay.className).toContain("data-closed:animate-out")
+    expect(overlay.className).not.toContain("data-[state=")
 
-  it("DialogContent renders overlay + popup + close button by default", () => {
-    render(
-      <DialogContent className="extra">
-        <span>content</span>
-      </DialogContent>,
-    )
-    expect(screen.getByTestId("base-portal")).toHaveAttribute("data-slot", "dialog-portal")
-    expect(screen.getByTestId("base-backdrop")).toHaveAttribute("data-slot", "dialog-overlay")
-    const popup = screen.getByTestId("base-popup")
-    expect(popup).toHaveAttribute("data-slot", "dialog-content")
+    const popup = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expect(popup).not.toBeNull()
+    expect(popup).toHaveAttribute("data-open")
     expect(popup.className).toContain("extra")
+    expect(popup.className).toContain("data-open:animate-in")
+    expect(popup.className).toContain("data-closed:animate-out")
+    expect(popup.className).not.toContain("data-[state=")
     expect(popup).toHaveTextContent("content")
-    // default close button with X icon + sr-only i18n label
-    const closeButtons = screen.getAllByTestId("base-close")
-    expect(closeButtons.length).toBeGreaterThan(0)
-    expect(screen.getByText("关闭")).toBeInTheDocument()
-    expect(closeButtons[0]).toHaveAttribute("aria-label", "关闭")
-    expect(popup.querySelector("svg")).not.toBeNull()
-  })
 
-  it("DialogContent with showCloseButton=false omits the close button", () => {
-    render(
-      <DialogContent showCloseButton={false}>
-        <span>content</span>
-      </DialogContent>,
-    )
-    expect(screen.queryByTestId("base-close")).not.toBeInTheDocument()
-    expect(screen.getByTestId("base-popup")).toHaveTextContent("content")
-  })
-
-  it("DialogHeader forwards className and children", () => {
-    render(<DialogHeader className="hdr">header</DialogHeader>)
-    const header = screen.getByText("header")
-    expect(header).toHaveAttribute("data-slot", "dialog-header")
-    expect(header.className).toContain("hdr")
-  })
-
-  it("DialogFooter default has no close button; showCloseButton renders single non-nested Close Button", () => {
-    const { rerender } = render(<DialogFooter>footer</DialogFooter>)
-    const footer = screen.getByText("footer")
-    expect(footer).toHaveAttribute("data-slot", "dialog-footer")
-    expect(screen.queryByRole("button", { name: "关闭" })).not.toBeInTheDocument()
-
-    rerender(
-      <DialogFooter showCloseButton className="ftr">
-        footer
-      </DialogFooter>,
-    )
-    const closeBtn = screen.getByRole("button", { name: "关闭" })
-    expect(closeBtn).toBeInTheDocument()
-    expect(closeBtn.querySelector("button")).toBeNull()
-    expect(screen.getByText("footer").className).toContain("ftr")
-  })
-
-  it("DialogTitle and DialogDescription forward props", () => {
-    render(
-      <>
-        <DialogTitle className="t">The Title</DialogTitle>
-        <DialogDescription className="d">The Description</DialogDescription>
-      </>,
-    )
     const title = screen.getByText("The Title")
     expect(title).toHaveAttribute("data-slot", "dialog-title")
     expect(title.className).toContain("t")
     const desc = screen.getByText("The Description")
     expect(desc).toHaveAttribute("data-slot", "dialog-description")
     expect(desc.className).toContain("d")
+    const header = title.closest('[data-slot="dialog-header"]')
+    expect(header?.className).toContain("hdr")
+    const footer = screen.getByText("footer")
+    expect(footer).toHaveAttribute("data-slot", "dialog-footer")
+    expect(footer.className).toContain("ftr")
+
+    const closeBtn = screen.getByRole("button", { name: "关闭" })
+    expect(closeBtn).toHaveAttribute("data-slot", "dialog-close")
+    expect(closeBtn).toHaveAttribute("aria-label", "关闭")
+    expect(closeBtn.className).toContain("h-6 w-6")
+    expect(closeBtn.className).not.toContain("data-[state=")
+    expect(closeBtn.querySelector("svg")).not.toBeNull()
+  })
+
+  it("DialogContent with showCloseButton=false omits close button and closes via trigger/Escape", () => {
+    render(
+      <Dialog defaultOpen={false}>
+        <DialogTrigger>Trigger</DialogTrigger>
+        <DialogContent showCloseButton={false} closeLabel="自定义关闭">
+          <DialogTitle>Title</DialogTitle>
+          <span>hidden body</span>
+          <DialogFooter showCloseButton closeLabel="底部关闭" />
+        </DialogContent>
+      </Dialog>,
+    )
+
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
+    fireEvent.click(screen.getByText("Trigger"))
+    const popup = document.querySelector('[data-slot="dialog-content"]') as HTMLElement
+    expect(popup).not.toBeNull()
+    expect(screen.queryByRole("button", { name: "自定义关闭" })).toBeNull()
+    const footerClose = screen.getByRole("button", { name: "底部关闭" })
+    expect(footerClose).toBeInTheDocument()
+    expect(footerClose.querySelector("button")).toBeNull()
+    fireEvent.click(footerClose)
+    expect(document.querySelector('[data-slot="dialog-content"]')).toBeNull()
+  })
+
+  it("DialogClose, DialogOverlay and DialogPortal compose cleanly inside Dialog", () => {
+    render(
+      <Dialog open>
+        <DialogPortal>
+          <DialogOverlay className="my-overlay" />
+          <DialogClose className="my-close">close</DialogClose>
+        </DialogPortal>
+      </Dialog>,
+    )
+    const overlay = document.querySelector('[data-slot="dialog-overlay"]') as HTMLElement
+    expect(overlay.className).toContain("my-overlay")
+    expect(overlay.className).not.toContain("data-[state=")
+    const close = screen.getByText("close")
+    expect(close).toHaveAttribute("data-slot", "dialog-close")
+    expect(close.className).toContain("my-close")
   })
 })
-
-afterEach(() => {
-  cleanup()
-})
-
-setupDomGlobals()

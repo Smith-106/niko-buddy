@@ -23,6 +23,7 @@ import {
 
 import { formatOperationError } from "@/lib/format-operation-error";
 import { MeterBar, StatusChip } from "@/components/ui/status-visuals";
+import { useFocusTrap } from "@/hooks/use-focus-trap";
 
 export interface SnapshotTimelineProps {
   projectPath: string;
@@ -101,13 +102,14 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
   useEffect(() => {
     if (!pendingConfirm) return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !busy) {
-        setPendingConfirm(null);
-      }
+      if (e.key === "Escape" && !busy) setPendingConfirm(null);
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [pendingConfirm, busy]);
+
+  const confirmDialogRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(confirmDialogRef, { active: Boolean(pendingConfirm), autoFocus: true });
 
   const totals = useMemo(() => (diff ? diffTotals(diff) : null), [diff]);
   const changed = useMemo(() => (diff ? changedWorldStates(diff) : []), [diff]);
@@ -115,17 +117,12 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
   const runRestore = useCallback(
     async (snapshot: SnapshotMeta) => {
       setBusy(true);
-      const usedCachedToken = Boolean(
-        diff && diff.snapshot_id === snapshot.id && diff.confirm_token,
-      );
+      const usedCachedToken = Boolean(diff && diff.snapshot_id === snapshot.id && diff.confirm_token);
       try {
         let token = usedCachedToken ? diff?.confirm_token : undefined;
         if (!token) {
           const previewed = await previewSnapshotPoint(projectPath, snapshot.id);
-          if (
-            previewed?.confirm_token &&
-            (!previewed.snapshot_id || previewed.snapshot_id === snapshot.id)
-          ) {
+          if (previewed?.confirm_token && (!previewed.snapshot_id || previewed.snapshot_id === snapshot.id)) {
             token = previewed.confirm_token;
           }
         }
@@ -262,8 +259,7 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
 
       {pendingConfirm ? (
         <div
-          role="dialog"
-          aria-modal="true"
+          ref={confirmDialogRef} tabIndex={-1} role="dialog" aria-modal="true"
           aria-label={t("timemachine.restore.confirm", { id: pendingConfirm.id })}
           data-testid="snapshot-restore-confirm"
           className="rounded border p-3"

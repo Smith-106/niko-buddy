@@ -25,6 +25,7 @@ import type { CanonBackfillReport, DocxExportResult, EbookExportResult } from "@
 import { revealInFileManager } from "@/lib/reveal-in-file-manager"
 import { countVectorChunks, legacyVectorRowCount, dropLegacyVectorTable } from "@/lib/embedding"
 import { useWikiStore } from "@/stores/wiki-store"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import type {
   ExportResult,
   ImportResult,
@@ -141,8 +142,8 @@ export function DataManagementSection() {
   async function handleCleanLegacy() {
     /* v8 ignore next -- 台账 data-management-section.tsx L142：清理旧行按钮 disabled={!currentProject?.path || ...}（L668 相邻），守卫与禁用同条件 */
     if (!currentProject?.path) return
-    if (!window.confirm(t("settings.sections.dataManagement.vectorCleanConfirm", { defaultValue: "确定清理遗留（legacy）向量表？此操作不可恢复。" }))) return
-    if (!window.confirm(t("settings.sections.dataManagement.vectorCleanConfirm2", { defaultValue: "再次确认：将删除 legacy 向量行并触发重建，继续吗？" }))) return
+    if (!(await requestConfirm(t("settings.sections.dataManagement.vectorCleanConfirm", { defaultValue: "确定清理遗留（legacy）向量表？此操作不可恢复。" })))) return
+    if (!(await requestConfirm(t("settings.sections.dataManagement.vectorCleanConfirm2", { defaultValue: "再次确认：将删除 legacy 向量行并触发重建，继续吗？" })))) return
     setCleaningLegacy(true)
     try {
       await dropLegacyVectorTable(currentProject.path)
@@ -188,13 +189,13 @@ export function DataManagementSection() {
     const strategyLabel = importStrategy === "full"
       ? t("settings.sections.dataManagement.importStrategyFullShort", { defaultValue: "完全覆盖（清除当前所有数据）" })
       : t("settings.sections.dataManagement.importStrategyGlobalOnlyShort", { defaultValue: "仅导入全局配置" })
-    if (!window.confirm(t("settings.sections.dataManagement.importConfirm", {
+    if (!(await requestConfirm(t("settings.sections.dataManagement.importConfirm", {
       defaultValue: "导入备份（{{strategy}}）将改写现有数据，继续吗？",
       strategy: strategyLabel,
-    }))) return
-    if (importStrategy === "full" && !window.confirm(t("settings.sections.dataManagement.importConfirmFull2", {
+    })))) return
+    if (importStrategy === "full" && !(await requestConfirm(t("settings.sections.dataManagement.importConfirmFull2", {
       defaultValue: "再次确认：完全覆盖不可恢复，确定继续导入吗？",
-    }))) return
+    })))) return
     setIsImporting(true)
     setImportResult(null)
     setProgress(null)

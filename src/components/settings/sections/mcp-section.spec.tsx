@@ -11,6 +11,7 @@ import { fireEvent, render, screen, waitFor, within } from "@/test-helpers/compo
 import { McpSection } from "./mcp-section"
 import type { McpConfig } from "@/lib/mcp/config"
 import type { McpStdioRegisteredEntry } from "@/lib/mcp/transport/stdio"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 const mocks = vi.hoisted(() => {
   const setMcpConfig = vi.fn()
@@ -105,6 +106,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  resetConfirmDialogForTests()
 })
 
 describe("McpSection — transport type selector (audit ①-6)", () => {
@@ -287,10 +289,12 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
   })
 
   it("删除：confirm 取消则不落盘；确认则移除服务、注销白名单并清理草稿", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn(() => false)
+    setConfirmDialogHandler(confirmSpy)
     try {
       render(<McpSection />)
       fireEvent.click(screen.getByTitle("settings.sections.mcp.delete"))
+      await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1))
       expect(mocks.saveMcpConfig).not.toHaveBeenCalled()
       expect(mocks.invoke).not.toHaveBeenCalledWith("mcp_stdio_unregister", expect.anything())
     } finally {
@@ -312,23 +316,18 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
         env: undefined,
       },
     })
-    confirmSpy.mockRestore()
   })
 
   it("删除无启动命令的服务：不调用 mcp_stdio_unregister，仍正常移除并落盘", async () => {
     const { command: _omit, ...noCommand } = SERVER
     setConfig([{ ...noCommand }])
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
-    try {
-      render(<McpSection />)
-      fireEvent.click(screen.getByTitle("settings.sections.mcp.delete"))
-      await waitFor(() => {
-        expect(mocks.saveMcpConfig).toHaveBeenCalledTimes(1)
-      })
-      expect(mocks.invoke).not.toHaveBeenCalledWith("mcp_stdio_unregister", expect.anything())
-    } finally {
-      confirmSpy.mockRestore()
-    }
+    setConfirmDialogHandler(() => true)
+    render(<McpSection />)
+    fireEvent.click(screen.getByTitle("settings.sections.mcp.delete"))
+    await waitFor(() => {
+      expect(mocks.saveMcpConfig).toHaveBeenCalledTimes(1)
+    })
+    expect(mocks.invoke).not.toHaveBeenCalledWith("mcp_stdio_unregister", expect.anything())
   })
 
   it("删除服务时 mcp_stdio_unregister 失败：best-effort 静默降级，不阻塞移除", async () => {
@@ -339,26 +338,22 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
       if (cmd === "mcp_stdio_list_registered") return []
       return true
     })
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
-    try {
-      render(<McpSection />)
-      fireEvent.click(screen.getByTitle("settings.sections.mcp.delete"))
-      await waitFor(() => {
-        expect(mocks.saveMcpConfig).toHaveBeenCalledTimes(1)
-      })
-      const saved = (mocks.saveMcpConfig.mock.calls as unknown as Array<[McpConfig]>)[0][0]
-      expect(saved.servers).toHaveLength(0)
-      expect(mocks.invoke).toHaveBeenCalledWith("mcp_stdio_unregister", {
-        options: {
-          command: "node",
-          args: ["server.js"],
-          cwd: undefined,
-          env: undefined,
-        },
-      })
-    } finally {
-      confirmSpy.mockRestore()
-    }
+    setConfirmDialogHandler(() => true)
+    render(<McpSection />)
+    fireEvent.click(screen.getByTitle("settings.sections.mcp.delete"))
+    await waitFor(() => {
+      expect(mocks.saveMcpConfig).toHaveBeenCalledTimes(1)
+    })
+    const saved = (mocks.saveMcpConfig.mock.calls as unknown as Array<[McpConfig]>)[0][0]
+    expect(saved.servers).toHaveLength(0)
+    expect(mocks.invoke).toHaveBeenCalledWith("mcp_stdio_unregister", {
+      options: {
+        command: "node",
+        args: ["server.js"],
+        cwd: undefined,
+        env: undefined,
+      },
+    })
   })
 
   it("改 id：工具的 serverId 跟着重映射（patch.id 分支）", async () => {
@@ -628,22 +623,18 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
       }
       return true
     })
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
-    try {
-      render(<McpSection />)
-      const revokeBtn = await screen.findByTestId("mcp-registered-revoke")
-      fireEvent.click(revokeBtn)
-      await waitFor(() => {
-        expect(mocks.invoke).toHaveBeenCalledWith("mcp_stdio_unregister", {
-          tupleSha256: "deadbeef12345678deadbeef12345678",
-        })
+    setConfirmDialogHandler(() => true)
+    render(<McpSection />)
+    const revokeBtn = await screen.findByTestId("mcp-registered-revoke")
+    fireEvent.click(revokeBtn)
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("mcp_stdio_unregister", {
+        tupleSha256: "deadbeef12345678deadbeef12345678",
       })
-      await waitFor(() => {
-        expect(screen.getByTestId("mcp-registered-empty")).toBeInTheDocument()
-      })
-    } finally {
-      confirmSpy.mockRestore()
-    }
+    })
+    await waitFor(() => {
+      expect(screen.getByTestId("mcp-registered-empty")).toBeInTheDocument()
+    })
   })
 
   it("已授权子进程列表加载异常：展示 mcp-registered-error 而非空态，并在后续成功加载时清除错误", async () => {

@@ -11,6 +11,7 @@ import {
   vectorReconcilePages,
 } from "@/lib/embedding"
 import { toErrorMessage } from "@/lib/utils"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 const K = "settings.sections.maintenance.vectorHealth"
 
@@ -47,13 +48,13 @@ export function VectorHealthCard() {
       if (!project || busy) return
       // 删除 legacy 表不可恢复：沿用数据管理页的二次确认（两次 confirm 都通过才执行）
       if (kind === "drop") {
-        const first = window.confirm(
+        const first = await requestConfirm(
           t("settings.sections.dataManagement.vectorCleanConfirm", {
             defaultValue: "确定清理遗留（legacy）向量表？此操作不可恢复。",
           }),
         )
         if (!first) return
-        const second = window.confirm(
+        const second = await requestConfirm(
           t("settings.sections.dataManagement.vectorCleanConfirm2", {
             defaultValue: "再次确认：将删除 legacy 向量行并触发重建，继续吗？",
           }),

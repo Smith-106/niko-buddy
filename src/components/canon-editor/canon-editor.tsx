@@ -26,6 +26,7 @@ import { BookRulesPanel } from "./book-rules-panel"
 import { buildFilter, parseChapterInput, queryCanonBatch } from "./canon-editor-client"
 import { useWikiStore } from "@/stores/wiki-store"
 import { PaginationControls } from "@/components/ui/pagination"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import {
   EDGE_KIND_LABELS,
   type CanonEdge,
@@ -203,6 +204,15 @@ interface SaveOutcome {
   maxRevision: number
 }
 
+// 脏草稿守卫：取消/切行会静默丢弃未保存校正时，先经用户确认；干净态保持同步更新。
+function runWithDirtyConfirm(dirty: boolean, message: string, action: () => void) {
+  if (!dirty) {
+    action()
+    return
+  }
+  void requestConfirm(message).then((confirmed) => { if (confirmed) action() })
+}
+
 export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEditorProps) {
   const { t } = useTranslation()
   const projectPath = useWikiStore((s) => s.project?.path ?? "")
@@ -365,28 +375,8 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
     return !sameSet || originalRevealed !== draftRevealedAt.trim()
   }, [selected, draftKnownBy, draftRevealedAt])
 
-  // 脏草稿守卫：取消/切行会静默丢弃未保存校正时，先经用户确认。
-  const confirmDiscardDirty = useCallback(() => {
-    if (!correctionDirty) return true
-    return window.confirm(
-      t("canon.correctionDiscardConfirm", { defaultValue: "校正草稿尚未保存，确定要放弃吗？" }),
-    )
-  }, [correctionDirty, t])
-
-  const handleSelect = useCallback((edge: RawCanonEdge) => {
-    if (!confirmDiscardDirty()) return
-    setSelectedId(edge.id)
-    setDraftKnownBy([...(edge.known_by ?? [])])
-    setDraftRevealedAt(edge.revealed_at == null ? "" : String(edge.revealed_at))
-    setPovInput("")
-    setAddPovError(null)
-    setSaveViolations([])
-    setSaveError(null)
-    setLastSave(null)
-  }, [confirmDiscardDirty])
-
-  const handleDeselect = useCallback(() => {
-    if (!confirmDiscardDirty()) return
+  const discardMsg = t("canon.correctionDiscardConfirm", { defaultValue: "校正草稿尚未保存，确定要放弃吗？" })
+  const resetCorrectionSelection = useCallback(() => {
     setSelectedId(null)
     setDraftKnownBy([])
     setDraftRevealedAt("")
@@ -394,7 +384,23 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
     setAddPovError(null)
     setSaveViolations([])
     setSaveError(null)
-  }, [confirmDiscardDirty])
+  }, [])
+  const handleSelect = useCallback((edge: RawCanonEdge) => {
+    runWithDirtyConfirm(correctionDirty, discardMsg, () => {
+      setSelectedId(edge.id)
+      setDraftKnownBy([...(edge.known_by ?? [])])
+      setDraftRevealedAt(edge.revealed_at == null ? "" : String(edge.revealed_at))
+      setPovInput("")
+      setAddPovError(null)
+      setSaveViolations([])
+      setSaveError(null)
+      setLastSave(null)
+    })
+  }, [correctionDirty, discardMsg])
+  const handleDeselect = useCallback(
+    () => runWithDirtyConfirm(correctionDirty, discardMsg, resetCorrectionSelection),
+    [correctionDirty, discardMsg, resetCorrectionSelection],
+  )
 
   const handleRemovePov = useCallback((pov: string) => {
     // 移除知晓成员永不扩大知晓面（POV 安全方向），不做白名单限制。
@@ -452,7 +458,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
     try {
       const res = await canonSupersedeEdges(projectId, request)
       setLastSave({ ...res.result, missing: res.result.missing ?? [], maxRevision: res.max_revision })
-      handleDeselect()
+      resetCorrectionSelection()
       // ③-2 保存后刷新：成功回调内自动重新 query 刷新边列表。
       await reload()
     } catch (err) {
@@ -467,7 +473,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
     draftKnownBy,
     povAllowlist,
     projectId,
-    handleDeselect,
+    resetCorrectionSelection,
     reload,
   ])
 
@@ -759,7 +765,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
               <button
                 type="button"
                 className="text-xs text-muted-foreground transition-colors hover:text-foreground"
-                onClick={handleDeselect}
+                onClick={() => handleDeselect()}
                 data-testid="correction-cancel"
               >
                 取消

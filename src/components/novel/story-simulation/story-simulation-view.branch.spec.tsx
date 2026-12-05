@@ -8,6 +8,7 @@ import {
   pickConflictEvents,
 } from "./story-simulation-view"
 import { useStorySimulationStore } from "@/stores/story-simulation-store"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import type {
   ExtractionResult,
   NovelAgent,
@@ -275,8 +276,8 @@ describe("story-simulation-view 纯函数分支增补", () => {
 })
 
 describe("story-simulation-view 渲染分支增补", () => {
-  beforeEach(() => { resetBranchStore(); vi.stubGlobal("confirm", vi.fn(() => false)) })
-  afterEach(() => { cleanup(); resetBranchStore(); vi.unstubAllGlobals() })
+  beforeEach(() => { resetBranchStore(); setConfirmDialogHandler(() => false) })
+  afterEach(() => { cleanup(); resetBranchStore(); resetConfirmDialogForTests(); vi.unstubAllGlobals() })
 
   it("selectedResult 副作用容忍缺失时间线/传闻/过程观察", async () => {
     const agent = makeAgent()
@@ -508,7 +509,7 @@ describe("story-simulation-view 渲染分支增补", () => {
   })
 
   it("续聊保存确认覆盖时透传 existingId", async () => {
-    vi.stubGlobal("confirm", vi.fn(() => true))
+    setConfirmDialogHandler(() => true)
     useStorySimulationStore.setState({
       phase: "report-viewing",
       currentFramework: makeFramework(),

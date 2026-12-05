@@ -210,7 +210,11 @@ export interface WikiState {
  * UI preferences (chat dock position, font scale, graph settings) are
  * round-tripped through `localStorage` so they survive app restarts.
  */
-export const useWikiStore = create<WikiState>((set) => ({
+let activeViewConfirmSeq = 0
+let skillSelectionConfirmSeq = 0
+let writingSkillSelectionConfirmSeq = 0
+
+export const useWikiStore = create<WikiState>((set, get) => ({
   // ── Project & file state ───────────────────────────────────────────────────────
   project: null,
   fileTree: [],
@@ -360,52 +364,91 @@ export const useWikiStore = create<WikiState>((set) => ({
     }
     set({ focusMode })
   },
-  setActiveView: (activeView) => set((state) => {
-    if (
-      state.activeView === "skillLibrary"
+  setActiveView: (activeView) => {
+    const current = get()
+    const needsConfirm = (
+      current.activeView === "skillLibrary"
       && activeView !== "skillLibrary"
-      && state.skillLibraryDraftDirty
-      && !confirmDiscardSkillLibraryDraft()
-    ) {
-      return {}
-    }
-    if (
-      state.activeView === "writingSkillLibrary"
+      && current.skillLibraryDraftDirty
+    ) || (
+      current.activeView === "writingSkillLibrary"
       && activeView !== "writingSkillLibrary"
-      && state.writingSkillLibraryDraftDirty
-      && !confirmDiscardSkillLibraryDraft()
-    ) {
-      return {}
+      && current.writingSkillLibraryDraftDirty
+    )
+    const seq = ++activeViewConfirmSeq
+    if (!needsConfirm) {
+      set((state) => ({
+        activeView,
+        skillLibraryDraftDirty: activeView === "skillLibrary" ? state.skillLibraryDraftDirty : false,
+        writingSkillLibraryDraftDirty: activeView === "writingSkillLibrary"
+          ? state.writingSkillLibraryDraftDirty
+          : false,
+      }))
+      return
     }
-    return {
-      activeView,
-      skillLibraryDraftDirty: activeView === "skillLibrary" ? state.skillLibraryDraftDirty : false,
-      writingSkillLibraryDraftDirty: activeView === "writingSkillLibrary"
-        ? state.writingSkillLibraryDraftDirty
-        : false,
-    }
-  }),
+    void confirmDiscardSkillLibraryDraft().then((confirmed) => {
+      if (!confirmed || seq !== activeViewConfirmSeq) return
+      set((state) => {
+        if (state.activeView === activeView) return {}
+        return {
+          activeView,
+          skillLibraryDraftDirty: activeView === "skillLibrary" ? state.skillLibraryDraftDirty : false,
+          writingSkillLibraryDraftDirty: activeView === "writingSkillLibrary"
+            ? state.writingSkillLibraryDraftDirty
+            : false,
+        }
+      })
+    })
+  },
   setActiveSettingsCategory: (activeSettingsCategory) => set({ activeSettingsCategory }),
   setSelectedSoulId: (selectedSoulId) => set({ selectedSoulId }),
   setSelectedSoulTab: (selectedSoulTab) => set({ selectedSoulTab }),
   setSelectedSoulSection: (selectedSoulSection) => set({ selectedSoulSection }),
-  setSelectedSkillLibrarySkillId: (selectedSkillLibrarySkillId) => set((state) => {
-    if (state.selectedSkillLibrarySkillId === selectedSkillLibrarySkillId) return {}
-    if (state.skillLibraryDraftDirty && !confirmDiscardSkillLibraryDraft()) return {}
-    return {
-      selectedSkillLibrarySkillId,
-      skillLibraryDraftDirty: false,
+  setSelectedSkillLibrarySkillId: (selectedSkillLibrarySkillId) => {
+    const current = get()
+    if (current.selectedSkillLibrarySkillId === selectedSkillLibrarySkillId) return
+    const seq = ++skillSelectionConfirmSeq
+    if (!current.skillLibraryDraftDirty) {
+      set({
+        selectedSkillLibrarySkillId,
+        skillLibraryDraftDirty: false,
+      })
+      return
     }
-  }),
+    void confirmDiscardSkillLibraryDraft().then((confirmed) => {
+      if (!confirmed || seq !== skillSelectionConfirmSeq) return
+      set((state) => {
+        if (state.selectedSkillLibrarySkillId === selectedSkillLibrarySkillId) return {}
+        return {
+          selectedSkillLibrarySkillId,
+          skillLibraryDraftDirty: false,
+        }
+      })
+    })
+  },
   setSkillLibraryDraftDirty: (skillLibraryDraftDirty) => set({ skillLibraryDraftDirty }),
-  setSelectedWritingSkillLibrarySkillId: (selectedWritingSkillLibrarySkillId) => set((state) => {
-    if (state.selectedWritingSkillLibrarySkillId === selectedWritingSkillLibrarySkillId) return {}
-    if (state.writingSkillLibraryDraftDirty && !confirmDiscardSkillLibraryDraft()) return {}
-    return {
-      selectedWritingSkillLibrarySkillId,
-      writingSkillLibraryDraftDirty: false,
+  setSelectedWritingSkillLibrarySkillId: (selectedWritingSkillLibrarySkillId) => {
+    const current = get()
+    if (current.selectedWritingSkillLibrarySkillId === selectedWritingSkillLibrarySkillId) return
+    const seq = ++writingSkillSelectionConfirmSeq
+    if (!current.writingSkillLibraryDraftDirty) {
+      set({
+        selectedWritingSkillLibrarySkillId,
+        writingSkillLibraryDraftDirty: false,
+      })
+      return
     }
-  }),
+    void confirmDiscardSkillLibraryDraft().then((confirmed) => {
+      if (!confirmed || seq !== writingSkillSelectionConfirmSeq) return
+      set((state) => {
+        if (state.selectedWritingSkillLibrarySkillId === selectedWritingSkillLibrarySkillId) return {}
+        return {
+          selectedWritingSkillLibrarySkillId,
+          writingSkillLibraryDraftDirty: false,
+        }
+      })
+    })
+  },
   setWritingSkillLibraryDraftDirty: (writingSkillLibraryDraftDirty) => set({ writingSkillLibraryDraftDirty }),
   bumpBindingVersion: () => set((state) => ({ bindingVersion: state.bindingVersion + 1 })),
   setSelectedReviewDimension: (selectedReviewDimension) => set({ selectedReviewDimension }),

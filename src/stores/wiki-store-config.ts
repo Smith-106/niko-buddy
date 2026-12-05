@@ -1,5 +1,6 @@
 import type { NovelReviewResult, DimensionReviewResult, SixReviewDimensionKey, MeasurementFingerprint, VerifiedRebuildReceipt } from "@/lib/novel"
 import type { LintResult } from "@/lib/lint"
+import { requestConfirm } from "@/lib/confirm-dialog"
 export const CHAT_DOCK_POSITION_KEY = "niko-buddy-chat-dock-position"
 export const OFFLINE_MODE_KEY = "niko-buddy-offline-mode"
 export const UI_FONT_SIZE_SCALE_KEY = "niko-buddy-ui-font-size-scale"
@@ -693,7 +694,6 @@ export type ReviewRunFinishState = Omit<Partial<ReviewRunState>, "runId" | "proj
 
 const SKILL_LIBRARY_UNSAVED_CONFIRM = "当前技能还有未保存修改，确定放弃修改吗？"
 
-export function confirmDiscardSkillLibraryDraft(): boolean {
-  if (typeof window === "undefined" || typeof window.confirm !== "function") return true
-  return window.confirm(SKILL_LIBRARY_UNSAVED_CONFIRM)
+export function confirmDiscardSkillLibraryDraft(): Promise<boolean> {
+  return requestConfirm(SKILL_LIBRARY_UNSAVED_CONFIRM)
 }

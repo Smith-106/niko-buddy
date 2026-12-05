@@ -8,6 +8,7 @@ import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 import { listDirectory } from "@/commands/fs"
 import { useWikiStore } from "@/stores/wiki-store"
 import { normalizePath } from "@/lib/path-utils"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import { useTranslation } from "react-i18next"
 import {
   cleanupExpiredTrashItems,
@@ -106,7 +107,7 @@ export function TrashPanel() {
     if (!project || deletingId || deletingAll) return
     // UX-G3-D7: 回收站是最后一道防线，永久删除必须二次确认（此前零确认直接物理删除）。
     const target = items.find((i) => i.id === itemId)
-    const confirmed = window.confirm(
+    const confirmed = await requestConfirm(
       t("trash.permanentDeleteConfirm", {
         defaultValue: `彻底删除「${target?.name ?? itemId}」？此操作不可恢复。`,
         name: target?.name ?? itemId,
@@ -132,7 +133,7 @@ export function TrashPanel() {
     /* v8 ignore next */
     if (!project || deletingAll) return
     // UX-G3-D7: 清空回收站 = 批量不可逆删除，必须确认并明示数量。
-    const confirmed = window.confirm(
+    const confirmed = await requestConfirm(
       t("trash.emptyTrashConfirm", {
         defaultValue: `清空回收站？将彻底删除 ${items.length} 个项目，此操作不可恢复。`,
         count: items.length,

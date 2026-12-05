@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { FolderOpen, Plus, Clock, X, Database } from "lucide-react"
+import { useFocusTrap } from "@/hooks/use-focus-trap"
 import { Button } from "@/components/ui/button"
 import { getRecentProjects, removeFromRecentProjects } from "@/lib/project-store"
 import type { WikiProject } from "@/types/wiki"
@@ -44,6 +45,9 @@ export function WelcomeScreen({
     window.addEventListener("keydown", handleKeyDown)
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [confirmRestore])
+
+  const restoreDialogRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(restoreDialogRef, { active: confirmRestore, autoFocus: true })
 
   async function handleRemoveRecent(e: React.MouseEvent, path: string) {
     e.stopPropagation()
@@ -147,6 +151,8 @@ export function WelcomeScreen({
         {/* J01-T05：恢复前应用内确认——说明操作性质+将进入文件选择；不直接用 alert */}
         {confirmRestore && (
           <div
+            ref={restoreDialogRef}
+            tabIndex={-1}
             className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
             role="dialog"
             aria-modal="true"

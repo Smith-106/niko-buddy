@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next"
 import { createBlankProjectDeAiSkill, deleteProjectDeAiSkill, getAllDeAiSkills, isDeAiSkillConfigCorruptError, loadDeAiSkillConfig, recreateDeAiSkillConfig, resetBuiltInDeAiSkill, restoreDeAiSkillConfigFromBackup, saveDeAiSkillConfig, setDeAiSkillEnabled, setDefaultDeAiSkill, updateDeAiSkill, deAiSkillToUserSkill, SKILL_KIND_LABELS, SKILL_MODE_LABELS, SKILL_STAGE_LABELS } from "@/lib/novel"
 import type { DeAiSkill, DeAiSkillConfig } from "@/lib/novel"
 import { confirmDiscardSkillLibraryDraft, useWikiStore } from "@/stores/wiki-store"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 function sourceLabel(skill: DeAiSkill): string {
   if (skill.source === "built-in") return "内置"
@@ -118,7 +119,7 @@ export function SkillLibrarySidebarPanel() {
   async function handleCreateSkill() {
     /* v8 ignore next -- 台账 skill-library-view.tsx L116：handleCreateSkill —— 与按钮 disabled={!config||!project||saving} 逐字等价 */
     if (!config || !project || saving) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
     const now = Date.now()
     const next = createBlankProjectDeAiSkill(config, now)
@@ -127,7 +128,7 @@ export function SkillLibrarySidebarPanel() {
 
   async function handleToggleSkill(skill: DeAiSkill, enabled: boolean) {
     if (!config || !project || saving) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
     const next = setDeAiSkillEnabled(config, skill.id, enabled)
     await persist(next, selectedSkillId ?? next.defaultSkillId)
@@ -329,7 +330,7 @@ export function SkillLibraryView() {
   async function handleSetDefault() {
     /* v8 ignore next -- 台账 skill-library-view.tsx L316：handleSetDefault —— disabled 表达式内直接解引用 config?./selectedSkill.id */
     if (!config || !selectedSkill) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
     await persist(setDefaultDeAiSkill(config, selectedSkill.id))
   }
@@ -337,9 +338,9 @@ export function SkillLibraryView() {
   async function handleDeleteSkill() {
     /* v8 ignore next -- 台账 skill-library-view.tsx L323：handleDeleteSkill —— 渲染在 selectedSkill 分支内 + disabled 闸门 */
     if (!config || !selectedSkill || selectedIsBuiltIn) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
-    const confirmed = window.confirm(`确定删除「${selectedSkill.name}」吗？`)
+    const confirmed = await requestConfirm(`确定删除「${selectedSkill.name}」吗？`)
     if (!confirmed) return
     const next = deleteProjectDeAiSkill(config, selectedSkill.id)
     const nextSelected = next.defaultSkillId || getAllDeAiSkills(next)[0]?.id || ""
@@ -349,9 +350,9 @@ export function SkillLibraryView() {
   async function handleResetBuiltInSkill() {
     /* v8 ignore next -- 台账 skill-library-view.tsx L334：handleResetBuiltInSkill —— 同上 */
     if (!config || !selectedSkill || !selectedIsBuiltIn || !selectedHasBuiltInOverride) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
-    const confirmed = window.confirm(`确定将「${selectedSkill.name}」恢复为内置默认内容吗？当前项目对此技能的修改会被清除。`)
+    const confirmed = await requestConfirm(`确定将「${selectedSkill.name}」恢复为内置默认内容吗？当前项目对此技能的修改会被清除。`)
     if (!confirmed) return
     await persist(resetBuiltInDeAiSkill(config, selectedSkill.id), selectedSkill.id)
   }
@@ -378,7 +379,7 @@ export function SkillLibraryView() {
   async function handleRecreateConfig() {
     /* v8 ignore next -- 台账 skill-library-view.tsx L361：handleRecreateConfig —— 与 disabled={!project||saving} 逐字等价 */
     if (!project || saving) return
-    const confirmed = window.confirm("确定重新创建技能库配置吗？这会用默认内置 Skill 覆盖当前损坏的配置文件。")
+    const confirmed = await requestConfirm("确定重新创建技能库配置吗？这会用默认内置 Skill 覆盖当前损坏的配置文件。")
     if (!confirmed) return
     setSaving(true)
     try {

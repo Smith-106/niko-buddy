@@ -17,6 +17,7 @@ import Graph from "graphology"
 import { HighlightManager } from "./sigma-graph-views"
 import { MindMapGraphView } from "./mindmap-views"
 import type { GraphNode, GraphEdge, CommunityInfo } from "@/lib/wiki-graph"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import zhLocale from "@/i18n/zh.json"
 
 function lookupZhLocale(key: string): string | undefined {
@@ -3024,7 +3025,6 @@ describe("GraphView — T2 repair：dashboard 维度开关驱动画布", () => {
 })
 
 const ORIG_PROMPT = window.prompt
-const ORIG_CONFIRM = window.confirm
 
 function resetOpenMocks(): void {
   mocks.openMocks.openProject.mockReset()
@@ -3052,7 +3052,7 @@ describe("GraphView — W3 覆盖补齐：纯函数与空态入口", () => {
     document.body.dataset.panelResizing = ""
     delete document.body.dataset.panelResizing
     window.prompt = ORIG_PROMPT
-    window.confirm = ORIG_CONFIRM
+    resetConfirmDialogForTests()
   })
 
   it("parseChapterNumber：文件名数字兜底分支", async () => {
@@ -3105,7 +3105,7 @@ describe("GraphView — W3 覆盖补齐：纯函数与空态入口", () => {
 
   it("打开项目遇占用：确认后继续打开", async () => {
     window.prompt = (() => "/fake") as unknown as typeof window.prompt
-    window.confirm = (() => true) as typeof window.confirm
+    setConfirmDialogHandler(() => true)
     const proj = { id: "p9", name: "T", path: "/fake" }
     mocks.openMocks.openProject.mockResolvedValue(proj)
     mocks.openMocks.claimProjectOwnership.mockResolvedValue({
@@ -3128,7 +3128,7 @@ describe("GraphView — W3 覆盖补齐：纯函数与空态入口", () => {
 
   it("打开项目遇占用：取消则不打开", async () => {
     window.prompt = (() => "/fake") as unknown as typeof window.prompt
-    window.confirm = (() => false) as typeof window.confirm
+    setConfirmDialogHandler(() => false)
     mocks.openMocks.openProject.mockResolvedValue({ id: "p9", name: "T", path: "/fake" })
     mocks.openMocks.claimProjectOwnership.mockResolvedValue({
       ok: false,
@@ -3187,7 +3187,7 @@ describe("GraphView — W3 覆盖补齐：并发与取消守卫", () => {
     document.body.dataset.panelResizing = ""
     delete document.body.dataset.panelResizing
     window.prompt = ORIG_PROMPT
-    window.confirm = ORIG_CONFIRM
+    resetConfirmDialogForTests()
   })
 
   it("伏笔 tracker 延迟成功在卸载后不再写入", async () => {

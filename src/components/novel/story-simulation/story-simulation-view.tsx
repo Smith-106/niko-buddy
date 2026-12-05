@@ -18,6 +18,7 @@ import { AgentChatPanel } from "./agent-chat-panel";
 import { ProgressPanel } from "./progress-panel";
 import { formatOperationError } from "@/lib/format-operation-error";
 import { toErrorMessage } from "@/lib/utils";
+import { requestConfirm } from "@/lib/confirm-dialog";
 
 
 /** 一键提取：冲突类动作集合（对抗/推进/对话/反应），只取有正文的事件。 */
@@ -1017,9 +1018,7 @@ export function StorySimulationView() {
       // 续聊模式下询问覆盖原采访或另存为新采访
       let existingId: string | undefined;
       if (continuingInterviewId) {
-        const choice = confirm(
-          t("storySimulation.overwriteInterviewConfirm"),
-        );
+        const choice = await requestConfirm(t("storySimulation.overwriteInterviewConfirm"));
         if (choice) {
           existingId = continuingInterviewId;
         }

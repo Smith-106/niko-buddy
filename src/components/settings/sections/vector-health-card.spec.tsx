@@ -7,6 +7,7 @@ import {
   vectorReconcilePages,
 } from "@/lib/embedding"
 import { VectorHealthCard } from "./vector-health-card"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 // 与项目惯例一致：返回 defaultValue 并做 {{var}} 插值，断言中文可见文案
 vi.mock("react-i18next", () => ({
@@ -41,8 +42,8 @@ vi.mock("@/lib/embedding", () => ({
 vi.mock("@tauri-apps/api/core", () => ({ invoke: vi.fn(async () => ({ skipped: true })) }))
 
 function stubConfirm() {
-  const fn = vi.fn<(message?: string) => boolean>()
-  window.confirm = fn
+  const fn = vi.fn<(opts: { message: string }) => boolean>()
+  setConfirmDialogHandler(fn)
   return fn
 }
 
@@ -50,10 +51,9 @@ describe("VectorHealthCard", () => {
   beforeEach(() => {
     vi.mocked(dropLegacyVectorTable).mockClear()
   })
-  const realConfirm = window.confirm
   afterEach(() => {
     cleanup()
-    window.confirm = realConfirm
+    resetConfirmDialogForTests()
   })
 
   it("渲染健康数与三个运维按钮", async () => {
@@ -94,8 +94,8 @@ describe("VectorHealthCard", () => {
     render(<VectorHealthCard />)
     await screen.findByText(/Chunk总数 7/)
     fireEvent.click(screen.getByTestId("vector-health-drop-legacy"))
-    expect(confirmSpy).toHaveBeenCalledTimes(1)
-    expect(confirmSpy.mock.calls[0][0]).toMatch(/不可恢复/)
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(1))
+    expect(confirmSpy.mock.calls[0][0].message).toMatch(/不可恢复/)
     expect(dropLegacyVectorTable).not.toHaveBeenCalled()
   })
 
@@ -104,7 +104,7 @@ describe("VectorHealthCard", () => {
     render(<VectorHealthCard />)
     await screen.findByText(/Chunk总数 7/)
     fireEvent.click(screen.getByTestId("vector-health-drop-legacy"))
-    expect(confirmSpy).toHaveBeenCalledTimes(2)
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalledTimes(2))
     expect(dropLegacyVectorTable).not.toHaveBeenCalled()
   })
 

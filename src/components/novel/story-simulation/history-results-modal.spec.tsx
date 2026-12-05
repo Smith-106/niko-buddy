@@ -5,6 +5,9 @@ import { fireEvent, render, screen, waitFor } from "@/test-helpers/component-tes
 import { HistoryResultsModal } from "./history-results-modal"
 import { deleteSimulationResult, loadSimulationResults } from "@/lib/novel"
 import type { SimulationReport, StoryDraft } from "@/lib/novel"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
+
+const confirmMock = vi.fn(() => true)
 
 vi.mock("@/lib/novel", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/novel")>()
@@ -80,11 +83,13 @@ beforeEach(() => {
   document.body.innerHTML = ""
   loadMock.mockClear()
   deleteMock.mockClear()
-  vi.spyOn(window, "confirm").mockReturnValue(true)
+  confirmMock.mockReset().mockReturnValue(true)
+  setConfirmDialogHandler(confirmMock)
 })
 
 afterEach(() => {
   cleanup()
+  resetConfirmDialogForTests()
   vi.restoreAllMocks()
 })
 
@@ -226,12 +231,13 @@ describe("HistoryResultsModal 卸载后失败", () => {
 
 describe("HistoryResultsModal 删除", () => {
   it("confirm 拒绝时不删除", async () => {
-    ;(window.confirm as unknown as ReturnType<typeof vi.fn>).mockReturnValue(false)
+    confirmMock.mockReturnValue(false)
     deleteMock.mockResolvedValue(undefined)
     loadMock.mockResolvedValue([makeRow({ id: "r1" })])
     render(<HistoryResultsModal {...baseProps()} />)
     await waitFor(() => expect(resultButton("UNIQUE-REC-1")).toBeTruthy())
     fireEvent.click(screen.getByTitle("删除此结果"))
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
     expect(deleteMock).not.toHaveBeenCalled()
   })
 

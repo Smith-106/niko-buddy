@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { useFocusTrap } from "@/hooks/use-focus-trap"
 import { X, MessageCircle, Trash2, Clock, User, ChevronRight, Download } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useStorySimulationStore } from "@/stores/story-simulation-store"
@@ -8,6 +9,7 @@ import { WikiReader } from "@/components/editor/wiki-reader"
 import { loadInterviews, deleteInterview, exportInterview, deserializeSimulationSnapshot, loadSimulationResults } from "@/lib/novel"
 import type { SavedInterview, NovelAgent } from "@/lib/novel"
 import { formatOperationError } from "@/lib/format-operation-error"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 export function InterviewHistoryView() {
   const { t } = useTranslation()
@@ -58,9 +60,7 @@ export function InterviewHistoryView() {
 
   const handleDelete = async (interview: SavedInterview) => {
     if (!projectPath) return
-    if (!confirm(t("storySimulation.deleteInterviewConfirm", { name: interview.agentName }))) {
-      return
-    }
+    if (!(await requestConfirm(t("storySimulation.deleteInterviewConfirm", { name: interview.agentName })))) return
     setDeleting(interview.id)
     try {
       await deleteInterview(projectPath, interview.id)
@@ -178,21 +178,19 @@ export function InterviewHistoryView() {
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [showInterviewHistory, handleClose])
 
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(dialogRef, { active: showInterviewHistory, autoFocus: true })
+
   if (!showInterviewHistory) return null
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={
-        viewingInterview
-          ? t("storySimulation.chatViewTitle", { name: viewingInterview.agentName })
-          : t("storySimulation.interviewHistory")
-      }
+      ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true"
+      aria-label={viewingInterview
+        ? t("storySimulation.chatViewTitle", { name: viewingInterview.agentName })
+        : t("storySimulation.interviewHistory")}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) handleClose()
-      }}
+      onClick={(e) => { if (e.target === e.currentTarget) handleClose() }}
     >
       <div className="flex h-[80vh] w-full max-w-4xl flex-col overflow-hidden rounded-xl bg-background elevation-3">
         {/* 头部 */}

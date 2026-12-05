@@ -18,6 +18,7 @@ Object.defineProperty(globalThis, "localStorage", {
   configurable: true,
 })
 
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import { useWikiStore } from "./wiki-store"
 import { DEFAULT_NOVEL_CONFIG, DEFAULT_RERANK_CONFIG, TASK_PROMPT_KEYS } from "./wiki-store"
 
@@ -31,6 +32,7 @@ function reset(keys: Record<string, unknown>) {
 
 beforeEach(() => {
   for (const k of Object.keys(mem)) delete mem[k]
+  resetConfirmDialogForTests()
   vi.unstubAllGlobals()
   reset({
     activeView: "wiki",
@@ -72,38 +74,61 @@ describe("setFocusMode", () => {
 
 describe("setActiveView 草稿守卫", () => {
   function denyDiscard() {
-    vi.stubGlobal("window", { confirm: () => false })
+    setConfirmDialogHandler(() => false)
   }
 
-  it("skillLibrary 有未存草稿且用户取消 → 停留原视图", () => {
+  it("skillLibrary 有未存草稿且用户取消 → 停留原视图", async () => {
     reset({ activeView: "skillLibrary", skillLibraryDraftDirty: true })
     denyDiscard()
     state().setActiveView("wiki")
+    await Promise.resolve()
+    await Promise.resolve()
     expect(state().activeView).toBe("skillLibrary")
     expect(state().skillLibraryDraftDirty).toBe(true)
   })
 
-  it("skillLibrary 有未存草稿且用户确认 → 切换并清 dirty", () => {
+  it("skillLibrary 有未存草稿且用户确认 → 切换并清 dirty", async () => {
     reset({ activeView: "skillLibrary", skillLibraryDraftDirty: true })
-    vi.stubGlobal("window", { confirm: () => true })
+    setConfirmDialogHandler(() => true)
     state().setActiveView("wiki")
-    expect(state().activeView).toBe("wiki")
+    await vi.waitFor(() => expect(state().activeView).toBe("wiki"))
     expect(state().skillLibraryDraftDirty).toBe(false)
   })
 
-  it("writingSkillLibrary 有未存草稿且用户取消 → 停留原视图", () => {
+  it("writingSkillLibrary 有未存草稿且用户取消 → 停留原视图", async () => {
     reset({ activeView: "writingSkillLibrary", writingSkillLibraryDraftDirty: true })
     denyDiscard()
     state().setActiveView("wiki")
+    await Promise.resolve()
+    await Promise.resolve()
     expect(state().activeView).toBe("writingSkillLibrary")
   })
 
-  it("writingSkillLibrary 确认后切换并清 dirty", () => {
+  it("writingSkillLibrary 确认后切换并清 dirty", async () => {
     reset({ activeView: "writingSkillLibrary", writingSkillLibraryDraftDirty: true })
-    vi.stubGlobal("window", { confirm: () => true })
+    setConfirmDialogHandler(() => true)
+    state().setActiveView("search")
+    await vi.waitFor(() => expect(state().activeView).toBe("search"))
+    expect(state().writingSkillLibraryDraftDirty).toBe(false)
+  })
+
+  it("无 dirty 时保持同步切换，且序列守卫丢弃过期确认", async () => {
+    let resolvePending!: (accepted: boolean) => void
+    setConfirmDialogHandler(() => new Promise<boolean>((resolve) => {
+      resolvePending = resolve
+    }))
+    reset({ activeView: "skillLibrary", skillLibraryDraftDirty: true })
+    state().setActiveView("wiki")
+    expect(state().activeView).toBe("skillLibrary")
+
+    state().setSkillLibraryDraftDirty(false)
     state().setActiveView("search")
     expect(state().activeView).toBe("search")
-    expect(state().writingSkillLibraryDraftDirty).toBe(false)
+
+    resolvePending(true)
+    await Promise.resolve()
+    await Promise.resolve()
+    expect(state().activeView).toBe("search")
   })
 
   it("无 dirty 时直接切换；切入 skillLibrary 保留其 dirty", () => {
@@ -122,35 +147,39 @@ describe("技能库选中守卫", () => {
     expect(state().selectedSkillLibrarySkillId).toBe("s1")
   })
 
-  it("dirty 且用户取消 → 保留旧选中", () => {
+  it("dirty 且用户取消 → 保留旧选中", async () => {
     reset({ selectedSkillLibrarySkillId: "old", skillLibraryDraftDirty: true })
-    vi.stubGlobal("window", { confirm: () => false })
+    setConfirmDialogHandler(() => false)
     state().setSelectedSkillLibrarySkillId("new")
+    await Promise.resolve()
+    await Promise.resolve()
     expect(state().selectedSkillLibrarySkillId).toBe("old")
     expect(state().skillLibraryDraftDirty).toBe(true)
   })
 
-  it("dirty 且用户确认 → 切换并清 dirty", () => {
+  it("dirty 且用户确认 → 切换并清 dirty", async () => {
     reset({ selectedSkillLibrarySkillId: "old", skillLibraryDraftDirty: true })
-    vi.stubGlobal("window", { confirm: () => true })
+    setConfirmDialogHandler(() => true)
     state().setSelectedSkillLibrarySkillId("new")
-    expect(state().selectedSkillLibrarySkillId).toBe("new")
+    await vi.waitFor(() => expect(state().selectedSkillLibrarySkillId).toBe("new"))
     expect(state().skillLibraryDraftDirty).toBe(false)
   })
 
-  it("setSelectedWritingSkillLibrarySkillId 同值/取消/确认三态", () => {
+  it("setSelectedWritingSkillLibrarySkillId 同值/取消/确认三态", async () => {
     reset({ selectedWritingSkillLibrarySkillId: "w1" })
     state().setSelectedWritingSkillLibrarySkillId("w1")
     expect(state().selectedWritingSkillLibrarySkillId).toBe("w1")
 
     reset({ selectedWritingSkillLibrarySkillId: "w1", writingSkillLibraryDraftDirty: true })
-    vi.stubGlobal("window", { confirm: () => false })
+    setConfirmDialogHandler(() => false)
     state().setSelectedWritingSkillLibrarySkillId("w2")
+    await Promise.resolve()
+    await Promise.resolve()
     expect(state().selectedWritingSkillLibrarySkillId).toBe("w1")
 
-    vi.stubGlobal("window", { confirm: () => true })
+    setConfirmDialogHandler(() => true)
     state().setSelectedWritingSkillLibrarySkillId("w2")
-    expect(state().selectedWritingSkillLibrarySkillId).toBe("w2")
+    await vi.waitFor(() => expect(state().selectedWritingSkillLibrarySkillId).toBe("w2"))
     expect(state().writingSkillLibraryDraftDirty).toBe(false)
   })
 

@@ -2,6 +2,7 @@ import { Children, isValidElement, useEffect, useRef, useState, type ReactNode }
 import { useTranslation } from "react-i18next"
 import { X, ZoomIn } from "lucide-react"
 import { formatOperationError } from "@/lib/format-operation-error"
+import { useFocusTrap } from "@/hooks/use-focus-trap"
 
 interface MermaidDiagramProps {
   code: string
@@ -272,6 +273,8 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
   const [visible, setVisible] = useState(false)
   const [expanded, setExpanded] = useState(false)
   const lastFocusedRef = useRef<HTMLElement | null>(null)
+  const overlayRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(overlayRef, { active: Boolean(expanded && svg), autoFocus: false, restoreFocus: false })
   useEffect(() => {
     // 灯箱关闭后焦点回移到展开触发点（对话框焦点管理惯例）
     if (expanded) {
@@ -289,12 +292,7 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
     if (!el) return
 
     const observer = new IntersectionObserver(
-      ([entry]) => {
-        if (entry.isIntersecting) {
-          setVisible(true)
-          observer.disconnect()
-        }
-      },
+      ([entry]) => { if (entry.isIntersecting) { setVisible(true); observer.disconnect() } },
       { rootMargin: "200px" },
     )
     observer.observe(el)
@@ -411,14 +409,10 @@ export function MermaidDiagram({ code }: MermaidDiagramProps) {
       {/* Fullscreen overlay */}
       {expanded && svg && (
         <div
+          ref={overlayRef} role="dialog" aria-modal="true" aria-label={t("mermaid.zoomIn")} tabIndex={-1} autoFocus
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 backdrop-blur-sm"
           onClick={() => { setExpanded(false); setScale(1) }}
           onKeyDown={(e) => { if (e.key === "Escape") { setExpanded(false); setScale(1) } }}
-          role="dialog"
-          aria-modal="true"
-          aria-label={t("mermaid.zoomIn")}
-          tabIndex={-1}
-          autoFocus
         >
           <div
             className="relative h-[90vh] w-[90vw] overflow-auto rounded-lg bg-background border border-border elevation-3 p-6"

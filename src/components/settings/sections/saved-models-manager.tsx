@@ -10,6 +10,7 @@ import { Label } from "@/components/ui/label"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { toast } from "@/lib/toast"
 import type { SavedModel } from "@/stores/wiki-store"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 interface SavedModelsManagerProps {
   savedModels: SavedModel[]
@@ -85,8 +86,8 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
     setDialogOpen(false)
   }
 
-  function handleDelete(id: string) {
-    if (confirm(t("settings.sections.llm.savedModels.confirmDelete"))) {
+  async function handleDelete(id: string) {
+    if (await requestConfirm(t("settings.sections.llm.savedModels.confirmDelete"))) {
       onChange(savedModels.filter((m) => m.id !== id))
     }
   }

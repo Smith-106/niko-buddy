@@ -5,6 +5,7 @@ import { useFavoriteSkillStore } from "@/stores/favorite-skill-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { toast } from "@/lib/toast"
 import type { FavoriteSkillEntry } from "@/lib/novel"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 export function FavoriteListView() {
   const { t } = useTranslation()
@@ -43,7 +44,7 @@ export function FavoriteListView() {
   }
 
   async function handleRemove(favoriteId: string, name: string) {
-    if (!confirm(`确定要删除收藏「${name}」吗？`)) return
+    if (!(await requestConfirm(`确定要删除收藏「${name}」吗？`))) return
     await removeFavorite(favoriteId)
     toast.success(`已删除收藏「${name}」`)
   }

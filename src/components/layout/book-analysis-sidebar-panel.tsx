@@ -13,6 +13,7 @@ import { toast } from "@/lib/toast"
 import { deleteOrphanAurasForBook, listCharacterAuras } from "@/lib/novel"
 import type { BookAnalysisMetadata } from "@/lib/novel"
 import { PanelHeaderWithHelp } from "@/components/layout/panel-header-with-help"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 interface BookItem {
   id: string
@@ -185,7 +186,7 @@ export function BookAnalysisSidebarPanel() {
   }
 
   const handleDeleteBook = async (book: BookItem) => {
-    const confirmed = window.confirm(
+    const confirmed = await requestConfirm(
       `确认删除作品"${book.title}"吗？\n\n这将删除：\n- 所有角色信息\n- 所有生成的技能\n- 分析元数据\n\n此操作无法撤销。`
     )
     if (!confirmed) return

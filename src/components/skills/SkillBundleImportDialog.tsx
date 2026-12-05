@@ -21,6 +21,7 @@ import {
   type SkillBundleVerifyResult,
 } from "@/lib/novel"
 import { toErrorMessage } from "@/lib/utils"
+import { useFocusTrap } from "@/hooks/use-focus-trap"
 
 export interface SkillBundleImportDialogProps {
   /** 是否打开。 */
@@ -90,6 +91,9 @@ export function SkillBundleImportDialog({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [open, busy, onClose])
 
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(dialogRef, { active: open, autoFocus: true })
+
   if (!open) return null
 
   const gate = verify ? summarizeImportGate(verify) : null
@@ -105,10 +109,7 @@ export function SkillBundleImportDialog({
       setImported(result)
       onImported?.(result)
     } catch (cause: unknown) {
-      setError({
-        message: t("skillbundle.import.importFailed"),
-        detail: toErrorMessage(cause),
-      })
+      setError({ message: t("skillbundle.import.importFailed"), detail: toErrorMessage(cause) })
     } finally {
       setBusy(false)
     }
@@ -116,13 +117,9 @@ export function SkillBundleImportDialog({
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="skillbundle-import-title"
+      ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-labelledby="skillbundle-import-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50"
-      onClick={(e) => {
-        if (!busy && e.target === e.currentTarget) onClose()
-      }}
+      onClick={(e) => { if (!busy && e.target === e.currentTarget) onClose() }}
     >
       <div className="w-[640px] max-h-[80vh] overflow-y-auto rounded-lg bg-background p-6 elevation-3">
         <h2 id="skillbundle-import-title" className="mb-3 text-lg font-semibold">

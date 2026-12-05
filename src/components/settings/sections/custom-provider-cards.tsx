@@ -14,6 +14,7 @@ import { HttpTimeoutControls, ReasoningControls } from "./llm-provider-section"
 import { saveActivePresetId, saveProviderConfigs } from "@/lib/project-store"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { SettingsSwitch } from "../settings-widgets"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 interface CustomProviderCard {
   id: string
@@ -144,8 +145,8 @@ export function CustomProviderCards() {
     enqueuePersist(() => saveProviderConfigs(newConfigs), "saveProviderConfigs")
   }
 
-  function deleteCard(id: string) {
-    if (!confirm(t("settings.sections.shared.confirmDeleteConfig"))) return
+  async function deleteCard(id: string) {
+    if (!(await requestConfirm(t("settings.sections.shared.confirmDeleteConfig")))) return
 
     setCards((prev) => prev.filter((c) => c.id !== id))
 

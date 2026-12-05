@@ -6,6 +6,11 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest"
 import { cleanup as rtlCleanup } from "@testing-library/react"
 import { render, screen, fireEvent, act, setupDomGlobals } from "@/test-helpers/component-test-utils"
+import {
+  resetConfirmDialogForTests,
+  setConfirmDialogHandler,
+  type ConfirmDialogOptions,
+} from "@/lib/confirm-dialog"
 
 const mocks = vi.hoisted(() => {
   const t = vi.fn((key: string, opts?: Record<string, unknown>) =>
@@ -49,7 +54,7 @@ const mocks = vi.hoisted(() => {
     rescanProjectFiles: vi.fn(),
     retryFileChangeTask: vi.fn(),
     ignoreFileChangeTask: vi.fn(),
-    confirm: vi.fn(() => true),
+    confirm: vi.fn((_opts: ConfirmDialogOptions) => true),
   }
 })
 
@@ -148,11 +153,12 @@ beforeEach(() => {
   mocks.retryFileChangeTask.mockResolvedValue({ tasks: [] })
   mocks.ignoreFileChangeTask.mockResolvedValue({ tasks: [] })
   mocks.confirm.mockReturnValue(true)
-  vi.spyOn(window, "confirm").mockImplementation(mocks.confirm as never)
+  setConfirmDialogHandler(mocks.confirm)
 })
 
 afterEach(() => {
   rtlCleanup()
+  resetConfirmDialogForTests()
   vi.restoreAllMocks()
 })
 
@@ -163,7 +169,7 @@ describe("ActivityPanel", () => {
     view.unmount()
   })
 
-  it("队列有任务：状态文本 + 进度条 + cancelAll + QueueRow 各状态分支", () => {
+  it("队列有任务：状态文本 + 进度条 + cancelAll + QueueRow 各状态分支", async () => {
     vi.useFakeTimers()
     mocks.getQueueSummary.mockReturnValue({ pending: 1, processing: 1, failed: 1, total: 3 })
     mocks.getQueue.mockReturnValue([
@@ -186,9 +192,13 @@ describe("ActivityPanel", () => {
     expect(screen.getByText("解析失败")).toBeInTheDocument()
     // cancelAll 按钮（pending+processing >= 2）
     const cancelAll = screen.getByTitle("activity.cancelAllTitle")
-    fireEvent.click(cancelAll)
+    await act(async () => {
+      fireEvent.click(cancelAll)
+      await Promise.resolve()
+      await Promise.resolve()
+    })
     expect(mocks.cancelAllTasks).toHaveBeenCalled()
-    expect(mocks.confirm).toHaveBeenCalledWith("activity.cancelAllConfirm::{\"count\":2}")
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ message: "activity.cancelAllConfirm::{\"count\":2}" }))
     // QueueRow retry / cancel
     fireEvent.click(screen.getAllByTitle("activity.retry")[0])
     expect(mocks.retryTask).toHaveBeenCalledWith("q3")
@@ -201,7 +211,7 @@ describe("ActivityPanel", () => {
     view.unmount()
   })
 
-  it("队列失败任务取消确认被拒绝时不调用 cancelAllTasks", () => {
+  it("队列失败任务取消确认被拒绝时不调用 cancelAllTasks", async () => {
     vi.useFakeTimers()
     mocks.getQueueSummary.mockReturnValue({ pending: 1, processing: 1, failed: 0, total: 2 })
     mocks.getQueue.mockReturnValue([
@@ -213,7 +223,11 @@ describe("ActivityPanel", () => {
     act(() => {
       vi.advanceTimersByTime(1000)
     })
-    fireEvent.click(screen.getByTitle("activity.cancelAllTitle"))
+    await act(async () => {
+      fireEvent.click(screen.getByTitle("activity.cancelAllTitle"))
+      await Promise.resolve()
+      await Promise.resolve()
+    })
     expect(mocks.cancelAllTasks).not.toHaveBeenCalled()
     vi.useRealTimers()
     view.unmount()

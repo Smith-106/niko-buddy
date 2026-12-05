@@ -18,6 +18,7 @@ import { refreshProjectState } from "@/lib/project-refresh"
 import { readFile, listDirectory, deleteFile } from "@/commands/fs"
 import { joinPath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import type { ChapterSelectionData } from "./use-character-extraction"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -166,7 +167,7 @@ export function useLibraryOperations({
         toast.success("已取消启用该文风。")
       } else {
         if (libraryState.enabledStyle && libraryState.enabledStyle.sourceBook !== selectedLibraryBook.metadata.title) {
-          const confirmed = window.confirm(
+          const confirmed = await requestConfirm(
             `当前已启用《${libraryState.enabledStyle.sourceBook}》的文风。启用《${selectedLibraryBook.metadata.title}》的文风后，AI 会话将改用新的文风约束。是否继续？`,
           )
           if (!confirmed) return
@@ -300,7 +301,7 @@ export function useLibraryOperations({
     if (!currentProjectPath) return
     const book = libraryState.books.find((item) => item.id === bookId)
     if (!book) return
-    const confirmed = window.confirm(
+    const confirmed = await requestConfirm(
       `确认删除作品"${book.metadata.title}"吗？\n\n这将删除：\n- 所有角色信息\n- 所有生成的 Skills\n- 分析元数据\n\n此操作无法撤销。`,
     )
     if (!confirmed) return

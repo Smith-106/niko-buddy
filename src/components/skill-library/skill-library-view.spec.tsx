@@ -2,11 +2,16 @@
 
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useWikiStore } from "@/stores/wiki-store"
 import { SkillLibrarySidebarPanel, SkillLibraryView } from "./skill-library-view"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
-(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+;(globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
+
+afterEach(() => {
+  resetConfirmDialogForTests()
+})
 
 const readFileMock = vi.hoisted(() => vi.fn())
 const writeFileMock = vi.hoisted(() => vi.fn())
@@ -199,10 +204,12 @@ describe("SkillLibraryView", () => {
       false,
     )
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    const confirmSpy = vi.fn((_msg?: string) => true)
+    setConfirmDialogHandler((opts) => confirmSpy(opts.message))
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="skill-reset-default-button"]')?.click()
     })
+    await flushEffects()
 
     const restored = JSON.parse(savedConfigContent)
     expect(restored.builtInSkillOverrides).toEqual([])
@@ -210,7 +217,6 @@ describe("SkillLibraryView", () => {
     expect(confirmSpy).toHaveBeenCalledWith(
       "确定将「综合去AI味-项目版」恢复为内置默认内容吗？当前项目对此技能的修改会被清除。",
     )
-    confirmSpy.mockRestore()
 
     cleanup(root, container)
   })
@@ -223,7 +229,8 @@ describe("SkillLibraryView", () => {
     await setInputValue(nameInput!, "未保存的技能草稿")
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(true)
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn((_msg?: string) => false)
+    setConfirmDialogHandler((opts) => confirmSpy(opts.message))
     const reduceExplanationCard = container.querySelector<HTMLElement>('[data-skill-id="built-in:reduce-explanation"]')
     expect(reduceExplanationCard).not.toBeUndefined()
 
@@ -236,7 +243,6 @@ describe("SkillLibraryView", () => {
     expect(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')?.value).toBe("未保存的技能草稿")
     expect(useWikiStore.getState().selectedSkillLibrarySkillId).toBe("built-in:comprehensive")
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -360,7 +366,8 @@ describe("SkillLibraryView", () => {
     await setInputValue(nameInput!, "未保存的技能草稿")
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(true)
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn((_msg?: string) => false)
+    setConfirmDialogHandler((opts) => confirmSpy(opts.message))
     const checkbox = container.querySelector<HTMLInputElement>('[data-skill-id="built-in:reduce-explanation"] input')
     expect(checkbox).not.toBeNull()
 
@@ -374,7 +381,6 @@ describe("SkillLibraryView", () => {
     expect(checkbox?.checked).toBe(true)
     expect(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')?.value).toBe("未保存的技能草稿")
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -456,7 +462,7 @@ describe("SkillLibraryView", () => {
     expect(container.textContent).toContain("技能库配置文件损坏")
     const recreateButton = container.querySelector<HTMLButtonElement>('[data-testid="skill-recreate-config-button"]')
     expect(recreateButton).not.toBeNull()
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
 
     await act(async () => {
       recreateButton?.click()
@@ -469,7 +475,6 @@ describe("SkillLibraryView", () => {
     )
     expect(container.textContent).toContain("综合去AI味")
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 })
@@ -695,7 +700,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
       }],
       builtInSkillOverrides: [],
     })
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const { container, root } = await renderLibrary()
 
     expect(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')?.value).toBe("项目技能")
@@ -714,7 +719,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
       "综合去AI味",
     )
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -735,7 +739,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
       }],
       builtInSkillOverrides: [],
     })
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    setConfirmDialogHandler(() => false)
     const { container, root } = await renderLibrary()
     writeFileAtomicMock.mockClear()
 
@@ -747,7 +751,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
     expect(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')?.value).toBe("项目技能")
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -774,7 +777,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
   it("shows recreate failure when recreating the config fails", async () => {
     readFileMock.mockResolvedValueOnce("{bad json")
     writeFileAtomicMock.mockRejectedValueOnce(new Error("disk full"))
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const { container, root } = await renderView()
 
     expect(container.textContent).toContain("技能库配置文件损坏")
@@ -785,7 +788,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
 
     expect(container.textContent).toContain("重新创建技能库配置失败")
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -851,7 +853,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(nameInput).not.toBeNull()
 
     await setInputValue(nameInput!, "未保存的技能草稿")
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    setConfirmDialogHandler(() => false)
     const createButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
       .find((button) => button.textContent?.trim() === "新建技能")
 
@@ -861,7 +863,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')?.value).toBe("未保存的技能草稿")
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(true)
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -871,7 +872,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(nameInput).not.toBeNull()
 
     await setInputValue(nameInput!, "未保存的技能草稿")
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const createButton = Array.from(container.querySelectorAll<HTMLButtonElement>("button"))
       .find((button) => button.textContent?.trim() === "新建技能")
 
@@ -881,7 +882,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(saved.projectSkills).toHaveLength(1)
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(false)
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -891,7 +891,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(nameInput).not.toBeNull()
 
     await setInputValue(nameInput!, "未保存的技能草稿")
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
 
     await act(async () => {
       container.querySelector<HTMLInputElement>('[data-skill-id="built-in:comprehensive"] input[type="checkbox"]')?.click()
@@ -902,7 +902,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(saved.disabledSkillIds).toEqual(["built-in:comprehensive"])
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(false)
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -953,7 +952,8 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     await flushEffects()
     await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')!, "脏草稿")
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn((_msg?: string) => false)
+    setConfirmDialogHandler((opts) => confirmSpy(opts.message))
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="skill-default-button"]')?.click()
     })
@@ -963,7 +963,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(savedConfigContent).toBe("")
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(true)
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -976,7 +975,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     await flushEffects()
     await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')!, "脏草稿")
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="skill-default-button"]')?.click()
     })
@@ -986,7 +985,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(saved.defaultSkillId).toBe("built-in:reduce-explanation")
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(false)
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -1010,7 +1008,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     const { container, root } = await renderLibrary()
     await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')!, "脏草稿")
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    setConfirmDialogHandler(() => false)
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="skill-delete-button"]')?.click()
     })
@@ -1019,7 +1017,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
     expect(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')?.value).toBe("脏草稿")
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -1043,7 +1040,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     const { container, root } = await renderLibrary()
     await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')!, "脏草稿")
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="skill-delete-button"]')?.click()
     })
@@ -1053,7 +1050,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(saved.projectSkills).toEqual([])
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(false)
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -1067,7 +1063,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(container.querySelector<HTMLButtonElement>('[data-testid="skill-reset-default-button"]')?.disabled).toBe(false)
 
     await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')!, "脏草稿")
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    setConfirmDialogHandler(() => false)
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="skill-reset-default-button"]')?.click()
     })
@@ -1077,7 +1073,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(saved.builtInSkillOverrides).toHaveLength(1)
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(true)
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -1090,7 +1085,8 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     await flushEffects()
 
     await setInputValue(container.querySelector<HTMLInputElement>('[data-testid="skill-name-input"]')!, "脏草稿")
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValueOnce(true).mockReturnValue(false)
+    const confirmSpy = vi.fn(() => false).mockReturnValueOnce(true).mockReturnValue(false)
+    setConfirmDialogHandler(confirmSpy)
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="skill-reset-default-button"]')?.click()
     })
@@ -1101,7 +1097,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(saved.builtInSkillOverrides).toHaveLength(1)
     expect(useWikiStore.getState().skillLibraryDraftDirty).toBe(false)
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -1110,7 +1105,7 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     const { container, root } = await renderView()
     expect(container.textContent).toContain("技能库配置文件损坏")
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    setConfirmDialogHandler(() => false)
     await act(async () => {
       container.querySelector<HTMLButtonElement>('[data-testid="skill-recreate-config-button"]')?.click()
     })
@@ -1119,7 +1114,6 @@ describe("SkillLibraryView 覆盖补齐（去AI味详情/侧栏未覆盖行）",
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
     expect(container.textContent).toContain("技能库配置文件损坏")
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 

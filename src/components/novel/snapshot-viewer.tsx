@@ -7,6 +7,7 @@ import type { ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { MonacoDiffEditor } from "./monaco-diff-editor"
 import { toErrorMessage } from "@/lib/utils"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 interface SnapshotViewerProps {
   projectPath: string
@@ -340,7 +341,7 @@ export function SnapshotViewer({ projectPath, chapterNumber, onClose }: Snapshot
   const restoreHistory = async (entry: SnapshotHistoryEntry) => {
     /* v8 ignore next */
     if (restoring || saving) return
-    if (!window.confirm("恢复历史快照会恢复快照内容，并自动重建小说记忆。是否继续？")) return
+    if (!(await requestConfirm("恢复历史快照会恢复快照内容，并自动重建小说记忆。是否继续？"))) return
     setRestoring(true)
     setSaveMessage("")
     try {

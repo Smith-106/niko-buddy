@@ -9,6 +9,7 @@ import { act } from "react"
 import { createRoot } from "react-dom/client"
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import type { BookAnalysisTask } from "@/lib/novel"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 const bookAnalysis = vi.hoisted(() => {
   const state = {
@@ -267,7 +268,8 @@ describe("BookAnalysisSidebarPanel", () => {
     })
     fsMock.readFile.mockResolvedValue(METADATA({ title: "书2" }))
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    const confirmSpy = vi.fn(() => true)
+    setConfirmDialogHandler(confirmSpy)
     fsMock.deleteFile.mockResolvedValue(undefined)
 
     const { cleanup } = renderPanel()
@@ -281,7 +283,7 @@ describe("BookAnalysisSidebarPanel", () => {
     await flushAsync(50)
     expect(fsMock.deleteFile).toHaveBeenCalledTimes(1)
     expect(bookAnalysis.state.setSelectedLibraryBookId).not.toHaveBeenCalled()
-    confirmSpy.mockRestore()
+    resetConfirmDialogForTests()
     cleanup()
     await flushAsync(20)
   })
@@ -427,7 +429,7 @@ describe("BookAnalysisSidebarPanel", () => {
       return []
     })
     fsMock.readFile.mockResolvedValue(METADATA())
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    setConfirmDialogHandler(() => false)
     const { cleanup } = renderPanel()
     await flushAsync(50)
     const deleteBtn = document.querySelector('[aria-label="删除作品"]') as HTMLButtonElement
@@ -438,7 +440,7 @@ describe("BookAnalysisSidebarPanel", () => {
     await flushAsync(50)
     expect(fsMock.deleteFile).not.toHaveBeenCalled()
     expect(toastMock.error).not.toHaveBeenCalled()
-    confirmSpy.mockRestore()
+    resetConfirmDialogForTests()
     cleanup()
     await flushAsync(20)
   })
@@ -449,7 +451,7 @@ describe("BookAnalysisSidebarPanel", () => {
       return []
     })
     fsMock.readFile.mockResolvedValue(METADATA())
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const { rerender, cleanup } = renderPanel()
     await flushAsync(50)
     // 项目在列表加载后关闭
@@ -464,7 +466,7 @@ describe("BookAnalysisSidebarPanel", () => {
     await flushAsync(50)
     expect(fsMock.deleteFile).not.toHaveBeenCalled()
     expect(toastMock.error).toHaveBeenCalledWith("当前没有打开任何项目，无法删除")
-    confirmSpy.mockRestore()
+    resetConfirmDialogForTests()
     cleanup()
     await flushAsync(20)
   })
@@ -476,7 +478,7 @@ describe("BookAnalysisSidebarPanel", () => {
     })
     fsMock.readFile.mockResolvedValue(METADATA({ title: "测试书" }))
     cleanupMock.deleteOrphanAurasForBook.mockResolvedValue(2)
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const { cleanup } = renderPanel()
     await flushAsync(50)
     // 先选中作品
@@ -500,7 +502,7 @@ describe("BookAnalysisSidebarPanel", () => {
     expect(bookAnalysis.state.setSelectedLibraryBookId).toHaveBeenLastCalledWith(null)
     expect(bookAnalysis.state.triggerSidebarRefresh).toHaveBeenCalled()
     expect(toastMock.success).toHaveBeenCalledWith('已删除作品「测试书」，并清理了 2 个孤儿灵魂')
-    confirmSpy.mockRestore()
+    resetConfirmDialogForTests()
     cleanup()
     await flushAsync(20)
   })
@@ -512,7 +514,7 @@ describe("BookAnalysisSidebarPanel", () => {
     })
     fsMock.readFile.mockResolvedValue(METADATA({ title: "测试书" }))
     cleanupMock.deleteOrphanAurasForBook.mockRejectedValue(new Error("cleanup failed"))
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const { cleanup } = renderPanel()
     await flushAsync(50)
     const deleteBtn = document.querySelector('[aria-label="删除作品"]') as HTMLButtonElement
@@ -522,7 +524,7 @@ describe("BookAnalysisSidebarPanel", () => {
     })
     await flushAsync(80)
     expect(toastMock.success).toHaveBeenCalledWith('已删除作品「测试书」')
-    confirmSpy.mockRestore()
+    resetConfirmDialogForTests()
     cleanup()
     await flushAsync(20)
   })
@@ -535,7 +537,7 @@ describe("BookAnalysisSidebarPanel", () => {
     })
     fsMock.readFile.mockResolvedValue(METADATA())
     fsMock.deleteFile.mockRejectedValueOnce(new Error("disk error"))
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const { cleanup } = renderPanel()
     await flushAsync(50)
     const deleteBtn = document.querySelector('[aria-label="删除作品"]') as HTMLButtonElement
@@ -547,7 +549,7 @@ describe("BookAnalysisSidebarPanel", () => {
     expect(errorSpy).toHaveBeenCalled()
     expect(toastMock.error).toHaveBeenCalledWith("删除作品失败，请稍后重试")
     errorSpy.mockRestore()
-    confirmSpy.mockRestore()
+    resetConfirmDialogForTests()
     cleanup()
     await flushAsync(20)
   })

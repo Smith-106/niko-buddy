@@ -1,22 +1,26 @@
 // @vitest-environment jsdom
-// wiki-store-config：放弃未保存草稿的确认门（jsdom 下 window.confirm 存在）。
+// wiki-store-config：放弃未保存草稿的异步确认门（无宿主且未注册处理函数时 fail-closed）。
 import { afterEach, describe, expect, it, vi } from "vitest"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import { confirmDiscardSkillLibraryDraft } from "./wiki-store-config"
 
 afterEach(() => {
+  resetConfirmDialogForTests()
   vi.unstubAllGlobals()
 })
 
 describe("confirmDiscardSkillLibraryDraft", () => {
-  it("window.confirm 可用 → 返回用户选择", () => {
+  it("自定义确认处理函数可用 → 返回用户选择", async () => {
     const confirmMock = vi.fn(() => false)
-    vi.stubGlobal("confirm", confirmMock)
-    expect(confirmDiscardSkillLibraryDraft()).toBe(false)
+    setConfirmDialogHandler(confirmMock)
+    await expect(confirmDiscardSkillLibraryDraft()).resolves.toBe(false)
     expect(confirmMock).toHaveBeenCalledTimes(1)
+
+    setConfirmDialogHandler(() => true)
+    await expect(confirmDiscardSkillLibraryDraft()).resolves.toBe(true)
   })
 
-  it("window.confirm 不可用 → 直接放行（返回 true，不阻塞流程）", () => {
-    vi.stubGlobal("confirm", undefined)
-    expect(confirmDiscardSkillLibraryDraft()).toBe(true)
+  it("未注册确认处理函数且未挂载宿主 → fail-closed 返回 false", async () => {
+    await expect(confirmDiscardSkillLibraryDraft()).resolves.toBe(false)
   })
 })

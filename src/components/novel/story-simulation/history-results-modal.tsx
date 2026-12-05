@@ -6,6 +6,8 @@ import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 import { loadSimulationResults, deleteSimulationResult } from "@/lib/novel"
 import type { SimulationResultStatus } from "@/lib/novel"
 import { formatOperationError } from "@/lib/format-operation-error"
+import { requestConfirm } from "@/lib/confirm-dialog"
+import { useFocusTrap } from "@/hooks/use-focus-trap"
 
 interface HistoryResultsModalProps {
   open: boolean
@@ -72,15 +74,13 @@ export function HistoryResultsModal({
       .finally(() => {
         if (!cancelled) setLoading(false)
       })
-    return () => {
-      cancelled = true
-    }
+    return () => { cancelled = true }
   }, [open, projectPath, frameworkId])
 
   const handleDelete = async (e: React.MouseEvent, resultId: string) => {
     e.stopPropagation()
     if (!projectPath) return
-    if (!confirm(t("storySimulation.deleteResultConfirm"))) return
+    if (!(await requestConfirm(t("storySimulation.deleteResultConfirm")))) return
 
     setDeletingId(resultId)
     try {
@@ -102,17 +102,16 @@ export function HistoryResultsModal({
     return () => window.removeEventListener("keydown", handleKeyDown)
   }, [open, onClose])
 
+  const dialogRef = useRef<HTMLDivElement | null>(null)
+  useFocusTrap(dialogRef, { active: open, autoFocus: true })
+
   if (!open) return null
 
   return (
     <div
-      role="dialog"
-      aria-modal="true"
-      aria-label={t("storySimulation.historyTitle")}
+      ref={dialogRef} tabIndex={-1} role="dialog" aria-modal="true" aria-label={t("storySimulation.historyTitle")}
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/30"
-      onClick={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
+      onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
     >
       <div className="mx-4 flex max-h-[70vh] w-full max-w-md flex-col rounded-lg bg-background elevation-3">
         {/* 头部 */}

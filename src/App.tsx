@@ -9,6 +9,8 @@ import { hydrateProjectOnOpen, initializeApp } from "@/lib/composition-root"
 import { AppLayout } from "@/components/layout/app-layout"
 import { AppLockOverlay } from "@/components/lock/AppLockOverlay"
 import { GateHost } from "@/components/gate/GateHost"
+import { ConfirmDialogHost } from "@/components/ui/confirm-dialog-host"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import { WelcomeScreen } from "@/components/project/welcome-screen"
 import { CreateProjectDialog } from "@/components/project/create-project-dialog"
 import {
@@ -94,12 +96,8 @@ function App() {
       // 54 号设计隐患 1: 项目占用锁 (防跨应用 .niko-buddy/.novel 互相覆盖)
       const claim = await import("@/lib/project-owner").then((m) => m.claimProjectOwnership(validated.path))
       if (!claim.ok && claim.conflict && claim.occupant) {
-        const proceed = window.confirm(
-          `该项目正被「${claim.occupant.app}」占用（${new Date(claim.occupant.startedAt).toLocaleTimeString()} 起）。\n` +
-          `两个引擎实例同时写入 .niko-buddy/ 与 .novel/status.json 会互相覆盖。\n\n` +
-          `确定继续打开？`,
-        )
-        if (!proceed) return
+        const started = new Date(claim.occupant.startedAt).toLocaleTimeString()
+        if (!(await requestConfirm(`该项目正被「${claim.occupant.app}」占用（${started} 起）。\n两个引擎实例同时写入 .niko-buddy/ 与 .novel/status.json 会互相覆盖。\n\n确定继续打开？`))) return
       }
       await hydrateProjectOnOpen(validated)
     } catch (err) {
@@ -126,12 +124,8 @@ function App() {
       // 54 号设计隐患 1: 项目占用锁 (防跨应用 .niko-buddy/.novel 互相覆盖)
       const claim = await import("@/lib/project-owner").then((m) => m.claimProjectOwnership(proj.path))
       if (!claim.ok && claim.conflict && claim.occupant) {
-        const proceed = window.confirm(
-          `该项目正被「${claim.occupant.app}」占用（${new Date(claim.occupant.startedAt).toLocaleTimeString()} 起）。\n` +
-          `两个引擎实例同时写入 .niko-buddy/ 与 .novel/status.json 会互相覆盖。\n\n` +
-          `确定继续打开？`,
-        )
-        if (!proceed) return
+        const started = new Date(claim.occupant.startedAt).toLocaleTimeString()
+        if (!(await requestConfirm(`该项目正被「${claim.occupant.app}」占用（${started} 起）。\n两个引擎实例同时写入 .niko-buddy/ 与 .novel/status.json 会互相覆盖。\n\n确定继续打开？`))) return
       }
       await hydrateProjectOnOpen(proj)
     } catch (err) {
@@ -260,6 +254,7 @@ function App() {
       {/* 门与锁最后挂载：欢迎屏与主布局都是 fixed inset-0，先挂会被遮住指针事件。 */}
       <AppLockOverlay />
       <GateHost />
+      <ConfirmDialogHost />
     </>
   )
 }

@@ -14,6 +14,9 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { DataManagementSection } from "./data-management-section"
 import type { BackupProgressPayload } from "@/lib/backup/types"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
+
+let confirmMock = vi.fn<(message?: string) => boolean>(() => true)
 
 const mocks = vi.hoisted(() => {
   return {
@@ -142,11 +145,13 @@ beforeEach(() => {
   mocks.countVectorChunks.mockResolvedValue(12)
   mocks.legacyVectorRowCount.mockResolvedValue(0)
   mocks.listen.mockResolvedValue(mocks.unlisten)
-  window.confirm = vi.fn(() => true)
+  confirmMock = vi.fn(() => true)
+  setConfirmDialogHandler((opts) => confirmMock(opts.message))
 })
 
 afterEach(() => {
   cleanup()
+  resetConfirmDialogForTests()
 })
 
 describe("DataManagementSection", () => {
@@ -370,7 +375,6 @@ describe("DataManagementSection", () => {
 
   it("import double-confirm：首次取消不执行；full 需两次确认，global-only 一次", async () => {
     // B 波二次确认：首次取消 → importBackup 零调用。
-    const confirmMock = vi.mocked(window.confirm)
     confirmMock.mockReturnValueOnce(false)
     render(<DataManagementSection />)
     fireEvent.click(screen.getByText("settings.sections.dataManagement.importButton"))
@@ -773,15 +777,16 @@ describe("DataManagementSection", () => {
   })
 
   it("vector store: clean legacy double-confirms then drops and refreshes counts", async () => {
-    const confirmMock = vi.fn(() => true)
-    window.confirm = confirmMock
+    confirmMock.mockReset().mockReturnValue(true)
     mocks.legacyVectorRowCount.mockResolvedValue(5)
     render(<DataManagementSection />)
     await waitFor(() => {
       expect(screen.getByText("5")).toBeInTheDocument()
     })
     fireEvent.click(screen.getByText("settings.sections.dataManagement.vectorCleanButton"))
-    expect(confirmMock).toHaveBeenCalledTimes(2)
+    await waitFor(() => {
+      expect(confirmMock).toHaveBeenCalledTimes(2)
+    })
     await waitFor(() => {
       expect(mocks.dropLegacyVectorTable).toHaveBeenCalledWith("E:/Novel")
       expect(mocks.countVectorChunks).toHaveBeenCalledTimes(2)
@@ -789,15 +794,16 @@ describe("DataManagementSection", () => {
   })
 
   it("vector store: first confirm cancel aborts the cleanup", async () => {
-    const confirmMock = vi.fn(() => false)
-    window.confirm = confirmMock
+    confirmMock.mockReset().mockReturnValue(false)
     mocks.legacyVectorRowCount.mockResolvedValue(5)
     render(<DataManagementSection />)
     await waitFor(() => {
       expect(screen.getByText("5")).toBeInTheDocument()
     })
     fireEvent.click(screen.getByText("settings.sections.dataManagement.vectorCleanButton"))
-    expect(confirmMock).toHaveBeenCalledTimes(1)
+    await waitFor(() => {
+      expect(confirmMock).toHaveBeenCalledTimes(1)
+    })
     expect(mocks.dropLegacyVectorTable).not.toHaveBeenCalled()
   })
 
@@ -810,7 +816,7 @@ describe("DataManagementSection", () => {
   })
 
   it("vector store: 清理失败必须显式提示（旧实现只有 finally：无 catch、无 UI 反馈）", async () => {
-    window.confirm = vi.fn(() => true)
+    confirmMock.mockReset().mockReturnValue(true)
     mocks.legacyVectorRowCount.mockResolvedValue(5)
     mocks.dropLegacyVectorTable.mockRejectedValue(new Error("vault locked"))
     render(<DataManagementSection />)
@@ -964,7 +970,6 @@ describe("DataManagementSection", () => {
   })
 
   it("import full 策略二次确认拒绝：不执行导入", async () => {
-    const confirmMock = vi.mocked(window.confirm)
     confirmMock.mockReturnValueOnce(true).mockReturnValueOnce(false)
     render(<DataManagementSection />)
     fireEvent.click(screen.getByText("settings.sections.dataManagement.importButton"))
@@ -988,7 +993,7 @@ describe("DataManagementSection", () => {
   })
 
   it("vector store: 第二次清理确认拒绝不删表", async () => {
-    window.confirm = vi.fn().mockReturnValueOnce(true).mockReturnValueOnce(false)
+    confirmMock.mockReset().mockReturnValueOnce(true).mockReturnValueOnce(false)
     mocks.legacyVectorRowCount.mockResolvedValue(5)
     render(<DataManagementSection />)
     await waitFor(() => {
@@ -996,7 +1001,7 @@ describe("DataManagementSection", () => {
     })
     fireEvent.click(screen.getByText("settings.sections.dataManagement.vectorCleanButton"))
     await flushAsync()
-    expect(window.confirm).toHaveBeenCalledTimes(2)
+    expect(confirmMock).toHaveBeenCalledTimes(2)
     expect(mocks.dropLegacyVectorTable).not.toHaveBeenCalled()
     expect(screen.queryByTestId("vector-clean-error")).toBeNull()
   })

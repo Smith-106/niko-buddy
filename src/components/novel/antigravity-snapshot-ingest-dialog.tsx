@@ -24,6 +24,7 @@ import {
   type MouseEvent,
 } from "react"
 import { useTranslation } from "react-i18next"
+import { useFocusTrap } from "@/hooks/use-focus-trap"
 import {
   AlertTriangle,
   CheckCircle2,
@@ -249,6 +250,7 @@ export function AntigravitySnapshotIngestDialog({
   const previousFocusRef = useRef<HTMLElement | null>(null)
   const suppressFocusRestoreRef = useRef(false)
   const wasOpenRef = useRef(false)
+  useFocusTrap(dialogRef, { active: open, autoFocus: false, restoreFocus: false })
 
   useEffect(() => {
     mountedRef.current = true
@@ -675,10 +677,7 @@ export function AntigravitySnapshotIngestDialog({
       data-testid="acp-snapshot-ingest-backdrop"
     >
       <div
-        ref={dialogRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
+        ref={dialogRef} role="dialog" aria-modal="true" aria-labelledby={titleId}
         aria-describedby={descId}
         tabIndex={-1}
         data-testid="acp-snapshot-ingest-dialog"

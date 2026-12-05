@@ -18,6 +18,7 @@ import { MeterBar, StatusChip } from "@/components/ui/status-visuals"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 import { useReviewStore } from "@/stores/review-store"
 import { useWikiStore } from "@/stores/wiki-store"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import { getUserMemoryStore } from "@/lib/user-memory/session"
 import { writeFileAtomic, readFile, listDirectory, deleteFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
@@ -502,7 +503,7 @@ export function ReviewView({
   const handleDeleteHistory = useCallback(async (entry: GenerationHistoryEntry) => {
     /* v8 ignore next */
     if (!project) return
-    const confirmed = window.confirm(t("novel.history.deleteConfirm"))
+    const confirmed = await requestConfirm(t("novel.history.deleteConfirm"))
     if (!confirmed) return
     await deleteGenerationHistoryEntry(project.path, entry.filePath).catch((err) => {
       setRewriteError(formatOperationError(t, err))
@@ -650,9 +651,7 @@ export function ReviewView({
       const filePath = action.slice(7)
       // UX-G3-D1-1: 审稿 delete: 分支曾无确认直接删文件（与历史删除 confirm 口径不一致）。
       // 不可逆删除必须先经用户确认；取消则按忽略处理不删盘。
-      const confirmed = window.confirm(
-        t("review.deleteFileConfirm", { defaultValue: `确认删除该文件吗？\n${filePath}\n此操作不可撤销。` }),
-      )
+      const confirmed = await requestConfirm(t("review.deleteFileConfirm", { defaultValue: `确认删除该文件吗？\n${filePath}\n此操作不可撤销。` }))
       if (!confirmed) {
         resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleteFailed") : i18n.t("review.notifications.deleteFailed"))
         return
@@ -732,10 +731,10 @@ export function ReviewView({
       : novelReviewActionItems.filter((item) => (item.reviewSeverity ?? "info") === severityFilter),
     [novelReviewActionItems, severityFilter],
   )
-  const handleBatchAccept = useCallback(() => {
+  const handleBatchAccept = useCallback(async () => {
     const targets = items.filter((i) => !i.resolved)
     if (targets.length === 0) return
-    if (!window.confirm(t("review.batchAcceptConfirm", { defaultValue: `确认采纳全部 ${targets.length} 条待处理意见？` }))) return
+    if (!(await requestConfirm(t("review.batchAcceptConfirm", { defaultValue: `确认采纳全部 ${targets.length} 条待处理意见？` })))) return
     const ids = targets.map((i) => i.id)
     ids.forEach((id) => resolveItem(id, "batch-accept"))
     setLastBatchIds(ids)

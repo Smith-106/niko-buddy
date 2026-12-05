@@ -11,6 +11,7 @@ import EdgeCurveProgram from "@sigma/edge-curve"
 import { Network, Filter, EyeOff, FileText, Crosshair, ArrowRight, Download, Upload } from "lucide-react"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { Button } from "@/components/ui/button"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import { useWikiStore } from "@/stores/wiki-store"
 import { readFile, writeFileAtomic, createDirectory, fileExists, pickOpen, pickSave } from "@/commands/fs"
 import { buildWikiGraph, dedupeImportEdges, type GraphNode, type GraphEdge, type CommunityInfo } from "@/lib/wiki-graph"
@@ -83,11 +84,8 @@ async function openProjectFromGraph() {
     const { claimProjectOwnership } = await import("@/lib/project-owner")
     const claim = await claimProjectOwnership(proj.path)
     if (!claim.ok && claim.conflict && claim.occupant) {
-      const proceed = window.confirm(
-        `该项目正被「${claim.occupant.app}」占用（${new Date(claim.occupant.startedAt).toLocaleTimeString()} 起）。\n` +
-        `两个引擎实例同时写入 .niko-buddy/ 与 .novel/status.json 会互相覆盖。\n\n` +
-        `确定继续打开？`,
-      )
+      const started = new Date(claim.occupant.startedAt).toLocaleTimeString()
+      const proceed = await requestConfirm(`该项目正被「${claim.occupant.app}」占用（${started} 起）。\n两个引擎实例同时写入 .niko-buddy/ 与 .novel/status.json 会互相覆盖。\n\n确定继续打开？`)
       if (!proceed) return
     }
     const { hydrateProjectOnOpen } = await import("@/lib/composition-root")

@@ -4,6 +4,7 @@ import { cleanup } from "@testing-library/react"
 import { render, screen, fireEvent, waitFor, within, act } from "@/test-helpers/component-test-utils"
 import { HistoryEntryRow, SnapshotDiffModal, SnapshotViewer } from "./snapshot-viewer"
 import type { ChapterSnapshot, SnapshotHistoryEntry } from "@/lib/novel"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import zhLocale from "@/i18n/zh.json"
 
 function lookupZhLocale(key: string): string | undefined {
@@ -402,7 +403,8 @@ describe("SnapshotViewer", () => {
   })
 
   it("restores a historical version after confirmation", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    const confirmSpy = vi.fn(() => true)
+    setConfirmDialogHandler(confirmSpy)
     render(<SnapshotViewer projectPath="/project" chapterNumber={1} onClose={() => {}} />)
     await screen.findByText("第{{number}}章快照::{\"number\":1}")
     fireEvent.click(screen.getByText("历史版本"))
@@ -410,38 +412,42 @@ describe("SnapshotViewer", () => {
     expect(await screen.findByText("已恢复历史快照，并自动重建小说记忆。")).toBeInTheDocument()
     expect(ingest.restoreSnapshotHistory).toHaveBeenCalledWith("/project", 1, entry.fileName)
     expect(confirmSpy).toHaveBeenCalled()
-    confirmSpy.mockRestore()
+    resetConfirmDialogForTests()
   })
 
   it("skips restore when the user cancels the confirmation", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn(() => false)
+    setConfirmDialogHandler(confirmSpy)
     render(<SnapshotViewer projectPath="/project" chapterNumber={1} onClose={() => {}} />)
     await screen.findByText("第{{number}}章快照::{\"number\":1}")
     fireEvent.click(screen.getByText("历史版本"))
     fireEvent.click(screen.getByText("恢复"))
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalled())
     expect(ingest.restoreSnapshotHistory).not.toHaveBeenCalled()
-    confirmSpy.mockRestore()
+    resetConfirmDialogForTests()
   })
 
   it("reports restore failure with an Error instance", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     ingest.restoreSnapshotHistory.mockRejectedValueOnce(new Error("损坏文件"))
     render(<SnapshotViewer projectPath="/project" chapterNumber={1} onClose={() => {}} />)
     await screen.findByText("第{{number}}章快照::{\"number\":1}")
     fireEvent.click(screen.getByText("历史版本"))
     fireEvent.click(screen.getByText("恢复"))
     expect(await screen.findByText("恢复失败：损坏文件")).toBeInTheDocument()
+    resetConfirmDialogForTests()
     vi.restoreAllMocks()
   })
 
   it("reports restore failure (non-Error throw)", async () => {
-    vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     ingest.restoreSnapshotHistory.mockRejectedValueOnce("损坏文件" as never)
     render(<SnapshotViewer projectPath="/project" chapterNumber={1} onClose={() => {}} />)
     await screen.findByText("第{{number}}章快照::{\"number\":1}")
     fireEvent.click(screen.getByText("历史版本"))
     fireEvent.click(screen.getByText("恢复"))
     expect(await screen.findByText("恢复失败：损坏文件")).toBeInTheDocument()
+    resetConfirmDialogForTests()
     vi.restoreAllMocks()
   })
 

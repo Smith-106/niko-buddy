@@ -26,6 +26,7 @@ import { parseChapterMeta, persistRevisionFeedbackForChapter, pickRevisionFeedba
 import type { GenerationHistoryEntry } from "@/lib/novel"
 import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
 import { toErrorMessage } from "@/lib/utils"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 export function LintView() {
   const { t } = useTranslation()
@@ -104,7 +105,7 @@ export function LintView() {
   const handleDeleteHistory = useCallback(async (entry: GenerationHistoryEntry) => {
     /* v8 ignore next */
     if (!project) return
-    const confirmed = window.confirm(t("novel.history.deleteConfirm"))
+    const confirmed = await requestConfirm(t("novel.history.deleteConfirm"))
     if (!confirmed) return
     await deleteGenerationHistoryEntry(project.path, entry.filePath)
     setExpandedHistoryId((current) => current === entry.id ? null : current)
@@ -277,7 +278,7 @@ export function LintView() {
     if (!project) return
     const pp = normalizePath(project.path)
     const pagePath = `${pp}/wiki/${result.page}`
-    const confirmed = window.confirm(t("lint.deleteOrphanConfirm", { page: result.page }))
+    const confirmed = await requestConfirm(t("lint.deleteOrphanConfirm", { page: result.page }))
     if (!confirmed) return
 
     try {

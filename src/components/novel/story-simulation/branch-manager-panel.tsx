@@ -12,6 +12,7 @@ import {
 import { MODE_VISUAL_INFO } from "@/lib/novel"
 import type { SimulationBranch } from "@/lib/novel"
 import { Button } from "@/components/ui/button";
+import { requestConfirm } from "@/lib/confirm-dialog";
 
 interface BranchManagerPanelProps {
   branches: SimulationBranch[];
@@ -97,8 +98,8 @@ export function BranchManagerPanel({
     }
   };
 
-  const handleDelete = (id: string, name: string) => {
-    if (confirm(t("storySimulation.deleteBranchConfirm", { name }))) {
+  const handleDelete = async (id: string, name: string) => {
+    if (await requestConfirm(t("storySimulation.deleteBranchConfirm", { name }))) {
       onDeleteBranch(id);
     }
   };

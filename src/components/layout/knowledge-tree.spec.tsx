@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup as rtlCleanup } from "@testing-library/react"
 import { render, screen, fireEvent, act, waitFor, within, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import type { FileNode, WikiProject } from "@/types/wiki"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 type Mock = ReturnType<typeof vi.fn>
 
@@ -330,7 +331,7 @@ beforeEach(() => {
   mocks.wikiState.dataVersion = 0
   mocks.importState.tasks = []
   mocks.confirm.mockReturnValue(true)
-  vi.spyOn(window, "confirm").mockImplementation((message?: string) => mocks.confirm(message) as never)
+  setConfirmDialogHandler((opts) => Boolean(mocks.confirm(opts.message)))
   vi.spyOn(window, "alert").mockImplementation((message?: string) => mocks.alert(message) as never)
   // base-ui ScrollArea viewport 的 useTimeout 会调用 getAnimations（jsdom 未实现）
   ;(Element.prototype as unknown as { getAnimations?: () => unknown[] }).getAnimations = () => []
@@ -358,6 +359,7 @@ beforeEach(() => {
 
 afterEach(() => {
   rtlCleanup()
+  resetConfirmDialogForTests()
   vi.restoreAllMocks()
 })
 
@@ -588,7 +590,7 @@ describe("KnowledgeTree", () => {
     fireEvent.contextMenu(screen.getByText("卷1"))
     expect(screen.getByText("删除卷")).toBeInTheDocument()
     fireEvent.click(screen.getByText("删除卷"))
-    expect(mocks.confirm).toHaveBeenCalledWith('确认将「{{name}}」及其下 {{count}} 个文件移入回收站吗？::{"name":"卷1","count":1}')
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith('确认将「{{name}}」及其下 {{count}} 个文件移入回收站吗？::{"name":"卷1","count":1}'))
     await flush()
     expect(mocks.moveFileToTrash).toHaveBeenCalledWith(PROJ, `${CHAPTERS}/卷1/第一章-开端.md`, "chapter")
     expect(mocks.deleteNovelSourceMemory).toHaveBeenCalled()
@@ -603,7 +605,7 @@ describe("KnowledgeTree", () => {
     await screen.findByText("空文件夹")
     fireEvent.contextMenu(screen.getByText("空文件夹"))
     fireEvent.click(screen.getByText("删除文件夹"))
-    expect(mocks.confirm).toHaveBeenCalledWith('确认删除空文件夹「{{name}}」吗？::{"name":"空文件夹"}')
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledWith('确认删除空文件夹「{{name}}」吗？::{"name":"空文件夹"}'))
     await flush()
     expect(mocks.deleteFile).toHaveBeenCalledWith(`${OUTLINES}/空文件夹`)
     view.unmount()

@@ -3,8 +3,9 @@
  * useLibraryOperations — 文风提取/切换、Skill 入灵魂库、角色绑定、作品删除、重提角色全分支覆盖。
  */
 import { renderHook, act } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { Dispatch, SetStateAction } from "react"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import { saveDepthPreference } from "@/lib/novel"
 import type { BookAnalysisLibraryBook, BookAnalysisLibraryState, BookStyleProfile, ImportedBookAnalysisAura, AnalyzeWritingStyleOptions } from "@/lib/novel"
 import type { LlmConfig } from "@/stores/wiki-store"
@@ -171,6 +172,10 @@ vi.mock("@/lib/path-utils", async (importOriginal) => {
 vi.mock("@/lib/toast", () => ({
   toast: mocks.toast,
 }))
+
+afterEach(() => {
+  resetConfirmDialogForTests()
+})
 
 // ── fixtures ────────────────────────────────────────────────────────────────────
 
@@ -399,7 +404,8 @@ describe("useLibraryOperations", () => {
   })
 
   it("toggle: 切换已有其他文风 → confirm 通过后启用", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    const confirmSpy = vi.fn(() => true)
+    setConfirmDialogHandler(confirmSpy)
     const { result } = makeParams({
       libraryState: {
         books: [libraryBook], bindings: [],
@@ -409,11 +415,11 @@ describe("useLibraryOperations", () => {
     await act(async () => { await result.current.handleLibraryToggleStyle() })
     expect(confirmSpy).toHaveBeenCalled()
     expect(mocks.setEnabledWritingStyle).toHaveBeenCalledWith("/proj", "preset-1")
-    confirmSpy.mockRestore()
   })
 
   it("toggle: 切换时 confirm 取消 → 不执行", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn(() => false)
+    setConfirmDialogHandler(confirmSpy)
     const { result } = makeParams({
       libraryState: {
         books: [libraryBook], bindings: [],
@@ -423,7 +429,6 @@ describe("useLibraryOperations", () => {
     await act(async () => { await result.current.handleLibraryToggleStyle() })
     expect(confirmSpy).toHaveBeenCalled()
     expect(mocks.setEnabledWritingStyle).not.toHaveBeenCalled()
-    confirmSpy.mockRestore()
   })
 
   it("toggle: 操作抛错（含非 Error）→ toast.error", async () => {
@@ -726,20 +731,19 @@ describe("useLibraryOperations", () => {
   })
 
   it("delete: 用户取消确认 → 不删除", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn(() => false)
+    setConfirmDialogHandler(confirmSpy)
     const { result } = makeParams()
     await act(async () => { await result.current.handleLibraryDeleteBook("book-1", "book-1") })
     expect(confirmSpy).toHaveBeenCalled()
     expect(mocks.deleteFile).not.toHaveBeenCalled()
-    confirmSpy.mockRestore()
   })
 
   it("delete: 成功且清理孤儿 > 0 → 提示清理数量；选中即清空选中", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     mocks.deleteOrphanAurasForBook.mockResolvedValue(3)
     const { result, props } = makeParams()
     await act(async () => { await result.current.handleLibraryDeleteBook("book-1", "book-1") })
-    confirmSpy.mockRestore()
     expect(mocks.deleteFile).toHaveBeenCalledWith("/books/b1")
     expect(mocks.deleteOrphanAurasForBook).toHaveBeenCalledWith("/proj", "长夜书")
     expect(props.setSelectedBookId).toHaveBeenCalledWith(null)
@@ -749,10 +753,9 @@ describe("useLibraryOperations", () => {
   })
 
   it("delete: 清理为 0 且删除的不是选中书 → 简化提示、不清空选中", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const { result, props } = makeParams()
     await act(async () => { await result.current.handleLibraryDeleteBook("book-1", "other-book") })
-    confirmSpy.mockRestore()
     expect(mocks.toast.success).toHaveBeenCalledWith("已删除作品「长夜书」")
     // 未直接清空选中（reload 的 updater 仍会调用，但不会传 null）
     expect(props.setSelectedBookId).not.toHaveBeenCalledWith(null)
@@ -760,22 +763,20 @@ describe("useLibraryOperations", () => {
   })
 
   it("delete: deleteOrphanAurasForBook 抛错被吞（.catch(() => 0)）", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     mocks.deleteOrphanAurasForBook.mockRejectedValue(new Error("cleanup-fail"))
     const { result, props } = makeParams()
     await act(async () => { await result.current.handleLibraryDeleteBook("book-1", "book-1") })
-    confirmSpy.mockRestore()
     expect(mocks.toast.success).toHaveBeenCalledWith("已删除作品「长夜书」")
     expect(props.setSelectedBookId).toHaveBeenCalledWith(null)
   })
 
   it("delete: 删除抛错 → console.error + toast.error", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
     mocks.deleteFile.mockRejectedValue(new Error("perm"))
     const { result } = makeParams()
     await act(async () => { await result.current.handleLibraryDeleteBook("book-1", "book-1") })
-    confirmSpy.mockRestore()
     expect(errorSpy).toHaveBeenCalledWith("Failed to delete book:", expect.any(Error))
     expect(mocks.toast.error).toHaveBeenCalledWith("删除作品失败，请稍后重试")
     errorSpy.mockRestore()

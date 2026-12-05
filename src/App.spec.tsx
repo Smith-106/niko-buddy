@@ -3,6 +3,11 @@
 import { act, type ReactNode } from "react"
 import { createRoot } from "react-dom/client"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import {
+  resetConfirmDialogForTests,
+  setConfirmDialogHandler,
+  type ConfirmDialogOptions,
+} from "@/lib/confirm-dialog"
 import App from "./App"
 
 ;(globalThis as unknown as { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
@@ -220,9 +225,14 @@ vi.mock("@/components/ui/dialog", () => ({
       </div>
     ) : null,
   DialogContent: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
+  DialogFooter: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   DialogHeader: ({ children }: { children?: ReactNode }) => <div>{children}</div>,
   DialogTitle: ({ children }: { children?: ReactNode }) => <h2 data-testid="llm-config-title">{children}</h2>,
   DialogDescription: ({ children }: { children?: ReactNode }) => <p data-testid="llm-config-desc">{children}</p>,
+}))
+
+vi.mock("@/components/ui/confirm-dialog-host", () => ({
+  ConfirmDialogHost: () => null,
 }))
 
 vi.mock("@/components/settings/sections/llm-provider-section", () => ({
@@ -681,11 +691,13 @@ describe("App 项目占用锁（54 号设计隐患 1）", () => {
   })
 
   afterEach(() => {
+    resetConfirmDialogForTests()
     vi.restoreAllMocks()
   })
 
   it("最近项目冲突且用户取消：弹确认框列出占用方，且不 hydrate", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn((_opts: ConfirmDialogOptions) => false)
+    setConfirmDialogHandler(confirmSpy)
     mocks.openProject.mockResolvedValue({ id: "recent-1", name: "Recent", path: "/p/recent" })
     mocks.claimProjectOwnership.mockResolvedValue({ ok: false, conflict: true, tookOver: false, occupant: OCCUPANT })
     const { container, cleanup } = renderApp()
@@ -695,7 +707,7 @@ describe("App 项目占用锁（54 号设计隐患 1）", () => {
 
     expect(mocks.claimProjectOwnership).toHaveBeenCalledWith("/p/recent")
     expect(confirmSpy).toHaveBeenCalledTimes(1)
-    const message = confirmSpy.mock.calls[0]?.[0] as string
+    const message = confirmSpy.mock.calls[0]?.[0]?.message ?? ""
     expect(message).toContain("NikoBuddyWrite")
     expect(message).toContain("确定继续打开？")
     expect(mocks.hydrateProjectOnOpen).not.toHaveBeenCalled()
@@ -703,7 +715,8 @@ describe("App 项目占用锁（54 号设计隐患 1）", () => {
   })
 
   it("最近项目冲突但用户确认继续：仍 hydrate 该项目", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    const confirmSpy = vi.fn((_opts: ConfirmDialogOptions) => true)
+    setConfirmDialogHandler(confirmSpy)
     const recent = { id: "recent-1", name: "Recent", path: "/p/recent" }
     mocks.openProject.mockResolvedValue(recent)
     mocks.claimProjectOwnership.mockResolvedValue({ ok: false, conflict: true, tookOver: false, occupant: OCCUPANT })
@@ -718,7 +731,8 @@ describe("App 项目占用锁（54 号设计隐患 1）", () => {
   })
 
   it("最近项目 claim 未成功但无冲突：不弹确认框，直接 hydrate", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm")
+    const confirmSpy = vi.fn((_opts: ConfirmDialogOptions) => false)
+    setConfirmDialogHandler(confirmSpy)
     const recent = { id: "recent-1", name: "Recent", path: "/p/recent" }
     mocks.openProject.mockResolvedValue(recent)
     mocks.claimProjectOwnership.mockResolvedValue({ ok: false, conflict: false, tookOver: false, occupant: OCCUPANT })
@@ -733,7 +747,8 @@ describe("App 项目占用锁（54 号设计隐患 1）", () => {
   })
 
   it("选择目录冲突且用户取消：弹确认框且不 hydrate", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn((_opts: ConfirmDialogOptions) => false)
+    setConfirmDialogHandler(confirmSpy)
     mocks.pickDirectory.mockResolvedValue("/p/opened")
     mocks.claimProjectOwnership.mockResolvedValue({ ok: false, conflict: true, tookOver: false, occupant: OCCUPANT })
     const { container, cleanup } = renderApp()
@@ -748,7 +763,8 @@ describe("App 项目占用锁（54 号设计隐患 1）", () => {
   })
 
   it("选择目录冲突但用户确认继续：仍 hydrate 该项目", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    const confirmSpy = vi.fn((_opts: ConfirmDialogOptions) => true)
+    setConfirmDialogHandler(confirmSpy)
     const opened = { id: "opened-1", name: "Opened", path: "/p/opened" }
     mocks.pickDirectory.mockResolvedValue("/p/opened")
     mocks.openProject.mockResolvedValue(opened)
@@ -764,7 +780,8 @@ describe("App 项目占用锁（54 号设计隐患 1）", () => {
   })
 
   it("选择目录 claim 冲突但缺 occupant 记录：不弹确认框，直接 hydrate", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm")
+    const confirmSpy = vi.fn((_opts: ConfirmDialogOptions) => false)
+    setConfirmDialogHandler(confirmSpy)
     const opened = { id: "opened-1", name: "Opened", path: "/p/opened" }
     mocks.pickDirectory.mockResolvedValue("/p/opened")
     mocks.openProject.mockResolvedValue(opened)

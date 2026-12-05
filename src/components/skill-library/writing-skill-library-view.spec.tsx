@@ -2,10 +2,11 @@
 
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useWikiStore } from "@/stores/wiki-store"
 import { WritingSkillLibrarySidebarPanel, WritingSkillLibraryView } from "./writing-skill-library-view"
 import { buildPack, serializePack, type UserSkill } from "@/lib/novel"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -75,6 +76,10 @@ function cleanup(root: Root, container: HTMLElement) {
   act(() => root.unmount())
   document.body.removeChild(container)
 }
+
+afterEach(() => {
+  resetConfirmDialogForTests()
+})
 
 async function flushEffects() {
   await act(async () => {
@@ -198,7 +203,7 @@ describe("WritingSkillLibraryView", () => {
         source: "uploaded",
       }],
     })
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     const { container, root } = await renderLibrary()
 
     const enabled = container.querySelector<HTMLInputElement>('[data-testid="writing-skill-enabled-checkbox"]')
@@ -213,7 +218,6 @@ describe("WritingSkillLibraryView", () => {
     expect(saved.skills[0].source).toBe("built-in")
     expect(saved.selectedSkillId).toBe(saved.skills[0].id)
 
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 })

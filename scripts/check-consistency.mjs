@@ -19,6 +19,7 @@ import { join, dirname, relative, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import { runSizeRatchetCheck } from "./check-size-ratchet.mjs"
 import { runV8IgnoreRatchetCheck } from "./check-v8-ignore-ratchet.mjs"
+import { runUxGuardsCheck } from "./check-ux-guards.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 const SRC = join(ROOT, "src")
@@ -1445,6 +1446,19 @@ export function main(argv = process.argv.slice(2)) {
     )
   }
 
+  function checkUxGuards() {
+    const report = runUxGuardsCheck(ROOT)
+    record(
+      "ux/a11y-and-confirm-guards",
+      report.ok,
+      report.ok
+        ? [
+            `UX 守卫通过：扫描 ${report.summary.scannedSrcFiles} 个源码文件、${report.summary.scannedUiFiles} 个 UI 原语（index.html lang="zh-CN"）`,
+          ]
+        : report.details,
+    )
+  }
+
   const checks = [
     checkIpcRegistry,
     checkIpcParams,
@@ -1459,6 +1473,7 @@ export function main(argv = process.argv.slice(2)) {
     checkAtlasRatchet,
     checkSizeRatchet,
     checkV8IgnoreRatchet,
+    checkUxGuards,
   ]
 
   for (const check of checks) {

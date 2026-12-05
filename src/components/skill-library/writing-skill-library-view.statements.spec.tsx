@@ -2,9 +2,10 @@
 
 import { act } from "react"
 import { createRoot, type Root } from "react-dom/client"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { useWikiStore } from "@/stores/wiki-store"
 import { WritingSkillLibrarySidebarPanel, WritingSkillLibraryView } from "./writing-skill-library-view"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT: boolean }).IS_REACT_ACT_ENVIRONMENT = true
 
@@ -75,6 +76,10 @@ function cleanup(root: Root, container: HTMLElement) {
   act(() => root.unmount())
   document.body.removeChild(container)
 }
+
+afterEach(() => {
+  resetConfirmDialogForTests()
+})
 
 async function flushEffects() {
   await act(async () => {
@@ -187,7 +192,8 @@ describe("WritingSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
     expect(useWikiStore.getState().writingSkillLibraryDraftDirty).toBe(true)
     writeFileAtomicMock.mockClear()
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn((_msg?: string) => false)
+    setConfirmDialogHandler((opts) => { confirmSpy(opts.message); return false })
     await click(container.querySelector('[data-testid="writing-skill-enabled-checkbox"]'))
 
     expect(confirmSpy).toHaveBeenCalledWith("当前技能还有未保存修改，确定放弃修改吗？")
@@ -195,7 +201,6 @@ describe("WritingSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
     expect(container.querySelector<HTMLInputElement>('[data-testid="writing-skill-name-input"]')?.value)
       .toBe("三翻四抖-草稿")
     expect(useWikiStore.getState().writingSkillLibraryDraftDirty).toBe(true)
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -205,7 +210,7 @@ describe("WritingSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
     await setInputValue(container.querySelector('[data-testid="writing-skill-name-input"]')!, "三翻四抖-草稿")
     writeFileAtomicMock.mockClear()
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     await click(container.querySelector('[data-testid="writing-skill-enabled-checkbox"]'))
 
     expect(writeFileAtomicMock).toHaveBeenCalled()
@@ -213,7 +218,6 @@ describe("WritingSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
     expect(saved.disabledSkillIds).toEqual(["skill:one"])
     expect(useWikiStore.getState().writingSkillLibraryDraftDirty).toBe(false)
     expect(container.textContent).toContain("已保存")
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -222,13 +226,12 @@ describe("WritingSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
     const { container, root } = await renderLibrary()
     writeFileAtomicMock.mockClear()
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    setConfirmDialogHandler(() => false)
     await click(container.querySelector('[data-testid="writing-skill-delete-button"]'))
 
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
     expect(container.querySelector<HTMLInputElement>('[data-testid="writing-skill-name-input"]')?.value)
       .toBe("三翻四抖")
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -238,15 +241,15 @@ describe("WritingSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
     await setInputValue(container.querySelector('[data-testid="writing-skill-name-input"]')!, "三翻四抖-草稿")
     writeFileAtomicMock.mockClear()
 
-    // 两次 confirm 共用 window.confirm：第一次（放弃草稿）false 即直接返回
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    // 两次 confirm 共用 confirm dialog：第一次（放弃草稿）false 即直接返回
+    const confirmSpy = vi.fn((_msg?: string) => false)
+    setConfirmDialogHandler((opts) => { confirmSpy(opts.message); return false })
     await click(container.querySelector('[data-testid="writing-skill-delete-button"]'))
 
     expect(confirmSpy).toHaveBeenCalledWith("当前技能还有未保存修改，确定放弃修改吗？")
     expect(writeFileAtomicMock).not.toHaveBeenCalled()
     expect(container.querySelector<HTMLInputElement>('[data-testid="writing-skill-name-input"]')?.value)
       .toBe("三翻四抖-草稿")
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 
@@ -256,7 +259,8 @@ describe("WritingSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
     await setInputValue(container.querySelector('[data-testid="writing-skill-name-input"]')!, "三翻四抖-草稿")
     writeFileAtomicMock.mockClear()
 
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    const confirmSpy = vi.fn(() => true)
+    setConfirmDialogHandler(confirmSpy)
     await click(container.querySelector('[data-testid="writing-skill-delete-button"]'))
 
     expect(confirmSpy).toHaveBeenCalledTimes(2)
@@ -264,7 +268,6 @@ describe("WritingSkillLibraryView 语句/分支收尾（20261105-ralph-coverage-
     const saved = JSON.parse(savedConfigContent)
     expect(saved.skills.find((s: { id: string }) => s.id === "skill:one")).toBeUndefined()
     expect(useWikiStore.getState().writingSkillLibraryDraftDirty).toBe(false)
-    confirmSpy.mockRestore()
     cleanup(root, container)
   })
 

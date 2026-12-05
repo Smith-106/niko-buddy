@@ -12,6 +12,7 @@ import {
 } from "@/lib/novel";
 import { toErrorMessage } from "@/lib/utils"
 import { MeterBar, StatusChip } from "@/components/ui/status-visuals"
+import { useFocusTrap } from "@/hooks/use-focus-trap"
 
 export interface ConfirmGateDialogProps {
   /** 待裁决请求；为空时不渲染。 */
@@ -120,54 +121,27 @@ export function ConfirmGateDialog({ pending, onResolved, nowMs }: ConfirmGateDia
     void settle(false);
   }, [pending, remaining, clock, settle]);
 
+  // UX-G3-D6: 打开时记录此前焦点并聚焦确认区，关闭时归还（WCAG 2.4.3）。
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  const acceptRef = useRef<HTMLButtonElement | null>(null);
+
+  useFocusTrap(dialogRef, {
+    active: Boolean(pending),
+    initialFocusRef: acceptRef,
+    autoFocus: true,
+    restoreFocus: true,
+  });
+
   useEffect(() => {
     if (!pending) return;
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !busy) {
         void settle(false);
       }
-      // UX-G3-D6: 手写 dialog 无焦点陷阱时 Tab 会逃逸到底层页面。
-      // 在容器内首尾元素间循环，保持纯键盘用户不迷失。
-      if (e.key === "Tab" && dialogRef.current) {
-        const focusables = dialogRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), [href], input:not([disabled]), summary, [tabindex]:not([tabindex="-1"])',
-        );
-        /* v8 ignore next -- 台账 ConfirmGateDialog.tsx L135：focusables 恒非空。对话框无条件渲染 <details><summary>diff</summary>（L227-228），而 summary 就在 L133 的 focusable 选择器里，且 summary 没有 disabled 属性——即使 busy 时所有按钮 disabled，summary 仍可聚焦 */
-        if (focusables.length === 0) return;
-        const first = focusables[0];
-        const last = focusables[focusables.length - 1];
-        const active = document.activeElement as HTMLElement | null;
-        if (e.shiftKey && (active === first || !dialogRef.current.contains(active))) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && active === last) {
-          e.preventDefault();
-          first.focus();
-        }
-      }
     };
     window.addEventListener("keydown", handleKeyDown);
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [pending, busy, settle]);
-
-  // UX-G3-D6: 打开时记录此前焦点并聚焦确认区，关闭时归还（WCAG 2.4.3）。
-  const dialogRef = useRef<HTMLDivElement | null>(null);
-  const acceptRef = useRef<HTMLButtonElement | null>(null);
-  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
-  const pendingRequestId = pending?.request_id;
-  useEffect(() => {
-    if (!pendingRequestId) return;
-    previouslyFocusedRef.current = document.activeElement as HTMLElement | null;
-    // 同步聚焦：本 effect 在 ref 已挂载后执行，无需 setTimeout(0) 再等一拍。
-    // 旧实现的定时器在 jsdom 高负载（全量套件并行）下会被饿死，导致
-    // 首屏焦点停留在 body —— 既是测试 flake，也是真实的可访问性时序风险。
-    if (acceptRef.current && !acceptRef.current.disabled) acceptRef.current.focus();
-    else dialogRef.current?.focus();
-    return () => {
-      previouslyFocusedRef.current?.focus?.();
-      previouslyFocusedRef.current = null;
-    };
-  }, [pendingRequestId]);
 
   if (!pending) return null;
 

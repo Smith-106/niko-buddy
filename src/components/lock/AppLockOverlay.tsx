@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useFocusTrap } from "@/hooks/use-focus-trap";
 
 import {
   MIN_PASSPHRASE_LEN,
@@ -83,10 +84,19 @@ export function AppLockOverlay({ onUnlocked, initialState }: AppLockOverlayProps
     }
   }, [passphrase, onUnlocked, t]);
 
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useFocusTrap(dialogRef, {
+    active: state !== null && shouldShowOverlay(state),
+    autoFocus: false,
+    restoreFocus: false,
+  });
+
   if (state === null || !shouldShowOverlay(state)) return null;
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       data-testid="app-lock-overlay"
       role="dialog"
       aria-modal="true"

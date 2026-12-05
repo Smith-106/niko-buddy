@@ -35,6 +35,7 @@ import { hasDraftChanged, toggleValue } from "./writing-skill-helpers"
 import { SkillPackPanel } from "@/components/skills/SkillPackPanel"
 import { SkillBundleImportDialog } from "@/components/skills/SkillBundleImportDialog"
 import { confirmDiscardSkillLibraryDraft, useWikiStore } from "@/stores/wiki-store"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import { useWritingSkillConfig } from "./writing-skill-sidebar-panel"
 import {
   SkillClassificationFields,
@@ -340,7 +341,7 @@ export function WritingSkillLibraryView() {
 
   async function handleCloneAsEditable() {
     if (!config || !selectedSkill || !project || saving) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     const resolvedContent = selectedSkill.source === "linked"
       ? await loadLinkedSkillContent(selectedSkill, { projectPath: project.path, userAssetRoot: bundleDestRoot ?? undefined })
       : selectedSkill.content
@@ -386,7 +387,7 @@ export function WritingSkillLibraryView() {
 
   async function handleToggleEnabled(enabled: boolean) {
     if (!config || !selectedSkill || !project || saving) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
     await persist(setWritingSkillEnabled(config, selectedSkill.id, enabled), selectedSkill.id)
   }
@@ -394,9 +395,9 @@ export function WritingSkillLibraryView() {
   async function handleDeleteSkill() {
     /* v8 ignore next -- 台账 writing-skill-library-view.tsx L211：handleDeleteSkill —— 按钮 disabled={!project||saving}；!config/!selectedSkill 侧由渲染前提排除 */
     if (!config || !selectedSkill || !project || saving) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
-    const confirmed = window.confirm(`确定删除「${selectedSkill.name}」吗？删除后无法恢复。`)
+    const confirmed = await requestConfirm(`确定删除「${selectedSkill.name}」吗？删除后无法恢复。`)
     if (!confirmed) return
     const next = deleteWritingSkill(config, selectedSkill.id)
     await persist(next, next.selectedSkillId)
@@ -476,7 +477,7 @@ export function WritingSkillLibraryView() {
 
   async function handleImportSkillMdFile() {
     if (!config || !project || saving) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
     try {
       const selected = await pickOpen({
@@ -493,7 +494,7 @@ export function WritingSkillLibraryView() {
 
   async function handleImportSkillMdPaste() {
     if (!config || !project || saving) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
     await applyImportedSkillMd(pasteMarkdown)
   }

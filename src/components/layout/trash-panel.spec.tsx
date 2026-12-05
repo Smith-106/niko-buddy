@@ -9,6 +9,7 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { TrashPanel } from "./trash-panel"
 import type { TrashItem, RestoreTrashResult } from "@/lib/trash"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import zhLocale from "@/i18n/zh.json"
 
 function lookupZhLocale(key: string): string | undefined {
@@ -172,11 +173,12 @@ describe("TrashPanel", () => {
     mocks.permanentlyDeleteAllTrashItems.mockResolvedValue(undefined)
     mocks.listDirectory.mockResolvedValue([])
     // UX-G3-D7：永久删除/清空回收站现在有二次确认；默认放行，个别用例可覆盖为拒绝。
-    vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
   })
 
   afterEach(() => {
     cleanup()
+    resetConfirmDialogForTests()
     vi.restoreAllMocks()
   })
 
@@ -522,7 +524,8 @@ describe("TrashPanel", () => {
 
   it("永久删除：确认框取消 → 不调用物理删除、列表不变", async () => {
     mocks.state.project = DEFAULT_PROJECT
-    vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn(() => false)
+    setConfirmDialogHandler(confirmSpy)
     mocks.listTrashItems.mockResolvedValue([makeItem({ id: "i1", name: "page.md" })])
     render(<TrashPanel />)
     await flushAsync()
@@ -530,14 +533,15 @@ describe("TrashPanel", () => {
     fireEvent.click(screen.getByTitle("永久删除"))
     await flushAsync()
 
-    expect(window.confirm).toHaveBeenCalledTimes(1)
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
     expect(mocks.permanentlyDeleteTrashItem).not.toHaveBeenCalled()
     expect(screen.getByText("page.md")).toBeTruthy()
   })
 
   it("清空回收站：确认框取消 → 不批量删除、条目仍在", async () => {
     mocks.state.project = DEFAULT_PROJECT
-    vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn(() => false)
+    setConfirmDialogHandler(confirmSpy)
     mocks.listTrashItems.mockResolvedValue([makeItem({ id: "i1", name: "page.md" })])
     render(<TrashPanel />)
     await flushAsync()
@@ -545,7 +549,7 @@ describe("TrashPanel", () => {
     fireEvent.click(screen.getByText("清空回收站"))
     await flushAsync()
 
-    expect(window.confirm).toHaveBeenCalledTimes(1)
+    expect(confirmSpy).toHaveBeenCalledTimes(1)
     expect(mocks.permanentlyDeleteAllTrashItems).not.toHaveBeenCalled()
     expect(screen.getByText("page.md")).toBeTruthy()
     expect(screen.getByText("清空回收站")).toBeTruthy()

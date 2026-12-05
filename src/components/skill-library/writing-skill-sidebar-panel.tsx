@@ -6,6 +6,7 @@ import type { UserSkillConfig, SkillCategory, UserSkill } from "@/lib/novel"
 import { resolveInitialSkillId } from "./writing-skill-helpers"
 import { SortableCategoryItem } from "./writing-skill-widgets"
 import { confirmDiscardSkillLibraryDraft, useWikiStore } from "@/stores/wiki-store"
+import { requestConfirm } from "@/lib/confirm-dialog"
 import {
   DndContext,
   closestCenter,
@@ -143,7 +144,7 @@ export function WritingSkillLibrarySidebarPanel() {
 
   async function handleSelectSkill(skillId: string) {
     if (!config || !project || saving) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
     const next = touchSkillUsage(config, skillId)
     await persist(next, skillId)
@@ -152,7 +153,7 @@ export function WritingSkillLibrarySidebarPanel() {
   async function handleCreateSkill() {
     /* v8 ignore next -- 台账 writing-skill-sidebar-panel.tsx L150：与按钮 disabled={!config || !project || saving}（L368）逐字等价 */
     if (!config || !project || saving) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
     const next = createBlankWritingSkill(config)
     if (selectedCategoryId !== "all" && selectedCategoryId !== "uncategorized") {
@@ -166,7 +167,7 @@ export function WritingSkillLibrarySidebarPanel() {
   async function handleImportSkill() {
     /* v8 ignore next -- 台账 writing-skill-sidebar-panel.tsx L163：与按钮 disabled={!config || !project || saving}（L376）逐字等价 */
     if (!config || !project || saving) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
     try {
       const selected = await pickOpen({
@@ -209,7 +210,7 @@ export function WritingSkillLibrarySidebarPanel() {
 
   async function handleToggleSkill(skill: UserSkill, enabled: boolean) {
     if (!config || !project || saving) return
-    if (draftDirty && !confirmDiscardSkillLibraryDraft()) return
+    if (draftDirty && !(await confirmDiscardSkillLibraryDraft())) return
     if (draftDirty) setDraftDirty(false)
     const next = setWritingSkillEnabled(config, skill.id, enabled)
     await persist(next, selectedSkillId ?? next.selectedSkillId)
@@ -243,7 +244,7 @@ export function WritingSkillLibrarySidebarPanel() {
 
   async function handleDeleteCategory(categoryId: string, categoryName: string) {
     if (!config || !project || saving) return
-    const confirmed = window.confirm(`确定删除分类「${categoryName}」吗？删除分类后，分类下的技能将变为未分类。`)
+    const confirmed = await requestConfirm(`确定删除分类「${categoryName}」吗？删除分类后，分类下的技能将变为未分类。`)
     if (!confirmed) return
     const next = deleteSkillCategory(config, categoryId)
     if (selectedCategoryId === categoryId) {

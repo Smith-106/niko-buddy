@@ -16,6 +16,13 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { LintView } from "./lint-view"
 import type { LintResult } from "@/lib/lint"
+import {
+  resetConfirmDialogForTests,
+  setConfirmDialogHandler,
+  type ConfirmDialogOptions,
+} from "@/lib/confirm-dialog"
+
+const confirmMock = vi.fn((_opts: ConfirmDialogOptions) => true)
 
 const ORPHAN: LintResult = {
   type: "orphan",
@@ -331,11 +338,13 @@ beforeEach(() => {
   mocks.saveGenerationHistoryEntry.mockReset()
   mocks.deleteGenerationHistoryEntry.mockReset()
   mocks.cascadeDeleteWikiPagesWithRefs.mockReset()
-  window.confirm = vi.fn(() => true) as unknown as typeof window.confirm
+  confirmMock.mockReset().mockReturnValue(true)
+  setConfirmDialogHandler(confirmMock)
 })
 
 afterEach(() => {
   cleanup()
+  resetConfirmDialogForTests()
   vi.restoreAllMocks()
 })
 
@@ -643,7 +652,7 @@ describe("LintView — novel mode + history", () => {
   it("history entry with empty results shows emptyResult; delete confirm=false aborts", async () => {
     mocks.state.novelMode = true
     mocks.listGenerationHistory.mockResolvedValue([{ ...HISTORY_ENTRY, id: "h2", results: [] }])
-    ;(window.confirm as ReturnType<typeof vi.fn>).mockReturnValueOnce(false)
+    confirmMock.mockReturnValueOnce(false)
     renderLintView()
     await waitFor(() => {
       expect(screen.getByText("第 5 章 lint")).toBeInTheDocument()
@@ -651,6 +660,7 @@ describe("LintView — novel mode + history", () => {
     fireEvent.click(screen.getByText("第 5 章 lint"))
     expect(screen.getByText("novel.history.emptyResult")).toBeInTheDocument()
     fireEvent.click(screen.getByText("novel.history.delete"))
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
     expect(mocks.deleteGenerationHistoryEntry).not.toHaveBeenCalled()
   })
 
@@ -896,10 +906,11 @@ describe("LintView — orphan deletion", () => {
   })
 
   it("confirm=false aborts the deletion", async () => {
-    ;(window.confirm as ReturnType<typeof vi.fn>).mockReturnValueOnce(false)
+    confirmMock.mockReturnValueOnce(false)
     setLintRunState("r1", { hasRun: true, results: [ORPHAN] })
     renderLintView()
     fireEvent.click(screen.getByText("lint.delete"))
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
     expect(mocks.cascadeDeleteWikiPagesWithRefs).not.toHaveBeenCalled()
   })
 

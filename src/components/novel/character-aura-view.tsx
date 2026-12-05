@@ -11,6 +11,7 @@ import { useWikiStore } from "@/stores/wiki-store"
 import { SoulDocEditor } from "./soul-doc-editor"
 import { WikiReader } from "@/components/editor/wiki-reader"
 import { refreshProjectState } from "@/lib/project-refresh"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 import {
   AuraDetails, CustomAuraForm, EMPTY_FORM, EMPTY_AURA_PREVIEW_MESSAGE, formFromAura, buildUpdatePayload,
@@ -230,7 +231,7 @@ export function CharacterAuraView({ hideSidebar = false }: { hideSidebar?: boole
     const aura = targetAura ?? selected
     /* v8 ignore next */
     if (!project || !aura || aura.builtIn || blockWhileGenerating()) return
-    if (!window.confirm(`删除「${aura.name}」这个自定义灵魂？删除后会同时移除相关绑定关系。`)) return
+    if (!(await requestConfirm(`删除「${aura.name}」这个自定义灵魂？删除后会同时移除相关绑定关系。`))) return
     await runAction(async () => {
       await deleteCustomCharacterAura(project.path, aura.id)
       setForm(EMPTY_FORM)

@@ -20,6 +20,7 @@ import { buildMcpRuntime } from "@/lib/mcp/runtime"
 import { RealMcpConnector } from "@/lib/mcp/real-connector"
 import type { McpStdioRegisteredEntry } from "@/lib/mcp/transport/stdio"
 import { toErrorMessage } from "@/lib/utils"
+import { requestConfirm } from "@/lib/confirm-dialog"
 
 interface TestState {
   loading: boolean
@@ -223,8 +224,8 @@ export function McpSection() {
     void persist({ servers: [...mcpConfig.servers, next] })
   }
 
-  function removeServer(serverId: string) {
-    if (!window.confirm(t("settings.sections.mcp.deleteConfirm"))) return
+  async function removeServer(serverId: string) {
+    if (!(await requestConfirm(t("settings.sections.mcp.deleteConfirm")))) return
     const target = mcpConfig.servers.find((server: McpServerConfig) => server.id === serverId)
     void persist({ servers: mcpConfig.servers.filter((server: McpServerConfig) => server.id !== serverId) })
     const command = target?.command?.trim()
@@ -265,11 +266,11 @@ export function McpSection() {
 
   async function revokeRegistered(entry: McpStdioRegisteredEntry) {
     if (
-      !window.confirm(
+      !(await requestConfirm(
         t("settings.sections.mcp.registeredRevokeConfirm", {
           command: entry.command,
         }),
-      )
+      ))
     ) {
       return
     }

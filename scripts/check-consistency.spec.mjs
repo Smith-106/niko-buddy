@@ -25,6 +25,7 @@ import {
 } from "./check-consistency.mjs"
 import { FILE_MAX_LINES, FUNCTION_MAX_LINES, validateSizeRatchet } from "./check-size-ratchet.mjs"
 import { validateV8IgnoreRatchet } from "./check-v8-ignore-ratchet.mjs"
+import { validateUxGuards } from "./check-ux-guards.mjs"
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..")
 
@@ -894,7 +895,7 @@ describe("check-consistency #17: atlas/wave3-ratchet", () => {
 })
 
 describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-ignore-ratchet", () => {
-  it("runs all 19 consistency checks cleanly and passes size-ratchet and v8-ignore-ratchet", () => {
+  it("runs all 20 consistency checks cleanly and passes size-ratchet, v8-ignore-ratchet and ux-guards", () => {
     const logs = []
     const origWrite = process.stdout.write.bind(process.stdout)
     process.stdout.write = (chunk) => {
@@ -910,11 +911,13 @@ describe("check-consistency #18/#19: maintainability/size-ratchet & testing/v8-i
     const payload = JSON.parse(logs.join(""))
     expect(exitCode).toBe(0)
     expect(payload.ok).toBe(true)
-    expect(payload.results).toHaveLength(19)
+    expect(payload.results).toHaveLength(20)
     const sizeCheck = payload.results.find((r) => r.name === "maintainability/size-ratchet")
     expect(sizeCheck?.ok).toBe(true)
     const v8IgnoreCheck = payload.results.find((r) => r.name === "testing/v8-ignore-ratchet")
     expect(v8IgnoreCheck?.ok).toBe(true)
+    const uxCheck = payload.results.find((r) => r.name === "ux/a11y-and-confirm-guards")
+    expect(uxCheck?.ok).toBe(true)
   }, 45_000)
 
   it("rejects regressions and new violations against limits", () => {
@@ -963,6 +966,61 @@ describe("check-consistency #19: testing/v8-ignore-ratchet", () => {
     expect(res.decreased.some((d) => d.includes("src/a.ts"))).toBe(true)
     expect(res.decreased.some((d) => d.includes("src/b.ts"))).toBe(true)
     expect(res.decreased.some((d) => d.includes("总数下降"))).toBe(true)
+  })
+})
+
+describe("check-consistency #20: ux/a11y-and-confirm-guards", () => {
+  const validHtml = '<!doctype html><html lang="zh-CN"><head></head><body></body></html>'
+
+  it("passes cleanly and ignores comments, strings and bindings.confirm()", () => {
+    const res = validateUxGuards({
+      srcEntries: [
+        {
+          relPath: "src/lib/ok.ts",
+          content: [
+            "// 注释里的 window.confirm('x') 与 confirm('y') 不应误报",
+            'const hint = "字符串里的 window.confirm(1) 与 confirm(2)"',
+            "export const run = (bindings: { confirm: () => Promise<void> }) => bindings.confirm()",
+          ].join("\n"),
+        },
+      ],
+      uiEntries: [
+        {
+          relPath: "src/components/ui/dialog.tsx",
+          content: '// data-[state=open] in comment only\nexport const cls = "data-[open]:opacity-100"',
+        },
+      ],
+      indexHtml: validHtml,
+    })
+    expect(res.ok).toBe(true)
+    expect(res.details).toHaveLength(0)
+  })
+
+  it("rejects window.confirm( and bare confirm( in src/", () => {
+    const res = validateUxGuards({
+      srcEntries: [
+        { relPath: "src/a.ts", content: 'if (window.confirm("ok?")) doWork()' },
+        { relPath: "src/b.tsx", content: 'const go = () => { if (confirm("sure?")) ok() }' },
+      ],
+      uiEntries: [],
+      indexHtml: validHtml,
+    })
+    expect(res.ok).toBe(false)
+    expect(res.details.some((d) => d.includes("src/a.ts:1"))).toBe(true)
+    expect(res.details.some((d) => d.includes("src/b.tsx:1"))).toBe(true)
+  })
+
+  it("rejects data-[state= in src/components/ui/ and missing lang=zh-CN in index.html", () => {
+    const res = validateUxGuards({
+      srcEntries: [],
+      uiEntries: [
+        { relPath: "src/components/ui/dialog.tsx", content: 'export const c = "data-[state=open]:fade-in"' },
+      ],
+      indexHtml: '<!doctype html><html lang="en"><body></body></html>',
+    })
+    expect(res.ok).toBe(false)
+    expect(res.details.some((d) => d.includes("data-[state="))).toBe(true)
+    expect(res.details.some((d) => d.includes("lang=\"zh-CN\""))).toBe(true)
   })
 })
 

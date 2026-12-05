@@ -22,6 +22,7 @@ import {
 import { CanonEditor } from "./canon-editor"
 import type { CanonEdge, CanonQueryBatchResponse } from "./canon-types"
 import type { RawCanonEdge } from "@/lib/novel"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import {
   buildSupersedeRequestForCorrection,
   computeCorrectionDigest,
@@ -171,15 +172,17 @@ async function renderLoaded(
   })
 }
 
+const confirmMock = vi.fn(() => true)
+
 beforeEach(() => {
-  // jsdom 未实现 window.confirm（默认返回 undefined=拒绝），与浏览器行为相反；
-  // 默认放行以复刻旧“无守卫”基线，脏守卫分支由单测显式 mockReturnValue 覆盖。
-  vi.spyOn(window, "confirm").mockReturnValue(true)
+  confirmMock.mockReset().mockReturnValue(true)
+  setConfirmDialogHandler(confirmMock)
 })
 
 afterEach(() => {
   cleanup()
   tSpy.mockClear()
+  resetConfirmDialogForTests()
   vi.restoreAllMocks()
 })
 
@@ -858,26 +861,26 @@ describe("CanonEditor — 校正模式（写路径，合并收口）", () => {
   })
 
   it("脏草稿取消：拒绝确认则面板保留、草稿不丢", async () => {
-    vi.mocked(window.confirm).mockReturnValue(false)
+    confirmMock.mockReturnValue(false)
     render(<CanonEditor projectId={PROJECT_ID} povAllowlist={ALLOWLIST} />)
     await enterCorrectMode()
     fireEvent.click(await screen.findByTestId("canon-select-e1"))
     fireEvent.click(screen.getByLabelText("移除 pov:alpha"))
     expect(screen.getByTestId("correction-save")).not.toBeDisabled()
     fireEvent.click(screen.getByTestId("correction-cancel"))
-    expect(window.confirm).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
     expect(screen.getByTestId("correction-panel")).toBeInTheDocument()
   })
 
   it("脏草稿取消：确认放弃则关闭", async () => {
-    vi.mocked(window.confirm).mockReturnValue(true)
+    confirmMock.mockReturnValue(true)
     render(<CanonEditor projectId={PROJECT_ID} povAllowlist={ALLOWLIST} />)
     await enterCorrectMode()
     fireEvent.click(await screen.findByTestId("canon-select-e1"))
     fireEvent.click(screen.getByLabelText("移除 pov:alpha"))
     fireEvent.click(screen.getByTestId("correction-cancel"))
-    expect(window.confirm).toHaveBeenCalledTimes(1)
-    expect(screen.queryByTestId("correction-panel")).not.toBeInTheDocument()
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByTestId("correction-panel")).not.toBeInTheDocument())
   })
 
   it("白名单外 POV 在触达 IPC 前被拦截", async () => {
@@ -1158,7 +1161,7 @@ describe("CanonEditor — 剩余守卫分支（TASK-033）", () => {
   })
 
   it("脏草稿下切换选中行：拒绝确认则停留原行", async () => {
-    vi.mocked(window.confirm).mockReturnValue(false)
+    confirmMock.mockReturnValue(false)
     mockCorrectInvoke({
       edges: [
         makeCorrectionEdge({ id: "e1", revealed_at: 4 }),
@@ -1171,7 +1174,7 @@ describe("CanonEditor — 剩余守卫分支（TASK-033）", () => {
     fireEvent.click(screen.getByLabelText("移除 pov:alpha"))
     expect(screen.getByTestId("correction-save")).not.toBeDisabled()
     fireEvent.click(screen.getByTestId("canon-select-e2"))
-    expect(window.confirm).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
     // 仍停留在 e1 草稿
     expect(screen.getByTestId("correction-revealed-at")).toHaveValue("4")
   })

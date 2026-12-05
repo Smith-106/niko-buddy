@@ -10,6 +10,7 @@ import { cleanup } from "@testing-library/react"
 import { render, screen, fireEvent, waitFor, within, setupDomGlobals } from "@/test-helpers/component-test-utils"
 import { CharacterAuraView } from "./character-aura-view"
 import type { CharacterAura, CharacterAuraGenerationProgress, CharacterAuraBinding, CharacterAuraInput } from "@/lib/novel"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import zhLocale from "@/i18n/zh.json"
 
 function lookupZhLocale(key: string): string | undefined {
@@ -228,6 +229,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup()
+  resetConfirmDialogForTests()
 })
 
 async function switchToCharacterTab() {
@@ -678,17 +680,18 @@ describe("CharacterAuraView", () => {
   })
 
   it("deletes a custom aura from the edit form after confirmation", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    const confirmSpy = vi.fn(() => true)
+    setConfirmDialogHandler(confirmSpy)
     render(<CharacterAuraView />)
     await switchToCharacterTab()
     fireEvent.click(screen.getByText("自定义灵魂"))
     fireEvent.click(await screen.findByText("编辑灵魂"))
     fireEvent.click(screen.getByText("删除"))
-    expect(confirmSpy).toHaveBeenCalled()
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalled())
     // 修复前：表单删除按钮直接把事件对象当作 targetAura 传入，删除 id 为 undefined、
     // 确认框文案为「删除「undefined」」。修复后按当前选中灵魂 c1 删除。
-    expect(confirmSpy).not.toHaveBeenCalledWith(expect.stringContaining("undefined"))
-    expect(confirmSpy).toHaveBeenCalledWith(expect.stringContaining("自定义灵魂"))
+    expect(confirmSpy).not.toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("undefined") }))
+    expect(confirmSpy).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining("自定义灵魂") }))
     await waitFor(() => {
       expect(auraLib.deleteCustomCharacterAura).toHaveBeenCalledWith("E:/Novel", "c1")
     })
@@ -697,22 +700,22 @@ describe("CharacterAuraView", () => {
     // 删除后编辑器关闭 → 回到详情
     expect(screen.queryByText("保存修改")).not.toBeInTheDocument()
     expect(screen.getByText("自定义灵魂", { selector: "h2" })).toBeInTheDocument()
-    confirmSpy.mockRestore()
   })
 
   it("does not delete without confirmation", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(false)
+    const confirmSpy = vi.fn(() => false)
+    setConfirmDialogHandler(confirmSpy)
     render(<CharacterAuraView />)
     await switchToCharacterTab()
     fireEvent.click(screen.getByText("自定义灵魂"))
     fireEvent.click(await screen.findByText("编辑灵魂"))
     fireEvent.click(screen.getByText("删除"))
+    await waitFor(() => expect(confirmSpy).toHaveBeenCalled())
     expect(auraLib.deleteCustomCharacterAura).not.toHaveBeenCalled()
-    confirmSpy.mockRestore()
   })
 
   it("deletes a custom aura from the details view", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     render(<CharacterAuraView />)
     await switchToCharacterTab()
     fireEvent.click(screen.getByText("自定义灵魂"))
@@ -720,18 +723,16 @@ describe("CharacterAuraView", () => {
     await waitFor(() => {
       expect(auraLib.deleteCustomCharacterAura).toHaveBeenCalledWith("E:/Novel", "c1")
     })
-    confirmSpy.mockRestore()
   })
 
   it("reports delete failures", async () => {
-    const confirmSpy = vi.spyOn(window, "confirm").mockReturnValue(true)
+    setConfirmDialogHandler(() => true)
     auraLib.deleteCustomCharacterAura.mockRejectedValueOnce(new Error("删除失败"))
     render(<CharacterAuraView />)
     await switchToCharacterTab()
     fireEvent.click(screen.getByText("自定义灵魂"))
     fireEvent.click(await screen.findByText("删除灵魂"))
     expect(await screen.findByText("删除失败")).toBeInTheDocument()
-    confirmSpy.mockRestore()
   })
 
   it("selects the first built-in aura when switching back from custom", async () => {

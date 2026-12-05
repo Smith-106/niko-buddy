@@ -15,6 +15,7 @@ import {
   setupDomGlobals,
 } from "@/test-helpers/component-test-utils"
 import { CustomProviderCards } from "./custom-provider-cards"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 import zhLocale from "@/i18n/zh.json"
 
 function interpolate(template: string, params?: Record<string, unknown>): string {
@@ -201,8 +202,11 @@ async function fetchModels(card: HTMLElement) {
   })
 }
 
+let confirmMock: ReturnType<typeof vi.fn<() => boolean>>
+
 afterEach(() => {
   cleanup()
+  resetConfirmDialogForTests()
 })
 
 beforeEach(() => {
@@ -220,7 +224,8 @@ beforeEach(() => {
   mocks.fetchLlmModelList.mockClear()
   mocks.fetchLlmModelList.mockResolvedValue({ models: ["model-alpha", "model-beta"] })
   mocks.recordModelOptions.mockClear()
-  window.confirm = vi.fn(() => true) as unknown as typeof window.confirm
+  confirmMock = vi.fn(() => true)
+  setConfirmDialogHandler(() => confirmMock())
 })
 
 // ── tests ────────────────────────────────────────────────────────────────────
@@ -646,13 +651,14 @@ describe("CustomProviderCards", () => {
     const card = cardByLabel("C1")
     expandCard(card)
 
-    ;(window.confirm as ReturnType<typeof vi.fn>).mockReturnValueOnce(false)
+    confirmMock.mockReturnValueOnce(false)
     fireEvent.click(within(card).getByText("删除此配置"))
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
     expect(mocks.state.providerConfigs["custom-1"]).toBeDefined()
 
     fireEvent.click(within(card).getByText("删除此配置"))
+    await waitFor(() => expect(mocks.state.providerConfigs["custom-1"]).toBeUndefined())
     rerender(<CustomProviderCards />)
-    expect(mocks.state.providerConfigs["custom-1"]).toBeUndefined()
     expect(mocks.state.providerConfigs["custom-2"]).toBeDefined()
     expect(screen.queryByText("C1")).not.toBeInTheDocument()
     expect(screen.getByText("C2")).toBeInTheDocument()
@@ -670,8 +676,8 @@ describe("CustomProviderCards", () => {
     const card = cardByLabel("C1")
     expandCard(card)
     fireEvent.click(within(card).getByText("删除此配置"))
+    await waitFor(() => expect(mocks.state.activePresetId).toBeNull())
     rerender(<CustomProviderCards />)
-    expect(mocks.state.activePresetId).toBeNull()
     await waitFor(() => expect(mocks.store.set).toHaveBeenCalledWith("activePresetId", null))
     await waitFor(() =>
       expect(mocks.store.set).toHaveBeenCalledWith("providerConfigs", expect.anything()),

@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
 import { BranchManagerPanel } from "./branch-manager-panel"
 import type { SimulationBranch } from "@/lib/novel"
@@ -43,12 +44,16 @@ function noopProps() {
   }
 }
 
+const confirmMock = vi.fn(() => true)
+
 beforeEach(() => {
-  vi.spyOn(window, "confirm").mockReturnValue(true)
+  confirmMock.mockReset().mockReturnValue(true)
+  setConfirmDialogHandler(confirmMock)
 })
 
 afterEach(() => {
   cleanup()
+  resetConfirmDialogForTests()
   vi.restoreAllMocks()
 })
 
@@ -235,21 +240,24 @@ describe("BranchManagerPanel 重命名", () => {
 })
 
 describe("BranchManagerPanel 删除", () => {
-  it("确认框通过时删除分支，确认文案带分支名", () => {
+  it("确认框通过时删除分支，确认文案带分支名", async () => {
     const props = noopProps()
     props.branches = [makeBranch({ id: "a", name: "待删" })]
     render(<BranchManagerPanel {...props} />)
     fireEvent.click(screen.getByTitle("删除"))
-    expect(window.confirm).toHaveBeenCalledWith("确定要删除分支「待删」吗？")
-    expect(props.onDeleteBranch).toHaveBeenCalledWith("a")
+    await waitFor(() => {
+      expect(confirmMock).toHaveBeenCalledWith(expect.objectContaining({ message: "确定要删除分支「待删」吗？" }))
+      expect(props.onDeleteBranch).toHaveBeenCalledWith("a")
+    })
   })
 
-  it("取消确认时不删除分支", () => {
-    vi.mocked(window.confirm).mockReturnValue(false)
+  it("取消确认时不删除分支", async () => {
+    confirmMock.mockReturnValue(false)
     const props = noopProps()
     props.branches = [makeBranch({ id: "a", name: "待删" })]
     render(<BranchManagerPanel {...props} />)
     fireEvent.click(screen.getByTitle("删除"))
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
     expect(props.onDeleteBranch).not.toHaveBeenCalled()
   })
 })
