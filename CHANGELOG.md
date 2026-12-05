@@ -16,7 +16,7 @@
 - **核心大文件模块化拆分与体积收敛（Phase B Steps B1–B3）**：
   - 拆分 `src/lib/novel/novel-session-status.ts`（`3,027L -> 1,099L`）为 `novel-session-status-{types,chase-debt,validation,external,lifecycle-helpers}.ts`，保持 `.novel/status.json` 单一写入口与 `acceptDeepChapterDraftWithinLock` / `markExternalDraftAcceptedInStatus` 行数 `<= 150L`。
   - 拆分 `src-tauri/src/commands/antigravity_acp.rs`（`3,936L -> 562L` 生产代码）为 `antigravity_acp_{types,sanitize,protocol,demux,session}.rs`，5 个超长函数全部收敛至 `<= 118L`。
-  - 拆分 `src-tauri/src/commands/sync_target.rs`（`3,098L -> 1,153L`）为 `sync_target_{webdav,github,local,config}.rs`，并将 `pull_verified`（`231L`）拆分为 `stage_verified_pull_blocks` / `commit_refused_pull` / `commit_verified_pull_dir`（保持远端快照/冲突 manifest 单写者与零 `file_sync` 引用不变量）；同步拆分 `writer_plugin_templates.rs` 并收敛 `writer_plugin.rs`（`830L`）、`file_sync.rs`（`1,147L`，纯路径/JSON 辅助迁入 `file_sync_watch.rs`）、`antigravity_subagent.rs`（`1,176L`）。
+  - 拆分 `src-tauri/src/commands/sync_target.rs`（`3,098L -> 1,139L`）为 `sync_target_{webdav,github,local,config}.rs`，并将 `pull_verified`（`231L`）拆分为 `stage_verified_pull_blocks` / `prepare_pull_commit_dir` / `record_pull_commit_outcome` / `commit_refused_pull` / `commit_pull_decision`（保持远端快照/冲突 manifest 单写者静态路径可追踪性与零 `file_sync` 引用不变量）；同步拆分 `writer_plugin_templates.rs` 并收敛 `writer_plugin.rs`（`830L`）、`file_sync.rs`（`1,147L`，纯路径/JSON 辅助迁入 `file_sync_watch.rs`）、`antigravity_subagent.rs`（`1,176L`）。
   - 严格单调收紧 `scripts/size-ratchet-baseline.json`（`38 文件 / 315 函数 -> 28 文件 / 297 函数`，消除全部 `> 2,500L` 超大文件），并同步 `CLAUDE.md` 文件锚点表与模块化索引。
 
 ### Fixed

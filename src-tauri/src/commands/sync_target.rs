@@ -845,18 +845,33 @@ struct PullCommitCtx<'a> {
     elapsed_ms: u64,
 }
 
-fn commit_refused_pull(
+fn prepare_pull_commit_dir(
     ctx: &PullCommitCtx<'_>,
-    local_rev: u64,
-    remote_rev: u64,
-) -> Result<SyncPullResult, String> {
+    target_dir: &Path,
+    manifest_dest: &Path,
+    dir_label: &str,
+) -> Result<(), String> {
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, target_dir)?;
+    fs::create_dir_all(target_dir)
+        .map_err(|e| format!("[sync_target] create {dir_label} dir failed: {e}"))?;
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, target_dir)?;
+    copy_dir(ctx.remote_staging, target_dir)?;
+    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, manifest_dest)
+}
+
+fn record_pull_commit_outcome(
+    ctx: &PullCommitCtx<'_>,
+    revision: u64,
+    direction: &str,
+    item_status: &str,
+) -> Result<(), String> {
     append_journal(
         ctx.project_path,
         &SyncJournalEntry {
             manifest_id: ctx.manifest_id.to_string(),
-            revision: remote_rev,
+            revision,
             device_id: ctx.device_id.to_string(),
-            direction: "refused".to_string(),
+            direction: direction.to_string(),
             ts: ctx.timestamp.to_string(),
             content_hash: ctx.manifest.content_digest.clone(),
             base_rev: ctx.base_rev,
@@ -866,14 +881,22 @@ fn commit_refused_pull(
     record_pull_items(
         ctx.project_path,
         ctx.manifest_id,
-        remote_rev,
-        "refused",
+        revision,
+        direction,
         ctx.device_id,
         ctx.timestamp,
         ctx.manifest,
-        ITEM_STATUS_REFUSED,
+        item_status,
         ctx.elapsed_ms,
-    )?;
+    )
+}
+
+fn commit_refused_pull(
+    ctx: &PullCommitCtx<'_>,
+    local_rev: u64,
+    remote_rev: u64,
+) -> Result<SyncPullResult, String> {
+    record_pull_commit_outcome(ctx, remote_rev, "refused", ITEM_STATUS_REFUSED)?;
     Ok(SyncPullResult {
         manifest_id: ctx.manifest_id.to_string(),
         remote_revision: ctx.remote_revision,
@@ -886,49 +909,57 @@ fn commit_refused_pull(
     })
 }
 
-fn commit_verified_pull_dir(
+fn commit_pull_decision(
     ctx: &PullCommitCtx<'_>,
-    target_dir: &Path,
-    direction: &str,
-    item_status: &str,
-    dir_label: &str,
-) -> Result<String, String> {
-    let manifest_dest = target_dir.join(REMOTE_MANIFEST_FILE);
-    assert_local_target_allowed(&manifest_dest)?;
-    let _mutation = crate::commands::fs::lock_file_mutations()?;
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, target_dir)?;
-    fs::create_dir_all(target_dir)
-        .map_err(|e| format!("[sync_target] create {dir_label} dir failed: {e}"))?;
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, target_dir)?;
-    copy_dir(ctx.remote_staging, target_dir)?;
-    crate::agent_gate_policy::assert_no_symlink_in_ancestors(ctx.project_path, &manifest_dest)?;
-    crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
-        .map_err(|e| format!("[sync_target] write {dir_label} manifest failed: {e}"))?;
-    append_journal(
-        ctx.project_path,
-        &SyncJournalEntry {
-            manifest_id: ctx.manifest_id.to_string(),
-            revision: ctx.remote_revision,
-            device_id: ctx.device_id.to_string(),
-            direction: direction.to_string(),
-            ts: ctx.timestamp.to_string(),
-            content_hash: ctx.manifest.content_digest.clone(),
-            base_rev: ctx.base_rev,
-            base_content_hash: ctx.base_content_hash.clone(),
-        },
-    )?;
-    record_pull_items(
-        ctx.project_path,
-        ctx.manifest_id,
-        ctx.remote_revision,
-        direction,
-        ctx.device_id,
-        ctx.timestamp,
-        ctx.manifest,
-        item_status,
-        ctx.elapsed_ms,
-    )?;
-    Ok(target_dir.to_string_lossy().replace('\\', "/"))
+    decision: PullDecision,
+) -> Result<SyncPullResult, String> {
+    let project_path = ctx.project_path;
+    let manifest_id = ctx.manifest_id;
+    let remote_revision = ctx.remote_revision;
+    match decision {
+        PullDecision::RefuseStale { local, remote } => commit_refused_pull(ctx, local, remote),
+        PullDecision::KeepBoth { conflict_name } => {
+            let conflict_dir = project_path.join(".novel").join(&conflict_name);
+            let manifest_dest = conflict_dir.join(REMOTE_MANIFEST_FILE);
+            assert_local_target_allowed(&manifest_dest)?;
+            let _mutation = crate::commands::fs::lock_file_mutations()?;
+            prepare_pull_commit_dir(ctx, &conflict_dir, &manifest_dest, "conflict")?;
+            crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
+                .map_err(|e| format!("[sync_target] write conflict manifest failed: {e}"))?;
+            record_pull_commit_outcome(ctx, remote_revision, "conflict", ITEM_STATUS_KEEP_BOTH)?;
+            Ok(SyncPullResult {
+                manifest_id: manifest_id.to_string(),
+                remote_revision,
+                decision: "keep_both".to_string(),
+                snapshot_dir: None,
+                conflict_path: Some(conflict_dir.to_string_lossy().replace('\\', "/")),
+                message:
+                    "[sync_target] diverged content at the same revision; both copies preserved"
+                        .to_string(),
+            })
+        }
+        PullDecision::Apply => {
+            let snapshot_dir = project_path
+                .join(".novel/snapshots")
+                .join(format!("remote-{manifest_id}-rev-{remote_revision}"));
+            let manifest_dest = snapshot_dir.join(REMOTE_MANIFEST_FILE);
+            assert_local_target_allowed(&manifest_dest)?;
+            let _mutation = crate::commands::fs::lock_file_mutations()?;
+            prepare_pull_commit_dir(ctx, &snapshot_dir, &manifest_dest, "snapshot")?;
+            crate::commands::fs::write_atomic_physical_bytes(&manifest_dest, ctx.manifest_bytes)
+                .map_err(|e| format!("[sync_target] write snapshot manifest failed: {e}"))?;
+            record_pull_commit_outcome(ctx, remote_revision, "pull", ITEM_STATUS_APPLIED)?;
+            Ok(SyncPullResult {
+                manifest_id: manifest_id.to_string(),
+                remote_revision,
+                decision: "apply".to_string(),
+                snapshot_dir: Some(snapshot_dir.to_string_lossy().replace('\\', "/")),
+                conflict_path: None,
+                message: "[sync_target] restored as a snapshot (no working tree replacement)"
+                    .to_string(),
+            })
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -980,52 +1011,7 @@ async fn pull_verified<T: SyncTarget>(
             base_content_hash: base.as_ref().map(|state| state.content_hash.clone()),
             elapsed_ms: started.elapsed().as_millis() as u64,
         };
-        match decision {
-            PullDecision::RefuseStale { local, remote } => {
-                commit_refused_pull(&ctx, local, remote)
-            }
-            PullDecision::KeepBoth { conflict_name } => {
-                let conflict_dir = project_path.join(".novel").join(&conflict_name);
-                let saved = commit_verified_pull_dir(
-                    &ctx,
-                    &conflict_dir,
-                    "conflict",
-                    ITEM_STATUS_KEEP_BOTH,
-                    "conflict",
-                )?;
-                Ok(SyncPullResult {
-                    manifest_id: manifest_id_owned,
-                    remote_revision,
-                    decision: "keep_both".to_string(),
-                    snapshot_dir: None,
-                    conflict_path: Some(saved),
-                    message:
-                        "[sync_target] diverged content at the same revision; both copies preserved"
-                            .to_string(),
-                })
-            }
-            PullDecision::Apply => {
-                let snapshot_dir = project_path
-                    .join(".novel/snapshots")
-                    .join(format!("remote-{manifest_id}-rev-{remote_revision}"));
-                let saved = commit_verified_pull_dir(
-                    &ctx,
-                    &snapshot_dir,
-                    "pull",
-                    ITEM_STATUS_APPLIED,
-                    "snapshot",
-                )?;
-                Ok(SyncPullResult {
-                    manifest_id: manifest_id_owned,
-                    remote_revision,
-                    decision: "apply".to_string(),
-                    snapshot_dir: Some(saved),
-                    conflict_path: None,
-                    message: "[sync_target] restored as a snapshot (no working tree replacement)"
-                        .to_string(),
-                })
-            }
-        }
+        commit_pull_decision(&ctx, decision)
     })
     .await
     .map_err(|e| format!("[sync_target] pull commit task join error: {e}"))?
