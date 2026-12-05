@@ -67,7 +67,7 @@ vi.mock("@/lib/embedding", async (importOriginal) => {
   }
 })
 
-import { searchRelevantContentUnified } from "./context-retrieval"
+import { loadHardInjectForContextBuild, searchRelevantContentUnified } from "./context-retrieval"
 
 const DUAL_ON = { dualKbRoutingEnabled: true } as never
 const DUAL_OFF = { dualKbRoutingEnabled: false } as never
@@ -654,5 +654,28 @@ describe("R4: Canon 混合检索 queryEmbedding 解析与非阻断降级", () =>
     expect(mocks.runVectorSearchShared).toHaveBeenCalledTimes(1)
     expect(outFallbackErr).toContain("关键词实体: 词命中片段")
     expect(buildSession.collectGaps().some((g) => g.ref === "searchResults:vector" && g.reason === "datasource_error")).toBe(true)
+  })
+
+  it("W5-1: loadHardInjectForContextBuild 向 retrieveDualTrack 透传 skipChannelBRanked: true 避免重复检索", async () => {
+    mocks.retrieveDualTrack.mockResolvedValueOnce({ hardInject: [], ranked: [], gaps: [] })
+
+    await loadHardInjectForContextBuild({
+      pp: "/p/book",
+      task: "写第3章",
+      chapterNumber: 3,
+      novelConfig: { ...DUAL_ON, searchTopK: 5 },
+      options: { povCharacter: "苏七" },
+      resolveReferencePackPath: async () => undefined,
+    })
+
+    expect(mocks.retrieveDualTrack).toHaveBeenCalledWith(
+      expect.objectContaining({
+        projectPath: "/p/book",
+        query: "写第3章",
+        chapterNumber: 3,
+        povCharacter: "苏七",
+        skipChannelBRanked: true,
+      }),
+    )
   })
 })

@@ -859,6 +859,7 @@ export async function loadHardInjectForContextBuild(params: {
       povCharacter,
       intent: "draft",
       topK: novelConfig.searchTopK > 0 ? novelConfig.searchTopK : 5,
+      skipChannelBRanked: true,
       hardInjectCapChars,
       trustFilterEnabled: novelConfig.trustFilterEnabled,
       trustGrades: novelConfig.trustFilterEnabled

@@ -944,6 +944,8 @@ export interface DualTrackParams extends Omit<NovelSearchParams, "includeCanon">
   trustGrades?: Record<string, TrustGrade>
   /** Phase 1A / G1：可选离线 SQLite 参考包路径（如 `weknora-wiki-v1.sqlite`），纳入通道 B。 */
   referencePackPath?: string
+  /** W5-1：跳过通道 B 全文检索，仅返回通道 A hardInject（供 loadHardInjectForContextBuild 避免重复检索）。 */
+  skipChannelBRanked?: boolean
 }
 
 export interface DualTrackResult {
@@ -1084,14 +1086,17 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
     trustFilterEnabled: _trustFilterEnabled,
     trustGrades: _trustGrades,
     referencePackPath: _referencePackPath,
+    skipChannelBRanked: _skipChannelBRanked,
     ...searchOptions
   } = params
-  const ranked = await novelMixedSearch({
-    ...searchOptions,
-    topK: params.topK ?? 8,
-    includeCanon: false,
-    ...(params.offlineMode !== undefined ? { offlineMode: params.offlineMode } : {}),
-  })
+  const ranked = _skipChannelBRanked
+    ? []
+    : await novelMixedSearch({
+        ...searchOptions,
+        topK: params.topK ?? 8,
+        includeCanon: false,
+        ...(params.offlineMode !== undefined ? { offlineMode: params.offlineMode } : {}),
+      })
 
   assertNoTechLeak(hardInject.map((item) => ({ collection: item.source })))
 

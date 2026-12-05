@@ -65,7 +65,8 @@ import type { loadPersistedCommunitySummaries as loadPersistedCommunitySummaries
 // P2-IMP-13 (P2-M4): KbMetrics 三项真实采集 — buildContextPackUnlocked 尾部装配
 // （truth_fold_drift ← IMP-06 采样 / hard_injection_budget_usage ← pack.hardInjectUsage /
 // gap_report_rate ← pack.gaps 计数；两评测 gate 项显式 N/A 保留，不伪造）。
-import { collectKbMetrics } from "./kb-observability"
+import { collectKbMetricsLive } from "./kb-observability"
+import { sanitizeContextWithFirewall } from "./context-firewall"
 // S2a (roadmap): 四维反查组合导入 — related-chapters 是独立纯函数模块,
 // context-engine 负责组合进 ContextPack (不平行实现, 与 searchRelevantContentUnified 互补)。
 import {
@@ -397,7 +398,18 @@ async function buildContextPackUnlocked(
   try {
     const bindingStore = await loadReferenceBindings(pp)
     if (bindingStore) {
-      referenceBindingsText = bindingsToContextText(bindingStore, context.chapterNumber ?? 0)
+      const rawBindingsText = bindingsToContextText(bindingStore, context.chapterNumber ?? 0)
+      if (rawBindingsText) {
+        const fw = sanitizeContextWithFirewall(rawBindingsText, { sourceType: "external_import" })
+        if (fw.strippedCount > 0 || !fw.allowed) {
+          logger.warn("ContextEngine", "referenceBindings 命中上下文防火墙", {
+            allowed: fw.allowed,
+            strippedCount: fw.strippedCount,
+            flaggedReasons: fw.flaggedReasons,
+          })
+        }
+        referenceBindingsText = fw.allowed ? fw.sanitizedText : ""
+      }
     }
   } catch (error) {
     logDegradation("reference bindings load failed, skipping injection", error, { sourceFailed: true })
@@ -458,10 +470,13 @@ async function buildContextPackUnlocked(
   } catch {
     driftSample = null
   }
-  pack.kbMetrics = collectKbMetrics({
-    truthFoldDrift: driftSample ? driftSample.driftCount : null,
-    hardInjectionBudgetUsage: pack.hardInjectUsage ? pack.hardInjectUsage.ratio : null,
-    gapReportRate: pack.gaps?.length ?? null,
+  pack.kbMetrics = await collectKbMetricsLive({
+    projectPath: pp,
+    sources: {
+      truthFoldDrift: driftSample ? driftSample.driftCount : null,
+      hardInjectionBudgetUsage: pack.hardInjectUsage ? pack.hardInjectUsage.ratio : null,
+      gapReportRate: pack.gaps?.length ?? null,
+    },
   })
   return pack
 }

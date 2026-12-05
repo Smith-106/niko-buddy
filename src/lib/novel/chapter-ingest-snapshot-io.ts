@@ -26,7 +26,11 @@ import {
   ensureSnapshotIdentity,
   normalizeChapterSnapshot,
 } from "./chapter-snapshot-normalize"
-import { buildChapterIngestOutput, type ChapterIngestOutput } from "./chapter-ingest-output"
+import {
+  buildChapterIngestOutput,
+  type ChapterIngestOutput,
+  type ChapterIngestOutputOptions,
+} from "./chapter-ingest-output"
 import { isMissingFile } from "./chapter-ingest-utils"
 import { canonicalizeSnapshotCharacters } from "./graph-adapter"
 import { mergeSnapshotTimeline } from "./timeline"
@@ -149,10 +153,15 @@ export async function saveSnapshot(projectPath: string, snapshot: ChapterSnapsho
   return normalizedSnapshot
 }
 
+export type SaveChapterIngestOutputOptions = Pick<
+  ChapterIngestOutputOptions,
+  "title" | "draftText" | "physicalExtractOptions"
+>
+
 export async function saveChapterIngestOutput(
   projectPath: string,
   snapshot: ChapterSnapshot,
-  options: { title?: string } = {},
+  options: SaveChapterIngestOutputOptions = {},
 ): Promise<ChapterIngestOutput> {
   const output = buildChapterIngestOutput(snapshot, options)
   const outputDir = `${projectPath}/.novel/chapter-ingest-output`

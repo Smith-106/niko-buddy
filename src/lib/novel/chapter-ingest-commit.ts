@@ -249,8 +249,10 @@ export async function commitIngestSnapshot(params: CommitIngestSnapshotParams): 
     let committed: ChapterSnapshot
     try {
       committed = await saveSnapshot(pp, current ? materializeNextCurrentSnapshot(candidate, current.snapshot) : candidate)
+      const draftText = sourceRead ? (sourceRead.body ?? sourceRead.originalContent) : undefined
       await saveChapterIngestOutput(pp, committed, {
         title: typeof fm.title === "string" ? fm.title : undefined,
+        ...(draftText !== undefined ? { draftText } : {}),
       })
     } catch (error) {
       await onPersistenceFailure?.(toErrorMessage(error))

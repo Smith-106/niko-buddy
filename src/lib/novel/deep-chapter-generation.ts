@@ -38,6 +38,7 @@ import { emitPipelineStageEvent } from "./pipeline-event-recorder"
 import {  } from "@/lib/user-memory/session"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
 import {
+  loadNovelSessionStatus,
   updateNovelSessionStatus,
   type RouteShellMode,
   type AntiAiMode,
@@ -692,12 +693,23 @@ export async function runDeepChapterGeneration(
   if (routeInstruction) {
     // T07 × T09 step_digest：基于 checkpoint-digest 计算当前步骤幂等摘要（落 status.json 用）。
     const stepDigest = await computeStepDigest(routeInstruction.action, routeRuntime)
-    // DEBT-20260820-01: 经 statusMerger 写 status.json.step_digest
+    // DEBT-20260820-01 + W5-1：先读取完整 NovelSessionStatus 再经 statusMerger 整快照回写，避免覆盖其他字段
     if (statusMerger) {
-      await statusMerger.schedule(
-        JSON.stringify({ step_digest: stepDigest }),
-        "non_critical",
-      )
+      const currentStatus = await loadNovelSessionStatus(input.projectPath).catch(() => null)
+      if (currentStatus) {
+        await statusMerger.schedule(
+          JSON.stringify(
+            {
+              ...currentStatus,
+              step_digest: stepDigest,
+              updated_at: new Date().toISOString(),
+            },
+            null,
+            2,
+          ),
+          "non_critical",
+        )
+      }
     }
     // T33 角色绑定：按 route() 裁定的角色取真实 per-role 模型（未配置角色模型时
     // 回退写作模型，与旧行为位级等价）。内容角色会真正接管本次内容阶段的执行

@@ -322,6 +322,9 @@ describe("commitIngestSnapshot — facts-store 段", () => {
     expect(result.snapshot.snapshotId).toBe("ch-0012-r1")
     expect(ioMocks.saveChapterIngestOutput).toHaveBeenCalledTimes(1)
     expect(ioMocks.saveChapterIngestOutput.mock.calls[0]![1]).toBe(result.snapshot)
+    expect(ioMocks.saveChapterIngestOutput.mock.calls[0]![2]).toEqual(
+      expect.objectContaining({ draftText: sourceRead.body ?? sourceRead.originalContent }),
+    )
     expect(runCanonDualWriteHook).toHaveBeenCalledTimes(1)
     expect(runCanonDualWriteHook.mock.calls[0]![3]).toBe(result.snapshot)
     expect(result.canonOutcome).toBe(canonOutcome)

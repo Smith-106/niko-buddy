@@ -5,13 +5,21 @@ import { describe, expect, it, vi } from "vitest"
 const mocks = vi.hoisted(() => ({
   readFile: vi.fn(),
   deleteFile: vi.fn(),
+  createDirectory: vi.fn().mockResolvedValue(undefined),
+  writeFileAtomic: vi.fn().mockResolvedValue(undefined),
   listEntityFiles: vi.fn(),
   warn: vi.fn(),
 }))
 
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
-  return { ...actual, readFile: mocks.readFile, deleteFile: mocks.deleteFile }
+  return {
+    ...actual,
+    readFile: mocks.readFile,
+    deleteFile: mocks.deleteFile,
+    createDirectory: mocks.createDirectory,
+    writeFileAtomic: mocks.writeFileAtomic,
+  }
 })
 
 vi.mock("./entity-subdir-resolver", async (importOriginal) => {
@@ -24,7 +32,8 @@ vi.mock("@/lib/utils", async (importOriginal) => {
   return { ...actual, logger: { ...actual.logger, warn: mocks.warn } }
 })
 
-import { cleanupDeletedChapterResidualEntities } from "./chapter-ingest-snapshot-io"
+import { cleanupDeletedChapterResidualEntities, saveChapterIngestOutput } from "./chapter-ingest-snapshot-io"
+import type { ChapterSnapshot } from "./chapter-ingest"
 
 describe("cleanupDeletedChapterResidualEntities best-effort", () => {
   it("读失败跳过该文件、删失败只 warn，两者都不中断清扫", async () => {
@@ -55,5 +64,45 @@ describe("cleanupDeletedChapterResidualEntities best-effort", () => {
       "residual sweep delete failed (non-fatal)",
       expect.objectContaining({ error: "delete boom" }),
     )
+  })
+
+  it("W5-1: saveChapterIngestOutput 透传 draftText 与 physicalExtractOptions 生成 physicalSlices", async () => {
+    mocks.createDirectory.mockClear()
+    mocks.writeFileAtomic.mockClear()
+    const snapshot: ChapterSnapshot = {
+      chapterId: "chapter-1",
+      chapterNumber: 1,
+      chapterTitle: "第1章 夜",
+      summary: "摘要",
+      characters: ["阿宁"],
+      characterAliases: {},
+      locations: [],
+      organizations: [],
+      items: [],
+      events: [],
+      characterStateChanges: [],
+      relationshipChanges: [],
+      knowledgeChanges: [],
+      foreshadowingChanges: [],
+      newCanonFacts: [],
+      timelineEvents: [],
+      conflicts: [],
+      endingHook: "",
+      graphNodes: [],
+      graphEdges: [],
+      sourceType: "chapter",
+      sourceSequence: 1,
+      revision: 1,
+      snapshotId: "ch-0001-r1",
+    }
+
+    const output = await saveChapterIngestOutput("/p", snapshot, {
+      title: "第1章 夜",
+      draftText: "保险箱上锁紧闭。阿宁直接从保险箱取出密函。",
+      physicalExtractOptions: { knownCharacters: ["阿宁"] },
+    })
+
+    expect(output.snapshotWikiFields.physicalSlices?.containerEvents.some((e) => !e.isOpen && e.takenOutItem === "密函")).toBe(true)
+    expect(mocks.writeFileAtomic).toHaveBeenCalledTimes(4)
   })
 })

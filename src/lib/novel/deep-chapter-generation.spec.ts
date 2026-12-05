@@ -4853,7 +4853,15 @@ describe("覆盖增补：route 壳与 snapshotWriter 注入", () => {
     sessionStatusMocks.updateNovelSessionStatus.mockImplementation(sessionStatusMocks.defaultUpdateImpl)
   })
 
-  it("routeShellMode=route：route() 裁定摘要经 statusMerger 落盘（step_digest 可见）", async () => {
+  it("routeShellMode=route：route() 裁定摘要经 statusMerger 落盘（step_digest 与原字段均保留）", async () => {
+    sessionStatusMocks.loadNovelSessionStatus.mockResolvedValueOnce({
+      schema_version: "1",
+      session_id: "s-route",
+      source: "deep_chapter_generation",
+      created_at: "2026-11-05T00:00:00.000Z",
+      updated_at: "2026-11-05T00:00:00.000Z",
+      chase_debt: { debt_events: [] },
+    } as never)
     const snapshotWriter = vi.fn(async (_payload: string) => {})
     const thinking: string[] = []
 
@@ -4871,11 +4879,13 @@ describe("覆盖增补：route 壳与 snapshotWriter 注入", () => {
       createDeps([[], []]),
     )
 
-    // route 阶段摘要写入（非关键调度 → 阶段边界 drain 落盘）
+    // route 阶段摘要写入（非关键调度 → 阶段边界 drain 落盘，且保留已有状态字段）
     expect(snapshotWriter).toHaveBeenCalledTimes(1)
     const payload = snapshotWriter.mock.calls[0][0]
     expect(payload).toContain("step_digest")
-    expect(typeof JSON.parse(payload).step_digest).toBe("string")
+    const parsed = JSON.parse(payload) as Record<string, unknown>
+    expect(typeof parsed.step_digest).toBe("string")
+    expect(parsed.session_id).toBe("s-route")
     // route 提示带裁定动作与模型
     expect(thinking.join("\n")).toContain("阶段路由(route)")
     expect(result.manualReviewRequired).toBe(false)
@@ -4971,6 +4981,14 @@ describe("覆盖增补：route 壳与 snapshotWriter 注入", () => {
   })
 
   it("W4-a-1: 下游阶段在 drain 前抛错时，finally 仍触发 statusMerger.flush 落盘已调度摘要", async () => {
+    sessionStatusMocks.loadNovelSessionStatus.mockResolvedValueOnce({
+      schema_version: "1",
+      session_id: "s-flush",
+      source: "deep_chapter_generation",
+      created_at: "2026-11-05T00:00:00.000Z",
+      updated_at: "2026-11-05T00:00:00.000Z",
+      chase_debt: { debt_events: [] },
+    } as never)
     const snapshotWriter = vi.fn(async (_payload: string) => {})
 
     await expect(
@@ -4997,6 +5015,24 @@ describe("覆盖增补：route 壳与 snapshotWriter 注入", () => {
 
     expect(snapshotWriter).toHaveBeenCalledTimes(1)
     expect(JSON.parse(snapshotWriter.mock.calls[0][0]).step_digest).toBeTypeOf("string")
+  })
+
+  it("W5-1: loadNovelSessionStatus 返回 null 时不调度局部 step_digest 覆盖 status.json", async () => {
+    const snapshotWriter = vi.fn(async (_payload: string) => {})
+    await runDeepChapterGeneration(
+      {
+        projectPath: "E:/Novel",
+        userRequest: "生成第9章",
+        chapterNumber: 9,
+        llmConfig,
+        novelConfig,
+        routeShellMode: "route",
+        snapshotWriter,
+      },
+      undefined,
+      createDeps([[], []]),
+    )
+    expect(snapshotWriter).not.toHaveBeenCalled()
   })
 })
 

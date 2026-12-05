@@ -2578,4 +2578,19 @@ describe("MOD-05 & MOD-06-ts: Context Firewall + 置信重排闸门 + 查询路�
     })
     expect(excluded.map((r) => r.title)).toEqual(["甲", "青云山门"])
   })
+
+  it("W5-1: retrieveDualTrack({ skipChannelBRanked: true }) 跳过通道 B 检索，仅执行通道 A hardInject", async () => {
+    mocks.searchWiki.mockResolvedValue([keywordItem({ title: "不应命中通道B" })])
+
+    const res = await retrieveDualTrack({
+      projectPath: pp,
+      query: "青云山",
+      chapterNumber: 2,
+      skipChannelBRanked: true,
+    })
+
+    expect(res.ranked).toEqual([])
+    expect(mocks.searchWiki).not.toHaveBeenCalled()
+    expect(mocks.rerankCandidates).not.toHaveBeenCalled()
+  })
 })
