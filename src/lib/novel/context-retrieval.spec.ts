@@ -155,7 +155,7 @@ describe("searchRelevantContentUnified 双轨分支（E-02 / C-3）与 K-4 回�
       expect.objectContaining({
         projectPath: "/p/book",
         embCfg,
-        includeCanon: true,
+        includeCanon: false,
       }),
     )
     expect(mocks.searchWiki).toHaveBeenCalledWith(
@@ -628,5 +628,31 @@ describe("R4: Canon 混合检索 queryEmbedding 解析与非阻断降级", () =>
     })
     const secondOpts = mocks.searchCanonHybrid.mock.calls[0]?.[2]
     expect(secondOpts?.queryEmbedding).toBeUndefined()
+  })
+
+  it("W3-c 向量检索去重：主路已含 type=vector 时跳过二次向量检索；缺失时回退且失败记录 gap", async () => {
+    mocks.novelMixedSearch.mockResolvedValueOnce([
+      { type: "vector", path: "/p/book/wiki/entities/v.md", title: "向量实体", snippet: "向量命中片段", relevance: 0.92 },
+    ])
+    const outPrimaryVector = await searchRelevantContentUnified("/p/book", "向量去重", 4, 5, {
+      novelConfig: DUAL_OFF,
+    })
+    expect(mocks.runVectorSearchShared).not.toHaveBeenCalled()
+    expect(outPrimaryVector).toContain("向量实体: 向量命中片段")
+
+    mocks.novelMixedSearch.mockResolvedValueOnce([
+      { type: "keyword", path: "/p/book/wiki/entities/k.md", title: "关键词实体", snippet: "词命中片段", relevance: 0.85 },
+    ])
+    mocks.runVectorSearchShared.mockRejectedValueOnce(new Error("vector store down"))
+    const { createContextBuildSession } = await import("./context-engine-gaps")
+    const buildSession = createContextBuildSession(null)
+
+    const outFallbackErr = await searchRelevantContentUnified("/p/book", "缺失回退", 4, 5, {
+      novelConfig: DUAL_OFF,
+      buildSession,
+    })
+    expect(mocks.runVectorSearchShared).toHaveBeenCalledTimes(1)
+    expect(outFallbackErr).toContain("关键词实体: 词命中片段")
+    expect(buildSession.collectGaps().some((g) => g.ref === "searchResults:vector" && g.reason === "datasource_error")).toBe(true)
   })
 })

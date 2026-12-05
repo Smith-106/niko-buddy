@@ -345,10 +345,11 @@ pub fn open_session_count() -> usize {
 
 /// 远程载荷入库门（C6）：先审后入库。
 ///
-/// * `verdict != Allow` → `AuditBlocked`，**不写任何字节**；
-/// * 非远程来源（`audit_pending == false` 或 origin 非远程通道）→ 同样拒绝，
+/// * 刻意保留为 Rust 内部库门控，**不**直接注册为 Tauri IPC 命令（对外 IPC 仅暴露 `api::*` 审计会话与配置接口）；
+/// * `verdict != Allow` → `Err(McpError::AuditBlocked)`，**不写任何字节**；
+/// * 非远程来源（`audit_pending == false` 或 origin 缺失）→ 返回 `Err(McpError::AuditBlocked)`，
 ///   防止把本地内容伪装成「已审计的远程内容」绕过审计；
-/// * 目标路径必须过 TASK-001 的确认门。
+/// * 目标路径经由 `target_rel` 与 `project_root` 双重约束，违例返回路径越界错误，成功返回写入后的规范相对路径。
 pub fn ingest_remote_payload(
     project_root: &Path,
     target_rel: &str,

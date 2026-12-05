@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createWriteChapterTool } from "./write-chapter"
+import * as wikiFtsSync from "@/lib/wiki-fts-sync"
 
 const fsMocks = vi.hoisted(() => ({
   fileExists: vi.fn(async (_path: string): Promise<boolean> => false),
@@ -178,5 +179,18 @@ describe("createWriteChapterTool", () => {
     expect(formalPreview).toContain("/chapters/第一章.md")
     expect(novelMocks.writeDraft).not.toHaveBeenCalled()
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
+  })
+
+  it("正式写入传入 projectPath 时触发增量 FTS5 同步", async () => {
+    const ftsSpy = vi.spyOn(wikiFtsSync, "syncWikiFtsAfterWrite").mockResolvedValue(undefined)
+    try {
+      fsMocks.readFile.mockResolvedValueOnce("# 第一章")
+      const tool = createWriteChapterTool("/chapters", { projectPath: "/proj" })
+      const out = await tool.execute({ name: "第一章", content: "# 第一章" })
+      expect(out).toContain("读回验证通过")
+      expect(ftsSpy).toHaveBeenCalledWith("/proj", ["/chapters/第一章.md"])
+    } finally {
+      ftsSpy.mockRestore()
+    }
   })
 })

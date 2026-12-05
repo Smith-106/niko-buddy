@@ -4882,6 +4882,44 @@ describe("覆盖增补：route 壳与 snapshotWriter 注入", () => {
     expect(result.finalContent).toContain("最终去AI味正文")
   })
 
+  it("routeShellMode=route 缺省 snapshotWriter 与 onThinking 时安全跳过摘要落盘与思考回调", async () => {
+    const result = await runDeepChapterGeneration(
+      {
+        projectPath: "E:/Novel",
+        userRequest: "生成第9章",
+        chapterNumber: 9,
+        llmConfig,
+        novelConfig,
+        routeShellMode: "route",
+      },
+      {},
+      createDeps([[], []]),
+    )
+
+    expect(result.manualReviewRequired).toBe(false)
+    expect(result.finalContent).toContain("最终去AI味正文")
+  })
+
+  it("routeShellMode=route 在 chapterNumber=0 触发 halt 裁定时 role 回退为 '-'", async () => {
+    const thinking: string[] = []
+    const result = await runDeepChapterGeneration(
+      {
+        projectPath: "E:/Novel",
+        userRequest: "触发 halt role 回退",
+        chapterNumber: 0,
+        llmConfig,
+        novelConfig,
+        routeShellMode: "route",
+      },
+      { onThinking: (content) => thinking.push(content) },
+      createDeps([[], []]),
+    )
+
+    expect(thinking.join("\n")).toContain("阶段路由(route)")
+    expect(thinking.join("\n")).toContain("action=halt role=-")
+    expect(result.finalContent).toContain("最终去AI味正文")
+  })
+
   it("legacy 分支注入 snapshotWriter 但无调度：不落盘，正文行为不变", async () => {
     const snapshotWriter = vi.fn(async (_payload: string) => {})
 

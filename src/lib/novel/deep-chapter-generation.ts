@@ -687,11 +687,10 @@ export async function runDeepChapterGeneration(
   // legacy（route_shell_mode 缺省/非 "route"）：routeInstruction === null，
   // 下方既有顺序流水线一字不改运行，所有现有 deep-chapter *.spec.ts 零回归。
   // route：routeInstruction 由 control-kernel.route() 纯函数裁定（13 分支互斥），
-  // 驱动阶段机；现有测试均走 legacy，route 分支 v8 ignore 不计入覆盖率。
+  // 驱动阶段机。
   const routeRuntime = buildDeepChapterRouteRuntime(input, resumeCheckpoint, novelConfig)
   const routeInstruction = resolveNextStageViaRoute(input, novelConfig, routeRuntime)
   if (routeInstruction) {
-    /* v8 ignore start */
     // T07 × T09 step_digest：基于 checkpoint-digest 计算当前步骤幂等摘要（落 status.json 用）。
     const stepDigest = await computeStepDigest(routeInstruction.action, routeRuntime)
     // DEBT-20260820-01: 经 statusMerger 写 status.json.step_digest
@@ -711,7 +710,6 @@ export async function runDeepChapterGeneration(
       "阶段路由(route)",
       `route() 裁定: action=${routeInstruction.action} role=${routeInstruction.role ?? "-"} model=${routeRoleConfig.model} stageModel=${writingConfig.model} reason=${routeInstruction.reason}`,
     ))
-    /* v8 ignore stop */
   }
 
   // 可选角色模型槽位解析：槽位留空时原样返回 writingConfig（零行为变更、零 store 读取）。

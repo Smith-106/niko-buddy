@@ -7,7 +7,7 @@ import { getFileCategory, isBinary } from "@/lib/file-types"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
-import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
+import { syncWikiFtsAfterDelete, syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import {
   ChapterAdoptionUnavailableError,
   extractChapterNumberFromMarkdown,
@@ -295,6 +295,7 @@ export function usePreviewChapterLifecycle(params: UsePreviewChapterLifecyclePar
         // 已验证的新文件 + 旧路径删除真正成功后：才登记迁移事实（仅成功删除使旧路径退役），
         // 不把 confirmed 目标静默改指；deleteIssued 仍负责失败上报。
         await deletion
+        void syncWikiFtsAfterDelete(project?.path, [path])
         writeCoordinator.noteRelocation(intent, path, targetPath)
         const currentSelected = useWikiStore.getState().selectedFile
         if (currentSelected !== null && normalizePath(currentSelected) === normalizePath(path)) {

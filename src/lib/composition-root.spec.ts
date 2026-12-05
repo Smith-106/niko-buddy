@@ -103,6 +103,15 @@ const mocks = vi.hoisted(() => {
     attachTaskPersistence: vi.fn(),
     activateCanonDualMigration: vi.fn(async () => ({ activated: false, reason: "already_dual" })),
     cleanupStaleProjectsAndConfigs: vi.fn(async () => ({ prunedProjectIds: [], prunedConfigKeys: [] })),
+    reconcileStartupVectorsOnOpen: vi.fn(async () => ({
+      deleted_pages: [],
+      missing_pages: [],
+      unchanged_pages: [],
+      failed_pages: [],
+      drifted: 0,
+      pending_consumed: 0,
+      skipped: false,
+    })),
   }
 })
 
@@ -250,6 +259,9 @@ vi.mock("@/stores/book-analysis-store", async (importOriginal) => {
 vi.mock("@/lib/project-config-gc", () => ({
   cleanupStaleProjectsAndConfigs: mocks.cleanupStaleProjectsAndConfigs,
 }))
+vi.mock("@/lib/embedding", () => ({
+  reconcileStartupVectorsOnOpen: mocks.reconcileStartupVectorsOnOpen,
+}))
 
 import { hydrateProjectOnOpen, initializeApp } from "./composition-root"
 
@@ -286,6 +298,15 @@ beforeEach(() => {
   mocks.isTauri.mockReturnValue(false)
   mocks.loadTaskSummaries.mockResolvedValue([])
   mocks.attachTaskPersistence.mockReturnValue(() => {})
+  mocks.reconcileStartupVectorsOnOpen.mockResolvedValue({
+    deleted_pages: [],
+    missing_pages: [],
+    unchanged_pages: [],
+    failed_pages: [],
+    drifted: 0,
+    pending_consumed: 0,
+    skipped: false,
+  })
 })
 
 afterEach(() => {
@@ -1200,5 +1221,21 @@ describe("hydrateProjectOnOpen 非致命降级分支", () => {
     await expect(hydrateProjectOnOpen(proj)).resolves.toBeUndefined()
     await flushDynamicImports()
     expect(mocks.activateCanonDualMigration).toHaveBeenCalledTimes(1)
+  })
+
+  it("Tauri 打开项目触发启动向量对账，对账抛错仅记 warn 不阻断打开", async () => {
+    seedTauriHappyPath()
+    mocks.loadNovelSessionStatus.mockResolvedValue({ status: "idle", canon_migration: "dual" })
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    mocks.reconcileStartupVectorsOnOpen.mockRejectedValueOnce(new Error("lancedb locked"))
+
+    await expect(hydrateProjectOnOpen(proj)).resolves.toBeUndefined()
+    await flushDynamicImports()
+
+    expect(mocks.reconcileStartupVectorsOnOpen).toHaveBeenCalledWith(proj.path)
+    expect(warnSpy).toHaveBeenCalledWith(
+      "[composition-root] 启动向量对账失败（非阻断）:",
+      expect.any(Error),
+    )
   })
 })

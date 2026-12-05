@@ -21,6 +21,7 @@ import {
 } from "@/lib/novel"
 import { normalizePath } from "@/lib/path-utils"
 import { toErrorMessage } from "@/lib/utils"
+import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import { makeDefaultChapterTitle } from "@/lib/wiki-filename"
 import {
   getChapterWriteCoordinator,
@@ -439,12 +440,7 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
       }
     } catch (error) {
       const message = toErrorMessage(error)
-      useImportProgressStore.getState().finishTask(ingestTaskId, "error", {
-        completed: 0,
-        total: 1,
-        currentTitle: "",
-        message: `${chapterTitle} 提取失败`,
-      })
+      useImportProgressStore.getState().finishTask(ingestTaskId, "error", { completed: 0, total: 1, currentTitle: "", message: `${chapterTitle} 提取失败` })
       updatePhase(false, "ingest_failed", { message: message.slice(0, 100) })
       if (mountedRef.current && selectedFileRef.current !== null && normalizePath(selectedFileRef.current) === normalizePath(filePath)) {
         setSaveStatus(formatOperationError(t, error))
@@ -464,6 +460,7 @@ export function usePreviewChapterActions(params: UsePreviewChapterActionsParams)
     const formatted = normalizeChapterWriting(source)
     const admission = writeCoordinator.admitMutation(intent, [path], async () => {
       await writeFileAtomic(path, formatted)
+      void syncWikiFtsAfterWrite(project?.path, [path])
       clearFinalChapterSaveForPath?.(path)
       if (mountedRef.current && selectedFileRef.current !== null && normalizePath(selectedFileRef.current) === normalizePath(path)) {
         fileContentRef.current = formatted

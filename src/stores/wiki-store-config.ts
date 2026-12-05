@@ -511,13 +511,14 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   outlineThrillSoftGateEnabled: true,
   // E-06 (kb-governance): trustFilterEnabled 默认 false（接线完成，可逆上线）
   trustFilterEnabled: false,
-  // E-02 (capability-kb-retrieval): dualKbRouting/usefulnessRerank 默认 false（接线前零行为变更，可逆上线）
+  // E-02 / ADR-48 & AG2 硬锁默认值（严禁默认翻转）：保持 dualKbRoutingEnabled: false
   dualKbRoutingEnabled: false,
-  // #5 M3b 翻转（三模型共识 2026-09-07，等效证据替代）：hardInjectEnabled 默认 true。
+  // #5 M3b 翻转（三模型共识 2026-09-07，等效证据替代）：hardInjectEnabled 默认 true（ADR-48 / AG2 锁定）。
   // 等效证据=renderIf 双门控（flag ∧ 条目非空）结构性保证空数据/无 POV 字节级不变
   // （context-engine.spec E-02 渲染/字节级断言区）+ POV 真源已落地（resolveChapterPovCharacter）+ 单点可逆。
   // 硬注入预算探针同时激活（hard_injection_budget_usage ← pack.hardInjectUsage.ratio）。
   hardInjectEnabled: true,
+  // ADR-48 / AG2 硬锁默认值（严禁默认翻转）：保持 usefulnessRerankEnabled: false
   usefulnessRerankEnabled: false,
   autoPlanningEnabled: true,
   // F-011: Voice Preservation 第一层 — spelling convention 默认值

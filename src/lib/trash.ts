@@ -8,6 +8,7 @@ import { createDirectory, deleteFile, fileExists, readFile, writeFile } from "@/
 import { normalizePath } from "@/lib/path-utils"
 import { makeChapterFileStem, makeSafeFileSlug } from "@/lib/wiki-filename"
 import { pad } from "@/lib/utils"
+import { syncWikiFtsAfterDelete, syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 
 export type TrashItemKind = "chapter" | "outline" | "page" | "file" | "history"
 
@@ -167,6 +168,7 @@ export async function moveFileToTrash(
   await writeItems(pp, [item, ...items])
 
   try { await deleteFile(fullPath) } catch { /* ghost entry */ }
+  await syncWikiFtsAfterDelete(pp, [fullPath])
   return item
 }
 
@@ -210,6 +212,7 @@ export async function restoreTrashItem(
   await writeFile(target.path, content)
   await deleteFile(item.trashPath)
   await writeItems(pp, items.filter((c) => c.id !== itemId))
+  await syncWikiFtsAfterWrite(pp, [target.path])
 
   return { item, restoredPath: target.path, renamed: target.renamed }
 }

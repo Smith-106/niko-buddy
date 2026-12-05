@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { createWriteMemoryTool } from "./write-memory"
+import * as wikiFtsSync from "@/lib/wiki-fts-sync"
 
 const fsMocks = vi.hoisted(() => ({
   fileExists: vi.fn(async (_p: string): Promise<boolean> => false),
@@ -106,5 +107,18 @@ describe("write_memory 沙箱边界", () => {
     expect(fsMocks.fileExists).not.toHaveBeenCalled()
     expect(fsMocks.writeFileAtomic).not.toHaveBeenCalled()
     expect(fsMocks.readFile).not.toHaveBeenCalled()
+  })
+
+  it("传入 projectPath 时写入记忆后触发增量 FTS5 同步", async () => {
+    const ftsSpy = vi.spyOn(wikiFtsSync, "syncWikiFtsAfterWrite").mockResolvedValue(undefined)
+    try {
+      fsMocks.readFile.mockResolvedValueOnce("记忆内容")
+      const tool = createWriteMemoryTool("/project/wiki/memory", { projectPath: "/project" })
+      const out = await tool.execute({ name: "主角背景", content: "记忆内容" })
+      expect(out).toContain("读回验证通过")
+      expect(ftsSpy).toHaveBeenCalledWith("/project", ["/project/wiki/memory/主角背景.md"])
+    } finally {
+      ftsSpy.mockRestore()
+    }
   })
 })

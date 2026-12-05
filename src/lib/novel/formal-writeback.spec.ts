@@ -112,6 +112,7 @@ import {
 } from "./formal-writeback"
 import { promote } from "./promotion-bridge"
 import * as chapterWorkspace from "./chapter-workspace"
+import * as wikiFtsSync from "@/lib/wiki-fts-sync"
 
 function chapterWriteAtomicCalls(): Array<[path: string, content: string]> {
   return fsMocks.writeFileAtomic.mock.calls.filter(
@@ -634,6 +635,29 @@ describe("finalizeAcceptedChapter", () => {
       )
     } finally {
       snapshotSpy.mockRestore()
+    }
+  })
+
+  it("formalChapterPath 存在时触发 syncWikiFtsAfterWrite，缺失时不触发", async () => {
+    const ftsSpy = vi.spyOn(wikiFtsSync, "syncWikiFtsAfterWrite").mockResolvedValue(undefined)
+    try {
+      await finalizeAcceptedChapter({
+        projectPath: "E:/Novel",
+        chapterNumber: 7,
+        formalChapterPath: "E:/Novel/wiki/chapters/chapter-007.md",
+        finalChapterContent: "第七章正文。",
+      })
+      expect(ftsSpy).toHaveBeenCalledWith("E:/Novel", ["E:/Novel/wiki/chapters/chapter-007.md"])
+
+      ftsSpy.mockClear()
+      await finalizeAcceptedChapter({
+        projectPath: "E:/Novel",
+        chapterNumber: 8,
+        finalChapterContent: "第八章正文。",
+      })
+      expect(ftsSpy).not.toHaveBeenCalled()
+    } finally {
+      ftsSpy.mockRestore()
     }
   })
 })

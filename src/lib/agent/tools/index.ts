@@ -127,8 +127,8 @@ export function registerAllBuiltInTools(registry: ToolRegistry, options: ToolFac
       sourceMessageId: options.sourceMessageId,
     }))
   }
-  if (shouldRegister("write_outline_node")) registry.register(createWriteOutlineNodeTool(outlinesDir))
-  if (shouldRegister("write_memory")) registry.register(createWriteMemoryTool(memoryDir))
+  if (shouldRegister("write_outline_node")) registry.register(createWriteOutlineNodeTool(outlinesDir, { projectPath: options.projectPath }))
+  if (shouldRegister("write_memory")) registry.register(createWriteMemoryTool(memoryDir, { projectPath: options.projectPath }))
   if (shouldRegister("apply_skill")) registry.register(createApplySkillTool(options.getSkillConfig, options.getUserSkills))
   if (shouldRegister("web_search")) registry.register(createWebSearchTool(options.getSearchApiConfig))
   if (shouldRegister("read_web_page")) registry.register(createReadWebPageTool())

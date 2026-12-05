@@ -192,11 +192,9 @@ export async function runVectorSearchShared(
             ...(/^\d{3,}$/.test(safeId) ? [`${pp}/wiki/chapters/chapter-${safeId}.md`] : []),
             `${pp}/wiki/${safeId}.md`,
           ].filter((p) => !isDraftChapterFile(p))
-          const settled = await Promise.allSettled(candidatePaths.map((p) => probePath(p)))
+          const probed = await Promise.all(candidatePaths.map((p) => probePath(p)))
           // Priority order: dirs first (in declared order), then root fallback.
-          let hit = settled
-            .map((r) => (r.status === "fulfilled" ? r.value : null)) /* v8 ignore start */ /* v8 ignore stop */
-            .find((v): v is { path: string; content: string } => v !== null)
+          let hit = probed.find((v): v is { path: string; content: string } => v !== null)
           // R3-M03: 直接探测未命中时，回退查询递归扫描的分卷章节目录 wiki/chapters/<vol>/*.md
           if (!hit) {
             const nestedChapterPath = await resolveNestedChapterPath(safeId)

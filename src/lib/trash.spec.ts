@@ -9,7 +9,13 @@ const fsState = vi.hoisted(() => ({
   writeFile: vi.fn(),
 }))
 
+const ftsState = vi.hoisted(() => ({
+  syncWikiFtsAfterDelete: vi.fn(),
+  syncWikiFtsAfterWrite: vi.fn(),
+}))
+
 vi.mock("@/commands/fs", () => fsState)
+vi.mock("@/lib/wiki-fts-sync", () => ftsState)
 
 import {
   cleanupExpiredTrashItems,
@@ -59,6 +65,8 @@ beforeEach(() => {
   fsState.fileExists.mockReset().mockResolvedValue(false)
   fsState.readFile.mockReset().mockRejectedValue(new Error("no file"))
   fsState.writeFile.mockReset().mockResolvedValue(undefined)
+  ftsState.syncWikiFtsAfterDelete.mockReset().mockResolvedValue(undefined)
+  ftsState.syncWikiFtsAfterWrite.mockReset().mockResolvedValue(undefined)
 })
 
 afterEach(() => {
@@ -127,6 +135,7 @@ describe("moveFileToTrash", () => {
     expect(fsState.createDirectory).toHaveBeenCalledWith(FILES)
     expect(fsState.writeFile).toHaveBeenCalledWith(`${FILES}/${item.id}.md`, "content")
     expect(fsState.deleteFile).toHaveBeenCalledWith("/P/wiki/old.md")
+    expect(ftsState.syncWikiFtsAfterDelete).toHaveBeenCalledWith("/P", ["/P/wiki/old.md"])
     // index written with the new item prepended
     const indexCall = fsState.writeFile.mock.calls.find((c) => c[0] === INDEX)
     expect(indexCall).toBeDefined()
@@ -179,6 +188,7 @@ describe("restoreTrashItem", () => {
     expect(fsState.createDirectory).toHaveBeenCalledWith("/P/wiki")
     expect(fsState.writeFile).toHaveBeenCalledWith("/P/wiki/a.md", "content")
     expect(fsState.deleteFile).toHaveBeenCalledWith(item.trashPath)
+    expect(ftsState.syncWikiFtsAfterWrite).toHaveBeenCalledWith("/P", ["/P/wiki/a.md"])
     // index rewritten without the item
     const indexCall = fsState.writeFile.mock.calls.find((c) => c[0] === INDEX)
     expect(JSON.parse(indexCall![1] as string)).toEqual([])

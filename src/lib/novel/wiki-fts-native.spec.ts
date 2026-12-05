@@ -1,0 +1,193 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const mocks = vi.hoisted(() => ({
+  invoke: vi.fn(),
+  isTauri: vi.fn(() => true),
+}))
+
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: mocks.invoke,
+}))
+
+vi.mock("@/lib/platform", () => ({
+  isTauri: mocks.isTauri,
+}))
+
+import {
+  deleteWikiFtsNative,
+  getWikiFtsStatsNative,
+  rebuildWikiFtsNative,
+  searchWikiFtsNative,
+  upsertWikiFtsNative,
+} from "./wiki-fts-native"
+
+describe("wiki-fts-native", () => {
+  beforeEach(() => {
+    mocks.invoke.mockReset()
+    mocks.isTauri.mockReset()
+    mocks.isTauri.mockReturnValue(true)
+  })
+
+  it("非 Tauri 环境时所有原生接口均短路返回 null", async () => {
+    mocks.isTauri.mockReturnValue(false)
+
+    expect(await rebuildWikiFtsNative("/P")).toBeNull()
+    expect(await searchWikiFtsNative("/P", "关键词")).toBeNull()
+    expect(await upsertWikiFtsNative("/P", "/P/wiki/a.md")).toBeNull()
+    expect(await deleteWikiFtsNative("/P", "/P/wiki/a.md")).toBeNull()
+    expect(await getWikiFtsStatsNative("/P")).toBeNull()
+    expect(mocks.invoke).not.toHaveBeenCalled()
+  })
+
+  it("rebuildWikiFtsNative 校验形态、补齐可选默认值并拦截异常", async () => {
+    mocks.invoke.mockResolvedValueOnce({
+      indexed: 12,
+      skippedDrafts: 2,
+      errors: ["e1", 42],
+      elapsedMs: 18,
+      dbPath: "/P/.wiki-fts.sqlite",
+    })
+    expect(await rebuildWikiFtsNative("C:\\book\\proj")).toEqual({
+      indexed: 12,
+      skippedDrafts: 2,
+      errors: ["e1", "42"],
+      elapsedMs: 18,
+      dbPath: "/P/.wiki-fts.sqlite",
+    })
+    expect(mocks.invoke).toHaveBeenCalledWith("wiki_fts_rebuild", {
+      projectPath: "C:/book/proj",
+    })
+
+    mocks.invoke.mockResolvedValueOnce({ indexed: 3, errors: [] })
+    expect(await rebuildWikiFtsNative("/P")).toEqual({
+      indexed: 3,
+      skippedDrafts: 0,
+      errors: [],
+      elapsedMs: 0,
+      dbPath: "",
+    })
+
+    mocks.invoke.mockResolvedValueOnce(null)
+    expect(await rebuildWikiFtsNative("/P")).toBeNull()
+
+    mocks.invoke.mockResolvedValueOnce(["not-a-record"])
+    expect(await rebuildWikiFtsNative("/P")).toBeNull()
+
+    mocks.invoke.mockResolvedValueOnce({ indexed: Number.POSITIVE_INFINITY, errors: [] })
+    expect(await rebuildWikiFtsNative("/P")).toBeNull()
+
+    mocks.invoke.mockRejectedValueOnce(new Error("rebuild boom"))
+    expect(await rebuildWikiFtsNative("/P")).toBeNull()
+  })
+
+  it("searchWikiFtsNative 传默认与自定义 limit、过滤非法条目并拦截异常", async () => {
+    mocks.invoke.mockResolvedValueOnce([
+      { path: "/P/wiki/a.md", relPath: "a.md", title: "甲", snippet: "片段A", score: 0.9 },
+      { path: "/P/wiki/b.md", title: "乙", snippet: "片段B", score: 0.7 },
+      null,
+      { path: "/P/wiki/bad.md", title: "坏", snippet: "少score" },
+    ])
+    expect(await searchWikiFtsNative("C:\\P", "玄铁")).toEqual([
+      { path: "/P/wiki/a.md", relPath: "a.md", title: "甲", snippet: "片段A", score: 0.9 },
+      { path: "/P/wiki/b.md", relPath: "/P/wiki/b.md", title: "乙", snippet: "片段B", score: 0.7 },
+    ])
+    expect(mocks.invoke).toHaveBeenCalledWith("wiki_fts_search", {
+      projectPath: "C:/P",
+      query: "玄铁",
+      limit: 20,
+    })
+
+    mocks.invoke.mockResolvedValueOnce([])
+    expect(await searchWikiFtsNative("/P", "玄铁", 5)).toEqual([])
+    expect(mocks.invoke).toHaveBeenLastCalledWith("wiki_fts_search", {
+      projectPath: "/P",
+      query: "玄铁",
+      limit: 5,
+    })
+
+    mocks.invoke.mockResolvedValueOnce({ unexpected: true })
+    expect(await searchWikiFtsNative("/P", "玄铁")).toBeNull()
+
+    mocks.invoke.mockRejectedValueOnce(new Error("search boom"))
+    expect(await searchWikiFtsNative("/P", "玄铁")).toBeNull()
+  })
+
+  it("upsertWikiFtsNative 与 deleteWikiFtsNative 正确校验返回值并处理异常", async () => {
+    mocks.invoke.mockResolvedValueOnce({
+      updated: true,
+      skippedDraft: true,
+      relPath: "entities/a.md",
+      virtualPath: "/P/wiki/entities/a.md",
+    })
+    expect(await upsertWikiFtsNative("C:\\P", "C:\\P\\wiki\\entities\\a.md")).toEqual({
+      updated: true,
+      skippedDraft: true,
+      relPath: "entities/a.md",
+      virtualPath: "/P/wiki/entities/a.md",
+    })
+
+    mocks.invoke.mockResolvedValueOnce({ updated: false, relPath: "entities/b.md" })
+    expect(await upsertWikiFtsNative("/P", "/P/wiki/entities/b.md")).toEqual({
+      updated: false,
+      skippedDraft: false,
+      relPath: "entities/b.md",
+      virtualPath: "entities/b.md",
+    })
+
+    mocks.invoke.mockResolvedValueOnce("bad-upsert")
+    expect(await upsertWikiFtsNative("/P", "/P/wiki/entities/b.md")).toBeNull()
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      mocks.invoke.mockRejectedValueOnce(new Error("upsert fail"))
+      expect(await upsertWikiFtsNative("/P", "/P/wiki/entities/b.md")).toBeNull()
+      expect(warnSpy).toHaveBeenCalledWith("[wiki-fts] wiki_fts_upsert failed:", "upsert fail")
+    } finally {
+      warnSpy.mockRestore()
+    }
+
+    mocks.invoke.mockResolvedValueOnce({ deleted: true, relPath: "entities/a.md" })
+    expect(await deleteWikiFtsNative("C:\\P", "C:\\P\\wiki\\entities\\a.md")).toEqual({
+      deleted: true,
+      relPath: "entities/a.md",
+    })
+
+    mocks.invoke.mockResolvedValueOnce({ deleted: "yes", relPath: "entities/a.md" })
+    expect(await deleteWikiFtsNative("/P", "/P/wiki/entities/a.md")).toBeNull()
+
+    mocks.invoke.mockRejectedValueOnce(new Error("delete fail"))
+    expect(await deleteWikiFtsNative("/P", "/P/wiki/entities/a.md")).toBeNull()
+  })
+
+  it("getWikiFtsStatsNative 校验字段、补齐默认值并拦截异常", async () => {
+    mocks.invoke.mockResolvedValueOnce({
+      ready: true,
+      docCount: 42,
+      wikiDir: "QM",
+      dbPath: "/P/.fts.db",
+      updatedAt: 1700000000,
+    })
+    expect(await getWikiFtsStatsNative("C:\\P")).toEqual({
+      ready: true,
+      docCount: 42,
+      wikiDir: "QM",
+      dbPath: "/P/.fts.db",
+      updatedAt: 1700000000,
+    })
+
+    mocks.invoke.mockResolvedValueOnce({ ready: false, docCount: 0 })
+    expect(await getWikiFtsStatsNative("/P")).toEqual({
+      ready: false,
+      docCount: 0,
+      wikiDir: "wiki",
+      dbPath: "",
+      updatedAt: 0,
+    })
+
+    mocks.invoke.mockResolvedValueOnce({ ready: true, docCount: Number.NaN })
+    expect(await getWikiFtsStatsNative("/P")).toBeNull()
+
+    mocks.invoke.mockRejectedValueOnce(new Error("stats boom"))
+    expect(await getWikiFtsStatsNative("/P")).toBeNull()
+  })
+})

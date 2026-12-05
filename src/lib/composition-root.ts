@@ -148,6 +148,12 @@ export async function initializeApp(): Promise<void> {
   }
 }
 
+function scheduleStartupVectorReconcile(projectPath: string): void {
+  import("@/lib/embedding")
+    .then(({ reconcileStartupVectorsOnOpen }) => reconcileStartupVectorsOnOpen(projectPath))
+    .catch((err) => console.warn("[composition-root] 启动向量对账失败（非阻断）:", err))
+}
+
 /**
  * 项目打开后的项目级加载（组合根）。
  * 抽取自 App.tsx 的 handleProjectOpened：重置项目状态、写入项目相关 store、
@@ -163,10 +169,7 @@ export async function hydrateProjectOnOpen(
   // #34 反 AI 影子遥测：按 F-34 显式同意（默认关）在项目打开处接线；
   // 切换项目前会先 flush 上一项目残留缓冲（applyAntiAiTelemetryConsentOnProjectOpen 内部）。
   await applyAntiAiTelemetryConsentOnProjectOpen(proj.path)
-  // R1 — wire the LLM metrics sink: ensure `<project>/.novel/metrics` exists and
-  // point the in-memory metric buffer at a per-day JSONL file so every streamChat
-  // `durationMs` record is persisted to disk. Previously `metricsFilePath` stayed
-  // empty in production, so `flushMetrics` early-returned and nothing was written.
+  // R1: 确保 .novel/metrics 目录存在并按日落盘 LLM 指标，避免 flushMetrics 早退。
   const metricsDir = normalizePath(joinPath(proj.path, ".novel", "metrics"))
   try {
     await createDirectory(metricsDir)
@@ -190,9 +193,7 @@ export async function hydrateProjectOnOpen(
   const projectRevisionFeedbackWindowConfig = await loadRevisionFeedbackWindowConfig(proj.id, proj.path)
   useWikiStore.getState().setRevisionFeedbackWindowConfig(projectRevisionFeedbackWindowConfig)
   useWikiStore.getState().setSelectedFile(null)
-  // J01-T02 (F-005)：仅「新建项目」创建后 novel 项目落写作生产台（director）；
-  // 打开已有项目（含欢迎屏最近项目/自动恢复上次项目）一律落 wiki——打开≠创建，
-  // 否则打开路径被带到 director，wiki 视图永不出现（e2e boot 链路回归，见 ISS-20260927-001）。
+  // J01-T02 (F-005): 仅新建项目进 director，打开已有项目一律落 wiki（防 ISS-20260927-001 回归）。
   const landingView: WikiState["activeView"] =
     opts?.landingView ??
     (opts?.fromCreate && useWikiStore.getState().novelMode ? "director" : "wiki")
@@ -257,6 +258,7 @@ export async function hydrateProjectOnOpen(
         stopProjectFileSync().catch(() => {})
       }
     }).catch((err) => console.error("配置项目文件同步失败:", err))
+    scheduleStartupVectorReconcile(proj.path)
   }
 
   try {

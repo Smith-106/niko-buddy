@@ -8,6 +8,7 @@ import {
   normalizePath,
 } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 
 function resolveMemoryPath(memoryDir: string, rawName: unknown): string | null {
   const normalizedBase = normalizeLexicalPath(memoryDir)
@@ -28,7 +29,11 @@ function resolveMemoryPath(memoryDir: string, rawName: unknown): string | null {
   return candidate
 }
 
-export function createWriteMemoryTool(memoryDir: string): Tool {
+interface WriteMemoryOptions {
+  projectPath?: string
+}
+
+export function createWriteMemoryTool(memoryDir: string, options: WriteMemoryOptions = {}): Tool {
   return {
     name: "write_memory",
     description: "写入或更新记忆条目。参数 name 为记忆名称，content 为记忆内容。",
@@ -69,6 +74,7 @@ export function createWriteMemoryTool(memoryDir: string): Tool {
       }
       try {
         await writeFileAtomic(path, content)
+        await syncWikiFtsAfterWrite(options.projectPath, [path])
         const verified = await readFile(path)
         if (verified !== content) {
           return `已写入记忆「${name}」，警告：写入后读回验证失败，请手动检查文件内容。`

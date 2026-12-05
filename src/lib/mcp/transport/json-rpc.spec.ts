@@ -256,4 +256,60 @@ describe("JsonRpcClient 覆盖补齐", () => {
     await expect(p2).resolves.toBe("recovered")
     expect(failEvents).toEqual(["send:1:fail_first", "recv:1", "send:2:ok_second", "recv:2"])
   })
+
+  it("call 与 notify 在传输层抛错时透传或包装为 JsonRpcTransportError", async () => {
+    const sendTransportErr: StdioTransport = {
+      send: vi.fn(async () => {
+        throw new JsonRpcTransportError("send transport boom")
+      }),
+      receive: vi.fn(async () => null),
+      close: vi.fn(async () => {}),
+    }
+    await expect(new JsonRpcClient(sendTransportErr).call("ping")).rejects.toThrow("send transport boom")
+
+    const sendPlainErr: StdioTransport = {
+      send: vi.fn(async () => {
+        throw new Error("send plain boom")
+      }),
+      receive: vi.fn(async () => null),
+      close: vi.fn(async () => {}),
+    }
+    await expect(new JsonRpcClient(sendPlainErr).call("ping")).rejects.toThrow("send plain boom")
+
+    const recvTransportErr: StdioTransport = {
+      send: vi.fn(async () => {}),
+      receive: vi.fn(async () => {
+        throw new JsonRpcTransportError("recv transport boom")
+      }),
+      close: vi.fn(async () => {}),
+    }
+    await expect(new JsonRpcClient(recvTransportErr).call("ping")).rejects.toThrow("recv transport boom")
+
+    const recvPlainErr: StdioTransport = {
+      send: vi.fn(async () => {}),
+      receive: vi.fn(async () => {
+        throw new Error("recv plain boom")
+      }),
+      close: vi.fn(async () => {}),
+    }
+    await expect(new JsonRpcClient(recvPlainErr).call("ping")).rejects.toThrow("recv plain boom")
+
+    const notifyTransportErr: StdioTransport = {
+      send: vi.fn(async () => {
+        throw new JsonRpcTransportError("notify transport boom")
+      }),
+      receive: vi.fn(async () => null),
+      close: vi.fn(async () => {}),
+    }
+    await expect(new JsonRpcClient(notifyTransportErr).notify("ping")).rejects.toThrow("notify transport boom")
+
+    const notifyPlainErr: StdioTransport = {
+      send: vi.fn(async () => {
+        throw new Error("notify plain boom")
+      }),
+      receive: vi.fn(async () => null),
+      close: vi.fn(async () => {}),
+    }
+    await expect(new JsonRpcClient(notifyPlainErr).notify("ping")).rejects.toThrow("notify plain boom")
+  })
 })

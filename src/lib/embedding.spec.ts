@@ -35,6 +35,7 @@ import {
   legacyVectorRowCount,
   listExpectedVectorPageIds,
   looksLikeOversizeError,
+  reconcileStartupVectorsOnOpen,
   removePageEmbedding,
   searchByEmbedding,
   triggerIdleCompaction,
@@ -935,5 +936,27 @@ describe("K-5 错误保留、局部日志与指纹索引并发 FIFO 队列", () 
 
     const expected = await listExpectedVectorPageIds("/P-qm")
     expect(expected).toEqual(["chapter-001", "story-outline"])
+  })
+
+  it("reconcileStartupVectorsOnOpen 归一化路径并通过 pruneStale=true 执行零 HTTP 向量对账", async () => {
+    fsState.listDirectory.mockResolvedValueOnce(wikiTree("/P"))
+    const expectedReport = {
+      deleted_pages: ["stale"],
+      missing_pages: [],
+      unchanged_pages: ["alpha", "beta"],
+      failed_pages: [],
+      drifted: 0,
+      pending_consumed: 1,
+      skipped: false,
+    }
+    invokeMock.mockResolvedValueOnce(expectedReport)
+
+    const report = await reconcileStartupVectorsOnOpen("/P\\")
+    expect(report).toEqual(expectedReport)
+    expect(invokeMock).toHaveBeenCalledWith("vector_reconcile_pages", {
+      projectPath: "/P",
+      expectedPageIds: ["alpha", "beta"],
+      pruneStale: true,
+    })
   })
 })

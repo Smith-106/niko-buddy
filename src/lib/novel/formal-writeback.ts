@@ -9,6 +9,7 @@ import { updateEmotionLedgerFromChapter } from "./emotion-ledger"
 import { promote, resolveNextPromotionRevision, sha256Prefix } from "./promotion-bridge"
 import { backupChapterFile } from "./chapter-backup"
 import { appendChapterWorkspaceSnapshot } from "./chapter-workspace"
+import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 
 export interface FinalizeAcceptedChapterInput {
   projectPath: string
@@ -118,6 +119,9 @@ export async function finalizeAcceptedChapter(
       "chapter-workspace",
       `workspace snapshot failed (non-fatal, chapter ${input.chapterNumber}): ${toErrorMessage(workspaceError)}`,
     )
+  }
+  if (input.formalChapterPath) {
+    await syncWikiFtsAfterWrite(input.projectPath, [input.formalChapterPath])
   }
 }
 

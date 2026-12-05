@@ -933,15 +933,11 @@ pub async fn do_vector_delete_page(project_path: String, page_id: String) -> Res
         .await
         .map_err(|e| format!("Open table error: {e}"))?;
 
-    // Count the chunk rows about to be removed (a page-delete is a chunk-row
-    // change feeding the write-path compaction counter). Best-effort read: a
-    // failure here only under-counts the delta — it never blocks the delete.
-    let rows_removed = table.count_rows(None).await.unwrap_or(0);
-
-    table
-        .delete(&format!("page_id = '{}'", page_id))
-        .await
-        .map_err(|e| format!("Delete error: {e}"))?;
+    // Count only the chunk rows belonging to the target page (filtered count)
+    // before deleting so compaction delta accurately reflects removed chunks.
+    let filter = format!("page_id = '{page_id}'");
+    let rows_removed = table.count_rows(Some(filter.clone())).await.unwrap_or(0);
+    table.delete(&filter).await.map_err(|e| format!("Delete error: {e}"))?;
 
     // Compaction trigger (best-effort): the page's chunk rows are gone, so
     // fire the cumulative counter. Failures are swallowed (see
@@ -2351,6 +2347,28 @@ mod tests_v2 {
                 assert!(write_denied.contains("FS_SCOPE_DENIED"), "got: {write_denied}");
             })
         });
+    }
+
+    #[tokio::test]
+    async fn delete_page_counts_only_removed_page_rows_and_preserves_other_pages() {
+        let p = tmp_project();
+        let pp = p.to_string_lossy().to_string();
+
+        do_vector_upsert_chunks(pp.clone(), "page-a".into(), make_chunks("page-a", 3, 16))
+            .await
+            .unwrap();
+        do_vector_upsert_chunks(pp.clone(), "page-b".into(), make_chunks("page-b", 5, 16))
+            .await
+            .unwrap();
+        assert_eq!(do_vector_count_chunks(pp.clone()).await.unwrap(), 8);
+
+        lock_chunk_write_mutations().insert(pp.clone(), 0);
+        do_vector_delete_page(pp.clone(), "page-a".into())
+            .await
+            .unwrap();
+
+        assert_eq!(do_vector_count_chunks(pp.clone()).await.unwrap(), 5);
+        assert_eq!(lock_chunk_write_mutations().get(&pp).copied(), Some(3));
     }
 }
 

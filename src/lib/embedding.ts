@@ -813,6 +813,15 @@ export async function vectorReconcilePages(
   })
 }
 
+/** 启动期零 HTTP 向量对账：仅依据磁盘 live wiki 页面清单清理 LanceDB 陈旧分片与待办清单。 */
+export async function reconcileStartupVectorsOnOpen(
+  projectPath: string,
+): Promise<PageReconcileReport> {
+  const pp = normalizePath(projectPath).replace(/\/+$/, "")
+  const expectedPageIds = await listExpectedVectorPageIds(pp)
+  return vectorReconcilePages(pp, expectedPageIds, { pruneStale: true })
+}
+
 /** `ExpectedChunkInput` 的线上形态（Rust `Deserialize` 字段名即协议名）。 */
 interface ExpectedChunkInputWire {
   page_id: string

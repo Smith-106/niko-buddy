@@ -8,6 +8,7 @@ import {
   normalizePath,
 } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
+import { syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import { isLikelyChapterOutline, summarizeChapterOutlineQuality } from "@/lib/novel"
 
 const WINDOWS_RESERVED_DEVICE_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i
@@ -194,7 +195,11 @@ function buildChapterOutlineQualityText(outlineName: string, content: string): s
   return lines.join("\n")
 }
 
-export function createWriteOutlineNodeTool(outlinesDir: string): Tool {
+interface WriteOutlineNodeOptions {
+  projectPath?: string
+}
+
+export function createWriteOutlineNodeTool(outlinesDir: string, options: WriteOutlineNodeOptions = {}): Tool {
   return {
     name: "write_outline_node",
     description: "写入或更新大纲节点内容。参数 outlineName 为大纲 Markdown 文件名（可省略 .md，系统会自动补全），nodeTitle 为节点标题，nodeContent 为节点内容。将追加或更新对应节点。",
@@ -236,6 +241,7 @@ export function createWriteOutlineNodeTool(outlinesDir: string): Tool {
           return `错误：「${outlineName}」已存在。请选择覆盖、另存为新版本或追加修改说明后再保存，系统不会静默覆盖已有章纲。`
         }
         await writeFileAtomic(path, content)
+        await syncWikiFtsAfterWrite(options.projectPath, [path])
         const verified = await readFile(path)
         if (verified !== content) {
           return `已写入大纲节点「${nodeTitle}」到「${outlineName}」，警告：写入后读回验证失败，请手动检查文件内容。`

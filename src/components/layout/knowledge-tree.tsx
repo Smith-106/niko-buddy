@@ -13,6 +13,7 @@ import { getFileName, normalizePath } from "@/lib/path-utils"
 import { getNextChapterNumber, invalidateChapterCache } from "@/lib/novel"
 import { toErrorMessage } from "@/lib/utils"
 import { moveFileToTrash } from "@/lib/trash"
+import { syncWikiFtsAfterDelete, syncWikiFtsAfterWrite } from "@/lib/wiki-fts-sync"
 import { makeChapterFileName, makeDefaultChapterTitle, makeSafeFileSlug } from "@/lib/wiki-filename"
 import {
   extractPageOrderFromTitle, extractChapterNumberFromContent, getDirName,
@@ -29,6 +30,11 @@ import { requestConfirm } from "@/lib/confirm-dialog"
 import { discardBatchExtractionDrafts, getBatchExtractQueue, resetCorruptBatchExtractionDrafts, restoreBatchExtractQueue, setAsideUncertainBatchDrafts } from "./sidebar-panel-import"
 import type { BatchExtractQueueState } from "@/lib/novel/snapshot-scanner"
 
+
+function syncMovedFts(projectPath: string | null | undefined, fromPath: string, toPath: string) {
+  void syncWikiFtsAfterWrite(projectPath, [toPath])
+  if (normalizePath(fromPath) !== normalizePath(toPath)) void syncWikiFtsAfterDelete(projectPath, [fromPath])
+}
 
 export interface KnowledgeCreateRequest {
   kind: "chapter" | "outline" | "volume" | "folder"
@@ -271,6 +277,7 @@ export function KnowledgeTree({
         }
       }
 
+      syncMovedFts(project.path, normalizedSource, destPath)
       await loadPages()
       const tree = await listDirectory(normalizePath(project.path))
       setFileTree(tree)
@@ -611,6 +618,7 @@ ${frontmatterBody}
         }
       }
 
+      syncMovedFts(project?.path, renamingPath, targetPath)
       await loadPages()
       /* v8 ignore next */
       if (project) {
@@ -620,10 +628,7 @@ ${frontmatterBody}
       bumpDataVersion()
     } catch (error) {
       console.error("[KnowledgeTree] rename failed:", error)
-      const msg = t("knowledgeTree.renameFailed", {
-        message: toErrorMessage(error),
-        defaultValue: `重命名失败：${toErrorMessage(error)}`,
-      })
+      const msg = t("knowledgeTree.renameFailed", { message: toErrorMessage(error), defaultValue: `重命名失败：${toErrorMessage(error)}` })
       keepOpenOnError = true
       setRenameError(msg)
       toast.error(msg)
@@ -695,19 +700,17 @@ ${frontmatterBody}
                 console.warn("[KnowledgeTree] chapter reorder rollback failed:", item.path, toErrorMessage(rollbackError))
               }
             }
+            void syncWikiFtsAfterWrite(project.path, appliedWrites.map((item) => item.path))
             throw error
           }
         },
       })
       if (outcome.status !== "committed") {
-        toast.error(
-          outcome.status === "relocated"
-            ? "部分章节已发生重命名或移动，请刷新后重试"
-            : "部分章节正在被保存或采纳，请稍后重试",
-        )
+        toast.error(outcome.status === "relocated" ? "部分章节已发生重命名或移动，请刷新后重试" : "部分章节正在被保存或采纳，请稍后重试")
         return
       }
 
+      void syncWikiFtsAfterWrite(project.path, affectedItems.map((item) => item.path))
       await loadPages()
       const tree = await listDirectory(normalizePath(project.path))
       setFileTree(tree)
@@ -1219,14 +1222,11 @@ export function BatchExtractScopeDialog({
 
       if (scopeAtStart !== scanScope.current) return
       if (outcome.status !== "committed") {
-        toast.error(
-          outcome.status === "relocated"
-            ? "该章节已发生重命名或移动，请刷新后重试"
-            : "该章节正在被保存或采纳，请稍后重试",
-        )
+        toast.error(outcome.status === "relocated" ? "该章节已发生重命名或移动，请刷新后重试" : "该章节正在被保存或采纳，请稍后重试")
         return
       }
 
+      syncMovedFts(projectPath, normalizedFrom, targetPath)
       invalidateChapterCache(projectPath)
       try {
         const tree = await listDirectory(normalizePath(projectPath))
@@ -1235,11 +1235,7 @@ export function BatchExtractScopeDialog({
         console.warn("[BatchExtractScopeDialog] refresh tree warning:", toErrorMessage(treeErr))
       }
       useWikiStore.getState().bumpDataVersion?.()
-      const msg = t("extract.batchDuplicateRelocated", {
-        from: currentChapter,
-        to: nextChapterNumber,
-        defaultValue: `已将第 ${currentChapter} 章副本顺延为第 ${nextChapterNumber} 章，正在重新扫描…`,
-      })
+      const msg = t("extract.batchDuplicateRelocated", { from: currentChapter, to: nextChapterNumber, defaultValue: `已将第 ${currentChapter} 章副本顺延为第 ${nextChapterNumber} 章，正在重新扫描…` })
       setStatusMessage(msg)
       toast.success(msg)
       setScanGeneration((generation) => generation + 1)

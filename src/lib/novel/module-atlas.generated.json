@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 5372,
-  "loc": 361637
+  "edges": 5380,
+  "loc": 361682
  },
  "modules": [
   {
@@ -1869,7 +1869,7 @@
   {
    "p": "src/components/layout/knowledge-tree.tsx",
    "s": 16,
-   "l": 1874,
+   "l": 1870,
    "r": true,
    "o": false,
    "x": false,
@@ -1891,6 +1891,7 @@
     1082,
     1091,
     1098,
+    1099,
     1114,
     1123
    ],
@@ -2277,7 +2278,7 @@
   {
    "p": "src/components/layout/use-preview-chapter-actions.ts",
    "s": 16,
-   "l": 513,
+   "l": 510,
    "r": true,
    "o": false,
    "x": false,
@@ -2297,6 +2298,7 @@
     1031,
     1091,
     1098,
+    1099,
     1114,
     1119,
     1123
@@ -2309,7 +2311,7 @@
   {
    "p": "src/components/layout/use-preview-chapter-lifecycle.ts",
    "s": 16,
-   "l": 798,
+   "l": 799,
    "r": true,
    "o": false,
    "x": false,
@@ -7933,7 +7935,7 @@
   {
    "p": "src/lib/agent/tools/write-chapter.ts",
    "s": 12,
-   "l": 112,
+   "l": 114,
    "r": true,
    "o": false,
    "x": false,
@@ -7943,13 +7945,14 @@
     400,
     780,
     1031,
-    1091
+    1091,
+    1099
    ]
   },
   {
    "p": "src/lib/agent/tools/write-memory.ts",
    "s": 12,
-   "l": 83,
+   "l": 89,
    "r": true,
    "o": false,
    "x": false,
@@ -7958,13 +7961,14 @@
     5,
     400,
     1031,
-    1091
+    1091,
+    1099
    ]
   },
   {
    "p": "src/lib/agent/tools/write-outline-node.ts",
    "s": 12,
-   "l": 250,
+   "l": 256,
    "r": true,
    "o": false,
    "x": false,
@@ -7974,7 +7978,8 @@
     400,
     780,
     1031,
-    1091
+    1091,
+    1099
    ]
   },
   {
@@ -8348,7 +8353,7 @@
   {
    "p": "src/lib/composition-root.ts",
    "s": 18,
-   "l": 327,
+   "l": 329,
    "r": true,
    "o": false,
    "x": false,
@@ -8361,6 +8366,7 @@
     408,
     422,
     436,
+    449,
     452,
     477,
     484,
@@ -8700,7 +8706,7 @@
   {
    "p": "src/lib/embedding.ts",
    "s": 18,
-   "l": 1045,
+   "l": 1054,
    "r": true,
    "o": false,
    "x": false,
@@ -12370,7 +12376,7 @@
   {
    "p": "src/lib/novel/context-retrieval.ts",
    "s": 5,
-   "l": 821,
+   "l": 823,
    "r": true,
    "o": false,
    "x": false,
@@ -12985,7 +12991,7 @@
   {
    "p": "src/lib/novel/deep-chapter-generation.ts",
    "s": 6,
-   "l": 1455,
+   "l": 1453,
    "r": true,
    "o": false,
    "x": false,
@@ -13889,7 +13895,7 @@
   {
    "p": "src/lib/novel/formal-writeback.ts",
    "s": 18,
-   "l": 326,
+   "l": 330,
    "r": true,
    "o": false,
    "x": false,
@@ -13905,7 +13911,8 @@
     834,
     881,
     1031,
-    1091
+    1091,
+    1099
    ]
   },
   {
@@ -17719,7 +17726,7 @@
   {
    "p": "src/lib/novel/vector-search-core.ts",
    "s": 13,
-   "l": 230,
+   "l": 228,
    "r": true,
    "o": false,
    "x": false,
@@ -18768,7 +18775,7 @@
   {
    "p": "src/lib/trash.ts",
    "s": 18,
-   "l": 274,
+   "l": 277,
    "r": true,
    "o": false,
    "x": false,
@@ -18777,7 +18784,8 @@
     5,
     1031,
     1091,
-    1098
+    1098,
+    1099
    ]
   },
   {
@@ -18989,7 +18997,7 @@
   {
    "p": "src/lib/wiki-fts-sync.ts",
    "s": 18,
-   "l": 27,
+   "l": 47,
    "r": true,
    "o": false,
    "x": false,
@@ -19343,7 +19351,7 @@
   {
    "p": "src/stores/wiki-store-config.ts",
    "s": 17,
-   "l": 700,
+   "l": 701,
    "r": true,
    "o": false,
    "x": false,

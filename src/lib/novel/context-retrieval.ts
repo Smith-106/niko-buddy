@@ -478,7 +478,7 @@ export async function searchRelevantContentUnified(
   const excludeTainted = options.excludeTaintedFromDirectPool !== false
   let downstreamTruncationNotice = ""
 
-  const [semanticResults, indexResults, vectorResults, canonHits] = await Promise.all([
+  const [semanticResults, indexResults, canonHits] = await Promise.all([
     (async (): Promise<NovelSearchResult[]> => {
       if (novelConfig.dualKbRoutingEnabled) {
         const dual = await retrieveDualTrack({
@@ -534,7 +534,7 @@ export async function searchRelevantContentUnified(
         includeVector: true,
         includeGraph: true,
         includeRecentChapters: true,
-        includeCanon: true,
+        includeCanon: false,
         excludeTaintedFromDirectPool: excludeTainted,
         ...(options.taintLedger !== undefined ? { taintLedger: options.taintLedger } : {}),
         embCfg: options.embeddingConfig,
@@ -562,11 +562,6 @@ export async function searchRelevantContentUnified(
       recordRetrievalGap(options, "searchResults:keyword", "datasource_error")
       return []
     }),
-    runVectorSearchForContext(pp, query, limit, options).catch((err: unknown) => {
-      logDegradation("vector retrieval failed, degrading to empty", err, { retrievalFailed: true })
-      recordRetrievalGap(options, "searchResults:vector", "datasource_error")
-      return []
-    }),
     (async (): Promise<CanonSearchHit[]> => {
       if (typeof searchCanonHybrid !== "function") return []
       const queryEmbedding = await resolveCanonQueryEmbedding(canonQuery, options)
@@ -580,6 +575,13 @@ export async function searchRelevantContentUnified(
       })
     })(),
   ])
+  const vectorResults = semanticResults.some((r) => r.type === "vector")
+    ? []
+    : await runVectorSearchForContext(pp, query, limit, options).catch((err: unknown) => {
+        logDegradation("vector retrieval failed, degrading to empty", err, { retrievalFailed: true })
+        recordRetrievalGap(options, "searchResults:vector", "datasource_error")
+        return []
+      })
 
   const hasAnyCandidates = semanticResults.length > 0 || indexResults.length > 0 || vectorResults.length > 0
   const taintLedger =
