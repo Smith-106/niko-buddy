@@ -1570,7 +1570,11 @@
         "registeredRevoke": "撤销授权",
         "registeredRevokeConfirm": "确定撤销对本地 MCP 命令「{{command}}」的执行授权吗？",
         "registeredRevokeFailed": "撤销授权失败：{{message}}",
-        "registeredLoadFailed": "加载已授权的本地 MCP 子进程失败：{{message}}"
+        "registeredLoadFailed": "加载已授权的本地 MCP 子进程失败：{{message}}",
+        "license": "来源许可证（SPDX）",
+        "licensePlaceholder": "例如 MIT、Apache-2.0、BSD-3-Clause、CC-BY-4.0",
+        "licenseHint": "声明服务的开源许可或内容授权，供 C6 stdio 安全审计分档；GPL/AGPL 与缺省项默认拦截。",
+        "licenseMissingWarning": "当前 stdio 服务未声明允许的许可证，C6 安全审计将默认拦截工具返回正文（推荐 MIT / Apache-2.0 / BSD-3-Clause / CC-BY-4.0 / CC0）。"
       },
       "externalControl": {
         "title": "外部控制",

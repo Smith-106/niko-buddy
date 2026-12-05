@@ -43,15 +43,28 @@ export class RealMcpConnector {
     return this.call.bind(this)
   }
 
-  async ensureConnected(serverId: string): Promise<JsonRpcClient> {
+  async ensureConnected(serverId: string, signal?: AbortSignal): Promise<JsonRpcClient> {
+    if (signal?.aborted) {
+      const err = new Error(`MCP 服务“${serverId}”连接已取消`)
+      err.name = "AbortError"
+      throw err
+    }
     const existing = this.clients.get(serverId)
     if (existing) return existing.client
 
     const inflight = this.connecting.get(serverId)
-    if (inflight) return inflight
+    if (inflight) {
+      const client = await inflight
+      if (signal?.aborted) {
+        const err = new Error(`MCP 服务“${serverId}”连接已取消`)
+        err.name = "AbortError"
+        throw err
+      }
+      return client
+    }
 
     const expectedGeneration = this.generation
-    const promise = this.connectServer(serverId, expectedGeneration).finally(() => {
+    const promise = this.connectServer(serverId, expectedGeneration, signal).finally(() => {
       if (this.connecting.get(serverId) === promise) {
         this.connecting.delete(serverId)
       }
@@ -60,7 +73,11 @@ export class RealMcpConnector {
     return promise
   }
 
-  private async connectServer(serverId: string, expectedGeneration: number): Promise<JsonRpcClient> {
+  private async connectServer(
+    serverId: string,
+    expectedGeneration: number,
+    signal?: AbortSignal,
+  ): Promise<JsonRpcClient> {
     const server = this.findServer(serverId)
     if (!server) {
       throw new Error(`未找到 MCP 服务：${serverId}`)
@@ -90,17 +107,31 @@ export class RealMcpConnector {
           version: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "unknown",
         },
       }
-      await (callTimeoutMs !== undefined
-        ? client.call("initialize", initParams, callTimeoutMs)
-        : client.call("initialize", initParams))
+      await (signal !== undefined
+        ? client.call("initialize", initParams, callTimeoutMs ?? DEFAULT_MCP_CALL_TIMEOUT_MS, signal)
+        : callTimeoutMs !== undefined
+          ? client.call("initialize", initParams, callTimeoutMs)
+          : client.call("initialize", initParams))
       if (expectedGeneration !== this.generation) {
         throw new Error(`MCP 服务“${server.name}”连接已在握手期间关闭`)
+      }
+      if (signal?.aborted) {
+        const err = new Error(`MCP 服务“${server.name}”连接已取消`)
+        err.name = "AbortError"
+        throw err
       }
       // MCP 协议规定客户端 initialize 后必须发 notifications/initialized 通知，
       // 部分严格 server 不收到此通知会拒绝后续 tools/list / tools/call。
       await client.notify("notifications/initialized")
+      if (signal?.aborted) {
+        const err = new Error(`MCP 服务“${server.name}”连接已取消`)
+        err.name = "AbortError"
+        throw err
+      }
       // 握手后立即拉取远端工具列表，用于校验/回填本地 descriptor（见 listRemoteTools）。
-      const remoteTools = await this.fetchTools(client, callTimeoutMs)
+      const remoteTools = await (signal !== undefined
+        ? this.fetchTools(client, callTimeoutMs, signal)
+        : this.fetchTools(client, callTimeoutMs))
       if (expectedGeneration !== this.generation) {
         throw new Error(`MCP 服务“${server.name}”连接已在握手期间关闭`)
       }
@@ -191,12 +222,21 @@ export class RealMcpConnector {
   async call(
     request: McpToolCallRequest,
     params: Record<string, unknown>,
-    _signal?: AbortSignal,
+    signal?: AbortSignal,
   ): Promise<McpToolCallResult> {
+    if (signal?.aborted) {
+      return {
+        status: "error",
+        content: "",
+        message: `MCP 服务“${request.serverName}”调用已取消。普通 AI 会话可以继续，本次未使用该 MCP 的外部结果。`,
+      }
+    }
     const server = this.findServer(request.serverId)
     let client: JsonRpcClient | undefined
     try {
-      client = await this.ensureConnected(request.serverId)
+      client = await (signal !== undefined
+        ? this.ensureConnected(request.serverId, signal)
+        : this.ensureConnected(request.serverId))
       const callTimeoutMs = server ? resolveServerTimeoutMs(server) : undefined
       const rpcParams = {
         name: request.toolName,
@@ -204,9 +244,11 @@ export class RealMcpConnector {
       }
       let result: unknown
       try {
-        result = callTimeoutMs !== undefined
-          ? await client.call("tools/call", rpcParams, callTimeoutMs)
-          : await client.call("tools/call", rpcParams)
+        result = signal !== undefined
+          ? await client.call("tools/call", rpcParams, callTimeoutMs ?? DEFAULT_MCP_CALL_TIMEOUT_MS, signal)
+          : callTimeoutMs !== undefined
+            ? await client.call("tools/call", rpcParams, callTimeoutMs)
+            : await client.call("tools/call", rpcParams)
       } catch (rpcError) {
         const isServerError =
           typeof JsonRpcServerError === "function" && rpcError instanceof JsonRpcServerError
@@ -261,11 +303,22 @@ export class RealMcpConnector {
     return this.config.servers.find((server) => server.id === serverId && server.enabled) ?? null
   }
 
-  private async fetchTools(client: JsonRpcClient, timeoutMs?: number): Promise<RemoteToolInfo[]> {
+  private async fetchTools(
+    client: JsonRpcClient,
+    timeoutMs?: number,
+    signal?: AbortSignal,
+  ): Promise<RemoteToolInfo[]> {
     try {
-      const result = timeoutMs !== undefined
-        ? await client.call<{ tools?: RemoteToolInfo[] }>("tools/list", {}, timeoutMs)
-        : await client.call<{ tools?: RemoteToolInfo[] }>("tools/list", {})
+      const result = signal !== undefined
+        ? await client.call<{ tools?: RemoteToolInfo[] }>(
+            "tools/list",
+            {},
+            timeoutMs ?? DEFAULT_MCP_CALL_TIMEOUT_MS,
+            signal,
+          )
+        : timeoutMs !== undefined
+          ? await client.call<{ tools?: RemoteToolInfo[] }>("tools/list", {}, timeoutMs)
+          : await client.call<{ tools?: RemoteToolInfo[] }>("tools/list", {})
       return Array.isArray(result?.tools) ? result.tools : []
     } catch {
       // tools/list 失败不阻断握手；descriptor 继续以本地配置为准。

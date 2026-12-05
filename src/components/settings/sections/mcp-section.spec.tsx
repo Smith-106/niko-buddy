@@ -823,4 +823,35 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
       clearTimeoutSpy.mockRestore()
     }
   })
+
+  it("W5-2: 渲染许可证字段、SPDX preset datalist 并在 stdio 缺许可证时显示警告", async () => {
+    render(<McpSection />)
+
+    const licenseInput = screen.getByLabelText("settings.sections.mcp.license") as HTMLInputElement
+    expect(licenseInput).toBeInTheDocument()
+    const listId = licenseInput.getAttribute("list")
+    expect(listId).toBeTruthy()
+    const datalist = document.getElementById(listId!)
+    expect(datalist).not.toBeNull()
+    const values = Array.from(datalist!.querySelectorAll("option")).map((o) => o.getAttribute("value"))
+    expect(values).toEqual(["MIT", "Apache-2.0", "BSD-3-Clause", "CC-BY-4.0", "CC0"])
+
+    const warning = screen.getByTestId("mcp-license-warning-0")
+    expect(warning).toBeInTheDocument()
+    expect(warning).toHaveTextContent("settings.sections.mcp.licenseMissingWarning")
+
+    fireEvent.change(licenseInput, { target: { value: "MIT" } })
+    await waitFor(() => {
+      expect(mocks.setMcpConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          servers: expect.arrayContaining([expect.objectContaining({ id: "graph", license: "MIT" })]),
+        }),
+      )
+    })
+
+    mocks.state.mcpConfig = { servers: [{ ...SERVER, license: "MIT" }] }
+    cleanup()
+    render(<McpSection />)
+    expect(screen.queryByTestId("mcp-license-warning-0")).toBeNull()
+  })
 })

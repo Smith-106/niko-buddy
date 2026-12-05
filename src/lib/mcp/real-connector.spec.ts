@@ -656,4 +656,39 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     expect(freshRes).toEqual({ status: "ok", content: "新连接结果" })
     expect(clientMocks.JsonRpcClient).toHaveBeenCalledTimes(2)
   })
+
+  it("W5-2: pre-aborted signal 直接返回取消错误且不握手；传入有效 signal 时透传至 client.call", async () => {
+    const connector = new RealMcpConnector(config)
+    const preAborted = new AbortController()
+    preAborted.abort()
+
+    const aborted = await connector.call(
+      { serverId: "graph", serverName: "图谱 MCP", toolName: "query_graph", nikoBuddyToolName: "mcp_graph_query_graph" },
+      { q: "test" },
+      preAborted.signal,
+    )
+    expect(aborted.status).toBe("error")
+    expect(aborted.message).toContain("已取消")
+    expect(transportMocks.TauriStdioTransport).not.toHaveBeenCalled()
+
+    clientMocks.call.mockImplementation(async (method: string) => {
+      if (method === "initialize") return {}
+      if (method === "tools/list") return { tools: [] }
+      if (method === "tools/call") return { content: [{ type: "text", text: "带 signal 成功" }] }
+      return {}
+    })
+    const activeController = new AbortController()
+    const okRes = await connector.call(
+      { serverId: "graph", serverName: "图谱 MCP", toolName: "query_graph", nikoBuddyToolName: "mcp_graph_query_graph" },
+      { q: "ok" },
+      activeController.signal,
+    )
+    expect(okRes).toEqual({ status: "ok", content: "带 signal 成功" })
+    expect(clientMocks.call).toHaveBeenCalledWith(
+      "tools/call",
+      { name: "query_graph", arguments: { q: "ok" } },
+      expect.any(Number),
+      activeController.signal,
+    )
+  })
 })

@@ -489,6 +489,14 @@ export function McpSection() {
                 <p id={`${fid}-transport-hint`} className="text-xs text-muted-foreground">{t("settings.sections.mcp.transportHint")}</p>
               </div>
 
+              <McpServerLicenseField
+                fid={fid}
+                index={index}
+                license={server.license}
+                transport={server.transport}
+                onLicenseChange={(license) => updateServer(server.id, { license })}
+              />
+
               <div className="mt-3 space-y-1.5">
                 <Label htmlFor={`${fid}-command`}>{t("settings.sections.mcp.startup")}</Label>
                 <Input
@@ -518,29 +526,14 @@ export function McpSection() {
                 </p>
               </div>
 
-              <div className="mt-3 grid gap-3 md:grid-cols-2">
-                <div className="space-y-1.5">
-                  <Label htmlFor={`${fid}-cwd`}>工作目录（cwd，可选）</Label>
-                  <Input
-                    id={`${fid}-cwd`}
-                    value={server.cwd ?? ""}
-                    onChange={(event) => updateServer(server.id, { cwd: event.target.value.trim() || undefined })}
-                    placeholder="留空则继承默认工作目录"
-                  />
-                </div>
-                <div className="space-y-1.5">
-                  <Label htmlFor={`${fid}-env`}>环境变量（env 键值对象，可选）</Label>
-                  <Input
-                    id={`${fid}-env`}
-                    value={envDrafts[server.id] ?? (server.env ? JSON.stringify(server.env) : "")}
-                    onChange={(event) => updateEnvFromJson(server, event.target.value)}
-                    placeholder='例如：{"API_BASE":"http://127.0.0.1:8000"}'
-                  />
-                  {envErrors[server.id] ? (
-                    <p className="text-xs text-destructive">{envErrors[server.id]}</p>
-                  ) : null}
-                </div>
-              </div>
+              <McpServerCwdEnvFields
+                fid={fid}
+                cwd={server.cwd}
+                envValue={envDrafts[server.id] ?? (server.env ? JSON.stringify(server.env) : "")}
+                envError={envErrors[server.id]}
+                onCwdChange={(cwd) => updateServer(server.id, { cwd })}
+                onEnvChange={(val) => updateEnvFromJson(server, val)}
+              />
 
               <div className="mt-3 flex items-center gap-2">
                 <Button
@@ -661,6 +654,85 @@ export function McpSection() {
           此前无壳层入口；面板自身不写库，远端取回内容先过审计门。 */}
       <div className="rounded-md border" data-testid="mcp-remote-transport-section">
         <McpTransportSettings projectPath={projectPath} />
+      </div>
+    </div>
+  )
+}
+
+/** 渲染单个 MCP 服务的开源许可证输入与 stdio 缺失警示（满足 W5-2 与函数体积棘轮）。 */
+function McpServerLicenseField(props: {
+  fid: string
+  index: number
+  license?: string
+  transport: McpServerConfig["transport"]
+  onLicenseChange: (license: string | undefined) => void
+}) {
+  const { t } = useTranslation()
+  const { fid, index, license, transport, onLicenseChange } = props
+  return (
+    <div className="mt-3 space-y-1.5">
+      <Label htmlFor={`${fid}-license`}>{t("settings.sections.mcp.license")}</Label>
+      <Input
+        id={`${fid}-license`}
+        list={`${fid}-license-presets`}
+        aria-describedby={`${fid}-license-hint`}
+        value={license ?? ""}
+        onChange={(event) => onLicenseChange(event.target.value.trim() || undefined)}
+        placeholder={t("settings.sections.mcp.licensePlaceholder")}
+      />
+      <datalist id={`${fid}-license-presets`}>
+        <option value="MIT" />
+        <option value="Apache-2.0" />
+        <option value="BSD-3-Clause" />
+        <option value="CC-BY-4.0" />
+        <option value="CC0" />
+      </datalist>
+      <p id={`${fid}-license-hint`} className="text-xs text-muted-foreground">
+        {t("settings.sections.mcp.licenseHint")}
+      </p>
+      {transport === "stdio" && !license ? (
+        <p
+          data-testid={`mcp-license-warning-${index}`}
+          className="flex items-start gap-1.5 text-xs text-warning-foreground"
+        >
+          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>{t("settings.sections.mcp.licenseMissingWarning")}</span>
+        </p>
+      ) : null}
+    </div>
+  )
+}
+
+/** 渲染单个 MCP 服务的工作目录与环境变量输入行。 */
+function McpServerCwdEnvFields(props: {
+  fid: string
+  cwd?: string
+  envValue: string
+  envError?: string
+  onCwdChange: (cwd: string | undefined) => void
+  onEnvChange: (value: string) => void
+}) {
+  const { fid, cwd, envValue, envError, onCwdChange, onEnvChange } = props
+  return (
+    <div className="mt-3 grid gap-3 md:grid-cols-2">
+      <div className="space-y-1.5">
+        <Label htmlFor={`${fid}-cwd`}>工作目录（cwd，可选）</Label>
+        <Input
+          id={`${fid}-cwd`}
+          value={cwd ?? ""}
+          onChange={(event) => onCwdChange(event.target.value.trim() || undefined)}
+          placeholder="留空则继承默认工作目录"
+        />
+      </div>
+      <div className="space-y-1.5">
+        <Label htmlFor={`${fid}-env`}>环境变量（env 键值对象，可选）</Label>
+        <Input
+          id={`${fid}-env`}
+          value={envValue}
+          onChange={(event) => onEnvChange(event.target.value)}
+          placeholder='例如：{"API_BASE":"http://127.0.0.1:8000"}'
+        />
+        {envError ? <p className="text-xs text-destructive">{envError}</p> : null}
       </div>
     </div>
   )

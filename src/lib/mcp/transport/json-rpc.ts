@@ -97,12 +97,25 @@ export class JsonRpcClient {
     return next
   }
 
+  private createAbortError(method: string): JsonRpcTransportError {
+    const err = new JsonRpcTransportError(`MCP 调用已取消：${method}`)
+    err.name = "AbortError"
+    return err
+  }
+
   async call<T = unknown>(
     method: string,
     params?: Record<string, unknown>,
     timeoutMs = DEFAULT_JSON_RPC_TIMEOUT_MS,
+    signal?: AbortSignal,
   ): Promise<T> {
+    if (signal?.aborted) {
+      throw this.createAbortError(method)
+    }
     return this.runExclusive(async () => {
+      if (signal?.aborted) {
+        throw this.createAbortError(method)
+      }
       const id = this.nextId++
       const request = params === undefined
         ? { jsonrpc: "2.0", id, method }
@@ -118,6 +131,9 @@ export class JsonRpcClient {
 
       let attempt = 0
       while (true) {
+        if (signal?.aborted) {
+          throw this.createAbortError(method)
+        }
         const remaining = attempt === 0 ? timeoutMs : deadline - Date.now()
         if (attempt > 0 && remaining <= 0) {
           throw new JsonRpcTransportError(`MCP 调用超时：${method}`)
@@ -125,11 +141,29 @@ export class JsonRpcClient {
         attempt += 1
 
         let line: string | null
+        const receivePromise = this.transport.receive(remaining)
+        let abortListener: (() => void) | undefined
         try {
-          line = await this.transport.receive(remaining)
+          line = await (signal
+            ? new Promise<string | null>((resolve, reject) => {
+                if (signal.aborted) {
+                  reject(this.createAbortError(method))
+                  return
+                }
+                abortListener = () => {
+                  reject(this.createAbortError(method))
+                }
+                signal.addEventListener("abort", abortListener, { once: true })
+                receivePromise.then(resolve, reject)
+              })
+            : receivePromise)
         } catch (err) {
           if (err instanceof JsonRpcTransportError) throw err
           throw new JsonRpcTransportError(toErrorMessage(err))
+        } finally {
+          if (signal && abortListener) {
+            signal.removeEventListener("abort", abortListener)
+          }
         }
 
         if (!line) {

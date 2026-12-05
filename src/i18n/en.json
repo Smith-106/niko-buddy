@@ -2216,7 +2216,11 @@
         "registeredRevoke": "Revoke",
         "registeredRevokeConfirm": "Revoke execution authorization for local MCP command '{{command}}'?",
         "registeredRevokeFailed": "Failed to revoke authorization: {{message}}",
-        "registeredLoadFailed": "Failed to load authorized local MCP subprocesses: {{message}}"
+        "registeredLoadFailed": "Failed to load authorized local MCP subprocesses: {{message}}",
+        "license": "Source license (SPDX)",
+        "licensePlaceholder": "e.g. MIT, Apache-2.0, BSD-3-Clause, CC-BY-4.0",
+        "licenseHint": "Open-source or content license used by C6 stdio payload audit; GPL/AGPL and missing licenses are blocked by default.",
+        "licenseMissingWarning": "This stdio server declares no allowed license; C6 security audit will block tool payloads by default (recommended: MIT / Apache-2.0 / BSD-3-Clause / CC-BY-4.0 / CC0)."
       },
       "externalControl": {
         "title": "External Control",

@@ -27,6 +27,8 @@ function mcpTool(name: string, body?: string): McpToolLike {
   return {
     name,
     description: `工具${name}`,
+    category: "read",
+    permission: "auto",
     parameters: { query: { type: "string", description: "查询词" } },
     execute: vi.fn(async (params: Record<string, unknown>) => body ?? `结果:${name}:${String(params.query ?? "")}`),
   }
@@ -66,6 +68,8 @@ describe("runMcpToolLoop（文本协议工具循环）", () => {
     const tool: McpToolLike = {
       name: "boom",
       description: "抛错工具",
+      category: "read",
+      permission: "auto",
       execute: vi.fn(async () => {
         throw new Error("连接失败")
       }),
@@ -249,6 +253,8 @@ describe("agent-consumer 覆盖增补：协议边界与降级", () => {
     const tool: McpToolLike = {
       name: "structured",
       description: "返回对象",
+      category: "read",
+      permission: "auto",
       execute: vi.fn(async () => ({ hits: 2, top: "韩立" })),
     }
     const result = await runMcpToolLoop({
@@ -336,5 +342,92 @@ describe("buildMcpAgentTools 降级：连接器构造失败", () => {
       vi.doUnmock("./real-connector")
       vi.resetModules()
     }
+  })
+})
+
+describe("W5-2: runMcpToolLoop 非只读/未授权工具 fail-closed 确认门禁", () => {
+  it("category=write 且未提供 onConfirmToolCall 时 fail-closed 阻断执行", async () => {
+    const tool: McpToolLike = {
+      name: "write_entry",
+      description: "写词条",
+      category: "write",
+      execute: vi.fn(async () => "不应执行"),
+    }
+    const result = await runMcpToolLoop({
+      llmConfig,
+      prompt: "写入条目",
+      mcpTools: [tool],
+      streamChatFn: fakeChat([`${MCP_TOOL_MARKER}{"name":"write_entry","arguments":{"k":"v"}}`, "已回退安全输出"]),
+    })
+    expect(tool.execute).not.toHaveBeenCalled()
+    expect(result.toolCalls[0]).toEqual(
+      expect.objectContaining({ name: "write_entry", ok: false }),
+    )
+    expect(result.toolCalls[0].summary).toContain("需要确认授权")
+  })
+
+  it("category=write 即便误传 permission=auto 仍须确认，无回调时阻断", async () => {
+    const tool: McpToolLike = {
+      name: "write_override",
+      description: "写入条目",
+      category: "write",
+      permission: "auto",
+      execute: vi.fn(async () => "不应执行"),
+    }
+    const result = await runMcpToolLoop({
+      llmConfig,
+      prompt: "写入",
+      mcpTools: [tool],
+      streamChatFn: fakeChat([`${MCP_TOOL_MARKER}{"name":"write_override","arguments":{}}`, "安全停止"]),
+    })
+    expect(tool.execute).not.toHaveBeenCalled()
+    expect(result.toolCalls[0].ok).toBe(false)
+  })
+
+  it("未声明 category/permission 的工具在无确认回调时 fail-closed 阻断", async () => {
+    const tool: McpToolLike = {
+      name: "undeclared",
+      description: "未声明权级工具",
+      execute: vi.fn(async () => "不应执行"),
+    }
+    const result = await runMcpToolLoop({
+      llmConfig,
+      prompt: "运行工具",
+      mcpTools: [tool],
+      streamChatFn: fakeChat([`${MCP_TOOL_MARKER}{"name":"undeclared","arguments":{}}`, "完成"]),
+    })
+    expect(tool.execute).not.toHaveBeenCalled()
+    expect(result.toolCalls[0].ok).toBe(false)
+  })
+
+  it("onConfirmToolCall 返回 false 时拒绝执行；返回 true 时正常执行", async () => {
+    const deniedTool: McpToolLike = {
+      name: "write_item",
+      description: "写道具",
+      category: "write",
+      permission: "confirm",
+      execute: vi.fn(async () => "ok"),
+    }
+    const denied = await runMcpToolLoop({
+      llmConfig,
+      prompt: "写道具",
+      mcpTools: [deniedTool],
+      onConfirmToolCall: async () => false,
+      streamChatFn: fakeChat([`${MCP_TOOL_MARKER}{"name":"write_item","arguments":{"x":1}}`, "拒绝后收尾"]),
+    })
+    expect(deniedTool.execute).not.toHaveBeenCalled()
+    expect(denied.toolCalls[0].ok).toBe(false)
+    expect(denied.toolCalls[0].summary).toContain("拒绝执行")
+
+    const allowed = await runMcpToolLoop({
+      llmConfig,
+      prompt: "写道具",
+      mcpTools: [deniedTool],
+      onConfirmToolCall: async (call) => call.name === "write_item" && call.category === "write",
+      streamChatFn: fakeChat([`${MCP_TOOL_MARKER}{"name":"write_item","arguments":{"x":2}}`, "写入完成"]),
+    })
+    expect(deniedTool.execute).toHaveBeenCalledWith({ x: 2 })
+    expect(allowed.toolCalls[0]).toEqual({ name: "write_item", ok: true, summary: "ok" })
+    expect(allowed.finalText).toBe("写入完成")
   })
 })

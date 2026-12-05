@@ -18,6 +18,7 @@ import type { LlmConfig } from "@/stores/wiki-store"
 import { buildMcpRuntime } from "./runtime"
 import { RealMcpConnector } from "./real-connector"
 import { normalizeMcpServerConfig, type McpConfig, type McpServerConfig } from "./config"
+import type { ToolCategory, ToolPermission } from "./types"
 import { toErrorMessage } from "@/lib/utils"
 
 export const PROJECT_MCP_OVERRIDES_FILE = ".niko-buddy/mcp-overrides.json"
@@ -33,6 +34,8 @@ export interface ProjectMcpOverrides {
 export interface McpToolLike {
   name: string
   description: string
+  category?: ToolCategory
+  permission?: ToolPermission
   parameters?: Record<string, unknown>
   execute?: (params: Record<string, unknown>) => Promise<unknown>
 }
@@ -170,8 +173,21 @@ export interface RunMcpToolLoopOptions {
   mcpTools: McpToolLike[]
   maxTurns?: number
   signal?: AbortSignal
+  /** W5-2：写操作等非只读工具调用前的显式确认回调；未提供或返回 false 时 fail-closed 阻断执行。 */
+  onConfirmToolCall?: (call: {
+    name: string
+    arguments: Record<string, unknown>
+    category?: ToolCategory
+    permission?: ToolPermission
+  }) => boolean | Promise<boolean>
   /** 测试注入点：默认使用真实 streamChat。 */
   streamChatFn?: typeof streamChat
+}
+
+function requiresToolCallConfirmation(tool: McpToolLike): boolean {
+  if (tool.permission === "confirm" || tool.category === "write") return true
+  if (tool.category === "read") return false
+  return tool.permission !== "auto"
 }
 
 export interface RunMcpToolLoopResult {
@@ -242,6 +258,20 @@ export async function runMcpToolLoop(options: RunMcpToolLoopOptions): Promise<Ru
       let summary = ""
       try {
         if (typeof tool.execute !== "function") throw new Error("工具无执行器")
+        if (requiresToolCallConfirmation(tool)) {
+          if (typeof options.onConfirmToolCall !== "function") {
+            throw new Error(`MCP 工具“${parsed.name}”需要确认授权（未提供确认回调，已拒绝执行）`)
+          }
+          const approved = await options.onConfirmToolCall({
+            name: parsed.name,
+            arguments: parsed.arguments,
+            category: tool.category,
+            permission: tool.permission,
+          })
+          if (!approved) {
+            throw new Error(`用户拒绝执行 MCP 工具“${parsed.name}”`)
+          }
+        }
         const result = await tool.execute(parsed.arguments)
         ok = true
         summary = typeof result === "string" ? result.slice(0, 4000) : JSON.stringify(result).slice(0, 4000)

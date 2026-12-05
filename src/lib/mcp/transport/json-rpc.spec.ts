@@ -312,4 +312,45 @@ describe("JsonRpcClient 覆盖补齐", () => {
     }
     await expect(new JsonRpcClient(notifyPlainErr).notify("ping")).rejects.toThrow("notify plain boom")
   })
+
+  it("W5-2: pre-aborted AbortSignal 在发送前直接抛 AbortError；在途中断后不阻塞后续队列请求", async () => {
+    const { transport } = createTransport([
+      JSON.stringify({ jsonrpc: "2.0", id: 1, result: "after-abort" }),
+    ])
+    const client = new JsonRpcClient(transport)
+    const preAborted = new AbortController()
+    preAborted.abort()
+
+    await expect(client.call("pre_abort", undefined, 1000, preAborted.signal)).rejects.toMatchObject({
+      name: "AbortError",
+    })
+    expect(transport.send).not.toHaveBeenCalled()
+
+    let releasePending!: (val: string | null) => void
+    let callCount = 0
+    const inflightTransport: StdioTransport = {
+      send: vi.fn(async () => {}),
+      receive: vi.fn(async () => {
+        callCount += 1
+        if (callCount === 1) {
+          return await new Promise<string | null>((resolve) => {
+            releasePending = resolve
+          })
+        }
+        return JSON.stringify({ jsonrpc: "2.0", id: 2, result: "ok-after" })
+      }),
+      close: vi.fn(async () => {}),
+    }
+    const inflightClient = new JsonRpcClient(inflightTransport)
+    const inflightController = new AbortController()
+    const first = inflightClient.call("slow_op", undefined, 5000, inflightController.signal)
+    await Promise.resolve()
+    await Promise.resolve()
+    inflightController.abort()
+
+    await expect(first).rejects.toMatchObject({ name: "AbortError" })
+    releasePending(null)
+
+    await expect(inflightClient.call("next_op", undefined, 5000)).resolves.toBe("ok-after")
+  })
 })
