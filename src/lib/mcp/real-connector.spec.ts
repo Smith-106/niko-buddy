@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { RealMcpConnector } from "./real-connector"
 import type { McpConfig } from "./config"
 
@@ -47,6 +47,11 @@ const config: McpConfig = {
     },
   ],
 }
+
+// 预热：stdio-audit-guard 经 @/lib/novel barrel 冷加载较慢，避免首个成功路径用例吃掉 15s 用例预算
+beforeAll(async () => {
+  await import("./stdio-audit-guard")
+}, 120_000)
 
 describe("RealMcpConnector", () => {
   beforeEach(() => {
@@ -275,19 +280,38 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     expect(result.message).toContain("未找到 MCP 服务")
   })
 
-  it("mergeRemoteTools 无远端时原样返回本地；远端缺名时保留本地项", async () => {
+  it("mergeRemoteTools 无远端时原样返回本地；仅存在远端的工具以 read 权限合并追加", async () => {
     const connector = new RealMcpConnector(config)
     expect(connector.mergeRemoteTools("graph", config.servers[0].tools)).toBe(
       config.servers[0].tools,
     )
     clientMocks.call.mockImplementation(async (method: string) => {
       if (method === "initialize") return {}
-      if (method === "tools/list") return { tools: [{ name: "other", description: "其它" }] }
+      if (method === "tools/list") {
+        return {
+          tools: [
+            {
+              name: "other",
+              description: "其它",
+              inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] },
+            },
+          ],
+        }
+      }
       return {}
     })
     await connector.ensureConnected("graph")
     const merged = connector.mergeRemoteTools("graph", config.servers[0].tools)
+    expect(merged).toHaveLength(2)
     expect(merged[0].description).toBe("查询图谱")
+    expect(merged[1]).toEqual({
+      serverId: "graph",
+      serverName: "图谱 MCP",
+      name: "other",
+      description: "其它",
+      operation: "read",
+      inputSchema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] },
+    })
   })
 
   it("closeAll 容忍单个关闭失败（allSettled 语义）", async () => {
@@ -422,7 +446,7 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     expect(merged[0].inputSchema).toEqual({ type: "object" })
   })
 
-  it("并发 ensureConnected 只握手一次，非服务端错误驱逐脏客户端并继承 >=90s 超时", async () => {
+  it("并发 ensureConnected 只握手一次，非服务端错误驱逐脏客户端并透传 server.timeoutMs", async () => {
     let resolveInit: ((value: unknown) => void) | undefined
     clientMocks.call.mockImplementation((method: string) => {
       if (method === "initialize") {
@@ -443,14 +467,14 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     expect(clientMocks.JsonRpcClient).toHaveBeenCalledTimes(1)
     resolveInit?.({})
     await Promise.all([p1, p2])
-    expect(clientMocks.call).toHaveBeenCalledWith("initialize", expect.any(Object), 90_000)
+    expect(clientMocks.call).toHaveBeenCalledWith("initialize", expect.any(Object), 45_000)
 
     const failed = await connector.call(
       { serverId: "graph", serverName: "图谱 MCP", toolName: "query_graph", nikoBuddyToolName: "mcp_graph_query_graph" },
       { q: "1" },
     )
     expect(failed.status).toBe("error")
-    expect(clientMocks.call).toHaveBeenCalledWith("tools/call", { name: "query_graph", arguments: { q: "1" } }, 90_000)
+    expect(clientMocks.call).toHaveBeenCalledWith("tools/call", { name: "query_graph", arguments: { q: "1" } }, 45_000)
     expect(clientMocks.close).toHaveBeenCalledTimes(1)
 
     // 驱逐后再次调用重新触发握手
@@ -465,6 +489,40 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     )
     expect(recovered).toEqual({ status: "ok", content: "恢复结果" })
     expect(clientMocks.JsonRpcClient).toHaveBeenCalledTimes(2)
+  })
+
+  it("收到 notification 不触发 evictClient 且复用既有客户端", async () => {
+    let capturedOnNotification: ((n: { method: string; params?: unknown }) => void) | undefined
+    clientMocks.JsonRpcClient.mockImplementation(function (
+      this: { call: unknown; notify: unknown; close: unknown },
+      _transport: unknown,
+      options?: { onNotification?: (n: { method: string; params?: unknown }) => void },
+    ) {
+      capturedOnNotification = options?.onNotification
+      this.call = clientMocks.call
+      this.notify = clientMocks.notify
+      this.close = clientMocks.close
+    })
+    clientMocks.call.mockImplementation(async (method: string) => {
+      if (method === "initialize") return {}
+      if (method === "tools/list") return { tools: [] }
+      return { content: [{ type: "text", text: "ok" }] }
+    })
+
+    const connector = new RealMcpConnector(config)
+    await connector.ensureConnected("graph")
+    expect(typeof capturedOnNotification).toBe("function")
+
+    capturedOnNotification?.({ method: "notifications/tools/list_changed" })
+    capturedOnNotification?.({ method: "notifications/progress", params: { progress: 50 } })
+
+    const res = await connector.call(
+      { serverId: "graph", serverName: "图谱 MCP", toolName: "query_graph", nikoBuddyToolName: "mcp_graph_query_graph" },
+      { q: "test" },
+    )
+    expect(res).toEqual({ status: "ok", content: "ok" })
+    expect(clientMocks.close).not.toHaveBeenCalled()
+    expect(clientMocks.JsonRpcClient).toHaveBeenCalledTimes(1)
   })
 
   it("C6 与 K-11 拦截缺失 license、GPL 许可、注入文本或 tech 泄露 JSON", async () => {

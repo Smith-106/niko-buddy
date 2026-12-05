@@ -1,6 +1,11 @@
 import type { McpConfig, McpServerConfig } from "./config"
 import type { McpJsonSchema, McpToolCaller, McpToolCallRequest, McpToolCallResult, McpToolDescriptor } from "./types"
-import { DEFAULT_JSON_RPC_TIMEOUT_MS, JsonRpcClient, JsonRpcServerError } from "./transport/json-rpc"
+import {
+  DEFAULT_JSON_RPC_TIMEOUT_MS,
+  JsonRpcClient,
+  JsonRpcServerError,
+  type JsonRpcNotification,
+} from "./transport/json-rpc"
 import { TauriStdioTransport } from "./transport/stdio"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -70,7 +75,11 @@ export class RealMcpConnector {
       cwd: server.cwd,
       env: server.env,
     })
-    const client = new JsonRpcClient(transport)
+    const client = new JsonRpcClient(transport, {
+      onNotification: (notification) => {
+        this.handleNotification(serverId, notification)
+      },
+    })
     const callTimeoutMs = resolveServerTimeoutMs(server)
     try {
       const initParams = {
@@ -78,7 +87,7 @@ export class RealMcpConnector {
         capabilities: {},
         clientInfo: {
           name: "Niko Buddy",
-          version: "2.7.4",
+          version: typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "unknown",
         },
       }
       await (callTimeoutMs !== undefined
@@ -145,14 +154,16 @@ export class RealMcpConnector {
 
   /**
    * 合并远端 tools/list 与本地 descriptor：以远端 name/description/inputSchema 为权威，
-   * 本地 operation（权限策略）若已配置则保留，未配置则默认 read。
-   * 仅保留本地已声明的工具名（避免远端未授权工具自动暴露给 AI 会话）。
+   * 本地 operation（权限策略）若已配置则保留；仅存在于远端的工具按默认只读权限 read 自动追加合并。
    */
   mergeRemoteTools(serverId: string, localTools: McpToolDescriptor[]): McpToolDescriptor[] {
     const remote = this.clients.get(serverId)?.remoteTools ?? []
     if (remote.length === 0) return localTools
+    const serverName = this.config.servers.find((s) => s.id === serverId)?.name ?? serverId
     const remoteByName = new Map(remote.map((t) => [t.name, t]))
-    return localTools.map((local) => {
+    const seenNames = new Set<string>()
+    const merged = localTools.map((local) => {
+      seenNames.add(local.name)
       const r = remoteByName.get(local.name)
       if (!r) return local
       return {
@@ -161,6 +172,20 @@ export class RealMcpConnector {
         inputSchema: normalizeRemoteSchema(r.inputSchema) ?? local.inputSchema,
       }
     })
+    for (const r of remote) {
+      const remoteName = r.name?.trim()
+      if (!remoteName || seenNames.has(remoteName)) continue
+      seenNames.add(remoteName)
+      merged.push({
+        serverId,
+        serverName,
+        name: remoteName,
+        description: r.description?.trim() || remoteName,
+        operation: "read",
+        inputSchema: normalizeRemoteSchema(r.inputSchema) ?? { type: "object" },
+      })
+    }
+    return merged
   }
 
   async call(
@@ -219,6 +244,11 @@ export class RealMcpConnector {
     await Promise.all(clients.map(({ client }) => client.close().catch(() => undefined)))
   }
 
+  private handleNotification(serverId: string, notification: JsonRpcNotification): void {
+    // 异步通知（progress / tools/list_changed 等）不代表连接故障，绝不驱逐已握手客户端。
+    console.debug(`[MCP] 收到服务“${serverId}”通知：${notification.method}`)
+  }
+
   private async evictClient(serverId: string, targetClient?: JsonRpcClient): Promise<void> {
     const entry = this.clients.get(serverId)
     if (!entry) return
@@ -245,8 +275,14 @@ export class RealMcpConnector {
 }
 
 function resolveServerTimeoutMs(server: McpServerConfig): number | undefined {
-  if (server.timeoutMs === undefined) return undefined
-  return Math.max(server.timeoutMs, DEFAULT_MCP_CALL_TIMEOUT_MS)
+  if (
+    typeof server.timeoutMs === "number" &&
+    Number.isFinite(server.timeoutMs) &&
+    server.timeoutMs > 0
+  ) {
+    return server.timeoutMs
+  }
+  return undefined
 }
 
 function extractMcpText(result: unknown): string {

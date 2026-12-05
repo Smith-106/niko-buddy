@@ -583,7 +583,7 @@ pub mod api {
             request = request.header("authorization", format!("Bearer {token}"));
         }
 
-        let mut response = request.body(plan.body.clone()).send().await.map_err(|e| {
+        let response = request.body(plan.body.clone()).send().await.map_err(|e| {
             McpError::Transport(format!(
                 "request to {} failed: {}",
                 super::redact_endpoint(&plan.endpoint),
@@ -605,9 +605,21 @@ pub mod api {
                 )));
             }
         }
+        if plan.transport == "sse" {
+            let expected_id = extract_jsonrpc_id(&plan.body);
+            read_sse_response_body(response, expected_id, plan.max_response_bytes).await
+        } else {
+            read_http_response_body(response, plan.max_response_bytes).await
+        }
+    }
+
+    async fn read_http_response_body(
+        mut response: reqwest::Response,
+        max_response_bytes: usize,
+    ) -> Result<String, McpError> {
         let initial_cap = response
             .content_length()
-            .map(|n| (n as usize).min(plan.max_response_bytes).min(64 * 1024))
+            .map(|n| (n as usize).min(max_response_bytes).min(64 * 1024))
             .unwrap_or(0);
         let mut buf = Vec::with_capacity(initial_cap);
         while let Some(chunk) = response
@@ -615,16 +627,160 @@ pub mod api {
             .await
             .map_err(|e| McpError::Transport(format!("read body failed: {e}")))?
         {
-            if buf.len().saturating_add(chunk.len()) > plan.max_response_bytes {
+            if buf.len().saturating_add(chunk.len()) > max_response_bytes {
                 return Err(McpError::Transport(format!(
-                    "response exceeds {} bytes",
-                    plan.max_response_bytes
+                    "response exceeds {max_response_bytes} bytes"
                 )));
             }
             buf.extend_from_slice(&chunk);
         }
         String::from_utf8(buf)
             .map_err(|e| McpError::Transport(format!("response is not utf-8: {e}")))
+    }
+
+    fn extract_jsonrpc_id(body: &str) -> Option<serde_json::Value> {
+        serde_json::from_str::<serde_json::Value>(body)
+            .ok()
+            .and_then(|v| v.get("id").cloned())
+            .filter(|id| !id.is_null())
+    }
+
+    fn sse_payload_matches_id(payload: &str, expected_id: &serde_json::Value) -> bool {
+        serde_json::from_str::<serde_json::Value>(payload)
+            .ok()
+            .and_then(|v| v.get("id").cloned())
+            .is_some_and(|actual| actual == *expected_id)
+    }
+
+    struct SseStreamParser {
+        expected_id: Option<serde_json::Value>,
+        pending_line_bytes: Vec<u8>,
+        event_data_lines: Vec<String>,
+        first_data: Option<String>,
+        total_bytes: usize,
+        max_bytes: usize,
+    }
+
+    impl SseStreamParser {
+        fn new(expected_id: Option<serde_json::Value>, max_bytes: usize) -> Self {
+            Self {
+                expected_id,
+                pending_line_bytes: Vec::new(),
+                event_data_lines: Vec::new(),
+                first_data: None,
+                total_bytes: 0,
+                max_bytes,
+            }
+        }
+
+        fn feed_chunk(&mut self, chunk: &[u8]) -> Result<Option<String>, McpError> {
+            if self.total_bytes.saturating_add(chunk.len()) > self.max_bytes {
+                return Err(McpError::Transport(format!(
+                    "response exceeds {} bytes",
+                    self.max_bytes
+                )));
+            }
+            self.total_bytes = self.total_bytes.saturating_add(chunk.len());
+            let mut rest = chunk;
+            while let Some(nl_pos) = rest.iter().position(|&b| b == b'\n') {
+                self.pending_line_bytes.extend_from_slice(&rest[..nl_pos]);
+                rest = &rest[nl_pos + 1..];
+                let mut line_bytes = std::mem::take(&mut self.pending_line_bytes);
+                if line_bytes.last() == Some(&b'\r') {
+                    line_bytes.pop();
+                }
+                let line = String::from_utf8(line_bytes)
+                    .map_err(|e| McpError::Transport(format!("response is not utf-8: {e}")))?;
+                if let Some(matched) = self.process_line(&line) {
+                    return Ok(Some(matched));
+                }
+            }
+            if !rest.is_empty() {
+                self.pending_line_bytes.extend_from_slice(rest);
+            }
+            Ok(None)
+        }
+
+        fn process_line(&mut self, line: &str) -> Option<String> {
+            if line.is_empty() {
+                return self.flush_event();
+            }
+            if line.starts_with(':') {
+                return None;
+            }
+            if let Some(raw_data) = line.strip_prefix("data:") {
+                let data = raw_data.strip_prefix(' ').unwrap_or(raw_data);
+                self.event_data_lines.push(data.to_string());
+            }
+            None
+        }
+
+        fn flush_event(&mut self) -> Option<String> {
+            if self.event_data_lines.is_empty() {
+                return None;
+            }
+            let payload = std::mem::take(&mut self.event_data_lines).join("\n");
+            if payload.trim().is_empty() {
+                return None;
+            }
+            if self.first_data.is_none() {
+                self.first_data = Some(payload.clone());
+            }
+            match self.expected_id.as_ref() {
+                Some(expected) => {
+                    if sse_payload_matches_id(&payload, expected) {
+                        Some(payload)
+                    } else {
+                        None
+                    }
+                }
+                None => Some(payload),
+            }
+        }
+
+        fn finish(mut self) -> Result<String, McpError> {
+            if !self.pending_line_bytes.is_empty() {
+                let mut line_bytes = std::mem::take(&mut self.pending_line_bytes);
+                if line_bytes.last() == Some(&b'\r') {
+                    line_bytes.pop();
+                }
+                let line = String::from_utf8(line_bytes)
+                    .map_err(|e| McpError::Transport(format!("response is not utf-8: {e}")))?;
+                if let Some(matched) = self.process_line(&line) {
+                    return Ok(matched);
+                }
+            }
+            if let Some(matched) = self.flush_event() {
+                return Ok(matched);
+            }
+            if let Some(first) = self.first_data {
+                return Ok(first);
+            }
+            if self.total_bytes == 0 {
+                return Ok(String::new());
+            }
+            Err(McpError::Transport(
+                "sse stream contained no data event".into(),
+            ))
+        }
+    }
+
+    async fn read_sse_response_body(
+        mut response: reqwest::Response,
+        expected_id: Option<serde_json::Value>,
+        max_response_bytes: usize,
+    ) -> Result<String, McpError> {
+        let mut parser = SseStreamParser::new(expected_id, max_response_bytes);
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| McpError::Transport(format!("read body failed: {e}")))?
+        {
+            if let Some(matched) = parser.feed_chunk(&chunk)? {
+                return Ok(matched);
+            }
+        }
+        parser.finish()
     }
 }
 
@@ -1075,6 +1231,111 @@ mod mcp {
             .await
             .expect("within limit should succeed");
         assert_eq!(body, "{\"ok\":1}\n");
+    }
+
+    #[tokio::test]
+    async fn send_plan_sse_streams_split_chunks_and_matches_jsonrpc_id() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+
+        async fn spawn_chunked_sse_server(chunks: Vec<Vec<u8>>) -> u16 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move {
+                if let Ok((mut socket, _)) = listener.accept().await {
+                    let mut req_buf = [0u8; 2048];
+                    let _ = socket.read(&mut req_buf).await;
+                    for chunk in chunks {
+                        let _ = socket.write_all(&chunk).await;
+                        let _ = socket.flush().await;
+                        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                    }
+                    let _ = socket.shutdown().await;
+                }
+            });
+            port
+        }
+
+        // 1) 事件跨两个 TCP/HTTP chunk 拆分（含中文 UTF-8 与前导 notification），精确返回匹配 id=99 的事件
+        let headers: &'static [u8] =
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+        let sse_part1_body = b": keepalive\n\nevent: message\ndata: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/progress\",\"params\":{\"pct\":50}}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":99,\"result\":{\"msg\":\"\xE6\x88";
+        let sse_part2_body = b"\x90\xE5\x8A\x9F\"}}\n\n";
+        let chunk1_frame = format!("{:x}\r\n", sse_part1_body.len());
+        let chunk2_frame = format!("{:x}\r\n", sse_part2_body.len());
+        let mut raw_chunk1 = Vec::new();
+        raw_chunk1.extend_from_slice(headers);
+        raw_chunk1.extend_from_slice(chunk1_frame.as_bytes());
+        raw_chunk1.extend_from_slice(sse_part1_body);
+        raw_chunk1.extend_from_slice(b"\r\n");
+        let mut raw_chunk2 = Vec::new();
+        raw_chunk2.extend_from_slice(chunk2_frame.as_bytes());
+        raw_chunk2.extend_from_slice(sse_part2_body);
+        raw_chunk2.extend_from_slice(b"\r\n0\r\n\r\n");
+
+        let port = spawn_chunked_sse_server(vec![raw_chunk1, raw_chunk2]).await;
+        let plan_match = RemoteRequestPlan {
+            server_id: "test-sse-match".into(),
+            transport: "sse".into(),
+            endpoint: format!("http://127.0.0.1:{port}/mcp"),
+            timeout_ms: 5_000,
+            max_response_bytes: 4096,
+            body: r#"{"jsonrpc":"2.0","id":99,"method":"tools/call"}"#.into(),
+        };
+        let matched = api::send_plan(&plan_match)
+            .await
+            .expect("split SSE event matching id must succeed");
+        assert_eq!(
+            matched,
+            r#"{"jsonrpc":"2.0","id":99,"result":{"msg":"成功"}}"#
+        );
+
+        // 2) 没有 id 匹配时，回退返回第一个 data 事件
+        let sse_fallback_body: &'static [u8] =
+            b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/init\"}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":true}\n\n";
+        let mut raw_fallback = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            sse_fallback_body.len()
+        )
+        .into_bytes();
+        raw_fallback.extend_from_slice(sse_fallback_body);
+        let port_fb = spawn_chunked_sse_server(vec![raw_fallback]).await;
+        let plan_fb = RemoteRequestPlan {
+            server_id: "test-sse-fallback".into(),
+            transport: "sse".into(),
+            endpoint: format!("http://127.0.0.1:{port_fb}/mcp"),
+            timeout_ms: 5_000,
+            max_response_bytes: 4096,
+            body: r#"{"jsonrpc":"2.0","id":999,"method":"ping"}"#.into(),
+        };
+        let fallback = api::send_plan(&plan_fb)
+            .await
+            .expect("unmatched SSE should fallback to first data event");
+        assert_eq!(
+            fallback,
+            r#"{"jsonrpc":"2.0","method":"notifications/init"}"#
+        );
+
+        // 3) SSE 流同样受 max_response_bytes 字节上限约束
+        let port_limit = spawn_chunked_sse_server(vec![
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n19\r\ndata: 01234567890123456\n\n\r\n0\r\n\r\n".to_vec(),
+        ])
+        .await;
+        let plan_limit = RemoteRequestPlan {
+            server_id: "test-sse-limit".into(),
+            transport: "sse".into(),
+            endpoint: format!("http://127.0.0.1:{port_limit}/mcp"),
+            timeout_ms: 5_000,
+            max_response_bytes: 16,
+            body: "{}".into(),
+        };
+        let err_limit = api::send_plan(&plan_limit)
+            .await
+            .expect_err("oversized SSE stream must fail");
+        assert!(matches!(err_limit, McpError::Transport(ref m) if m.contains("exceeds 16 bytes")));
     }
 
     #[test]

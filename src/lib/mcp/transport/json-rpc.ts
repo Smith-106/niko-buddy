@@ -1,7 +1,21 @@
+import { toErrorMessage } from "@/lib/utils"
+
 export interface StdioTransport {
   send(data: string): Promise<void>
   receive(timeoutMs?: number): Promise<string | null>
   close(): Promise<void>
+}
+
+export interface JsonRpcNotification {
+  method: string
+  params?: unknown
+  id?: string | number | null
+}
+
+export type JsonRpcNotificationHandler = (notification: JsonRpcNotification) => void
+
+export interface JsonRpcClientOptions {
+  onNotification?: JsonRpcNotificationHandler
 }
 
 interface JsonRpcSuccess<T> {
@@ -46,8 +60,33 @@ export class JsonRpcServerError extends Error {
 export class JsonRpcClient {
   private nextId = 1
   private serialTail: Promise<void> = Promise.resolve()
+  private readonly notificationHandlers = new Set<JsonRpcNotificationHandler>()
 
-  constructor(private readonly transport: StdioTransport) {}
+  constructor(
+    private readonly transport: StdioTransport,
+    options?: JsonRpcClientOptions,
+  ) {
+    if (options?.onNotification) {
+      this.notificationHandlers.add(options.onNotification)
+    }
+  }
+
+  onNotification(handler: JsonRpcNotificationHandler): () => void {
+    this.notificationHandlers.add(handler)
+    return () => {
+      this.notificationHandlers.delete(handler)
+    }
+  }
+
+  private emitNotification(notification: JsonRpcNotification): void {
+    for (const handler of this.notificationHandlers) {
+      try {
+        handler(notification)
+      } catch (err) {
+        console.warn(`[MCP/JsonRpc] notification 处理器异常：${toErrorMessage(err)}`)
+      }
+    }
+  }
 
   private runExclusive<T>(fn: () => Promise<T>): Promise<T> {
     const next = this.serialTail.then(fn, fn)
@@ -68,40 +107,79 @@ export class JsonRpcClient {
       const request = params === undefined
         ? { jsonrpc: "2.0", id, method }
         : { jsonrpc: "2.0", id, method, params }
+      const deadline = Date.now() + Math.max(0, timeoutMs)
 
-      let line: string | null
       try {
         await this.transport.send(JSON.stringify(request))
-        line = await this.transport.receive(timeoutMs)
       } catch (err) {
         if (err instanceof JsonRpcTransportError) throw err
-        throw new JsonRpcTransportError(err instanceof Error ? err.message : String(err))
+        throw new JsonRpcTransportError(toErrorMessage(err))
       }
 
-      if (!line) {
-        throw new JsonRpcTransportError(`MCP 调用超时：${method}`)
-      }
+      let attempt = 0
+      while (true) {
+        const remaining = attempt === 0 ? timeoutMs : deadline - Date.now()
+        if (attempt > 0 && remaining <= 0) {
+          throw new JsonRpcTransportError(`MCP 调用超时：${method}`)
+        }
+        attempt += 1
 
-      let response: JsonRpcResponse<T>
-      try {
-        response = JSON.parse(line) as JsonRpcResponse<T>
-      } catch {
-        throw new JsonRpcTransportError(`MCP 返回格式无法解析：${method}`)
-      }
+        let line: string | null
+        try {
+          line = await this.transport.receive(remaining)
+        } catch (err) {
+          if (err instanceof JsonRpcTransportError) throw err
+          throw new JsonRpcTransportError(toErrorMessage(err))
+        }
 
-      if (response.id !== id) {
-        throw new JsonRpcTransportError(`MCP 返回 ID 不匹配：${method}`)
-      }
+        if (!line) {
+          throw new JsonRpcTransportError(`MCP 调用超时：${method}`)
+        }
 
-      if ("error" in response) {
-        throw new JsonRpcServerError(
-          response.error.message || `MCP 调用失败：${method}`,
-          response.error.code,
-          response.error.data,
-        )
-      }
+        let parsed: Record<string, unknown>
+        try {
+          const raw: unknown = JSON.parse(line)
+          if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+            throw new Error("non-object jsonrpc payload")
+          }
+          parsed = raw as Record<string, unknown>
+        } catch {
+          throw new JsonRpcTransportError(`MCP 返回格式无法解析：${method}`)
+        }
 
-      return response.result
+        const hasMethod = typeof parsed.method === "string"
+        const hasOutcome = "result" in parsed || "error" in parsed
+        const msgId = parsed.id
+        const hasValidId = msgId !== undefined && msgId !== null
+
+        // 不带 id 的通知或携带 method 的服务端请求路由给 onNotification，不中断当前等待
+        if (hasMethod && !hasOutcome && (!hasValidId || msgId !== id)) {
+          this.emitNotification({
+            method: parsed.method as string,
+            ...(parsed.params !== undefined ? { params: parsed.params } : {}),
+            ...(msgId !== undefined ? { id: msgId as string | number | null } : {}),
+          })
+          continue
+        }
+
+        if (msgId !== id) {
+          console.debug(
+            `[MCP/JsonRpc] 丢弃 ID 不匹配消息（method=${method}, expected=${id}, actual=${String(msgId)}）`,
+          )
+          continue
+        }
+
+        if ("error" in parsed && typeof parsed.error === "object" && parsed.error !== null) {
+          const rpcErr = (parsed as unknown as JsonRpcFailure).error
+          throw new JsonRpcServerError(
+            rpcErr.message || `MCP 调用失败：${method}`,
+            rpcErr.code,
+            rpcErr.data,
+          )
+        }
+
+        return (parsed as unknown as JsonRpcResponse<T> & JsonRpcSuccess<T>).result
+      }
     })
   }
 
@@ -114,7 +192,7 @@ export class JsonRpcClient {
         await this.transport.send(JSON.stringify(notification))
       } catch (err) {
         if (err instanceof JsonRpcTransportError) throw err
-        throw new JsonRpcTransportError(err instanceof Error ? err.message : String(err))
+        throw new JsonRpcTransportError(toErrorMessage(err))
       }
     })
   }

@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 5330,
-  "loc": 361155
+  "edges": 5331,
+  "loc": 361269
  },
  "modules": [
   {
@@ -9580,7 +9580,7 @@
   {
    "p": "src/lib/mcp/real-connector.ts",
    "s": 18,
-   "l": 294,
+   "l": 330,
    "r": true,
    "o": false,
    "x": false,
@@ -9715,12 +9715,14 @@
   {
    "p": "src/lib/mcp/transport/json-rpc.ts",
    "s": 18,
-   "l": 126,
+   "l": 204,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
-   "i": []
+   "i": [
+    1088
+   ]
   },
   {
    "p": "src/lib/mcp/transport/stdio.ts",

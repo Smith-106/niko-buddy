@@ -70,13 +70,69 @@ describe("JsonRpcClient 覆盖补齐", () => {
     await expect(client.call("tools/list")).rejects.toThrow("MCP 返回格式无法解析：tools/list")
   })
 
-  it("回包 ID 不匹配时抛出错误", async () => {
-    const { transport } = createTransport([
-      JSON.stringify({ jsonrpc: "2.0", id: 999, result: {} }),
-    ])
-    const client = new JsonRpcClient(transport)
+  it("回包 ID 不匹配时丢弃并打 debug 日志，继续等待目标响应", async () => {
+    const debugSpy = vi.spyOn(console, "debug").mockImplementation(() => {})
+    try {
+      const { transport } = createTransport([
+        JSON.stringify({ jsonrpc: "2.0", id: 999, result: { stale: true } }),
+        JSON.stringify({ jsonrpc: "2.0", id: 1, result: { tools: ["ok"] } }),
+      ])
+      const client = new JsonRpcClient(transport)
 
-    await expect(client.call("tools/list")).rejects.toThrow("MCP 返回 ID 不匹配：tools/list")
+      await expect(client.call("tools/list")).resolves.toEqual({ tools: ["ok"] })
+      expect(transport.receive).toHaveBeenCalledTimes(2)
+      expect(debugSpy).toHaveBeenCalledTimes(1)
+    } finally {
+      debugSpy.mockRestore()
+    }
+  })
+
+  it("先收到 notifications/progress 与 notifications/tools/list_changed 时路由到 onNotification 后继续等待目标响应", async () => {
+    const { transport } = createTransport([
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 40, total: 100 } }),
+      JSON.stringify({ jsonrpc: "2.0", method: "notifications/tools/list_changed" }),
+      JSON.stringify({ jsonrpc: "2.0", id: 1, result: { content: [{ type: "text", text: "done" }] } }),
+    ])
+    const ctorNotes: string[] = []
+    const subscribedNotes: Array<{ method: string; params?: unknown }> = []
+    const client = new JsonRpcClient(transport, {
+      onNotification: (n) => {
+        ctorNotes.push(n.method)
+      },
+    })
+    const unsubscribe = client.onNotification((n) => {
+      subscribedNotes.push({ method: n.method, params: n.params })
+    })
+
+    const res = await client.call("tools/call", { name: "query" })
+    expect(res).toEqual({ content: [{ type: "text", text: "done" }] })
+    expect(ctorNotes).toEqual(["notifications/progress", "notifications/tools/list_changed"])
+    expect(subscribedNotes).toEqual([
+      { method: "notifications/progress", params: { progress: 40, total: 100 } },
+      { method: "notifications/tools/list_changed", params: undefined },
+    ])
+
+    unsubscribe()
+  })
+
+  it("持续收到无关消息直到总 deadline 到期时抛出超时错误", async () => {
+    const nowSpy = vi.spyOn(Date, "now")
+    let fakeNow = 1000
+    nowSpy.mockImplementation(() => fakeNow)
+    try {
+      const transport: StdioTransport = {
+        send: vi.fn(async () => {}),
+        receive: vi.fn(async () => {
+          fakeNow += 30
+          return JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: { progress: 1 } })
+        }),
+        close: vi.fn(async () => {}),
+      }
+      const client = new JsonRpcClient(transport)
+      await expect(client.call("tools/call", undefined, 50)).rejects.toThrow("MCP 调用超时：tools/call")
+    } finally {
+      nowSpy.mockRestore()
+    }
   })
 
   it("error 回包无 message 时使用默认失败文案", async () => {

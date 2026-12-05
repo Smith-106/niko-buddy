@@ -16,6 +16,7 @@ use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::sync::Mutex;
 
+use super::mcp_stdio_stderr::{format_mcp_error_with_stderr, spawn_stderr_capture, McpStderrCapture};
 use super::process_tree::{self, ProcessTree};
 
 const MAX_MCP_STDIO_LINE_BYTES: usize = 16 * 1024 * 1024;
@@ -44,6 +45,7 @@ pub struct McpStdioState {
 struct McpChildHandle {
     stdin: Mutex<ChildStdin>,
     stdout: Mutex<McpStdoutReader>,
+    stderr: McpStderrCapture,
     process: Mutex<McpChildProcess>,
 }
 
@@ -1452,7 +1454,7 @@ async fn spawn_mcp_stdio_process_with_registry(
     cmd.kill_on_drop(true);
     cmd.stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
 
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
@@ -1464,18 +1466,11 @@ async fn spawn_mcp_stdio_process_with_registry(
     }
 
     let mut child = cmd.spawn().map_err(|e| format!("MCP 启动失败：{e}"))?;
-    let pid = child
-        .id()
-        .ok_or_else(|| "MCP 启动失败：无法获取进程 ID".to_string())?;
+    let pid = child.id().ok_or("MCP 启动失败：无法获取进程 ID")?;
     let tree = process_tree::attach_pid(pid);
-    let stdin = child
-        .stdin
-        .take()
-        .ok_or_else(|| "MCP 启动失败：无法打开 stdin".to_string())?;
-    let stdout = child
-        .stdout
-        .take()
-        .ok_or_else(|| "MCP 启动失败：无法打开 stdout".to_string())?;
+    let stdin = child.stdin.take().ok_or("MCP 启动失败：无法打开 stdin")?;
+    let stdout = child.stdout.take().ok_or("MCP 启动失败：无法打开 stdout")?;
+    let stderr = spawn_stderr_capture(child.stderr.take().ok_or("MCP 启动失败：无法打开 stderr")?);
 
     let handle = Arc::new(McpChildHandle {
         stdin: Mutex::new(stdin),
@@ -1484,6 +1479,7 @@ async fn spawn_mcp_stdio_process_with_registry(
             partial: Vec::new(),
             discarding_overflow: false,
         }),
+        stderr,
         process: Mutex::new(McpChildProcess { child, tree }),
     });
 
@@ -1522,21 +1518,19 @@ async fn write_mcp_stdio_payload(
             .cloned()
             .ok_or_else(|| format!("MCP 写入失败：未找到进程 {pid}"))?
     };
-    let mut stdin = handle.stdin.lock().await;
-    stdin
-        .write_all(data.as_bytes())
-        .await
-        .map_err(|e| format!("MCP 写入失败：{e}"))?;
-    if !data.ends_with('\n') {
-        stdin
-            .write_all(b"\n")
-            .await
-            .map_err(|e| format!("MCP 写入失败：{e}"))?;
+    let write_res: std::io::Result<()> = async {
+        let mut stdin = handle.stdin.lock().await;
+        stdin.write_all(data.as_bytes()).await?;
+        if !data.ends_with('\n') {
+            stdin.write_all(b"\n").await?;
+        }
+        stdin.flush().await
     }
-    stdin
-        .flush()
-        .await
-        .map_err(|e| format!("MCP 写入失败：{e}"))?;
+    .await;
+    if let Err(e) = write_res {
+        let stderr_tail = handle.stderr.tail().await;
+        return Err(format_mcp_error_with_stderr(&format!("MCP 写入失败：{e}"), stderr_tail.as_deref()));
+    }
     Ok(())
 }
 
@@ -1641,9 +1635,13 @@ pub async fn mcp_stdio_read(
         Ok(Ok(Some(line))) => Ok(Some(line)),
         Ok(Ok(None)) => {
             cleanup_dead_handle(&state, pid, &handle).await;
-            Err("MCP 读取失败：进程已结束".to_string())
+            let stderr_tail = handle.stderr.tail().await;
+            Err(format_mcp_error_with_stderr("MCP 读取失败：进程已结束", stderr_tail.as_deref()))
         }
-        Ok(Err(e)) => Err(e),
+        Ok(Err(e)) => {
+            let stderr_tail = handle.stderr.tail().await;
+            Err(format_mcp_error_with_stderr(&e, stderr_tail.as_deref()))
+        }
         Err(_) => Ok(None),
     }
 }
