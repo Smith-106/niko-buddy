@@ -82,6 +82,10 @@ export async function vaultHasSecret(key: string): Promise<boolean> {
   return invoke<boolean>("vault_has_secret", { key });
 }
 
+export async function vaultStatus(): Promise<boolean> {
+  return invoke<boolean>("vault_status");
+}
+
 export async function vaultDeleteSecret(key: string): Promise<boolean> {
   return invoke<boolean>("vault_delete_secret", { key });
 }

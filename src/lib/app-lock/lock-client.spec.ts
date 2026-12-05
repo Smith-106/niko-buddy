@@ -20,6 +20,7 @@ import {
   vaultGetSecret,
   vaultHasSecret,
   vaultPutSecret,
+  vaultStatus,
   verifyPassphrase,
 } from "./lock-client";
 
@@ -115,6 +116,10 @@ describe("lock-client / 凭据库", () => {
     invokeMock.mockResolvedValue(false);
     await expect(vaultDeleteSecret("api-key")).resolves.toBe(false);
     expect(invokeMock).toHaveBeenCalledWith("vault_delete_secret", { key: "api-key" });
+
+    invokeMock.mockResolvedValue(true);
+    await expect(vaultStatus()).resolves.toBe(true);
+    expect(invokeMock).toHaveBeenCalledWith("vault_status");
   });
 
   it("返回值不含明文凭据（credential_ref 只到键名）", async () => {

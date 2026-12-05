@@ -537,29 +537,15 @@ pub fn do_export_backup<F: Fn(&BackupProgressPayload)>(
         message: "正在收集全局配置...".into(),
     });
 
-    // ── 2. global/app-state.json ────────────────────────────────────────────
-    zip.start_file("global/app-state.json", opts)
-        .map_err(|e| format!("创建 app-state zip 条目失败: {e}"))?;
-    if app_state_path.exists() {
-        let state_bytes =
-            fs::read(app_state_path).map_err(|e| format!("读取 app-state.json 失败: {e}"))?;
-        zip.write_all(&state_bytes)
-            .map_err(|e| format!("写入 app-state 到 zip 失败: {e}"))?;
-        file_count += 1;
-    } else {
-        zip.write_all(b"{}")
-            .map_err(|e| format!("写入空 app-state 失败: {e}"))?;
-        warnings.push("app-state.json 不存在，已写入空对象".into());
-    }
-
-    // ── 3. global/local-storage.json ────────────────────────────────────────
-    zip.start_file("global/local-storage.json", opts)
-        .map_err(|e| format!("创建 local-storage zip 条目失败: {e}"))?;
-    let ls_json = serde_json::to_string_pretty(&params.local_storage_data)
-        .map_err(|e| format!("序列化 localStorage 失败: {e}"))?;
-    zip.write_all(ls_json.as_bytes())
-        .map_err(|e| format!("写入 local-storage 到 zip 失败: {e}"))?;
-    file_count += 1;
+    // ── 2–3. global/app-state.json & global/local-storage.json（导出脱敏） ──────
+    crate::commands::backup_sanitize::write_sanitized_global_entries(
+        &mut zip,
+        opts,
+        app_state_path,
+        &params.local_storage_data,
+        &mut file_count,
+        &mut warnings,
+    )?;
 
     // ── 4. project-registry.json ────────────────────────────────────────────
     let registry_json = serde_json::json!({
@@ -1623,6 +1609,147 @@ mod tests {
             !first_proj_dir.exists(),
             "first project directory must not be created or extracted before later target passes preflight"
         );
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn export_backup_sanitizes_secrets_and_vault_refs_and_preserves_non_secrets() {
+        let tmp = std::env::temp_dir().join(format!(
+            "nb-backup-sanitize-{}-{}",
+            std::process::id(),
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let app_state_path = tmp.join("app-state.json");
+        std::fs::write(
+            &app_state_path,
+            serde_json::to_string_pretty(&serde_json::json!({
+                "theme": "dark",
+                "llmConfig": {
+                    "provider": "openai",
+                    "model": "gpt-4o",
+                    "maxTokens": 4096,
+                    "apiKey": "sk-plaintext-leak",
+                    "accessToken": "tok-should-strip",
+                },
+                "providerConfigs": {
+                    "openai": { "apiKey": "enc::v1::cipher-payload" },
+                    "anthropic": { "apiKey": "vault::llm-key:providerConfigs:anthropic.apiKey" },
+                },
+                "nested": {
+                    "clientSecret": "sec-abc",
+                    "passphrase": "horse-battery-staple",
+                    "legacyEncRef": "enc::v1::unnamed-field",
+                    "legacyVaultRef": "vault::llm-key:unnamed",
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let save_path = tmp.join("sanitized.zip");
+
+        let export_res = do_export_backup(
+            ExportParams {
+                save_path: save_path.to_string_lossy().to_string(),
+                local_storage_data: serde_json::json!({
+                    "niko_buddy_fallback_fingerprint": "deadbeef",
+                    "niko-buddy:theme": "dark",
+                    "niko-buddy:cache": r#"{"apiKey":"sk-ls-leak","bearerToken":"bt-leak","ok":1}"#,
+                    "niko-buddy:vaultPtr": "vault::llm-key:ls",
+                }),
+                projects: vec![],
+            },
+            &app_state_path,
+            |_| {},
+        )
+        .expect("sanitized export should succeed");
+        assert!(export_res.success);
+
+        let mut archive = zip::ZipArchive::new(std::fs::File::open(&save_path).unwrap()).unwrap();
+        let mut exported_state = String::new();
+        archive
+            .by_name("global/app-state.json")
+            .unwrap()
+            .read_to_string(&mut exported_state)
+            .unwrap();
+        for forbidden in [
+            "sk-plaintext-leak",
+            "tok-should-strip",
+            "enc::v1::",
+            "vault::",
+            "apiKey",
+            "clientSecret",
+            "passphrase",
+            "accessToken",
+            "sec-abc",
+        ] {
+            assert!(
+                !exported_state.contains(forbidden),
+                "exported app-state must not contain `{forbidden}`: {exported_state}"
+            );
+        }
+        assert!(exported_state.contains("\"theme\": \"dark\""));
+        assert!(exported_state.contains("\"maxTokens\": 4096"));
+
+        let mut exported_ls = String::new();
+        archive
+            .by_name("global/local-storage.json")
+            .unwrap()
+            .read_to_string(&mut exported_ls)
+            .unwrap();
+        for forbidden in [
+            "niko_buddy_fallback_fingerprint",
+            "deadbeef",
+            "sk-ls-leak",
+            "bt-leak",
+            "vault::",
+        ] {
+            assert!(
+                !exported_ls.contains(forbidden),
+                "exported local-storage must not contain `{forbidden}`: {exported_ls}"
+            );
+        }
+        assert!(exported_ls.contains("niko-buddy:theme"));
+
+        // Corrupt app-state.json falls back cleanly to "{}" instead of dumping raw plaintext bytes.
+        let corrupt_zip = tmp.join("corrupt.zip");
+        std::fs::write(&app_state_path, "{ not valid json, apiKey: sk-raw-corrupt").unwrap();
+        let corrupt_res = do_export_backup(
+            ExportParams {
+                save_path: corrupt_zip.to_string_lossy().to_string(),
+                local_storage_data: serde_json::json!({}),
+                projects: vec![],
+            },
+            &app_state_path,
+            |_| {},
+        )
+        .expect("corrupt app-state fallback export should succeed");
+        assert!(!corrupt_res.warnings.is_empty());
+        let mut corrupt_archive =
+            zip::ZipArchive::new(std::fs::File::open(&corrupt_zip).unwrap()).unwrap();
+        let mut corrupt_state = String::new();
+        corrupt_archive
+            .by_name("global/app-state.json")
+            .unwrap()
+            .read_to_string(&mut corrupt_state)
+            .unwrap();
+        assert_eq!(corrupt_state, "{}");
+        assert!(!corrupt_state.contains("sk-raw-corrupt"));
+
+        // Sanitized zip still restores cleanly via do_import_backup.
+        let restore_dir = tmp.join("restore-dir");
+        let import_res = do_import_backup(
+            ImportParams {
+                zip_path: save_path.to_string_lossy().to_string(),
+                strategy: ImportStrategy::GlobalOnly,
+                projects: None,
+            },
+            &restore_dir,
+            |_| {},
+        )
+        .expect("restoring sanitized backup should succeed");
+        assert!(import_res.success);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

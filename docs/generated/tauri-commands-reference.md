@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
-> 生成时间：2026-12-04（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**170**（`generate_handler!` 块）；未注册声明（死命令）：**0**
+> 生成时间：2026-12-05（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
+> 注册数：**171**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（170）
+## 注册命令（171）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -60,6 +60,7 @@
 | `vault_get_secret` | credential_vault::api | ✓ |
 | `vault_has_secret` | credential_vault::api | ✓ |
 | `vault_put_secret` | credential_vault::api | ✓ |
+| `vault_status` | credential_vault::api | ✓ |
 | `get_device_fingerprint_cmd` | crypto | ✓ |
 | `cursor_cli_detect` | cursor_cli | ✓ |
 | `cursor_proxy_ensure` | cursor_cli | ✓ |

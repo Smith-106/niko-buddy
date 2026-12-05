@@ -261,6 +261,7 @@ pub fn run() {
             app_lock::api::app_lock_verify,
             app_lock::api::app_lock_state,
             credential_vault::api::vault_put_secret,
+            credential_vault::api::vault_status,
             mcp_server::mcp_server_start,
             mcp_server::mcp_server_stop,
             mcp_server::mcp_server_status,

@@ -15,7 +15,12 @@ import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
 // @/lib/novel barrel would pull the whole 145-module surface into that path.
 import { assertInvariantsNotDisabled, pickInvariantOverrides } from "@/lib/novel/kb-governance"
 import { createDirectory, readFile, writeFile, writeFileAtomic, fileExists } from "@/commands/fs"
-import { encryptApiKeysInObject, decryptApiKeysInObject, countApiKeyStatus } from "@/lib/crypto"
+import {
+  isOsVaultAvailable,
+  migrateConfigSecrets,
+  resolveApiKeysInObject,
+  sealApiKeysInObject,
+} from "@/lib/credential-ref-helpers"
 // F12：TTL sanitize 真源收敛到 stage-output-journal（与全局 setter 同一谓词，消灭双链不对称）。
 import { sanitizeJournalTtlMs } from "@/lib/novel/stage-output-journal"
 import { canonicalProjectPath, removeProjectFromRegistry } from "@/lib/project-identity"
@@ -72,13 +77,13 @@ const ACTIVE_PRESET_KEY = "activePresetId"
 
 export async function saveLlmConfig(config: LlmConfig): Promise<void> {
   const store = await getStore()
-  await store.set(LLM_CONFIG_KEY, await encryptApiKeysInObject(config))
+  await store.set(LLM_CONFIG_KEY, await sealApiKeysInObject(config, LLM_CONFIG_KEY))
 }
 
 export async function loadLlmConfig(): Promise<LlmConfig | null> {
   const store = await getStore()
   const raw = (await store.get<LlmConfig>(LLM_CONFIG_KEY)) ?? null
-  return raw === null ? null : await decryptApiKeysInObject(raw)
+  return raw === null ? null : await resolveApiKeysInObject(raw)
 }
 
 export async function saveAiChatModel(model: string): Promise<void> {
@@ -103,13 +108,13 @@ export async function loadDefaultLlmModel(): Promise<string | null> {
 
 export async function saveProviderConfigs(configs: ProviderConfigs): Promise<void> {
   const store = await getStore()
-  await store.set(PROVIDER_CONFIGS_KEY, await encryptApiKeysInObject(configs))
+  await store.set(PROVIDER_CONFIGS_KEY, await sealApiKeysInObject(configs, PROVIDER_CONFIGS_KEY))
 }
 
 export async function loadProviderConfigs(): Promise<ProviderConfigs | null> {
   const store = await getStore()
   const raw = (await store.get<ProviderConfigs>(PROVIDER_CONFIGS_KEY)) ?? null
-  return raw === null ? null : await decryptApiKeysInObject(raw)
+  return raw === null ? null : await resolveApiKeysInObject(raw)
 }
 
 export async function saveActivePresetId(id: string | null): Promise<void> {
@@ -126,39 +131,39 @@ const SEARCH_API_KEY = "searchApiConfig"
 
 export async function saveSearchApiConfig(config: SearchApiConfig): Promise<void> {
   const store = await getStore()
-  await store.set(SEARCH_API_KEY, await encryptApiKeysInObject(config))
+  await store.set(SEARCH_API_KEY, await sealApiKeysInObject(config, SEARCH_API_KEY))
 }
 
 export async function loadSearchApiConfig(): Promise<SearchApiConfig | null> {
   const store = await getStore()
   const raw = (await store.get<SearchApiConfig>(SEARCH_API_KEY)) ?? null
-  return raw === null ? null : await decryptApiKeysInObject(raw)
+  return raw === null ? null : await resolveApiKeysInObject(raw)
 }
 
 const EMBEDDING_KEY = "embeddingConfig"
 
 export async function saveEmbeddingConfig(config: EmbeddingConfig): Promise<void> {
   const store = await getStore()
-  await store.set(EMBEDDING_KEY, await encryptApiKeysInObject(config))
+  await store.set(EMBEDDING_KEY, await sealApiKeysInObject(config, EMBEDDING_KEY))
 }
 
 export async function loadEmbeddingConfig(): Promise<EmbeddingConfig | null> {
   const store = await getStore()
   const raw = (await store.get<EmbeddingConfig>(EMBEDDING_KEY)) ?? null
-  return raw === null ? null : await decryptApiKeysInObject(raw)
+  return raw === null ? null : await resolveApiKeysInObject(raw)
 }
 
 const MULTIMODAL_KEY = "multimodalConfig"
 
 export async function saveMultimodalConfig(config: MultimodalConfig): Promise<void> {
   const store = await getStore()
-  await store.set(MULTIMODAL_KEY, await encryptApiKeysInObject(config))
+  await store.set(MULTIMODAL_KEY, await sealApiKeysInObject(config, MULTIMODAL_KEY))
 }
 
 export async function loadMultimodalConfig(): Promise<MultimodalConfig | null> {
   const store = await getStore()
   const raw = (await store.get<MultimodalConfig>(MULTIMODAL_KEY)) ?? null
-  return raw === null ? null : await decryptApiKeysInObject(raw)
+  return raw === null ? null : await resolveApiKeysInObject(raw)
 }
 
 // IMPORTANT: Keep this key in sync with the Rust setup hook
@@ -637,14 +642,14 @@ async function loadRerankSecretFromStore(
     const projectConfigs = await store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY)
     const entry = projectConfigs?.[projectId]
     if (entry && Object.prototype.hasOwnProperty.call(entry, "apiKey") && entry.apiKey !== undefined) {
-      const decrypted = await decryptApiKeysInObject(entry)
+      const decrypted = await resolveApiKeysInObject(entry)
       projectSecret = nonEmptyApiKey(decrypted.apiKey)
     }
   }
   let globalSecret: string | undefined
   const globalConfig = await store.get<RerankConfig>(RERANK_CONFIG_KEY)
   if (globalConfig && Object.prototype.hasOwnProperty.call(globalConfig, "apiKey") && globalConfig.apiKey !== undefined) {
-    const decrypted = await decryptApiKeysInObject(globalConfig)
+    const decrypted = await resolveApiKeysInObject(globalConfig)
     globalSecret = nonEmptyApiKey(decrypted.apiKey)
   }
   return { projectSecret, globalSecret }
@@ -666,10 +671,14 @@ async function migrateLegacyRerankFile(input: {
   let storePersisted = Boolean(existingStoreKey) || !legacyFileKey
   if (needsStoreWrite && legacyFileKey) {
     try {
-      const encryptedEntry = await encryptApiKeysInObject({
-        ...decryptedFile,
-        apiKey: legacyFileKey,
-      } as RerankConfig)
+      const storeKey = projectId ? `${PROJECT_RERANK_CONFIG_KEY}.${projectId}` : RERANK_CONFIG_KEY
+      const encryptedEntry = await sealApiKeysInObject(
+        {
+          ...decryptedFile,
+          apiKey: legacyFileKey,
+        } as RerankConfig,
+        storeKey,
+      )
       if (projectId) {
         const existing = (await store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY)) ?? {}
         await store.set(PROJECT_RERANK_CONFIG_KEY, { ...existing, [projectId]: encryptedEntry })
@@ -694,13 +703,14 @@ async function migrateLegacyRerankFile(input: {
 
 export async function saveRerankConfig(config: RerankConfig, projectId?: string, projectPath?: string): Promise<void> {
   const store = await getStore()
-  const encrypted = await encryptApiKeysInObject(config)
+  const storeKey = projectId ? `${PROJECT_RERANK_CONFIG_KEY}.${projectId}` : RERANK_CONFIG_KEY
+  const sealed = await sealApiKeysInObject(config, storeKey)
   if (projectId) {
     const existing = (await store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY)) ?? {}
-    await store.set(PROJECT_RERANK_CONFIG_KEY, { ...existing, [projectId]: encrypted })
+    await store.set(PROJECT_RERANK_CONFIG_KEY, { ...existing, [projectId]: sealed })
   }
   if (!projectId && !projectPath) {
-    await store.set(RERANK_CONFIG_KEY, encrypted)
+    await store.set(RERANK_CONFIG_KEY, sealed)
   }
   if (projectPath) {
     try {
@@ -721,7 +731,7 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
         const raw = await readFile(filePath)
         const parsed = JSON.parse(raw) as Record<string, unknown>
         const hasLegacySecretKey = Object.keys(parsed).some((k) => /api[_-]?key/i.test(k))
-        const decryptedFile = await decryptApiKeysInObject(parsed)
+        const decryptedFile = await resolveApiKeysInObject(parsed)
         const storeSecret = await loadRerankSecretFromStore(store, projectId)
         const legacyFileKey = nonEmptyApiKey(decryptedFile.apiKey)
 
@@ -754,7 +764,7 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
     const projectConfigs = await store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY)
     if (projectConfigs && projectConfigs[projectId]) {
       const entry = projectConfigs[projectId]
-      const decryptedEntry = await decryptApiKeysInObject(entry)
+      const decryptedEntry = await resolveApiKeysInObject(entry)
       const projectKey = nonEmptyApiKey(decryptedEntry.apiKey)
       const fallbackSecret = projectKey ? undefined : (await loadRerankSecretFromStore(store)).globalSecret
       config = normalizeRerankConfig({
@@ -764,7 +774,7 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
     }
   }
   if (!config) {
-    config = normalizeRerankConfig(await decryptApiKeysInObject(await store.get<RerankConfig>(RERANK_CONFIG_KEY)))
+    config = normalizeRerankConfig(await resolveApiKeysInObject(await store.get<RerankConfig>(RERANK_CONFIG_KEY)))
   }
   if (config && projectPath) {
     try {
@@ -784,9 +794,11 @@ export async function loadRerankConfig(projectId?: string, projectPath?: string)
  * configs (every apiKey prefixed `enc::v1::`) short-circuit and are never re-written.
  */
 export async function migratePlaintextApiKeys(): Promise<void> {
-  // Inspect raw persisted values BEFORE any decryption so the guard is meaningful:
-  // load* decrypts back to plaintext in memory, which would always look like it needs migration.
+  // Inspect raw persisted values BEFORE resolution so plaintext and legacy `enc::v1::`
+  // entries migrate cleanly into OS vault pointers (`vault::llm-key:...`) when available,
+  // or into `enc::v1::` fallback otherwise. Already-vaulted entries short-circuit.
   const store = await getStore()
+  const vaultAvailable = await isOsVaultAvailable()
   const [
     rawLlm,
     rawProviders,
@@ -804,41 +816,38 @@ export async function migratePlaintextApiKeys(): Promise<void> {
     store.get<RerankConfig>(RERANK_CONFIG_KEY),
     store.get<Record<string, RerankConfig>>(PROJECT_RERANK_CONFIG_KEY),
   ])
-  const rawConfigs = [
-    rawLlm,
-    rawProviders,
-    rawSearch,
-    rawEmbedding,
-    rawMultimodal,
-    rawRerank,
-    rawProjectReranks,
+
+  const scalarEntries: Array<[string, unknown]> = [
+    [LLM_CONFIG_KEY, rawLlm],
+    [PROVIDER_CONFIGS_KEY, rawProviders],
+    [SEARCH_API_KEY, rawSearch],
+    [EMBEDDING_KEY, rawEmbedding],
+    [MULTIMODAL_KEY, rawMultimodal],
+    [RERANK_CONFIG_KEY, rawRerank],
   ]
-  const needsMigration = rawConfigs.some((c) => c && countApiKeyStatus(c).plaintext > 0)
-  if (!needsMigration) return
 
-  const llm = rawLlm ? await loadLlmConfig() : null
-  const providers = rawProviders ? await loadProviderConfigs() : null
-  const search = rawSearch ? await loadSearchApiConfig() : null
-  const embedding = rawEmbedding ? await loadEmbeddingConfig() : null
-  const multimodal = rawMultimodal ? await loadMultimodalConfig() : null
-
-  if (llm) await saveLlmConfig(llm)
-  if (providers) await saveProviderConfigs(providers)
-  if (search) await saveSearchApiConfig(search)
-  if (embedding) await saveEmbeddingConfig(embedding)
-  if (multimodal) await saveMultimodalConfig(multimodal)
-
-  if (rawRerank && countApiKeyStatus(rawRerank).plaintext > 0) {
-    await store.set(RERANK_CONFIG_KEY, await encryptApiKeysInObject(rawRerank))
+  for (const [key, raw] of scalarEntries) {
+    if (!raw) continue
+    const migrated = await migrateConfigSecrets(raw, key, vaultAvailable)
+    if (migrated.changed) {
+      await store.set(key, migrated.value)
+    }
   }
-  if (rawProjectReranks && countApiKeyStatus(rawProjectReranks).plaintext > 0) {
+
+  if (rawProjectReranks) {
     const nextProjectReranks: Record<string, RerankConfig> = { ...rawProjectReranks }
+    let projectChanged = false
     for (const [pid, cfg] of Object.entries(rawProjectReranks)) {
-      if (cfg && countApiKeyStatus(cfg).plaintext > 0) {
-        nextProjectReranks[pid] = await encryptApiKeysInObject(cfg)
+      if (!cfg) continue
+      const migrated = await migrateConfigSecrets(cfg, `${PROJECT_RERANK_CONFIG_KEY}.${pid}`, vaultAvailable)
+      if (migrated.changed) {
+        nextProjectReranks[pid] = migrated.value
+        projectChanged = true
       }
     }
-    await store.set(PROJECT_RERANK_CONFIG_KEY, nextProjectReranks)
+    if (projectChanged) {
+      await store.set(PROJECT_RERANK_CONFIG_KEY, nextProjectReranks)
+    }
   }
 }
 

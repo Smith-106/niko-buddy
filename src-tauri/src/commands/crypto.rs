@@ -11,15 +11,15 @@
 //! (C-011 credential landing zone): the OS keyring account is namespaced by the
 //! fingerprint prefix so an entry written on one machine is invisible on another.
 //!
-//! ## Security Contract & Read-Only Boundary
-//! - [`get_device_fingerprint`] is strictly a **machine-binding identifier** retained
-//!   for backward compatibility with existing locally-encrypted frontend settings.
+//! ## Security Contract & Read-Only Legacy Boundary
+//! - [`get_device_fingerprint`] is strictly a **legacy decryption compatibility / Web fallback
+//!   machine-binding identifier** retained so existing `enc::v1::` records remain readable during
+//!   migration or when the OS credential vault is unavailable (e.g., Web build).
 //! - Its derivation formula (`qmai::{hostname}::{username}::{os_id}::device-key-v1`)
-//!   is low-entropy by design and **must not** be used as a substitute for high-entropy
-//!   cryptographic keys or standalone password/passphrase hashing.
-//! - All new credential storage must use the OS keyring (`credential_vault` or
-//!   `commands::secret_store`), and app-lock passphrase verification must use the
-//!   salted PBKDF2-HMAC-SHA256 v2 scheme in `app_lock`.
+//!   is low-entropy by design and **must not** be used for primary desktop secret storage
+//!   or standalone password/passphrase hashing.
+//! - Primary desktop credential storage MUST use the OS keyring (`credential_vault`), and
+//!   app-lock passphrase verification must use the salted PBKDF2-HMAC-SHA256 v2 scheme in `app_lock`.
 
 use sha2::{Digest, Sha256};
 
@@ -59,12 +59,10 @@ pub(crate) fn get_device_fingerprint() -> String {
 
 // ── Tauri commands ─────────────────────────────────────────────────────────
 
-/// Return the 64-character hex-encoded device fingerprint.
+/// Return the 64-character hex-encoded legacy device fingerprint.
 ///
-/// The frontend calls this once at startup to derive an AES-256 key that
-/// encrypts locally-stored API keys, binding them to the current machine.
-/// Read-only compatibility boundary: do not repurpose for new password hashing
-/// or credential storage (use `credential_vault` / `app_lock` v2 instead).
+/// Read-only legacy decryption compatibility / Web fallback boundary only: desktop primary API
+/// key storage uses `credential_vault`, and app-lock uses `app_lock` v2 PBKDF2-HMAC-SHA256.
 #[tauri::command]
 pub async fn get_device_fingerprint_cmd() -> Result<String, String> {
     crate::panic_guard::run_guarded(

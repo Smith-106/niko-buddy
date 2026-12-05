@@ -129,8 +129,16 @@ pub fn __set_test_backend(backend: Option<BackendHandle>) {
     }) = backend;
 }
 
-/// OS 凭据库当前是否可用。`false` 时调用方 MUST 关闭依赖凭据的功能（禁止明文回退）。
+/// OS 凭据库当前是否可用。`false` 时调用方 MUST 走设备绑定降级或关闭依赖凭据的功能（禁止明文回退）。
 pub fn vault_available() -> bool {
+    #[cfg(test)]
+    if TEST_BACKEND
+        .lock()
+        .map(|guard| guard.is_some())
+        .unwrap_or(false)
+    {
+        return true;
+    }
     keyring::Entry::store_status().is_ok()
 }
 
@@ -167,9 +175,13 @@ pub fn vault_put_secret(key: String, secret: String) -> Result<String, String> {
 /// 系统保留凭据命名空间前缀（SEC-2）：禁止 WebView IPC 读写，仅限后端内部 Rust 调用访问。
 pub const WEBVIEW_RESERVED_PREFIXES: &[&str] = &["mcp-server:", "applock:", "mcp-remote:", "mcp:"];
 
-/// 校验来自 WebView IPC 的凭据键是否触及系统保留命名空间。
+/// WebView IPC 显式白名单前缀（P0-1）：仅允许前端读写特定命名空间的凭据，默认 fail-closed 拒绝其余键。
+pub const WEBVIEW_ALLOWED_PREFIXES: &[&str] = &["llm-key:"];
+
+/// 校验来自 WebView IPC 的凭据键：先拦截系统保留命名空间，再强制命中 `WEBVIEW_ALLOWED_PREFIXES` 白名单。
 pub fn validate_webview_vault_key(key: &str) -> Result<(), String> {
-    let normalized = key.trim().to_ascii_lowercase();
+    let trimmed = key.trim();
+    let normalized = trimmed.to_ascii_lowercase();
     let effective = normalized
         .strip_prefix("niko-buddy:")
         .unwrap_or(&normalized);
@@ -180,6 +192,14 @@ pub fn validate_webview_vault_key(key: &str) -> Result<(), String> {
                 "[credential_vault] Access denied: vault key namespace '{prefix}' is reserved for internal backend use"
             ));
         }
+    }
+    let allowed = WEBVIEW_ALLOWED_PREFIXES
+        .iter()
+        .any(|prefix| effective.starts_with(prefix) && effective.len() > prefix.len());
+    if !allowed {
+        return Err(format!(
+            "[credential_vault] Access denied: vault key '{trimmed}' is not in WebView allowlist"
+        ));
     }
     Ok(())
 }
@@ -236,6 +256,15 @@ pub mod api {
         })
         .await
         .map_err(|e| format!("vault_has_secret blocking task join error: {e}"))?
+    }
+
+    #[tauri::command]
+    pub async fn vault_status() -> Result<bool, String> {
+        tauri::async_runtime::spawn_blocking(|| {
+            run_guarded("vault_status", || Ok(super::vault_available()))
+        })
+        .await
+        .map_err(|e| format!("vault_status blocking task join error: {e}"))?
     }
 
     #[tauri::command]
@@ -456,6 +485,11 @@ mod vault {
             "niko-buddy:applock:passphrase",
             "niko-buddy:mcp-remote:demo",
             "niko-buddy:mcp:github",
+            // Non-allowlist prefixes must also fail closed after switching to allowlist validation.
+            "provider:openai",
+            "arbitrary-key",
+            "llm-key:",
+            "  unknown:bar ",
         ] {
             assert!(
                 validate_webview_vault_key(blocked_key).is_err(),
@@ -501,21 +535,22 @@ mod vault {
             Some("internal-mcp-github-pat")
         );
 
-        // Non-reserved provider keys continue working over WebView API.
-        api::vault_put_secret("provider:openai".to_string(), "sk-test-123".to_string())
+        // Allowlisted `llm-key:` keys work cleanly over WebView API and vault_status reports true.
+        assert!(api::vault_status().await.unwrap());
+        api::vault_put_secret("llm-key:provider:openai".to_string(), "sk-test-123".to_string())
             .await
-            .expect("provider key allowed over WebView");
-        assert!(api::vault_has_secret("provider:openai".to_string())
+            .expect("llm-key prefix allowed over WebView");
+        assert!(api::vault_has_secret("llm-key:provider:openai".to_string())
             .await
             .unwrap());
         assert_eq!(
-            api::vault_get_secret("provider:openai".to_string())
+            api::vault_get_secret("llm-key:provider:openai".to_string())
                 .await
                 .unwrap()
                 .as_deref(),
             Some("sk-test-123")
         );
-        assert!(api::vault_delete_secret("provider:openai".to_string())
+        assert!(api::vault_delete_secret("llm-key:provider:openai".to_string())
             .await
             .unwrap());
     }

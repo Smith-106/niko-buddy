@@ -15,6 +15,7 @@ import { isTauri } from "@/lib/platform"
 import { bytesToHex, safeStorageGet, toErrorMessage } from "@/lib/utils"
 
 const ENCRYPTED_PREFIX = "enc::v1::"
+export const VAULT_REF_PREFIX = "vault::"
 
 // Cache derived key to avoid repeated expensive operations
 let cachedKey: CryptoKey | null = null
@@ -96,9 +97,15 @@ export function isEncrypted(value: string): boolean {
 }
 
 /**
- * Encrypt a plaintext string using device-bound AES-256-GCM.
- * @param plaintext The text to encrypt
- * @returns Encrypted string with prefix (or original if empty/already encrypted)
+ * Check if a stored value is an OS credential vault indirection pointer (`vault::<key>`).
+ */
+export function isVaultRef(value: string): boolean {
+  return typeof value === "string" && value.startsWith(VAULT_REF_PREFIX)
+}
+
+/**
+ * @deprecated Legacy device-bound AES-256-GCM helper kept for Web fallback and decrypting
+ * pre-vault `enc::v1::` secrets; desktop primary persistence uses `sealApiKeysInObject`.
  */
 export async function encryptString(plaintext: string): Promise<string> {
   if (!plaintext) return plaintext
@@ -193,9 +200,13 @@ export async function safeDecryptApiKey(ciphertext: string): Promise<string> {
 
 const API_KEY_FIELD_PATTERN = /api[_-]?key/i
 
+export function isApiKeyField(key: string): boolean {
+  return API_KEY_FIELD_PATTERN.test(key)
+}
+
 /**
- * Recursively encrypt all API key fields in an object tree.
- * Matches field names: apiKey, api_key, api-key, API_KEY, etc.
+ * @deprecated Legacy recursive AES-256-GCM helper retained for Web fallback compatibility.
+ * Desktop persistence should use `sealApiKeysInObject` in `@/lib/credential-ref-helpers`.
  */
 export async function encryptApiKeysInObject<T = unknown>(obj: T): Promise<T> {
   if (obj === null || obj === undefined) return obj
@@ -221,7 +232,8 @@ export async function encryptApiKeysInObject<T = unknown>(obj: T): Promise<T> {
 }
 
 /**
- * Recursively decrypt all API key fields in an object tree.
+ * @deprecated Legacy recursive AES-256-GCM decryption helper retained for `enc::v1::` compatibility.
+ * Prefer `resolveApiKeysInObject` in `@/lib/credential-ref-helpers` which handles both `vault::` and `enc::v1::`.
  */
 export async function decryptApiKeysInObject<T = unknown>(obj: T): Promise<T> {
   if (obj === null || obj === undefined) return obj
@@ -271,7 +283,7 @@ export function countApiKeyStatus(obj: unknown): { total: number; encrypted: num
       if (API_KEY_FIELD_PATTERN.test(key) && typeof val === "string") {
         if (val) {
           total++
-          if (isEncrypted(val)) {
+          if (isEncrypted(val) || isVaultRef(val)) {
             encrypted++
           } else {
             plaintext++
