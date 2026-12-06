@@ -59,14 +59,14 @@ use super::store_merge::merge_canon_entity;
 pub use super::store_migrate::{CompactionReport, DiskUsage};
 
 use crate::canon::bitemporal::{filter_edges_bitemporal, BitemporalFilter};
-#[cfg(test)]
-use crate::canon::types::{plan_migration, EdgeKind};
 use crate::canon::types::{
     self as canon_types, CanonEdge, CanonEdgeFilter, CanonEntity, CanonEpisode, CanonEvent,
     ConflictClass, SchemaManifest, SchemaVersion, SupersedeRequest, SupersedeResult,
     CANON_TABLE_EDGES, CANON_TABLE_ENTITIES, CANON_TABLE_EPISODES, CANON_TABLE_EVENTS,
     CANON_TABLE_META, CURRENT_SCHEMA_VERSION,
 };
+#[cfg(test)]
+use crate::canon::types::{plan_migration, EdgeKind};
 
 // ──────────────────────────────────────────────────────────────────────────
 // LanceDB IO 层：CanonStore
@@ -87,7 +87,6 @@ fn now_unix_secs() -> i64 {
 const DEFAULT_COMPACTION_THRESHOLD: u64 = 100;
 /// 默认保留的 manifest 版本数（prune 时保留最新 K 个）。
 const DEFAULT_RETAIN_VERSIONS: u64 = 5;
-
 
 /// LanceDB 支持的 canon 存储。每项目一库（`<project>/.niko-buddy/lancedb`）。
 pub struct CanonStore {
@@ -207,7 +206,6 @@ pub(crate) fn invalidate_canon_store_cache(project_path: &str) {
 }
 
 const UPSERT_CHUNK_SIZE: usize = 200;
-
 
 impl CanonStore {
     /// 打开/初始化 canon 库但不自动执行 schema 迁移（供显式迁移/回滚路径与测试使用）。
@@ -398,7 +396,10 @@ impl CanonStore {
         Ok(None)
     }
 
-    pub(super) async fn save_manifest(db: &lancedb::Connection, m: &SchemaManifest) -> Result<(), String> {
+    pub(super) async fn save_manifest(
+        db: &lancedb::Connection,
+        m: &SchemaManifest,
+    ) -> Result<(), String> {
         let json = serde_json::to_string(m).map_err(|e| format!("serde manifest: {e}"))?;
         // delete-then-insert（幂等替换 key 行）
         let table = db
@@ -782,7 +783,9 @@ impl CanonStore {
             if !ids.is_empty() {
                 let in_list: Vec<String> = ids.iter().map(|id| sql_str(id)).collect();
                 let joined = in_list.join(", ");
-                clauses.push(format!("(source_id IN ({joined}) OR target_id IN ({joined}))"));
+                clauses.push(format!(
+                    "(source_id IN ({joined}) OR target_id IN ({joined}))"
+                ));
             }
         }
         if let Some(ch) = filter.valid_at_chapter {
@@ -994,7 +997,6 @@ impl CanonStore {
         };
         Ok((page, total))
     }
-
 }
 
 async fn ensure_table(
@@ -3319,7 +3321,8 @@ mod tests {
         e_open.invalid_at = None;
         e_open.created_at = Some(1000);
 
-        let mut e_window = CanonEdge::new("e-win", "villain", "hero", "opposes", EdgeKind::WorldFact);
+        let mut e_window =
+            CanonEdge::new("e-win", "villain", "hero", "opposes", EdgeKind::WorldFact);
         e_window.valid_at = Some(2);
         e_window.invalid_at = Some(5);
         e_window.created_at = Some(1000);
@@ -3353,7 +3356,10 @@ mod tests {
             ..Default::default()
         };
         let got_5 = store.query_edges(&at_5).await.unwrap();
-        assert_eq!(got_5.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["e-open"]);
+        assert_eq!(
+            got_5.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            vec!["e-open"]
+        );
         assert_eq!(got_5, at_5.select(&all));
 
         let with_inv = CanonEdgeFilter {
@@ -3364,7 +3370,10 @@ mod tests {
             ..Default::default()
         };
         let got_inv = store.query_edges(&with_inv).await.unwrap();
-        assert_eq!(got_inv.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["e-win"]);
+        assert_eq!(
+            got_inv.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(),
+            vec!["e-win"]
+        );
         assert_eq!(got_inv, with_inv.select(&all));
     }
 

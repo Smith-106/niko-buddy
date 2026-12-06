@@ -878,12 +878,8 @@ async fn acquire_prompt_context(
     let conn = guard
         .as_ref()
         .ok_or_else(|| "Antigravity ACP is not connected".to_string())?;
-    let slot_sess = resolve_live_slot_for_command(
-        &conn.slots,
-        target_slot,
-        sid,
-        Some(target_slot.as_str()),
-    )?;
+    let slot_sess =
+        resolve_live_slot_for_command(&conn.slots, target_slot, sid, Some(target_slot.as_str()))?;
     if SlotResetGuard::is_resetting(&conn.resetting_slots, target_slot) {
         return Err(format!(
             "Cannot send prompt while ACP slot `{}` is resetting its session; wait for completion first",
@@ -1018,10 +1014,8 @@ async fn refresh_stale_mcp_binding_if_needed<M: McpAttachmentSource>(
     }
 
     let recheck_binding = mcp_source.running_binding_fingerprint().await;
-    let (still_stale, still_reason) = compute_local_mcp_staleness(
-        plan.attached_mcp_binding.as_ref(),
-        recheck_binding.as_ref(),
-    );
+    let (still_stale, still_reason) =
+        compute_local_mcp_staleness(plan.attached_mcp_binding.as_ref(), recheck_binding.as_ref());
     if still_stale {
         let effective_reason = still_reason.unwrap_or(reason);
         let msg = format!(

@@ -605,7 +605,11 @@ pub(crate) fn parse_headless_json_envelope(
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .unwrap_or(if input.exit_success { "SUCCESS" } else { "ERROR" })
+            .unwrap_or(if input.exit_success {
+                "SUCCESS"
+            } else {
+                "ERROR"
+            })
             .to_string();
         let response = redact_sensitive_text(envelope.response.as_deref().unwrap_or(""));
         let envelope_error = envelope
@@ -614,8 +618,9 @@ pub(crate) fn parse_headless_json_envelope(
             .map(str::trim)
             .filter(|s| !s.is_empty())
             .map(redact_sensitive_text);
-        let ok =
-            input.exit_success && status.eq_ignore_ascii_case("SUCCESS") && envelope_error.is_none();
+        let ok = input.exit_success
+            && status.eq_ignore_ascii_case("SUCCESS")
+            && envelope_error.is_none();
         let error = if ok {
             None
         } else {

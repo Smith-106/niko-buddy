@@ -11,8 +11,9 @@ use std::path::Path;
 use crate::canon::write_authority::{classify_target, WriteDecision, WriteSource, WriteTarget};
 
 use super::skill_bundle_installed::{
-    assert_no_symlink_in_path_ancestors, display_posix, paths_overlap, read_verified_review_receipt,
-    validate_clean_abs_path, verify_installed_bundle_dir, VerifiedInstalledBundle,
+    assert_no_symlink_in_path_ancestors, display_posix, paths_overlap,
+    read_verified_review_receipt, validate_clean_abs_path, verify_installed_bundle_dir,
+    VerifiedInstalledBundle,
 };
 use super::skill_bundle_io::{remove_quietly, unique_suffix, write_entries_to};
 use super::skill_bundle_manifest::{

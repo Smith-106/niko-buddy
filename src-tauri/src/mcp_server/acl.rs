@@ -16,16 +16,16 @@ pub fn restrict_file_to_current_user(path: &Path) -> Result<(), String> {
 #[cfg(windows)]
 pub fn restrict_file_to_current_user(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
+    use windows::core::{BOOL, PCWSTR};
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1, SE_FILE_OBJECT,
-        SetNamedSecurityInfoW,
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SetNamedSecurityInfoW,
+        SDDL_REVISION_1, SE_FILE_OBJECT,
     };
     use windows::Win32::Security::{
-        ACL, DACL_SECURITY_INFORMATION, GetSecurityDescriptorDacl,
+        GetSecurityDescriptorDacl, ACL, DACL_SECURITY_INFORMATION,
         PROTECTED_DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR,
     };
-    use windows::core::{BOOL, PCWSTR};
 
     let sid = current_user_sid_string()?;
     let sddl = format!("D:P(A;;FA;;;{sid})(A;;FA;;;SY)");
@@ -48,10 +48,8 @@ pub fn restrict_file_to_current_user(path: &Path) -> Result<(), String> {
     let mut p_dacl: *mut ACL = std::ptr::null_mut();
     let mut dacl_defaulted = BOOL(0);
     // SAFETY: `sd` 为刚转换得到的有效自相对安全描述符，输出指针均为有效栈变量。
-    unsafe {
-        GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut p_dacl, &mut dacl_defaulted)
-    }
-    .map_err(|e| format!("GetSecurityDescriptorDacl failed: {e}"))?;
+    unsafe { GetSecurityDescriptorDacl(sd, &mut dacl_present, &mut p_dacl, &mut dacl_defaulted) }
+        .map_err(|e| format!("GetSecurityDescriptorDacl failed: {e}"))?;
     if !dacl_present.as_bool() || p_dacl.is_null() {
         return Err("Constructed security descriptor does not contain a DACL".to_string());
     }
@@ -118,11 +116,11 @@ impl Drop for OwnedLocalAlloc {
 
 #[cfg(windows)]
 fn current_user_sid_string() -> Result<String, String> {
+    use windows::core::PWSTR;
     use windows::Win32::Foundation::HANDLE;
     use windows::Win32::Security::Authorization::ConvertSidToStringSidW;
-    use windows::Win32::Security::{GetTokenInformation, TOKEN_QUERY, TOKEN_USER, TokenUser};
+    use windows::Win32::Security::{GetTokenInformation, TokenUser, TOKEN_QUERY, TOKEN_USER};
     use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
-    use windows::core::PWSTR;
 
     let mut raw_token = HANDLE::default();
     // SAFETY: 获取当前进程查询权限令牌并移交 RAII `OwnedHandle` 管理。
@@ -170,14 +168,13 @@ fn current_user_sid_string() -> Result<String, String> {
 mod tests {
     use super::*;
     use std::os::windows::ffi::OsStrExt;
+    use windows::core::PCWSTR;
     use windows::Win32::Foundation::ERROR_SUCCESS;
     use windows::Win32::Security::Authorization::{GetNamedSecurityInfoW, SE_FILE_OBJECT};
     use windows::Win32::Security::{
-        ACL, ACL_SIZE_INFORMATION, AclSizeInformation, DACL_SECURITY_INFORMATION,
-        GetAclInformation, GetSecurityDescriptorControl, PSECURITY_DESCRIPTOR,
-        SE_DACL_PROTECTED,
+        AclSizeInformation, GetAclInformation, GetSecurityDescriptorControl, ACL,
+        ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, SE_DACL_PROTECTED,
     };
-    use windows::core::PCWSTR;
 
     #[test]
     fn restrict_file_to_current_user_sets_protected_two_ace_dacl() {

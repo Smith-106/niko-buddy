@@ -190,7 +190,9 @@ fn cleanup_on_exit(app: &tauri::AppHandle) {
     if let Some(claude) = app.try_state::<commands::claude_cli::ClaudeCliState>() {
         claude.stop_sync();
     }
-    if let Some(subagent) = app.try_state::<commands::antigravity_subagent::AntigravitySubagentState>() {
+    if let Some(subagent) =
+        app.try_state::<commands::antigravity_subagent::AntigravitySubagentState>()
+    {
         subagent.stop_sync();
     }
     if let Some(codex) = app.try_state::<commands::codex_cli::CodexCliState>() {
@@ -223,7 +225,10 @@ fn show_startup_error_box(msg: &str) {
         ) -> i32;
     }
     fn to_wide(s: &str) -> Vec<u16> {
-        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        OsStr::new(s)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
     }
     let text = to_wide(msg);
     let caption = to_wide("启动错误");
@@ -290,7 +295,8 @@ fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
 pub fn run() {
     // G-5 / TASK-002 fail-loud 自检：写入权限矩阵的硬规则必须在启动时成立。
     // 真源边界错配属「静默数据损坏」级缺陷，不容降级运行。
-    canon::write_authority::assert_hard_rules().unwrap_or_else(|v| panic!("[write_authority] hard rule violation at startup: {v}"));
+    canon::write_authority::assert_hard_rules()
+        .unwrap_or_else(|v| panic!("[write_authority] hard rule violation at startup: {v}"));
     let builder = register_core_plugins(tauri::Builder::default());
 
     // MCP Bridge（受控测试控制面）：经 WebSocket 9223 暴露 webview 控制+IPC monitor,
@@ -332,7 +338,8 @@ pub fn run() {
             batch_replace::api::batch_replace_preview,
             pdf_export::api::export_pdf,
             batch_replace::api::batch_replace_apply,
-            mcp_remote::api::mcp_transport_get_mode, mcp_remote::api::mcp_transport_set_mode,
+            mcp_remote::api::mcp_transport_get_mode,
+            mcp_remote::api::mcp_transport_set_mode,
             mcp_remote::api::mcp_remote_connect,
             mcp_remote::api::mcp_remote_request,
             mcp_remote::api::mcp_remote_close,

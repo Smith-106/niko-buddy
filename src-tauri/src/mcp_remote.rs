@@ -162,7 +162,9 @@ fn parse_remote_host(url: &reqwest::Url) -> Result<RemoteHost, McpError> {
         .host_str()
         .map(str::trim)
         .filter(|h| !h.is_empty())
-        .ok_or_else(|| McpError::Transport("remote endpoint must have a non-empty host".to_string()))?;
+        .ok_or_else(|| {
+            McpError::Transport("remote endpoint must have a non-empty host".to_string())
+        })?;
     let trimmed = raw_host.trim_end_matches('.');
     if trimmed.is_empty() {
         return Err(McpError::Transport(
@@ -175,7 +177,9 @@ fn parse_remote_host(url: &reqwest::Url) -> Result<RemoteHost, McpError> {
     if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
         let without_zone = inner.split('%').next().unwrap_or(inner);
         let v6 = without_zone.parse::<Ipv6Addr>().map_err(|_| {
-            McpError::Transport(format!("remote endpoint has malformed IPv6 host: {raw_host}"))
+            McpError::Transport(format!(
+                "remote endpoint has malformed IPv6 host: {raw_host}"
+            ))
         })?;
         return Ok(RemoteHost::Ip(IpAddr::V6(v6)));
     }
@@ -200,7 +204,10 @@ fn validate_remote_endpoint(raw: &str) -> Result<String, McpError> {
     validate_remote_endpoint_with_policy(raw, false)
 }
 
-fn validate_remote_endpoint_with_policy(raw: &str, allow_loopback: bool) -> Result<String, McpError> {
+fn validate_remote_endpoint_with_policy(
+    raw: &str,
+    allow_loopback: bool,
+) -> Result<String, McpError> {
     if raw.is_empty() {
         return Err(McpError::NotConnected(
             "no remote endpoint configured for this server (set NB_MCP_ENDPOINT)".to_string(),
@@ -1896,8 +1903,11 @@ mod mcp {
         );
 
         let config_path = crate::mcp_transport::transport_config_path(&root);
-        std::fs::write(&config_path, "{\"transport\":\"http\",\"allow_http\":false}")
-            .expect("write revoked opt-in config");
+        std::fs::write(
+            &config_path,
+            "{\"transport\":\"http\",\"allow_http\":false}",
+        )
+        .expect("write revoked opt-in config");
         let revoked = mcp_remote_request(&root, "srv-sse", "{}")
             .expect_err("revoking allow_http must block override session");
         assert!(

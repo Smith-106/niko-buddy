@@ -1,9 +1,9 @@
 //! Antigravity `mcp_config.json` 原子写入与 Token 轮换同步辅助模块。
 
-use serde_json::{Value, json};
+use serde_json::{json, Value};
 use std::path::Path;
 
-use super::{AntigravityMcpConfigWriteResult, acl, build_token_status, session};
+use super::{acl, build_token_status, session, AntigravityMcpConfigWriteResult};
 
 /// 原子更新 Antigravity `mcp_config.json`（保留其余 top-level 键与其它 `mcpServers` 条目）。
 pub fn write_antigravity_mcp_config_to_path(

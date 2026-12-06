@@ -54,30 +54,20 @@ use crate::mcp_server::McpServerHandle;
 // Re-export crate-internal & runtime surface so internal callers (`lib.rs`,
 // `antigravity_acp_resilience.rs`, `antigravity_subagent.rs`, `writer_plugin.rs`)
 // preserve zero import changes after modular decomposition.
+pub(crate) use super::antigravity_acp_protocol::{
+    clean_display_path, detect_parent_code_repo_warning, merge_loopback_no_proxy,
+};
+pub(crate) use super::antigravity_acp_sanitize::redact_sensitive_text;
 pub(crate) use super::antigravity_acp_types::{
     AcpPromptResult, AcpRoleSlot, AcpSessionResult, AcpStatusSnapshot, AntigravityAcpState,
 };
 #[cfg(test)]
 use super::antigravity_acp_types::{AcpRpcError, DEFAULT_ACP_SLOT};
-pub(crate) use super::antigravity_acp_protocol::{
-    clean_display_path, detect_parent_code_repo_warning, merge_loopback_no_proxy,
-};
-pub(crate) use super::antigravity_acp_sanitize::redact_sensitive_text;
 
 #[cfg(test)]
-use std::collections::{HashMap, HashSet, VecDeque};
-#[cfg(test)]
-use std::future::Future;
-#[cfg(test)]
-use std::pin::Pin;
-#[cfg(test)]
-use std::sync::atomic::{AtomicBool, AtomicU64};
-#[cfg(test)]
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-#[cfg(test)]
-use tokio::sync::{oneshot, Mutex};
-#[cfg(test)]
 use super::antigravity_acp_resilience::clear_slot_exit_guard_if_epoch as clear_exit_guard_if_epoch;
+#[cfg(test)]
+use super::local_cli_config::ensure_cli_workspace_dir;
 #[cfg(test)]
 use super::process_tree::{self, ProcessTree};
 #[cfg(test)]
@@ -90,7 +80,17 @@ use crate::mcp_server::session::SessionScope;
 #[cfg(test)]
 use crate::mcp_server::{LocalMcpBinding, ToolProfile};
 #[cfg(test)]
-use super::local_cli_config::ensure_cli_workspace_dir;
+use std::collections::{HashMap, HashSet, VecDeque};
+#[cfg(test)]
+use std::future::Future;
+#[cfg(test)]
+use std::pin::Pin;
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, AtomicU64};
+#[cfg(test)]
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+#[cfg(test)]
+use tokio::sync::{oneshot, Mutex};
 
 #[tauri::command]
 pub async fn antigravity_acp_status(
@@ -116,24 +116,29 @@ pub async fn antigravity_acp_connect(
     crate::panic_guard::run_guarded_async("antigravity_acp_connect", async move {
         crate::app_lock::require_unlocked_async().await?;
         let target_slot = resolve_acp_slot(slot.as_deref(), AcpRoleSlot::Writer)?;
-    let http_mcp = enable_http_mcp.unwrap_or(false);
-    if let Some(trimmed_cwd) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        crate::fs_scope::assert_path(Path::new(trimmed_cwd), crate::fs_scope::Access::Read)?;
-    }
-    let effective_cwd = resolve_spawn_cwd(cwd.as_deref())?;
+        let http_mcp = enable_http_mcp.unwrap_or(false);
+        if let Some(trimmed_cwd) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            crate::fs_scope::assert_path(Path::new(trimmed_cwd), crate::fs_scope::Access::Read)?;
+        }
+        let effective_cwd = resolve_spawn_cwd(cwd.as_deref())?;
 
-    let (effective_cwd_str, parent_code_repo_warning) =
-        spawn_and_initialize_slot_connection(&app, &state, target_slot, &effective_cwd, http_mcp)
-            .await?;
+        let (effective_cwd_str, parent_code_repo_warning) = spawn_and_initialize_slot_connection(
+            &app,
+            &state,
+            target_slot,
+            &effective_cwd,
+            http_mcp,
+        )
+        .await?;
 
-    state.set_active_slot(target_slot);
-    state
-        .pool
-        .set_logical_connect_config(Some(LogicalConnectConfig {
-            connect_cwd: Some(effective_cwd_str),
-            connect_parent_code_repo_warning: parent_code_repo_warning,
-            http_mcp_enabled: http_mcp,
-        }));
+        state.set_active_slot(target_slot);
+        state
+            .pool
+            .set_logical_connect_config(Some(LogicalConnectConfig {
+                connect_cwd: Some(effective_cwd_str),
+                connect_parent_code_repo_warning: parent_code_repo_warning,
+                http_mcp_enabled: http_mcp,
+            }));
 
         Ok(status_snapshot_from_state(&state, None).await)
     })
@@ -168,57 +173,57 @@ pub async fn antigravity_acp_authenticate(
     crate::panic_guard::run_guarded_async("antigravity_acp_authenticate", async move {
         crate::app_lock::require_unlocked_async().await?;
         let trimmed = method_id.trim().to_string();
-    if trimmed.is_empty() {
-        return Err("Authentication methodId cannot be empty".to_string());
-    }
+        if trimmed.is_empty() {
+            return Err("Authentication methodId cannot be empty".to_string());
+        }
 
-    let explicit_slot = resolve_explicit_writer_slot(slot.as_deref())?;
+        let explicit_slot = resolve_explicit_writer_slot(slot.as_deref())?;
 
-    let candidate_slots: Vec<AcpRoleSlot> = if let Some(s) = explicit_slot {
-        vec![s]
-    } else {
-        let active = state.active_slot();
-        let mut order = vec![active];
-        for s in AcpRoleSlot::ALL {
-            if s != active {
-                order.push(s);
+        let candidate_slots: Vec<AcpRoleSlot> = if let Some(s) = explicit_slot {
+            vec![s]
+        } else {
+            let active = state.active_slot();
+            let mut order = vec![active];
+            for s in AcpRoleSlot::ALL {
+                if s != active {
+                    order.push(s);
+                }
+            }
+            order
+        };
+
+        let mut rpc_target = None;
+        for s in candidate_slots {
+            let guard = state.slot_container(s).conn.lock().await;
+            if let Some(conn) = guard.as_ref() {
+                rpc_target = Some((
+                    Arc::clone(&conn.stdin),
+                    Arc::clone(&conn.pending_rpc),
+                    conn.next_id.fetch_add(1, Ordering::Relaxed),
+                    Arc::clone(&conn.stderr_ring),
+                ));
+                break;
             }
         }
-        order
-    };
 
-    let mut rpc_target = None;
-    for s in candidate_slots {
-        let guard = state.slot_container(s).conn.lock().await;
-        if let Some(conn) = guard.as_ref() {
-            rpc_target = Some((
-                Arc::clone(&conn.stdin),
-                Arc::clone(&conn.pending_rpc),
-                conn.next_id.fetch_add(1, Ordering::Relaxed),
-                Arc::clone(&conn.stderr_ring),
-            ));
-            break;
+        let (stdin, pending_rpc, id, stderr_ring) =
+            rpc_target.ok_or_else(|| "Antigravity ACP is not connected".to_string())?;
+
+        match send_rpc_request(
+            &stdin,
+            &pending_rpc,
+            id,
+            "authenticate",
+            json!({ "methodId": trimmed }),
+            Duration::from_secs(AUTHENTICATE_TIMEOUT_SECS),
+        )
+        .await
+        {
+            Ok(res) => Ok(sanitize_rpc_payload(res)),
+            Err(e) => Err(redact_sensitive_text(
+                &append_stderr_tail(e.into_string(), &stderr_ring).await,
+            )),
         }
-    }
-
-    let (stdin, pending_rpc, id, stderr_ring) =
-        rpc_target.ok_or_else(|| "Antigravity ACP is not connected".to_string())?;
-
-    match send_rpc_request(
-        &stdin,
-        &pending_rpc,
-        id,
-        "authenticate",
-        json!({ "methodId": trimmed }),
-        Duration::from_secs(AUTHENTICATE_TIMEOUT_SECS),
-    )
-    .await
-    {
-        Ok(res) => Ok(sanitize_rpc_payload(res)),
-        Err(e) => Err(redact_sensitive_text(
-            &append_stderr_tail(e.into_string(), &stderr_ring).await,
-        )),
-    }
     })
     .await
 }
@@ -236,32 +241,33 @@ pub async fn antigravity_acp_new_session(
     crate::panic_guard::run_guarded_async("antigravity_acp_new_session", async move {
         crate::app_lock::require_unlocked_async().await?;
         // Validate explicit slot & profile strictly BEFORE spawning processes, locking connection, or issuing RPC.
-    let target_slot =
-        resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
-    let resolved_profile = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
+        let target_slot =
+            resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
+        let resolved_profile = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
 
-    let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
-    let warning_cwd = PathBuf::from(&trimmed_cwd);
-    let parent_code_repo_warning =
-        tokio::task::spawn_blocking(move || proto_detect_parent_code_repo_warning(&warning_cwd))
-            .await
-            .unwrap_or(None);
+        let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
+        let warning_cwd = PathBuf::from(&trimmed_cwd);
+        let parent_code_repo_warning = tokio::task::spawn_blocking(move || {
+            proto_detect_parent_code_repo_warning(&warning_cwd)
+        })
+        .await
+        .unwrap_or(None);
 
-    ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
-    let container = state.slot_container(target_slot);
-    let event_target = AcpEventTarget::App(app);
+        ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
+        let container = state.slot_container(target_slot);
+        let event_target = AcpEventTarget::App(app);
 
-    new_session_on_container(
-        &state,
-        container,
-        &*mcp_handle,
-        &event_target,
-        trimmed_cwd,
-        attach_local_mcp,
-        resolved_profile,
-        parent_code_repo_warning,
-    )
-    .await
+        new_session_on_container(
+            &state,
+            container,
+            &*mcp_handle,
+            &event_target,
+            trimmed_cwd,
+            attach_local_mcp,
+            resolved_profile,
+            parent_code_repo_warning,
+        )
+        .await
     })
     .await
 }
@@ -281,29 +287,29 @@ pub async fn antigravity_acp_load_session(
     crate::panic_guard::run_guarded_async("antigravity_acp_load_session", async move {
         crate::app_lock::require_unlocked_async().await?;
         let target_slot =
-        resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
-    let _ = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
-    let trimmed_sid = session_id.trim().to_string();
-    if trimmed_sid.is_empty() {
-        return Err("ACP sessionId cannot be empty".to_string());
-    }
-    let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
+            resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
+        let _ = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
+        let trimmed_sid = session_id.trim().to_string();
+        if trimmed_sid.is_empty() {
+            return Err("ACP sessionId cannot be empty".to_string());
+        }
+        let trimmed_cwd = validate_session_workspace_cwd(&cwd)?;
 
-    ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
-    let container = state.slot_container(target_slot);
-    let event_target = AcpEventTarget::App(app);
+        ensure_slot_connected_for_session(&app, &state, target_slot, &trimmed_cwd).await?;
+        let container = state.slot_container(target_slot);
+        let event_target = AcpEventTarget::App(app);
 
-    load_session_on_container(
-        &state,
-        container,
-        &*mcp_handle,
-        &event_target,
-        trimmed_sid,
-        trimmed_cwd,
-        attach_local_mcp,
-        mcp_profile,
-    )
-    .await
+        load_session_on_container(
+            &state,
+            container,
+            &*mcp_handle,
+            &event_target,
+            trimmed_sid,
+            trimmed_cwd,
+            attach_local_mcp,
+            mcp_profile,
+        )
+        .await
     })
     .await
 }
@@ -323,23 +329,25 @@ pub async fn antigravity_acp_prompt(
     crate::panic_guard::run_guarded_async("antigravity_acp_prompt", async move {
         crate::app_lock::require_unlocked_async().await?;
         if let Some(raw) = slot.as_deref() {
-        let _ = resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?;
-    }
-    let (sid, prompt_text) = validate_prompt_inputs(&session_id, &text, context_text.as_deref())?;
-    let (_, container) = find_container_for_session_or_slot(&state, &sid, slot.as_deref()).await?;
-    let event_target = AcpEventTarget::App(app);
+            let _ = resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?;
+        }
+        let (sid, prompt_text) =
+            validate_prompt_inputs(&session_id, &text, context_text.as_deref())?;
+        let (_, container) =
+            find_container_for_session_or_slot(&state, &sid, slot.as_deref()).await?;
+        let event_target = AcpEventTarget::App(app);
 
-    prompt_on_container(
-        &state,
-        container,
-        &*mcp_handle,
-        &event_target,
-        sid,
-        prompt_text,
-        context_title,
-        context_text,
-    )
-    .await
+        prompt_on_container(
+            &state,
+            container,
+            &*mcp_handle,
+            &event_target,
+            sid,
+            prompt_text,
+            context_title,
+            context_text,
+        )
+        .await
     })
     .await
 }
@@ -354,85 +362,85 @@ pub async fn antigravity_acp_cancel(
     crate::panic_guard::run_guarded_async("antigravity_acp_cancel", async move {
         crate::app_lock::require_unlocked_async().await?;
         let explicit_slot = resolve_explicit_writer_slot(slot.as_deref())?;
-    let sid = session_id.trim().to_string();
-    if sid.is_empty() {
-        return Ok(());
-    }
+        let sid = session_id.trim().to_string();
+        if sid.is_empty() {
+            return Ok(());
+        }
 
-    let target_tuple = if let Some(target_slot) = explicit_slot {
-        let container = state.slot_container(target_slot);
-        let guard = container.conn.lock().await;
-        let Some(conn) = guard.as_ref() else {
+        let target_tuple = if let Some(target_slot) = explicit_slot {
+            let container = state.slot_container(target_slot);
+            let guard = container.conn.lock().await;
+            let Some(conn) = guard.as_ref() else {
+                return Ok(());
+            };
+            let slot_sess = resolve_live_slot_for_command(
+                &conn.slots,
+                target_slot,
+                &sid,
+                Some(target_slot.as_str()),
+            )?;
+            Some((
+                Arc::clone(&conn.stdin),
+                Arc::clone(&conn.pending_permissions),
+                Some(slot_sess.slot.as_str().to_string()),
+            ))
+        } else {
+            let active_slot = state.active_slot();
+            let mut order = vec![active_slot];
+            for s in AcpRoleSlot::ALL {
+                if s != active_slot {
+                    order.push(s);
+                }
+            }
+            let mut matched = None;
+            let mut fallback = None;
+            for s in order {
+                let guard = state.slot_container(s).conn.lock().await;
+                if let Some(conn) = guard.as_ref() {
+                    if let Some(found_sess) = conn.find_slot_by_session_id(&sid) {
+                        matched = Some((
+                            Arc::clone(&conn.stdin),
+                            Arc::clone(&conn.pending_permissions),
+                            Some(found_sess.slot.as_str().to_string()),
+                        ));
+                        break;
+                    }
+                    if fallback.is_none() {
+                        fallback = Some((
+                            Arc::clone(&conn.stdin),
+                            Arc::clone(&conn.pending_permissions),
+                            None,
+                        ));
+                    }
+                }
+            }
+            matched.or(fallback)
+        };
+
+        let Some((stdin, pending_perms, resolved_slot_name)) = target_tuple else {
             return Ok(());
         };
-        let slot_sess = resolve_live_slot_for_command(
-            &conn.slots,
-            target_slot,
-            &sid,
-            Some(target_slot.as_str()),
-        )?;
-        Some((
-            Arc::clone(&conn.stdin),
-            Arc::clone(&conn.pending_permissions),
-            Some(slot_sess.slot.as_str().to_string()),
-        ))
-    } else {
-        let active_slot = state.active_slot();
-        let mut order = vec![active_slot];
-        for s in AcpRoleSlot::ALL {
-            if s != active_slot {
-                order.push(s);
-            }
+
+        // Cancel ONLY outstanding permission prompts belonging to `sid` (never touching other live slots).
+        let drained = drain_session_permissions(&pending_perms, &stdin, &sid).await;
+        for item in drained {
+            emit_acp_event(
+                &app,
+                build_permission_resolved_event(
+                    &item.request_id,
+                    None,
+                    Some(item.session_id.as_str()),
+                    item.slot.as_deref().or(resolved_slot_name.as_deref()),
+                ),
+            );
         }
-        let mut matched = None;
-        let mut fallback = None;
-        for s in order {
-            let guard = state.slot_container(s).conn.lock().await;
-            if let Some(conn) = guard.as_ref() {
-                if let Some(found_sess) = conn.find_slot_by_session_id(&sid) {
-                    matched = Some((
-                        Arc::clone(&conn.stdin),
-                        Arc::clone(&conn.pending_permissions),
-                        Some(found_sess.slot.as_str().to_string()),
-                    ));
-                    break;
-                }
-                if fallback.is_none() {
-                    fallback = Some((
-                        Arc::clone(&conn.stdin),
-                        Arc::clone(&conn.pending_permissions),
-                        None,
-                    ));
-                }
-            }
-        }
-        matched.or(fallback)
-    };
 
-    let Some((stdin, pending_perms, resolved_slot_name)) = target_tuple else {
-        return Ok(());
-    };
-
-    // Cancel ONLY outstanding permission prompts belonging to `sid` (never touching other live slots).
-    let drained = drain_session_permissions(&pending_perms, &stdin, &sid).await;
-    for item in drained {
-        emit_acp_event(
-            &app,
-            build_permission_resolved_event(
-                &item.request_id,
-                None,
-                Some(item.session_id.as_str()),
-                item.slot.as_deref().or(resolved_slot_name.as_deref()),
-            ),
-        );
-    }
-
-    let notification = json!({
-        "jsonrpc": "2.0",
-        "method": "session/cancel",
-        "params": { "sessionId": sid },
-    });
-    write_jsonrpc_line(&stdin, &notification).await
+        let notification = json!({
+            "jsonrpc": "2.0",
+            "method": "session/cancel",
+            "params": { "sessionId": sid },
+        });
+        write_jsonrpc_line(&stdin, &notification).await
     })
     .await
 }
@@ -448,53 +456,53 @@ pub async fn antigravity_acp_set_config_option(
     crate::panic_guard::run_guarded_async("antigravity_acp_set_config_option", async move {
         crate::app_lock::require_unlocked_async().await?;
         if let Some(raw) = slot.as_deref() {
-        let _ = resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?;
-    }
-    let trimmed_sid = session_id.trim().to_string();
-    let (_, container) =
-        find_container_for_session_or_slot(&state, &trimmed_sid, slot.as_deref()).await?;
+            let _ = resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?;
+        }
+        let trimmed_sid = session_id.trim().to_string();
+        let (_, container) =
+            find_container_for_session_or_slot(&state, &trimmed_sid, slot.as_deref()).await?;
 
-    let (my_epoch, stdin, pending_rpc, id) = {
-        let guard = container.conn.lock().await;
-        let conn = guard
-            .as_ref()
-            .ok_or_else(|| "Antigravity ACP is not connected".to_string())?;
-        (
-            conn.epoch,
-            Arc::clone(&conn.stdin),
-            Arc::clone(&conn.pending_rpc),
-            conn.next_id.fetch_add(1, Ordering::Relaxed),
+        let (my_epoch, stdin, pending_rpc, id) = {
+            let guard = container.conn.lock().await;
+            let conn = guard
+                .as_ref()
+                .ok_or_else(|| "Antigravity ACP is not connected".to_string())?;
+            (
+                conn.epoch,
+                Arc::clone(&conn.stdin),
+                Arc::clone(&conn.pending_rpc),
+                conn.next_id.fetch_add(1, Ordering::Relaxed),
+            )
+        };
+
+        let raw_res = send_rpc_request(
+            &stdin,
+            &pending_rpc,
+            id,
+            "session/set_config_option",
+            json!({
+                "sessionId": trimmed_sid,
+                "configId": config_id.trim(),
+                "value": value.trim(),
+            }),
+            Duration::from_secs(SESSION_OP_TIMEOUT_SECS),
         )
-    };
+        .await
+        .map_err(|e| redact_sensitive_text(&e.into_string()))?;
 
-    let raw_res = send_rpc_request(
-        &stdin,
-        &pending_rpc,
-        id,
-        "session/set_config_option",
-        json!({
-            "sessionId": trimmed_sid,
-            "configId": config_id.trim(),
-            "value": value.trim(),
-        }),
-        Duration::from_secs(SESSION_OP_TIMEOUT_SECS),
-    )
-    .await
-    .map_err(|e| redact_sensitive_text(&e.into_string()))?;
+        let res = sanitize_rpc_payload(raw_res);
 
-    let res = sanitize_rpc_payload(raw_res);
-
-    if let Some(opts) = res.get("configOptions").and_then(Value::as_array) {
-        if let Some(active) = container.conn.lock().await.as_mut() {
-            if active.epoch == my_epoch {
-                if let Some(slot_sess) = active.find_slot_mut_by_session_id(&trimmed_sid) {
-                    slot_sess.config_options = opts.clone();
+        if let Some(opts) = res.get("configOptions").and_then(Value::as_array) {
+            if let Some(active) = container.conn.lock().await.as_mut() {
+                if active.epoch == my_epoch {
+                    if let Some(slot_sess) = active.find_slot_mut_by_session_id(&trimmed_sid) {
+                        slot_sess.config_options = opts.clone();
+                    }
                 }
             }
         }
-    }
 
-    Ok(res)
+        Ok(res)
     })
     .await
 }
@@ -510,77 +518,77 @@ pub async fn antigravity_acp_respond_permission(
         crate::app_lock::require_unlocked_async().await?;
         let req_key = request_id.trim().to_string();
 
-    let mut any_connected = false;
-    let mut matched = None;
-    for slot in AcpRoleSlot::ALL {
-        let container = state.slot_container(slot);
-        let guard = container.conn.lock().await;
-        if let Some(conn) = guard.as_ref() {
-            any_connected = true;
-            if let Some(entry) = conn.pending_permissions.lock().await.remove(&req_key) {
-                matched = Some((
-                    container,
-                    conn.epoch,
-                    Arc::clone(&conn.stdin),
-                    Arc::clone(&conn.pending_permissions),
-                    entry,
-                ));
-                break;
+        let mut any_connected = false;
+        let mut matched = None;
+        for slot in AcpRoleSlot::ALL {
+            let container = state.slot_container(slot);
+            let guard = container.conn.lock().await;
+            if let Some(conn) = guard.as_ref() {
+                any_connected = true;
+                if let Some(entry) = conn.pending_permissions.lock().await.remove(&req_key) {
+                    matched = Some((
+                        container,
+                        conn.epoch,
+                        Arc::clone(&conn.stdin),
+                        Arc::clone(&conn.pending_permissions),
+                        entry,
+                    ));
+                    break;
+                }
             }
         }
-    }
 
-    let Some((container, my_epoch, stdin, pending_perms, entry)) = matched else {
-        if !any_connected {
-            return Err("Antigravity ACP is not connected".to_string());
+        let Some((container, my_epoch, stdin, pending_perms, entry)) = matched else {
+            if !any_connected {
+                return Err("Antigravity ACP is not connected".to_string());
+            }
+            return Err(format!(
+                "No pending ACP permission request with id `{req_key}`"
+            ));
+        };
+
+        let resolved_session_id = entry.info.session_id.clone();
+        let mut resolved_slot = entry.info.slot.clone();
+
+        let reply = json!({
+            "jsonrpc": "2.0",
+            "id": entry.rpc_id.clone(),
+            "result": build_permission_response_result(option_id.as_deref()),
+        });
+        if let Err(err) = write_jsonrpc_line(&stdin, &reply).await {
+            rollback_permission_if_epoch(
+                &container.conn_epoch,
+                &pending_perms,
+                my_epoch,
+                req_key,
+                entry,
+            )
+            .await;
+            return Err(err);
         }
-        return Err(format!(
-            "No pending ACP permission request with id `{req_key}`"
-        ));
-    };
 
-    let resolved_session_id = entry.info.session_id.clone();
-    let mut resolved_slot = entry.info.slot.clone();
-
-    let reply = json!({
-        "jsonrpc": "2.0",
-        "id": entry.rpc_id.clone(),
-        "result": build_permission_response_result(option_id.as_deref()),
-    });
-    if let Err(err) = write_jsonrpc_line(&stdin, &reply).await {
-        rollback_permission_if_epoch(
-            &container.conn_epoch,
-            &pending_perms,
-            my_epoch,
-            req_key,
-            entry,
-        )
-        .await;
-        return Err(err);
-    }
-
-    if resolved_slot.is_none() && !resolved_session_id.is_empty() {
-        let guard = container.conn.lock().await;
-        if let Some(conn) = guard.as_ref().filter(|c| c.epoch == my_epoch) {
-            resolved_slot = conn
-                .find_slot_by_session_id(&resolved_session_id)
-                .map(|s| s.slot.as_str().to_string());
+        if resolved_slot.is_none() && !resolved_session_id.is_empty() {
+            let guard = container.conn.lock().await;
+            if let Some(conn) = guard.as_ref().filter(|c| c.epoch == my_epoch) {
+                resolved_slot = conn
+                    .find_slot_by_session_id(&resolved_session_id)
+                    .map(|s| s.slot.as_str().to_string());
+            }
+            if resolved_slot.is_none() {
+                resolved_slot = Some(container.slot.as_str().to_string());
+            }
         }
-        if resolved_slot.is_none() {
-            resolved_slot = Some(container.slot.as_str().to_string());
-        }
-    }
 
-    emit_acp_event(
-        &app,
-        build_permission_resolved_event(
-            &req_key,
-            option_id.as_deref(),
-            Some(resolved_session_id.as_str()),
-            resolved_slot.as_deref(),
-        ),
-    );
-    Ok(())
+        emit_acp_event(
+            &app,
+            build_permission_resolved_event(
+                &req_key,
+                option_id.as_deref(),
+                Some(resolved_session_id.as_str()),
+                resolved_slot.as_deref(),
+            ),
+        );
+        Ok(())
     })
     .await
 }
@@ -2418,7 +2426,10 @@ mod tests {
         assert_eq!(rev_slot_snap.session_id, "sess-reviewer");
         assert!(rev_slot_snap.read_only);
         assert_eq!(rev_slot_snap.local_mcp_scope.as_deref(), Some("project"));
-        assert_eq!(rev_slot_snap.effective_mcp_scope.as_deref(), Some("project"));
+        assert_eq!(
+            rev_slot_snap.effective_mcp_scope.as_deref(),
+            Some("project")
+        );
         assert_eq!(rev_slot_snap.local_mcp_profile.as_deref(), Some("reviewer"));
         assert!(rev_slot_snap.in_flight_prompt);
         assert_eq!(rev_slot_snap.pending_permissions.len(), 1);

@@ -660,7 +660,11 @@ pub async fn run_page_reconcile(
     }
 
     let should_prune = prune_stale.unwrap_or(true);
-    let access = if should_prune { crate::fs_scope::Access::Write } else { crate::fs_scope::Access::Read };
+    let access = if should_prune {
+        crate::fs_scope::Access::Write
+    } else {
+        crate::fs_scope::Access::Read
+    };
     crate::fs_scope::assert_path(Path::new(&project_path), access)?;
     let checked_entries = if should_prune {
         snapshot_pending_entries_async(&project_path).await
@@ -1056,7 +1060,10 @@ pub async fn do_vector_delete_page(project_path: String, page_id: String) -> Res
     // before deleting so compaction delta accurately reflects removed chunks.
     let filter = format!("page_id = '{page_id}'");
     let rows_removed = table.count_rows(Some(filter.clone())).await.unwrap_or(0);
-    table.delete(&filter).await.map_err(|e| format!("Delete error: {e}"))?;
+    table
+        .delete(&filter)
+        .await
+        .map_err(|e| format!("Delete error: {e}"))?;
 
     // Compaction trigger (best-effort): the page's chunk rows are gone, so
     // fire the cumulative counter. Failures are swallowed (see
@@ -2463,7 +2470,10 @@ mod tests_v2 {
                 let write_denied = do_vector_upsert_chunks(pp, "page-read".into(), vec![])
                     .await
                     .expect_err("write must fail on read-only resource_dir");
-                assert!(write_denied.contains("FS_SCOPE_DENIED"), "got: {write_denied}");
+                assert!(
+                    write_denied.contains("FS_SCOPE_DENIED"),
+                    "got: {write_denied}"
+                );
             })
         });
     }
@@ -2498,9 +2508,13 @@ mod tests_v2 {
         do_vector_upsert_chunks(pp.clone(), "page-a".into(), make_chunks("page-a", 2, 16))
             .await
             .unwrap();
-        do_vector_upsert_chunks(pp.clone(), "page-other".into(), make_chunks("page-other", 3, 16))
-            .await
-            .unwrap();
+        do_vector_upsert_chunks(
+            pp.clone(),
+            "page-other".into(),
+            make_chunks("page-other", 3, 16),
+        )
+        .await
+        .unwrap();
 
         let all = scan_actual_chunks(&pp).await.unwrap();
         assert_eq!(all.len(), 5);
@@ -2515,12 +2529,9 @@ mod tests_v2 {
         assert!(subset.iter().all(|c| c.page_id == "page-a"));
 
         // 含单引号的 page_id 应正确转义且不触发 SQL 语法错误
-        let escaped = scan_actual_chunks_for_pages(
-            &pp,
-            &["page'quote".into(), "page-a".into()],
-        )
-        .await
-        .unwrap();
+        let escaped = scan_actual_chunks_for_pages(&pp, &["page'quote".into(), "page-a".into()])
+            .await
+            .unwrap();
         assert_eq!(escaped.len(), 2);
         assert!(escaped.iter().all(|c| c.page_id == "page-a"));
     }

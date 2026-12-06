@@ -21,6 +21,8 @@
 pub mod acl;
 pub mod antigravity_config;
 pub mod auth;
+mod handle;
+mod http_guards;
 pub mod project_lifecycle_tools;
 pub mod protocol;
 pub mod registry;
@@ -29,19 +31,14 @@ pub mod state_bridge;
 pub mod tools;
 pub mod trusted_workspaces;
 pub mod writes;
-mod handle;
-mod http_guards;
 
-pub use antigravity_config::{sync_existing_mcp_config_token, write_antigravity_mcp_config_to_path};
-pub use session::ToolProfile;
+pub use antigravity_config::{
+    sync_existing_mcp_config_token, write_antigravity_mcp_config_to_path,
+};
+use handle::write_antigravity_config_with_handle;
 pub use handle::{
     build_token_status, token_status_sync, AntigravityMcpConfigWriteResult, McpServerHandle,
     McpServerStatus, McpTokenStatus,
-};
-use handle::write_antigravity_config_with_handle;
-pub use http_guards::{
-    AUTH_FAIL_BACKOFF_THRESHOLD, AUTH_FAIL_BASE_BACKOFF_SECS, AUTH_FAIL_MAX_BACKOFF_SECS,
-    RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECS,
 };
 #[cfg(test)]
 use http_guards::is_allowed_host;
@@ -49,6 +46,11 @@ use http_guards::{
     resolve_requested_profile, sanitize_client_info_field, verify_mcp_http_guards, RateLimiter,
     MAX_CLIENT_INFO_NAME_CHARS, MAX_CLIENT_INFO_VERSION_CHARS,
 };
+pub use http_guards::{
+    AUTH_FAIL_BACKOFF_THRESHOLD, AUTH_FAIL_BASE_BACKOFF_SECS, AUTH_FAIL_MAX_BACKOFF_SECS,
+    RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECS,
+};
+pub use session::ToolProfile;
 
 use std::sync::{Arc, Mutex};
 #[cfg(test)]
@@ -56,9 +58,9 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, RawQuery, State};
-use axum::http::{HeaderMap, StatusCode};
 #[cfg(test)]
 use axum::http::HeaderValue;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
@@ -77,7 +79,6 @@ pub const DEFAULT_PORT: u16 = 45871;
 
 /// 单次 HTTP 请求体硬上限（4 MiB）。
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
-
 
 /// 服务端运行态。
 pub struct ServerState {
@@ -302,7 +303,6 @@ async fn handle_tools_call(
     }
 }
 
-
 enum McpSessionOutcome {
     Ready {
         issued_session_id: Option<String>,
@@ -352,26 +352,30 @@ fn resolve_mcp_session_context(
         let id = match raw_sid.map(str::trim).filter(|s| !s.is_empty()) {
             Some(id) => id,
             None => {
-                return McpSessionOutcome::Reject((
-                    StatusCode::UNAUTHORIZED,
-                    axum::Json(json!({
-                        "error": "missing Mcp-Session-Id header; call initialize first"
-                    })),
-                )
-                    .into_response());
+                return McpSessionOutcome::Reject(
+                    (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(json!({
+                            "error": "missing Mcp-Session-Id header; call initialize first"
+                        })),
+                    )
+                        .into_response(),
+                );
             }
         };
         // 先驱逐过期会话，避免陈旧冻结 profile 被命中；且把 `touch(id)` 放在
         // profile 校验通过之后，防止被 400 拒绝的提权尝试刷新活跃时间或计数。
         state.sessions.evict_expired();
         let Some(frozen) = state.sessions.profile_of(id) else {
-            return McpSessionOutcome::Reject((
-                StatusCode::NOT_FOUND,
-                axum::Json(json!({
-                    "error": "unknown or expired Mcp-Session-Id; call initialize again"
-                })),
-            )
-                .into_response());
+            return McpSessionOutcome::Reject(
+                (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(json!({
+                        "error": "unknown or expired Mcp-Session-Id; call initialize again"
+                    })),
+                )
+                    .into_response(),
+            );
         };
         if let Some(req_prof) = requested_profile {
             if req_prof != frozen {
@@ -390,13 +394,15 @@ fn resolve_mcp_session_context(
         }
         state.sessions.touch(id);
         let Some(scope) = state.sessions.effective_scope(id) else {
-            return McpSessionOutcome::Reject((
-                StatusCode::NOT_FOUND,
-                axum::Json(json!({
-                    "error": "unknown or expired Mcp-Session-Id; call initialize again"
-                })),
-            )
-                .into_response());
+            return McpSessionOutcome::Reject(
+                (
+                    StatusCode::NOT_FOUND,
+                    axum::Json(json!({
+                        "error": "unknown or expired Mcp-Session-Id; call initialize again"
+                    })),
+                )
+                    .into_response(),
+            );
         };
         McpSessionOutcome::Ready {
             issued_session_id: None,
@@ -881,7 +887,6 @@ pub async fn mcp_server_status(
     .await
 }
 
-
 /// 查询当前 Bearer Token 脱敏状态（仅返回配置态、前缀/掩码与短指纹，绝不返回明文）。
 #[tauri::command]
 pub async fn mcp_server_token_status() -> Result<McpTokenStatus, String> {
@@ -907,7 +912,13 @@ pub async fn mcp_server_write_antigravity_config(
                     .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
                 let config_path = home.join(".gemini").join("config").join("mcp_config.json");
                 let token = auth::ensure_token()?;
-                write_antigravity_mcp_config_to_path(&home, &config_path, port, parsed_profile, &token)
+                write_antigravity_mcp_config_to_path(
+                    &home,
+                    &config_path,
+                    port,
+                    parsed_profile,
+                    &token,
+                )
             })
         })
         .await
@@ -944,8 +955,11 @@ pub async fn mcp_server_rotate_token(
             .await?;
             handle.replace(Some(server));
         }
-        antigravity_config::sync_default_antigravity_mcp_config_after_rotation(port, token_for_sync)
-            .await;
+        antigravity_config::sync_default_antigravity_mcp_config_after_rotation(
+            port,
+            token_for_sync,
+        )
+        .await;
         Ok(status)
     })
     .await
@@ -4248,17 +4262,21 @@ mod tests {
             .add_root(trusted_root.to_str().expect("utf8 path"))
             .expect("add trusted root");
 
-        assert!(trusted_workspace_is_trusted_inner(&store, trusted_root.to_str().unwrap()).unwrap());
-        assert!(trusted_workspace_is_trusted_inner(&store, trusted_child.to_str().unwrap()).unwrap());
-        assert!(!trusted_workspace_is_trusted_inner(&store, untrusted_dir.to_str().unwrap()).unwrap());
-        assert!(!trusted_workspace_is_trusted_inner(&store, "").unwrap());
         assert!(
-            !trusted_workspace_is_trusted_inner(
-                &store,
-                base.join("non_existent_dir").to_str().unwrap()
-            )
-            .unwrap()
+            trusted_workspace_is_trusted_inner(&store, trusted_root.to_str().unwrap()).unwrap()
         );
+        assert!(
+            trusted_workspace_is_trusted_inner(&store, trusted_child.to_str().unwrap()).unwrap()
+        );
+        assert!(
+            !trusted_workspace_is_trusted_inner(&store, untrusted_dir.to_str().unwrap()).unwrap()
+        );
+        assert!(!trusted_workspace_is_trusted_inner(&store, "").unwrap());
+        assert!(!trusted_workspace_is_trusted_inner(
+            &store,
+            base.join("non_existent_dir").to_str().unwrap()
+        )
+        .unwrap());
 
         let _ = std::fs::remove_dir_all(&base);
     }

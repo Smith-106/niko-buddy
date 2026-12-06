@@ -426,7 +426,9 @@ pub(crate) fn append_reconcile_pending(project_path: &str, page_id: &str, digest
 }
 
 /// 在异步上下文中经由 `spawn_blocking` 读取待对账队列，避免阻塞 Tokio worker 线程。
-pub(crate) async fn read_reconcile_pending_async(project_path: String) -> Vec<ReconcilePendingEntry> {
+pub(crate) async fn read_reconcile_pending_async(
+    project_path: String,
+) -> Vec<ReconcilePendingEntry> {
     tokio::task::spawn_blocking(move || read_reconcile_pending(&project_path))
         .await
         .unwrap_or_default()

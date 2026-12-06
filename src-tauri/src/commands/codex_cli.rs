@@ -260,7 +260,10 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
     }
     cmd.args(build_codex_cli_args(&model, isolate_local_config));
 
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
     process_tree::configure_isolated_process_group(cmd.as_std_mut());
 
     let mut child = cmd

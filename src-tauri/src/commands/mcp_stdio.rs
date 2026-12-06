@@ -437,7 +437,9 @@ async fn spawn_mcp_stdio_process_with_registry(
 
     suppress_windows_console(&mut cmd);
     cmd.kill_on_drop(true);
-    cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
 
     cmd.env_clear();
     for (key, value) in collect_safe_inherited_env_from(std::env::vars()) {
@@ -521,7 +523,10 @@ async fn write_mcp_stdio_payload(
     .await;
     if let Err(e) = write_res {
         let stderr_tail = handle.stderr.tail().await;
-        return Err(format_mcp_error_with_stderr(&format!("MCP 写入失败：{e}"), stderr_tail.as_deref()));
+        return Err(format_mcp_error_with_stderr(
+            &format!("MCP 写入失败：{e}"),
+            stderr_tail.as_deref(),
+        ));
     }
     Ok(())
 }
@@ -634,7 +639,10 @@ pub async fn mcp_stdio_read(
         Ok(Ok(None)) => {
             cleanup_dead_handle(&state, pid, &handle).await;
             let stderr_tail = handle.stderr.tail().await;
-            Err(format_mcp_error_with_stderr("MCP 读取失败：进程已结束", stderr_tail.as_deref()))
+            Err(format_mcp_error_with_stderr(
+                "MCP 读取失败：进程已结束",
+                stderr_tail.as_deref(),
+            ))
         }
         Ok(Err(e)) => {
             let stderr_tail = handle.stderr.tail().await;
@@ -1433,12 +1441,12 @@ mod windows_tests {
     use std::collections::BTreeMap;
     use std::path::PathBuf;
 
+    use super::*;
     use crate::commands::mcp_stdio_registry::ResolvedLaunchSpec;
     use crate::commands::mcp_stdio_windows::{
         build_windows_search_paths, is_batch_extension, is_forbidden_windows_shell,
         resolve_windows_launch,
     };
-    use super::*;
 
     struct TempDir(PathBuf);
 

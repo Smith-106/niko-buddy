@@ -43,7 +43,10 @@ pub fn is_local_endpoint(endpoint: &str) -> bool {
     endpoint.trim().eq_ignore_ascii_case(LOCAL_ENDPOINT)
 }
 
-pub(crate) fn assert_sync_path_chain_has_no_symlink(path: &Path, label: &str) -> Result<(), String> {
+pub(crate) fn assert_sync_path_chain_has_no_symlink(
+    path: &Path,
+    label: &str,
+) -> Result<(), String> {
     let mut current = Some(path);
     while let Some(candidate) = current {
         if candidate.as_os_str().is_empty() {

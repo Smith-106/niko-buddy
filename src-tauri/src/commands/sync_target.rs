@@ -42,7 +42,6 @@
 //! WebDAV URL；三者在 [`build_target`] 里收敛成同一 [`ConfiguredTarget`]，于是推送 /
 //! 拉取 / 冲突裁决 / journal 全部复用既有编排（没有第二套同步引擎）。
 
-
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -58,19 +57,19 @@ use std::time::Duration;
 use crate::canon::archive;
 use crate::commands::secret_store::{is_available_sync, store_status_sync};
 
-pub(crate) use super::sync_target_config::{
-    conflicts_impl, load_config_file, save_config_file, status_impl, try_acquire_sync_run,
-    SyncConfigFile, SCHEDULE_DEFAULT_INTERVAL_MINUTES, SCHEDULE_INTERVAL_MINUTES,
-};
-use super::sync_target_config::{now_ts, open_target_file, record_pull_items, unique_run_token};
 #[cfg(test)]
 use super::sync_target_config::{
     assert_config_no_secret_plaintext, load_config, save_config, validate_schedule,
     SyncScheduleFile,
 };
+pub(crate) use super::sync_target_config::{
+    conflicts_impl, load_config_file, save_config_file, status_impl, try_acquire_sync_run,
+    SyncConfigFile, SCHEDULE_DEFAULT_INTERVAL_MINUTES, SCHEDULE_INTERVAL_MINUTES,
+};
+use super::sync_target_config::{now_ts, open_target_file, record_pull_items, unique_run_token};
 
-pub(crate) use super::sync_target_github::{append_transport_journal, GitHubTarget};
 use super::sync_target_github::github_test;
+pub(crate) use super::sync_target_github::{append_transport_journal, GitHubTarget};
 #[cfg(test)]
 use super::sync_target_github::{
     base64_decode, choose_transfer_path, classify_status, encode_path, is_github_endpoint,
@@ -78,11 +77,11 @@ use super::sync_target_github::{
     CONTENTS_API_MAX_BYTES, GITHUB_ENDPOINT,
 };
 
-pub(crate) use super::sync_target_local::{
-    is_local_endpoint, validate_local_config, LocalFolderTarget,
-};
 use super::sync_target_local::{
     is_inside_project_protected_data_zone, local_test, LOCAL_WALK_MAX_DEPTH,
+};
+pub(crate) use super::sync_target_local::{
+    is_local_endpoint, validate_local_config, LocalFolderTarget,
 };
 #[cfg(test)]
 pub(crate) use super::sync_target_local::{LocalFolderConfig, LOCAL_ENDPOINT};

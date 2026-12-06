@@ -11,8 +11,7 @@ use serde::{Deserialize, Serialize};
 use super::sync_target::conflict_file_name;
 use super::sync_target_decision::{
     append_item_journal, base_available_for, batch_id_of, read_journal, snapshot_dir, PickChoice,
-    SyncItemRecord, ITEM_STATUS_APPLIED, ITEM_STATUS_ERROR, ITEM_STATUS_KEEP_BOTH,
-    PICK_KEEP_BOTH,
+    SyncItemRecord, ITEM_STATUS_APPLIED, ITEM_STATUS_ERROR, ITEM_STATUS_KEEP_BOTH, PICK_KEEP_BOTH,
 };
 use super::sync_target_decision_config::assert_local_target_allowed;
 

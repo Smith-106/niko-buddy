@@ -32,13 +32,6 @@ use crate::agent_gate_policy::{
     assert_no_symlink_in_ancestors, metadata_is_symlink_or_reparse_point,
 };
 
-pub(crate) use super::writer_plugin_templates::{WRITER_PLUGIN_NAME, WRITER_PLUGIN_VERSION};
-use super::writer_plugin_templates::{
-    build_plugin_bundle, AGENT_COUNT, DISABLE_GLOBAL_COMMAND, ENABLE_GLOBAL_COMMAND,
-    ISOLATED_PLUGIN_ROOT_REF, LEGACY_AGENT_PLAYBOOK_PATHS, MARKER_END, MARKER_START,
-    MARKER_VERSION_PREFIX, MARKER_VERSION_SUFFIX, PROJECT_AGENTS_MD_BLOCK,
-    PROJECT_CLAUDE_MD_BLOCK, SKILL_COUNT,
-};
 #[cfg(test)]
 use super::writer_plugin_templates::{
     build_dual_profile_antigravity_mcp_config, render_dual_profile_antigravity_mcp_config_json,
@@ -49,6 +42,13 @@ use super::writer_plugin_templates::{
     SKILL_BOOK_ARCHITECT, SKILL_CHAPTER_DRAFT, SKILL_DE_AI_POLISH, SKILL_SIX_DIM_REVIEW,
     SKILL_STORY_OPS,
 };
+use super::writer_plugin_templates::{
+    build_plugin_bundle, AGENT_COUNT, DISABLE_GLOBAL_COMMAND, ENABLE_GLOBAL_COMMAND,
+    ISOLATED_PLUGIN_ROOT_REF, LEGACY_AGENT_PLAYBOOK_PATHS, MARKER_END, MARKER_START,
+    MARKER_VERSION_PREFIX, MARKER_VERSION_SUFFIX, PROJECT_AGENTS_MD_BLOCK, PROJECT_CLAUDE_MD_BLOCK,
+    SKILL_COUNT,
+};
+pub(crate) use super::writer_plugin_templates::{WRITER_PLUGIN_NAME, WRITER_PLUGIN_VERSION};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -100,7 +100,6 @@ pub struct WriterPluginGlobalResult {
     pub enable_command: String,
     pub disable_command: String,
 }
-
 
 fn isolated_plugin_dir(home: &Path) -> PathBuf {
     home.join(".niko-buddy")

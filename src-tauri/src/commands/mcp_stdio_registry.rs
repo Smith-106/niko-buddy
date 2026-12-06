@@ -8,8 +8,8 @@ use tauri::Manager;
 #[cfg(not(windows))]
 use super::mcp_stdio::resolve_unix_executable;
 use super::mcp_stdio::{
-    check_resolved_program_gate, validate_spawn_env, validate_spawn_inputs, McpStdioRegisteredEntry,
-    McpStdioSpawnOptions,
+    check_resolved_program_gate, validate_spawn_env, validate_spawn_inputs,
+    McpStdioRegisteredEntry, McpStdioSpawnOptions,
 };
 #[cfg(windows)]
 use super::mcp_stdio_windows::{build_windows_search_paths, resolve_windows_launch};

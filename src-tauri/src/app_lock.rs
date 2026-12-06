@@ -995,7 +995,9 @@ mod applock {
         for _ in 0..(MAX_VERIFY_FAILURES - 1) {
             assert!(!app_lock_verify("wrong-guess".into()).unwrap());
         }
-        assert!(vault_get_secret(APP_LOCK_RATE_LIMIT_KEY.to_string()).unwrap().is_some());
+        assert!(vault_get_secret(APP_LOCK_RATE_LIMIT_KEY.to_string())
+            .unwrap()
+            .is_some());
 
         __simulate_restart_rate_limit_cache_for_test();
         UNLOCKED.store(false, Ordering::SeqCst);

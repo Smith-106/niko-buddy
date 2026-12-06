@@ -150,7 +150,10 @@ pub(super) fn grant_picked_open_path(path: &Path, is_dir: bool) -> Result<String
     Ok(format_dialog_path(path))
 }
 
-pub(super) fn grant_picked_open_paths(paths: Vec<PathBuf>, is_dir: bool) -> Result<Vec<String>, String> {
+pub(super) fn grant_picked_open_paths(
+    paths: Vec<PathBuf>,
+    is_dir: bool,
+) -> Result<Vec<String>, String> {
     let mut granted = Vec::with_capacity(paths.len());
     for p in paths {
         granted.push(grant_picked_open_path(&p, is_dir)?);

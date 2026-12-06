@@ -251,8 +251,8 @@ fn write_bundle_zip_and_sidecar(
     let sink = fs::File::create(dest_path)
         .map_err(|e| format!("[skill_bundle] create {} failed: {e}", dest_path.display()))?;
     let mut writer = zip::ZipWriter::new(sink);
-    let options =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+    let options = zip::write::SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Deflated);
 
     let mut names: Vec<String> = entries_on_disk(staging)?;
     names.sort();

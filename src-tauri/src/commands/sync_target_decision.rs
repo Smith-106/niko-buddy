@@ -28,6 +28,11 @@ use super::sync_target::{
 };
 
 // M9：配置校验/结果 DTO 与逐项裁决执行分别剥离至 sync_target_decision_config / sync_target_decision_apply。
+pub use super::sync_target_decision_apply::{
+    apply_item_decisions_impl, SyncItemDecisionRequest, SyncItemDecisionResult,
+};
+#[cfg(test)]
+use super::sync_target_decision_apply::{assert_safe_relative_path, sanitize_batch_token};
 pub use super::sync_target_decision_config::{
     assert_local_target_allowed, assert_no_secret_plaintext, assert_remote_key_allowed,
     parse_remote_revision, remote_revision_dir, validate_config, SyncConfig, SyncConflict,
@@ -36,11 +41,6 @@ pub use super::sync_target_decision_config::{
 pub(crate) use super::sync_target_decision_config::{
     redact_sync_url, validate_relative_posix_prefix,
 };
-pub use super::sync_target_decision_apply::{
-    apply_item_decisions_impl, SyncItemDecisionRequest, SyncItemDecisionResult,
-};
-#[cfg(test)]
-use super::sync_target_decision_apply::{assert_safe_relative_path, sanitize_batch_token};
 
 // ── 版本与冲突 ─────────────────────────────────────────────────────────────
 
@@ -638,7 +638,11 @@ pub struct SyncBatch {
 const TRANSPORT_HEALTH_MANIFEST: &str = "transport-health";
 
 /// 本地快照目录（`remote-<id>-rev-<n>`；不存在 → None）。
-pub(super) fn snapshot_dir(project_path: &Path, manifest_id: &str, revision: u64) -> Option<PathBuf> {
+pub(super) fn snapshot_dir(
+    project_path: &Path,
+    manifest_id: &str,
+    revision: u64,
+) -> Option<PathBuf> {
     let dir = project_path
         .join(".novel/snapshots")
         .join(format!("remote-{manifest_id}-rev-{revision}"));

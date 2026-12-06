@@ -30,13 +30,13 @@ const QUEUE_EMIT_EVERY: usize = 25;
 const LINUX_RESCAN_INTERVAL_MS: i64 = 10_000;
 
 // M2-1：watch-filter 纯函数层已剥离至 `file_sync_watch.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
-pub(crate) use super::file_sync_watch::{
-    dedup_event_paths, merge_kind, normalize_key, normalize_rel_path,
-    normalize_source_watch_config, now_ms, path_key, read_json, should_watch_rel,
-    stable_path_hash, supplemental_watch_dirs, write_json, SourceWatchRules,
-};
 #[cfg(test)]
 pub(crate) use super::file_sync_watch::normalize_path_key;
+pub(crate) use super::file_sync_watch::{
+    dedup_event_paths, merge_kind, normalize_key, normalize_rel_path,
+    normalize_source_watch_config, now_ms, path_key, read_json, should_watch_rel, stable_path_hash,
+    supplemental_watch_dirs, write_json, SourceWatchRules,
+};
 pub use super::file_sync_watch::{FileChangeKind, SourceWatchConfig};
 
 static QUEUE_LOCKS: OnceLock<Mutex<BTreeMap<String, Arc<Mutex<()>>>>> = OnceLock::new();
@@ -171,7 +171,11 @@ fn prepare_project_file_watcher(
     Ok((root, source_watch_config, watcher_generation))
 }
 
-fn drain_watcher_overflow(overflow_flag: &AtomicBool, pending: &mut BTreeSet<PathBuf>, root: &Path) {
+fn drain_watcher_overflow(
+    overflow_flag: &AtomicBool,
+    pending: &mut BTreeSet<PathBuf>,
+    root: &Path,
+) {
     if overflow_flag.swap(false, Ordering::Relaxed) {
         pending.insert(root.to_path_buf());
     }
@@ -303,7 +307,10 @@ fn start_project_file_watcher_blocking(
         .map_err(|e| format!("Failed to watch '{}': {e}", root.display()))?;
     for path in supplemental_watch_dirs(&root) {
         if let Err(err) = watcher.watch(&path, RecursiveMode::Recursive) {
-            log::warn!("[file-sync] failed to add supplemental watch '{}': {err}", path.display());
+            log::warn!(
+                "[file-sync] failed to add supplemental watch '{}': {err}",
+                path.display()
+            );
         }
     }
 
@@ -332,7 +339,12 @@ pub async fn start_project_file_watcher(
     let app_for_task = app.clone();
     let pid_for_task = project_id.clone();
     let (watcher, root, queue) = run_file_sync_blocking("start_project_file_watcher", move || {
-        start_project_file_watcher_blocking(&app_for_task, &pid_for_task, &project_path, source_watch_config)
+        start_project_file_watcher_blocking(
+            &app_for_task,
+            &pid_for_task,
+            &project_path,
+            source_watch_config,
+        )
     })
     .await?;
 
@@ -467,7 +479,9 @@ pub async fn ignore_file_change_task(
     task_id: String,
 ) -> Result<FileChangeQueue, String> {
     run_file_sync_blocking("ignore_file_change_task", move || {
-        ignore_file_change_task_inner(&project_id, &project_path, &task_id, |q| emit_queue(&app, &project_id, q))
+        ignore_file_change_task_inner(&project_id, &project_path, &task_id, |q| {
+            emit_queue(&app, &project_id, q)
+        })
     })
     .await
 }

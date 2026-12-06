@@ -306,7 +306,6 @@ pub(crate) const LEGACY_AGENT_PLAYBOOK_PATHS: [&str; 5] = [
 pub(crate) const SKILL_COUNT: usize = 6;
 pub(crate) const AGENT_COUNT: usize = 5;
 
-
 pub(crate) fn render_plugin_manifest(disabled: Option<bool>) -> String {
     let mut obj = serde_json::Map::new();
     obj.insert("name".to_string(), json!(WRITER_PLUGIN_NAME));

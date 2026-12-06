@@ -46,8 +46,7 @@ fn validate_salt_hex(raw: &str) -> Result<String, String> {
 }
 
 fn load_or_create_install_salt(app_data_dir: &Path) -> Result<String, String> {
-    std::fs::create_dir_all(app_data_dir)
-        .map_err(|e| format!("创建应用数据目录失败: {e}"))?;
+    std::fs::create_dir_all(app_data_dir).map_err(|e| format!("创建应用数据目录失败: {e}"))?;
     let salt_path = app_data_dir.join(INSTALL_SALT_FILE_NAME);
     match std::fs::read_to_string(&salt_path) {
         Ok(existing) => return validate_salt_hex(&existing),
@@ -215,9 +214,19 @@ mod tests {
         let km_a2 = get_device_key_material_v2_in_dir(&dir_a).expect("dir_a second call");
         let km_b = get_device_key_material_v2_in_dir(&dir_b).expect("dir_b first call");
 
-        assert_eq!(km_a1, km_a2, "same install dir must yield identical v2 key material");
-        assert_ne!(km_a1, km_b, "different install dirs must isolate v2 keys via per-install salt");
-        assert_ne!(km_a1, get_device_fingerprint(), "v2 key must differ from v1 fingerprint");
+        assert_eq!(
+            km_a1, km_a2,
+            "same install dir must yield identical v2 key material"
+        );
+        assert_ne!(
+            km_a1, km_b,
+            "different install dirs must isolate v2 keys via per-install salt"
+        );
+        assert_ne!(
+            km_a1,
+            get_device_fingerprint(),
+            "v2 key must differ from v1 fingerprint"
+        );
         assert_eq!(km_a1.len(), 64);
         assert!(km_a1.chars().all(|c| c.is_ascii_hexdigit()));
 

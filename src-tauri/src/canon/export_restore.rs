@@ -757,5 +757,11 @@ where
         return finalize_phase2a_cleanup(&swapped, warnings);
     }
 
-    rollback_phase2b_swaps(swapped, phase1_err, rollback_failures, warnings, &mut rename_fn)
+    rollback_phase2b_swaps(
+        swapped,
+        phase1_err,
+        rollback_failures,
+        warnings,
+        &mut rename_fn,
+    )
 }

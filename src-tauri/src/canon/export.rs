@@ -69,13 +69,13 @@ use super::export_restore::{
     StageArchiveParams,
 };
 use super::export_sandbox::assert_canon_export_output_path_safe;
+#[cfg(test)]
+pub use super::export_types::archive_manifest_for_project;
 pub use super::export_types::{
     CanonAutoBackupRequest, CanonAutoBackupResult, CanonBackupComponentCounts, CanonExportRequest,
     CanonExportResult, CanonRestoreRequest, CanonRestoreResult, CanonVerifyRequest,
     CanonVerifyResult,
 };
-#[cfg(test)]
-pub use super::export_types::archive_manifest_for_project;
 use super::export_types::{ManifestComponents, ProjectBackupManifest};
 
 // M4-1：文件底层原语已剥离至 `export_fs.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。

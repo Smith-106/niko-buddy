@@ -583,9 +583,12 @@ mod vault {
                 "expected validate_webview_vault_key rejection for {reserved_key}, got: {put_err}"
             );
         }
-        api::vault_put_secret("llm-key:provider:openai".to_string(), "sk-test-123".to_string())
-            .await
-            .expect("llm-key prefix allowed over WebView");
+        api::vault_put_secret(
+            "llm-key:provider:openai".to_string(),
+            "sk-test-123".to_string(),
+        )
+        .await
+        .expect("llm-key prefix allowed over WebView");
         assert!(api::vault_has_secret("llm-key:provider:openai".to_string())
             .await
             .unwrap());
@@ -596,9 +599,11 @@ mod vault {
                 .as_deref(),
             Some("sk-test-123")
         );
-        assert!(api::vault_delete_secret("llm-key:provider:openai".to_string())
-            .await
-            .unwrap());
+        assert!(
+            api::vault_delete_secret("llm-key:provider:openai".to_string())
+                .await
+                .unwrap()
+        );
         crate::app_lock::__set_unlocked_for_test(false);
     }
 }

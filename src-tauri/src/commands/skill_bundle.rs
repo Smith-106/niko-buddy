@@ -200,9 +200,7 @@ mod tests {
     use crate::canon::archive;
     use crate::canon::export::{parse_sidecar_checksum, write_checksum_sidecar};
     use crate::canon::write_authority::{may_write, WriteDecision, WriteSource};
-    use crate::commands::skill_bundle_io::{
-        manifest_bytes, read_bundle_entries, unique_suffix,
-    };
+    use crate::commands::skill_bundle_io::{manifest_bytes, read_bundle_entries, unique_suffix};
     use crate::commands::skill_bundle_manifest::{
         is_allowed_name, is_executable_name, is_forbidden_declarative_entry, looks_like_sha256_hex,
         manifest_sha256_of, render_sanitized_skill_md, sanitize_skill_slug, validate_entry_name,

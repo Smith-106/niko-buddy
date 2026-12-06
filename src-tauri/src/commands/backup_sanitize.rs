@@ -63,9 +63,12 @@ pub fn is_sensitive_backup_key(key: &str) -> bool {
         return true;
     }
     words.iter().any(|w| w == "tokens")
-        && words
-            .iter()
-            .any(|w| matches!(w.as_str(), "auth" | "access" | "refresh" | "session" | "bearer"))
+        && words.iter().any(|w| {
+            matches!(
+                w.as_str(),
+                "auth" | "access" | "refresh" | "session" | "bearer"
+            )
+        })
 }
 
 fn is_sensitive_string_value(raw: &str) -> bool {
@@ -197,6 +200,9 @@ mod tests {
         assert!(!obj.contains_key("v2Field"));
         assert!(!obj.contains_key("vaultField"));
         assert!(!obj.contains_key("niko_buddy_install_salt_v2"));
-        assert_eq!(obj.get("safeField").and_then(|v| v.as_str()), Some("keep-me"));
+        assert_eq!(
+            obj.get("safeField").and_then(|v| v.as_str()),
+            Some("keep-me")
+        );
     }
 }
