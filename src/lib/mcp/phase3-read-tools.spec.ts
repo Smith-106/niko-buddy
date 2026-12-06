@@ -696,9 +696,9 @@ describe("phase3-read-tools: audit.longform_health", () => {
     )
     expect(volumeMissingRes.degradedSignals.length).toBeGreaterThanOrEqual(2)
 
-    const warningOnlyRes = await runAuditLongformHealth(
+    const watchWindowRes = await runAuditLongformHealth(
       "/proj",
-      { currentChapter: 6, emotionBreakerThreshold: -2.0 },
+      { chapterStart: 1, chapterEnd: 6, emotionBreakerThreshold: -2.0 },
       emptyDeps({
         loadForeshadowing: async () => ({
           lastUpdated: "",
@@ -721,10 +721,10 @@ describe("phase3-read-tools: audit.longform_health", () => {
           entries: [
             {
               characterName: "林晚",
-              netValue: -2.2,
-              valence: -0.4,
-              arousal: 0.4,
-              dominance: -0.2,
+              netValue: -1.5,
+              valence: -0.3,
+              arousal: 0.3,
+              dominance: -0.1,
               lastUpdatedChapter: 6,
               history: [],
             },
@@ -747,6 +747,7 @@ describe("phase3-read-tools: audit.longform_health", () => {
             evidence: "e1",
             relatedMemory: "m1",
             suggestion: "s1",
+            continuityMeta: { subtype: "canon_warn", ref: "w9", chapter: 9 },
           },
           {
             severity: "warning" as const,
@@ -755,12 +756,58 @@ describe("phase3-read-tools: audit.longform_health", () => {
             evidence: "e2",
             relatedMemory: "m2",
             suggestion: "s2",
+            continuityMeta: { subtype: "canon_warn", ref: "w6", chapter: 6 },
           },
         ]),
       }),
     )
-    expect(warningOnlyRes.overallStatus).not.toBe("healthy")
-    expect(warningOnlyRes.degradedSignals.length).toBeGreaterThanOrEqual(3)
+    expect(watchWindowRes.overallStatus).toBe("watch")
+    expect(watchWindowRes.sections.emotion?.breakerTripped).toBe(false)
+    expect(watchWindowRes.sections.canonRisk?.checkedChapter).toBe(6)
+    expect(watchWindowRes.sections.canonRisk?.warningCount).toBe(1)
+    expect(watchWindowRes.sections.canonRisk?.topFindings.map((f) => f.message)).toEqual([
+      "第6章窗内告警",
+    ])
+    expect(watchWindowRes.riskTriggers).toContain("P1:canon_risk_warnings(1)")
+    expect(watchWindowRes.degradedSignals.length).toBeGreaterThanOrEqual(3)
+
+    const emotionBreakerAtRiskRes = await runAuditLongformHealth(
+      "/proj",
+      { currentChapter: 6, emotionBreakerThreshold: -2.0 },
+      emptyDeps({
+        loadEmotionLedger: async () => ({
+          lastUpdated: "",
+          entries: [
+            {
+              characterName: "林晚",
+              netValue: -2.2,
+              valence: -0.4,
+              arousal: 0.4,
+              dominance: -0.2,
+              lastUpdatedChapter: 6,
+              history: [],
+            },
+          ],
+        }),
+        runContinuityPreflight: vi.fn(async () => [
+          {
+            severity: "warning" as const,
+            type: "canon_warn",
+            message: "第6章窗内告警",
+            evidence: "e2",
+            relatedMemory: "m2",
+            suggestion: "s2",
+            continuityMeta: { subtype: "canon_warn", ref: "w6", chapter: 6 },
+          },
+        ]),
+      }),
+    )
+    expect(emotionBreakerAtRiskRes.overallStatus).toBe("at_risk")
+    expect(emotionBreakerAtRiskRes.sections.emotion?.breakerTripped).toBe(true)
+    expect(emotionBreakerAtRiskRes.riskTriggers[0]).toBe(
+      "P0:emotion_circuit_breaker_tripped(threshold=-2)",
+    )
+    expect(emotionBreakerAtRiskRes.riskTriggers).toContain("P1:canon_risk_warnings(1)")
 
     const windowRangeRes = await runAuditLongformHealth(
       "/proj",
@@ -803,26 +850,78 @@ describe("draft.diff 边界与空行 Myers 补充", () => {
       ),
     ).rejects.toThrow()
 
-    const diffPairs: Array<[string, string]> = [
-      ["head\n\ntail", "head\nA\n\nB\ntail"],
-      ["head\n\ntail", "head\nX\nY\ntail"],
-      ["head\nA\n\nB\ntail", "head\n\ntail"],
-      ["head\nX\nY\ntail", "head\n\ntail"],
-      ["", ""],
+    const diffCases: Array<{
+      baseText: string
+      targetText: string
+      identical: boolean
+      added: number
+      removed: number
+      tokens: string[]
+    }> = [
+      {
+        baseText: "head\n\ntail",
+        targetText: "head\nA\n\nB\ntail",
+        identical: false,
+        added: 2,
+        removed: 0,
+        tokens: ["+A", "+B"],
+      },
+      {
+        baseText: "head\n\ntail",
+        targetText: "head\nX\nY\ntail",
+        identical: false,
+        added: 2,
+        removed: 1,
+        tokens: ["+X", "+Y"],
+      },
+      {
+        baseText: "head\nA\n\nB\ntail",
+        targetText: "head\n\ntail",
+        identical: false,
+        added: 0,
+        removed: 2,
+        tokens: ["-A", "-B"],
+      },
+      {
+        baseText: "head\nX\nY\ntail",
+        targetText: "head\n\ntail",
+        identical: false,
+        added: 1,
+        removed: 2,
+        tokens: ["-X", "-Y"],
+      },
+      {
+        baseText: "",
+        targetText: "",
+        identical: true,
+        added: 0,
+        removed: 0,
+        tokens: [],
+      },
     ]
 
-    for (const [baseText, targetText] of diffPairs) {
+    for (const item of diffCases) {
       const res = await runDraftDiff(
         "/proj",
         { baseDraftId: "d1", targetDraftId: "d2" },
         {
           listDrafts: async () => [
-            { id: "d1", chapterName: "第1章", content: baseText, createdAt: 100, status: "draft" },
-            { id: "d2", chapterName: "第1章", content: targetText, createdAt: 200, status: "draft" },
+            { id: "d1", chapterName: "第1章", content: item.baseText, createdAt: 100, status: "draft" },
+            { id: "d2", chapterName: "第1章", content: item.targetText, createdAt: 200, status: "draft" },
           ],
         },
       )
-      expect(typeof res.unifiedDiff).toBe("string")
+      expect(res.identical).toBe(item.identical)
+      expect(res.stats.addedLines).toBe(item.added)
+      expect(res.stats.removedLines).toBe(item.removed)
+      if (item.identical) {
+        expect(res.hunks).toEqual([])
+        expect(res.unifiedDiff).toBe("")
+      } else {
+        for (const token of item.tokens) {
+          expect(res.unifiedDiff).toContain(token)
+        }
+      }
     }
 
     const delRes = await runDraftDiff(
@@ -853,6 +952,18 @@ describe("draft.diff 边界与空行 Myers 补充", () => {
       { listDrafts: async () => longDrafts },
     )
     expect(maxCharRes.truncated).toBe(true)
+    expect(maxCharRes.truncatedReason).toBe("max_chars_exceeded")
+    expect(maxCharRes.unifiedDiff.length).toBeLessThanOrEqual(500)
+    expect(maxCharRes.hunks).toHaveLength(1)
+
+    const maxHunkRes = await runDraftDiff(
+      "/proj",
+      { baseDraftId: "d1", targetDraftId: "d2", contextLines: 0, maxHunks: 1 },
+      { listDrafts: async () => longDrafts },
+    )
+    expect(maxHunkRes.truncated).toBe(true)
+    expect(maxHunkRes.truncatedReason).toBe("max_hunks_exceeded")
+    expect(maxHunkRes.hunks).toHaveLength(1)
 
     const hugeFirstHunkDrafts: ChapterDraft[] = [
       { id: "d1", chapterName: "第1章", content: `${"原".repeat(400)}\n结尾`, createdAt: 100, status: "draft" },
@@ -864,6 +975,10 @@ describe("draft.diff 边界与空行 Myers 补充", () => {
       { listDrafts: async () => hugeFirstHunkDrafts },
     )
     expect(tinyMaxRes.truncated).toBe(true)
+    expect(tinyMaxRes.truncatedReason).toBe("max_chars_exceeded")
+    expect(tinyMaxRes.unifiedDiff.length).toBeLessThanOrEqual(500)
+    expect(tinyMaxRes.hunks).toHaveLength(1)
+    expect(tinyMaxRes.hunks[0]?.lines).toHaveLength(1)
 
     const listFailRes = await runDraftDiff(
       "/proj",

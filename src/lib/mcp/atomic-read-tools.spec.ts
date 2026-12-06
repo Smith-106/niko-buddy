@@ -666,6 +666,9 @@ describe("MCP 只读工具边界与降级补充", () => {
       },
     )
     expect(windowRes.mode).toBe("chapter_window")
+    expect(windowRes.range).toEqual({ start: 1, end: 3 })
+    expect(windowRes.chapters.map((c) => c.chapter)).toEqual([1, 2])
+    expect(windowRes.directMarkdown).toBeNull()
 
     const longOutline = "总纲正文".repeat(5000)
     const overviewTruncated = await runOutlineRead(
@@ -681,6 +684,10 @@ describe("MCP 只读工具边界与降级补充", () => {
       },
     )
     expect(overviewTruncated.mode).toBe("overview")
+    expect(overviewTruncated.modelLoaded).toBe(false)
+    expect(overviewTruncated.modelError).toBeNull()
+    expect(overviewTruncated.outlineFiles.map((f) => f.name)).toEqual(["总纲.md"])
+    expect(overviewTruncated.primaryMarkdown).toHaveLength(16_000)
 
     const overviewReadFail = await runOutlineRead(
       "/proj",
@@ -698,6 +705,9 @@ describe("MCP 只读工具边界与降级补充", () => {
       },
     )
     expect(overviewReadFail.mode).toBe("overview")
+    expect(overviewReadFail.modelLoaded).toBe(false)
+    expect(overviewReadFail.modelError).toBe("outline-model.json 读取失败")
+    expect(overviewReadFail.primaryMarkdown).toBeNull()
 
     const overviewListFail = await runOutlineRead(
       "/proj",
@@ -710,6 +720,9 @@ describe("MCP 只读工具边界与降级补充", () => {
       },
     )
     expect(overviewListFail.mode).toBe("overview")
+    expect(overviewListFail.modelLoaded).toBe(false)
+    expect(overviewListFail.outlineFiles).toEqual([])
+    expect(overviewListFail.primaryMarkdown).toBeNull()
   })
 
   it("character.read 覆盖参数校验、灵韵投影、搜索过滤、分页与降级警告", async () => {
@@ -960,90 +973,149 @@ describe("MCP 只读工具边界与降级补充", () => {
   it("chapter.search 覆盖多 scope、本地与 wiki 合并及失败降级", async () => {
     await expect(runChapterSearch("/proj", { query: "剑气", scope: "bad" })).rejects.toThrow()
 
+    const wikiFixture = [
+      {
+        path: "/proj/wiki/chapters/ch_007_notes.md",
+        title: "旧标题",
+        titleMatch: false,
+        snippet: "wiki 命中",
+        score: 0.99,
+        images: [],
+      },
+      {
+        path: "/proj/wiki/entities/林晚.md",
+        title: "林晚",
+        titleMatch: true,
+        snippet: "实体命中 青锋",
+        score: 0.7,
+        images: [],
+      },
+      {
+        path: "/proj/wiki/outlines/卷一.md",
+        title: "卷一",
+        titleMatch: false,
+        snippet: "大纲命中 青锋",
+        score: 0.6,
+        images: [],
+      },
+      {
+        path: "/proj/wiki/memory/因果账本.md",
+        title: "因果账本",
+        titleMatch: false,
+        snippet: "记忆命中",
+        score: 0.5,
+        images: [],
+      },
+      {
+        path: "/proj/wiki/misc/设定补充.md",
+        title: "设定补充",
+        titleMatch: false,
+        snippet: "杂项设定",
+        score: 0.4,
+        images: [],
+      },
+    ]
+
+    const expectedKindsByScope = {
+      all: ["chapter", "entity", "outline", "memory", "wiki"],
+      entities: ["entity"],
+      outlines: ["outline"],
+      memory: ["memory"],
+    } as const
+
     for (const scope of ["all", "entities", "outlines", "memory"] as const) {
       const res = await runChapterSearch(
         "/proj",
         { query: "青锋 断桥", scope, chapterStart: 1, chapterEnd: 10 },
         {
-          listChapters: async () => [
-            { name: "ch_007_notes.md", path: "/proj/chapters/ch_007_notes.md" },
-            { name: "第8章.md", path: "/proj/chapters/第8章.md" },
-            { name: "第20章.md", path: "/proj/chapters/第20章.md" },
-          ],
-          readFileText: async (filePath) => {
-            if (filePath.includes("第8章")) {
-              throw new Error("chapter unreadable")
-            }
-            if (filePath.includes("ch_007_notes")) {
-              return "---\ntitle: 雨夜断桥\n---\n前文铺垫青锋与断桥伏笔。"
-            }
-            return "超出范围内容 青锋"
-          },
-          searchWiki: async () => [
-            {
-              path: "/proj/chapters/ch_007_notes.md",
-              title: "旧标题",
-              titleMatch: false,
-              snippet: "wiki 命中",
-              score: 0.99,
-              images: [],
-            },
-            {
-              path: "/proj/wiki/entities/林晚.md",
-              title: "林晚",
-              titleMatch: true,
-              snippet: "实体命中 青锋",
-              score: 0.7,
-              images: [],
-            },
-            {
-              path: "/proj/wiki/outlines/卷一.md",
-              title: "卷一",
-              titleMatch: false,
-              snippet: "大纲命中 青锋",
-              score: 0.6,
-              images: [],
-            },
-            {
-              path: "/proj/wiki/memory/因果账本.md",
-              title: "因果账本",
-              titleMatch: false,
-              snippet: "记忆命中",
-              score: 0.5,
-              images: [],
-            },
-          ],
-          listDrafts: async () => [
-            {
-              id: "d_in_range",
-              chapterName: "第5章：第五章草稿",
-              content: "这里藏着断桥线索",
-              createdAt: 1000,
-              status: "draft",
-            },
-            {
-              id: "d_out_range",
-              chapterName: "第15章：第十五章草稿",
-              content: "青锋与断桥",
-              createdAt: 2000,
-              status: "draft",
-            },
-            {
-              id: "d_miss",
-              chapterName: "第3章：第三章草稿",
-              content: "无关内容",
-              createdAt: 3000,
-              status: "draft",
-            },
-          ],
+          searchWiki: async () => wikiFixture,
         },
       )
-      expect(res.results.length).toBeGreaterThanOrEqual(1)
+      expect(res.results.map((r) => r.sourceKind)).toEqual(expectedKindsByScope[scope])
     }
 
-    const degradedSearch = await runChapterSearch(
+    const chapterScopeRes = await runChapterSearch(
+      "/proj",
+      { query: "青锋 断桥", scope: "chapters", chapterStart: 1, chapterEnd: 10 },
+      {
+        listChapters: async () => [
+          { name: "ch_007_notes.md", path: "/proj/wiki/chapters/ch_007_notes.md" },
+          { name: "第8章.md", path: "/proj/wiki/chapters/第8章.md" },
+          { name: "第20章.md", path: "/proj/wiki/chapters/第20章.md" },
+        ],
+        readFileText: async (filePath) => {
+          if (filePath.includes("第8章")) {
+            throw new Error("chapter unreadable")
+          }
+          if (filePath.includes("ch_007_notes")) {
+            return "---\ntitle: 雨夜断桥\n---\n前文铺垫青锋与断桥伏笔。"
+          }
+          return "超出范围内容 青锋"
+        },
+        searchWiki: async () => wikiFixture,
+      },
+    )
+    expect(chapterScopeRes.results).toHaveLength(1)
+    expect(chapterScopeRes.results[0]).toMatchObject({
+      sourceKind: "chapter",
+      chapterNumber: 7,
+      title: "雨夜断桥",
+    })
+    expect(chapterScopeRes.results[0]?.score).toBeGreaterThan(0.99)
+    expect(chapterScopeRes.results[0]?.snippet).toContain("青锋与断桥")
+
+    const draftScopeRes = await runChapterSearch(
+      "/proj",
+      { query: "青锋 断桥", scope: "drafts", chapterStart: 1, chapterEnd: 10 },
+      {
+        listDrafts: async () => [
+          {
+            id: "d_in_range",
+            chapterName: "第5章：第五章草稿",
+            content: "这里藏着断桥线索",
+            createdAt: 1000,
+            status: "draft",
+          },
+          {
+            id: "d_out_range",
+            chapterName: "第15章：第十五章草稿",
+            content: "青锋与断桥",
+            createdAt: 2000,
+            status: "draft",
+          },
+          {
+            id: "d_miss",
+            chapterName: "第3章：第三章草稿",
+            content: "无关内容",
+            createdAt: 3000,
+            status: "draft",
+          },
+        ],
+      },
+    )
+    expect(draftScopeRes.results).toHaveLength(1)
+    expect(draftScopeRes.results[0]).toMatchObject({
+      sourceKind: "draft",
+      draftId: "d_in_range",
+      chapterNumber: 5,
+      title: "第5章：第五章草稿",
+    })
+    expect(draftScopeRes.results[0]?.snippet).toContain("断桥")
+
+    const degradedWikiSearch = await runChapterSearch(
       "/proj",
       { query: "青锋", scope: "all" },
+      {
+        searchWiki: async () => {
+          throw new Error("wiki fail")
+        },
+      },
+    )
+    expect(degradedWikiSearch.results).toEqual([])
+
+    const degradedChapterSearch = await runChapterSearch(
+      "/proj",
+      { query: "青锋", scope: "chapters" },
       {
         listChapters: async () => {
           throw new Error("list chapters fail")
@@ -1051,11 +1123,8 @@ describe("MCP 只读工具边界与降级补充", () => {
         searchWiki: async () => {
           throw new Error("wiki fail")
         },
-        listDrafts: async () => {
-          throw new Error("drafts fail")
-        },
       },
     )
-    expect(degradedSearch.results).toEqual([])
+    expect(degradedChapterSearch.results).toEqual([])
   })
 })
