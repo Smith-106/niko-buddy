@@ -296,6 +296,16 @@ describe("resolveConfig — fixed-endpoint providers (openai/anthropic/google/mi
     expect(config.customEndpoint).toBe(fallback.customEndpoint)
     expect(config.localCliIsolation).toBe(false)
   })
+
+  it("preserves claudeCliFailoverEnabled from fallback across all provider branches and omits when undefined", () => {
+    const enabledFallback: LlmConfig = { ...fallback, claudeCliFailoverEnabled: true }
+    expect(resolveConfig(preset("custom"), undefined, enabledFallback).claudeCliFailoverEnabled).toBe(true)
+    expect(resolveConfig(preset("ollama-local"), undefined, enabledFallback).claudeCliFailoverEnabled).toBe(true)
+    expect(resolveConfig(preset("azure"), undefined, enabledFallback).claudeCliFailoverEnabled).toBe(true)
+    expect(resolveConfig(preset("codex-cli"), undefined, enabledFallback).claudeCliFailoverEnabled).toBe(true)
+    expect(resolveConfig(preset("openai"), undefined, enabledFallback).claudeCliFailoverEnabled).toBe(true)
+    expect(resolveConfig(preset("openai"), undefined, fallback).claudeCliFailoverEnabled).toBeUndefined()
+  })
 })
 
 describe("hasAnthropicApiKey", () => {

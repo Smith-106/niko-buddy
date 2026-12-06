@@ -1,5 +1,5 @@
 use arrow_array::{Float32Array, StringArray, UInt32Array};
-use lancedb::query::ExecutableQuery;
+use lancedb::query::{ExecutableQuery, QueryBase, Select};
 use lancedb::table::{CompactionOptions, OptimizeAction};
 use lancedb::Table;
 use serde::{Deserialize, Serialize};
@@ -372,6 +372,30 @@ async fn consume_checked_pending_entries_async(
     .await
 }
 
+/// 将查询返回的 Arrow batches（含 `page_id` 与 `chunk_index` 列）解析追加到 `out`。
+fn collect_actual_chunks(
+    batches: &[arrow_array::RecordBatch],
+    out: &mut Vec<ActualChunk>,
+) -> Result<(), String> {
+    for batch in batches {
+        let page_ids = batch
+            .column_by_name("page_id")
+            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+            .ok_or("Missing page_id column")?;
+        let indexes = batch
+            .column_by_name("chunk_index")
+            .and_then(|c| c.as_any().downcast_ref::<UInt32Array>())
+            .ok_or("Missing chunk_index column")?;
+        for i in 0..batch.num_rows() {
+            out.push(ActualChunk {
+                page_id: page_ids.value(i).to_string(),
+                chunk_index: indexes.value(i),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Scan the current v2 table and return the actual chunk identities
 /// (page_id, chunk_index) present on disk. Missing table → empty set
 /// (lenient, matching the other v2 readers).
@@ -398,6 +422,7 @@ pub async fn scan_actual_chunks(project_path: &str) -> Result<Vec<ActualChunk>, 
 
     let batches = table
         .query()
+        .select(Select::columns(&["page_id", "chunk_index"]))
         .execute()
         .await
         .map_err(|e| format!("Scan error: {e}"))?
@@ -406,21 +431,56 @@ pub async fn scan_actual_chunks(project_path: &str) -> Result<Vec<ActualChunk>, 
         .map_err(|e| format!("Collect scan error: {e}"))?;
 
     let mut out: Vec<ActualChunk> = Vec::new();
-    for batch in &batches {
-        let page_ids = batch
-            .column_by_name("page_id")
-            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
-            .ok_or("Missing page_id column")?;
-        let indexes = batch
-            .column_by_name("chunk_index")
-            .and_then(|c| c.as_any().downcast_ref::<UInt32Array>())
-            .ok_or("Missing chunk_index column")?;
-        for i in 0..batch.num_rows() {
-            out.push(ActualChunk {
-                page_id: page_ids.value(i).to_string(),
-                chunk_index: indexes.value(i),
-            });
-        }
+    collect_actual_chunks(&batches, &mut out)?;
+    Ok(out)
+}
+
+/// 仅扫描指定 `page_ids` 集合的实际 chunk 标识（带列裁剪与 `page_id IN (...)` 下推）。
+pub async fn scan_actual_chunks_for_pages(
+    project_path: &str,
+    page_ids: &[String],
+) -> Result<Vec<ActualChunk>, String> {
+    use futures::TryStreamExt;
+    if page_ids.is_empty() {
+        return Ok(vec![]);
+    }
+
+    crate::fs_scope::assert_path(Path::new(project_path), crate::fs_scope::Access::Read)?;
+    let db = super::vectorstore_ann::get_or_connect_db(project_path).await?;
+
+    let tables = db
+        .table_names()
+        .execute()
+        .await
+        .map_err(|e| format!("List tables error: {e}"))?;
+    if !tables.contains(&TABLE_V2.to_string()) {
+        return Ok(vec![]);
+    }
+
+    let table = db
+        .open_table(TABLE_V2)
+        .execute()
+        .await
+        .map_err(|e| format!("Open table error: {e}"))?;
+
+    let mut out: Vec<ActualChunk> = Vec::new();
+    for chunk in page_ids.chunks(200) {
+        let in_list = chunk
+            .iter()
+            .map(|p| format!("'{}'", p.replace('\'', "''")))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let batches = table
+            .query()
+            .only_if(format!("page_id IN ({in_list})"))
+            .select(Select::columns(&["page_id", "chunk_index"]))
+            .execute()
+            .await
+            .map_err(|e| format!("Scan error: {e}"))?
+            .try_collect::<Vec<_>>()
+            .await
+            .map_err(|e| format!("Collect scan error: {e}"))?;
+        collect_actual_chunks(&batches, &mut out)?;
     }
 
     Ok(out)
@@ -526,6 +586,10 @@ where
     // Delete phase (stale pages absent from the expected inventory).
     let mut deletes: Vec<String> = plan.to_delete_pages.clone();
     deletes.sort_unstable();
+    let mut affected_pages: Vec<String> = re_provision_pages.iter().cloned().collect();
+    affected_pages.extend(deletes.iter().cloned());
+    affected_pages.sort_unstable();
+    affected_pages.dedup();
     for page_id in deletes {
         match do_vector_delete_page(project_path.clone(), page_id.clone()).await {
             Ok(()) => report.deleted_pages.push(page_id.clone()),
@@ -536,13 +600,23 @@ where
         }
     }
 
-    // Final drift measurement + pending-queue consumption (with priority:
-    // entries for pages now consistent are drained so the next reconcile
-    // starts from an empty queue; entries for still-failed pages survive).
-    let actual_after = scan_actual_chunks(&project_path).await?;
-    let final_plan = reconcile_chunks(&expected_ids, &actual_after);
-    let mut drifted_pages: HashSet<String> = final_plan.to_reupsert_pages.iter().cloned().collect();
-    drifted_pages.extend(final_plan.to_delete_pages.iter().cloned());
+    // Final drift measurement + pending-queue consumption (A-03: 无变更跳过二次全表扫；
+    // 有变更仅重扫受影响页，避免全量重复拉取文本/向量列)。
+    let drifted_pages: HashSet<String> = if affected_pages.is_empty() {
+        HashSet::new()
+    } else {
+        let affected_set: HashSet<&str> = affected_pages.iter().map(String::as_str).collect();
+        let mut actual_after: Vec<ActualChunk> = actual
+            .into_iter()
+            .filter(|c| !affected_set.contains(c.page_id.as_str()))
+            .collect();
+        let rescanned = scan_actual_chunks_for_pages(&project_path, &affected_pages).await?;
+        actual_after.extend(rescanned);
+        let final_plan = reconcile_chunks(&expected_ids, &actual_after);
+        let mut drifted: HashSet<String> = final_plan.to_reupsert_pages.into_iter().collect();
+        drifted.extend(final_plan.to_delete_pages);
+        drifted
+    };
 
     match consume_checked_pending_entries_async(&project_path, &checked_entries, &drifted_pages)
         .await
@@ -2414,6 +2488,41 @@ mod tests_v2 {
 
         assert_eq!(do_vector_count_chunks(pp.clone()).await.unwrap(), 5);
         assert_eq!(lock_chunk_write_mutations().get(&pp).copied(), Some(3));
+    }
+
+    #[tokio::test]
+    async fn test_a03_scan_actual_chunks_for_pages_filters_and_escapes_quotes() {
+        let dir = tmp_project();
+        let pp = dir.to_string_lossy().to_string();
+
+        do_vector_upsert_chunks(pp.clone(), "page-a".into(), make_chunks("page-a", 2, 16))
+            .await
+            .unwrap();
+        do_vector_upsert_chunks(pp.clone(), "page-other".into(), make_chunks("page-other", 3, 16))
+            .await
+            .unwrap();
+
+        let all = scan_actual_chunks(&pp).await.unwrap();
+        assert_eq!(all.len(), 5);
+
+        let empty = scan_actual_chunks_for_pages(&pp, &[]).await.unwrap();
+        assert!(empty.is_empty());
+
+        let subset = scan_actual_chunks_for_pages(&pp, &["page-a".into()])
+            .await
+            .unwrap();
+        assert_eq!(subset.len(), 2);
+        assert!(subset.iter().all(|c| c.page_id == "page-a"));
+
+        // 含单引号的 page_id 应正确转义且不触发 SQL 语法错误
+        let escaped = scan_actual_chunks_for_pages(
+            &pp,
+            &["page'quote".into(), "page-a".into()],
+        )
+        .await
+        .unwrap();
+        assert_eq!(escaped.len(), 2);
+        assert!(escaped.iter().all(|c| c.page_id == "page-a"));
     }
 }
 

@@ -10,7 +10,13 @@ const mocks = vi.hoisted(() => ({
   advanceReviewJobDone: vi.fn(async () => undefined),
   advanceReviewJobFailed: vi.fn(async () => undefined),
   runContinuityMechanicalPreflight: vi.fn(async () => []),
+  flushContinuityMetrics: vi.fn(async () => 0),
 }))
+
+vi.mock("@/lib/llm-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/llm-client")>()
+  return { ...actual, flushContinuityMetrics: mocks.flushContinuityMetrics }
+})
 
 vi.mock("./dimension-review-adapter", () => ({
   runSixDimensionReview: mocks.runSixDimensionReview,
@@ -49,6 +55,8 @@ describe("startSixDimensionReviewRun", () => {
     mocks.saveGenerationHistoryEntry.mockReset()
     mocks.runContinuityMechanicalPreflight.mockReset()
     mocks.runContinuityMechanicalPreflight.mockResolvedValue([])
+    mocks.flushContinuityMetrics.mockReset()
+    mocks.flushContinuityMetrics.mockResolvedValue(0)
   })
 
   it("stores dimension progress, thinking, results, and history while running", async () => {
@@ -322,5 +330,26 @@ describe("startSixDimensionReviewRun", () => {
     const run = useWikiStore.getState().reviewRun
     expect(run?.running).toBe(false)
     expect(run?.error).toBe("novel.review.runFailed")
+  })
+
+  it("A-16：正常与异常结束路径均在 finally 调用 flushContinuityMetrics", async () => {
+    mocks.runSixDimensionReview.mockResolvedValueOnce({ thrill: dimensionResult("thrill") })
+    await startSixDimensionReviewRun({
+      fileContent: "---\nchapterNumber: 8\n---\n正文",
+      projectPath: "E:/Novel",
+      selectedFile: "E:/Novel/wiki/chapters/008.md",
+      t: ((key: string) => key) as never,
+    })
+    expect(mocks.flushContinuityMetrics).toHaveBeenCalledTimes(1)
+
+    mocks.flushContinuityMetrics.mockClear()
+    mocks.runSixDimensionReview.mockRejectedValueOnce(new Error("six-dim boom"))
+    await startSixDimensionReviewRun({
+      fileContent: "---\nchapterNumber: 8\n---\n正文",
+      projectPath: "E:/Novel",
+      selectedFile: "E:/Novel/wiki/chapters/008.md",
+      t: ((key: string) => key) as never,
+    })
+    expect(mocks.flushContinuityMetrics).toHaveBeenCalledTimes(1)
   })
 })

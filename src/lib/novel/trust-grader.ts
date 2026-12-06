@@ -179,3 +179,31 @@ export function buildTrustGradeMap(kbView: {
   }
   return map
 }
+
+/**
+ * 按路径（完整归一化键或末端文件名键）查询 trust 档位。
+ */
+export function lookupTrustGrade(
+  trustGrades: Record<string, TrustGrade> | undefined,
+  path: string,
+): TrustGrade | undefined {
+  if (!trustGrades) return undefined
+  const k = trustKeyOfPath(path)
+  if (trustGrades[k] !== undefined) return trustGrades[k]
+  const tail = k.split("/").pop() ?? k
+  if (trustGrades[tail] !== undefined) return trustGrades[tail]
+  if (trustGrades[path] !== undefined) return trustGrades[path]
+  for (const [rawKey, grade] of Object.entries(trustGrades)) {
+    const nk = trustKeyOfPath(rawKey)
+    if (nk === k || nk === tail) return grade
+  }
+  return undefined
+}
+
+/** 判断路径在给定 trustGrades 映射中是否被标为 blocked。 */
+export function isBlockedByTrustGrades(
+  trustGrades: Record<string, TrustGrade> | undefined,
+  path: string,
+): boolean {
+  return lookupTrustGrade(trustGrades, path) === "blocked"
+}

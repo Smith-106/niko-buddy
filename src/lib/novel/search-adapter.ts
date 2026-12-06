@@ -906,7 +906,7 @@ import {
   type CanonSearchHit,
 } from "./canon-graph-client"
 import { visibleInfoFor } from "./process-library"
-import { trustKeyOfPath, type TrustGrade } from "./trust-grader"
+import { isBlockedByTrustGrades, type TrustGrade } from "./trust-grader"
 
 // M11-3: KB 路由消费（KB schema / loadKb* / KbGap / routeByQueryIntent /
 // assertNoTechLeak）已迁至 ./search-strategy（上已回引 + re-export，行为不变）。
@@ -980,6 +980,7 @@ function pushFirewalledKbRef(
   state: { chars: number; budget: number },
   candidate: Omit<KbReferenceEntry, "summary"> & { rawSummary?: string },
 ): boolean {
+  if (candidate.trust === "blocked") return true
   let summary = candidate.rawSummary
   if (summary) {
     const fw = sanitizeContextWithFirewall(summary, {
@@ -1098,40 +1099,30 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
         ...(params.offlineMode !== undefined ? { offlineMode: params.offlineMode } : {}),
       })
 
-  assertNoTechLeak(hardInject.map((item) => ({ collection: item.source })))
-
-  const trustLookup = (path: string): TrustGrade | undefined => {
-    /* v8 ignore next */
-    if (!params.trustGrades) return undefined
-    const k = trustKeyOfPath(path)
-    if (params.trustGrades[k] !== undefined) return params.trustGrades[k]
-    return params.trustGrades[k.split("/").pop() ?? k]
-  }
+  // P1-IMP-17 + MOD-15：通道 B 双源（KB-VIEW + Context Firewall）+ 可选离线 SQLite 参考包零 LLM 检索。
+  const kbReferencesRaw = await collectKbReferencesForDualTrack(params, gaps)
+  let filteredHardInject = hardInject
   let filteredRanked = ranked
+  let kbReferences = kbReferencesRaw
   if (params.trustFilterEnabled && params.trustGrades) {
-    const blockedCount = ranked.filter((r) => trustLookup(r.path) === "blocked").length
-    filteredRanked = ranked.filter((r) => trustLookup(r.path) !== "blocked")
+    const grades = params.trustGrades
+    filteredHardInject = hardInject.filter((item) => !isBlockedByTrustGrades(grades, item.origin) && !isBlockedByTrustGrades(grades, item.ref))
+    filteredRanked = ranked.filter((r) => !isBlockedByTrustGrades(grades, r.path))
+    kbReferences = kbReferencesRaw.filter((ref) => ref.trust !== "blocked" && !isBlockedByTrustGrades(grades, ref.path))
+    const blockedCount = (hardInject.length - filteredHardInject.length) + (ranked.length - filteredRanked.length) + (kbReferencesRaw.length - kbReferences.length)
     if (blockedCount > 0) {
-      gaps.push({
-        collection: "trust",
-        impactedIntents: [params.intent ?? "lookup"],
-        message: `trust_blocked: ${blockedCount} 条 blocked 条目被过滤（GOV-TRUST-05）`,
-      })
+      gaps.push({ collection: "trust", impactedIntents: [params.intent ?? "lookup"], message: `trust_blocked: ${blockedCount} 条 blocked 条目被过滤（GOV-TRUST-05）` })
     }
   } else if (params.trustFilterEnabled && !params.trustGrades) {
-    gaps.push({
-      collection: "trust",
-      impactedIntents: [params.intent ?? "lookup"],
-      message: "trust_grades_missing: trustFilterEnabled=true 但 trustGrades 缺失，过滤空转（GOV-TRUST-05）",
-    })
+    gaps.push({ collection: "trust", impactedIntents: [params.intent ?? "lookup"], message: "trust_grades_missing: trustFilterEnabled=true 但 trustGrades 缺失，过滤空转（GOV-TRUST-05）" })
   }
 
+  assertNoTechLeak(filteredHardInject.map((item) => ({ collection: item.source })))
   assertNoTechLeak(filteredRanked)
-  // P1-IMP-17 + MOD-15：通道 B 双源（KB-VIEW + Context Firewall）+ 可选离线 SQLite 参考包零 LLM 检索。
-  const kbReferences = await collectKbReferencesForDualTrack(params, gaps)
+  assertNoTechLeak(kbReferences)
 
   return {
-    hardInject,
+    hardInject: filteredHardInject,
     ranked: filteredRanked,
     gaps,
     kbReferences,

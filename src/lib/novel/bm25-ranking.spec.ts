@@ -223,3 +223,47 @@ describe("decomposeNovelQuery 覆盖补齐第二轮（85/174/182）", () => {
     expect(llmPlan.dualLevel?.hl_keywords).toContain("为什么")
   })
 })
+
+describe("A-02: 标点切分与作用域隔离排序 (rankScopedCanonDocs)", () => {
+  it("tokenizeForBm25 按标点/空白分段且不产出污染 bigram", async () => {
+    const { tokenizeForBm25 } = await import("./bm25-ranking")
+    const toks = tokenizeForBm25("林澈，持剑！")
+    expect(toks).toContain("林澈")
+    expect(toks).toContain("持剑")
+    expect(toks).not.toContain("，")
+    expect(toks).not.toContain("！")
+    expect(toks).not.toContain("澈，")
+    expect(toks).not.toContain("，持")
+  })
+
+  it("parseChineseOrArabicInt & extractChapterNumberHint 正确解析章节号且不误匹配第X轮", async () => {
+    const { parseChineseOrArabicInt, extractChapterNumberHint } = await import("./bm25-ranking")
+    expect(parseChineseOrArabicInt("2")).toBe(2)
+    expect(parseChineseOrArabicInt("十二")).toBe(12)
+    expect(parseChineseOrArabicInt("二十")).toBe(20)
+    expect(parseChineseOrArabicInt("一百零三")).toBe(103)
+    expect(parseChineseOrArabicInt("一百三十一")).toBe(131)
+    expect(extractChapterNumberHint("写第二章投票环节")).toBe(2)
+    expect(extractChapterNumberHint("十日终焉·第一百三十一章：戒指内侧刻字")).toBe(131)
+    expect(extractChapterNumberHint("chapter-8人-6")).toBe(6)
+    expect(extractChapterNumberHint("第三轮投票结果与候选人现状盘点")).toBeNull()
+  })
+
+  it("isSubjectInProjectScope 与 rankScopedCanonDocs 过滤跨书毒块并优先命中对应章节", async () => {
+    const { isSubjectInProjectScope, rankScopedCanonDocs } = await import("./bm25-ranking")
+    expect(isSubjectInProjectScope("chapter-8人-2", "8人")).toBe(true)
+    expect(isSubjectInProjectScope("chapter-十日终焉-1", "8人")).toBe(false)
+    expect(isSubjectInProjectScope("general-note", "8人")).toBe(true)
+
+    const ranked = rankScopedCanonDocs(
+      "写第二章投票线索",
+      [
+        { id: "crossbook", subject: "chapter-other-2", text: "写第二章投票线索 完全一致高分" },
+        { id: "ch5", subject: "chapter-8人-5", text: "投票线索在第五章" },
+        { id: "ch2", subject: "chapter-8人-2", text: "候选人平板资料记录" },
+      ],
+      { project: "8人", scopeIsolation: true, chapterPrioritization: true },
+    )
+    expect(ranked.map((r) => r.id)).toEqual(["ch2", "ch5"])
+  })
+})

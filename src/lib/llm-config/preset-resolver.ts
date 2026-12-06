@@ -66,6 +66,9 @@ export function resolveConfig(
   const httpConnectTimeoutMs = clampHttpTimeoutMs(ov.httpConnectTimeoutMs ?? fallback.httpConnectTimeoutMs, "httpConnectTimeoutMs")
   const httpHeaderTimeoutMs = clampHttpTimeoutMs(ov.httpHeaderTimeoutMs ?? fallback.httpHeaderTimeoutMs, "httpHeaderTimeoutMs")
   const httpStreamIdleMs = clampHttpTimeoutMs(ov.httpStreamIdleMs ?? fallback.httpStreamIdleMs, "httpStreamIdleMs")
+  const failoverPatch = fallback.claudeCliFailoverEnabled !== undefined
+    ? { claudeCliFailoverEnabled: fallback.claudeCliFailoverEnabled }
+    : {}
 
   if (preset.provider === "custom") {
     return {
@@ -82,6 +85,7 @@ export function resolveConfig(
       httpConnectTimeoutMs,
       httpHeaderTimeoutMs,
       httpStreamIdleMs,
+      ...failoverPatch,
     }
   }
 
@@ -99,6 +103,7 @@ export function resolveConfig(
       httpConnectTimeoutMs,
       httpHeaderTimeoutMs,
       httpStreamIdleMs,
+      ...failoverPatch,
     }
   }
 
@@ -118,6 +123,7 @@ export function resolveConfig(
       httpConnectTimeoutMs,
       httpHeaderTimeoutMs,
       httpStreamIdleMs,
+      ...failoverPatch,
     }
   }
 
@@ -144,6 +150,7 @@ export function resolveConfig(
       httpConnectTimeoutMs,
       httpHeaderTimeoutMs,
       httpStreamIdleMs,
+      ...failoverPatch,
     }
   }
 
@@ -162,6 +169,7 @@ export function resolveConfig(
     httpConnectTimeoutMs,
     httpHeaderTimeoutMs,
     httpStreamIdleMs,
+    ...failoverPatch,
   }
 }
 

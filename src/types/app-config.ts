@@ -84,6 +84,8 @@ export interface LlmConfig {
   maxOutputTokens?: number
   /** True when the user explicitly selected this provider in settings. */
   explicitProviderSelection?: boolean
+  /** Opt-in: automatically retry once via Claude Code CLI when the HTTP endpoint probe reports unreachable. */
+  claudeCliFailoverEnabled?: boolean
 }
 
 // ── Search / embedding / rerank types ───────────────────────────────────────────
@@ -284,6 +286,8 @@ export interface NovelConfig {
   routeShellMode?: "legacy" | "route" | "authoritative" | (string & {})
   /** Anti-AI 门控模式：off / warn / block（缺省回退 "off"）。 */
   antiAiMode?: "off" | "warn" | "block" | (string & {})
+  /** Opt-in: autonomous incubator runs multi-agent outline orchestration when true. */
+  enableMultiAgentOutline?: boolean
 }
 
 // ── Revision feedback / multimodal / output / provider overrides ────────────────

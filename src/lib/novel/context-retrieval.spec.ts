@@ -730,4 +730,45 @@ describe("R4: Canon 混合检索 queryEmbedding 解析与非阻断降级", () =>
     expect(gaps.some((g) => g.ref === "searchResults:injection:/p/book/wiki/memory/sus.md")).toBe(true)
     expect(gaps.some((g) => g.ref === "searchResults:injection:/p/book/wiki/chapters/ch3.md")).toBe(false)
   })
+
+  it("A-01: searchRelevantContentUnified 在 dualKbRoutingEnabled 关/开两条路径均实施 trustFilterEnabled 过滤", async () => {
+    const { createContextBuildSession } = await import("./context-engine")
+    const buildSession = createContextBuildSession()
+    mocks.novelMixedSearch.mockResolvedValue([
+      { type: "memory", path: "/p/book/wiki/entities/allowed.md", title: "允许设定", snippet: "合法正文内容" },
+      { type: "memory", path: "/p/book/wiki/entities/poison.md", title: "阻断设定", snippet: "应被 trust 过滤内容" },
+    ])
+    mocks.searchWiki.mockResolvedValue([])
+    mocks.runVectorSearchShared.mockResolvedValue([])
+    mocks.rerankCandidates.mockImplementation(async (_q, items) => items)
+
+    const offOut = await searchRelevantContentUnified("/p/book", "设定", 3, 5, {
+      novelConfig: { dualKbRoutingEnabled: false, trustFilterEnabled: true } as never,
+      trustGrades: {
+        "/p/book/wiki/entities/allowed.md": "full",
+        "/p/book/wiki/entities/poison.md": "blocked",
+      },
+      buildSession,
+    })
+    expect(offOut).toContain("允许设定")
+    expect(offOut).not.toContain("阻断设定")
+    expect(buildSession.collectGaps().some((g) => g.ref === "searchResults:trust:/p/book/wiki/entities/poison.md")).toBe(true)
+
+    mocks.retrieveDualTrack.mockResolvedValue({
+      hardInject: [],
+      ranked: [{ type: "memory", path: "/p/book/wiki/entities/ok.md", title: "双轨允许", snippet: "合法内容" }],
+      gaps: [],
+      usage: { hardInjectChars: 0, capChars: 3072, ratio: 0, truncatedCount: 0 },
+    })
+    const onOut = await searchRelevantContentUnified("/p/book", "双轨", 3, 5, {
+      novelConfig: { dualKbRoutingEnabled: true, trustFilterEnabled: true } as never,
+    })
+    expect(onOut).toContain("双轨允许")
+    expect(mocks.retrieveDualTrack).toHaveBeenCalledWith(
+      expect.objectContaining({
+        trustFilterEnabled: true,
+        trustGrades: expect.any(Object),
+      }),
+    )
+  })
 })

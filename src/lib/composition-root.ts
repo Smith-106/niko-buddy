@@ -5,7 +5,7 @@ import { isTauri } from "@/lib/platform"
 import { useChatStore } from "@/stores/chat-store"
 import { listDirectory, openProject, createDirectory } from "@/commands/fs"
 import { normalizePath, joinPath } from "@/lib/path-utils"
-import { setMetricsFilePath, flushMetrics } from "@/lib/llm-client"
+import { setMetricsFilePath, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics } from "@/lib/llm-client"
 import { getLastProject, saveLastProject, loadLlmConfig, loadAiChatModel, loadDefaultLlmModel, loadLanguage, loadEmbeddingConfig, loadProviderConfigs, loadActivePresetId, loadProxyConfig, loadScheduledImportConfig, loadSourceWatchConfig, loadNovelMode, loadNovelConfig, loadRevisionFeedbackWindowConfig, loadTheme, loadMaxHistoryMessages, saveLlmConfig, saveProviderConfigs, saveActivePresetId, migratePlaintextApiKeys, loadAiWorkflowMode } from "@/lib/project-store"
 import { cleanupStaleProjectsAndConfigs } from "@/lib/project-config-gc"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
@@ -156,6 +156,7 @@ async function runInitializeApp(): Promise<void> {
       window.addEventListener("pagehide", () => {
         void shutdownAntiAiTelemetrySink()
         void flushMetrics()
+        void flushContinuityMetrics()
       })
     }
     // One-time plaintext→encrypted apiKey migration (re-saves any plaintext values encrypted).
@@ -185,6 +186,22 @@ function scheduleStartupVectorReconcile(projectPath: string): void {
     .catch((err) => console.warn("[composition-root] 启动向量对账失败（非阻断）:", err))
 }
 
+async function configureProjectMetricsPaths(projectPath: string): Promise<void> {
+  // R1: 确保 .novel/metrics 目录存在并按日落盘 LLM 指标，避免 flushMetrics 早退。
+  const metricsDir = normalizePath(joinPath(projectPath, ".novel", "metrics"))
+  try {
+    await createDirectory(metricsDir)
+  } catch (err) {
+    console.error("创建 LLM 指标目录失败:", err)
+  }
+  setMetricsFilePath(
+    normalizePath(joinPath(metricsDir, `llm-metrics-${llmMetricsDateStamp()}.jsonl`)),
+  )
+  setContinuityMetricsFilePath(
+    normalizePath(joinPath(projectPath, ".novel", "continuity-metrics.jsonl")),
+  )
+}
+
 /**
  * 项目打开后的项目级加载（组合根）。
  * 抽取自 App.tsx 的 handleProjectOpened：重置项目状态、写入项目相关 store、
@@ -200,16 +217,7 @@ export async function hydrateProjectOnOpen(
   // #34 反 AI 影子遥测：按 F-34 显式同意（默认关）在项目打开处接线；
   // 切换项目前会先 flush 上一项目残留缓冲（applyAntiAiTelemetryConsentOnProjectOpen 内部）。
   await applyAntiAiTelemetryConsentOnProjectOpen(proj.path)
-  // R1: 确保 .novel/metrics 目录存在并按日落盘 LLM 指标，避免 flushMetrics 早退。
-  const metricsDir = normalizePath(joinPath(proj.path, ".novel", "metrics"))
-  try {
-    await createDirectory(metricsDir)
-  } catch (err) {
-    console.error("创建 LLM 指标目录失败:", err)
-  }
-  setMetricsFilePath(
-    normalizePath(joinPath(metricsDir, `llm-metrics-${llmMetricsDateStamp()}.jsonl`)),
-  )
+  await configureProjectMetricsPaths(proj.path)
   useWikiStore.getState().clearTransientTaskState()
   // 默认开启小说模式
   useWikiStore.getState().setNovelMode(true)

@@ -42,7 +42,7 @@ import { logDegradation } from "./context-engine-gaps"
 import { searchCanonHybrid, type CanonSearchHit } from "./canon-graph-client"
 import type { ContextBuildSession, ContextGapReason } from "./context-data-source"
 import type { BuildContextOptions, ContextEntity, ContextGap, ContextPack } from "./context-engine"
-import { buildTrustGradeMap } from "./trust-grader"
+import { buildTrustGradeMap, isBlockedByTrustGrades, type TrustGrade } from "./trust-grader"
 import { resolveChapterPovCharacter } from "./character-cognition"
 
 import {
@@ -68,6 +68,8 @@ import {
 
 /** R2-W06：检索函数可选参数，在 BuildContextOptions 基础上透传 per-build gap 记录器与会话。 */
 export interface ContextRetrievalOptions extends BuildContextOptions {
+  /** E-06: 可选覆盖 trustGrades 映射（缺省时由 kbRoutingView 构建）。 */
+  trustGrades?: Record<string, TrustGrade>
   recordGap?: (ref: string, reason?: ContextGapReason) => void
   buildSession?: ContextBuildSession
   /** MOD-06-ts: 启用 skip tier 零成本短路（空/寒暄查询直接返回空串）。 */
@@ -495,6 +497,107 @@ export async function resolveCanonQueryEmbedding(
   }
 }
 
+function resolveTrustGrades(
+  novelConfig: NovelConfig,
+  override?: Record<string, TrustGrade>,
+): Record<string, TrustGrade> | undefined {
+  return (
+    override ??
+    (novelConfig.trustFilterEnabled
+      ? buildTrustGradeMap(kbRoutingView as Parameters<typeof buildTrustGradeMap>[0])
+      : undefined)
+  )
+}
+
+async function loadUnifiedSemanticCandidates(params: {
+  pp: string
+  task: string
+  query: string
+  chapterNumber: number | undefined
+  limit: number
+  novelConfig: NovelConfig
+  options: ContextRetrievalOptions
+  excludeTainted: boolean
+  trustGrades: Record<string, TrustGrade> | undefined
+  anchors: string[]
+}): Promise<{ semanticResults: NovelSearchResult[]; truncationNotice: string }> {
+  const { pp, task, query, chapterNumber, limit, novelConfig, options, excludeTainted, trustGrades, anchors } = params
+  const rerankConfig = options.rerankConfig ?? getWikiStorePort().getState().rerankConfig
+  const recipe = rerankConfig?.recipe
+  if (novelConfig.dualKbRoutingEnabled) {
+    let truncationNotice = ""
+    const dual = await retrieveDualTrack({
+      projectPath: pp,
+      query,
+      task,
+      chapterNumber,
+      topK: Math.max(limit * 2, 6),
+      authoritativeOnly: true,
+      includeKeyword: true,
+      includeVector: true,
+      includeGraph: true,
+      includeRecentChapters: true,
+      excludeTaintedFromDirectPool: excludeTainted,
+      ...(options.taintLedger !== undefined ? { taintLedger: options.taintLedger } : {}),
+      embCfg: options.embeddingConfig,
+      ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+      ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+      ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+      ...(options.referencePackPath !== undefined ? { referencePackPath: options.referencePackPath } : {}),
+      trustFilterEnabled: novelConfig.trustFilterEnabled,
+      ...(trustGrades ? { trustGrades } : {}),
+      recipe,
+      anchors,
+    }).catch((err: unknown) => {
+      logDegradation("dual-track semantic retrieval failed, degrading to empty", err, { retrievalFailed: true })
+      recordRetrievalGap(options, "searchResults:semantic", "datasource_error")
+      return null
+    })
+    if (dual?.usage && dual.usage.truncatedCount > 0) {
+      options.buildSession?.recordTruncated(
+        "hardInject",
+        "protected",
+        dual.usage.hardInjectChars + dual.usage.truncatedCount,
+        dual.usage.hardInjectChars,
+      )
+      truncationNotice = formatGraphTruncationNotice({
+        truncated: true,
+        stage: "hybrid",
+        originalCount: dual.hardInject.length + dual.usage.truncatedCount,
+        retainedCount: dual.hardInject.length,
+        reason: "hard_inject_budget_cap",
+      })
+    }
+    return { semanticResults: dual ? dual.ranked : [], truncationNotice }
+  }
+  const semanticResults = await novelMixedSearch({
+    projectPath: pp,
+    query,
+    task,
+    chapterNumber,
+    topK: Math.max(limit * 2, 6),
+    authoritativeOnly: true,
+    includeKeyword: true,
+    includeVector: true,
+    includeGraph: true,
+    includeRecentChapters: true,
+    includeCanon: false,
+    excludeTaintedFromDirectPool: excludeTainted,
+    ...(options.taintLedger !== undefined ? { taintLedger: options.taintLedger } : {}),
+    embCfg: options.embeddingConfig,
+    ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
+    ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
+    ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
+    recipe,
+    anchors,
+  }).catch((err: unknown) => {
+    logDegradation("mixed semantic retrieval failed, degrading to empty", err, { retrievalFailed: true })
+    recordRetrievalGap(options, "searchResults:semantic", "datasource_error")
+    return []
+  })
+  return { semanticResults, truncationNotice: "" }
+}
+
 export async function searchRelevantContentUnified(
   pp: string,
   task: string,
@@ -517,8 +620,7 @@ export async function searchRelevantContentUnified(
   const query = queryParts.join(" ")
 
   const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
-  const rerankConfig = options.rerankConfig ?? getWikiStorePort().getState().rerankConfig
-  const recipe = rerankConfig?.recipe
+  const trustGrades = resolveTrustGrades(novelConfig, options.trustGrades)
   const anchors = [
     ...(options.entityNames ?? []),
     ...entityHints,
@@ -526,79 +628,20 @@ export async function searchRelevantContentUnified(
   ]
   const canonQuery = task.trim() || entityHints.join(" ")
   const excludeTainted = options.excludeTaintedFromDirectPool !== false
-  let downstreamTruncationNotice = ""
 
-  const [semanticResults, indexResults, canonHits] = await Promise.all([
-    (async (): Promise<NovelSearchResult[]> => {
-      if (novelConfig.dualKbRoutingEnabled) {
-        const dual = await retrieveDualTrack({
-          projectPath: pp,
-          query,
-          task,
-          chapterNumber,
-          topK: Math.max(limit * 2, 6),
-          authoritativeOnly: true,
-          includeKeyword: true,
-          includeVector: true,
-          includeGraph: true,
-          includeRecentChapters: true,
-          excludeTaintedFromDirectPool: excludeTainted,
-          ...(options.taintLedger !== undefined ? { taintLedger: options.taintLedger } : {}),
-          embCfg: options.embeddingConfig,
-          ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
-          ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
-          ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
-          ...(options.referencePackPath !== undefined ? { referencePackPath: options.referencePackPath } : {}),
-          recipe,
-          anchors,
-        }).catch((err: unknown) => {
-          logDegradation("dual-track semantic retrieval failed, degrading to empty", err, { retrievalFailed: true })
-          recordRetrievalGap(options, "searchResults:semantic", "datasource_error")
-          return null
-        })
-        if (dual?.usage && dual.usage.truncatedCount > 0) {
-          options.buildSession?.recordTruncated(
-            "hardInject",
-            "protected",
-            dual.usage.hardInjectChars + dual.usage.truncatedCount,
-            dual.usage.hardInjectChars,
-          )
-          downstreamTruncationNotice = formatGraphTruncationNotice({
-            truncated: true,
-            stage: "hybrid",
-            originalCount: dual.hardInject.length + dual.usage.truncatedCount,
-            retainedCount: dual.hardInject.length,
-            reason: "hard_inject_budget_cap",
-          })
-        }
-        return dual ? dual.ranked : []
-      }
-      return novelMixedSearch({
-        projectPath: pp,
-        query,
-        task,
-        chapterNumber,
-        topK: Math.max(limit * 2, 6),
-        authoritativeOnly: true,
-        includeKeyword: true,
-        includeVector: true,
-        includeGraph: true,
-        includeRecentChapters: true,
-        includeCanon: false,
-        excludeTaintedFromDirectPool: excludeTainted,
-        ...(options.taintLedger !== undefined ? { taintLedger: options.taintLedger } : {}),
-        embCfg: options.embeddingConfig,
-        ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
-        ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
-        ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
-        recipe,
-        anchors,
-      }).catch((err: unknown) => {
-        logDegradation("mixed semantic retrieval failed, degrading to empty", err, { retrievalFailed: true })
-        recordRetrievalGap(options, "searchResults:semantic", "datasource_error")
-        return []
-      })
-    })(),
+  const [{ semanticResults, truncationNotice: downstreamTruncationNotice }, indexResults, canonHits] = await Promise.all([
+    loadUnifiedSemanticCandidates({
+      pp,
+      task,
+      query,
+      chapterNumber,
+      limit,
+      novelConfig,
+      options,
+      excludeTainted,
+      trustGrades,
+      anchors,
+    }),
     searchWiki(pp, `关键词索引 向量索引 ${task}`, {
       rerank: true,
       topK: Math.max(limit, 4),
@@ -647,8 +690,16 @@ export async function searchRelevantContentUnified(
     taintLedger,
     excludeTainted,
   )
+  const activeCandidates =
+    novelConfig.trustFilterEnabled && trustGrades
+      ? dedupedCandidates.filter((c) => {
+          if (!isBlockedByTrustGrades(trustGrades, c.path)) return true
+          recordRetrievalGap(options, `searchResults:trust:${c.path}`, "datasource_error")
+          return false
+        })
+      : dedupedCandidates
 
-  const reranked = await runUnifiedRerankWithConfidenceGate(query, dedupedCandidates, limit, options)
+  const reranked = await runUnifiedRerankWithConfidenceGate(query, activeCandidates, limit, options)
   const boostEntities = [...(options.entityNames ?? []), ...entityHints]
   const ordered = orderUnifiedCandidatesWithTaintBarrier(
     reranked,
@@ -658,7 +709,7 @@ export async function searchRelevantContentUnified(
     boostEntities,
     excludeTainted,
     taintLedger,
-    dedupedCandidates,
+    activeCandidates,
   )
 
   return formatUnifiedContextLines(ordered, canonHits, limit, downstreamTruncationNotice, options)
@@ -876,7 +927,7 @@ export async function loadHardInjectForContextBuild(params: {
   task: string
   chapterNumber?: number
   novelConfig: NovelConfig
-  options: BuildContextOptions
+  options: ContextRetrievalOptions
   hardInjectCapChars?: number
   resolvedReferencePackPath?: string
   resolveReferencePackPath: (projectPath: string, explicit?: string) => Promise<string | undefined>
@@ -906,9 +957,7 @@ export async function loadHardInjectForContextBuild(params: {
       skipChannelBRanked: true,
       hardInjectCapChars,
       trustFilterEnabled: novelConfig.trustFilterEnabled,
-      trustGrades: novelConfig.trustFilterEnabled
-        ? buildTrustGradeMap(kbRoutingView as Parameters<typeof buildTrustGradeMap>[0])
-        : undefined,
+      trustGrades: resolveTrustGrades(novelConfig, options.trustGrades),
       ...(options.embeddingConfig !== undefined ? { embCfg: options.embeddingConfig } : {}),
       ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),
       ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),

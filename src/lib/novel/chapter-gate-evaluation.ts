@@ -43,6 +43,7 @@ import {
   type DeepChapterDecisionGates,
 } from "./deep-chapter-decision-gates"
 import { recordModuleHit } from "./module-heat"
+import { flushContinuityMetrics } from "@/lib/llm-client"
 import { parseChapterContractSection } from "./deep-chapter-task-brief"
 import type { NovelReviewResult } from "./review-adapter"
 
@@ -159,7 +160,7 @@ export async function evaluateChapterGates(
       novelConfig: input.novelConfig,
       llmConfig: input.llmConfig,
     },
-  )
+  ).finally(() => (typeof flushContinuityMetrics === "function" ? flushContinuityMetrics() : undefined))
 
   // 审稿输出不可解析 ⇒ 三门没有任何依据（48 号报告 §六-⑥ 同一降级语义）：
   // 落空门（pending → skipped），不落 pass。

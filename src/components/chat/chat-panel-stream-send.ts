@@ -14,7 +14,7 @@ import {
   selectContextHistoryMessages,
 } from "@/lib/novel"
 import type { SessionContextSummary } from "@/lib/novel/memory"
-import { streamChat, type ChatMessage as LLMMessage } from "@/lib/llm-client"
+import { streamChat, streamChatWithFailover, type ChatMessage as LLMMessage } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { activeRustStreamIds } from "@/lib/claude-cli-transport"
 import { executeIngestWrites } from "@/lib/ingest"
@@ -360,7 +360,12 @@ function invokeStandardStreamChat(
     accumulated += "</think>"
     appendStreamToken("</think>", capturedConvId)
   }
-  return streamChat(
+  const sendStream: typeof streamChat =
+    effectiveChatLlmConfig.claudeCliFailoverEnabled === true
+      ? (cfg, msgs, cbs, sig, overrides) =>
+          streamChatWithFailover(cfg, msgs, cbs, sig, overrides, { failoverEnabled: true })
+      : streamChat
+  return sendStream(
     effectiveChatLlmConfig,
     llmMessages,
     {

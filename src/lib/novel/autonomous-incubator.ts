@@ -39,6 +39,7 @@ import {
   type UnpackOutlineResult,
 } from "./outline-chapter-unpack"
 import { writeSoulDoc } from "./soul-doc"
+import { generateOutlineFileMultiAgent } from "./outline-generation"
 import {
   saveBinding,
 } from "./story-simulation/framework-binding"
@@ -468,6 +469,49 @@ ${worldSummary}
   return characters
 }
 
+function buildMacroOutlinePrompt(
+  title: string,
+  genre: string,
+  idea: string,
+  targetChapters: number,
+  soulDoc: string,
+  worldBlueprint: WorldBlueprint,
+  characters: IncubatedCharacter[],
+): string {
+  const characterRoster = characters
+    .map((c) => `- ${c.name}（${c.role}）`)
+    .join("\n")
+
+  return `你是一位长篇小说总策划。请为作品《${title}》（流派：${genre}，目标 ${targetChapters} 章）撰写【宏观总纲与分章规划】。
+核心灵感：${idea}
+核心角色清单（必须直接使用下列真实角色姓名推进剧情，严禁替换为无关角色名）：
+${characterRoster}
+世界观核心冲突：${(worldBlueprint.layers.conflicts ?? []).join("；")}
+灵魂文档参考：
+${soulDoc.slice(0, 1200)}
+
+要求：
+1. 输出结构清晰的 Markdown 总纲，包含全书主线与第 1 章到第 ${targetChapters} 章的分章纲要。
+2. 每一章必须严格使用如下标题格式：
+### 第X章 章节标题
+本章剧情概要与核心冲突...`
+}
+
+function assertHasChapterHeading(outline: string, stageLabel: string): void {
+  const hasChapterHeading = /^(?:#{1,6}\s+|\*{2}|[-*+]\s+|\d+\.\s+)?(?:第\s*[0-9零〇一二两三四五六七八九十百千万]+\s*[章节回]|Chapter\s*[0-9]+)/im.test(
+    outline,
+  )
+  if (!hasChapterHeading) {
+    throw new Error(`[${stageLabel}] LLM 生成的大纲缺少可解析的分章标题（如 ### 第1章 ...）`)
+  }
+}
+
+function isAbortOrCancelError(err: unknown, signal?: AbortSignal): boolean {
+  if (signal?.aborted) return true
+  if (err instanceof Error && err.name === "AbortError") return true
+  return /cancel|abort|已取消/i.test(toErrorMessage(err))
+}
+
 /**
  * 阶段 4：串联灵魂文档、世界观与阶段 3 真实角色，调用 LLM 生成宏观大纲与分章概要
  */
@@ -483,32 +527,41 @@ async function generateMacroOutline(
   signal?: AbortSignal,
 ): Promise<string> {
   const stageLabel = "阶段4:outline"
-  const characterRoster = characters
-    .map((c) => `- ${c.name}（${c.role}）`)
-    .join("\n")
-
-  const prompt = `你是一位长篇小说总策划。请为作品《${title}》（流派：${genre}，目标 ${targetChapters} 章）撰写【宏观总纲与分章规划】。
-核心灵感：${idea}
-核心角色清单（必须直接使用下列真实角色姓名推进剧情，严禁替换为无关角色名）：
-${characterRoster}
-世界观核心冲突：${(worldBlueprint.layers.conflicts ?? []).join("；")}
-灵魂文档参考：
-${soulDoc.slice(0, 1200)}
-
-要求：
-1. 输出结构清晰的 Markdown 总纲，包含全书主线与第 1 章到第 ${targetChapters} 章的分章纲要。
-2. 每一章必须严格使用如下标题格式：
-### 第X章 章节标题
-本章剧情概要与核心冲突...`
-
+  const prompt = buildMacroOutlinePrompt(title, genre, idea, targetChapters, soulDoc, worldBlueprint, characters)
   const outline = await callIncubatorLlm(stageLabel, llmConfig, prompt, signal)
-  const hasChapterHeading = /^(?:#{1,6}\s+|\*{2}|[-*+]\s+|\d+\.\s+)?(?:第\s*[0-9零〇一二两三四五六七八九十百千万]+\s*[章节回]|Chapter\s*[0-9]+)/im.test(
-    outline,
-  )
-  if (!hasChapterHeading) {
-    throw new Error(`[${stageLabel}] LLM 生成的大纲缺少可解析的分章标题（如 ### 第1章 ...）`)
-  }
+  assertHasChapterHeading(outline, stageLabel)
   return outline
+}
+
+async function resolveMacroOutline(params: {
+  projectPath: string
+  title: string
+  genre: string
+  idea: string
+  targetChapters: number
+  soulDoc: string
+  worldBlueprint: WorldBlueprint
+  characters: IncubatedCharacter[]
+  llmConfig: LlmConfig
+  novelConfig?: NovelConfig
+  signal?: AbortSignal
+}): Promise<{ outlineContent: string; partial: boolean }> {
+  const { projectPath, title, genre, idea, targetChapters, soulDoc, worldBlueprint, characters, llmConfig, novelConfig, signal } = params
+  if (novelConfig?.enableMultiAgentOutline === true) {
+    const prompt = buildMacroOutlinePrompt(title, genre, idea, targetChapters, soulDoc, worldBlueprint, characters)
+    try {
+      const generated = await generateOutlineFileMultiAgent(projectPath, llmConfig, prompt, signal)
+      assertHasChapterHeading(generated.content, "阶段4:outline")
+      return { outlineContent: generated.content, partial: false }
+    } catch (err) {
+      if (isAbortOrCancelError(err, signal)) throw err
+      logger.warn("autonomous-incubator", `阶段4多智能体大纲失败，回退单智能体：${toErrorMessage(err)}`)
+      const outlineContent = await generateMacroOutline(title, genre, idea, targetChapters, soulDoc, worldBlueprint, characters, llmConfig, signal)
+      return { outlineContent, partial: true }
+    }
+  }
+  const outlineContent = await generateMacroOutline(title, genre, idea, targetChapters, soulDoc, worldBlueprint, characters, llmConfig, signal)
+  return { outlineContent, partial: false }
 }
 
 /**
@@ -804,13 +857,7 @@ export async function runAutonomousNovelIncubator(
   await appendStageMetric(pp, { stage: "incubator:characters", tokenCost: incubatorTokenCost(characters), latencyMs: stageLatencyMs(t0Characters), partial: false, timestamp: new Date().toISOString() })
   recordModuleHit({ path: "src/lib/novel/autonomous-incubator.ts", at: Date.now(), ok: true, detail: `孵化 3/6 核心角色 ${title}` })
 
-  // 4/6 宏观总纲推演
-  // M2 接线位 TODO：outline-multi-agent-orchestrator（主线/话题/人物/世界观/伏笔五子智能体并发）
-  // 可在此替代 generateMacroOutline；重型一次性任务，暂不自动触发，待人工确认后接线。
-  // B2 特性开关（P1-11）：`novelConfig.enableMultiAgentOutline === true` 时才走多智能体
-  // 编排（`runOutlineMultiAgentWorkflow`）；缺省/显式 false 恒走单智能体 generateMacroOutline。
-  // 默认行为不变。本轮只留开关读取位，执行分支待 orchestrator 就绪后接线。
-  // TODO(B2-outline)：enableMultiAgentOutline 执行分支接线。
+  // 4/6 宏观总纲推演（B2：`novelConfig.enableMultiAgentOutline === true` 走多智能体编排并失败回退，缺省走单智能体）
   onProgress?.({
     stage: "outline",
     current: 4,
@@ -818,7 +865,8 @@ export async function runAutonomousNovelIncubator(
     message: `[4/6] 正在进行大纲多智能体全局推演与分章规划...`,
   })
   const t0Outline = Date.now()
-  const outlineContent = await generateMacroOutline(
+  const { outlineContent, partial: outlinePartial } = await resolveMacroOutline({
+    projectPath: pp,
     title,
     genre,
     idea,
@@ -827,8 +875,9 @@ export async function runAutonomousNovelIncubator(
     worldBlueprint,
     characters,
     llmConfig,
+    novelConfig: options.novelConfig,
     signal,
-  )
+  })
   const outlineDir = `${pp}/wiki/outlines`
   await createDirectory(outlineDir)
   await writeFileAtomic(`${outlineDir}/story-outline.md`, outlineContent)
@@ -840,7 +889,7 @@ export async function runAutonomousNovelIncubator(
   )
   await writeFileAtomic(`${outlineDir}/volume-plan.md`, volumePlanContent)
   // R3：孵化 4/6 遥测
-  await appendStageMetric(pp, { stage: "incubator:outline", tokenCost: incubatorTokenCost(outlineContent), latencyMs: stageLatencyMs(t0Outline), partial: false, timestamp: new Date().toISOString() })
+  await appendStageMetric(pp, { stage: "incubator:outline", tokenCost: incubatorTokenCost(outlineContent), latencyMs: stageLatencyMs(t0Outline), partial: outlinePartial, timestamp: new Date().toISOString() })
   recordModuleHit({ path: "src/lib/novel/autonomous-incubator.ts", at: Date.now(), ok: true, detail: `孵化 4/6 大纲推演 ${title}` })
 
   // 5/6 章节骨架零人工自动铺排

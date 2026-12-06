@@ -535,7 +535,7 @@ export interface StreamChatFailoverOptions {
  * `claude` CLI is detected. The switch is announced via
  * `callbacks.onStatus` so the UI can surface it — never silent.
  *
- * @public Tested via unit specs and reserved for multi-provider failover wiring.
+ * @public Tested via unit specs and wired via `config.claudeCliFailoverEnabled`.
  */
 export async function streamChatWithFailover(
   config: LlmConfig,
@@ -545,7 +545,7 @@ export async function streamChatWithFailover(
   requestOverrides?: ResilientRequestOverrides,
   options?: StreamChatFailoverOptions,
 ): Promise<void> {
-  const failoverEnabled = options?.failoverEnabled ?? false
+  const failoverEnabled = options?.failoverEnabled ?? config.claudeCliFailoverEnabled ?? false
   // Captured in an array: TS flow analysis ignores closure assignments to
   // let bindings, which would wrongly narrow them to null at the read site.
   const capturedUnreachable: Error[] = []

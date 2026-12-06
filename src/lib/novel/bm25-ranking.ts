@@ -39,17 +39,20 @@ export function tokenizeForBm25(text: string): string[] {
   const tokens: string[] = []
   const asciiRuns = text.toLowerCase().match(/[a-z0-9]+/g) ?? []
   tokens.push(...asciiRuns)
-  // 移除 ASCII run 后对剩余字符做 bigram，并同时收束单字 token：
-  // 网文实体名常为单字（如「剑」），纯 bigram 下单字查询恒 0 分（GLM 终验 P1）；
-  // 单字 token 的 IDF 偏低不影响多字查询区分度，但对单字查询恢复真实 BM25 排序。
-  const cjk = text.replace(/[a-zA-Z0-9]+/g, "\u0000")
-  const chars = [...cjk].filter((c) => c !== "\u0000" && /\S/.test(c))
-  for (let i = 0; i < chars.length; i++) {
-    if (i + 1 < chars.length) {
-      tokens.push(chars[i] + chars[i + 1])
-      tokens.push(chars[i])
-    } else {
-      tokens.push(chars[i])
+  // 移除 ASCII run 后按标点/空白/符号分段做 CJK bigram + unigram，避免标点污染相邻双字特征。
+  const segments = text
+    .replace(/[a-zA-Z0-9]+/g, "\u0000")
+    .split(/[\u0000\s\p{P}\p{S}]+/u)
+    .filter(Boolean)
+  for (const seg of segments) {
+    const chars = [...seg]
+    for (let i = 0; i < chars.length; i++) {
+      if (i + 1 < chars.length) {
+        tokens.push(chars[i] + chars[i + 1])
+        tokens.push(chars[i])
+      } else {
+        tokens.push(chars[i])
+      }
     }
   }
   return tokens
@@ -108,6 +111,127 @@ export function rankByBm25(
   })
 
   return scored.sort((a, b2) => b2.score - a.score)
+}
+
+export interface ScopedBm25Doc extends Bm25Doc {
+  subject?: string
+}
+
+const CN_DIGIT_VALUES: Record<string, number> = {
+  零: 0,
+  〇: 0,
+  一: 1,
+  二: 2,
+  两: 2,
+  三: 3,
+  四: 4,
+  五: 5,
+  六: 6,
+  七: 7,
+  八: 8,
+  九: 9,
+}
+const CN_UNIT_VALUES: Record<string, number> = { 十: 10, 百: 100, 千: 1000 }
+
+/** 解析阿拉伯数字或中文数字为正整数（如 "十二" -> 12、"一百三十一" -> 131）。 */
+export function parseChineseOrArabicInt(raw: string): number | null {
+  const s = raw.trim()
+  if (!s) return null
+  if (/^\d+$/.test(s)) {
+    const n = Number.parseInt(s, 10)
+    return Number.isSafeInteger(n) && n > 0 ? n : null
+  }
+  let total = 0
+  let section = 0
+  let current = 0
+  let hasToken = false
+  for (const ch of s) {
+    if (ch in CN_DIGIT_VALUES) {
+      current = CN_DIGIT_VALUES[ch]!
+      hasToken = true
+    } else if (ch in CN_UNIT_VALUES) {
+      const unit = CN_UNIT_VALUES[ch]!
+      section += (current === 0 ? 1 : current) * unit
+      current = 0
+      hasToken = true
+    } else if (ch === "万") {
+      total += (section + current) * 10000
+      section = 0
+      current = 0
+      hasToken = true
+    } else {
+      return null
+    }
+  }
+  const value = total + section + current
+  return hasToken && value > 0 ? value : null
+}
+
+/** 从查询提取章节号线索（不误匹配 第X轮 / 第X题 等非章节序数）。 */
+export function extractChapterNumberHint(query: string): number | null {
+  const mZh = /第\s*([0-9零〇一二两三四五六七八九十百千万]+)\s*[章回节]/.exec(query)
+  if (mZh?.[1]) {
+    const parsed = parseChineseOrArabicInt(mZh[1])
+    if (parsed !== null) return parsed
+  }
+  const mSubj = /\bchapter-(?:[^-\s]+-)?(\d+)\b/i.exec(query)
+  if (mSubj?.[1]) return parseChineseOrArabicInt(mSubj[1])
+  const mEn = /\bchapter\s+(\d+)\b/i.exec(query)
+  if (mEn?.[1]) return parseChineseOrArabicInt(mEn[1])
+  return null
+}
+
+/** 基于 subject 前缀判断是否属于目标项目（不检视 poisonType/kind）。 */
+export function isSubjectInProjectScope(
+  subject: string | undefined,
+  project: string | undefined,
+): boolean {
+  if (!project || !subject || !subject.startsWith("chapter-")) return true
+  return subject === `chapter-${project}` || subject.startsWith(`chapter-${project}-`)
+}
+
+function parseSubjectTrailingChapter(subject: string | undefined): number | null {
+  if (!subject) return null
+  const m = /-(\d+)$/.exec(subject)
+  return m?.[1] ? Number.parseInt(m[1], 10) : null
+}
+
+/**
+ * 作用域隔离 + 章节号优先的确定性 Canon BM25 排序（与 Rust Channel-A 口径对齐）。
+ */
+export function rankScopedCanonDocs(
+  query: string,
+  docs: ScopedBm25Doc[],
+  opts: {
+    project?: string
+    scopeIsolation?: boolean
+    chapterPrioritization?: boolean
+    k1?: number
+    b?: number
+  } = {},
+): RankedDoc[] {
+  const scopeIsolation = opts.scopeIsolation !== false
+  const chapterPrioritization = opts.chapterPrioritization !== false
+  const inScope =
+    scopeIsolation && opts.project
+      ? docs.filter((d) => isSubjectInProjectScope(d.subject, opts.project))
+      : docs
+  const ranked = rankByBm25(query, inScope, { k1: opts.k1, b: opts.b })
+  if (!chapterPrioritization) return ranked
+  const chapterHint = extractChapterNumberHint(query)
+  if (chapterHint === null) return ranked
+  const subjectById = new Map<string, string | undefined>()
+  for (const d of inScope) subjectById.set(d.id, d.subject)
+  const prioritized: RankedDoc[] = []
+  const rest: RankedDoc[] = []
+  for (const r of ranked) {
+    if (parseSubjectTrailingChapter(subjectById.get(r.id)) === chapterHint) {
+      prioritized.push(r)
+    } else {
+      rest.push(r)
+    }
+  }
+  return prioritized.length > 0 ? [...prioritized, ...rest] : ranked
 }
 
 // ============================================================================

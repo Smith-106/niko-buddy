@@ -28,7 +28,7 @@ describe("eval-gov-gate --verify-adapter", () => {
       const reportDir = join(tmpDir, "reports")
       const res = spawnSync(
         process.execPath,
-        [GATE_SCRIPT, "--report-dir", reportDir, "--verify-adapter"],
+        [GATE_SCRIPT, "--raw", "--report-dir", reportDir, "--verify-adapter"],
         { cwd: REPO_ROOT, encoding: "utf8" },
       )
       expect(res.stderr).not.toContain("ERR_IMPORT_ATTRIBUTE_MISSING")
@@ -48,6 +48,7 @@ describe("eval-gov-gate --verify-adapter", () => {
         process.execPath,
         [
           GATE_SCRIPT,
+          "--raw",
           "--report-dir",
           reportDir,
           "--verify-adapter",
@@ -305,7 +306,7 @@ describe("eval-gov-gate --verify-adapter", () => {
         "utf8",
       )
       const res = await runEvalGovGate(
-        ["--report-dir", join(tmpDir, "reports"), "--baseline", realBaselineCopy, "--update-baseline"],
+        ["--raw", "--report-dir", join(tmpDir, "reports"), "--baseline", realBaselineCopy, "--update-baseline"],
         {
           ...stubOverrides,
           pool: buildCanonPool(
@@ -345,6 +346,41 @@ describe("eval-gov-gate --verify-adapter", () => {
       expect(brokenRes.status).toBe(0)
       expect(brokenRes.stdout).toContain("retrieval_adapter_available: false")
       expect(brokenRes.stdout).toContain("- verdict: BLOCKED (metric-unavailable)")
+    } finally {
+      rmSync(tmpDir, { recursive: true, force: true })
+    }
+  })
+
+  it("A-02: 默认 scoped-channel-a 在真实 110 种子达标（obligationCoverage >= 0.95 且 crossbook=0），仅因未标定 atmosphereScore 在无 flag 时 exit 1", () => {
+    const tmpDir = makeTempDir()
+    try {
+      const strictRes = spawnSync(
+        process.execPath,
+        [GATE_SCRIPT, "--report-dir", join(tmpDir, "reports-strict"), "--verify-adapter"],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      )
+      expect(strictRes.status).toBe(1)
+      expect(strictRes.stdout).toContain("- eval_mode: scoped-channel-a")
+      expect(strictRes.stdout).toContain("- verdict: BLOCKED (metric-unavailable)")
+      expect(strictRes.stdout).toContain("failures=verdict=BLOCKED(metric-unavailable:atmosphereScore)")
+
+      const okRes = spawnSync(
+        process.execPath,
+        [
+          GATE_SCRIPT,
+          "--report-dir",
+          join(tmpDir, "reports-ok"),
+          "--verify-adapter",
+          "--allow-uncalibrated-atmosphere",
+          "--baseline",
+          REAL_BASELINE_PATH,
+        ],
+        { cwd: REPO_ROOT, encoding: "utf8" },
+      )
+      expect(okRes.status).toBe(0)
+      expect(okRes.stdout).toContain("- eval_mode: scoped-channel-a")
+      expect(okRes.stdout).toContain("- canon_violation_rate: 0")
+      expect(okRes.stdout).not.toContain("WARN: retrieval verdict=FAIL")
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })
     }

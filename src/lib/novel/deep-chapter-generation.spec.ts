@@ -176,12 +176,14 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
     ...actual,
     flushMetrics: vi.fn(actual.flushMetrics),
     flushContinuityMetrics: vi.fn(actual.flushContinuityMetrics),
+    streamChat: vi.fn(actual.streamChat),
+    streamChatWithFailover: vi.fn(actual.streamChatWithFailover),
   }
 })
 
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { useWikiStore, DEFAULT_NOVEL_CONFIG } from "@/stores/wiki-store"
-import { flushContinuityMetrics, flushMetrics, getMetricsTraceId, setMetricsTraceId, type ChatMessage, type StreamCallbacks } from "@/lib/llm-client"
+import { flushContinuityMetrics, flushMetrics, getMetricsTraceId, setMetricsTraceId, streamChat, streamChatWithFailover, type ChatMessage, type StreamCallbacks } from "@/lib/llm-client"
 import { getLogTraceId, setLogTraceId } from "@/lib/utils"
 import { buildLlmRequestCacheTrace } from "@/lib/llm-request-trace"
 import type { ContextPack } from "./context-engine"
@@ -198,6 +200,7 @@ import {
   buildDecisionGates,
   collectRepairIssues,
   stageShortLabelForDisplay,
+  DEFAULT_DEEP_CHAPTER_DEPS,
   type DeepChapterGenerationDeps,
   type DeepChapterGenerationResumeCheckpoint,
   type DeepChapterGenerationInput,
@@ -6913,5 +6916,30 @@ describe("P1-2 deep-chapter-generation pipeline guard & opt-in timing wiring", (
       setMetricsTraceId("")
       setLogTraceId("")
     }
+  })
+
+  it("A-15: DEFAULT_DEEP_CHAPTER_DEPS.streamChat 仅在 claudeCliFailoverEnabled=true 时走 streamChatWithFailover", async () => {
+    const callbacks: StreamCallbacks = { onToken: vi.fn(), onDone: vi.fn(), onError: vi.fn() }
+    const messages: ChatMessage[] = [{ role: "user", content: "hi" }]
+    vi.mocked(streamChat).mockResolvedValueOnce(undefined)
+    vi.mocked(streamChatWithFailover).mockResolvedValueOnce(undefined)
+
+    await DEFAULT_DEEP_CHAPTER_DEPS.streamChat(llmConfig, messages, callbacks)
+    expect(streamChat).toHaveBeenCalledTimes(1)
+    expect(streamChatWithFailover).not.toHaveBeenCalled()
+
+    await DEFAULT_DEEP_CHAPTER_DEPS.streamChat(
+      { ...llmConfig, claudeCliFailoverEnabled: true },
+      messages,
+      callbacks,
+    )
+    expect(streamChatWithFailover).toHaveBeenCalledWith(
+      expect.objectContaining({ claudeCliFailoverEnabled: true }),
+      messages,
+      callbacks,
+      undefined,
+      undefined,
+      { failoverEnabled: true },
+    )
   })
 })

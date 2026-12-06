@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6119,
-  "loc": 365450
+  "edges": 6122,
+  "loc": 365751
  },
  "modules": [
   {
@@ -755,7 +755,7 @@
   {
    "p": "src/components/chat/chat-panel-stream-send.ts",
    "s": 16,
-   "l": 516,
+   "l": 521,
    "r": true,
    "o": false,
    "x": false,
@@ -9033,7 +9033,7 @@
   {
    "p": "src/lib/composition-root.ts",
    "s": 18,
-   "l": 360,
+   "l": 368,
    "r": true,
    "o": false,
    "x": false,
@@ -9975,7 +9975,7 @@
   {
    "p": "src/lib/llm-config/preset-resolver.ts",
    "s": 18,
-   "l": 212,
+   "l": 220,
    "r": true,
    "o": false,
    "x": false,
@@ -10024,7 +10024,7 @@
   {
    "p": "src/lib/llm-metrics.ts",
    "s": 18,
-   "l": 172,
+   "l": 199,
    "r": true,
    "o": false,
    "x": false,
@@ -11343,7 +11343,7 @@
   {
    "p": "src/lib/novel/autonomous-incubator.ts",
    "s": 2,
-   "l": 969,
+   "l": 1018,
    "r": true,
    "o": false,
    "x": false,
@@ -11359,6 +11359,7 @@
     884,
     899,
     906,
+    908,
     1016,
     1032,
     1048,
@@ -11422,7 +11423,7 @@
   {
    "p": "src/lib/novel/bm25-ranking.ts",
    "s": 13,
-   "l": 298,
+   "l": 422,
    "r": true,
    "o": false,
    "x": false,
@@ -12186,12 +12187,13 @@
   {
    "p": "src/lib/novel/chapter-gate-evaluation.ts",
    "s": 7,
-   "l": 194,
+   "l": 195,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
+    507,
     724,
     769,
     772,
@@ -13645,7 +13647,7 @@
   {
    "p": "src/lib/novel/context-retrieval.ts",
    "s": 5,
-   "l": 926,
+   "l": 975,
    "r": true,
    "o": false,
    "x": false,
@@ -14394,7 +14396,7 @@
   {
    "p": "src/lib/novel/deep-chapter-generation.ts",
    "s": 6,
-   "l": 891,
+   "l": 896,
    "r": true,
    "o": false,
    "x": false,
@@ -17955,7 +17957,7 @@
   {
    "p": "src/lib/novel/search-adapter.ts",
    "s": 13,
-   "l": 1179,
+   "l": 1170,
    "r": true,
    "o": false,
    "x": false,
@@ -18449,13 +18451,14 @@
   {
    "p": "src/lib/novel/start-six-dimension-review-run.ts",
    "s": 10,
-   "l": 190,
+   "l": 192,
    "r": true,
    "o": false,
    "x": false,
    "b": false,
    "i": [
     481,
+    507,
     670,
     792,
     830,
@@ -19249,7 +19252,7 @@
   {
    "p": "src/lib/novel/trust-grader.ts",
    "s": 18,
-   "l": 182,
+   "l": 210,
    "r": true,
    "o": false,
    "x": false,
@@ -21033,7 +21036,7 @@
   {
    "p": "src/types/app-config.ts",
    "s": 18,
-   "l": 439,
+   "l": 443,
    "r": true,
    "o": false,
    "x": false,

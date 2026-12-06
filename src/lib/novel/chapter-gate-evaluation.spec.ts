@@ -18,7 +18,13 @@ import { resolveDeAiGenre } from "./genre-codes"
 const mocks = vi.hoisted(() => ({
   runFullReviewWithSixDim: vi.fn(),
   buildContextPack: vi.fn(),
+  flushContinuityMetrics: vi.fn(async () => 0),
 }))
+
+vi.mock("@/lib/llm-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/llm-client")>()
+  return { ...actual, flushContinuityMetrics: mocks.flushContinuityMetrics }
+})
 
 const runFullReviewWithSixDim = mocks.runFullReviewWithSixDim
 const buildContextPack = mocks.buildContextPack
@@ -58,6 +64,8 @@ const fakePack = { marker: "pack" } as unknown as ContextPack
 beforeEach(() => {
   runFullReviewWithSixDim.mockReset()
   buildContextPack.mockReset()
+  mocks.flushContinuityMetrics.mockReset()
+  mocks.flushContinuityMetrics.mockResolvedValue(0)
   runFullReviewWithSixDim.mockResolvedValue({ reviewResults: FIXTURE, dimensionResults: {}, semanticReviewCompleted: true })
   // updated_at 用真实时钟 → 固定系统时间，保证两次构建逐字段可比
   vi.useFakeTimers()
@@ -301,5 +309,29 @@ describe("evaluateChapterGates 契约维度与轮次可覆盖（F1c）", () => {
       novelConfig: injectedNovel,
       llmConfig: injectedLlm,
     })
+  })
+
+  it("A-16：runFullReviewWithSixDim resolve 与 reject 路径均在 finally 调用 flushContinuityMetrics", async () => {
+    await evaluateChapterGates({
+      projectPath: "/proj",
+      chapterContent: "正文",
+      chapterNumber: 6,
+      novelConfig: { deepChapterReview: true } as never,
+      contextPack: fakePack,
+    })
+    expect(mocks.flushContinuityMetrics).toHaveBeenCalledTimes(1)
+
+    mocks.flushContinuityMetrics.mockClear()
+    runFullReviewWithSixDim.mockRejectedValueOnce(new Error("gate review failed"))
+    await expect(
+      evaluateChapterGates({
+        projectPath: "/proj",
+        chapterContent: "正文",
+        chapterNumber: 6,
+        novelConfig: { deepChapterReview: true } as never,
+        contextPack: fakePack,
+      }),
+    ).rejects.toThrow("gate review failed")
+    expect(mocks.flushContinuityMetrics).toHaveBeenCalledTimes(1)
   })
 })

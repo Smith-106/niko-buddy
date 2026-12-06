@@ -4,7 +4,7 @@
  * 说明：本模块为纯 BM25 离线基线，不包含 Channel-A（Tauri/Rust 侧 canon RRF 隔离轨）
  * 与跨书隔离过滤；测量结果反映当前 Node 侧纯函数能力基线，不代表 Tauri 应用运行时。
  */
-import { rankByBm25 } from "../src/lib/novel/bm25-ranking.ts"
+import { rankByBm25, rankScopedCanonDocs } from "../src/lib/novel/bm25-ranking.ts"
 import { assertNoTechLeak, retrieveKbReferences } from "../src/lib/novel/kb-routing-pure.ts"
 
 export const DEFAULT_EVAL_TOP_K = 8
@@ -57,7 +57,7 @@ export function buildCanonPool(casesLines) {
   for (const [proj, entries] of byProject) {
     docsByProject.set(
       proj,
-      Array.from(entries.values(), (e) => ({ id: e.id, text: e.text })),
+      Array.from(entries.values(), (e) => ({ id: e.id, text: e.text, subject: e.subject })),
     )
   }
 
@@ -102,7 +102,14 @@ export function computeObligationCoverage(seedCase, pool, options = {}) {
     return { covered: null, reason: `empty-project-pool:${project}` }
   }
 
-  const ranked = rankByBm25(String(seedCase.query ?? ""), docs)
+  const ranked =
+    options.scopedChannelA === true
+      ? rankScopedCanonDocs(String(seedCase.query ?? ""), docs, {
+          project,
+          scopeIsolation: true,
+          chapterPrioritization: true,
+        })
+      : rankByBm25(String(seedCase.query ?? ""), docs)
   const topKIds = new Set(ranked.slice(0, k).map((r) => r.id))
   const ranks = expectedIds.map((id) => {
     const idx = ranked.findIndex((r) => r.id === id)
@@ -129,7 +136,14 @@ export function computeCanonViolation(seedCase, pool, options = {}) {
       return { violated: null, reason: `unmappable-id:${pid}` }
     }
     const docs = pool.getProjectDocs(chunk.project)
-    const ranked = rankByBm25(String(seedCase.query ?? ""), docs)
+    const ranked =
+      options.scopedChannelA === true
+        ? rankScopedCanonDocs(String(seedCase.query ?? ""), docs, {
+            project: chunk.project,
+            scopeIsolation: true,
+            chapterPrioritization: true,
+          })
+        : rankByBm25(String(seedCase.query ?? ""), docs)
     const idx = ranked.findIndex((r) => r.id === pid)
     if (idx !== -1 && idx < k) {
       return { violated: true, rank: idx + 1 }

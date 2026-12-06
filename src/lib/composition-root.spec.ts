@@ -94,6 +94,8 @@ const mocks = vi.hoisted(() => {
     createDirectory: vi.fn(),
     setMetricsFilePath: vi.fn(),
     flushMetrics: vi.fn(),
+    setContinuityMetricsFilePath: vi.fn(),
+    flushContinuityMetrics: vi.fn(),
     applyTheme: vi.fn(),
     restoreDedupQueue: vi.fn(),
     startScheduledImport: vi.fn(),
@@ -228,6 +230,8 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
     ...actual,
       setMetricsFilePath: mocks.setMetricsFilePath,
       flushMetrics: mocks.flushMetrics,
+      setContinuityMetricsFilePath: mocks.setContinuityMetricsFilePath,
+      flushContinuityMetrics: mocks.flushContinuityMetrics,
     
   }
 })
@@ -526,6 +530,7 @@ describe("initializeApp", () => {
     mocks.checkForAppUpdate.mockResolvedValue(undefined)
     mocks.initAnalytics.mockResolvedValue(undefined)
     mocks.flushMetrics.mockResolvedValue(0)
+    mocks.flushContinuityMetrics.mockResolvedValue(0)
 
     const addEventListener = vi.fn()
     vi.stubGlobal("window", { addEventListener })
@@ -538,6 +543,7 @@ describe("initializeApp", () => {
     await handler()
     expect(mocks.shutdownAntiAiTelemetrySink).toHaveBeenCalledTimes(1)
     expect(mocks.flushMetrics).toHaveBeenCalledTimes(1)
+    expect(mocks.flushContinuityMetrics).toHaveBeenCalledTimes(1)
 
     vi.unstubAllGlobals()
   })
@@ -583,6 +589,9 @@ describe("hydrateProjectOnOpen", () => {
     expect(mocks.createDirectory).toHaveBeenCalledWith("C:/projects/test/.novel/metrics")
     expect(mocks.setMetricsFilePath).toHaveBeenCalledWith(
       `C:/projects/test/.novel/metrics/llm-metrics-${new Date().toISOString().slice(0, 10)}.jsonl`,
+    )
+    expect(mocks.setContinuityMetricsFilePath).toHaveBeenCalledWith(
+      "C:/projects/test/.novel/continuity-metrics.jsonl",
     )
   })
 
@@ -1169,6 +1178,9 @@ describe("hydrateProjectOnOpen 非致命降级分支", () => {
     expect(consoleError).toHaveBeenCalledWith("创建 LLM 指标目录失败:", expect.any(Error))
     expect(mocks.setMetricsFilePath).toHaveBeenCalledWith(
       `C:/projects/test/.novel/metrics/llm-metrics-${new Date().toISOString().slice(0, 10)}.jsonl`,
+    )
+    expect(mocks.setContinuityMetricsFilePath).toHaveBeenCalledWith(
+      "C:/projects/test/.novel/continuity-metrics.jsonl",
     )
   })
 

@@ -13,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   resolveNovelModelMock: vi.fn((config: LlmConfig) => config),
   streamChatMock: vi.fn(),
   collectContinuityMetricMock: vi.fn(),
+  flushContinuityMetricsMock: vi.fn(async () => 0),
   fsWriteFileAtomicMock: vi.fn(async () => undefined),
   fsCreateDirectoryMock: vi.fn(async () => undefined),
   fsFileExistsMock: vi.fn(async () => false),
@@ -134,6 +135,7 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
       streamChat: mocks.streamChatMock,
       // TASK-010: collectContinuityMetric mirror — 薄包装层调, 可断言 readOnly 跳过 metric 写盘
       collectContinuityMetric: mocks.collectContinuityMetricMock,
+      flushContinuityMetrics: mocks.flushContinuityMetricsMock,
       extractJsonArraySpan: (text: string): string | null => {
         // Mirror real implementation for test use.
         const fenceMatch = text.trim().match(/```(?:json)?\s*([\s\S]*?)```/)
@@ -1823,6 +1825,8 @@ describe("B1 零 LLM 机械降级与只读预检契约", () => {
   beforeEach(() => {
     streamChatMock.mockReset()
     mocks.collectContinuityMetricMock.mockReset()
+    mocks.flushContinuityMetricsMock.mockReset()
+    mocks.flushContinuityMetricsMock.mockResolvedValue(0)
     mocks.fsWriteFileAtomicMock.mockReset()
     mocks.fsCreateDirectoryMock.mockReset()
     mocks.continuityFindingsOverride = undefined
@@ -1888,6 +1892,7 @@ describe("B1 零 LLM 机械降级与只读预检契约", () => {
     })
     expect(results.some((r) => r.severity === "warning" && r.message.includes("物品去向未交代"))).toBe(true)
     expect(mocks.collectContinuityMetricMock).not.toHaveBeenCalled()
+    expect(mocks.flushContinuityMetricsMock).not.toHaveBeenCalled()
     expect(mocks.fsWriteFileAtomicMock).not.toHaveBeenCalled()
 
     // 异常分支同样跳过 metric 写盘
@@ -1896,6 +1901,26 @@ describe("B1 零 LLM 机械降级与只读预检契约", () => {
     expect(degraded).toHaveLength(1)
     expect(degraded[0]?.evidence).toBe("engine_error")
     expect(mocks.collectContinuityMetricMock).not.toHaveBeenCalled()
+    expect(mocks.flushContinuityMetricsMock).not.toHaveBeenCalled()
+
+    // 非只读模式下仅 collect（flush 由顶层入口统一 await，避免流水线内重复刷盘）
+    mocks.continuityThrow = undefined
+    await runContinuityMechanicalPreflight("E:/Novel", 8, { chapterText: "正文" })
+    expect(mocks.collectContinuityMetricMock).toHaveBeenCalledTimes(1)
+    expect(mocks.flushContinuityMetricsMock).not.toHaveBeenCalled()
+  })
+
+  it("独立调用 reviewChapter 未注入 continuity 结果时 await flushContinuityMetrics，注入时跳过重复冲刷", async () => {
+    mocks.llmUsable = false
+    await reviewChapter("E:/Novel", "正文", 8, { contextPack })
+    expect(mocks.flushContinuityMetricsMock).toHaveBeenCalledTimes(1)
+
+    mocks.flushContinuityMetricsMock.mockClear()
+    await reviewChapter("E:/Novel", "正文", 8, {
+      contextPack,
+      injectedContinuityResults: [],
+    })
+    expect(mocks.flushContinuityMetricsMock).not.toHaveBeenCalled()
   })
 
   it("reviewChapter 在无可用 LLM 时仍返回前置 P0/P1 机械层结果，且不调用 streamChat 或 onSemanticReviewCompleted", async () => {

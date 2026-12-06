@@ -28,7 +28,7 @@ import {
 // TASK-010 (GRL-011 Decision 7.2): continuity 观测层 metric sink — 薄包装层在引擎
 // 执行后调 collectContinuityMetric 记录 count+ms+gate (CWE-532: 只记统计不记正文)。
 // 同 flushMetrics atomic 模式持久化 .novel/continuity-metrics.jsonl。
-import { collectContinuityMetric, type ContinuityMetric } from "@/lib/llm-client"
+import { collectContinuityMetric, flushContinuityMetrics, type ContinuityMetric } from "@/lib/llm-client"
 // G3 override 写入端接线 (AC-006.5): loadContinuityOverrides try/catch 降级, 失败
 // 返 undefined 走 rawFindings 原路径不阻断审查 (复用 projection-store catch 降级
 // 模式, 守 fold_rebuildable)。dismissFinding writehook 经此读端消费闭环。
@@ -694,7 +694,7 @@ async function runMechanicalReviewPreflightBundle(
   const [continuityResults, bookRulesResults] = await Promise.all([
     options.injectedContinuityResults !== undefined
       ? Promise.resolve(options.injectedContinuityResults)
-      : runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: chapterContent }),
+      : runContinuityMechanicalPreflight(projectPath, chapterNumber, { chapterText: chapterContent }).finally(() => (typeof flushContinuityMetrics === "function" ? flushContinuityMetrics() : undefined)),
     options.injectedBookRulesResults !== undefined
       ? Promise.resolve(options.injectedBookRulesResults)
       : runBookRulesMechanicalPreflight(projectPath, {

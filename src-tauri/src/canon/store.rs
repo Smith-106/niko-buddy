@@ -39,7 +39,7 @@ use arrow_array::{Array, RecordBatch, StringArray};
 use arrow_schema::SchemaRef;
 use futures::TryStreamExt;
 use lancedb::connect;
-use lancedb::query::{ExecutableQuery, QueryBase};
+use lancedb::query::{ExecutableQuery, QueryBase, Select};
 
 // M1-1：零 IO 纯函数层已剥离至 `store_state.rs`——fs_archive 模式：新文件 + 原文件 re-export，外部 import 面零变化。
 pub(crate) use super::store_state::{
@@ -601,8 +601,15 @@ impl CanonStore {
         })
     }
 
-    /// 查询边：LanceDB 推 down archived + edge_kind + digest，Rust 精细过滤时态/认知轴。
+    /// 查询边：LanceDB 推 down archived + edge_kind + digest + predicates + entity_ids + valid_at_chapter，Rust 精细过滤认知轴/双时态。
     pub async fn query_edges(&self, filter: &CanonEdgeFilter) -> Result<Vec<CanonEdge>, String> {
+        // 与 CanonEdgeFilter::apply 语义一致：非 digest 过滤字段传空 vec 时恒无匹配（digest 空列表语义为不过滤）。
+        if filter.edge_kinds.as_ref().is_some_and(Vec::is_empty)
+            || filter.predicates.as_ref().is_some_and(Vec::is_empty)
+            || filter.entity_ids.as_ref().is_some_and(Vec::is_empty)
+        {
+            return Ok(Vec::new());
+        }
         let table = self
             .db
             .open_table(CANON_TABLE_EDGES)
@@ -623,6 +630,28 @@ impl CanonStore {
                 clauses.push(format!("edge_kind IN ({})", in_list.join(", ")));
             }
         }
+        if let Some(ref preds) = filter.predicates {
+            if !preds.is_empty() {
+                let in_list: Vec<String> = preds.iter().map(|p| sql_str(p)).collect();
+                clauses.push(format!("predicate IN ({})", in_list.join(", ")));
+            }
+        }
+        if let Some(ref ids) = filter.entity_ids {
+            if !ids.is_empty() {
+                let in_list: Vec<String> = ids.iter().map(|id| sql_str(id)).collect();
+                let joined = in_list.join(", ");
+                clauses.push(format!("(source_id IN ({joined}) OR target_id IN ({joined}))"));
+            }
+        }
+        if let Some(ch) = filter.valid_at_chapter {
+            if filter.include_invalidated == Some(true) {
+                clauses.push(format!("(valid_at IS NULL OR valid_at <= {ch})"));
+            } else {
+                clauses.push(format!(
+                    "(valid_at IS NULL OR valid_at <= {ch}) AND (invalid_at IS NULL OR invalid_at > {ch})"
+                ));
+            }
+        }
         // digest 推 down（LanceDB only_if 单次组合，避免多次 only_if 相互覆盖）
         if let Some(ref digests) = filter.digest {
             if !digests.is_empty() {
@@ -630,7 +659,10 @@ impl CanonStore {
                 clauses.push(format!("digest IN ({})", in_list.join(", ")));
             }
         }
-        let q = table.query().only_if(clauses.join(" AND "));
+        let q = table
+            .query()
+            .only_if(clauses.join(" AND "))
+            .select(Select::columns(&["data"]));
         let batches = q
             .execute()
             .await
@@ -3087,6 +3119,66 @@ mod tests {
         }"#;
         let legacy_ep: CanonEpisode = serde_json::from_str(legacy_ep_json).unwrap();
         assert_eq!(legacy_ep.evidence_span, None);
+    }
+
+    #[tokio::test]
+    async fn query_edges_sql_pushdown_matches_memory_select_with_nulls_and_empty_filters() {
+        let dir = tmp_project();
+        let pp = dir.to_string_lossy().to_string();
+        let store = CanonStore::open(&pp).await.unwrap();
+
+        let mut e_open = CanonEdge::new("e-open", "hero", "sword", "holds", EdgeKind::WorldFact);
+        e_open.valid_at = None;
+        e_open.invalid_at = None;
+        e_open.created_at = Some(1000);
+
+        let mut e_window = CanonEdge::new("e-win", "villain", "hero", "opposes", EdgeKind::WorldFact);
+        e_window.valid_at = Some(2);
+        e_window.invalid_at = Some(5);
+        e_window.created_at = Some(1000);
+
+        let all = vec![e_open.clone(), e_window.clone()];
+        store.upsert_edge(e_open).await.unwrap();
+        store.upsert_edge(e_window).await.unwrap();
+
+        // 空 predicates 短路；空 digest 保持不过滤语义
+        let empty_pred = store
+            .query_edges(&CanonEdgeFilter {
+                predicates: Some(vec![]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert!(empty_pred.is_empty());
+
+        let empty_digest = store
+            .query_edges(&CanonEdgeFilter {
+                digest: Some(vec![]),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        assert_eq!(empty_digest.len(), 2);
+
+        // valid_at_chapter=5：仅 e-open 存活（e-win 在 chapter 5 半开区间失效）；include_invalidated=true 保留两者
+        let at_5 = CanonEdgeFilter {
+            valid_at_chapter: Some(5),
+            ..Default::default()
+        };
+        let got_5 = store.query_edges(&at_5).await.unwrap();
+        assert_eq!(got_5.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["e-open"]);
+        assert_eq!(got_5, at_5.select(&all));
+
+        let with_inv = CanonEdgeFilter {
+            valid_at_chapter: Some(5),
+            include_invalidated: Some(true),
+            predicates: Some(vec!["opposes".into()]),
+            entity_ids: Some(vec!["hero".into()]),
+            ..Default::default()
+        };
+        let got_inv = store.query_edges(&with_inv).await.unwrap();
+        assert_eq!(got_inv.iter().map(|e| e.id.as_str()).collect::<Vec<_>>(), vec!["e-win"]);
+        assert_eq!(got_inv, with_inv.select(&all));
     }
 
     #[tokio::test]

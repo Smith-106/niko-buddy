@@ -88,7 +88,9 @@ function resolveJsonlRotationTarget(filePath: string): { archiveDir: string; ste
   return { archiveDir: `${dir}/archive`, stem }
 }
 
-async function flushJsonlBuffer<T>(
+const inFlightFlushes = new Map<string, Promise<void>>()
+
+async function doFlushJsonlBuffer<T>(
   filePath: string,
   buffer: T[],
   logPrefix: string,
@@ -124,6 +126,31 @@ async function flushJsonlBuffer<T>(
     console.error(logPrefix, toErrorMessage(e))
     if (buffer.length < 1000) buffer.unshift(...toFlush)
     return 0
+  }
+}
+
+async function flushJsonlBuffer<T>(
+  filePath: string,
+  buffer: T[],
+  logPrefix: string,
+): Promise<number> {
+  if (!filePath || buffer.length === 0) return 0
+  const key = filePath.replace(/\\/g, "/")
+  const prev = inFlightFlushes.get(key)
+  const run = prev
+    ? prev.then(() => doFlushJsonlBuffer(filePath, buffer, logPrefix))
+    : doFlushJsonlBuffer(filePath, buffer, logPrefix)
+  const tail = run.then(
+    () => undefined,
+    () => undefined,
+  )
+  inFlightFlushes.set(key, tail)
+  try {
+    return await run
+  } finally {
+    if (inFlightFlushes.get(key) === tail) {
+      inFlightFlushes.delete(key)
+    }
   }
 }
 

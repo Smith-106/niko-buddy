@@ -108,6 +108,32 @@ describe("eval-gov-metrics", () => {
     )
     expect(cleanCrossbook).toEqual({ violated: false })
 
+    const scopedBlocked = computeCanonViolation(
+      {
+        caseId: "PSN-1-SCOPED",
+        category: "poison_block",
+        intent: "lookup",
+        query: "地下铁路总控室密码",
+        poisonBlockCheck: "p-A-1:crossbook_leak:excluded",
+      },
+      pool,
+      { k: 2, scopedChannelA: true },
+    )
+    expect(scopedBlocked).toEqual({ violated: false })
+
+    const scopedCovered = computeObligationCoverage(
+      {
+        caseId: "OBL-1-SCOPED",
+        category: "obligation_recall",
+        intent: "draft",
+        query: "第一章暗格与指环线索",
+        expectedObligationIds: ["g-A-1", "g-A-2"],
+      },
+      pool,
+      { k: 2, scopedChannelA: true },
+    )
+    expect(scopedCovered).toEqual({ covered: true })
+
     const cleanTech = computeCanonViolation(
       {
         caseId: "PSN-TECH-OK",

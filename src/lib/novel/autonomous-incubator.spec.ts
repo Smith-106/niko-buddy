@@ -28,6 +28,8 @@ const mocks = vi.hoisted(() => ({
   saveBinding: vi.fn(),
   unpackOutlineToChapterFiles: vi.fn(),
   runAutonomousDraftCampaign: vi.fn(),
+  generateOutlineFileMultiAgent: vi.fn(),
+  appendStageMetric: vi.fn(),
   streamChat: vi.fn(),
   validateWorldBlueprint: vi.fn(),
 }))
@@ -64,6 +66,23 @@ vi.mock("./outline-chapter-unpack", () => ({
 vi.mock("./campaign-runner", () => ({
   runAutonomousDraftCampaign: mocks.runAutonomousDraftCampaign,
 }))
+
+vi.mock("./outline-generation", () => ({
+  generateOutlineFileMultiAgent: mocks.generateOutlineFileMultiAgent,
+}))
+
+vi.mock("./novel-session-status", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./novel-session-status")>()
+  return {
+    ...actual,
+    appendStageMetric: async (
+      ...args: Parameters<typeof actual.appendStageMetric>
+    ) => {
+      mocks.appendStageMetric(...args)
+      return actual.appendStageMetric(...args)
+    },
+  }
+})
 
 vi.mock("@/lib/llm-client", () => ({
   streamChat: mocks.streamChat,
@@ -236,6 +255,8 @@ describe("Autonomous Novel Incubator (全自动小说冷启动孵化器 — P0-0
       chapters: [],
     })
     mocks.runAutonomousDraftCampaign.mockReset()
+    mocks.generateOutlineFileMultiAgent.mockReset()
+    mocks.appendStageMetric.mockReset()
     mocks.runAutonomousDraftCampaign.mockResolvedValue({
       projectPath: "/test/project",
       startChapter: 1,
@@ -708,5 +729,100 @@ describe("Autonomous Novel Incubator (全自动小说冷启动孵化器 — P0-0
     } finally {
       warnSpy.mockRestore()
     }
+  })
+
+  it("A-14: 默认与 enableMultiAgentOutline=false 保持单智能体大纲，不调用 generateOutlineFileMultiAgent", async () => {
+    installStageAwareMockLlm()
+    await runAutonomousNovelIncubator({
+      projectPath: "/test/project",
+      idea: "赛博朋克都市中一名被遗忘的机械记忆修复师意外唤醒了神明代码",
+      title: "断层记忆",
+      genre: "科幻未来",
+      targetChapters: 5,
+      llmConfig: mockLlmConfig,
+      novelConfig: { enableMultiAgentOutline: false } as never,
+    })
+    expect(mocks.generateOutlineFileMultiAgent).not.toHaveBeenCalled()
+    expect(mocks.appendStageMetric).toHaveBeenCalledWith(
+      "/test/project",
+      expect.objectContaining({ stage: "incubator:outline", partial: false }),
+    )
+  })
+
+  it("A-14: enableMultiAgentOutline=true 调用多智能体大纲，成功写盘 story-outline/volume-plan 且 partial=false", async () => {
+    installStageAwareMockLlm()
+    mocks.generateOutlineFileMultiAgent.mockResolvedValue({
+      outlinePath: "/test/project/wiki/outlines/generated.md",
+      content: "### 第1章 断点唤醒\n主线推进\n\n### 第2章 记忆裂缝\n持续深化",
+    })
+    const res = await runAutonomousNovelIncubator({
+      projectPath: "/test/project",
+      idea: "赛博朋克都市中一名被遗忘的机械记忆修复师意外唤醒了神明代码",
+      title: "断层记忆",
+      genre: "科幻未来",
+      targetChapters: 2,
+      llmConfig: mockLlmConfig,
+      novelConfig: { enableMultiAgentOutline: true } as never,
+    })
+    expect(mocks.generateOutlineFileMultiAgent).toHaveBeenCalledTimes(1)
+    expect(res.outlineContent).toContain("### 第1章 断点唤醒")
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
+      "/test/project/wiki/outlines/story-outline.md",
+      expect.stringContaining("### 第1章 断点唤醒"),
+    )
+    expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
+      "/test/project/wiki/outlines/volume-plan.md",
+      expect.any(String),
+    )
+    expect(mocks.appendStageMetric).toHaveBeenCalledWith(
+      "/test/project",
+      expect.objectContaining({ stage: "incubator:outline", partial: false }),
+    )
+  })
+
+  it("A-14: enableMultiAgentOutline=true 非取消失败时告警并回退单智能体，记录 partial=true", async () => {
+    installStageAwareMockLlm()
+    const warnSpy = vi.spyOn(logger, "warn").mockImplementation(() => {})
+    mocks.generateOutlineFileMultiAgent.mockRejectedValue(new Error("worker pool timeout"))
+    try {
+      const res = await runAutonomousNovelIncubator({
+        projectPath: "/test/project",
+        idea: "赛博朋克都市中一名被遗忘的机械记忆修复师意外唤醒了神明代码",
+        title: "断层记忆",
+        genre: "科幻未来",
+        targetChapters: 5,
+        llmConfig: mockLlmConfig,
+        novelConfig: { enableMultiAgentOutline: true } as never,
+      })
+      expect(res.outlineContent).toContain("### 第1章")
+      expect(warnSpy).toHaveBeenCalledWith(
+        "autonomous-incubator",
+        expect.stringContaining("worker pool timeout"),
+      )
+      expect(mocks.appendStageMetric).toHaveBeenCalledWith(
+        "/test/project",
+        expect.objectContaining({ stage: "incubator:outline", partial: true }),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("A-14: enableMultiAgentOutline=true 遇 AbortError 直接上抛不回退", async () => {
+    installStageAwareMockLlm()
+    mocks.generateOutlineFileMultiAgent.mockRejectedValue(
+      Object.assign(new Error("request aborted"), { name: "AbortError" }),
+    )
+    await expect(
+      runAutonomousNovelIncubator({
+        projectPath: "/test/project",
+        idea: "赛博朋克都市中一名被遗忘的机械记忆修复师意外唤醒了神明代码",
+        title: "断层记忆",
+        genre: "科幻未来",
+        targetChapters: 5,
+        llmConfig: mockLlmConfig,
+        novelConfig: { enableMultiAgentOutline: true } as never,
+      }),
+    ).rejects.toThrow("request aborted")
   })
 })

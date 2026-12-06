@@ -42,6 +42,7 @@
     "eval:l3": "cross-env REAL_LLM=1 vitest run eval-harness/novel-eval/eval-harness.real-llm.spec.ts --no-file-parallelism --reporter=verbose",
     "eval:gov": "node scripts/eval-gov-gate.mjs",
     "eval:gov:gate": "node scripts/eval-gov-gate.mjs --report-dir .tmp/eval-gov --verify-adapter --allow-uncalibrated-atmosphere --baseline docs/p0/gov-seed/eval-gov-baseline.json",
+    "eval:gov:gate:raw": "node scripts/eval-gov-gate.mjs --raw --report-dir .tmp/eval-gov --verify-adapter --allow-uncalibrated-atmosphere --baseline docs/p0/gov-seed/eval-gov-baseline.json",
     "eval:multi-scorer": "node scripts/eval/multi-scorer.mjs",
     "bench:startup": "vitest run src/test-helpers/startup.bench.ts",
     "test:coverage": "node scripts/run-coverage.mjs",

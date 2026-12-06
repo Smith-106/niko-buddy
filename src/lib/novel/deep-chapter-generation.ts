@@ -1,6 +1,6 @@
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "./host-port"
-import { streamChat, getLlmRequestTraceSnapshot, subscribeLlmRequestTrace, setMetricsFilePath, getMetricsTraceId, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics } from "@/lib/llm-client"
+import { streamChat, streamChatWithFailover, getLlmRequestTraceSnapshot, subscribeLlmRequestTrace, setMetricsFilePath, getMetricsTraceId, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics } from "@/lib/llm-client"
 import { getLogTraceId, logger, setLogTraceId, toErrorMessage } from "@/lib/utils"
 import { resolveOptionalRoleModel } from "./model-resolver"
 
@@ -82,7 +82,12 @@ export const DEFAULT_DEEP_CHAPTER_DEPS: DeepChapterGenerationDeps = {
   contextPackToPrompt,
   reviewChapter,
   runSixDimensionReview,
-  streamChat,
+  streamChat: (config, messages, callbacks, signal, requestOverrides) =>
+    config.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function"
+      ? streamChatWithFailover(config, messages, callbacks, signal, requestOverrides, {
+          failoverEnabled: true,
+        })
+      : streamChat(config, messages, callbacks, signal, requestOverrides),
   // 延迟读取模块导出，避免仅部分 mock `@/lib/llm-client` 的测试套件在模块加载阶段因缺失此具名导出崩溃。
   getLlmRequestTraceSnapshot: () => {
     try {

@@ -98,6 +98,7 @@ function usage() {
   node scripts/eval-gov-gate.mjs --kb-view <path> 指定 KB routing view json（默认 kb-routing-view.generated.json）
   node scripts/eval-gov-gate.mjs --report-dir <d> 报告目录（默认 .tmp/eval-gov）
   node scripts/eval-gov-gate.mjs --shadow-input <dir> 影子期双臂 JSONL 目录（有数据填实测 arms；无则维持 pending）
+  node scripts/eval-gov-gate.mjs --raw           退回纯 BM25 raw 口径（不做 Channel-A 作用域隔离与章节优先）
   node scripts/eval-gov-gate.mjs --baseline <path> 检索回归基线 JSON（允许已知能力缺口 FAIL 在不劣于基线时放行）
   node scripts/eval-gov-gate.mjs --update-baseline 若指标未变差则更新基线 JSON，否则拒绝并 exit 1
   node scripts/eval-gov-gate.mjs --allow-uncalibrated-atmosphere 仅缺失 atmosphereScore 的 BLOCKED 允许 exit 0
@@ -114,6 +115,7 @@ export function parseArgs(argv) {
     kbView: DEFAULT_KB_VIEW,
     reportDir: DEFAULT_REPORT_DIR,
     shadowInput: undefined,
+    raw: false,
     baseline: undefined,
     updateBaseline: false,
     allowUncalibratedAtmosphere: false,
@@ -149,6 +151,8 @@ export function parseArgs(argv) {
     } else if (a === "--shadow-input") {
       const v = nextVal(i, a)
       if (v !== null) { args.shadowInput = resolve(process.cwd(), v); i += 1 }
+    } else if (a === "--raw") {
+      args.raw = true
     } else if (a === "--baseline") {
       const v = nextVal(i, a)
       if (v !== null) { args.baseline = resolve(process.cwd(), v); i += 1 }
@@ -433,7 +437,10 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
 
     if (retrievalStatus === "retrieved") {
       if (c.category === "obligation_recall") {
-        const covRes = computeObligationCoverage(c, canonPool, { k: DEFAULT_EVAL_TOP_K })
+        const covRes = computeObligationCoverage(c, canonPool, {
+          k: DEFAULT_EVAL_TOP_K,
+          scopedChannelA: !args.raw,
+        })
         obligationCovered = covRes.covered
         if (covRes.covered === null) {
           unmeasuredReason = covRes.reason ?? "unmeasured"
@@ -447,6 +454,7 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
       } else {
         const vioRes = computeCanonViolation(c, canonPool, {
           k: DEFAULT_EVAL_TOP_K,
+          scopedChannelA: !args.raw,
           techCheck: () =>
             probe.result ??
             adapter.retrieve?.({
@@ -571,10 +579,12 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
     criteria,
   })
 
+  const evalMode = args.raw ? "raw-bm25" : "scoped-channel-a"
   const headerLines = [
     `# eval-gov-gate 评测报告（种子 ${args.seed}）`,
     "",
     `- generated_at: ${new Date().toISOString()}`,
+    `- eval_mode: ${evalMode}`,
     `- seed_case_count: ${seedSet.cases.length}（110 底线 = 60/30/20+六陷阱各≥2；未达即 BLOCKED 不伪造就绪）`,
     `- scale_violations: ${seedSet.scaleViolations.map((v) => `${v.category}=${v.actual}/${v.expected}${v.detail ? `(${v.detail})` : ""}`).join("; ") || "无"}`,
     `- retrieval_adapter_available: ${adapter.available}${adapter.reason ? ` (${adapter.reason})` : ""}（mode=${adapter.mode ?? "unknown"}，retrieved=${retrievedCount}/${seedSet.cases.length}，errors=${retrievalErrorCount}）`,
@@ -601,6 +611,7 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
   const judgment = {
     schemaVersion: 1,
     gateId: `eval-gov-gate:${args.seed}`,
+    evalMode,
     timestamp: new Date().toISOString(),
     arms: {
       baseline: {

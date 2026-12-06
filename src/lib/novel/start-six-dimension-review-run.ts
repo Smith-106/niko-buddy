@@ -17,6 +17,7 @@ import {
   advanceReviewJobRunning,
 } from "@/lib/novel/review-job-lifecycle"
 import { runContinuityMechanicalPreflight } from "@/lib/novel/review-adapter"
+import { flushContinuityMetrics } from "@/lib/llm-client"
 import { toErrorMessage } from "@/lib/utils"
 import { getWikiStorePort, type NovelWikiStatePort } from "./host-port"
 
@@ -185,5 +186,6 @@ export async function startSixDimensionReviewRun({
         activeDimension: undefined,
       })
     }
+    if (typeof flushContinuityMetrics === "function") await flushContinuityMetrics()
   }
 }

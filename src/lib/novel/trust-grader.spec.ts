@@ -232,3 +232,26 @@ describe("MOD-18 PBT: trust-grader fast-check 不变量", () => {
     )
   })
 })
+
+describe("lookupTrustGrade & isBlockedByTrustGrades (A-01)", () => {
+  it("supports full-path key, tail-filename key fallback, and undefined trustGrades", async () => {
+    const { lookupTrustGrade, isBlockedByTrustGrades } = await import("./trust-grader")
+    expect(lookupTrustGrade(undefined, "kb/a.md")).toBeUndefined()
+    expect(isBlockedByTrustGrades(undefined, "kb/a.md")).toBe(false)
+
+    const grades = {
+      "kb/blocked.md": "blocked" as const,
+      "tail-blocked.md": "blocked" as const,
+      "kb/allowed.md": "full" as const,
+    }
+    expect(lookupTrustGrade(grades, "./kb\\blocked.md")).toBe("blocked")
+    expect(isBlockedByTrustGrades(grades, "kb/blocked.md")).toBe(true)
+    expect(lookupTrustGrade(grades, "nested/sub/tail-blocked.md")).toBe("blocked")
+    expect(isBlockedByTrustGrades(grades, "nested/sub/tail-blocked.md")).toBe(true)
+    expect(lookupTrustGrade(grades, "kb/allowed.md")).toBe("full")
+    expect(isBlockedByTrustGrades(grades, "kb/allowed.md")).toBe(false)
+    expect(lookupTrustGrade(grades, "kb/unknown.md")).toBeUndefined()
+    expect(isBlockedByTrustGrades(grades, "kb/unknown.md")).toBe(false)
+    expect(isBlockedByTrustGrades({ "E:\\Novel\\Bad.md": "blocked" }, "e:/novel/bad.md")).toBe(true)
+  })
+})

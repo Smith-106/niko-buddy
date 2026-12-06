@@ -1779,6 +1779,37 @@ describe("streamChatWithFailover", () => {
     expect(callbacks.onError).toHaveBeenCalledTimes(1)
     expect(callbacks.onError.mock.calls[0][0].message).toContain("不可达")
   })
+
+  it("honors config.claudeCliFailoverEnabled when options.failoverEnabled is omitted", async () => {
+    setupUnreachableEndpoint()
+    mocks.streamClaudeCodeCli.mockImplementation(async (_c, _m, cb: { onDone: () => void }) => {
+      cb.onDone()
+    })
+    const callbacks = makeCallbacks()
+    await streamChatWithFailover(
+      { ...failoverConfig(), claudeCliFailoverEnabled: true },
+      [{ role: "user", content: "hi" }],
+      callbacks,
+    )
+    expect(mocks.streamClaudeCodeCli).toHaveBeenCalledTimes(1)
+    expect(callbacks.onDone).toHaveBeenCalledTimes(1)
+    expect(callbacks.onError).not.toHaveBeenCalled()
+  })
+
+  it("explicit options.failoverEnabled=false overrides config.claudeCliFailoverEnabled", async () => {
+    setupUnreachableEndpoint()
+    const callbacks = makeCallbacks()
+    await streamChatWithFailover(
+      { ...failoverConfig(), claudeCliFailoverEnabled: true },
+      [{ role: "user", content: "hi" }],
+      callbacks,
+      undefined,
+      undefined,
+      { failoverEnabled: false },
+    )
+    expect(mocks.streamClaudeCodeCli).not.toHaveBeenCalled()
+    expect(callbacks.onError).toHaveBeenCalledTimes(1)
+  })
 })
 
 /**
@@ -2963,5 +2994,49 @@ describe("W7-1 combinedSignal slot cancellation, combineAbortSignals cleanup & c
     expect(__endpointSlotStateForTest(endpoint)).toEqual({ inFlight: 1, waiters: 0 })
     releaseHolder()
     expect(__endpointSlotStateForTest(endpoint)).toEqual({ inFlight: 0, waiters: 0 })
+  })
+})
+
+describe("A-16 flushJsonlBuffer RMW serialization", () => {
+  it("serializes concurrent flushes to the same JSONL file without losing either batch", async () => {
+    let persisted = ""
+    let resolveFirstRead!: (val: string) => void
+    let readCall = 0
+    mocks.fsReadFile.mockImplementation(() => {
+      readCall += 1
+      if (readCall === 1) {
+        return new Promise<string>((resolve) => {
+          resolveFirstRead = resolve
+        })
+      }
+      return Promise.resolve(persisted)
+    })
+    mocks.fsWriteFileAtomic.mockImplementation(async (_p: string, content: string) => {
+      persisted = content
+    })
+
+    setContinuityMetricsFilePath("/tmp/concurrent-continuity.jsonl")
+    collectContinuityMetric({
+      execution_ms: 11, critical_count: 0, high_count: 0, warning_count: 0, data_gap_count: 0,
+      overrides_hit: 0, short_circuit_hits: 0, engine_error_count: 0, gate: "consistency", timestamp: "t1",
+    })
+    const first = flushContinuityMetrics()
+    await vi.waitFor(() => expect(readCall).toBe(1))
+
+    collectContinuityMetric({
+      execution_ms: 22, critical_count: 1, high_count: 0, warning_count: 0, data_gap_count: 0,
+      overrides_hit: 0, short_circuit_hits: 0, engine_error_count: 0, gate: "consistency", timestamp: "t2",
+    })
+    const second = flushContinuityMetrics()
+    // 第二个 flush 必须排队等待第一个写盘完成，期间不会提前读盘
+    await Promise.resolve()
+    expect(readCall).toBe(1)
+
+    resolveFirstRead("")
+    expect(await first).toBe(1)
+    expect(await second).toBe(1)
+    expect(readCall).toBe(2)
+    expect(persisted).toContain('"execution_ms":11')
+    expect(persisted).toContain('"execution_ms":22')
   })
 })
