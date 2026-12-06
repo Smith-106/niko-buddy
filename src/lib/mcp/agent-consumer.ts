@@ -11,6 +11,7 @@
  * 生成流程的子智能体（大纲多智能体）可实际调用外部工具获取信息并产出结果。
  */
 import { readFile } from "@/commands/fs"
+import { isWorkspaceTrusted } from "@/commands/mcp-server"
 import { normalizePath } from "@/lib/path-utils"
 import { streamChat, type StreamCallbacks } from "@/lib/llm-client"
 import type { ChatMessage } from "@/lib/llm-providers"
@@ -57,8 +58,21 @@ export async function loadEffectiveMcpConfig(
 ): Promise<McpConfig> {
   const baseServers = [...(globalConfig?.servers ?? [])]
   if (!projectPath) return { servers: baseServers }
+  const normalizedProject = normalizePath(projectPath).replace(/\/+$/, "")
+  if (!normalizedProject) return { servers: baseServers }
   try {
-    const filePath = `${normalizePath(projectPath).replace(/\/+$/, "")}/${PROJECT_MCP_OVERRIDES_FILE}`
+    // A-12 fail-closed：未列入受信任工作区白名单或信任校验失败时，禁止读取/解析项目级 mcp-overrides.json。
+    const trusted = await isWorkspaceTrusted(normalizedProject)
+    if (trusted !== true) {
+      console.warn(`[MCP] 工作区未受信任，已跳过项目覆盖配置：${normalizedProject}`)
+      return { servers: baseServers }
+    }
+  } catch (err) {
+    console.warn(`[MCP] 工作区信任校验失败（fail-closed），已跳过项目覆盖配置：${toErrorMessage(err)}`)
+    return { servers: baseServers }
+  }
+  try {
+    const filePath = `${normalizedProject}/${PROJECT_MCP_OVERRIDES_FILE}`
     const raw = await readFile(filePath)
     if (!raw.trim()) return { servers: baseServers }
     const parsed = JSON.parse(raw) as ProjectMcpOverrides
@@ -103,13 +117,14 @@ export async function loadEffectiveMcpConfig(
  */
 export function buildMcpAgentTools(
   mcpConfig: McpConfig | null | undefined,
+  options?: { projectPath?: string },
 ): McpAgentTools {
   if (!mcpConfig || (mcpConfig.servers ?? []).length === 0) {
     return { tools: [], warnings: [], dispose: async () => {} }
   }
   let connector: RealMcpConnector | null = null
   try {
-    connector = new RealMcpConnector(mcpConfig)
+    connector = new RealMcpConnector(mcpConfig, options)
   } catch {
     connector = null
   }
@@ -196,14 +211,17 @@ export interface RunMcpToolLoopResult {
   toolCalls: Array<{ name: string; ok: boolean; summary: string }>
 }
 
+/** A-11：runMcpToolLoop 允许的最多循环轮次（防失控无限递归）。 */
+export const MAX_MCP_TOOL_LOOP_TURNS = 10
+
 /**
  * 文本协议工具循环：streamChat → 解析 ⚙️TOOL: 行 → 执行 MCP 工具 → 回填结果再请求。
- * 无工具调用（或无可执行工具）时等价于单次 streamChat。
+ * 无工具调用（或无可执行工具）时等价于单次 streamChat；支持多跳工具连续调用直到输出终稿或到达 maxTurns 上限。
  */
 export async function runMcpToolLoop(options: RunMcpToolLoopOptions): Promise<RunMcpToolLoopResult> {
   const { llmConfig, prompt, mcpTools, signal } = options
   const chat = options.streamChatFn ?? streamChat
-  const maxTurns = Math.max(1, options.maxTurns ?? 2)
+  const maxTurns = Math.min(MAX_MCP_TOOL_LOOP_TURNS, Math.max(1, Math.floor(options.maxTurns ?? 2)))
   const toolByName = new Map(mcpTools.map((tool) => [tool.name, tool]))
 
   const systemIntro =
@@ -211,31 +229,18 @@ export async function runMcpToolLoop(options: RunMcpToolLoopOptions): Promise<Ru
       ? [
           "你是生成子智能体。以下外部工具可用（MCP）：",
           describeMcpTools(mcpTools),
-          `如需使用工具，在回复中只用单独一行输出 ${MCP_TOOL_MARKER}{"name":"工具名","arguments":{...}}，不要输出其它内容；工具结果回填后请基于结果输出最终内容。不需要工具时直接输出最终内容。`,
+          `如需使用工具，在回复中只用单独一行输出 ${MCP_TOOL_MARKER}{"name":"工具名","arguments":{...}}，不要输出其它内容；工具结果回填后请基于结果输出最终内容或继续调用下一个工具。不需要工具时直接输出最终内容。`,
         ].join("\n")
       : ""
 
   const toolCalls: RunMcpToolLoopResult["toolCalls"] = []
-  const baseMessages: ChatMessage[] = systemIntro ? [{ role: "system", content: systemIntro }] : []
+  const history: ChatMessage[] = [
+    ...(systemIntro ? [{ role: "system" as const, content: systemIntro }] : []),
+    { role: "user", content: prompt },
+  ]
   let lastOutput = ""
-  let lastCall: ParsedToolCall | null = null
 
   for (let turn = 0; turn < maxTurns; turn++) {
-    let messages: ChatMessage[]
-    if (turn === 0) {
-      messages = [...baseMessages, { role: "user", content: prompt }]
-    } else {
-      messages = [
-        ...baseMessages,
-        { role: "user", content: prompt },
-        { role: "assistant", content: `[工具调用] ${MCP_TOOL_MARKER}${JSON.stringify(lastCall)}` },
-        {
-          role: "user",
-          content: `工具结果：${JSON.stringify(toolCalls[toolCalls.length - 1])}\n请基于以上结果输出最终内容。`,
-        },
-      ]
-    }
-
     let current = ""
     const callbacks: StreamCallbacks = {
       onToken: (token) => {
@@ -244,52 +249,52 @@ export async function runMcpToolLoop(options: RunMcpToolLoopOptions): Promise<Ru
       onDone: () => {},
       onError: () => {},
     }
-    await chat(llmConfig, messages, callbacks, signal)
+    await chat(llmConfig, history, callbacks, signal)
     lastOutput = current
 
-    if (turn === 0) {
-      const line = extractToolCallLine(lastOutput)
-      const parsed = line ? parseToolLine(line) : null
-      const tool = parsed ? toolByName.get(parsed.name) : undefined
-      if (!parsed || !tool) {
-        return { finalText: lastOutput, toolCalls }
-      }
-      lastCall = parsed
-      let ok = false
-      let summary = ""
-      try {
-        if (typeof tool.execute !== "function") throw new Error("工具无执行器")
-        if (requiresToolCallConfirmation(tool)) {
-          if (typeof options.onConfirmToolCall !== "function") {
-            throw new Error(`MCP 工具“${parsed.name}”需要确认授权（未提供确认回调，已拒绝执行）`)
-          }
-          const approved = await options.onConfirmToolCall({
-            name: parsed.name,
-            arguments: parsed.arguments,
-            category: tool.category,
-            permission: tool.permission,
-          })
-          if (!approved) {
-            throw new Error(`用户拒绝执行 MCP 工具“${parsed.name}”`)
-          }
-        }
-        const result =
-          signal !== undefined
-            ? await tool.execute(parsed.arguments, signal)
-            : await tool.execute(parsed.arguments)
-        ok = true
-        summary = typeof result === "string" ? result.slice(0, 4000) : JSON.stringify(result).slice(0, 4000)
-      } catch (error) {
-        ok = false
-        summary = `工具执行失败：${toErrorMessage(error)}`
-      }
-      toolCalls.push({ name: parsed.name, ok, summary })
-      if (turn + 1 >= maxTurns) {
-        return { finalText: `[MCP 工具 ${parsed.name} 已执行，但达到最大轮数（${maxTurns}），无法继续生成]`, toolCalls }
-      }
-      continue
+    const line = extractToolCallLine(lastOutput)
+    const parsed = line ? parseToolLine(line) : null
+    const tool = parsed ? toolByName.get(parsed.name) : undefined
+    if (!parsed || !tool) {
+      return { finalText: lastOutput, toolCalls }
     }
-    return { finalText: lastOutput, toolCalls }
+    let ok = false
+    let summary = ""
+    try {
+      if (typeof tool.execute !== "function") throw new Error("工具无执行器")
+      if (requiresToolCallConfirmation(tool)) {
+        if (typeof options.onConfirmToolCall !== "function") {
+          throw new Error(`MCP 工具“${parsed.name}”需要确认授权（未提供确认回调，已拒绝执行）`)
+        }
+        const approved = await options.onConfirmToolCall({
+          name: parsed.name,
+          arguments: parsed.arguments,
+          category: tool.category,
+          permission: tool.permission,
+        })
+        if (!approved) {
+          throw new Error(`用户拒绝执行 MCP 工具“${parsed.name}”`)
+        }
+      }
+      const result =
+        signal !== undefined
+          ? await tool.execute(parsed.arguments, signal)
+          : await tool.execute(parsed.arguments)
+      ok = true
+      summary = typeof result === "string" ? result.slice(0, 4000) : JSON.stringify(result).slice(0, 4000)
+    } catch (error) {
+      ok = false
+      summary = `工具执行失败：${toErrorMessage(error)}`
+    }
+    const callRecord = { name: parsed.name, ok, summary }
+    toolCalls.push(callRecord)
+    if (turn + 1 >= maxTurns) {
+      return { finalText: `[MCP 工具 ${parsed.name} 已执行，但达到最大轮数（${maxTurns}），无法继续生成]`, toolCalls }
+    }
+    history.push(
+      { role: "assistant", content: `[工具调用] ${MCP_TOOL_MARKER}${JSON.stringify(parsed)}` },
+      { role: "user", content: `工具结果：${JSON.stringify(callRecord)}\n请基于以上结果输出最终内容或继续调用下一个工具。` },
+    )
   }
   return { finalText: lastOutput, toolCalls }
 }

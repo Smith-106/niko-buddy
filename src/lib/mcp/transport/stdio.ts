@@ -33,6 +33,7 @@ function isNotRegisteredError(error: unknown): boolean {
 export class TauriStdioTransport implements StdioTransport {
   private pid: number | null = null
   private startPromise: Promise<number> | null = null
+  private closed = false
 
   constructor(private readonly options: TauriStdioTransportOptions) {}
 
@@ -55,17 +56,27 @@ export class TauriStdioTransport implements StdioTransport {
   }
 
   async start(): Promise<number> {
+    if (this.closed) {
+      throw new Error("MCP stdio 传输已关闭")
+    }
     if (this.pid !== null) return this.pid
     if (!this.startPromise) {
-      this.startPromise = this.spawnWithAutoRegister()
-        .then((pid) => {
+      const attempt = this.spawnWithAutoRegister()
+        .then(async (pid) => {
+          if (this.closed) {
+            await invoke<void>("mcp_stdio_kill", { pid }).catch(() => undefined)
+            throw new Error("MCP stdio 传输已关闭")
+          }
           this.pid = pid
           return pid
         })
         .catch((error) => {
-          this.startPromise = null
+          if (this.startPromise === attempt) {
+            this.startPromise = null
+          }
           throw error
         })
+      this.startPromise = attempt
     }
     return this.startPromise
   }
@@ -81,6 +92,11 @@ export class TauriStdioTransport implements StdioTransport {
   }
 
   async close(): Promise<void> {
+    this.closed = true
+    const pendingStart = this.startPromise
+    if (this.pid === null && pendingStart !== null) {
+      await pendingStart.catch(() => null)
+    }
     if (this.pid === null) return
     const pid = this.pid
     this.pid = null

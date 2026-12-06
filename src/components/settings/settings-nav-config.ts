@@ -73,6 +73,7 @@ export const SETTINGS_DOMAIN_DRAFT_KEYS: Record<SettingsDomain, readonly (keyof 
     "apiMode",
     "reasoning",
     "localCliIsolation",
+    "claudeCliFailoverEnabled",
     "embeddingEnabled",
     "embeddingEndpoint",
     "embeddingApiKey",

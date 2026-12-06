@@ -55,7 +55,7 @@ import "@/lib/project-store"
 
 function providerHeader(id: string): HTMLElement {
   const label = screen.getByText(id === "searxng" ? "SearXNG" : id === "tavily" ? "Tavily" : "SerpApi")
-  return label.closest("div")?.parentElement?.parentElement as HTMLElement
+  return label.closest("button")?.parentElement as HTMLElement
 }
 
 function toggleFor(id: string): HTMLElement {

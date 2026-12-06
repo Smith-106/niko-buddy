@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest"
 import {
   buildMcpAgentTools,
   describeMcpTools,
+  MAX_MCP_TOOL_LOOP_TURNS,
   MCP_TOOL_MARKER,
   runMcpToolLoop,
   type McpToolLike,
@@ -408,10 +409,15 @@ describe("loadEffectiveMcpConfig 与 buildMcpAgentTools.dispose 边界", () => {
       .mockResolvedValueOnce("   ")
       .mockResolvedValueOnce("[1, 2]")
       .mockResolvedValueOnce("{bad json")
+    const isWorkspaceTrustedMock = vi.fn().mockResolvedValue(true)
     vi.resetModules()
     vi.doMock("@/commands/fs", async (importOriginal) => {
       const actual = await importOriginal<typeof import("@/commands/fs")>()
       return { ...actual, readFile: readFileMock }
+    })
+    vi.doMock("@/commands/mcp-server", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/commands/mcp-server")>()
+      return { ...actual, isWorkspaceTrusted: isWorkspaceTrustedMock }
     })
     try {
       const { loadEffectiveMcpConfig } = await import("./agent-consumer")
@@ -421,6 +427,35 @@ describe("loadEffectiveMcpConfig 与 buildMcpAgentTools.dispose 边界", () => {
       }
       expect(readFileMock).toHaveBeenCalledWith("E:/Book/.niko-buddy/mcp-overrides.json")
     } finally {
+      vi.doUnmock("@/commands/mcp-server")
+      vi.doUnmock("@/commands/fs")
+      vi.resetModules()
+    }
+  })
+
+  it("A-12: 工作区未受信任或信任 IPC 异常时 fail-closed 不读盘不解析覆盖配置", async () => {
+    const readFileMock = vi.fn().mockResolvedValue('{"disabledServerIds":["s1"]}')
+    const isWorkspaceTrustedMock = vi
+      .fn()
+      .mockResolvedValueOnce(false)
+      .mockRejectedValueOnce(new Error("App locked"))
+    vi.resetModules()
+    vi.doMock("@/commands/fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/commands/fs")>()
+      return { ...actual, readFile: readFileMock }
+    })
+    vi.doMock("@/commands/mcp-server", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/commands/mcp-server")>()
+      return { ...actual, isWorkspaceTrusted: isWorkspaceTrustedMock }
+    })
+    try {
+      const { loadEffectiveMcpConfig } = await import("./agent-consumer")
+      expect(await loadEffectiveMcpConfig(baseConfig, "E:/Untrusted")).toEqual(baseConfig)
+      expect(await loadEffectiveMcpConfig(baseConfig, "E:/Locked")).toEqual(baseConfig)
+      expect(isWorkspaceTrustedMock).toHaveBeenCalledTimes(2)
+      expect(readFileMock).not.toHaveBeenCalled()
+    } finally {
+      vi.doUnmock("@/commands/mcp-server")
       vi.doUnmock("@/commands/fs")
       vi.resetModules()
     }
@@ -440,10 +475,15 @@ describe("loadEffectiveMcpConfig 与 buildMcpAgentTools.dispose 边界", () => {
         ],
       }),
     )
+    const isWorkspaceTrustedMock = vi.fn().mockResolvedValue(true)
     vi.resetModules()
     vi.doMock("@/commands/fs", async (importOriginal) => {
       const actual = await importOriginal<typeof import("@/commands/fs")>()
       return { ...actual, readFile: readFileMock }
+    })
+    vi.doMock("@/commands/mcp-server", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/commands/mcp-server")>()
+      return { ...actual, isWorkspaceTrusted: isWorkspaceTrustedMock }
     })
     try {
       const { loadEffectiveMcpConfig } = await import("./agent-consumer")
@@ -453,6 +493,7 @@ describe("loadEffectiveMcpConfig 与 buildMcpAgentTools.dispose 边界", () => {
       expect(merged.servers[1]?.enabled).toBe(false)
       expect(merged.servers[2]).toMatchObject({ id: "s-extra", command: "uvx" })
     } finally {
+      vi.doUnmock("@/commands/mcp-server")
       vi.doUnmock("@/commands/fs")
       vi.resetModules()
     }
@@ -569,5 +610,38 @@ describe("W5-2: runMcpToolLoop 非只读/未授权工具 fail-closed 确认门�
     expect(deniedTool.execute).toHaveBeenCalledWith({ x: 2 })
     expect(allowed.toolCalls[0]).toEqual({ name: "write_item", ok: true, summary: "ok" })
     expect(allowed.finalText).toBe("写入完成")
+  })
+
+  it("A-11: 支持 3+ 轮多跳工具链并累计对话历史，且将 maxTurns 钳制到 MAX_MCP_TOOL_LOOP_TURNS", async () => {
+    const searchTool = mcpTool("search_lore", "线索：玉佩")
+    const detailTool = mcpTool("read_detail", "玉佩归属：墨居仁")
+    const chatMock = fakeChat([
+      `${MCP_TOOL_MARKER}{"name":"search_lore","arguments":{"query":"玉佩"}}`,
+      `${MCP_TOOL_MARKER}{"name":"read_detail","arguments":{"query":"墨居仁"}}`,
+      "最终结论：玉佩属于墨居仁。",
+    ])
+    const res = await runMcpToolLoop({
+      llmConfig,
+      prompt: "查清玉佩归属",
+      mcpTools: [searchTool, detailTool],
+      maxTurns: 4,
+      streamChatFn: chatMock,
+    })
+    expect(res.toolCalls).toHaveLength(2)
+    expect(searchTool.execute).toHaveBeenCalledTimes(1)
+    expect(detailTool.execute).toHaveBeenCalledTimes(1)
+    expect(res.finalText).toBe("最终结论：玉佩属于墨居仁。")
+
+    const loopTool = mcpTool("step_tool", "step")
+    const infiniteOutputs = Array.from({ length: 15 }, (_, idx) => `${MCP_TOOL_MARKER}{"name":"step_tool","arguments":{"query":"${idx}"}}`)
+    const clamped = await runMcpToolLoop({
+      llmConfig,
+      prompt: "上限测试",
+      mcpTools: [loopTool],
+      maxTurns: 99,
+      streamChatFn: fakeChat(infiniteOutputs),
+    })
+    expect(clamped.toolCalls).toHaveLength(MAX_MCP_TOOL_LOOP_TURNS)
+    expect(clamped.finalText).toContain(`达到最大轮数（${MAX_MCP_TOOL_LOOP_TURNS}）`)
   })
 })

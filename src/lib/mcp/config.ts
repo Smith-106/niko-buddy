@@ -1,15 +1,15 @@
-import type { McpToolDescriptor } from "./types"
-import type { McpJsonSchema, McpToolOperation } from "./types"
+import { MAX_SCHEMA_DEPTH, type McpJsonSchema, type McpJsonSchemaProperty, type McpToolDescriptor, type McpToolOperation } from "./types"
 
-/** MCP transport kinds. SSE is reserved (enum kept for forward-compat); stdio is the default. */
-export type McpTransport = "stdio" | "sse"
+/** MCP transport kinds: local stdio subprocess or opt-in remote HTTP/SSE. */
+export type McpTransport = "stdio" | "http" | "sse"
 
 export interface McpServerConfig {
   id: string
   name: string
   enabled: boolean
-  /** stdio (spawn command) by default; SSE reserved for future support. */
+  /** stdio (spawn command) by default; http/sse dispatch through TauriRemoteMcpTransport. */
   transport: McpTransport
+  endpoint?: string
   command?: string
   args?: string[]
   cwd?: string
@@ -54,12 +54,16 @@ export function normalizeMcpServerConfig(input: unknown): McpServerConfig | null
 
   const license = readOptionalTrimmedString(input.license)
   const timeoutMs = readOptionalPositiveTimeoutMs(input.timeoutMs)
+  const endpoint = readOptionalTrimmedString(input.endpoint)
+  const transport: McpTransport =
+    input.transport === "http" ? "http" : input.transport === "sse" ? "sse" : "stdio"
 
   return {
     id,
     name,
     enabled: input.enabled !== false,
-    transport: input.transport === "sse" ? "sse" : "stdio",
+    transport,
+    ...(endpoint !== undefined ? { endpoint } : {}),
     command: readOptionalTrimmedString(input.command),
     args: readStringArray(input.args),
     cwd: readOptionalTrimmedString(input.cwd),
@@ -129,14 +133,68 @@ function normalizeMcpToolDescriptor(input: unknown, serverId: string, serverName
   }
 }
 
-function normalizeMcpJsonSchema(input: unknown): McpJsonSchema | null {
+/** 规范化 MCP 工具入参 JSON Schema，支持递归 object/array/enum（超过 MAX_SCHEMA_DEPTH 返回 null）。 */
+export function normalizeMcpJsonSchema(input: unknown): McpJsonSchema | null {
   if (!isRecord(input) || input.type !== "object") return null
+  const required = Array.isArray(input.required)
+    ? input.required.filter((item): item is string => typeof item === "string")
+    : undefined
+  if (!isRecord(input.properties)) {
+    return { type: "object", properties: undefined, required }
+  }
+  const properties = normalizePropertiesMap(input.properties, 1)
+  if (!properties) return null
+  return { type: "object", properties, required }
+}
+
+function normalizePropertiesMap(
+  rawProps: Record<string, unknown>,
+  depth: number,
+): Record<string, McpJsonSchemaProperty> | null {
+  if (depth > MAX_SCHEMA_DEPTH) return null
+  const properties: Record<string, McpJsonSchemaProperty> = {}
+  for (const [key, rawProp] of Object.entries(rawProps)) {
+    const normalized = normalizeSchemaProperty(rawProp, depth)
+    if (!normalized) return null
+    properties[key] = normalized
+  }
+  return properties
+}
+
+function normalizeSchemaProperty(input: unknown, depth: number): McpJsonSchemaProperty | null {
+  if (depth > MAX_SCHEMA_DEPTH || !isRecord(input)) return null
+  const type = readTrimmedString(input.type)
+  if (!type) return null
+  const description = readOptionalTrimmedString(input.description)
+  const enumValues = Array.isArray(input.enum)
+    ? input.enum.filter((item): item is string => typeof item === "string")
+    : undefined
+
+  let properties: Record<string, McpJsonSchemaProperty> | undefined
+  let required: string[] | undefined
+  if (type === "object" && isRecord(input.properties)) {
+    const nested = normalizePropertiesMap(input.properties, depth + 1)
+    if (!nested) return null
+    properties = nested
+    if (Array.isArray(input.required)) {
+      required = input.required.filter((item): item is string => typeof item === "string")
+    }
+  }
+
+  let items: McpJsonSchemaProperty | undefined
+  if (type === "array" && input.items !== undefined) {
+    const normalizedItems = normalizeSchemaProperty(input.items, depth + 1)
+    if (!normalizedItems) return null
+    items = normalizedItems
+  }
+
   return {
-    type: "object",
-    properties: isRecord(input.properties) ? input.properties as McpJsonSchema["properties"] : undefined,
-    required: Array.isArray(input.required)
-      ? input.required.filter((item): item is string => typeof item === "string")
-      : undefined,
+    type,
+    ...(description !== undefined ? { description } : {}),
+    ...(enumValues !== undefined ? { enum: enumValues } : {}),
+    ...(properties !== undefined ? { properties } : {}),
+    ...(required !== undefined ? { required } : {}),
+    ...(items !== undefined ? { items } : {}),
   }
 }
 

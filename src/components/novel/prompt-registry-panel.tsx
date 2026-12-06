@@ -216,7 +216,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                       data-testid={`prompt-registry-toggle-${entry.id}`}
                       aria-expanded={expanded === entry.id}
                       onClick={() => setExpanded((prev) => (prev === entry.id ? null : entry.id))}
-                      className="text-left text-foreground hover:underline"
+                      className="inline-flex min-h-6 items-center text-left text-foreground hover:underline"
                     >
                       {`${entry.id} · 检测到 ${entry.slotCount} 个槽位`}
                       {entry.slotCountExceedsDeclared ? `（声明 ${entry.declaredParams}，含默认参数）` : ""}
@@ -301,7 +301,7 @@ export function PromptRegistryPanel({ entries, projectPath }: PromptRegistryPane
                         prev === descriptor.id ? null : descriptor.id,
                       )
                     }
-                    className="flex items-center gap-1.5 text-left font-medium text-foreground hover:underline"
+                    className="flex min-h-6 items-center gap-1.5 text-left font-medium text-foreground hover:underline"
                   >
                     <span>{descriptor.label}</span>
                     <span className="font-mono text-[11px] text-muted-foreground">

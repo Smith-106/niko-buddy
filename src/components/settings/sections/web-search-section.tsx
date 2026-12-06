@@ -13,6 +13,7 @@ import {
   type SearchProviderOverride,
 } from "@/stores/wiki-store"
 import { selectSearchSlice } from "@/stores/store-config-slices"
+import { SettingsSwitch } from "../settings-widgets"
 import { saveSearchApiConfig } from "@/lib/project-store"
 import { SEARXNG_CATEGORY_OPTIONS, SERPAPI_ENGINE_OPTIONS, resolveSearchConfig } from "@/lib/web-search"
 import { logger, toErrorMessage } from "@/lib/utils"
@@ -137,56 +138,44 @@ export function WebSearchSection() {
                 <button
                   type="button"
                   onClick={() => setExpanded((prev) => ({ ...prev, [provider.id]: !prev[provider.id] }))}
-                  className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent"
+                  className="flex min-w-0 flex-1 items-start gap-3 rounded-md text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  aria-expanded={isExpanded}
                   title={isExpanded ? t("settings.sections.webSearch.collapse") : t("settings.sections.webSearch.expand")}
                 >
-                  {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setExpanded((prev) => ({ ...prev, [provider.id]: !prev[provider.id] }))}
-                  className="min-w-0 flex-1 text-left"
-                >
-                  <div className="flex items-center gap-2">
-                    <span className="truncate text-sm font-medium">{provider.label}</span>
-                    {hasConfig && !isActive && (
-                      <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
-                        {t("settings.sections.webSearch.configuredBadge")}
-                      </span>
-                    )}
-                    {isActive && (
-                      <span className="shrink-0 rounded-full bg-primary/20 px-1.5 py-0.5 text-xs font-medium text-primary">
-                        {t("settings.sections.webSearch.activeBadge")}
-                      </span>
-                    )}
-                    {savedId === provider.id && (
-                      <span className="shrink-0 text-xs text-success-foreground">
-                        {t("settings.sections.webSearch.savedBadge")}
-                      </span>
-                    )}
-                  </div>
-                  <div className="mt-0.5 truncate text-xs text-muted-foreground">
-                    {provider.hint}
-                  </div>
+                  <span className="mt-0.5 shrink-0 rounded p-0.5 text-muted-foreground" aria-hidden="true">
+                    {isExpanded ? <ChevronDown className="h-4 w-4" /> : <ChevronRight className="h-4 w-4" />}
+                  </span>
+                  <span className="block min-w-0 flex-1">
+                    <span className="flex items-center gap-2">
+                      <span className="truncate text-sm font-medium">{provider.label}</span>
+                      {hasConfig && !isActive && (
+                        <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-xs text-muted-foreground">
+                          {t("settings.sections.webSearch.configuredBadge")}
+                        </span>
+                      )}
+                      {isActive && (
+                        <span className="shrink-0 rounded-full bg-primary/20 px-1.5 py-0.5 text-xs font-medium text-primary">
+                          {t("settings.sections.webSearch.activeBadge")}
+                        </span>
+                      )}
+                      {savedId === provider.id && (
+                        <span className="shrink-0 text-xs text-success-foreground">
+                          {t("settings.sections.webSearch.savedBadge")}
+                        </span>
+                      )}
+                    </span>
+                    <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                      {provider.hint}
+                    </span>
+                  </span>
                 </button>
 
                 {/* Toggle switch */}
-                <button type="button" role="switch" aria-checked={isActive}
-                  onClick={() => toggleActive(provider.id)}
-                  className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
-                    isActive
-                      ? "border-primary bg-primary"
-                      : "border-muted-foreground/30 bg-muted-foreground/20 hover:bg-muted-foreground/30"
-                  }`}
-                  aria-label={isActive ? t("settings.sections.webSearch.deactivate") : t("settings.sections.webSearch.activate")}
-                >
-                  <span
-                    className={`inline-block h-3.5 w-3.5 rounded-full bg-white elevation-1 ring-1 ring-black/10 transition-transform ${
-                      isActive ? "translate-x-4" : "translate-x-0.5"
-                    }`}
-                  />
-                </button>
+                <SettingsSwitch
+                  checked={isActive}
+                  onCheckedChange={() => toggleActive(provider.id)}
+                  label={isActive ? t("settings.sections.webSearch.deactivate") : t("settings.sections.webSearch.activate")}
+                />
               </div>
 
               {/* Expanded config panel */}

@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from "vitest"
 import { adaptMcpTool, mapMcpOperationToToolPolicy } from "./adapter"
-import type { McpToolDescriptor } from "./types"
+import { MAX_SCHEMA_DEPTH, type McpJsonSchemaProperty, type McpToolDescriptor } from "./types"
 
 function descriptor(partial: Partial<McpToolDescriptor>): McpToolDescriptor {
   return {
@@ -126,5 +126,62 @@ describe("MCP 调用失败兜底", () => {
     if (!diffRes.ok) throw new Error(diffRes.error)
     const diffOut = JSON.parse(await diffRes.tool.execute!({ query: "q" }) as string)
     expect(diffOut.summary).toBe("Short synopsis")
+  })
+
+  it("A-22: 支持递归 object/array/enum schema 适配，并拦截深层非法类型及超过 MAX_SCHEMA_DEPTH 的嵌套", () => {
+    const nestedOk = adaptMcpTool(descriptor({
+      inputSchema: {
+        type: "object",
+        properties: {
+          payload: {
+            type: "object",
+            description: "Payload",
+            required: ["mode"],
+            properties: {
+              mode: { type: "string", enum: ["fast", "strict"] },
+              items: {
+                type: "array",
+                items: {
+                  type: "object",
+                  properties: { id: { type: "integer" } },
+                  required: ["id"],
+                },
+              },
+            },
+          },
+        },
+        required: ["payload"],
+      },
+    }), vi.fn())
+    expect(nestedOk.ok).toBe(true)
+    if (!nestedOk.ok) throw new Error("expected nested schema ok")
+    expect(nestedOk.tool.parameters?.payload.properties?.mode.required).toBe(true)
+    expect(nestedOk.tool.parameters?.payload.properties?.mode.enum).toEqual(["fast", "strict"])
+    expect(nestedOk.tool.parameters?.payload.properties?.items.items?.properties?.id.required).toBe(true)
+
+    const nestedInvalid = adaptMcpTool(descriptor({
+      inputSchema: {
+        type: "object",
+        properties: {
+          list: { type: "array", items: { type: "function" as any } },
+        },
+      },
+    }), vi.fn())
+    expect(nestedInvalid.ok).toBe(false)
+    if (!nestedInvalid.ok) {
+      expect(nestedInvalid.error).toContain("不支持的 MCP 参数类型")
+    }
+
+    let deepProp: McpJsonSchemaProperty = { type: "string" }
+    for (let i = 0; i < MAX_SCHEMA_DEPTH + 1; i++) {
+      deepProp = { type: "object", properties: { next: deepProp } }
+    }
+    const tooDeep = adaptMcpTool(descriptor({
+      inputSchema: { type: "object", properties: { root: deepProp } },
+    }), vi.fn())
+    expect(tooDeep.ok).toBe(false)
+    if (!tooDeep.ok) {
+      expect(tooDeep.error).toContain("嵌套深度超过上限")
+    }
   })
 })

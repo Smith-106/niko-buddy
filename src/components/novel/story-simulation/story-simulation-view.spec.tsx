@@ -1297,7 +1297,7 @@ describe("StorySimulationView 中断与回调全覆盖", () => {
       expect(savedArgs[4]).toEqual([ev])
       expect(savedArgs[8]).toMatchObject({
         status: "cancelled",
-        partialReason: "用户取消推演",
+        partialReason: "storySimulation.cancelledPartialReason",
         resume: { nextNodeIndex: ev.nodeIndex, nextRound: ev.round + 1, timelineEvents: [ev] },
       })
       expect(useStorySimulationStore.getState().timelineEvents).toHaveLength(1)

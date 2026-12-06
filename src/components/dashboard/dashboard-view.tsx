@@ -94,6 +94,19 @@ export function buildChapterEcg(
   }))
 }
 
+const INTERACTIVE_CARD_CHILD_SELECTOR =
+  "button, a, input, select, textarea, summary, [role='button'], [role='link']"
+
+function handleDashCardKeyDown(event: React.KeyboardEvent<HTMLElement>, onOpen: () => void): void {
+  if (event.key !== "Enter" && event.key !== " ") return
+  if (event.target !== event.currentTarget) {
+    const targetEl = event.target as HTMLElement | null
+    if (targetEl?.closest(INTERACTIVE_CARD_CHILD_SELECTOR)) return
+  }
+  event.preventDefault()
+  onOpen()
+}
+
 export function DashboardView({ headerActions }: DashboardViewProps = {}) {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -708,7 +721,7 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
       key={key}
       onClick={() => void handleOpenDashItem(item)}
       className={`group cursor-pointer rounded-lg border p-2 text-sm transition-all duration-150 hover:border-primary/60 hover:elevation-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 ${config.bgColor}`}
-      tabIndex={-1}
+      tabIndex={0} onKeyDown={(event) => handleDashCardKeyDown(event, () => void handleOpenDashItem(item))}
       data-dash-card={item.id}
       aria-label={`${item.message}（${t(formatDashItemDetail(item), item.detail)}）`}
     >

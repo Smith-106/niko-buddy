@@ -22,6 +22,8 @@ export interface RagTrustInput {
   /** 来源 ADR 分数（0~1）；缺失时不做 ADR 归一。 */
   adrScore?: number;
   thresholds?: TrustThresholds;
+  /** 可选来源标识（如远程 MCP endpoint / origin），供审计溯源。 */
+  origin?: string;
 }
 
 export interface RagTrustVerdict {

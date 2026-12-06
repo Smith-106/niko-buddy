@@ -99,8 +99,8 @@ vi.mock("@/components/layout/panel-header-with-help", () => ({
 }))
 
 vi.mock("@/components/ui/button", () => ({
-  Button: ({ children, onClick, disabled }: any) => (
-    <button type="button" onClick={onClick} disabled={disabled}>
+  Button: ({ children, onClick, disabled, ...rest }: any) => (
+    <button type="button" onClick={onClick} disabled={disabled} {...rest}>
       {children}
     </button>
   ),
@@ -152,7 +152,7 @@ describe("GraphSidebarPanel", () => {
     expect(screen.getByText("3/5 页面")).toBeInTheDocument()
     expect(screen.getByText("4/7 链接")).toBeInTheDocument()
     expect(screen.queryByText("已隐藏")).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "" })).toBeDisabled()
+    expect(screen.getByRole("button", { name: "刷新" })).toBeDisabled()
     expect(screen.queryByText("线型")).not.toBeInTheDocument()
   })
 
@@ -175,7 +175,7 @@ describe("GraphSidebarPanel", () => {
     const refresh = vi.fn()
     mocks.state.refreshGraph = refresh
     render(<GraphSidebarPanel />)
-    const btn = screen.getByRole("button", { name: "" })
+    const btn = screen.getByRole("button", { name: "刷新" })
     expect(btn).toBeEnabled()
     fireEvent.click(btn)
     expect(refresh).toHaveBeenCalledTimes(1)

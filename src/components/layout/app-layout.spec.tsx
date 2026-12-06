@@ -699,6 +699,8 @@ describe("窗口退出防丢保护集成", () => {
   it("renders main content landmark", () => {
     const view = render(<AppLayout onSwitchProject={() => {}} />)
     expect(screen.getByRole("main")).toBeInTheDocument()
+    const aside = screen.getByRole("complementary", { name: "appLayout.sidebar" })
+    expect(aside).toBeInTheDocument()
     view.unmount()
   })
 })

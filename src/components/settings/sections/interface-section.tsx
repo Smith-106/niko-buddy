@@ -134,7 +134,7 @@ export function InterfaceSection({ draft, setDraft }: Props) {
           step={5}
           value={scalePercent}
           onChange={(e) => setDraft("uiFontSizeScale", Number(e.target.value) / 100)}
-          className="w-full accent-primary"
+          className="h-6 w-full cursor-pointer accent-primary"
           aria-describedby={fontHintId}
         />
         <div

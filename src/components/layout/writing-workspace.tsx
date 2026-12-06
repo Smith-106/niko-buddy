@@ -277,17 +277,14 @@ export function WritingWorkspace() {
           }
         }
         const out = await runMainControlAgent({
-          projectPath: targetProject,
-          wikiPath,
-          goal,
+          projectPath: targetProject, wikiPath, goal,
           llmConfig,
           novelConfig,
           buildContextOptions: { offlineMode },
           quality,
           runDeepChapterGeneration,
           aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),
-          intentToolMask: true,
-          enableStage2WriteTools: true,
+          intentToolMask: true, enableStage2WriteTools: true, enableUserMcpTools: novelConfig.enableUserMcpTools === true,
           gateIntent: "write_chapter",
           novelMode,
           planExecuteActive: false,

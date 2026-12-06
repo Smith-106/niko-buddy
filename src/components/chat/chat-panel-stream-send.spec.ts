@@ -1,0 +1,184 @@
+// @vitest-environment jsdom
+// MIT License - Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: MIT
+//
+// NB-02: runStandardChatStream failover routing & sanitizeStreamErrorMessage guard.
+
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import type { LlmConfig } from "@/stores/wiki-store"
+import type { ChatMessage } from "@/lib/llm-client"
+import { createStreamSessionGuard } from "./stream-session"
+
+const mocks = vi.hoisted(() => ({
+  streamChat: vi.fn(),
+  streamChatWithFailover: vi.fn(),
+  assembleChatContext: vi.fn(),
+  getActiveMessages: vi.fn(),
+  buildPromptCacheKey: vi.fn(),
+  resolveUserVisibleReasoning: vi.fn(),
+  isTauri: vi.fn(() => false),
+}))
+
+vi.mock("@/lib/llm-client", () => ({
+  streamChat: mocks.streamChat,
+  streamChatWithFailover: mocks.streamChatWithFailover,
+}))
+
+vi.mock("./chat-panel-context-assembly", () => ({
+  assembleChatContext: mocks.assembleChatContext,
+}))
+
+vi.mock("@/stores/chat-store", () => ({
+  useChatStore: Object.assign(vi.fn(), {
+    getState: () => ({
+      getActiveMessages: mocks.getActiveMessages,
+      conversations: [],
+    }),
+  }),
+  chatMessagesToLLM: (msgs: Array<{ role: "user" | "assistant" | "system"; content: string }>) =>
+    msgs.map((m) => ({ role: m.role, content: m.content })),
+}))
+
+vi.mock("@/stores/wiki-store", () => ({
+  useWikiStore: Object.assign(vi.fn(), {
+    getState: () => ({ project: null }),
+  }),
+}))
+
+vi.mock("@/lib/novel", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/novel")>()
+  return { ...actual }
+})
+
+vi.mock("@/lib/prompt-cache-key", () => ({
+  buildPromptCacheKey: mocks.buildPromptCacheKey,
+}))
+
+vi.mock("@/lib/user-visible-reasoning", () => ({
+  resolveUserVisibleReasoning: mocks.resolveUserVisibleReasoning,
+}))
+
+vi.mock("@/lib/platform", () => ({
+  isTauri: mocks.isTauri,
+}))
+
+vi.mock("@/lib/claude-cli-transport", () => ({
+  activeRustStreamIds: new Map<string, string>(),
+}))
+
+vi.mock("@/lib/ingest", () => ({
+  executeIngestWrites: vi.fn(),
+}))
+
+vi.mock("@/lib/project-refresh", () => ({
+  refreshProjectState: vi.fn(),
+}))
+
+import { runStandardChatStream, sanitizeStreamErrorMessage } from "./chat-panel-stream-send"
+
+function makeConfig(overrides: Partial<LlmConfig> = {}): LlmConfig {
+  return {
+    provider: "openai",
+    apiKey: "sk-test",
+    model: "gpt-4o",
+    ollamaUrl: "http://127.0.0.1:11434",
+    customEndpoint: "",
+    maxContextSize: 128000,
+    ...overrides,
+  }
+}
+
+function makeParams(effectiveChatLlmConfig: LlmConfig) {
+  const controller = new AbortController()
+  const guard = createStreamSessionGuard()
+  const convId = "conv-1"
+  const sessionId = guard.start(convId)
+  const runtimeRefs = {
+    abortControllersRef: { current: { [convId]: controller } },
+    streamSessionGuardRef: { current: guard },
+    activeStreamSessionsRef: { current: { [convId]: sessionId } },
+    novelManagedStopRef: { current: {} },
+  }
+  return {
+    text: "你好",
+    capturedConvId: convId,
+    sessionId,
+    controller,
+    runtimeRefs,
+    project: null,
+    novelMode: false,
+    effectiveTaskRoute: null,
+    goldenThreeChapter: undefined,
+    dismantlingDirective: "",
+    llmConfig: effectiveChatLlmConfig,
+    effectiveChatLlmConfig,
+    maxHistoryMessages: 20,
+    sessionSummaries: {},
+    requestSoulDialog: vi.fn(async () => false),
+    setReplayContextPack: vi.fn(),
+    appendStreamToken: vi.fn(),
+    finalizeStream: vi.fn(),
+    injectReminders: vi.fn((opts: { llmMessages: ChatMessage[] }) => opts.llmMessages),
+    isStillActive: () => true,
+    cleanupCancelled: vi.fn(),
+  }
+}
+
+describe("chat-panel-stream-send (NB-02)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    mocks.assembleChatContext.mockResolvedValue({
+      systemMessages: [{ role: "system", content: "system prompt" }],
+      queryRefs: [],
+      langReminder: undefined,
+    })
+    mocks.getActiveMessages.mockReturnValue([{ role: "user", content: "hi" }])
+    mocks.buildPromptCacheKey.mockReturnValue(undefined)
+    mocks.resolveUserVisibleReasoning.mockReturnValue(undefined)
+    mocks.streamChat.mockImplementation(async (_cfg, _msgs, cbs) => {
+      cbs.onToken("hello")
+      cbs.onDone()
+    })
+    mocks.streamChatWithFailover.mockImplementation(async (_cfg, _msgs, cbs) => {
+      cbs.onToken("failover-ok")
+      cbs.onDone()
+    })
+  })
+
+  it("routes standard stream through streamChatWithFailover with failoverEnabled: true when claudeCliFailoverEnabled is true", async () => {
+    const cfg = makeConfig({ claudeCliFailoverEnabled: true })
+    const params = makeParams(cfg)
+
+    await runStandardChatStream(params)
+
+    expect(mocks.streamChatWithFailover).toHaveBeenCalledTimes(1)
+    expect(mocks.streamChatWithFailover).toHaveBeenCalledWith(
+      cfg,
+      expect.any(Array),
+      expect.any(Object),
+      params.controller.signal,
+      expect.any(Object),
+      { failoverEnabled: true },
+    )
+    expect(mocks.streamChat).not.toHaveBeenCalled()
+    expect(params.finalizeStream).toHaveBeenCalled()
+  })
+
+  it("uses direct streamChat when claudeCliFailoverEnabled is false or undefined", async () => {
+    await runStandardChatStream(makeParams(makeConfig({ claudeCliFailoverEnabled: false })))
+    await runStandardChatStream(makeParams(makeConfig()))
+
+    expect(mocks.streamChat).toHaveBeenCalledTimes(2)
+    expect(mocks.streamChatWithFailover).not.toHaveBeenCalled()
+  })
+
+  it("sanitizeStreamErrorMessage scrubs sensitive URLs and auth headers", () => {
+    const msg = sanitizeStreamErrorMessage(
+      new Error("Authorization: Bearer secret-123 at https://example.com/v1/chat?token=abc"),
+    )
+    expect(msg).toContain("[redacted]")
+    expect(msg).toContain("[url]")
+    expect(msg).not.toContain("https://example.com")
+    expect(msg).not.toContain("Authorization")
+  })
+})

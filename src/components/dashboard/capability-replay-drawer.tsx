@@ -39,7 +39,7 @@ export function CapabilityReplayDrawer() {
           if (next) void load()
         }}
         disabled={!projectPath}
-        className="rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
+        className="inline-flex min-h-6 items-center rounded border border-border px-2 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground"
       >
         {t("novel.doctor.capabilityReplay", "能力回放")}
       </button>

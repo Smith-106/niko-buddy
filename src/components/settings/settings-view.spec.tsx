@@ -1275,4 +1275,17 @@ describe("SettingsView 渲染覆盖", () => {
     await flushAsync()
     expect(screen.queryByTestId("settings-save-domain")).toBeTruthy()
   })
+
+  it("W10 模型域保存：保留 claudeCliFailoverEnabled 布尔标志且未配置时不污染", async () => {
+    mocks.wikiState.llmConfig = {
+      ...mocks.wikiState.llmConfig,
+      claudeCliFailoverEnabled: true,
+    }
+    render(<SettingsView />)
+    await flushAsync()
+    clickSave()
+    await waitFor(() => expect(mocks.saveLlmConfig).toHaveBeenCalled())
+    const saved = mocks.saveLlmConfig.mock.calls[0]?.[0] as Record<string, unknown>
+    expect(saved.claudeCliFailoverEnabled).toBe(true)
+  })
 })

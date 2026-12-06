@@ -59,10 +59,8 @@ export function GraphSidebarPanel() {
           Wiki 知识图
         </span>
         <Button
-          type="button"
-          size="icon"
-          variant="ghost"
-          className="h-8 w-8"
+          type="button" size="icon" variant="ghost" className="h-8 w-8"
+          aria-label={t("graph.refresh")}
           onClick={() => refreshGraph?.()}
           disabled={!refreshGraph}
         >
@@ -72,9 +70,8 @@ export function GraphSidebarPanel() {
 
       <div className="flex-1 overflow-y-auto px-3 py-3 space-y-3">
         <div>
-          <label className="text-xs text-muted-foreground mb-1 block">图谱模式</label>
-          <select
-            value={graphMode}
+          <label htmlFor="graph-mode-select" className="text-xs text-muted-foreground mb-1 block">图谱模式</label>
+          <select id="graph-mode-select" value={graphMode}
             onChange={(e) => setGraphMode(e.target.value as GraphMode)}
             className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-sm outline-none focus:ring-2 focus:ring-ring"
           >
@@ -85,9 +82,8 @@ export function GraphSidebarPanel() {
         </div>
 
         <div>
-          <label className="text-xs text-muted-foreground mb-1 block">{t("graph.displayMode")}</label>
-          <select
-            value={displayMode}
+          <label htmlFor="graph-display-mode-select" className="text-xs text-muted-foreground mb-1 block">{t("graph.displayMode")}</label>
+          <select id="graph-display-mode-select" value={displayMode}
             onChange={(e) => setGraphDisplayMode(e.target.value as GraphDisplayMode)}
             className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-sm outline-none focus:ring-2 focus:ring-ring"
           >
@@ -98,9 +94,8 @@ export function GraphSidebarPanel() {
         </div>
 
         <div>
-          <label className="text-xs text-muted-foreground mb-1 block">{t("graph.colorMode")}</label>
-          <select
-            value={colorMode}
+          <label htmlFor="graph-color-mode-select" className="text-xs text-muted-foreground mb-1 block">{t("graph.colorMode")}</label>
+          <select id="graph-color-mode-select" value={colorMode}
             onChange={(e) => setColorMode(e.target.value as ColorMode)}
             className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-sm outline-none focus:ring-2 focus:ring-ring"
           >
@@ -110,8 +105,9 @@ export function GraphSidebarPanel() {
         </div>
 
         <div>
-          <label className="text-xs text-muted-foreground mb-1 block">{t("graph.labelDisplayOpt")}</label>
+          <label htmlFor="graph-label-display-select" className="text-xs text-muted-foreground mb-1 block">{t("graph.labelDisplayOpt")}</label>
           <select
+            id="graph-label-display-select"
             value={labelDisplayMode}
             onChange={(e) => setLabelDisplayMode(e.target.value as GraphLabelDisplayMode)}
             className="w-full h-8 rounded-md border border-input bg-background px-2.5 text-sm outline-none focus:ring-2 focus:ring-ring"
@@ -201,7 +197,7 @@ export function GraphSidebarPanel() {
               const label = t(`novel.graph.nodeTypeLabels.${type}`, { defaultValue: type })
               const checkboxId = `dashboard-dim-${type}`
               return (
-                <label key={type} htmlFor={checkboxId} className="flex cursor-pointer items-center gap-1.5 text-xs">
+                <label key={type} htmlFor={checkboxId} className="flex min-h-6 cursor-pointer items-center gap-1.5 text-xs">
                   <input
                     id={checkboxId}
                     type="checkbox"

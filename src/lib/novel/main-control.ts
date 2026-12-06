@@ -708,7 +708,7 @@ async function loadOptInUserMcpTools(
       : import("@/lib/project-store").then((m) => m.loadMcpConfig().catch(() => null)),
   ])
   const effectiveConfig = await loadEffectiveMcpConfig(rawConfig, options.projectPath)
-  const runtime = buildMcpAgentTools(effectiveConfig)
+  const runtime = buildMcpAgentTools(effectiveConfig, { projectPath: options.projectPath })
   const names: string[] = []
   const tools: Tool[] = []
   for (const tool of runtime.tools) {

@@ -106,6 +106,50 @@ function DiscardedWritingConfigNoticeBanner(): React.ReactElement | null {
   )
 }
 
+/** E-06 治理与 Agent / MCP 自主编排开关组（均为默认关闭的显式 opt-in 开关）。 */
+function NovelOrchestrationSwitches({
+  draft,
+  updateNovelConfig,
+}: {
+  draft: SettingsDraft
+  updateNovelConfig: (patch: Partial<NovelConfig>) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <>
+      <div className="space-y-2 rounded-md border p-3">
+        <div className="flex items-center gap-1.5">
+          <h4 className="text-sm font-medium">{t("novel.settings.governanceSection")}</h4>
+          <NovelSettingTooltip tipKey="governanceSectionHint" />
+        </div>
+        {/* DEC-02: trustFilterEnabled 已接线（context-engine → search-adapter），改为真实开关；
+            写入经 updateNovelConfig → persistNovelConfigPatch（逐键回滚），与其它开关同一条持久化路径。 */}
+        <NovelSwitchRow
+          label={t("novel.settings.trustFilterEnabled")}
+          tipKey="trustFilterEnabledHint"
+          checked={draft.novelConfig.trustFilterEnabled === true}
+          onChange={() => updateNovelConfig({ trustFilterEnabled: !(draft.novelConfig.trustFilterEnabled === true) })}
+        />
+      </div>
+      <div className="space-y-2 rounded-md border p-3">
+        <h4 className="text-sm font-medium">{t("novel.settings.orchestrationSection")}</h4>
+        <NovelSwitchRow
+          label={t("novel.settings.enableMultiAgentOutline")}
+          tipKey="enableMultiAgentOutlineHint"
+          checked={draft.novelConfig.enableMultiAgentOutline === true}
+          onChange={() => updateNovelConfig({ enableMultiAgentOutline: !(draft.novelConfig.enableMultiAgentOutline === true) })}
+        />
+        <NovelSwitchRow
+          label={t("novel.settings.enableUserMcpTools")}
+          tipKey="enableUserMcpToolsHint"
+          checked={draft.novelConfig.enableUserMcpTools === true}
+          onChange={() => updateNovelConfig({ enableUserMcpTools: !(draft.novelConfig.enableUserMcpTools === true) })}
+        />
+      </div>
+    </>
+  )
+}
+
 interface NovelBaseSettingsSectionProps {
   draft: SettingsDraft
   setDraft: DraftSetter
@@ -491,20 +535,7 @@ export function NovelBaseSettingsSection({ draft, setDraft, updateNovelConfig }:
               ))}
             </div>
 
-            <div className="space-y-2 rounded-md border p-3">
-              <div className="flex items-center gap-1.5">
-                <h4 className="text-sm font-medium">{t("novel.settings.governanceSection")}</h4>
-                {settingTooltip("governanceSectionHint")}
-              </div>
-              {/* DEC-02: trustFilterEnabled 已接线（context-engine → search-adapter），改为真实开关；
-                  写入经 updateNovelConfig → persistNovelConfigPatch（逐键回滚），与其它开关同一条持久化路径。 */}
-              <NovelSwitchRow
-                label={t("novel.settings.trustFilterEnabled")}
-                tipKey="trustFilterEnabledHint"
-                checked={draft.novelConfig.trustFilterEnabled === true}
-                onChange={() => updateNovelConfig({ trustFilterEnabled: !(draft.novelConfig.trustFilterEnabled === true) })}
-              />
-            </div>
+            <NovelOrchestrationSwitches draft={draft} updateNovelConfig={updateNovelConfig} />
           </NovelExperimentalDetails>
 
           {draft.novelConfig.communitySummaryEnabled && (

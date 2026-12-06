@@ -239,7 +239,7 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
         </select>
       </label>
 
-      <label className="flex items-center gap-2 text-sm">
+      <label className="flex min-h-6 cursor-pointer items-center gap-2 text-sm">
         <input
           type="checkbox"
           data-testid="mcp-transport-optin"

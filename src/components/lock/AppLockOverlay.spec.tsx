@@ -48,7 +48,13 @@ afterEach(() => {
 describe("AppLockOverlay — 受控 initialState", () => {
   it("initialState=locked 时渲染遮挡层（无关闭出口）", () => {
     render(<AppLockOverlay initialState="locked" />);
-    expect(screen.getByTestId("app-lock-overlay")).toBeTruthy();
+    const dialog = screen.getByTestId("app-lock-overlay");
+    expect(dialog).toBeTruthy();
+    expect(dialog.getAttribute("role")).toBe("dialog");
+    expect(dialog.getAttribute("aria-modal")).toBe("true");
+    const labelledBy = dialog.getAttribute("aria-labelledby");
+    expect(labelledBy).toBeTruthy();
+    expect(document.getElementById(labelledBy!)).toBeTruthy();
     expect(screen.getByTestId("app-lock-input")).toBeTruthy();
     expect(screen.getByTestId("app-lock-unlock")).toBeTruthy();
     // 无关闭按钮：dialog 内只有解锁按钮

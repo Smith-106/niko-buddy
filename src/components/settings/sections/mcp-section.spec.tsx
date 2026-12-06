@@ -111,17 +111,33 @@ afterEach(() => {
   resetConfirmDialogForTests()
 })
 
-describe("McpSection — transport type selector (audit ①-6)", () => {
-  it("renders a transport select defaulting to stdio with SSE reserved (disabled)", () => {
+describe("McpSection — transport type selector (audit ①-6 & A-13)", () => {
+  it("renders a transport select defaulting to stdio with selectable http and sse options", () => {
     render(<McpSection />)
     // 服务卡内的传输选择器在 DOM 中先于远程传输面板（后者挂在区块末尾）；
     // 用 getAllByRole 取第一个，避免与远程面板的 select 多匹配。
     const select = screen.getAllByRole("combobox")[0] as HTMLSelectElement
     expect(select).toBeInTheDocument()
     expect(select.value).toBe("stdio")
+    const httpOption = Array.from(select.options).find((o) => o.value === "http")
     const sseOption = Array.from(select.options).find((o) => o.value === "sse")
+    expect(httpOption).toBeDefined()
+    expect(httpOption!.disabled).toBe(false)
     expect(sseOption).toBeDefined()
-    expect(sseOption!.disabled).toBe(true)
+    expect(sseOption!.disabled).toBe(false)
+  })
+
+  it("switches to remote endpoint input when transport is changed to http", async () => {
+    render(<McpSection />)
+    const select = screen.getAllByRole("combobox")[0] as HTMLSelectElement
+    fireEvent.change(select, { target: { value: "http" } })
+    await waitFor(() => {
+      expect(mocks.saveMcpConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          servers: expect.arrayContaining([expect.objectContaining({ transport: "http" })]),
+        }),
+      )
+    })
   })
 
   it("transport hint is shown below the selector", () => {

@@ -1,9 +1,14 @@
+/** MCP 参数 Schema 允许的最大递归深度（防深层/循环结构耗尽内存）。 */
+export const MAX_SCHEMA_DEPTH = 8
+
 // 本地类型（去 agent/types 依赖——v2 无 agent 框架；与上游 v3 定义保持一致）
 export interface ToolParameter {
   type: "string" | "number" | "boolean" | "object" | "array" | "integer"
   description: string
   required?: boolean
   enum?: string[]
+  properties?: Record<string, ToolParameter>
+  items?: ToolParameter
 }
 
 export type ToolCategory = "read" | "write" | "action" | "virtual"
@@ -15,6 +20,9 @@ export interface McpJsonSchemaProperty {
   type: ToolParameter["type"] | "function" | string
   description?: string
   enum?: string[]
+  properties?: Record<string, McpJsonSchemaProperty>
+  required?: string[]
+  items?: McpJsonSchemaProperty
 }
 
 export interface McpJsonSchema {

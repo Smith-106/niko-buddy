@@ -2412,6 +2412,40 @@ describe("TASK-002：confirm 步骤状态渲染、批准/拒绝交互与中止�
     )
   })
 
+  it("A-10: userMcpToolsOptIn 开关默认关闭，勾选后向 runMainControlAgent 透传 enableUserMcpTools: true", async () => {
+    runMainControlAgent.mockResolvedValue({
+      ok: true,
+      finalText: "ok",
+      roundsUsed: 1,
+      steps: [],
+      drafts: [],
+    })
+
+    render(<MainControlView />)
+    const mcpToggle = screen.getByTestId("main-control-user-mcp-toggle") as HTMLInputElement
+    expect(mcpToggle.checked).toBe(false)
+
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "默认不注入 MCP" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ enableUserMcpTools: false }),
+      ),
+    )
+
+    runMainControlAgent.mockClear()
+    fireEvent.click(mcpToggle)
+    expect(mcpToggle.checked).toBe(true)
+
+    fireEvent.change(screen.getByTestId("main-control-goal"), { target: { value: "启用用户 MCP" } })
+    fireEvent.click(screen.getByTestId("main-control-run"))
+    await waitFor(() =>
+      expect(runMainControlAgent).toHaveBeenCalledWith(
+        expect.objectContaining({ enableUserMcpTools: true }),
+      ),
+    )
+  })
+
   it("TASK-W3-09：MainControlView 在 drafts 页签接入 skipped-no-model 引导并可直达设置与手动快照回填", async () => {
     const sampleDraft = {
       id: "draft_w309",

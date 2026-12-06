@@ -211,7 +211,7 @@ export async function runOutlineMultiAgentGeneration(
         prompt,
         mcpTools,
         signal,
-        maxTurns: 2,
+        maxTurns: 4,
       })
       return loopResult.finalText
     }

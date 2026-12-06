@@ -5,6 +5,7 @@ import { useTranslation } from "react-i18next"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useWikiStore, type ProviderOverride, type ReasoningConfig, type ReasoningMode, type SavedModel } from "@/stores/wiki-store"
+import { selectLlmSlice } from "@/stores/store-config-slices"
 import { type LlmPreset } from "@/lib/llm-config/llm-presets"
 import { ContextSizeSelector } from "../context-size-selector"
 import { clampHttpTimeoutMs, resolveConfig } from "@/lib/llm-config/preset-resolver"
@@ -889,6 +890,48 @@ export function ReasoningControls({
       <p className="text-xs text-muted-foreground">
         {t("settings.sections.llm.reasoning.hint")}
       </p>
+    </div>
+  )
+}
+
+/** Standard chat opt-in switch: single-shot failover to local Claude Code CLI on unreachable HTTP endpoints. */
+export function ClaudeCliFailoverCard() {
+  const { t } = useTranslation()
+  const llmConfig = useWikiStore(selectLlmSlice)
+  const setLlmConfig = useWikiStore((s) => s.setLlmConfig)
+  const enabled = llmConfig.claudeCliFailoverEnabled === true
+  const labelId = useId()
+  const hintId = useId()
+  const handleToggle = (next: boolean) => {
+    const updated = { ...llmConfig, claudeCliFailoverEnabled: next }
+    setLlmConfig(updated)
+    void import("@/lib/project-store")
+      .then(({ saveLlmConfig }) => saveLlmConfig(updated))
+      .catch((err) => {
+        console.warn("[settings] saveLlmConfig failed:", err)
+      })
+  }
+  return (
+    <div
+      className="flex items-start justify-between gap-4 rounded-lg border border-border/60 bg-muted/20 p-4"
+      data-testid="claude-cli-failover-card"
+    >
+      <div className="space-y-1">
+        <Label id={labelId}>{t("settings.sections.llm.claudeCliFailoverEnabled")}</Label>
+        <p id={hintId} className="text-xs text-muted-foreground leading-5">
+          {t("settings.sections.llm.claudeCliFailoverEnabledHint")}
+        </p>
+        <p className="text-xs text-muted-foreground">
+          {enabled ? t("settings.sections.llm.claudeCliFailoverOn") : t("settings.sections.llm.claudeCliFailoverOff")}
+        </p>
+      </div>
+      <SettingsSwitch
+        checked={enabled}
+        onCheckedChange={handleToggle}
+        labelledBy={labelId}
+        describedBy={hintId}
+        data-testid="claude-cli-failover-switch"
+      />
     </div>
   )
 }

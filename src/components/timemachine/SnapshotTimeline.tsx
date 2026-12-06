@@ -170,7 +170,7 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
                 isLeft || isRight ? "bg-warning/15" : "hover:bg-muted"
               }`}
             >
-              <button type="button" onClick={() => setLeftId(point.id)}>
+              <button type="button" className="inline-flex min-h-6 items-center text-left" onClick={() => setLeftId(point.id)}>
                 <span className="font-mono">{point.id}</span>
                 {point.chapter_span ? (
                   <span className="ml-2 opacity-60">
@@ -179,13 +179,13 @@ export function SnapshotTimeline({ projectPath, onRestored }: SnapshotTimelinePr
                 ) : null}
                 <span className="ml-2 opacity-50">{formatBytes(point.size_bytes)}</span>
               </button>
-              <span className="flex gap-2">
-                <button type="button" onClick={() => setRightId(point.id)}>
+              <span className="flex items-center gap-2">
+                <button type="button" className="inline-flex min-h-6 items-center rounded px-1.5 hover:bg-accent" onClick={() => setRightId(point.id)}>
                   {t("timemachine.compareSelect")}
                 </button>
                 <button
-                  type="button"
-                  data-testid={`snapshot-restore-${point.id}`}
+                  type="button" data-testid={`snapshot-restore-${point.id}`}
+                  className="inline-flex min-h-6 items-center rounded px-1.5 hover:bg-accent"
                   onClick={() => setPendingConfirm(point)}
                 >
                   {t("timemachine.restore.action")}

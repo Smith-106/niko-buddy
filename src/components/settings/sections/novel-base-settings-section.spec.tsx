@@ -246,6 +246,26 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
     expect(updateNovelConfig).toHaveBeenLastCalledWith({ exemplarEnabled: false })
   })
 
+  it("W10 自主编排开关：enableMultiAgentOutline 与 enableUserMcpTools 默认关闭且切换透传 updateNovelConfig", () => {
+    const updateNovelConfig = vi.fn()
+    render(
+      <NovelBaseSettingsSection
+        draft={{ novelConfig: {} } as never}
+        setDraft={vi.fn() as never}
+        updateNovelConfig={updateNovelConfig}
+      />,
+    )
+    const multiAgent = screen.getByRole("switch", { name: "novel.settings.enableMultiAgentOutline" })
+    const userMcp = screen.getByRole("switch", { name: "novel.settings.enableUserMcpTools" })
+    expect(multiAgent).toHaveAttribute("aria-checked", "false")
+    expect(userMcp).toHaveAttribute("aria-checked", "false")
+
+    fireEvent.click(multiAgent)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ enableMultiAgentOutline: true })
+    fireEvent.click(userMcp)
+    expect(updateNovelConfig).toHaveBeenLastCalledWith({ enableUserMcpTools: true })
+  })
+
   it("无 localStorage 环境（SSR/隐私模式）：effect 提前返回，不崩", () => {
     const descriptor = Object.getOwnPropertyDescriptor(globalThis, "localStorage")
     vi.stubGlobal("localStorage", undefined)

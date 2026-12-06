@@ -179,10 +179,9 @@ export function ExternalControlTrustedRootsCard({
         }}
       >
         <input
-          type="text"
-          value={inputPath}
-          disabled={busy}
+          type="text" value={inputPath} disabled={busy}
           onChange={(e) => setInputPath(e.target.value)}
+          aria-label={t("settings.sections.externalControl.trustedRootsInputPlaceholder")}
           placeholder={t("settings.sections.externalControl.trustedRootsInputPlaceholder", {
             defaultValue: "Enter an absolute directory path, e.g. D:/Novels or /Users/alice/Novels",
           })}

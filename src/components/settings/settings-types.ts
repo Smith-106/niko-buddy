@@ -33,6 +33,7 @@ export interface SettingsDraft {
   apiMode: CustomApiMode | undefined
   reasoning: ReasoningConfig | undefined
   localCliIsolation: boolean
+  claudeCliFailoverEnabled?: boolean
 
   // ── Embedding ──
   embeddingEnabled: boolean

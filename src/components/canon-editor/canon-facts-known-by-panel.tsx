@@ -180,7 +180,7 @@ export function CanonFactsKnownByPanel({
           />
         </label>
 
-        <label className="flex items-center gap-2 pb-1.5 text-sm">
+        <label className="flex min-h-6 cursor-pointer items-center gap-2 pb-1.5 text-sm">
           <input
             type="checkbox"
             checked={includeInvalidated}

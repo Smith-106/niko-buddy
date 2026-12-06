@@ -470,7 +470,7 @@ export function DirectorView({ projectId }: DirectorViewProps) {
             aria-expanded={logOpen}
             aria-controls={runlogPanelId}
             onClick={() => setLogOpen((v) => !v)}
-            className="text-sm font-semibold"
+            className="inline-flex min-h-6 items-center gap-1 text-sm font-semibold"
           >
             {logOpen ? "▾" : "▸"} {t("directorPanel.runlogTitle", { defaultValue: "调度运行记录" })}
           </button>

@@ -498,10 +498,17 @@ describe("DashboardView — items 装配 / 分组 / 排序 / 卡片", () => {
     // lint 项无 evidence → resolve 用 targetPath 候选
     expect(mocks.readFile).toHaveBeenCalledWith("E:/Novel/wiki/page-a.md")
     expect(mocks.state.setPendingEditorHighlight).not.toHaveBeenCalled()
-    // P4 可访问性重构：卡片由 div[role=button]+onKeyDown 改为 article[data-dash-card]（仅 onClick），键盘不再打开
+    // A-07：article[data-dash-card] 支持键盘 Enter/Space 激活（嵌套 button/summary 不误触）
     fireEvent.keyDown(card, { key: "Enter" })
+    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(2))
     fireEvent.keyDown(card, { key: " " })
-    expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(3))
+    const nestedBtn = card.querySelector("button, summary")
+    if (nestedBtn) {
+      fireEvent.keyDown(nestedBtn, { key: "Enter" })
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(3)
+    }
   })
 
   it("factcheck 结果: blocking/high/medium/low + 未知 detail 回退原文; fact 区块重复渲染", async () => {
@@ -1291,15 +1298,22 @@ describe("DashboardView — f4 终局：取消竞态 / 非 Error 异常 / 边界
     expect(mocks.state.setFileContent).not.toHaveBeenCalled()
   })
 
-  it("卡片 keydown 任何按键 → 不打开（article 卡片无键盘处理，仅 onClick）", async () => {
+  it("A-07：卡片 Tab 不触发打开，Enter/Space 打开且嵌套 button 不穿透", async () => {
     runReview()
     render(<DashboardView />)
     const card = dashboardCard("审查消息")
+    expect(card.getAttribute("tabindex")).toBe("0")
     fireEvent.keyDown(card, { key: "Tab" })
     expect(mocks.state.setSelectedFile).not.toHaveBeenCalled()
-    // 对照：Enter 也不再打开（P4 后仅 click 打开）
-    fireEvent.keyDown(card, { key: "Enter" })
+    const nestedBtn = card.querySelector("button")
+    expect(nestedBtn).not.toBeNull()
+    fireEvent.keyDown(nestedBtn!, { key: "Enter" })
+    fireEvent.keyDown(nestedBtn!, { key: " " })
     expect(mocks.state.setSelectedFile).not.toHaveBeenCalled()
+    fireEvent.keyDown(card, { key: "Enter" })
+    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(1))
+    fireEvent.keyDown(card, { key: " " })
+    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(2))
   })
 })
 

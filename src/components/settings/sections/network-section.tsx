@@ -42,7 +42,7 @@ export function NetworkSection({ draft, setDraft }: Props) {
       </div>
 
       {/* Enable proxy checkbox */}
-      <label className="flex items-center gap-2">
+      <label className="flex min-h-6 cursor-pointer items-center gap-2">
         <input
           type="checkbox"
           checked={draft.proxyEnabled}

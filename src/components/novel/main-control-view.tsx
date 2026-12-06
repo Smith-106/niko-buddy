@@ -44,6 +44,18 @@ export interface MainControlViewProps {
   enableProjectLifecycleTools?: boolean
   /** 是否启用受控 Antigravity (`agy -p`) 子智能体委托工具（默认 false，需显式 opt-in）。 */
   enableAntigravitySubagentTool?: boolean
+  /** A-10：是否注入用户配置的 MCP 工具（默认读 novelConfig.enableUserMcpTools === true）。 */
+  enableUserMcpTools?: boolean
+}
+
+function useOptInFlag(controlled?: boolean): [boolean, (next: boolean) => void] {
+  const [value, setValue] = useState(() => Boolean(controlled))
+  useEffect(() => {
+    if (controlled !== undefined) {
+      setValue(controlled)
+    }
+  }, [controlled])
+  return [value, setValue]
 }
 
 /**
@@ -54,25 +66,12 @@ export interface MainControlViewProps {
  */
 export function MainControlView(props: MainControlViewProps = {}) {
   const { t } = useTranslation()
-  const [enableProjectLifecycleTools, setEnableProjectLifecycleTools] = useState(() =>
-    Boolean(props.enableProjectLifecycleTools),
-  )
-  useEffect(() => {
-    if (props.enableProjectLifecycleTools !== undefined) {
-      setEnableProjectLifecycleTools(props.enableProjectLifecycleTools)
-    }
-  }, [props.enableProjectLifecycleTools])
-  const [enableAntigravitySubagentTool, setEnableAntigravitySubagentTool] = useState(() =>
-    Boolean(props.enableAntigravitySubagentTool),
-  )
-  useEffect(() => {
-    if (props.enableAntigravitySubagentTool !== undefined) {
-      setEnableAntigravitySubagentTool(props.enableAntigravitySubagentTool)
-    }
-  }, [props.enableAntigravitySubagentTool])
   const projectPath = useWikiStore((s) => s.project?.path ?? "")
   const llmConfig = useWikiStore((s) => s.llmConfig)
   const novelConfig = useWikiStore((s) => s.novelConfig)
+  const [enableProjectLifecycleTools, setEnableProjectLifecycleTools] = useOptInFlag(props.enableProjectLifecycleTools)
+  const [enableAntigravitySubagentTool, setEnableAntigravitySubagentTool] = useOptInFlag(props.enableAntigravitySubagentTool)
+  const [enableUserMcpTools, setEnableUserMcpTools] = useOptInFlag(props.enableUserMcpTools ?? (novelConfig.enableUserMcpTools === true))
   const novelMode = useWikiStore((s) => s.novelMode)
   const offlineMode = useWikiStore((s) => s.offlineMode)
   // F16：采纳块要拿到「当前打开的文件」，否则「同书同名复用当前章」分支恒不可达
@@ -347,6 +346,7 @@ export function MainControlView(props: MainControlViewProps = {}) {
     deepRunning,
     enableAntigravitySubagentTool,
     enableProjectLifecycleTools,
+    enableUserMcpTools,
     extraActivities,
     goal,
     goalFromReplay,
@@ -702,36 +702,16 @@ export function MainControlView(props: MainControlViewProps = {}) {
       )}
 
       {tab === "run" ? (
-        <div className="flex flex-col gap-1.5">
-          <label
-            className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
-            data-testid="main-control-project-lifecycle-optin"
-          >
-            <input
-              type="checkbox"
-              checked={enableProjectLifecycleTools}
-              disabled={running || deepRunning}
-              onChange={(e) => setEnableProjectLifecycleTools(e.target.checked)}
-              data-testid="main-control-project-lifecycle-toggle"
-              className="h-3.5 w-3.5 rounded border-border"
-            />
-            <span>{t("mainControl.projectLifecycleOptIn")}</span>
-          </label>
-          <label
-            className="flex cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
-            data-testid="main-control-antigravity-subagent-optin"
-          >
-            <input
-              type="checkbox"
-              checked={enableAntigravitySubagentTool}
-              disabled={running || deepRunning}
-              onChange={(e) => setEnableAntigravitySubagentTool(e.target.checked)}
-              data-testid="main-control-antigravity-subagent-toggle"
-              className="h-3.5 w-3.5 rounded border-border"
-            />
-            <span>{t("mainControl.antigravitySubagentOptIn")}</span>
-          </label>
-        </div>
+        <MainControlOptInToggles
+          disabled={running || deepRunning}
+          enableProjectLifecycleTools={enableProjectLifecycleTools}
+          onChangeProjectLifecycleTools={setEnableProjectLifecycleTools}
+          enableAntigravitySubagentTool={enableAntigravitySubagentTool}
+          onChangeAntigravitySubagentTool={setEnableAntigravitySubagentTool}
+          enableUserMcpTools={enableUserMcpTools}
+          onChangeUserMcpTools={setEnableUserMcpTools}
+          t={t}
+        />
       ) : null}
 
       {tab === "run" && <MainControlSettingsBlock />}
@@ -826,6 +806,74 @@ export function MainControlView(props: MainControlViewProps = {}) {
           bumpDataVersion?.()
         }}
       />
+    </div>
+  )
+}
+
+function MainControlOptInToggles(props: {
+  disabled: boolean
+  enableProjectLifecycleTools: boolean
+  onChangeProjectLifecycleTools: (next: boolean) => void
+  enableAntigravitySubagentTool: boolean
+  onChangeAntigravitySubagentTool: (next: boolean) => void
+  enableUserMcpTools: boolean
+  onChangeUserMcpTools: (next: boolean) => void
+  t: (key: string) => string
+}) {
+  const {
+    disabled,
+    enableProjectLifecycleTools,
+    onChangeProjectLifecycleTools,
+    enableAntigravitySubagentTool,
+    onChangeAntigravitySubagentTool,
+    enableUserMcpTools,
+    onChangeUserMcpTools,
+    t,
+  } = props
+  return (
+    <div className="flex flex-col gap-1.5">
+      <label
+        className="flex min-h-6 cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
+        data-testid="main-control-project-lifecycle-optin"
+      >
+        <input
+          type="checkbox"
+          checked={enableProjectLifecycleTools}
+          disabled={disabled}
+          onChange={(e) => onChangeProjectLifecycleTools(e.target.checked)}
+          data-testid="main-control-project-lifecycle-toggle"
+          className="h-3.5 w-3.5 rounded border-border"
+        />
+        <span>{t("mainControl.projectLifecycleOptIn")}</span>
+      </label>
+      <label
+        className="flex min-h-6 cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
+        data-testid="main-control-antigravity-subagent-optin"
+      >
+        <input
+          type="checkbox"
+          checked={enableAntigravitySubagentTool}
+          disabled={disabled}
+          onChange={(e) => onChangeAntigravitySubagentTool(e.target.checked)}
+          data-testid="main-control-antigravity-subagent-toggle"
+          className="h-3.5 w-3.5 rounded border-border"
+        />
+        <span>{t("mainControl.antigravitySubagentOptIn")}</span>
+      </label>
+      <label
+        className="flex min-h-6 cursor-pointer items-center gap-2 text-xs text-muted-foreground select-none"
+        data-testid="main-control-user-mcp-optin"
+      >
+        <input
+          type="checkbox"
+          checked={enableUserMcpTools}
+          disabled={disabled}
+          onChange={(e) => onChangeUserMcpTools(e.target.checked)}
+          data-testid="main-control-user-mcp-toggle"
+          className="h-3.5 w-3.5 rounded border-border"
+        />
+        <span>{t("mainControl.userMcpToolsOptIn")}</span>
+      </label>
     </div>
   )
 }

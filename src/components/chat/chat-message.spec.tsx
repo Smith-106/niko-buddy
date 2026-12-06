@@ -320,11 +320,14 @@ describe("受管章节草稿操作的消息契约", () => {
 describe("deep chapter unfinished continuation action", () => {
   it("shows a continuation button and explanation for failed deep chapter thinking", () => {
     const source = readFileSync(resolve(__dirname, "chat-message.tsx"), "utf8")
+    const zh = readFileSync(resolve(__dirname, "../../i18n/zh.json"), "utf8")
 
     expect(source).toContain("onContinueUnfinished")
-    expect(source).toContain("继续未完成")
-    expect(source).toContain("节省 token")
+    expect(source).toContain("chat.continueUnfinished")
+    expect(source).toContain("chat.deepThinkingSavedNotice")
     expect(source).toContain("canContinueUnfinishedDeepChapter")
+    expect(zh).toContain("继续未完成")
+    expect(zh).toContain("节省 token")
   })
 
   it("wires the continuation action through chat panel without rerunning regenerate", () => {

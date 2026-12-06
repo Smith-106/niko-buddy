@@ -115,7 +115,7 @@ export function GraphNodeSearch({ nodes, onSelectNode, maxResults = 8 }: GraphNo
           aria-controls={listboxId}
           aria-autocomplete="list"
           aria-activedescendant={showDropdown && results.length > 0 ? optionId(activeIndex) : undefined}
-          className="w-40 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
+          className="h-6 w-40 bg-transparent text-xs text-foreground placeholder:text-muted-foreground focus:outline-none"
         />
         {query && (
           <button

@@ -237,12 +237,9 @@ fn show_startup_error_box(msg: &str) {
 #[cfg(not(windows))]
 fn show_startup_error_box(_msg: &str) {}
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
-    // G-5 / TASK-002 fail-loud 自检：写入权限矩阵的硬规则必须在启动时成立。
-    // 真源边界错配属「静默数据损坏」级缺陷，不容降级运行。
-    canon::write_authority::assert_hard_rules().unwrap_or_else(|v| panic!("[write_authority] hard rule violation at startup: {v}"));
-    let builder = tauri::Builder::default()
+/// 注册桌面端核心 Tauri 插件（日志、窗口状态、对话框、HTTP 代理与更新器）。
+fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             use tauri::Manager;
             if let Some(window) = app.get_webview_window("main") {
@@ -286,7 +283,15 @@ pub fn run() {
         // Ark's api/coding/v3, etc.) still work. Requests leave the app
         // from Rust, never the webview.
         .plugin(tauri_plugin_http::init())
-        .plugin(tauri_plugin_updater::Builder::new().build());
+        .plugin(tauri_plugin_updater::Builder::new().build())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    // G-5 / TASK-002 fail-loud 自检：写入权限矩阵的硬规则必须在启动时成立。
+    // 真源边界错配属「静默数据损坏」级缺陷，不容降级运行。
+    canon::write_authority::assert_hard_rules().unwrap_or_else(|v| panic!("[write_authority] hard rule violation at startup: {v}"));
+    let builder = register_core_plugins(tauri::Builder::default());
 
     // MCP Bridge（受控测试控制面）：经 WebSocket 9223 暴露 webview 控制+IPC monitor,
     // 供 GATE-I3 真链路验收驱动真实 webview。
@@ -322,6 +327,7 @@ pub fn run() {
             mcp_server::trusted_workspace_roots_get,
             mcp_server::trusted_workspace_roots_add,
             mcp_server::trusted_workspace_roots_remove,
+            mcp_server::trusted_workspace_is_trusted,
             mcp_server::state_bridge::mcp_state_respond,
             batch_replace::api::batch_replace_preview,
             pdf_export::api::export_pdf,

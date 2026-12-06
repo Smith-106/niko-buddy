@@ -185,7 +185,7 @@ export function GraphFocusStatusBar(props: GraphFocusStatusBarProps) {
     <div className="absolute top-3 left-1/2 z-10 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full border bg-background/95 py-1 pl-3 pr-1.5 text-xs elevation-3 backdrop-blur-sm">
       <Crosshair className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
       {!props.focusActive ? (
-        <button type="button" className="rounded-full px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground" onClick={props.onEnableFocus}>
+        <button type="button" className="inline-flex min-h-6 items-center rounded-full px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground" onClick={props.onEnableFocus}>
           {t("graph.enableFocus", { defaultValue: "聚焦模式" })}
         </button>
       ) : props.hasNeighborhood && props.focusNode ? (
@@ -200,7 +200,7 @@ export function GraphFocusStatusBar(props: GraphFocusStatusBarProps) {
                 key={d}
                 type="button"
                 data-testid={`graph-focus-depth-${d}`}
-                className={`rounded-full px-2 py-0.5 ${props.focusDepth === d ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground hover:text-foreground"}`}
+                className={`inline-flex min-h-6 items-center rounded-full px-2 py-0.5 ${props.focusDepth === d ? "bg-background font-medium text-foreground elevation-1" : "text-muted-foreground hover:text-foreground"}`}
                 onClick={() => props.onSelectDepth(d)}
                 aria-label={d === 1 ? t("graph.oneHop", { defaultValue: "1跳" }) : t("graph.twoHops", { defaultValue: "2跳" })}
               >
@@ -208,7 +208,7 @@ export function GraphFocusStatusBar(props: GraphFocusStatusBarProps) {
               </button>
             ))}
           </div>
-          <button type="button" className="shrink-0 rounded-full px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground" onClick={props.onShowFullGraph}>
+          <button type="button" className="inline-flex min-h-6 items-center shrink-0 rounded-full px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground" onClick={props.onShowFullGraph}>
             {t("graph.showFullGraph", { defaultValue: "全图" })}
           </button>
         </>
@@ -242,7 +242,7 @@ export function GraphChapterTimelineBar({ chapterRange, maxChapter, onChangeMaxC
         value={chapterRange.current}
         aria-label={t("graph.chapterTimeline", { defaultValue: "章节时间轴" })}
         data-testid="graph-chapter-timeline-slider"
-        className="h-1 w-36 cursor-pointer accent-primary"
+        className="h-6 w-36 cursor-pointer accent-primary"
         onChange={(e) => {
           const v = Number(e.target.value)
           onChangeMaxChapter(Number.isFinite(v) && v < chapterRange.max ? v : null)
@@ -252,7 +252,7 @@ export function GraphChapterTimelineBar({ chapterRange, maxChapter, onChangeMaxC
         <button
           type="button"
           data-testid="graph-chapter-timeline-reset"
-          className="shrink-0 rounded-full px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="inline-flex min-h-6 items-center shrink-0 rounded-full px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
           onClick={() => onChangeMaxChapter(null)}
         >
           {t("graph.reset", { defaultValue: "重置" })}

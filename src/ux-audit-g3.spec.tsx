@@ -216,7 +216,9 @@ describe("G3-F6 书架空态直达入口", () => {
 describe("G3-D4 打开项目失败提示可操作", () => {
   it("App 失败 toast 含行动句而非裸原始串", () => {
     const src = readSrc("src/App.tsx")
+    const zh = readSrc("src/i18n/zh.json")
     expect(src).not.toContain("toast.error(`打开项目失败：${err}`)")
-    expect(src).toContain("请检查目录是否存在且可读")
+    expect(src).toContain('i18n.t("common.openProjectFailedHint"')
+    expect(zh).toContain("请检查目录是否存在且可读")
   })
 })

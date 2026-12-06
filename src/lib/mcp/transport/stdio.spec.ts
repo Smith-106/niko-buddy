@@ -178,4 +178,31 @@ describe("TauriStdioTransport 登记制与至多一次重试", () => {
     await expect(Promise.all([p1, p2])).resolves.toEqual([321, 321])
     expect(vi.mocked(invoke)).toHaveBeenCalledTimes(3)
   })
+
+  it("spawn 进行中调用 close() 时等 PID 到位后立即 mcp_stdio_kill 且不重复 kill", async () => {
+    vi.mocked(invoke).mockReset()
+    let resolveSpawn!: (pid: number) => void
+    vi.mocked(invoke)
+      .mockImplementationOnce(
+        () =>
+          new Promise<number>((resolve) => {
+            resolveSpawn = resolve
+          }),
+      )
+      .mockResolvedValue(undefined)
+
+    const transport = new TauriStdioTransport({ command: "node" })
+    const startPromise = transport.start()
+    await vi.waitFor(() => expect(resolveSpawn).toBeTypeOf("function"))
+
+    const close1 = transport.close()
+    const close2 = transport.close()
+    resolveSpawn(9981)
+
+    await expect(startPromise).rejects.toThrow("已关闭")
+    await Promise.all([close1, close2])
+    const killCalls = vi.mocked(invoke).mock.calls.filter(([cmd]) => cmd === "mcp_stdio_kill")
+    expect(killCalls).toEqual([["mcp_stdio_kill", { pid: 9981 }]])
+    await expect(transport.start()).rejects.toThrow("已关闭")
+  })
 })

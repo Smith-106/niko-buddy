@@ -1000,6 +1000,33 @@ pub async fn trusted_workspace_roots_remove(
     .map_err(|e| format!("trusted_workspace_roots_remove blocking task join error: {e}"))?
 }
 
+fn trusted_workspace_is_trusted_inner(
+    store: &trusted_workspaces::TrustedWorkspacesStore,
+    path: &str,
+) -> Result<bool, String> {
+    if path.trim().is_empty() {
+        return Ok(false);
+    }
+    Ok(matches!(store.is_path_trusted_or_child(path), Ok(true)))
+}
+
+/// 校验目标路径是否位于受信任工作区根目录内或为其安全子目录（fail-closed：空路径或异常路径返回 `false`）。
+#[tauri::command]
+pub async fn trusted_workspace_is_trusted(
+    store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
+    path: String,
+) -> Result<bool, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    let store = Arc::clone(store.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::panic_guard::run_guarded("trusted_workspace_is_trusted", || {
+            trusted_workspace_is_trusted_inner(&store, &path)
+        })
+    })
+    .await
+    .map_err(|e| format!("trusted_workspace_is_trusted blocking task join error: {e}"))?
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4199,5 +4226,40 @@ mod tests {
 
         server.abort.abort();
         let _ = std::fs::remove_dir_all(&temp_root);
+    }
+
+    #[test]
+    fn trusted_workspace_is_trusted_inner_enforces_fail_closed_trust() {
+        let base = std::env::temp_dir().join(format!(
+            "qmai-trust-ipc-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let trusted_root = base.join("trusted_root");
+        let trusted_child = trusted_root.join("book_a");
+        let untrusted_dir = base.join("untrusted_dir");
+        std::fs::create_dir_all(&trusted_child).expect("create trusted child");
+        std::fs::create_dir_all(&untrusted_dir).expect("create untrusted dir");
+
+        let store = trusted_workspaces::TrustedWorkspacesStore::in_memory();
+        store
+            .add_root(trusted_root.to_str().expect("utf8 path"))
+            .expect("add trusted root");
+
+        assert!(trusted_workspace_is_trusted_inner(&store, trusted_root.to_str().unwrap()).unwrap());
+        assert!(trusted_workspace_is_trusted_inner(&store, trusted_child.to_str().unwrap()).unwrap());
+        assert!(!trusted_workspace_is_trusted_inner(&store, untrusted_dir.to_str().unwrap()).unwrap());
+        assert!(!trusted_workspace_is_trusted_inner(&store, "").unwrap());
+        assert!(
+            !trusted_workspace_is_trusted_inner(
+                &store,
+                base.join("non_existent_dir").to_str().unwrap()
+            )
+            .unwrap()
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

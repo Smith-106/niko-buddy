@@ -83,7 +83,10 @@ vi.mock("@/i18n", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/i18n")>()
   return {
     ...actual,
-      default: { t: mocks.t },
+      default: {
+        t: (key: string, opts?: unknown) =>
+          key.startsWith("common.") ? actual.default.t(key, opts as never) : mocks.t(key, opts as never),
+      },
     
   }
 })
@@ -340,7 +343,7 @@ describe("App 组件树渲染与初始化流程", () => {
     mocks.initializeApp.mockReturnValue(new Promise(() => {}))
     const { container, cleanup } = renderApp()
 
-    expect(container.textContent).toContain("Loading...")
+    expect(container.textContent).toContain("加载中...")
     expect(mocks.setupAutoSave).toHaveBeenCalledTimes(1)
     expect(mocks.initializeApp).toHaveBeenCalledTimes(1)
     cleanup()

@@ -384,6 +384,9 @@ export function TaskSkillChipPicker({
   }, [availableSkills, search])
 
   const overBudget = estimatedUsedTokens > budgetTokens
+  const searchSkillLabel = t("novel.craftPreset.searchSkillPlaceholder", {
+    defaultValue: "搜索技能名 / 标签以点击添加...",
+  })
 
   function toggleName(name: string) {
     if (selectedNames.includes(name)) {
@@ -421,7 +424,7 @@ export function TaskSkillChipPicker({
                 key={name}
                 type="button"
                 onClick={() => toggleName(name)}
-                className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${
+                className={`inline-flex min-h-6 items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${
                   exists
                     ? "border-primary/40 bg-primary/10 text-primary"
                     : "border-warning/60 bg-warning/10 text-warning-foreground"
@@ -446,7 +449,8 @@ export function TaskSkillChipPicker({
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder={t("novel.craftPreset.searchSkillPlaceholder", { defaultValue: "搜索技能名 / 标签以点击添加..." })}
+            aria-label={searchSkillLabel}
+            placeholder={searchSkillLabel}
             className="h-7 text-xs"
           />
           <div className="flex flex-wrap gap-1">
@@ -457,7 +461,7 @@ export function TaskSkillChipPicker({
                   key={skill.id}
                   type="button"
                   onClick={() => toggleName(skill.name)}
-                  className={`rounded border px-2 py-0.5 text-xs transition-colors ${
+                  className={`inline-flex min-h-6 items-center rounded border px-2 py-0.5 text-xs transition-colors ${
                     active
                       ? "border-primary bg-primary text-primary-foreground"
                       : "bg-background text-muted-foreground hover:bg-accent hover:text-foreground"

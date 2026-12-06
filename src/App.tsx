@@ -47,7 +47,7 @@ function AppWorkspaceShell() {
       const claim = await import("@/lib/project-owner").then((m) => m.claimProjectOwnership(proj.path))
       if (!claim.ok && claim.conflict && claim.occupant) {
         const started = new Date(claim.occupant.startedAt).toLocaleTimeString()
-        if (!(await requestConfirm(`该项目正被「${claim.occupant.app}」占用（${started} 起）。\n两个引擎实例同时写入 .niko-buddy/ 与 .novel/status.json 会互相覆盖。\n\n确定继续打开？`))) return
+        if (!(await requestConfirm(i18n.t("common.projectOccupiedConfirm", { app: claim.occupant.app, started })))) return
       }
       await hydrateProjectOnOpen(proj)
     } catch (err) {
@@ -55,12 +55,11 @@ function AppWorkspaceShell() {
       const formatted = formatOperationError(
         i18n.t,
         err,
-        i18n.t("common.openProjectFailed", "打开项目失败"),
+        i18n.t("common.openProjectFailed"),
       )
       toast.error(
         i18n.t("common.openProjectFailedHint", {
           error: formatted,
-          defaultValue: `${formatted}。请检查目录是否存在且可读，或换个目录重试。`,
         }),
       )
     }
@@ -90,12 +89,11 @@ function AppWorkspaceShell() {
       const formatted = formatOperationError(
         i18n.t,
         err,
-        i18n.t("common.initProjectFailed", "项目创建后初始化失败"),
+        i18n.t("common.initProjectFailed"),
       )
       toast.error(
         i18n.t("common.initProjectFailedHint", {
           error: formatted,
-          defaultValue: `${formatted}。请重新打开该项目，或查看日志后重试。`,
         }),
       )
     }
@@ -246,7 +244,7 @@ function App() {
     <>
       {!lockReady || loading ? (
         <div className="flex h-screen items-center justify-center bg-background text-muted-foreground">
-          Loading...
+          {i18n.t("common.loading")}
         </div>
       ) : (
         <AppWorkspaceShell />

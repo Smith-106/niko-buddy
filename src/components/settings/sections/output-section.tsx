@@ -35,11 +35,12 @@ export function OutputSection({ draft, setDraft, showHistory = true }: Props) {
 
       {/* AI output language selector */}
       <div className="space-y-2">
-        <Label>{t("settings.sections.output.aiLanguage")}</Label>
+        <Label htmlFor="output-language-select">{t("settings.sections.output.aiLanguage")}</Label>
         <p className="text-xs text-muted-foreground">
           {t("settings.sections.output.aiLanguageHint")}
         </p>
         <select
+          id="output-language-select"
           value={draft.outputLanguage}
           onChange={(e) => setDraft("outputLanguage", e.target.value as OutputLanguage)}
           className="w-full rounded-md border border-input bg-background px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-ring"

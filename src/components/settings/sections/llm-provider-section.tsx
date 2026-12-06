@@ -6,7 +6,7 @@ import { selectLlmSlice } from "@/stores/store-config-slices"
 import { LLM_PRESETS } from "@/lib/llm-config/llm-presets"
 import { resolveConfig } from "@/lib/llm-config/preset-resolver"
 import { CliProbeStrip } from "./cli-probe-strip"
-import { PresetRow } from "./llm-provider-widgets"
+import { ClaudeCliFailoverCard, PresetRow } from "./llm-provider-widgets"
 import { CustomProviderCards } from "./custom-provider-cards"
 import { LlmCacheStatsCard } from "../llm-cache-stats-card"
 import { toErrorMessage } from "@/lib/utils"
@@ -307,7 +307,7 @@ export function LlmProviderSection() {
       </div>
 
       {/* 会话内 Prompt 缓存命中诊断 */}
-      <LlmCacheStatsCard />
+      <div className="space-y-3"><ClaudeCliFailoverCard /><LlmCacheStatsCard /></div>
     </div>
   )
 }

@@ -120,28 +120,33 @@ export function SortableCategoryItem({
             <span className="block truncate">{category.name}</span>
           </button>
           <span className="shrink-0 text-xs text-muted-foreground">{count}</span>
-          {(isHovered || isSelected) && (
-            <div className="flex shrink-0 items-center gap-1" onClick={(e) => e.stopPropagation()}>
-              <button
-                type="button"
-                onClick={onStartEdit}
-                className="rounded p-0.5 text-muted-foreground hover:text-foreground"
-                title={t("common.rename")}
-                aria-label={t("common.rename")}
-              >
-                <Pencil className="h-3.5 w-3.5 shrink-0" />
-              </button>
-              <button
-                type="button"
-                onClick={onDelete}
-                className="rounded p-0.5 text-muted-foreground hover:text-destructive"
-                title={t("common.delete")}
-                aria-label={t("common.delete")}
-              >
-                <Trash2 className="h-3.5 w-3.5 shrink-0" />
-              </button>
-            </div>
-          )}
+          <div
+            className={`flex shrink-0 items-center gap-1 transition-opacity ${
+              isHovered || isSelected
+                ? "opacity-100"
+                : "opacity-0 group-hover:opacity-100 focus-within:opacity-100"
+            }`}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <button
+              type="button"
+              onClick={onStartEdit}
+              className="rounded p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title={t("common.rename")}
+              aria-label={t("common.rename")}
+            >
+              <Pencil className="h-3.5 w-3.5 shrink-0" />
+            </button>
+            <button
+              type="button"
+              onClick={onDelete}
+              className="rounded p-0.5 text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title={t("common.delete")}
+              aria-label={t("common.delete")}
+            >
+              <Trash2 className="h-3.5 w-3.5 shrink-0" />
+            </button>
+          </div>
         </div>
       )}
     </div>

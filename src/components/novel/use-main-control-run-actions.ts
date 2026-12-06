@@ -28,6 +28,7 @@ export interface UseMainControlRunActionsParams {
   deepRunning: boolean
   enableAntigravitySubagentTool: boolean
   enableProjectLifecycleTools: boolean
+  enableUserMcpTools?: boolean
   extraActivities: AgentActivityEvent[]
   goal: string
   goalFromReplay: boolean
@@ -73,11 +74,7 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
     bumpDataVersion,
     busyApprovalCallId,
     currentChapterNumber,
-    deepActivities,
-    deepRunning,
-    enableAntigravitySubagentTool,
-    enableProjectLifecycleTools,
-    extraActivities,
+    deepActivities, deepRunning, enableAntigravitySubagentTool, enableProjectLifecycleTools, enableUserMcpTools, extraActivities,
     goal,
     goalFromReplay,
     goalRef,
@@ -297,9 +294,7 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
       )
       const gateIntent = goalSource === "chapter-draft-handoff" ? "write_chapter" : undefined
       const out = await runMainControlAgent({
-        projectPath,
-        wikiPath,
-        goal: trimmed,
+        projectPath, wikiPath, goal: trimmed,
         llmConfig,
         novelConfig,
         buildContextOptions: { offlineMode },
@@ -307,11 +302,10 @@ export function useMainControlRunActions(params: UseMainControlRunActionsParams)
         runDeepChapterGeneration,
         aiWorkflowMode: resolveAiWorkflowMode(aiWorkflowMode),
         intentToolMask: true,
-        enableStage2WriteTools: true,
-        enableClosureTools: true,
-        enableReferenceTools: true,
+        enableStage2WriteTools: true, enableClosureTools: true, enableReferenceTools: true,
         enableProjectLifecycleTools,
         enableAntigravitySubagentTool,
+        enableUserMcpTools: enableUserMcpTools ?? novelConfig.enableUserMcpTools === true,
         continueAfterApproval: enableAntigravitySubagentTool,
         stageJournal,
         signal: controller.signal,

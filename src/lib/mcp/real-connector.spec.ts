@@ -4,6 +4,8 @@ import type { McpConfig } from "./config"
 
 const transportMocks = vi.hoisted(() => ({
   TauriStdioTransport: vi.fn(),
+  TauriRemoteMcpTransport: vi.fn(),
+  getLastOrigin: vi.fn(() => "https://remote.example.com/mcp"),
 }))
 
 const clientMocks = vi.hoisted(() => {
@@ -17,7 +19,12 @@ const clientMocks = vi.hoisted(() => {
   }
 })
 
-vi.mock("./transport/stdio", () => transportMocks)
+vi.mock("./transport/stdio", () => ({
+  TauriStdioTransport: transportMocks.TauriStdioTransport,
+}))
+vi.mock("./transport/remote", () => ({
+  TauriRemoteMcpTransport: transportMocks.TauriRemoteMcpTransport,
+}))
 vi.mock("./transport/json-rpc", () => ({
   DEFAULT_JSON_RPC_TIMEOUT_MS: 90_000,
   JsonRpcServerError: clientMocks.MockJsonRpcServerError,
@@ -58,6 +65,13 @@ describe("RealMcpConnector", () => {
     vi.clearAllMocks()
     transportMocks.TauriStdioTransport.mockImplementation(function (this: { options: unknown }, options) {
       this.options = options
+    })
+    transportMocks.TauriRemoteMcpTransport.mockImplementation(function (
+      this: { options: unknown; getLastOrigin: () => string },
+      options,
+    ) {
+      this.options = options
+      this.getLastOrigin = transportMocks.getLastOrigin
     })
     clientMocks.JsonRpcClient.mockImplementation(function (this: { call: unknown; notify: unknown; close: unknown }) {
       this.call = clientMocks.call
@@ -690,5 +704,53 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
       expect.any(Number),
       activeController.signal,
     )
+  })
+
+  it("A-13: http/sse 服务按 TauriRemoteMcpTransport 路由，缺少 projectPath 拒绝连接，closeAll 释放连接", async () => {
+    const remoteConfig: McpConfig = {
+      servers: [
+        {
+          id: "remote-http",
+          name: "远程 HTTP MCP",
+          enabled: true,
+          transport: "http",
+          endpoint: "https://remote.example.com/mcp",
+          license: "MIT",
+          tools: [],
+        },
+      ],
+    }
+    const missingProject = new RealMcpConnector(remoteConfig)
+    const missingRes = await missingProject.testConnection("remote-http")
+    expect(missingRes.status).toBe("error")
+    expect(missingRes.message).toContain("projectPath")
+
+    const withProject = new RealMcpConnector(remoteConfig, { projectPath: "D:/Book" })
+    clientMocks.call.mockImplementation(async (method: string) => {
+      if (method === "initialize") return {}
+      if (method === "tools/list") return { tools: [] }
+      if (method === "tools/call") return { content: [{ type: "text", text: "remote ok" }] }
+      return {}
+    })
+
+    const callRes = await withProject.call(
+      {
+        serverId: "remote-http",
+        serverName: "远程 HTTP MCP",
+        toolName: "ping",
+        nikoBuddyToolName: "mcp_remote_http_ping",
+      },
+      {},
+    )
+    expect(callRes).toEqual({ status: "ok", content: "remote ok" })
+    expect(transportMocks.TauriRemoteMcpTransport).toHaveBeenCalledWith({
+      projectPath: "D:/Book",
+      serverId: "remote-http",
+      transport: "http",
+      endpoint: "https://remote.example.com/mcp",
+    })
+    expect(transportMocks.TauriStdioTransport).not.toHaveBeenCalled()
+    await withProject.closeAll()
+    expect(clientMocks.close).toHaveBeenCalledTimes(1)
   })
 })

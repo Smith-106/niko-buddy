@@ -89,6 +89,90 @@ export function SigmaResizeRefresher({ debounceMs = 120 }: { debounceMs?: number
   return null
 }
 
+interface AnimateLayoutOptions {
+  graph: Graph
+  sigma: ReturnType<typeof useSigma>
+  positions: Record<string, { x: number; y: number }>
+  isActive: () => boolean
+  onLayoutSettled?: () => void
+}
+
+function animateLayoutPositions({
+  graph,
+  sigma,
+  positions,
+  isActive,
+  onLayoutSettled,
+}: AnimateLayoutOptions): () => void {
+  let cancelled = false
+  let rafHandle: number | null = null
+  const isTimerHandle = typeof requestAnimationFrame === "undefined"
+  const cancel = () => {
+    cancelled = true
+    if (rafHandle === null) return
+    if (isTimerHandle) clearTimeout(rafHandle)
+    else if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(rafHandle)
+    rafHandle = null
+  }
+  // 拖拽锁定：跳过用户已手工摆放的节点，保持其 positionCache/画面位置。
+  const start = new Map<string, { x: number; y: number }>()
+  graph.forEachNode((nodeId, attrs) => {
+    if (draggedNodeIds.has(nodeId)) return
+    const end = positions[nodeId]
+    if (!end) return
+    const sx = typeof attrs.x === "number" ? attrs.x : end.x
+    const sy = typeof attrs.y === "number" ? attrs.y : end.y
+    start.set(nodeId, { x: sx, y: sy })
+  })
+  if (start.size === 0) {
+    try { sigma.refresh() } catch { /* 未就绪跳过 */ }
+    if (!cancelled && isActive()) onLayoutSettled?.()
+    return cancel
+  }
+  // Tween 缓动：Worker 坐标分 350ms easeOutCubic 渐入，避免整图瞬间跳变。
+  const DURATION_MS = 350
+  const getNow = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now())
+  const t0 = getNow()
+  const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3)
+  const rafFn: (cb: (t: number) => void) => number =
+    typeof requestAnimationFrame !== "undefined"
+      ? (cb) => requestAnimationFrame(cb)
+      : ((cb: (t: number) => void) => setTimeout(() => cb(getNow()), 16) as unknown as number)
+  const step = (now: number) => {
+    if (cancelled || !isActive()) return
+    const t = Math.min(1, (now - t0) / DURATION_MS)
+    const k = easeOutCubic(t)
+    start.forEach((s, nodeId) => {
+      const end = positions[nodeId]
+      if (!end || draggedNodeIds.has(nodeId)) return
+      try {
+        graph.setNodeAttribute(nodeId, "x", s.x + (end.x - s.x) * k)
+        graph.setNodeAttribute(nodeId, "y", s.y + (end.y - s.y) * k)
+      } catch { /* 节点已卸载时跳过 */ }
+    })
+    try { sigma.refresh() } catch { /* 未就绪跳过 */ }
+    if (cancelled || !isActive()) return
+    if (t < 1) {
+      rafHandle = rafFn(step)
+    } else {
+      start.forEach((_, nodeId) => {
+        const end = positions[nodeId]
+        if (!end || draggedNodeIds.has(nodeId)) return
+        try {
+          graph.setNodeAttribute(nodeId, "x", end.x)
+          graph.setNodeAttribute(nodeId, "y", end.y)
+          positionCache.set(nodeId, { x: end.x, y: end.y })
+        } catch { /* 节点已卸载时跳过 */ }
+      })
+      try { sigma.refresh() } catch { /* 未就绪跳过 */ }
+      // tween 结束：此刻节点坐标才是最终值，通知相机做一次校正。
+      if (!cancelled && isActive()) onLayoutSettled?.()
+    }
+  }
+  rafHandle = rafFn(step)
+  return cancel
+}
+
 export function GraphLoader({
   nodes,
   edges,
@@ -183,6 +267,9 @@ export function GraphLoader({
     // G3 (39 号修复): ForceAtlas2 下沉 Web Worker — 先以初始/缓存坐标立即渲染
     // (渐进式 UX, 不再白屏等待), worker 返回后更新坐标 + refresh。
     // worker 不可用/超时/出错时 computeLayout 内部回退主线程同步计算 (与原逻辑等价)。
+    let disposed = false
+    let cancelAnimation: (() => void) | undefined
+
     if (needsLayout && nodes.length > 1) {
       lastLayoutDataKey = dataKey
       const layoutInput = {
@@ -202,67 +289,23 @@ export function GraphLoader({
         barnesHutOptimize: nodes.length > 50,
       }
       void computeLayout(layoutInput).then((positions) => {
-        // dataKey 守卫: 过期响应不覆盖新数据
-        if (lastLayoutDataKey !== dataKey) return
-        // 拖拽锁定：跳过用户已手工摆放的节点，保持其 positionCache/画面位置。
-        const start = new Map<string, { x: number; y: number }>()
-        graph.forEachNode((nodeId, attrs) => {
-          if (draggedNodeIds.has(nodeId)) return
-          const end = positions[nodeId]
-          if (!end) return
-          const sx = typeof attrs.x === "number" ? attrs.x : end.x
-          const sy = typeof attrs.y === "number" ? attrs.y : end.y
-          start.set(nodeId, { x: sx, y: sy })
+        // dataKey 与卸载守卫：过期响应或已卸载时不再写坐标/调度 rAF
+        if (disposed || lastLayoutDataKey !== dataKey) return
+        cancelAnimation = animateLayoutPositions({
+          graph,
+          sigma,
+          positions,
+          isActive: () => !disposed && lastLayoutDataKey === dataKey,
+          onLayoutSettled,
         })
-        if (start.size === 0) {
-          try { sigma.refresh() } catch { /* 未就绪跳过 */ }
-          onLayoutSettled?.()
-          return
-        }
-        // Tween 缓动：Worker 坐标分 350ms easeOutCubic 渐入，避免整图瞬间跳变。
-        const DURATION_MS = 350
-        const getNow = () => (typeof performance !== "undefined" && typeof performance.now === "function" ? performance.now() : Date.now())
-        const t0 = getNow()
-        const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3)
-        const rafFn: (cb: (t: number) => void) => number =
-          typeof requestAnimationFrame !== "undefined"
-            ? (cb) => requestAnimationFrame(cb)
-            : ((cb: (t: number) => void) => setTimeout(() => cb(getNow()), 16) as unknown as number)
-        const step = (now: number) => {
-          if (lastLayoutDataKey !== dataKey) return
-          const t = Math.min(1, (now - t0) / DURATION_MS)
-          const k = easeOutCubic(t)
-          start.forEach((s, nodeId) => {
-            const end = positions[nodeId]
-            if (!end || draggedNodeIds.has(nodeId)) return
-            try {
-              graph.setNodeAttribute(nodeId, "x", s.x + (end.x - s.x) * k)
-              graph.setNodeAttribute(nodeId, "y", s.y + (end.y - s.y) * k)
-            } catch { /* 节点已卸载时跳过 */ }
-          })
-          try { sigma.refresh() } catch { /* 未就绪跳过 */ }
-          if (t < 1) {
-            rafFn(step)
-          } else {
-            start.forEach((_, nodeId) => {
-              const end = positions[nodeId]
-              if (!end || draggedNodeIds.has(nodeId)) return
-              try {
-                graph.setNodeAttribute(nodeId, "x", end.x)
-                graph.setNodeAttribute(nodeId, "y", end.y)
-                positionCache.set(nodeId, { x: end.x, y: end.y })
-              } catch { /* 节点已卸载时跳过 */ }
-            })
-            try { sigma.refresh() } catch { /* 未就绪跳过 */ }
-            // tween 结束：此刻节点坐标才是最终值，通知相机做一次校正。
-            onLayoutSettled?.()
-          }
-        }
-        rafFn(step)
       })
     }
 
     loadGraph(graph)
+    return () => {
+      disposed = true
+      cancelAnimation?.()
+    }
   }, [loadGraph, computeLayout, sigma, nodes, edges, colorMode, novelMode, graphMode, labelDisplayMode, edgeColorHex, edgeStrengthPercent, edgeLabelsAlwaysVisible, visualSettings, foreshadowingStatusMap, layoutPreset, onLayoutSettled])
 
   return null

@@ -691,17 +691,20 @@ describe("分类管理", () => {
     const { container, root } = await renderPanel()
     const row = categoryRow(container, "风格")
     expect(row).not.toBeNull()
-    expect(row!.querySelector('button[aria-label="重命名"]')).toBeNull()
+    const renameBtn = row!.querySelector('button[aria-label="重命名"]')
+    expect(renameBtn).not.toBeNull()
+    expect(renameBtn?.parentElement?.className).toContain("opacity-0")
+    expect(renameBtn?.parentElement?.className).toContain("focus-within:opacity-100")
     await act(async () => {
       row!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }))
     })
     await flushEffects()
-    expect(row!.querySelector('button[aria-label="重命名"]')).not.toBeNull()
+    expect(renameBtn?.parentElement?.className).toContain("opacity-100")
     await act(async () => {
       row!.dispatchEvent(new MouseEvent("mouseout", { bubbles: true }))
     })
     await flushEffects()
-    expect(row!.querySelector('button[aria-label="重命名"]')).toBeNull()
+    expect(renameBtn?.parentElement?.className).toContain("opacity-0")
     unmountPanel(root, container)
   })
 

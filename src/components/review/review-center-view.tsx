@@ -228,7 +228,7 @@ export function ReviewCenterView() {
             data-testid="review-center-summary-storyboard"
             onClick={() => setStoryboardOpen(true)}
             disabled={storyboardOpen}
-            className="rounded-md border px-2 py-0.5 text-muted-foreground hover:bg-accent disabled:cursor-default disabled:opacity-50"
+            className="inline-flex min-h-6 items-center rounded-md border px-2 py-0.5 text-muted-foreground hover:bg-accent disabled:cursor-default disabled:opacity-50"
           >
             {t("reviewCenter.storyboard.toggle")}
           </button>
@@ -237,7 +237,7 @@ export function ReviewCenterView() {
             data-testid="review-center-summary-craft"
             onClick={() => setCraftOpen(true)}
             disabled={craftOpen}
-            className="rounded-md border px-2 py-0.5 text-muted-foreground hover:bg-accent disabled:cursor-default disabled:opacity-50"
+            className="inline-flex min-h-6 items-center rounded-md border px-2 py-0.5 text-muted-foreground hover:bg-accent disabled:cursor-default disabled:opacity-50"
           >
             {t("reviewCenter.craftToggle")}
           </button>

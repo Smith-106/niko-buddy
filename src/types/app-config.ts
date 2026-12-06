@@ -288,6 +288,8 @@ export interface NovelConfig {
   antiAiMode?: "off" | "warn" | "block" | (string & {})
   /** Opt-in: autonomous incubator runs multi-agent outline orchestration when true. */
   enableMultiAgentOutline?: boolean
+  /** Opt-in: inject user-configured MCP tools into main-control / writing sessions when true. */
+  enableUserMcpTools?: boolean
 }
 
 // ── Revision feedback / multimodal / output / provider overrides ────────────────

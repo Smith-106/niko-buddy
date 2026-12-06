@@ -1,6 +1,5 @@
 import { useState, useEffect } from "react"
 import { Button } from "@/components/ui/button"
-import { Label } from "@/components/ui/label"
 import { Textarea } from "@/components/ui/textarea"
 import { useWikiStore } from "@/stores/wiki-store"
 import { readSoulDoc, writeSoulDoc } from "@/lib/novel/tools"
@@ -50,7 +49,7 @@ export function SoulDocEditor() {
     <div className="flex flex-col gap-4 p-4">
       <div>
         <div className="flex items-center justify-between gap-2">
-          <Label>{i18n.t("novel.soul.projectSoul")}</Label>
+          <span id="project-soul-heading" className="text-sm leading-none font-medium">{i18n.t("novel.soul.projectSoul")}</span>
           <div className="flex shrink-0 gap-1" role="group" aria-label={i18n.t("novel.soul.projectSoul")}>
             <Button
               size="sm"
@@ -85,6 +84,7 @@ export function SoulDocEditor() {
       ) : (
         <>
           <Textarea
+            aria-labelledby="project-soul-heading"
             className="min-h-[300px] font-mono text-sm"
             placeholder={i18n.t("novel.soul.projectSoulPlaceholder")}
             value={content}

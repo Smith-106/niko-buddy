@@ -166,6 +166,246 @@ function UnsavedCloseConfirmDialog({
   )
 }
 
+interface AppLayoutFloatingNotificationsProps {
+  latestOutlineTask: {
+    id: string
+    status: string
+    kind: string
+    displayTitle?: string | null
+    message?: string | null
+    outlinePath?: string | null
+  } | null
+  latestBookAnalysisTask: {
+    id: string
+    status: string
+    error?: string | null
+    progress: { percentage?: number; currentItem?: string }
+  } | null
+  bookAnalysisTitle: string
+  bookAnalysisDescription: string
+  bookAnalysisDismissLabel: string
+  onOpenOutline: (id: string) => Promise<void>
+  onRunOutlineIngest: (id: string) => Promise<unknown>
+  onRemoveOutline: (id: string) => void
+  onDismissRunningBookAnalysis: (id: string) => void
+  onRemoveBookAnalysis: (id: string) => void
+  onRetryBookAnalysis: (id: string) => void
+  onOpenBookAnalysisView: () => void
+}
+
+type OutlineToastTask = NonNullable<AppLayoutFloatingNotificationsProps["latestOutlineTask"]>
+type BookAnalysisToastTask = NonNullable<AppLayoutFloatingNotificationsProps["latestBookAnalysisTask"]>
+
+function OutlineNotificationCard({
+  task,
+  onOpenOutline,
+  onRunOutlineIngest,
+  onRemoveOutline,
+}: {
+  task: OutlineToastTask
+  onOpenOutline: (taskId: string) => Promise<void>
+  onRunOutlineIngest: (taskId: string) => Promise<unknown>
+  onRemoveOutline: (taskId: string) => void
+}) {
+  const { t } = useTranslation()
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className="fixed bottom-3 right-3 z-50 w-80 rounded-lg border bg-background p-3 elevation-3"
+    >
+      <div className="text-sm font-medium">
+        {task.status === "generating"
+          ? task.kind === "refine"
+            ? (task.displayTitle && task.displayTitle !== t("novel.outlineGenerator.refineTitle")
+              ? t("novel.outlineGenerator.sectionGenerating", { title: task.displayTitle })
+              : t("novel.outlineGenerator.refining"))
+            : t("novel.outlineGenerator.generatingTitle")
+          : task.status === "error"
+            ? t("novel.outlineGenerator.error")
+            : task.kind === "refine"
+              ? t("novel.outlineGenerator.refineTitle")
+              : t("novel.outlineGenerator.generatedTitle")}
+      </div>
+      <div className="mt-1 text-xs text-muted-foreground">
+        {task.status === "generating"
+          ? t("novel.outlineGenerator.generationMayTakeLong")
+          : task.status === "error"
+            ? task.message
+            : task.kind === "refine"
+              ? task.message
+              : t("novel.outlineGenerator.generatedDescription")}
+      </div>
+      <div className="mt-3 flex gap-2">
+        {task.outlinePath ? (
+          <>
+            <button
+              type="button"
+              className="rounded-md border px-3 py-1.5 text-xs"
+              onClick={async () => {
+                await onOpenOutline(task.id)
+              }}
+            >
+              {t("novel.outlineGenerator.openOutline")}
+            </button>
+            {task.kind === "outline" ? (
+              <button
+                type="button"
+                className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+                onClick={async () => {
+                  await onRunOutlineIngest(task.id)
+                }}
+              >
+                {t("novel.outlineGenerator.ingestNow")}
+              </button>
+            ) : null}
+          </>
+        ) : null}
+        <button
+          type="button"
+          className="rounded-md px-3 py-1.5 text-xs text-muted-foreground"
+          onClick={() => onRemoveOutline(task.id)}
+        >
+          {t("novel.outlineGenerator.handleLater")}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function BookAnalysisNotificationCard({
+  task,
+  hasOutlineToast,
+  title,
+  description,
+  dismissLabel,
+  onDismissRunning,
+  onRemove,
+  onRetry,
+  onOpenView,
+}: {
+  task: BookAnalysisToastTask
+  hasOutlineToast: boolean
+  title: string
+  description: string
+  dismissLabel: string
+  onDismissRunning: (taskId: string) => void
+  onRemove: (taskId: string) => void
+  onRetry: (taskId: string) => void
+  onOpenView: () => void
+}) {
+  const { t } = useTranslation()
+  const handleDismiss = () => {
+    if (task.status === "running") onDismissRunning(task.id)
+    else onRemove(task.id)
+  }
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      className={`fixed z-50 w-80 rounded-lg border bg-background p-3 elevation-3 ${hasOutlineToast ? "bottom-[calc(0.75rem+13rem)]" : "bottom-3"} right-3`}
+    >
+      <button
+        type="button"
+        onClick={handleDismiss}
+        className="absolute right-2 top-2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+        title={t("common.close")}
+        aria-label={t("appLayout.bookAnalysis.closeNotification")}
+      >
+        <X className="h-3.5 w-3.5" />
+      </button>
+      <div className="text-sm font-medium pr-5">{title}</div>
+      <div className="mt-1 text-xs text-muted-foreground">{description}</div>
+      {task.status === "running" && (
+        <div className="mt-2">
+          <div className="h-1.5 bg-secondary rounded-full overflow-hidden">
+            <div
+              className="h-full bg-primary transition-all duration-300"
+              style={{ width: `${task.progress.percentage ?? 0}%` }}
+            />
+          </div>
+          {task.progress.currentItem && (
+            <div className="mt-1 text-xs text-muted-foreground truncate">
+              {task.progress.currentItem}
+            </div>
+          )}
+        </div>
+      )}
+      <div className="mt-3 flex gap-2">
+        {task.status === "error" && task.error?.includes("应用重启") && (
+          <button
+            type="button"
+            className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+            onClick={() => onRetry(task.id)}
+          >
+            {t("appLayout.bookAnalysis.retry")}
+          </button>
+        )}
+        {task.status === "completed" && (
+          <button
+            type="button"
+            className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground"
+            onClick={() => {
+              onOpenView()
+              onRemove(task.id)
+            }}
+          >
+            {t("appLayout.bookAnalysis.viewResult")}
+          </button>
+        )}
+        <button
+          type="button"
+          className="rounded-md px-3 py-1.5 text-xs text-muted-foreground"
+          onClick={handleDismiss}
+        >
+          {dismissLabel}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function AppLayoutFloatingNotifications({
+  latestOutlineTask,
+  latestBookAnalysisTask,
+  bookAnalysisTitle,
+  bookAnalysisDescription,
+  bookAnalysisDismissLabel,
+  onOpenOutline,
+  onRunOutlineIngest,
+  onRemoveOutline,
+  onDismissRunningBookAnalysis,
+  onRemoveBookAnalysis,
+  onRetryBookAnalysis,
+  onOpenBookAnalysisView,
+}: AppLayoutFloatingNotificationsProps) {
+  return (
+    <>
+      {latestOutlineTask && (
+        <OutlineNotificationCard
+          task={latestOutlineTask}
+          onOpenOutline={onOpenOutline}
+          onRunOutlineIngest={onRunOutlineIngest}
+          onRemoveOutline={onRemoveOutline}
+        />
+      )}
+      {latestBookAnalysisTask && (
+        <BookAnalysisNotificationCard
+          task={latestBookAnalysisTask}
+          hasOutlineToast={Boolean(latestOutlineTask)}
+          title={bookAnalysisTitle}
+          description={bookAnalysisDescription}
+          dismissLabel={bookAnalysisDismissLabel}
+          onDismissRunning={onDismissRunningBookAnalysis}
+          onRemove={onRemoveBookAnalysis}
+          onRetry={onRetryBookAnalysis}
+          onOpenView={onOpenBookAnalysisView}
+        />
+      )}
+    </>
+  )
+}
+
 export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOptions }: AppLayoutProps) {
   const { t } = useTranslation()
   const effectiveHasUnsavedChanges = useAggregatedUnsavedChanges(hasUnsavedChanges)
@@ -299,147 +539,25 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
       data-has-unsaved-changes={effectiveHasUnsavedChanges ? "true" : "false"}
     >
       <TitleBar onOpenCommandPalette={() => setCommandPaletteOpen(true)} />
-      {latestOutlineTask && (
-        <div className="fixed bottom-3 right-3 z-50 w-80 rounded-lg border bg-background p-3 elevation-3">
-          <div className="text-sm font-medium">
-            {latestOutlineTask.status === "generating"
-              ? latestOutlineTask.kind === "refine"
-                ? (latestOutlineTask.displayTitle && latestOutlineTask.displayTitle !== t("novel.outlineGenerator.refineTitle")
-                  ? t("novel.outlineGenerator.sectionGenerating", { title: latestOutlineTask.displayTitle })
-                  : t("novel.outlineGenerator.refining"))
-                : t("novel.outlineGenerator.generatingTitle")
-              : latestOutlineTask.status === "error"
-                ? t("novel.outlineGenerator.error")
-                : latestOutlineTask.kind === "refine"
-                  ? t("novel.outlineGenerator.refineTitle")
-                  : t("novel.outlineGenerator.generatedTitle")}
-          </div>
-          <div className="mt-1 text-xs text-muted-foreground">
-            {latestOutlineTask.status === "generating"
-              ? t("novel.outlineGenerator.generationMayTakeLong")
-              : latestOutlineTask.status === "error"
-                ? latestOutlineTask.message
-                : latestOutlineTask.kind === "refine"
-                  ? latestOutlineTask.message
-                  : t("novel.outlineGenerator.generatedDescription")}
-          </div>
-          <div className="mt-3 flex gap-2">
-            {latestOutlineTask.outlinePath ? (
-              <>
-                <button
-                  type="button"
-                  className="rounded-md border px-3 py-1.5 text-xs"
-                  onClick={async () => {
-                    await openGeneratedOutline(latestOutlineTask.id)
-                  }}
-                >
-                  {t("novel.outlineGenerator.openOutline")}
-                </button>
-                {latestOutlineTask.kind === "outline" ? (
-                  <button
-                    type="button"
-                    className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground"
-                    onClick={async () => {
-                      await runOutlineIngestTask(latestOutlineTask.id)
-                    }}
-                  >
-                    {t("novel.outlineGenerator.ingestNow")}
-                  </button>
-                ) : null}
-              </>
-            ) : null}
-            <button
-              type="button"
-              className="rounded-md px-3 py-1.5 text-xs text-muted-foreground"
-              onClick={() => removeOutlineTask(latestOutlineTask.id)}
-            >
-              {t("novel.outlineGenerator.handleLater")}
-            </button>
-          </div>
-        </div>
-      )}
-      {/* 拆书分析后台任务通知 */}
-      {latestBookAnalysisTask && (
-        <div className={`fixed z-50 w-80 rounded-lg border bg-background p-3 elevation-3 ${latestOutlineTask ? "bottom-[calc(0.75rem+13rem)]" : "bottom-3"} right-3`}>
-          <button
-            type="button"
-            onClick={() => {
-              if (latestBookAnalysisTask.status === "running") {
-                // 运行中关闭：记录ID，完成后重新弹出
-                setDismissedBookAnalysisTaskIds((prev) => new Set(prev).add(latestBookAnalysisTask.id))
-              } else {
-                // 完成/出错关闭：从列表中移除
-                removeBookAnalysisTask(latestBookAnalysisTask.id)
-              }
-            }}
-            className="absolute right-2 top-2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-            title={t("common.close")}
-            aria-label={t("appLayout.bookAnalysis.closeNotification")}
-          >
-            <X className="h-3.5 w-3.5" />
-          </button>
-          <div className="text-sm font-medium pr-5">
-            {bookAnalysisTitle}
-          </div>
-          <div className="mt-1 text-xs text-muted-foreground">
-            {bookAnalysisDescription}
-          </div>
-          {latestBookAnalysisTask.status === "running" && (
-            <div className="mt-2">
-              <div className="h-1.5 bg-secondary rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-primary transition-all duration-300"
-                  style={{ width: `${latestBookAnalysisTask.progress.percentage ?? 0}%` }}
-                />
-              </div>
-              {latestBookAnalysisTask.progress.currentItem && (
-                <div className="mt-1 text-xs text-muted-foreground truncate">
-                  {latestBookAnalysisTask.progress.currentItem}
-                </div>
-              )}
-            </div>
-          )}
-          <div className="mt-3 flex gap-2">
-            {latestBookAnalysisTask?.status === "error" && latestBookAnalysisTask.error?.includes("应用重启") && (
-              <button
-                type="button"
-                className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground"
-                onClick={() => {
-                  const result = retryBookAnalysisTask(latestBookAnalysisTask.id)
-                  if (result.ok) setActiveView("bookAnalysis")
-                }}
-              >
-                {t("appLayout.bookAnalysis.retry")}
-              </button>
-            )}
-            {latestBookAnalysisTask.status === "completed" && (
-              <button
-                type="button"
-                className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground"
-                onClick={() => {
-                  setActiveView("bookAnalysis")
-                  removeBookAnalysisTask(latestBookAnalysisTask.id)
-                }}
-              >
-                {t("appLayout.bookAnalysis.viewResult")}
-              </button>
-            )}
-            <button
-              type="button"
-              className="rounded-md px-3 py-1.5 text-xs text-muted-foreground"
-              onClick={() => {
-                if (latestBookAnalysisTask.status === "running") {
-                  setDismissedBookAnalysisTaskIds((prev) => new Set(prev).add(latestBookAnalysisTask.id))
-                } else {
-                  removeBookAnalysisTask(latestBookAnalysisTask.id)
-                }
-              }}
-            >
-              {bookAnalysisDismissLabel}
-            </button>
-          </div>
-        </div>
-      )}
+      <AppLayoutFloatingNotifications
+        latestOutlineTask={latestOutlineTask}
+        latestBookAnalysisTask={latestBookAnalysisTask}
+        bookAnalysisTitle={bookAnalysisTitle}
+        bookAnalysisDescription={bookAnalysisDescription}
+        bookAnalysisDismissLabel={bookAnalysisDismissLabel}
+        onOpenOutline={openGeneratedOutline}
+        onRunOutlineIngest={runOutlineIngestTask}
+        onRemoveOutline={removeOutlineTask}
+        onDismissRunningBookAnalysis={(id) =>
+          setDismissedBookAnalysisTaskIds((prev) => new Set(prev).add(id))
+        }
+        onRemoveBookAnalysis={removeBookAnalysisTask}
+        onRetryBookAnalysis={(id) => {
+          const result = retryBookAnalysisTask(id)
+          if (result.ok) setActiveView("bookAnalysis")
+        }}
+        onOpenBookAnalysisView={() => setActiveView("bookAnalysis")}
+      />
       {!isSettings && !usageGuidePromptDismissed && (
         <div data-testid="usage-guide-prompt" className="fixed bottom-4 left-48 z-50 w-56 rounded-lg border border-primary/40 bg-background/95 p-3 elevation-3 backdrop-blur">
           <button
@@ -482,7 +600,8 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
         )}        <div ref={containerRef} className="flex min-w-0 flex-1 overflow-hidden">
         {!isSettings && !sidebarCollapsed && !focusMode && (
           <>
-            <div
+            <aside
+              aria-label={t("appLayout.sidebar")}
               className="flex shrink-0 flex-col overflow-hidden border-r"
               style={{ width: leftWidth }}
             >
@@ -490,7 +609,7 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
                 <ErrorBoundary><SidebarPanel /></ErrorBoundary>
               </div>
               <ErrorBoundary><ActivityPanel /></ErrorBoundary>
-            </div>
+            </aside>
             <ResizeSplitter
               orientation="vertical"
               value={leftWidth}

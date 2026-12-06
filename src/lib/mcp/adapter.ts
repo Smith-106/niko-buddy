@@ -1,12 +1,5 @@
-import type { Tool, ToolParameter } from "./types"
+import { MAX_SCHEMA_DEPTH, type McpJsonSchema, type McpJsonSchemaProperty, type McpToolCaller, type McpToolDescriptor, type McpToolOperation, type McpToolPolicy, type Tool, type ToolParameter } from "./types"
 import { toErrorMessage } from "@/lib/utils"
-import type {
-  McpJsonSchema,
-  McpToolCaller,
-  McpToolDescriptor,
-  McpToolOperation,
-  McpToolPolicy,
-} from "./types"
 
 const SUPPORTED_PARAMETER_TYPES = new Set<ToolParameter["type"]>([
   "string",
@@ -112,20 +105,86 @@ function createMcpToolFromParameters(
 }
 
 function mcpSchemaToToolParameters(schema: McpJsonSchema): { ok: true; parameters: Record<string, ToolParameter> } | { ok: false; error: string } {
+  if (!schema.properties) {
+    return { ok: true, parameters: {} }
+  }
+  return convertPropertiesMap(schema.properties, new Set(schema.required ?? []), 1)
+}
+
+function convertPropertiesMap(
+  rawProperties: Record<string, McpJsonSchemaProperty>,
+  required: Set<string>,
+  depth: number,
+): { ok: true; parameters: Record<string, ToolParameter> } | { ok: false; error: string } {
+  if (depth > MAX_SCHEMA_DEPTH) {
+    return { ok: false, error: `MCP 参数 Schema 嵌套深度超过上限（>${MAX_SCHEMA_DEPTH}）` }
+  }
   const parameters: Record<string, ToolParameter> = {}
-  const required = new Set(schema.required ?? [])
-  for (const [name, property] of Object.entries(schema.properties ?? {})) {
-    if (!SUPPORTED_PARAMETER_TYPES.has(property.type as ToolParameter["type"])) {
-      return { ok: false, error: `不支持的 MCP 参数类型：${name}=${property.type}` }
-    }
-    parameters[name] = {
-      type: property.type as ToolParameter["type"],
-      description: property.description ?? name,
-      required: required.has(name),
-      enum: property.enum,
-    }
+  for (const [name, property] of Object.entries(rawProperties)) {
+    const converted = convertProperty(name, property, required.has(name), depth)
+    if (!converted.ok) return converted
+    parameters[name] = converted.parameter
   }
   return { ok: true, parameters }
+}
+
+function convertProperty(
+  name: string,
+  property: McpJsonSchemaProperty,
+  isRequired: boolean | undefined,
+  depth: number,
+): { ok: true; parameter: ToolParameter } | { ok: false; error: string } {
+  if (depth > MAX_SCHEMA_DEPTH) {
+    return { ok: false, error: `MCP 参数 Schema 嵌套深度超过上限（>${MAX_SCHEMA_DEPTH}）：${name}` }
+  }
+  if (!property || typeof property !== "object") {
+    return { ok: false, error: `无效的 MCP 参数定义：${name}` }
+  }
+  if (!SUPPORTED_PARAMETER_TYPES.has(property.type as ToolParameter["type"])) {
+    return { ok: false, error: `不支持的 MCP 参数类型：${name}=${property.type}` }
+  }
+  if (
+    property.enum !== undefined &&
+    (!Array.isArray(property.enum) || property.enum.some((item) => typeof item !== "string"))
+  ) {
+    return { ok: false, error: `不支持的 MCP 枚举参数：${name}` }
+  }
+
+  let nestedProperties: Record<string, ToolParameter> | undefined
+  if (property.type === "object" && property.properties !== undefined) {
+    if (typeof property.properties !== "object" || property.properties === null) {
+      return { ok: false, error: `无效的 MCP 嵌套对象属性：${name}` }
+    }
+    const nested = convertPropertiesMap(
+      property.properties,
+      new Set(Array.isArray(property.required) ? property.required : []),
+      depth + 1,
+    )
+    if (!nested.ok) return nested
+    nestedProperties = nested.parameters
+  }
+
+  let convertedItems: ToolParameter | undefined
+  if (property.type === "array" && property.items !== undefined) {
+    if (typeof property.items !== "object" || property.items === null) {
+      return { ok: false, error: `不支持的 MCP 数组元素 Schema：${name}` }
+    }
+    const itemRes = convertProperty(`${name}[]`, property.items, undefined, depth + 1)
+    if (!itemRes.ok) return itemRes
+    convertedItems = itemRes.parameter
+  }
+
+  return {
+    ok: true,
+    parameter: {
+      type: property.type as ToolParameter["type"],
+      description: property.description ?? name,
+      ...(isRequired !== undefined ? { required: isRequired } : {}),
+      enum: property.enum,
+      ...(nestedProperties !== undefined ? { properties: nestedProperties } : {}),
+      ...(convertedItems !== undefined ? { items: convertedItems } : {}),
+    },
+  }
 }
 
 function sanitizeName(value: string): string {

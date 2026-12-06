@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest"
 import {
   createSampleGraphMcpServer,
   normalizeMcpConfig,
+  normalizeMcpJsonSchema,
   normalizeMcpServerConfig,
 } from "./config"
+import { MAX_SCHEMA_DEPTH } from "./types"
 
 describe("MCP config normalization", () => {
   it("falls back to an empty config for invalid input", () => {
@@ -183,5 +185,36 @@ describe("MCP config 逐层降级（非记录 / 坏工具 / 坏 schema）", () =
       timeoutMs: 0.5,
     })
     expect(subMillisecond?.timeoutMs).toBeUndefined()
+  })
+
+  it("A-13 & A-22: 保留 http/sse transport 与 endpoint，并支持递归 nested schema 与深度限制", () => {
+    const remote = normalizeMcpServerConfig({
+      id: "remote-1",
+      name: "Remote MCP",
+      transport: "http",
+      endpoint: "  https://mcp.example.com/v1  ",
+    })
+    expect(remote?.transport).toBe("http")
+    expect(remote?.endpoint).toBe("https://mcp.example.com/v1")
+
+    const validNested = normalizeMcpJsonSchema({
+      type: "object",
+      properties: {
+        filter: {
+          type: "object",
+          properties: {
+            tags: { type: "array", items: { type: "string", enum: ["a", "b", 123] } },
+          },
+          required: ["tags"],
+        },
+      },
+    })
+    expect(validNested?.properties?.filter.properties?.tags.items?.enum).toEqual(["a", "b"])
+
+    let deepSchema: Record<string, unknown> = { type: "string" }
+    for (let i = 0; i < MAX_SCHEMA_DEPTH + 1; i++) {
+      deepSchema = { type: "object", properties: { child: deepSchema } }
+    }
+    expect(normalizeMcpJsonSchema(deepSchema)).toBeNull()
   })
 })

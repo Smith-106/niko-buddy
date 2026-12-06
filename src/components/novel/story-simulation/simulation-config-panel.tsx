@@ -135,9 +135,9 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
 
       {/* 2. 用户思路 */}
       <section className="flex flex-col gap-3">
-        <h3 className="text-sm font-medium">{t("storySimulation.yourIdea")}</h3>
+        <h3 id="sim-idea-heading" className="text-sm font-medium">{t("storySimulation.yourIdea")}</h3>
         <Textarea
-          value={userIdea}
+          aria-labelledby="sim-idea-heading" value={userIdea}
           onChange={(e) => setUserIdea(e.target.value)}
           placeholder={t("storySimulation.yourIdeaPlaceholder")}
           rows={4}
@@ -160,7 +160,7 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
           ))}
           <span className="text-sm text-muted-foreground">{t("storySimulation.wordsCustom")}</span>
           <Input
-            type="number"
+            type="number" aria-label={t("storySimulation.wordsCustom")}
             className="w-28"
             value={targetWords}
             min={1}
@@ -213,7 +213,7 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
       {/* 6. 高级设置 */}
       <section className="flex flex-col gap-3">
         <h3 className="text-sm font-medium">{t("storySimulation.advancedSettings")}</h3>
-        <div className="flex items-center gap-2">
+        <div className="flex min-h-6 items-center gap-2">
           <input
             type="checkbox"
             id="director-enabled"
@@ -223,7 +223,7 @@ export function SimulationConfigPanel({ onStart }: SimulationConfigPanelProps) {
           />
           <label
             htmlFor="director-enabled"
-            className="cursor-pointer text-sm font-medium"
+            className="inline-flex min-h-6 cursor-pointer items-center text-sm font-medium"
           >
             {t("storySimulation.directorEnabled")}
           </label>

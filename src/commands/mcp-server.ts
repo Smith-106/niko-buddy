@@ -144,3 +144,8 @@ export async function addTrustedWorkspaceRoot(path: string): Promise<string[]> {
 export async function removeTrustedWorkspaceRoot(path: string): Promise<string[]> {
   return invoke<string[]>("trusted_workspace_roots_remove", { path })
 }
+
+/** 校验目标工作区路径是否受信任（位于受信任根目录内或其安全子目录）。 */
+export async function isWorkspaceTrusted(path: string): Promise<boolean> {
+  return invoke<boolean>("trusted_workspace_is_trusted", { path })
+}

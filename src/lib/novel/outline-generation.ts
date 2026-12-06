@@ -984,7 +984,7 @@ export async function generateOutlineFileMultiAgent(
   let disposeMcp: (() => Promise<void>) | undefined
   try {
     const effectiveMcpConfig = await loadEffectiveMcpConfig(getWikiStorePort().getState().mcpConfig, projectPath)
-    const built = await buildMcpAgentTools(effectiveMcpConfig)
+    const built = await buildMcpAgentTools(effectiveMcpConfig, { projectPath })
     disposeMcp = built.dispose
     if (built.tools.length > 0) mcpTools = built.tools
   } catch (err) {

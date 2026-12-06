@@ -137,7 +137,7 @@ function ChatMessageImpl({ message, isLastAssistant, onRegenerate, novelMode, pr
               // Niko Buddy oklch token system, inconsistent across 3 themes) with
               // primary-token opacity tiers that adapt per-theme automatically.
               <div className="basis-full rounded-md border border-primary/30 bg-primary/5 px-2 py-1.5 text-xs leading-5 text-primary">
-                这次深度生成已经完成了部分思考过程。点击“继续未完成”会基于上方已有阶段继续往后生成，通常比“重新生成”更节省 token；如果前面的思考方向本身不对，再使用“重新生成”。
+                {t("chat.deepThinkingSavedNotice")}
               </div>
             )}
             {canAcceptDraft && onSaveAsChapter && (
@@ -146,14 +146,14 @@ function ChatMessageImpl({ message, isLastAssistant, onRegenerate, novelMode, pr
                 onClick={() => onSaveAsChapter(message.content)}
                 disabled={actionBusy}
                 aria-busy={Boolean(isSaving)}
-                aria-label={isSaving ? "保存中" : "接受草稿"}
+                aria-label={isSaving ? t("chat.savingDraft") : t("chat.acceptDraft")}
                 // POLISH-09 (odyssey-ui): accept is the primary commitment \u2014
                 // solid-fill primary with Check icon, visually dominant over
                 // reject/continue so the safe/forward action is unmistakable.
                 className={`${ACTION_BUTTON_BASE} inline-flex items-center gap-1 border border-primary bg-primary font-medium text-primary-foreground elevation-1 hover:bg-primary/90 disabled:cursor-not-allowed disabled:opacity-50`}
               >
                 {isSaving ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : <Check className="h-3 w-3 shrink-0" />}
-                {isSaving ? "\u4fdd\u5b58\u4e2d" : "\u63a5\u53d7\u8349\u7a3f"}
+                {isSaving ? t("chat.savingDraft") : t("chat.acceptDraft")}
               </button>
             )}
             {canAcceptDraft && onAcceptAndContinueNext && (
@@ -163,11 +163,11 @@ function ChatMessageImpl({ message, isLastAssistant, onRegenerate, novelMode, pr
                 disabled={actionBusy}
                 aria-busy={Boolean(isSaving)}
                 className={`${ACTION_BUTTON_BASE} inline-flex items-center gap-1 border border-primary/60 bg-primary/10 font-medium text-primary hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50`}
-                title="接受当前草稿并自动发起下一章撰写"
-                aria-label="接受并撰写下一章"
+                title={t("chat.acceptAndContinueNextTitle")}
+                aria-label={t("chat.acceptAndContinueNext")}
               >
                 {isSaving ? <Loader2 className="h-3 w-3 animate-spin shrink-0" /> : <Sparkles className="h-3 w-3 shrink-0" />}
-                {"接受并撰写下一章"}
+                {t("chat.acceptAndContinueNext")}
               </button>
             )}
             {canAcceptDraft && onReviewDraft && (
@@ -188,10 +188,10 @@ function ChatMessageImpl({ message, isLastAssistant, onRegenerate, novelMode, pr
                 onClick={onDiscardDraft}
                 disabled={actionBusy}
                 aria-busy={Boolean(isDiscarding)}
-                aria-label="拒绝草稿"
+                aria-label={t("chat.rejectDraft")}
                 className={`${ACTION_BUTTON_BASE} border border-destructive/40 text-destructive hover:bg-destructive/5 disabled:cursor-not-allowed disabled:opacity-50`}
               >
-                {"拒绝草稿"}
+                {t("chat.rejectDraft")}
               </button>
             )}
             {canOperateOnDraft && onContinueNextChapter && (
@@ -199,10 +199,10 @@ function ChatMessageImpl({ message, isLastAssistant, onRegenerate, novelMode, pr
                 type="button"
                 onClick={onContinueNextChapter}
                 disabled={actionBusy}
-                aria-label="继续生成下一章"
+                aria-label={t("chat.continueNextChapter")}
                 className={`${ACTION_BUTTON_BASE} border border-border text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50`}
               >
-                继续生成下一章
+                {t("chat.continueNextChapter")}
               </button>
             )}
             {canResumeUnfinished && (
@@ -210,13 +210,13 @@ function ChatMessageImpl({ message, isLastAssistant, onRegenerate, novelMode, pr
                 type="button"
                 onClick={onContinueUnfinished}
                 disabled={actionBusy}
-                aria-label="继续未完成"
+                aria-label={t("chat.continueUnfinished")}
                 // VH-002 (odyssey-ui): amber resume button → primary token tier,
                 // consistent with the primary-tinted info banner above.
                 className={`${ACTION_BUTTON_BASE} border border-primary/40 bg-primary/10 text-primary hover:bg-primary/20 disabled:cursor-not-allowed disabled:opacity-50`}
                 title={t("chat.continueFromThought")}
               >
-                继续未完成
+                {t("chat.continueUnfinished")}
               </button>
             )}
             {(hovered || (novelMode && isLastAssistant)) && (
@@ -230,7 +230,7 @@ function ChatMessageImpl({ message, isLastAssistant, onRegenerate, novelMode, pr
                 title={t("chat.regenerate")}
                 aria-label={t("chat.regenerate")}
               >
-                <RefreshCw className="h-3 w-3 shrink-0" /> 重新生成
+                <RefreshCw className="h-3 w-3 shrink-0" /> {t("chat.regenerateShort")}
               </button>
             )}
           </div>
@@ -287,10 +287,10 @@ function CopyButton({ content }: { content: string }) {
   }, [content, scheduleReset])
 
   const label = copyState === "copied"
-    ? "已复制"
+    ? t("chat.copied")
     : copyState === "failed"
       ? t("chat.copyFailed")
-      : "复制"
+      : t("chat.copy")
 
   return (
     <button
@@ -475,6 +475,7 @@ export async function getOrFetchCitedImageInfo(
 function CitedReferencesPanel({ content, savedReferences }: { content: string; savedReferences?: CitedPage[] }) {
   const project = useWikiStore((s) => s.project)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
+  const { t } = useTranslation()
   const setFileContent = useWikiStore((s) => s.setFileContent)
   const setPendingScrollImageSrc = useWikiStore((s) => s.setPendingScrollImageSrc)
   const [expanded, setExpanded] = useState(false)
@@ -602,18 +603,18 @@ function CitedReferencesPanel({ content, savedReferences }: { content: string; s
         onClick={() => hasMore && setExpanded(!expanded)}
         aria-expanded={hasMore ? expanded : undefined}
         aria-controls={hasMore ? citedPanelId : undefined}
-        aria-label={`引用资料（${citedPages.length}）`}
+        aria-label={t("chat.citedSourcesCount", { count: citedPages.length })}
         className="flex w-full items-center gap-1.5 px-2 py-1 text-muted-foreground hover:text-foreground transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         <FileText className="h-3 w-3 shrink-0" />
-        <span className="font-medium">引用资料（{citedPages.length}）</span>
+        <span className="font-medium">{t("chat.citedSourcesCount", { count: citedPages.length })}</span>
         {hasMore && (
           expanded
             ? <ChevronDown className="h-3 w-3 shrink-0 ml-auto" />
             : <ChevronRight className="h-3 w-3 shrink-0 ml-auto" />
         )}
       </button>
-      <div id={citedPanelId} role="region" aria-label={`引用资料（${citedPages.length}）`} className="px-2 pb-1.5">
+      <div id={citedPanelId} role="region" aria-label={t("chat.citedSourcesCount", { count: citedPages.length })} className="px-2 pb-1.5">
         {visiblePages.map((page, i) => {
           const refType = getRefType(page.path)
           /* v8 ignore next */
@@ -628,11 +629,7 @@ function CitedReferencesPanel({ content, savedReferences }: { content: string; s
             // ISS-20260709-013: parallel candidate probe (index backfill保序)
             // instead of serial await-in-loop; first existing candidate wins.
             const found = await readFirstExistingCandidate(candidates)
-            if (found !== null) {
-              setSelectedFile(found.path)
-              return
-            }
-            setSelectedFile(`${pp}/${page.path}`)
+            setSelectedFile(found !== null ? found.path : `${pp}/${page.path}`)
           }
           return (
             // Outer is a div, NOT a button — we have two click
@@ -664,8 +661,8 @@ function CitedReferencesPanel({ content, savedReferences }: { content: string; s
                   type="button"
                   onClick={() => handleJumpToImageSource(info.firstUrl!, page.path)}
                   className="flex shrink-0 items-center gap-0.5 rounded px-1 py-0.5 text-xs text-primary hover:bg-primary/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"
-                  title={`打开第一张图片所在原始文档（本页共 ${info.count} 张图片）`}
-                  aria-label={`打开第一张图片所在原始文档（本页共 ${info.count} 张图片）`}
+                  title={t("chat.openFirstImageSource", { count: info.count })}
+                  aria-label={t("chat.openFirstImageSource", { count: info.count })}
                 >
                   <ImageIcon className="h-3 w-3 shrink-0" />
                   {info.count}
@@ -687,10 +684,10 @@ function CitedReferencesPanel({ content, savedReferences }: { content: string; s
           <button
             type="button"
             onClick={() => setExpanded(true)}
-            aria-label={`展开其余 ${citedPages.length - MAX_COLLAPSED} 条引用`}
+            aria-label={t("chat.expandMoreReferences", { count: citedPages.length - MAX_COLLAPSED })}
             className="w-full text-center text-xs text-muted-foreground hover:text-primary pt-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            +{citedPages.length - MAX_COLLAPSED} 条更多引用...
+            {t("chat.moreReferencesShort", { count: citedPages.length - MAX_COLLAPSED })}
           </button>
         )}
       </div>
@@ -890,7 +887,7 @@ const MarkdownContent = memo(function MarkdownContent({ content }: { content: st
           fallback={
             <div className="whitespace-pre-wrap break-words text-xs">
               <p className="mb-1 font-medium text-destructive">
-                {t("errorBoundary.title", { defaultValue: "Render failed, showing raw text / 内容渲染失败，已显示原文" })}
+                {t("errorBoundary.title")}
               </p>
               <pre className="whitespace-pre-wrap break-words">{processed}</pre>
             </div>
@@ -1006,7 +1003,7 @@ function WorkflowBlock({ content }: { content: string }) {
       <div className="flex w-full items-center gap-1.5 px-2.5 py-1.5 text-xs text-muted-foreground">
         <span className="text-sm">📋</span>
         <span className="font-medium">{t("chat.workflowStage")}</span>
-        <span className="text-xs tabular-nums">{paragraphs.length} 个阶段</span>
+        <span className="text-xs tabular-nums">{t("chat.workflowStagesCount", { count: paragraphs.length })}</span>
       </div>
       <div className="max-h-72 overflow-y-auto border-t border-border px-2.5 py-2 pr-1 text-xs text-foreground/90 whitespace-pre-wrap break-words leading-relaxed">
         {paragraphs.map((p, i) => (
@@ -1081,7 +1078,7 @@ function WikiLink({ pageName, children }: { pageName: string; children: React.Re
 
   if (exists === false) {
     return (
-      <span className="inline text-muted-foreground" title={t("chat.pageNotFound", { defaultValue: "页面不存在: {{name}}", name: pageName })}>
+      <span className="inline text-muted-foreground" title={t("chat.pageNotFound", { name: pageName })}>
         {children}
       </span>
     )

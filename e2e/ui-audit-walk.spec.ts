@@ -6,14 +6,15 @@
  *
  * 与 ui-walkthrough.spec.ts 的分工：
  * - ui-walkthrough 断言「导航可达 + 无 console error」；
- * - 本 spec 额外采集可用性度量（可点击密度 / 小目标 / 图标无标签 / 视图正文长度 / 导航层级），
- *   并把逐视图截图落到 `.workflow/ui-audit-20261016/shots/<label>/`，供改造前后对比。
+ * - 本 spec 额外采集可用性度量（可点击密度 / 小目标 / 无障碍命名 / 视图正文长度 / 导航层级），
+ *   并把逐视图截图落到 `test-results/ui-audit-walk/<label>/`。
  *
  * 环境变量 `UI_AUDIT_LABEL`（默认 "before"）决定截图目录后缀，例如：
  *   UI_AUDIT_LABEL=after npx playwright test e2e/ui-audit-walk.spec.ts
  */
 import { test, expect } from "@playwright/test"
 import { expandNavGroups } from "./nav"
+import { evaluateScopeA11yInBrowser } from "./a11y-audit"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 import fs from "node:fs"
 import path from "node:path"
@@ -21,7 +22,7 @@ import { fileURLToPath } from "node:url"
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const LABEL = process.env.UI_AUDIT_LABEL ?? "before"
-const SHOT_DIR = path.resolve(HERE, "..", "..", ".workflow", "ui-audit-20261016", "shots", LABEL)
+const SHOT_DIR = path.resolve(HERE, "..", "test-results", "ui-audit-walk", LABEL)
 
 const SIDEBAR_VIEWS = [
   "workbench",
@@ -50,6 +51,10 @@ interface ViewMetrics {
   clickableCount: number
   smallTargetCount: number
   iconOnlyWithoutLabel: number
+  smallTargetDetails: string[]
+  unnamedDetails: string[]
+  iconOnlyDetails: string[]
+  orphanLabelDetails: string[]
   minFontSizePx: number
   maxNestingDepth: number
   headings: string[]
@@ -57,26 +62,10 @@ interface ViewMetrics {
 
 /** 内容区 = #root 内除左侧导航栏（[data-view] 的最近公共容器）外的可滚动主区。 */
 async function measureView(page: import("@playwright/test").Page, view: string): Promise<ViewMetrics> {
-  return page.evaluate((viewName) => {
+  const a11y = await page.evaluate(evaluateScopeA11yInBrowser, "view-content" as const)
+  const layout = await page.evaluate(() => {
     const root = document.querySelector("#root")
-    const nav = document.querySelector('[data-view="wiki"]')?.closest("div")
-    const navRail = nav?.parentElement ?? null
     const scope = root ?? document.body
-    const controls = Array.from(scope.querySelectorAll<HTMLElement>("button, a[href], [role=button], input, select, textarea"))
-      .filter((el) => {
-        if (navRail && navRail.contains(el)) return false
-        const rect = el.getBoundingClientRect()
-        return rect.width > 0 && rect.height > 0 && el.offsetParent !== null
-      })
-    const smallTargets = controls.filter((el) => {
-      const rect = el.getBoundingClientRect()
-      return rect.width < 24 || rect.height < 24
-    })
-    const iconOnlyWithoutLabel = controls.filter((el) => {
-      const text = (el.textContent ?? "").trim()
-      if (text.length > 0) return false
-      return !el.getAttribute("aria-label") && !el.getAttribute("title")
-    })
     const fontSizes = Array.from(scope.querySelectorAll<HTMLElement>("*"))
       .map((el) => parseFloat(getComputedStyle(el).fontSize))
       .filter((n) => Number.isFinite(n) && n > 0)
@@ -93,16 +82,23 @@ async function measureView(page: import("@playwright/test").Page, view: string):
       .slice(0, 12)
     const contentText = (document.querySelector("main") ?? scope).textContent ?? ""
     return {
-      view: viewName,
       contentTextLength: contentText.trim().length,
-      clickableCount: controls.length,
-      smallTargetCount: smallTargets.length,
-      iconOnlyWithoutLabel: iconOnlyWithoutLabel.length,
       minFontSizePx: fontSizes.length ? Math.min(...fontSizes) : 0,
       maxNestingDepth: maxDepth,
       headings,
     }
-  }, view)
+  })
+  return {
+    view,
+    ...layout,
+    clickableCount: a11y.controls,
+    smallTargetCount: a11y.small.length,
+    iconOnlyWithoutLabel: a11y.iconOnlyWithoutLabel.length,
+    smallTargetDetails: a11y.small,
+    unnamedDetails: a11y.unnamed,
+    iconOnlyDetails: a11y.iconOnlyWithoutLabel,
+    orphanLabelDetails: a11y.orphanLabels,
+  }
 }
 
 test.describe("UI 审计走查", () => {
@@ -197,5 +193,13 @@ test.describe("UI 审计走查", () => {
     // 每个视图都必须渲染出可见内容（空屏 = 可用性缺陷）
     const empty = metrics.filter((m) => m.contentTextLength < 40)
     expect(empty.map((m) => m.view), "空视图（无可见正文）").toEqual([])
+    const smallOffenders = metrics.flatMap((m) => m.smallTargetDetails.map((d) => `${m.view}:${d}`))
+    const unnamedOffenders = metrics.flatMap((m) => m.unnamedDetails.map((d) => `${m.view}:${d}`))
+    const iconOffenders = metrics.flatMap((m) => m.iconOnlyDetails.map((d) => `${m.view}:${d}`))
+    const orphanOffenders = metrics.flatMap((m) => m.orphanLabelDetails.map((d) => `${m.view}:${d}`))
+    expect(smallOffenders, "small touch targets (<24x24)").toEqual([])
+    expect(unnamedOffenders, "unnamed interactive controls").toEqual([])
+    expect(iconOffenders, "icon-only controls without accessible name").toEqual([])
+    expect(orphanOffenders, "orphan <label> elements").toEqual([])
   })
 })

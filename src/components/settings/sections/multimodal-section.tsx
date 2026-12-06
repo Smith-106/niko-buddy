@@ -39,7 +39,7 @@ function PillSwitch({
       role="switch"
       aria-checked={checked}
       aria-label={label}
-      className="ml-3 flex shrink-0 items-center gap-2"
+      className="ml-3 flex min-h-6 shrink-0 items-center gap-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
     >
       {showTextState && (
         <span
@@ -53,13 +53,13 @@ function PillSwitch({
         </span>
       )}
       <span
-        className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+        className={`relative inline-flex h-6 w-11 items-center rounded-full border-2 border-transparent transition-colors ${
           checked ? "bg-primary" : "bg-muted"
         }`}
       >
         <span
-          className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-            checked ? "translate-x-4.5" : "translate-x-0.5"
+          className={`inline-block h-5 w-5 rounded-full bg-white transition-transform ${
+            checked ? "translate-x-5" : "translate-x-0"
           }`}
         />
       </span>
@@ -128,25 +128,14 @@ export function MultimodalSection({ draft, setDraft }: Props) {
                 )}
               </div>
             </div>
-            <button
-              type="button"
-              onClick={() => setDraft("multimodalUseMainLlm", !draft.multimodalUseMainLlm)}
-              role="switch"
-              aria-checked={draft.multimodalUseMainLlm}
-              aria-label={t(
+            <PillSwitch
+              checked={draft.multimodalUseMainLlm}
+              onChange={() => setDraft("multimodalUseMainLlm", !draft.multimodalUseMainLlm)}
+              label={t(
                 "settings.sections.multimodal.useMainLabel",
                 "Use main LLM for captions",
               )}
-              className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors ${
-                draft.multimodalUseMainLlm ? "bg-primary" : "bg-muted"
-              }`}
-            >
-              <span
-                className={`inline-block h-3.5 w-3.5 rounded-full bg-white transition-transform ${
-                  draft.multimodalUseMainLlm ? "translate-x-4.5" : "translate-x-0.5"
-                }`}
-              />
-            </button>
+            />
           </div>
 
           {!draft.multimodalUseMainLlm && (

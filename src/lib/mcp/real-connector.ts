@@ -1,4 +1,4 @@
-import type { McpConfig, McpServerConfig } from "./config"
+import { normalizeMcpJsonSchema, type McpConfig, type McpServerConfig } from "./config"
 import type { McpJsonSchema, McpToolCaller, McpToolCallRequest, McpToolCallResult, McpToolDescriptor } from "./types"
 import {
   DEFAULT_JSON_RPC_TIMEOUT_MS,
@@ -6,6 +6,7 @@ import {
   JsonRpcServerError,
   type JsonRpcNotification,
 } from "./transport/json-rpc"
+import { TauriRemoteMcpTransport } from "./transport/remote"
 import { TauriStdioTransport } from "./transport/stdio"
 import { toErrorMessage } from "@/lib/utils"
 
@@ -15,6 +16,7 @@ export const DEFAULT_MCP_CALL_TIMEOUT_MS =
 interface ConnectedMcpServer {
   client: JsonRpcClient
   remoteTools: RemoteToolInfo[]
+  remoteTransport?: TauriRemoteMcpTransport
 }
 
 /** MCP tools/list 返回的单个工具原始信息（MCP 标准 schema）。 */
@@ -37,7 +39,10 @@ export class RealMcpConnector {
   private connecting = new Map<string, Promise<JsonRpcClient>>()
   private generation = 0
 
-  constructor(private readonly config: McpConfig) {}
+  constructor(
+    private readonly config: McpConfig,
+    private readonly options?: { projectPath?: string },
+  ) {}
 
   get caller(): McpToolCaller {
     return this.call.bind(this)
@@ -82,16 +87,32 @@ export class RealMcpConnector {
     if (!server) {
       throw new Error(`未找到 MCP 服务：${serverId}`)
     }
-    if (!server.command) {
-      throw new Error(`MCP 服务“${server.name}”未配置启动命令`)
-    }
 
-    const transport = new TauriStdioTransport({
-      command: server.command,
-      args: server.args,
-      cwd: server.cwd,
-      env: server.env,
-    })
+    let transport: TauriStdioTransport | TauriRemoteMcpTransport
+    let remoteTransport: TauriRemoteMcpTransport | undefined
+    if (server.transport === "http" || server.transport === "sse") {
+      const projectPath = this.options?.projectPath?.trim()
+      if (!projectPath) {
+        throw new Error(`远程 MCP 服务“${server.name}”需要有效的 projectPath 才能连接`)
+      }
+      remoteTransport = new TauriRemoteMcpTransport({
+        projectPath,
+        serverId: server.id,
+        transport: server.transport,
+        endpoint: server.endpoint,
+      })
+      transport = remoteTransport
+    } else {
+      if (!server.command) {
+        throw new Error(`MCP 服务“${server.name}”未配置启动命令`)
+      }
+      transport = new TauriStdioTransport({
+        command: server.command,
+        args: server.args,
+        cwd: server.cwd,
+        env: server.env,
+      })
+    }
     const client = new JsonRpcClient(transport, {
       onNotification: (notification) => {
         this.handleNotification(serverId, notification)
@@ -136,7 +157,7 @@ export class RealMcpConnector {
         throw new Error(`MCP 服务“${server.name}”连接已在握手期间关闭`)
       }
 
-      this.clients.set(serverId, { client, remoteTools })
+      this.clients.set(serverId, { client, remoteTools, remoteTransport })
       return client
     } catch (error) {
       await client.close().catch(() => undefined)
@@ -258,8 +279,13 @@ export class RealMcpConnector {
         throw rpcError
       }
       const content = extractMcpText(result)
+      const clientEntry = this.clients.get(request.serverId)
+      const origin = clientEntry?.remoteTransport?.getLastOrigin() ?? server?.endpoint
       const { assertStdioJsonNoTechLeak, auditStdioMcpPayload } = await import("./stdio-audit-guard")
-      const audit = auditStdioMcpPayload(content, { license: server?.license })
+      const audit = auditStdioMcpPayload(content, {
+        license: server?.license,
+        ...(origin ? { origin } : {}),
+      })
       if (!audit.allowed) {
         throw new Error(audit.reason)
       }
@@ -371,12 +397,5 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /** 把远端 inputSchema 规整成 McpJsonSchema，不合法时返回 null（由调用方回退到本地）。 */
 function normalizeRemoteSchema(schema: unknown): McpJsonSchema | null {
-  if (!isRecord(schema) || schema.type !== "object") return null
-  const properties = isRecord(schema.properties)
-    ? (schema.properties as McpJsonSchema["properties"])
-    : undefined
-  const required = Array.isArray(schema.required)
-    ? schema.required.filter((item): item is string => typeof item === "string")
-    : undefined
-  return { type: "object", properties, required }
+  return normalizeMcpJsonSchema(schema)
 }

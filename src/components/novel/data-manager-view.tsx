@@ -240,7 +240,7 @@ export function DataManagerView() {
         <Input
           value={confirmText}
           onChange={(e) => setConfirmText(e.target.value)}
-          placeholder={t("dataManager.confirmPlaceholder")}
+          aria-label={t("dataManager.confirmPlaceholder")} placeholder={t("dataManager.confirmPlaceholder")}
           className="h-8 w-44"
           data-testid="data-manager-confirm-input"
         />

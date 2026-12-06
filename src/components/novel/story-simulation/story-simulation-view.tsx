@@ -1,6 +1,7 @@
 import { useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
+import i18n from "@/i18n";
 
 import { useWikiStore, type LlmConfig } from "@/stores/wiki-store";
 import { useStorySimulationStore, type SavedSimulationResult } from "@/stores/story-simulation-store";
@@ -63,7 +64,11 @@ export function pickConflictEvents(events: TimelineEvent[]): TimelineEvent[] {
 export function buildConflictDraft(events: TimelineEvent[], frameworkId: string): StoryDraft {
   const picked = pickConflictEvents(events).slice(0, 20);
   const chapters = picked.map((ev) => ({
-    title: `${ev.actorName || "旁白"} · 节点${ev.nodeIndex + 1}第${ev.round}轮`,
+    title: i18n.t("storySimulation.conflictDraftTitle", {
+      actor: ev.actorName || i18n.t("storySimulation.narrator"),
+      node: ev.nodeIndex + 1,
+      round: ev.round,
+    }),
     content: ev.content,
     correspondingNode: ev.nodeIndex,
     rawContent: ev.content,
@@ -82,6 +87,7 @@ export { branchProbabilityWidth, scoreBarWidth } from "./simulation-phase-views"
 
 interface PartialSaveParams {
   partialReason: string;
+  status?: "cancelled" | "partial";
   projectPath: string | undefined;
   currentFramework: StoryFramework | null;
   mode: SimulationMode;
@@ -175,7 +181,7 @@ async function savePartialSimulationResult(params: PartialSaveParams): Promise<v
       mode: params.mode,
       characterAnalyses: [],
       branches: [],
-      recommendation: `推演未完成：${partialReason}。可在历史推演结果中查看已生成内容，并继续推演。`,
+      recommendation: params.t("storySimulation.partialRecommendation", { reason: partialReason }),
       createdAt: new Date().toISOString(),
     },
     undefined,
@@ -184,7 +190,7 @@ async function savePartialSimulationResult(params: PartialSaveParams): Promise<v
     state.currentRumors,
     state.debugTraces,
     {
-      status: partialReason.includes("取消") ? "cancelled" : "partial",
+      status: params.status ?? "partial",
       partialReason,
       resume,
     },
@@ -278,7 +284,8 @@ async function runConfirmSimulationFlow(params: ConfirmSimulationFlowParams): Pr
   const resumeSnapshot = params.resumeSnapshotRef.current;
   const ac = initConfirmAbortAndState(params);
   const partialSaveParams: PartialSaveParams = {
-    partialReason: "用户取消推演",
+    partialReason: t("storySimulation.cancelledPartialReason"),
+    status: "cancelled",
     projectPath,
     currentFramework,
     mode: params.mode,
@@ -383,10 +390,10 @@ async function runConfirmSimulationFlow(params: ConfirmSimulationFlowParams): Pr
       snapshotState: params.lastSimulationStateRef.current,
       agents: params.lastAgentsRef.current,
       extraOptions: params.degradedRef.current
-        ? { status: "degraded", partialReason: "连续 3 次 Agent 决策失败（可能为离线或 API 错误），推演结果仅含系统事件" }
+        ? { status: "degraded", partialReason: t("storySimulation.degradedPartialReason") }
         : undefined,
       setSavedResults: params.setSavedResults,
-      errorLogLabel: "保存推演结果失败:",
+      errorLogLabel: t("storySimulation.saveResultFailedLog"),
     });
     if (params.degradedRef.current) {
       params.setTransientInfoMessage(t("storySimulation.degradedInfo"), 8000);

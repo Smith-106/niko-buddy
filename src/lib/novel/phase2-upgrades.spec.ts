@@ -37,6 +37,14 @@ vi.mock("@tauri-apps/api/path", () => ({
   join: vi.fn(async (...parts: string[]) => parts.join("/")),
 }))
 
+vi.mock("@/commands/mcp-server", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/commands/mcp-server")>()
+  return {
+    ...actual,
+    isWorkspaceTrusted: vi.fn(async () => true),
+  }
+})
+
 vi.mock("@/commands/fs", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/commands/fs")>()
   return {

@@ -368,8 +368,7 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
           <div className="relative flex-1">
             <Search className="absolute left-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
             <input
-              type="text"
-              value={query}
+              type="text" value={query}
               onChange={(e) => setQuery(e.target.value)}
               onKeyDown={(e) => {
                 if (isImeComposing(e)) return
@@ -382,7 +381,7 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
                   }
                 }
               }}
-              placeholder={t(novelMode ? "novel.search.placeholder" : "search.placeholder")}
+              aria-label={t(novelMode ? "novel.search.placeholder" : "search.placeholder")} placeholder={t(novelMode ? "novel.search.placeholder" : "search.placeholder")}
               autoFocus
               className="w-full rounded-md border bg-background py-2 pl-9 pr-8 text-sm placeholder:text-muted-foreground focus:outline-none focus:ring-2 focus:ring-ring"
             />
@@ -392,7 +391,7 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
                 onClick={() => setQuery("")}
                 title={t("common.clear", { defaultValue: "清空" })}
                 aria-label={t("common.clear", { defaultValue: "清空" })}
-                className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="absolute right-1.5 top-1/2 inline-flex min-h-6 min-w-6 -translate-y-1/2 items-center justify-center rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -425,7 +424,7 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
                   key={optKey}
                   type="button"
                   onClick={() => toggleSearchOpt(optKey)}
-                  className={`rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors ${
+                  className={`inline-flex min-h-6 items-center rounded-full px-2.5 py-0.5 text-xs font-medium transition-colors ${
                     active
                       ? "bg-primary/10 text-primary ring-1 ring-primary/30"
                       : "bg-muted text-muted-foreground hover:bg-muted/80"
@@ -454,6 +453,7 @@ export function SearchView({ onClose, onOpenFile }: SearchViewProps) {
         <div className="flex flex-1 flex-col items-center justify-center gap-2 p-8 text-center text-sm text-muted-foreground">
           <Search className="h-8 w-8 text-muted-foreground" />
           <p>{t("search.pressEnter")}</p>
+          <p className="max-w-md text-xs text-muted-foreground">{t(novelMode ? "novel.search.emptyHint" : "search.emptyHint")}</p>
         </div>
       ) : results.length === 0 ? (
         <div className="flex-1 p-4 text-center text-sm text-muted-foreground">

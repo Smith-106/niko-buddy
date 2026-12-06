@@ -1278,6 +1278,43 @@ describe("HttpTimeoutControls 超时三档", () => {
   })
 })
 
+describe("LlmProviderSection — ClaudeCliFailoverCard (W10)", () => {
+  it("默认关闭并显示未开启状态；点击后调用 setLlmConfig({ claudeCliFailoverEnabled: true }) 并落盘", async () => {
+    render(<LlmProviderSection />)
+    const card = screen.getByTestId("claude-cli-failover-card")
+    const sw = within(card).getByRole("switch")
+    expect(sw).toHaveAttribute("aria-checked", "false")
+    expect(card.textContent).toContain("已关闭")
+
+    fireEvent.click(sw)
+    await waitFor(() =>
+      expect(mocks.state.setLlmConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ claudeCliFailoverEnabled: true }),
+      ),
+    )
+    await waitFor(() =>
+      expect(mocks.store.set).toHaveBeenCalledWith(
+        "llmConfig",
+        expect.objectContaining({ claudeCliFailoverEnabled: true }),
+      ),
+    )
+  })
+
+  it("已开启时显示已开启文案，再次点击关闭 claudeCliFailoverEnabled", () => {
+    mocks.state.llmConfig = { ...mocks.state.llmConfig, claudeCliFailoverEnabled: true }
+    render(<LlmProviderSection />)
+    const card = screen.getByTestId("claude-cli-failover-card")
+    const sw = within(card).getByRole("switch")
+    expect(sw).toHaveAttribute("aria-checked", "true")
+    expect(card.textContent).toContain("已开启")
+
+    fireEvent.click(sw)
+    expect(mocks.state.setLlmConfig).toHaveBeenCalledWith(
+      expect.objectContaining({ claudeCliFailoverEnabled: false }),
+    )
+  })
+})
+
 describe("LlmProviderSection Antigravity 合规迁移引导", () => {
   it("检测到旧版 antigravity-cli 配置时展示迁移横幅并彻底清除旧模型引用", async () => {
     mocks.state.activePresetId = "antigravity-cli"

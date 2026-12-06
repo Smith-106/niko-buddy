@@ -446,8 +446,8 @@ export function UnifiedSkillLibrarySidebarPanel() {
       <div className="shrink-0 border-b px-3 py-2">
         <input
           data-testid="unified-skill-search-input"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
+          value={query} onChange={(event) => setQuery(event.target.value)}
+          aria-label={t("skillLibrary.searchPlaceholder")}
           placeholder={t("skillLibrary.searchPlaceholder")}
           className="w-full rounded-md border bg-background px-2 py-1.5 text-sm outline-none focus:ring-2 focus:ring-ring"
         />

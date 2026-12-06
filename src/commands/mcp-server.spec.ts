@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import {
   addTrustedWorkspaceRoot,
   getTrustedWorkspaceRoots,
+  isWorkspaceTrusted,
   removeTrustedWorkspaceRoot,
 } from "./mcp-server"
 
@@ -48,6 +49,20 @@ describe("trusted workspace roots IPC wrappers", () => {
     })
   })
 
+  it("isWorkspaceTrusted 透传 path 给 trusted_workspace_is_trusted 并返回布尔值", async () => {
+    mocks.invoke.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
+
+    await expect(isWorkspaceTrusted("C:\\Work\\Novels\\Book1")).resolves.toBe(true)
+    await expect(isWorkspaceTrusted("C:\\Untrusted")).resolves.toBe(false)
+    expect(mocks.invoke).toHaveBeenCalledTimes(2)
+    expect(mocks.invoke).toHaveBeenNthCalledWith(1, "trusted_workspace_is_trusted", {
+      path: "C:\\Work\\Novels\\Book1",
+    })
+    expect(mocks.invoke).toHaveBeenNthCalledWith(2, "trusted_workspace_is_trusted", {
+      path: "C:\\Untrusted",
+    })
+  })
+
   it("Rust 返回错误时原样向上透传（不吞错）", async () => {
     const err = new Error("Refusing filesystem root as trusted workspace")
     mocks.invoke.mockRejectedValue(err)
@@ -55,5 +70,6 @@ describe("trusted workspace roots IPC wrappers", () => {
     await expect(getTrustedWorkspaceRoots()).rejects.toBe(err)
     await expect(addTrustedWorkspaceRoot("C:\\")).rejects.toBe(err)
     await expect(removeTrustedWorkspaceRoot("")).rejects.toBe(err)
+    await expect(isWorkspaceTrusted("C:\\Work\\Novels")).rejects.toBe(err)
   })
 })

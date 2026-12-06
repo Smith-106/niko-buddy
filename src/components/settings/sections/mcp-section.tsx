@@ -14,6 +14,7 @@ import {
   normalizeMcpServerConfig,
   type McpConfig,
   type McpServerConfig,
+  type McpTransport,
   DEFAULT_MCP_CONFIG,
 } from "@/lib/mcp/config"
 import { buildMcpRuntime } from "@/lib/mcp/runtime"
@@ -312,7 +313,7 @@ export function McpSection() {
       }))
       return
     }
-    if (!server.command?.trim()) {
+    if (server.transport === "stdio" && !server.command?.trim()) {
       testReqIdsRef.current[server.id] = (testReqIdsRef.current[server.id] ?? 0) + 1
       setTestStates((prev) => ({
         ...prev,
@@ -326,7 +327,7 @@ export function McpSection() {
       ...prev,
       [server.id]: { loading: true, status: null, toolCount: 0, message: "" },
     }))
-    const connector = new RealMcpConnector({ servers: [server] })
+    const connector = new RealMcpConnector({ servers: [server] }, { projectPath })
     try {
       const result = await connector.testConnection(server.id)
       if (!mountedRef.current || testReqIdsRef.current[server.id] !== reqId) return
@@ -491,14 +492,11 @@ export function McpSection() {
                   aria-describedby={`${fid}-transport-hint`}
                   className="w-full rounded-md border bg-background px-3 py-2 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                   value={server.transport}
-                  onChange={(event) =>
-                    updateServer(server.id, { transport: event.target.value as "stdio" | "sse" })
-                  }
+                  onChange={(event) => updateServer(server.id, { transport: event.target.value as McpTransport })}
                 >
                   <option value="stdio">{t("settings.sections.mcp.transportStdio")}</option>
-                  <option value="sse" disabled>
-                    {t("settings.sections.mcp.transportSse")}（{t("settings.sections.mcp.transportReserved")}）
-                  </option>
+                  <option value="http">{t("settings.sections.mcp.transportHttp")}</option>
+                  <option value="sse">{t("settings.sections.mcp.transportSse")}</option>
                 </select>
                 <p id={`${fid}-transport-hint`} className="text-xs text-muted-foreground">{t("settings.sections.mcp.transportHint")}</p>
               </div>
@@ -507,21 +505,14 @@ export function McpSection() {
                 fid={fid}
                 index={index}
                 license={server.license}
-                transport={server.transport}
                 onLicenseChange={(license) => updateServer(server.id, { license })}
               />
 
-              <div className="mt-3 space-y-1.5">
-                <Label htmlFor={`${fid}-command`}>{t("settings.sections.mcp.startup")}</Label>
-                <Input
-                  id={`${fid}-command`}
-                  aria-describedby={`${fid}-command-hint`}
-                  value={server.command ?? ""}
-                  onChange={(event) => updateServer(server.id, { command: event.target.value || undefined })}
-                  placeholder={t("settings.sections.mcp.startupPlaceholder")}
-                />
-                <p id={`${fid}-command-hint`} className="text-xs text-muted-foreground">{t("settings.sections.mcp.startupHint")}</p>
-              </div>
+              <McpServerConnectionField
+                fid={fid}
+                server={server}
+                onUpdate={(patch) => updateServer(server.id, patch)}
+              />
 
               <div className="mt-3 space-y-1.5">
                 <Label htmlFor={`${fid}-args`}>{t("settings.sections.mcp.startupArgs")}</Label>
@@ -678,11 +669,10 @@ function McpServerLicenseField(props: {
   fid: string
   index: number
   license?: string
-  transport: McpServerConfig["transport"]
   onLicenseChange: (license: string | undefined) => void
 }) {
   const { t } = useTranslation()
-  const { fid, index, license, transport, onLicenseChange } = props
+  const { fid, index, license, onLicenseChange } = props
   return (
     <div className="mt-3 space-y-1.5">
       <Label htmlFor={`${fid}-license`}>{t("settings.sections.mcp.license")}</Label>
@@ -704,7 +694,7 @@ function McpServerLicenseField(props: {
       <p id={`${fid}-license-hint`} className="text-xs text-muted-foreground">
         {t("settings.sections.mcp.licenseHint")}
       </p>
-      {transport === "stdio" && !license ? (
+      {!license ? (
         <p
           data-testid={`mcp-license-warning-${index}`}
           className="flex items-start gap-1.5 text-xs text-warning-foreground"
@@ -749,6 +739,47 @@ function McpServerCwdEnvFields(props: {
         />
         {envError ? <p className="text-xs text-destructive">{envError}</p> : null}
       </div>
+    </div>
+  )
+}
+
+function McpServerConnectionField(props: {
+  fid: string
+  server: McpServerConfig
+  onUpdate: (patch: Partial<McpServerConfig>) => void
+}) {
+  const { fid, server, onUpdate } = props
+  const { t } = useTranslation()
+  if (server.transport === "http" || server.transport === "sse") {
+    return (
+      <div className="mt-3 space-y-1.5">
+        <Label htmlFor={`${fid}-endpoint`}>{t("settings.sections.mcp.endpoint")}</Label>
+        <Input
+          id={`${fid}-endpoint`}
+          aria-describedby={`${fid}-endpoint-hint`}
+          value={server.endpoint ?? ""}
+          onChange={(event) => onUpdate({ endpoint: event.target.value.trim() || undefined })}
+          placeholder={t("settings.sections.mcp.endpointPlaceholder")}
+        />
+        <p id={`${fid}-endpoint-hint`} className="text-xs text-muted-foreground">
+          {t("settings.sections.mcp.endpointHint")}
+        </p>
+      </div>
+    )
+  }
+  return (
+    <div className="mt-3 space-y-1.5">
+      <Label htmlFor={`${fid}-command`}>{t("settings.sections.mcp.startup")}</Label>
+      <Input
+        id={`${fid}-command`}
+        aria-describedby={`${fid}-command-hint`}
+        value={server.command ?? ""}
+        onChange={(event) => onUpdate({ command: event.target.value || undefined })}
+        placeholder={t("settings.sections.mcp.startupPlaceholder")}
+      />
+      <p id={`${fid}-command-hint`} className="text-xs text-muted-foreground">
+        {t("settings.sections.mcp.startupHint")}
+      </p>
     </div>
   )
 }
