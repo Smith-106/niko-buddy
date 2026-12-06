@@ -17,6 +17,12 @@ vi.mock("@/lib/novel/wiki-fts-native", () => {
       if ((prop === "upsertWikiFtsNative" || prop === "deleteWikiFtsNative") && mocks.failImport) {
         throw new Error("module unavailable")
       }
+      if (
+        (prop === "upsertWikiFtsNative" || prop === "deleteWikiFtsNative") &&
+        (mocks as { missingHandler?: boolean }).missingHandler
+      ) {
+        return "not-a-function"
+      }
       return (t as Record<string, unknown>)[prop as string]
     },
   })
@@ -222,5 +228,48 @@ describe("W7-3: wiki-fts-sync 失败队列与补偿重试", () => {
     expect(failures.some((f) => f.filePath === "/p-cap/file-0.md")).toBe(false)
     expect(failures.some((f) => f.filePath === "/p-cap/file-204.md")).toBe(true)
     expect(statsAfter.evictedCount - statsBefore.evictedCount).toBe(5)
+  })
+})
+
+describe("wiki-fts-sync 处理器校验与按项目清理边界", () => {
+  it("原生处理器不是函数时记录失败并告警", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const { syncWikiFtsAfterWrite, clearWikiFtsSyncFailures } = await import("./wiki-fts-sync")
+    clearWikiFtsSyncFailures("/p-handler")
+    ;(mocks as { missingHandler?: boolean }).missingHandler = true
+    try {
+      await syncWikiFtsAfterWrite("/p-handler", ["/p-handler/a.md"])
+      const recorded = getWikiFtsSyncFailures("/p-handler")
+      expect(recorded).toHaveLength(1)
+      expect(recorded[0].error).toContain("handler unavailable")
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      ;(mocks as { missingHandler?: boolean }).missingHandler = false
+      clearWikiFtsSyncFailures("/p-handler")
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("clearWikiFtsSyncFailures 支持按项目选择性清理与全量清空", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const { syncWikiFtsAfterWrite, clearWikiFtsSyncFailures } = await import("./wiki-fts-sync")
+    clearWikiFtsSyncFailures()
+    mocks.upsertWikiFtsNative.mockRejectedValue(new Error("io fail"))
+    try {
+      await syncWikiFtsAfterWrite("/projA", ["/projA/a.md"])
+      await syncWikiFtsAfterWrite("/projB", ["/projB/b.md"])
+      expect(getWikiFtsSyncFailures("/projA")).toHaveLength(1)
+      expect(getWikiFtsSyncFailures("/projB")).toHaveLength(1)
+
+      expect(clearWikiFtsSyncFailures("/projA/")).toBe(1)
+      expect(getWikiFtsSyncFailures("/projA")).toHaveLength(0)
+      expect(getWikiFtsSyncFailures("/projB")).toHaveLength(1)
+
+      expect(clearWikiFtsSyncFailures()).toBe(1)
+      expect(getWikiFtsSyncFailures()).toHaveLength(0)
+    } finally {
+      clearWikiFtsSyncFailures()
+      warnSpy.mockRestore()
+    }
   })
 })

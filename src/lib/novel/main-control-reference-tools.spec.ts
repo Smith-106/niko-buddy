@@ -300,3 +300,184 @@ describe("main-control-reference-tools", () => {
     expect(noPackOut.hits).toEqual([])
   })
 })
+
+describe("main-control-reference-tools 边界与默认路径覆盖", () => {
+  it("defaultPackPath 非法字符/路径穿越/非 sqlite 扩展均被 K-11 拦截", async () => {
+    const badPaths = [
+      "bad\u0001path.sqlite",
+      "../secret.sqlite",
+      "E:/Book/not-a-db.txt",
+    ]
+    for (const badPath of badPaths) {
+      const tools = createMainControlReferenceTools("E:/Book", { defaultPackPath: badPath })
+      const inspectOut = (await byName(tools, "inspect_reference_pack").execute!({})) as string
+      const searchOut = (await byName(tools, "search_reference_pack").execute!({ query: "唐诗" })) as string
+      expect(inspectOut).toContain("参数不合法")
+      expect(searchOut).toContain("参数不合法")
+    }
+  })
+
+  it("resolvePackPath 抛出 K-11 与普通错误时分别拦截或温和降级", async () => {
+    const k11Tools = createMainControlReferenceTools("E:/Book", {
+      resolvePackPath: vi.fn().mockRejectedValue(new Error("K-11 安全拦截: forbid")),
+    })
+    const k11Inspect = (await byName(k11Tools, "inspect_reference_pack").execute!({})) as string
+    const k11Search = (await byName(k11Tools, "search_reference_pack").execute!({ query: "唐诗" })) as string
+    expect(k11Inspect).toContain("K-11 安全拦截")
+    expect(k11Search).toContain("K-11 安全拦截")
+
+    const errTools = createMainControlReferenceTools("E:/Book", {
+      resolvePackPath: vi.fn().mockRejectedValue(new Error("disk disconnected")),
+    })
+    const errInspect = JSON.parse((await byName(errTools, "inspect_reference_pack").execute!({})) as string)
+    const errSearch = JSON.parse((await byName(errTools, "search_reference_pack").execute!({ query: "唐诗" })) as string)
+    expect(errInspect.unavailable).toBe(true)
+    expect(errSearch.unavailable).toBe(true)
+  })
+
+  it("inspectPack 返回 null 或包含 blocked 集合，及空 query / 混合 collections 过滤", async () => {
+    const nullInspectTools = createMainControlReferenceTools("E:/Book", {
+      defaultPackPath: "E:/Book/ref.sqlite",
+      inspectPack: vi.fn().mockResolvedValue(null),
+    })
+    const nullOut = JSON.parse((await byName(nullInspectTools, "inspect_reference_pack").execute!({})) as string)
+    expect(nullOut.unavailable).toBe(true)
+
+    const searchSpy = vi.fn().mockResolvedValue({ hits: [] })
+    const mixedTools = createMainControlReferenceTools("E:/Book", {
+      defaultPackPath: "E:/Book/ref.sqlite",
+      inspectPack: vi.fn().mockResolvedValue({
+        packPath: "E:/Book/ref.sqlite",
+        packId: "pack-1",
+        schemaVersion: "1",
+        totalPages: 3,
+        sizeBytes: 1024,
+        collectionCounts: { blocked: 1, tech: 2 },
+      }),
+      searchPack: searchSpy,
+    })
+    const mixedInspect = JSON.parse((await byName(mixedTools, "inspect_reference_pack").execute!({})) as string)
+    expect(mixedInspect.collectionCounts).toMatchObject({ stem_ref: 2 })
+
+    const emptyQueryOut = (await byName(mixedTools, "search_reference_pack").execute!({ query: "   " })) as string
+    expect(emptyQueryOut).toContain("错误：search_reference_pack")
+    expect(searchSpy).not.toHaveBeenCalled()
+
+    const techLeakTools = createMainControlReferenceTools("E:/Book", {
+      defaultPackPath: "E:/Book/ref.sqlite",
+      inspectPack: vi.fn().mockRejectedValue(new Error("tech 隔离断言失败: test")),
+    })
+    const techLeakOut = (await byName(techLeakTools, "inspect_reference_pack").execute!({})) as string
+    expect(techLeakOut).toContain("K-11 安全拦截")
+
+    await byName(mixedTools, "search_reference_pack").execute!({
+      query: "宋词",
+      collections: [123 as never, "blocked", "craft"],
+    })
+    expect(searchSpy).toHaveBeenCalledWith(expect.objectContaining({ collections: ["craft"] }))
+  })
+
+  it("search_weknora_reference 支持按工具名识别服务、空白/尾随文本输出归一化与 status 分支", async () => {
+    const fallbackConfig: McpConfig = {
+      servers: [
+        {
+          id: "custom-wiki-mcp",
+          name: "Custom Wiki",
+          enabled: true,
+          transport: "stdio",
+          command: "node",
+          license: "MIT",
+          tools: [
+            {
+              serverId: "custom-wiki-mcp",
+              serverName: "Custom Wiki",
+              name: "search_writing_wiki",
+              description: "search wiki",
+              operation: "read",
+              inputSchema: { type: "object" },
+            },
+          ],
+        },
+      ],
+    }
+
+    const blankQueryTools = createMainControlReferenceTools("E:/Book", {
+      loadMcpConfig: vi.fn().mockResolvedValue(fallbackConfig),
+      callWeKnoraTool: vi.fn(),
+    })
+    const blankRes = (await byName(blankQueryTools, "search_weknora_reference").execute!({ query: "   " })) as string
+    expect(blankRes).toContain("错误：search_weknora_reference")
+
+    const trailingTools = createMainControlReferenceTools("E:/Book", {
+      loadMcpConfig: vi.fn().mockResolvedValue(fallbackConfig),
+      callWeKnoraTool: vi.fn()
+        .mockResolvedValueOnce({ status: "ok", content: "   " })
+        .mockResolvedValueOnce({ status: "ok", content: "{\"hits\":[{\"collection\":\"tech\",\"count\":42}]} trailing-text" })
+        .mockResolvedValueOnce({ status: "error", message: "MCP_AUDIT_BLOCKED policy block" })
+        .mockResolvedValueOnce({ status: "error", message: "transport failed" }),
+    })
+
+    const wsOut = JSON.parse((await byName(trailingTools, "search_weknora_reference").execute!({ query: "唐诗" })) as string)
+    expect(wsOut).toMatchObject({ status: "ok", content: "   " })
+
+    const trailOut = (await byName(trailingTools, "search_weknora_reference").execute!({ query: "唐诗" })) as string
+    expect(trailOut).toContain("stem_ref")
+    expect(trailOut).toContain("trailing-text")
+
+    const blkOut = JSON.parse((await byName(trailingTools, "search_weknora_reference").execute!({ query: "唐诗" })) as string)
+    expect(blkOut).toMatchObject({ status: "error", blocked: true })
+
+    const errOut = JSON.parse((await byName(trailingTools, "search_weknora_reference").execute!({ query: "唐诗" })) as string)
+    expect(errOut).toMatchObject({ unavailable: true, message: "transport failed" })
+  })
+
+  it("未传 callWeKnoraTool 时走 defaultCallWeKnoraTool 并静默吸收 closeAll 异常", async () => {
+    const callMock = vi.fn().mockResolvedValue({
+      status: "ok",
+      content: JSON.stringify({ hits: [{ title: "默认连接命中" }] }),
+    })
+    const closeAllMock = vi.fn().mockRejectedValue(new Error("close err"))
+    vi.resetModules()
+    vi.doMock("@/lib/mcp/real-connector", () => ({
+      RealMcpConnector: class {
+        call = callMock
+        closeAll = closeAllMock
+      },
+    }))
+    try {
+      const mod = await import("./main-control-reference-tools")
+      const tools = mod.createMainControlReferenceTools("E:/Book", {
+        loadMcpConfig: vi.fn().mockResolvedValue({
+          servers: [
+            {
+              id: "weknora-writing-ref",
+              name: "WeKnora",
+              enabled: true,
+              transport: "stdio",
+              command: "node",
+              tools: [
+                {
+                  serverId: "weknora-writing-ref",
+                  serverName: "WeKnora",
+                  name: "search_writing_reference",
+                  description: "search ref",
+                  operation: "read",
+                  inputSchema: { type: "object" },
+                },
+              ],
+            },
+          ],
+        }),
+      })
+      const weknoraTool = tools.find((t) => t.name === "search_weknora_reference")!
+      const out = JSON.parse((await weknoraTool.execute!({ query: "宋词" })) as string)
+      expect(out.status).toBe("ok")
+      expect(JSON.parse(out.content).hits).toEqual([{ title: "默认连接命中" }])
+      expect(callMock).toHaveBeenCalledTimes(1)
+      expect(closeAllMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.doUnmock("@/lib/mcp/real-connector")
+      vi.resetModules()
+    }
+  })
+})

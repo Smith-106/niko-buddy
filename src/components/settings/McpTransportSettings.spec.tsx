@@ -424,4 +424,17 @@ describe("McpTransportSettings — 挂载回读持久化模式", () => {
     expect(modeSelect().value).toBe("sse")
     expect((screen.getByTestId("mcp-transport-optin") as HTMLInputElement).checked).toBe(false)
   })
+
+  it("启动时 getTransportMode 失败静默降级，保持默认 stdio", async () => {
+    mocks.getTransportMode.mockRejectedValueOnce(new Error("read failed"))
+    renderPanel()
+    await waitFor(() => {
+      expect(mocks.getTransportMode).toHaveBeenCalledWith(PROJECT)
+    })
+    await act(async () => {
+      await Promise.resolve()
+    })
+    expect(modeSelect().value).toBe("stdio")
+    expect(screen.getByTestId("mcp-transport-status").getAttribute("data-status")).toBe("idle")
+  })
 })

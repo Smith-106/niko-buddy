@@ -9,6 +9,7 @@ import {
   closeRemote,
   connectRemote,
   defaultTransportConfig,
+  getTransportMode,
   isAuditBlocked,
   isRemoteMode,
   mayEnableTransport,
@@ -95,6 +96,13 @@ vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriInvoke }))
 describe("MCP 远程命令包装（invoke 转发）", () => {
   beforeEach(() => {
     tauriInvoke.mockReset()
+  })
+
+  it("getTransportMode 经 invoke 读取后端持久化配置", async () => {
+    tauriInvoke.mockResolvedValueOnce({ transport: "stdio", allow_http: false })
+    const result = await getTransportMode("/proj")
+    expect(tauriInvoke).toHaveBeenCalledWith("mcp_transport_get_mode", { projectPath: "/proj" })
+    expect(result).toEqual({ transport: "stdio", allow_http: false })
   })
 
   it("setTransportMode 放行后经 invoke 下发后端", async () => {

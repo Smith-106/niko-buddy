@@ -900,4 +900,102 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
     })
     expect(mocks.setMcpConfig).not.toHaveBeenCalled()
   })
+
+  it("W7-test: 支持 JSON 数组形式解析 startupArgs，并支持修改与清空 cwd", async () => {
+    render(<McpSection />)
+    fireEvent.change(screen.getByLabelText("settings.sections.mcp.startupArgs"), {
+      target: { value: '["--port", "3000", ""]' },
+    })
+    await waitFor(() => {
+      expect(mocks.setMcpConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          servers: [expect.objectContaining({ args: ["--port", "3000"] })],
+        }),
+      )
+    })
+
+    fireEvent.change(screen.getByLabelText("settings.sections.mcp.cwd"), {
+      target: { value: "/workspace/mcp" },
+    })
+    await waitFor(() => {
+      expect(mocks.setMcpConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          servers: [expect.objectContaining({ cwd: "/workspace/mcp" })],
+        }),
+      )
+    })
+
+    fireEvent.change(screen.getByLabelText("settings.sections.mcp.cwd"), {
+      target: { value: "" },
+    })
+    await waitFor(() => {
+      expect(mocks.setMcpConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          servers: [expect.objectContaining({ cwd: undefined })],
+        }),
+      )
+    })
+  })
+
+  it("W7-test: 环境变量输入合法对象 JSON 保留字符串键值，清空时清除错误并置 undefined", async () => {
+    render(<McpSection />)
+    const envInput = screen.getByLabelText("settings.sections.mcp.env")
+    fireEvent.change(envInput, { target: { value: "[1, 2]" } })
+    await waitFor(() => {
+      expect(screen.getByText("settings.sections.mcp.envJsonObjectError")).toBeInTheDocument()
+    })
+
+    fireEvent.change(envInput, { target: { value: '{"API_KEY":"secret","NUM":1}' } })
+    await waitFor(() => {
+      expect(screen.queryByText("settings.sections.mcp.envJsonObjectError")).toBeNull()
+      expect(mocks.setMcpConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          servers: [expect.objectContaining({ env: { API_KEY: "secret" } })],
+        }),
+      )
+    })
+
+    fireEvent.change(envInput, { target: { value: "" } })
+    await waitFor(() => {
+      expect(mocks.setMcpConfig).toHaveBeenCalledWith(
+        expect.objectContaining({
+          servers: [expect.objectContaining({ env: undefined })],
+        }),
+      )
+    })
+  })
+
+  it("W7-test: 撤销已授权子进程取消时不调用 unregister，失败时展示 mcp-registered-revoke-error", async () => {
+    const registered: McpStdioRegisteredEntry[] = [
+      {
+        tuple_sha256: "aaaa1111bbbb2222cccc3333dddd4444",
+        command: "npx",
+        program: "C:/Program Files/nodejs/node.exe",
+        args: ["-y", "mcp-server"],
+        cwd: null,
+        env_keys: [],
+        registered_at: "2026-12-02T12:30:00Z",
+      },
+    ]
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_stdio_list_registered") return registered
+      if (cmd === "mcp_stdio_unregister") throw new Error("revoke boom")
+      return true
+    })
+
+    setConfirmDialogHandler(() => false)
+    render(<McpSection />)
+    const revokeBtn = await screen.findByTestId("mcp-registered-revoke")
+    fireEvent.click(revokeBtn)
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("mcp_stdio_list_registered")
+    })
+    await Promise.resolve()
+    expect(mocks.invoke).not.toHaveBeenCalledWith("mcp_stdio_unregister", expect.anything())
+
+    setConfirmDialogHandler(() => true)
+    fireEvent.click(revokeBtn)
+    const errAlert = await screen.findByTestId("mcp-registered-revoke-error")
+    expect(errAlert).toBeInTheDocument()
+  })
 })

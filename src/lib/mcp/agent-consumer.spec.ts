@@ -361,6 +361,130 @@ describe("buildMcpAgentTools 降级：连接器构造失败", () => {
   })
 })
 
+describe("loadEffectiveMcpConfig 与 buildMcpAgentTools.dispose 边界", () => {
+  const baseConfig = {
+    servers: [
+      {
+        id: "s1",
+        name: "Server One",
+        enabled: true,
+        transport: "stdio" as const,
+        command: "npx",
+        tools: [],
+      },
+      {
+        id: "s-disable",
+        name: "Disabled Target",
+        enabled: true,
+        transport: "stdio" as const,
+        command: "node",
+        tools: [],
+      },
+    ],
+  }
+
+  it("无 projectPath 时直接克隆返回全局配置，不读取覆盖文件", async () => {
+    const readFileMock = vi.fn()
+    vi.resetModules()
+    vi.doMock("@/commands/fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/commands/fs")>()
+      return { ...actual, readFile: readFileMock }
+    })
+    try {
+      const { loadEffectiveMcpConfig } = await import("./agent-consumer")
+      expect(await loadEffectiveMcpConfig(baseConfig, undefined)).toEqual(baseConfig)
+      expect(await loadEffectiveMcpConfig(baseConfig, "")).toEqual(baseConfig)
+      expect(await loadEffectiveMcpConfig(null, undefined)).toEqual({ servers: [] })
+      expect(readFileMock).not.toHaveBeenCalled()
+    } finally {
+      vi.doUnmock("@/commands/fs")
+      vi.resetModules()
+    }
+  })
+
+  it("覆盖文件读取失败、空白、非对象或非法 JSON 时原样降级", async () => {
+    const readFileMock = vi.fn()
+      .mockRejectedValueOnce(new Error("enoent"))
+      .mockResolvedValueOnce("   ")
+      .mockResolvedValueOnce("[1, 2]")
+      .mockResolvedValueOnce("{bad json")
+    vi.resetModules()
+    vi.doMock("@/commands/fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/commands/fs")>()
+      return { ...actual, readFile: readFileMock }
+    })
+    try {
+      const { loadEffectiveMcpConfig } = await import("./agent-consumer")
+      for (let i = 0; i < 4; i += 1) {
+        const res = await loadEffectiveMcpConfig(baseConfig, "E:\\Book/")
+        expect(res).toEqual(baseConfig)
+      }
+      expect(readFileMock).toHaveBeenCalledWith("E:/Book/.niko-buddy/mcp-overrides.json")
+    } finally {
+      vi.doUnmock("@/commands/fs")
+      vi.resetModules()
+    }
+  })
+
+  it("正确合并 disabledServerIds、serverOverrides 与 extraServers", async () => {
+    const readFileMock = vi.fn().mockResolvedValue(
+      JSON.stringify({
+        disabledServerIds: ["s-disable"],
+        serverOverrides: {
+          s1: { enabled: false, command: "custom-cmd" },
+        },
+        extraServers: [
+          { id: "", name: "Invalid" },
+          { id: "s1", name: "Overridden S1", enabled: true, transport: "stdio", command: "s1-extra", tools: [] },
+          { id: "s-extra", name: "Extra S2", enabled: true, transport: "stdio", command: "uvx", tools: [] },
+        ],
+      }),
+    )
+    vi.resetModules()
+    vi.doMock("@/commands/fs", async (importOriginal) => {
+      const actual = await importOriginal<typeof import("@/commands/fs")>()
+      return { ...actual, readFile: readFileMock }
+    })
+    try {
+      const { loadEffectiveMcpConfig } = await import("./agent-consumer")
+      const merged = await loadEffectiveMcpConfig(baseConfig, "E:/Book")
+      expect(merged.servers.map((s) => s.id)).toEqual(["s1", "s-disable", "s-extra"])
+      expect(merged.servers[0]).toMatchObject({ id: "s1", name: "Overridden S1", command: "s1-extra" })
+      expect(merged.servers[1]?.enabled).toBe(false)
+      expect(merged.servers[2]).toMatchObject({ id: "s-extra", command: "uvx" })
+    } finally {
+      vi.doUnmock("@/commands/fs")
+      vi.resetModules()
+    }
+  })
+
+  it("dispose 在空配置、正常关闭及 closeAll 抛错时均安全完成", async () => {
+    const emptyBuilt = buildMcpAgentTools(null)
+    await expect(emptyBuilt.dispose()).resolves.toBeUndefined()
+
+    const closeAllMock = vi.fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error("close failure"))
+    vi.resetModules()
+    vi.doMock("./real-connector", () => ({
+      RealMcpConnector: class {
+        closeAll = closeAllMock
+      },
+    }))
+    try {
+      const fresh = await import("./agent-consumer")
+      const built1 = fresh.buildMcpAgentTools({ servers: [baseConfig.servers[0]] })
+      await expect(built1.dispose()).resolves.toBeUndefined()
+      const built2 = fresh.buildMcpAgentTools({ servers: [baseConfig.servers[0]] })
+      await expect(built2.dispose()).resolves.toBeUndefined()
+      expect(closeAllMock).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.doUnmock("./real-connector")
+      vi.resetModules()
+    }
+  })
+})
+
 describe("W5-2: runMcpToolLoop 非只读/未授权工具 fail-closed 确认门禁", () => {
   it("category=write 且未提供 onConfirmToolCall 时 fail-closed 阻断执行", async () => {
     const tool: McpToolLike = {

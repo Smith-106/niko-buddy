@@ -2580,4 +2580,97 @@ describe("P1-2 campaign-runner overlapped gate(n-1) || writer(n) wiring", () => 
     })
     expect(events).not.toContain("arbitration-no-provider")
   })
+
+  it("W7-test: resolveCampaignDraftAdoptionGate 在无 decisionGates 时按 manualReviewRequired 与 status 兜底", () => {
+    expect(
+      resolveCampaignDraftAdoptionGate({
+        status: "ready",
+        manualReviewRequired: true,
+      }),
+    ).toBe("manual_review")
+    expect(
+      resolveCampaignDraftAdoptionGate({
+        status: "blocked",
+      }),
+    ).toBe("blocked")
+    expect(
+      resolveCampaignDraftAdoptionGate({
+        status: "ready",
+      }),
+    ).toBe("unassessed")
+  })
+
+  it("W7-test: overlap 模式下支持 thinking 进度回调、writer 异常折返与 status/writeDraft 容错", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const progressStages: string[] = []
+    mocks.updateNovelSessionStatus.mockRejectedValue(new Error("status lock failed"))
+    mocks.runDeepChapterGeneration.mockImplementationOnce(
+      async (_input: unknown, callbacks?: { onThinking?: (t: string) => void }) => {
+        callbacks?.onThinking?.("构思章节伏笔")
+        return generatedBody("   ")
+      },
+    )
+    try {
+      const blankRes = await runAutonomousDraftCampaign({
+        projectPath: "/mock/project",
+        startChapter: 1,
+        chapterCount: 1,
+        llmConfig: mockLlmConfig,
+        cruiseMode: false,
+        overlapGateWithWriter: true,
+        onProgress: (e) => progressStages.push(e.stage),
+      })
+      expect(progressStages).toContain("thinking")
+      expect(blankRes.results[0].draftId).toBeUndefined()
+
+      mocks.runDeepChapterGeneration.mockResolvedValueOnce(generatedBody("有效章节正文"))
+      mocks.writeFileAtomic.mockRejectedValueOnce(new Error("draft io fail"))
+      const draftFailRes = await runAutonomousDraftCampaign({
+        projectPath: "/mock/project",
+        startChapter: 1,
+        chapterCount: 1,
+        llmConfig: mockLlmConfig,
+        cruiseMode: false,
+        overlapGateWithWriter: false,
+      })
+      expect(draftFailRes.results[0].draftId).toBeUndefined()
+
+      mocks.runDeepChapterGeneration
+        .mockResolvedValueOnce(generatedBody("第一章正文"))
+        .mockRejectedValueOnce(new Error("writer crashed"))
+      const writerErrRes = await runAutonomousDraftCampaign({
+        projectPath: "/mock/project",
+        startChapter: 1,
+        chapterCount: 2,
+        llmConfig: mockLlmConfig,
+        cruiseMode: false,
+        overlapGateWithWriter: true,
+      })
+      const ch2Failed = writerErrRes.results.find((r) => r.chapterNumber === 2)
+      expect(ch2Failed).toMatchObject({
+        chapterNumber: 2,
+        status: "failed",
+      })
+      expect(ch2Failed?.error).toContain("writer crashed")
+      expect(warnSpy).toHaveBeenCalled()
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
+
+  it("W7-test: batchAcceptCampaignDrafts 在 markChapterDraftSaved 失败时告警降级并完成晋升", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    try {
+      const ch = await reviewedChapter(1, "已审正文。")
+      ch.draftId = "draft-missing-id"
+      const res = await batchAcceptCampaignDrafts("/mock/project", [ch], { autoIngest: false })
+      expect(res.acceptedCount).toBe(1)
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("[campaign-batch-accept]"),
+        expect.anything(),
+      )
+    } finally {
+      warnSpy.mockRestore()
+    }
+  })
 })
