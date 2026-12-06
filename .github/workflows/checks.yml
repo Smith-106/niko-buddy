@@ -111,6 +111,12 @@ jobs:
         # ADR-47 回归防线：治理文档（arch-decisions/project.md）声称的文件:行锚点可解析（R2-E06：自 ci.yml 三平台矩阵迁至 node-gates 单次运行）
         run: node scripts/verify-governance-anchors.mjs
 
+      - name: Project doctor check
+        run: node scripts/doctor.mjs --skip-typecheck
+
+      - name: Release docs sync check
+        run: node scripts/sync-release-docs.mjs --check
+
       - name: Test file naming gate (P2-4)
         # 白名单收敛断言：仓内不得再出现 tracked / ignored-漏网的 *.test.*
         # （vitest 收集面统一 .spec/.test 双宽，但 git 面只收 .spec；.

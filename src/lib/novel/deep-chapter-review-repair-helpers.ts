@@ -481,8 +481,12 @@ export async function evaluateRepairCircuitBreakers(
           formatReviewIssueList(state.blockingIssues),
         ])
       }
-    } catch {
-      // emotion-ledger store 缺失或损坏时降级为原返修逻辑
+    } catch (err) {
+      // emotion-ledger store 缺失或损坏时降级为原返修逻辑，并记录可观测诊断日志
+      logger.warn("emotion-ledger", "failed to load emotion ledger, fallback to standard repair", {
+        projectPath: input.projectPath,
+        error: toErrorMessage(err),
+      })
     }
     const continuityCritical = await checkContinuityCritical(input.projectPath, input.chapterNumber, state.currentContent)
     if (continuityCritical.tripped) {

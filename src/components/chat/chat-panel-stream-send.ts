@@ -75,6 +75,7 @@ export interface RunStandardChatStreamParams {
   }) => LLMMessage[]
   isStillActive: () => boolean
   cleanupCancelled: () => void
+  onStatus?: (status: string) => void
 }
 
 export const SESSION_SUMMARY_TRIGGER_MESSAGES = 14
@@ -389,6 +390,11 @@ function invokeStandardStreamChat(
           finalizeStream(`出错：${sanitizeStreamErrorMessage(err)}`, undefined, capturedConvId)
           clearStreamRuntimeTrackers(runtimeRefs, capturedConvId, sessionId, controller)
         })
+      },
+      onStatus: (status) => {
+        if (!isStillActive()) return
+        logger.info("ChatPanel", status, { conversationId: capturedConvId })
+        params.onStatus?.(status)
       },
     },
     controller.signal,

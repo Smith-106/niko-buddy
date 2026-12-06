@@ -11,12 +11,14 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
   return {
     ...actual,
     streamChat: vi.fn(),
+    streamChatWithFailover: vi.fn(),
   }
 })
 
-import { streamChat } from "@/lib/llm-client"
+import { streamChat, streamChatWithFailover } from "@/lib/llm-client"
 
 const mockStreamChat = vi.mocked(streamChat)
+const mockStreamChatWithFailover = vi.mocked(streamChatWithFailover)
 
 function makePack(): ContextPack {
   return {
@@ -263,5 +265,58 @@ describe("MCP 工具回路", () => {
     // 子智能体成功走 MCP 回路 → 不落进失败清单
     expect(result.failedAgents).toEqual([])
     expect(result.successfulAgents).toEqual(["a1", "a2"])
+  })
+})
+
+describe("failover 与错误透传", () => {
+  it("claudeCliFailoverEnabled=true 时多智能体与合并全路径走 streamChatWithFailover", async () => {
+    mockStreamChat.mockReset()
+    mockStreamChatWithFailover.mockReset()
+    mockStreamChatWithFailover.mockImplementation(async (_config, messages, callbacks) => {
+      callbacks.onStatus?.("主接口切换")
+      const prompt = String(messages[0].content)
+      if (prompt.includes("你是大纲子智能体")) {
+        callbacks.onToken?.("## 子段\n推进")
+      } else {
+        callbacks.onToken?.("## 合并大纲\n第一卷：重启")
+      }
+      callbacks.onDone?.()
+    })
+
+    const result = await runOutlineMultiAgentGeneration({
+      llmConfig: { provider: "mock", claudeCliFailoverEnabled: true } as never,
+      userRequest: "生成第一卷大纲",
+      contextPack: makePack(),
+      plan: makePlan(),
+    })
+
+    expect(mockStreamChatWithFailover).toHaveBeenCalledTimes(3)
+    expect(mockStreamChat).not.toHaveBeenCalled()
+    expect(result.mode).toBe("multi-agent")
+    expect(result.finalText).toContain("重启")
+  })
+
+  it("onError 回调失败显式抛出并触发单智能体回退，不再静默返回空串", async () => {
+    mockStreamChat.mockReset()
+    mockStreamChatWithFailover.mockReset()
+    mockStreamChatWithFailover.mockImplementation(async (_config, _messages, callbacks) => {
+      callbacks.onError(new Error("upstream 502"))
+    })
+    mockStreamChat.mockImplementation(async (_config, _messages, callbacks) => {
+      callbacks.onToken("## 回退大纲\n第一卷：容灾恢复")
+      callbacks.onDone?.()
+    })
+
+    const result = await runOutlineMultiAgentGeneration({
+      llmConfig: { provider: "mock", claudeCliFailoverEnabled: true } as never,
+      userRequest: "生成第一卷大纲",
+      contextPack: makePack(),
+      plan: makePlan(),
+    })
+
+    expect(mockStreamChatWithFailover).toHaveBeenCalledTimes(4)
+    expect(result.mode).toBe("single-agent-fallback")
+    expect(result.failedAgents).toEqual(["a1", "a2"])
+    expect(result.finalText).toContain("容灾恢复")
   })
 })

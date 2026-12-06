@@ -23,6 +23,7 @@
     "lint:character-aura": "node scripts/lint-character-aura.mjs",
     "test:llm": "vitest run real-llm --no-file-parallelism --reporter=verbose",
     "test:cargo": "cargo test --manifest-path src-tauri/Cargo.toml --quiet",
+    "fmt:rust:check": "cargo fmt --manifest-path src-tauri/Cargo.toml --check",
     "e2e:serve": "vite build && npm run preview",
     "test:e2e": "playwright test",
     "test:e2e:stub-llm": "vitest run src/lib/novel/e2e-main-control-multi-chapter.spec.ts --reporter=verbose",

@@ -6,7 +6,7 @@ import { replaceWholeChapterBody } from "@/lib/chapter-selection"
 import { formatOperationError } from "@/lib/format-operation-error"
 import { parseFrontmatter } from "@/lib/frontmatter"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
-import { streamChat } from "@/lib/llm-client"
+import { streamChat, streamChatWithFailover } from "@/lib/llm-client"
 import { DEFAULT_DE_AI_MODE, DRAFT_FILENAME_SUFFIX, acceptAllDeAiBatchDrafts, acceptDeAiBatchDraft, buildDeAiRewriteMessages, loadDeAiBatchState, rejectDeAiBatchDraft, resolveDefaultModel, runDeAiBatch } from "@/lib/novel"
 import type { DeAiBatchProgress, DeAiBatchSummary, DeAiDetectResult, DeAiEditError, DeAiMode, DeAiSpanApplyResult } from "@/lib/novel/de-ai"
 import { normalizePath } from "@/lib/path-utils"
@@ -50,6 +50,103 @@ export interface UsePreviewDeAiParams {
   setSaveStatus: Dispatch<SetStateAction<string>>
   t: TFunction
   writeCoordinator: ReturnType<typeof getChapterWriteCoordinator>
+}
+
+async function runDeAiPreviewStream(opts: {
+  llmConfig: Parameters<typeof streamChat>[0]
+  messages: Parameters<typeof streamChat>[1]
+  signal: AbortSignal
+  targetMode: DeAiMode
+  chapterBody: string
+  source: string
+  sourceFile: string | null
+  selectedFileRef: RefObject<string | null>
+  deAiAbortRef: RefObject<AbortController | null>
+  isStale: () => boolean
+  failDeAi: (error: unknown) => void
+  parseDeAiEditPlanChecked: typeof import("@/lib/novel/de-ai-adapter").parseDeAiEditPlanChecked
+  applyDeAiSpanEdits: typeof import("@/lib/novel/de-ai-adapter").applyDeAiSpanEdits
+  setSaveStatus: Dispatch<SetStateAction<string>>
+  setDeAiMode: Dispatch<SetStateAction<DeAiMode>>
+  setDeAiSourceContent: Dispatch<SetStateAction<string>>
+  setDeAiEditError: Dispatch<SetStateAction<DeAiEditError | null>>
+  setDeAiEditResult: Dispatch<SetStateAction<DeAiSpanApplyResult | null>>
+  setDeAiCandidateContent: Dispatch<SetStateAction<string>>
+  setDeAiPreviewOpen: Dispatch<SetStateAction<boolean>>
+  setDeAiProcessing: Dispatch<SetStateAction<boolean>>
+}): Promise<void> {
+  const {
+    llmConfig,
+    messages,
+    signal,
+    targetMode,
+    chapterBody,
+    source,
+    sourceFile,
+    selectedFileRef,
+    deAiAbortRef,
+    isStale,
+    failDeAi,
+    parseDeAiEditPlanChecked,
+    applyDeAiSpanEdits,
+    setSaveStatus,
+    setDeAiMode,
+    setDeAiSourceContent,
+    setDeAiEditError,
+    setDeAiEditResult,
+    setDeAiCandidateContent,
+    setDeAiPreviewOpen,
+    setDeAiProcessing,
+  } = opts
+  let result = ""
+  const invokeDeAiStream =
+    llmConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function"
+      ? streamChatWithFailover
+      : streamChat
+  await invokeDeAiStream(
+    llmConfig,
+    messages,
+    {
+      onToken: (token) => {
+        result += token
+      },
+      onStatus: (msg) => {
+        if (!isStale()) setSaveStatus(msg)
+      },
+      onDone: () => {
+        // RV-001/RV-004: 被切模式/关对话框作废的流不得再改任何状态
+        if (isStale()) return
+        // R4 共识（deepseek+qwen high）: 缺文件切换守卫 ⇒ 切章后旧流仍会打开预览对话框。
+        if (selectedFileRef.current !== sourceFile) {
+          setDeAiProcessing(false)
+          return
+        }
+        deAiAbortRef.current = null
+        setDeAiMode(targetMode)
+        setDeAiSourceContent(targetMode === "edit" ? chapterBody : source)
+        if (targetMode === "edit") {
+          const plan = parseDeAiEditPlanChecked(result)
+          if (!plan.ok) {
+            // RV-002: 不可解析 ⇒ 错误态 + 禁用写回（绝不把空/垃圾当成 0 处修改）
+            setDeAiEditError(plan.reason)
+            setDeAiEditResult(null)
+            setDeAiCandidateContent("")
+          } else {
+            const editRes = applyDeAiSpanEdits(chapterBody, [...plan.edits])
+            setDeAiEditResult(editRes)
+            setDeAiCandidateContent(editRes.markdown)
+          }
+        } else {
+          setDeAiEditResult(null)
+          setDeAiCandidateContent(result)
+        }
+        setDeAiPreviewOpen(true)
+        setDeAiProcessing(false)
+      },
+      onError: failDeAi,
+    },
+    signal,
+  )
 }
 
 export function usePreviewDeAi(params: UsePreviewDeAiParams) {
@@ -199,49 +296,30 @@ export function usePreviewDeAi(params: UsePreviewDeAiParams) {
 
     const controller = new AbortController()
     deAiAbortRef.current = controller
-    let result = ""
     try {
-      await streamChat(
+      await runDeAiPreviewStream({
         llmConfig,
         messages,
-        {
-          onToken: (token) => {
-            result += token
-          },
-          onDone: () => {
-            // RV-001/RV-004: 被切模式/关对话框作废的流不得再改任何状态
-            if (isStale()) return
-            // R4 共识（deepseek+qwen high）: 缺文件切换守卫 ⇒ 切章后旧流仍会打开预览对话框。
-            if (selectedFileRef.current !== sourceFile) {
-              setDeAiProcessing(false)
-              return
-            }
-            deAiAbortRef.current = null
-            setDeAiMode(targetMode)
-            setDeAiSourceContent(targetMode === "edit" ? chapterBody : source)
-            if (targetMode === "edit") {
-              const plan = parseDeAiEditPlanChecked(result)
-              if (!plan.ok) {
-                // RV-002: 不可解析 ⇒ 错误态 + 禁用写回（绝不把空/垃圾当成 0 处修改）
-                setDeAiEditError(plan.reason)
-                setDeAiEditResult(null)
-                setDeAiCandidateContent("")
-              } else {
-                const editRes = applyDeAiSpanEdits(chapterBody, [...plan.edits])
-                setDeAiEditResult(editRes)
-                setDeAiCandidateContent(editRes.markdown)
-              }
-            } else {
-              setDeAiEditResult(null)
-              setDeAiCandidateContent(result)
-            }
-            setDeAiPreviewOpen(true)
-            setDeAiProcessing(false)
-          },
-          onError: failDeAi,
-        },
-        controller.signal,
-      )
+        signal: controller.signal,
+        targetMode,
+        chapterBody,
+        source,
+        sourceFile,
+        selectedFileRef,
+        deAiAbortRef,
+        isStale,
+        failDeAi,
+        parseDeAiEditPlanChecked,
+        applyDeAiSpanEdits,
+        setSaveStatus,
+        setDeAiMode,
+        setDeAiSourceContent,
+        setDeAiEditError,
+        setDeAiEditResult,
+        setDeAiCandidateContent,
+        setDeAiPreviewOpen,
+        setDeAiProcessing,
+      })
     } catch (err) {
       failDeAi(err)
     }

@@ -99,7 +99,7 @@ import {
 /**
  * M2 巡航满血预设：缺省 novelConfig 时默认开启场景拆解（sceneBreakdownEnabled），
  * 群戏/多线结构密度提升；显式传入的 novelConfig 仍优先，零破坏。
- * 大纲多智能体编排接线位：见 autonomous-incubator 大纲阶段 TODO（重型一次性任务，暂不自动触发）。
+ * 大纲多智能体编排已按 opt-in（novelConfig.enableMultiAgentOutline === true）接线至 autonomous-incubator 阶段 4（缺省关闭，避免重型一次性任务自动触发）。
  */
 export const CRUISE_FULL_CONFIG: NovelConfig = {
   ...DEFAULT_NOVEL_CONFIG,

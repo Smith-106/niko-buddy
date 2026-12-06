@@ -172,6 +172,29 @@ describe("chat-panel-stream-send (NB-02)", () => {
     expect(mocks.streamChatWithFailover).not.toHaveBeenCalled()
   })
 
+  it("forwards onStatus only while active without leaking status into assistant stream tokens", async () => {
+    const onStatus = vi.fn()
+    let active = true
+    mocks.streamChatWithFailover.mockImplementation(async (_cfg, _msgs, cbs) => {
+      cbs.onStatus?.("主接口不可达，已切换备用线路")
+      active = false
+      cbs.onStatus?.("过期的状态事件")
+      cbs.onToken("正文片段")
+      cbs.onDone()
+    })
+
+    const cfg = makeConfig({ claudeCliFailoverEnabled: true })
+    const params = makeParams(cfg)
+    params.isStillActive = () => active
+    ;(params as { onStatus?: (s: string) => void }).onStatus = onStatus
+
+    await runStandardChatStream(params)
+
+    expect(onStatus).toHaveBeenCalledTimes(1)
+    expect(onStatus).toHaveBeenCalledWith("主接口不可达，已切换备用线路")
+    expect(params.appendStreamToken).not.toHaveBeenCalledWith("主接口不可达，已切换备用线路", "conv-1")
+  })
+
   it("sanitizeStreamErrorMessage scrubs sensitive URLs and auth headers", () => {
     const msg = sanitizeStreamErrorMessage(
       new Error("Authorization: Bearer secret-123 at https://example.com/v1/chat?token=abc"),

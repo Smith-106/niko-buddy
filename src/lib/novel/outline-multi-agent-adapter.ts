@@ -6,8 +6,43 @@
  * runSubAgent = 单次 streamChat（注入 scoped context + skill 提示词）；
  * mergeResults = 一次合并 streamChat；runSingleAgentFallback = 现有 runDeepOutlineGeneration。
  */
-import { streamChat, type StreamCallbacks } from "@/lib/llm-client"
+import { streamChat, streamChatWithFailover, type StreamCallbacks } from "@/lib/llm-client"
 import { parseFrontmatter } from "@/lib/frontmatter"
+import { logger, toErrorMessage } from "@/lib/utils"
+
+async function collectOutlineStreamText(
+  llmConfig: LlmConfig,
+  content: string,
+  signal?: AbortSignal,
+): Promise<string> {
+  let text = ""
+  let streamError: Error | null = null
+  const callbacks: StreamCallbacks = {
+    onToken: (token) => {
+      text += token
+    },
+    onDone: () => {},
+    onError: (err) => {
+      streamError = err instanceof Error ? err : new Error(toErrorMessage(err))
+      logger.warn("OutlineMultiAgent", "stream error during outline orchestration", { error: streamError.message })
+    },
+    onStatus: (msg) => {
+      logger.info("OutlineMultiAgent", msg)
+    },
+  }
+  const invokeStream =
+    llmConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function"
+      ? streamChatWithFailover
+      : streamChat
+  await invokeStream(
+    llmConfig,
+    [{ role: "user", content }],
+    callbacks,
+    signal,
+  )
+  if (streamError) throw streamError
+  return text
+}
 import type { LlmConfig } from "@/types/app-config"
 import { runDeepOutlineGeneration } from "./deep-outline-generation"
 import {
@@ -215,40 +250,12 @@ export async function runOutlineMultiAgentGeneration(
       })
       return loopResult.finalText
     }
-    let text = ""
-    const callbacks: StreamCallbacks = {
-      onToken: (token) => {
-        text += token
-      },
-      onDone: () => {},
-      onError: () => {},
-    }
-    await streamChat(
-      llmConfig,
-      [{ role: "user", content: prompt }],
-      callbacks,
-      signal,
-    )
-    return text
+    return collectOutlineStreamText(llmConfig, prompt, signal)
   }
 
   const mergeResults = async (results: OutlineSubAgentResult[]): Promise<string> => {
     const payload = buildBoundedSubAgentMergePayload(results)
-    let text = ""
-    const callbacks: StreamCallbacks = {
-      onToken: (token) => {
-        text += token
-      },
-      onDone: () => {},
-      onError: () => {},
-    }
-    await streamChat(
-      llmConfig,
-      [{ role: "user", content: buildMergePrompt(payload) }],
-      callbacks,
-      signal,
-    )
-    return text
+    return collectOutlineStreamText(llmConfig, buildMergePrompt(payload), signal)
   }
 
   const runSingleAgentFallback = async (): Promise<string> => {

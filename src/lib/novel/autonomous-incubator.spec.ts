@@ -31,6 +31,7 @@ const mocks = vi.hoisted(() => ({
   generateOutlineFileMultiAgent: vi.fn(),
   appendStageMetric: vi.fn(),
   streamChat: vi.fn(),
+  streamChatWithFailover: vi.fn(),
   validateWorldBlueprint: vi.fn(),
 }))
 
@@ -86,6 +87,7 @@ vi.mock("./novel-session-status", async (importOriginal) => {
 
 vi.mock("@/lib/llm-client", () => ({
   streamChat: mocks.streamChat,
+  streamChatWithFailover: mocks.streamChatWithFailover,
   combineAbortSignals: vi.fn(),
   DEFAULT_LLM_REQUEST_TIMEOUT_MS: 30000,
 }))
@@ -256,6 +258,7 @@ describe("Autonomous Novel Incubator (全自动小说冷启动孵化器 — P0-0
     })
     mocks.runAutonomousDraftCampaign.mockReset()
     mocks.generateOutlineFileMultiAgent.mockReset()
+    mocks.streamChatWithFailover.mockReset()
     mocks.appendStageMetric.mockReset()
     mocks.runAutonomousDraftCampaign.mockResolvedValue({
       projectPath: "/test/project",
@@ -733,6 +736,7 @@ describe("Autonomous Novel Incubator (全自动小说冷启动孵化器 — P0-0
 
   it("A-14: 默认与 enableMultiAgentOutline=false 保持单智能体大纲，不调用 generateOutlineFileMultiAgent", async () => {
     installStageAwareMockLlm()
+    const progressOff: Array<{ stage: string; message: string }> = []
     await runAutonomousNovelIncubator({
       projectPath: "/test/project",
       idea: "赛博朋克都市中一名被遗忘的机械记忆修复师意外唤醒了神明代码",
@@ -741,8 +745,10 @@ describe("Autonomous Novel Incubator (全自动小说冷启动孵化器 — P0-0
       targetChapters: 5,
       llmConfig: mockLlmConfig,
       novelConfig: { enableMultiAgentOutline: false } as never,
+      onProgress: (p) => progressOff.push({ stage: p.stage, message: p.message }),
     })
     expect(mocks.generateOutlineFileMultiAgent).not.toHaveBeenCalled()
+    expect(progressOff.find((p) => p.stage === "outline")?.message).toBe("[4/6] 正在进行宏观总纲推演与分章规划...")
     expect(mocks.appendStageMetric).toHaveBeenCalledWith(
       "/test/project",
       expect.objectContaining({ stage: "incubator:outline", partial: false }),
@@ -755,6 +761,7 @@ describe("Autonomous Novel Incubator (全自动小说冷启动孵化器 — P0-0
       outlinePath: "/test/project/wiki/outlines/generated.md",
       content: "### 第1章 断点唤醒\n主线推进\n\n### 第2章 记忆裂缝\n持续深化",
     })
+    const progressOn: Array<{ stage: string; message: string }> = []
     const res = await runAutonomousNovelIncubator({
       projectPath: "/test/project",
       idea: "赛博朋克都市中一名被遗忘的机械记忆修复师意外唤醒了神明代码",
@@ -763,8 +770,20 @@ describe("Autonomous Novel Incubator (全自动小说冷启动孵化器 — P0-0
       targetChapters: 2,
       llmConfig: mockLlmConfig,
       novelConfig: { enableMultiAgentOutline: true } as never,
+      onProgress: (p) => progressOn.push({ stage: p.stage, message: p.message }),
     })
     expect(mocks.generateOutlineFileMultiAgent).toHaveBeenCalledTimes(1)
+    expect(mocks.generateOutlineFileMultiAgent).toHaveBeenCalledWith(
+      "/test/project",
+      mockLlmConfig,
+      expect.any(String),
+      undefined,
+      {
+        novelConfig: expect.objectContaining({ enableMultiAgentOutline: true }),
+        skipWrite: true,
+      },
+    )
+    expect(progressOn.find((p) => p.stage === "outline")?.message).toContain("多智能体")
     expect(res.outlineContent).toContain("### 第1章 断点唤醒")
     expect(mocks.writeFileAtomic).toHaveBeenCalledWith(
       "/test/project/wiki/outlines/story-outline.md",
@@ -824,5 +843,37 @@ describe("Autonomous Novel Incubator (全自动小说冷启动孵化器 — P0-0
         novelConfig: { enableMultiAgentOutline: true } as never,
       }),
     ).rejects.toThrow("request aborted")
+  })
+
+  it("R4-A06: claudeCliFailoverEnabled=true 时走 streamChatWithFailover 并透传 onStatus", async () => {
+    const responses = defaultStageResponses()
+    const statuses: string[] = []
+    mocks.streamChat.mockImplementation(async () => {
+      throw new Error("should not call bare streamChat when failover enabled")
+    })
+    mocks.streamChatWithFailover.mockImplementation(async (_cfg, messages, cbs) => {
+      const msg = "切换主模型重试"
+      cbs.onStatus?.(msg)
+      statuses.push(msg)
+      const p = messages.map((m: { content?: unknown }) => (typeof m.content === "string" ? m.content : "")).join("\n")
+      let payload = responses.soulDoc
+      if (p.includes("【世界观蓝图】")) payload = responses.worldBlueprint
+      else if (p.includes("【核心角色档案】")) payload = responses.characters
+      else if (p.includes("【宏观总纲与分章规划】")) payload = responses.outline
+      else if (p.includes("【起承转合故事模拟框架】")) payload = responses.framework
+      cbs.onToken(payload)
+      cbs.onDone()
+    })
+    await runAutonomousNovelIncubator({
+      projectPath: "/test/project",
+      idea: "记忆修复师",
+      title: "断层",
+      genre: "科幻",
+      targetChapters: 1,
+      llmConfig: { ...mockLlmConfig, claudeCliFailoverEnabled: true },
+    })
+    expect(mocks.streamChatWithFailover).toHaveBeenCalled()
+    expect(statuses.length).toBeGreaterThan(0)
+    expect(mocks.streamChat).not.toHaveBeenCalled()
   })
 })

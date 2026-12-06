@@ -7,7 +7,7 @@ import { refreshProjectState } from "@/lib/project-refresh"
 import i18n from "@/i18n"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { PROMPTS } from "@/lib/novel/prompt-templates"
-import type { LlmConfig } from "@/types/app-config"
+import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { getImportProgressStorePort, getOutlineGenerationStorePort, getWikiStorePort, type NovelWikiStatePort } from "./host-port"
 
 import { ingestOutline } from "./chapter-ingest"
@@ -968,29 +968,40 @@ function createEmptyOutlineContextPack(task: string): ContextPack {
  * 多智能体协作生成大纲文件：规划子智能体 → 并行执行 → 合并 → 写盘。
  * 规划失败或子智能体全部失败时自动回退单智能体（fallback 语义）。
  */
+export interface GenerateOutlineMultiAgentOptions {
+  /** 上游显式传入的小说配置；未提供时回退读取 wikiStore.novelConfig */
+  novelConfig?: NovelConfig
+  /** 是否跳过落盘（供 autonomous-incubator 校验后统一原子写盘，避免双写冲突）；默认 false */
+  skipWrite?: boolean
+}
+
 export async function generateOutlineFileMultiAgent(
   projectPath: string,
   llmConfig: LlmConfig,
   prompt: string,
   signal?: AbortSignal,
+  options?: GenerateOutlineMultiAgentOptions,
 ): Promise<{ outlinePath: string; content: string }> {
   const { planOutlineSubAgents } = await import("./outline-multi-agent-orchestrator")
   const { runOutlineMultiAgentGeneration } = await import("./outline-multi-agent-adapter")
+  const wikiState = getWikiStorePort().getState()
+  const effectiveNovelConfig = options?.novelConfig ?? wikiState.novelConfig
 
-  // MCP 会话消费：合并全局配置与项目级 .niko-buddy/mcp-overrides.json，并在完成后统一 dispose 关闭子进程
-  
-  const { buildMcpAgentTools, loadEffectiveMcpConfig } = await import("@/lib/mcp/agent-consumer")
+  // MCP 会话消费：仅在显式开启 enableUserMcpTools 时加载并构建工具，并在完成后统一 dispose 关闭子进程
   let mcpTools = undefined as import("@/lib/mcp/agent-consumer").McpToolLike[] | undefined
   let disposeMcp: (() => Promise<void>) | undefined
-  try {
-    const effectiveMcpConfig = await loadEffectiveMcpConfig(getWikiStorePort().getState().mcpConfig, projectPath)
-    const built = await buildMcpAgentTools(effectiveMcpConfig, { projectPath })
-    disposeMcp = built.dispose
-    if (built.tools.length > 0) mcpTools = built.tools
-  } catch (err) {
-    // ISS-20260709-025 PAT-IM2: 记诊断，控制流不变（无 MCP 工具继续生成）。
-    logger.warn("Outline Generation", "mcp tools build failed, continue without tools (non-fatal)", { error: toErrorMessage(err) })
-    mcpTools = undefined
+  if (effectiveNovelConfig?.enableUserMcpTools === true) {
+    const { buildMcpAgentTools, loadEffectiveMcpConfig } = await import("@/lib/mcp/agent-consumer")
+    try {
+      const effectiveMcpConfig = await loadEffectiveMcpConfig(wikiState.mcpConfig, projectPath)
+      const built = await buildMcpAgentTools(effectiveMcpConfig, { projectPath })
+      disposeMcp = built.dispose
+      if (built.tools.length > 0) mcpTools = built.tools
+    } catch (err) {
+      // ISS-20260709-025 PAT-IM2: 记诊断，控制流不变（无 MCP 工具继续生成）。
+      logger.warn("Outline Generation", "mcp tools build failed, continue without tools (non-fatal)", { error: toErrorMessage(err) })
+      mcpTools = undefined
+    }
   }
 
   try {
@@ -1004,7 +1015,7 @@ export async function generateOutlineFileMultiAgent(
       const userSkills = await loadUserSkillConfig(projectPath)
       const enabledSkills = resolveEnabledWritingSkills(userSkills)
       const configuredOutlineSkills = resolveTaskSkillNames(
-        getWikiStorePort().getState().novelConfig,
+        effectiveNovelConfig,
         "outline",
       )
       if (configuredOutlineSkills.length > 0) {
@@ -1064,16 +1075,21 @@ export async function generateOutlineFileMultiAgent(
       mcpTools,
       resolvedSkills,
     })
-    const content = result.finalText.trim() || "AI大纲未返回内容。"
-
+    const content = result.finalText.trim()
     const pp = normalizePath(projectPath)
     const outlinesDir = `${pp}/wiki/outlines`
-    await createDirectory(outlinesDir)
-    const outlineTitle = shouldUseEnglishOutlineNames() ? "Story Outline" : "总大纲"
-    // 55 号设计 W2-1: 多智能体总大纲路径同样过 body-only 规范化
-    const fullContent = normalizeMarkdownBody(outlinePageMarkdown(outlineTitle, content))
     const outlinePath = `${outlinesDir}/${getStoryOutlineFileName()}`
-    await writeFile(outlinePath, fullContent)
+    if (!content) {
+      throw new Error("多智能体大纲未返回有效内容，已中止写盘以避免覆盖正式大纲。")
+    }
+
+    if (!options?.skipWrite) {
+      await createDirectory(outlinesDir)
+      const outlineTitle = shouldUseEnglishOutlineNames() ? "Story Outline" : "总大纲"
+      // 55 号设计 W2-1: 多智能体总大纲路径同样过 body-only 规范化
+      const fullContent = normalizeMarkdownBody(outlinePageMarkdown(outlineTitle, content))
+      await writeFile(outlinePath, fullContent)
+    }
     return { outlinePath, content }
   } finally {
     if (disposeMcp) {

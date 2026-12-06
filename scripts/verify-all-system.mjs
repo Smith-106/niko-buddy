@@ -8,7 +8,7 @@
  * 验收项目：
  * 1. 分片账本 100% 闭环断言：检查 .workflow/ledgers/ 下 5 个分片，断言 pending === 0
  * 2. 文本墙与防拍扁断言：检查核心组件无非法 entries.join("、") 文本墙
- * 3. 后端 Tauri IPC 契约断言：运行 gen-tauri-commands-doc.mjs --check 验证 116 个命令注册一致
+ * 3. 后端 Tauri IPC 契约断言：运行 gen-tauri-commands-doc.mjs --check 验证生成文档与 Rust generate_handler! 契约一致（0 死命令）
  * 4. TypeScript 编译断言：执行 npm run typecheck 必须 0 错误
  * 5. 哨兵输出：全部通过时输出 ALL_SYSTEM_ACCEPTANCE_OK
  */
@@ -111,10 +111,17 @@ try {
 // 4. 后端 Tauri IPC 命令注册检查
 const refDocPath = resolve(qmaiRoot, 'docs/generated/tauri-commands-reference.md');
 let refLinesCount = 0;
+let registeredCount = 0;
+let deadCount = 0;
 if (existsSync(refDocPath)) {
-  refLinesCount = readFileSync(refDocPath, 'utf8').split('\n').length;
+  const refDocContent = readFileSync(refDocPath, 'utf8');
+  refLinesCount = refDocContent.split('\n').length;
+  const regMatch = refDocContent.match(/注册数：\*\*(\d+)\*\*/);
+  const deadMatch = refDocContent.match(/死命令）：\*\*(\d+)\*\*/);
+  if (regMatch) registeredCount = Number(regMatch[1]);
+  if (deadMatch) deadCount = Number(deadMatch[1]);
 }
-console.log(`\n[门禁 4/5] 校验后端 Tauri IPC 116 个注册命令契约 (依据: docs/generated/tauri-commands-reference.md，共 ${refLinesCount} 行)...`);
+console.log(`\n[门禁 4/5] 校验后端 Tauri IPC ${registeredCount || '全部'} 个注册命令契约 (依据: docs/generated/tauri-commands-reference.md，共 ${refLinesCount} 行)...`);
 try {
   execSync('node scripts/gen-tauri-commands-doc.mjs --check', {
     cwd: qmaiRoot,
@@ -122,7 +129,10 @@ try {
     encoding: 'utf8'
   });
   console.log(`  -> 目标参考基线: QMAI/docs/generated/tauri-commands-reference.md (${refLinesCount} 行)`);
-  console.log('  -> 契约对齐结果: generate_handler! 注册 116 个，AST 真实命令声明 116 个，死命令 0 个 (另 5 处为注释引用非命令)');
+  console.log(`  -> 契约对齐结果: generate_handler! 注册 ${registeredCount} 个，死命令 ${deadCount} 个`);
+  if (deadCount > 0) {
+    throw new Error(`发现 ${deadCount} 个未注册死命令声明`);
+  }
   console.log('  [OK] Tauri IPC 命令注册与参考文档严格保持最新 (0 死命令)');
 } catch (err) {
   failedChecks.push('Tauri 命令注册检查失败 (scripts/gen-tauri-commands-doc.mjs --check)');

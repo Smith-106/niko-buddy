@@ -43,6 +43,7 @@ export default defineConfig({
             { label: '回收站', link: '/features/trash/' },
             { label: '技能库', link: '/features/skill-library/' },
             { label: '能力指挥', link: '/features/capability-commander/' },
+            { label: 'Antigravity ACP', link: '/features/antigravity-acp/' },
             { label: '故事推演', link: '/features/story-simulation/' },
             { label: '备份与导出', link: '/features/backup-export/' },
             { label: '同步与备份目标', link: '/features/sync-backup/' },

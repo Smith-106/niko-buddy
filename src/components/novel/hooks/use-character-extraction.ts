@@ -8,6 +8,34 @@ import { joinPath } from "@/lib/path-utils"
 import { toast } from "@/lib/toast"
 import { toErrorMessage } from "@/lib/utils"
 
+type ExtractionLlmConfig = NonNullable<ReturnType<typeof resolveModelConfig>>
+
+async function streamCharacterExtractionPrompt(
+  llmConfig: ExtractionLlmConfig,
+  prompt: string,
+  signal: AbortSignal,
+  logTag: string,
+): Promise<string> {
+  const { streamChat, streamChatWithFailover } = await import("@/lib/llm-client")
+  const invokeStream =
+    llmConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function"
+      ? streamChatWithFailover
+      : streamChat
+  let response = ""
+  await invokeStream(
+    llmConfig,
+    [{ role: "user", content: prompt }],
+    {
+      onToken: (text) => { response += text },
+      onDone: () => {},
+      onError: (err) => { console.error(`[${logTag}] LLM error:`, toErrorMessage(err)) },
+      onStatus: (msg) => { toast.info(msg) },
+    },
+    signal,
+  )
+  return response.trim()
+}
+
 export interface ChapterSelectionData {
   taskId: string
   bookPath: string
@@ -213,20 +241,8 @@ export function useCharacterExtraction({
       if (!llmConfig) {
         throw new Error("未配置 LLM，请先在设置中配置 LLM 后再提取")
       }
-      const { streamChat } = await import("@/lib/llm-client")
       const realLlmCall = async (prompt: string): Promise<string> => {
-        let response = ""
-        await streamChat(
-          llmConfig,
-          [{ role: "user", content: prompt }],
-          {
-            onToken: (text) => { response += text },
-            onDone: () => {},
-            onError: (err) => { console.error("[simple-extract] LLM error:", toErrorMessage(err)) },
-          },
-          abortController.signal,
-        )
-        return response.trim()
+        return streamCharacterExtractionPrompt(llmConfig, prompt, abortController.signal, "simple-extract")
       }
 
       const { extractSingleProfile } = await import(
@@ -419,20 +435,8 @@ export function useCharacterExtraction({
       toast.error("未配置 LLM，请先在设置中配置")
       return
     }
-    const { streamChat } = await import("@/lib/llm-client")
     const realLlmCall = async (prompt: string): Promise<string> => {
-      let response = ""
-      await streamChat(
-        llmConfig,
-        [{ role: "user", content: prompt }],
-        {
-          onToken: (text) => { response += text },
-          onDone: () => {},
-          onError: (err) => { console.error("[resume] LLM error:", toErrorMessage(err)) },
-        },
-        abortController.signal,
-      )
-      return response.trim()
+      return streamCharacterExtractionPrompt(llmConfig, prompt, abortController.signal, "resume")
     }
 
     const taskMetadata = task.metadata

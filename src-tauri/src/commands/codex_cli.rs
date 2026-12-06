@@ -214,6 +214,14 @@ pub async fn codex_cli_detect() -> Result<DetectResult, String> {
     do_codex_cli_detect().await
 }
 
+fn configure_piped_isolated_cmd(cmd: &mut Command) {
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    process_tree::configure_isolated_process_group(cmd.as_std_mut());
+}
+
 /// Spawn `codex exec --json` and pipe stdout back via the given emitter.
 /// Closes stdin after writing the prompt so codex starts processing.
 /// Emits a final done event with `{ code, stderr, stdout }` when the
@@ -260,11 +268,7 @@ pub async fn do_codex_cli_spawn<E: CodexEmitter>(
     }
     cmd.args(build_codex_cli_args(&model, isolate_local_config));
 
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    process_tree::configure_isolated_process_group(cmd.as_std_mut());
+    configure_piped_isolated_cmd(&mut cmd);
 
     let mut child = cmd
         .spawn()

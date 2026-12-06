@@ -256,8 +256,11 @@ pub async fn do_claude_cli_detect() -> Result<DetectResult, String> {
 
 #[tauri::command]
 pub async fn claude_cli_detect() -> Result<DetectResult, String> {
-    crate::app_lock::require_unlocked_async().await?;
-    do_claude_cli_detect().await
+    crate::panic_guard::run_guarded_async("claude_cli_detect", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        do_claude_cli_detect().await
+    })
+    .await
 }
 
 /// Highest transport retry index that gets its own gate key. Mirrors
@@ -303,6 +306,14 @@ pub struct ClaudeCliSpawnParams {
     pub isolate_local_config: bool,
     pub json_schema: Option<serde_json::Value>,
     pub retry_attempt: u32,
+}
+
+fn configure_piped_isolated_cmd(cmd: &mut Command) {
+    cmd.stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    process_tree::configure_isolated_process_group(cmd.as_std_mut());
 }
 
 /// Spawn `claude -p --output-format stream-json --verbose --model <model>`
@@ -405,11 +416,7 @@ pub async fn do_claude_cli_spawn<E: CliEmitter>(
     cmd.current_dir(&working_dir);
     cmd.args(&launch_config.args);
 
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    process_tree::configure_isolated_process_group(cmd.as_std_mut());
+    configure_piped_isolated_cmd(&mut cmd);
 
     let mut child = cmd.spawn().map_err(|e| {
         append_launch_debug_context(format!("Failed to spawn claude: {e}"), &launch_debug)
@@ -662,20 +669,23 @@ pub async fn claude_cli_spawn(
     json_schema: Option<serde_json::Value>,
     retry_attempt: Option<u32>,
 ) -> Result<(), String> {
-    crate::app_lock::require_unlocked_async().await?;
-    let emitter = TauriCliEmitter::new(app);
-    do_claude_cli_spawn(
-        &state,
-        emitter,
-        ClaudeCliSpawnParams {
-            stream_id,
-            model,
-            messages,
-            isolate_local_config,
-            json_schema,
-            retry_attempt: retry_attempt.unwrap_or(0),
-        },
-    )
+    crate::panic_guard::run_guarded_async("claude_cli_spawn", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let emitter = TauriCliEmitter::new(app);
+        do_claude_cli_spawn(
+            &state,
+            emitter,
+            ClaudeCliSpawnParams {
+                stream_id,
+                model,
+                messages,
+                isolate_local_config,
+                json_schema,
+                retry_attempt: retry_attempt.unwrap_or(0),
+            },
+        )
+        .await
+    })
     .await
 }
 
@@ -717,8 +727,11 @@ pub async fn claude_cli_kill(
     state: State<'_, ClaudeCliState>,
     stream_id: String,
 ) -> Result<(), String> {
-    crate::app_lock::require_unlocked_async().await?;
-    do_claude_cli_kill(&state, &stream_id).await
+    crate::panic_guard::run_guarded_async("claude_cli_kill", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        do_claude_cli_kill(&state, &stream_id).await
+    })
+    .await
 }
 
 /// F-001 (ANL-010): graceful terminate of a running child. This is the
@@ -801,8 +814,11 @@ pub async fn claude_cli_terminate(
     state: State<'_, ClaudeCliState>,
     stream_id: String,
 ) -> Result<(), String> {
-    crate::app_lock::require_unlocked_async().await?;
-    do_claude_cli_terminate(&state, &stream_id).await
+    crate::panic_guard::run_guarded_async("claude_cli_terminate", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        do_claude_cli_terminate(&state, &stream_id).await
+    })
+    .await
 }
 
 #[cfg(test)]

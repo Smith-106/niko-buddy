@@ -203,33 +203,36 @@ static MACOS_WAKE_LOCK: Mutex<WakeRefCounter<keepawake::KeepAwake>> =
 /// other targets (no-op).
 #[tauri::command]
 pub async fn acquire_wake_lock() -> Result<bool, String> {
-    #[cfg(target_os = "windows")]
-    {
-        tokio::task::spawn_blocking(win_wake::acquire)
-            .await
-            .map_err(|e| format!("wake-lock acquire join error: {e}"))?
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut state = MACOS_WAKE_LOCK
-            .lock()
-            .map_err(|_| "wake-lock mutex poisoned".to_string())?;
-        state.acquire(|| {
-            keepawake::Builder::default()
-                .display(true)
-                .idle(true)
-                .sleep(false)
-                .reason("Niko Buddy 正在执行长任务")
-                .app_name("Niko Buddy")
-                .app_reverse_domain("com.niko-buddy.app")
-                .create()
-                .map_err(|error| format!("无法启用写作防休眠：{error}"))
-        })
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        Ok(false)
-    }
+    crate::panic_guard::run_guarded_async("acquire_wake_lock", async move {
+        #[cfg(target_os = "windows")]
+        {
+            tokio::task::spawn_blocking(win_wake::acquire)
+                .await
+                .map_err(|e| format!("wake-lock acquire join error: {e}"))?
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut state = MACOS_WAKE_LOCK
+                .lock()
+                .map_err(|_| "wake-lock mutex poisoned".to_string())?;
+            state.acquire(|| {
+                keepawake::Builder::default()
+                    .display(true)
+                    .idle(true)
+                    .sleep(false)
+                    .reason("Niko Buddy 正在执行长任务")
+                    .app_name("Niko Buddy")
+                    .app_reverse_domain("com.niko-buddy.app")
+                    .create()
+                    .map_err(|error| format!("无法启用写作防休眠：{error}"))
+            })
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            Ok(false)
+        }
+    })
+    .await
 }
 
 /// Release the wake lock, allowing the OS to sleep again.
@@ -238,23 +241,26 @@ pub async fn acquire_wake_lock() -> Result<bool, String> {
 /// permanently keeping the machine awake.
 #[tauri::command]
 pub async fn release_wake_lock() -> Result<bool, String> {
-    #[cfg(target_os = "windows")]
-    {
-        tokio::task::spawn_blocking(win_wake::release)
-            .await
-            .map_err(|e| format!("wake-lock release join error: {e}"))?
-    }
-    #[cfg(target_os = "macos")]
-    {
-        let mut state = MACOS_WAKE_LOCK
-            .lock()
-            .map_err(|_| "wake-lock mutex poisoned".to_string())?;
-        Ok(state.release())
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-    {
-        Ok(false)
-    }
+    crate::panic_guard::run_guarded_async("release_wake_lock", async move {
+        #[cfg(target_os = "windows")]
+        {
+            tokio::task::spawn_blocking(win_wake::release)
+                .await
+                .map_err(|e| format!("wake-lock release join error: {e}"))?
+        }
+        #[cfg(target_os = "macos")]
+        {
+            let mut state = MACOS_WAKE_LOCK
+                .lock()
+                .map_err(|_| "wake-lock mutex poisoned".to_string())?;
+            Ok(state.release())
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+        {
+            Ok(false)
+        }
+    })
+    .await
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────

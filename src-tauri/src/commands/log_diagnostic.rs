@@ -12,5 +12,8 @@
 /// 桥接前端诊断消息到 tauri-plugin-log（debug 级，防刷屏）。
 #[tauri::command]
 pub fn log_diagnostic(message: String) {
-    log::debug!("[diagnostic] {message}");
+    let _ = crate::panic_guard::run_guarded("log_diagnostic", || {
+        log::debug!("[diagnostic] {message}");
+        Ok(())
+    });
 }

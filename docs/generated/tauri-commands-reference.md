@@ -1,9 +1,9 @@
 # Tauri 命令参考（自动生成）
 
 > 生成时间：2026-12-06（脚本 `scripts/gen-tauri-commands-doc.mjs`，68 号 P2-12 / C2）
-> 注册数：**172**（`generate_handler!` 块）；未注册声明（死命令）：**2**
+> 注册数：**174**（`generate_handler!` 块）；未注册声明（死命令）：**0**
 
-## 注册命令（172）
+## 注册命令（174）
 
 | 命令 | 模块 | 注册 |
 |------|------|------|
@@ -105,6 +105,8 @@
 | `mcp_remote_close` | mcp_remote::api | ✓ |
 | `mcp_remote_connect` | mcp_remote::api | ✓ |
 | `mcp_remote_request` | mcp_remote::api | ✓ |
+| `mcp_transport_get_mode` | mcp_remote::api | ✓ |
+| `mcp_transport_set_mode` | mcp_remote::api | ✓ |
 | `mcp_server_rotate_token` | mcp_server | ✓ |
 | `mcp_server_start` | mcp_server | ✓ |
 | `mcp_server_status` | mcp_server | ✓ |
@@ -180,10 +182,9 @@
 | `writer_plugin_status` | writer_plugin | ✓ |
 | `writer_plugin_sync_project` | writer_plugin | ✓ |
 
-## 死命令审计（声明未注册，2）
+## 死命令审计（声明未注册，0）
 
-- `mcp_transport_get_mode` — src-tauri/src/mcp_remote.rs
-- `mcp_transport_set_mode` — src-tauri/src/mcp_remote.rs
+（无）
 
 ## 再生成
 

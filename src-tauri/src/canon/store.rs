@@ -173,7 +173,7 @@ static CANON_COLD_OPENS_BY_KEY: OnceLock<std::sync::Mutex<HashMap<String, usize>
 #[cfg(test)]
 fn record_cold_open_for_test(project_path: &str) {
     CANON_COLD_OPEN_COUNT.fetch_add(1, Ordering::Relaxed);
-    let key = crate::commands::vectorstore_ann::normalized_db_path(project_path);
+    let key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
     let map = CANON_COLD_OPENS_BY_KEY.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
     *guard.entry(key).or_insert(0) += 1;
@@ -181,7 +181,7 @@ fn record_cold_open_for_test(project_path: &str) {
 
 #[cfg(test)]
 pub(crate) fn cold_open_count_for_test(project_path: &str) -> usize {
-    let key = crate::commands::vectorstore_ann::normalized_db_path(project_path);
+    let key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
     CANON_COLD_OPENS_BY_KEY
         .get()
         .map(|m| {
@@ -197,7 +197,7 @@ pub(crate) fn cold_open_count_for_test(project_path: &str) -> usize {
 /// 使指定项目的 `CanonStore` 进程级缓存失效（恢复/迁移/回滚/连接清理后调用）。
 /// 严守 A8 单向锁序：独立叶锁短持有，不跨 `.await`。
 pub(crate) fn invalidate_canon_store_cache(project_path: &str) {
-    let key = crate::commands::vectorstore_ann::normalized_db_path(project_path);
+    let key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
     let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
         log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
         e.into_inner()
@@ -300,7 +300,7 @@ impl CanonStore {
             "CanonStore",
             project_path,
         )?;
-        let cache_key = crate::commands::vectorstore_ann::normalized_db_path(project_path);
+        let cache_key = crate::commands::vectorstore_ann::canonical_cache_key(project_path);
         let cached = {
             let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
                 log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
@@ -3395,6 +3395,34 @@ mod tests {
             !Path::new("508dafa6-8006-4f6a-9219-10a58fb5e14c").exists(),
             "must fail before creating any directory for UUID"
         );
+    }
+
+    #[tokio::test]
+    async fn canon_store_cache_shares_key_across_separator_and_case_variants() {
+        let p = tmp_project();
+        let pid = p.to_string_lossy().to_string();
+        let pid_slash = format!("{}/", pid.replace('\\', "/"));
+
+        let _s1 = CanonStore::open(&pid).await.unwrap();
+        assert_eq!(cold_open_count_for_test(&pid), 1);
+
+        let _s2 = CanonStore::open(&pid_slash).await.unwrap();
+        assert_eq!(cold_open_count_for_test(&pid), 1);
+        assert_eq!(cold_open_count_for_test(&pid_slash), 1);
+
+        #[cfg(target_os = "windows")]
+        {
+            let pid_upper = pid.to_uppercase();
+            let _s3 = CanonStore::open(&pid_upper).await.unwrap();
+            assert_eq!(cold_open_count_for_test(&pid), 1);
+            assert_eq!(cold_open_count_for_test(&pid_upper), 1);
+            invalidate_canon_store_cache(&pid_upper);
+        }
+        #[cfg(not(target_os = "windows"))]
+        invalidate_canon_store_cache(&pid_slash);
+
+        let _s4 = CanonStore::open(&pid).await.unwrap();
+        assert_eq!(cold_open_count_for_test(&pid), 2);
     }
 }
 

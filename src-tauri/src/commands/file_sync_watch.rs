@@ -14,6 +14,7 @@
 use std::collections::BTreeSet;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
@@ -384,4 +385,19 @@ pub(crate) fn path_key(path: &Path) -> String {
         canonical.push(part);
     }
     normalize_path_key(&canonical)
+}
+
+pub(crate) fn drain_watcher_overflow(
+    overflow_flag: &AtomicBool,
+    pending: &mut BTreeSet<PathBuf>,
+    root: &Path,
+) {
+    if overflow_flag.swap(false, Ordering::Relaxed) {
+        pending.insert(root.to_path_buf());
+    }
+}
+
+pub(crate) fn ensure_sync_dir(root: &Path) -> Result<(), String> {
+    fs::create_dir_all(root.join(".niko-buddy"))
+        .map_err(|e| format!("Failed to create .niko-buddy: {e}"))
 }

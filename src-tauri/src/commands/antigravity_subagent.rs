@@ -454,21 +454,18 @@ pub(crate) fn build_delegated_subagent_prompt(
     task: &str,
     context_excerpt: Option<&str>,
 ) -> String {
-    let mut prompt = String::new();
-    prompt.push_str(
+    let role_line = role_instruction(role);
+    let mut prompt = format!(
         "[Controlled Antigravity Subagent Delegation]\n\
-         You are invoked as an official unmodified Antigravity (`agy`) subagent by Niko Buddy's Main Control Agent.\n",
-    );
-    prompt.push_str(role_instruction(role));
-    prompt.push('\n');
-    prompt.push_str(
-        "Boundaries (Draft-first & Non-Destructive):\n\
+         You are invoked as an official unmodified Antigravity (`agy`) subagent by Niko Buddy's Main Control Agent.\n\
+         {role_line}\n\
+         Boundaries (Draft-first & Non-Destructive):\n\
          - Stay strictly scoped to the delegated sub-task below.\n\
          - Treat formal chapters, canon stores, and memory files as read-only; never silently overwrite formal project files or mark drafts accepted.\n\
-         - Return concise, structured, evidence-backed findings or recommendations.\n\n",
+         - Return concise, structured, evidence-backed findings or recommendations.\n\n\
+         ## Delegated Task\n{}",
+        task.trim()
     );
-    prompt.push_str("## Delegated Task\n");
-    prompt.push_str(task.trim());
     if let Some(excerpt) = context_excerpt.map(str::trim).filter(|s| !s.is_empty()) {
         prompt.push_str("\n\n## Context Excerpt\n");
         prompt.push_str(excerpt);

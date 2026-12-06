@@ -1241,6 +1241,71 @@ describe("generateOutlineFileMultiAgent", () => {
     expect(fallbackPack.outline).toBe("")
     expect(fallbackPack.recentChapterContents).toEqual([])
   })
+
+  it("R4-A05/A13: enableUserMcpTools 默认关闭不加载 MCP；显式传 options.novelConfig 时覆盖 store 并严格放行与清理", async () => {
+    mocks.buildContextPack.mockResolvedValue(fullPack())
+    mocks.loadUserSkillConfig.mockResolvedValue({
+      version: 1,
+      selectedSkillId: "skillhub:a",
+      disabledSkillIds: [],
+      skills: [
+        { id: "skillhub:a", name: "alpha-skill", content: "A_CONTENT" },
+        { id: "skillhub:b", name: "beta-skill", content: "B_CONTENT" },
+      ],
+    })
+    mocks.wiki.novelConfig = {
+      enableUserMcpTools: false,
+      taskSkillNames: { outline: ["alpha-skill"] },
+    }
+    mocks.runOutlineMultiAgentGeneration.mockResolvedValue({
+      mode: "multi-agent",
+      finalText: "# 第一卷\n正文大纲",
+      successfulAgents: ["outline-agent"],
+      failedAgents: [],
+    })
+
+    // 1. 默认 / false -> 不调用 buildMcpAgentTools
+    await generateOutlineFileMultiAgent("E:/N", llmConfig, "生成第一卷大纲")
+    expect(mocks.buildMcpAgentTools).not.toHaveBeenCalled()
+
+    // 2. 显式传入 options.novelConfig（开启 enableUserMcpTools + 覆盖 taskSkillNames.outline + skipWrite: true）
+    const dispose = vi.fn(async () => {})
+    mocks.buildMcpAgentTools.mockReturnValueOnce({
+      tools: [{ name: "mcp_search", description: "s", inputSchema: {}, run: async () => "ok" }],
+      dispose,
+    })
+    const res = await generateOutlineFileMultiAgent("E:/N", llmConfig, "生成第二卷大纲", undefined, {
+      novelConfig: {
+        enableUserMcpTools: true,
+        taskSkillNames: { outline: ["beta-skill"] },
+      } as never,
+      skipWrite: true,
+    })
+
+    expect(mocks.buildMcpAgentTools).toHaveBeenCalledTimes(1)
+    expect(dispose).toHaveBeenCalledTimes(1)
+    const callArg = mocks.runOutlineMultiAgentGeneration.mock.calls[1][0] as {
+      resolvedSkills: Array<{ id: string }>
+    }
+    expect(callArg.resolvedSkills.map((s) => s.id)).toEqual(["skillhub:b"])
+    expect(res.content).toBe("# 第一卷\n正文大纲")
+    expect(mocks.writeFile).toHaveBeenCalledTimes(1)
+  })
+
+  it("R4-A05: finalText 为空时抛出错误且绝不向大纲文件写入占位文案", async () => {
+    mocks.buildContextPack.mockResolvedValue(fullPack())
+    mocks.runOutlineMultiAgentGeneration.mockResolvedValue({
+      mode: "single-agent-fallback",
+      finalText: "   \n  ",
+      successfulAgents: [],
+      failedAgents: ["a1"],
+    })
+
+    await expect(
+      generateOutlineFileMultiAgent("E:/N", llmConfig, "生成大纲"),
+    ).rejects.toThrow("多智能体大纲未返回有效内容")
+    expect(mocks.writeFile).not.toHaveBeenCalled()
+  })
 })
 
 describe("prompt-overrides.json project overrides in outline-generation", () => {

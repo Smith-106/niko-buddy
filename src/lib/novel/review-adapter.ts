@@ -1,4 +1,4 @@
-import { streamChat, extractJsonArraySpan, parseJsonResponseWithGate, SalvageGateError, type GateLevel, type GateValidatedPayload, type StreamCallbacks } from "@/lib/llm-client"
+import { streamChat, streamChatWithFailover, extractJsonArraySpan, parseJsonResponseWithGate, SalvageGateError, type GateLevel, type GateValidatedPayload, type StreamCallbacks } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import type { ChatMessage } from "@/lib/llm-providers"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
@@ -1045,7 +1045,7 @@ async function runReviewStage(
       reasoning += token
       renderThinking()
     },
-    onDone: () => {},
+    onDone: () => {}, onStatus: (msg: string) => logger.info("Review", msg),
     onError: (error: Error) => {
       // #7: 内部阶段超时（非用户取消）→ 改写为明确的超时错误并降为 warn，
       // 避免日志先误报 "Request cancelled" 再出现重试，造成“被取消却又重跑”的困惑。
@@ -1074,7 +1074,7 @@ async function runReviewStage(
     : timeoutController.signal
 
   try {
-    await streamChat(
+    await (llmConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function" ? streamChatWithFailover : streamChat)(
       llmConfig,
       messages,
       streamCallbacks,

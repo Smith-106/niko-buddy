@@ -15,7 +15,7 @@
  * - 同形孪生：与 context-data-sources.ts PERF-NEW-03 / context-engine.ts runVectorSearch 同形
  *   （PAT-G2：单点并行化须镜像同形 sibling），spec 断言 Object.keys(results) === 六维规范序。
  */
-import { streamChat, combineAbortSignals, type StreamCallbacks } from "@/lib/llm-client"
+import { streamChat, streamChatWithFailover, combineAbortSignals, type StreamCallbacks } from "@/lib/llm-client"
 import type { ChatMessage } from "@/lib/llm-providers"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
@@ -1162,7 +1162,7 @@ async function runDimensionStage(
       result += token
       callbacks.onThinking?.(dimension.key, formatDimensionThinking(dimension, result))
     },
-    onDone: () => {},
+    onDone: () => {}, onStatus: (msg: string) => logger.info("Dimension Review", msg),
     onError: (error: Error) => {
       const errorMessage = toErrorMessage(error)
       streamError = error instanceof Error ? error : new Error(errorMessage)
@@ -1180,7 +1180,7 @@ async function runDimensionStage(
   // (start-six-dimension-review-run.ts manual UI trigger, no external signal)
   // are unaffected.
   const roleKey = isCanonAuditDimension(dimension.key) ? "canon_audit" : "review"
-  await streamChat(llmConfig, messages, streamCallbacks, combineAbortSignals(signal, AbortSignal.timeout(120000)), {
+  await (llmConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function" ? streamChatWithFailover : streamChat)(llmConfig, messages, streamCallbacks, combineAbortSignals(signal, AbortSignal.timeout(120000)), {
     temperature: getNovelRoleTemperature(roleKey),
     reasoning: { mode: (novelConfig ?? getWikiStorePort().getState().novelConfig).reviewReasoningEffort ?? "high" },
     utilityRole: "review",

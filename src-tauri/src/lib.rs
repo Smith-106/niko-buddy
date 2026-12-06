@@ -81,10 +81,12 @@ fn reinforce_window_focus(_window: &tauri::WebviewWindow) {}
 /// for logging.
 #[tauri::command]
 fn set_proxy_env(config: proxy::ProxyConfig) -> Result<String, String> {
-    app_lock::require_unlocked()?;
-    let summary = proxy::apply_proxy_env(&config);
-    log::info!("[proxy] live update: {summary}");
-    Ok(summary)
+    panic_guard::run_guarded("set_proxy_env", || {
+        app_lock::require_unlocked()?;
+        let summary = proxy::apply_proxy_env(&config);
+        log::info!("[proxy] live update: {summary}");
+        Ok(summary)
+    })
 }
 
 fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -291,12 +293,16 @@ fn register_core_plugins(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<
         .plugin(tauri_plugin_updater::Builder::new().build())
 }
 
-#[cfg_attr(mobile, tauri::mobile_entry_point)]
-pub fn run() {
+fn assert_startup_hard_rules() {
     // G-5 / TASK-002 fail-loud 自检：写入权限矩阵的硬规则必须在启动时成立。
     // 真源边界错配属「静默数据损坏」级缺陷，不容降级运行。
     canon::write_authority::assert_hard_rules()
         .unwrap_or_else(|v| panic!("[write_authority] hard rule violation at startup: {v}"));
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    assert_startup_hard_rules();
     let builder = register_core_plugins(tauri::Builder::default());
 
     // MCP Bridge（受控测试控制面）：经 WebSocket 9223 暴露 webview 控制+IPC monitor,

@@ -22,7 +22,7 @@
 
 import { createDirectory, writeFileAtomic } from "@/commands/fs"
 import { hasUsableLlm } from "@/lib/has-usable-llm"
-import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, streamChat } from "@/lib/llm-client"
+import { combineAbortSignals, DEFAULT_LLM_REQUEST_TIMEOUT_MS, streamChat, streamChatWithFailover } from "@/lib/llm-client"
 import { normalizePath } from "@/lib/path-utils"
 import { logger, toErrorMessage } from "@/lib/utils"
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
@@ -130,7 +130,11 @@ async function callIncubatorLlm(
   const combinedSignal = combineAbortSignals(signal, timeoutSignal)
 
   try {
-    await streamChat(
+    const invokeStream =
+      llmConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function"
+        ? streamChatWithFailover
+        : streamChat
+    await invokeStream(
       llmConfig,
       [{ role: "user", content: prompt }],
       {
@@ -140,6 +144,9 @@ async function callIncubatorLlm(
         onDone: () => {},
         onError: (err) => {
           streamError = err
+        },
+        onStatus: (msg) => {
+          logger.info("autonomous-incubator", `[${stageLabel}] ${msg}`)
         },
       },
       combinedSignal,
@@ -550,7 +557,10 @@ async function resolveMacroOutline(params: {
   if (novelConfig?.enableMultiAgentOutline === true) {
     const prompt = buildMacroOutlinePrompt(title, genre, idea, targetChapters, soulDoc, worldBlueprint, characters)
     try {
-      const generated = await generateOutlineFileMultiAgent(projectPath, llmConfig, prompt, signal)
+      const generated = await generateOutlineFileMultiAgent(projectPath, llmConfig, prompt, signal, {
+        novelConfig,
+        skipWrite: true,
+      })
       assertHasChapterHeading(generated.content, "阶段4:outline")
       return { outlineContent: generated.content, partial: false }
     } catch (err) {
@@ -799,6 +809,18 @@ function buildIncubatedDirectorState(
 /**
  * 启动全自动小说冷启动孵化流水线 (Autonomous Novel Incubator)
  */
+function buildOutlineStageProgress(enableMultiAgent?: boolean) {
+  return {
+    stage: "outline" as const,
+    current: 4,
+    total: 6,
+    message:
+      enableMultiAgent === true
+        ? "[4/6] 正在进行大纲多智能体全局推演与分章规划..."
+        : "[4/6] 正在进行宏观总纲推演与分章规划...",
+  }
+}
+
 export async function runAutonomousNovelIncubator(
   options: NovelIncubatorOptions,
 ): Promise<NovelIncubatorResult> {
@@ -858,12 +880,7 @@ export async function runAutonomousNovelIncubator(
   recordModuleHit({ path: "src/lib/novel/autonomous-incubator.ts", at: Date.now(), ok: true, detail: `孵化 3/6 核心角色 ${title}` })
 
   // 4/6 宏观总纲推演（B2：`novelConfig.enableMultiAgentOutline === true` 走多智能体编排并失败回退，缺省走单智能体）
-  onProgress?.({
-    stage: "outline",
-    current: 4,
-    total: 6,
-    message: `[4/6] 正在进行大纲多智能体全局推演与分章规划...`,
-  })
+  onProgress?.(buildOutlineStageProgress(options.novelConfig?.enableMultiAgentOutline))
   const t0Outline = Date.now()
   const { outlineContent, partial: outlinePartial } = await resolveMacroOutline({
     projectPath: pp,

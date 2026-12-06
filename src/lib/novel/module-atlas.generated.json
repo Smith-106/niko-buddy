@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6139,
-  "loc": 366683
+  "edges": 6140,
+  "loc": 366910
  },
  "modules": [
   {
@@ -600,7 +600,7 @@
   {
    "p": "src/components/chat/chat-panel-continue-unfinished.ts",
    "s": 16,
-   "l": 592,
+   "l": 658,
    "r": true,
    "o": false,
    "x": false,
@@ -680,7 +680,7 @@
   {
    "p": "src/components/chat/chat-panel-edit-mode.ts",
    "s": 16,
-   "l": 298,
+   "l": 327,
    "r": true,
    "o": false,
    "x": false,
@@ -756,7 +756,7 @@
   {
    "p": "src/components/chat/chat-panel-stream-send.ts",
    "s": 16,
-   "l": 521,
+   "l": 527,
    "r": true,
    "o": false,
    "x": false,
@@ -2607,7 +2607,7 @@
   {
    "p": "src/components/layout/use-preview-de-ai.ts",
    "s": 16,
-   "l": 507,
+   "l": 585,
    "r": true,
    "o": false,
    "x": false,
@@ -4302,7 +4302,7 @@
   {
    "p": "src/components/novel/hooks/use-character-extraction.ts",
    "s": 16,
-   "l": 548,
+   "l": 552,
    "r": true,
    "o": false,
    "x": false,
@@ -11357,7 +11357,7 @@
   {
    "p": "src/lib/novel/autonomous-incubator.ts",
    "s": 2,
-   "l": 1018,
+   "l": 1035,
    "r": true,
    "o": false,
    "x": false,
@@ -14494,7 +14494,7 @@
   {
    "p": "src/lib/novel/deep-chapter-review-repair-helpers.ts",
    "s": 10,
-   "l": 816,
+   "l": 820,
    "r": true,
    "o": false,
    "x": false,
@@ -16759,7 +16759,7 @@
   {
    "p": "src/lib/novel/outline-generation.ts",
    "s": 4,
-   "l": 1088,
+   "l": 1104,
    "r": true,
    "o": false,
    "x": false,
@@ -16877,7 +16877,7 @@
   {
    "p": "src/lib/novel/outline-multi-agent-adapter.ts",
    "s": 4,
-   "l": 284,
+   "l": 291,
    "r": true,
    "o": false,
    "x": false,
@@ -16892,6 +16892,7 @@
     918,
     1002,
     1008,
+    1165,
     1200
    ]
   },

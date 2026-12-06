@@ -33,9 +33,9 @@ const LINUX_RESCAN_INTERVAL_MS: i64 = 10_000;
 #[cfg(test)]
 pub(crate) use super::file_sync_watch::normalize_path_key;
 pub(crate) use super::file_sync_watch::{
-    dedup_event_paths, merge_kind, normalize_key, normalize_rel_path,
-    normalize_source_watch_config, now_ms, path_key, read_json, should_watch_rel, stable_path_hash,
-    supplemental_watch_dirs, write_json, SourceWatchRules,
+    dedup_event_paths, drain_watcher_overflow, ensure_sync_dir, merge_kind, normalize_key,
+    normalize_rel_path, normalize_source_watch_config, now_ms, path_key, read_json,
+    should_watch_rel, stable_path_hash, supplemental_watch_dirs, write_json, SourceWatchRules,
 };
 pub use super::file_sync_watch::{FileChangeKind, SourceWatchConfig};
 
@@ -169,16 +169,6 @@ fn prepare_project_file_watcher(
     enqueue_rescan_changes(&root, project_id, &source_watch_config)?;
     process_queue_inner(&root, project_id, &mut on_queue, on_changed)?;
     Ok((root, source_watch_config, watcher_generation))
-}
-
-fn drain_watcher_overflow(
-    overflow_flag: &AtomicBool,
-    pending: &mut BTreeSet<PathBuf>,
-    root: &Path,
-) {
-    if overflow_flag.swap(false, Ordering::Relaxed) {
-        pending.insert(root.to_path_buf());
-    }
 }
 
 fn spawn_file_watcher_worker(
@@ -1141,11 +1131,6 @@ fn emit_changed_batch(app: &AppHandle, project_id: &str, tasks: Vec<FileChangeTa
         tasks,
     };
     let _ = app.emit(EVENT_CHANGED, payload);
-}
-
-fn ensure_sync_dir(root: &Path) -> Result<(), String> {
-    fs::create_dir_all(root.join(".niko-buddy"))
-        .map_err(|e| format!("Failed to create .niko-buddy: {e}"))
 }
 
 fn read_snapshot(root: &Path) -> Result<FileSnapshot, String> {

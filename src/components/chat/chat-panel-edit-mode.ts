@@ -17,7 +17,7 @@ import { parseFrontmatter } from "@/lib/frontmatter"
 import { getFileStem } from "@/lib/path-utils"
 import { resolveUserVisibleReasoning } from "@/lib/user-visible-reasoning"
 import { refreshProjectState } from "@/lib/project-refresh"
-import { streamChat } from "@/lib/llm-client"
+import { streamChat, streamChatWithFailover } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import { logger, toErrorMessage } from "@/lib/utils"
 import { useWikiStore, type LlmConfig } from "@/stores/wiki-store"
@@ -55,6 +55,53 @@ export interface ChatEditModeContext {
  * 已中止或失效会话绝不写盘；成功路径经 ChapterWriteCoordinator("chat-edit") 串行化
  * 剥离 YAML frontmatter 后通过 writeDraft 写入 .qm-drafts/ 待审草稿箱，等待作者采纳。
  */
+async function streamChatEditDraft(opts: {
+  config: LlmConfig
+  editPrompt: string
+  projectPath: string
+  capturedConvId: string
+  signal: AbortSignal
+  isStillActive: () => boolean
+  appendStreamToken: (token: string, conversationId: string) => void
+}): Promise<{ editResult: string; editError: Error | null }> {
+  const { config, editPrompt, projectPath, capturedConvId, signal, isStillActive, appendStreamToken } = opts
+  let editResult = ""
+  let editError: Error | null = null
+  const invokeEditStream =
+    config.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function"
+      ? streamChatWithFailover
+      : streamChat
+  await invokeEditStream(
+    config,
+    [{ role: "user", content: editPrompt }],
+    {
+      onToken: (token) => {
+        if (!isStillActive()) return
+        editResult += token
+        appendStreamToken(token, capturedConvId)
+      },
+      onDone: () => {},
+      onError: (error) => {
+        editError = error
+      },
+      onStatus: (msg) => {
+        if (!isStillActive()) return
+        logger.info("ChatEditMode", msg)
+      },
+    },
+    signal,
+    {
+      reasoning: resolveUserVisibleReasoning(config.reasoning),
+      promptCacheKey: buildPromptCacheKey({
+        projectPath,
+        scope: "chat_edit",
+        conversationId: capturedConvId,
+      }),
+    },
+  )
+  return { editResult, editError }
+}
+
 export async function runChatEditMode(ctx: ChatEditModeContext): Promise<void> {
   const {
     text,
@@ -154,33 +201,15 @@ export async function runChatEditMode(ctx: ChatEditModeContext): Promise<void> {
       ...chapterPayloads.map((item) => `【第${item.chapterNumber}章原文】\n${item.content}`),
     ].join("\n")
 
-    let editResult = ""
-    let editError: Error | null = null
-
-    await streamChat(
-      effectiveChatLlmConfig,
-      [{ role: "user", content: editPrompt }],
-      {
-        onToken: (token) => {
-          if (!isStillActive()) return
-          editResult += token
-          appendStreamToken(token, capturedConvId)
-        },
-        onDone: () => {},
-        onError: (error) => {
-          editError = error
-        },
-      },
-      controller.signal,
-      {
-        reasoning: resolveUserVisibleReasoning(effectiveChatLlmConfig.reasoning),
-        promptCacheKey: buildPromptCacheKey({
-          projectPath: pp,
-          scope: "chat_edit",
-          conversationId: capturedConvId,
-        }),
-      },
-    )
+    const { editResult, editError } = await streamChatEditDraft({
+      config: effectiveChatLlmConfig,
+      editPrompt,
+      projectPath: pp,
+      capturedConvId,
+      signal: controller.signal,
+      isStillActive,
+      appendStreamToken,
+    })
 
     // R2-U01: 流结束后强验未中止且会话仍活跃，已中止绝不写回正式章。
     if (!isStillActive()) return

@@ -26,14 +26,14 @@ import {
   stripContinueUnfinishedDeepChapterContext,
 } from "@/lib/chat/resume"
 import { createDeepThinkingStreamRenderer } from "@/lib/deep-thinking-stream"
-import { streamChat } from "@/lib/llm-client"
+import { streamChat, streamChatWithFailover } from "@/lib/llm-client"
 import { buildPromptCacheKey } from "@/lib/prompt-cache-key"
 import {
   buildContinueUnfinishedStablePrefix,
   composeStableSystemBlocks,
 } from "@/lib/stable-prefix"
 import { normalizePath } from "@/lib/path-utils"
-import { toErrorMessage } from "@/lib/utils"
+import { logger, toErrorMessage } from "@/lib/utils"
 import { resolveUserVisibleReasoning } from "@/lib/user-visible-reasoning"
 import { useChatStore, type DisplayMessage, type MessageReference } from "@/stores/chat-store"
 import { useWikiStore, type LlmConfig } from "@/stores/wiki-store"
@@ -83,6 +83,96 @@ export interface ChatContinueUnfinishedContext {
  * - 所有 store 读（useChatStore.getState / useWikiStore.getState）、错误文案、marker 注入、
  *   ref 清理顺序逐字不变。
  */
+async function runContinueUnfinishedStream(opts: {
+  writingConfig: LlmConfig
+  continuationSystemContent: Parameters<typeof streamChat>[1][number]["content"]
+  prompt: string
+  convId: string
+  sessionId: number
+  signal: AbortSignal
+  projectId?: string
+  projectPath?: string
+  deepStream: ReturnType<typeof createDeepThinkingStreamRenderer>
+  streamSessionGuardRef: { current: StreamSessionGuard }
+  setStreamingContent: (content: string, conversationId: string) => void
+  onAccumulated: (content: string) => void
+  onStreamedBody: () => void
+}): Promise<Error | null> {
+  const {
+    writingConfig,
+    continuationSystemContent,
+    prompt,
+    convId,
+    sessionId,
+    signal,
+    projectId,
+    projectPath,
+    deepStream,
+    streamSessionGuardRef,
+    setStreamingContent,
+    onAccumulated,
+    onStreamedBody,
+  } = opts
+  let streamError: Error | null = null
+  let resumeThinking = ""
+  const invokeContinueStream =
+    writingConfig.claudeCliFailoverEnabled === true && typeof streamChatWithFailover === "function"
+      ? streamChatWithFailover
+      : streamChat
+  await invokeContinueStream(
+    writingConfig,
+    [
+      {
+        role: "system",
+        content: continuationSystemContent,
+      },
+      { role: "user", content: prompt },
+    ],
+    {
+      onToken: (token) => {
+        if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
+        if (token.trim()) onStreamedBody()
+        const nextAccumulated = deepStream.appendFinal(token)
+        onAccumulated(nextAccumulated)
+        setStreamingContent(nextAccumulated, convId)
+      },
+      onReasoningToken: (token) => {
+        if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
+        resumeThinking += token
+        const nextAccumulated = deepStream.updateThinking(
+          `## 继续未完成\n正在基于上一轮已完成阶段继续生成，避免从头重新思考。\n\n${resumeThinking}`,
+        )
+        onAccumulated(nextAccumulated)
+        setStreamingContent(nextAccumulated, convId)
+      },
+      onDone: () => {},
+      onError: (err) => {
+        streamError = err
+      },
+      onStatus: (msg) => {
+        if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
+        logger.info("ContinueUnfinished", msg)
+        const nextAccumulated = deepStream.updateThinking(
+          `## 继续未完成\n${msg}\n\n${resumeThinking}`,
+        )
+        onAccumulated(nextAccumulated)
+        setStreamingContent(nextAccumulated, convId)
+      },
+    },
+    signal,
+    {
+      reasoning: resolveUserVisibleReasoning(writingConfig.reasoning),
+      promptCacheKey: buildPromptCacheKey({
+        projectId,
+        projectPath,
+        scope: "chat",
+        conversationId: convId,
+      }),
+    },
+  )
+  return streamError
+}
+
 export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext): Promise<void> {
   const {
     assistantMessage,
@@ -148,7 +238,6 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
   const deepStream = createDeepThinkingStreamRenderer()
   let accumulated = deepStream.updateThinking("## 继续未完成\n正在基于上一轮已完成阶段继续生成，避免从头重新思考。")
   let hasStreamedBody = false
-  let resumeThinking = ""
   let latestCheckpoint = resumeCheckpoint
   let novelSessionId: string | undefined
   let continueSessionDebug: Record<string, unknown> | null = null
@@ -434,54 +523,31 @@ export async function runContinueUnfinished(ctx: ChatContinueUnfinishedContext):
       }
     }
 
-    let streamError: Error | null = null
-
     // 稳定段带 cacheControl、动态段不缓存；两段拼起来与拆分前 join("\n") 逐字节等价。
     const continuationSystemContent = composeStableSystemBlocks(
       continueStablePrefix,
       continueDynamicParts,
     )
 
-    await streamChat(
+    const streamError = await runContinueUnfinishedStream({
       writingConfig,
-      [
-        {
-          role: "system",
-          content: continuationSystemContent,
-        },
-        { role: "user", content: prompt },
-      ],
-      {
-        onToken: (token) => {
-          if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
-          hasStreamedBody ||= Boolean(token.trim())
-          accumulated = deepStream.appendFinal(token)
-          setStreamingContent(accumulated, convId)
-        },
-        onReasoningToken: (token) => {
-          if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
-          resumeThinking += token
-          accumulated = deepStream.updateThinking(
-            `## 继续未完成\n正在基于上一轮已完成阶段继续生成，避免从头重新思考。\n\n${resumeThinking}`,
-          )
-          setStreamingContent(accumulated, convId)
-        },
-        onDone: () => {},
-        onError: (err) => {
-          streamError = err
-        },
+      continuationSystemContent,
+      prompt,
+      convId,
+      sessionId,
+      signal: controller.signal,
+      projectId: project?.id,
+      projectPath: project?.path,
+      deepStream,
+      streamSessionGuardRef,
+      setStreamingContent,
+      onAccumulated: (next) => {
+        accumulated = next
       },
-      controller.signal,
-      {
-        reasoning: resolveUserVisibleReasoning(writingConfig.reasoning),
-        promptCacheKey: buildPromptCacheKey({
-          projectId: project?.id,
-          projectPath: project?.path,
-          scope: "chat",
-          conversationId: convId,
-        }),
+      onStreamedBody: () => {
+        hasStreamedBody = true
       },
-    )
+    })
 
     if (!streamSessionGuardRef.current.isActive(convId, sessionId)) return
     if (streamError) throw streamError
