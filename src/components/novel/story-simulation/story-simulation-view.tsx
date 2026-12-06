@@ -1,28 +1,56 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
+import type { TFunction } from "i18next";
 
-import { useWikiStore } from "@/stores/wiki-store";
-import { useStorySimulationStore } from "@/stores/story-simulation-store";
-import { extractStoryContent, generateStoryFramework, buildAgents, runSimulation, generateDynamicEventPool, generateSimulationReport, generateStoryDraft, saveFramework, saveSimulationResult, loadSimulationResults, resolveDefaultModel, interviewAgent, saveInterview, loadInterviews, exportInterview, serializeSimulationState, deserializeSimulationSnapshot, appendStageMetric } from "@/lib/novel"
-import type { SimulationCallbacks, AgentChatMessage, ExtractionResult, NovelAgent, RumorEvent, SimulationDebugTrace, SimulationHistoryEntry, SimulationReport, SimulationResumePoint, SimulationState, StoryBranch, StoryDraft, StoryFramework, TimelineEvent } from "@/lib/novel/director"
-
-import { PROGRESS_PHASES, SimulatingTimelinePanel } from "./simulation-debug-panels";
-import { SimulationConfigPanel } from "./simulation-config-panel";
-import { FrameworkConfirmPanel } from "./framework-confirm-panel";
-import { DraftPhaseView, ReportPhaseCenter } from "./simulation-phase-views";
-import { InterviewHistoryView } from "./interview-history-view";
-import { BranchManagerPanel } from "./branch-manager-panel";
-import { HistoryResultsModal } from "./history-results-modal";
-import { BranchCompareView } from "./branch-compare-view";
-import { AgentChatPanel } from "./agent-chat-panel";
-import { ProgressPanel } from "./progress-panel";
+import { useWikiStore, type LlmConfig } from "@/stores/wiki-store";
+import { useStorySimulationStore, type SavedSimulationResult } from "@/stores/story-simulation-store";
+import {
+  appendStageMetric,
+  loadSimulationResults,
+  runSimulation,
+  saveSimulationResult,
+  serializeSimulationState,
+} from "@/lib/novel";
+import type {
+  ExtractionResult,
+  NovelAgent,
+  RumorEvent,
+  SimulationCallbacks,
+  SimulationDebugTrace,
+  SimulationHistoryEntry,
+  SimulationMode,
+  SimulationReport,
+  SimulationResumePoint,
+  SimulationState,
+  StagedEventPool,
+  StoryDraft,
+  StoryFramework,
+  TimelineEvent,
+} from "@/lib/novel/director";
 import { formatOperationError } from "@/lib/format-operation-error";
-import { toErrorMessage } from "@/lib/utils";
-import { requestConfirm } from "@/lib/confirm-dialog";
-
+import {
+  createHistoryEntryFromTrace,
+  mapSavedResultsList,
+  persistAndRefreshSimulationResult,
+  prepareConfirmSimulationInputs,
+  runConfirmReportGeneration,
+  tryRestoreSnapshotToMap,
+  type DraftViewTab,
+  type ReportViewTab,
+  type ResumeSnapshotBundle,
+  type SimulationPhase,
+} from "./simulation-run-helpers";
+import { useInterviewChat } from "./use-interview-chat";
+import { useSimulationFlowActions, useSimulationTransientError } from "./use-simulation-actions";
+import { SimulationViewBody } from "./simulation-view-body";
 
 /** 一键提取：冲突类动作集合（对抗/推进/对话/反应），只取有正文的事件。 */
-const CONFLICT_ACTION_TYPES: ReadonlySet<string> = new Set(["confront", "pushPlot", "speak", "react"]);
+const CONFLICT_ACTION_TYPES: ReadonlySet<string> = new Set([
+  "confront",
+  "pushPlot",
+  "speak",
+  "react",
+]);
 
 /** 过滤出可一键提取的冲突动作事件（原文直取，不过 LLM）。 */
 export function pickConflictEvents(events: TimelineEvent[]): TimelineEvent[] {
@@ -52,6 +80,452 @@ export function buildConflictDraft(events: TimelineEvent[], frameworkId: string)
 /** 条宽 helper 已切片至 ./simulation-phase-views；此处过渡 re-export 保外部引用路径/签名兼容。 */
 export { branchProbabilityWidth, scoreBarWidth } from "./simulation-phase-views";
 
+interface PartialSaveParams {
+  partialReason: string;
+  projectPath: string | undefined;
+  currentFramework: StoryFramework | null;
+  mode: SimulationMode;
+  lastAgentsRef: RefObject<NovelAgent[]>;
+  lastSimulationStateRef: RefObject<SimulationState | null>;
+  t: TFunction;
+  setSavedResults: (results: SavedSimulationResult[]) => void;
+  setTransientInfoMessage: (msg: string, ms: number) => void;
+}
+
+interface ConfirmSimulationFlowParams {
+  projectPath: string | undefined;
+  currentFramework: StoryFramework | null;
+  mode: SimulationMode;
+  targetWords: number;
+  sourceChapters: number;
+  simulationRounds: number;
+  userIdea: string;
+  extractionResult: ExtractionResult | null;
+  dynamicEventPool: string[] | StagedEventPool;
+  currentRumors: RumorEvent[];
+  debugTraces: SimulationDebugTrace[];
+  baseLlmConfig: LlmConfig;
+  lastAgentsRef: RefObject<NovelAgent[]>;
+  lastSimulationStateRef: RefObject<SimulationState | null>;
+  lastHistoryRoundRef: RefObject<number>;
+  abortControllerRef: RefObject<AbortController | null>;
+  operationGenerationRef: RefObject<number>;
+  resumeSimulationRef: RefObject<SimulationResumePoint | null>;
+  resumeSnapshotRef: RefObject<ResumeSnapshotBundle | null>;
+  degradedRef: RefObject<boolean>;
+  phaseBaseProgressRef: RefObject<number>;
+  t: TFunction;
+  clearTransientErrorTimer: () => void;
+  showCancellationError: (message: string, generation: number, signal: AbortSignal) => void;
+  setError: (err: string | null) => void;
+  setTimelineEvents: (events: TimelineEvent[]) => void;
+  setDebugTraces: (traces: SimulationDebugTrace[]) => void;
+  setCurrentRumors: (rumors: RumorEvent[]) => void;
+  setIsCancelling: (cancelling: boolean) => void;
+  setPhase: (phase: SimulationPhase) => void;
+  setProgress: (progress: number, label: string) => void;
+  setExtractionResult: (extraction: ExtractionResult) => void;
+  setCurrentReport: (report: SimulationReport | null) => void;
+  setCurrentAgents: (agents: Map<string, NovelAgent>) => void;
+  setSavedResults: (results: SavedSimulationResult[]) => void;
+  setTransientInfoMessage: (msg: string, ms: number) => void;
+  bumpListRefresh: () => void;
+  clearHistory: () => void;
+  addHistoryEntry: (entry: SimulationHistoryEntry) => void;
+  addTimelineEvent: (event: TimelineEvent) => void;
+  addDebugTrace: (trace: SimulationDebugTrace) => void;
+}
+
+async function savePartialSimulationResult(params: PartialSaveParams): Promise<void> {
+  const { projectPath, currentFramework, partialReason } = params;
+  /* v8 ignore next -- 台账 story-simulation-view.tsx L287：三处调用点（L661/695/765）都在 runSimulation 之后的中止分支，而进入推演必先过 L505 的同一个 projectPath/currentFramework 守卫 */
+  if (!projectPath || !currentFramework) return;
+  const state = useStorySimulationStore.getState();
+  const savedTimelineEvents = state.timelineEvents;
+  if (savedTimelineEvents.length === 0 && state.debugTraces.length === 0) return;
+
+  const latestEvent = savedTimelineEvents[savedTimelineEvents.length - 1];
+  const resume: SimulationResumePoint = {
+    nextNodeIndex: latestEvent?.nodeIndex ?? 0,
+    nextRound: latestEvent ? latestEvent.round + 1 : 0,
+    timelineEvents: savedTimelineEvents,
+  };
+  const activeAgents =
+    state.currentAgents.size > 0
+      ? state.currentAgents
+      : new Map(params.lastAgentsRef.current.map((agent) => [agent.characterId, agent]));
+  const snapshotState: SimulationState = {
+    currentRound: latestEvent?.round ?? 0,
+    timelineEvents: savedTimelineEvents,
+    activeAgents,
+    worldState: params.lastSimulationStateRef.current?.worldState ?? {},
+    directorEnabled: false,
+    nextNodeInjectionMap: new Map(),
+  };
+  const agentsForSnapshot =
+    activeAgents.size > 0 ? Array.from(activeAgents.values()) : params.lastAgentsRef.current;
+  const agentSnapshot =
+    agentsForSnapshot.length > 0
+      ? serializeSimulationState(snapshotState, agentsForSnapshot)
+      : undefined;
+
+  await saveSimulationResult(
+    projectPath,
+    currentFramework.id,
+    {
+      frameworkId: currentFramework.id,
+      mode: params.mode,
+      characterAnalyses: [],
+      branches: [],
+      recommendation: `推演未完成：${partialReason}。可在历史推演结果中查看已生成内容，并继续推演。`,
+      createdAt: new Date().toISOString(),
+    },
+    undefined,
+    savedTimelineEvents,
+    agentSnapshot,
+    state.currentRumors,
+    state.debugTraces,
+    {
+      status: partialReason.includes("取消") ? "cancelled" : "partial",
+      partialReason,
+      resume,
+    },
+  );
+  const results = await loadSimulationResults(projectPath, currentFramework.id);
+  params.setSavedResults(mapSavedResultsList(currentFramework.id, results));
+  params.setTransientInfoMessage(params.t("storySimulation.partialSavedInfo"), 5000);
+}
+
+function buildConfirmSimulationCallbacks(params: {
+  projectPath: string;
+  collectedTimeline: TimelineEvent[];
+  degradedRef: RefObject<boolean>;
+  lastAgentsRef: RefObject<NovelAgent[]>;
+  lastSimulationStateRef: RefObject<SimulationState | null>;
+  lastHistoryRoundRef: RefObject<number>;
+  setProgress: (progress: number, label: string) => void;
+  addTimelineEvent: (event: TimelineEvent) => void;
+  addDebugTrace: (trace: SimulationDebugTrace) => void;
+  setCurrentRumors: (rumors: RumorEvent[]) => void;
+  setCurrentAgents: (agents: Map<string, NovelAgent>) => void;
+  addHistoryEntry: (entry: SimulationHistoryEntry) => void;
+}): SimulationCallbacks {
+  const { projectPath } = params;
+  return {
+    onEvent: () => {},
+    onProgress: (p, label) => params.setProgress(50 + Math.floor(p / 2), label),
+    onComplete: () => {},
+    onError: () => {},
+    onDegraded: () => {
+      params.degradedRef.current = true;
+    },
+    onTelemetry: (tele) => {
+      void appendStageMetric(projectPath, {
+        stage: "simulation_agent_run",
+        latencyMs: tele.latencyMs,
+        partial: tele.degraded || tele.aborted,
+        timestamp: tele.timestamp,
+      });
+    },
+    onTimelineEvent: (event) => {
+      params.collectedTimeline.push(event);
+      params.addTimelineEvent(event);
+    },
+    onDebugTrace: (trace) => {
+      params.addDebugTrace(trace);
+      params.setCurrentRumors(trace.rumors);
+      params.setCurrentAgents(trace.activeAgents);
+      params.lastAgentsRef.current = Array.from(trace.activeAgents.values());
+      params.lastSimulationStateRef.current = {
+        currentRound: trace.round,
+        timelineEvents: useStorySimulationStore.getState().timelineEvents,
+        activeAgents: trace.activeAgents,
+        worldState: {},
+        directorEnabled: false,
+        nextNodeInjectionMap: new Map(),
+      };
+      if (trace.round !== params.lastHistoryRoundRef.current) {
+        params.lastHistoryRoundRef.current = trace.round;
+        params.addHistoryEntry(createHistoryEntryFromTrace(trace));
+      }
+    },
+  };
+}
+
+function hasDynamicPoolEntries(pool: string[] | StagedEventPool): boolean {
+  return Array.isArray(pool) ? pool.length > 0 : pool.all.length > 0;
+}
+
+function initConfirmAbortAndState(params: ConfirmSimulationFlowParams): AbortController {
+  params.setError(null);
+  params.setTimelineEvents([]);
+  params.setDebugTraces(params.resumeSimulationRef.current ? params.resumeSnapshotRef.current?.debugTraces || [] : []);
+  params.setCurrentRumors(params.resumeSimulationRef.current ? params.resumeSnapshotRef.current?.rumors || [] : []);
+  params.setIsCancelling(false);
+  params.degradedRef.current = false;
+  const ac = new AbortController();
+  params.abortControllerRef.current = ac;
+  return ac;
+}
+
+async function runConfirmSimulationFlow(params: ConfirmSimulationFlowParams): Promise<void> {
+  const { projectPath, currentFramework, t } = params;
+  params.clearTransientErrorTimer();
+  const operationGeneration = ++params.operationGenerationRef.current;
+  if (!projectPath || !currentFramework) {
+    params.setError(t("storySimulation.missingProjectOrFramework"));
+    return;
+  }
+  const resumePoint = params.resumeSimulationRef.current;
+  const resumeSnapshot = params.resumeSnapshotRef.current;
+  const ac = initConfirmAbortAndState(params);
+  const partialSaveParams: PartialSaveParams = {
+    partialReason: "用户取消推演",
+    projectPath,
+    currentFramework,
+    mode: params.mode,
+    lastAgentsRef: params.lastAgentsRef,
+    lastSimulationStateRef: params.lastSimulationStateRef,
+    t,
+    setSavedResults: params.setSavedResults,
+    setTransientInfoMessage: params.setTransientInfoMessage,
+  };
+  const abortToConfirming = async (msgKey: string) => {
+    await savePartialSimulationResult(partialSaveParams);
+    params.setPhase("framework-confirming");
+    params.showCancellationError(t(msgKey), operationGeneration, ac.signal);
+  };
+
+  try {
+    const { extraction, agents, llmConfig } = await prepareConfirmSimulationInputs({
+      projectPath,
+      currentFramework,
+      frameworks: useStorySimulationStore.getState().frameworks,
+      extractionResult: params.extractionResult,
+      sourceChapters: params.sourceChapters,
+      baseLlmConfig: params.baseLlmConfig,
+      resumePoint,
+      resumeSnapshot,
+      phaseBaseProgressRef: params.phaseBaseProgressRef,
+      t,
+      setPhase: params.setPhase,
+      setProgress: params.setProgress,
+      setExtractionResult: params.setExtractionResult,
+      bumpListRefresh: params.bumpListRefresh,
+    });
+    params.lastAgentsRef.current = agents;
+    params.clearHistory();
+    params.lastHistoryRoundRef.current = -1;
+    const collectedTimeline: TimelineEvent[] = [];
+
+    const events = await runSimulation(
+      {
+        agents,
+        framework: currentFramework,
+        mode: params.mode,
+        wordBudget: params.targetWords,
+        llmConfig,
+        userIdea: params.userIdea || undefined,
+        maxRoundsPerNode: params.simulationRounds > 0 ? params.simulationRounds : undefined,
+        dynamicEventPool: hasDynamicPoolEntries(params.dynamicEventPool) ? params.dynamicEventPool : undefined,
+        resume: resumePoint ?? undefined,
+      },
+      extraction,
+      buildConfirmSimulationCallbacks({
+        projectPath,
+        collectedTimeline,
+        degradedRef: params.degradedRef,
+        lastAgentsRef: params.lastAgentsRef,
+        lastSimulationStateRef: params.lastSimulationStateRef,
+        lastHistoryRoundRef: params.lastHistoryRoundRef,
+        setProgress: params.setProgress,
+        addTimelineEvent: params.addTimelineEvent,
+        addDebugTrace: params.addDebugTrace,
+        setCurrentRumors: params.setCurrentRumors,
+        setCurrentAgents: params.setCurrentAgents,
+        addHistoryEntry: params.addHistoryEntry,
+      }),
+      ac.signal,
+    );
+    if (ac.signal.aborted) return await abortToConfirming("storySimulation.simulationCancelled");
+
+    const { report, reportStart } = await runConfirmReportGeneration({
+      collectedTimeline,
+      agents,
+      events,
+      framework: currentFramework,
+      mode: params.mode,
+      llmConfig,
+      signal: ac.signal,
+      lastSimulationStateRef: params.lastSimulationStateRef,
+      phaseBaseProgressRef: params.phaseBaseProgressRef,
+      t,
+      setPhase: params.setPhase,
+      setProgress: params.setProgress,
+    });
+    if (ac.signal.aborted) return await abortToConfirming("storySimulation.cancelled");
+
+    // 热力图遥测桥：推演报告生成即记一条 stage_metrics（non-fatal）
+    void appendStageMetric(projectPath, {
+      stage: "simulation_report",
+      latencyMs: Date.now() - reportStart,
+      timestamp: new Date().toISOString(),
+    });
+    params.setCurrentReport(report);
+    params.setPhase("report-viewing");
+    await persistAndRefreshSimulationResult({
+      projectPath,
+      frameworkId: currentFramework.id,
+      report,
+      draft: undefined,
+      timelineEvents: collectedTimeline,
+      rumors: params.currentRumors,
+      debugTraces: params.debugTraces,
+      snapshotState: params.lastSimulationStateRef.current,
+      agents: params.lastAgentsRef.current,
+      extraOptions: params.degradedRef.current
+        ? { status: "degraded", partialReason: "连续 3 次 Agent 决策失败（可能为离线或 API 错误），推演结果仅含系统事件" }
+        : undefined,
+      setSavedResults: params.setSavedResults,
+      errorLogLabel: "保存推演结果失败:",
+    });
+    if (params.degradedRef.current) {
+      params.setTransientInfoMessage(t("storySimulation.degradedInfo"), 8000);
+    }
+  } catch (err) {
+    if (ac.signal.aborted) {
+      await abortToConfirming("storySimulation.simulationCancelled");
+    } else {
+      params.setError(formatOperationError(t, err));
+      params.setPhase("framework-confirming");
+    }
+  } finally {
+    params.setIsCancelling(false);
+    params.abortControllerRef.current = null;
+    params.resumeSimulationRef.current = null;
+    params.resumeSnapshotRef.current = null;
+  }
+}
+
+interface StorySimulationRefs {
+  lastAgentsRef: RefObject<NovelAgent[]>;
+  lastSimulationStateRef: RefObject<SimulationState | null>;
+  lastHistoryRoundRef: RefObject<number>;
+  abortControllerRef: RefObject<AbortController | null>;
+  resumeSimulationRef: RefObject<SimulationResumePoint | null>;
+  degradedRef: RefObject<boolean>;
+  resumeSnapshotRef: RefObject<ResumeSnapshotBundle | null>;
+  phaseBaseProgressRef: RefObject<number>;
+}
+
+function useStorySimulationRefs(): StorySimulationRefs {
+  const lastAgentsRef = useRef<NovelAgent[]>([]);
+  const lastSimulationStateRef = useRef<SimulationState | null>(null);
+  const lastHistoryRoundRef = useRef<number>(-1);
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const resumeSimulationRef = useRef<SimulationResumePoint | null>(null);
+  const degradedRef = useRef(false);
+  const resumeSnapshotRef = useRef<ResumeSnapshotBundle | null>(null);
+  const phaseBaseProgressRef = useRef(0);
+  return {
+    lastAgentsRef,
+    lastSimulationStateRef,
+    lastHistoryRoundRef,
+    abortControllerRef,
+    resumeSimulationRef,
+    degradedRef,
+    resumeSnapshotRef,
+    phaseBaseProgressRef,
+  };
+}
+
+interface ConfirmDispatchParams {
+  projectPath: string | undefined;
+  baseLlmConfig: LlmConfig;
+  refs: StorySimulationRefs;
+  operationGenerationRef: RefObject<number>;
+  t: TFunction;
+  clearTransientErrorTimer: () => void;
+  showCancellationError: (message: string, generation: number, signal: AbortSignal) => void;
+  setIsCancelling: (v: boolean) => void;
+  addDebugTrace: (trace: SimulationDebugTrace) => void;
+}
+
+function dispatchConfirmSimulationFlow(params: ConfirmDispatchParams): Promise<void> {
+  const s = useStorySimulationStore.getState();
+  return runConfirmSimulationFlow({
+    projectPath: params.projectPath,
+    baseLlmConfig: params.baseLlmConfig,
+    ...params.refs,
+    operationGenerationRef: params.operationGenerationRef,
+    t: params.t,
+    clearTransientErrorTimer: params.clearTransientErrorTimer,
+    showCancellationError: params.showCancellationError,
+    setIsCancelling: params.setIsCancelling,
+    addDebugTrace: params.addDebugTrace,
+    currentFramework: s.currentFramework,
+    mode: s.mode,
+    targetWords: s.targetWords,
+    sourceChapters: s.sourceChapters,
+    simulationRounds: s.simulationRounds,
+    userIdea: s.userIdea,
+    extractionResult: s.extractionResult,
+    dynamicEventPool: s.dynamicEventPool,
+    currentRumors: s.currentRumors,
+    debugTraces: s.debugTraces,
+    setError: s.setError,
+    setTimelineEvents: s.setTimelineEvents,
+    setDebugTraces: s.setDebugTraces,
+    setCurrentRumors: s.setCurrentRumors,
+    setPhase: s.setPhase,
+    setProgress: s.setProgress,
+    setExtractionResult: s.setExtractionResult,
+    setCurrentReport: s.setCurrentReport,
+    setCurrentAgents: s.setCurrentAgents,
+    setSavedResults: s.setSavedResults,
+    setTransientInfoMessage: s.setTransientInfoMessage,
+    bumpListRefresh: s.bumpListRefresh,
+    clearHistory: s.clearHistory,
+    addHistoryEntry: s.addHistoryEntry,
+    addTimelineEvent: s.addTimelineEvent,
+  });
+}
+
+function handleContinuePartialResult(params: {
+  resultId: string;
+  savedResults: SavedSimulationResult[];
+  refs: StorySimulationRefs;
+  setDebugTraces: (traces: SimulationDebugTrace[]) => void;
+  setShowHistoryModal: (v: boolean) => void;
+  confirmDispatch: ConfirmDispatchParams;
+}): void {
+  const result = params.savedResults.find((r) => r.id === params.resultId);
+  if (!result?.resume) return;
+  const s = useStorySimulationStore.getState();
+  s.setTimelineEvents(result.timelineEvents || []);
+  params.setDebugTraces(result.debugTraces || []);
+  s.setCurrentRumors(result.rumors || []);
+  s.setCurrentReport(null);
+  s.setCurrentDraft(null);
+  if (result.agentSnapshot) {
+    s.setCurrentAgents(
+      tryRestoreSnapshotToMap(result.agentSnapshot, {
+        lastAgentsRef: params.refs.lastAgentsRef,
+        lastSimulationStateRef: params.refs.lastSimulationStateRef,
+      }) ?? new Map(),
+    );
+  }
+  params.refs.resumeSimulationRef.current = result.resume;
+  params.refs.resumeSnapshotRef.current = {
+    agentSnapshot: result.agentSnapshot,
+    debugTraces: result.debugTraces,
+    rumors: result.rumors,
+  };
+  s.setSelectedResultId(params.resultId);
+  params.setShowHistoryModal(false);
+  void dispatchConfirmSimulationFlow(params.confirmDispatch);
+}
+
 /**
  * 故事推演室主视图（重构后）。
  *
@@ -64,1347 +538,98 @@ export function StorySimulationView() {
   const projectPath = useWikiStore((s) => s.project?.path);
   const baseLlmConfig = useWikiStore((s) => s.llmConfig);
 
-  const phase = useStorySimulationStore((s) => s.phase);
-  const mode = useStorySimulationStore((s) => s.mode);
-  const userIdea = useStorySimulationStore((s) => s.userIdea);
-  const targetWords = useStorySimulationStore((s) => s.targetWords);
-  const sourceChapters = useStorySimulationStore((s) => s.sourceChapters);
-  const simulationRounds = useStorySimulationStore((s) => s.simulationRounds);
-  const extractionResult = useStorySimulationStore((s) => s.extractionResult);
-  const currentFramework = useStorySimulationStore((s) => s.currentFramework);
-  const currentReport = useStorySimulationStore((s) => s.currentReport);
-  const currentDraft = useStorySimulationStore((s) => s.currentDraft);
-  const error = useStorySimulationStore((s) => s.error);
-  const progress = useStorySimulationStore((s) => s.progress);
-  const progressLabel = useStorySimulationStore((s) => s.progressLabel);
-  const timelineEvents = useStorySimulationStore((s) => s.timelineEvents);
   const debugTraces = useStorySimulationStore((s) => s.debugTraces);
-  const activeChatAgent = useStorySimulationStore((s) => s.activeChatAgent);
-  const savedResults = useStorySimulationStore((s) => s.savedResults);
-  const selectedResultId = useStorySimulationStore((s) => s.selectedResultId);
-
-  const setPhase = useStorySimulationStore((s) => s.setPhase);
-  const setExtractionResult = useStorySimulationStore(
-    (s) => s.setExtractionResult,
-  );
-  const setCurrentFramework = useStorySimulationStore(
-    (s) => s.setCurrentFramework,
-  );
-  const setCurrentReport = useStorySimulationStore((s) => s.setCurrentReport);
-  const setCurrentDraft = useStorySimulationStore((s) => s.setCurrentDraft);
-  const setError = useStorySimulationStore((s) => s.setError);
-  const infoMessage = useStorySimulationStore((s) => s.infoMessage);
-  const setInfoMessage = useStorySimulationStore((s) => s.setInfoMessage);
-  const setTransientInfoMessage = useStorySimulationStore((s) => s.setTransientInfoMessage);
-  const setProgress = useStorySimulationStore((s) => s.setProgress);
-  const setTimelineEvents = useStorySimulationStore((s) => s.setTimelineEvents);
-  const addTimelineEvent = useStorySimulationStore((s) => s.addTimelineEvent);
   const setDebugTraces = useStorySimulationStore((s) => s.setDebugTraces);
   const addDebugTrace = useStorySimulationStore((s) => s.addDebugTrace);
-  const setActiveChatAgent = useStorySimulationStore(
-    (s) => s.setActiveChatAgent,
-  );
-  const addAgentChatMessage = useStorySimulationStore(
-    (s) => s.addAgentChatMessage,
-  );
-  const agentChatMessages = useStorySimulationStore((s) => s.agentChatMessages);
-  const clearAgentChat = useStorySimulationStore((s) => s.clearAgentChat);
-  const bumpListRefresh = useStorySimulationStore((s) => s.bumpListRefresh);
-  const setSavedResults = useStorySimulationStore((s) => s.setSavedResults);
-  const setShowInterviewHistory = useStorySimulationStore(
-    (s) => s.setShowInterviewHistory,
-  );
-  const continuingInterviewId = useStorySimulationStore(
-    (s) => s.continuingInterviewId,
-  );
-  const setContinuingInterviewId = useStorySimulationStore(
-    (s) => s.setContinuingInterviewId,
-  );
-  const dynamicEventPool = useStorySimulationStore((s) => s.dynamicEventPool);
-  const setDynamicEventPool = useStorySimulationStore(
-    (s) => s.setDynamicEventPool,
-  );
-  const setCurrentRumors = useStorySimulationStore((s) => s.setCurrentRumors);
-  const setCurrentAgents = useStorySimulationStore((s) => s.setCurrentAgents);
-  const setSelectedResultId = useStorySimulationStore(
-    (s) => s.setSelectedResultId,
-  );
+  const currentFramework = useStorySimulationStore((s) => s.currentFramework);
+  const currentReport = useStorySimulationStore((s) => s.currentReport);
+  const timelineEvents = useStorySimulationStore((s) => s.timelineEvents);
+  const savedResults = useStorySimulationStore((s) => s.savedResults);
+  const selectedResultId = useStorySimulationStore((s) => s.selectedResultId);
   const currentRumors = useStorySimulationStore((s) => s.currentRumors);
-  const currentAgents = useStorySimulationStore((s) => s.currentAgents);
-  const branches = useStorySimulationStore((s) => s.branches);
-  const activeBranchId = useStorySimulationStore((s) => s.activeBranchId);
-  const compareBranchIds = useStorySimulationStore((s) => s.compareBranchIds);
-  const isCompareMode = useStorySimulationStore((s) => s.isCompareMode);
-  const saveCurrentAsBranch = useStorySimulationStore(
-    (s) => s.saveCurrentAsBranch,
-  );
-  const deleteBranch = useStorySimulationStore((s) => s.deleteBranch);
-  const renameBranch = useStorySimulationStore((s) => s.renameBranch);
-  const switchToBranch = useStorySimulationStore((s) => s.switchToBranch);
-  const setCompareMode = useStorySimulationStore((s) => s.setCompareMode);
-  const toggleCompareBranch = useStorySimulationStore(
-    (s) => s.toggleCompareBranch,
-  );
-  const clearCompareSelection = useStorySimulationStore(
-    (s) => s.clearCompareSelection,
-  );
-  const addHistoryEntry = useStorySimulationStore((s) => s.addHistoryEntry);
-  const clearHistory = useStorySimulationStore((s) => s.clearHistory);
+  const setError = useStorySimulationStore((s) => s.setError);
+  const setTransientInfoMessage = useStorySimulationStore((s) => s.setTransientInfoMessage);
 
-  // 保存仿真后的 agents 和 state 供采访使用
-  const lastAgentsRef = useRef<NovelAgent[]>([]);
-  const lastSimulationStateRef = useRef<SimulationState | null>(null);
-  // 追踪上一轮的 round，确保每轮只加一次历史快照
-  const lastHistoryRoundRef = useRef<number>(-1);
-
-  // 取消控制器
-  const abortControllerRef = useRef<AbortController | null>(null);
-  const transientErrorTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const operationGenerationRef = useRef(0);
-  const transientErrorOwnerMountedRef = useRef(false);
-  const clearTransientErrorTimer = useCallback(() => {
-    if (transientErrorTimerRef.current !== null) {
-      clearTimeout(transientErrorTimerRef.current);
-      transientErrorTimerRef.current = null;
-    }
-  }, []);
+  const refs = useStorySimulationRefs();
   const [isCancelling, setIsCancelling] = useState(false);
-  const resumeSimulationRef = useRef<SimulationResumePoint | null>(null);
-  /** 本次推演是否降级（连续 Agent 决策失败） */
-  const degradedRef = useRef(false);
-  const resumeSnapshotRef = useRef<{
-    agentSnapshot?: ReturnType<typeof serializeSimulationState> | null;
-    debugTraces?: SimulationDebugTrace[];
-    rumors?: RumorEvent[];
-  } | null>(null);
-
-  // 历史结果模态框
   const [showHistoryModal, setShowHistoryModal] = useState(false);
+  const [reportViewTab, setReportViewTab] = useState<ReportViewTab>("report");
+  const [draftViewTab, setDraftViewTab] = useState<DraftViewTab>("draft");
 
-  // 报告阶段视图切换
-  const [reportViewTab, setReportViewTab] = useState<
-    "report" | "timeline" | "overview" | "rumors" | "clues"
-  >("report");
+  const transient = useSimulationTransientError(setError);
+  const actions = useSimulationFlowActions({
+    projectPath, baseLlmConfig, currentFramework, currentReport, savedResults,
+    selectedResultId, timelineEvents, currentRumors, debugTraces,
+    lastAgentsRef: refs.lastAgentsRef, lastSimulationStateRef: refs.lastSimulationStateRef,
+    abortControllerRef: refs.abortControllerRef, phaseBaseProgressRef: refs.phaseBaseProgressRef,
+    operationGenerationRef: transient.operationGenerationRef, t,
+    clearTransientErrorTimer: transient.clearTransientErrorTimer,
+    showTransientError: transient.showTransientError, showCancellationError: transient.showCancellationError,
+    setError, setIsCancelling, setShowHistoryModal, setReportViewTab, setDebugTraces,
+    buildConflictDraft, pickConflictEvents,
+  });
+  const chat = useInterviewChat({
+    projectPath, baseLlmConfig, currentFramework, selectedResultId, savedResults,
+    lastAgentsRef: refs.lastAgentsRef, lastSimulationStateRef: refs.lastSimulationStateRef,
+    t, setError, setTransientInfoMessage, showTransientError: transient.showTransientError,
+  });
 
-  // 草稿阶段视图切换
-  const [draftViewTab, setDraftViewTab] = useState<
-    "draft" | "report" | "timeline" | "overview" | "rumors" | "clues"
-  >("draft");
-
-  // 采访输入框
-  const [chatInput, setChatInput] = useState("");
-  const [chatSending, setChatSending] = useState(false);
-  const [chatExporting, setChatExporting] = useState(false);
-  const [chatSaving, setChatSaving] = useState(false);
-  const chatStreamRef = useRef("");
-  const chatLogRef = useRef<HTMLDivElement | null>(null);
-
-  // 当前阶段的进度基线
-  const phaseBaseProgressRef = useRef(0);
-
-  useEffect(() => {
-    transientErrorOwnerMountedRef.current = true;
-    return () => {
-      transientErrorOwnerMountedRef.current = false;
-      operationGenerationRef.current += 1;
-      clearTransientErrorTimer();
-    };
-  }, [clearTransientErrorTimer]);
-
-  // 采访面板打开时自动滚动到底部
-  useEffect(() => {
-    if (activeChatAgent && chatLogRef.current) {
-      chatLogRef.current.scrollTop = chatLogRef.current.scrollHeight;
-    }
-  }, [agentChatMessages, activeChatAgent]);
-
-  // 选择历史结果时，反序列化恢复agent状态，支持采访
-  useEffect(() => {
-    if (!selectedResultId) return;
-    const result = savedResults.find((r) => r.id === selectedResultId);
-    if (!result) return;
-
-    if (result.agentSnapshot) {
-      try {
-        const { agents, state } = deserializeSimulationSnapshot(
-          result.agentSnapshot,
-        );
-        lastAgentsRef.current = agents;
-        lastSimulationStateRef.current = state;
-        setCurrentAgents(new Map(agents.map((a) => [a.characterId, a])));
-      } catch (err) {
-        console.error("反序列化历史结果失败:", err);
-      }
-    }
-    if (result.timelineEvents) {
-      setTimelineEvents(result.timelineEvents);
-    }
-    if (result.rumors) {
-      setCurrentRumors(result.rumors);
-    }
-    if (result.debugTraces) {
-      setDebugTraces(result.debugTraces);
-    }
-  }, [
-    selectedResultId,
-    savedResults,
-    setCurrentAgents,
-    setTimelineEvents,
-    setCurrentRumors,
-    setDebugTraces,
-  ]);
-
-  // 续聊模式：恢复 agents 和 simulationState 到 ref
-  useEffect(() => {
-    if (!continuingInterviewId || !projectPath) return;
-
-    // 异步恢复 agents
-    const restoreAgents = async () => {
-      try {
-        // 先尝试从采访记录恢复
-        const interviews = await loadInterviews(projectPath);
-        const interview = interviews.find(
-          (i) => i.id === continuingInterviewId,
-        );
-
-        if (interview?.agentSnapshot) {
-          const { agents, state } = deserializeSimulationSnapshot(
-            interview.agentSnapshot,
-          );
-          lastAgentsRef.current = agents;
-          lastSimulationStateRef.current = state;
-          return;
-        }
-
-        // 若采访记录无快照，尝试从推演结果恢复
-        if (interview?.frameworkId) {
-          const results = await loadSimulationResults(
-            projectPath,
-            interview.frameworkId,
-          );
-          for (const r of results) {
-            if (r.agentSnapshot) {
-              const { agents, state } = deserializeSimulationSnapshot(
-                r.agentSnapshot,
-              );
-              lastAgentsRef.current = agents;
-              lastSimulationStateRef.current = state;
-              return;
-            }
-          }
-        }
-      } catch (err) {
-        console.error("恢复 agent 状态失败:", err);
-      }
-    };
-
-    restoreAgents();
-  }, [continuingInterviewId, projectPath]);
-
-  // ── 核心流程 ──
-
-  const savePartialSimulationResult = async (partialReason: string) => {
-    /* v8 ignore next -- 台账 story-simulation-view.tsx L287：三处调用点（L661/695/765）都在 runSimulation 之后的中止分支，而进入推演必先过 L505 的同一个 projectPath/currentFramework 守卫 */
-    if (!projectPath || !currentFramework) return;
-    const state = useStorySimulationStore.getState();
-    const savedTimelineEvents = state.timelineEvents;
-    if (savedTimelineEvents.length === 0 && state.debugTraces.length === 0) {
-      return;
-    }
-
-    const latestEvent = savedTimelineEvents[savedTimelineEvents.length - 1];
-    const resume: SimulationResumePoint = {
-      nextNodeIndex: latestEvent?.nodeIndex ?? 0,
-      nextRound: latestEvent ? latestEvent.round + 1 : 0,
-      timelineEvents: savedTimelineEvents,
-    };
-    const activeAgents =
-      state.currentAgents.size > 0
-        ? state.currentAgents
-        : new Map(
-            lastAgentsRef.current.map((agent) => [agent.characterId, agent]),
-          );
-    const snapshotState: SimulationState = {
-      currentRound: latestEvent?.round ?? 0,
-      timelineEvents: savedTimelineEvents,
-      activeAgents,
-      worldState: lastSimulationStateRef.current?.worldState ?? {},
-      directorEnabled: false,
-      nextNodeInjectionMap: new Map(),
-    };
-    const agentsForSnapshot =
-      activeAgents.size > 0
-        ? Array.from(activeAgents.values())
-        : lastAgentsRef.current;
-    const agentSnapshot =
-      agentsForSnapshot.length > 0
-        ? serializeSimulationState(snapshotState, agentsForSnapshot)
-        : undefined;
-    const report: SimulationReport = {
-      frameworkId: currentFramework.id,
-      mode,
-      characterAnalyses: [],
-      branches: [],
-      recommendation: `推演未完成：${partialReason}。可在历史推演结果中查看已生成内容，并继续推演。`,
-      createdAt: new Date().toISOString(),
-    };
-
-    await saveSimulationResult(
-      projectPath,
-      currentFramework.id,
-      report,
-      undefined,
-      savedTimelineEvents,
-      agentSnapshot,
-      state.currentRumors,
-      state.debugTraces,
-      {
-        status: partialReason.includes("取消") ? "cancelled" : "partial",
-        partialReason,
-        resume,
-      },
-    );
-    const results = await loadSimulationResults(projectPath, currentFramework.id);
-    setSavedResults(
-      results.map((r) => ({
-        id: r.id,
-        frameworkId: currentFramework.id,
-        report: r.report,
-        draft: r.draft,
-        timelineEvents: r.timelineEvents,
-        agentSnapshot: r.agentSnapshot,
-        rumors: r.rumors,
-        debugTraces: r.debugTraces,
-        status: r.status,
-        partialReason: r.partialReason,
-        resume: r.resume,
-        createdAt: r.report.createdAt,
-      })),
-    );
-    setTransientInfoMessage(t("storySimulation.partialSavedInfo"), 5000);
+  const confirmDispatch: ConfirmDispatchParams = {
+    projectPath, baseLlmConfig, refs,
+    operationGenerationRef: transient.operationGenerationRef, t,
+    clearTransientErrorTimer: transient.clearTransientErrorTimer,
+    showCancellationError: transient.showCancellationError,
+    setIsCancelling, addDebugTrace,
   };
-
-  const showTransientError = (
-    message: string,
-    durationMs: number,
-    cancellationSignal?: AbortSignal,
-  ) => {
-    const generation = operationGenerationRef.current;
-    clearTransientErrorTimer();
-    const expectedRevision = useStorySimulationStore.getState().errorRevision + 1;
-    setError(message);
-    if (
-      !transientErrorOwnerMountedRef.current ||
-      useStorySimulationStore.getState().errorRevision !== expectedRevision
-    ) return;
-    const timer = setTimeout(() => {
-      if (
-        transientErrorTimerRef.current !== timer ||
-        useStorySimulationStore.getState().errorRevision !== expectedRevision
-      ) return;
-      transientErrorTimerRef.current = null;
-      if (
-        operationGenerationRef.current === generation &&
-        transientErrorOwnerMountedRef.current &&
-        (!cancellationSignal || cancellationSignal.aborted) &&
-        useStorySimulationStore.getState().error === message
-      ) {
-        setError(null);
-      }
-    }, durationMs);
-    transientErrorTimerRef.current = timer;
-  };
-
-  const showCancellationError = (
-    message: string,
-    generation: number,
-    signal: AbortSignal,
-  ) => {
-    if (operationGenerationRef.current !== generation || !signal.aborted) return;
-    showTransientError(message, 3000, signal);
-  };
-
-  /** 取消当前正在进行的操作 */
   const handleCancel = () => {
-    if (abortControllerRef.current) {
-      setIsCancelling(true);
-      setError(t("storySimulation.savingPartial"));
-      abortControllerRef.current.abort();
-    }
+    if (!refs.abortControllerRef.current) return;
+    setIsCancelling(true);
+    setError(t("storySimulation.savingPartial"));
+    refs.abortControllerRef.current.abort();
   };
-
-  /** 提取内容并生成故事框架，进入框架确认阶段。 */
-  const handleStart = async () => {
-    if (!projectPath) {
-      setError(t("storySimulation.openProjectFirst"));
-      return;
-    }
-    setError(null);
-    setCurrentFramework(null);
-    setTimelineEvents([]);
-    setDebugTraces([]);
-    try {
-      const llmConfig = resolveDefaultModel(baseLlmConfig);
-
-      // 1. 提取内容
-      setPhase("extracting");
-      phaseBaseProgressRef.current = 0;
-      setProgress(0, t("storySimulation.extracting"));
-      const extraction: ExtractionResult = await extractStoryContent(
-        projectPath,
-        {
-          sourceChapters,
-          llmConfig,
-          onProgress: (p, label) => setProgress(p, label),
-        },
-      );
-      setExtractionResult(extraction);
-
-      // 1.5 预生成动态事件池
-      const characterNames = extraction.characters.map((c) => c.name);
-      const eventPool = await generateDynamicEventPool({
-        llmConfig,
-        worldRules: extraction.worldRules,
-        characters: characterNames,
-      });
-      setDynamicEventPool(eventPool);
-
-      // 2. 生成框架
-      setPhase("framework-generating");
-      phaseBaseProgressRef.current = 30;
-      setProgress(30, t("storySimulation.generatingFramework"));
-      const framework: StoryFramework = await generateStoryFramework({
-        extraction,
-        mode,
-        targetWords,
-        userIdea: userIdea || undefined,
-        llmConfig,
-        onProgress: (label) => setProgress(phaseBaseProgressRef.current, label),
-      });
-      setCurrentFramework(framework);
-      setPhase("framework-confirming");
-    } catch (err) {
-      setError(formatOperationError(t, err));
-      setPhase("configuring");
-    }
-  };
-
-  /** 保存当前框架到磁盘，并刷新侧边栏列表。 */
-  const handleSaveFramework = async () => {
-    if (!projectPath || !currentFramework) return;
-    try {
-      await saveFramework(projectPath, currentFramework);
-      bumpListRefresh();
-    } catch (err) {
-      setError(formatOperationError(t, err));
-    }
-  };
-
-  /** 从历史结果模态框选择结果：反序列化并切换到报告阶段。 */
-  const handleSelectHistoryResult = (resultId: string) => {
-    const result = savedResults.find((r) => r.id === resultId);
-    if (!result) return;
-
-    setCurrentReport(result.report);
-    setCurrentDraft(result.draft || null);
-    setTimelineEvents(result.timelineEvents || []);
-    setCurrentRumors(result.rumors || []);
-    setDebugTraces(result.debugTraces || []);
-    if (result.agentSnapshot) {
-      try {
-        const { agents } = deserializeSimulationSnapshot(result.agentSnapshot);
-        setCurrentAgents(new Map(agents.map((a) => [a.characterId, a])));
-      } catch {
-        setCurrentAgents(new Map());
-      }
-    } else {
-      setCurrentAgents(new Map());
-    }
-    setSelectedResultId(resultId);
-    setShowHistoryModal(false);
-    if ((result.status ?? "complete") !== "complete") {
-      setReportViewTab("timeline");
-    }
-    setPhase("report-viewing");
-  };
-
-  const handleContinuePartialResult = (resultId: string) => {
-    const result = savedResults.find((r) => r.id === resultId);
-    if (!result?.resume) return;
-
-    setTimelineEvents(result.timelineEvents || []);
-    setDebugTraces(result.debugTraces || []);
-    setCurrentRumors(result.rumors || []);
-    setCurrentReport(null);
-    setCurrentDraft(null);
-    if (result.agentSnapshot) {
-      try {
-        const { agents, state } = deserializeSimulationSnapshot(
-          result.agentSnapshot,
-        );
-        lastAgentsRef.current = agents;
-        lastSimulationStateRef.current = state;
-        setCurrentAgents(new Map(agents.map((a) => [a.characterId, a])));
-      } catch {
-        setCurrentAgents(new Map());
-      }
-    }
-    resumeSimulationRef.current = result.resume;
-    resumeSnapshotRef.current = {
-      agentSnapshot: result.agentSnapshot,
-      debugTraces: result.debugTraces,
-      rumors: result.rumors,
-    };
-    setSelectedResultId(resultId);
-    setShowHistoryModal(false);
-    void handleConfirmFramework();
-  };
-
-  /** 确认框架：必要时先保存 → 构建角色 → 仿真 → 生成报告。 */
-  const handleConfirmFramework = async () => {
-    clearTransientErrorTimer();
-    const operationGeneration = ++operationGenerationRef.current;
-    if (!projectPath || !currentFramework) {
-      setError(t("storySimulation.missingProjectOrFramework"));
-      return;
-    }
-    const resumePoint = resumeSimulationRef.current;
-    const resumeSnapshot = resumeSnapshotRef.current;
-    setError(null);
-    setTimelineEvents([]);
-    setDebugTraces(resumePoint ? resumeSnapshot?.debugTraces || [] : []);
-    setCurrentRumors(resumePoint ? resumeSnapshot?.rumors || [] : []);
-    setIsCancelling(false);
-    degradedRef.current = false;
-    const ac = new AbortController();
-    abortControllerRef.current = ac;
-
-    try {
-      // 若尚无提取结果（如从历史框架进入），先提取
-      let extraction = extractionResult;
-      if (!extraction) {
-        const llmConfig = resolveDefaultModel(baseLlmConfig);
-        setPhase("extracting");
-        phaseBaseProgressRef.current = 0;
-        setProgress(0, t("storySimulation.extracting"));
-        extraction = await extractStoryContent(projectPath, {
-          sourceChapters,
-          llmConfig,
-          onProgress: (p, label) => setProgress(p, label),
-        });
-        setExtractionResult(extraction);
-      }
-
-      // 开始推演前，若框架尚未保存到磁盘则先保存
-      // 简单判断：检查 frameworks 列表里是否有当前 id
-      const existing = useStorySimulationStore
-        .getState()
-        .frameworks.find((f) => f.id === currentFramework.id);
-      if (!existing) {
-        await saveFramework(projectPath, currentFramework);
-        bumpListRefresh();
-      }
-
-      // 构建角色并运行仿真
-      setPhase("simulating");
-      phaseBaseProgressRef.current = 50;
-      setProgress(50, t("storySimulation.simulating"));
-      let agents = buildAgents(extraction, currentFramework);
-      if (resumePoint && resumeSnapshot?.agentSnapshot) {
-        try {
-          agents = deserializeSimulationSnapshot(resumeSnapshot.agentSnapshot).agents;
-        } catch {
-          // 快照损坏时回退为重新构建角色，避免继续推演入口直接失败。
-        }
-      }
-      // 强制校验：没有 Agent 直接中止推演，避免空跑浪费 token
-      if (agents.length === 0) {
-        throw new Error(
-          t("storySimulation.noAgentsExtracted"),
-        );
-      }
-      lastAgentsRef.current = agents;
-      const llmConfig = resolveDefaultModel(baseLlmConfig);
-
-      // 清空历史记录
-      clearHistory();
-      lastHistoryRoundRef.current = -1;
-
-      const collectedTimeline: TimelineEvent[] = [];
-
-      const callbacks: SimulationCallbacks = {
-        onEvent: () => {},
-        onProgress: (p, label) => setProgress(50 + Math.floor(p / 2), label),
-        onComplete: () => {},
-        onError: () => {},
-        onDegraded: () => {
-          degradedRef.current = true;
-        },
-        onTelemetry: (tele) => {
-          void appendStageMetric(projectPath, {
-            stage: "simulation_agent_run",
-            latencyMs: tele.latencyMs,
-            partial: tele.degraded || tele.aborted,
-            timestamp: tele.timestamp,
-          });
-        },
-        onTimelineEvent: (event) => {
-          collectedTimeline.push(event);
-          addTimelineEvent(event);
-        },
-        onDebugTrace: (trace) => {
-          addDebugTrace(trace);
-          setCurrentRumors(trace.rumors);
-          setCurrentAgents(trace.activeAgents);
-          lastAgentsRef.current = Array.from(trace.activeAgents.values());
-          lastSimulationStateRef.current = {
-            currentRound: trace.round,
-            timelineEvents: useStorySimulationStore.getState().timelineEvents,
-            activeAgents: trace.activeAgents,
-            worldState: {},
-            directorEnabled: false,
-            nextNodeInjectionMap: new Map(),
-          };
-
-          // 每轮只加一次历史快照（当 round 变化时）
-          if (trace.round !== lastHistoryRoundRef.current) {
-            lastHistoryRoundRef.current = trace.round;
-
-            const agentStates: SimulationHistoryEntry["agentStates"] = {};
-            for (const [id, agent] of trace.activeAgents) {
-              agentStates[id] = {
-                name: agent.name,
-                sentiments: Array.from(agent.memory.sentiments.entries()) as [
-                  string,
-                  number,
-                ][],
-                knownSecrets: Array.from(agent.memory.knownSecrets),
-                observedEvents: [...agent.memory.observedEvents],
-              };
-            }
-
-            const entry: SimulationHistoryEntry = {
-              round: trace.round,
-              nodeIndex: trace.nodeIndex,
-              nodeTitle: trace.nodeTitle,
-              agentStates,
-              eventCount: trace.blackboard.totalEventCount,
-              rumorCount: trace.blackboard.rumorCount,
-            };
-
-            addHistoryEntry(entry);
-          }
-        },
-      };
-      const events = await runSimulation(
-        {
-          agents,
-          framework: currentFramework,
-          mode,
-          wordBudget: targetWords,
-          llmConfig,
-          userIdea: userIdea || undefined,
-          maxRoundsPerNode: simulationRounds > 0 ? simulationRounds : undefined,
-          dynamicEventPool: (
-            Array.isArray(dynamicEventPool)
-              ? dynamicEventPool.length > 0
-              : dynamicEventPool.all.length > 0
-          )
-            ? dynamicEventPool
-            : undefined,
-          resume: resumePoint ?? undefined,
-        },
-        extraction,
-        callbacks,
-        ac.signal,
-      );
-
-      if (ac.signal.aborted) {
-        await savePartialSimulationResult("用户取消推演");
-        setPhase("framework-confirming");
-        showCancellationError(t("storySimulation.simulationCancelled"), operationGeneration, ac.signal);
-        return;
-      }
-
-      // 遥测上报已收敛到 engine onTelemetry 单通道（避免与旧桥重复计数）。
-
-      // 保存仿真状态供采访使用
-      lastSimulationStateRef.current = {
-        currentRound: 0,
-        timelineEvents: collectedTimeline,
-        activeAgents: new Map(agents.map((a) => [a.characterId, a])),
-        worldState: {},
-        directorEnabled: false,
-        nextNodeInjectionMap: new Map(),
-      };
-
-      // 生成推演报告
-      setPhase("report-generating");
-      phaseBaseProgressRef.current = 80;
-      setProgress(80, t("storySimulation.generatingReport"));
-      const reportStart = Date.now()
-      const report = await generateSimulationReport({
-        events,
-        framework: currentFramework,
-        mode,
-        llmConfig,
-        onProgress: (label) => setProgress(phaseBaseProgressRef.current, label),
-        signal: ac.signal,
-      });
-
-      if (ac.signal.aborted) {
-        await savePartialSimulationResult("用户取消推演");
-        setPhase("framework-confirming");
-        showCancellationError(t("storySimulation.cancelled"), operationGeneration, ac.signal);
-        return;
-      }
-
-      // 热力图遥测桥：推演报告生成即记一条 stage_metrics（non-fatal）
-      void appendStageMetric(projectPath, {
-        stage: "simulation_report",
-        latencyMs: Date.now() - reportStart,
-        timestamp: new Date().toISOString(),
-      })
-
-      setCurrentReport(report);
-      setPhase("report-viewing");
-
-      // 自动保存推演结果（包含时间线事件和agent快照）
-      try {
-        const agentSnapshot = serializeSimulationState(
-          lastSimulationStateRef.current!,
-          lastAgentsRef.current,
-        );
-        await saveSimulationResult(
-          projectPath,
-          currentFramework.id,
-          report,
-          undefined,
-          collectedTimeline,
-          agentSnapshot,
-          currentRumors,
-          debugTraces,
-          degradedRef.current
-            ? {
-                status: "degraded",
-                partialReason:
-                  "连续 3 次 Agent 决策失败（可能为离线或 API 错误），推演结果仅含系统事件",
-              }
-            : undefined,
-        );
-        // 刷新历史结果列表
-        const results = await loadSimulationResults(
-          projectPath,
-          currentFramework.id,
-        );
-        setSavedResults(
-          results.map((r) => ({
-            id: r.id,
-            frameworkId: currentFramework.id,
-            report: r.report,
-            draft: r.draft,
-            timelineEvents: r.timelineEvents,
-            agentSnapshot: r.agentSnapshot,
-            rumors: r.rumors,
-            debugTraces: r.debugTraces,
-            status: r.status,
-            partialReason: r.partialReason,
-            resume: r.resume,
-            createdAt: r.report.createdAt,
-          })),
-        );
-      } catch (saveErr) {
-        console.error("保存推演结果失败:", saveErr);
-      }
-      if (degradedRef.current) {
-        setTransientInfoMessage(t("storySimulation.degradedInfo"), 8000);
-      }
-    } catch (err) {
-      if (ac.signal.aborted) {
-        await savePartialSimulationResult("用户取消推演");
-        setPhase("framework-confirming");
-        showCancellationError(t("storySimulation.simulationCancelled"), operationGeneration, ac.signal);
-      } else {
-        setError(formatOperationError(t, err));
-        setPhase("framework-confirming");
-      }
-    } finally {
-      setIsCancelling(false);
-      abortControllerRef.current = null;
-      resumeSimulationRef.current = null;
-      resumeSnapshotRef.current = null;
-    }
-  };
-
-  /** 重新生成框架（重新提取 + 生成）。 */
-  const handleRegenerateFramework = () => {
-    void handleStart();
-  };
-
-  /** 重新推演：回退到框架确认阶段。 */
-  const handleResimulate = () => {
-    setTimelineEvents([]);
-    setDebugTraces([]);
-    setCurrentReport(null);
-    setPhase("framework-confirming");
-  };
-
-  /** 选择走向分支并生成故事草稿。 */
-  const handleGenerateDraft = async (branch: StoryBranch) => {
-    clearTransientErrorTimer();
-    const operationGeneration = ++operationGenerationRef.current;
-    if (!projectPath || !currentFramework || !currentReport) {
-      setError(t("storySimulation.missingDraftInputs"));
-      return;
-    }
-    setError(null);
-    setIsCancelling(false);
-    const ac = new AbortController();
-    abortControllerRef.current = ac;
-
-    try {
-      setPhase("draft-generating");
-      phaseBaseProgressRef.current = 90;
-      setProgress(90, t("storySimulation.generatingDraft"));
-      const llmConfig = resolveDefaultModel(baseLlmConfig);
-      const draft = await generateStoryDraft({
-        framework: currentFramework,
-        report: currentReport,
-        selectedBranch: branch,
-        llmConfig,
-        nodeTimelineEvents: timelineEvents,
-        onProgress: (label) => setProgress(phaseBaseProgressRef.current, label),
-        signal: ac.signal,
-      });
-
-      if (ac.signal.aborted) {
-        setPhase("report-viewing");
-        showCancellationError(t("storySimulation.draftCancelled"), operationGeneration, ac.signal);
-        return;
-      }
-
-      setCurrentDraft(draft);
-      setPhase("draft-viewing");
-
-      // 更新保存的推演结果，添加草稿
-      try {
-        const agentSnapshot = lastSimulationStateRef.current
-          ? serializeSimulationState(
-              lastSimulationStateRef.current,
-              lastAgentsRef.current,
-            )
-          : undefined;
-        await saveSimulationResult(
-          projectPath,
-          currentFramework.id,
-          currentReport,
-          draft,
-          timelineEvents,
-          agentSnapshot,
-          currentRumors,
-          debugTraces,
-        );
-        // 刷新历史结果列表
-        const results2 = await loadSimulationResults(
-          projectPath,
-          currentFramework.id,
-        );
-        setSavedResults(
-          results2.map((r) => ({
-            id: r.id,
-            frameworkId: currentFramework.id,
-            report: r.report,
-            draft: r.draft,
-            timelineEvents: r.timelineEvents,
-              agentSnapshot: r.agentSnapshot,
-              rumors: r.rumors,
-              debugTraces: r.debugTraces,
-              status: r.status,
-              partialReason: r.partialReason,
-              resume: r.resume,
-              createdAt: r.report.createdAt,
-            })),
-          );
-      } catch (saveErr) {
-        console.error("更新推演结果草稿失败:", saveErr);
-      }
-    } catch (err) {
-      if (ac.signal.aborted) {
-        setPhase("report-viewing");
-        showCancellationError(t("storySimulation.draftCancelled"), operationGeneration, ac.signal);
-      } else {
-        setError(formatOperationError(t, err));
-        setPhase("report-viewing");
-      }
-    } finally {
-      setIsCancelling(false);
-      abortControllerRef.current = null;
-    }
-  };
-
-  /** 草稿视图返回报告视图。 */
-  const handleBackToReport = () => {
-    setPhase("report-viewing");
-  };
-
-  /** 从报告视图进入草稿视图。 */
-  const handleViewDraft = () => {
-    if (currentDraft) {
-      setPhase("draft-viewing");
-    }
-  };
-
-  /** 一键提取：将本轮冲突动作原文直送正文草稿（无 LLM 改写，所见即所得）。 */
-  const handleExtractConflictsToDraft = () => {
-    clearTransientErrorTimer();
-    const conflicts = pickConflictEvents(timelineEvents);
-    if (conflicts.length === 0) {
-      showTransientError("本轮暂无可提取的冲突动作", 3000);
-      return;
-    }
-    setError(null);
-    setCurrentDraft(buildConflictDraft(timelineEvents, currentFramework?.id ?? "extracted"));
-    setPhase("draft-viewing");
-  };
-
-  /** 打开 Agent 采访面板。 */
-  const handleInterviewAgent = (agentId: string, agentName: string) => {
-    clearAgentChat();
-    setActiveChatAgent({ id: agentId, name: agentName });
-  };
-
-  /** 关闭采访面板。 */
-  const handleCloseChat = () => {
-    clearAgentChat();
-  };
-
-  /** 导出对话记录为MD。 */
-  const handleExportChat = async () => {
-    if (!activeChatAgent || !projectPath || agentChatMessages.length === 0)
-      return;
-    setChatExporting(true);
-    try {
-      const filePath = await exportInterview(
-        projectPath,
-        activeChatAgent.name,
-        agentChatMessages,
-      );
-      setTransientInfoMessage(t("storySimulation.chatExported", { path: filePath }), 5000);
-    } catch (err) {
-      setError(formatOperationError(t, err));
-    } finally {
-      setChatExporting(false);
-    }
-  };
-
-  /** 保存采访对话到项目。 */
-  const handleSaveChat = async () => {
-    if (!activeChatAgent || !projectPath || agentChatMessages.length === 0)
-      return;
-    setChatSaving(true);
-    try {
-      const session = {
-        agentId: activeChatAgent.id,
-        agentName: activeChatAgent.name,
-        messages: agentChatMessages,
-      };
-      const agentSnapshot =
-        lastSimulationStateRef.current && lastAgentsRef.current.length > 0
-          ? serializeSimulationState(
-              lastSimulationStateRef.current,
-              lastAgentsRef.current,
-            )
-          : undefined;
-      // 续聊模式下询问覆盖原采访或另存为新采访
-      let existingId: string | undefined;
-      if (continuingInterviewId) {
-        const choice = await requestConfirm(t("storySimulation.overwriteInterviewConfirm"));
-        if (choice) {
-          existingId = continuingInterviewId;
-        }
-      }
-      await saveInterview(projectPath, session, {
-        frameworkId: currentFramework?.id,
-        frameworkTitle: currentFramework?.title,
-        agentSnapshot,
-        existingId,
-      });
-      setContinuingInterviewId(null);
-      setTransientInfoMessage(
-        t("storySimulation.interviewSaved", { count: agentChatMessages.length }),
-        3000,
-      );
-    } catch (err) {
-      showTransientError(formatOperationError(t, err), 5000);
-    } finally {
-      setChatSaving(false);
-    }
-  };
-
-  /** 发送采访消息。 */
-  const handleSendChat = async () => {
-    const text = chatInput.trim();
-    if (!text || chatSending || !activeChatAgent) return;
-
-    // 确保有可用的仿真状态和角色数据
-    if (!lastSimulationStateRef.current || lastAgentsRef.current.length === 0) {
-      // 尝试从当前选中的历史结果中恢复
-      if (selectedResultId) {
-        const result = savedResults.find((r) => r.id === selectedResultId);
-        if (result?.agentSnapshot) {
-          try {
-            const { agents, state } = deserializeSimulationSnapshot(
-              result.agentSnapshot,
-            );
-            lastAgentsRef.current = agents;
-            lastSimulationStateRef.current = state;
-          } catch (err) {
-            setError(
-              t("storySimulation.restoreAgentFailed", {
-                message: toErrorMessage(err),
-              }),
-            );
-            return;
-          }
-        }
-      }
-      // 如果还是没有，说明无法采访
-      if (
-        !lastSimulationStateRef.current ||
-        lastAgentsRef.current.length === 0
-      ) {
-        setError(t("storySimulation.noAgentState"));
-        return;
-      }
-    }
-
-    const llmConfig = resolveDefaultModel(baseLlmConfig);
-    let agent = lastAgentsRef.current.find(
-      (a) => a.characterId === activeChatAgent.id,
-    );
-    // 如果按id找不到，按名字找（兼容旧数据）
-    if (!agent) {
-      agent = lastAgentsRef.current.find(
-        (a) => a.name === activeChatAgent.name,
-      );
-    }
-    if (!agent) {
-      setError(t("storySimulation.agentNotFound", { name: activeChatAgent.name }));
-      return;
-    }
-
-    setChatInput("");
-    setChatSending(true);
-    chatStreamRef.current = "";
-
-    // 先添加一条占位的 agent 消息，流式更新
-    const placeholderId = `msg_${Date.now()}_stream`;
-    const placeholder: AgentChatMessage = {
-      id: placeholderId,
-      role: "agent",
-      agentId: agent.characterId,
-      agentName: agent.name,
-      content: "",
-      timestamp: new Date().toISOString(),
-    };
-    // P0-5：末条独立更新（只替换 placeholder 那条，不碰其余消息引用）。
-    const flushChatPlaceholder = () => {
-      const state = useStorySimulationStore.getState();
-      const msgs = [...state.agentChatMessages];
-      const lastIdx = msgs.length - 1;
-      if (lastIdx >= 0 && msgs[lastIdx].id === placeholderId) {
-        msgs[lastIdx] = {
-          ...msgs[lastIdx],
-          content: chatStreamRef.current,
-        };
-        useStorySimulationStore.setState({ agentChatMessages: msgs });
-      }
-    };
-    let chatFlushTimer: ReturnType<typeof setTimeout> | null = null;
-
-    try {
-      // 把已有消息（除 placeholder）组织成 session
-      const existingMessages = agentChatMessages;
-      const session = {
-        agentId: agent.characterId,
-        agentName: agent.name,
-        messages: [...existingMessages],
-      };
-
-      addAgentChatMessage({
-        id: `msg_${Date.now()}_user`,
-        role: "user",
-        content: text,
-        timestamp: new Date().toISOString(),
-      });
-      addAgentChatMessage(placeholder);
-
-      await interviewAgent({
-        llmConfig,
-        agent,
-        simulationState: lastSimulationStateRef.current,
-        userPrompt: text,
-        session,
-        onToken: (token) => {
-          chatStreamRef.current += token;
-          // P0-5：逐 token setState 会全数组拷贝＋整列表重渲染；64ms trailing 节流，onDone/onError 同步 flush。
-          if (chatFlushTimer !== null) return;
-          chatFlushTimer = setTimeout(() => {
-            chatFlushTimer = null;
-            flushChatPlaceholder();
-          }, 64);
-        },
-        onDone: () => {
-          if (chatFlushTimer !== null) {
-            clearTimeout(chatFlushTimer);
-            chatFlushTimer = null;
-          }
-          flushChatPlaceholder();
-        },
-        onError: (err) => {
-          if (chatFlushTimer !== null) {
-            clearTimeout(chatFlushTimer);
-            chatFlushTimer = null;
-          }
-          flushChatPlaceholder();
-          setError(err.message);
-        },
-      });
-    } catch (err) {
-      setError(formatOperationError(t, err));
-    } finally {
-      setChatSending(false);
-    }
-  };
-
-  // ── 渲染 ──
-
-  const isProgressPhase = (PROGRESS_PHASES as readonly string[]).includes(
-    phase,
-  );
-
-  const progressTitle = (() => {
-    switch (phase) {
-      case "extracting":
-        return t("storySimulation.extracting");
-      case "framework-generating":
-        return t("storySimulation.generatingFramework");
-      case "simulating":
-        return t("storySimulation.simulating");
-      case "report-generating":
-        return t("storySimulation.generatingReport");
-      case "draft-generating":
-        return t("storySimulation.generatingDraft");
-      default:
-        return "";
-    }
-  })();
 
   return (
-    <div className="flex h-full">
-      {/* 主区域：单栏全宽 */}
-      <div className="flex min-w-0 min-h-0 flex-1 flex-col overflow-hidden">
-        {error && (
-          <div className="flex items-center justify-between gap-3 border-b border-destructive/30 bg-destructive/10 px-4 py-2 text-sm text-destructive">
-            <span>
-              {t("storySimulation.error")}: {error}
-            </span>
-            <button
-              type="button"
-              className="shrink-0 text-xs underline"
-              onClick={() => setError(null)}
-            >
-              {t("storySimulation.back")}
-            </button>
-          </div>
-        )}
-        {infoMessage && !error && (
-          <div className="flex items-center justify-between gap-3 border-b border-success/30 bg-success/10 px-4 py-2 text-sm text-success-foreground">
-            <span>{infoMessage}</span>
-            <button
-              type="button"
-              className="shrink-0 text-xs underline"
-              onClick={() => setInfoMessage(null)}
-            >
-              {t("storySimulation.close")}
-            </button>
-          </div>
-        )}
-
-        {isProgressPhase && phase !== "simulating" ? (
-          <ProgressPanel
-            progress={progress}
-            label={progressLabel || progressTitle}
-            onCancel={handleCancel}
-            cancelling={isCancelling}
-          />
-        ) : phase === "simulating" ? (
-          <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
-            <div
-              className="max-h-40 shrink-0 space-y-1.5 overflow-y-auto border-b px-3 py-2"
-              data-testid="sim-live-bubbles"
-            >
-              <div className="text-xs font-medium text-muted-foreground">实时台词</div>
-              {timelineEvents.slice(-8).map((ev) => (
-                <div
-                  key={ev.id}
-                  data-testid={`sim-live-bubble-${ev.id}`}
-                  className="w-fit max-w-full rounded-2xl rounded-tl-sm bg-muted px-3 py-1.5 text-sm"
-                >
-                  <span className="mr-2 text-xs font-medium text-primary">{ev.actorName}</span>
-                  {ev.content}
-                </div>
-              ))}
-              {timelineEvents.length === 0 && (
-                <div className="text-xs text-muted-foreground">等待推演事件…</div>
-              )}
-            </div>
-            <div className="min-h-0 flex-1 overflow-hidden">
-            {isCompareMode ? (
-              <BranchCompareView
-                branches={branches}
-                compareBranchIds={compareBranchIds}
-                onBack={() => setCompareMode(false)}
-              />
-            ) : (
-              <SimulatingTimelinePanel
-                progress={progress}
-                label={progressLabel || progressTitle}
-                events={timelineEvents}
-                debugTraces={debugTraces}
-                framework={currentFramework}
-                onInterviewAgent={(id, name) => handleInterviewAgent(id, name)}
-                onCancel={handleCancel}
-                cancelling={isCancelling}
-                branches={branches}
-                activeBranchId={activeBranchId}
-                compareBranchIds={compareBranchIds}
-                isCompareMode={isCompareMode}
-                onSaveBranch={saveCurrentAsBranch}
-                onDeleteBranch={deleteBranch}
-                onRenameBranch={renameBranch}
-                onSwitchBranch={switchToBranch}
-                onToggleCompareBranch={toggleCompareBranch}
-                onSetCompareMode={setCompareMode}
-                onClearCompareSelection={clearCompareSelection}
-              />
-            )}
-            </div>
-          </div>
-        ) : phase === "framework-confirming" ? (
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
-            <FrameworkConfirmPanel
-              onConfirm={() => void handleConfirmFramework()}
-              onRegenerate={handleRegenerateFramework}
-              onSave={() => void handleSaveFramework()}
-              onViewHistory={() => setShowHistoryModal(true)}
-            />
-            {/* 历史结果模态框 */}
-            <HistoryResultsModal
-              open={showHistoryModal}
-                projectPath={projectPath}
-                frameworkId={currentFramework?.id}
-                onSelectResult={handleSelectHistoryResult}
-                onContinueResult={handleContinuePartialResult}
-                onClose={() => setShowHistoryModal(false)}
-              />
-          </div>
-        ) : phase === "report-viewing" ? (
-          <div className="flex min-h-0 flex-1">
-            {isCompareMode ? (
-              <div className="min-w-0 min-h-0 flex-1 overflow-hidden">
-                <BranchCompareView
-                  branches={branches}
-                  compareBranchIds={compareBranchIds}
-                  onBack={() => setCompareMode(false)}
-                />
-              </div>
-            ) : (
-              <ReportPhaseCenter
-                tab={reportViewTab}
-                onTabChange={setReportViewTab}
-                currentReport={currentReport}
-                timelineEvents={timelineEvents}
-                debugTraces={debugTraces}
-                currentRumors={currentRumors}
-                currentAgents={currentAgents}
-                hasDraft={!!currentDraft}
-                onResimulate={handleResimulate}
-                onGenerateDraft={(branch) => void handleGenerateDraft(branch)}
-                onInterviewAgent={(id, name) => handleInterviewAgent(id, name)}
-                onViewDraft={handleViewDraft}
-                onViewInterviewHistory={() => setShowInterviewHistory(true)}
-                onExtractConflictsToDraft={handleExtractConflictsToDraft}
-              />
-            )}
-            {activeChatAgent ? (
-              <AgentChatPanel
-                agentName={activeChatAgent.name}
-                messages={agentChatMessages}
-                input={chatInput}
-                onInputChange={setChatInput}
-                onSend={() => void handleSendChat()}
-                onClose={handleCloseChat}
-                onExport={() => void handleExportChat()}
-                onSave={() => void handleSaveChat()}
-                sending={chatSending}
-                exporting={chatExporting}
-                saving={chatSaving}
-                chatLogRef={chatLogRef}
-              />
-            ) : (
-              <div className="flex w-80 shrink-0 flex-col border-l p-3">
-                <div className="min-h-0 flex-1 overflow-hidden">
-                  <BranchManagerPanel
-                    branches={branches}
-                    activeBranchId={activeBranchId}
-                    compareBranchIds={compareBranchIds}
-                    isCompareMode={isCompareMode}
-                    onSaveBranch={saveCurrentAsBranch}
-                    onDeleteBranch={deleteBranch}
-                    onRenameBranch={renameBranch}
-                    onSwitchBranch={switchToBranch}
-                    onToggleCompareBranch={toggleCompareBranch}
-                    onSetCompareMode={setCompareMode}
-                    onClearCompareSelection={clearCompareSelection}
-                  />
-                </div>
-              </div>
-            )}
-          </div>
-        ) : phase === "draft-viewing" ? (
-          <DraftPhaseView
-            tab={draftViewTab}
-            onTabChange={setDraftViewTab}
-            timelineEvents={timelineEvents}
-            debugTraces={debugTraces}
-            currentRumors={currentRumors}
-            currentAgents={currentAgents}
-            hasDraft={!!currentDraft}
-            onBack={handleBackToReport}
-            onResimulate={handleResimulate}
-            onGenerateDraft={(branch) => void handleGenerateDraft(branch)}
-            onInterviewAgent={(id, name) => handleInterviewAgent(id, name)}
-            onViewDraft={handleViewDraft}
-            onViewInterviewHistory={() => setShowInterviewHistory(true)}
-          />
-        ) : (
-          <div className="min-h-0 flex-1 overflow-y-auto">
-            <SimulationConfigPanel onStart={() => void handleStart()} />
-          </div>
-        )}
-      </div>
-      <InterviewHistoryView />
-    </div>
+    <SimulationViewBody
+      projectPath={projectPath}
+      currentFramework={currentFramework}
+      currentReport={currentReport}
+      timelineEvents={timelineEvents}
+      debugTraces={debugTraces}
+      currentRumors={currentRumors}
+      isCancelling={isCancelling}
+      showHistoryModal={showHistoryModal}
+      reportViewTab={reportViewTab}
+      draftViewTab={draftViewTab}
+      activeChatAgent={chat.activeChatAgent}
+      agentChatMessages={chat.agentChatMessages}
+      chatInput={chat.chatInput}
+      chatSending={chat.chatSending}
+      chatExporting={chat.chatExporting}
+      chatSaving={chat.chatSaving}
+      chatLogRef={chat.chatLogRef}
+      onSetShowHistoryModal={setShowHistoryModal}
+      onSetReportViewTab={setReportViewTab}
+      onSetDraftViewTab={setDraftViewTab}
+      onChatInputChange={chat.setChatInput}
+      onCancel={handleCancel}
+      onStart={() => void actions.handleStart()}
+      onConfirmFramework={() => void dispatchConfirmSimulationFlow(confirmDispatch)}
+      onRegenerateFramework={actions.handleRegenerateFramework}
+      onSaveFramework={() => void actions.handleSaveFramework()}
+      onSelectHistoryResult={actions.handleSelectHistoryResult}
+      onContinuePartialResult={(resultId) => handleContinuePartialResult({
+        resultId, savedResults, refs, setDebugTraces, setShowHistoryModal, confirmDispatch,
+      })}
+      onResimulate={actions.handleResimulate}
+      onGenerateDraft={(branch) => void actions.handleGenerateDraft(branch)}
+      onInterviewAgent={chat.handleInterviewAgent}
+      onBackToReport={actions.handleBackToReport}
+      onViewDraft={actions.handleViewDraft}
+      onExtractConflictsToDraft={actions.handleExtractConflictsToDraft}
+      onSendChat={() => void chat.handleSendChat()}
+      onCloseChat={chat.handleCloseChat}
+      onExportChat={() => void chat.handleExportChat()}
+      onSaveChat={() => void chat.handleSaveChat()}
+    />
   );
 }
-
-/** 进度展示面板：文字 + 进度条 + 取消按钮。 */
-
-
-
-
-
-
-/** Agent 采访对话面板（右侧内联面板）。 */
-

@@ -1,0 +1,469 @@
+// MIT License - Copyright (c) 2026 Niko Buddy Contributors
+// SPDX-License-Identifier: MIT
+
+import { useTranslation } from "react-i18next"
+import { Copy, Loader2, RefreshCw } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { SettingsSwitch } from "../settings-widgets"
+import type { McpScope, McpServerStatus, McpSession, McpTokenStatus } from "@/commands/mcp-server"
+import { SCOPES } from "./use-external-control"
+
+export interface ExternalControlAccessCardProps {
+  running: boolean
+  currentScope: McpScope
+  busy: boolean
+  onToggle: (next: boolean) => void
+  onChangeScope: (next: McpScope) => void
+}
+
+export function ExternalControlAccessCard({
+  running,
+  currentScope,
+  busy,
+  onToggle,
+  onChangeScope,
+}: ExternalControlAccessCardProps) {
+  const { t } = useTranslation()
+
+  return (
+    <>
+      <div className="flex items-start justify-between gap-4 rounded-lg border border-border/60 p-4">
+        <div>
+          <div className="text-sm font-medium">
+            {t("settings.sections.externalControl.enable", {
+              defaultValue: "Allow external control",
+            })}
+          </div>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {t("settings.sections.externalControl.enableHint", {
+              defaultValue:
+                "Turning this off stops the listener immediately, releases the port, and drops every connected session.",
+            })}
+          </p>
+        </div>
+        <SettingsSwitch
+          checked={running}
+          onCheckedChange={onToggle}
+          disabled={busy}
+          label={t("settings.sections.externalControl.enable", {
+            defaultValue: "Allow external control",
+          })}
+          data-testid="external-control-toggle"
+        />
+      </div>
+
+      <div className="rounded-lg border border-border/60 p-4">
+        <div className="text-sm font-medium">
+          {t("settings.sections.externalControl.scope", { defaultValue: "What external agents may do" })}
+        </div>
+        <p className="mt-1 text-xs text-muted-foreground">
+          {t("settings.sections.externalControl.scopeHint", {
+            defaultValue:
+              "Changing this while the listener is running restarts it and disconnects current clients. Sessions keep the scope they connected with, so a permission change only takes effect after the client reconnects.",
+          })}
+        </p>
+        <div className="mt-3 space-y-2">
+          {SCOPES.map((option) => {
+            const selected = currentScope === option.value
+            return (
+              <button
+                key={option.value}
+                type="button"
+                onClick={() => onChangeScope(option.value)}
+                disabled={busy}
+                aria-pressed={selected}
+                data-testid={`external-control-scope-${option.value}`}
+                className={
+                  "flex w-full items-start gap-3 rounded-md border px-3 py-2 text-left transition-colors " +
+                  (selected
+                    ? "border-primary bg-primary/5"
+                    : "border-border/60 hover:border-border")
+                }
+              >
+                <span
+                  aria-hidden
+                  className={
+                    "mt-1 h-3 w-3 shrink-0 rounded-full border " +
+                    (selected ? "border-primary bg-primary" : "border-muted-foreground/50")
+                  }
+                />
+                <span>
+                  <span className="block text-sm">{t(option.labelKey, { defaultValue: option.fallback })}</span>
+                  <span className="mt-0.5 block text-xs text-muted-foreground">
+                    {t(option.hintKey, { defaultValue: option.hintFallback })}
+                  </span>
+                </span>
+              </button>
+            )
+          })}
+        </div>
+        <p
+          className="text-xs text-muted-foreground"
+          data-testid="external-control-full-note"
+        >
+          {t("settings.sections.externalControl.fullNote", {
+            defaultValue:
+              "Full write (direct edits to formal chapters and memory) is never granted at startup. Grant it per session below, and revoke it any time.",
+          })}
+        </p>
+      </div>
+    </>
+  )
+}
+
+export interface ExternalControlCredentialsCardProps {
+  status: McpServerStatus | null
+  tokenStatus: McpTokenStatus | null
+  busy: boolean
+  copied: boolean
+  onCopyEndpoint: () => void
+  onRotateToken: () => void
+}
+
+export function ExternalControlCredentialsCard({
+  status,
+  tokenStatus,
+  busy,
+  copied,
+  onCopyEndpoint,
+  onRotateToken,
+}: ExternalControlCredentialsCardProps) {
+  const { t } = useTranslation()
+
+  return (
+    <>
+      <div className="space-y-2">
+        <div className="text-sm font-medium">
+          {t("settings.sections.externalControl.endpoint", {
+            defaultValue: "Connection address",
+          })}
+        </div>
+        <div className="flex items-center gap-2">
+          <code
+            className="flex-1 overflow-x-auto rounded-md bg-muted px-3 py-2 text-xs"
+            data-testid="external-control-endpoint"
+          >
+            {status?.endpoint ?? "—"}
+          </code>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onCopyEndpoint}
+            disabled={!status}
+            data-testid="external-control-copy"
+          >
+            <Copy className="mr-1 h-3.5 w-3.5" />
+            {copied
+              ? t("settings.sections.externalControl.copied", { defaultValue: "Copied" })
+              : t("settings.sections.externalControl.copy", { defaultValue: "Copy" })}
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {t("settings.sections.externalControl.endpointHint", {
+            defaultValue:
+              "Loopback only (127.0.0.1). The external agent must run on this machine.",
+          })}
+        </p>
+      </div>
+
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="text-sm font-medium">
+            {t("settings.sections.externalControl.token", { defaultValue: "Bearer token" })}
+          </div>
+          {tokenStatus ? (
+            <span
+              data-testid="external-control-token-status"
+              className="text-xs text-muted-foreground"
+            >
+              {tokenStatus.configured
+                ? `${t("settings.sections.externalControl.tokenConfigured", {
+                    defaultValue: "Configured (vault)",
+                  })}${
+                    tokenStatus.fingerprint
+                      ? ` · ${t("settings.sections.externalControl.tokenFingerprint", {
+                          defaultValue: "Fingerprint {{fingerprint}}",
+                          fingerprint: tokenStatus.fingerprint,
+                        })}`
+                      : ""
+                  }`
+                : t("settings.sections.externalControl.tokenNotConfigured", {
+                    defaultValue: "Not initialized",
+                  })}
+            </span>
+          ) : null}
+        </div>
+        <div className="flex items-center gap-2">
+          <code
+            className="flex-1 overflow-x-auto rounded-md bg-muted px-3 py-2 font-mono text-xs"
+            data-testid="external-control-token"
+          >
+            {tokenStatus
+              ? tokenStatus.configured
+                ? tokenStatus.maskedPreview || "••••••••••••••••••••••••••••••••"
+                : t("settings.sections.externalControl.tokenNotConfigured", {
+                    defaultValue: "Not initialized",
+                  })
+              : "••••••••••••••••••••••••••••••••"}
+          </code>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={onRotateToken}
+            disabled={busy}
+            data-testid="external-control-rotate"
+          >
+            {busy ? (
+              <Loader2 className="mr-1 h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <RefreshCw className="mr-1 h-3.5 w-3.5" />
+            )}
+            {t("settings.sections.externalControl.regenerate", {
+              defaultValue: "Regenerate",
+            })}
+          </Button>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {t("settings.sections.externalControl.tokenHint", {
+            defaultValue:
+              "Stored in the OS credential vault and never exposed to the UI. Regenerating revokes every existing client.",
+          })}
+        </p>
+      </div>
+    </>
+  )
+}
+
+function ExternalControlSessionBadges({
+  session,
+  effectiveProfile,
+}: {
+  session: McpSession
+  effectiveProfile: string
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <>
+      <code className="truncate font-mono">{session.id.slice(0, 8)}</code>
+      {session.client_name ? (
+        <span
+          className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+          data-testid="external-control-session-client"
+        >
+          {session.client_version
+            ? `${session.client_name} v${session.client_version}`
+            : session.client_name}
+        </span>
+      ) : null}
+      <span
+        className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-foreground"
+        data-testid="external-control-session-profile-badge"
+      >
+        {t("settings.sections.externalControl.sessionProfileBadge", {
+          profile: effectiveProfile,
+          defaultValue: `Profile ${effectiveProfile}`,
+        })}
+      </span>
+      <span className="text-muted-foreground">{session.scope}</span>
+      {session.bound_project_path?.trim() ? (
+        <span
+          className="max-w-[200px] truncate rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+          title={session.bound_project_path}
+          data-testid="external-control-session-project"
+        >
+          {session.bound_project_path}
+        </span>
+      ) : null}
+      {typeof session.project_generation === "number" && session.project_generation > 0 ? (
+        <span
+          className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground"
+          data-testid="external-control-session-generation"
+        >
+          {t("settings.sections.externalControl.sessionGeneration", {
+            generation: session.project_generation,
+            defaultValue: `Gen #${session.project_generation}`,
+          })}
+        </span>
+      ) : null}
+      {session.auto_granted ? (
+        <span
+          className="rounded bg-info/15 px-1.5 py-0.5 text-info"
+          data-testid="external-control-session-auto-badge"
+        >
+          {t("settings.sections.externalControl.autoGranted", {
+            defaultValue: "Auto orchestration",
+          })}
+        </span>
+      ) : null}
+      {session.full_granted ? (
+        <span
+          className="rounded bg-warning/15 px-1.5 py-0.5 text-warning-foreground"
+          data-testid="external-control-session-full-badge"
+        >
+          {t("settings.sections.externalControl.fullGranted", {
+            defaultValue: "Full write",
+          })}
+        </span>
+      ) : null}
+    </>
+  )
+}
+
+export function ExternalControlSessionRow({
+  session,
+  busy,
+  onToggleAuto,
+  onToggleFull,
+}: {
+  session: McpSession
+  busy: boolean
+  onToggleAuto: (sessionId: string, grant: boolean) => void
+  onToggleFull: (sessionId: string, grant: boolean) => void
+}) {
+  const { t } = useTranslation()
+  const effectiveProfile = session.profile?.trim() || "writer-sub"
+  const isFullLegacyProfile = effectiveProfile === "full-legacy"
+
+  return (
+    <li
+      className="flex flex-wrap items-center justify-between gap-3 px-3 py-2 text-xs"
+      data-testid="external-control-session-row"
+    >
+      <ExternalControlSessionBadges session={session} effectiveProfile={effectiveProfile} />
+      <span className="text-muted-foreground">
+        {new Date(session.connected_at).toLocaleTimeString()}
+      </span>
+      <span className="text-muted-foreground">
+        {t("settings.sections.externalControl.calls", {
+          defaultValue: "{{count}} calls",
+          count: session.calls,
+        })}
+      </span>
+      <Button
+        variant={session.auto_granted ? "outline" : "secondary"}
+        size="sm"
+        className="h-6 px-2 text-[11px]"
+        data-testid="external-control-session-auto-toggle"
+        aria-pressed={session.auto_granted}
+        disabled={busy}
+        onClick={() => onToggleAuto(session.id, !session.auto_granted)}
+      >
+        {session.auto_granted
+          ? t("settings.sections.externalControl.revokeAuto", {
+              defaultValue: "Revoke auto",
+            })
+          : t("settings.sections.externalControl.grantAuto", {
+              defaultValue: "Grant auto (settings + actions)",
+            })}
+      </Button>
+      <div className="flex flex-wrap items-center gap-1.5">
+        <Button
+          variant={session.full_granted ? "outline" : "secondary"}
+          size="sm"
+          className="h-6 px-2 text-[11px]"
+          data-testid="external-control-session-full-toggle"
+          aria-pressed={session.full_granted}
+          disabled={busy}
+          onClick={() => onToggleFull(session.id, !session.full_granted)}
+        >
+          {session.full_granted
+            ? t("settings.sections.externalControl.revokeFull", {
+                defaultValue: "Revoke full write",
+              })
+            : t("settings.sections.externalControl.grantFull", {
+                defaultValue: "Grant full write",
+              })}
+        </Button>
+        {!isFullLegacyProfile ? (
+          <span
+            className="text-[11px] text-muted-foreground"
+            data-testid="external-control-session-full-profile-hint"
+          >
+            {t("settings.sections.externalControl.grantFullRequiresFullLegacyHint", {
+              defaultValue: "Full toolset also requires connecting with ?profile=full-legacy",
+            })}
+          </span>
+        ) : null}
+      </div>
+    </li>
+  )
+}
+
+export interface ExternalControlSessionsCardProps {
+  toolCount: number
+  sessions: McpSession[]
+  busy: boolean
+  onRefresh: () => void
+  onToggleAuto: (sessionId: string, grant: boolean) => void
+  onToggleFull: (sessionId: string, grant: boolean) => void
+}
+
+export function ExternalControlSessionsCard({
+  toolCount,
+  sessions,
+  busy,
+  onRefresh,
+  onToggleAuto,
+  onToggleFull,
+}: ExternalControlSessionsCardProps) {
+  const { t } = useTranslation()
+
+  return (
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <div className="text-sm font-medium">
+          {t("settings.sections.externalControl.sessions", {
+            defaultValue: "Connected sessions",
+          })}
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-xs text-muted-foreground" data-testid="external-control-tool-count">
+            {t("settings.sections.externalControl.toolCount", {
+              defaultValue: "{{count}} available tools",
+              count: toolCount,
+            })}
+          </span>
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="h-6 px-2 text-[11px]"
+            disabled={busy}
+            onClick={onRefresh}
+            data-testid="external-control-refresh"
+          >
+            <RefreshCw className="mr-1 h-3 w-3" aria-hidden="true" />
+            {t("settings.sections.externalControl.refreshSessions", {
+              defaultValue: "Refresh",
+            })}
+          </Button>
+        </div>
+      </div>
+      {sessions.length === 0 ? (
+        <p
+          className="rounded-md border border-dashed border-border/60 px-3 py-4 text-center text-xs text-muted-foreground"
+          data-testid="external-control-sessions-empty"
+        >
+          {t("settings.sections.externalControl.sessionsEmpty", {
+            defaultValue: "No external agent connected.",
+          })}
+        </p>
+      ) : (
+        <ul className="divide-y divide-border/60 rounded-md border border-border/60">
+          {sessions.map((session) => (
+            <ExternalControlSessionRow
+              key={session.id}
+              session={session}
+              busy={busy}
+              onToggleAuto={onToggleAuto}
+              onToggleFull={onToggleFull}
+            />
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}

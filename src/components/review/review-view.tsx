@@ -1,39 +1,25 @@
-import { useState, useCallback, useEffect, useMemo, useId, useRef } from "react"
+import { useCallback, useMemo, useRef } from "react"
 import { useTranslation } from "react-i18next"
+import type { TFunction } from "i18next"
 import { formatOperationError } from "@/lib/format-operation-error"
-import { WikiReader } from "@/components/editor/wiki-reader"
 import i18n from "@/i18n"
-import { findChapterFileByNumber } from "@/lib/novel/chapter"
-import { getCircuitBreakerStatus, loadCognitionState, loadEmotionLedger, type CognitionState } from "@/lib/novel/character"
-import { exportEvidenceChainForReview } from "@/lib/novel/export-kit"
 import { dismissFinding } from "@/lib/novel/governance"
-import { formatMeasurementFingerprintSummary } from "@/lib/novel/pipeline"
-import { deleteGenerationHistoryEntry, listGenerationHistory, SIX_REVIEW_DIMENSION_ORDER, SIX_REVIEW_DIMENSIONS, startNovelReviewRun, startSixDimensionReviewRun, type ContinuityOverrideReasonCode, type GenerationHistoryEntry, type NovelReviewResult, type SixReviewDimensionKey } from "@/lib/novel/review"
-import { resolveDefaultModel } from "@/lib/novel/tools"
 import {
-  AlertTriangle,
-  Copy,
-  CheckCircle2,
-  Trash2,
-  ChevronDown,
-} from "lucide-react"
-import { actionLooksLikeCreate, BreakerStatusBadge, detectPageType, NovelReviewEntryCard, ReviewCard, ReviewRewritePreviewDialog } from "./review-cards"
-import { Button } from "@/components/ui/button"
-import { MeterBar, StatusChip } from "@/components/ui/status-visuals"
-import { Pagination, PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
-import { useReviewStore } from "@/stores/review-store"
+  deleteGenerationHistoryEntry,
+  listGenerationHistory,
+  type ContinuityOverrideReasonCode,
+  type GenerationHistoryEntry,
+  type NovelReviewResult,
+  type SixReviewDimensionKey,
+} from "@/lib/novel/review"
+import { resolveDefaultModel } from "@/lib/novel/tools"
+import { actionLooksLikeCreate, detectPageType, ReviewRewritePreviewDialog } from "./review-cards"
 import { useWikiStore } from "@/stores/wiki-store"
 import { requestConfirm } from "@/lib/confirm-dialog"
 import { getUserMemoryStore } from "@/lib/user-memory/session"
 import { writeFileAtomic, readFile, listDirectory, deleteFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { ReviewJobStatusStrip } from "@/components/novel/review-job-status-strip"
-import {
-  createEmptyDashboardIssueState,
-  loadDashboardIssueState,
-  saveDashboardIssueState,
-  type DashboardIssueState,
-} from "@/lib/dashboard-issue-actions"
+import { saveDashboardIssueState, type DashboardIssueState } from "@/lib/dashboard-issue-actions"
 import {
   buildVisibleNovelReviewActionItemsForDimensionResults,
   buildVisibleNovelReviewActionItemsForScoreDimensions,
@@ -44,6 +30,24 @@ import { findReviewRewriteAnchors } from "@/lib/review-rewrite-plan"
 import { FindingCompareDialog } from "./finding-compare-dialog"
 import { useReviewRewrite } from "./use-review-rewrite"
 import { toErrorMessage, todayStamp } from "@/lib/utils"
+import {
+  appendWikiIndexAndLog,
+  computeReviewDimensionMeters,
+  exportReviewEvidenceChain,
+  openNovelReviewChapterAction,
+  resolveOpenPageAction,
+  resolveSaveQueryAction,
+  runNovelReviewAction,
+  useReviewBatchControls,
+  useReviewHistoryUiState,
+  useReviewProjectEffects,
+  useReviewUiState,
+  useReviewViewStores,
+  type ReviewHistoryPathRef,
+  type ReviewStoreState,
+  type ReviewWikiState,
+} from "./review-view-helpers"
+import { ReviewScrollContent, ReviewViewHeader } from "./review-section-panels"
 
 interface ReviewViewProps {
   title?: string
@@ -54,1230 +58,366 @@ interface ReviewViewProps {
   characterOnly?: boolean
 }
 
-/** Heuristic: does this action string look like a page-creation action? */
-
-/** Detect the target page type from action string and item type */
-
-export function ReviewView({
-  title,
-  emptyMessage,
-  resultScoreDimensionKeys,
-  dimensionKey,
-  characterOnly = false,
-}: ReviewViewProps = {}) {
-  const { t } = useTranslation()
-  const novelMode = useWikiStore((s) => s.novelMode)
-  const items = useReviewStore((s) => s.items)
-  const resolveItem = useReviewStore((s) => s.resolveItem)
-  const setItems = useReviewStore((s) => s.setItems)
-  const dismissItem = useReviewStore((s) => s.dismissItem)
-  const clearResolved = useReviewStore((s) => s.clearResolved)
-  // BLOCKING-7 防御读取：既有测试 mock 若未补全该字段则安全回退空数组
-  const novelReviewEntries = useReviewStore((s) => s.novelReviewEntries) ?? []
-  const dismissNovelReviewEntry = useReviewStore((s) => s.dismissNovelReviewEntry)
-  const project = useWikiStore((s) => s.project)
-  const selectedFile = useWikiStore((s) => s.selectedFile)
-  const selectedReviewFilePath = useWikiStore((s) => s.selectedReviewFilePath)
-  const fileContent = useWikiStore((s) => s.fileContent)
-  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
-  const setFileContent = useWikiStore((s) => s.setFileContent)
-  const setActiveView = useWikiStore((s) => s.setActiveView)
-  const setFileTree = useWikiStore((s) => s.setFileTree)
-  const setPendingEditorHighlight = useWikiStore((s) => s.setPendingEditorHighlight)
-  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
-  const dataVersion = useWikiStore((s) => s.dataVersion)
-  const reviewRun = useWikiStore((s) => s.reviewRun)
-  const allReviewResults = reviewRun?.results ?? []
-  // characterOnly 模式下只展示角色一致性（character_consistency）类型的问题
-  const novelReviewResults = characterOnly
-    ? allReviewResults.filter((item) => item.type === "character_consistency")
-    : allReviewResults
-  const isReviewing = reviewRun?.running ?? false
-  const reviewError = reviewRun?.error
-  const [reviewHistory, setReviewHistory] = useState<GenerationHistoryEntry[]>([])
-  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null)
-  const [reviewHistoryPage, setReviewHistoryPage] = useState(0)
-  const [reviewEntryResultsPage, setReviewEntryResultsPage] = useState(0)
-  const REVIEW_HISTORY_PAGE_SIZE = PAGINATION_PAGE_SIZE
-  // 展开项切换时，嵌套结果回到首页。
-  useEffect(() => { setReviewEntryResultsPage(0) }, [expandedHistoryId])
-  const [cognitionState, setCognitionState] = useState<CognitionState | null>(null)
-  const [cognitionExpanded, setCognitionExpanded] = useState(false)
-  const [issueState, setIssueState] = useState<DashboardIssueState>(createEmptyDashboardIssueState())
-  // R4 共识（deepseek+glm）: 发起评审/读取评审文件的失败原先无任何可见出口。
-  const [reviewActionError, setReviewActionError] = useState<string | null>(null)
-  const [alertMessage, setAlertMessage] = useState<string | null>(null)
-  const [findingCompareTarget, setFindingCompareTarget] = useState<NovelReviewActionItem | null>(null)
-  // G3 dismiss 闭环 state: dismissTarget 是当前展开 dismiss 折叠面板的 continuity finding
-  // (用 ref 作稳定 key, PAT-U6); reason/note 是面板内表单值。PAT-ALERT-ABSTRACT:
-  // 反馈复用 alertMessage state (line 132 已存在), 不混入业务 error state。
-  const [dismissTarget, setDismissTarget] = useState<NovelReviewActionItem | null>(null)
-  const [dismissReason, setDismissReason] = useState<ContinuityOverrideReasonCode>("false_positive")
-  const [dismissNote, setDismissNote] = useState("")
-  const dismissPanelId = useId()
-  // F-003 BreakerStatusBadge: 熔断器三态 (tripped/armed/open) 状态。
-  const [breakerStatus, setBreakerStatus] = useState<{ status: "tripped" | "armed" | "open"; reason: string } | null>(null)
-
-  const dimensionScoped = Boolean(dimensionKey) || resultScoreDimensionKeys !== undefined
-  const selectedDimensionResult = dimensionKey ? reviewRun?.dimensionResults?.[dimensionKey] : undefined
-  const dimensionMeters = useMemo(() => {
-    const results = reviewRun?.dimensionResults
-    if (!results) return []
-    return SIX_REVIEW_DIMENSION_ORDER.flatMap((key) => {
-      const row = results[key]
-      if (!row || typeof row.score !== "number" || !Number.isFinite(row.score)) return []
-      return [{ key, label: SIX_REVIEW_DIMENSIONS[key].label, score: row.score }]
-    })
-  }, [reviewRun?.dimensionResults])
-  const selectedDimensionThinking = dimensionKey ? reviewRun?.dimensionThinking?.[dimensionKey] : undefined
-  const novelReviewActionItems = useMemo(
-    () => dimensionKey
-      ? buildVisibleNovelReviewActionItemsForDimensionResults(
+function computeNovelReviewActionItems(params: {
+  dimensionKey?: SixReviewDimensionKey
+  dimensionScoped: boolean
+  reviewRun: ReviewWikiState["reviewRun"]
+  novelReviewResults: NovelReviewResult[]
+  ignored: DashboardIssueState["ignored"]
+  resultScoreDimensionKeys?: string[]
+  projectPath?: string
+}): NovelReviewActionItem[] {
+  const { dimensionKey, dimensionScoped, reviewRun, novelReviewResults, ignored, resultScoreDimensionKeys, projectPath } = params
+  return dimensionKey
+    ? buildVisibleNovelReviewActionItemsForDimensionResults(
         reviewRun?.filePath,
         reviewRun?.dimensionResults,
-        issueState.ignored,
+        ignored,
         dimensionKey,
       )
-      /* v8 ignore start */
-      : dimensionScoped
-      ? buildVisibleNovelReviewActionItemsForScoreDimensions(
+    /* v8 ignore start */
+    : dimensionScoped
+    ? buildVisibleNovelReviewActionItemsForScoreDimensions(
         reviewRun?.filePath,
         novelReviewResults,
-        issueState.ignored,
+        ignored,
         resultScoreDimensionKeys ?? [],
-        project?.path ? getUserMemoryStore(project.path) ?? undefined : undefined,
+        projectPath ? getUserMemoryStore(projectPath) ?? undefined : undefined,
       )
-      : buildVisibleNovelReviewActionItems(reviewRun?.filePath, novelReviewResults, issueState.ignored),
-      /* v8 ignore stop */
-    [dimensionKey, dimensionScoped, issueState.ignored, novelReviewResults, resultScoreDimensionKeys, reviewRun?.dimensionResults, reviewRun?.filePath, project?.path],
+    : buildVisibleNovelReviewActionItems(reviewRun?.filePath, novelReviewResults, ignored)
+    /* v8 ignore stop */
+}
+
+async function fetchReviewHistoryForProject(params: {
+  project: ReviewWikiState["project"]
+  reviewHistoryPathRef: ReviewHistoryPathRef
+  t: TFunction
+  setReviewHistory: (entries: GenerationHistoryEntry[]) => void
+  setRewriteError: (msg: string | null) => void
+}): Promise<void> {
+  const { project, reviewHistoryPathRef, t, setReviewHistory, setRewriteError } = params
+  /* v8 ignore next */
+  if (!project) {
+    setReviewHistory([])
+    return
+  }
+  const requestPath = project.path
+  try {
+    const history = await listGenerationHistory(requestPath, "review")
+    if (reviewHistoryPathRef.current !== requestPath) return
+    setReviewHistory(history)
+  } catch (err) {
+    if (reviewHistoryPathRef.current !== requestPath) return
+    setReviewHistory([])
+    setRewriteError(formatOperationError(t, err))
+  }
+}
+
+async function persistDashboardIssueState(
+  projectPath: string | undefined,
+  nextState: DashboardIssueState,
+  setIssueState: (state: DashboardIssueState) => void,
+): Promise<void> {
+  setIssueState(nextState)
+  /* v8 ignore next */
+  if (projectPath) {
+    await saveDashboardIssueState(projectPath, nextState)
+  }
+}
+
+async function openActionItemInEditor(params: {
+  item: NovelReviewActionItem
+  highlight: boolean
+  setSelectedFile: ReviewWikiState["setSelectedFile"]
+  setFileContent: ReviewWikiState["setFileContent"]
+  setActiveView: ReviewWikiState["setActiveView"]
+  setPendingEditorHighlight: ReviewWikiState["setPendingEditorHighlight"]
+}) {
+  const { item, highlight, setSelectedFile, setFileContent, setActiveView, setPendingEditorHighlight } = params
+  try {
+    const content = await readFile(item.targetPath)
+    setSelectedFile(item.targetPath)
+    setFileContent(content)
+    setActiveView("wiki")
+    /* v8 ignore next */
+    if (highlight) {
+      const anchor = findReviewRewriteAnchors(content, [item.evidence, item.secondaryEvidence])[0]
+      /* v8 ignore next */
+      if (anchor) {
+        setPendingEditorHighlight({
+          path: item.targetPath,
+          text: anchor.selection.text,
+          nonce: Date.now(),
+        })
+      }
+    }
+    return { path: item.targetPath, content }
+  } catch (error) {
+    console.error("[ReviewView] open AI review item failed:", error)
+    return null
+  }
+}
+
+async function dismissContinuityFindingAction(params: {
+  item: NovelReviewActionItem
+  reasonCode: ContinuityOverrideReasonCode
+  note: string
+  projectPath: string | undefined
+  t: TFunction
+  setAlertMessage: (msg: string | null) => void
+  resetDismissState: () => void
+}): Promise<void> {
+  const { item, reasonCode, note, projectPath, t, setAlertMessage, resetDismissState } = params
+  const meta = item.continuityMeta
+  if (!meta || !projectPath) {
+    setAlertMessage(t("review.results.dismiss.titleLabel") + ": " + (projectPath ? "no meta" : "no project")) /* v8 ignore start */ /* v8 ignore stop */
+    return
+  }
+  const severity: "warning" | "critical" = item.reviewSeverity === "error" ? "critical" : "warning"
+  try {
+    await dismissFinding(projectPath, { ref: meta.ref, reasonCode, note, severity }, meta.chapter)
+    setAlertMessage(`${t("review.results.dismiss.confirmButton")} (${meta.ref})`)
+  } catch (error) {
+    setAlertMessage(`${t("review.results.dismiss.titleLabel")}: ${toErrorMessage(error)}`)
+  } finally {
+    resetDismissState()
+  }
+}
+
+async function deleteReviewHistoryItem(params: {
+  project: ReviewWikiState["project"]
+  entry: GenerationHistoryEntry
+  t: TFunction
+  setRewriteError: (msg: string | null) => void
+  setExpandedHistoryId: (updater: (current: string | null) => string | null) => void
+  loadReviewHistory: () => Promise<void>
+}): Promise<void> {
+  const { project, entry, t, setRewriteError, setExpandedHistoryId, loadReviewHistory } = params
+  /* v8 ignore next */
+  if (!project) return
+  const confirmed = await requestConfirm(t("novel.history.deleteConfirm"))
+  if (!confirmed) return
+  await deleteGenerationHistoryEntry(project.path, entry.filePath).catch((err) => {
+    setRewriteError(formatOperationError(t, err))
+  })
+  setExpandedHistoryId((current) => (current === entry.id ? null : current))
+  await loadReviewHistory()
+}
+
+async function resolveCreatePageAction(params: {
+  id: string
+  action: string
+  pp: string
+  novelMode: boolean
+  items: ReviewStoreState["items"]
+  setFileTree: ReviewWikiState["setFileTree"]
+  resolveItem: ReviewStoreState["resolveItem"]
+}): Promise<void> {
+  const { id, action, pp, novelMode, items, setFileTree, resolveItem } = params
+  const realAction = action.startsWith("__create_page__:") ? action.slice("__create_page__:".length) : action
+  const item = items.find((i) => i.id === id)
+  if (!item) {
+    resolveItem(id, i18n.t(novelMode ? "novel.review.fallbacks.genericActionLabel" : "review.fallbacks.genericActionLabel"))
+    return
+  }
+  try {
+    const titlePrefixPattern = new RegExp(`^(${i18n.t(novelMode ? "novel.review.fallbacks.stripTitlePrefixes" : "review.fallbacks.stripTitlePrefixes")})[:\\s]*`, "i")
+    const title = item.title.replace(titlePrefixPattern, "").trim() || i18n.t(novelMode ? "novel.review.fallbacks.untitled" : "review.fallbacks.untitled")
+    const slug = title.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-").slice(0, 50)
+    const date = todayStamp()
+
+    const pageType = detectPageType(realAction, item.type)
+    const dir = pageType === "query" ? "queries" : pageType === "entity" ? "entities" : pageType === "concept" ? "concepts" : "queries" /* v8 ignore start */ /* v8 ignore stop */
+    const fileName = `${slug}-${date}.md`
+    const filePath = `${pp}/wiki/${dir}/${fileName}`
+
+    const frontmatter = `---\ntype: ${pageType}\ntitle: "${title.replace(/"/g, '\\"')}"\ncreated: ${date}\ntags: []\nrelated: []\n---\n\n`
+    await writeFileAtomic(filePath, frontmatter + `# ${title}\n\n${item.description}\n`)
+
+    await appendWikiIndexAndLog({
+      pp,
+      sectionHeader: `## ${dir.charAt(0).toUpperCase() + dir.slice(1)}`,
+      entry: `- [[${dir}/${slug}-${date}|${title}]]`,
+      logLine: `- ${date}: Created ${pageType} page \`${fileName}\` from review`,
+    })
+
+    const tree = await listDirectory(pp)
+    setFileTree(tree)
+    useWikiStore.getState().bumpDataVersion()
+    resolveItem(id, novelMode ? i18n.t("novel.review.notifications.created", { title }) : i18n.t("review.notifications.createdPage", { title }))
+  } catch (err) {
+    console.error("审稿创建页面失败:", err)
+    resolveItem(id, novelMode ? i18n.t("novel.review.notifications.createFailed") : i18n.t("review.notifications.createFailed"))
+  }
+}
+
+async function resolveReviewItemAction(params: {
+  id: string
+  action: string
+  project: ReviewWikiState["project"]
+  items: ReviewStoreState["items"]
+  setFileTree: ReviewWikiState["setFileTree"]
+  resolveItem: ReviewStoreState["resolveItem"]
+  t: TFunction
+}): Promise<void> {
+  const { id, action, project, items, setFileTree, resolveItem, t } = params
+  const novelMode = useWikiStore.getState().novelMode
+  const pp = project ? normalizePath(project.path) : ""
+  if (action.startsWith("save:") && project) {
+    await resolveSaveQueryAction({ id, action, pp, novelMode, setFileTree, resolveItem })
+  } else if (action.startsWith("open:") && project) {
+    await resolveOpenPageAction({ id, action, pp, novelMode, resolveItem })
+  } else if (action.startsWith("delete:") && project) {
+    const filePath = action.slice(7)
+    const confirmed = await requestConfirm(t("review.deleteFileConfirm", { defaultValue: `确认删除该文件吗？\n${filePath}\n此操作不可撤销。` }))
+    if (!confirmed) {
+      resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleteFailed") : i18n.t("review.notifications.deleteFailed"))
+      return
+    }
+    try {
+      await deleteFile(filePath)
+      const tree = await listDirectory(pp)
+      setFileTree(tree)
+      resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleted") : i18n.t("review.notifications.deleted"))
+    } catch (err) {
+      console.error("删除失败:", err)
+      resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleteFailed") : i18n.t("review.notifications.deleteFailed"))
+    }
+  } else if ((action.startsWith("__create_page__:") || actionLooksLikeCreate(action)) && project) {
+    await resolveCreatePageAction({ id, action, pp, novelMode, items, setFileTree, resolveItem })
+  } else {
+    resolveItem(id, i18n.t(novelMode ? "novel.review.fallbacks.genericActionLabel" : "review.fallbacks.genericActionLabel"))
+  }
+}
+
+export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dimensionKey, characterOnly = false }: ReviewViewProps = {}) {
+  const { t } = useTranslation()
+  const {
+    novelMode, items, resolveItem, setItems, dismissItem, clearResolved, novelReviewEntries,
+    dismissNovelReviewEntry, project, selectedFile, selectedReviewFilePath, fileContent,
+    setSelectedFile, setFileContent, setActiveView, setFileTree, setPendingEditorHighlight,
+    bumpDataVersion, dataVersion, reviewRun,
+  } = useReviewViewStores()
+  const ui = useReviewUiState()
+  const allReviewResults = reviewRun?.results ?? []
+  const novelReviewResults = characterOnly ? allReviewResults.filter((item) => item.type === "character_consistency") : allReviewResults
+  const isReviewing = reviewRun?.running ?? false
+
+  const { cognitionState, breakerStatus, issueState, setIssueState } = useReviewProjectEffects({ novelMode, project, dataVersion, novelReviewResults })
+  const dimensionScoped = Boolean(dimensionKey) || resultScoreDimensionKeys !== undefined
+  const selectedDimensionResult = dimensionKey ? reviewRun?.dimensionResults?.[dimensionKey] : undefined
+  const dimensionMeters = useMemo(() => computeReviewDimensionMeters(reviewRun?.dimensionResults), [reviewRun?.dimensionResults])
+  const novelReviewActionItems = useMemo(
+    () => computeNovelReviewActionItems({ dimensionKey, dimensionScoped, reviewRun, novelReviewResults, ignored: issueState.ignored, resultScoreDimensionKeys, projectPath: project?.path }),
+    [dimensionKey, dimensionScoped, issueState.ignored, novelReviewResults, resultScoreDimensionKeys, reviewRun, project?.path],
+  )
+  const filteredActionItems = useMemo(
+    () => ui.severityFilter === "all" ? novelReviewActionItems : novelReviewActionItems.filter((item) => (item.reviewSeverity ?? "info") === ui.severityFilter),
+    [novelReviewActionItems, ui.severityFilter],
   )
 
-  useEffect(() => {
-    if (!novelMode || !project) {
-      setCognitionState(null)
-      return
-    }
-    let cancelled = false
-    loadCognitionState(project.path)
-      .then((s) => { if (!cancelled) setCognitionState(s) })
-      .catch(() => { if (!cancelled) setCognitionState(null) })
-    return () => { cancelled = true }
-  }, [novelMode, project, novelReviewResults, dataVersion])
-
-  // F-003 BreakerStatusBadge: 加载情绪账本熔断器状态 (tripped/armed/open)。
-  // 复用 emotion-ledger getCircuitBreakerStatus, 机械层零 LLM。
-  useEffect(() => {
-    if (!project?.path || !novelMode) {
-      setBreakerStatus(null)
-      return
-    }
-    let cancelled = false
-    loadEmotionLedger(project.path)
-      .then((store) => {
-        if (!cancelled) {
-          setBreakerStatus(getCircuitBreakerStatus(store, -0.6))
-        }
-      })
-      .catch(() => { if (!cancelled) setBreakerStatus(null) })
-    return () => { cancelled = true }
-  }, [project?.path, novelMode, dataVersion])
-
-  useEffect(() => {
-    if (!project?.path) {
-      setIssueState(createEmptyDashboardIssueState())
-      return
-    }
-    let cancelled = false
-    loadDashboardIssueState(project.path)
-      .then((state) => {
-        if (!cancelled) setIssueState(state)
-      })
-      .catch(() => {
-        if (!cancelled) setIssueState(createEmptyDashboardIssueState())
-      })
-    return () => { cancelled = true }
-  }, [project?.path])
-
-  // R4 共识（deepseek+qwen）: 项目切换后旧响应可覆盖新历史，且失败无捕获（浮空 rejection）。
   const reviewHistoryPathRef = useRef<string | undefined>(undefined)
   reviewHistoryPathRef.current = project?.path
   const setRewriteErrorRef = useRef<(message: string | null) => void>(() => {})
+  const setReviewHistoryRef = useRef<(entries: GenerationHistoryEntry[]) => void>(() => {})
 
-  const loadReviewHistory = useCallback(async () => {
-    /* v8 ignore next */
-    if (!project) {
-      setReviewHistory([])
-      return
-    }
-    const requestPath = project.path
-    try {
-      const history = await listGenerationHistory(requestPath, "review")
-      if (reviewHistoryPathRef.current !== requestPath) return
-      setReviewHistory(history)
-    } catch (err) {
-      if (reviewHistoryPathRef.current !== requestPath) return
-      setReviewHistory([])
-      setRewriteErrorRef.current(formatOperationError(t, err))
-    }
-  }, [project, t])
-
-  useEffect(() => {
-    if (novelMode && project) {
-      void loadReviewHistory()
-      return
-    }
-    setReviewHistory([])
-    setExpandedHistoryId(null)
-  }, [novelMode, project, loadReviewHistory])
-
-  const persistIssueState = useCallback(async (nextState: DashboardIssueState) => {
-    setIssueState(nextState)
-    /* v8 ignore next */
-    if (project?.path) {
-      await saveDashboardIssueState(project.path, nextState)
-    }
-  }, [project?.path])
-
-  const showAiRewriteAlert = useCallback((message: string) => {
-    setAlertMessage(message)
-  }, [])
-
-  const {
-    rewriteDialog,
-    setRewriteDialog,
-    rewriteBusyId,
-    rewriteError,
-    setRewriteError,
-    runNovelReviewAiRewrite,
-    handleApplyRewrite,
-    handleRegenerateAllRewrite,
-    handleRegenerateOneRewrite,
-    handleRestoreRewrite,
-    handleViewRewrite,
-    handleRewriteEditReplacementChange,
-    handleRewriteEditIgnoredChange,
-    handleIgnoreAllRewriteEdits,
-    handleEditAllRewriteEdits,
-  } = useReviewRewrite({
-    project,
-    issueState,
-    persistIssueState,
-    showAiRewriteAlert,
-    t,
-    bumpDataVersion,
-    selectedFile,
-    setFileContent,
-    setPendingEditorHighlight,
-    setSelectedFile,
-    setActiveView,
-  })
-  setRewriteErrorRef.current = setRewriteError
-
-  const openNovelReviewActionItem = useCallback(async (item: NovelReviewActionItem, highlight = false) => {
-    try {
-      const content = await readFile(item.targetPath)
-      setSelectedFile(item.targetPath)
-      setFileContent(content)
-      setActiveView("wiki")
-      /* v8 ignore next */
-      if (highlight) {
-        const anchor = findReviewRewriteAnchors(content, [item.evidence, item.secondaryEvidence])[0]
-        /* v8 ignore next */
-        if (anchor) {
-          setPendingEditorHighlight({
-            path: item.targetPath,
-            text: anchor.selection.text,
-            nonce: Date.now(),
-          })
-        }
-      }
-      return { path: item.targetPath, content }
-    } catch (error) {
-      console.error("[ReviewView] open AI review item failed:", error)
-      return null
-    }
-  }, [setActiveView, setFileContent, setPendingEditorHighlight, setSelectedFile])
-
-  const handleIgnoreNovelReviewItem = useCallback(async (item: NovelReviewActionItem) => {
-    if (issueState.ignored[item.id]) return
-    await persistIssueState({
-      ...issueState,
-      ignored: {
-        ...issueState.ignored,
-        [item.id]: true,
-      },
-    })
-  }, [issueState, persistIssueState])
-
-  /**
-   * handleDismissFinding (G3 DD-3/DD-5): 调 dismissFinding 写 override store 实现
-   * 跨检测持久降级 (区分 handleIgnoreNovelReviewItem 仅写 session issueState.ignored)。
-   * severity 映射: error→critical / warning→warning (info 不会出现因 data_gap subtype
-   * UI 层已隐藏 dismiss 按钮, DD-5 双守; type assert 收窄避免 TS 'info' 不能赋值)。
-   * projectPath 从 project.path 取 (review-view 已有 project state, caveat 解决)。
-   * 反馈走 alertMessage (PAT-ALERT-ABSTRACT), 不复用业务 error state。
-   */
-  const handleDismissFinding = useCallback(async (
-    item: NovelReviewActionItem,
-    reasonCode: ContinuityOverrideReasonCode,
-    note: string,
-  ) => {
-    const meta = item.continuityMeta
-    const projectPath = project?.path
-    if (!meta || !projectPath) {
-      setAlertMessage(t("review.results.dismiss.titleLabel") + ": " + (projectPath ? "no meta" : "no project")) /* v8 ignore start */ /* v8 ignore stop */
-      return
-    }
-    const severity: "warning" | "critical" =
-      item.reviewSeverity === "error" ? "critical" : "warning"
-    try {
-      await dismissFinding(projectPath, {
-        ref: meta.ref,
-        reasonCode,
-        note,
-        severity,
-      }, meta.chapter)
-      setAlertMessage(`${t("review.results.dismiss.confirmButton")} (${meta.ref})`)
-    } catch (error) {
-      const message = toErrorMessage(error)
-      setAlertMessage(`${t("review.results.dismiss.titleLabel")}: ${message}`)
-    } finally {
-      setDismissTarget(null)
-      setDismissReason("false_positive")
-      setDismissNote("")
-    }
-  }, [project?.path, t])
-
-
-  const renderNovelReviewActionBar = useCallback((item: NovelReviewActionItem) => {
-    const hasBackup = Object.keys(issueState.rewrites).some((key) => key === item.id || key.startsWith(`${item.id}:`))
-    const isRewriting = Boolean(rewriteBusyId && (rewriteBusyId === item.id || rewriteBusyId.startsWith(`${item.id}:`)))
-    return (
-      <div className="mt-2 flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation()
-            void openNovelReviewActionItem(item, true)
-          }}
-          className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
-        >
-          {t("dashboard.actions.edit")}
-        </button>
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation()
-            void runNovelReviewAiRewrite(item)
-          }}
-          disabled={isRewriting}
-          aria-label={isRewriting ? t("dashboard.actions.rewriting") : t("dashboard.actions.aiRewrite")}
-          className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          {isRewriting ? t("dashboard.actions.rewriting") : t("dashboard.actions.aiRewrite")}
-        </button>
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation()
-            setFindingCompareTarget(item)
-          }}
-          className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
-        >
-          对比改写
-        </button>
-        {hasBackup ? (
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation()
-              void handleViewRewrite(item)
-            }}
-            className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
-          >
-            {t("dashboard.actions.viewRewrite")}
-          </button>
-        ) : null}
-        {hasBackup ? (
-          <button
-            type="button"
-            onClick={(event) => {
-              event.stopPropagation()
-              void handleRestoreRewrite(item)
-            }}
-            className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
-          >
-            {t("dashboard.actions.restore")}
-          </button>
-        ) : null}
-        <button
-          type="button"
-          onClick={(event) => {
-            event.stopPropagation()
-            void handleIgnoreNovelReviewItem(item)
-          }}
-          className="rounded border border-border px-2 py-1 text-xs text-foreground hover:bg-accent"
-        >
-          {t("dashboard.actions.ignore")}
-        </button>
-        {item.continuityMeta && item.continuityMeta.subtype !== "data_gap" ? (
-          <button
-            type="button"
-            aria-expanded={dismissTarget?.id === item.id}
-            aria-controls={dismissPanelId}
-            onClick={(event) => {
-              event.stopPropagation()
-              setDismissTarget(dismissTarget?.id === item.id ? null : item)
-              if (dismissTarget?.id !== item.id) {
-                setDismissReason("false_positive")
-                setDismissNote("")
-              }
-            }}
-            className="rounded border border-primary/40 px-2 py-1 text-xs text-primary hover:bg-primary/10"
-          >
-            {t("review.results.dismiss.dismissButton")}
-          </button>
-        ) : null}
-      {item.continuityMeta && item.continuityMeta.subtype !== "data_gap" && dismissTarget?.id === item.id ? (
-        <div
-          key={item.continuityMeta.ref}
-          id={dismissPanelId}
-          role="region"
-          aria-labelledby={`${dismissPanelId}-title`}
-          className="mt-2 rounded border border-primary/30 bg-primary/5 p-3 text-xs"
-          onClick={(event) => event.stopPropagation()}
-        >
-          <div id={`${dismissPanelId}-title`} className="font-medium text-foreground">
-            {t("review.results.dismiss.titleLabel")}
-          </div>
-          <div className="mt-2 flex flex-col gap-2">
-            <select
-              aria-label={t("review.results.dismiss.reasonLabel")}
-              value={dismissReason}
-              onChange={(event) => setDismissReason(event.target.value as ContinuityOverrideReasonCode)}
-              className="rounded border border-border bg-background px-2 py-1 text-foreground"
-            >
-              {(["intentional_death", "intentional_absence", "intentional_flashback", "posthumous_by_design", "false_positive", "state_layer_fix"] as const).map((code) => (
-                <option key={code} value={code}>
-                  {t(`review.results.dismiss.reason.${code}`)}
-                </option>
-              ))}
-            </select>
-            <textarea
-              value={dismissNote}
-              onChange={(event) => setDismissNote(event.target.value)}
-              maxLength={200}
-              placeholder={t("review.results.dismiss.notePlaceholder")}
-              className="rounded border border-border bg-background px-2 py-1 text-foreground"
-              rows={2}
-            />
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  void handleDismissFinding(item, dismissReason, dismissNote)
-                }}
-                className="rounded border border-primary px-2 py-1 text-foreground hover:bg-primary/10"
-              >
-                {t("review.results.dismiss.confirmButton")}
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setDismissTarget(null)
-                  setDismissReason("false_positive")
-                  setDismissNote("")
-                }}
-                className="rounded border border-border px-2 py-1 text-foreground hover:bg-accent"
-              >
-                {t("review.results.dismiss.cancelButton")}
-              </button>
-            </div>
-          </div>
-        </div>
-      ) : null}
-      </div>
-    )
-  }, [dismissPanelId, dismissNote, dismissReason, dismissTarget, handleDismissFinding, handleIgnoreNovelReviewItem, handleRestoreRewrite, handleViewRewrite, issueState.rewrites, openNovelReviewActionItem, rewriteBusyId, runNovelReviewAiRewrite, t])
-
-
-  const handleDeleteHistory = useCallback(async (entry: GenerationHistoryEntry) => {
-    /* v8 ignore next */
-    if (!project) return
-    const confirmed = await requestConfirm(t("novel.history.deleteConfirm"))
-    if (!confirmed) return
-    await deleteGenerationHistoryEntry(project.path, entry.filePath).catch((err) => {
-      setRewriteError(formatOperationError(t, err))
-    })
-    setExpandedHistoryId((current) => current === entry.id ? null : current)
-    await loadReviewHistory()
-  }, [project, loadReviewHistory, setRewriteError, t])
-
-  const handleNovelReview = useCallback(async () => {
-    const reviewFilePath = selectedReviewFilePath || selectedFile
-    if (!project || !reviewFilePath) return
-    // R4 共识（deepseek+glm）: 原先 readFile 与启动评审均无 try/catch，
-    // 失败成为未处理 rejection 且用户零反馈。
-    setReviewActionError(null)
-    try {
-      const reviewFileContent = reviewFilePath === selectedFile ? fileContent : await readFile(reviewFilePath)
-      if (!reviewFileContent.trim()) return
-      if (dimensionKey) {
-        await startSixDimensionReviewRun({
-          fileContent: reviewFileContent,
-          projectPath: project.path,
-          selectedFile: reviewFilePath,
-          t,
-          onHistorySaved: loadReviewHistory,
-          dimensionKey,
-        })
-        return
-      }
-      await startNovelReviewRun({
-        fileContent: reviewFileContent,
-        projectPath: project.path,
-        selectedFile: reviewFilePath,
-        t,
-        onHistorySaved: loadReviewHistory,
-      })
-    } catch (err) {
-      setReviewActionError(formatOperationError(t, err))
-    }
-    /*
-    return
-    const parsed = parseFrontmatter(fileContent)
-    const meta = parsed.frontmatter ? parseChapterMeta(parsed.frontmatter as Record<string, unknown>) : null
-    const runId = `${Date.now()}-${Math.random()}`
-    setReviewRun({ runId, projectPath: project.path, filePath: selectedFile, running: true, results: [] })
-    try {
-      const results = await reviewChapter(project.path, fileContent, meta?.chapterNumber)
-      useWikiStore.getState().finishReviewRun(runId, { running: true, results, error: undefined })
-      await saveGenerationHistoryEntry(project.path, {
-        kind: "review",
-        title: meta?.chapterNumber ? t("novel.review.historyEntryTitle", { chapter: meta.chapterNumber }) : t("novel.review.historyEntryTitleNoChapter"),
-        chapterNumber: meta?.chapterNumber,
-        sourcePath: selectedFile,
-        results,
-      })
-      await loadReviewHistory()
-      if (meta?.chapterNumber) {
-        await persistRevisionFeedbackForChapter(
-          project.path,
-          meta.chapterNumber,
-          "review",
-          pickRevisionFeedbackFromReviewResults(results),
-        )
-      }
-    } catch (err) {
-      console.error("审稿失败:", err)
-      useWikiStore.getState().finishReviewRun(runId, { running: false, error: t("novel.review.runFailed") })
-    } finally {
-      const current = useWikiStore.getState().reviewRun
-      if (current?.runId === runId) {
-        useWikiStore.getState().finishReviewRun(runId, { running: false, results: current.results })
-      }
-    }
-    */
-  }, [dimensionKey, fileContent, project, selectedFile, selectedReviewFilePath, t, loadReviewHistory])
-
-  const handleResolve = useCallback(async (id: string, action: string) => {
-    const novelMode = useWikiStore.getState().novelMode
-    const pp = project ? normalizePath(project.path) : ""
-    if (action.startsWith("save:") && project) {
-      try {
-        const encoded = action.slice(5)
-        const content = decodeURIComponent(atob(encoded))
-        const cleanContent = content
-          .replace(/<!--\s*save-worthy:.*?-->/g, "")
-          .replace(/<!--\s*sources:.*?-->/g, "")
-          .trimEnd()
-
-        const firstLine = cleanContent.split("\n").find((l) => l.trim() && !l.startsWith("<!--"))?.replace(/^#+\s*/, "").trim() ?? i18n.t(novelMode ? "novel.review.fallbacks.savedQueryTitle" : "review.fallbacks.savedQueryTitle")
-        const title = firstLine.slice(0, 60)
-        const slug = title.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-").slice(0, 50)
-        const date = todayStamp()
-        const fileName = `${slug}-${date}.md`
-        const filePath = `${pp}/wiki/queries/${fileName}`
-
-        const frontmatter = `---\ntype: query\ntitle: "${title.replace(/"/g, '\\"')}"\ncreated: ${date}\ntags: []\n---\n\n`
-        await writeFileAtomic(filePath, frontmatter + cleanContent)
-
-        const indexPath = `${pp}/wiki/index.md`
-        let indexContent = ""
-        try { indexContent = await readFile(indexPath) } catch { indexContent = "# Wiki Index\n" }
-        const entry = `- [[queries/${slug}-${date}|${title}]]`
-        if (indexContent.includes("## Queries")) {
-          indexContent = indexContent.replace(/(## Queries\n)/, `$1${entry}\n`)
-        } else {
-          indexContent = indexContent.trimEnd() + "\n\n## Queries\n" + entry + "\n"
-        }
-        await writeFileAtomic(indexPath, indexContent)
-
-        const logPath = `${pp}/wiki/log.md`
-        let logContent = ""
-        try { logContent = await readFile(logPath) } catch { logContent = "# Wiki Log\n" }
-        await writeFileAtomic(logPath, logContent.trimEnd() + `\n- ${date}: Saved query page \`${fileName}\`\n`)
-
-        const tree = await listDirectory(pp)
-        setFileTree(tree)
-        resolveItem(id, novelMode ? i18n.t("novel.review.notifications.savedToChapterLibrary") : i18n.t("review.notifications.savedToWiki"))
-      } catch (err) {
-        console.error("审稿页面写入 wiki 失败:", err)
-        resolveItem(id, novelMode ? i18n.t("novel.review.notifications.saveFailed") : i18n.t("review.notifications.saveFailed"))
-      }
-    } else if (action.startsWith("open:") && project) {
-      const page = action.slice(5)
-      const candidates = [
-        `${pp}/wiki/${page}`,
-        `${pp}/wiki/${page}.md`,
-      ]
-      let opened = false
-      for (const path of candidates) {
-        try {
-          const content = await readFile(path)
-          useWikiStore.getState().setSelectedFile(path)
-          useWikiStore.getState().setFileContent(content)
-          useWikiStore.getState().setActiveView("wiki")
-          opened = true
-          break
-        } catch {
-          // 候选路径不存在属预期：继续试下一个
-        }
-      }
-      // R4 共识（deepseek+qwen）: 原先无论是否读到内容都报“已打开” ⇒ 文件不存在时也谎报成功。
-      resolveItem(id, opened
-        ? (novelMode ? i18n.t("novel.review.notifications.openedChapter", { page }) : i18n.t("review.notifications.openedPage", { page }))
-        : (novelMode ? i18n.t("novel.review.notifications.openFailed", { page }) : i18n.t("review.notifications.openFailed", { page })))
-    } else if (action.startsWith("delete:") && project) {
-      const filePath = action.slice(7)
-      // UX-G3-D1-1: 审稿 delete: 分支曾无确认直接删文件（与历史删除 confirm 口径不一致）。
-      // 不可逆删除必须先经用户确认；取消则按忽略处理不删盘。
-      const confirmed = await requestConfirm(t("review.deleteFileConfirm", { defaultValue: `确认删除该文件吗？\n${filePath}\n此操作不可撤销。` }))
-      if (!confirmed) {
-        resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleteFailed") : i18n.t("review.notifications.deleteFailed"))
-        return
-      }
-      try {
-        await deleteFile(filePath)
-        const tree = await listDirectory(pp)
-        setFileTree(tree)
-        resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleted") : i18n.t("review.notifications.deleted"))
-      } catch (err) {
-        console.error("删除失败:", err)
-        resolveItem(id, novelMode ? i18n.t("novel.review.notifications.deleteFailed") : i18n.t("review.notifications.deleteFailed"))
-      }
-    } else if ((action.startsWith("__create_page__:") || actionLooksLikeCreate(action)) && project) {
-      const realAction = action.startsWith("__create_page__:")
-        ? action.slice("__create_page__:".length)
-        : action
-      const item = items.find((i) => i.id === id)
-      if (item) {
-        try {
-          const titlePrefixPattern = new RegExp(`^(${i18n.t(novelMode ? "novel.review.fallbacks.stripTitlePrefixes" : "review.fallbacks.stripTitlePrefixes")})[:\\s]*`, "i")
-          const title = item.title.replace(titlePrefixPattern, "").trim() || i18n.t(novelMode ? "novel.review.fallbacks.untitled" : "review.fallbacks.untitled")
-          const slug = title.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-").slice(0, 50)
-          const date = todayStamp()
-
-          const pageType = detectPageType(realAction, item.type)
-          const dir = pageType === "query" ? "queries" : pageType === "entity" ? "entities" : pageType === "concept" ? "concepts" : "queries" /* v8 ignore start */ /* v8 ignore stop */
-          const fileName = `${slug}-${date}.md`
-          const filePath = `${pp}/wiki/${dir}/${fileName}`
-
-          const frontmatter = `---\ntype: ${pageType}\ntitle: "${title.replace(/"/g, '\\"')}"\ncreated: ${date}\ntags: []\nrelated: []\n---\n\n`
-          const body = `# ${title}\n\n${item.description}\n`
-          await writeFileAtomic(filePath, frontmatter + body)
-
-          const indexPath = `${pp}/wiki/index.md`
-          let indexContent = ""
-          try { indexContent = await readFile(indexPath) } catch { indexContent = "# Wiki Index\n" }
-          const sectionHeader = `## ${dir.charAt(0).toUpperCase() + dir.slice(1)}`
-          const entry = `- [[${dir}/${slug}-${date}|${title}]]`
-          if (indexContent.includes(sectionHeader)) {
-            indexContent = indexContent.replace(new RegExp(`(${sectionHeader}\n)`), `$1${entry}\n`)
-          } else {
-            indexContent = indexContent.trimEnd() + `\n\n${sectionHeader}\n${entry}\n`
-          }
-          await writeFileAtomic(indexPath, indexContent)
-
-          const logPath = `${pp}/wiki/log.md`
-          let logContent = ""
-          try { logContent = await readFile(logPath) } catch { logContent = "# Wiki Log\n" }
-          await writeFileAtomic(logPath, logContent.trimEnd() + `\n- ${date}: Created ${pageType} page \`${fileName}\` from review\n`)
-
-          const tree = await listDirectory(pp)
-          setFileTree(tree)
-          useWikiStore.getState().bumpDataVersion()
-
-          resolveItem(id, novelMode ? i18n.t("novel.review.notifications.created", { title }) : i18n.t("review.notifications.createdPage", { title }))
-        } catch (err) {
-          console.error("审稿创建页面失败:", err)
-          resolveItem(id, novelMode ? i18n.t("novel.review.notifications.createFailed") : i18n.t("review.notifications.createFailed"))
-        }
-      } else {
-        resolveItem(id, i18n.t(novelMode ? "novel.review.fallbacks.genericActionLabel" : "review.fallbacks.genericActionLabel"))
-      }
-    } else {
-      resolveItem(id, i18n.t(novelMode ? "novel.review.fallbacks.genericActionLabel" : "review.fallbacks.genericActionLabel"))
-    }
-  }, [project, items, resolveItem, setFileTree, t])
-
-  // 严重度筛选 + 批量采纳守卫/撤销（reviewCenter coreIssues）：
-  // severity 只读过滤六维条目；批量仅作用于待处理 ReviewItem，先 confirm 再逐条 resolve，
-  // 撤销仅回滚本次以 batch-accept 标记的条目（用户逐条处理的保持不动）。
-  const [severityFilter, setSeverityFilter] = useState<"all" | "error" | "warning" | "info">("all")
-  const [lastBatchIds, setLastBatchIds] = useState<string[] | null>(null)
-  const filteredActionItems = useMemo(
-    () => severityFilter === "all"
-      ? novelReviewActionItems
-      : novelReviewActionItems.filter((item) => (item.reviewSeverity ?? "info") === severityFilter),
-    [novelReviewActionItems, severityFilter],
+  const loadReviewHistory = useCallback(
+    () => fetchReviewHistoryForProject({ project, reviewHistoryPathRef, t, setReviewHistory: (entries) => setReviewHistoryRef.current(entries), setRewriteError: (msg) => setRewriteErrorRef.current(msg) }),
+    [project, t],
   )
-  const handleBatchAccept = useCallback(async () => {
-    const targets = items.filter((i) => !i.resolved)
-    if (targets.length === 0) return
-    if (!(await requestConfirm(t("review.batchAcceptConfirm", { defaultValue: `确认采纳全部 ${targets.length} 条待处理意见？` })))) return
-    const ids = targets.map((i) => i.id)
-    ids.forEach((id) => resolveItem(id, "batch-accept"))
-    setLastBatchIds(ids)
-  }, [items, resolveItem, t])
-  const handleBatchUndo = useCallback(() => {
-    if (!lastBatchIds) return
-    setItems(items.map((i) =>
-      lastBatchIds.includes(i.id) && i.resolvedAction === "batch-accept"
-        ? { ...i, resolved: false, resolvedAction: undefined }
-        : i,
-    ))
-    setLastBatchIds(null)
-  }, [items, lastBatchIds, setItems])
+  const historyUi = useReviewHistoryUiState({ novelMode, project, loadReviewHistory })
+  setReviewHistoryRef.current = historyUi.setReviewHistory
+
+  const persistIssueState = useCallback(
+    (nextState: DashboardIssueState) => persistDashboardIssueState(project?.path, nextState, setIssueState),
+    [project?.path, setIssueState],
+  )
+  const { setAlertMessage, setFindingCompareTarget, resetDismissState, setReviewActionError } = ui
+  const showAiRewriteAlert = useCallback((msg: string) => setAlertMessage(msg), [setAlertMessage])
+  const rewrite = useReviewRewrite({ project, issueState, persistIssueState, showAiRewriteAlert, t, bumpDataVersion, selectedFile, setFileContent, setPendingEditorHighlight, setSelectedFile, setActiveView })
+  setRewriteErrorRef.current = rewrite.setRewriteError
+
+  const openItem = useCallback(
+    (item: NovelReviewActionItem, highlight = false) => openActionItemInEditor({ item, highlight, setSelectedFile, setFileContent, setActiveView, setPendingEditorHighlight }),
+    [setActiveView, setFileContent, setPendingEditorHighlight, setSelectedFile],
+  )
+  const ignoreItem = useCallback(async (item: NovelReviewActionItem) => {
+    if (!issueState.ignored[item.id]) await persistIssueState({ ...issueState, ignored: { ...issueState.ignored, [item.id]: true } })
+  }, [issueState, persistIssueState])
+  const handleResolve = useCallback(
+    (id: string, action: string) => resolveReviewItemAction({ id, action, project, items, setFileTree, resolveItem, t }),
+    [project, items, setFileTree, resolveItem, t],
+  )
+  const { lastBatchIds, handleBatchAccept, handleBatchUndo } = useReviewBatchControls({ items, setItems, resolveItem, t })
+
   const pending = dimensionScoped ? [] : items.filter((i) => !i.resolved)
   const resolved = dimensionScoped ? [] : items.filter((i) => i.resolved)
   const pendingNovelEntries = dimensionScoped ? [] : novelReviewEntries.filter((entry) => !entry.resolved)
   const headerCount = dimensionScoped ? novelReviewActionItems.length : pending.length + pendingNovelEntries.length
-
-  const handleOpenNovelReviewChapter = useCallback(async (chapterNumber: number) => {
-    if (!project) return
-    setReviewActionError(null)
-    try {
-      const chapterPath = await findChapterFileByNumber(project.path, chapterNumber)
-      if (!chapterPath) {
-        setReviewActionError(t("novel.review.chapterNotFound", { chapter: chapterNumber }))
-        return
-      }
-      const content = await readFile(chapterPath)
-      setSelectedFile(chapterPath)
-      setFileContent(content)
-      setActiveView("wiki")
-    } catch (err) {
-      setReviewActionError(formatOperationError(t, err))
-    }
-  }, [project, setActiveView, setFileContent, setSelectedFile, t])
-
-  const handleDismissNovelReviewEntry = useCallback((entryId: string) => {
-    dismissNovelReviewEntry?.(entryId)
-  }, [dismissNovelReviewEntry])
-  const showReviewHistory = !dimensionScoped && reviewHistory.length > 0
-  const showCognition = !dimensionScoped && novelMode && cognitionState
-  const reviewThinkingContent = dimensionKey ? selectedDimensionThinking : reviewRun?.thinking
-  const reviewThinkingTitle = dimensionKey ? t("review.sixDimensionTitle") : t("review.stagedDeepTitle")
+  const showReviewHistory = !dimensionScoped && historyUi.reviewHistory.length > 0
   const reviewButtonLabel = isReviewing
     ? (dimensionKey ? reviewRun?.dimensionProgress || t("review.reviewingDimension") : t("novel.review.reviewing"))
     : (dimensionKey ? t("review.rereviewDimension") : t("novel.review.startReview"))
 
   return (
     <div className="flex h-full flex-col">
-      {novelMode && (
-        <div className="border-b px-4 py-2">
-          <div className="flex items-center gap-2">
-            <ReviewJobStatusStrip refreshKey={isReviewing ? "running" : "idle"} />
-            <BreakerStatusBadge status={breakerStatus} />
-          </div>
-        </div>
-      )}
-      <div className="flex items-center justify-between border-b px-4 py-3">
-        <h2 className="text-sm font-semibold">
-          {title || t(novelMode ? "novel.review.title" : "review.title")}
-          {headerCount > 0 && (
-            <span className="ml-2 rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground">
-              {headerCount}
-            </span>
-          )}
-        </h2>
-        {novelMode && (
-          <div className="ml-auto flex items-center gap-2">
-            <Button
-              variant="outline"
-              size="sm"
-              data-testid="export-evidence-chain"
-              title={t("review.copyEvidenceTitle", { defaultValue: "复制审稿依据 JSON（仅用于核查，不影响采纳）" })}
-              disabled={allReviewResults.length === 0}
-              onClick={() => {
-                try {
-                  const findings = allReviewResults.map((r, i) => ({
-                    type: (r.type as string) || "quality",
-                    subtype: "consistency_mechanical" as const,
-                    severity: (r.severity as "info" | "warning" | "critical") || "info",
-                    ref: `review:${i}`,
-                    message: r.message,
-                    chapter: 0,
-                  }))
-                  const exported = exportEvidenceChainForReview({
-                    findings: findings as never,
-                    pretty: true,
-                  })
-                  void navigator.clipboard?.writeText(exported.json)
-                } catch {
-                  // soft — audit export only
-                }
-              }}
-            >
-              <Copy className="mr-1 h-3 w-3" />
-              {t("review.copyEvidence", { defaultValue: "复制审稿依据" })}
-            </Button>
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={handleNovelReview}
-              disabled={isReviewing || !(selectedReviewFilePath || selectedFile)}
-            >
-              {reviewButtonLabel}
-            </Button>
-          </div>
-        )}
-        {resolved.length > 0 && (
-          <Button variant="ghost" size="sm" onClick={clearResolved} className="text-xs">
-            <Trash2 className="mr-1 h-3 w-3" />
-            {t(novelMode ? "novel.review.clearResolved" : "review.clearResolved")}
-          </Button>
-        )}
-      </div>
-
-      {alertMessage && (
-        <div role="alert" className="border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-xs text-destructive">
-          {t("review.rewriteAlertPrefix")}: {alertMessage}
-          <button
-            type="button"
-            className="ml-2 underline-offset-2 hover:underline"
-            onClick={() => setAlertMessage(null)}
-          >
-            {t("common.dismiss")}
-          </button>
-        </div>
-      )}
-
-      <div className="flex-1 overflow-y-auto">
-        {reviewActionError && (
-          <div
-            role="alert"
-            data-testid="review-action-error"
-            className="m-3 flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-          >
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>{reviewActionError}</span>
-          </div>
-        )}
-        {reviewError && (
-          <div
-            role="alert"
-            className="m-3 flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
-          >
-            <AlertTriangle className="h-4 w-4 shrink-0" />
-            <span>{reviewError}</span>
-          </div>
-        )}
-        {dimensionKey && selectedDimensionResult && (
-          <div className="m-3 rounded-md border bg-muted/30 p-3 text-sm">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium text-foreground">
-                {SIX_REVIEW_DIMENSIONS[dimensionKey].label}评分：{selectedDimensionResult.score}
-              </span>
-              <span className="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground">
-                {selectedDimensionResult.status}
-              </span>
-              <span className={`rounded px-2 py-0.5 text-xs ${
-                dimensionKey === "thrill" || dimensionKey === "pacing" || dimensionKey === "pull"
-                  ? "border border-kind-violet/40 text-kind-violet dark:text-kind-violet"
-                  : "border border-success/40 text-success-foreground"
-              }`}>
-                {dimensionKey === "thrill" || dimensionKey === "pacing" || dimensionKey === "pull"
-                  ? t("reviewCenter.trackBDimBadge")
-                  : t("reviewCenter.trackADimBadge")}
-              </span>
-              {(dimensionKey === "thrill" || dimensionKey === "pacing" || dimensionKey === "pull") && (
-                <span className="text-xs text-muted-foreground">{t("reviewCenter.notProductGate")}</span>
-              )}
-            </div>
-            {reviewRun?.measurementFingerprint && (
-              <p
-                className="mt-1 font-mono text-xs leading-4 text-muted-foreground break-all"
-                title={t("reviewCenter.measurementFingerprintHint")}
-                data-testid="measurement-fingerprint-summary"
-              >
-                {formatMeasurementFingerprintSummary(reviewRun.measurementFingerprint)}
-              </p>
-            )}
-            <p className="mt-1 text-xs text-muted-foreground">{t("reviewCenter.perDimOnly")}</p>
-            {selectedDimensionResult.summary && (
-              <p className="mt-2 text-xs leading-5 text-muted-foreground">{selectedDimensionResult.summary}</p>
-            )}
-          </div>
-        )}
-        {dimensionMeters.length > 0 && (
-          <div className="mx-3 mt-3 flex flex-col gap-1" data-testid="review-dimension-strip">
-            {dimensionMeters.map((row) => (
-              <MeterBar key={row.key} label={row.label} value={row.score} max={10} />
-            ))}
-          </div>
-        )}
-        {isReviewing && reviewThinkingContent && (
-          <div className="m-3 rounded-md border bg-muted/40 p-3 text-xs">
-            <div className="mb-2 font-medium text-foreground">{reviewThinkingTitle}</div>
-            <div className="max-h-52 overflow-auto">
-              <WikiReader body={reviewThinkingContent} />
-            </div>
-          </div>
-        )}
-        {pending.length === 0 && resolved.length === 0 && pendingNovelEntries.length === 0 && novelReviewActionItems.length === 0 && !showReviewHistory ? (
-          <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-success-foreground">
-            <CheckCircle2 className="h-8 w-8 animate-pulse text-success" style={{ animationDuration: "1.5s" }} aria-hidden="true" />
-            <p>{emptyMessage || t(novelMode ? "novel.review.allClear" : "review.allClear")}</p>
-            <p className="text-xs italic text-muted-foreground">{t(novelMode ? "novel.review.allClearHint" : "review.allClearHint")}</p>
-            <Button
-              variant="outline"
-              size="sm"
-              data-testid="review-empty-continue"
-              className="mt-2 text-foreground"
-              onClick={() => setActiveView("wiki")}
-            >
-              {t("review.continueWriting", { defaultValue: "继续写作" })}
-            </Button>
-          </div>
-        ) : (
-          <div className="flex flex-col gap-2 p-3">
-            {pendingNovelEntries.length > 0 && (
-              <div className="space-y-2" data-testid="novel-review-entries-section">
-                <h3 className="text-xs font-semibold text-muted-foreground">
-                  {t("novel.review.preSaveEntriesTitle")}
-                </h3>
-                {pendingNovelEntries.map((entry) => (
-                  <NovelReviewEntryCard
-                    key={entry.id}
-                    entry={entry}
-                    onOpenChapter={(chapterNumber) => void handleOpenNovelReviewChapter(chapterNumber)}
-                    onDismiss={handleDismissNovelReviewEntry}
-                  />
-                ))}
-              </div>
-            )}
-            {(pending.length > 0 || lastBatchIds) && (
-              <div className="flex items-center gap-2" data-testid="review-batch-bar">
-                {pending.length > 0 && (
-                  <Button size="sm" variant="outline" data-testid="review-batch-accept" onClick={handleBatchAccept}>
-                    {t("review.batchAccept", { defaultValue: `一键采纳全部 (${pending.length})` })}
-                  </Button>
-                )}
-                {lastBatchIds && (
-                    <Button size="sm" variant="ghost" data-testid="review-batch-undo" onClick={handleBatchUndo}>
-                      {t("review.batchUndo", { defaultValue: "撤销上次批量" })}
-                    </Button>
-                  )}
-                </div>
-              )}
-            {pending.map((item) => (
-              <ReviewCard
-                key={item.id}
-                item={item}
-                onResolve={handleResolve}
-                onDismiss={dismissItem}
-              />
-            ))}
-            {resolved.length > 0 && pending.length > 0 && (
-              <div className="my-2 text-center text-xs text-muted-foreground">
-                — {t(novelMode ? "novel.review.resolvedSeparator" : "review.resolvedSeparator")} —
-              </div>
-            )}
-            {resolved.map((item) => (
-              <ReviewCard
-                key={item.id}
-                item={item}
-                onResolve={handleResolve}
-                onDismiss={dismissItem}
-              />
-            ))}
-            {novelReviewActionItems.length > 0 && (
-              <div className={dimensionScoped ? "space-y-2" : "mt-4 space-y-2"}>
-                {!dimensionScoped && (
-                  <h3 className="text-xs font-semibold text-muted-foreground">
-                    {t("novel.review.resultsTitle")}
-                  </h3>
-                )}
-                <div className="flex items-center gap-1" data-testid="review-severity-filter" role="group" aria-label={t("review.severityFilter", { defaultValue: "严重度筛选" })}>
-                  {(["all", "error", "warning", "info"] as const).map((sev) => (
-                    <button
-                      key={sev}
-                      type="button"
-                      data-testid={`review-severity-${sev}`}
-                      aria-pressed={severityFilter === sev}
-                      onClick={() => setSeverityFilter(sev)}
-                      className={severityFilter === sev ? "rounded border border-primary px-2 py-0.5 text-xs font-medium" : "rounded border px-2 py-0.5 text-xs text-muted-foreground"}
-                    >
-                      {t(`review.severity.${sev}`, { defaultValue: sev === "all" ? "全部" : sev === "error" ? "严重" : sev === "warning" ? "警告" : "提示" })}
-                    </button>
-                  ))}
-                </div>
-                {filteredActionItems.length === 0 && novelReviewActionItems.length > 0 && (
-                  <p className="text-xs text-muted-foreground" data-testid="review-severity-empty">
-                    {t("review.severityEmpty", { defaultValue: "该严重度下暂无条目" })}
-                  </p>
-                )}
-                {filteredActionItems.map((item) => {
-                  const severityKey = `review.results.severity.${item.reviewSeverity}`
-                  const dimensionKey = `review.results.dimension.${item.detail}`
-                  const severityLabel = i18n.exists(severityKey) ? i18n.t(severityKey) : item.reviewSeverity
-                  const typeLabel = i18n.exists(dimensionKey) ? i18n.t(dimensionKey) : item.detail
-
-                  return (
-                    <article
-                      key={item.id}
-                      className={`group rounded-lg border p-3 text-sm transition-all duration-150 hover:border-primary/60 hover:elevation-1 ${
-                        item.reviewSeverity === "error"
-                          ? "border-destructive/30 bg-destructive/5"
-                          : item.reviewSeverity === "warning"
-                            ? "border-warning/30 bg-warning/5"
-                            : "border-border bg-muted/20"
-                      }`}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void openNovelReviewActionItem(item)}
-                        aria-label={`${severityLabel} ${typeLabel}: ${item.message}`}
-                        className="block w-full cursor-pointer rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
-                      >
-                        <div className="flex items-center gap-2">
-                          <span
-                            className={`inline-block h-1.5 w-1.5 rounded-full ${
-                              item.reviewSeverity === "error" ? "bg-destructive" : item.reviewSeverity === "warning" ? "bg-warning" : "bg-muted-foreground"
-                            }`}
-                            aria-hidden="true"
-                          />
-                          <StatusChip
-                            label={typeLabel}
-                            tone={item.reviewSeverity === "error" ? "danger" : item.reviewSeverity === "warning" ? "warning" : "neutral"}
-                          />
-                          {item.continuityMeta && i18n.exists(`review.results.subtype.${item.continuityMeta.subtype}`) ? (
-                            <span className="rounded border border-border/60 px-1.5 py-0.5 text-xs text-muted-foreground">
-                              {i18n.t(`review.results.subtype.${item.continuityMeta.subtype}`)}
-                            </span>
-                          ) : null}
-                          <span className="text-xs text-muted-foreground">{severityLabel}</span>
-                        </div>
-                        <p className="mt-1 line-clamp-2 text-left">{item.message}</p>
-                        {item.evidence && (
-                          <p className="mt-1 line-clamp-1 text-left text-xs text-muted-foreground italic">「{item.evidence}」</p>
-                        )}
-                        {item.suggestion && (
-                          <p className="mt-1 line-clamp-1 text-left text-xs text-success-foreground">
-                            💡 {item.suggestion}
-                          </p>
-                        )}
-                      </button>
-                      {renderNovelReviewActionBar(item)}
-                    </article>
-                  )
-                })}
-              </div>
-            )}
-            {showReviewHistory && (
-              <div className="mt-4 space-y-2">
-                <h3 className="text-xs font-semibold text-muted-foreground">
-                  {t("novel.review.historyTitle")}
-                </h3>
-                {reviewHistory
-                  .slice(reviewHistoryPage * REVIEW_HISTORY_PAGE_SIZE, (reviewHistoryPage + 1) * REVIEW_HISTORY_PAGE_SIZE)
-                  .map((entry) => {
-                  const entryResults = entry.results as NovelReviewResult[]
-                  const errors = entryResults.filter((result) => result.severity === "error").length
-                  const warnings = entryResults.filter((result) => result.severity === "warning").length
-                  const expanded = expandedHistoryId === entry.id
-                  return (
-                    <div key={entry.id} className="rounded-md border p-2 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <button
-                          type="button"
-                          className="min-w-0 flex-1 text-left font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          onClick={() => setExpandedHistoryId(expanded ? null : entry.id)}
-                          aria-expanded={expanded}
-                          aria-controls={`review-history-${entry.id}`}
-                        >
-                          <span className="block truncate">{entry.title}</span>
-                          <span className="text-muted-foreground">{entry.createdAt.slice(0, 10)} · {t("novel.review.historySummary", { errors, warnings })}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteHistory(entry)}
-                          className="shrink-0 text-xs text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                          aria-label={t("novel.history.delete")}
-                        >
-                          {t("novel.history.delete")}
-                        </button>
-                      </div>
-                      <div id={`review-history-${entry.id}`} className="collapsible-panel" data-open={expanded}>
-                        <div>
-                          <div className="mt-2 space-y-1 border-t pt-2">
-                            {entryResults.length === 0 ? (
-                              <p className="text-muted-foreground">{t("novel.history.emptyResult")}</p>
-                            ) : entryResults
-                              .slice(reviewEntryResultsPage * REVIEW_HISTORY_PAGE_SIZE, (reviewEntryResultsPage + 1) * REVIEW_HISTORY_PAGE_SIZE)
-                              .map((result, index) => (
-                              <div key={`${entry.id}-${result.type}-${index}`} className="rounded bg-muted/50 p-2">
-                                <div className="font-medium">{i18n.exists(`review.results.dimension.${result.type}`) ? i18n.t(`review.results.dimension.${result.type}`) : result.type}</div>
-                                <div className="text-muted-foreground">{result.message}</div>
-                                {result.suggestion && <div className="mt-1 text-success-foreground">{result.suggestion}</div>}
-                              </div>
-                            ))}
-                            <Pagination
-                              page={reviewEntryResultsPage + 1}
-                              pageCount={Math.max(1, Math.ceil(entryResults.length / REVIEW_HISTORY_PAGE_SIZE))}
-                              total={entryResults.length}
-                              onPrev={() => setReviewEntryResultsPage((p) => Math.max(0, p - 1))}
-                              onNext={() => setReviewEntryResultsPage((p) => Math.min(Math.ceil(entryResults.length / REVIEW_HISTORY_PAGE_SIZE) - 1, p + 1))}
-                            />
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
-                <Pagination
-                  page={reviewHistoryPage + 1}
-                  pageCount={Math.max(1, Math.ceil(reviewHistory.length / REVIEW_HISTORY_PAGE_SIZE))}
-                  total={reviewHistory.length}
-                  onPrev={() => setReviewHistoryPage((p) => Math.max(0, p - 1))}
-                  onNext={() => setReviewHistoryPage((p) => Math.min(Math.ceil(reviewHistory.length / REVIEW_HISTORY_PAGE_SIZE) - 1, p + 1))}
-                />
-              </div>
-            )}
-            {showCognition && (
-              <div className="mt-4 rounded-md border">
-                <button
-                  type="button"
-                  className="flex w-full items-center justify-between px-3 py-2 text-xs font-semibold text-muted-foreground hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  onClick={() => setCognitionExpanded(!cognitionExpanded)}
-                  aria-expanded={cognitionExpanded}
-                  aria-controls="review-cognition-panel"
-                >
-                  <span>{t("novel.cognition.title")}</span>
-                  <ChevronDown className={`h-3.5 w-3.5 transition-transform duration-150 ${cognitionExpanded ? "rotate-180" : ""}`} aria-hidden="true" />
-                </button>
-                <div id="review-cognition-panel" className="collapsible-panel" data-open={cognitionExpanded}>
-                  <div>
-                    <div className="space-y-2 border-t px-3 py-2 text-xs">
-                    {cognitionState.lastUpdatedChapter > 0 && (
-                      <p className="text-muted-foreground">
-                        {t("novel.cognition.lastUpdated", { chapter: cognitionState.lastUpdatedChapter })}
-                      </p>
-                    )}
-                    {(cognitionState?.characters ?? []).length === 0 && (cognitionState?.readerKnows ?? []).length === 0 ? (
-                      <p className="text-muted-foreground">{t("novel.cognition.noData")}</p>
-                    ) : (
-                      <>
-                        {(cognitionState?.characters ?? []).map((char) => (
-                          <div key={char.character}>
-                            <p className="font-medium">{char.character}</p>
-                            {(char.knows ?? []).length > 0 && (
-                              <p className="ml-3 text-muted-foreground">
-                                {t("novel.cognition.knows")}：
-                                <span className="inline-flex flex-wrap gap-1.5">
-                                  {(char.knows ?? []).map((fact, index) => (
-                                    <span
-                                      key={`${fact}-${index}`}
-                                      className="inline-flex items-center gap-1 rounded-full border bg-muted/40 px-2 py-0.5 text-xs"
-                                    >
-                                      {fact}
-                                    </span>
-                                  ))}
-                                </span>
-                              </p>
-                            )}
-                            {(char.doesNotKnow ?? []).length > 0 && (
-                              <p className="ml-3 text-muted-foreground">
-                                {t("novel.cognition.doesNotKnow")}：
-                                <span className="inline-flex flex-wrap gap-1.5">
-                                  {(char.doesNotKnow ?? []).map((fact, index) => (
-                                    <span
-                                      key={`${fact}-${index}`}
-                                      className="inline-flex items-center gap-1 rounded-full border bg-muted/40 px-2 py-0.5 text-xs"
-                                    >
-                                      {fact}
-                                    </span>
-                                  ))}
-                                </span>
-                              </p>
-                            )}
-                          </div>
-                        ))}
-                        {(cognitionState?.readerKnows ?? []).length > 0 && (
-                          <div>
-                            <p className="font-medium">{t("novel.cognition.readerKnows")}</p>
-                            <p className="ml-3 text-muted-foreground">
-                              <span className="inline-flex flex-wrap gap-1.5">
-                                {(cognitionState?.readerKnows ?? []).map((fact, index) => (
-                                  <span
-                                    key={`${fact}-${index}`}
-                                    className="inline-flex items-center gap-1 rounded-full border bg-muted/40 px-2 py-0.5 text-xs"
-                                  >
-                                    {fact}
-                                  </span>
-                                ))}
-                              </span>
-                            </p>
-                          </div>
-                        )}
-                      </>
-                    )}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            )}
-          </div>
-        )}
-      </div>
-
+      <ReviewViewHeader
+        novelMode={novelMode} isReviewing={isReviewing} breakerStatus={breakerStatus} title={title}
+        headerCount={headerCount} allReviewResults={allReviewResults} hasTargetFile={Boolean(selectedReviewFilePath || selectedFile)}
+        reviewButtonLabel={reviewButtonLabel} resolvedCount={resolved.length} alertMessage={ui.alertMessage}
+        onExportEvidence={() => exportReviewEvidenceChain(allReviewResults)}
+        onNovelReview={() => void runNovelReviewAction({ project, selectedReviewFilePath, selectedFile, fileContent, dimensionKey, t, loadReviewHistory, setReviewActionError })}
+        onClearResolved={clearResolved} onDismissAlert={() => setAlertMessage(null)}
+      />
+      <ReviewScrollContent
+        reviewActionError={ui.reviewActionError} reviewError={reviewRun?.error} dimensionKey={dimensionKey}
+        selectedDimensionResult={selectedDimensionResult} measurementFingerprint={reviewRun?.measurementFingerprint}
+        dimensionMeters={dimensionMeters} isReviewing={isReviewing}
+        reviewThinkingContent={dimensionKey ? reviewRun?.dimensionThinking?.[dimensionKey] : reviewRun?.thinking}
+        reviewThinkingTitle={dimensionKey ? t("review.sixDimensionTitle") : t("review.stagedDeepTitle")}
+        isEmpty={pending.length === 0 && resolved.length === 0 && pendingNovelEntries.length === 0 && novelReviewActionItems.length === 0 && !showReviewHistory}
+        novelMode={novelMode} emptyMessage={emptyMessage} onContinueWriting={() => setActiveView("wiki")}
+        pending={pending} resolved={resolved} pendingNovelEntries={pendingNovelEntries} lastBatchIds={lastBatchIds}
+        onOpenChapter={(chapterNumber) => void openNovelReviewChapterAction({ project, chapterNumber, t, setReviewActionError, setSelectedFile, setFileContent, setActiveView })}
+        onDismissNovelEntry={(id) => dismissNovelReviewEntry?.(id)} onBatchAccept={handleBatchAccept} onBatchUndo={handleBatchUndo}
+        onResolve={handleResolve} onDismissItem={dismissItem} dimensionScoped={dimensionScoped}
+        novelReviewActionItemsCount={novelReviewActionItems.length} filteredActionItems={filteredActionItems}
+        severityFilter={ui.severityFilter} rewrites={issueState.rewrites} rewriteBusyId={rewrite.rewriteBusyId}
+        dismissTarget={ui.dismissTarget} dismissPanelId={ui.dismissPanelId} dismissReason={ui.dismissReason}
+        dismissNote={ui.dismissNote} onSeverityFilterChange={ui.setSeverityFilter}
+        onOpenItem={(item) => void openItem(item)} onOpenHighlight={(item) => void openItem(item, true)}
+        onRunAiRewrite={(item) => void rewrite.runNovelReviewAiRewrite(item)} onSetFindingCompareTarget={setFindingCompareTarget}
+        onViewRewrite={(item) => void rewrite.handleViewRewrite(item)} onRestoreRewrite={(item) => void rewrite.handleRestoreRewrite(item)}
+        onIgnoreItem={(item) => void ignoreItem(item)} onToggleDismissTarget={ui.toggleDismissTarget}
+        onDismissReasonChange={ui.setDismissReason} onDismissNoteChange={ui.setDismissNote}
+        onConfirmDismiss={(item) => void dismissContinuityFindingAction({ item, reasonCode: ui.dismissReason, note: ui.dismissNote, projectPath: project?.path, t, setAlertMessage, resetDismissState })}
+        onCancelDismiss={resetDismissState} showReviewHistory={showReviewHistory}
+        reviewHistory={historyUi.reviewHistory} expandedHistoryId={historyUi.expandedHistoryId}
+        reviewHistoryPage={historyUi.reviewHistoryPage} reviewEntryResultsPage={historyUi.reviewEntryResultsPage}
+        pageSize={historyUi.pageSize} onToggleExpand={(id, expanded) => historyUi.setExpandedHistoryId(expanded ? null : id)}
+        onDeleteEntry={(entry) => void deleteReviewHistoryItem({ project, entry, t, setRewriteError: rewrite.setRewriteError, setExpandedHistoryId: historyUi.setExpandedHistoryId, loadReviewHistory })}
+        onHistoryPageChange={historyUi.setReviewHistoryPage} onEntryResultsPageChange={historyUi.setReviewEntryResultsPage}
+        cognitionState={!dimensionScoped && novelMode ? cognitionState : null} cognitionExpanded={ui.cognitionExpanded}
+        onToggleCognition={() => ui.setCognitionExpanded(!ui.cognitionExpanded)}
+      />
       <ReviewRewritePreviewDialog
-        open={Boolean(rewriteDialog)}
-        edits={rewriteDialog?.edits ?? []}
-        error={rewriteError}
-        busy={Boolean(rewriteBusyId)}
-        busyId={rewriteBusyId}
-        onReplacementChange={handleRewriteEditReplacementChange}
-        onIgnoredChange={handleRewriteEditIgnoredChange}
-        onRegenerateOne={(editId) => void handleRegenerateOneRewrite(editId)}
-        onRegenerateAll={() => void handleRegenerateAllRewrite()}
-        onIgnoreAll={handleIgnoreAllRewriteEdits}
-        onEditAll={handleEditAllRewriteEdits}
-        onApply={() => void handleApplyRewrite()}
+        open={Boolean(rewrite.rewriteDialog)} edits={rewrite.rewriteDialog?.edits ?? []} error={rewrite.rewriteError}
+        busy={Boolean(rewrite.rewriteBusyId)} busyId={rewrite.rewriteBusyId}
+        onReplacementChange={rewrite.handleRewriteEditReplacementChange} onIgnoredChange={rewrite.handleRewriteEditIgnoredChange}
+        onRegenerateOne={(editId) => void rewrite.handleRegenerateOneRewrite(editId)} onRegenerateAll={() => void rewrite.handleRegenerateAllRewrite()}
+        onIgnoreAll={rewrite.handleIgnoreAllRewriteEdits} onEditAll={rewrite.handleEditAllRewriteEdits} onApply={() => void rewrite.handleApplyRewrite()}
         onClose={() => {
           /* v8 ignore next */
-          if (rewriteBusyId === rewriteDialog?.item.id) return
-          setRewriteError(null)
-          setRewriteDialog(null)
+          if (rewrite.rewriteBusyId === rewrite.rewriteDialog?.item.id) return
+          rewrite.setRewriteError(null)
+          rewrite.setRewriteDialog(null)
         }}
       />
-      {findingCompareTarget ? (
+      {ui.findingCompareTarget ? (
         <FindingCompareDialog
-          open
-          finding={findingCompareTarget}
-          chapterContent={fileContent}
-          llmConfig={resolveDefaultModel(useWikiStore.getState().llmConfig)}
-          projectPath={project?.path ?? ""}
-          sessionId={reviewRun?.runId ?? ""}
-          onClose={() => setFindingCompareTarget(null)}
-          onAccept={() => {
-            setFindingCompareTarget(null)
-          }}
-          onReject={() => {
-            setFindingCompareTarget(null)
-          }}
+          open finding={ui.findingCompareTarget} chapterContent={fileContent}
+          llmConfig={resolveDefaultModel(useWikiStore.getState().llmConfig)} projectPath={project?.path ?? ""} sessionId={reviewRun?.runId ?? ""}
+          onClose={() => setFindingCompareTarget(null)} onAccept={() => setFindingCompareTarget(null)} onReject={() => setFindingCompareTarget(null)}
         />
       ) : null}
     </div>

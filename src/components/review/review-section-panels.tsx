@@ -1,0 +1,647 @@
+import { useTranslation } from "react-i18next"
+import i18n from "@/i18n"
+import { WikiReader } from "@/components/editor/wiki-reader"
+import type { CognitionState } from "@/lib/novel/character"
+import { formatMeasurementFingerprintSummary } from "@/lib/novel/pipeline"
+import type { ContinuityOverrideReasonCode, GenerationHistoryEntry, NovelReviewResult, SixReviewDimensionKey } from "@/lib/novel/review"
+import { SIX_REVIEW_DIMENSIONS } from "@/lib/novel/review"
+import type { DashboardIssueState } from "@/lib/dashboard-issue-actions"
+import type { NovelReviewActionItem } from "@/lib/novel-review-action-items"
+import { NovelReviewResultsSection } from "./review-action-panels"
+import type { ReviewStoreState, ReviewWikiState, DimensionMeterRow, ReviewSeverityFilter } from "./review-view-helpers"
+
+import { AlertTriangle, CheckCircle2, ChevronDown, Copy, Trash2 } from "lucide-react"
+import { BreakerStatusBadge, NovelReviewEntryCard, ReviewCard } from "./review-cards"
+import { Button } from "@/components/ui/button"
+import { MeterBar } from "@/components/ui/status-visuals"
+import { Pagination } from "@/components/ui/pagination"
+import { ReviewJobStatusStrip } from "@/components/novel/review-job-status-strip"
+
+export function ReviewViewHeader(props: {
+  novelMode: boolean
+  isReviewing: boolean
+  breakerStatus: { status: "tripped" | "armed" | "open"; reason: string } | null
+  title?: string
+  headerCount: number
+  allReviewResults: NovelReviewResult[]
+  hasTargetFile: boolean
+  reviewButtonLabel: string
+  resolvedCount: number
+  alertMessage: string | null
+  onExportEvidence: () => void
+  onNovelReview: () => void
+  onClearResolved: () => void
+  onDismissAlert: () => void
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <>
+      {props.novelMode && (
+        <div className="border-b px-4 py-2">
+          <div className="flex items-center gap-2">
+            <ReviewJobStatusStrip refreshKey={props.isReviewing ? "running" : "idle"} />
+            <BreakerStatusBadge status={props.breakerStatus} />
+          </div>
+        </div>
+      )}
+      <div className="flex items-center justify-between border-b px-4 py-3">
+        <h2 className="text-sm font-semibold">
+          {props.title || t(props.novelMode ? "novel.review.title" : "review.title")}
+          {props.headerCount > 0 && (
+            <span className="ml-2 rounded-full bg-primary px-2 py-0.5 text-xs text-primary-foreground">
+              {props.headerCount}
+            </span>
+          )}
+        </h2>
+        {props.novelMode && (
+          <div className="ml-auto flex items-center gap-2">
+            <Button
+              variant="outline"
+              size="sm"
+              data-testid="export-evidence-chain"
+              title={t("review.copyEvidenceTitle", { defaultValue: "复制审稿依据 JSON（仅用于核查，不影响采纳）" })}
+              disabled={props.allReviewResults.length === 0}
+              onClick={props.onExportEvidence}
+            >
+              <Copy className="mr-1 h-3 w-3" />
+              {t("review.copyEvidence", { defaultValue: "复制审稿依据" })}
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={props.onNovelReview}
+              disabled={props.isReviewing || !props.hasTargetFile}
+            >
+              {props.reviewButtonLabel}
+            </Button>
+          </div>
+        )}
+        {props.resolvedCount > 0 && (
+          <Button variant="ghost" size="sm" onClick={props.onClearResolved} className="text-xs">
+            <Trash2 className="mr-1 h-3 w-3" />
+            {t(props.novelMode ? "novel.review.clearResolved" : "review.clearResolved")}
+          </Button>
+        )}
+      </div>
+
+      {props.alertMessage && (
+        <div role="alert" className="border-b border-destructive/30 bg-destructive/5 px-4 py-2 text-xs text-destructive">
+          {t("review.rewriteAlertPrefix")}: {props.alertMessage}
+          <button
+            type="button"
+            className="ml-2 underline-offset-2 hover:underline"
+            onClick={props.onDismissAlert}
+          >
+            {t("common.dismiss")}
+          </button>
+        </div>
+      )}
+    </>
+  )
+}
+
+export function ReviewTopStatusBlocks(props: {
+  reviewActionError: string | null
+  reviewError?: string
+  dimensionKey?: SixReviewDimensionKey
+  selectedDimensionResult?: NonNullable<NonNullable<ReviewWikiState["reviewRun"]>["dimensionResults"]>[SixReviewDimensionKey]
+  measurementFingerprint?: NonNullable<ReviewWikiState["reviewRun"]>["measurementFingerprint"]
+  dimensionMeters: DimensionMeterRow[]
+  isReviewing: boolean
+  reviewThinkingContent?: string
+  reviewThinkingTitle: string
+}) {
+  const { t } = useTranslation()
+  const isTrackB = props.dimensionKey === "thrill" || props.dimensionKey === "pacing" || props.dimensionKey === "pull"
+
+  return (
+    <>
+      {props.reviewActionError && (
+        <div
+          role="alert"
+          data-testid="review-action-error"
+          className="m-3 flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>{props.reviewActionError}</span>
+        </div>
+      )}
+      {props.reviewError && (
+        <div
+          role="alert"
+          className="m-3 flex items-center gap-2 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive"
+        >
+          <AlertTriangle className="h-4 w-4 shrink-0" />
+          <span>{props.reviewError}</span>
+        </div>
+      )}
+      {props.dimensionKey && props.selectedDimensionResult && (
+        <div className="m-3 rounded-md border bg-muted/30 p-3 text-sm">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium text-foreground">
+              {SIX_REVIEW_DIMENSIONS[props.dimensionKey].label}评分：{props.selectedDimensionResult.score}
+            </span>
+            <span className="rounded bg-muted px-2 py-0.5 text-xs text-muted-foreground">
+              {props.selectedDimensionResult.status}
+            </span>
+            <span
+              className={`rounded px-2 py-0.5 text-xs ${
+                isTrackB
+                  ? "border border-kind-violet/40 text-kind-violet dark:text-kind-violet"
+                  : "border border-success/40 text-success-foreground"
+              }`}
+            >
+              {isTrackB ? t("reviewCenter.trackBDimBadge") : t("reviewCenter.trackADimBadge")}
+            </span>
+            {isTrackB && (
+              <span className="text-xs text-muted-foreground">{t("reviewCenter.notProductGate")}</span>
+            )}
+          </div>
+          {props.measurementFingerprint && (
+            <p
+              className="mt-1 font-mono text-xs leading-4 text-muted-foreground break-all"
+              title={t("reviewCenter.measurementFingerprintHint")}
+              data-testid="measurement-fingerprint-summary"
+            >
+              {formatMeasurementFingerprintSummary(props.measurementFingerprint)}
+            </p>
+          )}
+          <p className="mt-1 text-xs text-muted-foreground">{t("reviewCenter.perDimOnly")}</p>
+          {props.selectedDimensionResult.summary && (
+            <p className="mt-2 text-xs leading-5 text-muted-foreground">{props.selectedDimensionResult.summary}</p>
+          )}
+        </div>
+      )}
+      {props.dimensionMeters.length > 0 && (
+        <div className="mx-3 mt-3 flex flex-col gap-1" data-testid="review-dimension-strip">
+          {props.dimensionMeters.map((row) => (
+            <MeterBar key={row.key} label={row.label} value={row.score} max={10} />
+          ))}
+        </div>
+      )}
+      {props.isReviewing && props.reviewThinkingContent && (
+        <div className="m-3 rounded-md border bg-muted/40 p-3 text-xs">
+          <div className="mb-2 font-medium text-foreground">{props.reviewThinkingTitle}</div>
+          <div className="max-h-52 overflow-auto">
+            <WikiReader body={props.reviewThinkingContent} />
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+
+export function ReviewEmptyState(props: {
+  novelMode: boolean
+  emptyMessage?: string
+  onContinueWriting: () => void
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <div className="flex flex-col items-center justify-center gap-2 p-8 text-center text-sm text-success-foreground">
+      <CheckCircle2 className="h-8 w-8 animate-pulse text-success" style={{ animationDuration: "1.5s" }} aria-hidden="true" />
+      <p>{props.emptyMessage || t(props.novelMode ? "novel.review.allClear" : "review.allClear")}</p>
+      <p className="text-xs italic text-muted-foreground">{t(props.novelMode ? "novel.review.allClearHint" : "review.allClearHint")}</p>
+      <Button
+        variant="outline"
+        size="sm"
+        data-testid="review-empty-continue"
+        className="mt-2 text-foreground"
+        onClick={props.onContinueWriting}
+      >
+        {t("review.continueWriting", { defaultValue: "继续写作" })}
+      </Button>
+    </div>
+  )
+}
+
+export function ReviewItemsQueueSection(props: {
+  novelMode: boolean
+  pending: ReviewStoreState["items"]
+  resolved: ReviewStoreState["items"]
+  pendingNovelEntries: ReviewStoreState["novelReviewEntries"]
+  lastBatchIds: string[] | null
+  onOpenChapter: (chapterNumber: number) => void
+  onDismissNovelEntry: (entryId: string) => void
+  onBatchAccept: () => void
+  onBatchUndo: () => void
+  onResolve: (id: string, action: string) => void
+  onDismissItem: (id: string) => void
+}) {
+  const { t } = useTranslation()
+
+  return (
+    <>
+      {props.pendingNovelEntries.length > 0 && (
+        <div className="space-y-2" data-testid="novel-review-entries-section">
+          <h3 className="text-xs font-semibold text-muted-foreground">
+            {t("novel.review.preSaveEntriesTitle")}
+          </h3>
+          {props.pendingNovelEntries.map((entry) => (
+            <NovelReviewEntryCard
+              key={entry.id}
+              entry={entry}
+              onOpenChapter={props.onOpenChapter}
+              onDismiss={props.onDismissNovelEntry}
+            />
+          ))}
+        </div>
+      )}
+      {(props.pending.length > 0 || props.lastBatchIds) && (
+        <div className="flex items-center gap-2" data-testid="review-batch-bar">
+          {props.pending.length > 0 && (
+            <Button size="sm" variant="outline" data-testid="review-batch-accept" onClick={props.onBatchAccept}>
+              {t("review.batchAccept", { defaultValue: `一键采纳全部 (${props.pending.length})` })}
+            </Button>
+          )}
+          {props.lastBatchIds && (
+            <Button size="sm" variant="ghost" data-testid="review-batch-undo" onClick={props.onBatchUndo}>
+              {t("review.batchUndo", { defaultValue: "撤销上次批量" })}
+            </Button>
+          )}
+        </div>
+      )}
+      {props.pending.map((item) => (
+        <ReviewCard
+          key={item.id}
+          item={item}
+          onResolve={props.onResolve}
+          onDismiss={props.onDismissItem}
+        />
+      ))}
+      {props.resolved.length > 0 && props.pending.length > 0 && (
+        <div className="my-2 text-center text-xs text-muted-foreground">
+          — {t(props.novelMode ? "novel.review.resolvedSeparator" : "review.resolvedSeparator")} —
+        </div>
+      )}
+      {props.resolved.map((item) => (
+        <ReviewCard
+          key={item.id}
+          item={item}
+          onResolve={props.onResolve}
+          onDismiss={props.onDismissItem}
+        />
+      ))}
+    </>
+  )
+}
+
+function ReviewHistoryEntryCard(props: {
+  entry: GenerationHistoryEntry
+  expanded: boolean
+  entryResultsPage: number
+  pageSize: number
+  onToggleExpand: () => void
+  onDelete: () => void
+  onPrevResultsPage: (pageCount: number) => void
+  onNextResultsPage: (pageCount: number) => void
+}) {
+  const { t } = useTranslation()
+  const { entry, expanded, entryResultsPage, pageSize } = props
+  const entryResults = entry.results as NovelReviewResult[]
+  const errors = entryResults.filter((result) => result.severity === "error").length
+  const warnings = entryResults.filter((result) => result.severity === "warning").length
+  const entryPageCount = Math.max(1, Math.ceil(entryResults.length / pageSize))
+
+  return (
+    <div className="rounded-md border p-2 text-xs">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          className="min-w-0 flex-1 text-left font-medium hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          onClick={props.onToggleExpand}
+          aria-expanded={expanded}
+          aria-controls={`review-history-${entry.id}`}
+        >
+          <span className="block truncate">{entry.title}</span>
+          <span className="text-muted-foreground">
+            {entry.createdAt.slice(0, 10)} · {t("novel.review.historySummary", { errors, warnings })}
+          </span>
+        </button>
+        <button
+          type="button"
+          onClick={props.onDelete}
+          className="shrink-0 text-xs text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          aria-label={t("novel.history.delete")}
+        >
+          {t("novel.history.delete")}
+        </button>
+      </div>
+      <div id={`review-history-${entry.id}`} className="collapsible-panel" data-open={expanded}>
+        <div>
+          <div className="mt-2 space-y-1 border-t pt-2">
+            {entryResults.length === 0 ? (
+              <p className="text-muted-foreground">{t("novel.history.emptyResult")}</p>
+            ) : (
+              entryResults
+                .slice(entryResultsPage * pageSize, (entryResultsPage + 1) * pageSize)
+                .map((result, index) => (
+                  <div key={`${entry.id}-${result.type}-${index}`} className="rounded bg-muted/50 p-2">
+                    <div className="font-medium">
+                      {i18n.exists(`review.results.dimension.${result.type}`)
+                        ? i18n.t(`review.results.dimension.${result.type}`)
+                        : result.type}
+                    </div>
+                    <div className="text-muted-foreground">{result.message}</div>
+                    {result.suggestion && <div className="mt-1 text-success-foreground">{result.suggestion}</div>}
+                  </div>
+                ))
+            )}
+            <Pagination
+              page={entryResultsPage + 1}
+              pageCount={entryPageCount}
+              total={entryResults.length}
+              onPrev={() => props.onPrevResultsPage(entryPageCount)}
+              onNext={() => props.onNextResultsPage(entryPageCount)}
+            />
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export function ReviewHistorySection(props: {
+  reviewHistory: GenerationHistoryEntry[]
+  expandedHistoryId: string | null
+  reviewHistoryPage: number
+  reviewEntryResultsPage: number
+  pageSize: number
+  onToggleExpand: (entryId: string, expanded: boolean) => void
+  onDeleteEntry: (entry: GenerationHistoryEntry) => void
+  onHistoryPageChange: (updater: (prev: number) => number) => void
+  onEntryResultsPageChange: (updater: (prev: number) => number) => void
+}) {
+  const { t } = useTranslation()
+  const { reviewHistory, reviewHistoryPage, pageSize } = props
+  const totalPages = Math.max(1, Math.ceil(reviewHistory.length / pageSize))
+
+  return (
+    <div className="mt-4 space-y-2">
+      <h3 className="text-xs font-semibold text-muted-foreground">
+        {t("novel.review.historyTitle")}
+      </h3>
+      {reviewHistory
+        .slice(reviewHistoryPage * pageSize, (reviewHistoryPage + 1) * pageSize)
+        .map((entry) => {
+          const expanded = props.expandedHistoryId === entry.id
+          return (
+            <ReviewHistoryEntryCard
+              key={entry.id}
+              entry={entry}
+              expanded={expanded}
+              entryResultsPage={props.reviewEntryResultsPage}
+              pageSize={pageSize}
+              onToggleExpand={() => props.onToggleExpand(entry.id, expanded)}
+              onDelete={() => props.onDeleteEntry(entry)}
+              onPrevResultsPage={() => props.onEntryResultsPageChange((p) => Math.max(0, p - 1))}
+              onNextResultsPage={(pc) => props.onEntryResultsPageChange((p) => Math.min(pc - 1, p + 1))}
+            />
+          )
+        })}
+      <Pagination
+        page={reviewHistoryPage + 1}
+        pageCount={totalPages}
+        total={reviewHistory.length}
+        onPrev={() => props.onHistoryPageChange((p) => Math.max(0, p - 1))}
+        onNext={() => props.onHistoryPageChange((p) => Math.min(totalPages - 1, p + 1))}
+      />
+    </div>
+  )
+}
+
+function FactPillList({ facts }: { facts: string[] }) {
+  return (
+    <span className="inline-flex flex-wrap gap-1.5">
+      {facts.map((fact, index) => (
+        <span
+          key={`${fact}-${index}`}
+          className="inline-flex items-center gap-1 rounded-full border bg-muted/40 px-2 py-0.5 text-xs"
+        >
+          {fact}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+export function ReviewCognitionPanel(props: {
+  cognitionState: CognitionState
+  cognitionExpanded: boolean
+  onToggle: () => void
+}) {
+  const { t } = useTranslation()
+  const { cognitionState, cognitionExpanded } = props
+  const characters = cognitionState?.characters ?? []
+  const readerKnows = cognitionState?.readerKnows ?? []
+
+  return (
+    <div className="mt-4 rounded-md border">
+      <button
+        type="button"
+        className="flex w-full items-center justify-between px-3 py-2 text-xs font-semibold text-muted-foreground hover:bg-muted/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        onClick={props.onToggle}
+        aria-expanded={cognitionExpanded}
+        aria-controls="review-cognition-panel"
+      >
+        <span>{t("novel.cognition.title")}</span>
+        <ChevronDown
+          className={`h-3.5 w-3.5 transition-transform duration-150 ${cognitionExpanded ? "rotate-180" : ""}`}
+          aria-hidden="true"
+        />
+      </button>
+      <div id="review-cognition-panel" className="collapsible-panel" data-open={cognitionExpanded}>
+        <div>
+          <div className="space-y-2 border-t px-3 py-2 text-xs">
+            {cognitionState.lastUpdatedChapter > 0 && (
+              <p className="text-muted-foreground">
+                {t("novel.cognition.lastUpdated", { chapter: cognitionState.lastUpdatedChapter })}
+              </p>
+            )}
+            {characters.length === 0 && readerKnows.length === 0 ? (
+              <p className="text-muted-foreground">{t("novel.cognition.noData")}</p>
+            ) : (
+              <>
+                {characters.map((char) => (
+                  <div key={char.character}>
+                    <p className="font-medium">{char.character}</p>
+                    {(char.knows ?? []).length > 0 && (
+                      <p className="ml-3 text-muted-foreground">
+                        {t("novel.cognition.knows")}：
+                        <FactPillList facts={char.knows ?? []} />
+                      </p>
+                    )}
+                    {(char.doesNotKnow ?? []).length > 0 && (
+                      <p className="ml-3 text-muted-foreground">
+                        {t("novel.cognition.doesNotKnow")}：
+                        <FactPillList facts={char.doesNotKnow ?? []} />
+                      </p>
+                    )}
+                  </div>
+                ))}
+                {readerKnows.length > 0 && (
+                  <div>
+                    <p className="font-medium">{t("novel.cognition.readerKnows")}</p>
+                    <p className="ml-3 text-muted-foreground">
+                      <FactPillList facts={readerKnows} />
+                    </p>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+export interface ReviewScrollContentProps {
+  reviewActionError: string | null
+  reviewError?: string
+  dimensionKey?: SixReviewDimensionKey
+  selectedDimensionResult?: NonNullable<NonNullable<ReviewWikiState["reviewRun"]>["dimensionResults"]>[SixReviewDimensionKey]
+  measurementFingerprint?: NonNullable<ReviewWikiState["reviewRun"]>["measurementFingerprint"]
+  dimensionMeters: DimensionMeterRow[]
+  isReviewing: boolean
+  reviewThinkingContent?: string
+  reviewThinkingTitle: string
+  isEmpty: boolean
+  novelMode: boolean
+  emptyMessage?: string
+  onContinueWriting: () => void
+  pending: ReviewStoreState["items"]
+  resolved: ReviewStoreState["items"]
+  pendingNovelEntries: ReviewStoreState["novelReviewEntries"]
+  lastBatchIds: string[] | null
+  onOpenChapter: (chapterNumber: number) => void
+  onDismissNovelEntry: (entryId: string) => void
+  onBatchAccept: () => void
+  onBatchUndo: () => void
+  onResolve: (id: string, action: string) => void
+  onDismissItem: (id: string) => void
+  dimensionScoped: boolean
+  novelReviewActionItemsCount: number
+  filteredActionItems: NovelReviewActionItem[]
+  severityFilter: ReviewSeverityFilter
+  rewrites: DashboardIssueState["rewrites"]
+  rewriteBusyId: string | null
+  dismissTarget: NovelReviewActionItem | null
+  dismissPanelId: string
+  dismissReason: ContinuityOverrideReasonCode
+  dismissNote: string
+  onSeverityFilterChange: (sev: ReviewSeverityFilter) => void
+  onOpenItem: (item: NovelReviewActionItem) => void
+  onOpenHighlight: (item: NovelReviewActionItem) => void
+  onRunAiRewrite: (item: NovelReviewActionItem) => void
+  onSetFindingCompareTarget: (item: NovelReviewActionItem) => void
+  onViewRewrite: (item: NovelReviewActionItem) => void
+  onRestoreRewrite: (item: NovelReviewActionItem) => void
+  onIgnoreItem: (item: NovelReviewActionItem) => void
+  onToggleDismissTarget: (item: NovelReviewActionItem) => void
+  onDismissReasonChange: (reason: ContinuityOverrideReasonCode) => void
+  onDismissNoteChange: (note: string) => void
+  onConfirmDismiss: (item: NovelReviewActionItem) => void
+  onCancelDismiss: () => void
+  showReviewHistory: boolean
+  reviewHistory: GenerationHistoryEntry[]
+  expandedHistoryId: string | null
+  reviewHistoryPage: number
+  reviewEntryResultsPage: number
+  pageSize: number
+  onToggleExpand: (entryId: string, expanded: boolean) => void
+  onDeleteEntry: (entry: GenerationHistoryEntry) => void
+  onHistoryPageChange: (updater: (prev: number) => number) => void
+  onEntryResultsPageChange: (updater: (prev: number) => number) => void
+  cognitionState: CognitionState | null
+  cognitionExpanded: boolean
+  onToggleCognition: () => void
+}
+
+export function ReviewScrollContent(props: ReviewScrollContentProps) {
+  return (
+    <div className="flex-1 overflow-y-auto">
+      <ReviewTopStatusBlocks
+        reviewActionError={props.reviewActionError}
+        reviewError={props.reviewError}
+        dimensionKey={props.dimensionKey}
+        selectedDimensionResult={props.selectedDimensionResult}
+        measurementFingerprint={props.measurementFingerprint}
+        dimensionMeters={props.dimensionMeters}
+        isReviewing={props.isReviewing}
+        reviewThinkingContent={props.reviewThinkingContent}
+        reviewThinkingTitle={props.reviewThinkingTitle}
+      />
+      {props.isEmpty ? (
+        <ReviewEmptyState
+          novelMode={props.novelMode}
+          emptyMessage={props.emptyMessage}
+          onContinueWriting={props.onContinueWriting}
+        />
+      ) : (
+        <div className="flex flex-col gap-2 p-3">
+          <ReviewItemsQueueSection
+            novelMode={props.novelMode}
+            pending={props.pending}
+            resolved={props.resolved}
+            pendingNovelEntries={props.pendingNovelEntries}
+            lastBatchIds={props.lastBatchIds}
+            onOpenChapter={props.onOpenChapter}
+            onDismissNovelEntry={props.onDismissNovelEntry}
+            onBatchAccept={props.onBatchAccept}
+            onBatchUndo={props.onBatchUndo}
+            onResolve={props.onResolve}
+            onDismissItem={props.onDismissItem}
+          />
+          <NovelReviewResultsSection
+            dimensionScoped={props.dimensionScoped}
+            novelReviewActionItemsCount={props.novelReviewActionItemsCount}
+            filteredActionItems={props.filteredActionItems}
+            severityFilter={props.severityFilter}
+            rewrites={props.rewrites}
+            rewriteBusyId={props.rewriteBusyId}
+            dismissTarget={props.dismissTarget}
+            dismissPanelId={props.dismissPanelId}
+            dismissReason={props.dismissReason}
+            dismissNote={props.dismissNote}
+            onSeverityFilterChange={props.onSeverityFilterChange}
+            onOpenItem={props.onOpenItem}
+            onOpenHighlight={props.onOpenHighlight}
+            onRunAiRewrite={props.onRunAiRewrite}
+            onSetFindingCompareTarget={props.onSetFindingCompareTarget}
+            onViewRewrite={props.onViewRewrite}
+            onRestoreRewrite={props.onRestoreRewrite}
+            onIgnoreItem={props.onIgnoreItem}
+            onToggleDismissTarget={props.onToggleDismissTarget}
+            onDismissReasonChange={props.onDismissReasonChange}
+            onDismissNoteChange={props.onDismissNoteChange}
+            onConfirmDismiss={props.onConfirmDismiss}
+            onCancelDismiss={props.onCancelDismiss}
+          />
+          {props.showReviewHistory && (
+            <ReviewHistorySection
+              reviewHistory={props.reviewHistory}
+              expandedHistoryId={props.expandedHistoryId}
+              reviewHistoryPage={props.reviewHistoryPage}
+              reviewEntryResultsPage={props.reviewEntryResultsPage}
+              pageSize={props.pageSize}
+              onToggleExpand={props.onToggleExpand}
+              onDeleteEntry={props.onDeleteEntry}
+              onHistoryPageChange={props.onHistoryPageChange}
+              onEntryResultsPageChange={props.onEntryResultsPageChange}
+            />
+          )}
+          {props.cognitionState && (
+            <ReviewCognitionPanel
+              cognitionState={props.cognitionState}
+              cognitionExpanded={props.cognitionExpanded}
+              onToggle={props.onToggleCognition}
+            />
+          )}
+        </div>
+      )}
+    </div>
+  )
+}

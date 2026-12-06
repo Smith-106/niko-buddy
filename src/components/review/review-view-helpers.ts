@@ -1,0 +1,476 @@
+import { useCallback, useEffect, useId, useState, type RefObject } from "react"
+import type { TFunction } from "i18next"
+import { formatOperationError } from "@/lib/format-operation-error"
+import { findChapterFileByNumber } from "@/lib/novel/chapter"
+import { getCircuitBreakerStatus, loadCognitionState, loadEmotionLedger, type CognitionState } from "@/lib/novel/character"
+import { exportEvidenceChainForReview } from "@/lib/novel/export-kit"
+import {
+  SIX_REVIEW_DIMENSION_ORDER,
+  SIX_REVIEW_DIMENSIONS,
+  startNovelReviewRun,
+  startSixDimensionReviewRun,
+  type ContinuityOverrideReasonCode,
+  type GenerationHistoryEntry,
+  type NovelReviewResult,
+  type SixReviewDimensionKey,
+} from "@/lib/novel/review"
+import { PAGINATION_PAGE_SIZE } from "@/components/ui/pagination"
+import { useReviewStore } from "@/stores/review-store"
+import { useWikiStore } from "@/stores/wiki-store"
+import type { NovelReviewActionItem } from "@/lib/novel-review-action-items"
+import { requestConfirm } from "@/lib/confirm-dialog"
+import { writeFileAtomic, readFile, listDirectory } from "@/commands/fs"
+import {
+  createEmptyDashboardIssueState,
+  loadDashboardIssueState,
+  type DashboardIssueState,
+} from "@/lib/dashboard-issue-actions"
+import i18n from "@/i18n"
+import { todayStamp } from "@/lib/utils"
+
+export type ReviewWikiState = ReturnType<typeof useWikiStore.getState>
+export type ReviewStoreState = ReturnType<typeof useReviewStore.getState>
+export type ReviewSeverityFilter = "all" | "error" | "warning" | "info"
+
+export const DISMISS_REASON_CODES = [
+  "intentional_death",
+  "intentional_absence",
+  "intentional_flashback",
+  "posthumous_by_design",
+  "false_positive",
+  "state_layer_fix",
+] as const
+
+export interface DimensionMeterRow {
+  key: SixReviewDimensionKey
+  label: string
+  score: number
+}
+
+export function computeReviewDimensionMeters(
+  results: NonNullable<ReviewWikiState["reviewRun"]>["dimensionResults"] | undefined,
+): DimensionMeterRow[] {
+  if (!results) return []
+  return SIX_REVIEW_DIMENSION_ORDER.flatMap((key) => {
+    const row = results[key]
+    if (!row || typeof row.score !== "number" || !Number.isFinite(row.score)) return []
+    return [{ key, label: SIX_REVIEW_DIMENSIONS[key].label, score: row.score }]
+  })
+}
+
+export function useReviewViewStores() {
+  const novelMode = useWikiStore((s) => s.novelMode)
+  const items = useReviewStore((s) => s.items)
+  const resolveItem = useReviewStore((s) => s.resolveItem)
+  const setItems = useReviewStore((s) => s.setItems)
+  const dismissItem = useReviewStore((s) => s.dismissItem)
+  const clearResolved = useReviewStore((s) => s.clearResolved)
+  // BLOCKING-7 防御读取：既有测试 mock 若未补全该字段则安全回退空数组
+  const novelReviewEntries = useReviewStore((s) => s.novelReviewEntries) ?? []
+  const dismissNovelReviewEntry = useReviewStore((s) => s.dismissNovelReviewEntry)
+  const project = useWikiStore((s) => s.project)
+  const selectedFile = useWikiStore((s) => s.selectedFile)
+  const selectedReviewFilePath = useWikiStore((s) => s.selectedReviewFilePath)
+  const fileContent = useWikiStore((s) => s.fileContent)
+  const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
+  const setFileContent = useWikiStore((s) => s.setFileContent)
+  const setActiveView = useWikiStore((s) => s.setActiveView)
+  const setFileTree = useWikiStore((s) => s.setFileTree)
+  const setPendingEditorHighlight = useWikiStore((s) => s.setPendingEditorHighlight)
+  const bumpDataVersion = useWikiStore((s) => s.bumpDataVersion)
+  const dataVersion = useWikiStore((s) => s.dataVersion)
+  const reviewRun = useWikiStore((s) => s.reviewRun)
+
+  return {
+    novelMode,
+    items,
+    resolveItem,
+    setItems,
+    dismissItem,
+    clearResolved,
+    novelReviewEntries,
+    dismissNovelReviewEntry,
+    project,
+    selectedFile,
+    selectedReviewFilePath,
+    fileContent,
+    setSelectedFile,
+    setFileContent,
+    setActiveView,
+    setFileTree,
+    setPendingEditorHighlight,
+    bumpDataVersion,
+    dataVersion,
+    reviewRun,
+  }
+}
+
+export function useReviewProjectEffects(params: {
+  novelMode: boolean
+  project: ReviewWikiState["project"]
+  dataVersion: number
+  novelReviewResults: NovelReviewResult[]
+}) {
+  const { novelMode, project, dataVersion, novelReviewResults } = params
+  const [cognitionState, setCognitionState] = useState<CognitionState | null>(null)
+  const [breakerStatus, setBreakerStatus] = useState<{ status: "tripped" | "armed" | "open"; reason: string } | null>(null)
+  const [issueState, setIssueState] = useState<DashboardIssueState>(createEmptyDashboardIssueState())
+
+  useEffect(() => {
+    if (!novelMode || !project) {
+      setCognitionState(null)
+      return
+    }
+    let cancelled = false
+    loadCognitionState(project.path)
+      .then((s) => { if (!cancelled) setCognitionState(s) })
+      .catch(() => { if (!cancelled) setCognitionState(null) })
+    return () => { cancelled = true }
+  }, [novelMode, project, novelReviewResults, dataVersion])
+
+  // F-003 BreakerStatusBadge: 加载情绪账本熔断器状态 (tripped/armed/open)，机械层零 LLM。
+  useEffect(() => {
+    if (!project?.path || !novelMode) {
+      setBreakerStatus(null)
+      return
+    }
+    let cancelled = false
+    loadEmotionLedger(project.path)
+      .then((store) => {
+        if (!cancelled) setBreakerStatus(getCircuitBreakerStatus(store, -0.6))
+      })
+      .catch(() => { if (!cancelled) setBreakerStatus(null) })
+    return () => { cancelled = true }
+  }, [project?.path, novelMode, dataVersion])
+
+  useEffect(() => {
+    if (!project?.path) {
+      setIssueState(createEmptyDashboardIssueState())
+      return
+    }
+    let cancelled = false
+    loadDashboardIssueState(project.path)
+      .then((state) => { if (!cancelled) setIssueState(state) })
+      .catch(() => { if (!cancelled) setIssueState(createEmptyDashboardIssueState()) })
+    return () => { cancelled = true }
+  }, [project?.path])
+
+  return { cognitionState, breakerStatus, issueState, setIssueState }
+}
+
+export function useReviewBatchControls(params: {
+  items: ReviewStoreState["items"]
+  setItems: ReviewStoreState["setItems"]
+  resolveItem: ReviewStoreState["resolveItem"]
+  t: TFunction
+}) {
+  const { items, setItems, resolveItem, t } = params
+  const [lastBatchIds, setLastBatchIds] = useState<string[] | null>(null)
+
+  const handleBatchAccept = useCallback(async () => {
+    const targets = items.filter((i) => !i.resolved)
+    if (targets.length === 0) return
+    if (!(await requestConfirm(t("review.batchAcceptConfirm", { defaultValue: `确认采纳全部 ${targets.length} 条待处理意见？` })))) return
+    const ids = targets.map((i) => i.id)
+    ids.forEach((id) => resolveItem(id, "batch-accept"))
+    setLastBatchIds(ids)
+  }, [items, resolveItem, t])
+
+  const handleBatchUndo = useCallback(() => {
+    if (!lastBatchIds) return
+    setItems(items.map((i) =>
+      lastBatchIds.includes(i.id) && i.resolvedAction === "batch-accept"
+        ? { ...i, resolved: false, resolvedAction: undefined }
+        : i,
+    ))
+    setLastBatchIds(null)
+  }, [items, lastBatchIds, setItems])
+
+  return { lastBatchIds, handleBatchAccept, handleBatchUndo }
+}
+
+/** 聚合审稿视图的筛选、告警、对比与异议驳回 UI 状态 */
+export function useReviewUiState() {
+  const [cognitionExpanded, setCognitionExpanded] = useState(false)
+  const [reviewActionError, setReviewActionError] = useState<string | null>(null)
+  const [alertMessage, setAlertMessage] = useState<string | null>(null)
+  const [findingCompareTarget, setFindingCompareTarget] = useState<NovelReviewActionItem | null>(null)
+  const [dismissTarget, setDismissTarget] = useState<NovelReviewActionItem | null>(null)
+  const [dismissReason, setDismissReason] = useState<ContinuityOverrideReasonCode>("false_positive")
+  const [dismissNote, setDismissNote] = useState("")
+  const [severityFilter, setSeverityFilter] = useState<ReviewSeverityFilter>("all")
+  const dismissPanelId = useId()
+
+  const resetDismissState = useCallback(() => {
+    setDismissTarget(null)
+    setDismissReason("false_positive")
+    setDismissNote("")
+  }, [])
+
+  const toggleDismissTarget = useCallback((item: NovelReviewActionItem) => {
+    setDismissReason("false_positive")
+    setDismissNote("")
+    setDismissTarget((prev) => (prev?.id === item.id ? null : item))
+  }, [])
+
+  return {
+    cognitionExpanded,
+    setCognitionExpanded,
+    reviewActionError,
+    setReviewActionError,
+    alertMessage,
+    setAlertMessage,
+    findingCompareTarget,
+    setFindingCompareTarget,
+    dismissTarget,
+    dismissReason,
+    setDismissReason,
+    dismissNote,
+    setDismissNote,
+    severityFilter,
+    setSeverityFilter,
+    dismissPanelId,
+    resetDismissState,
+    toggleDismissTarget,
+  }
+}
+
+export function useReviewHistoryUiState(params: {
+  novelMode: boolean
+  project: ReviewWikiState["project"]
+  loadReviewHistory: () => Promise<void>
+}) {
+  const { novelMode, project, loadReviewHistory } = params
+  const [reviewHistory, setReviewHistory] = useState<GenerationHistoryEntry[]>([])
+  const [expandedHistoryId, setExpandedHistoryId] = useState<string | null>(null)
+  const [reviewHistoryPage, setReviewHistoryPage] = useState(0)
+  const [reviewEntryResultsPage, setReviewEntryResultsPage] = useState(0)
+
+  // 展开项切换时，嵌套结果回到首页。
+  useEffect(() => { setReviewEntryResultsPage(0) }, [expandedHistoryId])
+
+  useEffect(() => {
+    if (novelMode && project) {
+      void loadReviewHistory()
+      return
+    }
+    setReviewHistory([])
+    setExpandedHistoryId(null)
+  }, [novelMode, project, loadReviewHistory])
+
+  return {
+    reviewHistory,
+    setReviewHistory,
+    expandedHistoryId,
+    setExpandedHistoryId,
+    reviewHistoryPage,
+    setReviewHistoryPage,
+    reviewEntryResultsPage,
+    setReviewEntryResultsPage,
+    pageSize: PAGINATION_PAGE_SIZE,
+  }
+}
+
+export async function appendWikiIndexAndLog(params: {
+  pp: string
+  sectionHeader: string
+  entry: string
+  logLine: string
+}): Promise<void> {
+  const { pp, sectionHeader, entry, logLine } = params
+  const indexPath = `${pp}/wiki/index.md`
+  let indexContent = ""
+  try { indexContent = await readFile(indexPath) } catch { indexContent = "# Wiki Index\n" }
+  if (indexContent.includes(sectionHeader)) {
+    indexContent = indexContent.replace(new RegExp(`(${sectionHeader}\n)`), `$1${entry}\n`)
+  } else {
+    indexContent = indexContent.trimEnd() + `\n\n${sectionHeader}\n${entry}\n`
+  }
+  await writeFileAtomic(indexPath, indexContent)
+
+  const logPath = `${pp}/wiki/log.md`
+  let logContent = ""
+  try { logContent = await readFile(logPath) } catch { logContent = "# Wiki Log\n" }
+  await writeFileAtomic(logPath, logContent.trimEnd() + `\n${logLine}\n`)
+}
+
+export async function resolveSaveQueryAction(params: {
+  id: string
+  action: string
+  pp: string
+  novelMode: boolean
+  setFileTree: ReviewWikiState["setFileTree"]
+  resolveItem: ReviewStoreState["resolveItem"]
+}): Promise<void> {
+  const { id, action, pp, novelMode, setFileTree, resolveItem } = params
+  try {
+    const encoded = action.slice(5)
+    const content = decodeURIComponent(atob(encoded))
+    const cleanContent = content
+      .replace(/<!--\s*save-worthy:.*?-->/g, "")
+      .replace(/<!--\s*sources:.*?-->/g, "")
+      .trimEnd()
+
+    const firstLine = cleanContent.split("\n").find((l) => l.trim() && !l.startsWith("<!--"))?.replace(/^#+\s*/, "").trim()
+      ?? i18n.t(novelMode ? "novel.review.fallbacks.savedQueryTitle" : "review.fallbacks.savedQueryTitle")
+    const title = firstLine.slice(0, 60)
+    const slug = title.toLowerCase().replace(/[^a-z0-9\s-]/g, "").trim().replace(/\s+/g, "-").slice(0, 50)
+    const date = todayStamp()
+    const fileName = `${slug}-${date}.md`
+    const filePath = `${pp}/wiki/queries/${fileName}`
+
+    const frontmatter = `---\ntype: query\ntitle: "${title.replace(/"/g, '\\"')}"\ncreated: ${date}\ntags: []\n---\n\n`
+    await writeFileAtomic(filePath, frontmatter + cleanContent)
+
+    await appendWikiIndexAndLog({
+      pp,
+      sectionHeader: "## Queries",
+      entry: `- [[queries/${slug}-${date}|${title}]]`,
+      logLine: `- ${date}: Saved query page \`${fileName}\``,
+    })
+
+    const tree = await listDirectory(pp)
+    setFileTree(tree)
+    resolveItem(id, novelMode ? i18n.t("novel.review.notifications.savedToChapterLibrary") : i18n.t("review.notifications.savedToWiki"))
+  } catch (err) {
+    console.error("审稿页面写入 wiki 失败:", err)
+    resolveItem(id, novelMode ? i18n.t("novel.review.notifications.saveFailed") : i18n.t("review.notifications.saveFailed"))
+  }
+}
+
+export async function resolveOpenPageAction(params: {
+  id: string
+  action: string
+  pp: string
+  novelMode: boolean
+  resolveItem: ReviewStoreState["resolveItem"]
+}): Promise<void> {
+  const { id, action, pp, novelMode, resolveItem } = params
+  const page = action.slice(5)
+  const candidates = [`${pp}/wiki/${page}`, `${pp}/wiki/${page}.md`]
+  let opened = false
+  for (const path of candidates) {
+    try {
+      const content = await readFile(path)
+      useWikiStore.getState().setSelectedFile(path)
+      useWikiStore.getState().setFileContent(content)
+      useWikiStore.getState().setActiveView("wiki")
+      opened = true
+      break
+    } catch {
+      // 候选路径不存在属预期：继续试下一个
+    }
+  }
+  resolveItem(
+    id,
+    opened
+      ? (novelMode ? i18n.t("novel.review.notifications.openedChapter", { page }) : i18n.t("review.notifications.openedPage", { page }))
+      : (novelMode ? i18n.t("novel.review.notifications.openFailed", { page }) : i18n.t("review.notifications.openFailed", { page })),
+  )
+}
+
+export function exportReviewEvidenceChain(allReviewResults: NovelReviewResult[]): void {
+  try {
+    const findings = allReviewResults.map((r, i) => ({
+      type: (r.type as string) || "quality",
+      subtype: "consistency_mechanical" as const,
+      severity: (r.severity as "info" | "warning" | "critical") || "info",
+      ref: `review:${i}`,
+      message: r.message,
+      chapter: 0,
+    }))
+    const exported = exportEvidenceChainForReview({
+      findings: findings as never,
+      pretty: true,
+    })
+    void navigator.clipboard?.writeText(exported.json)
+  } catch {
+    // soft — audit export only
+  }
+}
+
+export async function runNovelReviewAction(params: {
+  project: ReviewWikiState["project"]
+  selectedReviewFilePath: string
+  selectedFile: string | null
+  fileContent: string
+  dimensionKey?: SixReviewDimensionKey
+  t: TFunction
+  loadReviewHistory: () => Promise<void>
+  setReviewActionError: (msg: string | null) => void
+}): Promise<void> {
+  const {
+    project,
+    selectedReviewFilePath,
+    selectedFile,
+    fileContent,
+    dimensionKey,
+    t,
+    loadReviewHistory,
+    setReviewActionError,
+  } = params
+  const reviewFilePath = selectedReviewFilePath || selectedFile
+  if (!project || !reviewFilePath) return
+  setReviewActionError(null)
+  try {
+    const reviewFileContent = reviewFilePath === selectedFile ? fileContent : await readFile(reviewFilePath)
+    if (!reviewFileContent.trim()) return
+    if (dimensionKey) {
+      await startSixDimensionReviewRun({
+        fileContent: reviewFileContent,
+        projectPath: project.path,
+        selectedFile: reviewFilePath,
+        t,
+        onHistorySaved: loadReviewHistory,
+        dimensionKey,
+      })
+      return
+    }
+    await startNovelReviewRun({
+      fileContent: reviewFileContent,
+      projectPath: project.path,
+      selectedFile: reviewFilePath,
+      t,
+      onHistorySaved: loadReviewHistory,
+    })
+  } catch (err) {
+    setReviewActionError(formatOperationError(t, err))
+  }
+}
+
+export async function openNovelReviewChapterAction(params: {
+  project: ReviewWikiState["project"]
+  chapterNumber: number
+  t: TFunction
+  setReviewActionError: (msg: string | null) => void
+  setSelectedFile: ReviewWikiState["setSelectedFile"]
+  setFileContent: ReviewWikiState["setFileContent"]
+  setActiveView: ReviewWikiState["setActiveView"]
+}): Promise<void> {
+  const {
+    project,
+    chapterNumber,
+    t,
+    setReviewActionError,
+    setSelectedFile,
+    setFileContent,
+    setActiveView,
+  } = params
+  if (!project) return
+  setReviewActionError(null)
+  try {
+    const chapterPath = await findChapterFileByNumber(project.path, chapterNumber)
+    if (!chapterPath) {
+      setReviewActionError(t("novel.review.chapterNotFound", { chapter: chapterNumber }))
+      return
+    }
+    const content = await readFile(chapterPath)
+    setSelectedFile(chapterPath)
+    setFileContent(content)
+    setActiveView("wiki")
+  } catch (err) {
+    setReviewActionError(formatOperationError(t, err))
+  }
+}
+
+export type ReviewHistoryPathRef = RefObject<string | undefined>

@@ -7,10 +7,7 @@
   "files": {
     "src/components/chat/chat-panel.tsx": 1396,
     "src/components/graph/graph-view.tsx": 1301,
-    "src/components/layout/knowledge-tree.tsx": 1869,
-    "src/components/novel/story-simulation/story-simulation-view.tsx": 1410,
-    "src/components/review/review-view.tsx": 1285,
-    "src/components/settings/sections/external-control-section.tsx": 1259
+    "src/components/layout/knowledge-tree.tsx": 1869
   },
   "functions": {
     "src-tauri/src/canon/export.rs::module::pack_project_with_cancel": 168,
@@ -163,8 +160,6 @@
     "src/components/novel/story-simulation/simulation-report-view.tsx::SimulationReportView": 196,
     "src/components/novel/story-simulation/simulation-report-view.tsx::TimelineGroupedEvents": 188,
     "src/components/novel/story-simulation/story-draft-view.tsx::StoryDraftView": 505,
-    "src/components/novel/story-simulation/story-simulation-view.tsx::StorySimulationView": 1339,
-    "src/components/novel/story-simulation/story-simulation-view.tsx::StorySimulationView/handleConfirmFramework": 274,
     "src/components/novel/style-engine-view.tsx::StyleEngineView": 838,
     "src/components/novel/style-radar-panel.tsx::StyleRadarPanel": 176,
     "src/components/novel/title-studio-view.tsx::TitleStudioView": 207,
@@ -182,7 +177,6 @@
     "src/components/project/welcome-screen.tsx::WelcomeScreen": 170,
     "src/components/review/finding-compare-dialog.tsx::FindingCompareDialog": 200,
     "src/components/review/review-center-view.tsx::ReviewCenterView": 230,
-    "src/components/review/review-view.tsx::ReviewView": 1225,
     "src/components/review/use-review-rewrite.ts::useReviewRewrite": 332,
     "src/components/search/search-view.tsx::SearchView": 369,
     "src/components/settings/McpTransportSettings.tsx::McpTransportSettings": 189,
@@ -192,7 +186,6 @@
     "src/components/settings/sections/custom-provider-cards.tsx::CustomProviderCards": 166,
     "src/components/settings/sections/data-management-section.tsx::DataManagementSection": 763,
     "src/components/settings/sections/embedding-section.tsx::EmbeddingSection": 504,
-    "src/components/settings/sections/external-control-section.tsx::ExternalControlSection": 1147,
     "src/components/settings/sections/external-control-trusted-roots-card.tsx::ExternalControlTrustedRootsCard": 295,
     "src/components/settings/sections/interface-section.tsx::InterfaceSection": 171,
     "src/components/settings/sections/llm-provider-section.tsx::LlmProviderSection": 300,
