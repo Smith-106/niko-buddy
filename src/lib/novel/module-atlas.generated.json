@@ -90,8 +90,8 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 5807,
-  "loc": 361654
+  "edges": 5806,
+  "loc": 361656
  },
  "modules": [
   {
@@ -18902,7 +18902,7 @@
   {
    "p": "src/lib/project-store.ts",
    "s": 18,
-   "l": 1079,
+   "l": 1081,
    "r": true,
    "o": false,
    "x": false,
@@ -18914,8 +18914,7 @@
     447,
     506,
     539,
-    792,
-    890,
+    802,
     899,
     973,
     1057,

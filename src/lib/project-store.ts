@@ -10,9 +10,11 @@ import { normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 import { normalizeMcpConfig, type McpConfig } from "@/lib/mcp/config"
 import { normalizePath } from "@/lib/path-utils"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-// Narrow domain barrel import: avoids pulling the full 145-module top-level
-// @/lib/novel barrel into this deferred-loaded UI helper.
-import { assertInvariantsNotDisabled, pickInvariantOverrides } from "@/lib/novel/governance"
+// Leaf import on purpose: this module is loaded through a deferred
+// `await import("@/lib/project-store")` from UI; routing it through domain
+// barrels (@/lib/novel/governance or @/lib/novel/pipeline) pulls heavy graphs
+// (e.g. accept-draft-with-ingest / draft-manager / openkb-linter) into the deferred path.
+import { assertInvariantsNotDisabled, pickInvariantOverrides } from "@/lib/novel/kb-governance"
 import { createDirectory, readFile, writeFile, writeFileAtomic, fileExists } from "@/commands/fs"
 import {
   isOsVaultAvailable,
@@ -20,8 +22,8 @@ import {
   resolveApiKeysInObject,
   sealApiKeysInObject,
 } from "@/lib/credential-ref-helpers"
-// F12：TTL sanitize 真源经窄域 barrel 导入 stage-output-journal。
-import { sanitizeJournalTtlMs } from "@/lib/novel/pipeline"
+// F12：TTL sanitize 真源收敛到 stage-output-journal（与全局 setter 同一谓词，消灭双链不对称；保持叶子导入避免拉入 pipeline barrel）。
+import { sanitizeJournalTtlMs } from "@/lib/novel/stage-output-journal"
 import { canonicalProjectPath, removeProjectFromRegistry } from "@/lib/project-identity"
 import {
   LAST_PROJECT_KEY,
