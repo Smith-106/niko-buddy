@@ -255,3 +255,194 @@ describe("MOD-01 PageGod V44 散文容错物理切片抽取与 5 检测器唤醒
     expect(findings.some((f) => f.ref === "character:反派甲" && f.severity === "critical")).toBe(true)
   })
 })
+
+describe("MOD-01 PageGod V44 边界分支全覆盖", () => {
+  it("空白文本与无效章号早退、中文多位数解析及非角色前缀屏蔽", () => {
+    const emptyRes = extractPhysicalContinuitySlicesFromText("   \n  ", 3)
+    expect(emptyRes.reconciledCount).toBe(0)
+    expect(emptyRes.presenceEvents).toEqual([])
+
+    const zeroChapRes = extractPhysicalContinuitySlicesFromText("李四走进大厅。", 0)
+    expect(zeroChapRes.reconciledCount).toBe(0)
+
+    const prose = [
+      "---",
+      "此时众人走进青云山，门外传来未知的声音。",
+      "清点十五把长剑，射出三把，还剩十二把。",
+      "第一百零九天，王五来到客栈。第零天回忆往昔。",
+    ].join("\n")
+    const parsed = extractPhysicalContinuitySlicesFromText(prose, 4, { knownLocations: [""] })
+    expect(parsed.presenceEvents.some((e) => e.ref === "character:众人")).toBe(false)
+    expect(parsed.presenceEvents.some((e) => e.ref === "character:此时")).toBe(false)
+    expect(parsed.setCountSnapshots.find((s) => s.ref === "inventory:把")?.count).toBe(12)
+    expect(parsed.explainedCountDeltas["inventory:把"]).toBe(-3)
+    expect(parsed.latestDayAnchor).toBeUndefined()
+  })
+
+  it("角色离场违规发言、过渡动词回归、复活与同一时刻双地分身检测", () => {
+    const departLeak = [
+      "## 场景一",
+      "赵四已经离开王城。",
+      "赵四冷笑道：「宝物归我了。」",
+    ].join("\n")
+    const departSlices = extractPhysicalContinuitySlicesFromText(departLeak, 2, {
+      knownCharacters: ["赵四"],
+      knownLocations: ["王城"],
+    })
+    const departFindings = runContinuityEngine({
+      foreshadowing: [],
+      subplots: [],
+      characters: [],
+      snapshots: [],
+      currentChapter: 2,
+      presenceEvents: departSlices.presenceEvents,
+    })
+    expect(departFindings.some((f) => f.type === "presence_path" && f.ref === "character:赵四")).toBe(true)
+
+    const recoverText = [
+      "赵四已经离开王城。",
+      "次日赵四赶到青云山客栈，李七从密室现身并起死回生。",
+    ].join("\n")
+    const recoverSlices = extractPhysicalContinuitySlicesFromText(recoverText, 3, {
+      priorPresence: {
+        李七: { location: "密室", status: "dead", chapter: 1 },
+      },
+      knownCharacters: ["赵四", "李七"],
+      knownLocations: ["王城", "青云山客栈", "密室"],
+    })
+    expect(recoverSlices.departedCharacters).toEqual([])
+    expect(recoverSlices.deadCharacters).toEqual([])
+    expect(recoverSlices.reconciledCount).toBe(2)
+
+    const crossSceneSlices = extractPhysicalContinuitySlicesFromText(
+      "赵四在王城候命。\n---\n赵四来到青云山。",
+      3,
+      { knownCharacters: ["赵四"], knownLocations: ["王城", "青云山"] },
+    )
+    expect(crossSceneSlices.reconciledCount).toBe(1)
+
+    // 同句双地与同场未过渡切换均触发 simultaneous_locations
+    const cloneText1 = "同一时刻，韩立在青云宗和王城客栈冷笑道。"
+    const cloneRes1 = extractPhysicalContinuitySlicesFromText(cloneText1, 5, {
+      knownCharacters: ["韩立"],
+      knownLocations: ["青云宗", "王城客栈"],
+    })
+    expect(cloneRes1.presenceEvents.filter((e) => e.ref === "character:韩立")).toHaveLength(2)
+
+    const cloneText2 = "韩立在青云山静坐。同一时刻，韩立在东海码头冷笑道。"
+    const cloneRes2 = extractPhysicalContinuitySlicesFromText(cloneText2, 5, {
+      knownCharacters: ["韩立"],
+      knownLocations: ["青云山", "东海码头"],
+    })
+    expect(cloneRes2.presenceEvents.filter((e) => e.ref === "character:韩立")).toHaveLength(2)
+  })
+
+  it("容器/屏障闪回豁免、已知别名注入、门外容错、时间倒叙词与回填对账", () => {
+    const prose = [
+      "回忆当年，石匣紧闭却直接取出银票，东门锁死仍穿过东门。",
+      "秘匣上锁未开。",
+      "寒玉屏紧闭封锁。门口处传来叫喊，他却并未穿过。",
+      "昨日他回到青云山，但相比昨日毫无变化。",
+      "前一天他独自来到北漠城。",
+    ].join("\n")
+    const slice = extractPhysicalContinuitySlicesFromText(prose, 7, {
+      knownContainers: ["秘匣"],
+      knownBarriers: ["寒玉屏"],
+      priorTimelineDay: 10,
+    })
+    expect(slice.containerEvents.find((c) => c.ref === "container:秘匣")?.isOpen).toBe(false)
+    expect(slice.barrierEvents.find((b) => b.ref === "barrier:寒玉屏")?.isOpen).toBe(false)
+    expect(slice.timelineEvents.length).toBeGreaterThanOrEqual(2)
+
+    // 跨章合并：含无效章号快照、乱序快照、priorTexts 覆盖、knowledgeChanges、库存回填与离场/死亡无地址降级
+    const chBad = makeSnap(0, { characters: ["无效"] })
+    const ch2 = makeSnap(2, {
+      characters: ["阿甲"],
+      locations: ["南荒村"],
+      summary: "清点共有4枚灵石，新加入3枚后一共7枚。",
+      knowledgeChanges: ["阿甲不知道镇魂印秘密"],
+      characterStateChanges: ["阿乙：毙命"],
+    })
+    const ch1 = makeSnap(1, {
+      summary: "清点共有4枚灵石。",
+      characterStateChanges: ["阿丙：离开南荒村"],
+    })
+    const merged = mergeChapterPhysicalSlices([chBad, ch2, ch1], "林晚说道：「今日突破到元婴境。」阿甲当众揭穿镇魂印秘密。", 3, {
+      knownCharacters: ["林晚"],
+      priorTexts: [{ chapter: 2, text: "清点共有4枚灵石，获得3枚后一共7枚。" }],
+      priorPresence: { 阿丁: { location: "", status: "departed", chapter: 1 } },
+    })
+    expect(merged.deadCharacters).toContain("阿乙")
+    expect(merged.secretViolations.some((v) => v.context === "declaration")).toBe(true)
+    expect(merged.characterClaims.some((c) => c.category === "ability" && c.supersedes)).toBe(true)
+    expect(merged.setCountSnapshots.filter((s) => s.ref === "inventory:枚").every((s) => s.count === 7)).toBe(true)
+  })
+
+  it("秘密边界豁免分支、能力/死亡 Claim 抽取、filterPrompt 与分级对账映射", () => {
+    const rules = [
+      { character: "苏酥", secret: "玉佩为假", secretTerms: ["赝品"], disclosedAtChapter: 10 },
+      { character: "陆沉", secret: "密道口令", allowedHolders: ["陆沉"] },
+      { character: "周七", secret: "藏宝图", secretTerms: ["残图"] },
+    ]
+    const text = [
+      "苏酥对众人说道：「我毫不知情，没听说过赝品。」",
+      "苏酥心中暗想后当众说出其实那玉佩为假。",
+      "陆沉冷笑道：「密道口令由我保管。」",
+      "周七心中暗道自己已是筑基期，却遗憾周七已死。",
+      "回忆里周七已死。",
+    ].join("\n")
+    const ch8 = extractPhysicalContinuitySlicesFromText(text, 8, {
+      knownCharacters: ["苏酥", "陆沉", "周七"],
+      secretRules: rules,
+    })
+    expect(ch8.secretViolations.some((v) => v.character === "苏酥")).toBe(true)
+    expect(ch8.secretViolations.some((v) => v.character === "陆沉")).toBe(false)
+    expect(ch8.characterClaims.some((c) => c.character === "周七" && c.grade === "observed")).toBe(true)
+    expect(ch8.characterClaims.some((c) => c.character === "周七" && c.value === "已死")).toBe(true)
+
+    const ch10 = extractPhysicalContinuitySlicesFromText("苏酥喊道：「玉佩为假！」", 10, {
+      knownCharacters: ["苏酥"],
+      secretRules: rules,
+    })
+    expect(ch10.secretViolations).toHaveLength(0)
+
+    expect(
+      filterPromptSecretKnowledge(["", "[private] 内参", "[秘密] 口令", "藏宝图位置", "公开新闻"], undefined, rules),
+    ).toEqual(["藏宝图位置", "公开新闻"])
+    expect(filterPromptSecretKnowledge(["密道口令在这里", "残图线索"], "陆沉", rules)).toEqual([
+      "密道口令在这里",
+      "残图线索",
+    ])
+
+    const emptyRec = reconcileCharacterClaims([])
+    expect(emptyRec.consistencyRate).toBe(1)
+
+    const rec = reconcileCharacterClaims([
+      { ref: "c1", character: "甲", category: "identity", key: "身份", value: "传闻盗贼", sourceChapter: 1, confidence: 0.2 },
+      { ref: "c1", character: "甲", category: "identity", key: "身份", value: "皇室宗亲", sourceChapter: 2, confidence: 0.6 },
+      { ref: "c1", character: "甲", category: "identity", key: "身份", value: "皇室宗亲", sourceChapter: 3, confidence: 0.9 },
+      { ref: "c1", character: "甲", category: "identity", key: "身份", value: "江湖浪客", sourceChapter: 4, confidence: 0.7 },
+      { ref: "", character: "乙", category: "knowledge", key: "密辛", value: "未知", sourceChapter: 1, confidence: 0.9 },
+      { ref: "", character: "乙", category: "knowledge", key: "密辛", value: "已泄密", sourceChapter: 2, confidence: 0.9 },
+    ])
+    expect(rec.conflicts.find((c) => c.character === "甲")?.severity).toBe("warning")
+    expect(rec.conflicts.find((c) => c.character === "乙")?.ref).toBe("character:乙")
+
+    const store = buildReadonlyStoreFromInput({
+      foreshadowing: [],
+      subplots: [],
+      characters: [],
+      snapshots: [],
+      currentChapter: 5,
+      characterClaims: [
+        { ref: "c:a", character: "甲", category: "identity", key: "出身", value: "南宗", sourceChapter: 1, confidence: 0.6 },
+        { ref: "c:a", character: "甲", category: "identity", key: "出身", value: "北派", sourceChapter: 2, confidence: 0.7 },
+        { ref: "c:b", character: "乙", category: "knowledge", key: "密辛", value: "未知", sourceChapter: 1, confidence: 0.9 },
+        { ref: "c:b", character: "乙", category: "knowledge", key: "密辛", value: "已泄密", sourceChapter: 2, confidence: 0.9 },
+      ],
+    })
+    const findings = checkContinuity(store, DEFAULT_CONTINUITY_CONFIG)
+    expect(findings.some((f) => f.type === "timeline_drift")).toBe(true)
+    expect(findings.some((f) => f.type === "knowledge_boundary")).toBe(true)
+  })
+})
