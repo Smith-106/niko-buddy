@@ -105,8 +105,30 @@ export async function setTransportMode(
   });
 }
 
-export async function connectRemote(projectPath: string, serverId: string): Promise<RemoteSession> {
-  return invoke<RemoteSession>("mcp_remote_connect", { projectPath, serverId });
+export interface ConnectRemoteOptions {
+  transport?: Extract<TransportMode, "http" | "sse">;
+  endpoint?: string;
+}
+
+export async function connectRemote(
+  projectPath: string,
+  serverId: string,
+  options?: ConnectRemoteOptions,
+): Promise<RemoteSession> {
+  const payload: {
+    projectPath: string;
+    serverId: string;
+    transport?: "http" | "sse";
+    endpoint?: string;
+  } = { projectPath, serverId };
+  if (options?.transport === "http" || options?.transport === "sse") {
+    payload.transport = options.transport;
+  }
+  const endpoint = options?.endpoint?.trim();
+  if (endpoint) {
+    payload.endpoint = endpoint;
+  }
+  return invoke<RemoteSession>("mcp_remote_connect", payload);
 }
 
 export async function requestRemote(

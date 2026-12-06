@@ -25,7 +25,7 @@ const mocks = vi.hoisted(() => {
     chatExpanded: boolean
     chatDockPosition: "bottom" | "right"
     project: { path: string } | null
-    novelConfig: { preWriteGateMode: "warn" }
+    novelConfig: { preWriteGateMode: "warn"; enableUserMcpTools?: boolean }
     offlineMode: boolean
     focusMode: boolean
     setFocusMode: (v: boolean) => void
@@ -408,6 +408,7 @@ beforeEach(() => {
   mocks.wikiState.chatExpanded = false
   mocks.wikiState.chatDockPosition = "bottom"
   mocks.wikiState.project = null
+  mocks.wikiState.novelConfig = { preWriteGateMode: "warn" }
   mocks.wikiState.offlineMode = false
   mocks.wikiState.dataVersion = 0
   mocks.wikiState.focusMode = false
@@ -1718,6 +1719,46 @@ describe("WritingWorkspace — U-5 门控直达与 U-7 单树防卸载/拖拽清
       view2.unmount()
     } finally {
       delete (globalThis as unknown as { __TAURI_INTERNALS__?: unknown }).__TAURI_INTERNALS__
+    }
+  })
+
+  it("W12: 右 Dock 原地生成透传 enableUserMcpTools（未开启为 false，开启时为 true）", async () => {
+    mocks.wikiState.project = { path: "C:/novels/demo" }
+    novelMocks.loadForeshadowingTracker.mockResolvedValue({
+      lastUpdated: "2026-01-01T00:00:00.000Z",
+      items: [],
+    })
+
+    try {
+      const view = render(<WritingWorkspace />)
+      fireEvent.click(screen.getByTestId("workspace-desk-drafts"))
+      await screen.findByTestId("chapter-draft-dock")
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("draft-mock-inline-generate"))
+      })
+      await waitFor(() => expect(novelMocks.runMainControlAgent).toHaveBeenCalledTimes(1))
+      expect(novelMocks.runMainControlAgent).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enableUserMcpTools: false }),
+      )
+
+      view.unmount()
+
+      mocks.wikiState.novelConfig = { preWriteGateMode: "warn", enableUserMcpTools: true }
+      const viewEnabled = render(<WritingWorkspace />)
+      fireEvent.click(screen.getByTestId("workspace-desk-drafts"))
+      await screen.findByTestId("chapter-draft-dock")
+
+      await act(async () => {
+        fireEvent.click(screen.getByTestId("draft-mock-inline-generate"))
+      })
+      await waitFor(() => expect(novelMocks.runMainControlAgent).toHaveBeenCalledTimes(2))
+      expect(novelMocks.runMainControlAgent).toHaveBeenLastCalledWith(
+        expect.objectContaining({ enableUserMcpTools: true }),
+      )
+      viewEnabled.unmount()
+    } finally {
+      mocks.wikiState.novelConfig = { preWriteGateMode: "warn" }
     }
   })
 })

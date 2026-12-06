@@ -36,7 +36,10 @@ export function buildMcpRuntime(
         serverId: descriptor.serverId || server.id,
         serverName: descriptor.serverName || server.name,
       }
-      const selectedCaller = server.command && realConnector ? realConnector.caller : caller
+      const selectedCaller =
+        realConnector && (Boolean(server.command?.trim()) || isRemoteMcpServer(server))
+          ? realConnector.caller
+          : caller
       const result = adaptMcpTool(normalized, selectedCaller)
       if (!result.ok) {
         warnings.push(`MCP 工具“${server.name}/${descriptor.name}”未启用：${result.error}`)
@@ -49,6 +52,10 @@ export function buildMcpRuntime(
   }
 
   return { mcpTools, mcpCapabilities, warnings }
+}
+
+function isRemoteMcpServer(server: McpConfig["servers"][number]): boolean {
+  return server.transport === "http" || server.transport === "sse"
 }
 
 const READ_ONLY_MCP_OPERATIONS = new Set(["read", "analysis", "suggestion"])

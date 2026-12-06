@@ -51,7 +51,11 @@ export class TauriRemoteMcpTransport implements StdioTransport {
       throw new Error("MCP 远程传输已关闭")
     }
     if (!this.connectPromise) {
-      const promise = connectRemote(this.options.projectPath, this.options.serverId)
+      const endpoint = this.options.endpoint?.trim()
+      const promise = connectRemote(this.options.projectPath, this.options.serverId, {
+        transport: this.options.transport,
+        ...(endpoint ? { endpoint } : {}),
+      })
         .then(async (session) => {
           if (this.closed) {
             await closeRemote(this.options.serverId).catch(() => undefined)

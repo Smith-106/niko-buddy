@@ -319,13 +319,48 @@ fn endpoint_of(server_id: &str) -> Result<String, McpError> {
     match value {
         Some(v) if !v.is_empty() => validate_remote_endpoint(&v),
         _ => Err(McpError::NotConnected(
-            "no remote endpoint configured for this server (set NB_MCP_ENDPOINT)".to_string(),
+            "no remote endpoint configured for this server (configure endpoint or set NB_MCP_ENDPOINT)"
+                .to_string(),
         )),
     }
 }
 
-/// 建立远程会话：先过 opt-in 门，再从凭据库取 bearer。
+fn resolve_remote_transport(
+    configured: &str,
+    transport_override: Option<&str>,
+) -> Result<String, McpError> {
+    if let Some(raw) = transport_override.map(str::trim).filter(|s| !s.is_empty()) {
+        let normalized =
+            mcp_transport::normalize_transport(raw).map_err(McpError::TransportUnsupported)?;
+        if !mcp_transport::is_remote_transport(&normalized) {
+            return Err(McpError::TransportUnsupported(format!(
+                "remote connect requires http or sse transport, got '{normalized}'"
+            )));
+        }
+        return Ok(normalized);
+    }
+    Ok(configured.to_string())
+}
+
+fn resolve_endpoint(server_id: &str, endpoint_override: Option<&str>) -> Result<String, McpError> {
+    if let Some(raw) = endpoint_override.map(str::trim).filter(|s| !s.is_empty()) {
+        return validate_remote_endpoint(raw);
+    }
+    endpoint_of(server_id)
+}
+
+/// 建立远程会话：先过 opt-in 门，再按服务端点/环境变量与凭据库建立会话。
 pub fn mcp_remote_connect(project_root: &Path, server_id: &str) -> Result<RemoteSession, McpError> {
+    mcp_remote_connect_with_overrides(project_root, server_id, None, None)
+}
+
+/// 建立远程会话（允许显式覆盖单服务的 `transport` 与 `endpoint`，但仍严格受项目 opt-in 与 SSRF 门禁约束）。
+pub fn mcp_remote_connect_with_overrides(
+    project_root: &Path,
+    server_id: &str,
+    transport_override: Option<&str>,
+    endpoint_override: Option<&str>,
+) -> Result<RemoteSession, McpError> {
     let server = server_id.trim();
     if server.is_empty() {
         return Err(McpError::NotConnected("server_id must not be empty".into()));
@@ -333,7 +368,7 @@ pub fn mcp_remote_connect(project_root: &Path, server_id: &str) -> Result<Remote
     let config = mcp_transport::load_config(project_root);
     if !config.is_remote() {
         return Err(McpError::NotConnected(format!(
-            "transport is '{}'; remote connect requires http or sse",
+            "transport is '{}'; remote connect requires http or sse (enable remote opt-in in MCP Transport Settings first)",
             config.transport
         )));
     }
@@ -343,14 +378,15 @@ pub fn mcp_remote_connect(project_root: &Path, server_id: &str) -> Result<Remote
             config.transport
         )));
     }
-    let endpoint = endpoint_of(server)?;
+    let transport = resolve_remote_transport(&config.transport, transport_override)?;
+    let endpoint = resolve_endpoint(server, endpoint_override)?;
     let credential_present = vault_get_secret(credential_key(server))
         .map_err(McpError::Vault)?
         .is_some();
 
     let session = RemoteSession {
         server_id: server.to_string(),
-        transport: config.transport.clone(),
+        transport,
         endpoint,
         credential_present,
         opt_in: true,
@@ -380,10 +416,16 @@ pub fn mcp_remote_request(
             "opt-in was revoked; reopen with allow_http = true".into(),
         ));
     }
-    if session.transport != config.transport {
+    if !config.is_remote() {
         return Err(McpError::TransportUnsupported(format!(
             "session transport '{}' no longer matches configured '{}'",
             session.transport, config.transport
+        )));
+    }
+    if !mcp_transport::is_remote_transport(&session.transport) {
+        return Err(McpError::TransportUnsupported(format!(
+            "session transport '{}' is not a remote transport",
+            session.transport
         )));
     }
     if payload.len() > MAX_RESPONSE_BYTES {
@@ -597,12 +639,19 @@ pub mod api {
     pub async fn mcp_remote_connect(
         project_path: String,
         server_id: String,
+        transport: Option<String>,
+        endpoint: Option<String>,
     ) -> Result<RemoteSession, String> {
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("mcp_remote_connect", || {
-                super::mcp_remote_connect(Path::new(&project_path), &server_id)
-                    .map_err(|e| e.to_string())
+                super::mcp_remote_connect_with_overrides(
+                    Path::new(&project_path),
+                    &server_id,
+                    transport.as_deref(),
+                    endpoint.as_deref(),
+                )
+                .map_err(|e| e.to_string())
             })
         })
         .await
@@ -1688,6 +1737,8 @@ mod mcp {
             tauri::async_runtime::block_on(api::mcp_remote_connect(
                 root_str.clone(),
                 "srv".to_string(),
+                None,
+                None,
             ))
         })
         .expect_err("unregistered mcp_remote_connect must fail fs_scope");
@@ -1702,6 +1753,159 @@ mod mcp {
         })
         .expect_err("unregistered mcp_remote_request must fail fs_scope");
         assert!(err_req.contains("FS_SCOPE_DENIED"), "got: {err_req}");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_connect_with_overrides_supports_per_server_transport_and_endpoint() {
+        let _vault_lock = crate::credential_vault::vault_test_serial();
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+        let _guard = lock();
+        let root = temp_root("override-ok");
+        std::env::remove_var("NB_MCP_ENDPOINT");
+        std::env::remove_var("NB_MCP_ENDPOINT_SRV_SSE");
+        set_mode(&root, "http", true).expect("opt-in");
+
+        let session = mcp_remote_connect_with_overrides(
+            &root,
+            "srv-sse",
+            Some("sse"),
+            Some("  https://override.example.com/sse  "),
+        )
+        .expect("per-server override should connect without env var");
+        assert_eq!(session.transport, "sse");
+        assert_eq!(session.endpoint, "https://override.example.com/sse");
+        assert!(session.opt_in);
+
+        let plan = mcp_remote_request(&root, "srv-sse", "{\"jsonrpc\":\"2.0\",\"id\":1}")
+            .expect("request plan should carry overridden transport and endpoint");
+        assert_eq!(plan.transport, "sse");
+        assert_eq!(plan.endpoint, "https://override.example.com/sse");
+
+        mcp_remote_close("srv-sse").unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_connect_with_overrides_still_requires_optin() {
+        let _vault_lock = crate::credential_vault::vault_test_serial();
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+        let _guard = lock();
+        let root = temp_root("override-optin");
+
+        let err = mcp_remote_connect_with_overrides(
+            &root,
+            "srv-http",
+            Some("http"),
+            Some("https://override.example.com/mcp"),
+        )
+        .expect_err("stdio mode must still reject remote overrides");
+        assert!(
+            matches!(err, McpError::NotConnected(ref msg) if msg.contains("stdio")),
+            "got {err:?}"
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_connect_with_overrides_rejects_invalid_or_ssrf_endpoint_without_env_fallback() {
+        struct EnvCleanup;
+        impl Drop for EnvCleanup {
+            fn drop(&mut self) {
+                std::env::remove_var("NB_MCP_ENDPOINT");
+            }
+        }
+        let _vault_lock = crate::credential_vault::vault_test_serial();
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+        let _guard = lock();
+        let root = temp_root("override-ssrf");
+        set_mode(&root, "http", true).expect("opt-in");
+        std::env::set_var("NB_MCP_ENDPOINT", "https://fallback.example.com/mcp");
+        let _env_cleanup = EnvCleanup;
+
+        for bad_endpoint in [
+            "http://127.0.0.1:8080/mcp",
+            "http://169.254.169.254/latest/meta-data",
+        ] {
+            let err = mcp_remote_connect_with_overrides(
+                &root,
+                "srv-ssrf",
+                Some("http"),
+                Some(bad_endpoint),
+            )
+            .expect_err("invalid or SSRF endpoint override must be rejected without env fallback");
+            assert!(
+                matches!(err, McpError::Transport(_)),
+                "expected Transport error for {bad_endpoint}, got {err:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_connect_with_overrides_rejects_non_remote_transport_override() {
+        let _vault_lock = crate::credential_vault::vault_test_serial();
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+        let _guard = lock();
+        let root = temp_root("override-bad-transport");
+        set_mode(&root, "http", true).expect("opt-in");
+
+        for bad_transport in ["stdio", "ws"] {
+            let err = mcp_remote_connect_with_overrides(
+                &root,
+                "srv-bad-tr",
+                Some(bad_transport),
+                Some("https://override.example.com/mcp"),
+            )
+            .expect_err("non-remote transport override must be rejected");
+            assert!(
+                matches!(err, McpError::TransportUnsupported(_)),
+                "expected TransportUnsupported for {bad_transport}, got {err:?}"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn remote_request_blocks_override_session_when_project_reverts_or_revokes_optin() {
+        let _vault_lock = crate::credential_vault::vault_test_serial();
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+        let _guard = lock();
+        let root = temp_root("override-revoke");
+        set_mode(&root, "http", true).expect("opt-in");
+
+        mcp_remote_connect_with_overrides(
+            &root,
+            "srv-sse",
+            Some("sse"),
+            Some("https://override.example.com/sse"),
+        )
+        .expect("override connect");
+
+        set_mode(&root, "stdio", false).expect("revert to stdio");
+        let reverted = mcp_remote_request(&root, "srv-sse", "{}")
+            .expect_err("reverting project to stdio must block override session");
+        assert!(
+            matches!(reverted, McpError::TransportUnsupported(_)),
+            "got {reverted:?}"
+        );
+
+        let config_path = crate::mcp_transport::transport_config_path(&root);
+        std::fs::write(&config_path, "{\"transport\":\"http\",\"allow_http\":false}")
+            .expect("write revoked opt-in config");
+        let revoked = mcp_remote_request(&root, "srv-sse", "{}")
+            .expect_err("revoking allow_http must block override session");
+        assert!(
+            matches!(revoked, McpError::NotConnected(_)),
+            "got {revoked:?}"
+        );
+
+        mcp_remote_close("srv-sse").unwrap();
         let _ = std::fs::remove_dir_all(&root);
     }
 }

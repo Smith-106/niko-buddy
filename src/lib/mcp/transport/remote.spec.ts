@@ -54,6 +54,10 @@ describe("TauriRemoteMcpTransport", () => {
     })
 
     await transport.send('{"jsonrpc":"2.0","id":1,"method":"initialize"}')
+    expect(remoteMocks.connectRemote).toHaveBeenCalledWith("D:/Book", "srv-http", {
+      transport: "http",
+      endpoint: "https://mcp.example.com/rpc",
+    })
     expect(await transport.receive(1000)).toBe('{"jsonrpc":"2.0","id":1,"result":{"capabilities":{}}}')
 
     // 通知（notifications/initialized）无 id：发送成功但不入队空 body
@@ -84,6 +88,9 @@ describe("TauriRemoteMcpTransport", () => {
 
     const sendPromise = transport.send('{"jsonrpc":"2.0","id":1,"method":"initialize"}')
     await vi.waitFor(() => expect(resolveConnect).toBeTypeOf("function"))
+    expect(remoteMocks.connectRemote).toHaveBeenCalledWith("D:/Book", "srv-sse", {
+      transport: "sse",
+    })
 
     const closePromise = transport.close()
     resolveConnect({

@@ -644,4 +644,68 @@ describe("W5-2: runMcpToolLoop 非只读/未授权工具 fail-closed 确认门�
     expect(clamped.toolCalls).toHaveLength(MAX_MCP_TOOL_LOOP_TURNS)
     expect(clamped.finalText).toContain(`达到最大轮数（${MAX_MCP_TOOL_LOOP_TURNS}）`)
   })
+
+  it("A-13: buildMcpAgentTools 针对无 command 的远程 http 服务透传 projectPath 并走 RealMcpConnector 调用", async () => {
+    const callMock = vi.fn(async () => ({
+      status: "ok" as const,
+      content: "远程结果",
+      summary: "远程结果",
+    }))
+    const closeAllMock = vi.fn(async () => undefined)
+    const ctorSpy = vi.fn()
+    vi.resetModules()
+    vi.doMock("./real-connector", () => ({
+      RealMcpConnector: class {
+        constructor(config: McpConfig, options?: { projectPath?: string }) {
+          ctorSpy(config, options)
+        }
+        get caller() {
+          return callMock
+        }
+        closeAll = closeAllMock
+      },
+    }))
+    try {
+      const fresh = await import("./agent-consumer")
+      const remoteConfig: McpConfig = {
+        servers: [
+          {
+            id: "remote-http",
+            name: "远程 HTTP",
+            enabled: true,
+            transport: "http",
+            endpoint: "https://remote.example.com/mcp",
+            tools: [
+              {
+                name: "search_lore",
+                serverId: "remote-http",
+                serverName: "远程 HTTP",
+                description: "远程检索设定",
+                operation: "read",
+                inputSchema: { type: "object", properties: { query: { type: "string" } } },
+              },
+            ],
+          },
+        ],
+      }
+      const built = fresh.buildMcpAgentTools(remoteConfig, { projectPath: "D:/Book" })
+      expect(ctorSpy).toHaveBeenCalledWith(remoteConfig, { projectPath: "D:/Book" })
+      expect(built.tools).toHaveLength(1)
+      const outcome = await built.tools[0]?.execute?.({ query: "主角" })
+      expect(callMock).toHaveBeenCalledWith(
+        expect.objectContaining({ serverId: "remote-http", toolName: "search_lore" }),
+        { query: "主角" },
+      )
+      expect(JSON.parse(String(outcome))).toMatchObject({
+        status: "ok",
+        serverId: "remote-http",
+        content: "远程结果",
+      })
+      await built.dispose()
+      expect(closeAllMock).toHaveBeenCalledTimes(1)
+    } finally {
+      vi.doUnmock("./real-connector")
+      vi.resetModules()
+    }
+  })
 })

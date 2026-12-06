@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 6131,
-  "loc": 366489
+  "loc": 366522
  },
  "modules": [
   {
@@ -10683,7 +10683,7 @@
   {
    "p": "src/lib/mcp/remote-transport.ts",
    "s": 18,
-   "l": 195,
+   "l": 217,
    "r": true,
    "o": false,
    "x": false,
@@ -10699,7 +10699,7 @@
   {
    "p": "src/lib/mcp/runtime.ts",
    "s": 18,
-   "l": 70,
+   "l": 77,
    "r": true,
    "o": false,
    "x": false,
@@ -10899,7 +10899,7 @@
   {
    "p": "src/lib/mcp/transport/remote.ts",
    "s": 18,
-   "l": 157,
+   "l": 161,
    "r": true,
    "o": false,
    "x": false,

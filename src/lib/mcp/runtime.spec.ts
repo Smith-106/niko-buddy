@@ -124,4 +124,60 @@ describe("buildMcpRuntime", () => {
       { query: "主角" },
     )
   })
+
+  it("A-13: 远程 http 与 sse 服务（无 command）提供 realConnector 时路由真实 caller，缺失 command 的 stdio 仍降级", async () => {
+    const realCaller = vi.fn(async () => ({
+      status: "ok" as const,
+      content: "远程结果",
+      summary: "远程结果",
+    }))
+    const config: McpConfig = {
+      servers: [
+        {
+          id: "remote-http",
+          name: "Remote HTTP",
+          enabled: true,
+          transport: "http",
+          endpoint: "https://mcp.example.com/rpc",
+          tools: [{ ...descriptor("read"), serverId: "remote-http", serverName: "Remote HTTP" }],
+        },
+        {
+          id: "remote-sse",
+          name: "Remote SSE",
+          enabled: true,
+          transport: "sse",
+          tools: [{ ...descriptor("read"), serverId: "remote-sse", serverName: "Remote SSE", name: "stream_graph" }],
+        },
+        {
+          id: "broken-stdio",
+          name: "Broken Stdio",
+          enabled: true,
+          transport: "stdio",
+          command: "   ",
+          tools: [{ ...descriptor("read"), serverId: "broken-stdio", serverName: "Broken Stdio", name: "local_only" }],
+        },
+      ],
+    }
+
+    const runtime = buildMcpRuntime(config, defaultUnavailableMcpCaller, { caller: realCaller })
+    expect(runtime.mcpTools).toHaveLength(3)
+
+    await runtime.mcpTools[0]?.execute?.({ query: "http" })
+    expect(realCaller).toHaveBeenLastCalledWith(
+      expect.objectContaining({ serverId: "remote-http", toolName: "query_graph" }),
+      { query: "http" },
+    )
+
+    await runtime.mcpTools[1]?.execute?.({ query: "sse" })
+    expect(realCaller).toHaveBeenLastCalledWith(
+      expect.objectContaining({ serverId: "remote-sse", toolName: "stream_graph" }),
+      { query: "sse" },
+    )
+
+    const fallbackRaw = await runtime.mcpTools[2]?.execute?.({ query: "stdio" })
+    const fallback = JSON.parse(String(fallbackRaw)) as { status: string; message?: string }
+    expect(realCaller).toHaveBeenCalledTimes(2)
+    expect(fallback.status).toBe("error")
+    expect(fallback.message).toContain("尚未连接")
+  })
 })

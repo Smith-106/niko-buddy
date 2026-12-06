@@ -135,6 +135,38 @@ describe("MCP 远程命令包装（invoke 转发）", () => {
     expect(closed).toMatchObject({ cmd: "mcp_remote_close" })
   })
 
+  it("connectRemote 传入 transport 与 endpoint 时透传且 trim，空白 endpoint 省略", async () => {
+    tauriInvoke.mockResolvedValue({
+      server_id: "srv-1",
+      transport: "sse",
+      endpoint: "https://mcp.example.com/sse",
+      credential_present: false,
+      opt_in: true,
+    })
+
+    await connectRemote("/proj", "srv-1", {
+      transport: "sse",
+      endpoint: "  https://mcp.example.com/sse  ",
+    })
+    expect(tauriInvoke).toHaveBeenCalledWith("mcp_remote_connect", {
+      projectPath: "/proj",
+      serverId: "srv-1",
+      transport: "sse",
+      endpoint: "https://mcp.example.com/sse",
+    })
+
+    tauriInvoke.mockClear()
+    await connectRemote("/proj", "srv-2", {
+      transport: "http",
+      endpoint: "   ",
+    })
+    expect(tauriInvoke).toHaveBeenCalledWith("mcp_remote_connect", {
+      projectPath: "/proj",
+      serverId: "srv-2",
+      transport: "http",
+    })
+  })
+
   it("requestAndAuditRemote：干净载荷放行并原样带回", async () => {
     tauriInvoke.mockResolvedValue({
       server_id: "srv-1",

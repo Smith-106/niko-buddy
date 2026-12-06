@@ -163,7 +163,7 @@ describe("MCP 调用失败兜底", () => {
       inputSchema: {
         type: "object",
         properties: {
-          list: { type: "array", items: { type: "function" as any } },
+          list: { type: "array", items: { type: "function" } },
         },
       },
     }), vi.fn())
