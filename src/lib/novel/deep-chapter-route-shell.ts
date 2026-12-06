@@ -65,19 +65,9 @@ export function resolveRouteShellMode(
   input: DeepChapterGenerationInput,
   novelConfig: NovelConfig,
 ): RouteShellMode {
-  // R11 / NF-04 事实说明（DEC-03：只改注释，下方 fromInput / fromConfig / raw 取值与回退逻辑一字未动）：
-  //   - `input.routeShellMode` 虽是 additive-optional 字段（deep-chapter-generation.ts:111），
-  //     但全仓零生产赋值方 —— 只有 *.spec.ts 传值，生产链路上恒为 undefined；
-  //   - `novelConfig` 的真类型 NovelConfig（src/stores/wiki-store-config.ts:296）**没有**
-  //     routeShellMode 字段，下一行的 `as { routeShellMode?: RouteShellMode }` 是绕过类型的
-  //     强转读取，运行时同样恒为 undefined（没有任何写入方）；
-  //   - 故 `raw` 生产恒为 "legacy"，route 分支在生产不可达，仅测试可激活；
-  //   - 这个不可达结论与具体模型字段无关（`writingModel` 已在 TASK-009 删除，
-  //     writer/reviser 不再绑定任何配置字段，见 src/lib/llm/model-resolver.ts 顶部注记）。
+  // R11 / NF-04：NovelConfig 已正式声明 routeShellMode 字段，直接可选链读取，无需绕过类型强转；缺省仍为 "legacy"。
   const fromInput = input.routeShellMode
-  const fromConfig = novelConfig
-    ? (novelConfig as { routeShellMode?: RouteShellMode }).routeShellMode
-    : undefined
+  const fromConfig = novelConfig?.routeShellMode
   const raw = fromInput ?? fromConfig ?? "legacy"
   // #42 值语义归一（A-11 解锁条件 a 前半）："authoritative" 是 route 的别名档位，
   // 归一为规范值 "route"，消除「写 authoritative 静默回退 legacy」的失效路径。
@@ -93,9 +83,7 @@ export function resolveAntiAiMode(
   novelConfig: NovelConfig,
 ): AntiAiMode {
   const fromInput = input.antiAiMode
-  const fromConfig = novelConfig
-    ? (novelConfig as { antiAiMode?: AntiAiMode }).antiAiMode
-    : undefined
+  const fromConfig = novelConfig?.antiAiMode
   return fromInput ?? fromConfig ?? "off"
 }
 
@@ -404,10 +392,44 @@ export function resolveNextStageViaRoute(
   if (shellMode !== "route") {
     return null
   }
-  /* v8 ignore start */
   const instruction = route(buildDeepChapterControlState(runtime))
   return instruction
-  /* v8 ignore stop */
+}
+
+export interface DeepChapterObservabilitySink {
+  setMetricsFilePath: (path: string) => void
+  setContinuityMetricsFilePath: (path: string) => void
+  getMetricsTraceId: () => string
+  setMetricsTraceId: (id: string) => void
+  getLogTraceId: () => string
+  setLogTraceId: (id: string) => void
+}
+
+/**
+ * 为单次深章生成绑定可观测性输出路径与 runTraceId，并返回幂等 restore 函数。
+ * restore 仅在全局 traceId 仍等于本次 runTraceId 时回退先前值，避免覆盖并发或后续任务的 traceId。
+ */
+export function bindDeepChapterObservability(
+  projectPath: string,
+  chapterNumber: number | undefined,
+  sink: DeepChapterObservabilitySink,
+): { runTraceId: string; restoreTrace: () => void } {
+  const normalizedRoot = projectPath.replace(/\\/g, "/")
+  sink.setMetricsFilePath(`${normalizedRoot}/.novel/metrics.jsonl`)
+  sink.setContinuityMetricsFilePath(`${normalizedRoot}/.novel/continuity-metrics.jsonl`)
+  const prevMetricsTraceId = sink.getMetricsTraceId()
+  const prevLogTraceId = sink.getLogTraceId()
+  const runTraceId = `ch${chapterNumber ?? "?"}`
+  sink.setMetricsTraceId(runTraceId)
+  sink.setLogTraceId(runTraceId)
+  let restored = false
+  const restoreTrace = () => {
+    if (restored) return
+    restored = true
+    if (sink.getMetricsTraceId() === runTraceId) sink.setMetricsTraceId(prevMetricsTraceId)
+    if (sink.getLogTraceId() === runTraceId) sink.setLogTraceId(prevLogTraceId)
+  }
+  return { runTraceId, restoreTrace }
 }
 
 /**

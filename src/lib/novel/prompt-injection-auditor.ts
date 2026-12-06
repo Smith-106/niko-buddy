@@ -96,9 +96,19 @@ function excerptOf(text: string, matchIndex: number, matchLength: number, maxCha
   return text.slice(start, end)
 }
 
+const SEVERITY_PRIORITY: Record<InjectionSeverity, number> = { high: 0, suspicious: 1, info: 2 }
+
+/** 规范化章节路径判断是否属于本地正文章节（suspicious 级别对对话/台词放行，high 仍拦截）。 */
+export function isLocalNovelChapterPath(pathStr?: string): boolean {
+  if (!pathStr) return false
+  const norm = pathStr.replace(/\\/g, "/").trim()
+  if (/(?:^|\/)(?:references?|reference-packs?|external|research)\//i.test(norm)) return false
+  return /(?:^|\/)(?:(?:wiki|QM|\.novel)\/)?chapters?(?:\/|-|$)|(?:^|\/)第?\d+章/i.test(norm)
+}
+
 /**
  * 扫描文本中的注入签名。确定性：同输入同输出（规则表冻结）。
- * 返回所有命中（按出现顺序）；severity 最高级决定 action。
+ * 对每条规则均使用独立全局正则完整扫描全部规则，按严重度优先排序后截断至 maxFindings。
  */
 export function auditRetrievedChunk(
   content: string,
@@ -108,40 +118,45 @@ export function auditRetrievedChunk(
   const maxFindings = opts.maxFindings ?? 20
   if (!content) return { findings: [], action: "pass", affectedLineNumbers: [] }
 
-  const findings: InjectionFinding[] = []
-  const affectedLineNumbers = new Set<number>()
+  const rawMatches: Array<InjectionFinding & { matchIndex: number; lineIdx: number }> = []
 
   for (const rule of INJECTION_RULES) {
-    rule.re.lastIndex = 0
+    const flags = rule.re.flags.includes("g") ? rule.re.flags : `${rule.re.flags}g`
+    const re = new RegExp(rule.re.source, flags)
+    let ruleMatches = 0
     let m: RegExpExecArray | null
-    while ((m = rule.re.exec(content)) !== null) {
+    while ((m = re.exec(content)) !== null) {
       const idx = m.index
-      findings.push({
+      rawMatches.push({
         ruleId: rule.id,
         excerpt: excerptOf(content, idx, m[0].length, maxExcerpt),
         severity: rule.severity,
+        matchIndex: idx,
+        lineIdx: content.slice(0, idx).split("\n").length,
       })
-      // 命中所在行号（1-based）
-      const lineIdx = content.slice(0, idx).split("\n").length
-      affectedLineNumbers.add(lineIdx)
-      if (findings.length >= maxFindings) break
+      ruleMatches += 1
+      if (ruleMatches >= maxFindings) break
       // 零宽匹配防死循环
       /* v8 ignore next -- 台账 prompt-injection-auditor.ts L129：INJECTION_RULES 的全部内置规则正则都以字面量或必填捕获组开头，最短匹配长度 >= 1，exec 不可能返回零宽匹配 */
-      if (m[0].length === 0) rule.re.lastIndex++
+      if (m[0].length === 0) re.lastIndex++
     }
-    if (findings.length >= maxFindings) break
   }
+
+  rawMatches.sort((a, b) => SEVERITY_PRIORITY[a.severity] - SEVERITY_PRIORITY[b.severity] || a.matchIndex - b.matchIndex)
+  const kept = rawMatches.slice(0, maxFindings)
+  const findings: InjectionFinding[] = kept.map(({ ruleId, excerpt, severity }) => ({ ruleId, excerpt, severity }))
 
   const hasHigh = findings.some((f) => f.severity === "high")
   const hasSuspicious = findings.some((f) => f.severity === "suspicious")
+  const actionable = hasHigh
+    ? kept.filter((item) => item.severity !== "info")
+    : hasSuspicious
+      ? kept.filter((item) => item.severity === "suspicious")
+      : kept
+  const affectedLineNumbers = [...new Set(actionable.map((item) => item.lineIdx))].sort((a, b) => a - b)
   const action: InjectionAuditVerdict["action"] = hasHigh ? "drop" : hasSuspicious ? "sanitize" : "pass"
 
-  return {
-    findings,
-    action,
-    /* v8 ignore next -- 台账 prompt-injection-auditor.ts L142：INJECTION_RULES 全部规则正则均无 g 标志，exec 恒返回同一处匹配，内层 while 只累加到 maxFindings 上限后外层即 break，故一次审计只可能来自单条规则、单个起始行 → Set 恒 1 元素，排序比较器不会被调用（同类多规则累积缺陷另记） */
-    affectedLineNumbers: [...affectedLineNumbers].sort((a, b) => a - b),
-  }
+  return { findings, action, affectedLineNumbers }
 }
 
 /** 渲染审计结果为可注入 gaps/日志的摘要文本。 */
@@ -158,4 +173,48 @@ export function sanitizeAffectedLines(content: string, lineNumbers: number[]): s
     .split("\n")
     .filter((_l, i) => !toStrip.has(i + 1))
     .join("\n")
+}
+
+/** 按审计结论执行高危丢弃 / 非本地章节可疑行剥离。 */
+export function applyInjectionAuditToText(
+  content: string,
+  opts: { isLocalChapter?: boolean } = {},
+): { text: string; verdict: InjectionAuditVerdict; changed: boolean } {
+  if (!content) {
+    return { text: content, verdict: { findings: [], action: "pass", affectedLineNumbers: [] }, changed: false }
+  }
+  const verdict = auditRetrievedChunk(content)
+  if (verdict.action === "drop") {
+    return { text: "", verdict, changed: true }
+  }
+  if (verdict.action === "sanitize" && !opts.isLocalChapter) {
+    const sanitized = sanitizeAffectedLines(content, verdict.affectedLineNumbers)
+    return { text: sanitized, verdict, changed: sanitized !== content }
+  }
+  return { text: content, verdict, changed: false }
+}
+
+/** 对装配入 ContextPack 的外部文本字段执行层 8 注入审计；有改动时追加 gap（IC-02 不静默）。 */
+export function auditContextPackFieldWithGap(
+  refPrefix: string,
+  text: string,
+  gaps: Array<{
+    type: "compressed" | "truncated" | "load_failed" | "unavailable"
+    ref: string
+    reason: "budget_exceeded" | "tier_compressible" | "datasource_error" | "temporal_history_unavailable"
+    originalLength: number
+    retainedLength: number
+  }>,
+): string {
+  const audited = applyInjectionAuditToText(text)
+  if (audited.changed) {
+    gaps.push({
+      type: "truncated",
+      ref: `${refPrefix}:injection-audit`,
+      reason: "datasource_error",
+      originalLength: text.length,
+      retainedLength: audited.text.length,
+    })
+  }
+  return audited.text
 }

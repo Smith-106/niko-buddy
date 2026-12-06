@@ -442,6 +442,88 @@ async function loadLatestSegmentSummarySafe(pp: string): Promise<string> {
   }
 }
 
+async function loadOutlineModelSafe(pp: string): Promise<OutlineModel | null> {
+  try {
+    const loadedOutline = await loadOutlineModel(pp)
+    return loadedOutline?.model ?? null
+  } catch (outlineErr) {
+    logger.warn("campaign-runner", "loadOutlineModel failed during campaign init (non-fatal)", { projectPath: pp, error: toErrorMessage(outlineErr) })
+    return null
+  }
+}
+
+async function resolveArbitrationDecisionSafe(
+  chapterNum: number, current: number, total: number, activeResult: CampaignChapterResult,
+  arbitrationProvider: CampaignRunOptions["arbitrationProvider"], onProgress: CampaignRunOptions["onProgress"],
+): Promise<PausedChapterDecision | null> {
+  const arbitrationRequest = buildArbitrationRequest(activeResult)
+  onProgress?.({ stage: "arbitration-pending", current, total, message: JSON.stringify(arbitrationRequest) })
+  if (!arbitrationProvider) {
+    console.warn(`[campaign-runner] 第 ${chapterNum} 章门控未通过(${activeResult.status})，未配置 arbitrationProvider，保持安全挂起待人工审阅。`)
+    onProgress?.({ stage: "arbitration-no-provider", current, total, message: `[第 ${chapterNum} 章] 未配置仲裁指令提供者，保持安全挂起待人工审阅。` })
+    return null
+  }
+  let directive: ArbitrationDirective | null = null
+  try {
+    directive = await arbitrationProvider(arbitrationRequest)
+  } catch (providerErr) {
+    console.warn(`[campaign-runner] 第 ${chapterNum} 章仲裁指令获取失败，保持安全挂起:`, providerErr)
+  }
+  try {
+    return decidePausedChapter(arbitrationRequest, directive)
+  } catch (decisionErr) {
+    console.warn(`[campaign-runner] 第 ${chapterNum} 章仲裁指令非法，保持安全挂起:`, decisionErr)
+    return null
+  }
+}
+
+async function evaluateChapterArcSettlement(
+  pp: string, chapterNum: number, current: number, total: number, result: CampaignChapterResult,
+  outlineModel: OutlineModel | null, explicitArcEnds: readonly number[] | undefined,
+  arcSettlementChapters: number[], onProgress: CampaignRunOptions["onProgress"],
+): Promise<void> {
+  let chapterVolumes: VolumeMeta[] = []
+  try {
+    chapterVolumes = await getChapterVolumes(pp, chapterNum)
+  } catch (volErr) {
+    logger.warn("campaign-runner", "getChapterVolumes failed during arc settlement check (non-fatal)", { projectPath: pp, chapterNumber: chapterNum, error: toErrorMessage(volErr) })
+    chapterVolumes = []
+  }
+  const arcEndChapter = resolveArcEndChapterForChapter(chapterNum, { outlineModel, volumes: chapterVolumes, explicitArcEnds })
+  if (!shouldTriggerArcSettlement(chapterNum, arcEndChapter)) return
+  result.arcSettlementTriggered = true
+  if (arcEndChapter !== null) result.arcEndChapter = arcEndChapter
+  arcSettlementChapters.push(chapterNum)
+  onProgress?.({ stage: "arc-settlement", current, total, message: `[第 ${chapterNum} 章] 弧边界（第 ${arcEndChapter} 章）到达，待结算（当前仅可观测，不自动执行）。` })
+}
+
+async function resolveOverlappedGateWithArbitration(
+  pp: string, options: CampaignRunOptions, draft: CampaignOverlappedDraft,
+  chapterIndex: number, total: number, canAutoAccept: boolean, downstreamBlocked: boolean,
+  retryDraftFn: (chapterNumber: number, revisedBrief: string) => Promise<CampaignOverlappedDraft>,
+): Promise<{ outcome: OverlappedGateOutcome; result: CampaignChapterResult; blocked: boolean }> {
+  let evaluated = await evaluateOverlappedChapterGate(pp, options, draft, canAutoAccept, downstreamBlocked)
+  if (evaluated.result.status !== "ready" && (options.cruiseMode === true || Boolean(options.arbitrationProvider))) {
+    const decision = await resolveArbitrationDecisionSafe(
+      draft.chapterNumber, chapterIndex + 1, total, evaluated.result, options.arbitrationProvider, options.onProgress,
+    )
+    if (decision?.disposition === "retry" && decision.taskBrief !== undefined) {
+      options.onProgress?.({ stage: "arbitration-retry", current: chapterIndex + 1, total, message: `[第 ${draft.chapterNumber} 章] 仲裁指令 retry，正在用修订任务书重跑本章...` })
+      const retryDraft = await retryDraftFn(draft.chapterNumber, decision.taskBrief)
+      evaluated = await evaluateOverlappedChapterGate(pp, options, retryDraft, canAutoAccept, downstreamBlocked)
+    }
+    if (evaluated.result.status !== "ready" && decision?.disposition === "skip") {
+      evaluated = {
+        blocked: false,
+        outcome: { chapterNumber: draft.chapterNumber, passed: true, consistencyBlocked: false, antiAiBlocked: false, manualReviewRequired: false, reason: evaluated.outcome.reason },
+        result: { ...evaluated.result, skipped: true, autoAccepted: false },
+      }
+      options.onProgress?.({ stage: "arbitration-skip", current: chapterIndex + 1, total, message: `[第 ${draft.chapterNumber} 章] 仲裁指令 skip，本章已标记跳过，全自动巡航继续推进下一章。` })
+    }
+  }
+  return evaluated
+}
+
 async function evaluateOverlappedChapterGate(
   pp: string, options: CampaignRunOptions, draft: CampaignOverlappedDraft,
   canAutoAccept: boolean, downstreamBlocked: boolean,
@@ -484,10 +566,21 @@ async function runOverlappedCampaignMode(
 ): Promise<CampaignReport> {
   const total = Math.max(1, options.chapterCount), endChapter = options.startChapter + total - 1
   const novelConfig = options.novelConfig ?? CRUISE_FULL_CONFIG, canAutoAccept = options.cruiseMode === true && options.confirmAutoAccept === true
-  const results: CampaignChapterResult[] = [], chapterT0 = new Map<number, number>()
+  const results: CampaignChapterResult[] = [], chapterT0 = new Map<number, number>(), arcSettlementChapters: number[] = []
   let totalWords = 0, downstreamBlocked = false
   const chapterNumbers = Array.from({ length: total }, (_, i) => options.startChapter + i)
+  const outlineModel = await loadOutlineModelSafe(pp)
   await updateCampaignSessionPointerSafe(pp, startTime, "running", options.startChapter, "start")
+
+  const runChapterGen = async (chapterNumber: number, index: number, userRequest: string, inputs?: Awaited<ReturnType<typeof resolveCampaignChapterInputs>>, writerSignal?: AbortSignal) => {
+    const effectiveGenre = options.genre ?? novelConfig.genre
+    return runDeepChapterGeneration({
+      projectPath: pp, userRequest, chapterNumber, ...(effectiveGenre ? { genre: effectiveGenre } : {}),
+      llmConfig: options.llmConfig, novelConfig, dismantlingStructureDirective: inputs?.dismantlingStructureDirective,
+      dismantlingReferenceDirective: inputs?.dismantlingDirective,
+      ...(options.enableTimingTrace ? { enableTimingTrace: true, timingCollector: timing } : {}),
+    }, { onThinking: (t) => options.onProgress?.({ stage: "thinking", current: index + 1, total, message: `[第 ${chapterNumber} 章] ${t.slice(0, 80)}` }) }, undefined, writerSignal)
+  }
 
   const pipelineRes = await runOverlappedChapterPipeline<CampaignOverlappedDraft, unknown>({
     chapterNumbers, timingCollector: timing, signal: options.signal,
@@ -498,13 +591,7 @@ async function runOverlappedCampaignMode(
       options.onChapterStart?.(chapterNumber, index + 1, total)
       options.onProgress?.({ stage: "generating", current: index + 1, total, message: `正在调度生成第 ${chapterNumber} 章 (${index + 1}/${total})...` })
       const inputs = await resolveCampaignChapterInputs(pp, chapterNumber, endChapter, carryoverSummary, options)
-      const effectiveGenre = options.genre ?? novelConfig.genre
-      const genResult = await runDeepChapterGeneration({
-        projectPath: pp, userRequest: inputs.userRequest, chapterNumber, ...(effectiveGenre ? { genre: effectiveGenre } : {}),
-        llmConfig: options.llmConfig, novelConfig, dismantlingStructureDirective: inputs.dismantlingStructureDirective,
-        dismantlingReferenceDirective: inputs.dismantlingDirective,
-        ...(options.enableTimingTrace ? { enableTimingTrace: true, timingCollector: timing } : {}),
-      }, { onThinking: (t) => options.onProgress?.({ stage: "thinking", current: index + 1, total, message: `[第 ${chapterNumber} 章] ${t.slice(0, 80)}` }) }, undefined, writerSignal)
+      const genResult = await runChapterGen(chapterNumber, index, inputs.userRequest, inputs, writerSignal)
       const latestSegmentSummary = await loadLatestSegmentSummarySafe(pp)
       return {
         chapterNumber, draftStatus: "pending", draft: { chapterNumber, userRequest: inputs.userRequest, genResult },
@@ -512,11 +599,18 @@ async function runOverlappedCampaignMode(
       }
     },
     runGate: async ({ draft }) => {
-      const evaluated = await evaluateOverlappedChapterGate(pp, options, draft.draft, canAutoAccept, downstreamBlocked)
+      const idx = draft.chapterNumber - options.startChapter
+      const evaluated = await resolveOverlappedGateWithArbitration(
+        pp, options, draft.draft, idx, total, canAutoAccept, downstreamBlocked,
+        async (chNum, revisedBrief) => ({ chapterNumber: chNum, userRequest: revisedBrief, genResult: await runChapterGen(chNum, chNum - options.startChapter, revisedBrief, undefined, options.signal) }),
+      )
       if (evaluated.blocked) downstreamBlocked = true
       totalWords += evaluated.result.wordCount
       results.push(evaluated.result); options.onChapterComplete?.(draft.chapterNumber, evaluated.result)
       await recordCampaignStageMetricSafe(pp, draft.chapterNumber, evaluated.result, chapterT0.get(draft.chapterNumber) ?? Date.now())
+      if (evaluated.result.status === "ready" && !evaluated.result.skipped) {
+        await evaluateChapterArcSettlement(pp, draft.chapterNumber, idx + 1, total, evaluated.result, outlineModel, options.arcEndChapters, arcSettlementChapters, options.onProgress)
+      }
       return evaluated.outcome
     },
   })
@@ -545,6 +639,7 @@ async function runOverlappedCampaignMode(
   return {
     projectPath: pp, startChapter: options.startChapter, endChapter, totalChapters: total, completedChapters: results.length,
     totalWords, startTime, endTime, results, overlappedPairs: pipelineRes.overlappedPairs,
+    arcSettlementTriggered: arcSettlementChapters.length > 0, arcSettlementChapters,
     ...(timing.isEnabled() ? { pipelineTimings: timing.snapshot() } : {}),
     summary: { allPassed, readyCount, failedCount },
   }
@@ -593,17 +688,7 @@ export async function runAutonomousDraftCampaign(
     })
   }
 
-  let outlineModel: OutlineModel | null = null
-  try {
-    const loadedOutline = await loadOutlineModel(pp)
-    outlineModel = loadedOutline?.model ?? null
-  } catch (outlineErr) {
-    logger.warn("campaign-runner", "loadOutlineModel failed during campaign init (non-fatal)", {
-      projectPath: pp,
-      error: toErrorMessage(outlineErr),
-    })
-    outlineModel = null
-  }
+  const outlineModel = await loadOutlineModelSafe(pp)
 
   // R3：战役起笔顶层指针（running + active_step_index=startChapter，经 buildNextStatus 工厂；失败非致命，永不阻断巡航）
   await updateCampaignSessionPointerSafe(pp, startTime, "running", startChapter, "start")
@@ -766,97 +851,37 @@ export async function runAutonomousDraftCampaign(
         || (cruiseMode && !canAutoAccept && activeResult.status !== "ready")
       ) {
         let retrySucceeded = false
-        const arbitrationRequest = activeResult.status === "ready" ? null : buildArbitrationRequest(activeResult)
-        if (arbitrationRequest) {
-          onProgress?.({ stage: "arbitration-pending", current: idx + 1, total, message: JSON.stringify(arbitrationRequest) })
-        }
-
-        if (arbitrationRequest && arbitrationProvider) {
-          let directive: ArbitrationDirective | null = null
-          try {
-            directive = await arbitrationProvider(arbitrationRequest)
-          } catch (providerErr) {
-            console.warn(
-              `[campaign-runner] 第 ${currentChapterNum} 章仲裁指令获取失败，保持安全挂起:`,
-              providerErr,
-            )
-          }
-          let decision: PausedChapterDecision | null = null
-          try {
-            decision = decidePausedChapter(arbitrationRequest, directive)
-          } catch (decisionErr) {
-            console.warn(
-              `[campaign-runner] 第 ${currentChapterNum} 章仲裁指令非法，保持安全挂起:`,
-              decisionErr,
-            )
-          }
-
+        if (activeResult.status !== "ready") {
+          const decision = await resolveArbitrationDecisionSafe(
+            currentChapterNum, idx + 1, total, activeResult, arbitrationProvider, onProgress,
+          )
           // retry：本章用 revisedBrief 重跑一次；成功则继续下一章，仍失败则 paused
-          if (
-            decision?.disposition === "retry" &&
-            decision.taskBrief !== undefined &&
-            !retriedOnce
-          ) {
+          if (decision?.disposition === "retry" && decision.taskBrief !== undefined && !retriedOnce) {
             retriedOnce = true
-            onProgress?.({
-              stage: "arbitration-retry",
-              current: idx + 1,
-              total,
-              message: `[第 ${currentChapterNum} 章] 仲裁指令 retry，正在用修订任务书重跑本章...`,
-            })
+            onProgress?.({ stage: "arbitration-retry", current: idx + 1, total, message: `[第 ${currentChapterNum} 章] 仲裁指令 retry，正在用修订任务书重跑本章...` })
             const retryResult = await attemptChapter(decision.taskBrief)
-            // 以重跑结局覆盖首跑记录（单章在报告中只保留最终处置）
             results[results.length - 1] = retryResult
             onChapterComplete?.(currentChapterNum, retryResult)
-            // R3：retry 终局 1 条（成功流经下方承接与弧结算、失败 break 共用，首跑不写；attemptChapter 内禁写盘；吞错永不阻断主链）
             stageMetricRecorded = true
             await recordCampaignStageMetricSafe(pp, currentChapterNum, retryResult, chapterT0)
             if (retryResult.status === "ready" && (!canAutoAccept || retryResult.autoAccepted === true)) {
               activeResult = retryResult
               retrySucceeded = true
             } else {
-              onProgress?.({
-                stage: "cruise-paused",
-                current: idx + 1,
-                total,
-                message: `[第 ${currentChapterNum} 章] 重跑后：${describeCruisePause(retryResult)}，全自动巡航已安全挂起并等待人工审阅。`,
-              })
+              onProgress?.({ stage: "cruise-paused", current: idx + 1, total, message: `[第 ${currentChapterNum} 章] 重跑后：${describeCruisePause(retryResult)}，全自动巡航已安全挂起并等待人工审阅。` })
               break
             }
           }
-
           // skip：标记跳过并继续下一章（跳过章不污染后章前情承接）
           if (!retrySucceeded && decision?.disposition === "skip") {
-            const skippedResult: CampaignChapterResult = {
-              ...activeResult,
-              skipped: true,
-              autoAccepted: false,
-            }
+            const skippedResult: CampaignChapterResult = { ...activeResult, skipped: true, autoAccepted: false }
             results[results.length - 1] = skippedResult
             onChapterComplete?.(currentChapterNum, skippedResult)
-            // R3：skip 终局 1 条（partial:true，chapterId 保留原章号；吞错永不阻断主链）
             stageMetricRecorded = true
             await recordCampaignStageMetricSafe(pp, currentChapterNum, skippedResult, chapterT0)
-            onProgress?.({
-              stage: "arbitration-skip",
-              current: idx + 1,
-              total,
-              message: `[第 ${currentChapterNum} 章] 仲裁指令 skip，本章已标记跳过，全自动巡航继续推进下一章。`,
-            })
+            onProgress?.({ stage: "arbitration-skip", current: idx + 1, total, message: `[第 ${currentChapterNum} 章] 仲裁指令 skip，本章已标记跳过，全自动巡航继续推进下一章。` })
             continue
           }
-        } else if (arbitrationRequest) {
-          // B1 可观测性（零风险 additive）：arbitrationProvider 缺省 → warn + arbitration-no-provider 事件。
-          // 默认行为不变：仍落到下方 cruise-paused 安全挂起（人工介入），不自动重试/跳章，不碰晋升通道。
-          console.warn(
-            `[campaign-runner] 第 ${currentChapterNum} 章门控未通过(${activeResult.status})，未配置 arbitrationProvider，保持安全挂起待人工审阅。`,
-          )
-          onProgress?.({
-            stage: "arbitration-no-provider",
-            current: idx + 1,
-            total,
-            message: `[第 ${currentChapterNum} 章] 未配置仲裁指令提供者，保持安全挂起待人工审阅。`,
-          })
         }
 
         if (!retrySucceeded) {
@@ -887,35 +912,9 @@ export async function runAutonomousDraftCampaign(
         segmentSummary: latestSegmentSummary,
       })
       // B2 弧结算真实边界接线（显式 arcEndChapters → outlineModel → 卷册元数据，读取失败非致命降级）。
-      let chapterVolumes: VolumeMeta[] = []
-      try {
-        chapterVolumes = await getChapterVolumes(pp, currentChapterNum)
-      } catch (volErr) {
-        logger.warn("campaign-runner", "getChapterVolumes failed during arc settlement check (non-fatal)", {
-          projectPath: pp,
-          chapterNumber: currentChapterNum,
-          error: toErrorMessage(volErr),
-        })
-        chapterVolumes = []
-      }
-      const arcEndChapter = resolveArcEndChapterForChapter(currentChapterNum, {
-        outlineModel,
-        volumes: chapterVolumes,
-        explicitArcEnds: arcEndChapters,
-      })
-      if (shouldTriggerArcSettlement(currentChapterNum, arcEndChapter)) {
-        activeResult.arcSettlementTriggered = true
-        if (arcEndChapter !== null) {
-          activeResult.arcEndChapter = arcEndChapter
-        }
-        arcSettlementChapters.push(currentChapterNum)
-        onProgress?.({
-          stage: "arc-settlement",
-          current: idx + 1,
-          total,
-          message: `[第 ${currentChapterNum} 章] 弧边界（第 ${arcEndChapter} 章）到达，待结算（当前仅可观测，不自动执行）。`,
-        })
-      }
+      await evaluateChapterArcSettlement(
+        pp, currentChapterNum, idx + 1, total, activeResult, outlineModel, arcEndChapters, arcSettlementChapters, onProgress,
+      )
     } catch (err) {
       const errorMsg = toErrorMessage(err)
       const failedResult: CampaignChapterResult = {

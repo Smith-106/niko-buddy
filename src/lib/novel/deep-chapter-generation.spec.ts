@@ -181,7 +181,8 @@ vi.mock("@/lib/llm-client", async (importOriginal) => {
 
 import type { LlmConfig, NovelConfig } from "@/stores/wiki-store"
 import { useWikiStore, DEFAULT_NOVEL_CONFIG } from "@/stores/wiki-store"
-import { flushContinuityMetrics, flushMetrics, type ChatMessage, type StreamCallbacks } from "@/lib/llm-client"
+import { flushContinuityMetrics, flushMetrics, getMetricsTraceId, setMetricsTraceId, type ChatMessage, type StreamCallbacks } from "@/lib/llm-client"
+import { getLogTraceId, setLogTraceId } from "@/lib/utils"
 import { buildLlmRequestCacheTrace } from "@/lib/llm-request-trace"
 import type { ContextPack } from "./context-engine"
 import type { NovelReviewResult } from "./review-adapter"
@@ -6891,5 +6892,26 @@ describe("P1-2 deep-chapter-generation pipeline guard & opt-in timing wiring", (
     expect(Object.keys(tracedResult.pipelineTimings?.byPhase ?? {})).toEqual(
       expect.arrayContaining(["context", "task_brief", "draft", "review_repair", "final_polish"]),
     )
+  })
+
+  it("W7-3: runDeepChapterGeneration 在正常结束与 flushMetrics 异常失败路径下均恢复外层 traceId", async () => {
+    setMetricsTraceId("outer-m-trace")
+    setLogTraceId("outer-l-trace")
+    try {
+      const depsOk = createDeps()
+      await runDeepChapterGeneration(residualBaseInput({ chapterNumber: 5 }), {}, depsOk)
+      expect(getMetricsTraceId()).toBe("outer-m-trace")
+      expect(getLogTraceId()).toBe("outer-l-trace")
+
+      vi.mocked(flushMetrics).mockRejectedValueOnce(new Error("flush exploded"))
+      await expect(
+        runDeepChapterGeneration(residualBaseInput({ chapterNumber: 6 }), {}, createDeps()),
+      ).rejects.toThrow("flush exploded")
+      expect(getMetricsTraceId()).toBe("outer-m-trace")
+      expect(getLogTraceId()).toBe("outer-l-trace")
+    } finally {
+      setMetricsTraceId("")
+      setLogTraceId("")
+    }
   })
 })

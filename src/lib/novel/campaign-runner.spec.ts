@@ -2498,4 +2498,86 @@ describe("P1-2 campaign-runner overlapped gate(n-1) || writer(n) wiring", () => 
     expect(startMutator({ status: "idle" })).toMatchObject({ status: "running", active_step_index: 1 })
     expect(endMutator({ status: "running" })).toMatchObject({ status: "completed", active_step_index: 2 })
   })
+
+  it("W7-3: overlapGateWithWriter 开启时支持 retry/skip 仲裁与弧末结算信号汇总", async () => {
+    mocks.runDeepChapterGeneration.mockImplementation(async (input: { chapterNumber: number; userRequest: string }) => {
+      if (input.chapterNumber === 1 && !input.userRequest.includes("revised-1")) {
+        return generatedBody("第1章首跑阻断", {
+          decisionGates: buildDecisionGates(p0Findings, 3, true),
+          manualReviewRequired: true,
+          retryCount: 3,
+        })
+      }
+      return generatedBody(`第${input.chapterNumber}章过审正文`, {
+        decisionGates: buildDecisionGates([], 0),
+        finalConsistencyReviewed: true,
+      })
+    })
+    const retryProvider = vi.fn(async (): Promise<ArbitrationDirective | null> => ({
+      action: "retry-rebrief",
+      revisedBrief: "revised-1",
+      reason: "放宽重跑",
+    }))
+    const retryReport = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 2,
+      llmConfig: mockLlmConfig,
+      cruiseMode: true,
+      confirmAutoAccept: true,
+      overlapGateWithWriter: true,
+      arbitrationProvider: retryProvider,
+      arcEndChapters: [2],
+    })
+    expect(retryProvider).toHaveBeenCalledTimes(1)
+    expect(retryReport.summary.allPassed).toBe(true)
+    expect(retryReport.arcSettlementTriggered).toBe(true)
+    expect(retryReport.arcSettlementChapters).toEqual([2])
+    expect(retryReport.results.find((r) => r.chapterNumber === 2)).toMatchObject({
+      arcSettlementTriggered: true,
+      arcEndChapter: 2,
+    })
+
+    // skip：第1章被跳过不阻断第2章执行
+    mocks.runDeepChapterGeneration.mockImplementation(async (input: { chapterNumber: number }) => {
+      if (input.chapterNumber === 1) {
+        return generatedBody("第1章始终阻断", {
+          decisionGates: buildDecisionGates(p0Findings, 3, true),
+          manualReviewRequired: true,
+        })
+      }
+      return generatedBody("第2章正常完成", {
+        decisionGates: buildDecisionGates([], 0),
+        finalConsistencyReviewed: true,
+      })
+    })
+    const skipReport = await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 2,
+      llmConfig: mockLlmConfig,
+      cruiseMode: true,
+      confirmAutoAccept: true,
+      overlapGateWithWriter: true,
+      arbitrationProvider: async () => ({ action: "skip-chapter", reason: "跳章推进" }),
+    })
+    expect(skipReport.results[0]).toMatchObject({ chapterNumber: 1, skipped: true, autoAccepted: false })
+    expect(skipReport.results[1]).toMatchObject({ chapterNumber: 2, status: "ready" })
+
+    // 非 cruise 且无 arbitrationProvider 时不产生无提供者告警
+    const events: string[] = []
+    mocks.runDeepChapterGeneration.mockResolvedValueOnce(
+      generatedBody("阻断草稿", { decisionGates: buildDecisionGates(p0Findings, 3, true), manualReviewRequired: true }),
+    )
+    await runAutonomousDraftCampaign({
+      projectPath: "/mock/project",
+      startChapter: 1,
+      chapterCount: 1,
+      llmConfig: mockLlmConfig,
+      cruiseMode: false,
+      overlapGateWithWriter: true,
+      onProgress: (e) => events.push(e.stage),
+    })
+    expect(events).not.toContain("arbitration-no-provider")
+  })
 })

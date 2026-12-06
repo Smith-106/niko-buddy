@@ -1,6 +1,6 @@
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "./host-port"
-import { streamChat, getLlmRequestTraceSnapshot, subscribeLlmRequestTrace, isRequestCancelledError, setMetricsFilePath, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
+import { streamChat, getLlmRequestTraceSnapshot, subscribeLlmRequestTrace, isRequestCancelledError, setMetricsFilePath, getMetricsTraceId, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
 import {
   LlmRequestTraceCollector,
   buildLlmRequestCacheTrace,
@@ -8,7 +8,7 @@ import {
   type LlmRequestTraceStatus,
   type LlmSessionCacheTelemetry,
 } from "@/lib/llm-request-trace"
-import { logger, setLogTraceId, toErrorMessage } from "@/lib/utils"
+import { getLogTraceId, logger, setLogTraceId, toErrorMessage } from "@/lib/utils"
 import { resolveOptionalRoleModel } from "./model-resolver"
 
 import {
@@ -340,6 +340,7 @@ export const DEFAULT_DEEP_CHAPTER_DEPS: DeepChapterGenerationDeps = {
 // deep-chapter-route-shell.ts；import 供本模块编排使用 + re-export 保持
 // 外部 import 路径不变（route-shell.spec / b-improvements 零改动）。
 import {
+  bindDeepChapterObservability,
   buildDeepChapterRouteRuntime,
   computeStepDigest, scheduleMergedStepDigest,
   resolveNextStageViaRoute,
@@ -500,29 +501,15 @@ export async function runDeepChapterGeneration(
 ): Promise<DeepChapterGenerationResult> {
   assertNotAborted(signal, USER_ABORT_MESSAGE)
   const pipelineGuard = createChapterPipelineGuard(input)
-  // ISS-20260709-019/020: configure the observability sinks for this run.
-  // setMetricsFilePath enables LLM metrics buffering (collectLLMMetric in
-  // streamChat); setMetricsTraceId + setLogTraceId stamp every metric/log
-  // line with this run's id so post-hoc diagnosis can correlate them. The
-  // auto-flush safety valve in collectLLMMetric persists at 500 records;
-  // an explicit run-end flushMetrics() is the follow-up (ISS-20260714-002).
-  const metricsFile = `${input.projectPath.replace(/\\/g, "/")}/.novel/metrics.jsonl`
-  setMetricsFilePath(metricsFile)
-  // ISS-20260719-CE-001: configure the continuity metrics sink for this run.
-  // setContinuityMetricsFilePath enables continuity metric persistence
-  // (collectContinuityMetric buffers engine run records); without it the
-  // path stays empty and the buffer only ever drains via the >=500 auto-flush
-  // safety valve (collectContinuityMetric :191). An explicit run-end
-  // flushContinuityMetrics() is the follow-up below. Same source pattern as
-  // setMetricsFilePath above. CWE-532: ContinuityMetric records only counts
-  // /ms/gate enum (llm-client.ts :156-167) — no chapter content / finding.ref
-  // / override text reaches this sink. SEC-1: path is derived from
-  // projectPath (non-user-input), same form as metricsFile.
-  const continuityMetricsFile = `${input.projectPath.replace(/\\/g, "/")}/.novel/continuity-metrics.jsonl`
-  setContinuityMetricsFilePath(continuityMetricsFile)
-  const runTraceId = `ch${input.chapterNumber ?? "?"}`
-  setMetricsTraceId(runTraceId)
-  setLogTraceId(runTraceId)
+  // ISS-20260709-019/020 & ISS-20260719-CE-001: 绑定 metrics/continuity sink 与隔离可还原的 runTraceId
+  const { restoreTrace } = bindDeepChapterObservability(input.projectPath, input.chapterNumber, {
+    setMetricsFilePath,
+    setContinuityMetricsFilePath,
+    getMetricsTraceId,
+    setMetricsTraceId,
+    getLogTraceId,
+    setLogTraceId,
+  })
   const snapFn = deps.getLlmRequestTraceSnapshot
   const llmTraceRunId = createLlmTraceRunId(input.chapterNumber)
   const subscribedCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
@@ -1230,9 +1217,13 @@ export async function runDeepChapterGeneration(
         logger.warn("deep-chapter", `status flush failed (run-end): ${toErrorMessage(err)}`)
       })
     }
-    // 两者内部已捕获全部异常并仅记日志，不会 reject，失败不影响生成结果
-    await flushMetrics()
-    await flushContinuityMetrics()
+    // 两者内部已捕获全部异常并仅记日志，不会 reject，失败不影响生成结果；内层 finally 兜底还原 traceId
+    try {
+      await flushMetrics()
+      await flushContinuityMetrics()
+    } finally {
+      restoreTrace()
+    }
   }
 }
 

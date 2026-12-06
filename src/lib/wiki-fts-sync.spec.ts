@@ -22,7 +22,14 @@ vi.mock("@/lib/novel/wiki-fts-native", () => {
   })
 })
 
-import { syncWikiFtsAfterDelete, syncWikiFtsAfterWrite } from "./wiki-fts-sync"
+import {
+  clearWikiFtsSyncFailures,
+  getWikiFtsSyncFailures,
+  getWikiFtsSyncStats,
+  retryFailedWikiFtsSync,
+  syncWikiFtsAfterDelete,
+  syncWikiFtsAfterWrite,
+} from "./wiki-fts-sync"
 
 describe("syncWikiFtsAfterWrite", () => {
   beforeEach(() => {
@@ -148,5 +155,72 @@ describe("syncWikiFtsAfterDelete", () => {
     await expect(syncWikiFtsAfterDelete("/p", ["/p/wiki/a.md"])).resolves.toBeUndefined()
     expect(mocks.deleteWikiFtsNative).not.toHaveBeenCalled()
     expect(warnSpy).toHaveBeenCalledWith("[wiki-fts] 增量索引删除失败（不阻断删除）:", "module unavailable")
+  })
+})
+
+describe("W7-3: wiki-fts-sync 失败队列与补偿重试", () => {
+  beforeEach(() => {
+    mocks.upsertWikiFtsNative.mockReset()
+    mocks.deleteWikiFtsNative.mockReset()
+    mocks.failImport = false
+    clearWikiFtsSyncFailures()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    clearWikiFtsSyncFailures()
+  })
+
+  it("单文件失败与模块 import 失败均入队去重累次，后续成功自动清除并记录恢复计数", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    const statsBefore = getWikiFtsSyncStats()
+    mocks.upsertWikiFtsNative.mockRejectedValue(new Error("io locked"))
+
+    await syncWikiFtsAfterWrite("/p1", ["/p1/a.md"])
+    await syncWikiFtsAfterWrite("/p1", ["/p1/a.md"])
+    expect(getWikiFtsSyncFailures("/p1")).toHaveLength(1)
+    expect(getWikiFtsSyncFailures("/p1")[0]).toMatchObject({
+      projectPath: "/p1",
+      filePath: "/p1/a.md",
+      op: "upsertWikiFtsNative",
+      error: "io locked",
+      attempts: 2,
+    })
+
+    mocks.failImport = true
+    await syncWikiFtsAfterDelete("/p2", ["/p2/b.md", "   "])
+    expect(getWikiFtsSyncFailures("/p2")).toHaveLength(1)
+    expect(getWikiFtsSyncFailures("/p2")[0]).toMatchObject({ op: "deleteWikiFtsNative", error: "module unavailable" })
+
+    mocks.failImport = false
+    mocks.upsertWikiFtsNative.mockResolvedValue({ ok: true })
+    mocks.deleteWikiFtsNative.mockResolvedValue({ ok: true })
+    const retryRes = await retryFailedWikiFtsSync("/p1")
+    expect(retryRes).toEqual({ attempted: 1, succeeded: 1, remaining: 0 })
+    expect(getWikiFtsSyncFailures("/p1")).toHaveLength(0)
+    expect(getWikiFtsSyncFailures("/p2")).toHaveLength(1)
+
+    const statsAfter = getWikiFtsSyncStats()
+    expect(statsAfter.totalFailuresRecorded - statsBefore.totalFailuresRecorded).toBe(3)
+    expect(statsAfter.totalRecovered - statsBefore.totalRecovered).toBe(1)
+
+    await retryFailedWikiFtsSync()
+    expect(getWikiFtsSyncFailures()).toHaveLength(0)
+    expect(await retryFailedWikiFtsSync()).toEqual({ attempted: 0, succeeded: 0, remaining: 0 })
+  })
+
+  it("失败队列超过上限 200 条时驱逐最旧记录并更新 evictedCount", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {})
+    const statsBefore = getWikiFtsSyncStats()
+    mocks.upsertWikiFtsNative.mockRejectedValue(new Error("disk full"))
+    const paths = Array.from({ length: 205 }, (_, i) => `/p-cap/file-${i}.md`)
+
+    await syncWikiFtsAfterWrite("/p-cap", paths)
+    const statsAfter = getWikiFtsSyncStats()
+    const failures = getWikiFtsSyncFailures("/p-cap")
+    expect(failures).toHaveLength(200)
+    expect(failures.some((f) => f.filePath === "/p-cap/file-0.md")).toBe(false)
+    expect(failures.some((f) => f.filePath === "/p-cap/file-204.md")).toBe(true)
+    expect(statsAfter.evictedCount - statsBefore.evictedCount).toBe(5)
   })
 })

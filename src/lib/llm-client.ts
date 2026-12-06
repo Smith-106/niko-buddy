@@ -99,6 +99,7 @@ export {
   flushMetrics,
   setContinuityMetricsFilePath,
   setMetricsFilePath,
+  getMetricsTraceId,
   setMetricsTraceId,
 } from "./llm-metrics"
 export type { ContinuityMetric, LlmMetric } from "./llm-metrics"

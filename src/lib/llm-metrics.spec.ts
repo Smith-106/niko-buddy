@@ -4,6 +4,7 @@ import {
   collectLLMMetric,
   flushContinuityMetrics,
   flushMetrics,
+  getMetricsTraceId,
   setContinuityMetricsFilePath,
   setMetricsFilePath,
   setMetricsTraceId,
@@ -226,5 +227,12 @@ describe("ISS-20260709-020 LLM metrics — collectLLMMetric + flushMetrics", () 
       expect.stringContaining('"gate":"consistency"'),
     )
     vi.doUnmock("@/commands/fs")
+  })
+
+  it("W7-3: getMetricsTraceId reflects setMetricsTraceId updates and clears", () => {
+    setMetricsTraceId("trace-w7-3")
+    expect(getMetricsTraceId()).toBe("trace-w7-3")
+    setMetricsTraceId("")
+    expect(getMetricsTraceId()).toBe("")
   })
 })

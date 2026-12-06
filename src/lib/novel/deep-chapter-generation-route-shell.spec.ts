@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest"
+import { bindDeepChapterObservability } from "./deep-chapter-route-shell"
 import {
   buildDeepChapterRouteRuntime,
   computeStepDigest,
@@ -201,5 +202,67 @@ describe("normalizeAntiAiMode 经 buildDeepChapterRouteRuntime 归一", () => {
     expect(
       buildDeepChapterRouteRuntime(baseInput({ antiAiMode: "custom-x" as never }), undefined, cfg).antiAiMode,
     ).toBe("off")
+  })
+})
+
+describe("W7-3: route mode 覆盖与可观测 trace 绑定隔离还原", () => {
+  it("resolveNextStageViaRoute 在 route 模式下返回控制内核 Instruction（含 action/role/reason）", () => {
+    const cfg = baseNovelConfig({ routeShellMode: "route", antiAiMode: "block" })
+    const inp = baseInput({ routeShellMode: "route", antiAiMode: "block" })
+    const runtime = buildDeepChapterRouteRuntime(inp, undefined, cfg)
+    const instruction = resolveNextStageViaRoute(inp, cfg, runtime)
+    expect(instruction).not.toBeNull()
+    expect(instruction).toEqual(
+      expect.objectContaining({
+        action: expect.any(String),
+        role: expect.any(String),
+        reason: expect.any(String),
+      }),
+    )
+  })
+
+  it("bindDeepChapterObservability 支持幂等恢复原 traceId 且不覆盖较新并发 traceId", () => {
+    let metricsTrace = "outer-metrics"
+    let logTrace = "outer-log"
+    const metricsPaths: string[] = []
+    const contPaths: string[] = []
+    const binding = bindDeepChapterObservability("E:\\Book\\Proj", 7, {
+      setMetricsFilePath: (p) => metricsPaths.push(p),
+      setContinuityMetricsFilePath: (p) => contPaths.push(p),
+      getMetricsTraceId: () => metricsTrace,
+      setMetricsTraceId: (id) => { metricsTrace = id },
+      getLogTraceId: () => logTrace,
+      setLogTraceId: (id) => { logTrace = id },
+    })
+
+    expect(metricsPaths).toEqual(["E:/Book/Proj/.novel/metrics.jsonl"])
+    expect(contPaths).toEqual(["E:/Book/Proj/.novel/continuity-metrics.jsonl"])
+    expect(binding.runTraceId).toBe("ch7")
+    expect(metricsTrace).toBe("ch7")
+    expect(logTrace).toBe("ch7")
+
+    // 幂等还原
+    binding.restoreTrace()
+    expect(metricsTrace).toBe("outer-metrics")
+    expect(logTrace).toBe("outer-log")
+    metricsTrace = "after-restore"
+    binding.restoreTrace()
+    expect(metricsTrace).toBe("after-restore")
+
+    // 并发新任务已覆写 traceId → 旧任务 restoreTrace 不得踩回
+    const overlapBinding = bindDeepChapterObservability("/p", 8, {
+      setMetricsFilePath: () => {},
+      setContinuityMetricsFilePath: () => {},
+      getMetricsTraceId: () => metricsTrace,
+      setMetricsTraceId: (id) => { metricsTrace = id },
+      getLogTraceId: () => logTrace,
+      setLogTraceId: (id) => { logTrace = id },
+    })
+    expect(metricsTrace).toBe("ch8")
+    metricsTrace = "ch9"
+    logTrace = "ch9"
+    overlapBinding.restoreTrace()
+    expect(metricsTrace).toBe("ch9")
+    expect(logTrace).toBe("ch9")
   })
 })

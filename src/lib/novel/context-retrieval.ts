@@ -49,6 +49,8 @@ import {
   sanitizeContextWithFirewall,
   sanitizeRetrievalBatchWithFirewall,
 } from "./context-firewall"
+import { applyInjectionAuditToText, isLocalNovelChapterPath } from "./prompt-injection-auditor"
+import { auditRagSource, isRagTrustAllowed } from "./rag-trust-audit"
 import {
   DEFAULT_CONFIDENCE_RERANK_TAU,
   buildGraphTruncationState,
@@ -198,6 +200,17 @@ interface UnifiedCandidateItem {
   needs_review?: boolean
   taintReasons?: readonly string[]
   dirtySources?: readonly string[]
+  license?: string
+  adrScore?: number
+}
+
+function pickCandidateTrustMeta(item: unknown): { license?: string; adrScore?: number } {
+  if (!item || typeof item !== "object") return {}
+  const rec = item as { license?: unknown; adrScore?: unknown; meta?: { license?: unknown; adrScore?: unknown } }
+  const license = typeof rec.license === "string" ? rec.license : typeof rec.meta?.license === "string" ? rec.meta.license : undefined
+  const adrRaw = typeof rec.adrScore === "number" ? rec.adrScore : rec.meta?.adrScore
+  const adrScore = typeof adrRaw === "number" && Number.isFinite(adrRaw) ? adrRaw : undefined
+  return { ...(license !== undefined ? { license } : {}), ...(adrScore !== undefined ? { adrScore } : {}) }
 }
 
 function buildUnifiedCandidates(
@@ -217,6 +230,7 @@ function buildUnifiedCandidates(
         snippet: result.snippet ?? "",
         source: result.type,
         relevance: result.relevance,
+        ...pickCandidateTrustMeta(result),
         ...(aud.needs_review ? { needs_review: true } : {}),
         ...(aud.taintReasons?.length ? { taintReasons: aud.taintReasons } : {}),
         ...(aud.dirtySources?.length ? { dirtySources: aud.dirtySources } : {}),
@@ -228,6 +242,7 @@ function buildUnifiedCandidates(
       title: result.title,
       snippet: result.snippet ?? "",
       source: "index",
+      ...pickCandidateTrustMeta(result),
       ...(result.needs_review ? { needs_review: true } : {}),
     })),
     ...vectorResults.map((result, index) => ({
@@ -236,6 +251,7 @@ function buildUnifiedCandidates(
       title: result.title,
       snippet: result.snippet ?? "",
       source: "vector_context",
+      ...pickCandidateTrustMeta(result),
       ...(result.needs_review ? { needs_review: true } : {}),
     })),
   ]
@@ -282,27 +298,31 @@ function orderUnifiedCandidatesWithTaintBarrier(
   taintLedger?: SourceTaintLedger | null,
   sourceCandidates?: readonly UnifiedCandidateItem[],
 ): UnifiedCandidateItem[] {
-  const sourceTaintMap = new Map<string, UnifiedCandidateItem>()
+  const sourceMap = new Map<string, UnifiedCandidateItem>()
   for (const c of sourceCandidates ?? []) {
-    if (c.needs_review && c.path) sourceTaintMap.set(c.path, c)
+    if (c.path) sourceMap.set(c.path, c)
   }
 
   const rehydrated = reranked.map((r) => {
     const ledgerHit = r.path ? isChapterSourceTainted(taintLedger, r.path) : null
-    const prevTaint = r.path ? sourceTaintMap.get(r.path) : undefined
-    const isTainted = Boolean(r.needs_review || ledgerHit || prevTaint?.needs_review)
+    const prev = r.path ? sourceMap.get(r.path) : undefined
+    const isTainted = Boolean(r.needs_review || ledgerHit || prev?.needs_review)
     const taintReasons = r.taintReasons?.length
       ? r.taintReasons
       : ledgerHit?.taintReasons.length
         ? ledgerHit.taintReasons
-        : prevTaint?.taintReasons
+        : prev?.taintReasons
     const dirtySources = r.dirtySources?.length
       ? r.dirtySources
       : ledgerHit?.dirtySources.length
         ? ledgerHit.dirtySources
-        : prevTaint?.dirtySources
+        : prev?.dirtySources
+    const license = r.license ?? prev?.license
+    const adrScore = r.adrScore ?? prev?.adrScore
     return {
       ...r,
+      ...(license !== undefined ? { license } : {}),
+      ...(adrScore !== undefined ? { adrScore } : {}),
       ...(isTainted ? { needs_review: true } : {}),
       ...(taintReasons?.length ? { taintReasons } : {}),
       ...(dirtySources?.length ? { dirtySources } : {}),
@@ -320,6 +340,8 @@ function orderUnifiedCandidatesWithTaintBarrier(
     snippet: r.snippet ?? "",
     source: r.source,
     ...(r.relevance !== undefined ? { relevance: r.relevance } : {}),
+    ...(r.license !== undefined ? { license: r.license } : {}),
+    ...(r.adrScore !== undefined ? { adrScore: r.adrScore } : {}),
     ...(r.needs_review ? { needs_review: true } : {}),
     ...(r.taintReasons?.length ? { taintReasons: r.taintReasons } : {}),
     ...(r.dirtySources?.length ? { dirtySources: r.dirtySources } : {}),
@@ -375,22 +397,44 @@ async function runUnifiedRerankWithConfidenceGate(
 }
 
 function formatUnifiedContextLines(
-  ordered: ReadonlyArray<{ title: string; snippet?: string; path?: string }>,
+  ordered: ReadonlyArray<{ title: string; snippet?: string; path?: string; license?: string; adrScore?: number }>,
   canonHits: readonly CanonSearchHit[],
   limit: number,
   truncationNotice: string,
+  options?: Pick<ContextRetrievalOptions, "recordGap" | "buildSession">,
 ): string {
+  const trustedOrdered = ordered.filter((item) => {
+    if (item.license === undefined && typeof item.adrScore !== "number") return true
+    const verdict = auditRagSource({
+      ...(item.license !== undefined ? { license: item.license } : {}),
+      ...(typeof item.adrScore === "number" ? { adrScore: item.adrScore } : {}),
+    })
+    if (isRagTrustAllowed(verdict)) return true
+    recordRetrievalGap(options, `searchResults:trust:${item.path ?? item.title}`, "datasource_error")
+    return false
+  })
   const safeOrdered = sanitizeRetrievalBatchWithFirewall(
-    ordered.map((r) => ({ ...r, snippet: r.snippet ?? "" })),
+    trustedOrdered.map((r) => ({ ...r, snippet: r.snippet ?? "" })),
   ).items
   const merged: string[] = []
   const seen = new Set<string>()
   for (const result of safeOrdered) {
     /* v8 ignore next */
-    const key = `${result.title}|${(result.snippet ?? "").slice(0, 50)}`
+    const rawSnippet = result.snippet ?? ""
+    const audited = applyInjectionAuditToText(rawSnippet, { isLocalChapter: isLocalNovelChapterPath(result.path) })
+    if (audited.verdict.action === "drop") {
+      recordRetrievalGap(options, `searchResults:injection:${result.path ?? result.title}`, "datasource_error")
+      continue
+    }
+    if (audited.verdict.action === "sanitize" && audited.changed) {
+      recordRetrievalGap(options, `searchResults:injection:${result.path ?? result.title}`, "datasource_error")
+      if (!audited.text && rawSnippet.trim().length > 0) continue
+    }
+    const finalSnippet = audited.text
+    const key = `${result.title}|${finalSnippet.slice(0, 50)}`
     if (seen.has(key)) continue
     seen.add(key)
-    merged.push(`- ${result.title}: ${result.snippet}`)
+    merged.push(`- ${result.title}: ${finalSnippet}`)
   }
 
   const canonLines: string[] = []
@@ -617,7 +661,7 @@ export async function searchRelevantContentUnified(
     dedupedCandidates,
   )
 
-  return formatUnifiedContextLines(ordered, canonHits, limit, downstreamTruncationNotice)
+  return formatUnifiedContextLines(ordered, canonHits, limit, downstreamTruncationNotice, options)
 }
 
 /**

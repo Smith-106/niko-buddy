@@ -58,6 +58,11 @@ export function setMetricsTraceId(id: string): void {
   metricsTraceId = id
 }
 
+/** 读取当前模块级指标 traceId（供并发/生命周期隔离还原使用）。 */
+export function getMetricsTraceId(): string {
+  return metricsTraceId
+}
+
 export function collectLLMMetric(metric: LlmMetric): void {
   metricsBuffer.push({ ...metric, traceId: metric.traceId ?? metricsTraceId })
   if (metricsBuffer.length >= 500 && metricsFilePath) {

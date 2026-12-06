@@ -280,6 +280,10 @@ export interface NovelConfig {
   quoteConvention: string
   /** 当前激活的流派工艺预设 ID。 */
   activeCraftPresetId?: string
+  /** route-shell 模式：legacy / route / authoritative（缺省回退 "legacy"）。 */
+  routeShellMode?: "legacy" | "route" | "authoritative" | (string & {})
+  /** Anti-AI 门控模式：off / warn / block（缺省回退 "off"）。 */
+  antiAiMode?: "off" | "warn" | "block" | (string & {})
 }
 
 // ── Revision feedback / multimodal / output / provider overrides ────────────────

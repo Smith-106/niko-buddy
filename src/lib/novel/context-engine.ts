@@ -81,6 +81,7 @@ import { } from "./chapter-utils"
 // P1-IMP-13 (A1a): reference-binding 素材用途绑定进 ContextPack（additive
 // pack.referenceBindings，零绑定字节级不变）。
 import { loadSanitizedReferenceBindings } from "./reference-binding"
+import { auditContextPackFieldWithGap } from "./prompt-injection-auditor"
 // T25 (A-04.4/F-13): canon 三源并行 — 源2 走 T14 投影读出口（canon_migration ≥ dual
 // 时启用；默认仍走折叠路径），源3 走 T27b 技法离线编译（runtime 唯一合法入口）。
 import { } from "./canon-graph-client"
@@ -349,18 +350,12 @@ async function buildContextPackUnlocked(
   pack.gaps = session.collectGaps()
   mountDualModeExemplarsToContext(pack, exemplars)
   pack.relatedChapters = relatedChaptersText
-  // P1-IMP-03: 结构化返回（截断/失败显式记账，IC-02 绝不静默）。
-  const referencesText = referencesResult?.text ?? ""
-  pack.references = referencesText
+  // P1-IMP-03 + 层 8 注入审计（截断/失败/注入剥离均显式记账，IC-02 绝不静默）。
+  const rawReferencesText = referencesResult?.text ?? ""
   if (referencesResult && referencesResult.truncated) {
-    pack.gaps.push({
-      type: "truncated",
-      ref: "references",
-      reason: "budget_exceeded",
-      originalLength: referencesText.length + 1,
-      retainedLength: referencesText.length,
-    })
+    pack.gaps.push({ type: "truncated", ref: "references", reason: "budget_exceeded", originalLength: rawReferencesText.length + 1, retainedLength: rawReferencesText.length })
   }
+  pack.references = auditContextPackFieldWithGap("references", rawReferencesText, pack.gaps)
   if (referencesResult && referencesResult.cause === "load_failed") {
     pack.gaps.push({
       type: "load_failed",
@@ -392,22 +387,16 @@ async function buildContextPackUnlocked(
       pack.kbReferences = hardInjectResult.kbReferences
     }
   }
-  // P1-IMP-13 (A1a) + R2-W06 IC-02: reference-binding 素材用途绑定注入
+  // P1-IMP-13 (A1a) + R2-W06 IC-02 + 层 8 注入审计: reference-binding 素材用途绑定注入
   let referenceBindingsText = ""
   try {
     referenceBindingsText = await loadSanitizedReferenceBindings(pp, context.chapterNumber ?? 0)
   } catch (error) {
     logDegradation("reference bindings load failed, skipping injection", error, { sourceFailed: true })
-    pack.gaps.push({
-      type: "load_failed",
-      ref: "referenceBindings",
-      reason: "datasource_error",
-      originalLength: 0,
-      retainedLength: 0,
-    })
+    pack.gaps.push({ type: "load_failed", ref: "referenceBindings", reason: "datasource_error", originalLength: 0, retainedLength: 0 })
     referenceBindingsText = ""
   }
-  pack.referenceBindings = referenceBindingsText || undefined
+  pack.referenceBindings = auditContextPackFieldWithGap("referenceBindings", referenceBindingsText, pack.gaps) || undefined
   pack.formerFacts = canonSource.former.length > 0 ? canonSource.former : undefined
   pack.techniqueBlocks = techniqueText || undefined
   pack.sourceTimingsMs = timings
