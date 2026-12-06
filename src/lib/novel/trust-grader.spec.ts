@@ -254,4 +254,27 @@ describe("lookupTrustGrade & isBlockedByTrustGrades (A-01)", () => {
     expect(isBlockedByTrustGrades(grades, "kb/unknown.md")).toBe(false)
     expect(isBlockedByTrustGrades({ "E:\\Novel\\Bad.md": "blocked" }, "e:/novel/bad.md")).toBe(true)
   })
+
+  it("W15 (R4-A02): 保留 reference/ 前缀与扩展名边界，不跨 collection 盲匹配无扩展名歧义别名", async () => {
+    const { buildTrustGradeMap, lookupTrustGrade } = await import("./trust-grader")
+    const map = buildTrustGradeMap({
+      collections: {
+        craft: [{ collection: "craft", name: "guide", trust: "full" }],
+        lexicon: [{ collection: "lexicon", name: "guide", trust: "blocked" }],
+      },
+    })
+    // reference/ 前缀剥离后命中对应 collection/name，不误落先写先赢的裸别名 guide="full"
+    expect(lookupTrustGrade(map, "reference/lexicon/guide")).toBe("blocked")
+    expect(lookupTrustGrade(map, "reference/craft/guide")).toBe("full")
+    // 不同 collection 下同名无扩展名条目拒绝跨 collection 盲匹配
+    expect(lookupTrustGrade(map, "other/guide")).toBeUndefined()
+    expect(lookupTrustGrade(map, "reference/other/guide")).toBeUndefined()
+    // 显式带 reference/ 前缀键优先保留（不被剥前缀键覆盖）
+    expect(
+      lookupTrustGrade({ "reference/craft/x.md": "blocked", "craft/x.md": "full" }, "reference/craft/x.md"),
+    ).toBe("blocked")
+    // 扩展名区分
+    expect(lookupTrustGrade({ "craft/x.md": "blocked" }, "craft/x.txt")).toBeUndefined()
+    expect(lookupTrustGrade({ "craft/x.md": "blocked" }, "craft/x")).toBeUndefined()
+  })
 })

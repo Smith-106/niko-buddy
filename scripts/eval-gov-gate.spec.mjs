@@ -351,7 +351,7 @@ describe("eval-gov-gate --verify-adapter", () => {
     }
   })
 
-  it("A-02: 默认 scoped-channel-a 在真实 110 种子达标（obligationCoverage >= 0.95 且 crossbook=0），仅因未标定 atmosphereScore 在无 flag 时 exit 1", () => {
+  it("A-02 / W15 (R4-A03): 默认 scoped-channel-a 无 --baseline 可直接 exit 0，unmeasured_count=20 且实测 P-6 拦截率", () => {
     const tmpDir = makeTempDir()
     try {
       const strictRes = spawnSync(
@@ -372,14 +372,16 @@ describe("eval-gov-gate --verify-adapter", () => {
           join(tmpDir, "reports-ok"),
           "--verify-adapter",
           "--allow-uncalibrated-atmosphere",
-          "--baseline",
-          REAL_BASELINE_PATH,
         ],
         { cwd: REPO_ROOT, encoding: "utf8" },
       )
       expect(okRes.status).toBe(0)
       expect(okRes.stdout).toContain("- eval_mode: scoped-channel-a")
       expect(okRes.stdout).toContain("- canon_violation_rate: 0")
+      expect(okRes.stdout).toContain("- unmeasured_count: 20")
+      expect(okRes.stdout).toContain("- lexical_only_chapter_boost_coverage:")
+      expect(okRes.stdout).toContain('"P-6":1')
+      expect(okRes.stdout).toContain('"P-1":-1')
       expect(okRes.stdout).not.toContain("WARN: retrieval verdict=FAIL")
     } finally {
       rmSync(tmpDir, { recursive: true, force: true })

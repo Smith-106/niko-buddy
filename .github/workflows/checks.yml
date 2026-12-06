@@ -134,7 +134,7 @@ jobs:
           echo "P2-4 naming gate OK (tracked=0 leaked=0)"
 
       - name: Eval gov gate (--verify-adapter)
-        run: node scripts/eval-gov-gate.mjs --report-dir /tmp/eval-gov --verify-adapter --allow-uncalibrated-atmosphere --baseline docs/p0/gov-seed/eval-gov-baseline.json
+        run: node scripts/eval-gov-gate.mjs --report-dir /tmp/eval-gov --verify-adapter --allow-uncalibrated-atmosphere
 
       - name: Size ratchet gate
         run: node scripts/check-size-ratchet.mjs

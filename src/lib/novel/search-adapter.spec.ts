@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   listSnapshots: vi.fn(),
   sanitizeEntitySlug: vi.fn(),
   searchByEmbedding: vi.fn(),
+  fetchEmbedding: vi.fn(),
   buildRetrievalGraph: vi.fn(),
   getRelatedNodes: vi.fn(),
   getFactsKnownBy: vi.fn(),
@@ -88,6 +89,7 @@ vi.mock("@/lib/embedding", async (importOriginal) => {
   return {
     ...actual,
       searchByEmbedding: (...args: unknown[]) => mocks.searchByEmbedding(...args),
+      fetchEmbedding: (...args: unknown[]) => mocks.fetchEmbedding(...args),
     
   }
 })
@@ -2632,5 +2634,46 @@ describe("MOD-05 & MOD-06-ts: Context Firewall + 置信重排闸门 + 查询路�
     expect(skippedRes.hardInject.map((h) => h.origin)).toEqual(["fact-ok"])
     expect(skippedRes.ranked).toEqual([])
     expect(skippedRes.gaps.some((g) => g.collection === "trust" && g.message.includes("1 条 blocked"))).toBe(true)
+  })
+
+  it("W15 (R4-A02): retrieveDualTrack 过滤 hardInject 后重算 usage.hardInjectChars 与 ratio", async () => {
+    mocks.getFactsKnownBy.mockResolvedValue([
+      { id: "fact-ok", sourceId: "林澈", predicate: "持有", targetId: "剑", validAt: 1 },
+      { id: "fact-blocked", sourceId: "林澈", predicate: "禁忌", targetId: "秘宝", validAt: 1 },
+    ])
+    mocks.searchWiki.mockResolvedValue([])
+    const res = await retrieveDualTrack({
+      projectPath: pp,
+      query: "林澈",
+      chapterNumber: 2,
+      povCharacter: "林澈",
+      hardInjectCapChars: 100,
+      trustFilterEnabled: true,
+      trustGrades: { "fact-blocked": "blocked", "fact-ok": "full" },
+    })
+    expect(res.hardInject).toHaveLength(1)
+    const expectedChars = res.hardInject[0]!.text.length
+    expect(res.usage.hardInjectChars).toBe(expectedChars)
+    expect(res.usage.ratio).toBeCloseTo(expectedChars / 100, 6)
+  })
+
+  it("W15 (R4-A02): runCanonSearch 透传 chapterMax 与 queryEmbedding 至 searchCanonHybrid", async () => {
+    mocks.fetchEmbedding.mockResolvedValueOnce([0.1, 0.2, 0.3])
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      { id: "ent-c", kind: "entity", entityType: "character", title: "林澈", snippet: "第5章前正史", score: 0.9 },
+    ])
+    await novelMixedSearch({
+      projectPath: pp,
+      query: "林澈",
+      chapterNumber: 5,
+      embCfg: { enabled: true, model: "bge", endpoint: "http://127.0.0.1:1/v1/embeddings", apiKey: "k" },
+      includeKeyword: false,
+      includeCanon: true,
+    })
+    expect(mocks.searchCanonHybrid).toHaveBeenCalledWith(pp, "林澈", {
+      limit: 8,
+      chapterMax: 5,
+      queryEmbedding: [0.1, 0.2, 0.3],
+    })
   })
 })

@@ -264,6 +264,31 @@ describe("A-02: 标点切分与作用域隔离排序 (rankScopedCanonDocs)", () 
       ],
       { project: "8人", scopeIsolation: true, chapterPrioritization: true },
     )
-    expect(ranked.map((r) => r.id)).toEqual(["ch2", "ch5"])
+    // W15 (R4-A03): 默认 includeZeroScoreSameChapter=false，零分同章 ch2 不越过正分 ch5
+    expect(ranked.map((r) => r.id)).toEqual(["ch5", "ch2"])
+
+    // 正分同章仍优先于正分他章
+    const positiveSameChapter = rankScopedCanonDocs(
+      "写第二章投票线索",
+      [
+        { id: "crossbook", subject: "chapter-other-2", text: "写第二章投票线索 完全一致高分" },
+        { id: "ch5", subject: "chapter-8人-5", text: "投票线索在第五章" },
+        { id: "ch2-hit", subject: "chapter-8人-2", text: "第二章投票线索记录" },
+      ],
+      { project: "8人", scopeIsolation: true, chapterPrioritization: true },
+    )
+    expect(positiveSameChapter.map((r) => r.id)).toEqual(["ch2-hit", "ch5"])
+
+    // 显式 includeZeroScoreSameChapter=true 保留结构性同章置顶语义
+    const withZeroBoost = rankScopedCanonDocs(
+      "写第二章投票线索",
+      [
+        { id: "crossbook", subject: "chapter-other-2", text: "写第二章投票线索 完全一致高分" },
+        { id: "ch5", subject: "chapter-8人-5", text: "投票线索在第五章" },
+        { id: "ch2", subject: "chapter-8人-2", text: "候选人平板资料记录" },
+      ],
+      { project: "8人", scopeIsolation: true, chapterPrioritization: true, includeZeroScoreSameChapter: true },
+    )
+    expect(withZeroBoost.map((r) => r.id)).toEqual(["ch2", "ch5"])
   })
 })

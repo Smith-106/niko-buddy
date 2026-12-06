@@ -388,28 +388,41 @@ describe("LLM metrics buffer + flush", () => {
     }
   })
 
-  it("does not restore the metrics buffer when new entries arrive during the failed flush", async () => {
-    // collect the in-flight entries with the path unset so no auto-flush drains them
-    for (let i = 0; i < 1000; i++) {
-      collectLLMMetric({ ts: "t", model: "m", provider: "openai", durationMs: i, success: true })
+  it("retains combined entries up to 2000 and keeps newest 2000 with warning on overflow", async () => {
+    for (let i = 0; i < 1500; i++) {
+      collectLLMMetric({ ts: `old-${i}`, model: "m", provider: "openai", durationMs: i, success: true })
     }
     setMetricsFilePath("/tmp/metrics.jsonl")
     let rejectRead!: (e: unknown) => void
     mocks.fsReadFile.mockImplementation(() => new Promise((_res, rej) => { rejectRead = rej }))
     mocks.fsWriteFileAtomic.mockRejectedValue(new Error("disk full"))
-    const flushing = flushMetrics()
-    await vi.waitFor(() => expect(mocks.fsReadFile).toHaveBeenCalled())
-    setMetricsFilePath("") // disable auto-flush while the flush is in flight
-    for (let i = 0; i < 1000; i++) {
-      collectLLMMetric({ ts: "t2", model: "m", provider: "openai", durationMs: i, success: true })
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {})
+    const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {})
+    try {
+      const flushing = flushMetrics()
+      await vi.waitFor(() => expect(mocks.fsReadFile).toHaveBeenCalled())
+      setMetricsFilePath("") // disable auto-flush while the flush is in flight
+      for (let i = 0; i < 1000; i++) {
+        collectLLMMetric({ ts: `new-${i}`, model: "m", provider: "openai", durationMs: 1500 + i, success: true })
+      }
+      rejectRead(new Error("disk full"))
+      expect(await flushing).toBe(0)
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining("dropped oldest 500 entries"))
+
+      setMetricsFilePath("/tmp/metrics.jsonl")
+      mocks.fsReadFile.mockRejectedValue(new Error("no file"))
+      let persisted = ""
+      mocks.fsWriteFileAtomic.mockImplementation(async (_p: string, c: string) => { persisted = c })
+      expect(await flushMetrics()).toBe(2000)
+      const persistedLines = persisted.trim().split("\n")
+      expect(persistedLines).toHaveLength(2000)
+      // 前 500 条最老记录被丢弃，从 old-500 起保留至 new-999
+      expect(JSON.parse(persistedLines[0]!).ts).toBe("old-500")
+      expect(JSON.parse(persistedLines[persistedLines.length - 1]!).ts).toBe("new-999")
+    } finally {
+      warnSpy.mockRestore()
+      errorSpy.mockRestore()
     }
-    rejectRead(new Error("disk full"))
-    expect(await flushing).toBe(0)
-    // buffer was NOT restored (≥1000 in-flight entries) → the fresh 1000 survive
-    setMetricsFilePath("/tmp/metrics.jsonl")
-    mocks.fsReadFile.mockRejectedValue(new Error("no file"))
-    mocks.fsWriteFileAtomic.mockResolvedValue(undefined)
-    expect(await flushMetrics()).toBe(1000)
   })
 
   it("continuity: non-Error flush failure logs the stringified reason", async () => {
@@ -429,7 +442,7 @@ describe("LLM metrics buffer + flush", () => {
     }
   })
 
-  it("continuity: skips buffer restore when new entries arrive during the failed flush", async () => {
+  it("continuity: preserves failed batch plus concurrent arrivals within 2000-entry cap", async () => {
     const base = {
       critical_count: 0, high_count: 0, warning_count: 0, data_gap_count: 0,
       overrides_hit: 0, short_circuit_hits: 0, engine_error_count: 0, gate: "anti_ai" as const,
@@ -445,14 +458,14 @@ describe("LLM metrics buffer + flush", () => {
     await vi.waitFor(() => expect(mocks.fsReadFile).toHaveBeenCalled())
     setContinuityMetricsFilePath("")
     for (let i = 0; i < 1000; i++) {
-      collectContinuityMetric({ ...base, execution_ms: i, timestamp: "t2" })
+      collectContinuityMetric({ ...base, execution_ms: 1000 + i, timestamp: "t2" })
     }
     rejectRead(new Error("disk full"))
     expect(await flushing).toBe(0)
     setContinuityMetricsFilePath("/tmp/continuity.jsonl")
     mocks.fsReadFile.mockRejectedValue(new Error("no file"))
     mocks.fsWriteFileAtomic.mockResolvedValue(undefined)
-    expect(await flushContinuityMetrics()).toBe(1000)
+    expect(await flushContinuityMetrics()).toBe(2000)
   })
 
   it("continuity metrics: appends to existing content", async () => {
@@ -3035,7 +3048,8 @@ describe("A-16 flushJsonlBuffer RMW serialization", () => {
     resolveFirstRead("")
     expect(await first).toBe(1)
     expect(await second).toBe(1)
-    expect(readCall).toBe(2)
+    // 第二次串行落盘复用首次活跃行缓存，仅发生 1 次读盘且两批均不丢失
+    expect(readCall).toBe(1)
     expect(persisted).toContain('"execution_ms":11')
     expect(persisted).toContain('"execution_ms":22')
   })

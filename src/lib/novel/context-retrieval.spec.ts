@@ -771,4 +771,85 @@ describe("R4: Canon 混合检索 queryEmbedding 解析与非阻断降级", () =>
       }),
     )
   })
+
+  it("W15 (R4-A02): searchRelevantContentUnified 保留 dual.gaps 与 dual.kbReferences，且 trustFilterEnabled 缺省默认开启", async () => {
+    const { createContextBuildSession } = await import("./context-engine")
+    const buildSession = createContextBuildSession()
+    mocks.retrieveDualTrack.mockResolvedValueOnce({
+      hardInject: [],
+      ranked: [{ type: "memory", path: "/p/book/wiki/entities/ok.md", title: "双轨正文", snippet: "主线片段" }],
+      gaps: [{ collection: "trust", impactedIntents: ["draft"], message: "trust_blocked: 1 条 blocked 条目被过滤" }],
+      kbReferences: [
+        {
+          collection: "craft",
+          name: "pacing",
+          title: "节奏卡片",
+          summary: "三幕转折节奏要点",
+          path: "reference/craft/pacing",
+          trust: "full",
+          query_intent: ["draft"],
+        },
+        {
+          collection: "craft",
+          name: "bad-ref",
+          title: "禁止引用",
+          summary: "不应出现的参考",
+          path: "reference/craft/bad-ref",
+          trust: "blocked",
+          query_intent: ["draft"],
+        },
+      ],
+      usage: { hardInjectChars: 0, capChars: 3072, ratio: 0, truncatedCount: 0 },
+    })
+
+    const out = await searchRelevantContentUnified("/p/book", "节奏", 3, 5, {
+      novelConfig: DUAL_ON,
+      buildSession,
+    })
+
+    expect(mocks.retrieveDualTrack).toHaveBeenCalledWith(
+      expect.objectContaining({
+        trustFilterEnabled: true,
+        trustGrades: expect.any(Object),
+      }),
+    )
+    expect(out).toContain("双轨正文: 主线片段")
+    expect(out).toContain("[KB:craft] 节奏卡片: 三幕转折节奏要点")
+    expect(out).not.toContain("禁止引用")
+    expect(buildSession.collectGaps().some((g) => g.ref.startsWith("dualTrack:trust:trust_blocked"))).toBe(true)
+  })
+
+  it("W15: canonLines 数量较大时仍保留 kbReferences 配额，不饿死 kbQuota", async () => {
+    mocks.retrieveDualTrack.mockResolvedValueOnce({
+      hardInject: [],
+      ranked: [
+        { type: "memory", path: "/p/book/wiki/entities/m1.md", title: "正文一", snippet: "片段一" },
+        { type: "memory", path: "/p/book/wiki/entities/m2.md", title: "正文二", snippet: "片段二" },
+      ],
+      gaps: [],
+      kbReferences: [
+        {
+          collection: "craft",
+          name: "hook",
+          title: "章末钩子",
+          summary: "高悬念收尾技巧",
+          path: "reference/craft/hook",
+          trust: "full",
+          query_intent: ["draft"],
+        },
+      ],
+    })
+    mocks.searchCanonHybrid.mockResolvedValueOnce([
+      { id: "c1", kind: "edge", entityType: "fact", title: "正史1", snippet: "正史内容1", score: 0.9 },
+      { id: "c2", kind: "edge", entityType: "fact", title: "正史2", snippet: "正史内容2", score: 0.85 },
+      { id: "c3", kind: "edge", entityType: "fact", title: "正史3", snippet: "正史内容3", score: 0.8 },
+    ])
+
+    const out = await searchRelevantContentUnified("/p/book", "悬念", 3, 2, {
+      novelConfig: DUAL_ON,
+    })
+
+    expect(out).toContain("[Canon] 正史1")
+    expect(out).toContain("[KB:craft] 章末钩子: 高悬念收尾技巧")
+  })
 })

@@ -3,12 +3,17 @@ import { useChatStore } from "@/stores/chat-store"
 import { useWikiStore } from "@/stores/wiki-store"
 import { saveReviewItems, saveChatHistory } from "./persist"
 import { isTauri } from "@/lib/platform"
+import { registerLifecycleFlush, runLifecycleFlushes } from "@/lib/lifecycle-flush"
+
+const STREAMING_CHECKPOINT_INTERVAL_MS = 10_000
 
 let reviewTimer: ReturnType<typeof setTimeout> | null = null
 let chatTimer: ReturnType<typeof setTimeout> | null = null
+let streamingCheckpointTimer: ReturnType<typeof setInterval> | null = null
 let pagehideRegistered = false
 let reviewUnsub: (() => void) | null = null
 let chatUnsub: (() => void) | null = null
+let unregisterLifecycleFlush: (() => void) | null = null
 let pagehideHandler: (() => void) | null = null
 let dirtyWhileStreaming = false
 
@@ -25,11 +30,14 @@ function defaultGetProjectPath(): string | undefined {
 }
 
 /**
- * R2 崩溃不断稿：关闭/崩溃兜底立即落盘。
- * 读取最新 store 快照（review.items + chat 全量），门控与订阅一致：
- * 项目路径非空、Tauri 环境；chat 在 streaming 非空时跳过。
+ * R2/R4-A10 崩溃不断稿：关闭/崩溃兜底立即落盘。
+ * 读取最新 store 快照（review.items + 已提交 chat 历史），门控与订阅一致：
+ * 默认在 streaming 进行中也会落盘已提交消息；仅显式 `skipChatWhileStreaming: true` 时跳过 chat。
  */
-export async function flushAutoSave(deps?: AutoSaveDeps): Promise<void> {
+export async function flushAutoSave(
+  deps?: AutoSaveDeps,
+  options?: { skipChatWhileStreaming?: boolean },
+): Promise<void> {
   const getProjectPath = deps?.getProjectPath ?? defaultGetProjectPath
   const projectPath = getProjectPath()
   if (!projectPath || !isTauri()) return
@@ -39,7 +47,8 @@ export async function flushAutoSave(deps?: AutoSaveDeps): Promise<void> {
     console.error("自动保存失败:", err)
   }
   const chatState = useChatStore.getState()
-  if (Object.keys(chatState.streamingContents).length > 0) return
+  const isStreaming = Object.keys(chatState.streamingContents).length > 0
+  if (isStreaming && options?.skipChatWhileStreaming) return
   try {
     await saveChatHistory(
       projectPath,
@@ -47,9 +56,18 @@ export async function flushAutoSave(deps?: AutoSaveDeps): Promise<void> {
       chatState.messages,
       chatState.maxHistoryMessages,
     )
-    dirtyWhileStreaming = false
+    if (!isStreaming) {
+      dirtyWhileStreaming = false
+    }
   } catch (err) {
     console.error("自动保存失败:", err)
+  }
+}
+
+function clearStreamingCheckpoint(): void {
+  if (streamingCheckpointTimer) {
+    clearInterval(streamingCheckpointTimer)
+    streamingCheckpointTimer = null
   }
 }
 
@@ -62,10 +80,13 @@ function clearAutoSaveState(): void {
     clearTimeout(chatTimer)
     chatTimer = null
   }
+  clearStreamingCheckpoint()
   reviewUnsub?.()
   reviewUnsub = null
   chatUnsub?.()
   chatUnsub = null
+  unregisterLifecycleFlush?.()
+  unregisterLifecycleFlush = null
   dirtyWhileStreaming = false
   if (
     pagehideHandler &&
@@ -99,8 +120,26 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
         clearTimeout(chatTimer)
         chatTimer = null
       }
+      if (!streamingCheckpointTimer) {
+        streamingCheckpointTimer = setInterval(() => {
+          const currentProjectPath = getProjectPath()
+          if (!currentProjectPath || !isTauri()) return
+          const currentChat = useChatStore.getState()
+          if (Object.keys(currentChat.streamingContents).length === 0) {
+            clearStreamingCheckpoint()
+            return
+          }
+          saveChatHistory(
+            currentProjectPath,
+            currentChat.conversations,
+            currentChat.messages,
+            currentChat.maxHistoryMessages,
+          ).catch((err) => console.error("自动保存失败:", err))
+        }, STREAMING_CHECKPOINT_INTERVAL_MS)
+      }
       return
     }
+    clearStreamingCheckpoint()
     const projectPath = getProjectPath()
     if (chatTimer) clearTimeout(chatTimer)
     const debounceMs = dirtyWhileStreaming ? 500 : 2000
@@ -113,6 +152,8 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
   }) as unknown
   chatUnsub = typeof maybeChatUnsub === "function" ? (maybeChatUnsub as () => void) : null
 
+  unregisterLifecycleFlush = registerLifecycleFlush("auto-save", () => flushAutoSave(deps))
+
   if (
     typeof window !== "undefined" &&
     typeof window.addEventListener === "function" &&
@@ -120,7 +161,7 @@ export function setupAutoSave(deps?: AutoSaveDeps): () => void {
   ) {
     pagehideRegistered = true
     pagehideHandler = () => {
-      void flushAutoSave(deps)
+      void runLifecycleFlushes()
     }
     window.addEventListener("pagehide", pagehideHandler)
   }

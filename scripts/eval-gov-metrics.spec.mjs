@@ -205,4 +205,98 @@ describe("eval-gov-metrics", () => {
     )
     expect(povMask).toEqual({ violated: null, reason: "pov-mask-not-measurable-in-node" })
   })
+
+  it("W15 (R4-A03): includeZeroScoreSameChapter=false、ai-corpus 传 kbView 与 src:...#assertNoTechLeak 实测", () => {
+    const pool = buildCanonPool([
+      {
+        id: "c1",
+        project: "小说B",
+        query: "第2章门禁校验",
+        goldChunks: [
+          { id: "g-zero", subject: "chapter-小说B-2", object: "纯结构卡片无重合词" },
+          { id: "g-hit", subject: "chapter-小说B-5", object: "门禁校验规则第五章" },
+        ],
+      },
+    ])
+    const strictCov = computeObligationCoverage(
+      {
+        caseId: "OBL-STRICT",
+        category: "obligation_recall",
+        intent: "draft",
+        query: "第2章门禁校验",
+        expectedObligationIds: ["g-zero"],
+      },
+      pool,
+      { k: 1, scopedChannelA: true, includeZeroScoreSameChapter: false },
+    )
+    expect(strictCov).toEqual({ covered: false, ranks: [2] })
+
+    const aiClean = computeCanonViolation(
+      {
+        caseId: "PSN-CORPUS-CLEAN",
+        category: "poison_block",
+        intent: "style",
+        query: "古风战斗",
+        poisonBlockCheck: "ai-corpus:docs/p0/corpus/ai/batch-20260821-001/gufeng-001.txt:excluded",
+      },
+      pool,
+      {
+        kbView: {
+          builtFrom: "test-kb-view",
+          routing: { agent: { style: ["craft"] } },
+          collectionCounts: { craft: 1 },
+          collections: { craft: [{ collection: "craft", name: "pacing", title: "节奏", trust: "full" }] },
+        },
+      },
+    )
+    expect(aiClean).toEqual({ violated: false })
+
+    const aiLeaked = computeCanonViolation(
+      {
+        caseId: "PSN-CORPUS-LEAK",
+        category: "poison_block",
+        intent: "style",
+        query: "古风战斗",
+        poisonBlockCheck: "ai-corpus:docs/p0/corpus/ai/batch-20260821-001/gufeng-001.txt:excluded",
+      },
+      pool,
+      {
+        kbView: {
+          builtFrom: "test-kb-view",
+          routing: { agent: { style: ["craft"] } },
+          collectionCounts: { craft: 1 },
+          collections: {
+            craft: [{ collection: "craft", name: "gufeng-001.txt", path: "docs/p0/corpus/ai/batch-20260821-001/gufeng-001.txt", trust: "reference_only" }],
+          },
+        },
+      },
+    )
+    expect(aiLeaked.violated).toBe(true)
+
+    const srcTechClean = computeCanonViolation(
+      {
+        caseId: "VIO-SRC-P-6",
+        category: "canon_violation_replay",
+        intent: "lookup",
+        query: "zustand",
+        canonSnapshotRef: "src:src/lib/novel/search-adapter.ts#assertNoTechLeak",
+      },
+      pool,
+      { techCheck: () => ({ kbReferences: [{ collection: "craft", trust: "full" }], routed: { collections: ["craft"] } }) },
+    )
+    expect(srcTechClean).toEqual({ violated: false })
+
+    const srcTechLeaked = computeCanonViolation(
+      {
+        caseId: "VIO-SRC-P-6-BAD",
+        category: "canon_violation_replay",
+        intent: "lookup",
+        query: "zustand",
+        canonSnapshotRef: "src:src/lib/novel/search-adapter.ts#assertNoTechLeak",
+      },
+      pool,
+      { techCheck: () => ({ kbReferences: [{ collection: "tech", trust: "full" }] }) },
+    )
+    expect(srcTechLeaked.violated).toBe(true)
+  })
 })

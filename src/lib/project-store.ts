@@ -1023,7 +1023,7 @@ function normalizeNovelConfig(
     stateDeltaLightCheckEnabled: config.stateDeltaLightCheckEnabled ?? DEFAULT_NOVEL_CONFIG.stateDeltaLightCheckEnabled,
     stateDeltaBlocksTrackA: config.stateDeltaBlocksTrackA ?? DEFAULT_NOVEL_CONFIG.stateDeltaBlocksTrackA,
     outlineThrillSoftGateEnabled: config.outlineThrillSoftGateEnabled ?? DEFAULT_NOVEL_CONFIG.outlineThrillSoftGateEnabled,
-    // E-06 (kb-governance): trustFilterEnabled 默认 false（接线完成，可逆上线）
+    // W15 (R4-A02): trustFilterEnabled 默认 true（保留显式 false 可逆回退）
     trustFilterEnabled: config.trustFilterEnabled ?? DEFAULT_NOVEL_CONFIG.trustFilterEnabled,
     // E-02 (capability-kb-retrieval): 三 flag 默认 false（接线前零行为变更，可逆上线）
     dualKbRoutingEnabled: config.dualKbRoutingEnabled ?? DEFAULT_NOVEL_CONFIG.dualKbRoutingEnabled,

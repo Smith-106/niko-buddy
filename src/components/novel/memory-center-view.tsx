@@ -192,6 +192,62 @@ function SnapshotList({
   )
 }
 
+function restoreMemoryCenterPosition(
+  container: HTMLDivElement | null,
+  scrollTop: number,
+  focusId: string | null,
+): void {
+  if (container) {
+    container.scrollTop = scrollTop
+  }
+  if (!focusId) return
+  const target = document.getElementById(focusId)
+  if (!(target instanceof HTMLElement)) return
+  target.scrollIntoView({ block: "center" })
+  target.focus({ preventScroll: true })
+}
+
+function useMemoryCenterAsyncAndRaf() {
+  const mountedRef = useRef(true)
+  const refreshTokenRef = useRef(0)
+  const detailTokenRef = useRef(0)
+  const rafs = useRef<{ restore: number | null; detailTop: number | null }>({
+    restore: null,
+    detailTop: null,
+  })
+
+  const cancelRaf = useCallback((key: "restore" | "detailTop") => {
+    const id = rafs.current[key]
+    if (id !== null) {
+      cancelAnimationFrame(id)
+      rafs.current[key] = null
+    }
+  }, [])
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      cancelRaf("restore")
+      cancelRaf("detailTop")
+    }
+  }, [cancelRaf])
+
+  const scheduleRaf = useCallback(
+    (key: "restore" | "detailTop", task: () => void) => {
+      cancelRaf(key)
+      rafs.current[key] = requestAnimationFrame(() => {
+        rafs.current[key] = null
+        task()
+      })
+      return () => cancelRaf(key)
+    },
+    [cancelRaf],
+  )
+
+  return { mountedRef, refreshTokenRef, detailTokenRef, scheduleRaf }
+}
+
 export function MemoryCenterView() {
   const { t } = useTranslation()
   const project = useWikiStore((s) => s.project)
@@ -217,8 +273,11 @@ export function MemoryCenterView() {
   const restoreScrollTop = useRef(0)
   const restoreFocusId = useRef<string | null>(null)
   const shouldRestorePosition = useRef(false)
+  const { mountedRef, refreshTokenRef, detailTokenRef, scheduleRaf } = useMemoryCenterAsyncAndRaf()
 
   const refresh = useCallback(async () => {
+    const token = ++refreshTokenRef.current
+    const isActive = () => mountedRef.current && refreshTokenRef.current === token
     if (!project?.path || !selectedMemoryCenterEntry) {
       setError(null)
       setDetailView(null)
@@ -239,6 +298,7 @@ export function MemoryCenterView() {
     setDetailView(null)
     try {
       const memoryData = await loadMemoryCenterData(project.path)
+      if (!isActive()) return
 
       if (selectedMemoryCenterEntry === "snapshots") {
         setDetailView({
@@ -259,6 +319,7 @@ export function MemoryCenterView() {
 
       const labelKey = FILE_LABEL_KEYS[file.key] ?? "novel.memoryCenter.openFile"
       const content = await readFile(file.path)
+      if (!isActive()) return
       const rendered = splitRenderableMarkdown(content)
       setDetailView({
         kind: "markdown",
@@ -271,12 +332,11 @@ export function MemoryCenterView() {
         parentView: null,
       })
     } catch (err) {
-      const message = toErrorMessage(err)
-      setError(message)
+      if (isActive()) setError(toErrorMessage(err))
     } finally {
-      setLoading(false)
+      if (isActive()) setLoading(false)
     }
-  }, [project?.path, selectedMemoryCenterEntry, setSelectedMemoryCenterEntry, t])
+  }, [mountedRef, project?.path, refreshTokenRef, selectedMemoryCenterEntry, setSelectedMemoryCenterEntry, t])
 
   useEffect(() => {
     if (Number.isNaN(dataVersion)) return
@@ -286,19 +346,10 @@ export function MemoryCenterView() {
   useEffect(() => {
     if (detailView || !shouldRestorePosition.current) return
     shouldRestorePosition.current = false
-    requestAnimationFrame(() => {
-      const container = scrollContainerRef.current
-      if (container) {
-        container.scrollTop = restoreScrollTop.current
-      }
-
-      if (!restoreFocusId.current) return
-      const target = document.getElementById(restoreFocusId.current)
-      if (!(target instanceof HTMLElement)) return
-      target.scrollIntoView({ block: "center" })
-      target.focus({ preventScroll: true })
-    })
-  }, [detailView])
+    return scheduleRaf("restore", () =>
+      restoreMemoryCenterPosition(scrollContainerRef.current, restoreScrollTop.current, restoreFocusId.current),
+    )
+  }, [detailView, scheduleRaf])
 
   const rememberOpenLocation = useCallback((focusId: string) => {
     /* v8 ignore next */
@@ -312,12 +363,15 @@ export function MemoryCenterView() {
     description: string,
     focusId: string,
   ) => {
+    const token = ++detailTokenRef.current
+    const isActive = () => mountedRef.current && detailTokenRef.current === token
     /* v8 ignore next */
     const parentView = detailView?.kind === "snapshotList" ? detailView : null
     rememberOpenLocation(focusId)
     setError(null)
     try {
       const content = await readFile(path)
+      if (!isActive()) return
       const rendered = splitRenderableMarkdown(content)
       const snapshotChapterNumber = snapshotNumberFromMarkdownPath(path)
       setDetailView({
@@ -331,14 +385,11 @@ export function MemoryCenterView() {
         deleteChapterNumber: snapshotChapterNumber ?? undefined,
         parentView,
       })
-      requestAnimationFrame(() => {
-        scrollContainerRef.current?.scrollTo({ top: 0 })
-      })
+      scheduleRaf("detailTop", () => scrollContainerRef.current?.scrollTo({ top: 0 }))
     } catch (err) {
-      const message = toErrorMessage(err)
-      setError(message)
+      if (isActive()) setError(toErrorMessage(err))
     }
-  }, [detailView, rememberOpenLocation])
+  }, [detailTokenRef, detailView, mountedRef, rememberOpenLocation, scheduleRaf])
 
   const openSnapshotDetail = useCallback((path: string, title: string, focusId: string) => {
     void openMarkdownDetail(

@@ -2469,7 +2469,7 @@
       "governanceSection": "治理管线（E-06）",
       "governanceSectionHint": "以下治理开关已在配置层与检索侧接线；翻默认值须走 docs/kb-flag-promotion-flow.md 校准/接线证据门。",
       "trustFilterEnabled": "trust 分级过滤",
-      "trustFilterEnabledHint": "已接线，默认关；开启后检索侧剔除 blocked 条目（GOV-TRUST-05），blocked 条目不进检索。",
+      "trustFilterEnabledHint": "已接线，默认开启；开启后检索侧剔除 blocked 条目（GOV-TRUST-05），blocked 条目不进检索。",
       "orchestrationSection": "自主编排与外部工具",
       "enableMultiAgentOutline": "多智能体协同大纲生成",
       "enableMultiAgentOutlineHint": "默认关闭。开启后，自主孵化器生成宏观总纲与分卷计划时启用多智能体协同推演，非取消失败时自动回退单智能体。",

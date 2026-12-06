@@ -699,3 +699,51 @@ describe("MemoryCenterView — 删除确认弹窗的模态交互守卫", () => {
     expect(fsMock.deleteFile).not.toHaveBeenCalled()
   })
 })
+
+describe("R4-A10 MemoryCenterView — 异步竞态与 rAF 卸载清理", () => {
+  it("卸载时取消待执行的 requestAnimationFrame 并忽略迟到异步读取", async () => {
+    let resolveRead!: (val: string) => void
+    fsMock.readFile.mockImplementationOnce(
+      () => new Promise<string>((resolve) => { resolveRead = resolve }),
+    )
+    const queuedRafs = new Map<number, FrameRequestCallback>()
+    let seq = 500
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = ++seq
+      queuedRafs.set(id, cb)
+      return id
+    })
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      queuedRafs.delete(id)
+    })
+
+    try {
+      wiki.state.selectedMemoryCenterEntry = "snapshots"
+      const view = render(<MemoryCenterView />)
+      const openBtn = await screen.findByText("novel.memoryCenter.snapshots.openSnapshot")
+      fireEvent.click(openBtn)
+      await waitFor(() => expect(fsMock.readFile).toHaveBeenCalledTimes(1))
+
+      view.unmount()
+      resolveRead("迟到的正文内容")
+      await Promise.resolve()
+      await Promise.resolve()
+      expect(queuedRafs.size).toBe(0)
+
+      // 再次挂载后切到可即时命中的详情并验证调度后卸载会取消 rAF
+      fsMock.readFile.mockResolvedValueOnce("最新正文")
+      wiki.state.selectedMemoryCenterEntry = "snapshots"
+      const view2 = render(<MemoryCenterView />)
+      const openBtn2 = await screen.findByText("novel.memoryCenter.snapshots.openSnapshot")
+      fireEvent.click(openBtn2)
+      await screen.findByTestId("wiki-reader")
+      expect(queuedRafs.size).toBeGreaterThan(0)
+      view2.unmount()
+      expect(cancelRafSpy).toHaveBeenCalled()
+      expect(queuedRafs.size).toBe(0)
+    } finally {
+      rafSpy.mockRestore()
+      cancelRafSpy.mockRestore()
+    }
+  })
+})

@@ -89,8 +89,8 @@ export const DEFAULT_NOVEL_CONFIG: NovelConfig = {
   // 软告警默认模式（Pending Track A 误报率标定后再切硬阻断）
   stateDeltaBlocksTrackA: false,
   outlineThrillSoftGateEnabled: true,
-  // E-06 (kb-governance): trustFilterEnabled 默认 false
-  trustFilterEnabled: false,
+  // W15 (R4-A02 / GOV-TRUST-05): trustFilterEnabled 默认开启；仍保留显式 false 可逆回退
+  trustFilterEnabled: true,
   // E-02 / ADR-48 & AG2 硬锁默认值（严禁默认翻转）：保持 dualKbRoutingEnabled: false
   dualKbRoutingEnabled: false,
   // #5 M3b 翻转：hardInjectEnabled 默认 true（ADR-48 / AG2 锁定）

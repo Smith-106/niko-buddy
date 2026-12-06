@@ -181,7 +181,7 @@ describe("NovelBaseSettingsSection 基础控件（覆盖战役补齐）", () => 
         conditionalRoutingEnabled: true,
         inspectorEnabled: true,
         stateDeltaBlocksTrackA: false,
-        trustFilterEnabled: false,
+        trustFilterEnabled: true,
         residualCampaignEnabled: false,
         residualCampaignIncludeFreezeChapters: false,
       },

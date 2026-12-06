@@ -13,9 +13,13 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, LazyLock, Mutex};
 
+use arrow_array::{RecordBatch, StringArray, UInt32Array};
+use futures::TryStreamExt;
+use lancedb::query::{ExecutableQuery, QueryBase, Select};
+use lancedb::Table;
 use serde::{Deserialize, Serialize};
 
-use super::vectorstore::ChunkUpsertInput;
+use super::vectorstore::{ChunkUpsertInput, TABLE_V2};
 
 /// 启动对账豁免的非普通 Wiki 页面命名空间前缀（社区摘要及其历史前缀）。
 ///
@@ -458,6 +462,394 @@ pub(crate) async fn append_reconcile_pending_async(
         append_reconcile_pending(&project_path, &page_id, &digest);
     })
     .await;
+}
+
+pub(super) async fn snapshot_pending_entries_async(
+    project_path: &str,
+) -> HashSet<(String, String)> {
+    read_reconcile_pending_async(project_path.to_string())
+        .await
+        .into_iter()
+        .map(|e| (e.page_id, e.digest))
+        .collect()
+}
+
+pub(super) async fn consume_checked_pending_entries_async(
+    project_path: &str,
+    checked_entries: &HashSet<(String, String)>,
+    still_pending_pages: &HashSet<String>,
+) -> Result<usize, String> {
+    if checked_entries.is_empty() {
+        return Ok(0);
+    }
+    let checked = checked_entries.clone();
+    let pending = still_pending_pages.clone();
+    update_reconcile_pending_async(project_path.to_string(), move |entries| {
+        let mut consumed = 0usize;
+        entries.retain(|entry| {
+            let was_checked = checked.contains(&(entry.page_id.clone(), entry.digest.clone()));
+            if was_checked && !pending.contains(&entry.page_id) {
+                consumed += 1;
+                false
+            } else {
+                true
+            }
+        });
+        Ok(consumed)
+    })
+    .await
+}
+
+fn collect_actual_chunk_batch(
+    batch: &RecordBatch,
+    out: &mut Vec<ActualChunk>,
+) -> Result<(), String> {
+    let page_ids = batch
+        .column_by_name("page_id")
+        .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+        .ok_or("Missing page_id column")?;
+    let indexes = batch
+        .column_by_name("chunk_index")
+        .and_then(|c| c.as_any().downcast_ref::<UInt32Array>())
+        .ok_or("Missing chunk_index column")?;
+    for i in 0..batch.num_rows() {
+        out.push(ActualChunk {
+            page_id: page_ids.value(i).to_string(),
+            chunk_index: indexes.value(i),
+        });
+    }
+    Ok(())
+}
+
+pub(super) fn sql_page_in_filter(page_ids: &[String]) -> String {
+    let in_list = page_ids
+        .iter()
+        .map(|p| format!("'{}'", p.replace('\'', "''")))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("page_id IN ({in_list})")
+}
+
+async fn open_table_v2_if_exists(
+    project_path: &str,
+    access: crate::fs_scope::Access,
+) -> Result<Option<Table>, String> {
+    crate::fs_scope::assert_path(Path::new(project_path), access)?;
+    let db = super::vectorstore_ann::get_or_connect_db(project_path).await?;
+    let tables = db
+        .table_names()
+        .execute()
+        .await
+        .map_err(|e| format!("List tables error: {e}"))?;
+    if !tables.contains(&TABLE_V2.to_string()) {
+        return Ok(None);
+    }
+    let table = db
+        .open_table(TABLE_V2)
+        .execute()
+        .await
+        .map_err(|e| format!("Open table error: {e}"))?;
+    Ok(Some(table))
+}
+
+async fn scan_table_page_counts(table: &Table) -> Result<HashMap<String, usize>, String> {
+    let mut counts: HashMap<String, usize> = HashMap::new();
+    let mut stream = table
+        .query()
+        .select(Select::columns(&["page_id"]))
+        .execute()
+        .await
+        .map_err(|e| format!("Scan error: {e}"))?;
+    while let Some(batch) = stream
+        .try_next()
+        .await
+        .map_err(|e| format!("Collect scan error: {e}"))?
+    {
+        let page_ids = batch
+            .column_by_name("page_id")
+            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+            .ok_or("Missing page_id column")?;
+        for i in 0..batch.num_rows() {
+            let pid = page_ids.value(i);
+            if let Some(cnt) = counts.get_mut(pid) {
+                *cnt += 1;
+            } else {
+                counts.insert(pid.to_string(), 1);
+            }
+        }
+    }
+    Ok(counts)
+}
+
+/// 仅投影 `page_id` 列流式采集当前已落盘去重页 ID 集合；缺失表返回空集。
+pub async fn scan_distinct_page_ids(project_path: &str) -> Result<HashSet<String>, String> {
+    let Some(table) = open_table_v2_if_exists(project_path, crate::fs_scope::Access::Read).await?
+    else {
+        return Ok(HashSet::new());
+    };
+    let mut pages: HashSet<String> = HashSet::new();
+    let mut stream = table
+        .query()
+        .select(Select::columns(&["page_id"]))
+        .execute()
+        .await
+        .map_err(|e| format!("Scan error: {e}"))?;
+    while let Some(batch) = stream
+        .try_next()
+        .await
+        .map_err(|e| format!("Collect scan error: {e}"))?
+    {
+        let page_ids = batch
+            .column_by_name("page_id")
+            .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+            .ok_or("Missing page_id column")?;
+        for i in 0..batch.num_rows() {
+            let pid = page_ids.value(i);
+            if !pages.contains(pid) {
+                pages.insert(pid.to_string());
+            }
+        }
+    }
+    Ok(pages)
+}
+
+/// 定向检查指定 `page_ids` 中仍存在于表的页 ID（`Select(["page_id"])` + `page_id IN (...)` 下推）。
+pub(super) async fn scan_existing_page_ids_for_pages(
+    project_path: &str,
+    page_ids: &[String],
+) -> Result<HashSet<String>, String> {
+    if page_ids.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let Some(table) = open_table_v2_if_exists(project_path, crate::fs_scope::Access::Read).await?
+    else {
+        return Ok(HashSet::new());
+    };
+    let mut existing: HashSet<String> = HashSet::new();
+    for chunk in page_ids.chunks(200) {
+        let mut stream = table
+            .query()
+            .only_if(sql_page_in_filter(chunk))
+            .select(Select::columns(&["page_id"]))
+            .execute()
+            .await
+            .map_err(|e| format!("Scan error: {e}"))?;
+        while let Some(batch) = stream
+            .try_next()
+            .await
+            .map_err(|e| format!("Collect scan error: {e}"))?
+        {
+            let col = batch
+                .column_by_name("page_id")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+                .ok_or("Missing page_id column")?;
+            for i in 0..batch.num_rows() {
+                let pid = col.value(i);
+                if !existing.contains(pid) {
+                    existing.insert(pid.to_string());
+                }
+            }
+        }
+    }
+    Ok(existing)
+}
+
+/// Scan the current v2 table and return the actual chunk identities
+/// (page_id, chunk_index) present on disk. Missing table → empty set.
+pub async fn scan_actual_chunks(project_path: &str) -> Result<Vec<ActualChunk>, String> {
+    let Some(table) = open_table_v2_if_exists(project_path, crate::fs_scope::Access::Read).await?
+    else {
+        return Ok(vec![]);
+    };
+    let mut stream = table
+        .query()
+        .select(Select::columns(&["page_id", "chunk_index"]))
+        .execute()
+        .await
+        .map_err(|e| format!("Scan error: {e}"))?;
+    let mut out: Vec<ActualChunk> = Vec::new();
+    while let Some(batch) = stream
+        .try_next()
+        .await
+        .map_err(|e| format!("Collect scan error: {e}"))?
+    {
+        collect_actual_chunk_batch(&batch, &mut out)?;
+    }
+    Ok(out)
+}
+
+/// 仅扫描指定 `page_ids` 集合的实际 chunk 标识（带列裁剪与 `page_id IN (...)` 下推）。
+pub async fn scan_actual_chunks_for_pages(
+    project_path: &str,
+    page_ids: &[String],
+) -> Result<Vec<ActualChunk>, String> {
+    if page_ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let Some(table) = open_table_v2_if_exists(project_path, crate::fs_scope::Access::Read).await?
+    else {
+        return Ok(vec![]);
+    };
+    let mut out: Vec<ActualChunk> = Vec::new();
+    for chunk in page_ids.chunks(200) {
+        let mut stream = table
+            .query()
+            .only_if(sql_page_in_filter(chunk))
+            .select(Select::columns(&["page_id", "chunk_index"]))
+            .execute()
+            .await
+            .map_err(|e| format!("Scan error: {e}"))?;
+        while let Some(batch) = stream
+            .try_next()
+            .await
+            .map_err(|e| format!("Collect scan error: {e}"))?
+        {
+            collect_actual_chunk_batch(&batch, &mut out)?;
+        }
+    }
+    Ok(out)
+}
+
+pub(super) struct StartupReconcileWorkset {
+    pub(super) expected_by_page: HashMap<String, Vec<ExpectedChunkInput>>,
+    pub(super) expected_ids: Vec<ExpectedChunk>,
+    pub(super) re_provision_pages: HashSet<String>,
+    pub(super) deletes: Vec<String>,
+    pub(super) unchanged_pages: Vec<String>,
+}
+
+pub(super) async fn build_startup_reconcile_workset(
+    project_path: &str,
+    expected: Vec<ExpectedChunkInput>,
+) -> Result<StartupReconcileWorkset, String> {
+    let mut expected_by_page: HashMap<String, Vec<ExpectedChunkInput>> = HashMap::new();
+    for e in expected {
+        expected_by_page
+            .entry(e.page_id.clone())
+            .or_default()
+            .push(e);
+    }
+    let expected_ids: Vec<ExpectedChunk> = expected_by_page
+        .values()
+        .flatten()
+        .map(|e| ExpectedChunk {
+            page_id: e.page_id.clone(),
+            chunk_index: e.chunk_index,
+        })
+        .collect();
+
+    let mut expected_unique_counts: HashMap<String, usize> =
+        HashMap::with_capacity(expected_by_page.len());
+    let mut unique_expected_total = 0usize;
+    for (page_id, items) in &expected_by_page {
+        let seen_idx: HashSet<u32> = items.iter().map(|i| i.chunk_index).collect();
+        unique_expected_total += seen_idx.len();
+        expected_unique_counts.insert(page_id.clone(), seen_idx.len());
+    }
+
+    let mut re_provision_pages: HashSet<String> = HashSet::new();
+    let mut deletes: Vec<String> = Vec::new();
+    let mut unchanged_pages: Vec<String> = Vec::new();
+
+    if let Some(table) =
+        open_table_v2_if_exists(project_path, crate::fs_scope::Access::Write).await?
+    {
+        let total_rows = table
+            .count_rows(None)
+            .await
+            .map_err(|e| format!("Count rows error: {e}"))?;
+        if total_rows == 0 {
+            re_provision_pages.extend(expected_by_page.keys().cloned());
+        } else {
+            let actual_page_counts = scan_table_page_counts(&table).await?;
+            let scanned_total: usize = actual_page_counts.values().sum();
+            let mid_scan_mutation = total_rows != scanned_total;
+            let mut count_mismatch_pages: Vec<String> = Vec::new();
+
+            for page_id in actual_page_counts.keys() {
+                if !expected_unique_counts.contains_key(page_id) {
+                    if is_reconcile_exempt_page(page_id) {
+                        unchanged_pages.push(page_id.clone());
+                    } else {
+                        deletes.push(page_id.clone());
+                    }
+                }
+            }
+
+            let mut all_expected_counts_exact = !mid_scan_mutation;
+            for (page_id, &exp_count) in &expected_unique_counts {
+                match actual_page_counts.get(page_id) {
+                    None => {
+                        all_expected_counts_exact = false;
+                        re_provision_pages.insert(page_id.clone());
+                    }
+                    Some(&act_count) if mid_scan_mutation || act_count != exp_count => {
+                        all_expected_counts_exact = false;
+                        count_mismatch_pages.push(page_id.clone());
+                    }
+                    Some(_) => unchanged_pages.push(page_id.clone()),
+                }
+            }
+
+            let extra_rows: usize = actual_page_counts
+                .iter()
+                .filter(|(p, _)| !expected_unique_counts.contains_key(*p))
+                .map(|(_, c)| *c)
+                .sum();
+            let fast_path_ok = all_expected_counts_exact
+                && deletes.is_empty()
+                && total_rows == unique_expected_total + extra_rows;
+            if !fast_path_ok && !count_mismatch_pages.is_empty() {
+                let mismatch_set: HashSet<&str> =
+                    count_mismatch_pages.iter().map(String::as_str).collect();
+                let mismatch_expected: Vec<ExpectedChunk> = expected_ids
+                    .iter()
+                    .filter(|e| mismatch_set.contains(e.page_id.as_str()))
+                    .cloned()
+                    .collect();
+                let mismatch_actual =
+                    scan_actual_chunks_for_pages(project_path, &count_mismatch_pages).await?;
+                let sub_plan = reconcile_chunks(&mismatch_expected, &mismatch_actual);
+                unchanged_pages.extend(sub_plan.unchanged_pages);
+                re_provision_pages.extend(sub_plan.to_reupsert_pages);
+                re_provision_pages.extend(sub_plan.to_upsert.into_iter().map(|c| c.page_id));
+            }
+        }
+    } else {
+        re_provision_pages.extend(expected_by_page.keys().cloned());
+    }
+
+    unchanged_pages.sort_unstable();
+    unchanged_pages.dedup();
+    deletes.sort_unstable();
+
+    Ok(StartupReconcileWorkset {
+        expected_by_page,
+        expected_ids,
+        re_provision_pages,
+        deletes,
+        unchanged_pages,
+    })
+}
+
+pub(super) async fn measure_post_reconcile_drift(
+    project_path: &str,
+    expected_ids: Vec<ExpectedChunk>,
+    affected_pages: &[String],
+) -> Result<HashSet<String>, String> {
+    if affected_pages.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let affected_set: HashSet<&str> = affected_pages.iter().map(String::as_str).collect();
+    let affected_expected: Vec<ExpectedChunk> = expected_ids
+        .into_iter()
+        .filter(|c| affected_set.contains(c.page_id.as_str()))
+        .collect();
+    let rescanned = scan_actual_chunks_for_pages(project_path, affected_pages).await?;
+    let final_plan = reconcile_chunks(&affected_expected, &rescanned);
+    let mut drifted: HashSet<String> = final_plan.to_reupsert_pages.into_iter().collect();
+    drifted.extend(final_plan.to_delete_pages);
+    Ok(drifted)
 }
 
 #[cfg(test)]

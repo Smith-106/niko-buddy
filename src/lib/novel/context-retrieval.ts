@@ -29,9 +29,10 @@ import {
   reorderByUsefulness,
   kbRoutingView,
   type DualTrackResult,
+  type KbReferenceEntry,
   type NovelSearchResult,
 } from "./search-adapter"
-import { runVectorSearchShared } from "./vector-search-core"
+import { resolveCanonQueryEmbedding as resolveCanonQueryEmbeddingShared, runVectorSearchShared } from "./vector-search-core"
 // ISS-20260709-039 去孪生：图检索孪生体（matched 单遍 + related 并行）唯一定义点。
 import { collectGraphScoredSnippets } from "./graph-search-shared"
 import { RETRIEVAL_BUDGET_PATHS, getRetrievalBudgetLedger } from "./retrieval-budget"
@@ -82,6 +83,8 @@ export interface ContextRetrievalOptions extends BuildContextOptions {
   excludeTaintedFromDirectPool?: boolean
   /** MOD-09: 可选显式污点台账，避免重复读盘。 */
   taintLedger?: SourceTaintLedger | null
+  /** E-02/W15: 双轨检索意图（缺省 "draft"），用于 KB 参考源路由。 */
+  intent?: string
 }
 
 /**
@@ -404,6 +407,7 @@ function formatUnifiedContextLines(
   limit: number,
   truncationNotice: string,
   options?: Pick<ContextRetrievalOptions, "recordGap" | "buildSession">,
+  kbReferences: readonly KbReferenceEntry[] = [],
 ): string {
   const trustedOrdered = ordered.filter((item) => {
     if (item.license === undefined && typeof item.adrScore !== "number") return true
@@ -456,17 +460,44 @@ function formatUnifiedContextLines(
     canonLines.push(`- ${label}: ${snippet}`)
   }
 
+  const kbLines: string[] = []
+  for (const ref of kbReferences) {
+    if (!ref || ref.trust === "blocked") continue
+    const summaryRaw = ref.summary ?? ""
+    const rawText = `${ref.title}${summaryRaw ? `: ${summaryRaw}` : ""}`
+    const fw = sanitizeContextWithFirewall(rawText, {
+      path: ref.path,
+      sourceType: "kb_reference",
+      trustGrade: ref.trust,
+    })
+    if (fw.blockedByTrust) continue
+    const textBody = fw.strippedCount > 0 ? fw.sanitizedText : rawText
+    if (fw.strippedCount > 0 && !textBody && rawText.trim().length > 0) continue
+    const line = `[KB:${ref.collection}] ${textBody}`
+    const key = `kb:${ref.path}|${line.slice(0, 50)}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    kbLines.push(`- ${line}`)
+  }
+
   const maxTotal = Math.max(limit * 2, limit)
   let body: string
-  if (canonLines.length === 0) {
+  if (canonLines.length === 0 && kbLines.length === 0) {
     body = merged.slice(0, maxTotal).join("\n")
   } else {
-    const canonQuota = Math.min(canonLines.length, Math.max(1, Math.min(3, Math.floor(maxTotal / 3))))
-    const primaryBudget = Math.max(0, maxTotal - canonQuota)
-    const combined = [
-      ...merged.slice(0, primaryBudget),
-      ...canonLines.slice(0, maxTotal - Math.min(merged.length, primaryBudget)),
-    ]
+    const canonQuota = canonLines.length > 0 ? Math.min(canonLines.length, Math.max(1, Math.min(3, Math.floor(maxTotal / 3)))) : 0
+    const kbQuota = kbLines.length > 0 ? Math.min(kbLines.length, Math.max(1, Math.min(2, Math.floor(maxTotal / 4)))) : 0
+    const reserveCap = Math.max(canonQuota + kbQuota === 0 ? 0 : 1, Math.floor(maxTotal / 2))
+    const totalReserved = Math.min(canonQuota + kbQuota, Math.max(canonQuota, kbQuota, reserveCap))
+    const canonGuaranteed = Math.min(canonQuota, totalReserved)
+    const kbGuaranteed = Math.min(kbQuota, Math.max(0, totalReserved - canonGuaranteed))
+    const primaryBudget = Math.max(0, maxTotal - (canonGuaranteed + kbGuaranteed))
+    const primaryLines = merged.slice(0, primaryBudget)
+    const guaranteedCanon = canonLines.slice(0, canonGuaranteed)
+    const guaranteedKb = kbLines.slice(0, kbGuaranteed)
+    const overflowPool = [...canonLines.slice(canonGuaranteed), ...kbLines.slice(kbGuaranteed)]
+    const remainingBudget = Math.max(0, maxTotal - primaryLines.length - guaranteedCanon.length - guaranteedKb.length)
+    const combined = [...primaryLines, ...guaranteedCanon, ...guaranteedKb, ...overflowPool.slice(0, remainingBudget)]
     body = combined.slice(0, maxTotal).join("\n")
   }
   return truncationNotice ? [body, truncationNotice].filter(Boolean).join("\n") : body
@@ -479,22 +510,11 @@ export async function resolveCanonQueryEmbedding(
   query: string,
   options: Pick<ContextRetrievalOptions, "offlineMode" | "embeddingConfig">,
 ): Promise<number[] | undefined> {
-  const trimmed = query.trim()
-  const offlineMode = options.offlineMode ?? getWikiStorePort().getState().offlineMode
-  const embCfg = options.embeddingConfig ?? getWikiStorePort().getState().embeddingConfig
-  if (!trimmed || offlineMode || !embCfg?.enabled || !embCfg.model) {
-    return undefined
-  }
-  try {
-    const { fetchEmbedding } = await import("@/lib/embedding")
-    const vec = await fetchEmbedding(trimmed, embCfg, 3, undefined, { offlineMode })
-    return Array.isArray(vec) && vec.length > 0 && vec.every((v) => typeof v === "number" && Number.isFinite(v))
-      ? vec
-      : undefined
-  } catch (err) {
-    logDegradation("canon query embedding failed, degrading to lexical search", err)
-    return undefined
-  }
+  return resolveCanonQueryEmbeddingShared(query, {
+    offlineMode: options.offlineMode,
+    embeddingConfig: options.embeddingConfig,
+    onError: (err) => logDegradation("canon query embedding failed, degrading to lexical search", err),
+  })
 }
 
 function resolveTrustGrades(
@@ -503,7 +523,7 @@ function resolveTrustGrades(
 ): Record<string, TrustGrade> | undefined {
   return (
     override ??
-    (novelConfig.trustFilterEnabled
+    (novelConfig.trustFilterEnabled !== false
       ? buildTrustGradeMap(kbRoutingView as Parameters<typeof buildTrustGradeMap>[0])
       : undefined)
   )
@@ -520,10 +540,11 @@ async function loadUnifiedSemanticCandidates(params: {
   excludeTainted: boolean
   trustGrades: Record<string, TrustGrade> | undefined
   anchors: string[]
-}): Promise<{ semanticResults: NovelSearchResult[]; truncationNotice: string }> {
+}): Promise<{ semanticResults: NovelSearchResult[]; truncationNotice: string; kbReferences: KbReferenceEntry[] }> {
   const { pp, task, query, chapterNumber, limit, novelConfig, options, excludeTainted, trustGrades, anchors } = params
   const rerankConfig = options.rerankConfig ?? getWikiStorePort().getState().rerankConfig
   const recipe = rerankConfig?.recipe
+  const trustEnabled = novelConfig.trustFilterEnabled !== false
   if (novelConfig.dualKbRoutingEnabled) {
     let truncationNotice = ""
     const dual = await retrieveDualTrack({
@@ -531,6 +552,7 @@ async function loadUnifiedSemanticCandidates(params: {
       query,
       task,
       chapterNumber,
+      intent: options.intent ?? "draft",
       topK: Math.max(limit * 2, 6),
       authoritativeOnly: true,
       includeKeyword: true,
@@ -544,7 +566,7 @@ async function loadUnifiedSemanticCandidates(params: {
       ...(options.rerankConfig !== undefined ? { rerankConfig: options.rerankConfig } : {}),
       ...(options.llmConfig !== undefined ? { llmConfig: options.llmConfig } : {}),
       ...(options.referencePackPath !== undefined ? { referencePackPath: options.referencePackPath } : {}),
-      trustFilterEnabled: novelConfig.trustFilterEnabled,
+      trustFilterEnabled: trustEnabled,
       ...(trustGrades ? { trustGrades } : {}),
       recipe,
       anchors,
@@ -553,6 +575,14 @@ async function loadUnifiedSemanticCandidates(params: {
       recordRetrievalGap(options, "searchResults:semantic", "datasource_error")
       return null
     })
+    for (const gap of dual?.gaps ?? []) {
+      const isBudget = gap.message.includes("budget_exceeded") || gap.collection === "hardInject"
+      recordRetrievalGap(
+        options,
+        `dualTrack:${gap.collection}${gap.message ? `:${gap.message}` : ""}`,
+        isBudget ? "budget_exceeded" : "datasource_error",
+      )
+    }
     if (dual?.usage && dual.usage.truncatedCount > 0) {
       options.buildSession?.recordTruncated(
         "hardInject",
@@ -568,7 +598,11 @@ async function loadUnifiedSemanticCandidates(params: {
         reason: "hard_inject_budget_cap",
       })
     }
-    return { semanticResults: dual ? dual.ranked : [], truncationNotice }
+    return {
+      semanticResults: dual ? dual.ranked : [],
+      truncationNotice,
+      kbReferences: dual?.kbReferences ?? [],
+    }
   }
   const semanticResults = await novelMixedSearch({
     projectPath: pp,
@@ -595,7 +629,7 @@ async function loadUnifiedSemanticCandidates(params: {
     recordRetrievalGap(options, "searchResults:semantic", "datasource_error")
     return []
   })
-  return { semanticResults, truncationNotice: "" }
+  return { semanticResults, truncationNotice: "", kbReferences: [] }
 }
 
 export async function searchRelevantContentUnified(
@@ -629,7 +663,7 @@ export async function searchRelevantContentUnified(
   const canonQuery = task.trim() || entityHints.join(" ")
   const excludeTainted = options.excludeTaintedFromDirectPool !== false
 
-  const [{ semanticResults, truncationNotice: downstreamTruncationNotice }, indexResults, canonHits] = await Promise.all([
+  const [{ semanticResults, truncationNotice: downstreamTruncationNotice, kbReferences }, indexResults, canonHits] = await Promise.all([
     loadUnifiedSemanticCandidates({
       pp,
       task,
@@ -691,7 +725,7 @@ export async function searchRelevantContentUnified(
     excludeTainted,
   )
   const activeCandidates =
-    novelConfig.trustFilterEnabled && trustGrades
+    novelConfig.trustFilterEnabled !== false && trustGrades
       ? dedupedCandidates.filter((c) => {
           if (!isBlockedByTrustGrades(trustGrades, c.path)) return true
           recordRetrievalGap(options, `searchResults:trust:${c.path}`, "datasource_error")
@@ -712,7 +746,7 @@ export async function searchRelevantContentUnified(
     activeCandidates,
   )
 
-  return formatUnifiedContextLines(ordered, canonHits, limit, downstreamTruncationNotice, options)
+  return formatUnifiedContextLines(ordered, canonHits, limit, downstreamTruncationNotice, options, kbReferences)
 }
 
 /**
@@ -956,7 +990,7 @@ export async function loadHardInjectForContextBuild(params: {
       topK: novelConfig.searchTopK > 0 ? novelConfig.searchTopK : 5,
       skipChannelBRanked: true,
       hardInjectCapChars,
-      trustFilterEnabled: novelConfig.trustFilterEnabled,
+      trustFilterEnabled: novelConfig.trustFilterEnabled !== false,
       trustGrades: resolveTrustGrades(novelConfig, options.trustGrades),
       ...(options.embeddingConfig !== undefined ? { embCfg: options.embeddingConfig } : {}),
       ...(options.offlineMode !== undefined ? { offlineMode: options.offlineMode } : {}),

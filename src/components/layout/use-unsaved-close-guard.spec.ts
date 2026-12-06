@@ -14,15 +14,18 @@ import {
   type ClosableWindowHandle,
   type CloseRequestedEventLike,
 } from "./use-unsaved-close-guard"
+import { __resetLifecycleFlushesForTest, registerLifecycleFlush } from "@/lib/lifecycle-flush"
 
 describe("useUnsavedCloseGuard", () => {
   beforeEach(() => {
     clearAllEditorUnsaved()
+    __resetLifecycleFlushesForTest()
   })
 
   afterEach(() => {
     cleanup()
     clearAllEditorUnsaved()
+    __resetLifecycleFlushesForTest()
     vi.restoreAllMocks()
   })
 
@@ -200,5 +203,70 @@ describe("useUnsavedCloseGuard", () => {
     expect(registryHook.current).toBe(true)
     unmount()
     expect(registryHook.current).toBe(false)
+  })
+
+  it("R4-A10 清洁关闭与确认关闭均等待统一生命周期 flush 完成后再放行", async () => {
+    let cleanHandler: ((event: CloseRequestedEventLike) => void | Promise<void>) | null = null
+    const cleanWin: ClosableWindowHandle = {
+      onCloseRequested: vi.fn(async (handler) => {
+        cleanHandler = handler
+        return () => undefined
+      }),
+      close: vi.fn(async () => undefined),
+    }
+
+    let resolveFlush!: () => void
+    const flushOrder: string[] = []
+    registerLifecycleFlush(
+      "test-flush",
+      () =>
+        new Promise<void>((resolve) => {
+          flushOrder.push("flush-start")
+          resolveFlush = () => {
+            flushOrder.push("flush-end")
+            resolve()
+          }
+        }),
+    )
+
+    const { unmount } = renderHook(() =>
+      useUnsavedCloseGuard({
+        hasUnsavedChanges: false,
+        isTauriEnv: () => true,
+        getWindow: () => cleanWin,
+      }),
+    )
+    await act(async () => {
+      await Promise.resolve()
+    })
+    const cleanEvent = { preventDefault: vi.fn() }
+    const closingPromise = cleanHandler!(cleanEvent)
+    expect(cleanEvent.preventDefault).not.toHaveBeenCalled()
+    expect(flushOrder).toEqual(["flush-start"])
+    resolveFlush()
+    await closingPromise
+    expect(flushOrder).toEqual(["flush-start", "flush-end"])
+    unmount()
+
+    flushOrder.length = 0
+    __resetLifecycleFlushesForTest()
+    const failingConfirm = vi.fn().mockRejectedValue(new Error("confirm boom"))
+    const closeSpy = vi.fn(async () => undefined)
+    registerLifecycleFlush("confirm-flush", () => {
+      flushOrder.push("confirm-flush-ran")
+    })
+    const { result } = renderHook(() =>
+      useUnsavedCloseGuard({
+        hasUnsavedChanges: true,
+        isTauriEnv: () => true,
+        getWindow: () => ({ onCloseRequested: async () => () => undefined, close: closeSpy }),
+        onConfirmClose: failingConfirm,
+      }),
+    )
+    await act(async () => {
+      await result.current.confirmClose()
+    })
+    expect(flushOrder).toEqual(["confirm-flush-ran"])
+    expect(closeSpy).not.toHaveBeenCalled()
   })
 })

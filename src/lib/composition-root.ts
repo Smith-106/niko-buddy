@@ -6,6 +6,7 @@ import { useChatStore } from "@/stores/chat-store"
 import { listDirectory, openProject, createDirectory } from "@/commands/fs"
 import { normalizePath, joinPath } from "@/lib/path-utils"
 import { setMetricsFilePath, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics } from "@/lib/llm-client"
+import { registerLifecycleFlush, runLifecycleFlushes } from "@/lib/lifecycle-flush"
 import { getLastProject, saveLastProject, loadLlmConfig, loadAiChatModel, loadDefaultLlmModel, loadLanguage, loadEmbeddingConfig, loadProviderConfigs, loadActivePresetId, loadProxyConfig, loadScheduledImportConfig, loadSourceWatchConfig, loadNovelMode, loadNovelConfig, loadRevisionFeedbackWindowConfig, loadTheme, loadMaxHistoryMessages, saveLlmConfig, saveProviderConfigs, saveActivePresetId, migratePlaintextApiKeys, loadAiWorkflowMode } from "@/lib/project-store"
 import { cleanupStaleProjectsAndConfigs } from "@/lib/project-config-gc"
 import { resolveAiWorkflowMode } from "@/lib/agent/workflow-mode"
@@ -150,14 +151,17 @@ async function runInitializeApp(): Promise<void> {
         console.error("打开上次项目失败:", err)
       }
     }
-    // #34 退出 flush：webview 关闭/刷新时 flush 遥测缓冲 + 90 天清理（非致命）。
+    // #34 退出 flush：webview 关闭/刷新时通过统一协调器 flush 遥测缓冲 + 90 天清理（非致命）。
+    registerLifecycleFlush("composition-root:telemetry", async () => {
+      await Promise.allSettled([
+        Promise.resolve(shutdownAntiAiTelemetrySink()),
+        flushMetrics(),
+        flushContinuityMetrics(),
+      ])
+    })
     if (typeof window !== "undefined" && boundPagehideWindow !== window) {
       boundPagehideWindow = window
-      window.addEventListener("pagehide", () => {
-        void shutdownAntiAiTelemetrySink()
-        void flushMetrics()
-        void flushContinuityMetrics()
-      })
+      window.addEventListener("pagehide", () => runLifecycleFlushes())
     }
     // One-time plaintext→encrypted apiKey migration (re-saves any plaintext values encrypted).
     await migratePlaintextApiKeys()

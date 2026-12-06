@@ -33,6 +33,6 @@ describe("novel-config-defaults", () => {
     expect(DEFAULT_NOVEL_CONFIG.preWriteGateMode).toBe("warn")
     expect(DEFAULT_NOVEL_CONFIG.sceneBreakdownEnabled).toBe(false)
     expect(DEFAULT_NOVEL_CONFIG.stateDeltaBlocksTrackA).toBe(false)
-    expect(DEFAULT_NOVEL_CONFIG.trustFilterEnabled).toBe(false)
+    expect(DEFAULT_NOVEL_CONFIG.trustFilterEnabled).toBe(true)
   })
 })

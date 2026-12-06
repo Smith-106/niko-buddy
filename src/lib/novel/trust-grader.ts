@@ -181,7 +181,8 @@ export function buildTrustGradeMap(kbView: {
 }
 
 /**
- * 按路径（完整归一化键或末端文件名键）查询 trust 档位。
+ * 按路径（完整归一化键、`reference/` 剥离前缀、`collection/name+ext` 或无歧义 basename+ext）查询 trust 档位。
+ * 保留 `reference/` 前缀与扩展名区分，不跨 collection 盲匹配无扩展名同名别名。
  */
 export function lookupTrustGrade(
   trustGrades: Record<string, TrustGrade> | undefined,
@@ -189,13 +190,44 @@ export function lookupTrustGrade(
 ): TrustGrade | undefined {
   if (!trustGrades) return undefined
   const k = trustKeyOfPath(path)
-  if (trustGrades[k] !== undefined) return trustGrades[k]
-  const tail = k.split("/").pop() ?? k
-  if (trustGrades[tail] !== undefined) return trustGrades[tail]
+  if (!k) return undefined
   if (trustGrades[path] !== undefined) return trustGrades[path]
-  for (const [rawKey, grade] of Object.entries(trustGrades)) {
-    const nk = trustKeyOfPath(rawKey)
-    if (nk === k || nk === tail) return grade
+  if (trustGrades[k] !== undefined) return trustGrades[k]
+
+  const entries = Object.entries(trustGrades).map(([rawKey, grade]) => [trustKeyOfPath(rawKey), grade] as const)
+  for (const [nk, grade] of entries) {
+    if (nk === k) return grade
+  }
+
+  const withoutRef = k.startsWith("reference/") ? k.slice("reference/".length) : k
+  if (withoutRef !== k) {
+    if (trustGrades[withoutRef] !== undefined) return trustGrades[withoutRef]
+    for (const [nk, grade] of entries) {
+      if (nk === withoutRef) return grade
+    }
+  }
+
+  const segments = withoutRef.split("/").filter(Boolean)
+  const tail = segments[segments.length - 1] ?? withoutRef
+  if (segments.length >= 2) {
+    const colAndTail = `${segments[segments.length - 2]}/${tail}`
+    if (trustGrades[colAndTail] !== undefined) return trustGrades[colAndTail]
+    for (const [nk, grade] of entries) {
+      if (nk === colAndTail) return grade
+    }
+  }
+
+  const scopedCollections = new Set(
+    entries
+      .filter(([nk]) => nk.includes("/") && nk.endsWith(`/${tail}`))
+      .map(([nk]) => nk.split("/").slice(0, -1).join("/")),
+  )
+  const hasExplicitPrefix = segments.length >= 2
+  const allowUnqualifiedTail = !hasExplicitPrefix || (tail.includes(".") && scopedCollections.size === 0)
+  if (!allowUnqualifiedTail || scopedCollections.size >= 2) return undefined
+  if (trustGrades[tail] !== undefined) return trustGrades[tail]
+  for (const [nk, grade] of entries) {
+    if (!nk.includes("/") && nk === tail) return grade
   }
   return undefined
 }

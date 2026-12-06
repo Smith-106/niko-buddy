@@ -1,4 +1,4 @@
-import { useRef, useState, type RefObject } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import i18n from "@/i18n";
@@ -433,6 +433,12 @@ function useStorySimulationRefs(): StorySimulationRefs {
   const degradedRef = useRef(false);
   const resumeSnapshotRef = useRef<ResumeSnapshotBundle | null>(null);
   const phaseBaseProgressRef = useRef(0);
+  useEffect(() => {
+    return () => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+    };
+  }, []);
   return {
     lastAgentsRef,
     lastSimulationStateRef,

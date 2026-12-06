@@ -236,3 +236,88 @@ describe("ISS-20260709-020 LLM metrics — collectLLMMetric + flushMetrics", () 
     expect(getMetricsTraceId()).toBe("")
   })
 })
+
+describe("R4-A10 JSONL active-line cache & Windows path lock key", () => {
+  beforeEach(() => {
+    setMetricsFilePath("")
+    setContinuityMetricsFilePath("")
+    __clearMetricsBufferForTest()
+    __clearContinuityMetricsBufferForTest()
+  })
+
+  afterEach(() => {
+    vi.doUnmock("@/commands/fs")
+    vi.restoreAllMocks()
+  })
+
+  it("sequential flushes reuse active-line cache without re-reading; setMetricsFilePath invalidates even same path", async () => {
+    const readFileMock = vi.fn().mockResolvedValue('{"ts":"0","model":"m0","provider":"p","durationMs":1,"success":true}\n')
+    const writeFileAtomicMock = vi.fn().mockResolvedValue(undefined)
+    vi.doMock("@/commands/fs", () => ({
+      readFile: readFileMock,
+      writeFileAtomic: writeFileAtomicMock,
+      createDirectory: vi.fn().mockResolvedValue(undefined),
+      listDirectory: vi.fn().mockResolvedValue([]),
+      deleteFile: vi.fn().mockResolvedValue(undefined),
+    }))
+
+    setMetricsFilePath("/project/.novel/cache-test.jsonl")
+    collectLLMMetric({ ts: "1", model: "m1", provider: "p", durationMs: 10, success: true })
+    expect(await flushMetrics()).toBe(1)
+    expect(readFileMock).toHaveBeenCalledTimes(1)
+
+    collectLLMMetric({ ts: "2", model: "m2", provider: "p", durationMs: 20, success: true })
+    expect(await flushMetrics()).toBe(1)
+    expect(readFileMock).toHaveBeenCalledTimes(1)
+    const [, secondContents] = writeFileAtomicMock.mock.calls[1]
+    expect(String(secondContents).trim().split("\n")).toHaveLength(3)
+
+    // 同路径重新绑定也必须清空内存缓存，防外部篡改/测试复用陈旧行缓存
+    setMetricsFilePath("/project/.novel/cache-test.jsonl")
+    collectLLMMetric({ ts: "3", model: "m3", provider: "p", durationMs: 30, success: true })
+    expect(await flushMetrics()).toBe(1)
+    expect(readFileMock).toHaveBeenCalledTimes(2)
+  })
+
+  it("normalizes Windows drive/slash lock & cache keys across casing variants", async () => {
+    let readCall = 0
+    let resolveFirstRead!: (val: string) => void
+    const readFileMock = vi.fn().mockImplementation(() => {
+      readCall += 1
+      return new Promise<string>((resolve) => {
+        resolveFirstRead = resolve
+      })
+    })
+    const writeFileAtomicMock = vi.fn().mockResolvedValue(undefined)
+    vi.doMock("@/commands/fs", () => ({
+      readFile: readFileMock,
+      writeFileAtomic: writeFileAtomicMock,
+      createDirectory: vi.fn().mockResolvedValue(undefined),
+      listDirectory: vi.fn().mockResolvedValue([]),
+      deleteFile: vi.fn().mockResolvedValue(undefined),
+    }))
+
+    setMetricsFilePath("C:\\Work\\Metrics.jsonl")
+    setContinuityMetricsFilePath("c:/work/metrics.jsonl")
+    collectLLMMetric({ ts: "1", model: "win-1", provider: "p", durationMs: 11, success: true })
+    const p1 = flushMetrics()
+    await vi.waitFor(() => expect(readCall).toBe(1))
+
+    collectContinuityMetric({
+      execution_ms: 99, critical_count: 0, high_count: 0, warning_count: 0, data_gap_count: 0,
+      overrides_hit: 0, short_circuit_hits: 0, engine_error_count: 0, gate: "quality", timestamp: "t",
+    })
+    const p2 = flushContinuityMetrics()
+    await Promise.resolve()
+    // 大小写/斜杠归一化到同一锁键，第二个 flush 排队等待且不提前读盘
+    expect(readCall).toBe(1)
+
+    resolveFirstRead("")
+    expect(await p1).toBe(1)
+    expect(await p2).toBe(1)
+    expect(readCall).toBe(1)
+    expect(writeFileAtomicMock).toHaveBeenCalledTimes(2)
+    expect(String(writeFileAtomicMock.mock.calls[1][1])).toContain("win-1")
+    expect(String(writeFileAtomicMock.mock.calls[1][1])).toContain('"execution_ms":99')
+  })
+})

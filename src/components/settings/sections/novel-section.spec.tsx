@@ -496,22 +496,22 @@ describe("NovelSection", () => {
     expect(mocks.saveNovelConfig).toHaveBeenCalled()
   })
 
-  // DEC-02: trustFilterEnabled 从只读徽章改为真实开关；写入经 persistNovelConfigPatch（逐键 patch 落盘）。
-  it("DEC-02 trustFilterEnabled 开关：默认关，点击写入 trustFilterEnabled=true 并落盘", async () => {
+  // DEC-02 / W15 (R4-A02): trustFilterEnabled 默认开启；点击先写 false，再点写 true 并落盘。
+  it("DEC-02 trustFilterEnabled 开关：默认开（fail-closed），点击写入 trustFilterEnabled=false 并落盘", async () => {
     const { rerender } = renderSection()
     const btn = toggleButtonFor("novel.settings.trustFilterEnabled")
-    expect(btn.getAttribute("aria-checked")).toBe("false")
+    expect(btn.getAttribute("aria-checked")).toBe("true")
     fireEvent.click(btn)
-    await waitFor(() => expect(currentDraft.novelConfig.trustFilterEnabled).toBe(true))
-    expect(mocks.wikiState.setNovelConfig).toHaveBeenCalledWith({ trustFilterEnabled: true })
+    await waitFor(() => expect(currentDraft.novelConfig.trustFilterEnabled).toBe(false))
+    expect(mocks.wikiState.setNovelConfig).toHaveBeenCalledWith({ trustFilterEnabled: false })
     expect(mocks.saveNovelConfig).toHaveBeenCalledWith(currentDraft.novelConfig, "p1", "/p1", { strictFileWrite: true })
 
     rerender()
-    const onBtn = toggleButtonFor("novel.settings.trustFilterEnabled")
-    expect(onBtn.getAttribute("aria-checked")).toBe("true")
-    fireEvent.click(onBtn)
-    await waitFor(() => expect(currentDraft.novelConfig.trustFilterEnabled).toBe(false))
-    expect(mocks.wikiState.setNovelConfig).toHaveBeenLastCalledWith({ trustFilterEnabled: false })
+    const offBtn = toggleButtonFor("novel.settings.trustFilterEnabled")
+    expect(offBtn.getAttribute("aria-checked")).toBe("false")
+    fireEvent.click(offBtn)
+    await waitFor(() => expect(currentDraft.novelConfig.trustFilterEnabled).toBe(true))
+    expect(mocks.wikiState.setNovelConfig).toHaveBeenLastCalledWith({ trustFilterEnabled: true })
   })
 
   // TASK-004（G2 / F22）：三个「有活消费点却完全无控件」的字段补上控件；默认值全部不变。

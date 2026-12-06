@@ -231,14 +231,11 @@ pub async fn canon_facts_known_by_impl(
         valid_at_chapter: at_chapter,
         include_invalidated,
         include_txn_retracted: Some(false),
+        offset,
+        limit,
         ..Default::default()
     };
-    // 全量收集（filter 不含 limit），据此计算 total，再在内存做 offset/limit 截取。
-    let all = store.query_edges(&filter).await?;
-    let total = all.len();
-    let offset = offset.unwrap_or(0);
-    let limit = limit.unwrap_or(usize::MAX);
-    let edges = all.into_iter().skip(offset).take(limit).collect();
+    let (edges, total) = store.query_edges_paged(&filter).await?;
     Ok(CanonFactsKnownByResponse {
         edges,
         total,

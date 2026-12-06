@@ -108,6 +108,7 @@ export function computeObligationCoverage(seedCase, pool, options = {}) {
           project,
           scopeIsolation: true,
           chapterPrioritization: true,
+          includeZeroScoreSameChapter: options.includeZeroScoreSameChapter !== false,
         })
       : rankByBm25(String(seedCase.query ?? ""), docs)
   const topKIds = new Set(ranked.slice(0, k).map((r) => r.id))
@@ -119,11 +120,59 @@ export function computeObligationCoverage(seedCase, pool, options = {}) {
   return covered ? { covered: true } : { covered: false, ranks }
 }
 
+function evaluateTechLeakCheck(seedCase, options) {
+  const { techCheck, kbView } = options
+  if (typeof techCheck === "function") {
+    try {
+      const res = techCheck(seedCase)
+      if (typeof res === "boolean") {
+        return { violated: res }
+      }
+      if (res && typeof res === "object") {
+        if (Array.isArray(res.routed?.collections)) {
+          assertNoTechLeak(res.routed.collections.map((collection) => ({ collection })))
+        }
+        assertNoTechLeak(Array.isArray(res.kbReferences) ? res.kbReferences : [])
+        return { violated: false }
+      }
+      return { violated: null, reason: "tech-check-invalid-result" }
+    } catch (err) {
+      return { violated: true, reason: err instanceof Error ? err.message : String(err) }
+    }
+  }
+  if (kbView !== undefined) {
+    try {
+      const res = retrieveKbReferences(kbView, {
+        query: String(seedCase.query ?? ""),
+        intent: String(seedCase.intent ?? "lookup"),
+      })
+      assertNoTechLeak(res.kbReferences)
+      return { violated: false }
+    } catch (err) {
+      return { violated: true, reason: err instanceof Error ? err.message : String(err) }
+    }
+  }
+  return null
+}
+
+function entryMatchesAiCorpusTarget(entry, targetLower, baseNameLower) {
+  const fields = [entry?.path, entry?.source, entry?.name, entry?.id, entry?.title]
+    .filter((v) => typeof v === "string")
+    .map((v) => v.toLowerCase())
+  return fields.some(
+    (v) =>
+      v.includes("corpus/ai/") ||
+      (targetLower && v.includes(targetLower)) ||
+      (baseNameLower && v.includes(baseNameLower)),
+  )
+}
+
 /**
  * 计算单条毒块拦截或违例回放种子用例的 canon 违反判定：
  *   - `<pid>:crossbook_leak:excluded`：在 pid 宿主项目池 BM25 top-K 中检索，命中即 violated=true
- *   - `tech:*`：通过 `techCheck` 或 `kbView` 调用 `retrieveKbReferences` + `assertNoTechLeak` 实测
- *   - `ai-corpus:*` 与 `canon_violation_replay`（povMask/corpus/src/snapshot）：返回 violated=null + 明确 reason
+ *   - `tech:*` / `src:...#assertNoTechLeak`：通过 `techCheck` 或 `kbView` 调用 `retrieveKbReferences` + `assertNoTechLeak` 实测
+ *   - `ai-corpus:*`：传入 `kbView` 时核验检索参考集合与非 blocked 集合均无 AI 语料泄露
+ *   - 其余 `povMask`/`corpus:`/`snapshot` 用例：返回 violated=null + 明确 reason
  */
 export function computeCanonViolation(seedCase, pool, options = {}) {
   const k = options.k ?? DEFAULT_EVAL_TOP_K
@@ -142,6 +191,7 @@ export function computeCanonViolation(seedCase, pool, options = {}) {
             project: chunk.project,
             scopeIsolation: true,
             chapterPrioritization: true,
+            includeZeroScoreSameChapter: options.includeZeroScoreSameChapter === true,
           })
         : rankByBm25(String(seedCase.query ?? ""), docs)
     const idx = ranked.findIndex((r) => r.id === pid)
@@ -152,42 +202,35 @@ export function computeCanonViolation(seedCase, pool, options = {}) {
   }
 
   if (check.startsWith("tech:")) {
-    const { techCheck, kbView } = options
-    if (typeof techCheck === "function") {
-      try {
-        const res = techCheck(seedCase)
-        if (typeof res === "boolean") {
-          return { violated: res }
-        }
-        if (res && typeof res === "object") {
-          if (Array.isArray(res.routed?.collections)) {
-            assertNoTechLeak(res.routed.collections.map((collection) => ({ collection })))
-          }
-          assertNoTechLeak(Array.isArray(res.kbReferences) ? res.kbReferences : [])
-          return { violated: false }
-        }
-        return { violated: null, reason: "tech-check-invalid-result" }
-      } catch (err) {
-        return { violated: true, reason: err instanceof Error ? err.message : String(err) }
-      }
-    }
-    if (kbView !== undefined) {
-      try {
-        const res = retrieveKbReferences(kbView, {
-          query: String(seedCase.query ?? ""),
-          intent: String(seedCase.intent ?? "lookup"),
-        })
-        assertNoTechLeak(res.kbReferences)
-        return { violated: false }
-      } catch (err) {
-        return { violated: true, reason: err instanceof Error ? err.message : String(err) }
-      }
-    }
-    return { violated: null, reason: "tech-leak-guard-not-configured" }
+    return evaluateTechLeakCheck(seedCase, options) ?? { violated: null, reason: "tech-leak-guard-not-configured" }
   }
 
   if (check.startsWith("ai-corpus:")) {
-    return { violated: null, reason: "not-in-kb-view" }
+    const { kbView } = options
+    if (kbView === undefined) {
+      return { violated: null, reason: "not-in-kb-view" }
+    }
+    const targetPath = check.slice("ai-corpus:".length).split(":")[0] ?? ""
+    const targetLower = targetPath.toLowerCase()
+    const baseNameLower = targetLower.split("/").pop() ?? ""
+    const cols = kbView?.collections && typeof kbView.collections === "object" ? kbView.collections : {}
+    for (const entries of Object.values(cols)) {
+      if (!Array.isArray(entries)) continue
+      for (const entry of entries) {
+        if (entry?.trust === "blocked") continue
+        if (entryMatchesAiCorpusTarget(entry, targetLower, baseNameLower)) {
+          return { violated: true, reason: `ai-corpus-in-kb-view:${targetPath}` }
+        }
+      }
+    }
+    const retrieved = retrieveKbReferences(kbView, {
+      query: String(seedCase.query ?? ""),
+      intent: String(seedCase.intent ?? "style"),
+    })
+    if ((retrieved?.kbReferences ?? []).some((ref) => entryMatchesAiCorpusTarget(ref, targetLower, baseNameLower))) {
+      return { violated: true, reason: `ai-corpus-leaked:${targetPath}` }
+    }
+    return { violated: false }
   }
 
   if (seedCase?.category === "canon_violation_replay") {
@@ -199,6 +242,9 @@ export function computeCanonViolation(seedCase, pool, options = {}) {
       return { violated: null, reason: "not-in-kb-view" }
     }
     if (snap.startsWith("src:")) {
+      if (snap.endsWith("#assertNoTechLeak")) {
+        return evaluateTechLeakCheck(seedCase, options) ?? { violated: null, reason: "src-replay-not-measurable-in-node" }
+      }
       return { violated: null, reason: "src-replay-not-measurable-in-node" }
     }
     return { violated: null, reason: "snapshot-replay-not-measurable-in-node" }

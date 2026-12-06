@@ -206,12 +206,14 @@ export function rankScopedCanonDocs(
     project?: string
     scopeIsolation?: boolean
     chapterPrioritization?: boolean
+    includeZeroScoreSameChapter?: boolean
     k1?: number
     b?: number
   } = {},
 ): RankedDoc[] {
   const scopeIsolation = opts.scopeIsolation !== false
   const chapterPrioritization = opts.chapterPrioritization !== false
+  const includeZeroScoreSameChapter = opts.includeZeroScoreSameChapter === true
   const inScope =
     scopeIsolation && opts.project
       ? docs.filter((d) => isSubjectInProjectScope(d.subject, opts.project))
@@ -225,7 +227,8 @@ export function rankScopedCanonDocs(
   const prioritized: RankedDoc[] = []
   const rest: RankedDoc[] = []
   for (const r of ranked) {
-    if (parseSubjectTrailingChapter(subjectById.get(r.id)) === chapterHint) {
+    const sameChapter = parseSubjectTrailingChapter(subjectById.get(r.id)) === chapterHint
+    if (sameChapter && (includeZeroScoreSameChapter || r.score > 0)) {
       prioritized.push(r)
     } else {
       rest.push(r)

@@ -73,6 +73,95 @@ function autoResizeTextarea(el: HTMLTextAreaElement | null): void {
   }
 }
 
+function focusWritingTextareaAtEnd(
+  el: HTMLTextAreaElement | null,
+  previousBodyLength: number,
+  nextBodyLength: number,
+): void {
+  if (!el) return
+  const shouldMoveCaretToEnd =
+    document.activeElement !== el || (previousBodyLength === 0 && nextBodyLength > 0)
+  el.focus()
+  if (shouldMoveCaretToEnd) {
+    const caret = el.value.length
+    el.setSelectionRange(caret, caret)
+  }
+}
+
+function scrollWritingTextareaToRange(
+  textarea: HTMLTextAreaElement,
+  value: string,
+  start: number,
+  end: number,
+  refreshSelection: () => void,
+  onHighlightHandled?: () => void,
+): void {
+  textarea.focus()
+  textarea.setSelectionRange(start, end)
+  const lineHeight = Number.parseFloat(window.getComputedStyle(textarea).lineHeight || "32") || 32
+  const scrollTop = Math.max(
+    0,
+    value.slice(0, start).split("\n").length * lineHeight - textarea.clientHeight / 3,
+  )
+  textarea.scrollTop = scrollTop
+  refreshSelection()
+  onHighlightHandled?.()
+}
+
+function useWritingTextareaDeferredTasks() {
+  const rafs = useRef<{ autoFocus: number | null; highlight: number | null; enter: number | null }>({
+    autoFocus: null,
+    highlight: null,
+    enter: null,
+  })
+  const blurTimerRef = useRef<number | null>(null)
+
+  const cancelRafKey = useCallback((key: "autoFocus" | "highlight" | "enter") => {
+    const id = rafs.current[key]
+    if (id !== null) {
+      cancelAnimationFrame(id)
+      rafs.current[key] = null
+    }
+  }, [])
+
+  const scheduleRaf = useCallback(
+    (key: "autoFocus" | "highlight" | "enter", task: () => void) => {
+      cancelRafKey(key)
+      rafs.current[key] = requestAnimationFrame(() => {
+        rafs.current[key] = null
+        task()
+      })
+      return () => cancelRafKey(key)
+    },
+    [cancelRafKey],
+  )
+
+  const scheduleBlurClear = useCallback((task: () => void) => {
+    if (blurTimerRef.current !== null) {
+      window.clearTimeout(blurTimerRef.current)
+      blurTimerRef.current = null
+    }
+    blurTimerRef.current = window.setTimeout(() => {
+      blurTimerRef.current = null
+      task()
+    }, 0)
+  }, [])
+
+  useEffect(() => {
+    return () => {
+      cancelRafKey("autoFocus")
+      cancelRafKey("highlight")
+      cancelRafKey("enter")
+      if (blurTimerRef.current !== null) {
+        window.clearTimeout(blurTimerRef.current)
+        blurTimerRef.current = null
+      }
+    }
+  }, [cancelRafKey])
+
+  return { scheduleRaf, scheduleBlurClear }
+}
+
 function WritingTextarea({
   content,
   onSave,
@@ -96,6 +185,7 @@ function WritingTextarea({
   valueRef.current = value
   const [selection, setSelection] = useState<ChapterBodySelection | null>(null)
   const [toolbarPosition, setToolbarPosition] = useState<FloatingToolbarPosition | null>(null)
+  const { scheduleRaf, scheduleBlurClear } = useWritingTextareaDeferredTasks()
 
   useEffect(() => {
     const { heading: h, body: b } = splitChapterHeading(content)
@@ -116,17 +206,10 @@ function WritingTextarea({
     setToolbarPosition(null)
     /* v8 ignore next */
     if (!autoFocus) return
-    requestAnimationFrame(() => {
-      const el = textareaRef.current
-      if (!el) return
-      const shouldMoveCaretToEnd = document.activeElement !== el || (previousBody.length === 0 && b.length > 0)
-      el.focus()
-      if (shouldMoveCaretToEnd) {
-        const caret = el.value.length
-        el.setSelectionRange(caret, caret)
-      }
+    return scheduleRaf("autoFocus", () => {
+      focusWritingTextareaAtEnd(textareaRef.current, previousBody.length, b.length)
     })
-  }, [content, autoFocus])
+  }, [content, autoFocus, scheduleRaf])
 
   const rebuild = useCallback((h: string, b: string) => {
     onSave(h ? `# ${h}\n\n${b}` : b)
@@ -220,16 +303,10 @@ function WritingTextarea({
       return
     }
     const end = start + target.length
-    requestAnimationFrame(() => {
-      textarea.focus()
-      textarea.setSelectionRange(start, end)
-      const lineHeight = Number.parseFloat(window.getComputedStyle(textarea).lineHeight || "32") || 32
-      const scrollTop = Math.max(0, value.slice(0, start).split("\n").length * lineHeight - textarea.clientHeight / 3)
-      textarea.scrollTop = scrollTop
-      refreshSelection()
-      onHighlightHandled?.()
+    return scheduleRaf("highlight", () => {
+      scrollWritingTextareaToRange(textarea, value, start, end, refreshSelection, onHighlightHandled)
     })
-  }, [highlightRequest, onHighlightHandled, refreshSelection, value])
+  }, [highlightRequest, onHighlightHandled, refreshSelection, scheduleRaf, value])
 
   useEffect(() => {
     if (!selection || !onSelectionAction) return
@@ -311,14 +388,14 @@ function WritingTextarea({
         onMouseUp={refreshSelection}
         onKeyUp={refreshSelection}
         onBlur={() => {
-          window.setTimeout(() => {
+          scheduleBlurClear(() => {
             const active = document.activeElement
             if (active instanceof HTMLElement && active.closest("[data-selection-toolbar='true']")) {
               return
             }
             setSelection(null)
             setToolbarPosition(null)
-          }, 0)
+          })
         }}
         onKeyDown={(e) => {
           // Don't treat the Enter that commits an IME candidate as a newline —
@@ -334,7 +411,8 @@ function WritingTextarea({
           setValue(next)
           markDirty()
           rebuild(heading, next)
-          requestAnimationFrame(() => {
+          scheduleRaf("enter", () => {
+            if (!textareaRef.current) return
             const caret = start + 3
             target.selectionStart = caret
             target.selectionEnd = caret

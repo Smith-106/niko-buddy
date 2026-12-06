@@ -304,6 +304,7 @@ vi.mock("./reference-pack-default", async (importOriginal) => {
 vi.mock("./search-adapter", () => ({
   isAuthoritativeGenerationPath: hoisted.isAuthoritativeGenerationPath,
   isHistoricalProjectionSnippet: hoisted.isHistoricalProjectionSnippet,
+  kbRoutingView: { builtFrom: "mock", collectionCounts: {}, routing: { agent: {} }, collections: {} },
   novelMixedSearch: hoisted.novelMixedSearch,
   // retrieveDualTrack 真实现在单测 fs 桩下不可用（与既有行为一致：调用即抛 →
   // context-engine 内层 catch 降级 null）。缺省保持抛错以字节级守恒既有用例；

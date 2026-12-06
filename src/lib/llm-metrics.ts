@@ -46,11 +46,32 @@ export interface LlmMetric {
   cache?: LlmCacheDiagnostics
 }
 
+const MAX_RETAINED_BUFFER_SIZE = 2000
+
+function normalizeFlushLockKey(filePath: string): string {
+  const slashNormalized = filePath.replace(/\\/g, "/")
+  if (/^[a-zA-Z]:(\/|$)/.test(slashNormalized) || slashNormalized.startsWith("//")) {
+    return slashNormalized.toLowerCase()
+  }
+  return slashNormalized
+}
+
+const cachedActiveLines = new Map<string, string[]>()
+
+function invalidateActiveLinesCache(...paths: string[]): void {
+  for (const path of paths) {
+    if (path) {
+      cachedActiveLines.delete(normalizeFlushLockKey(path))
+    }
+  }
+}
+
 let metricsFilePath = ""
 let metricsTraceId = ""
 const metricsBuffer: LlmMetric[] = []
 
 export function setMetricsFilePath(path: string): void {
+  invalidateActiveLinesCache(metricsFilePath, path)
   metricsFilePath = path
 }
 
@@ -72,6 +93,7 @@ export function collectLLMMetric(metric: LlmMetric): void {
 
 export function __clearMetricsBufferForTest(): void {
   metricsBuffer.length = 0
+  invalidateActiveLinesCache(metricsFilePath)
 }
 
 /** 测试用：读取当前未落盘的 metric 缓冲（镜像 __clearMetricsBufferForTest）。 */
@@ -96,23 +118,29 @@ async function doFlushJsonlBuffer<T>(
   logPrefix: string,
 ): Promise<number> {
   if (!filePath || buffer.length === 0) return 0
+  const key = normalizeFlushLockKey(filePath)
   const toFlush = buffer.splice(0, buffer.length)
   try {
     const fs = await import("@/commands/fs")
     const { splitJsonlLines, writeJsonlWithRotation } = await import("@/lib/novel/jsonl-rotation")
-    let existing = ""
-    try {
-      existing = await fs.readFile(filePath)
-    } catch {
-      existing = ""
+    let baseLines = cachedActiveLines.get(key)
+    if (baseLines === undefined) {
+      let existing = ""
+      try {
+        existing = await fs.readFile(filePath)
+      } catch {
+        existing = ""
+      }
+      baseLines = splitJsonlLines(existing)
     }
+    const nextLines = [...baseLines, ...toFlush.map((m) => JSON.stringify(m))]
     const { archiveDir, stem } = resolveJsonlRotationTarget(filePath)
     // 与旧行为一致：非轮转路径不提前建目录，避免测试 mock 缺少 createDirectory 时报错
-    await writeJsonlWithRotation({
+    const result = await writeJsonlWithRotation({
       filePath,
       archiveDir,
       stem,
-      lines: [...splitJsonlLines(existing), ...toFlush.map((m) => JSON.stringify(m))],
+      lines: nextLines,
       ensureActiveDir: false,
       deps: {
         writeFileAtomic: (p, c) => fs.writeFileAtomic(p, c),
@@ -121,10 +149,22 @@ async function doFlushJsonlBuffer<T>(
         deleteFile: (p) => fs.deleteFile(p),
       },
     })
+    const retainedLines = result.rotated
+      ? (result.retainedCount > 0 ? nextLines.slice(-result.retainedCount) : [])
+      : nextLines
+    cachedActiveLines.set(key, retainedLines)
     return toFlush.length
   } catch (e) {
+    cachedActiveLines.delete(key)
     console.error(logPrefix, toErrorMessage(e))
-    if (buffer.length < 1000) buffer.unshift(...toFlush)
+    const combined = [...toFlush, ...buffer]
+    let retained = combined
+    if (combined.length > MAX_RETAINED_BUFFER_SIZE) {
+      const dropped = combined.length - MAX_RETAINED_BUFFER_SIZE
+      retained = combined.slice(-MAX_RETAINED_BUFFER_SIZE)
+      console.warn(`${logPrefix} buffer overflow, dropped oldest ${dropped} entries`)
+    }
+    buffer.splice(0, buffer.length, ...retained)
     return 0
   }
 }
@@ -135,7 +175,7 @@ async function flushJsonlBuffer<T>(
   logPrefix: string,
 ): Promise<number> {
   if (!filePath || buffer.length === 0) return 0
-  const key = filePath.replace(/\\/g, "/")
+  const key = normalizeFlushLockKey(filePath)
   const prev = inFlightFlushes.get(key)
   const run = prev
     ? prev.then(() => doFlushJsonlBuffer(filePath, buffer, logPrefix))
@@ -175,11 +215,13 @@ let continuityMetricsFilePath = ""
 const continuityMetricBuffer: ContinuityMetric[] = []
 
 export function setContinuityMetricsFilePath(path: string): void {
+  invalidateActiveLinesCache(continuityMetricsFilePath, path)
   continuityMetricsFilePath = path
 }
 
 export function __clearContinuityMetricsBufferForTest(): void {
   continuityMetricBuffer.length = 0
+  invalidateActiveLinesCache(continuityMetricsFilePath)
 }
 
 export function collectContinuityMetric(metric: ContinuityMetric): void {

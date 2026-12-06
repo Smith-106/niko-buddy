@@ -106,7 +106,7 @@ function DiscardedWritingConfigNoticeBanner(): React.ReactElement | null {
   )
 }
 
-/** E-06 治理与 Agent / MCP 自主编排开关组（均为默认关闭的显式 opt-in 开关）。 */
+/** E-06 治理与 Agent / MCP 自主编排开关组（trustFilterEnabled 默认开启，Agent/MCP 为显式 opt-in）。 */
 function NovelOrchestrationSwitches({
   draft,
   updateNovelConfig,
@@ -122,13 +122,12 @@ function NovelOrchestrationSwitches({
           <h4 className="text-sm font-medium">{t("novel.settings.governanceSection")}</h4>
           <NovelSettingTooltip tipKey="governanceSectionHint" />
         </div>
-        {/* DEC-02: trustFilterEnabled 已接线（context-engine → search-adapter），改为真实开关；
-            写入经 updateNovelConfig → persistNovelConfigPatch（逐键回滚），与其它开关同一条持久化路径。 */}
+        {/* DEC-02 / W15 (R4-A02): trustFilterEnabled 读取语义为 ?? true，控件与 autoPlanningEnabled 一致用 !== false 判开。 */}
         <NovelSwitchRow
           label={t("novel.settings.trustFilterEnabled")}
           tipKey="trustFilterEnabledHint"
-          checked={draft.novelConfig.trustFilterEnabled === true}
-          onChange={() => updateNovelConfig({ trustFilterEnabled: !(draft.novelConfig.trustFilterEnabled === true) })}
+          checked={draft.novelConfig.trustFilterEnabled !== false}
+          onChange={() => updateNovelConfig({ trustFilterEnabled: !(draft.novelConfig.trustFilterEnabled !== false) })}
         />
       </div>
       <div className="space-y-2 rounded-md border p-3">

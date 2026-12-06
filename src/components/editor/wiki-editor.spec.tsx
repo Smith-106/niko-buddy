@@ -784,4 +784,38 @@ describe("WikiEditor", () => {
     unmount()
     expect(hasRegisteredUnsavedEdits()).toBe(false)
   })
+
+  it("R4-A10 WritingTextarea 卸载时取消未触发的 rAF 与 onBlur 延迟定时器", () => {
+    const queuedRafs = new Map<number, FrameRequestCallback>()
+    let rafSeq = 100
+    const rafSpy = vi.spyOn(window, "requestAnimationFrame").mockImplementation((cb) => {
+      const id = ++rafSeq
+      queuedRafs.set(id, cb)
+      return id
+    })
+    const cancelRafSpy = vi.spyOn(window, "cancelAnimationFrame").mockImplementation((id) => {
+      queuedRafs.delete(id)
+    })
+    const clearTimeoutSpy = vi.spyOn(window, "clearTimeout")
+
+    try {
+      const { container, unmount } = render(
+        <WikiEditor content={"# 第1章\n\n初始正文"} onSave={() => {}} immersiveWriting />,
+      )
+      const textarea = queryTextarea(container)
+      fireEvent.keyDown(textarea, { key: "Enter" })
+      fireEvent.blur(textarea)
+      expect(rafSpy).toHaveBeenCalled()
+      expect(queuedRafs.size).toBeGreaterThan(0)
+
+      unmount()
+      expect(cancelRafSpy).toHaveBeenCalled()
+      expect(clearTimeoutSpy).toHaveBeenCalled()
+      expect(queuedRafs.size).toBe(0)
+    } finally {
+      rafSpy.mockRestore()
+      cancelRafSpy.mockRestore()
+      clearTimeoutSpy.mockRestore()
+    }
+  })
 })

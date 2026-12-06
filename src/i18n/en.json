@@ -2861,7 +2861,7 @@
       "governanceSection": "Governance pipeline (E-06)",
       "governanceSectionHint": "These governance switches are wired in config and in the retrieval path; flipping defaults requires the calibration/wiring evidence gate in docs/kb-flag-promotion-flow.md.",
       "trustFilterEnabled": "Trust-grade filter",
-      "trustFilterEnabledHint": "Wired, off by default. When on, blocked entries are excluded from retrieval (GOV-TRUST-05) and never enter the retrieval results.",
+      "trustFilterEnabledHint": "Wired, on by default. When on, blocked entries are excluded from retrieval (GOV-TRUST-05) and never enter the retrieval results.",
       "orchestrationSection": "Autonomous orchestration & external tools",
       "enableMultiAgentOutline": "Multi-agent outline orchestration",
       "enableMultiAgentOutlineHint": "Off by default. When enabled, the autonomous incubator uses multi-agent orchestration for macro outlines and volume plans, falling back to single-agent mode on non-abort errors.",

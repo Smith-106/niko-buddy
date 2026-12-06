@@ -3,6 +3,7 @@
 
 import { useCallback, useEffect, useId, useRef, useState, useSyncExternalStore } from "react"
 import { isTauri } from "@/lib/platform"
+import { runLifecycleFlushes } from "@/lib/lifecycle-flush"
 
 export interface CloseRequestedEventLike {
   preventDefault: () => void
@@ -188,8 +189,11 @@ export function useUnsavedCloseGuard({
 
     void resolveCurrentWindow(getWindowRef.current)
       .then((win) =>
-        win.onCloseRequested((event) => {
-          if (allowCloseRef.current || !hasUnsavedRef.current) return
+        win.onCloseRequested(async (event) => {
+          if (allowCloseRef.current || !hasUnsavedRef.current) {
+            await runLifecycleFlushes()
+            return
+          }
           event.preventDefault()
           setCloseConfirmOpen(true)
         }),
@@ -215,7 +219,13 @@ export function useUnsavedCloseGuard({
     allowCloseRef.current = true
     setCloseConfirmOpen(false)
     try {
-      await onConfirmCloseRef.current?.()
+      const [confirmResult] = await Promise.allSettled([
+        Promise.resolve().then(() => onConfirmCloseRef.current?.()),
+        runLifecycleFlushes(),
+      ])
+      if (confirmResult.status === "rejected") {
+        throw confirmResult.reason
+      }
       const runningInTauri = isTauriEnvRef.current ? isTauriEnvRef.current() : isTauri()
       if (runningInTauri || getWindowRef.current) {
         const win = await resolveCurrentWindow(getWindowRef.current)

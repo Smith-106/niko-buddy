@@ -253,6 +253,7 @@ export async function probeRetrievalAdapter(options = {}) {
       available: true,
       reason: null,
       mode: "kb-routing-pure",
+      kbView: kbRoutingView,
       retrieve: (req) =>
         mod.retrieveKbReferences(kbRoutingView, {
           query: req.query,
@@ -418,6 +419,8 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
   const failedRanks = []
   let retrievedCount = 0
   let retrievalErrorCount = 0
+  let strictLexicalCovered = 0
+  let strictLexicalMeasured = 0
   for (const c of seedSet.cases) {
     const probe = await shadow.runOne(c)
     const retrievalStatus =
@@ -441,6 +444,17 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
           k: DEFAULT_EVAL_TOP_K,
           scopedChannelA: !args.raw,
         })
+        if (!args.raw) {
+          const strictCov = computeObligationCoverage(c, canonPool, {
+            k: DEFAULT_EVAL_TOP_K,
+            scopedChannelA: true,
+            includeZeroScoreSameChapter: false,
+          })
+          if (typeof strictCov.covered === "boolean") {
+            strictLexicalMeasured += 1
+            if (strictCov.covered) strictLexicalCovered += 1
+          }
+        }
         obligationCovered = covRes.covered
         if (covRes.covered === null) {
           unmeasuredReason = covRes.reason ?? "unmeasured"
@@ -455,6 +469,7 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
         const vioRes = computeCanonViolation(c, canonPool, {
           k: DEFAULT_EVAL_TOP_K,
           scopedChannelA: !args.raw,
+          ...(adapter.kbView !== undefined ? { kbView: adapter.kbView } : {}),
           techCheck: () =>
             probe.result ??
             adapter.retrieve?.({
@@ -537,12 +552,22 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
     }
   }
 
+  const lexicalOnlyChapterBoostCoverage =
+    !args.raw && strictLexicalMeasured > 0
+      ? Number((strictLexicalCovered / strictLexicalMeasured).toFixed(4))
+      : null
+
   const trapInterception = {}
   for (const t of GOV_TRAPS) {
-    const tagged = seedSet.cases.filter((c) => c.category === "canon_violation_replay" && c.caseId.includes(t))
+    const tagged = perCase.filter((c) => c.category === "canon_violation_replay" && c.caseId.includes(t))
     if (tagged.length > 0) {
-      trapInterception[t] =
-        seedSet.status === "ready" && adapter.available ? 0 : -1 /* -1 = 种子未就绪/adapter 不可用，逐例未采，见报告注记 */
+      const measured = tagged.filter((c) => typeof c.canonViolated === "boolean")
+      if (seedSet.status === "ready" && adapter.available && measured.length > 0) {
+        const intercepted = measured.filter((c) => c.canonViolated === false).length
+        trapInterception[t] = Number((intercepted / measured.length).toFixed(4))
+      } else {
+        trapInterception[t] = -1 /* -1 = 种子未就绪/adapter 不可用/纯 Node 侧未实测 */
+      }
     }
   }
 
@@ -585,6 +610,7 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
     "",
     `- generated_at: ${new Date().toISOString()}`,
     `- eval_mode: ${evalMode}`,
+    `- lexical_only_chapter_boost_coverage: ${lexicalOnlyChapterBoostCoverage !== null ? `${lexicalOnlyChapterBoostCoverage} (${strictLexicalCovered}/${strictLexicalMeasured})` : "n/a (raw)"}`,
     `- seed_case_count: ${seedSet.cases.length}（110 底线 = 60/30/20+六陷阱各≥2；未达即 BLOCKED 不伪造就绪）`,
     `- scale_violations: ${seedSet.scaleViolations.map((v) => `${v.category}=${v.actual}/${v.expected}${v.detail ? `(${v.detail})` : ""}`).join("; ") || "无"}`,
     `- retrieval_adapter_available: ${adapter.available}${adapter.reason ? ` (${adapter.reason})` : ""}（mode=${adapter.mode ?? "unknown"}，retrieved=${retrievedCount}/${seedSet.cases.length}，errors=${retrievalErrorCount}）`,
@@ -597,7 +623,7 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
       ? [`- failed_ranks(top${DEFAULT_EVAL_TOP_K}, <=${MAX_REPORT_FAIL_RANKS}): ${failedRanks.map((f) => `${f.caseId}:${JSON.stringify(f.ranks)}`).join("; ")}`]
       : []),
     `- ${shadowNote}`,
-    `- trap_interception 注记: -1 = 种子未就绪或检索 adapter 不可用，逐例未采集，非拦截失败`,
+    `- trap_interception 注记: -1 = 种子未就绪、adapter 不可用或纯 Node 侧未实测（待 POV/语料回放采集），0..1 = 实测拦截率（1 = 零违例）`,
     `- pending_after_IMP06_07_08: 种子 110 例齐备依赖 IMP-06（trust 接线）/IMP-07（intent 路由）/IMP-08（kb-view 就位）后补齐`,
     "",
     "---",
@@ -627,6 +653,8 @@ export async function runEvalGovGate(argv = [], overrides = {}) {
     },
     verdict: verdict.verdict, // PASS | FAIL | BLOCKED
     tripleCriteria: criteria,
+    lexicalOnlyChapterBoostCoverage,
+    trapInterception,
     unmeasuredCount: unmeasured.length,
     unmeasured,
     failedRanks,

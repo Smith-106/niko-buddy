@@ -292,3 +292,34 @@ export async function runVectorSearchShared(
     return []
   }
 }
+
+/**
+ * W15 (R4-A02): 为 Canon 混合检索按需解析 query embedding（search-adapter 与 context-retrieval 共用）。
+ * 离线、未启用、缺失模型或异常时安全返回 undefined，由上游回退词面/图谱检索。
+ */
+export async function resolveCanonQueryEmbedding(
+  query: string,
+  options: {
+    offlineMode?: boolean
+    embeddingConfig?: EmbeddingConfig
+    onError?: (err: unknown) => void
+  } = {},
+): Promise<number[] | undefined> {
+  const trimmed = query.trim()
+  const state = getWikiStorePort().getState()
+  const offlineMode = options.offlineMode ?? state.offlineMode
+  const embCfg = options.embeddingConfig ?? state.embeddingConfig
+  if (!trimmed || offlineMode || !embCfg?.enabled || !embCfg.model) {
+    return undefined
+  }
+  try {
+    const { fetchEmbedding } = await import("@/lib/embedding")
+    const vec = await fetchEmbedding(trimmed, embCfg, 3, undefined, { offlineMode })
+    return Array.isArray(vec) && vec.length > 0 && vec.every((v) => typeof v === "number" && Number.isFinite(v))
+      ? vec
+      : undefined
+  } catch (err) {
+    options.onError?.(err)
+    return undefined
+  }
+}

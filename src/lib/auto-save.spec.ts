@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { __resetLifecycleFlushesForTest, runLifecycleFlushes } from "./lifecycle-flush"
 
 const mocks = vi.hoisted(() => {
   let reviewListener: ((state: { items: unknown[] }) => void) | null = null
@@ -284,17 +285,20 @@ describe("flushAutoSave / pagehide 兜底", () => {
     expect(mocks.saveChatHistory).toHaveBeenCalledWith("E:/Novel", [{ id: "c1" }], [{ id: "m1" }], 50)
   })
 
-  it("streaming非空时chat跳过但review仍保存", async () => {
+  it("streaming非空时flush默认保存已提交chat历史，显式skipChatWhileStreaming才跳过", async () => {
     mocks.getProject.mockReturnValue({ path: "E:/Novel" })
     mocks.reviewItems = [{ id: "r1" }]
     mocks.chatConvs = [{ id: "c1" }]
     mocks.chatMsgs = [{ id: "m1" }]
     mocks.chatStreaming = { c1: "partial" }
 
-    await flushAutoSave()
-
-    expect(mocks.saveReviewItems).toHaveBeenCalledWith("E:/Novel", [{ id: "r1" }])
+    await flushAutoSave(undefined, { skipChatWhileStreaming: true })
+    expect(mocks.saveReviewItems).toHaveBeenCalledTimes(1)
     expect(mocks.saveChatHistory).not.toHaveBeenCalled()
+
+    await flushAutoSave()
+    expect(mocks.saveReviewItems).toHaveBeenCalledTimes(2)
+    expect(mocks.saveChatHistory).toHaveBeenCalledWith("E:/Novel", [{ id: "c1" }], [{ id: "m1" }], 50)
   })
 
   it("无项目路径时flush无保存", async () => {
@@ -411,5 +415,68 @@ describe("W7-1 setupAutoSave 幂等清理与流式 dirty guard", () => {
     await vi.advanceTimersByTimeAsync(2_050)
     expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
     cleanup()
+  })
+})
+
+describe("R4-A10 streaming 10s checkpoint 与 lifecycle-flush 集成", () => {
+  afterEach(() => {
+    __resetLifecycleFlushesForTest()
+  })
+
+  it("streaming 持续超过 10s 时周期性保存已提交 chat 历史，结束后清除间隔定时器", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/Novel" })
+    const cleanup = setupAutoSave()
+
+    const streamState = {
+      streamingContents: { c1: "chunk-1" },
+      conversations: [{ id: "c1" }],
+      messages: [{ id: "m1" }],
+    }
+    mocks.chatStreaming = streamState.streamingContents
+    mocks.chatConvs = streamState.conversations
+    mocks.chatMsgs = streamState.messages
+    mocks.chatListener()?.(streamState)
+
+    await vi.advanceTimersByTimeAsync(9_900)
+    expect(mocks.saveChatHistory).not.toHaveBeenCalled()
+
+    await vi.advanceTimersByTimeAsync(200)
+    expect(mocks.saveChatHistory).toHaveBeenCalledTimes(1)
+
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(mocks.saveChatHistory).toHaveBeenCalledTimes(2)
+
+    mocks.chatStreaming = {}
+    mocks.chatListener()?.({
+      streamingContents: {},
+      conversations: [{ id: "c1" }],
+      messages: [{ id: "m1" }],
+    })
+    await vi.advanceTimersByTimeAsync(10_000)
+    // 流结束 500ms 防抖保存 1 次，之后不再有 10s interval 触发
+    expect(mocks.saveChatHistory).toHaveBeenCalledTimes(3)
+
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(mocks.saveChatHistory).toHaveBeenCalledTimes(3)
+    cleanup()
+  })
+
+  it("setupAutoSave 向统一生命周期协调器注册并在 cleanup 时注销", async () => {
+    mocks.getProject.mockReturnValue({ path: "E:/Novel" })
+    mocks.reviewItems = [{ id: "r-lc" }]
+    mocks.chatConvs = [{ id: "c1" }]
+    mocks.chatMsgs = [{ id: "m1" }]
+    mocks.chatStreaming = { c1: "in-flight" }
+
+    const cleanup = setupAutoSave()
+    const res1 = await runLifecycleFlushes()
+    expect(res1.total).toBe(1)
+    expect(res1.failed).toBe(0)
+    expect(mocks.saveReviewItems).toHaveBeenCalledWith("E:/Novel", [{ id: "r-lc" }])
+    expect(mocks.saveChatHistory).toHaveBeenCalledWith("E:/Novel", [{ id: "c1" }], [{ id: "m1" }], 50)
+
+    cleanup()
+    const res2 = await runLifecycleFlushes()
+    expect(res2.total).toBe(0)
   })
 })

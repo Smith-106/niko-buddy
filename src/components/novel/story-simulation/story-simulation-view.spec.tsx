@@ -2371,3 +2371,48 @@ describe("StorySimulationView 横幅自动清除（确定性计时）", () => {
     expect(useStorySimulationStore.getState().error).toBeNull()
   })
 })
+
+describe("R4-A10 unmount AbortController 清理", () => {
+  beforeEach(() => {
+    resetViewStore()
+    setConfirmDialogHandler(() => false)
+  })
+  afterEach(() => {
+    cleanup()
+    resetViewStore()
+    resetConfirmDialogForTests()
+    vi.unstubAllGlobals()
+  })
+
+  it("组件卸载时自动 abort 进行中的推演 AbortController", async () => {
+    const agent = makeMockAgent()
+    const fw = makeFrameworkWithNodes()
+    let capturedSignal: AbortSignal | undefined
+    useStorySimulationStore.setState({
+      phase: "framework-confirming",
+      currentFramework: fw,
+      extractionResult: makeExtraction(),
+      frameworks: [fw],
+      dynamicEventPool: [],
+    })
+    novelMocks.buildAgents.mockReturnValue([agent])
+    novelMocks.runSimulation.mockImplementation(
+      async (_p: unknown, _e: unknown, _cb: SimulationCallbacks, signal: AbortSignal) => {
+        capturedSignal = signal
+        await new Promise<void>((resolve) => {
+          if (signal.aborted) return resolve()
+          signal.addEventListener("abort", () => resolve(), { once: true })
+        })
+        return []
+      },
+    )
+
+    const view = render(<StorySimulationView />)
+    fireEvent.click(screen.getByText("storySimulation.confirmFramework"))
+    await waitFor(() => expect(capturedSignal).toBeDefined(), { timeout: 5000 })
+    expect(capturedSignal?.aborted).toBe(false)
+
+    view.unmount()
+    expect(capturedSignal?.aborted).toBe(true)
+  })
+})

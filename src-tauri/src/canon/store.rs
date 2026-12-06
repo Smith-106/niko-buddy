@@ -37,7 +37,7 @@ use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
-use arrow_array::{Array, RecordBatch, StringArray};
+use arrow_array::{Array, BooleanArray, RecordBatch, StringArray};
 use arrow_schema::SchemaRef;
 use futures::TryStreamExt;
 use lancedb::connect;
@@ -746,11 +746,7 @@ impl CanonStore {
 
     /// 查询边：LanceDB 推 down archived + edge_kind + digest + predicates + entity_ids + valid_at_chapter，Rust 精细过滤认知轴/双时态。
     pub async fn query_edges(&self, filter: &CanonEdgeFilter) -> Result<Vec<CanonEdge>, String> {
-        // 与 CanonEdgeFilter::apply 语义一致：非 digest 过滤字段传空 vec 时恒无匹配（digest 空列表语义为不过滤）。
-        if filter.edge_kinds.as_ref().is_some_and(Vec::is_empty)
-            || filter.predicates.as_ref().is_some_and(Vec::is_empty)
-            || filter.entity_ids.as_ref().is_some_and(Vec::is_empty)
-        {
+        if has_empty_edge_filter(filter) || filter.limit == Some(0) {
             return Ok(Vec::new());
         }
         let table = self
@@ -759,64 +755,24 @@ impl CanonStore {
             .execute()
             .await
             .map_err(|x| format!("open edges: {x}"))?;
-        let mut clauses: Vec<String> = Vec::new();
-        // archived 推 down（默认 false；兼容历史 NULL archived 行视同未归档）
-        let want_archived = filter.archived.unwrap_or(false);
-        if want_archived {
-            clauses.push("archived = true".to_string());
-        } else {
-            clauses.push("(archived = false OR archived IS NULL)".to_string());
-        }
-        if let Some(ref kinds) = filter.edge_kinds {
-            if !kinds.is_empty() {
-                let in_list: Vec<String> = kinds.iter().map(|k| sql_str(k.as_str())).collect();
-                clauses.push(format!("edge_kind IN ({})", in_list.join(", ")));
+        let has_txn_cols = edges_table_has_txn_cols(&table).await?;
+        let sql = build_edge_sql_filter(filter, has_txn_cols);
+        let limit = filter.limit.unwrap_or(usize::MAX);
+
+        let mut out: Vec<CanonEdge> = Vec::new();
+        scan_edge_json_stream(&table, sql, |json| {
+            let e: CanonEdge =
+                serde_json::from_str(json).map_err(|x| format!("deserialize edge: {x}"))?;
+            if filter.matches(&e) {
+                out.push(e);
+                if out.len() >= limit {
+                    return Ok(false);
+                }
             }
-        }
-        if let Some(ref preds) = filter.predicates {
-            if !preds.is_empty() {
-                let in_list: Vec<String> = preds.iter().map(|p| sql_str(p)).collect();
-                clauses.push(format!("predicate IN ({})", in_list.join(", ")));
-            }
-        }
-        if let Some(ref ids) = filter.entity_ids {
-            if !ids.is_empty() {
-                let in_list: Vec<String> = ids.iter().map(|id| sql_str(id)).collect();
-                let joined = in_list.join(", ");
-                clauses.push(format!(
-                    "(source_id IN ({joined}) OR target_id IN ({joined}))"
-                ));
-            }
-        }
-        if let Some(ch) = filter.valid_at_chapter {
-            if filter.include_invalidated == Some(true) {
-                clauses.push(format!("(valid_at IS NULL OR valid_at <= {ch})"));
-            } else {
-                clauses.push(format!(
-                    "(valid_at IS NULL OR valid_at <= {ch}) AND (invalid_at IS NULL OR invalid_at > {ch})"
-                ));
-            }
-        }
-        // digest 推 down（LanceDB only_if 单次组合，避免多次 only_if 相互覆盖）
-        if let Some(ref digests) = filter.digest {
-            if !digests.is_empty() {
-                let in_list: Vec<String> = digests.iter().map(|d| sql_str(d)).collect();
-                clauses.push(format!("digest IN ({})", in_list.join(", ")));
-            }
-        }
-        let q = table
-            .query()
-            .only_if(clauses.join(" AND "))
-            .select(Select::columns(&["data"]));
-        let batches = q
-            .execute()
-            .await
-            .map_err(|x| format!("query edges: {x}"))?
-            .try_collect::<Vec<_>>()
-            .await
-            .map_err(|x| format!("collect edges: {x}"))?;
-        let edges = read_edges(&batches)?;
-        Ok(filter.select(&edges))
+            Ok(true)
+        })
+        .await?;
+        Ok(out)
     }
 
     /// 真双时态查询薄委托（MOD-10-rust：过滤故事内失效 vs 现实现改稿撤回）。
@@ -831,26 +787,68 @@ impl CanonStore {
         ))
     }
 
-    /// v2.8 P1-2：分页读边。语义 = 过滤后幸存集上的 skip-then-take。
-    /// 返回 (当前页, 过滤后全量 total)。offset/limit 在内存 select 之后切片：
-    /// known_by/时态精细过滤无法推 down，LanceDB 层先切片会截断幸存集 →
-    /// 缺页/错页，故必须全量召回后切片（与 episodes 的二次 count 查询不同，
-    /// 边路径召回本就是全量，`full.len()` 即 total，无需二次查询）。
+    /// v2.8 P1-2 + R4-A04：流式游标分页读边。语义 = 过滤后幸存集上的 skip-then-take。
+    /// 无 Rust 独占过滤（known_by/modalities/max_recorded_revision）且具备事务时间戳列时，
+    /// 直接用 LanceDB `count_rows(Some(sql))` + 流式跳过前 `offset` 行（零 JSON 反序列化）并
+    /// 凑满 `limit` 即停；存在 Rust 独占过滤时逐批流式匹配计数，峰值内存仅保留当前页。
     pub async fn query_edges_paged(
         &self,
         filter: &CanonEdgeFilter,
     ) -> Result<(Vec<CanonEdge>, usize), String> {
-        let mut full_filter = filter.clone();
-        let offset = full_filter.offset.take();
-        let limit = full_filter.limit.take();
-        // select 无 limit → 全量幸存集（offset/limit 已剥离）
-        let full = self.query_edges(&full_filter).await?;
-        let total = full.len();
-        let page: Vec<CanonEdge> = full
-            .into_iter()
-            .skip(offset.unwrap_or(0))
-            .take(limit.unwrap_or(usize::MAX))
-            .collect();
+        if has_empty_edge_filter(filter) {
+            return Ok((Vec::new(), 0));
+        }
+        let table = self
+            .db
+            .open_table(CANON_TABLE_EDGES)
+            .execute()
+            .await
+            .map_err(|x| format!("open edges: {x}"))?;
+        let has_txn_cols = edges_table_has_txn_cols(&table).await?;
+        let sql = build_edge_sql_filter(filter, has_txn_cols);
+        let offset = filter.offset.unwrap_or(0);
+        let limit = filter.limit.unwrap_or(usize::MAX);
+        let end = offset.saturating_add(limit);
+        let sql_is_exact = has_txn_cols
+            || (filter.as_of_txn_time.is_none() && filter.include_txn_retracted == Some(true));
+
+        if !has_rust_only_edge_filters(filter) && sql_is_exact {
+            let total = table
+                .count_rows(Some(sql.clone()))
+                .await
+                .map_err(|x| format!("count edges: {x}"))?;
+            if total == 0 || limit == 0 || offset >= total {
+                return Ok((Vec::new(), total));
+            }
+            let mut page: Vec<CanonEdge> = Vec::with_capacity(limit.min(total - offset).min(1024));
+            let mut seen: usize = 0;
+            scan_edge_json_stream(&table, sql, |json| {
+                if seen >= offset {
+                    let e: CanonEdge =
+                        serde_json::from_str(json).map_err(|x| format!("deserialize edge: {x}"))?;
+                    page.push(e);
+                }
+                seen += 1;
+                Ok(seen < end)
+            })
+            .await?;
+            return Ok((page, total));
+        }
+
+        let mut total: usize = 0;
+        let mut page: Vec<CanonEdge> = Vec::new();
+        scan_edge_json_stream(&table, sql, |json| {
+            let e: CanonEdge =
+                serde_json::from_str(json).map_err(|x| format!("deserialize edge: {x}"))?;
+            if filter.matches(&e) {
+                if total >= offset && total < end {
+                    page.push(e);
+                }
+                total += 1;
+            }
+            Ok(true)
+        })
+        .await?;
         Ok((page, total))
     }
 
@@ -956,8 +954,8 @@ impl CanonStore {
         Ok(true)
     }
 
-    /// 按章节号查询未归档 episodes（单次 SQL 过滤 + Rust 侧 `archived` 兜底与按 `id` 稳定升序分页）。
-    /// 返回 `(当前页, 该章未归档全量 total)`，根治已归档泄漏、跨页无序漂移与双重扫描。
+    /// 按章节号查询未归档 episodes（两阶段轻量 ID 分页：先只投影 `["id", "archived"]` 排序定位页内 ID，
+    /// 再按 `id IN (...)` 仅拉取当前页 `data` 列；兼顾已归档兜底、稳定升序与低内存）。
     pub async fn query_episodes_by_chapter(
         &self,
         chapter_number: i32,
@@ -970,33 +968,209 @@ impl CanonStore {
             .execute()
             .await
             .map_err(|x| format!("open episodes: {x}"))?;
-        let batches = table
+        let base_sql = format!(
+            "chapter_number = {} AND (archived = false OR archived IS NULL)",
+            chapter_number
+        );
+
+        let mut ids: Vec<String> = Vec::new();
+        let mut id_stream = table
             .query()
-            .only_if(format!(
-                "chapter_number = {} AND (archived = false OR archived IS NULL)",
-                chapter_number
-            ))
+            .only_if(base_sql.clone())
+            .select(Select::columns(&["id", "archived"]))
             .execute()
             .await
-            .map_err(|x| format!("query episodes: {x}"))?
-            .try_collect::<Vec<_>>()
+            .map_err(|x| format!("query episode ids: {x}"))?;
+        while let Some(batch) = id_stream
+            .try_next()
             .await
-            .map_err(|x| format!("collect episodes: {x}"))?;
-        let mut episodes = read_episodes(&batches)?;
-        episodes.retain(|ep| !ep.archived);
-        episodes.sort_by(|a, b| a.id.cmp(&b.id));
-        let total = episodes.len();
-        let page = if offset.is_some() || limit.is_some() {
-            episodes
-                .into_iter()
-                .skip(offset.unwrap_or(0))
-                .take(limit.unwrap_or(usize::MAX))
-                .collect()
+            .map_err(|x| format!("collect episode ids: {x}"))?
+        {
+            let id_col = batch
+                .column_by_name("id")
+                .and_then(|c| c.as_any().downcast_ref::<StringArray>())
+                .ok_or("missing episode id column")?;
+            let archived_col = batch
+                .column_by_name("archived")
+                .and_then(|c| c.as_any().downcast_ref::<BooleanArray>());
+            for i in 0..batch.num_rows() {
+                if archived_col.is_some_and(|a| !a.is_null(i) && a.value(i)) {
+                    continue;
+                }
+                if id_col.is_null(i) {
+                    continue;
+                }
+                let id = id_col.value(i);
+                if !id.is_empty() {
+                    ids.push(id.to_string());
+                }
+            }
+        }
+
+        ids.sort_unstable();
+        let total = ids.len();
+        let target_ids: &[String] = if offset.is_some() || limit.is_some() {
+            let skip = offset.unwrap_or(0).min(total);
+            let take = limit.unwrap_or(usize::MAX);
+            let end = skip.saturating_add(take).min(total);
+            &ids[skip..end]
         } else {
-            episodes
+            &ids[..]
         };
+        if target_ids.is_empty() {
+            return Ok((Vec::new(), total));
+        }
+
+        let mut page: Vec<CanonEpisode> = Vec::with_capacity(target_ids.len());
+        for chunk in target_ids.chunks(200) {
+            let in_list: Vec<String> = chunk.iter().map(|id| sql_str(id)).collect();
+            let chunk_sql = format!("{base_sql} AND id IN ({})", in_list.join(", "));
+            let mut data_stream = table
+                .query()
+                .only_if(chunk_sql)
+                .select(Select::columns(&["data"]))
+                .execute()
+                .await
+                .map_err(|x| format!("query episodes: {x}"))?;
+            while let Some(batch) = data_stream
+                .try_next()
+                .await
+                .map_err(|x| format!("collect episodes: {x}"))?
+            {
+                for ep in read_episodes(std::slice::from_ref(&batch))? {
+                    if !ep.archived {
+                        page.push(ep);
+                    }
+                }
+            }
+        }
+        page.sort_by(|a, b| a.id.cmp(&b.id));
         Ok((page, total))
     }
+}
+
+async fn scan_edge_json_stream<F>(
+    table: &lancedb::Table,
+    sql: String,
+    mut on_json: F,
+) -> Result<(), String>
+where
+    F: FnMut(&str) -> Result<bool, String>,
+{
+    let mut stream = table
+        .query()
+        .only_if(sql)
+        .select(Select::columns(&["data"]))
+        .execute()
+        .await
+        .map_err(|x| format!("query edges: {x}"))?;
+    while let Some(batch) = stream
+        .try_next()
+        .await
+        .map_err(|x| format!("collect edges: {x}"))?
+    {
+        let col = batch.column_by_name("data").ok_or("missing data column")?;
+        let arr = col
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .ok_or("data column not Utf8")?;
+        for i in 0..arr.len() {
+            if arr.is_null(i) {
+                continue;
+            }
+            let json = arr.value(i);
+            if json.is_empty() {
+                continue;
+            }
+            if !on_json(json)? {
+                return Ok(());
+            }
+        }
+    }
+    Ok(())
+}
+
+fn has_empty_edge_filter(filter: &CanonEdgeFilter) -> bool {
+    // 与 CanonEdgeFilter::matches 一致：digest 空列表语义为不过滤。
+    filter.edge_kinds.as_ref().is_some_and(Vec::is_empty)
+        || filter.predicates.as_ref().is_some_and(Vec::is_empty)
+        || filter.entity_ids.as_ref().is_some_and(Vec::is_empty)
+        || filter.modalities.as_ref().is_some_and(Vec::is_empty)
+}
+
+fn has_rust_only_edge_filters(filter: &CanonEdgeFilter) -> bool {
+    filter.known_by.is_some()
+        || filter.modalities.is_some()
+        || filter.max_recorded_revision.is_some()
+}
+
+async fn edges_table_has_txn_cols(table: &lancedb::Table) -> Result<bool, String> {
+    let schema = table
+        .schema()
+        .await
+        .map_err(|x| format!("schema edges: {x}"))?;
+    Ok(
+        schema.field_with_name("created_at").is_ok()
+            && schema.field_with_name("expired_at").is_ok(),
+    )
+}
+
+fn build_edge_sql_filter(filter: &CanonEdgeFilter, has_txn_cols: bool) -> String {
+    let mut clauses: Vec<String> = Vec::new();
+    let want_archived = filter.archived.unwrap_or(false);
+    if want_archived {
+        clauses.push("archived = true".to_string());
+    } else {
+        clauses.push("(archived = false OR archived IS NULL)".to_string());
+    }
+    if let Some(ref kinds) = filter.edge_kinds {
+        if !kinds.is_empty() {
+            let in_list: Vec<String> = kinds.iter().map(|k| sql_str(k.as_str())).collect();
+            clauses.push(format!("edge_kind IN ({})", in_list.join(", ")));
+        }
+    }
+    if let Some(ref preds) = filter.predicates {
+        if !preds.is_empty() {
+            let in_list: Vec<String> = preds.iter().map(|p| sql_str(p)).collect();
+            clauses.push(format!("predicate IN ({})", in_list.join(", ")));
+        }
+    }
+    if let Some(ref ids) = filter.entity_ids {
+        if !ids.is_empty() {
+            let in_list: Vec<String> = ids.iter().map(|id| sql_str(id)).collect();
+            let joined = in_list.join(", ");
+            clauses.push(format!(
+                "(source_id IN ({joined}) OR target_id IN ({joined}))"
+            ));
+        }
+    }
+    if let Some(ch) = filter.valid_at_chapter {
+        if filter.include_invalidated == Some(true) {
+            clauses.push(format!("(valid_at IS NULL OR valid_at <= {ch})"));
+        } else {
+            clauses.push(format!(
+                "(valid_at IS NULL OR valid_at <= {ch}) AND (invalid_at IS NULL OR invalid_at > {ch})"
+            ));
+        }
+    }
+    if let Some(ref digests) = filter.digest {
+        if !digests.is_empty() {
+            let in_list: Vec<String> = digests.iter().map(|d| sql_str(d)).collect();
+            clauses.push(format!("digest IN ({})", in_list.join(", ")));
+        }
+    }
+    if has_txn_cols {
+        if let Some(t) = filter.as_of_txn_time {
+            clauses.push(format!("(created_at IS NULL OR created_at <= {t})"));
+        }
+        if filter.include_txn_retracted != Some(true) {
+            match filter.as_of_txn_time {
+                None => clauses.push("expired_at IS NULL".to_string()),
+                Some(t) => clauses.push(format!("(expired_at IS NULL OR expired_at > {t})")),
+            }
+        }
+    }
+    clauses.join(" AND ")
 }
 
 async fn ensure_table(
@@ -3423,6 +3597,169 @@ mod tests {
 
         let _s4 = CanonStore::open(&pid).await.unwrap();
         assert_eq!(cold_open_count_for_test(&pid), 2);
+    }
+
+    #[tokio::test]
+    async fn r4_a04_query_edges_paged_boundaries_quotes_and_txn_pushdown() {
+        let p = tmp_project();
+        let store = CanonStore::open(&p.to_string_lossy()).await.unwrap();
+
+        let mut e0 = CanonEdge::new("e-0", "ent'0", "tgt", "pred'quote", EdgeKind::WorldFact);
+        e0.known_by = vec!["pov-a".into()];
+        e0.digest = "dig'0".into();
+        e0.created_at = Some(100);
+
+        let mut e1 = CanonEdge::new("e-1", "ent'0", "tgt", "pred'quote", EdgeKind::WorldFact);
+        e1.known_by = vec!["pov-a".into()];
+        e1.created_at = Some(200);
+        e1.expired_at = Some(300);
+
+        let mut e2 = CanonEdge::new("e-2", "ent'0", "tgt", "pred'quote", EdgeKind::WorldFact);
+        e2.known_by = vec!["pov-b".into()];
+        e2.created_at = Some(150);
+
+        let mut e3 = CanonEdge::new("e-3", "ent'0", "tgt", "pred'quote", EdgeKind::WorldFact);
+        e3.known_by = vec!["pov-a".into()];
+        e3.created_at = Some(250);
+
+        for e in [&e0, &e1, &e2, &e3] {
+            store.upsert_edge(e.clone()).await.unwrap();
+        }
+
+        // 1) SQL 精确路径（无 known_by/modalities/max_rev）：分页边界 + 单引号转义 + limit=0
+        let base_sql_filter = CanonEdgeFilter {
+            predicates: Some(vec!["pred'quote".into()]),
+            entity_ids: Some(vec!["ent'0".into()]),
+            ..Default::default()
+        };
+        let (zero_page, zero_total) = store
+            .query_edges_paged(&CanonEdgeFilter {
+                limit: Some(0),
+                ..base_sql_filter.clone()
+            })
+            .await
+            .unwrap();
+        assert!(zero_page.is_empty());
+        assert_eq!(zero_total, 3, "expired e1 默认排除，total=3");
+
+        let (mid_page, mid_total) = store
+            .query_edges_paged(&CanonEdgeFilter {
+                offset: Some(1),
+                limit: Some(1),
+                ..base_sql_filter.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(mid_total, 3);
+        assert_eq!(mid_page.len(), 1);
+        assert_eq!(mid_page[0].id, "e-2");
+
+        let (tail_page, tail_total) = store
+            .query_edges_paged(&CanonEdgeFilter {
+                offset: Some(2),
+                limit: Some(5),
+                ..base_sql_filter.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(tail_total, 3);
+        assert_eq!(tail_page.len(), 1);
+        assert_eq!(tail_page[0].id, "e-3");
+
+        let (oob_page, oob_total) = store
+            .query_edges_paged(&CanonEdgeFilter {
+                offset: Some(10),
+                limit: Some(2),
+                ..base_sql_filter.clone()
+            })
+            .await
+            .unwrap();
+        assert!(oob_page.is_empty());
+        assert_eq!(oob_total, 3);
+
+        // 2) digest 单引号转义 + as_of_txn_time 推 down 与 CanonEdgeFilter::select 严格一致
+        let txn_filter = CanonEdgeFilter {
+            as_of_txn_time: Some(220),
+            digest: Some(vec!["dig'0".into()]),
+            ..Default::default()
+        };
+        let all = vec![e0.clone(), e1.clone(), e2.clone(), e3.clone()];
+        assert_eq!(
+            store.query_edges(&txn_filter).await.unwrap(),
+            txn_filter.select(&all)
+        );
+        // as_of_txn_time=220 时 e1 (created 200, expired 300) 尚未撤回，e3 (created 250) 尚未创建
+        let txn_all_filter = CanonEdgeFilter {
+            as_of_txn_time: Some(220),
+            ..base_sql_filter.clone()
+        };
+        assert_eq!(
+            store.query_edges(&txn_all_filter).await.unwrap(),
+            txn_all_filter.select(&all)
+        );
+
+        // 3) Rust 独占过滤流式路径（known_by = pov-a → e0, e3，total=2）
+        let (pov_page1, pov_total1) = store
+            .query_edges_paged(&CanonEdgeFilter {
+                known_by: Some("pov-a".into()),
+                offset: Some(0),
+                limit: Some(1),
+                ..base_sql_filter.clone()
+            })
+            .await
+            .unwrap();
+        assert_eq!(pov_total1, 2);
+        assert_eq!(pov_page1.len(), 1);
+        assert_eq!(pov_page1[0].id, "e-0");
+
+        let (pov_page2, pov_total2) = store
+            .query_edges_paged(&CanonEdgeFilter {
+                known_by: Some("pov-a".into()),
+                offset: Some(1),
+                limit: Some(2),
+                ..base_sql_filter
+            })
+            .await
+            .unwrap();
+        assert_eq!(pov_total2, 2);
+        assert_eq!(pov_page2.len(), 1);
+        assert_eq!(pov_page2[0].id, "e-3");
+    }
+
+    #[tokio::test]
+    async fn r4_a04_query_episodes_two_phase_pagination_boundaries_and_quotes() {
+        let p = tmp_project();
+        let store = CanonStore::open(&p.to_string_lossy()).await.unwrap();
+
+        let ep_quote = CanonEpisode::new("ep'quote", 7, "alice", "d-q");
+        let ep_z = CanonEpisode::new("ep-z", 7, "alice", "d-z");
+        let mut ep_arch = CanonEpisode::new("ep-archived", 7, "alice", "d-a");
+        ep_arch.archived = true;
+        store.ingest_episode(ep_z).await.unwrap();
+        store.ingest_episode(ep_arch).await.unwrap();
+        store.ingest_episode(ep_quote).await.unwrap();
+
+        let (zero_page, zero_total) = store
+            .query_episodes_by_chapter(7, Some(0), Some(0))
+            .await
+            .unwrap();
+        assert!(zero_page.is_empty());
+        assert_eq!(zero_total, 2);
+
+        let (oob_page, oob_total) = store
+            .query_episodes_by_chapter(7, Some(99), Some(2))
+            .await
+            .unwrap();
+        assert!(oob_page.is_empty());
+        assert_eq!(oob_total, 2);
+
+        let (all_page, all_total) = store
+            .query_episodes_by_chapter(7, None, None)
+            .await
+            .unwrap();
+        assert_eq!(all_total, 2);
+        let ids: Vec<&str> = all_page.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec!["ep'quote", "ep-z"]);
     }
 }
 

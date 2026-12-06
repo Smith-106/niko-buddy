@@ -46,7 +46,7 @@ import { loadSourceTaintLedger, type SourceTaintLedger } from "./source-taint-tr
 // P1-IMP-14: 向量检索孪生（本文件 runVectorSearch / context-engine runVectorSearchForContext）
 // 公共核心抽到独立模块 —— 不挂本文件导出面，避免 context-engine.spec / 
 // context-pack-freeze.spec 的 vi.mock("./search-adapter") 整体替换后拿到 undefined。
-import { runVectorSearchShared } from "./vector-search-core"
+import { resolveCanonQueryEmbedding, runVectorSearchShared } from "./vector-search-core"
 // ISS-20260709-039 去孪生：图检索孪生体（matched 单遍 + related 并行）唯一定义点。
 import { collectGraphScoredSnippets } from "./graph-search-shared"
 // M11-3 切片：检索策略纯函数叶已迁至 ./search-strategy（KB 路由 + 权威谓词 +
@@ -489,7 +489,7 @@ export async function novelMixedSearch(params: NovelSearchParams): Promise<Novel
 
   if (params.includeCanon) {
     promises.push(
-      runSearchBranch("canon", runCanonSearch(pp, params.query)).then((items) => {
+      runSearchBranch("canon", runCanonSearch(pp, params.query, params)).then((items) => {
         results.push(...rankSourceResults(items))
       }),
     )
@@ -799,9 +799,20 @@ async function runRecentChapterSearch(
 async function runCanonSearch(
   pp: string,
   query: string,
+  params?: Pick<NovelSearchParams, "chapterNumber" | "embCfg" | "offlineMode">,
 ): Promise<NovelSearchResult[]> {
   if (typeof searchCanonHybrid === "function") {
-    const hybridHits = await searchCanonHybrid(pp, query, { limit: 8 }).catch(
+    const queryEmbedding = await resolveCanonQueryEmbedding(query, {
+      offlineMode: params?.offlineMode,
+      embeddingConfig: params?.embCfg,
+    })
+    const hybridHits = await searchCanonHybrid(pp, query, {
+      limit: 8,
+      ...(typeof params?.chapterNumber === "number" && Number.isFinite(params.chapterNumber) && params.chapterNumber > 0
+        ? { chapterMax: params.chapterNumber }
+        : {}),
+      ...(queryEmbedding ? { queryEmbedding } : {}),
+    }).catch(
       (err: unknown): CanonSearchHit[] => {
         logger.warn("Novel Search", "[runCanonSearch] searchCanonHybrid failed, falling back to canon.md", {
           error: toErrorMessage(err),
@@ -1121,15 +1132,16 @@ export async function retrieveDualTrack(params: DualTrackParams): Promise<DualTr
   assertNoTechLeak(filteredRanked)
   assertNoTechLeak(kbReferences)
 
+  const finalHardInjectChars = filteredHardInject.reduce((sum, item) => sum + item.text.length, 0)
   return {
     hardInject: filteredHardInject,
     ranked: filteredRanked,
     gaps,
     kbReferences,
     usage: {
-      hardInjectChars,
+      hardInjectChars: finalHardInjectChars,
       capChars,
-      ratio: capChars > 0 ? hardInjectChars / capChars : 0,
+      ratio: capChars > 0 ? finalHardInjectChars / capChars : 0,
       truncatedCount,
     },
   }

@@ -79,88 +79,91 @@ pub struct CanonEdgeFilter {
 }
 
 impl CanonEdgeFilter {
+    /// 单条边是否满足过滤条件（不含 offset/limit）。
+    pub fn matches(&self, e: &CanonEdge) -> bool {
+        // archived：默认 Some(false)
+        let want_archived = self.archived.unwrap_or(false);
+        if e.archived != want_archived {
+            return false;
+        }
+        // 认知轴
+        if let Some(ref pov) = self.known_by {
+            if !e.is_known_by(pov) {
+                return false;
+            }
+        }
+        // 世界时态
+        if let Some(ch) = self.valid_at_chapter {
+            // include_invalidated=true 时放宽：仅要求 valid_at <= ch（含已失效窗口边）；
+            // 旧行为（None/Some(false)）仍用 is_valid_at 严格半开区间判断。
+            let valid = if self.include_invalidated == Some(true) {
+                e.valid_at.is_none_or(|v| v <= ch)
+            } else {
+                e.is_valid_at(ch)
+            };
+            if !valid {
+                return false;
+            }
+        }
+        // 现实事务时间轴（创建时刻 + 改稿撤回过滤）
+        if !crate::canon::bitemporal::is_created_as_of(e, self.as_of_txn_time) {
+            return false;
+        }
+        if self.include_txn_retracted != Some(true)
+            && crate::canon::bitemporal::is_txn_retracted(e, self.as_of_txn_time)
+        {
+            return false;
+        }
+        // as-of-revision 过滤（A：recorded_revision 溯源戳）
+        if let Some(max_rev) = self.max_recorded_revision {
+            // None = 旧数据（无戳），视作早于任何 revision → 始终包含。
+            if let Some(rev) = e.recorded_revision {
+                if rev > max_rev {
+                    return false;
+                }
+            }
+        }
+        // 边类别
+        if let Some(ref kinds) = self.edge_kinds {
+            if !kinds.contains(&e.edge_kind) {
+                return false;
+            }
+        }
+        // 认知模态过滤（D：modality 正交维度，与 edge_kind 独立）
+        if let Some(ref mods) = self.modalities {
+            if !mods.contains(&e.modality) {
+                return false;
+            }
+        }
+        // 谓词
+        if let Some(ref preds) = self.predicates {
+            if !preds.iter().any(|p| p == &e.predicate) {
+                return false;
+            }
+        }
+        // 端点
+        if let Some(ref ids) = self.entity_ids {
+            if !ids
+                .iter()
+                .any(|id| id == &e.source_id || id == &e.target_id)
+            {
+                return false;
+            }
+        }
+        // digest 精确匹配（空列表 = 不过滤）
+        if let Some(ref digests) = self.digest {
+            if !digests.is_empty() && !digests.iter().any(|d| d == &e.digest) {
+                return false;
+            }
+        }
+        true
+    }
+
     /// 在内存边集上应用过滤（时态 + 认知轴 + 类别 + 谓词 + 端点 + archived）。
     /// 这是 canon_query 的纯函数投影，T12/T13 的 LanceDB 查询在推 down 简单
     /// 谓词后，对召回行集调用本函数做认知轴/时态精细过滤。
     pub fn apply<'a>(&'a self, edges: &'a [CanonEdge]) -> impl Iterator<Item = &'a CanonEdge> + 'a {
-        edges.iter().filter(move |e| {
-            // archived：默认 Some(false)
-            let want_archived = self.archived.unwrap_or(false);
-            if e.archived != want_archived {
-                return false;
-            }
-            // 认知轴
-            if let Some(ref pov) = self.known_by {
-                if !e.is_known_by(pov) {
-                    return false;
-                }
-            }
-            // 世界时态
-            if let Some(ch) = self.valid_at_chapter {
-                // include_invalidated=true 时放宽：仅要求 valid_at <= ch（含已失效窗口边）；
-                // 旧行为（None/Some(false)）仍用 is_valid_at 严格半开区间判断。
-                let valid = if self.include_invalidated == Some(true) {
-                    e.valid_at.is_none_or(|v| v <= ch)
-                } else {
-                    e.is_valid_at(ch)
-                };
-                if !valid {
-                    return false;
-                }
-            }
-            // 现实事务时间轴（创建时刻 + 改稿撤回过滤）
-            if !crate::canon::bitemporal::is_created_as_of(e, self.as_of_txn_time) {
-                return false;
-            }
-            if self.include_txn_retracted != Some(true)
-                && crate::canon::bitemporal::is_txn_retracted(e, self.as_of_txn_time)
-            {
-                return false;
-            }
-            // as-of-revision 过滤（A：recorded_revision 溯源戳）
-            if let Some(max_rev) = self.max_recorded_revision {
-                // None = 旧数据（无戳），视作早于任何 revision → 始终包含。
-                if let Some(rev) = e.recorded_revision {
-                    if rev > max_rev {
-                        return false;
-                    }
-                }
-            }
-            // 边类别
-            if let Some(ref kinds) = self.edge_kinds {
-                if !kinds.contains(&e.edge_kind) {
-                    return false;
-                }
-            }
-            // 认知模态过滤（D：modality 正交维度，与 edge_kind 独立）
-            if let Some(ref mods) = self.modalities {
-                if !mods.contains(&e.modality) {
-                    return false;
-                }
-            }
-            // 谓词
-            if let Some(ref preds) = self.predicates {
-                if !preds.iter().any(|p| p == &e.predicate) {
-                    return false;
-                }
-            }
-            // 端点
-            if let Some(ref ids) = self.entity_ids {
-                if !ids
-                    .iter()
-                    .any(|id| id == &e.source_id || id == &e.target_id)
-                {
-                    return false;
-                }
-            }
-            // digest 精确匹配（空列表 = 不过滤）
-            if let Some(ref digests) = self.digest {
-                if !digests.is_empty() && !digests.iter().any(|d| d == &e.digest) {
-                    return false;
-                }
-            }
-            true
-        })
+        edges.iter().filter(move |e| self.matches(e))
     }
 
     /// 应用过滤并收集为 Vec（受 limit 约束）。
