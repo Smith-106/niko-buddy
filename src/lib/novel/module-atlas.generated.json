@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 5806,
-  "loc": 361656
+  "loc": 361690
  },
  "modules": [
   {
@@ -6289,7 +6289,7 @@
   {
    "p": "src/components/settings/sections/embedding-section.tsx",
    "s": 16,
-   "l": 554,
+   "l": 569,
    "r": true,
    "o": false,
    "x": false,
@@ -8246,7 +8246,7 @@
   {
    "p": "src/lib/analytics.ts",
    "s": 18,
-   "l": 218,
+   "l": 219,
    "r": true,
    "o": false,
    "x": false,
@@ -9061,7 +9061,7 @@
   {
    "p": "src/lib/feedback.ts",
    "s": 18,
-   "l": 71,
+   "l": 72,
    "r": true,
    "o": false,
    "x": false,
@@ -15173,7 +15173,7 @@
   {
    "p": "src/lib/novel/main-control-reference-tools.ts",
    "s": 18,
-   "l": 579,
+   "l": 582,
    "r": true,
    "o": false,
    "x": false,
@@ -15796,7 +15796,7 @@
   {
    "p": "src/lib/novel/ollama-slm-adapter.ts",
    "s": 18,
-   "l": 320,
+   "l": 328,
    "r": true,
    "o": false,
    "x": false,
@@ -19392,7 +19392,7 @@
   {
    "p": "src/lib/tauri-fetch.ts",
    "s": 18,
-   "l": 490,
+   "l": 496,
    "r": true,
    "o": false,
    "x": false,
