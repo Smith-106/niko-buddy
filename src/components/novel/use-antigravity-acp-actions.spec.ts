@@ -164,7 +164,7 @@ function createSessionParams(
     mountedRef: { current: true },
     pluginGlobalBusy: false,
     pluginSyncBusy: false,
-    project: { id: "proj-1", path: "C:/proj", name: "Proj", active_model_tier: "standard", created_at: "2026-01-01" },
+    project: { id: "proj-1", path: "C:/proj", name: "Proj" },
     promptInputRef: { current: null },
     prompting: false,
     setActiveSlot: vi.fn(),
@@ -203,9 +203,10 @@ function createMessageParams(
     beginPromptTurn: vi.fn(),
     bumpDataVersion: vi.fn(),
     chapterContext: {
-      latestChapter: 3,
+      currentChapter: 3,
       nextChapter: 4,
-      recentChapterLabel: "第3章",
+      currentChapterPath: "wiki/chapters/ch03.md",
+      latestChapter: 3,
       chapterCount: 3,
     },
     composerText: "请继续写第4章",
@@ -216,7 +217,7 @@ function createMessageParams(
     isNearBottomRef: { current: true },
     markRecentDraftWrite: vi.fn(),
     mountedRef: { current: true },
-    project: { id: "proj-1", path: "C:/proj", name: "Proj", active_model_tier: "standard", created_at: "2026-01-01" },
+    project: { id: "proj-1", path: "C:/proj", name: "Proj" },
     projectPathRef: { current: "C:/proj" },
     promptInputRef: { current: null },
     prompting: false,
@@ -672,7 +673,8 @@ describe("useAntigravityAcpSessionActions — 全分支覆盖", () => {
 
     mocks.setAntigravityAcpConfigOption.mockResolvedValueOnce({})
     await act(async () => hConnStart.result.current.handleConfigChange("model", "pro"))
-    const lastSetCall = (pConnStart.setConfigOptions as ReturnType<typeof vi.fn>).mock.calls.at(-1)
+    const cfgCalls = (pConnStart.setConfigOptions as ReturnType<typeof vi.fn>).mock.calls
+    const lastSetCall = cfgCalls[cfgCalls.length - 1]
     expect(typeof lastSetCall?.[0]).toBe("function")
     const mapped = (lastSetCall?.[0] as (prev: AcpConfigOption[]) => AcpConfigOption[])([
       ...optPayload,
@@ -793,7 +795,8 @@ describe("useAntigravityAcpMessageActions — 全分支覆盖", () => {
       { sourceConversationId: "acp:panel", sourceMessageId: "m2" },
     )
     expect(pDraft.markRecentDraftWrite).toHaveBeenCalled()
-    const finUpdater = (pDraft.setSavingDraftMsgId as ReturnType<typeof vi.fn>).mock.calls.at(-1)?.[0]
+    const saveCalls = (pDraft.setSavingDraftMsgId as ReturnType<typeof vi.fn>).mock.calls
+    const finUpdater = saveCalls[saveCalls.length - 1]?.[0]
     expect(finUpdater("m2")).toBeNull()
     expect(finUpdater("other")).toBe("other")
 

@@ -667,7 +667,7 @@ describe("MCP 只读工具边界与降级补充", () => {
     )
     expect(windowRes.mode).toBe("chapter_window")
     expect(windowRes.range).toEqual({ start: 1, end: 3 })
-    expect(windowRes.chapters.map((c) => c.chapter)).toEqual([1, 2])
+    expect(windowRes.chapters?.map((c) => c.chapter)).toEqual([1, 2])
     expect(windowRes.directMarkdown).toBeNull()
 
     const longOutline = "总纲正文".repeat(5000)
