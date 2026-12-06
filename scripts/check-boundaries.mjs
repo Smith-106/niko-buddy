@@ -161,27 +161,19 @@ const CASES = [
     code: "import { CANON_EDGE_KINDS } from '@/lib/novel/canon'",
   },
   {
-    name: 'C14 14 个 novel 领域子入口禁止通配符 export *',
+    name: 'C14 所有 novel 领域子入口（src/lib/novel/*/index.ts）禁止通配符 export *',
     expectation: 'absent',
     check: () => {
-      const domains = [
-        'canon',
-        'chapter',
-        'character',
-        'context',
-        'control-plane',
-        'de-ai',
-        'director',
-        'export-kit',
-        'governance',
-        'memory',
-        'pipeline',
-        'review',
-        'skills',
-        'tools',
-      ]
+      const novelDir = path.join(root, 'src', 'lib', 'novel')
+      const domains = fs
+        .readdirSync(novelDir, { withFileTypes: true })
+        .filter((e) => e.isDirectory() && fs.existsSync(path.join(novelDir, e.name, 'index.ts')))
+        .map((e) => e.name)
+      if (domains.length === 0) {
+        return '未发现任何 novel 子域 index.ts'
+      }
       for (const domain of domains) {
-        const file = path.join(root, 'src', 'lib', 'novel', domain, 'index.ts')
+        const file = path.join(novelDir, domain, 'index.ts')
         const raw = fs.readFileSync(file, 'utf-8')
         const clean = raw.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '')
         if (/\bexport\s+\*/.test(clean)) {
@@ -190,6 +182,18 @@ const CASES = [
       }
       return null
     },
+  },
+  {
+    name: 'C15 shared 非豁免文件不得运行时导入 stores',
+    expectation: 'disallow',
+    filePath: path.join(root, 'src', 'lib', '__boundaries_probe__', 'probe.ts'),
+    code: "import { useWikiStore } from '@/stores/wiki-store'",
+  },
+  {
+    name: 'C16 shared 层不得逆向导入 app 视图层',
+    expectation: 'disallow',
+    filePath: path.join(root, 'src', 'lib', '__boundaries_probe__', 'probe.ts'),
+    code: "import { SidebarPanel } from '@/components/layout/sidebar-panel'",
   },
 ]
 

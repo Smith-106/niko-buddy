@@ -951,7 +951,7 @@ ${frontmatterBody}
         {sectionNodes.length === 0 && pendingPages.length === 0 ? (
           <div className="px-2 py-4 text-center text-xs text-muted-foreground">{emptyLabel}</div>
         ) : (
-          <KnowledgeTreeNodes
+          <div role="tree" aria-label={rootLabel}><KnowledgeTreeNodes
             nodes={sectionNodes}
             filterType={filterType}
             pageInfoByPath={pageInfoByPath}
@@ -976,7 +976,7 @@ ${frontmatterBody}
             onRenameValueChange={handleRenameValueChange}
             onSubmitRename={() => void submitRenamePage()}
             onCancelRename={cancelRenamePage}
-          />
+          /></div>
         )}
 
         {createMenu && (

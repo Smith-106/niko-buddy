@@ -108,7 +108,7 @@ describe("trimChatMessagesToBudget — full-coverage extensions", () => {
   it("skips holes in block arrays while trimming", () => {
     const sparse = [
       { type: "text", text: text(500) },
-      // eslint-disable-next-line no-sparse-arrays
+       
       ,
       { type: "text", text: text(20) },
     ] as ContentBlock[]

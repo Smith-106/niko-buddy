@@ -4,16 +4,15 @@ import {
   noteDiscardedWritingConfig,
 } from "@/lib/discarded-writing-config-notice"
 import type { WikiProject } from "@/types/wiki"
-import type { LlmConfig, SearchApiConfig, EmbeddingConfig, MultimodalConfig, OutputLanguage, ProviderConfigs, ProxyConfig, ScheduledImportConfig, SourceWatchConfig, NovelConfig, RerankConfig } from "@/stores/wiki-store"
+import type { LlmConfig, SearchApiConfig, EmbeddingConfig, MultimodalConfig, OutputLanguage, ProviderConfigs, ProxyConfig, ScheduledImportConfig, SourceWatchConfig, NovelConfig, RerankConfig } from "@/types/app-config"
 import { DEFAULT_NOVEL_CONFIG, DEFAULT_RERANK_CONFIG, isSearchRecipeId } from "@/lib/novel-config-defaults"
 import { normalizeSourceWatchConfig } from "@/lib/source-watch-config"
 import { normalizeMcpConfig, type McpConfig } from "@/lib/mcp/config"
 import { normalizePath } from "@/lib/path-utils"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
-// Leaf import on purpose: this module is loaded through a deferred
-// `await import("@/lib/project-store")` from UI, so routing it through the
-// @/lib/novel barrel would pull the whole 145-module surface into that path.
-import { assertInvariantsNotDisabled, pickInvariantOverrides } from "@/lib/novel/kb-governance"
+// Narrow domain barrel import: avoids pulling the full 145-module top-level
+// @/lib/novel barrel into this deferred-loaded UI helper.
+import { assertInvariantsNotDisabled, pickInvariantOverrides } from "@/lib/novel/governance"
 import { createDirectory, readFile, writeFile, writeFileAtomic, fileExists } from "@/commands/fs"
 import {
   isOsVaultAvailable,
@@ -21,8 +20,8 @@ import {
   resolveApiKeysInObject,
   sealApiKeysInObject,
 } from "@/lib/credential-ref-helpers"
-// F12：TTL sanitize 真源收敛到 stage-output-journal（与全局 setter 同一谓词，消灭双链不对称）。
-import { sanitizeJournalTtlMs } from "@/lib/novel/stage-output-journal"
+// F12：TTL sanitize 真源经窄域 barrel 导入 stage-output-journal。
+import { sanitizeJournalTtlMs } from "@/lib/novel/pipeline"
 import { canonicalProjectPath, removeProjectFromRegistry } from "@/lib/project-identity"
 import {
   LAST_PROJECT_KEY,

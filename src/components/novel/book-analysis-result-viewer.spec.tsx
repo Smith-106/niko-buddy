@@ -25,7 +25,7 @@ import {
 import { BookAnalysisResultViewer } from "./book-analysis-result-viewer"
 import { saveDepthPreference } from "@/lib/novel/character"
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 
 const PROJECT = { id: "p1", name: "Novel", path: "E:/Novel" }
 

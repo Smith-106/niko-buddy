@@ -44,7 +44,7 @@
 | 大纲多智能体编排 | `src/lib/novel/outline-multi-agent-orchestrator.ts` + `outline-result-protocol.ts` + `outline-agent-context.ts` + `outline-io-contract.ts`（纯逻辑，自 v3 提取模式）+ `outline-multi-agent-adapter.ts`（v2 接线：streamChat + deep-outline 降级） |
 | 大纲结构化真源（P0） | `src/lib/novel/outline-model.ts` + `outline-model-parse.ts`（P0 登记：类型/校验/digest；md→model 三级识别解析；sidecar JSON 为真源，md 为投影；命名避让 `src-tauri/src/canon/` 三表） |
 | UI 闭环 | `src/components/chat/chat-panel.tsx` + `chat-message.tsx` + `src/lib/chat/resume.ts` + `chat-panel-continue-unfinished.ts` |
-| 公开 Barrel 与依赖边界 | `src/lib/novel/index.ts`（唯一公开顶层 barrel，原 `mod.ts` 已退役；外部层仅经 `@/lib/novel` 或 `eslint.config.js` 受控 `novel-deferred` 21 模块白名单导入）+ `eslint.config.js`（Tier 1 `error` + Tier 2 `warn` + `boundaries/dependencies`） |
+| 公开 Barrel 与依赖边界 | `src/lib/novel/index.ts`（唯一公开顶层 barrel，原 `mod.ts` 已退役；外部层仅经 `@/lib/novel` 或 `eslint.config.js` 受控 `novel-deferred` 21 模块白名单导入）+ `eslint.config.js`（Tier 1 `error` + Tier 2 `warn` + `reportUnusedDisableDirectives: 'error'` + `boundaries/dependencies` C1–C16，锁定 `shared-legacy-store` 29 文件只减不增） |
 | 测试脚手架目录 | `src/test-helpers/`（`chat-panel/chat-panel-test-setup.tsx` + `chat-panel/chat-panel-test-fixtures.ts` + `stage-output-journal-test-helpers.ts` + `component-test-utils.tsx`；与生产源码隔离，由 `gen-module-atlas.mjs` 与 `check-consistency.mjs` 自动排除） |
 | 书稿导出中心（P1-04） | `src/lib/novel/export.ts`（TXT/DOCX/EPUB/PDF 全格式导出 + 章节范围/含草稿选项）+ `src/lib/export/pdf-export-gate.ts`（`.novel/export-history.json` 持久导出历史）+ `src/components/novel/export-center-view.tsx` |
 | 批量提取与整本导入（P1-03） | `src/lib/novel/snapshot-scanner.ts`（60 章批量上限 + 起止章区间筛选 + 同号冲突路径定位）+ `src/lib/novel/chapter-import.ts`（整本 TXT 拆章导入，严禁自动触发 `ingestChapter`） |
@@ -148,11 +148,11 @@ Wave-0（T00-T05）、Wave-1（T06-T18a）、v2.6 Tier1（F-001/F-002/F-006/F-00
 ## 验证命令与内环纪律
 
 - `npm run verify:fast`（`npm run typecheck && npm run lint && npm run consistency`）：**仅用于编码内环快速检查（`<45s`）**。
-- 阶段结束、交付验收与 PR/CI **必须**运行完整门禁：`npm run typecheck:force`、`npm run test:mocks` 与 `npm run test:coverage:ratchet`（及 `npm run lint` / `npm run consistency` 20/20 / `npm run gen:check`）。
+- 阶段结束、交付验收与 PR/CI **必须**运行完整门禁：`npm run typecheck:force`、`npm run lint`、`npm run consistency`（20/20）、`npm run gen:check`、`npm run eval:gov:gate`、`node scripts/verify-governance-anchors.mjs`、`node scripts/guard-consensus-antigoals.mjs`、`npm run test:mocks` 与 `npm run test:coverage:ratchet`（Node `>= 23.6`；日常健康诊断可执行 `npm run doctor`；Rust 侧执行 `cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` 与 `cargo test --manifest-path src-tauri/Cargo.toml`）。
 
 ## 当前执行视图
 
-- **当前主干版本**：`v2.41.0`（`package.json`、`src-tauri/Cargo.toml`、`src-tauri/tauri.conf.json` 与 `src/lib/changelog.ts`、`CHANGELOG.md` 保持单源一致，由 `npm run consistency` 20/20 机械校验）。
+- **当前主干版本**：`v2.41.0`（`package.json`、`src-tauri/tauri.conf.json`、`src-tauri/Cargo.toml`、`src/lib/changelog.ts`、`CHANGELOG.md`、`README.md`、`docs-site/src/content/docs/download.md`、`docs-site/README.md` 8 处保持单源一致，由 `npm run consistency` 20/20 机械校验）。
 - 近期版本演进（`v2.29.0`–`v2.41.0`）与早期 Stage 1–5 历史脉络已归档至 `docs/history/execution-view-log.md`；在 `niko-hub` 聚合工作区内可对照 `@../.workflow/project.md` 与 `@../docs/niko-buddy-codex-delivery/09-implementation-plan.md`（独立单仓克隆时上述 `../` 路径不存在，以仓内 `docs/` 为准）。
 
 ## 验收与证据

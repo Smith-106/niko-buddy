@@ -56,10 +56,12 @@ test("设置页逐分类度量 + 截图", async ({ page }) => {
       const saveBar = !!document.querySelector('[data-testid="settings-save-domain"]')
       return { controls: controls.length, small, unnamed, switchNoRole, labels: labels.length, orphanLabels, ariaExpanded, saveBar }
     })
+    expect(m.switchNoRole, `${name}: toggle missing role="switch"`).toBe(0)
     const file = String(i).padStart(2, "0") + ".png"
     await page.screenshot({ path: path.join(SHOT_DIR, file), fullPage: false })
     rows.push(`${file}\t${name}\t${JSON.stringify(m)}`)
   }
+  expect(rows.length).toBeGreaterThan(0)
   fs.writeFileSync(path.join(SHOT_DIR, "metrics.tsv"), rows.join("\n") + "\n")
   console.log("[SETTINGS-UX]\n" + rows.join("\n"))
   expect(errors, `console/page errors: ${errors.join(" | ")}`).toEqual([])

@@ -19,7 +19,7 @@ import type { SavedModel } from "@/stores/wiki-store"
 import { SavedModelsManager } from "./saved-models-manager"
 import { resetConfirmDialogForTests, setConfirmDialogHandler } from "@/lib/confirm-dialog"
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 
 const mocks = vi.hoisted(() => ({
   t: vi.fn((key: string) => key),
@@ -152,7 +152,7 @@ describe("SavedModelsManager — 列表渲染", () => {
     expect(screen.getByText("极简")).toBeInTheDocument()
     expect(screen.getByText("mini")).toBeInTheDocument()
     // 卡片测试按钮（每卡一个）+ 无对话框时无弹层
-    expect(screen.getAllByText("测试模型")).toHaveLength(2)
+    expect(screen.getAllByText("settings.sections.llm.savedModels.testModel")).toHaveLength(2)
     expect(screen.queryByTestId("dialog")).not.toBeInTheDocument()
   })
 })
@@ -290,13 +290,14 @@ describe("SavedModelsManager — 拉取模型 (handleFetchModels)", () => {
     renderManager([])
     openAddDialog()
     fillForm({ model: "", description: "" })
-    fireEvent.click(screen.getByText("拉取模型"))
-    expect(screen.getByText("拉取中...")).toBeInTheDocument()
-    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("已拉取 3 个模型"))
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.fetchModels"))
+    expect(screen.getByText("settings.sections.llm.savedModels.fetching")).toBeInTheDocument()
+    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("settings.sections.llm.savedModels.fetchedCount"))
+    expect(mocks.t).toHaveBeenCalledWith("settings.sections.llm.savedModels.fetchedCount", { count: 3 })
     expect(fetchMock).toHaveBeenCalledWith("https://new.example.com/v1/models", expect.objectContaining({
       headers: expect.objectContaining({ Authorization: "Bearer sk-new" }),
     }))
-    expect(screen.getByText("拉取模型")).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.llm.savedModels.fetchModels")).toBeInTheDocument()
   })
 
   it("HTTP 非 2xx → toast.error HTTP 状态码", async () => {
@@ -305,7 +306,7 @@ describe("SavedModelsManager — 拉取模型 (handleFetchModels)", () => {
     renderManager([])
     openAddDialog()
     fillForm({ model: "", description: "" })
-    fireEvent.click(screen.getByText("拉取模型"))
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.fetchModels"))
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("HTTP 500"))
   })
 
@@ -317,21 +318,22 @@ describe("SavedModelsManager — 拉取模型 (handleFetchModels)", () => {
     renderManager([])
     openAddDialog()
     fillForm({ model: "", description: "" })
-    fireEvent.click(screen.getByText("拉取模型"))
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.fetchModels"))
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("网络不可达"))
     vi.stubGlobal("fetch", vi.fn(async () => {
       throw "boom"
     }))
-    fireEvent.click(screen.getByText("拉取模型"))
-    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("未知错误"))
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.fetchModels"))
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("common.unknownError"))
   })
 
   it("成功但 data.data 缺失 → 0 个模型 toast（data || [] 回退）", async () => {
     renderManager([])
     openAddDialog()
     fillForm({ model: "", description: "" })
-    fireEvent.click(screen.getByText("拉取模型"))
-    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("已拉取 0 个模型"))
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.fetchModels"))
+    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("settings.sections.llm.savedModels.fetchedCount"))
+    expect(mocks.t).toHaveBeenCalledWith("settings.sections.llm.savedModels.fetchedCount", { count: 0 })
   })
 
   it("apiKey 留空 → Authorization Bearer 空串（trim || \"\" 回退）", async () => {
@@ -340,8 +342,9 @@ describe("SavedModelsManager — 拉取模型 (handleFetchModels)", () => {
     renderManager([])
     openAddDialog()
     fillForm({ model: "", apiKey: "", description: "" })
-    fireEvent.click(screen.getByText("拉取模型"))
-    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("已拉取 0 个模型"))
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.fetchModels"))
+    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("settings.sections.llm.savedModels.fetchedCount"))
+    expect(mocks.t).toHaveBeenCalledWith("settings.sections.llm.savedModels.fetchedCount", { count: 0 })
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/models"), expect.objectContaining({
       headers: expect.objectContaining({ Authorization: "Bearer " }),
     }))
@@ -351,7 +354,7 @@ describe("SavedModelsManager — 拉取模型 (handleFetchModels)", () => {
     renderManager([])
     openAddDialog()
     fillForm({ model: "", description: "", endpoint: "" })
-    const fetchBtn = screen.getByText("拉取模型") as HTMLButtonElement
+    const fetchBtn = screen.getByText("settings.sections.llm.savedModels.fetchModels") as HTMLButtonElement
     expect(fetchBtn).toBeDisabled()
     fireEvent.click(fetchBtn)
     expect(mocks.toastError).not.toHaveBeenCalled()
@@ -363,26 +366,27 @@ describe("SavedModelsManager — 测试模型 (handleTestModel)", () => {
     const fetchMock = vi.fn(async () => new Response(JSON.stringify({ ok: true }), { status: 200 }))
     vi.stubGlobal("fetch", fetchMock)
     renderManager([makeModel()])
-    fireEvent.click(screen.getByText("测试模型"))
-    expect(screen.getByText("测试中...")).toBeInTheDocument()
-    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("模型 默认模型 可正常使用"))
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.testModel"))
+    expect(screen.getByText("settings.sections.llm.savedModels.testing")).toBeInTheDocument()
+    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("settings.sections.llm.savedModels.testSuccess"))
+    expect(mocks.t).toHaveBeenCalledWith("settings.sections.llm.savedModels.testSuccess", { name: "默认模型" })
     expect(fetchMock).toHaveBeenCalledWith("https://api.example.com/v1/chat/completions", expect.objectContaining({
       method: "POST",
       body: expect.stringContaining('"model":"gpt-4o"'),
     }))
-    expect(screen.getByText("测试模型")).toBeInTheDocument()
+    expect(screen.getByText("settings.sections.llm.savedModels.testModel")).toBeInTheDocument()
   })
 
   it("卡片测试：未配置接口 → toast.error；HTTP 非 2xx → toast.error 状态码", async () => {
     renderManager([makeModel({ customEndpoint: undefined })])
-    fireEvent.click(screen.getByText("测试模型"))
-    expect(mocks.toastError).toHaveBeenCalledWith("该模型未配置接口地址")
-    expect(screen.getByText("测试模型")).toBeInTheDocument()
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.testModel"))
+    expect(mocks.toastError).toHaveBeenCalledWith("settings.sections.llm.savedModels.modelEndpointMissing")
+    expect(screen.getByText("settings.sections.llm.savedModels.testModel")).toBeInTheDocument()
     const fetchMock = vi.fn(async () => new Response("err", { status: 429 }))
     vi.stubGlobal("fetch", fetchMock)
     cleanup()
     renderManager([makeModel()])
-    fireEvent.click(screen.getByText("测试模型"))
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.testModel"))
     await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("HTTP 429"))
   })
 
@@ -390,20 +394,21 @@ describe("SavedModelsManager — 测试模型 (handleTestModel)", () => {
     renderManager([])
     openAddDialog()
     // 未填 model → 测试模型按钮禁用
-    const tempTest = screen.getByText("测试模型") as HTMLButtonElement
+    const tempTest = screen.getByText("settings.sections.llm.savedModels.testModel") as HTMLButtonElement
     expect(tempTest).toBeDisabled()
     fillForm({ name: "", description: "" })
     expect(tempTest).not.toBeDisabled()
     fireEvent.click(tempTest)
-    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("模型  可正常使用"))
+    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("settings.sections.llm.savedModels.testSuccess"))
+    expect(mocks.t).toHaveBeenCalledWith("settings.sections.llm.savedModels.testSuccess", { name: "" })
   })
 
   it("对话框内临时测试：无 endpoint → toast.error（temp 模型）", async () => {
     renderManager([])
     openAddDialog()
     fillForm({ name: "", description: "", endpoint: "" })
-    fireEvent.click(screen.getByText("测试模型"))
-    expect(mocks.toastError).toHaveBeenCalledWith("该模型未配置接口地址")
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.testModel"))
+    expect(mocks.toastError).toHaveBeenCalledWith("settings.sections.llm.savedModels.modelEndpointMissing")
   })
 
   it("卡片测试：apiKey 缺失 → Bearer 空串；非 Error 拒绝 → 未知错误", async () => {
@@ -412,8 +417,8 @@ describe("SavedModelsManager — 测试模型 (handleTestModel)", () => {
     })
     vi.stubGlobal("fetch", fetchMock)
     renderManager([makeModel({ apiKey: undefined })])
-    fireEvent.click(screen.getByText("测试模型"))
-    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("未知错误"))
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.testModel"))
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("common.unknownError"))
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/chat/completions"), expect.objectContaining({
       headers: expect.objectContaining({ Authorization: "Bearer " }),
     }))
@@ -425,8 +430,9 @@ describe("SavedModelsManager — 测试模型 (handleTestModel)", () => {
     renderManager([])
     openAddDialog()
     fillForm({ name: "", apiKey: "", description: "" })
-    fireEvent.click(screen.getByText("测试模型"))
-    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("模型  可正常使用"))
+    fireEvent.click(screen.getByText("settings.sections.llm.savedModels.testModel"))
+    await waitFor(() => expect(mocks.toastSuccess).toHaveBeenCalledWith("settings.sections.llm.savedModels.testSuccess"))
+    expect(mocks.t).toHaveBeenCalledWith("settings.sections.llm.savedModels.testSuccess", { name: "" })
     expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining("/chat/completions"), expect.objectContaining({
       headers: expect.objectContaining({ Authorization: "Bearer " }),
     }))

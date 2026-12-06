@@ -27,7 +27,7 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { OutlineGeneratorDialog, type OutlineGeneratorMode } from "./outline-generator-dialog"
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 
 interface FileNode {
   name: string

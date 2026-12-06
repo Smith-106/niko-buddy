@@ -19,7 +19,7 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { MaintenanceSection } from "./maintenance-section"
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 
 interface TaskLike {
   id: string

@@ -30,7 +30,7 @@ import { readManagedDeepChapterDraftMessage } from "./chat-message-content"
 import { appendContextUsageMarker, appendManagedDeepChapterDraftMarker } from "./chat-message-markers"
 import { getDeepChapterToggleButtonClass } from "./chat-panel"
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 
 // react-markdown v10 sanitizes the custom wikilink: protocol before invoking
 // components.a. Keep normal markdown rendering real, but expose one explicit
@@ -71,7 +71,7 @@ vi.mock("react-markdown", async () => {
   }
 })
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 
 const mocks = vi.hoisted(() => {
   const wikiState: Record<string, any> = {

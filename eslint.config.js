@@ -55,7 +55,7 @@ export default tseslint.config(
   // 以兼容未启用规则的既有 eslint-disable 注释。
   {
     files: ['src/**/*.{ts,tsx,js,jsx}'],
-    linterOptions: { reportUnusedDisableDirectives: 'off' },
+    linterOptions: { reportUnusedDisableDirectives: 'error' },
     plugins: {
       '@typescript-eslint': tseslint.plugin,
       'react-hooks': reactHooks,
@@ -230,6 +230,40 @@ export default tseslint.config(
           category: 'novel-port',
           pattern: ['src/lib/novel/host-port.ts'],
         },
+        {
+          category: 'shared-legacy-store',
+          pattern: [
+            'src/lib/agent/tools/run-chapter-workflow.ts',
+            'src/lib/agent/tools/trim-context.ts',
+            'src/lib/auto-save.ts',
+            'src/lib/backup/import.ts',
+            'src/lib/composition-root.ts',
+            'src/lib/dedup-queue.ts',
+            'src/lib/embedding.ts',
+            'src/lib/endpoint-probe.ts',
+            'src/lib/ingest-prompts.ts',
+            'src/lib/ingest-queue.ts',
+            'src/lib/ingest.ts',
+            'src/lib/lint.ts',
+            'src/lib/mcp/context-inspection-projection.ts',
+            'src/lib/mcp/mechanical-gate.ts',
+            'src/lib/mcp/pipeline-tasks.ts',
+            'src/lib/mcp/settings-writers.ts',
+            'src/lib/mcp/skills-read-tools.ts',
+            'src/lib/mcp/state-bridge-rules.ts',
+            'src/lib/mcp/state-bridge.ts',
+            'src/lib/project-activation.ts',
+            'src/lib/project-file-sync.ts',
+            'src/lib/project-refresh.ts',
+            'src/lib/rerank.ts',
+            'src/lib/reset-project-state.ts',
+            'src/lib/scheduled-import.ts',
+            'src/lib/search.ts',
+            'src/lib/sweep-reviews.ts',
+            'src/lib/web-search.ts',
+            'src/lib/wiki-graph.ts',
+          ],
+        },
       ],
       'boundaries/include': ['src/**/*.{ts,tsx,js,jsx}'],
     },
@@ -270,7 +304,7 @@ export default tseslint.config(
                 { to: { element: { type: 'novel' } } },
               ],
             },
-            // shared 维持既有非 novel 共享工具闭包（含 composition-root/embedding/auto-save）。
+            // shared：维持非 novel 共享工具闭包；对 stores 仅允许纯 type import 与锁定历史白名单，禁止逆向依赖 app。
             {
               from: { element: { type: 'shared' } },
               allow: [
@@ -279,8 +313,13 @@ export default tseslint.config(
                 { to: { element: { type: 'infra' } } },
                 { to: { element: { type: 'shared' } } },
                 { to: { element: { type: 'novel' } } },
+                { to: { element: { type: 'stores' } }, dependency: { kind: 'type' } },
+              ],
+            },
+            {
+              from: { element: { type: 'shared' }, file: { categories: ['shared-legacy-store'] } },
+              allow: [
                 { to: { element: { type: 'stores' } } },
-                { to: { element: { type: 'app' } } },
               ],
             },
             // stores 允许注入 host-port 并按窄接口使用 novel-barrel / novel-deferred。
@@ -337,7 +376,7 @@ export default tseslint.config(
   // 保持 `--max-warnings=0` 零噪音，并隔离于 src/** 依赖边界规则之外。
   {
     files: ['scripts/**/*.{js,mjs,cjs,ts,mts}', 'eval-harness/**/*.{js,mjs,cjs,ts,mts}'],
-    linterOptions: { reportUnusedDisableDirectives: 'off' },
+    linterOptions: { reportUnusedDisableDirectives: 'error' },
     languageOptions: {
       parser: tseslint.parser,
       parserOptions: { sourceType: 'module', ecmaVersion: 2022 },

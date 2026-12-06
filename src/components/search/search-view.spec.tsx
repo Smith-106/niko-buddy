@@ -20,7 +20,7 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { SearchView } from "./search-view"
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 
 interface ProjectLike {
   id: string

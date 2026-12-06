@@ -136,7 +136,7 @@ export {
   estimateCompactTokens, feedCompactHeartbeat, pollCompactWatchdog, recordCompactFailure,
   recordCompactSuccess, CONTEXT_DROP_ORDER, DEFAULT_COMPACT_FAILURE_THRESHOLD,
   DEFAULT_COMPACT_HALF_OPEN_ROUNDS, PROTECTED_COMPACT_FIELDS, RESTORE_PACK_BUDGET_CHARS,
-  loadClassificationConfig, resolveRouteRule, applyRouteRules, computeIrrelevantRatioFromRetrieval,
+  computeIrrelevantRatioFromRetrieval,
   searchRelevantContentFromRetrieval, searchRelevantContentUnifiedFromRetrieval,
   runVectorSearchForContextFromRetrieval, searchGraphRelevantContentFromRetrieval, buildSlotManifest,
   computeQueryHash, counterfactualReplay, markHitRejection, SHARD_KEY_SCHEMA,

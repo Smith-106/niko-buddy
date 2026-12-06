@@ -32,12 +32,7 @@ use crate::agent_gate_policy::{
     assert_no_symlink_in_ancestors, metadata_is_symlink_or_reparse_point,
 };
 
-pub use super::writer_plugin_templates::{
-    build_dual_profile_antigravity_mcp_config, render_dual_profile_antigravity_mcp_config_json,
-    DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME, DUAL_PROFILE_MCP_TIMEOUT_SECONDS,
-    DUAL_PROFILE_MCP_TOKEN_PLACEHOLDER, DUAL_PROFILE_MCP_WRITER_SERVER_NAME,
-    WRITER_PLUGIN_NAME, WRITER_PLUGIN_VERSION,
-};
+pub(crate) use super::writer_plugin_templates::{WRITER_PLUGIN_NAME, WRITER_PLUGIN_VERSION};
 use super::writer_plugin_templates::{
     build_plugin_bundle, AGENT_COUNT, DISABLE_GLOBAL_COMMAND, ENABLE_GLOBAL_COMMAND,
     ISOLATED_PLUGIN_ROOT_REF, LEGACY_AGENT_PLAYBOOK_PATHS, MARKER_END, MARKER_START,
@@ -46,10 +41,13 @@ use super::writer_plugin_templates::{
 };
 #[cfg(test)]
 use super::writer_plugin_templates::{
+    build_dual_profile_antigravity_mcp_config, render_dual_profile_antigravity_mcp_config_json,
     render_plugin_manifest, AGENT_CANON_AUDITOR, AGENT_DE_AI_STYLIST, AGENT_LITERARY_CRITIC,
     AGENT_NOVEL_ARCHITECT, AGENT_NOVEL_WRITER, DUAL_PROFILE_MCP_EXAMPLE_FILENAME,
-    RULES_AGENTS_MD, SKILL_BOOK_ARCHITECT, SKILL_CHAPTER_DRAFT, SKILL_DE_AI_POLISH,
-    SKILL_SIX_DIM_REVIEW, SKILL_STORY_OPS,
+    DUAL_PROFILE_MCP_REVIEWER_SERVER_NAME, DUAL_PROFILE_MCP_TIMEOUT_SECONDS,
+    DUAL_PROFILE_MCP_TOKEN_PLACEHOLDER, DUAL_PROFILE_MCP_WRITER_SERVER_NAME, RULES_AGENTS_MD,
+    SKILL_BOOK_ARCHITECT, SKILL_CHAPTER_DRAFT, SKILL_DE_AI_POLISH, SKILL_SIX_DIM_REVIEW,
+    SKILL_STORY_OPS,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

@@ -132,7 +132,7 @@ describeOrSkip("Step 0 A/B 校准 — 旧/新 prompt 分数中位数对照", () 
       }
       sink.push(value)
       if (value === null) scores[dim].errors.push(`[${arm}/s${sample}] no score after retries`)
-      // eslint-disable-next-line no-console
+       
       console.log(`[${arm}/${dim}/s${sample}] done`)
     }
   }
@@ -199,7 +199,7 @@ describeOrSkip("Step 0 A/B 校准 — 旧/新 prompt 分数中位数对照", () 
       ],
     })
     if (SAMPLES < LITERARY_EXPERIMENT_MIN_SAMPLES_SEAL) {
-      // eslint-disable-next-line no-console
+       
       console.warn(
         `[literary-experiment] samples=${SAMPLES} < seal minimum ${LITERARY_EXPERIMENT_MIN_SAMPLES_SEAL} — smoke only`,
       )
@@ -217,7 +217,7 @@ describeOrSkip("Step 0 A/B 校准 — 旧/新 prompt 分数中位数对照", () 
           })
         : undefined
     if (measurementFingerprint) {
-      // eslint-disable-next-line no-console
+       
       console.log(`[measurement-fingerprint] ${formatMeasurementFingerprintSummary(measurementFingerprint)}`)
     }
 
@@ -257,7 +257,7 @@ describeOrSkip("Step 0 A/B 校准 — 旧/新 prompt 分数中位数对照", () 
       "utf8",
     )
 
-    // eslint-disable-next-line no-console
+     
     console.log(
       SIX_REVIEW_DIMENSION_ORDER.map((d) => {
         const r = merged[d]
@@ -266,7 +266,7 @@ describeOrSkip("Step 0 A/B 校准 — 旧/新 prompt 分数中位数对照", () 
         return `${d}: old ${r.old.map((v) => (v === null ? "x" : v)).join("/")} (med ${om}) → new ${r.new.map((v) => (v === null ? "x" : v)).join("/")} (med ${nm})`
       }).join("\n"),
     )
-    // eslint-disable-next-line no-console
+     
     console.log(`overall: old ${overallOld} → new ${overallNew} (delta ${(overallNew - overallOld).toFixed(2)})`)
 
     // NEW-only diagnosis (STEP0_DIAGNOSIS_NEW_ONLY) leaves old[] empty by design — require new samples only.

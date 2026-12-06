@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "total": 896,
+  "total": 893,
   "files": {
     "src/components/backup/CloudBackupPanel.tsx": 3,
     "src/components/canon-editor/canon-editor.tsx": 1,
@@ -205,7 +205,7 @@
     "src/lib/novel/deep-chapter-resolve.ts": 2,
     "src/lib/novel/deep-chapter-review-repair.ts": 2,
     "src/lib/novel/deep-chapter-review.ts": 2,
-    "src/lib/novel/deep-chapter-route-shell.ts": 4,
+    "src/lib/novel/deep-chapter-route-shell.ts": 2,
     "src/lib/novel/deep-chapter-task-brief.ts": 1,
     "src/lib/novel/delete-source-memory.ts": 2,
     "src/lib/novel/deterministic-continuity-engine.ts": 5,
@@ -237,7 +237,7 @@
     "src/lib/novel/outline-result-protocol.ts": 1,
     "src/lib/novel/packs/shared-text-features.ts": 1,
     "src/lib/novel/pipeline-motion-projection.ts": 1,
-    "src/lib/novel/prompt-injection-auditor.ts": 2,
+    "src/lib/novel/prompt-injection-auditor.ts": 1,
     "src/lib/novel/related-chapters.ts": 4,
     "src/lib/novel/relationship-migration.ts": 1,
     "src/lib/novel/residual-campaign.ts": 1,

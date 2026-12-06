@@ -3,7 +3,7 @@
 // M11-1 增量切片：从 knowledge-tree.tsx 剥离树节点渲染层（纯组件）。
 // knowledge-tree.tsx 保留数据 hook / 变异回调 / 菜单浮层，仅透传 props。
 
-import { useId, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react"
+import { useId, useMemo, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react"
 import { ChevronDown, ChevronRight, FileText, Folder, Globe } from "lucide-react"
 import { useTranslation } from "react-i18next"
 import type { FileNode } from "@/types/wiki"
@@ -143,6 +143,9 @@ function PageRow({
     <div
       data-knowledge-interactive="true"
       data-page-path={normalizedPath}
+      role="treeitem"
+      aria-level={depth + 1}
+      aria-selected={isSelected}
       className={`group flex items-center gap-1 rounded-md ${isSelected ? "qm-selected" : "qm-hover"} ${isDragSource ? "ring-2 ring-primary/50" : ""} ${isInsertTarget ? "border-t-[3px] border-primary/70" : ""}`}
       onContextMenu={(event) => onPageContextMenu(event, normalizedPath)}
       onPointerDown={(event) => onItemPointerDown(event, normalizedPath)}
@@ -266,17 +269,29 @@ export function KnowledgeTreeNodes({
   onSubmitRename,
   onCancelRename,
 }: KnowledgeTreeNodesProps) {
-  const chapterIndexMap = new Map<string, number>()
-  sortedChapterPages.forEach((page, index) => chapterIndexMap.set(page.path, index))
+  const chapterIndexMap = useMemo(() => {
+    const map = new Map<string, number>()
+    sortedChapterPages.forEach((page, index) => map.set(page.path, index))
+    return map
+  }, [sortedChapterPages])
+  const sortedNodes = useMemo(
+    () => sortFileNodes(nodes, pageInfoByPath, filterType),
+    [nodes, pageInfoByPath, filterType],
+  )
 
   return (
     <>
-      {sortFileNodes(nodes, pageInfoByPath, filterType).flatMap((node) => {
+      {sortedNodes.flatMap((node) => {
         const normalizedPath = normalizePath(node.path)
         if (node.is_dir) {
           const isCollapsed = collapsedFolders[normalizedPath] ?? false
           return [
-            <div key={normalizedPath}>
+            <div
+              key={normalizedPath}
+              role="treeitem"
+              aria-level={depth + 1}
+              aria-expanded={!isCollapsed}
+            >
               <FolderRow
                 node={node}
                 normalizedPath={normalizedPath}
@@ -286,33 +301,35 @@ export function KnowledgeTreeNodes({
                 onOpenCreateMenu={onOpenCreateMenu}
               />
               {!isCollapsed && node.children && (
-                <KnowledgeTreeNodes
-                  nodes={node.children}
-                  depth={depth + 1}
-                  filterType={filterType}
-                  pageInfoByPath={pageInfoByPath}
-                  sortedChapterPages={sortedChapterPages}
-                  collapsedFolders={collapsedFolders}
-                  selectedFile={selectedFile}
-                  armedPath={armedPath}
-                  deletingPath={deletingPath}
-                  renamingPath={renamingPath}
-                  renameValue={renameValue}
-                  renameError={renameError}
-                  renamingBusy={renamingBusy}
-                  dragSource={dragSource}
-                  dragInsertIndex={dragInsertIndex}
-                  isDragging={isDragging}
-                  onToggleFolder={onToggleFolder}
-                  onOpenCreateMenu={onOpenCreateMenu}
-                  onPageClick={onPageClick}
-                  onPageContextMenu={onPageContextMenu}
-                  onItemPointerDown={onItemPointerDown}
-                  onDeleteClick={onDeleteClick}
-                  onRenameValueChange={onRenameValueChange}
-                  onSubmitRename={onSubmitRename}
-                  onCancelRename={onCancelRename}
-                />
+                <div role="group">
+                  <KnowledgeTreeNodes
+                    nodes={node.children}
+                    depth={depth + 1}
+                    filterType={filterType}
+                    pageInfoByPath={pageInfoByPath}
+                    sortedChapterPages={sortedChapterPages}
+                    collapsedFolders={collapsedFolders}
+                    selectedFile={selectedFile}
+                    armedPath={armedPath}
+                    deletingPath={deletingPath}
+                    renamingPath={renamingPath}
+                    renameValue={renameValue}
+                    renameError={renameError}
+                    renamingBusy={renamingBusy}
+                    dragSource={dragSource}
+                    dragInsertIndex={dragInsertIndex}
+                    isDragging={isDragging}
+                    onToggleFolder={onToggleFolder}
+                    onOpenCreateMenu={onOpenCreateMenu}
+                    onPageClick={onPageClick}
+                    onPageContextMenu={onPageContextMenu}
+                    onItemPointerDown={onItemPointerDown}
+                    onDeleteClick={onDeleteClick}
+                    onRenameValueChange={onRenameValueChange}
+                    onSubmitRename={onSubmitRename}
+                    onCancelRename={onCancelRename}
+                  />
+                </div>
               )}
             </div>,
           ]

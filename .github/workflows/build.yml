@@ -138,6 +138,9 @@ jobs:
       - name: Install frontend dependencies
         run: npm ci
 
+      - name: Check release cadence
+        run: npm run release:cadence
+
       - name: Prepare release notes
         shell: bash
         run: |

@@ -36,3 +36,4 @@
 |----|------|------|
 | `canon-dual-write.ts` 与 `canon-store` 双写窗口 | ADR-26 允许影子对账，退役前仍存在双写 | 按 ADR-26 T+5 退役计划执行，本索引不新增例外 |
 | 三 adapter 体积（拆分前 `1170/1171/1165`） | 已抽出公共层，`search-adapter` 降至 ~1046 行 | `review-adapter` 因并行脏文件纪律本批未触碰，下一批接入 |
+| W7-4 `shared -> stores` 边界收敛（`v2.41.0`） | 新增 `eslint-plugin-boundaries` C14/C15/C16 与 `NovelWikiStatePort` 解耦 `output-language.ts`/`project-store.ts`，剩余 29 个历史 `shared-legacy-store` 文件受白名单锁定 | 只减不增，后续逐步通过 `host-port.ts` 清偿，不得放开非豁免 `shared` 运行时依赖 |

@@ -21,8 +21,6 @@ export { formatSegmentSummariesForContext, hasVolumeOrArcSummaryKeys, loadSegmen
 export type { FormatSegmentSummariesOptions, SegmentSummaries } from "../segment-summary"
 export { allowHalfOpenProbe, buildRestorePack, compactContextSections, createCompactBreaker, createCompactWatchdog, estimateCompactTokens, feedCompactHeartbeat, pollCompactWatchdog, recordCompactFailure, recordCompactSuccess, CONTEXT_DROP_ORDER, DEFAULT_COMPACT_FAILURE_THRESHOLD, DEFAULT_COMPACT_HALF_OPEN_ROUNDS, PROTECTED_COMPACT_FIELDS, RESTORE_PACK_BUDGET_CHARS } from "../context-compact"
 export type { CompactBreakerState, CompactGap, CompactLevel, CompactOptions, CompactResult, CompactWatchdog, RestorePackInput } from "../context-compact"
-export { loadClassificationConfig, resolveRouteRule } from "../classification/classification-loader"
-export { applyRouteRules } from "../classification/route-applier"
 export { computeIrrelevantRatio as computeIrrelevantRatioFromRetrieval, searchRelevantContent as searchRelevantContentFromRetrieval, searchRelevantContentUnified as searchRelevantContentUnifiedFromRetrieval, runVectorSearchForContext as runVectorSearchForContextFromRetrieval, searchGraphRelevantContent as searchGraphRelevantContentFromRetrieval } from "../context-retrieval"
 export { buildSlotManifest, computeQueryHash, counterfactualReplay, markHitRejection } from "../retrieval-trace"
 export type { CounterfactualReplayCandidate, CounterfactualReplayInput, CounterfactualReplayResult, RetrievalCorpusFilter, RetrievalRejection, RetrievalRejectionReason, RetrievalSlotManifestEntry, RetrievalTraceEntry } from "../retrieval-trace"

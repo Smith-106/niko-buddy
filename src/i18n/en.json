@@ -130,7 +130,18 @@
     "importAsFinalAndExtract": "Mark Final & Batch Extract",
     "importedChaptersDraft": "Imported {{count}} chapter(s) as drafts.",
     "importedChaptersFinalOnly": "Imported {{count}} final chapter(s) (memory extraction skipped).",
-    "importedChaptersOpenBatch": "Imported {{count}} final chapter(s). Opening batch memory extraction wizard."
+    "importedChaptersOpenBatch": "Imported {{count}} final chapter(s). Opening batch memory extraction wizard.",
+    "chapterHelpTitle": "Chapter guide",
+    "outlineHelpTitle": "Outline guide",
+    "wordCountFailedSuffix": " ({{count}} chapter(s) failed to read, excluded)",
+    "incubatorTitle": "Autonomous novel cold-start incubator",
+    "incubatorShort": "Incubate",
+    "importFolder": "Import Folder",
+    "create": "Create",
+    "outlineMemoryDecisionDesc": "Importing {{count}} AI outline document(s). Memory extraction increases token usage and takes longer; please wait.",
+    "outlineMemoryDecisionHint": "Click \"Extract Memory\" to extract and sync after import; \"Import Only\" skips extraction; \"Cancel Import\" or closing cancels.",
+    "importOnly": "Import Only",
+    "extractMemoryAction": "Extract Memory"
   },
   "project": {
     "createTitle": "Create Novel Project",
@@ -1732,7 +1743,15 @@
           "customEndpointHint": "Leave blank to reuse the current provider's endpoint",
           "description": "Description",
           "descriptionPlaceholder": "e.g. good for coding",
-          "endpointLabel": "Endpoint:"
+          "endpointLabel": "Endpoint:",
+          "endpointRequired": "Please enter an endpoint URL first",
+          "fetchedCount": "Fetched {{count}} model(s)",
+          "modelEndpointMissing": "This model has no endpoint configured",
+          "testSuccess": "Model {{name}} is working properly",
+          "testing": "Testing...",
+          "testModel": "Test model",
+          "fetching": "Fetching...",
+          "fetchModels": "Fetch models"
         },
         "pleaseSelectModel": "Please select a model",
         "cursorProxy": {

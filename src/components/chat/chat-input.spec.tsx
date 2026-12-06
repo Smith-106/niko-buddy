@@ -15,7 +15,7 @@ import {
 } from "@/test-helpers/component-test-utils"
 import { ChatInput } from "./chat-input"
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 
 interface ChatStateLike {
   activeConversationId: string | null

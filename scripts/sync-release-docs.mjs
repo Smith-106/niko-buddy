@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { readFileSync, writeFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync } from "node:fs"
 import { dirname, resolve } from "node:path"
 import { fileURLToPath, pathToFileURL } from "node:url"
 import ts from "typescript"
@@ -139,6 +139,13 @@ export function applyDownloadDocSync(downloadText, entry) {
   return next
 }
 
+export function applyDocsSiteReadmeSync(readmeText, entry) {
+  return readmeText.replace(
+    /当前\s*`[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?`/,
+    `当前 \`${entry.version}\``,
+  )
+}
+
 export async function syncReleaseDocs({
   root = DEFAULT_ROOT,
   targetVersion,
@@ -153,13 +160,15 @@ export async function syncReleaseDocs({
   }
 
   const targets = [
-    { rel: "README.md", transform: applyReadmeSync },
-    { rel: "docs-site/src/content/docs/download.md", transform: applyDownloadDocSync },
+    { rel: "README.md", transform: applyReadmeSync, optional: false },
+    { rel: "docs-site/src/content/docs/download.md", transform: applyDownloadDocSync, optional: false },
+    { rel: "docs-site/README.md", transform: applyDocsSiteReadmeSync, optional: true },
   ]
 
   const changed = []
-  for (const { rel, transform } of targets) {
+  for (const { rel, transform, optional } of targets) {
     const absPath = resolve(root, rel)
+    if (optional && !existsSync(absPath)) continue
     const current = readFileSync(absPath, "utf8")
     const updated = transform(current, entry)
     if (updated !== current) {

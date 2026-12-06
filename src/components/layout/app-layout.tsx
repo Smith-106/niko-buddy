@@ -487,9 +487,9 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
               style={{ width: leftWidth }}
             >
               <div className="flex-1 overflow-hidden">
-                <SidebarPanel />
+                <ErrorBoundary><SidebarPanel /></ErrorBoundary>
               </div>
-              <ActivityPanel />
+              <ErrorBoundary><ActivityPanel /></ErrorBoundary>
             </div>
             <ResizeSplitter
               orientation="vertical"
@@ -509,7 +509,7 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
         </main>
         </div>
       </div>
-      <CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} />
+      <ErrorBoundary><CommandPalette open={commandPaletteOpen} onOpenChange={setCommandPaletteOpen} /></ErrorBoundary>
       <UnsavedCloseConfirmDialog
         open={closeGuard.closeConfirmOpen}
         onStay={closeGuard.cancelClose}

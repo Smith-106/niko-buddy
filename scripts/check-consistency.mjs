@@ -1309,6 +1309,8 @@ export function main(argv = process.argv.slice(2)) {
     const downloadDocText = readFileSync(join(ROOT, "docs-site/src/content/docs/download.md"), "utf8")
     const downloadSyncBlock = downloadDocText.match(/<!--\s*release-sync:latest:start\s*-->([\s\S]*?)<!--\s*release-sync:latest:end\s*-->/)?.[1] ?? downloadDocText
     const downloadDoc = downloadSyncBlock.match(/\*\*v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)\*\*/)?.[1]
+    const docsSiteReadmeText = readFileSync(join(ROOT, "docs-site/README.md"), "utf8")
+    const docsSiteReadme = docsSiteReadmeText.match(/当前\s*`([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)`/)?.[1]
     const sources = {
       "package.json": pkg,
       "tauri.conf.json": tauri,
@@ -1317,6 +1319,7 @@ export function main(argv = process.argv.slice(2)) {
       "CHANGELOG.md": changelogMd,
       "README.md": readmeBadge,
       "download.md": downloadDoc,
+      "docs-site/README.md": docsSiteReadme,
     }
     const distinct = [...new Set(Object.values(sources).filter(Boolean))]
     const details = Object.entries(sources).map(([file, version]) => `${file}=${version ?? "缺失"}`)

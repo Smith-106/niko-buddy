@@ -4,6 +4,7 @@ import type {
   EmbeddingConfig,
   LlmConfig,
   NovelConfig,
+  OutputLanguage,
   ProviderConfigs,
   RerankConfig,
   RevisionFeedbackWindowConfig,
@@ -40,6 +41,7 @@ export interface NovelWikiStatePort {
   defaultLlmModel: string
   offlineMode: boolean
   novelMode: boolean
+  outputLanguage: OutputLanguage
   llmConfig: LlmConfig
   embeddingConfig: EmbeddingConfig
   rerankConfig: RerankConfig

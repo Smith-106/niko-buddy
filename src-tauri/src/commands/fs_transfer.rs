@@ -473,6 +473,8 @@ pub(crate) fn remove_regular_file_if_unchanged(path: &Path, expected: &[u8]) -> 
     }
     if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 != 0 {
         let mut tag_info = FILE_ATTRIBUTE_TAG_INFO::default();
+        // SAFETY: `file` is a valid open Windows handle and `tag_info` provides an aligned,
+        // writable buffer of exact `FILE_ATTRIBUTE_TAG_INFO` byte size.
         let query = unsafe {
             GetFileInformationByHandleEx(
                 HANDLE(file.as_raw_handle()),
@@ -510,7 +512,8 @@ pub(crate) fn remove_regular_file_if_unchanged(path: &Path, expected: &[u8]) -> 
     }
     let disposition = FILE_DISPOSITION_INFO { DeleteFile: true };
     file_sync::mark_app_write_path(path);
-    // The handle and disposition stay valid for the duration of the synchronous call.
+    // SAFETY: `file` is a live open handle and `disposition` stays pinned and valid
+    // on the stack for the duration of the synchronous `SetFileInformationByHandle` call.
     unsafe {
         SetFileInformationByHandle(
             HANDLE(file.as_raw_handle()),

@@ -197,7 +197,7 @@ fn spawn_file_watcher_worker(
                     while let Ok(path) = rx.try_recv() {
                         pending.insert(path);
                         drained += 1;
-                        if drained % 256 == 0 {
+                        if drained.is_multiple_of(256) {
                             drain_watcher_overflow(&overflow_flag, &mut pending, &root);
                         }
                     }

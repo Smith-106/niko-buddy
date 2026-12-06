@@ -132,14 +132,14 @@ function emitLog(level: LogLevel, scope: string, message: string, context?: Reco
       message,
       context: context ?? {},
     })
-    // eslint-disable-next-line no-console
+     
     console.error(line)
     return
   }
   const ctx = context && Object.keys(context).length > 0
     ? " " + JSON.stringify(context)
     : ""
-  // eslint-disable-next-line no-console
+   
   const fn = level === "error" ? console.error : level === "warn" ? console.warn : console.info
   fn(`[${scope}]${traceId ? ` [${traceId}]` : ""} ${message}${ctx}`)
 }

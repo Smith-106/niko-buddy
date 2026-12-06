@@ -42,7 +42,7 @@ export const DEDUCTION_READ_MAX_LIMIT = 50_000
 export const DEDUCTION_READ_MAX_OFFSET = 10_000_000
 export const DEDUCTION_MAX_REL_PATH_CHARS = 320
 
-// eslint-disable-next-line no-control-regex
+ 
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f-\x9f]/
 const ENCODED_TRAVERSAL_RE = /%(?:25|2e|2f|5c|7f|0[0-9a-f]|1[0-9a-f])/i
 const PERCENT_ENCODED_BYTE_RE = /%[0-9a-f]{2}/i

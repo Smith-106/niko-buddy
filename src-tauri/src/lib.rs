@@ -37,6 +37,8 @@ fn reinforce_window_focus(window: &tauri::WebviewWindow) {
         let _ = window.set_focus();
 
         let hwnd = HWND(hwnd.0 as _);
+        // SAFETY: `window.hwnd()` returns the live main window HWND on this thread;
+        // Win32 handles invalid/closed HWNDs by returning an error code we ignore here.
         unsafe {
             let _ = ShowWindow(hwnd, SW_RESTORE);
             let _ = SetWindowPos(
@@ -206,6 +208,33 @@ fn cleanup_on_exit(app: &tauri::AppHandle) {
         scheduler.stop_sync();
     }
 }
+
+#[cfg(windows)]
+fn show_startup_error_box(msg: &str) {
+    use std::ffi::OsStr;
+    use std::os::windows::ffi::OsStrExt;
+    extern "system" {
+        fn MessageBoxW(
+            hwnd: *mut std::ffi::c_void,
+            lp_text: *const u16,
+            lp_caption: *const u16,
+            u_type: u32,
+        ) -> i32;
+    }
+    fn to_wide(s: &str) -> Vec<u16> {
+        OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+    }
+    let text = to_wide(msg);
+    let caption = to_wide("启动错误");
+    // SAFETY: `text` and `caption` are valid NUL-terminated UTF-16 vectors
+    // kept alive across the synchronous `MessageBoxW` call.
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), text.as_ptr(), caption.as_ptr(), 0x10);
+    }
+}
+
+#[cfg(not(windows))]
+fn show_startup_error_box(_msg: &str) {}
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -481,36 +510,7 @@ pub fn run() {
             // 启动失败时显示友好的错误信息，而非裸 panic
             let msg = format!("应用程序启动失败: {e}");
             eprintln!("{msg}");
-            // 尝试弹出 Windows 消息框（不依赖 Tauri 运行时）
-            #[cfg(windows)]
-            {
-                use std::ffi::OsStr;
-                use std::os::windows::ffi::OsStrExt;
-                extern "system" {
-                    fn MessageBoxW(
-                        hwnd: *mut std::ffi::c_void,
-                        lp_text: *const u16,
-                        lp_caption: *const u16,
-                        u_type: u32,
-                    ) -> i32;
-                }
-                fn to_wide(s: &str) -> Vec<u16> {
-                    OsStr::new(s)
-                        .encode_wide()
-                        .chain(std::iter::once(0))
-                        .collect()
-                }
-                let text = to_wide(&msg);
-                let caption = to_wide("启动错误");
-                unsafe {
-                    MessageBoxW(
-                        std::ptr::null_mut(),
-                        text.as_ptr(),
-                        caption.as_ptr(),
-                        0x10, // MB_ICONERROR
-                    );
-                }
-            }
+            show_startup_error_box(&msg);
             std::process::exit(1);
         })
         .run(|app, event| {

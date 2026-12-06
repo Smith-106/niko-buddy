@@ -88,9 +88,10 @@ const mocks = vi.hoisted(() => {
     importProgressActions,
     t: vi.fn((key: string, opts?: Record<string, unknown>) => {
       const found = lookupZhLocale(key)
-      if (found) return found
-      if (opts && typeof opts.defaultValue === "string") return opts.defaultValue
-      return key
+      const template = found ?? (opts && typeof opts.defaultValue === "string" ? opts.defaultValue : key)
+      return template.replace(/\{\{(\w+)\}\}/g, (_, k) =>
+        opts && k in opts ? String(opts[k]) : `{{${k}}}`,
+      )
     }),
     // fs
     createDirectory: vi.fn<(path: string) => Promise<void>>(async () => {}),
@@ -1403,7 +1404,7 @@ describe("SidebarPanel 文件模式（大纲）", () => {
     renderSidebar()
     fireEvent.click(screen.getByRole("button", { name: "导入" }))
     fireEvent.click(screen.getByText("导入文件"))
-    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("导入失败：{{message}}"))
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("导入失败：outline boom"))
     await flushAsync()
     expect(console.error).toHaveBeenCalled()
   })
@@ -1675,7 +1676,7 @@ describe("SidebarPanel 文件模式（大纲）", () => {
     renderSidebar()
     fireEvent.click(screen.getByRole("button", { name: "导入" }))
     fireEvent.click(screen.getByText("导入文件"))
-    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("导入失败：{{message}}"))
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("导入失败：outline-boom-str"))
     await flushAsync()
   })
 
@@ -1720,7 +1721,7 @@ describe("SidebarPanel 文件模式（大纲）", () => {
     fireEvent.click(screen.getByText("文件夹"))
     await waitFor(() => screen.getByText("是否提取记忆"))
     fireEvent.click(screen.getByText("提取记忆"))
-    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("导入失败：{{message}}"))
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("导入失败：folder-outline-boom-str"))
     await flushAsync()
   })
 
@@ -1735,7 +1736,7 @@ describe("SidebarPanel 文件模式（大纲）", () => {
     fireEvent.click(screen.getByText("文件夹"))
     await waitFor(() => screen.getByText("是否提取记忆"))
     fireEvent.click(screen.getByText("提取记忆"))
-    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("导入失败：{{message}}"))
+    await waitFor(() => expect(mocks.toastError).toHaveBeenCalledWith("导入失败：outline-folder-err"))
     await flushAsync()
     expect(console.error).toHaveBeenCalledWith(
       expect.stringContaining("[SidebarPanel] outline folder import failed:"),

@@ -11,7 +11,7 @@
  *   node Niko Buddy/scripts/sync-kb-view-to-niko-buddy.mjs --check
  * exit 0 = 全过；exit 1 = 任一项失败（fail-loud，绝不静默）。
  */
-import { readFileSync, existsSync } from "node:fs"
+import { readFileSync, readdirSync, existsSync } from "node:fs"
 import { resolve, dirname } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -60,6 +60,46 @@ if (existsSync(kbViewFile)) {
   log(ok, `KB view builtFrom ${ok ? view.builtFrom : "损坏/缺失"}`)
 } else {
   log(false, `KB view 产物缺失: ${kbViewFile}`)
+}
+
+// 4. 仓库治理门面文件：CONTRIBUTING.md 与 SECURITY.md 必须存在且非空
+for (const docRel of ["CONTRIBUTING.md", "SECURITY.md"]) {
+  const docPath = resolve(REPO_ROOT, docRel)
+  const nonEmpty = existsSync(docPath) && readFileSync(docPath, "utf8").trim().length > 0
+  log(nonEmpty, `治理文档 ${docRel} 存在且非空`)
+}
+
+// 5. docs-site/README.md 功能页篇数与 features/*.md 及 astro.config.mjs sidebar 1:1 对齐
+const featuresDir = resolve(REPO_ROOT, "docs-site/src/content/docs/features")
+const astroConfigPath = resolve(REPO_ROOT, "docs-site/astro.config.mjs")
+const docsReadmePath = resolve(REPO_ROOT, "docs-site/README.md")
+if (existsSync(featuresDir) && existsSync(astroConfigPath) && existsSync(docsReadmePath)) {
+  const featureSlugs = readdirSync(featuresDir)
+    .filter((f) => f.endsWith(".md"))
+    .map((f) => f.replace(/\.md$/, ""))
+    .sort()
+  const astroText = readFileSync(astroConfigPath, "utf8")
+  const sidebarSlugs = [...astroText.matchAll(/link:\s*['"]\/features\/([a-z0-9-]+)\/['"]/g)]
+    .map((m) => m[1])
+    .sort()
+  const sidebarMatch = JSON.stringify(featureSlugs) === JSON.stringify(sidebarSlugs)
+  log(
+    sidebarMatch,
+    `docs-site features/*.md (${featureSlugs.length}) 与 astro.config.mjs sidebar (${sidebarSlugs.length}) 1:1 一致`,
+  )
+
+  const readmeText = readFileSync(docsReadmePath, "utf8")
+  const claimedTreeCount = readmeText.match(/功能页（(\d+)\s*篇）/)?.[1]
+  const claimedSummaryCount = readmeText.match(/功能页共\s*(\d+)\s*篇/)?.[1]
+  const countMatches =
+    Number(claimedTreeCount) === featureSlugs.length &&
+    Number(claimedSummaryCount) === featureSlugs.length
+  log(
+    countMatches,
+    `docs-site/README.md 功能页计数 (${claimedTreeCount ?? "缺失"}/${claimedSummaryCount ?? "缺失"}) === ${featureSlugs.length}`,
+  )
+} else {
+  log(false, "docs-site features/astro.config.mjs/README.md 缺失")
 }
 
 if (failures.length > 0) {

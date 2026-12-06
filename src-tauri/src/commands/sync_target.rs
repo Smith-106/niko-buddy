@@ -58,35 +58,40 @@ use std::time::Duration;
 use crate::canon::archive;
 use crate::commands::secret_store::{is_available_sync, store_status_sync};
 
-pub use super::sync_target_config::{
-    assert_config_no_secret_plaintext, conflicts_impl, load_config, load_config_file,
-    save_config, save_config_file, status_impl, try_acquire_sync_run, validate_config_file,
-    validate_schedule, SyncConfigFile, SyncRunGuard, SyncScheduleFile,
-    SCHEDULE_DEFAULT_INTERVAL_MINUTES, SCHEDULE_INTERVAL_MINUTES,
+pub(crate) use super::sync_target_config::{
+    conflicts_impl, load_config_file, save_config_file, status_impl, try_acquire_sync_run,
+    SyncConfigFile, SCHEDULE_DEFAULT_INTERVAL_MINUTES, SCHEDULE_INTERVAL_MINUTES,
 };
 use super::sync_target_config::{now_ts, open_target_file, record_pull_items, unique_run_token};
-
-pub use super::sync_target_github::{
-    append_transport_journal, choose_transfer_path, classify_status, is_github_endpoint,
-    validate_github_config, verify_manifest_digest, GitHubConfig, GitHubHttpError, GitHubTarget,
-    TransferPath, CONTENTS_API_MAX_BYTES, GITHUB_API_BASE, GITHUB_ENDPOINT,
+#[cfg(test)]
+use super::sync_target_config::{
+    assert_config_no_secret_plaintext, load_config, save_config, validate_schedule,
+    SyncScheduleFile,
 };
+
+pub(crate) use super::sync_target_github::{append_transport_journal, GitHubTarget};
 use super::sync_target_github::github_test;
 #[cfg(test)]
-use super::sync_target_github::{base64_decode, encode_path, strip_whitespace};
+use super::sync_target_github::{
+    base64_decode, choose_transfer_path, classify_status, encode_path, is_github_endpoint,
+    strip_whitespace, validate_github_config, verify_manifest_digest, GitHubConfig, TransferPath,
+    CONTENTS_API_MAX_BYTES, GITHUB_ENDPOINT,
+};
 
-pub use super::sync_target_local::{
-    is_local_endpoint, validate_local_config, LocalFolderConfig, LocalFolderTarget,
-    LOCAL_ENDPOINT,
+pub(crate) use super::sync_target_local::{
+    is_local_endpoint, validate_local_config, LocalFolderTarget,
 };
 use super::sync_target_local::{
     is_inside_project_protected_data_zone, local_test, LOCAL_WALK_MAX_DEPTH,
 };
+#[cfg(test)]
+pub(crate) use super::sync_target_local::{LocalFolderConfig, LOCAL_ENDPOINT};
 
-pub use super::sync_target_webdav::{encode_authorization, extract_hrefs, WebDavTarget};
+pub(crate) use super::sync_target_webdav::WebDavTarget;
 #[cfg(test)]
 use super::sync_target_webdav::{
-    base64_encode, build_sync_http_client, read_response_bounded, SYNC_MAX_METADATA_BYTES,
+    base64_encode, build_sync_http_client, encode_authorization, extract_hrefs,
+    read_response_bounded, SYNC_MAX_METADATA_BYTES,
 };
 
 /// 传输配置文件名（与项目内既有配置同族）。

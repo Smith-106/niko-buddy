@@ -7,7 +7,7 @@ description: 从源码构建桌面版与发布版
 
 ## 前置依赖
 
-- **Node.js** 22.18+
+- **Node.js** 23.6+
 - **Rust** (stable)
 - [Tauri 2 开发环境](https://v2.tauri.app/start/prerequisites/)
 
@@ -23,8 +23,22 @@ npm run tauri dev
 # 仅启动前端开发服务器
 npm run dev
 
-# 类型检查
-npm run typecheck
+# 类型检查（全量）
+npm run typecheck:force
+
+# 编码内环快速检查（<45s：typecheck + lint + consistency）
+npm run verify:fast
+
+# ESLint（--max-warnings=0，含 unused disable-directive 检查）与模块边界校验
+npm run lint
+
+# 项目健康体检与治理/生成物校验
+npm run doctor
+npm run gen:check
+npm run eval:gov:gate
+
+# Rust Clippy 严格检查
+cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
 
 # 构建桌面便携版
 npm run build:portable
@@ -73,6 +87,8 @@ Niko Buddy/
 ├── scripts/              # 构建与发布脚本
 ├── docs-site/             # 本文档站源码（Astro + Starlight）
 ├── .github/workflows/    # CI/CD 工作流
+├── CONTRIBUTING.md       # 贡献者指南与门禁清单
+├── SECURITY.md           # 安全边界与漏洞报告政策
 ├── package.json
 └── vite.config.ts
 ```

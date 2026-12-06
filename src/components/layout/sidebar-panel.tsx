@@ -515,13 +515,13 @@ export function SidebarPanel() {
             <PanelHeaderWithHelp
               title={isChapter ? t("sidebar.knowledge") : t("sidebar.files")}
               helpKey={isChapter ? "chapter" : "outline"}
-              helpTitle={isChapter ? "章节功能使用说明" : "大纲功能使用说明"}
+              helpTitle={t(isChapter ? "sidebar.chapterHelpTitle" : "sidebar.outlineHelpTitle")}
             />
           </div>
           {isChapter && sidebarTotalWordCount !== null ? (
             <div className="shrink-0 whitespace-nowrap rounded-md bg-muted px-1.5 py-0.5 text-[13px] font-medium tabular-nums text-foreground/80">
               {buildChapterTotalWordCountLabel(sidebarTotalWordCount)}
-              {sidebarWordCountFailed > 0 ? <span role="note" className="text-xs font-normal text-muted-foreground">（{sidebarWordCountFailed}章读取失败，未计入）</span> : null}
+              {sidebarWordCountFailed > 0 ? <span role="note" className="text-xs font-normal text-muted-foreground">{t("sidebar.wordCountFailedSuffix", { count: sidebarWordCountFailed })}</span> : null}
             </div>
           ) : null}
         </div>
@@ -534,11 +534,11 @@ export function SidebarPanel() {
                 variant="outline"
                 className="h-7 px-2 text-xs gap-1 text-kind-purple dark:text-kind-purple border-kind-purple/30 hover:bg-kind-purple/10"
                 onClick={() => setIncubatorOpen(true)}
-                title="全自动小说冷启动孵化器"
-                aria-label="全自动小说冷启动孵化器"
+                title={t("sidebar.incubatorTitle")}
+                aria-label={t("sidebar.incubatorTitle")}
               >
                 <Wand2 className="h-3.5 w-3.5" />
-                <span>孵化</span>
+                <span>{t("sidebar.incubatorShort")}</span>
               </Button>
               <Button
                 type="button"
@@ -564,7 +564,7 @@ export function SidebarPanel() {
                   onClick={() => setChapterImportMenuOpen((prev) => !prev)}
                   disabled={chapterImporting}
                 >
-                  {chapterImporting ? "导入中..." : "导入"}
+                  {chapterImporting ? t("sources.importing") : t("sources.import")}
                   <ChevronDown className="ml-1 h-3.5 w-3.5" />
                 </Button>
                 {chapterImportMenuOpen ? (
@@ -579,7 +579,7 @@ export function SidebarPanel() {
                       className="block w-full px-3 py-1.5 text-left hover:bg-accent"
                       onClick={() => void handleImportChapterFiles()}
                     >
-                      导入文件
+                      {t("sources.importFiles")}
                     </button>
                     <button
                       type="button"
@@ -587,7 +587,7 @@ export function SidebarPanel() {
                       className="block w-full px-3 py-1.5 text-left hover:bg-accent"
                       onClick={() => void handleImportChapterFolder()}
                     >
-                      导入文件夹
+                      {t("sidebar.importFolder")}
                     </button>
                     <button
                       type="button"
@@ -685,7 +685,7 @@ export function SidebarPanel() {
             disabled={!inputTitle.trim() || creating}
             className="rounded-md bg-primary px-2 py-1 text-xs text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
           >
-            {creating ? "..." : "创建"}
+            {creating ? "..." : t("sidebar.create")}
           </button>
           <button
             type="button"
@@ -694,7 +694,7 @@ export function SidebarPanel() {
             }}
             className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:text-foreground"
           >
-            取消
+            {t("common.cancel")}
           </button>
         </div>
       )}
@@ -767,21 +767,21 @@ export function SidebarPanel() {
               <DialogHeader>
                 <DialogTitle>{t("novel.outlineImport.extractMemory")}</DialogTitle>
                 <DialogDescription>
-                  {`本次将导入 ${memoryDecisionRequest?.count ?? 0} 个 AI 大纲文档。提取记忆会增加 token 消耗，速度也会比较慢，请耐心等待。`}
+                  {t("sidebar.outlineMemoryDecisionDesc", { count: memoryDecisionRequest?.count ?? 0 })}
                 </DialogDescription>
               </DialogHeader>
               <div className="rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
-                点击“提取记忆”会在导入后逐个提取并同步到记忆库；点击“只导入”不会提取记忆；点击“取消导入”或关闭弹窗将取消本次导入。
+                {t("sidebar.outlineMemoryDecisionHint")}
               </div>
               <DialogFooter>
                 <Button type="button" variant="outline" onClick={() => closeMemoryDecision("cancel")}>
-                  取消导入
+                  {t("sidebar.cancelImport")}
                 </Button>
                 <Button type="button" variant="secondary" onClick={() => closeMemoryDecision("import-only")}>
-                  只导入
+                  {t("sidebar.importOnly")}
                 </Button>
                 <Button type="button" onClick={() => closeMemoryDecision("extract")}>
-                  提取记忆
+                  {t("sidebar.extractMemoryAction")}
                 </Button>
               </DialogFooter>
             </>

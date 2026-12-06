@@ -90,21 +90,21 @@ describe("DD-3 阈值标定（anti-ai-seeds 60 条，Track B soft）", () => {
     const humanFiller = human.map((t) => overCorrectionReport(t).fillerDensityPer1000)
     const aiSelf = ai.map((t) => runDeAiSelfCheck(t, t).overall)
 
-    // eslint-disable-next-line no-console
+     
     console.log("\n[DD-3 calibration] anti-ai-seeds 60 (human30/ai30, body-only)\n")
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("human slopPenalty", humanSlop))
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("ai   slopPenalty", aiSlop))
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("human fingerprint score", humanFp))
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("human selfcheck overall", humanSelf))
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("ai   selfcheck overall", aiSelf))
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("human cavity CV", humanCv))
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("human cavity filler/1k", humanFiller))
     expect(true).toBe(true)
   })

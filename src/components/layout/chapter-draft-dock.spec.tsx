@@ -245,7 +245,7 @@ describe("ChapterDraftDock statements 补齐（s6-execute-statements）", () => 
 
   it("acceptDraft 非 Error 拒绝 → 兜底文案", async () => {
     const acceptDraft = vi.fn(async (): Promise<never> => {
-      // eslint-disable-next-line no-throw-literal
+       
       throw "plain"
     })
     render(

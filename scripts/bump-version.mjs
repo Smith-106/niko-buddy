@@ -5,7 +5,7 @@
 // Gates (fail-closed, exit 1, no writes on failure):
 //   G1. target must be registered in src/lib/changelog.ts ENTRIES. The script
 //       imports the .ts file directly (native TS type stripping, needs Node
-//       >= 22.18; on import failure it exits 1 with that hint).
+//       >= 23.6; on import failure it exits 1 with that hint).
 //   G2. src-tauri/Cargo.lock must contain exactly one anchor: a line
 //       `name = "niko-buddy"` immediately followed by a `version = "x.y.z"`
 //       line. 0 matches (package entry missing) or >1 matches (ambiguous
@@ -40,7 +40,7 @@ try {
 } catch (err) {
   fail(
     "cannot import src/lib/changelog.ts ENTRIES: " + err.message +
-    " (needs Node >= 22.18 for native TS type stripping; current is " + process.version + ")"
+    " (needs Node >= 23.6 for native TS type stripping; current is " + process.version + ")"
   )
 }
 if (!knownVersions.includes(target)) {

@@ -471,8 +471,8 @@ function CustomProviderCardItem({
         <div id={panelId} className="space-y-4 border-t bg-background/50 px-4 py-3">
           {/* API Mode */}
           <div className="space-y-2">
-            <Label className="text-xs">{t("settings.sections.llm.apiMode")}</Label>
-            <div className="flex flex-wrap gap-2">
+            <span id={`${card.id}-api-mode-label`} className="block text-xs font-medium leading-none">{t("settings.sections.llm.apiMode")}</span>
+            <div role="group" aria-labelledby={`${card.id}-api-mode-label`} className="flex flex-wrap gap-2">
               {API_MODE_OPTIONS.map((mode) => (
                 <button
                   key={mode.value}

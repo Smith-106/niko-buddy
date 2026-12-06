@@ -35,7 +35,9 @@ use super::sync_target::{
     push_configured, SyncConfigFile,
 };
 
-pub use super::sync_target::{SCHEDULE_DEFAULT_INTERVAL_MINUTES, SCHEDULE_INTERVAL_MINUTES};
+pub(crate) use super::sync_target::{
+    SCHEDULE_DEFAULT_INTERVAL_MINUTES, SCHEDULE_INTERVAL_MINUTES,
+};
 
 /// 自动备份落点（既有约定；后台触发从这里取唯一同步对象）。
 pub const AUTO_BACKUP_DIR: &str = "backups/auto";

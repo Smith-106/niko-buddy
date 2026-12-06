@@ -124,15 +124,15 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
 
       /* v8 ignore start */
       if (!endpoint) {
-        toast.error("请先填写接口地址")
+        toast.error(t("settings.sections.llm.savedModels.endpointRequired"))
         return
       }
       /* v8 ignore stop */
 
       const count = await fetchModelCountViaHttp(endpoint, apiKey)
-      toast.success(`已拉取 ${count} 个模型`)
+      toast.success(t("settings.sections.llm.savedModels.fetchedCount", { count }))
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "未知错误")
+      toast.error(error instanceof Error ? error.message : t("common.unknownError"))
     } finally {
       setFetchingModels(false)
     }
@@ -145,14 +145,14 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
       const apiKey = model.apiKey || ""
 
       if (!endpoint) {
-        toast.error("该模型未配置接口地址")
+        toast.error(t("settings.sections.llm.savedModels.modelEndpointMissing"))
         return
       }
 
       await probeSavedModelViaHttp(endpoint, apiKey, model.model)
-      toast.success(`模型 ${model.name} 可正常使用`)
+      toast.success(t("settings.sections.llm.savedModels.testSuccess", { name: model.name }))
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : "未知错误")
+      toast.error(error instanceof Error ? error.message : t("common.unknownError"))
     } finally {
       setTestingModel(null)
     }
@@ -237,7 +237,9 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
                   className="flex-1 h-8 text-xs"
                 >
                   <TestTube className="mr-1.5 h-3.5 w-3.5" />
-                  {testingModel === model.id ? "测试中..." : "测试模型"}
+                  {testingModel === model.id
+                    ? t("settings.sections.llm.savedModels.testing")
+                    : t("settings.sections.llm.savedModels.testModel")}
                 </Button>
               </div>
             </div>
@@ -337,7 +339,9 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
                 className="flex-1"
               >
                 <Download className="mr-2 h-4 w-4" />
-                {fetchingModels ? "拉取中..." : "拉取模型"}
+                {fetchingModels
+                  ? t("settings.sections.llm.savedModels.fetching")
+                  : t("settings.sections.llm.savedModels.fetchModels")}
               </Button>
               <Button
                 type="button"
@@ -359,7 +363,9 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
                 className="flex-1"
               >
                 <TestTube className="mr-2 h-4 w-4" />
-                {testingModel === "temp" ? "测试中..." : "测试模型"}
+                {testingModel === "temp"
+                  ? t("settings.sections.llm.savedModels.testing")
+                  : t("settings.sections.llm.savedModels.testModel")}
               </Button>
             </div>
           </div>

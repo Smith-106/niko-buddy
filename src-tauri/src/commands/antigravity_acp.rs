@@ -51,14 +51,14 @@ use super::antigravity_acp_types::{
 };
 use crate::mcp_server::McpServerHandle;
 
-// Re-export public & crate-internal surface so external callers (`lib.rs`,
+// Re-export crate-internal & runtime surface so internal callers (`lib.rs`,
 // `antigravity_acp_resilience.rs`, `antigravity_subagent.rs`, `writer_plugin.rs`)
 // preserve zero import changes after modular decomposition.
-pub use super::antigravity_acp_types::{
-    AcpAuthMethod, AcpPendingPermission, AcpPermissionOption, AcpPromptResult, AcpRoleSlot,
-    AcpRpcError, AcpSessionResult, AcpSlotStatusSnapshot, AcpStatusSnapshot, AntigravityAcpState,
-    DEFAULT_ACP_SLOT,
+pub(crate) use super::antigravity_acp_types::{
+    AcpPromptResult, AcpRoleSlot, AcpSessionResult, AcpStatusSnapshot, AntigravityAcpState,
 };
+#[cfg(test)]
+use super::antigravity_acp_types::{AcpRpcError, DEFAULT_ACP_SLOT};
 pub(crate) use super::antigravity_acp_protocol::{
     clean_display_path, detect_parent_code_repo_warning, merge_loopback_no_proxy,
 };

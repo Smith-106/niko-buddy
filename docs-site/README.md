@@ -34,7 +34,7 @@ docs-site/
 │   │       ├── index.md        # 首页（产品门面）
 │   │       ├── download.md     # 下载安装
 │   │       ├── quickstart.md   # 快速开始
-│   │       ├── features/       # 功能页（22 篇）
+│   │       ├── features/       # 功能页（26 篇）
 │   │       └── dev/            # 开发者文档（3 篇）
 │   ├── layouts/
 │   │   └── Home.astro      # 首页自定义 layout
@@ -43,7 +43,7 @@ docs-site/
 └── tsconfig.json
 ```
 
-功能页共 22 篇、开发者文档共 3 篇，与 `astro.config.mjs` 的 `sidebar` 登记逐条一一对应；维护时以 `sidebar` 与 `src/content/docs/` 实际文件为准。
+功能页共 26 篇、开发者文档共 3 篇，与 `astro.config.mjs` 的 `sidebar` 登记逐条一一对应；维护时以 `sidebar` 与 `src/content/docs/` 实际文件为准。
 
 ## 部署
 

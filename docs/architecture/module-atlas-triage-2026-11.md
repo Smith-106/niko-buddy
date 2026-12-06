@@ -244,3 +244,7 @@
 | `src/lib/user-memory-learning/store.ts` | 423 | ARCHIVED | `archive/unwired/user-memory-learning/store.ts` | Zero production runtime importers and zero external non-archived consumers; preserved under `archive/unwired/` |
 | `src/lib/user-memory-learning/types.ts` | 89 | ARCHIVED | `archive/unwired/user-memory-learning/types.ts` | Zero production runtime importers and zero external non-archived consumers; preserved under `archive/unwired/` |
 | `src/stores/store-config-slices.ts` | 95 | KEPT-WITH-REASON | `src/stores/store-config-slices.ts` | CLI script / audit gate consumer (`scripts/check-boundaries.mjs`) |
+
+> **W7-4 同步注记（`v2.41.0`）**：以上 217 项表格保留为 PR #44 裁决历史快照；现行 `module-atlas.generated.json` 与构建产物由 `npm run gen:atlas` / `npm run gen:check` 机械再生校验，并受 `eslint.config.js` C1–C16 依赖边界与 `scripts/size-ratchet-baseline.json` / `scripts/v8-ignore-baseline.json` 只降不升棘轮共同约束。
+
+> **W7-4 补充归档记录**：`src/lib/novel/classification/index.ts` 由通配符 `export *` 收紧为显式具名类型导出后，机械图谱暴露 `classification-loader.ts`、`default-routes.ts`、`markdown-serializer.ts`、`route-applier.ts` 4 个未接线模块（其原唯一调用方 `build-context-pack-plugin.ts` 已在 PR #44 归档），现已连同 5 个配套 spec 一并归档至 `archive/unwired/novel-classification/`，活跃目录仅保留 `types.ts` 与 `index.ts` 的类型导出。

@@ -159,26 +159,26 @@ describe("T1 人类基线校准报告（内嵌 4 段，只报告不动阈值）"
       }
     }
 
-    // eslint-disable-next-line no-console
+     
     console.log("\n[T1 human-baseline] 内嵌 4 段（文言1/白话2/翻译腔1，自撰 fixture，非出版物摘录）\n")
     for (const s of HUMAN_SAMPLES) {
       const r = runDeAiSelfCheck(s.text, s.text)
       const dims = r.dimensions.map((d) => `${d.dimension}${(d.score * 100).toFixed(0)}`).join(" ")
-      // eslint-disable-next-line no-console
+       
       console.log(`- ${s.name}(${s.style}) overall=${r.overall.toFixed(2)} ${r.verdict} | ${dims} | slop=${slopScore(s.text).slopPenalty.toFixed(1)} fp=${statisticalFingerprint(s.text).score.toFixed(2)}`)
     }
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("overall", overalls))
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("slopPenalty", slops))
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("fingerprint score", fps))
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("cavity CV", cvs))
-    // eslint-disable-next-line no-console
+     
     console.log(reportLine("cavity filler/1k", fillers))
     for (const n of dimNames) {
-      // eslint-disable-next-line no-console
+       
       console.log(reportLine(`dim ${n}`, dimSeries[n]))
     }
     expect(true).toBe(true)

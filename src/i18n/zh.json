@@ -369,7 +369,18 @@
     "importAsFinalAndExtract": "标记已定稿并批量提取",
     "importedChaptersDraft": "已作为草稿导入 {{count}} 个章节。",
     "importedChaptersFinalOnly": "已导入 {{count}} 个已定稿章节（暂未提取记忆）。",
-    "importedChaptersOpenBatch": "已导入 {{count}} 个已定稿章节，正在打开批量记忆提取向导。"
+    "importedChaptersOpenBatch": "已导入 {{count}} 个已定稿章节，正在打开批量记忆提取向导。",
+    "chapterHelpTitle": "章节功能使用说明",
+    "outlineHelpTitle": "大纲功能使用说明",
+    "wordCountFailedSuffix": "（{{count}}章读取失败，未计入）",
+    "incubatorTitle": "全自动小说冷启动孵化器",
+    "incubatorShort": "孵化",
+    "importFolder": "导入文件夹",
+    "create": "创建",
+    "outlineMemoryDecisionDesc": "本次将导入 {{count}} 个 AI 大纲文档。提取记忆会增加 token 消耗，速度也会比较慢，请耐心等待。",
+    "outlineMemoryDecisionHint": "点击“提取记忆”会在导入后逐个提取并同步到记忆库；点击“只导入”不会提取记忆；点击“取消导入”或关闭弹窗将取消本次导入。",
+    "importOnly": "只导入",
+    "extractMemoryAction": "提取记忆"
   },
   "project": {
     "createTitle": "新建小说项目",
@@ -1087,7 +1098,15 @@
           "customEndpointHint": "留空则复用当前供应商的接口地址",
           "description": "备注说明",
           "descriptionPlaceholder": "例如：适合代码生成",
-          "endpointLabel": "接口："
+          "endpointLabel": "接口：",
+          "endpointRequired": "请先填写接口地址",
+          "fetchedCount": "已拉取 {{count}} 个模型",
+          "modelEndpointMissing": "该模型未配置接口地址",
+          "testSuccess": "模型 {{name}} 可正常使用",
+          "testing": "测试中...",
+          "testModel": "测试模型",
+          "fetching": "拉取中...",
+          "fetchModels": "拉取模型"
         },
         "cursorProxy": {
           "checking": "正在检测代理状态…",

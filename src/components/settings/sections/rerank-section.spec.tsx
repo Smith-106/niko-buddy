@@ -413,11 +413,11 @@ describe("RerankSection", () => {
     await waitFor(() => {
       expect(screen.getByText("list-down")).toBeInTheDocument()
     })
-    // eslint-disable-next-line no-console
+     
     console.log("ZZZ p-class:", screen.getByText("list-down").closest("p")?.className)
-    // eslint-disable-next-line no-console
+     
     console.log("ZZZ all-p:", JSON.stringify(Array.from(document.querySelectorAll("p")).map((x) => ({ t: x.textContent, c: x.className }))))
-    // eslint-disable-next-line no-console
+     
     console.log("ZZZ fetch calls:", mocks.fetchRerankModelList.mock.calls.length)
   })
 

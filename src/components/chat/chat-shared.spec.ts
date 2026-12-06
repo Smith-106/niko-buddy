@@ -12,7 +12,7 @@ import {
 } from "./chat-shared"
 import type { FileNode } from "@/types/wiki"
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
+ 
 
 const mocks = vi.hoisted(() => {
   const wikiState: { project: { path: string } | null } = { project: null }

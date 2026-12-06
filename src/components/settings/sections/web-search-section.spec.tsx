@@ -366,6 +366,8 @@ describe("WebSearchSection", () => {
     render(<WebSearchSection />)
     expect(screen.getByText("settings.sections.webSearch.activeBadge")).toBeInTheDocument()
     const toggle = toggleFor("tavily")
+    expect(toggle.getAttribute("role")).toBe("switch")
+    expect(toggle.getAttribute("aria-checked")).toBe("true")
     expect(toggle.getAttribute("aria-label")).toBe("settings.sections.webSearch.deactivate")
   })
 

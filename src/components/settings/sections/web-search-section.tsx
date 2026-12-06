@@ -172,8 +172,7 @@ export function WebSearchSection() {
                 </button>
 
                 {/* Toggle switch */}
-                <button
-                  type="button"
+                <button type="button" role="switch" aria-checked={isActive}
                   onClick={() => toggleActive(provider.id)}
                   className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors ${
                     isActive

@@ -69,3 +69,8 @@ run kind 扩展至 8 种：既有（生成/修订）+ `lint` / `review` / `snaps
 - `.novel/translation-drafts/` — 翻译草稿（finalized 前不进正式层）
 - `.novel/covers/` — 封面产物（accept 移动由调用方执行）
 - `.novel/fanfic-merge-pending.json` — 同人正典合并提案（accept 前不写正式 wiki）
+
+## 工程边界与质量棘轮（v2.41.0 / W7 加固）
+
+- **单向依赖边界（`check-boundaries.mjs` C1–C16）**：`shared -> stores` 仅允许 `import type`（运行时状态通过 `NovelWikiStatePort` 注入），`src/lib/novel/*/index.ts` 禁止 `export *`，`src-tauri/src/commands/` 内部子模块按 `pub(crate)` 收敛可见性。
+- **零静默门禁**：ESLint 启用 `reportUnusedDisableDirectives: 'error'`；Rust 工作区通过 `cargo clippy --all-targets -- -D warnings`；治理门禁提供 `npm run eval:gov:gate` 与 `scripts/verify-governance-anchors.mjs` 做机读核验。
