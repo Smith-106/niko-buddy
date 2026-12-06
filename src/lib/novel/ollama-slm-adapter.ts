@@ -1,4 +1,5 @@
 import { toErrorMessage } from "@/lib/utils"
+import { getHttpFetch } from "@/lib/tauri-fetch"
 // MIT License
 // Copyright (c) 2026 Niko Buddy
 // SPDX-License-Identifier: MIT
@@ -85,7 +86,11 @@ export async function detectOllamaSlmStatus(
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
 
-    const resp = await fetch(`${cleanUrl}/api/tags`, {
+    const httpFetch = await getHttpFetch()
+    if (controller.signal.aborted) {
+      throw new Error("The operation was aborted.")
+    }
+    const resp = await httpFetch(`${cleanUrl}/api/tags`, {
       method: "GET",
       signal: controller.signal,
     })
@@ -226,7 +231,11 @@ export async function screenDraftWithSlm(options: ScreenDraftOptions): Promise<S
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), timeoutMs)
 
-    const resp = await fetch(`${baseUrl}/api/generate`, {
+    const httpFetch = await getHttpFetch()
+    if (controller.signal.aborted) {
+      throw new Error("The operation was aborted.")
+    }
+    const resp = await httpFetch(`${baseUrl}/api/generate`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

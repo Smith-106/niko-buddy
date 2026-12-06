@@ -1,5 +1,6 @@
 import { isTauri } from "@/lib/platform"
 import { toErrorMessage } from "@/lib/utils"
+import { assertSafeUrl, getHttpFetch } from "@/lib/tauri-fetch"
 
 import { resolveAnalyticsBaseUrl } from "@/lib/analytics"
 
@@ -45,13 +46,17 @@ export async function submitFeedback(input: FeedbackInput): Promise<void> {
 }
 
 async function sendFeedbackRequest(request: RequestInit): Promise<Response> {
-  if (!isTauri()) return fetch(FEEDBACK_URL, request)
+  if (!isTauri()) {
+    const httpFetch = await getHttpFetch()
+    return httpFetch(FEEDBACK_URL, request)
+  }
 
   try {
     return await sendWithTauri(request)
   } catch (tauriError) {
     try {
-      return await fetch(FEEDBACK_URL, request)
+      assertSafeUrl(FEEDBACK_URL)
+      return await globalThis.fetch(FEEDBACK_URL, request)
     } catch {
       const message = toErrorMessage(tauriError)
       throw new Error(`\u53cd\u9988\u63d0\u4ea4\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u7f51\u7edc\u540e\u91cd\u8bd5\uff1a${message}`)

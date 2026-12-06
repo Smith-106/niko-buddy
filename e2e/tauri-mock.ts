@@ -182,13 +182,29 @@ export const MOCK_INIT = `
         case "app_lock_verify": {
           const phrase = (args && args.passphrase) || "";
           window.__MOCK_LAST_VERIFY__ = phrase;
-          return phrase === "correct-horse";
+          const expected = window.__MOCK_APP_LOCK_PHRASE__ || "correct-horse";
+          const ok = phrase === expected;
+          if (ok) {
+            window.__MOCK_LOCK_STATE__ = "unlocked";
+          }
+          return ok;
         }
         case "app_lock_set_passphrase": {
           const phrase = ((args && args.passphrase) || "").trim();
           if (phrase.length < 6) {
             return Promise.reject(new Error("[app_lock] passphrase must be at least 6 characters"));
           }
+          if (window.__MOCK_LOCK_STATE__ === "locked") {
+            const current = (args && args.currentPassphrase) || "";
+            const expected = window.__MOCK_APP_LOCK_PHRASE__ || "correct-horse";
+            if (!current) {
+              return Promise.reject(new Error("[app_lock] current_passphrase required while locked"));
+            }
+            if (current !== expected) {
+              return Promise.reject(new Error("[app_lock] incorrect current passphrase"));
+            }
+          }
+          window.__MOCK_APP_LOCK_PHRASE__ = phrase;
           window.__MOCK_LOCK_STATE__ = "unlocked";
           return "unlocked";
         }

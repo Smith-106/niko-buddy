@@ -1499,7 +1499,31 @@
         "importStrategyFullShort": "完全覆盖（清除当前所有数据）",
         "importStrategyGlobalOnlyShort": "仅导入全局配置",
         "importConfirm": "导入备份（{{strategy}}）将改写现有数据，继续吗？",
-        "importConfirmFull2": "再次确认：完全覆盖不可恢复，确定继续导入吗？"
+        "importConfirmFull2": "再次确认：完全覆盖不可恢复，确定继续导入吗？",
+        "appLock": {
+          "title": "应用锁口令",
+          "description": "设置或轮换本地应用启动口令（至少 {{min}} 个字符），防止未授权访问。",
+          "statusLabel": "当前状态",
+          "statusNotConfigured": "未设置口令",
+          "statusLocked": "已锁定",
+          "statusUnlocked": "已解锁",
+          "statusUnavailable": "无法读取锁状态（请重试）",
+          "retry": "重试",
+          "currentPassphraseLabel": "当前口令",
+          "currentPassphrasePlaceholder": "输入当前口令以轮换",
+          "newPassphraseLabel": "新口令",
+          "newPassphrasePlaceholder": "至少 {{min}} 位字符",
+          "confirmPassphraseLabel": "确认新口令",
+          "confirmPassphrasePlaceholder": "再次输入新口令",
+          "submitConfigure": "设置口令",
+          "submitRotate": "轮换口令",
+          "mismatchError": "两次输入的新口令不一致",
+          "tooShortError": "口令长度至少为 {{min}} 个字符",
+          "currentRequiredError": "当前处于锁定状态，必须先输入当前口令",
+          "saveSuccess": "应用锁口令已更新",
+          "saveFailed": "设置失败：{{message}}",
+          "desktopOnly": "应用锁仅在桌面端运行时生效。"
+        }
       },
       "changelog": {
         "title": "版本更新",

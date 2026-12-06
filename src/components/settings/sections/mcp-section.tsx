@@ -29,6 +29,28 @@ interface TestState {
   message: string
 }
 
+function syncMergedRemoteToolsIfChanged(
+  connector: RealMcpConnector,
+  server: McpServerConfig,
+  updateServer: (id: string, patch: Partial<McpServerConfig>) => void,
+) {
+  if (typeof connector.mergeRemoteTools !== "function") return
+  const merged = connector.mergeRemoteTools(server.id, server.tools)
+  if (merged !== server.tools && JSON.stringify(merged) !== JSON.stringify(server.tools)) {
+    updateServer(server.id, { tools: merged })
+  }
+}
+
+async function revokeMcpStdioEntry(
+  entry: McpStdioRegisteredEntry,
+  requestConfirm: (msg: string) => Promise<boolean>,
+  confirmMsg: string,
+): Promise<"cancelled" | "revoked"> {
+  if (!(await requestConfirm(confirmMsg))) return "cancelled"
+  await invoke<boolean>("mcp_stdio_unregister", { tupleSha256: entry.tuple_sha256 })
+  return "revoked"
+}
+
 export function McpSection() {
   const { t } = useTranslation()
   const fieldIdBase = useId()
@@ -265,30 +287,19 @@ export function McpSection() {
   }
 
   async function revokeRegistered(entry: McpStdioRegisteredEntry) {
-    if (
-      !(await requestConfirm(
-        t("settings.sections.mcp.registeredRevokeConfirm", {
-          command: entry.command,
-        }),
-      ))
-    ) {
-      return
-    }
     const reqId = ++unregisterReqIdRef.current
     setRevokeError(null)
     try {
-      await invoke<boolean>("mcp_stdio_unregister", {
-        tupleSha256: entry.tuple_sha256,
-      })
-      if (!mountedRef.current) return
+      const outcome = await revokeMcpStdioEntry(
+        entry,
+        requestConfirm,
+        t("settings.sections.mcp.registeredRevokeConfirm", { command: entry.command }),
+      )
+      if (outcome === "cancelled" || !mountedRef.current) return
       await refreshRegistered()
     } catch (error) {
       if (!mountedRef.current || reqId !== unregisterReqIdRef.current) return
-      setRevokeError(
-        t("settings.sections.mcp.registeredRevokeFailed", {
-          message: toErrorMessage(error),
-        }),
-      )
+      setRevokeError(t("settings.sections.mcp.registeredRevokeFailed", { message: toErrorMessage(error) }))
     }
   }
 
@@ -319,6 +330,9 @@ export function McpSection() {
     try {
       const result = await connector.testConnection(server.id)
       if (!mountedRef.current || testReqIdsRef.current[server.id] !== reqId) return
+      if (result.status === "ok") {
+        syncMergedRemoteToolsIfChanged(connector, server, updateServer)
+      }
       setTestStates((prev) => ({
         ...prev,
         [server.id]: {

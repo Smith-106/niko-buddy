@@ -76,6 +76,13 @@ export default tseslint.config(
         },
       ],
       'no-debugger': 'error',
+      'no-restricted-globals': [
+        'error',
+        {
+          name: 'fetch',
+          message: 'Use getHttpFetch() from "@/lib/tauri-fetch" instead of bare fetch().',
+        },
+      ],
       // Tier 2（warn）：依赖数组完整性与显式 any 渐进收口
       'react-hooks/exhaustive-deps': 'warn',
       '@typescript-eslint/no-explicit-any': 'warn',
@@ -91,6 +98,15 @@ export default tseslint.config(
     ],
     rules: {
       '@typescript-eslint/no-explicit-any': 'off',
+      'no-restricted-globals': 'off',
+    },
+  },
+
+  // tauri-fetch 本身是出站 HTTP 封装底座，允许内部处理原生 fetch 与回退
+  {
+    files: ['src/lib/tauri-fetch.ts'],
+    rules: {
+      'no-restricted-globals': 'off',
     },
   },
 

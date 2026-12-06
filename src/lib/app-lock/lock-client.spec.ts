@@ -74,6 +74,13 @@ describe("lock-client / 口令规则与 IPC", () => {
     expect(invokeMock).toHaveBeenCalledWith("app_lock_set_passphrase", {
       passphrase: "correct-horse",
     });
+
+    invokeMock.mockResolvedValueOnce("Unlocked");
+    await expect(setPassphrase("rotated-secret", "correct-horse")).resolves.toBe("unlocked");
+    expect(invokeMock).toHaveBeenLastCalledWith("app_lock_set_passphrase", {
+      passphrase: "rotated-secret",
+      currentPassphrase: "correct-horse",
+    });
   });
 
   it("verifyPassphrase 返回布尔", async () => {

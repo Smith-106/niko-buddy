@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
 import { toErrorMessage } from "@/lib/utils";
@@ -9,6 +9,7 @@ import {
   auditRemotePayload,
   closeRemote,
   connectRemote,
+  getTransportMode,
   isAuditBlocked,
   mayEnableTransport,
   normalizeTransport,
@@ -52,6 +53,72 @@ const CONNECTION_DOT: Record<ConnectionPhase, string> = {
   failed: "bg-destructive",
 };
 
+async function executeAuditedRemoteRequest(
+  projectPath: string,
+  serverId: string,
+  sourceLicense: string,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): Promise<StatusState> {
+  try {
+    const payload = await requestRemote(projectPath, serverId, JSON.stringify({ id: 1 }));
+    const normalizedLicense = sourceLicense.trim();
+    const audit = auditRemotePayload(payload.body, {
+      license: normalizedLicense.length > 0 ? normalizedLicense : undefined,
+    });
+    if (!audit.allowed) {
+      return { kind: "blocked", text: `${t("mcp.remote.audit.blocked")} — ${audit.reason}` };
+    }
+    return { kind: "ok", text: t("mcp.transport.status.audited", { bytes: payload.body.length }) };
+  } catch (error) {
+    return {
+      kind: isAuditBlocked(error) ? "blocked" : "error",
+      text: isAuditBlocked(error) ? t("mcp.remote.audit.blocked") : toErrorMessage(error),
+    };
+  }
+}
+
+function McpConnectionStatusBanner({
+  phase,
+  session,
+  t,
+}: {
+  phase: ConnectionPhase;
+  session: RemoteSession | null;
+  t: (key: string) => string;
+}) {
+  return (
+    <div
+      role="status"
+      aria-live="polite"
+      data-testid="mcp-transport-connection"
+      data-state={phase}
+      className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm"
+    >
+      <span
+        className={`inline-block h-2 w-2 shrink-0 rounded-full ${CONNECTION_DOT[phase]}`}
+        aria-hidden="true"
+      />
+      <span className="text-muted-foreground">{t("mcp.transport.connection.label")}</span>
+      <span data-testid="mcp-transport-connection-label" className="font-medium">
+        {t(CONNECTION_LABEL_KEY[phase])}
+      </span>
+      {session ? (
+        <span
+          data-testid="mcp-transport-connection-detail"
+          className="text-xs text-muted-foreground"
+        >
+          {session.transport} · {session.endpoint} ·{" "}
+          {t(
+            session.credential_present
+              ? "mcp.transport.credential.present"
+              : "mcp.transport.credential.absent",
+          )}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
 /**
  * MCP 传输设置（F-005 UI 面）。
  *
@@ -68,6 +135,24 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
   const [status, setStatus] = useState<StatusState>({ kind: "idle", text: "" });
   const [phase, setPhase] = useState<ConnectionPhase>("idle");
   const [session, setSession] = useState<RemoteSession | null>(null);
+  const userEditedTransportRef = useRef(false);
+
+  useEffect(() => {
+    userEditedTransportRef.current = false;
+    if (!projectPath || typeof getTransportMode !== "function") return;
+    let cancelled = false;
+    void Promise.resolve(getTransportMode(projectPath))
+      .then((persisted) => {
+        if (cancelled || userEditedTransportRef.current || !persisted) return;
+        const normalized = normalizeTransport(persisted.transport);
+        if (normalized) setMode(normalized);
+        if (typeof persisted.allow_http === "boolean") setAllowHttp(persisted.allow_http);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [projectPath]);
 
   const optInRequired = !mayEnableTransport(mode, allowHttp);
   const canSave = !optInRequired;
@@ -125,23 +210,7 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
   };
 
   const requestAndAudit = async () => {
-    try {
-      const payload = await requestRemote(projectPath, serverId, JSON.stringify({ id: 1 }));
-      const normalizedLicense = sourceLicense.trim();
-      const audit = auditRemotePayload(payload.body, {
-        license: normalizedLicense.length > 0 ? normalizedLicense : undefined,
-      });
-      if (!audit.allowed) {
-        setStatus({ kind: "blocked", text: `${t("mcp.remote.audit.blocked")} — ${audit.reason}` });
-        return;
-      }
-      setStatus({ kind: "ok", text: t("mcp.transport.status.audited", { bytes: payload.body.length }) });
-    } catch (error) {
-      setStatus({
-        kind: isAuditBlocked(error) ? "blocked" : "error",
-        text: isAuditBlocked(error) ? t("mcp.remote.audit.blocked") : toErrorMessage(error),
-      });
-    }
+    setStatus(await executeAuditedRemoteRequest(projectPath, serverId, sourceLicense, t));
   };
 
   return (
@@ -150,42 +219,17 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
 
       {/* 连接状态一等公民：远程会话是进程内的，面板是唯一持有人，
           所以这里显示的就是 connect/close 的真实返回值（不是探测出的推测）。 */}
-      <div
-        role="status"
-        aria-live="polite"
-        data-testid="mcp-transport-connection"
-        data-state={phase}
-        className="flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-sm"
-      >
-        <span
-          className={`inline-block h-2 w-2 shrink-0 rounded-full ${CONNECTION_DOT[phase]}`}
-          aria-hidden="true"
-        />
-        <span className="text-muted-foreground">{t("mcp.transport.connection.label")}</span>
-        <span data-testid="mcp-transport-connection-label" className="font-medium">
-          {t(CONNECTION_LABEL_KEY[phase])}
-        </span>
-        {session ? (
-          <span
-            data-testid="mcp-transport-connection-detail"
-            className="text-xs text-muted-foreground"
-          >
-            {session.transport} · {session.endpoint} ·{" "}
-            {t(
-              session.credential_present
-                ? "mcp.transport.credential.present"
-                : "mcp.transport.credential.absent",
-            )}
-          </span>
-        ) : null}
-      </div>
+      <McpConnectionStatusBanner phase={phase} session={session} t={t} />
 
       <label className="flex flex-col gap-1 text-sm">
         <span>{t("mcp.transport.mode")}</span>
         <select
           data-testid="mcp-transport-mode"
           value={mode}
-          onChange={(e) => setMode((normalizeTransport(e.target.value) ?? DEFAULT_TRANSPORT_MODE))}
+          onChange={(e) => {
+            userEditedTransportRef.current = true;
+            setMode((normalizeTransport(e.target.value) ?? DEFAULT_TRANSPORT_MODE));
+          }}
         >
           {TRANSPORT_MODES.map((option) => (
             <option key={option} value={option}>
@@ -200,7 +244,10 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
           type="checkbox"
           data-testid="mcp-transport-optin"
           checked={allowHttp}
-          onChange={(e) => setAllowHttp(e.target.checked)}
+          onChange={(e) => {
+            userEditedTransportRef.current = true;
+            setAllowHttp(e.target.checked);
+          }}
         />
         <span>{t("mcp.transport.optin.http")}</span>
       </label>
@@ -231,14 +278,18 @@ export function McpTransportSettings({ projectPath }: McpTransportSettingsProps)
         </button>
       </div>
 
-      <input
-        className="rounded border px-2 py-1 text-sm"
-        data-testid="mcp-server-id"
-        aria-label={t("mcp.transport.serverId")}
-        placeholder={t("mcp.transport.serverId")}
-        value={serverId}
-        onChange={(e) => setServerId(e.target.value)}
-      />
+      <label htmlFor="mcp-server-id" className="flex flex-col gap-1 text-sm">
+        <span>{t("mcp.transport.serverId")}</span>
+        <input
+          id="mcp-server-id"
+          className="rounded border px-2 py-1 text-sm"
+          data-testid="mcp-server-id"
+          aria-label={t("mcp.transport.serverId")}
+          placeholder={t("mcp.transport.serverId")}
+          value={serverId}
+          onChange={(e) => setServerId(e.target.value)}
+        />
+      </label>
 
       <label className="flex flex-col gap-1 text-sm">
         <span>{t("mcp.transport.sourceLicense")}</span>

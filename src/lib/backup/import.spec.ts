@@ -128,12 +128,20 @@ describe("importBackup", () => {
 
   it("protects the local niko_buddy_fallback_fingerprint during restore", async () => {
     localStorage.setItem("niko_buddy_fallback_fingerprint", "local-device-key")
+    localStorage.setItem("niko_buddy_install_salt_v2", "local-install-salt")
     localStorage.setItem("niko-buddy:theme", "old")
     mocks.invoke.mockResolvedValue(
-      okResult({ localStorageData: { "niko_buddy_fallback_fingerprint": "imported-key", "niko-buddy:theme": "new" } }),
+      okResult({
+        localStorageData: {
+          niko_buddy_fallback_fingerprint: "imported-key",
+          niko_buddy_install_salt_v2: "imported-salt",
+          "niko-buddy:theme": "new",
+        },
+      }),
     )
     await importBackup("full")
     expect(localStorage.getItem("niko_buddy_fallback_fingerprint")).toBe("local-device-key")
+    expect(localStorage.getItem("niko_buddy_install_salt_v2")).toBe("local-install-salt")
     expect(localStorage.getItem("niko-buddy:theme")).toBe("new")
   })
 

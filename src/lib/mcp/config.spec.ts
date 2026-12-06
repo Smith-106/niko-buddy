@@ -69,6 +69,7 @@ describe("MCP config normalization", () => {
     expect(server.id).toBe("graph")
     expect(server.name).toContain("Graph")
     expect(server.enabled).toBe(true)
+    expect(server.license).toBe("MIT")
     expect(server.tools.map((tool) => tool.name)).toEqual(["query_graph", "analyze_relation"])
     expect(server.tools.every((tool) => tool.serverId === "graph")).toBe(true)
   })

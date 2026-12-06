@@ -103,7 +103,7 @@ describe("Ollama SLM Adapter & Lightweight Gatekeeper", () => {
       })
 
       const promise = detectOllamaSlmStatus("http://localhost:11434", 50)
-      vi.advanceTimersByTime(100)
+      await vi.advanceTimersByTimeAsync(100)
       const result = await promise
       expect(result.available).toBe(false)
       expect(result.error).toContain("aborted")
@@ -178,7 +178,7 @@ describe("Ollama SLM Adapter & Lightweight Gatekeeper", () => {
         draftText: "一段测试文本",
         timeoutMs: 50,
       })
-      vi.advanceTimersByTime(100)
+      await vi.advanceTimersByTimeAsync(100)
       const result = await promise
       expect(result.tier).toBe("rule_fallback")
       vi.useRealTimers()

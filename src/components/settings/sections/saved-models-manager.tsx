@@ -9,6 +9,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { toast } from "@/lib/toast"
+import { getHttpFetch } from "@/lib/tauri-fetch"
 import type { SavedModel } from "@/stores/wiki-store"
 import { requestConfirm } from "@/lib/confirm-dialog"
 
@@ -31,6 +32,27 @@ const EMPTY_FORM: ModelFormData = {
   apiKey: "",
   customEndpoint: "",
   description: "",
+}
+
+async function fetchModelCountViaHttp(endpoint: string, apiKey: string): Promise<number> {
+  const httpFetch = await getHttpFetch()
+  const response = await httpFetch(`${endpoint}/models`, {
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+  })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  const data = await response.json()
+  return (data.data || []).length
+}
+
+async function probeSavedModelViaHttp(endpoint: string, apiKey: string, modelName: string): Promise<void> {
+  const httpFetch = await getHttpFetch()
+  const response = await httpFetch(`${endpoint}/chat/completions`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+    body: JSON.stringify({ model: modelName, messages: [{ role: "user", content: "Hi" }], max_tokens: 10 }),
+  })
+  if (!response.ok) throw new Error(`HTTP ${response.status}`)
+  await response.json()
 }
 
 export function SavedModelsManager({ savedModels, onChange }: SavedModelsManagerProps) {
@@ -107,21 +129,8 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
       }
       /* v8 ignore stop */
 
-      const response = await fetch(`${endpoint}/models`, {
-        headers: {
-          "Authorization": `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-      })
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`)
-      }
-
-      const data = await response.json()
-      const models = data.data || []
-
-      toast.success(`已拉取 ${models.length} 个模型`)
+      const count = await fetchModelCountViaHttp(endpoint, apiKey)
+      toast.success(`已拉取 ${count} 个模型`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "未知错误")
     } finally {
@@ -140,25 +149,7 @@ export function SavedModelsManager({ savedModels, onChange }: SavedModelsManager
         return
       }
 
-      const response = await fetch(`${endpoint}/chat/completions`, {
-        method: "POST",
-        headers: {
-          "Authorization": `Bearer ${apiKey}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          model: model.model,
-          messages: [{ role: "user", content: "Hi" }],
-          max_tokens: 10,
-        }),
-      })
-
-      if (!response.ok) {
-        throw new Error(`HTTP ${response.status}`)
-      }
-
-      await response.json()
-
+      await probeSavedModelViaHttp(endpoint, apiKey, model.model)
       toast.success(`模型 ${model.name} 可正常使用`)
     } catch (error) {
       toast.error(error instanceof Error ? error.message : "未知错误")

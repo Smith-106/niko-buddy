@@ -1973,7 +1973,31 @@
         "importStrategyFullShort": "full overwrite, clears all current data",
         "importStrategyGlobalOnlyShort": "global settings only",
         "importConfirm": "Importing the backup ({{strategy}}) will overwrite existing data. Continue?",
-        "importConfirmFull2": "Confirm again: a full overwrite cannot be undone. Continue importing?"
+        "importConfirmFull2": "Confirm again: a full overwrite cannot be undone. Continue importing?",
+        "appLock": {
+          "title": "App Lock Passphrase",
+          "description": "Set or rotate the local startup lock passphrase (at least {{min}} characters) to prevent unauthorized access.",
+          "statusLabel": "Current status",
+          "statusNotConfigured": "Not configured",
+          "statusLocked": "Locked",
+          "statusUnlocked": "Unlocked",
+          "statusUnavailable": "Unable to read lock state (please retry)",
+          "retry": "Retry",
+          "currentPassphraseLabel": "Current passphrase",
+          "currentPassphrasePlaceholder": "Enter current passphrase to rotate",
+          "newPassphraseLabel": "New passphrase",
+          "newPassphrasePlaceholder": "At least {{min}} characters",
+          "confirmPassphraseLabel": "Confirm new passphrase",
+          "confirmPassphrasePlaceholder": "Re-enter new passphrase",
+          "submitConfigure": "Set Passphrase",
+          "submitRotate": "Rotate Passphrase",
+          "mismatchError": "The two new passphrases do not match",
+          "tooShortError": "Passphrase must be at least {{min}} characters",
+          "currentRequiredError": "Current passphrase is required when rotating from locked state",
+          "saveSuccess": "App lock passphrase updated",
+          "saveFailed": "Failed to update passphrase: {{message}}",
+          "desktopOnly": "App lock is only enforced in the desktop runtime."
+        }
       },
       "changelog": {
         "title": "Release Notes",

@@ -439,12 +439,20 @@ async fn spawn_mcp_stdio_process_with_registry(
     cmd.kill_on_drop(true);
     cmd.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
 
+    cmd.env_clear();
+    for (key, value) in collect_safe_inherited_env_from(std::env::vars()) {
+        cmd.env(key, value);
+    }
+
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
     if let Some(env) = options.env {
         for (key, value) in env {
-            cmd.env(key.trim(), value);
+            let trimmed = key.trim();
+            if !trimmed.is_empty() {
+                cmd.env(trimmed, value);
+            }
         }
     }
 
@@ -1824,4 +1832,73 @@ mod windows_tests {
         let state = McpStdioState::default();
         state.stop_sync();
     }
+
+    #[test]
+    fn mcp_stdio_env_allowlist_strips_host_secrets() {
+        let sample = vec![
+            ("PATH".to_string(), "/usr/bin".to_string()),
+            ("HOME".to_string(), "/home/user".to_string()),
+            ("SystemRoot".to_string(), "C:\\Windows".to_string()),
+            ("COMSPEC".to_string(), "cmd.exe".to_string()),
+            ("OPENAI_API_KEY".to_string(), "sk-secret".to_string()),
+            ("ANTHROPIC_API_KEY".to_string(), "sk-ant-secret".to_string()),
+            ("GITHUB_TOKEN".to_string(), "ghp_secret".to_string()),
+        ];
+        let kept = collect_safe_inherited_env_from(sample.into_iter());
+        let keys: Vec<String> = kept.into_iter().map(|(k, _)| k).collect();
+        assert!(keys.contains(&"PATH".to_string()));
+        assert!(keys.contains(&"HOME".to_string()));
+        assert!(keys.contains(&"SystemRoot".to_string()));
+        assert!(keys.contains(&"COMSPEC".to_string()));
+        assert!(!keys.contains(&"OPENAI_API_KEY".to_string()));
+        assert!(!keys.contains(&"ANTHROPIC_API_KEY".to_string()));
+        assert!(!keys.contains(&"GITHUB_TOKEN".to_string()));
+    }
+}
+
+const SAFE_INHERITED_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+    "SYSTEMDRIVE",
+];
+
+fn is_safe_inherited_env_key(key: &str) -> bool {
+    SAFE_INHERITED_ENV_VARS
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(key))
+}
+
+fn collect_safe_inherited_env_from(
+    vars: impl Iterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    vars.filter(|(k, _)| is_safe_inherited_env_key(k.trim()))
+        .collect()
 }

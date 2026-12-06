@@ -71,7 +71,7 @@ export interface Tool {
   /** 工具参数（JSON Schema 转换结果）。 */
   parameters?: Record<string, ToolParameter>
   /** 工具调用执行器。 */
-  execute?: (params: Record<string, unknown>) => Promise<unknown>
+  execute?: (params: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
 }
 
 export type CapabilityKind = "mcp_tool" | "builtin" | "skill"

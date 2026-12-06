@@ -64,4 +64,29 @@ describe("openExternalUrl", () => {
     expect(warn).toHaveBeenCalled()
     warn.mockRestore()
   })
+
+  it("permits explicit http:// URLs", async () => {
+    await openExternalUrl("http://example.com/docs")
+    expect(globalThis.window.open).toHaveBeenCalledWith(
+      "http://example.com/docs",
+      "_blank",
+      "noopener,noreferrer",
+    )
+  })
+
+  it("blocks dangerous or malformed URL schemes before calling opener or window.open", async () => {
+    isTauriMock.mockReturnValue(true)
+    for (const badUrl of [
+      "javascript:alert(1)",
+      "file:///C:/Windows/System32/calc.exe",
+      "data:text/html,<script>alert(1)</script>",
+      "vbscript:msgbox(1)",
+      "not-a-valid-url",
+      "   ",
+    ]) {
+      await expect(openExternalUrl(badUrl)).rejects.toThrow(/openExternalUrl/)
+    }
+    expect(openUrlMock).not.toHaveBeenCalled()
+    expect(globalThis.window.open).not.toHaveBeenCalled()
+  })
 })

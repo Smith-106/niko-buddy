@@ -37,7 +37,7 @@ export interface McpToolLike {
   category?: ToolCategory
   permission?: ToolPermission
   parameters?: Record<string, unknown>
-  execute?: (params: Record<string, unknown>) => Promise<unknown>
+  execute?: (params: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>
 }
 
 export interface McpAgentTools {
@@ -115,7 +115,8 @@ export function buildMcpAgentTools(
   }
   const { mcpTools, warnings } = buildMcpRuntime(
     mcpConfig,
-    connector ? connector.caller : undefined,
+    undefined,
+    connector ?? undefined,
   )
   const dispose = async () => {
     if (!connector) return
@@ -272,7 +273,10 @@ export async function runMcpToolLoop(options: RunMcpToolLoopOptions): Promise<Ru
             throw new Error(`用户拒绝执行 MCP 工具“${parsed.name}”`)
           }
         }
-        const result = await tool.execute(parsed.arguments)
+        const result =
+          signal !== undefined
+            ? await tool.execute(parsed.arguments, signal)
+            : await tool.execute(parsed.arguments)
         ok = true
         summary = typeof result === "string" ? result.slice(0, 4000) : JSON.stringify(result).slice(0, 4000)
       } catch (error) {

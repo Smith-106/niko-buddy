@@ -27,7 +27,7 @@ import type {
   SearchReferencePackOptions,
 } from "./reference-pack-reader"
 
-export const DEFAULT_WEKNORA_REF_PACK_PATH = "D:/writing/_reference-packs/weknora-wiki-v1.sqlite"
+export const DEFAULT_WEKNORA_REF_PACK_PATH = "reference-packs/weknora-wiki-v1.sqlite"
 
 export const MAIN_CONTROL_REFERENCE_TOOL_NAMES = [
   "inspect_reference_pack",
@@ -495,12 +495,16 @@ async function executeWeKnoraReferenceQuery(
       result.content,
       extractStructuredJsonSegments,
     )
-    const audit = auditStdioMcpPayload(normalizedContent, { license: server.license })
-    if (!audit.allowed) {
-      return formatMainControlMcpOutput(
-        { status: "error", blocked: true, mode: target.normalizedMode, message: audit.reason },
-        maxOutputChars,
-      )
+    // defaultCallWeKnoraTool 经 RealMcpConnector.call 已完成信任与注入审计，避免重复审计两次；
+    // 仅在注入自定义 callWeKnoraTool（测试/替代调用器）时补充载荷审计。
+    if (deps?.callWeKnoraTool) {
+      const audit = auditStdioMcpPayload(normalizedContent, { license: server.license })
+      if (!audit.allowed) {
+        return formatMainControlMcpOutput(
+          { status: "error", blocked: true, mode: target.normalizedMode, message: audit.reason },
+          maxOutputChars,
+        )
+      }
     }
     assertStdioJsonNoTechLeak(normalizedContent)
     return formatMainControlMcpOutput(

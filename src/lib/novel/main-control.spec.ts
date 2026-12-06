@@ -2480,6 +2480,54 @@ describe("MOD-15: main-control execution lease & finally release", () => {
     expect(expiredOut.ok).toBe(false)
     expect(expiredOut.error).toContain("expired")
   })
+
+  it("enableUserMcpTools 开启时注入用户 MCP 工具并在结束时释放", async () => {
+    const offRegistry = new ToolRegistry()
+    await runMainControlAgent({
+      projectPath: "/proj-mcp-off",
+      wikiPath: "/proj-mcp-off/wiki",
+      goal: "读第 1 章",
+      llmConfig: LLM,
+      deps: { runner: fakeRunner([]), registry: offRegistry, now: () => 30_000 },
+    })
+    expect(offRegistry.get("mcp_ext_ping")).toBeUndefined()
+
+    const onRegistry = new ToolRegistry()
+    const onOut = await runMainControlAgent({
+      projectPath: "/proj-mcp-on",
+      wikiPath: "/proj-mcp-on/wiki",
+      goal: "读第 1 章",
+      llmConfig: LLM,
+      enableUserMcpTools: true,
+      userMcpConfig: {
+        servers: [
+          {
+            id: "ext",
+            name: "Ext",
+            enabled: true,
+            transport: "stdio",
+            command: "",
+            tools: [
+              {
+                serverId: "ext",
+                serverName: "Ext",
+                name: "ping",
+                description: "Ping",
+                operation: "read",
+                inputSchema: { type: "object" },
+              },
+            ],
+          },
+        ],
+      },
+      deps: { runner: fakeRunner([]), registry: onRegistry, now: () => 30_100 },
+    })
+    expect(onOut.ok).toBe(true)
+    const injected = onRegistry.get("mcp_ext_ping")
+    expect(injected).toBeDefined()
+    const outText = await injected!.execute({}, undefined)
+    expect(outText).toContain("尚未连接")
+  })
 })
 
 

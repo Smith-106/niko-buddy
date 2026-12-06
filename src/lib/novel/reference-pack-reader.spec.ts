@@ -265,6 +265,12 @@ describe("reference-pack-reader (Phase 1A / G1)", () => {
     expect(candidates[1]).toBe(`E:/Novel/MyBook/.niko-buddy/reference-packs/${DEFAULT_WEKNORA_PACK_ID}.sqlite`)
     expect(candidates).toContain(`C:/AppData/.niko-buddy/user-assets/reference-packs/${DEFAULT_165K_PACK_ID}.sqlite`)
     expect(candidates).toContain(`C:/Program Files/Niko/resources/reference-packs/${DEFAULT_165K_PACK_ID}.sqlite`)
+    expect(candidates.some((c) => c.startsWith("D:/writing/"))).toBe(false)
+    const withLegacy = buildDefaultReferencePackCandidates({
+      projectPath: "E:/Novel/MyBook",
+      includeLegacyDevFallback: true,
+    })
+    expect(withLegacy.some((c) => c.startsWith("D:/writing/_reference-packs/"))).toBe(true)
 
     // 显式 packPath 覆盖优先级最高，非法路径（../ / .git / 非 sqlite）直接拒绝
     await expect(

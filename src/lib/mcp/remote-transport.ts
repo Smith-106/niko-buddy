@@ -81,6 +81,11 @@ export function requireOptIn(mode: string, allowHttp: boolean): TransportConfig 
 
 // ── 命令包装 ────────────────────────────────────────────────────────────────
 
+/** 读取当前已持久化的传输模式与 opt-in 状态。 */
+export async function getTransportMode(projectPath: string): Promise<TransportConfig> {
+  return invoke<TransportConfig>("mcp_transport_get_mode", { projectPath });
+}
+
 /** 设置传输模式；远程模式未 opt-in 时本地直接拒绝（不打扰后端）。 */
 export async function setTransportMode(
   projectPath: string,

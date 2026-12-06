@@ -296,7 +296,7 @@ pub fn run() {
             batch_replace::api::batch_replace_preview,
             pdf_export::api::export_pdf,
             batch_replace::api::batch_replace_apply,
-            mcp_remote::api::mcp_transport_set_mode,
+            mcp_remote::api::mcp_transport_get_mode, mcp_remote::api::mcp_transport_set_mode,
             mcp_remote::api::mcp_remote_connect,
             mcp_remote::api::mcp_remote_request,
             mcp_remote::api::mcp_remote_close,

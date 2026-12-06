@@ -15,7 +15,7 @@ import type {
 const LS_PREFIXES = ["niko-buddy", "lk-"]
 
 /** Keys to exclude from backup collection (sensitive material that must not travel with the backup). */
-const EXCLUDE_KEYS = new Set(["niko_buddy_fallback_fingerprint"])
+const EXCLUDE_KEYS = new Set(["niko_buddy_fallback_fingerprint", "niko_buddy_install_salt_v2"])
 
 function collectLocalStorage(): Record<string, string> {
   const data: Record<string, string> = {}

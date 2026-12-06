@@ -443,11 +443,15 @@ function withUrlGuard(
 export function getHttpFetch(): Promise<typeof globalThis.fetch> {
   if (!cachedFetchPromise) {
     if (isNodeRuntime || !hasTauriBridge()) {
-      cachedFetchPromise = Promise.resolve(withUrlGuard(globalThis.fetch.bind(globalThis), false))
+      cachedFetchPromise = Promise.resolve(
+        withUrlGuard((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init), false),
+      )
     } else {
       cachedFetchPromise = import("@tauri-apps/plugin-http")
         .then((m) => withUrlGuard(m.fetch as unknown as typeof globalThis.fetch, true))
-        .catch(() => withUrlGuard(globalThis.fetch.bind(globalThis), false))
+        .catch(() =>
+          withUrlGuard((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init), false),
+        )
     }
   }
   return cachedFetchPromise

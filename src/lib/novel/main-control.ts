@@ -13,7 +13,17 @@ import { buildAgentConfig } from "@/lib/agent/config"
 import { ToolRegistry } from "@/lib/agent/registry"
 import { resolveRequiredToolsOnce } from "@/lib/agent/required-tools-gate"
 import { AgentRunner } from "@/lib/agent/runner"
-import type { AgentActivityEvent, AgentConfig, AgentMessage, AgentRunCallbacks, AgentRunRecord, ToolCall } from "@/lib/agent/types"
+import type {
+  AgentActivityEvent,
+  AgentConfig,
+  AgentMessage,
+  AgentRunCallbacks,
+  AgentRunRecord,
+  Tool,
+  ToolCall,
+  ToolParameter,
+} from "@/lib/agent/types"
+import type { McpConfig } from "@/lib/mcp/config"
 import type { QualityToolDeps } from "@/lib/agent/tools/score-chapter"
 import type { RunChapterWorkflowFallbackContext, RunDeepChapterGeneration } from "@/lib/agent/tools/run-chapter-workflow"
 import type { AiWorkflowMode } from "@/lib/agent/workflow-mode"
@@ -404,6 +414,10 @@ export interface RunMainControlOptions {
   enableClosureTools?: boolean
   /** 显式开启只读本地参考包 + 按需 WeKnora 检索工具（默认 false，保持 22 基础工具不变）。 */
   enableReferenceTools?: boolean
+  /** 显式开启用户配置的 MCP 工具注入（默认 false，保持 22 基础工具不变）。 */
+  enableUserMcpTools?: boolean
+  /** 可选：显式传入用户 MCP 配置（省略时按 projectPath 合并全局与项目覆盖配置）。 */
+  userMcpConfig?: McpConfig | null
   /**
    * 批准白名单分析工具（如 `delegate_antigravity_subagent`）后，是否回流 `AgentRunner`
    * 续推合成终稿（默认 false；严守 Draft-first 且不自动批准后续 confirm 工具）。
@@ -679,6 +693,64 @@ function assembleOptInMainControlTools(options: RunMainControlOptions) {
   return { optInNames, optInMcpTools }
 }
 
+async function loadOptInUserMcpTools(
+  options: RunMainControlOptions,
+  reservedNames: Set<string>,
+): Promise<{ names: string[]; tools: Tool[]; dispose: () => Promise<void> }> {
+  const noop = async () => {}
+  if (!options.enableUserMcpTools) {
+    return { names: [], tools: [], dispose: noop }
+  }
+  const [{ buildMcpAgentTools, loadEffectiveMcpConfig }, rawConfig] = await Promise.all([
+    import("@/lib/mcp/agent-consumer"),
+    options.userMcpConfig !== undefined
+      ? Promise.resolve(options.userMcpConfig)
+      : import("@/lib/project-store").then((m) => m.loadMcpConfig().catch(() => null)),
+  ])
+  const effectiveConfig = await loadEffectiveMcpConfig(rawConfig, options.projectPath)
+  const runtime = buildMcpAgentTools(effectiveConfig)
+  const names: string[] = []
+  const tools: Tool[] = []
+  for (const tool of runtime.tools) {
+    if (DISALLOWED_MAIN_CONTROL_TOOL_SET.has(tool.name) || reservedNames.has(tool.name)) continue
+    reservedNames.add(tool.name)
+    names.push(tool.name)
+    tools.push({
+      name: tool.name,
+      description: tool.description,
+      category: tool.category ?? "read",
+      ...(tool.permission ? { permission: tool.permission } : {}),
+      parameters: (tool.parameters ?? {}) as Record<string, ToolParameter>,
+      execute: async (params: Record<string, unknown>, signal?: AbortSignal) => {
+        const raw = tool.execute ? await tool.execute(params, signal) : ""
+        return typeof raw === "string" ? raw : JSON.stringify(raw ?? "")
+      },
+    })
+  }
+  return { names, tools, dispose: runtime.dispose }
+}
+
+function applyWorkflowFallbackToRegistry(
+  registry: ToolRegistry,
+  config: AgentConfig,
+  resolveFallbackContext: () => RunChapterWorkflowFallbackContext,
+): void {
+  const fallbackTool = registry.get("run_chapter_workflow")
+  const buildFallbackParams = fallbackTool?.buildRequiredToolFallbackParams as
+    | ((input: { taskGoal: string }, context?: RunChapterWorkflowFallbackContext) => Record<string, unknown>)
+    | undefined
+  if (!fallbackTool || !buildFallbackParams) return
+  const withFallbackContext = {
+    ...fallbackTool,
+    buildRequiredToolFallbackParams: (input: { taskGoal: string }) =>
+      buildFallbackParams(input, resolveFallbackContext()),
+  }
+  registry.register(withFallbackContext)
+  config.tools = config.tools.map((tool) =>
+    tool.name === "run_chapter_workflow" ? withFallbackContext : tool,
+  )
+}
+
 async function preloadMainControlRuntimeInputs(
   options: RunMainControlOptions,
   taskRoute: ReturnType<typeof routeTask>,
@@ -747,10 +819,20 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   } catch (err) {
     return { ok: false, finalText: "", steps: [], drafts: [], roundsUsed: 0, error: toErrorMessage(err) }
   }
+  let userMcpDispose: (() => Promise<void>) | undefined
   try {
   const taskRoute = routeTask(goal)
   const { outlineConversations, getSkillConfig, getUserSkills, getSelectedSkillsPrompt } =
     await preloadMainControlRuntimeInputs(options, taskRoute, goal)
+  const { optInNames, optInMcpTools } = assembleOptInMainControlTools(options)
+  const reservedBaseNames = new Set<string>([
+    ...MAIN_CONTROL_TOOLS,
+    ...(options.quality ? MAIN_CONTROL_QUALITY_TOOLS : []),
+    ...(options.runDeepChapterGeneration ? MAIN_CONTROL_DEEP_TOOLS : []),
+    ...optInNames,
+  ])
+  const userMcpRuntime = await loadOptInUserMcpTools(options, reservedBaseNames)
+  userMcpDispose = userMcpRuntime.dispose
   const registry = options.deps?.registry ?? new ToolRegistry()
   const runner = options.deps?.runner ?? new AgentRunner()
   let runConfig: AgentConfig | undefined
@@ -895,13 +977,13 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   const callbacks = initialCollector.callbacks
   const deepTools = options.runDeepChapterGeneration ? [...MAIN_CONTROL_DEEP_TOOLS] : []
   const qualityTools = options.quality ? [...MAIN_CONTROL_QUALITY_TOOLS] : []
-  const { optInNames, optInMcpTools } = assembleOptInMainControlTools(options)
   const allowed = new Set<string>(
     [
       ...MAIN_CONTROL_TOOLS,
       ...qualityTools,
       ...deepTools,
       ...optInNames,
+      ...userMcpRuntime.names,
     ].filter((name) => !DISALLOWED_MAIN_CONTROL_TOOL_SET.has(name)),
   )
   // 可选收窄（不扩大）：调用方点名要用的工具子集，未注册的依赖工具自动剔除，
@@ -919,7 +1001,9 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       )
     : undefined
   const requested = (options.enabledToolNames ?? derivedMask)?.filter((name) => allowed.has(name))
-  const enabledToolNames = requested && requested.length > 0 ? requested : [...allowed]
+  const enabledToolNames = options.enabledToolNames
+    ? (requested && requested.length > 0 ? requested : [...allowed])
+    : (requested && requested.length > 0 ? [...requested, ...userMcpRuntime.names] : [...allowed])
   /**
    * RV-02：必调兜底的**结构化**来源。
    *
@@ -1008,6 +1092,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
       mcpTools: [
         ...createMainControlMcpTools(options.projectPath),
         ...optInMcpTools,
+        ...userMcpRuntime.tools,
       ],
       getSkillConfig,
       getUserSkills,
@@ -1037,21 +1122,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
   // `registry.get(toolName)`（required-tool-fallback.ts），所以替换注册表里的工具实例即可让
   // `buildRequiredToolFallbackParams` 的第二参真正带上值。`config.tools` 同步替换，
   // 保证注册表与模型可见的工具表是同一个对象（参数 schema 由展开保留）。
-  const fallbackTool = registry.get("run_chapter_workflow")
-  const buildFallbackParams = fallbackTool?.buildRequiredToolFallbackParams as
-    | ((input: { taskGoal: string }, context?: RunChapterWorkflowFallbackContext) => Record<string, unknown>)
-    | undefined
-  if (fallbackTool && buildFallbackParams) {
-    const withFallbackContext = {
-      ...fallbackTool,
-      buildRequiredToolFallbackParams: (input: { taskGoal: string }) =>
-        buildFallbackParams(input, resolveFallbackContext()),
-    }
-    registry.register(withFallbackContext)
-    config.tools = config.tools.map((tool) =>
-      tool.name === "run_chapter_workflow" ? withFallbackContext : tool,
-    )
-  }
+  applyWorkflowFallbackToRegistry(registry, config, resolveFallbackContext)
 
   const selectedSkillsPrompt = getSelectedSkillsPrompt()?.trim()
   const messages: AgentMessage[] = [
@@ -1109,6 +1180,7 @@ export async function runMainControlAgent(options: RunMainControlOptions): Promi
     ...(finalized.activities.length > 0 ? { activities: finalized.activities } : {}),
   }
   } finally {
+    if (userMcpDispose) await userMcpDispose().catch(() => undefined)
     if (ownedLease) releaseProjectRunLease(ownedLease)
   }
 }

@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => {
     saveMcpConfig: vi.fn(async () => {}),
     invoke: vi.fn(async (_cmd: string, _args?: unknown): Promise<unknown> => true),
     testConnection: vi.fn(),
+    mergeRemoteTools: vi.fn((_serverId: string, tools: unknown) => tools),
     closeAll: vi.fn(async () => {}),
     state: {
       mcpConfig: null as McpConfig | null,
@@ -66,6 +67,7 @@ vi.mock("@/lib/project-store", () => ({
 vi.mock("@/lib/mcp/real-connector", () => ({
   RealMcpConnector: class {
     testConnection = mocks.testConnection
+    mergeRemoteTools = mocks.mergeRemoteTools
     closeAll = mocks.closeAll
   },
 }))
@@ -433,6 +435,30 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
     await waitFor(() => {
       expect(mocks.closeAll).toHaveBeenCalled()
     })
+  })
+
+  it("测试连接成功后调用 mergeRemoteTools 将远端新工具写回配置", async () => {
+    const mergedList = [
+      ...SERVER.tools,
+      {
+        serverId: "graph",
+        serverName: "Graph",
+        name: "ping_remote",
+        description: "Ping remote",
+        operation: "read" as const,
+        inputSchema: { type: "object" as const },
+      },
+    ]
+    mocks.testConnection.mockResolvedValueOnce({ status: "ok", toolCount: 2, message: "ok" })
+    mocks.mergeRemoteTools.mockReturnValueOnce(mergedList)
+    render(<McpSection />)
+    fireEvent.click(testButton())
+    await waitFor(() => {
+      expect(mocks.mergeRemoteTools).toHaveBeenCalledWith("graph", SERVER.tools)
+      expect(mocks.setMcpConfig).toHaveBeenCalled()
+    })
+    const latest = mocks.setMcpConfig.mock.calls[mocks.setMcpConfig.mock.calls.length - 1][0] as McpConfig
+    expect(latest.servers[0].tools.map((t) => t.name)).toContain("ping_remote")
   })
 
   it("测试返回 error：显示 testFail 前缀 + 服务端消息", async () => {

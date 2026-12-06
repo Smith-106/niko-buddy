@@ -156,8 +156,10 @@ describe("initAnalytics", () => {
     const intervalCb = win.setInterval.mock.calls[0][0] as () => void
     intervalCb()
     intervalCb()
-    const heartbeats = fetchSpy.mock.calls.filter((c) => String(c[0]).endsWith("/heartbeat"))
-    expect(heartbeats.length).toBeGreaterThanOrEqual(2)
+    await vi.waitFor(() => {
+      const heartbeats = fetchSpy.mock.calls.filter((c) => String(c[0]).endsWith("/heartbeat"))
+      expect(heartbeats.length).toBeGreaterThanOrEqual(2)
+    })
 
     // Fire beforeunload → beacon with the close payload and cleared interval.
     listeners.get("beforeunload")?.()

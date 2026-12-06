@@ -12,6 +12,7 @@
 //! OAuth 授权码流程列为后续分期，本模块不实现。
 
 use std::collections::HashMap;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
@@ -151,9 +152,55 @@ fn redact_endpoint(raw: &str) -> String {
     }
 }
 
+enum RemoteHost {
+    Ip(IpAddr),
+    Domain(String),
+}
+
+fn parse_remote_host(url: &reqwest::Url) -> Result<RemoteHost, McpError> {
+    let raw_host = url
+        .host_str()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| McpError::Transport("remote endpoint must have a non-empty host".to_string()))?;
+    let trimmed = raw_host.trim_end_matches('.');
+    if trimmed.is_empty() {
+        return Err(McpError::Transport(
+            "remote endpoint has invalid empty hostname".to_string(),
+        ));
+    }
+    if let Ok(v4) = trimmed.parse::<Ipv4Addr>() {
+        return Ok(RemoteHost::Ip(IpAddr::V4(v4)));
+    }
+    if let Some(inner) = trimmed.strip_prefix('[').and_then(|s| s.strip_suffix(']')) {
+        let without_zone = inner.split('%').next().unwrap_or(inner);
+        let v6 = without_zone.parse::<Ipv6Addr>().map_err(|_| {
+            McpError::Transport(format!("remote endpoint has malformed IPv6 host: {raw_host}"))
+        })?;
+        return Ok(RemoteHost::Ip(IpAddr::V6(v6)));
+    }
+    if let Ok(v6) = trimmed.parse::<Ipv6Addr>() {
+        return Ok(RemoteHost::Ip(IpAddr::V6(v6)));
+    }
+    Ok(RemoteHost::Domain(trimmed.to_ascii_lowercase()))
+}
+
+fn is_blocked_remote_domain(domain: &str) -> bool {
+    let host = domain.trim().trim_end_matches('.').to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+}
+
 /// 校验远程 MCP 端点 URL：仅允许 `http://` 或 `https://`，拒绝空 host、userinfo (`@`)、
-/// 任意空白与控制字符，且报错 URL 均经 [`crate::proxy::redact_url`] 脱敏。
+/// 任意空白与控制字符，且默认拦截私有/回环/元数据/本地域名以防范 SSRF；
+/// 所有报错 URL 均经 [`crate::proxy::redact_url`] 脱敏。
 fn validate_remote_endpoint(raw: &str) -> Result<String, McpError> {
+    validate_remote_endpoint_with_policy(raw, false)
+}
+
+fn validate_remote_endpoint_with_policy(raw: &str, allow_loopback: bool) -> Result<String, McpError> {
     if raw.is_empty() {
         return Err(McpError::NotConnected(
             "no remote endpoint configured for this server (set NB_MCP_ENDPOINT)".to_string(),
@@ -225,6 +272,39 @@ fn validate_remote_endpoint(raw: &str) -> Result<String, McpError> {
             "remote endpoint must have a non-empty host: {}",
             redact_endpoint(raw)
         )));
+    }
+
+    let url = reqwest::Url::parse(raw.trim()).map_err(|_| {
+        McpError::Transport(format!(
+            "remote endpoint is not a valid URL: {}",
+            redact_endpoint(raw)
+        ))
+    })?;
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(McpError::Transport(format!(
+            "remote endpoint must not embed userinfo credentials: {}",
+            redact_endpoint(raw)
+        )));
+    }
+    match parse_remote_host(&url)? {
+        RemoteHost::Ip(ip) => {
+            if crate::commands::web_fetch::is_blocked_ip(ip)
+                && !(allow_loopback && ip.is_loopback())
+            {
+                return Err(McpError::Transport(format!(
+                    "remote endpoint host {ip} is blocked (SSRF prevention): {}",
+                    redact_endpoint(raw)
+                )));
+            }
+        }
+        RemoteHost::Domain(domain) => {
+            if is_blocked_remote_domain(&domain) {
+                return Err(McpError::Transport(format!(
+                    "remote endpoint domain '{domain}' is blocked (SSRF prevention): {}",
+                    redact_endpoint(raw)
+                )));
+            }
+        }
     }
     Ok(raw.to_string())
 }
@@ -485,6 +565,18 @@ pub mod api {
     use super::*;
 
     #[tauri::command]
+    pub async fn mcp_transport_get_mode(project_path: String) -> Result<TransportConfig, String> {
+        crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("mcp_transport_get_mode", || {
+                Ok(mcp_transport::load_config(Path::new(&project_path)))
+            })
+        })
+        .await
+        .map_err(|e| format!("mcp_transport_get_mode blocking task join error: {e}"))?
+    }
+
+    #[tauri::command]
     pub async fn mcp_transport_set_mode(
         project_path: String,
         transport: String,
@@ -556,13 +648,97 @@ pub mod api {
         .map_err(|e| format!("mcp_remote_close blocking task join error: {e}"))?
     }
 
-    /// 按计划发送一次请求。鉴权仅 Bearer；禁用 HTTP 重定向、设置连接/总超时、
-    /// 不吞凭据库错误；先校验 `Content-Length`，再流式分块限长，拒绝超大响应。
+    /// 按计划发送一次请求。强制执行 SSRF 校验、DNS 解析钉扎、`no_proxy`、禁用 HTTP 重定向、
+    /// 连接/总超时、Vault 凭据传播、先校验 `Content-Length` 再流式限长。
     pub(super) async fn send_plan(plan: &RemoteRequestPlan) -> Result<String, McpError> {
-        let client = reqwest::Client::builder()
+        send_plan_with_policy(plan, false).await
+    }
+
+    #[cfg(test)]
+    pub(super) async fn send_plan_allow_loopback_for_test(
+        plan: &RemoteRequestPlan,
+    ) -> Result<String, McpError> {
+        send_plan_with_policy(plan, true).await
+    }
+
+    async fn send_plan_with_policy(
+        plan: &RemoteRequestPlan,
+        allow_loopback: bool,
+    ) -> Result<String, McpError> {
+        super::validate_remote_endpoint_with_policy(&plan.endpoint, allow_loopback)?;
+
+        let cred_key = super::credential_key(&plan.server_id);
+        let token_opt = tokio::task::spawn_blocking(move || {
+            crate::credential_vault::vault_get_secret(cred_key)
+        })
+        .await
+        .map_err(|e| McpError::Vault(format!("vault read task join error: {e}")))?
+        .map_err(McpError::Vault)?;
+
+        let validated_url = reqwest::Url::parse(plan.endpoint.trim()).map_err(|_| {
+            McpError::Transport(format!(
+                "remote endpoint is not a valid URL: {}",
+                super::redact_endpoint(&plan.endpoint)
+            ))
+        })?;
+        let port = validated_url.port_or_known_default().ok_or_else(|| {
+            McpError::Transport("remote endpoint missing default or explicit port".to_string())
+        })?;
+
+        let mut builder = reqwest::Client::builder()
+            .no_proxy()
             .connect_timeout(std::time::Duration::from_secs(10))
             .timeout(std::time::Duration::from_millis(plan.timeout_ms))
-            .redirect(reqwest::redirect::Policy::none())
+            .redirect(reqwest::redirect::Policy::none());
+
+        if let super::RemoteHost::Domain(domain) = super::parse_remote_host(&validated_url)? {
+            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), port))
+                .await
+                .map_err(|e| {
+                    McpError::Transport(format!(
+                        "DNS lookup failed for {}: {e}",
+                        super::redact_endpoint(&plan.endpoint)
+                    ))
+                })?
+                .collect();
+            if resolved.is_empty() {
+                return Err(McpError::Transport(format!(
+                    "DNS lookup returned empty addresses for {}",
+                    super::redact_endpoint(&plan.endpoint)
+                )));
+            }
+            for addr in &resolved {
+                if crate::commands::web_fetch::is_blocked_ip(addr.ip())
+                    && !(allow_loopback && addr.ip().is_loopback())
+                {
+                    return Err(McpError::Transport(format!(
+                        "DNS resolved {} to blocked IP {} (SSRF prevention)",
+                        super::redact_endpoint(&plan.endpoint),
+                        addr.ip()
+                    )));
+                }
+            }
+            let pinned: Vec<SocketAddr> = resolved
+                .into_iter()
+                .map(|addr| {
+                    if addr.port() == 0 {
+                        SocketAddr::new(addr.ip(), port)
+                    } else {
+                        addr
+                    }
+                })
+                .collect();
+            let raw_host = validated_url
+                .host_str()
+                .unwrap_or(&domain)
+                .to_ascii_lowercase();
+            builder = builder.resolve_to_addrs(&domain, &pinned);
+            if raw_host != domain {
+                builder = builder.resolve_to_addrs(&raw_host, &pinned);
+            }
+        }
+
+        let client = builder
             .build()
             .map_err(|e| McpError::Transport(format!("client build failed: {e}")))?;
 
@@ -573,13 +749,6 @@ pub mod api {
         if plan.transport == "sse" {
             request = request.header("accept", "text/event-stream");
         }
-        let cred_key = super::credential_key(&plan.server_id);
-        let token_opt = tokio::task::spawn_blocking(move || {
-            crate::credential_vault::vault_get_secret(cred_key)
-        })
-        .await
-        .map_err(|e| McpError::Vault(format!("vault read task join error: {e}")))?
-        .map_err(McpError::Vault)?;
         if let Some(token) = token_opt {
             request = request.header("authorization", format!("Bearer {token}"));
         }
@@ -892,7 +1061,7 @@ mod mcp {
         assert!(matches!(err, McpError::NotConnected(_)), "got {err:?}");
 
         set_mode(&root, "http", true).expect("opt-in");
-        std::env::set_var("NB_MCP_ENDPOINT", "http://127.0.0.1:9/mcp");
+        std::env::set_var("NB_MCP_ENDPOINT", "https://mcp.example.com/v1");
         let session = mcp_remote_connect(&root, "demo").expect("opt-in 后应建会话");
         assert_eq!(session.transport, "http");
         assert!(session.opt_in);
@@ -915,7 +1084,7 @@ mod mcp {
         assert!(matches!(err, McpError::NotConnected(_)), "got {err:?}");
 
         set_mode(&root, "http", true).expect("opt-in");
-        std::env::set_var("NB_MCP_ENDPOINT", "http://127.0.0.1:9/mcp");
+        std::env::set_var("NB_MCP_ENDPOINT", "https://mcp.example.com/v1");
         mcp_remote_connect(&root, "demo").expect("connect");
         let plan = mcp_remote_request(&root, "demo", "{\"jsonrpc\":\"2.0\"}").expect("plan");
         assert_eq!(plan.timeout_ms, REMOTE_TIMEOUT_MS);
@@ -1192,7 +1361,7 @@ mod mcp {
             max_response_bytes: 16,
             body: "{}".into(),
         };
-        let err_cl = api::send_plan(&plan_cl)
+        let err_cl = api::send_plan_allow_loopback_for_test(&plan_cl)
             .await
             .expect_err("oversized Content-Length must fail");
         assert!(matches!(err_cl, McpError::Transport(ref m) if m.contains("exceeds 16 bytes")));
@@ -1210,7 +1379,7 @@ mod mcp {
             max_response_bytes: 16,
             body: "{}".into(),
         };
-        let err_stream = api::send_plan(&plan_stream)
+        let err_stream = api::send_plan_allow_loopback_for_test(&plan_stream)
             .await
             .expect_err("oversized chunked body must fail");
         assert!(matches!(err_stream, McpError::Transport(ref m) if m.contains("exceeds 16 bytes")));
@@ -1228,7 +1397,7 @@ mod mcp {
             max_response_bytes: 16,
             body: "{}".into(),
         };
-        let body = api::send_plan(&plan_ok)
+        let body = api::send_plan_allow_loopback_for_test(&plan_ok)
             .await
             .expect("within limit should succeed");
         assert_eq!(body, "{\"ok\":1}\n");
@@ -1286,7 +1455,7 @@ mod mcp {
             max_response_bytes: 4096,
             body: r#"{"jsonrpc":"2.0","id":99,"method":"tools/call"}"#.into(),
         };
-        let matched = api::send_plan(&plan_match)
+        let matched = api::send_plan_allow_loopback_for_test(&plan_match)
             .await
             .expect("split SSE event matching id must succeed");
         assert_eq!(
@@ -1312,7 +1481,7 @@ mod mcp {
             max_response_bytes: 4096,
             body: r#"{"jsonrpc":"2.0","id":999,"method":"ping"}"#.into(),
         };
-        let fallback = api::send_plan(&plan_fb)
+        let fallback = api::send_plan_allow_loopback_for_test(&plan_fb)
             .await
             .expect("unmatched SSE should fallback to first data event");
         assert_eq!(
@@ -1333,25 +1502,21 @@ mod mcp {
             max_response_bytes: 16,
             body: "{}".into(),
         };
-        let err_limit = api::send_plan(&plan_limit)
+        let err_limit = api::send_plan_allow_loopback_for_test(&plan_limit)
             .await
             .expect_err("oversized SSE stream must fail");
         assert!(matches!(err_limit, McpError::Transport(ref m) if m.contains("exceeds 16 bytes")));
     }
 
     #[test]
-    fn validate_remote_endpoint_rejects_bad_scheme_userinfo_and_control_chars() {
-        assert_eq!(
-            validate_remote_endpoint("http://127.0.0.1:9/mcp").unwrap(),
-            "http://127.0.0.1:9/mcp"
-        );
+    fn validate_remote_endpoint_rejects_bad_scheme_userinfo_ssrf_and_control_chars() {
         assert_eq!(
             validate_remote_endpoint("https://mcp.example.com/v1").unwrap(),
             "https://mcp.example.com/v1"
         );
         assert_eq!(
-            validate_remote_endpoint("HTTPS://[::1]:8443/mcp").unwrap(),
-            "HTTPS://[::1]:8443/mcp"
+            validate_remote_endpoint("http://93.184.216.34:8080/mcp").unwrap(),
+            "http://93.184.216.34:8080/mcp"
         );
 
         for bad in [
@@ -1360,6 +1525,17 @@ mod mcp {
             "javascript:alert(1)",
             "http:///mcp",
             "http://:8080/mcp",
+            "http://127.0.0.1:9/mcp",
+            "HTTPS://[::1]:8443/mcp",
+            "http://[::ffff:127.0.0.1]/mcp",
+            "http://169.254.169.254/latest/meta-data",
+            "http://10.0.0.1/mcp",
+            "http://172.16.0.1/mcp",
+            "http://192.168.1.1/mcp",
+            "http://0x7f000001/mcp",
+            "https://localhost:8443/mcp",
+            "https://internal.service.local/mcp",
+            "https://metadata.internal/mcp",
             "http://127.0.0.1:9/mcp\r\nX-Inject: 1",
             "https://example.com/mcp\tbad",
             "https://example.com/mcp with space",
@@ -1410,7 +1586,7 @@ mod mcp {
             max_response_bytes: 1024,
             body: "{}".into(),
         };
-        let err = api::send_plan(&plan)
+        let err = api::send_plan_allow_loopback_for_test(&plan)
             .await
             .expect_err("vault read error must not be swallowed");
         assert!(
@@ -1457,13 +1633,39 @@ mod mcp {
             max_response_bytes: 1024,
             body: "{}".into(),
         };
-        let err = api::send_plan(&plan)
+        let err = api::send_plan_allow_loopback_for_test(&plan)
             .await
             .expect_err("HTTP redirects must be rejected");
         assert!(
             matches!(err, McpError::Transport(ref m) if m.contains("302")),
             "expected 302 rejection, got: {err:?}"
         );
+    }
+
+    #[tokio::test]
+    async fn send_plan_blocks_ssrf_targets_by_default() {
+        for blocked_url in [
+            "http://127.0.0.1:9/mcp",
+            "http://169.254.169.254/latest/meta-data",
+            "https://[::1]:8443/mcp",
+            "https://localhost:8443/mcp",
+        ] {
+            let plan = RemoteRequestPlan {
+                server_id: "ssrf-test".into(),
+                transport: "http".into(),
+                endpoint: blocked_url.into(),
+                timeout_ms: 5_000,
+                max_response_bytes: 1024,
+                body: "{}".into(),
+            };
+            let err = api::send_plan(&plan)
+                .await
+                .expect_err("production send_plan must reject private/loopback SSRF endpoints");
+            assert!(
+                matches!(err, McpError::Transport(ref m) if m.contains("SSRF")),
+                "expected SSRF error for {blocked_url}, got: {err:?}"
+            );
+        }
     }
 
     #[test]

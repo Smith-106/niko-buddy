@@ -85,6 +85,31 @@ test.describe("F-004 应用锁与凭据库 / IPC 边界", () => {
     })
     expect(rejected).toContain("at least 6")
   })
+
+  test("locked 态改密必须校验 currentPassphrase", async ({ page }) => {
+    await page.addInitScript(() => {
+      ;(window as unknown as { __MOCK_LOCK_STATE__?: string }).__MOCK_LOCK_STATE__ = "locked"
+    })
+    await boot(page)
+    const missingCurrent = await page.evaluate(async () => {
+      const w = window as unknown as {
+        __TAURI_INTERNALS__: { invoke: (c: string, a?: unknown) => Promise<unknown> }
+      }
+      try {
+        await w.__TAURI_INTERNALS__.invoke("app_lock_set_passphrase", { passphrase: "new-secret" })
+        return "__ACCEPTED__"
+      } catch (e) {
+        return e instanceof Error ? e.message : String(e)
+      }
+    })
+    expect(missingCurrent).toContain("current_passphrase required")
+
+    const rotated = await call(page, "app_lock_set_passphrase", {
+      passphrase: "rotated-secret",
+      currentPassphrase: "correct-horse",
+    })
+    expect(rotated).toBe("unlocked")
+  })
 })
 
 test.describe("F-004 静态硬约束", () => {

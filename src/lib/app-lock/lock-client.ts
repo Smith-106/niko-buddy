@@ -58,8 +58,13 @@ export function passphraseRejectionReason(passphrase: string): string | null {
   return `passphrase_too_short:${MIN_PASSPHRASE_LEN}`;
 }
 
-export async function setPassphrase(passphrase: string): Promise<LockState> {
-  return toLockState(await invoke<unknown>("app_lock_set_passphrase", { passphrase }));
+export async function setPassphrase(
+  passphrase: string,
+  currentPassphrase?: string,
+): Promise<LockState> {
+  const payload =
+    currentPassphrase !== undefined ? { passphrase, currentPassphrase } : { passphrase };
+  return toLockState(await invoke<unknown>("app_lock_set_passphrase", payload));
 }
 
 export async function verifyPassphrase(passphrase: string): Promise<boolean> {

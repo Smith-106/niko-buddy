@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input"
 import { buildSignedWebhookRequest, dispatchNotify, verifyWebhookSignature } from "@/lib/novel"
 import type { NotifyEvent, NotifyEventType } from "@/lib/novel/tools"
 import { toErrorMessage } from "@/lib/utils"
+import { assertSafeUrl, getHttpFetch } from "@/lib/tauri-fetch"
 
 /**
  * WebhookSection — Webhook 守护配置卡（65 号共识 G2 挂载：形态轴 F6 消费侧）。
@@ -50,7 +51,9 @@ export function WebhookSection() {
       const result = await dispatchNotify(
         {
           post: async (req) => {
-            const res = await fetch(req.url, {
+            assertSafeUrl(req.url)
+            const httpFetch = await getHttpFetch()
+            const res = await httpFetch(req.url, {
               method: req.method,
               headers: req.headers,
               body: req.body,

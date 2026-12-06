@@ -95,6 +95,19 @@ describe("exportBackup", () => {
     expect(params.localStorageData).toEqual({ "niko-buddy:theme": "dark", "niko-buddy:other": "z" })
   })
 
+  it("excludes niko_buddy_install_salt_v2 from backup localStorage collection", async () => {
+    localStorage.setItem("niko_buddy_install_salt_v2", "local-salt")
+    localStorage.setItem("niko-buddy:theme", "dark")
+    mocks.loadRegistry.mockResolvedValue({})
+    mocks.invoke.mockResolvedValue({ success: true, warnings: [], fileCount: 0, totalSize: 0 })
+
+    await exportBackup()
+
+    const params = mocks.invoke.mock.calls[0][1].params
+    expect(params.localStorageData).not.toHaveProperty("niko_buddy_install_salt_v2")
+    expect(params.localStorageData).toEqual({ "niko-buddy:theme": "dark" })
+  })
+
   it("forwards the invoke result and tears down the progress listener", async () => {
     const unlisten = vi.fn()
     mocks.listen.mockResolvedValue(unlisten)

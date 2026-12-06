@@ -76,6 +76,7 @@ export function createSampleGraphMcpServer(): McpServerConfig {
     name: "Knowledge Graph",
     enabled: true,
     transport: "stdio",
+    license: "MIT",
     tools: [
       {
         serverId: "graph",

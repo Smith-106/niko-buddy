@@ -16,6 +16,8 @@
  *   - 收到 AbortSignal → 立即停止，不重试
  */
 
+import { getHttpFetch } from "@/lib/tauri-fetch"
+
 const DDG_ENDPOINT = "https://api.duckduckgo.com/"
 const WIKIPEDIA_ENDPOINTS = [
   "https://zh.wikipedia.org/api/rest_v1/page/summary/",
@@ -92,7 +94,8 @@ async function doFetch(url: string, init?: RequestInit): Promise<Response> {
   if (TEST_FETCH_OVERRIDE.fn) {
     return await TEST_FETCH_OVERRIDE.fn(url, init)
   }
-  return await fetch(url, init)
+  const httpFetch = await getHttpFetch()
+  return await httpFetch(url, init)
 }
 
 /**

@@ -64,6 +64,22 @@ describe("runMcpToolLoop（文本协议工具循环）", () => {
     expect(result.finalText).toBe("基于工具结果的最终大纲：韩立是主角")
   })
 
+  it("将 AbortSignal 透传给 tool.execute", async () => {
+    const controller = new AbortController()
+    const tool = mcpTool("lookup", "ok")
+    await runMcpToolLoop({
+      llmConfig,
+      prompt: "生成大纲",
+      mcpTools: [tool],
+      signal: controller.signal,
+      streamChatFn: fakeChat([
+        `${MCP_TOOL_MARKER}{"name":"lookup","arguments":{"query":"主角"}}`,
+        "完成",
+      ]),
+    })
+    expect(tool.execute).toHaveBeenCalledWith({ query: "主角" }, controller.signal)
+  })
+
   it("工具执行失败时继续以失败摘要回填", async () => {
     const tool: McpToolLike = {
       name: "boom",

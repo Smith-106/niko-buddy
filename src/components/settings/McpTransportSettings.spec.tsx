@@ -22,6 +22,7 @@ import DefaultExport from "./McpTransportSettings"
 
 const mocks = vi.hoisted(() => ({
   t: vi.fn((key: string, _options?: Record<string, unknown>) => key),
+  getTransportMode: vi.fn(),
   setTransportMode: vi.fn(),
   connectRemote: vi.fn(),
   requestRemote: vi.fn(),
@@ -37,6 +38,7 @@ vi.mock("@/lib/mcp/remote-transport", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/mcp/remote-transport")>()
   return {
     ...actual,
+    getTransportMode: mocks.getTransportMode,
     setTransportMode: mocks.setTransportMode,
     connectRemote: mocks.connectRemote,
     requestRemote: mocks.requestRemote,
@@ -81,6 +83,7 @@ function setSourceLicense(value: string): void {
 beforeEach(() => {
   setupDomGlobals()
   vi.clearAllMocks()
+  mocks.getTransportMode.mockResolvedValue({ transport: "stdio", allow_http: false })
   mocks.setTransportMode.mockResolvedValue({ transport: "stdio", allow_http: false })
   mocks.connectRemote.mockResolvedValue({
     server_id: "s1",
@@ -392,5 +395,33 @@ describe("McpTransportSettings — 请求与审计门", () => {
       )
     })
     expect(statusText()).toContain("network reset")
+  })
+})
+
+describe("McpTransportSettings — 挂载回读持久化模式", () => {
+  it("挂载时自动回读 getTransportMode 并还原 http + allow_http", async () => {
+    mocks.getTransportMode.mockResolvedValueOnce({ transport: "http", allow_http: true })
+    renderPanel()
+    await waitFor(() => {
+      expect(mocks.getTransportMode).toHaveBeenCalledWith(PROJECT)
+      expect(modeSelect().value).toBe("http")
+      expect((screen.getByTestId("mcp-transport-optin") as HTMLInputElement).checked).toBe(true)
+    })
+  })
+
+  it("用户在异步回读完成前修改模式时，不被旧回读结果覆盖", async () => {
+    let resolvePersisted!: (v: { transport: string; allow_http: boolean }) => void
+    mocks.getTransportMode.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolvePersisted = resolve
+      }),
+    )
+    renderPanel()
+    setMode("sse")
+    await act(async () => {
+      resolvePersisted({ transport: "http", allow_http: true })
+    })
+    expect(modeSelect().value).toBe("sse")
+    expect((screen.getByTestId("mcp-transport-optin") as HTMLInputElement).checked).toBe(false)
   })
 })

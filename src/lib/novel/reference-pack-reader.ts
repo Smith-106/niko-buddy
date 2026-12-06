@@ -168,7 +168,7 @@ export function buildDefaultReferencePackCandidates(
       subDirs.push(`${exe}/reference-packs`, `${exe}/_reference-packs`)
     }
   }
-  if (options.includeLegacyDevFallback !== false) {
+  if (options.includeLegacyDevFallback === true) {
     subDirs.push(DEFAULT_LEGACY_DEV_REF_PACK_DIR)
   }
 

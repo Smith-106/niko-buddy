@@ -61,6 +61,7 @@ import { McpSection } from "./sections/mcp-section"
 import { ExternalControlSection } from "./sections/external-control-section"
 import { ContactSupportSection } from "./sections/contact-support-section"
 import { DataManagementSection } from "./sections/data-management-section"
+import { AppLockSection } from "./sections/app-lock-section"
 import { SyncSettingsSection } from "./sync-settings"
 import { MultimodalSection } from "./sections/multimodal-section"
 import { WebSearchSection } from "./sections/web-search-section"
@@ -639,13 +640,8 @@ export function SettingsView() {
       case "maintenance":
         return <MaintenanceSection />
       case "data-management":
-        // G2a（B5）：同步设置区（全局开关 + 间隔三档 + 手动同步）与备份导入导出同页。
-        return (
-          <div className="flex flex-col gap-8">
-            <DataManagementSection />
-            <SyncSettingsSection />
-          </div>
-        )
+        // G2a（B5）：同步设置区（全局开关 + 间隔三档 + 手动同步）与备份导入导出及应用锁同页。
+        return <div className="flex flex-col gap-8"><DataManagementSection /><AppLockSection /><SyncSettingsSection /></div>
       case "feedback":
         return <FeedbackSection />
       case "contact-support":
