@@ -4,8 +4,6 @@
 
 import { readFile } from "@/commands/fs"
 import { normalizePath } from "@/lib/path-utils"
-import { logger } from "@/lib/utils"
-import { getWikiStorePort } from "./host-port"
 import type { ChapterSnapshot } from "./chapter-ingest"
 import { buildRevisionDirectives, type NovelRevisionFeedback } from "./revision-feedback"
 import { renderTemporalCanonBlock, type TemporalFact } from "./temporal-memory"
@@ -18,7 +16,6 @@ import { getAllDataSources } from "./context-data-sources"
 import { loadWorldBlueprint, worldBlueprintToPromptFragment } from "./world-blueprint"
 import { loadNarrativeState } from "./narrative-state"
 import { loadMarketRadarStore, formatMarketRadarContext } from "./market-radar-store"
-import type { loadPersistedCommunitySummaries as loadPersistedCommunitySummariesType } from "./community-summary"
 import * as foreshadowingTracker from "./foreshadowing-tracker"
 import type { ForeshadowingStore } from "./foreshadowing-tracker"
 import { bookRulesToPromptFragment, normalizeBookRules } from "./book-rules"
@@ -36,7 +33,6 @@ import {
   mergeForeshadowingSignals,
 } from "./context-task-brief-builders"
 import type {
-  BuildContextOptions,
   ChapterGoalSection,
   ContextPack,
   DerivedStoreSections,
@@ -204,35 +200,6 @@ export function resolveAuraMatchingText(
     rawStrField(snapshots.characterStates),
     rawStrField(rawData.cognitionText),
   ], "\n\n")
-}
-
-/**
- * 职责 5b：社区摘要加载（原 communityPromise IIFE 逐字搬迁）。
- * ISS-20260709-048: community-summary 为显式懒加载依赖 —— 运行时仍走
- * dynamic import（首屏不进主 chunk），类型经顶部 type-only import 声明
- * （CommunitySummaryLoader），打包器/类型系统均可见依赖边。
- * ISS-20260709-033: 配置改为参数注入（缺省回退 store），与 buildLoadContext
- * 的 DC-7 渐进式 DI 同一口径，lib 层不再直接读 UI store。
- */
-export async function loadCommunitySummaryText(
-  projectPath: string,
-  options: Pick<BuildContextOptions, "novelConfig"> = {},
-): Promise<string> {
-  try {
-    const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
-    // Default true in wiki-store; only skip when explicitly disabled.
-    if (novelConfig?.communitySummaryEnabled === false) return ""
-    const { loadPersistedCommunitySummaries } = await import("./community-summary")
-    const loader: typeof loadPersistedCommunitySummariesType = loadPersistedCommunitySummaries
-    const loaded = await loader(projectPath, {
-      maxRecords: 6,
-      maxChars: 2000,
-    })
-    return loaded.text
-  } catch {
-    logger.warn("ContextEngine", "silent-degrade: 降级返回空值（吞错已标记）", { line: 1179 })
-    return ""
-  }
 }
 
 /**

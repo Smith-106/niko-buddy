@@ -58,6 +58,7 @@ import { } from "./canon-graph-client"
 import { } from "./craft/technique-compiler"
 import type { } from "./craft/technique-compiler"
 import type { BudgetExceededSinks, CompactBreakerState } from "./context-compact"
+import type { loadPersistedCommunitySummaries as loadPersistedCommunitySummariesType } from "./community-summary"
 
 import type {
   BuildContextOptions,
@@ -106,7 +107,6 @@ import {
   createLazyValidSnapshotsLoader,
   formatForeshadowingTrackerForChapter,
   loadBookRulesPromptFragment,
-  loadCommunitySummaryText,
   normalizeRawSnapshots,
   rawStrField,
   resolveAuraMatchingText,
@@ -118,7 +118,6 @@ import {
 } from "./context-engine-sections"
 export {
   applyTemporalFactsToCanonRules,
-  loadCommunitySummaryText,
   normalizeRawSnapshots,
   resolveAuraMatchingText,
   resolveChapterGoalSection,
@@ -1043,5 +1042,34 @@ export function trimContextPack(
     finalChars: finalDump.length,
     trimmedChars: Math.max(0, dump.length - finalDump.length),
     trimmedFields: removed.map((r) => r.label),
+  }
+}
+
+/**
+ * 职责 5b：社区摘要加载（原 communityPromise IIFE 逐字搬迁）。
+ * ISS-20260709-048: community-summary 为显式懒加载依赖 —— 运行时仍走
+ * dynamic import（首屏不进主 chunk），类型经顶部 type-only import 声明
+ * （CommunitySummaryLoader），打包器/类型系统均可见依赖边。
+ * ISS-20260709-033: 配置改为参数注入（缺省回退 store），与 buildLoadContext
+ * 的 DC-7 渐进式 DI 同一口径，lib 层不再直接读 UI store。
+ */
+export async function loadCommunitySummaryText(
+  projectPath: string,
+  options: Pick<BuildContextOptions, "novelConfig"> = {},
+): Promise<string> {
+  try {
+    const novelConfig = options.novelConfig ?? getWikiStorePort().getState().novelConfig
+    // Default true in wiki-store; only skip when explicitly disabled.
+    if (novelConfig?.communitySummaryEnabled === false) return ""
+    const { loadPersistedCommunitySummaries } = await import("./community-summary")
+    const loader: typeof loadPersistedCommunitySummariesType = loadPersistedCommunitySummaries
+    const loaded = await loader(projectPath, {
+      maxRecords: 6,
+      maxChars: 2000,
+    })
+    return loaded.text
+  } catch {
+    logger.warn("ContextEngine", "silent-degrade: 降级返回空值（吞错已标记）", { line: 1179 })
+    return ""
   }
 }

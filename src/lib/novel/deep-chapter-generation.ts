@@ -1,13 +1,6 @@
 import type { LlmConfig, NovelConfig } from "@/types/app-config"
 import { getWikiStorePort } from "./host-port"
-import { streamChat, getLlmRequestTraceSnapshot, subscribeLlmRequestTrace, isRequestCancelledError, setMetricsFilePath, getMetricsTraceId, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics, type ChatMessage, type RequestOverrides, type StreamCallbacks } from "@/lib/llm-client"
-import {
-  LlmRequestTraceCollector,
-  buildLlmRequestCacheTrace,
-  summarizeLlmSessionCacheTelemetry,
-  type LlmRequestTraceStatus,
-  type LlmSessionCacheTelemetry,
-} from "@/lib/llm-request-trace"
+import { streamChat, getLlmRequestTraceSnapshot, subscribeLlmRequestTrace, setMetricsFilePath, getMetricsTraceId, setMetricsTraceId, flushMetrics, setContinuityMetricsFilePath, flushContinuityMetrics } from "@/lib/llm-client"
 import { getLogTraceId, logger, setLogTraceId, toErrorMessage } from "@/lib/utils"
 import { resolveOptionalRoleModel } from "./model-resolver"
 
@@ -17,280 +10,61 @@ import {
   hasContextPackLoadFailure,
   type ContextPack,
 } from "./context-engine"
-import type { ChapterStyleDriftReport } from "./style-drift-guard"
-import type { FingerprintDriftGateResult } from "./adversarial/author-fingerprint"
-import type { ProperNounInvarianceResult } from "./mechanical-slop-detector"
-import { reviewChapter, isReviewParseError, type NovelReviewResult } from "./review-adapter"
-import {
-  runSixDimensionReview,
-  type SixReviewDimensionKey,
-  type DimensionReviewResult,
-} from "./dimension-review-adapter"
+import { reviewChapter, type NovelReviewResult } from "./review-adapter"
+import { runSixDimensionReview } from "./dimension-review-adapter"
 import {  } from "./novel-skill-hooks"
 import { formatStageThinking } from "./chapter-utils"
 import { ensureChapterTitle, generateChapterTitle, type ChapterTitleSource } from "./chapter-title-generator"
 import i18n from "@/i18n"
-import { recordChapterGateEvidence, type ChapterGateEvidenceDeps } from "./deep-chapter-gate-evidence"
+import { recordChapterGateEvidence } from "./deep-chapter-gate-evidence"
 import { formatNormalize } from "./format-normalizer"
-import type { GoldenThreeChapterRequest } from "./golden-three-chapters"
-import { resolveChapterLengthSpec, type ChapterLengthSpec } from "./deep-chapter-prompts"
 import { emitPipelineStageEvent } from "./pipeline-event-recorder"
 import {  } from "@/lib/user-memory/session"
 import type { UserMemoryStore } from "@/lib/user-memory/types"
-import {
-  loadNovelSessionStatus,
-  updateNovelSessionStatus,
-  type RouteShellMode,
-  type AntiAiMode,
-} from "./novel-session-status"
-import type { StageJournalRuntime } from "./stage-output-journal"
+import { loadNovelSessionStatus } from "./novel-session-status"
 import {} from "./character-cognition"
-import { loadCharacterStates } from "./character-state"
-import {
-  extractEmbeddedStateDeltaJson,
-  runStateDeltaLightCheckOnDraft,
-  markStateDegraded,
-  resolveStateSettlement,
-} from "./state-delta-light-check"
 import {
   formatThrillSoftGateThinkingWithAck,
   isThrillSoftGateAcknowledged,
   runOutlineThrillSoftGate,
 } from "./outline-thrill-checkpoints"
-import type { ChapterStructurePlan } from "./chapter-structure-plan"
-import type { ResidualRewriteMode } from "./residual-rewrite-policy"
 import {  } from "./structure-first-rewrite"
 import {
   pollWatchdog,
   type WatchdogState,
 } from "./watchdog"
 import { createStatusWriteMerger } from "./status-write-merge"
-import { createChapterPipelineGuard, type PipelineTimingCollector, type PipelineTimingSummary } from "./pipeline-concurrency"
+import { createChapterPipelineGuard } from "./pipeline-concurrency"
+import { resolveChapterLengthSpec, type ChapterLengthSpec } from "./deep-chapter-prompts"
 
-export interface DeepChapterGenerationInput {
-  projectPath: string
-  userRequest: string
-  chapterNumber?: number
-  /**
-   * F07（R04=a）：用户在会话层已确认的章节计划原文。
-   *
-   * 原样透传：生成链只做空值守卫，**不得截断/改写/摘要**（用户确认过的文本即强制约束）。
-   * 消费点：阶段2任务书提示词与阶段3正文初稿提示词（均拼在稳定上下文前缀之后），
-   * 故缺省 undefined 时生成链行为逐字节不变。
-   */
-  planBlueprint?: string
-  /** W2-3：外层主控/工具注入的本轮激活写作技能提示词（可选，去重后并入稳定前缀 outlinePrompt）。 */
-  skillsPrompt?: string
-  goldenThreeChapter?: GoldenThreeChapterRequest
-  dismantlingStructureDirective?: string
-  dismantlingReferenceDirective?: string
-  /**
-   * Wave 3 (v2.5.0): 计划模式预填快照（可选，additive）。
-   * 缺省 undefined → 生成链零行为变化（task-brief 与现状字节级一致）。
-   * 存在时在 repair/fallback 循环之后、structure-plan 注入点同位置追加
-   * 【本章确定性范围】块（marker 守卫防重复，append-only 不重写既有字段）。
-   */
-  planningPlan?: import("./planning").ChapterPlanView
-  /**
-   * 54 号设计 ⑧: 题材 (genre) 注入 (prosecreator 14 流派基线吸收)。
-   * 可选 additive: 缺省 undefined → 生成链零行为变化; 传入时 final-polish
-   * 提示词附加流派结构化规则 (仅低严重度微调)。
-   */
-  genre?: string
-  llmConfig: LlmConfig
-  resumeCheckpoint?: DeepChapterGenerationResumeCheckpoint
-  /**
-   * ISS-20260709-042: novelConfig injected by caller (chat-panel) rather than
-   * read via useWikiStore.getState() inside the generator. Deep-chapter is a
-   * lib module and must not reach into the React/zustand store directly
-   * (same pattern as ISS-033 context-engine fix). Freezing the config at
-   * generation-start is intentional — a single generation run applies a
-   * consistent config snapshot rather than reading mid-run config mutations.
-   * Type is NovelConfig (store state declares it non-optional, default
-   * DEFAULT_NOVEL_CONFIG), so callers always supply a concrete value.
-   */
-  novelConfig: NovelConfig
-  /**
-   * Medium-deepen residual hooks (fail-open). Omitting all residual fields leaves
-   * the normal draft / Track A path unchanged. When residualOverallMedian is set
-   * (campaign residual chapter), structure-first inject + residual policy apply.
-   */
-  residualOverallMedian?: number
-  residualRewriteMode?: ResidualRewriteMode
-  chapterStructurePlan?: ChapterStructurePlan | null
-  residualLengthPreserving?: boolean
-  /**
-   * T10 × T09：route 薄壳模式开关（additive-optional，项目级隔离）。
-   * 缺省 undefined → legacy（既有字节级等价顺序流水线，A-35 不破）；
-   * "route" → stage 推进改读 control-kernel.route()（T33 注册表落地前预览路径）。
-   */
-  routeShellMode?: RouteShellMode
-  /**
-   * T10 × T09：三档反 AI 模式（additive-optional，项目级隔离）。
-   * 缺省 undefined → off（现状：anti_ai 失败即挡）；
-   * route 模式下由 route() 门控消费（off/warn/block，T21）。
-   */
-  antiAiMode?: AntiAiMode
-  /**
-   * DEBT-20260822-t34-wiring: watchdog 注入点（可选，additive）。
-   * 缺省 undefined → 无卡死检测（现状字节级不变）。
-   * 存在时在 collectModelText 的 onToken 中喂入 feedToken，
-   * 在阶段边界处调用 pollWatchdog 判定卡死。
-   */
-  watchdog?: WatchdogState
-  /**
-   * DEBT-20260822-t34-wiring: status 快照 writer 注入点（可选，additive）。
-   * 缺省 undefined → checkpoint/指标写入走现有路径（保持不变）。
-   * 存在时创建 StatusWriteMerger 包装该 writer，checkpoint 关键写入
-   * 走 merger.schedule(critical)，阶段边界 drain，完成时 flush。
-   */
-  snapshotWriter?: (payload: string) => Promise<void>
-  /**
-   * F8 (Round-8 journal 接线): 编排面 LLM 工件缓存（stage-output-journal 薄编排）。
-   * 缺省 undefined → 关闭（零行为变化：直接走 LLM，与改前字节级一致）。
-   * 传入时阶段2任务书经 resolveStageOutput 做 digest-keyed 去重：崩溃后同 digest
-   * 重入即命中（hit=true），跳过 producer（即跳过 LLM 重调用）；TTL 过期视为未命中。
-   * 结构镜像 anti-ai-telemetry-sink 的注入注释风格：全部副作用经 deps 注入。
-   */
-  stageJournal?: StageJournalRuntime,
-  enableTimingTrace?: boolean
-  timingCollector?: PipelineTimingCollector
-}
-export interface DeepChapterGenerationCallbacks {
-  onThinking?: (content: string) => void
-  onFinalContent?: (content: string) => void
-  onCheckpoint?: (checkpoint: DeepChapterGenerationResumeCheckpoint) => void | Promise<void>
-}
-
-export interface DeepChapterGenerationResult {
-  finalContent: string
-  taskBrief: string
-  draftContent: string
-  reviewResults: NovelReviewResult[]
-  revised: boolean
-  decisionGates: DeepChapterDecisionGates
-  manualReviewRequired: boolean
-  retryCount: number
-  /** A01: 仅在最后一次实跑语义审查送审正文逐字节等于最终产出时为 true；不表示门禁通过。 */
-  finalConsistencyReviewed?: boolean
-  /** W2-1: 最新六维评审结果映射（透传至 status.json.dimension_results）。 */
-  dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
-  /**
-   * True when any collectModelText stage took the transport-inactivity
-   * partial-preserve branch — i.e. finalContent was truncated mid-generation by
-   * a transport timeout rather than completed normally. Callers MUST route a
-   * partial result to the pause / continue-unfinished path (draft_status
-   * "pending"), NOT to completeDeepChapterSession ("ready"), so the truncated
-   * draft is not persisted as a completed chapter. See collectModelText + the
-   * Draft-first boundary invariant.
-   */
-  partial: boolean
-  partialReason: string | null
-  /**
-   * Wave 5 (v2.5.0): 本次生成上下文用量快照（来自 buildContextPack 的
-   * additive pack.contextUsage）。缺省 undefined（空包降级/非 build 路径）
-   * → 完成页不渲染 ring。
-   */
-  contextUsage?: import("../context-usage").ContextUsage
-  /** W2-2: 本次生成运行采集并汇总的真实 LLM 前缀缓存与 token 遥测。 */
-  llmCacheTelemetry?: LlmSessionCacheTelemetry
-  fingerprintDriftGate?: FingerprintDriftGateResult
-  styleDriftReport?: ChapterStyleDriftReport
-  properNounInvariance?: ProperNounInvarianceResult
-  pipelineTimings?: PipelineTimingSummary
-}
-
-export type DeepChapterDecisionGateKey = "consistency" | "anti_ai" | "quality"
-export type DeepChapterGateVerdict = "pending" | "pass" | "warning" | "fail" | "manual_review"
-
-export interface DeepChapterDecisionGate {
-  status: "pending" | "passed" | "failed"
-  verdict: DeepChapterGateVerdict
-  findings: NovelReviewResult[]
-  repair_suggestions: string[]
-  retry_count: number
-  updated_at?: string
-  manual_review_required?: boolean
-}
-
-export interface DeepChapterDecisionGates {
-  consistency: DeepChapterDecisionGate
-  anti_ai: DeepChapterDecisionGate
-  quality: DeepChapterDecisionGate
-  overall: DeepChapterGateVerdict
-}
-
-export type DeepChapterGenerationResumeStage =
-  | "after_context"
-  | "after_scene_breakdown"
-  | "after_task_brief"
-  | "after_draft"
-  | "after_review"
-  | "after_revision"
-
-export interface DeepChapterGenerationResumeCheckpoint {
-  version: 1
-  originalRequest: string
-  chapterNumber?: number
-  stage: DeepChapterGenerationResumeStage
-  taskBrief?: string
-  draftContent?: string
-  reviewResults?: NovelReviewResult[]
-  /**
-   * CORR-006 (from quality-review): the raw 6-dimension review map, persisted
-   * to NovelSessionStatus.dimension_results for auditability. The flattened
-   * form already lives in reviewResults (via dimensionResultsToReviewResults);
-   * this preserves the structured per-dimension view (score/status/summary).
-   */
-  dimensionResults?: Partial<Record<SixReviewDimensionKey, DimensionReviewResult>>
-  currentContent?: string
-  revisionReviewPending?: boolean
-  decisionGates?: DeepChapterDecisionGates
-  retryCount?: number
-  manualReviewRequired?: boolean
-  /** W1-01: 最后一次完成完整语义审查时对应的正文（仅在已审检查点持久化，用于断点恢复透传）。 */
-  semanticallyReviewedContent?: string
-}
-
-let llmTraceRunSeq = 0
-
-function createLlmTraceRunId(chapterNumber?: number): string {
-  llmTraceRunSeq += 1
-  const suffix =
-    typeof globalThis.crypto?.randomUUID === "function"
-      ? globalThis.crypto.randomUUID()
-      : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
-  return `deep-ch${chapterNumber ?? "?"}-${llmTraceRunSeq}-${suffix}`
-}
-
-export interface DeepChapterGenerationDeps {
-  buildContextPack: typeof buildContextPack
-  contextPackToPrompt: typeof contextPackToPrompt
-  reviewChapter: typeof reviewChapter
-  /**
-   * F-003 (ANL-010): the 6-dimension review. Results are wired into
-   * reviewResults via dimensionResultsToReviewResults before the 18→3 fold,
-   * so the previously-orphaned 6 dims now reach the decision gates. Defaults
-   * to the real runSixDimensionReview; tests can inject a stub.
-   */
-  runSixDimensionReview?: typeof runSixDimensionReview
-  streamChat: (
-    config: LlmConfig,
-    messages: ChatMessage[],
-    callbacks: StreamCallbacks,
-    signal?: AbortSignal,
-    requestOverrides?: RequestOverrides,
-  ) => Promise<void>
-  /**
-   * 三门证据落账注入（write / continue / rewrite / polish / resume 共用同一
-   * 写入口）。缺省 → 生产 fs 账本；测试注入内存实现，非致命失败不影响正文。
-   */
-  gateEvidence?: ChapterGateEvidenceDeps
-  /** W2-2: 进程级请求缓存追踪快照注入点（测试可桩换；缺省使用 DEFAULT 中的实现）。 */
-  getLlmRequestTraceSnapshot?: typeof getLlmRequestTraceSnapshot
-  /** STD-W2-03 / WARN-04: 进程级实时请求追踪订阅注入点（测试可桩换；缺省使用 DEFAULT 中的惰性守卫实现）。 */
-  subscribeLlmRequestTrace?: typeof subscribeLlmRequestTrace
-}
+import type {
+  DeepChapterDecisionGates,
+  DeepChapterGenerationCallbacks,
+  DeepChapterGenerationDeps,
+  DeepChapterGenerationInput,
+  DeepChapterGenerationResult,
+  DeepChapterGenerationResumeCheckpoint,
+} from "./deep-chapter-types"
+export type {
+  DeepChapterGenerationInput,
+  DeepChapterGenerationCallbacks,
+  DeepChapterGenerationResult,
+  DeepChapterDecisionGateKey,
+  DeepChapterGateVerdict,
+  DeepChapterDecisionGate,
+  DeepChapterDecisionGates,
+  DeepChapterGenerationResumeStage,
+  DeepChapterGenerationResumeCheckpoint,
+  DeepChapterGenerationDeps,
+} from "./deep-chapter-types"
+import {
+  buildDeepChapterResult,
+  createTrackedGenerationSession,
+  runPostDeliveryAudits,
+  runPostDraftStateDeltaLightCheck,
+  runStage76FinalConsistencyReview,
+  type Stage45OutcomeLike,
+} from "./deep-chapter-finalization"
 
 /**
  * RV-001：标题来源 → i18n 键（固定映射，不用模板字面量拼 key）。
@@ -383,10 +157,6 @@ export {
   resolveGoldenThreeThinkingHints,
 } from "./deep-chapter-utils"
 
-import {
-  buildDecisionGates,
-  collectBlockingIssues,
-} from "./deep-chapter-decision-gates"
 export {
   buildDecisionGates,
   collectBlockingIssues,
@@ -401,7 +171,6 @@ export { trimForThinking } from "./deep-chapter-utils"
 // ── 审查执行子模块（arch-risk W4 god-object 拆分）─────────────────────────
 // runFullReviewWithSixDim 已抽离到 deep-chapter-review.ts；import 供编排使用 +
 // re-export 保持外部 import 路径不变。
-import { runFullReviewWithSixDim } from "./deep-chapter-review"
 export { runFullReviewWithSixDim } from "./deep-chapter-review"
 
 // ── 连贯性预检子模块（arch-risk W4 god-object 拆分）───────────────────────
@@ -417,9 +186,7 @@ import { runContinuityPreCheck } from "./deep-chapter-continuity"
 // 对外 API 不变：以下符号仍从本模块 re-export（spec/调用方零改动）。
 import {
   USER_ABORT_MESSAGE,
-  applyChapterContractCheck,
   createPartialState,
-  createResumeCheckpoint,
   notePartialState,
   clearPartialState,
   noteDraftPartialState,
@@ -472,16 +239,6 @@ function applyContextPackFailureGateGuard(
   }
 }
 
-function pickStage45DriftFields(
-  stage45: Pick<DeepChapterGenerationResult, "fingerprintDriftGate" | "styleDriftReport" | "properNounInvariance">,
-): Pick<DeepChapterGenerationResult, "fingerprintDriftGate" | "styleDriftReport" | "properNounInvariance"> {
-  return {
-    ...(stage45.fingerprintDriftGate ? { fingerprintDriftGate: stage45.fingerprintDriftGate } : {}),
-    ...(stage45.styleDriftReport ? { styleDriftReport: stage45.styleDriftReport } : {}),
-    ...(stage45.properNounInvariance ? { properNounInvariance: stage45.properNounInvariance } : {}),
-  }
-}
-
 function persistChapterGateEvidence(
   input: DeepChapterGenerationInput, novelConfig: DeepChapterGenerationInput["novelConfig"],
   writingConfig: LlmConfig, deps: DeepChapterGenerationDeps, decisionGates: DeepChapterDecisionGates, retryCount: number,
@@ -493,183 +250,14 @@ function persistChapterGateEvidence(
   }, deps.gateEvidence)
 }
 
-export async function runDeepChapterGeneration(
+async function applyRouteSelectionPhase(
   input: DeepChapterGenerationInput,
-  callbacks: DeepChapterGenerationCallbacks = {},
-  deps: DeepChapterGenerationDeps = DEFAULT_DEEP_CHAPTER_DEPS,
-  signal?: AbortSignal,
-): Promise<DeepChapterGenerationResult> {
-  assertNotAborted(signal, USER_ABORT_MESSAGE)
-  const pipelineGuard = createChapterPipelineGuard(input)
-  // ISS-20260709-019/020 & ISS-20260719-CE-001: 绑定 metrics/continuity sink 与隔离可还原的 runTraceId
-  const { restoreTrace } = bindDeepChapterObservability(input.projectPath, input.chapterNumber, {
-    setMetricsFilePath,
-    setContinuityMetricsFilePath,
-    getMetricsTraceId,
-    setMetricsTraceId,
-    getLogTraceId,
-    setLogTraceId,
-  })
-  const snapFn = deps.getLlmRequestTraceSnapshot
-  const llmTraceRunId = createLlmTraceRunId(input.chapterNumber)
-  const subscribedCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
-  const localFallbackCollector = new LlmRequestTraceCollector({ maxTraces: Number.POSITIVE_INFINITY })
-  let unsubscribeLlmTrace: (() => void) | undefined
-  if (typeof deps.subscribeLlmRequestTrace === "function") {
-    try {
-      const maybeUnsub = deps.subscribeLlmRequestTrace((trace) => {
-        if (trace.traceRunId === llmTraceRunId) {
-          subscribedCollector.record(trace)
-        }
-      })
-      if (typeof maybeUnsub === "function") {
-        unsubscribeLlmTrace = maybeUnsub
-      }
-    } catch {
-      unsubscribeLlmTrace = undefined
-    }
-  }
-  const trackedDeps: DeepChapterGenerationDeps = {
-    ...deps,
-    streamChat: async (config, messages, streamCallbacks, chatSignal, requestOverrides) => {
-      const startedAt = Date.now()
-      let firstResponseAt: number | undefined
-      let inputTokens: number | undefined
-      let outputTokens: number | undefined
-      let cachedInputTokens: number | undefined
-      let cacheWriteInputTokens: number | undefined
-      let status: LlmRequestTraceStatus = "success"
-      const overridesWithTrace: RequestOverrides = requestOverrides?.traceRunId
-        ? requestOverrides
-        : { ...requestOverrides, traceRunId: llmTraceRunId }
-      const wrappedCallbacks: StreamCallbacks = {
-        ...streamCallbacks,
-        onToken: (token) => {
-          if (firstResponseAt === undefined) firstResponseAt = Date.now()
-          streamCallbacks.onToken(token)
-        },
-        onReasoningToken: streamCallbacks.onReasoningToken
-          ? (token) => {
-              if (firstResponseAt === undefined) firstResponseAt = Date.now()
-              streamCallbacks.onReasoningToken?.(token)
-            }
-          : undefined,
-        onUsage: (usage) => {
-          if (Number.isFinite(usage.input) && usage.input >= 0) {
-            inputTokens = Math.max(inputTokens ?? 0, usage.input)
-          }
-          if (Number.isFinite(usage.output) && usage.output >= 0) {
-            outputTokens = Math.max(outputTokens ?? 0, usage.output)
-          }
-          if (usage.cachedInput !== undefined && Number.isFinite(usage.cachedInput) && usage.cachedInput >= 0) {
-            cachedInputTokens = Math.max(cachedInputTokens ?? 0, usage.cachedInput)
-          }
-          if (usage.cacheWriteInput !== undefined && Number.isFinite(usage.cacheWriteInput) && usage.cacheWriteInput >= 0) {
-            cacheWriteInputTokens = Math.max(cacheWriteInputTokens ?? 0, usage.cacheWriteInput)
-          }
-          streamCallbacks.onUsage?.(usage)
-        },
-        onError: (err) => {
-          status = isRequestCancelledError(err) ? "cancelled" : "error"
-          streamCallbacks.onError(err)
-        },
-      }
-      try {
-        await deps.streamChat(config, messages, wrappedCallbacks, chatSignal, overridesWithTrace)
-      } catch (err) {
-        status = err instanceof Error && isRequestCancelledError(err) ? "cancelled" : "error"
-        throw err
-      } finally {
-        const hasUsage =
-          inputTokens !== undefined
-          || outputTokens !== undefined
-          || cachedInputTokens !== undefined
-          || cacheWriteInputTokens !== undefined
-        if (hasUsage) {
-          try {
-            localFallbackCollector.record(
-              buildLlmRequestCacheTrace({
-                config,
-                ...(overridesWithTrace.traceRunId ? { traceRunId: overridesWithTrace.traceRunId } : {}),
-                startedAt,
-                finishedAt: Date.now(),
-                ...(firstResponseAt !== undefined ? { firstResponseAt } : {}),
-                usage: {
-                  ...(inputTokens !== undefined ? { inputTokens } : {}),
-                  ...(outputTokens !== undefined ? { outputTokens } : {}),
-                  ...(cachedInputTokens !== undefined ? { cachedInputTokens } : {}),
-                  ...(cacheWriteInputTokens !== undefined ? { cacheWriteInputTokens } : {}),
-                },
-                status,
-              }),
-            )
-          } catch {
-            /* non-fatal: trace collection must not fail chapter generation */
-          }
-        }
-      }
-    },
-  }
-  const collectRunLlmCacheTelemetry = (): LlmSessionCacheTelemetry | undefined => {
-    const subscribedRequests = subscribedCollector.snapshot().requests
-    // 生产主路径：优先独占采用按 llmTraceRunId 订阅到的完整 trace，不再与 localFallbackCollector 叠加，彻底杜绝双倍计数。
-    if (subscribedRequests.length > 0) {
-      return summarizeLlmSessionCacheTelemetry(subscribedRequests)
-    }
-    // 兼容分支（测试注入 getLlmRequestTraceSnapshot 且无订阅命中）：仅精确匹配 traceRunId === llmTraceRunId，禁用全局 32 环 slice 推测。
-    const snapRequests =
-      typeof snapFn === "function"
-        ? snapFn().requests.filter((t) => t.traceRunId === llmTraceRunId)
-        : []
-    const localRequests = localFallbackCollector.snapshot().requests
-    if (snapRequests.length > 0 && snapRequests.length >= localRequests.length) {
-      return summarizeLlmSessionCacheTelemetry(snapRequests)
-    }
-    if (localRequests.length > 0) {
-      return summarizeLlmSessionCacheTelemetry(localRequests)
-    }
-    return undefined
-  }
-  let statusMerger: ReturnType<typeof createStatusWriteMerger> | undefined
-  try {
-  // Tracks whether any collectModelText stage took the transport-inactivity
-  // partial-preserve branch. The first partial reason wins; later stages
-  // (expansion/polish) keep the flag set so the caller routes the result to the
-  // pause / continue-unfinished path instead of completeDeepChapterSession.
-  // ISS-20260709-045: 散装闭包改类型化状态对象（CORR-107 语义不变：first-wins + 成功清除）。
-  // notePartial/clearPartial 保留同名薄闭包，供既有阶段调用点零改动消费。
-  const partialState = createPartialState()
-  const notePartial = (reason: string) => {
-    notePartialState(partialState, reason)
-  }
-  // CORR-107: a subsequent full successful generation supersedes an earlier
-  // transport-inactivity partial — clear it so a recovered draft is not
-  // falsely marked partial (which would route it to pause instead of complete).
-  const clearPartial = () => {
-    clearPartialState(partialState)
-  }
-  const resumeCheckpoint = input.resumeCheckpoint
-  const baseWritingConfig = resolveWritingConfig(input.llmConfig)
-  // route 壳可把内容阶段切到角色模型（T33 绑定的运行时落点）；legacy 下不会被赋值。
-  let writingConfig = baseWritingConfig
-  const novelConfig = input.novelConfig
-  const lengthSpec = resolveCurrentChapterLengthSpec(novelConfig)
-
-  // ── DEBT-20260822-t34-wiring：watchdog + status-write-merger ──
-  // watchdog 注入点：缺省 undefined → 无卡死检测（现状字节级不变）。
-  // 存在时 collectModelText 的 onToken 中喂入 feedToken，阶段边界处 poll。
-  const watchdog = input.watchdog
-  // snapshotWriter 注入点：缺省 undefined → 无 merger（现状字节级不变）。
-  // 存在时创建 StatusWriteMerger 包装该 writer 并管理其生命周期。
-  statusMerger = input.snapshotWriter
-    ? createStatusWriteMerger(
-        { write: input.snapshotWriter, now: () => Date.now() },
-      )
-    : undefined
-
-  /** DEBT-20260822-t34-wiring: 阶段边界轮询 watchdog + drain merger。缺省无操作。 */
-  const pollWatchdogAtBoundary = () => { if (watchdog) pollWatchdog(watchdog, Date.now()) }
-
+  resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined,
+  novelConfig: NovelConfig,
+  baseWritingConfig: LlmConfig,
+  callbacks: DeepChapterGenerationCallbacks,
+  statusMerger: ReturnType<typeof createStatusWriteMerger> | undefined,
+): Promise<LlmConfig> {
   // ── T10 薄编排化：route() 接入（默认 legacy 分支，A-35 字节级等价不破）──
   // legacy（route_shell_mode 缺省/非 "route"）：routeInstruction === null，
   // 下方既有顺序流水线一字不改运行，所有现有 deep-chapter *.spec.ts 零回归。
@@ -677,34 +265,61 @@ export async function runDeepChapterGeneration(
   // 驱动阶段机。
   const routeRuntime = buildDeepChapterRouteRuntime(input, resumeCheckpoint, novelConfig)
   const routeInstruction = resolveNextStageViaRoute(input, novelConfig, routeRuntime)
-  if (routeInstruction) {
-    // T07 × T09 step_digest：基于 checkpoint-digest 计算当前步骤幂等摘要（落 status.json 用）。
-    const stepDigest = await computeStepDigest(routeInstruction.action, routeRuntime)
-    // DEBT-20260820-01 + W5-1：先读取完整 NovelSessionStatus 再经 statusMerger 整快照回写，避免覆盖其他字段
-    if (statusMerger) await scheduleMergedStepDigest(statusMerger, loadNovelSessionStatus, input.projectPath, stepDigest)
-    // T33 角色绑定：按 route() 裁定的角色取真实 per-role 模型（未配置角色模型时
-    // 回退写作模型，与旧行为位级等价）。内容角色会真正接管本次内容阶段的执行
-    // 模型（selectRouteStageConfig）；审阅类角色仍由 review-adapter 解析，避免
-    // reviewModel 双重应用。
-    const routeRoleConfig = resolveRoleModel(routeInstruction.role, { writingConfig: baseWritingConfig, novelConfig })
-    writingConfig = selectRouteStageConfig(routeInstruction.role, routeRoleConfig, baseWritingConfig)
-    callbacks.onThinking?.(formatStageThinking(
-      "阶段路由(route)",
-      `route() 裁定: action=${routeInstruction.action} role=${routeInstruction.role ?? "-"} model=${routeRoleConfig.model} stageModel=${writingConfig.model} reason=${routeInstruction.reason}`,
-    ))
-  }
+  if (!routeInstruction) return baseWritingConfig
 
-  // 可选角色模型槽位解析：槽位留空时原样返回 writingConfig（零行为变更、零 store 读取）。
-  const plannerConfig = resolveOptionalRoleModel(writingConfig, novelConfig, "planner")
-  const polishConfig = resolveOptionalRoleModel(writingConfig, novelConfig, "polish")
+  // T07 × T09 step_digest：基于 checkpoint-digest 计算当前步骤幂等摘要（落 status.json 用）。
+  const stepDigest = await computeStepDigest(routeInstruction.action, routeRuntime)
+  // DEBT-20260820-01 + W5-1：先读取完整 NovelSessionStatus 再经 statusMerger 整快照回写，避免覆盖其他字段
+  if (statusMerger) await scheduleMergedStepDigest(statusMerger, loadNovelSessionStatus, input.projectPath, stepDigest)
+  // T33 角色绑定：按 route() 裁定的角色取真实 per-role 模型（未配置角色模型时
+  // 回退写作模型，与旧行为位级等价）。内容角色会真正接管本次内容阶段的执行
+  // 模型（selectRouteStageConfig）；审阅类角色仍由 review-adapter 解析，避免
+  // reviewModel 双重应用。
+  const routeRoleConfig = resolveRoleModel(routeInstruction.role, { writingConfig: baseWritingConfig, novelConfig })
+  const stageWritingConfig = selectRouteStageConfig(routeInstruction.role, routeRoleConfig, baseWritingConfig)
+  callbacks.onThinking?.(formatStageThinking(
+    "阶段路由(route)",
+    `route() 裁定: action=${routeInstruction.action} role=${routeInstruction.role ?? "-"} model=${routeRoleConfig.model} stageModel=${stageWritingConfig.model} reason=${routeInstruction.reason}`,
+  ))
+  return stageWritingConfig
+}
 
+interface ContextPreparationResult {
+  contextPack: ContextPack
+  customDeAiSkill: string | null
+  userMemoryStore: UserMemoryStore | null
+  outlinePrompt: string
+  contextPrompt: string
+  stageContextPrompt: string
+  cachePrefix: string | undefined
+  contextPackLoadFailed: boolean
+  manualReviewReasons: string[]
+  thrilSoftGateReviewResults: NovelReviewResult[]
+}
+
+async function prepareContextAndScenesPhase(params: {
+  input: DeepChapterGenerationInput
+  novelConfig: NovelConfig
+  plannerConfig: LlmConfig
+  trackedDeps: DeepChapterGenerationDeps
+  resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined
+  callbacks: DeepChapterGenerationCallbacks
+  signal: AbortSignal | undefined
+  llmTraceRunId: string
+  pipelineGuard: ReturnType<typeof createChapterPipelineGuard>
+  notePartial: (reason: string) => void
+  advanceStageBoundary: () => Promise<void>
+}): Promise<ContextPreparationResult> {
+  const {
+    input, novelConfig, plannerConfig, trackedDeps, resumeCheckpoint, callbacks,
+    signal, llmTraceRunId, pipelineGuard, notePartial, advanceStageBoundary,
+  } = params
   // 阶段0：前情分析
   const previousChaptersAnalysis = await runPreviousChaptersAnalysis(
     input, plannerConfig, novelConfig, resumeCheckpoint, callbacks, signal, llmTraceRunId,
   )
-  assertNotAborted(signal, USER_ABORT_MESSAGE)
-  pollWatchdogAtBoundary()
-  await statusMerger?.drain()
+  await advanceStageBoundary()
+
   // 阶段1：上下文装配（Phase 1 统一 De-AI 运行时：优先 de-ai-skills.json → de-ai-skill.txt → 场景 bundle + 分级覆盖）
   const { loadUnifiedDeAiSkillPrompt } = await import("./de-ai-adapter")
   const ctx1 = await assembleContext(
@@ -718,9 +333,7 @@ export async function runDeepChapterGeneration(
   if (contextPackLoadFailed) {
     manualReviewReasons.push("上下文包构建失败（IC-02 降级空包），禁止自动采纳")
   }
-  assertNotAborted(signal, USER_ABORT_MESSAGE)
-  pollWatchdogAtBoundary()
-  await statusMerger?.drain()
+  await advanceStageBoundary()
 
   // TASK-007: 确定性连续性引擎生成层预检 (grill GRL-011 Decision 1.3 bullet 模式)。
   // 非阻断: 只产提醒级 bullet 文本拼入任务书 prompt 末尾, 不阻止 generateDraft。
@@ -728,9 +341,7 @@ export async function runDeepChapterGeneration(
   // (TASK-008)。logger 双参 scope='continuity-engine'。
   const continuityPreCheckText = await runContinuityPreCheck(input.projectPath, input.chapterNumber)
   const contextPrompt = continuityPreCheckText ? rawContextPrompt + continuityPreCheckText : rawContextPrompt
-  assertNotAborted(signal, USER_ABORT_MESSAGE)
-  pollWatchdogAtBoundary()
-  await statusMerger?.drain()
+  await advanceStageBoundary()
 
   // Quality Foundation v1 / FR-S1: outline thril soft-gate (pre-write).
   // Non-blocking: surfaces checklist via onThinking; FIX-1 fails are warnings, not Track A errors.
@@ -741,9 +352,7 @@ export async function runDeepChapterGeneration(
     novelConfig,
     callbacks,
   )
-  assertNotAborted(signal, USER_ABORT_MESSAGE)
-  pollWatchdogAtBoundary()
-  await statusMerger?.drain()
+  await advanceStageBoundary()
 
   // 阶段1.5：场景拆解（R2-W06 闭环接线：sceneBreakdownEnabled=true 且拆解非空时注入下游任务书与初稿）
   const sceneBreakdownResult = await runSceneBreakdownStage(
@@ -755,14 +364,54 @@ export async function runDeepChapterGeneration(
   const stageContextPrompt = sceneBreakdownPrompt
     ? [contextPrompt, sceneBreakdownPrompt].filter(Boolean).join("\n\n")
     : contextPrompt
-  assertNotAborted(signal, USER_ABORT_MESSAGE)
-  pollWatchdogAtBoundary()
-  await statusMerger?.drain()
+  await advanceStageBoundary()
 
+  return {
+    contextPack,
+    customDeAiSkill,
+    userMemoryStore,
+    outlinePrompt,
+    contextPrompt,
+    stageContextPrompt,
+    cachePrefix,
+    contextPackLoadFailed,
+    manualReviewReasons,
+    thrilSoftGateReviewResults,
+  }
+}
+
+async function runDraftAndDeltaPhase(params: {
+  input: DeepChapterGenerationInput
+  novelConfig: NovelConfig
+  plannerConfig: LlmConfig
+  writingConfig: LlmConfig
+  trackedDeps: DeepChapterGenerationDeps
+  signal: AbortSignal | undefined
+  callbacks: DeepChapterGenerationCallbacks
+  prep: ContextPreparationResult
+  lengthSpec: ChapterLengthSpec
+  resumeCheckpoint: DeepChapterGenerationResumeCheckpoint | undefined
+  partialState: ReturnType<typeof createPartialState>
+  clearPartial: () => void
+  watchdog: WatchdogState | undefined
+  pipelineGuard: ReturnType<typeof createChapterPipelineGuard>
+  pollWatchdogAtBoundary: () => void
+  statusMerger: ReturnType<typeof createStatusWriteMerger> | undefined
+  advanceStageBoundary: () => Promise<void>
+}): Promise<{
+  taskBrief: string
+  draftContent: string
+  stateDeltaReviewResults: NovelReviewResult[]
+}> {
+  const {
+    input, novelConfig, plannerConfig, writingConfig, trackedDeps, signal, callbacks,
+    prep, lengthSpec, resumeCheckpoint, partialState, clearPartial, watchdog,
+    pipelineGuard, pollWatchdogAtBoundary, statusMerger, advanceStageBoundary,
+  } = params
   // 阶段2 + 2.5：任务书生成 + 纠偏
   const taskBrief = await generateTaskBrief(
     input, plannerConfig, trackedDeps, signal, callbacks,
-    outlinePrompt, stageContextPrompt, lengthSpec, resumeCheckpoint, contextPack, cachePrefix,
+    prep.outlinePrompt, prep.stageContextPrompt, lengthSpec, resumeCheckpoint, prep.contextPack, prep.cachePrefix,
     watchdog,
   )
   assertNotAborted(signal, USER_ABORT_MESSAGE)
@@ -776,7 +425,7 @@ export async function runDeepChapterGeneration(
   }
   const rawDraftContent = await generateDraft(
     input, writingConfig, trackedDeps, signal, callbacks,
-    outlinePrompt, stageContextPrompt, taskBrief, lengthSpec, resumeCheckpoint, cachePrefix,
+    prep.outlinePrompt, prep.stageContextPrompt, taskBrief, lengthSpec, resumeCheckpoint, prep.cachePrefix,
     draftNotePartial, clearPartial, watchdog,
     // F07: 用户确认的章节计划原文（原样透传；缺省 undefined → 提示词逐字节不变）。
     input.planBlueprint,
@@ -819,89 +468,46 @@ export async function runDeepChapterGeneration(
     novelConfig,
     callbacks,
   )
-  assertNotAborted(signal, USER_ABORT_MESSAGE)
-  pollWatchdogAtBoundary()
-  await statusMerger?.drain()
+  await advanceStageBoundary()
+  return { taskBrief, draftContent, stateDeltaReviewResults }
+}
 
-  const effectiveGenre = input.genre ?? novelConfig.genre
-  // 阶段4-5：AI 审稿 + 返修循环（R2-W05：注入初稿 StateDelta 轻检 findings 与返修重检回调，纳入 P0 consistency 门）
-  const recheckStateDelta = (content: string) =>
-    runPostDraftStateDeltaLightCheck(input.projectPath, content, input.chapterNumber, novelConfig, callbacks)
-  const stage45 = await runReviewAndRepair(
-    input, novelConfig, trackedDeps, signal, callbacks,
-    contextPack, draftContent, resumeCheckpoint,
-    writingConfig, outlinePrompt, contextPrompt, taskBrief, lengthSpec, cachePrefix, notePartial,
-    watchdog,
-    stateDeltaReviewResults,
-    recheckStateDelta,
-    llmTraceRunId,
-  )
-  pipelineGuard.mark("review_repair")
-  // MAX_GATE_RETRY 转人工：原内联此处 callbacks.onFinalContent + 完整 return。
-  // 提取后在编排器层构造 result（能访问 partialReason，partial 语义绝对正确）。
-  const includeInitialStateDelta =
-    !stage45.revised && !stage45.reviewResults.some((item) => item.type === "state_delta_light_check")
-  const mergedReviewResults = [
-    ...thrilSoftGateReviewResults,
-    ...(includeInitialStateDelta ? stateDeltaReviewResults : []),
-    ...stage45.reviewResults,
-  ]
-  if (stage45.manualHandoff) {
-    const guardedHandoffGates = applyContextPackFailureGateGuard(stage45.decisionGates, contextPackLoadFailed)
-    // 三门证据落账（manualHandoff 路径）：确保账本与最终返回值一致。
-    // recordChapterGateEvidence 自身非致命（IO 失败只回 error，不抛）。
-    await persistChapterGateEvidence(input, novelConfig, writingConfig, trackedDeps, guardedHandoffGates, stage45.retryCount)
-    callbacks.onFinalContent?.(stage45.currentContent)
-    // DEBT-20260822-t34-wiring: run-end flush of pending status writes.
-    // R1-F2：flush 失败不再裸吞，记 warn 留痕（仍不阻断 run 返回）。
-    if (statusMerger) {
-      await statusMerger.flush().catch((err: unknown) => {
-        /* v8 ignore next -- 台账 deep-chapter-generation.ts L635-639：legacy 路径 pending 恒空，flush 不抛错 */
-        logger.warn("deep-chapter", `status flush failed (manualHandoff): ${toErrorMessage(err)}`)
-      })
-    }
-    const manualLlmCacheTelemetry = collectRunLlmCacheTelemetry()
-    const manualTimings = pipelineGuard.snapshot()
-    return {
-      finalContent: stage45.currentContent,
-      taskBrief,
-      draftContent,
-      reviewResults: mergedReviewResults,
-      revised: stage45.revised,
-      decisionGates: guardedHandoffGates,
-      manualReviewRequired: true,
-      retryCount: stage45.retryCount,
-      partial: partialState.reason !== null,
-      partialReason: partialState.reason,
-      contextUsage: contextPack.contextUsage,
-      ...(manualLlmCacheTelemetry ? { llmCacheTelemetry: manualLlmCacheTelemetry } : {}),
-      ...(stage45.dimensionResults && Object.keys(stage45.dimensionResults).length > 0
-        ? { dimensionResults: stage45.dimensionResults }
-        : {}),
-      ...(manualTimings ? { pipelineTimings: manualTimings } : {}),
-      ...pickStage45DriftFields(stage45),
-    }
-  }
-  assertNotAborted(signal, USER_ABORT_MESSAGE)
-  pollWatchdogAtBoundary()
-  await statusMerger?.drain()
-
+async function runPolishAndTitlePhase(params: {
+  input: DeepChapterGenerationInput
+  novelConfig: NovelConfig
+  writingConfig: LlmConfig
+  polishConfig: LlmConfig
+  trackedDeps: DeepChapterGenerationDeps
+  callbacks: DeepChapterGenerationCallbacks
+  signal: AbortSignal | undefined
+  prep: ContextPreparationResult
+  taskBrief: string
+  stage45: Stage45OutcomeLike
+  lengthSpec: ChapterLengthSpec
+  notePartial: (reason: string) => void
+  watchdog: WatchdogState | undefined
+  llmTraceRunId: string
+}): Promise<string> {
+  const {
+    input, novelConfig, writingConfig, polishConfig, trackedDeps, callbacks, signal,
+    prep, taskBrief, stage45, lengthSpec, notePartial, watchdog, llmTraceRunId,
+  } = params
   // 阶段7：简单审查与去AI味
   const finalContent = await finalPolishChapter(
     polishConfig,
-    outlinePrompt,
-    contextPrompt,
+    prep.outlinePrompt,
+    prep.contextPrompt,
     taskBrief,
     stage45.currentContent,
     input,
-    contextPack,
+    prep.contextPack,
     callbacks,
     trackedDeps,
     signal,
-    customDeAiSkill || undefined,
-    userMemoryStore ?? undefined,
+    prep.customDeAiSkill || undefined,
+    prep.userMemoryStore ?? undefined,
     lengthSpec,
-    cachePrefix,
+    prep.cachePrefix,
     notePartial,
     watchdog,
   )
@@ -952,263 +558,195 @@ export async function runDeepChapterGeneration(
       }),
     ))
   }
-  const finalContentNorm = titleOutcome.content
-  let deliveredContent = finalContentNorm
-  let finalDecisionGates = stage45.decisionGates
-  let finalReviewResults = mergedReviewResults
-  let finalDimensionResults = stage45.dimensionResults
-  let finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
+  return titleOutcome.content
+}
 
-  // W1-02 / N-2v2 阶段7.6：终稿一致性复核
-  // 当阶段7润色/终稿规范化/章节标题处理改动了已通过语义审查的正文时，在交付前补做一致性复核；
-  // 若已处于部分超时截断状态（partialState.reason !== null）或最终交付正文为空，则跳过复核；
-  // 若复核引入阻断错误、解析失败或抛出非取消异常，则完整回滚至阶段4-5已审查版本（用户取消异常继续上抛）。
-  if (
-    novelConfig.deepChapterReview
-    && !stage45.manualReviewRequired
-    && stage45.semanticallyReviewedContent !== undefined
-    && stage45.semanticallyReviewedContent !== deliveredContent
-    && partialState.reason === null
-    && deliveredContent.trim().length > 0
-  ) {
-    assertNotAborted(signal, USER_ABORT_MESSAGE)
-    callbacks.onThinking?.(formatStageThinking(
-      "阶段7.6：终稿一致性复核",
-      "检测到阶段7润色/规范化/标题处理改动了正文，正在对最终交付稿执行一致性复核。",
-    ))
-    try {
-      const postStage = await runFullReviewWithSixDim(
-        deliveredContent,
-        input.chapterNumber,
-        input.projectPath,
-        trackedDeps,
-        signal,
-        contextPack,
-        callbacks,
-        effectiveGenre,
-        { novelConfig, llmConfig: input.llmConfig, traceRunId: llmTraceRunId },
-      )
-      assertNotAborted(signal, USER_ABORT_MESSAGE)
-      if (postStage.reviewParseFailed === true) {
-        logger.warn("Deep Chapter", "Stage 7.6 final review parse failed; rolling back to stage 4-5 reviewed content")
-        callbacks.onThinking?.(formatStageThinking(
-          "阶段7.6：终稿复核回滚",
-          "终稿复核输出不可解析，已自动回滚至阶段4-5已审查正文。",
-        ))
-        deliveredContent = stage45.currentContent
-        finalDecisionGates = stage45.decisionGates
-        finalReviewResults = mergedReviewResults
-        finalDimensionResults = stage45.dimensionResults
-        finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
-      } else {
-        const postSemanticCompleted = postStage.semanticReviewCompleted === true
-        const postStateDelta = await recheckStateDelta(deliveredContent)
-        const postReviewResults = [
-          ...postStateDelta,
-          ...applyChapterContractCheck(taskBrief, deliveredContent, postStage.reviewResults || []),
-        ]
-        const postDecisionGates = buildDecisionGates(
-          postReviewResults,
-          stage45.retryCount,
-          undefined,
-          effectiveGenre,
-          postSemanticCompleted,
-        )
-        const postBlockingIssues = collectBlockingIssues(postDecisionGates)
-        // R2-REV-001：collectBlockingIssues 强制执行 Consistency(P0) > Anti-AI(P1) > Quality(P2)
-        // 仅 error 阻断语义，自动豁免纯 Quality warning 题材阈值升级（isNonBlockingQualityUpgrade），
-        // 与 decideDraftAdoptionGate 保持同源语义，避免误回滚去 AI 味/标题成果。
-        if (postBlockingIssues.length > 0) {
-          logger.warn("Deep Chapter", "Stage 7.6 final review detected blocking issues; rolling back to stage 4-5 reviewed content", {
-            blockingCount: postBlockingIssues.length,
-            overall: postDecisionGates.overall,
-          })
-          callbacks.onThinking?.(formatStageThinking(
-            "阶段7.6：终稿复核回滚",
-            `阶段7修改引入 ${postBlockingIssues.length} 个阻断问题，已自动回滚至阶段4-5已审查正文。`,
-          ))
-          deliveredContent = stage45.currentContent
-          finalDecisionGates = stage45.decisionGates
-          finalReviewResults = mergedReviewResults
-          finalDimensionResults = stage45.dimensionResults
-          finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
-        } else if (!postSemanticCompleted && stage45.semanticallyReviewedContent === stage45.currentContent) {
-          // R2-W09 防反降级回滚：阶段4-5原稿已完成语义一致性复核，但阶段7.6润色后复检未完成语义核验时，
-          // 禁止用未经语义核验的润色稿覆盖已审原稿，强制回滚保留已审原稿与原门控。
-          logger.warn("Deep Chapter", "Stage 7.6 final review did not complete semantic check; rolling back to stage 4-5 reviewed content")
-          callbacks.onThinking?.(formatStageThinking(
-            "阶段7.6：终稿复核回滚",
-            "润色后语义复核未完成，已回滚保留原已审稿。",
-          ))
-          deliveredContent = stage45.currentContent
-          finalDecisionGates = stage45.decisionGates
-          finalReviewResults = mergedReviewResults
-          finalDimensionResults = stage45.dimensionResults
-          finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
-        } else {
-          finalDecisionGates = postDecisionGates
-          finalReviewResults = [
-            ...thrilSoftGateReviewResults,
-            ...postReviewResults,
-          ]
-          if (Object.keys(postStage.dimensionResults).length > 0) {
-            finalDimensionResults = postStage.dimensionResults
-          }
-          finalSemanticallyReviewedContent = postSemanticCompleted ? deliveredContent : undefined
-          await callbacks.onCheckpoint?.(createResumeCheckpoint(
-            input,
-            stage45.revised ? "after_revision" : "after_review",
-            {
-              taskBrief,
-              draftContent,
-              reviewResults: finalReviewResults,
-              ...(finalDimensionResults && Object.keys(finalDimensionResults).length > 0
-                ? { dimensionResults: finalDimensionResults }
-                : {}),
-              ...(stage45.revised ? { currentContent: deliveredContent, revisionReviewPending: false } : {}),
-              decisionGates: finalDecisionGates,
-              retryCount: stage45.retryCount,
-              ...(finalSemanticallyReviewedContent ? { semanticallyReviewedContent: finalSemanticallyReviewedContent } : {}),
-            },
-          ))
-          callbacks.onThinking?.(formatStageThinking(
-            "阶段7.6：终稿一致性复核通过",
-            postSemanticCompleted
-              ? "终稿复核未发现阻断问题，最终正文已通过完整语义审查。"
-              : "终稿复核未发现阻断问题，但未完成全量语义审查回调（按 fail-closed 不签发 finalConsistencyReviewed）。",
-          ))
-        }
-      }
-    } catch (err) {
-      const isAbortError = typeof err === "object" && err !== null && (err as { name?: unknown }).name === "AbortError"
-      if (
-        signal?.aborted
-        || isAbortError
-        || (err instanceof Error && (err.message === USER_ABORT_MESSAGE || isRequestCancelledError(err)))
-      ) {
-        throw err
-      }
-      logger.warn("Deep Chapter", "Stage 7.6 final review failed; rolling back to stage 4-5 reviewed content", {
-        error: toErrorMessage(err),
-        parseError: isReviewParseError(err),
-      })
-      callbacks.onThinking?.(formatStageThinking(
-        "阶段7.6：终稿复核回滚",
-        `终稿复核失败（${toErrorMessage(err)}），已自动回滚至阶段4-5已审查正文。`,
-      ))
-      deliveredContent = stage45.currentContent
-      finalDecisionGates = stage45.decisionGates
-      finalReviewResults = mergedReviewResults
-      finalDimensionResults = stage45.dimensionResults
-      finalSemanticallyReviewedContent = stage45.semanticallyReviewedContent
-    }
-  }
+async function runPolishAndFinalDeliveryPhase(params: {
+  input: DeepChapterGenerationInput
+  novelConfig: NovelConfig
+  writingConfig: LlmConfig
+  polishConfig: LlmConfig
+  trackedDeps: DeepChapterGenerationDeps
+  callbacks: DeepChapterGenerationCallbacks
+  signal: AbortSignal | undefined
+  prep: ContextPreparationResult
+  taskBrief: string
+  draftContent: string
+  stage45: Stage45OutcomeLike
+  mergedReviewResults: NovelReviewResult[]
+  effectiveGenre: string | undefined
+  lengthSpec: ChapterLengthSpec
+  partialState: ReturnType<typeof createPartialState>
+  notePartial: (reason: string) => void
+  watchdog: WatchdogState | undefined
+  llmTraceRunId: string
+  recheckStateDelta: (content: string) => Promise<NovelReviewResult[]>
+  pipelineGuard: ReturnType<typeof createChapterPipelineGuard>
+  collectRunLlmCacheTelemetry: () => ReturnType<ReturnType<typeof createTrackedGenerationSession>["collectRunLlmCacheTelemetry"]>
+}): Promise<DeepChapterGenerationResult> {
+  const {
+    input, novelConfig, writingConfig, polishConfig, trackedDeps, callbacks, signal,
+    prep, taskBrief, draftContent, stage45, mergedReviewResults, effectiveGenre,
+    lengthSpec, partialState, notePartial, watchdog, llmTraceRunId, recheckStateDelta,
+    pipelineGuard, collectRunLlmCacheTelemetry,
+  } = params
+  const deliveredBeforeStage76 = await runPolishAndTitlePhase({
+    input, novelConfig, writingConfig, polishConfig, trackedDeps, callbacks, signal,
+    prep, taskBrief, stage45, lengthSpec, notePartial, watchdog, llmTraceRunId,
+  })
+  const stage76State = await runStage76FinalConsistencyReview({
+    input, novelConfig, trackedDeps, callbacks, signal, contextPack: prep.contextPack,
+    effectiveGenre, llmTraceRunId, taskBrief, draftContent, stage45, mergedReviewResults,
+    thrilSoftGateReviewResults: prep.thrilSoftGateReviewResults,
+    deliveredContent: deliveredBeforeStage76,
+    partialReason: partialState.reason,
+    recheckStateDelta,
+  })
 
   // R2-W09 IC-02：上下文包整包构建失败时强制转人工且阻断绿灯自动采纳
-  finalDecisionGates = applyContextPackFailureGateGuard(finalDecisionGates, contextPackLoadFailed)
-  const finalManualReviewRequired = stage45.manualReviewRequired || contextPackLoadFailed
-  if (manualReviewReasons.length > 0) {
-    callbacks.onThinking?.(formatStageThinking(
-      "阶段7.6：人工复核约束",
-      manualReviewReasons.join("\n"),
-    ))
+  const finalDecisionGates = applyContextPackFailureGateGuard(stage76State.finalDecisionGates, prep.contextPackLoadFailed)
+  const finalManualReviewRequired = stage45.manualReviewRequired || prep.contextPackLoadFailed
+  if (prep.manualReviewReasons.length > 0) {
+    callbacks.onThinking?.(formatStageThinking("阶段7.6：人工复核约束", prep.manualReviewReasons.join("\n")))
   }
-
-  // 三门证据落账（阶段7.6落定后）：确保账本与最终返回值完全一致。
-  // recordChapterGateEvidence 自身非致命（IO 失败只回 error，不抛）。
   await persistChapterGateEvidence(input, novelConfig, writingConfig, trackedDeps, finalDecisionGates, stage45.retryCount)
-
-  callbacks.onFinalContent?.(deliveredContent)
-  // 54 号设计 ⑨: avoid-ai 审计 (51 type 目录吸收, 审计型只读)。
-  // final 产出后跑声纹审计, 结果经 onThinking 提示 + 日志留痕;
-  // Track B soft (english-heavy 引擎对中文网文仅参考), 不设产品硬门。
-  try {
-    const { analyzeAvoidAiPatterns, formatAvoidAiPatternsSummary } = await import("./avoid-ai-patterns")
-    const audit = analyzeAvoidAiPatterns(deliveredContent)
-    callbacks.onThinking?.(formatStageThinking(
-      "阶段6.5：avoid-ai 审计",
-      formatAvoidAiPatternsSummary(audit),
-    ))
-    // 55 号设计 W2-4 (54⑨ 收尾) / N-5a: 审计摘要持久化 (additive-optional, 仅计数/类型枚举)。
-    // 写入走 updateNovelSessionStatus 锁内原子事务（收进 session-status 锁避免锁外 RMW 覆写）；失败仅 warn 不阻塞。
-    try {
-      const issueTypes = [...new Set(audit.issues.map((i) => i.type))]
-      const summary = {
-        score: audit.score,
-        label: audit.label,
-        issueCount: audit.issues.length,
-        issueTypes,
-        updatedAt: new Date().toISOString(),
-      }
-      await updateNovelSessionStatus(input.projectPath, (status) => (
-        status ? { ...status, avoid_ai_summary: summary } : null
-      ))
-    } catch (err) {
-      callbacks.onThinking?.(formatStageThinking(
-        "avoid-ai 审计持久化",
-        `摘要写入跳过 (非致命): ${toErrorMessage(err)}`,
-      ))
-    }
-  } catch (err) {
-    callbacks.onThinking?.(formatStageThinking(
-      "avoid-ai 审计",
-      `审计跳过 (非致命): ${toErrorMessage(err)}`,
-    ))
-  }
-  // 55 号设计 W2-5 (B-01) + R2 + G4 共享读盘器：终稿全书数值一致性检查 (warn-only)。
-  try {
-    const { runNumericFactCheck } = await import("./numeric-fact-checker")
-    const { loadProjectChaptersForFactCheck } = await import("./fact-check-preflight")
-    const chapters = await loadProjectChaptersForFactCheck(input.projectPath)
-
-    if (chapters.length > 0) {
-      // R2-W05：按目标 chapterNumber 精准定位替换（存在同号则替换，不存在则追加），
-      // 再按 chapterNumber 升序排序，禁止盲目覆写 chapters[last]。
-      const targetChapterNumber =
-        input.chapterNumber !== undefined && Number.isSafeInteger(input.chapterNumber) && input.chapterNumber > 0
-          ? input.chapterNumber
-          : chapters[chapters.length - 1]!.chapter + 1
-      const existingIdx = chapters.findIndex((item) => item.chapter === targetChapterNumber)
-      if (existingIdx >= 0) {
-        chapters[existingIdx] = { chapter: targetChapterNumber, text: deliveredContent }
-      } else {
-        chapters.push({ chapter: targetChapterNumber, text: deliveredContent })
-        chapters.sort((a, b) => a.chapter - b.chapter)
-      }
-      const numericFindings = runNumericFactCheck(chapters)
-      if (numericFindings.length > 0) {
-        callbacks.onThinking?.(formatStageThinking(
-          "阶段6.6：数值一致性检查",
-          `发现 ${numericFindings.length} 处数值矛盾候选 (warn-only): ${numericFindings.map((f) => f.message).join(" | ")}`,
-        ))
-      }
-    }
-  } catch (err) {
-    logger.warn("DeepChapter", `Stage 6.6 numeric fact check failed (non-fatal): ${toErrorMessage(err)}`)
-  }
-  const runLlmCacheTelemetry = collectRunLlmCacheTelemetry()
+  callbacks.onFinalContent?.(stage76State.deliveredContent)
+  await runPostDeliveryAudits(input.projectPath, input.chapterNumber, stage76State.deliveredContent, callbacks)
   pipelineGuard.mark("final_polish")
-  const runTimings = pipelineGuard.snapshot()
-  return {
-    finalContent: deliveredContent,
+  return buildDeepChapterResult({
+    finalContent: stage76State.deliveredContent,
     taskBrief,
     draftContent,
-    reviewResults: finalReviewResults,
-    revised: stage45.revised,
+    reviewResults: stage76State.finalReviewResults,
+    stage45,
     decisionGates: finalDecisionGates,
     manualReviewRequired: finalManualReviewRequired,
-    retryCount: stage45.retryCount,
-    partial: partialState.reason !== null,
     partialReason: partialState.reason,
-    contextUsage: contextPack.contextUsage,
-    ...(runLlmCacheTelemetry ? { llmCacheTelemetry: runLlmCacheTelemetry } : {}),
-    ...(finalSemanticallyReviewedContent === deliveredContent && !finalManualReviewRequired ? { finalConsistencyReviewed: true } : {}),
-    ...(finalDimensionResults && Object.keys(finalDimensionResults).length > 0
-      ? { dimensionResults: finalDimensionResults }
-      : {}),
-    ...(runTimings ? { pipelineTimings: runTimings } : {}),
-    ...pickStage45DriftFields(stage45),
-  }
+    contextPack: prep.contextPack,
+    llmCacheTelemetry: collectRunLlmCacheTelemetry(),
+    pipelineTimings: pipelineGuard.snapshot(),
+    dimensionResults: stage76State.finalDimensionResults,
+    finalConsistencyReviewed:
+      stage76State.finalSemanticallyReviewedContent === stage76State.deliveredContent && !finalManualReviewRequired,
+  })
+}
+
+/** 深度章节生成主编排入口：串联路由、上下文装配、任务书/初稿生成、审稿返修、润色与终稿复核。 */
+export async function runDeepChapterGeneration(
+  input: DeepChapterGenerationInput,
+  callbacks: DeepChapterGenerationCallbacks = {},
+  deps: DeepChapterGenerationDeps = DEFAULT_DEEP_CHAPTER_DEPS,
+  signal?: AbortSignal,
+): Promise<DeepChapterGenerationResult> {
+  assertNotAborted(signal, USER_ABORT_MESSAGE)
+  const pipelineGuard = createChapterPipelineGuard(input)
+  // ISS-20260709-019/020 & ISS-20260719-CE-001: 绑定 metrics/continuity sink 与隔离可还原的 runTraceId
+  const { restoreTrace } = bindDeepChapterObservability(input.projectPath, input.chapterNumber, {
+    setMetricsFilePath,
+    setContinuityMetricsFilePath,
+    getMetricsTraceId,
+    setMetricsTraceId,
+    getLogTraceId,
+    setLogTraceId,
+  })
+  const { llmTraceRunId, trackedDeps, collectRunLlmCacheTelemetry, unsubscribeLlmTrace } =
+    createTrackedGenerationSession(deps, input.chapterNumber)
+  let statusMerger: ReturnType<typeof createStatusWriteMerger> | undefined
+  try {
+    // ISS-20260709-045: 散装闭包改类型化状态对象（CORR-107 语义不变：first-wins + 成功清除）。
+    const partialState = createPartialState()
+    const notePartial = (reason: string) => notePartialState(partialState, reason)
+    const clearPartial = () => clearPartialState(partialState)
+    const resumeCheckpoint = input.resumeCheckpoint
+    const baseWritingConfig = resolveWritingConfig(input.llmConfig)
+    const novelConfig = input.novelConfig
+    const lengthSpec = resolveCurrentChapterLengthSpec(novelConfig)
+
+    // ── DEBT-20260822-t34-wiring：watchdog + status-write-merger ──
+    const watchdog = input.watchdog
+    statusMerger = input.snapshotWriter
+      ? createStatusWriteMerger({ write: input.snapshotWriter, now: () => Date.now() })
+      : undefined
+    const pollWatchdogAtBoundary = () => { if (watchdog) pollWatchdog(watchdog, Date.now()) }
+    const advanceStageBoundary = async () => {
+      assertNotAborted(signal, USER_ABORT_MESSAGE)
+      pollWatchdogAtBoundary()
+      await statusMerger?.drain()
+    }
+
+    const writingConfig = await applyRouteSelectionPhase(
+      input, resumeCheckpoint, novelConfig, baseWritingConfig, callbacks, statusMerger,
+    )
+    // 可选角色模型槽位解析：槽位留空时原样返回 writingConfig（零行为变更、零 store 读取）。
+    const plannerConfig = resolveOptionalRoleModel(writingConfig, novelConfig, "planner")
+    const polishConfig = resolveOptionalRoleModel(writingConfig, novelConfig, "polish")
+
+    const prep = await prepareContextAndScenesPhase({
+      input, novelConfig, plannerConfig, trackedDeps, resumeCheckpoint, callbacks,
+      signal, llmTraceRunId, pipelineGuard, notePartial, advanceStageBoundary,
+    })
+    const { taskBrief, draftContent, stateDeltaReviewResults } = await runDraftAndDeltaPhase({
+      input, novelConfig, plannerConfig, writingConfig, trackedDeps, signal, callbacks,
+      prep, lengthSpec, resumeCheckpoint, partialState, clearPartial, watchdog,
+      pipelineGuard, pollWatchdogAtBoundary, statusMerger, advanceStageBoundary,
+    })
+
+    const effectiveGenre = input.genre ?? novelConfig.genre
+    // 阶段4-5：AI 审稿 + 返修循环（R2-W05：注入初稿 StateDelta 轻检 findings 与返修重检回调，纳入 P0 consistency 门）
+    const recheckStateDelta = (content: string) =>
+      runPostDraftStateDeltaLightCheck(input.projectPath, content, input.chapterNumber, novelConfig, callbacks)
+    const stage45 = await runReviewAndRepair(
+      input, novelConfig, trackedDeps, signal, callbacks,
+      prep.contextPack, draftContent, resumeCheckpoint,
+      writingConfig, prep.outlinePrompt, prep.contextPrompt, taskBrief, lengthSpec, prep.cachePrefix, notePartial,
+      watchdog,
+      stateDeltaReviewResults,
+      recheckStateDelta,
+      llmTraceRunId,
+    )
+    pipelineGuard.mark("review_repair")
+    const includeInitialStateDelta =
+      !stage45.revised && !stage45.reviewResults.some((item) => item.type === "state_delta_light_check")
+    const mergedReviewResults = [
+      ...prep.thrilSoftGateReviewResults,
+      ...(includeInitialStateDelta ? stateDeltaReviewResults : []),
+      ...stage45.reviewResults,
+    ]
+    if (stage45.manualHandoff) {
+      const guardedHandoffGates = applyContextPackFailureGateGuard(stage45.decisionGates, prep.contextPackLoadFailed)
+      await persistChapterGateEvidence(input, novelConfig, writingConfig, trackedDeps, guardedHandoffGates, stage45.retryCount)
+      callbacks.onFinalContent?.(stage45.currentContent)
+      // DEBT-20260822-t34-wiring: run-end flush of pending status writes.
+      // R1-F2：flush 失败不再裸吞，记 warn 留痕（仍不阻断 run 返回）。
+      if (statusMerger) {
+        await statusMerger.flush().catch((err: unknown) => {
+          /* v8 ignore next -- 台账 deep-chapter-generation.ts L635-639：legacy 路径 pending 恒空，flush 不抛错 */
+          logger.warn("deep-chapter", `status flush failed (manualHandoff): ${toErrorMessage(err)}`)
+        })
+      }
+      return buildDeepChapterResult({
+        finalContent: stage45.currentContent,
+        taskBrief,
+        draftContent,
+        reviewResults: mergedReviewResults,
+        stage45,
+        decisionGates: guardedHandoffGates,
+        manualReviewRequired: true,
+        partialReason: partialState.reason,
+        contextPack: prep.contextPack,
+        llmCacheTelemetry: collectRunLlmCacheTelemetry(),
+        pipelineTimings: pipelineGuard.snapshot(),
+        dimensionResults: stage45.dimensionResults,
+      })
+    }
+    await advanceStageBoundary()
+
+    return await runPolishAndFinalDeliveryPhase({
+      input, novelConfig, writingConfig, polishConfig, trackedDeps, callbacks, signal,
+      prep, taskBrief, draftContent, stage45, mergedReviewResults, effectiveGenre,
+      lengthSpec, partialState, notePartial, watchdog, llmTraceRunId,
+      recheckStateDelta, pipelineGuard, collectRunLlmCacheTelemetry,
+    })
   } finally {
     unsubscribeLlmTrace?.()
     if (statusMerger) {
@@ -1268,91 +806,6 @@ function runPreWriteOutlineThrillSoftGate(
   }
 }
 
-/**
- * Quality Foundation v1: post-draft StateDelta light-check.
- * Loads character-states, heuristic extract + pure check, returns NovelReviewResult[].
- * Failures → empty array (non-fatal). Default warn-only via stateDeltaBlocksTrackA=false.
- */
-async function runPostDraftStateDeltaLightCheck(
-  projectPath: string,
-  draftContent: string,
-  chapterNumber: number | undefined,
-  novelConfig: NovelConfig,
-  callbacks: DeepChapterGenerationCallbacks,
-): Promise<NovelReviewResult[]> {
-  if (novelConfig.stateDeltaLightCheckEnabled === false) return []
-  try {
-    const store = await loadCharacterStates(projectPath)
-    const chapter = chapterNumber ?? 0
-    // Structured extract: optional JSON block in draft (```json state-delta ...```) or none → heuristic.
-    const structuredRaw = extractEmbeddedStateDeltaJson(draftContent)
-    const { delta, issues, reviewResults, source } = runStateDeltaLightCheckOnDraft(
-      draftContent,
-      store.characters ?? [],
-      chapter,
-      {
-        blocksTrackA: novelConfig.stateDeltaBlocksTrackA === true,
-        structuredRaw,
-      },
-    )
-    // 53 号报告 P0-3 接线④ additive: 接入 PASS/REPAIR/FAIL 三态结算
-    // (inkos resolveStateSettlement 模式, AGPL 只借模式)。三态为新增输出,
-    // 不改变 reviewResults 流: REPAIR → 触发一次重结算 (不重写正文),
-    // markStateDegraded 判定重结算后是否仍 degraded; FAIL → 提示阻断语义
-    // (实际阻断仍由 stateDeltaBlocksTrackA 开关控制, 现状保留)。
-    // R2-W05：直接复用 runStateDeltaLightCheckOnDraft 已安全解析/降级的 delta，移除裸 JSON.parse。
-    let settlement = resolveStateSettlement(delta, issues, source)
-    const settlementLines: string[] = [`结算三态：${settlement.outcome}（${settlement.reason}）`]
-    if (settlement.outcome === "REPAIR") {
-      // 重结算一次: 重跑 light-check (同一输入), 再结算; 仍非 PASS → degraded
-      const reRun = runStateDeltaLightCheckOnDraft(
-        draftContent,
-        store.characters ?? [],
-        chapter,
-        { blocksTrackA: novelConfig.stateDeltaBlocksTrackA === true, structuredRaw },
-      )
-      const reSettled = resolveStateSettlement(
-        reRun.delta,
-        reRun.issues,
-        reRun.source,
-      )
-      settlement = markStateDegraded(reSettled)
-      settlementLines.push(`重结算后：${settlement.outcome}${settlement.degraded ? "（degraded，需人工确认）" : "（已收敛）"}`)
-    } else if (settlement.outcome === "FAIL") {
-      settlementLines.push(`FAIL 阻断语义：${novelConfig.stateDeltaBlocksTrackA ? "阻断 Track A" : "warn-only（未启用阻断）"}`)
-    }
-    if (issues.length > 0 || source !== "empty") {
-      callbacks.onThinking?.(formatStageThinking(
-        "阶段3.7：StateDelta 轻检",
-        [
-          `抽取源：${source === "structured" ? "结构化 JSON" : source === "heuristic" ? "启发式" : "跳过"}`,
-          ...settlementLines,
-          issues.length === 0
-            ? "无状态告警。"
-            : [
-                `发现 ${issues.length} 条状态提示（${novelConfig.stateDeltaBlocksTrackA ? "可阻断 Track A" : "默认 warn-only"}）：`,
-                ...issues.slice(0, 8).map((i) => `- [${i.severity}] ${i.message}`),
-                issues.length > 8 ? `…另有 ${issues.length - 8} 条` : "",
-              ].filter(Boolean).join("\n"),
-        ].join("\n"),
-      ))
-    }
-    return reviewResults
-  } catch (error) {
-    logger.warn("DeepChapter", "StateDelta light-check failed (non-fatal)", {
-      error: toErrorMessage(error),
-    })
-    return []
-  }
-}
-
-// ───────────────────────────────────────────────────────────────────
-// 阶段函数（ISS-20260712-MAINT-1 拆分）
-// 每个函数对应 runDeepChapterGeneration 的一个自然边界阶段。
-// 扁平参数 + 返回阶段产出，遵循既有 finalPolishChapter 模式。
-// 编排器持有可变累积状态，阶段函数只读入参 / 返回新值。
-// ───────────────────────────────────────────────────────────────────
-
 // 阶段0：前情分析（仅当章节号>1，且设置开启时；记忆库的近期摘要与上一章结尾仍会注入）
 async function runPreviousChaptersAnalysis(
   input: DeepChapterGenerationInput,
@@ -1378,7 +831,7 @@ async function runPreviousChaptersAnalysis(
     if (previousChaptersAnalysis) {
       callbacks.onThinking?.(formatStageThinking(
         "阶段0：前情分析",
-        `已完成前情分析（${previousChaptersAnalysis.length}字）\n\n${previousChaptersAnalysis.slice(0, 500)}...`
+        `已完成前情分析（${previousChaptersAnalysis.length}字）\n\n${previousChaptersAnalysis.slice(0, 500)}...`,
       ))
     }
   } catch (error) {
@@ -1435,4 +888,3 @@ import {
   resolveWritingConfig,
 } from "./deep-chapter-resolve"
 export { applyCachePrefix } from "./deep-chapter-resolve"
-

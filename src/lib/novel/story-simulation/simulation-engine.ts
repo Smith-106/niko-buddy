@@ -1,42 +1,31 @@
 import type { ChatMessage } from "@/lib/llm-client"
-import { streamChat } from "@/lib/llm-client"
 import type { LlmConfig } from "@/types/app-config"
 import { cosineSimilarity, embed } from "@/lib/embedding-client"
 import { buildAgentContext } from "@/lib/novel/story-simulation/agent-profile-builder"
-import { AgentRunner, ModelDoesNotSupportToolsError } from "@/lib/agent/runner"
-import type { AgentConfig, AgentMessage, AgentRunCallbacks } from "@/lib/agent/types"
-import { createSimAgentTools } from "@/lib/novel/story-simulation/sim-agent-tools"
+import { ModelDoesNotSupportToolsError } from "@/lib/agent/runner"
 import {
   createBlackboardDebugTrace,
-  createSimulationBlackboard,
   getBlackboardVisibleEvents,
   getBlackboardVisibleRumors,
   planMultiAgentRound,
   recordBlackboardEvent,
   recordRumorEvent,
   selectNodeAgentCandidates,
+  type MultiAgentRoundPlan,
   type SimulationBlackboard,
 } from "@/lib/novel/story-simulation/multi-agent-orchestrator"
 import { directorEvaluate, shouldInjectEvent } from "./director-agent"
 import {
   applyEventToMemory,
-  cloneAgent,
   createTimelineEvent,
   filterRecentDescsForAgent,
   formatActionDescription,
-  resolveTarget,
   timelineEventToSimulationEvent,
 } from "./simulation-event-pipeline"
-import type { ParsedAction } from "./simulation-event-pipeline"
-import {
-  pickStagedEvent,
-  stringArrayToStagedPool,
-} from "./event-pool-generator"
-import type { StagedEventPool } from "./event-pool-generator"
+import { pickStagedEvent, type StagedEventPool } from "./event-pool-generator"
 import type {
-  ActionVisibility,
-  AgentActionType,
   ExtractionResult,
+  ModeConfig,
   NovelAgent,
   RumorEvent,
   SimulationDebugTrace,
@@ -47,9 +36,18 @@ import type {
   StoryNode,
   TimelineEvent,
 } from "@/lib/novel/story-simulation/types"
-import { calcMaxRoundsPerNode, getModeConfig } from "@/lib/novel/story-simulation/types"
-import type { ModeConfig } from "@/lib/novel/story-simulation/types"
 import { toErrorMessage } from "@/lib/utils"
+import {
+  agentDecideAndAct,
+  agentDecideAndActWithReact,
+  buildSystemPrompt,
+  collectStream,
+  parseAgentAction,
+  resolveSimulationInitContext,
+  type AgentDecisionOutcome,
+} from "./simulation-agent-decision"
+
+export { agentDecideAndActWithReact } from "./simulation-agent-decision"
 
 // ── 对外接口 ──
 
@@ -81,47 +79,9 @@ export interface SimulationCallbacks {
 
 // ── 常量 ──
 
-const MAX_ROUNDS_PER_NODE_FALLBACK = 3
 const REACT_CHAIN_LIMIT = 2
 /** 连续 Agent 决策失败达到该次数后，将本次推演标记为 degraded（不中止） */
 export const DEGRADED_CONSECUTIVE_FAILURE_THRESHOLD = 3
-
-// ── 内部辅助：将 streamChat 的流式回调收拢为一个完整字符串 ──
-
-async function collectStream(
-  config: LlmConfig,
-  messages: ChatMessage[],
-  signal?: AbortSignal,
-): Promise<string> {
-  let result = ""
-  let streamError: Error | null = null
-
-  await streamChat(
-    config,
-    messages,
-    {
-      onToken: (token) => {
-        result += token
-      },
-      onDone: () => {},
-      onError: (err) => {
-        streamError = err
-      },
-    },
-    signal,
-  )
-
-  if (streamError) throw streamError
-  return result
-}
-
-function cloneAgentsToMap(agents: NovelAgent[]): Map<string, NovelAgent> {
-  const map = new Map<string, NovelAgent>()
-  for (const a of agents) {
-    map.set(a.characterId, cloneAgent(a))
-  }
-  return map
-}
 
 function timelineEventToResumeSimulationEvent(
   event: TimelineEvent,
@@ -137,227 +97,7 @@ function timelineEventToResumeSimulationEvent(
   }
 }
 
-// ── 内部辅助：构建 Agent 系统提示词 ──
-
-function buildSystemPrompt(agent: NovelAgent): string {
-  const personalityLine =
-    agent.personality.length > 0
-      ? `你的性格关键词：${agent.personality.join("、")}`
-      : ""
-  const styleLine = agent.speakingStyle
-    ? `你的说话风格：${agent.speakingStyle}`
-    : ""
-
-  return [
-    `你正在扮演小说中的真实角色「${agent.name}」。你不是AI助手，你就是这个角色本人。`,
-    "",
-    "【核心原则 - 必须严格遵守】",
-    "1. 你是小说中的真实角色，只能基于你知道的信息行动，绝不能使用你不知道的信息。",
-    "2. 绝对禁止全知视角：你不知道其他角色的内心想法，不知道没有发生在你面前的事情，不知道剧情走向。",
-    "3. 严格遵循你的性格特征、说话风格和行为逻辑，不要跳出角色。",
-    "4. 你的每个行为都应该有合理的动机，符合角色设定。",
-    "",
-    personalityLine,
-    styleLine,
-    "",
-    "【行为类型说明】你只能选择以下一种行为类型：",
-    "- evaluate：评价某人或某事，表达你的看法和判断",
-    "- pushPlot：主动采取推动剧情发展的关键行动",
-    "- observe：观察周围环境、人物或事态（不改变现状，只是获取信息）",
-    "- react：对其他角色刚做出的行为做出即时反应",
-    "- speak：与其他角色对话（说出台词）",
-    "- ally：寻求结盟、合作、示好",
-    "- confront：对抗、质疑、挑衅",
-    "- conceal：隐瞒信息、假装不知道、掩饰真实想法",
-    "- investigate：调查、探索、打听消息",
-    "",
-    "【输出格式】你必须输出一个严格的JSON对象，不要输出任何其他文字，不要使用markdown代码块：",
-    "{",
-    '  "type": "行为类型(从上面列表选一个)",',
-    '  "content": "行为的具体内容/说的话/内心想法",',
-    '  "target": "目标角色名（可选，没有目标就不填）",',
-    '  "visibility": "all(所有人可见) 或 target_only(仅目标可见) 或 self(仅自己可见/内心活动)",',
-    '  "motivation": "你为什么做出这个行为的内心动机",',
-    '  "plot_push": "这个行为如何推动剧情向节点目标发展"',
-    "}",
-    "",
-    "【可见性规则】",
-    "- 公开的言行(speak/ally/confront/pushPlot的公开部分)用 all",
-    "- 私下对话(speak带target)用 target_only",
-    "- 内心想法(evaluate/observe的心理活动/conceal)用 self",
-    "",
-    "只输出JSON对象，不要输出任何其他文字。",
-  ]
-    .filter((line) => line !== null && line !== undefined)
-    .join("\n")
-}
-
-// ── 内部辅助：构建用户消息（上下文 + 指令） ──
-
-function buildUserMessage(
-  context: string,
-  node: StoryNode,
-  agentName: string,
-  injectionEvent?: string,
-  modeHint?: string,
-): string {
-  const parts: string[] = [context]
-  if (modeHint) {
-    parts.push("")
-    parts.push("【行为倾向】")
-    parts.push(modeHint)
-  }
-  if (injectionEvent) {
-    parts.push("")
-    parts.push("【突发事件】")
-    parts.push(injectionEvent)
-  }
-  parts.push("")
-  parts.push(
-    `当前是节点「${node.title}」，节点目标是：${node.goal}。请根据以上信息，以「${agentName}」的视角决定你接下来要做的一个行为，并严格按JSON格式输出。`,
-  )
-  return parts.join("\n")
-}
-
-// ── 内部辅助：从 LLM 文本中提取 JSON ──
-
-function extractJson(text: string): string | null {
-  const trimmed = text.trim()
-
-  // 直接解析
-  try {
-    JSON.parse(trimmed)
-    return trimmed
-  } catch {
-    // 继续
-  }
-
-  // 从 markdown 代码块中提取
-  const codeBlockMatch = /```(?:json)?\s*([\s\S]*?)```/.exec(trimmed)
-  if (codeBlockMatch) {
-    const candidate = codeBlockMatch[1].trim()
-    try {
-      JSON.parse(candidate)
-      return candidate
-    } catch {
-      // 继续
-    }
-  }
-
-  // 从文本中查找第一个 JSON 对象
-  const objMatch = /\{[\s\S]*\}/.exec(trimmed)
-  if (objMatch) {
-    const candidate = objMatch[0]
-    try {
-      JSON.parse(candidate)
-      return candidate
-    } catch {
-      // 继续
-    }
-  }
-
-  return null
-}
-
-// ── 内部辅助：验证行为类型是否合法 ──
-
-const VALID_ACTION_TYPES: AgentActionType[] = [
-  "evaluate",
-  "pushPlot",
-  "observe",
-  "react",
-  "speak",
-  "ally",
-  "confront",
-  "conceal",
-  "investigate",
-]
-
-function isValidActionType(t: string): t is AgentActionType {
-  return (VALID_ACTION_TYPES as string[]).includes(t)
-}
-
-function isValidVisibility(v: string): v is ActionVisibility {
-  return v === "all" || v === "target_only" || v === "self"
-}
-
-// ── 内部辅助：解析 LLM 输出为行为（健壮：失败时作为 observe 处理） ──
-
-function parseAgentAction(raw: string): ParsedAction {
-  const fallback: ParsedAction = {
-    action: {
-      type: "observe",
-      content: raw.trim().slice(0, 200) || "沉默地观察周围",
-      visibility: "self",
-    },
-    motivation: "",
-    plotPush: "",
-    visibility: "self",
-  }
-
-  const jsonText = extractJson(raw)
-  if (!jsonText) {
-    return fallback
-  }
-
-  try {
-    const data = JSON.parse(jsonText) as Record<string, unknown>
-    const typeRaw = String(data.type ?? "observe").toLowerCase()
-    const type: AgentActionType = isValidActionType(typeRaw)
-      ? typeRaw
-      : "observe"
-    const content = String(data.content ?? "").trim() || fallback.action.content
-    const target =
-      data.target !== undefined && data.target !== null && data.target !== ""
-        ? String(data.target)
-        : undefined
-    const visRaw = String(data.visibility ?? "all").toLowerCase()
-    const visibility: ActionVisibility = isValidVisibility(visRaw)
-      ? visRaw
-      : type === "speak" && target
-        ? "target_only"
-        : type === "evaluate" || type === "observe" || type === "conceal"
-          ? "self"
-          : "all"
-    const motivation = String(data.motivation ?? "").trim()
-    const plotPush = String(data.plot_push ?? "").trim()
-
-    // 根据行为类型推断默认可见性（LLM未明确指定时）
-    let finalVisibility = visibility
-    if (!data.visibility) {
-      if (type === "evaluate" || type === "observe" || type === "conceal") {
-        finalVisibility = "self"
-      } else if ((type === "speak" || type === "ally" || type === "confront") && target) {
-        finalVisibility = "target_only"
-      } else {
-        finalVisibility = "all"
-      }
-    }
-
-    return {
-      action: {
-        type,
-        content,
-        target,
-        visibility: finalVisibility,
-        motivation: motivation || undefined,
-        plot_push: plotPush || undefined,
-      },
-      motivation,
-      plotPush,
-      visibility: finalVisibility,
-    }
-  } catch {
-    return fallback
-  }
-}
-
-// ── 事件管线（M4-2 切片）：resolveTarget / determineObservableBy / computeImpacts /
-// applyEventToMemory / createTimelineEvent / timelineEventToSimulationEvent /
-// formatActionDescription / filterRecentDescsForAgent（含 ParsedAction、cloneAgent、
-// nextEventId 单一源）已迁移至 ./simulation-event-pipeline，本文件回导使用 ──
-
-// ── 内部辅助：检查节点是否达成目标（简单启发式） ──
+// ── 内部辅助：随机事件与节点目标检查 ──
 
 const RANDOM_EVENTS = [
   "一阵异样的风声掠过，似乎预示着某种变故即将到来。",
@@ -370,6 +110,7 @@ const RANDOM_EVENTS = [
   "环境的微妙变化让角色们重新审视当前局势。",
 ]
 
+/** 生成随机或分阶段剧情事件（无池命中时回退预置文本）。 */
 export function generateRandomEvent(
   dynamicPool?: string[] | StagedEventPool,
   usedIndices?: Set<number> | Set<string>,
@@ -443,6 +184,7 @@ export function generateRandomEvent(
   }
 }
 
+/** 启发式判定剧情节点目标是否已达成。 */
 export function isNodeGoalReached(
   _node: StoryNode,
   nodeTimelineEvents: TimelineEvent[],
@@ -469,6 +211,7 @@ export function isNodeGoalReached(
 
 const EMBEDDING_SIMILARITY_THRESHOLD = 0.75
 
+/** 结合预期结果嵌入相似度判定节点目标达成（失败时回退启发式）。 */
 export async function isNodeGoalReachedWithEmbedding(
   node: StoryNode,
   nodeTimelineEvents: TimelineEvent[],
@@ -576,288 +319,386 @@ function maybeDeriveRumor(
   return rumor
 }
 
-// ── 内部辅助：单个 Agent 决策并产生事件 ──
-
-async function agentDecideAndAct(
-  agent: NovelAgent,
-  node: StoryNode,
-  state: SimulationState,
-  llmConfig: LlmConfig,
-  extraction: ExtractionResult,
-  recentEventDescs: string[],
-  injectionEvent: string | undefined,
-  blackboard: SimulationBlackboard,
-  signal?: AbortSignal,
-  modeHint?: string,
-): Promise<{ parsed: ParsedAction; tlEvent: TimelineEvent; simEvent: SimulationEvent } | null> {
-  // 1. 观察：筛选该 Agent 可见的时间线事件和传闻
-  const visibleEvents = getBlackboardVisibleEvents(blackboard, agent.characterId, 10)
-  const visibleRumors = getBlackboardVisibleRumors(blackboard, agent.characterId, 5)
-
-  // 2. 构建上下文（基于认知边界）：recentEventDescs 是全局数组（resume 预载/随机事件/实时决策
-  // 三类来源混排），必须按黑板可见性过滤，严禁把其他角色 visibility === "self" 或非本人的
-  // "target_only" 事件原文泄进当前 Prompt。
-  const visibleEventIds = new Set(visibleEvents.map((e) => e.id))
-  const filteredRecentDescs = filterRecentDescsForAgent(recentEventDescs, state, visibleEventIds, agent.characterId)
-  const context = buildAgentContext(
-    agent,
-    node,
-    filteredRecentDescs.slice(-8),
-    extraction.worldRules,
-    visibleEvents,
-    visibleRumors,
-    new Map(Array.from(state.activeAgents.values()).map((a) => [a.characterId, a.name])),
-  )
-
-  // 3. 构建 LLM 消息
-  const messages: ChatMessage[] = [
-    { role: "system", content: buildSystemPrompt(agent) },
-    {
-      role: "user",
-      content: buildUserMessage(context, node, agent.name, injectionEvent, modeHint),
-    },
-  ]
-
-  // 4. 调用 LLM
-  const rawResponse = await collectStream(llmConfig, messages, signal)
-  if (signal?.aborted) return null
-
-  // 5. 解析行为
-  const parsed = parseAgentAction(rawResponse)
-
-  // 6. 解析目标
-  const target = resolveTarget(parsed.action.target, state.activeAgents)
-
-  // 7. 创建时间线事件
-  const tlEvent = createTimelineEvent(
-    agent,
-    parsed,
-    target,
-    state.currentRound,
-    node.index,
-    state.activeAgents,
-  )
-
-  // 8. 应用事件到相关 Agent 的记忆
-  for (const id of tlEvent.observableBy) {
-    const observer = state.activeAgents.get(id)
-    if (observer) {
-      applyEventToMemory(observer, tlEvent)
-    }
-  }
-
-  // 9. 写入状态
-  state.timelineEvents.push(tlEvent)
-
-  // 10. 转换为旧 SimulationEvent
-  const simEvent = timelineEventToSimulationEvent(
-    tlEvent,
-    agent,
-    parsed,
-    node,
-    state.currentRound,
-  )
-
-  return { parsed, tlEvent, simEvent }
+interface SimulationFailureTracker {
+  consecutiveFailures: number
+  degraded: boolean
 }
 
-// ── ReAct 路径：使用 AgentRunner 进行工具调用循环 ──
-
-function buildReactSystemPrompt(agent: NovelAgent): string {
-  const personalityLine =
-    agent.personality.length > 0
-      ? `你的性格关键词：${agent.personality.join("、")}`
-      : ""
-  const styleLine = agent.speakingStyle
-    ? `你的说话风格：${agent.speakingStyle}`
-    : ""
-
-  return [
-    `你正在扮演小说中的真实角色「${agent.name}」。你不是AI助手，你就是这个角色本人。`,
-    "",
-    "【核心原则 - 必须严格遵守】",
-    "1. 你是小说中的真实角色，只能基于你知道的信息行动，绝不能使用你不知道的信息。",
-    "2. 绝对禁止全知视角：你不知道其他角色的内心想法，不知道没有发生在你面前的事情，不知道剧情走向。",
-    "3. 严格遵循你的性格特征、说话风格和行为逻辑，不要跳出角色。",
-    "4. 你的每个行为都应该有合理的动机，符合角色设定。",
-    "",
-    personalityLine,
-    styleLine,
-    "",
-    "【可用工具】",
-    "你可以使用以下工具来帮助你做出决策：",
-    "- recall：回忆历史上你亲眼所见的事件",
-    "- observe：观察当前轮次其他角色的公开行为",
-    "- inquire：向另一个角色提出问题（对方下一轮可见）",
-    "- introspect：审视自己的内心状态（情绪、目标、性格等）",
-    "",
-    "【决策流程】",
-    "1. 你可以先使用工具收集信息（回忆、观察、提问、内省）",
-    "2. 收集足够信息后，输出你的最终行为决策",
-    "",
-    "【行为类型说明】你只能选择以下一种行为类型：",
-    "- evaluate：评价某人或某事，表达你的看法和判断",
-    "- pushPlot：主动采取推动剧情发展的关键行动",
-    "- observe：观察周围环境、人物或事态（不改变现状，只是获取信息）",
-    "- react：对其他角色刚做出的行为做出即时反应",
-    "- speak：与其他角色对话（说出台词）",
-    "- ally：寻求结盟、合作、示好",
-    "- confront：对抗、质疑、挑衅",
-    "- conceal：隐瞒信息、假装不知道、掩饰真实想法",
-    "- investigate：调查、探索、打听消息",
-    "",
-    "【输出格式】当你决定好最终行为后，必须输出一个严格的JSON对象，不要输出任何其他文字，不要使用markdown代码块：",
-    "{",
-    '  "type": "行为类型(从上面列表选一个)",',
-    '  "content": "行为的具体内容/说的话/内心想法",',
-    '  "target": "目标角色名（可选，没有目标就不填）",',
-    '  "visibility": "all(所有人可见) 或 target_only(仅目标可见) 或 self(仅自己可见/内心活动)",',
-    '  "motivation": "你为什么做出这个行为的内心动机",',
-    '  "plot_push": "这个行为如何推动剧情向节点目标发展"',
-    "}",
-    "",
-    "【可见性规则】",
-    "- 公开的言行(speak/ally/confront/pushPlot的公开部分)用 all",
-    "- 私下对话(speak带target)用 target_only",
-    "- 内心想法(evaluate/observe的心理活动/conceal)用 self",
-    "",
-    "只输出JSON对象，不要输出任何其他文字。",
-  ]
-    .filter((line) => line !== null && line !== undefined)
-    .join("\n")
+interface RoundAgentDecisionContext {
+  currentAgent: NovelAgent
+  node: StoryNode
+  state: SimulationState
+  llmConfig: LlmConfig
+  extraction: ExtractionResult
+  recentEventDescs: string[]
+  injectionEvent: string | undefined
+  blackboard: SimulationBlackboard
+  modeHint: string | undefined
+  events: SimulationEvent[]
+  callbacks: SimulationCallbacks
+  failureTracker: SimulationFailureTracker
+  signal: AbortSignal | undefined
 }
 
-export async function agentDecideAndActWithReact(
-  agent: NovelAgent,
-  node: StoryNode,
-  state: SimulationState,
-  llmConfig: LlmConfig,
-  extraction: ExtractionResult,
-  recentEventDescs: string[],
-  injectionEvent: string | undefined,
-  blackboard: SimulationBlackboard,
-  signal?: AbortSignal,
-  modeHint?: string,
-): Promise<{ parsed: ParsedAction; tlEvent: TimelineEvent; simEvent: SimulationEvent } | null> {
-  const visibleEvents = getBlackboardVisibleEvents(blackboard, agent.characterId, 10)
-  const visibleRumors = getBlackboardVisibleRumors(blackboard, agent.characterId, 5)
-
-  const visibleEventIds = new Set(visibleEvents.map((e) => e.id))
-  const filteredRecentDescs = filterRecentDescsForAgent(recentEventDescs, state, visibleEventIds, agent.characterId)
-  const context = buildAgentContext(
-    agent,
-    node,
-    filteredRecentDescs.slice(-8),
-    extraction.worldRules,
-    visibleEvents,
-    visibleRumors,
-    new Map(Array.from(state.activeAgents.values()).map((a) => [a.characterId, a.name])),
-  )
-
-  const userMessageParts: string[] = [context]
-  if (modeHint) {
-    userMessageParts.push("")
-    userMessageParts.push("【行为倾向】")
-    userMessageParts.push(modeHint)
-  }
-  if (injectionEvent) {
-    userMessageParts.push("")
-    userMessageParts.push("【突发事件】")
-    userMessageParts.push(injectionEvent)
-  }
-  userMessageParts.push("")
-  userMessageParts.push(
-    `当前是节点「${node.title}」，节点目标是：${node.goal}。请根据以上信息，以「${agent.name}」的视角决定你接下来要做的一个行为。你可以先使用工具收集信息，然后输出最终的JSON行为决策。`,
-  )
-  const userMessageText = userMessageParts.join("\n")
-
-  const registry = createSimAgentTools(agent, blackboard)
-  const tools = registry.list()
-
-  const config: AgentConfig = {
-    maxRounds: 3,
-    tools,
-    systemPrompt: buildReactSystemPrompt(agent),
-    llmConfig,
-  }
-
-  const messages: AgentMessage[] = [
-    { role: "system", content: buildReactSystemPrompt(agent) },
-    { role: "user", content: userMessageText },
-  ]
-
-  let finalText = ""
-
-  const callbacks: AgentRunCallbacks = {
-    onText: (chunk) => {
-      finalText += chunk
-    },
-    onToolCall: () => {},
-    onToolResult: () => {},
-    onToolError: () => {},
-    onDone: () => {},
-    onError: (err) => {
-      if (err instanceof ModelDoesNotSupportToolsError) {
-        throw err
-      }
-    },
-  }
-
-  const runner = new AgentRunner()
-
+async function decideSingleAgentInRound(ctx: RoundAgentDecisionContext): Promise<{
+  outcome: AgentDecisionOutcome | null
+  aborted: boolean
+}> {
+  const {
+    currentAgent, node, state, llmConfig, extraction, recentEventDescs,
+    injectionEvent, blackboard, modeHint, events, callbacks, failureTracker, signal,
+  } = ctx
+  let result: AgentDecisionOutcome | null = null
   try {
-    const record = await runner.run(config, registry, messages, callbacks, signal)
-    if (signal?.aborted) return null
-
-    if (record.finalText) {
-      finalText = record.finalText
+    try {
+      result = await agentDecideAndActWithReact(
+        currentAgent, node, state, llmConfig, extraction, recentEventDescs,
+        injectionEvent, blackboard, signal, modeHint,
+      )
+    } catch (reactErr) {
+      if (reactErr instanceof ModelDoesNotSupportToolsError) {
+        console.warn(`[simulation] Agent ${currentAgent.name} ReAct 路径不支持工具调用，降级为普通路径`)
+        result = await agentDecideAndAct(
+          currentAgent, node, state, llmConfig, extraction, recentEventDescs,
+          injectionEvent, blackboard, signal, modeHint,
+        )
+      } else {
+        throw reactErr
+      }
     }
-  } catch (err) {
-    if (err instanceof ModelDoesNotSupportToolsError) {
-      throw err
+  } catch (agentErr) {
+    if (signal?.aborted || (agentErr instanceof Error && agentErr.name === "AbortError")) {
+      return { outcome: null, aborted: true }
     }
-    if (!finalText) {
-      throw err
+    failureTracker.consecutiveFailures += 1
+    if (!failureTracker.degraded && failureTracker.consecutiveFailures >= DEGRADED_CONSECUTIVE_FAILURE_THRESHOLD) {
+      failureTracker.degraded = true
+      callbacks.onDegraded?.({
+        consecutiveFailures: failureTracker.consecutiveFailures,
+        lastError: toErrorMessage(agentErr),
+      })
+      const degradedEvent: SimulationEvent = {
+        type: "info",
+        timestamp: new Date().toISOString(),
+        message: `推演降级：连续 ${DEGRADED_CONSECUTIVE_FAILURE_THRESHOLD} 次 Agent 决策失败（可能为离线或 API 错误），后续结果可能仅含系统事件`,
+      }
+      events.push(degradedEvent)
+      callbacks.onEvent(degradedEvent)
     }
+    console.warn(`[simulation] Agent ${currentAgent.name} 决策失败，跳过本轮：`, agentErr)
+    const warnEvent: SimulationEvent = {
+      type: "info",
+      timestamp: new Date().toISOString(),
+      message: `${currentAgent.name} 本轮无行动（API错误），继续推演`,
+    }
+    events.push(warnEvent)
+    callbacks.onEvent(warnEvent)
+    return { outcome: null, aborted: false }
   }
 
-  if (!finalText.trim()) {
-    return null
+  if (!result) {
+    return { outcome: null, aborted: Boolean(signal?.aborted) }
   }
+  return { outcome: result, aborted: false }
+}
 
-  const parsed = parseAgentAction(finalText)
-  const target = resolveTarget(parsed.action.target, state.activeAgents)
-  const tlEvent = createTimelineEvent(
-    agent,
-    parsed,
-    target,
-    state.currentRound,
+async function recordAgentDecisionAndReaction(params: {
+  outcome: AgentDecisionOutcome
+  currentAgent: NovelAgent
+  node: StoryNode
+  round: number
+  nodeAgentList: NovelAgent[]
+  roundPlan: MultiAgentRoundPlan
+  state: SimulationState
+  llmConfig: LlmConfig
+  extraction: ExtractionResult
+  recentEventDescs: string[]
+  events: SimulationEvent[]
+  callbacks: SimulationCallbacks
+  nodeTimelineEvents: TimelineEvent[]
+  blackboard: SimulationBlackboard
+  failureTracker: SimulationFailureTracker
+  signal: AbortSignal | undefined
+}): Promise<boolean> {
+  const {
+    outcome, currentAgent, node, round, nodeAgentList, roundPlan, state, llmConfig,
+    extraction, recentEventDescs, events, callbacks, nodeTimelineEvents, blackboard, failureTracker, signal,
+  } = params
+  // 决策成功：清零连续失败计数（恢复路径）
+  failureTracker.consecutiveFailures = 0
+
+  const { parsed, tlEvent, simEvent } = outcome
+  events.push(simEvent)
+  recordBlackboardEvent(blackboard, tlEvent)
+  maybeDeriveRumor(tlEvent, blackboard, Array.from(state.activeAgents.keys()))
+  callbacks.onEvent(simEvent)
+  callbacks.onTimelineEvent?.(tlEvent)
+  callbacks.onDebugTrace?.(
+    createBlackboardDebugTrace(blackboard, {
+      type: "event-recorded",
+      node,
+      round,
+      candidateAgents: nodeAgentList,
+      plan: roundPlan,
+      latestEvent: tlEvent,
+    }),
+  )
+  recentEventDescs.push(formatActionDescription(parsed.action, currentAgent.name))
+  nodeTimelineEvents.push(tlEvent)
+
+  // d. 如果行为有目标且目标是可见的，触发目标的 react（反应链，限制深度）
+  if (tlEvent.targetId && parsed.action.type !== "react" && parsed.visibility !== "self") {
+    const targetAgent = state.activeAgents.get(tlEvent.targetId)
+    if (targetAgent && REACT_CHAIN_LIMIT > 0) {
+      await triggerReaction(
+        targetAgent, currentAgent, tlEvent, node, state, llmConfig, extraction,
+        recentEventDescs, events, callbacks, nodeTimelineEvents, blackboard, signal,
+      )
+      if (signal?.aborted) {
+        return true
+      }
+    }
+  }
+  return false
+}
+
+function maybeTriggerRoundRandomEvent(params: {
+  modeConfig: ModeConfig
+  stagedPool: StagedEventPool | undefined
+  usedEventIds: Set<string> | undefined
+  state: SimulationState
+  node: StoryNode
+  totalNodes: number
+  round: number
+  nodeAgentList: NovelAgent[]
+  roundPlan: MultiAgentRoundPlan
+  blackboard: SimulationBlackboard
+  events: SimulationEvent[]
+  callbacks: SimulationCallbacks
+  nodeTimelineEvents: TimelineEvent[]
+  recentEventDescs: string[]
+}): void {
+  const {
+    modeConfig, stagedPool, usedEventIds, state, node, totalNodes, round,
+    nodeAgentList, roundPlan, blackboard, events, callbacks, nodeTimelineEvents, recentEventDescs,
+  } = params
+  if (!(modeConfig.randomEventChance > 0 && Math.random() < modeConfig.randomEventChance)) {
+    return
+  }
+  const { event: randomEvent, usedIndex, usedEventId } = generateRandomEvent(
+    stagedPool ?? state.dynamicEventPool,
+    usedEventIds ?? state.usedEventIndices,
     node.index,
-    state.activeAgents,
+    totalNodes,
   )
+  if (!randomEvent) return
 
-  for (const id of tlEvent.observableBy) {
-    const observer = state.activeAgents.get(id)
-    if (observer) {
-      applyEventToMemory(observer, tlEvent)
-    }
+  if (usedEventId !== undefined && usedEventIds) {
+    usedEventIds.add(usedEventId)
   }
-
+  if (usedIndex !== undefined && state.usedEventIndices) {
+    /* v8 ignore next -- 台账 simulation-engine.ts L1184-1185：分阶段池只产 usedEventId，usedIndex 恒 undefined */
+    state.usedEventIndices.add(usedIndex)
+  }
+  events.push(randomEvent)
+  callbacks.onEvent(randomEvent)
+  const tlEvent: TimelineEvent = {
+    id: `tl-rand-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+    actorId: "system",
+    actorName: "系统事件",
+    actionType: "pushPlot",
+    content: randomEvent.message || "",
+    observableBy: Array.from(state.activeAgents.keys()),
+    round,
+    nodeIndex: node.index,
+    timestamp: new Date().toISOString(),
+    impacts: [],
+    targetId: undefined,
+    targetName: undefined,
+  }
   state.timelineEvents.push(tlEvent)
-
-  const simEvent = timelineEventToSimulationEvent(
-    tlEvent,
-    agent,
-    parsed,
-    node,
-    state.currentRound,
+  recordBlackboardEvent(blackboard, tlEvent)
+  nodeTimelineEvents.push(tlEvent)
+  callbacks.onTimelineEvent?.(tlEvent)
+  callbacks.onDebugTrace?.(
+    createBlackboardDebugTrace(blackboard, {
+      type: "event-recorded",
+      node,
+      round,
+      candidateAgents: nodeAgentList,
+      plan: roundPlan,
+      latestEvent: tlEvent,
+    }),
   )
+  recentEventDescs.push(`[系统事件] ${randomEvent.message}`)
+}
 
-  return { parsed, tlEvent, simEvent }
+async function runNodeRoundsPhase(params: {
+  roundStart: number
+  maxRounds: number
+  node: StoryNode
+  totalNodes: number
+  nodeAgentList: NovelAgent[]
+  nodeInjectionEvent: string | undefined
+  state: SimulationState
+  blackboard: SimulationBlackboard
+  modeConfig: ModeConfig
+  llmConfig: LlmConfig
+  extraction: ExtractionResult
+  stagedPool: StagedEventPool | undefined
+  usedEventIds: Set<string> | undefined
+  recentEventDescs: string[]
+  nodeTimelineEvents: TimelineEvent[]
+  events: SimulationEvent[]
+  callbacks: SimulationCallbacks
+  failureTracker: SimulationFailureTracker
+  signal: AbortSignal | undefined
+}): Promise<boolean> {
+  const {
+    roundStart, maxRounds, node, totalNodes, nodeAgentList, nodeInjectionEvent, state, blackboard,
+    modeConfig, llmConfig, extraction, stagedPool, usedEventIds, recentEventDescs,
+    nodeTimelineEvents, events, callbacks, failureTracker, signal,
+  } = params
+  let aborted = false
+  for (let round = roundStart; round < maxRounds; round++) {
+    if (signal?.aborted) {
+      return true
+    }
+    state.currentRound = round
+
+    const roundPlan = planMultiAgentRound({
+      node,
+      state,
+      candidateAgents: nodeAgentList,
+      modeConfig,
+      round,
+    })
+    blackboard.roundPlans.push(roundPlan)
+    callbacks.onDebugTrace?.(
+      createBlackboardDebugTrace(blackboard, {
+        type: "round-plan",
+        node,
+        round,
+        candidateAgents: nodeAgentList,
+        plan: roundPlan,
+      }),
+    )
+    const roundAgentList = roundPlan.turns
+      .map((turn) => state.activeAgents.get(turn.agentId))
+      .filter((agent): agent is NovelAgent => !!agent)
+
+    // a. 每个活跃 Agent 观察并决策
+    for (const agent of roundAgentList) {
+      if (signal?.aborted) {
+        aborted = true
+        break
+      }
+      const currentAgent = state.activeAgents.get(agent.characterId)
+      /* v8 ignore next -- 台账 simulation-engine.ts L1035：roundAgentList 由 state.activeAgents.get(turn.agentId) 过滤 !!agent 得到，回合循环内无任何删除/重建 activeAgents 的路径（仅节点开始时 L964 整体重建），故再次 get 必命中 */
+      if (!currentAgent) continue
+
+      const decision = await decideSingleAgentInRound({
+        currentAgent,
+        node,
+        state,
+        llmConfig,
+        extraction,
+        recentEventDescs,
+        injectionEvent: round === 0 ? nodeInjectionEvent : undefined,
+        blackboard,
+        modeHint: modeConfig.behaviorHint,
+        events,
+        callbacks,
+        failureTracker,
+        signal,
+      })
+      if (decision.aborted) {
+        aborted = true
+        break
+      }
+      if (!decision.outcome) continue
+
+      const reactionAborted = await recordAgentDecisionAndReaction({
+        outcome: decision.outcome,
+        currentAgent,
+        node,
+        round,
+        nodeAgentList,
+        roundPlan,
+        state,
+        llmConfig,
+        extraction,
+        recentEventDescs,
+        events,
+        callbacks,
+        nodeTimelineEvents,
+        blackboard,
+        failureTracker,
+        signal,
+      })
+      if (reactionAborted) {
+        aborted = true
+        break
+      }
+    }
+
+    if (aborted) break
+
+    // e. 随机事件（根据模式概率触发）
+    maybeTriggerRoundRandomEvent({
+      modeConfig, stagedPool, usedEventIds, state, node, totalNodes, round,
+      nodeAgentList, roundPlan, blackboard, events, callbacks, nodeTimelineEvents, recentEventDescs,
+    })
+
+    if (signal?.aborted) {
+      return true
+    }
+
+    // f. 检查节点目标是否达成
+    const goalReached = await isNodeGoalReachedWithEmbedding(
+      node, nodeTimelineEvents, maxRounds, round, llmConfig,
+    )
+    if (goalReached) break
+  }
+  return aborted
+}
+
+function handleSimulationFatalError(
+  err: unknown,
+  events: SimulationEvent[],
+  callbacks: SimulationCallbacks,
+  emitTelemetry: (abortedFlag: boolean) => void,
+  signal?: AbortSignal,
+): SimulationEvent[] {
+  const error = err instanceof Error ? err : new Error(String(err))
+  // 如果是 abort 导致的错误，正常返回已收集事件
+  if (signal?.aborted || error.name === "AbortError") {
+    emitTelemetry(true)
+    return events
+  }
+  // 其他致命错误才回调 onError 并抛出
+  // ISS-20260709-050: 脱敏 — 控制台只记名与 message（完整 error 仍经 onError 透传调用方处理，不落盘）。
+  console.error("[simulation] 仿真引擎致命错误：", error instanceof Error ? `${error.name}: ${error.message}` : toErrorMessage(error))
+  callbacks.onError(error)
+  // 如果已经收集了一些事件，仍然返回它们而非抛出，让上层能部分使用结果
+  if (events.length > 0) {
+    const errorEvent: SimulationEvent = {
+      type: "info",
+      timestamp: new Date().toISOString(),
+      message: `推演过程中遇到错误：${error.message}，已返回已推演内容`,
+    }
+    events.push(errorEvent)
+    callbacks.onEvent(errorEvent)
+    emitTelemetry(false)
+    callbacks.onComplete(events)
+    return events
+  }
+  throw error
 }
 
 // ── 主入口：运行仿真（多智能体，基于认知边界） ──
 
+/** 运行多智能体认知边界故事推演主流程。 */
 export async function runSimulation(
   input: SimulationInput,
   extraction: ExtractionResult,
@@ -866,59 +707,14 @@ export async function runSimulation(
 ): Promise<SimulationEvent[]> {
   const events: SimulationEvent[] = []
   const simStart = Date.now()
-  const { agents, framework, wordBudget, llmConfig, injectionEvent, maxRoundsPerNode, dynamicEventPool, resume } = input
-  const mode = input.mode || framework.simulationMode || "hybrid"
-  const modeConfig: ModeConfig = getModeConfig(mode)
-  const totalNodes = framework.nodes.length
-  // 使用用户指定的轮数，若未指定则自动计算并乘以模式系数
-  const calculatedRounds = calcMaxRoundsPerNode(wordBudget) || MAX_ROUNDS_PER_NODE_FALLBACK
-  const baseRounds = Math.max(1, maxRoundsPerNode ?? calculatedRounds)
-  const maxRounds = Math.max(1, Math.round(baseRounds * modeConfig.roundsMultiplier))
+  const { framework, llmConfig, injectionEvent, resume } = input
+  const initCtx = resolveSimulationInitContext(input)
+  const {
+    modeConfig, totalNodes, maxRounds, resumeTimelineEvents,
+    stagedPool, usedEventIds, state, blackboard, startNodeIndex, firstNodeStartRound,
+  } = initCtx
   let aborted = false
-  /** 连续 Agent 决策失败计数（成功决策后清零） */
-  let consecutiveAgentFailures = 0
-  /** 是否已标记降级（锁存） */
-  let degraded = false
-  const resumeTimelineEvents = resume?.timelineEvents ?? []
-  const normalizedResumeNodeIndex = Math.max(0, Math.min(totalNodes - 1, resume?.nextNodeIndex ?? 0))
-  const normalizedResumeRound = Math.max(0, resume?.nextRound ?? 0)
-
-  const isStagedPool =
-    dynamicEventPool &&
-    typeof dynamicEventPool === "object" &&
-    !Array.isArray(dynamicEventPool) &&
-    "byStage" in dynamicEventPool &&
-    "all" in dynamicEventPool
-
-  const stagedPool: StagedEventPool | undefined = isStagedPool
-    ? (dynamicEventPool as StagedEventPool)
-    : dynamicEventPool && Array.isArray(dynamicEventPool) && dynamicEventPool.length > 0
-      ? stringArrayToStagedPool(dynamicEventPool)
-      : undefined
-
-  const stringPool: string[] | undefined = dynamicEventPool
-    ? (Array.isArray(dynamicEventPool)
-        ? dynamicEventPool
-        : (dynamicEventPool as StagedEventPool).all.map((e) => e.text))
-    : undefined
-
-  const usedEventIds: Set<string> | undefined = stagedPool ? new Set() : undefined
-
-  // 初始化仿真状态
-  const state: SimulationState = {
-    currentRound: 0,
-    timelineEvents: [...resumeTimelineEvents],
-    activeAgents: cloneAgentsToMap(agents),
-    worldState: {},
-    dynamicEventPool: stringPool && stringPool.length > 0 ? stringPool : undefined,
-    usedEventIndices: stringPool && stringPool.length > 0 ? new Set() : undefined,
-    directorEnabled: modeConfig.directorEnabled ?? false,
-    nextNodeInjectionMap: new Map(),
-  }
-  const blackboard = createSimulationBlackboard({
-    agents: Array.from(state.activeAgents.values()),
-    timelineEvents: resumeTimelineEvents,
-  })
+  const failureTracker: SimulationFailureTracker = { consecutiveFailures: 0, degraded: false }
 
   /** 组装并上报本次推演遥测（成功/降级/中止统一出口）。 */
   const emitTelemetry = (abortedFlag: boolean): void => {
@@ -926,7 +722,7 @@ export async function runSimulation(
       rounds: state.currentRound,
       eventCount: events.length,
       timelineEventCount: state.timelineEvents.length,
-      degraded,
+      degraded: failureTracker.degraded,
       aborted: abortedFlag,
       latencyMs: Date.now() - simStart,
       timestamp: new Date().toISOString(),
@@ -939,13 +735,6 @@ export async function runSimulation(
       events.push(timelineEventToResumeSimulationEvent(event, framework))
     }
 
-    let startNodeIndex = resume ? normalizedResumeNodeIndex : 0
-    let firstNodeStartRound = resume ? normalizedResumeRound : 0
-    if (firstNodeStartRound >= maxRounds) {
-      startNodeIndex += 1
-      firstNodeStartRound = 0
-    }
-
     for (let ni = startNodeIndex; ni < totalNodes; ni++) {
       if (signal?.aborted) {
         aborted = true
@@ -954,10 +743,8 @@ export async function runSimulation(
 
       const node = framework.nodes[ni]
       const isResumingInsideNode = !!resume && ni === startNodeIndex && firstNodeStartRound > 0
-
       const nodeAgentList = selectNodeAgentCandidates(blackboard, node)
 
-      // 设置本轮活跃 Agent
       const activeMap = new Map<string, NovelAgent>()
       for (const a of nodeAgentList) {
         activeMap.set(a.characterId, a)
@@ -966,347 +753,53 @@ export async function runSimulation(
       blackboard.activeAgents = activeMap
 
       if (!isResumingInsideNode) {
-        // 产出 node-start 事件
-        const startEvent: SimulationEvent = {
-          type: "node-start",
-          node,
-          timestamp: new Date().toISOString(),
-        }
+        const startEvent: SimulationEvent = { type: "node-start", node, timestamp: new Date().toISOString() }
         events.push(startEvent)
         callbacks.onEvent(startEvent)
       }
+      callbacks.onProgress(Math.round((ni / totalNodes) * 100), `开始节点 ${ni + 1}/${totalNodes}：${node.title}`)
 
-      callbacks.onProgress(
-        Math.round((ni / totalNodes) * 100),
-        `开始节点 ${ni + 1}/${totalNodes}：${node.title}`,
-      )
-
-      // 当前节点的注入事件：优先从导演注入映射取，其次用初始注入事件（仅第一个节点）
       const directorInjection = state.nextNodeInjectionMap.get(node.index)
-      const initialInjection = ni === 0 ? injectionEvent : undefined
-      const nodeInjectionEvent = directorInjection || initialInjection
-
-      // 当前节点内的事件描述（供 recentEvents 使用）
+      const nodeInjectionEvent = directorInjection || (ni === 0 ? injectionEvent : undefined)
       const previousNodeEvents = resumeTimelineEvents.filter((event) => event.nodeIndex === node.index)
-      const recentEventDescs: string[] = previousNodeEvents.map(
-        (event) => `[已保存] ${event.actorName}：${event.content}`,
-      )
+      const recentEventDescs = previousNodeEvents.map((event) => `[已保存] ${event.actorName}：${event.content}`)
       const nodeTimelineEvents: TimelineEvent[] = [...previousNodeEvents]
 
-      // 节点内多轮交互
       const roundStart = ni === startNodeIndex ? firstNodeStartRound : 0
-      for (let round = roundStart; round < maxRounds; round++) {
-        if (signal?.aborted) {
-          aborted = true
-          break
-        }
-
-        state.currentRound = round
-
-        const roundPlan = planMultiAgentRound({
-          node,
-          state,
-          candidateAgents: nodeAgentList,
-          modeConfig,
-          round,
-        })
-        blackboard.roundPlans.push(roundPlan)
-        callbacks.onDebugTrace?.(
-          createBlackboardDebugTrace(blackboard, {
-            type: "round-plan",
-            node,
-            round,
-            candidateAgents: nodeAgentList,
-            plan: roundPlan,
-          }),
-        )
-        const roundAgentList = roundPlan.turns
-          .map((turn) => state.activeAgents.get(turn.agentId))
-          .filter((agent): agent is NovelAgent => !!agent)
-
-        // a. 每个活跃 Agent 观察并决策
-        for (const agent of roundAgentList) {
-          if (signal?.aborted) {
-            aborted = true
-            break
-          }
-
-          // 获取最新状态的 agent 引用（可能被之前的事件更新了记忆）
-          const currentAgent = state.activeAgents.get(agent.characterId)
-          /* v8 ignore next -- 台账 simulation-engine.ts L1035：roundAgentList 由 state.activeAgents.get(turn.agentId) 过滤 !!agent 得到，回合循环内无任何删除/重建 activeAgents 的路径（仅节点开始时 L964 整体重建），故再次 get 必命中 */
-          if (!currentAgent) continue
-
-          let result: Awaited<ReturnType<typeof agentDecideAndAct>> | null = null
-          try {
-            try {
-              result = await agentDecideAndActWithReact(
-                currentAgent,
-                node,
-                state,
-                llmConfig,
-                extraction,
-                recentEventDescs,
-                round === 0 ? nodeInjectionEvent : undefined,
-                blackboard,
-                signal,
-                modeConfig.behaviorHint,
-              )
-            } catch (reactErr) {
-              if (reactErr instanceof ModelDoesNotSupportToolsError) {
-                console.warn(
-                  `[simulation] Agent ${currentAgent.name} ReAct 路径不支持工具调用，降级为普通路径`,
-                )
-                result = await agentDecideAndAct(
-                  currentAgent,
-                  node,
-                  state,
-                  llmConfig,
-                  extraction,
-                  recentEventDescs,
-                  round === 0 ? nodeInjectionEvent : undefined,
-                  blackboard,
-                  signal,
-                  modeConfig.behaviorHint,
-                )
-              } else {
-                throw reactErr
-              }
-            }
-          } catch (agentErr) {
-            if (signal?.aborted || (agentErr instanceof Error && agentErr.name === "AbortError")) {
-              aborted = true
-              break
-            }
-            consecutiveAgentFailures += 1
-            if (!degraded && consecutiveAgentFailures >= DEGRADED_CONSECUTIVE_FAILURE_THRESHOLD) {
-              degraded = true
-              callbacks.onDegraded?.({
-                consecutiveFailures: consecutiveAgentFailures,
-                lastError: toErrorMessage(agentErr),
-              })
-              const degradedEvent: SimulationEvent = {
-                type: "info",
-                timestamp: new Date().toISOString(),
-                message: `推演降级：连续 ${DEGRADED_CONSECUTIVE_FAILURE_THRESHOLD} 次 Agent 决策失败（可能为离线或 API 错误），后续结果可能仅含系统事件`,
-              }
-              events.push(degradedEvent)
-              callbacks.onEvent(degradedEvent)
-            }
-            console.warn(`[simulation] Agent ${currentAgent.name} 决策失败，跳过本轮：`, agentErr)
-            const warnEvent: SimulationEvent = {
-              type: "info",
-              timestamp: new Date().toISOString(),
-              message: `${currentAgent.name} 本轮无行动（API错误），继续推演`,
-            }
-            events.push(warnEvent)
-            callbacks.onEvent(warnEvent)
-            continue
-          }
-
-          if (!result) {
-            if (signal?.aborted) {
-              aborted = true
-              break
-            }
-            // null 且非 abort，跳过该 agent 继续
-            continue
-          }
-
-          // 决策成功：清零连续失败计数（恢复路径）
-          consecutiveAgentFailures = 0
-
-          const { parsed, tlEvent, simEvent } = result
-
-          events.push(simEvent)
-          recordBlackboardEvent(blackboard, tlEvent)
-          maybeDeriveRumor(tlEvent, blackboard, Array.from(state.activeAgents.keys()))
-          callbacks.onEvent(simEvent)
-          callbacks.onTimelineEvent?.(tlEvent)
-          callbacks.onDebugTrace?.(
-            createBlackboardDebugTrace(blackboard, {
-              type: "event-recorded",
-              node,
-              round,
-              candidateAgents: nodeAgentList,
-              plan: roundPlan,
-              latestEvent: tlEvent,
-            }),
-          )
-
-          recentEventDescs.push(
-            formatActionDescription(parsed.action, currentAgent.name),
-          )
-          nodeTimelineEvents.push(tlEvent)
-
-          // d. 如果行为有目标且目标是可见的，触发目标的 react（反应链，限制深度）
-          if (
-            tlEvent.targetId &&
-            parsed.action.type !== "react" &&
-            parsed.visibility !== "self"
-          ) {
-            const targetAgent = state.activeAgents.get(tlEvent.targetId)
-            if (targetAgent && REACT_CHAIN_LIMIT > 0) {
-              await triggerReaction(
-                targetAgent,
-                currentAgent,
-                tlEvent,
-                node,
-                state,
-                llmConfig,
-                extraction,
-                recentEventDescs,
-                events,
-                callbacks,
-                nodeTimelineEvents,
-                blackboard,
-                signal,
-              )
-              if (signal?.aborted) {
-                aborted = true
-                break
-              }
-            }
-          }
-        }
-
-        if (aborted) break
-
-        // e. 随机事件（根据模式概率触发）
-        if (modeConfig.randomEventChance > 0 && Math.random() < modeConfig.randomEventChance) {
-          const { event: randomEvent, usedIndex, usedEventId } = generateRandomEvent(
-            stagedPool ?? state.dynamicEventPool,
-            usedEventIds ?? state.usedEventIndices,
-            node.index,
-            totalNodes,
-          )
-          if (randomEvent) {
-            if (usedEventId !== undefined && usedEventIds) {
-              usedEventIds.add(usedEventId)
-            }
-            if (usedIndex !== undefined && state.usedEventIndices) {
-              /* v8 ignore next -- 台账 simulation-engine.ts L1184-1185：分阶段池只产 usedEventId，usedIndex 恒 undefined */
-              state.usedEventIndices.add(usedIndex)
-            }
-            events.push(randomEvent)
-            callbacks.onEvent(randomEvent)
-            const tlEvent: TimelineEvent = {
-              id: `tl-rand-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
-              actorId: "system",
-              actorName: "系统事件",
-              actionType: "pushPlot",
-              content: randomEvent.message || "",
-              observableBy: Array.from(state.activeAgents.keys()),
-              round,
-              nodeIndex: node.index,
-              timestamp: new Date().toISOString(),
-              impacts: [],
-              targetId: undefined,
-              targetName: undefined,
-            }
-            state.timelineEvents.push(tlEvent)
-            recordBlackboardEvent(blackboard, tlEvent)
-            nodeTimelineEvents.push(tlEvent)
-            callbacks.onTimelineEvent?.(tlEvent)
-            callbacks.onDebugTrace?.(
-              createBlackboardDebugTrace(blackboard, {
-                type: "event-recorded",
-                node,
-                round,
-                candidateAgents: nodeAgentList,
-                plan: roundPlan,
-                latestEvent: tlEvent,
-              }),
-            )
-            recentEventDescs.push(`[系统事件] ${randomEvent.message}`)
-          }
-        }
-
-        if (signal?.aborted) {
-          aborted = true
-          break
-        }
-
-        // f. 检查节点目标是否达成
-        const goalReached = await isNodeGoalReachedWithEmbedding(
-          node,
-          nodeTimelineEvents,
-          maxRounds,
-          round,
-          llmConfig,
-        )
-        if (goalReached) {
-          break
-        }
-      }
-
+      aborted = await runNodeRoundsPhase({
+        roundStart, maxRounds, node, totalNodes, nodeAgentList, nodeInjectionEvent, state, blackboard,
+        modeConfig, llmConfig, extraction, stagedPool, usedEventIds, recentEventDescs,
+        nodeTimelineEvents, events, callbacks, failureTracker, signal,
+      })
       if (aborted) break
 
       // 导演 Agent 评估（仅在启用时）
       if (state.directorEnabled && ni < totalNodes - 1) {
         try {
           const directorEval = await directorEvaluate({
-            node,
-            nodeTimelineEvents,
-            worldRules: extraction.worldRules,
-            llmConfig,
-            signal,
+            node, nodeTimelineEvents, worldRules: extraction.worldRules, llmConfig, signal,
           })
-
           if (shouldInjectEvent(directorEval) && directorEval.injectEvent) {
-            const nextNodeIndex = ni + 1
-            state.nextNodeInjectionMap.set(nextNodeIndex, directorEval.injectEvent)
+            state.nextNodeInjectionMap.set(ni + 1, directorEval.injectEvent)
           }
         } catch (directorErr) {
           console.warn("[simulation] 导演 Agent 评估失败，继续推演：", directorErr)
         }
       }
 
-      // 产出 node-complete 事件
-      const completeEvent: SimulationEvent = {
-        type: "node-complete",
-        node,
-        timestamp: new Date().toISOString(),
-      }
+      const completeEvent: SimulationEvent = { type: "node-complete", node, timestamp: new Date().toISOString() }
       events.push(completeEvent)
       callbacks.onEvent(completeEvent)
-
-      callbacks.onProgress(
-        Math.round(((ni + 1) / totalNodes) * 100),
-        `完成节点 ${ni + 1}/${totalNodes}：${node.title}`,
-      )
+      callbacks.onProgress(Math.round(((ni + 1) / totalNodes) * 100), `完成节点 ${ni + 1}/${totalNodes}：${node.title}`)
     }
 
     emitTelemetry(Boolean(aborted || signal?.aborted))
     if (!aborted && !signal?.aborted) {
       callbacks.onComplete(events)
     }
-
     return events
   } catch (err) {
-    const error = err instanceof Error ? err : new Error(String(err))
-    // 如果是 abort 导致的错误，正常返回已收集事件
-    if (signal?.aborted || error.name === "AbortError") {
-      emitTelemetry(true)
-      return events
-    }
-    // 其他致命错误才回调 onError 并抛出
-    // ISS-20260709-050: 脱敏 — 控制台只记名与 message（完整 error 仍经 onError 透传调用方处理，不落盘）。
-    console.error("[simulation] 仿真引擎致命错误：", error instanceof Error ? `${error.name}: ${error.message}` : toErrorMessage(error))
-    callbacks.onError(error)
-    // 如果已经收集了一些事件，仍然返回它们而非抛出，让上层能部分使用结果
-    if (events.length > 0) {
-      const errorEvent: SimulationEvent = {
-        type: "info",
-        timestamp: new Date().toISOString(),
-        message: `推演过程中遇到错误：${error.message}，已返回已推演内容`,
-      }
-      events.push(errorEvent)
-      callbacks.onEvent(errorEvent)
-      emitTelemetry(false)
-      callbacks.onComplete(events)
-      return events
-    }
-    throw error
+    return handleSimulationFatalError(err, events, callbacks, emitTelemetry, signal)
   }
 }
 
