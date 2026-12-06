@@ -1,0 +1,359 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+//! MCP HTTP 安全守卫、滑动窗口限流与 Profile 解析——自 `mcp_server/mod.rs` 剥离（M9 收敛拆分）。
+
+use std::collections::VecDeque;
+use std::time::{Duration, Instant};
+
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde_json::json;
+
+use super::{auth, session, ServerState};
+
+/// 滑动窗口限流时长（秒）与窗口内最大请求数。
+pub const RATE_LIMIT_WINDOW_SECS: u64 = 60;
+pub const RATE_LIMIT_MAX_REQUESTS: usize = 300;
+
+/// 鉴权连续失败触发退避的阈值与退避时长区间（秒）。
+pub const AUTH_FAIL_BACKOFF_THRESHOLD: u32 = 5;
+pub const AUTH_FAIL_BASE_BACKOFF_SECS: u64 = 2;
+pub const AUTH_FAIL_MAX_BACKOFF_SECS: u64 = 60;
+
+/// T5 叶子限流器：滑动窗口限流 + 鉴权失败指数退避（锁绝不跨 `.await` 持有）。
+pub(super) struct RateLimiter {
+    window: Duration,
+    max_requests: usize,
+    timestamps: VecDeque<Instant>,
+    consecutive_auth_failures: u32,
+    auth_blocked_until: Option<Instant>,
+}
+
+impl RateLimiter {
+    pub(super) fn new(window: Duration, max_requests: usize) -> Self {
+        Self {
+            window,
+            max_requests,
+            timestamps: VecDeque::new(),
+            consecutive_auth_failures: 0,
+            auth_blocked_until: None,
+        }
+    }
+
+    pub(super) fn default_policy() -> Self {
+        Self::new(
+            Duration::from_secs(RATE_LIMIT_WINDOW_SECS),
+            RATE_LIMIT_MAX_REQUESTS,
+        )
+    }
+
+    pub(super) fn check_and_record_request(&mut self, now: Instant) -> Result<(), u64> {
+        if let Some(until) = self.auth_blocked_until {
+            if now < until {
+                return Err(until.saturating_duration_since(now).as_secs().max(1));
+            }
+            self.auth_blocked_until = None;
+        }
+        while let Some(&front) = self.timestamps.front() {
+            if now.saturating_duration_since(front) >= self.window {
+                self.timestamps.pop_front();
+            } else {
+                break;
+            }
+        }
+        if self.timestamps.len() >= self.max_requests {
+            let retry = self
+                .timestamps
+                .front()
+                .map(|oldest| {
+                    self.window
+                        .saturating_sub(now.saturating_duration_since(*oldest))
+                        .as_secs()
+                        .max(1)
+                })
+                .unwrap_or(1);
+            return Err(retry);
+        }
+        self.timestamps.push_back(now);
+        Ok(())
+    }
+
+    pub(super) fn record_auth_failure(&mut self, now: Instant) -> Option<u64> {
+        self.consecutive_auth_failures = self.consecutive_auth_failures.saturating_add(1);
+        if self.consecutive_auth_failures >= AUTH_FAIL_BACKOFF_THRESHOLD {
+            let shift = (self.consecutive_auth_failures - AUTH_FAIL_BACKOFF_THRESHOLD).min(5);
+            let backoff_secs =
+                (AUTH_FAIL_BASE_BACKOFF_SECS << shift).min(AUTH_FAIL_MAX_BACKOFF_SECS);
+            self.auth_blocked_until = Some(now + Duration::from_secs(backoff_secs));
+            return Some(backoff_secs);
+        }
+        None
+    }
+
+    pub(super) fn record_auth_success(&mut self) {
+        self.consecutive_auth_failures = 0;
+        self.auth_blocked_until = None;
+    }
+}
+
+fn parse_strict_port(port_str: &str) -> Option<u16> {
+    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    port_str.parse::<u16>().ok()
+}
+
+/// 解析回环 authority（`127.0.0.1` / `localhost` / `[::1]`，可选 `:port`）。
+fn parse_loopback_authority(raw: &str) -> Option<Option<u16>> {
+    if raw.is_empty() || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return None;
+    }
+    if raw.starts_with('[') {
+        let end = raw.find(']')?;
+        if &raw[..=end] != "[::1]" {
+            return None;
+        }
+        let rest = &raw[end + 1..];
+        if rest.is_empty() {
+            return Some(None);
+        }
+        let port_str = rest.strip_prefix(':')?;
+        return Some(Some(parse_strict_port(port_str)?));
+    }
+    let (host, port) = match raw.split_once(':') {
+        Some((h, p)) => (h, Some(parse_strict_port(p)?)),
+        None => (raw, None),
+    };
+    if host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") {
+        Some(port)
+    } else {
+        None
+    }
+}
+
+/// 校验 `Host` 头防 DNS Rebinding：须为回环地址且端口匹配（`expected_port == 0` 许任意合法 `u16`）。
+pub(super) fn is_allowed_host(headers: &HeaderMap, expected_port: u16) -> bool {
+    let mut all = headers.get_all(axum::http::header::HOST).iter();
+    let Some(first) = all.next() else {
+        return false;
+    };
+    if all.next().is_some() {
+        return false;
+    }
+    let Ok(host) = first.to_str() else {
+        return false;
+    };
+    let Some(port_opt) = parse_loopback_authority(host) else {
+        return false;
+    };
+    match port_opt {
+        None => true,
+        Some(port) => expected_port == 0 || port == expected_port,
+    }
+}
+
+/// 校验 `Origin` 头防跨站 CSRF：缺失放行（非浏览器客户端），存在时仅允许回环与 Tauri WebView 源。
+fn is_allowed_origin(headers: &HeaderMap) -> bool {
+    let mut all = headers.get_all(axum::http::header::ORIGIN).iter();
+    let Some(first) = all.next() else {
+        return true;
+    };
+    if all.next().is_some() {
+        return false;
+    }
+    let Ok(origin) = first.to_str() else {
+        return false;
+    };
+    let Some((scheme, authority)) = origin.split_once("://") else {
+        return false;
+    };
+    if authority.is_empty()
+        || authority
+            .chars()
+            .any(|c| matches!(c, '/' | '?' | '#' | '@') || c.is_control() || c.is_whitespace())
+    {
+        return false;
+    }
+    if scheme.eq_ignore_ascii_case("tauri") {
+        return authority.eq_ignore_ascii_case("localhost");
+    }
+    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
+        if authority.eq_ignore_ascii_case("tauri.localhost") {
+            return true;
+        }
+        return parse_loopback_authority(authority).is_some();
+    }
+    false
+}
+
+fn rate_limited_response(error: &str, retry_after_secs: u64) -> Response {
+    let mut resp = (
+        StatusCode::TOO_MANY_REQUESTS,
+        axum::Json(json!({
+            "error": error,
+            "retryAfterSeconds": retry_after_secs,
+        })),
+    )
+        .into_response();
+    if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
+        resp.headers_mut()
+            .insert(axum::http::header::RETRY_AFTER, val);
+    }
+    resp
+}
+
+/// 共享 HTTP 安全与鉴权闸门（`POST /mcp` 与 `DELETE /mcp` 同源复用，零绕过）：
+/// 依次校验 Host（DNS Rebinding）、Origin（CSRF）、限流/退避与 Bearer Token。
+pub(super) fn verify_mcp_http_guards(state: &ServerState, headers: &HeaderMap) -> Option<Response> {
+    if !is_allowed_host(headers, state.port) {
+        return Some(
+            (
+                StatusCode::FORBIDDEN,
+                axum::Json(json!({ "error": "forbidden host header" })),
+            )
+                .into_response(),
+        );
+    }
+    if !is_allowed_origin(headers) {
+        return Some(
+            (
+                StatusCode::FORBIDDEN,
+                axum::Json(json!({ "error": "forbidden origin header" })),
+            )
+                .into_response(),
+        );
+    }
+
+    let now = Instant::now();
+    {
+        let mut limiter = state.rate_limiter.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(retry_after) = limiter.check_and_record_request(now) {
+            return Some(rate_limited_response("rate limit exceeded", retry_after));
+        }
+    }
+
+    let auth_header = headers
+        .get(axum::http::header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok());
+    if state.revoked.load(std::sync::atomic::Ordering::Acquire) {
+        return Some(
+            (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(json!({ "error": "missing or invalid bearer token" })),
+            )
+                .into_response(),
+        );
+    }
+    if !auth::verify_authorization(auth_header, &state.token) {
+        let backoff = {
+            let mut limiter = state.rate_limiter.lock().unwrap_or_else(|e| e.into_inner());
+            limiter.record_auth_failure(now)
+        };
+        if let Some(retry_after) = backoff {
+            return Some(rate_limited_response(
+                "too many authentication failures",
+                retry_after,
+            ));
+        }
+        return Some(
+            (
+                StatusCode::UNAUTHORIZED,
+                axum::Json(json!({ "error": "missing or invalid bearer token" })),
+            )
+                .into_response(),
+        );
+    }
+    {
+        let mut limiter = state.rate_limiter.lock().unwrap_or_else(|e| e.into_inner());
+        limiter.record_auth_success();
+    }
+    None
+}
+
+pub(super) const MAX_CLIENT_INFO_NAME_CHARS: usize = 128;
+pub(super) const MAX_CLIENT_INFO_VERSION_CHARS: usize = 64;
+
+/// 清洗 `initialize` 的 `params.clientInfo.{name, version}`：剥离控制字符并按字符数截断（UTF-8 安全）。
+pub(super) fn sanitize_client_info_field(raw: Option<&str>, max_chars: usize) -> Option<String> {
+    let value = raw?;
+    let cleaned: String = value
+        .chars()
+        .filter(|c| !c.is_control())
+        .skip_while(|c| c.is_whitespace())
+        .take(max_chars)
+        .collect();
+    let trimmed = cleaned.trim_end();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+/// 解析并严格校验请求携带的 MCP `ToolProfile`（来自 `?profile=` 查询参数与 `X-Niko-Profile` 头）。
+///
+/// 全部异常场景均 fail-closed 返回 `Err`（由 `handle_mcp` 映射为 HTTP `400 Bad Request`）：
+/// - 空值或未知 profile（如 `?profile`、`?profile=`、`?profile=admin`、`X-Niko-Profile: invalid`）；
+/// - 重复 `?profile` 查询参数或重复 `X-Niko-Profile` 请求头；
+/// - `X-Niko-Profile` 含非 ASCII/无效编码；
+/// - query 与 header 同时存在但值冲突。
+pub(super) fn resolve_requested_profile(
+    raw_query: Option<&str>,
+    headers: &HeaderMap,
+) -> Result<Option<session::ToolProfile>, String> {
+    let mut query_profile: Option<session::ToolProfile> = None;
+    if let Some(query) = raw_query {
+        for segment in query.split('&') {
+            if segment.is_empty() {
+                continue;
+            }
+            let (key, val_opt) = match segment.split_once('=') {
+                Some((k, v)) => (k, Some(v)),
+                None => (segment, None),
+            };
+            if key == "profile" {
+                if query_profile.is_some() {
+                    return Err("duplicate `profile` query parameter".to_string());
+                }
+                let raw_val = val_opt.unwrap_or("");
+                let parsed = session::ToolProfile::parse(raw_val).ok_or_else(|| {
+                    format!(
+                        "invalid MCP tool profile in query: `{raw_val}` (expected writer-sub | reviewer | architect | full-legacy)"
+                    )
+                })?;
+                query_profile = Some(parsed);
+            }
+        }
+    }
+
+    let mut header_values = headers.get_all("x-niko-profile").iter();
+    let header_profile = match header_values.next() {
+        None => None,
+        Some(first) => {
+            if header_values.next().is_some() {
+                return Err("duplicate `X-Niko-Profile` header".to_string());
+            }
+            let raw_val = first
+                .to_str()
+                .map_err(|_| "invalid `X-Niko-Profile` header encoding".to_string())?;
+            let parsed = session::ToolProfile::parse(raw_val).ok_or_else(|| {
+                format!(
+                    "invalid MCP tool profile in `X-Niko-Profile` header: `{raw_val}` (expected writer-sub | reviewer | architect | full-legacy)"
+                )
+            })?;
+            Some(parsed)
+        }
+    };
+
+    match (query_profile, header_profile) {
+        (Some(q), Some(h)) if q != h => Err(format!(
+            "conflicting MCP tool profile: query `{}` vs header `{}`",
+            q.as_str(),
+            h.as_str()
+        )),
+        (Some(q), _) => Ok(Some(q)),
+        (None, Some(h)) => Ok(Some(h)),
+        (None, None) => Ok(None),
+    }
+}

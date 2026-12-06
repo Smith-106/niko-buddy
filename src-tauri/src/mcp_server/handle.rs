@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: MIT
+// Copyright (c) 2026 Niko Buddy Contributors
+
+//! MCP Server 托管句柄、运行态与脱敏 Token 状态——自 `mcp_server/mod.rs` 剥离（M9 收敛拆分）。
+
+use super::{auth, session, writes, LocalMcpBinding, RunningServer, ServerState, DEFAULT_PORT};
+
+/// 托管的服务端句柄。
+///
+/// **默认不启动**：开启外部控制是用户的显式动作，不是应用启动时的默认行为
+/// （沿用仓库既有「最小攻击面」取向）。设置页的「外部控制」开关调
+/// [`mcp_server_start`] / [`mcp_server_stop`]。
+#[derive(Default)]
+pub struct McpServerHandle {
+    pub(super) inner: std::sync::Mutex<Option<RunningServer>>,
+    pub(super) lifecycle: tokio::sync::Mutex<()>,
+    pub(super) generation: std::sync::atomic::AtomicU64,
+}
+
+impl McpServerHandle {
+    /// 当前监听端口（未运行为 `None`）。
+    pub fn port(&self) -> Option<u16> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|s| s.port)
+    }
+
+    /// 当前授予的权限域（未运行为 `None`）。
+    pub fn scope(&self) -> Option<session::SessionScope> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|s| s.state.granted_scope)
+    }
+
+    /// 返回当前运行实例的脱敏绑定指纹（端口、scope、token SHA-256 摘要、单调代数）。
+    /// 绝不暴露明文 Bearer token。
+    pub async fn running_binding_fingerprint(&self) -> Option<LocalMcpBinding> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(RunningServer::binding)
+    }
+
+    /// 供同进程官方 ACP 会话（`antigravity_acp_new_session`）读取当前运行中的本地回环端口、
+    /// Bearer token 与脱敏绑定指纹。仅限 Rust crate 内部使用（`pub(crate)`），绝不向 webview 或日志泄露明文 token。
+    pub(crate) async fn running_connection_info_with_binding(
+        &self,
+    ) -> Option<(u16, String, LocalMcpBinding)> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .map(|server| (server.port, server.state.token.clone(), server.binding()))
+    }
+
+    /// 供同进程官方 ACP 会话读取当前运行中的本地回环端口、Bearer token 与授予权限域。
+    /// 仅限 Rust crate 内部使用（`pub(crate)`），绝不向 webview 泄露明文 token。
+    #[allow(dead_code)]
+    pub(crate) fn running_connection_info_with_scope(
+        &self,
+    ) -> Option<(u16, String, session::SessionScope)> {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|server| {
+            (
+                server.port,
+                server.state.token.clone(),
+                server.state.granted_scope,
+            )
+        })
+    }
+
+    /// 供同进程官方 ACP 会话读取当前运行中的本地回环端口与 Bearer token。
+    /// 仅限 Rust crate 内部使用（`pub(crate)`），绝不向 webview 泄露明文 token。
+    #[allow(dead_code)]
+    pub(crate) fn running_connection_info(&self) -> Option<(u16, String)> {
+        self.running_connection_info_with_scope()
+            .map(|(port, token, _scope)| (port, token))
+    }
+
+    /// 当前会话快照（未运行则为空）。
+    pub fn sessions(&self) -> Vec<session::SessionInfo> {
+        match self.inner.lock() {
+            Ok(g) => g.as_ref().map(|s| s.sessions()).unwrap_or_default(),
+            Err(poisoned) => poisoned
+                .into_inner()
+                .as_ref()
+                .map(|s| s.sessions())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// 在运行中服务端的状态上执行一段闭包；未运行返回 `None`。
+    ///
+    /// 给 `mcp_session_grant_full` / `revoke_full` 用：它们要改的是会话表本体，
+    /// 而不是快照。
+    pub(super) fn with_state<R>(&self, f: impl FnOnce(&ServerState) -> R) -> Option<R> {
+        let guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.as_ref().map(|running| f(&running.state))
+    }
+
+    pub(super) fn replace(&self, next: Option<RunningServer>) {
+        let mut guard = match self.inner.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        if let Some(previous) = guard.take() {
+            previous.stop();
+        }
+        *guard = next.map(|mut server| {
+            server.generation = self
+                .generation
+                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
+                + 1;
+            server
+        });
+    }
+
+    /// 停止运行中的服务端并释放监听端口（进程退出清理用）。
+    pub fn stop(&self) {
+        self.replace(None);
+    }
+}
+
+/// 服务端状态快照（供设置页展示）。
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct McpServerStatus {
+    pub running: bool,
+    pub port: Option<u16>,
+    pub tool_count: usize,
+    pub tools: Vec<&'static str>,
+    /// 当前授予外部 Agent 的权限域（未运行时给出「将会授予」的值，便于界面回显）。
+    pub scope: session::SessionScope,
+    /// 已连接会话（未运行时为空）。
+    pub sessions: Vec<session::SessionInfo>,
+    /// 连接地址（未运行时仍给出，供用户提前配置客户端）。
+    pub endpoint: String,
+}
+
+/// 非明文 Bearer Token 脱敏状态（P0-7：绝不向 WebView 返回完整明文 token）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct McpTokenStatus {
+    pub configured: bool,
+    pub prefix: String,
+    pub masked_preview: String,
+    pub fingerprint: String,
+    pub length: usize,
+}
+
+/// 服务端直写 Antigravity `mcp_config.json` 的结果摘要（不含明文 token）。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityMcpConfigWriteResult {
+    pub config_path: String,
+    pub server_name: String,
+    pub endpoint: String,
+    pub profile: String,
+    pub token_status: McpTokenStatus,
+}
+
+/// 从可选 Bearer Token 构建非明文脱敏状态；短于 8 字符时隐藏前缀以防完整泄露。
+pub fn build_token_status(token: Option<&str>) -> McpTokenStatus {
+    let trimmed = token.map(str::trim).filter(|t| !t.is_empty());
+    let Some(tok) = trimmed else {
+        return McpTokenStatus {
+            configured: false,
+            prefix: String::new(),
+            masked_preview: String::new(),
+            fingerprint: String::new(),
+            length: 0,
+        };
+    };
+    let len = tok.chars().count();
+    let prefix: String = if len >= 8 {
+        tok.chars().take(4).collect()
+    } else {
+        String::new()
+    };
+    let masked_preview = if prefix.is_empty() {
+        "••••••••".to_string()
+    } else {
+        format!("{prefix}••••••••")
+    };
+    let full_hash = writes::sha256_hex(tok.as_bytes());
+    let fingerprint: String = full_hash.chars().take(8).collect();
+    McpTokenStatus {
+        configured: true,
+        prefix,
+        masked_preview,
+        fingerprint,
+        length: len,
+    }
+}
+
+/// 同步读取 OS Vault 中 MCP Bearer Token 的非明文脱敏状态。
+pub fn token_status_sync() -> Result<McpTokenStatus, String> {
+    let existing = auth::read_token_locked()?;
+    Ok(build_token_status(existing.as_deref()))
+}
+
+pub(super) async fn write_antigravity_config_with_handle<F>(
+    handle: &McpServerHandle,
+    profile: Option<String>,
+    writer: F,
+) -> Result<AntigravityMcpConfigWriteResult, String>
+where
+    F: FnOnce(u16, session::ToolProfile) -> Result<AntigravityMcpConfigWriteResult, String>
+        + Send
+        + 'static,
+{
+    let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        None => session::ToolProfile::WriterSub,
+        Some(raw) => session::ToolProfile::parse(raw)
+            .ok_or_else(|| format!("Unknown MCP tool profile: {raw}"))?,
+    };
+    let _lifecycle = handle.lifecycle.lock().await;
+    let port = handle.port().unwrap_or(DEFAULT_PORT);
+    tauri::async_runtime::spawn_blocking(move || writer(port, parsed_profile))
+        .await
+        .map_err(|e| format!("mcp_server_write_antigravity_config blocking task join error: {e}"))?
+}

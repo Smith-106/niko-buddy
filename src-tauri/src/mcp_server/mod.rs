@@ -29,17 +29,36 @@ pub mod state_bridge;
 pub mod tools;
 pub mod trusted_workspaces;
 pub mod writes;
+mod handle;
+mod http_guards;
 
 pub use antigravity_config::{sync_existing_mcp_config_token, write_antigravity_mcp_config_to_path};
 pub use session::ToolProfile;
+pub use handle::{
+    build_token_status, token_status_sync, AntigravityMcpConfigWriteResult, McpServerHandle,
+    McpServerStatus, McpTokenStatus,
+};
+use handle::write_antigravity_config_with_handle;
+pub use http_guards::{
+    AUTH_FAIL_BACKOFF_THRESHOLD, AUTH_FAIL_BASE_BACKOFF_SECS, AUTH_FAIL_MAX_BACKOFF_SECS,
+    RATE_LIMIT_MAX_REQUESTS, RATE_LIMIT_WINDOW_SECS,
+};
+#[cfg(test)]
+use http_guards::is_allowed_host;
+use http_guards::{
+    resolve_requested_profile, sanitize_client_info_field, verify_mcp_http_guards, RateLimiter,
+    MAX_CLIENT_INFO_NAME_CHARS, MAX_CLIENT_INFO_VERSION_CHARS,
+};
 
-use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+#[cfg(test)]
+use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, RawQuery, State};
-use axum::http::{HeaderMap, HeaderValue, StatusCode};
+use axum::http::{HeaderMap, StatusCode};
+#[cfg(test)]
+use axum::http::HeaderValue;
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::Router;
@@ -59,90 +78,6 @@ pub const DEFAULT_PORT: u16 = 45871;
 /// 单次 HTTP 请求体硬上限（4 MiB）。
 pub const MAX_BODY_BYTES: usize = 4 * 1024 * 1024;
 
-/// 滑动窗口限流时长（秒）与窗口内最大请求数。
-pub const RATE_LIMIT_WINDOW_SECS: u64 = 60;
-pub const RATE_LIMIT_MAX_REQUESTS: usize = 300;
-
-/// 鉴权连续失败触发退避的阈值与退避时长区间（秒）。
-pub const AUTH_FAIL_BACKOFF_THRESHOLD: u32 = 5;
-pub const AUTH_FAIL_BASE_BACKOFF_SECS: u64 = 2;
-pub const AUTH_FAIL_MAX_BACKOFF_SECS: u64 = 60;
-
-/// T5 叶子限流器：滑动窗口限流 + 鉴权失败指数退避（锁绝不跨 `.await` 持有）。
-struct RateLimiter {
-    window: Duration,
-    max_requests: usize,
-    timestamps: VecDeque<Instant>,
-    consecutive_auth_failures: u32,
-    auth_blocked_until: Option<Instant>,
-}
-
-impl RateLimiter {
-    fn new(window: Duration, max_requests: usize) -> Self {
-        Self {
-            window,
-            max_requests,
-            timestamps: VecDeque::new(),
-            consecutive_auth_failures: 0,
-            auth_blocked_until: None,
-        }
-    }
-
-    fn default_policy() -> Self {
-        Self::new(
-            Duration::from_secs(RATE_LIMIT_WINDOW_SECS),
-            RATE_LIMIT_MAX_REQUESTS,
-        )
-    }
-
-    fn check_and_record_request(&mut self, now: Instant) -> Result<(), u64> {
-        if let Some(until) = self.auth_blocked_until {
-            if now < until {
-                return Err(until.saturating_duration_since(now).as_secs().max(1));
-            }
-            self.auth_blocked_until = None;
-        }
-        while let Some(&front) = self.timestamps.front() {
-            if now.saturating_duration_since(front) >= self.window {
-                self.timestamps.pop_front();
-            } else {
-                break;
-            }
-        }
-        if self.timestamps.len() >= self.max_requests {
-            let retry = self
-                .timestamps
-                .front()
-                .map(|oldest| {
-                    self.window
-                        .saturating_sub(now.saturating_duration_since(*oldest))
-                        .as_secs()
-                        .max(1)
-                })
-                .unwrap_or(1);
-            return Err(retry);
-        }
-        self.timestamps.push_back(now);
-        Ok(())
-    }
-
-    fn record_auth_failure(&mut self, now: Instant) -> Option<u64> {
-        self.consecutive_auth_failures = self.consecutive_auth_failures.saturating_add(1);
-        if self.consecutive_auth_failures >= AUTH_FAIL_BACKOFF_THRESHOLD {
-            let shift = (self.consecutive_auth_failures - AUTH_FAIL_BACKOFF_THRESHOLD).min(5);
-            let backoff_secs =
-                (AUTH_FAIL_BASE_BACKOFF_SECS << shift).min(AUTH_FAIL_MAX_BACKOFF_SECS);
-            self.auth_blocked_until = Some(now + Duration::from_secs(backoff_secs));
-            return Some(backoff_secs);
-        }
-        None
-    }
-
-    fn record_auth_success(&mut self) {
-        self.consecutive_auth_failures = 0;
-        self.auth_blocked_until = None;
-    }
-}
 
 /// 服务端运行态。
 pub struct ServerState {
@@ -367,264 +302,108 @@ async fn handle_tools_call(
     }
 }
 
-fn parse_strict_port(port_str: &str) -> Option<u16> {
-    if port_str.is_empty() || !port_str.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    port_str.parse::<u16>().ok()
+
+enum McpSessionOutcome {
+    Ready {
+        issued_session_id: Option<String>,
+        active_session_id: Option<String>,
+        caller_scope: session::SessionScope,
+        caller_profile: session::ToolProfile,
+    },
+    Reject(Response),
 }
 
-/// 解析回环 authority（`127.0.0.1` / `localhost` / `[::1]`，可选 `:port`）。
-fn parse_loopback_authority(raw: &str) -> Option<Option<u16>> {
-    if raw.is_empty() || raw.chars().any(|c| c.is_control() || c.is_whitespace()) {
-        return None;
-    }
-    if raw.starts_with('[') {
-        let end = raw.find(']')?;
-        if &raw[..=end] != "[::1]" {
-            return None;
-        }
-        let rest = &raw[end + 1..];
-        if rest.is_empty() {
-            return Some(None);
-        }
-        let port_str = rest.strip_prefix(':')?;
-        return Some(Some(parse_strict_port(port_str)?));
-    }
-    let (host, port) = match raw.split_once(':') {
-        Some((h, p)) => (h, Some(parse_strict_port(p)?)),
-        None => (raw, None),
-    };
-    if host == "127.0.0.1" || host.eq_ignore_ascii_case("localhost") {
-        Some(port)
-    } else {
-        None
-    }
-}
-
-/// 校验 `Host` 头防 DNS Rebinding：须为回环地址且端口匹配（`expected_port == 0` 许任意合法 `u16`）。
-fn is_allowed_host(headers: &HeaderMap, expected_port: u16) -> bool {
-    let mut all = headers.get_all(axum::http::header::HOST).iter();
-    let Some(first) = all.next() else {
-        return false;
-    };
-    if all.next().is_some() {
-        return false;
-    }
-    let Ok(host) = first.to_str() else {
-        return false;
-    };
-    let Some(port_opt) = parse_loopback_authority(host) else {
-        return false;
-    };
-    match port_opt {
-        None => true,
-        Some(port) => expected_port == 0 || port == expected_port,
-    }
-}
-
-/// 校验 `Origin` 头防跨站 CSRF：缺失放行（非浏览器客户端），存在时仅允许回环与 Tauri WebView 源。
-fn is_allowed_origin(headers: &HeaderMap) -> bool {
-    let mut all = headers.get_all(axum::http::header::ORIGIN).iter();
-    let Some(first) = all.next() else {
-        return true;
-    };
-    if all.next().is_some() {
-        return false;
-    }
-    let Ok(origin) = first.to_str() else {
-        return false;
-    };
-    let Some((scheme, authority)) = origin.split_once("://") else {
-        return false;
-    };
-    if authority.is_empty()
-        || authority
-            .chars()
-            .any(|c| matches!(c, '/' | '?' | '#' | '@') || c.is_control() || c.is_whitespace())
-    {
-        return false;
-    }
-    if scheme.eq_ignore_ascii_case("tauri") {
-        return authority.eq_ignore_ascii_case("localhost");
-    }
-    if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") {
-        if authority.eq_ignore_ascii_case("tauri.localhost") {
-            return true;
-        }
-        return parse_loopback_authority(authority).is_some();
-    }
-    false
-}
-
-fn rate_limited_response(error: &str, retry_after_secs: u64) -> Response {
-    let mut resp = (
-        StatusCode::TOO_MANY_REQUESTS,
-        axum::Json(json!({
-            "error": error,
-            "retryAfterSeconds": retry_after_secs,
-        })),
-    )
-        .into_response();
-    if let Ok(val) = HeaderValue::from_str(&retry_after_secs.to_string()) {
-        resp.headers_mut()
-            .insert(axum::http::header::RETRY_AFTER, val);
-    }
-    resp
-}
-
-/// 共享 HTTP 安全与鉴权闸门（`POST /mcp` 与 `DELETE /mcp` 同源复用，零绕过）：
-/// 依次校验 Host（DNS Rebinding）、Origin（CSRF）、限流/退避与 Bearer Token。
-fn verify_mcp_http_guards(state: &ServerState, headers: &HeaderMap) -> Option<Response> {
-    if !is_allowed_host(headers, state.port) {
-        return Some(
-            (
-                StatusCode::FORBIDDEN,
-                axum::Json(json!({ "error": "forbidden host header" })),
-            )
-                .into_response(),
-        );
-    }
-    if !is_allowed_origin(headers) {
-        return Some(
-            (
-                StatusCode::FORBIDDEN,
-                axum::Json(json!({ "error": "forbidden origin header" })),
-            )
-                .into_response(),
-        );
-    }
-
-    let now = Instant::now();
-    {
-        let mut limiter = state.rate_limiter.lock().unwrap_or_else(|e| e.into_inner());
-        if let Err(retry_after) = limiter.check_and_record_request(now) {
-            return Some(rate_limited_response("rate limit exceeded", retry_after));
-        }
-    }
-
-    let auth_header = headers
-        .get(axum::http::header::AUTHORIZATION)
-        .and_then(|v| v.to_str().ok());
-    if state.revoked.load(std::sync::atomic::Ordering::Acquire) {
-        return Some(
-            (
-                StatusCode::UNAUTHORIZED,
-                axum::Json(json!({ "error": "missing or invalid bearer token" })),
-            )
-                .into_response(),
-        );
-    }
-    if !auth::verify_authorization(auth_header, &state.token) {
-        let backoff = {
-            let mut limiter = state.rate_limiter.lock().unwrap_or_else(|e| e.into_inner());
-            limiter.record_auth_failure(now)
-        };
-        if let Some(retry_after) = backoff {
-            return Some(rate_limited_response(
-                "too many authentication failures",
-                retry_after,
-            ));
-        }
-        return Some(
-            (
-                StatusCode::UNAUTHORIZED,
-                axum::Json(json!({ "error": "missing or invalid bearer token" })),
-            )
-                .into_response(),
-        );
-    }
-    {
-        let mut limiter = state.rate_limiter.lock().unwrap_or_else(|e| e.into_inner());
-        limiter.record_auth_success();
-    }
-    None
-}
-
-const MAX_CLIENT_INFO_NAME_CHARS: usize = 128;
-const MAX_CLIENT_INFO_VERSION_CHARS: usize = 64;
-
-/// 清洗 `initialize` 的 `params.clientInfo.{name, version}`：剥离控制字符并按字符数截断（UTF-8 安全）。
-fn sanitize_client_info_field(raw: Option<&str>, max_chars: usize) -> Option<String> {
-    let value = raw?;
-    let cleaned: String = value
-        .chars()
-        .filter(|c| !c.is_control())
-        .skip_while(|c| c.is_whitespace())
-        .take(max_chars)
-        .collect();
-    let trimmed = cleaned.trim_end();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
-}
-
-/// 解析并严格校验请求携带的 MCP `ToolProfile`（来自 `?profile=` 查询参数与 `X-Niko-Profile` 头）。
-///
-/// 全部异常场景均 fail-closed 返回 `Err`（由 `handle_mcp` 映射为 HTTP `400 Bad Request`）：
-/// - 空值或未知 profile（如 `?profile`、`?profile=`、`?profile=admin`、`X-Niko-Profile: invalid`）；
-/// - 重复 `?profile` 查询参数或重复 `X-Niko-Profile` 请求头；
-/// - `X-Niko-Profile` 含非 ASCII/无效编码；
-/// - query 与 header 同时存在但值冲突。
-fn resolve_requested_profile(
-    raw_query: Option<&str>,
+/// 解析 MCP 请求的会话上下文（`initialize` 新建并冻结 profile；其余请求按 `Mcp-Session-Id` 校验）。
+fn resolve_mcp_session_context(
+    state: &ServerState,
     headers: &HeaderMap,
-) -> Result<Option<session::ToolProfile>, String> {
-    let mut query_profile: Option<session::ToolProfile> = None;
-    if let Some(query) = raw_query {
-        for segment in query.split('&') {
-            if segment.is_empty() {
-                continue;
-            }
-            let (key, val_opt) = match segment.split_once('=') {
-                Some((k, v)) => (k, Some(v)),
-                None => (segment, None),
-            };
-            if key == "profile" {
-                if query_profile.is_some() {
-                    return Err("duplicate `profile` query parameter".to_string());
-                }
-                let raw_val = val_opt.unwrap_or("");
-                let parsed = session::ToolProfile::parse(raw_val).ok_or_else(|| {
-                    format!(
-                        "invalid MCP tool profile in query: `{raw_val}` (expected writer-sub | reviewer | architect | full-legacy)"
-                    )
-                })?;
-                query_profile = Some(parsed);
-            }
+    req: &JsonRpcRequest,
+    requested_profile: Option<session::ToolProfile>,
+) -> McpSessionOutcome {
+    if req.method == "initialize" {
+        let client_info = req.params.as_ref().and_then(|p| p.get("clientInfo"));
+        let client_name = sanitize_client_info_field(
+            client_info
+                .and_then(|ci| ci.get("name"))
+                .and_then(|v| v.as_str()),
+            MAX_CLIENT_INFO_NAME_CHARS,
+        );
+        let client_version = sanitize_client_info_field(
+            client_info
+                .and_then(|ci| ci.get("version"))
+                .and_then(|v| v.as_str()),
+            MAX_CLIENT_INFO_VERSION_CHARS,
+        );
+        let frozen_profile = requested_profile.unwrap_or(session::ToolProfile::WriterSub);
+        let new_session_id = state.sessions.create_with_client_and_profile(
+            state.granted_scope,
+            client_name,
+            client_version,
+            frozen_profile,
+        );
+        McpSessionOutcome::Ready {
+            issued_session_id: Some(new_session_id.clone()),
+            active_session_id: Some(new_session_id),
+            caller_scope: state.granted_scope,
+            caller_profile: frozen_profile,
         }
-    }
-
-    let mut header_values = headers.get_all("x-niko-profile").iter();
-    let header_profile = match header_values.next() {
-        None => None,
-        Some(first) => {
-            if header_values.next().is_some() {
-                return Err("duplicate `X-Niko-Profile` header".to_string());
-            }
-            let raw_val = first
-                .to_str()
-                .map_err(|_| "invalid `X-Niko-Profile` header encoding".to_string())?;
-            let parsed = session::ToolProfile::parse(raw_val).ok_or_else(|| {
-                format!(
-                    "invalid MCP tool profile in `X-Niko-Profile` header: `{raw_val}` (expected writer-sub | reviewer | architect | full-legacy)"
+    } else {
+        let raw_sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
+        let id = match raw_sid.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(id) => id,
+            None => {
+                return McpSessionOutcome::Reject((
+                    StatusCode::UNAUTHORIZED,
+                    axum::Json(json!({
+                        "error": "missing Mcp-Session-Id header; call initialize first"
+                    })),
                 )
-            })?;
-            Some(parsed)
+                    .into_response());
+            }
+        };
+        // 先驱逐过期会话，避免陈旧冻结 profile 被命中；且把 `touch(id)` 放在
+        // profile 校验通过之后，防止被 400 拒绝的提权尝试刷新活跃时间或计数。
+        state.sessions.evict_expired();
+        let Some(frozen) = state.sessions.profile_of(id) else {
+            return McpSessionOutcome::Reject((
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({
+                    "error": "unknown or expired Mcp-Session-Id; call initialize again"
+                })),
+            )
+                .into_response());
+        };
+        if let Some(req_prof) = requested_profile {
+            if req_prof != frozen {
+                return McpSessionOutcome::Reject((
+                    StatusCode::BAD_REQUEST,
+                    axum::Json(json!({
+                        "error": format!(
+                            "MCP tool profile is frozen for this session: requested `{}` does not match session profile `{}`",
+                            req_prof.as_str(),
+                            frozen.as_str()
+                        )
+                    })),
+                )
+                    .into_response());
+            }
         }
-    };
-
-    match (query_profile, header_profile) {
-        (Some(q), Some(h)) if q != h => Err(format!(
-            "conflicting MCP tool profile: query `{}` vs header `{}`",
-            q.as_str(),
-            h.as_str()
-        )),
-        (Some(q), _) => Ok(Some(q)),
-        (None, Some(h)) => Ok(Some(h)),
-        (None, None) => Ok(None),
+        state.sessions.touch(id);
+        let Some(scope) = state.sessions.effective_scope(id) else {
+            return McpSessionOutcome::Reject((
+                StatusCode::NOT_FOUND,
+                axum::Json(json!({
+                    "error": "unknown or expired Mcp-Session-Id; call initialize again"
+                })),
+            )
+                .into_response());
+        };
+        McpSessionOutcome::Ready {
+            issued_session_id: None,
+            active_session_id: Some(id.to_string()),
+            caller_scope: scope,
+            caller_profile: frozen,
+        }
     }
 }
 
@@ -685,88 +464,21 @@ async fn handle_mcp(
     // 其余请求必须携带有效 `Mcp-Session-Id` 头（SEC-1 fail-closed）：
     // - 缺失 / 空白 / 非 UTF-8 一律 401 Unauthorized；
     // - 未知 / 已过期 / 已吊销一律 404 Not Found（严禁降级到 Read 或隐式建会话）。
-    let (issued_session_id, active_session_id, caller_scope, caller_profile) = if req.method
-        == "initialize"
-    {
-        let client_info = req.params.as_ref().and_then(|p| p.get("clientInfo"));
-        let client_name = sanitize_client_info_field(
-            client_info
-                .and_then(|ci| ci.get("name"))
-                .and_then(|v| v.as_str()),
-            MAX_CLIENT_INFO_NAME_CHARS,
-        );
-        let client_version = sanitize_client_info_field(
-            client_info
-                .and_then(|ci| ci.get("version"))
-                .and_then(|v| v.as_str()),
-            MAX_CLIENT_INFO_VERSION_CHARS,
-        );
-        let frozen_profile = requested_profile.unwrap_or(session::ToolProfile::WriterSub);
-        let new_session_id = state.sessions.create_with_client_and_profile(
-            state.granted_scope,
-            client_name,
-            client_version,
-            frozen_profile,
-        );
-        (
-            Some(new_session_id.clone()),
-            Some(new_session_id),
-            state.granted_scope,
-            frozen_profile,
-        )
-    } else {
-        let raw_sid = headers.get("mcp-session-id").and_then(|v| v.to_str().ok());
-        let id = match raw_sid.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(id) => id,
-            None => {
-                return (
-                    StatusCode::UNAUTHORIZED,
-                    axum::Json(json!({
-                        "error": "missing Mcp-Session-Id header; call initialize first"
-                    })),
-                )
-                    .into_response();
-            }
+    let (issued_session_id, active_session_id, caller_scope, caller_profile) =
+        match resolve_mcp_session_context(&state, &headers, &req, requested_profile) {
+            McpSessionOutcome::Ready {
+                issued_session_id,
+                active_session_id,
+                caller_scope,
+                caller_profile,
+            } => (
+                issued_session_id,
+                active_session_id,
+                caller_scope,
+                caller_profile,
+            ),
+            McpSessionOutcome::Reject(resp) => return resp,
         };
-        // 先驱逐过期会话，避免陈旧冻结 profile 被命中；且把 `touch(id)` 放在
-        // profile 校验通过之后，防止被 400 拒绝的提权尝试刷新活跃时间或计数。
-        state.sessions.evict_expired();
-        let Some(frozen) = state.sessions.profile_of(id) else {
-            return (
-                StatusCode::NOT_FOUND,
-                axum::Json(json!({
-                    "error": "unknown or expired Mcp-Session-Id; call initialize again"
-                })),
-            )
-                .into_response();
-        };
-        if let Some(req_prof) = requested_profile {
-            if req_prof != frozen {
-                return (
-                    StatusCode::BAD_REQUEST,
-                    axum::Json(json!({
-                        "error": format!(
-                            "MCP tool profile is frozen for this session: requested `{}` does not match session profile `{}`",
-                            req_prof.as_str(),
-                            frozen.as_str()
-                        )
-                    })),
-                )
-                    .into_response();
-            }
-        }
-        state.sessions.touch(id);
-        let Some(scope) = state.sessions.effective_scope(id) else {
-            return (
-                StatusCode::NOT_FOUND,
-                axum::Json(json!({
-                    "error": "unknown or expired Mcp-Session-Id; call initialize again"
-                })),
-            )
-                .into_response();
-        };
-        (None, Some(id.to_string()), scope, frozen)
-    };
 
     let mut resp = match dispatch_as_with_session(
         &state,
@@ -967,135 +679,6 @@ pub fn internal_error(message: impl Into<String>) -> ToolError {
 
 // ── 生命周期托管与 Tauri 命令 ───────────────────────────────────────────────
 
-/// 托管的服务端句柄。
-///
-/// **默认不启动**：开启外部控制是用户的显式动作，不是应用启动时的默认行为
-/// （沿用仓库既有「最小攻击面」取向）。设置页的「外部控制」开关调
-/// [`mcp_server_start`] / [`mcp_server_stop`]。
-#[derive(Default)]
-pub struct McpServerHandle {
-    inner: std::sync::Mutex<Option<RunningServer>>,
-    lifecycle: tokio::sync::Mutex<()>,
-    generation: std::sync::atomic::AtomicU64,
-}
-
-impl McpServerHandle {
-    /// 当前监听端口（未运行为 `None`）。
-    pub fn port(&self) -> Option<u16> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().map(|s| s.port)
-    }
-
-    /// 当前授予的权限域（未运行为 `None`）。
-    pub fn scope(&self) -> Option<session::SessionScope> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().map(|s| s.state.granted_scope)
-    }
-
-    /// 返回当前运行实例的脱敏绑定指纹（端口、scope、token SHA-256 摘要、单调代数）。
-    /// 绝不暴露明文 Bearer token。
-    pub async fn running_binding_fingerprint(&self) -> Option<LocalMcpBinding> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().map(RunningServer::binding)
-    }
-
-    /// 供同进程官方 ACP 会话（`antigravity_acp_new_session`）读取当前运行中的本地回环端口、
-    /// Bearer token 与脱敏绑定指纹。仅限 Rust crate 内部使用（`pub(crate)`），绝不向 webview 或日志泄露明文 token。
-    pub(crate) async fn running_connection_info_with_binding(
-        &self,
-    ) -> Option<(u16, String, LocalMcpBinding)> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard
-            .as_ref()
-            .map(|server| (server.port, server.state.token.clone(), server.binding()))
-    }
-
-    /// 供同进程官方 ACP 会话读取当前运行中的本地回环端口、Bearer token 与授予权限域。
-    /// 仅限 Rust crate 内部使用（`pub(crate)`），绝不向 webview 泄露明文 token。
-    #[allow(dead_code)]
-    pub(crate) fn running_connection_info_with_scope(
-        &self,
-    ) -> Option<(u16, String, session::SessionScope)> {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().map(|server| {
-            (
-                server.port,
-                server.state.token.clone(),
-                server.state.granted_scope,
-            )
-        })
-    }
-
-    /// 供同进程官方 ACP 会话读取当前运行中的本地回环端口与 Bearer token。
-    /// 仅限 Rust crate 内部使用（`pub(crate)`），绝不向 webview 泄露明文 token。
-    #[allow(dead_code)]
-    pub(crate) fn running_connection_info(&self) -> Option<(u16, String)> {
-        self.running_connection_info_with_scope()
-            .map(|(port, token, _scope)| (port, token))
-    }
-
-    /// 当前会话快照（未运行则为空）。
-    pub fn sessions(&self) -> Vec<session::SessionInfo> {
-        match self.inner.lock() {
-            Ok(g) => g.as_ref().map(|s| s.sessions()).unwrap_or_default(),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .as_ref()
-                .map(|s| s.sessions())
-                .unwrap_or_default(),
-        }
-    }
-
-    /// 在运行中服务端的状态上执行一段闭包；未运行返回 `None`。
-    ///
-    /// 给 `mcp_session_grant_full` / `revoke_full` 用：它们要改的是会话表本体，
-    /// 而不是快照。
-    fn with_state<R>(&self, f: impl FnOnce(&ServerState) -> R) -> Option<R> {
-        let guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        guard.as_ref().map(|running| f(&running.state))
-    }
-
-    fn replace(&self, next: Option<RunningServer>) {
-        let mut guard = match self.inner.lock() {
-            Ok(g) => g,
-            Err(poisoned) => poisoned.into_inner(),
-        };
-        if let Some(previous) = guard.take() {
-            previous.stop();
-        }
-        *guard = next.map(|mut server| {
-            server.generation = self
-                .generation
-                .fetch_add(1, std::sync::atomic::Ordering::AcqRel)
-                + 1;
-            server
-        });
-    }
-
-    /// 停止运行中的服务端并释放监听端口（进程退出清理用）。
-    pub fn stop(&self) {
-        self.replace(None);
-    }
-}
-
-/// 服务端状态快照（供设置页展示）。
-#[derive(Debug, Clone, serde::Serialize)]
-pub struct McpServerStatus {
-    pub running: bool,
-    pub port: Option<u16>,
-    pub tool_count: usize,
-    pub tools: Vec<&'static str>,
-    /// 当前授予外部 Agent 的权限域（未运行时给出「将会授予」的值，便于界面回显）。
-    pub scope: session::SessionScope,
-    /// 已连接会话（未运行时为空）。
-    pub sessions: Vec<session::SessionInfo>,
-    /// 连接地址（未运行时仍给出，供用户提前配置客户端）。
-    pub endpoint: String,
-}
-
 /// 启动对外控制面。已在运行时幂等返回当前端口。
 #[tauri::command]
 pub async fn mcp_server_start(
@@ -1270,67 +853,6 @@ pub async fn mcp_server_status(
     })
 }
 
-/// 非明文 Bearer Token 脱敏状态（P0-7：绝不向 WebView 返回完整明文 token）。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct McpTokenStatus {
-    pub configured: bool,
-    pub prefix: String,
-    pub masked_preview: String,
-    pub fingerprint: String,
-    pub length: usize,
-}
-
-/// 服务端直写 Antigravity `mcp_config.json` 的结果摘要（不含明文 token）。
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct AntigravityMcpConfigWriteResult {
-    pub config_path: String,
-    pub server_name: String,
-    pub endpoint: String,
-    pub profile: String,
-    pub token_status: McpTokenStatus,
-}
-
-/// 从可选 Bearer Token 构建非明文脱敏状态；短于 8 字符时隐藏前缀以防完整泄露。
-pub fn build_token_status(token: Option<&str>) -> McpTokenStatus {
-    let trimmed = token.map(str::trim).filter(|t| !t.is_empty());
-    let Some(tok) = trimmed else {
-        return McpTokenStatus {
-            configured: false,
-            prefix: String::new(),
-            masked_preview: String::new(),
-            fingerprint: String::new(),
-            length: 0,
-        };
-    };
-    let len = tok.chars().count();
-    let prefix: String = if len >= 8 {
-        tok.chars().take(4).collect()
-    } else {
-        String::new()
-    };
-    let masked_preview = if prefix.is_empty() {
-        "••••••••".to_string()
-    } else {
-        format!("{prefix}••••••••")
-    };
-    let full_hash = writes::sha256_hex(tok.as_bytes());
-    let fingerprint: String = full_hash.chars().take(8).collect();
-    McpTokenStatus {
-        configured: true,
-        prefix,
-        masked_preview,
-        fingerprint,
-        length: len,
-    }
-}
-
-/// 同步读取 OS Vault 中 MCP Bearer Token 的非明文脱敏状态。
-pub fn token_status_sync() -> Result<McpTokenStatus, String> {
-    let existing = auth::read_token_locked()?;
-    Ok(build_token_status(existing.as_deref()))
-}
 
 /// 查询当前 Bearer Token 脱敏状态（仅返回配置态、前缀/掩码与短指纹，绝不返回明文）。
 #[tauri::command]
@@ -1340,28 +862,6 @@ pub async fn mcp_server_token_status() -> Result<McpTokenStatus, String> {
     })
     .await
     .map_err(|e| format!("mcp_server_token_status blocking task join error: {e}"))?
-}
-
-async fn write_antigravity_config_with_handle<F>(
-    handle: &McpServerHandle,
-    profile: Option<String>,
-    writer: F,
-) -> Result<AntigravityMcpConfigWriteResult, String>
-where
-    F: FnOnce(u16, session::ToolProfile) -> Result<AntigravityMcpConfigWriteResult, String>
-        + Send
-        + 'static,
-{
-    let parsed_profile = match profile.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-        None => session::ToolProfile::WriterSub,
-        Some(raw) => session::ToolProfile::parse(raw)
-            .ok_or_else(|| format!("Unknown MCP tool profile: {raw}"))?,
-    };
-    let _lifecycle = handle.lifecycle.lock().await;
-    let port = handle.port().unwrap_or(DEFAULT_PORT);
-    tauri::async_runtime::spawn_blocking(move || writer(port, parsed_profile))
-        .await
-        .map_err(|e| format!("mcp_server_write_antigravity_config blocking task join error: {e}"))?
 }
 
 /// 由后端从凭据库读取 Bearer Token 并直接写入 `~/.gemini/config/mcp_config.json`（不经 WebView）。
