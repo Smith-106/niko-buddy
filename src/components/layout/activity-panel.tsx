@@ -26,10 +26,10 @@ import { requestConfirm } from "@/lib/confirm-dialog"
 const FS_PAGE_SIZE = 50
 
 /** ③-5：watcher 启动错误含 Permission denied/Access denied/EACCES 时映射「目录无权限」文案。 */
-function mapFileSyncError(raw: string | null | undefined): string {
+function mapFileSyncError(raw: string | null | undefined, t: (key: string) => string): string {
   /* v8 ignore next -- 台账 activity-panel.tsx L29：两处调用点都带前置守卫（L269 `{fileSyncError && ...}`、L463 `task.status === "failed" && task.error && ...`），raw 恒非空 */
   if (!raw) return ""
-  if (/Permission denied|Access denied|EACCES/i.test(raw)) return "目录无权限，无法监视该目录"
+  if (/Permission denied|Access denied|EACCES/i.test(raw)) return t("activity.dirPermissionDenied")
   return raw
 }
 
@@ -51,29 +51,16 @@ const FILE_TYPE_LABEL_KEYS: Record<string, string> = {
   comparisons: "activity.fileType.comparisons",
 }
 
-// 中文兜底（键已入 zh/en 双语语料，兜底防回退；镜像 FileSyncRow FILE_CHANGE_KIND_DEFAULT 模式）。
-const FILE_TYPE_FALLBACK: Record<string, string> = {
-  sources: "来源",
-  entities: "实体",
-  concepts: "概念",
-  queries: "查询",
-  synthesis: "综合",
-  comparisons: "对比",
-  index: "索引",
-  log: "日志",
-  file: "文件",
-}
-
-function getFileTypeInfo(path: string): { icon: typeof FileText; labelKey: string; fallback: string } {
+function getFileTypeInfo(path: string): { icon: typeof FileText; labelKey: string } {
   for (const [dir, icon] of Object.entries(FILE_TYPE_ICONS)) {
     if (path.includes(`/${dir}/`) || path.startsWith(`wiki/${dir}/`)) {
       /* v8 ignore next */
-      return { icon, labelKey: FILE_TYPE_LABEL_KEYS[dir] ?? dir, fallback: FILE_TYPE_FALLBACK[dir] ?? dir }
+      return { icon, labelKey: FILE_TYPE_LABEL_KEYS[dir] ?? dir }
     }
   }
-  if (path.includes("index.md")) return { icon: Layout, labelKey: "activity.fileType.index", fallback: "索引" }
-  if (path.includes("log.md")) return { icon: FileText, labelKey: "activity.fileType.log", fallback: "日志" }
-  return { icon: FileText, labelKey: "activity.fileType.file", fallback: "文件" }
+  if (path.includes("index.md")) return { icon: Layout, labelKey: "activity.fileType.index" }
+  if (path.includes("log.md")) return { icon: FileText, labelKey: "activity.fileType.log" }
+  return { icon: FileText, labelKey: "activity.fileType.file" }
 }
 
 export function ActivityPanel() {
@@ -229,7 +216,7 @@ export function ActivityPanel() {
       </button>
 
       {expanded && (
-        <div id={panelId} role="region" aria-label={t("activity.fileSync", { defaultValue: "活动" })} className="max-h-64 overflow-y-auto border-t">
+        <div id={panelId} role="region" aria-label={t("activity.fileSync")} className="max-h-64 overflow-y-auto border-t">
           {hasFileSync && (
             <div className="border-b border-border/50 px-3 py-1.5">
               <div className="mb-1 flex items-center justify-between gap-2 text-xs text-muted-foreground">
@@ -248,31 +235,31 @@ export function ActivityPanel() {
                   value={fsKindFilter}
                   onChange={(e) => { setFsKindFilter(e.target.value as FileChangeKind | "all"); setFsPage(0) }}
                   className="rounded border bg-background px-1 py-0.5"
-                  title={t("activity.filterKind", { defaultValue: "按类型筛选" })}
-                  aria-label={t("activity.filterKind", { defaultValue: "按类型筛选" })}
+                  title={t("activity.filterKind")}
+                  aria-label={t("activity.filterKind")}
                 >
-                  <option value="all">{t("activity.filterAllKinds", { defaultValue: "全部类型" })}</option>
-                  <option value="created">{t("activity.fsKind.created", { defaultValue: "新建" })}</option>
-                  <option value="modified">{t("activity.fsKind.modified", { defaultValue: "修改" })}</option>
-                  <option value="deleted">{t("activity.fsKind.deleted", { defaultValue: "删除" })}</option>
+                  <option value="all">{t("activity.filterAllKinds")}</option>
+                  <option value="created">{t("activity.fsKind.created")}</option>
+                  <option value="modified">{t("activity.fsKind.modified")}</option>
+                  <option value="deleted">{t("activity.fsKind.deleted")}</option>
                 </select>
                 <select
                   value={fsStatusFilter}
                   onChange={(e) => { setFsStatusFilter(e.target.value as FileChangeStatus | "all"); setFsPage(0) }}
                   className="rounded border bg-background px-1 py-0.5"
-                  title={t("activity.filterStatus", { defaultValue: "按状态筛选" })}
-                  aria-label={t("activity.filterStatus", { defaultValue: "按状态筛选" })}
+                  title={t("activity.filterStatus")}
+                  aria-label={t("activity.filterStatus")}
                 >
-                  <option value="all">{t("activity.filterAllStatus", { defaultValue: "全部状态" })}</option>
-                  <option value="pending">{t("activity.fsStatus.pending", { defaultValue: "待处理" })}</option>
-                  <option value="processing">{t("activity.fsStatus.processing", { defaultValue: "处理中" })}</option>
-                  <option value="done">{t("activity.fsStatus.done", { defaultValue: "完成" })}</option>
-                  <option value="failed">{t("activity.fsStatus.failed", { defaultValue: "失败" })}</option>
-                  <option value="superseded">{t("activity.fsStatus.superseded", { defaultValue: "已取代" })}</option>
+                  <option value="all">{t("activity.filterAllStatus")}</option>
+                  <option value="pending">{t("activity.fsStatus.pending")}</option>
+                  <option value="processing">{t("activity.fsStatus.processing")}</option>
+                  <option value="done">{t("activity.fsStatus.done")}</option>
+                  <option value="failed">{t("activity.fsStatus.failed")}</option>
+                  <option value="superseded">{t("activity.fsStatus.superseded")}</option>
                 </select>
               </div>
               {fileSyncError && (
-                <div className="mb-1 truncate text-xs text-destructive">{mapFileSyncError(fileSyncError)}</div>
+                <div className="mb-1 truncate text-xs text-destructive">{mapFileSyncError(fileSyncError, t)}</div>
               )}
               {(() => {
                 const filtered = fileSyncTasks.filter(
@@ -301,16 +288,16 @@ export function ActivityPanel() {
                           disabled={safePage <= 0}
                           className="rounded px-1.5 py-0.5 hover:bg-accent disabled:opacity-40"
                         >
-                          {t("activity.prevPage", { defaultValue: "上一页" })}
+                          {t("activity.prevPage")}
                         </button>
-                        <span>{t("activity.pageInfo", { page: safePage + 1, total: pageCount, defaultValue: `第 ${safePage + 1}/${pageCount} 页` })}</span>
+                        <span>{t("activity.pageInfo", { page: safePage + 1, total: pageCount })}</span>
                         <button
                           type="button"
                           onClick={() => setFsPage(Math.min(pageCount - 1, safePage + 1))}
                           disabled={safePage >= pageCount - 1}
                           className="rounded px-1.5 py-0.5 hover:bg-accent disabled:opacity-40"
                         >
-                          {t("activity.nextPage", { defaultValue: "下一页" })}
+                          {t("activity.nextPage")}
                         </button>
                       </div>
                     )}
@@ -448,20 +435,10 @@ function QueueRow({ task, onRetry, onCancel }: { task: IngestTask; onRetry: (id:
   )
 }
 
-const FILE_CHANGE_KIND_DEFAULT: Record<FileChangeTask["kind"], string> = {
-  created: "新建",
-  modified: "修改",
-  deleted: "删除",
-}
-
 function FileSyncRow({ task, onRetry, onIgnore }: { task: FileChangeTask; onRetry: (id: string) => void; onIgnore: (id: string) => void }) {
   const { t } = useTranslation()
   const fileName = getFileName(task.path)
-  // 旧实现用 `kind.charAt(0).toUpperCase() + slice(1)` 渲染英文枚举（Created/Modified/Deleted），
-  // 中文界面里直接露英文；改走本地化键 + 中文兜底（键已入语料，兜底防回退）。
-  const kindLabel = t(`activity.fsKind.${task.kind}`, {
-    defaultValue: FILE_CHANGE_KIND_DEFAULT[task.kind],
-  })
+  const kindLabel = t(`activity.fsKind.${task.kind}`)
   // v2.8 P1-3：冲突提示——处理中文件被外部修改（needsRerun）或任务被新变更取代（superseded）
   const isConflict = task.status === "superseded" || (task.status === "processing" && task.needsRerun)
 
@@ -478,13 +455,13 @@ function FileSyncRow({ task, onRetry, onIgnore }: { task: FileChangeTask; onRetr
           <div className="truncate font-medium">{fileName}</div>
           <div className="truncate text-xs text-muted-foreground">{kindLabel} - {task.path}</div>
           {task.status === "failed" && task.error && (
-            <div className="mt-0.5 truncate text-xs text-destructive">{mapFileSyncError(task.error)}</div>
+            <div className="mt-0.5 truncate text-xs text-destructive">{mapFileSyncError(task.error, t)}</div>
           )}
           {isConflict && (
             <div className="mt-0.5 text-xs text-warning-foreground">
               {task.status === "superseded"
-                ? t("activity.fileSyncSuperseded", "文件在同步期间被外部修改，此任务已被新变更取代")
-                : t("activity.fileSyncConflict", "文件在同步期间被外部修改，将自动重新同步")}
+                ? t("activity.fileSyncSuperseded")
+                : t("activity.fileSyncConflict")}
             </div>
           )}
         </div>
@@ -558,7 +535,7 @@ function ActivityRow({ item, onCancel }: { item: ActivityItem; onCancel?: () => 
       {item.filesWritten.length > 0 && item.status === "done" && (
         <div className="mt-1.5 ml-5 flex flex-col gap-0.5">
           {item.filesWritten.map((filePath) => {
-            const { icon: Icon, labelKey, fallback } = getFileTypeInfo(filePath)
+            const { icon: Icon, labelKey } = getFileTypeInfo(filePath)
             const fileName = getFileName(filePath)
             return (
               <button
@@ -568,7 +545,7 @@ function ActivityRow({ item, onCancel }: { item: ActivityItem; onCancel?: () => 
                 className="flex min-w-0 items-center gap-1.5 rounded px-1 py-0.5 text-left text-muted-foreground hover:bg-accent/50 hover:text-foreground transition-colors"
               >
                 <Icon className="h-3 w-3 shrink-0" />
-                <span className="text-xs font-medium text-muted-foreground w-14 shrink-0">{t(labelKey, { defaultValue: fallback })}</span>
+                <span className="text-xs font-medium text-muted-foreground w-14 shrink-0">{t(labelKey)}</span>
                 <span className="min-w-0 truncate">{fileName}</span>
               </button>
             )

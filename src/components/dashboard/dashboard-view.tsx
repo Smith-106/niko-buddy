@@ -94,17 +94,59 @@ export function buildChapterEcg(
   }))
 }
 
-const INTERACTIVE_CARD_CHILD_SELECTOR =
-  "button, a, input, select, textarea, summary, [role='button'], [role='link']"
+interface DashCardArticleProps {
+  item: DashItem
+  config: (typeof SEVERITY_CONFIG)[DashSeverity]
+  onOpen: () => void
+  actionBar: React.ReactNode
+  t: ReturnType<typeof useTranslation>["t"]
+}
 
-function handleDashCardKeyDown(event: React.KeyboardEvent<HTMLElement>, onOpen: () => void): void {
-  if (event.key !== "Enter" && event.key !== " ") return
-  if (event.target !== event.currentTarget) {
-    const targetEl = event.target as HTMLElement | null
-    if (targetEl?.closest(INTERACTIVE_CARD_CHILD_SELECTOR)) return
-  }
-  event.preventDefault()
-  onOpen()
+function DashCardArticle({ item, config, onOpen, actionBar, t }: DashCardArticleProps) {
+  return (
+    <article
+      className={`group rounded-lg border p-2 text-sm transition-all duration-150 hover:border-primary/60 hover:elevation-1 ${config.bgColor}`}
+      data-dash-card={item.id}
+    >
+      <button
+        type="button"
+        data-dash-open={item.id}
+        onClick={onOpen}
+        aria-label={`${item.message} (${t(formatDashItemDetail(item), item.detail)})`}
+        className="block w-full cursor-pointer rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
+      >
+        <span className="flex items-center gap-2">
+          <span className={`inline-block h-1.5 w-1.5 rounded-full ${config.dotClass}`} aria-hidden="true" />
+          <span className="text-xs text-muted-foreground">
+            [{item.source === "review" ? t("dashboard.source.review") : item.source === "lint" ? t("dashboard.source.lint") : t("dashboard.section.factCheck")}]
+          </span>
+          <StatusChip label={t(formatDashItemDetail(item), item.detail)} tone={item.severity === "low" ? "neutral" : item.severity === "medium" ? "warning" : "danger"} />
+        </span>
+        <span className="mt-1 block line-clamp-2 text-xs">{item.message}</span>
+      </button>
+      {(item.evidence || item.secondaryEvidence || item.suggestion) && (
+        <details className="mt-1">
+          <summary className="cursor-pointer text-xs text-muted-foreground">
+            {t("dashboard.evidenceToggle")}
+          </summary>
+          {item.evidence && (
+            <span className="mt-1 block text-left text-xs italic text-muted-foreground">
+              {String.fromCharCode(0x300C)}{item.evidence}{String.fromCharCode(0x300D)}
+            </span>
+          )}
+          {item.secondaryEvidence && (
+            <p className="mt-1 text-xs text-muted-foreground">
+              {String.fromCharCode(0x300C)}{item.secondaryEvidence}{String.fromCharCode(0x300D)}
+            </p>
+          )}
+          {item.suggestion && (
+            <p className="mt-1 text-xs text-success-foreground">{item.suggestion}</p>
+          )}
+        </details>
+      )}
+      {actionBar}
+    </article>
+  )
 }
 
 export function DashboardView({ headerActions }: DashboardViewProps = {}) {
@@ -278,7 +320,7 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
         return { path: candidate, content }
       } catch (err) {
         // S3-1: 候选逐个试读，失败记 warn 后试下一个（禁空 catch）。
-        console.warn("[Dashboard] 跳过不可读候选:", candidate, toErrorMessage(err))
+        console.warn("[Dashboard] Skipping unreadable candidate:", candidate, toErrorMessage(err))
       }
     }
     return null
@@ -717,47 +759,14 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
   }, [handleEditDashItem, handleIgnoreDashItem, handleRestoreRewrite, handleViewRewrite, issueState.rewrites, rewriteBusyId, runAiRewrite, t])
 
   const renderDashCard = useCallback((item: DashItem, config: (typeof SEVERITY_CONFIG)[DashSeverity], key: string) => (
-    <article
+    <DashCardArticle
       key={key}
-      onClick={() => void handleOpenDashItem(item)}
-      className={`group cursor-pointer rounded-lg border p-2 text-sm transition-all duration-150 hover:border-primary/60 hover:elevation-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 ${config.bgColor}`}
-      tabIndex={0} onKeyDown={(event) => handleDashCardKeyDown(event, () => void handleOpenDashItem(item))}
-      data-dash-card={item.id}
-      aria-label={`${item.message}（${t(formatDashItemDetail(item), item.detail)}）`}
-    >
-      <div className="flex items-center gap-2">
-        <span className={`inline-block h-1.5 w-1.5 rounded-full ${config.dotClass}`} aria-hidden="true" />
-        <span className="text-xs text-muted-foreground">
-          [{item.source === "review" ? t("dashboard.source.review") : item.source === "lint" ? t("dashboard.source.lint") : t("dashboard.section.factCheck")}]
-        </span>
-        <StatusChip label={t(formatDashItemDetail(item), item.detail)} tone={item.severity === "low" ? "neutral" : item.severity === "medium" ? "warning" : "danger"} />
-      </div>
-      <p className="mt-1 line-clamp-2 text-xs">{item.message}</p>
-      {(item.evidence || item.secondaryEvidence || item.suggestion) && (
-        <details className="mt-1">
-          <summary
-            className="cursor-pointer text-xs text-muted-foreground"
-            onClick={(event) => event.stopPropagation()}
-          >
-            {t("dashboard.evidenceToggle")}
-          </summary>
-          {item.evidence && (
-            <span className="mt-1 block text-left text-xs italic text-muted-foreground">
-              {String.fromCharCode(0x300C)}{item.evidence}{String.fromCharCode(0x300D)}
-            </span>
-          )}
-          {item.secondaryEvidence && (
-            <p className="mt-1 text-xs text-muted-foreground">
-              {String.fromCharCode(0x300C)}{item.secondaryEvidence}{String.fromCharCode(0x300D)}
-            </p>
-          )}
-          {item.suggestion && (
-            <p className="mt-1 text-xs text-success-foreground">{item.suggestion}</p>
-          )}
-        </details>
-      )}
-      {renderActionBar(item)}
-    </article>
+      item={item}
+      config={config}
+      onOpen={() => void handleOpenDashItem(item)}
+      actionBar={renderActionBar(item)}
+      t={t}
+    />
   ), [handleOpenDashItem, renderActionBar, t])
 
   return (
@@ -895,10 +904,10 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
           return (
             <div className="border-t p-3" data-testid="chapter-ecg">
               <div className="mb-1 flex items-center gap-2">
-                <h3 className="text-sm font-medium">{t("dashboard.section.chapterEcg", { defaultValue: "章节心电图" })}</h3>
+                <h3 className="text-sm font-medium">{t("dashboard.section.chapterEcg")}</h3>
                 <span className="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
-                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: "#10b981" }} aria-hidden="true" />情绪Top5Δ</span>
-                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: "#f59e0b" }} aria-hidden="true" />伏笔事件</span>
+                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: "#10b981" }} aria-hidden="true" />{t("dashboard.ecg.emotionLegend")}</span>
+                  <span className="flex items-center gap-1"><span className="inline-block h-1.5 w-1.5 rounded-full" style={{ background: "#f59e0b" }} aria-hidden="true" />{t("dashboard.ecg.foreshadowingLegend")}</span>
                 </span>
               </div>
               <svg viewBox={`0 0 ${W} ${H}`} className="w-full" role="img" aria-label="chapter-ecg">
@@ -906,8 +915,8 @@ export function DashboardView({ headerActions }: DashboardViewProps = {}) {
                 <polygon points={emoArea} fill="#10b981" fillOpacity={0.18} />
                 <polyline points={emoLine} fill="none" stroke="#10b981" strokeWidth={2} data-testid="chapter-ecg-emotion" />
                 <polyline points={foreLine} fill="none" stroke="#f59e0b" strokeWidth={2} strokeDasharray="5 3" data-testid="chapter-ecg-foreshadowing" />
-                <text x={ML} y={H - 6} fontSize={10} fill="currentColor" opacity={0.6}>第1章</text>
-                <text x={W - MR} y={H - 6} fontSize={10} fill="currentColor" opacity={0.6} textAnchor="end">第{points.length}章</text>
+                <text x={ML} y={H - 6} fontSize={10} fill="currentColor" opacity={0.6}>{t("dashboard.ecg.chapter", { chapter: 1 })}</text>
+                <text x={W - MR} y={H - 6} fontSize={10} fill="currentColor" opacity={0.6} textAnchor="end">{t("dashboard.ecg.chapter", { chapter: points.length })}</text>
               </svg>
             </div>
           )

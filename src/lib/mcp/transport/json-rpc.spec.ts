@@ -353,4 +353,31 @@ describe("JsonRpcClient 覆盖补齐", () => {
 
     await expect(inflightClient.call("next_op", undefined, 5000)).resolves.toBe("ok-after")
   })
+
+  it("在途请求触发 AbortSignal 时调用 transport.cancelRead 且不关闭 transport", async () => {
+    let releaseRead!: (v: string | null) => void
+    const cancelRead = vi.fn().mockResolvedValue(true)
+    const close = vi.fn().mockResolvedValue(undefined)
+    const transport: StdioTransport = {
+      send: vi.fn().mockResolvedValue(undefined),
+      receive: vi.fn().mockImplementation(
+        () =>
+          new Promise<string | null>((resolve) => {
+            releaseRead = resolve
+          }),
+      ),
+      cancelRead,
+      close,
+    }
+    const client = new JsonRpcClient(transport)
+    const controller = new AbortController()
+    const pending = client.call("slow_call", {}, 5000, controller.signal)
+    await Promise.resolve()
+    await Promise.resolve()
+    controller.abort()
+    await expect(pending).rejects.toMatchObject({ name: "AbortError" })
+    expect(cancelRead).toHaveBeenCalledTimes(1)
+    expect(close).not.toHaveBeenCalled()
+    releaseRead(null)
+  })
 })

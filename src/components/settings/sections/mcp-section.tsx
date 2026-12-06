@@ -7,6 +7,7 @@ import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 import { useWikiStore } from "@/stores/wiki-store"
 import { McpTransportSettings } from "@/components/settings/McpTransportSettings"
+import { McpRemoteCredentialControl } from "@/components/settings/mcp-remote-credential-control"
 import { SettingsSwitch } from "../settings-widgets"
 import {
   createSampleGraphMcpServer,
@@ -752,18 +753,21 @@ function McpServerConnectionField(props: {
   const { t } = useTranslation()
   if (server.transport === "http" || server.transport === "sse") {
     return (
-      <div className="mt-3 space-y-1.5">
-        <Label htmlFor={`${fid}-endpoint`}>{t("settings.sections.mcp.endpoint")}</Label>
-        <Input
-          id={`${fid}-endpoint`}
-          aria-describedby={`${fid}-endpoint-hint`}
-          value={server.endpoint ?? ""}
-          onChange={(event) => onUpdate({ endpoint: event.target.value.trim() || undefined })}
-          placeholder={t("settings.sections.mcp.endpointPlaceholder")}
-        />
-        <p id={`${fid}-endpoint-hint`} className="text-xs text-muted-foreground">
-          {t("settings.sections.mcp.endpointHint")}
-        </p>
+      <div className="mt-3 space-y-3">
+        <div className="space-y-1.5">
+          <Label htmlFor={`${fid}-endpoint`}>{t("settings.sections.mcp.endpoint")}</Label>
+          <Input
+            id={`${fid}-endpoint`}
+            aria-describedby={`${fid}-endpoint-hint`}
+            value={server.endpoint ?? ""}
+            onChange={(event) => onUpdate({ endpoint: event.target.value.trim() || undefined })}
+            placeholder={t("settings.sections.mcp.endpointPlaceholder")}
+          />
+          <p id={`${fid}-endpoint-hint`} className="text-xs text-muted-foreground">
+            {t("settings.sections.mcp.endpointHint")}
+          </p>
+        </div>
+        <McpRemoteCredentialControl serverId={server.id} idPrefix={fid} />
       </div>
     )
   }

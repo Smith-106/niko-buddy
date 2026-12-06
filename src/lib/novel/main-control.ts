@@ -709,9 +709,15 @@ async function loadOptInUserMcpTools(
   ])
   const effectiveConfig = await loadEffectiveMcpConfig(rawConfig, options.projectPath)
   const runtime = buildMcpAgentTools(effectiveConfig, { projectPath: options.projectPath })
+  const discoveredTools =
+    runtime.tools.length > 0
+      ? runtime.tools
+      : typeof runtime.discoverRemoteTools === "function"
+        ? await runtime.discoverRemoteTools()
+        : runtime.tools
   const names: string[] = []
   const tools: Tool[] = []
-  for (const tool of runtime.tools) {
+  for (const tool of discoveredTools) {
     if (DISALLOWED_MAIN_CONTROL_TOOL_SET.has(tool.name) || reservedNames.has(tool.name)) continue
     reservedNames.add(tool.name)
     names.push(tool.name)

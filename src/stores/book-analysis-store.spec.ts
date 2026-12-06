@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { useBookAnalysisStore } from "./book-analysis-store"
+import { isRestartInterruptedError, useBookAnalysisStore } from "./book-analysis-store"
 import type { RecognizedCharacter, ExtractedCharacter, CharacterSkill, BookStyleProfile, BookAnalysisResult } from "@/lib/novel/character"
 
 describe("book analysis store", () => {
@@ -459,5 +459,12 @@ describe("book analysis store 角色识别 actions (feature/character-recognitio
     expect(useBookAnalysisStore.getState().recognitionStatus).toBe("idle")
     expect(useBookAnalysisStore.getState().recognizedCharacters).toEqual([])
     expect(useBookAnalysisStore.getState().selectedCharacterIds).toEqual([])
+  })
+
+  it("isRestartInterruptedError 识别应用重启中断错误并安全处理空值", () => {
+    expect(isRestartInterruptedError("任务因应用重启中断")).toBe(true)
+    expect(isRestartInterruptedError("网络超时")).toBe(false)
+    expect(isRestartInterruptedError(null)).toBe(false)
+    expect(isRestartInterruptedError(undefined)).toBe(false)
   })
 })

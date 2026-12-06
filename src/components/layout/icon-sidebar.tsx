@@ -202,7 +202,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
             本栏并撑高 document（整页可滚 = 底部按钮被推到视口外）。这里显式 min-h-0 +
             overflow-y-auto 把溢出收进本栏，底部操作组保持 shrink-0 永不被挤走。 */}
         <nav
-          aria-label={t("novel.nav.railLabel", { defaultValue: "主导航" })}
+          aria-label={t("novel.nav.railLabel")}
           data-nav-mode={navMode}
           className="nav-rail-scroll flex min-h-0 w-full flex-1 flex-col gap-1 overflow-y-auto px-2"
         >
@@ -320,7 +320,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
                       className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
                     >
                       <span className="min-w-0 flex-1 truncate text-left">
-                        {t("novel.nav.more", { count: secondaryItems.length, defaultValue: `更多 (${secondaryItems.length})` })}
+                        {t("novel.nav.more", { count: secondaryItems.length })}
                       </span>
                       <ChevronRight className="h-3 w-3 shrink-0" />
                     </button>
@@ -335,7 +335,7 @@ export function IconSidebar({ onToggleSidebar, onOpenSidebar, onSwitchProject }:
                       className="soft-button flex h-7 w-full items-center gap-2 rounded-xl px-2.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent/50 hover:text-accent-foreground"
                     >
                       <span className="min-w-0 flex-1 truncate text-left">
-                        {t("novel.nav.less", { defaultValue: "收起" })}
+                        {t("novel.nav.less")}
                       </span>
                       <ChevronRight className="h-3 w-3 shrink-0 rotate-90" />
                     </button>

@@ -14,7 +14,9 @@ export interface ScopeA11yAuditReport {
   saveBar: boolean
 }
 
-export function evaluateScopeA11yInBrowser(mode: "settings-main" | "view-content"): ScopeA11yAuditReport {
+export function evaluateScopeA11yInBrowser(
+  mode: "settings-main" | "view-content" | "lock-overlay",
+): ScopeA11yAuditReport {
   const describeEl = (el: Element): string => {
     const html = el as HTMLElement
     const tag = html.tagName.toLowerCase()
@@ -82,17 +84,15 @@ export function evaluateScopeA11yInBrowser(mode: "settings-main" | "view-content
     return { width: maxW, height: maxH }
   }
 
-  const navRail = mode === "view-content"
-    ? (document.querySelector('[data-view="wiki"]')?.closest("div")?.parentElement ?? null)
-    : null
-  const scope = mode === "settings-main"
-    ? (Array.from(document.querySelectorAll("aside")).at(-1)?.nextElementSibling ?? document.body)
-    : (document.querySelector("#root") ?? document.body)
+  const scope = mode === "lock-overlay"
+    ? (document.querySelector('[data-testid="app-lock-overlay"]') ?? document.body)
+    : mode === "settings-main"
+      ? (Array.from(document.querySelectorAll("aside")).at(-1)?.nextElementSibling ?? document.body)
+      : (document.querySelector("#root") ?? document.body)
 
   const selector = "button, a[href], [role=button], [role=switch], input, select, textarea"
 
   const controls = Array.from(scope.querySelectorAll<HTMLElement>(selector)).filter((el) => {
-    if (navRail && navRail.contains(el)) return false
     const r = el.getBoundingClientRect()
     return r.width > 0 && r.height > 0 && el.offsetParent !== null
   })

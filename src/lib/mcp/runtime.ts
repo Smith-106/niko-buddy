@@ -21,7 +21,7 @@ export const defaultUnavailableMcpCaller: McpToolCaller = async (request) => ({
 export function buildMcpRuntime(
   config: McpConfig | null | undefined,
   caller: McpToolCaller = defaultUnavailableMcpCaller,
-  realConnector?: Pick<RealMcpConnector, "caller">,
+  realConnector?: Pick<RealMcpConnector, "caller"> & Partial<Pick<RealMcpConnector, "mergeRemoteTools">>,
 ): McpRuntime {
   const mcpTools: Tool[] = []
   const mcpCapabilities: AiCapability[] = []
@@ -30,7 +30,12 @@ export function buildMcpRuntime(
   for (const server of config?.servers ?? []) {
     if (!server.enabled) continue
 
-    for (const descriptor of server.tools) {
+    const descriptors =
+      typeof realConnector?.mergeRemoteTools === "function"
+        ? realConnector.mergeRemoteTools(server.id, server.tools)
+        : server.tools
+
+    for (const descriptor of descriptors) {
       const normalized: McpToolDescriptor = {
         ...descriptor,
         serverId: descriptor.serverId || server.id,

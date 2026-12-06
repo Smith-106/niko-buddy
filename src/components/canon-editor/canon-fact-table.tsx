@@ -42,8 +42,9 @@ function formatDigest(digest: string | null | undefined): string {
   return `${digest.slice(0, 8)}…`
 }
 
-function edgeKindLabel(kind: EdgeKind): string {
-  return EDGE_KIND_LABELS[kind] ?? kind
+function edgeKindLabel(kind: EdgeKind, t: (key: string) => string): string {
+  const key = EDGE_KIND_LABELS[kind]
+  return key ? t(key) : kind
 }
 
 export interface CanonFactTableProps {
@@ -127,7 +128,7 @@ export function CanonFactTable({ edges, maxRevision }: CanonFactTableProps) {
                   className="border-b last:border-0 hover:bg-muted/20"
                 >
                   <td className="px-3 py-2">{edge.predicate}</td>
-                  <td className="px-3 py-2">{edgeKindLabel(edge.edge_kind)}</td>
+                  <td className="px-3 py-2">{edgeKindLabel(edge.edge_kind, t)}</td>
                   <td className="whitespace-nowrap px-3 py-2">
                     <span data-testid={`canon-fact-source-${edge.id}`}>{edge.source_id}</span>
                     {" → "}

@@ -223,8 +223,8 @@ describe("CanonEditor — 渲染与 max_revision 展示", () => {
     // e1=motivation→动机，e2=foreshadow→伏笔
     const row1 = screen.getByTestId("canon-fact-row-e1")
     const row2 = screen.getByTestId("canon-fact-row-e2")
-    expect(row1.textContent).toContain("动机")
-    expect(row2.textContent).toContain("伏笔")
+    expect(row1.textContent).toContain("canon.edgeKinds.motivation")
+    expect(row2.textContent).toContain("canon.edgeKinds.foreshadow")
   })
 
   it("digest 截断展示（前 8 字符 + …），完整值在 title", async () => {
@@ -422,7 +422,7 @@ describe("CanonEditor — loading / error / 刷新", () => {
     render(<CanonEditor projectId={PROJECT_ID} />)
     await waitFor(() => {
       expect(screen.getByTestId("canon-editor-error").textContent).toContain(
-        "事实列表加载失败",
+        "canon.loadError",
       )
     })
   })
@@ -837,7 +837,7 @@ describe("CanonEditor — 校正模式（写路径，合并收口）", () => {
   it("非 Error 拒绝展示兜底文案", async () => {
     invokeMock.mockRejectedValueOnce("raw")
     render(<CanonEditor projectId={PROJECT_ID} povAllowlist={ALLOWLIST} />)
-    expect(await screen.findByRole("alert")).toHaveTextContent("事实列表加载失败")
+    expect(await screen.findByRole("alert")).toHaveTextContent("canon.loadError")
   })
 
   it("无边时展示空态（过滤控件已具备，文案有对应控件）", async () => {
@@ -865,7 +865,7 @@ describe("CanonEditor — 校正模式（写路径，合并收口）", () => {
     render(<CanonEditor projectId={PROJECT_ID} povAllowlist={ALLOWLIST} />)
     await enterCorrectMode()
     fireEvent.click(await screen.findByTestId("canon-select-e1"))
-    fireEvent.click(screen.getByLabelText("移除 pov:alpha"))
+    fireEvent.click(screen.getByLabelText("canon.removePov"))
     expect(screen.getByTestId("correction-save")).not.toBeDisabled()
     fireEvent.click(screen.getByTestId("correction-cancel"))
     await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
@@ -877,7 +877,7 @@ describe("CanonEditor — 校正模式（写路径，合并收口）", () => {
     render(<CanonEditor projectId={PROJECT_ID} povAllowlist={ALLOWLIST} />)
     await enterCorrectMode()
     fireEvent.click(await screen.findByTestId("canon-select-e1"))
-    fireEvent.click(screen.getByLabelText("移除 pov:alpha"))
+    fireEvent.click(screen.getByLabelText("canon.removePov"))
     fireEvent.click(screen.getByTestId("correction-cancel"))
     await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
     await waitFor(() => expect(screen.queryByTestId("correction-panel")).not.toBeInTheDocument())
@@ -901,7 +901,7 @@ describe("CanonEditor — 校正模式（写路径，合并收口）", () => {
     render(<CanonEditor projectId={PROJECT_ID} povAllowlist={ALLOWLIST} />)
     await enterCorrectMode()
     fireEvent.click(await screen.findByTestId("canon-select-e1"))
-    fireEvent.click(screen.getByLabelText("移除 pov:alpha"))
+    fireEvent.click(screen.getByLabelText("canon.removePov"))
     expect(screen.queryByTestId("correction-pov-chip-pov:alpha")).not.toBeInTheDocument()
   })
 
@@ -928,7 +928,7 @@ describe("CanonEditor — 校正模式（写路径，合并收口）", () => {
     fireEvent.click(screen.getByTestId("correction-save"))
     expect(
       screen.getAllByRole("alert").map((el) => el.textContent).join("\n"),
-    ).toContain("揭晓章节必须是")
+    ).toContain("canon.invalidRevealedAt")
     expect(invokeMock).not.toHaveBeenCalledWith("canon_supersede_edges", expect.anything())
   })
 
@@ -1003,7 +1003,7 @@ describe("CanonEditor — 校正模式（写路径，合并收口）", () => {
     fireEvent.change(screen.getByTestId("correction-revealed-at"), { target: { value: "6" } })
     fireEvent.click(screen.getByTestId("correction-save"))
     expect(await screen.findByTestId("correction-save-error")).toHaveTextContent(
-      "校正保存失败",
+      "canon.saveError",
     )
   })
 
@@ -1115,7 +1115,7 @@ describe("CanonEditor — 校正面板兜底分支（TASK-033）", () => {
     // 未知 kind 回退原文；valid_at 缺省显示兜底文案
     const panel = screen.getByTestId("correction-panel")
     expect(panel.textContent).toContain("custom_kind")
-    expect(panel.textContent).toContain("未设有效章节")
+    expect(panel.textContent).toContain("canon.noValidChapter")
     // 制造脏草稿后保存：capped=0 走空后缀，missing 非空走缺失后缀
     fireEvent.change(screen.getByTestId("correction-revealed-at"), {
       target: { value: "5" },
@@ -1171,7 +1171,7 @@ describe("CanonEditor — 剩余守卫分支（TASK-033）", () => {
     render(<CanonEditor projectId={PROJECT_ID} povAllowlist={ALLOWLIST} />)
     await enterCorrectMode()
     fireEvent.click(await screen.findByTestId("canon-select-e1"))
-    fireEvent.click(screen.getByLabelText("移除 pov:alpha"))
+    fireEvent.click(screen.getByLabelText("canon.removePov"))
     expect(screen.getByTestId("correction-save")).not.toBeDisabled()
     fireEvent.click(screen.getByTestId("canon-select-e2"))
     await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1))
@@ -1225,7 +1225,7 @@ describe("CanonEditor — 剩余守卫分支（TASK-033）", () => {
     const callsBeforeRules = invokeMock.mock.calls.filter((c) => c[0] === "canon_query_batch").length
 
     fireEvent.click(screen.getByTestId("canon-enter-rules"))
-    expect(await screen.findByText("请先打开小说项目后再编辑书籍规则。")).toBeInTheDocument()
+    expect(await screen.findByText("canon.openProjectForRules")).toBeInTheDocument()
     // 切换至 rules 模式绝不误触发 canon_query_batch
     const callsAfterRules = invokeMock.mock.calls.filter((c) => c[0] === "canon_query_batch").length
     expect(callsAfterRules).toBe(callsBeforeRules)

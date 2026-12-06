@@ -3,6 +3,7 @@ use std::path::Path;
 #[cfg(not(windows))]
 use std::path::PathBuf;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -12,13 +13,13 @@ use tauri::State;
 use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tokio::io::{AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use super::mcp_stdio_registry::{
-    canonical_sorted_env, compute_mcp_tuple_sha256, compute_resolved_launch_tuple_sha256,
-    format_register_dialog_message, is_tuple_registered, list_registered_mcp_stdio,
-    mcp_stdio_registry_path, normalize_optional_cwd, register_mcp_stdio_with_confirm,
-    resolve_launch_spec, unregister_mcp_stdio_in_registry,
+    canonical_sorted_env, collect_safe_inherited_env_from, compute_mcp_tuple_sha256,
+    compute_resolved_launch_tuple_sha256, format_register_dialog_message, is_tuple_registered,
+    list_registered_mcp_stdio, mcp_stdio_registry_path, normalize_optional_cwd,
+    register_mcp_stdio_with_confirm, resolve_launch_spec, unregister_mcp_stdio_in_registry,
 };
 use super::mcp_stdio_stderr::{
     format_mcp_error_with_stderr, read_line_bounded, spawn_stderr_capture, McpStderrCapture,
@@ -41,6 +42,8 @@ struct McpChildHandle {
     stdout: Mutex<McpStdoutReader>,
     stderr: McpStderrCapture,
     process: Mutex<McpChildProcess>,
+    cancel_read: Arc<Notify>,
+    killed: Arc<AtomicBool>,
 }
 
 struct McpStdoutReader {
@@ -318,6 +321,8 @@ async fn reap_exited_children(state: &McpStdioState) -> usize {
 }
 
 async fn terminate_child_process(handle: &Arc<McpChildHandle>) -> Result<(), String> {
+    handle.killed.store(true, Ordering::SeqCst);
+    handle.cancel_read.notify_waiters();
     let mut proc_guard = handle.process.lock().await;
     let terminated_tree = if let Some(mut tree) = proc_guard.tree.take() {
         tree.terminate();
@@ -475,6 +480,8 @@ async fn spawn_mcp_stdio_process_with_registry(
         }),
         stderr,
         process: Mutex::new(McpChildProcess { child, tree }),
+        cancel_read: Arc::new(Notify::new()),
+        killed: Arc::new(AtomicBool::new(false)),
     });
 
     let inserted = {
@@ -615,23 +622,34 @@ pub async fn mcp_stdio_read(
             .ok_or_else(|| format!("MCP 读取失败：未找到进程 {pid}"))?
     };
 
-    let read_result = {
-        let mut stdout = handle.stdout.lock().await;
-        let McpStdoutReader {
-            reader,
-            partial,
-            discarding_overflow,
-        } = &mut *stdout;
-        tokio::time::timeout(
-            timeout,
-            read_line_bounded(
+    let cancel_fut = handle.cancel_read.notified();
+    tokio::pin!(cancel_fut);
+    cancel_fut.as_mut().enable();
+    if handle.killed.load(Ordering::SeqCst) {
+        return Ok(None);
+    }
+
+    let read_result = tokio::select! {
+        biased;
+        _ = &mut cancel_fut => return Ok(None),
+        res = async {
+            let mut stdout = handle.stdout.lock().await;
+            let McpStdoutReader {
                 reader,
                 partial,
                 discarding_overflow,
-                MAX_MCP_STDIO_LINE_BYTES,
-            ),
-        )
-        .await
+            } = &mut *stdout;
+            tokio::time::timeout(
+                timeout,
+                read_line_bounded(
+                    reader,
+                    partial,
+                    discarding_overflow,
+                    MAX_MCP_STDIO_LINE_BYTES,
+                ),
+            )
+            .await
+        } => res,
     };
 
     match read_result {
@@ -652,11 +670,31 @@ pub async fn mcp_stdio_read(
     }
 }
 
+#[tauri::command]
+pub async fn mcp_stdio_cancel_read(
+    state: State<'_, McpStdioState>,
+    pid: u32,
+) -> Result<bool, String> {
+    crate::app_lock::require_unlocked_async().await?;
+    let handle = {
+        let children = state.children.lock().await;
+        children.get(&pid).cloned()
+    };
+    if let Some(handle) = handle {
+        handle.cancel_read.notify_waiters();
+        Ok(true)
+    } else {
+        Ok(false)
+    }
+}
+
 impl McpStdioState {
     /// 应用退出时的同步急停：非阻塞 `try_lock` 终止各 MCP 子进程树并触发直接子进程强杀。
     pub fn stop_sync(&self) {
         if let Ok(mut children) = self.children.try_lock() {
             for (_, handle) in children.drain() {
+                handle.killed.store(true, Ordering::SeqCst);
+                handle.cancel_read.notify_waiters();
                 if let Ok(mut proc_guard) = handle.process.try_lock() {
                     if let Some(mut tree) = proc_guard.tree.take() {
                         tree.terminate();
@@ -678,6 +716,8 @@ pub async fn mcp_stdio_kill(state: State<'_, McpStdioState>, pid: u32) -> Result
     let Some(handle) = handle else {
         return Ok(());
     };
+    handle.killed.store(true, Ordering::SeqCst);
+    handle.cancel_read.notify_waiters();
     terminate_child_process(&handle).await
 }
 
@@ -1869,51 +1909,22 @@ mod windows_tests {
         assert!(!keys.contains(&"ANTHROPIC_API_KEY".to_string()));
         assert!(!keys.contains(&"GITHUB_TOKEN".to_string()));
     }
-}
 
-const SAFE_INHERITED_ENV_VARS: &[&str] = &[
-    "PATH",
-    "HOME",
-    "LANG",
-    "LC_ALL",
-    "LC_CTYPE",
-    "TMPDIR",
-    "TMP",
-    "TEMP",
-    "NODE_EXTRA_CA_CERTS",
-    "SSL_CERT_FILE",
-    "SSL_CERT_DIR",
-    "XDG_CONFIG_HOME",
-    "XDG_CACHE_HOME",
-    "XDG_DATA_HOME",
-    "SYSTEMROOT",
-    "WINDIR",
-    "COMSPEC",
-    "PATHEXT",
-    "USERPROFILE",
-    "APPDATA",
-    "LOCALAPPDATA",
-    "PROGRAMDATA",
-    "PROGRAMFILES",
-    "PROGRAMFILES(X86)",
-    "COMMONPROGRAMFILES",
-    "HOMEDRIVE",
-    "HOMEPATH",
-    "NUMBER_OF_PROCESSORS",
-    "PROCESSOR_ARCHITECTURE",
-    "OS",
-    "SYSTEMDRIVE",
-];
-
-fn is_safe_inherited_env_key(key: &str) -> bool {
-    SAFE_INHERITED_ENV_VARS
-        .iter()
-        .any(|allowed| allowed.eq_ignore_ascii_case(key))
-}
-
-fn collect_safe_inherited_env_from(
-    vars: impl Iterator<Item = (String, String)>,
-) -> Vec<(String, String)> {
-    vars.filter(|(k, _)| is_safe_inherited_env_key(k.trim()))
-        .collect()
+    #[tokio::test]
+    async fn mcp_stdio_cancel_read_notifies_pending_waiter() {
+        let cancel_read = Arc::new(Notify::new());
+        let cancel_fut = cancel_read.notified();
+        tokio::pin!(cancel_fut);
+        let notify_clone = Arc::clone(&cancel_read);
+        let woken = tokio::select! {
+            biased;
+            _ = &mut cancel_fut => true,
+            _ = async {
+                tokio::task::yield_now().await;
+                notify_clone.notify_waiters();
+                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+            } => false,
+        };
+        assert!(woken, "cancel_read.notify_waiters 应立即唤醒挂起读取");
+    }
 }

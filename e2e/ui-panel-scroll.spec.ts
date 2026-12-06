@@ -1,5 +1,5 @@
 import { test, expect, type Page } from "@playwright/test"
-import { expandNavGroups } from "./nav"
+import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
 import { MOCK_INIT } from "./tauri-mock"
 
 // 批次二·8：低频工具收进「更多工具」，点击前先展开（已展开则不动）。
@@ -23,14 +23,13 @@ async function openMoreTools(page: import("@playwright/test").Page) {
 
 async function boot(page: Page): Promise<void> {
   await page.addInitScript(MOCK_INIT)
-  // #208: 关使用引导弹窗（fixed left-48 z-50，会在 CI 视口下遮挡底部 settings 行）
-  await page.addInitScript("localStorage.setItem('niko-buddy-usage-guide-prompt-dismissed','1')")
   await page.goto("/")
   await page.waitForSelector("#root", { state: "attached" })
   await page.getByRole("button", { name: "小说目录" }).click()
   // 打开已有项目落 wiki（hydrate fromCreate=false 默认）；30s 配额给 CI runner 慢启动留余量
   await page.waitForSelector('[data-view="wiki"]', { timeout: 30000 })
   await expandNavGroups(page)
+  await assertUsageGuideClearOfSettings(page)
 }
 
 // 与 ui-walkthrough.spec.ts 同口径的 18 个侧栏视图（横向覆盖面）

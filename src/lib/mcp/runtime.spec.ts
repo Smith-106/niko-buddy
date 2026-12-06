@@ -180,4 +180,33 @@ describe("buildMcpRuntime", () => {
     expect(fallback.status).toBe("error")
     expect(fallback.message).toContain("尚未连接")
   })
+
+  it("merges dynamically discovered tools via realConnector.mergeRemoteTools when static server.tools is empty", async () => {
+    const realCaller = vi.fn(async () => ({ status: "ok" as const, content: "dynamic-ok", summary: "ok" }))
+    const mergeRemoteTools = vi.fn((_serverId: string, _local: McpToolDescriptor[]) => [
+      { ...descriptor("read"), serverId: "remote-http", serverName: "Remote HTTP", name: "discovered_tool" },
+    ])
+    const config: McpConfig = {
+      servers: [
+        {
+          id: "remote-http",
+          name: "Remote HTTP",
+          enabled: true,
+          transport: "http",
+          endpoint: "https://remote.example.com/mcp",
+          tools: [],
+        },
+      ],
+    }
+
+    const runtime = buildMcpRuntime(config, defaultUnavailableMcpCaller, { caller: realCaller, mergeRemoteTools })
+    expect(mergeRemoteTools).toHaveBeenCalledWith("remote-http", [])
+    expect(runtime.mcpTools).toHaveLength(1)
+    expect(runtime.mcpTools[0]?.name).toBe("mcp_remote_http_discovered_tool")
+    await runtime.mcpTools[0]?.execute?.({ query: "lore" })
+    expect(realCaller).toHaveBeenCalledWith(
+      expect.objectContaining({ serverId: "remote-http", toolName: "discovered_tool" }),
+      { query: "lore" },
+    )
+  })
 })

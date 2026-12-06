@@ -63,8 +63,8 @@ fn real_http_roundtrip_with_optin_and_bearer() {
         );
     }
 
-    // [3] 显式 opt-in + 真实令牌入 OS 凭据库。
-    transport::set_mode(&root, "http", true).expect("opt-in 后应成功");
+    // [3] 显式 opt-in + 真实令牌入 OS 凭据库（真机本机回环 + HTTP 端点需显式放行）。
+    transport::set_mode_with_policy(&root, "http", true, true, true).expect("opt-in 后应成功");
     let token = "smoke-token-f005-7788";
     let key = remote::credential_key(SERVER);
     vault::vault_put_secret(key.clone(), token.to_string()).expect("真实写入令牌");

@@ -1014,4 +1014,27 @@ describe("McpSection persist/增删/测试/JSON（覆盖战役补齐）", () => 
     const errAlert = await screen.findByTestId("mcp-registered-revoke-error")
     expect(errAlert).toBeInTheDocument()
   })
+
+  it("A-13: 远程 http 服务渲染 OS Credential Vault Bearer 凭据控件并可写入凭据", async () => {
+    setConfig([{ ...SERVER, transport: "http", endpoint: "https://remote.example.com/mcp" }])
+    mocks.invoke.mockImplementation(async (cmd: string) => {
+      if (cmd === "mcp_remote_has_credential") return false
+      if (cmd === "mcp_remote_set_credential") return true
+      return true
+    })
+
+    render(<McpSection />)
+    const saveBtn = await screen.findByRole("button", { name: "mcp.transport.credential.save" })
+    const input = screen.getByLabelText("mcp.transport.credential.label") as HTMLInputElement
+    expect(input.type).toBe("password")
+    fireEvent.change(input, { target: { value: "vault-secret-123" } })
+    fireEvent.click(saveBtn)
+
+    await waitFor(() => {
+      expect(mocks.invoke).toHaveBeenCalledWith("mcp_remote_set_credential", {
+        serverId: "graph",
+        token: "vault-secret-123",
+      })
+    })
+  })
 })

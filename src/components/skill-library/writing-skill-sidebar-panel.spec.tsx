@@ -631,6 +631,7 @@ describe("分类管理", () => {
     const inputs = Array.from(container.querySelectorAll<HTMLInputElement>('input[type="text"]'))
     const editInput = inputs.find((i) => i.value === "情节")
     expect(editInput).toBeTruthy()
+    expect(editInput!.getAttribute("aria-label")).toBe("重命名")
     await typeInput(editInput!, "情节线")
     await pressKey(editInput!, "Enter")
     expect(container.textContent).toContain("情节线")

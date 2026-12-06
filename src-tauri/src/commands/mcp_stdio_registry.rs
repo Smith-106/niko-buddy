@@ -474,3 +474,50 @@ pub(super) fn unregister_mcp_stdio_in_registry(
     save_registry_entries_locked(registry_path, &remaining)?;
     Ok(true)
 }
+
+const SAFE_INHERITED_ENV_VARS: &[&str] = &[
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "TMP",
+    "TEMP",
+    "NODE_EXTRA_CA_CERTS",
+    "SSL_CERT_FILE",
+    "SSL_CERT_DIR",
+    "XDG_CONFIG_HOME",
+    "XDG_CACHE_HOME",
+    "XDG_DATA_HOME",
+    "SYSTEMROOT",
+    "WINDIR",
+    "COMSPEC",
+    "PATHEXT",
+    "USERPROFILE",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "PROGRAMDATA",
+    "PROGRAMFILES",
+    "PROGRAMFILES(X86)",
+    "COMMONPROGRAMFILES",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+    "SYSTEMDRIVE",
+];
+
+fn is_safe_inherited_env_key(key: &str) -> bool {
+    SAFE_INHERITED_ENV_VARS
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(key))
+}
+
+pub(super) fn collect_safe_inherited_env_from(
+    vars: impl Iterator<Item = (String, String)>,
+) -> Vec<(String, String)> {
+    vars.filter(|(k, _)| is_safe_inherited_env_key(k.trim()))
+        .collect()
+}

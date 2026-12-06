@@ -82,6 +82,7 @@ export function SortableCategoryItem({
           <input
             autoFocus
             type="text"
+            aria-label={t("common.rename")}
             value={editingCategoryName}
             onChange={(e) => onEditingNameChange(e.target.value)}
             onKeyDown={(e) => {
@@ -106,7 +107,7 @@ export function SortableCategoryItem({
             type="button"
             {...attributes}
             {...listeners}
-            className="shrink-0 cursor-grab text-muted-foreground hover:text-foreground active:cursor-grabbing"
+            className="inline-flex min-h-6 min-w-6 shrink-0 cursor-grab items-center justify-center text-muted-foreground hover:text-foreground active:cursor-grabbing"
             onClick={(e) => e.stopPropagation()}
             title={t("common.dragSort")}
             aria-label={t("common.dragSort")}
@@ -131,7 +132,7 @@ export function SortableCategoryItem({
             <button
               type="button"
               onClick={onStartEdit}
-              className="rounded p-0.5 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               title={t("common.rename")}
               aria-label={t("common.rename")}
             >
@@ -140,7 +141,7 @@ export function SortableCategoryItem({
             <button
               type="button"
               onClick={onDelete}
-              className="rounded p-0.5 text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              className="inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               title={t("common.delete")}
               aria-label={t("common.delete")}
             >

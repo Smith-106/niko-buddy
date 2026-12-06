@@ -708,4 +708,94 @@ describe("W5-2: runMcpToolLoop 非只读/未授权工具 fail-closed 确认门�
       vi.resetModules()
     }
   })
+
+  it("A-13: discoverRemoteTools 按需拉取空静态声明服务工具，默认 maxTurns=4，透传 onError 且识别 JSON error", async () => {
+    let hasListedRemote = false
+    const listRemoteToolsMock = vi.fn(async () => {
+      hasListedRemote = true
+      return [{ name: "dynamic_ping", description: "dynamic ping", inputSchema: { type: "object" } }]
+    })
+    const mergeRemoteToolsMock = vi.fn((serverId: string) =>
+      hasListedRemote
+        ? [
+            {
+              serverId,
+              serverName: "远程发现",
+              name: "dynamic_ping",
+              description: "dynamic ping",
+              operation: "read" as const,
+              inputSchema: { type: "object" as const },
+            },
+          ]
+        : [],
+    )
+    const callerMock = vi.fn(async () => ({ status: "ok" as const, content: "ok", summary: "ok" }))
+    vi.resetModules()
+    vi.doMock("./real-connector", () => ({
+      RealMcpConnector: class {
+        caller = callerMock
+        listRemoteTools = listRemoteToolsMock
+        mergeRemoteTools = mergeRemoteToolsMock
+        closeAll = vi.fn(async () => undefined)
+      },
+    }))
+    try {
+      const fresh = await import("./agent-consumer")
+      const built = fresh.buildMcpAgentTools({
+        servers: [
+          {
+            id: "dyn-srv",
+            name: "远程发现",
+            enabled: true,
+            transport: "http",
+            endpoint: "https://remote.example.com/mcp",
+            tools: [],
+          },
+        ],
+      })
+      expect(built.tools).toEqual([])
+      const discovered = await built.discoverRemoteTools?.()
+      expect(listRemoteToolsMock).toHaveBeenCalledWith("dyn-srv")
+      expect(discovered).toHaveLength(1)
+      expect(discovered?.[0]?.name).toBe("mcp_dyn_srv_dynamic_ping")
+
+      // 1. tool returning JSON { status: "error" } marks ok=false; default maxTurns=4 reaches 4th turn cleanly
+      let turn = 0
+      const loopRes = await fresh.runMcpToolLoop({
+        llmConfig: { provider: "custom", apiKey: "k", model: "m", ollamaUrl: "", customEndpoint: "https://x", maxContextSize: 32_000 },
+        prompt: "hi",
+        mcpTools: [
+          {
+            name: "err_tool",
+            description: "fails cleanly via JSON",
+            execute: async () => JSON.stringify({ status: "error", message: "boom" }),
+          },
+        ],
+        streamChatFn: async (_cfg, _hist, cb) => {
+          turn += 1
+          const out = turn < 4 ? '⚙️TOOL: {"name":"err_tool","arguments":{}}' : "done-on-4"
+          cb.onToken(out)
+          cb.onDone()
+        },
+      })
+      expect(turn).toBe(4)
+      expect(loopRes.finalText).toBe("done-on-4")
+      expect(loopRes.toolCalls.every((c) => c.ok === false)).toBe(true)
+
+      // 2. stream onError rethrows cleanly
+      await expect(
+        fresh.runMcpToolLoop({
+          llmConfig: { provider: "custom", apiKey: "k", model: "m", ollamaUrl: "", customEndpoint: "https://x", maxContextSize: 32_000 },
+          prompt: "hi",
+          mcpTools: [],
+          streamChatFn: async (_cfg, _hist, cb) => {
+            cb.onError(new Error("stream-aborted"))
+          },
+        }),
+      ).rejects.toThrow("stream-aborted")
+    } finally {
+      vi.doUnmock("./real-connector")
+      vi.resetModules()
+    }
+  })
 })

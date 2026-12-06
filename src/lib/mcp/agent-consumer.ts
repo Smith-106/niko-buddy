@@ -46,6 +46,8 @@ export interface McpAgentTools {
   warnings: string[]
   /** Phase 2：显式释放本次构建所启动的 RealMcpConnector 子进程，防止进程泄漏。 */
   dispose: () => Promise<void>
+  /** 按需拉取远端/未静态声明工具的异步发现入口（保留 buildMcpAgentTools 同步签名兼容）。 */
+  discoverRemoteTools?: () => Promise<McpToolLike[]>
 }
 
 /**
@@ -120,7 +122,12 @@ export function buildMcpAgentTools(
   options?: { projectPath?: string },
 ): McpAgentTools {
   if (!mcpConfig || (mcpConfig.servers ?? []).length === 0) {
-    return { tools: [], warnings: [], dispose: async () => {} }
+    return {
+      tools: [],
+      warnings: [],
+      dispose: async () => {},
+      discoverRemoteTools: async () => [],
+    }
   }
   let connector: RealMcpConnector | null = null
   try {
@@ -137,7 +144,30 @@ export function buildMcpAgentTools(
     if (!connector) return
     await connector.closeAll().catch(() => undefined)
   }
-  return { tools: (connector ? mcpTools : []) as McpToolLike[], warnings, dispose }
+  const discoverRemoteTools = async (): Promise<McpToolLike[]> => {
+    if (!connector || typeof connector.listRemoteTools !== "function") {
+      return mcpTools as McpToolLike[]
+    }
+    const candidates = (mcpConfig.servers ?? []).filter(
+      (server) =>
+        server.enabled &&
+        server.tools.length === 0 &&
+        (Boolean(server.command?.trim()) || server.transport === "http" || server.transport === "sse"),
+    )
+    if (candidates.length === 0) {
+      return mcpTools as McpToolLike[]
+    }
+    await Promise.all(
+      candidates.map((server) => connector!.listRemoteTools(server.id).catch(() => [])),
+    )
+    return buildMcpRuntime(mcpConfig, undefined, connector).mcpTools as McpToolLike[]
+  }
+  return {
+    tools: (connector ? mcpTools : []) as McpToolLike[],
+    warnings,
+    dispose,
+    discoverRemoteTools,
+  }
 }
 
 /** 把 MCP 工具集转成模型可见的 JSON 描述。 */
@@ -214,6 +244,26 @@ export interface RunMcpToolLoopResult {
 /** A-11：runMcpToolLoop 允许的最多循环轮次（防失控无限递归）。 */
 export const MAX_MCP_TOOL_LOOP_TURNS = 10
 
+function isMcpToolErrorResult(result: unknown): boolean {
+  if (typeof result === "string") {
+    try {
+      const parsed: unknown = JSON.parse(result)
+      return (
+        typeof parsed === "object" &&
+        parsed !== null &&
+        (parsed as { status?: unknown }).status === "error"
+      )
+    } catch {
+      return false
+    }
+  }
+  return (
+    typeof result === "object" &&
+    result !== null &&
+    (result as { status?: unknown }).status === "error"
+  )
+}
+
 /**
  * 文本协议工具循环：streamChat → 解析 ⚙️TOOL: 行 → 执行 MCP 工具 → 回填结果再请求。
  * 无工具调用（或无可执行工具）时等价于单次 streamChat；支持多跳工具连续调用直到输出终稿或到达 maxTurns 上限。
@@ -221,7 +271,7 @@ export const MAX_MCP_TOOL_LOOP_TURNS = 10
 export async function runMcpToolLoop(options: RunMcpToolLoopOptions): Promise<RunMcpToolLoopResult> {
   const { llmConfig, prompt, mcpTools, signal } = options
   const chat = options.streamChatFn ?? streamChat
-  const maxTurns = Math.min(MAX_MCP_TOOL_LOOP_TURNS, Math.max(1, Math.floor(options.maxTurns ?? 2)))
+  const maxTurns = Math.min(MAX_MCP_TOOL_LOOP_TURNS, Math.max(1, Math.floor(options.maxTurns ?? 4)))
   const toolByName = new Map(mcpTools.map((tool) => [tool.name, tool]))
 
   const systemIntro =
@@ -242,14 +292,23 @@ export async function runMcpToolLoop(options: RunMcpToolLoopOptions): Promise<Ru
 
   for (let turn = 0; turn < maxTurns; turn++) {
     let current = ""
+    let completed = false
+    let streamError: unknown = null
     const callbacks: StreamCallbacks = {
       onToken: (token) => {
         current += token
       },
-      onDone: () => {},
-      onError: () => {},
+      onDone: () => {
+        completed = true
+      },
+      onError: (err) => {
+        streamError = err
+      },
     }
     await chat(llmConfig, history, callbacks, signal)
+    if (streamError && !completed && current.length === 0) {
+      throw streamError instanceof Error ? streamError : new Error(String(streamError))
+    }
     lastOutput = current
 
     const line = extractToolCallLine(lastOutput)
@@ -280,7 +339,7 @@ export async function runMcpToolLoop(options: RunMcpToolLoopOptions): Promise<Ru
         signal !== undefined
           ? await tool.execute(parsed.arguments, signal)
           : await tool.execute(parsed.arguments)
-      ok = true
+      ok = !isMcpToolErrorResult(result)
       summary = typeof result === "string" ? result.slice(0, 4000) : JSON.stringify(result).slice(0, 4000)
     } catch (error) {
       ok = false

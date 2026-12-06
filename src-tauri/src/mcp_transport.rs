@@ -4,6 +4,7 @@
 //! （`http` / `sse`）必须显式 `allow_http = true`——这就是 opt-in 的机械门。
 //! 配置持久化到既有项目配置目录（`.niko-buddy`）下的 `mcp-transport.json`。
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -16,12 +17,54 @@ pub const DEFAULT_TRANSPORT: &str = "stdio";
 pub const TRANSPORTS: [&str; 3] = ["stdio", "http", "sse"];
 /// opt-in 字段名（错误信息与配置里都用同一个词）。
 pub const ALLOW_HTTP_FLAG: &str = "allow_http";
+pub const ALLOW_LOOPBACK_FLAG: &str = "allow_loopback";
+pub const ALLOW_PLAINTEXT_HTTP_FLAG: &str = "allow_plaintext_http";
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct ServerTransportOverride {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_http: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_loopback: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub allow_plaintext_http: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub endpoint: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EffectiveTransportPolicy {
+    pub transport: String,
+    pub allow_http: bool,
+    pub allow_loopback: bool,
+    pub allow_plaintext_http: bool,
+    pub endpoint: Option<String>,
+}
+
+impl EffectiveTransportPolicy {
+    pub fn is_remote(&self) -> bool {
+        is_remote_transport(&self.transport)
+    }
+
+    pub fn may_connect_remote(&self) -> bool {
+        !self.is_remote() || self.allow_http
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransportConfig {
     pub transport: String,
     pub allow_http: bool,
+    #[serde(default)]
+    pub allow_loopback: bool,
+    #[serde(default)]
+    pub allow_plaintext_http: bool,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub servers: BTreeMap<String, ServerTransportOverride>,
 }
 
 impl Default for TransportConfig {
@@ -29,6 +72,9 @@ impl Default for TransportConfig {
         TransportConfig {
             transport: DEFAULT_TRANSPORT.to_string(),
             allow_http: false,
+            allow_loopback: false,
+            allow_plaintext_http: false,
+            servers: BTreeMap::new(),
         }
     }
 }
@@ -42,6 +88,45 @@ impl TransportConfig {
     /// 当前配置是否允许真正建连。
     pub fn may_connect_remote(&self) -> bool {
         !self.is_remote() || self.allow_http
+    }
+
+    /// 按 server_id 解析生效策略：单服务覆写与项目全局策略叠加（显式 opt-in 仍为硬门）。
+    pub fn resolve_for_server(&self, server_id: &str) -> Result<EffectiveTransportPolicy, String> {
+        let base_transport = normalize_transport(&self.transport)?;
+        let Some(ov) = self.servers.get(server_id.trim()) else {
+            return Ok(EffectiveTransportPolicy {
+                transport: base_transport,
+                allow_http: self.allow_http,
+                allow_loopback: self.allow_loopback,
+                allow_plaintext_http: self.allow_plaintext_http,
+                endpoint: None,
+            });
+        };
+        let transport = match ov
+            .transport
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(t) => normalize_transport(t)?,
+            None => base_transport,
+        };
+        let allow_http = ov.allow_http.unwrap_or(self.allow_http);
+        let allow_loopback = ov.allow_loopback.unwrap_or(self.allow_loopback);
+        let allow_plaintext_http = ov.allow_plaintext_http.unwrap_or(self.allow_plaintext_http);
+        let endpoint = ov
+            .endpoint
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        Ok(EffectiveTransportPolicy {
+            transport,
+            allow_http,
+            allow_loopback,
+            allow_plaintext_http,
+            endpoint,
+        })
     }
 }
 
@@ -94,6 +179,17 @@ pub fn set_mode(
     transport: &str,
     allow_http: bool,
 ) -> Result<TransportConfig, String> {
+    set_mode_with_policy(project_root, transport, allow_http, false, false)
+}
+
+/// 设置传输模式及本机回环 / 明文 HTTP 细粒度策略（切到 stdio 时强制收回所有远程/放行开关）。
+pub fn set_mode_with_policy(
+    project_root: &Path,
+    transport: &str,
+    allow_http: bool,
+    allow_loopback: bool,
+    allow_plaintext_http: bool,
+) -> Result<TransportConfig, String> {
     let normalized = normalize_transport(transport)?;
     if is_remote_transport(&normalized) && !allow_http {
         return Err(format!(
@@ -101,10 +197,47 @@ pub fn set_mode(
             normalized, ALLOW_HTTP_FLAG
         ));
     }
+    let existing = load_config(project_root);
+    let remote = is_remote_transport(&normalized);
     let config = TransportConfig {
         transport: normalized,
         allow_http,
+        allow_loopback: remote && allow_loopback,
+        allow_plaintext_http: remote && allow_plaintext_http,
+        servers: existing.servers,
     };
+    save_config(project_root, &config)?;
+    Ok(config)
+}
+
+/// 写入或清除单服务传输覆写；保留项目级配置其余字段。
+pub fn set_server_override(
+    project_root: &Path,
+    server_id: &str,
+    override_cfg: Option<ServerTransportOverride>,
+) -> Result<TransportConfig, String> {
+    let key = server_id.trim();
+    if key.is_empty() {
+        return Err("[mcp_transport] server_id must not be empty".to_string());
+    }
+    let mut config = load_config(project_root);
+    match override_cfg {
+        Some(ov) => {
+            if let Some(ref tr) = ov.transport {
+                let norm = normalize_transport(tr)?;
+                if is_remote_transport(&norm) && !ov.allow_http.unwrap_or(config.allow_http) {
+                    return Err(format!(
+                        "[mcp_transport] server '{}' remote transport '{}' requires {} = true",
+                        key, norm, ALLOW_HTTP_FLAG
+                    ));
+                }
+            }
+            config.servers.insert(key.to_string(), ov);
+        }
+        None => {
+            config.servers.remove(key);
+        }
+    }
     save_config(project_root, &config)?;
     Ok(config)
 }
@@ -186,11 +319,56 @@ mod mcp {
     #[test]
     fn opting_out_back_to_stdio_clears_remote() {
         let root = temp_root("optout");
-        set_mode(&root, "http", true).expect("opt-in");
+        set_mode_with_policy(&root, "http", true, true, true).expect("opt-in");
         let back = set_mode(&root, "stdio", false).expect("回退 stdio");
         assert_eq!(back.transport, "stdio");
         assert!(!back.allow_http);
+        assert!(!back.allow_loopback);
+        assert!(!back.allow_plaintext_http);
         assert!(!back.is_remote());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn legacy_two_field_json_deserializes_and_server_override_resolves() {
+        let root = temp_root("legacy-override");
+        let cfg_path = transport_config_path(&root);
+        std::fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+        std::fs::write(&cfg_path, r#"{"transport":"http","allow_http":true}"#).unwrap();
+
+        let loaded = load_config(&root);
+        assert_eq!(loaded.transport, "http");
+        assert!(loaded.allow_http);
+        assert!(!loaded.allow_loopback);
+        assert!(!loaded.allow_plaintext_http);
+        assert!(loaded.servers.is_empty());
+
+        let updated = set_server_override(
+            &root,
+            "local-dev",
+            Some(ServerTransportOverride {
+                transport: Some("sse".to_string()),
+                allow_http: Some(true),
+                allow_loopback: Some(true),
+                allow_plaintext_http: Some(true),
+                endpoint: Some("http://127.0.0.1:8787/sse".to_string()),
+            }),
+        )
+        .expect("override saved");
+
+        let policy_dev = updated.resolve_for_server("local-dev").unwrap();
+        assert_eq!(policy_dev.transport, "sse");
+        assert!(policy_dev.allow_loopback);
+        assert!(policy_dev.allow_plaintext_http);
+        assert_eq!(
+            policy_dev.endpoint.as_deref(),
+            Some("http://127.0.0.1:8787/sse")
+        );
+
+        let policy_other = updated.resolve_for_server("other").unwrap();
+        assert_eq!(policy_other.transport, "http");
+        assert!(!policy_other.allow_loopback);
+        assert!(!policy_other.allow_plaintext_http);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -3,6 +3,7 @@ import { toErrorMessage } from "@/lib/utils"
 export interface StdioTransport {
   send(data: string): Promise<void>
   receive(timeoutMs?: number): Promise<string | null>
+  cancelRead?: () => Promise<boolean | void>
   close(): Promise<void>
 }
 
@@ -151,6 +152,7 @@ export class JsonRpcClient {
                   return
                 }
                 abortListener = () => {
+                  void this.transport.cancelRead?.()?.catch?.(() => undefined)
                   reject(this.createAbortError(method))
                 }
                 signal.addEventListener("abort", abortListener, { once: true })

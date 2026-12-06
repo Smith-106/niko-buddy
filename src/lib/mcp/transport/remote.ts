@@ -58,7 +58,7 @@ export class TauriRemoteMcpTransport implements StdioTransport {
       })
         .then(async (session) => {
           if (this.closed) {
-            await closeRemote(this.options.serverId).catch(() => undefined)
+            await closeRemote(this.options.serverId, this.options.projectPath).catch(() => undefined)
             throw new Error("MCP 远程传输已关闭")
           }
           this.connected = true
@@ -104,8 +104,8 @@ export class TauriRemoteMcpTransport implements StdioTransport {
     if (response.origin?.trim()) {
       this.lastOrigin = response.origin.trim()
     }
-    // 通知类消息（如 notifications/initialized）无 JSON-RPC id，不得把 HTTP ack 塞进下一条请求的响应队列。
-    if (expectsResponse) {
+    // 通知（notifications/initialized）或 HTTP 202 空 ack（body === ""）不入队污染下一条响应。
+    if (expectsResponse && response.body.trim().length > 0) {
       this.enqueueResponse(response.body)
     }
   }
@@ -152,7 +152,7 @@ export class TauriRemoteMcpTransport implements StdioTransport {
       }
       if (this.connected) {
         this.connected = false
-        await closeRemote(this.options.serverId)
+        await closeRemote(this.options.serverId, this.options.projectPath)
       }
     })()
     return this.closePromise

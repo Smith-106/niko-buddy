@@ -12,7 +12,7 @@ import { ActivityPanel } from "./activity-panel"
 import { useOutlineGenerationStore, type OutlineGenerationTask, type OutlineGenerationState } from "@/stores/outline-generation-store"
 import type { BookAnalysisTask } from "@/lib/novel/character"
 import { openGeneratedOutline, runOutlineIngestTask } from "@/lib/novel/director"
-import { useBookAnalysisStore } from "@/stores/book-analysis-store"
+import { useBookAnalysisStore, isRestartInterruptedError } from "@/stores/book-analysis-store"
 import { ErrorBoundary } from "@/components/error-boundary"
 import { ResizeSplitter } from "@/components/ui/resize-splitter"
 import { clampSidebarWidth } from "@/lib/workspace-layout"
@@ -59,7 +59,7 @@ function resolveBookAnalysisCopy(
   const description = task.status === "running"
     ? task.progress.stageLabel || t("appLayout.bookAnalysis.processing")
     : task.status === "error"
-      ? task.error?.includes("应用重启")
+      ? isRestartInterruptedError(task.error)
         ? t("appLayout.bookAnalysis.restartInterrupted")
         : task.error || t("appLayout.bookAnalysis.errorDescription")
       : task.progress.stageLabel || t("appLayout.bookAnalysis.completedDescription")
@@ -308,7 +308,7 @@ function BookAnalysisNotificationCard({
       <button
         type="button"
         onClick={handleDismiss}
-        className="absolute right-2 top-2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+        className="absolute right-1.5 top-1.5 inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
         title={t("common.close")}
         aria-label={t("appLayout.bookAnalysis.closeNotification")}
       >
@@ -332,7 +332,7 @@ function BookAnalysisNotificationCard({
         </div>
       )}
       <div className="mt-3 flex gap-2">
-        {task.status === "error" && task.error?.includes("应用重启") && (
+        {task.status === "error" && isRestartInterruptedError(task.error) && (
           <button
             type="button"
             className="rounded-md bg-primary px-3 py-1.5 text-xs text-primary-foreground"
@@ -559,11 +559,11 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
         onOpenBookAnalysisView={() => setActiveView("bookAnalysis")}
       />
       {!isSettings && !usageGuidePromptDismissed && (
-        <div data-testid="usage-guide-prompt" className="fixed bottom-4 left-48 z-50 w-56 rounded-lg border border-primary/40 bg-background/95 p-3 elevation-3 backdrop-blur">
+        <div data-testid="usage-guide-prompt" className="fixed bottom-4 right-4 z-50 w-56 rounded-lg border border-primary/40 bg-background/95 p-3 elevation-3 backdrop-blur">
           <button
             type="button"
             onClick={dismissUsageGuidePrompt}
-            className="absolute right-2 top-2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="absolute right-1.5 top-1.5 inline-flex min-h-6 min-w-6 items-center justify-center rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
             title={t("common.close")}
             aria-label={t("appLayout.usageGuidePrompt.close")}
           >
@@ -615,7 +615,7 @@ export function AppLayout({ onSwitchProject, hasUnsavedChanges, closeGuardOption
               value={leftWidth}
               min={150}
               max={400}
-              ariaLabel={t("appLayout.resizeSidebar", { defaultValue: "调整侧边栏宽度" })}
+              ariaLabel={t("appLayout.resizeSidebar")}
               resolveDragValue={resolveSidebarWidth}
               onChange={setLeftWidth}
             />

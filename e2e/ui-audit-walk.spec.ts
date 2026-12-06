@@ -13,7 +13,7 @@
  *   UI_AUDIT_LABEL=after npx playwright test e2e/ui-audit-walk.spec.ts
  */
 import { test, expect } from "@playwright/test"
-import { expandNavGroups } from "./nav"
+import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
 import { evaluateScopeA11yInBrowser } from "./a11y-audit"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 import fs from "node:fs"
@@ -106,13 +106,13 @@ test.describe("UI 审计走查", () => {
     test.setTimeout(120_000)
     fs.mkdirSync(SHOT_DIR, { recursive: true })
     await page.addInitScript(MOCK_INIT)
-    await page.addInitScript("localStorage.setItem('niko-buddy-usage-guide-prompt-dismissed','1')")
     const errors = collectErrors(page)
     await page.goto("/")
     await page.waitForSelector("#root", { state: "attached" })
     await page.getByRole("button", { name: "小说目录" }).click()
     await page.waitForSelector('[data-view="wiki"]', { timeout: 15_000 })
     await page.waitForTimeout(600)
+    await assertUsageGuideClearOfSettings(page)
 
     // ① 未选章：编辑部空态
     await page.screenshot({ path: path.join(SHOT_DIR, "writing-empty-state.png") })
@@ -158,7 +158,6 @@ test.describe("UI 审计走查", () => {
     test.setTimeout(180_000)
     fs.mkdirSync(SHOT_DIR, { recursive: true })
     await page.addInitScript(MOCK_INIT)
-    await page.addInitScript("localStorage.setItem('niko-buddy-usage-guide-prompt-dismissed','1')")
     const errors = collectErrors(page)
     await page.goto("/")
     await page.waitForSelector("#root", { state: "attached" })
@@ -167,6 +166,7 @@ test.describe("UI 审计走查", () => {
     await page.getByRole("button", { name: "小说目录" }).click()
     await page.waitForSelector('[data-view="wiki"]', { timeout: 15_000 })
     await expandNavGroups(page)
+    await assertUsageGuideClearOfSettings(page)
 
     const metrics: ViewMetrics[] = []
     for (const view of SIDEBAR_VIEWS) {

@@ -205,4 +205,35 @@ describe("TauriStdioTransport 登记制与至多一次重试", () => {
     expect(killCalls).toEqual([["mcp_stdio_kill", { pid: 9981 }]])
     await expect(transport.start()).rejects.toThrow("已关闭")
   })
+
+  it("存在在途 receive 时 close 与 cancelRead 会触发 mcp_stdio_cancel_read，空闲时跳过", async () => {
+    const transport = new TauriStdioTransport({ command: "node" })
+    let resolveRead!: (v: string | null) => void
+    const invokeOrder: string[] = []
+    vi.mocked(invoke).mockImplementation(async (cmd) => {
+      invokeOrder.push(String(cmd))
+      if (cmd === "mcp_stdio_spawn") return 4242
+      if (cmd === "mcp_stdio_read") {
+        return await new Promise<string | null>((resolve) => {
+          resolveRead = resolve
+        })
+      }
+      if (cmd === "mcp_stdio_cancel_read") return true
+      return undefined
+    })
+
+    await expect(transport.cancelRead()).resolves.toBe(false)
+    const pendingRead = transport.receive(5000)
+    await vi.waitFor(() => expect(invokeOrder).toContain("mcp_stdio_read"))
+    await expect(transport.cancelRead()).resolves.toBe(true)
+    const closing = transport.close()
+    await Promise.resolve()
+    resolveRead(null)
+    await Promise.all([pendingRead, closing])
+
+    const cancelIdx = invokeOrder.indexOf("mcp_stdio_cancel_read")
+    const killIdx = invokeOrder.indexOf("mcp_stdio_kill")
+    expect(cancelIdx).toBeGreaterThan(-1)
+    expect(killIdx).toBeGreaterThan(cancelIdx)
+  })
 })

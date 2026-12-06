@@ -338,6 +338,12 @@ function dashboardCard(message: string): HTMLElement {
   return card as HTMLElement
 }
 
+function dashboardOpenBtn(card: HTMLElement): HTMLElement {
+  const btn = card.querySelector("[data-dash-open]")
+  if (!btn) throw new Error("no [data-dash-open] button inside card")
+  return btn as HTMLElement
+}
+
 function runReview() {
   mocks.state.reviewRun = {
     runId: "rr1",
@@ -493,22 +499,18 @@ describe("DashboardView — items 装配 / 分组 / 排序 / 卡片", () => {
     const card = dashboardCard("孤立页A")
     // 源码 L501: 来源标签 "[dashboard.source.lint]"
     expect(within(card).getByText(/dashboard\.source\.lint/)).toBeInTheDocument()
-    fireEvent.click(card)
+    const openBtn = dashboardOpenBtn(card)
+    fireEvent.click(openBtn)
     await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalled())
     // lint 项无 evidence → resolve 用 targetPath 候选
     expect(mocks.readFile).toHaveBeenCalledWith("E:/Novel/wiki/page-a.md")
     expect(mocks.state.setPendingEditorHighlight).not.toHaveBeenCalled()
-    // A-07：article[data-dash-card] 支持键盘 Enter/Space 激活（嵌套 button/summary 不误触）
-    fireEvent.keyDown(card, { key: "Enter" })
+    // A-07 / R4-A11：article[data-dash-card] 无 tabindex，open button 不嵌套其他交互元素
+    expect(card.hasAttribute("tabindex")).toBe(false)
+    expect(openBtn.querySelector("button, a, summary, input, select, textarea")).toBeNull()
+    expect(card.querySelectorAll("button").length).toBeGreaterThanOrEqual(2)
+    fireEvent.click(openBtn)
     await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(2))
-    fireEvent.keyDown(card, { key: " " })
-    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(3))
-    const nestedBtn = card.querySelector("button, summary")
-    if (nestedBtn) {
-      fireEvent.keyDown(nestedBtn, { key: "Enter" })
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(3)
-    }
   })
 
   it("factcheck 结果: blocking/high/medium/low + 未知 detail 回退原文; fact 区块重复渲染", async () => {
@@ -612,7 +614,7 @@ describe("DashboardView — items 装配 / 分组 / 排序 / 卡片", () => {
     mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki/08-chapter.md", title: "第8章" }])
     mocks.readFile.mockResolvedValue("# 第8章")
     render(<DashboardView />)
-    fireEvent.click(dashboardCard("数字前缀项"))
+    fireEvent.click(dashboardOpenBtn(dashboardCard("数字前缀项")))
     await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/08-chapter.md"))
     // chapter_number 搜索 (数字前缀 08) + stem 搜索 (08-chapter)
     expect(mocks.searchWiki).toHaveBeenCalledWith("E:/Novel", "chapter_number:8")
@@ -623,7 +625,7 @@ describe("DashboardView — items 装配 / 分组 / 排序 / 卡片", () => {
     runReview()
     mocks.readFile.mockRejectedValue(new Error("all miss"))
     render(<DashboardView />)
-    fireEvent.click(dashboardCard("审查消息"))
+    fireEvent.click(dashboardOpenBtn(dashboardCard("审查消息")))
     await waitFor(() => expect(mocks.state.setSelectedFile).not.toHaveBeenCalled())
   })
 })
@@ -845,7 +847,7 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
     render(<DashboardView />)
     // factcheck 卡片在分组区 + fact 区块重复渲染 → 取第一张卡
     const [card] = await screen.findAllByText("事实改写项")
-    fireEvent.click(card.closest("[data-dash-card]") as HTMLElement)
+    fireEvent.click(dashboardOpenBtn(card.closest("[data-dash-card]") as HTMLElement))
     fireEvent.click(within(card.closest("[data-dash-card]") as HTMLElement).getByText("dashboard.actions.aiRewrite"))
     await waitFor(() => expect(screen.getByTestId("ttpd")).toBeInTheDocument())
     // insert_before → sourceLabel 原文位置
@@ -864,7 +866,7 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
     render(<DashboardView />)
     // factReport 异步加载 → 先等卡片出现; 分组区 + fact 区块重复渲染 → 取第一张
     const [card1] = await screen.findAllByText("解析失败项")
-    fireEvent.click(card1.closest("[data-dash-card]") as HTMLElement)
+    fireEvent.click(dashboardOpenBtn(card1.closest("[data-dash-card]") as HTMLElement))
     fireEvent.click(within(card1.closest("[data-dash-card]") as HTMLElement).getByText("dashboard.actions.aiRewrite"))
     await waitFor(() => expect(screen.getByTestId("ttpd")).toHaveAttribute("data-description", "dashboard.rewrite.errorParsePlan"))
     cleanup()
@@ -872,7 +874,7 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
     mocks.findChapterSelectionByEvidence.mockReturnValue(null)
     render(<DashboardView />)
     const [card2] = await screen.findAllByText("解析失败项")
-    fireEvent.click(card2.closest("[data-dash-card]") as HTMLElement)
+    fireEvent.click(dashboardOpenBtn(card2.closest("[data-dash-card]") as HTMLElement))
     fireEvent.click(within(card2.closest("[data-dash-card]") as HTMLElement).getByText("dashboard.actions.aiRewrite"))
     await waitFor(() => expect(screen.getByTestId("ttpd")).toHaveAttribute("data-description", "dashboard.rewrite.errorNoInsertAnchor"))
   })
@@ -883,7 +885,7 @@ describe("DashboardView — AI 改写 (runAiRewrite / 对话框 / 应用)", () =
     mocks.streamChat.mockRejectedValue(new Error("http://bad.example Authorization: Bearer zzz"))
     render(<DashboardView />)
     const [card] = await screen.findAllByText("异常项")
-    fireEvent.click(card.closest("[data-dash-card]") as HTMLElement)
+    fireEvent.click(dashboardOpenBtn(card.closest("[data-dash-card]") as HTMLElement))
     fireEvent.click(within(card.closest("[data-dash-card]") as HTMLElement).getByText("dashboard.actions.aiRewrite"))
     // catch 路径脱敏 (源码 L341-348): url → [url], Authorization 头 → [redacted]; busy 清除 → 描述为脱敏错误
     await waitFor(() => {
@@ -1057,7 +1059,7 @@ describe("DashboardView — 全口径缺口补齐 (w4f5)", () => {
     runReview()
     mocks.state.project = null
     render(<DashboardView />)
-    fireEvent.click(dashboardCard("审查消息"))
+    fireEvent.click(dashboardOpenBtn(dashboardCard("审查消息")))
     await waitFor(() => expect(mocks.state.setSelectedFile).not.toHaveBeenCalled())
     expect(mocks.readFile).not.toHaveBeenCalled()
   })
@@ -1073,7 +1075,7 @@ describe("DashboardView — 全口径缺口补齐 (w4f5)", () => {
       results: [makeLintResult({ severity: "warning", detail: "无扩展页", page: "notes" })],
     }
     render(<DashboardView />)
-    fireEvent.click(dashboardCard("无扩展页"))
+    fireEvent.click(dashboardOpenBtn(dashboardCard("无扩展页")))
     await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/notes"))
     // 无扩展名候选先于 .md 变体读取（首候选命中即返回）
     expect(mocks.readFile).toHaveBeenCalledWith("E:/Novel/wiki/notes")
@@ -1087,7 +1089,7 @@ describe("DashboardView — 全口径缺口补齐 (w4f5)", () => {
     mocks.searchWiki.mockRejectedValue(new Error("search-down"))
     render(<DashboardView />)
     const [card] = await screen.findAllByText("拒搜项")
-    fireEvent.click(card.closest("[data-dash-card]") as HTMLElement)
+    fireEvent.click(dashboardOpenBtn(card.closest("[data-dash-card]") as HTMLElement))
     await waitFor(() => expect(mocks.state.setSelectedFile).not.toHaveBeenCalled())
   })
 
@@ -1102,7 +1104,7 @@ describe("DashboardView — 全口径缺口补齐 (w4f5)", () => {
     }
     mocks.searchWiki.mockRejectedValue(new Error("down"))
     render(<DashboardView />)
-    fireEvent.click(dashboardCard("双重拒搜项"))
+    fireEvent.click(dashboardOpenBtn(dashboardCard("双重拒搜项")))
     await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledWith("E:/Novel/wiki/08-chapter.md"))
     expect(mocks.searchWiki).toHaveBeenCalledWith("E:/Novel", "chapter_number:8")
     expect(mocks.searchWiki).toHaveBeenCalledWith("E:/Novel", "08-chapter")
@@ -1233,7 +1235,7 @@ describe("DashboardView — f4 终局：取消竞态 / 非 Error 异常 / 边界
     const [card] = await screen.findAllByText("单章项")
     mocks.readFile.mockClear()
     ;(mocks.state.setSelectedFile as ReturnType<typeof vi.fn>).mockClear()
-    fireEvent.click(card.closest("[data-dash-card]") as HTMLElement)
+    fireEvent.click(dashboardOpenBtn(card.closest("[data-dash-card]") as HTMLElement))
     await act(async () => {})
     expect(mocks.state.setSelectedFile).not.toHaveBeenCalled()
   })
@@ -1249,7 +1251,7 @@ describe("DashboardView — f4 终局：取消竞态 / 非 Error 异常 / 边界
     }
     mocks.searchWiki.mockResolvedValue([{ path: "E:/Novel/wiki", title: "目录" }])
     render(<DashboardView />)
-    fireEvent.click(dashboardCard("目录项"))
+    fireEvent.click(dashboardOpenBtn(dashboardCard("目录项")))
     await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalled())
     // 无 stem 搜索（"wiki" 非数字前缀 → 也无 chapter_number 搜索）
     expect(mocks.searchWiki).not.toHaveBeenCalled()
@@ -1259,7 +1261,7 @@ describe("DashboardView — f4 终局：取消竞态 / 非 Error 异常 / 边界
     runReview()
     mocks.findChapterSelectionByEvidence.mockReturnValue(null)
     render(<DashboardView />)
-    fireEvent.click(within(dashboardCard("审查消息")).getByText(/审查证据/))
+    fireEvent.click(within(dashboardCard("审查消息")).getByText("dashboard.actions.edit"))
     await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalled())
     expect(mocks.state.setPendingEditorHighlight).not.toHaveBeenCalled()
   })
@@ -1298,22 +1300,22 @@ describe("DashboardView — f4 终局：取消竞态 / 非 Error 异常 / 边界
     expect(mocks.state.setFileContent).not.toHaveBeenCalled()
   })
 
-  it("A-07：卡片 Tab 不触发打开，Enter/Space 打开且嵌套 button 不穿透", async () => {
+  it("A-07：卡片无 nested interactive，主打开 button 与 details/操作栏平级互不干扰", async () => {
     runReview()
     render(<DashboardView />)
     const card = dashboardCard("审查消息")
-    expect(card.getAttribute("tabindex")).toBe("0")
-    fireEvent.keyDown(card, { key: "Tab" })
+    expect(card.hasAttribute("tabindex")).toBe(false)
+    const openBtn = dashboardOpenBtn(card)
+    expect(openBtn.querySelector("button, a, summary, input, select, textarea")).toBeNull()
+    const summaryEl = card.querySelector("summary")
+    expect(summaryEl).not.toBeNull()
+    expect(openBtn.contains(summaryEl!)).toBe(false)
+    const actionBtn = within(card).getByText("dashboard.actions.edit")
+    expect(openBtn.contains(actionBtn)).toBe(false)
+    fireEvent.click(summaryEl!)
     expect(mocks.state.setSelectedFile).not.toHaveBeenCalled()
-    const nestedBtn = card.querySelector("button")
-    expect(nestedBtn).not.toBeNull()
-    fireEvent.keyDown(nestedBtn!, { key: "Enter" })
-    fireEvent.keyDown(nestedBtn!, { key: " " })
-    expect(mocks.state.setSelectedFile).not.toHaveBeenCalled()
-    fireEvent.keyDown(card, { key: "Enter" })
+    fireEvent.click(openBtn)
     await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(1))
-    fireEvent.keyDown(card, { key: " " })
-    await waitFor(() => expect(mocks.state.setSelectedFile).toHaveBeenCalledTimes(2))
   })
 })
 
@@ -1359,8 +1361,9 @@ describe("DashboardView — 章节心电图 (w10)", () => {
     expect(ecg).toBeInTheDocument()
     expect(screen.getByTestId("chapter-ecg-emotion").getAttribute("points")?.split(" ")).toHaveLength(5)
     expect(screen.getByTestId("chapter-ecg-foreshadowing").getAttribute("points")?.split(" ")).toHaveLength(5)
-    expect(ecg.textContent).toContain("第1章")
-    expect(ecg.textContent).toContain("第5章")
+    expect(ecg.textContent).toContain("dashboard.ecg.chapter")
+    expect(mocks.t).toHaveBeenCalledWith("dashboard.ecg.chapter", { chapter: 1 })
+    expect(mocks.t).toHaveBeenCalledWith("dashboard.ecg.chapter", { chapter: 5 })
   })
 
   it("无信号时不渲染（全零 5 章）", async () => {

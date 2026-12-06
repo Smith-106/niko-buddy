@@ -7,6 +7,8 @@ pub mod commands;
 pub mod credential_vault;
 pub(crate) mod fs_scope;
 pub mod mcp_remote;
+pub(crate) mod mcp_remote_http;
+pub(crate) mod mcp_remote_sse;
 // 对外 MCP 控制面（方案 d23eb1df）：仅回环监听、bearer token、P0 零写入。
 pub mod mcp_server;
 pub mod mcp_transport;
@@ -300,6 +302,66 @@ fn assert_startup_hard_rules() {
         .unwrap_or_else(|v| panic!("[write_authority] hard rule violation at startup: {v}"));
 }
 
+fn handle_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+        #[cfg(target_os = "macos")]
+        {
+            let _ = window.hide();
+            api.prevent_close();
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        {
+            use tauri::Manager;
+            api.prevent_close();
+            let win = window.clone();
+            let app = window.app_handle().clone();
+            tauri::async_runtime::spawn(async move {
+                use tauri_plugin_dialog::DialogExt;
+                let confirmed = app
+                    .dialog()
+                    .message("确定要退出小说写作助手吗？")
+                    .title("确认退出")
+                    .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
+                    .blocking_show();
+
+                if confirmed {
+                    let _ = win.destroy();
+                }
+            });
+        }
+    }
+}
+
+fn handle_run_event(app: &tauri::AppHandle, event: tauri::RunEvent) {
+    if let tauri::RunEvent::Ready = event {
+        use tauri::Manager;
+        if let Some(window) = app.get_webview_window("main") {
+            reinforce_window_focus(&window);
+        }
+    }
+    #[cfg(target_os = "macos")]
+    if let tauri::RunEvent::Reopen {
+        has_visible_windows,
+        ..
+    } = event
+    {
+        if !has_visible_windows {
+            use tauri::Manager;
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.show();
+                let _ = window.set_focus();
+            }
+        }
+    }
+    // 架构-1：进程退出时停掉 status.json 监听线程（切项目由
+    // start_status_watcher 内部先停旧后启新处理）。
+    if let tauri::RunEvent::Exit = event {
+        cleanup_on_exit(app);
+    }
+    let _ = (app, event); // suppress unused warnings on non-macOS
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     assert_startup_hard_rules();
@@ -349,6 +411,9 @@ pub fn run() {
             mcp_remote::api::mcp_remote_connect,
             mcp_remote::api::mcp_remote_request,
             mcp_remote::api::mcp_remote_close,
+            mcp_remote::api::mcp_remote_set_credential,
+            mcp_remote::api::mcp_remote_has_credential,
+            mcp_remote::api::mcp_remote_delete_credential,
             credential_vault::api::vault_get_secret,
             credential_vault::api::vault_has_secret,
             credential_vault::api::vault_delete_secret,
@@ -442,6 +507,7 @@ pub fn run() {
             commands::mcp_stdio::mcp_stdio_list_registered,
             commands::mcp_stdio::mcp_stdio_write,
             commands::mcp_stdio::mcp_stdio_read,
+            commands::mcp_stdio::mcp_stdio_cancel_read,
             commands::mcp_stdio::mcp_stdio_kill,
             commands::cursor_cli::cursor_cli_detect,
             commands::cursor_cli::cursor_proxy_ensure,
@@ -495,36 +561,7 @@ pub fn run() {
             commands::wiki_fts::wiki_fts_search,
             commands::wiki_fts::wiki_fts_stats,
         ])
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                #[cfg(target_os = "macos")]
-                {
-                    let _ = window.hide();
-                    api.prevent_close();
-                }
-
-                #[cfg(not(target_os = "macos"))]
-                {
-                    use tauri::Manager;
-                    api.prevent_close();
-                    let win = window.clone();
-                    let app = window.app_handle().clone();
-                    tauri::async_runtime::spawn(async move {
-                        use tauri_plugin_dialog::DialogExt;
-                        let confirmed = app
-                            .dialog()
-                            .message("确定要退出小说写作助手吗？")
-                            .title("确认退出")
-                            .kind(tauri_plugin_dialog::MessageDialogKind::Warning)
-                            .blocking_show();
-
-                        if confirmed {
-                            let _ = win.destroy();
-                        }
-                    });
-                }
-            }
-        })
+        .on_window_event(handle_window_event)
         .build(tauri::generate_context!())
         .unwrap_or_else(|e| {
             // 启动失败时显示友好的错误信息，而非裸 panic
@@ -533,32 +570,5 @@ pub fn run() {
             show_startup_error_box(&msg);
             std::process::exit(1);
         })
-        .run(|app, event| {
-            if let tauri::RunEvent::Ready = event {
-                use tauri::Manager;
-                if let Some(window) = app.get_webview_window("main") {
-                    reinforce_window_focus(&window);
-                }
-            }
-            #[cfg(target_os = "macos")]
-            if let tauri::RunEvent::Reopen {
-                has_visible_windows,
-                ..
-            } = event
-            {
-                if !has_visible_windows {
-                    use tauri::Manager;
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.show();
-                        let _ = window.set_focus();
-                    }
-                }
-            }
-            // 架构-1：进程退出时停掉 status.json 监听线程（切项目由
-            // start_status_watcher 内部先停旧后启新处理）。
-            if let tauri::RunEvent::Exit = event {
-                cleanup_on_exit(app);
-            }
-            let _ = (app, event); // suppress unused warnings on non-macOS
-        });
+        .run(handle_run_event);
 }

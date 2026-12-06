@@ -753,4 +753,52 @@ describe("RealMcpConnector 未覆盖分支补足", () => {
     await withProject.closeAll()
     expect(clientMocks.close).toHaveBeenCalledTimes(1)
   })
+
+  it("A-13: 使用 MCP 2025-06-18 协议握手并在收到 notifications/tools/list_changed 时无阻塞刷新远端工具", async () => {
+    let capturedOnNotification: ((n: { method: string; params?: unknown }) => void) | undefined
+    clientMocks.JsonRpcClient.mockImplementationOnce(function (
+      _transport: unknown,
+      options?: { onNotification?: (n: { method: string; params?: unknown }) => void },
+    ) {
+      capturedOnNotification = options?.onNotification
+      return {
+        call: clientMocks.call,
+        notify: clientMocks.notify,
+        close: clientMocks.close,
+      }
+    })
+    let toolsListCount = 0
+    clientMocks.call.mockImplementation(async (method: string) => {
+      if (method === "initialize") return {}
+      if (method === "tools/list") {
+        toolsListCount += 1
+        return {
+          tools:
+            toolsListCount === 1
+              ? [{ name: "ping", description: "initial ping", inputSchema: { type: "object" } }]
+              : [
+                  { name: "ping", description: "initial ping", inputSchema: { type: "object" } },
+                  { name: "search_lore", description: "updated tool", inputSchema: { type: "object" } },
+                ],
+        }
+      }
+      return { content: [] }
+    })
+
+    const connector = new RealMcpConnector(config)
+    await connector.ensureConnected("graph")
+    expect(clientMocks.call).toHaveBeenCalledWith(
+      "initialize",
+      expect.objectContaining({ protocolVersion: "2025-06-18" }),
+    )
+    expect((await connector.listRemoteTools("graph")).map((t) => t.name)).toEqual(["ping"])
+
+    capturedOnNotification?.({ method: "notifications/tools/list_changed" })
+    await vi.waitFor(async () => {
+      expect((await connector.listRemoteTools("graph")).map((t) => t.name)).toEqual([
+        "ping",
+        "search_lore",
+      ])
+    })
+  })
 })

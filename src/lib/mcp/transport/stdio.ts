@@ -34,6 +34,7 @@ export class TauriStdioTransport implements StdioTransport {
   private pid: number | null = null
   private startPromise: Promise<number> | null = null
   private closed = false
+  private activeReads = 0
 
   constructor(private readonly options: TauriStdioTransportOptions) {}
 
@@ -88,7 +89,17 @@ export class TauriStdioTransport implements StdioTransport {
 
   async receive(timeoutMs?: number): Promise<string | null> {
     const pid = await this.start()
-    return await invoke<string | null>("mcp_stdio_read", { pid, timeoutMs })
+    this.activeReads += 1
+    try {
+      return await invoke<string | null>("mcp_stdio_read", { pid, timeoutMs })
+    } finally {
+      this.activeReads = Math.max(0, this.activeReads - 1)
+    }
+  }
+
+  async cancelRead(): Promise<boolean> {
+    if (this.pid === null || this.activeReads <= 0) return false
+    return await invoke<boolean>("mcp_stdio_cancel_read", { pid: this.pid })
   }
 
   async close(): Promise<void> {
@@ -99,8 +110,12 @@ export class TauriStdioTransport implements StdioTransport {
     }
     if (this.pid === null) return
     const pid = this.pid
+    const hadActiveReads = this.activeReads > 0
     this.pid = null
     this.startPromise = null
+    if (hadActiveReads) {
+      await invoke<boolean>("mcp_stdio_cancel_read", { pid }).catch(() => false)
+    }
     await invoke<void>("mcp_stdio_kill", { pid })
   }
 }

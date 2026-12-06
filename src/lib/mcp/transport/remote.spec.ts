@@ -69,7 +69,7 @@ describe("TauriRemoteMcpTransport", () => {
     await transport.close()
     await transport.close()
     expect(remoteMocks.closeRemote).toHaveBeenCalledTimes(1)
-    expect(remoteMocks.closeRemote).toHaveBeenCalledWith("srv-http")
+    expect(remoteMocks.closeRemote).toHaveBeenCalledWith("srv-http", "D:/Book")
   })
 
   it("connectRemote 进行中调用 close() 时等待落定后自动 closeRemote 并拒绝挂起请求", async () => {
@@ -104,6 +104,7 @@ describe("TauriRemoteMcpTransport", () => {
     await expect(sendPromise).rejects.toThrow("已关闭")
     await closePromise
     expect(remoteMocks.closeRemote).toHaveBeenCalledTimes(1)
+    expect(remoteMocks.closeRemote).toHaveBeenCalledWith("srv-sse", "D:/Book")
   })
 
   it("receive 超时返回 null 且在 close 时唤醒并清理计时器", async () => {
@@ -117,5 +118,22 @@ describe("TauriRemoteMcpTransport", () => {
     const pending = transport.receive(10_000)
     await transport.close()
     await expect(pending).rejects.toThrow("已关闭")
+  })
+
+  it("HTTP 202 空 ack 响应不污染 receive 队列", async () => {
+    remoteMocks.requestRemote.mockResolvedValueOnce({
+      server_id: "srv-ack",
+      transport: "http",
+      body: "   ",
+      audit_pending: true,
+      origin: "https://origin.example.com/mcp",
+    })
+    const transport = new TauriRemoteMcpTransport({
+      projectPath: "D:/Book",
+      serverId: "srv-ack",
+      transport: "http",
+    })
+    await transport.send('{"jsonrpc":"2.0","id":7,"method":"ping"}')
+    await expect(transport.receive(10)).resolves.toBeNull()
   })
 })

@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import {
   ALLOW_HTTP_FLAG,
+  ALLOW_LOOPBACK_FLAG,
+  ALLOW_PLAINTEXT_HTTP_FLAG,
   AUDIT_BLOCKED_PREFIX,
   DEFAULT_TRANSPORT_MODE,
   TRANSPORT_MODES,
@@ -9,7 +11,9 @@ import {
   closeRemote,
   connectRemote,
   defaultTransportConfig,
+  deleteRemoteCredential,
   getTransportMode,
+  hasRemoteCredential,
   isAuditBlocked,
   isRemoteMode,
   mayEnableTransport,
@@ -17,6 +21,7 @@ import {
   requestAndAuditRemote,
   requestRemote,
   requireOptIn,
+  setRemoteCredential,
   setTransportMode,
 } from "./remote-transport";
 
@@ -194,5 +199,40 @@ describe("MCP 远程命令包装（invoke 转发）", () => {
     expect(result.audit.reason).toContain("injection")
     expect(result.payload.audit_pending).toBe(true)
     expect(result.payload.body).toBe("")
+  })
+
+  it("A-13: setTransportMode 可选透传 allowLoopback/allowPlaintextHttp，closeRemote 透传 projectPath，支持 OS Vault 凭据命令", async () => {
+    expect(ALLOW_LOOPBACK_FLAG).toBe("allow_loopback")
+    expect(ALLOW_PLAINTEXT_HTTP_FLAG).toBe("allow_plaintext_http")
+    tauriInvoke.mockResolvedValue({ transport: "http", allow_http: true, allow_loopback: true, allow_plaintext_http: false })
+    await setTransportMode("/proj", "http", true, { allowLoopback: true, allowPlaintextHttp: false })
+    expect(tauriInvoke).toHaveBeenCalledWith("mcp_transport_set_mode", {
+      projectPath: "/proj",
+      transport: "http",
+      allowHttp: true,
+      allowLoopback: true,
+      allowPlaintextHttp: false,
+    })
+
+    tauriInvoke.mockResolvedValue(true)
+    await closeRemote("srv-1", " D:/Book ")
+    expect(tauriInvoke).toHaveBeenCalledWith("mcp_remote_close", {
+      serverId: "srv-1",
+      projectPath: "D:/Book",
+    })
+
+    await setRemoteCredential("srv-1", "secret-token")
+    expect(tauriInvoke).toHaveBeenCalledWith("mcp_remote_set_credential", {
+      serverId: "srv-1",
+      token: "secret-token",
+    })
+    await hasRemoteCredential("srv-1")
+    expect(tauriInvoke).toHaveBeenCalledWith("mcp_remote_has_credential", {
+      serverId: "srv-1",
+    })
+    await deleteRemoteCredential("srv-1")
+    expect(tauriInvoke).toHaveBeenCalledWith("mcp_remote_delete_credential", {
+      serverId: "srv-1",
+    })
   })
 })

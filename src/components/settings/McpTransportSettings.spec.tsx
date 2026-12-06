@@ -27,6 +27,9 @@ const mocks = vi.hoisted(() => ({
   connectRemote: vi.fn(),
   requestRemote: vi.fn(),
   closeRemote: vi.fn(),
+  hasRemoteCredential: vi.fn(),
+  setRemoteCredential: vi.fn(),
+  deleteRemoteCredential: vi.fn(),
 }))
 
 vi.mock("react-i18next", () => ({
@@ -43,6 +46,9 @@ vi.mock("@/lib/mcp/remote-transport", async (importOriginal) => {
     connectRemote: mocks.connectRemote,
     requestRemote: mocks.requestRemote,
     closeRemote: mocks.closeRemote,
+    hasRemoteCredential: mocks.hasRemoteCredential,
+    setRemoteCredential: mocks.setRemoteCredential,
+    deleteRemoteCredential: mocks.deleteRemoteCredential,
   }
 })
 
@@ -100,6 +106,9 @@ beforeEach(() => {
     origin: "remote",
   })
   mocks.closeRemote.mockResolvedValue(true)
+  mocks.hasRemoteCredential.mockResolvedValue(false)
+  mocks.setRemoteCredential.mockResolvedValue(undefined)
+  mocks.deleteRemoteCredential.mockResolvedValue(true)
 })
 
 afterEach(() => {
@@ -272,7 +281,7 @@ describe("McpTransportSettings — 连接 / 断开", () => {
     setServerId("s1")
     fireEvent.click(screen.getByTestId("mcp-transport-close"))
     await waitFor(() => {
-      expect(mocks.closeRemote).toHaveBeenCalledWith("s1")
+      expect(mocks.closeRemote).toHaveBeenCalledWith("s1", PROJECT)
     })
     await waitFor(() => {
       expect(connectionState()).toBe("closed")
@@ -445,5 +454,70 @@ describe("McpTransportSettings — 挂载回读持久化模式", () => {
     } finally {
       warnSpy.mockRestore()
     }
+  })
+})
+
+describe("McpTransportSettings — 策略选项、互斥锁与凭据控件 (R4-A11)", () => {
+  it("勾选 allowLoopback 与 allowPlaintextHttp 时透传第 4 参数；未勾选保持 3 参数", async () => {
+    mocks.setTransportMode.mockResolvedValue({
+      transport: "http",
+      allow_http: true,
+      allow_loopback: true,
+      allow_plaintext_http: true,
+    })
+    renderPanel()
+    setMode("http")
+    fireEvent.click(screen.getByTestId("mcp-transport-optin"))
+    fireEvent.click(screen.getByTestId("mcp-transport-optin-loopback"))
+    fireEvent.click(screen.getByTestId("mcp-transport-optin-plaintext"))
+    fireEvent.click(saveButton())
+    await waitFor(() => {
+      expect(mocks.setTransportMode).toHaveBeenCalledWith(PROJECT, "http", true, {
+        allowLoopback: true,
+        allowPlaintextHttp: true,
+      })
+    })
+  })
+
+  it("异步操作进行中时禁用操作按钮（busyAction 互斥锁）", async () => {
+    let resolveRequest!: (value: {
+      server_id: string
+      transport: string
+      body: string
+      audit_pending: boolean
+      origin: string
+    }) => void
+    mocks.requestRemote.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveRequest = resolve
+        }),
+    )
+    renderPanel()
+    setServerId("s1")
+    fireEvent.click(screen.getByTestId("mcp-transport-request"))
+    expect((saveButton() as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId("mcp-transport-connect") as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId("mcp-transport-request") as HTMLButtonElement).disabled).toBe(true)
+    expect((screen.getByTestId("mcp-transport-close") as HTMLButtonElement).disabled).toBe(true)
+    await act(async () => {
+      resolveRequest({
+        server_id: "s1",
+        transport: "http",
+        body: "plain ok",
+        audit_pending: true,
+        origin: "remote",
+      })
+    })
+    expect((screen.getByTestId("mcp-transport-request") as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it("stdio 隐藏凭据控件，切换至 http/sse 后挂载 McpRemoteCredentialControl", () => {
+    renderPanel()
+    expect(screen.queryByTestId("mcp-transport-credential-control")).toBeNull()
+    setMode("http")
+    expect(screen.getByTestId("mcp-transport-credential-control")).toBeTruthy()
+    setMode("stdio")
+    expect(screen.queryByTestId("mcp-transport-credential-control")).toBeNull()
   })
 })

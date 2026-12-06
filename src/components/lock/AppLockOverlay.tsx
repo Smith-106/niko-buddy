@@ -61,7 +61,7 @@ function AppLockIpcErrorPane({
       <button
         type="button"
         data-testid="app-lock-retry"
-        className="w-full rounded border px-2 py-1 text-sm"
+        className="min-h-8 w-full rounded border px-2 py-1 text-sm"
         disabled={retrying}
         onClick={onRetry}
       >
@@ -73,6 +73,8 @@ function AppLockIpcErrorPane({
 
 interface AppLockPassphraseFormProps {
   passphrase: string;
+  passphraseLabel: string;
+  passphraseHint: string;
   placeholder: string;
   error: string | null;
   busy: boolean;
@@ -83,6 +85,8 @@ interface AppLockPassphraseFormProps {
 
 function AppLockPassphraseForm({
   passphrase,
+  passphraseLabel,
+  passphraseHint,
   placeholder,
   error,
   busy,
@@ -92,11 +96,16 @@ function AppLockPassphraseForm({
 }: AppLockPassphraseFormProps) {
   return (
     <>
+      <label htmlFor="app-lock-input-field" className="block text-xs font-medium text-foreground">
+        {passphraseLabel}
+      </label>
       <input
+        id="app-lock-input-field"
         type="password"
         autoFocus
+        aria-describedby="app-lock-passphrase-hint"
         data-testid="app-lock-input"
-        className="w-full rounded border px-2 py-1 text-sm"
+        className="min-h-8 w-full rounded border px-2 py-1 text-sm"
         value={passphrase}
         placeholder={placeholder}
         onChange={(e) => onPassphraseChange(e.target.value)}
@@ -106,6 +115,9 @@ function AppLockPassphraseForm({
           }
         }}
       />
+      <p id="app-lock-passphrase-hint" className="text-xs text-muted-foreground">
+        {passphraseHint}
+      </p>
       {error ? (
         <p role="alert" data-testid="app-lock-error" className="text-xs text-destructive">
           {error}
@@ -114,7 +126,7 @@ function AppLockPassphraseForm({
       <button
         type="button"
         data-testid="app-lock-unlock"
-        className="w-full rounded border px-2 py-1 text-sm"
+        className="min-h-8 w-full rounded border px-2 py-1 text-sm"
         disabled={busy || !isPassphraseAcceptable(passphrase)}
         onClick={onSubmit}
       >
@@ -165,7 +177,7 @@ export function AppLockOverlay({ onUnlocked, onReady, initialState }: AppLockOve
         setState(s);
       })
       .catch((e) => {
-        console.warn("[AppLock] lockState invoke 失败，进入 fail-closed 阻断态:", e);
+        console.warn("[AppLock] lockState invoke failed, entering fail-closed blocking state:", e);
         if (!mountedRef.current || seq !== probeSeqRef.current) return;
         setState("ipc_error");
       })
@@ -221,7 +233,7 @@ export function AppLockOverlay({ onUnlocked, onReady, initialState }: AppLockOve
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useFocusTrap(dialogRef, {
     active: visible,
-    autoFocus: false,
+    autoFocus: true,
     restoreFocus: false,
   });
 
@@ -253,6 +265,8 @@ export function AppLockOverlay({ onUnlocked, onReady, initialState }: AppLockOve
         ) : (
           <AppLockPassphraseForm
             passphrase={passphrase}
+            passphraseLabel={t("lock.overlay.passphraseLabel")}
+            passphraseHint={t("lock.overlay.passphraseHint", { count: MIN_PASSPHRASE_LEN })}
             placeholder={t("lock.overlay.placeholder", { count: MIN_PASSPHRASE_LEN })}
             error={error}
             busy={busy}

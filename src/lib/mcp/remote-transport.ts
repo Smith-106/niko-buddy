@@ -22,12 +22,25 @@ export type TransportMode = (typeof TRANSPORT_MODES)[number];
 export const DEFAULT_TRANSPORT_MODE: TransportMode = "stdio";
 /** opt-in 字段名（前端/Rust 用同一个词）。 */
 export const ALLOW_HTTP_FLAG = "allow_http";
+export const ALLOW_LOOPBACK_FLAG = "allow_loopback";
+export const ALLOW_PLAINTEXT_HTTP_FLAG = "allow_plaintext_http";
 /** 后端 `MCP_AUDIT_BLOCKED` 前缀。 */
 export const AUDIT_BLOCKED_PREFIX = "MCP_AUDIT_BLOCKED";
+
+export interface ServerTransportOverride {
+  transport?: TransportMode;
+  allow_http?: boolean;
+  allow_loopback?: boolean;
+  allow_plaintext_http?: boolean;
+  endpoint?: string;
+}
 
 export interface TransportConfig {
   transport: TransportMode;
   allow_http: boolean;
+  allow_loopback?: boolean;
+  allow_plaintext_http?: boolean;
+  servers?: Record<string, ServerTransportOverride>;
 }
 
 export interface RemoteSession {
@@ -36,6 +49,9 @@ export interface RemoteSession {
   endpoint: string;
   credential_present: boolean;
   opt_in: boolean;
+  session_id?: string | null;
+  protocol_version?: string | null;
+  last_event_id?: string | null;
 }
 
 export interface RemotePayload {
@@ -91,6 +107,7 @@ export async function setTransportMode(
   projectPath: string,
   transport: string,
   allowHttp: boolean,
+  options?: { allowLoopback?: boolean; allowPlaintextHttp?: boolean },
 ): Promise<TransportConfig> {
   const config = requireOptIn(transport, allowHttp);
   if (config === null) {
@@ -98,11 +115,18 @@ export async function setTransportMode(
       `${ALLOW_HTTP_FLAG} must be true before enabling remote transport '${transport}'`,
     );
   }
-  return invoke<TransportConfig>("mcp_transport_set_mode", {
+  const payload: Record<string, unknown> = {
     projectPath,
     transport: config.transport,
     allowHttp,
-  });
+  };
+  if (options?.allowLoopback !== undefined) {
+    payload.allowLoopback = options.allowLoopback;
+  }
+  if (options?.allowPlaintextHttp !== undefined) {
+    payload.allowPlaintextHttp = options.allowPlaintextHttp;
+  }
+  return invoke<TransportConfig>("mcp_transport_set_mode", payload);
 }
 
 export interface ConnectRemoteOptions {
@@ -139,8 +163,25 @@ export async function requestRemote(
   return invoke<RemotePayload>("mcp_remote_request", { projectPath, serverId, payload });
 }
 
-export async function closeRemote(serverId: string): Promise<boolean> {
-  return invoke<boolean>("mcp_remote_close", { serverId });
+export async function closeRemote(serverId: string, projectPath?: string): Promise<boolean> {
+  const trimmedProject = projectPath?.trim();
+  const payload = trimmedProject ? { serverId, projectPath: trimmedProject } : { serverId };
+  return invoke<boolean>("mcp_remote_close", payload);
+}
+
+/** 将远程 MCP server 的 Bearer Token 写入 OS Credential Vault（绝不落盘明文）。 */
+export async function setRemoteCredential(serverId: string, token: string): Promise<boolean> {
+  return invoke<boolean>("mcp_remote_set_credential", { serverId, token });
+}
+
+/** 查询 OS Credential Vault 是否已配置该远程 MCP server 的 Bearer Token。 */
+export async function hasRemoteCredential(serverId: string): Promise<boolean> {
+  return invoke<boolean>("mcp_remote_has_credential", { serverId });
+}
+
+/** 从 OS Credential Vault 删除该远程 MCP server 的 Bearer Token。 */
+export async function deleteRemoteCredential(serverId: string): Promise<boolean> {
+  return invoke<boolean>("mcp_remote_delete_credential", { serverId });
 }
 
 // ── 先审后入库 ──────────────────────────────────────────────────────────────

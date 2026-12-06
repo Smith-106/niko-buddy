@@ -358,13 +358,13 @@ describe("ActivityPanel", () => {
     expect(screen.getByText("同步失败")).toBeInTheDocument()
     // 旧实现用 kind.charAt(0).toUpperCase() 直接渲染英文枚举（Created/Modified/Deleted），
     // 断言因此被固化成英文；现走 activity.fsKind.* 本地化键（mock 的 t 会把 key+opts 拼出来）。
-    expect(mocks.t).toHaveBeenCalledWith("activity.fsKind.created", { defaultValue: "新建" })
-    expect(mocks.t).toHaveBeenCalledWith("activity.fsKind.modified", { defaultValue: "修改" })
-    expect(mocks.t).toHaveBeenCalledWith("activity.fsKind.deleted", { defaultValue: "删除" })
+    expect(mocks.t).toHaveBeenCalledWith("activity.fsKind.created")
+    expect(mocks.t).toHaveBeenCalledWith("activity.fsKind.modified")
+    expect(mocks.t).toHaveBeenCalledWith("activity.fsKind.deleted")
     expect(screen.queryByText("Created - /proj/wiki/chapters/1.md")).toBeNull()
-    expect(screen.getByText(/activity\.fsKind\.created::\{"defaultValue":"新建"\} - \/proj\/wiki\/chapters\/1\.md/)).toBeInTheDocument()
-    expect(screen.getByText(/activity\.fsKind\.modified::\{"defaultValue":"修改"\} - \/proj\/wiki\/chapters\/2\.md/)).toBeInTheDocument()
-    expect(screen.getByText(/activity\.fsKind\.deleted::\{"defaultValue":"删除"\} - \/proj\/wiki\/chapters\/3\.md/)).toBeInTheDocument()
+    expect(screen.getByText(/activity\.fsKind\.created - \/proj\/wiki\/chapters\/1\.md/)).toBeInTheDocument()
+    expect(screen.getByText(/activity\.fsKind\.modified - \/proj\/wiki\/chapters\/2\.md/)).toBeInTheDocument()
+    expect(screen.getByText(/activity\.fsKind\.deleted - \/proj\/wiki\/chapters\/3\.md/)).toBeInTheDocument()
     // rescan（异步 promise 需冲刷）
     fireEvent.click(screen.getByText("activity.rescan"))
     await act(async () => {})
@@ -527,7 +527,7 @@ describe("ActivityPanel statements 补齐（s6-execute-statements）", () => {
     ]
     const view = render(<ActivityPanel />)
     expect(screen.getByText("kind-created.md")).toBeInTheDocument()
-    fireEvent.change(screen.getByTitle(/按类型筛选/), { target: { value: "modified" } })
+    fireEvent.change(screen.getByTitle("activity.filterKind"), { target: { value: "modified" } })
     expect(screen.queryByText("kind-created.md")).not.toBeInTheDocument()
     expect(screen.getByText("kind-modified.md")).toBeInTheDocument()
     expect(screen.queryByText("kind-deleted.md")).not.toBeInTheDocument()
@@ -541,7 +541,7 @@ describe("ActivityPanel statements 补齐（s6-execute-statements）", () => {
     ]
     const view = render(<ActivityPanel />)
     expect(screen.getByText("status-pending.md")).toBeInTheDocument()
-    fireEvent.change(screen.getByTitle(/按状态筛选/), { target: { value: "failed" } })
+    fireEvent.change(screen.getByTitle("activity.filterStatus"), { target: { value: "failed" } })
     expect(screen.queryByText("status-pending.md")).not.toBeInTheDocument()
     expect(screen.getByText("status-failed.md")).toBeInTheDocument()
     view.unmount()
@@ -550,7 +550,7 @@ describe("ActivityPanel statements 补齐（s6-execute-statements）", () => {
   it("EACCES 错误映射目录无权限文案", () => {
     mocks.fileSyncState.lastError = "EACCES: permission denied, scandir '/data'"
     const view = render(<ActivityPanel />)
-    expect(screen.getByText("目录无权限，无法监视该目录")).toBeInTheDocument()
+    expect(screen.getByText("activity.dirPermissionDenied")).toBeInTheDocument()
     view.unmount()
   })
 

@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test"
+import { evaluateScopeA11yInBrowser } from "./a11y-audit"
 import { MOCK_INIT } from "./tauri-mock"
 
 /**
@@ -52,6 +53,12 @@ test.describe("门与锁的壳层宿主", () => {
     await expect(overlay).toBeVisible({ timeout: 15_000 })
     // 遮罩层不接受关闭语义：没有关闭按钮。
     await expect(page.getByRole("button", { name: /关闭|取消|close/i })).toHaveCount(0)
+    const lockA11y = await page.evaluate(evaluateScopeA11yInBrowser, "lock-overlay" as const)
+    expect(lockA11y.controls).toBeGreaterThanOrEqual(2)
+    expect(lockA11y.small).toEqual([])
+    expect(lockA11y.unnamed).toEqual([])
+    expect(lockA11y.iconOnlyWithoutLabel).toEqual([])
+    expect(lockA11y.orphanLabels).toEqual([])
 
     await page.getByTestId("app-lock-input").fill("wrong-horse")
     await page.getByTestId("app-lock-unlock").click()

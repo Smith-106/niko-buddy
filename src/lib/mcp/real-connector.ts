@@ -37,6 +37,7 @@ interface McpTestConnectionResult {
 export class RealMcpConnector {
   private clients = new Map<string, ConnectedMcpServer>()
   private connecting = new Map<string, Promise<JsonRpcClient>>()
+  private refreshingTools = new Map<string, Promise<void>>()
   private generation = 0
 
   constructor(
@@ -121,7 +122,7 @@ export class RealMcpConnector {
     const callTimeoutMs = resolveServerTimeoutMs(server)
     try {
       const initParams = {
-        protocolVersion: "2024-11-05",
+        protocolVersion: "2025-06-18",
         capabilities: {},
         clientInfo: {
           name: "Niko Buddy",
@@ -309,12 +310,50 @@ export class RealMcpConnector {
     const clients = Array.from(this.clients.values())
     this.clients.clear()
     this.connecting.clear()
+    this.refreshingTools.clear()
     await Promise.all(clients.map(({ client }) => client.close().catch(() => undefined)))
   }
 
   private handleNotification(serverId: string, notification: JsonRpcNotification): void {
     // 异步通知（progress / tools/list_changed 等）不代表连接故障，绝不驱逐已握手客户端。
     console.debug(`[MCP] 收到服务“${serverId}”通知：${notification.method}`)
+    if (notification.method === "notifications/tools/list_changed") {
+      void this.refreshToolsOnNotification(serverId)
+    }
+  }
+
+  private async refreshToolsOnNotification(serverId: string): Promise<void> {
+    if (this.refreshingTools.has(serverId)) return
+    const entry = this.clients.get(serverId)
+    if (!entry) return
+    const gen = this.generation
+    const server = this.findServer(serverId)
+    const timeoutMs = server ? resolveServerTimeoutMs(server) : DEFAULT_MCP_CALL_TIMEOUT_MS
+    const runRefresh = async () => {
+      try {
+        const result = await entry.client.call<{ tools?: RemoteToolInfo[] }>(
+          "tools/list",
+          {},
+          timeoutMs,
+        )
+        const refreshed = Array.isArray(result?.tools) ? result.tools : null
+        const current = this.clients.get(serverId)
+        if (refreshed && this.generation === gen && current && current.client === entry.client) {
+          current.remoteTools = refreshed
+        }
+      } catch {
+        // 后台刷新失败不驱逐已握手客户端，并保留现有工具缓存。
+      }
+    }
+    const task = runRefresh()
+    this.refreshingTools.set(serverId, task)
+    try {
+      await task
+    } finally {
+      if (this.refreshingTools.get(serverId) === task) {
+        this.refreshingTools.delete(serverId)
+      }
+    }
   }
 
   private async evictClient(serverId: string, targetClient?: JsonRpcClient): Promise<void> {
@@ -322,6 +361,7 @@ export class RealMcpConnector {
     if (!entry) return
     if (targetClient && entry.client !== targetClient) return
     this.clients.delete(serverId)
+    this.refreshingTools.delete(serverId)
     await entry.client.close().catch(() => undefined)
   }
 

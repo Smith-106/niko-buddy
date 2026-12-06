@@ -27,3 +27,24 @@ export async function expandNavGroups(page: Page): Promise<void> {
     return
   }
 }
+
+/** 校验未关闭的使用引导浮层与左侧设置按钮矩形不相交（避免回归遮挡）。 */
+export async function assertUsageGuideClearOfSettings(page: Page): Promise<void> {
+  const prompt = page.locator('[data-testid="usage-guide-prompt"]')
+  if (!(await prompt.isVisible().catch(() => false))) return
+  const [promptBox, settingsBox] = await Promise.all([
+    prompt.boundingBox(),
+    page.locator('[data-view="settings"]').boundingBox(),
+  ])
+  if (!promptBox || !settingsBox) return
+  const disjoint =
+    promptBox.x + promptBox.width <= settingsBox.x ||
+    settingsBox.x + settingsBox.width <= promptBox.x ||
+    promptBox.y + promptBox.height <= settingsBox.y ||
+    settingsBox.y + settingsBox.height <= promptBox.y
+  if (!disjoint) {
+    throw new Error(
+      `usage-guide-prompt ${JSON.stringify(promptBox)} intersects [data-view="settings"] ${JSON.stringify(settingsBox)}`,
+    )
+  }
+}

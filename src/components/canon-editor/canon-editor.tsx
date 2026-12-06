@@ -37,6 +37,11 @@ import type { RawCanonEdge } from "@/lib/novel/canon"
 
 const EDGE_KIND_OPTIONS = Object.entries(EDGE_KIND_LABELS) as Array<[EdgeKind, string]>
 
+function resolveEdgeKindLabel(kind: string, t: (key: string) => string): string {
+  const key = EDGE_KIND_LABELS[kind as EdgeKind]
+  return key ? t(key) : kind
+}
+
 /** 服务端分页页大小（offset/limit 载荷，v2.8 P1-2；不引新依赖）。 */
 const PAGE_SIZE = 100
 
@@ -119,7 +124,7 @@ function FilterBar({
             id="canon-filter-valid-at-chapter-input"
             type="number"
             className="h-8 w-28 rounded-md border bg-background px-3 text-sm outline-none focus:ring-2 focus:ring-ring"
-            placeholder="章节号"
+            placeholder={t("canon.chapterNumberPlaceholder")}
             value={validAtChapter}
             onChange={(e) => onValidAtChapter(e.target.value)}
             data-testid="canon-filter-valid-at-chapter"
@@ -134,10 +139,10 @@ function FilterBar({
             onChange={(e) => onEdgeKind(e.target.value as EdgeKind | "all")}
             data-testid="canon-filter-edge-kind"
           >
-            <option value="all">全部</option>
-            {EDGE_KIND_OPTIONS.map(([kind, label]) => (
+            <option value="all">{t("canon.allEdgeKinds")}</option>
+            {EDGE_KIND_OPTIONS.map(([kind, labelKey]) => (
               <option key={kind} value={kind}>
-                {label}
+                {t(labelKey)}
               </option>
             ))}
           </select>
@@ -150,7 +155,7 @@ function FilterBar({
             disabled={!filterDirty || loading}
             data-testid="canon-filter-apply"
           >
-            应用过滤
+            {t("canon.applyFilter")}
           </button>
           <button
             type="button"
@@ -159,7 +164,7 @@ function FilterBar({
             disabled={loading}
             data-testid="canon-filter-reset"
           >
-            重置
+            {t("canon.resetFilter")}
           </button>
           <button
             type="button"
@@ -168,7 +173,7 @@ function FilterBar({
             disabled={loading}
             data-testid="canon-refresh"
           >
-            刷新
+            {t("canon.common.refresh")}
           </button>
         </div>
       </div>
@@ -304,7 +309,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
         setPage(1)
       }
     } catch (err) {
-      const message = err instanceof Error ? err.message : "事实列表加载失败"
+      const message = err instanceof Error ? err.message : t("canon.loadError")
       setError(message)
       if (mode === "browse") setBrowseEdges([])
       else setCorrectEdges([])
@@ -313,7 +318,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
     } finally {
       setLoading(false)
     }
-  }, [projectId, appliedFilter, mode, safePage])
+  }, [projectId, appliedFilter, mode, safePage, t])
 
   // projectId / 已应用过滤 / 模式变化时重新查询。
   useEffect(() => {
@@ -375,7 +380,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
     return !sameSet || originalRevealed !== draftRevealedAt.trim()
   }, [selected, draftKnownBy, draftRevealedAt])
 
-  const discardMsg = t("canon.correctionDiscardConfirm", { defaultValue: "校正草稿尚未保存，确定要放弃吗？" })
+  const discardMsg = t("canon.correctionDiscardConfirm")
   const resetCorrectionSelection = useCallback(() => {
     setSelectedId(null)
     setDraftKnownBy([])
@@ -437,7 +442,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
             violations: [
               {
                 code: "invalid_revealed_at" as const,
-                message: "揭晓章节必须是 ≥1 的整数（留空表示尚未揭晓）",
+                message: t("canon.invalidRevealedAt"),
               },
             ],
           }
@@ -462,7 +467,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
       // ③-2 保存后刷新：成功回调内自动重新 query 刷新边列表。
       await reload()
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : "校正保存失败")
+      setSaveError(err instanceof Error ? err.message : t("canon.saveError"))
     } finally {
       setSaving(false)
     }
@@ -475,6 +480,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
     projectId,
     resetCorrectionSelection,
     reload,
+    t,
   ])
 
   // ── 浏览模式渲染 ──
@@ -488,8 +494,8 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
           <header className="rounded-lg border bg-card p-5 elevation-1">
             <div className="flex items-center justify-between gap-3">
               <h1 className="text-xl font-semibold" data-testid="canon-editor-title">
-                设定校正
-                <span className="ml-2 text-sm font-normal text-muted-foreground">浏览</span>
+                {t("canon.title")}
+                <span className="ml-2 text-sm font-normal text-muted-foreground">{t("canon.browseMode")}</span>
                 <span className="sr-only">Canon</span>
               </h1>
               <div className="flex items-center gap-2">
@@ -499,7 +505,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
                   onClick={() => setMode("rules")}
                   data-testid="canon-enter-rules"
                 >
-                  书籍规则
+                  {t("canon.bookRulesMode")}
                 </button>
                 <button
                   type="button"
@@ -507,13 +513,11 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
                   onClick={enterCorrect}
                   data-testid="canon-enter-correct"
                 >
-                  校正
+                  {t("canon.correctAction")}
                 </button>
               </div>
             </div>
-            <p className="mt-2 text-sm text-muted-foreground">
-              <span>下方是本项目的事实列表，可按知晓角色、有效章节、关系类型筛选。浏览不会改动任何数据；点「校正」可修正某条事实的知晓范围与揭晓章节。</span>
-            </p>
+            <p className="mt-2 text-sm text-muted-foreground">{t("canon.browseDescription")}</p>
           </header>
 
           <FilterBar
@@ -545,7 +549,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
               className="rounded-md border bg-muted/20 px-4 py-3 text-sm text-muted-foreground"
               data-testid="canon-editor-loading"
             >
-              加载中…
+              {t("canon.common.loading")}
             </div>
           )}
 
@@ -581,8 +585,8 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
           <header className="rounded-lg border bg-card p-5 elevation-1">
             <div className="flex items-center justify-between gap-3">
               <h1 className="text-xl font-semibold" data-testid="canon-editor-title">
-                设定校正
-                <span className="ml-2 text-sm font-normal text-muted-foreground">书籍规则</span>
+                {t("canon.title")}
+                <span className="ml-2 text-sm font-normal text-muted-foreground">{t("canon.bookRulesMode")}</span>
                 <span className="sr-only">Canon</span>
               </h1>
               <div className="flex items-center gap-2">
@@ -592,7 +596,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
                   onClick={() => setMode("browse")}
                   data-testid="canon-rules-back-browse"
                 >
-                  返回浏览
+                  {t("canon.backToBrowse")}
                 </button>
                 <button
                   type="button"
@@ -600,7 +604,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
                   onClick={enterCorrect}
                   data-testid="canon-enter-correct"
                 >
-                  校正
+                  {t("canon.correctAction")}
                 </button>
               </div>
             </div>
@@ -609,7 +613,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
             <BookRulesPanel projectPath={projectPath} />
           ) : (
             <div className="rounded-lg border border-dashed bg-card p-6 text-sm text-muted-foreground">
-              请先打开小说项目后再编辑书籍规则。
+              {t("canon.openProjectForRules")}
             </div>
           )}
         </div>
@@ -627,8 +631,8 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
         <header className="rounded-lg border bg-card p-5 elevation-1">
           <div className="flex items-center justify-between gap-3">
             <h1 className="text-xl font-semibold" data-testid="canon-editor-title">
-              设定校正
-              <span className="sr-only">Canon 写路径</span>
+              {t("canon.title")}
+              <span className="sr-only">Canon</span>
             </h1>
             <div className="flex items-center gap-2">
               <span
@@ -643,13 +647,11 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
                 onClick={exitCorrect}
                 data-testid="canon-exit-correct"
               >
-                返回浏览
+                {t("canon.backToBrowse")}
               </button>
             </div>
           </div>
-          <p className="mt-2 text-sm text-muted-foreground">
-            <span>选择一条事实，校正它的知晓角色（白名单）与揭晓章节；保存时旧版本封顶留痕并写入新版本。</span>
-          </p>
+          <p className="mt-2 text-sm text-muted-foreground">{t("canon.correctDescription")}</p>
         </header>
 
         <FilterBar
@@ -681,7 +683,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
             className="rounded-md border bg-muted/20 px-4 py-3 text-sm text-muted-foreground"
             data-testid="canon-editor-loading"
           >
-            加载中…
+            {t("canon.common.loading")}
           </div>
         )}
 
@@ -694,7 +696,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
           </div>
           {correctEdges.length === 0 ? (
             <p className="px-1 py-3 text-sm text-muted-foreground" data-testid="canon-empty">
-              无事实边（先完成章节摄取或调整过滤条件）。
+              {t("canon.noEdgesFiltered")}
             </p>
           ) : (
             <div className="overflow-x-auto">
@@ -715,7 +717,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
                       <td className="px-2 py-1.5 font-mono">{edge.id}</td>
                       <td className="px-2 py-1.5">{edge.predicate}</td>
                       <td className="px-2 py-1.5">
-                        {EDGE_KIND_LABELS[edge.edge_kind as EdgeKind] ?? edge.edge_kind}
+                        {resolveEdgeKindLabel(edge.edge_kind, t)}
                       </td>
                       <td className="px-2 py-1.5">
                         {(edge.known_by ?? []).join(", ") || "—"}
@@ -728,7 +730,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
                           onClick={() => handleSelect(edge)}
                           data-testid={`canon-select-${edge.id}`}
                         >
-                          校正
+                          {t("canon.correctAction")}
                         </button>
                       </td>
                     </tr>
@@ -755,11 +757,11 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
           >
             <div className="mb-3 flex items-center justify-between gap-3">
               <h2 className="text-sm font-semibold">
-                校正认知轴 ·{" "}
+                {t("canon.correctPanelHeading")} ·{" "}
                 <span className="font-mono text-xs text-muted-foreground">
-                  {selected.predicate}（
-                  {EDGE_KIND_LABELS[selected.edge_kind as EdgeKind] ?? selected.edge_kind}
-                  ，{selected.valid_at != null ? `有效自第${selected.valid_at}章` : "未设有效章节"}）
+                  {selected.predicate} (
+                  {resolveEdgeKindLabel(selected.edge_kind, t)}
+                  , {selected.valid_at != null ? t("canon.validFromChapter", { chapter: selected.valid_at }) : t("canon.noValidChapter")})
                 </span>
               </h2>
               <button
@@ -768,13 +770,13 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
                 onClick={() => handleDeselect()}
                 data-testid="correction-cancel"
               >
-                取消
+                {t("common.cancel")}
               </button>
             </div>
 
             {/* known_by 草稿 chips */}
             <div className="mb-2 flex flex-wrap items-center gap-2">
-              <span className="text-xs text-muted-foreground">{t("canon.filterKnownBy")}：</span>
+              <span className="text-xs text-muted-foreground">{t("canon.filterKnownBy")}:</span>
               {draftKnownBy.length === 0 && (
                 <span className="text-xs italic text-muted-foreground">{t("canon.emptyUnknown")}</span>
               )}
@@ -788,7 +790,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
                   <button
                     type="button"
                     className="text-muted-foreground hover:text-destructive"
-                    aria-label={`移除 ${pov}`}
+                    aria-label={t("canon.removePov", { pov })}
                     onClick={() => handleRemovePov(pov)}
                   >
                     ×
@@ -822,7 +824,7 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
                 onClick={handleAddPov}
                 data-testid="correction-pov-add"
               >
-                添加
+                {t("canon.addAction")}
               </button>
             </div>
             {addPovError && (
@@ -855,10 +857,10 @@ export function CanonEditor({ projectId, povAllowlist = [], className }: CanonEd
                 disabled={saving || !correctionDirty}
                 data-testid="correction-save"
               >
-                {saving ? "保存中…" : "保存校正"}
+                {saving ? t("canon.savingCorrection") : t("canon.saveCorrection")}
               </button>
               <span className="text-xs text-muted-foreground">
-                保存后旧版本封顶留痕，并写入校正后的新版本。
+                {t("canon.saveCorrectionHint")}
               </span>
             </div>
 

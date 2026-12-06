@@ -55,8 +55,16 @@ describe("AppLockOverlay — 受控 initialState", () => {
     const labelledBy = dialog.getAttribute("aria-labelledby");
     expect(labelledBy).toBeTruthy();
     expect(document.getElementById(labelledBy!)).toBeTruthy();
-    expect(screen.getByTestId("app-lock-input")).toBeTruthy();
-    expect(screen.getByTestId("app-lock-unlock")).toBeTruthy();
+    const input = screen.getByTestId("app-lock-input");
+    const unlock = screen.getByTestId("app-lock-unlock");
+    expect(input).toBeTruthy();
+    expect(unlock).toBeTruthy();
+    expect(input.id).toBe("app-lock-input-field");
+    expect(input.getAttribute("aria-describedby")).toBe("app-lock-passphrase-hint");
+    expect(document.querySelector('label[for="app-lock-input-field"]')).toBeTruthy();
+    expect(document.getElementById("app-lock-passphrase-hint")).toBeTruthy();
+    expect(input.className).toContain("min-h-8");
+    expect(unlock.className).toContain("min-h-8");
     // 无关闭按钮：dialog 内只有解锁按钮
     expect(screen.queryByRole("button", { name: /关闭/ })).toBeNull();
   });
@@ -123,6 +131,7 @@ describe("AppLockOverlay — 自查询分支", () => {
     expect(screen.queryByTestId("app-lock-input")).toBeNull();
     const retryBtn = screen.getByTestId("app-lock-retry");
     expect(retryBtn).toBeTruthy();
+    expect(retryBtn.className).toContain("min-h-8");
     expect(warn).toHaveBeenCalled();
 
     // 重试恢复：安全服务重新可达且返回 not_configured → 放行遮罩并清除已配置标记

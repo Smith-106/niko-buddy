@@ -12,7 +12,7 @@
 //! OAuth 授权码流程列为后续分期，本模块不实现。
 
 use std::collections::HashMap;
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::Path;
 #[cfg(test)]
 use std::path::PathBuf;
@@ -21,12 +21,18 @@ use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
 
 use crate::credential_vault::vault_get_secret;
-use crate::mcp_transport::{self, TransportConfig};
+use crate::mcp_transport::{self, EffectiveTransportPolicy, TransportConfig};
 
+/// MCP Streamable HTTP 协议版本头默认值（MCP 2025-06-18）。
+pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 /// 远程请求超时（毫秒）。
 pub const REMOTE_TIMEOUT_MS: u64 = 30_000;
 /// 单次远程响应体上限（字节）——超过即拒绝，避免把巨量内容当上下文。
 pub const MAX_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+fn default_protocol_version() -> String {
+    MCP_PROTOCOL_VERSION.to_string()
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum McpError {
@@ -65,6 +71,23 @@ pub fn mcp_transport_set_mode(
     mcp_transport::set_mode(project_root, transport, allow_http).map_err(McpError::Transport)
 }
 
+pub fn mcp_transport_set_mode_with_policy(
+    project_root: &Path,
+    transport: &str,
+    allow_http: bool,
+    allow_loopback: bool,
+    allow_plaintext_http: bool,
+) -> Result<TransportConfig, McpError> {
+    mcp_transport::set_mode_with_policy(
+        project_root,
+        transport,
+        allow_http,
+        allow_loopback,
+        allow_plaintext_http,
+    )
+    .map_err(McpError::Transport)
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RemoteSession {
     pub server_id: String,
@@ -74,6 +97,16 @@ pub struct RemoteSession {
     pub credential_present: bool,
     /// 会话建立时是否已完成 opt-in。
     pub opt_in: bool,
+    #[serde(default)]
+    pub allow_loopback: bool,
+    #[serde(default)]
+    pub allow_plaintext_http: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub protocol_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_endpoint: Option<String>,
 }
 
 /// 远程请求计划：把「能否发」与「怎么发」分开，前者可同步单测。
@@ -85,6 +118,37 @@ pub struct RemoteRequestPlan {
     pub timeout_ms: u64,
     pub max_response_bytes: usize,
     pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_key: Option<String>,
+    #[serde(default)]
+    pub allow_loopback: bool,
+    #[serde(default)]
+    pub allow_plaintext_http: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default = "default_protocol_version")]
+    pub protocol_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_endpoint: Option<String>,
+}
+
+impl Default for RemoteRequestPlan {
+    fn default() -> Self {
+        Self {
+            server_id: String::new(),
+            transport: "http".to_string(),
+            endpoint: String::new(),
+            timeout_ms: REMOTE_TIMEOUT_MS,
+            max_response_bytes: MAX_RESPONSE_BYTES,
+            body: String::new(),
+            project_key: None,
+            allow_loopback: false,
+            allow_plaintext_http: false,
+            session_id: None,
+            protocol_version: default_protocol_version(),
+            message_endpoint: None,
+        }
+    }
 }
 
 /// 远程取回的载荷。**必须**先过审计才允许入库。
@@ -125,10 +189,33 @@ impl AuditVerdict {
     }
 }
 
-static SESSIONS: Mutex<Option<HashMap<String, RemoteSession>>> = Mutex::new(None);
+#[derive(Debug, Clone)]
+struct StoredRemoteSession {
+    session: RemoteSession,
+}
 
-fn sessions() -> std::sync::MutexGuard<'static, Option<HashMap<String, RemoteSession>>> {
+static SESSIONS: Mutex<Option<HashMap<String, StoredRemoteSession>>> = Mutex::new(None);
+
+fn sessions() -> std::sync::MutexGuard<'static, Option<HashMap<String, StoredRemoteSession>>> {
     SESSIONS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+pub(crate) fn canonical_project_key(project_root: &Path) -> String {
+    let base = std::fs::canonicalize(project_root).unwrap_or_else(|_| project_root.to_path_buf());
+    let clean = crate::mcp_server::trusted_workspaces::strip_verbatim_prefix(&base);
+    let raw = clean.to_string_lossy();
+    #[cfg(windows)]
+    {
+        raw.to_ascii_lowercase()
+    }
+    #[cfg(not(windows))]
+    {
+        raw.into_owned()
+    }
+}
+
+fn session_key(project_key: &str, server_id: &str) -> String {
+    format!("{project_key}\0{}", server_id.trim())
 }
 
 /// 凭据库里的键名（`mcp:<server_id>`）。凭据**只**在 OS 凭据库，不落数据区。
@@ -138,7 +225,7 @@ pub fn credential_key(server_id: &str) -> String {
 
 /// 脱敏远程端点 URL：隐藏 userinfo 凭据（复用 `proxy::redact_url`）、剥离 query/fragment，
 /// 并将控制字符替换为空格，避免在报错中回显敏感信息。
-fn redact_endpoint(raw: &str) -> String {
+pub(crate) fn redact_endpoint(raw: &str) -> String {
     let without_query = raw.split(['?', '#']).next().unwrap_or(raw);
     let redacted = crate::proxy::redact_url(without_query);
     let sanitized: String = redacted
@@ -152,12 +239,12 @@ fn redact_endpoint(raw: &str) -> String {
     }
 }
 
-enum RemoteHost {
+pub(crate) enum RemoteHost {
     Ip(IpAddr),
     Domain(String),
 }
 
-fn parse_remote_host(url: &reqwest::Url) -> Result<RemoteHost, McpError> {
+pub(crate) fn parse_remote_host(url: &reqwest::Url) -> Result<RemoteHost, McpError> {
     let raw_host = url
         .host_str()
         .map(str::trim)
@@ -189,24 +276,26 @@ fn parse_remote_host(url: &reqwest::Url) -> Result<RemoteHost, McpError> {
     Ok(RemoteHost::Domain(trimmed.to_ascii_lowercase()))
 }
 
-fn is_blocked_remote_domain(domain: &str) -> bool {
+fn is_blocked_remote_domain(domain: &str, allow_loopback: bool) -> bool {
     let host = domain.trim().trim_end_matches('.').to_ascii_lowercase();
-    host == "localhost"
-        || host.ends_with(".localhost")
-        || host.ends_with(".local")
-        || host.ends_with(".internal")
+    if host == "localhost" {
+        return !allow_loopback;
+    }
+    host.ends_with(".localhost") || host.ends_with(".local") || host.ends_with(".internal")
 }
 
 /// 校验远程 MCP 端点 URL：仅允许 `http://` 或 `https://`，拒绝空 host、userinfo (`@`)、
 /// 任意空白与控制字符，且默认拦截私有/回环/元数据/本地域名以防范 SSRF；
 /// 所有报错 URL 均经 [`crate::proxy::redact_url`] 脱敏。
+#[cfg(test)]
 fn validate_remote_endpoint(raw: &str) -> Result<String, McpError> {
-    validate_remote_endpoint_with_policy(raw, false)
+    validate_remote_endpoint_with_policy(raw, false, false)
 }
 
-fn validate_remote_endpoint_with_policy(
+pub(crate) fn validate_remote_endpoint_with_policy(
     raw: &str,
     allow_loopback: bool,
+    allow_plaintext_http: bool,
 ) -> Result<String, McpError> {
     if raw.is_empty() {
         return Err(McpError::NotConnected(
@@ -305,7 +394,7 @@ fn validate_remote_endpoint_with_policy(
             }
         }
         RemoteHost::Domain(domain) => {
-            if is_blocked_remote_domain(&domain) {
+            if is_blocked_remote_domain(&domain, allow_loopback) {
                 return Err(McpError::Transport(format!(
                     "remote endpoint domain '{domain}' is blocked (SSRF prevention): {}",
                     redact_endpoint(raw)
@@ -313,10 +402,20 @@ fn validate_remote_endpoint_with_policy(
             }
         }
     }
+    if scheme.eq_ignore_ascii_case("http") && !allow_plaintext_http {
+        return Err(McpError::Transport(format!(
+            "plaintext http:// remote endpoint requires allow_plaintext_http = true: {}",
+            redact_endpoint(raw)
+        )));
+    }
     Ok(raw.to_string())
 }
 
-fn endpoint_of(server_id: &str) -> Result<String, McpError> {
+fn endpoint_of(
+    server_id: &str,
+    allow_loopback: bool,
+    allow_plaintext_http: bool,
+) -> Result<String, McpError> {
     let value = std::env::var(format!(
         "NB_MCP_ENDPOINT_{}",
         server_id.to_ascii_uppercase().replace('-', "_")
@@ -324,7 +423,9 @@ fn endpoint_of(server_id: &str) -> Result<String, McpError> {
     .ok()
     .or_else(|| std::env::var("NB_MCP_ENDPOINT").ok());
     match value {
-        Some(v) if !v.is_empty() => validate_remote_endpoint(&v),
+        Some(v) if !v.is_empty() => {
+            validate_remote_endpoint_with_policy(&v, allow_loopback, allow_plaintext_http)
+        }
         _ => Err(McpError::NotConnected(
             "no remote endpoint configured for this server (configure endpoint or set NB_MCP_ENDPOINT)"
                 .to_string(),
@@ -349,16 +450,41 @@ fn resolve_remote_transport(
     Ok(configured.to_string())
 }
 
-fn resolve_endpoint(server_id: &str, endpoint_override: Option<&str>) -> Result<String, McpError> {
+fn resolve_endpoint(
+    server_id: &str,
+    endpoint_override: Option<&str>,
+    configured_endpoint: Option<&str>,
+    allow_loopback: bool,
+    allow_plaintext_http: bool,
+) -> Result<String, McpError> {
     if let Some(raw) = endpoint_override.map(str::trim).filter(|s| !s.is_empty()) {
-        return validate_remote_endpoint(raw);
+        return validate_remote_endpoint_with_policy(raw, allow_loopback, allow_plaintext_http);
     }
-    endpoint_of(server_id)
+    if let Some(raw) = configured_endpoint.map(str::trim).filter(|s| !s.is_empty()) {
+        return validate_remote_endpoint_with_policy(raw, allow_loopback, allow_plaintext_http);
+    }
+    endpoint_of(server_id, allow_loopback, allow_plaintext_http)
 }
 
 /// 建立远程会话：先过 opt-in 门，再按服务端点/环境变量与凭据库建立会话。
 pub fn mcp_remote_connect(project_root: &Path, server_id: &str) -> Result<RemoteSession, McpError> {
     mcp_remote_connect_with_overrides(project_root, server_id, None, None)
+}
+
+fn validate_policy_for_connect(policy: &EffectiveTransportPolicy) -> Result<(), McpError> {
+    if !policy.is_remote() {
+        return Err(McpError::NotConnected(format!(
+            "transport is '{}'; remote connect requires http or sse (enable remote opt-in in MCP Transport Settings first)",
+            policy.transport
+        )));
+    }
+    if !policy.may_connect_remote() {
+        return Err(McpError::NotConnected(format!(
+            "remote transport '{}' requires allow_http = true",
+            policy.transport
+        )));
+    }
+    Ok(())
 }
 
 /// 建立远程会话（允许显式覆盖单服务的 `transport` 与 `endpoint`，但仍严格受项目 opt-in 与 SSRF 门禁约束）。
@@ -373,34 +499,43 @@ pub fn mcp_remote_connect_with_overrides(
         return Err(McpError::NotConnected("server_id must not be empty".into()));
     }
     let config = mcp_transport::load_config(project_root);
-    if !config.is_remote() {
-        return Err(McpError::NotConnected(format!(
-            "transport is '{}'; remote connect requires http or sse (enable remote opt-in in MCP Transport Settings first)",
-            config.transport
-        )));
-    }
-    if !config.may_connect_remote() {
-        return Err(McpError::NotConnected(format!(
-            "remote transport '{}' requires allow_http = true",
-            config.transport
-        )));
-    }
-    let transport = resolve_remote_transport(&config.transport, transport_override)?;
-    let endpoint = resolve_endpoint(server, endpoint_override)?;
+    let policy = config
+        .resolve_for_server(server)
+        .map_err(McpError::TransportUnsupported)?;
+    validate_policy_for_connect(&policy)?;
+
+    let transport = resolve_remote_transport(&policy.transport, transport_override)?;
+    let endpoint = resolve_endpoint(
+        server,
+        endpoint_override,
+        policy.endpoint.as_deref(),
+        policy.allow_loopback,
+        policy.allow_plaintext_http,
+    )?;
     let credential_present = vault_get_secret(credential_key(server))
         .map_err(McpError::Vault)?
         .is_some();
 
+    let proj_key = canonical_project_key(project_root);
+    let map_key = session_key(&proj_key, server);
     let session = RemoteSession {
         server_id: server.to_string(),
         transport,
         endpoint,
         credential_present,
         opt_in: true,
+        allow_loopback: policy.allow_loopback,
+        allow_plaintext_http: policy.allow_plaintext_http,
+        session_id: None,
+        protocol_version: Some(default_protocol_version()),
+        message_endpoint: None,
     };
-    sessions()
-        .get_or_insert_with(HashMap::new)
-        .insert(server.to_string(), session.clone());
+    sessions().get_or_insert_with(HashMap::new).insert(
+        map_key,
+        StoredRemoteSession {
+            session: session.clone(),
+        },
+    );
     Ok(session)
 }
 
@@ -411,22 +546,29 @@ pub fn mcp_remote_request(
     payload: &str,
 ) -> Result<RemoteRequestPlan, McpError> {
     let server = server_id.trim();
+    let proj_key = canonical_project_key(project_root);
+    let map_key = session_key(&proj_key, server);
     let session = {
         let guard = sessions();
-        guard.as_ref().and_then(|map| map.get(server).cloned())
+        guard
+            .as_ref()
+            .and_then(|map| map.get(&map_key).map(|s| s.session.clone()))
     }
     .ok_or_else(|| McpError::NotConnected(format!("no open session for '{server}'")))?;
 
     let config = mcp_transport::load_config(project_root);
-    if !config.may_connect_remote() {
+    let policy = config
+        .resolve_for_server(server)
+        .map_err(McpError::TransportUnsupported)?;
+    if !policy.may_connect_remote() {
         return Err(McpError::NotConnected(
             "opt-in was revoked; reopen with allow_http = true".into(),
         ));
     }
-    if !config.is_remote() {
+    if !policy.is_remote() {
         return Err(McpError::TransportUnsupported(format!(
             "session transport '{}' no longer matches configured '{}'",
-            session.transport, config.transport
+            session.transport, policy.transport
         )));
     }
     if !mcp_transport::is_remote_transport(&session.transport) {
@@ -434,6 +576,18 @@ pub fn mcp_remote_request(
             "session transport '{}' is not a remote transport",
             session.transport
         )));
+    }
+    validate_remote_endpoint_with_policy(
+        &session.endpoint,
+        policy.allow_loopback,
+        policy.allow_plaintext_http,
+    )?;
+    if let Some(ref msg_ep) = session.message_endpoint {
+        validate_remote_endpoint_with_policy(
+            msg_ep,
+            policy.allow_loopback,
+            policy.allow_plaintext_http,
+        )?;
     }
     if payload.len() > MAX_RESPONSE_BYTES {
         return Err(McpError::Transport(format!(
@@ -451,25 +605,72 @@ pub fn mcp_remote_request(
         timeout_ms: REMOTE_TIMEOUT_MS,
         max_response_bytes: MAX_RESPONSE_BYTES,
         body: payload.to_string(),
+        project_key: Some(proj_key),
+        allow_loopback: policy.allow_loopback,
+        allow_plaintext_http: policy.allow_plaintext_http,
+        session_id: session.session_id.clone(),
+        protocol_version: session
+            .protocol_version
+            .clone()
+            .unwrap_or_else(default_protocol_version),
+        message_endpoint: session.message_endpoint.clone(),
     })
 }
 
-/// 关闭会话。
-pub fn mcp_remote_close(server_id: &str) -> Result<bool, McpError> {
+/// 关闭指定项目下的单个远程会话并返回被移除的会话详情（供异步 DELETE 清理）。
+pub fn mcp_remote_close_in_project(
+    project_root: &Path,
+    server_id: &str,
+) -> Result<Option<RemoteSession>, McpError> {
     let server = server_id.trim();
     if server.is_empty() {
         return Err(McpError::NotConnected("server_id must not be empty".into()));
     }
-    let removed = sessions()
+    let map_key = session_key(&canonical_project_key(project_root), server);
+    Ok(sessions()
         .get_or_insert_with(HashMap::new)
-        .remove(server)
-        .is_some();
+        .remove(&map_key)
+        .map(|s| s.session))
+}
+
+fn close_matching_sessions(server_id: &str) -> Result<Vec<RemoteSession>, McpError> {
+    let server = server_id.trim();
+    if server.is_empty() {
+        return Err(McpError::NotConnected("server_id must not be empty".into()));
+    }
+    let mut guard = sessions();
+    let map = guard.get_or_insert_with(HashMap::new);
+    let keys: Vec<String> = map
+        .iter()
+        .filter(|(_, entry)| entry.session.server_id == server)
+        .map(|(k, _)| k.clone())
+        .collect();
+    let mut removed = Vec::with_capacity(keys.len());
+    for k in keys {
+        if let Some(entry) = map.remove(&k) {
+            removed.push(entry.session);
+        }
+    }
     Ok(removed)
+}
+
+/// 关闭会话（按 `server_id` 关闭所有关联项目的同名会话）。
+pub fn mcp_remote_close(server_id: &str) -> Result<bool, McpError> {
+    Ok(!close_matching_sessions(server_id)?.is_empty())
 }
 
 /// 已开启的会话数（面板用）。
 pub fn open_session_count() -> usize {
     sessions().as_ref().map(|m| m.len()).unwrap_or(0)
+}
+
+/// 指定项目下已开启的会话数。
+pub fn open_session_count_for_project(project_root: &Path) -> usize {
+    let prefix = format!("{}\0", canonical_project_key(project_root));
+    sessions()
+        .as_ref()
+        .map(|m| m.keys().filter(|k| k.starts_with(&prefix)).count())
+        .unwrap_or(0)
 }
 
 /// 远程载荷入库门（C6）：先审后入库。
@@ -612,9 +813,54 @@ pub fn ingest_remote_payload(
 
 pub mod api {
     use super::*;
+    use crate::mcp_remote_http::{send_plan_outcome, send_session_delete, RemoteSendOutcome};
+
+    fn update_session_credential_presence(server_id: &str, present: bool) {
+        let target = server_id.trim();
+        let mut guard = super::sessions();
+        if let Some(map) = guard.as_mut() {
+            for entry in map.values_mut() {
+                if entry.session.server_id == target {
+                    entry.session.credential_present = present;
+                }
+            }
+        }
+    }
+
+    fn apply_session_outcome(plan: &RemoteRequestPlan, outcome: &RemoteSendOutcome) {
+        let Some(ref proj_key) = plan.project_key else {
+            return;
+        };
+        let map_key = super::session_key(proj_key, &plan.server_id);
+        let mut guard = super::sessions();
+        let Some(entry) = guard.as_mut().and_then(|m| m.get_mut(&map_key)) else {
+            return;
+        };
+        if let Some(ref sid) = outcome.new_session_id {
+            entry.session.session_id = Some(sid.clone());
+        }
+        if let Some(ref ver) = outcome.negotiated_protocol_version {
+            entry.session.protocol_version = Some(ver.clone());
+        }
+        if let Some(ref msg_ep) = outcome.discovered_message_endpoint {
+            entry.session.message_endpoint = Some(msg_ep.clone());
+        }
+    }
+
+    fn evict_session(plan: &RemoteRequestPlan) {
+        let Some(ref proj_key) = plan.project_key else {
+            return;
+        };
+        let map_key = super::session_key(proj_key, &plan.server_id);
+        let mut guard = super::sessions();
+        if let Some(map) = guard.as_mut() {
+            map.remove(&map_key);
+        }
+    }
 
     #[tauri::command]
     pub async fn mcp_transport_get_mode(project_path: String) -> Result<TransportConfig, String> {
+        crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("mcp_transport_get_mode", || {
@@ -630,12 +876,21 @@ pub mod api {
         project_path: String,
         transport: String,
         allow_http: bool,
+        allow_loopback: Option<bool>,
+        allow_plaintext_http: Option<bool>,
     ) -> Result<TransportConfig, String> {
+        crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Write)?;
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("mcp_transport_set_mode", || {
-                super::mcp_transport_set_mode(Path::new(&project_path), &transport, allow_http)
-                    .map_err(|e| e.to_string())
+                super::mcp_transport_set_mode_with_policy(
+                    Path::new(&project_path),
+                    &transport,
+                    allow_http,
+                    allow_loopback.unwrap_or(false),
+                    allow_plaintext_http.unwrap_or(false),
+                )
+                .map_err(|e| e.to_string())
             })
         })
         .await
@@ -649,6 +904,7 @@ pub mod api {
         transport: Option<String>,
         endpoint: Option<String>,
     ) -> Result<RemoteSession, String> {
+        crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("mcp_remote_connect", || {
@@ -671,6 +927,7 @@ pub mod api {
         server_id: String,
         payload: String,
     ) -> Result<RemotePayload, String> {
+        crate::app_lock::require_unlocked_async().await?;
         crate::fs_scope::assert_path(Path::new(&project_path), crate::fs_scope::Access::Read)?;
         crate::panic_guard::run_guarded_async("mcp_remote_request", async move {
             let plan = tauri::async_runtime::spawn_blocking(move || {
@@ -681,333 +938,140 @@ pub mod api {
             })
             .await
             .map_err(|e| format!("mcp_remote_request blocking task join error: {e}"))??;
-            let body = send_plan(&plan).await.map_err(|e| e.to_string())?;
+            let outcome = match send_plan_outcome(&plan, false, false).await {
+                Ok(out) => out,
+                Err(McpError::NotConnected(msg)) if plan.session_id.is_some() => {
+                    evict_session(&plan);
+                    return Err(McpError::NotConnected(msg).to_string());
+                }
+                Err(err) => return Err(err.to_string()),
+            };
+            apply_session_outcome(&plan, &outcome);
             Ok(RemotePayload {
                 server_id: plan.server_id,
                 transport: plan.transport,
-                body,
+                body: outcome.body,
                 audit_pending: true,
-                origin: plan.endpoint,
+                origin: outcome.discovered_message_endpoint.unwrap_or(plan.endpoint),
             })
         })
         .await
     }
 
     #[tauri::command]
-    pub async fn mcp_remote_close(server_id: String) -> Result<bool, String> {
+    pub async fn mcp_remote_close(
+        project_path: Option<String>,
+        server_id: String,
+    ) -> Result<bool, String> {
         crate::app_lock::require_unlocked_async().await?;
+        if let Some(ref path) = project_path {
+            crate::fs_scope::assert_path(Path::new(path), crate::fs_scope::Access::Read)?;
+        }
+        crate::panic_guard::run_guarded_async("mcp_remote_close", async move {
+            let removed = tauri::async_runtime::spawn_blocking(move || {
+                crate::panic_guard::run_guarded("mcp_remote_close", || match project_path {
+                    Some(ref path) => {
+                        super::mcp_remote_close_in_project(Path::new(path), &server_id)
+                            .map(|opt| opt.into_iter().collect::<Vec<_>>())
+                            .map_err(|e| e.to_string())
+                    }
+                    None => super::close_matching_sessions(&server_id).map_err(|e| e.to_string()),
+                })
+            })
+            .await
+            .map_err(|e| format!("mcp_remote_close blocking task join error: {e}"))??;
+
+            for session in &removed {
+                if let Some(ref sid) = session.session_id {
+                    send_session_delete(session, sid).await;
+                }
+            }
+            Ok(!removed.is_empty())
+        })
+        .await
+    }
+
+    #[tauri::command]
+    pub async fn mcp_remote_set_credential(
+        server_id: String,
+        token: String,
+    ) -> Result<bool, String> {
+        crate::app_lock::require_unlocked_async().await?;
+        let trimmed_server = server_id.trim().to_string();
+        if trimmed_server.is_empty() || trimmed_server.chars().any(|c| c.is_control()) {
+            return Err("MCP_VAULT: server_id is invalid or empty".to_string());
+        }
+        let trimmed_token = token.trim().to_string();
+        if trimmed_token.is_empty()
+            || trimmed_token
+                .chars()
+                .any(|c| matches!(c, '\0' | '\r' | '\n') || c.is_control())
+        {
+            return Err(
+                "MCP_VAULT: bearer token must be non-empty without control characters".to_string(),
+            );
+        }
         tauri::async_runtime::spawn_blocking(move || {
-            crate::panic_guard::run_guarded("mcp_remote_close", || {
-                super::mcp_remote_close(&server_id).map_err(|e| e.to_string())
+            crate::panic_guard::run_guarded("mcp_remote_set_credential", || {
+                let key = super::credential_key(&trimmed_server);
+                crate::credential_vault::vault_put_secret(key, trimmed_token)?;
+                update_session_credential_presence(&trimmed_server, true);
+                Ok(true)
             })
         })
         .await
-        .map_err(|e| format!("mcp_remote_close blocking task join error: {e}"))?
+        .map_err(|e| format!("mcp_remote_set_credential blocking task join error: {e}"))?
     }
 
-    /// 按计划发送一次请求。强制执行 SSRF 校验、DNS 解析钉扎、`no_proxy`、禁用 HTTP 重定向、
-    /// 连接/总超时、Vault 凭据传播、先校验 `Content-Length` 再流式限长。
+    #[tauri::command]
+    pub async fn mcp_remote_has_credential(server_id: String) -> Result<bool, String> {
+        crate::app_lock::require_unlocked_async().await?;
+        let trimmed_server = server_id.trim().to_string();
+        if trimmed_server.is_empty() {
+            return Err("MCP_VAULT: server_id must not be empty".to_string());
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("mcp_remote_has_credential", || {
+                let key = super::credential_key(&trimmed_server);
+                let present = crate::credential_vault::vault_get_secret(key)?.is_some();
+                update_session_credential_presence(&trimmed_server, present);
+                Ok(present)
+            })
+        })
+        .await
+        .map_err(|e| format!("mcp_remote_has_credential blocking task join error: {e}"))?
+    }
+
+    #[tauri::command]
+    pub async fn mcp_remote_delete_credential(server_id: String) -> Result<bool, String> {
+        crate::app_lock::require_unlocked_async().await?;
+        let trimmed_server = server_id.trim().to_string();
+        if trimmed_server.is_empty() {
+            return Err("MCP_VAULT: server_id must not be empty".to_string());
+        }
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::panic_guard::run_guarded("mcp_remote_delete_credential", || {
+                let key = super::credential_key(&trimmed_server);
+                let deleted = crate::credential_vault::vault_delete_secret(key)?;
+                update_session_credential_presence(&trimmed_server, false);
+                Ok(deleted)
+            })
+        })
+        .await
+        .map_err(|e| format!("mcp_remote_delete_credential blocking task join error: {e}"))?
+    }
+
+    /// 按计划发送一次请求（强制 SSRF 校验、DNS 钉扎、`no_proxy`、禁重定向、超时、Vault Bearer、限长）。
+    #[cfg(test)]
     pub(super) async fn send_plan(plan: &RemoteRequestPlan) -> Result<String, McpError> {
-        send_plan_with_policy(plan, false).await
+        send_plan_outcome(plan, false, false).await.map(|o| o.body)
     }
 
     #[cfg(test)]
     pub(super) async fn send_plan_allow_loopback_for_test(
         plan: &RemoteRequestPlan,
     ) -> Result<String, McpError> {
-        send_plan_with_policy(plan, true).await
-    }
-
-    async fn send_plan_with_policy(
-        plan: &RemoteRequestPlan,
-        allow_loopback: bool,
-    ) -> Result<String, McpError> {
-        super::validate_remote_endpoint_with_policy(&plan.endpoint, allow_loopback)?;
-
-        let cred_key = super::credential_key(&plan.server_id);
-        let token_opt = tokio::task::spawn_blocking(move || {
-            crate::credential_vault::vault_get_secret(cred_key)
-        })
-        .await
-        .map_err(|e| McpError::Vault(format!("vault read task join error: {e}")))?
-        .map_err(McpError::Vault)?;
-
-        let validated_url = reqwest::Url::parse(plan.endpoint.trim()).map_err(|_| {
-            McpError::Transport(format!(
-                "remote endpoint is not a valid URL: {}",
-                super::redact_endpoint(&plan.endpoint)
-            ))
-        })?;
-        let port = validated_url.port_or_known_default().ok_or_else(|| {
-            McpError::Transport("remote endpoint missing default or explicit port".to_string())
-        })?;
-
-        let mut builder = reqwest::Client::builder()
-            .no_proxy()
-            .connect_timeout(std::time::Duration::from_secs(10))
-            .timeout(std::time::Duration::from_millis(plan.timeout_ms))
-            .redirect(reqwest::redirect::Policy::none());
-
-        if let super::RemoteHost::Domain(domain) = super::parse_remote_host(&validated_url)? {
-            let resolved: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), port))
-                .await
-                .map_err(|e| {
-                    McpError::Transport(format!(
-                        "DNS lookup failed for {}: {e}",
-                        super::redact_endpoint(&plan.endpoint)
-                    ))
-                })?
-                .collect();
-            if resolved.is_empty() {
-                return Err(McpError::Transport(format!(
-                    "DNS lookup returned empty addresses for {}",
-                    super::redact_endpoint(&plan.endpoint)
-                )));
-            }
-            for addr in &resolved {
-                if crate::commands::web_fetch::is_blocked_ip(addr.ip())
-                    && !(allow_loopback && addr.ip().is_loopback())
-                {
-                    return Err(McpError::Transport(format!(
-                        "DNS resolved {} to blocked IP {} (SSRF prevention)",
-                        super::redact_endpoint(&plan.endpoint),
-                        addr.ip()
-                    )));
-                }
-            }
-            let pinned: Vec<SocketAddr> = resolved
-                .into_iter()
-                .map(|addr| {
-                    if addr.port() == 0 {
-                        SocketAddr::new(addr.ip(), port)
-                    } else {
-                        addr
-                    }
-                })
-                .collect();
-            let raw_host = validated_url
-                .host_str()
-                .unwrap_or(&domain)
-                .to_ascii_lowercase();
-            builder = builder.resolve_to_addrs(&domain, &pinned);
-            if raw_host != domain {
-                builder = builder.resolve_to_addrs(&raw_host, &pinned);
-            }
-        }
-
-        let client = builder
-            .build()
-            .map_err(|e| McpError::Transport(format!("client build failed: {e}")))?;
-
-        let mut request = client
-            .post(&plan.endpoint)
-            .header("content-type", "application/json")
-            .header("accept", "application/json");
-        if plan.transport == "sse" {
-            request = request.header("accept", "text/event-stream");
-        }
-        if let Some(token) = token_opt {
-            request = request.header("authorization", format!("Bearer {token}"));
-        }
-
-        let response = request.body(plan.body.clone()).send().await.map_err(|e| {
-            McpError::Transport(format!(
-                "request to {} failed: {}",
-                super::redact_endpoint(&plan.endpoint),
-                e.without_url()
-            ))
-        })?;
-
-        if !response.status().is_success() {
-            return Err(McpError::Transport(format!(
-                "remote returned status {}",
-                response.status()
-            )));
-        }
-        if let Some(declared_len) = response.content_length() {
-            if declared_len > plan.max_response_bytes as u64 {
-                return Err(McpError::Transport(format!(
-                    "response exceeds {} bytes",
-                    plan.max_response_bytes
-                )));
-            }
-        }
-        if plan.transport == "sse" {
-            let expected_id = extract_jsonrpc_id(&plan.body);
-            read_sse_response_body(response, expected_id, plan.max_response_bytes).await
-        } else {
-            read_http_response_body(response, plan.max_response_bytes).await
-        }
-    }
-
-    async fn read_http_response_body(
-        mut response: reqwest::Response,
-        max_response_bytes: usize,
-    ) -> Result<String, McpError> {
-        let initial_cap = response
-            .content_length()
-            .map(|n| (n as usize).min(max_response_bytes).min(64 * 1024))
-            .unwrap_or(0);
-        let mut buf = Vec::with_capacity(initial_cap);
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| McpError::Transport(format!("read body failed: {e}")))?
-        {
-            if buf.len().saturating_add(chunk.len()) > max_response_bytes {
-                return Err(McpError::Transport(format!(
-                    "response exceeds {max_response_bytes} bytes"
-                )));
-            }
-            buf.extend_from_slice(&chunk);
-        }
-        String::from_utf8(buf)
-            .map_err(|e| McpError::Transport(format!("response is not utf-8: {e}")))
-    }
-
-    fn extract_jsonrpc_id(body: &str) -> Option<serde_json::Value> {
-        serde_json::from_str::<serde_json::Value>(body)
-            .ok()
-            .and_then(|v| v.get("id").cloned())
-            .filter(|id| !id.is_null())
-    }
-
-    fn sse_payload_matches_id(payload: &str, expected_id: &serde_json::Value) -> bool {
-        serde_json::from_str::<serde_json::Value>(payload)
-            .ok()
-            .and_then(|v| v.get("id").cloned())
-            .is_some_and(|actual| actual == *expected_id)
-    }
-
-    struct SseStreamParser {
-        expected_id: Option<serde_json::Value>,
-        pending_line_bytes: Vec<u8>,
-        event_data_lines: Vec<String>,
-        first_data: Option<String>,
-        total_bytes: usize,
-        max_bytes: usize,
-    }
-
-    impl SseStreamParser {
-        fn new(expected_id: Option<serde_json::Value>, max_bytes: usize) -> Self {
-            Self {
-                expected_id,
-                pending_line_bytes: Vec::new(),
-                event_data_lines: Vec::new(),
-                first_data: None,
-                total_bytes: 0,
-                max_bytes,
-            }
-        }
-
-        fn feed_chunk(&mut self, chunk: &[u8]) -> Result<Option<String>, McpError> {
-            if self.total_bytes.saturating_add(chunk.len()) > self.max_bytes {
-                return Err(McpError::Transport(format!(
-                    "response exceeds {} bytes",
-                    self.max_bytes
-                )));
-            }
-            self.total_bytes = self.total_bytes.saturating_add(chunk.len());
-            let mut rest = chunk;
-            while let Some(nl_pos) = rest.iter().position(|&b| b == b'\n') {
-                self.pending_line_bytes.extend_from_slice(&rest[..nl_pos]);
-                rest = &rest[nl_pos + 1..];
-                let mut line_bytes = std::mem::take(&mut self.pending_line_bytes);
-                if line_bytes.last() == Some(&b'\r') {
-                    line_bytes.pop();
-                }
-                let line = String::from_utf8(line_bytes)
-                    .map_err(|e| McpError::Transport(format!("response is not utf-8: {e}")))?;
-                if let Some(matched) = self.process_line(&line) {
-                    return Ok(Some(matched));
-                }
-            }
-            if !rest.is_empty() {
-                self.pending_line_bytes.extend_from_slice(rest);
-            }
-            Ok(None)
-        }
-
-        fn process_line(&mut self, line: &str) -> Option<String> {
-            if line.is_empty() {
-                return self.flush_event();
-            }
-            if line.starts_with(':') {
-                return None;
-            }
-            if let Some(raw_data) = line.strip_prefix("data:") {
-                let data = raw_data.strip_prefix(' ').unwrap_or(raw_data);
-                self.event_data_lines.push(data.to_string());
-            }
-            None
-        }
-
-        fn flush_event(&mut self) -> Option<String> {
-            if self.event_data_lines.is_empty() {
-                return None;
-            }
-            let payload = std::mem::take(&mut self.event_data_lines).join("\n");
-            if payload.trim().is_empty() {
-                return None;
-            }
-            if self.first_data.is_none() {
-                self.first_data = Some(payload.clone());
-            }
-            match self.expected_id.as_ref() {
-                Some(expected) => {
-                    if sse_payload_matches_id(&payload, expected) {
-                        Some(payload)
-                    } else {
-                        None
-                    }
-                }
-                None => Some(payload),
-            }
-        }
-
-        fn finish(mut self) -> Result<String, McpError> {
-            if !self.pending_line_bytes.is_empty() {
-                let mut line_bytes = std::mem::take(&mut self.pending_line_bytes);
-                if line_bytes.last() == Some(&b'\r') {
-                    line_bytes.pop();
-                }
-                let line = String::from_utf8(line_bytes)
-                    .map_err(|e| McpError::Transport(format!("response is not utf-8: {e}")))?;
-                if let Some(matched) = self.process_line(&line) {
-                    return Ok(matched);
-                }
-            }
-            if let Some(matched) = self.flush_event() {
-                return Ok(matched);
-            }
-            if let Some(first) = self.first_data {
-                return Ok(first);
-            }
-            if self.total_bytes == 0 {
-                return Ok(String::new());
-            }
-            Err(McpError::Transport(
-                "sse stream contained no data event".into(),
-            ))
-        }
-    }
-
-    async fn read_sse_response_body(
-        mut response: reqwest::Response,
-        expected_id: Option<serde_json::Value>,
-        max_response_bytes: usize,
-    ) -> Result<String, McpError> {
-        let mut parser = SseStreamParser::new(expected_id, max_response_bytes);
-        while let Some(chunk) = response
-            .chunk()
-            .await
-            .map_err(|e| McpError::Transport(format!("read body failed: {e}")))?
-        {
-            if let Some(matched) = parser.feed_chunk(&chunk)? {
-                return Ok(matched);
-            }
-        }
-        parser.finish()
+        send_plan_outcome(plan, true, true).await.map(|o| o.body)
     }
 }
 
@@ -1417,6 +1481,7 @@ mod mcp {
             timeout_ms: 5_000,
             max_response_bytes: 16,
             body: "{}".into(),
+            ..Default::default()
         };
         let err_cl = api::send_plan_allow_loopback_for_test(&plan_cl)
             .await
@@ -1435,6 +1500,7 @@ mod mcp {
             timeout_ms: 5_000,
             max_response_bytes: 16,
             body: "{}".into(),
+            ..Default::default()
         };
         let err_stream = api::send_plan_allow_loopback_for_test(&plan_stream)
             .await
@@ -1453,6 +1519,7 @@ mod mcp {
             timeout_ms: 5_000,
             max_response_bytes: 16,
             body: "{}".into(),
+            ..Default::default()
         };
         let body = api::send_plan_allow_loopback_for_test(&plan_ok)
             .await
@@ -1511,6 +1578,7 @@ mod mcp {
             timeout_ms: 5_000,
             max_response_bytes: 4096,
             body: r#"{"jsonrpc":"2.0","id":99,"method":"tools/call"}"#.into(),
+            ..Default::default()
         };
         let matched = api::send_plan_allow_loopback_for_test(&plan_match)
             .await
@@ -1520,7 +1588,7 @@ mod mcp {
             r#"{"jsonrpc":"2.0","id":99,"result":{"msg":"成功"}}"#
         );
 
-        // 2) 没有 id 匹配时，回退返回第一个 data 事件
+        // 2) 当请求带有 expected_id 但 SSE 流未返回匹配 id 时，绝不回退到 notification / 其它 id 事件
         let sse_fallback_body: &'static [u8] =
             b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/init\"}\n\ndata: {\"jsonrpc\":\"2.0\",\"id\":7,\"result\":true}\n\n";
         let mut raw_fallback = format!(
@@ -1529,7 +1597,7 @@ mod mcp {
         )
         .into_bytes();
         raw_fallback.extend_from_slice(sse_fallback_body);
-        let port_fb = spawn_chunked_sse_server(vec![raw_fallback]).await;
+        let port_fb = spawn_chunked_sse_server(vec![raw_fallback.clone()]).await;
         let plan_fb = RemoteRequestPlan {
             server_id: "test-sse-fallback".into(),
             transport: "sse".into(),
@@ -1537,12 +1605,29 @@ mod mcp {
             timeout_ms: 5_000,
             max_response_bytes: 4096,
             body: r#"{"jsonrpc":"2.0","id":999,"method":"ping"}"#.into(),
+            ..Default::default()
         };
-        let fallback = api::send_plan_allow_loopback_for_test(&plan_fb)
+        let unmatched_err = api::send_plan_allow_loopback_for_test(&plan_fb)
             .await
-            .expect("unmatched SSE should fallback to first data event");
+            .expect_err("unmatched expected_id must NOT fallback to unrelated first event");
+        assert!(matches!(unmatched_err, McpError::Transport(ref m) if m.contains("999")));
+
+        // 2b) 无 expected_id（如通知/无 id 探测）允许返回首条 data 事件
+        let port_no_id = spawn_chunked_sse_server(vec![raw_fallback]).await;
+        let plan_no_id = RemoteRequestPlan {
+            server_id: "test-sse-no-id".into(),
+            transport: "sse".into(),
+            endpoint: format!("http://127.0.0.1:{port_no_id}/mcp"),
+            timeout_ms: 5_000,
+            max_response_bytes: 4096,
+            body: r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.into(),
+            ..Default::default()
+        };
+        let no_id_body = api::send_plan_allow_loopback_for_test(&plan_no_id)
+            .await
+            .expect("notification without expected_id can read first SSE data event");
         assert_eq!(
-            fallback,
+            no_id_body,
             r#"{"jsonrpc":"2.0","method":"notifications/init"}"#
         );
 
@@ -1558,6 +1643,7 @@ mod mcp {
             timeout_ms: 5_000,
             max_response_bytes: 16,
             body: "{}".into(),
+            ..Default::default()
         };
         let err_limit = api::send_plan_allow_loopback_for_test(&plan_limit)
             .await
@@ -1571,8 +1657,13 @@ mod mcp {
             validate_remote_endpoint("https://mcp.example.com/v1").unwrap(),
             "https://mcp.example.com/v1"
         );
+        assert!(
+            validate_remote_endpoint("http://93.184.216.34:8080/mcp").is_err(),
+            "plaintext http:// must be rejected unless allow_plaintext_http = true"
+        );
         assert_eq!(
-            validate_remote_endpoint("http://93.184.216.34:8080/mcp").unwrap(),
+            validate_remote_endpoint_with_policy("http://93.184.216.34:8080/mcp", false, true)
+                .unwrap(),
             "http://93.184.216.34:8080/mcp"
         );
 
@@ -1642,6 +1733,7 @@ mod mcp {
             timeout_ms: 5_000,
             max_response_bytes: 1024,
             body: "{}".into(),
+            ..Default::default()
         };
         let err = api::send_plan_allow_loopback_for_test(&plan)
             .await
@@ -1689,6 +1781,7 @@ mod mcp {
             timeout_ms: 5_000,
             max_response_bytes: 1024,
             body: "{}".into(),
+            ..Default::default()
         };
         let err = api::send_plan_allow_loopback_for_test(&plan)
             .await
@@ -1714,6 +1807,7 @@ mod mcp {
                 timeout_ms: 5_000,
                 max_response_bytes: 1024,
                 body: "{}".into(),
+                ..Default::default()
             };
             let err = api::send_plan(&plan)
                 .await
@@ -1727,6 +1821,9 @@ mod mcp {
 
     #[test]
     fn mcp_remote_commands_enforce_fs_scope() {
+        let _vault_lock = crate::credential_vault::vault_test_serial();
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
         let root = temp_root("api-scope");
         let root_str = root.to_string_lossy().to_string();
 
@@ -1735,6 +1832,8 @@ mod mcp {
                 root_str.clone(),
                 "http".to_string(),
                 false,
+                None,
+                None,
             ))
         })
         .expect_err("unregistered mcp_transport_set_mode must fail fs_scope");
@@ -1916,6 +2015,259 @@ mod mcp {
         );
 
         mcp_remote_close("srv-sse").unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn sessions_are_isolated_per_project_root_and_respect_loopback_plaintext_flags() {
+        let _vault_lock = crate::credential_vault::vault_test_serial();
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+        let _guard = lock();
+        let root_a = temp_root("iso-a");
+        let root_b = temp_root("iso-b");
+
+        crate::mcp_transport::set_mode_with_policy(&root_a, "http", true, true, true).unwrap();
+        crate::mcp_transport::set_mode_with_policy(&root_b, "http", true, false, false).unwrap();
+
+        let sess_a = mcp_remote_connect_with_overrides(
+            &root_a,
+            "shared-id",
+            Some("http"),
+            Some("http://127.0.0.1:8799/mcp"),
+        )
+        .expect("project A with loopback+plaintext flags allows local http");
+        assert!(sess_a.allow_loopback);
+        assert!(sess_a.allow_plaintext_http);
+
+        // Project B cannot read or reuse Project A's open session even with identical server_id.
+        let cross = mcp_remote_request(&root_b, "shared-id", "{}")
+            .expect_err("project B must not see project A session");
+        assert!(matches!(cross, McpError::NotConnected(_)), "got {cross:?}");
+
+        // Revoking allow_plaintext_http on Project A immediately blocks its open session.
+        crate::mcp_transport::set_mode_with_policy(&root_a, "http", true, true, false).unwrap();
+        let revoked_http = mcp_remote_request(&root_a, "shared-id", "{}")
+            .expect_err("revoking allow_plaintext_http must block next request");
+        assert!(
+            matches!(revoked_http, McpError::Transport(_)),
+            "got {revoked_http:?}"
+        );
+
+        mcp_remote_close_in_project(&root_a, "shared-id").unwrap();
+        assert_eq!(open_session_count_for_project(&root_a), 0);
+        let _ = std::fs::remove_dir_all(&root_a);
+        let _ = std::fs::remove_dir_all(&root_b);
+    }
+
+    #[tokio::test]
+    async fn mcp_2025_session_headers_404_eviction_202_and_delete_on_close() {
+        use std::sync::{Arc, Mutex as StdMutex};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+        let root = temp_root("mcp-2025");
+        let root_str = root.to_string_lossy().to_string();
+        crate::mcp_transport::set_mode_with_policy(&root, "http", true, true, true).unwrap();
+
+        assert!(
+            api::mcp_remote_set_credential("srv-2025".into(), "secret-tok".into())
+                .await
+                .expect("set cred")
+        );
+        assert!(api::mcp_remote_has_credential("srv-2025".into())
+            .await
+            .expect("has cred"));
+
+        let captured_reqs: Arc<StdMutex<Vec<String>>> = Arc::new(StdMutex::new(Vec::new()));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let req_log = Arc::clone(&captured_reqs);
+        let server = tokio::spawn(async move {
+            for idx in 0..4 {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let raw_req = String::from_utf8_lossy(&buf[..n]).to_string();
+                req_log.lock().unwrap().push(raw_req.clone());
+                let resp = match idx {
+                    0 => {
+                        let b =
+                            r#"{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":"2025-06-18"}}"#;
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: sess-abc-123\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b.len(), b)
+                    }
+                    1 => "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string(),
+                    2 => {
+                        let b = r#"{"jsonrpc":"2.0","id":9}"#;
+                        format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", b.len(), b)
+                    }
+                    _ => "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string(),
+                };
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            }
+        });
+
+        let sess = api::mcp_remote_connect(
+            root_str.clone(),
+            "srv-2025".into(),
+            Some("http".into()),
+            Some(format!("http://127.0.0.1:{port}/mcp")),
+        )
+        .await
+        .expect("connect");
+        assert!(sess.credential_present);
+
+        // 1) initialize stores Mcp-Session-Id & negotiated version
+        let init_res = api::mcp_remote_request(
+            root_str.clone(),
+            "srv-2025".into(),
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}"#.into(),
+        )
+        .await
+        .expect("initialize ok");
+        assert!(init_res.body.contains("2025-06-18"));
+
+        // 2) notifications/initialized receives 202 empty and forwards Mcp-Session-Id + MCP-Protocol-Version + combined Accept
+        let notif_res = api::mcp_remote_request(
+            root_str.clone(),
+            "srv-2025".into(),
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#.into(),
+        )
+        .await
+        .expect("202 Accepted empty ok");
+        assert_eq!(notif_res.body, "");
+
+        // 3) close fires DELETE with Mcp-Session-Id
+        let closed = api::mcp_remote_close(Some(root_str.clone()), "srv-2025".into())
+            .await
+            .expect("close ok");
+        assert!(closed);
+        assert_eq!(open_session_count_for_project(&root), 0);
+
+        server.abort();
+        {
+            let reqs = captured_reqs.lock().unwrap();
+            assert!(
+                reqs.len() >= 3,
+                "expected init, 202 notif, and DELETE; got {}",
+                reqs.len()
+            );
+            let first_lower = reqs[0].to_ascii_lowercase();
+            assert!(first_lower.contains("accept: application/json, text/event-stream"));
+            assert!(first_lower.contains("authorization: bearer secret-tok"));
+            let second_lower = reqs[1].to_ascii_lowercase();
+            assert!(second_lower.contains("mcp-session-id: sess-abc-123"));
+            assert!(second_lower.contains("mcp-protocol-version: 2025-06-18"));
+            let del_lower = reqs[2].to_ascii_lowercase();
+            assert!(del_lower.starts_with("delete /mcp"));
+            assert!(del_lower.contains("mcp-session-id: sess-abc-123"));
+        }
+
+        assert!(api::mcp_remote_delete_credential("srv-2025".into())
+            .await
+            .expect("del cred"));
+        assert!(!api::mcp_remote_has_credential("srv-2025".into())
+            .await
+            .expect("cred deleted"));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn mcp_session_404_evicts_and_legacy_sse_endpoint_discovery_works() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _vault_lock = crate::credential_vault::vault_test_serial_async().await;
+        let _vault_scope =
+            VaultBackendScope::install(std::sync::Arc::new(TestMemoryVault::default()));
+        let root = temp_root("mcp-404-legacy");
+        let root_str = root.to_string_lossy().to_string();
+        crate::mcp_transport::set_mode_with_policy(&root, "sse", true, true, true).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            // 1) POST /sse -> 405 Method Not Allowed (triggers legacy GET)
+            if let Ok((mut s1, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = s1.read(&mut buf).await;
+                let _ = s1
+                    .write_all(b"HTTP/1.1 405 Method Not Allowed\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                    .await;
+                let _ = s1.shutdown().await;
+            }
+            // 2) GET /sse -> event: endpoint /messages?sid=9
+            if let Ok((mut s2, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = s2.read(&mut buf).await;
+                let _ = s2
+                    .write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\nevent: endpoint\ndata: /messages?sid=9\n\n")
+                    .await;
+                let _ = s2.shutdown().await;
+            }
+            // 3) POST /messages?sid=9 -> 200 with Mcp-Session-Id: leg-1
+            if let Ok((mut s3, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = s3.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                assert!(req.starts_with("POST /messages?sid=9"), "got {req}");
+                let b = r#"{"jsonrpc":"2.0","id":1,"result":{}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nMcp-Session-Id: leg-1\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    b.len(),
+                    b
+                );
+                let _ = s3.write_all(resp.as_bytes()).await;
+                let _ = s3.shutdown().await;
+            }
+            // 4) Subsequent POST with Mcp-Session-Id: leg-1 -> 404 Session Expired
+            if let Ok((mut s4, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let _ = s4.read(&mut buf).await;
+                let _ = s4
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let _ = s4.shutdown().await;
+            }
+        });
+
+        api::mcp_remote_connect(
+            root_str.clone(),
+            "srv-legacy".into(),
+            Some("sse".into()),
+            Some(format!("http://127.0.0.1:{port}/sse")),
+        )
+        .await
+        .expect("connect");
+
+        let ok = api::mcp_remote_request(
+            root_str.clone(),
+            "srv-legacy".into(),
+            r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#.into(),
+        )
+        .await
+        .expect("legacy SSE fallback POST succeeds");
+        assert!(ok.body.contains("jsonrpc"));
+
+        let expired = api::mcp_remote_request(
+            root_str.clone(),
+            "srv-legacy".into(),
+            r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#.into(),
+        )
+        .await
+        .expect_err("404 with session_id must evict stale session");
+        assert!(expired.contains("MCP_NOT_CONNECTED"), "got {expired}");
+        assert_eq!(open_session_count_for_project(&root), 0);
+
+        server.abort();
         let _ = std::fs::remove_dir_all(&root);
     }
 }

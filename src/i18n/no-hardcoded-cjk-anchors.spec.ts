@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs"
-import { resolve } from "node:path"
+import { readdirSync, readFileSync } from "node:fs"
+import { join, relative, resolve } from "node:path"
 import * as ts from "typescript"
 import { describe, expect, it } from "vitest"
 
@@ -10,14 +10,25 @@ const ANCHOR_FILES = [
   "src/App.tsx",
   "src/components/novel/creative-hub-actions.ts",
   "src/components/novel/story-simulation/story-simulation-view.tsx",
+  "src/components/canon-editor/canon-types.ts",
+  "src/components/canon-editor/canon-editor.tsx",
+  "src/components/layout/activity-panel.tsx",
+  "src/components/dashboard/dashboard-view.tsx",
+  "src/components/layout/app-layout.tsx",
+  "src/components/layout/icon-sidebar.tsx",
+  "src/components/settings/mcp-remote-credential-control.tsx",
+  "src/components/settings/McpTransportSettings.tsx",
 ] as const
+
+const MAX_CJK_COMPONENT_FILES = 222
 
 const CJK_CHAR_RE = /[\u4e00-\u9fff]/
 const CJK_UNICODE_ESCAPE_RE = /\\u(?:4[eEfF][0-9a-fA-F]{2}|[5-8][0-9a-fA-F]{3}|9[0-9a-fA-F]{3})/
 
 /** Extract non-comment string, template, and JSX text literals via the TS compiler AST. */
 function collectNonCommentLiterals(fileName: string, source: string): string[] {
-  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, ts.ScriptKind.TSX)
+  const kind = fileName.endsWith(".tsx") ? ts.ScriptKind.TSX : ts.ScriptKind.TS
+  const sf = ts.createSourceFile(fileName, source, ts.ScriptTarget.Latest, true, kind)
   const literals: string[] = []
   const visit = (node: ts.Node): void => {
     if (
@@ -37,12 +48,27 @@ function collectNonCommentLiterals(fileName: string, source: string): string[] {
 }
 
 function getNestedValue(obj: Record<string, unknown>, dotKey: string): unknown {
+  if (Object.prototype.hasOwnProperty.call(obj, dotKey)) {
+    return obj[dotKey]
+  }
   let cur: unknown = obj
   for (const part of dotKey.split(".")) {
     if (!cur || typeof cur !== "object" || Array.isArray(cur)) return undefined
     cur = (cur as Record<string, unknown>)[part]
   }
   return cur
+}
+
+function walkComponentSources(dir: string, out: string[] = []): string[] {
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name)
+    if (entry.isDirectory()) {
+      walkComponentSources(full, out)
+    } else if ((entry.name.endsWith(".ts") || entry.name.endsWith(".tsx")) && !/\.(spec|test)\.[jt]sx?$/.test(entry.name)) {
+      out.push(full)
+    }
+  }
+  return out
 }
 
 export const WAVE12_I18N_KEYS = [
@@ -108,6 +134,110 @@ export const WAVE12_I18N_KEYS = [
   "novel.search.emptyHint",
 ] as const
 
+export const WAVE16_I18N_KEYS = [
+  "lock.overlay.passphraseLabel",
+  "lock.overlay.passphraseHint",
+  "mcp.transport.credential.present",
+  "mcp.transport.credential.absent",
+  "mcp.transport.credential.label",
+  "mcp.transport.credential.placeholder",
+  "mcp.transport.credential.hint",
+  "mcp.transport.credential.save",
+  "mcp.transport.credential.clear",
+  "mcp.transport.credential.saved",
+  "mcp.transport.credential.cleared",
+  "mcp.transport.credential.error",
+  "mcp.transport.credential.needServerId",
+  "mcp.transport.optin.loopback",
+  "mcp.transport.optin.plaintextHttp",
+  "mcp.transport.serverId",
+  "appLayout.resizeSidebar",
+  "novel.nav.railLabel",
+  "novel.nav.more",
+  "novel.nav.less",
+  "dashboard.section.chapterEcg",
+  "dashboard.ecg.emotionLegend",
+  "dashboard.ecg.foreshadowingLegend",
+  "dashboard.ecg.chapter",
+  "activity.dirPermissionDenied",
+  "activity.fileSync",
+  "activity.fileSyncConflict",
+  "activity.fileSyncSuperseded",
+  "activity.filterKind",
+  "activity.filterAllKinds",
+  "activity.filterStatus",
+  "activity.filterAllStatus",
+  "activity.prevPage",
+  "activity.pageInfo",
+  "activity.nextPage",
+  "activity.fsKind.created",
+  "activity.fsKind.modified",
+  "activity.fsKind.deleted",
+  "activity.fsStatus.pending",
+  "activity.fsStatus.processing",
+  "activity.fsStatus.done",
+  "activity.fsStatus.failed",
+  "activity.fsStatus.superseded",
+  "activity.fileType.sources",
+  "activity.fileType.entities",
+  "activity.fileType.concepts",
+  "activity.fileType.queries",
+  "activity.fileType.synthesis",
+  "activity.fileType.comparisons",
+  "activity.fileType.index",
+  "activity.fileType.log",
+  "activity.fileType.file",
+  "common.cancel",
+  "canon.common.loading",
+  "canon.common.refresh",
+  "canon.correctionDiscardConfirm",
+  "canon.filterKnownBy",
+  "canon.edgeKinds.worldFact",
+  "canon.edgeKinds.motivation",
+  "canon.edgeKinds.arc",
+  "canon.edgeKinds.foreshadow",
+  "canon.edgeKinds.hook",
+  "canon.edgeKinds.attribute",
+  "canon.chapterNumberPlaceholder",
+  "canon.allEdgeKinds",
+  "canon.applyFilter",
+  "canon.resetFilter",
+  "canon.loadError",
+  "canon.invalidRevealedAt",
+  "canon.saveError",
+  "canon.title",
+  "canon.browseMode",
+  "canon.bookRulesMode",
+  "canon.correctAction",
+  "canon.backToBrowse",
+  "canon.browseDescription",
+  "canon.openProjectForRules",
+  "canon.correctDescription",
+  "canon.noEdgesFiltered",
+  "canon.correctPanelHeading",
+  "canon.validFromChapter",
+  "canon.noValidChapter",
+  "canon.removePov",
+  "canon.addAction",
+  "canon.savingCorrection",
+  "canon.saveCorrection",
+  "canon.saveCorrectionHint",
+] as const
+
+function assertKeysSynchronized(keys: readonly string[]) {
+  const zh = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/zh.json"), "utf8")) as Record<string, unknown>
+  const en = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/en.json"), "utf8")) as Record<string, unknown>
+  for (const key of keys) {
+    const zhVal = getNestedValue(zh, key)
+    const enVal = getNestedValue(en, key)
+    expect(typeof zhVal, `missing zh key ${key}`).toBe("string")
+    expect(typeof enVal, `missing en key ${key}`).toBe("string")
+    expect(String(zhVal).trim().length, `empty zh key ${key}`).toBeGreaterThan(0)
+    expect(String(enVal).trim().length, `empty en key ${key}`).toBeGreaterThan(0)
+    expect(String(enVal), `en key ${key} leaks CJK`).not.toMatch(CJK_CHAR_RE)
+  }
+}
+
 describe("A-08 i18n hardcoded CJK anchor guard", () => {
   it("contains zero non-comment CJK literals or unicode escapes in anchor files", () => {
     for (const relPath of ANCHOR_FILES) {
@@ -119,16 +249,21 @@ describe("A-08 i18n hardcoded CJK anchor guard", () => {
   })
 
   it("keeps Wave 12 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
-    const zh = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/zh.json"), "utf8")) as Record<string, unknown>
-    const en = JSON.parse(readFileSync(resolve(REPO_ROOT, "src/i18n/en.json"), "utf8")) as Record<string, unknown>
-    for (const key of WAVE12_I18N_KEYS) {
-      const zhVal = getNestedValue(zh, key)
-      const enVal = getNestedValue(en, key)
-      expect(typeof zhVal, `missing zh key ${key}`).toBe("string")
-      expect(typeof enVal, `missing en key ${key}`).toBe("string")
-      expect(String(zhVal).trim().length, `empty zh key ${key}`).toBeGreaterThan(0)
-      expect(String(enVal).trim().length, `empty en key ${key}`).toBeGreaterThan(0)
-      expect(String(enVal), `en key ${key} leaks CJK`).not.toMatch(CJK_CHAR_RE)
-    }
+    assertKeysSynchronized(WAVE12_I18N_KEYS)
+  })
+
+  it("keeps Wave 16 zh.json / en.json keys synchronized with zero CJK in en.json", () => {
+    assertKeysSynchronized(WAVE16_I18N_KEYS)
+  })
+
+  it("ratchets src/components files containing non-comment CJK literals", () => {
+    const componentsRoot = resolve(REPO_ROOT, "src/components")
+    const offenders = walkComponentSources(componentsRoot).filter((fullPath) => {
+      const relPath = relative(REPO_ROOT, fullPath).replace(/\\/g, "/")
+      const src = readFileSync(fullPath, "utf8")
+      const literals = collectNonCommentLiterals(relPath, src).join("\n")
+      return CJK_CHAR_RE.test(literals) || CJK_UNICODE_ESCAPE_RE.test(literals)
+    })
+    expect(offenders.length).toBeLessThanOrEqual(MAX_CJK_COMPONENT_FILES)
   })
 })

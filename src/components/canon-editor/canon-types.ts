@@ -15,14 +15,14 @@ export type { CanonEdgeFilter, CanonQueryBatchResponse }
 /** §3 edges.edge_kind 开放/受限注册表（同源复用 `@/lib/novel` `CanonEdgeKind`）。 */
 export type EdgeKind = CanonEdgeKind
 
-/** EdgeKind 中文标签（只读视图展示用）。 */
+/** EdgeKind 本地化键映射（只读视图展示用）。 */
 export const EDGE_KIND_LABELS: Record<EdgeKind, string> = {
-  world_fact: "世界事实",
-  motivation: "动机",
-  arc: "弧光",
-  foreshadow: "伏笔",
-  hook: "钩子",
-  attribute: "属性",
+  world_fact: "canon.edgeKinds.worldFact",
+  motivation: "canon.edgeKinds.motivation",
+  arc: "canon.edgeKinds.arc",
+  foreshadow: "canon.edgeKinds.foreshadow",
+  hook: "canon.edgeKinds.hook",
+  attribute: "canon.edgeKinds.attribute",
 }
 
 /** canon_edges 行（同源复用 `@/lib/novel` `RawCanonEdge`）。 */

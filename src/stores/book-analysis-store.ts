@@ -305,3 +305,7 @@ export const useBookAnalysisStore = create<BookAnalysisState>((set, get) => ({
     set({ tasks })
   },
 }))
+
+export function isRestartInterruptedError(error?: string | null): boolean {
+  return Boolean(error?.includes("应用重启"))
+}

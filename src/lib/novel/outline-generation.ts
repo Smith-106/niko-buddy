@@ -996,7 +996,13 @@ export async function generateOutlineFileMultiAgent(
       const effectiveMcpConfig = await loadEffectiveMcpConfig(wikiState.mcpConfig, projectPath)
       const built = await buildMcpAgentTools(effectiveMcpConfig, { projectPath })
       disposeMcp = built.dispose
-      if (built.tools.length > 0) mcpTools = built.tools
+      const resolvedTools =
+        built.tools.length > 0
+          ? built.tools
+          : typeof built.discoverRemoteTools === "function"
+            ? await built.discoverRemoteTools()
+            : built.tools
+      if (resolvedTools.length > 0) mcpTools = resolvedTools
     } catch (err) {
       // ISS-20260709-025 PAT-IM2: 记诊断，控制流不变（无 MCP 工具继续生成）。
       logger.warn("Outline Generation", "mcp tools build failed, continue without tools (non-fatal)", { error: toErrorMessage(err) })

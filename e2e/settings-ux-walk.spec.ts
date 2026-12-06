@@ -7,7 +7,7 @@
  *   UI_AUDIT_LABEL=after npx playwright test e2e/settings-ux-walk.spec.ts
  */
 import { test, expect } from "@playwright/test"
-import { expandNavGroups } from "./nav"
+import { assertUsageGuideClearOfSettings, expandNavGroups } from "./nav"
 import { evaluateScopeA11yInBrowser } from "./a11y-audit"
 import { MOCK_INIT, collectErrors } from "./tauri-mock"
 import fs from "node:fs"
@@ -23,13 +23,13 @@ test("设置页逐分类度量 + 截图", async ({ page }) => {
   fs.mkdirSync(SHOT_DIR, { recursive: true })
   await page.setViewportSize({ width: 1280, height: 800 })
   await page.addInitScript(MOCK_INIT)
-  await page.addInitScript("localStorage.setItem('niko-buddy-usage-guide-prompt-dismissed','1')")
   const errors = collectErrors(page)
   await page.goto("/")
   await page.waitForSelector("#root", { state: "attached" })
   await page.getByRole("button", { name: "小说目录" }).click()
   await page.waitForSelector('[data-view="wiki"]', { timeout: 15_000 })
   await expandNavGroups(page)
+  await assertUsageGuideClearOfSettings(page)
   await page.locator('[data-view="settings"]').click()
   const nav = page.locator("aside nav").last()
   await expect(nav).toBeVisible()
