@@ -385,8 +385,13 @@ async function fetchWithSafeRedirects(
   for (let hop = 0; ; hop += 1) {
     const hopInit = disablePluginRedirects
       ? ({ ...(currentInit ?? {}), maxRedirections: 0 } as RequestInit)
-      : currentInit
+      : ({ ...(currentInit ?? {}), redirect: "manual" } as RequestInit)
     const res = await innerFetch(currentInput, hopInit)
+    if (res.type === "opaqueredirect") {
+      throw new Error(
+        "[SEC-02] Blocked opaque redirect response from fetch(redirect='manual'): target Location cannot be verified against SSRF policy.",
+      )
+    }
     if (!REDIRECT_STATUS_CODES.has(res.status)) {
       return res
     }
@@ -461,6 +466,12 @@ export function getHttpFetch(): Promise<typeof globalThis.fetch> {
     }
   }
   return cachedFetchPromise
+}
+
+/** Obtain a dynamically-bound guarded browser fetch (manual redirects, no SSRF bypass). */
+export function getGuardedBrowserFetch(): typeof globalThis.fetch | undefined {
+  if (typeof globalThis.fetch !== "function") return undefined
+  return withUrlGuard((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init), false)
 }
 
 /** Clear the cached fetch promise (test helper). */

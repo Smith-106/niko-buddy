@@ -63,6 +63,8 @@ const mocks = vi.hoisted(() => {
     watchSystemTheme: vi.fn(() => () => {}),
     stopScheduledImport: vi.fn(),
     getCurrentWindow: vi.fn(() => ({ setTitle: vi.fn() })),
+    lockState: vi.fn(async () => "not_configured" as const),
+    verifyPassphrase: vi.fn(async () => false),
     claimProjectOwnership: vi.fn(async () => ({ ok: true, conflict: false, tookOver: false })),
     // project-owner 锁 (54 号设计隐患 1): 打开项目时读/写 .niko-buddy/owner.json
     readFile: vi.fn(async () => {
@@ -260,6 +262,15 @@ vi.mock("@/lib/scheduled-import", () => ({
   stopScheduledImport: mocks.stopScheduledImport,
 }))
 
+vi.mock("@/lib/app-lock/lock-client", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/app-lock/lock-client")>()
+  return {
+    ...actual,
+    lockState: (...a: unknown[]) => mocks.lockState(...a),
+    verifyPassphrase: (...a: unknown[]) => mocks.verifyPassphrase(...a),
+  }
+})
+
 vi.mock("@tauri-apps/api/window", () => ({
   getCurrentWindow: mocks.getCurrentWindow,
 }))
@@ -299,6 +310,9 @@ function clickAndFlush(element: Element | null): Promise<void> {
 describe("App 组件树渲染与初始化流程", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.removeItem("qmai-app-lock-configured")
+    mocks.lockState.mockResolvedValue("not_configured")
+    mocks.verifyPassphrase.mockResolvedValue(false)
     mocks.state.project = null
     mocks.state.uiFontSizeScale = 1
     mocks.state.communitySummaryError = null
@@ -679,6 +693,9 @@ const OCCUPANT = {
 describe("App 项目占用锁（54 号设计隐患 1）", () => {
   beforeEach(() => {
     vi.clearAllMocks()
+    localStorage.removeItem("qmai-app-lock-configured")
+    mocks.lockState.mockResolvedValue("not_configured")
+    mocks.verifyPassphrase.mockResolvedValue(false)
     mocks.state.project = null
     mocks.state.theme = "light"
     mocks.getStateSnapshot.project = null
@@ -793,6 +810,56 @@ describe("App 项目占用锁（54 号设计隐患 1）", () => {
 
     expect(confirmSpy).not.toHaveBeenCalled()
     expect(mocks.hydrateProjectOnOpen).toHaveBeenCalledWith(opened)
+    cleanup()
+  })
+})
+
+describe("W11 A-04 AppLockOverlay 阻断宿主初始化与自动保存", () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.removeItem("qmai-app-lock-configured")
+    mocks.state.project = null
+    mocks.state.theme = "light"
+    mocks.isTauri.mockReturnValue(true)
+    mocks.initializeApp.mockResolvedValue(undefined)
+    mocks.verifyPassphrase.mockResolvedValue(false)
+  })
+
+  it("locked 态下不调用 initializeApp/setupAutoSave，解锁后立即初始化并展示主界面", async () => {
+    mocks.lockState.mockResolvedValue("locked")
+    mocks.verifyPassphrase.mockResolvedValueOnce(true)
+    const { container, cleanup } = renderApp()
+    await flushAsync()
+
+    expect(mocks.initializeApp).not.toHaveBeenCalled()
+    expect(mocks.setupAutoSave).not.toHaveBeenCalled()
+    expect(container.textContent).not.toContain("welcome-screen")
+    const input = container.querySelector('[data-testid="app-lock-input"]') as HTMLInputElement
+    expect(input).not.toBeNull()
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value")?.set
+      setter?.call(input, "secret123")
+      input.dispatchEvent(new Event("input", { bubbles: true }))
+    })
+    await clickAndFlush(container.querySelector('[data-testid="app-lock-unlock"]'))
+    await flushAsync()
+
+    expect(mocks.verifyPassphrase).toHaveBeenCalledWith("secret123")
+    expect(mocks.setupAutoSave).toHaveBeenCalledTimes(1)
+    expect(mocks.initializeApp).toHaveBeenCalledTimes(1)
+    expect(container.textContent).toContain("welcome-screen")
+    cleanup()
+  })
+
+  it("lockState 查询失败进入 fail-closed，不调用 initializeApp 与 setupAutoSave", async () => {
+    mocks.lockState.mockRejectedValue(new Error("ipc locked failed"))
+    const { container, cleanup } = renderApp()
+    await flushAsync()
+
+    expect(mocks.initializeApp).not.toHaveBeenCalled()
+    expect(mocks.setupAutoSave).not.toHaveBeenCalled()
+    expect(container.querySelector('[data-testid="app-lock-retry"]')).not.toBeNull()
     cleanup()
   })
 })

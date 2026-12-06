@@ -1,6 +1,6 @@
 import { isTauri } from "@/lib/platform"
 import { toErrorMessage } from "@/lib/utils"
-import { getHttpFetch, withUrlGuard } from "@/lib/tauri-fetch"
+import { getGuardedBrowserFetch, getHttpFetch, withUrlGuard } from "@/lib/tauri-fetch"
 
 import { resolveAnalyticsBaseUrl } from "@/lib/analytics"
 
@@ -59,7 +59,10 @@ async function sendFeedbackRequest(request: RequestInit): Promise<Response> {
       throw tauriError
     }
     try {
-      const guardedFallback = withUrlGuard(globalThis.fetch, false)
+      const guardedFallback = getGuardedBrowserFetch()
+      if (!guardedFallback) {
+        throw new Error("globalThis.fetch is unavailable")
+      }
       return await guardedFallback(FEEDBACK_URL, request)
     } catch {
       throw new Error(`\u53cd\u9988\u63d0\u4ea4\u5931\u8d25\uff0c\u8bf7\u68c0\u67e5\u7f51\u7edc\u540e\u91cd\u8bd5\uff1a${message}`)

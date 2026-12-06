@@ -788,6 +788,7 @@ fn require_home_dir() -> Result<PathBuf, String> {
 pub async fn writer_plugin_status(
     project_path: Option<String>,
 ) -> Result<WriterPluginStatus, String> {
+    crate::app_lock::require_unlocked_async().await?;
     if let Some(p) = project_path
         .as_deref()
         .map(str::trim)
@@ -822,6 +823,7 @@ pub async fn writer_plugin_sync_project(
 pub async fn writer_plugin_install_global(
     enable: Option<bool>,
 ) -> Result<WriterPluginGlobalResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let enabled = enable.unwrap_or(false);
     tauri::async_runtime::spawn_blocking(move || {
         let home = require_home_dir()?;

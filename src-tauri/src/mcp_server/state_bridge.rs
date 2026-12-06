@@ -280,6 +280,7 @@ pub async fn mcp_state_respond(
     value: Option<Value>,
     error: Option<String>,
 ) -> Result<bool, String> {
+    crate::app_lock::require_unlocked_async().await?;
     Ok(bridge.resolve(&id, BridgeOutcome { ok, value, error }))
 }
 

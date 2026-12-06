@@ -210,6 +210,7 @@ pub async fn do_codex_cli_detect() -> Result<DetectResult, String> {
 
 #[tauri::command]
 pub async fn codex_cli_detect() -> Result<DetectResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     do_codex_cli_detect().await
 }
 
@@ -404,6 +405,7 @@ pub async fn codex_cli_spawn(
     isolate_local_config: bool,
     timeout_minutes: Option<u64>,
 ) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
     let emitter = TauriCodexEmitter::new(app);
     do_codex_cli_spawn(
         &state,
@@ -493,6 +495,7 @@ pub async fn codex_cli_kill(
     state: State<'_, CodexCliState>,
     stream_id: String,
 ) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
     do_codex_cli_kill(&state, &stream_id).await
 }
 

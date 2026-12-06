@@ -937,6 +937,7 @@ pub async fn fs_pick_open(
     app: tauri::AppHandle,
     options: Option<FsPickOpenOptions>,
 ) -> Result<Option<FsPickOpenResult>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     do_fs_pick_open(app, options).await
 }
 
@@ -946,6 +947,7 @@ pub async fn fs_pick_save(
     app: tauri::AppHandle,
     options: Option<FsPickSaveOptions>,
 ) -> Result<Option<String>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     do_fs_pick_save(app, options).await
 }
 

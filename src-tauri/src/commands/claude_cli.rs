@@ -256,6 +256,7 @@ pub async fn do_claude_cli_detect() -> Result<DetectResult, String> {
 
 #[tauri::command]
 pub async fn claude_cli_detect() -> Result<DetectResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     do_claude_cli_detect().await
 }
 
@@ -658,6 +659,7 @@ pub async fn claude_cli_spawn(
     json_schema: Option<serde_json::Value>,
     retry_attempt: Option<u32>,
 ) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
     let emitter = TauriCliEmitter::new(app);
     do_claude_cli_spawn(
         &state,
@@ -712,6 +714,7 @@ pub async fn claude_cli_kill(
     state: State<'_, ClaudeCliState>,
     stream_id: String,
 ) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
     do_claude_cli_kill(&state, &stream_id).await
 }
 
@@ -795,6 +798,7 @@ pub async fn claude_cli_terminate(
     state: State<'_, ClaudeCliState>,
     stream_id: String,
 ) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
     do_claude_cli_terminate(&state, &stream_id).await
 }
 

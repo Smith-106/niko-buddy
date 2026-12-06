@@ -42,6 +42,7 @@ pub async fn create_project(
     name: String,
     path: String,
 ) -> Result<WikiProject, String> {
+    crate::app_lock::require_unlocked_async().await?;
     tauri::async_runtime::spawn_blocking(move || {
         run_guarded("create_project", || {
             create_project_with_optional_app(Some(&app), name, path)
@@ -53,6 +54,7 @@ pub async fn create_project(
 
 #[tauri::command]
 pub async fn open_project(app: AppHandle, path: String) -> Result<WikiProject, String> {
+    crate::app_lock::require_unlocked_async().await?;
     tauri::async_runtime::spawn_blocking(move || {
         run_guarded("open_project", || open_project_impl(&app, &path))
     })
@@ -62,6 +64,7 @@ pub async fn open_project(app: AppHandle, path: String) -> Result<WikiProject, S
 
 #[tauri::command]
 pub fn open_project_folder(app: AppHandle, path: String) -> Result<(), String> {
+    crate::app_lock::require_unlocked()?;
     run_guarded("open_project_folder", || {
         open_project_folder_impl(&app, &path)
     })
@@ -69,6 +72,7 @@ pub fn open_project_folder(app: AppHandle, path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub async fn open_file_location(app: AppHandle, path: String) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
     tauri::async_runtime::spawn_blocking(move || {
         run_guarded("open_file_location", || {
             open_file_location_impl(&app, &path)
@@ -1781,6 +1785,79 @@ mod migration_tests {
             assert!(
                 !permissions.iter().any(|p| p.as_str() == Some(forbidden)),
                 "capabilities/default.json 不得包含未使用的高危窗口创建权限: {forbidden}"
+            );
+        }
+    }
+
+    #[test]
+    fn capabilities_default_http_scope_denies_ssrf_targets_and_preserves_local_ollama_http() {
+        let cap_path = Path::new(env!("CARGO_MANIFEST_DIR")).join("capabilities/default.json");
+        let raw = fs::read_to_string(&cap_path).expect("read capabilities/default.json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw).expect("parse capabilities/default.json");
+        let permissions = parsed
+            .get("permissions")
+            .and_then(|v| v.as_array())
+            .expect("permissions array");
+        let http_entry = permissions
+            .iter()
+            .find(|p| p.get("identifier").and_then(|id| id.as_str()) == Some("http:default"))
+            .expect("http:default scoped permission");
+
+        let allow_urls: Vec<&str> = http_entry
+            .get("allow")
+            .and_then(|v| v.as_array())
+            .expect("http:default allow array")
+            .iter()
+            .filter_map(|e| e.get("url").and_then(|u| u.as_str()))
+            .collect();
+        let deny_urls: Vec<&str> = http_entry
+            .get("deny")
+            .and_then(|v| v.as_array())
+            .expect("http:default deny array")
+            .iter()
+            .filter_map(|e| e.get("url").and_then(|u| u.as_str()))
+            .collect();
+
+        assert!(
+            !allow_urls.contains(&"https://**"),
+            "http:default allow 不得包含非标准 URLPattern 通配 https://**"
+        );
+        for required_allow in [
+            "http://localhost:*",
+            "http://(127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}):*",
+            "http://(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}):*",
+            "http://(172\\.(?:1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3}):*",
+            "http://(192\\.168\\.\\d{1,3}\\.\\d{1,3}):*",
+            "http://(\\[::1\\]):*",
+            "http://*.local:*",
+        ] {
+            assert!(
+                allow_urls.contains(&required_allow),
+                "http:default allow 必须保留本地 Ollama/LAN 白名单: {required_allow}"
+            );
+        }
+
+        for required_deny in [
+            "https://localhost",
+            "https://localhost:*",
+            "https://*.local",
+            "https://*.internal",
+            "https://(127\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})",
+            "https://(10\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})",
+            "https://(172\\.(?:1[6-9]|2\\d|3[01])\\.\\d{1,3}\\.\\d{1,3})",
+            "https://(192\\.168\\.\\d{1,3}\\.\\d{1,3})",
+            "https://(169\\.254\\.\\d{1,3}\\.\\d{1,3})",
+            "https://(100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3})",
+            "https://(\\[::1\\])",
+            "http://(169\\.254\\.\\d{1,3}\\.\\d{1,3})",
+            "http://(100\\.(?:6[4-9]|[7-9]\\d|1[01]\\d|12[0-7])\\.\\d{1,3}\\.\\d{1,3})",
+            "http://(0\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})",
+            "http://*.internal",
+        ] {
+            assert!(
+                deny_urls.contains(&required_deny),
+                "http:default deny 必须封堵 SSRF 内网/回环/元数据网段: {required_deny}"
             );
         }
     }

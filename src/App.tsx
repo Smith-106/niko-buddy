@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react"
+import { useState, useEffect, useRef, useCallback } from "react"
 import i18n from "@/i18n"
 import { useWikiStore, type WikiState } from "@/stores/wiki-store"
 import { isTauri, pickDirectory } from "@/lib/platform"
@@ -7,7 +7,8 @@ import { saveScheduledImportConfig } from "@/lib/project-store"
 import { setupAutoSave } from "@/lib/auto-save"
 import { hydrateProjectOnOpen, initializeApp } from "@/lib/composition-root"
 import { AppLayout } from "@/components/layout/app-layout"
-import { AppLockOverlay } from "@/components/lock/AppLockOverlay"
+import { APP_LOCK_CONFIGURED_STORAGE_KEY, AppLockOverlay } from "@/components/lock/AppLockOverlay"
+import { safeStorageGet } from "@/lib/utils"
 import { GateHost } from "@/components/gate/GateHost"
 import { ConfirmDialogHost } from "@/components/ui/confirm-dialog-host"
 import { requestConfirm } from "@/lib/confirm-dialog"
@@ -28,76 +29,27 @@ import { formatOperationError } from "@/lib/format-operation-error"
 import type { WikiProject } from "@/types/wiki"
 import { applyTheme, watchSystemTheme } from "@/lib/theme-utils"
 
-function App() {
+/** 已解锁并完成初始化后的主工作区壳层（含欢迎屏、工作台、建项与模型配置弹窗）。 */
+function AppWorkspaceShell() {
   const project = useWikiStore((s) => s.project)
   const setProject = useWikiStore((s) => s.setProject)
   const setFileTree = useWikiStore((s) => s.setFileTree)
   const setSelectedFile = useWikiStore((s) => s.setSelectedFile)
-  const uiFontSizeScale = useWikiStore((s) => s.uiFontSizeScale)
-  const communitySummaryError = useWikiStore((s) => s.communitySummaryError)
-  const setCommunitySummaryError = useWikiStore((s) => s.setCommunitySummaryError)
   const [showCreateDialog, setShowCreateDialog] = useState(false)
   const [showLlmConfigDialog, setShowLlmConfigDialog] = useState(false)
   // 记录是否从新建项目弹窗跳转去配置模型，关闭模型配置后自动回到建项弹窗并保留草稿。
   const returnToCreateAfterLlmRef = useRef(false)
-  const [loading, setLoading] = useState(true)
 
-  useEffect(() => {
-    document.documentElement.style.fontSize = `${Math.round(uiFontSizeScale * 100)}%`
-  }, [uiFontSizeScale])
-
-  // 监听社区摘要生成错误，弹窗提示
-  useEffect(() => {
-    if (communitySummaryError) {
-      toast.error(i18n.t("novel.settings.communitySummaryFailed", { message: communitySummaryError }))
-      setCommunitySummaryError(null)
-    }
-  }, [communitySummaryError, setCommunitySummaryError])
-
-  // Set up auto-save once on mount
-  useEffect(() => setupAutoSave(), [])
-
-  // 启动编排（组合根）：加载全部持久化配置并自动打开上次项目
-  useEffect(() => {
-    let cancelled = false
-    void initializeApp().finally(() => { if (!cancelled) setLoading(false) })
-    return () => { cancelled = true }
-  }, [])
-
-  // 监听系统主题变化，当设置为跟随系统时自动切换
-  const theme = useWikiStore((s) => s.theme)
-  useEffect(() => {
-    if (theme === "system") {
-      applyTheme("system")
-      const unwatch = watchSystemTheme(() => {
-        applyTheme("system")
-      })
-      return unwatch
-    } else {
-      applyTheme(theme)
-    }
-  }, [theme])
-
-  useEffect(() => {
-    const title = formatAppTitle(project?.name)
-    document.title = title
-    if (isTauri()) {
-      import("@tauri-apps/api/window")
-        .then(({ getCurrentWindow }) => getCurrentWindow().setTitle(title))
-        .catch(() => {})
-    }
-  }, [project?.name])
-
-  async function handleSelectRecent(proj: WikiProject) {
+  async function openAndHydrateProject(targetPath: string) {
     try {
-      const validated = await openProject(proj.path)
+      const proj = await openProject(targetPath)
       // 54 号设计隐患 1: 项目占用锁 (防跨应用 .niko-buddy/.novel 互相覆盖)
-      const claim = await import("@/lib/project-owner").then((m) => m.claimProjectOwnership(validated.path))
+      const claim = await import("@/lib/project-owner").then((m) => m.claimProjectOwnership(proj.path))
       if (!claim.ok && claim.conflict && claim.occupant) {
         const started = new Date(claim.occupant.startedAt).toLocaleTimeString()
         if (!(await requestConfirm(`该项目正被「${claim.occupant.app}」占用（${started} 起）。\n两个引擎实例同时写入 .niko-buddy/ 与 .novel/status.json 会互相覆盖。\n\n确定继续打开？`))) return
       }
-      await hydrateProjectOnOpen(validated)
+      await hydrateProjectOnOpen(proj)
     } catch (err) {
       // R2-001 / UX-G3-D4-01: 业务前缀直接作为第三参传入 formatOperationError，杜绝双前缀与直写中文。
       const formatted = formatOperationError(
@@ -114,31 +66,13 @@ function App() {
     }
   }
 
+  async function handleSelectRecent(proj: WikiProject) {
+    await openAndHydrateProject(proj.path)
+  }
+
   async function handleOpenProject() {
     const path = await pickDirectory()
-    if (!path) return
-    try {
-      const proj = await openProject(path)
-      // 54 号设计隐患 1: 项目占用锁 (防跨应用 .niko-buddy/.novel 互相覆盖)
-      const claim = await import("@/lib/project-owner").then((m) => m.claimProjectOwnership(proj.path))
-      if (!claim.ok && claim.conflict && claim.occupant) {
-        const started = new Date(claim.occupant.startedAt).toLocaleTimeString()
-        if (!(await requestConfirm(`该项目正被「${claim.occupant.app}」占用（${started} 起）。\n两个引擎实例同时写入 .niko-buddy/ 与 .novel/status.json 会互相覆盖。\n\n确定继续打开？`))) return
-      }
-      await hydrateProjectOnOpen(proj)
-    } catch (err) {
-      const formatted = formatOperationError(
-        i18n.t,
-        err,
-        i18n.t("common.openProjectFailed", "打开项目失败"),
-      )
-      toast.error(
-        i18n.t("common.openProjectFailedHint", {
-          error: formatted,
-          defaultValue: `${formatted}。请检查目录是否存在且可读，或换个目录重试。`,
-        }),
-      )
-    }
+    if (path) await openAndHydrateProject(path)
   }
 
   async function handleProjectCreated(
@@ -192,14 +126,6 @@ function App() {
     setSelectedFile(null)
   }
 
-  if (loading) {
-    return (
-      <div className="flex h-screen items-center justify-center bg-background text-muted-foreground">
-        Loading...
-      </div>
-    )
-  }
-
   function handleConfigureLlmFromWelcome() {
     returnToCreateAfterLlmRef.current = false
     setShowLlmConfigDialog(true)
@@ -249,8 +175,84 @@ function App() {
           <LlmProviderSection />
         </DialogContent>
       </Dialog>
+    </>
+  )
+}
+
+function App() {
+  const project = useWikiStore((s) => s.project)
+  const uiFontSizeScale = useWikiStore((s) => s.uiFontSizeScale)
+  const communitySummaryError = useWikiStore((s) => s.communitySummaryError)
+  const setCommunitySummaryError = useWikiStore((s) => s.setCommunitySummaryError)
+  const [loading, setLoading] = useState(true)
+  // 桌面端或曾配置过应用锁时先保持锁定未就绪，待 AppLockOverlay 验证/确认未配置后再初始化与写盘。
+  const [lockReady, setLockReady] = useState(
+    () => !isTauri() && safeStorageGet(APP_LOCK_CONFIGURED_STORAGE_KEY) !== "1",
+  )
+  const handleLockReady = useCallback(() => {
+    setLockReady(true)
+  }, [])
+
+  useEffect(() => {
+    document.documentElement.style.fontSize = `${Math.round(uiFontSizeScale * 100)}%`
+  }, [uiFontSizeScale])
+
+  // 监听社区摘要生成错误，弹窗提示
+  useEffect(() => {
+    if (communitySummaryError) {
+      toast.error(i18n.t("novel.settings.communitySummaryFailed", { message: communitySummaryError }))
+      setCommunitySummaryError(null)
+    }
+  }, [communitySummaryError, setCommunitySummaryError])
+
+  // 仅在应用锁确认放行后启动自动保存与初始化，锁屏/IPC 阻断态绝不提前读取项目或写盘
+  useEffect(() => {
+    if (!lockReady) return
+    return setupAutoSave()
+  }, [lockReady])
+
+  useEffect(() => {
+    if (!lockReady) return
+    let cancelled = false
+    void initializeApp().finally(() => { if (!cancelled) setLoading(false) })
+    return () => { cancelled = true }
+  }, [lockReady])
+
+  // 监听系统主题变化，当设置为跟随系统时自动切换
+  const theme = useWikiStore((s) => s.theme)
+  useEffect(() => {
+    if (theme === "system") {
+      applyTheme("system")
+      const unwatch = watchSystemTheme(() => {
+        applyTheme("system")
+      })
+      return unwatch
+    } else {
+      applyTheme(theme)
+    }
+  }, [theme])
+
+  useEffect(() => {
+    const title = formatAppTitle(project?.name)
+    document.title = title
+    if (isTauri()) {
+      import("@tauri-apps/api/window")
+        .then(({ getCurrentWindow }) => getCurrentWindow().setTitle(title))
+        .catch(() => {})
+    }
+  }, [project?.name])
+
+  return (
+    <>
+      {!lockReady || loading ? (
+        <div className="flex h-screen items-center justify-center bg-background text-muted-foreground">
+          Loading...
+        </div>
+      ) : (
+        <AppWorkspaceShell />
+      )}
       {/* 门与锁最后挂载：欢迎屏与主布局都是 fixed inset-0，先挂会被遮住指针事件。 */}
-      <AppLockOverlay />
+      <AppLockOverlay onReady={handleLockReady} />
       <GateHost />
       <ConfirmDialogHost />
     </>

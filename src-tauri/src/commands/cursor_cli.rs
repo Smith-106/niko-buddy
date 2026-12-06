@@ -406,6 +406,7 @@ pub async fn do_cursor_cli_detect() -> Result<DetectResult, String> {
 
 #[tauri::command]
 pub async fn cursor_cli_detect() -> Result<DetectResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     do_cursor_cli_detect().await
 }
 
@@ -413,6 +414,7 @@ pub async fn cursor_cli_detect() -> Result<DetectResult, String> {
 pub async fn cursor_proxy_status(
     state: State<'_, CursorProxyState>,
 ) -> Result<ProxyStatus, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let (base, managed) = {
         let guard = state.managed.lock().await;
         (
@@ -690,6 +692,7 @@ pub async fn cursor_proxy_ensure(
     state: State<'_, CursorProxyState>,
     force_restart: Option<bool>,
 ) -> Result<ProxyStatus, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let force = force_restart.unwrap_or(false);
 
     {
@@ -766,6 +769,7 @@ impl CursorProxyState {
 /// Stop the proxy process if this app started it.
 #[tauri::command]
 pub async fn cursor_proxy_stop(state: State<'_, CursorProxyState>) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
     stop_managed_child(&state).await;
     Ok(())
 }

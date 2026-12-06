@@ -639,6 +639,7 @@ pub mod api {
 
     #[tauri::command]
     pub async fn mcp_remote_close(server_id: String) -> Result<bool, String> {
+        crate::app_lock::require_unlocked_async().await?;
         tauri::async_runtime::spawn_blocking(move || {
             crate::panic_guard::run_guarded("mcp_remote_close", || {
                 super::mcp_remote_close(&server_id).map_err(|e| e.to_string())

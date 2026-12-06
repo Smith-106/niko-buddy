@@ -834,6 +834,7 @@ pub async fn confirm_gate_classify(
     target: String,
     actor: Option<String>,
 ) -> Result<GateDecision, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let actor = actor
         .as_deref()
         .map(GateActor::parse)
@@ -843,6 +844,7 @@ pub async fn confirm_gate_classify(
 
 #[tauri::command]
 pub async fn confirm_gate_pending() -> Result<Vec<PendingGate>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     Ok(pending_impl())
 }
 
@@ -852,11 +854,13 @@ pub async fn confirm_gate_resolve(
     decision: Decision,
     note: Option<String>,
 ) -> Result<GateOutcome, String> {
+    crate::app_lock::require_unlocked_async().await?;
     resolve_impl(&request_id, decision, &note.unwrap_or_default())
 }
 
 #[tauri::command]
 pub async fn confirm_gate_loop_state() -> Result<LoopState, String> {
+    crate::app_lock::require_unlocked_async().await?;
     Ok(loop_state_impl())
 }
 

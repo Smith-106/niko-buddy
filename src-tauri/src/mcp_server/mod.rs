@@ -688,52 +688,56 @@ pub async fn mcp_server_start(
     trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
     scope: Option<String>,
 ) -> Result<u16, String> {
-    // 缺省 = 只读：不传 scope 的老调用方（含测试）不会因为这次改动凭空拿到写权限。
-    let granted = match scope.as_deref() {
-        None => session::SessionScope::Read,
-        Some(raw) => session::SessionScope::parse(raw)
-            .ok_or_else(|| format!("未知 scope: {raw}（只接受 read / settings / project）"))?,
-    };
-    // `full` 与 `auto` 不能在启动时授予：客户端带着 token 重新 initialize 就能拿到，
-    // 而用户根本不知道发过。它们只能逐会话授权（见 `mcp_session_grant_full` /
-    // `mcp_session_grant_auto`）。
-    if granted == session::SessionScope::Full {
-        return Err(
-            "full 不能在启动时授予。请先用 read / settings / project 启动，再到设置页「外部控制」里对具体会话点「授予完整写入」。".to_string(),
-        );
-    }
-    if granted == session::SessionScope::Auto {
-        return Err(
-            "auto 不能在启动时授予。请先用 read / settings / project 启动，再到设置页「外部控制」里对具体会话点「授予自动编排」。".to_string(),
-        );
-    }
-
-    let _lifecycle = handle.lifecycle.lock().await;
-    if let Some(port) = handle.port() {
-        // 已在运行：scope 未变则幂等返回；变了就按新 scope 重启。
-        // 静默忽略 scope 变化会让界面上的开关看起来生效了、实际没生效。
-        if handle.scope() == Some(granted) {
-            return Ok(port);
+    crate::panic_guard::run_guarded_async("mcp_server_start", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        // 缺省 = 只读：不传 scope 的老调用方（含测试）不会因为这次改动凭空拿到写权限。
+        let granted = match scope.as_deref() {
+            None => session::SessionScope::Read,
+            Some(raw) => session::SessionScope::parse(raw)
+                .ok_or_else(|| format!("未知 scope: {raw}（只接受 read / settings / project）"))?,
+        };
+        // `full` 与 `auto` 不能在启动时授予：客户端带着 token 重新 initialize 就能拿到，
+        // 而用户根本不知道发过。它们只能逐会话授权（见 `mcp_session_grant_full` /
+        // `mcp_session_grant_auto`）。
+        if granted == session::SessionScope::Full {
+            return Err(
+                "full 不能在启动时授予。请先用 read / settings / project 启动，再到设置页「外部控制」里对具体会话点「授予完整写入」。".to_string(),
+            );
         }
-        handle.replace(None);
-        log::info!("[mcp_server] scope changed to {granted:?}, restarting");
-    }
+        if granted == session::SessionScope::Auto {
+            return Err(
+                "auto 不能在启动时授予。请先用 read / settings / project 启动，再到设置页「外部控制」里对具体会话点「授予自动编排」。".to_string(),
+            );
+        }
 
-    let token = auth::ensure_token()?;
-    // `StateBridgeState` 与 `TrustedWorkspacesStore` 均持共享引用，克隆即共享同一实例。
-    let server = start(
-        app,
-        bridge.inner().clone(),
-        trusted_workspaces.inner().clone(),
-        DEFAULT_PORT,
-        token,
-        granted,
-    )
-    .await?;
-    let port = server.port;
-    handle.replace(Some(server));
-    log::info!("[mcp_server] listening on 127.0.0.1:{port} (scope={granted:?})");
-    Ok(port)
+        let _lifecycle = handle.lifecycle.lock().await;
+        if let Some(port) = handle.port() {
+            // 已在运行：scope 未变则幂等返回；变了就按新 scope 重启。
+            // 静默忽略 scope 变化会让界面上的开关看起来生效了、实际没生效。
+            if handle.scope() == Some(granted) {
+                return Ok(port);
+            }
+            handle.replace(None);
+            log::info!("[mcp_server] scope changed to {granted:?}, restarting");
+        }
+
+        let token = auth::ensure_token()?;
+        // `StateBridgeState` 与 `TrustedWorkspacesStore` 均持共享引用，克隆即共享同一实例。
+        let server = start(
+            app,
+            bridge.inner().clone(),
+            trusted_workspaces.inner().clone(),
+            DEFAULT_PORT,
+            token,
+            granted,
+        )
+        .await?;
+        let port = server.port;
+        handle.replace(Some(server));
+        log::info!("[mcp_server] listening on 127.0.0.1:{port} (scope={granted:?})");
+        Ok(port)
+    })
+    .await
 }
 
 /// 对**具体会话**授予完整写入（`full`）。
@@ -748,20 +752,24 @@ pub async fn mcp_session_grant_full(
     handle: tauri::State<'_, McpServerHandle>,
     session_id: String,
 ) -> Result<(), String> {
-    let granted = handle
-        .with_state(|state| {
-            state.sessions.evict_expired();
-            state.sessions.grant_full(&session_id)
-        })
-        .ok_or_else(|| "服务未运行，没有可授权的会话".to_string())?;
-    if granted {
-        log::info!("[mcp_server] full write granted to session {session_id}");
-        Ok(())
-    } else {
-        Err(format!(
-            "没有这个会话：{session_id}（可能已断开，请刷新会话列表）"
-        ))
-    }
+    crate::panic_guard::run_guarded_async("mcp_session_grant_full", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let granted = handle
+            .with_state(|state| {
+                state.sessions.evict_expired();
+                state.sessions.grant_full(&session_id)
+            })
+            .ok_or_else(|| "服务未运行，没有可授权的会话".to_string())?;
+        if granted {
+            log::info!("[mcp_server] full write granted to session {session_id}");
+            Ok(())
+        } else {
+            Err(format!(
+                "没有这个会话：{session_id}（可能已断开，请刷新会话列表）"
+            ))
+        }
+    })
+    .await
 }
 
 /// 吊销某会话的完整写入。不影响它原有的 scope。
@@ -770,17 +778,21 @@ pub async fn mcp_session_revoke_full(
     handle: tauri::State<'_, McpServerHandle>,
     session_id: String,
 ) -> Result<(), String> {
-    let revoked = handle
-        .with_state(|state| state.sessions.revoke_full(&session_id))
-        .ok_or_else(|| "服务未运行，没有可吊销的会话".to_string())?;
-    if revoked {
-        log::info!("[mcp_server] full write revoked for session {session_id}");
-        Ok(())
-    } else {
-        Err(format!(
-            "没有这个会话：{session_id}（可能已断开，请刷新会话列表）"
-        ))
-    }
+    crate::panic_guard::run_guarded_async("mcp_session_revoke_full", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let revoked = handle
+            .with_state(|state| state.sessions.revoke_full(&session_id))
+            .ok_or_else(|| "服务未运行，没有可吊销的会话".to_string())?;
+        if revoked {
+            log::info!("[mcp_server] full write revoked for session {session_id}");
+            Ok(())
+        } else {
+            Err(format!(
+                "没有这个会话：{session_id}（可能已断开，请刷新会话列表）"
+            ))
+        }
+    })
+    .await
 }
 
 /// 对**具体会话**授予自动编排（`auto` = settings + project，不含直写正文）。
@@ -792,20 +804,24 @@ pub async fn mcp_session_grant_auto(
     handle: tauri::State<'_, McpServerHandle>,
     session_id: String,
 ) -> Result<(), String> {
-    let granted = handle
-        .with_state(|state| {
-            state.sessions.evict_expired();
-            state.sessions.grant_auto(&session_id)
-        })
-        .ok_or_else(|| "服务未运行，没有可授权的会话".to_string())?;
-    if granted {
-        log::info!("[mcp_server] auto orchestration granted to session {session_id}");
-        Ok(())
-    } else {
-        Err(format!(
-            "没有这个会话：{session_id}（可能已断开，请刷新会话列表）"
-        ))
-    }
+    crate::panic_guard::run_guarded_async("mcp_session_grant_auto", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let granted = handle
+            .with_state(|state| {
+                state.sessions.evict_expired();
+                state.sessions.grant_auto(&session_id)
+            })
+            .ok_or_else(|| "服务未运行，没有可授权的会话".to_string())?;
+        if granted {
+            log::info!("[mcp_server] auto orchestration granted to session {session_id}");
+            Ok(())
+        } else {
+            Err(format!(
+                "没有这个会话：{session_id}（可能已断开，请刷新会话列表）"
+            ))
+        }
+    })
+    .await
 }
 
 /// 吊销某会话的自动编排。不影响它原有的 scope 与 `full` 授权。
@@ -814,25 +830,33 @@ pub async fn mcp_session_revoke_auto(
     handle: tauri::State<'_, McpServerHandle>,
     session_id: String,
 ) -> Result<(), String> {
-    let revoked = handle
-        .with_state(|state| state.sessions.revoke_auto(&session_id))
-        .ok_or_else(|| "服务未运行，没有可吊销的会话".to_string())?;
-    if revoked {
-        log::info!("[mcp_server] auto orchestration revoked for session {session_id}");
-        Ok(())
-    } else {
-        Err(format!(
-            "没有这个会话：{session_id}（可能已断开，请刷新会话列表）"
-        ))
-    }
+    crate::panic_guard::run_guarded_async("mcp_session_revoke_auto", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let revoked = handle
+            .with_state(|state| state.sessions.revoke_auto(&session_id))
+            .ok_or_else(|| "服务未运行，没有可吊销的会话".to_string())?;
+        if revoked {
+            log::info!("[mcp_server] auto orchestration revoked for session {session_id}");
+            Ok(())
+        } else {
+            Err(format!(
+                "没有这个会话：{session_id}（可能已断开，请刷新会话列表）"
+            ))
+        }
+    })
+    .await
 }
 
 /// 停止对外控制面；端口真正释放。未运行时为空操作。
 #[tauri::command]
 pub async fn mcp_server_stop(handle: tauri::State<'_, McpServerHandle>) -> Result<(), String> {
-    let _lifecycle = handle.lifecycle.lock().await;
-    handle.replace(None);
-    Ok(())
+    crate::panic_guard::run_guarded_async("mcp_server_stop", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let _lifecycle = handle.lifecycle.lock().await;
+        handle.replace(None);
+        Ok(())
+    })
+    .await
 }
 
 /// 查询服务端状态。
@@ -840,23 +864,28 @@ pub async fn mcp_server_stop(handle: tauri::State<'_, McpServerHandle>) -> Resul
 pub async fn mcp_server_status(
     handle: tauri::State<'_, McpServerHandle>,
 ) -> Result<McpServerStatus, String> {
-    let port = handle.port();
-    let registry = tools::build_registry();
-    Ok(McpServerStatus {
-        running: port.is_some(),
-        port,
-        tool_count: registry.len(),
-        tools: registry.names(),
-        scope: handle.scope().unwrap_or(session::SessionScope::Read),
-        sessions: handle.sessions(),
-        endpoint: format!("http://127.0.0.1:{}/mcp", port.unwrap_or(DEFAULT_PORT)),
+    crate::panic_guard::run_guarded_async("mcp_server_status", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let port = handle.port();
+        let registry = tools::build_registry();
+        Ok(McpServerStatus {
+            running: port.is_some(),
+            port,
+            tool_count: registry.len(),
+            tools: registry.names(),
+            scope: handle.scope().unwrap_or(session::SessionScope::Read),
+            sessions: handle.sessions(),
+            endpoint: format!("http://127.0.0.1:{}/mcp", port.unwrap_or(DEFAULT_PORT)),
+        })
     })
+    .await
 }
 
 
 /// 查询当前 Bearer Token 脱敏状态（仅返回配置态、前缀/掩码与短指纹，绝不返回明文）。
 #[tauri::command]
 pub async fn mcp_server_token_status() -> Result<McpTokenStatus, String> {
+    crate::app_lock::require_unlocked_async().await?;
     tauri::async_runtime::spawn_blocking(|| {
         crate::panic_guard::run_guarded("mcp_server_token_status", token_status_sync)
     })
@@ -870,14 +899,18 @@ pub async fn mcp_server_write_antigravity_config(
     handle: tauri::State<'_, McpServerHandle>,
     profile: Option<String>,
 ) -> Result<AntigravityMcpConfigWriteResult, String> {
-    write_antigravity_config_with_handle(&handle, profile, |port, parsed_profile| {
-        crate::panic_guard::run_guarded("mcp_server_write_antigravity_config", || {
-            let home = crate::commands::local_cli_config::resolve_home_dir()
-                .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
-            let config_path = home.join(".gemini").join("config").join("mcp_config.json");
-            let token = auth::ensure_token()?;
-            write_antigravity_mcp_config_to_path(&home, &config_path, port, parsed_profile, &token)
+    crate::panic_guard::run_guarded_async("mcp_server_write_antigravity_config", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        write_antigravity_config_with_handle(&handle, profile, |port, parsed_profile| {
+            crate::panic_guard::run_guarded("mcp_server_write_antigravity_config", || {
+                let home = crate::commands::local_cli_config::resolve_home_dir()
+                    .ok_or_else(|| "Unable to resolve user home directory".to_string())?;
+                let config_path = home.join(".gemini").join("config").join("mcp_config.json");
+                let token = auth::ensure_token()?;
+                write_antigravity_mcp_config_to_path(&home, &config_path, port, parsed_profile, &token)
+            })
         })
+        .await
     })
     .await
 }
@@ -890,28 +923,32 @@ pub async fn mcp_server_rotate_token(
     bridge: tauri::State<'_, state_bridge::StateBridgeState>,
     trusted_workspaces: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
 ) -> Result<McpTokenStatus, String> {
-    let _lifecycle = handle.lifecycle.lock().await;
-    let port = handle.port().unwrap_or(DEFAULT_PORT);
-    let previous_scope = handle.scope();
-    handle.replace(None);
-    let token = auth::rotate_token()?;
-    let status = build_token_status(Some(&token));
-    let token_for_sync = token.clone();
-    if let Some(granted) = previous_scope {
-        let server = start(
-            app,
-            bridge.inner().clone(),
-            trusted_workspaces.inner().clone(),
-            DEFAULT_PORT,
-            token,
-            granted,
-        )
-        .await?;
-        handle.replace(Some(server));
-    }
-    antigravity_config::sync_default_antigravity_mcp_config_after_rotation(port, token_for_sync)
-        .await;
-    Ok(status)
+    crate::panic_guard::run_guarded_async("mcp_server_rotate_token", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let _lifecycle = handle.lifecycle.lock().await;
+        let port = handle.port().unwrap_or(DEFAULT_PORT);
+        let previous_scope = handle.scope();
+        handle.replace(None);
+        let token = auth::rotate_token()?;
+        let status = build_token_status(Some(&token));
+        let token_for_sync = token.clone();
+        if let Some(granted) = previous_scope {
+            let server = start(
+                app,
+                bridge.inner().clone(),
+                trusted_workspaces.inner().clone(),
+                DEFAULT_PORT,
+                token,
+                granted,
+            )
+            .await?;
+            handle.replace(Some(server));
+        }
+        antigravity_config::sync_default_antigravity_mcp_config_after_rotation(port, token_for_sync)
+            .await;
+        Ok(status)
+    })
+    .await
 }
 
 /// 查询已注册的受信任工作区根目录列表（MCP `project.{create,open,switch}` 白名单）。
@@ -919,6 +956,7 @@ pub async fn mcp_server_rotate_token(
 pub async fn trusted_workspace_roots_get(
     store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
 ) -> Result<Vec<String>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let store = Arc::clone(store.inner());
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("trusted_workspace_roots_get", || Ok(store.get_roots()))
@@ -933,6 +971,7 @@ pub async fn trusted_workspace_roots_add(
     store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
     path: String,
 ) -> Result<Vec<String>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     // Intentionally skips fs_scope::assert_path because this command registers a new root before opening it;
     // validates against OS system dirs, credential dirs, protected app dirs, and `.git` instead.
     crate::fs_scope::assert_safe_workspace_root_candidate(std::path::Path::new(&path))?;
@@ -950,6 +989,7 @@ pub async fn trusted_workspace_roots_remove(
     store: tauri::State<'_, Arc<trusted_workspaces::TrustedWorkspacesStore>>,
     path: String,
 ) -> Result<Vec<String>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let store = Arc::clone(store.inner());
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("trusted_workspace_roots_remove", || {

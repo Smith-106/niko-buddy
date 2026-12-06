@@ -3040,3 +3040,38 @@ describe("A-16 flushJsonlBuffer RMW serialization", () => {
     expect(persisted).toContain('"execution_ms":22')
   })
 })
+
+describe("W11 A-05 browser fallback SSRF / redirect closure", () => {
+  it("浏览器回退强制 redirect:'manual' 且拦截跳转到内网地址与 opaqueredirect", async () => {
+    const original = globalThis.fetch
+    ;(globalThis as { fetch: unknown }).fetch = mocks.globalFetch
+    try {
+      setupHttpFetch(async () =>
+        new Response("client not allowed by CORS policy via tauri-plugin-http", {
+          status: 403,
+          statusText: "Forbidden",
+        }),
+      )
+
+      // 1. 302 跳转至内网 127.0.0.1 必须被阻断且只请求一次
+      mocks.globalFetch.mockResolvedValueOnce(
+        new Response(null, { status: 302, headers: { location: "https://127.0.0.1/secret" } }),
+      )
+      const cbRedirect = makeCallbacks()
+      await streamChat(llmConfig(), [{ role: "user", content: "hi" }], cbRedirect)
+      expect(mocks.globalFetch).toHaveBeenCalledTimes(1)
+      expect(mocks.globalFetch.mock.calls[0]?.[1]).toMatchObject({ redirect: "manual" })
+      expect(cbRedirect.onError.mock.calls[0]?.[0]?.message).toContain("[SEC-02]")
+
+      // 2. opaqueredirect 响应必须 fail-closed 阻断
+      mocks.globalFetch.mockReset()
+      mocks.globalFetch.mockResolvedValueOnce({ type: "opaqueredirect", status: 0 } as Response)
+      const cbOpaque = makeCallbacks()
+      await streamChat(llmConfig(), [{ role: "user", content: "hi" }], cbOpaque)
+      expect(mocks.globalFetch).toHaveBeenCalledTimes(1)
+      expect(cbOpaque.onError.mock.calls[0]?.[0]?.message).toContain("[SEC-02]")
+    } finally {
+      ;(globalThis as { fetch: unknown }).fetch = original
+    }
+  })
+})

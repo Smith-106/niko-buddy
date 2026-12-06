@@ -90,14 +90,14 @@
   "orphan": 0,
   "specOnly": 0,
   "barrelOnly": 0,
-  "edges": 6122,
-  "loc": 365751
+  "edges": 6123,
+  "loc": 365842
  },
  "modules": [
   {
    "p": "src/App.tsx",
    "s": 18,
-   "l": 261,
+   "l": 263,
    "r": true,
    "o": false,
    "x": false,
@@ -125,6 +125,7 @@
     1133,
     1149,
     1150,
+    1163,
     1197,
     1200
    ],
@@ -2819,7 +2820,7 @@
   {
    "p": "src/components/lock/AppLockOverlay.tsx",
    "s": 16,
-   "l": 202,
+   "l": 269,
    "r": true,
    "o": false,
    "x": false,
@@ -8700,7 +8701,7 @@
   {
    "p": "src/lib/analytics.ts",
    "s": 18,
-   "l": 219,
+   "l": 225,
    "r": true,
    "o": false,
    "x": false,
@@ -9515,7 +9516,7 @@
   {
    "p": "src/lib/feedback.ts",
    "s": 18,
-   "l": 75,
+   "l": 78,
    "r": true,
    "o": false,
    "x": false,
@@ -10114,7 +10115,7 @@
   {
    "p": "src/lib/llm-request-attempt.ts",
    "s": 18,
-   "l": 200,
+   "l": 202,
    "r": true,
    "o": false,
    "x": false,
@@ -20296,7 +20297,7 @@
   {
    "p": "src/lib/tauri-fetch.ts",
    "s": 18,
-   "l": 496,
+   "l": 507,
    "r": true,
    "o": false,
    "x": false,

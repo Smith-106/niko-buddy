@@ -162,6 +162,7 @@ pub(crate) const COMPACTION_WRITE_THRESHOLD: u64 = 100;
 ///    project_locks，锁内才允许触碰 revisions/loaded/write_counts。禁止在
 ///    revisions 或 write_counts 持有期间获取 project_locks。
 /// 3. `write_counts` 为独立 T5 叶锁（短持有、不跨 await、不与其他叶锁嵌套）。
+///    `canon::store::CANON_STORE_CACHE` 同为独立 T5 叶锁（cap 32，短持有、不跨 await）。
 /// 4. 不跨 await 持有任何 std Mutex（全部短持有；AsyncMutex 允许跨 await，
 ///    但只用于 project_locks 且无嵌套获取）。
 /// 5. 本项目锁序与 TS 侧约定（novel-locks.ts「TS 锁在外 → Rust 命令在内」）
@@ -394,6 +395,7 @@ impl CanonCommandState {
         }
         self.lock_write_counts().remove(&key);
         self.lock_query_caches().remove(&key);
+        crate::canon::store::invalidate_canon_store_cache(project_id);
     }
 
     /// 写路径落盘成功后设置内存 revision 并标记已加载，同时清除该项目旧检索缓存。
@@ -450,8 +452,12 @@ pub async fn canon_upsert_entities(
     project_id: String,
     entities: Vec<CanonEntity>,
 ) -> Result<CanonUpsertEntitiesResponse, String> {
-    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
-    canon_upsert_entities_impl(state.inner(), project_id, entities).await
+    crate::panic_guard::run_guarded_async("canon_upsert_entities", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
+        canon_upsert_entities_impl(state.inner(), project_id, entities).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -460,8 +466,12 @@ pub async fn canon_query(
     project_id: String,
     filter: CanonEdgeFilter,
 ) -> Result<CanonQueryResponse, String> {
-    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
-    canon_query_impl(state.inner(), project_id, filter).await
+    crate::panic_guard::run_guarded_async("canon_query", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        canon_query_impl(state.inner(), project_id, filter).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -470,8 +480,12 @@ pub async fn canon_query_batch(
     project_id: String,
     filters: Vec<CanonEdgeFilter>,
 ) -> Result<CanonQueryBatchResponse, String> {
-    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
-    canon_query_batch_impl(state.inner(), project_id, filters).await
+    crate::panic_guard::run_guarded_async("canon_query_batch", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        canon_query_batch_impl(state.inner(), project_id, filters).await
+    })
+    .await
 }
 
 /// POV 认知轴便利封装（分页版）。消费方：character-cognition.ts（无分页）
@@ -486,16 +500,20 @@ pub async fn canon_facts_known_by(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<CanonFactsKnownByResponse, String> {
-    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
-    canon_facts_known_by_impl(
-        state.inner(),
-        project_id,
-        pov,
-        at_chapter,
-        include_invalidated,
-        offset,
-        limit,
-    )
+    crate::panic_guard::run_guarded_async("canon_facts_known_by", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        canon_facts_known_by_impl(
+            state.inner(),
+            project_id,
+            pov,
+            at_chapter,
+            include_invalidated,
+            offset,
+            limit,
+        )
+        .await
+    })
     .await
 }
 
@@ -505,8 +523,12 @@ pub async fn canon_ingest_episode(
     project_id: String,
     episode: CanonEpisode,
 ) -> Result<CanonWriteResponse, String> {
-    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
-    canon_ingest_episode_impl(state.inner(), project_id, episode).await
+    crate::panic_guard::run_guarded_async("canon_ingest_episode", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
+        canon_ingest_episode_impl(state.inner(), project_id, episode).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -515,8 +537,12 @@ pub async fn canon_supersede_edges(
     project_id: String,
     request: SupersedeRequest,
 ) -> Result<CanonSupersedeResponse, String> {
-    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
-    canon_supersede_edges_impl(state.inner(), project_id, request).await
+    crate::panic_guard::run_guarded_async("canon_supersede_edges", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
+        canon_supersede_edges_impl(state.inner(), project_id, request).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -527,8 +553,12 @@ pub async fn canon_query_episodes(
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<CanonQueryEpisodesResponse, String> {
-    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
-    canon_query_episodes_impl(state.inner(), project_id, chapter_number, offset, limit).await
+    crate::panic_guard::run_guarded_async("canon_query_episodes", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        canon_query_episodes_impl(state.inner(), project_id, chapter_number, offset, limit).await
+    })
+    .await
 }
 
 /// 内部能力：仅程序化消费（canon-dual-write.ts），无直接 UI 入口。
@@ -537,8 +567,12 @@ pub async fn canon_get_revision(
     state: State<'_, CanonCommandState>,
     project_id: String,
 ) -> Result<CanonQueryResponse, String> {
-    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
-    canon_get_revision_impl(state.inner(), project_id).await
+    crate::panic_guard::run_guarded_async("canon_get_revision", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        canon_get_revision_impl(state.inner(), project_id).await
+    })
+    .await
 }
 
 // ── DEBT-20260820-15b：divergence trace 持久化 ──
@@ -549,14 +583,22 @@ pub async fn canon_save_divergence_trace(
     project_id: String,
     trace_json: String,
 ) -> Result<(), String> {
-    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
-    canon_save_divergence_trace_impl(state.inner(), project_id, trace_json).await
+    crate::panic_guard::run_guarded_async("canon_save_divergence_trace", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Write)?;
+        canon_save_divergence_trace_impl(state.inner(), project_id, trace_json).await
+    })
+    .await
 }
 
 #[tauri::command]
 pub async fn canon_load_divergence_trace(project_id: String) -> Result<String, String> {
-    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
-    canon_load_divergence_trace_impl(project_id).await
+    crate::panic_guard::run_guarded_async("canon_load_divergence_trace", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        canon_load_divergence_trace_impl(project_id).await
+    })
+    .await
 }
 
 /// 混合全文 + 衰减 + 图邻域预算 + per-(project, revision) 缓存检索命令。
@@ -573,18 +615,22 @@ pub async fn canon_search(
     budget_ms: Option<u64>,
     query_embedding: Option<Vec<f32>>,
 ) -> Result<CanonSearchResponse, String> {
-    assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
-    canon_search_with_budget_and_embedding_impl(
-        state.inner(),
-        project_id,
-        query,
-        entity_type,
-        chapter_min,
-        chapter_max,
-        limit,
-        budget_ms,
-        query_embedding,
-    )
+    crate::panic_guard::run_guarded_async("canon_search", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        assert_canon_project_scope(&project_id, crate::fs_scope::Access::Read)?;
+        canon_search_with_budget_and_embedding_impl(
+            state.inner(),
+            project_id,
+            query,
+            entity_type,
+            chapter_min,
+            chapter_max,
+            limit,
+            budget_ms,
+            query_embedding,
+        )
+        .await
+    })
     .await
 }
 
@@ -597,27 +643,31 @@ pub async fn canon_rerank_local(
     timeout_ms: Option<u64>,
     local_files_only: Option<bool>,
 ) -> Result<LocalRerankResponse, String> {
-    if let Some(ref raw_path) = model_path {
-        let trimmed = raw_path.trim();
-        if !trimmed.is_empty() {
-            crate::fs_scope::assert_path(
-                std::path::Path::new(trimmed),
-                crate::fs_scope::Access::Read,
-            )?;
+    crate::panic_guard::run_guarded_async("canon_rerank_local", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        if let Some(ref raw_path) = model_path {
+            let trimmed = raw_path.trim();
+            if !trimmed.is_empty() {
+                crate::fs_scope::assert_path(
+                    std::path::Path::new(trimmed),
+                    crate::fs_scope::Access::Read,
+                )?;
+            }
         }
-    }
-    let offline_only = local_files_only.unwrap_or(true);
-    tokio::task::spawn_blocking(move || {
-        rerank_local_sync(
-            &query,
-            &candidates,
-            model_path.as_deref(),
-            timeout_ms,
-            offline_only,
-        )
+        let offline_only = local_files_only.unwrap_or(true);
+        tokio::task::spawn_blocking(move || {
+            rerank_local_sync(
+                &query,
+                &candidates,
+                model_path.as_deref(),
+                timeout_ms,
+                offline_only,
+            )
+        })
+        .await
+        .map_err(|e| format!("canon_rerank_local task join error: {e}"))
     })
     .await
-    .map_err(|e| format!("canon_rerank_local task join error: {e}"))
 }
 
 // ──────────────────────────────────────────────────────────────────────────
@@ -2204,5 +2254,34 @@ mod tests {
         })
         .expect("None model_path must succeed via spawn_blocking");
         assert_eq!(ok.ordered_ids, vec!["c1"]);
+    }
+
+    #[test]
+    fn all_canon_tauri_commands_wrap_run_guarded_async_and_app_lock() {
+        let src = include_str!("commands.rs");
+        let prod_section = src.split("\nmod tests {").next().unwrap_or(src);
+        let lines: Vec<&str> = prod_section.lines().collect();
+        let attr_indices: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, line)| (line.trim() == "#[tauri::command]").then_some(idx))
+            .collect();
+        assert_eq!(
+            attr_indices.len(),
+            12,
+            "expected 12 #[tauri::command] entries in canon/commands.rs"
+        );
+        for (pos, &start) in attr_indices.iter().enumerate() {
+            let end = attr_indices.get(pos + 1).copied().unwrap_or(lines.len());
+            let block = lines[start..end].join("\n");
+            assert!(
+                block.contains("crate::panic_guard::run_guarded_async"),
+                "missing run_guarded_async in block: {block}"
+            );
+            assert!(
+                block.contains("crate::app_lock::require_unlocked_async"),
+                "missing require_unlocked_async in block: {block}"
+            );
+        }
     }
 }

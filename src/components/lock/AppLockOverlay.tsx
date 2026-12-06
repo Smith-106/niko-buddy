@@ -15,7 +15,7 @@ import { formatOperationError } from "@/lib/format-operation-error";
 import { isTauri } from "@/lib/platform";
 import { safeStorageGet } from "@/lib/utils";
 
-const APP_LOCK_CONFIGURED_STORAGE_KEY = "qmai-app-lock-configured";
+export const APP_LOCK_CONFIGURED_STORAGE_KEY = "qmai-app-lock-configured";
 type OverlayState = LockState | "ipc_error" | null;
 
 function syncLockConfiguredMarker(state: LockState): void {
@@ -34,8 +34,94 @@ function syncLockConfiguredMarker(state: LockState): void {
 export interface AppLockOverlayProps {
   /** 已通过验证后的回调（宿主据此决定是否渲染主界面）。 */
   onUnlocked?: () => void;
+  /** 锁状态确认可放行时触发（not_configured 或 unlocked）；仅触发一次，用于延后宿主初始化。 */
+  onReady?: () => void;
   /** 测试/受控场景下直接给定初始状态；省略则启动时自查询。 */
   initialState?: LockState;
+}
+
+interface AppLockIpcErrorPaneProps {
+  errorLabel: string;
+  retryLabel: string;
+  retrying: boolean;
+  onRetry: () => void;
+}
+
+function AppLockIpcErrorPane({
+  errorLabel,
+  retryLabel,
+  retrying,
+  onRetry,
+}: AppLockIpcErrorPaneProps) {
+  return (
+    <>
+      <p role="alert" data-testid="app-lock-error" className="text-xs text-destructive">
+        {errorLabel}
+      </p>
+      <button
+        type="button"
+        data-testid="app-lock-retry"
+        className="w-full rounded border px-2 py-1 text-sm"
+        disabled={retrying}
+        onClick={onRetry}
+      >
+        {retryLabel}
+      </button>
+    </>
+  );
+}
+
+interface AppLockPassphraseFormProps {
+  passphrase: string;
+  placeholder: string;
+  error: string | null;
+  busy: boolean;
+  unlockLabel: string;
+  onPassphraseChange: (value: string) => void;
+  onSubmit: () => void;
+}
+
+function AppLockPassphraseForm({
+  passphrase,
+  placeholder,
+  error,
+  busy,
+  unlockLabel,
+  onPassphraseChange,
+  onSubmit,
+}: AppLockPassphraseFormProps) {
+  return (
+    <>
+      <input
+        type="password"
+        autoFocus
+        data-testid="app-lock-input"
+        className="w-full rounded border px-2 py-1 text-sm"
+        value={passphrase}
+        placeholder={placeholder}
+        onChange={(e) => onPassphraseChange(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && isPassphraseAcceptable(passphrase) && !busy) {
+            onSubmit();
+          }
+        }}
+      />
+      {error ? (
+        <p role="alert" data-testid="app-lock-error" className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : null}
+      <button
+        type="button"
+        data-testid="app-lock-unlock"
+        className="w-full rounded border px-2 py-1 text-sm"
+        disabled={busy || !isPassphraseAcceptable(passphrase)}
+        onClick={onSubmit}
+      >
+        {unlockLabel}
+      </button>
+    </>
+  );
 }
 
 /**
@@ -49,7 +135,7 @@ export interface AppLockOverlayProps {
  * 说明（诚实边界）：devtools 快捷键无法从前端 JS 彻底禁用，产品侧需要 WebView2
  * 层的快捷键策略配合；本组件只保证 UI 层无出口。
  */
-export function AppLockOverlay({ onUnlocked, initialState }: AppLockOverlayProps) {
+export function AppLockOverlay({ onUnlocked, onReady, initialState }: AppLockOverlayProps) {
   const { t } = useTranslation();
   const [state, setState] = useState<OverlayState>(initialState ?? null);
   const [passphrase, setPassphrase] = useState("");
@@ -58,6 +144,16 @@ export function AppLockOverlay({ onUnlocked, initialState }: AppLockOverlayProps
   const [retrying, setRetrying] = useState(false);
   const mountedRef = useRef(true);
   const probeSeqRef = useRef(0);
+  const onReadyRef = useRef(onReady);
+  onReadyRef.current = onReady;
+  const readyNotifiedRef = useRef(false);
+
+  useEffect(() => {
+    if ((state === "not_configured" || state === "unlocked") && !readyNotifiedRef.current) {
+      readyNotifiedRef.current = true;
+      onReadyRef.current?.();
+    }
+  }, [state]);
 
   const probeLockState = useCallback(() => {
     const seq = ++probeSeqRef.current;
@@ -147,51 +243,22 @@ export function AppLockOverlay({ onUnlocked, initialState }: AppLockOverlayProps
       <div className="w-80 space-y-3 rounded border p-4">
         <h2 className="text-base font-semibold">{t("lock.overlay.title")}</h2>
         {isIpcError ? (
-          <>
-            <p role="alert" data-testid="app-lock-error" className="text-xs text-destructive">
-              {t("lock.overlay.ipcError")}
-            </p>
-            <button
-              type="button"
-              data-testid="app-lock-retry"
-              className="w-full rounded border px-2 py-1 text-sm"
-              disabled={retrying}
-              onClick={probeLockState}
-            >
-              {t("lock.overlay.retry")}
-            </button>
-          </>
+          <AppLockIpcErrorPane
+            errorLabel={t("lock.overlay.ipcError")}
+            retryLabel={t("lock.overlay.retry")}
+            retrying={retrying}
+            onRetry={probeLockState}
+          />
         ) : (
-          <>
-            <input
-              type="password"
-              autoFocus
-              data-testid="app-lock-input"
-              className="w-full rounded border px-2 py-1 text-sm"
-              value={passphrase}
-              placeholder={t("lock.overlay.placeholder", { count: MIN_PASSPHRASE_LEN })}
-              onChange={(e) => setPassphrase(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && isPassphraseAcceptable(passphrase) && !busy) {
-                  void submit();
-                }
-              }}
-            />
-            {error ? (
-              <p role="alert" data-testid="app-lock-error" className="text-xs text-destructive">
-                {error}
-              </p>
-            ) : null}
-            <button
-              type="button"
-              data-testid="app-lock-unlock"
-              className="w-full rounded border px-2 py-1 text-sm"
-              disabled={busy || !isPassphraseAcceptable(passphrase)}
-              onClick={() => void submit()}
-            >
-              {t("lock.overlay.unlock")}
-            </button>
-          </>
+          <AppLockPassphraseForm
+            passphrase={passphrase}
+            placeholder={t("lock.overlay.placeholder", { count: MIN_PASSPHRASE_LEN })}
+            error={error}
+            busy={busy}
+            unlockLabel={t("lock.overlay.unlock")}
+            onPassphraseChange={setPassphrase}
+            onSubmit={() => void submit()}
+          />
         )}
       </div>
     </div>

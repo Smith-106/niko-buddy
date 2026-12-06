@@ -1145,6 +1145,7 @@ pub async fn antigravity_subagent_run(
     timeout_secs: Option<u64>,
     run_id: Option<String>,
 ) -> Result<AntigravitySubagentResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     if let Some(trimmed) = workspace_path
         .as_deref()
         .map(str::trim)
@@ -1189,6 +1190,7 @@ pub async fn antigravity_subagent_cancel(
     state: State<'_, AntigravitySubagentState>,
     run_id: String,
 ) -> Result<bool, String> {
+    crate::app_lock::require_unlocked_async().await?;
     do_antigravity_subagent_cancel(&state, &run_id).await
 }
 

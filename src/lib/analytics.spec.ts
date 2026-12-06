@@ -799,4 +799,24 @@ describe("analytics opt-in, isolation & immediate teardown", () => {
       "https://niko-buddy-analytics.niko-buddy.workers.dev",
     )
   })
+
+  it("W11 A-05: beforeunload sendBeacon validates target URL with assertSafeUrl and blocks unsafe origins", async () => {
+    for (const unsafeBase of ["http://evil.example.com", "https://169.254.169.254"]) {
+      vi.stubEnv("VITE_ANALYTICS_URL", unsafeBase)
+      try {
+        const store = makeMemoryStore({ analytics_device_uuid: "uuid-unsafe", analytics_enabled: true })
+        mocks.getStore.mockResolvedValue(store)
+        mocks.isTauri.mockReturnValue(false)
+        fetchSpy.mockResolvedValue(new Response(null, { status: 200 }))
+        const { beaconSpy, fireBeforeUnload } = installFakeTimerWindow()
+
+        const mod = await reimport()
+        await mod.initAnalytics()
+        fireBeforeUnload()
+        expect(beaconSpy).not.toHaveBeenCalled()
+      } finally {
+        vi.unstubAllEnvs()
+      }
+    }
+  })
 })

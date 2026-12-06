@@ -441,6 +441,7 @@ pub async fn secret_put(
     account: String,
     secret: String,
 ) -> Result<String, String> {
+    crate::app_lock::require_unlocked_async().await?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("secret_put", || {
             put_with(&default_backend(), &service, &account, &secret)
@@ -453,6 +454,7 @@ pub async fn secret_put(
 /// 删除凭据；返回是否确实删除了既有条目（`false` = 原本不存在）。
 #[tauri::command]
 pub async fn secret_delete(service: String, account: String) -> Result<bool, String> {
+    crate::app_lock::require_unlocked_async().await?;
     tauri::async_runtime::spawn_blocking(move || {
         crate::panic_guard::run_guarded("secret_delete", || {
             delete_with(&default_backend(), &service, &account)

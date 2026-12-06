@@ -14,6 +14,25 @@ use std::fmt::Write as _;
 #[cfg(test)]
 use std::sync::atomic::AtomicU32;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+#[cfg(not(test))]
+mod prod_cache {
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    pub const UNKNOWN: u8 = 0;
+    pub const NOT_CONFIGURED: u8 = 1;
+    pub const CONFIGURED: u8 = 2;
+
+    static STATE: AtomicU8 = AtomicU8::new(UNKNOWN);
+
+    pub fn get() -> u8 {
+        STATE.load(Ordering::Acquire)
+    }
+
+    pub fn set(value: u8) {
+        STATE.store(value, Ordering::Release);
+    }
+}
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -105,8 +124,48 @@ impl LockState {
     }
 }
 
+/// 敏感 WebView IPC 在应用锁定期间被拒绝时的统一错误提示。
+pub const APP_LOCK_LOCKED_ERR: &str = "[app_lock] app is locked; verify passphrase first";
+
 /// 本进程是否已验证通过。进程级：重启后回到 Locked（口令仍在）。
 static UNLOCKED: AtomicBool = AtomicBool::new(false);
+
+fn fast_unlocked_or_test_bypass() -> bool {
+    #[cfg(test)]
+    if !TEST_ENFORCE_LOCK_GATE.with(|flag| flag.get())
+        || !crate::credential_vault::has_test_backend()
+    {
+        return true;
+    }
+    UNLOCKED.load(Ordering::SeqCst)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static TEST_ENFORCE_LOCK_GATE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// 仅测试可用：开启当前线程的应用锁门禁校验，离开作用域自动恢复关闭，
+/// 防止并行执行的无关单元测试受到全局测试后端状态影响。
+#[cfg(test)]
+pub(crate) struct TestLockGateGuard {
+    prev: bool,
+}
+
+#[cfg(test)]
+impl TestLockGateGuard {
+    pub(crate) fn enable() -> Self {
+        let prev = TEST_ENFORCE_LOCK_GATE.with(|flag| flag.replace(true));
+        Self { prev }
+    }
+}
+
+#[cfg(test)]
+impl Drop for TestLockGateGuard {
+    fn drop(&mut self) {
+        TEST_ENFORCE_LOCK_GATE.with(|flag| flag.set(self.prev));
+    }
+}
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 struct PersistedRateLimit {
@@ -497,6 +556,8 @@ pub fn app_lock_set_passphrase(
     vault_put_secret(APP_LOCK_KEY.to_string(), verifier)?;
     reset_verify_rate_limit();
     UNLOCKED.store(true, Ordering::SeqCst);
+    #[cfg(not(test))]
+    prod_cache::set(prod_cache::CONFIGURED);
     Ok(LockState::Unlocked)
 }
 
@@ -522,8 +583,14 @@ pub fn app_lock_verify(passphrase: String) -> Result<bool, String> {
 
 pub fn app_lock_state() -> LockState {
     match stored_verifier() {
-        Ok(None) => LockState::NotConfigured,
+        Ok(None) => {
+            #[cfg(not(test))]
+            prod_cache::set(prod_cache::NOT_CONFIGURED);
+            LockState::NotConfigured
+        }
         Ok(Some(_)) => {
+            #[cfg(not(test))]
+            prod_cache::set(prod_cache::CONFIGURED);
             if UNLOCKED.load(Ordering::SeqCst) {
                 LockState::Unlocked
             } else {
@@ -531,8 +598,57 @@ pub fn app_lock_state() -> LockState {
             }
         }
         // 凭据库不可用时保守为 Locked：宁可要求验证，也不静默放行。
-        Err(_) => LockState::Locked,
+        Err(_) => {
+            #[cfg(not(test))]
+            prod_cache::set(prod_cache::UNKNOWN);
+            LockState::Locked
+        }
     }
+}
+
+/// 敏感 IPC 同步门禁：`NotConfigured` / `Unlocked` 放行，`Locked` 拒绝。
+pub fn require_unlocked() -> Result<(), String> {
+    if fast_unlocked_or_test_bypass() {
+        return Ok(());
+    }
+    #[cfg(not(test))]
+    match prod_cache::get() {
+        prod_cache::NOT_CONFIGURED => return Ok(()),
+        prod_cache::CONFIGURED => return Err(APP_LOCK_LOCKED_ERR.to_string()),
+        _ => {}
+    }
+    match app_lock_state() {
+        LockState::NotConfigured | LockState::Unlocked => Ok(()),
+        LockState::Locked => Err(APP_LOCK_LOCKED_ERR.to_string()),
+    }
+}
+
+/// 敏感 IPC 异步门禁：快速路径无阻塞；仅首次未知态将凭据库探测转入阻塞线程池。
+pub async fn require_unlocked_async() -> Result<(), String> {
+    if fast_unlocked_or_test_bypass() {
+        return Ok(());
+    }
+    #[cfg(test)]
+    {
+        require_unlocked()
+    }
+    #[cfg(not(test))]
+    {
+        match prod_cache::get() {
+            prod_cache::NOT_CONFIGURED => return Ok(()),
+            prod_cache::CONFIGURED => return Err(APP_LOCK_LOCKED_ERR.to_string()),
+            _ => {}
+        }
+        tauri::async_runtime::spawn_blocking(require_unlocked)
+            .await
+            .map_err(|e| format!("[app_lock] state check blocking task join error: {e}"))?
+    }
+}
+
+/// 仅测试可用：直接设置进程级解锁标记，供关联模块单元测试模拟解锁前后态。
+#[cfg(test)]
+pub fn __set_unlocked_for_test(unlocked: bool) {
+    UNLOCKED.store(unlocked, Ordering::SeqCst);
 }
 
 // ── Tauri 命令 ──────────────────────────────────────────────────────────────
@@ -611,6 +727,7 @@ mod applock {
     }
 
     struct Guard {
+        _lock_gate: TestLockGateGuard,
         _lock: tokio::sync::MutexGuard<'static, ()>,
     }
 
@@ -625,11 +742,15 @@ mod applock {
 
         fn with_iterations(iterations: u32) -> Guard {
             let lock = crate::credential_vault::vault_test_serial();
+            let lock_gate = TestLockGateGuard::enable();
             __set_test_backend(Some(Arc::new(MemoryVault::default())));
             TEST_PBKDF2_ITERATIONS.store(iterations, Ordering::SeqCst);
             UNLOCKED.store(false, Ordering::SeqCst);
             __reset_rate_limit_for_test();
-            Guard { _lock: lock }
+            Guard {
+                _lock_gate: lock_gate,
+                _lock: lock,
+            }
         }
     }
 
@@ -924,5 +1045,50 @@ mod applock {
             vault_get_secret(APP_LOCK_RATE_LIMIT_KEY.to_string()).unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn require_unlocked_allows_not_configured_and_unlocked_but_blocks_locked() {
+        let _guard = Guard::new();
+        assert_eq!(app_lock_state(), LockState::NotConfigured);
+        assert!(require_unlocked().is_ok());
+
+        app_lock_set_passphrase("correct-horse".into(), None).unwrap();
+        assert!(require_unlocked().is_ok());
+
+        UNLOCKED.store(false, Ordering::SeqCst);
+        let err = require_unlocked().unwrap_err();
+        assert!(err.contains("app is locked"), "{err}");
+
+        assert!(app_lock_verify("correct-horse".into()).unwrap());
+        assert!(require_unlocked().is_ok());
+    }
+
+    #[tokio::test]
+    async fn require_unlocked_async_enforces_lock_state_across_transitions() {
+        let lock = crate::credential_vault::vault_test_serial_async().await;
+        let _lock_gate = TestLockGateGuard::enable();
+        __set_test_backend(Some(Arc::new(MemoryVault::default())));
+        TEST_PBKDF2_ITERATIONS.store(1_000, Ordering::SeqCst);
+        UNLOCKED.store(false, Ordering::SeqCst);
+        __reset_rate_limit_for_test();
+
+        assert!(require_unlocked_async().await.is_ok());
+
+        app_lock_set_passphrase("correct-horse".into(), None).unwrap();
+        assert!(require_unlocked_async().await.is_ok());
+
+        UNLOCKED.store(false, Ordering::SeqCst);
+        let err = require_unlocked_async().await.unwrap_err();
+        assert!(err.contains("app is locked"), "{err}");
+
+        assert!(app_lock_verify("correct-horse".into()).unwrap());
+        assert!(require_unlocked_async().await.is_ok());
+
+        TEST_PBKDF2_ITERATIONS.store(PBKDF2_ITERATIONS, Ordering::SeqCst);
+        __reset_rate_limit_for_test();
+        __set_test_backend(None);
+        UNLOCKED.store(false, Ordering::SeqCst);
+        drop(lock);
     }
 }

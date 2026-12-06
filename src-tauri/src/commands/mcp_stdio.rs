@@ -531,6 +531,7 @@ pub async fn mcp_stdio_register(
     app: tauri::AppHandle,
     options: McpStdioSpawnOptions,
 ) -> Result<McpStdioRegisteredEntry, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let registry_path = mcp_stdio_registry_path(&app)?;
     register_mcp_stdio_with_confirm(&registry_path, options, |prepared| {
         let message = format_register_dialog_message(prepared);
@@ -558,6 +559,7 @@ pub async fn mcp_stdio_unregister(
     tuple_sha256: Option<String>,
     options: Option<McpStdioSpawnOptions>,
 ) -> Result<bool, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let registry_path = mcp_stdio_registry_path(&app)?;
     unregister_mcp_stdio_in_registry(&registry_path, tuple_sha256, options)
 }
@@ -566,6 +568,7 @@ pub async fn mcp_stdio_unregister(
 pub async fn mcp_stdio_list_registered(
     app: tauri::AppHandle,
 ) -> Result<Vec<McpStdioRegisteredEntry>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let registry_path = mcp_stdio_registry_path(&app)?;
     list_registered_mcp_stdio(&registry_path)
 }
@@ -576,6 +579,7 @@ pub async fn mcp_stdio_spawn(
     state: State<'_, McpStdioState>,
     options: McpStdioSpawnOptions,
 ) -> Result<u32, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let registry_path = mcp_stdio_registry_path(&app)?;
     spawn_mcp_stdio_process_with_registry(&state, &registry_path, options).await
 }
@@ -586,6 +590,7 @@ pub async fn mcp_stdio_write(
     pid: u32,
     data: String,
 ) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
     write_mcp_stdio_payload(&state, pid, &data).await
 }
 
@@ -595,6 +600,7 @@ pub async fn mcp_stdio_read(
     pid: u32,
     timeout_ms: Option<u64>,
 ) -> Result<Option<String>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let timeout = Duration::from_millis(clamp_mcp_read_timeout_ms(timeout_ms));
     let handle = {
         let children = state.children.lock().await;
@@ -656,6 +662,7 @@ impl McpStdioState {
 
 #[tauri::command]
 pub async fn mcp_stdio_kill(state: State<'_, McpStdioState>, pid: u32) -> Result<(), String> {
+    crate::app_lock::require_unlocked_async().await?;
     let handle = {
         let mut children = state.children.lock().await;
         children.remove(&pid)

@@ -963,6 +963,7 @@ pub async fn export_backup(
     app: tauri::AppHandle,
     params: ExportParams,
 ) -> Result<ExportResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(
         std::path::Path::new(&params.save_path),
         crate::fs_scope::Access::Write,
@@ -1031,6 +1032,7 @@ pub async fn import_backup(
     app: tauri::AppHandle,
     params: ImportParams,
 ) -> Result<ImportResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::fs_scope::assert_path(
         std::path::Path::new(&params.zip_path),
         crate::fs_scope::Access::Read,

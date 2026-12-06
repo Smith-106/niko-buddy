@@ -203,12 +203,18 @@ export async function initAnalytics(): Promise<void> {
           window.clearInterval(heartbeatTimer)
           heartbeatTimer = null
         }
-        // 使用 sendBeacon 确保关闭时请求能发出
+        // 使用 sendBeacon 确保关闭时请求能发出，发送前强制过 SSRF URL 校验
         const blob = new Blob(
           [JSON.stringify({ uuid: cachedUUID })],
           { type: "application/json" },
         )
-        navigator.sendBeacon(`${ANALYTICS_URL}/close`, blob)
+        const closeUrl = `${ANALYTICS_URL}/close`
+        try {
+          assertSafeUrl(closeUrl)
+          navigator.sendBeacon(closeUrl, blob)
+        } catch {
+          // 拦截不安全遥测地址，静默忽略以免阻塞卸载
+        }
       }
       window.addEventListener("beforeunload", beforeUnloadHandler)
     }

@@ -659,6 +659,7 @@ fn wiki_fts_stats_sync(project_path: &str) -> Result<WikiFtsStats, String> {
 
 #[tauri::command]
 pub async fn wiki_fts_rebuild(project_path: String) -> Result<WikiFtsRebuildResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     tauri::async_runtime::spawn_blocking(move || wiki_fts_rebuild_sync(&project_path))
         .await
         .map_err(|e| format!("wiki-fts 后台任务异常: {e}"))?
@@ -669,6 +670,7 @@ pub async fn wiki_fts_upsert(
     project_path: String,
     file_path: String,
 ) -> Result<WikiFtsUpsertResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     tauri::async_runtime::spawn_blocking(move || wiki_fts_upsert_sync(&project_path, &file_path))
         .await
         .map_err(|e| format!("wiki-fts 后台任务异常: {e}"))?
@@ -679,6 +681,7 @@ pub async fn wiki_fts_delete(
     project_path: String,
     file_path: String,
 ) -> Result<WikiFtsDeleteResult, String> {
+    crate::app_lock::require_unlocked_async().await?;
     tauri::async_runtime::spawn_blocking(move || wiki_fts_delete_sync(&project_path, &file_path))
         .await
         .map_err(|e| format!("wiki-fts 后台任务异常: {e}"))?
@@ -690,6 +693,7 @@ pub async fn wiki_fts_search(
     query: String,
     limit: Option<usize>,
 ) -> Result<Vec<WikiFtsHit>, String> {
+    crate::app_lock::require_unlocked_async().await?;
     tauri::async_runtime::spawn_blocking(move || wiki_fts_search_sync(&project_path, &query, limit))
         .await
         .map_err(|e| format!("wiki-fts 后台任务异常: {e}"))?
@@ -697,6 +701,7 @@ pub async fn wiki_fts_search(
 
 #[tauri::command]
 pub async fn wiki_fts_stats(project_path: String) -> Result<WikiFtsStats, String> {
+    crate::app_lock::require_unlocked_async().await?;
     tauri::async_runtime::spawn_blocking(move || wiki_fts_stats_sync(&project_path))
         .await
         .map_err(|e| format!("wiki-fts 后台任务异常: {e}"))?

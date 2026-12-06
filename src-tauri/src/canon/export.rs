@@ -925,6 +925,7 @@ pub(crate) async fn canon_restore_with_state(
         Some(lock) => Some(lock.lock().await),
         None => None,
     };
+    crate::commands::vectorstore_ann::invalidate_db_conn(&project_path).await;
     let app_owned = app.cloned();
     let result = match tauri::async_runtime::spawn_blocking(move || {
         run_guarded("canon_restore_project", || {
@@ -947,13 +948,14 @@ pub(crate) async fn canon_restore_with_state(
         Err(e) => Err(format!("export task join error: {e}")),
     };
     // M2-04：凡恢复触碰过 canon-lancedb 或返回失败（含 Err / success=false），
-    // 均在释放 write_lock 前无条件失效缓存，防止残留旧 revision。
-    if let Some(st) = state {
-        let should_invalidate = match &result {
-            Ok(res) => res.restored_canon_lancedb || !res.success,
-            Err(_) => true,
-        };
-        if should_invalidate {
+    // 均在释放 write_lock 前无条件失效缓存，防止残留旧 revision 与旧 store 句柄。
+    let should_invalidate = match &result {
+        Ok(res) => res.restored_canon_lancedb || !res.success,
+        Err(_) => true,
+    };
+    if should_invalidate {
+        crate::canon::store::invalidate_canon_store_cache(&project_path);
+        if let Some(st) = state {
             st.invalidate_project(&project_path);
         }
     }

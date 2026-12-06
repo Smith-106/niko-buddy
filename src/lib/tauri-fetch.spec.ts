@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import {
   assertSafeUrl,
+  getGuardedBrowserFetch,
   getHttpFetch,
   isFetchNetworkError,
   isPrivateOrReservedHostname,
@@ -51,8 +52,8 @@ describe("getHttpFetch (node runtime)", () => {
     const httpFetch = await mod.getHttpFetch()
 
     await expect(httpFetch("https://example.com")).resolves.toBeInstanceOf(Response)
-    // withUrlGuard always forwards (input, init); init is undefined when omitted.
-    expect(nativeFetchStub).toHaveBeenCalledWith("https://example.com", undefined)
+    // Browser fetch wrapper forces redirect: "manual" so 3xx cannot cross SSRF boundaries.
+    expect(nativeFetchStub).toHaveBeenCalledWith("https://example.com", { redirect: "manual" })
   })
 
   it("wraps platform fetch and passes safe HTTPS requests through with init", async () => {
@@ -63,7 +64,11 @@ describe("getHttpFetch (node runtime)", () => {
     const res = await httpFetch("https://api.example.com/v1/chat", { method: "POST", body: "{}" })
 
     expect(res).toBeInstanceOf(Response)
-    expect(fetchStub).toHaveBeenCalledWith("https://api.example.com/v1/chat", { method: "POST", body: "{}" })
+    expect(fetchStub).toHaveBeenCalledWith("https://api.example.com/v1/chat", {
+      method: "POST",
+      body: "{}",
+      redirect: "manual",
+    })
   })
 
   it("accepts URL and Request inputs in addition to plain strings", async () => {
@@ -273,7 +278,7 @@ describe("getHttpFetch (Tauri bridge present)", () => {
       const res = await httpFetch("https://api.example.com/x")
 
       expect(res).toBeInstanceOf(Response)
-      expect(fetchStub).toHaveBeenCalledWith("https://api.example.com/x", undefined)
+      expect(fetchStub).toHaveBeenCalledWith("https://api.example.com/x", { redirect: "manual" })
     } finally {
       vi.doMock("@tauri-apps/plugin-http", () => ({
         fetch: pluginFetchMock,
@@ -489,8 +494,12 @@ describe("manual 3xx redirect SSRF guard", () => {
     const r307 = await httpFetch307("https://api.example.com/chat", callerInit)
     expect(await r307.text()).toBe("final")
     expect(fetch307).toHaveBeenCalledTimes(3)
-    expect(fetch307.mock.calls[1]?.[1]).toEqual({ method: "POST", body: '{"prompt":"hi"}' })
-    expect(fetch307.mock.calls[2]?.[1]).toEqual({ method: "GET" })
+    expect(fetch307.mock.calls[1]?.[1]).toEqual({
+      method: "POST",
+      body: '{"prompt":"hi"}',
+      redirect: "manual",
+    })
+    expect(fetch307.mock.calls[2]?.[1]).toEqual({ method: "GET", redirect: "manual" })
 
     // 3. Request input over 308 preserves Request method, and 302 GET without init stays undefined
     const fetchReq = vi
@@ -513,9 +522,9 @@ describe("manual 3xx redirect SSRF guard", () => {
     const httpFetchReq = await getHttpFetch()
     const resReq = await httpFetchReq(new Request("https://api.example.com/a", { method: "DELETE" }))
     expect(resReq.status).toBe(302)
-    expect(fetchReq.mock.calls[1]?.[1]).toEqual({ method: "DELETE" })
+    expect(fetchReq.mock.calls[1]?.[1]).toEqual({ method: "DELETE", redirect: "manual" })
 
-    // 4. Plain GET 302 without init preserves undefined init; URL + 303 without init + headerless 302 covered
+    // 4. Plain GET 302 with manual redirect override
     const fetchPlainGet = vi
       .fn<typeof globalThis.fetch>()
       .mockResolvedValueOnce(new Response(null, { status: 302, headers: { location: "/next" } }))
@@ -526,8 +535,8 @@ describe("manual 3xx redirect SSRF guard", () => {
     const httpPlainGet = await getHttpFetch()
     const plainRes = await httpPlainGet(new URL("https://api.example.com/start"))
     expect(plainRes.status).toBe(302)
-    expect(fetchPlainGet.mock.calls[1]?.[1]).toBeUndefined()
-    expect(fetchPlainGet.mock.calls[2]?.[1]).toEqual({ method: "GET" })
+    expect(fetchPlainGet.mock.calls[1]?.[1]).toEqual({ redirect: "manual" })
+    expect(fetchPlainGet.mock.calls[2]?.[1]).toEqual({ method: "GET", redirect: "manual" })
 
     // 5. Tauri plugin path passes maxRedirections: 0 on every hop without mutating callerInit
     vi.unstubAllGlobals()
@@ -556,5 +565,21 @@ describe("manual 3xx redirect SSRF guard", () => {
       method: "GET",
       maxRedirections: 0,
     })
+  })
+
+  it("W11 A-05: 浏览器 fetch 强制覆盖 redirect:'manual' 并 fail-closed 拦截 opaqueredirect", async () => {
+    const fetchOpaque = vi.fn(async () => ({ type: "opaqueredirect", status: 0 }) as Response)
+    vi.stubGlobal("fetch", fetchOpaque)
+    resetHttpFetchForTests()
+
+    const guarded = getGuardedBrowserFetch()
+    expect(guarded).toBeDefined()
+    await expect(guarded!("https://api.example.com/start", { redirect: "follow" })).rejects.toThrow(
+      /\[SEC-02\] Blocked opaque redirect/,
+    )
+    expect(fetchOpaque).toHaveBeenCalledWith("https://api.example.com/start", { redirect: "manual" })
+
+    vi.stubGlobal("fetch", undefined)
+    expect(getGuardedBrowserFetch()).toBeUndefined()
   })
 })

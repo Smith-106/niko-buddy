@@ -97,8 +97,12 @@ pub async fn antigravity_acp_status(
     state: State<'_, AntigravityAcpState>,
     mcp_handle: State<'_, McpServerHandle>,
 ) -> Result<AcpStatusSnapshot, String> {
-    let current_binding = mcp_handle.running_binding_fingerprint().await;
-    Ok(status_snapshot_from_state(&state, current_binding.as_ref()).await)
+    crate::panic_guard::run_guarded_async("antigravity_acp_status", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let current_binding = mcp_handle.running_binding_fingerprint().await;
+        Ok(status_snapshot_from_state(&state, current_binding.as_ref()).await)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -109,7 +113,9 @@ pub async fn antigravity_acp_connect(
     enable_http_mcp: Option<bool>,
     slot: Option<String>,
 ) -> Result<AcpStatusSnapshot, String> {
-    let target_slot = resolve_acp_slot(slot.as_deref(), AcpRoleSlot::Writer)?;
+    crate::panic_guard::run_guarded_async("antigravity_acp_connect", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let target_slot = resolve_acp_slot(slot.as_deref(), AcpRoleSlot::Writer)?;
     let http_mcp = enable_http_mcp.unwrap_or(false);
     if let Some(trimmed_cwd) = cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         crate::fs_scope::assert_path(Path::new(trimmed_cwd), crate::fs_scope::Access::Read)?;
@@ -129,7 +135,9 @@ pub async fn antigravity_acp_connect(
             http_mcp_enabled: http_mcp,
         }));
 
-    Ok(status_snapshot_from_state(&state, None).await)
+        Ok(status_snapshot_from_state(&state, None).await)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -138,13 +146,17 @@ pub async fn antigravity_acp_disconnect(
     state: State<'_, AntigravityAcpState>,
     slot: Option<String>,
 ) -> Result<(), String> {
-    let target_slot = match slot.as_deref() {
-        Some(raw) => Some(resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?),
-        None => None,
-    };
-    let target = AcpEventTarget::App(app);
-    disconnect_inner(&state, target_slot, Some(&target)).await;
-    Ok(())
+    crate::panic_guard::run_guarded_async("antigravity_acp_disconnect", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let target_slot = match slot.as_deref() {
+            Some(raw) => Some(resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?),
+            None => None,
+        };
+        let target = AcpEventTarget::App(app);
+        disconnect_inner(&state, target_slot, Some(&target)).await;
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -153,7 +165,9 @@ pub async fn antigravity_acp_authenticate(
     method_id: String,
     slot: Option<String>,
 ) -> Result<Value, String> {
-    let trimmed = method_id.trim().to_string();
+    crate::panic_guard::run_guarded_async("antigravity_acp_authenticate", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let trimmed = method_id.trim().to_string();
     if trimmed.is_empty() {
         return Err("Authentication methodId cannot be empty".to_string());
     }
@@ -205,6 +219,8 @@ pub async fn antigravity_acp_authenticate(
             &append_stderr_tail(e.into_string(), &stderr_ring).await,
         )),
     }
+    })
+    .await
 }
 
 #[tauri::command]
@@ -217,7 +233,9 @@ pub async fn antigravity_acp_new_session(
     mcp_profile: Option<String>,
     slot: Option<String>,
 ) -> Result<AcpSessionResult, String> {
-    // Validate explicit slot & profile strictly BEFORE spawning processes, locking connection, or issuing RPC.
+    crate::panic_guard::run_guarded_async("antigravity_acp_new_session", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        // Validate explicit slot & profile strictly BEFORE spawning processes, locking connection, or issuing RPC.
     let target_slot =
         resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
     let resolved_profile = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
@@ -244,6 +262,8 @@ pub async fn antigravity_acp_new_session(
         parent_code_repo_warning,
     )
     .await
+    })
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -258,7 +278,9 @@ pub async fn antigravity_acp_load_session(
     mcp_profile: Option<String>,
     slot: Option<String>,
 ) -> Result<AcpSessionResult, String> {
-    let target_slot =
+    crate::panic_guard::run_guarded_async("antigravity_acp_load_session", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let target_slot =
         resolve_explicit_writer_slot(slot.as_deref())?.unwrap_or_else(|| state.active_slot());
     let _ = resolve_slot_mcp_profile(target_slot, mcp_profile.as_deref())?;
     let trimmed_sid = session_id.trim().to_string();
@@ -282,6 +304,8 @@ pub async fn antigravity_acp_load_session(
         mcp_profile,
     )
     .await
+    })
+    .await
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -296,7 +320,9 @@ pub async fn antigravity_acp_prompt(
     context_text: Option<String>,
     slot: Option<String>,
 ) -> Result<AcpPromptResult, String> {
-    if let Some(raw) = slot.as_deref() {
+    crate::panic_guard::run_guarded_async("antigravity_acp_prompt", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        if let Some(raw) = slot.as_deref() {
         let _ = resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?;
     }
     let (sid, prompt_text) = validate_prompt_inputs(&session_id, &text, context_text.as_deref())?;
@@ -314,6 +340,8 @@ pub async fn antigravity_acp_prompt(
         context_text,
     )
     .await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -323,7 +351,9 @@ pub async fn antigravity_acp_cancel(
     session_id: String,
     slot: Option<String>,
 ) -> Result<(), String> {
-    let explicit_slot = resolve_explicit_writer_slot(slot.as_deref())?;
+    crate::panic_guard::run_guarded_async("antigravity_acp_cancel", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let explicit_slot = resolve_explicit_writer_slot(slot.as_deref())?;
     let sid = session_id.trim().to_string();
     if sid.is_empty() {
         return Ok(());
@@ -403,6 +433,8 @@ pub async fn antigravity_acp_cancel(
         "params": { "sessionId": sid },
     });
     write_jsonrpc_line(&stdin, &notification).await
+    })
+    .await
 }
 
 #[tauri::command]
@@ -413,7 +445,9 @@ pub async fn antigravity_acp_set_config_option(
     value: String,
     slot: Option<String>,
 ) -> Result<Value, String> {
-    if let Some(raw) = slot.as_deref() {
+    crate::panic_guard::run_guarded_async("antigravity_acp_set_config_option", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        if let Some(raw) = slot.as_deref() {
         let _ = resolve_acp_slot(Some(raw), AcpRoleSlot::Writer)?;
     }
     let trimmed_sid = session_id.trim().to_string();
@@ -461,6 +495,8 @@ pub async fn antigravity_acp_set_config_option(
     }
 
     Ok(res)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -470,7 +506,9 @@ pub async fn antigravity_acp_respond_permission(
     request_id: String,
     option_id: Option<String>,
 ) -> Result<(), String> {
-    let req_key = request_id.trim().to_string();
+    crate::panic_guard::run_guarded_async("antigravity_acp_respond_permission", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let req_key = request_id.trim().to_string();
 
     let mut any_connected = false;
     let mut matched = None;
@@ -543,6 +581,8 @@ pub async fn antigravity_acp_respond_permission(
         ),
     );
     Ok(())
+    })
+    .await
 }
 
 #[tauri::command]
@@ -551,13 +591,17 @@ pub async fn antigravity_acp_switch_slot(
     mcp_handle: State<'_, McpServerHandle>,
     slot: String,
 ) -> Result<AcpStatusSnapshot, String> {
-    let target_slot = resolve_acp_slot(Some(slot.as_str()), AcpRoleSlot::Writer)?;
-    if !any_slot_connected(&state).await && state.pool.logical_connect_config().is_none() {
-        return Err("Antigravity ACP is not connected".to_string());
-    }
-    state.set_active_slot(target_slot);
-    let current_binding = mcp_handle.running_binding_fingerprint().await;
-    Ok(status_snapshot_from_state(&state, current_binding.as_ref()).await)
+    crate::panic_guard::run_guarded_async("antigravity_acp_switch_slot", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let target_slot = resolve_acp_slot(Some(slot.as_str()), AcpRoleSlot::Writer)?;
+        if !any_slot_connected(&state).await && state.pool.logical_connect_config().is_none() {
+            return Err("Antigravity ACP is not connected".to_string());
+        }
+        state.set_active_slot(target_slot);
+        let current_binding = mcp_handle.running_binding_fingerprint().await;
+        Ok(status_snapshot_from_state(&state, current_binding.as_ref()).await)
+    })
+    .await
 }
 
 #[cfg(test)]
@@ -3974,5 +4018,34 @@ mod tests {
         state.stop_sync();
         task_w.abort();
         responder.abort();
+    }
+
+    #[test]
+    fn all_acp_tauri_commands_wrap_run_guarded_async_and_app_lock() {
+        let src = include_str!("antigravity_acp.rs");
+        let prod_section = src.split("\nmod tests {").next().unwrap_or(src);
+        let lines: Vec<&str> = prod_section.lines().collect();
+        let attr_indices: Vec<usize> = lines
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, line)| (line.trim() == "#[tauri::command]").then_some(idx))
+            .collect();
+        assert_eq!(
+            attr_indices.len(),
+            11,
+            "expected 11 #[tauri::command] entries in antigravity_acp.rs"
+        );
+        for (pos, &start) in attr_indices.iter().enumerate() {
+            let end = attr_indices.get(pos + 1).copied().unwrap_or(lines.len());
+            let block = lines[start..end].join("\n");
+            assert!(
+                block.contains("crate::panic_guard::run_guarded_async"),
+                "missing run_guarded_async in ACP block: {block}"
+            );
+            assert!(
+                block.contains("crate::app_lock::require_unlocked_async"),
+                "missing require_unlocked_async in ACP block: {block}"
+            );
+        }
     }
 }

@@ -273,4 +273,29 @@ describe("AppLockOverlay — 提交流程", () => {
     const prevented = !overlay.dispatchEvent(ev);
     expect(prevented).toBe(true);
   });
+
+  it("W11 A-04: onReady 仅在 not_configured 或 unlocked 时幂等触发一次，locked/ipc_error 不触发", async () => {
+    const onReadyA = vi.fn();
+    render(<AppLockOverlay initialState="not_configured" onReady={onReadyA} />);
+    await waitFor(() => {
+      expect(onReadyA).toHaveBeenCalledTimes(1);
+    });
+
+    const onReadyB = vi.fn();
+    mocks.isTauri.mockReturnValue(true);
+    mocks.lockState.mockRejectedValueOnce(new Error("ipc down"));
+    render(<AppLockOverlay onReady={onReadyB} />);
+    await screen.findByTestId("app-lock-retry");
+    expect(onReadyB).not.toHaveBeenCalled();
+
+    const onReadyC = vi.fn();
+    mocks.verifyPassphrase.mockResolvedValueOnce(true);
+    render(<AppLockOverlay initialState="locked" onReady={onReadyC} />);
+    expect(onReadyC).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByTestId("app-lock-input"), { target: { value: "passok12" } });
+    fireEvent.click(screen.getByTestId("app-lock-unlock"));
+    await waitFor(() => {
+      expect(onReadyC).toHaveBeenCalledTimes(1);
+    });
+  });
 });

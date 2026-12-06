@@ -76,6 +76,7 @@ pub async fn get_or_connect_db(project_path: &str) -> Result<Connection, String>
 pub(crate) async fn invalidate_db_conn(project_path: &str) {
     let uri = normalized_db_path(project_path);
     DB_CONN_CACHE.write().await.remove(&uri);
+    crate::canon::store::invalidate_canon_store_cache(project_path);
 }
 
 /// L2-normalize an embedding slice; zero-norm vectors pass through unchanged.

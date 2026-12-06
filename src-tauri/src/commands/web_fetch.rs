@@ -327,12 +327,16 @@ pub async fn safe_fetch_web_page(
     url: String,
     max_redirects: Option<usize>,
 ) -> Result<SafeWebPageResponse, String> {
-    let hops = max_redirects.unwrap_or(DEFAULT_MAX_REDIRECTS);
-    fetch_public_web_page_with_resolver(&url, hops, |domain, port| async move {
-        tokio::net::lookup_host((domain.as_str(), port))
-            .await
-            .map(|iter| iter.collect::<Vec<_>>())
-            .map_err(|e| format!("DNS 解析失败 ({domain}): {e}"))
+    crate::panic_guard::run_guarded_async("safe_fetch_web_page", async move {
+        crate::app_lock::require_unlocked_async().await?;
+        let hops = max_redirects.unwrap_or(DEFAULT_MAX_REDIRECTS);
+        fetch_public_web_page_with_resolver(&url, hops, |domain, port| async move {
+            tokio::net::lookup_host((domain.as_str(), port))
+                .await
+                .map(|iter| iter.collect::<Vec<_>>())
+                .map_err(|e| format!("DNS 解析失败 ({domain}): {e}"))
+        })
+        .await
     })
     .await
 }

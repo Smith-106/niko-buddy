@@ -593,6 +593,7 @@ pub async fn sync_scheduler_start(
 pub async fn sync_scheduler_stop(
     state: State<'_, SyncSchedulerState>,
 ) -> Result<SyncSchedulerStatus, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let mut inner = state.lock();
     inner.generation += 1;
     inner.running = false;
@@ -606,6 +607,7 @@ pub async fn sync_scheduler_stop(
 pub async fn sync_scheduler_status(
     state: State<'_, SyncSchedulerState>,
 ) -> Result<SyncSchedulerStatus, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let inner = state.lock();
     let enabled = sync_enabled_of(inner.project_path.as_deref());
     Ok(status_of(&inner, enabled))

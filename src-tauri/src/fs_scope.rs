@@ -499,6 +499,7 @@ pub(crate) fn init_app_dirs(dirs: AppDirs) {
 /// 按当前运行时作用域状态校验路径访问权限。
 #[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn assert_path(path: &Path, access: Access) -> Result<(), String> {
+    crate::app_lock::require_unlocked()?;
     let cfg = effective_scope_config();
     check(path, access, &cfg)
 }
@@ -1561,6 +1562,88 @@ mod tests {
             };
             assert_denied(assert_safe_workspace_root_candidate(&sys_root));
             assert!(assert_safe_workspace_root_candidate(&proj).is_ok());
+        });
+    }
+
+    #[derive(Default)]
+    struct ScopeVaultBackend {
+        entries: std::sync::Mutex<Vec<(String, String)>>,
+    }
+
+    impl crate::credential_vault::VaultBackend for ScopeVaultBackend {
+        fn set(&self, _service: &str, account: &str, secret: &str) -> Result<(), String> {
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            guard.retain(|(a, _)| a != account);
+            guard.push((account.to_string(), secret.to_string()));
+            Ok(())
+        }
+
+        fn get(&self, _service: &str, account: &str) -> Result<Option<String>, String> {
+            let guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            Ok(guard
+                .iter()
+                .find(|(a, _)| a == account)
+                .map(|(_, s)| s.clone()))
+        }
+
+        fn delete(&self, _service: &str, account: &str) -> Result<bool, String> {
+            let mut guard = self.entries.lock().unwrap_or_else(|e| e.into_inner());
+            let before = guard.len();
+            guard.retain(|(a, _)| a != account);
+            Ok(before != guard.len())
+        }
+    }
+
+    struct LockTestCleanup<'a> {
+        _lock_gate: crate::app_lock::TestLockGateGuard,
+        _lock: tokio::sync::MutexGuard<'a, ()>,
+    }
+
+    impl Drop for LockTestCleanup<'_> {
+        fn drop(&mut self) {
+            crate::app_lock::__set_unlocked_for_test(false);
+            crate::credential_vault::__set_test_backend(None);
+        }
+    }
+
+    #[test]
+    fn assert_path_blocks_when_app_locked_and_allows_after_unlock() {
+        let tmp = TempDir::new("app-lock-scope");
+        let proj = tmp.path().join("NovelProj");
+        fs::create_dir_all(proj.join("chapters")).unwrap();
+        let chapter = proj.join("chapters").join("ch1.md");
+        fs::write(&chapter, "content").unwrap();
+
+        let _lock_guard = LockTestCleanup {
+            _lock_gate: crate::app_lock::TestLockGateGuard::enable(),
+            _lock: crate::credential_vault::vault_test_serial(),
+        };
+        crate::app_lock::__set_unlocked_for_test(false);
+        crate::credential_vault::__set_test_backend(Some(std::sync::Arc::new(
+            ScopeVaultBackend::default(),
+        )));
+
+        let override_dirs = AppDirs {
+            ..Default::default()
+        };
+        with_test_scope_override(false, Some(override_dirs), || {
+            let _proj_guard = register_project_root(&proj);
+
+            // NotConfigured state allows project file access.
+            assert!(assert_path(&chapter, Access::Read).is_ok());
+
+            // Configure passphrase in MemoryVault while UNLOCKED=false -> fail closed.
+            crate::credential_vault::vault_put_secret(
+                crate::app_lock::APP_LOCK_KEY.to_string(),
+                "stub-verifier".to_string(),
+            )
+            .unwrap();
+            let err = assert_path(&chapter, Access::Read).unwrap_err();
+            assert!(err.contains("[app_lock]"), "{err}");
+
+            // Once unlocked, valid project reads pass.
+            crate::app_lock::__set_unlocked_for_test(true);
+            assert!(assert_path(&chapter, Access::Read).is_ok());
         });
     }
 }

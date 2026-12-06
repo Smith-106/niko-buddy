@@ -29,9 +29,11 @@
 //!     meta 表 `lance_pre_migrate` 键；rollback 时 `checkout(v).restore()`
 //!     物理回退 schema（已核实 0.27 支持 checkout/restore）。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 #[cfg(test)]
 use std::path::Path;
+#[cfg(test)]
+use std::sync::atomic::AtomicUsize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 
@@ -108,6 +110,102 @@ fn migrate_lock() -> &'static tokio::sync::Mutex<()> {
     MIGRATE_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
 }
 
+/// A-17：进程级 per-project `CanonStore` 缓存上限；A8 独立 T5 叶锁（短持有、不跨 `.await`）。
+const CANON_STORE_CACHE_CAPACITY: usize = 32;
+
+#[derive(Clone)]
+struct CachedCanonEntry {
+    db: lancedb::Connection,
+    manifest: SchemaManifest,
+}
+
+struct CanonStoreCache {
+    entries: HashMap<String, CachedCanonEntry>,
+    order: VecDeque<String>,
+}
+
+impl CanonStoreCache {
+    fn new() -> Self {
+        Self {
+            entries: HashMap::new(),
+            order: VecDeque::new(),
+        }
+    }
+
+    fn get(&mut self, key: &str) -> Option<CachedCanonEntry> {
+        let entry = self.entries.get(key)?.clone();
+        self.order.retain(|existing| existing != key);
+        self.order.push_back(key.to_string());
+        Some(entry)
+    }
+
+    fn insert(&mut self, key: String, entry: CachedCanonEntry) {
+        if !self.entries.contains_key(&key) && self.entries.len() >= CANON_STORE_CACHE_CAPACITY {
+            if let Some(evicted) = self.order.pop_front() {
+                self.entries.remove(&evicted);
+            }
+        } else {
+            self.order.retain(|existing| existing != &key);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, entry);
+    }
+
+    fn invalidate(&mut self, key: &str) {
+        self.order.retain(|existing| existing != key);
+        self.entries.remove(key);
+    }
+}
+
+/// A8 独立 T5 叶锁：严禁跨 `.await` 持有，严禁与 `CanonCommandState` 任意锁嵌套。
+static CANON_STORE_CACHE: OnceLock<std::sync::Mutex<CanonStoreCache>> = OnceLock::new();
+
+fn canon_store_cache() -> &'static std::sync::Mutex<CanonStoreCache> {
+    CANON_STORE_CACHE.get_or_init(|| std::sync::Mutex::new(CanonStoreCache::new()))
+}
+
+#[cfg(test)]
+pub(crate) static CANON_COLD_OPEN_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+#[cfg(test)]
+static CANON_COLD_OPENS_BY_KEY: OnceLock<std::sync::Mutex<HashMap<String, usize>>> =
+    OnceLock::new();
+
+#[cfg(test)]
+fn record_cold_open_for_test(project_path: &str) {
+    CANON_COLD_OPEN_COUNT.fetch_add(1, Ordering::Relaxed);
+    let key = crate::commands::vectorstore_ann::normalized_db_path(project_path);
+    let map = CANON_COLD_OPENS_BY_KEY.get_or_init(|| std::sync::Mutex::new(HashMap::new()));
+    let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
+    *guard.entry(key).or_insert(0) += 1;
+}
+
+#[cfg(test)]
+pub(crate) fn cold_open_count_for_test(project_path: &str) -> usize {
+    let key = crate::commands::vectorstore_ann::normalized_db_path(project_path);
+    CANON_COLD_OPENS_BY_KEY
+        .get()
+        .map(|m| {
+            m.lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .get(&key)
+                .copied()
+                .unwrap_or(0)
+        })
+        .unwrap_or(0)
+}
+
+/// 使指定项目的 `CanonStore` 进程级缓存失效（恢复/迁移/回滚/连接清理后调用）。
+/// 严守 A8 单向锁序：独立叶锁短持有，不跨 `.await`。
+pub(crate) fn invalidate_canon_store_cache(project_path: &str) {
+    let key = crate::commands::vectorstore_ann::normalized_db_path(project_path);
+    let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
+        log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
+        e.into_inner()
+    });
+    guard.invalidate(&key);
+}
+
 const UPSERT_CHUNK_SIZE: usize = 200;
 
 
@@ -122,6 +220,8 @@ impl CanonStore {
             "CanonStore",
             project_path,
         )?;
+        #[cfg(test)]
+        record_cold_open_for_test(project_path);
         let db = connect(&db_path(project_path))
             .execute()
             .await
@@ -149,6 +249,7 @@ impl CanonStore {
         };
         if let Some(ref m) = existing_manifest {
             if m.version > CURRENT_SCHEMA_VERSION {
+                invalidate_canon_store_cache(project_path);
                 return Err(format!(
                     "Canon schema version v{} is newer than supported v{}; refusing to open newer database with older version",
                     m.version.get(),
@@ -177,6 +278,7 @@ impl CanonStore {
         };
 
         if manifest.version > CURRENT_SCHEMA_VERSION {
+            invalidate_canon_store_cache(project_path);
             return Err(format!(
                 "Canon schema version v{} is newer than supported v{}; refusing to open newer database with older version",
                 manifest.version.get(),
@@ -196,6 +298,32 @@ impl CanonStore {
 
     /// 打开/初始化 canon 库并在版本落后时在迁移锁内自动升级至 `CURRENT_SCHEMA_VERSION`（高于则 fail-closed）。
     pub async fn open(project_path: &str) -> Result<Self, String> {
+        crate::commands::vectorstore_ann::validate_absolute_project_path(
+            "CanonStore",
+            project_path,
+        )?;
+        let cache_key = crate::commands::vectorstore_ann::normalized_db_path(project_path);
+        let cached = {
+            let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
+                log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
+                e.into_inner()
+            });
+            guard.get(&cache_key)
+        };
+        if let Some(entry) = cached {
+            if entry.manifest.version == CURRENT_SCHEMA_VERSION {
+                return Ok(Self {
+                    db: entry.db,
+                    manifest: entry.manifest,
+                    ingest_count: AtomicU64::new(0),
+                    compaction_threshold: AtomicU64::new(DEFAULT_COMPACTION_THRESHOLD),
+                    retain_versions: DEFAULT_RETAIN_VERSIONS,
+                    project_path: project_path.to_string(),
+                });
+            }
+            invalidate_canon_store_cache(project_path);
+        }
+
         let mut store = Self::open_without_auto_migrate(project_path).await?;
         if store.manifest.version < CURRENT_SCHEMA_VERSION {
             let _guard = migrate_lock().lock().await;
@@ -204,6 +332,7 @@ impl CanonStore {
                 .await?
                 .unwrap_or_else(|| SchemaManifest::new(SchemaVersion(1)));
             if latest.version > CURRENT_SCHEMA_VERSION {
+                invalidate_canon_store_cache(project_path);
                 return Err(format!(
                     "Canon schema version v{} is newer than supported v{}; refusing to open newer database with older version",
                     latest.version.get(),
@@ -217,6 +346,19 @@ impl CanonStore {
                     crate::canon::backfill::backfill_and_index_post_migrate(&store.project_path)
                         .await;
             }
+        }
+        if store.manifest.version == CURRENT_SCHEMA_VERSION {
+            let mut guard = canon_store_cache().lock().unwrap_or_else(|e| {
+                log::error!("[canon_store] CANON_STORE_CACHE lock poisoned; recovering");
+                e.into_inner()
+            });
+            guard.insert(
+                cache_key,
+                CachedCanonEntry {
+                    db: store.db.clone(),
+                    manifest: store.manifest.clone(),
+                },
+            );
         }
         Ok(store)
     }
@@ -2306,6 +2448,51 @@ mod tests {
             !names.contains(&CANON_TABLE_ENTITIES.to_string()),
             "未来版本拒绝前不应修改数据库结构"
         );
+    }
+
+    #[tokio::test]
+    async fn canon_store_cache_reuses_normalized_open_invalidates_and_bounds_entries() {
+        let p = tmp_project();
+        let pid = p.to_string_lossy().to_string();
+        let pid_slash = format!("{pid}/");
+
+        let s1 = CanonStore::open(&pid).await.unwrap();
+        assert_eq!(cold_open_count_for_test(&pid), 1);
+        assert_eq!(s1.manifest().version, CURRENT_SCHEMA_VERSION);
+
+        // Cache hit under normalized trailing-slash variant must skip cold open.
+        let s2 = CanonStore::open(&pid_slash).await.unwrap();
+        assert_eq!(cold_open_count_for_test(&pid), 1);
+        assert_eq!(s2.manifest().version, CURRENT_SCHEMA_VERSION);
+
+        // open_without_auto_migrate always bypasses cache and reads disk.
+        let _cold = CanonStore::open_without_auto_migrate(&pid).await.unwrap();
+        assert_eq!(cold_open_count_for_test(&pid), 2);
+
+        // Writing future manifest directly and probing via open_without_auto_migrate rejects & invalidates cache.
+        let db = connect(&db_path(&pid)).execute().await.unwrap();
+        let future_manifest = SchemaManifest::new(SchemaVersion(CURRENT_SCHEMA_VERSION.get() + 1));
+        CanonStore::save_manifest(&db, &future_manifest)
+            .await
+            .unwrap();
+        assert!(CanonStore::open_without_auto_migrate(&pid).await.is_err());
+        assert_eq!(cold_open_count_for_test(&pid), 3);
+        // Subsequent CanonStore::open must see invalidated cache and also reject.
+        assert!(CanonStore::open(&pid).await.is_err());
+        assert_eq!(cold_open_count_for_test(&pid), 4);
+
+        // Bounded LRU eviction unit verification on CanonStoreCache.
+        let mut cache = CanonStoreCache::new();
+        let template = CachedCanonEntry {
+            db,
+            manifest: SchemaManifest::new(CURRENT_SCHEMA_VERSION),
+        };
+        for i in 0..=CANON_STORE_CACHE_CAPACITY {
+            cache.insert(format!("proj-{i}"), template.clone());
+        }
+        assert_eq!(cache.entries.len(), CANON_STORE_CACHE_CAPACITY);
+        assert!(cache.get("proj-0").is_none());
+        assert!(cache.get("proj-1").is_some());
     }
 
     // ── M2-05 #4：pre_versions 先于 add_columns 持久化 + 中途/save_manifest 失败逆序回滚 ──

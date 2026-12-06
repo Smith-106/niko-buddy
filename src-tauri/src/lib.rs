@@ -80,10 +80,11 @@ fn reinforce_window_focus(_window: &tauri::WebviewWindow) {}
 /// Returns the same human-readable summary `apply_proxy_env` produces
 /// for logging.
 #[tauri::command]
-fn set_proxy_env(config: proxy::ProxyConfig) -> String {
+fn set_proxy_env(config: proxy::ProxyConfig) -> Result<String, String> {
+    app_lock::require_unlocked()?;
     let summary = proxy::apply_proxy_env(&config);
     log::info!("[proxy] live update: {summary}");
-    summary
+    Ok(summary)
 }
 
 fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {

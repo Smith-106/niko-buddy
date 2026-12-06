@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (c) 2026 Niko Buddy Contributors
 
-import { assertSafeUrl, getHttpFetch, isFetchNetworkError } from "./tauri-fetch"
+import { assertSafeUrl, getGuardedBrowserFetch, getHttpFetch, isFetchNetworkError } from "./tauri-fetch"
 import { probeEndpointReachability } from "./endpoint-probe"
 import { acquireEndpointSlot } from "./llm-endpoint-slot"
 
@@ -170,6 +170,8 @@ export async function fetchWithBrowserFallback(
 ): Promise<Response | null> {
   try {
     assertSafeUrl(params.url)
+    const guardedBrowserFetch = getGuardedBrowserFetch()
+    if (!guardedBrowserFetch) return null
     releaseSlotHandle(params.slotHandle)
     const fallbackRaw = params.capacityLimit
       ? await acquireEndpointSlot(params.url, params.capacityLimit, params.combinedSignal ?? params.signal, params.makeRequestCancelledError)
@@ -181,7 +183,7 @@ export async function fetchWithBrowserFallback(
       fallbackRaw?.()
     }
     try {
-      const fallbackRes = await globalThis.fetch(params.url, requestInit)
+      const fallbackRes = await guardedBrowserFetch(params.url, requestInit)
       if (fallbackRes.ok) {
         if (fallbackRaw) params.slotHandle.release = releaseOnce
         return fallbackRes

@@ -129,6 +129,17 @@ pub fn __set_test_backend(backend: Option<BackendHandle>) {
     }) = backend;
 }
 
+#[cfg(test)]
+pub(crate) fn has_test_backend() -> bool {
+    TEST_BACKEND
+        .lock()
+        .unwrap_or_else(|poisoned| {
+            log::error!("[credential_vault] TEST_BACKEND lock poisoned; recovering");
+            poisoned.into_inner()
+        })
+        .is_some()
+}
+
 /// OS 凭据库当前是否可用。`false` 时调用方 MUST 走设备绑定降级或关闭依赖凭据的功能（禁止明文回退）。
 pub fn vault_available() -> bool {
     #[cfg(test)]
@@ -230,6 +241,7 @@ pub mod api {
 
     #[tauri::command]
     pub async fn vault_put_secret(key: String, secret: String) -> Result<String, String> {
+        crate::app_lock::require_unlocked_async().await?;
         super::validate_webview_vault_key(&key)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("vault_put_secret", || super::vault_put_secret(key, secret))
@@ -240,6 +252,7 @@ pub mod api {
 
     #[tauri::command]
     pub async fn vault_get_secret(key: String) -> Result<Option<String>, String> {
+        crate::app_lock::require_unlocked_async().await?;
         super::validate_webview_vault_key(&key)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("vault_get_secret", || super::vault_get_secret(key))
@@ -250,6 +263,7 @@ pub mod api {
 
     #[tauri::command]
     pub async fn vault_has_secret(key: String) -> Result<bool, String> {
+        crate::app_lock::require_unlocked_async().await?;
         super::validate_webview_vault_key(&key)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("vault_has_secret", || super::vault_has_secret(key))
@@ -269,6 +283,7 @@ pub mod api {
 
     #[tauri::command]
     pub async fn vault_delete_secret(key: String) -> Result<bool, String> {
+        crate::app_lock::require_unlocked_async().await?;
         super::validate_webview_vault_key(&key)?;
         tauri::async_runtime::spawn_blocking(move || {
             run_guarded("vault_delete_secret", || super::vault_delete_secret(key))
@@ -454,6 +469,7 @@ mod vault {
     #[tokio::test]
     async fn webview_api_blocks_reserved_prefixes_while_internal_rust_callers_still_work() {
         let _guard = Guard::new_async().await;
+        let _lock_gate = crate::app_lock::TestLockGateGuard::enable();
 
         // Internal crate-root callers must remain unaffected for all reserved namespaces.
         for (key, secret) in [
@@ -535,8 +551,38 @@ mod vault {
             Some("internal-mcp-github-pat")
         );
 
-        // Allowlisted `llm-key:` keys work cleanly over WebView API and vault_status reports true.
+        // While applock:passphrase exists and process is still locked, even allowlisted WebView vault calls must fail closed.
         assert!(api::vault_status().await.unwrap());
+        let locked_err = api::vault_put_secret(
+            "llm-key:provider:openai".to_string(),
+            "sk-should-block".to_string(),
+        )
+        .await
+        .unwrap_err();
+        assert!(locked_err.contains("[app_lock]"), "{locked_err}");
+        let locked_get_err = api::vault_get_secret("llm-key:provider:openai".to_string())
+            .await
+            .unwrap_err();
+        assert!(locked_get_err.contains("[app_lock]"), "{locked_get_err}");
+
+        // Unlock for testing allowlisted `llm-key:` operations over WebView API, and verify reserved prefixes remain blocked after unlock.
+        crate::app_lock::__set_unlocked_for_test(true);
+        for reserved_key in ["mcp-server:bearer-token", "applock:passphrase"] {
+            let get_err = api::vault_get_secret(reserved_key.to_string())
+                .await
+                .unwrap_err();
+            assert!(
+                !get_err.contains("[app_lock]"),
+                "expected validate_webview_vault_key rejection for {reserved_key}, got: {get_err}"
+            );
+            let put_err = api::vault_put_secret(reserved_key.to_string(), "overwrite".to_string())
+                .await
+                .unwrap_err();
+            assert!(
+                !put_err.contains("[app_lock]"),
+                "expected validate_webview_vault_key rejection for {reserved_key}, got: {put_err}"
+            );
+        }
         api::vault_put_secret("llm-key:provider:openai".to_string(), "sk-test-123".to_string())
             .await
             .expect("llm-key prefix allowed over WebView");
@@ -553,5 +599,6 @@ mod vault {
         assert!(api::vault_delete_secret("llm-key:provider:openai".to_string())
             .await
             .unwrap());
+        crate::app_lock::__set_unlocked_for_test(false);
     }
 }

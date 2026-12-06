@@ -133,6 +133,7 @@ pub(crate) fn get_device_fingerprint() -> String {
 /// key storage uses `credential_vault`, and app-lock uses `app_lock` v2 PBKDF2-HMAC-SHA256.
 #[tauri::command]
 pub async fn get_device_fingerprint_cmd() -> Result<String, String> {
+    crate::app_lock::require_unlocked_async().await?;
     crate::panic_guard::run_guarded(
         "get_device_fingerprint_cmd",
         || Ok(get_device_fingerprint()),
@@ -142,6 +143,7 @@ pub async fn get_device_fingerprint_cmd() -> Result<String, String> {
 /// Return 64-hex-char device + per-install 256-bit CSPRNG salt key material (`enc::v2::`).
 #[tauri::command]
 pub async fn get_device_key_material_v2_cmd(app: tauri::AppHandle) -> Result<String, String> {
+    crate::app_lock::require_unlocked_async().await?;
     let app_data_dir = app
         .path()
         .app_data_dir()

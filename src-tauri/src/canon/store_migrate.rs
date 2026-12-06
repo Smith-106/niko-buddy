@@ -304,9 +304,11 @@ impl CanonStore {
         next_manifest.apply_plan(&plan);
         if let Err(e) = Self::save_manifest(&self.db, &next_manifest).await {
             Self::rollback_tables_best_effort(&self.db, &mutated_tables, &pre_versions).await;
+            super::store::invalidate_canon_store_cache(&self.project_path);
             return Err(e);
         }
         self.manifest = next_manifest;
+        super::store::invalidate_canon_store_cache(&self.project_path);
         Ok(plan)
     }
 
@@ -343,6 +345,7 @@ impl CanonStore {
         Self::save_manifest(&self.db, &self.manifest).await?;
         // 清空捕获版本（已回退）
         Self::save_lance_pre_migrate(&self.db, &HashMap::new()).await?;
+        super::store::invalidate_canon_store_cache(&self.project_path);
         Ok(())
     }
 
