@@ -91,7 +91,7 @@
   "specOnly": 0,
   "barrelOnly": 0,
   "edges": 6119,
-  "loc": 365425
+  "loc": 365450
  },
  "modules": [
   {
@@ -5589,7 +5589,7 @@
   {
    "p": "src/components/novel/story-simulation/story-simulation-view.tsx",
    "s": 16,
-   "l": 636,
+   "l": 633,
    "r": true,
    "o": false,
    "x": false,
@@ -5615,7 +5615,7 @@
   {
    "p": "src/components/novel/story-simulation/use-interview-chat.ts",
    "s": 16,
-   "l": 358,
+   "l": 378,
    "r": true,
    "o": false,
    "x": false,
@@ -6357,7 +6357,7 @@
   {
    "p": "src/components/review/review-view.tsx",
    "s": 16,
-   "l": 426,
+   "l": 429,
    "r": true,
    "o": false,
    "x": false,
@@ -6754,7 +6754,7 @@
   {
    "p": "src/components/settings/sections/external-control-section.tsx",
    "s": 16,
-   "l": 173,
+   "l": 175,
    "r": true,
    "o": false,
    "x": false,
@@ -9515,7 +9515,7 @@
   {
    "p": "src/lib/feedback.ts",
    "s": 18,
-   "l": 72,
+   "l": 75,
    "r": true,
    "o": false,
    "x": false,

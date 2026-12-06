@@ -641,6 +641,9 @@ describe("StorySimulationView handleConfirmFramework", () => {
     expect(useStorySimulationStore.getState().history.length).toBe(2)
     expect(novelMocks.saveFramework).toHaveBeenCalled()
     expect(novelMocks.appendStageMetric).toHaveBeenCalled()
+    const savedArgs = novelMocks.saveSimulationResult.mock.calls[0]
+    expect(savedArgs[7]).toHaveLength(3)
+    expect(savedArgs[6]).toEqual(useStorySimulationStore.getState().currentRumors)
   })
 
   it("无提取结果时先提取 + 分阶段事件池 + 已有框架不重复保存", async () => {
@@ -1023,6 +1026,53 @@ describe("StorySimulationView 采访聊天", () => {
     fireEvent.change(screen.getByPlaceholderText("storySimulation.chatPlaceholder"), { target: { value: "hi2" } })
     fireEvent.click(screen.getByTitle("chat.send"))
     await waitFor(() => expect(String(useStorySimulationStore.getState().error)).toContain("call fail"))
+  })
+
+  it("interviewAgent 在 token 后直接 reject 时清理 64ms flush 定时器且卸载会取消待触发回调", async () => {
+    setupChatBase()
+    const clearTimeoutSpy = vi.spyOn(globalThis, "clearTimeout")
+    try {
+      novelMocks.interviewAgent.mockImplementation(async (opts: any) => {
+        opts?.onToken?.("leaked-chunk")
+        throw new Error("stream crash")
+      })
+      render(<StorySimulationView />)
+      fireEvent.change(screen.getByPlaceholderText("storySimulation.chatPlaceholder"), { target: { value: "q1" } })
+      fireEvent.click(screen.getByTitle("chat.send"))
+      await waitFor(() => expect(String(useStorySimulationStore.getState().error)).toContain("stream crash"))
+      expect(clearTimeoutSpy).toHaveBeenCalled()
+      await new Promise((r) => setTimeout(r, 90))
+      const agentMsgAfterReject = useStorySimulationStore.getState().agentChatMessages.find((m) => m.role === "agent")
+      expect(agentMsgAfterReject?.content).toBe("")
+
+      cleanup()
+      resetViewStore()
+      setupChatBase()
+      clearTimeoutSpy.mockClear()
+      let resolvePending!: (v: unknown) => void
+      let capturedOpts: any = null
+      novelMocks.interviewAgent.mockImplementation(async (opts: any) => {
+        capturedOpts = opts
+        opts?.onToken?.("before-unmount")
+        return await new Promise((resolve) => { resolvePending = resolve })
+      })
+      const view = render(<StorySimulationView />)
+      fireEvent.change(screen.getByPlaceholderText("storySimulation.chatPlaceholder"), { target: { value: "q2" } })
+      fireEvent.click(screen.getByTitle("chat.send"))
+      await waitFor(() => expect(capturedOpts).not.toBeNull())
+      const clearsBeforeUnmount = clearTimeoutSpy.mock.calls.length
+      view.unmount()
+      expect(clearTimeoutSpy.mock.calls.length).toBeGreaterThan(clearsBeforeUnmount)
+      await act(async () => {
+        capturedOpts?.onToken?.("after-unmount")
+        resolvePending?.({ fullText: "", session: { agentId: "c1", agentName: "寨主", messages: [] } })
+      })
+      await new Promise((r) => setTimeout(r, 90))
+      const agentMsgAfterUnmount = useStorySimulationStore.getState().agentChatMessages.find((m) => m.role === "agent")
+      expect(agentMsgAfterUnmount?.content).toBe("")
+    } finally {
+      clearTimeoutSpy.mockRestore()
+    }
   })
 
   it("无 agent 状态且无历史快照报错", async () => {

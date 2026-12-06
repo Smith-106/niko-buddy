@@ -299,8 +299,11 @@ export function ReviewView({ title, emptyMessage, resultScoreDimensionKeys, dime
     bumpDataVersion, dataVersion, reviewRun,
   } = useReviewViewStores()
   const ui = useReviewUiState()
-  const allReviewResults = reviewRun?.results ?? []
-  const novelReviewResults = characterOnly ? allReviewResults.filter((item) => item.type === "character_consistency") : allReviewResults
+  const allReviewResults = useMemo(() => reviewRun?.results ?? [], [reviewRun?.results])
+  const novelReviewResults = useMemo(
+    () => characterOnly ? allReviewResults.filter((item) => item.type === "character_consistency") : allReviewResults,
+    [allReviewResults, characterOnly],
+  )
   const isReviewing = reviewRun?.running ?? false
 
   const { cognitionState, breakerStatus, issueState, setIssueState } = useReviewProjectEffects({ novelMode, project, dataVersion, novelReviewResults })

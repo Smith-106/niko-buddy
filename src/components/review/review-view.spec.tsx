@@ -1630,6 +1630,35 @@ describe("ReviewView — 角色认知面板", () => {
     renderView()
     expect(screen.queryByText("novel.cognition.title")).not.toBeInTheDocument()
   })
+
+  it("novelMode 下 reviewRun 为空或 characterOnly 时 loadCognitionState 返回新对象也不触发无限刷新环", async () => {
+    mocks.loadCognitionState.mockImplementation(async () => makeCognition({ readerKnows: ["稳态检查"] }))
+    setRun({
+      runId: "memo-check",
+      filePath: "E:/Novel/chapter-8.md",
+      results: [makeResult({ type: "character_consistency" }), makeResult({ type: "pacing_issue" })],
+      running: false,
+      error: null,
+    })
+    renderView({ characterOnly: true })
+    await waitFor(() => expect(mocks.loadCognitionState).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mocks.loadCognitionState).toHaveBeenCalledTimes(1)
+
+    cleanup()
+    mocks.loadCognitionState.mockClear()
+    setRun(null)
+    renderView()
+    await waitFor(() => expect(mocks.loadCognitionState).toHaveBeenCalledTimes(1))
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(mocks.loadCognitionState).toHaveBeenCalledTimes(1)
+  })
 })
 
 describe("ReviewView — W4 边界与异步分支", () => {

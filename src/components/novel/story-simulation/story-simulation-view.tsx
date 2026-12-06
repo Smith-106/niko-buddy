@@ -102,8 +102,6 @@ interface ConfirmSimulationFlowParams {
   userIdea: string;
   extractionResult: ExtractionResult | null;
   dynamicEventPool: string[] | StagedEventPool;
-  currentRumors: RumorEvent[];
-  debugTraces: SimulationDebugTrace[];
   baseLlmConfig: LlmConfig;
   lastAgentsRef: RefObject<NovelAgent[]>;
   lastSimulationStateRef: RefObject<SimulationState | null>;
@@ -373,14 +371,15 @@ async function runConfirmSimulationFlow(params: ConfirmSimulationFlowParams): Pr
     });
     params.setCurrentReport(report);
     params.setPhase("report-viewing");
+    const latestStoreState = useStorySimulationStore.getState();
     await persistAndRefreshSimulationResult({
       projectPath,
       frameworkId: currentFramework.id,
       report,
       draft: undefined,
       timelineEvents: collectedTimeline,
-      rumors: params.currentRumors,
-      debugTraces: params.debugTraces,
+      rumors: latestStoreState.currentRumors,
+      debugTraces: latestStoreState.debugTraces,
       snapshotState: params.lastSimulationStateRef.current,
       agents: params.lastAgentsRef.current,
       extraOptions: params.degradedRef.current
@@ -471,8 +470,6 @@ function dispatchConfirmSimulationFlow(params: ConfirmDispatchParams): Promise<v
     userIdea: s.userIdea,
     extractionResult: s.extractionResult,
     dynamicEventPool: s.dynamicEventPool,
-    currentRumors: s.currentRumors,
-    debugTraces: s.debugTraces,
     setError: s.setError,
     setTimelineEvents: s.setTimelineEvents,
     setDebugTraces: s.setDebugTraces,

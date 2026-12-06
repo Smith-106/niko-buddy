@@ -118,6 +118,14 @@ describe("submitFeedback", () => {
     expect(fetchSpy).toHaveBeenCalledTimes(1)
   })
 
+  it("does not fall back to globalThis.fetch when SEC-02 blocks sendWithTauri", async () => {
+    mocks.isTauri.mockReturnValue(true)
+    mocks.tauriFetch.mockRejectedValue(new Error("[SEC-02] Blocked redirect to http://127.0.0.1"))
+
+    await expect(submitFeedback(validInput())).rejects.toThrow("[SEC-02] Blocked redirect")
+    expect(fetchSpy).not.toHaveBeenCalled()
+  })
+
   it("surfaces a combined error when both Tauri and fetch fail", async () => {
     mocks.isTauri.mockReturnValue(true)
     mocks.tauriFetch.mockRejectedValue(new Error("plugin crash"))

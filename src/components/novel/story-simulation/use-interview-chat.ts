@@ -94,6 +94,8 @@ async function streamAgentInterviewMessage(params: {
   llmConfig: ReturnType<typeof resolveDefaultModel>;
   existingMessages: AgentChatMessage[];
   chatStreamRef: RefObject<string>;
+  mountedRef: RefObject<boolean>;
+  flushTimerRef: RefObject<ReturnType<typeof setTimeout> | null>;
   t: TFunction;
   addAgentChatMessage: (msg: AgentChatMessage) => void;
   setError: (err: string | null) => void;
@@ -109,6 +111,7 @@ async function streamAgentInterviewMessage(params: {
   };
   // P0-5：末条独立更新（只替换 placeholder 那条，不碰其余消息引用）。
   const flushChatPlaceholder = () => {
+    if (!params.mountedRef.current) return;
     const state = useStorySimulationStore.getState();
     const msgs = [...state.agentChatMessages];
     const lastIdx = msgs.length - 1;
@@ -120,11 +123,10 @@ async function streamAgentInterviewMessage(params: {
       useStorySimulationStore.setState({ agentChatMessages: msgs });
     }
   };
-  let chatFlushTimer: ReturnType<typeof setTimeout> | null = null;
   const clearFlushTimer = () => {
-    if (chatFlushTimer !== null) {
-      clearTimeout(chatFlushTimer);
-      chatFlushTimer = null;
+    if (params.flushTimerRef.current !== null) {
+      clearTimeout(params.flushTimerRef.current);
+      params.flushTimerRef.current = null;
     }
   };
 
@@ -150,10 +152,11 @@ async function streamAgentInterviewMessage(params: {
       userPrompt: params.text,
       session,
       onToken: (token) => {
+        if (!params.mountedRef.current) return;
         params.chatStreamRef.current += token;
-        if (chatFlushTimer !== null) return;
-        chatFlushTimer = setTimeout(() => {
-          chatFlushTimer = null;
+        if (params.flushTimerRef.current !== null) return;
+        params.flushTimerRef.current = setTimeout(() => {
+          params.flushTimerRef.current = null;
           flushChatPlaceholder();
         }, 64);
       },
@@ -164,11 +167,13 @@ async function streamAgentInterviewMessage(params: {
       onError: (err) => {
         clearFlushTimer();
         flushChatPlaceholder();
-        params.setError(err.message);
+        if (params.mountedRef.current) params.setError(err.message);
       },
     });
   } catch (err) {
-    params.setError(formatOperationError(params.t, err));
+    if (params.mountedRef.current) params.setError(formatOperationError(params.t, err));
+  } finally {
+    clearFlushTimer();
   }
 }
 
@@ -240,6 +245,19 @@ export function useInterviewChat(params: UseInterviewChatParams) {
   const [chatSaving, setChatSaving] = useState(false);
   const chatStreamRef = useRef("");
   const chatLogRef = useRef<HTMLDivElement | null>(null);
+  const mountedRef = useRef(true);
+  const flushTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      if (flushTimerRef.current !== null) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (activeChatAgent && chatLogRef.current) {
@@ -330,12 +348,14 @@ export function useInterviewChat(params: UseInterviewChatParams) {
         llmConfig: resolveDefaultModel(params.baseLlmConfig),
         existingMessages: agentChatMessages,
         chatStreamRef,
+        mountedRef,
+        flushTimerRef,
         t: params.t,
         addAgentChatMessage,
         setError: params.setError,
       });
     } finally {
-      setChatSending(false);
+      if (mountedRef.current) setChatSending(false);
     }
   };
 
